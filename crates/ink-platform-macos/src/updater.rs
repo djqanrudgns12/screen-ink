@@ -195,6 +195,38 @@ mod tests {
     }
 
     /// 실제 확인(손으로): 설치된 앱을 zip으로 묶어 "새 판"으로 받게 하고 서명 확인까지 지나는지.
+    /// 옛 판 꾸러미 **사본**을 새 판 zip으로 실제로 바꿔 끼우고 다시 여는 데까지(게시 전 자동 업데이트 끝 단계 확인).
+    /// `/Applications` 앱은 건드리지 않는다 — 임시 폴더의 옛 판 사본 경로를 준다.
+    /// `SCREEN_INK_E2E_OLD_APP=<옛 판 .app 사본> SCREEN_INK_E2E_NEW_ZIP=<새 판 .app.zip> cargo test -p ink-platform-macos updater::tests::실제_바꿔_끼우기_확인 -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn 실제_바꿔_끼우기_확인() {
+        let (Ok(old), Ok(zip)) = (std::env::var("SCREEN_INK_E2E_OLD_APP"), std::env::var("SCREEN_INK_E2E_NEW_ZIP")) else {
+            eprintln!("SCREEN_INK_E2E_OLD_APP·SCREEN_INK_E2E_NEW_ZIP 없음 — 건너뜀");
+            return;
+        };
+        let (old, zip) = (PathBuf::from(old), PathBuf::from(zip));
+        assert!(!old.starts_with("/Applications"), "사본에만 시험한다");
+        let plist = |app: &Path| {
+            let out = Command::new("/usr/bin/defaults").arg("read").arg(app.join("Contents/Info.plist")).arg("CFBundleShortVersionString").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let before = plist(&old);
+        let dr_before = designated_requirement(&old).expect("옛 판 DR");
+        let feed = Feed { version: "e2e".into(), notes: vec![], url: format!("file://{}", zip.display()), sha256: sha256_of(&zip).unwrap() };
+        let cache = old.parent().unwrap().join("e2e-cache");
+        let staged = stage(&feed, &old, &cache).expect("받기·확인(같은 서명자 포함)");
+        install(&staged, &old).expect("바꿔 끼우기");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let after = plist(&old);
+        println!("판 {before} → {after}");
+        assert_ne!(before, after, "판이 바뀌어야 한다");
+        assert_eq!(designated_requirement(&old).expect("새 판 DR"), dr_before, "서명 요구 사항이 같아야 권한이 남는다");
+        let leftovers: Vec<_> = std::fs::read_dir(old.parent().unwrap()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".old-")).collect();
+        assert!(leftovers.is_empty(), "옛 꾸러미가 지워져야 한다: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
     /// `cargo test -p ink-platform-macos updater::tests::실제_설치판으로_받기_확인 -- --ignored --nocapture`
     #[test]
     #[ignore]
