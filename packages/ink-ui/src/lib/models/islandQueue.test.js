@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { translate } from '../i18n/core.js';
 import {
+  ISLAND_MAX_WIDTH,
+  ISLAND_SINGLE_LINE_MIN_HEIGHT,
   createIslandState,
   pushIsland,
   dismissIsland,
@@ -15,6 +21,7 @@ import {
   extractHexColor,
   resolveIslandChip,
   shouldOmitButtonKeys,
+  estimateResultIslandWidth,
 } from './islandQueue.js';
 
 test('shows only one island at a time and replaces previous transient island', () => {
@@ -283,4 +290,69 @@ test('결과섬 3개 액션 동시 존재 또는 520px 넘침 시 단추 키캡�
   assert.equal(shouldOmitButtonKeys({ button: btn, chip }), false);
   assert.equal(shouldOmitButtonKeys({ button: btn, secondaryButton: sec, chip }), true);
   assert.equal(shouldOmitButtonKeys({ button: btn, chip, overflow: true }), true);
+});
+
+const THIS_DIR = dirname(fileURLToPath(import.meta.url));
+const ISLAND_SVELTE = readFileSync(resolve(THIS_DIR, '../components/Island.svelte'), 'utf8');
+
+test('결함 1: 한 줄 섬(녹화 섬 포함)은 1px 테두리를 빼고도 본체 높이가 38 논리 px 이상(40~44px)이다', () => {
+  assert.ok(ISLAND_SINGLE_LINE_MIN_HEIGHT >= 40 && ISLAND_SINGLE_LINE_MIN_HEIGHT <= 44);
+  assert.ok(ISLAND_SINGLE_LINE_MIN_HEIGHT - 2 >= 38, '안쪽 1px 테두리를 뺀 순흑 본체 높이 ≥ 38');
+  assert.match(ISLAND_SVELTE, /\.ink-island\s*\{[^}]*min-height:\s*40px;/s);
+  assert.match(ISLAND_SVELTE, /\.ink-island-row\s*\{[^}]*min-height:\s*40px;/s);
+});
+
+test('결함 2: 복사 결과 섬 안내(ko·en·win·mac)는 520 논리 px 안에서 한 줄에 들어가고 줄바꿈하지 않는다', () => {
+  assert.match(
+    ISLAND_SVELTE,
+    /\.ink-island-result-meta\s*\{[^}]*white-space:\s*nowrap;/s,
+    '.ink-island-result-meta는 한 줄을 유지해야 함',
+  );
+
+  const cases = [
+    { lang: 'ko', os: 'win', saveKey: 'Ctrl+S', drawKey: 'Alt+1' },
+    { lang: 'ko', os: 'mac', saveKey: '⌘S', drawKey: '⌥1' },
+    { lang: 'en', os: 'win', saveKey: 'Ctrl+S', drawKey: 'Alt+1' },
+    { lang: 'en', os: 'mac', saveKey: '⌘S', drawKey: '⌥1' },
+  ];
+  for (const c of cases) {
+    const title = translate(c.lang, 'island.capture.copied', undefined, c.os);
+    const detail = translate(c.lang, 'island.capture.pasteHint', undefined, c.os);
+    const saveLabel = translate(c.lang, 'island.action.save', undefined, c.os);
+    const drawLabel = translate(c.lang, 'island.capture.toDraw', undefined, c.os);
+    const chipLabel = translate(c.lang, 'island.capture.copyHexChip', { hex: '#FF9F0A' }, c.os);
+
+    for (const size of ['400×200', '1920×1080', '3840×2160']) {
+      const twoBtns = estimateResultIslandWidth({
+        title,
+        value: size,
+        detail,
+        hasThumb: true,
+        button: { label: saveLabel, key: c.saveKey },
+        secondaryButton: { label: drawLabel, key: c.drawKey },
+        omitButtonKeys: false,
+      });
+      assert.equal(
+        twoBtns.fitsInMaxWidth,
+        true,
+        `${c.lang}/${c.os} ${size} (2버튼) 폭 초과: total=${twoBtns.totalWidth} <= ${ISLAND_MAX_WIDTH}, meta=${twoBtns.metaWidth} <= ${twoBtns.availableBodyWidth}, "${twoBtns.metaText}"`,
+      );
+
+      const threeBtns = estimateResultIslandWidth({
+        title,
+        value: size,
+        detail,
+        hasThumb: true,
+        button: { label: saveLabel, key: c.saveKey },
+        secondaryButton: { label: drawLabel, key: c.drawKey },
+        chip: { label: chipLabel },
+        omitButtonKeys: true,
+      });
+      assert.equal(
+        threeBtns.fitsInMaxWidth,
+        true,
+        `${c.lang}/${c.os} ${size} (3버튼) 폭 초과: total=${threeBtns.totalWidth} <= ${ISLAND_MAX_WIDTH}, meta=${threeBtns.metaWidth} <= ${threeBtns.availableBodyWidth}, "${threeBtns.metaText}"`,
+      );
+    }
+  }
 });

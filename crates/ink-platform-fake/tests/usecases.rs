@@ -441,7 +441,7 @@ fn 영어_전환_뒤_섬과_오류가_영어로_나온다() {
     s.capture_input(CaptureInput::Key { key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false });
     let copied = w.last_island().unwrap();
     assert_eq!(copied.text, "Copied");
-    assert_eq!(copied.detail.as_deref(), Some("Paste into documents · Ctrl+V"));
+    assert_eq!(copied.detail.as_deref(), Some("Paste with Ctrl+V"));
     assert_eq!(copied.button.as_ref().map(|b| b.label.as_str()), Some("Save"));
     assert_eq!(copied.secondary_button.as_ref().map(|b| b.label.as_str()), Some("Draw"));
 
@@ -462,7 +462,7 @@ fn 맥과_windows는_os_맞춤_글과_예외_앱_검증을_쓴다() {
     s_mac.on_hotkey("region");
     s_mac.capture_input(enter.clone());
     let detail_mac = w_mac.last_island().unwrap().detail.unwrap();
-    assert_eq!(detail_mac, "문서·발표 자료에 붙여 넣기 · ⌘V");
+    assert_eq!(detail_mac, "문서·발표에 ⌘V");
     assert!(!detail_mac.contains("Ctrl"));
     s_mac.save_last();
     assert_eq!(w_mac.last_island().unwrap().button.unwrap().label, "Finder에서 보기");
@@ -487,7 +487,7 @@ fn 맥과_windows는_os_맞춤_글과_예외_앱_검증을_쓴다() {
     s_win.on_hotkey("region");
     s_win.capture_input(enter);
     let detail_win = w_win.last_island().unwrap().detail.unwrap();
-    assert_eq!(detail_win, "문서·발표 자료에 붙여 넣기 · Ctrl+V");
+    assert_eq!(detail_win, "문서·발표에 Ctrl+V");
     assert!(!detail_win.contains('⌘'));
     s_win.save_last();
     assert_eq!(w_win.last_island().unwrap().button.unwrap().label, "탐색기에서 열기");

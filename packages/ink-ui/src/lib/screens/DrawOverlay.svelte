@@ -17,6 +17,7 @@
     estimateTopIslandRect,
     sessionCursorToCss,
     shouldAvoidIsland,
+    shouldClearAvoidOnOverlayLeave,
   } from '../models/drawUi.js';
 
   /**
@@ -71,6 +72,7 @@
   let drawStyle = $state.raw(null);
   let idleDim = false;
   let cursorAvoid = false;
+  let leftOverlay = false;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let idleTimer = null;
   const mountedAt = nowMs();
@@ -204,14 +206,19 @@
     const rect = estimateTopIslandRect(vw);
     const nextAvoid =
       !engine.suggestion && shouldAvoidIsland({ x: e.clientX, y: e.clientY }, rect, ISLAND_AVOID_MARGIN_PX);
-    if (nextAvoid !== cursorAvoid) {
+    const returningToClear = leftOverlay && !nextAvoid;
+    leftOverlay = false;
+    if (nextAvoid !== cursorAvoid || returningToClear) {
       cursorAvoid = nextAvoid;
-      pushIsland();
+      pushIsland(returningToClear);
     }
   }
 
-  function handleOverlayPointerLeave() {
-    if (cursorAvoid) {
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerLeave(e) {
+    leftOverlay = true;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : engine.viewport.w;
+    if (cursorAvoid && shouldClearAvoidOnOverlayLeave({ x: e.clientX, y: e.clientY }, vw)) {
       cursorAvoid = false;
       pushIsland();
     }
@@ -221,11 +228,11 @@
     minimap = drawMinimapState(engine.view, engine.viewport, engine.doc.docSize);
   }
 
-  /** 섬 한 줄이 바뀔 때만 drawIsland(포인터 이동마다 IPC를 타지 않게). */
-  function pushIsland() {
+  /** 섬 한 줄이 바뀔 때만 drawIsland(포인터 이동마다 IPC를 타지 않게). @param {boolean} [force=false] */
+  function pushIsland(force = false) {
     const p = patchOf();
     const key = JSON.stringify(p);
-    if (key === lastPatchKey) return;
+    if (!force && key === lastPatchKey) return;
     lastPatchKey = key;
     client.drawIsland(p);
   }

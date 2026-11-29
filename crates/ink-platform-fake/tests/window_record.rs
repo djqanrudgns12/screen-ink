@@ -71,7 +71,7 @@ fn f2_wgc가_안되면_스냅숏을_자르고_보호화면은_복사하지_않�
     s.on_hotkey("window");
     s.capture_input(CaptureInput::Key { key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false });
     assert_eq!(w.desk.0.lock().unwrap().images, vec![(1200, 800)]);
-    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("문서·발표 자료에 붙여 넣기 · Ctrl+V"), "자른 그림은 가린 창도 찍혀서 '가려진 부분까지'라 하지 않음");
+    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("문서·발표에 Ctrl+V"), "자른 그림은 가린 창도 찍혀서 '가려진 부분까지'라 하지 않음");
 
     // 2) 표시 선호도가 걸린 창(어댑터가 WINDOW_PROTECTED) → 대체 없이 안내, 클립보드 그대로
     w.screen.0.lock().unwrap().window_shots.insert(1, Err(format!("{WINDOW_PROTECTED}: display affinity")));

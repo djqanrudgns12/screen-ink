@@ -7,8 +7,11 @@
     DRAW_PALETTE_EXPAND_MS,
     ISLAND_AVOID_MARGIN_PX,
     isDrawIslandVariant,
+    isPointerLeavingViewport,
     resolveDrawIdleDim,
+    resolveDrawIslandAvoid,
     shouldAvoidIsland,
+    shouldClearLocalAvoidOnIslandEvent,
     shouldExpandDrawPalette,
   } from '../models/drawUi.js';
   import {
@@ -123,6 +126,9 @@
         } else if (e.island?.kind === 'mode') {
           const nextVariant = e.island.variant || e.island.mode || 'region';
           if (isDrawIslandVariant(nextVariant)) {
+            if (shouldClearLocalAvoidOnIslandEvent(e.island)) {
+              localAvoid = false;
+            }
             const nextColor = e.island.penColor || defaultPenColor;
             if (shouldExpandDrawPalette(lastDrawColor, nextColor, nextVariant)) {
               drawPaletteExpanded = true;
@@ -234,6 +240,22 @@
     if (localAvoid) localAvoid = false;
   }
 
+  /** @param {PointerEvent} e */
+  function handleWindowPointerOut(e) {
+    if (isPointerLeavingViewport(e)) handleWindowPointerLeave();
+  }
+
+  $effect(() => {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const el = document.documentElement;
+    el.addEventListener('pointerleave', handleWindowPointerLeave);
+    el.addEventListener('mouseleave', handleWindowPointerLeave);
+    return () => {
+      el.removeEventListener('pointerleave', handleWindowPointerLeave);
+      el.removeEventListener('mouseleave', handleWindowPointerLeave);
+    };
+  });
+
   let current = $derived(queue.current);
   let variant = $derived.by(() => {
     if (!current) return 'info';
@@ -333,7 +355,13 @@
       }),
   );
   let isAvoid = $derived(
-    isDrawMode && !hasAction && (Boolean(current?.avoid) || (!drawPaletteExpanded && localAvoid)),
+    isDrawMode &&
+      resolveDrawIslandAvoid({
+        explicitAvoid: current?.avoid,
+        localAvoid,
+        hasAction,
+        paletteExpanded: drawPaletteExpanded,
+      }),
   );
 
   // 4초 무동작 40% 물러남(Rust가 idleDim을 명시하지 않을 때 섬 호스트가 자체 계시)
@@ -353,7 +381,8 @@
 <svelte:window
   onkeydown={handleKeydown}
   onpointermove={handleWindowPointerMove}
-  onpointerleave={handleWindowPointerLeave}
+  onpointerout={handleWindowPointerOut}
+  onblur={handleWindowPointerLeave}
 />
 
 {#if current}

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   BOARD_PEN_SWATCHES,
   DRAW_IDLE_DIM_MS,
@@ -15,10 +18,14 @@ import {
   formatBoardIslandText,
   getDrawPaletteSwatches,
   isDrawIslandVariant,
+  isPointerLeavingViewport,
   normalizeMinimapViewport,
   resolveDrawIdleDim,
+  resolveDrawIslandAvoid,
   sessionCursorToCss,
   shouldAvoidIsland,
+  shouldClearAvoidOnOverlayLeave,
+  shouldClearLocalAvoidOnIslandEvent,
   shouldExpandDrawPalette,
 } from './drawUi.js';
 
@@ -194,4 +201,41 @@ test('칠판 미리 보기는 흰/검은 칠판과 지금 펜 색·굵기·검�
   assert.equal(thick[1].strokeColor, '#FFFFFF');
   assert.equal(thick[1].substituted, true);
   assert.ok(thick[0].strokeWidth > samples[0].strokeWidth);
+});
+
+const THIS_DIR = dirname(fileURLToPath(import.meta.url));
+const ISLAND_HOST_SVELTE = readFileSync(resolve(THIS_DIR, '../screens/IslandHost.svelte'), 'utf8');
+const DRAW_OVERLAY_SVELTE = readFileSync(resolve(THIS_DIR, '../screens/DrawOverlay.svelte'), 'utf8');
+
+test('결함 3: 판서 섬이 커서를 피해 물러난 뒤 커서가 떠나면 원래 자리·불투명도로 돌아온다', () => {
+  // IslandHost는 window에 pointerleave(버블링 안 됨) 대신 pointerout / documentElement pointerleave를 써야 함
+  assert.equal(
+    /svelte:window[^>]*onpointerleave=/.test(ISLAND_HOST_SVELTE),
+    false,
+    'svelte:window의 onpointerleave는 창 이탈 시 발화하지 않으므로 쓰면 안 됨',
+  );
+  assert.match(ISLAND_HOST_SVELTE, /onpointerout=/);
+  assert.match(ISLAND_HOST_SVELTE, /shouldClearLocalAvoidOnIslandEvent/);
+  assert.match(DRAW_OVERLAY_SVELTE, /shouldClearAvoidOnOverlayLeave/);
+
+  assert.equal(typeof resolveDrawIslandAvoid, 'function');
+  assert.equal(resolveDrawIslandAvoid({ explicitAvoid: true, localAvoid: false }), true);
+  assert.equal(resolveDrawIslandAvoid({ explicitAvoid: false, localAvoid: true }), true);
+  assert.equal(resolveDrawIslandAvoid({ explicitAvoid: false, localAvoid: false }), false);
+  assert.equal(resolveDrawIslandAvoid({ explicitAvoid: true, localAvoid: true, hasAction: true }), false);
+  assert.equal(resolveDrawIslandAvoid({ explicitAvoid: false, localAvoid: true, paletteExpanded: true }), false);
+
+  assert.equal(shouldClearLocalAvoidOnIslandEvent({ kind: 'mode', avoid: false }), true);
+  assert.equal(shouldClearLocalAvoidOnIslandEvent({ kind: 'mode', avoid: true }), false);
+  assert.equal(shouldClearLocalAvoidOnIslandEvent({ kind: 'mode' }), false);
+  assert.equal(shouldClearLocalAvoidOnIslandEvent({ kind: 'result', avoid: false }), false);
+
+  assert.equal(isPointerLeavingViewport({ relatedTarget: null }), true);
+  assert.equal(isPointerLeavingViewport({ relatedTarget: {} }), false);
+  assert.equal(isPointerLeavingViewport(null), false);
+
+  // DrawOverlay를 떠날 때 상단 섬 영역 안이면(섬 창 진입 레이스) 유지, 그 밖이면 즉시 해제
+  assert.equal(shouldClearAvoidOnOverlayLeave({ x: 640, y: 20 }, 1280), false);
+  assert.equal(shouldClearAvoidOnOverlayLeave({ x: 640, y: 200 }, 1280), true);
+  assert.equal(shouldClearAvoidOnOverlayLeave({ x: 10, y: 20 }, 1280), true);
 });

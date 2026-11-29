@@ -31,7 +31,7 @@ use ink_domain::snapshot::CaptureKind;
 use overlay::{FrameStore, TauriOverlayHost};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
@@ -64,7 +64,7 @@ fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String>, url: Web
 pub const POPOVER: &str = "ink-popover";
 pub const SETTINGS: &str = "ink-settings";
 pub const ISLAND: &str = "ink-island";
-const ISLAND_SIZE: (f64, f64) = (560.0, 88.0);
+const ISLAND_SIZE: (f64, f64) = (560.0, 100.0);
 const TRAY_ID: &str = "screen-ink";
 /// 화면에 보이는 앱 이름(docs/brand/README.md). 내부 식별자(플러그인·이벤트·트레이 ID)는 `screen-ink` 그대로.
 pub const APP_NAME: &str = "슉쇽";
@@ -171,6 +171,8 @@ struct TauriNotifier<R: Runtime> {
     last_lang: Mutex<Option<Lang>>,
     /// 같은 자리에 머무는 동안에는 네이티브 창을 다시 옮기지 않는다.
     capture_island_rect: Mutex<Option<PhysRect>>,
+    /// 모드 섬(판서·칠판·확대·녹화·캡처)이 떠 있는 동안 8초 안전 숨김을 걸지 않는다.
+    mode_island_active: AtomicBool,
 }
 
 impl<R: Runtime> Notifier for TauriNotifier<R> {
@@ -232,14 +234,20 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         log::debug!("island {:?}", event.kind);
         // 모드 끝은 거두기만 — 창을 새로 보이지 않는다(UI가 섬을 치우면 창도 숨김)
         if event.kind == IslandKind::End {
+            self.mode_island_active.store(false, Ordering::SeqCst);
             if self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
                 self.app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst);
             }
         } else {
+            if event.kind == IslandKind::Mode {
+                self.mode_island_active.store(true, Ordering::SeqCst);
+            }
+            let mode_active = self.mode_island_active.load(Ordering::SeqCst);
+            let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
             let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
             let target = cursor_island_rect(&self.app, event.avoid_rect);
             *self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()) = target.filter(|_| capture_mode);
-            show_island(&self.app, target, capture_mode);
+            show_island(&self.app, target, keep_open);
         }
         if event.secondary_button.as_ref().is_some_and(|b| b.action == ACTION_TO_DRAW) {
             release_capture_frame_later(&self.app);
@@ -252,7 +260,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
 
     fn capture(&self, view: &ink_app::CaptureView) {
         if let Some(monitor) = &view.island_monitor {
-            let next = monitor.island_rect(ISLAND_SIZE, view.selection.rect);
+            let next = island_window_rect(monitor, view.selection.rect);
             let previous = self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).replace(next);
             if previous != Some(next) {
                 show_island(&self.app, Some(next), true);
@@ -523,17 +531,43 @@ fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
     }
 }
 
+/// 섬 웹뷰 창(`ink-island`)의 물리 픽셀 자리.
+/// `IslandHost.svelte`가 창 안쪽 위에서 14 논리 px 내려 본체를 그리므로(위 그림자 여백 포함),
+/// 창 원점은 작업 영역 윗변(`work.y`)에 맞춘다 → 본체 윗변 = `work.y + 14` 논리 px(Windows·macOS 공통).
+fn island_window_rect(monitor: &ink_domain::geometry::Monitor, avoid: Option<PhysRect>) -> PhysRect {
+    let work = monitor.work;
+    let px = |logical: f64| (logical * monitor.scale).round() as i32;
+    let w = px(ISLAND_SIZE.0).min(work.w);
+    let h = px(ISLAND_SIZE.1).min(work.h);
+    let mut rect = PhysRect::new(work.x + (work.w - w) / 2, work.y, w, h);
+    if avoid.is_some_and(|a| rect.intersect(&a).is_some()) {
+        rect.y = work.bottom() - h;
+    }
+    rect
+}
+
+#[cfg(test)]
+fn island_body_top_y(monitor: &ink_domain::geometry::Monitor, window: PhysRect) -> i32 {
+    const ISLAND_TOP_INSET_LOGICAL: f64 = 14.0;
+    window.y + (ISLAND_TOP_INSET_LOGICAL * monitor.scale).round() as i32
+}
+
+/// 모드 섬이나 활성 모드 위 일시 알림은 UI가 닫을 때까지 창을 유지하므로 8초 안전 숨김을 걸지 않는다.
+fn should_schedule_island_fallback(kind: IslandKind, mode_active: bool) -> bool {
+    kind != IslandKind::Mode && kind != IslandKind::End && !mode_active
+}
+
 /// 새 섬의 기본 모니터는 커서가 있는 화면이다. 캡처 중에는 고르기 알림이 주는 모니터를 쓴다.
 fn cursor_island_rect<R: Runtime>(_app: &AppHandle<R>, avoid: Option<PhysRect>) -> Option<PhysRect> {
     #[cfg(windows)]
     {
         use ink_platform_windows::screen;
-        screen::monitor_layout().nearest(screen::cursor_pos()).map(|m| m.island_rect(ISLAND_SIZE, avoid))
+        screen::monitor_layout().nearest(screen::cursor_pos()).map(|m| island_window_rect(m, avoid))
     }
     #[cfg(target_os = "macos")]
     {
         let space = ink_platform_macos::space();
-        space.layout().nearest(ink_platform_macos::display::cursor(&space)).map(|m| m.island_rect(ISLAND_SIZE, avoid))
+        space.layout().nearest(ink_platform_macos::display::cursor(&space)).map(|m| island_window_rect(m, avoid))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -542,11 +576,11 @@ fn cursor_island_rect<R: Runtime>(_app: &AppHandle<R>, avoid: Option<PhysRect>) 
         let wa = m.work_area();
         let work = PhysRect::new(wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32);
         let monitor = ink_domain::geometry::Monitor { id: 0, work, bounds: work, scale: m.scale_factor(), primary: false };
-        Some(monitor.island_rect(ISLAND_SIZE, avoid))
+        Some(island_window_rect(&monitor, avoid))
     }
 }
 
-fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, capture_mode: bool) {
+fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_open: bool) {
     let gen = app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
     #[cfg(windows)]
     {
@@ -566,8 +600,8 @@ fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, capture
     if let Some(w) = app.get_webview_window(ISLAND) {
         place_island(&w, target);
     }
-    // 고르는 동안에는 범위를 오래 손보더라도 섬을 유지한다. 종료 알림에서 거둔다.
-    if capture_mode {
+    // 모드 섬이 떠 있는 동안에는 범위를 오래 손보거나 판서·녹화·확대 중이라도 섬을 유지한다. 종료 알림에서 거둔다.
+    if keep_open {
         return;
     }
     let app = app.clone();
@@ -2449,6 +2483,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
             tray_tooltip: Mutex::new(None),
             last_lang: Mutex::new(None),
             capture_island_rect: Mutex::new(None),
+            mode_island_active: AtomicBool::new(false),
         }),
         screen,
         windows,
@@ -3200,5 +3235,56 @@ mod tests {
                 "main thread dropped task".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn g4f_공통_섬_위_여백은_모든_모니터에서_본체_윗변이_작업영역_위_14논리px() {
+        use ink_domain::geometry::Monitor;
+        // Windows 4K 200%
+        let m_4k = Monitor { id: 0, bounds: PhysRect::new(0, 0, 3840, 2160), work: PhysRect::new(0, 0, 3840, 2064), scale: 2.0, primary: true };
+        let r_4k = island_window_rect(&m_4k, None);
+        assert_eq!(r_4k, PhysRect::new(1360, 0, 1120, 200));
+        assert_eq!(island_body_top_y(&m_4k, r_4k), 28);
+
+        // Windows FHD 100% (오른쪽 모니터)
+        let m_fhd = Monitor { id: 1, bounds: PhysRect::new(3840, 0, 1920, 1080), work: PhysRect::new(3840, 0, 1920, 1032), scale: 1.0, primary: false };
+        let r_fhd = island_window_rect(&m_fhd, None);
+        assert_eq!(r_fhd, PhysRect::new(4520, 0, 560, 100));
+        assert_eq!(island_body_top_y(&m_fhd, r_fhd), 14);
+
+        // Windows 150%
+        let m_150 = Monitor { id: 0, bounds: PhysRect::new(0, 0, 2880, 1800), work: PhysRect::new(0, 0, 2880, 1728), scale: 1.5, primary: true };
+        let r_150 = island_window_rect(&m_150, None);
+        assert_eq!(r_150.y, 0);
+        assert_eq!(island_body_top_y(&m_150, r_150), 21);
+
+        // macOS Retina 2x (메뉴 막대 37pt = 74px)
+        let m_mac2 = Monitor { id: 0, bounds: PhysRect::new(0, 0, 3024, 1964), work: PhysRect::new(0, 74, 3024, 1890), scale: 2.0, primary: true };
+        let r_mac2 = island_window_rect(&m_mac2, None);
+        assert_eq!(r_mac2.y, 74);
+        assert_eq!(island_body_top_y(&m_mac2, r_mac2), 102);
+
+        // macOS 1x (메뉴 막대 25pt)
+        let m_mac1 = Monitor { id: 1, bounds: PhysRect::new(3024, 0, 1920, 1080), work: PhysRect::new(3024, 25, 1920, 1055), scale: 1.0, primary: false };
+        let r_mac1 = island_window_rect(&m_mac1, None);
+        assert_eq!(r_mac1.y, 25);
+        assert_eq!(island_body_top_y(&m_mac1, r_mac1), 39);
+
+        // 상단 겹침 시 작업 영역 아래로 회피
+        let r_avoid = island_window_rect(&m_4k, Some(PhysRect::new(1280, 20, 820, 320)));
+        assert_eq!(r_avoid, PhysRect::new(1360, 2064 - 200, 1120, 200));
+        // 안 겹치면 상단 유지
+        let r_keep = island_window_rect(&m_4k, Some(PhysRect::new(1280, 240, 820, 320)));
+        assert_eq!(r_keep, r_4k);
+    }
+
+    #[test]
+    fn g4f_모드_섬은_8초_안전_숨김을_걸지_않는다() {
+        assert!(!should_schedule_island_fallback(IslandKind::Mode, true));
+        assert!(!should_schedule_island_fallback(IslandKind::Result, true));
+        assert!(should_schedule_island_fallback(IslandKind::Result, false));
+        assert!(should_schedule_island_fallback(IslandKind::Info, false));
+        assert!(should_schedule_island_fallback(IslandKind::Problem, false));
+        assert!(should_schedule_island_fallback(IslandKind::Off, false));
     }
 }

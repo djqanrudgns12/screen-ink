@@ -143,6 +143,52 @@ export function estimateTopIslandRect(viewportW, { width = 320, height = 40, top
 }
 
 /**
+ * 판서 섬 커서 회피 여부.
+ * 단추([바꾸기]·[되돌리기])가 있으면 피하지 않고, 명시값이나 호스트 자체 회피가 참일 때(팔레트 펼침 제외) 물러난다.
+ * @param {{ explicitAvoid?: boolean, localAvoid?: boolean, hasAction?: boolean, paletteExpanded?: boolean }} [opts]
+ */
+export function resolveDrawIslandAvoid({
+  explicitAvoid = undefined,
+  localAvoid = false,
+  hasAction = false,
+  paletteExpanded = false,
+} = {}) {
+  if (hasAction) return false;
+  if (explicitAvoid) return true;
+  if (paletteExpanded) return false;
+  return Boolean(localAvoid);
+}
+
+/**
+ * 모드 섬 이벤트(`avoid: false`)를 받으면 호스트 쪽에 남았을 수 있는 `localAvoid`를 비운다.
+ * @param {any} island
+ */
+export function shouldClearLocalAvoidOnIslandEvent(island) {
+  return Boolean(island && island.kind === 'mode' && island.avoid === false);
+}
+
+/**
+ * `pointerout` 이벤트가 뷰포트 밖으로 나가는 경우(`relatedTarget == null`)인지 판정한다.
+ * (`window.pointerleave`는 버블링하지 않아 창 이탈 시 발화하지 않는다.)
+ * @param {{ relatedTarget?: any } | null | undefined} event
+ */
+export function isPointerLeavingViewport(event) {
+  return Boolean(event && event.relatedTarget == null);
+}
+
+/**
+ * 오버레이를 떠날 때 상단 섬 영역 위에서 발생한 이탈(섬 창 진입 중 레이스)이면 회피 상태를 유지하고,
+ * 그 밖의 화면 바깥·아래쪽 이탈이면 즉시 회피를 푼다.
+ * @param {{ x: number, y: number } | null | undefined} cursor
+ * @param {number} viewportW
+ */
+export function shouldClearAvoidOnOverlayLeave(cursor, viewportW) {
+  const topRect = estimateTopIslandRect(viewportW);
+  if (!topRect || !cursor || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y)) return true;
+  return !shouldAvoidIsland(cursor, topRect, ISLAND_AVOID_MARGIN_PX);
+}
+
+/**
  * 칠판 섬 문구("칠판 · 흰색 · 1 / 1")용 구분점 배치 계산.
  * text가 "칠판 · 흰색"(Rust/fake)이든 text="칠판"+detail="흰색"(미리보기)이든 중복 없이 잇는다.
  * @param {{ text?: string, detail?: string, value?: string }} opts

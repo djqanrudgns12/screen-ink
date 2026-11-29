@@ -17,6 +17,10 @@ export const ISLAND_DURATIONS = {
 
 export const HINT_MAX_AUTO_SHOW = 3;
 
+export const ISLAND_SINGLE_LINE_MIN_HEIGHT = 40;
+export const ISLAND_MAX_WIDTH = 520;
+export const ISLAND_TOP_OFFSET_PX = 14;
+
 /** 섬 늘기·줄기 스프링 규격(10-design-system.md §6). */
 export const ISLAND_SPRING = Object.freeze({
   stiffness: 0.22,
@@ -362,4 +366,87 @@ export function shouldOmitButtonKeys({
   if (overflow) return true;
   const actionCount = (button ? 1 : 0) + (secondaryButton ? 1 : 0) + (chip ? 1 : 0);
   return actionCount >= 3;
+}
+
+/**
+ * 결과 섬 한 줄 폭 추정치(논리 CSS px) — 520px 상한 및 메타 줄바꿈 방지 검증용.
+ * @param {string} str
+ * @param {boolean} mono
+ */
+function estimateLabelWidth(str, mono = false) {
+  let w = 0;
+  for (const ch of String(str ?? '')) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0xac00 && code <= 0xd7af) w += 11.2;
+    else if (mono) w += 6.6;
+    else if (ch === ' ') w += 3.2;
+    else if (ch === '·') w += 4.5;
+    else w += 6.0;
+  }
+  return w;
+}
+
+/**
+ * 복사 결과 섬(`data-result-card="true"`)의 전체 추정 폭과 메타 가용 폭을 계산한다.
+ * @param {{
+ *   title?: string,
+ *   value?: string,
+ *   detail?: string,
+ *   hasThumb?: boolean,
+ *   button?: { label: string, key?: string } | null,
+ *   secondaryButton?: { label: string, key?: string } | null,
+ *   chip?: { label: string } | null,
+ *   omitButtonKeys?: boolean,
+ * }} opts
+ */
+export function estimateResultIslandWidth({
+  title = '복사했어요',
+  value = '',
+  detail = '',
+  hasThumb = true,
+  button = null,
+  secondaryButton = null,
+  chip = null,
+  omitButtonKeys = false,
+} = {}) {
+  const padX = hasThumb ? 16 : 21; // 8+8 or 12+9
+  const thumbW = hasThumb ? 56 : 0;
+  const gap = 6;
+  const checkIcon = 14 + 6;
+  const titleW = checkIcon + estimateLabelWidth(title, false) * 1.15;
+  const metaText = [value, detail].filter(Boolean).join(' · ');
+  const valueW = value ? estimateLabelWidth(value, true) : 0;
+  const sepAndDetailW =
+    value && detail
+      ? estimateLabelWidth(' · ', false) + estimateLabelWidth(detail, false)
+      : detail
+        ? estimateLabelWidth(detail, false)
+        : 0;
+  const metaW = valueW + sepAndDetailW;
+  const bodyW = Math.max(titleW, metaW);
+
+  const btnW = (b) => {
+    if (!b) return 0;
+    const keyW = b.key && !omitButtonKeys ? 5 + estimateLabelWidth(b.key, true) * 0.9 : 0;
+    return 18 + estimateLabelWidth(b.label, false) * 1.08 + keyW;
+  };
+  const chipW = chip ? 16 + 10 + 5 + estimateLabelWidth(chip.label, true) : 0;
+
+  const items = [
+    ...(hasThumb ? [thumbW] : []),
+    bodyW,
+    ...(button ? [btnW(button)] : []),
+    ...(secondaryButton ? [btnW(secondaryButton)] : []),
+    ...(chip ? [chipW] : []),
+  ];
+  const totalWidth = Math.ceil(padX + items.reduce((a, b) => a + b, 0) + Math.max(0, items.length - 1) * gap);
+  const fixedItemsW = totalWidth - Math.ceil(bodyW);
+  const availableBodyW = ISLAND_MAX_WIDTH - fixedItemsW;
+  return {
+    totalWidth,
+    metaWidth: Math.ceil(metaW),
+    availableBodyWidth: Math.floor(availableBodyW),
+    fitsInMaxWidth: totalWidth <= ISLAND_MAX_WIDTH && metaW <= availableBodyW,
+    metaText,
+  };
 }

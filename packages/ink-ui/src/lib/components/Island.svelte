@@ -88,6 +88,8 @@
   let thumbFailed = $state(false);
   /** @type {HTMLDivElement | null} */
   let islandEl = $state(null);
+  /** @type {HTMLSpanElement | null} */
+  let metaEl = $state(null);
   let overflowDetected = $state(false);
   let paletteHovered = $state(false);
   let paletteTransient = $state(false);
@@ -152,9 +154,12 @@
   });
   $effect(() => {
     const el = islandEl;
+    const meta = metaEl;
     if (!el) return;
     const checkOverflow = () => {
-      if (!overflowDetected && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1) {
+      const islandOverflow = el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1;
+      const metaOverflow = Boolean(meta && meta.clientWidth > 0 && meta.scrollWidth > meta.clientWidth + 1);
+      if (!overflowDetected && (islandOverflow || metaOverflow)) {
         overflowDetected = true;
       }
     };
@@ -162,6 +167,7 @@
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(checkOverflow);
     ro.observe(el);
+    if (meta) ro.observe(meta);
     return () => ro.disconnect();
   });
 
@@ -175,7 +181,6 @@
   let hasThumb = $derived(Boolean(thumbnail || (thumbUrl && !thumbFailed)));
   let pathItems = $derived(formatCapturePath(path, level));
   let isResultCard = $derived(variant === 'result' && Boolean(detail));
-  let resultMeta = $derived([value, detail].filter(Boolean).join(' · '));
   let chipHex = $derived(chip ? (extractHexColor(chip.hex) ?? extractHexColor(chip.label)) : null);
   let omitButtonKeys = $derived(
     shouldOmitButtonKeys({ button, secondaryButton, chip, overflow: overflowDetected }),
@@ -240,8 +245,10 @@
           </span>
           <strong>{text}</strong>
         </span>
-        {#if resultMeta}
-          <span class="ink-island-result-meta ink-mono">{resultMeta}</span>
+        {#if value || detail}
+          <span class="ink-island-result-meta" bind:this={metaEl}>
+            {#if value}<span class="ink-mono">{value}</span>{/if}{#if value && detail}{' · '}{/if}{#if detail}{detail}{/if}
+          </span>
         {/if}
       </div>
     {:else}
@@ -493,7 +500,7 @@
     flex-direction: column;
     gap: 8px;
     max-width: 520px;
-    min-height: 38px;
+    min-height: 40px;
     padding: 0 14px;
     box-sizing: border-box;
     border-radius: var(--ink-r-island);
@@ -547,7 +554,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 38px;
+    min-height: 40px;
     min-width: 0;
     max-width: 100%;
   }
@@ -620,9 +627,9 @@
     line-height: 1.3;
     color: var(--ink-island-sub);
     min-width: 0;
-    white-space: normal;
-    word-break: keep-all;
-    overflow-wrap: break-word;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .ink-island-path {
