@@ -565,3 +565,45 @@ fn 판서와_실시간_확대는_서로_끝내고_전환() {
     s.draw_finish(finish(board, 2));
     assert_eq!(s.kept_ink().unwrap().document, doc(2), "늦은 끝으로 보관");
 }
+
+#[test]
+fn 내보내기_오류_알림은_복사와_저장_문제_섬을_띄운다() {
+    let w = FakeWorld::new();
+    {
+        let mut scr = w.screen.0.lock().unwrap();
+        scr.layout.monitors[0].bounds = PhysRect::new(0, 0, 4, 2);
+        scr.layout.monitors[0].work = PhysRect::new(0, 0, 4, 2);
+        scr.cursor = PhysPoint { x: 1, y: 1 };
+    }
+    let mut s = service(&w);
+    s.on_hotkey("draw");
+    let session = session_of(&s);
+    let rgba = vec![1u8; 4 * 2 * 4];
+
+    // 1. 예약 직후 작업 스레드 패닉·준비 실패 시 티켓 기반 완료 경로가 문제 섬을 띄운다.
+    let t_copy = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), rgba.len()).unwrap();
+    let res_copy = s.complete_draw_export_copy(&t_copy, (0, 0, Vec::new()), Err("worker panicked".into()));
+    assert!(!res_copy.ok);
+    assert_eq!((w.last_island().unwrap().kind, last_text(&w)), (IslandKind::Problem, "복사하지 못했어요".to_string()));
+
+    let t_save = s.begin_draw_export(export(ExportAction::Save, 4, 2, Some(session)), rgba.len()).unwrap();
+    let res_save = s.complete_draw_export_save(&t_save, (0, 0, Vec::new()), Err("worker panicked".into()));
+    assert!(!res_save.ok);
+    assert_eq!((w.last_island().unwrap().kind, last_text(&w)), (IslandKind::Problem, "저장하지 못했어요".to_string()));
+
+    // 2. 더 새 복사에 밀린 뒤 늦게 실패한 작업은 문제 섬을 덮어쓰지 않는다.
+    let t_old = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), rgba.len()).unwrap();
+    let t_new = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), rgba.len()).unwrap();
+    let prep_new = prepare_draw_export(t_new.meta, rgba).unwrap();
+    assert!(s.finish_draw_export(&t_new, prep_new).ok);
+    assert_eq!((w.last_island().unwrap().kind, last_text(&w)), (IslandKind::Result, "복사했어요".to_string()));
+    let late_fail = s.complete_draw_export_copy(&t_old, (0, 0, Vec::new()), Err("worker panicked".into()));
+    assert_eq!(late_fail.error.as_deref(), Some("superseded"));
+    assert_eq!((w.last_island().unwrap().kind, last_text(&w)), (IslandKind::Result, "복사했어요".to_string()));
+
+    // 3. 티켓 발급 전(begin_draw_export 디스패치 실패 등)에도 직접 문제 섬을 띄울 수 있다.
+    let direct_copy = s.notify_draw_export_error(ExportAction::Copy, "main thread dropped");
+    assert_eq!((direct_copy.ok, w.last_island().unwrap().kind, last_text(&w)), (false, IslandKind::Problem, "복사하지 못했어요".to_string()));
+    let direct_save = s.notify_draw_export_error(ExportAction::Save, "main thread dropped");
+    assert_eq!((direct_save.ok, w.last_island().unwrap().kind, last_text(&w)), (false, IslandKind::Problem, "저장하지 못했어요".to_string()));
+}

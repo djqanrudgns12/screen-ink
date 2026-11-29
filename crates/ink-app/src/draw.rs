@@ -1038,6 +1038,22 @@ impl InkService {
         DrawExported { ok, name, error: (!ok).then(|| "save failed".to_string()) }
     }
 
+    /// 티켓 발급 전·외부 경로 오류에서도 복사/저장 문제 섬을 띄운다.
+    pub fn notify_draw_export_error(&mut self, action: ExportAction, err: &str) -> DrawExported {
+        match action {
+            ExportAction::Copy => {
+                log::warn!("clipboard: {err}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                DrawExported::fail("clipboard")
+            }
+            ExportAction::Save => {
+                log::warn!("save failed: {err}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+                DrawExported::fail("save failed")
+            }
+        }
+    }
+
     /// 포트 기반 반영(동기/시험용): 준비된 픽셀을 서비스의 `Clipboard`/`FileSink` 포트로 내보낸다.
     pub fn finish_draw_export(&mut self, ticket: &DrawExportTicket, prepared: PreparedDrawExport) -> DrawExported {
         if let Err(e) = self.draw_export_valid(ticket) {

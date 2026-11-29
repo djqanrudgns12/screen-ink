@@ -989,51 +989,135 @@ fn run_export_blocking(
     }
 }
 
-/// 준비된 클립보드 이미지를 메인 스레드에서 등록한다. 잠겨 있으면 메인 스레드에서 쉬지 않고 작업 스레드에서 50 ms 대기 후 최대 3회 재시도한다.
-async fn finish_prepared_copy<R: Runtime>(
-    app: &AppHandle<R>,
-    ticket: ink_app::DrawExportTicket,
-    thumb: (u32, u32, Vec<u8>),
-    mut prepared: adapters::PreparedClipboardImage,
-) -> Result<ink_app::DrawExported, String> {
-    for attempt in 0..4 {
-        let t = ticket.clone();
-        let (returned, outcome) = on_main_thread(app, move |h| {
-            let valid = h.state::<Ink>().lock().draw_export_valid(&t);
-            if let Err(reason) = valid {
-                return (prepared, Err(adapters::ClipboardPutError::Failed(format!("invalid:{reason}"))));
-            }
-            let res = adapters::try_put_prepared_clipboard(h, &mut prepared);
-            (prepared, res)
-        })
-        .await?;
-        prepared = returned;
+enum CopyAttempt<P> {
+    Done(ink_app::DrawExported),
+    Retry { prepared: P, thumb: (u32, u32, Vec<u8>) },
+}
 
-        match outcome {
-            Ok(()) => {
-                let t = ticket.clone();
-                return on_main_thread(app, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&t, thumb, Ok(()))).await;
-            }
-            Err(adapters::ClipboardPutError::Busy) if attempt < 3 => {
-                let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
-            }
-            Err(adapters::ClipboardPutError::Busy) => {
-                let t = ticket.clone();
-                return on_main_thread(app, move |h| {
-                    h.state::<Ink>().lock().complete_draw_export_copy(&t, thumb, Err("clipboard busy".into()))
-                })
-                .await;
-            }
-            Err(adapters::ClipboardPutError::Failed(msg)) => {
-                if let Some(reason) = msg.strip_prefix("invalid:") {
-                    return Ok(ink_app::DrawExported::fail(reason));
-                }
-                let t = ticket.clone();
-                return on_main_thread(app, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&t, thumb, Err(msg))).await;
+fn run_copy_attempt_on_main<P>(
+    attempt: usize,
+    valid: Result<(), &'static str>,
+    mut prepared: P,
+    thumb: (u32, u32, Vec<u8>),
+    try_put: impl FnOnce(&mut P) -> Result<(), adapters::ClipboardPutError>,
+    complete: impl FnOnce((u32, u32, Vec<u8>), Result<(), String>) -> ink_app::DrawExported,
+) -> CopyAttempt<P> {
+    if let Err(reason) = valid {
+        return CopyAttempt::Done(ink_app::DrawExported::fail(reason));
+    }
+    match try_put(&mut prepared) {
+        Ok(()) => CopyAttempt::Done(complete(thumb, Ok(()))),
+        Err(adapters::ClipboardPutError::Busy) if attempt < 3 => CopyAttempt::Retry { prepared, thumb },
+        Err(adapters::ClipboardPutError::Busy) => CopyAttempt::Done(complete(thumb, Err("clipboard busy".into()))),
+        Err(adapters::ClipboardPutError::Failed(msg)) => CopyAttempt::Done(complete(thumb, Err(msg))),
+    }
+}
+
+async fn drive_prepared_copy<P, M, MFut, S, SFut>(
+    mut prepared: P,
+    mut thumb: (u32, u32, Vec<u8>),
+    mut on_main: M,
+    mut sleep: S,
+) -> Result<ink_app::DrawExported, String>
+where
+    M: FnMut(usize, P, (u32, u32, Vec<u8>)) -> MFut,
+    MFut: std::future::Future<Output = Result<CopyAttempt<P>, String>>,
+    S: FnMut() -> SFut,
+    SFut: std::future::Future<Output = ()>,
+{
+    for attempt in 0..4 {
+        match on_main(attempt, prepared, thumb).await? {
+            CopyAttempt::Done(exported) => return Ok(exported),
+            CopyAttempt::Retry { prepared: p, thumb: t } => {
+                prepared = p;
+                thumb = t;
+                sleep().await;
             }
         }
     }
     unreachable!()
+}
+
+/// 준비된 클립보드 이미지를 메인 스레드에서 등록한다.
+/// 성공 또는 비-`Busy` 실패 시 같은 메인 스레드 호출·서비스 잠금 안에서 상태와 섬 알림까지 완료하고, `Busy`일 때만 밖에서 50 ms 대기 후 최대 3회 재시도한다.
+async fn finish_prepared_copy<R: Runtime>(
+    app: &AppHandle<R>,
+    ticket: ink_app::DrawExportTicket,
+    thumb: (u32, u32, Vec<u8>),
+    prepared: adapters::PreparedClipboardImage,
+) -> Result<ink_app::DrawExported, String> {
+    drive_prepared_copy(
+        prepared,
+        thumb,
+        move |attempt, prepared, thumb| {
+            let t = ticket.clone();
+            on_main_thread(app, move |h| {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                run_copy_attempt_on_main(
+                    attempt,
+                    s.draw_export_valid(&t),
+                    prepared,
+                    thumb,
+                    |p| adapters::try_put_prepared_clipboard(h, p),
+                    |thumb, res| s.complete_draw_export_copy(&t, thumb, res),
+                )
+            })
+        },
+        || async {
+            let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+        },
+    )
+    .await
+}
+
+async fn resolve_worker_export_outcome<O, C, CFut, F, FFut>(
+    worker_result: Result<Result<O, &'static str>, String>,
+    on_ready: C,
+    on_failure: F,
+) -> Result<ink_app::DrawExported, String>
+where
+    C: FnOnce(O) -> CFut,
+    CFut: std::future::Future<Output = Result<ink_app::DrawExported, String>>,
+    F: FnOnce(String) -> FFut,
+    FFut: std::future::Future<Output = Result<ink_app::DrawExported, String>>,
+{
+    match worker_result {
+        Ok(Ok(output)) => match on_ready(output).await {
+            Ok(exported) => Ok(exported),
+            Err(err) => on_failure(err).await,
+        },
+        Ok(Err(reason)) => on_failure(reason.to_string()).await,
+        Err(join_err) => on_failure(join_err).await,
+    }
+}
+
+async fn report_draw_export_failure<R: Runtime>(
+    app: &AppHandle<R>,
+    ticket: Option<ink_app::DrawExportTicket>,
+    action: ink_app::ExportAction,
+    reason: String,
+) -> Result<ink_app::DrawExported, String> {
+    let r = reason.clone();
+    match on_main_thread(app, move |h| {
+        let ink = h.state::<Ink>();
+        let mut s = ink.lock();
+        match ticket.as_ref() {
+            Some(t) => match action {
+                ink_app::ExportAction::Copy => s.complete_draw_export_copy(t, (0, 0, Vec::new()), Err(r)),
+                ink_app::ExportAction::Save => s.complete_draw_export_save(t, (0, 0, Vec::new()), Err(r)),
+            },
+            None => s.notify_draw_export_error(action, &r),
+        }
+    })
+    .await
+    {
+        Ok(exported) => Ok(exported),
+        Err(dispatch_err) => {
+            log::error!("draw export failure notification dropped ({reason}): {dispatch_err}");
+            Err(dispatch_err)
+        }
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -1764,30 +1848,37 @@ async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request
     let byte_len = bytes.len();
     let px = bytes.clone();
 
-    let ticket = match on_main_thread(&app, move |h| h.state::<Ink>().lock().begin_draw_export(meta, byte_len)).await? {
-        Ok(t) => t,
-        Err(failed) => return Ok(failed),
+    let ticket = match on_main_thread(&app, move |h| h.state::<Ink>().lock().begin_draw_export(meta, byte_len)).await {
+        Ok(Ok(t)) => t,
+        Ok(Err(failed)) => return Ok(failed),
+        Err(e) => return report_draw_export_failure(&app, None, meta.action, format!("main thread: {e}")).await,
     };
 
     let pictures = (meta.action == ink_app::ExportAction::Save).then(|| adapters::pictures_dir(&app));
     let ticket_for_worker = ticket.clone();
-    let output = match tauri::async_runtime::spawn_blocking(move || run_export_blocking(&ticket_for_worker, px, pictures))
+    let worker_res = tauri::async_runtime::spawn_blocking(move || run_export_blocking(&ticket_for_worker, px, pictures))
         .await
-        .map_err(|e| e.to_string())?
-    {
-        Ok(o) => o,
-        Err(reason) => return Ok(ink_app::DrawExported::fail(reason)),
-    };
+        .map_err(|e| format!("worker panicked: {e}"));
 
-    match output {
-        PreparedExportOutput::Copy { thumb, clipboard: Ok(prepared) } => finish_prepared_copy(&app, ticket, thumb, prepared).await,
-        PreparedExportOutput::Copy { thumb, clipboard: Err(e) } => {
-            on_main_thread(&app, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&ticket, thumb, Err(e))).await
-        }
-        PreparedExportOutput::Save { thumb, saved } => {
-            on_main_thread(&app, move |h| h.state::<Ink>().lock().complete_draw_export_save(&ticket, thumb, saved)).await
-        }
-    }
+    let ticket_for_err = ticket.clone();
+    let app_ready = app.clone();
+    let app_fail = app.clone();
+    resolve_worker_export_outcome(
+        worker_res,
+        move |output| async move {
+            match output {
+                PreparedExportOutput::Copy { thumb, clipboard: Ok(prepared) } => finish_prepared_copy(&app_ready, ticket, thumb, prepared).await,
+                PreparedExportOutput::Copy { thumb, clipboard: Err(e) } => {
+                    on_main_thread(&app_ready, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&ticket, thumb, Err(e))).await
+                }
+                PreparedExportOutput::Save { thumb, saved } => {
+                    on_main_thread(&app_ready, move |h| h.state::<Ink>().lock().complete_draw_export_save(&ticket, thumb, saved)).await
+                }
+            }
+        },
+        move |reason| async move { report_draw_export_failure(&app_fail, Some(ticket_for_err), meta.action, reason).await },
+    )
+    .await
 }
 
 /// 판서 섬 한 줄 갱신(색·도구·굵기·배율·쪽·안내).
@@ -2857,5 +2948,247 @@ mod tests {
         push_one(Some(r3));
         assert_eq!(scheduled.load(Ordering::SeqCst), 2);
         assert_eq!(queue.take(), Some(Some(r3)));
+    }
+
+    #[test]
+    fn p2_복사_등록과_상태_반영은_성공과_즉시_실패에서_메인_스레드를_한_번만_탄다() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. 성공 시: on_main 1회, sleep 0회, complete까지 같은 호출 안에서 끝난다.
+        let main_calls = AtomicUsize::new(0);
+        let sleeps = AtomicUsize::new(0);
+        let completed = Mutex::new(Vec::<Result<(), String>>::new());
+        let main_ref = &main_calls;
+        let sleeps_ref = &sleeps;
+        let completed_ref = &completed;
+        let res = tauri::async_runtime::block_on(drive_prepared_copy(
+            7u8,
+            (1, 1, vec![0; 4]),
+            |attempt, prepared, thumb| {
+                main_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(run_copy_attempt_on_main(
+                        attempt,
+                        Ok(()),
+                        prepared,
+                        thumb,
+                        |_| Ok(()),
+                        |_thumb, outcome| {
+                            completed_ref.lock().unwrap().push(outcome);
+                            ink_app::DrawExported { ok: true, name: None, error: None }
+                        },
+                    ))
+                }
+            },
+            || {
+                sleeps_ref.fetch_add(1, Ordering::SeqCst);
+                async {}
+            },
+        ))
+        .unwrap();
+        assert!(res.ok);
+        assert_eq!(main_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(sleeps.load(Ordering::SeqCst), 0);
+        assert_eq!(*completed.lock().unwrap(), vec![Ok(())]);
+
+        // 2. Busy 2회 후 성공: on_main 3회, sleep 2회.
+        let main_calls = AtomicUsize::new(0);
+        let sleeps = AtomicUsize::new(0);
+        let completed = Mutex::new(Vec::<Result<(), String>>::new());
+        let main_ref = &main_calls;
+        let sleeps_ref = &sleeps;
+        let completed_ref = &completed;
+        let res = tauri::async_runtime::block_on(drive_prepared_copy(
+            7u8,
+            (1, 1, vec![0; 4]),
+            |attempt, prepared, thumb| {
+                let n = main_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(run_copy_attempt_on_main(
+                        attempt,
+                        Ok(()),
+                        prepared,
+                        thumb,
+                        |_| if n < 2 { Err(adapters::ClipboardPutError::Busy) } else { Ok(()) },
+                        |_thumb, outcome| {
+                            completed_ref.lock().unwrap().push(outcome);
+                            ink_app::DrawExported { ok: true, name: None, error: None }
+                        },
+                    ))
+                }
+            },
+            || {
+                sleeps_ref.fetch_add(1, Ordering::SeqCst);
+                async {}
+            },
+        ))
+        .unwrap();
+        assert!(res.ok);
+        assert_eq!(main_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(sleeps.load(Ordering::SeqCst), 2);
+        assert_eq!(*completed.lock().unwrap(), vec![Ok(())]);
+
+        // 3. Busy 4회 소진: on_main 4회, sleep 3회 후 오류 완료.
+        let main_calls = AtomicUsize::new(0);
+        let sleeps = AtomicUsize::new(0);
+        let completed = Mutex::new(Vec::<Result<(), String>>::new());
+        let main_ref = &main_calls;
+        let sleeps_ref = &sleeps;
+        let completed_ref = &completed;
+        let res = tauri::async_runtime::block_on(drive_prepared_copy(
+            7u8,
+            (1, 1, vec![0; 4]),
+            |attempt, prepared, thumb| {
+                main_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(run_copy_attempt_on_main(
+                        attempt,
+                        Ok(()),
+                        prepared,
+                        thumb,
+                        |_| Err(adapters::ClipboardPutError::Busy),
+                        |_thumb, outcome| {
+                            completed_ref.lock().unwrap().push(outcome);
+                            ink_app::DrawExported::fail("clipboard")
+                        },
+                    ))
+                }
+            },
+            || {
+                sleeps_ref.fetch_add(1, Ordering::SeqCst);
+                async {}
+            },
+        ))
+        .unwrap();
+        assert!(!res.ok);
+        assert_eq!(main_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(sleeps.load(Ordering::SeqCst), 3);
+        assert_eq!(*completed.lock().unwrap(), vec![Err("clipboard busy".to_string())]);
+
+        // 4. 비-Busy 실패는 재시도 없이 같은 on_main에서 즉시 오류 완료.
+        let main_calls = AtomicUsize::new(0);
+        let sleeps = AtomicUsize::new(0);
+        let completed = Mutex::new(Vec::<Result<(), String>>::new());
+        let main_ref = &main_calls;
+        let sleeps_ref = &sleeps;
+        let completed_ref = &completed;
+        let res = tauri::async_runtime::block_on(drive_prepared_copy(
+            7u8,
+            (1, 1, vec![0; 4]),
+            |attempt, prepared, thumb| {
+                main_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(run_copy_attempt_on_main(
+                        attempt,
+                        Ok(()),
+                        prepared,
+                        thumb,
+                        |_| Err(adapters::ClipboardPutError::Failed("refused".into())),
+                        |_thumb, outcome| {
+                            completed_ref.lock().unwrap().push(outcome);
+                            ink_app::DrawExported::fail("clipboard")
+                        },
+                    ))
+                }
+            },
+            || {
+                sleeps_ref.fetch_add(1, Ordering::SeqCst);
+                async {}
+            },
+        ))
+        .unwrap();
+        assert!(!res.ok);
+        assert_eq!(main_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(sleeps.load(Ordering::SeqCst), 0);
+        assert_eq!(*completed.lock().unwrap(), vec![Err("refused".to_string())]);
+
+        // 5. superseded 시 try_put·complete를 부르지 않고 즉시 거절한다.
+        let main_calls = AtomicUsize::new(0);
+        let put_calls = AtomicUsize::new(0);
+        let complete_calls = AtomicUsize::new(0);
+        let main_ref = &main_calls;
+        let put_ref = &put_calls;
+        let complete_ref = &complete_calls;
+        let res = tauri::async_runtime::block_on(drive_prepared_copy(
+            7u8,
+            (1, 1, vec![0; 4]),
+            |attempt, prepared, thumb| {
+                main_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(run_copy_attempt_on_main(
+                        attempt,
+                        Err("superseded"),
+                        prepared,
+                        thumb,
+                        |_| {
+                            put_ref.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                        |_thumb, _outcome| {
+                            complete_ref.fetch_add(1, Ordering::SeqCst);
+                            ink_app::DrawExported { ok: true, name: None, error: None }
+                        },
+                    ))
+                }
+            },
+            || async {},
+        ))
+        .unwrap();
+        assert!(!res.ok);
+        assert_eq!(res.error.as_deref(), Some("superseded"));
+        assert_eq!(main_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(put_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(complete_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn p1_판서_내보내기_패닉과_준비_실패와_디스패치_실패는_실패_알림_경로를_탄다() {
+        let reported = Mutex::new(Vec::<String>::new());
+        let rep_ref = &reported;
+
+        // 1. 작업 스레드 패닉(JoinError)
+        let r1 = tauri::async_runtime::block_on(resolve_worker_export_outcome(
+            Err("worker panicked".to_string()),
+            |_out: ()| async { Ok(ink_app::DrawExported { ok: true, name: None, error: None }) },
+            |reason| async move {
+                rep_ref.lock().unwrap().push(reason);
+                Ok(ink_app::DrawExported::fail("clipboard"))
+            },
+        ))
+        .unwrap();
+        assert!(!r1.ok);
+
+        // 2. 준비 실패(prepare_draw_export 오류)
+        let r2 = tauri::async_runtime::block_on(resolve_worker_export_outcome::<(), _, _, _, _>(
+            Ok(Err("size mismatch")),
+            |_out| async { Ok(ink_app::DrawExported { ok: true, name: None, error: None }) },
+            |reason| async move {
+                rep_ref.lock().unwrap().push(reason);
+                Ok(ink_app::DrawExported::fail("clipboard"))
+            },
+        ))
+        .unwrap();
+        assert!(!r2.ok);
+
+        // 3. 완료 단계의 메인 스레드 디스패치 실패
+        let r3 = tauri::async_runtime::block_on(resolve_worker_export_outcome(
+            Ok(Ok(())),
+            |_| async { Err("main thread dropped task".to_string()) },
+            |reason| async move {
+                rep_ref.lock().unwrap().push(reason);
+                Ok(ink_app::DrawExported::fail("save failed"))
+            },
+        ))
+        .unwrap();
+        assert!(!r3.ok);
+
+        assert_eq!(
+            *reported.lock().unwrap(),
+            vec![
+                "worker panicked".to_string(),
+                "size mismatch".to_string(),
+                "main thread dropped task".to_string(),
+            ]
+        );
     }
 }
