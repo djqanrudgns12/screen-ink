@@ -125,3 +125,20 @@ DIB는 모두 24비트, 24,883,240바이트(23.7305 MiB)였다.
 
 - **원인 가설**: `overlay ready`(120 ms)는 관문(≤ 150 ms)을 통과했으나, 60분간 `MemoryUsageTargetLevel = Low` 상태로 식은 오버레이 웹뷰(`웹뷰 준비 192 ms`)가 처음 표시·합성되고 투명 입력 창이 첫 이동을 처리하기까지(`73.37 ms`) 일회성 웜업 지연이 발생했다. 이어진 FHD(27.9 ms)와 4K/FHD 20회 반복(p95 28.9 / 25.6 ms)은 즉시 30 ms 이하로 회복됐으므로 구조적 회귀는 아니다.
 - **다음 일감 제안**: 현재 관문(`overlay ready ≤ 150 ms`, 검은 화면 0회)은 통과했으므로 별도 코드 변경 없이 현 상태 유지. 필요 시 `Low` 복귀 직후 투명 입력 창 우선 표시/입력 큐 웜업 점검을 추후 과제로 남긴다.
+
+### 고침(G3b) — 판서 복사·저장 작업 스레드 분리 (`a9654f9`)
+
+- **바꾼 구조**: `crates/tauri-plugin-screen-ink/src/lib.rs`의 `draw_export`를 `async` Tauri 명령으로 바꾸어, 무거운 순수 계산·인코딩·I/O를 `tauri::async_runtime::spawn_blocking` 작업 스레드로 내렸다. (`Ink` 서비스 잠금은 기존 불변식대로 `run_on_main_thread`를 통해서만 메인 스레드에서 접근한다.)
+  - **메인 스레드에 남은 일**:
+    1. **1차 검증 및 예약(`InkService::begin_draw_export`)**: 현재 판서 모드·세션 번호·모니터 물리 크기·바이트 수 검증, 단조 증가 `seq` 발급(`Copy` 시 `latest_copy_seq` 갱신), 저장 파일 이름·폴더 예약(`next_save_target`).
+    2. **2차 반영(`draw_export_valid` + OS 클립보드 등록 + 섬 알림)**: 세션 유지 및 최신 복사 순서(`seq >= latest_copy_seq`) 재확인 뒤, 이미 준비된 클립보드 핸들 등록(`try_put_prepared_clipboard`, Windows는 `OpenClipboard` 잠금 시 `sleep` 없이 즉시 `Busy` 반환 → 작업 스레드에서 50 ms 대기 후 최대 3회 재시도)과 `complete_draw_export_copy` / `complete_draw_export_save`로 썸네일·결과 섬을 갱신.
+  - **작업 스레드로 옮긴 일**:
+    - 33 MB raw 바이트 복제, `prepare_draw_export`(RGBA→BGRA 변환 및 160×96 썸네일 생성)
+    - 복사(`Copy`): `adapters::encode_png`, Windows `dib24` 변환 + `GlobalAlloc`·복사(`PreparedImage`) / macOS `tiff_from_bgra`
+    - 저장(`Save`): `adapters::encode_png` 및 디스크 `save_png_bytes`
+- **커밋 해시**: `a9654f9dbe24c47f7bfa7edd85242764a4c722e7` (`a9654f9`)
+- **검사 결과**:
+  - `cargo test -p ink-app -p ink-platform-fake -p tauri-plugin-screen-ink -p ink-platform-macos -- --test-threads=1`: 223 passed, 0 failed, 5 ignored (`tests/draw.rs` 14/14 통과 — 크기·세션 불일치 거절, 동기/분리 경로 복사 바이트 일치, 연속 복사 시 늦은 앞 작업 `superseded` 처리, 판서 종료 후 늦은 저장 거절 검증 포함; macOS `ink-platform-macos` `clipboard` 단위 시험 2/2 통과)
+  - `cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings`: 통과(경고 0)
+  - `sh scripts/check-windows.sh` (`x86_64-pc-windows-msvc` 대상 `check` + `clippy --all-targets -- -D warnings`): 통과(경고 0)
+- **Windows 다시 재기**: 실기 재측정은 **W31(`W31-win-export-remeasure`)** 에서 진행한다. (이 시점에서는 코드와 맥/교차 검사만 완료했으며, Windows 실측은 미실행이다.)
