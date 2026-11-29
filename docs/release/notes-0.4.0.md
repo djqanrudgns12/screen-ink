@@ -58,6 +58,7 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
 - **확대 후광**: 커서 중심과 1 물리 px 안으로 맞습니다(맥·Windows).
 - **창 녹화**: 4K 화면에서 고른 창이 범위 녹화로 바뀌던 것을 고쳐, 창을 옮기거나 크기를 바꿔도 따라갑니다.
 - **작은 녹화 파일 크기**: 1 MB 아래는 KB로 보입니다.
+- **섬 둘레 클릭 통과**: 섬 본체 밖 투명한 자리는 아래 창이 클릭을 받고, 판서·캡처·확대 중에는 섬 자리에서도 획을 긋거나 범위를 끌 수 있습니다.
 - **붙여 넣기**: PowerPoint·한글에 붙인 그림이 원본과 크기·색이 같습니다(Windows 실측).
 
 #### Windows 마지막 실기 확인(W36·W38, 2026-11-29)
@@ -108,6 +109,7 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
 - **Zoom halo** stays within 1 physical px of the cursor (Mac and Windows).
 - **Window recording** on a 4K display now records the chosen window and follows it when moved or resized.
 - **Small recordings** show sizes under 1 MB in KB.
+- **Clicks pass around islands**: the transparent area around an island passes clicks to the window below, and you can draw or drag a capture range under the island during draw, capture and zoom.
 - **Paste** into PowerPoint and Hangul keeps exact size and color (measured on Windows).
 
 #### Final Windows Verification (W36·W38, 2026-11-29)
