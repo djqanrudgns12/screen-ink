@@ -1,5 +1,7 @@
 <script>
+  import { onDestroy } from 'svelte';
   import { Spring } from 'svelte/motion';
+  import { createIslandBoundsReporter } from '../models/islandBounds.js';
   import Island from '../components/Island.svelte';
   import { locale, syncLang } from '../i18n/index.svelte.js';
   import {
@@ -50,6 +52,12 @@
   let anchorEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let measureEl = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let bodyEl = $state(null);
+  const reportBounds = createIslandBoundsReporter((bounds) => {
+    client.reportIslandBounds?.(bounds).catch((e) => console.warn('섬 본체 위치 보고 실패', e));
+  });
+  onDestroy(() => reportBounds(null));
   let hasMeasured = $state(false);
   let islandHover = $state(false);
   let drawPaletteExpanded = $state(false);
@@ -364,6 +372,41 @@
       }),
   );
 
+  $effect(() => {
+    if (!client.reportIslandBounds) return;
+    const el = bodyEl;
+    if (!el || isAvoid) {
+      reportBounds(null);
+      return;
+    }
+    const measure = () => reportBounds(el.getBoundingClientRect());
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    window.addEventListener('resize', measure);
+
+    // 비켜 갔던 본체가 돌아오는 동안에는 크기가 같아도 위치가 변한다.
+    let frame = 0;
+    function trackMove() {
+      measure();
+      if (el.getAnimations().some((a) => a.transitionProperty === 'transform' && a.playState === 'running')) {
+        frame = requestAnimationFrame(trackMove);
+      }
+    }
+    function startMove(event) {
+      if (event.target !== el || event.propertyName !== 'transform') return;
+      cancelAnimationFrame(frame);
+      trackMove();
+    }
+    el.addEventListener('transitionrun', startMove);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+      el.removeEventListener('transitionrun', startMove);
+      cancelAnimationFrame(frame);
+    };
+  });
+
   // 4초 무동작 40% 물러남(Rust가 idleDim을 명시하지 않을 때 섬 호스트가 자체 계시)
   $effect(() => {
     void drawActivityNonce;
@@ -390,6 +433,7 @@
     <div class="ink-island-anchor" bind:this={anchorEl}>
       <div
         class="ink-island-morph"
+        bind:this={bodyEl}
         data-muted={mutedSurface ? 'true' : undefined}
         data-idle-dim={isIdleDim ? 'true' : undefined}
         data-avoid={isAvoid ? 'true' : undefined}

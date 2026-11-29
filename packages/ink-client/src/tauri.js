@@ -1,6 +1,6 @@
 // TauriInkClient — 실제 앱. 명령 이름은 tauri-plugin-screen-ink의 `plugin:screen-ink|…`와 1:1.
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import { encodeAnnotatedCommit } from './index.js';
 import { readDrawFrame } from './drawFrame.js';
 import { createEventHub } from './hub.js';
@@ -27,6 +27,7 @@ function exportRequest(action, bytes, meta) {
 export function createTauriClient() {
   /** @type {ReturnType<typeof createEventHub> | null} */
   let hub = null;
+  let boundsDelivery = Promise.resolve();
   return {
     getState: () => cmd('get_state'),
     updateSetting: (path, value) => cmd('update_setting', { path, value }),
@@ -42,6 +43,12 @@ export function createTauriClient() {
     async run(action, id) {
       if (action === 'island.ready' && !(await hub?.islandReady)) return;
       return cmd('run', { action, id });
+    },
+    reportIslandBounds(bounds) {
+      // 스프링이 넓어지는 중에 숨더라도 앞선 보고가 뒤늦게 본체를 되살리지 않도록 순서를 지킨다.
+      const sent = boundsDelivery.then(() => emitTo('ink-island', 'screen-ink://island-bounds', bounds));
+      boundsDelivery = sent.catch(() => {});
+      return sent;
     },
     previewImport: () => cmd('preview_import'),
     applyImport: (path) => cmd('apply_import', { path }),

@@ -9,6 +9,7 @@
 //! 명령(`run`)만 비동기로 두고(Windows WebView2 교착 회피) 서비스 일은 메인 스레드로 넘긴다.
 
 mod adapters;
+mod island_hit;
 mod overlay;
 mod pins;
 mod rec_frame;
@@ -187,6 +188,7 @@ struct TauriNotifier<R: Runtime> {
 
 impl<R: Runtime> Notifier for TauriNotifier<R> {
     fn state(&self, state: &InkState) {
+        island_hit::mode(&self.app, state.mode);
         let _ = self.app.emit(EVT_STATE, state);
         // 녹화 범위 꺾쇠 창(단계 6.4) — 녹화 중이면 그 모니터를 덮고, 아니면 숨김
         rec_frame::sync(&self.app, &state.recording);
@@ -612,13 +614,22 @@ fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_op
             if let Some(w) = app.get_webview_window(ISLAND) {
                 if let Ok(h) = w.hwnd() {
                     ink_platform_windows::screen::show_island(h.0 as isize, target);
+                    island_hit::shown(&w);
                 }
             }
         });
     }
     #[cfg(not(windows))]
-    if let Some(w) = app.get_webview_window(ISLAND) {
-        place_island(&w, target);
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if handle.state::<IslandGen>().0.load(Ordering::SeqCst) == gen {
+                if let Some(w) = handle.get_webview_window(ISLAND) {
+                    place_island(&w, target);
+                    island_hit::shown(&w);
+                }
+            }
+        });
     }
     // 모드 섬이 떠 있는 동안에는 범위를 오래 손보거나 판서·녹화·확대 중이라도 섬을 유지한다. 종료 알림에서 거둔다.
     if keep_open {
@@ -627,31 +638,26 @@ fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_op
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(ISLAND_FALLBACK);
-        #[cfg(windows)]
-        hide_windows_island_at(&app, gen);
-        #[cfg(not(windows))]
-        if app.state::<IslandGen>().0.load(Ordering::SeqCst) == gen {
-            if let Some(w) = app.get_webview_window(ISLAND) {
-                let _ = w.hide();
-            }
-        }
+        hide_island_at(&app, gen);
     });
 }
 
-#[cfg(windows)]
-fn hide_windows_island_at<R: Runtime>(app: &AppHandle<R>, generation: u64) {
+fn hide_island_at<R: Runtime>(app: &AppHandle<R>, generation: u64) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if h.state::<IslandGen>().0.load(Ordering::SeqCst) == generation {
             if let Some(window) = h.get_webview_window(ISLAND) {
-                hide_windows_island(&window);
+                hide_island(&window);
             }
         }
     });
 }
 
-#[cfg(windows)]
-fn hide_windows_island<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+fn hide_island<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    island_hit::hidden(window);
+    #[cfg(not(windows))]
+    let _ = window.hide();
+    #[cfg(windows)]
     if let Ok(hwnd) = window.hwnd() {
         ink_platform_windows::events::set_window_shown(hwnd.0 as isize, false);
     }
@@ -718,6 +724,7 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .focused(false)
         .visible(false)
         .build()?;
+    island_hit::install(&island)?;
     #[cfg(windows)]
     // 웹뷰는 한 번 켜 놓고 최상위 창만 Win32로 보이거나 숨긴다. Tauri show는 뒤에 다시 열 때 포커스를 가져간다.
     island.with_webview(|view| unsafe {
@@ -725,8 +732,6 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             log::warn!("섬 웹뷰 표시 준비 실패: {e}");
         }
     })?;
-    #[cfg(not(windows))]
-    let _ = island;
     rec_frame::build(app)?;
     Ok(())
 }
@@ -2142,13 +2147,8 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
         }
         "island.hidden" => {
             log::debug!("island hidden by ui");
-            #[cfg(windows)]
-            {
-                let generation = app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
-                hide_windows_island_at(&app, generation);
-            }
-            #[cfg(not(windows))]
-            hide(ISLAND)
+            let generation = app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
+            hide_island_at(&app, generation);
         }
         "folder.open" => {
             hide(POPOVER);

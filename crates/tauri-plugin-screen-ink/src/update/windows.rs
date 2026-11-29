@@ -108,6 +108,7 @@ fn offer<R: Runtime>(app: &AppHandle<R>, ready: Arc<Ready>) {
         if let Ok(hwnd) = window.hwnd() {
             use ink_platform_windows::screen;
             screen::show_island(hwnd.0 as isize, cursor_island_rect(&h, None));
+            crate::island_hit::shown(&window);
         }
         let _ = h.emit(EVT_ISLAND, event);
         std::thread::spawn(move || {
@@ -121,7 +122,7 @@ fn offer<R: Runtime>(app: &AppHandle<R>, ready: Arc<Ready>) {
                     .compare_exchange(generation, generation + 1, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
-                    crate::hide_windows_island(&window);
+                    crate::hide_island(&window);
                 }
             });
         });
