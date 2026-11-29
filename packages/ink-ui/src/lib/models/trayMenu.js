@@ -197,18 +197,37 @@ export function resolveMenuKeyAction(event, items, currentIndex) {
     return { type: 'noop' };
   }
   const key = event.key ?? '';
-  if (key === 'Escape' && !event.isComposing) {
+  const code = event.code ?? '';
+  if (key === 'Escape' || (code === 'Escape' && isImeKey(event))) {
     return { type: 'close' };
   }
   if (!Array.isArray(items) || items.length === 0) {
     return { type: 'noop' };
   }
   // 입력기가 조합을 끝내는 Enter를 Process로 보내도 현재 메뉴 항목을 실행한다.
-  const physicalEnter = event.code === 'Enter' || event.code === 'NumpadEnter';
+  const physicalEnter = code === 'Enter' || code === 'NumpadEnter';
   const isEnter = key === 'Enter' || (physicalEnter && isImeKey(event));
   if (isEnter || (key === ' ' && !event.isComposing)) {
     const item = items[currentIndex];
     return item && !item.disabled ? { type: 'activate', index: currentIndex } : { type: 'noop' };
+  }
+  if (key === 'ArrowDown' || code === 'ArrowDown') {
+    const idx = stepEnabledIndex(items, currentIndex, 1);
+    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
+  }
+  if (key === 'ArrowUp' || code === 'ArrowUp') {
+    const idx = stepEnabledIndex(items, currentIndex, -1);
+    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
+  }
+  if (key === 'Home' || code === 'Home') {
+    const idx = items.findIndex((it) => it && !it.disabled);
+    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
+  }
+  if (key === 'End' || code === 'End') {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i] && !items[i].disabled) return { type: 'focus', index: i };
+    }
+    return { type: 'noop' };
   }
   const latin = /^[a-z]$/i.test(key);
   if (latin) {
@@ -222,27 +241,33 @@ export function resolveMenuKeyAction(event, items, currentIndex) {
     return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
   }
   if (latin || event.isComposing) return { type: 'noop' };
-  if (key === 'ArrowDown') {
-    const idx = stepEnabledIndex(items, currentIndex, 1);
-    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
-  }
-  if (key === 'ArrowUp') {
-    const idx = stepEnabledIndex(items, currentIndex, -1);
-    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
-  }
-  if (key === 'Home') {
-    const idx = items.findIndex((it) => it && !it.disabled);
-    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
-  }
-  if (key === 'End') {
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      if (items[i] && !items[i].disabled) return { type: 'focus', index: i };
-    }
-    return { type: 'noop' };
-  }
   if (Array.from(key).length === 1 && !/\s/.test(key)) {
     const idx = findTypeaheadIndex(items, currentIndex, key);
     return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
   }
   return { type: 'noop' };
+}
+
+/**
+ * 영구 팝오버 창(`trigger` 없음)에서는 `Escape`로 창을 숨겨도 DOM을 언마운트하지 않는다.
+ * @param {{ hasTrigger: boolean, open: boolean }} params
+ * @returns {{ open: boolean, notifyOpenChange: boolean, shouldResetFocus: boolean }}
+ */
+export function resolvePopoverEscape({ hasTrigger, open }) {
+  if (!hasTrigger) {
+    return { open, notifyOpenChange: false, shouldResetFocus: true };
+  }
+  return { open: false, notifyOpenChange: true, shouldResetFocus: false };
+}
+
+/**
+ * 팝오버 메뉴 바깥에 초점이 있으면 메뉴 컨테이너로 초점을 되돌린다.
+ * @param {{ contains: (node: any) => boolean, focus: (opts?: { preventScroll?: boolean }) => void } | null | undefined} menuEl
+ * @param {any} activeElement
+ * @returns {boolean}
+ */
+export function pullPopoverMenuFocus(menuEl, activeElement) {
+  if (!menuEl || menuEl.contains(activeElement)) return false;
+  menuEl.focus({ preventScroll: true });
+  return true;
 }

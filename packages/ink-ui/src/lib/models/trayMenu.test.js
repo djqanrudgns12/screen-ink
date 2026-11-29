@@ -10,7 +10,9 @@ import {
   findTypeaheadIndex,
   formatElapsed,
   getHangulChoseong,
+  pullPopoverMenuFocus,
   resolveMenuKeyAction,
+  resolvePopoverEscape,
   imeChoseongOf,
   resolveTrayStatus,
 } from './trayMenu.js';
@@ -210,4 +212,61 @@ test('영어 첫 글자와 두벌식 초성에 맞는 활성 항목이 없으면
   const items = [{ label: '영역' }, { label: '설정…', disabled: true }];
   assert.deepEqual(resolveMenuKeyAction({ key: 't', code: 'KeyT' }, items, 0), { type: 'noop' });
   assert.deepEqual(resolveMenuKeyAction({ key: 'g', code: 'KeyG' }, items, 0), { type: 'noop' });
+});
+
+test('C1: trigger 없는 영구 팝오버는 Esc 뒤 다시 열어도 항목과 메뉴 초점이 유지된다', () => {
+  const svelteSource = readFileSync(join(HERE, '..', 'components', 'TrayPopover.svelte'), 'utf8');
+  assert.match(svelteSource, /resolvePopoverEscape\s*\(/, 'TrayPopover.svelte가 resolvePopoverEscape로 trigger 유무에 따른 open 상태를 판단해야 한다');
+  assert.match(svelteSource, /pullPopoverMenuFocus\s*\(/, 'TrayPopover.svelte가 pullPopoverMenuFocus로 다시 열릴 때 초점을 메뉴로 되돌려야 한다');
+
+  assert.deepEqual(
+    resolvePopoverEscape({ hasTrigger: false, open: true }),
+    { open: true, notifyOpenChange: false, shouldResetFocus: true },
+  );
+  assert.deepEqual(
+    resolvePopoverEscape({ hasTrigger: true, open: true }),
+    { open: false, notifyOpenChange: true, shouldResetFocus: false },
+  );
+
+  // Esc → 창 숨김 → 다시 보임(focus) → 메뉴로 초점 이동 및 항목 조작 시뮬레이션
+  const items = [{ label: '영역' }, { label: '창' }];
+  const esc = resolveMenuKeyAction({ key: 'Escape', code: 'Escape' }, items, 0);
+  assert.deepEqual(esc, { type: 'close' });
+  const afterEsc = resolvePopoverEscape({ hasTrigger: false, open: true });
+  assert.equal(afterEsc.open, true);
+
+  let focusedOnMenu = 0;
+  const itemNode = { id: 'item-0' };
+  const menuEl = {
+    contains: (node) => node === menuEl || node === itemNode,
+    focus: () => { focusedOnMenu += 1; },
+  };
+  // 닫힐 때 항목 초점이 풀린 뒤 다시 열려 window focus가 오면 menuEl로 초점이 간다
+  assert.equal(pullPopoverMenuFocus(menuEl, null), true);
+  assert.equal(focusedOnMenu, 1);
+  // 이미 메뉴 안 항목에 초점이 있으면 다시 덮지 않는다
+  assert.equal(pullPopoverMenuFocus(menuEl, itemNode), false);
+  assert.equal(focusedOnMenu, 1);
+  // 메뉴 항목은 그대로 남아 ArrowDown으로 첫 항목 이동 가능
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown', code: 'ArrowDown' }, items, -1), { type: 'focus', index: 0 });
+});
+
+test('C7: 한글 IME 조합 중에도 Escape·방향키·Home·End가 동작한다', () => {
+  const items = [{ label: '영역' }, { label: '창', disabled: true }, { label: '전체' }, { label: '설정…' }];
+
+  for (const ev of [
+    { key: 'Escape', code: 'Escape', isComposing: true },
+    { key: 'Process', code: 'Escape', isComposing: true },
+    { key: 'Process', code: 'Escape', isComposing: false },
+  ]) {
+    assert.deepEqual(resolveMenuKeyAction(ev, items, 0), { type: 'close' });
+  }
+
+  assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown', code: 'ArrowDown', isComposing: true }, items, -1), { type: 'focus', index: 0 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'Process', code: 'ArrowDown', isComposing: true }, items, 0), { type: 'focus', index: 2 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'Process', code: 'ArrowUp', isComposing: true }, items, 0), { type: 'focus', index: 3 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'Process', code: 'Home', isComposing: true }, items, 3), { type: 'focus', index: 0 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'Process', code: 'End', isComposing: true }, items, 0), { type: 'focus', index: 3 });
+  // 일반 조합 문자는 여전히 noop 회귀 없음
+  assert.deepEqual(resolveMenuKeyAction({ key: '영', isComposing: true }, items, 0), { type: 'noop' });
 });

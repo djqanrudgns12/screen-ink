@@ -1,7 +1,7 @@
 <script>
   import { DropdownMenu, Separator } from 'bits-ui';
   import { t } from '../i18n/index.svelte.js';
-  import { resolveMenuKeyAction } from '../models/trayMenu.js';
+  import { pullPopoverMenuFocus, resolveMenuKeyAction, resolvePopoverEscape } from '../models/trayMenu.js';
 
   /**
    * 메뉴 막대 / 작업 표시줄 팝오버 컨테이너(F03 · R2-UI-TRAY · D3).
@@ -42,15 +42,22 @@
     if (!open || !menuEl) return;
     const el = menuEl;
     const pull = () => {
-      if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+      pullPopoverMenuFocus(el, document.activeElement);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) pull();
     };
     pull();
     window.addEventListener('focus', pull);
-    return () => window.removeEventListener('focus', pull);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', pull);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   });
 
   function handleMenuKeydown(e) {
-    if (!menuEl && e.key !== 'Escape') return;
+    if (!menuEl && e.key !== 'Escape' && e.code !== 'Escape') return;
 
     const nodes = menuEl
       ? /** @type {HTMLElement[]} */ (
@@ -79,8 +86,16 @@
 
     if (result.type === 'close') {
       e.preventDefault();
-      open = false;
-      onOpenChange?.(false);
+      const next = resolvePopoverEscape({ hasTrigger: Boolean(trigger), open });
+      open = next.open;
+      if (next.notifyOpenChange) onOpenChange?.(false);
+      if (
+        next.shouldResetFocus &&
+        document.activeElement instanceof HTMLElement &&
+        menuEl?.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
       onClose?.();
     } else if (result.type === 'focus') {
       e.preventDefault();
