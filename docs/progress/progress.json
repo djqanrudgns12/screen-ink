@@ -97,7 +97,7 @@
             { "id": "3f-docs", "title": "시험 문서·자동 정답(RB-01·14) + Win32 시험 앱(RB-04)", "platform": "common", "days": 0.5, "status": "done", "note": "rb14.html·recog-truth·rb04 Win32 시험 앱·병합 도구로 기존 287점·새 장면 96점 뜨기 확인(W29)", "level": "mid", "phase": "P3" },
             { "id": "3f-frozen", "title": "멈춘 시험 앱 RB-20", "platform": "win", "days": 0.2, "status": "done", "note": "W21(3f18355) 원인 = 진입 때 UI 스레드의 4K 픽셀 변환. W23(8aab169)에서 변환·공유 버퍼 쓰기를 일꾼으로 → RB-20 네 모드 100 ms 초과 0/631회, 최대 86.4 ms", "level": "mid", "phase": "P1" },
             { "id": "3f-win-cases", "title": "Windows 사례 뜨기(RB 17종)·기준선", "platform": "win", "days": 0.4, "status": "partial", "note": "Windows 16/17종·21장면·287점 기준선(Top-1 90.9%). RB-13 관리자 권한 창만 사람 승인 필요", "level": "mid", "phase": "P3" },
-            { "id": "3f-snipaste", "title": "Snipaste 대조 하네스·측정·G4 보고서", "platform": "win", "days": 0.4, "status": "done", "note": "W30+W39: 같은 379점에서 슉쇽 Top-1 94.5%(358) vs Snipaste 56.7%(215), PowerPoint·Excel·시작 메뉴 9점 보충(그림은 저장 안 함). RB-06 디스플레이 설정 4점은 시험 창을 따로 띄울 수 없어 남음. D1~D22 재발 0", "level": "mid", "phase": "P3" }
+            { "id": "3f-snipaste", "title": "Snipaste 대조 하네스·측정·G4 보고서", "platform": "win", "days": 0.4, "status": "done", "note": "W30·W39·W44: 같은 383점 전부 대조 — 슉쇽 Top-1 94.3%(361) vs Snipaste 56.4%(216). Snipaste 미적중 중 슉쇽 적중 90% 안팎. D1~D22 재발 0(배율·타일링 등은 사람 몫)", "level": "mid", "phase": "P3" }
           ]
         },
         {
@@ -155,7 +155,7 @@
             { "id": "7.3", "title": "인식 회귀·CI 기준선 고정", "platform": "common", "days": 0.36, "status": "done", "note": "CI windows job에 새 장면 1·2차 Top-1 80% 검사 추가(f1de076), 실행 46243415151 성공. 합성·Windows 실제 16종 사례별 기준선·G3 재생 포함. RB-13 관리자 권한 사례는 사람 몫", "level": "easy", "phase": "P3" },
             { "id": "7.4", "title": "200회 진입·종료(메모리·핸들)", "platform": "win", "days": 0.35, "status": "done", "note": "Windows 캡처·판서·확대 각 200회(W8) 20회 뒤 평탄. 맥(0.3.1) F1→Esc 200회: 진입 p50 54·p95 62 ms, 합산 RSS 20회 1688 → 200회 1773 MiB(+5.0%, 캡처 화면 웹 프로세스 두 개가 회당 약 0.15 MiB) → 쉰 뒤 1606 MiB로 20회 값보다 낮아짐 = 쌓이지 않음", "level": "easy", "phase": "P1" },
             { "id": "7.5", "title": "릴리스 체크리스트(R-NET-2·R-LOG-1 등)", "platform": "win", "days": 0.35, "status": "verify", "note": "점검표 현행화(9f7ee51), 대표 검사(Rust 437·화면 273·클라이언트 37·clippy·check·i18n·progress·Windows 교차) 통과, 맥 update.auto 끔 11분 바깥 연결 0·로그 카나리아 0(MQA3), 맥·Windows 0.4.0 초안 준비. 남은 것: 게시 승인과 사람 몫(§11.2)", "level": "mid", "phase": "P4" },
-            { "id": "7.6", "title": "NSIS 설치본·포터블 ZIP", "platform": "win", "days": 0.36, "status": "done", "note": "W36·W39: NSIS 현재 사용자 설치(SHA 대조)·실행·설치판 트레이·F1·제거 종료 코드 0·UAC 없음. 제거해도 사용자 설정 파일과 제품 키 값은 남음(설정 보존 — 시험 뒤 정리). 포터블 ZIP 설정은 실행 파일 옆", "level": "mid", "phase": "P4" },
+            { "id": "7.6", "title": "NSIS 설치본·포터블 ZIP", "platform": "win", "days": 0.36, "status": "done", "note": "NSIS 현재 사용자 설치·실행·트레이·F1·판서·제거 종료 코드 0·UAC 없음·잔여 0 — 초안에 올린 최종 설치본(SHA 대조, W44)까지. 포터블 ZIP 설정은 실행 파일 옆", "level": "mid", "phase": "P4" },
             { "id": "7.7", "title": "디자인 관문(S01~S17 = v3)", "platform": "common", "days": 0.36, "status": "verify", "note": "S07·S10·S15·S17 통과, S11(녹화 섬·꺾쇠 겉모습) 맥·Windows 실측 통과(W40·W41·MQA2). S13(동작·투명도 줄이기·고대비)은 OS 설정 변경 — 사람 승인", "level": "mid", "phase": "P5" }
           ]
         }
