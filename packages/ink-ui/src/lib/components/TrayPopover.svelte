@@ -44,14 +44,18 @@
     const pull = () => {
       pullPopoverMenuFocus(el, document.activeElement);
     };
+    // 창이 다시 보이면(다시 열림) 지난번 항목 초점을 지우고 메뉴에서 새로 시작한다.
+    const reopen = () => {
+      pullPopoverMenuFocus(el, document.activeElement, { reset: true });
+    };
     const onVisibility = () => {
-      if (!document.hidden) pull();
+      if (!document.hidden) reopen();
     };
     pull();
-    window.addEventListener('focus', pull);
+    window.addEventListener('focus', reopen);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('focus', pull);
+      window.removeEventListener('focus', reopen);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   });

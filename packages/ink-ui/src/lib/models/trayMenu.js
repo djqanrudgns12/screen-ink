@@ -262,12 +262,16 @@ export function resolvePopoverEscape({ hasTrigger, open }) {
 
 /**
  * 팝오버 메뉴 바깥에 초점이 있으면 메뉴 컨테이너로 초점을 되돌린다.
+ * `reset`(창이 다시 보일 때)이면 지난번에 누른 항목에 남은 초점도 컨테이너로 되돌린다 —
+ * 그러지 않으면 다시 연 메뉴에서 ↓가 첫 항목이 아니라 지난 항목의 다음('끝내기')으로 간다(2026-11-29 Windows W36).
  * @param {{ contains: (node: any) => boolean, focus: (opts?: { preventScroll?: boolean }) => void } | null | undefined} menuEl
  * @param {any} activeElement
+ * @param {{ reset?: boolean }} [opts]
  * @returns {boolean}
  */
-export function pullPopoverMenuFocus(menuEl, activeElement) {
-  if (!menuEl || menuEl.contains(activeElement)) return false;
+export function pullPopoverMenuFocus(menuEl, activeElement, opts = {}) {
+  if (!menuEl || activeElement === menuEl) return false;
+  if (!opts.reset && menuEl.contains(activeElement)) return false;
   menuEl.focus({ preventScroll: true });
   return true;
 }

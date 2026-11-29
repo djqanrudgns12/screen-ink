@@ -247,6 +247,12 @@ test('C1: trigger 없는 영구 팝오버는 Esc 뒤 다시 열어도 항목과 
   // 이미 메뉴 안 항목에 초점이 있으면 다시 덮지 않는다
   assert.equal(pullPopoverMenuFocus(menuEl, itemNode), false);
   assert.equal(focusedOnMenu, 1);
+  // 다시 열림(reset): 지난번에 누른 항목(예: 설정…)에 남은 초점도 컨테이너로 되돌린다(W36 공통 결함)
+  assert.equal(pullPopoverMenuFocus(menuEl, itemNode, { reset: true }), true);
+  assert.equal(focusedOnMenu, 2);
+  // 이미 컨테이너에 있으면 다시 부르지 않는다
+  assert.equal(pullPopoverMenuFocus(menuEl, menuEl, { reset: true }), false);
+  assert.equal(focusedOnMenu, 2);
   // 메뉴 항목은 그대로 남아 ArrowDown으로 첫 항목 이동 가능
   assert.deepEqual(resolveMenuKeyAction({ key: 'ArrowDown', code: 'ArrowDown' }, items, -1), { type: 'focus', index: 0 });
 });
