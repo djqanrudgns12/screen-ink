@@ -37,7 +37,7 @@
             { "id": "0.3", "title": "포트 trait + Noop·Fake", "platform": "common", "days": 0.25, "status": "done" },
             { "id": "0.4", "title": "토큰 라이트·다크, 글꼴, 테마 전환", "platform": "common", "days": 0.25, "status": "done", "note": "토큰 라이트·다크·글꼴·테마 + 하드코딩 색 정적 검사(위반 0)·F02 대조 49d567a", "level": "easy" },
             { "id": "0.4b", "title": "아이콘 24종·부품 14종", "platform": "common", "days": 0.25, "status": "done", "note": "아이콘·부품 + 대비 자동 검사(글자 4.5:1·아이콘 3:1, 146쌍) afee97e", "level": "easy" },
-            { "id": "0.4c", "title": "앱 아이콘·트레이 4상태·맥 템플릿", "platform": "common", "days": 0.25, "status": "verify", "note": "계산 판정(G4h 4c22181): 대부분 통과, 맥 밝은 메뉴 막대 꺼짐·녹화 고리와 어두운 배경 16~24 px 평상 고리 미달 → X10 고침 중. 사람 3명 16 px 눈 검사는 남음", "level": "easy", "phase": "P5" },
+            { "id": "0.4c", "title": "앱 아이콘·트레이 4상태·맥 템플릿", "platform": "common", "days": 0.25, "status": "verify", "note": "계산 판정(G4h·X10): 맥·Windows 밝음·어두움 × 16·20·24·32 px 18조합 모두 대비 ≥ 3:1·상태 구별 통과(9683203), Windows 실기 밝은 작업 표시줄 평상 11.35:1·녹화 16.53:1(W46). 사람 3명 16 px 눈 검사만 남음", "level": "easy", "phase": "P5" },
             { "id": "0.5", "title": "Tauri 껍데기(single-instance·autostart)", "platform": "common", "days": 0.25, "status": "done" },
             { "id": "0.6", "title": "로그(순환·금지 항목)·launch time", "platform": "common", "days": 0.25, "status": "done" }
           ]
