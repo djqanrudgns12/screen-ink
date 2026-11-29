@@ -165,17 +165,24 @@ const DUBEOLSIK_CHOSEONG = {
   KeyZ: ['ㅋ', 'ㅋ'], KeyX: ['ㅌ', 'ㅌ'], KeyV: ['ㅍ', 'ㅍ'], KeyG: ['ㅎ', 'ㅎ'],
 };
 
+/** @param {{ code?: string, shiftKey?: boolean }} event */
+function physicalChoseongOf(event) {
+  const pair = /** @type {Record<string, string[]>} */ (DUBEOLSIK_CHOSEONG)[event.code ?? ''];
+  return pair ? pair[event.shiftKey ? 1 : 0] : null;
+}
+
+/** @param {{ key?: string, isComposing?: boolean }} event */
+function isImeKey(event) {
+  return event?.isComposing || event?.key === 'Process' || event?.key === 'Unidentified';
+}
+
 /**
- * 한글 입력기가 켜진 채 메뉴에서 자음 키를 누르면 Windows는 글자 대신 `Process`(조합 중)를 준다. 메뉴는 글 쓰는 칸이
- * 아니라 조합이 끝나지 않으므로, 물리 키를 두벌식 초성으로 바꿔 첫 글자 이동에 쓴다(2026-11-28 Windows 재확인 #1).
+ * 입력기가 자음의 글자 값을 주지 않아도 물리 키로 두벌식 초성을 찾는다.
  * @param {{ key?: string, code?: string, isComposing?: boolean, shiftKey?: boolean }} event
  * @returns {string | null}
  */
 export function imeChoseongOf(event) {
-  const composing = event?.isComposing || event?.key === 'Process' || event?.key === 'Unidentified';
-  if (!composing) return null;
-  const pair = /** @type {Record<string, string[]>} */ (DUBEOLSIK_CHOSEONG)[event?.code ?? ''];
-  return pair ? pair[event?.shiftKey ? 1 : 0] : null;
+  return isImeKey(event) ? physicalChoseongOf(event) : null;
 }
 
 /**
@@ -189,22 +196,32 @@ export function resolveMenuKeyAction(event, items, currentIndex) {
   if (!event || event.ctrlKey || event.metaKey || event.altKey) {
     return { type: 'noop' };
   }
-  const jamo = imeChoseongOf(event);
-  if (jamo) {
-    if (!Array.isArray(items) || items.length === 0) return { type: 'noop' };
-    const idx = findTypeaheadIndex(items, currentIndex, jamo);
-    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
-  }
-  if (event.isComposing) {
-    return { type: 'noop' };
-  }
   const key = event.key ?? '';
-  if (key === 'Escape') {
+  if (key === 'Escape' && !event.isComposing) {
     return { type: 'close' };
   }
   if (!Array.isArray(items) || items.length === 0) {
     return { type: 'noop' };
   }
+  // 입력기가 조합을 끝내는 Enter를 Process로 보내도 현재 메뉴 항목을 실행한다.
+  const physicalEnter = event.code === 'Enter' || event.code === 'NumpadEnter';
+  const isEnter = key === 'Enter' || (physicalEnter && isImeKey(event));
+  if (isEnter || (key === ' ' && !event.isComposing)) {
+    const item = items[currentIndex];
+    return item && !item.disabled ? { type: 'activate', index: currentIndex } : { type: 'noop' };
+  }
+  const latin = /^[a-z]$/i.test(key);
+  if (latin) {
+    const idx = findTypeaheadIndex(items, currentIndex, key);
+    if (idx >= 0) return { type: 'focus', index: idx };
+  }
+  // 영문 첫 글자가 없거나 입력기가 글자를 가렸으면 같은 물리 키의 초성으로 찾는다.
+  const jamo = latin ? physicalChoseongOf(event) : imeChoseongOf(event);
+  if (jamo) {
+    const idx = findTypeaheadIndex(items, currentIndex, jamo);
+    return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
+  }
+  if (latin || event.isComposing) return { type: 'noop' };
   if (key === 'ArrowDown') {
     const idx = stepEnabledIndex(items, currentIndex, 1);
     return idx >= 0 ? { type: 'focus', index: idx } : { type: 'noop' };
@@ -220,12 +237,6 @@ export function resolveMenuKeyAction(event, items, currentIndex) {
   if (key === 'End') {
     for (let i = items.length - 1; i >= 0; i -= 1) {
       if (items[i] && !items[i].disabled) return { type: 'focus', index: i };
-    }
-    return { type: 'noop' };
-  }
-  if (key === 'Enter' || key === ' ') {
-    if (currentIndex >= 0 && currentIndex < items.length && items[currentIndex] && !items[currentIndex].disabled) {
-      return { type: 'activate', index: currentIndex };
     }
     return { type: 'noop' };
   }

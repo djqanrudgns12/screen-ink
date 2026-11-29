@@ -172,3 +172,42 @@ test('한글 입력기가 켜진 채 자음 키(Process)를 누르면 두벌식 
   assert.deepEqual(resolveMenuKeyAction({ key: 'ㄱ', code: 'KeyR', isComposing: true }, items, 0), { type: 'focus', index: 1 });
   assert.deepEqual(resolveMenuKeyAction({ key: 'Process', code: 'Digit1' }, items, 0), { type: 'noop' }, '자음 키가 아니면 그대로');
 });
+
+test('영문 상태에서 T를 누르면 한국어 설정에 초점이 가고 Enter로 실행한다', () => {
+  const items = [{ label: '영역' }, { label: '설정…' }];
+  const focus = resolveMenuKeyAction({ key: 't', code: 'KeyT', isComposing: false }, items, -1);
+  assert.deepEqual(focus, { type: 'focus', index: 1 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'Enter' }, items, focus.index), { type: 'activate', index: 1 });
+});
+
+test('한글 조합으로 설정에 이동한 뒤 조합을 끝내는 Enter 한 번으로 실행한다', () => {
+  const items = [{ label: '영역' }, { label: '설정…' }];
+  const focus = resolveMenuKeyAction({ key: 'Process', code: 'KeyT', isComposing: true }, items, -1);
+  assert.deepEqual(focus, { type: 'focus', index: 1 });
+  for (const event of [
+    { key: 'Enter', code: 'Enter', isComposing: true },
+    { key: 'Process', code: 'Enter', isComposing: true },
+    { key: 'Process', code: 'NumpadEnter', isComposing: false },
+  ]) {
+    assert.deepEqual(resolveMenuKeyAction(event, items, focus.index), { type: 'activate', index: 1 });
+    assert.deepEqual(resolveMenuKeyAction(event, items, -1), { type: 'noop' });
+    assert.deepEqual(resolveMenuKeyAction(event, [{ label: '설정…', disabled: true }], 0), { type: 'noop' });
+  }
+});
+
+test('영어 첫 글자와 초성이 모두 맞으면 영어 항목으로 이동한다', () => {
+  const items = [{ label: '설정…' }, { label: 'Tools' }];
+  assert.deepEqual(resolveMenuKeyAction({ key: 't', code: 'KeyT' }, items, -1), { type: 'focus', index: 1 });
+});
+
+test('대문자 T도 물리 키로 찾고 Shift를 눌렀을 때만 된소리로 이동한다', () => {
+  const items = [{ label: '설정…' }, { label: '쓰기' }];
+  assert.deepEqual(resolveMenuKeyAction({ key: 'T', code: 'KeyT', shiftKey: false }, items, -1), { type: 'focus', index: 0 });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'T', code: 'KeyT', shiftKey: true }, items, -1), { type: 'focus', index: 1 });
+});
+
+test('영어 첫 글자와 두벌식 초성에 맞는 활성 항목이 없으면 움직이지 않는다', () => {
+  const items = [{ label: '영역' }, { label: '설정…', disabled: true }];
+  assert.deepEqual(resolveMenuKeyAction({ key: 't', code: 'KeyT' }, items, 0), { type: 'noop' });
+  assert.deepEqual(resolveMenuKeyAction({ key: 'g', code: 'KeyG' }, items, 0), { type: 'noop' });
+});
