@@ -590,3 +590,38 @@ export function toggleColorFormat(format) {
 export function overlayGripCursor(state, tool, eyedropper, cursor) {
   return state === 'confirmed' && !tool && !eyedropper && cursor ? cursor : undefined;
 }
+
+/**
+ * 캡처 오버레이 하단/상단 보조 안내 알약(`ink-stage-hint`)의 문구 키와 위치를 계산한다.
+ * 고르기 단계(`hover`/`drag`)에서는 섬 자체가 안내이므로 중복 알약을 띄우지 않는다(04-screens.md "안내는 섬 하나").
+ * @param {{
+ *   phase?: string | null,
+ *   annotTool?: string | null,
+ *   eyedropperActive?: boolean,
+ *   islandAtBottom?: boolean,
+ *   toolbarAtBottom?: boolean,
+ *   workTopPx?: number,
+ * }} [opts]
+ * @returns {{ key: string, placement: 'top' | 'bottom', topPx: number | null } | null}
+ */
+export function resolveCaptureStageHint({
+  phase = 'hover',
+  annotTool = null,
+  eyedropperActive = false,
+  islandAtBottom = false,
+  toolbarAtBottom = false,
+  workTopPx = 0,
+} = {}) {
+  let key = null;
+  if (eyedropperActive) key = 'capture.hint.eyedropper';
+  else if (annotTool) key = 'capture.hint.annotating';
+  else if (phase === 'confirmed') key = 'capture.hint.confirmed';
+  if (!key) return null;
+
+  if (islandAtBottom) {
+    const safeWorkTop = Number.isFinite(workTopPx) ? Math.max(0, workTopPx) : 0;
+    return { key, placement: 'top', topPx: Math.max(16, Math.round(safeWorkTop) + 16) };
+  }
+  if (toolbarAtBottom) return null;
+  return { key, placement: 'bottom', topPx: null };
+}

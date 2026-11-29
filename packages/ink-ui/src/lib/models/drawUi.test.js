@@ -11,8 +11,10 @@ import {
   DRAW_PEN_SWATCHES,
   ISLAND_AVOID_MARGIN_PX,
   buildBoardPreviewSamples,
+  chooseMinimapLabelCorner,
   computeCursorRing,
   drawMinimapState,
+  estimateDrawIslandHeight,
   estimateTopIslandRect,
   formatBoardIslandMeta,
   formatBoardIslandText,
@@ -20,6 +22,7 @@ import {
   isDrawIslandVariant,
   isPointerLeavingViewport,
   normalizeMinimapViewport,
+  recordDrawModeUse,
   resolveDrawIdleDim,
   resolveDrawIslandAvoid,
   sessionCursorToCss,
@@ -206,6 +209,7 @@ test('칠판 미리 보기는 흰/검은 칠판과 지금 펜 색·굵기·검�
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const ISLAND_HOST_SVELTE = readFileSync(resolve(THIS_DIR, '../screens/IslandHost.svelte'), 'utf8');
 const DRAW_OVERLAY_SVELTE = readFileSync(resolve(THIS_DIR, '../screens/DrawOverlay.svelte'), 'utf8');
+const MINIMAP_SVELTE = readFileSync(resolve(THIS_DIR, '../components/MiniMap.svelte'), 'utf8');
 
 test('결함 3: 판서 섬이 커서를 피해 물러난 뒤 커서가 떠나면 원래 자리·불투명도로 돌아온다', () => {
   // IslandHost는 window에 pointerleave(버블링 안 됨) 대신 pointerout / documentElement pointerleave를 써야 함
@@ -238,4 +242,93 @@ test('결함 3: 판서 섬이 커서를 피해 물러난 뒤 커서가 떠나면
   assert.equal(shouldClearAvoidOnOverlayLeave({ x: 640, y: 20 }, 1280), false);
   assert.equal(shouldClearAvoidOnOverlayLeave({ x: 640, y: 200 }, 1280), true);
   assert.equal(shouldClearAvoidOnOverlayLeave({ x: 10, y: 20 }, 1280), true);
+});
+
+test('결함 D: 판서 섬 비켜 감 판정은 맥 메뉴 막대(work.y)와 2줄 섬 높이(66px)를 반영한다', () => {
+  // 맥 주 화면 4K 200%: bounds (0,0,3840,2160), work (0,62,3840,2098) → 메뉴 막대 31pt
+  const macMonitor = {
+    bounds: { x: 0, y: 0, w: 3840, h: 2160 },
+    work: { x: 0, y: 62, w: 3840, h: 2098 },
+    scale: 2.0,
+  };
+  assert.equal(estimateDrawIslandHeight({ modeUseCount: 1, helpOpen: false }), 66);
+  assert.equal(estimateDrawIslandHeight({ modeUseCount: 3, helpOpen: false }), 66);
+  assert.equal(estimateDrawIslandHeight({ modeUseCount: 4, helpOpen: false }), 40);
+  assert.equal(estimateDrawIslandHeight({ modeUseCount: 4, helpOpen: true }), 66);
+
+  const seen = new Map();
+  assert.equal(recordDrawModeUse(seen, 'draw', 1), 1);
+  assert.equal(recordDrawModeUse(seen, 'draw', 1), 1);
+  assert.equal(recordDrawModeUse(seen, 'draw', 2), 2);
+  assert.equal(recordDrawModeUse(seen, 'draw', 3), 3);
+  assert.equal(recordDrawModeUse(seen, 'draw', 4), 4);
+  assert.equal(recordDrawModeUse(seen, 'board', 5), 1);
+
+  const twoLineRect = estimateTopIslandRect(1920, {
+    monitor: macMonitor,
+    height: estimateDrawIslandHeight({ modeUseCount: 1 }),
+  });
+  // 본체 top = 31 + 14 = 45pt, height = 66pt → bottom = 111pt. +24pt margin = 21..135pt
+  assert.deepEqual(twoLineRect, { left: 800, top: 45, right: 1120, bottom: 111 });
+  assert.equal(shouldAvoidIsland({ x: 960, y: 21 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), true);
+  assert.equal(shouldAvoidIsland({ x: 960, y: 95 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), true);
+  assert.equal(shouldAvoidIsland({ x: 960, y: 120 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), true);
+  assert.equal(shouldAvoidIsland({ x: 960, y: 135 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), true);
+  assert.equal(shouldAvoidIsland({ x: 960, y: 136 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), false);
+
+  // 4번째 진입(1줄 40pt): top = 45, bottom = 85 → +24pt = 21..109pt
+  const oneLineRect = estimateTopIslandRect(1920, {
+    monitor: macMonitor,
+    height: estimateDrawIslandHeight({ modeUseCount: 4 }),
+  });
+  assert.deepEqual(oneLineRect, { left: 800, top: 45, right: 1120, bottom: 85 });
+  assert.equal(shouldAvoidIsland({ x: 960, y: 109 }, oneLineRect, ISLAND_AVOID_MARGIN_PX), true);
+  assert.equal(shouldAvoidIsland({ x: 960, y: 110 }, oneLineRect, ISLAND_AVOID_MARGIN_PX), false);
+
+  // 왼쪽 Dock이 있는 맥 화면은 work 영역 가로 가운데에 맞춰 판정
+  const macLeftDock = {
+    bounds: { x: 0, y: 0, w: 3840, h: 2160 },
+    work: { x: 120, y: 62, w: 3720, h: 2098 },
+    scale: 2.0,
+  };
+  assert.deepEqual(estimateTopIslandRect(1920, { monitor: macLeftDock, height: 66 }), {
+    left: 60 + (1860 - 320) / 2,
+    top: 45,
+    right: 60 + (1860 + 320) / 2,
+    bottom: 111,
+  });
+
+  // 오버레이 이탈 시에도 맥 섬 영역(y=95)은 회피를 유지하고 바깥(y=200)은 해제
+  assert.equal(
+    shouldClearAvoidOnOverlayLeave({ x: 960, y: 95 }, 1920, { monitor: macMonitor, height: 66 }),
+    false,
+  );
+  assert.equal(
+    shouldClearAvoidOnOverlayLeave({ x: 960, y: 200 }, 1920, { monitor: macMonitor, height: 66 }),
+    true,
+  );
+
+  // DrawOverlay.svelte가 session.monitor와 estimateDrawIslandHeight를 넘기는지 확인
+  assert.match(DRAW_OVERLAY_SVELTE, /estimateDrawIslandHeight/);
+  assert.match(DRAW_OVERLAY_SVELTE, /session\.monitor/);
+});
+
+test('결함 F: 위치 지도 라벨이 뷰포트 사각 테두리와 닿지 않고 겹치면 빈 귀퉁이로 옮긴다', () => {
+  // ×2.0 중앙(md 112×70): 뷰포트 top 17.5..52.5 (+외곽선 1.5 = 54.0). bottom-left 라벨 top = 70-4-9 = 57.0 → 3px 간격 확보
+  assert.equal(chooseMinimapLabelCorner({ x: 0.25, y: 0.25, w: 0.5, h: 0.5 }, { size: 'md' }), 'bottom-left');
+  // sm(96×60) ×2.5 중앙에서도 뷰포트 바깥 아래 끝(42+1.5=43.5)과 라벨(60-4-9=47) 사이 겹침 없음
+  assert.equal(chooseMinimapLabelCorner({ x: 0.3, y: 0.3, w: 0.4, h: 0.4 }, { size: 'sm' }), 'bottom-left');
+  // 커서가 왼쪽 아래로 이동해 뷰포트가 bottom-left를 덮으면 top-left로 이동
+  assert.equal(chooseMinimapLabelCorner({ x: 0, y: 0.5, w: 0.5, h: 0.5 }, { size: 'md' }), 'top-left');
+  assert.equal(chooseMinimapLabelCorner({ x: 0.02, y: 0.75, w: 0.25, h: 0.25 }, { size: 'md' }), 'top-left');
+  // 왼쪽 전체를 덮으면 오른쪽 아래로(줌 텍스트가 오른쪽 아래에 있으면 오른쪽 위로)
+  assert.equal(chooseMinimapLabelCorner({ x: 0, y: 0, w: 0.5, h: 1 }, { size: 'md' }), 'bottom-right');
+  assert.equal(
+    chooseMinimapLabelCorner({ x: 0, y: 0, w: 0.5, h: 1 }, { size: 'md', hasZoomText: true }),
+    'top-right',
+  );
+
+  assert.match(MINIMAP_SVELTE, /chooseMinimapLabelCorner/);
+  assert.match(MINIMAP_SVELTE, /data-corner=/);
+  assert.match(MINIMAP_SVELTE, /line-height:\s*1;/);
 });

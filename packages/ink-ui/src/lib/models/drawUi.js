@@ -18,8 +18,23 @@ export const DRAW_IDLE_OPACITY = 0.4;
 /** 커서가 섬 bbox 바깥 몇 px 안에 들어오면 비켜 가는지(A §5). */
 export const ISLAND_AVOID_MARGIN_PX = 24;
 
+/** 상단 섬 본체 위 여백 및 1줄·2줄 기본 높이(논리 CSS px). */
+export const DRAW_ISLAND_TOP_INSET_PX = 14;
+export const DRAW_ISLAND_SINGLE_HEIGHT_PX = 40;
+export const DRAW_ISLAND_TWO_LINE_HEIGHT_PX = 66;
+const DRAW_HINT_MAX_AUTO_SHOW = 3;
+
 /** 판서 확대 MiniMap 오른쪽·아래 여백(CSS px). */
 export const DRAW_MINIMAP_MARGIN_PX = 20;
+
+/** 위치 지도(sm 96×60 · md 112×70) 치수와 라벨 배치 기준. */
+const MINIMAP_DIMS = Object.freeze({
+  sm: Object.freeze({ w: 96, h: 60 }),
+  md: Object.freeze({ w: 112, h: 70 }),
+});
+const MINIMAP_LABEL_BOX = Object.freeze({ w: 46, h: 9, insetX: 7, insetY: 4 });
+const MINIMAP_VIEW_STROKE_PX = 1.5;
+const MINIMAP_LABEL_GAP_PX = 2;
 
 const EPS = 1e-6;
 
@@ -131,15 +146,66 @@ export function shouldAvoidIsland(cursor, bbox, margin = ISLAND_AVOID_MARGIN_PX)
 }
 
 /**
- * 별도 창(Tauri ink-island)에 떠 있는 위 가운데 판서 섬의 기준 bbox(오버레이 CSS px).
- * @param {number} viewportW
- * @param {{ width?: number, height?: number, top?: number }} [opts]
+ * 판서·칠판 섬의 예상 본체 높이(논리 CSS px).
+ * 처음 3번 진입 또는 `?` 도움말이 열린 상태는 2줄(66px), 이후에는 1줄(40px).
+ * @param {{ modeUseCount?: number, helpOpen?: boolean }} [opts]
  */
-export function estimateTopIslandRect(viewportW, { width = 320, height = 40, top = 14 } = {}) {
+export function estimateDrawIslandHeight({ modeUseCount = 1, helpOpen = false } = {}) {
+  return helpOpen || modeUseCount <= DRAW_HINT_MAX_AUTO_SHOW
+    ? DRAW_ISLAND_TWO_LINE_HEIGHT_PX
+    : DRAW_ISLAND_SINGLE_HEIGHT_PX;
+}
+
+/**
+ * 판서/칠판 모드별 세션 사용 횟수를 중복 없이 누적한다(2줄→1줄 전환 판정용).
+ * @param {Map<string, Set<number>>} seenByMode
+ * @param {string} modeKey
+ * @param {number} sessionId
+ */
+export function recordDrawModeUse(seenByMode, modeKey, sessionId) {
+  let set = seenByMode.get(modeKey);
+  if (!set) {
+    set = new Set();
+    seenByMode.set(modeKey, set);
+  }
+  set.add(sessionId);
+  return set.size;
+}
+
+/**
+ * 별도 창(Tauri ink-island)에 떠 있는 위 가운데 판서 섬의 기준 bbox(오버레이 CSS px).
+ * `monitor`가 주어지면 `work` 영역(맥 메뉴 막대·Dock 반영)을 기준으로 좌표를 계산한다.
+ * @param {number} viewportW
+ * @param {{
+ *   width?: number,
+ *   height?: number,
+ *   top?: number,
+ *   monitor?: { bounds?: { x: number, y: number, w: number, h: number }, work?: { x: number, y: number, w: number, h: number }, scale?: number } | null,
+ * }} [opts]
+ */
+export function estimateTopIslandRect(
+  viewportW,
+  { width = 320, height = DRAW_ISLAND_SINGLE_HEIGHT_PX, top = DRAW_ISLAND_TOP_INSET_PX, monitor = null } = {},
+) {
   if (!Number.isFinite(viewportW) || viewportW <= 0) return null;
-  const w = Math.min(width, viewportW);
-  const left = (viewportW - w) / 2;
-  return { left, top, right: left + w, bottom: top + height };
+  let workLeft = 0;
+  let workTop = 0;
+  let workW = viewportW;
+  if (monitor?.bounds && monitor.bounds.w > 0 && monitor.bounds.h > 0) {
+    const scale = Number.isFinite(monitor.scale) && /** @type {number} */ (monitor.scale) > 0
+      ? /** @type {number} */ (monitor.scale)
+      : 1;
+    const mb = monitor.bounds;
+    const mw = monitor.work && monitor.work.w > 0 && monitor.work.h > 0 ? monitor.work : mb;
+    workLeft = (mw.x - mb.x) / scale;
+    workTop = (mw.y - mb.y) / scale;
+    workW = Math.min(viewportW - workLeft, mw.w / scale);
+  }
+  if (!Number.isFinite(workW) || workW <= 0) return null;
+  const w = Math.min(width, workW);
+  const left = workLeft + (workW - w) / 2;
+  const topY = workTop + top;
+  return { left, top: topY, right: left + w, bottom: topY + height };
 }
 
 /**
@@ -181,9 +247,10 @@ export function isPointerLeavingViewport(event) {
  * 그 밖의 화면 바깥·아래쪽 이탈이면 즉시 회피를 푼다.
  * @param {{ x: number, y: number } | null | undefined} cursor
  * @param {number} viewportW
+ * @param {Parameters<typeof estimateTopIslandRect>[1]} [opts]
  */
-export function shouldClearAvoidOnOverlayLeave(cursor, viewportW) {
-  const topRect = estimateTopIslandRect(viewportW);
+export function shouldClearAvoidOnOverlayLeave(cursor, viewportW, opts = {}) {
+  const topRect = estimateTopIslandRect(viewportW, opts);
   if (!topRect || !cursor || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y)) return true;
   return !shouldAvoidIsland(cursor, topRect, ISLAND_AVOID_MARGIN_PX);
 }
@@ -305,6 +372,67 @@ export function normalizeMinimapViewport(rect) {
   const x = clamp(rawX, 0, Math.max(0, 1 - w));
   const y = clamp(rawY, 0, Math.max(0, 1 - h));
   return { x, y, w, h };
+}
+
+/**
+ * 두 사각형의 겹침 면적을 구한다.
+ * @param {{ left: number, top: number, right: number, bottom: number }} a
+ * @param {{ left: number, top: number, right: number, bottom: number }} b
+ */
+function rectOverlapArea(a, b) {
+  const iw = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+  const ih = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  return iw * ih;
+}
+
+/**
+ * 위치 지도 라벨(`모니터 1` 등)이 주황 뷰포트 테두리와 닿지 않도록 빈 귀퉁이를 고른다.
+ * 기본은 왼쪽 아래(`bottom-left`)를 유지하고, 뷰포트가 그 영역(+여유 간격)을 침범하면
+ * 겹치지 않거나 겹침이 가장 적은 귀퉁이로 옮긴다.
+ * @param {{ x?: number, y?: number, w?: number, h?: number } | null | undefined} viewport
+ * @param {{ size?: 'sm' | 'md', hasZoomText?: boolean }} [opts]
+ * @returns {'bottom-left' | 'top-left' | 'bottom-right' | 'top-right'}
+ */
+export function chooseMinimapLabelCorner(viewport, { size = 'md', hasZoomText = false } = {}) {
+  const dim = size === 'sm' ? MINIMAP_DIMS.sm : MINIMAP_DIMS.md;
+  const norm = normalizeMinimapViewport(viewport);
+  const pad = MINIMAP_VIEW_STROKE_PX + MINIMAP_LABEL_GAP_PX;
+  const viewGuard = {
+    left: norm.x * dim.w - pad,
+    top: norm.y * dim.h - pad,
+    right: (norm.x + norm.w) * dim.w + pad,
+    bottom: (norm.y + norm.h) * dim.h + pad,
+  };
+
+  const { w: lw, h: lh, insetX, insetY } = MINIMAP_LABEL_BOX;
+  /** @type {Record<'bottom-left' | 'top-left' | 'bottom-right' | 'top-right', { left: number, top: number, right: number, bottom: number }>} */
+  const boxes = {
+    'bottom-left': { left: insetX, top: dim.h - insetY - lh, right: insetX + lw, bottom: dim.h - insetY },
+    'top-left': { left: insetX, top: insetY, right: insetX + lw, bottom: insetY + lh },
+    'bottom-right': {
+      left: dim.w - insetX - lw,
+      top: dim.h - insetY - lh,
+      right: dim.w - insetX,
+      bottom: dim.h - insetY,
+    },
+    'top-right': { left: dim.w - insetX - lw, top: insetY, right: dim.w - insetX, bottom: insetY + lh },
+  };
+  /** @type {Array<'bottom-left' | 'top-left' | 'bottom-right' | 'top-right'>} */
+  const order = hasZoomText
+    ? ['bottom-left', 'top-left', 'top-right']
+    : ['bottom-left', 'top-left', 'bottom-right', 'top-right'];
+
+  let bestCorner = order[0];
+  let bestArea = Infinity;
+  for (const corner of order) {
+    const area = rectOverlapArea(viewGuard, boxes[corner]);
+    if (area <= 0) return corner;
+    if (area < bestArea) {
+      bestArea = area;
+      bestCorner = corner;
+    }
+  }
+  return bestCorner;
 }
 
 /**

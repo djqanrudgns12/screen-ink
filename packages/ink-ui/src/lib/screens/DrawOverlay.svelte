@@ -1,3 +1,10 @@
+<script module>
+  import { recordDrawModeUse } from '../models/drawUi.js';
+
+  /** 세션별 판서/칠판 사용 횟수(2줄→1줄 전환 시 섬 높이 추정용). @type {Map<string, Set<number>>} */
+  const seenDrawModeSessions = new Map();
+</script>
+
 <script>
   import { untrack } from 'svelte';
   import CheatSheet from './CheatSheet.svelte';
@@ -14,6 +21,7 @@
     DRAW_MINIMAP_MARGIN_PX,
     ISLAND_AVOID_MARGIN_PX,
     drawMinimapState,
+    estimateDrawIslandHeight,
     estimateTopIslandRect,
     sessionCursorToCss,
     shouldAvoidIsland,
@@ -48,6 +56,9 @@
       }),
   );
   const sessionId = untrack(() => session.session);
+  const drawModeUseCount = untrack(() =>
+    recordDrawModeUse(seenDrawModeSessions, session.board ? 'board' : 'draw', sessionId),
+  );
 
   let helpOpen = $state(false);
   /** @type {HTMLImageElement | ImageBitmap | null} */
@@ -199,11 +210,18 @@
     }, DRAW_IDLE_DIM_MS);
   }
 
+  function islandRectOpts() {
+    return {
+      monitor: session.monitor,
+      height: estimateDrawIslandHeight({ modeUseCount: drawModeUseCount, helpOpen }),
+    };
+  }
+
   /** @param {PointerEvent} e */
   function handleOverlayPointerMove(e) {
     resetIdleTimer();
     const vw = typeof window !== 'undefined' ? window.innerWidth : engine.viewport.w;
-    const rect = estimateTopIslandRect(vw);
+    const rect = estimateTopIslandRect(vw, islandRectOpts());
     const nextAvoid =
       !engine.suggestion && shouldAvoidIsland({ x: e.clientX, y: e.clientY }, rect, ISLAND_AVOID_MARGIN_PX);
     const returningToClear = leftOverlay && !nextAvoid;
@@ -218,7 +236,7 @@
   function handleOverlayPointerLeave(e) {
     leftOverlay = true;
     const vw = typeof window !== 'undefined' ? window.innerWidth : engine.viewport.w;
-    if (cursorAvoid && shouldClearAvoidOnOverlayLeave({ x: e.clientX, y: e.clientY }, vw)) {
+    if (cursorAvoid && shouldClearAvoidOnOverlayLeave({ x: e.clientX, y: e.clientY }, vw, islandRectOpts())) {
       cursorAvoid = false;
       pushIsland();
     }

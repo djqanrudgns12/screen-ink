@@ -64,7 +64,17 @@ fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String>, url: Web
 pub const POPOVER: &str = "ink-popover";
 pub const SETTINGS: &str = "ink-settings";
 pub const ISLAND: &str = "ink-island";
-const ISLAND_SIZE: (f64, f64) = (560.0, 100.0);
+/// 본체 윗여백(IslandHost `top: 14px`)·최대 본체 크기(520×68)·그림자(`0 14px 36px`)가 잘리지 않는 투명 여백.
+const ISLAND_TOP_INSET: f64 = 14.0;
+const ISLAND_BODY_MAX_SIZE: (f64, f64) = (520.0, 68.0);
+const ISLAND_SHADOW_PAD_X: f64 = 52.0;
+const ISLAND_SHADOW_PAD_BOTTOM: f64 = 66.0;
+const ISLAND_SIZE: (f64, f64) = (
+    ISLAND_BODY_MAX_SIZE.0 + ISLAND_SHADOW_PAD_X * 2.0,
+    ISLAND_TOP_INSET + ISLAND_BODY_MAX_SIZE.1 + ISLAND_SHADOW_PAD_BOTTOM,
+);
+/// 상단 회피로 화면 아래에 놓을 때는 본체가 작업 영역 아래에서 과도하게 뜨지 않게 높이를 맞춘다.
+const ISLAND_BOTTOM_HEIGHT: f64 = 100.0;
 const TRAY_ID: &str = "screen-ink";
 /// 화면에 보이는 앱 이름(docs/brand/README.md). 내부 식별자(플러그인·이벤트·트레이 ID)는 `screen-ink` 그대로.
 pub const APP_NAME: &str = "슉쇽";
@@ -532,24 +542,34 @@ fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
 }
 
 /// 섬 웹뷰 창(`ink-island`)의 물리 픽셀 자리.
-/// `IslandHost.svelte`가 창 안쪽 위에서 14 논리 px 내려 본체를 그리므로(위 그림자 여백 포함),
+/// `IslandHost.svelte`가 창 안쪽 위에서 14 논리 px 내려 본체를 그리므로(좌우·아래 그림자 여백 포함),
 /// 창 원점은 작업 영역 윗변(`work.y`)에 맞춘다 → 본체 윗변 = `work.y + 14` 논리 px(Windows·macOS 공통).
+/// 겹침 회피는 투명 그림자 여백이 아닌 실제 섬 본체 영역만으로 판정한다.
 fn island_window_rect(monitor: &ink_domain::geometry::Monitor, avoid: Option<PhysRect>) -> PhysRect {
     let work = monitor.work;
     let px = |logical: f64| (logical * monitor.scale).round() as i32;
     let w = px(ISLAND_SIZE.0).min(work.w);
     let h = px(ISLAND_SIZE.1).min(work.h);
     let mut rect = PhysRect::new(work.x + (work.w - w) / 2, work.y, w, h);
-    if avoid.is_some_and(|a| rect.intersect(&a).is_some()) {
-        rect.y = work.bottom() - h;
+    let body_w = px(ISLAND_BODY_MAX_SIZE.0).min(work.w);
+    let body_h = px(ISLAND_BODY_MAX_SIZE.1).min(work.h);
+    let body = PhysRect::new(
+        work.x + (work.w - body_w) / 2,
+        work.y + px(ISLAND_TOP_INSET).min(work.h - body_h),
+        body_w,
+        body_h,
+    );
+    if avoid.is_some_and(|a| body.intersect(&a).is_some()) {
+        let bottom_h = px(ISLAND_BOTTOM_HEIGHT).min(work.h);
+        rect.h = bottom_h;
+        rect.y = work.bottom() - bottom_h;
     }
     rect
 }
 
 #[cfg(test)]
 fn island_body_top_y(monitor: &ink_domain::geometry::Monitor, window: PhysRect) -> i32 {
-    const ISLAND_TOP_INSET_LOGICAL: f64 = 14.0;
-    window.y + (ISLAND_TOP_INSET_LOGICAL * monitor.scale).round() as i32
+    window.y + (ISLAND_TOP_INSET * monitor.scale).round() as i32
 }
 
 /// 모드 섬이나 활성 모드 위 일시 알림은 UI가 닫을 때까지 창을 유지하므로 8초 안전 숨김을 걸지 않는다.
@@ -3243,13 +3263,13 @@ mod tests {
         // Windows 4K 200%
         let m_4k = Monitor { id: 0, bounds: PhysRect::new(0, 0, 3840, 2160), work: PhysRect::new(0, 0, 3840, 2064), scale: 2.0, primary: true };
         let r_4k = island_window_rect(&m_4k, None);
-        assert_eq!(r_4k, PhysRect::new(1360, 0, 1120, 200));
+        assert_eq!(r_4k, PhysRect::new(1296, 0, 1248, 296));
         assert_eq!(island_body_top_y(&m_4k, r_4k), 28);
 
         // Windows FHD 100% (오른쪽 모니터)
         let m_fhd = Monitor { id: 1, bounds: PhysRect::new(3840, 0, 1920, 1080), work: PhysRect::new(3840, 0, 1920, 1032), scale: 1.0, primary: false };
         let r_fhd = island_window_rect(&m_fhd, None);
-        assert_eq!(r_fhd, PhysRect::new(4520, 0, 560, 100));
+        assert_eq!(r_fhd, PhysRect::new(4488, 0, 624, 148));
         assert_eq!(island_body_top_y(&m_fhd, r_fhd), 14);
 
         // Windows 150%
@@ -3272,10 +3292,26 @@ mod tests {
 
         // 상단 겹침 시 작업 영역 아래로 회피
         let r_avoid = island_window_rect(&m_4k, Some(PhysRect::new(1280, 20, 820, 320)));
-        assert_eq!(r_avoid, PhysRect::new(1360, 2064 - 200, 1120, 200));
+        assert_eq!(r_avoid, PhysRect::new(1296, 2064 - 200, 1248, 200));
         // 안 겹치면 상단 유지
         let r_keep = island_window_rect(&m_4k, Some(PhysRect::new(1280, 240, 820, 320)));
         assert_eq!(r_keep, r_4k);
+    }
+
+    #[test]
+    fn g4g_섬_창은_그림자_여백을_충분히_확보하고_본체_영역만으로_회피를_판정한다() {
+        use ink_domain::geometry::Monitor;
+        // 0 14px 36px(가우시안 sigma=18pt) 그림자가 8비트 sRGB에서 0으로 잦아들려면 좌우 ≥ 48pt, 아래 ≥ 62pt 필요
+        let pad_x = (ISLAND_SIZE.0 - 520.0) / 2.0;
+        let pad_bottom = ISLAND_SIZE.1 - 14.0 - 68.0;
+        assert!(pad_x >= 48.0, "좌우 그림자 여백 부족: {pad_x}");
+        assert!(pad_bottom >= 62.0, "아래 그림자 여백 부족: {pad_bottom}");
+
+        // 본체(14..82pt = 28..164px @2x) 아래 투명 그림자 여백(164..296px)에만 닿는 선택은 상단 유지
+        let m_4k = Monitor { id: 0, bounds: PhysRect::new(0, 0, 3840, 2160), work: PhysRect::new(0, 0, 3840, 2064), scale: 2.0, primary: true };
+        let top = island_window_rect(&m_4k, None);
+        let below_body = PhysRect::new(1400, 180, 1000, 300);
+        assert_eq!(island_window_rect(&m_4k, Some(below_body)), top);
     }
 
     #[test]
@@ -3286,5 +3322,10 @@ mod tests {
         assert!(should_schedule_island_fallback(IslandKind::Info, false));
         assert!(should_schedule_island_fallback(IslandKind::Problem, false));
         assert!(should_schedule_island_fallback(IslandKind::Off, false));
+        // 결함 E: 모드 진입 → 모드 중 알림 → 모드 종료(End) 이후 결과 섬 흐름 검증
+        assert!(!should_schedule_island_fallback(IslandKind::Mode, true));
+        assert!(!should_schedule_island_fallback(IslandKind::Info, true));
+        assert!(!should_schedule_island_fallback(IslandKind::End, false));
+        assert!(should_schedule_island_fallback(IslandKind::Result, false));
     }
 }

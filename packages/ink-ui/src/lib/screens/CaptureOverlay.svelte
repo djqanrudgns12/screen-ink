@@ -59,7 +59,7 @@
     pushRecentFont,
     serializeFontSetting,
   } from '../models/fontPicker.js';
-  import { computeTopIslandRect } from '../models/popoverPlacement.js';
+  import { computeTopIslandRect, rectsOverlap } from '../models/popoverPlacement.js';
   import { TEXT_SIZE_MUL, createInkEngine, itemCount } from '../ink/inkEngine.js';
   import { evidenceBoxes } from '../models/evidence.js';
   import { gripCursor } from '../models/selectionGrip.js';
@@ -76,6 +76,7 @@
     physicalRectToClient,
     physicalToClient,
     resolveCaptureFrame,
+    resolveCaptureStageHint,
     resolveMonitorGuides,
     selectionFrameVariant,
     shouldPreventCaptureKey,
@@ -1573,6 +1574,19 @@
     frameVariant === 'window' ? windowCornerRadius(platform, activeFrame ?? undefined) : undefined,
   );
   let topIslandRect = $derived(computeTopIslandRect({ w: viewportW, h: viewportH }, monitor));
+  let islandBodyRect = $derived(
+    computeTopIslandRect({ w: viewportW, h: viewportH }, monitor, {
+      width: 520,
+      height: 68,
+      topOffset: 14,
+    }),
+  );
+  let islandAtBottom = $derived(Boolean(activeFrame && islandBodyRect && rectsOverlap(activeFrame, islandBodyRect)));
+  let workTopPx = $derived.by(() => {
+    if (!monitor?.bounds || !monitor?.work) return 0;
+    const scale = monitor.scale > 0 ? monitor.scale : 1;
+    return Math.max(0, (monitor.work.y - monitor.bounds.y) / scale);
+  });
   let panelAvoidRects = $derived(topIslandRect ? [topIslandRect] : []);
   let optsPos = $derived(
     placeToolOptions(
@@ -1602,16 +1616,24 @@
         )
       : { x: 0, y: 0, inside: false },
   );
+  let stageHint = $derived(
+    resolveCaptureStageHint({
+      phase: captureView?.phase ?? 'hover',
+      annotTool,
+      eyedropperActive,
+      islandAtBottom,
+      toolbarAtBottom: toolbarVisible && toolbarPos.y > viewportH - 96,
+      workTopPx,
+    }),
+  );
   let stageHintText = $derived.by(() => {
-    if (eyedropperActive) return t('capture.hint.eyedropper');
-    if (annotTool) return t('capture.hint.annotating');
-    if (captureView?.phase === 'confirmed') {
+    if (!stageHint) return '';
+    if (stageHint.key === 'capture.hint.confirmed') {
       const copyKey = formatComboReadable(combos['c-copy'] || 'Enter', platform) || 'Enter';
       return t('capture.hint.confirmed', { copyKey });
     }
-    return t('capture.hint.picking');
+    return t(stageHint.key);
   });
-  let hintTopPos = $derived(toolbarVisible && toolbarPos.y > viewportH - 96);
   // 주석 층: 이 창 주석이 있고 범위가 정해진 동안(다시 끄는 중에도 같은 화면 자리에 남아 지금 범위로 잘린다)
   let annotVisible = $derived(
     Boolean(annot && annot.session === activeSession && monitor && activeFrame && (captureView?.phase === 'confirmed' || captureView?.phase === 'drag')),
@@ -1828,8 +1850,13 @@
       {/if}
     {/if}
 
-    {#if stageHintText}
-      <div class="ink-stage-hint" data-top={hintTopPos ? 'true' : undefined} aria-live="polite">
+    {#if stageHint && stageHintText}
+      <div
+        class="ink-stage-hint"
+        data-top={stageHint.placement === 'top' ? 'true' : undefined}
+        style:top={stageHint.placement === 'top' && stageHint.topPx !== null ? `${stageHint.topPx}px` : undefined}
+        aria-live="polite"
+      >
         {stageHintText}
       </div>
     {/if}

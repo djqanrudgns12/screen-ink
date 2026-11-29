@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   MAGNIFIER_LENS,
   WINDOW_CORNER_RADIUS,
@@ -11,6 +14,7 @@ import {
   physicalRectToClient,
   resolveMonitorHighlight,
   resolveCaptureFrame,
+  resolveCaptureStageHint,
   selectionFrameVariant,
   formatRectSize,
   windowCornerRadius,
@@ -347,4 +351,46 @@ test('손잡이 커서는 확정 범위에서 주석 도구와 스포이트가 �
   assert.equal(overlayGripCursor('confirmed', null, true, 'ew-resize'), undefined);
   assert.equal(overlayGripCursor('picking', null, false, 'ew-resize'), undefined);
   assert.equal(overlayGripCursor('confirmed', null, false, ''), undefined);
+});
+
+const CAPTURE_OVERLAY_SVELTE = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../screens/CaptureOverlay.svelte'),
+  'utf8',
+);
+
+test('결함 A: 범위 고르기 중에는 중복 하단 안내 알약을 띄우지 않고 확정 뒤에만 섬·툴바를 피해 배치한다', () => {
+  // 고르기(hover/drag) 단계는 섬 자체가 안내이므로 아래쪽 알약이 뜨면 안 됨(모니터 전체 강조로 섬이 아래로 내려와도 겹침 0)
+  assert.equal(resolveCaptureStageHint({ phase: 'hover', islandAtBottom: false }), null);
+  assert.equal(resolveCaptureStageHint({ phase: 'hover', islandAtBottom: true }), null);
+  assert.equal(resolveCaptureStageHint({ phase: 'drag', islandAtBottom: true }), null);
+
+  // 확정·주석·스포이트 단계에서는 안내 알약을 표시하되 섬·툴바와 겹치지 않게 배치한다
+  assert.deepEqual(resolveCaptureStageHint({ phase: 'confirmed' }), {
+    key: 'capture.hint.confirmed',
+    placement: 'bottom',
+    topPx: null,
+  });
+  assert.deepEqual(resolveCaptureStageHint({ phase: 'confirmed', islandAtBottom: true, workTopPx: 31 }), {
+    key: 'capture.hint.confirmed',
+    placement: 'top',
+    topPx: 47,
+  });
+  assert.equal(
+    resolveCaptureStageHint({ phase: 'confirmed', islandAtBottom: false, toolbarAtBottom: true }),
+    null,
+  );
+  assert.deepEqual(resolveCaptureStageHint({ phase: 'confirmed', annotTool: 'pen', islandAtBottom: true }), {
+    key: 'capture.hint.annotating',
+    placement: 'top',
+    topPx: 16,
+  });
+  assert.deepEqual(resolveCaptureStageHint({ phase: 'confirmed', eyedropperActive: true }), {
+    key: 'capture.hint.eyedropper',
+    placement: 'bottom',
+    topPx: null,
+  });
+
+  // CaptureOverlay.svelte가 고르기 안내('capture.hint.picking')를 직접 띄우지 않고 모델을 쓰는지 검증
+  assert.match(CAPTURE_OVERLAY_SVELTE, /resolveCaptureStageHint/);
+  assert.doesNotMatch(CAPTURE_OVERLAY_SVELTE, /capture\.hint\.picking/);
 });

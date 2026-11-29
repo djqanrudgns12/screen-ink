@@ -1,5 +1,5 @@
 <script>
-  import { normalizeMinimapViewport } from '../models/drawUi.js';
+  import { chooseMinimapLabelCorner, normalizeMinimapViewport } from '../models/drawUi.js';
   import { t } from '../i18n/index.svelte.js';
 
   /**
@@ -25,6 +25,7 @@
   let resolvedLabel = $derived(label === undefined ? t('zoomUi.minimap.defaultLabel') : label);
   let resolvedAriaLabel = $derived(ariaLabel === undefined ? t('zoomUi.minimap.aria') : ariaLabel);
   let norm = $derived(normalizeMinimapViewport(viewport));
+  let labelCorner = $derived(chooseMinimapLabelCorner(norm, { size, hasZoomText: Boolean(zoomText) }));
   let vx = $derived(norm.x * 100);
   let vy = $derived(norm.y * 100);
   let vw = $derived(norm.w * 100);
@@ -40,7 +41,7 @@
     style:height={`${vh}%`}
   ></span>
   {#if resolvedLabel}
-    <span class="ink-minimap-label ink-mono">{resolvedLabel}</span>
+    <span class="ink-minimap-label ink-mono" data-corner={labelCorner}>{resolvedLabel}</span>
   {/if}
   {#if zoomText}
     <span class="ink-minimap-zoom ink-mono">{zoomText}</span>
@@ -73,19 +74,42 @@
 
   .ink-minimap-label {
     position: absolute;
-    left: 8px;
-    bottom: 5px;
-    font-size: 9.5px;
+    left: 7px;
+    bottom: 4px;
+    font-size: 9px;
+    line-height: 1;
     color: var(--ink-island-sub);
     white-space: nowrap;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .ink-minimap-label[data-corner='top-left'] {
+    top: 4px;
+    bottom: auto;
+  }
+
+  .ink-minimap-label[data-corner='bottom-right'] {
+    left: auto;
+    right: 7px;
+  }
+
+  .ink-minimap-label[data-corner='top-right'] {
+    left: auto;
+    right: 7px;
+    top: 4px;
+    bottom: auto;
   }
 
   .ink-minimap-zoom {
     position: absolute;
     right: 6px;
     bottom: 4px;
-    font-size: 9.5px;
+    font-size: 9px;
+    line-height: 1;
     color: var(--ink-island-accent-text);
     white-space: nowrap;
+    pointer-events: none;
+    z-index: 1;
   }
 </style>
