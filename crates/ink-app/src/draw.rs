@@ -987,12 +987,11 @@ impl InkService {
         Ok(DrawExportTicket { session, seq, meta, save_target })
     }
 
-    /// 2단계(메인 스레드): 작업 스레드가 끝났을 때 같은 판서 세션인지, 더 새 복사가 앞서지 않았는지 확인한다.
+    /// 2단계(메인 스레드): 작업 스레드가 끝났을 때 더 새 복사가 앞서지 않았는지 확인한다.
+    /// 세션·모니터 검증은 1단계에서 끝났다. 그 뒤에 판서가 닫혀도(Ctrl+C → 곧바로 Esc는 흔한 흐름)
+    /// 사용자가 누른 복사·저장은 그대로 반영한다 — 예전 동기 경로도 끝내기보다 먼저 끝났다.
+    /// 순번은 판서 세션이 바뀌어도 이어지므로(초기화하지 않음) 앞 세션의 늦은 복사가 새 복사를 덮지 못한다.
     pub fn draw_export_valid(&self, ticket: &DrawExportTicket) -> Result<(), &'static str> {
-        let Mode::Draw { session, .. } = self.mode else { return Err("not drawing") };
-        if session != ticket.session {
-            return Err("stale session");
-        }
         if ticket.meta.action == ExportAction::Copy && ticket.seq < self.draw.latest_copy_seq {
             return Err("superseded");
         }

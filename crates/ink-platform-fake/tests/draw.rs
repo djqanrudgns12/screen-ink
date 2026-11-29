@@ -357,18 +357,32 @@ fn 내보내기_분리경로는_검증_순서_결과바이트를_보장한다() 
         assert_eq!(d.image_bgra.last().unwrap(), &vec![9u8; 4 * 2 * 4]);
     }
 
-    // 4. 저장 준비 후 판서가 닫히면 늦은 저장 반영을 거절하고 섬·저장을 건드리지 않는다
+    // 4. 복사·저장을 누른 뒤 작업 스레드가 끝나기 전에 판서를 닫아도(Ctrl+C → 곧바로 Esc) 결과는 반영된다
     let t_save = s.begin_draw_export(export(ExportAction::Save, 4, 2, Some(session)), rgba.len()).unwrap();
-    let p_save = prepare_draw_export(t_save.meta, rgba).unwrap();
+    let p_save = prepare_draw_export(t_save.meta, rgba.clone()).unwrap();
+    let t_late_copy = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), rgba.len()).unwrap();
+    let p_late_copy = prepare_draw_export(t_late_copy.meta, rgba).unwrap();
     s.draw_finish(finish(session, 0));
-    let island_before = w.last_island();
+    assert_eq!(s.mode(), Mode::Idle);
     let late_save = s.complete_draw_export_save(
         &t_save,
         (p_save.thumb_w, p_save.thumb_h, p_save.thumb_bgra),
         Ok(SavedFile { name: "late.png".into(), path: "late.png".into(), fell_back: false }),
     );
-    assert_eq!((late_save.ok, late_save.error.as_deref()), (false, Some("not drawing")));
-    assert_eq!(w.last_island(), island_before);
+    assert!(late_save.ok, "닫힌 뒤 끝난 저장도 결과를 알린다");
+    assert_eq!(w.last_island().unwrap().kind, IslandKind::Result);
+    let late_copy = s.finish_draw_export(&t_late_copy, p_late_copy);
+    assert!(late_copy.ok, "닫힌 뒤 끝난 복사도 클립보드에 남는다");
+    assert_eq!(w.desk.0.lock().unwrap().image_bgra.len(), 4);
+
+    // 5. 다음 판서 세션에서도 순번이 이어져, 앞 세션의 늦은 복사가 새 복사를 덮지 못한다
+    s.on_hotkey("draw");
+    let next = session_of(&s);
+    let t_old = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(next)), 4 * 2 * 4).unwrap();
+    let t_new = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(next)), 4 * 2 * 4).unwrap();
+    assert!(t_new.seq > t_late_copy.seq);
+    let p_old = prepare_draw_export(t_old.meta, vec![2u8; 4 * 2 * 4]).unwrap();
+    assert_eq!(s.finish_draw_export(&t_old, p_old).error.as_deref(), Some("superseded"));
 }
 
 #[test]
