@@ -267,3 +267,4 @@
 | 0.4.0 | **게시**(2026-11-30, v0.4.0 = 18db228). 공개 업데이트 목록 0.4.0·zip 해시 일치 |
 
 다음 = 0.3.2 맥 자동 업데이트 실기(맥 잠금 해제 뒤) → 5단계 사람 몫([human-checklist.md](human-checklist.md)).
+- Windows 이어 작업 인수인계: [2026-11-30-windows-handoff.md](../../handoff/2026-11-30-windows-handoff.md)

@@ -1,3 +1,5 @@
+> **옛 문서** — 지금 기준 인수인계는 [2026-11-30-windows-handoff.md](2026-11-30-windows-handoff.md)를 보라.
+
 # 인수인계 — 2026-11-26 마감 (Windows 병렬 작업 → 맥에서 이어서)
 
 - 기준: 브랜치 `feat/foundation`, 이 문서를 넣은 커밋(맨 아래 §8에 해시). 진척 = [docs/progress/README.md](../progress/README.md).
