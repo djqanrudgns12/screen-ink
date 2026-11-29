@@ -136,9 +136,11 @@ DIB는 모두 24비트, 24,883,240바이트(23.7305 MiB)였다.
     - 33 MB raw 바이트 복제, `prepare_draw_export`(RGBA→BGRA 변환 및 160×96 썸네일 생성)
     - 복사(`Copy`): `adapters::encode_png`, Windows `dib24` 변환 + `GlobalAlloc`·복사(`PreparedImage`) / macOS `tiff_from_bgra`
     - 저장(`Save`): `adapters::encode_png` 및 디스크 `save_png_bytes`
-- **커밋 해시**: `a9654f9dbe24c47f7bfa7edd85242764a4c722e7` (`a9654f9`)
+- **커밋 해시**: 작업 브랜치 `a9654f9` → feat/foundation `8915561`
 - **검사 결과**:
   - `cargo test -p ink-app -p ink-platform-fake -p tauri-plugin-screen-ink -p ink-platform-macos -- --test-threads=1`: 223 passed, 0 failed, 5 ignored (`tests/draw.rs` 14/14 통과 — 크기·세션 불일치 거절, 동기/분리 경로 복사 바이트 일치, 연속 복사 시 늦은 앞 작업 `superseded` 처리, 판서 종료 후 늦은 저장 거절 검증 포함; macOS `ink-platform-macos` `clipboard` 단위 시험 2/2 통과)
   - `cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings`: 통과(경고 0)
   - `sh scripts/check-windows.sh` (`x86_64-pc-windows-msvc` 대상 `check` + `clippy --all-targets -- -D warnings`): 통과(경고 0)
+- **총괄 보완(`34dcb82`)**: 반영 단계가 "아직 같은 판서 세션인지"까지 보던 것을 "더 새 복사에 밀렸는지"만 보게 바꿨다. Ctrl+C → 곧바로 Esc(흔한 흐름)에서 늦게 끝난 복사가 버려지고, 저장은 파일만 쓰고 알림 없이 끝나던 경합이다. 예전 동기 경로는 끝내기보다 먼저 끝났으므로 동작을 그때와 같게 맞췄다. 순번은 세션이 바뀌어도 이어진다(앞 세션의 늦은 복사가 새 복사를 못 덮음). 시험 `내보내기_분리경로는_검증_순서_결과바이트를_보장한다`에 닫은 뒤 반영·다음 세션 순번을 더했다.
+- **맥 실기(2026-11-29, 서명판 0.3.2 + `34dcb82`, 4K 200% 주 화면)**: 판서 복사 → 클립보드 PNG 3840×2160, 복사 직후 Esc로 닫아도 3840×2160이 남음. 저장 → PNG 3840×2160, 저장 직후 Esc로 닫아도 파일 1장 생성. 시험 그림은 확인 뒤 지움.
 - **Windows 다시 재기**: 실기 재측정은 **W31(`W31-win-export-remeasure`)** 에서 진행한다. (이 시점에서는 코드와 맥/교차 검사만 완료했으며, Windows 실측은 미실행이다.)
