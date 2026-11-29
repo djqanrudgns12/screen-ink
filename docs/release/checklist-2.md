@@ -249,6 +249,18 @@
 | §8.4 | `7.6` NSIS `currentUser` 설치·실행·제거 실기 + 0.4.0 포터블 확인 | W34 | — |
 | §2.2·§3·§4·§5 | `0.4.0` 맥 서명 빌드·DR 일치 확인, 초안 3종 업로드, 맥 `update.auto=false` 첫 10분 관측, 맥 로그 카나리아 1회 | 릴리스 총괄 ([runbook-0.4.0.md](runbook-0.4.0.md)) | 0.4.0 빌드·게시 직전 |
 
+#### 맥 통신 0·로그 카나리아(2026-11-29)
+
+§4 맥 `update.auto=false` 첫 10분 관측과 §5 맥 로그 카나리아 1회를 0.4.0 최종판으로 닫는다. 판은 `/Applications/Shookshok.app`(`feat/foundation` `13a63f0` 서명판 0.4.0, 다시 빌드하지 않음), 맥 미니 주 화면 4K 200%·보조 FHD. 같은 실행에서 섬 클릭 통과 실기([mac-visuals.md](../qa/2026-11-29/mac-visuals.md) 끝 절)를 함께 했다.
+
+| 줄 | 방법 | 결과 | 판정 |
+|---|---|---|---|
+| §4 업데이트 끈 상태 통신 0(맥) | 슉쇽을 끄고 설정 파일에서 `update.auto`를 `false`로(원래 `true`) 바꾼 뒤 **시험 변수 없이** `open -g`로 켬(21:04:58, 로그 `0 hotkey(s) not registered`). 10초마다 `lsof -nP -iTCP -iUDP -a -p <PID>`를 본체 `screen-ink`·`pgrep -P` 자식·앱과 같이 뜬 WebKit XPC 8개(GPU 1·Networking 1·WebContent 6, Networking은 `~/Library/WebKit/com.ssamuniverse.shookshok` 파일을 열어 둔 것으로 슉쇽 것임을 확인)에 돌림. 이 사이에 판서·범위 캡처 4번·[저장]·범위 녹화 2번·창 캡처를 실제로 함 | 본 표본 60회(21:05:06~21:15:13) + 첫 업데이트 확인 시각(켠 뒤 600 s `FIRST_DELAY` = 21:14:58) 앞뒤 연장 24회(21:12:30~21:16:27). **84회 모두 인터넷 소켓 0개**(바깥 0, 127.0.0.1·::1 0, 원격 없는 UDP 0). `pgrep -P` 자식 0개. 앱 로그 `update` 줄 0 | 통과 |
+| §5 로그 카나리아(맥) | 제목에 무작위 글자열 `cnry7uv78vyn8mat`이 든 빈 `cnry7uv78vyn8mat.txt`를 `open -a TextEdit`로 열고(창 (271,136) 656×422 pt), 커서를 그 창 위에 두고 `fn+F2` → 섬 '창 캡처 · TextEdit · 1312×844' → `Enter`로 복사(클립보드 1312×844 px, 로그 `window shot sck 1312x844 in 20 ms`) → 접근성 닫기 단추로 창을 닫음 | 글자열: `Shookshok.log` **0회**, 로그 폴더 파일 0개, `~/Library/Application Support/Shookshok`(설정·기록) 0, `~/Library/Caches`·`~/Library/WebKit`의 `com.ssamuniverse.shookshok` 0, 통합 로그(`process == "screen-ink"`, 최근 6분 35,197줄, 대부분 `com.apple.WebKit`) 0. 이번 실행 로그 36줄에 사용자명·`/Users/`·글꼴 이름·`TextEdit`·파일 이름 0 | 통과 |
+
+- 끝 상태: 슉쇽을 끄고 설정 파일을 시험 전 사본 그대로 되돌린 뒤(`update.auto`·`record.mic` 모두 `true`, 시험 캡처 기록 5건 빠짐) 변수 없이 `open -g`로 다시 켰다(로그 `0 hotkey(s) not registered`, `SCREEN_INK_` 변수 0). 카나리아 `.txt`·시험 파일은 지웠다.
+- 남음: 위 줄로 §11.1 마지막 행의 "맥 `update.auto=false` 첫 10분 관측, 맥 로그 카나리아 1회"는 닫힌다. 맥 글꼴 목록(글자 도구 글꼴 고르기)을 연 뒤의 시스템 글꼴 이름 0건은 이번에 글꼴 목록을 열지 않아 미실행이다.
+
 ### 11.2 사람 몫으로 남은 줄 (외부 승인·실기 — [human-checklist.md](../plans/2026-11-28/human-checklist.md) 연결)
 
 | 점검표 위치 | 남은 줄 | 진척 id | 절차서 위치 |
