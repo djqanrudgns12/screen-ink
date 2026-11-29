@@ -392,8 +392,18 @@ fn screen_ports() -> (Box<dyn ScreenSource>, Box<dyn WindowCatalog>, Box<dyn Mon
     }
 }
 
+/// 시험 전용: `SCREEN_INK_QA_CAPTURABLE=1`이면 섬·팝오버·확대 HUD·녹화 꺾쇠를 캡처에서 빼지 않는다 —
+/// 캡처 제외 창의 겉모습(크기·색·위치)을 스크린숏으로 판정하려고. 기본(변수 없음)은 늘 뺀다.
+pub(crate) fn qa_capturable() -> bool {
+    std::env::var("SCREEN_INK_QA_CAPTURABLE").is_ok_and(|v| v == "1")
+}
+
 /// 섬·팝오버는 캡처·녹화에 안 찍힌다(R-UI-5, S11).
 fn exclude_from_capture<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if qa_capturable() {
+        log::warn!("QA: {label} stays capturable (SCREEN_INK_QA_CAPTURABLE=1)");
+        return;
+    }
     #[cfg(windows)]
     if let Some(w) = app.get_webview_window(label) {
         if let Ok(h) = w.hwnd() {
