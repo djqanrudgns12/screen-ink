@@ -150,16 +150,34 @@ pub(crate) fn pictures_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
 /// 인코딩이 끝난 PNG 바이트를 저장 폴더(또는 사진 폴더 대체)에 기록한다.
 pub(crate) fn save_png_bytes(pictures: &Path, folder: &str, stem: &str, bytes: &[u8]) -> Result<SavedFile, String> {
     let wanted = if folder.trim().is_empty() { None } else { Some(PathBuf::from(folder)) };
-    let (path, fell_back) = match wanted.as_ref().map(|d| write_unique(d, stem, bytes)) {
+    let (path, fell_back) = match wanted.as_ref().map(|d| write_unique_checked(d, stem, bytes)) {
         Some(Ok(p)) => (p, false),
-        Some(Err(e)) => {
+        Some(Err(SaveError::FolderUnusable(e))) => {
             log::warn!("save folder unusable ({e}), using pictures");
             (write_unique(pictures, stem, bytes).map_err(|e| e.to_string())?, true)
         }
+        Some(Err(SaveError::WriteFailed(e))) => return Err(e.to_string()),
         None => (write_unique(pictures, stem, bytes).map_err(|e| e.to_string())?, true),
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back })
+}
+
+enum SaveError {
+    FolderUnusable(std::io::Error),
+    WriteFailed(std::io::Error),
+}
+
+impl SaveError {
+    fn into_io(self) -> std::io::Error {
+        match self {
+            Self::FolderUnusable(e) | Self::WriteFailed(e) => e,
+        }
+    }
+}
+
+fn is_folder_unusable_error(err: &std::io::Error) -> bool {
+    matches!(err.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound)
 }
 
 /// 저장 폴더. 빈 값 = 사진 폴더\Shookshok. 폴더를 만들 수 없으면 사진 폴더로(R-OUT-2).
@@ -173,16 +191,42 @@ impl<R: Runtime> TauriFiles<R> {
     }
 }
 
-fn write_unique(dir: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+fn write_unique_checked(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf, SaveError> {
+    std::fs::create_dir_all(dir).map_err(SaveError::FolderUnusable)?;
     let dir_s = dir.to_string_lossy();
     let stem = naming::fit_path(&dir_s, stem, "png");
-    let name = naming::unique_file_name(&stem, "png", |n| dir.join(n).exists());
-    let path = dir.join(name);
-    // 새 파일로만(같은 순간 두 번 저장해도 덮지 않게)
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-    std::io::Write::write_all(&mut f, bytes)?;
-    Ok(path)
+    let start_name = naming::unique_file_name(&stem, "png", |n| dir.join(n).exists());
+    // `exists()` 확인과 `create_new(true)` 사이의 TOCTOU 경합에서 `AlreadyExists`가 나면 다음 번호로 재시도한다.
+    let start_n = if start_name == format!("{stem}.png") {
+        1u32
+    } else {
+        start_name
+            .strip_prefix(&format!("{stem} ("))
+            .and_then(|s| s.strip_suffix(").png"))
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(2)
+    };
+    for n in start_n..10_000 {
+        let name = if n == 1 { format!("{stem}.png") } else { format!("{stem} ({n}).png") };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                std::io::Write::write_all(&mut f, bytes).map_err(SaveError::WriteFailed)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if is_folder_unusable_error(&e) => return Err(SaveError::FolderUnusable(e)),
+            Err(e) => return Err(SaveError::WriteFailed(e)),
+        }
+    }
+    Err(SaveError::WriteFailed(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "too many duplicate files",
+    )))
+}
+
+fn write_unique(dir: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    write_unique_checked(dir, stem, bytes).map_err(SaveError::into_io)
 }
 
 impl<R: Runtime> FileSink for TauriFiles<R> {
@@ -334,5 +378,66 @@ mod tests {
         let ids: Vec<u64> = (0..6).map(|_| t.put(1, 1, vec![0, 0, 0, 255])).collect();
         assert!(t.bmp(ids[0]).is_none());
         assert!(t.bmp(ids[5]).is_some());
+    }
+
+    #[test]
+    fn 동시_저장_경합에서도_두_파일이_같은_폴더에_생긴다() {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Barrier};
+
+        let base = std::env::temp_dir().join(format!("screen-ink-c2-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let target = base.join("target");
+        let pictures = base.join("pictures");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&pictures).unwrap();
+        let target_str = target.to_string_lossy().into_owned();
+
+        for round in 0..10 {
+            let stem = format!("Shookshok_20261129_1200{round:02}");
+            let barrier = Arc::new(Barrier::new(4));
+            let mut handles = Vec::new();
+            for worker in 0..4 {
+                let b = barrier.clone();
+                let pic = pictures.clone();
+                let dir = target_str.clone();
+                let st = stem.clone();
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    save_png_bytes(&pic, &dir, &st, format!("png-{worker}").as_bytes())
+                }));
+            }
+            let mut names = HashSet::new();
+            for h in handles {
+                let saved = h.join().unwrap().expect("동시 저장은 모두 성공해야 한다");
+                assert!(!saved.fell_back, "사진 폴더로 잘못 대체되면 안 된다: {:?}", saved);
+                assert_eq!(Path::new(&saved.path).parent(), Some(target.as_path()));
+                assert!(names.insert(saved.name));
+            }
+            assert_eq!(names.len(), 4);
+        }
+        assert_eq!(std::fs::read_dir(&pictures).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn 이미_있는_파일_오류는_사진_폴더로_대체하지_않고_폴더_불가일_때만_대체한다() {
+        let base = std::env::temp_dir().join(format!("screen-ink-c2-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pictures = base.join("pictures");
+        let not_a_dir = base.join("file_not_dir");
+        std::fs::create_dir_all(&pictures).unwrap();
+        std::fs::write(&not_a_dir, b"occupied").unwrap();
+
+        // 대상 폴더 경로가 파일이라 폴더 생성/접근이 불가능할 때는 사진 폴더로 대체한다.
+        let saved = save_png_bytes(&pictures, &not_a_dir.to_string_lossy(), "cap", b"png").unwrap();
+        assert!(saved.fell_back);
+        assert_eq!(Path::new(&saved.path).parent(), Some(pictures.as_path()));
+
+        // AlreadyExists 오류는 폴더 불가 오류가 아니므로 사진 폴더로 대체하지 않는다.
+        assert!(!is_folder_unusable_error(&std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exists")));
+        assert!(is_folder_unusable_error(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")));
+        assert!(is_folder_unusable_error(&std::io::Error::new(std::io::ErrorKind::NotFound, "missing")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
