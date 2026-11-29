@@ -214,8 +214,14 @@ pub fn clock_label(ms: u64) -> String {
     }
 }
 
-/// 크기 표기: 10 MB 아래는 소수 한 자리(`4.2 MB`), 그 위는 정수(`18 MB`), 1 GB부터 `1.3 GB`.
+/// 1024배마다 B·KB·MB·GB로 바꾼다. MB는 10 이상부터 정수로 표시한다.
 pub fn size_label(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    if bytes < 1_048_576 {
+        return format!("{:.1} KB", bytes as f64 / 1024.0);
+    }
     let mb = bytes as f64 / 1_048_576.0;
     if mb >= 1024.0 {
         format!("{:.1} GB", mb / 1024.0)
@@ -329,6 +335,12 @@ mod tests {
         assert_eq!(clock_label(42_999), "00:42");
         assert_eq!(clock_label(725_000), "12:05");
         assert_eq!(clock_label(3_723_000), "1:02:03");
+        assert_eq!(size_label(0), "0 B");
+        assert_eq!(size_label(1023), "1023 B");
+        assert_eq!(size_label(1024), "1.0 KB");
+        assert_eq!(size_label(3816), "3.7 KB");
+        assert_eq!(size_label(1_048_575), "1024.0 KB");
+        assert_eq!(size_label(1_048_576), "1.0 MB");
         assert_eq!(size_label(4_404_019), "4.2 MB");
         assert_eq!(size_label(18 * 1_048_576 + 300_000), "18 MB");
         assert_eq!(size_label(1_395_864_371), "1.3 GB");

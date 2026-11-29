@@ -15,7 +15,11 @@ const ZOOM_KEYS: [&str; 1] = ["Escape"];
 const ARROWS: [&str; 2] = ["ArrowUp", "ArrowDown"];
 
 fn service(w: &FakeWorld) -> InkService {
-    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    service_on(w, Platform::Win)
+}
+
+fn service_on(w: &FakeWorld, platform: Platform) -> InkService {
+    let mut s = InkService::new(w.ports(), platform, "test");
     s.set_magnifier(w.magnifier_port());
     s.start();
     s
@@ -109,6 +113,12 @@ fn settle(s: &mut InkService) {
 
 #[test]
 fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스폿을_따른다() {
+    for platform in [Platform::Mac, Platform::Win] {
+        check_pointer_halo(platform);
+    }
+}
+
+fn check_pointer_halo(platform: Platform) {
     use ink_domain::geometry::{Monitor, MonitorLayout};
 
     for (left, width, height, dpi, x, y) in [(0, 3840, 2160, 2.0, 1550, 850), (3840, 1920, 1080, 1.0, 4550, 490)] {
@@ -116,14 +126,14 @@ fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스폿�
         let bounds = PhysRect::new(left, 0, width, height);
         w.screen.0.lock().unwrap().layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: dpi, primary: true }]);
         cursor(&w, x, y);
-        let mut s = service(&w);
+        let mut s = service_on(&w, platform);
         s.on_hotkey("zoom");
         let check = |x, y| {
             let hud = w.last_zoom().flatten().unwrap();
             let c = hud.cursor_css.unwrap();
             let dx = left as f64 + c.x * dpi - x as f64;
             let dy = c.y * dpi - y as f64;
-            assert!(dx.abs() <= 1.0 && dy.abs() <= 1.0, "{dpi}, {}배 ({x}, {y}) 오차 ({dx}, {dy})", hud.scale);
+            assert!(dx.abs() <= 1.0 && dy.abs() <= 1.0, "{platform:?} {dpi}, {}배 ({x}, {y}) 오차 ({dx}, {dy})", hud.scale);
         };
         check(x, y);
         for _ in 0..16 { s.zoom_input(ZoomInput::Wheel { dy: -1 }); }
@@ -133,6 +143,33 @@ fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스폿�
         cursor(&w, x + 146, y + 88);
         s.tick_zoom_with(DT);
         check(x + 146, y + 88);
+    }
+}
+
+#[test]
+fn 맥_가운데로_따라가는_두_방식은_확대된_커서에_후광을_놓는다() {
+    for follow in ["instant", "smooth"] {
+        let w = FakeWorld::new();
+        let mut s = service_on(&w, Platform::Mac);
+        assert!(s.update_setting("zoom.follow", &json!(follow)).ok);
+        cursor(&w, 700, 400);
+        s.on_hotkey("zoom");
+        // 첫 가짜 모니터는 100%. 맥 돋보기가 그리는 커서 핫스폿은 원본 화소 가운데를 확대한 자리다.
+        let check = |x: i32, y: i32| {
+            let (_, source, scale) = running(&w).unwrap();
+            let hotspot_x = (f64::from(x - source.x) + 0.5) * scale - 0.5;
+            let hotspot_y = (f64::from(y - source.y) + 0.5) * scale - 0.5;
+            let c = w.last_zoom().flatten().unwrap().cursor_css.unwrap();
+            assert!((c.x - hotspot_x).abs() <= 1.0 && (c.y - hotspot_y).abs() <= 1.0, "{follow} {scale}배 {c:?}");
+        };
+        check(700, 400);
+        s.zoom_input(ZoomInput::Wheel { dy: -16 });
+        settle(&mut s);
+        assert_eq!(running(&w).unwrap().2, 8.0);
+        check(700, 400);
+        cursor(&w, 768, 430);
+        s.tick_zoom_with(DT);
+        check(768, 430);
     }
 }
 

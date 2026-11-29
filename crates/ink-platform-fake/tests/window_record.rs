@@ -319,6 +319,22 @@ fn 녹화_섬은_1초마다_경과를_보이고_중지하면_이름_규칙으로
 }
 
 #[test]
+fn 작은_녹화_저장_결과는_한국어와_영어에서_kb를_표시한다() {
+    for (lang, title) in [("ko", "사진 폴더에 저장했어요"), ("en", "Saved to Pictures")] {
+        let w = FakeWorld::new();
+        w.recorder.0.lock().unwrap().bytes = 3816;
+        let mut s = service(&w);
+        assert!(s.update_setting("general.lang", &serde_json::json!(lang)).ok);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        s.stop_recording();
+        let ev = w.last_island().unwrap();
+        assert_eq!(ev.text, title);
+        assert!(ev.value.unwrap().ends_with(" · 3.7 KB"));
+    }
+}
+
+#[test]
 fn 녹화중_잠금_절전_모니터해제_자동중지_저장() {
     for (ev, reason) in [(SystemEvent::Lock, "화면 잠김"), (SystemEvent::Suspend, "절전 전환")] {
         let w = FakeWorld::new();

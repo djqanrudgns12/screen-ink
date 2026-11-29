@@ -13,7 +13,7 @@ use crate::state::DrawViewTransform;
 use crate::state::{IslandEvent, IslandKind, LiveZoomState};
 use ink_domain::geometry::{LogicalPoint, PhysPoint, PhysRect};
 use ink_domain::mode::{DrawKind, Mode};
-use ink_domain::shortcuts::{spoken_for, to_accelerator, Platform};
+use ink_domain::shortcuts::{spoken_for, to_accelerator};
 use ink_domain::zoom::{self, FollowMode, LiveZoomView, ZoomCommand, LIVE_ZOOM_START, ZOOM_KEYS};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -370,7 +370,7 @@ impl InkService {
         self.zoom.monitor_label = label.clone();
         let cursor = self.zoom.cursor;
         let dpi = self.zoom.monitor_scale;
-        let cursor_css = if self.platform == Platform::Win && FollowMode::from_setting(self.settings.str("zoom.follow")) == FollowMode::Pointer {
+        let cursor_css = if FollowMode::from_setting(self.settings.str("zoom.follow")) == FollowMode::Pointer {
             // 마우스 위치대로 확대할 때 후광은 화면의 핫스폿을 따른다. 정수 원본 경계의 반올림 오차까지 확대하지 않는다.
             let m = view.monitor_bounds;
             m.contains(cursor).then(|| LogicalPoint { x: (cursor.x - m.x) as f64 / dpi, y: (cursor.y - m.y) as f64 / dpi })
