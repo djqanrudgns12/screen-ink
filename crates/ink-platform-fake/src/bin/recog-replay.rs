@@ -50,7 +50,11 @@ fn parse_opts<I: IntoIterator<Item = String>>(args: I, root: &Path) -> Result<Op
             }
             "--min-top1" => {
                 let v = args.next().ok_or("--min-top1 뒤에 % 숫자를 적어요")?;
-                min_top1 = Some(v.parse::<f64>().map_err(|_| format!("--min-top1 숫자가 아니에요: {v}"))?);
+                let n = v.parse::<f64>().map_err(|_| format!("--min-top1 숫자가 아니에요: {v}"))?;
+                if !n.is_finite() || !(0.0..=100.0).contains(&n) {
+                    return Err(format!("--min-top1은 0~100 사이의 유한한 숫자여야 해요: {v}"));
+                }
+                min_top1 = Some(n);
             }
             s if s.starts_with("--") => return Err(format!("모르는 선택: {s}")),
             _ => positional.push(PathBuf::from(a)),
@@ -199,5 +203,16 @@ mod tests {
         assert!(parse_opts(s(&["--min-top1", "abc"]), root).is_err());
         assert!(parse_opts(s(&["--filter"]), root).is_err());
         assert!(parse_opts(s(&["--holdout-dir"]), root).is_err());
+    }
+
+    #[test]
+    fn min_top1은_유한한_0에서_100_사이만_허용한다() {
+        let root = Path::new("/repo");
+        for bad in ["NaN", "inf", "-inf", "-0.1", "100.1"] {
+            assert!(parse_opts(s(&["--min-top1", bad]), root).is_err(), "{bad}는 거절되어야 한다");
+        }
+        for good in ["0", "80", "100"] {
+            assert!(parse_opts(s(&["--min-top1", good]), root).is_ok(), "{good}은 허용되어야 한다");
+        }
     }
 }

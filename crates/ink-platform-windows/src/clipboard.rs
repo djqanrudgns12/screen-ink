@@ -9,16 +9,43 @@ use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 
+fn validate_bgra(w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+    if w == 0 || h == 0 {
+        return Err("empty image".into());
+    }
+    let need = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "image size overflow".to_string())?;
+    if bgra.len() < need {
+        return Err("short image buffer".into());
+    }
+    Ok(())
+}
+
 /// BGRA(위→아래) → CF_DIB 덩어리(BITMAPINFOHEADER + 24bpp 아래→위, 줄은 4바이트 맞춤).
-pub fn dib24(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
-    let stride = ((w * 3 + 3) & !3) as usize;
-    let mut out = vec![0u8; 40 + stride * h as usize];
+pub fn dib24(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
+    validate_bgra(w, h, bgra)?;
+    let row_bytes = (w as usize)
+        .checked_mul(3)
+        .and_then(|n| n.checked_add(3))
+        .ok_or_else(|| "image stride overflow".to_string())?;
+    let stride = row_bytes & !3;
+    let dib_bytes = stride
+        .checked_mul(h as usize)
+        .ok_or_else(|| "image size overflow".to_string())?;
+    let total_bytes = 40usize
+        .checked_add(dib_bytes)
+        .ok_or_else(|| "image size overflow".to_string())?;
+    let dib_u32 = u32::try_from(dib_bytes).map_err(|_| "image size overflow".to_string())?;
+
+    let mut out = vec![0u8; total_bytes];
     out[0..4].copy_from_slice(&40u32.to_le_bytes());
     out[4..8].copy_from_slice(&(w as i32).to_le_bytes());
     out[8..12].copy_from_slice(&(h as i32).to_le_bytes()); // 양수 = 아래→위
     out[12..14].copy_from_slice(&1u16.to_le_bytes());
     out[14..16].copy_from_slice(&24u16.to_le_bytes());
-    out[20..24].copy_from_slice(&((stride * h as usize) as u32).to_le_bytes());
+    out[20..24].copy_from_slice(&dib_u32.to_le_bytes());
     for y in 0..h as usize {
         let src = &bgra[y * w as usize * 4..(y + 1) * w as usize * 4];
         let row = 40 + (h as usize - 1 - y) * stride;
@@ -26,7 +53,7 @@ pub fn dib24(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
             out[row + x * 3..row + x * 3 + 3].copy_from_slice(&px[..3]);
         }
     }
-    out
+    Ok(out)
 }
 
 fn global(bytes: &[u8]) -> Option<HANDLE> {
@@ -117,7 +144,8 @@ pub struct PreparedImage {
 
 /// 작업 스레드용: `dib24` 변환·PNG 등록·`GlobalAlloc`+메모리 복사를 미리 끝낸다.
 pub fn prepare_image(w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<PreparedImage, String> {
-    let dib = dib24(w, h, bgra);
+    validate_bgra(w, h, bgra)?;
+    let dib = dib24(w, h, bgra)?;
     let dib_h = global(&dib).ok_or_else(|| "GlobalAlloc failed".to_string())?;
     let mut items = vec![(CF_DIB, GlobalHandle(dib_h))];
     if let Some(p) = png {
@@ -164,7 +192,7 @@ pub fn try_put_prepared(owner: isize, prepared: &mut PreparedImage) -> Result<()
 
 /// 이미지: CF_DIB(필수) + PNG(있으면).
 pub fn set_image(owner: isize, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<(), String> {
-    let mut items = vec![(CF_DIB, dib24(w, h, bgra))];
+    let mut items = vec![(CF_DIB, dib24(w, h, bgra)?)];
     if let Some(p) = png {
         let name: Vec<u16> = "PNG\0".encode_utf16().collect();
         // SAFETY: 이름 버퍼는 NUL로 끝난다.
@@ -189,10 +217,20 @@ mod tests {
     fn dib는_아래에서_위로_줄_맞춤() {
         // 2×2: 위 줄 빨강·초록, 아래 줄 파랑·흰
         let bgra = [0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
-        let d = dib24(2, 2, &bgra);
+        let d = dib24(2, 2, &bgra).unwrap();
         assert_eq!(u32::from_le_bytes(d[0..4].try_into().unwrap()), 40);
         assert_eq!(d.len(), 40 + 8 * 2, "줄 6바이트 → 8바이트 맞춤");
         assert_eq!(&d[40..43], &[255, 0, 0], "첫 줄 = 아래 줄(파랑)");
         assert_eq!(&d[48..51], &[0, 0, 255], "둘째 줄 = 위 줄(빨강)");
+    }
+
+    #[test]
+    fn 빈_크기나_짧은_버퍼는_dib와_prepare_image에서_거절한다() {
+        assert!(dib24(0, 2, &[]).is_err());
+        assert!(dib24(2, 0, &[]).is_err());
+        assert!(dib24(2, 2, &[0; 15]).is_err());
+        assert!(prepare_image(0, 2, &[], None).is_err());
+        assert!(prepare_image(2, 0, &[], None).is_err());
+        assert!(prepare_image(2, 2, &[0; 15], None).is_err());
     }
 }
