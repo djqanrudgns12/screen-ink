@@ -37,7 +37,7 @@
             { "id": "0.3", "title": "포트 trait + Noop·Fake", "platform": "common", "days": 0.25, "status": "done" },
             { "id": "0.4", "title": "토큰 라이트·다크, 글꼴, 테마 전환", "platform": "common", "days": 0.25, "status": "done", "note": "토큰 라이트·다크·글꼴·테마 + 하드코딩 색 정적 검사(위반 0)·F02 대조 49d567a", "level": "easy" },
             { "id": "0.4b", "title": "아이콘 24종·부품 14종", "platform": "common", "days": 0.25, "status": "done", "note": "아이콘·부품 + 대비 자동 검사(글자 4.5:1·아이콘 3:1, 146쌍) afee97e", "level": "easy" },
-            { "id": "0.4c", "title": "앱 아이콘·트레이 4상태·맥 템플릿", "platform": "common", "days": 0.25, "status": "verify", "phase": "P5", "note": "16px 눈 검사 3명 안 함", "level": "easy" },
+            { "id": "0.4c", "title": "앱 아이콘·트레이 4상태·맥 템플릿", "platform": "common", "days": 0.25, "status": "verify", "note": "계산 판정(G4h 4c22181): 대부분 통과, 맥 밝은 메뉴 막대 꺼짐·녹화 고리와 어두운 배경 16~24 px 평상 고리 미달 → X10 고침 중. 사람 3명 16 px 눈 검사는 남음", "level": "easy", "phase": "P5" },
             { "id": "0.5", "title": "Tauri 껍데기(single-instance·autostart)", "platform": "common", "days": 0.25, "status": "done" },
             { "id": "0.6", "title": "로그(순환·금지 항목)·launch time", "platform": "common", "days": 0.25, "status": "done" }
           ]
@@ -105,7 +105,7 @@
           "name": "단계 4 — 판서·칠판",
           "items": [
             { "id": "4.1", "title": "inkEngine.js(순수)", "platform": "common", "days": 0.375, "status": "done", "note": "packages/ink-ui/src/lib/ink — 시험 69개" },
-            { "id": "4.2", "title": "DrawCanvas 렌더러 + M5(G5) 측정", "platform": "common", "days": 0.375, "status": "verify", "phase": "P5", "note": "canvasRender·DrawCanvas·Mode::Draw 진입·펜 지연 로그 끝, G5 측정(학교 PC) 남음", "level": "hard" },
+            { "id": "4.2", "title": "DrawCanvas 렌더러 + M5(G5) 측정", "platform": "common", "days": 0.375, "status": "verify", "note": "canvasRender·DrawCanvas·펜 지연 로그. 작업 PC 대리 측정(W45 1d2bbb4, 마우스 주입 224획): 4K p95 8.3 ms·FHD 8.2 ms(G5 기준 50 ms 안, 4K 최대 209 ms 1회). 학교 PC 전자칠판·실제 펜은 사람 몫", "level": "hard", "phase": "P5" },
             { "id": "4.3", "title": "도구·도형·색·굵기 키, 칠판", "platform": "common", "days": 0.375, "status": "done", "note": "판서 키 29칸·칠판 W/K·Alt+3. 2단계: Windows 도구·도형 키 통과, 칠판 쪽 넘기기가 없던 것 고침(G2 2f21df7) → 맥 실기 PgDn 빈 새 쪽·PgUp 앞 쪽 복귀", "level": "mid", "phase": "P2" },
             { "id": "4.4", "title": "휠 확대·가장자리 밀기·스마트 우클릭", "platform": "common", "days": 0.375, "status": "done", "note": "휠 확대·가장자리 밀기·스마트 우클릭. 2단계 Windows: FHD·4K 첫 휠 ×1.75·가장자리 이동·우클릭 손·좌클릭 복귀·Space 통과(맥은 합성 휠이 안 들어가 미실행, 같은 공통 코드)", "level": "hard", "phase": "P2" },
             { "id": "4.5", "title": "글자 T(IME 보호)·고르기·다시 고치기", "platform": "common", "days": 0.375, "status": "done", "note": "글자 T·IME 조합 보호·고르기·다시 고치기. 한글 실기 통과: 맥(2026-11-27, 판서·캡처 글 상자), Windows(W6 7da7852, 새 실행 3번 모두 캡처 글 상자·판서 글 상자 '안녕 12' — docs/qa/2026-11-27/win-r2feat.md)", "level": "hard" },
