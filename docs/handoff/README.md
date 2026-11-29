@@ -14,6 +14,7 @@
 | 문서 | 용도 |
 |---|---|
 | [mac-self-sign.md](mac-self-sign.md) | 맥 자체 서명 인증서(`Shookshok Self Sign`)·DR 유지·받는 맥 `그래도 열기` 안내 (`M-sign`) |
+| [windows-env-check.md](windows-env-check.md) | **Windows PC 개발 환경 실측**(2026-11-30) — 도구 판 번호·빌드 검사 통과, `C:\dev\screen-ink`가 원격보다 192커밋 뒤(먼저 `git pull`), `gh` 다시 로그인 필요, Windows에 Antigravity CLI(`agy`) 없음 |
 | [windows-remote-setup.md](windows-remote-setup.md) | 맥 미니에서 Windows 작업 노드로 원격 위임할 때의 구조·도구·주의사항 |
 
 ## 옛 문서 (기록 보관용)

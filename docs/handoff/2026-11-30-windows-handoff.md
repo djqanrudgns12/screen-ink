@@ -47,6 +47,8 @@
 
 ## 3. Windows 개발 환경
 
+> 실측 결과(2026-11-30 08:08, Codex X12): [windows-env-check.md](windows-env-check.md) — Node 24.14.1·Rust 1.94.1·MSVC·Windows SDK·WebView2·NSIS·MakeAppx·SignTool 있음, `npm.cmd ci`·`cargo check -p tauri-plugin-screen-ink` 통과. **처음 할 일**: `C:\dev\screen-ink`가 원격보다 192커밋 뒤라 `git pull`, `gh auth login` 다시, Antigravity를 Windows에서 쓰려면 설치(`agy` 없음).
+
 ### 3.1 저장소 위치 · 셸 · 주의사항
 
 - **저장소 위치 예**: `C:\dev\screen-ink` (기존 원격 작업 노드 기준. worktree를 쓸 때는 `C:\dev\wt\<작업>`).
