@@ -1,29 +1,28 @@
-# 슉쇽(ShookShok) 0.4.0 릴리스 노트 (초안)
+# 슉쇽(ShookShok) 0.4.0 릴리스 노트
 
-- **작성 기준**: `v0.3.2` (`7883f13`) → `origin/feat/foundation` (`e3f14f3`, 2026-11-29)
-- **상태**: **초안** — 아직 합쳐지거나 재측정이 끝나지 않은 항목은 **`[확정 전]`** 표시로 자리를 두었다. 0.4.0 최종 태그(`v0.4.0`) 직전에 `[확정 전]` 줄 가운데 실제로 들어간 것만 남기고 나머지는 뺀다.
+- **작성 기준**: `v0.3.2` (`7883f13`) → `origin/feat/foundation` (`0c69d28`, 2026-11-29)
+- **상태**: **0.4.0 후보 확정** — 실측·고침 결과를 반영해 확정했고, Windows 마지막 실기 묶음([W36-win-final-check.md](../plans/2026-11-28/briefs/W36-win-final-check.md)) 반영 전 항목만 **`[W36 뒤 확정]`**으로 남겼다.
 - **관련 문서**: [runbook-0.4.0.md](runbook-0.4.0.md) · [checklist-2.md](checklist-2.md) · [human-checklist.md](../plans/2026-11-28/human-checklist.md)
 
 ---
 
 ## 1. 자동 업데이트 섬 세 줄 (`scripts/release-mac.sh` 인자용, 각 40자 안팎)
 
-`crates/ink-platform-macos/src/updater.rs`의 `Feed.notes`는 `scripts/release-mac.sh` 인자 최대 3개를 `latest-mac.json`에 담아, 사용자 화면 위 업데이트 알림 섬에 그대로 보여 준다.
+`crates/ink-platform-macos/src/updater.rs`의 `Feed.notes`는 `scripts/release-mac.sh` 인자 최대 3개를 `latest-mac.json`에 담아, 사용자 화면 위 업데이트 알림 섬에 그대로 보여 준다. 0.4.0에서 사용자가 가장 바로 체감하는 세 가지로 확정했다.
 
 | 순서 | 상태 | 문구 | 글자 수(공백 포함) |
 |---|---|---|---:|
-| **노트 1** | 확정 | `4K 그리기 복사·저장이 멈칫 없이 끝나고 닫아도 남아요` | 31자 |
-| **노트 2** | 확정 | `트레이 메뉴에서 한글 입력 중에도 자음 키로 바로 이동해요` | 33자 |
-| **노트 3** | `[확정 전]` (새 장면 2차 통과 시) | `고배율·가린 그림에서도 F1 영역 인식이 더 정확해졌어요` | 33자 |
-| **노트 3 대체안** | `[확정 전]` (인식 규칙 제외 시) | `1시간 대기 뒤 첫 캡처와 배포 빌드 안정성을 다듬었어요` | 32자 |
+| **노트 1** | 확정 | `F1 스마트 캡처가 고배율·카드·캔버스 영역을 더 정확히 잡아요` | 35자 |
+| **노트 2** | 확정 | `4K 그리기 복사·저장이 멈칫 없이 끝나고 바로 닫아도 남아요` | 34자 |
+| **노트 3** | 확정 | `F1 확대경에서 C 키로 커서 아래 원본 색을 바로 복사해요` | 33자 |
 
-실행 예시(최종 확정 후 사용):
+실행 예시:
 
 ```sh
 APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
-  "4K 그리기 복사·저장이 멈칫 없이 끝나고 닫아도 남아요" \
-  "트레이 메뉴에서 한글 입력 중에도 자음 키로 바로 이동해요" \
-  "<노트 3 확정 문구>"
+  "F1 스마트 캡처가 고배율·카드·캔버스 영역을 더 정확히 잡아요" \
+  "4K 그리기 복사·저장이 멈칫 없이 끝나고 바로 닫아도 남아요" \
+  "F1 확대경에서 C 키로 커서 아래 원본 색을 바로 복사해요"
 ```
 
 ---
@@ -32,18 +31,30 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
 
 ### 바뀐 점 (v0.3.2 → 0.4.0)
 
-#### 확정된 개선 (v0.3.2 이후 반영됨)
-- **4K 그리기(판서) 복사·저장 멈칫 제거 및 닫기 경합 해결 (`4.7`)**: 4K 화면에서 `Ctrl+C`/`⌘C`와 `Ctrl+S`/`⌘S`의 무거운 이미지 변환·저장을 작업 스레드로 옮겨 화면 멈춤을 없앴습니다. 복사나 저장을 누른 직후 바로 `Esc`로 그리기를 닫아도 클립보드 복사와 파일 저장이 끝까지 안전하게 반영됩니다(macOS 실기 확인 완료, Windows W31 재측정은 아래 `[확정 전]` 참고).
-- **트레이 메뉴 한글 입력기 첫 글자 이동 개선 (`R2-UI-TRAY`)**: Windows에서 한글 입력기가 켜진 채 트레이 메뉴를 열었을 때 입력 표시가 영문으로 바뀌어 `T`(`ㅅ`)를 눌러도 "설정"으로 이동하지 않던 문제와, 한글 조합 중 `Enter`가 바로 실행되지 않던 문제를 고쳤습니다(영문 상태 물리 키 초성 매칭 + 조합 중 `Enter` 실행).
-- **Windows 1시간 대기 뒤 첫 캡처 진입 안정성 확인 (`2.2` · `R-win-regress`)**: 60분간 아무 입력 없이 둔 뒤에도 대기 메모리 작업 집합 약 239 MiB, 첫 캡처 진입 4K 120 ms · FHD 69 ms, 검은 화면 0회로 안정적으로 동작함을 확인했습니다.
-- **새 장면(홀드아웃) 인식 평가 도구 추가**: 기존 시험 장면 287점 외에 새 화면 배치를 별도로 검증할 수 있는 홀드아웃 평가 도구를 갖추었습니다.
+#### 확정된 개선 (v0.3.2 이후 반영·확인)
+- **F1 스마트 캡처 영역 인식 정확도 향상**: 200% 고배율 화면, 카드·폼처럼 테두리가 겹친 영역, 대비가 옅은 캔버스 눈금에서 안쪽 조각에 걸리지 않고 바깥 영역을 한 번에 잡도록 인식 규칙을 다듬었습니다.
+  - 처음 보는 새 화면 2차 100점에서 첫 강조(Top-1) **85.0%(85/100)** · 휠 두 칸 안(Top-3) **92.0%(92/100)** · 평균 경계 오차 **0.28 px**로 80% 목표를 통과했습니다(1차 96점은 고침 전 78.1% → 고침 뒤 92.7%).
+  - 기존 시험 장면 287점 재생에서도 첫 강조 **94.8%(272/287)** · 휠 두 칸 안 **95.1%(273/287)**로 높아졌고(기존 적중 손실 0점, 영상 단독 96.9%, 합성 16/16), 새 장면 1·2차 Top-1 80% 검사를 자동 테스트(CI)에 고정했습니다.
+  - Windows에서 Snipaste 2.11.3과 같은 370점을 나란히 비교한 결과 슉쇽 첫 강조 **94.3%(349/370)** 대 Snipaste **58.1%(215/370)**를 기록했고, Snipaste가 놓친 155점 가운데 **90.3%(140/155)**를 슉쇽이 첫 강조로 맞혔습니다.
+- **4K 그리기(판서) 복사·저장 멈춤 제거 및 안정화**: 4K 화면에서 `Ctrl+C`/`⌘C`와 `Ctrl+S`/`⌘S`의 무거운 그림 변환·저장을 뒤쪽 작업으로 옮겼습니다.
+  - Windows 4K 재측정(각 10회)에서 복사 중 화면 멈춤이 최대 104.59 ms(100 ms 초과 4회)에서 **최대 50.17 ms**(저장 **45.05 ms**, 100 ms 초과·시간 초과 각 0회)로 크게 줄었고, 복사·저장 직후 `Esc`로 바로 그리기를 닫아도 클립보드와 파일이 끝까지 안전하게 남습니다.
+  - 1초 안에 `Ctrl+S`/`⌘S`를 연속으로 두 번 눌러도 파일 이름 충돌로 저장이 실패하거나 사진 폴더로 빗나가지 않고, 같은 폴더에 번호를 붙여 두 장 모두 저장되도록 고쳤습니다(맥 4K 실기 확인).
+  - 맥에서 4K 그리기를 여러 번 복사할 때 임시 메모리가 쌓이던 문제, 빈 그림으로 기존 클립보드를 비우던 문제, 내보내기 실패 시 알림이 빠지거나 클립보드·알림 반영이 어긋나던 경로도 함께 바로잡았습니다.
+- **F1 확대경 `C` 키 원본 색 복사 및 확정 범위 조작 다듬기**:
+  - 영역 찍기(`F1`) 확대경이 켜진 상태에서 `C` 키를 누르면 어두워진 화면이 아니라 커서 아래 **원본 화면의 색 값**(예: `#FFFFFF`)을 클립보드에 바로 복사합니다(맥 실기 확인 완료).
+  - 범위를 확정한 뒤 펜·형광펜·스포이드를 골랐을 때 이동·크기 조절 커서가 그대로 남던 문제와, 화면 오른쪽·아래쪽 끝에 붙은 범위를 끝까지 줄일 때 화면 바깥 1 px 검은 띠가 생기던 문제, 손잡이를 놓은 마지막 위치가 반영되지 않던 문제를 고쳤습니다.
+- **트레이 메뉴 `Esc` 닫기 뒤 빈 창 및 한글 입력 키 이동 고침**:
+  - 트레이 메뉴를 `Esc`로 닫았다가 다시 열면 빈 투명 창만 뜨던 문제를 고쳐 메뉴와 키보드 초점이 정상 유지되도록 했습니다.
+  - 한글 입력기가 켜진 채 트레이 메뉴를 열어도 자음·영문 물리 키로 첫 글자 이동(`T` → `ㅅ` 등)과 한글 조합 중 `Enter` 실행·`Esc` 닫기·방향키 이동이 끊기지 않게 다듬었습니다(단위 시험 통과).
+- **맥 창 녹화 꺾쇠 추적 안정화 및 장시간 대기·배포 파이프라인 정비**:
+  - 맥에서 창 녹화 중 대상 창을 빠르게 옮기거나 닫을 때 빨간 녹화 꺾쇠가 옛 위치로 되돌아가지 않도록 최신 위치만 묶어 반영하게 고쳤습니다.
+  - Windows 60분 무입력 대기 뒤 대기 메모리 약 **238.57 MiB**, 첫 캡처 진입 4K **120 ms** · FHD **69 ms**(반복 p95 4K **79 ms** · FHD **78 ms**), 검은 화면 **0회**를 확인했습니다.
+  - Windows 시나리오 카드 1차 점검에서 6개(휠 범위 이동, 탐색기 창·요소 전환, PowerPoint 쇼 위 단축키, 가려진 창 F2 캡처, 정지 확대·판서·복원, 영상 실시간 확대)를 통과했고, 릴리스 자동 빌드 CI(Windows MSIX 2종 + 맥 애드혹 DMG/ZIP)를 정상화했으며 Microsoft Store 등록 설명·개인정보 처리방침·로고 자산과 SignPath Foundation 신청·서명 정책 초안을 마련했습니다.
 
-#### `[확정 전]` 0.4.0 포함 예정 항목 (측정·합치기 결과에 따라 확정)
-- **`[확정 전]` Windows 4K 그리기 복사 재측정 완료 (`4.7`, W31)**: UI 멈춤 ≤ 100 ms 최종 실측 결과 반영.
-- **`[확정 전]` F1 스마트 캡처 새 장면 인식 일반화 개선 (`3-HOLDOUT` · `R2-CAP` · `7.3`, G3c/W32)**: 200% 고배율, 컨테이너 여백, 앞 창에 일부 가린 둥근 그림, 대비가 약한 캔버스 눈금에서의 첫 강조 적중률 개선. *(3차 PRD §5.3 관문 규칙에 따라 새 장면 2차 Top-1 ≥ 80%를 통과하지 못하면 인식 규칙 변경은 0.4.0에 넣지 않고 기준선만 갱신한다.)*
-- **`[확정 전]` Snipaste 대조 보고서 (`3f-snipaste`, W30) 및 Windows 시나리오 카드 S1~S15 확인 (`7.2`, W28)**.
-- **`[확정 전]` Windows 트레이 한글 첫 글자 이동 실기 재확인 (`R2-UI-TRAY`, W33)**.
-- **`[확정 전]` 릴리스 자동 빌드 CI 정리 (`D11`, X4) 및 NSIS 설치·제거 실기 (`7.6`, W34)**.
+#### `[W36 뒤 확정]` Windows 마지막 실기 확인(W36) 반영 예정
+- **`[W36 뒤 확정]` Windows 트레이 한글 첫 글자 이동 및 `Esc` 재열기 실기 확인**: 한글 입력기 자음/영문 물리 키 이동·조합 중 `Enter`/`Esc`/방향키 및 `Esc` 닫기 뒤 5회 재열기 실기 결과 반영.
+- **`[W36 뒤 확정]` Windows F1 색 복사·검토 고침·시나리오 남은 항목 실기 확인**: Windows에서 확대경 `C` 색 복사·`Shift` 표기 전환, 1초 안 연속 저장, 확정 범위 커서/끝 줄이기, 두 모니터 경계 마우스 끌기·FHD 반복·창 고정 실기 결과 반영.
+- **`[W36 뒤 확정]` Microsoft Store Windows 스크린숏 12장 및 Windows 설치·제거 실기 확인**: 한·영 스토어 스크린숏 12장과 현재 사용자 범위 NSIS 설치·실행·제거 및 포터블 ZIP 기동 확인 결과 반영.
 
 ### 설치 및 업데이트 안내
 
@@ -61,18 +72,30 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
 
 ### What's Changed (v0.3.2 → 0.4.0)
 
-#### Confirmed Improvements (Landed Since v0.3.2)
-- **Non-blocking 4K draw export and safe close (`4.7`)**: Heavy RGBA-to-BGRA conversion, thumbnail generation, DIB/PNG encoding, and file saving for `Ctrl+C`/`⌘C` and `Ctrl+S`/`⌘S` in draw mode now run on a background worker thread. Even if you press `Esc` right after copying or saving, your image still lands cleanly on the clipboard or disk (verified on macOS; Windows 4K re-measurement pending in W31).
-- **Korean IME first-letter jump in the tray menu (`R2-UI-TRAY`)**: Fixed an issue on Windows where opening the tray popover switched the IME indicator to Latin input and blocked jumping to Korean items (such as `T` → `ㅅ` for Settings), and ensured pressing `Enter` while composing executes the highlighted menu item.
-- **Verified 1-hour idle capture stability on Windows (`2.2` · `R-win-regress`)**: Confirmed ~239 MiB working set after 60 minutes of idle, first overlay ready in 120 ms (4K) / 69 ms (FHD), and 0 black frames across 42 entries.
-- **Hold-out recognition evaluation suite**: Added an independent hold-out replay harness and Windows sample scenes to guard against overfitting.
+#### Confirmed Improvements (Landed & Verified Since v0.3.2)
+- **More accurate F1 smart-capture recognition**: Improved element boundary detection on 200% DPI screens, nested cards/forms, and low-contrast canvas grids so the first highlight selects the whole target instead of inner fragments.
+  - Passed the 2nd unseen 100-point hold-out suite at **85.0% Top-1 (85/100)**, **92.0% Top-3 (92/100)**, and **0.28 px** mean edge error (≥ 80% target; 1st 96-point set improved from 78.1% to 92.7%).
+  - Accuracy on the existing 287-point benchmark rose to **94.8% Top-1 (272/287)** and **95.1% Top-3 (273/287)** with 0 regressions (vision-only 96.9%, synthetic 16/16), and both hold-out sets are now guarded at ≥ 80% Top-1 in CI.
+  - In a side-by-side Windows comparison against Snipaste 2.11.3 across the same 370 points, ShookShok hit **94.3% Top-1 (349/370)** vs. Snipaste's **58.1% (215/370)**, catching **90.3% (140/155)** of points Snipaste missed.
+- **Smooth 4K draw copy/save and safer concurrent saving**: Heavy 4K image conversion, encoding, and file writing for `Ctrl+C`/`⌘C` and `Ctrl+S`/`⌘S` now run in the background.
+  - Windows 4K re-measurement (10 runs each) cut peak UI stall from 104.59 ms to **50.17 ms** for copy and **45.05 ms** for save, with 0 stalls over 100 ms and 0 timeouts. Pressing `Esc` right after copying or saving still finishes cleanly.
+  - Fixed rapid double-`Ctrl+S`/`⌘S` saves within the same second so both files save safely with numbered names in the chosen folder instead of failing or falling back to Pictures (verified on macOS 4K).
+  - Fixed macOS memory accumulation on repeated 4K copies, prevented empty-image failures from clearing the existing clipboard, and unified error/clipboard notification paths.
+- **Copy original color with `C` in the F1 magnifier & selection fixes**:
+  - Pressing `C` while the F1 magnifier is visible copies the original pixel color under the cursor (e.g., `#FFFFFF`) directly to the clipboard without exiting capture (verified on macOS).
+  - Fixed move/resize cursors sticking after picking an annotation tool or eyedropper, prevented 1 px off-screen strips when shrinking a selection against the right/bottom screen edge, and ensured releasing a handle applies the final cursor position.
+- **Tray menu `Esc` reopen and Korean IME fixes**:
+  - Fixed an issue where closing the tray menu with `Esc` left an empty transparent window on reopen.
+  - Fixed Korean IME physical-key initial-consonant jumps (`T` → `ㅅ`) and allowed `Enter`, `Esc`, and arrow keys to work reliably while composing (unit tests passing).
+- **macOS window-recording tracking, idle stability, and release pipeline**:
+  - Coalesced macOS window-recording frame updates so rapid window moves or closing cannot revert the recording brackets to stale positions.
+  - Verified Windows 60-minute idle memory at **238.57 MiB**, first capture ready in **120 ms (4K)** / **69 ms (FHD)** (repeat p95 **79 ms / 78 ms**), and **0 black frames**.
+  - Passed 6 Windows scenario cards in the first pass, restored green Release CI for Windows MSIX (Store/direct) and macOS ad-hoc DMG/ZIP, and prepared Microsoft Store listing/privacy/logo assets and SignPath Foundation materials.
 
-#### `[Pending confirmation]` Planned for 0.4.0 (Subject to Final Checks & Merge)
-- **`[Pending confirmation]` Windows 4K draw copy re-measurement (`4.7`, W31)**: Verify UI block ≤ 100 ms across 10 runs.
-- **`[Pending confirmation]` F1 smart-capture generalization improvements (`3-HOLDOUT` · `R2-CAP` · `7.3`, G3c/W32)**: Better first-highlight accuracy on 200% DPI scaling, container cards/forms, partially occluded rounded images, and low-contrast canvas elements. *(Per the P3 gate rule, if the 2nd hold-out set is below Top-1 80%, recognition rule changes will be held back from 0.4.0 and only the baseline will be updated.)*
-- **`[Pending confirmation]` Snipaste comparison benchmark (`3f-snipaste`, W30) and Windows scenario cards S1–S15 (`7.2`, W28)**.
-- **`[Pending confirmation]` Windows Korean tray IME verification (`R2-UI-TRAY`, W33)**.
-- **`[Pending confirmation]` Release CI workflow green (`D11`, X4) and NSIS install/uninstall check (`7.6`, W34)**.
+#### `[Pending W36]` Awaiting Final Windows Verification (W36)
+- **`[Pending W36]` Windows live verification of tray Korean IME navigation and `Esc` reopen**.
+- **`[Pending W36]` Windows live verification of F1 `C` color copy / `Shift` format switch, review fixes (rapid double-save, annotation cursor, edge clamping), and remaining scenario items (cross-monitor drag, FHD repeat, window pin)**.
+- **`[Pending W36]` 12 Microsoft Store Windows screenshots and per-user NSIS install/uninstall + portable ZIP live check**.
 
 ### Installation & Updating
 
@@ -84,26 +107,37 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
 ## 4. 알려진 한계 (Known Limitations)
 
 ### 한국어
-- **macOS 미공증(자체 서명)**: Apple Developer 공증을 받지 않은 자체 서명 앱이므로 처음 설치한 PC에서는 시스템 설정 › 개인정보 보호 및 보안에서 **[그래도 열기]**를 한 번 눌러야 합니다([mac-self-sign.md](../handoff/mac-self-sign.md) §3). 업데이트 직후 첫 화면 캡처/녹화 때 macOS가 "화면·오디오 직접 접근" 확인 창을 한 번 더 띄우면 **[허용]**을 선택해 주세요.
-- **Windows 직접 배포 무서명 상태**: SignPath Foundation 무료 서명 신청(`D11`) 및 Microsoft Store 등록(`D1`·`D5`)이 사람 몫 단계로 남아 있어, `0.4.0`의 Windows 설치본·포터블 ZIP은 무서명 상태로 제공됩니다(SmartScreen 경고가 뜰 수 있으며, 학교 PC 정책에 따라 차단 시 포터블 ZIP 사용).
-- **새 장면 인식 1차 평가 결과**: 기존 287점 재생은 Top-1 **90.9%**·Top-3 **93.7%**로 관문을 통과했으나, 새 장면 1차(96점)는 **78.1%**로 80% 목표에 1.9%p 못 미쳤습니다(특히 앞 창에 일부 가린 둥근 그림 3점과 200% 고배율 일부). `[확정 전]` 2차 개선 결과가 관문을 통과하지 못하면 해당 규칙 변경 없이 안정성 중심으로 `0.4.0`을 내보냅니다.
-- **사람 실기·외부 환경 확인 대기 항목**: 실제 화면 잠금·절전·외부 모니터 분리, 125%·150% 디스플레이 배율 전환, 관리자 권한 작업 관리자 캡처(RB-13), 한글/PowerPoint 실제 붙여 넣기(`3e-paste`), 학교 PC 벤치(`7.1`·`4.2`), OS 동작/투명도 줄이기(`S13`), 맥 캡처 제외 창(섬·확대 후광·녹화 꺾쇠) 눈 확인은 [human-checklist.md](../plans/2026-11-28/human-checklist.md)에서 별도 진행합니다.
+- **앞 창에 가린 둥근 그림의 남은 변 어긋남 (`R2-CAP`)**: 앞 창이 둥근 그림의 오른쪽(1차 5/8점) 또는 왼쪽(2차 6/9점) 일부를 덮고 있을 때 가림 경계선 안쪽을 침범하지는 않지만, 그림의 나머지 변이 정확히 잡히지 않고 바깥 여백이나 뒤 창 전체가 강조되는 한계가 남아 있습니다. 앞 창 경계에 닿는 가짜 후보를 막는 가림 규칙(`R2-CAP-2`)을 깨지 않으면서 바로 고치기 어렵고 브라우저 접근성 좌표 어긋남과도 맞물려 있어 `0.4.0`의 알려진 한계로 둡니다.
+- **Snipaste 대조 미실행 13점 (`3f-snipaste`)**: 전체 383점(기존 287점 + 1차 새 장면 96점) 가운데 같은 점 대조는 370점에서 실행했고, 13점(디스플레이 설정 4점, 파워포인트 편집 4점, 엑셀 4점, 시작 메뉴 검색 1점)은 기존 사용자 창 보존 및 노출 확인 제약으로 대조하지 못했습니다(관리자 권한 창 `RB-13`은 사람 승인 필요). 또한 Win32 목록 첫 행 1점은 보이는 목록 폭(약 400 px)보다 긴 행 정답(720 px) 자료 한계로 미적중이 남습니다.
+- **macOS 미공증(자체 서명)**: Apple Developer 공증을 받지 않은 자체 서명 앱이므로 처음 설치한 PC에서는 **시스템 설정 › 개인정보 보호 및 보안 › [그래도 열기]**를 한 번 눌러야 합니다([mac-self-sign.md](../handoff/mac-self-sign.md) §3). 업데이트 직후 첫 화면 캡처/녹화 때 macOS가 "화면·오디오 직접 접근" 확인 창을 한 번 더 띄우면 **[허용]**을 선택해 주세요.
+- **사람 몫 대기 항목 (SignPath 서명 · 스토어 등록 · 배율/환경 실기)**:
+  - **Windows 무서명 배포**: SignPath Foundation 무료 코드 서명 제출(`D11`, 신청서·서명 정책 초안 완료)과 Microsoft Store 개발자 계정 신분증 인증·등록 제출(`D1`·`D5`)이 사람 몫으로 남아 있어 `0.4.0` Windows 설치본·포터블 ZIP은 무서명 상태로 배포됩니다(SmartScreen 경고가 뜰 수 있으며, 학교 PC 정책상 차단 시 포터블 ZIP 사용).
+  - **실기·환경 확인 대기**: 125%·150% 디스플레이 배율 전환(`3b-dpi`·S10), 실제 화면 잠금·절전·외부 모니터 분리(`2.6`·`6.3`·`6.5`·S12), 관리자 권한 작업 관리자 캡처·고정 및 UAC 보안 데스크톱(`RB-13`·`6.5.1`·S11·S13), 순수 표준 계정(S15), 한글/PowerPoint 실제 붙여 넣기(`3e-paste`·`M6`), 학교 PC 벤치·하루 사용(`7.1`·`4.2`·S14), OS 동작·투명도 줄이기(`7.7` S13), 맥 캡처 제외 창(섬·확대 후광·녹화 꺾쇠)·전체 화면 Claude 앱 눈 확인은 [human-checklist.md](../plans/2026-11-28/human-checklist.md)에서 별도 진행합니다.
 
 ### English
+- **Remaining edges on partially occluded rounded images (`R2-CAP`)**: When a front window covers the right side (1st hold-out 5/8) or left side (2nd hold-out 6/9) of a rounded image, highlights respect the occlusion line without bleeding onto the front window, but the remaining edges of the image can miss and fall back to outer padding or the full rear window. Fixing this without breaking the occlusion-edge contract (`R2-CAP-2`) is deferred as a known limitation in `0.4.0`.
+- **13 unmeasured points in the Snipaste comparison (`3f-snipaste`)**: Out of 383 total points (287 baseline + 96 1st hold-out), 370 were compared head-to-head and 13 could not be run without disturbing existing user windows or exposing live desktop content (Display Settings 4, PowerPoint Edit 4, Excel 4, Start Menu Search 1; elevated Task Manager `RB-13` requires manual approval). One Win32 list-row point also remains missed because the recorded row width (720 px) exceeds the visible viewport (~400 px).
 - **macOS self-signed (not notarized)**: On first install, approve the app once in **System Settings › Privacy & Security › Open Anyway**. After an in-place update, macOS may prompt once to confirm direct screen/audio capture access on the first capture.
-- **Unsigned Windows binaries**: SignPath Foundation code signing (`D11`) and Microsoft Store submission (`D1`·`D5`) are still awaiting manual registration/verification, so Windows `0.4.0` artifacts are distributed unsigned and may trigger SmartScreen warnings.
-- **Smart-capture hold-out evaluation**: While the 287-point baseline replay passes at Top-1 **90.9%** / Top-3 **93.7%**, the first 96-point hold-out set scored **78.1%** (below the 80% target, mainly on partially occluded rounded images and 200% DPI scenes). `[Pending confirmation]` improvements will only ship in `0.4.0` if they pass the 2nd hold-out gate.
-- **Manual environment checks remaining**: Real lock/sleep/monitor-unplug events, 125%/150% DPI scaling, elevated Task Manager capture (`RB-13`), HWP/PowerPoint paste checks, school PC benchmarks, OS reduced-motion/transparency checks, and visual inspection of capture-excluded macOS overlays are tracked in [human-checklist.md](../plans/2026-11-28/human-checklist.md).
+- **Manual steps and environment checks remaining (SignPath · Store · DPI/real-world)**:
+  - **Unsigned Windows binaries**: SignPath Foundation submission (`D11`, application and policy drafts ready) and Microsoft Store developer ID verification/submission (`D1`·`D5`) remain manual steps, so Windows `0.4.0` artifacts ship unsigned and may trigger SmartScreen warnings.
+  - **Manual environment checks**: 125%/150% DPI scaling (`3b-dpi`·S10), real lock/sleep/monitor-unplug events (S12), elevated windows & UAC secure desktop (`RB-13`·S11·S13), pure standard user account (S15), HWP/PowerPoint paste checks (`3e-paste`·`M6`), school PC benchmarks & full-day network use (`7.1`·`4.2`·S14), OS reduced-motion/transparency checks (S13), and visual inspection of capture-excluded macOS overlays and fullscreen Claude are tracked in [human-checklist.md](../plans/2026-11-28/human-checklist.md).
 
 ---
 
-## 5. 참고: `v0.3.2..e3f14f3` 커밋 근거 (확정분)
+## 5. 참고: `v0.3.2..0c69d28` 커밋 근거
 
 | 커밋 | 내용 요약 | 관련 진척 id |
 |---|---|---|
 | `dc94e64` | `0.3.2` 게시·맥 자동 업데이트 `0.3.1 → 0.3.2` 통과, P2 관문 통과 기록 | `3-REL-032` |
-| `2a84be7` | 트레이 팝오버 한글 입력기 자음 첫 글자 이동(물리 키 → 두벌식 초성) + Windows 0.3.2 재확인 반영 | `R2-UI-TRAY` |
-| `00163f2` · `22bb5ce` | Windows 60분 무입력 대기(작업 집합 `238.57 MiB`)·대기 뒤 첫 진입(`4K 120 ms`·`FHD 69 ms`, 검은 화면 0/42)·4K 판서 복사(`104.59 ms` 미달) 실측 기록 | `2.2` · `R-win-regress` · `4.7` |
-| `8915561` · `34dcb82` · `fdd3327` · `c18396f` | 판서 복사·저장 작업 스레드 분리 + 닫은 뒤 늦은 결과 반영 + 맥 4K 실기 확인 | `4.7` |
-| `b8894bc` · `f8edf42` · `d226216` | 새 장면(hold-out) 인식 평가 도구, 1차 96점 수집(Top-1 78.1%), 맥 재생 대조 및 원인 가설 | `3-HOLDOUT` · `3f-docs` · `R2-CAP` |
-| `ffcdd7b` · `e3f14f3` | 트레이 영문 상태 `T`→`ㅅ` 초성 매칭 및 한글 조합 중 `Enter` 실행 보강(시험 12/12 통과) | `R2-UI-TRAY` |
+| `2a84be7` · `ffcdd7b` · `e3f14f3` | 트레이 팝오버 한글 입력기 자음 첫 글자 이동(영문 상태 `T`→`ㅅ`)·조합 중 `Enter` 실행 | `R2-UI-TRAY` |
+| `00163f2` · `22bb5ce` | Windows 60분 대기(작업 집합 `238.57 MiB`)·대기 뒤 첫 진입(`4K 120 ms`·`FHD 69 ms`, 검은 화면 0/42)·4K 판서 복사 미달 기록 | `2.2` · `R-win-regress` · `4.7` |
+| `8915561` · `34dcb82` · `fdd3327` · `c18396f` · `a6dfa3d` | 판서 복사·저장 작업 스레드 분리 + 닫은 뒤 결과 반영 + 맥 실기 및 Windows W31 재측정 통과(복사 최대 `50.17 ms`·저장 `45.05 ms`, F1 p95 `79`·`78 ms`) | `4.7` |
+| `b8894bc` · `f8edf42` · `d226216` · `2f3a85e` · `978b460` | 새 장면 1차 96점(78.1%) 수집·진단 및 인식 일반화 고침(G3c): 기존 287점 Top-1 `94.8%`·Top-3 `95.1%`, G3 `96.9%`, 1차 `92.7%` | `3-RECOG` · `3-HOLDOUT` · `3f-docs` · `R2-CAP` |
+| `b43a394` · `28396a4` | 새 장면 2차 100점(W32) Top-1 `85.0%`·Top-3 `92.0%`·경계 `0.28 px` 통과 및 CI Top-1 80% 기준선 고정 | `3-HOLDOUT` · `7.3` |
+| `4347da1` | Windows Snipaste 2.11.3 같은 370점 대조(슉쇽 `94.3%` 대 Snipaste `58.1%`, 미적중 중 `90.3%` 적중) 및 D1~D22 판정 | `3f-snipaste` |
+| `a75f260` · `a584d84` · `7ca9275` | Windows 시나리오 카드 S1~S15 1차 판정(통과 6), S1 정의 확정, 확대경 `C` 원본 색 복사 연결 및 확정 범위 조작 고침(C3·C4·P5) | `7.2` |
+| `cb1b247` · `9c9c87c` · `8950a61` · `a2f9309` | Microsoft Store 등록 자료·개인정보 처리방침·로고 자산, 릴리스 CI 초록(`46239975257`), SignPath 신청·서명 정책 초안 | `D4` · `D11` |
+| `9f7ee51` · `432d64c` | 사람 몫 절차서·릴리스 점검표 현행화·0.4.0 준비 초안 및 0.4.0 전 변경 검토(`G4c`) | `7.5` · `3-REL-040` |
+| `4e0cf03` | 판 번호 `0.3.2` → `0.4.0` 올림(`tauri.conf.json` · `apps/screen-ink/package.json` · `package-lock.json`) | `3-REL-040` |
+| `288c63e` · `45d6051` · `c45cf8e` · `4eba929` · `9660c6f` · `f428d80` · `dae2b18` · `e18921f` | `G4d` 검토 결함 고침(트레이 `Esc` 빈 창·IME 조합 중 `Esc`/방향키·동시 저장 TOCTOU·맥 `autoreleasepool`·창 녹화 추적 큐·오류 섬/버퍼 검사) 및 0.4.0 후보 맥 실기 확인 | `R2-UI-TRAY` · `4.7` · `7.2` |
+| `0c69d28` | 3·4단계 진척 갱신(`docs/progress/progress.json` · `docs/progress/README.md`) | `3-HOLDOUT` · `7.3` · `3f-snipaste` |
