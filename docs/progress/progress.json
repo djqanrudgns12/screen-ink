@@ -88,7 +88,7 @@
             { "id": "3d-evidence", "title": "숨은 \"인식 근거 보기\"", "platform": "common", "days": 0.2, "status": "done", "note": "capture.evidence(설정 파일), 미리보기 ?evidence=1로 확인" },
             { "id": "3e-overlay", "title": "CaptureOverlay·SelectionFrame·확대경·자석·키", "platform": "common", "days": 1, "status": "done" },
             { "id": "3e-output", "title": "복사(DIB+PNG)·저장·기록·결과 섬(썸네일·저장)", "platform": "common", "days": 0.6, "status": "done" },
-            { "id": "3e-paste", "title": "한글·PPT에 붙여 넣어 크기·색 확인", "platform": "win", "days": 0.05, "status": "todo", "phase": "P5", "level": "easy" },
+            { "id": "3e-paste", "title": "한글·PPT에 붙여 넣어 크기·색 확인", "platform": "win", "days": 0.05, "status": "done", "note": "W40(c702116): PowerPoint·한글에 F1 범위 400×200(4K·FHD)과 판서 1920×1080을 붙여 크기 그대로·색 채널 차 0, check-paste.ps1 합격(80,000화소 일치)", "level": "easy", "phase": "P5" },
             { "id": "3e-chip", "title": "결과 섬 HEX 칩·주황 잔상 0.4초", "platform": "common", "days": 0.15, "status": "done", "note": "6682833. 2단계 Windows 필수 실기: #476381 칩 복사(두 언어)·주황 잔상 픽셀 확인. 칩이 있으면 단추 키캡 생략은 디자인 결정 #4(사유 기록)", "level": "easy", "phase": "P2" },
             { "id": "3e-handoff", "title": "[판서로] 이어받기 ≤ 150 ms", "platform": "common", "days": 0.2, "status": "done", "note": "[그리기로] 이어받기 맥 71~82 ms, Windows FHD 105·4K 82 ms 통과(W16) — 두 OS 모두 ≤ 150 ms", "level": "mid" },
             { "id": "3g-toolbar", "title": "선택 툴바(R-CAP-27): 위치 규칙·여러 모니터·취소/저장/복사·툴팁 키", "platform": "common", "days": 0.5, "status": "done", "note": "Windows 실제 앱 확인(2026-11-26: 확정 → 오른쪽 아래 툴바, [취소] 클릭으로 끝남). 위·안쪽 배치는 단위 시험, 맥은 인수인계 §2.6" },
