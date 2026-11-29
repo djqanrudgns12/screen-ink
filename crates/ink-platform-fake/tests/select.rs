@@ -191,3 +191,55 @@ fn 툴바_복사_단추는_enter와_같다() {
     s.capture_input(CaptureInput::Command { name: "launch-missiles".into() });
     assert!(matches!(s.mode(), Mode::Capture { .. }), "모드 그대로");
 }
+
+#[test]
+fn 확대경은_원본_화소를_표시_형식과_설정_키로_복사한다() {
+    for platform in [Platform::Win, Platform::Mac] {
+        let w = world();
+        // 둘째 화면의 이웃한 두 화소가 다른 색이다.
+        {
+            let mut screen = w.screen.0.lock().unwrap();
+            screen.cursor = ink_domain::geometry::PhysPoint { x: 1921, y: 0 };
+            screen.frames = Some(vec![ink_app::Frame {
+                monitor_id: 1, width: 2, height: 1, bgra: std::sync::Arc::new(vec![9, 8, 7, 255, 6, 119, 217, 255]),
+            }]);
+        }
+        let mut s = InkService::new(w.ports(), platform, "test");
+        s.start();
+        for (code, remapped) in [("KeyC", false), ("KeyK", true)] {
+            if remapped {
+                assert!(s.set_shortcut("c-color", "K").ok);
+            }
+            s.on_hotkey("region");
+            let session = w.overlay.0.lock().unwrap().shown.last().unwrap().session;
+            assert_eq!(w.overlay.0.lock().unwrap().shown.last().unwrap().highlight, Some(PhysRect::new(1920, 0, 2880, 1800)));
+            let before = w.desk.0.lock().unwrap().texts.len();
+            s.capture_input(key(code));
+            assert_eq!(w.desk.0.lock().unwrap().texts.len(), before, "확대경 준비 전");
+            let ready = |value: bool| serde_json::from_value(json!({"type":"magnifierReady", "session":session, "monitorId":1, "ready":value})).unwrap();
+            s.capture_input(ready(true));
+            assert_eq!(w.notifier.0.lock().unwrap().captures.last().unwrap().selection.rect, Some(PhysRect::new(1920, 0, 2880, 1800)), "확대경 준비 뒤에도 모니터 전체");
+            if remapped {
+                s.capture_input(key("KeyC"));
+                assert_eq!(w.desk.0.lock().unwrap().texts.len(), before, "예전 키");
+            }
+            s.capture_input(key(code));
+            assert_eq!(w.last_island().unwrap().text, "#D97706 복사했어요");
+            assert_eq!(w.last_island().unwrap().kind, IslandKind::Result);
+            s.capture_input(CaptureInput::Key { key: "Shift".into(), code: "ShiftLeft".into(), ctrl: false, shift: true, alt: false, meta: false });
+            assert!(w.notifier.0.lock().unwrap().capture_commands.contains(&(session, 1, "magnifier-rgb".into())));
+            s.capture_input(ready(false));
+            s.capture_input(key(code));
+            assert_eq!(w.desk.0.lock().unwrap().texts.len(), before + 1, "커서가 확대경을 벗어남");
+            s.capture_input(ready(true));
+            s.capture_input(mv(1920, 0));
+            s.capture_input(key(code));
+            s.capture_input(CaptureInput::Down { x: 1920, y: 0, button: 0 });
+            s.capture_input(CaptureInput::Up { x: 1920, y: 0, button: 0 });
+            s.capture_input(key(code));
+            assert_eq!(&w.desk.0.lock().unwrap().texts[before..], &["#D97706", "7, 8, 9"]);
+            assert!(matches!(s.mode(), Mode::Capture { .. }));
+            s.capture_input(key("Escape"));
+        }
+    }
+}

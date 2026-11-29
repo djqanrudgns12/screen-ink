@@ -31,6 +31,7 @@ const SLOW_INDEX_MS: f64 = 500.0;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CaptureInput {
+    MagnifierReady { session: u64, #[serde(rename = "monitorId")] monitor_id: u32, ready: bool },
     Move { x: i32, y: i32 },
     Wheel { dy: i32 },
     Down { x: i32, y: i32, #[serde(default)] button: u8 },
@@ -80,7 +81,7 @@ impl From<CaptureInput> for Input {
                 "cancel" => Input::Command(Command::Cancel),
                 _ => Input::Key(Key::default()),
             },
-            CaptureInput::AnnotTool { .. } | CaptureInput::AnnotHistory { .. } | CaptureInput::AnnotHistorySync { .. } => Input::Key(Key::default()),
+            CaptureInput::MagnifierReady { .. } | CaptureInput::AnnotTool { .. } | CaptureInput::AnnotHistory { .. } | CaptureInput::AnnotHistorySync { .. } => Input::Key(Key::default()),
         }
     }
 }
@@ -136,6 +137,8 @@ pub struct CaptureState {
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
     #[cfg(windows)]
     native_move_pending: bool,
+    magnifier_monitors: BTreeSet<u32>,
+    magnifier_rgb: bool,
     pub(crate) selector: Option<Selector>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) children: HashMap<u64, Vec<PhysRect>>,
@@ -402,6 +405,8 @@ impl InkService {
         {
             self.cap.native_move_pending = false;
         }
+        self.cap.magnifier_monitors.clear();
+        self.cap.magnifier_rgb = false;
         self.cap.probe = EntryProbe::default();
         self.cap.selector = None;
         self.cap.metrics = None;
@@ -445,6 +450,16 @@ impl InkService {
 
     /// 오버레이 입력 한 건.
     pub fn capture_input(&mut self, input: CaptureInput) {
+        if let CaptureInput::MagnifierReady { session, monitor_id, ready } = input {
+            if self.session() == Some(session) {
+                if ready {
+                    self.cap.magnifier_monitors.insert(monitor_id);
+                } else {
+                    self.cap.magnifier_monitors.remove(&monitor_id);
+                }
+            }
+            return;
+        }
         #[cfg(windows)]
         if !matches!(input, CaptureInput::Move { .. }) {
             self.cap.native_move_pending = false;
@@ -485,19 +500,26 @@ impl InkService {
                     }
                 }
                 CaptureInput::Command { .. }
+                | CaptureInput::MagnifierReady { .. }
                 | CaptureInput::AnnotTool { .. }
                 | CaptureInput::AnnotHistory { .. }
                 | CaptureInput::AnnotHistorySync { .. } => {}
             }
         }
+        let is_move = matches!(input, CaptureInput::Move { .. });
+        let input = Input::from(input);
+        if let Input::Key(k) = &input {
+            if self.magnifier_key(k) {
+                return;
+            }
+        }
         let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
         // F3: 확정 직전 고르기 방식(창 단계였는지)으로 녹화 대상을 정한다
         let before = (sel.mode_name(), sel.rect());
-        let is_move = matches!(input, CaptureInput::Move { .. });
         let t = Instant::now();
         let effect = {
             let mut ctx = ctx!(self, &snap);
-            sel.handle(input.into(), &mut ctx)
+            sel.handle(input, &mut ctx)
         };
         if is_move && self.cap.probe.moves.len() < MAX_PROBE_MOVES {
             self.cap.probe.moves.push(ms_since(t));
@@ -949,11 +971,51 @@ impl InkService {
         self.save_result_island(res)
     }
 
+    /// 키 초점이 다른 모니터에 있어도 커서 모니터의 정지 원본과 같은 표기를 쓴다.
+    fn magnifier_key(&mut self, k: &Key) -> bool {
+        if !matches!(self.mode, Mode::Capture { kind: CaptureKind::Region, .. }) {
+            return false;
+        }
+        if k.key == "Shift" && !k.ctrl && !k.alt && !k.meta {
+            self.cap.magnifier_rgb = !self.cap.magnifier_rgb;
+            let command = if self.cap.magnifier_rgb { "magnifier-rgb" } else { "magnifier-hex" };
+            if let (Some(session), Some(snap)) = (self.session(), &self.snapshot) {
+                for mon in &snap.layout.monitors {
+                    self.ports.notifier.capture_command(session, mon.id, command);
+                }
+            }
+            return true;
+        }
+        let Some(sel) = self.cap.selector.as_ref().filter(|s| s.picking_color()) else { return false };
+        if !ink_domain::modekeys::matches(self.settings.shortcut("c-color"), k) {
+            return false;
+        }
+        let p = sel.cursor();
+        let Some(mon) = self.snapshot.as_ref().and_then(|s| s.layout.monitor_at(p)) else { return true };
+        if !self.cap.magnifier_monitors.contains(&mon.id) {
+            return true;
+        }
+        let Some(f) = self.cap.frames.iter().find(|f| f.monitor_id == mon.id) else { return true };
+        let (x, y) = ((p.x - mon.bounds.x) as u32, (p.y - mon.bounds.y) as u32);
+        if x < f.width && y < f.height {
+            let offset = (y as usize * f.width as usize + x as usize) * 4;
+            if let Some([b, g, r, _]) = f.bgra.get(offset..offset + 4) {
+                let value = if self.cap.magnifier_rgb { format!("{r}, {g}, {b}") } else { format!("#{r:02X}{g:02X}{b:02X}") };
+                self.copy_color_text(&value);
+            }
+        }
+        true
+    }
+
     /// 섬 칩 [#RRGGBB 복사].
     pub fn copy_last_hex(&mut self) {
         let Some(hex) = self.cap.last.as_ref().and_then(|l| l.hex.clone()) else { return };
-        match self.ports.clipboard.set_text(&hex) {
-            Ok(()) => self.island(IslandEvent::new(IslandKind::Result, self.tf("island.capture.copiedHex", &[("hex", &hex)])).variant("result")),
+        self.copy_color_text(&hex);
+    }
+
+    fn copy_color_text(&mut self, value: &str) {
+        match self.ports.clipboard.set_text(value) {
+            Ok(()) => self.island(IslandEvent::new(IslandKind::Result, self.tf("island.capture.copiedHex", &[("hex", &value)])).variant("result")),
             Err(_) => self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError"))),
         }
     }

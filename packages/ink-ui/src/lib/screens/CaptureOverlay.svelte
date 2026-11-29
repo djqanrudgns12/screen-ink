@@ -65,7 +65,8 @@
   import { gripCursor } from '../models/selectionGrip.js';
   import {
     buildMagnifierPatch,
-    clientToImagePixel,
+    magnifierImagePixel,
+    overlayGripCursor,
     clientToPhysical,
     computeMagnifierPosition,
     computeSampleRect,
@@ -318,15 +319,14 @@
     sessionAnnotCanRedo = false;
   }
 
-  /**
-   * @param {number} cssX
-   * @param {number} cssY
-   */
-  function sampleAtCss(cssX, cssY) {
-    if (!offscreenCtx || offscreenW <= 0 || offscreenH <= 0) return;
-    const vw = rootEl?.clientWidth || viewportW;
-    const vh = rootEl?.clientHeight || viewportH;
-    const { x: px, y: py } = clientToImagePixel(cssX, cssY, vw, vh, offscreenW, offscreenH);
+  function sampleAtCursor() {
+    if (!monitor || !cursorPhys || !offscreenCtx) return;
+    const pixel = magnifierImagePixel(cursorPhys, monitor);
+    if (!pixel || pixel.x >= offscreenW || pixel.y >= offscreenH) {
+      patch = null;
+      return;
+    }
+    const { x: px, y: py } = pixel;
     const rect = computeSampleRect(px, py, offscreenW, offscreenH);
     if (rect.sw <= 0 || rect.sh <= 0) return;
     try {
@@ -335,6 +335,7 @@
       patch = { data: built.data, width: built.width, height: built.height };
       rgb = built.centerRgb;
     } catch {
+      patch = null;
       // 교차 출처 등으로 픽셀 읽기가 막혀도 좌표·오버레이 동작은 유지한다.
       releaseOffscreen();
     }
@@ -379,7 +380,7 @@
     }
     magnifierReady = true;
     if (cursorCss) {
-      sampleAtCss(cursorCss.x, cursorCss.y);
+      sampleAtCursor();
     }
   }
 
@@ -1103,9 +1104,14 @@
           }
         }
       } else if (e.type === 'captureCommand') {
-        if (activeSession !== null && e.session === activeSession && monitor && e.monitorId === monitor.id && annot?.session === activeSession) {
-          annot.engine.runAction(e.command === 'redo' ? 'd-redo' : 'd-undo');
-          annot.engine.notify();
+        if (activeSession !== null && e.session === activeSession && monitor && e.monitorId === monitor.id) {
+          const command = String(e.command);
+          if (command === 'magnifier-rgb' || command === 'magnifier-hex') {
+            colorFormat = command === 'magnifier-rgb' ? 'rgb' : 'hex';
+          } else if (annot?.session === activeSession && (command === 'redo' || command === 'undo')) {
+            annot.engine.runAction(command === 'redo' ? 'd-redo' : 'd-undo');
+            annot.engine.notify();
+          }
         }
       } else if (e.type === 'captureCommit') {
         handleCommitRequest(e.request);
@@ -1265,7 +1271,7 @@
     cursorPhys = clientToPhysical(localX, localY, monitor);
 
     if (magnifierReady && offscreenCtx) {
-      sampleAtCss(localX, localY);
+      sampleAtCursor();
     }
 
     sendCaptureInput(toCapturePointerInput('move', pt, monitor, rect));
@@ -1280,7 +1286,7 @@
       const localY = rect ? e.clientY - rect.top : e.clientY;
       cursorCss = { x: localX, y: localY };
       cursorPhys = clientToPhysical(localX, localY, monitor);
-      if (magnifierReady && offscreenCtx) sampleAtCss(localX, localY);
+      if (magnifierReady && offscreenCtx) sampleAtCursor();
       return;
     }
     // 주석 도구를 고른 동안 범위 밖 움직임은 고르기에 보내지 않는다(범위 안은 주석 층이 받음)
@@ -1316,7 +1322,7 @@
         const rect = rootEl?.getBoundingClientRect();
         const localX = rect ? e.clientX - rect.left : e.clientX;
         const localY = rect ? e.clientY - rect.top : e.clientY;
-        if (hasOffscreenPixels && offscreenCtx) sampleAtCss(localX, localY);
+        if (hasOffscreenPixels && offscreenCtx) sampleAtCursor();
         const hex = rgbToHex(rgb);
         setAnnotColor(hex, { recordRecent: true });
         eyedropperActive = false;
@@ -1351,7 +1357,7 @@
     cursorCss = { x: localX, y: localY };
     cursorPhys = { x: input.x, y: input.y };
     if (magnifierReady && offscreenCtx) {
-      sampleAtCss(localX, localY);
+      sampleAtCursor();
     }
     sendCaptureInput(input);
   }
@@ -1406,6 +1412,7 @@
   });
 
   function handlePointerLeave() {
+    gripCss = '';
     if (moveRaf && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(moveRaf);
       moveRaf = 0;
@@ -1479,7 +1486,8 @@
         return;
       }
     }
-    if (e.key === 'Shift' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (e.key === 'Shift' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (e.repeat) return;
       colorFormat = toggleColorFormat(colorFormat);
     }
     if (shouldPreventCaptureKey(e)) {
@@ -1610,6 +1618,19 @@
   );
   let annotAnchorCss = $derived(annot && monitor ? anchorToCss(annot.anchor, monitor) : { x: 0, y: 0 });
 
+  let magnifierVisible = $derived(Boolean(magnifierReady && cursorCss && cursorPhys && (!annotTool || eyedropperActive) && !(toolbarVisible && (overToolbar || overOpts))));
+  let canSampleColor = $derived(sessionKind === 'region' && magnifierVisible && Boolean(patch));
+  $effect(() => {
+    if (!canSampleColor || activeSession === null || !monitor) return;
+    const session = activeSession;
+    const monitorId = monitor.id;
+    const captureClient = /** @type {typeof client & {captureInput(input: {type:'magnifierReady', session:number, monitorId:number, ready:boolean}): Promise<void>}} */ (client);
+    /** @param {boolean} ready */
+    const report = (ready) => captureClient.captureInput({ type: 'magnifierReady', session, monitorId, ready });
+    void report(true);
+    return () => { void report(false); };
+  });
+
   let magBoxW = $derived(colorFormat === 'rgb' ? 214 : 186);
   let magPos = $derived(
     cursorCss
@@ -1630,7 +1651,7 @@
     data-native-frame={nativeFrame ? 'true' : undefined}
     data-annot-tool={annotTool ?? undefined}
     data-eyedropper={eyedropperActive ? 'true' : undefined}
-    style:cursor={gripCss || undefined}
+    style:cursor={overlayGripCursor(activeFrame?.state, annotTool, eyedropperActive, gripCss)}
     role="application"
     aria-label={t('capture.overlay.label')}
     onpointerdown={handlePointerDown}
@@ -1813,7 +1834,7 @@
       </div>
     {/if}
 
-    {#if magnifierReady && cursorCss && cursorPhys && (!annotTool || eyedropperActive) && !(toolbarVisible && (overToolbar || overOpts))}
+    {#if magnifierVisible}
       <div
         class="ink-overlay-mag"
         style:transform={`translate3d(${magPos.x}px, ${magPos.y}px, 0)`}
@@ -1822,6 +1843,9 @@
           {rgb}
           coord={cursorPhys}
           format={colorFormat}
+          copyKey={canSampleColor && captureView?.phase !== 'confirmed'
+            ? formatComboReadable(combos['c-color'] ?? 'C', platform)
+            : ''}
           flipX={magPos.flipX}
           flipY={magPos.flipY}
           {patch}

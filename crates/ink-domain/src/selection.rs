@@ -64,9 +64,12 @@ pub fn adjust_rect(base: PhysRect, grip: Grip, from: PhysPoint, to: PhysPoint, b
             let cy = to.y.clamp(bounds.y, bounds.bottom());
             let (l, r) = (if left { cx } else { base.x }, if right { cx } else { base.right() });
             let (t, b) = (if top { cy } else { base.y }, if bottom { cy } else { base.bottom() });
-            let (l, r) = (l.min(r), l.max(r).max(l.min(r) + 1));
-            let (t, b) = (t.min(b), t.max(b).max(t.min(b) + 1));
-            PhysRect::from_edges(l, t, r, b)
+            if bounds.is_empty() {
+                return bounds;
+            }
+            let x = l.min(r).clamp(bounds.x, bounds.right() - 1);
+            let y = t.min(b).clamp(bounds.y, bounds.bottom() - 1);
+            PhysRect::from_edges(x, y, l.max(r).clamp(x + 1, bounds.right()), t.max(b).clamp(y + 1, bounds.bottom()))
         }
     }
 }
@@ -326,6 +329,11 @@ impl Selector {
         matches!(self.state, State::Hover { .. }).then_some(self.cursor)
     }
 
+    /// 직접 끄는 중에도 확대경으로 색을 고를 수 있다. 확정 범위의 손보기는 제외한다.
+    pub fn picking_color(&self) -> bool {
+        matches!(self.state, State::Hover { .. } | State::Drag { .. })
+    }
+
     pub fn cursor_included(&self) -> bool {
         self.cursor_included
     }
@@ -410,8 +418,10 @@ impl Selector {
             Input::Up(p, Button::Left) => {
                 let was = self.pressed.take();
                 self.grip_down = None;
-                if let State::Adjust { cur, .. } = &self.state {
-                    let r = *cur;
+                if let State::Adjust { grip, base, from, snap, edges, .. } = &mut self.state {
+                    self.cursor = p;
+                    let to = if *grip != Grip::Move && !ctx.alt_down() { snap_point(p, edges, ctx.scale_at(p), snap) } else { p };
+                    let r = adjust_rect(*base, *grip, *from, to, ctx.virtual_bounds());
                     return self.confirm(r, None);
                 }
                 if let State::Drag { anchor, snap, edges, .. } = &self.state {
@@ -1002,5 +1012,29 @@ mod tests {
         let mut s = Selector::new(pt(10, 10), &c).with_confirmed(PhysRect::new(400, 300, 400, 300));
         drag(&mut s, &mut c, pt(800, 450), pt(1296, 450));
         assert_eq!(s.rect().unwrap().right(), 1296);
+    }
+
+    #[test]
+    fn 화면_끝까지_줄여도_한_화소는_안에_남는다() {
+        let b = PhysRect::new(-100, -60, 200, 120);
+        for (from, to, expected) in [
+            (pt(-100, 0), pt(120, 0), PhysRect::new(99, -60, 1, 120)),
+            (pt(0, -60), pt(0, 80), PhysRect::new(-100, 59, 200, 1)),
+            (pt(100, 0), pt(-120, 0), PhysRect::new(-100, -60, 1, 120)),
+            (pt(0, 60), pt(0, -80), PhysRect::new(-100, -60, 200, 1)),
+        ] {
+            assert_eq!(adjust_rect(b, grip_at(b, from, 6).unwrap(), from, to, b), expected);
+        }
+    }
+
+    #[test]
+    fn 놓는_좌표에서_마지막으로_변을_자석에_붙인다() {
+        let mut c = ctx();
+        let mut s = confirmed(&mut c);
+        s.handle(Input::Down(pt(800, 450), Button::Left), &mut c);
+        s.handle(Input::Move(pt(1040, 450)), &mut c);
+        s.handle(Input::Up(pt(1296, 450), Button::Left), &mut c);
+        assert_eq!(s.rect(), Some(PhysRect::new(400, 300, 900, 300)));
+        assert_eq!(s.view().phase, Phase::Confirmed);
     }
 }

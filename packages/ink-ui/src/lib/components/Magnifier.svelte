@@ -9,6 +9,7 @@
    *   rgb?: [number, number, number],
    *   coord?: { x: number, y: number } | null,
    *   format?: 'hex' | 'rgb',
+   *   copyKey?: string,
    *   flipX?: boolean,
    *   flipY?: boolean,
    *   patch?: { data: Uint8ClampedArray, width: number, height: number } | null,
@@ -19,6 +20,7 @@
     rgb = [255, 255, 255],
     coord = null,
     format = 'hex',
+    copyKey = 'C',
     flipX = false,
     flipY = false,
     patch = null,
@@ -92,7 +94,7 @@
     {#if coord}
       <span class="ink-mag-sub ink-mono">{coord.x},{coord.y}</span>
     {/if}
-    <span class="ink-mag-sub">{t('islandUi.magnifier.copyHex')}</span>
+    <span class="ink-mag-sub">{copyKey ? t('islandUi.magnifier.copyHex', { key: copyKey }) : t('islandUi.magnifier.format')}</span>
   </div>
 </div>
 

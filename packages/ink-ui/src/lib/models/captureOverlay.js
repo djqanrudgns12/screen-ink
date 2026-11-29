@@ -377,6 +377,16 @@ export function toCaptureKeyInput(event) {
 }
 
 /**
+ * 확대경과 클립보드는 고르기 입력과 같은 가상 화면 물리 좌표에서 원본 화소를 읽는다.
+ * @param {{x: number, y: number}} cursor
+ * @param {{bounds: {x: number, y: number, w: number, h: number}}} monitor
+ */
+export function magnifierImagePixel(cursor, monitor) {
+  if (!isPhysicalPointInMonitor(cursor.x, cursor.y, monitor)) return null;
+  return { x: cursor.x - monitor.bounds.x, y: cursor.y - monitor.bounds.y };
+}
+
+/**
  * 뷰포트 CSS 좌표를 오프스크린 정지 이미지의 정수 픽셀 좌표로 바꾼다.
  * 실제 오버레이 창(뷰포트 = 물리/scale, 이미지 = 물리)에서는 clientX*scale과 1:1이다.
  * @param {number} clientX
@@ -568,4 +578,15 @@ export function formatColor(rgb, format = 'hex') {
  */
 export function toggleColorFormat(format) {
   return format === 'rgb' ? 'hex' : 'rgb';
+}
+
+/**
+ * 확정 범위에서 손잡이를 조작할 때만 인라인 커서를 쓴다.
+ * @param {string | undefined} state
+ * @param {string | null} tool
+ * @param {boolean} eyedropper
+ * @param {string} cursor
+ */
+export function overlayGripCursor(state, tool, eyedropper, cursor) {
+  return state === 'confirmed' && !tool && !eyedropper && cursor ? cursor : undefined;
 }

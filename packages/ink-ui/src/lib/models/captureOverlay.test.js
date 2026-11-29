@@ -21,6 +21,8 @@ import {
   shouldPreventCaptureKey,
   toCaptureKeyInput,
   clientToImagePixel,
+  magnifierImagePixel,
+  overlayGripCursor,
   computeSampleRect,
   buildMagnifierPatch,
   computeMagnifierPosition,
@@ -330,4 +332,19 @@ test('F2 창 캡처 강조 변형과 OS별 둥글기 상수를 계산한다', ()
   assert.equal(selectionFrameVariant('window'), 'window');
   assert.equal(selectionFrameVariant('region'), 'region');
   assert.equal(selectionFrameVariant('record'), 'region');
+});
+
+test('혼합 배율에서 확대경 가운데는 입력이 가리키는 정지 화면의 물리 화소다', () => {
+  const monitor = { bounds: { x: -1920, y: 100, w: 1920, h: 1080 }, scale: 1.5 };
+  const cursor = clientToPhysical(400.5, 200.5, monitor);
+  assert.deepEqual(magnifierImagePixel(cursor, monitor), { x: 601, y: 301 });
+  assert.equal(magnifierImagePixel({ x: 0, y: 100 }, monitor), null);
+});
+
+test('손잡이 커서는 확정 범위에서 주석 도구와 스포이트가 모두 꺼졌을 때만 남는다', () => {
+  assert.equal(overlayGripCursor('confirmed', null, false, 'ew-resize'), 'ew-resize');
+  assert.equal(overlayGripCursor('confirmed', 'pen', false, 'ew-resize'), undefined);
+  assert.equal(overlayGripCursor('confirmed', null, true, 'ew-resize'), undefined);
+  assert.equal(overlayGripCursor('picking', null, false, 'ew-resize'), undefined);
+  assert.equal(overlayGripCursor('confirmed', null, false, ''), undefined);
 });
