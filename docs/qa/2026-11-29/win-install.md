@@ -60,3 +60,25 @@
 시험 앱과 브라우저·메모장 창을 모두 닫았다. 임시 화면 PNG 78장과 별도 채증·내보내기 파일을 삭제했고 일감 실행 폴더의 임시 PNG 잔여는 0장이다. 스토어 PNG 12장과 시험용 배포 산출물 NSIS·ZIP을 보관했다.
 
 `cargo test -p ink-platform-windows`, `cargo clippy -p ink-platform-windows --all-targets -- -D warnings`, `npm test`는 앱 코드 변경이 없어 미실행이다. 순수 표준 사용자 계정, Defender 최종 배포물 확인, 서명·MSIX 설치 및 스토어 제출은 사람 몫이다.
+
+## 최종 설치본(W39)
+
+2026-11-29 · 7.6 · W38에서 만든 `Shookshok_0.4.0_x64-setup.exe`를 시험했다.
+
+| 단계 | 결과 |
+|---|---|
+| SHA-256 | `4a2a8661a679f52460b3ce9ff03258393352a33cef789b69ff5054593d565efe` 일치 |
+| 현재 사용자 설치 | 매니페스트 `asInvoker`, NSIS `/S` 종료 코드 0. 시험 세션과 설치 앱의 승격 토큰은 각각 0이었다. |
+| 실행과 판 확인 | 설치 경로의 `screen-ink.exe`가 시작 완료 로그를 남겼다. 실행 파일의 제품·파일 버전과 ‘슉쇽 설정’ 화면에서 각각 0.4.0을 확인했다. 시작 로그에는 별도 버전 필드가 없었다. |
+| 트레이에서 영역 찍기 | 숨은 슉쇽 아이콘을 **왼쪽 클릭**하자 팝오버가 전경에 떴다. `↓` 한 번과 `Enter` 한 번으로 영역 찍기 덮개가 열렸고 `Esc`로 닫혔다. |
+| 전역 영역 찍기 키 | 시작 로그와 설정에 Snipaste의 `F1` 점유가 표시됐다. 설치판의 ‘영역 찍기’만 `Ctrl+Alt+F1`로 임시 변경했다. 메모장이 전경일 때 한 번 눌러 덮개 실행과 `hotkey region` 로그를 확인했다. 설정에서 `Ctrl+Z`로 되돌린 뒤 화면과 설정 파일의 `F1`을 확인했다. |
+| 제거 | 시험 앱을 종료했다. 제거 파일의 매니페스트는 `asInvoker`였고 NSIS `/S` 종료 코드는 0이었다. |
+
+| 확인 위치 | 설치·실행 후 | 제거 직후 | 시험 정리 후 |
+|---|---|---|---|
+| `%LOCALAPPDATA%\Shookshok`, 시작 메뉴·바탕 화면 `Shookshok.lnk` | 모두 있음 | 0건 | 0건 |
+| `HKCU\…\Uninstall\Shookshok`, `HKCU\…\Run`의 `Shookshok` | 모두 있음 | 0건 | 0건 |
+| `%APPDATA%\Shookshok` | 있음 | `settings.json`, `settings.json.bak` | 0건 |
+| `HKCU\Software\ssamuniverse\Shookshok` | 있음 | 시험 설치 경로 값 1개 | 0건 |
+
+NSIS 제거 뒤 시험 설정 파일 두 개와 값 하나가 든 제품 키가 남았다. 두 경로 모두 설치 전에 없었으며 시험 자료를 정리한 뒤 잔여가 0건이었다. 기존 `%LOCALAPPDATA%\com.ssamuniverse.shookshok` 웹뷰·로그 폴더는 보존했다. 순수 표준 사용자 계정, MSIX, 서명 검증은 미실행이다.

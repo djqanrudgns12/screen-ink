@@ -162,3 +162,18 @@
 | ‘영역’에 초점이 있는 팝오버에서 `Esc` → 다시 열기 → `↓` 한 번 | 통과 3/3 | `Esc`로 창이 숨었다. 다시 열면 초점이 메뉴에서 시작했고, `↓` 한 번으로 ‘영역’에 갔다. |
 
 초기 자동화 일부에서는 팝오버 전경을 확보하지 못했다. 표의 결과는 시험 창으로 전경을 정리하고 숨은 아이콘을 오른쪽 클릭한 연속 6회다. 시험 앱과 창은 종료했다.
+
+## W39 한글 입력기
+
+2026-11-29 · `R2-UI-TRAY` · W38 최종 NSIS 설치판 0.4.0. 빈 시험 메모장의 두벌식 편집창을 클릭하고 `SendInput`으로 `VK_HANGUL`(`0x15`)을 보내 한글 모드로 전환했다. 숨은 슉쇽 아이콘을 왼쪽 클릭해 팝오버를 열고, 팝오버에서 `VK_HANGUL`을 한 번 더 보냈다. 각 단계에서 전경 스레드의 `GetGUIThreadInfo().hwndFocus`를 읽었다. 네 시점의 HKL 하위 워드는 모두 `0x0412`였다.
+
+| 시점 | 초점 HWND와 클래스 | `ImmGetDefaultIMEWnd` | `WM_IME_CONTROL` 열림 / 변환 / 문장 |
+|---|---|---|---|
+| 메모장 전환 전 | `0x14407ec` · `RichEditD2DPT` | `0x1710970` | `0x0 / 0x0 / 0x8` |
+| 메모장 한글 상태(가) | `0x14407ec` · `RichEditD2DPT` | `0x1710970` | `0x1 / 0x1 / 0x8` |
+| 팝오버를 연 직후 | `0x2d0f44` · `Chrome_WidgetWin_1` | `0xfb0dec` | `0x0 / 0x0 / 0x8` |
+| 팝오버에서 `VK_HANGUL` 뒤 | `0x2d0f44` · `Chrome_WidgetWin_1` | `0xfb0dec` | `0x0 / 0x0 / 0x8` |
+
+외부 시험 프로세스의 직접 호출은 네 시점 모두 `ImmGetContext = NULL`, `ImmGetOpenStatus = 0`, `ImmGetConversionStatus = 0`(호출 실패)이었다. 변환·문장 출력에는 초기값 `0xffffffff`가 남았다. 판정 근거는 같은 초점 HWND의 기본 IME 창에 보낸 `SendMessageTimeoutW(WM_IME_CONTROL)` 응답이다. 표의 값은 차례로 `IMC_GETOPENSTATUS`, `IMC_GETCONVERSIONMODE`, `IMC_GETSENTENCEMODE`에 해당한다.
+
+**판정 (a).** 메모장 편집창에서 열린 한글 상태를 확인했다. 팝오버는 열었을 때와 한/영 키를 보낸 뒤 모두 열림 0·변환 0이었다. 이 환경의 한국어 사용자 경로는 W36에서 3/3 통과한 두벌식 ㅅ 자리의 영문 `T` → ‘설정…’ 이동이다. W39 설치판에서도 `T` → `Enter`로 설정이 열리는 것을 한 번 확인했다. 한글 조합을 전제로 한 (b)의 두 경로는 미실행이다. 시험 메모장과 앱을 닫았다.
