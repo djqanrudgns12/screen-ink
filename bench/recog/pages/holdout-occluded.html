@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>홀드아웃 가림 시험</title>
+<style>
+  html, body { margin: 0; background: #f0f3f6; color: #26384a; font: 16px "Malgun Gothic", sans-serif; }
+  #page { position: relative; width: 800px; height: 550px; }
+  #page > * { position: absolute; box-sizing: border-box; margin: 0; }
+  .marker { display: grid; grid-template: 1fr 1fr / 1fr 1fr; }
+  img { display: block; border-radius: 22px; }
+  button { background: #e0eadf; border: 1px solid #63856b; border-radius: 6px; color: inherit; font: inherit; }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<script type="application/json" id="layout">
+{
+  "page": "holdout-occluded",
+  "marker": { "x": 8, "y": 8, "size": 16 },
+  "elements": [
+    { "label": "능선 그림 왼쪽", "tag": "img", "rect": [48, 112, 520, 280], "at": [143, 238] },
+    { "label": "능선 그림 가운데", "rect": [48, 112, 520, 280], "at": [293, 272] },
+    { "label": "능선 그림 오른쪽", "rect": [48, 112, 520, 280], "at": [451, 301] },
+    { "label": "그림 견본", "tag": "h1", "rect": [48, 56, 280, 42], "truth": false },
+    { "label": "설명 열기", "tag": "button", "rect": [48, 416, 137, 39] },
+    { "label": "다음 그림", "tag": "button", "rect": [202, 416, 137, 39] }
+  ]
+}
+</script>
+<script>
+  const layout = JSON.parse(document.getElementById('layout').textContent);
+  const page = document.getElementById('page');
+  function place(el, [x, y, w, h]) {
+    Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    page.append(el);
+  }
+
+  const { x, y, size } = layout.marker;
+  const marker = document.createElement('div');
+  marker.className = 'marker';
+  marker.setAttribute('aria-hidden', 'true');
+  for (const color of ['#f0f', '#0ff', '#ff0', '#000']) {
+    const square = document.createElement('i');
+    square.style.background = color;
+    marker.append(square);
+  }
+  place(marker, [x, y, size, size]);
+
+  // 정답에는 그림 전체 사각형을 넣고, 수집 뒤 앞 창의 실제 왼쪽 변에서 자른다.
+  const landscape = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 280">
+    <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#5574a7"/><stop offset="1" stop-color="#edd1b0"/></linearGradient></defs>
+    <rect width="520" height="280" fill="url(#sky)"/>
+    <circle cx="359" cy="72" r="33" fill="#ffe2ac"/>
+    <path d="M0 174 92 91 169 142 255 104 338 167 408 110 520 170V280H0Z" fill="#68739b"/>
+    <path d="M0 200 117 142 213 199 302 157 402 204 520 163V280H0Z" fill="#455a78"/>
+    <path d="M0 235Q125 183 239 239T520 215V280H0Z" fill="#345b62"/>
+    <path d="M0 258Q116 244 218 255T520 244V280H0Z" fill="#25434d"/>
+  </svg>`;
+  for (const item of layout.elements.filter(item => item.tag)) {
+    const el = document.createElement(item.tag);
+    if (item.tag === 'img') {
+      el.alt = '해가 뜬 능선 그림';
+      el.src = `data:image/svg+xml,${encodeURIComponent(landscape)}`;
+    } else {
+      el.textContent = item.label;
+    }
+    place(el, item.rect);
+  }
+</script>
+</body>
+</html>

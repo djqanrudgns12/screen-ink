@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>홀드아웃 캔버스 시험</title>
+<style>
+  html, body { margin: 0; background: #e7eaf1; }
+  #page { position: relative; width: 1030px; height: 670px; }
+  #page > * { position: absolute; display: block; }
+  #page .marker { display: grid; grid-template: 1fr 1fr / 1fr 1fr; }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<script type="application/json" id="layout">
+{
+  "page": "holdout-canvas",
+  "marker": { "x": 8, "y": 8, "size": 16 },
+  "elements": [
+    { "label": "윗 화면", "surface": "top", "color": "#e7eaf1", "rect": [24, 36, 982, 332], "truth": false },
+    { "label": "도구 모음", "on": "top", "color": "#283a53", "rect": [24, 36, 982, 54], "at": [702, 63] },
+    { "label": "기록 단추", "on": "top", "color": "#fff4d6", "radius": 7, "text": "기록", "rect": [48, 47, 92, 32] },
+    { "label": "눈금 단추", "on": "top", "color": "#c9dcec", "radius": 7, "text": "눈금", "rect": [152, 47, 92, 32] },
+    { "label": "범례 단추", "on": "top", "color": "#d3eacf", "radius": 7, "text": "범례", "rect": [256, 47, 92, 32] },
+    { "label": "막대 그래프 카드", "on": "top", "color": "#fff", "radius": 12, "rect": [24, 112, 522, 256], "at": [43, 130] },
+    { "label": "막대 그래프 눈금", "on": "top", "color": "#edf1f8", "graph": "grid", "rect": [58, 157, 452, 180], "at": [89, 174] },
+    { "label": "첫째 가로 막대", "on": "top", "color": "#5574aa", "rect": [108, 181, 249, 25] },
+    { "label": "둘째 가로 막대", "on": "top", "color": "#a55343", "rect": [108, 220, 334, 25] },
+    { "label": "셋째 가로 막대", "on": "top", "color": "#5574aa", "rect": [108, 259, 170, 25] },
+    { "label": "넷째 가로 막대", "on": "top", "color": "#a55343", "rect": [108, 298, 291, 25] },
+    { "label": "색 배치 표", "on": "top", "color": "#f9f6ef", "radius": 12, "rect": [570, 112, 436, 256], "at": [590, 130] },
+    { "label": "청록 견본", "on": "top", "color": "#add8cd", "rect": [596, 153, 154, 179] },
+    { "label": "분홍 견본", "on": "top", "color": "#e6acb4", "rect": [766, 153, 212, 78] },
+    { "label": "노랑 견본", "on": "top", "color": "#eedda6", "rect": [766, 245, 212, 87] },
+    { "label": "WebGL 판", "surface": "gl", "color": [0.14, 0.22, 0.30], "rect": [24, 390, 436, 248], "at": [38, 403] },
+    { "label": "GL 왼쪽 막대", "on": "gl", "color": [0.62, 0.81, 0.86], "rect": [55, 429, 91, 169] },
+    { "label": "GL 가운데 위 카드", "on": "gl", "color": [0.87, 0.59, 0.43], "rect": [167, 417, 112, 69] },
+    { "label": "GL 가운데 아래 카드", "on": "gl", "color": [0.58, 0.73, 0.52], "rect": [167, 503, 112, 94] },
+    { "label": "GL 오른쪽 카드", "on": "gl", "color": [0.76, 0.64, 0.88], "rect": [301, 448, 130, 126] },
+    { "label": "선 그래프 카드", "surface": "bottom", "color": "#fff", "rect": [484, 390, 522, 248], "at": [503, 407] },
+    { "label": "선 그래프 눈금", "on": "bottom", "color": "#eceff8", "graph": "line", "rect": [514, 429, 462, 149], "at": [549, 452] },
+    { "label": "선 그래프 범례", "on": "bottom", "color": "#d9e2f4", "radius": 5, "text": "시험 자료", "rect": [848, 590, 128, 33] }
+  ]
+}
+</script>
+<script>
+  const layout = JSON.parse(document.getElementById('layout').textContent);
+  const page = document.getElementById('page');
+  const ratio = window.devicePixelRatio || 1;
+  function place(el, [x, y, w, h]) {
+    Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    page.append(el);
+  }
+
+  const { x, y, size } = layout.marker;
+  const marker = document.createElement('div');
+  marker.className = 'marker';
+  marker.setAttribute('aria-hidden', 'true');
+  for (const color of ['#f0f', '#0ff', '#ff0', '#000']) {
+    const square = document.createElement('i');
+    square.style.background = color;
+    marker.append(square);
+  }
+  place(marker, [x, y, size, size]);
+
+  function paint(ctx, item, x, y, w, h) {
+    ctx.fillStyle = item.color;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, item.radius ?? 0);
+    ctx.fill();
+    if (item.text) {
+      ctx.font = '14px "Malgun Gothic", sans-serif';
+      ctx.fillStyle = '#243245';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(item.text, x + w / 2, y + h / 2);
+    }
+    if (!item.graph) return;
+    ctx.fillStyle = '#c6cee1';
+    for (let i = 1; i < 8; i++) ctx.fillRect(Math.round(x + i * w / 8), y, 1, h);
+    for (let i = 1; i < 4; i++) ctx.fillRect(x, Math.round(y + i * h / 4), w, 1);
+    if (item.graph === 'line') {
+      ctx.beginPath();
+      ctx.moveTo(x, y + h * 0.82);
+      [0.67, 0.74, 0.4, 0.57, 0.28, 0.35, 0.14].forEach((value, index) => {
+        ctx.lineTo(x + (index + 1) * w / 7, y + h * value);
+      });
+      ctx.strokeStyle = '#3f5e9a';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+  }
+
+  for (const surface of layout.elements.filter(item => item.surface)) {
+    const [left, top, w, h] = surface.rect;
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('aria-label', surface.label);
+    canvas.width = Math.round(w * ratio);
+    canvas.height = Math.round(h * ratio);
+    place(canvas, surface.rect);
+    const items = layout.elements.filter(item => item.on === surface.surface);
+    if (surface.surface === 'gl') {
+      const gl = canvas.getContext('webgl', { alpha: false, preserveDrawingBuffer: true });
+      if (!gl) throw new Error('WebGL 시험 화면을 그리지 못했어요.');
+      gl.clearColor(...surface.color, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.SCISSOR_TEST);
+      for (const item of items) {
+        const [x, y, width, height] = item.rect;
+        gl.scissor(Math.round((x - left) * ratio), Math.round((h - (y - top) - height) * ratio),
+          Math.round(width * ratio), Math.round(height * ratio));
+        gl.clearColor(...item.color, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      gl.disable(gl.SCISSOR_TEST);
+    } else {
+      const ctx = canvas.getContext('2d');
+      ctx.scale(ratio, ratio);
+      paint(ctx, surface, 0, 0, w, h);
+      for (const item of items) {
+        const [x, y, width, height] = item.rect;
+        paint(ctx, item, x - left, y - top, width, height);
+      }
+    }
+  }
+</script>
+</body>
+</html>

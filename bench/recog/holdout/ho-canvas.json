@@ -1,0 +1,540 @@
+{
+  "schema": 1,
+  "id": "ho-canvas",
+  "note": "RB-14 비최대화 2D 캔버스·WebGL",
+  "monitors": [
+    {
+      "id": 0,
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "w": 3840,
+        "h": 2160
+      },
+      "work": {
+        "x": 0,
+        "y": 0,
+        "w": 3840,
+        "h": 2064
+      },
+      "scale": 2.0,
+      "primary": true,
+      "frame": "ho-canvas.m0.png"
+    },
+    {
+      "id": 1,
+      "bounds": {
+        "x": 3840,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      },
+      "work": {
+        "x": 3840,
+        "y": 0,
+        "w": 1920,
+        "h": 1032
+      },
+      "scale": 1.0,
+      "primary": false,
+      "frame": "ho-canvas.m1.png"
+    }
+  ],
+  "cursor": {
+    "x": 4482,
+    "y": 248
+  },
+  "windows": [
+    {
+      "handle": 1,
+      "pid": 4294967295,
+      "exe": "chrome.exe",
+      "class": "Chrome_WidgetWin_1",
+      "rect": {
+        "x": 4437,
+        "y": 138,
+        "w": 1114,
+        "h": 819
+      },
+      "visible": true,
+      "minimized": false,
+      "maximized": false,
+      "cloaked": false,
+      "hung": false,
+      "clickThrough": false,
+      "layeredAlpha": null,
+      "topmost": false,
+      "tool": false
+    }
+  ],
+  "elements": {
+    "1": [
+      {
+        "rect": {
+          "x": 4438,
+          "y": 138,
+          "w": 1536,
+          "h": 1280
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 138,
+          "w": 1112,
+          "h": 818
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 138,
+          "w": 1112,
+          "h": 818
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 138,
+          "w": 1112,
+          "h": 818
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4442,
+          "y": 145,
+          "w": 16,
+          "h": 16
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4463,
+          "y": 145,
+          "w": 950,
+          "h": 16
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 5413,
+          "y": 139,
+          "w": 137,
+          "h": 31
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 5413,
+          "y": 139,
+          "w": 45,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 5458,
+          "y": 139,
+          "w": 46,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 5504,
+          "y": 139,
+          "w": 46,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 169,
+          "w": 1112,
+          "h": 787
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 169,
+          "w": 1112,
+          "h": 787
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 169,
+          "w": 1112,
+          "h": 787
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 169,
+          "w": 1112,
+          "h": 787
+        },
+        "control": "document"
+      },
+      {
+        "rect": {
+          "x": 4438,
+          "y": 169,
+          "w": 1030,
+          "h": 670
+        },
+        "control": "group"
+      },
+      {
+        "rect": {
+          "x": 4462,
+          "y": 205,
+          "w": 982,
+          "h": 332
+        },
+        "control": "image"
+      },
+      {
+        "rect": {
+          "x": 4462,
+          "y": 559,
+          "w": 436,
+          "h": 248
+        },
+        "control": "image"
+      },
+      {
+        "rect": {
+          "x": 4922,
+          "y": 559,
+          "w": 522,
+          "h": 248
+        },
+        "control": "image"
+      }
+    ]
+  },
+  "children": {
+    "1": [
+      {
+        "x": 4438,
+        "y": 169,
+        "w": 1112,
+        "h": 787
+      },
+      {
+        "x": 4438,
+        "y": 138,
+        "w": 1536,
+        "h": 1280
+      }
+    ]
+  },
+  "points": [
+    {
+      "at": {
+        "x": 5140,
+        "y": 232
+      },
+      "truth": {
+        "x": 4462,
+        "y": 205,
+        "w": 982,
+        "h": 54
+      },
+      "label": "holdout-canvas · 도구 모음"
+    },
+    {
+      "at": {
+        "x": 4532,
+        "y": 232
+      },
+      "truth": {
+        "x": 4486,
+        "y": 216,
+        "w": 92,
+        "h": 32
+      },
+      "label": "holdout-canvas · 기록 단추"
+    },
+    {
+      "at": {
+        "x": 4636,
+        "y": 232
+      },
+      "truth": {
+        "x": 4590,
+        "y": 216,
+        "w": 92,
+        "h": 32
+      },
+      "label": "holdout-canvas · 눈금 단추"
+    },
+    {
+      "at": {
+        "x": 4740,
+        "y": 232
+      },
+      "truth": {
+        "x": 4694,
+        "y": 216,
+        "w": 92,
+        "h": 32
+      },
+      "label": "holdout-canvas · 범례 단추"
+    },
+    {
+      "at": {
+        "x": 4481,
+        "y": 299
+      },
+      "truth": {
+        "x": 4462,
+        "y": 281,
+        "w": 522,
+        "h": 256
+      },
+      "label": "holdout-canvas · 막대 그래프 카드"
+    },
+    {
+      "at": {
+        "x": 4527,
+        "y": 343
+      },
+      "truth": {
+        "x": 4496,
+        "y": 326,
+        "w": 452,
+        "h": 180
+      },
+      "label": "holdout-canvas · 막대 그래프 눈금"
+    },
+    {
+      "at": {
+        "x": 4670,
+        "y": 362
+      },
+      "truth": {
+        "x": 4546,
+        "y": 350,
+        "w": 249,
+        "h": 25
+      },
+      "label": "holdout-canvas · 첫째 가로 막대"
+    },
+    {
+      "at": {
+        "x": 4713,
+        "y": 401
+      },
+      "truth": {
+        "x": 4546,
+        "y": 389,
+        "w": 334,
+        "h": 25
+      },
+      "label": "holdout-canvas · 둘째 가로 막대"
+    },
+    {
+      "at": {
+        "x": 4631,
+        "y": 440
+      },
+      "truth": {
+        "x": 4546,
+        "y": 428,
+        "w": 170,
+        "h": 25
+      },
+      "label": "holdout-canvas · 셋째 가로 막대"
+    },
+    {
+      "at": {
+        "x": 4691,
+        "y": 479
+      },
+      "truth": {
+        "x": 4546,
+        "y": 467,
+        "w": 291,
+        "h": 25
+      },
+      "label": "holdout-canvas · 넷째 가로 막대"
+    },
+    {
+      "at": {
+        "x": 5028,
+        "y": 299
+      },
+      "truth": {
+        "x": 5008,
+        "y": 281,
+        "w": 436,
+        "h": 256
+      },
+      "label": "holdout-canvas · 색 배치 표"
+    },
+    {
+      "at": {
+        "x": 5111,
+        "y": 411
+      },
+      "truth": {
+        "x": 5034,
+        "y": 322,
+        "w": 154,
+        "h": 179
+      },
+      "label": "holdout-canvas · 청록 견본"
+    },
+    {
+      "at": {
+        "x": 5310,
+        "y": 361
+      },
+      "truth": {
+        "x": 5204,
+        "y": 322,
+        "w": 212,
+        "h": 78
+      },
+      "label": "holdout-canvas · 분홍 견본"
+    },
+    {
+      "at": {
+        "x": 5310,
+        "y": 457
+      },
+      "truth": {
+        "x": 5204,
+        "y": 414,
+        "w": 212,
+        "h": 87
+      },
+      "label": "holdout-canvas · 노랑 견본"
+    },
+    {
+      "at": {
+        "x": 4476,
+        "y": 572
+      },
+      "truth": {
+        "x": 4462,
+        "y": 559,
+        "w": 436,
+        "h": 248
+      },
+      "label": "holdout-canvas · WebGL 판"
+    },
+    {
+      "at": {
+        "x": 4538,
+        "y": 682
+      },
+      "truth": {
+        "x": 4493,
+        "y": 598,
+        "w": 91,
+        "h": 169
+      },
+      "label": "holdout-canvas · GL 왼쪽 막대"
+    },
+    {
+      "at": {
+        "x": 4661,
+        "y": 620
+      },
+      "truth": {
+        "x": 4605,
+        "y": 586,
+        "w": 112,
+        "h": 69
+      },
+      "label": "holdout-canvas · GL 가운데 위 카드"
+    },
+    {
+      "at": {
+        "x": 4661,
+        "y": 719
+      },
+      "truth": {
+        "x": 4605,
+        "y": 672,
+        "w": 112,
+        "h": 94
+      },
+      "label": "holdout-canvas · GL 가운데 아래 카드"
+    },
+    {
+      "at": {
+        "x": 4804,
+        "y": 680
+      },
+      "truth": {
+        "x": 4739,
+        "y": 617,
+        "w": 130,
+        "h": 126
+      },
+      "label": "holdout-canvas · GL 오른쪽 카드"
+    },
+    {
+      "at": {
+        "x": 4941,
+        "y": 576
+      },
+      "truth": {
+        "x": 4922,
+        "y": 559,
+        "w": 522,
+        "h": 248
+      },
+      "label": "holdout-canvas · 선 그래프 카드"
+    },
+    {
+      "at": {
+        "x": 4987,
+        "y": 621
+      },
+      "truth": {
+        "x": 4952,
+        "y": 598,
+        "w": 462,
+        "h": 149
+      },
+      "label": "holdout-canvas · 선 그래프 눈금"
+    },
+    {
+      "at": {
+        "x": 5350,
+        "y": 775
+      },
+      "truth": {
+        "x": 5286,
+        "y": 759,
+        "w": 128,
+        "h": 33
+      },
+      "label": "holdout-canvas · 선 그래프 범례"
+    }
+  ]
+}
