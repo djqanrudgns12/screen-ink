@@ -193,7 +193,8 @@ jobs:
           for file in "${files[@]}"; do test -s "$file"; done
 
           if gh release view "$GITHUB_REF_NAME" --json isDraft,assets > release.json; then
-            jq -e '.isDraft' release.json >/dev/null || { echo "이미 공개된 릴리스입니다."; exit 1; }
+            # 맥 초안을 게시하면 그때 태그가 생겨 이 작업이 돈다 — 공개된 릴리스는 건드리지 않고 산출물만 남긴다.
+            jq -e '.isDraft' release.json >/dev/null || { echo "::notice::이미 공개된 릴리스라 첨부하지 않습니다(산출물은 이 실행에 남음)."; exit 0; }
             for file in "${files[@]}"; do
               name=$(basename "$file")
               if jq -e --arg name "$name" '.assets[] | select(.name == $name)' release.json >/dev/null; then
