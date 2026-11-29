@@ -200,4 +200,93 @@ mod tests {
         let c = ((16 * SIZE + 16) * 4) as usize;
         assert_eq!(&dark[c..c + 4], &light[c..c + 4]);
     }
+
+    /// premultiplied-alpha 면적 평균(Windows WIC Fant / 32→16 정확 2×2 박스 필터) 축소.
+    fn downscale_area(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+        if src_w == dst_w && src_h == dst_h {
+            return src.to_vec();
+        }
+        let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+        for dy in 0..dst_h {
+            let y0 = dy as f64 * src_h as f64 / dst_h as f64;
+            let y1 = (dy + 1) as f64 * src_h as f64 / dst_h as f64;
+            let sy_start = y0.floor() as u32;
+            let sy_end = (y1.ceil() as u32).min(src_h);
+            for dx in 0..dst_w {
+                let x0 = dx as f64 * src_w as f64 / dst_w as f64;
+                let x1 = (dx + 1) as f64 * src_w as f64 / dst_w as f64;
+                let sx_start = x0.floor() as u32;
+                let sx_end = (x1.ceil() as u32).min(src_w);
+                let (mut sr, mut sg, mut sb, mut sa, mut tw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                for sy in sy_start..sy_end {
+                    let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
+                    for sx in sx_start..sx_end {
+                        let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
+                        let w = wx * wy;
+                        let i = ((sy * src_w + sx) * 4) as usize;
+                        let a = src[i + 3] as f64 / 255.0;
+                        sr += src[i] as f64 * a * w;
+                        sg += src[i + 1] as f64 * a * w;
+                        sb += src[i + 2] as f64 * a * w;
+                        sa += a * w;
+                        tw += w;
+                    }
+                }
+                let oi = ((dy * dst_w + dx) * 4) as usize;
+                let out_a = if tw > 0.0 { (sa / tw).clamp(0.0, 1.0) } else { 0.0 };
+                if sa > 1e-12 {
+                    out[oi] = (sr / sa).clamp(0.0, 255.0).round() as u8;
+                    out[oi + 1] = (sg / sa).clamp(0.0, 255.0).round() as u8;
+                    out[oi + 2] = (sb / sa).clamp(0.0, 255.0).round() as u8;
+                }
+                out[oi + 3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
+            }
+        }
+        out
+    }
+
+    fn write_rgba_png(path: &std::path::Path, rgba: &[u8], w: u32, h: u32) {
+        let file = std::fs::File::create(path).expect("트레이 PNG 파일 생성");
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("트레이 PNG 헤더 쓰기");
+        writer.write_image_data(rgba).expect("트레이 PNG 화소 쓰기");
+    }
+
+    /// QA 보조: `SCREEN_INK_TRAY_DUMP_DIR`을 주면 모든 `TrayMode` × 밝기 × 32·24·20·16 px PNG를 내보낸다.
+    /// 기본 실행은 건너뛴다(`#[ignore]`, 환경 변수 없으면 즉시 반환).
+    #[test]
+    #[ignore]
+    fn 트레이_아이콘_png_내보내기() {
+        let Ok(dir) = std::env::var("SCREEN_INK_TRAY_DUMP_DIR") else {
+            return;
+        };
+        if dir.trim().is_empty() {
+            return;
+        }
+        let out_dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&out_dir).expect("트레이 PNG 출력 폴더 생성");
+
+        let modes = [
+            (TrayMode::Ready, "ready"),
+            (TrayMode::Off, "off"),
+            (TrayMode::Recording, "recording"),
+        ];
+        let themes = [(true, "light"), (false, "dark")];
+        let sizes = [32u32, 24, 20, 16];
+
+        for (mode, mode_name) in modes {
+            for (light, theme_name) in themes {
+                let (rgba32, w, h) = render(mode, light);
+                assert_eq!((w, h), (SIZE, SIZE));
+                for sz in sizes {
+                    let scaled = downscale_area(&rgba32, w, h, sz, sz);
+                    let path = out_dir.join(format!("{mode_name}_{theme_name}_{sz}.png"));
+                    write_rgba_png(&path, &scaled, sz, sz);
+                    assert!(std::fs::metadata(&path).expect("생성된 PNG 확인").len() > 0);
+                }
+            }
+        }
+    }
 }
