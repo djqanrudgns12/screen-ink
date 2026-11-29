@@ -61,7 +61,7 @@
           "name": "단계 2 — 오버레이·정지 스냅숏·섬",
           "items": [
             { "id": "2.1", "title": "MonitorProbe·구성 지문·변경 이벤트", "platform": "win", "days": 0.35, "status": "done" },
-            { "id": "2.2", "title": "오버레이 창 미리 만들기·투명도 재지정", "platform": "win", "days": 0.35, "status": "verify", "phase": "P3", "note": "오버레이 미리 만들기·투명도 재지정, 혼합 배율 첫 진입 표본 128개 검은 화면 0(W5). 남음: 1시간 대기 뒤 진입", "level": "easy" },
+            { "id": "2.2", "title": "오버레이 창 미리 만들기·투명도 재지정", "platform": "win", "days": 0.35, "status": "done", "note": "W27(00163f2): 60분 대기 뒤 첫 진입 4K 120 ms·FHD 69 ms, 20회 p95 4K 74·FHD 75 ms, 검은 화면 0/42", "level": "easy", "phase": "P3" },
             { "id": "2.3", "title": "정지 프레임·ink:// 프로토콜", "platform": "win", "days": 0.35, "status": "done" },
             { "id": "2.4", "title": "이미지·창 목록·모니터 같은 순간", "platform": "win", "days": 0.35, "status": "done" },
             { "id": "2.5", "title": "진입 계측·M1 측정", "platform": "win", "days": 0.35, "status": "done", "note": "W20(ea037a5): 영상 전처리 중복 줄이기 → 준비→첫 후보 강조 p95 4K 33.1→29.6 ms·FHD 26.6→22.9 ms(각 100회), 오버레이 준비 p95 74·73 ms, 인식 재생 217점 유지(docs/benchmark/2026-11-28-windows-highlight.md)", "level": "easy", "phase": "P1" },
@@ -110,7 +110,7 @@
             { "id": "4.4", "title": "휠 확대·가장자리 밀기·스마트 우클릭", "platform": "common", "days": 0.375, "status": "done", "note": "휠 확대·가장자리 밀기·스마트 우클릭. 2단계 Windows: FHD·4K 첫 휠 ×1.75·가장자리 이동·우클릭 손·좌클릭 복귀·Space 통과(맥은 합성 휠이 안 들어가 미실행, 같은 공통 코드)", "level": "hard", "phase": "P2" },
             { "id": "4.5", "title": "글자 T(IME 보호)·고르기·다시 고치기", "platform": "common", "days": 0.375, "status": "done", "note": "글자 T·IME 조합 보호·고르기·다시 고치기. 한글 실기 통과: 맥(2026-11-27, 판서·캡처 글 상자), Windows(W6 7da7852, 새 실행 3번 모두 캡처 글 상자·판서 글 상자 '안녕 12' — docs/qa/2026-11-27/win-r2feat.md)", "level": "hard" },
             { "id": "4.6", "title": "나가기·보관·복원", "platform": "common", "days": 0.375, "status": "done", "note": "2단계(두 OS): Esc 보관 → ⌥⇧1/Alt+Shift+1 원래 획 복원·Ctrl+Z·하나씩/바로 나가기 통과, 맥 펜 지연 p95 19 ms", "level": "mid", "phase": "P2" },
-            { "id": "4.7", "title": "판서 결과 복사·저장", "platform": "common", "days": 0.375, "status": "verify", "phase": "P3", "note": "복사·저장 = 늘 모니터 전체(원본 바이트 IPC), 4K 멈칫 측정 남음", "level": "easy" },
+            { "id": "4.7", "title": "판서 결과 복사·저장", "platform": "common", "days": 0.375, "status": "partial", "note": "W27: 4K 저장 최대 85.29 ms 통과, 복사 최대 104.59 ms·100 ms 초과 4회 미달 → draw_export 작업 스레드화 남음", "level": "easy", "phase": "P3" },
             { "id": "4.8", "title": "판서 섬·펜 색 고리·MiniMap·칠판 미리 보기", "platform": "common", "days": 0.375, "status": "verify", "phase": "P5", "note": "판서 섬 6색·물러남·펜 색 고리·MiniMap·칠판 미리 보기. 2단계: 펜 고리·칠판 미리 보기 확인, 섬·MiniMap은 캡처 제외 창이라 그림 판정 불가 → 사람 눈", "level": "mid" },
             { "id": "4.9", "title": "캡처 주석(R-CAP-28): 툴바 도구 = 4.1 엔진·범위 안·결과 합성·모자이크", "platform": "common", "days": 1, "status": "done", "note": "주석 8종·실행 취소·모자이크·첫 Esc 도구 해제. 2단계 Windows: 두 모니터 펜 획을 600×360 PNG에 함께 합성, 맥 범위 잠금 시험·M16", "level": "hard", "phase": "P2" }
           ]
@@ -200,7 +200,7 @@
           "id": "mac-merge",
           "name": "통합 확인(맥 변경을 Windows에서)",
           "items": [
-            { "id": "R-win-regress", "title": "맥 변경 뒤 Windows 회귀 확인(빌드·M1·듀얼 모니터)", "platform": "win", "days": 0.25, "status": "verify", "phase": "P3", "note": "Windows 기준선(91619e7: 시험 266+390·clippy·빌드·실행) + 혼합 배율 4K 200%↔FHD 100% 실기(9070297: 결과 섬 위치·입력 복귀 고침, 범위·핀·판서·확대 통과). 남음: 1시간 대기 뒤 진입·성능 측정(W7)", "level": "easy" }
+            { "id": "R-win-regress", "title": "맥 변경 뒤 Windows 회귀 확인(빌드·M1·듀얼 모니터)", "platform": "win", "days": 0.25, "status": "done", "note": "W27: 0.3.2(ced364a) 빌드·두 모니터 42회 진입 검은 화면 0, 대기 60분 작업 집합 238.57 MiB", "level": "easy", "phase": "P3" }
           ]
         }
       ]
@@ -278,7 +278,7 @@
             { "id": "3-CHECKLIST", "title": "화면 점검표(두 OS 실제 창: 넘침·잘림·겹침·OS 표기·영어)", "platform": "common", "days": 0.25, "status": "done", "note": "G1(fa6a21b): docs/qa/2026-11-28/screen-checklist.md — 24개 id·30줄, 명세 어긋남 9곳 정리", "level": "easy", "phase": "P2" },
             { "id": "3-REL-032", "title": "0.3.2 릴리스(1·2단계 고침, 맥 자동 업데이트 확인)", "platform": "common", "days": 0.25, "status": "done", "note": "2026-11-28 18:41 KST 게시(태그 7883f13, 최신 판): 맥 app.zip·dmg·latest-mac.json + Windows 설치본·포터블(W25, 해시 일치). 게시 뒤 목록 해시 = 받은 zip, 파일 200. 맥 자동 업데이트 0.3.1 → 0.3.2 받기·검증·바꿔 끼우기·다시 켜기 통과, 업데이트 뒤 권한 유지(F1 캡처·AX 색인)", "level": "easy", "phase": "P2" },
             { "id": "3-RECOG", "title": "인식 적중률 올리기(실제 287점 재생 Top-1 ≥ 85%·Top-3 ≥ 93%, 회귀 없음)", "platform": "common", "days": 2, "status": "done", "note": "X1(e9b2d50·1603602): 실제 287점 Top-1 75.6→90.9%(261점)·Top-3 87.5→93.7%, 맞히던 점 손실 0, 합성 16/16, G3 95.3%, 커서 처리 p95 1.28→0.82 ms(docs/benchmark/2026-11-28-recog-replay.md). 새 장면 일반화는 3-HOLDOUT", "level": "hard", "phase": "P3" },
-            { "id": "3-HOLDOUT", "title": "새 장면 인식 확인(287점에 안 쓴 ≥ 60점, Top-1 ≥ 80%)", "platform": "win", "days": 0.5, "status": "todo", "phase": "P3", "level": "mid" },
+            { "id": "3-HOLDOUT", "title": "새 장면 인식 확인(287점에 안 쓴 ≥ 60점, Top-1 ≥ 80%)", "platform": "win", "days": 0.5, "status": "partial", "note": "판정 도구 recog-replay --holdout·bench/recog/holdout(b8894bc), W29 새 장면 뜨기 남음", "level": "mid", "phase": "P3" },
             { "id": "3-DRAW-MAC", "title": "맥 판서 진입 ≤ 150 ms(평소·확대에서 넘어올 때)", "platform": "mac", "days": 0.75, "status": "done", "note": "X2(f0ab8c6): 맥 판서 배경을 24비트 BMP로(4K 33.2→24.9 MB)·디코딩한 그림 바로 표시 → 평소 n=12 97~121 ms(전 130~153), 확대에서 126~141 ms(전 169~190). 확대 원본 이어받기 경로는 조건 불일치로 대체 경로가 돎(다음 손볼 곳)", "level": "hard", "phase": "P1" },
             { "id": "3-SEL-ADJUST", "title": "F1 범위 손보기 — 안을 끌면 옮기기, 변·귀를 끌면 늘리기·줄이기(사용자 요청 2026-11-28)", "platform": "common", "days": 0.5, "status": "done", "note": "4efbe9e. 맥 실기(옮기기·변·귀) + Windows W24: 4K·FHD·두 모니터에 걸친 범위에서 옮기기·변 4·귀 4·반대편 너머 뒤집힘·밖에서 새로 그리기·Alt 자석 끔 통과", "level": "mid", "phase": "P2" },
             { "id": "3-MAC-FULLSCREEN", "title": "맥 전체 화면 앱 위에서 F1 캡처가 안 바뀌던 것(사용자 발견 2026-11-28)", "platform": "mac", "days": 0.25, "status": "verify", "phase": "P5", "note": "원인: Claude 앱이 화면 보호기 층(1000)에 화면 크기 창을 두어 슉쇽 정지 화면(999)을 덮음. 캡처·판서·확대 창을 CGShieldingWindowLevel로(9b8960d) → 층 1000 시험 가림 창 위에서도 정지 화면이 맨 위·범위 복사, 전체 화면 텍스트 편집기 위 F1·클릭 확정·복사 통과. 남음: 실제 Claude 전체 화면에서 사용자 확인", "level": "easy" },
