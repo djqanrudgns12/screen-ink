@@ -516,6 +516,7 @@ impl InkService {
         let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
         // F3: 확정 직전 고르기 방식(창 단계였는지)으로 녹화 대상을 정한다
         let before = (sel.mode_name(), sel.rect());
+        let window = sel.highlighted_window();
         let t = Instant::now();
         let effect = {
             let mut ctx = ctx!(self, &snap);
@@ -539,7 +540,7 @@ impl InkService {
         }
         self.cap.selector = Some(sel);
         self.snapshot = Some(snap);
-        if self.record_picking() && self.record_effect(&effect, before) {
+        if self.record_picking() && self.record_effect(&effect, before, window) {
             return;
         }
         self.apply(effect);

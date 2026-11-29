@@ -61,9 +61,9 @@ fn 쉬다가_alt2는_커서_모니터에_돋보기와_확대_섬을_띄우고_es
     let hud = w.last_zoom().flatten().expect("HUD 상태");
     assert_eq!((hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.show_minimap), ("모니터 1", "×2.0", true));
     assert_eq!((hud.viewport.x, hud.viewport.w, hud.viewport.h), (200.0 / 1920.0, 0.5, 0.5));
-    // 확대 화면의 커서 = 실제 커서 자리(그 화소 가운데) — 클릭 자리가 곧 보이는 자리
+    // 확대 화면의 커서 = 실제 커서 핫스폿 — 클릭 자리가 곧 보이는 자리
     let c = hud.cursor_css.expect("커서가 확대 화면 안");
-    assert_eq!((c.x, c.y), (401.0, 301.0));
+    assert_eq!((c.x, c.y), (400.0, 300.0));
     // 커서를 옮기면 다음 틱에 그 자리 둘레가 확대된다(모서리 → 모서리)
     cursor(&w, 1919, 1079);
     assert!(s.tick_zoom_with(DT));
@@ -105,6 +105,35 @@ fn settle(s: &mut InkService) {
         assert!(s.tick_zoom_with(DT));
     }
     panic!("배율 전환이 1초 안에 끝나지 않았다: {:?}", s.zoom_view());
+}
+
+#[test]
+fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스폿을_따른다() {
+    use ink_domain::geometry::{Monitor, MonitorLayout};
+
+    for (left, width, height, dpi, x, y) in [(0, 3840, 2160, 2.0, 1550, 850), (3840, 1920, 1080, 1.0, 4550, 490)] {
+        let w = FakeWorld::new();
+        let bounds = PhysRect::new(left, 0, width, height);
+        w.screen.0.lock().unwrap().layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: dpi, primary: true }]);
+        cursor(&w, x, y);
+        let mut s = service(&w);
+        s.on_hotkey("zoom");
+        let check = |x, y| {
+            let hud = w.last_zoom().flatten().unwrap();
+            let c = hud.cursor_css.unwrap();
+            let dx = left as f64 + c.x * dpi - x as f64;
+            let dy = c.y * dpi - y as f64;
+            assert!(dx.abs() <= 1.0 && dy.abs() <= 1.0, "{dpi}, {}배 ({x}, {y}) 오차 ({dx}, {dy})", hud.scale);
+        };
+        check(x, y);
+        for _ in 0..16 { s.zoom_input(ZoomInput::Wheel { dy: -1 }); }
+        settle(&mut s);
+        assert_eq!(s.zoom_view().unwrap().scale, 8.0);
+        check(x, y);
+        cursor(&w, x + 146, y + 88);
+        s.tick_zoom_with(DT);
+        check(x + 146, y + 88);
+    }
 }
 
 #[test]
@@ -367,7 +396,7 @@ fn 이어받기_값은_그_모니터_판서_초기_변환과_같다() {
     assert_eq!(hud.monitor_label, "모니터 2");
     // 후광 = CSS px(물리 / 1.5)
     let c = hud.cursor_css.unwrap();
-    assert!((c.x - 1441.0 / 1.5).abs() < 1e-9, "{c:?}");
+    assert!((c.x - 1440.0 / 1.5).abs() < 1e-9, "{c:?}");
 }
 
 #[test]

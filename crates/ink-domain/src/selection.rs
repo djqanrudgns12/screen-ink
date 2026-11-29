@@ -312,6 +312,13 @@ impl Selector {
         }
     }
 
+    /// 창 단계의 강조를 만든 창과 그때의 경계. 클릭으로 확정하면 강조 상태가 사라진다.
+    pub fn highlighted_window(&self) -> Option<(u64, PhysRect)> {
+        let State::Hover { chain, level, window: Some(handle), .. } = &self.state else { return None };
+        let node = chain.get(*level)?;
+        (node.kind == NodeKind::Window).then_some((*handle, node.rect))
+    }
+
     /// 기록에 남길 고른 방식.
     pub fn mode_name(&self) -> &'static str {
         match &self.state {

@@ -183,7 +183,7 @@ impl InkService {
 
     /// F3 고르기에서 범위가 정해지는 결과(클릭 확정·Enter·툴바)면 바로 녹화를 시작한다. 시작했으면 true.
     /// `before` = 입력 직전 (고르기 방식, 범위) — 창 단계에서 고른 그대로면 창 추적.
-    pub(crate) fn record_effect(&mut self, effect: &Effect, before: (&'static str, Option<PhysRect>)) -> bool {
+    pub(crate) fn record_effect(&mut self, effect: &Effect, before: (&'static str, Option<PhysRect>), window: Option<(u64, PhysRect)>) -> bool {
         let rect = match effect {
             Effect::Copy(r) | Effect::Pin(r) => *r,
             Effect::Save { rect, .. } => *rect,
@@ -197,18 +197,18 @@ impl InkService {
             _ => return false,
         };
         let hover = if before.1 == Some(rect) { before.0 } else { "drag" };
-        self.begin_recording(rect, hover);
+        self.begin_recording(rect, hover, window);
         true
     }
 
-    fn begin_recording(&mut self, rect: PhysRect, hover: &str) {
+    fn begin_recording(&mut self, rect: PhysRect, hover: &str, window: Option<(u64, PhysRect)>) {
         let Some(snap) = self.snapshot.as_ref() else { return };
-        let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
-        let window = snap.window_at(center, true).map(|w| (w.handle, w.rect, w.exe.clone()));
+        // 창 중앙은 다른 창에 가려질 수 있다. 강조를 만든 핸들을 그대로 녹화기에 넘긴다.
         let layout = snap.layout.clone();
-        let target = recording::target_for(hover, rect, window.as_ref().map(|(h, r, _)| (*h, *r)), &layout);
-        let app = match (&target, &window) {
-            (Some(RecTarget::Window { .. }), Some((_, _, exe))) => Some(exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty()),
+        let target = recording::target_for(hover, rect, window, &layout);
+        let app = match &target {
+            Some(RecTarget::Window { handle, .. }) => snap.windows.iter().find(|w| w.handle == *handle)
+                .map(|w| w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty()),
             _ => None,
         };
         // 고르기 화면(정지 화면·오버레이)은 캡처 제외가 아니다 → 먼저 숨긴다(첫 프레임은 어댑터가 잠깐 기다려 받는다)

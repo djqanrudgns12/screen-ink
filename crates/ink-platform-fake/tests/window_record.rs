@@ -203,6 +203,42 @@ fn last_target(w: &FakeWorld) -> RecTarget {
 }
 
 #[test]
+fn f3_200퍼센트에서_중앙이_가려진_창을_tab으로_고르면_그_창을_추적한다() {
+    let bounds = PhysRect::new(0, 0, 3840, 2160);
+    let rect = PhysRect::new(430, 270, 745, 460);
+    let key = |code: &str| CaptureInput::Key { key: code.into(), code: code.into(), ctrl: false, shift: false, alt: false, meta: false };
+    for platform in [Platform::Win, Platform::Mac] {
+        for enter in [false, true] {
+            let w = FakeWorld::new();
+            {
+                let mut screen = w.screen.0.lock().unwrap();
+                screen.layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: 2.0, primary: true }]);
+                screen.windows[0].rect = rect;
+                // 포인터는 뒤 창 위, 뒤 창의 중앙은 앞 창 위에 있다.
+                let mut front = screen.windows[0].clone();
+                front.handle = 2;
+                front.rect = PhysRect::new(790, 470, 90, 80);
+                screen.windows.insert(0, front);
+            }
+            let mut s = InkService::new(w.ports(), platform, "test");
+            s.start();
+            w.install_recorder(&mut s);
+            s.on_hotkey("record");
+            s.capture_input(CaptureInput::Move { x: 771, y: 523 });
+            s.capture_input(key("Tab"));
+            {
+                let events = w.notifier.0.lock().unwrap();
+                let selected = &events.captures.last().unwrap().selection;
+                assert_eq!(selected.path[selected.level as usize], "창");
+                assert_eq!(selected.rect, Some(rect));
+            }
+            if enter { s.capture_input(key("Enter")); } else { click(&mut s, 771, 523); }
+            assert_eq!(last_target(&w), RecTarget::Window { handle: 1, rect }, "{platform:?}, Enter={enter}");
+        }
+    }
+}
+
+#[test]
 fn f3_모니터_클릭은_모니터_창_클릭은_창_추적_드래그는_짝수_범위() {
     let w = FakeWorld::new();
     let mut s = service(&w);
