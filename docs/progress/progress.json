@@ -65,7 +65,7 @@
             { "id": "2.3", "title": "정지 프레임·ink:// 프로토콜", "platform": "win", "days": 0.35, "status": "done" },
             { "id": "2.4", "title": "이미지·창 목록·모니터 같은 순간", "platform": "win", "days": 0.35, "status": "done" },
             { "id": "2.5", "title": "진입 계측·M1 측정", "platform": "win", "days": 0.35, "status": "done", "note": "W20(ea037a5): 영상 전처리 중복 줄이기 → 준비→첫 후보 강조 p95 4K 33.1→29.6 ms·FHD 26.6→22.9 ms(각 100회), 오버레이 준비 p95 74·73 ms, 인식 재생 217점 유지(docs/benchmark/2026-11-28-windows-highlight.md)", "level": "easy", "phase": "P1" },
-            { "id": "2.6", "title": "SystemEvents(잠금·절전·보안 데스크톱)", "platform": "win", "days": 0.35, "status": "verify", "phase": "P5", "note": "S12·S13 시나리오 카드 기록 남음", "level": "easy" },
+            { "id": "2.6", "title": "SystemEvents(잠금·절전·보안 데스크톱)", "platform": "win", "days": 0.35, "status": "verify", "note": "Windows 사건 창에 잠금·풀림·절전·재개 메시지 주입(W47): 녹화 자동 멈춤·저장 4/4, 판서 끝·보관·복원 2/2, 확대·캡처 끝 4/4. 실제 잠금(비밀번호)·절전·모니터 분리·UAC 보안 화면 실기는 사람 몫", "level": "easy", "phase": "P5" },
             { "id": "2.7", "title": "섬 호스트·12상태·알림 큐", "platform": "common", "days": 0.4, "status": "done" }
           ]
         },
@@ -134,7 +134,7 @@
             { "id": "6.2", "title": "바로 캡처 키(Shift+F1·Ctrl+F1·Shift+F2·Alt+F1)", "platform": "common", "days": 0.6, "status": "done", "note": "Windows W7 통과. 맥 실기: Shift+F1 직전 범위·Ctrl+Option+F1 모니터 3840×2160·Option+F1 지연 통과, Shift+F2 활성 창은 맥 탐침 고침(34525a8) 뒤 1312×844 47 ms", "level": "easy", "phase": "P1" },
             { "id": "6.3", "title": "F3 범위 + Recorder", "platform": "win", "days": 0.6, "status": "verify", "phase": "P5", "note": "모니터·영역·창 녹화 1분·10분 중지·저장·재생 통과, 창 녹화 부족 10.88→0.68%·CPU 1.65%(W15 f272999). 맥 앱 안 F3 10분 통과(0.3.1, ed8319e 정지 화면 길이 고침). 남음: 실제 잠금·절전·모니터 분리(사람)", "level": "hard" },
             { "id": "6.4", "title": "녹화 섬·빨간 꺾쇠·트레이 빨간 점", "platform": "common", "days": 0.6, "status": "done", "note": "창 녹화 꺾쇠 따라감(Windows W22·W41 오차 0 px, 맥 MQA2), 녹화 섬 높이·맥박·[중지] 마우스·둘레 클릭 통과(W43·MQA3), 메뉴 막대·트레이 빨간 점", "level": "mid", "phase": "P5" },
-            { "id": "6.5", "title": "자동 중지·임시 파일 복구·마이크", "platform": "win", "days": 0.6, "status": "verify", "note": "마이크: 맥 AAC(354c412·4956dcf)·Windows WASAPI(2a8f2df). 임시 파일 복구: 멈춘 녹화 뒤 다시 켜자 '1 unfinished recording(s) found'(맥 실기). 남음: Windows 실제 녹음(입력 장치), 실제 잠금·절전 자동 중지(사람)", "level": "hard", "phase": "P5" }
+            { "id": "6.5", "title": "자동 중지·임시 파일 복구·마이크", "platform": "win", "days": 0.6, "status": "verify", "note": "마이크 맥 AAC·Windows WASAPI, 미완성 녹화 복구, 잠금·절전 메시지 주입 시 자동 멈춤·저장 4/4(W47). 실제 잠금·절전·실제 마이크 녹음은 사람 몫", "level": "hard", "phase": "P5" }
           ]
         },
         {
