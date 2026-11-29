@@ -2252,6 +2252,39 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
 
 // ───────────────────────── 조립 ─────────────────────────
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct TrackedRectSlot {
+    latest: Option<Option<ink_domain::geometry::PhysRect>>,
+    scheduled: bool,
+}
+
+/// 창 추적 녹화 위치 갱신을 한 칸으로 병합해 지연 작업이 한 번에 하나만 돌도록 묶는다.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct TrackedWindowRectQueue {
+    state: Mutex<TrackedRectSlot>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl TrackedWindowRectQueue {
+    fn push(&self, rect: Option<ink_domain::geometry::PhysRect>) -> bool {
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        slot.latest = Some(rect);
+        if slot.scheduled {
+            return false;
+        }
+        slot.scheduled = true;
+        true
+    }
+
+    fn take(&self) -> Option<Option<ink_domain::geometry::PhysRect>> {
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        slot.scheduled = false;
+        slot.latest.take()
+    }
+}
+
 fn package_runtime() -> Box<dyn ink_app::PackageRuntime> {
     #[cfg(windows)]
     {
@@ -2351,13 +2384,23 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     {
         let pictures = app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(APP_DIR);
         let h = app.clone();
+        let rect_queue = std::sync::Arc::new(TrackedWindowRectQueue::default());
         let rec = ink_platform_macos::recorder::MacRecorder::new(std::env::temp_dir().join(APP_DIR), pictures).with_window_rect_callback(move |rect| {
             // 녹화 시작은 메인 스레드에서 서비스 잠금을 쥔 채 처음 자리를 알린다. `run_on_main_thread`는 메인 스레드에서
             // 부르면 그 자리에서 실행되어 같은 잠금을 다시 잡고 앱 전체가 멈췄다(2026-11-28 맥 창 녹화 실기).
-            // 늘 잠금 밖에서, 녹화 상태가 된 뒤에 처리한다.
+            // 최신 값 한 칸 + 대기 표시로 병합해 지연 작업을 한 번에 하나만 띄우고 최신 rect만 반영한다.
+            if !rect_queue.push(rect) {
+                return;
+            }
+            let q = rect_queue.clone();
             crate::overlay::defer(&h, move |app| {
                 if let Some(ink) = app.try_state::<Ink>() {
-                    ink.lock().on_tracked_window_rect(rect);
+                    let mut s = ink.lock();
+                    if let Some(latest) = q.take() {
+                        s.on_tracked_window_rect(latest);
+                    }
+                } else {
+                    let _ = q.take();
                 }
             });
         });
@@ -2780,5 +2823,39 @@ mod tests {
         let data_start = 30 + name_len;
         assert_eq!(&zip[30..data_start], b"environment.json");
         assert_eq!(diag::crc32(&zip[data_start..data_start + size_stored]), crc_stored);
+    }
+
+    #[test]
+    fn 맥_창_녹화_추적_큐는_연속_갱신을_한_번으로_묶어_최종_none을_반영한다() {
+        use ink_domain::geometry::PhysRect;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let queue = Arc::new(TrackedWindowRectQueue::default());
+        let scheduled = Arc::new(AtomicUsize::new(0));
+        let applied = Arc::new(Mutex::new(Vec::<Option<PhysRect>>::new()));
+        let r1 = PhysRect::new(10, 20, 400, 300);
+        let r2 = PhysRect::new(40, 50, 420, 320);
+
+        let push_one = |rect: Option<PhysRect>| {
+            if queue.push(rect) {
+                scheduled.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        push_one(Some(r1));
+        push_one(Some(r2));
+        push_one(None);
+
+        assert_eq!(scheduled.load(Ordering::SeqCst), 1, "연속 갱신은 지연 작업을 한 번만 예약해야 한다");
+        if let Some(latest) = queue.take() {
+            applied.lock().unwrap().push(latest);
+        }
+        assert_eq!(*applied.lock().unwrap(), vec![None], "중간 r1·r2를 건너뛰고 최종 None만 반영해야 한다");
+
+        // 드레인 뒤에는 새 갱신이 다시 예약된다.
+        let r3 = PhysRect::new(100, 120, 500, 400);
+        push_one(Some(r3));
+        assert_eq!(scheduled.load(Ordering::SeqCst), 2);
+        assert_eq!(queue.take(), Some(Some(r3)));
     }
 }
