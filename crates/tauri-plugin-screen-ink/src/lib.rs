@@ -199,7 +199,8 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         } else {
             TrayMode::Off
         };
-        let key = (mode, light_taskbar());
+        let light = light_taskbar();
+        let key = (mode, light);
         let icon_changed = {
             let mut last = self.tray_mode.lock().unwrap_or_else(|e| e.into_inner());
             if *last != Some(key) {
@@ -210,7 +211,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             }
         };
         if icon_changed {
-            set_tray_icon(&self.app, mode);
+            set_tray_icon(&self.app, mode, light);
         }
         let tip = tooltip(state);
         let tip_changed = {
@@ -477,7 +478,11 @@ fn light_taskbar() -> bool {
     {
         ink_platform_windows::taskbar_is_light()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        ink_platform_macos::events::menu_bar_is_light()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         false
     }
@@ -485,8 +490,8 @@ fn light_taskbar() -> bool {
 
 // ───────────────────────── 트레이 · 창 ─────────────────────────
 
-fn tray_image(mode: TrayMode) -> Image<'static> {
-    let (rgba, w, h) = tray_art::render(mode, light_taskbar());
+fn tray_image(mode: TrayMode, light: bool) -> Image<'static> {
+    let (rgba, w, h) = tray_art::render(mode, light);
     Image::new_owned(rgba, w, h)
 }
 
@@ -516,9 +521,9 @@ fn tooltip(state: &InkState) -> String {
     tooltip_for(state_lang(state), state.hotkeys_enabled, state.conflicts.count, state.pinned_count)
 }
 
-fn set_tray_icon<R: Runtime>(app: &AppHandle<R>, mode: TrayMode) {
+fn set_tray_icon<R: Runtime>(app: &AppHandle<R>, mode: TrayMode, light: bool) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_icon(Some(tray_image(mode)));
+        let _ = tray.set_icon(Some(tray_image(mode, light)));
     }
 }
 
@@ -2623,7 +2628,7 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
     start_ticker(app);
     let mode = if initial.hotkeys_enabled { TrayMode::Ready } else { TrayMode::Off };
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(tray_image(mode))
+        .icon(tray_image(mode, light_taskbar()))
         .tooltip(tooltip(&initial))
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {

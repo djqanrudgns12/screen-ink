@@ -144,7 +144,8 @@ pub fn render(mode: TrayMode, light_taskbar: bool) -> (Vec<u8>, u32, u32) {
         TrayMode::Ready => {
             c.app_icon(1.0, false);
             if !light_taskbar {
-                c.ring(14.6, 1.2, ink, 0.55);
+                // 16 px로 줄여도 어두운 바탕에서 고리의 대비가 3:1 이상 남게 한다.
+                c.ring(14.6, 2.4, ink, 0.63);
             }
         }
         TrayMode::Off => {

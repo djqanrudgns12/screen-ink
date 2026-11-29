@@ -7,7 +7,7 @@ use ink_app::SystemEvent;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification};
-use objc2_foundation::{NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber, NSString};
+use objc2_foundation::{ns_string, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber, NSString, NSUserDefaults};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
@@ -68,6 +68,13 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
     observe(&dist, &NSString::from_str("com.apple.screenIsUnlocked"), SystemEvent::Unlock);
     observe(&dist, &NSString::from_str("AppleInterfaceThemeChangedNotification"), SystemEvent::ThemeChange);
     true
+}
+
+/// 시스템 전역 설정 AppleInterfaceStyle은 어두운 모양에서 Dark이고 밝은 모양에서는 키가 없다.
+/// 모양 변경 분산 알림이 상태를 갱신할 때도 같은 설정을 읽는다.
+pub fn menu_bar_is_light() -> bool {
+    let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
+    !style.is_some_and(|s| s.isEqualToString(ns_string!("Dark")))
 }
 
 /// 화면이 잠겨 있는지(`CGSSessionScreenIsLocked`). 단축키를 조용히 무시할 때(R-SYS-3).
