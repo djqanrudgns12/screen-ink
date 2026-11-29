@@ -51,6 +51,15 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
   - Windows 60분 무입력 대기 뒤 대기 메모리 약 **238.57 MiB**, 첫 캡처 진입 4K **120 ms** · FHD **69 ms**(반복 p95 4K **79 ms** · FHD **78 ms**), 검은 화면 **0회**를 확인했습니다.
   - Windows 시나리오 카드 1차 점검에서 6개(휠 범위 이동, 탐색기 창·요소 전환, PowerPoint 쇼 위 단축키, 가려진 창 F2 캡처, 정지 확대·판서·복원, 영상 실시간 확대)를 통과했고, 릴리스 자동 빌드 CI(Windows MSIX 2종 + 맥 애드혹 DMG/ZIP)를 정상화했으며 Microsoft Store 등록 설명·개인정보 처리방침·로고 자산과 SignPath Foundation 신청·서명 정책 초안을 마련했습니다.
 
+#### 섬·확대·녹화 겉모습 마무리(맥·Windows 실측 뒤 고침)
+- **화면 위 섬 자리**: 섬 본체가 화면(맥은 메뉴 막대) 위 14 논리 px에 오고, 녹화 섬 높이가 규격(38 논리 px 이상)에 맞습니다. 섬 그림자가 잘리지 않고, 범위를 고를 때 아래 안내와 겹치지 않습니다.
+- **복사 결과 섬 한 줄**: 붙여 넣기 안내(`Ctrl+V`·`⌘V`)가 다음 줄로 넘어가지 않습니다.
+- **판서·확대 섬**: 커서를 피해 비켜 간 뒤 제자리로 돌아오고, 모드 중에 8초 뒤 사라지던 것을 고쳤습니다. 맥에서 비켜 가는 범위가 실제 섬 위치와 맞습니다.
+- **확대 후광**: 커서 중심과 1 물리 px 안으로 맞습니다(맥·Windows).
+- **창 녹화**: 4K 화면에서 고른 창이 범위 녹화로 바뀌던 것을 고쳐, 창을 옮기거나 크기를 바꿔도 따라갑니다.
+- **작은 녹화 파일 크기**: 1 MB 아래는 KB로 보입니다.
+- **붙여 넣기**: PowerPoint·한글에 붙인 그림이 원본과 크기·색이 같습니다(Windows 실측).
+
 #### Windows 마지막 실기 확인(W36·W38, 2026-11-29)
 - **트레이 메뉴**: 한국어 `T`·영어 `S`로 설정 열기 3/3, `↓`·`Enter` 3/3, `Esc`로 닫은 뒤 다시 열기 5/5. 다시 열면 지난 항목 초점이 남아 `↓`가 "끝내기"로 가던 것을 고쳐(14a4222) 설정 뒤·`Esc` 뒤 다시 열기 각 3/3에서 첫 항목으로 이동. 실제 한글 조합 입력은 시험 PC 입력기가 영문으로 남아 사람 확인으로 남김.
 - **F1·검토 고침·시나리오**: 확대경 `C` 색 복사 4K·FHD 각 5/5(HEX·RGB가 확대경 값과 같고, 키를 바꾸면 새 키만 동작), 1초 안 두 번 저장 → 같은 폴더에 2장, 펜 커서 전환, 화면 끝 1 px 범위 정상, 두 모니터 경계 끌기 이음매 0 px, FHD 반복·창 고정 통과. 4K 첫 강조 100회 p95 27.8 ms·FHD 24.3 ms, 오버레이 준비 p95 69·67 ms.
@@ -91,6 +100,15 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
   - Coalesced macOS window-recording frame updates so rapid window moves or closing cannot revert the recording brackets to stale positions.
   - Verified Windows 60-minute idle memory at **238.57 MiB**, first capture ready in **120 ms (4K)** / **69 ms (FHD)** (repeat p95 **79 ms / 78 ms**), and **0 black frames**.
   - Passed 6 Windows scenario cards in the first pass, restored green Release CI for Windows MSIX (Store/direct) and macOS ad-hoc DMG/ZIP, and prepared Microsoft Store listing/privacy/logo assets and SignPath Foundation materials.
+
+#### Island, zoom and recording polish (fixed after Mac/Windows measurements)
+- **Top island placement**: island body sits 14 logical px below the screen top (menu bar on Mac); recording island meets the 38 px minimum height; shadows are no longer clipped and the island no longer overlaps the selection hint.
+- **One-line copy result**: the paste hint (`Ctrl+V` / `⌘V`) no longer wraps.
+- **Draw and zoom islands** return after stepping aside and no longer disappear after 8 seconds; the Mac avoid zone matches the real island.
+- **Zoom halo** stays within 1 physical px of the cursor (Mac and Windows).
+- **Window recording** on a 4K display now records the chosen window and follows it when moved or resized.
+- **Small recordings** show sizes under 1 MB in KB.
+- **Paste** into PowerPoint and Hangul keeps exact size and color (measured on Windows).
 
 #### Final Windows Verification (W36·W38, 2026-11-29)
 - **Tray menu**: Korean `T` / English `S` open Settings 3/3, `↓`·`Enter` 3/3, reopen after `Esc` 5/5; stale focus on reopen fixed (14a4222), first item reached 3/3 after Settings and after `Esc`. Real Korean IME composition left for a human check.
