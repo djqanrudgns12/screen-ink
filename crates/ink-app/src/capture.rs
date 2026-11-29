@@ -909,8 +909,8 @@ impl InkService {
         Some(self.save_image(&last))
     }
 
-    /// 그림 하나를 저장 폴더에(이름 규칙·오늘 순번) → 결과 섬.
-    pub(crate) fn save_image(&mut self, last: &LastCapture) -> IslandEvent {
+    /// 저장 파일 이름(설정 템플릿·오늘 순번)과 대상 폴더를 정한다.
+    pub(crate) fn next_save_target(&mut self, app: Option<String>) -> crate::draw::DrawSaveTarget {
         let mut t = self.ports.clock.local();
         let day = (t.year, t.month, t.day);
         if self.cap.save_day != day {
@@ -919,11 +919,16 @@ impl InkService {
         }
         self.cap.save_seq += 1;
         t.n = self.cap.save_seq;
-        t.app = last.app.clone();
+        t.app = app;
         let template = self.settings.str("output.template").to_string();
         let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
         let folder = self.settings.str("output.folder").to_string();
-        match self.ports.files.save_png(&folder, &stem, last.w, last.h, &last.bgra) {
+        crate::draw::DrawSaveTarget { folder, stem }
+    }
+
+    /// 저장 결과를 결과/문제 섬 알림으로 바꾼다.
+    pub(crate) fn save_result_island(&self, result: Result<crate::ports::SavedFile, String>) -> IslandEvent {
+        match result {
             Ok(f) => {
                 let title = self.t(if f.fell_back { "island.capture.savedPictures" } else { "island.capture.saved" });
                 let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
@@ -935,6 +940,13 @@ impl InkService {
                 IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError"))
             }
         }
+    }
+
+    /// 그림 하나를 저장 폴더에(이름 규칙·오늘 순번) → 결과 섬.
+    pub(crate) fn save_image(&mut self, last: &LastCapture) -> IslandEvent {
+        let target = self.next_save_target(last.app.clone());
+        let res = self.ports.files.save_png(&target.folder, &target.stem, last.w, last.h, &last.bgra);
+        self.save_result_island(res)
     }
 
     /// 섬 칩 [#RRGGBB 복사].

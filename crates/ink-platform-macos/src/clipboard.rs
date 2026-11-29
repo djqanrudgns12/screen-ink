@@ -6,15 +6,26 @@ use objc2::AnyThread;
 use objc2_app_kit::{NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF};
 use objc2_foundation::{NSData, NSString};
 
+/// 작업 스레드에서 BGRA → TIFF 바이트만 미리 만든다(메인 스레드 부하 절감).
+pub fn tiff_from_bgra(w: u32, h: u32, bgra: &[u8]) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        return None;
+    }
+    pixels::image_from_bgra(w, h, bgra)
+        .and_then(|cg| NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg).TIFFRepresentation())
+        .map(|d| d.to_vec())
+}
+
 pub fn set_image(w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<(), String> {
     write_image(&NSPasteboard::generalPasteboard(), w, h, bgra, png)
 }
 
-fn write_image(pb: &NSPasteboard, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<(), String> {
-    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
-        return Err("empty image".into());
-    }
-    let tiff = pixels::image_from_bgra(w, h, bgra).and_then(|cg| NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg).TIFFRepresentation());
+/// 메인 스레드에서 미리 만든 PNG·TIFF 바이트를 일반 클립보드에 올린다.
+pub fn set_prepared_image(png: Option<&[u8]>, tiff: Option<&[u8]>) -> Result<(), String> {
+    write_prepared_image(&NSPasteboard::generalPasteboard(), png, tiff)
+}
+
+fn write_prepared_image(pb: &NSPasteboard, png: Option<&[u8]>, tiff: Option<&[u8]>) -> Result<(), String> {
     pb.clearContents();
     let mut wrote = false;
     // SAFETY: 형식 이름은 AppKit 상수.
@@ -23,7 +34,7 @@ fn write_image(pb: &NSPasteboard, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]
             wrote |= pb.setData_forType(Some(&NSData::with_bytes(png)), NSPasteboardTypePNG);
         }
         if let Some(t) = tiff {
-            wrote |= pb.setData_forType(Some(&t), NSPasteboardTypeTIFF);
+            wrote |= pb.setData_forType(Some(&NSData::with_bytes(t)), NSPasteboardTypeTIFF);
         }
     }
     if wrote {
@@ -31,6 +42,14 @@ fn write_image(pb: &NSPasteboard, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]
     } else {
         Err("pasteboard refused image".into())
     }
+}
+
+fn write_image(pb: &NSPasteboard, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<(), String> {
+    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        return Err("empty image".into());
+    }
+    let tiff = tiff_from_bgra(w, h, bgra);
+    write_prepared_image(pb, png, tiff.as_deref())
 }
 
 pub fn set_text(text: &str) -> Result<(), String> {
@@ -79,5 +98,29 @@ mod tests {
             let _: () = objc2::msg_send![&*pb, releaseGlobally];
         }
         assert!(write_image(&pb, 0, 0, &[], None).is_err());
+    }
+
+    #[test]
+    fn 준비된_클립보드_이미지는_기존_write_image와_결과가_같다() {
+        let (w, h) = (5u32, 4u32);
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[(i * 7) as u8, 0x80, 0x20, 255]);
+        }
+        let png = [0x89u8, b'P', b'N', b'G'];
+        let pb_sync = NSPasteboard::pasteboardWithUniqueName();
+        let pb_prep = NSPasteboard::pasteboardWithUniqueName();
+
+        write_image(&pb_sync, w, h, &bgra, Some(&png)).unwrap();
+        let tiff = tiff_from_bgra(w, h, &bgra);
+        write_prepared_image(&pb_prep, Some(&png), tiff.as_deref()).unwrap();
+
+        // SAFETY: 형식 이름은 AppKit 상수.
+        unsafe {
+            assert_eq!(pb_sync.dataForType(NSPasteboardTypePNG).unwrap().to_vec(), pb_prep.dataForType(NSPasteboardTypePNG).unwrap().to_vec());
+            assert_eq!(pb_sync.dataForType(NSPasteboardTypeTIFF).unwrap().to_vec(), pb_prep.dataForType(NSPasteboardTypeTIFF).unwrap().to_vec());
+            let _: () = objc2::msg_send![&*pb_sync, releaseGlobally];
+            let _: () = objc2::msg_send![&*pb_prep, releaseGlobally];
+        }
     }
 }

@@ -1,6 +1,9 @@
 //! 판서·칠판(단계 4, A §4 Rust 통합 시험): 진입 → 끝 → 보관 → 복원 판정, 내보내기, 전환·시스템 사건.
 
-use ink_app::{DrawExportMeta, DrawFinish, DrawIslandPatch, ExportAction, HotkeyOutcome, InkService, IslandKind, KeptCompat, KeptPayload, PenSample, SystemEvent};
+use ink_app::{
+    prepare_draw_export, DrawExportMeta, DrawFinish, DrawIslandPatch, ExportAction, HotkeyOutcome, InkService, IslandKind, KeptCompat, KeptPayload, PenSample, SavedFile,
+    SystemEvent,
+};
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::mode::{DrawKind, Mode};
 use ink_domain::shortcuts::Platform;
@@ -298,6 +301,74 @@ fn 내보내기_복사와_저장은_원본_바이트를_포트로() {
     let r = s.draw_export(export(ExportAction::Copy, 4, 2, None), px(4, 2));
     assert!(!r.ok);
     assert_eq!((w.last_island().unwrap().kind, last_text(&w)), (IslandKind::Problem, "복사하지 못했어요".to_string()));
+}
+
+#[test]
+fn 내보내기_분리경로는_검증_순서_결과바이트를_보장한다() {
+    let w = FakeWorld::new();
+    {
+        let mut scr = w.screen.0.lock().unwrap();
+        scr.layout.monitors[0].bounds = PhysRect::new(0, 0, 4, 2);
+        scr.layout.monitors[0].work = PhysRect::new(0, 0, 4, 2);
+        scr.cursor = PhysPoint { x: 1, y: 1 };
+    }
+    let mut s = service(&w);
+    s.on_hotkey("draw");
+    let session = session_of(&s);
+
+    // 1. 크기 불일치·세션 불일치 거절
+    let err_len = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), 16).unwrap_err();
+    assert_eq!((err_len.ok, err_len.error.as_deref()), (false, Some("size mismatch")));
+    let err_mon = s.begin_draw_export(export(ExportAction::Copy, 2, 2, Some(session)), 2 * 2 * 4).unwrap_err();
+    assert_eq!((err_mon.ok, err_mon.error.as_deref()), (false, Some("not monitor size")));
+    let err_sess = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session + 1)), 4 * 2 * 4).unwrap_err();
+    assert_eq!((err_sess.ok, err_sess.error.as_deref()), (false, Some("stale session")));
+    assert_eq!(prepare_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), vec![1; 4]), Err("size mismatch"));
+
+    // 2. RGBA 픽셀 입력 시 동기 draw_export와 분리 경로의 복사 결과(BGRA 바이트)가 같다
+    let rgba: Vec<u8> = (0..(4 * 2)).flat_map(|i| [10 + i as u8, 20 + i as u8, 30 + i as u8, 255]).collect();
+    let sync_res = s.draw_export(export(ExportAction::Copy, 4, 2, Some(session)), rgba.clone());
+    assert!(sync_res.ok);
+
+    let t_copy = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), rgba.len()).unwrap();
+    let prep = prepare_draw_export(t_copy.meta, rgba.clone()).unwrap();
+    let async_res = s.finish_draw_export(&t_copy, prep);
+    assert!(async_res.ok);
+    {
+        let d = w.desk.0.lock().unwrap();
+        assert_eq!(d.image_bgra.len(), 2);
+        assert_eq!(d.image_bgra[0], d.image_bgra[1], "분리 경로와 기존 경로의 복사 바이트 일치");
+    }
+
+    // 3. 빠른 연속 복사 시 앞선 작업이 늦게 끝나면(superseded) 나중 결과를 덮지 못한다
+    let first_rgba = vec![1u8; 4 * 2 * 4];
+    let second_rgba = vec![9u8; 4 * 2 * 4];
+    let t1 = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), first_rgba.len()).unwrap();
+    let t2 = s.begin_draw_export(export(ExportAction::Copy, 4, 2, Some(session)), second_rgba.len()).unwrap();
+    let p1 = prepare_draw_export(t1.meta, first_rgba).unwrap();
+    let p2 = prepare_draw_export(t2.meta, second_rgba).unwrap();
+
+    assert!(s.finish_draw_export(&t2, p2).ok);
+    let late = s.finish_draw_export(&t1, p1);
+    assert_eq!((late.ok, late.error.as_deref()), (false, Some("superseded")));
+    {
+        let d = w.desk.0.lock().unwrap();
+        assert_eq!(d.image_bgra.len(), 3, "늦은 앞선 복사는 클립보드에 기록하지 않는다");
+        assert_eq!(d.image_bgra.last().unwrap(), &vec![9u8; 4 * 2 * 4]);
+    }
+
+    // 4. 저장 준비 후 판서가 닫히면 늦은 저장 반영을 거절하고 섬·저장을 건드리지 않는다
+    let t_save = s.begin_draw_export(export(ExportAction::Save, 4, 2, Some(session)), rgba.len()).unwrap();
+    let p_save = prepare_draw_export(t_save.meta, rgba).unwrap();
+    s.draw_finish(finish(session, 0));
+    let island_before = w.last_island();
+    let late_save = s.complete_draw_export_save(
+        &t_save,
+        (p_save.thumb_w, p_save.thumb_h, p_save.thumb_bgra),
+        Ok(SavedFile { name: "late.png".into(), path: "late.png".into(), fell_back: false }),
+    );
+    assert_eq!((late_save.ok, late_save.error.as_deref()), (false, Some("not drawing")));
+    assert_eq!(w.last_island(), island_before);
 }
 
 #[test]

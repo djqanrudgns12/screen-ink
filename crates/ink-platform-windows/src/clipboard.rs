@@ -87,6 +87,81 @@ fn put(owner: isize, items: &[(u32, Vec<u8>)]) -> Result<usize, String> {
     }
 }
 
+/// 비동기 클립보드 등록 오류 — `Busy`는 메인 스레드에서 대기하지 않고 작업 스레드가 잠시 쉰 뒤 다시 시도한다.
+#[derive(Debug)]
+pub enum PutError {
+    Busy,
+    Failed(String),
+}
+
+struct GlobalHandle(HANDLE);
+
+// SAFETY: `GlobalAlloc(GMEM_MOVEABLE)` 핸들은 프로세스 전역 힙 객체라 다른 스레드에서 만든 뒤 메인 스레드로 넘겨도 안전하다.
+unsafe impl Send for GlobalHandle {}
+
+impl Drop for GlobalHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: SetClipboardData로 시스템에 넘기지 못한 핸들만 직접 해제한다.
+            unsafe {
+                GlobalFree(self.0);
+            }
+        }
+    }
+}
+
+/// 작업 스레드에서 미리 만든 DIB·PNG 전역 메모리 핸들 묶음.
+pub struct PreparedImage {
+    items: Vec<(u32, GlobalHandle)>,
+}
+
+/// 작업 스레드용: `dib24` 변환·PNG 등록·`GlobalAlloc`+메모리 복사를 미리 끝낸다.
+pub fn prepare_image(w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<PreparedImage, String> {
+    let dib = dib24(w, h, bgra);
+    let dib_h = global(&dib).ok_or_else(|| "GlobalAlloc failed".to_string())?;
+    let mut items = vec![(CF_DIB, GlobalHandle(dib_h))];
+    if let Some(p) = png {
+        let name: Vec<u16> = "PNG\0".encode_utf16().collect();
+        // SAFETY: 이름 버퍼는 NUL로 끝난다.
+        let fmt = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+        if fmt != 0 {
+            if let Some(h) = global(p) {
+                items.push((fmt, GlobalHandle(h)));
+            }
+        }
+    }
+    Ok(PreparedImage { items })
+}
+
+/// 메인 스레드용: 준비된 핸들을 대기(`sleep`) 없이 한 번 등록한다. 잠겨 있으면 `PutError::Busy`를 돌려주며 핸들은 보존된다.
+pub fn try_put_prepared(owner: isize, prepared: &mut PreparedImage) -> Result<(), PutError> {
+    // SAFETY: 우리 창을 소유자로 연다.
+    if unsafe { OpenClipboard(owner as HWND) } == 0 {
+        return Err(PutError::Busy);
+    }
+    let mut ok = 0;
+    // SAFETY: 연 클립보드를 비우고, 넘긴 핸들은 시스템이 갖는다(실패한 것만 우리가 푼다).
+    unsafe {
+        EmptyClipboard();
+        for (fmt, mut handle) in prepared.items.drain(..) {
+            let raw = std::mem::replace(&mut handle.0, std::ptr::null_mut());
+            // `Drop`이 중복 해제하지 않도록 먼저 비운 뒤 넘긴다.
+            std::mem::forget(handle);
+            if SetClipboardData(fmt, raw).is_null() {
+                GlobalFree(raw);
+            } else {
+                ok += 1;
+            }
+        }
+        CloseClipboard();
+    }
+    if ok == 0 {
+        Err(PutError::Failed("SetClipboardData failed".into()))
+    } else {
+        Ok(())
+    }
+}
+
 /// 이미지: CF_DIB(필수) + PNG(있으면).
 pub fn set_image(owner: isize, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<(), String> {
     let mut items = vec![(CF_DIB, dib24(w, h, bgra))];

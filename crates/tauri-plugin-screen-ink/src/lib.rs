@@ -939,6 +939,103 @@ fn export_meta(headers: &tauri::http::HeaderMap) -> Result<ink_app::DrawExportMe
     ink_app::DrawExportMeta::parse(|name| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string))
 }
 
+/// 비동기 명령에서 메인 스레드 전용 작업(서비스 잠금·클립보드 핸들 등록)을 짧은 일감으로 실행하고 결과를 기다린다.
+async fn on_main_thread<R: Runtime, T: Send + 'static>(
+    app: &AppHandle<R>,
+    f: impl FnOnce(&AppHandle<R>) -> T + Send + 'static,
+) -> Result<T, String> {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.try_send(f(&handle));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().await.ok_or_else(|| "main thread dropped task".to_string())
+}
+
+enum PreparedExportOutput {
+    Copy {
+        thumb: (u32, u32, Vec<u8>),
+        clipboard: Result<adapters::PreparedClipboardImage, String>,
+    },
+    Save {
+        thumb: (u32, u32, Vec<u8>),
+        saved: Result<ink_app::SavedFile, String>,
+    },
+}
+
+/// 작업 스레드에서 순수 픽셀 변환·PNG 인코딩·DIB 생성(또는 디스크 저장)을 수행한다.
+fn run_export_blocking(
+    ticket: &ink_app::DrawExportTicket,
+    px: Vec<u8>,
+    pictures: Option<std::path::PathBuf>,
+) -> Result<PreparedExportOutput, &'static str> {
+    let prep = ink_app::prepare_draw_export(ticket.meta, px)?;
+    let thumb = (prep.thumb_w, prep.thumb_h, prep.thumb_bgra);
+    match ticket.meta.action {
+        ink_app::ExportAction::Copy => {
+            let png = adapters::encode_png(prep.meta.w, prep.meta.h, &prep.bgra).ok();
+            let clipboard = adapters::prepare_clipboard_image(prep.meta.w, prep.meta.h, &prep.bgra, png);
+            Ok(PreparedExportOutput::Copy { thumb, clipboard })
+        }
+        ink_app::ExportAction::Save => {
+            let saved = match (ticket.save_target.as_ref(), pictures.as_deref()) {
+                (Some(target), Some(pic_dir)) => adapters::encode_png(prep.meta.w, prep.meta.h, &prep.bgra)
+                    .and_then(|bytes| adapters::save_png_bytes(pic_dir, &target.folder, &target.stem, &bytes)),
+                _ => Err("missing save target".into()),
+            };
+            Ok(PreparedExportOutput::Save { thumb, saved })
+        }
+    }
+}
+
+/// 준비된 클립보드 이미지를 메인 스레드에서 등록한다. 잠겨 있으면 메인 스레드에서 쉬지 않고 작업 스레드에서 50 ms 대기 후 최대 3회 재시도한다.
+async fn finish_prepared_copy<R: Runtime>(
+    app: &AppHandle<R>,
+    ticket: ink_app::DrawExportTicket,
+    thumb: (u32, u32, Vec<u8>),
+    mut prepared: adapters::PreparedClipboardImage,
+) -> Result<ink_app::DrawExported, String> {
+    for attempt in 0..4 {
+        let t = ticket.clone();
+        let (returned, outcome) = on_main_thread(app, move |h| {
+            let valid = h.state::<Ink>().lock().draw_export_valid(&t);
+            if let Err(reason) = valid {
+                return (prepared, Err(adapters::ClipboardPutError::Failed(format!("invalid:{reason}"))));
+            }
+            let res = adapters::try_put_prepared_clipboard(h, &mut prepared);
+            (prepared, res)
+        })
+        .await?;
+        prepared = returned;
+
+        match outcome {
+            Ok(()) => {
+                let t = ticket.clone();
+                return on_main_thread(app, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&t, thumb, Ok(()))).await;
+            }
+            Err(adapters::ClipboardPutError::Busy) if attempt < 3 => {
+                let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+            }
+            Err(adapters::ClipboardPutError::Busy) => {
+                let t = ticket.clone();
+                return on_main_thread(app, move |h| {
+                    h.state::<Ink>().lock().complete_draw_export_copy(&t, thumb, Err("clipboard busy".into()))
+                })
+                .await;
+            }
+            Err(adapters::ClipboardPutError::Failed(msg)) => {
+                if let Some(reason) = msg.strip_prefix("invalid:") {
+                    return Ok(ink_app::DrawExported::fail(reason));
+                }
+                let t = ticket.clone();
+                return on_main_thread(app, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&t, thumb, Err(msg))).await;
+            }
+        }
+    }
+    unreachable!()
+}
+
 #[cfg(not(debug_assertions))]
 fn sync_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
     let channel = app.state::<Ink>().lock().install_channel();
@@ -1657,12 +1754,40 @@ fn draw_restore(ink: State<'_, Ink>, session: u64) -> ink_app::DrawRestoreResult
 }
 
 /// 합성 결과 원본 바이트(base64 아님, 03 §4) — 본문 = RGBA, 머리글 `x-ink-action`·`x-ink-w`·`x-ink-h`.
-/// 서비스는 메인 스레드에서만 만지므로 동기 명령(캡처 Enter 저장과 같은 길).
+/// 무거운 순수 변환·인코딩·DIB 생성·파일 쓰기는 작업 스레드로 내리고, 메인 스레드에는 검증·클립보드 핸들 등록·서비스 상태 갱신만 남긴다.
 #[tauri::command]
-fn draw_export(ink: State<'_, Ink>, request: tauri::ipc::Request<'_>) -> Result<ink_app::DrawExported, String> {
+async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<ink_app::DrawExported, String> {
     let meta = export_meta(request.headers())?;
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("draw_export expects raw bytes".into()) };
-    Ok(ink.lock().draw_export(meta, bytes.clone()))
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("draw_export expects raw bytes".into());
+    };
+    let byte_len = bytes.len();
+    let px = bytes.clone();
+
+    let ticket = match on_main_thread(&app, move |h| h.state::<Ink>().lock().begin_draw_export(meta, byte_len)).await? {
+        Ok(t) => t,
+        Err(failed) => return Ok(failed),
+    };
+
+    let pictures = (meta.action == ink_app::ExportAction::Save).then(|| adapters::pictures_dir(&app));
+    let ticket_for_worker = ticket.clone();
+    let output = match tauri::async_runtime::spawn_blocking(move || run_export_blocking(&ticket_for_worker, px, pictures))
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        Ok(o) => o,
+        Err(reason) => return Ok(ink_app::DrawExported::fail(reason)),
+    };
+
+    match output {
+        PreparedExportOutput::Copy { thumb, clipboard: Ok(prepared) } => finish_prepared_copy(&app, ticket, thumb, prepared).await,
+        PreparedExportOutput::Copy { thumb, clipboard: Err(e) } => {
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().complete_draw_export_copy(&ticket, thumb, Err(e))).await
+        }
+        PreparedExportOutput::Save { thumb, saved } => {
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().complete_draw_export_save(&ticket, thumb, saved)).await
+        }
+    }
 }
 
 /// 판서 섬 한 줄 갱신(색·도구·굵기·배율·쪽·안내).

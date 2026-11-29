@@ -7,8 +7,8 @@
 //! 판서 문서는 웹뷰에만 있다. 그래서 Rust가 먼저 끝낸 경우(같은 키·다른 모드 키·잠금·화면 구성 변경)에는
 //! 끝난 세션을 하나 기억해 두고, 웹뷰가 뒤이어 보내는 `drawFinish`(늦은 끝) 한 번을 받아 보관한다.
 
-use crate::capture::{LastCapture, CAPTURE_FRAME_TTL};
-use crate::ports::{Frame, SystemEvent, NO_SCREEN_PERMISSION};
+use crate::capture::CAPTURE_FRAME_TTL;
+use crate::ports::{Frame, SavedFile, SystemEvent, NO_SCREEN_PERMISSION};
 use crate::service::{HotkeyOutcome, InkService};
 use crate::state::{DrawSession, DrawViewTransform, IslandEvent, IslandKind, KeptCompat, OverlayMonitor};
 use ink_domain::geometry::MonitorLayout;
@@ -19,7 +19,6 @@ use ink_domain::settings::Settings;
 use ink_domain::shortcuts::{spoken_for, Platform};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
 use std::time::Instant;
 
 /// 내보내기(`draw_export`) 원본 바이트 IPC의 머리글 이름(소문자). 본문 = 헤더 없는 RGBA(또는 BGRA) 바이트.
@@ -156,9 +155,48 @@ pub struct DrawExported {
 }
 
 impl DrawExported {
-    fn fail(e: &str) -> Self {
+    pub fn fail(e: &str) -> Self {
         DrawExported { ok: false, name: None, error: Some(e.into()) }
     }
+}
+
+/// 판서 저장 대상(메인 스레드에서 이름·순번을 예약해 작업 스레드에 넘긴다).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawSaveTarget {
+    pub folder: String,
+    pub stem: String,
+}
+
+/// 판서 내보내기 예약표 — 1차 검증과 순번(`seq`)·저장 대상만 담는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawExportTicket {
+    pub session: u64,
+    pub seq: u64,
+    pub meta: DrawExportMeta,
+    pub save_target: Option<DrawSaveTarget>,
+}
+
+/// 작업 스레드에서 순수 변환(RGBA→BGRA·썸네일)을 끝낸 판서 내보내기 데이터.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedDrawExport {
+    pub meta: DrawExportMeta,
+    pub bgra: Vec<u8>,
+    pub thumb_w: u32,
+    pub thumb_h: u32,
+    pub thumb_bgra: Vec<u8>,
+}
+
+/// 무거운 순수 픽셀 변환(RGBA→BGRA, 160×96 썸네일)을 작업 스레드에서 수행한다.
+pub fn prepare_draw_export(meta: DrawExportMeta, mut px: Vec<u8>) -> Result<PreparedDrawExport, &'static str> {
+    if px.len() != meta.byte_len() {
+        log::warn!("draw export size mismatch: {} bytes for {}x{}", px.len(), meta.w, meta.h);
+        return Err("size mismatch");
+    }
+    if !meta.bgra {
+        rgba_to_bgra(&mut px);
+    }
+    let (thumb_w, thumb_h, thumb_bgra) = image::thumbnail(meta.w, meta.h, &px, 160, 96);
+    Ok(PreparedDrawExport { meta, bgra: px, thumb_w, thumb_h, thumb_bgra })
 }
 
 /// `drawIsland` 조각 — 보낸 것만 바꾼다(나머지는 지난 값).
@@ -469,6 +507,9 @@ pub struct DrawState {
     pub(crate) look: Look,
     /// 이번 판서에서 이미 불러옴 — 섬의 "이전 판서" 힌트를 거둔다
     pub(crate) restored: bool,
+    /// 비동기 내보내기 순번과 가장 최근 복사 순번(느린 이전 복사가 새 복사를 덮지 않게)
+    pub(crate) export_seq: u64,
+    pub(crate) latest_copy_seq: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -920,54 +961,120 @@ impl InkService {
 
     // ───────────── 내보내기 ─────────────
 
-    /// 합성된 원본 바이트(배경 + 판서, base64 아님) → 클립보드 또는 저장 폴더(캡처 저장과 같은 이름 규칙).
-    /// 확대 중이어도 늘 **모니터 전체**(물리 해상도 그대로)를 받는다 — 크기가 대상 모니터와 다르면 거절(사용자 결정 2026-11-26).
-    pub fn draw_export(&mut self, meta: DrawExportMeta, mut px: Vec<u8>) -> DrawExported {
-        let Mode::Draw { session, .. } = self.mode else { return DrawExported::fail("not drawing") };
+    /// 1단계(메인 스레드): 모드·세션·모니터 크기·바이트 길이를 검증하고 내보내기 순번과 저장 파일명을 예약한다.
+    pub fn begin_draw_export(&mut self, meta: DrawExportMeta, byte_len: usize) -> Result<DrawExportTicket, DrawExported> {
+        let Mode::Draw { session, .. } = self.mode else { return Err(DrawExported::fail("not drawing")) };
         if meta.session.is_some_and(|s| s != session) {
-            return DrawExported::fail("stale session");
+            return Err(DrawExported::fail("stale session"));
         }
-        let Some(bounds) = self.draw.session.as_ref().map(|d| d.monitor.bounds) else { return DrawExported::fail("not drawing") };
+        let Some(bounds) = self.draw.session.as_ref().map(|d| d.monitor.bounds) else {
+            return Err(DrawExported::fail("not drawing"));
+        };
         if i64::from(meta.w) != i64::from(bounds.w) || i64::from(meta.h) != i64::from(bounds.h) {
             log::warn!("draw export rejected: {}x{} is not the monitor size {}x{}", meta.w, meta.h, bounds.w, bounds.h);
-            return DrawExported::fail("not monitor size");
+            return Err(DrawExported::fail("not monitor size"));
         }
-        if px.len() != meta.byte_len() {
-            log::warn!("draw export size mismatch: {} bytes for {}x{}", px.len(), meta.w, meta.h);
-            return DrawExported::fail("size mismatch");
+        if byte_len != meta.byte_len() {
+            log::warn!("draw export size mismatch: {} bytes for {}x{}", byte_len, meta.w, meta.h);
+            return Err(DrawExported::fail("size mismatch"));
         }
-        if !meta.bgra {
-            rgba_to_bgra(&mut px);
+        self.draw.export_seq += 1;
+        let seq = self.draw.export_seq;
+        if meta.action == ExportAction::Copy {
+            self.draw.latest_copy_seq = seq;
         }
-        let (w, h) = (meta.w, meta.h);
-        let (tw, th, tpx) = image::thumbnail(w, h, &px, 160, 96);
-        let thumb = self.ports.overlay.thumbnail(tw, th, tpx);
-        match meta.action {
-            ExportAction::Copy => match self.ports.clipboard.set_image(w, h, &px) {
-                Ok(()) => {
-                    let mut ev = IslandEvent::new(IslandKind::Result, self.t("island.capture.copied")).variant("result").detail(self.t("island.capture.pasteHint"));
-                    ev.value = Some(format!("{w}×{h}"));
-                    ev.thumb_url = thumb;
-                    self.island(ev);
-                    DrawExported { ok: true, name: None, error: None }
-                }
-                Err(e) => {
-                    log::warn!("clipboard: {e}");
-                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
-                    DrawExported::fail("clipboard")
-                }
-            },
-            ExportAction::Save => {
-                let mut ev = self.save_image(&LastCapture { w, h, bgra: Arc::new(px), app: None, hex: None });
-                let ok = ev.kind == IslandKind::Result;
-                let name = if ok { ev.detail.clone() } else { None };
-                if ok {
-                    ev.thumb_url = thumb;
-                }
+        let save_target = (meta.action == ExportAction::Save).then(|| self.next_save_target(None));
+        Ok(DrawExportTicket { session, seq, meta, save_target })
+    }
+
+    /// 2단계(메인 스레드): 작업 스레드가 끝났을 때 같은 판서 세션인지, 더 새 복사가 앞서지 않았는지 확인한다.
+    pub fn draw_export_valid(&self, ticket: &DrawExportTicket) -> Result<(), &'static str> {
+        let Mode::Draw { session, .. } = self.mode else { return Err("not drawing") };
+        if session != ticket.session {
+            return Err("stale session");
+        }
+        if ticket.meta.action == ExportAction::Copy && ticket.seq < self.draw.latest_copy_seq {
+            return Err("superseded");
+        }
+        Ok(())
+    }
+
+    /// 3단계(복사 반영 · 메인 스레드): OS 클립보드 등록 결과에 따라 썸네일과 결과/문제 섬을 알린다.
+    pub fn complete_draw_export_copy(&mut self, ticket: &DrawExportTicket, thumb: (u32, u32, Vec<u8>), result: Result<(), String>) -> DrawExported {
+        if let Err(e) = self.draw_export_valid(ticket) {
+            return DrawExported::fail(e);
+        }
+        let thumb_url = self.ports.overlay.thumbnail(thumb.0, thumb.1, thumb.2);
+        match result {
+            Ok(()) => {
+                let mut ev = IslandEvent::new(IslandKind::Result, self.t("island.capture.copied"))
+                    .variant("result")
+                    .detail(self.t("island.capture.pasteHint"));
+                ev.value = Some(format!("{}×{}", ticket.meta.w, ticket.meta.h));
+                ev.thumb_url = thumb_url;
                 self.island(ev);
-                DrawExported { ok, name, error: (!ok).then(|| "save failed".to_string()) }
+                DrawExported { ok: true, name: None, error: None }
+            }
+            Err(e) => {
+                log::warn!("clipboard: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                DrawExported::fail("clipboard")
             }
         }
+    }
+
+    /// 3단계(저장 반영 · 메인 스레드): 파일 쓰기 결과에 따라 썸네일과 결과/문제 섬을 알린다.
+    pub fn complete_draw_export_save(&mut self, ticket: &DrawExportTicket, thumb: (u32, u32, Vec<u8>), result: Result<SavedFile, String>) -> DrawExported {
+        if let Err(e) = self.draw_export_valid(ticket) {
+            return DrawExported::fail(e);
+        }
+        let thumb_url = self.ports.overlay.thumbnail(thumb.0, thumb.1, thumb.2);
+        let mut ev = self.save_result_island(result);
+        let ok = ev.kind == IslandKind::Result;
+        let name = if ok { ev.detail.clone() } else { None };
+        if ok {
+            ev.thumb_url = thumb_url;
+        }
+        self.island(ev);
+        DrawExported { ok, name, error: (!ok).then(|| "save failed".to_string()) }
+    }
+
+    /// 포트 기반 반영(동기/시험용): 준비된 픽셀을 서비스의 `Clipboard`/`FileSink` 포트로 내보낸다.
+    pub fn finish_draw_export(&mut self, ticket: &DrawExportTicket, prepared: PreparedDrawExport) -> DrawExported {
+        if let Err(e) = self.draw_export_valid(ticket) {
+            return DrawExported::fail(e);
+        }
+        if prepared.meta.w != ticket.meta.w || prepared.meta.h != ticket.meta.h || prepared.bgra.len() != ticket.meta.byte_len() {
+            return DrawExported::fail("size mismatch");
+        }
+        let thumb = (prepared.thumb_w, prepared.thumb_h, prepared.thumb_bgra);
+        match ticket.meta.action {
+            ExportAction::Copy => {
+                let res = self.ports.clipboard.set_image(prepared.meta.w, prepared.meta.h, &prepared.bgra);
+                self.complete_draw_export_copy(ticket, thumb, res)
+            }
+            ExportAction::Save => {
+                let Some(target) = ticket.save_target.as_ref() else {
+                    return DrawExported::fail("save failed");
+                };
+                let res = self.ports.files.save_png(&target.folder, &target.stem, prepared.meta.w, prepared.meta.h, &prepared.bgra);
+                self.complete_draw_export_save(ticket, thumb, res)
+            }
+        }
+    }
+
+    /// 합성된 원본 바이트(배경 + 판서, base64 아님) → 클립보드 또는 저장 폴더(캡처 저장과 같은 이름 규칙).
+    /// 확대 중이어도 늘 **모니터 전체**(물리 해상도 그대로)를 받는다 — 크기가 대상 모니터와 다르면 거절(사용자 결정 2026-11-26).
+    pub fn draw_export(&mut self, meta: DrawExportMeta, px: Vec<u8>) -> DrawExported {
+        let ticket = match self.begin_draw_export(meta, px.len()) {
+            Ok(t) => t,
+            Err(e) => return e,
+        };
+        let prepared = match prepare_draw_export(meta, px) {
+            Ok(p) => p,
+            Err(e) => return DrawExported::fail(e),
+        };
+        self.finish_draw_export(&ticket, prepared)
     }
 
     // ───────────── 섬 · 계측 ─────────────

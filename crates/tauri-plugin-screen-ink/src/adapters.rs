@@ -31,6 +31,68 @@ pub fn encode_png(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// 클립보드 소유 창 = 섬 창(늘 있고, 숨어 있어도 된다).
+#[cfg(windows)]
+pub(crate) fn clipboard_owner<R: Runtime>(app: &AppHandle<R>) -> isize {
+    app.get_webview_window(crate::ISLAND).and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize).unwrap_or(0)
+}
+
+/// 작업 스레드에서 미리 만든 클립보드 데이터(Windows: DIB/PNG 전역 핸들, macOS: PNG/TIFF 바이트).
+pub(crate) enum ClipboardPutError {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Busy,
+    Failed(String),
+}
+
+pub(crate) struct PreparedClipboardImage {
+    #[cfg(windows)]
+    inner: ink_platform_windows::clipboard::PreparedImage,
+    #[cfg(target_os = "macos")]
+    png: Option<Vec<u8>>,
+    #[cfg(target_os = "macos")]
+    tiff: Option<Vec<u8>>,
+}
+
+/// 작업 스레드용: DIB/PNG/TIFF 바이트와 전역 핸들을 미리 만든다.
+pub(crate) fn prepare_clipboard_image(w: u32, h: u32, bgra: &[u8], png: Option<Vec<u8>>) -> Result<PreparedClipboardImage, String> {
+    #[cfg(windows)]
+    {
+        let inner = ink_platform_windows::clipboard::prepare_image(w, h, bgra, png.as_deref())?;
+        Ok(PreparedClipboardImage { inner })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let tiff = ink_platform_macos::clipboard::tiff_from_bgra(w, h, bgra);
+        Ok(PreparedClipboardImage { png, tiff })
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (w, h, bgra, png);
+        Err("clipboard image not implemented on this platform yet".into())
+    }
+}
+
+/// 메인 스레드용: 준비된 데이터를 OS 클립보드에 올린다(Windows는 sleep 없이 한 번 시도).
+pub(crate) fn try_put_prepared_clipboard<R: Runtime>(app: &AppHandle<R>, prepared: &mut PreparedClipboardImage) -> Result<(), ClipboardPutError> {
+    #[cfg(windows)]
+    {
+        ink_platform_windows::clipboard::try_put_prepared(clipboard_owner(app), &mut prepared.inner).map_err(|e| match e {
+            ink_platform_windows::clipboard::PutError::Busy => ClipboardPutError::Busy,
+            ink_platform_windows::clipboard::PutError::Failed(s) => ClipboardPutError::Failed(s),
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        ink_platform_macos::clipboard::set_prepared_image(prepared.png.as_deref(), prepared.tiff.as_deref()).map_err(ClipboardPutError::Failed)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (app, prepared);
+        Err(ClipboardPutError::Failed("clipboard image not implemented on this platform yet".into()))
+    }
+}
+
+/// 클립보드 소유 창 = 섬 창(늘 있고, 숨어 있어도 된다).
 pub struct TauriClipboard<R: Runtime> {
     /// Windows 클립보드 소유 창을 찾을 때만 쓴다
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -40,7 +102,7 @@ pub struct TauriClipboard<R: Runtime> {
 impl<R: Runtime> TauriClipboard<R> {
     #[cfg(windows)]
     fn owner(&self) -> isize {
-        self.app.get_webview_window(crate::ISLAND).and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize).unwrap_or(0)
+        clipboard_owner(&self.app)
     }
 }
 
@@ -80,6 +142,26 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
     }
 }
 
+/// 기본 사진 저장 폴더(설정 폴더가 비거나 쓰기 실패일 때 사용).
+pub(crate) fn pictures_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
+    app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(crate::APP_DIR)
+}
+
+/// 인코딩이 끝난 PNG 바이트를 저장 폴더(또는 사진 폴더 대체)에 기록한다.
+pub(crate) fn save_png_bytes(pictures: &Path, folder: &str, stem: &str, bytes: &[u8]) -> Result<SavedFile, String> {
+    let wanted = if folder.trim().is_empty() { None } else { Some(PathBuf::from(folder)) };
+    let (path, fell_back) = match wanted.as_ref().map(|d| write_unique(d, stem, bytes)) {
+        Some(Ok(p)) => (p, false),
+        Some(Err(e)) => {
+            log::warn!("save folder unusable ({e}), using pictures");
+            (write_unique(pictures, stem, bytes).map_err(|e| e.to_string())?, true)
+        }
+        None => (write_unique(pictures, stem, bytes).map_err(|e| e.to_string())?, true),
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back })
+}
+
 /// 저장 폴더. 빈 값 = 사진 폴더\Shookshok. 폴더를 만들 수 없으면 사진 폴더로(R-OUT-2).
 pub struct TauriFiles<R: Runtime> {
     pub app: AppHandle<R>,
@@ -87,7 +169,7 @@ pub struct TauriFiles<R: Runtime> {
 
 impl<R: Runtime> TauriFiles<R> {
     fn pictures(&self) -> PathBuf {
-        self.app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(crate::APP_DIR)
+        pictures_dir(&self.app)
     }
 }
 
@@ -106,17 +188,7 @@ fn write_unique(dir: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf
 impl<R: Runtime> FileSink for TauriFiles<R> {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String> {
         let bytes = encode_png(w, h, bgra)?;
-        let wanted = if folder.trim().is_empty() { None } else { Some(PathBuf::from(folder)) };
-        let (path, fell_back) = match wanted.as_ref().map(|d| write_unique(d, stem, &bytes)) {
-            Some(Ok(p)) => (p, false),
-            Some(Err(e)) => {
-                log::warn!("save folder unusable ({e}), using pictures");
-                (write_unique(&self.pictures(), stem, &bytes).map_err(|e| e.to_string())?, true)
-            }
-            None => (write_unique(&self.pictures(), stem, &bytes).map_err(|e| e.to_string())?, true),
-        };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back })
+        save_png_bytes(&self.pictures(), folder, stem, &bytes)
     }
 
     fn write_case(&mut self, dir: &str, case: &ink_app::case::Case, frames: &[ink_app::Frame]) -> Result<String, String> {
