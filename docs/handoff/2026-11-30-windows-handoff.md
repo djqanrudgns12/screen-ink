@@ -3,6 +3,17 @@
 > 사용자는 이제 **Windows PC에서** 이어서 작업한다. 이 맥 미니는 **맥 전용 일**(맥 빌드·자체 서명·맥 실기·맥 릴리스)에만 쓴다.
 > 남은 작업별 실행 프롬프트는 [prompts/README.md](prompts/README.md)에 모여 있다. 새 세션을 열 때는 [prompts/00-start-windows-session.md](prompts/00-start-windows-session.md)부터 시작한다.
 
+## 0. 지금 바로 (2026-11-30 08:25 갱신)
+
+- **판**: v0.4.0 게시됨(태그 `18db228`, GitHub 최신 릴리스). 게시 뒤 맥 자동 업데이트 0.3.2 → 0.4.0 실기 통과(권한 유지). 태그 릴리스 워크플로 성공.
+- **브랜치**: `feat/foundation` 끝 = 이 문서를 고친 커밋(`git log -1`). 이어 할 일은 모두 여기서 시작한다.
+- **사용자가 해 둔 것(2026-11-30)**: Snipaste 끔(작업 노드에서 실행 중 0개 확인 — F1·F3·Shift+F1·Ctrl+F1을 이제 슉쇽이 쓸 수 있다. 시험 사본에서 Ctrl+Alt+F1로 바꾸던 관례는 Snipaste를 다시 켤 때만), `git pull`, `gh` 로그인, Antigravity 연결.
+  - 참고: 원격 작업 노드(`ssh win`)의 `C:\dev\screen-ink` 로컬 `feat/foundation`은 08:24에 아직 원격보다 192커밋 뒤였다 — 다른 PC에서 pull했다면 그 노드에서도 `git -C C:\dev\screen-ink pull`(작업 노드 일감은 원격 기준으로 worktree를 만들어 영향은 없다).
+- **아직 도는 일감 1개**: Codex X13 — 맥 경미 결함 N1(배경화면 때문에 어두워진 메뉴 막대를 밝다고 판정 → 평상 아이콘 먹색 원이 묻힘)·N2(업데이트 캐시 `update-<판>/`가 판마다 약 19 MB씩 쌓임) 고침, 브랜치 `r3/x13`(다음 판 0.4.1용). 맥 세션이 합치지 못했으면 Windows에서: `git fetch origin && git log --oneline origin/feat/foundation..origin/r3/x13` → diff 확인 → `git cherry-pick` → `cargo test -p tauri-plugin-screen-ink -- --test-threads=1`·`sh scripts/check-windows.sh`(맥 크레이트 시험은 맥에서) → 푸시 → `git push origin --delete r3/x13`.
+- **새 세션 시작**: [prompts/00-start-windows-session.md](prompts/00-start-windows-session.md)의 `text` 블록을 그대로 붙여 넣는다. 남은 일별 프롬프트는 [prompts/README.md](prompts/README.md), 남은 23개 항목의 경계 표는 [human-checklist.md 부록](../plans/2026-11-28/human-checklist.md).
+- **Windows 환경 실측**: [windows-env-check.md](windows-env-check.md)(도구·빌드 검사 통과).
+- **다음 판(0.4.1) 후보**: X13 고침, [14-followups.md](prompts/14-followups.md)의 관찰 항목. 내는 순서는 [13-next-release.md](prompts/13-next-release.md)(맥 빌드·서명·맥 초안은 맥에서).
+
 ---
 
 ## 1. 지금 상태 한 화면
