@@ -6,11 +6,15 @@ use block2::RcBlock;
 use ink_app::SystemEvent;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification};
-use objc2_foundation::{ns_string, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber, NSString, NSUserDefaults};
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSStatusItem, NSView, NSWorkspace,
+    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+};
+use objc2_foundation::{ns_string, NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber, NSRect, NSString, NSUserDefaults};
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 type Callback = Arc<dyn Fn(SystemEvent) + Send + Sync>;
 
@@ -70,11 +74,72 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
     true
 }
 
-/// 시스템 전역 설정 AppleInterfaceStyle은 어두운 모양에서 Dark이고 밝은 모양에서는 키가 없다.
-/// 모양 변경 분산 알림이 상태를 갱신할 때도 같은 설정을 읽는다.
+#[derive(Default)]
+struct MenuBarAppearance(Mutex<Option<bool>>);
+
+impl MenuBarAppearance {
+    fn update(&self, appearance: &NSAppearance) -> bool {
+        // AppKit의 가장 가까운 모양을 고르면 고대비·반투명 모양도 같은 기준으로 처리된다.
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let names = NSArray::from_slice(&[light, dark]);
+        let matched = appearance.bestMatchFromAppearancesWithNames(&names).map(|name| name.isEqualToString(light));
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *last, matched) != matched
+    }
+
+    fn is_light(&self) -> bool {
+        let matched = *self.0.lock().unwrap_or_else(|e| e.into_inner());
+        matched.unwrap_or_else(|| {
+            let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
+            !style.is_some_and(|s| s.isEqualToString(ns_string!("Dark")))
+        })
+    }
+}
+
+static MENU_BAR: MenuBarAppearance = MenuBarAppearance(Mutex::new(None));
+
+fn update_menu_bar(view: &NSView) {
+    if MENU_BAR.update(&view.effectiveAppearance()) {
+        // 단추를 만들거나 아이콘을 바꾸는 도중에도 호출될 수 있다. 서비스 잠금은 다음 메인 큐 차례에 잡는다.
+        dispatch2::DispatchQueue::main().exec_async(|| {
+            if let Some(cb) = CALLBACK.get() {
+                cb(SystemEvent::ThemeChange);
+            }
+        });
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[name = "ShookshokMenuBarAppearanceView"]
+    struct MenuBarAppearanceView;
+
+    impl MenuBarAppearanceView {
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            // 상위 뷰의 기본 처리를 마친 뒤, 단추에서 물려받은 새 모양을 읽는다.
+            unsafe {
+                let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance];
+            }
+            update_menu_bar(self);
+        }
+    }
+);
+
+/// 반투명 메뉴 막대는 배경화면에 따라 시스템과 다른 모양을 쓴다. 단추에 크기 없는 뷰를 붙이면
+/// 클릭 영역을 건드리지 않고 AppKit의 모양 변경 통지를 단추와 함께 받는다.
+pub fn observe_menu_bar(item: &NSStatusItem) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(button) = item.button(mtm) else { return };
+    // AppKit의 initWithFrame:으로 이 하위 클래스를 초기화한다. 단추가 뷰를 소유한다.
+    let view: Retained<MenuBarAppearanceView> = unsafe { msg_send![MenuBarAppearanceView::alloc(mtm), initWithFrame: NSRect::ZERO] };
+    button.addSubview(&view);
+    update_menu_bar(&button);
+}
+
+/// 단추를 얻기 전이나 모양을 해석할 수 없을 때는 시스템 설정을 쓴다.
 pub fn menu_bar_is_light() -> bool {
-    let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
-    !style.is_some_and(|s| s.isEqualToString(ns_string!("Dark")))
+    MENU_BAR.is_light()
 }
 
 /// 화면이 잠겨 있는지(`CGSSessionScreenIsLocked`). 단축키를 조용히 무시할 때(R-SYS-3).
@@ -89,6 +154,20 @@ pub fn screen_locked() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 회귀_상태_단추의_모양이_바뀌면_다시_그린다() {
+        use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+        let bar = super::MenuBarAppearance::default();
+        let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).unwrap();
+        let light = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).unwrap();
+        assert!(bar.update(&dark));
+        assert!(!bar.is_light());
+        assert!(!bar.update(&dark));
+        assert!(bar.update(&light));
+        assert!(bar.is_light());
+        assert!(!bar.update(&light));
+    }
+
     #[test]
     fn 지금은_잠겨_있지_않다() {
         // 시험을 돌리는 동안 화면은 켜져 있다

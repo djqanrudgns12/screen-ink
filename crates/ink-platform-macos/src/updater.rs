@@ -98,6 +98,41 @@ pub fn verify_same_signer(candidate: &Path, requirement: &str) -> Result<(), Str
     Ok(())
 }
 
+/// 게시 도구가 쓰는 숫자 세 자리 판만 인식한다. 받은 폴더 이름에서는 점이 밑줄이다.
+fn release_number(version: &str, separator: char) -> Option<[u64; 3]> {
+    let mut parts = version.split(separator);
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
+/// 실행 중인 꾸러미까지 설치가 끝난 판을 정리한다. 받는 중이거나 설치를 기다리는 새 판은 남긴다.
+pub fn prune_installed_updates(cache: &Path, installed: &str) -> std::io::Result<()> {
+    let Some(installed) = release_number(installed, '.') else { return Ok(()) };
+    let entries = match std::fs::read_dir(cache) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let version = name.to_str().and_then(|s| s.strip_prefix("update-")).and_then(|s| release_number(s, '_'));
+        if version.is_some_and(|v| v <= installed) && entry.file_type()?.is_dir() {
+            if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                log::warn!("설치한 업데이트 캐시를 지우지 못했습니다: {e}");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sha256_of(file: &Path) -> Result<String, String> {
     let out = run(Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(file))?;
     out.split_whitespace().next().map(str::to_ascii_lowercase).ok_or_else(|| "shasum: no output".into())
@@ -167,6 +202,30 @@ fn shell_quote(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 회귀_설치한_판까지의_캐시만_지운다() {
+        use std::{fs, os::unix::fs::symlink};
+        let root = std::env::temp_dir().join(format!("shookshok-prune-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let cache = root.join("cache");
+        prune_installed_updates(&cache, "0.10.0").unwrap();
+        for name in ["update-0_9_2", "update-0_10_0", "update-0_11_0", "update-unknown", "update-0_9_0-extra", "other"] {
+            fs::create_dir_all(cache.join(name)).unwrap();
+            fs::write(cache.join(name).join("update.zip"), b"zip").unwrap();
+        }
+        fs::write(cache.join("update-0_1_0"), b"file").unwrap();
+        symlink(cache.join("other"), cache.join("update-0_2_0")).unwrap();
+        prune_installed_updates(&cache, "0.10.0").unwrap();
+        let old_removed = !cache.join("update-0_9_2").exists() && !cache.join("update-0_10_0").exists();
+        for name in ["update-0_11_0", "update-unknown", "update-0_9_0-extra", "other"] {
+            assert_eq!(fs::read(cache.join(name).join("update.zip")).unwrap(), b"zip");
+        }
+        assert!(cache.join("update-0_2_0").is_symlink());
+        assert!(cache.join("update-0_1_0").is_file());
+        fs::remove_dir_all(root).unwrap();
+        assert!(old_removed, "옛 판과 현재 판 캐시가 남았다");
+    }
 
     #[test]
     fn 판_비교() {

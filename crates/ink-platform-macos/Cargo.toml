@@ -42,6 +42,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSApplication",
   "NSEvent",
   "NSView",
+  "NSAppearance",
+  "NSStatusItem",
+  "NSStatusBarButton",
+  "NSButton",
+  "NSControl",
   "NSColor",
   "objc2-quartz-core",
 ] }

@@ -2627,7 +2627,7 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
     listen_system_events(app);
     start_ticker(app);
     let mode = if initial.hotkeys_enabled { TrayMode::Ready } else { TrayMode::Off };
-    TrayIconBuilder::with_id(TRAY_ID)
+    let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_image(mode, light_taskbar()))
         .tooltip(tooltip(&initial))
         .show_menu_on_left_click(false)
@@ -2649,6 +2649,14 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
             }
         })
         .build(app)?;
+    #[cfg(target_os = "macos")]
+    if let Err(e) = _tray.with_inner_tray_icon(|tray| {
+        if let Some(item) = tray.ns_status_item() {
+            ink_platform_macos::events::observe_menu_bar(&item);
+        }
+    }) {
+        log::warn!("메뉴 막대 단추의 모양을 관찰하지 못했습니다: {e}");
+    }
 
     sync_autostart(app, autostart);
     // 계측 줄(05 §9): 창 제목·파일 이름 없이 시간만

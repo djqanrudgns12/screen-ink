@@ -44,6 +44,19 @@ fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
     let _ = app.run_on_main_thread(move || h.state::<Ink>().lock().island(ev));
 }
 
+#[cfg(target_os = "macos")]
+fn prune_installed_updates<R: Runtime>(app: &AppHandle<R>) {
+    use ink_platform_macos::updater;
+    let (Some(bundle), Ok(cache)) = (updater::current_bundle(), app.path().app_cache_dir()) else { return };
+    // 캐시에 풀어 둔 앱을 직접 열었다면 아직 설치 전이고 그 안에 실행 파일이 있다.
+    if bundle.starts_with(&cache) {
+        return;
+    }
+    if let Err(e) = updater::prune_installed_updates(&cache, &app.package_info().version.to_string()) {
+        log::warn!("업데이트 캐시를 정리하지 못했습니다: {e}");
+    }
+}
+
 /// 앱 시작 때 한 번: 켠 뒤 10분(시험: `SCREEN_INK_UPDATE_DELAY_SECS`)부터 하루 한 번.
 pub fn schedule<R: Runtime>(app: &AppHandle<R>) {
     let first = std::env::var("SCREEN_INK_UPDATE_DELAY_SECS").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(FIRST_DELAY);
@@ -51,6 +64,9 @@ pub fn schedule<R: Runtime>(app: &AppHandle<R>) {
     std::thread::Builder::new()
         .name("ink-update".into())
         .spawn(move || {
+            // 새 꾸러미가 실행된 뒤 정리한다. 자동 확인을 꺼 두어도 이전 설치의 캐시는 여기서 회수한다.
+            #[cfg(target_os = "macos")]
+            prune_installed_updates(&app);
             std::thread::sleep(first);
             loop {
                 if auto_on(&app) {
