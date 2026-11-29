@@ -151,7 +151,7 @@
           "name": "단계 7 — 안정화·설치본",
           "items": [
             { "id": "7.1", "title": "벤치 M1~M10 학교 PC·혼합 배율", "platform": "win", "days": 0.36, "status": "todo", "phase": "P5", "level": "mid" },
-            { "id": "7.2", "title": "시나리오 카드 S1~S15", "platform": "win", "days": 0.36, "status": "partial", "note": "W28(a75f260): 통과 6(S2·S3·S6~S9)·실패 1(S5 C 색 복사 없음)·부분 4(S1 제자리 진입 강조·S4·S10·S15)·사람 4(S11~S14). S5·S1 고침 X6", "level": "mid", "phase": "P3" },
+            { "id": "7.2", "title": "시나리오 카드 S1~S15", "platform": "win", "days": 0.36, "status": "partial", "note": "W28(a75f260): 통과 6(S2·S3·S6~S9)·실패 1(S5 C 색 복사 없음 → X6b)·부분 4(S4·S10·S15, S1은 진입 때 모니터 전체가 사용자 결정 2026-11-25라 결함 아님 → 카드 정의 고침)·사람 4(S11~S14)", "level": "mid", "phase": "P3" },
             { "id": "7.3", "title": "인식 회귀·CI 기준선 고정", "platform": "common", "days": 0.36, "status": "partial", "note": "합성·Windows 실제 16종 사례별 기준선·G3 순수 재생 CI. 새 장면 1차 78.1% 미달로 CI 단계 보류 → 2차 장면 통과 뒤 고정", "level": "easy", "phase": "P3" },
             { "id": "7.4", "title": "200회 진입·종료(메모리·핸들)", "platform": "win", "days": 0.35, "status": "done", "note": "Windows 캡처·판서·확대 각 200회(W8) 20회 뒤 평탄. 맥(0.3.1) F1→Esc 200회: 진입 p50 54·p95 62 ms, 합산 RSS 20회 1688 → 200회 1773 MiB(+5.0%, 캡처 화면 웹 프로세스 두 개가 회당 약 0.15 MiB) → 쉰 뒤 1606 MiB로 20회 값보다 낮아짐 = 쌓이지 않음", "level": "easy", "phase": "P1" },
             { "id": "7.5", "title": "릴리스 체크리스트(R-NET-2·R-LOG-1 등)", "platform": "win", "days": 0.35, "status": "verify", "note": "릴리스 점검표 전 항목 현행화·근거 커밋(9f7ee51). 남은 줄: 0.4.0 빌드·초안·맥 첫 10분 관측(runbook-0.4.0), 나머지는 사람 몫(human-checklist.md)", "level": "mid", "phase": "P4" },
