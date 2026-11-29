@@ -206,6 +206,17 @@ fn recog_replay_바이너리_holdout_실행() {
     let fail_stdout = String::from_utf8_lossy(&fail_out.stdout);
     assert!(fail_stdout.contains("판정: Top-1 50.0% < 80.0% — 미달"), "stdout: {fail_stdout}");
 
+    // 4) --holdout-dir 로 임의 새 장면 폴더 지정 실행(위치 인자 없이 --holdout-dir 만으로 동작)
+    let dir_out = std::process::Command::new(bin)
+        .args(["--holdout-dir"])
+        .arg(&ho_dir)
+        .args(["--no-csv", "--min-top1", "50"])
+        .output()
+        .unwrap();
+    assert!(dir_out.status.success(), "stderr: {}", String::from_utf8_lossy(&dir_out.stderr));
+    let dir_stdout = String::from_utf8_lossy(&dir_out.stdout);
+    assert!(dir_stdout.contains("전체 (새 장면): 점 2  Top-1 50.0%"), "stdout: {dir_stdout}");
+
     let _ = std::fs::remove_dir_all(&base);
 }
 

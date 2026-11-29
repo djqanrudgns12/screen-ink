@@ -300,6 +300,39 @@ fn best_h_in_range(
     (best_c > 0).then_some((best_y, best_c))
 }
 
+/// 변 끝 5 px이 직교 벽에 닿지 않았는데 그 직교 벽이 이 변 너머로 계속 이어지면,
+/// 바깥 상자와 내부 부유 경계(글자 획·자식 요소 변)가 억지로 짝지어진 가짜 부분 상자로 판정한다.
+fn has_floating_cut_side(data: &PrepData, r: PhysRect) -> bool {
+    if r.w < 16 || r.h < 16 {
+        return false;
+    }
+    let lx0 = r.x;
+    let lx1 = r.right();
+    let ly0 = r.y;
+    let ly1 = r.bottom();
+    let end_gap = 5;
+    let ext_gap = 2;
+    let ext_probe = 14;
+    let ext_min = 6;
+
+    (data.h_edge_count(ly0, lx0, (lx0 + end_gap).min(lx1)) == 0
+        && data.v_edge_count(lx0, ly0 - ext_gap - ext_probe, ly0 - ext_gap) >= ext_min)
+        || (data.h_edge_count(ly0, (lx1 - end_gap).max(lx0), lx1) == 0
+            && data.v_edge_count(lx1, ly0 - ext_gap - ext_probe, ly0 - ext_gap) >= ext_min)
+        || (data.h_edge_count(ly1, lx0, (lx0 + end_gap).min(lx1)) == 0
+            && data.v_edge_count(lx0, ly1 + ext_gap, ly1 + ext_gap + ext_probe) >= ext_min)
+        || (data.h_edge_count(ly1, (lx1 - end_gap).max(lx0), lx1) == 0
+            && data.v_edge_count(lx1, ly1 + ext_gap, ly1 + ext_gap + ext_probe) >= ext_min)
+        || (data.v_edge_count(lx0, ly0, (ly0 + end_gap).min(ly1)) == 0
+            && data.h_edge_count(ly0, lx0 - ext_gap - ext_probe, lx0 - ext_gap) >= ext_min)
+        || (data.v_edge_count(lx0, (ly1 - end_gap).max(ly0), ly1) == 0
+            && data.h_edge_count(ly1, lx0 - ext_gap - ext_probe, lx0 - ext_gap) >= ext_min)
+        || (data.v_edge_count(lx1, ly0, (ly0 + end_gap).min(ly1)) == 0
+            && data.h_edge_count(ly0, lx1 + ext_gap, lx1 + ext_gap + ext_probe) >= ext_min)
+        || (data.v_edge_count(lx1, (ly1 - end_gap).max(ly0), ly1) == 0
+            && data.h_edge_count(ly1, lx1 + ext_gap, lx1 + ext_gap + ext_probe) >= ext_min)
+}
+
 /// 사각형 네 변이 바깥으로 이어지지 않고 꼭짓점에서 닫히는 정도(0..=4)와 가로 닫힘 여부.
 fn closure_score(data: &PrepData, r: PhysRect) -> (u8, bool) {
     let lx0 = r.x;
@@ -440,6 +473,9 @@ pub(crate) fn find_box_ladder_excluding(
         }
         let (sup, min_side) = rect_support_local_excluding(data, rect, occluders);
         if sup < MIN_SUPPORT || min_side < MIN_SIDE_SUPPORT {
+            return;
+        }
+        if has_floating_cut_side(data, rect) {
             return;
         }
         let (closure, h_closed) = closure_score(data, rect);

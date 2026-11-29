@@ -12,6 +12,10 @@ const CHROMA_EDGE_THRESHOLD: u8 = 40;
 const AA_HALF_MIN: u8 = 10;
 /// 안티에일리어싱 양옆 평탄 판정 상한(그림자·그라데이션 제외).
 const AA_FLAT_MAX: u8 = 8;
+/// 양쪽 2 px이 모두 평탄할 때 인정하는 저대비 직선 단차 문턱(그라데이션·그림자 제외).
+const FLAT_STEP_LUMA: u8 = 15;
+const FLAT_STEP_CHROMA: u8 = 16;
+const FLAT_STEP_NOISE_MAX: u8 = 2;
 /// 멀티스레드 대역 분할을 켤 최소 화소 수(1080p·4K급).
 const PARALLEL_MIN_PIXELS: usize = 1_000_000;
 
@@ -170,15 +174,23 @@ fn fill_luma_row(row_bgra: &[u8], out_y: &mut [u8]) {
 }
 
 #[inline]
-fn chroma_edge_4(a: [u8; 4], b: [u8; 4]) -> bool {
-    a[0].abs_diff(b[0]) >= CHROMA_EDGE_THRESHOLD
-        || a[1].abs_diff(b[1]) >= CHROMA_EDGE_THRESHOLD
-        || a[2].abs_diff(b[2]) >= CHROMA_EDGE_THRESHOLD
+fn max_channel_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+    a[0].abs_diff(b[0])
+        .max(a[1].abs_diff(b[1]))
+        .max(a[2].abs_diff(b[2]))
 }
 
 #[inline]
 fn same_bgr(a: [u8; 4], b: [u8; 4]) -> bool {
     ((u32::from_le_bytes(a) ^ u32::from_le_bytes(b)) & 0x00FF_FFFF) == 0
+}
+
+/// 양쪽 2 px이 모두 평탄한 급단차(저대비 캔버스 눈금·패널 테두리) 판정.
+#[inline]
+fn is_flat_step(prev2: u8, prev1: u8, cur: u8, next1: u8, dy: u8, ch_diff: u8) -> bool {
+    (dy >= FLAT_STEP_LUMA || ch_diff >= FLAT_STEP_CHROMA)
+        && prev2.abs_diff(prev1) <= FLAT_STEP_NOISE_MAX
+        && cur.abs_diff(next1) <= FLAT_STEP_NOISE_MAX
 }
 
 /// 1 px 안티에일리어싱 전환 판정: `prev2 ≈ prev1`, `next1 ≈ next2`, `cur`이 단조 중간값.
@@ -260,9 +272,14 @@ fn process_band(
             let h_start_idx = h_segs.len();
             let prev_row = &roi_bgra[(ly - 1) * roi_row_bytes..ly * roi_row_bytes];
             let prev_luma = &luma_ring[(ly - 1) % 5];
+            let can_v_flat = ly >= 2 && ly + 1 < rh_u;
             let can_v_aa = ly >= 2 && ly + 2 < rh_u;
-            let (luma_m2, luma_p1, luma_p2) = if can_v_aa {
-                (&luma_ring[(ly - 2) % 5][..], &luma_ring[(ly + 1) % 5][..], &luma_ring[(ly + 2) % 5][..])
+            let (luma_m2, luma_p1, luma_p2) = if can_v_flat {
+                (
+                    &luma_ring[(ly - 2) % 5][..],
+                    &luma_ring[(ly + 1) % 5][..],
+                    if can_v_aa { &luma_ring[(ly + 2) % 5][..] } else { &[][..] },
+                )
             } else {
                 (&[][..], &[][..], &[][..])
             };
@@ -283,7 +300,11 @@ fn process_band(
                     false
                 } else {
                     let dy = cur_luma[lx].abs_diff(prev_luma[lx]);
-                    if dy >= GRAD_THRESHOLD || chroma_edge_4(a, b) {
+                    let ch = max_channel_diff(a, b);
+                    if dy >= GRAD_THRESHOLD
+                        || ch >= CHROMA_EDGE_THRESHOLD
+                        || (can_v_flat && is_flat_step(luma_m2[lx], prev_luma[lx], cur_luma[lx], luma_p1[lx], dy, ch))
+                    {
                         true
                     } else if can_v_aa && dy >= AA_HALF_MIN {
                         is_aa_step(luma_m2[lx], prev_luma[lx], cur_luma[lx], luma_p1[lx], luma_p2[lx])
@@ -349,7 +370,11 @@ fn process_band(
                     false
                 } else {
                     let dx = cy.abs_diff(prev_y);
-                    if dx >= GRAD_THRESHOLD || chroma_edge_4(a, prev_px) {
+                    let ch = max_channel_diff(a, prev_px);
+                    if dx >= GRAD_THRESHOLD
+                        || ch >= CHROMA_EDGE_THRESHOLD
+                        || (lx >= 2 && lx + 1 < rw_u && is_flat_step(cur_luma[lx - 2], prev_y, cy, cur_luma[lx + 1], dx, ch))
+                    {
                         true
                     } else if dx >= AA_HALF_MIN && lx >= 2 && lx + 2 < rw_u {
                         is_aa_step(cur_luma[lx - 2], prev_y, cy, cur_luma[lx + 1], cur_luma[lx + 2])
@@ -386,7 +411,11 @@ fn process_band(
                     false
                 } else {
                     let dx = cy.abs_diff(prev_y);
-                    if dx >= GRAD_THRESHOLD || chroma_edge_4(a, prev_px) {
+                    let ch = max_channel_diff(a, prev_px);
+                    if dx >= GRAD_THRESHOLD
+                        || ch >= CHROMA_EDGE_THRESHOLD
+                        || (lx >= 2 && lx + 1 < rw_u && is_flat_step(cur_luma[lx - 2], prev_y, cy, cur_luma[lx + 1], dx, ch))
+                    {
                         true
                     } else if dx >= AA_HALF_MIN && lx >= 2 && lx + 2 < rw_u {
                         is_aa_step(cur_luma[lx - 2], prev_y, cy, cur_luma[lx + 1], cur_luma[lx + 2])

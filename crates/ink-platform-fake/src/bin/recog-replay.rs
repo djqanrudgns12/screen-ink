@@ -1,11 +1,13 @@
 //! 인식 재생 보고서(08 §5.3): 사례 폴더를 모두 재생해 점별 CSV와 묶음 요약을 낸다.
 //!
-//!   cargo run -p ink-platform-fake --bin recog-replay -- [사례 폴더] [CSV 경로] [--holdout] [--vision-only] [--filter RB-01,RB-03] [--min-top1 80] [--no-csv]
+//!   cargo run -p ink-platform-fake --bin recog-replay -- [사례 폴더] [CSV 경로] [--holdout] [--holdout-dir <경로>] [--vision-only] [--filter RB-01,RB-03] [--min-top1 80] [--no-csv]
 //!   기본: bench/recog/cases → bench/results/recog-replay.csv (--vision-only면 recog-replay-vision.csv)
 //!   새 장면(hold-out): --holdout → bench/recog/holdout → bench/results/recog-holdout.csv (--vision-only면 recog-holdout-vision.csv)
+//!   새 장면 폴더 지정: --holdout-dir bench/recog/holdout2 → bench/results/recog-holdout2.csv
 //!
 //! - `--holdout`: 287점 기준선(`cases/baseline.json`)과 분리된 새 장면 폴더(`bench/recog/holdout/`)를
 //!   기준선 검사 없이 재생해 Top-1·Top-3·경계 오차만 보고한다. 새 장면은 규칙을 고칠 때 보지 않는 시험 전용이다.
+//! - `--holdout-dir <경로>`: `--holdout`과 같으나 지정한 폴더를 새 장면 세트로 재생한다(예: `bench/recog/holdout2`).
 //! - `--vision-only`: A(UIA 색인)·H(자식 창) 근거를 지우고 V만으로(창 목록 W는 스냅숏이라 남김) — 관문 G3(C §2.4 `3c-g3`).
 //! - `--filter`: 사례 메모(`note`)나 id에 그 글자가 들어 있는 사례만(쉼표로 여럿, 대소문자 무시).
 //! - `--min-top1 N`: 전체 Top-1이 N% 미만이면 종료 코드 1(관문 판정용).
@@ -28,11 +30,18 @@ struct Opts {
 fn parse_opts<I: IntoIterator<Item = String>>(args: I, root: &Path) -> Result<Opts, String> {
     let mut positional = Vec::new();
     let (mut holdout, mut vision_only, mut no_csv) = (false, false, false);
+    let mut holdout_dir: Option<PathBuf> = None;
     let (mut filter, mut min_top1) = (Vec::new(), None);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--holdout" => holdout = true,
+            "--holdout-dir" => {
+                let v = args.next().ok_or("--holdout-dir 뒤에 사례 폴더 경로를 적어요")?;
+                holdout = true;
+                let p = PathBuf::from(v);
+                holdout_dir = Some(if p.is_relative() { root.join(p) } else { p });
+            }
             "--vision-only" => vision_only = true,
             "--no-csv" => no_csv = true,
             "--filter" => {
@@ -49,12 +58,21 @@ fn parse_opts<I: IntoIterator<Item = String>>(args: I, root: &Path) -> Result<Op
     }
     let mut positional = positional.into_iter();
     let default_dir = if holdout { replay::HOLDOUT_REL_DIR } else { replay::CASES_REL_DIR };
-    let dir = positional.next().unwrap_or_else(|| root.join(default_dir));
-    let out_name = match (holdout, vision_only) {
-        (true, true) => "bench/results/recog-holdout-vision.csv",
-        (true, false) => "bench/results/recog-holdout.csv",
-        (false, true) => "bench/results/recog-replay-vision.csv",
-        (false, false) => "bench/results/recog-replay.csv",
+    let dir = positional.next().or_else(|| holdout_dir.clone()).unwrap_or_else(|| root.join(default_dir));
+    let out_name = if let Some(ref hd) = holdout_dir {
+        let tag = hd.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).unwrap_or("holdout");
+        if vision_only {
+            format!("bench/results/recog-{tag}-vision.csv")
+        } else {
+            format!("bench/results/recog-{tag}.csv")
+        }
+    } else {
+        match (holdout, vision_only) {
+            (true, true) => "bench/results/recog-holdout-vision.csv".into(),
+            (true, false) => "bench/results/recog-holdout.csv".into(),
+            (false, true) => "bench/results/recog-replay-vision.csv".into(),
+            (false, false) => "bench/results/recog-replay.csv".into(),
+        }
     };
     let out = positional.next().unwrap_or_else(|| root.join(out_name));
     Ok(Opts { dir, out, holdout, vision_only, no_csv, filter, min_top1 })
@@ -160,10 +178,26 @@ mod tests {
     }
 
     #[test]
+    fn holdout_dir_인자를_해석한다() {
+        let root = Path::new("/repo");
+        let o = parse_opts(s(&["--holdout-dir", "bench/recog/holdout2"]), root).unwrap();
+        assert!(o.holdout);
+        assert_eq!(o.dir, root.join("bench/recog/holdout2"));
+        assert_eq!(o.out, root.join("bench/results/recog-holdout2.csv"));
+
+        let o2 = parse_opts(s(&["--holdout-dir", "/tmp/ho2", "--vision-only", "--min-top1", "80"]), root).unwrap();
+        assert!(o2.holdout && o2.vision_only);
+        assert_eq!(o2.dir, PathBuf::from("/tmp/ho2"));
+        assert_eq!(o2.out, root.join("bench/results/recog-ho2-vision.csv"));
+        assert_eq!(o2.min_top1, Some(80.0));
+    }
+
+    #[test]
     fn 잘못된_선택은_오류를_돌려준다() {
         let root = Path::new("/repo");
         assert!(parse_opts(s(&["--unknown"]), root).is_err());
         assert!(parse_opts(s(&["--min-top1", "abc"]), root).is_err());
         assert!(parse_opts(s(&["--filter"]), root).is_err());
+        assert!(parse_opts(s(&["--holdout-dir"]), root).is_err());
     }
 }

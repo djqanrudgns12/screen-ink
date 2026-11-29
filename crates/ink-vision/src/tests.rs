@@ -627,3 +627,38 @@ fn 앞_창에_가린_이미지_여백_재측정은_잘린_변만_건너뛰고_�
     let vis_d = PhysRect::new(120, 145, 400, 255);
     assert_eq!(pd.refine_image_with_occluders(vis_d, &occ_d), vis_d);
 }
+
+#[test]
+fn 컨테이너_내부_부유_경계_거부() {
+    // 카드 여백에서 카드 3변 + 내부 자식 요소 1변이 합쳐진 가짜 부분 상자를 만들지 않는다.
+    let mut c = Canvas::new(800, 600, [242, 244, 246]);
+    let card = PhysRect::new(100, 100, 400, 260);
+    c.fill_rect(card, [255, 255, 255]);
+    c.stroke_rect(card, 1, [160, 172, 168]);
+    let btn = PhysRect::new(140, 250, 160, 60);
+    c.fill_rect(btn, [225, 240, 232]);
+    c.stroke_rect(btn, 1, [100, 140, 120]);
+
+    let p = prepare(&c.bgra, c.w, c.h);
+    // 카드 오른쪽 여백(단추 밖)에서 질의하면 잘린 가짜 상자 없이 카드 전체가 첫 후보여야 한다.
+    let cands = p.query(450, 200);
+    assert!(!cands.is_empty(), "카드 후보가 있어야 해요");
+    assert_eq!(cands[0].rect, card, "내부 부유 경계로 잘린 부분 상자 없이 카드 전체: {cands:?}");
+}
+
+#[test]
+fn 저대비_평탄_단차는_검출하고_문턱_미만은_건너뛴다() {
+    let mut c = Canvas::new(600, 400, [255, 255, 255]);
+    // 캔버스 눈금형 저대비 단차 (#edf1f8 vs #ffffff: 밝기 차 15, 채널 차 18) → 검출
+    let grid_box = PhysRect::new(60, 50, 220, 140);
+    c.fill_rect(grid_box, [248, 241, 237]);
+    // 문턱 미만 단차 ([232,232,232] vs [245,245,245], 밝기/채널 차 13) → 미검출
+    c.fill_rect(PhysRect::new(340, 200, 180, 120), [245, 245, 245]);
+    let sub_box = PhysRect::new(360, 220, 140, 80);
+    c.fill_rect(sub_box, [232, 232, 232]);
+
+    let p = prepare(&c.bgra, c.w, c.h);
+    let q = p.query(160, 120);
+    assert!(q.iter().any(|cand| cand.rect == grid_box), "저대비 평탄 단차 검출: {q:?}");
+    assert!(p.support(sub_box) < 0.1, "문턱 미만(차이 13)은 경계로 잡히면 안 된다");
+}

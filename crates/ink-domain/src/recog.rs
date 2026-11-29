@@ -607,7 +607,7 @@ pub fn build_chain_with(ev: &Evidence, opts: &RecogOptions) -> Vec<Node> {
             _ => support(n.rect),
         };
         if let (NodeKind::Element(c), Some(s)) = (n.kind, s) {
-            n.hidden_container = c.is_container() && s < HIDDEN_SUPPORT;
+            n.hidden_container = (c.is_container() || c == Control::Document) && s < HIDDEN_SUPPORT;
         }
         n.score = score(n, s.unwrap_or(0.5), window);
     }
@@ -1156,5 +1156,31 @@ mod tests {
         let c2 = build_chain_with(&ev1, &opts2);
         let img2 = c2.iter().find(|n| matches!(n.kind, NodeKind::Element(Control::Image))).unwrap();
         assert_eq!(img2.rect, PhysRect::new(175, 236, 540, 243));
+    }
+
+    #[test]
+    fn 경계_없는_document_그릇은_시각_상자를_가로채지_않는다() {
+        let p = PhysPoint { x: 300, y: 260 };
+        let vis = [VisionCand { rect: PhysRect::new(120, 180, 320, 180), kind: VisionKind::Box, support: 0.9 }];
+        // 시각 경계가 0인 Document 래퍼는 hidden_container로 빠져 실제 Box를 가로채지 않는다
+        let els = [ElementCand { rect: PhysRect::new(200, 210, 250, 120), control: Control::Document, from_msaa: false }];
+        let sup = |r: PhysRect| if r.w == 250 { 0.0 } else { 0.9 };
+        let ev = Evidence {
+            point: p,
+            window: Some(WIN),
+            children: &[],
+            elements: &els,
+            vision: &vis,
+            monitor: MON,
+            virtual_bounds: MON,
+            occluders: &[],
+            support: Some(&sup),
+            snap: None,
+        };
+        let chain = build_chain(&ev);
+        let doc = chain.iter().find(|n| n.kind == NodeKind::Element(Control::Document)).unwrap();
+        assert!(doc.hidden_container, "경계 없는 Document는 hidden_container: {doc:?}");
+        let picked = first_level(&chain, None);
+        assert_eq!(chain[picked].rect, PhysRect::new(120, 180, 320, 180));
     }
 }
