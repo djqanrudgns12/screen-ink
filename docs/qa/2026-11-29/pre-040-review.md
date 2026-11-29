@@ -1,0 +1,123 @@
+# 0.4.0 전 변경 정확성 검토 및 맥 전체 검사 보고서 (`G4c-review`)
+
+- 작성일: 2026-11-29
+- 작업 브랜치: `r3/g4c`
+- 기준 태그(`v0.3.2`): `7883f1326b85fc151319854df102422ca37e74c3`
+- 검토 대상(`origin/feat/foundation` HEAD): `aa93e8b355546233df4ee36e54290aba8abbe944`
+- 코드 diff 범위: `git diff v0.3.2..HEAD -- crates packages apps scripts` (15개 파일: `crates/ink-app/src/{capture.rs,draw.rs,lib.rs}`, `crates/ink-platform-fake/src/{bin/recog-replay.rs,replay.rs}`, `crates/ink-platform-fake/tests/{draw.rs,replay.rs}`, `crates/ink-platform-macos/src/clipboard.rs`, `crates/ink-platform-windows/src/clipboard.rs`, `crates/tauri-plugin-screen-ink/src/{adapters.rs,lib.rs}`, `packages/ink-ui/src/lib/components/TrayPopover.svelte`, `packages/ink-ui/src/lib/models/trayMenu.{js,test.js}`, `scripts/store-assets.mjs`)
+- 추가 집중 검토 영역(`v0.3.1..v0.3.2` 포함): F1 범위 손보기(`4efbe9e`, `crates/ink-domain/src/selection.rs` · `CaptureOverlay.svelte` · `SelectionFrame.svelte`), 맥 창 층(`9b8960d`, `window.rs` · `freeze.rs` · `magnifier.rs`), 창 녹화 콜백 `defer`(`4ea376e`), 트레이 팝오버 초점·한글 처리(`69f09d3` · `2a84be7` · `ffcdd7b`)
+
+---
+
+## 1. 확인한 결함 목록 (심각도 순)
+
+### C1. [심각] 트레이 팝오버 `Escape` 닫기 시 DOM 언마운트 후 재열기 불가 (영구 빈 창)
+- **위치**: `packages/ink-ui/src/lib/components/TrayPopover.svelte:80-84, 126`, `packages/ink-ui/src/lib/screens/TrayPopoverScreen.svelte:78`, `apps/screen-ink/src/App.svelte:122`, `crates/tauri-plugin-screen-ink/src/lib.rs:721-743, 1967`
+- **재현 입력 → 잘못된 결과**: 트레이 아이콘 클릭(포커스 `$effect`가 `menuEl`에 자동 초점) → `Escape` 입력 → `TrayPopover.svelte:82`가 `open = false`로 설정해 `{:else if open}` 블록 전체를 DOM에서 언마운트한 뒤 `onClose()`(`popover.close` → `hide(POPOVER)`)를 호출한다. 이후 다시 트레이 아이콘을 클릭하면 Rust `toggle_popover`는 같은 영구 웹뷰 창에 `show()`/`order_front()`만 호출하고 페이지를 새로고침하지 않으므로, `open`이 `false`인 채 빈 투명 창만 뜨며 포커스 `$effect`도 해제돼 앱 재시작 전까지 트레이 팝오버가 복구되지 않는다.
+- **확신**: 확인함
+- **고치는 방향**: `trigger` 없는 영구 네이티브 팝오버 창에서는 `Escape` 처리 시 내부 `open`을 `false`로 바꾸지 않고 `onClose?.()`만 호출해 OS 창을 숨기거나, 창 `focus` 시 `open = true`로 복원한다.
+
+### C2. [높음] 판서 비동기 저장(`Ctrl+S`) 동시 실행 시 `write_unique` TOCTOU 경합으로 저장 실패 또는 사진 폴더로 잘못 저장
+- **위치**: `crates/tauri-plugin-screen-ink/src/adapters.rs:151-186`, `crates/tauri-plugin-screen-ink/src/lib.rs:981-988, 1774-1780`, `crates/ink-domain/src/settings.rs:54`
+- **재현 입력 → 잘못된 결과**: 기본 파일명 템플릿(`Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}`, `{n}` 토큰 없음) 상태에서 판서 중 같은 1초 안에 `Ctrl+S`를 두 번 누르면 두 `begin_draw_export`가 같은 `stem`을 받고 두 `spawn_blocking` 일꾼이 동시에 `save_png_bytes` → `write_unique`에 진입한다. 두 스레드 모두 `dir.join(n).exists()`를 `false`로 통과한 뒤 `OpenOptions::create_new(true)`에서 두 번째 스레드가 `ErrorKind::AlreadyExists`로 실패한다. 기본 폴더(`output.folder == ""`)에서는 두 번째 저장이 실패해 문제 섬(`island.capture.saveError`)이 뜨고, 사용자 지정 폴더에서는 `save_png_bytes:155-158`이 `AlreadyExists`를 폴더 사용 불가로 오인해 `Pictures/Shookshok`에 `fell_back: true`로 잘못 저장한다.
+- **확신**: 확인함
+- **고치는 방향**: `write_unique`에서 `create_new(true)`가 `ErrorKind::AlreadyExists`를 반환하면 다음 번호(`_2`, `_3`...)로 재시도하는 루프를 두고, `save_png_bytes`는 폴더 접근·권한 불가 오류일 때만 사진 폴더로 대체한다.
+
+### C3. [높음] F1 확정 범위에서 주석 도구/스포이드 활성화 시 `gripCss` 인라인 커서가 지워지지 않고 고정됨
+- **위치**: `packages/ink-ui/src/lib/screens/CaptureOverlay.svelte:1277-1296, 1633, 1871-1877`
+- **재현 입력 → 잘못된 결과**: F1 범위 확정 뒤 범위 안·변 위로 포인터를 움직여 `gripCss`가 `'move'`·`'ew-resize'` 등으로 설정된 상태에서 주석 도구(예: 펜 `1`)를 고르거나 스포이드(`eyedropperActive`)를 켜면, `handlePointerMove`가 1284줄(`eyedropperActive`) 또는 1287줄(`shouldBlockCapturePointer(annotTool, captureView) === true`)에서 조기 반환되어 1294줄(`gripCss = ''`)에 도달하지 못한다. 그 결과 1633줄의 인라인 `style:cursor={gripCss || undefined}`가 1871·1875줄의 `[data-annot-tool]`/`[data-eyedropper='true']` CSS 커서를 덮어써 주석·스포이드 작업 내내 `move`·`resize` 커서가 남고 1290줄의 `!annotTool` 분기는 죽은 코드가 된다.
+- **확신**: 확인함
+- **고치는 방향**: `style:cursor`를 `activeFrame?.state === 'confirmed' && !annotTool && !eyedropperActive ? (gripCss || undefined) : undefined`로 제한하고 `handlePointerLeave`에서도 `gripCss = ''`로 초기화한다.
+
+### C4. [높음] F1 `adjust_rect`에서 화면 오른쪽/아래쪽 끝에 붙은 범위의 반대 변을 끝까지 끌면 화면 밖 1 px 사각형이 생성됨
+- **위치**: `crates/ink-domain/src/selection.rs:55-72` (`adjust_rect` 67-68줄)
+- **재현 입력 → 잘못된 결과**: `bounds = (0, 0, 1920, 1080)`에서 `base = (1500, 300, 420, 300)`(`right() == 1920`)의 왼쪽 변을 `to.x = 1920`까지 끌면 `l = 1920, r = 1920`이 되고 67줄 `l.max(r).max(l.min(r) + 1)`이 `r = 1921`을 만들어 `PhysRect::new(1920, 300, 1, 300)`(`right() = 1921 > bounds.right()`)이 화면 완전히 바깥에 생성된다(위쪽 변을 `bounds.bottom()`까지 끌 때도 68줄에서 동일). 이 상태로 복사·저장하면 `image::crop`에서 모든 모니터와 교집합이 없어 검은 1 px 띠가 나온다.
+- **확신**: 확인함
+- **고치는 방향**: `l == r`이고 `r == bounds.right()`이면 `l = (r - 1).max(bounds.x)`로 안쪽으로 1 px 확보하고(세로도 `b == bounds.bottom()`이면 `t = (b - 1).max(bounds.y)`), 결과를 `bounds` 안에 가둔다.
+
+### C5. [중간] 맥 판서 비동기 복사 작업 스레드(`spawn_blocking`)에서 `@autoreleasepool` 없이 `NSBitmapImageRep::TIFFRepresentation()` 호출로 ObjC 객체 누적 누수
+- **위치**: `crates/ink-platform-macos/src/clipboard.rs:10-17` (`tiff_from_bgra`), `crates/tauri-plugin-screen-ink/src/lib.rs:978, 1774`
+- **재현 입력 → 잘못된 결과**: 맥 판서에서 4K `Ctrl+C`를 반복하면 RunLoop와 `autoreleasepool`이 없는 Tokio `spawn_blocking` 작업 스레드에서 `NSBitmapImageRep::initWithCGImage(...).TIFFRepresentation()`이 실행돼 내부 autoreleased Objective-C 객체(및 TIFF `NSData`)가 작업 완료 시 해제되지 않고 풀 스레드가 종료될 때까지 누적된다.
+- **확신**: 확인함
+- **고치는 방향**: `tiff_from_bgra` 본문을 `objc2::rc::autoreleasepool(|_| { ... })`으로 감싼다.
+
+### C6. [중간] 맥 창 녹화 추적 콜백의 `overlay::defer`가 갱신마다 새 OS 스레드로 `rect`를 값 전달해 역순 덮어쓰기 경합 발생
+- **위치**: `crates/tauri-plugin-screen-ink/src/lib.rs:2354-2363`, `crates/tauri-plugin-screen-ink/src/overlay.rs:394-402`, `crates/ink-platform-macos/src/recorder.rs:738-760`, `crates/ink-app/src/record.rs:533`
+- **재현 입력 → 잘못된 결과**: 맥 창 녹화 중 대상 창을 빠르게 이동하거나 직후 최소화·닫기(`Some(r1)` → `Some(r2)` → `None`)가 연속 발생하면 콜백마다 `overlay::defer`가 새 OS 스레드를 `std::thread::spawn`으로 띄워 `run_on_main_thread`를 경쟁 호출한다. 스레드 스케줄링 순서가 뒤바뀌거나 250 ms `tick()`의 `take_window_rect()`와 겹치면 오래된 `r1`이 최신 `r2`·`None`을 덮어써 녹화 꺾쇠가 옛 자리로 되돌아가거나 닫힌 창 자리에 남는다.
+- **확신**: 확인함
+- **고치는 방향**: Windows `rec_frame::queue_windows_rect`처럼 단일 병합 슬롯(`queued` 플래그 + 최신 값 또는 `take_window_rect()` 드레인)으로 묶어 지연 태스크를 한 번에 하나만 띄우고 최신 `rect`만 반영한다.
+
+### C7. [중간] 트레이 팝오버에서 한글 IME 조합 상태(`isComposing`/`Process`)일 때 `Escape`·방향키가 무시됨
+- **위치**: `packages/ink-ui/src/lib/models/trayMenu.js:200, 224`
+- **재현 입력 → 잘못된 결과**: 텍스트 입력칸이 없는 트레이 팝오버에서 `Enter`(207-208줄)는 `isImeKey(event)`를 허용하면서 `Escape`(200줄)와 방향키/`Home`/`End`(224줄)는 `!event.isComposing`으로 막혀 있다. 한글 IME 활성 상태에서 자음으로 항목을 고른 직후(`isComposing: true` 또는 `key: 'Process', code: 'Escape'`) `Escape`나 방향키를 누르면 `{ type: 'noop' }`을 반환해 첫 키 입력이 무시된다.
+- **확신**: 확인함
+- **고치는 방향**: `Escape`도 `key === 'Escape' || (event.code === 'Escape' && isImeKey(event))`로 조합 여부와 무관하게 처리하고 방향키·`Home`·`End`도 `event.code` 기준으로 IME 상태와 무관하게 허용한다.
+
+### C8. [낮음] 맥 클립보드 `write_prepared_image`가 `png`·`tiff` 모두 `None`일 때도 `pb.clearContents()`를 먼저 호출해 기존 클립보드를 지움
+- **위치**: `crates/ink-platform-macos/src/clipboard.rs:28-45`, `crates/tauri-plugin-screen-ink/src/adapters.rs:62-66`
+- **재현 입력 → 잘못된 결과**: `encode_png`와 `tiff_from_bgra`가 모두 실패해 `png == None && tiff == None`이면 `prepare_clipboard_image`(macOS)가 `Ok`를 반환하고, 메인 스레드의 `write_prepared_image`가 `pb.clearContents()`로 기존 사용자 클립보드를 먼저 비운 뒤 `Err("pasteboard refused image")`를 반환한다.
+- **확신**: 확인함
+- **고치는 방향**: `prepare_clipboard_image`와 `write_prepared_image`에서 `png.is_none() && tiff.is_none()`이면 `clearContents()` 전에 즉시 `Err`를 반환한다.
+
+---
+
+## 2. 가능성 목록
+
+### P1. 판서 내보내기 작업 스레드 패닉·메인 스레드 디스패치 실패 시 문제 섬 알림 누락
+- **위치**: `crates/tauri-plugin-screen-ink/src/lib.rs:1767-1780`, `packages/ink-ui/src/lib/screens/DrawOverlay.svelte:335`
+- **재현 입력 → 잘못된 결과**: `spawn_blocking` 내부 패닉(`JoinError`), `prepare_draw_export` 실패, 또는 `on_main_thread` 오류 시 `draw_export`가 `Err(...)` 또는 `DrawExported::fail(...)`만 반환하고 `InkService::island(...)`를 호출하지 않으며, `DrawOverlay.svelte:335`도 반환값·rejection을 처리하지 않아 사용자에게 실패 알림이 보이지 않을 수 있다.
+- **확신**: 가능성
+- **고치는 방향**: `draw_export` 오류 경로에서 `complete_draw_export_copy`/`save`를 오류로 호출해 문제 섬을 띄운다.
+
+### P2. Windows 비동기 클립보드 재시도와 상태 반영 분리로 인한 OS 클립보드-섬 알림 불일치
+- **위치**: `crates/tauri-plugin-screen-ink/src/lib.rs:1001-1035`
+- **재현 입력 → 잘못된 결과**: `finish_prepared_copy`가 `try_put_prepared_clipboard`(첫 번째 `on_main_thread`)와 `complete_draw_export_copy`(두 번째 `on_main_thread`)로 나뉘어 있어, 첫 번째 호출 직후 잠금이 풀린 사이에 복사 #2가 `latest_copy_seq`를 올리거나 복사 #1이 직후 실패한 경우 OS 클립보드(복사 #1)와 섬 알림(복사 #2 실패)이 어긋날 수 있다.
+- **확신**: 가능성
+- **고치는 방향**: 단일 `on_main_thread` 안에서 `try_put_prepared_clipboard` 성공 또는 비-`Busy` 실패 시 즉시 `complete_draw_export_copy`까지 완료하고, `Busy`일 때만 클로저 밖에서 재시도한다.
+
+### P3. 판서 비동기 복사 직후 다른 경로(캡처·핀·색 복사)와의 클립보드 역전
+- **위치**: `crates/ink-app/src/draw.rs:994-999`, `crates/ink-app/src/capture.rs:953-959`
+- **재현 입력 → 잘못된 결과**: 4K 판서 `Ctrl+C` 직후 `Esc`로 판서를 닫고 1초 안에 빠른 캡처나 HEX 색 복사를 실행하면, 판서 `latest_copy_seq`는 갱신되지 않으므로 작업 스레드 완료 뒤 실행된 판서 클립보드 등록이 방금 복사한 캡처·HEX 값을 덮어쓸 수 있다.
+- **확신**: 가능성
+- **고치는 방향**: `InkService` 공통 `clipboard_seq` 카운터를 두고 모든 클립보드 쓰기 진입 시 증가시킨다.
+
+### P4. Windows `prepare_image` / `dib24` 직접 호출 시 0 크기·짧은 버퍼 검증 부재
+- **위치**: `crates/ink-platform-windows/src/clipboard.rs:13-30, 119-134`
+- **재현 입력 → 잘못된 결과**: `draw_export` 경로에서는 `DrawExportMeta::parse`·`prepare_draw_export`가 사전에 검증하지만, 공개 함수 `prepare_image`·`dib24` 자체에는 `w == 0 || h == 0 || bgra.len() < w * h * 4` 검사가 없어 직접 호출 시 0×0 DIB 또는 `bgra` 슬라이스 범위 초과 패닉이 날 수 있다.
+- **확신**: 가능성
+- **고치는 방향**: `prepare_image` 진입부에 크기 0 및 버퍼 길이 검사를 추가한다.
+
+### P5. `Selector::handle(Input::Up)`에서 `State::Adjust`가 놓는 좌표 `p`를 무시함
+- **위치**: `crates/ink-domain/src/selection.rs:413-416`
+- **재현 입력 → 잘못된 결과**: `State::Drag`는 `Input::Up(p, Left)`에서 마지막 `p`로 `rect_between`을 다시 계산하지만 `State::Adjust`는 직전 `Move`의 `*cur`만 확정하므로, 마지막 `Move` 없이 `Up`으로 좌표가 뛰면 마지막 위치가 반영되지 않는다.
+- **확신**: 가능성
+- **고치는 방향**: `State::Adjust`의 `Input::Up`에서도 `p`에 대해 자석 보정·`adjust_rect`를 한 번 더 계산한다.
+
+### P6. `recog-replay --min-top1 NaN` 입력 시 부동소수점 비교가 항상 통과로 처리됨
+- **위치**: `crates/ink-platform-fake/src/bin/recog-replay.rs:42-45, 106-113`
+- **재현 입력 → 잘못된 결과**: `--min-top1 NaN`을 넘기면 `f64::parse`는 성공하고 `got + 1e-9 < min`이 `false`가 되어 종료 코드 0(`통과`)으로 끝난다.
+- **확신**: 가능성
+- **고치는 방향**: `parse_opts`에서 `!v.is_finite() || !(0.0..=100.0).contains(&v)`를 오류로 거부한다.
+
+---
+
+## 3. 맥 전체 검사 결과 표
+
+모든 무거운 검사는 `/Users/bodyking/.local/bin/resource-guard` 아래에서 순차로 한 번씩 실행했으며, `CARGO_TARGET_DIR=/Users/bodyking/Desktop/Architecture/screen-ink/target`을 사용해 기존 빌드 캐시를 공유했다. JS 시험·타입 검사를 위해 worktree에 임시 `node_modules` 심볼릭 링크를 두었다가 검사 직후 제거했다.
+
+| 검사 항목 | 실행 명령 | 종료 코드 | 통과 | 실패 | 무시 | 비고 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| macOS Rust 워크스페이스 시험 | `/Users/bodyking/.local/bin/resource-guard run --profile test --wait-seconds 900 -- bash -c 'export PATH=/opt/homebrew/opt/rustup/bin:/opt/homebrew/opt/llvm/bin:$PATH CARGO_TARGET_DIR=/Users/bodyking/Desktop/Architecture/screen-ink/target; cargo test --workspace --exclude screen-ink --exclude ink-platform-windows -- --test-threads=1'` | 0 | 410 | 0 | 5 | 29개 결과(`doc-tests` 7개 포함). 무시 5건은 모두 `ink-platform-macos` 실기·설치판 전용 시험 |
+| macOS Rust Clippy | `/Users/bodyking/.local/bin/resource-guard run --profile build --wait-seconds 900 -- bash -c 'export PATH=/opt/homebrew/opt/rustup/bin:/opt/homebrew/opt/llvm/bin:$PATH CARGO_TARGET_DIR=/Users/bodyking/Desktop/Architecture/screen-ink/target; cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings'` | 0 | 통과 | 0 | - | 경고 0건 (`2.86s`) |
+| JS/UI 단위 시험 | `/Users/bodyking/.local/bin/resource-guard run --profile test --wait-seconds 900 -- npm test -- --test-concurrency=1` | 0 | 299 | 0 | 0 | `@screen-ink/client` 37 통과 + `@screen-ink/ui` 262 통과 (`node --test` 기반이므로 `--maxWorkers=1` 대신 `--test-concurrency=1` 사용) |
+| Svelte 타입·접근성 검사 | `/Users/bodyking/.local/bin/resource-guard run --profile test --wait-seconds 900 -- npm run check` | 0 | 통과 | 0 | - | `@screen-ink/ui`: 0 errors, 0 warnings / `@screen-ink/app`: 0 errors, 0 warnings |
+| Windows 크로스 검사 (`check` + `clippy`) | `CARGO_TARGET_DIR=/Users/bodyking/Desktop/Architecture/screen-ink/target sh scripts/check-windows.sh` | 0 | 통과 | 0 | - | `x86_64-pc-windows-msvc` 대상 `cargo check` (`3.17s`) + `cargo clippy --all-targets -- -D warnings` (`2.90s`), 경고 0건 |
+| i18n 키 정합성 검사 | `node scripts/i18n-build.mjs --check` | 0 | 통과 | 0 | - | 출력: `i18n 확인: 1352키` |
+
+- 무시된 Rust 시험 5건(`ink-platform-macos`):
+  - `ax::tests::실제_맨앞_창_색인`
+  - `recorder::tests::실제_멈춘_화면도_영상이_끝까지`
+  - `recorder::tests::실제_모니터_녹화_2초`
+  - `updater::tests::실제_설치판으로_받기_확인`
+  - `window_shot::tests::실제_맨앞_창_한_장`
+- 실패한 검사가 없어 실패 원문은 없다.
