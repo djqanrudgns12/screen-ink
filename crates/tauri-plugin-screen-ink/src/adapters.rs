@@ -61,7 +61,11 @@ pub(crate) fn prepare_clipboard_image(w: u32, h: u32, bgra: &[u8], png: Option<V
     }
     #[cfg(target_os = "macos")]
     {
-        let tiff = ink_platform_macos::clipboard::tiff_from_bgra(w, h, bgra);
+        let png = png.filter(|b| !b.is_empty());
+        let tiff = ink_platform_macos::clipboard::tiff_from_bgra(w, h, bgra).filter(|b| !b.is_empty());
+        if png.is_none() && tiff.is_none() {
+            return Err("empty clipboard image".into());
+        }
         Ok(PreparedClipboardImage { png, tiff })
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -439,5 +443,12 @@ mod tests {
         assert!(is_folder_unusable_error(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")));
         assert!(is_folder_unusable_error(&std::io::Error::new(std::io::ErrorKind::NotFound, "missing")));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn 맥_빈_클립보드_이미지는_준비_단계에서_거절한다() {
+        assert!(prepare_clipboard_image(0, 0, &[], None).is_err());
+        assert!(prepare_clipboard_image(0, 0, &[], Some(Vec::new())).is_err());
     }
 }
