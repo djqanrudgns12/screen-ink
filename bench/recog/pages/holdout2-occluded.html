@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>하구 관측 지도 시험</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f2e9e2; color: #312122; font: 14px "맑은 고딕", sans-serif; }
+  h1, h2, p { margin: 0; }
+  h1 { position: absolute; left: 350px; top: 38px; font-size: 22px; }
+  h2 { font-size: 16px; }
+  .marker { position: absolute; left: 10px; top: 10px; width: 16px; height: 16px; display: grid; grid-template-columns: 1fr 1fr; }
+  .marker i:nth-child(1) { background: #f0f; }
+  .marker i:nth-child(2) { background: #0ff; }
+  .marker i:nth-child(3) { background: #ff0; }
+  .marker i:nth-child(4) { background: #000; }
+  canvas { display: block; position: absolute; left: 40px; top: 130px; border-radius: 18px; }
+  aside { position: absolute; left: 576px; top: 130px; width: 202px; height: 280px; padding: 16px; border-radius: 12px; background: #e2ccca; }
+  aside p { margin-top: 12px; }
+  .actions { position: absolute; left: 40px; top: 436px; display: flex; gap: 14px; }
+  button { width: 126px; height: 38px; border: 1px solid #906970; border-radius: 7px; background: #fff9f2; color: #39252c; font: inherit; }
+  .actions button:first-child { color: white; background: #744257; }
+</style>
+</head>
+<body>
+<div class="marker" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+<h1>하구 관측 지도</h1>
+<canvas id="estuary" width="512" height="280" aria-label="하구의 물길과 둑을 그린 둥근 지도"></canvas>
+<aside aria-labelledby="summary">
+  <h2 id="summary">관측 요약</h2>
+  <p>노란색 점은 관측 위치입니다.</p>
+  <p>물길은 남동쪽으로 이어집니다.</p>
+</aside>
+<div class="actions"><button>관측 지점 보기</button><button>지도 범례 보기</button></div>
+<script type="application/json" id="layout">
+{
+  "page": "holdout2-occluded",
+  "marker": { "x": 10, "y": 10, "size": 16 },
+  "elements": [
+    { "label": "하구 지도 왼쪽", "rect": [40, 130, 512, 280], "at": [153, 259], "selector": "#estuary" },
+    { "label": "하구 지도 가운데", "rect": [40, 130, 512, 280], "at": [284, 276], "selector": "#estuary" },
+    { "label": "하구 지도 오른쪽", "rect": [40, 130, 512, 280], "at": [464, 341], "selector": "#estuary" },
+    { "label": "관측 요약 카드", "rect": [576, 130, 202, 280], "at": [678, 344], "selector": "aside" },
+    { "label": "관측 지점 보기", "rect": [40, 436, 126, 38], "selector": "button:first-child" },
+    { "label": "지도 범례 보기", "rect": [180, 436, 126, 38], "selector": "button:last-child" }
+  ]
+}
+</script>
+<script>
+  const map = document.getElementById('estuary').getContext('2d');
+  map.fillStyle = '#bbc6a2';
+  map.fillRect(0, 0, 512, 280);
+  map.fillStyle = '#417882';
+  map.beginPath();
+  map.moveTo(0, 12);
+  map.bezierCurveTo(170, -12, 154, 132, 295, 121);
+  map.bezierCurveTo(396, 112, 419, 168, 512, 183);
+  map.lineTo(512, 280);
+  map.bezierCurveTo(398, 274, 364, 172, 267, 192);
+  map.bezierCurveTo(134, 217, 111, 95, 0, 93);
+  map.closePath();
+  map.fill();
+  map.strokeStyle = '#809268';
+  map.lineWidth = 2;
+  for (const start of [12, 34, 56]) {
+    map.beginPath();
+    map.moveTo(214 + start, 0);
+    map.bezierCurveTo(204 + start, 88, 385 + start, 46, 492 + start, 114);
+    map.stroke();
+  }
+  map.fillStyle = '#f1bc62';
+  for (const [x, y] of [[81, 118], [246, 144], [421, 208]]) {
+    map.beginPath();
+    map.arc(x, y, 5, 0, 2 * Math.PI);
+    map.fill();
+  }
+</script>
+</body>
+</html>

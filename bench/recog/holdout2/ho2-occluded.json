@@ -1,0 +1,486 @@
+{
+  "schema": 1,
+  "id": "ho2-occluded",
+  "note": "하구 지도 왼쪽 92px 가림, 실제 두 창의 화면과 Z 순서",
+  "monitors": [
+    {
+      "id": 0,
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "w": 3840,
+        "h": 2160
+      },
+      "work": {
+        "x": 0,
+        "y": 0,
+        "w": 3840,
+        "h": 2064
+      },
+      "scale": 2.0,
+      "primary": true,
+      "frame": "ho2-occluded.m0.png"
+    },
+    {
+      "id": 1,
+      "bounds": {
+        "x": 3840,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      },
+      "work": {
+        "x": 3840,
+        "y": 0,
+        "w": 1920,
+        "h": 1032
+      },
+      "scale": 1.0,
+      "primary": false,
+      "frame": "ho2-occluded.m1.png"
+    }
+  ],
+  "cursor": {
+    "x": 4466,
+    "y": 446
+  },
+  "windows": [
+    {
+      "handle": 1,
+      "pid": 4294967295,
+      "exe": "pwsh.exe",
+      "class": "WindowsForms10.Window.8.app.0.3be4427_r3_ad1",
+      "rect": {
+        "x": 4119,
+        "y": 298,
+        "w": 326,
+        "h": 322
+      },
+      "visible": true,
+      "minimized": false,
+      "maximized": false,
+      "cloaked": false,
+      "hung": false,
+      "clickThrough": false,
+      "layeredAlpha": null,
+      "topmost": true,
+      "tool": false
+    },
+    {
+      "handle": 2,
+      "pid": 4294967294,
+      "exe": "chrome.exe",
+      "class": "Chrome_WidgetWin_1",
+      "rect": {
+        "x": 4312,
+        "y": 156,
+        "w": 866,
+        "h": 618
+      },
+      "visible": true,
+      "minimized": false,
+      "maximized": false,
+      "cloaked": false,
+      "hung": false,
+      "clickThrough": false,
+      "layeredAlpha": null,
+      "topmost": true,
+      "tool": false
+    }
+  ],
+  "elements": {
+    "1": [
+      {
+        "rect": {
+          "x": 4141,
+          "y": 323,
+          "w": 230,
+          "h": 32
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 4141,
+          "y": 370,
+          "w": 224,
+          "h": 27
+        },
+        "control": "edit"
+      },
+      {
+        "rect": {
+          "x": 4141,
+          "y": 433,
+          "w": 138,
+          "h": 43
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4214,
+          "y": 516,
+          "w": 160,
+          "h": 43
+        },
+        "control": "button"
+      }
+    ],
+    "2": [
+      {
+        "rect": {
+          "x": 4313,
+          "y": 156,
+          "w": 864,
+          "h": 617
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4313,
+          "y": 156,
+          "w": 864,
+          "h": 617
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4313,
+          "y": 156,
+          "w": 864,
+          "h": 617
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4313,
+          "y": 156,
+          "w": 864,
+          "h": 617
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4317,
+          "y": 163,
+          "w": 16,
+          "h": 16
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4338,
+          "y": 163,
+          "w": 702,
+          "h": 16
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 5040,
+          "y": 157,
+          "w": 137,
+          "h": 31
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 5040,
+          "y": 157,
+          "w": 45,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 5085,
+          "y": 157,
+          "w": 46,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 5131,
+          "y": 157,
+          "w": 46,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4313,
+          "y": 187,
+          "w": 864,
+          "h": 586
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4313,
+          "y": 187,
+          "w": 864,
+          "h": 586
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4313,
+          "y": 187,
+          "w": 864,
+          "h": 586
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4786,
+          "y": 374,
+          "w": 864,
+          "h": 586
+        },
+        "control": "document"
+      },
+      {
+        "rect": {
+          "x": 5136,
+          "y": 412,
+          "w": 148,
+          "h": 29
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 4826,
+          "y": 504,
+          "w": 512,
+          "h": 280
+        },
+        "control": "image"
+      },
+      {
+        "rect": {
+          "x": 5362,
+          "y": 504,
+          "w": 202,
+          "h": 280
+        },
+        "control": "group"
+      },
+      {
+        "rect": {
+          "x": 5378,
+          "y": 520,
+          "w": 170,
+          "h": 21
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 5378,
+          "y": 553,
+          "w": 169,
+          "h": 36
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 5378,
+          "y": 601,
+          "w": 164,
+          "h": 36
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 4826,
+          "y": 810,
+          "w": 126,
+          "h": 38
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4966,
+          "y": 810,
+          "w": 126,
+          "h": 38
+        },
+        "control": "button"
+      }
+    ]
+  },
+  "children": {
+    "1": [
+      {
+        "x": 4141,
+        "y": 323,
+        "w": 230,
+        "h": 32
+      },
+      {
+        "x": 4141,
+        "y": 370,
+        "w": 224,
+        "h": 27
+      },
+      {
+        "x": 4141,
+        "y": 433,
+        "w": 138,
+        "h": 43
+      },
+      {
+        "x": 4214,
+        "y": 516,
+        "w": 160,
+        "h": 43
+      }
+    ],
+    "2": [
+      {
+        "x": 4313,
+        "y": 156,
+        "w": 864,
+        "h": 617
+      }
+    ]
+  },
+  "points": [
+    {
+      "at": {
+        "x": 4466,
+        "y": 446
+      },
+      "truth": {
+        "x": 4445,
+        "y": 317,
+        "w": 420,
+        "h": 280
+      },
+      "label": "holdout2-occluded · 하구 지도 왼쪽"
+    },
+    {
+      "at": {
+        "x": 4597,
+        "y": 463
+      },
+      "truth": {
+        "x": 4445,
+        "y": 317,
+        "w": 420,
+        "h": 280
+      },
+      "label": "holdout2-occluded · 하구 지도 가운데"
+    },
+    {
+      "at": {
+        "x": 4777,
+        "y": 528
+      },
+      "truth": {
+        "x": 4445,
+        "y": 317,
+        "w": 420,
+        "h": 280
+      },
+      "label": "holdout2-occluded · 하구 지도 오른쪽"
+    },
+    {
+      "at": {
+        "x": 4991,
+        "y": 531
+      },
+      "truth": {
+        "x": 4889,
+        "y": 317,
+        "w": 202,
+        "h": 280
+      },
+      "label": "holdout2-occluded · 관측 요약 카드"
+    },
+    {
+      "at": {
+        "x": 4416,
+        "y": 642
+      },
+      "truth": {
+        "x": 4353,
+        "y": 623,
+        "w": 126,
+        "h": 38
+      },
+      "label": "holdout2-occluded · 관측 지점 보기"
+    },
+    {
+      "at": {
+        "x": 4556,
+        "y": 642
+      },
+      "truth": {
+        "x": 4493,
+        "y": 623,
+        "w": 126,
+        "h": 38
+      },
+      "label": "holdout2-occluded · 지도 범례 보기"
+    },
+    {
+      "truth": {
+        "w": 224,
+        "h": 27,
+        "y": 370,
+        "x": 4141
+      },
+      "at": {
+        "y": 383,
+        "x": 4253
+      },
+      "label": "앞 창 표본 번호"
+    },
+    {
+      "truth": {
+        "w": 138,
+        "h": 43,
+        "y": 433,
+        "x": 4141
+      },
+      "at": {
+        "y": 454,
+        "x": 4210
+      },
+      "label": "앞 창 표시 적용"
+    },
+    {
+      "truth": {
+        "w": 160,
+        "h": 43,
+        "y": 516,
+        "x": 4214
+      },
+      "at": {
+        "y": 537,
+        "x": 4294
+      },
+      "label": "앞 창 표시 지우기"
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>색과 분포 시험</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #e9efed; color: #25333a; font: 14px "맑은 고딕", sans-serif; }
+  h1, h2 { margin: 0; }
+  h1 { position: absolute; left: 32px; top: 40px; font-size: 24px; }
+  h2 { position: absolute; left: 16px; top: 10px; font-size: 15px; }
+  .marker { position: absolute; left: 14px; top: 10px; width: 18px; height: 18px; background:
+    conic-gradient(#0ff 0 90deg, #000 90deg 180deg, #ff0 180deg 270deg, #f0f 270deg); }
+  .panel { position: absolute; background: #faf9f4; border-radius: 11px; }
+  .bars { left: 32px; top: 84px; width: 446px; height: 286px; }
+  .gpu { left: 494px; top: 56px; width: 350px; height: 230px; background: #dddfec; border-radius: 7px; }
+  .donut { left: 494px; top: 302px; width: 350px; height: 192px; border-radius: 16px; }
+  .palette { left: 32px; top: 386px; width: 446px; height: 108px; background: #d8ddd3; border-radius: 8px; }
+  canvas { display: block; position: absolute; }
+  #bars { left: 16px; top: 40px; width: 414px; height: 224px; }
+  #gpu { left: 16px; top: 36px; width: 318px; height: 174px; }
+  #donut { left: 16px; top: 38px; width: 132px; height: 132px; }
+  .legend { position: absolute; left: 164px; top: 48px; width: 154px; margin: 0; padding: 0; list-style: none; }
+  .legend li { height: 30px; margin-bottom: 7px; padding: 5px 9px; color: #fff; background: var(--color); border-radius: 4px; }
+  .swatches { position: absolute; left: 16px; top: 38px; display: grid; grid-template-columns: repeat(4, 96px); gap: 10px; }
+  .swatches span { height: 52px; padding: 8px; background: var(--color); color: var(--ink, white); border-radius: 5px; display: grid; align-items: end; }
+  footer { position: absolute; left: 32px; top: 510px; width: 812px; height: 44px; padding: 11px 16px; background: #30464b; color: white; border-radius: 5px; }
+</style>
+</head>
+<body>
+<div class="marker" aria-hidden="true"></div>
+<h1>색과 분포</h1>
+<section class="panel bars" aria-labelledby="bars-label">
+  <h2 id="bars-label">시간대별 관측 수</h2>
+  <canvas id="bars" width="414" height="224" aria-label="세로 막대와 낮은 대비의 배경 눈금"></canvas>
+</section>
+<section class="panel gpu" aria-labelledby="gpu-label">
+  <h2 id="gpu-label">WebGL 색 견본</h2>
+  <canvas id="gpu" width="318" height="174" aria-label="WebGL 네 색"></canvas>
+</section>
+<section class="panel donut" aria-labelledby="donut-label">
+  <h2 id="donut-label">표본 비율</h2>
+  <canvas id="donut" width="132" height="132" aria-label="세 가지 표본의 도넛 그래프"></canvas>
+  <ul class="legend" aria-label="도넛 그래프 범례">
+    <li style="--color:#3e6d69">이끼 · 45%</li>
+    <li style="--color:#675886">점토 · 35%</li>
+    <li style="--color:#8c4f3e">모래 · 20%</li>
+  </ul>
+</section>
+<section class="panel palette" aria-labelledby="palette-label">
+  <h2 id="palette-label">관측 팔레트</h2>
+  <div class="swatches">
+    <span style="--color:#365968">물결</span><span style="--color:#965744">나무껍질</span>
+    <span style="--color:#b9ab79;--ink:#292518">갈대</span><span style="--color:#626580">저녁</span>
+  </div>
+</section>
+<footer>관측 자료 3종 · WebGL 상태 <span id="gpu-state">확인 중</span></footer>
+<script type="application/json" id="layout">
+{
+  "page": "holdout2-canvas",
+  "marker": { "x": 14, "y": 10, "size": 18 },
+  "elements": [
+    { "label": "막대 그래프 카드", "rect": [32, 84, 446, 286], "at": [414, 102], "selector": ".bars" },
+    { "label": "2D 막대 캔버스", "rect": [48, 124, 414, 224], "at": [451, 134], "selector": "#bars" },
+    { "label": "저대비 눈금 영역", "rect": [72, 142, 362, 176], "at": [407, 178] },
+    { "label": "관측 첫 막대", "rect": [96, 222, 42, 96] },
+    { "label": "관측 둘째 막대", "rect": [160, 177, 42, 141] },
+    { "label": "관측 셋째 막대", "rect": [224, 252, 42, 66] },
+    { "label": "관측 넷째 막대", "rect": [288, 194, 42, 124] },
+    { "label": "관측 다섯째 막대", "rect": [352, 212, 42, 106] },
+    { "label": "WebGL 카드", "rect": [494, 56, 350, 230], "at": [797, 71], "selector": ".gpu" },
+    { "label": "WebGL 청록 사각", "rect": [510, 92, 146, 78] },
+    { "label": "WebGL 벽돌 사각", "rect": [656, 92, 172, 78] },
+    { "label": "WebGL 보라 사각", "rect": [510, 170, 146, 96] },
+    { "label": "WebGL 황토 사각", "rect": [656, 170, 172, 96] },
+    { "label": "도넛 카드", "rect": [494, 302, 350, 192], "at": [801, 322], "selector": ".donut" },
+    { "label": "2D 도넛 캔버스", "rect": [510, 340, 132, 132], "selector": "#donut" },
+    { "label": "이끼 범례", "rect": [658, 350, 154, 30], "selector": ".legend li:nth-child(1)" },
+    { "label": "점토 범례", "rect": [658, 387, 154, 30], "selector": ".legend li:nth-child(2)" },
+    { "label": "모래 범례", "rect": [658, 424, 154, 30], "selector": ".legend li:nth-child(3)" },
+    { "label": "물결 견본", "rect": [48, 424, 96, 52], "selector": ".swatches span:nth-child(1)" },
+    { "label": "나무껍질 견본", "rect": [154, 424, 96, 52], "selector": ".swatches span:nth-child(2)" },
+    { "label": "갈대 견본", "rect": [260, 424, 96, 52], "selector": ".swatches span:nth-child(3)" },
+    { "label": "저녁 견본", "rect": [366, 424, 96, 52], "selector": ".swatches span:nth-child(4)" },
+    { "label": "아래 상태 막대", "rect": [32, 510, 812, 44], "at": [766, 532], "selector": "footer" }
+  ]
+}
+</script>
+<script>
+  const bars = document.getElementById('bars').getContext('2d');
+  bars.fillStyle = '#c2cbc8';
+  bars.fillRect(0, 0, 414, 224);
+  bars.fillStyle = '#c9d3ce';
+  bars.fillRect(24, 18, 362, 176);
+  bars.fillStyle = '#bdc8c3';
+  for (const y of [52, 87, 122, 157]) bars.fillRect(24, y, 362, 1);
+  const colors = ['#376269', '#806178', '#a7634c', '#797e4d', '#536486'];
+  const heights = [96, 141, 66, 124, 106];
+  bars.font = '12px sans-serif';
+  heights.forEach((height, index) => {
+    bars.fillStyle = colors[index];
+    bars.fillRect(48 + index * 64, 194 - height, 42, height);
+    bars.fillStyle = '#29383a';
+    bars.fillText(String(index + 9) + '시', 51 + index * 64, 213);
+  });
+
+  const donut = document.getElementById('donut').getContext('2d');
+  donut.fillStyle = '#e5e3db';
+  donut.fillRect(0, 0, 132, 132);
+  let angle = -Math.PI / 2;
+  const shares = [[0.45, '#3e6d69'], [0.35, '#675886'], [0.20, '#8c4f3e']];
+  for (const [share, color] of shares) {
+    const end = angle + share * 2 * Math.PI;
+    donut.beginPath();
+    donut.arc(66, 66, 55, angle, end);
+    donut.arc(66, 66, 31, end, angle, true);
+    donut.closePath();
+    donut.fillStyle = color;
+    donut.fill();
+    angle = end;
+  }
+
+  const gpu = document.getElementById('gpu');
+  const gl = gpu.getContext('webgl', { antialias: false, preserveDrawingBuffer: true });
+  if (gl) {
+    gl.enable(gl.SCISSOR_TEST);
+    for (const [x, y, w, h, rgb] of [
+      [0, 0, 146, 78, [35, 112, 105]], [146, 0, 172, 78, [182, 95, 81]],
+      [0, 78, 146, 96, [101, 83, 149]], [146, 78, 172, 96, [206, 156, 67]]
+    ]) {
+      gl.scissor(x, gpu.height - y - h, w, h);
+      gl.clearColor(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+  }
+  document.getElementById('gpu-state').textContent = gl ? '준비' : '사용 불가';
+</script>
+</body>
+</html>
