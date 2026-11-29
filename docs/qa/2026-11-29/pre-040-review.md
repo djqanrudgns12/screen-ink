@@ -194,3 +194,24 @@
 ## 맥 트레이 한글 입력기 실기(2026-11-29, 최종판 `13a63f0`)
 
 입력 소스 `com.apple.inputmethod.Korean.2SetKorean`(두벌식 한글) 상태에서 메뉴 막대 아이콘으로 팝오버를 열고(앞 앱이 Claude가 아님을 확인) `T`(ㅅ) → `Enter` → "슉쇽 설정" 창이 열림 **3/3**(매번 접근성 [닫기]로 창을 닫고 다시). Windows는 팝오버 안에서 입력기가 꺼져(`WM_IME_CONTROL` 0x0) 영문 키 경로로 3/3(W36·W39). 두 OS 모두 한국어 사용자의 `ㅅ` → 설정 경로가 통과.
+
+## 게시 뒤 맥 자동 업데이트 실기(0.3.2 → 0.4.0) — 2026-11-30
+
+공개 `v0.3.2`의 `Shookshok_0.3.2_aarch64.app.zip`(SHA-256 `c28a5dbe…`, 공개 목록과 일치)을 `/Applications`에 풀어 깔고(서명 요구 사항이 0.4.0 후보판과 같음: 인증서 잎 `H"1e4c5a05…"`), `open -g --env SCREEN_INK_UPDATE_DELAY_SECS=15`로 켰다. 4K 200% 주 화면 + FHD 보조 화면, 밝은 모양(`AppleInterfaceStyle` 없음). 앞 앱이 Claude가 아님을 확인한 뒤에만 키를 보냈고, 권한 창(UserNotificationCenter)은 한 번도 뜨지 않았다.
+
+| 단계 | 결과 |
+| --- | --- |
+| 0.3.2 켜기 | pid 29777, `launch time 282 ms` |
+| 새 판 알림 섬 → [지금 업데이트] | 켠 뒤 18초에 섬의 [지금 업데이트]를 접근성(AXPress)으로 누름. 로그 `update staged 0.4.0`(15초 뒤) → `update installed 0.4.0 — relaunching`(1초 뒤) |
+| 받은 꾸러미 | 캐시 `update-0_4_0/update.zip` SHA-256 `868c40e7…` = 게시된 `latest-mac.json` |
+| 다시 켜짐 | 새 pid 30321(옛 앱이 끝난 1초 뒤), `ShookShok ready`·`launch time 270 ms`. 판 0.4.0, `codesign --verify --deep --strict` 통과, 서명 요구 사항 같음, `/Applications`에 옛 꾸러미(`.old-*`) 남지 않음 |
+| 화면 기록 권한 유지 | 통과 — `fn+F1` → 텍스트 편집기 빈 문서 위 400×270 pt 끌기 → `Enter` → 클립보드 PNG 806×540(평균 색 #FFFFFF = 빈 문서. 권한이 없으면 배경화면만 찍힌다) |
+| 손쉬운 사용 권한 유지 | 통과 — `fn+F2`에서 커서 아래 창이 잡혀 안내 섬 '창 캡처 · TextEdit · 1312×844'(창 656×422 pt × 2), 로그 `ax index 11 elements in 42 ms` |
+| 트레이 아이콘 평상(최종 빌드) | 구별됨, 다만 윤곽 약함 — 메뉴 막대 바탕 RGB(100,83,71). 흰 펜촉 대비 7.3:1로 또렷하지만 먹색 원 몸통은 중앙값 1.25:1, 가장자리 2.2:1 |
+| 트레이 아이콘 녹화 중 | 구별됨 — `fn+F3` 범위 806×540 녹화(4.2초, `mic=true`, H.264+AAC) 중 빨간 원(평균 RGB 220,82,82, 휘도 대비 1.84:1이지만 채도 차이가 큼) + 짙은 고리 2.36:1. 멈춘 뒤 평상 그림으로 돌아옴(화소 같음). MP4는 확인 뒤 지움 |
+
+새로 본 것:
+
+- **N1(경미) 밝은 모양 + 어두운 배경화면에서 트레이 고리 빠짐**: 메뉴 막대가 배경화면을 비쳐 어둡게 그려지고 이웃 상태 아이콘은 흰색인데, `menu_bar_is_light()`가 `AppleInterfaceStyle`만 보고 밝은 막대로 판정한다. 그래서 어두운 막대에 넣는 밝은 고리가 빠져 먹색 원이 갈색 막대에 묻힌다(1.25:1). 녹화 고리도 짙은 색(#1A1A1A)으로 그려진다. 상태 아이콘 단추의 `effectiveAppearance`(막대가 실제로 쓰는 모양)로 판정하면 된다.
+- **N2(경미) 업데이트 캐시가 쌓임**: `~/Library/Caches/com.ssamuniverse.shookshok/update-<판>/`(zip + 푼 앱, 판마다 약 19MB)를 설치 뒤에도 지우지 않는다. 지금 `update-0_3_0`·`update-0_3_2`·`update-0_4_0` 세 개, 57MB.
+- 참고: 로그 시각은 UTC다(07:58 KST가 `22:58`로 찍힘).
