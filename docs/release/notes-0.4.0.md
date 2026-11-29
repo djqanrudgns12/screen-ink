@@ -1,7 +1,7 @@
 # 슉쇽(ShookShok) 0.4.0 릴리스 노트
 
 - **작성 기준**: `v0.3.2` (`7883f13`) → `origin/feat/foundation` (`0c69d28`, 2026-11-29)
-- **상태**: **0.4.0 후보 확정** — 실측·고침 결과를 반영해 확정했고, Windows 마지막 실기 묶음([W36-win-final-check.md](../plans/2026-11-28/briefs/W36-win-final-check.md)) 반영 전 항목만 **`[W36 뒤 확정]`**으로 남겼다.
+- **상태**: **0.4.0 확정** — 실측·고침 결과와 Windows 마지막 실기(W36·W38) 결과를 모두 반영했다. 남은 것은 게시 승인과 사람 몫([human-checklist.md](../plans/2026-11-28/human-checklist.md))뿐이다.
 - **관련 문서**: [runbook-0.4.0.md](runbook-0.4.0.md) · [checklist-2.md](checklist-2.md) · [human-checklist.md](../plans/2026-11-28/human-checklist.md)
 
 ---
@@ -51,10 +51,10 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
   - Windows 60분 무입력 대기 뒤 대기 메모리 약 **238.57 MiB**, 첫 캡처 진입 4K **120 ms** · FHD **69 ms**(반복 p95 4K **79 ms** · FHD **78 ms**), 검은 화면 **0회**를 확인했습니다.
   - Windows 시나리오 카드 1차 점검에서 6개(휠 범위 이동, 탐색기 창·요소 전환, PowerPoint 쇼 위 단축키, 가려진 창 F2 캡처, 정지 확대·판서·복원, 영상 실시간 확대)를 통과했고, 릴리스 자동 빌드 CI(Windows MSIX 2종 + 맥 애드혹 DMG/ZIP)를 정상화했으며 Microsoft Store 등록 설명·개인정보 처리방침·로고 자산과 SignPath Foundation 신청·서명 정책 초안을 마련했습니다.
 
-#### `[W36 뒤 확정]` Windows 마지막 실기 확인(W36) 반영 예정
-- **`[W36 뒤 확정]` Windows 트레이 한글 첫 글자 이동 및 `Esc` 재열기 실기 확인**: 한글 입력기 자음/영문 물리 키 이동·조합 중 `Enter`/`Esc`/방향키 및 `Esc` 닫기 뒤 5회 재열기 실기 결과 반영.
-- **`[W36 뒤 확정]` Windows F1 색 복사·검토 고침·시나리오 남은 항목 실기 확인**: Windows에서 확대경 `C` 색 복사·`Shift` 표기 전환, 1초 안 연속 저장, 확정 범위 커서/끝 줄이기, 두 모니터 경계 마우스 끌기·FHD 반복·창 고정 실기 결과 반영.
-- **`[W36 뒤 확정]` Microsoft Store Windows 스크린숏 12장 및 Windows 설치·제거 실기 확인**: 한·영 스토어 스크린숏 12장과 현재 사용자 범위 NSIS 설치·실행·제거 및 포터블 ZIP 기동 확인 결과 반영.
+#### Windows 마지막 실기 확인(W36·W38, 2026-11-29)
+- **트레이 메뉴**: 한국어 `T`·영어 `S`로 설정 열기 3/3, `↓`·`Enter` 3/3, `Esc`로 닫은 뒤 다시 열기 5/5. 다시 열면 지난 항목 초점이 남아 `↓`가 "끝내기"로 가던 것을 고쳐(14a4222) 설정 뒤·`Esc` 뒤 다시 열기 각 3/3에서 첫 항목으로 이동. 실제 한글 조합 입력은 시험 PC 입력기가 영문으로 남아 사람 확인으로 남김.
+- **F1·검토 고침·시나리오**: 확대경 `C` 색 복사 4K·FHD 각 5/5(HEX·RGB가 확대경 값과 같고, 키를 바꾸면 새 키만 동작), 1초 안 두 번 저장 → 같은 폴더에 2장, 펜 커서 전환, 화면 끝 1 px 범위 정상, 두 모니터 경계 끌기 이음매 0 px, FHD 반복·창 고정 통과. 4K 첫 강조 100회 p95 27.8 ms·FHD 24.3 ms, 오버레이 준비 p95 69·67 ms.
+- **스토어·설치**: 한·영 스토어 스크린숏 12장(1920×1080, 개인정보 0), NSIS 현재 사용자 설치·실행·제거(UAC 없음, 남은 파일 0)와 포터블 ZIP(설정이 실행 파일 옆) 통과.
 
 ### 설치 및 업데이트 안내
 
@@ -92,10 +92,10 @@ APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
   - Verified Windows 60-minute idle memory at **238.57 MiB**, first capture ready in **120 ms (4K)** / **69 ms (FHD)** (repeat p95 **79 ms / 78 ms**), and **0 black frames**.
   - Passed 6 Windows scenario cards in the first pass, restored green Release CI for Windows MSIX (Store/direct) and macOS ad-hoc DMG/ZIP, and prepared Microsoft Store listing/privacy/logo assets and SignPath Foundation materials.
 
-#### `[Pending W36]` Awaiting Final Windows Verification (W36)
-- **`[Pending W36]` Windows live verification of tray Korean IME navigation and `Esc` reopen**.
-- **`[Pending W36]` Windows live verification of F1 `C` color copy / `Shift` format switch, review fixes (rapid double-save, annotation cursor, edge clamping), and remaining scenario items (cross-monitor drag, FHD repeat, window pin)**.
-- **`[Pending W36]` 12 Microsoft Store Windows screenshots and per-user NSIS install/uninstall + portable ZIP live check**.
+#### Final Windows Verification (W36·W38, 2026-11-29)
+- **Tray menu**: Korean `T` / English `S` open Settings 3/3, `↓`·`Enter` 3/3, reopen after `Esc` 5/5; stale focus on reopen fixed (14a4222), first item reached 3/3 after Settings and after `Esc`. Real Korean IME composition left for a human check.
+- **F1, review fixes, scenarios**: loupe `C` color copy 5/5 on 4K and FHD (HEX/RGB match, remapped key honored), two saves within a second → two files, pen cursor, 1 px edge clamp, cross-monitor drag 0 px seam, FHD repeat and pin pass. First highlight p95 27.8 ms (4K) / 24.3 ms (FHD) over 100 runs.
+- **Store & install**: 12 store screenshots (1920×1080, no personal data), per-user NSIS install/run/uninstall (no UAC, nothing left) and portable ZIP pass.
 
 ### Installation & Updating
 
