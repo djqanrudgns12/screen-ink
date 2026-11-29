@@ -38,6 +38,10 @@ jobs:
         run: cargo test --workspace --exclude screen-ink --exclude ink-platform-windows
       - name: 크롬·웹뷰2의 V 단독 첫 강조 적중률 80% 검사
         run: cargo run -p ink-platform-fake --bin recog-replay -- --vision-only --filter "RB-01,RB-03" --min-top1 80
+      - name: 새 장면 인식 Top-1 80% 검사
+        run: |
+          cargo run -p ink-platform-fake --bin recog-replay -- --holdout --min-top1 80
+          cargo run -p ink-platform-fake --bin recog-replay -- --holdout-dir bench/recog/holdout2 --min-top1 80
       - name: clippy(Windows 어댑터·플러그인 포함)
         run: cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings
       # ink-platform-windows 중 화면을 쓰지 않는 순수 판정만(DPI 보정·MSAA 걸음·확대경, RB-15·16 판정 — 실제 창 시험은 ignore)
