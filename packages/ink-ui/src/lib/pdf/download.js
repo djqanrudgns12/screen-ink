@@ -24,6 +24,7 @@ export function suggestedShortcutPdfName(lang = 'ko', date) {
  *   date?: string,
  *   version?: string,
  *   region?: string,
+ *   fkeyStandardConfirmed?: boolean,
  * }} [options]
  * @returns {Promise<{ ok: boolean, name: string }>}
  */

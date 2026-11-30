@@ -6,7 +6,9 @@
   import MakerCredit from '../components/MakerCredit.svelte';
   import Switch from '../components/Switch.svelte';
   import ShortcutPresetPicker from '../components/ShortcutPresetPicker.svelte';
+  import FKeyVerifyCard from '../components/FKeyVerifyCard.svelte';
   import ConflictHowtoModal from './onboarding/ConflictHowtoModal.svelte';
+  import { hasGlobalFKeys } from '../models/fkeyVerify.js';
   import { formatFirstRunConflict } from '../models/settingsMeta.js';
   import { defaultSlotCombo, formatComboReadable } from '../models/shortcutDisplay.js';
   import {
@@ -27,6 +29,7 @@
    *   client: import('@screen-ink/client').InkClient,
    *   open?: boolean,
    *   initialStep?: number,
+   *   onTestingChange?: (testing: boolean) => void,
    *   onClose?: () => void,
    *   onChangeShortcuts?: () => void,
    * }}
@@ -35,6 +38,7 @@
     client,
     open = $bindable(true),
     initialStep = undefined,
+    onTestingChange = undefined,
     onClose = undefined,
     onChangeShortcuts = undefined,
   } = $props();
@@ -46,6 +50,9 @@
   let skippedPermissions = $state(false);
   let skipModalOpen = $state(false);
   let howtoOpen = $state(false);
+  let fkeyTesting = $state(false);
+  let fkeyCancelNonce = $state(0);
+  let fkeyCardSession = $state(false);
   let justGrantedScreen = $state(false);
   let justGrantedAx = $state(false);
   let prevScreen = $state(/** @type {boolean | undefined} */ (undefined));
@@ -102,10 +109,17 @@
   });
 
   $effect(() => {
+    onTestingChange?.(fkeyTesting);
+  });
+
+  $effect(() => {
     if (!open) {
       stepInitialized = false;
       skipModalOpen = false;
       howtoOpen = false;
+      fkeyCancelNonce += 1;
+      fkeyTesting = false;
+      fkeyCardSession = false;
       practiceDone = false;
       practiceTracker = createPracticeTracker(0);
     }
@@ -170,6 +184,9 @@
   function goToStep(next) {
     const clamped = Math.max(0, Math.min(ONBOARDING_STEP_COUNT - 1, next));
     if (clamped === step) return;
+    fkeyCancelNonce += 1;
+    fkeyTesting = false;
+    fkeyCardSession = false;
     step = clamped;
     void client.updateSetting('onboarding.step', clamped);
   }
@@ -225,7 +242,7 @@
   }
 
   function handleWindowKeydown(e) {
-    if (!open || skipModalOpen || howtoOpen) return;
+    if (!open || skipModalOpen || howtoOpen || fkeyTesting) return;
     const el = /** @type {HTMLElement | null} */ (e.target);
     if (el?.closest('input, textarea, select')) return;
 
@@ -252,7 +269,13 @@
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
   <Dialog.Portal>
     <Dialog.Overlay class="ink-first-overlay" />
-    <Dialog.Content class="ink-first-dialog" aria-label={t('onboarding.dialogAria')}>
+    <Dialog.Content
+      class="ink-first-dialog"
+      aria-label={t('onboarding.dialogAria')}
+      onEscapeKeydown={(e) => {
+        if (fkeyTesting) e.preventDefault();
+      }}
+    >
       <div class="ink-first-topbar">
         <span class="ink-first-step-pill ink-mono">
           {t('onboarding.stepLabel', { current: step + 1, total: ONBOARDING_STEP_COUNT })}
@@ -580,7 +603,31 @@
           {/each}
         </div>
 
-        <p class="ink-first-fkey">{t('onboarding.keys.fkeyNote')}</p>
+        {#if !state?.keyboard}
+          <p class="ink-first-fkey">{t('onboarding.keys.fkeyNote')}</p>
+        {:else if hasGlobalFKeys(shortcuts) && state.keyboard.fkeyStatus === 'standardConfirmed' && !fkeyCardSession}
+          <p class="ink-first-fkey-ok" role="status">
+            <Icon name="check-circle" size={14} />
+            <span>{t('onboarding.keys.fkeyConfirmed')}</span>
+          </p>
+        {:else if (hasGlobalFKeys(shortcuts) && state.keyboard.fkeyStatus !== 'standardConfirmed') || fkeyTesting || fkeyCardSession}
+          <FKeyVerifyCard
+            {client}
+            keyboard={state.keyboard}
+            {shortcuts}
+            {platform}
+            compact={true}
+            delegateCapture={Boolean(onTestingChange)}
+            cancelNonce={fkeyCancelNonce}
+            onTestingChange={(v) => {
+              fkeyTesting = v;
+              if (v) fkeyCardSession = true;
+            }}
+            onPresetApplied={() => {
+              fkeyCardSession = true;
+            }}
+          />
+        {/if}
         <div class="ink-first-keyhelp">
           <p class="ink-first-help">
             <Keycap label="?" />
@@ -1147,6 +1194,16 @@
     font-size: 11.5px;
     line-height: 1.4;
     color: var(--ink-sub);
+  }
+
+  .ink-first-fkey-ok {
+    margin: -2px 2px 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--ink-ok);
   }
 
   .ink-first-keyhelp {

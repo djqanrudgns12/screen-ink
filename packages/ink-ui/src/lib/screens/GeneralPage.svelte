@@ -6,6 +6,7 @@
   import Segmented from '../components/Segmented.svelte';
   import Sheet from '../components/Sheet.svelte';
   import Keycap from '../components/Keycap.svelte';
+  import FKeyVerifyCard from '../components/FKeyVerifyCard.svelte';
   import Icon from '../icons/Icon.svelte';
   import ConflictHowtoModal from './onboarding/ConflictHowtoModal.svelte';
   import { describeSettingChange } from '../models/settingsMeta.js';
@@ -17,12 +18,14 @@
    * S05 설정 · 일반 화면(F07 · R2-ONB-6 · R2-FIX-1, 13).
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
+   *   onTestingChange?: (testing: boolean) => void,
    *   onNavigateTab?: (tab: 'shortcuts' | 'capture' | 'draw' | 'general' | 'help' | 'info') => void,
    *   onOpenFirstRun?: () => void,
    * }}
    */
   let {
     client,
+    onTestingChange = undefined,
     onNavigateTab = undefined,
     onOpenFirstRun = undefined,
   } = $props();
@@ -37,6 +40,9 @@
   let checkingUpdate = $state(false);
   let includeShortcutsInDiag = $state(true);
   let bundlingDiag = $state(false);
+  let fkeyPanelOpen = $state(false);
+  let fkeyStartNonce = $state(0);
+  let fkeyCancelNonce = $state(0);
 
   async function handleExportDiagnostics() {
     if (bundlingDiag || typeof client?.exportDiagnostics !== 'function') return;
@@ -345,6 +351,61 @@
                 {micItem.status === 'ask' ? t('general.checkup.micRequestBtn') : t('general.checkup.openBtn')}
               </button>
             </Row>
+          </div>
+        {/if}
+
+        {#if checkup.fkey?.visible}
+          {@const fkeyItem = checkup.fkey}
+          <div data-setting-id="general.checkup.fkey">
+            <Row
+              label={t('general.checkup.fkeyLabel')}
+              sub={fkeyItem.status === 'ok'
+                ? t('general.checkup.fkeyOk')
+                : fkeyItem.fkeyStatus === 'macMediaDefault'
+                  ? t('general.checkup.fkeyMacMedia')
+                  : fkeyItem.fkeyStatus === 'macThirdPartyUnverified'
+                    ? fkeyItem.isLogitech
+                      ? t('general.checkup.fkeyLogitech')
+                      : t('general.checkup.fkeyThirdParty')
+                    : t('general.checkup.fkeyUnknown')}
+              status={fkeyItem.status === 'ok' ? 'ok' : fkeyItem.status === 'attn' ? 'attn' : ''}
+            >
+              <button
+                type="button"
+                class="ink-sec-btn ink-focus"
+                onclick={() => {
+                  if (!fkeyPanelOpen) {
+                    fkeyPanelOpen = true;
+                    fkeyStartNonce += 1;
+                  } else {
+                    fkeyCancelNonce += 1;
+                    fkeyPanelOpen = false;
+                  }
+                }}
+              >
+                {t('general.checkup.fkeyTestBtn')}
+              </button>
+            </Row>
+            {#if fkeyPanelOpen}
+              <div class="ink-checkup-fkey-panel">
+                <FKeyVerifyCard
+                  {client}
+                  keyboard={state?.keyboard}
+                  shortcuts={state?.shortcuts ?? []}
+                  {platform}
+                  compact={true}
+                  dismissible={true}
+                  delegateCapture={Boolean(onTestingChange)}
+                  cancelNonce={fkeyCancelNonce}
+                  startNonce={fkeyStartNonce}
+                  onDismiss={() => {
+                    fkeyCancelNonce += 1;
+                    fkeyPanelOpen = false;
+                  }}
+                  onTestingChange={(v) => onTestingChange?.(v)}
+                />
+              </div>
+            {/if}
           </div>
         {/if}
       </Group>
@@ -725,6 +786,10 @@
 
   .ink-checkup-summary[data-ok='true'] {
     color: var(--ink-ok);
+  }
+
+  .ink-checkup-fkey-panel {
+    padding: 0 12px 10px;
   }
 
   .ink-inline-actions {

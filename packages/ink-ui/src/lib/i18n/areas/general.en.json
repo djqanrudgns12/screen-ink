@@ -89,5 +89,12 @@
   "general.checkup.micOff": "Off · turn it on in settings to record your voice",
   "general.checkup.micOff~mac": "Off · turn on Shookshok in System Settings › Microphone",
   "general.checkup.micOff~win": "Off · turn it on in Windows Settings › Privacy › Microphone",
-  "general.checkup.micRequestBtn": "Allow"
+  "general.checkup.micRequestBtn": "Allow",
+  "general.checkup.fkeyLabel": "Function keys (F1–F3)",
+  "general.checkup.fkeyOk": "Verified · works directly without fn",
+  "general.checkup.fkeyMacMedia": "Standard F-keys off · hold fn or enable in settings",
+  "general.checkup.fkeyThirdParty": "External keyboard detected · test if F1 works without fn",
+  "general.checkup.fkeyLogitech": "Logitech keyboard detected · test if F1 works without fn",
+  "general.checkup.fkeyUnknown": "Not tested yet · press to verify",
+  "general.checkup.fkeyTestBtn": "Test"
 }

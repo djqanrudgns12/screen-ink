@@ -62,6 +62,7 @@
   let activeTab = $state('shortcuts');
   let state = $state(null);
   let isRecordingShortcut = $state(false);
+  let isTestingFkey = $state(false);
   let firstRunOpen = $state(false);
   let lastFirstRunNonce = 0;
   let noticesDismissed = $state(false);
@@ -167,7 +168,7 @@
   });
 
   $effect(() => {
-    const on = isRecordingShortcut;
+    const on = isRecordingShortcut || isTestingFkey;
     void client?.shortcutCapture?.(on);
   });
   $effect(() => () => {
@@ -241,6 +242,7 @@
   function switchTab(tabId) {
     activeTab = tabId;
     isRecordingShortcut = false;
+    isTestingFkey = false;
     if (tabId !== 'help') helpInitialGuide = null;
   }
 
@@ -374,7 +376,7 @@
   }
 
   function handleWindowKeydown(e) {
-    if (e.defaultPrevented || isRecordingShortcut || firstRunOpen) return;
+    if (e.defaultPrevented || isRecordingShortcut || isTestingFkey || firstRunOpen) return;
     if (typeof document !== 'undefined' && document.querySelector('[data-dialog-content]')) {
       return;
     }
@@ -731,7 +733,11 @@
     {/if}
 
     {#if activeTab === 'shortcuts'}
-      <ShortcutsPage {client} onRecordingChange={(v) => (isRecordingShortcut = v)} />
+      <ShortcutsPage
+        {client}
+        onRecordingChange={(v) => (isRecordingShortcut = v)}
+        onTestingChange={(v) => (isTestingFkey = v)}
+      />
     {:else if activeTab === 'capture'}
       <CapturePage {client} />
     {:else if activeTab === 'draw'}
@@ -739,6 +745,7 @@
     {:else if activeTab === 'general'}
       <GeneralPage
         {client}
+        onTestingChange={(v) => (isTestingFkey = v)}
         onNavigateTab={(tabId) => switchTab(tabId)}
         onOpenFirstRun={() => {
           firstRunOpen = true;
@@ -793,6 +800,7 @@
   <FirstRunSheet
     {client}
     bind:open={firstRunOpen}
+    onTestingChange={(v) => (isTestingFkey = v)}
     onClose={handleFirstRunClose}
     onChangeShortcuts={handleFirstRunShortcuts}
   />

@@ -150,6 +150,7 @@
   "meta.setting.general.autostart": "Start at login",
   "meta.setting.general.lang": "Language",
   "meta.setting.general.theme": "Theme",
+  "meta.setting.keyboard.fkeyVerified": "Function key check",
   "meta.setting.output.folder": "Save folder",
   "meta.setting.output.template": "File name",
   "meta.setting.record.fps": "Frame rate",

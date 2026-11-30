@@ -481,12 +481,175 @@ pub fn catalog() -> &'static Catalog {
 }
 
 /// 판정에 필요한 이 PC의 사실 — 어댑터가 채운다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyboardVendor {
+    Apple,
+    Logitech,
+    Keychron,
+    Other,
+}
+
+impl KeyboardVendor {
+    /// USB-IF / Bluetooth SIG Vendor ID → 제조사 분류.
+    /// Apple: `0x05AC`(USB-IF) + `0x004C`(Bluetooth SIG — Magic Keyboard 등).
+    pub fn from_vid(vid: u16) -> Option<Self> {
+        match vid {
+            0 => None,
+            0x05AC | 0x004C => Some(Self::Apple),
+            0x046D => Some(Self::Logitech),
+            0x3434 => Some(Self::Keychron),
+            _ => Some(Self::Other),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct KeyboardDevice {
+    pub vid: u16,
+    pub pid: u16,
+    pub built_in: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FKeyStatus {
+    /// fn 없이 표준 F키 동작 확정(실기 검증 통과 또는 macOS fnState=true + Apple 키보드 단독).
+    StandardConfirmed,
+    /// macOS fnState=false (미디어·밝기·음량 키 기본).
+    MacMediaDefault,
+    /// macOS fnState=true이지만 로지텍 등 서드파티 키보드 연결·미검증.
+    MacThirdPartyUnverified,
+    /// Windows 등 OS가 Fn Lock을 알 수 없고 미검증.
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardEnv {
+    pub mac_fn_state: Option<bool>,
+    pub has_apple: bool,
+    pub has_third_party: bool,
+    pub vendor_hint: Option<KeyboardVendor>,
+    pub logi_options_running: bool,
+    pub logi_options_installed: bool,
+    pub karabiner_running: bool,
+    pub fingerprint: String,
+}
+
+impl KeyboardEnv {
+    /// OS 어댑터가 수집한 장치·설정·실행 앱 목록으로부터 순수하게 키보드 환경과 결정적 지문을 만든다.
+    pub fn from_scan(
+        platform: Platform,
+        mac_fn_state: Option<bool>,
+        devices: &[KeyboardDevice],
+        running_apps: &[String],
+        logi_options_installed: bool,
+    ) -> Self {
+        let mut sorted: Vec<KeyboardDevice> = devices.to_vec();
+        sorted.sort_by_key(|d| (d.vid, d.pid, d.built_in));
+        sorted.dedup();
+
+        let mut has_apple = false;
+        let mut has_third_party = false;
+        let mut vendor_hint: Option<KeyboardVendor> = None;
+        let mut dev_tokens: Vec<String> = Vec::new();
+
+        for d in &sorted {
+            let is_apple = (platform == Platform::Mac && d.built_in) || matches!(d.vid, 0x05AC | 0x004C);
+            let is_virtual = !d.built_in && d.vid == 0 && d.pid == 0;
+            if is_virtual {
+                continue;
+            }
+            if is_apple {
+                has_apple = true;
+            } else if d.vid != 0 || d.pid != 0 {
+                has_third_party = true;
+                if let Some(v) = KeyboardVendor::from_vid(d.vid) {
+                    vendor_hint = match (vendor_hint, v) {
+                        (Some(KeyboardVendor::Logitech), _) | (_, KeyboardVendor::Logitech) => Some(KeyboardVendor::Logitech),
+                        (Some(KeyboardVendor::Keychron), _) | (_, KeyboardVendor::Keychron) => Some(KeyboardVendor::Keychron),
+                        (Some(existing), _) => Some(existing),
+                        (None, v) => Some(v),
+                    };
+                }
+            }
+
+            if d.vid != 0 || d.pid != 0 {
+                dev_tokens.push(format!("{:04x}:{:04x}", d.vid, d.pid));
+            } else if d.built_in {
+                dev_tokens.push("builtin".into());
+            }
+        }
+
+        dev_tokens.sort();
+        dev_tokens.dedup();
+        dev_tokens.truncate(6);
+        let dev_part = if dev_tokens.is_empty() { "none".into() } else { dev_tokens.join(",") };
+        let fn_part = match mac_fn_state {
+            Some(true) => "1",
+            Some(false) => "0",
+            None => "u",
+        };
+        let fingerprint = format!("{}|fn={}|dev={}", platform.as_str(), fn_part, dev_part);
+
+        let lower_apps: Vec<String> = running_apps.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let logi_options_running = lower_apps.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "logioptionsplus"
+                    | "logioptionsplus_agent"
+                    | "logioptionsplus.exe"
+                    | "logioptionsplus_agent.exe"
+                    | "logioptions"
+                    | "logioptions.exe"
+                    | "logioptionsmgr"
+                    | "logioptionsmgr.exe"
+            )
+        });
+        let karabiner_running = lower_apps.iter().any(|a| matches!(a.as_str(), "karabiner_grabber" | "karabiner-elements"));
+
+        Self {
+            mac_fn_state,
+            has_apple,
+            has_third_party,
+            vendor_hint,
+            logi_options_running,
+            logi_options_installed,
+            karabiner_running,
+            fingerprint,
+        }
+    }
+}
+
+/// 키보드 환경과 실기 검증 지문을 바탕으로 현재 F키 상태를 판정한다.
+pub fn resolve_fkey_status(platform: Platform, env: &KeyboardEnv, verified_fingerprint: &str) -> FKeyStatus {
+    if !verified_fingerprint.is_empty() && !env.fingerprint.is_empty() && verified_fingerprint == env.fingerprint {
+        return FKeyStatus::StandardConfirmed;
+    }
+    match platform {
+        Platform::Win => FKeyStatus::Unknown,
+        Platform::Mac => match env.mac_fn_state {
+            Some(true) if !env.has_third_party => FKeyStatus::StandardConfirmed,
+            Some(true) => FKeyStatus::MacThirdPartyUnverified,
+            _ => FKeyStatus::MacMediaDefault,
+        },
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     /// 대체 앱을 계속 쓰는지(keepKey → bool). 실행 중이면 true.
     pub keep: BTreeMap<String, bool>,
     /// 설정 파일 등에서 직접 읽은, 지금 실제로 잡혀 있는 다른 앱의 전역 키.
     pub live: Vec<LiveBinding>,
+    /// 현재 F키 동작 상태(환경 감지 + 실기 검증).
+    #[serde(default)]
+    pub fkey_status: FKeyStatus,
+    /// 서드파티 키보드 제조사 힌트.
+    #[serde(default)]
+    pub keyboard_vendor: Option<KeyboardVendor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,7 +803,12 @@ impl Catalog {
 
     /// 대체 앱 기본 정책(선택기 `DEFAULT_KEEP`).
     pub fn default_environment(&self) -> Environment {
-        Environment { keep: self.rules.default_keep.clone(), live: Vec::new() }
+        Environment {
+            keep: self.rules.default_keep.clone(),
+            live: Vec::new(),
+            fkey_status: FKeyStatus::Unknown,
+            keyboard_vendor: None,
+        }
     }
 
     /// 확정본 v1 기본 키(없으면 빈 값).
@@ -701,7 +869,20 @@ impl Catalog {
                 items.push(issue(Level::Block, &src_rule, tr(lang, "shortcut.rule.shiftPlainGlobal")));
             }
             if p == Platform::Mac && is_fkey(&key) {
-                items.push(issue(Level::Warn, &src_rule, tr(lang, "shortcut.rule.macFkey")));
+                match env.fkey_status {
+                    FKeyStatus::StandardConfirmed => {}
+                    FKeyStatus::MacThirdPartyUnverified => {
+                        let msg_key = if env.keyboard_vendor == Some(KeyboardVendor::Logitech) {
+                            "shortcut.rule.macFkeyLogitech"
+                        } else {
+                            "shortcut.rule.macFkeyThirdParty"
+                        };
+                        items.push(issue(Level::Warn, &src_rule, tr(lang, msg_key)));
+                    }
+                    FKeyStatus::MacMediaDefault | FKeyStatus::Unknown => {
+                        items.push(issue(Level::Warn, &src_rule, tr(lang, "shortcut.rule.macFkey")));
+                    }
+                }
             }
         }
 
@@ -710,6 +891,16 @@ impl Catalog {
                 let (lv, owner) = self.source_level(h, env, lang);
                 // 모드 안 키는 그 화면이 떠 있을 때만 쓰므로 다른 앱 기능과는 겹쳐도 된다 — 운영체제 예약만 본다.
                 if !global && (!self.rules.mode_check_sources.contains(&h.src) || lv != Level::Block) {
+                    continue;
+                }
+                // 카탈로그의 mac `F1~12` 정적 경고는 `StandardConfirmed`(해제)·`MacThirdPartyUnverified`(이중 경고 방지) 시 건너뛴다.
+                if p == Platform::Mac
+                    && h.src == "mac"
+                    && mods.is_empty()
+                    && is_fkey(&key)
+                    && h.level == Some(Level::Warn)
+                    && matches!(env.fkey_status, FKeyStatus::StandardConfirmed | FKeyStatus::MacThirdPartyUnverified)
+                {
                     continue;
                 }
                 let label = self.source_label(&h.src, lang);
@@ -1095,5 +1286,131 @@ mod tests {
         assert_eq!(fallback.slot_label("draw", Lang::En).as_deref(), Some("판서"));
         let fb = fallback.analyze_for(s, Platform::Win, "Win+Shift+S", &assigned, &env_default(), Lang::En);
         assert_eq!(fb.top().unwrap().what, "Windows 영역 캡처");
+    }
+
+    #[test]
+    fn 키보드_환경_스캔과_지문_생성_규칙() {
+        // 1) Apple 내장 + Bluetooth Magic Keyboard(0x004C)
+        let apple_env = KeyboardEnv::from_scan(
+            Platform::Mac,
+            Some(true),
+            &[
+                KeyboardDevice { vid: 0, pid: 0, built_in: true },
+                KeyboardDevice { vid: 0x004C, pid: 0x026C, built_in: false },
+                // 가상 장치는 무시
+                KeyboardDevice { vid: 0, pid: 0, built_in: false },
+            ],
+            &["logioptionsplus".into()], // 로지텍 마우스만 쓰는 경우 오탐 금지
+            true,
+        );
+        assert!(apple_env.has_apple);
+        assert!(!apple_env.has_third_party);
+        assert_eq!(apple_env.vendor_hint, None);
+        assert!(apple_env.logi_options_running);
+        assert_eq!(apple_env.fingerprint, "mac|fn=1|dev=004c:026c,builtin");
+
+        // 2) Logitech Bolt + 중복 인터페이스 병합
+        let logi_env = KeyboardEnv::from_scan(
+            Platform::Mac,
+            Some(true),
+            &[
+                KeyboardDevice { vid: 0x046D, pid: 0xC548, built_in: false },
+                KeyboardDevice { vid: 0x046D, pid: 0xC548, built_in: false },
+            ],
+            &["logioptionsplus_agent".into()],
+            true,
+        );
+        assert!(!logi_env.has_apple);
+        assert!(logi_env.has_third_party);
+        assert_eq!(logi_env.vendor_hint, Some(KeyboardVendor::Logitech));
+        assert!(logi_env.logi_options_running);
+        assert_eq!(logi_env.fingerprint, "mac|fn=1|dev=046d:c548");
+
+        // 3) Windows 내장 ACPI 키보드만 있을 때
+        let win_builtin = KeyboardEnv::from_scan(
+            Platform::Win,
+            None,
+            &[KeyboardDevice { vid: 0, pid: 0, built_in: true }],
+            &[],
+            false,
+        );
+        assert!(!win_builtin.has_apple);
+        assert!(!win_builtin.has_third_party);
+        assert_eq!(win_builtin.fingerprint, "win|fn=u|dev=builtin");
+
+        // 4) Windows + Keychron(0x3434)
+        let win_kc = KeyboardEnv::from_scan(
+            Platform::Win,
+            None,
+            &[
+                KeyboardDevice { vid: 0, pid: 0, built_in: true },
+                KeyboardDevice { vid: 0x3434, pid: 0x0101, built_in: false },
+            ],
+            &[],
+            false,
+        );
+        assert!(win_kc.has_third_party);
+        assert_eq!(win_kc.vendor_hint, Some(KeyboardVendor::Keychron));
+        assert_eq!(win_kc.fingerprint, "win|fn=u|dev=3434:0101,builtin");
+    }
+
+    #[test]
+    fn f키_상태_판정_6가지_시나리오() {
+        let mac_apple_on = KeyboardEnv::from_scan(Platform::Mac, Some(true), &[KeyboardDevice { vid: 0, pid: 0, built_in: true }], &[], false);
+        assert_eq!(resolve_fkey_status(Platform::Mac, &mac_apple_on, ""), FKeyStatus::StandardConfirmed);
+
+        let mac_apple_off = KeyboardEnv::from_scan(Platform::Mac, Some(false), &[KeyboardDevice { vid: 0, pid: 0, built_in: true }], &[], false);
+        assert_eq!(resolve_fkey_status(Platform::Mac, &mac_apple_off, ""), FKeyStatus::MacMediaDefault);
+
+        let mac_logi_on = KeyboardEnv::from_scan(Platform::Mac, Some(true), &[KeyboardDevice { vid: 0x046D, pid: 0xC548, built_in: false }], &[], true);
+        assert_eq!(resolve_fkey_status(Platform::Mac, &mac_logi_on, ""), FKeyStatus::MacThirdPartyUnverified);
+        assert_eq!(resolve_fkey_status(Platform::Mac, &mac_logi_on, &mac_logi_on.fingerprint), FKeyStatus::StandardConfirmed);
+
+        let mac_logi_off = KeyboardEnv::from_scan(Platform::Mac, Some(false), &[KeyboardDevice { vid: 0x046D, pid: 0xC548, built_in: false }], &[], true);
+        assert_eq!(resolve_fkey_status(Platform::Mac, &mac_logi_off, &mac_logi_on.fingerprint), FKeyStatus::MacMediaDefault);
+        assert_eq!(resolve_fkey_status(Platform::Mac, &mac_logi_off, &mac_logi_off.fingerprint), FKeyStatus::StandardConfirmed);
+
+        let win_logi = KeyboardEnv::from_scan(Platform::Win, None, &[KeyboardDevice { vid: 0x046D, pid: 0xC548, built_in: false }], &[], true);
+        assert_eq!(resolve_fkey_status(Platform::Win, &win_logi, ""), FKeyStatus::Unknown);
+        assert_eq!(resolve_fkey_status(Platform::Win, &win_logi, &win_logi.fingerprint), FKeyStatus::StandardConfirmed);
+    }
+
+    #[test]
+    fn mac_f키_판정과_추천_후보가_상태에_따라_바뀐다() {
+        let c = catalog();
+        let assigned = c.defaults(Platform::Mac);
+
+        // 1) StandardConfirmed: F1·F2·F3·Shift+F1·Option+F1 모두 Ok, Cmd+F1은 여전히 Block
+        let mut ok_env = env_default();
+        ok_env.fkey_status = FKeyStatus::StandardConfirmed;
+        for id in ["region", "window", "record", "last", "delay"] {
+            let slot = c.slot(id).unwrap();
+            let a = c.analyze(slot, Platform::Mac, &assigned[id], &assigned, &ok_env);
+            assert_eq!(a.level, Level::Ok, "{id}: {:?}", a.items);
+        }
+        let cmd_f1 = c.analyze(c.slot("active").unwrap(), Platform::Mac, "Cmd+F1", &assigned, &ok_env);
+        assert_eq!(cmd_f1.level, Level::Block);
+
+        // suggestions()에 F키 후보가 Level::Ok로 포함되어야 한다
+        let mut alt_assigned = assigned.clone();
+        alt_assigned.insert("region".into(), "Option+Q".into());
+        let sugs = c.suggestions(c.slot("active").unwrap(), Platform::Mac, &alt_assigned, &ok_env, &BTreeSet::new(), 12);
+        assert!(sugs.iter().any(|s| s.combo == "Option+F4" || s.combo == "F6"), "{sugs:?}");
+
+        // 2) MacThirdPartyUnverified: 로지텍 안내 1건만(이중 경고 없음)
+        let mut logi_env = env_default();
+        logi_env.fkey_status = FKeyStatus::MacThirdPartyUnverified;
+        logi_env.keyboard_vendor = Some(KeyboardVendor::Logitech);
+        let a_logi = c.analyze(c.slot("region").unwrap(), Platform::Mac, "F1", &assigned, &logi_env);
+        assert_eq!(a_logi.level, Level::Warn);
+        assert_eq!(a_logi.items.len(), 1, "{:?}", a_logi.items);
+        assert!(a_logi.items[0].what.contains("로지텍"), "{:?}", a_logi.items[0]);
+
+        // 3) MacMediaDefault: 기존 fn 경고 유지
+        let mut media_env = env_default();
+        media_env.fkey_status = FKeyStatus::MacMediaDefault;
+        let a_media = c.analyze(c.slot("region").unwrap(), Platform::Mac, "F1", &assigned, &media_env);
+        assert_eq!(a_media.level, Level::Warn);
+        assert!(!a_media.items.is_empty());
     }
 }

@@ -60,6 +60,10 @@ pub trait SystemProbe: Send {
     fn permissions(&self) -> Option<(bool, bool)> {
         None
     }
+    /// 연결된 키보드와 macOS 표준 기능 키 설정(읽기 전용, 추가 권한 없음).
+    fn keyboard_env(&self) -> ink_domain::shortcuts::KeyboardEnv {
+        ink_domain::shortcuts::KeyboardEnv::default()
+    }
 }
 
 /// 모니터별 정지 이미지 한 장. `bgra` = 헤더 없는 BGRA(위→아래, 물리 px). 여러 곳(정지 화면 창·

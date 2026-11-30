@@ -44,6 +44,7 @@ export const SETTING_LABEL_KEYS = {
   'general.theme': 'meta.setting.general.theme',
   'general.lang': 'meta.setting.general.lang',
   'general.autostart': 'meta.setting.general.autostart',
+  'keyboard.fkeyVerified': 'meta.setting.keyboard.fkeyVerified',
   'update.auto': 'updateUi.autoLabel',
   'update.snooze': 'integ.setting.update.snooze',
   'topmost.border': 'meta.setting.topmost.border',
@@ -162,6 +163,9 @@ export function formatSettingValue(path, value, lang = 'ko') {
   if (path === 'topmost.border') return Number(value) === 0 ? translate(lang, 'common.off') : `${value}px`;
   if (path === 'capture.excluded') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
+  }
+  if (path === 'keyboard.fkeyVerified') {
+    return value ? translate(lang, 'common.on') : translate(lang, 'common.off');
   }
   const key = VALUE_KEY_MAPS[path]?.[String(value)];
   if (key) return translate(lang, key);

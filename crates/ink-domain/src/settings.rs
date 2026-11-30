@@ -106,6 +106,8 @@ fn fields() -> &'static [Field] {
             // 맥 권한이 전에 있었는지(M10 — 업데이트 뒤 권한 풀림 감지, 숨은 값)
             f("mac.hadScreenPerm", Bool, json!(false)),
             f("mac.hadAxPerm", Bool, json!(false)),
+            // 기능 키(F1~F12) 실기 검증을 통과한 키보드 구성 지문(숨은 값)
+            f("keyboard.fkeyVerified", Text(128), json!("")),
         ]
     })
 }
@@ -712,5 +714,19 @@ mod tests {
         assert_eq!(w_en, vec!["Invalid settings · started with defaults"]);
         assert_eq!(LoadError::NotSettings.message(Lang::En), "Not a ShookShok settings file");
         assert_eq!(LoadError::NewerSchema(4).message(Lang::En), "Read-only: from newer v4");
+    }
+
+    #[test]
+    fn 기능_키_검증_지문_설정_저장_왕복과_길이_검증() {
+        let mut s = Settings::defaults(Platform::Mac);
+        assert_eq!(s.str("keyboard.fkeyVerified"), "");
+        assert!(s.set("keyboard.fkeyVerified", &json!("mac|fn=1|dev=046d:c548")).is_ok());
+        assert_eq!(s.str("keyboard.fkeyVerified"), "mac|fn=1|dev=046d:c548");
+        assert!(s.set("keyboard.fkeyVerified", &json!("x".repeat(129))).is_err());
+        assert!(s.set("keyboard.fkeyVerified", &json!("bad\nline")).is_err());
+
+        let (back, w) = Settings::from_data(&migrate(&export_file(&s)).unwrap(), Platform::Mac);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(back.str("keyboard.fkeyVerified"), "mac|fn=1|dev=046d:c548");
     }
 }

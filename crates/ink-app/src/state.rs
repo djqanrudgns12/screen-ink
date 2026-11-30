@@ -108,6 +108,26 @@ pub struct InkState {
     /// 녹화 마이크 권한(맥·Windows 공통). 녹화기가 마이크를 못 쓰는 OS·판이면 `Unsupported`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub microphone: Option<MicStatus>,
+    /// 키보드·기능 키(F1~F12) 동작 상태 및 제조사 힌트
+    pub keyboard: KeyboardState,
+}
+
+/// 키보드·기능 키(F1~F12) 환경 및 검증 상태.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardState {
+    pub fkey_status: ink_domain::shortcuts::FKeyStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_fn_state: Option<bool>,
+    pub has_apple: bool,
+    pub has_third_party: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_hint: Option<ink_domain::shortcuts::KeyboardVendor>,
+    pub logi_options_running: bool,
+    pub logi_options_installed: bool,
+    pub karabiner_running: bool,
+    pub verified: bool,
+    pub fingerprint: String,
 }
 
 /// 녹화 마이크 권한 상태 — 설정 › 일반 › 권한 점검의 마이크 줄.

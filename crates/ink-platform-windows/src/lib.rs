@@ -6,6 +6,7 @@
 compile_error!("store-build and exe-updater cannot be enabled together");
 
 pub mod powertoys;
+pub mod keyboard;
 // 창 외곽·테마·동적 프레임 배치는 순수 판정을 모든 OS에서 시험하고, Win32 DWM·레지스트리는 모듈 안에서 cfg(windows)
 pub mod chrome;
 #[cfg(windows)]
@@ -101,6 +102,17 @@ impl SystemProbe for WindowsProbe {
         #[cfg(not(windows))]
         {
             None
+        }
+    }
+
+    fn keyboard_env(&self) -> ink_domain::shortcuts::KeyboardEnv {
+        #[cfg(windows)]
+        {
+            keyboard::probe(&self.running_apps())
+        }
+        #[cfg(not(windows))]
+        {
+            ink_domain::shortcuts::KeyboardEnv::default()
         }
     }
 }

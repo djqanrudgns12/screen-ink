@@ -326,3 +326,26 @@ test('기본 8개 조합({win,mac}×{ko,en}×{A4,US Letter}) 모두 1쪽에 수�
   const doc = await withTimeout(PDFDocument.load(bytes), 15000, 'PDFDocument.load(custom-unified)');
   assert.equal(doc.getPageCount(), 1);
 });
+
+test('macOS에서 표준 기능 키가 확정되면 PDF 하단 fn 주의 팁을 일반 팁으로 바꾼다', () => {
+  const macShortcuts = buildShortcutsFromDefaults('mac');
+  const unconfirmed = buildShortcutSheetModel({
+    shortcuts: macShortcuts,
+    lang: 'ko',
+    os: 'macos',
+    date: '2026-11-30',
+    version: '1.0.0',
+    fkeyStandardConfirmed: false,
+  });
+  assert.ok(unconfirmed.pages[0].tip?.includes('fn과 함께'), unconfirmed.pages[0].tip);
+
+  const confirmed = buildShortcutSheetModel({
+    shortcuts: macShortcuts,
+    lang: 'ko',
+    os: 'macos',
+    date: '2026-11-30',
+    version: '1.0.0',
+    fkeyStandardConfirmed: true,
+  });
+  assert.equal(confirmed.pages[0].tip?.includes('fn과 함께'), false, confirmed.pages[0].tip);
+});

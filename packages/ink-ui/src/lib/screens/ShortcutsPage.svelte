@@ -8,8 +8,10 @@
   import Row from '../components/Row.svelte';
   import Keycap from '../components/Keycap.svelte';
   import ShortcutPresetPicker from '../components/ShortcutPresetPicker.svelte';
+  import FKeyVerifyCard from '../components/FKeyVerifyCard.svelte';
   import Icon from '../icons/Icon.svelte';
   import { eventToCombo, isClearOnly, isEscapeOnly } from '../models/keyCombo.js';
+  import { getFKeyGuidance } from '../models/fkeyVerify.js';
   import { formatConflictBanner, getShortcutRowDisplay } from '../models/shortcutDisplay.js';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
   import { exportShortcutSheetPdf } from '../pdf/download.js';
@@ -29,13 +31,19 @@
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   onRecordingChange?: (recording: boolean) => void,
+   *   onTestingChange?: (testing: boolean) => void,
    * }}
    */
-  let { client, onRecordingChange = undefined } = $props();
+  let { client, onRecordingChange = undefined, onTestingChange = undefined } = $props();
 
   let state = $state(null);
   let scopeTab = $state('global');
   let recordingId = $state(null);
+  let testingFkey = $state(false);
+  let fkeyCancelNonce = $state(0);
+  let fkeyDismissed = $state(false);
+  let fkeyCardSession = $state(false);
+  let lastFingerprint = $state('');
   let shakingId = $state(null);
   let feedbackById = $state({});
   let exportingPdf = $state(false);
@@ -60,11 +68,40 @@
   });
 
   $effect(() => {
+    const fp = state?.keyboard?.fingerprint ?? '';
+    if (fp && fp !== lastFingerprint) {
+      if (lastFingerprint) {
+        fkeyDismissed = false;
+        fkeyCardSession = false;
+      }
+      lastFingerprint = fp;
+    }
+  });
+
+  $effect(() => {
     onRecordingChange?.(recordingId !== null);
   });
 
+  $effect(() => {
+    onTestingChange?.(testingFkey);
+  });
+
+  function refreshKeyboardEnv() {
+    void client?.run?.('perm.refresh');
+  }
+
+  function handleWindowVisibilityChange() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      refreshKeyboardEnv();
+    }
+  }
+
   let platform = $derived(state?.platform ?? 'windows');
   let shortcuts = $derived(state?.shortcuts ?? []);
+  let fkeyGuidance = $derived(getFKeyGuidance(state?.keyboard, platform, shortcuts));
+  let showFkeyCard = $derived(
+    scopeTab === 'global' && !fkeyDismissed && (fkeyGuidance.shouldPrompt || testingFkey || fkeyCardSession),
+  );
   let globalRows = $derived(shortcuts.filter((s) => s.scope === 'global'));
   let inAppRows = $derived(shortcuts.filter((s) => s.scope !== 'global'));
   let visibleGroups = $derived(
@@ -103,6 +140,7 @@
         lang: locale.lang,
         os: platform,
         version: state?.version,
+        fkeyStandardConfirmed: state?.keyboard?.fkeyStatus === 'standardConfirmed',
       });
     } finally {
       exportingPdf = false;
@@ -110,6 +148,7 @@
   }
 
   function startRecording(id) {
+    fkeyCancelNonce += 1;
     if (recordingId === id) {
       recordingId = null;
       return;
@@ -182,7 +221,11 @@
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window
+  onkeydown={handleWindowKeydown}
+  onfocus={refreshKeyboardEnv}
+  onvisibilitychange={handleWindowVisibilityChange}
+/>
 
 <div class="ink-page">
   <header class="ink-page-head" data-tauri-drag-region>
@@ -196,7 +239,14 @@
       <Icon name="save" size={14} />
       <span>{exportingPdf ? t('pdf.action.generating') : t('pdf.action.download')}</span>
     </button>
-    <Tabs.Root value={scopeTab} onValueChange={(v) => { scopeTab = v; recordingId = null; }}>
+    <Tabs.Root
+      value={scopeTab}
+      onValueChange={(v) => {
+        scopeTab = v;
+        recordingId = null;
+        fkeyCancelNonce += 1;
+      }}
+    >
       <Tabs.List aria-label={t('shortcuts.scope.aria')} class="ink-scope-tabs">
         <Tabs.Trigger value="global" class="ink-scope-tab ink-focus">
           <span>{t('shortcuts.scope.global')}</span>
@@ -221,6 +271,32 @@
         onPrimary={() => (conflicts.app ? client.run('snipaste.howto') : focusFirstConflict())}
         secondaryLabel={conflicts.app ? t('shortcuts.conflict.change') : ''}
         onSecondary={conflicts.app ? focusFirstConflict : undefined}
+      />
+    {/if}
+
+    {#if showFkeyCard}
+      <FKeyVerifyCard
+        {client}
+        keyboard={state?.keyboard}
+        {shortcuts}
+        {platform}
+        dismissible={true}
+        delegateCapture={Boolean(onTestingChange)}
+        cancelNonce={fkeyCancelNonce}
+        onDismiss={() => {
+          fkeyDismissed = true;
+          fkeyCardSession = false;
+        }}
+        onTestingChange={(v) => {
+          testingFkey = v;
+          if (v) {
+            recordingId = null;
+            fkeyCardSession = true;
+          }
+        }}
+        onPresetApplied={() => {
+          fkeyCardSession = true;
+        }}
       />
     {/if}
 

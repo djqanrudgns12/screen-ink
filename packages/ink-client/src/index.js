@@ -24,6 +24,21 @@
  * @property {string} [app]         원인이 대체 앱 하나면 그 이름 → "끄는 법" 먼저
  * @property {string[]} combos
  *
+ * @typedef {'standardConfirmed'|'macMediaDefault'|'macThirdPartyUnverified'|'unknown'} FKeyStatus
+ * @typedef {'apple'|'logitech'|'keychron'|'other'} KeyboardVendor
+ *
+ * @typedef {Object} KeyboardState
+ * @property {FKeyStatus} fkeyStatus
+ * @property {boolean} [macFnState]
+ * @property {boolean} hasApple
+ * @property {boolean} hasThirdParty
+ * @property {KeyboardVendor} [vendorHint]
+ * @property {boolean} logiOptionsRunning
+ * @property {boolean} logiOptionsInstalled
+ * @property {boolean} karabinerRunning
+ * @property {boolean} verified
+ * @property {string} fingerprint
+ *
  * @typedef {Object} InkState
  * @property {Platform} platform
  * @property {ThemePref} theme
@@ -43,6 +58,8 @@
  * @property {string[]} notices      시작할 때 한 번 알려 줄 문구(손상 복구 등)
  * @property {Mode} [mode]          지금 모드(오버레이 창이 캡처·판서 화면을 고른다)
  * @property {Permissions} [permissions]  맥 화면 기록·손쉬운 사용 권한(M10). Windows는 없음
+ * @property {'granted'|'notDetermined'|'denied'|'unsupported'} [microphone]
+ * @property {KeyboardState} [keyboard]  키보드·기능 키(F1~F12) 동작 상태 및 제조사 힌트
  *
  * @typedef {Object} Permissions
  * @property {boolean} screen          화면 기록(켠 뒤에는 다시 시작해야 true)
@@ -81,7 +98,8 @@
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
  *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
- *   |'pdf.open'|'diag.openFolder'} InkAction
+ *   |'pdf.open'|'diag.openFolder'
+ *   |'fkey.verify'|'fkey.reset'|'fkey.openSettings'|'fkey.openLogi'} InkAction
  *   perm.screen·perm.accessibility = 맥 권한 요청 + 정확한 설정 칸 열기(M10) · app.relaunch = 다시 시작(화면 기록 반영)
  *   draw.acceptSuggestion·draw.undo = 판서 섬 단추([바꾸기]·[되돌리기]) → Rust가 'drawCommand' 이벤트로 오버레이 엔진에
  *   capture.cancel = 오버레이에서 Esc·우클릭(모드 끝, 정지 이미지 버림)

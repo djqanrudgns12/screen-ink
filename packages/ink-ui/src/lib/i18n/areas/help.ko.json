@@ -111,8 +111,8 @@
   "help.shortcuts.s4~mac": "잘못 바꿨을 땐 설정 창에서 ⌘Z로 바로 되돌릴 수 있어요",
   "help.shortcuts.s4~win": "잘못 바꿨을 땐 설정 창에서 Ctrl+Z로 바로 되돌릴 수 있어요",
   "help.shortcuts.t1": "기능 키(F1~F3)는 키보드 설정에 따라 fn과 함께 눌러야 할 수 있어요",
-  "help.shortcuts.t1~mac": "맥북에서는 fn을 함께 눌러야 할 수 있어요 · fn 없이 쓰려면 시스템 설정에서 ‘표준 기능 키’를 켜요",
-  "help.shortcuts.t1~win": "노트북에 따라 Fn 잠금이 켜져 있으면 Fn과 함께 눌러야 해요",
+  "help.shortcuts.t1~mac": "맥북에서는 fn을 함께 눌러야 할 수 있어요 · fn 없이 쓰려면 시스템 설정에서 ‘표준 기능 키’를 켜거나, 로지텍 등 외장 키보드는 Fn+Esc·제조사 앱에서 설정해요",
+  "help.shortcuts.t1~win": "노트북이나 로지텍 등 외장 키보드에서 F키 대신 음량·밝기가 동작하면 Fn+Esc(또는 제조사 앱)로 Fn 잠금을 전환하거나 단축키를 바꿔 보세요",
   "help.shortcuts.t2": "단축키가 다른 앱과 겹치면 주황 점과 추천 키 3개를 바로 보여 줘요",
 
   "help.troubleshoot.title": "문제 해결",

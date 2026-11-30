@@ -111,8 +111,8 @@
   "help.shortcuts.s4~mac": "Press ⌘Z inside Settings to revert your last shortcut change",
   "help.shortcuts.s4~win": "Press Ctrl+Z inside Settings to revert your last shortcut change",
   "help.shortcuts.t1": "Function keys (F1–F3) may require the fn key depending on keyboard settings",
-  "help.shortcuts.t1~mac": "On MacBooks you may need fn+F1 unless standard function keys are enabled in System Settings",
-  "help.shortcuts.t1~win": "On laptops with Fn Lock, press Fn along with F1–F3 if media keys trigger instead",
+  "help.shortcuts.t1~mac": "On MacBooks you may need fn+F1 unless standard function keys are enabled in System Settings (external Logitech keyboards also use Fn+Esc or Logi Options+)",
+  "help.shortcuts.t1~win": "On laptops or Logitech keyboards, if F1–F3 trigger volume/brightness instead, toggle Fn Lock with Fn+Esc (or vendor app) or switch shortcuts",
   "help.shortcuts.t2": "Conflicts show an orange dot and three ready-to-use alternative suggestions",
 
   "help.troubleshoot.title": "Troubleshooting",

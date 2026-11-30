@@ -84,6 +84,7 @@
   "onboarding.keys.fkeyNote": "F keys may require holding fn depending on keyboard settings",
   "onboarding.keys.fkeyNote~mac": "Press F keys with fn · Or enable standard function keys in System Settings",
   "onboarding.keys.fkeyNote~win": "You can customize any key anytime under Change shortcuts",
+  "onboarding.keys.fkeyConfirmed": "F1–F3 work directly without holding fn",
   "onboarding.keys.cheatHint": "Press ? inside any mode for a quick shortcut cheat sheet",
   "onboarding.keys.changeBtn": "Change shortcuts",
 

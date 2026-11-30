@@ -89,5 +89,12 @@
   "general.checkup.micOff": "꺼짐 · 설정에서 켜야 녹화에 목소리가 들어가요",
   "general.checkup.micOff~mac": "꺼짐 · 시스템 설정 › 마이크에서 Shookshok을 켜요",
   "general.checkup.micOff~win": "꺼짐 · Windows 설정 › 개인 정보 › 마이크에서 켜요",
-  "general.checkup.micRequestBtn": "허용 요청"
+  "general.checkup.micRequestBtn": "허용 요청",
+  "general.checkup.fkeyLabel": "기능 키(F1~F3)",
+  "general.checkup.fkeyOk": "확인됨 · fn 없이 바로 작동해요",
+  "general.checkup.fkeyMacMedia": "표준 기능 키 꺼짐 · fn과 함께 누르거나 설정을 켜요",
+  "general.checkup.fkeyThirdParty": "외장 키보드 감지됨 · fn 없이 작동하는지 확인해요",
+  "general.checkup.fkeyLogitech": "로지텍 키보드 감지됨 · fn 없이 작동하는지 확인해요",
+  "general.checkup.fkeyUnknown": "아직 확인 안 함 · 눌러서 바로 점검해요",
+  "general.checkup.fkeyTestBtn": "확인하기"
 }

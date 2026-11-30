@@ -1,6 +1,7 @@
 // 내 단축키 PDF(시안 4 책상 옆 한 장) 순수 레이아웃 모델 — 두 OS·두 언어 동일 구조, 묶음 비분할 2쪽 넘침 지원
 import defaults from '../../../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import { normalizeLang, normalizeOs, translate } from '../i18n/core.js';
+import { hasGlobalFKeys } from '../models/fkeyVerify.js';
 import { SLOT_I18N_KEYS } from '../models/shortcutLabels.js';
 
 export const PAGE_SIZES = {
@@ -264,6 +265,7 @@ function paginateColumns(colSectionsList, availableHeight) {
  *   date?: string,
  *   version?: string,
  *   region?: string,
+ *   fkeyStandardConfirmed?: boolean,
  * }} [options]
  */
 export function buildShortcutSheetModel({
@@ -273,6 +275,7 @@ export function buildShortcutSheetModel({
   date,
   version = '1.0.0',
   region,
+  fkeyStandardConfirmed = false,
 } = {}) {
   const l = normalizeLang(lang);
   const osKey = normalizeOs(os);
@@ -528,7 +531,7 @@ export function buildShortcutSheetModel({
     footerExtras.length > 0 ? `${tr('pdf.footer.extra')}: ${footerExtras.join(' · ')}` : '';
   const metaLine = `${osLabel} · ${dateStr} · ${verStr}`;
 
-  const tipText = tr('pdf.tip');
+  const tipText = fkeyStandardConfirmed || !hasGlobalFKeys(active) ? tr('pdf.tipStandard') : tr('pdf.tip');
   const pages = [
     {
       pageNumber: 1,

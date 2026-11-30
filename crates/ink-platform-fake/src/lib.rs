@@ -5,7 +5,7 @@ use ink_app::{
     StoreError, StoreLocation, SystemProbe, WindowCatalog,
 };
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
-use ink_domain::shortcuts::LiveBinding;
+use ink_domain::shortcuts::{KeyboardEnv, LiveBinding};
 use ink_domain::snapshot::RawWindow;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -52,6 +52,8 @@ pub struct ProbeScene {
     pub foreground: Option<u64>,
     /// 맥 권한 `(화면 기록, 손쉬운 사용)` — None = 권한 개념 없음(Windows)
     pub permissions: Option<(bool, bool)>,
+    /// 키보드·표준 기능 키 환경(None이면 기본값)
+    pub keyboard: Option<KeyboardEnv>,
 }
 
 #[derive(Clone, Default)]
@@ -76,6 +78,10 @@ impl SystemProbe for FakeProbe {
 
     fn permissions(&self) -> Option<(bool, bool)> {
         self.0.lock().unwrap().permissions
+    }
+
+    fn keyboard_env(&self) -> KeyboardEnv {
+        self.0.lock().unwrap().keyboard.clone().unwrap_or_default()
     }
 }
 
@@ -666,6 +672,11 @@ impl FakeWorld {
 
     pub fn running(&self, exe: &[&str]) -> &Self {
         self.probe.0.lock().unwrap().running = exe.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    pub fn keyboard(&self, env: KeyboardEnv) -> &Self {
+        self.probe.0.lock().unwrap().keyboard = Some(env);
         self
     }
 

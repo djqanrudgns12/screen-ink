@@ -23,6 +23,7 @@
   "pdf.tip": "TIP · 설정 › 단축키에서 자주 쓰는 키를 원하는 대로 바꿀 수 있어요",
   "pdf.tip~mac": "TIP · Mac 키보드 설정에 따라 F1–F7 키는 fn과 함께 눌러야 할 수 있어요",
   "pdf.tip~win": "TIP · 설정 › 단축키에서 자주 쓰는 키를 원하는 대로 바꿀 수 있어요",
+  "pdf.tipStandard": "TIP · 설정 › 단축키에서 자주 쓰는 키를 원하는 대로 바꿀 수 있어요",
   "pdf.footer.extra": "보조 기능",
   "pdf.footer.page": "{page} / {total}쪽",
   "pdf.key.drag": "끌기",

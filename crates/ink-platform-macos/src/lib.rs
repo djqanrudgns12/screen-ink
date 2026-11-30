@@ -20,6 +20,8 @@ pub mod fonts;
 #[cfg(target_os = "macos")]
 pub mod freeze;
 #[cfg(target_os = "macos")]
+pub mod keyboard;
+#[cfg(target_os = "macos")]
 pub mod magnifier;
 #[cfg(target_os = "macos")]
 pub mod permissions;
@@ -152,6 +154,10 @@ mod mac {
 
         fn permissions(&self) -> Option<(bool, bool)> {
             Some((crate::permissions::screen(), crate::permissions::accessibility()))
+        }
+
+        fn keyboard_env(&self) -> ink_domain::shortcuts::KeyboardEnv {
+            crate::keyboard::probe(&self.running_apps())
         }
     }
 

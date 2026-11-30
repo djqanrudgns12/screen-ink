@@ -3621,6 +3621,34 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             hide(POPOVER);
             ink_platform_windows::microphone::open_settings()?;
         }
+        ink_app::ACTION_FKEY_VERIFY => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().mark_fkey_verified();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        ink_app::ACTION_FKEY_RESET => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().clear_fkey_verified();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        ink_app::ACTION_FKEY_OPEN_SETTINGS => {
+            #[cfg(target_os = "macos")]
+            ink_platform_macos::keyboard::open_keyboard_settings();
+        }
+        ink_app::ACTION_FKEY_OPEN_LOGI => {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = ink_platform_macos::keyboard::open_logi_options();
+            }
+            #[cfg(windows)]
+            {
+                let _ = ink_platform_windows::keyboard::open_logi_options();
+            }
+        }
         ACTION_RELAUNCH => app.restart(),
         other => {
             hide(POPOVER);

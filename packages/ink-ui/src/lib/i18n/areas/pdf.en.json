@@ -23,6 +23,7 @@
   "pdf.tip": "TIP · Customize any shortcut anytime in Settings › Shortcuts",
   "pdf.tip~mac": "TIP · Depending on macOS keyboard settings, F1–F7 may require holding fn",
   "pdf.tip~win": "TIP · Customize any shortcut anytime in Settings › Shortcuts",
+  "pdf.tipStandard": "TIP · Customize any shortcut anytime in Settings › Shortcuts",
   "pdf.footer.extra": "More",
   "pdf.footer.page": "Page {page} of {total}",
   "pdf.key.drag": "Drag",

@@ -1,4 +1,5 @@
 // 첫 실행 카드 5장(R2-ONB) 및 일반 탭 점검 묶음(R2-ONB-6) 순수 모델
+import { hasGlobalFKeys } from './fkeyVerify.js';
 
 export const ONBOARDING_STEP_COUNT = 5;
 
@@ -90,10 +91,33 @@ export function summarizeMicItem(state) {
   return { id: 'mic', status, wanted, action: 'perm.microphone', isIssue: wanted && (status === 'ask' || status === 'off') };
 }
 
+/**
+ * 기능 키(F1~F3) 점검 항목 — 전역 F키를 하나라도 쓰고 있고 keyboard 상태가 내려온 경우 표시.
+ * macOS 미검증·미디어 기본만 경고 이슈(issueCount)로 세고, Windows 미검증은 중립 안내로 둔다.
+ * @param {any} state
+ */
+export function summarizeFkeyItem(state) {
+  const kb = state?.keyboard;
+  if (!kb || !hasGlobalFKeys(state?.shortcuts)) {
+    return { id: 'fkey', visible: false, status: 'hidden', fkeyStatus: 'unknown', isIssue: false, isLogitech: false };
+  }
+  const fkeyStatus = kb.fkeyStatus ?? 'unknown';
+  const isLogitech = kb.vendorHint === 'logitech';
+  if (fkeyStatus === 'standardConfirmed') {
+    return { id: 'fkey', visible: true, status: 'ok', fkeyStatus, isIssue: false, isLogitech };
+  }
+  if (fkeyStatus === 'macMediaDefault' || fkeyStatus === 'macThirdPartyUnverified') {
+    return { id: 'fkey', visible: true, status: 'attn', fkeyStatus, isIssue: true, isLogitech };
+  }
+  return { id: 'fkey', visible: true, status: 'unknown', fkeyStatus, isIssue: false, isLogitech };
+}
+
 export function summarizeCheckup(state, { screenAsked = false } = {}) {
   const platform = state?.platform ?? 'windows';
   const mic = summarizeMicItem(state);
   const micIssue = mic.isIssue ? 1 : 0;
+  const fkey = summarizeFkeyItem(state);
+  const fkeyIssue = fkey.isIssue ? 1 : 0;
   if (platform === 'macos') {
     const perms = state?.permissions ?? {
       screen: true,
@@ -130,11 +154,12 @@ export function summarizeCheckup(state, { screenAsked = false } = {}) {
         canRelaunch: false,
       },
     ];
-    const issueCount = items.filter((item) => item.status !== 'ok').length + micIssue;
+    const issueCount = items.filter((item) => item.status !== 'ok').length + micIssue + fkeyIssue;
     return {
       platform: 'macos',
       items,
       mic,
+      fkey,
       issueCount,
       allOk: issueCount === 0,
     };
@@ -159,11 +184,12 @@ export function summarizeCheckup(state, { screenAsked = false } = {}) {
       notice: autostartNotice,
     },
   ];
-  const issueCount = (conflictCount > 0 ? 1 : 0) + (autostartNotice ? 1 : 0) + micIssue;
+  const issueCount = (conflictCount > 0 ? 1 : 0) + (autostartNotice ? 1 : 0) + micIssue + fkeyIssue;
   return {
     platform: 'windows',
     items,
     mic,
+    fkey,
     issueCount,
     allOk: issueCount === 0,
   };

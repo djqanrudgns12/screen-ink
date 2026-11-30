@@ -6,6 +6,8 @@
   "shortcut.rule.globalShadowsMode": "어디서나 키가 먼저 동작해요({name})",
   "shortcut.rule.imeKey": "한/영 전환 키라 쓸 수 없어요",
   "shortcut.rule.macFkey": "맥 키보드는 F키에 fn을 함께 눌러야 해요",
+  "shortcut.rule.macFkeyLogitech": "로지텍 키보드는 Fn+Esc 또는 Logi Options+에서 표준 기능 키 설정이 필요할 수 있어요",
+  "shortcut.rule.macFkeyThirdParty": "외장 키보드는 자체 Fn 잠금 설정이 필요할 수 있어요 · 눌러서 확인해 보세요",
   "shortcut.rule.macOptionChar": "⌥ + 글자는 특수 문자 입력 키라 못 써요",
   "shortcut.rule.plainKeyGlobal": "보조 키와 함께 눌러야 해요",
   "shortcut.rule.plainKeyGlobal~mac": "⌘·⌥ 같은 키와 함께 눌러야 해요",

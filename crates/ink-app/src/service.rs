@@ -10,7 +10,7 @@ use ink_domain::geometry::MonitorLayout;
 use ink_domain::i18n::{tr, trf, Lang};
 use ink_domain::mode::{self, Mode, ModeCommand};
 use ink_domain::settings::{self, ExcludedApp, LoadError, Settings};
-use ink_domain::shortcuts::{canonicalize, catalog, spoken_for, to_accelerator, Analysis, Environment, Level, Platform, SlotDef};
+use ink_domain::shortcuts::{canonicalize, catalog, resolve_fkey_status, spoken_for, to_accelerator, Analysis, Environment, KeyboardEnv, Level, Platform, SlotDef};
 use ink_domain::snapshot::{filter_windows, CaptureKind, Snapshot};
 use ink_domain::timing::{self, EntryTiming, Stats};
 use ink_domain::window_layout::{self, SettingsWindowLayout, WindowSection};
@@ -199,6 +199,9 @@ pub struct InkService {
     /// 설정 창 배치(`sections["window"]`) — 일반 설정·undo·내보내기와 독립
     pub(crate) window_layout: WindowSection,
     pub(crate) persisted_window_layout: Option<SettingsWindowLayout>,
+    // ── 기능 키(F1~F12) 환경 및 검증 상태 ──
+    pub(crate) keyboard_env: KeyboardEnv,
+    pub(crate) keyboard_state: KeyboardState,
 }
 
 /// 권한 단추 동작(M10) — 플러그인이 받아 요청 + 설정 칸 열기를 한다.
@@ -207,6 +210,11 @@ pub const ACTION_PERM_AX: &str = "perm.accessibility";
 pub const ACTION_PERM_MIC: &str = "perm.microphone";
 /// 권한을 다시 읽는다(R2-ONB-2 — 첫 실행 카드·설정 점검이 열려 있는 동안 1초마다). 바뀌었을 때만 상태를 보낸다.
 pub const ACTION_PERM_REFRESH: &str = "perm.refresh";
+/// 기능 키(F1~F12) 검증·초기화·외부 설정 열기 동작.
+pub const ACTION_FKEY_VERIFY: &str = "fkey.verify";
+pub const ACTION_FKEY_RESET: &str = "fkey.reset";
+pub const ACTION_FKEY_OPEN_SETTINGS: &str = "fkey.openSettings";
+pub const ACTION_FKEY_OPEN_LOGI: &str = "fkey.openLogi";
 /// 권한 안내 섬은 설정 앱을 다녀올 동안 남겨 둔다.
 pub const PERMISSION_ISLAND_MS: u32 = 15_000;
 
@@ -353,6 +361,8 @@ impl InkService {
             ax_chip_shown: false,
             window_layout,
             persisted_window_layout,
+            keyboard_env: KeyboardEnv::default(),
+            keyboard_state: KeyboardState::default(),
         };
         svc.refresh_environment();
         svc.prepare_overlays();
@@ -450,6 +460,7 @@ impl InkService {
             mode: self.mode,
             permissions: self.permissions,
             microphone: self.microphone,
+            keyboard: self.keyboard_state.clone(),
         }
     }
 
@@ -558,16 +569,83 @@ impl InkService {
     }
 
     /// 권한을 다시 읽고 **바뀌었으면** 상태를 보낸다(R2-ONB-2). 켜지는 순간 카드에 체크가 뜨게 하는 감시용. 바뀌었으면 true.
-    /// 화면 기록·손쉬운 사용은 맥만, 마이크는 두 OS 모두.
+    /// 화면 기록·손쉬운 사용은 맥만, 마이크는 두 OS 모두. 키보드·표준 기능 키 상태 변화도 함께 감지한다.
     pub fn poll_permissions(&mut self) -> bool {
         let before = (self.permissions, self.microphone);
         let now = self.refresh_permissions();
         let mic = self.refresh_microphone();
-        let changed = (now.is_some() && now != before.0) || Some(mic) != before.1;
+        let kb_changed = self.refresh_keyboard();
+        let changed = (now.is_some() && now != before.0) || Some(mic) != before.1 || kb_changed;
         if changed {
             self.emit_state();
         }
         changed
+    }
+
+    fn sync_keyboard_from_env(&mut self, kenv: KeyboardEnv) -> bool {
+        let verified_fp = self.settings.str("keyboard.fkeyVerified");
+        let fkey_status = resolve_fkey_status(self.platform, &kenv, verified_fp);
+        let verified = !verified_fp.is_empty() && !kenv.fingerprint.is_empty() && verified_fp == kenv.fingerprint;
+        let next = KeyboardState {
+            fkey_status,
+            mac_fn_state: kenv.mac_fn_state,
+            has_apple: kenv.has_apple,
+            has_third_party: kenv.has_third_party,
+            vendor_hint: kenv.vendor_hint,
+            logi_options_running: kenv.logi_options_running,
+            logi_options_installed: kenv.logi_options_installed,
+            karabiner_running: kenv.karabiner_running,
+            verified,
+            fingerprint: kenv.fingerprint.clone(),
+        };
+        let changed = next != self.keyboard_state;
+        self.env.fkey_status = next.fkey_status;
+        self.env.keyboard_vendor = next.vendor_hint;
+        self.keyboard_env = kenv;
+        self.keyboard_state = next;
+        changed
+    }
+
+    /// 연결된 키보드와 macOS 표준 기능 키 설정을 다시 읽어 `env`·`keyboard_state`에 반영한다.
+    pub fn refresh_keyboard(&mut self) -> bool {
+        let kenv = self.ports.probe.keyboard_env();
+        self.sync_keyboard_from_env(kenv)
+    }
+
+    /// 1초 F1 실기 검증 통과: 현재 키보드 지문을 저장해 표준 F키 동작을 확정한다(Undo 대상 아님).
+    pub fn mark_fkey_verified(&mut self) -> InkState {
+        let mut kenv = self.ports.probe.keyboard_env();
+        let fp = if kenv.fingerprint.is_empty() {
+            let fallback = format!("{}|fn=u|dev=verified", self.platform.as_str());
+            kenv.fingerprint = fallback.clone();
+            fallback
+        } else {
+            kenv.fingerprint.clone()
+        };
+        if let Err(e) = self.settings.set_for("keyboard.fkeyVerified", &Value::String(fp), self.platform, self.lang()) {
+            log::warn!("fkeyVerified set failed: {e:?}");
+        } else if !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("fkeyVerified save failed: {e:?}");
+            }
+        }
+        self.sync_keyboard_from_env(kenv);
+        self.emit_state();
+        self.state()
+    }
+
+    /// 저장된 기능 키 검증 지문을 지워 다시 미검증 상태로 돌린다(Undo 대상 아님).
+    pub fn clear_fkey_verified(&mut self) -> InkState {
+        if let Err(e) = self.settings.set_for("keyboard.fkeyVerified", &Value::String(String::new()), self.platform, self.lang()) {
+            log::warn!("fkeyVerified clear failed: {e:?}");
+        } else if !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("fkeyVerified clear save failed: {e:?}");
+            }
+        }
+        self.refresh_keyboard();
+        self.emit_state();
+        self.state()
     }
 
     /// 시작할 때 한 번: 업데이트·재서명 뒤 화면 기록 권한이 풀렸으면 바로 알린다(M10).
@@ -616,6 +694,7 @@ impl InkService {
             }
         }
         self.env = env;
+        self.refresh_keyboard();
         if self.hotkeys_enabled && !self.capturing_keys {
             let failed: Vec<String> = self.failures.keys().cloned().collect();
             for id in failed {
@@ -1425,6 +1504,10 @@ impl InkService {
         if path == "topmost.border" {
             self.update_border_style();
         }
+        if path == "keyboard.fkeyVerified" {
+            let kenv = self.keyboard_env.clone();
+            self.sync_keyboard_from_env(kenv);
+        }
         if path == "zoom.cursorStyle" || path == "zoom.minimap" {
             self.emit_zoom();
         }
@@ -1493,6 +1576,9 @@ impl InkService {
                     self.update_border_style();
                 } else if path == "zoom.cursorStyle" || path == "zoom.minimap" {
                     self.emit_zoom();
+                } else if path == "keyboard.fkeyVerified" {
+                    let kenv = self.keyboard_env.clone();
+                    self.sync_keyboard_from_env(kenv);
                 }
             }
             Undo::Shortcut { id, prev } => self.restore_shortcut(&id, &prev),
@@ -1503,6 +1589,8 @@ impl InkService {
             }
             Undo::Whole(prev) => {
                 self.settings = *prev;
+                let kenv = self.keyboard_env.clone();
+                self.sync_keyboard_from_env(kenv);
                 self.reregister_all();
             }
         }
@@ -1558,6 +1646,8 @@ impl InkService {
             return UpdateResult { ok: false, error: Some(f.reason), state: self.state() };
         }
         self.history.push(Undo::Whole(Box::new(prev)));
+        let kenv = self.keyboard_env.clone();
+        self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         let bad = self.failures.len();
         let text = if bad == 0 {
@@ -1584,6 +1674,8 @@ impl InkService {
         }
         self.history.clear();
         self.clear_kept_ink();
+        let kenv = self.keyboard_env.clone();
+        self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
         self.emit_state();

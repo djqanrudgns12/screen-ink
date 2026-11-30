@@ -20,6 +20,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.lang': lang, 'general.autostart': true,
     'onboarding.done': false, 'onboarding.step': 0,
+    'keyboard.fkeyVerified': '',
     'topmost.border': 4, 'topmost.sound': false,
   };
 }
@@ -41,14 +42,39 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, lang = 'ko', screenNeedsRelaunch = false } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false } = {}) {
   const isMac = platform === 'macos';
   const suggestPool = isMac ? SUGGEST_MAC : SUGGEST_WIN;
   const combos = Object.fromEntries(Object.entries(defaults.slots).map(([id, v]) => [id, (isMac ? v.mac : v.win) || '']));
   const settings = defaultSettingsFor(platform, lang);
+  /** @type {import('./index.js').KeyboardState} */
+  const defaultKb = isMac
+    ? {
+        fkeyStatus: 'macMediaDefault',
+        macFnState: false,
+        hasApple: true,
+        hasThirdParty: false,
+        logiOptionsRunning: false,
+        logiOptionsInstalled: false,
+        karabinerRunning: false,
+        verified: false,
+        fingerprint: 'mac|fn=0|dev=builtin',
+      }
+    : {
+        fkeyStatus: 'unknown',
+        hasApple: false,
+        hasThirdParty: false,
+        logiOptionsRunning: false,
+        logiOptionsInstalled: false,
+        karabinerRunning: false,
+        verified: false,
+        fingerprint: 'win|fn=u|dev=builtin',
+      };
+  let kb = { ...defaultKb, ...(keyboard ?? {}) };
+  const initialFkeyStatus = kb.fkeyStatus;
   /** @type {{ screen: boolean, accessibility: boolean, screenRevoked: boolean, accessibilityRevoked: boolean } | undefined} */
   let perms = permissions
     ? {
@@ -204,6 +230,15 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       };
     }
     if (slot.scope === 'global' && /^[A-Z0-9]$/.test(combo)) return { status: 'conflict', reason: '글자 하나는 전역 키로 쓸 수 없어요' };
+    if (isMac && slot.scope === 'global' && /^F([1-9]|1[0-9]|2[0-4])$/i.test(combo.split('+').at(-1) || '') && kb.fkeyStatus !== 'standardConfirmed') {
+      const english = settings['general.lang'] === 'en';
+      return {
+        status: 'warn',
+        reason: kb.fkeyStatus === 'macThirdPartyUnverified' && kb.vendorHint === 'logitech'
+          ? (english ? 'Logitech keyboards may need Fn+Esc or Logi Options+' : '로지텍 키보드는 Fn+Esc 또는 Logi Options+ 설정이 필요할 수 있어요')
+          : (english ? 'On Mac, press fn with F keys' : '맥 키보드는 F키에 fn을 함께 눌러야 해요'),
+      };
+    }
     return { status: 'ok' };
   };
   const rows = () => catalog.slots
@@ -233,6 +268,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       ...(perms ? { permissions: { ...perms } } : {}),
       // 녹화 마이크 권한(두 OS) — 미리보기 기본은 허용됨
       microphone: 'granted',
+      keyboard: { ...kb },
     };
   };
   // 가져오기 장면: 다른 PC/Mac에서 내보낸 파일(3개가 다름)
@@ -596,6 +632,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async resetAll() {
       Object.assign(settings, defaultSettingsFor(platform, 'ko'));
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
+      kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
       history.length = 0;
       changed();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
@@ -1146,6 +1183,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'update.hide' || action === 'update.openReleaseNotes') {
+        return;
+      }
+      if (action === 'fkey.verify') {
+        kb = { ...kb, fkeyStatus: 'standardConfirmed', verified: true };
+        settings['keyboard.fkeyVerified'] = kb.fingerprint;
+        changed();
+        return;
+      }
+      if (action === 'fkey.reset') {
+        kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
+        settings['keyboard.fkeyVerified'] = '';
+        changed();
+        return;
+      }
+      if (action === 'fkey.openSettings' || action === 'fkey.openLogi') {
         return;
       }
       if (action === 'perm.screen') {

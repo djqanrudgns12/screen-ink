@@ -150,3 +150,48 @@ test('첫 실행 연습 카드 추적기는 캡처 진입 뒤 결과/잔상/핀 
   t4 = stepPracticeTracker(t4, { type: 'state', state: { mode: { mode: 'idle' }, pins: 2 } });
   assert.equal(t4.completed, true);
 });
+
+test('기능 키 점검 요약은 전역 F키와 키보드 상태에 따라 표시·이슈 수를 계산한다', () => {
+  const f1Rows = [{ id: 'region', scope: 'global', combo: 'F1' }];
+  const noF1Rows = [{ id: 'region', scope: 'global', combo: 'Option+Q' }];
+
+  const macUnverified = summarizeCheckup({
+    platform: 'macos',
+    permissions: { screen: true, accessibility: true, screenRevoked: false, accessibilityRevoked: false },
+    keyboard: { fkeyStatus: 'macThirdPartyUnverified', vendorHint: 'logitech' },
+    shortcuts: f1Rows,
+  });
+  assert.equal(macUnverified.fkey.visible, true);
+  assert.equal(macUnverified.fkey.status, 'attn');
+  assert.equal(macUnverified.fkey.isLogitech, true);
+  assert.equal(macUnverified.issueCount, 1);
+
+  const macConfirmed = summarizeCheckup({
+    platform: 'macos',
+    permissions: { screen: true, accessibility: true, screenRevoked: false, accessibilityRevoked: false },
+    keyboard: { fkeyStatus: 'standardConfirmed' },
+    shortcuts: f1Rows,
+  });
+  assert.equal(macConfirmed.fkey.visible, true);
+  assert.equal(macConfirmed.fkey.status, 'ok');
+  assert.equal(macConfirmed.issueCount, 0);
+
+  const macNoFkey = summarizeCheckup({
+    platform: 'macos',
+    permissions: { screen: true, accessibility: true, screenRevoked: false, accessibilityRevoked: false },
+    keyboard: { fkeyStatus: 'macMediaDefault' },
+    shortcuts: noF1Rows,
+  });
+  assert.equal(macNoFkey.fkey.visible, false);
+  assert.equal(macNoFkey.issueCount, 0);
+
+  const winUnknown = summarizeCheckup({
+    platform: 'windows',
+    keyboard: { fkeyStatus: 'unknown' },
+    shortcuts: f1Rows,
+    settings: { 'general.autostart': true },
+  });
+  assert.equal(winUnknown.fkey.visible, true);
+  assert.equal(winUnknown.fkey.status, 'unknown');
+  assert.equal(winUnknown.issueCount, 0);
+});

@@ -84,6 +84,7 @@
   "onboarding.keys.fkeyNote": "F 키는 키보드 설정에 따라 fn과 함께 눌러야 할 수 있어요",
   "onboarding.keys.fkeyNote~mac": "F 키는 fn과 함께 눌러요 · fn 없이 쓰려면 시스템 설정에서 ‘표준 기능 키’를 켜요",
   "onboarding.keys.fkeyNote~win": "설정이 필요하면 [단축키 바꾸기]에서 편한 키로 고쳐 보세요",
+  "onboarding.keys.fkeyConfirmed": "fn 없이 F1·F2·F3을 바로 쓸 수 있어요",
   "onboarding.keys.cheatHint": "모드 안에서 ? 키를 누르면 단축키 한 장을 볼 수 있어요",
   "onboarding.keys.changeBtn": "단축키 바꾸기",
 

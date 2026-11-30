@@ -6,6 +6,8 @@
   "shortcut.rule.globalShadowsMode": "Anywhere shortcut overrides {name}",
   "shortcut.rule.imeKey": "Can't use input-switch keys",
   "shortcut.rule.macFkey": "On Mac, press fn with F keys",
+  "shortcut.rule.macFkeyLogitech": "Logitech keyboards may need Fn+Esc or standard F-keys enabled in Logi Options+",
+  "shortcut.rule.macFkeyThirdParty": "External keyboards may have their own Fn lock · test F1 to verify",
   "shortcut.rule.macOptionChar": "⌥ + character is used for symbols",
   "shortcut.rule.plainKeyGlobal": "Combine with a modifier key",
   "shortcut.rule.plainKeyGlobal~mac": "Combine with ⌘ or ⌥",
