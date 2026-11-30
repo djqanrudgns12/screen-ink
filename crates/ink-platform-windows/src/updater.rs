@@ -292,22 +292,19 @@ fn download_file_with_progress(
             }
             None => {
                 let downloaded = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-                let percent = if total > 0 {
-                    ((downloaded.min(total).saturating_mul(100)) / total).min(99) as u8
-                } else {
-                    0
-                };
+                let percent = downloaded
+                    .min(total)
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .unwrap_or(0)
+                    .min(99) as u8;
                 let elapsed_ms = start.elapsed().as_millis() as u64;
                 let speed = if elapsed_ms >= 250 {
-                    downloaded.saturating_mul(1000) / elapsed_ms
+                    downloaded.saturating_mul(1000).checked_div(elapsed_ms).unwrap_or(0)
                 } else {
                     0
                 };
-                let eta_seconds = if total > downloaded && speed > 0 {
-                    Some((total - downloaded) / speed)
-                } else {
-                    None
-                };
+                let eta_seconds = total.saturating_sub(downloaded).checked_div(speed).filter(|_| total > downloaded);
                 if last_percent != Some(percent) || last_emit.elapsed() >= Duration::from_millis(250) {
                     last_percent = Some(percent);
                     last_emit = Instant::now();
