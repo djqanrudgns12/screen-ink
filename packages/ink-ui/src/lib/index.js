@@ -42,6 +42,7 @@ export { default as DrawOverlay } from './screens/DrawOverlay.svelte';
 export { default as PinView } from './screens/PinView.svelte';
 export { default as ZoomHud } from './screens/ZoomHud.svelte';
 export { default as UpdateFloatingWindow } from './screens/UpdateFloatingWindow.svelte';
+export { default as TimerWindow } from './screens/TimerWindow.svelte';
 export {
   formatBytes,
   formatEta,
@@ -239,3 +240,13 @@ export {
   computeResumeMs,
   buildCaptureToastView,
 } from './models/captureToast.js';
+export * as timerEngine from './models/timer/engine.js';
+export * as timerAlarmPlan from './models/timer/alarmPlan.js';
+export * as timerSoundLibrary from './models/timer/soundLibrary.js';
+export * as timerAudioScheduler from './models/timer/audioScheduler.js';
+export * as timerGeometry from './models/timer/geometry.js';
+export * as timerFlipQueue from './models/timer/flipQueue.js';
+export * as timerDisplayPreferences from './models/timer/timerDisplayPreferences.js';
+export * as timerFontMetrics from './models/timer/fontMetrics.js';
+export * as timerSmartLayout from './models/timer/smartLayout.js';
+export * as timerWindowBounds from './models/timer/windowBounds.js';

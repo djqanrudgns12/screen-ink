@@ -41,6 +41,10 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-capture-commit-annotated`
 - `allow-export-diagnostics`
 - `allow-ui-log`
+- `allow-timer-ready`
+- `allow-timer-set-capture-exclude`
+- `allow-timer-other-rects`
+- `allow-timer-claim-audio`
 
 ## Permission Table
 
@@ -879,6 +883,110 @@ Enables the text_focus command without any pre-configured scope.
 <td>
 
 Denies the text_focus command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-claim-audio`
+
+</td>
+<td>
+
+Enables the timer_claim_audio command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-claim-audio`
+
+</td>
+<td>
+
+Denies the timer_claim_audio command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-other-rects`
+
+</td>
+<td>
+
+Enables the timer_other_rects command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-other-rects`
+
+</td>
+<td>
+
+Denies the timer_other_rects command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-ready`
+
+</td>
+<td>
+
+Enables the timer_ready command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-ready`
+
+</td>
+<td>
+
+Denies the timer_ready command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-set-capture-exclude`
+
+</td>
+<td>
+
+Enables the timer_set_capture_exclude command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-set-capture-exclude`
+
+</td>
+<td>
+
+Denies the timer_set_capture_exclude command without any pre-configured scope.
 
 </td>
 </tr>

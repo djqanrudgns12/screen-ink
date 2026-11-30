@@ -180,14 +180,20 @@ pub fn invalidate_shadow(ns_window: *mut c_void) {
     }
 }
 
-/// 스크린숏·화면 기록에 찍히지 않게(`NSWindowSharingNone`, Windows `WDA_EXCLUDEFROMCAPTURE`와 같은 뜻).
-pub fn exclude_from_capture(ns_window: *mut c_void) -> bool {
+/// 스크린숏·화면 기록에 찍히지 않게 또는 다시 찍히게 설정한다(`NSWindowSharingNone` ↔ `NSWindowSharingReadOnly`).
+pub fn set_capture_excluded(ns_window: *mut c_void, exclude: bool) -> bool {
     let Some(w) = window(ns_window) else { return false };
-    // SAFETY: NSWindow 공개 메서드(NSUInteger 0 = None).
+    let sharing: usize = if exclude { 0 } else { 1 };
+    // SAFETY: NSWindow 공개 메서드(NSUInteger 0 = None, 1 = ReadOnly).
     unsafe {
-        let _: () = msg_send![w, setSharingType: 0usize];
+        let _: () = msg_send![w, setSharingType: sharing];
     }
     true
+}
+
+/// 스크린숏·화면 기록에 찍히지 않게(`NSWindowSharingNone`, Windows `WDA_EXCLUDEFROMCAPTURE`와 같은 뜻).
+pub fn exclude_from_capture(ns_window: *mut c_void) -> bool {
+    set_capture_excluded(ns_window, true)
 }
 
 /// 계약 모니터 경계(물리 px)에 창을 맞춘다 — 포인트로 돌려 Cocoa 좌표(왼쪽 아래 원점)로 놓는다.

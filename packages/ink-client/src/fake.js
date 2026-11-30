@@ -23,6 +23,25 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'onboarding.done': false, 'onboarding.step': 0,
     'keyboard.fkeyVerified': '',
     'topmost.border': 4, 'topmost.sound': false,
+    'timer.defaultFace': 'aperture',
+    'timer.defaultDurationSec': 300,
+    'timer.fontId': 'mono',
+    'timer.titleScale': 100,
+    'timer.noteScale': 100,
+    'timer.noteAlign': 'auto',
+    'timer.layoutFocus': 'balanced',
+    'timer.volume': 80,
+    'timer.muted': false,
+    'timer.tickEnabled': false,
+    'timer.tickSound': 'clock-closeup',
+    'timer.warningEnabled': true,
+    'timer.warningSound': 'double-beep',
+    'timer.warningLeadSec': 10,
+    'timer.warningDurationSec': 5,
+    'timer.endEnabled': true,
+    'timer.endSound': 'winning-chimes',
+    'timer.swissStepMode': false,
+    'timer.excludeFromCapture': false,
   };
 }
 
@@ -72,6 +91,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const suggestPool = isMac ? SUGGEST_MAC : SUGGEST_WIN;
   const combos = Object.fromEntries(Object.entries(defaults.slots).map(([id, v]) => [id, (isMac ? v.mac : v.win) || '']));
   const settings = defaultSettingsFor(platform, lang);
+  let settingsRevision = 1;
+  let timerAudioOwner = 'ink-timer-1';
+  let lastEndSoundAt = 0;
   /** @type {import('./index.js').KeyboardState} */
   const defaultKb = isMac
     ? {
@@ -279,7 +301,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, shortcuts: r, version: '1.0.0',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.0.0',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -649,7 +671,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
       }
       history.push({ kind: 'setting', path, prev: settings[path] });
-      settings[path] = value; changed();
+      settings[path] = value; settingsRevision += 1; changed();
       if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
         emit({ type: 'zoom', zoom: zoomView() });
       }
@@ -681,6 +703,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (h.kind === 'setting') settings[h.path] = h.prev;
       else if (h.kind === 'whole') { Object.assign(settings, h.settings); Object.assign(combos, h.combos); }
       else combos[h.id] = h.prev;
+      settingsRevision += 1;
       changed();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       return { ok: true, state: state() };
@@ -702,6 +725,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       for (const [path, after] of Object.entries(IMPORT_FILE)) {
         if (path.startsWith('shortcuts.')) combos[path.slice(10)] = after; else settings[path] = after;
       }
+      settingsRevision += 1;
       changed();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       island({ kind: 'result', text: '설정을 가져왔어요', button: { label: '되돌리기', action: 'undo' } });
@@ -712,6 +736,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
       kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
       history.length = 0;
+      settingsRevision += 1;
       changed();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       island({ kind: 'result', text: '처음 상태로 되돌렸어요' });
@@ -1667,7 +1692,51 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         island({ kind: 'result', variant: 'result', text: `${hex} 복사했어요` });
         return;
       }
+      if (action === 'timer.open' || action === 'timer.new') {
+        island({ kind: 'info', text: action === 'timer.new' ? '새 타이머 창을 열었어요' : '타이머를 열었어요' });
+        return;
+      }
+      if (action === 'timer.closeAll') {
+        emit({ type: 'timerCloseAll', promptOwner: timerAudioOwner });
+        return;
+      }
       island({ kind: 'info', text: `미리보기: ${action}` });
+    },
+    async timerReady() {
+      const requested = Boolean(settings['timer.excludeFromCapture']);
+      return {
+        windowLabel: timerAudioOwner,
+        excludeRequested: requested,
+        excludeEffective: true,
+        audioOwner: timerAudioOwner,
+        platform,
+      };
+    },
+    async timerSetCaptureExclude(exclude) {
+      return { requested: Boolean(exclude), effective: true };
+    },
+    async timerOtherRects() {
+      return [];
+    },
+    async timerClaimAudio(kind) {
+      const myLabel = 'ink-timer-1';
+      if (kind === 'tick') {
+        timerAudioOwner = myLabel;
+        emit({ type: 'timerAudioOwner', owner: timerAudioOwner });
+        return { allowed: true, owner: timerAudioOwner };
+      }
+      if (kind === 'tick_check') {
+        return { allowed: timerAudioOwner === myLabel, owner: timerAudioOwner };
+      }
+      if (kind === 'end') {
+        const now = Date.now();
+        if (now - lastEndSoundAt < 500) {
+          return { allowed: false, owner: timerAudioOwner };
+        }
+        lastEndSoundAt = now;
+        return { allowed: true, owner: timerAudioOwner };
+      }
+      return { allowed: false, owner: timerAudioOwner };
     },
     /** 시험용: 권한 상태를 직접 바꾼다 */
     setPermissions(patch) {

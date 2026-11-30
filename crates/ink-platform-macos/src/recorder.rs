@@ -154,6 +154,53 @@ struct Hold<T>(T);
 unsafe impl<T> Send for Hold<T> {}
 unsafe impl<T> Sync for Hold<T> {}
 
+/// 녹화(`excludingWindows`)에서 제외할(캡처 제외가 켜진) 타이머 창 `CGWindowID` 목록.
+static TIMER_EXCLUDE_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// 현재 모니터/범위 녹화 중인 `(CGDirectDisplayID, SCStream)` — 타이머 제외 변경 시 live 필터 갱신용.
+static ACTIVE_REC: Mutex<Option<(u32, Hold<Retained<SCStream>>)>> = Mutex::new(None);
+
+/// 타이머 녹화 제외 목록을 갱신하고, 모니터/범위 녹화 중이면 활성 `SCStream` 필터도 즉시 갱신한다.
+pub fn set_timer_recorder_exclude_windows(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    crate::capture::set_recorder_exclude_ids(ids.clone());
+    if !changed {
+        return;
+    }
+    let active = ACTIVE_REC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|(disp, s)| (*disp, Hold(s.0.clone())));
+    let Some((display_id, stream)) = active else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let holder = stream;
+        let Ok(display) = crate::capture::shareable_display(display_id) else { return };
+        let excluded = crate::capture::windows_for_ids(&ids).unwrap_or_default();
+        // SAFETY: 활성 SCStream에 최신 excludingWindows 필터를 비동기로 적용한다.
+        unsafe {
+            let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded.is_empty() {
+                NSArray::new()
+            } else {
+                NSArray::from_retained_slice(&excluded)
+            };
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &arr);
+            holder.0.updateContentFilter_completionHandler(&filter, None);
+        }
+    });
+}
+
 /// 표본 처리기와 녹화기가 나눠 쓰는 상태.
 struct Sink {
     writer: Hold<Retained<AVAssetWriter>>,
@@ -454,8 +501,24 @@ fn filter_for(target: &RecTarget, space: &Space) -> Result<(Retained<SCContentFi
         RecTarget::Monitor { monitor_id, rect } | RecTarget::Region { monitor_id, rect } => {
             let s = space.screens.iter().find(|s| s.id == monitor_id).ok_or("monitor gone")?;
             let display = crate::capture::shareable_display(s.display)?;
+            let excluded_ids = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let excluded_wins = if excluded_ids.is_empty() {
+                Vec::new()
+            } else {
+                crate::capture::windows_for_ids(&excluded_ids).unwrap_or_else(|e| {
+                    log::debug!("timer exclude windows lookup failed: {e}");
+                    Vec::new()
+                })
+            };
             // SAFETY: 필터는 만든 뒤 SCK에 넘기기만 한다.
-            let filter = unsafe { SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new()) };
+            let filter = unsafe {
+                let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded_wins.is_empty() {
+                    NSArray::new()
+                } else {
+                    NSArray::from_retained_slice(&excluded_wins)
+                };
+                SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &arr)
+            };
             let source = matches!(target, RecTarget::Region { .. }).then(|| {
                 let p = space.rect_to_points(rect);
                 CGRect::new(CGPoint::new(p.x - s.pt.x, p.y - s.pt.y), CGSize::new(p.w, p.h))
@@ -586,6 +649,7 @@ impl MacRecorder {
     /// 스트림을 멈추고 작성기를 마무리한다. 프레임이 하나도 없으면 오류(임시 파일은 남김).
     fn halt(&mut self, finish: bool) -> Option<(PathBuf, Result<RecStats, String>)> {
         let mut live = self.live.take()?;
+        *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = None;
         live.track_stop.store(true, Ordering::SeqCst);
         if let Some(t) = live.track_thread.take() {
             let _ = t.join();
@@ -766,6 +830,11 @@ impl Recorder for MacRecorder {
         };
 
         log::info!("recorder started {w}x{h}@{fps} {} kbps mic={mic_active}", opts.bitrate / 1000);
+        if let RecTarget::Monitor { monitor_id, .. } | RecTarget::Region { monitor_id, .. } = opts.target {
+            if let Some(s) = space.screens.iter().find(|s| s.id == monitor_id) {
+                *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.display, Hold(stream.clone())));
+            }
+        }
         self.live = Some(Live {
             stream: Hold(stream),
             _output: Hold(output),

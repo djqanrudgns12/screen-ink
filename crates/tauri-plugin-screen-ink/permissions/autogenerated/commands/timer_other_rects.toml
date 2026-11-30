@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-timer-other-rects"
+description = "Enables the timer_other_rects command without any pre-configured scope."
+commands.allow = ["timer_other_rects"]
+
+[[permission]]
+identifier = "deny-timer-other-rects"
+description = "Denies the timer_other_rects command without any pre-configured scope."
+commands.deny = ["timer_other_rects"]

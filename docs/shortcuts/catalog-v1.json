@@ -174,7 +174,7 @@
       "group": "quick",
       "label": "타이머",
       "required": false,
-      "later": true,
+      "later": false,
       "windowsOnly": false
     },
     {

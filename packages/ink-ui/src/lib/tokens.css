@@ -359,6 +359,34 @@
   --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   --ink-upd-btn-on-status: #FFFFFF;
   --ink-upd-icon-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+
+  /* 타이머 4종 시계·셸 토큰 */
+  --ink-timer-ok-bg: rgba(39, 143, 95, 0.14);
+  --ink-timer-danger-hover-bg: rgba(229, 72, 77, 0.16);
+  --ink-timer-warn-border: rgba(199, 100, 0, 0.3);
+  --ink-timer-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  --ink-timer-drawer-shadow: -12px 0 28px rgba(0, 0, 0, 0.18);
+  --ink-timer-modal-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+  --ink-timer-popover-scrim: rgba(12, 12, 14, 0.24);
+  --ink-timer-popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+  --ink-timer-dial-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.14));
+  --ink-timer-swiss-bezel-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.2));
+  --ink-timer-swiss-face: #f6f6f3;
+  --ink-timer-swiss-subdial-bg: rgba(0, 0, 0, 0.03);
+  --ink-timer-recess-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+  --ink-timer-rail-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.08);
+  --ink-timer-flap-top: #ffffff;
+  --ink-timer-flap-bot: #f5f5f2;
+  --ink-timer-flap-border: #d7d7d0;
+  --ink-timer-flap-chassis: #e7e7e2;
+  --ink-timer-flap-chassis-line: #d4d4cc;
+  --ink-timer-flap-hinge: #cecec6;
+  --ink-timer-flap-chassis-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 -1px 2px rgba(0, 0, 0, 0.12), 0 8px 24px rgba(0, 0, 0, 0.08);
+  --ink-timer-flap-card-shadow: 0 1px 0 var(--ink-timer-flap-border), 0 4px 10px rgba(0, 0, 0, 0.09);
+  --ink-timer-flap-top-edge: 1px solid rgba(255, 255, 255, 0.4);
+  --ink-timer-flap-bot-edge: 1px solid rgba(0, 0, 0, 0.14);
+  --ink-timer-flap-shade-top: linear-gradient(to bottom, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.35));
+  --ink-timer-flap-shade-bot: linear-gradient(to top, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.32));
 }
 
 [data-theme='dark'] {
@@ -530,6 +558,34 @@
   --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.70);
   --ink-upd-btn-on-status: #FFFFFF;
   --ink-upd-icon-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+
+  /* 타이머 4종 시계·셸 토큰 (다크) */
+  --ink-timer-ok-bg: rgba(61, 214, 140, 0.16);
+  --ink-timer-danger-hover-bg: rgba(229, 72, 77, 0.18);
+  --ink-timer-warn-border: rgba(255, 159, 10, 0.32);
+  --ink-timer-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
+  --ink-timer-drawer-shadow: -12px 0 28px rgba(0, 0, 0, 0.48);
+  --ink-timer-modal-shadow: 0 18px 40px rgba(0, 0, 0, 0.56);
+  --ink-timer-popover-scrim: rgba(8, 8, 10, 0.42);
+  --ink-timer-popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+  --ink-timer-dial-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.42));
+  --ink-timer-swiss-bezel-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.48));
+  --ink-timer-swiss-face: #17181d;
+  --ink-timer-swiss-subdial-bg: rgba(255, 255, 255, 0.03);
+  --ink-timer-recess-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+  --ink-timer-rail-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.36);
+  --ink-timer-flap-top: #222329;
+  --ink-timer-flap-bot: #1a1b20;
+  --ink-timer-flap-border: rgba(255, 255, 255, 0.085);
+  --ink-timer-flap-chassis: #121317;
+  --ink-timer-flap-chassis-line: rgba(255, 255, 255, 0.08);
+  --ink-timer-flap-hinge: #0c0d10;
+  --ink-timer-flap-chassis-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 14px 32px rgba(0, 0, 0, 0.36);
+  --ink-timer-flap-card-shadow: 0 1px 0 var(--ink-timer-flap-border), 0 4px 12px rgba(0, 0, 0, 0.42);
+  --ink-timer-flap-top-edge: 1px solid rgba(255, 255, 255, 0.08);
+  --ink-timer-flap-bot-edge: 1px solid rgba(0, 0, 0, 0.35);
+  --ink-timer-flap-shade-top: linear-gradient(to bottom, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.35));
+  --ink-timer-flap-shade-bot: linear-gradient(to top, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.32));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -702,6 +758,34 @@
     --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.70);
     --ink-upd-btn-on-status: #FFFFFF;
     --ink-upd-icon-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+
+    /* 타이머 4종 시계·셸 토큰 (시스템 다크) */
+    --ink-timer-ok-bg: rgba(61, 214, 140, 0.16);
+    --ink-timer-danger-hover-bg: rgba(229, 72, 77, 0.18);
+    --ink-timer-warn-border: rgba(255, 159, 10, 0.32);
+    --ink-timer-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
+    --ink-timer-drawer-shadow: -12px 0 28px rgba(0, 0, 0, 0.48);
+    --ink-timer-modal-shadow: 0 18px 40px rgba(0, 0, 0, 0.56);
+    --ink-timer-popover-scrim: rgba(8, 8, 10, 0.42);
+    --ink-timer-popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+    --ink-timer-dial-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.42));
+    --ink-timer-swiss-bezel-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.48));
+    --ink-timer-swiss-face: #17181d;
+    --ink-timer-swiss-subdial-bg: rgba(255, 255, 255, 0.03);
+    --ink-timer-recess-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+    --ink-timer-rail-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.36);
+    --ink-timer-flap-top: #222329;
+    --ink-timer-flap-bot: #1a1b20;
+    --ink-timer-flap-border: rgba(255, 255, 255, 0.085);
+    --ink-timer-flap-chassis: #121317;
+    --ink-timer-flap-chassis-line: rgba(255, 255, 255, 0.08);
+    --ink-timer-flap-hinge: #0c0d10;
+    --ink-timer-flap-chassis-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 14px 32px rgba(0, 0, 0, 0.36);
+    --ink-timer-flap-card-shadow: 0 1px 0 var(--ink-timer-flap-border), 0 4px 12px rgba(0, 0, 0, 0.42);
+    --ink-timer-flap-top-edge: 1px solid rgba(255, 255, 255, 0.08);
+    --ink-timer-flap-bot-edge: 1px solid rgba(0, 0, 0, 0.35);
+    --ink-timer-flap-shade-top: linear-gradient(to bottom, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.35));
+    --ink-timer-flap-shade-bot: linear-gradient(to top, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.32));
   }
 }
 

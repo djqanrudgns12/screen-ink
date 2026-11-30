@@ -128,6 +128,8 @@ pub enum HotkeyOutcome {
     Ignored,
     /// 판서·칠판을 시작·전환·끝냄(판서 중 직전 판서 키 = 그 자리 복원)
     Draw,
+    /// 수업·발표 타이머 창 열기 또는 포커스(Alt+4 / Option+4)
+    Timer,
 }
 
 fn ms(d: std::time::Duration) -> f64 {
@@ -159,6 +161,7 @@ pub struct InkService {
     pub(crate) platform: Platform,
     pub(crate) version: String,
     pub(crate) settings: Settings,
+    pub(crate) settings_revision: u64,
     pub(crate) env: Environment,
     pub(crate) hotkeys_enabled: bool,
     /// 설정에서 단축키를 녹화하는 중(R2-KEY-REC) — 전역 키를 모두 조용히 풀어 둔다
@@ -344,6 +347,7 @@ impl InkService {
             platform,
             version: version.into(),
             settings,
+            settings_revision: 1,
             env: catalog().default_environment(),
             hotkeys_enabled: true,
             capturing_keys: false,
@@ -462,6 +466,7 @@ impl InkService {
             recent_captures: self.cap.recent.views(self.clock_ms()),
             recording: self.recording_view(),
             settings: self.settings.values.clone(),
+            settings_revision: self.settings_revision,
             conflicts: ConflictSummary { count: bad.len(), app, combos: bad.iter().map(|r| r.combo.clone()).collect() },
             shortcuts,
             version: self.version.clone(),
@@ -1131,6 +1136,9 @@ impl InkService {
         if slot == "pinToggle" {
             return self.toggle_pins_visibility();
         }
+        if slot == "timer" {
+            return HotkeyOutcome::Timer;
+        }
         if slot == "window"
             && self.settings.str("capture.quickMode") != "pick"
             && !matches!(self.mode, Mode::Capture { kind: CaptureKind::Window, .. })
@@ -1728,13 +1736,16 @@ impl InkService {
 
     fn save(&mut self) -> Result<(), Failure> {
         if self.readonly {
+            self.settings_revision += 1;
             return Ok(());
         }
         let lang = self.lang();
         self.ports
             .store
             .save_section("settings", &self.settings.to_data())
-            .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })
+            .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })?;
+        self.settings_revision += 1;
+        Ok(())
     }
 
     pub(crate) fn emit_state(&self) {

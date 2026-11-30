@@ -35,6 +35,10 @@ const COMMANDS: &[&str] = &[
     "capture_commit_annotated",
     "export_diagnostics",
     "ui_log",
+    "timer_ready",
+    "timer_set_capture_exclude",
+    "timer_other_rects",
+    "timer_claim_audio",
 ];
 
 fn main() {

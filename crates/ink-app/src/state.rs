@@ -89,6 +89,8 @@ pub struct InkState {
     pub recent_captures: Vec<RecentCaptureView>,
     pub recording: Recording,
     pub settings: BTreeMap<String, Value>,
+    /// 단조 증가 설정 개정 번호 — 다중 타이머 창 실시간 설정 동기화 및 역전 방지용
+    pub settings_revision: u64,
     pub shortcuts: Vec<ShortcutRow>,
     pub conflicts: ConflictSummary,
     pub version: String,

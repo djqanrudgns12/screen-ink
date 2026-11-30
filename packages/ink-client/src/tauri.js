@@ -97,6 +97,10 @@ export function createTauriClient() {
     captureCommitAnnotated: (meta, rgba) => invoke('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba)),
     exportDiagnostics: (opts) => cmd('export_diagnostics', { includeShortcuts: opts?.includeShortcuts ?? true }),
     getUpdateState: () => cmd('get_update_state'),
+    timerReady: () => cmd('timer_ready'),
+    timerSetCaptureExclude: (exclude) => cmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
+    timerOtherRects: () => cmd('timer_other_rects'),
+    timerClaimAudio: (kind) => cmd('timer_claim_audio', { kind }),
     subscribe(handler) {
       // 창마다 듣기는 한 번만(hub.js — 구독마다 listen을 걸면 등록 전에 온 사건을 놓친다)
       hub ??= createEventHub(listen);

@@ -52,6 +52,10 @@ struct Content {
 static CACHE: Mutex<Option<Shared<Content>>> = Mutex::new(None);
 /// 정지 캡처에 예외적으로 포함할(보이는) 우리 핀 창 `CGWindowID` 목록.
 static PIN_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// 정지 캡처에 예외적으로 포함할(보이고 캡처 제외가 꺼진) 타이머 창 `CGWindowID` 목록.
+static TIMER_INCLUDE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// 녹화(`excludingWindows`)에서 뺄(캡처 제외가 켜진) 타이머 창 `CGWindowID` 목록.
+static RECORDER_EXCLUDE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static ASKED: AtomicBool = AtomicBool::new(false);
 static WARMING: AtomicBool = AtomicBool::new(false);
 /// 마지막 캡처의 모니터별 그림(정지 화면 창이 가져간다).
@@ -93,7 +97,9 @@ fn fetch_content() -> Result<Content, String> {
         let displays = content.displays().iter().map(|d| (d.displayID(), d)).collect();
         let me = content.applications().iter().find(|a| a.processID() == pid);
         let pin_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let pin_windows = if pin_ids.is_empty() {
+        let timer_inc = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let rec_exc = RECORDER_EXCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pin_windows = if pin_ids.is_empty() && timer_inc.is_empty() && rec_exc.is_empty() {
             Vec::new()
         } else {
             content
@@ -101,7 +107,7 @@ fn fetch_content() -> Result<Content, String> {
                 .iter()
                 .filter_map(|w| {
                     let wid = w.windowID();
-                    pin_ids.contains(&wid).then_some((wid, w))
+                    (pin_ids.contains(&wid) || timer_inc.contains(&wid) || rec_exc.contains(&wid)).then_some((wid, w))
                 })
                 .collect()
         };
@@ -186,10 +192,11 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         request_permission_once();
         return Err(NO_PERMISSION.into());
     }
-    let pin_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut include_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    include_ids.extend(TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let need_displays = |c: &Content| layout.monitors.iter().all(|m| space.screen_of(m.bounds).is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display)));
-    let need_pins = |c: &Content| pin_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
+    let need_pins = |c: &Content| include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
     if !cache.as_ref().is_some_and(|c| need_displays(&c.0) && need_pins(&c.0)) {
         *cache = Some(Shared(fetch_content()?));
     }
@@ -197,7 +204,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
     let except_pins: Vec<Retained<SCWindow>> = content
         .pin_windows
         .iter()
-        .filter(|(wid, _)| pin_ids.contains(wid))
+        .filter(|(wid, _)| include_ids.contains(wid))
         .map(|(_, w)| w.clone())
         .collect();
     let jobs: Vec<_> = layout
@@ -266,21 +273,8 @@ pub fn invalidate() {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// 현재 화면에 보이는 핀 창 `CGWindowID` 목록을 갱신한다.
-/// 보이는 핀이 생기면 백그라운드에서 `SCShareableContent`를 다시 예열해 F1 진입 지연을 0으로 유지한다.
-pub fn set_visible_pin_windows(mut ids: Vec<u32>) {
-    ids.sort_unstable();
-    ids.dedup();
-    let changed = {
-        let mut g = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
-        if *g == ids {
-            false
-        } else {
-            *g = ids.clone();
-            true
-        }
-    };
-    if !changed || ids.is_empty() || !has_permission() {
+fn warm_window_ids(ids: &[u32]) {
+    if ids.is_empty() || !has_permission() {
         return;
     }
     let already_cached = {
@@ -296,4 +290,78 @@ pub fn set_visible_pin_windows(mut ids: Vec<u32>) {
         }
         WARMING.store(false, Ordering::SeqCst);
     });
+}
+
+/// 현재 화면에 보이는 핀 창 `CGWindowID` 목록을 갱신한다.
+/// 보이는 핀이 생기면 백그라운드에서 `SCShareableContent`를 다시 예열해 F1 진입 지연을 0으로 유지한다.
+pub fn set_visible_pin_windows(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if changed {
+        warm_window_ids(&ids);
+    }
+}
+
+/// 캡처 제외가 꺼진(`excludeFromCapture == false`) 타이머 창 `CGWindowID` 목록을 갱신한다.
+pub fn set_timer_capture_windows(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if changed {
+        warm_window_ids(&ids);
+    }
+}
+
+/// 녹화(`excludingWindows`)에서 뺄 타이머 창 `CGWindowID` 목록을 동기화한다.
+pub(crate) fn set_recorder_exclude_ids(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = RECORDER_EXCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if changed {
+        warm_window_ids(&ids);
+    }
+}
+
+/// 요청한 `CGWindowID` 목록에 해당하는 `SCWindow` 객체들을 캐시 또는 `SCShareableContent`에서 꺼낸다.
+pub(crate) fn windows_for_ids(ids: &[u32]) -> Result<Vec<Retained<SCWindow>>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let has_all = |c: &Content| ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
+    if !cache.as_ref().is_some_and(|c| has_all(&c.0)) {
+        *cache = Some(Shared(fetch_content()?));
+    }
+    let content = &cache.as_ref().expect("filled above").0;
+    Ok(content
+        .pin_windows
+        .iter()
+        .filter(|(wid, _)| ids.contains(wid))
+        .map(|(_, w)| w.clone())
+        .collect())
 }

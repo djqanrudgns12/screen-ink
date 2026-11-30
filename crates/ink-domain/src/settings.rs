@@ -130,6 +130,30 @@ fn fields() -> &'static [Field] {
             f("mac.hadAxPerm", Bool, json!(false)),
             // 기능 키(F1~F12) 실기 검증을 통과한 키보드 구성 지문(숨은 값)
             f("keyboard.fkeyVerified", Text(128), json!("")),
+            // ── 타이머 4종 고도화 (PRD-타이머-고도화 §7.3, 제목·설명·남은 시간·랩·좌표는 R-LOG-1 비영속) ──
+            f("timer.defaultFace", Choice(&["aperture", "flip", "vernier", "swiss"]), json!("aperture")),
+            f("timer.defaultDurationSec", IntRange(1, 3600), json!(300)),
+            f("timer.fontId", Choice(&["mono", "paperlogy", "freesentation", "system"]), json!("mono")),
+            f("timer.titleScale", IntRange(80, 160), json!(100)),
+            f("timer.noteScale", IntRange(80, 180), json!(100)),
+            f("timer.noteAlign", Choice(&["auto", "center", "left"]), json!("auto")),
+            f("timer.layoutFocus", Choice(&["balanced", "note", "timer"]), json!("balanced")),
+            f("timer.volume", IntRange(0, 100), json!(80)),
+            f("timer.muted", Bool, json!(false)),
+            f("timer.tickEnabled", Bool, json!(false)),
+            f(
+                "timer.tickSound",
+                Choice(&["clock-closeup", "flip-clack", "small-tick", "wall-clock", "woodblock", "metronome", "soft-tap", "water-drop", "button-click"]),
+                json!("clock-closeup"),
+            ),
+            f("timer.warningEnabled", Bool, json!(true)),
+            f("timer.warningSound", Choice(&["double-beep", "time-signal", "soft-ding", "chime-alert", "pulse-tone"]), json!("double-beep")),
+            f("timer.warningLeadSec", IntSet(&[5, 10, 20, 30, 60]), json!(10)),
+            f("timer.warningDurationSec", IntSet(&[0, 2, 5, 10, 20]), json!(5)),
+            f("timer.endEnabled", Bool, json!(true)),
+            f("timer.endSound", Choice(&["winning-chimes", "clock-gong", "counter-bell", "singing-bowl", "triangle"]), json!("winning-chimes")),
+            f("timer.swissStepMode", Bool, json!(false)),
+            f("timer.excludeFromCapture", Bool, json!(false)),
         ]
     })
 }
@@ -858,5 +882,23 @@ mod tests {
         assert_eq!(s.get("board.recentTemplates"), Some(&json!(["green-chalk", "paper-grid", "blue-dot", "white-frame"])));
         assert!(s.set("board.recentTemplates", &json!(["white-dot", "invalid-id"])).is_err());
         assert!(s.set("board.recentTemplates", &json!("white-dot")).is_err());
+    }
+
+    #[test]
+    fn 타이머_설정_경계와_음원_허용_목록() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.str("timer.defaultFace"), "aperture");
+        assert_eq!(s.get("timer.defaultDurationSec"), Some(&json!(300)));
+        assert_eq!(s.get("timer.warningDurationSec"), Some(&json!(5)));
+
+        assert!(s.set_for("timer.defaultFace", &json!("swiss"), Platform::Win, Lang::Ko).is_ok());
+        assert!(s.set_for("timer.defaultFace", &json!("matrix"), Platform::Win, Lang::Ko).is_err());
+        assert!(s.set_for("timer.tickSound", &json!("flip-clack"), Platform::Win, Lang::Ko).is_ok());
+        assert!(s.set_for("timer.tickSound", &json!("unknown-sound"), Platform::Win, Lang::Ko).is_err());
+        assert!(s.set_for("timer.titleScale", &json!(160), Platform::Win, Lang::Ko).is_ok());
+        assert!(s.set_for("timer.titleScale", &json!(180), Platform::Win, Lang::Ko).is_err());
+        assert!(s.set_for("timer.noteScale", &json!(180), Platform::Win, Lang::Ko).is_ok());
+        assert!(s.set_for("timer.warningDurationSec", &json!(0), Platform::Win, Lang::Ko).is_ok());
+        assert!(s.set_for("timer.warningDurationSec", &json!(15), Platform::Win, Lang::Ko).is_err());
     }
 }

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-timer-set-capture-exclude"
+description = "Enables the timer_set_capture_exclude command without any pre-configured scope."
+commands.allow = ["timer_set_capture_exclude"]
+
+[[permission]]
+identifier = "deny-timer-set-capture-exclude"
+description = "Denies the timer_set_capture_exclude command without any pre-configured scope."
+commands.deny = ["timer_set_capture_exclude"]

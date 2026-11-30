@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "aperture": {
+    "size": 840,
+    "outerDiameterPx": 806,
+    "viewBox": 300,
+    "arcRadius": 109,
+    "tickOuterRadius": 126
+  },
+  "flip": {
+    "width": 960,
+    "height": 418,
+    "minBay": {
+      "leftPct": 10.3,
+      "widthPct": 34.7,
+      "topPct": 23.4,
+      "heightPct": 51.7
+    },
+    "secBay": {
+      "leftPct": 49.8,
+      "widthPct": 34.7,
+      "topPct": 23.4,
+      "heightPct": 51.7
+    },
+    "knobHit": {
+      "leftPct": 92.6,
+      "topPct": 33.5,
+      "widthPct": 7.4,
+      "heightPct": 33
+    }
+  },
+  "vernier": {
+    "width": 1200,
+    "height": 180,
+    "xStartPct": 7.4,
+    "xEndPct": 90.8,
+    "centerYPct": 50
+  },
+  "swiss": {
+    "size": 840,
+    "outerDiameterPx": 806,
+    "viewBox": 300,
+    "sectorRadius": 114,
+    "handRadius": 86
+  }
+}

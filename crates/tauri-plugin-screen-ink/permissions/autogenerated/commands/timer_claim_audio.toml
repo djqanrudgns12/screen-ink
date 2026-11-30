@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-timer-claim-audio"
+description = "Enables the timer_claim_audio command without any pre-configured scope."
+commands.allow = ["timer_claim_audio"]
+
+[[permission]]
+identifier = "deny-timer-claim-audio"
+description = "Denies the timer_claim_audio command without any pre-configured scope."
+commands.deny = ["timer_claim_audio"]

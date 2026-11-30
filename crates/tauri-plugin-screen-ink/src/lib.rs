@@ -17,6 +17,7 @@ mod island_hit;
 mod overlay;
 mod pins;
 mod rec_frame;
+mod timer;
 mod tray_art;
 mod zoom_hud;
 mod update;
@@ -277,7 +278,9 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         if dark_changed {
             // 지연 실행 시점의 최신 테마를 메인 스레드에서 다시 읽어 역전(A→B 레이스)을 방지한다.
             overlay::defer(&self.app, move |app| {
-                chrome::sync_class_a_theme(app, chrome::is_dark_for_app(app));
+                let dark = chrome::is_dark_for_app(app);
+                chrome::sync_class_a_theme(app, dark);
+                timer::sync_theme(app, dark);
             });
         }
         // 녹화 범위 꺾쇠 창(단계 6.4) — 녹화 중이면 그 모니터를 덮고, 아니면 숨김
@@ -2069,6 +2072,7 @@ fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Instant) {
     let outcome = app.state::<Ink>().lock().on_hotkey_at(slot, pressed);
     match outcome {
         HotkeyOutcome::Start(slot) => not_ready(app, &slot),
+        HotkeyOutcome::Timer => timer::open_or_focus(app),
         HotkeyOutcome::PinFromClipboard(ticket) => app.state::<adapters::ClipboardWorker>().enqueue(ticket),
         HotkeyOutcome::Captured | HotkeyOutcome::Zoom | HotkeyOutcome::Topmost | HotkeyOutcome::Pin | HotkeyOutcome::Toggled(_) | HotkeyOutcome::Ignored | HotkeyOutcome::Draw => {}
     }
@@ -2096,7 +2100,7 @@ fn export_meta(headers: &tauri::http::HeaderMap) -> Result<ink_app::DrawExportMe
 }
 
 /// 비동기 명령에서 메인 스레드 전용 작업(서비스 잠금·클립보드 핸들 등록)을 짧은 일감으로 실행하고 결과를 기다린다.
-async fn on_main_thread<R: Runtime, T: Send + 'static>(
+pub(crate) async fn on_main_thread<R: Runtime, T: Send + 'static>(
     app: &AppHandle<R>,
     f: impl FnOnce(&AppHandle<R>) -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -3672,6 +3676,18 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             let h = app.clone();
             app.run_on_main_thread(move || h.state::<Ink>().lock().start_zoom()).map_err(|e| e.to_string())?;
         }
+        "timer.open" => {
+            hide(POPOVER);
+            timer::open_or_focus(&app);
+        }
+        "timer.new" => {
+            hide(POPOVER);
+            timer::open_new(&app);
+        }
+        "timer.closeAll" => {
+            hide(POPOVER);
+            timer::close_all(&app);
+        }
         // 첫 실행 카드·설정 점검이 1초마다(R2-ONB-2): 권한을 다시 읽고 바뀌었을 때만 상태를 보낸다(두 OS — Windows는 아무 일도 없음)
         ink_app::ACTION_PERM_REFRESH => {
             let h = app.clone();
@@ -3858,6 +3874,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     app.manage(thumbs.clone());
     let pin_store = pins::PinStore::default();
     app.manage(pin_store.clone());
+    app.manage(timer::TimerStore::default());
     app.manage(adapters::ClipboardWorker::new(app.clone()));
     // 핀 오른쪽 클릭 메뉴(pin:<동작>:<id>) → 서비스
     app.on_menu_event(|app, event| {
@@ -4107,8 +4124,13 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
     }
     match ev {
         SystemEvent::ThemeChange | SystemEvent::Resume | SystemEvent::Unlock | SystemEvent::DisplayChange => {
-            chrome::sync_class_a_theme(h, chrome::resolve_dark(&theme_pref));
+            let dark = chrome::resolve_dark(&theme_pref);
+            chrome::sync_class_a_theme(h, dark);
             chrome::restore_all_transparent_windows(h);
+            timer::sync_theme(h, dark);
+            if matches!(ev, SystemEvent::Resume) {
+                timer::on_system_resume(h);
+            }
         }
         _ => {}
     }
@@ -4210,7 +4232,11 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             capture_annotations,
             capture_commit_annotated,
             export_diagnostics,
-            ui_log
+            ui_log,
+            timer::timer_ready,
+            timer::timer_set_capture_exclude,
+            timer::timer_other_rects,
+            timer::timer_claim_audio
         ])
         .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
         .setup(|app, _api| setup(app))

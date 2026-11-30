@@ -63,6 +63,7 @@ export const ICON_NAMES = [
   'window-restore',
   'shield-check',
   'arrow-right',
+  'timer',
 ];
 
 /** "지금 고른 도구"용 채움 변형 9종 */
@@ -608,6 +609,16 @@ export const ICONS = {
     labelKey: 'icon.arrowRight',
     shapes: [
       { tag: 'path', attrs: { d: 'M5 12h14M13 6l6 6-6 6' } },
+    ],
+  },
+  timer: {
+    label: '타이머',
+    labelKey: 'icon.timer',
+    mode: true,
+    shapes: [
+      { tag: 'path', attrs: { d: 'M9.5 3.5h5M12 3.5v2.2' } },
+      { tag: 'circle', attrs: { cx: 12, cy: 13.5, r: 7.2 } },
+      { tag: 'path', attrs: { d: 'M12 13.5V9.5M12 13.5l2.8 1.6' } },
     ],
   },
 };

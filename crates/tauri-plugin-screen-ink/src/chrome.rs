@@ -110,6 +110,29 @@ pub fn apply_update_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
     }
 }
 
+/// 타이머 창(`ink-timer-*`)에 테마별 OS 라운드·그림자·배경을 적용한다.
+pub fn apply_timer_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
+    #[cfg(windows)]
+    {
+        if let Ok(h) = w.hwnd() {
+            ink_platform_windows::chrome::apply_native_chrome(h.0 as isize, dark, false);
+        }
+        let _ = w.set_background_color(Some(class_a_bg(false, dark)));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::configure_native_chrome(ns, 18.0);
+        }
+        let _ = w.set_background_color(Some(TRANSPARENT_BG));
+        let _ = dark;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (w, dark);
+    }
+}
+
 /// 테마가 바뀌었을 때 열린/숨은 Class A 창(`ink-settings`, `ink-popover`)과 `ink-update`의 네이티브 프레임·배경을 맞춘다.
 pub fn sync_class_a_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
     for (label, is_popover) in [(crate::SETTINGS, false), (crate::POPOVER, true)] {

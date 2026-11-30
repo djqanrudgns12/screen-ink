@@ -2,11 +2,11 @@
   import { onMount, untrack } from 'svelte';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
-  import { CaptureOverlay, CaptureToastHost, DrawOverlay, IslandHost, PinView, RecordFrame, SettingsWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTheme, watchSystemTheme } from '@screen-ink/ui';
+  import { CaptureOverlay, CaptureToastHost, DrawOverlay, IslandHost, PinView, RecordFrame, SettingsWindow, TimerWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTheme, watchSystemTheme } from '@screen-ink/ui';
   import { ZoomHud, computePopoverFit, locale, syncLang, t } from '@screen-ink/ui';
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'capture-toast'|'overlay'|'pin'|'zoom-hud'|'recframe'|'update', firstRun?: boolean, monitorId?: number, pinId?: number }} */
-  let { client, view, firstRun = false, monitorId = 0, pinId = 0 } = $props();
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'capture-toast'|'overlay'|'pin'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, monitorId?: number, pinId?: number, timerId?: number }} */
+  let { client, view, firstRun = false, monitorId = 0, pinId = 0, timerId = 1 } = $props();
 
   let pref = $state('system');
   let systemDark = $state(typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
@@ -62,7 +62,9 @@
           ? t('settings.title')
           : view === 'update'
             ? t('plugin.window.update')
-            : t('common.appTitle');
+            : view === 'timer'
+              ? t('plugin.window.timer')
+              : t('common.appTitle');
     }
   });
 
@@ -258,6 +260,15 @@
   {/if}
 {:else if view === 'update'}
   <UpdateFloatingWindow {client} onClose={() => client.run('update.hide')} />
+{:else if view === 'timer'}
+  <svelte:boundary>
+    <TimerWindow {client} {timerId} />
+    {#snippet failed(_err, reset)}
+      <div class="boundary-outer" role="alert">
+        <button type="button" onclick={reset}>{t('timer.boundary.retry')}</button>
+      </div>
+    {/snippet}
+  </svelte:boundary>
 {:else}
   <SettingsWindow
     {client}
@@ -278,11 +289,13 @@
     padding: 0;
   }
 
-  /* 녹화 범위 꺾쇠 창: 투명·넘침 숨김(모니터 전체를 덮는 클릭 통과 창) */
+  /* 녹화 범위 꺾쇠 창·타이머 투명 창: 투명·넘침 숨김 */
   :global(html[data-view='recframe']),
   :global(html[data-view='recframe'] body),
   :global(html[data-view='capture-toast']),
-  :global(html[data-view='capture-toast'] body) {
+  :global(html[data-view='capture-toast'] body),
+  :global(html[data-view='timer']),
+  :global(html[data-view='timer'] body) {
     background: transparent;
     overflow: hidden;
   }

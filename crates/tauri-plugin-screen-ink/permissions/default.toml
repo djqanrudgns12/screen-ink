@@ -40,4 +40,8 @@ permissions = [
   "allow-capture-commit-annotated",
   "allow-export-diagnostics",
   "allow-ui-log",
+  "allow-timer-ready",
+  "allow-timer-set-capture-exclude",
+  "allow-timer-other-rects",
+  "allow-timer-claim-audio",
 ]

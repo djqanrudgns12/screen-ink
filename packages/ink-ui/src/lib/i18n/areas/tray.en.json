@@ -18,6 +18,7 @@
   "tray.item.draw": "Draw",
   "tray.item.board": "Whiteboard",
   "tray.item.zoom": "Zoom",
+  "tray.item.timer": "Timer",
   "tray.item.topmost": "Keep on top",
   "tray.item.reopenLast": "Reopen last",
   "tray.recent.label": "Recent captures",

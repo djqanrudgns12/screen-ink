@@ -180,6 +180,14 @@
     keyDim={!hotkeysEnabled}
     onclick={() => runAction('zoom')}
   />
+  <MenuRow
+    icon="timer"
+    label={t('tray.item.timer')}
+    combo={comboOf('timer')}
+    {platform}
+    keyDim={!hotkeysEnabled}
+    onclick={() => runAction('timer.open')}
+  />
 
   {#if platform !== 'macos'}
     <div class="ink-pin-row">
