@@ -1,21 +1,23 @@
+(() => {
+const T = (window.ShookTimerV2 = window.ShookTimerV2 || {});
 /**
  * 슉쇽(ShookShok) 스마트 타이포그래피 · 한국어 줄바꿈 방지 강화 · 반응형 폼팩터 엔진
  * Tidy Task Toolkit v6.1.0의 layout.js + timerDisplayPreferences.js를 전수 이식하고,
  * 한국어 어절 단위(keep-all) 추정과 단일 문장 1줄 유지 바이어스(Anti-Orphan Guard)를 강화했습니다.
  */
 
-export const TITLE_SCALE_MIN = 80;
-export const TITLE_SCALE_MAX = 160;
-export const TITLE_SCALE_PRESETS = [85, 100, 115, 135];
+const TITLE_SCALE_MIN = 80;
+const TITLE_SCALE_MAX = 160;
+const TITLE_SCALE_PRESETS = [85, 100, 115, 135];
 
-export const NOTE_SCALE_MIN = 80;
-export const NOTE_SCALE_MAX = 180;
-export const NOTE_SCALE_PRESETS = [85, 100, 120, 145];
+const NOTE_SCALE_MIN = 80;
+const NOTE_SCALE_MAX = 180;
+const NOTE_SCALE_PRESETS = [85, 100, 120, 145];
 
-export const NOTE_ALIGNS = ['auto', 'center', 'left'];
-export const LAYOUT_FOCUSES = ['balanced', 'note', 'timer'];
+const NOTE_ALIGNS = ['auto', 'center', 'left'];
+const LAYOUT_FOCUSES = ['balanced', 'note', 'timer'];
 
-export const DISPLAY_PRESET_RESET = Object.freeze({
+const DISPLAY_PRESET_RESET = Object.freeze({
   titleScale: 100,
   noteScale: 100,
   noteAlign: 'auto',
@@ -27,20 +29,20 @@ const NARROW_PUNCT = /[.,!?:;'"()\[\]·/|]/;
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const roundHalf = (v) => Math.round(v * 2) / 2;
 
-export function stepDisplayScale(key, current, delta) {
+function stepDisplayScale(key, current, delta) {
   const min = key === 'titleScale' ? TITLE_SCALE_MIN : NOTE_SCALE_MIN;
   const max = key === 'titleScale' ? TITLE_SCALE_MAX : NOTE_SCALE_MAX;
   return clamp(Math.round((current + delta) / 5) * 5, min, max);
 }
 
-export function displayPresetLabel(val) {
+function displayPresetLabel(val) {
   return val === 100 ? '자동' : val < 100 ? '작게' : val <= 125 ? '크게' : '더 크게';
 }
 
 /**
  * 글꼴의 시각적 가로 비중을 정밀 계산 (한글 0.98em, 공백 0.34em, 좁은 부호 0.38em, ASCII 0.55em, CJK/이모지 1.04em)
  */
-export function visualUnits(text) {
+function visualUnits(text) {
   if (!text) return 0;
   let units = 0;
   for (const ch of text) {
@@ -57,7 +59,7 @@ export function visualUnits(text) {
 /**
  * CSS `word-break: keep-all` + `overflow-wrap: break-word` 동작에 맞춘 한국어 어절 단위 줄바꿈 횟수 추정
  */
-export function estimateWrappedLinesKeepAll(text, availWidthPx, fontSizePx) {
+function estimateWrappedLinesKeepAll(text, availWidthPx, fontSizePx) {
   if (!text) return 1;
   const safeWidth = Math.max(48, availWidthPx - 18);
   const cap = Math.max(1.5, safeWidth / Math.max(1, fontSizePx));
@@ -109,7 +111,7 @@ export function estimateWrappedLinesKeepAll(text, availWidthPx, fontSizePx) {
 /**
  * 창 전체 크기(winW, winH)만으로 표면 폼팩터 분류 (드래그 진동 방지를 위해 mainW/mainH 미사용 + ±6px/±0.05 히스테리시스)
  */
-export function classifyTimerSurface({
+function classifyTimerSurface({
   width,
   height,
   widgetMode = false,
@@ -159,13 +161,13 @@ export function classifyTimerSurface({
   };
 }
 
-export function resolveWidgetHeadline(title, fallbackName) {
+function resolveWidgetHeadline(title, fallbackName) {
   const cleanTitle = (title || '').trim();
   if (cleanTitle) return { text: cleanTitle, isPlaceholder: false };
   return { text: fallbackName, isPlaceholder: true };
 }
 
-export function resolveNoteAlign(note, prefAlign = 'auto') {
+function resolveNoteAlign(note, prefAlign = 'auto') {
   if (prefAlign === 'left' || prefAlign === 'center') return prefAlign;
   const nonEmptyLines = (note || '')
     .split(/\r?\n/)
@@ -180,7 +182,7 @@ export function resolveNoteAlign(note, prefAlign = 'auto') {
 /**
  * 컨테이너(.timer-main) 크기 · 텍스트 분량 · 제목/설명 개별 배율 기반 스마트 타이포그래피 계산
  */
-export function computeSmartTypography({
+function computeSmartTypography({
   width,
   height,
   form,
@@ -395,3 +397,24 @@ export function computeSmartTypography({
     grow,
   };
 }
+
+Object.assign(T, {
+  TITLE_SCALE_MIN,
+  TITLE_SCALE_MAX,
+  TITLE_SCALE_PRESETS,
+  NOTE_SCALE_MIN,
+  NOTE_SCALE_MAX,
+  NOTE_SCALE_PRESETS,
+  NOTE_ALIGNS,
+  LAYOUT_FOCUSES,
+  DISPLAY_PRESET_RESET,
+  stepDisplayScale,
+  displayPresetLabel,
+  visualUnits,
+  estimateWrappedLinesKeepAll,
+  classifyTimerSurface,
+  resolveWidgetHeadline,
+  resolveNoteAlign,
+  computeSmartTypography,
+});
+})();

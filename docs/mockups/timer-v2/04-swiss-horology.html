@@ -9,9 +9,13 @@
 </head>
 <body>
   <div id="app"></div>
-  <script type="module">
-    import { mountUnifiedTimerShell } from './unified-shell.js';
-    mountUnifiedTimerShell({ defaultTab: 'swiss', defaultTheme: 'light' });
+  <script src="./timer-core.js"></script>
+  <script src="./font-metrics.js"></script>
+  <script src="./smart-layout.js"></script>
+  <script src="./faces.js"></script>
+  <script src="./unified-shell.js"></script>
+  <script>
+    window.ShookTimerV2.mountUnifiedTimerShell({ defaultTab: 'swiss', defaultTheme: 'light' });
   </script>
 </body>
 </html>

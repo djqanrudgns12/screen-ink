@@ -1,3 +1,5 @@
+(() => {
+const T = (window.ShookTimerV2 = window.ShookTimerV2 || {});
 /**
  * 슉쇽(ShookShok) 타이머 v2 코어 엔진 — Tidy Task Toolkit v6.1.0 전수조사 정밀 이식 + 통합 탭 레지스트리
  * - 단조 시계(performance.now) 기반 경과/남은 시간 계산 (누적 오차 0)
@@ -7,12 +9,12 @@
  * - 아날로그 극좌표/드래그(advanceAngle), 모래시계 부피 적분(sandHeights), 자연어 입력 파싱
  */
 
-export const MAX_MS = 60 * 60 * 1000;
-export const PRESETS = [0.5, 1, 2, 3, 5, 10, 15, 20, 30, 40];
-export const WARNING_LEADS = [5, 10, 20, 30, 60];
-export const WARNING_DURATIONS = [null, 2, 5, 10, 20];
+const MAX_MS = 60 * 60 * 1000;
+const PRESETS = [0.5, 1, 2, 3, 5, 10, 15, 20, 30, 40];
+const WARNING_LEADS = [5, 10, 20, 30, 60];
+const WARNING_DURATIONS = [null, 2, 5, 10, 20];
 
-export const CLOCK_TABS = [
+const CLOCK_TABS = [
   {
     id: 'aperture',
     file: '01-aperture.html',
@@ -85,13 +87,13 @@ export const CLOCK_TABS = [
   },
 ];
 
-export const SOUND_GROUPS = {
+const SOUND_GROUPS = {
   tick: { clock: '시계', rhythm: '리듬', light: '가벼운 소리' },
   warning: { beep: '전자음', tone: '맑은 소리', tension: '긴장감' },
   end: { bell: '종 · 벨', calm: '차분한 소리', bright: '밝은 알림' },
 };
 
-export const SOUND_LIBRARY = {
+const SOUND_LIBRARY = {
   tick: [
     { id: 'clock-closeup', label: '기계식 시계', group: 'clock' },
     { id: 'small-tick', label: '작은 초침', group: 'clock' },
@@ -120,7 +122,7 @@ export const SOUND_LIBRARY = {
 
 const clampMs = (n) => Math.max(0, Math.min(MAX_MS, Number.isFinite(n) ? Math.round(n) : 0));
 
-export function createTimer(kind = 'digital', durationMs = 300000) {
+function createTimer(kind = 'digital', durationMs = 300000) {
   return {
     kind,
     phase: 'ready',
@@ -133,7 +135,7 @@ export function createTimer(kind = 'digital', durationMs = 300000) {
   };
 }
 
-export function sampleTimer(state, now = performance.now()) {
+function sampleTimer(state, now = performance.now()) {
   const delta = state.phase === 'running' ? Math.max(0, now - state.anchorMs) : 0;
   const elapsedMs = state.elapsedMs + delta;
   const remainingMs = state.kind === 'stopwatch' ? 0 : Math.max(0, state.remainingMs - delta);
@@ -148,7 +150,7 @@ export function sampleTimer(state, now = performance.now()) {
   };
 }
 
-export function transitionTimer(state, action, now = performance.now()) {
+function transitionTimer(state, action, now = performance.now()) {
   const sampled = sampleTimer(state, now);
   const next = { ...sampled, anchorMs: now };
   const stopwatch = state.kind === 'stopwatch';
@@ -233,11 +235,11 @@ export function transitionTimer(state, action, now = performance.now()) {
 }
 
 /* --- Tidy Task alarmPlan.js 정밀 이식 --- */
-export function createAlarmTracker() {
+function createAlarmTracker() {
   return { runId: -1, warningStart: null, lead: null };
 }
 
-export function alarmPlan(state, prefs, tracker) {
+function alarmPlan(state, prefs, tracker) {
   if (tracker.runId !== state.runId || tracker.lead !== prefs.warningLeadSeconds) {
     tracker.runId = state.runId;
     tracker.warningStart = null;
@@ -271,7 +273,7 @@ export function alarmPlan(state, prefs, tracker) {
   };
 }
 
-export function formatTime(ms, stopwatch = false) {
+function formatTime(ms, stopwatch = false) {
   const safe = Math.max(0, ms);
   const seconds = stopwatch ? Math.floor(safe / 1000) : Math.ceil(safe / 1000);
   const hours = Math.floor(seconds / 3600);
@@ -280,14 +282,14 @@ export function formatTime(ms, stopwatch = false) {
   return stopwatch ? `${main}.${String(Math.floor(safe / 10) % 100).padStart(2, '0')}` : main;
 }
 
-export function sandFraction(state) {
+function sandFraction(state) {
   if (state.kind === 'stopwatch') return 0;
   const denom = state.elapsedMs + state.remainingMs;
   if (denom <= 0) return 0;
   return state.remainingMs === 0 ? 0 : Math.max(0, Math.min(1, state.remainingMs / denom));
 }
 
-export function parseQuickDuration(raw) {
+function parseQuickDuration(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return { ok: false, error: '시간을 입력해 주세요.' };
 
@@ -317,12 +319,12 @@ export function parseQuickDuration(raw) {
 }
 
 /* --- 기하학 유틸리티 (Tidy Task geometry.js 이식) --- */
-export function pointAt(degrees, radius, center = 150) {
+function pointAt(degrees, radius, center = 150) {
   const angle = (degrees * Math.PI) / 180;
   return { x: center + Math.sin(angle) * radius, y: center - Math.cos(angle) * radius };
 }
 
-export function sectorPath(fraction, center = 150, radius = 112) {
+function sectorPath(fraction, center = 150, radius = 112) {
   const f = Math.max(0, Math.min(1, fraction));
   if (f <= 0) return '';
   if (f >= 0.9999) {
@@ -332,7 +334,7 @@ export function sectorPath(fraction, center = 150, radius = 112) {
   return `M${center} ${center} L${center} ${center - radius} A${radius} ${radius} 0 ${f > 0.5 ? 1 : 0} 1 ${p.x.toFixed(2)} ${p.y.toFixed(2)} Z`;
 }
 
-export function arcPath(fraction, center = 150, radius = 118) {
+function arcPath(fraction, center = 150, radius = 118) {
   const f = Math.max(0, Math.min(1, fraction));
   if (f <= 0.001) return '';
   const clamped = Math.min(0.9999, f);
@@ -341,16 +343,16 @@ export function arcPath(fraction, center = 150, radius = 118) {
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${radius} ${radius} 0 ${clamped > 0.5 ? 1 : 0} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
-export function pointerAngle(x, y, center = 150) {
+function pointerAngle(x, y, center = 150) {
   return ((Math.atan2(x - center, center - y) * 180) / Math.PI + 360) % 360;
 }
 
-export function advanceAngle(current, previousPointer, pointer) {
+function advanceAngle(current, previousPointer, pointer) {
   const delta = ((pointer - previousPointer + 540) % 360) - 180;
   return Math.max(0, Math.min(360, current + delta));
 }
 
-export function sandHeights(fraction, height = 108) {
+function sandHeights(fraction, height = 108) {
   const f = Math.max(0, Math.min(1, fraction));
   function invert(amount, area) {
     if (amount <= 0) return 0;
@@ -370,7 +372,7 @@ export function sandHeights(fraction, height = 108) {
   };
 }
 
-export function createStudioSound() {
+function createStudioSound() {
   let ctx = null;
   const ensure = () => {
     if (!ctx) {
@@ -442,7 +444,7 @@ export function createStudioSound() {
   };
 }
 
-export const INK_ICONS = {
+const INK_ICONS = {
   play: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7.5 5.6v12.8c0 .8.9 1.3 1.6.9l10.2-6.4c.7-.4.7-1.4 0-1.8L9.1 4.7c-.7-.4-1.6.1-1.6.9z"/></svg>`,
   pause: `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1.3"/><rect x="13.5" y="5" width="4" height="14" rx="1.3"/></svg>`,
   reset: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
@@ -459,3 +461,30 @@ export const INK_ICONS = {
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
   close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
 };
+
+Object.assign(T, {
+  MAX_MS,
+  PRESETS,
+  WARNING_LEADS,
+  WARNING_DURATIONS,
+  CLOCK_TABS,
+  SOUND_GROUPS,
+  SOUND_LIBRARY,
+  INK_ICONS,
+  createTimer,
+  sampleTimer,
+  transitionTimer,
+  createAlarmTracker,
+  alarmPlan,
+  formatTime,
+  sandFraction,
+  parseQuickDuration,
+  pointAt,
+  sectorPath,
+  arcPath,
+  pointerAngle,
+  advanceAngle,
+  sandHeights,
+  createStudioSound,
+});
+})();

@@ -1,10 +1,12 @@
+(() => {
+const T = (window.ShookTimerV2 = window.ShookTimerV2 || {});
 /**
  * 슉쇽(ShookShok) 타이머 v2 — 7종 시계 페이스 렌더러 레지스트리
  * - 수용 2종(개편): aperture(어퍼처), flip(스플릿 플립)
  * - 신규 5종: vernier(선형 버니어), swiss(스위스 아날로그), hourglass(모래시계), matrix(도트 매트릭스), chrono(스튜디오 크로노그래프)
  */
 
-import {
+const {
   formatTime,
   sandFraction,
   sandHeights,
@@ -13,7 +15,7 @@ import {
   sectorPath,
   pointerAngle,
   advanceAngle,
-} from './timer-core.js';
+} = T;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}) => {
@@ -768,7 +770,7 @@ function createChronoFace(stage, api) {
   };
 }
 
-export const FACE_FACTORIES = {
+const FACE_FACTORIES = {
   aperture: createApertureFace,
   flip: createFlipFace,
   vernier: createVernierFace,
@@ -777,3 +779,6 @@ export const FACE_FACTORIES = {
   matrix: createMatrixFace,
   chrono: createChronoFace,
 };
+
+Object.assign(T, { FACE_FACTORIES });
+})();

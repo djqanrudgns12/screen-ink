@@ -1,10 +1,12 @@
+(() => {
+const T = (window.ShookTimerV2 = window.ShookTimerV2 || {});
 /**
  * 슉쇽(ShookShok) 타이머 v2 통합 UI/UX 셸 컨트롤러
  * - 7종 시계 페이스 탭이 100% 동일한 제목/설명/스마트 타이포/폰트 메트릭/설정/위젯/반응형 셸을 공유
- * - HTML `hidden` 속성 사용, classList/hidden 혼용 방지
+ * - file:// 직접 열기 100% 호환 (비모듈 전역 네임스페이스)
  */
 
-import {
+const {
   CLOCK_TABS,
   PRESETS,
   WARNING_LEADS,
@@ -20,17 +22,17 @@ import {
   parseQuickDuration,
   formatTime,
   createStudioSound,
-} from './timer-core.js';
-import { FONT_PRESETS, findFontPreset, applyNumeralMetrics } from './font-metrics.js';
-import {
+  FONT_PRESETS,
+  findFontPreset,
+  applyNumeralMetrics,
   TITLE_SCALE_PRESETS,
   NOTE_SCALE_PRESETS,
   DISPLAY_PRESET_RESET,
   stepDisplayScale,
   classifyTimerSurface,
   computeSmartTypography,
-} from './smart-layout.js';
-import { FACE_FACTORIES } from './faces.js';
+  FACE_FACTORIES,
+} = T;
 
 const SIM_SIZES = {
   standard: { label: '일반 (1240×760)', w: 'min(1240px, 100%)', h: '760px', widget: false, full: false },
@@ -55,7 +57,7 @@ const NUDGES = [
   { ms: 600000, label: '+10분', wideOnly: true, pos: true },
 ];
 
-export function mountUnifiedTimerShell({ defaultTab = 'aperture', defaultTheme = 'light' } = {}) {
+function mountUnifiedTimerShell({ defaultTab = 'aperture', defaultTheme = 'light' } = {}) {
   const params = new URLSearchParams(location.search);
   const initialTab = CLOCK_TABS.some((t) => t.id === params.get('tab'))
     ? params.get('tab')
@@ -215,9 +217,11 @@ export function mountUnifiedTimerShell({ defaultTab = 'aperture', defaultTheme =
     const meta = CLOCK_TABS.find((t) => t.id === tabId);
     if (meta) document.title = `슉쇽 타이머 v2 — ${meta.name}`;
     try {
-      const nextUrl = new URL(location.href);
-      nextUrl.searchParams.set('tab', tabId);
-      history.replaceState(null, '', nextUrl);
+      if (location.protocol !== 'file:') {
+        const nextUrl = new URL(location.href);
+        nextUrl.searchParams.set('tab', tabId);
+        history.replaceState(null, '', nextUrl);
+      }
     } catch {}
     renderAll();
   }
@@ -1151,3 +1155,6 @@ function buildShellHtml() {
     </main>
   `;
 }
+
+Object.assign(T, { mountUnifiedTimerShell });
+})();

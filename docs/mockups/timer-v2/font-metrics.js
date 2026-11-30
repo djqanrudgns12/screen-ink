@@ -1,15 +1,17 @@
+(() => {
+const T = (window.ShookTimerV2 = window.ShookTimerV2 || {});
 /**
  * 슉쇽(ShookShok) 숫자 글꼴 실측 메트릭 엔진 — Tidy Task Toolkit fontMetrics.js 정밀 이식
  * 글꼴마다 숫자의 실제 잉크 높이(ink), 기준선 치우침(shift), 폭(advance), 콜론 폭(colon),
  * 자간 하한(trackMin)이 달라 200px 오프스크린 <canvas>로 실측한 뒤 CSS custom properties로 주입합니다.
  */
 
-export const MEASURE_SIZE = 200;
-export const NUMERAL_WEIGHT = 600;
-export const NUMERAL_GAP = 0.02;
+const MEASURE_SIZE = 200;
+const NUMERAL_WEIGHT = 600;
+const NUMERAL_GAP = 0.02;
 const DIGITS = '0123456789';
 
-export const NUMERAL_DEFAULTS = Object.freeze({
+const NUMERAL_DEFAULTS = Object.freeze({
   ink: 0.72,
   shift: -0.025,
   advance: 0.60,
@@ -17,7 +19,7 @@ export const NUMERAL_DEFAULTS = Object.freeze({
   trackMin: 0.01,
 });
 
-export const FONT_PRESETS = [
+const FONT_PRESETS = [
   {
     id: 'mono',
     label: 'IBM Plex Mono',
@@ -44,13 +46,13 @@ export const FONT_PRESETS = [
   },
 ];
 
-export function findFontPreset(id) {
+function findFontPreset(id) {
   return FONT_PRESETS.find((f) => f.id === id) || FONT_PRESETS[0];
 }
 
 const round4 = (v) => Math.round(v * 10000) / 10000;
 
-export function numeralMetrics(measure) {
+function numeralMetrics(measure) {
   const glyphs = [...`${DIGITS}:`].map((ch) => {
     const m = measure(ch);
     return {
@@ -96,14 +98,14 @@ export function numeralMetrics(measure) {
   };
 }
 
-export function measureNumerals(fontStack) {
+function measureNumerals(fontStack) {
   const ctx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
   if (!ctx) return { ...NUMERAL_DEFAULTS };
   ctx.font = `${NUMERAL_WEIGHT} ${MEASURE_SIZE}px ${fontStack}`;
   return numeralMetrics((text) => ctx.measureText(text));
 }
 
-export async function applyNumeralMetrics(targetEl, fontStack) {
+async function applyNumeralMetrics(targetEl, fontStack) {
   if (typeof document === 'undefined') return { ...NUMERAL_DEFAULTS };
   try {
     await document.fonts.load(`${NUMERAL_WEIGHT} ${MEASURE_SIZE}px ${fontStack}`, `${DIGITS}:`);
@@ -119,3 +121,16 @@ export async function applyNumeralMetrics(targetEl, fontStack) {
   }
   return metrics;
 }
+
+Object.assign(T, {
+  MEASURE_SIZE,
+  NUMERAL_WEIGHT,
+  NUMERAL_GAP,
+  NUMERAL_DEFAULTS,
+  FONT_PRESETS,
+  findFontPreset,
+  numeralMetrics,
+  measureNumerals,
+  applyNumeralMetrics,
+});
+})();
