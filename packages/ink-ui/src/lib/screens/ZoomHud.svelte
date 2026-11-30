@@ -1,40 +1,145 @@
 <script>
   /**
    * 실시간 확대 HUD(04 S13 · F14 · R-ZOOM-6): 클릭이 통과하는 투명 창 `ink-zoom-hud` 하나에
-   * 커서 주황 후광(44px)과 오른쪽 아래 위치 지도(MiniMap 112×70 + 모니터 이름)만 그린다.
+   * 커서 표시기(5종: brackets·ring·drop·pill·pulse)와 1× 벡터 포인터(WinMagnifier Smooth/Instant),
+   * 오른쪽 아래 위치 지도(MiniMap 112×70 + 모니터 이름)를 그린다.
    * 이 창은 돋보기 원본·캡처에서 빠진다(Rust가 필터 목록·WDA_EXCLUDEFROMCAPTURE로). 섬은 섬 창이 그린다.
    * 좌표는 Rust가 정한다(`screen-ink://zoom` → 'zoom' 이벤트, 끝 = null).
    */
   import MiniMap from '../components/MiniMap.svelte';
-  import { MINIMAP_MARGIN, applyZoomEvent, haloBox, showMinimap } from '../models/zoomHud.js';
+  import {
+    MINIMAP_MARGIN,
+    applyZoomEvent,
+    cursorAnchor,
+    cursorBadgeFlip,
+    normalizeCursorStyle,
+    shouldTriggerZoomPulse,
+    showMinimap,
+  } from '../models/zoomHud.js';
 
   /** @type {{ client: import('@screen-ink/client').InkClient, class?: string }} */
   let { client, class: className = '' } = $props();
 
   /** @type {import('@screen-ink/client').LiveZoomState | null} */
   let zoom = $state(null);
+  let pulseSeq = $state(0);
+  let pulseActive = $state(false);
+  let vw = $state(typeof window !== 'undefined' ? window.innerWidth : 1920);
+  let vh = $state(typeof window !== 'undefined' ? window.innerHeight : 1080);
 
   $effect(() => {
+    const syncViewport = () => {
+      vw = window.innerWidth;
+      vh = window.innerHeight;
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
     const off = client.subscribe((e) => {
-      zoom = applyZoomEvent(zoom, e);
+      const next = applyZoomEvent(zoom, e);
+      if (!next || normalizeCursorStyle(next.cursorStyle) !== 'pulse') {
+        pulseActive = false;
+      } else if (shouldTriggerZoomPulse(zoom, next)) {
+        pulseSeq += 1;
+        pulseActive = true;
+      }
+      zoom = next;
     });
-    return off;
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      off();
+    };
   });
 
-  let halo = $derived(zoom ? haloBox(zoom.cursorCss) : null);
+  let anchor = $derived(zoom ? cursorAnchor(zoom.cursorCss) : null);
+  let cursorStyle = $derived(normalizeCursorStyle(zoom?.cursorStyle));
+  let flip = $derived(
+    anchor
+      ? cursorBadgeFlip(anchor, { width: vw, height: vh }, cursorStyle, Boolean(zoom?.locked))
+      : { flipX: false, flipY: false },
+  );
   let mapOn = $derived(showMinimap(zoom));
 </script>
 
 {#if zoom}
-  <div class="ink-zoom-hud {className}" aria-hidden="true" data-session={zoom.session} data-locked={zoom.locked ? 'true' : 'false'}>
-    {#if halo}
-      <span
-        class="ink-zoom-halo"
-        style:width={`${halo.size}px`}
-        style:height={`${halo.size}px`}
-        style:transform={`translate3d(${halo.x}px, ${halo.y}px, 0)`}
-      ></span>
+  <div
+    class="ink-zoom-hud {className}"
+    aria-hidden="true"
+    data-session={zoom.session}
+    data-locked={zoom.locked ? 'true' : 'false'}
+    data-cursor-style={cursorStyle}
+    data-render-pointer={zoom.renderPointer ? 'true' : 'false'}
+  >
+    {#if anchor}
+      <div
+        class="ink-zoom-cursor"
+        data-locked={zoom.locked ? 'true' : 'false'}
+        data-flip-x={flip.flipX ? 'true' : 'false'}
+        data-flip-y={flip.flipY ? 'true' : 'false'}
+        style:transform={`translate3d(${anchor.x}px, ${anchor.y}px, 0)`}
+      >
+        {#if cursorStyle === 'brackets'}
+          <svg class="ink-zoom-brackets" viewBox="0 0 20 20" fill="none">
+            <g class="ink-zoom-brackets-halo" stroke-width="2.6" stroke-linecap="round">
+              <path d="M2.2 6.4V2.2H6.4" />
+              <path d="M13.6 2.2H17.8V6.4" />
+              <path d="M2.2 13.6V17.8H6.4" />
+              <path d="M13.6 17.8H17.8V13.6" />
+            </g>
+            <g class="ink-zoom-brackets-stroke" stroke-width="1.5" stroke-linecap="round">
+              <path d="M2.2 6.4V2.2H6.4" />
+              <path d="M13.6 2.2H17.8V6.4" />
+              <path d="M2.2 13.6V17.8H6.4" />
+              <path d="M13.6 17.8H17.8V13.6" />
+            </g>
+          </svg>
+        {:else if cursorStyle === 'ring'}
+          <span class="ink-zoom-ring">
+            <span class="ink-zoom-ring-dot"></span>
+          </span>
+        {:else if cursorStyle === 'drop'}
+          <span class="ink-zoom-drop">
+            <span class="ink-zoom-drop-core"></span>
+          </span>
+        {:else if cursorStyle === 'pill'}
+          <span class="ink-zoom-pill">
+            {#if zoom.locked}
+              <svg class="ink-zoom-pill-lock" width="8" height="8" viewBox="0 0 12 12" fill="none">
+                <rect x="2.5" y="5.5" width="7" height="5" rx="1.2" stroke="currentColor" stroke-width="1.4" />
+                <path d="M4 5.5V4a2 2 0 1 1 4 0v1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+            {/if}
+            <span>{zoom.scaleLabel}</span>
+          </span>
+        {:else if cursorStyle === 'pulse'}
+          {#if pulseActive}
+            {#key pulseSeq}
+              <span
+                class="ink-zoom-pulse-ring"
+                onanimationend={() => {
+                  pulseActive = false;
+                }}
+              ></span>
+            {/key}
+          {/if}
+          {#if zoom.locked}
+            <span class="ink-zoom-pulse-lock"></span>
+          {/if}
+        {/if}
+
+        {#if zoom.renderPointer}
+          <svg class="ink-zoom-pointer" viewBox="0 0 14 21" fill="none">
+            <path
+              d="M1 1.2L1 17.6L4.9 13.7L7.6 19.5L9.9 18.4L7.2 12.6L12.6 12.6L1 1.2Z"
+              fill="var(--ink-zoom-pointer-fill)"
+              stroke="var(--ink-zoom-pointer-stroke)"
+              stroke-width="1.35"
+              stroke-linejoin="round"
+            />
+          </svg>
+        {/if}
+      </div>
     {/if}
+
     {#if mapOn}
       <div class="ink-zoom-map" style:right={`${MINIMAP_MARGIN}px`} style:bottom={`${MINIMAP_MARGIN}px`}>
         <MiniMap size="md" viewport={zoom.viewport} label={zoom.monitorLabel} />
@@ -58,21 +163,263 @@
     user-select: none;
   }
 
-  /* 커서를 잃지 않게: 얇은 주황 테두리 + 옅은 어둠(F14). 커서를 바로 따라가므로 전환 효과 없음 */
-  .ink-zoom-halo {
+  /* 커서를 바로 따라가므로 위치 전환 효과 없음 */
+  .ink-zoom-cursor {
     position: absolute;
     left: 0;
     top: 0;
+    width: 0;
+    height: 0;
+    will-change: transform;
+  }
+
+  /* 1. 파인더 꺾쇠 (기본) */
+  .ink-zoom-brackets {
+    position: absolute;
+    left: -10px;
+    top: -10px;
+    width: 20px;
+    height: 20px;
+    filter: var(--ink-zoom-brackets-filter);
+    transition: transform 120ms ease;
+  }
+
+  .ink-zoom-brackets-halo {
+    stroke: var(--ink-zoom-bracket-halo);
+  }
+
+  .ink-zoom-brackets-stroke {
+    stroke: var(--ink-accent);
+  }
+
+  .ink-zoom-cursor[data-locked='true'] .ink-zoom-brackets {
+    transform: scale(0.8);
+  }
+
+  /* 2. 프리시전 링 */
+  .ink-zoom-ring {
+    position: absolute;
+    left: -11px;
+    top: -11px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
     box-sizing: border-box;
-    background: var(--ink-zoom-halo-bg);
-    box-shadow:
-      inset 0 0 0 1.5px var(--ink-accent),
-      var(--ink-zoom-halo-glow);
-    will-change: transform;
+    background: transparent;
+    border: 1.5px solid var(--ink-accent);
+    box-shadow: var(--ink-zoom-ring-shadow);
+  }
+
+  .ink-zoom-cursor[data-locked='true'] .ink-zoom-ring {
+    border-style: dashed;
+  }
+
+  .ink-zoom-ring-dot {
+    display: none;
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--ink-accent);
+    box-shadow: var(--ink-zoom-dot-ring);
+  }
+
+  .ink-zoom-cursor[data-locked='true'] .ink-zoom-ring-dot {
+    display: block;
+  }
+
+  /* 3. 잉크 드롭 뱃지 */
+  .ink-zoom-drop {
+    position: absolute;
+    left: 13px;
+    top: 16px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink-accent);
+    box-shadow: var(--ink-zoom-drop-shadow);
+    transition:
+      width 120ms ease,
+      height 120ms ease,
+      border-radius 120ms ease,
+      background-color 120ms ease,
+      left 120ms ease,
+      top 120ms ease;
+  }
+
+  .ink-zoom-cursor[data-locked='true'] .ink-zoom-drop {
+    left: 12px;
+    top: 15px;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    background: var(--ink-hud-bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .ink-zoom-drop-core {
+    display: none;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--ink-accent);
+  }
+
+  .ink-zoom-cursor[data-locked='true'] .ink-zoom-drop-core {
+    display: block;
+  }
+
+  /* 4. 마이크로 배율 알약 */
+  .ink-zoom-pill {
+    position: absolute;
+    left: 14px;
+    top: 17px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: var(--ink-r-island);
+    background: var(--ink-hud-bg);
+    border: 1px solid var(--ink-hud-border);
+    color: var(--ink-island-accent-text);
+    font-family: var(--ink-font-mono);
+    font-size: 10.5px;
+    line-height: 1.35;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    box-shadow: var(--ink-hud-shadow);
+  }
+
+  .ink-zoom-cursor[data-locked='true'] .ink-zoom-pill {
+    border-color: var(--ink-zoom-pill-lock-border);
+  }
+
+  .ink-zoom-pill-lock {
+    color: var(--ink-accent);
+    flex: none;
+  }
+
+  /* 5. 퓨어 커서 + 순간 펄스 */
+  .ink-zoom-pulse-ring {
+    position: absolute;
+    left: -12px;
+    top: -12px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    border: 1.25px solid var(--ink-accent);
+    opacity: 0;
+    animation: ink-zoom-pulse 220ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  }
+
+  @keyframes ink-zoom-pulse {
+    0% {
+      transform: scale(0.45);
+      opacity: 0.95;
+    }
+    100% {
+      transform: scale(1.25);
+      opacity: 0;
+    }
+  }
+
+  .ink-zoom-pulse-lock {
+    position: absolute;
+    left: 13px;
+    top: 17px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--ink-accent);
+    box-shadow: var(--ink-zoom-dot-ring);
+  }
+
+  /* WinMagnifier Smooth/Instant 비고정 추적용 1× 벡터 커서 */
+  .ink-zoom-pointer {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 14px;
+    height: 21px;
+    filter: var(--ink-zoom-pointer-filter);
+  }
+
+  /* 가장자리 근처에서 배지/잠금점이 화면 밖으로 잘리지 않도록 안쪽으로 반전 */
+  .ink-zoom-cursor[data-flip-x='true'] .ink-zoom-drop,
+  .ink-zoom-cursor[data-flip-x='true'] .ink-zoom-pill,
+  .ink-zoom-cursor[data-flip-x='true'] .ink-zoom-pulse-lock {
+    left: auto;
+    right: 8px;
+  }
+
+  .ink-zoom-cursor[data-flip-y='true'] .ink-zoom-drop,
+  .ink-zoom-cursor[data-flip-y='true'] .ink-zoom-pill,
+  .ink-zoom-cursor[data-flip-y='true'] .ink-zoom-pulse-lock {
+    top: auto;
+    bottom: 8px;
   }
 
   .ink-zoom-map {
     position: absolute;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ink-zoom-brackets,
+    .ink-zoom-drop {
+      transition: none;
+    }
+
+    .ink-zoom-pulse-ring {
+      animation: none;
+      display: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .ink-zoom-brackets-halo {
+      stroke: Canvas;
+    }
+
+    .ink-zoom-brackets-stroke,
+    .ink-zoom-pill-lock {
+      stroke: Highlight;
+      color: Highlight;
+    }
+
+    .ink-zoom-ring,
+    .ink-zoom-pulse-ring {
+      border-color: Highlight;
+      box-shadow: none;
+    }
+
+    .ink-zoom-drop,
+    .ink-zoom-ring-dot,
+    .ink-zoom-drop-core,
+    .ink-zoom-pulse-lock {
+      background: Highlight;
+      box-shadow: 0 0 0 1px CanvasText;
+    }
+
+    .ink-zoom-pill {
+      background: Canvas;
+      color: CanvasText;
+      border-color: Highlight;
+      box-shadow: none;
+    }
+
+    .ink-zoom-pointer {
+      filter: none;
+    }
+
+    .ink-zoom-pointer path {
+      fill: Canvas;
+      stroke: CanvasText;
+    }
   }
 </style>

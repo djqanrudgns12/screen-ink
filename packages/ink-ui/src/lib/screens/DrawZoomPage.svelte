@@ -9,6 +9,7 @@
   import { defaultSlotCombo, formatComboReadable } from '../models/shortcutDisplay.js';
   import { formatShapeOnHoldSub } from '../models/settingsMeta.js';
   import { buildBoardPreviewSamples } from '../models/drawUi.js';
+  import { normalizeCursorStyle } from '../models/zoomHud.js';
 
   /**
    * S04 설정 · 그리기·확대 화면(F06 · R2-FIX-12).
@@ -68,6 +69,7 @@
   // "멈추면 도형으로"가 꺼져 있으면 도형 바꾸는 방식은 쓸 일이 없다 — 들여쓰기+흐리게
   let shapeOff = $derived(!settings['draw.shapeOnHold']);
   let boardPreviews = $derived(buildBoardPreviewSamples({ penColor, penWidth, lang: locale.lang }));
+  let zoomCursorStyle = $derived(normalizeCursorStyle(settings['zoom.cursorStyle']));
 
   function setSetting(path, value) {
     client.updateSetting(path, value);
@@ -266,6 +268,60 @@
           ]}
           onChange={(v) => setSetting('zoom.follow', v)}
         />
+      </Row>
+      <Row
+        label={t('page.draw.zoomCursorStyle')}
+        sub={t(`page.draw.zoomCursorStyleSub.${zoomCursorStyle}`)}
+        stackOnNarrow={true}
+      >
+        <div class="ink-zoom-cursor-picker">
+          <span
+            class="ink-zoom-cursor-preview"
+            role="img"
+            aria-label={t('page.draw.zoomCursorPreviewAria')}
+            data-style={zoomCursorStyle}
+          >
+            <svg class="ink-zoom-mini-arrow" viewBox="0 0 14 21" fill="none" aria-hidden="true">
+              <path
+                d="M1 1.2L1 17.6L4.9 13.7L7.6 19.5L9.9 18.4L7.2 12.6L12.6 12.6L1 1.2Z"
+                fill="currentColor"
+                stroke="var(--ink-surface)"
+                stroke-width="1.35"
+                stroke-linejoin="round"
+              />
+            </svg>
+            {#if zoomCursorStyle === 'brackets'}
+              <svg class="ink-zoom-mini-brackets" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <g stroke="var(--ink-accent-icon)" stroke-width="1.75" stroke-linecap="round">
+                  <path d="M2.2 6.4V2.2H6.4" />
+                  <path d="M13.6 2.2H17.8V6.4" />
+                  <path d="M2.2 13.6V17.8H6.4" />
+                  <path d="M13.6 17.8H17.8V13.6" />
+                </g>
+              </svg>
+            {:else if zoomCursorStyle === 'ring'}
+              <span class="ink-zoom-mini-ring" aria-hidden="true"></span>
+            {:else if zoomCursorStyle === 'drop'}
+              <span class="ink-zoom-mini-drop" aria-hidden="true"></span>
+            {:else if zoomCursorStyle === 'pill'}
+              <span class="ink-zoom-mini-pill ink-mono" aria-hidden="true">×1.8</span>
+            {:else if zoomCursorStyle === 'pulse'}
+              <span class="ink-zoom-mini-pulse" aria-hidden="true"></span>
+            {/if}
+          </span>
+          <Segmented
+            label={t('page.draw.zoomCursorStyle')}
+            value={zoomCursorStyle}
+            options={[
+              { value: 'brackets', label: t('page.draw.zoomCursorStyle.brackets') },
+              { value: 'ring', label: t('page.draw.zoomCursorStyle.ring') },
+              { value: 'drop', label: t('page.draw.zoomCursorStyle.drop') },
+              { value: 'pill', label: t('page.draw.zoomCursorStyle.pill') },
+              { value: 'pulse', label: t('page.draw.zoomCursorStyle.pulse') },
+            ]}
+            onChange={(v) => setSetting('zoom.cursorStyle', v)}
+          />
+        </div>
       </Row>
       <Row label={t('page.draw.zoomMinimap')} sub={t('page.draw.zoomMinimapSub')}>
         <Switch
@@ -493,6 +549,91 @@
     font-size: 9px;
     font-weight: 600;
     opacity: 0.9;
+  }
+
+  .ink-zoom-cursor-picker {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    max-width: 100%;
+  }
+
+  .ink-zoom-cursor-preview {
+    position: relative;
+    width: 34px;
+    height: 24px;
+    border-radius: var(--ink-r-key);
+    border: 1px solid var(--ink-line);
+    background: var(--ink-raised);
+    color: var(--ink-text);
+    flex: none;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  .ink-zoom-mini-arrow {
+    position: absolute;
+    left: 12px;
+    top: 6px;
+    width: 9px;
+    height: 13px;
+  }
+
+  .ink-zoom-mini-brackets {
+    position: absolute;
+    left: 5px;
+    top: -1px;
+    width: 14px;
+    height: 14px;
+  }
+
+  .ink-zoom-mini-ring {
+    position: absolute;
+    left: 5px;
+    top: -1px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    border: 1.5px solid var(--ink-accent-icon);
+  }
+
+  .ink-zoom-mini-drop {
+    position: absolute;
+    left: 20px;
+    top: 14px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ink-accent-icon);
+    box-shadow: 0 0 0 1px var(--ink-surface);
+  }
+
+  .ink-zoom-mini-pill {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--ink-island);
+    color: var(--ink-island-accent-text);
+    font-size: 8px;
+    line-height: 1.3;
+    font-weight: 600;
+  }
+
+  .ink-zoom-mini-pulse {
+    position: absolute;
+    left: 5px;
+    top: -1px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    border: 1.25px dashed var(--ink-accent-icon);
+    opacity: 0.7;
   }
 
   @container settings-win (width < 700px) {

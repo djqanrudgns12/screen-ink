@@ -394,6 +394,10 @@ pub trait Magnifier: Send {
     }
     /// 원격 화면 공유 호환 모드 여부(Windows: WGC `WDA_EXCLUDEFROMCAPTURE` 대신 `WinMagnifier` 사용).
     fn set_share_compat(&mut self, _compat: bool) {}
+    /// 돋보기가 어긋난 실제 OS 커서를 숨기고 `ZoomHud`에 1× 벡터 포인터를 그려 달라고 요청하는지.
+    fn needs_hud_pointer(&self, _locked: bool, _follow: ink_domain::zoom::FollowMode) -> bool {
+        false
+    }
     fn stop(&mut self);
     /// `stop` 뒤 곧바로 정지 캡처를 할 때(5.3 판서 이어받기·확대 중 캡처 키) 숨긴 돋보기가 화면에서 실제로
     /// 사라질 때까지(화면 갱신 한 번) 기다린다 — 확대 화면이 캡처에 찍히지 않게.

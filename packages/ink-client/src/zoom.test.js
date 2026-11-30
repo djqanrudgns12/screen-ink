@@ -21,8 +21,13 @@ test('실시간 확대: 시작하면 1.2× liveZoom 모드·확대 섬·HUD 상�
   const zoom = ev.filter((e) => e.type === 'zoom').at(-1).zoom;
   assert.equal(zoom.monitorLabel, '모니터 1');
   assert.equal(zoom.scale, 1.2);
+  assert.equal(zoom.cursorStyle, 'brackets');
+  assert.equal(zoom.renderPointer, false);
   assert.equal(zoom.locked, false);
   assert.ok(zoom.cursorCss);
+
+  await c.updateSetting('zoom.cursorStyle', 'ring');
+  assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom.cursorStyle, 'ring');
 
   await c.zoomInput({ type: 'lock', session: zoom.session + 999 });
   assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom.locked, false, '옛 세션 lock 무시');
@@ -78,4 +83,24 @@ test('실시간 확대 중 캡처를 시작하면 확대를 끝내고, 위치 �
   // 캡처 중 확대 = 캡처를 끝내고 확대
   await c.run('zoom');
   assert.equal((await c.getState()).mode.mode, 'liveZoom');
+});
+
+test('확대 중 커서 스타일 변경·되돌리기·초기화가 ZoomHud 이벤트에 즉시 반영된다', async () => {
+  const c = createFakeClient();
+  const ev = record(c);
+  await c.run('zoom');
+  const lastZoom = () => ev.filter((e) => e.type === 'zoom').at(-1).zoom;
+  assert.equal(lastZoom().cursorStyle, 'brackets');
+
+  await c.updateSetting('zoom.cursorStyle', 'pill');
+  assert.equal(lastZoom().cursorStyle, 'pill');
+
+  await c.undo();
+  assert.equal(lastZoom().cursorStyle, 'brackets');
+
+  await c.updateSetting('zoom.cursorStyle', 'pulse');
+  assert.equal(lastZoom().cursorStyle, 'pulse');
+
+  await c.resetAll();
+  assert.equal(lastZoom().cursorStyle, 'brackets');
 });

@@ -16,7 +16,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
-    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.minimap': true, 'zoom.shareCompat': false,
+    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.lang': lang, 'general.autostart': true,
     'onboarding.done': false, 'onboarding.step': 0,
     'topmost.border': 4, 'topmost.sound': false,
@@ -399,7 +399,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const zoomView = () => ({
     session: mode.session, monitorId: 0, monitorLabel: '모니터 1', scale: zoomScale, scaleLabel: scaleLabel(zoomScale),
     viewport: { x: (1 - 1 / zoomScale) / 2, y: (1 - 1 / zoomScale) / 2, w: 1 / zoomScale, h: 1 / zoomScale },
-    cursorCss: { x: 960, y: 540 }, showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
+    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'), renderPointer: false,
+    showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
   });
   const zoomIsland = () => island({
     kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대',
@@ -488,6 +489,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       history.push({ kind: 'setting', path, prev: settings[path] });
       settings[path] = value; changed();
+      if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
+        emit({ type: 'zoom', zoom: zoomView() });
+      }
       return { ok: true, state: state() };
     },
     async previewShortcut(id, combo) { const s = catalog.slots.find((x) => x.id === id); return judge(s, combo); },
@@ -516,7 +520,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (h.kind === 'setting') settings[h.path] = h.prev;
       else if (h.kind === 'whole') { Object.assign(settings, h.settings); Object.assign(combos, h.combos); }
       else combos[h.id] = h.prev;
-      changed(); return { ok: true, state: state() };
+      changed();
+      if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
+      return { ok: true, state: state() };
     },
     async previewImport() {
       const changes = Object.entries(IMPORT_FILE)
@@ -536,6 +542,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         if (path.startsWith('shortcuts.')) combos[path.slice(10)] = after; else settings[path] = after;
       }
       changed();
+      if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       island({ kind: 'result', text: '설정을 가져왔어요', button: { label: '되돌리기', action: 'undo' } });
       return { ok: true, state: state() };
     },
@@ -544,6 +551,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
       history.length = 0;
       changed();
+      if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       island({ kind: 'result', text: '처음 상태로 되돌렸어요' });
       return state();
     },

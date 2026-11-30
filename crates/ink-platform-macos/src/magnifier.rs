@@ -38,10 +38,16 @@ fn mag_level() -> isize {
 /// 첫 그림을 기다리는 시간.
 const FIRST_FRAME_WAIT: Duration = Duration::from_millis(800);
 const START_WAIT: Duration = Duration::from_secs(3);
-/// 확대 커서 크기 상한(배율이 커도 커서는 이 배까지만 — 8×에서 손바닥만 해지지 않게).
-const CURSOR_MAX_SCALE: f64 = 3.0;
+/// 확대 커서 크기 상한(1× 고정 — 1.0배 초과 확대 시 거대한 커서로 시야를 가리지 않게).
+const CURSOR_MAX_SCALE: f64 = 1.0;
 /// 커서 모양(화살표·I 자 등)을 다시 읽는 틱 간격(≈ 10 Hz).
 const CURSOR_SHAPE_TICKS: u32 = 6;
+
+/// 맥 확대 커서 정책: `Pointer`·`Locked`는 네이티브 1× OS 커서를 유지하고,
+/// `Smooth`/`Instant` 비고정 추적 중에만 1× 고정 크기로 확대 핫스폿에 커서 층을 그린다.
+pub fn should_draw_magnified_cursor(locked: bool, follow: FollowMode) -> bool {
+    !locked && follow != FollowMode::Pointer
+}
 
 type CFTypeRef = *const c_void;
 
@@ -421,8 +427,8 @@ struct CursorState {
 }
 
 impl CursorState {
-    fn sync(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF, locked: bool) {
-        if locked {
+    fn sync(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF, locked: bool, follow: FollowMode) {
+        if !should_draw_magnified_cursor(locked, follow) {
             self.restore();
             return;
         }
@@ -449,7 +455,7 @@ impl CursorState {
             let Some(p) = p.as_ref() else { return };
             quiet(|| match (&self.shape, self.hidden) {
                 (Some(shape), true) => {
-                    let k = vp.scale.clamp(1.0, CURSOR_MAX_SCALE);
+                    let k = CURSOR_MAX_SCALE;
                     let (w, h) = (shape.size.0 * k, shape.size.1 * k);
                     // 확대 자리(물리 px) → 이 화면 포인트(왼쪽 위 원점) → 층(왼쪽 아래 원점)
                     let left = (qx - monitor.x as f64) / placed.scale - shape.hot.0 * k;
@@ -631,7 +637,7 @@ impl ink_app::Magnifier for MacMagnifier {
             p.window.orderFrontRegardless();
         });
         let mut cursor = CursorState { allowed: allow_background_cursor(), hidden: false, ticks: 0, shape: None };
-        cursor.sync(&placed, monitor, frame_req.viewport, frame_req.locked);
+        cursor.sync(&placed, monitor, frame_req.viewport, frame_req.locked, frame_req.follow);
         let cb = self.on_input.clone();
         let active_session = self.session.clone();
         let wheel = crate::wheel::start(monitor, self.session.clone(), move |ev| {
@@ -680,7 +686,7 @@ impl ink_app::Magnifier for MacMagnifier {
                 quiet(|| p.image.setContentsRect(cg(r)));
             }
         });
-        live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked);
+        live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked, frame.follow);
         Ok(())
     }
 
@@ -760,5 +766,16 @@ mod tests {
         // 오른쪽 모니터도 그 모니터 기준
         let right = PhysRect::new(3840, 0, 1920, 1080);
         assert_eq!(magnified_point(right, PhysRect::new(3840, 0, 960, 540), 2.0, (3840.0, 0.0)), (3840.5, 0.5));
+    }
+
+    #[test]
+    fn 커서_레이어는_1배_고정이며_비고정_smooth_instant에서만_그린다() {
+        assert_eq!(CURSOR_MAX_SCALE, 1.0);
+        assert!(!should_draw_magnified_cursor(false, FollowMode::Pointer));
+        assert!(!should_draw_magnified_cursor(true, FollowMode::Pointer));
+        assert!(should_draw_magnified_cursor(false, FollowMode::Smooth));
+        assert!(!should_draw_magnified_cursor(true, FollowMode::Smooth));
+        assert!(should_draw_magnified_cursor(false, FollowMode::Instant));
+        assert!(!should_draw_magnified_cursor(true, FollowMode::Instant));
     }
 }

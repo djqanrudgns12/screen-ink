@@ -17,6 +17,7 @@
 
 use ink_app::MagnifierFrame;
 use ink_domain::geometry::{PhysPoint, PhysRect};
+use ink_domain::zoom::FollowMode;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -32,13 +33,13 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows_sys::Win32::UI::Magnification::{
-    MagInitialize, MagSetWindowFilterList, MagSetWindowSource, MagSetWindowTransform, MagShowSystemCursor, MagUninitialize, MAGTRANSFORM, MS_SHOWMAGNIFIEDCURSOR,
+    MagInitialize, MagSetWindowFilterList, MagSetWindowSource, MagSetWindowTransform, MagShowSystemCursor, MagUninitialize, MAGTRANSFORM,
     MW_FILTERMODE_EXCLUDE, WC_MAGNIFIER,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, PeekMessageW, PostMessageW,
-    PostThreadMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-    GWL_STYLE, HC_ACTION, HWND_TOPMOST, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, PeekMessageW, PostMessageW,
+    PostThreadMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+    HC_ACTION, HWND_TOPMOST, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_HIDE, SW_SHOWNOACTIVATE, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
@@ -76,6 +77,12 @@ pub fn wheel_steps(acc: i32, delta: i32) -> (i32, i32) {
 /// 휠을 배율로 먹을지: 확대 모니터 안 + Shift를 누르지 않음. Shift+휠은 아래 앱으로(사용자 결정).
 pub fn eats_wheel(inside_monitor: bool, shift_down: bool) -> bool {
     inside_monitor && !shift_down
+}
+
+/// `WinMagnifier` 커서 정책: `MS_SHOWMAGNIFIEDCURSOR`는 배율 비대화를 막기 위해 항상 끄고,
+/// `Smooth`/`Instant` 비고정 추적 중에만 어긋난 시스템 커서를 숨긴다(`ZoomHud`가 1× 벡터 커서 표시).
+pub fn should_hide_system_cursor(locked: bool, follow: FollowMode) -> bool {
+    !locked && follow != FollowMode::Pointer
 }
 
 /// 배율 → 3×3 확대 행렬(이동 없음 — 위치는 원본 사각형이 정한다).
@@ -195,6 +202,7 @@ struct Latest {
     source: PhysRect,
     scale: f64,
     locked: bool,
+    follow: FollowMode,
     heartbeat: Instant,
 }
 
@@ -219,8 +227,14 @@ impl Shared {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set_latest(&self, source: PhysRect, scale: f64, locked: bool) {
-        *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Latest { source, scale, locked, heartbeat: Instant::now() };
+    fn set_latest(&self, source: PhysRect, scale: f64, locked: bool, follow: FollowMode) {
+        *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Latest {
+            source,
+            scale,
+            locked,
+            follow,
+            heartbeat: Instant::now(),
+        };
     }
 
     fn take_cmd(&self) -> Option<Cmd> {
@@ -287,6 +301,7 @@ pub struct WinMagnifier {
     hook: Option<MouseHook>,
     session: Arc<AtomicU64>,
     locked: Arc<AtomicBool>,
+    follow: FollowMode,
     showing: bool,
 }
 
@@ -305,6 +320,7 @@ impl WinMagnifier {
             hook: None,
             session: Arc::new(AtomicU64::new(0)),
             locked: Arc::new(AtomicBool::new(false)),
+            follow: FollowMode::Pointer,
             showing: false,
         }
     }
@@ -318,6 +334,7 @@ impl WinMagnifier {
             hook: None,
             session: Arc::new(AtomicU64::new(0)),
             locked: Arc::new(AtomicBool::new(false)),
+            follow: FollowMode::Pointer,
             showing: false,
         }
     }
@@ -328,7 +345,13 @@ impl WinMagnifier {
             return;
         }
         let shared = Arc::new(Shared {
-            latest: Mutex::new(Latest { source: PhysRect::new(0, 0, 1, 1), scale: 1.0, locked: false, heartbeat: Instant::now() }),
+            latest: Mutex::new(Latest {
+                source: PhysRect::new(0, 0, 1, 1),
+                scale: 1.0,
+                locked: false,
+                follow: FollowMode::Pointer,
+                heartbeat: Instant::now(),
+            }),
             cmds: Mutex::new(VecDeque::new()),
             lost: AtomicBool::new(false),
             dead: AtomicBool::new(false),
@@ -432,7 +455,8 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("empty monitor".into());
         }
         let (shared, hwnd) = self.ready_host()?;
-        shared.set_latest(frame.source, frame.viewport.scale, frame.locked);
+        self.follow = frame.follow;
+        shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
         shared.lost.store(false, Ordering::SeqCst);
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
@@ -463,7 +487,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("magnifier stopped".into());
         }
         let locked = self.locked.load(Ordering::SeqCst);
-        host.shared.set_latest(source, scale, locked);
+        host.shared.set_latest(source, scale, locked, self.follow);
         Ok(())
     }
 
@@ -475,8 +499,13 @@ impl ink_app::Magnifier for WinMagnifier {
         }
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
-        host.shared.set_latest(frame.source, frame.viewport.scale, frame.locked);
+        self.follow = frame.follow;
+        host.shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
         Ok(())
+    }
+
+    fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
+        should_hide_system_cursor(locked, follow)
     }
 
     fn stop(&mut self) {
@@ -680,18 +709,6 @@ impl CursorState {
     }
 }
 
-unsafe fn set_mag_cursor(mag: HWND, on: bool) {
-    // SAFETY: 자신이 만든 자식 WC_MAGNIFIER 창 스타일만 조정.
-    unsafe {
-        let style = GetWindowLongPtrW(mag, GWL_STYLE);
-        let flag = MS_SHOWMAGNIFIEDCURSOR as isize;
-        let next = if on { style | flag } else { style & !flag };
-        if next != style {
-            SetWindowLongPtrW(mag, GWL_STYLE, next);
-        }
-    }
-}
-
 /// 타이머 간격 통계(앱 로그용 — 진짜 화면 fps는 PresentMon으로, bench/m6-zoom.ps1).
 struct FrameStats {
     started: Instant,
@@ -743,7 +760,6 @@ unsafe fn register_class(inst: HINSTANCE) {
 struct Showing {
     monitor: PhysRect,
     scale: Option<f64>,
-    mag_cursor_on: bool,
     src_err_streak: u32,
     cursor: CursorState,
     stats: FrameStats,
@@ -791,7 +807,7 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             0,
             WC_MAGNIFIER,
             w!("screen-ink magnifier view"),
-            WS_CHILD | WS_VISIBLE | MS_SHOWMAGNIFIEDCURSOR as u32,
+            WS_CHILD | WS_VISIBLE,
             0,
             0,
             1,
@@ -849,16 +865,10 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                     log::warn!("MagSetWindowTransform failed ({})", GetLastError());
                 }
             }
-            // 고정 상태: 시스템 커서 복원 + 확대 커서 끄기(보이지 않거나 이중 커서 방지)
-            let want_mag_cursor = !l.locked;
-            if want_mag_cursor != s.mag_cursor_on {
-                set_mag_cursor(mag, want_mag_cursor);
-                s.mag_cursor_on = want_mag_cursor;
-            }
-            if l.locked {
-                s.cursor.restore();
-            } else if HIDE_SYSTEM_CURSOR {
+            if HIDE_SYSTEM_CURSOR && should_hide_system_cursor(l.locked, l.follow) {
                 s.cursor.sync(s.monitor);
+            } else {
+                s.cursor.restore();
             }
             // 원본을 다시 비춘다 — 이 호출이 주사율만큼 막혀 프레임 박자가 된다(REPORT §3)
             let t = Instant::now();
@@ -936,8 +946,6 @@ unsafe fn show(shared: &Shared, host: HWND, mag: HWND, m: PhysRect, exclude: &[i
             log::warn!("MagSetWindowFilterList failed ({})", GetLastError());
         }
         let l = shared.latest();
-        let mag_cursor_on = !l.locked;
-        set_mag_cursor(mag, mag_cursor_on);
         let mut t = MAGTRANSFORM { v: transform(l.scale) };
         if MagSetWindowTransform(mag, &mut t) == 0 {
             return Err(format!("MagSetWindowTransform failed ({})", GetLastError()));
@@ -952,12 +960,11 @@ unsafe fn show(shared: &Shared, host: HWND, mag: HWND, m: PhysRect, exclude: &[i
         let mut s = Showing {
             monitor: m,
             scale: Some(l.scale),
-            mag_cursor_on,
             src_err_streak: 0,
             cursor: CursorState::default(),
             stats: FrameStats::new(),
         };
-        if !l.locked && HIDE_SYSTEM_CURSOR {
+        if HIDE_SYSTEM_CURSOR && should_hide_system_cursor(l.locked, l.follow) {
             s.cursor.sync(m);
         }
         *showing = Some(s);
@@ -1054,5 +1061,15 @@ mod tests {
         assert_eq!(m.step(MouseHookInput::LeftDown { cursor: outside }, 1, false), (false, None));
         assert_eq!(m.step(MouseHookInput::LeftUp, 1, false), (false, None));
         assert_eq!(m.step(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: true }, 1, false), (false, None));
+    }
+
+    #[test]
+    fn 커서_숨김과_hud_포인터_정책() {
+        assert!(!should_hide_system_cursor(false, FollowMode::Pointer));
+        assert!(!should_hide_system_cursor(true, FollowMode::Pointer));
+        assert!(should_hide_system_cursor(false, FollowMode::Smooth));
+        assert!(!should_hide_system_cursor(true, FollowMode::Smooth));
+        assert!(should_hide_system_cursor(false, FollowMode::Instant));
+        assert!(!should_hide_system_cursor(true, FollowMode::Instant));
     }
 }

@@ -154,6 +154,7 @@
   "meta.setting.record.micDevice": "마이크 장치",
   "meta.setting.topmost.border": "맨 위 창 테두리",
   "meta.setting.topmost.sound": "창 맨 위에 고정 소리",
+  "meta.setting.zoom.cursorStyle": "커서 모양",
   "meta.setting.zoom.follow": "커서 따라가기",
   "meta.setting.zoom.minimap": "위치 지도 보이기",
   "meta.setting.zoom.shareCompat": "화면 공유 호환 모드",

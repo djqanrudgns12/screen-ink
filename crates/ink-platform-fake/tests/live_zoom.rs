@@ -63,7 +63,10 @@ fn 쉬다가_alt2는_커서_모니터에_돋보기와_확대_섬을_띄우고_es
     assert_eq!(w.registered_count(), globals + 1);
 
     let hud = w.last_zoom().flatten().expect("HUD 상태");
-    assert_eq!((hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.show_minimap, hud.locked), ("모니터 1", "×1.2", true, false));
+    assert_eq!(
+        (hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.cursor_style.as_str(), hud.render_pointer, hud.show_minimap, hud.locked),
+        ("모니터 1", "×1.2", "brackets", false, true, false)
+    );
     assert!((hud.viewport.w - 1.0 / 1.2).abs() < 1e-6 && (hud.viewport.h - 1.0 / 1.2).abs() < 1e-6);
     // 확대 화면의 커서 = 실제 커서 핫스폿 — 클릭 자리가 곧 보이는 자리
     let c = hud.cursor_css.expect("커서가 확대 화면 안");
@@ -317,6 +320,35 @@ fn 가운데로_따라가기는_부드럽고_죽은_영역에서는_멈추고_�
 }
 
 #[test]
+fn 확대_중_커서_스타일_변경과_hud_포인터_전달() {
+    let w = FakeWorld::new();
+    w.magnifier.0.lock().unwrap().hud_pointer_on_follow = true;
+    cursor(&w, 960, 540);
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+
+    // 기본값: brackets, Pointer 모드에서는 render_pointer = false
+    let hud = w.last_zoom().flatten().unwrap();
+    assert_eq!(hud.cursor_style, "brackets");
+    assert!(!hud.render_pointer);
+
+    // 확대 중 커서 스타일 변경 시 즉시 HUD에 반영
+    assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pill");
+
+    // Smooth 추적에서는 HUD 포인터 요청 true, 좌클릭 고정 시 false, 우클릭 해제 시 true
+    assert!(s.update_setting("zoom.follow", &json!("smooth")).ok);
+    assert!(s.tick_zoom_with(DT));
+    assert!(w.last_zoom().flatten().unwrap().render_pointer);
+
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+    assert!(!w.last_zoom().flatten().unwrap().render_pointer);
+
+    s.zoom_input(ZoomInput::Unlock { session: None, cursor: None });
+    assert!(w.last_zoom().flatten().unwrap().render_pointer);
+}
+
+#[test]
 fn 이중_진입_트레이로_다시_시작해도_돋보기와_확대_키는_하나() {
     let w = FakeWorld::new();
     let mut s = service(&w);
@@ -488,4 +520,24 @@ fn 다른_앱이_esc를_잡고_있어도_확대는_되고_alt2로_끝낸다() {
     assert!(zooming(&s));
     s.on_hotkey("zoom");
     assert_eq!(w.registered_count(), globals);
+}
+
+#[test]
+fn 확대_중_커서_스타일_되돌리기와_초기화가_hud에_즉시_반영된다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "brackets");
+
+    assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pill");
+
+    assert!(s.undo().ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "brackets");
+
+    assert!(s.update_setting("zoom.cursorStyle", &json!("pulse")).ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pulse");
+
+    s.reset_all();
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "brackets");
 }

@@ -98,6 +98,7 @@ mod win {
     use crate::{Ink, ISLAND, POPOVER};
     use ink_app::{Frame, Magnifier, MagnifierFrame, ZoomInput};
     use ink_domain::geometry::PhysRect;
+    use ink_domain::zoom::FollowMode;
     use ink_platform_windows::events::set_window_shown;
     use ink_platform_windows::magnifier::ZoomHookEvent;
     use ink_platform_windows::wgc_magnifier::WinZoomMagnifier;
@@ -114,6 +115,7 @@ mod win {
         inner: WinZoomMagnifier,
         /// 틱 세대 — 바뀌면 이전 틱 스레드는 스스로 끝난다
         gen: Arc<AtomicU64>,
+        last_monitor: Option<PhysRect>,
     }
 
     impl<R: Runtime> HudMagnifier<R> {
@@ -145,7 +147,7 @@ mod win {
             });
             // 첫 WC_MAGNIFIER 생성 ≈ 0.9 s(REPORT §3) — 폴백 경로를 위해 숨겨서 미리 만든다
             inner.prewarm();
-            HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)) }
+            HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
         }
 
         fn hwnd(&self, label: &str) -> Option<isize> {
@@ -222,6 +224,7 @@ mod win {
             let exclude: Vec<isize> = [LABEL, ISLAND, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
             self.inner.set_exclude(exclude);
             self.inner.start(monitor, source, scale)?;
+            self.last_monitor = Some(monitor);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -231,6 +234,7 @@ mod win {
             let exclude: Vec<isize> = [LABEL, ISLAND, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
             self.inner.set_exclude(exclude);
             self.inner.start_frame(monitor, frame)?;
+            self.last_monitor = Some(monitor);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -241,12 +245,21 @@ mod win {
         }
 
         fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
-            self.inner.update_frame(frame)
+            self.inner.update_frame(frame)?;
+            if let (true, Some(m)) = (self.inner.take_zorder_dirty(), self.last_monitor) {
+                self.show_hud(m);
+            }
+            Ok(())
+        }
+
+        fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
+            self.inner.needs_hud_pointer(locked, follow)
         }
 
         fn stop(&mut self) {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.inner.stop();
+            self.last_monitor = None;
             self.hide_hud();
         }
 
@@ -268,6 +281,7 @@ mod mac {
     use crate::Ink;
     use ink_app::{Frame, Magnifier, MagnifierFrame};
     use ink_domain::geometry::PhysRect;
+    use ink_domain::zoom::FollowMode;
     use ink_platform_macos::magnifier::MacMagnifier;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
@@ -379,6 +393,10 @@ mod mac {
 
         fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.update_frame(frame)
+        }
+
+        fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
+            self.inner.needs_hud_pointer(locked, follow)
         }
 
         fn stop(&mut self) {

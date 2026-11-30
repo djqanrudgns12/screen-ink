@@ -239,7 +239,9 @@
  * @property {number} scale          1.0 ~ 8.0 (0.1× 격자 · 기본 시작 1.2×)
  * @property {string} scaleLabel     섬·배지 글자('×1.2', '×2.0')
  * @property {{x: number, y: number, w: number, h: number}} viewport  위치 지도 0..1(원본 사각형 / 모니터)
- * @property {{x: number, y: number}} [cursorCss]  확대 화면 위 커서(HUD 창 안 CSS px) — 44px 주황 후광 중심. 확대 화면 밖이면 없음
+ * @property {{x: number, y: number}} [cursorCss]  확대 화면 위 커서(HUD 창 안 CSS px) — 커서 표시기 기준점. 확대 화면 밖이면 없음
+ * @property {'brackets'|'ring'|'drop'|'pill'|'pulse'} [cursorStyle]  설정 zoom.cursorStyle
+ * @property {boolean} [renderPointer]  ZoomHud가 1× 벡터 포인터를 함께 그릴지
  * @property {boolean} showMinimap   설정 zoom.minimap
  * @property {boolean} [locked]      좌클릭으로 화면 고정 중인지
  *

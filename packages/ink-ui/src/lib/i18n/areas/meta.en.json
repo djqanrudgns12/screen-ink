@@ -154,6 +154,7 @@
   "meta.setting.record.micDevice": "Microphone device",
   "meta.setting.topmost.border": "Always-on-top border",
   "meta.setting.topmost.sound": "Always-on-top sound",
+  "meta.setting.zoom.cursorStyle": "Cursor style",
   "meta.setting.zoom.follow": "Follow cursor",
   "meta.setting.zoom.minimap": "Show minimap",
   "meta.setting.zoom.shareCompat": "Screen-share compatibility",

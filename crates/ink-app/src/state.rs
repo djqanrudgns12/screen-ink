@@ -464,7 +464,7 @@ pub struct UpdateResult {
     pub state: InkState,
 }
 
-/// 실시간 확대 상태(`screen-ink://zoom`, R-ZOOM-6 · 04 S13) — 확대 HUD(커서 주황 후광 + 위치 지도)가 그린다.
+/// 실시간 확대 상태(`screen-ink://zoom`, R-ZOOM-6 · 04 S13) — 확대 HUD(커서 표시기 + 위치 지도)가 그린다.
 /// 확대가 끝나면 이벤트 값은 `null`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -478,9 +478,14 @@ pub struct LiveZoomState {
     pub scale_label: String,
     /// 위치 지도용 0..1 사각형(원본 / 모니터)
     pub viewport: ink_domain::zoom::NormRect,
-    /// 확대 화면 위 커서(그 모니터 HUD 창 안 CSS px) — 44 px 주황 후광 자리. 커서가 확대 화면 밖이면 없음
+    /// 확대 화면 위 커서(그 모니터 HUD 창 안 CSS px) — 커서 표시기 기준점. 커서가 확대 화면 밖이면 없음
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor_css: Option<ink_domain::geometry::LogicalPoint>,
+    /// 설정 `zoom.cursorStyle` ("brackets" | "ring" | "drop" | "pill" | "pulse")
+    pub cursor_style: String,
+    /// `ZoomHud`가 확대 핫스폿에 1× 벡터 포인터를 함께 그릴지(Windows `WinMagnifier`의 `Smooth`/`Instant` 비고정 추적 전용)
+    #[serde(default)]
+    pub render_pointer: bool,
     /// 설정 `zoom.minimap`
     pub show_minimap: bool,
     /// 화면 고정 여부(좌클릭 고정 / 우클릭 해제)

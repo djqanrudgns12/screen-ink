@@ -79,6 +79,7 @@ fn fields() -> &'static [Field] {
             f("draw.rightClickPan", Bool, json!(true)),
             f("zoom.startScale", NumSet(&[1.2, 1.5, 1.8, 2.0, 2.5, 3.0]), json!(1.2)),
             f("zoom.follow", Choice(&["pointer", "smooth", "instant"]), json!("pointer")),
+            f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
             f("zoom.minimap", Bool, json!(true)),
             f("zoom.shareCompat", Bool, json!(false)),
             f("general.theme", Choice(&["system", "light", "dark"]), json!("system")),
@@ -618,6 +619,21 @@ mod tests {
         let d = a.diff(&b);
         assert_eq!(d.len(), 2);
         assert_eq!(d[1].path, "shortcuts.pin");
+    }
+
+    #[test]
+    fn 확대_커서_스타일_설정_검증과_구버전_하위호환() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.str("zoom.cursorStyle"), "brackets");
+        for style in ["brackets", "ring", "drop", "pill", "pulse"] {
+            assert!(s.set("zoom.cursorStyle", &json!(style)).is_ok(), "{style}");
+        }
+        assert!(s.set("zoom.cursorStyle", &json!("halo")).is_err());
+
+        let (legacy, warnings) = Settings::from_data(&json!({ "values": { "zoom.minimap": false } }), Platform::Win);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(legacy.str("zoom.cursorStyle"), "brackets");
+        assert!(!legacy.bool("zoom.minimap"));
     }
 
     #[test]

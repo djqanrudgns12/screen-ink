@@ -79,6 +79,20 @@ impl FollowMode {
     }
 }
 
+/// `zoom.cursorStyle` 기본값과 허용 목록(2026-11-30).
+pub const DEFAULT_ZOOM_CURSOR_STYLE: &str = "brackets";
+pub const ZOOM_CURSOR_STYLES: [&str; 5] = ["brackets", "ring", "drop", "pill", "pulse"];
+
+pub fn normalize_cursor_style(v: &str) -> &'static str {
+    match v {
+        "ring" => "ring",
+        "drop" => "drop",
+        "pill" => "pill",
+        "pulse" => "pulse",
+        _ => DEFAULT_ZOOM_CURSOR_STYLE,
+    }
+}
+
 /// 위치 지도용 0..1 사각형(모니터 기준).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NormRect {
@@ -974,5 +988,16 @@ mod tests {
         let across = fit_rect_view(FHD, 1.0, PhysRect::new(1720, 440, 400, 200));
         let only = fit_rect_view(FHD, 1.0, PhysRect::new(1720, 440, 200, 200));
         assert_eq!(across, only);
+    }
+
+    #[test]
+    fn 커서_스타일_정규화는_5종만_유지하고_그외는_brackets() {
+        assert_eq!(DEFAULT_ZOOM_CURSOR_STYLE, "brackets");
+        assert_eq!(ZOOM_CURSOR_STYLES, ["brackets", "ring", "drop", "pill", "pulse"]);
+        for s in ZOOM_CURSOR_STYLES {
+            assert_eq!(normalize_cursor_style(s), s);
+        }
+        assert_eq!(normalize_cursor_style(""), "brackets");
+        assert_eq!(normalize_cursor_style("halo"), "brackets");
     }
 }

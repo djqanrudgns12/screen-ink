@@ -86,6 +86,13 @@ test('업데이트·도형 방식·바뀐 설정 줄 이름을 찾고 숨은 ann
   const zoomInit = searchSettings('처음 확대 크기', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(zoomInit[0]?.id, 'zoom.startScale');
 
+  const zoomCursorKo = searchSettings('커서 모양', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(zoomCursorKo[0]?.id, 'zoom.cursorStyle');
+  const zoomCursorHalo = searchSettings('후광', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(zoomCursorHalo[0]?.id, 'zoom.cursorStyle');
+  const zoomCursorEn = searchSettings('brackets', { lang: 'en', translate: (k) => TR_EN[k] });
+  assert.equal(zoomCursorEn[0]?.id, 'zoom.cursorStyle');
+
   const winShare = searchSettings('화면 공유 호환', { platform: 'windows', lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(winShare[0]?.id, 'zoom.shareCompat');
   const macShare = searchSettings('화면 공유 호환', { platform: 'macos', lang: 'ko', translate: (k) => TR_KO[k] });

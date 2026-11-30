@@ -174,7 +174,23 @@ export {
   createCanvasTextMeasurer,
 } from './ink/canvasRender.js';
 export { createPenLatencyMeter, summarizeLatency } from './ink/penMetrics.js';
-export { HALO_SIZE, MINIMAP_MARGIN, isLiveZoomMode, applyZoomEvent, haloBox, showMinimap } from './models/zoomHud.js';
+export {
+  ZOOM_CURSOR_STYLES,
+  DEFAULT_ZOOM_CURSOR_STYLE,
+  BRACKETS_SIZE,
+  RING_SIZE,
+  PULSE_SIZE,
+  HALO_SIZE,
+  MINIMAP_MARGIN,
+  isLiveZoomMode,
+  normalizeCursorStyle,
+  applyZoomEvent,
+  cursorAnchor,
+  cursorBadgeFlip,
+  haloBox,
+  shouldTriggerZoomPulse,
+  showMinimap,
+} from './models/zoomHud.js';
 export {
   DRAW_PALETTE_EXPAND_MS,
   DRAW_IDLE_DIM_MS,

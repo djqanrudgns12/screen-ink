@@ -497,13 +497,15 @@ impl InkService {
         let cursor = self.zoom.cursor;
         let dpi = self.zoom.monitor_scale;
         let locked = view.pan_state == PanState::Locked;
-        let cursor_css = if locked || FollowMode::from_setting(self.settings.str("zoom.follow")) == FollowMode::Pointer {
+        let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+        let cursor_css = if locked || follow == FollowMode::Pointer {
             // 마우스 위치대로 확대하거나 고정 상태에서는 실제 화면 커서가 놓인 자리 = 핫스폿이다.
             let m = view.monitor_bounds;
             m.contains(cursor).then(|| LogicalPoint { x: (cursor.x - m.x) as f64 / dpi, y: (cursor.y - m.y) as f64 / dpi })
         } else {
             zoom::cursor_css(&view, cursor, dpi)
         };
+        let render_pointer = cursor_css.is_some() && self.zoom.magnifier.needs_hud_pointer(locked, follow);
         let state = LiveZoomState {
             session,
             monitor_id: view.monitor_id,
@@ -512,6 +514,8 @@ impl InkService {
             scale_label: zoom::format_live_scale(view.scale),
             viewport: zoom::viewport(&view),
             cursor_css,
+            cursor_style: zoom::normalize_cursor_style(self.settings.str("zoom.cursorStyle")).to_string(),
+            render_pointer,
             show_minimap: self.settings.bool("zoom.minimap"),
             locked,
         };

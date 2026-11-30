@@ -1068,6 +1068,7 @@ pub struct WinZoomMagnifier {
     active: ActiveBackend,
     monitor_id: u32,
     last_monitor: PhysRect,
+    zorder_dirty: bool,
 }
 
 impl WinZoomMagnifier {
@@ -1083,6 +1084,7 @@ impl WinZoomMagnifier {
             active: ActiveBackend::None,
             monitor_id: 0,
             last_monitor: PhysRect::new(0, 0, 0, 0),
+            zorder_dirty: false,
         }
     }
 
@@ -1112,6 +1114,13 @@ impl Drop for WinZoomMagnifier {
 impl Magnifier for WinZoomMagnifier {
     fn set_share_compat(&mut self, compat: bool) {
         self.share_compat = compat;
+    }
+
+    fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
+        match self.active {
+            ActiveBackend::Win => self.win.needs_hud_pointer(locked, follow),
+            ActiveBackend::Wgc | ActiveBackend::None => false,
+        }
     }
 
     fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
@@ -1179,6 +1188,7 @@ impl Magnifier for WinZoomMagnifier {
                     self.win.set_exclude(self.exclude.clone());
                     self.win.start_frame(self.last_monitor, frame)?;
                     self.active = ActiveBackend::Win;
+                    self.zorder_dirty = true;
                     return Ok(());
                 }
                 self.wgc.update_vp(frame.viewport)
@@ -1196,6 +1206,7 @@ impl Magnifier for WinZoomMagnifier {
             ActiveBackend::None => {}
         }
         self.active = ActiveBackend::None;
+        self.zorder_dirty = false;
     }
 
     fn wait_hidden(&mut self) {
@@ -1219,6 +1230,11 @@ impl WinZoomMagnifier {
     /// 서비스가 `monitor_id`를 넘길 때 `original_frame()`의 `monitor_id`를 맞추기 위한 보조.
     pub fn set_monitor_id(&mut self, id: u32) {
         self.monitor_id = id;
+    }
+
+    /// WGC -> WinMagnifier 전환으로 새 호스트 창이 떴는지 1회 소비한다.
+    pub fn take_zorder_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.zorder_dirty)
     }
 }
 
@@ -1261,5 +1277,37 @@ mod tests {
         assert!(!wd.timed_out(t_later + Duration::from_millis(500), WATCHDOG));
         // 하트비트 끊기면 WATCHDOG 초과
         assert!(wd.timed_out(t_later + Duration::from_secs(4), WATCHDOG));
+    }
+
+    #[test]
+    fn hud_포인터_요청은_win_백엔드에서만_비고정_smooth_instant일때_true() {
+        let mut z = WinZoomMagnifier::new(|_| {});
+        assert_eq!(z.active, ActiveBackend::None);
+        assert!(!z.needs_hud_pointer(false, FollowMode::Smooth));
+
+        z.active = ActiveBackend::Wgc;
+        assert!(!z.needs_hud_pointer(false, FollowMode::Pointer));
+        assert!(!z.needs_hud_pointer(false, FollowMode::Smooth));
+
+        z.active = ActiveBackend::Win;
+        assert!(!z.needs_hud_pointer(false, FollowMode::Pointer));
+        assert!(z.needs_hud_pointer(false, FollowMode::Smooth));
+        assert!(z.needs_hud_pointer(false, FollowMode::Instant));
+        assert!(!z.needs_hud_pointer(true, FollowMode::Smooth));
+        assert!(!z.needs_hud_pointer(true, FollowMode::Instant));
+    }
+
+    #[test]
+    fn zorder_더티_플래그는_한_번만_소비되고_stop에서_초기화된다() {
+        let mut z = WinZoomMagnifier::new(|_| {});
+        assert!(!z.take_zorder_dirty());
+
+        z.zorder_dirty = true;
+        assert!(z.take_zorder_dirty());
+        assert!(!z.take_zorder_dirty());
+
+        z.zorder_dirty = true;
+        z.stop();
+        assert!(!z.take_zorder_dirty());
     }
 }
