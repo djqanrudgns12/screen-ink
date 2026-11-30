@@ -27,6 +27,7 @@ use ink_app::SystemEvent;
 use ink_domain::shortcuts::LiveBinding;
 use ink_domain::geometry::PhysRect;
 use ink_domain::i18n::Lang;
+use ink_domain::selection::Phase;
 use ink_domain::shortcuts::{catalog, Platform};
 use ink_domain::snapshot::CaptureKind;
 use overlay::{FrameStore, TauriOverlayHost};
@@ -172,6 +173,19 @@ impl<R: Runtime> HotkeyRegistry for TauriHotkeys<R> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IslandCaptureKey {
+    session: u64,
+    phase: Phase,
+    path: Vec<String>,
+    level: i32,
+    magnet: bool,
+    cursor_included: bool,
+    help: bool,
+}
+
+type IslandCaptureSnapshot = (IslandCaptureKey, Option<(i32, i32)>, Instant);
+
 struct TauriNotifier<R: Runtime> {
     app: AppHandle<R>,
     /// 마지막으로 그린 (상태, 밝은 작업 표시줄) — 같으면 아이콘을 다시 그리지 않는다
@@ -182,6 +196,8 @@ struct TauriNotifier<R: Runtime> {
     last_lang: Mutex<Option<Lang>>,
     /// 같은 자리에 머무는 동안에는 네이티브 창을 다시 옮기지 않는다.
     capture_island_rect: Mutex<Option<PhysRect>>,
+    /// 모드 섬에 마지막으로 보낸 캡처 상태 지문 + 크기 + 시각(델타·100ms 스로틀).
+    last_island_state: Mutex<Option<IslandCaptureSnapshot>>,
     /// 모드 섬(판서·칠판·확대·녹화·캡처)이 떠 있는 동안 8초 안전 숨김을 걸지 않는다.
     mode_island_active: AtomicBool,
 }
@@ -248,6 +264,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         // 모드 끝은 거두기만 — 창을 새로 보이지 않는다(UI가 섬을 치우면 창도 숨김)
         if event.kind == IslandKind::End {
             self.mode_island_active.store(false, Ordering::SeqCst);
+            *self.last_island_state.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
                 self.app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst);
             }
@@ -279,7 +296,80 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 show_island(&self.app, Some(next), true);
             }
         }
-        let _ = self.app.emit(EVT_CAPTURE, view);
+        // 모드 섬(`ink-island`)에는 상태/경로 전이 또는 크기 변경(드래그 중 100ms 이상 경과) 시에만 델타 송신
+        let next_key = IslandCaptureKey {
+            session: view.session,
+            phase: view.selection.phase.clone(),
+            path: view.selection.path.clone(),
+            level: view.selection.level,
+            magnet: view.selection.magnet,
+            cursor_included: view.selection.cursor_included,
+            help: view.selection.help,
+        };
+        let next_size = view.selection.rect.map(|r| (r.w, r.h));
+        let now = Instant::now();
+        let emit_island = {
+            let mut guard = self.last_island_state.lock().unwrap_or_else(|e| e.into_inner());
+            let send = match guard.as_ref() {
+                None => true,
+                Some((prev_key, prev_size, prev_at)) => {
+                    if prev_key != &next_key {
+                        true
+                    } else if *prev_size != next_size {
+                        next_key.phase != Phase::Drag || now.saturating_duration_since(*prev_at) >= Duration::from_millis(100)
+                    } else {
+                        false
+                    }
+                }
+            };
+            if send {
+                *guard = Some((next_key, next_size, now));
+            }
+            send
+        };
+        if emit_island {
+            let _ = self.app.emit_to(ISLAND, EVT_CAPTURE, view);
+        }
+
+        // 오버레이 창에는 Tauri Channel을 우선 사용하고, 미등록 창만 창 지정 emit_to로 폴백한다(전역 emit 제거)
+        let channels = self.app.try_state::<overlay::CaptureChannels>();
+        let mut targets: Vec<u32> = if let Some(ids) = &view.target_monitors {
+            ids.clone()
+        } else {
+            let mut all_ids: Vec<u32> = self
+                .app
+                .webview_windows()
+                .keys()
+                .filter_map(|l| overlay::monitor_of(l))
+                .collect();
+            if let Some(ch) = &channels {
+                for id in ch.monitor_ids() {
+                    if !all_ids.contains(&id) {
+                        all_ids.push(id);
+                    }
+                }
+            }
+            all_ids
+        };
+        targets.sort_unstable();
+        targets.dedup();
+        for mon_id in targets {
+            let sent_via_ch = channels.as_ref().is_some_and(|ch| ch.send_view(mon_id, view));
+            if !sent_via_ch {
+                let _ = self.app.emit_to(overlay::label(mon_id), EVT_CAPTURE, view);
+            }
+        }
+    }
+
+    fn capture_gesture(&self, monitor_id: Option<u32>, gesture: &ink_app::state::CaptureGestureContext) {
+        let Some(ch) = self.app.try_state::<overlay::CaptureChannels>() else { return };
+        if let Some(id) = monitor_id {
+            let _ = ch.send_gesture(id, gesture);
+        } else {
+            for id in ch.monitor_ids() {
+                let _ = ch.send_gesture(id, gesture);
+            }
+        }
     }
 
     fn capture_command(&self, session: u64, monitor_id: u32, command: &str) {
@@ -1318,26 +1408,55 @@ fn reset_all(ink: State<'_, Ink>) -> InkState {
 
 /// 오버레이가 정지 이미지를 그렸다 → 진입 계측(M1) 한 줄.
 #[tauri::command]
-fn overlay_ready(ink: State<'_, Ink>, session: u64, load_ms: Option<f64>, paint_ms: Option<f64>) {
-    ink.lock().overlay_ready_with(session, load_ms, paint_ms);
+fn overlay_ready(ink: State<'_, Ink>, session: u64, monitor_id: Option<u32>, epoch: Option<u64>, load_ms: Option<f64>, paint_ms: Option<f64>) {
+    ink.lock().overlay_ready_monitor(session, monitor_id, epoch, load_ms, paint_ms);
+}
+
+/// 오버레이 창이 고빈도 캡처 동기화 채널(`CaptureStreamEvent`)을 구독한다.
+#[tauri::command]
+fn capture_channel(channels: State<'_, overlay::CaptureChannels>, monitor_id: u32, on_event: tauri::ipc::Channel<overlay::CaptureStreamEvent>) {
+    channels.register(monitor_id, on_event);
 }
 
 /// 오버레이 입력 한 건(포인터·휠·키). 판단은 서비스의 고르기 상태 기계가 한다.
 #[tauri::command]
-fn capture_input<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, input: ink_app::CaptureInput) {
-    // 맥: 모니터를 넘어 끌면 누른 모니터의 웹뷰가 창 밖 점을 자기 배율로 환산해 보낸다 → 배율이 다른 옆 모니터에서 어긋남.
-    // 자기 모니터 밖 점은 실제 커서(좌표 변환 함수 하나)로 바꾼다.
-    #[cfg(target_os = "macos")]
-    let input = {
-        let space = ink_platform_macos::space();
-        match overlay::monitor_of(window.label()).and_then(|id| space.screens.iter().find(|s| s.id == id)) {
-            Some(s) => overlay::pointer_inside(input, s.phys, || ink_platform_macos::display::cursor(&space)),
-            None => input,
+fn capture_input<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    ink: State<'_, Ink>,
+    outside: State<'_, overlay::LastOutsideCursor>,
+    input: ink_app::CaptureInput,
+) {
+    // 창 밖 포인터 점이 들어오면 실제 OS 커서로 교정한다(macOS·Windows 크로스 모니터 배율·지연 놓기 스냅백 방지).
+    let mon_id = overlay::monitor_of(window.label());
+    let mut service = ink.lock();
+    let input = match mon_id.and_then(|id| service.capture_monitor_bounds(id).map(|b| (id, b))) {
+        Some((id, bounds)) => {
+            let mut map = outside.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = map.get(&id).copied();
+            let resolved = overlay::resolve_cross_monitor_input(input, bounds, &mut last, || {
+                #[cfg(target_os = "macos")]
+                {
+                    let space = ink_platform_macos::space();
+                    ink_platform_macos::display::cursor(&space)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    service.current_cursor()
+                }
+            });
+            match last {
+                Some(p) => {
+                    map.insert(id, p);
+                }
+                None => {
+                    map.remove(&id);
+                }
+            }
+            resolved
         }
+        None => input,
     };
-    #[cfg(not(target_os = "macos"))]
-    let _ = &window;
-    ink.lock().capture_input(input);
+    service.capture_input(input);
 }
 
 /// 캡처 주석(4.9): 오버레이 창(모니터)이 자기 주석 개수와 되살리기용 주석 데이터를 알린다.
@@ -2508,6 +2627,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
             tray_tooltip: Mutex::new(None),
             last_lang: Mutex::new(None),
             capture_island_rect: Mutex::new(None),
+            last_island_state: Mutex::new(None),
             mode_island_active: AtomicBool::new(false),
         }),
         screen,
@@ -2577,6 +2697,8 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     let autostart = service.settings().bool("general.autostart");
     let initial = service.state();
     log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
+    app.manage(overlay::CaptureChannels::default());
+    app.manage(overlay::LastOutsideCursor::default());
     app.manage(Ink(Mutex::new(service)));
 
     // 창·트레이는 플러그인 초기화가 끝난 뒤 이벤트 루프에서 만든다. 플러그인 setup은 플러그인 목록
@@ -2764,6 +2886,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             apply_import,
             reset_all,
             overlay_ready,
+            capture_channel,
             capture_input,
             pin_info,
             pin_action,

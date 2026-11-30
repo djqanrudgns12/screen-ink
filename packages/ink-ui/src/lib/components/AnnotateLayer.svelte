@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
   import { docToView } from '../ink/coords.js';
   import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
@@ -25,6 +25,7 @@
    *   mosaicImage?: CanvasImageSource | null,
    *   fontFamily?: string,
    *   fontWeight?: number,
+   *   liveClip?: boolean,
    *   onFontFallback?: (family: string) => void,
    *   onRightClick?: () => void,
    *   class?: string,
@@ -41,6 +42,7 @@
     mosaicImage = null,
     fontFamily = '',
     fontWeight = DEFAULT_FONT_WEIGHT,
+    liveClip = false,
     onFontFallback = undefined,
     onRightClick = () => {},
     class: className = '',
@@ -85,8 +87,33 @@
   /** @type {string | null} */
   let openedKey = null;
 
+  /** @type {{ x: number, y: number, width: number, height: number }} */
+  let bakedRect = $state.raw(untrack(() => ({ x: frame.x, y: frame.y, width: frame.width, height: frame.height })));
+
+  $effect.pre(() => {
+    const f = frame;
+    const b = bakedRect;
+    const fitsInside =
+      b &&
+      f.x >= b.x - 1e-6 &&
+      f.y >= b.y - 1e-6 &&
+      f.x + f.width <= b.x + b.width + 1e-6 &&
+      f.y + f.height <= b.y + b.height + 1e-6;
+    if (!liveClip || !fitsInside) {
+      if (!b || b.x !== f.x || b.y !== f.y || b.width !== f.width || b.height !== f.height) {
+        bakedRect = { x: f.x, y: f.y, width: f.width, height: f.height };
+      }
+    }
+  });
+
   let view = $derived(layerView(anchorCss, frame));
-  let layoutKey = $derived(`${frame.x}|${frame.y}|${frame.width}|${frame.height}|${anchorCss.x}|${anchorCss.y}|${scale}`);
+  let bakeView = $derived(layerView(anchorCss, bakedRect));
+  let layoutKey = $derived(`${bakedRect.x}|${bakedRect.y}|${bakedRect.width}|${bakedRect.height}|${anchorCss.x}|${anchorCss.y}|${scale}`);
+  let stageTransform = $derived(
+    bakedRect.x !== frame.x || bakedRect.y !== frame.y
+      ? `translate3d(${bakedRect.x - frame.x}px, ${bakedRect.y - frame.y}px, 0)`
+      : 'translate3d(0, 0, 0)',
+  );
   let activeFont = $derived(fontFamily || DEFAULT_FONT_FAMILY);
   let activeWeight = $derived(normalizeFontWeight(fontWeight));
 
@@ -102,12 +129,12 @@
     if (!raf && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(paint);
   }
 
-  /** 백버퍼 = 범위 CSS × dpr(= 물리 px). 바뀌면 다시 만든다(캔버스가 비워짐). */
+  /** 백버퍼 = bakedRect CSS × dpr(= 물리 px). 축소 드래그 중에는 캐시를 유지해 재할당 없이 클리핑한다. */
   function ensureSize() {
     if (!bakedEl || !activeEl) return;
     const d = (typeof window !== 'undefined' && window.devicePixelRatio) || scale || 1;
-    const w = Math.max(1, Math.round(frame.width * d));
-    const h = Math.max(1, Math.round(frame.height * d));
+    const w = Math.max(1, Math.round(bakedRect.width * d));
+    const h = Math.max(1, Math.round(bakedRect.height * d));
     if (w === canvasW && h === canvasH && d === dpr) return;
     dpr = d;
     canvasW = w;
@@ -125,7 +152,7 @@
     if (!bakedCtx || !activeCtx) return;
     ensureSize();
     const e = engine;
-    const v = view;
+    const v = bakeView;
     const base = {
       view: v,
       dpr,
@@ -448,8 +475,15 @@
   ondblclick={handleDblClick}
   oncontextmenu={handleContextMenu}
 >
-  <canvas bind:this={bakedEl} class="ink-annot-layer"></canvas>
-  <canvas bind:this={activeEl} class="ink-annot-layer"></canvas>
+  <div
+    class="ink-annot-stage"
+    style:width={`${Math.max(0, bakedRect.width)}px`}
+    style:height={`${Math.max(0, bakedRect.height)}px`}
+    style:transform={stageTransform}
+  >
+    <canvas bind:this={bakedEl} class="ink-annot-layer"></canvas>
+    <canvas bind:this={activeEl} class="ink-annot-layer"></canvas>
+  </div>
 
   {#if textBox}
     <textarea
@@ -522,6 +556,13 @@
 
   .ink-annot[data-tool='text'] {
     cursor: text;
+  }
+
+  .ink-annot-stage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    pointer-events: none;
   }
 
   .ink-annot-layer {

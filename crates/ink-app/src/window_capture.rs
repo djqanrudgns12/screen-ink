@@ -78,13 +78,29 @@ impl InkService {
         if force || handle != self.rec.hovered {
             self.ports.screen.prepare_window(handle);
         }
+        let prev_rect = self.cap.prev_broadcast_rect;
+        let target_monitors = self.affected_monitor_ids(prev_rect, rect, p);
         self.rec.hovered = handle;
         self.rec.hovered_monitor = monitor_id;
         self.cap.drawn = rect;
+        self.cap.prev_broadcast_rect = rect;
         let name = hit.map(|w| window_label(&w.exe, &w.class, self.platform)).filter(|n| !n.is_empty()).unwrap_or_else(|| self.t("island.window.pathWindow"));
         self.ports.overlay.highlight(session, rect);
         let view = SelectionView { phase: Phase::Hover, rect, path: vec![name], level: 0, guides: Vec::new(), magnet: true, cursor_included: false, help: false, evidence: Vec::new() };
-        self.ports.notifier.capture(&CaptureView { island_monitor, session, selection: view, annot_tool: None, annot_can_undo: false, annot_can_redo: false });
+        self.ports.notifier.capture(&CaptureView {
+            island_monitor,
+            target_monitors,
+            session,
+            selection: view,
+            annot_tool: None,
+            annot_can_undo: false,
+            annot_can_redo: false,
+            seq: Some(self.cap.last_input_seq),
+            gesture_id: None,
+            snap_state: None,
+            cursor: Some(p),
+            gesture: None,
+        });
     }
 
     fn shoot_hovered(&mut self, save: bool) {

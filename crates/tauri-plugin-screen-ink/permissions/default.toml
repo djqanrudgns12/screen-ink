@@ -20,6 +20,7 @@ permissions = [
   "allow-apply-import",
   "allow-reset-all",
   "allow-overlay-ready",
+  "allow-capture-channel",
   "allow-capture-input",
   "allow-pin-info",
   "allow-pin-action",

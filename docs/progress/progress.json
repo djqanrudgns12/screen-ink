@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "updated": "2026-11-28",
-  "basis": "feat/foundation b7f1785(0.3.1 게시 뒤) — PRD-3차 마무리 단계 P1~P5",
+  "updated": "2026-11-30",
+  "basis": "feat/foundation 05ac353(v0.4.0 게시 뒤) — PRD v4.0 + R-CAP-30 마스터 플랜(P6) 편입",
   "scale": {
     "done": { "label": "완료", "value": 1, "meaning": "완료 기준까지 확인함" },
     "verify": { "label": "확인 남음", "value": 0.8, "meaning": "구현·시험은 끝, 완료 기준의 실제 확인(눈·측정·실기)이 남음" },
@@ -16,7 +16,8 @@
     { "id": "P2", "name": "2단계 — 화면 확인 + 0.3.2", "gate": "점검표 결함 0(또는 고침·사유) · 0.3.2 게시" },
     { "id": "P3", "name": "3단계 — 측정 + 인식", "gate": "인식 Top-1 ≥ 85%·Top-3 ≥ 93%·새 장면 ≥ 80% · 1시간 대기 진입 ≤ 150 ms · Snipaste 대조" },
     { "id": "P4", "name": "4단계 — 배포 준비 + 0.4.0", "gate": "CI 릴리스 빌드 초록 · 스토어 자료 · 0.4.0 게시" },
-    { "id": "P5", "name": "5단계 — 사람 몫", "gate": "PRD-3차 §10 체크리스트" }
+    { "id": "P5", "name": "5단계 — 사람 몫", "gate": "PRD-3차 §10 체크리스트" },
+    { "id": "P6", "name": "4차 고도화 — 캡처 실시간 동기화·무잔상(R-CAP-30)", "gate": "Stage ② A-1 시제품(M1·W20·무섬광) 통과 → M-CAP-SYNC(0px·p95≤2T/3T·누락0) + M3·M7·RB-20 무회귀" }
   ],
   "next": {
     "win": ["R-win-regress", "2.2", "4.7", "3-HOLDOUT"],
@@ -283,6 +284,24 @@
             { "id": "3-SEL-ADJUST", "title": "F1 범위 손보기 — 안을 끌면 옮기기, 변·귀를 끌면 늘리기·줄이기(사용자 요청 2026-11-28)", "platform": "common", "days": 0.5, "status": "done", "note": "4efbe9e. 맥 실기(옮기기·변·귀) + Windows W24: 4K·FHD·두 모니터에 걸친 범위에서 옮기기·변 4·귀 4·반대편 너머 뒤집힘·밖에서 새로 그리기·Alt 자석 끔 통과", "level": "mid", "phase": "P2" },
             { "id": "3-MAC-FULLSCREEN", "title": "맥 전체 화면 앱 위에서 F1 캡처가 안 바뀌던 것(사용자 발견 2026-11-28)", "platform": "mac", "days": 0.25, "status": "done", "note": "원인: Claude 앱이 층 1000에 화면 크기 창을 두어 정지 화면(999)을 덮음 → 캡처·판서·확대 창을 CGShieldingWindowLevel로(9b8960d). 층 1000 시험 가림 창 위에서 F1·판서·확대 진입 실기 통과(2단계), 그 뒤 0.4.0 실기에서 회귀 없음", "level": "easy", "phase": "P5" },
             { "id": "3-REL-040", "title": "0.4.0 릴리스(인식·배포 준비)", "platform": "common", "days": 0.25, "status": "done", "note": "v0.4.0 게시(2026-11-30 07:46 KST, 대상 18db228, 최신 릴리스). 맥 dmg·app.zip·latest-mac.json, Windows 설치본·포터블. 공개 업데이트 목록 0.4.0·zip SHA-256 일치(868c40e7…)", "level": "easy", "phase": "P4" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "r4",
+      "name": "4차 고도화(캡처 실시간 동기화·무잔상 R-CAP-30)",
+      "groups": [
+        {
+          "id": "r4-cap-sync",
+          "name": "F1 캡처 단일 표면 동기화·무잔상(R-CAP-30)",
+          "items": [
+            { "id": "CAP-SYNC-1", "title": "기준선 계측·합성 픽셀 fixture·JS↔Rust 자석/경계 동등성 선행 정리(Drag::Up Alt·클램프·표시값 가드)", "platform": "common", "days": 0.5, "status": "done", "note": "ink-domain magnet/selection(DRAG_SLOP=4·MoveWithAlt/GestureDown/GestureUp/Alt·display_sig 가드·capture_sync_golden fixture) 및 JS 순수 미러(captureSync.js·captureOverlay.js) 100% 동등성 검증 완료", "level": "mid", "phase": "P6" },
+            { "id": "CAP-SYNC-2", "title": "A-1 단일 표면 시제품(4-quad 스크림·고정 장식·0ms·순수 원본 freeze·모니터별 준비 신호) 및 M1/W20/분수 DPI 선행 관문", "platform": "common", "days": 1.0, "status": "verify", "note": "구현·자동 검증 완료(SelectionFrame 4-quad 비겹침·125/150/175/200% 이음새 0px·Freeze::show_bright 순수 원본·capture.singleSurface 기본 true·모니터별 overlayReady·highlight first [webview] 분기). 실기 눈·PresentMon M1/W20 관문은 CAP-SYNC-5/6 남음", "level": "hard", "phase": "P6" },
+            { "id": "CAP-SYNC-3", "title": "입력·자석 낙관적 로컬 드래그(gesture 문맥·getCoalescedEvents·순서 보존 배치·(session,gesture,seq) 조정·핫패스 정리)", "platform": "common", "days": 1.0, "status": "verify", "note": "구현·시뮬레이션 검증 완료(CaptureGestureContext·getCoalescedEvents 배치·pre-down hover seq 보호·1-rAF optimisticView·Alt/pointercancel/lostpointercapture 장벽·배지 블러 오프). 실기 144Hz/4K M-CAP-SYNC 측정은 CAP-SYNC-5/6 남음", "level": "hard", "phase": "P6" },
+            { "id": "CAP-SYNC-4", "title": "멀티 모니터 Tauri Channel 동기화·양 OS 창 밖 전역 물리 좌표 보정·AnnotateLayer 클립·F2/F3/섬 델타 통합·M-CAP-SYNC 계측", "platform": "common", "days": 1.0, "status": "verify", "note": "구현·단위 검증 완료(CaptureChannels 합집합 직송·TauriNotifier 섬 100ms 델타·resolve_cross_monitor_input 스냅백 방지·AnnotateLayer liveClip·CaptureSyncMetrics 요약 로그). 이종 배율 듀얼 모니터 및 macOS 실기 확인은 CAP-SYNC-5/6 남음", "level": "hard", "phase": "P6" },
+            { "id": "CAP-SYNC-5", "title": "Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀)", "platform": "win", "days": 0.5, "status": "todo", "level": "mid", "phase": "P6" },
+            { "id": "CAP-SYNC-6", "title": "macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀)", "platform": "mac", "days": 0.5, "status": "todo", "level": "mid", "phase": "P6" }
           ]
         }
       ]

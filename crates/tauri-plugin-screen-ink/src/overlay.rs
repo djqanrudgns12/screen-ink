@@ -5,13 +5,15 @@
 //! - 정지 이미지는 base64로 보내지 않는다. 메모리의 BMP를 프로토콜이 바로 내주고, 모드가 끝나면 버린다(03 §4).
 //! - 보일 때마다 웹뷰 배경 투명을 다시 지정한다(R-SYS-6).
 
-use ink_app::{Frame, OverlayHost, OverlaySession};
-use ink_domain::geometry::{MonitorLayout, PhysRect};
+use ink_app::state::CaptureGestureContext;
+use ink_app::{CaptureView, Frame, OverlayHost, OverlaySession};
+use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::http::{Request, Response};
+use tauri::ipc::Channel;
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, UriSchemeContext, WebviewUrl};
 
@@ -94,26 +96,178 @@ pub fn monitor_of(label: &str) -> Option<u32> {
     label.strip_prefix(PREFIX)?.parse().ok()
 }
 
+/// Tauri Channel로 오버레이 창에 전달하는 고빈도 캡처 이벤트.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CaptureStreamEvent {
+    View { view: Box<CaptureView> },
+    Gesture { gesture: CaptureGestureContext },
+}
+
+/// 모니터별 오버레이 WebView Channel 저장소.
+/// 전역 broadcast 대신 대상 모니터(oldRect ∪ newRect ∪ cursor) 채널로만 직송한다.
+#[derive(Default, Clone)]
+pub struct CaptureChannels(Arc<Mutex<HashMap<u32, Channel<CaptureStreamEvent>>>>);
+
+impl CaptureChannels {
+    pub fn register(&self, monitor_id: u32, channel: Channel<CaptureStreamEvent>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(monitor_id, channel);
+    }
+
+    pub fn retain(&self, ids: &[u32]) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|id, _| ids.contains(id));
+    }
+
+    pub fn monitor_ids(&self) -> Vec<u32> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    }
+
+    pub fn send_view(&self, monitor_id: u32, view: &CaptureView) -> bool {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ch) = map.get(&monitor_id) else {
+            return false;
+        };
+        if ch.send(CaptureStreamEvent::View { view: Box::new(view.clone()) }).is_err() {
+            map.remove(&monitor_id);
+            return false;
+        }
+        true
+    }
+
+    pub fn send_gesture(&self, monitor_id: u32, gesture: &CaptureGestureContext) -> bool {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ch) = map.get(&monitor_id) else {
+            return false;
+        };
+        if ch.send(CaptureStreamEvent::Gesture { gesture: gesture.clone() }).is_err() {
+            map.remove(&monitor_id);
+            return false;
+        }
+        true
+    }
+}
+
+/// 소유 모니터 밖에서 관측된 마지막 실제 OS 커서 위치(모니터별).
+/// IPC 지연으로 놓기(`Up`/`GestureUp`) 직전 소유 모니터로 되돌아온 경우 스냅백을 방지한다.
+#[derive(Default, Clone)]
+pub struct LastOutsideCursor(pub Arc<Mutex<HashMap<u32, PhysPoint>>>);
+
+/// 오버레이가 보낸 포인터 점이 자기 모니터 밖이면 `actual_cursor()`로 교정한다.
+/// - `Move` / `MoveBatch` / `GestureDown` / `GestureUp` / `Down` / `Up` / `Dblclick` 모두 처리한다.
+/// - Windows/macOS 양쪽에서 호출되는 OS 독립 순수 함수.
+pub fn resolve_cross_monitor_input(
+    input: ink_app::CaptureInput,
+    owner_bounds: PhysRect,
+    last_outside: &mut Option<PhysPoint>,
+    mut actual_cursor: impl FnMut() -> PhysPoint,
+) -> ink_app::CaptureInput {
+    use ink_app::CaptureInput as I;
+    let mut cached_cursor: Option<PhysPoint> = None;
+    let resolve_pt = |x: i32,
+                      y: i32,
+                      cache: &mut Option<PhysPoint>,
+                      last_out: &mut Option<PhysPoint>,
+                      cursor_fn: &mut dyn FnMut() -> PhysPoint|
+     -> (i32, i32, bool) {
+        let p = PhysPoint { x, y };
+        if owner_bounds.contains(p) {
+            (x, y, true)
+        } else {
+            let cur = *cache.get_or_insert_with(cursor_fn);
+            *last_out = Some(cur);
+            (cur.x, cur.y, false)
+        }
+    };
+
+    let resolve_tail = |tail: Vec<ink_app::capture::MoveSample>,
+                        cache: &mut Option<PhysPoint>,
+                        last_out: &mut Option<PhysPoint>,
+                        cursor_fn: &mut dyn FnMut() -> PhysPoint| {
+        let mut res = Vec::with_capacity(tail.len());
+        for mut s in tail {
+            if !owner_bounds.contains(PhysPoint { x: s.x, y: s.y }) {
+                let cur = *cache.get_or_insert_with(&mut *cursor_fn);
+                *last_out = Some(cur);
+                s.x = cur.x;
+                s.y = cur.y;
+            } else {
+                *last_out = None;
+            }
+            res.push(s);
+        }
+        res
+    };
+
+    let resolve_up_pt = |x: i32,
+                         y: i32,
+                         cache: &mut Option<PhysPoint>,
+                         last_out: &mut Option<PhysPoint>,
+                         cursor_fn: &mut dyn FnMut() -> PhysPoint|
+     -> (i32, i32) {
+        if owner_bounds.contains(PhysPoint { x, y }) {
+            (x, y)
+        } else {
+            let cur = *cache.get_or_insert_with(cursor_fn);
+            if owner_bounds.contains(cur) {
+                if let Some(prev) = *last_out { (prev.x, prev.y) } else { (cur.x, cur.y) }
+            } else {
+                (cur.x, cur.y)
+            }
+        }
+    };
+
+    match input {
+        I::Move { x, y } => {
+            let (rx, ry, inside) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            if inside {
+                *last_outside = None;
+            }
+            I::Move { x: rx, y: ry }
+        }
+        I::MoveBatch { session, gesture_id, samples } => {
+            let resolved = resolve_tail(samples, &mut cached_cursor, last_outside, &mut actual_cursor);
+            I::MoveBatch { session, gesture_id, samples: resolved }
+        }
+        I::Down { x, y, button } => {
+            let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::Down { x: rx, y: ry, button }
+        }
+        I::GestureDown { x, y, button, alt, seq, gesture_id } => {
+            let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::GestureDown { x: rx, y: ry, button, alt, seq, gesture_id }
+        }
+        I::Up { x, y, button } => {
+            let (rx, ry) = resolve_up_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::Up { x: rx, y: ry, button }
+        }
+        I::GestureUp { x, y, button, alt, seq, gesture_id, tail_moves } => {
+            let tail_moves = resolve_tail(tail_moves, &mut cached_cursor, last_outside, &mut actual_cursor);
+            let (rx, ry) = resolve_up_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::GestureUp { x: rx, y: ry, button, alt, seq, gesture_id, tail_moves }
+        }
+        I::Dblclick { x, y } => {
+            let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::Dblclick { x: rx, y: ry }
+        }
+        I::CancelGesture { gesture_id } => {
+            *last_outside = None;
+            I::CancelGesture { gesture_id }
+        }
+        other => other,
+    }
+}
+
 /// 오버레이가 보낸 포인터 점이 자기 모니터 밖이면 `outside()`(실제 커서 등)로 바꾼다.
 /// 맥은 누른 모니터의 웹뷰가 창 밖 이동까지 받고 자기 배율로 환산하므로, 배율이 다른 옆 모니터에서는 점이 어긋난다.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn pointer_inside(input: ink_app::CaptureInput, monitor: PhysRect, outside: impl FnOnce() -> ink_domain::geometry::PhysPoint) -> ink_app::CaptureInput {
-    use ink_app::CaptureInput as I;
-    let (x, y) = match &input {
-        I::Move { x, y } | I::Down { x, y, .. } | I::Up { x, y, .. } | I::Dblclick { x, y } => (*x, *y),
-        _ => return input,
-    };
-    if monitor.contains(ink_domain::geometry::PhysPoint { x, y }) {
-        return input;
-    }
-    let p = outside();
-    match input {
-        I::Move { .. } => I::Move { x: p.x, y: p.y },
-        I::Down { button, .. } => I::Down { x: p.x, y: p.y, button },
-        I::Up { button, .. } => I::Up { x: p.x, y: p.y, button },
-        I::Dblclick { .. } => I::Dblclick { x: p.x, y: p.y },
-        other => other,
-    }
+pub fn pointer_inside(input: ink_app::CaptureInput, monitor: PhysRect, outside: impl FnMut() -> PhysPoint) -> ink_app::CaptureInput {
+    let mut last = None;
+    resolve_cross_monitor_input(input, monitor, &mut last, outside)
 }
 
 /// 웹뷰에서 쓸 이미지 주소(Windows WebView2는 `http://<scheme>.localhost/`로 사용자 프로토콜을 연다).
@@ -388,6 +542,9 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
             let _ = w.destroy();
         }
     }
+    if let Some(ch) = app.try_state::<CaptureChannels>() {
+        ch.retain(&layout.monitors.iter().map(|m| m.id).collect::<Vec<_>>());
+    }
 }
 
 /// 다른 스레드에서 메인 스레드 대기열로(즉시 실행이 아니라 이벤트 루프가 돈 뒤에).
@@ -410,6 +567,8 @@ pub struct TauriOverlayHost<R: Runtime> {
     window_capture_origin: Option<ink_platform_windows::events::ForegroundWindow>,
     /// 지금 세션의 모니터 배치(강조를 모니터별로 나눌 때)
     layout: Option<MonitorLayout>,
+    /// 지금 세션의 단일 표면(A-1) 모드 여부 — true면 네이티브 창은 순수 원본만 표시
+    single_surface: bool,
     thumbs: crate::adapters::ThumbStore,
     /// 잔상 400 ms 타이머 세대 — 새 세션 시작·숨기기가 오면 이전 타이머는 무시
     afterimage_gen: Arc<AtomicU64>,
@@ -434,6 +593,7 @@ impl<R: Runtime> TauriOverlayHost<R> {
             #[cfg(windows)]
             window_capture_origin: None,
             layout: None,
+            single_surface: false,
             thumbs,
             afterimage_gen: Arc::new(AtomicU64::new(0)),
         }
@@ -444,14 +604,19 @@ impl<R: Runtime> TauriOverlayHost<R> {
     }
 
     /// 정지 화면을 네이티브 창에 바로 그린다(Windows GDI·맥 CALayer). 모든 모니터에 그렸으면 true.
+    /// `session.single_surface`가 true면 순수 원본 정지 프레임만 그려 WebView 단일 표면이 스크림과 틀을 전담한다.
     fn paint_native(&mut self, session: &OverlaySession, frames: &[Frame]) -> bool {
         #[cfg(windows)]
         {
             let mut all = !frames.is_empty();
             for f in frames {
                 let Some(m) = session.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
-                let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
-                all &= self.freeze.show(m.id, m.bounds, f.bgra.clone(), f.width, f.height, local);
+                if session.single_surface {
+                    all &= self.freeze.show_bright(m.id, m.bounds, f.bgra.clone(), f.width, f.height);
+                } else {
+                    let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
+                    all &= self.freeze.show(m.id, m.bounds, f.bgra.clone(), f.width, f.height, local);
+                }
             }
             if !all {
                 self.freeze.hide_all();
@@ -465,8 +630,12 @@ impl<R: Runtime> TauriOverlayHost<R> {
             let mut all = !frames.is_empty();
             for f in frames {
                 let Some(m) = session.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
-                let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
-                all &= freeze::show(m.id, &space, m.bounds, f.width, f.height, &f.bgra, local);
+                if session.single_surface {
+                    all &= freeze::show_bright(m.id, &space, m.bounds, f.width, f.height, &f.bgra);
+                } else {
+                    let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
+                    all &= freeze::show(m.id, &space, m.bounds, f.width, f.height, &f.bgra, local);
+                }
             }
             if !all {
                 freeze::hide_all();
@@ -547,6 +716,9 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
 
     fn highlight(&mut self, session: u64, rect: Option<PhysRect>) {
         let _ = session;
+        if self.single_surface {
+            return;
+        }
         #[cfg(windows)]
         if let Some(layout) = self.layout.clone() {
             for m in &layout.monitors {
@@ -590,6 +762,7 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
         self.layout = Some(MonitorLayout::new(
             session.monitors.iter().map(|m| ink_domain::geometry::Monitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary }).collect(),
         ));
+        self.single_surface = session.single_surface;
         // 1) 정지 화면(어둡게 + 강조만 밝게)을 네이티브 창에 바로 그린다 — 눈에 보이는 첫 변화(진입 시간의 끝점)
         let native = self.paint_native(session, &frames);
         let painted_at = native.then(std::time::Instant::now);
@@ -845,5 +1018,59 @@ mod tests {
             serde_json::json!({ "session": 4, "rect": { "x": 1820, "y": 300, "w": 400, "h": 150 }, "durationMs": 400, "monitorId": 0, "css": { "x": 1820.0, "y": 300.0, "w": 400.0, "h": 150.0 }, "token": 9 })
         );
         assert!(afterimage_payloads(4, PhysRect::new(0, 0, 0, 10), &layout, 9).is_empty());
+    }
+
+    #[test]
+    fn 크로스_모니터_배치와_늦은_놓기_스냅백_방지() {
+        use ink_app::capture::MoveSample;
+        use ink_app::CaptureInput as I;
+        use ink_domain::geometry::PhysPoint;
+
+        let owner = PhysRect::new(0, 0, 3840, 2160);
+        let mut last_outside = None;
+
+        // 1) 음수 좌표 보조 모니터에서 이동 묶음: 안쪽 표본은 유지, 바깥 표본은 실제 커서(-420, 300)로 교정
+        let mut step = 0;
+        let resolved = resolve_cross_monitor_input(
+            I::MoveBatch {
+                session: Some(1),
+                gesture_id: Some(1),
+                samples: vec![
+                    MoveSample { x: 100, y: 100, alt: Some(false), seq: Some(1) },
+                    MoveSample { x: -800, y: 600, alt: Some(false), seq: Some(2) },
+                ],
+            },
+            owner,
+            &mut last_outside,
+            || {
+                step += 1;
+                PhysPoint { x: -420, y: 300 }
+            },
+        );
+        assert_eq!(step, 1);
+        assert_eq!(last_outside, Some(PhysPoint { x: -420, y: 300 }));
+        let I::MoveBatch { samples, .. } = resolved else { panic!("expected MoveBatch") };
+        assert_eq!(samples[0].x, 100);
+        assert_eq!(samples[1].x, -420);
+        assert_eq!(samples[1].y, 300);
+
+        // 2) 놓기 시점이 늦어 커서가 owner로 돌아온 상태여도 webview 좌표가 밖이면 last_outside 유지(스냅백 방지)
+        let up_resolved = resolve_cross_monitor_input(
+            I::GestureUp {
+                x: -810,
+                y: 610,
+                button: 0,
+                alt: Some(false),
+                seq: Some(3),
+                gesture_id: Some(1),
+                tail_moves: vec![],
+            },
+            owner,
+            &mut last_outside,
+            || PhysPoint { x: 50, y: 50 },
+        );
+        let I::GestureUp { x, y, .. } = up_resolved else { panic!("expected GestureUp") };
+        assert_eq!((x, y), (-420, 300));
+        assert_eq!(last_outside, None);
     }
 }

@@ -1,5 +1,5 @@
 // TauriInkClient — 실제 앱. 명령 이름은 tauri-plugin-screen-ink의 `plugin:screen-ink|…`와 1:1.
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { encodeAnnotatedCommit } from './index.js';
 import { readDrawFrame } from './drawFrame.js';
@@ -53,8 +53,22 @@ export function createTauriClient() {
     previewImport: () => cmd('preview_import'),
     applyImport: (path) => cmd('apply_import', { path }),
     resetAll: () => cmd('reset_all'),
-    overlayReady: (session, ui) => cmd('overlay_ready', { session, loadMs: ui?.loadMs, paintMs: ui?.paintMs }),
+    overlayReady: (session, ui) => cmd('overlay_ready', {
+      session,
+      monitorId: ui?.monitorId,
+      epoch: ui?.epoch,
+      loadMs: ui?.loadMs,
+      paintMs: ui?.paintMs,
+    }),
     captureInput: (input) => cmd('capture_input', { input }),
+    async subscribeCaptureChannel(monitorId, handler) {
+      const channel = new Channel();
+      channel.onmessage = (ev) => handler(ev);
+      await cmd('capture_channel', { monitorId, onEvent: channel });
+      return () => {
+        channel.onmessage = () => {};
+      };
+    },
     pinInfo: (id) => cmd('pin_info', { id }),
     pinAction: (id, action) => cmd('pin_action', { id, action }),
     pinZoom: (id, dy, fx, fy) => cmd('pin_zoom', { id, dy, fx, fy }),

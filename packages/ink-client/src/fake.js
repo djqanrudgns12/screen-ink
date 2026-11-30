@@ -10,7 +10,7 @@ const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shi
 function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
-    'capture.result': 'copy', 'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true,
+    'capture.result': 'copy', 'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'LICEcap' : 'licecap.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
@@ -95,6 +95,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   }
 
   const subs = new Set();
+  const channelSubs = new Map();
+  let captureEpoch = 0;
   let hotkeysEnabled = true;
   /** 단축키 녹화 중(전역 키를 풀어 둔 흉내) — 시험이 `isShortcutCapturing()`으로 본다 */
   let shortcutCapturing = false;
@@ -401,32 +403,49 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     // 고르기 흉내: 커서 주변에 큰 것 → 작은 것 사슬(화면 › 창 › 표 › 2행)을 만들고 휠로 단계를 바꾼다.
     async captureInput(input) {
       if (mode.mode !== 'capture') return;
-      const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false });
+      const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
       const chainAt = (p) => [
         { name: '화면', r: { x: 0, y: 0, w: 1920, h: 1080 } },
         { name: '창', r: { x: 240, y: 120, w: 1440, h: 820 } },
         { name: '표', r: { x: Math.max(240, p.x - 360), y: Math.max(120, p.y - 120), w: 720, h: 240 } },
         { name: '2행', r: { x: Math.max(240, p.x - 360), y: p.y - 20, w: 720, h: 40 } },
       ];
-      const emitView = (alt = false) => {
+      const pushChannel = (streamEv) => {
+        for (const fn of channelSubs.values()) fn(streamEv);
+      };
+      const emitView = (alt = s.alt) => {
         const chain = chainAt(s.p);
         const rect = s.phase === 'hover' ? chain[s.level].r : s.rect;
         const activeTool = s.phase === 'confirmed' && annot.session === mode.session ? annot.tool : null;
         const hasSession = annot.session === mode.session;
-        emit({
-          type: 'capture',
-          view: {
-            session: mode.session, phase: s.phase, rect, path: chain.map((c) => c.name), level: s.phase === 'hover' ? s.level : -1, guides: [], magnet: !alt, cursorIncluded: false, help: s.help,
-            annotTool: activeTool,
-            annotCanUndo: hasSession && annot.undoStack.length > 0,
-            annotCanRedo: hasSession && annot.redoStack.length > 0,
-            // 숨은 설정 capture.evidence: 작은 것 → 큰 것
-            ...(settings['capture.evidence'] && s.phase === 'hover'
-              ? { evidence: [...chain].reverse().map((c, i) => ({ rect: c.r, label: c.name, score: [0.86, 0.74, 0.61, 0.3][i], sources: ['W·A·V', 'W·V', 'W', 'W'][i], current: chain.length - 1 - i === s.level, hidden: false })) }
-              : {}),
-          },
-        });
+        const view = {
+          session: mode.session,
+          phase: s.phase,
+          rect,
+          path: chain.map((c) => c.name),
+          level: s.phase === 'hover' ? s.level : -1,
+          guides: [],
+          magnet: !alt,
+          cursorIncluded: false,
+          help: s.help,
+          seq: s.seq,
+          gestureId: s.phase === 'drag' ? s.gestureId : undefined,
+          snapState: { x: null, y: null },
+          cursor: { ...s.p },
+          annotTool: activeTool,
+          annotCanUndo: hasSession && annot.undoStack.length > 0,
+          annotCanRedo: hasSession && annot.redoStack.length > 0,
+          // 숨은 설정 capture.evidence: 작은 것 → 큰 것
+          ...(settings['capture.evidence'] && s.phase === 'hover'
+            ? { evidence: [...chain].reverse().map((c, i) => ({ rect: c.r, label: c.name, score: [0.86, 0.74, 0.61, 0.3][i], sources: ['W·A·V', 'W·V', 'W', 'W'][i], current: chain.length - 1 - i === s.level, hidden: false })) }
+            : {}),
+        };
+        if (channelSubs.size > 0) pushChannel({ kind: 'view', view });
+        emit({ type: 'capture', view });
       };
+      if (input.type === 'sceneApplied' || input.type === 'syncMetrics' || input.type === 'magnifierReady') {
+        return;
+      }
       if (annot.session !== mode.session) {
         annot.session = mode.session;
         annot.tool = null;
@@ -480,7 +499,18 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (s.phase === 'confirmed' && annot.tool) {
-        if (input.type === 'move' || input.type === 'down' || input.type === 'up' || input.type === 'dblclick' || input.type === 'wheel') {
+        if (
+          input.type === 'move' ||
+          input.type === 'moveBatch' ||
+          input.type === 'down' ||
+          input.type === 'gestureDown' ||
+          input.type === 'up' ||
+          input.type === 'gestureUp' ||
+          input.type === 'alt' ||
+          input.type === 'cancelGesture' ||
+          input.type === 'dblclick' ||
+          input.type === 'wheel'
+        ) {
           return;
         }
         if (input.type === 'key' && (input.code === 'Escape' || input.key === 'Escape') && !input.ctrl && !input.shift && !input.alt && !input.meta) {
@@ -513,17 +543,69 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           s.phase = 'drag';
           s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
         }
+      } else if (input.type === 'moveBatch') {
+        for (const smp of input.samples ?? []) {
+          if (typeof smp.seq === 'number') s.seq = Math.max(s.seq, smp.seq);
+          if (typeof smp.alt === 'boolean') s.alt = smp.alt;
+          s.p = { x: smp.x, y: smp.y };
+          if (s.down) {
+            s.phase = 'drag';
+            s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
+          }
+        }
+      } else if (input.type === 'alt') {
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
+        s.alt = Boolean(input.down);
+      } else if (input.type === 'cancelGesture') {
+        s.down = null;
+        if (s.phase === 'drag') {
+          s.phase = 'hover';
+          s.rect = null;
+        }
       } else if (input.type === 'wheel' && s.phase === 'hover') {
         s.level = Math.max(0, Math.min(3, s.level + input.dy));
-      } else if (input.type === 'down' && input.button === 0) {
+      } else if ((input.type === 'down' || input.type === 'gestureDown') && input.button === 0) {
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
+        if (typeof input.alt === 'boolean') s.alt = input.alt;
+        s.gestureId = typeof input.gestureId === 'number' ? input.gestureId : s.gestureId + 1;
         s.down = { x: input.x, y: input.y };
-      } else if (input.type === 'up' && input.button === 0) {
-        if (s.phase === 'hover') { s.rect = chainAt(s.p)[s.level].r; }
+        pushChannel({
+          kind: 'gesture',
+          gesture: {
+            session: mode.session,
+            gestureId: s.gestureId,
+            baseSeq: s.seq,
+            mode: 'armed',
+            down: { ...s.down },
+            anchor: { ...s.down },
+            edges: { xs: [0, 1920], ys: [0, 1080] },
+            snapState: { x: null, y: null },
+            virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+            layoutVersion: captureEpoch,
+          },
+        });
+      } else if ((input.type === 'up' || input.type === 'gestureUp') && input.button === 0) {
+        for (const tm of input.tailMoves ?? []) {
+          if (typeof tm.seq === 'number') s.seq = Math.max(s.seq, tm.seq);
+          if (typeof tm.alt === 'boolean') s.alt = tm.alt;
+          s.p = { x: tm.x, y: tm.y };
+          if (s.down) {
+            s.phase = 'drag';
+            s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
+          }
+        }
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
+        if (typeof input.alt === 'boolean') s.alt = input.alt;
+        if (input.type === 'gestureUp' && s.down && s.phase === 'drag') {
+          s.rect = { x: Math.min(s.down.x, input.x), y: Math.min(s.down.y, input.y), w: Math.abs(input.x - s.down.x) + 1, h: Math.abs(input.y - s.down.y) + 1 };
+        } else if (s.phase === 'hover') {
+          s.rect = chainAt(s.p)[s.level].r;
+        }
         s.phase = 'confirmed';
         s.down = null;
-      } else if (input.type === 'down' && input.button === 2) {
+      } else if ((input.type === 'down' || input.type === 'gestureDown') && input.button === 2) {
         if (s.phase === 'hover') return this.run('capture.cancel');
-        s.phase = 'hover'; s.rect = null;
+        s.phase = 'hover'; s.rect = null; s.down = null;
         annot.tool = null;
         annot.depths.clear();
         annot.undoStack = [];
@@ -592,8 +674,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       else if (input.type === 'scroll') stepZoom(input.notches, false);
       else if ((input.type === 'key' && input.slot === 'z-exit') || input.type === 'exit') endZoom();
     },
-    async overlayReady(session) {
-      if (mode.mode === 'capture' && mode.session === session) readyLog.push(session);
+    async overlayReady(session, ui) {
+      if (mode.mode === 'capture' && mode.session === session) readyLog.push(ui?.monitorId ?? session);
+    },
+    async subscribeCaptureChannel(monitorId, handler) {
+      channelSubs.set(monitorId, handler);
+      return () => {
+        if (channelSubs.get(monitorId) === handler) channelSubs.delete(monitorId);
+      };
     },
     async captureAnnotations(session, monitorId, items, data) {
       if (mode.mode !== 'capture' || mode.session !== session) return;
@@ -849,6 +937,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         annot.redoStack = [];
         annot.pending = null;
         mode = { mode: 'capture', session: sessionSeq, kind, startedMs: Date.now() };
+        captureEpoch += 1;
         const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
         emit({
           type: 'overlay',
@@ -857,6 +946,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             kind,
             cursor: { x: 760, y: 420 },
             nativeFrame: false,
+            singleSurface: Boolean(settings['capture.singleSurface']),
+            epoch: captureEpoch,
             highlight: { x: 480, y: 220, w: 960, h: 560 },
             monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
           },
@@ -884,6 +975,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         annot.redoStack = [];
         annot.pending = null;
         const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+        captureEpoch += 1;
         emit({
           type: 'overlay',
           overlay: {
@@ -891,6 +983,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             kind: d.kind,
             cursor: { x: 760, y: 420 },
             nativeFrame: false,
+            singleSurface: Boolean(settings['capture.singleSurface']),
+            epoch: captureEpoch,
             highlight: d.rect,
             monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
             restoredAnnotations: [...d.snapshots.values()],

@@ -153,9 +153,14 @@ pub struct OverlaySession {
     pub monitors: Vec<OverlayMonitor>,
     /// 단축키 순간 커서(물리 px, 가상 화면)
     pub cursor: ink_domain::geometry::PhysPoint,
-    /// 정지 화면(50% 어둡게 + 강조만 밝게)을 네이티브 창이 이미 그리고 있음 — UI는 이미지·어둡게를 깔지 않고
-    /// 테두리·꺾쇠·확대경·크기만 그린다(이미지는 확대경용으로 늦게 읽음).
+    /// 정지 화면을 네이티브 창이 이미 그리고 있음 — UI는 이미지·어둡게(또는 단일 표면 A-1 스크림)를 그린다.
     pub native_frame: bool,
+    /// 단일 표면(A-1) 모드 여부: true면 네이티브 창은 순수 밝은 원본 전용, WebView가 4-quad 스크림·테두리를 그린다.
+    #[serde(default)]
+    pub single_surface: bool,
+    /// 모니터별 준비 신호 세대(epoch): 구세대·모니터 재연결 응답을 거른다.
+    #[serde(default)]
+    pub epoch: u64,
     /// 첫 강조(가상 화면 물리 px) — 단계 2는 커서 아래 창, 단계 3에서 요소까지
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<ink_domain::geometry::PhysRect>,
@@ -189,6 +194,29 @@ pub struct IslandHint {
     pub label: String,
 }
 
+/// 드래그·조정 시작 시 Rust가 소유 WebView에 1회 발급하는 제스처 문맥(R-CAP-30).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureGestureContext {
+    pub session: u64,
+    pub gesture_id: u64,
+    pub base_seq: u64,
+    pub mode: ink_domain::selection::GestureMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grip: Option<ink_domain::selection::Grip>,
+    pub down: ink_domain::geometry::PhysPoint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<ink_domain::geometry::PhysPoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<ink_domain::geometry::PhysRect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<ink_domain::geometry::PhysPoint>,
+    pub edges: ink_domain::magnet::Edges,
+    pub snap_state: ink_domain::magnet::SnapState,
+    pub virtual_bounds: ink_domain::geometry::PhysRect,
+    pub layout_version: u64,
+}
+
 /// 고르기 상태(UI로) — `SelectionView` + 세션.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +224,9 @@ pub struct CaptureView {
     /// 네이티브 섬 창을 놓을 모니터. 피할 사각형은 아래 고르기 상태와 같다.
     #[serde(skip)]
     pub island_monitor: Option<ink_domain::geometry::Monitor>,
+    /// 이번 갱신을 받을 모니터 집합(`oldRect ∪ newRect ∪ cursor`). None이면 전 모니터.
+    #[serde(skip)]
+    pub target_monitors: Option<Vec<u32>>,
     pub session: u64,
     #[serde(flatten)]
     pub selection: ink_domain::selection::SelectionView,
@@ -204,6 +235,17 @@ pub struct CaptureView {
     /// 세션 전체 주석의 실행 취소·다시 실행 가능 여부.
     pub annot_can_undo: bool,
     pub annot_can_redo: bool,
+    /// 입력 순서 번호(구 seq 응답 폐기·tail replay 조정용).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gesture_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snap_state: Option<ink_domain::magnet::SnapState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<ink_domain::geometry::PhysPoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gesture: Option<CaptureGestureContext>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

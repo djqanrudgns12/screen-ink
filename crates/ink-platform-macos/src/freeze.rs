@@ -171,6 +171,11 @@ pub fn on_main_thread() -> bool {
     MainThreadMarker::new().is_some()
 }
 
+/// 순수 정지 원본만 그 모니터 위에 표시한다(R-CAP-30 A-1: WebView가 스크림·테두리를 그린다).
+pub fn show_bright(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra: &[u8]) -> bool {
+    show(monitor, space, bounds, w, h, bgra, Some(PhysRect::new(0, 0, bounds.w, bounds.h)))
+}
+
 /// 50% 어둡게 한 정지 화면(+ 처음 강조만 밝게)을 그 모니터 위에 바로 보인다. 성공하면 true.
 /// 그림은 방금 캡처한 SCK 그림을 쓰고(복사 없음), 없으면 `bgra`로 만든다. `highlight`는 모니터 기준 물리 px.
 pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra: &[u8], highlight: Option<PhysRect>) -> bool {

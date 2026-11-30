@@ -118,27 +118,110 @@ export function resolveMonitorHighlight(highlight, monitor) {
 }
 
 /**
+ * 전역 정수 물리 사각형 `physRect`을 대상 모니터의 CSS 좌표와 A-1 단일 표면 기하(공유 경계 4선·실제 외곽 변·실제 귀)로 변환한다.
+ * - 독립 x/width 반올림 없이 공유 경계 `(edge - origin) / scale`만 사용한다(125/150/200% 이음새 0px 규칙).
+ * - 모니터 접합부에 잘린 면에는 가짜 테두리/꺾쇠/손잡이가 생기지 않도록 실제 전역 외곽 변·귀 여부만 true로 표시한다.
+ * @param {{ x: number, y: number, w: number, h: number } | null | undefined} physRect
+ * @param {{ bounds: { x: number, y: number, w: number, h: number }, scale?: number } | null | undefined} monitor
+ */
+export function computeA1SelectionGeometry(physRect, monitor) {
+  if (!physRect || !monitor?.bounds) return null;
+  if (physRect.w <= 0 || physRect.h <= 0) return null;
+  const { x: bx, y: by, w: bw, h: bh } = monitor.bounds;
+  if (bw <= 0 || bh <= 0) return null;
+
+  const L = Math.round(physRect.x);
+  const T = Math.round(physRect.y);
+  const R = L + Math.round(physRect.w);
+  const B = T + Math.round(physRect.h);
+  if (R <= L || B <= T) return null;
+
+  const cL = Math.max(L, bx);
+  const cT = Math.max(T, by);
+  const cR = Math.min(R, bx + bw);
+  const cB = Math.min(B, by + bh);
+  if (cL >= cR || cT >= cB) return null;
+
+  const scale = typeof monitor.scale === 'number' && monitor.scale > 0 ? monitor.scale : 1;
+  const xL = (cL - bx) / scale;
+  const xR = (cR - bx) / scale;
+  const yT = (cT - by) / scale;
+  const yB = (cB - by) / scale;
+
+  const top = T >= by && T < by + bh;
+  const bottom = B > by && B <= by + bh;
+  const left = L >= bx && L < bx + bw;
+  const right = R > bx && R <= bx + bw;
+
+  const globalWidth = (R - L) / scale;
+  const globalHeight = (B - T) / scale;
+  const midX = ((L + R) / 2 - bx) / scale;
+  const midY = ((T + B) / 2 - by) / scale;
+
+  return {
+    x: xL,
+    y: yT,
+    width: xR - xL,
+    height: yB - yT,
+    xL,
+    xR,
+    yT,
+    yB,
+    globalWidth,
+    globalHeight,
+    edges: { top, right, bottom, left },
+    corners: {
+      tl: top && left,
+      tr: top && right,
+      bl: bottom && left,
+      br: bottom && right,
+    },
+    midX: globalWidth >= 48 && midX >= xL && midX <= xR ? midX : null,
+    midY: globalHeight >= 48 && midY >= yT && midY <= yB ? midY : null,
+  };
+}
+
+/**
  * CaptureView(우선) 또는 진입 첫 강조를 이 모니터의 SelectionFrame 속성으로 바꾼다.
  * view가 한 번 도착한 뒤에는 view.rect가 null이어도 옛 highlight로 되돌아가지 않는다.
+ * 전 구간 0 ms 즉시 전환(`instant: true`) 원칙을 따른다(R-CAP-30 · 10 §6).
  * @param {import('@screen-ink/client').CaptureView | null | undefined} view
  * @param {{ x: number, y: number, w: number, h: number } | null | undefined} sessionHighlight
  * @param {{ bounds: { x: number, y: number, w: number, h: number }, scale?: number } | null | undefined} monitor
- * @returns {{ x: number, y: number, width: number, height: number, state: 'picking' | 'confirmed', instant: boolean } | null}
  */
 export function resolveCaptureFrame(view, sessionHighlight, monitor) {
   if (!monitor) return null;
   if (view) {
-    const css = resolveMonitorHighlight(view.rect, monitor);
-    if (!css) return null;
+    const a1 = computeA1SelectionGeometry(view.rect, monitor);
+    if (!a1) return null;
+    const css = physicalRectToClient(view.rect, monitor);
     return {
       ...css,
-      state: view.phase === 'confirmed' ? 'confirmed' : 'picking',
-      instant: view.phase === 'drag',
+      x: a1.x,
+      y: a1.y,
+      width: a1.width,
+      height: a1.height,
+      unclipped: css,
+      state: /** @type {'picking' | 'confirmed'} */ (view.phase === 'confirmed' ? 'confirmed' : 'picking'),
+      instant: true,
+      physRect: view.rect,
+      a1,
     };
   }
-  const hl = resolveMonitorHighlight(sessionHighlight, monitor);
-  if (!hl) return null;
-  return { ...hl, state: 'picking', instant: false };
+  const a1 = computeA1SelectionGeometry(sessionHighlight, monitor);
+  if (!a1) return null;
+  const css = physicalRectToClient(sessionHighlight, monitor);
+  return {
+    x: a1.x,
+    y: a1.y,
+    width: a1.width,
+    height: a1.height,
+    unclipped: css,
+    state: /** @type {'picking'} */ ('picking'),
+    instant: true,
+    physRect: sessionHighlight,
+    a1,
+  };
 }
 
 /** F2 창 캡처 강조 모서리 둥글기 기본값(CSS px, OS 기본값 상수 — 04 S10). */

@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "apply_import",
     "reset_all",
     "overlay_ready",
+    "capture_channel",
     "capture_input",
     "pin_info",
     "pin_action",

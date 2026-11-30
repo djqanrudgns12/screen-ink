@@ -13,6 +13,7 @@ import {
   isPhysicalRectOverlappingMonitor,
   physicalRectToClient,
   resolveMonitorHighlight,
+  computeA1SelectionGeometry,
   resolveCaptureFrame,
   resolveCaptureStageHint,
   selectionFrameVariant,
@@ -253,34 +254,33 @@ test('resolves CaptureView phase and rect into SelectionFrame state without fall
   const mon = { bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 2 };
   const initialHl = { x: 0, y: 0, w: 1920, h: 1080 };
 
-  // Before first capture view: uses initial session highlight
-  assert.deepEqual(resolveCaptureFrame(null, initialHl, mon), {
-    x: 0,
-    y: 0,
-    width: 960,
-    height: 540,
-    state: 'picking',
-    instant: false,
-  });
+  // Before first capture view: uses initial session highlight with 0ms transition (instant: true)
+  const f0 = resolveCaptureFrame(null, initialHl, mon);
+  assert.deepEqual(
+    { x: f0.x, y: f0.y, width: f0.width, height: f0.height, state: f0.state, instant: f0.instant },
+    { x: 0, y: 0, width: 960, height: 540, state: 'picking', instant: true },
+  );
 
   // Drag phase disables transition lag (instant: true)
+  const f1 = resolveCaptureFrame(
+    { session: 1, phase: 'drag', rect: { x: 200, y: 100, w: 400, h: 200 }, path: [], level: -1, guides: [], magnet: true, cursorIncluded: false, help: false },
+    initialHl,
+    mon,
+  );
   assert.deepEqual(
-    resolveCaptureFrame(
-      { session: 1, phase: 'drag', rect: { x: 200, y: 100, w: 400, h: 200 }, path: [], level: -1, guides: [], magnet: true, cursorIncluded: false, help: false },
-      initialHl,
-      mon,
-    ),
+    { x: f1.x, y: f1.y, width: f1.width, height: f1.height, state: f1.state, instant: f1.instant },
     { x: 100, y: 50, width: 200, height: 100, state: 'picking', instant: true },
   );
 
-  // Confirmed phase renders corner handles (state: 'confirmed')
+  // Confirmed phase also uses 0ms instant transition (R-CAP-30) and renders corner handles (state: 'confirmed')
+  const f2 = resolveCaptureFrame(
+    { session: 1, phase: 'confirmed', rect: { x: 200, y: 100, w: 400, h: 200 }, path: [], level: -1, guides: [], magnet: true, cursorIncluded: false, help: false },
+    initialHl,
+    mon,
+  );
   assert.deepEqual(
-    resolveCaptureFrame(
-      { session: 1, phase: 'confirmed', rect: { x: 200, y: 100, w: 400, h: 200 }, path: [], level: -1, guides: [], magnet: true, cursorIncluded: false, help: false },
-      initialHl,
-      mon,
-    ),
-    { x: 100, y: 50, width: 200, height: 100, state: 'confirmed', instant: false },
+    { x: f2.x, y: f2.y, width: f2.width, height: f2.height, state: f2.state, instant: f2.instant },
+    { x: 100, y: 50, width: 200, height: 100, state: 'confirmed', instant: true },
   );
 
   // Explicit null rect in CaptureView clears highlight instead of reverting to sessionHighlight
@@ -292,6 +292,45 @@ test('resolves CaptureView phase and rect into SelectionFrame state without fall
     ),
     null,
   );
+});
+
+test('분수 DPI(125/150/175/200%)에서 A-1 4-quad 공유 경계 이음새 오차가 0px이고 모니터 접합부에 가짜 선이 없다', () => {
+  for (const scale of [1.0, 1.25, 1.5, 1.75, 2.0]) {
+    const mon = { bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale };
+    const viewW = mon.bounds.w / scale;
+    const viewH = mon.bounds.h / scale;
+    for (let dx = 0; dx < 8; dx += 1) {
+      for (let dw = 1; dw <= 8; dw += 1) {
+        const rect = { x: 100 + dx, y: 80 + (dx % 5), w: 300 + dw, h: 200 + (dx % 4) };
+        const g = computeA1SelectionGeometry(rect, mon);
+        assert.ok(g);
+        // xL + width === xR, yT + height === yB (공유 경계)
+        assert.ok(Math.abs(g.xL + g.width - g.xR) < 1e-9);
+        assert.ok(Math.abs(g.yT + g.height - g.yB) < 1e-9);
+        // 4개 스크림 사각형 + 선택 영역 = 전체 모니터 면적, 겹침 0
+        const topArea = viewW * g.yT;
+        const bottomArea = viewW * (viewH - g.yB);
+        const leftArea = g.xL * g.height;
+        const rightArea = (viewW - g.xR) * g.height;
+        const holeArea = g.width * g.height;
+        assert.ok(Math.abs(topArea + bottomArea + leftArea + rightArea + holeArea - viewW * viewH) < 1e-6);
+        assert.deepEqual(g.edges, { top: true, right: true, bottom: true, left: true });
+        assert.deepEqual(g.corners, { tl: true, tr: true, bl: true, br: true });
+      }
+    }
+  }
+
+  // 멀티 모니터 경계 횡단(왼쪽 125%, 오른쪽 150%): 접합부 변은 false
+  const leftMon = { bounds: { x: -1920, y: 0, w: 1920, h: 1080 }, scale: 1.25 };
+  const rightMon = { bounds: { x: 0, y: 0, w: 2560, h: 1440 }, scale: 1.5 };
+  const spanning = { x: -400, y: 120, w: 900, h: 500 };
+
+  const gl = computeA1SelectionGeometry(spanning, leftMon);
+  const gr = computeA1SelectionGeometry(spanning, rightMon);
+  assert.deepEqual(gl.edges, { top: true, right: false, bottom: true, left: true });
+  assert.deepEqual(gl.corners, { tl: true, tr: false, bl: true, br: false });
+  assert.deepEqual(gr.edges, { top: true, right: true, bottom: true, left: false });
+  assert.deepEqual(gr.corners, { tl: false, tr: true, bl: false, br: true });
 });
 
 test('clips magnetic snap guides to monitor bounds (including monitor edges) and converts to logical CSS', () => {

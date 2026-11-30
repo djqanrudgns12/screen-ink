@@ -49,6 +49,8 @@ fn fields() -> &'static [Field] {
             f("capture.excluded", ExcludedApps, json!([])),
             // 숨은 설정(설정 화면에 없음): 고르기 중 사슬 마디마다 근거 색·점수(08 §4.5, 시험대 정답 만들기)
             f("capture.evidence", Bool, json!(false)),
+            // 숨은 설정(R-CAP-30): 단일 표면(A-1) 캡처 오버레이(false면 레거시 이중 창 경로)
+            f("capture.singleSurface", Bool, json!(true)),
             // 빈 값 = 사진 폴더 아래 Shookshok(어댑터가 정함)
             f("output.folder", Folder, json!("")),
             f("output.template", Template, json!("Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}")),

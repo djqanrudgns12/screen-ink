@@ -21,6 +21,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-apply-import`
 - `allow-reset-all`
 - `allow-overlay-ready`
+- `allow-capture-channel`
 - `allow-capture-input`
 - `allow-pin-info`
 - `allow-pin-action`
@@ -121,6 +122,32 @@ Enables the capture_annotations command without any pre-configured scope.
 <td>
 
 Denies the capture_annotations command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-capture-channel`
+
+</td>
+<td>
+
+Enables the capture_channel command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-capture-channel`
+
+</td>
+<td>
+
+Denies the capture_channel command without any pre-configured scope.
 
 </td>
 </tr>

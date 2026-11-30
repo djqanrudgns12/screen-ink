@@ -319,8 +319,10 @@ pub trait Notifier: Send + Sync {
     fn island(&self, event: &IslandEvent);
     /// 녹화하던 창이 움직이거나 숨겨짐(`rect` = 새 위치·크기, `None` = 최소화·다른 Space로 숨김).
     fn record_frame(&self, _rect: Option<ink_domain::geometry::PhysRect>) {}
-    /// 고르기 상태(`screen-ink://capture`) — 모든 오버레이·섬이 같은 것을 그린다.
+    /// 고르기 상태(`screen-ink://capture` 또는 모니터 Channel) — 대상 오버레이·섬이 같은 것을 그린다.
     fn capture(&self, _view: &crate::state::CaptureView) {}
+    /// 드래그·조정 제스처 문맥(소유 모니터 Channel로 1회 전달).
+    fn capture_gesture(&self, _monitor_id: Option<u32>, _gesture: &crate::state::CaptureGestureContext) {}
     /// 캡처 주석 실행 취소·다시 실행 명령(`screen-ink://capture-command`)을 대상 모니터 창에 전달.
     fn capture_command(&self, _session: u64, _monitor_id: u32, _command: &str) {}
     /// 판서 세션(`screen-ink://draw`) — 상태(`mode: draw`)보다 먼저 보내 오버레이가 세션을 쥔 채 화면을 바꾼다.

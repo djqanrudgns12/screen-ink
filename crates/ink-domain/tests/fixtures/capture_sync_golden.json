@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "constants": {
+    "DRAG_SLOP": 4,
+    "GRAB_LOGICAL": 8,
+    "RELEASE_LOGICAL": 12,
+    "GRIP_LOGICAL": 6
+  },
+  "snapSequences": [
+    {
+      "name": "basic_hysteresis_100pct",
+      "edges": { "xs": [100, 500], "ys": [100, 400] },
+      "steps": [
+        { "p": { "x": 108, "y": 250 }, "scale": 1.0, "out": { "x": 100, "y": 250 }, "snap": { "x": 100, "y": null } },
+        { "p": { "x": 112, "y": 250 }, "scale": 1.0, "out": { "x": 100, "y": 250 }, "snap": { "x": 100, "y": null } },
+        { "p": { "x": 113, "y": 250 }, "scale": 1.0, "out": { "x": 113, "y": 250 }, "snap": { "x": null, "y": null } },
+        { "p": { "x": 110, "y": 250 }, "scale": 1.0, "out": { "x": 110, "y": 250 }, "snap": { "x": null, "y": null } },
+        { "p": { "x": 108, "y": 250 }, "scale": 1.0, "out": { "x": 100, "y": 250 }, "snap": { "x": 100, "y": null } }
+      ]
+    },
+    {
+      "name": "tie_break_prefers_left_or_upper",
+      "edges": { "xs": [100, 110], "ys": [200, 210] },
+      "steps": [
+        { "p": { "x": 105, "y": 205 }, "scale": 1.0, "out": { "x": 100, "y": 200 }, "snap": { "x": 100, "y": 200 } }
+      ]
+    },
+    {
+      "name": "fractional_125_and_150_and_200",
+      "edges": { "xs": [-1920, -1000, 0, 1920], "ys": [120, 600] },
+      "steps": [
+        { "p": { "x": -990, "y": 130 }, "scale": 1.25, "out": { "x": -1000, "y": 120 }, "snap": { "x": -1000, "y": 120 } },
+        { "p": { "x": -985, "y": 136 }, "scale": 1.25, "out": { "x": -1000, "y": 136 }, "snap": { "x": -1000, "y": null } },
+        { "p": { "x": -981, "y": 120 }, "scale": 1.5, "out": { "x": -981, "y": 120 }, "snap": { "x": null, "y": 120 } },
+        { "p": { "x": 16, "y": 616 }, "scale": 2.0, "out": { "x": 0, "y": 600 }, "snap": { "x": 0, "y": 600 } },
+        { "p": { "x": 24, "y": 625 }, "scale": 2.0, "out": { "x": 0, "y": 625 }, "snap": { "x": 0, "y": null } }
+      ]
+    }
+  ],
+  "rectBetweenClamped": [
+    {
+      "a": { "x": 100, "y": 100 },
+      "b": { "x": 500, "y": 400 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 100, "y": 100, "w": 400, "h": 300 }
+    },
+    {
+      "a": { "x": 500, "y": 400 },
+      "b": { "x": 100, "y": 100 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 100, "y": 100, "w": 400, "h": 300 }
+    },
+    {
+      "a": { "x": 2000, "y": 1200 },
+      "b": { "x": 2500, "y": 1500 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 1919, "y": 1079, "w": 1, "h": 1 }
+    },
+    {
+      "a": { "x": -2100, "y": -50 },
+      "b": { "x": -1000, "y": 400 },
+      "bounds": { "x": -1920, "y": 0, "w": 3840, "h": 1080 },
+      "expected": { "x": -1920, "y": 0, "w": 920, "h": 400 }
+    }
+  ],
+  "gripAt": [
+    { "rect": { "x": 400, "y": 300, "w": 400, "h": 300 }, "p": { "x": 400, "y": 300 }, "tol": 6, "expected": { "kind": "edges", "left": true, "top": true, "right": false, "bottom": false } },
+    { "rect": { "x": 400, "y": 300, "w": 400, "h": 300 }, "p": { "x": 805, "y": 596 }, "tol": 6, "expected": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": true } },
+    { "rect": { "x": 400, "y": 300, "w": 400, "h": 300 }, "p": { "x": 600, "y": 450 }, "tol": 6, "expected": { "kind": "move" } },
+    { "rect": { "x": 400, "y": 300, "w": 400, "h": 300 }, "p": { "x": 300, "y": 450 }, "tol": 6, "expected": null },
+    { "rect": { "x": 100, "y": 100, "w": 4, "h": 50 }, "p": { "x": 102, "y": 125 }, "tol": 6, "expected": { "kind": "edges", "left": true, "top": false, "right": false, "bottom": false } },
+    { "rect": { "x": 100, "y": 100, "w": 4, "h": 50 }, "p": { "x": 103, "y": 125 }, "tol": 6, "expected": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": false } }
+  ],
+  "adjustRect": [
+    {
+      "base": { "x": 400, "y": 300, "w": 400, "h": 300 },
+      "grip": { "kind": "move" },
+      "from": { "x": 500, "y": 400 },
+      "to": { "x": -900, "y": 400 },
+      "bounds": { "x": 0, "y": 0, "w": 3840, "h": 1080 },
+      "expected": { "x": 0, "y": 300, "w": 400, "h": 300 }
+    },
+    {
+      "base": { "x": 400, "y": 300, "w": 400, "h": 300 },
+      "grip": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": false },
+      "from": { "x": 800, "y": 450 },
+      "to": { "x": 300, "y": 450 },
+      "bounds": { "x": 0, "y": 0, "w": 3840, "h": 1080 },
+      "expected": { "x": 300, "y": 300, "w": 100, "h": 300 }
+    },
+    {
+      "base": { "x": -100, "y": -60, "w": 200, "h": 120 },
+      "grip": { "kind": "edges", "left": true, "top": false, "right": false, "bottom": false },
+      "from": { "x": -100, "y": 0 },
+      "to": { "x": 120, "y": 0 },
+      "bounds": { "x": -100, "y": -60, "w": 200, "h": 120 },
+      "expected": { "x": 99, "y": -60, "w": 1, "h": 120 }
+    }
+  ]
+}

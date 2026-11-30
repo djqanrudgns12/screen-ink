@@ -167,8 +167,25 @@
  * @property {{x: number, y: number}} cursor  단축키 순간 커서(물리 px)
  * @property {boolean} nativeFrame  true = 네이티브 창이 이미 정지 화면(50% 어둡게 + 강조만 밝게)을 그림 →
  *   UI는 이미지·어둡게를 깔지 않고 투명 층(테두리·꺾쇠·확대경·크기)만. 이미지는 확대경용으로 늦게 읽음
+ * @property {boolean} [singleSurface]  true = A-1 단일 표면(네이티브는 순수 원본만, WebView가 스크림·틀·꺾쇠 전담)
+ * @property {number} [epoch]           모니터 구성·오버레이 epoch 세대
  * @property {PhysRect} [highlight] 첫 강조(물리 px) — 진입 순간 = 커서 모니터 전체(F1·F3), F2 = 커서 아래 창
  * @property {any} [restoredAnnotations]  버린 주석 되살리기(R2-UNDO-1): 복원할 주석 스냅숏 목록
+ *
+ * @typedef {Object} CaptureGestureContext
+ * @property {number} session
+ * @property {number} gestureId
+ * @property {number} baseSeq
+ * @property {'armed'|'drag'|'adjust'} mode
+ * @property {any} [grip]
+ * @property {{x: number, y: number}} down
+ * @property {{x: number, y: number}|null} [anchor]
+ * @property {PhysRect|null} [base]
+ * @property {{x: number, y: number}|null} [from]
+ * @property {{xs: number[], ys: number[]}} edges
+ * @property {{x: number|null, y: number|null}} snapState
+ * @property {PhysRect} virtualBounds
+ * @property {number} layoutVersion
  *
  * @typedef {Object} CaptureView  고르기 상태(Rust가 정함 → 모든 오버레이·섬이 같은 것을 그림)
  * @property {number} session
@@ -180,14 +197,29 @@
  * @property {boolean} magnet                       false = Alt로 자석 끔(섬에 "자석 끔")
  * @property {boolean} cursorIncluded               ` 키 — 크기 배지에 "커서 포함"
  * @property {boolean} help                         ? 키 — 섬 키 안내 둘째 줄을 강제로 보임
+ * @property {number[]} [targetMonitors]            이 view를 받아야 할 대상 모니터 id 목록(합집합)
+ * @property {number} [seq]                         이 view에 반영된 마지막 입력 seq
+ * @property {number} [gestureId]                   진행 중 제스처 id
+ * @property {{x: number|null, y: number|null}} [snapState]  서버 자석 상태(reconcile 기준)
+ * @property {{x: number, y: number}} [cursor]      최근 커서(물리 px)
+ * @property {CaptureGestureContext} [gesture]      제스처 진입 문맥
  * @property {{rect: PhysRect, label: string, score: number, sources: string, current: boolean, hidden: boolean}[]} [evidence]  숨은 설정 capture.evidence — 사슬 마디(작은 것 → 큰 것)의 근거·점수
  * @property {string | null} [annotTool]            지금 고른 주석 도구(세션 단위 — 모든 오버레이 창이 같은 도구를 쓴다)
  * @property {boolean} [annotCanUndo]               세션 전체 주석 실행 취소 가능 여부
  * @property {boolean} [annotCanRedo]               세션 전체 주석 다시 실행 가능 여부
  *
+ * @typedef {{kind:'view', view: CaptureView} | {kind:'gesture', gesture: CaptureGestureContext}} CaptureStreamEvent
+ *
  * @typedef {{type:'move', x:number, y:number}
+ *   | {type:'moveBatch', session?:number, gestureId?:number, samples: Array<{x:number, y:number, alt?:boolean, seq?:number}>}
  *   | {type:'wheel', dy:-1|1}
  *   | {type:'down'|'up'|'dblclick', x:number, y:number, button:0|2}
+ *   | {type:'gestureDown', x:number, y:number, button:0|2, alt?:boolean, seq?:number, gestureId?:number}
+ *   | {type:'gestureUp', x:number, y:number, button:0|2, alt?:boolean, seq?:number, gestureId?:number, tailMoves?: Array<{x:number, y:number, alt?:boolean, seq?:number}>}
+ *   | {type:'alt', down:boolean, seq?:number, gestureId?:number}
+ *   | {type:'cancelGesture', gestureId?:number}
+ *   | {type:'sceneApplied', session:number, monitorId:number, seq:number, kind:string}
+ *   | {type:'syncMetrics', session:number, monitorId:number, summary: any}
  *   | {type:'key', key:string, code:string, ctrl:boolean, shift:boolean, alt:boolean, meta?:boolean}
  *   | {type:'command', name:'copy'|'save'|'quickSave'|'cancel'}
  *   | {type:'annotTool', tool:string|null}
@@ -272,7 +304,7 @@
  * @property {'undo'} [noticeAction]  안내에 [되돌리기] 단추(모두 지우기 뒤) → drawCommand 'undo'
  * @property {string | null} [suggestion]  멈춤 도형 제안 글 — 조각마다 보낸다(없으면 걷힘). 섬 [바꾸기] → drawCommand 'acceptSuggestion'
  *
- * @typedef {{n: number, p50: number, p95: number, max: number}} PenSample  소프트웨어 펜 지연(ms) — M5
+ * @typedef {{n: number, p50: number, p95: number, max: number, over50?: number, maxIndex?: number, maxKind?: 'down'|'move'}} PenSample  소프트웨어 펜 지연(ms) — M5
  *
  * @typedef {{session: number, command: 'acceptSuggestion'|'undo'}} DrawCommand  섬 단추 → 그 세션 오버레이의 엔진
  *
@@ -297,7 +329,8 @@
  * @property {() => Promise<ImportPick>} previewImport   가져오기: 파일 고르기 + 바뀌는 항목(저장 안 함)
  * @property {(path: string) => Promise<{ok: boolean, error?: string, state: InkState}>} applyImport  시트 [가져오기] — 되돌리기 1건
  * @property {() => Promise<InkState>} resetAll   모두 처음으로(확인 시트 뒤)
- * @property {(session: number, ui?: {loadMs?: number, paintMs?: number}) => Promise<void>} overlayReady  오버레이가 정지 이미지를 **그린 뒤**(load + 다음 프레임) — 진입 계측 M1. ui = 세션 알림→load, load→그림(선택)
+ * @property {(session: number, ui?: {monitorId?: number, epoch?: number, loadMs?: number, paintMs?: number}) => Promise<void>} overlayReady  오버레이가 정지 이미지를 **그린 뒤**(load + 다음 프레임) — 진입 계측 M1. ui = 모니터·세대·세션 알림→load, load→그림(선택)
+ * @property {(monitorId: number, handler: (ev: CaptureStreamEvent) => void) => Promise<() => void>} [subscribeCaptureChannel]  고빈도 캡처 동기화 채널(Tauri Channel) 구독
  * @property {(id: number) => Promise<{w: number, h: number, url: string, zoom: number} | null>} pinInfo  캡처 핀(R-CAP-29) 창이 처음 묻는 것
  * @property {(id: number, action: 'close'|'closeAll'|'copy'|'save'|'drag'|'menu') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, menu = 오른쪽 클릭 메뉴)
  * @property {(id: number, dy: -1|1, fx: number, fy: number) => Promise<number | null>} pinZoom  휠 한 칸 확대(-1)·축소(1), 커서 자리 = 창 안 비율 → 새 배율(%)

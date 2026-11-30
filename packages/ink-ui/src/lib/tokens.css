@@ -29,6 +29,7 @@
   --ink-danger: #E5484D;
   --ink-island: #000000;
   --ink-scrim: rgba(12, 12, 14, 0.5);
+  --ink-scrim-capture: rgba(0, 0, 0, 0.5);
   --ink-guide: #38BDF8;
 
   /* 시안(F01~F07·F18) 세부 면·상태 토큰 */
@@ -280,6 +281,7 @@
   --ink-danger: #FF5A5F;
   --ink-island: #000000;
   --ink-scrim: rgba(8, 8, 10, 0.55);
+  --ink-scrim-capture: rgba(0, 0, 0, 0.5);
 
   --ink-window-bg: #1C1D21;
   --ink-popover-bg: rgba(22, 23, 26, 0.96);
@@ -421,6 +423,7 @@
     --ink-danger: #FF5A5F;
     --ink-island: #000000;
     --ink-scrim: rgba(8, 8, 10, 0.55);
+    --ink-scrim-capture: rgba(0, 0, 0, 0.5);
 
     --ink-window-bg: #1C1D21;
     --ink-popover-bg: rgba(22, 23, 26, 0.96);
@@ -681,7 +684,10 @@ body {
   [data-theme='dark'] {
     --ink-accent: Highlight;
     --ink-accent-text: Highlight;
+    --ink-danger: Highlight;
+    --ink-surface: Canvas;
     --ink-guide: Highlight;
+    --ink-scrim-capture: color-mix(in srgb, Canvas 55%, transparent);
     --ink-line: CanvasText;
     --ink-line-strong: CanvasText;
     --ink-hair: GrayText;

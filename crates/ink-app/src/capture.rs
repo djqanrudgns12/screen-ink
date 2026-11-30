@@ -5,7 +5,7 @@
 
 use crate::ports::{ElementSource, Frame, MonitorProbe, Ports, VisionSource, WindowCatalog};
 use crate::service::InkService;
-use crate::state::{CaptureView, IslandButton, IslandEvent, IslandKind, OverlayMonitor, OverlaySession};
+use crate::state::{CaptureGestureContext, CaptureView, IslandButton, IslandEvent, IslandKind, OverlayMonitor, OverlaySession};
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::history::{History, HistoryEntry};
 use ink_domain::image::{self, FrameRef};
@@ -14,13 +14,70 @@ use ink_domain::mode::Mode;
 use ink_domain::naming;
 use ink_domain::recog::{build_chain_with, metrics_of, Evidence, Node, RecogMetrics};
 use ink_domain::modekeys::CaptureKeys;
-use ink_domain::selection::{Button, Command, Context, Effect, Input, Key, Selector};
+use ink_domain::selection::{Button, Command, Context, Effect, Input, Key, Phase, Selector};
 use ink_domain::settings::ExcludedApp;
 use ink_domain::snapshot::{CaptureKind, RawWindow, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// 단일 표면(A-1) 활성화 여부를 설정(`capture.singleSurface`)과 환경 변수로 결정한다.
+/// `SCREEN_INK_LEGACY_FREEZE=1` 또는 `SCREEN_INK_CAPTURE_RENDERER=legacy`면 즉시 레거시 경로로 롤백한다.
+pub fn resolve_single_surface(setting: bool) -> bool {
+    if std::env::var("SCREEN_INK_LEGACY_FREEZE").is_ok_and(|v| v == "1") {
+        return false;
+    }
+    match std::env::var("SCREEN_INK_CAPTURE_RENDERER").as_deref() {
+        Ok("legacy") => false,
+        Ok("single") => true,
+        _ => setting,
+    }
+}
+
+/// 이동 배치 안의 단일 포인터 표본(coalesced 포함).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveSample {
+    pub x: i32,
+    pub y: i32,
+    #[serde(default)]
+    pub alt: Option<bool>,
+    #[serde(default)]
+    pub seq: Option<u64>,
+}
+
+/// `M-CAP-SYNC` 개인정보 0 구간 히스토그램 요약(좌표·창 제목·이미지 없음).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSyncMetrics {
+    #[serde(default)]
+    pub samples: usize,
+    #[serde(default)]
+    pub p50_ms: f64,
+    #[serde(default)]
+    pub p95_ms: f64,
+    #[serde(default)]
+    pub max_ms: f64,
+    #[serde(default)]
+    pub rtt_p50_ms: f64,
+    #[serde(default)]
+    pub rtt_p95_ms: f64,
+    #[serde(default)]
+    pub remote_p50_ms: f64,
+    #[serde(default)]
+    pub remote_p95_ms: f64,
+    #[serde(default)]
+    pub coalesced_samples: u64,
+    #[serde(default)]
+    pub batches_sent: u64,
+    #[serde(default)]
+    pub stale_seq_discarded: u64,
+    #[serde(default)]
+    pub reconcile_count: u64,
+    #[serde(default)]
+    pub channel_events: u64,
+}
 
 /// 느린 앱 문턱(R-CAP-15): 하위 트리 색인이 이 시간을 2번 넘으면 그 앱은 창 단위로만.
 /// 색인은 일꾼 스레드라 화면은 기다리지 않는다 — 문턱은 "강조가 늦게 바뀌어 튀어 보이는" 앱을 거른다.
@@ -33,9 +90,74 @@ const SLOW_INDEX_MS: f64 = 500.0;
 pub enum CaptureInput {
     MagnifierReady { session: u64, #[serde(rename = "monitorId")] monitor_id: u32, ready: bool },
     Move { x: i32, y: i32 },
+    /// 순서 보존 포인터 이동 묶음(coalesced 표본 전체).
+    MoveBatch {
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+        #[serde(default)]
+        samples: Vec<MoveSample>,
+    },
     Wheel { dy: i32 },
     Down { x: i32, y: i32, #[serde(default)] button: u8 },
+    /// 제스처 순서·Alt 스냅숏을 포함한 누름 장벽.
+    GestureDown {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        button: u8,
+        #[serde(default)]
+        alt: Option<bool>,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
     Up { x: i32, y: i32, #[serde(default)] button: u8 },
+    /// 대기 이동 꼬리를 원자적으로 소비하는 놓기 장벽.
+    GestureUp {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        button: u8,
+        #[serde(default)]
+        alt: Option<bool>,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+        #[serde(default, rename = "tailMoves")]
+        tail_moves: Vec<MoveSample>,
+    },
+    /// 드래그·조정 중 Alt 수식키 전환 장벽.
+    Alt {
+        down: bool,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
+    /// 포인터 취소·캡처 상실 시 제스처 안전 정리.
+    CancelGesture {
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
+    /// 단일 표면 WebView 실제 rAF 적용 완료 시각 보고(진짜 W20 끝점).
+    SceneApplied {
+        session: u64,
+        #[serde(rename = "monitorId")]
+        monitor_id: u32,
+        seq: u64,
+        kind: String,
+    },
+    /// `M-CAP-SYNC` 개인정보 0 구간 히스토그램 요약.
+    SyncMetrics {
+        session: u64,
+        #[serde(rename = "monitorId")]
+        monitor_id: u32,
+        summary: CaptureSyncMetrics,
+    },
     Dblclick { x: i32, y: i32 },
     Key { key: String, code: String, #[serde(default)] ctrl: bool, #[serde(default)] shift: bool, #[serde(default)] alt: bool, #[serde(default)] meta: bool },
     /// 선택 툴바 단추(R-CAP-27): "copy" | "save" | "quickSave" | "cancel"
@@ -67,9 +189,13 @@ impl From<CaptureInput> for Input {
         let btn = |b: u8| if b == 2 { Button::Right } else { Button::Left };
         match i {
             CaptureInput::Move { x, y } => Input::Move(PhysPoint { x, y }),
+            CaptureInput::MoveBatch { samples, .. } => samples.last().map_or(Input::Key(Key::default()), |s| Input::MoveWithAlt { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt }),
             CaptureInput::Wheel { dy } => Input::Wheel(dy.signum()),
             CaptureInput::Down { x, y, button } => Input::Down(PhysPoint { x, y }, btn(button)),
+            CaptureInput::GestureDown { x, y, button, alt, .. } => Input::DownWithAlt { point: PhysPoint { x, y }, button: btn(button), alt },
             CaptureInput::Up { x, y, button } => Input::Up(PhysPoint { x, y }, btn(button)),
+            CaptureInput::GestureUp { x, y, button, alt, .. } => Input::UpWithAlt { point: PhysPoint { x, y }, button: btn(button), alt },
+            CaptureInput::Alt { down, .. } => Input::Alt(down),
             CaptureInput::Dblclick { x, y } => Input::DoubleClick(PhysPoint { x, y }),
             CaptureInput::Key { key, code, ctrl, shift, alt, meta } => Input::Key(Key { key, code, ctrl, shift, alt, meta }),
             CaptureInput::Command { name } => match name.as_str() {
@@ -81,7 +207,13 @@ impl From<CaptureInput> for Input {
                 "cancel" => Input::Command(Command::Cancel),
                 _ => Input::Key(Key::default()),
             },
-            CaptureInput::MagnifierReady { .. } | CaptureInput::AnnotTool { .. } | CaptureInput::AnnotHistory { .. } | CaptureInput::AnnotHistorySync { .. } => Input::Key(Key::default()),
+            CaptureInput::MagnifierReady { .. }
+            | CaptureInput::CancelGesture { .. }
+            | CaptureInput::SceneApplied { .. }
+            | CaptureInput::SyncMetrics { .. }
+            | CaptureInput::AnnotTool { .. }
+            | CaptureInput::AnnotHistory { .. }
+            | CaptureInput::AnnotHistorySync { .. } => Input::Key(Key::default()),
         }
     }
 }
@@ -137,6 +269,14 @@ pub struct CaptureState {
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
     #[cfg(windows)]
     native_move_pending: bool,
+    pub(crate) single_surface: bool,
+    pub(crate) layout_version: u64,
+    pub(crate) last_session: u64,
+    pub(crate) gesture_seq: u64,
+    pub(crate) last_input_seq: u64,
+    pub(crate) prev_broadcast_rect: Option<PhysRect>,
+    pub(crate) prev_view_sig: Option<(Phase, Option<String>, bool, bool, bool, bool)>,
+    pub(crate) pending_gesture_ctx: Option<CaptureGestureContext>,
     magnifier_monitors: BTreeSet<u32>,
     magnifier_rgb: bool,
     pub(crate) selector: Option<Selector>,
@@ -407,6 +547,11 @@ impl InkService {
         }
         self.cap.magnifier_monitors.clear();
         self.cap.magnifier_rgb = false;
+        self.cap.gesture_seq = 0;
+        self.cap.last_input_seq = 0;
+        self.cap.prev_broadcast_rect = None;
+        self.cap.prev_view_sig = None;
+        self.cap.pending_gesture_ctx = None;
         self.cap.probe = EntryProbe::default();
         self.cap.selector = None;
         self.cap.metrics = None;
@@ -431,21 +576,98 @@ impl InkService {
         }
     }
 
-    pub(crate) fn emit_capture(&self) {
+    /// `oldRect ∪ newRect ∪ cursor`와 교차하는 모니터 합집합을 계산한다(방금 벗어난 모니터의 잔여 선도 즉시 지우기 위함).
+    pub(crate) fn affected_monitor_ids(&self, prev: Option<PhysRect>, next: Option<PhysRect>, cursor: PhysPoint) -> Option<Vec<u32>> {
+        let snap = self.snapshot.as_ref()?;
+        let mut ids = Vec::new();
+        for m in &snap.layout.monitors {
+            let hit_prev = prev.is_some_and(|r| !r.is_empty() && r.intersect(&m.bounds).is_some());
+            let hit_next = next.is_some_and(|r| !r.is_empty() && r.intersect(&m.bounds).is_some());
+            let hit_cursor = m.bounds.contains(cursor);
+            if hit_prev || hit_next || hit_cursor {
+                ids.push(m.id);
+            }
+        }
+        Some(ids)
+    }
+
+    pub fn capture_monitor_bounds(&self, monitor_id: u32) -> Option<PhysRect> {
+        self.snapshot.as_ref()?.layout.monitors.iter().find(|m| m.id == monitor_id).map(|m| m.bounds)
+    }
+
+    pub fn current_cursor(&self) -> PhysPoint {
+        self.ports.monitors.cursor()
+    }
+
+    pub(crate) fn emit_capture(&mut self) {
         // F2 섬의 경로와 강조는 hover_window가 함께 보낸다.
         if self.window_picking() {
             return;
         }
         let (Some(session), Some(sel)) = (self.session(), self.cap.selector.as_ref()) else { return };
         let selection = sel.view();
-        let annot_tool = if matches!(selection.phase, ink_domain::selection::Phase::Confirmed) {
+        let snap_state = sel.snap_state();
+        let cursor = sel.cursor();
+        let annot_tool = if matches!(selection.phase, Phase::Confirmed) {
             self.active_annot_tool()
         } else {
             None
         };
         let (annot_can_undo, annot_can_redo) = self.annot_history_flags(session);
-        let island_monitor = self.snapshot.as_ref().and_then(|snap| snap.island_monitor(selection.rect, sel.cursor())).cloned();
-        self.ports.notifier.capture(&CaptureView { island_monitor, session, selection, annot_tool, annot_can_undo, annot_can_redo });
+        let island_monitor = self.snapshot.as_ref().and_then(|snap| snap.island_monitor(selection.rect, cursor)).cloned();
+        let view_sig = (
+            selection.phase.clone(),
+            annot_tool.clone(),
+            annot_can_undo,
+            annot_can_redo,
+            selection.help,
+            selection.cursor_included,
+        );
+        let broadcast_all = self.cap.prev_view_sig.as_ref() != Some(&view_sig) || selection.phase == Phase::Confirmed;
+        let target_monitors = if broadcast_all {
+            None
+        } else {
+            self.affected_monitor_ids(self.cap.prev_broadcast_rect, selection.rect, cursor)
+        };
+        self.cap.prev_view_sig = Some(view_sig);
+        self.cap.prev_broadcast_rect = selection.rect;
+        let gesture = self.cap.pending_gesture_ctx.take();
+        let gesture_id = (self.cap.gesture_seq > 0 && selection.phase == Phase::Drag).then_some(self.cap.gesture_seq);
+        self.ports.notifier.capture(&CaptureView {
+            island_monitor,
+            target_monitors,
+            session,
+            selection,
+            annot_tool,
+            annot_can_undo,
+            annot_can_redo,
+            seq: Some(self.cap.last_input_seq),
+            gesture_id,
+            snap_state: Some(snap_state),
+            cursor: Some(cursor),
+            gesture,
+        });
+    }
+
+    fn make_gesture_ctx(&self, g: ink_domain::selection::GestureSnapshot) -> CaptureGestureContext {
+        let Some(session) = self.session() else {
+            unreachable!("session required for gesture context");
+        };
+        CaptureGestureContext {
+            session,
+            gesture_id: self.cap.gesture_seq,
+            base_seq: self.cap.last_input_seq,
+            mode: g.mode,
+            grip: g.grip,
+            down: g.down,
+            anchor: g.anchor,
+            base: g.base,
+            from: g.from,
+            edges: g.edges,
+            snap_state: g.snap_state,
+            virtual_bounds: g.virtual_bounds,
+            layout_version: self.cap.layout_version,
+        }
     }
 
     /// 오버레이 입력 한 건.
@@ -460,8 +682,42 @@ impl InkService {
             }
             return;
         }
+        if let CaptureInput::SceneApplied { session, monitor_id, seq: _, kind } = input {
+            if self.session() == Some(session) && kind == "firstHighlight" {
+                #[cfg(windows)]
+                if self.cap.probe.first_highlight_ms.is_none() && self.cap.metrics.is_some() {
+                    if let Some(pressed) = self.cap.probe.pressed {
+                        let elapsed = ms_since(pressed);
+                        self.cap.probe.first_highlight_ms = Some(elapsed);
+                        log::info!("highlight first [{elapsed:.1} ms] (webview mon {monitor_id})");
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = monitor_id;
+            }
+            return;
+        }
+        if let CaptureInput::SyncMetrics { session, monitor_id, summary } = input {
+            if (self.session() == Some(session) || self.cap.last_session == session) && summary.samples > 0 {
+                log::info!(
+                    "M-CAP-SYNC mon={monitor_id} n={} p50={:.2} p95={:.2} max={:.2} rtt_p95={:.2} rem_p95={:.2} ms coalesced={} batches={} stale={} reconcile={} ch={}",
+                    summary.samples,
+                    summary.p50_ms,
+                    summary.p95_ms,
+                    summary.max_ms,
+                    summary.rtt_p95_ms,
+                    summary.remote_p95_ms,
+                    summary.coalesced_samples,
+                    summary.batches_sent,
+                    summary.stale_seq_discarded,
+                    summary.reconcile_count,
+                    summary.channel_events
+                );
+            }
+            return;
+        }
         #[cfg(windows)]
-        if !matches!(input, CaptureInput::Move { .. }) {
+        if !matches!(input, CaptureInput::Move { .. } | CaptureInput::MoveBatch { .. }) {
             self.cap.native_move_pending = false;
         }
         // F2는 창 하나만 고른다(요소 사슬 없음, 02 §2) — 단계 6 창 캡처
@@ -486,8 +742,13 @@ impl InkService {
         if self.active_annot_tool().is_some() {
             match &input {
                 CaptureInput::Move { .. }
+                | CaptureInput::MoveBatch { .. }
                 | CaptureInput::Down { .. }
+                | CaptureInput::GestureDown { .. }
                 | CaptureInput::Up { .. }
+                | CaptureInput::GestureUp { .. }
+                | CaptureInput::Alt { .. }
+                | CaptureInput::CancelGesture { .. }
                 | CaptureInput::Dblclick { .. }
                 | CaptureInput::Wheel { .. } => return,
                 CaptureInput::Key { key, code, ctrl, shift, alt, meta } => {
@@ -501,12 +762,139 @@ impl InkService {
                 }
                 CaptureInput::Command { .. }
                 | CaptureInput::MagnifierReady { .. }
+                | CaptureInput::SceneApplied { .. }
+                | CaptureInput::SyncMetrics { .. }
                 | CaptureInput::AnnotTool { .. }
                 | CaptureInput::AnnotHistory { .. }
                 | CaptureInput::AnnotHistorySync { .. } => {}
             }
         }
+        match input {
+            CaptureInput::MoveBatch { session, gesture_id, samples } => {
+                if session.is_some_and(|s| Some(s) != self.session()) || samples.is_empty() {
+                    return;
+                }
+                if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) {
+                    return;
+                }
+                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+                let before = (sel.mode_name(), sel.rect());
+                let before_phase = sel.view().phase;
+                let window = sel.highlighted_window();
+                let t = Instant::now();
+                let mut effect = Effect::None;
+                let n = samples.len();
+                {
+                    let mut ctx = ctx!(self, &snap);
+                    for s in samples {
+                        if let Some(seq) = s.seq {
+                            self.cap.last_input_seq = self.cap.last_input_seq.max(seq);
+                        }
+                        let e = sel.handle(Input::MoveWithAlt { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt }, &mut ctx);
+                        if !matches!(e, Effect::None) {
+                            effect = e;
+                        }
+                    }
+                }
+                if self.cap.probe.moves.len() < MAX_PROBE_MOVES {
+                    self.cap.probe.moves.push(ms_since(t));
+                }
+                #[cfg(windows)]
+                if self.cap.probe.first_move.is_none() && self.cap.metrics.is_some() {
+                    self.cap.probe.first_move = Some((t, Instant::now()));
+                }
+                let after_phase = sel.view().phase;
+                if after_phase != Phase::Confirmed {
+                    self.cap.annot.tool = None;
+                    if after_phase == Phase::Hover {
+                        self.cap.annot.depths.clear();
+                        self.cap.annot.undo_stack.clear();
+                        self.cap.annot.redo_stack.clear();
+                    }
+                }
+                if before_phase != Phase::Drag && after_phase == Phase::Drag {
+                    if let Some(gs) = sel.gesture_snapshot(snap.layout.virtual_bounds()) {
+                        self.cap.pending_gesture_ctx = Some(self.make_gesture_ctx(gs));
+                    }
+                }
+                let _ = n;
+                self.cap.selector = Some(sel);
+                self.snapshot = Some(snap);
+                if self.record_picking() && self.record_effect(&effect, before, window) {
+                    return;
+                }
+                self.apply(effect);
+                return;
+            }
+            CaptureInput::GestureUp { x, y, button, alt, seq, gesture_id, tail_moves } => {
+                if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) {
+                    return;
+                }
+                if let Some(s) = seq {
+                    self.cap.last_input_seq = self.cap.last_input_seq.max(s);
+                }
+                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+                let before = (sel.mode_name(), sel.rect());
+                let window = sel.highlighted_window();
+                let btn = if button == 2 { Button::Right } else { Button::Left };
+                let effect = {
+                    let mut ctx = ctx!(self, &snap);
+                    for tm in tail_moves {
+                        if let Some(ts) = tm.seq {
+                            self.cap.last_input_seq = self.cap.last_input_seq.max(ts);
+                        }
+                        sel.handle(Input::MoveWithAlt { point: PhysPoint { x: tm.x, y: tm.y }, alt: tm.alt }, &mut ctx);
+                    }
+                    sel.handle(Input::UpWithAlt { point: PhysPoint { x, y }, button: btn, alt }, &mut ctx)
+                };
+                let phase = sel.view().phase;
+                if phase != Phase::Confirmed {
+                    self.cap.annot.tool = None;
+                    if phase == Phase::Hover {
+                        self.cap.annot.depths.clear();
+                        self.cap.annot.undo_stack.clear();
+                        self.cap.annot.redo_stack.clear();
+                    }
+                }
+                self.cap.pending_gesture_ctx = None;
+                self.cap.selector = Some(sel);
+                self.snapshot = Some(snap);
+                if self.record_picking() && self.record_effect(&effect, before, window) {
+                    return;
+                }
+                self.apply(effect);
+                return;
+            }
+            CaptureInput::CancelGesture { gesture_id } => {
+                if gesture_id.is_some_and(|gid| gid < self.cap.gesture_seq) {
+                    return;
+                }
+                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+                let effect = {
+                    let mut ctx = ctx!(self, &snap);
+                    sel.cancel_gesture(&mut ctx)
+                };
+                self.cap.pending_gesture_ctx = None;
+                self.cap.selector = Some(sel);
+                self.snapshot = Some(snap);
+                self.apply(effect);
+                return;
+            }
+            _ => {}
+        }
         let is_move = matches!(input, CaptureInput::Move { .. });
+        let is_left_down = matches!(input, CaptureInput::Down { button: 0, .. } | CaptureInput::GestureDown { button: 0, .. });
+        let down_gesture_id = match &input {
+            CaptureInput::GestureDown { gesture_id, .. } => *gesture_id,
+            _ => None,
+        };
+        let input_seq = match &input {
+            CaptureInput::GestureDown { seq, .. } | CaptureInput::Alt { seq, .. } => *seq,
+            _ => None,
+        };
+        if let Some(s) = input_seq {
+            self.cap.last_input_seq = self.cap.last_input_seq.max(s);
+        }
         let input = Input::from(input);
         if let Input::Key(k) = &input {
             if self.magnifier_key(k) {
@@ -518,10 +906,25 @@ impl InkService {
         let before = (sel.mode_name(), sel.rect());
         let window = sel.highlighted_window();
         let t = Instant::now();
-        let effect = {
+        let (effect, armed_ctx) = {
             let mut ctx = ctx!(self, &snap);
-            sel.handle(input, &mut ctx)
+            let eff = sel.handle(input, &mut ctx);
+            let armed = if is_left_down { sel.armed_gesture(&mut ctx) } else { None };
+            (eff, armed)
         };
+        if let Some(g) = armed_ctx {
+            self.cap.gesture_seq = down_gesture_id.map_or(self.cap.gesture_seq + 1, |gid| self.cap.gesture_seq.max(gid).max(1));
+            let owner_id = snap.layout.nearest(g.down).map(|m| m.id);
+            let gctx = self.make_gesture_ctx(g);
+            self.cap.selector = Some(sel);
+            self.snapshot = Some(snap);
+            self.ports.notifier.capture_gesture(owner_id, &gctx);
+            if self.record_picking() && self.record_effect(&effect, before, window) {
+                return;
+            }
+            self.apply(effect);
+            return;
+        }
         if is_move && self.cap.probe.moves.len() < MAX_PROBE_MOVES {
             self.cap.probe.moves.push(ms_since(t));
         }
@@ -530,9 +933,9 @@ impl InkService {
             self.cap.probe.first_move = Some((t, Instant::now()));
         }
         let phase = sel.view().phase;
-        if phase != ink_domain::selection::Phase::Confirmed {
+        if phase != Phase::Confirmed {
             self.cap.annot.tool = None;
-            if phase == ink_domain::selection::Phase::Hover {
+            if phase == Phase::Hover {
                 self.cap.annot.depths.clear();
                 self.cap.annot.undo_stack.clear();
                 self.cap.annot.redo_stack.clear();
@@ -647,8 +1050,9 @@ impl InkService {
         #[cfg(windows)]
         let paint = (self.cap.probe.first_highlight_ms.is_none() && self.cap.probe.first_move.is_some()).then(Instant::now);
         self.ports.overlay.highlight(session, rect);
+        // 단일 표면(A-1) 모드에서는 WebView가 rAF 적용 뒤 SceneApplied(firstHighlight)를 보낼 때만 W20을 기록한다(스텁 금지).
         #[cfg(windows)]
-        if self.cap.probe.first_highlight_ms.is_none() && self.cap.metrics.is_some() && rect.is_some() && sel.hover_point().is_some() {
+        if !self.cap.single_surface && self.cap.probe.first_highlight_ms.is_none() && self.cap.metrics.is_some() && rect.is_some() && sel.hover_point().is_some() {
             if let Some(pressed) = self.cap.probe.pressed {
                 let elapsed = ms_since(pressed);
                 self.cap.probe.first_highlight_ms = Some(elapsed);
@@ -1319,8 +1723,12 @@ impl InkService {
         self.mode = self.rest_mode();
         self.end_selection();
         self.after_capture_end();
-        if let Some((_, timing)) = self.pending.take() {
-            if timing.frame_ms.is_some() {
+        if let Some(p) = self.pending.take() {
+            let mut timing = p.timing;
+            if timing.ready_ms.is_none() {
+                timing.ready_ms = p.cursor_ready_ms.or(p.all_ready_ms);
+            }
+            if timing.frame_ms.is_some() || timing.ready_ms.is_some() {
                 self.record_timing(&timing);
             }
         }
@@ -1366,12 +1774,17 @@ impl InkService {
 
         self.session_seq += 1;
         let session = self.session_seq;
+        self.overlay_epoch += 1;
+        let overlay_epoch = self.overlay_epoch;
+        let single_surface = resolve_single_surface(self.settings.bool("capture.singleSurface"));
         let restored_annotations = (!d.annot_snapshots.is_empty()).then(|| serde_json::Value::Array(d.annot_snapshots.values().cloned().collect()));
         let overlay = OverlaySession {
             session,
             kind: d.kind,
             cursor: d.snapshot.cursor,
             native_frame: false,
+            single_surface,
+            epoch: overlay_epoch,
             highlight: Some(d.rect),
             monitors: layout
                 .monitors
@@ -1380,6 +1793,9 @@ impl InkService {
                 .collect(),
             restored_annotations,
         };
+        self.cap.single_surface = single_surface;
+        self.cap.layout_version = overlay_epoch;
+        self.cap.last_session = session;
         let kept = d.frames.clone();
         self.warm_evidence(&d.snapshot, &kept, d.snapshot.cursor);
         if let Err(e) = self.ports.overlay.show(&overlay, d.frames) {

@@ -77,7 +77,7 @@ screen-ink/
 | `WindowCatalog` | Z 순서 창 목록(DWM 경계·숨김·응답 없음·cloaked) | windows-rs | 장면 JSON | 같음 |
 | `ElementLocator` | 점 → 요소 사슬(시간 제한) | uiautomation-rs + MSAA | 장면 JSON 트리 | 같음 |
 | `MonitorProbe` | 배치·배율·변경 이벤트 | `QueryDisplayConfig`·`GetDpiForMonitor` | 고정 배치 | 같음 |
-| `OverlayHost` | 모니터별 오버레이 창 만들기·보이기·숨기기·투명도 재지정·캡처 제외 | Tauri 창 + `SetWindowDisplayAffinity` | 기록만 | **Tidy 창 라벨 규칙**(`ink-overlay-<n>`)으로 만듦 |
+| `OverlayHost` | 모니터별 오버레이 창 만들기·보이기·숨기기·투명도 재지정·캡처 제외·**정지 원본 유지(`R-CAP-30`)** | Tauri 창 + `SetWindowDisplayAffinity` + Win32 정지 원본 창(`ScreenInkFreeze`) | 기록만 | **Tidy 창 라벨 규칙**(`ink-overlay-<n>`)으로 만듦 |
 | `Magnifier` | 실시간 확대 창·원본 사각형·필터 목록 | Magnification API | 기록만 | 같음 |
 | `Recorder` | 범위·창 녹화 시작·중지·상태, 임시 파일 옮기기·남은 녹화 | WGC(모니터·창 추적) → 텍스처 링 → Media Foundation `IMFSinkWriter`(D3D 관리자·하드웨어 H.264, spikes §2 — windows-capture는 쓰지 않음) | 메모리 파일 | 같음 (맥 1차 = `NoRecorder`) |
 | `HotkeyRegistry` | 등록·해제·실패 원인 | tauri global-shortcut(global-hotkey) | 메모리 표 | **Tidy가 이미 쓰는 키와 함께 판정** |
@@ -87,7 +87,7 @@ screen-ink/
 | `FileSink` | 저장 폴더·이름 규칙 적용·중복 처리 | std::fs + 원자적 쓰기 | 임시 폴더 | 같음 |
 | `SettingsStore` | 설정 읽기·쓰기(schemaVersion·revision·백업) | JSON 원자적 쓰기(Tidy `scores.rs` 방식) | 메모리 | **Tidy 저장 파일의 `screen-ink` 구역** |
 | `HistoryStore` | 범위 기록(사각형만) | JSON | 메모리 | Tidy 구역 |
-| `Notifier` | 말풍선·트레이 알림 | 말풍선 창 이벤트 | 기록만 | Tidy 알림 말씨 공유 |
+| `Notifier` | 말풍선·트레이 알림·**모니터별 순서 보장 `Channel` 연속 동기화·섬 델타 갱신** | 대상 지정 이벤트 + 모니터별 Tauri `Channel` (`oldRect ∪ newRect ∪ cursor` 한정) | 기록만 | Tidy 알림 말씨 공유 |
 | `Clock` | 시간 | 시스템 | 고정 시계 | 같음 |
 | `Telemetry` | 허용 이벤트 보내기 | (1차) `Noop` / (2차) `ink-remote` | 기록만 | **Tidy `analytics.rs` 엔진** |
 | `Updater` | 새 버전 확인·받기·설치 | (1차) `Noop` / (2차) tauri-plugin-updater | 고정 응답 | **Tidy 업데이터가 담당**(screen-ink는 저장 응답만) |
@@ -107,7 +107,7 @@ Idle ─Alt+3→ Board(Draw의 배경만 다름)
 
 한 번에 한 모드만 받는다(Recording은 예외로 겹칠 수 있음). 모드 중 같은 단축키 = 그 모드 끝, 다른 모드 키 = 지금 모드를 끝내고 전환.
 
-## 4. 흐름 예시 — F1 범위 캡처
+## 4. 흐름 예시 — F1 범위 캡처 (`v3.1 / R-CAP-30`)
 
 ```mermaid
 sequenceDiagram
@@ -115,27 +115,34 @@ sequenceDiagram
   participant U as usecases::capture
   participant S as ScreenSource
   participant C as WindowCatalog
-  participant O as OverlayHost
+  participant O as OverlayHost(Freeze+WebView)
   participant L as ElementLocator
-  participant V as ink-ui(오버레이 웹뷰)
+  participant V as ink-ui(소유 WebView)
+  participant V2 as ink-ui(다른 모니터 WebView)
   K->>U: F1 (t0)
   U->>S: 모니터별 정지 프레임
   U->>C: 창 목록(정지 순간)
-  U->>O: 오버레이 보이기 + 투명도 재지정 (프레임 ID 전달)
-  O-->>V: ink://frame/<id> 로 배경 로드
-  V->>U: 커서 이동(16ms 묶음)
-  U->>L: 점 → 요소 사슬(30ms 제한)
-  U-->>V: 강조 사각형·경로·확대경 색
-  V->>U: Enter
+  U->>O: 네이티브 정지 원본 표시 + 예열된 WebView 초기 스크림 준비
+  O-->>U: 모니터별 준비 완료 (session, monitorId, epoch)
+  V->>U: down / 포인터 이동(rAF 병합, coalesced 자석 표본)
+  U-->>V: 제스처 문맥 1회 발급 (gestureId, baseSeq, edges, snapState)
+  Note over V: A-1 단일 표면(4-quad 스크림+테두리+꺾쇠+안내선) 0ms 로컬 즉시 반영
+  V->>U: 순서 보존 입력 배치 + (down/Alt/up 장벽)
+  U->>L: 점 → 요소 사슬(메모리 색인)
+  U-->>V: (session, gestureId, seq) 조정 응답(차이 시 tail replay)
+  U-->>V2: Tauri Channel(oldRect ∪ newRect ∪ cursor 교차 모니터만)
+  V->>U: up / Enter (최종 점 + 수식키 장벽)
   U->>U: 범위 자르기 → 클립보드/저장 → 기록 추가
-  U-->>V: 말풍선 "복사했어요"
+  U-->>V: 섬 결과 + R-CAP-26 잔상
   U->>O: 숨기기
-  U->>U: 로그 "overlay ready [N ms] (capture N, show N)"
+  U->>U: 로그 "overlay ready [N ms]" + M-CAP-SYNC 구간 히스토그램
 ```
 
-**프레임 전송**: 정지 이미지는 base64로 보내지 않는다. 플러그인이 `ink://frame/<id>` 사용자 URI 프로토콜로 메모리의 BGRA/PNG 바이트를 바로 내준다(Tidy의 "원본 바이트 IPC" 규칙). 프레임은 모드가 끝나면 즉시 버린다.
+**프레임 전송**: 정지 이미지는 base64로 보내지 않는다. 플러그인이 `ink://frame/<id>` 사용자 URI 프로토콜로 메모리의 BGRA/PNG 바이트를 바로 내주고(Windows 확대경/모자이크는 `SharedBuffer`/`drawFrame` 우선, Tidy의 "원본 바이트 IPC" 규칙), 프레임은 모드가 끝나면 즉시 버린다.
 
-**정지 화면은 네이티브 창이 그린다(단계 2 실측으로 결정, 2026-11-25)**: 웹뷰로 1080p BMP를 넘기면 사용자 프로토콜에서 한 장 ~160 ms가 들어 진입 p50이 258 ms였다. 그래서 Windows는 모니터마다 네이티브 팝업(`ink-platform-windows::freeze`)이 캡처한 BGRA를 `SetDIBitsToDevice`로 바로 그린다 — 처음부터 **50% 어둡게**, 강조 사각형만 원본으로 밝게 뚫는다(강조 이동 = 바뀐 두 사각형만 다시 그림). 웹뷰 오버레이(`ink-overlay-<n>`)는 그 위 투명 층으로 테두리·꺾쇠·확대경·크기만 그리고, 이미지는 확대경용으로 첫 그림 뒤에 늦게 읽는다(`OverlaySession.nativeFrame`). 오버레이 창의 보이기·숨기기는 Win32로 직접 해 WebView2 렌더러를 깨워 둔다. 결과(학교 PC, 1080p×2, n=100): **p50 60 · p95 69 ms**([bench/results/2026-11-25-m1-overlay.md](../../bench/results/2026-11-25-m1-overlay.md)). 맥은 같은 계약으로 `nativeFrame=false`(웹뷰가 이미지 + 어둡게)부터 시작한다.
+**정지 화면과 선택 표시 분리(`v3.1 R-CAP-30` 개정, 2026-11-30)**:
+- **기존(v3.0)**: Windows(`freeze.rs`)와 macOS(`NSPanel`/`CALayer`) 모두 네이티브 정지 창이 50% 어둡게 + 밝은 구멍 뚫기를 직접 갱신하고, 위층 투명 WebView(`ink-overlay-<n>`)가 주황 테두리·꺾쇠·안내선을 비동기 IPC 뒤에 그려 두 OS 창 간 위상 어긋남·GDI 대면적 재그리기·`70 ms` CSS 트랜지션 분리가 발생했다(참고: 초기 문서의 "맥 `nativeFrame=false`" 서술은 이후 실제 구현에서 `NSPanel`/`CALayer` 정지 창으로 전환됨).
+- **개정(v3.1, `A-1` 채택 · `B` 폴백)**: 네이티브 정지 창(`ScreenInkFreeze` · `NSPanel`)은 **순수 정지 원본 화면만 1회 표시**(드래그 중 갱신 0회)해 진입 시간 M1과 선명도를 지키고, 예열된 WebView가 **4-quad 스크림 + 4변 테두리 + 고정 꺾쇠·손잡이 + 자석 안내선 + `AnnotateLayer` 클립**을 공유 정수 물리 경계(`[L, R) × [T, B)`)로 한 프레임에 원자 렌더링한다(전 구간 `0 ms`, 모니터별 `(session, monitorId, epoch)` 준비 신호로 초기 섬광·이중 dim 차단). 입력 소유 웹뷰는 Rust가 발급한 제스처 문맥으로 로컬 미리보기를 즉시 그리고, 횡단 모니터는 **Tauri `Channel`**(`oldRect ∪ newRect ∪ cursor` 타겟팅)과 양 OS 창 밖 전역 물리 좌표 보정으로 동기화한다(`InkClient`·`FakeInkClient` 동등 반영). Stage ②(`CAP-SYNC-2`) 시제품에서 M1·W20(실제 WebView 적용 ≤ 30 ms)·분수 DPI·무섬광 관문을 넘지 못하면 **방안 B(네이티브 통합)**로 전환한다.
 
 **스레드**: 단축키 메시지 루프 · UIA 전용 COM 스레드 · 캡처 작업 · 녹화(프레임 풀+인코더) · 웹뷰(UI). 유스케이스는 tokio 위에서 돌고 포트 호출은 시간 제한을 둔다.
 

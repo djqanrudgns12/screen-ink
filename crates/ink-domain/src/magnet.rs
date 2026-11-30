@@ -8,7 +8,7 @@ pub const GRAB_LOGICAL: f64 = 8.0;
 pub const RELEASE_LOGICAL: f64 = 12.0;
 
 /// 세로 경계 x들과 가로 경계 y들(정렬·중복 없음).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edges {
     pub xs: Vec<i32>,
     pub ys: Vec<i32>,
@@ -82,6 +82,23 @@ pub fn snap_point(p: PhysPoint, edges: &Edges, scale: f64, state: &mut SnapState
 pub fn rect_between(a: PhysPoint, b: PhysPoint) -> PhysRect {
     let r = PhysRect::from_edges(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y));
     PhysRect::new(r.x, r.y, r.w.max(1), r.h.max(1))
+}
+
+/// 두 점(경계 좌표) → 가상 화면 `bounds` 안 사각형(끝 포함 아님, 최소 1×1).
+/// `Adjust`의 `Grip::Edges`와 같은 경계 클램프·최소 크기 규칙을 따른다.
+pub fn rect_between_clamped(a: PhysPoint, b: PhysPoint, bounds: PhysRect) -> PhysRect {
+    if bounds.is_empty() {
+        return rect_between(a, b);
+    }
+    let ax = a.x.clamp(bounds.x, bounds.right());
+    let ay = a.y.clamp(bounds.y, bounds.bottom());
+    let bx = b.x.clamp(bounds.x, bounds.right());
+    let by = b.y.clamp(bounds.y, bounds.bottom());
+    let x = ax.min(bx).clamp(bounds.x, bounds.right() - 1);
+    let y = ay.min(by).clamp(bounds.y, bounds.bottom() - 1);
+    let r = ax.max(bx).clamp(x + 1, bounds.right());
+    let bot = ay.max(by).clamp(y + 1, bounds.bottom());
+    PhysRect::from_edges(x, y, r, bot)
 }
 
 /// 붙은 변을 따라 그릴 1 px 안내선(물리 px) — (x1, y1, x2, y2).

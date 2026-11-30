@@ -129,6 +129,18 @@ fn ms(d: std::time::Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// 오버레이 진입 시 모니터별 준비 완료(`overlayReady(session, monitorId, epoch)`)를 추적한다(R-CAP-30).
+pub(crate) struct PendingEntry {
+    pub(crate) pressed: Instant,
+    pub(crate) timing: EntryTiming,
+    pub(crate) epoch: u64,
+    pub(crate) expected_monitors: BTreeSet<u32>,
+    pub(crate) ready_monitors: BTreeSet<u32>,
+    pub(crate) cursor_monitor: Option<u32>,
+    pub(crate) cursor_ready_ms: Option<f64>,
+    pub(crate) all_ready_ms: Option<f64>,
+}
+
 pub struct InkService {
     pub(crate) ports: Ports,
     pub(crate) platform: Platform,
@@ -154,9 +166,10 @@ pub struct InkService {
     pub(crate) session_seq: u64,
     /// 지난번 오버레이를 맞춘 배치 — 지문이 다르면 다시 맞춘다
     pub(crate) prepared: Option<MonitorLayout>,
+    pub(crate) overlay_epoch: u64,
     pub(crate) snapshot: Option<Snapshot>,
-    /// (단축키 시각, 진입 계측) — UI가 그렸다고 알리면 마감
-    pub(crate) pending: Option<(Instant, EntryTiming)>,
+    /// (단축키 시각, 진입 계측, 모니터별 준비) — UI가 그렸다고 알리면 마감
+    pub(crate) pending: Option<PendingEntry>,
     pub(crate) ready_samples: VecDeque<f64>,
     pub(crate) secure_notified: bool,
     // ── 고르기·결과(단계 3) ──
@@ -311,6 +324,7 @@ impl InkService {
             mode: Mode::Idle,
             session_seq: 0,
             prepared: None,
+            overlay_epoch: 0,
             snapshot: None,
             pending: None,
             ready_samples: VecDeque::new(),
@@ -1049,6 +1063,9 @@ impl InkService {
 
         self.session_seq += 1;
         let session = self.session_seq;
+        self.overlay_epoch += 1;
+        let overlay_epoch = self.overlay_epoch;
+        let single_surface = crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
         let windows = filter_windows(&raw, &layout, std::process::id(), &self.excluded_apps());
         if self.case_dir_on() {
             let own = std::process::id();
@@ -1062,6 +1079,8 @@ impl InkService {
             kind,
             cursor,
             native_frame: false,
+            single_surface,
+            epoch: overlay_epoch,
             highlight,
             monitors: layout
                 .monitors
@@ -1070,6 +1089,9 @@ impl InkService {
                 .collect(),
             restored_annotations: None,
         };
+        self.cap.single_surface = single_surface;
+        self.cap.layout_version = overlay_epoch;
+        self.cap.last_session = session;
 
         // 자르기·V 전처리용으로 쥐어 둔다(픽셀은 Arc라 복사 없음)
         let kept = frames.clone();
@@ -1091,6 +1113,8 @@ impl InkService {
         };
         let show_ms = ms(t.elapsed());
 
+        let expected_monitors: BTreeSet<u32> = layout.monitors.iter().map(|m| m.id).collect();
+        let cursor_monitor = layout.nearest(cursor).map(|m| m.id);
         let timing = EntryTiming {
             probe_ms,
             windows_ms,
@@ -1101,7 +1125,16 @@ impl InkService {
             windows: snapshot.windows.len(),
             ..Default::default()
         };
-        self.pending = Some((pressed, timing));
+        self.pending = Some(PendingEntry {
+            pressed,
+            timing,
+            epoch: overlay_epoch,
+            expected_monitors,
+            ready_monitors: BTreeSet::new(),
+            cursor_monitor,
+            cursor_ready_ms: None,
+            all_ready_ms: None,
+        });
         self.snapshot = Some(snapshot);
         self.mode = Mode::Capture { session, kind, started_ms: self.now_ms() };
         let mut ev = self.capture_island(kind);
@@ -1118,22 +1151,72 @@ impl InkService {
         self.after_entry(kind, cursor);
     }
 
-    /// UI가 정지 화면을 그렸다(첫 모니터만 센다) → 계측 한 줄(M1).
+    /// UI가 정지 화면을 그렸다(단건 호출, 하위 호환) → 계측 한 줄(M1).
     pub fn overlay_ready(&mut self, session: u64) -> Option<EntryTiming> {
-        self.overlay_ready_with(session, None, None)
+        self.overlay_ready_monitor(session, None, None, None, None)
     }
 
     /// `ui_load_ms`·`ui_paint_ms` = UI가 잰 세션 알림→이미지 load, load→그림.
     pub fn overlay_ready_with(&mut self, session: u64, ui_load_ms: Option<f64>, ui_paint_ms: Option<f64>) -> Option<EntryTiming> {
+        self.overlay_ready_monitor(session, None, None, ui_load_ms, ui_paint_ms)
+    }
+
+    /// 모니터별 `(session, monitorId, epoch)` 준비 신호 처리(R-CAP-30).
+    /// 커서 모니터 첫 정상 장면과 마지막 보조 모니터 준비 시각을 분리 계측한다.
+    pub fn overlay_ready_monitor(
+        &mut self,
+        session: u64,
+        monitor_id: Option<u32>,
+        epoch: Option<u64>,
+        ui_load_ms: Option<f64>,
+        ui_paint_ms: Option<f64>,
+    ) -> Option<EntryTiming> {
         if !matches!(self.mode, Mode::Capture { session: s, .. } if s == session) {
             return None;
         }
-        let (pressed, mut timing) = self.pending.take()?;
-        timing.ready_ms = Some(ms(pressed.elapsed()));
-        timing.ui_load_ms = ui_load_ms;
-        timing.ui_paint_ms = ui_paint_ms;
-        self.record_timing(&timing);
-        Some(timing)
+        let elapsed = {
+            let p = self.pending.as_mut()?;
+            if epoch.is_some_and(|e| e != p.epoch) {
+                return None;
+            }
+            let elapsed = ms(p.pressed.elapsed());
+            match monitor_id {
+                None => {
+                    p.timing.ready_ms = Some(elapsed);
+                    p.timing.ui_load_ms = ui_load_ms;
+                    p.timing.ui_paint_ms = ui_paint_ms;
+                    elapsed
+                }
+                Some(mid) => {
+                    if !p.expected_monitors.is_empty() && !p.expected_monitors.contains(&mid) {
+                        return None;
+                    }
+                    if !p.ready_monitors.insert(mid) {
+                        return None;
+                    }
+                    if p.cursor_monitor == Some(mid) && p.cursor_ready_ms.is_none() {
+                        p.cursor_ready_ms = Some(elapsed);
+                        p.timing.ui_load_ms = ui_load_ms;
+                        p.timing.ui_paint_ms = ui_paint_ms;
+                        log::debug!("overlay scene cursor monitor ready (mon {mid}, session {session}, epoch {}): {elapsed:.1} ms", p.epoch);
+                    } else if p.cursor_monitor.is_none() && p.timing.ui_paint_ms.is_none() {
+                        p.timing.ui_load_ms = ui_load_ms;
+                        p.timing.ui_paint_ms = ui_paint_ms;
+                    }
+                    if !p.expected_monitors.is_empty() && p.ready_monitors.len() < p.expected_monitors.len() {
+                        return None;
+                    }
+                    p.all_ready_ms = Some(elapsed);
+                    p.timing.ready_ms = p.cursor_ready_ms.or(p.all_ready_ms);
+                    log::debug!("overlay scene all monitors ready (session {session}, monitors {}): {elapsed:.1} ms", p.expected_monitors.len());
+                    elapsed
+                }
+            }
+        };
+        let _ = elapsed;
+        let pending = self.pending.take()?;
+        self.record_timing(&pending.timing);
+        Some(pending.timing)
     }
 
     pub(crate) fn record_timing(&mut self, timing: &EntryTiming) {
@@ -1158,9 +1241,13 @@ impl InkService {
         self.snapshot = None;
         self.end_selection();
         self.after_capture_end();
-        // UI가 알리기 전에 끝났어도 네이티브 정지 화면 시간은 남긴다
-        if let Some((_, timing)) = self.pending.take() {
-            if timing.frame_ms.is_some() {
+        // UI가 알리기 전에 끝났어도 네이티브 정지 화면·커서 모니터 준비 시간은 남긴다
+        if let Some(p) = self.pending.take() {
+            let mut timing = p.timing;
+            if timing.ready_ms.is_none() {
+                timing.ready_ms = p.cursor_ready_ms.or(p.all_ready_ms);
+            }
+            if timing.frame_ms.is_some() || timing.ready_ms.is_some() {
                 self.record_timing(&timing);
             }
         }
@@ -1183,6 +1270,7 @@ impl InkService {
         match ev {
             SystemEvent::Lock | SystemEvent::Suspend => self.end_capture(),
             SystemEvent::DisplayChange => {
+                self.overlay_epoch += 1;
                 if matches!(self.mode, Mode::Capture { .. }) {
                     self.end_capture();
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));

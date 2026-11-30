@@ -90,13 +90,18 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             let dc = BeginPaint(h, &mut ps);
             if let Some(p) = frames().lock().unwrap_or_else(|e| e.into_inner()).get(&(h as isize)) {
                 let dirty = PhysRect::from_edges(ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right, ps.rcPaint.bottom);
-                let bright = p.highlight.and_then(|r| r.intersect(&dirty));
-                // 첫 모니터 전체 강조처럼 모두 원본으로 덮일 때는 4K 어두운 복사를 생략한다.
-                if bright != Some(dirty) {
-                    blit(dc, &p.dim, p.w, p.h, dirty);
-                }
-                if let Some(hl) = bright {
-                    blit(dc, &p.bright, p.w, p.h, hl);
+                if p.dim.is_empty() {
+                    // 순수 정지 원본 모드(R-CAP-30 A-1): WebView가 스크림·테두리를 그리므로 원본만 복사한다.
+                    blit(dc, &p.bright, p.w, p.h, dirty);
+                } else {
+                    let bright = p.highlight.and_then(|r| r.intersect(&dirty));
+                    // 첫 모니터 전체 강조처럼 모두 원본으로 덮일 때는 4K 어두운 복사를 생략한다.
+                    if bright != Some(dirty) {
+                        blit(dc, &p.dim, p.w, p.h, dirty);
+                    }
+                    if let Some(hl) = bright {
+                        blit(dc, &p.bright, p.w, p.h, hl);
+                    }
                 }
             }
             EndPaint(h, &ps);
@@ -149,6 +154,21 @@ impl Freeze {
         }
         self.windows.insert(monitor, h as isize);
         Some(h as isize)
+    }
+
+    /// 순수 정지 원본만 그 모니터 위에 1회 표시한다(R-CAP-30 A-1: `dim_half()` 생략, 드래그 중 재그리기 0회).
+    pub fn show_bright(&mut self, monitor: u32, bounds: PhysRect, bgra: Arc<Vec<u8>>, w: u32, h: u32) -> bool {
+        let Some(hwnd) = self.window(monitor) else { return false };
+        if bgra.len() < (w as usize) * (h as usize) * 4 {
+            return false;
+        }
+        let full = Some(PhysRect::new(0, 0, w as i32, h as i32));
+        frames().lock().unwrap_or_else(|e| e.into_inner()).insert(hwnd, Painted { bright: bgra, dim: Vec::new(), w: w as i32, h: h as i32, highlight: full });
+        // SAFETY: 우리 창 하나의 위치·표시·다시 그리기.
+        unsafe {
+            SetWindowPos(hwnd as HWND, HWND_TOPMOST, bounds.x, bounds.y, bounds.w, bounds.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            RedrawWindow(hwnd as HWND, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW) != 0
+        }
     }
 
     /// 50% 어둡게 한 정지 화면(+ 처음 강조만 밝게)을 그 모니터 위에 즉시(동기 그리기) 보인다. 성공하면 true.
@@ -221,5 +241,18 @@ mod tests {
         let d = dim_half(&big);
         eprintln!("dim 1080p in {:?}", t.elapsed());
         assert_eq!(d[0], 127);
+    }
+
+    #[test]
+    fn 순수_원본_모드는_dim_버퍼를_만들지_않는다() {
+        let painted = Painted {
+            bright: Arc::new(vec![255; 16]),
+            dim: Vec::new(),
+            w: 2,
+            h: 2,
+            highlight: Some(PhysRect::new(0, 0, 2, 2)),
+        };
+        assert!(painted.dim.is_empty());
+        assert_eq!(painted.bright.len(), 16);
     }
 }
