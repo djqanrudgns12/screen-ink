@@ -23,6 +23,7 @@ const COMMANDS: &[&str] = &[
     "pin_action",
     "pin_zoom",
     "pin_fit",
+    "pin_reflow",
     "draw_ready",
     "draw_finish",
     "draw_restore",

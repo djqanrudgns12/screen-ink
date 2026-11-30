@@ -141,7 +141,7 @@ export const ICONS = {
     ],
   },
   pin: {
-    label: '화면에 고정',
+    label: '붙이기',
     labelKey: 'icon.pin',
     shapes: [
       { tag: 'path', attrs: { d: 'M14.5 4l5.5 5.5-2 2-1.5-.5-3.5 3.5.5 2-1.5 1.5-4.5-4.5 1.5-1.5 2 .5 3.5-3.5-.5-1.5z' } },

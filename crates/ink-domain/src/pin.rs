@@ -1,8 +1,23 @@
-//! 캡처 핀(R-CAP-29) 및 전역 화면 고정(pin · pinToggle) 순수 계산 —
-//! 휠 확대 단계·논리 기준 창 자리·투명도·클립보드 색상/글자 분류·초기 배치·캐스케이드·화면 밖 구조.
+//! 캡처 핀(R-CAP-29) 및 클립보드 붙이기(pin · pinToggle) 순수 계산 —
+//! 휠 확대 단계·논리 기준 창 자리·투명도·클립보드 색상/글자 분류·초기 배치·캐스케이드·화면 밖 구조·7종 테마 선택기.
 
-use crate::geometry::{LogicalPoint, LogicalRect, MonitorLayout, PhysRect};
+use crate::geometry::{LogicalPoint, LogicalRect, MonitorLayout, PhysPoint, PhysRect};
 use serde::{Deserialize, Serialize};
+
+/// 사용자 확정 7종 맥 감성 붙이기 테마(`01, 02, 03, 05, 06, 07, 10`).
+pub const PIN_THEMES: [&str; 7] = [
+    "frosted-tahoe",
+    "obsidian-glass",
+    "butter-note",
+    "mist-slate",
+    "studio-window",
+    "sage-botanical",
+    "lavender-mist",
+];
+pub const DEFAULT_PIN_THEME: &str = "frosted-tahoe";
+pub const DEFAULT_PIN_MIX_POOL: [&str; 4] = ["frosted-tahoe", "butter-note", "sage-botanical", "lavender-mist"];
+pub const PIN_THEME_MODES: [&str; 4] = ["single", "mix-sequential", "mix-random", "by-kind"];
+pub const PIN_IMAGE_FRAMES: [&str; 3] = ["auto", "theme", "none"];
 
 /// 확대 단계(%) — 10~100은 10씩, 100~400은 25씩(Snipaste·이미지 보기 습관).
 pub const ZOOM_LEVELS: [u32; 22] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400];
@@ -32,9 +47,196 @@ pub const MAX_PIN_TEXT_DISPLAY_LINES: usize = 30;
 pub const MIN_PIN_FRAME_PT: f64 = 36.0;
 /// 색상 카드 핀 고정 논리 크기(pt).
 pub const COLOR_CARD_LOGICAL: (f64, f64) = (240.0, 124.0);
-/// 텍스트 카드 핀 최소·최대 논리 크기(pt).
+/// 텍스트 카드 핀 최소·최대 논리 크기(pt) — `PinView.svelte` CSS `max-height: 420px`와 일치.
 pub const TEXT_CARD_MIN_LOGICAL: (f64, f64) = (120.0, 44.0);
-pub const TEXT_CARD_MAX_LOGICAL: (f64, f64) = (480.0, 520.0);
+pub const TEXT_CARD_MAX_LOGICAL: (f64, f64) = (480.0, 420.0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinContentKind {
+    Image,
+    Color,
+    Text,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinStylePrefs {
+    pub mode: String,
+    pub theme: String,
+    pub mix_pool: Vec<String>,
+    pub kind_text: String,
+    pub kind_image: String,
+    pub kind_color: String,
+    pub image_frame: String,
+}
+
+impl Default for PinStylePrefs {
+    fn default() -> Self {
+        Self {
+            mode: "single".into(),
+            theme: DEFAULT_PIN_THEME.into(),
+            mix_pool: DEFAULT_PIN_MIX_POOL.iter().map(|s| (*s).to_string()).collect(),
+            kind_text: "butter-note".into(),
+            kind_image: "studio-window".into(),
+            kind_color: DEFAULT_PIN_THEME.into(),
+            image_frame: "auto".into(),
+        }
+    }
+}
+
+pub fn is_valid_pin_theme(id: &str) -> bool {
+    PIN_THEMES.contains(&id)
+}
+
+pub fn normalize_pin_theme(id: &str) -> &'static str {
+    PIN_THEMES.iter().copied().find(|&t| t == id).unwrap_or(DEFAULT_PIN_THEME)
+}
+
+impl PinStylePrefs {
+    pub fn from_get<'a>(mut get: impl FnMut(&str) -> Option<&'a serde_json::Value>) -> Self {
+        let mut prefs = Self::default();
+        if let Some(m) = get("pin.themeMode").and_then(|v| v.as_str()) {
+            if PIN_THEME_MODES.contains(&m) {
+                prefs.mode = m.to_string();
+            }
+        }
+        if let Some(t) = get("pin.theme").and_then(|v| v.as_str()) {
+            prefs.theme = normalize_pin_theme(t).to_string();
+        }
+        if let Some(arr) = get("pin.mixPool").and_then(|v| v.as_array()) {
+            let mut pool = Vec::new();
+            for v in arr {
+                if let Some(s) = v.as_str() {
+                    if is_valid_pin_theme(s) && !pool.iter().any(|x| x == s) {
+                        pool.push(s.to_string());
+                    }
+                }
+            }
+            if !pool.is_empty() {
+                prefs.mix_pool = pool;
+            } else {
+                prefs.mix_pool = vec![prefs.theme.clone()];
+            }
+        }
+        if let Some(obj) = get("pin.kindThemes").and_then(|v| v.as_object()) {
+            if let Some(t) = obj.get("text").and_then(|v| v.as_str()) {
+                prefs.kind_text = normalize_pin_theme(t).to_string();
+            }
+            if let Some(i) = obj.get("image").and_then(|v| v.as_str()) {
+                prefs.kind_image = normalize_pin_theme(i).to_string();
+            }
+            if let Some(c) = obj.get("color").and_then(|v| v.as_str()) {
+                prefs.kind_color = normalize_pin_theme(c).to_string();
+            }
+        }
+        if let Some(f) = get("pin.imageFrame").and_then(|v| v.as_str()) {
+            if PIN_IMAGE_FRAMES.contains(&f) {
+                prefs.image_frame = f.to_string();
+            }
+        }
+        prefs
+    }
+
+    pub fn effective_pool(&self) -> Vec<String> {
+        let mut pool: Vec<String> = self
+            .mix_pool
+            .iter()
+            .filter(|s| is_valid_pin_theme(s))
+            .cloned()
+            .collect();
+        if pool.is_empty() {
+            pool.push(normalize_pin_theme(&self.theme).to_string());
+        }
+        pool
+    }
+
+    pub fn theme_for_kind(&self, kind: PinContentKind) -> &'static str {
+        match kind {
+            PinContentKind::Text => normalize_pin_theme(&self.kind_text),
+            PinContentKind::Image => normalize_pin_theme(&self.kind_image),
+            PinContentKind::Color => normalize_pin_theme(&self.kind_color),
+        }
+    }
+}
+
+/// 붙인 항목 테마 배정기: 단일 · 순차 혼합 · 랜덤 혼합(직전 연속 중복 방지) · 종류별 맞춤.
+#[derive(Clone, Debug)]
+pub struct PinThemePicker {
+    next_seq: usize,
+    last_theme: Option<String>,
+    rng_state: u64,
+}
+
+impl Default for PinThemePicker {
+    fn default() -> Self {
+        Self {
+            next_seq: 0,
+            last_theme: None,
+            rng_state: 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+}
+
+impl PinThemePicker {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = if self.rng_state == 0 { 0x9E37_79B9_7F4A_7C15 } else { self.rng_state };
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
+    }
+
+    pub fn pick(&mut self, prefs: &PinStylePrefs, kind: PinContentKind) -> String {
+        let chosen = match prefs.mode.as_str() {
+            "by-kind" => prefs.theme_for_kind(kind).to_string(),
+            "mix-sequential" => {
+                let pool = prefs.effective_pool();
+                let idx = self.next_seq % pool.len();
+                self.next_seq = self.next_seq.wrapping_add(1);
+                pool[idx].clone()
+            }
+            "mix-random" => {
+                let pool = prefs.effective_pool();
+                if pool.len() <= 1 {
+                    pool[0].clone()
+                } else {
+                    let candidates: Vec<&String> = match self.last_theme.as_deref() {
+                        Some(prev) => {
+                            let filtered: Vec<&String> = pool.iter().filter(|t| t.as_str() != prev).collect();
+                            if filtered.is_empty() {
+                                pool.iter().collect()
+                            } else {
+                                filtered
+                            }
+                        }
+                        None => pool.iter().collect(),
+                    };
+                    let idx = (self.next_u64() as usize) % candidates.len();
+                    candidates[idx].clone()
+                }
+            }
+            _ => normalize_pin_theme(&prefs.theme).to_string(),
+        };
+        self.last_theme = Some(chosen.clone());
+        chosen
+    }
+
+    pub fn reconcile_open(&mut self, current: &str, prefs: &PinStylePrefs, kind: PinContentKind) -> String {
+        match prefs.mode.as_str() {
+            "single" => normalize_pin_theme(&prefs.theme).to_string(),
+            "by-kind" => prefs.theme_for_kind(kind).to_string(),
+            "mix-sequential" | "mix-random" => {
+                let pool = prefs.effective_pool();
+                if pool.iter().any(|t| t == current) {
+                    current.to_string()
+                } else {
+                    self.pick(prefs, kind)
+                }
+            }
+            _ => normalize_pin_theme(&prefs.theme).to_string(),
+        }
+    }
+}
 /// 겹침 판정 반경 및 캐스케이드 이동량(pt).
 const CASCADE_TOLERANCE_PT: f64 = 8.0;
 const CASCADE_STEP_PT: f64 = 24.0;
@@ -206,6 +408,62 @@ pub fn rescue_rect_to_layout(cur_phys: PhysRect, layout: &MonitorLayout) -> Opti
     let x = cur_phys.x.clamp(target.work.x, max_x);
     let y = cur_phys.y.clamp(target.work.y, max_y);
     Some(PhysRect::new(x, y, w, h))
+}
+
+/// 다중 DPI 환경에서 핀의 논리 크기·배율을 보존하며 화면 밖 이탈 또는 배율 불일치를 구조한다.
+pub fn rescue_pin_to_layout(cur_phys: PhysRect, base_logical: (f64, f64), zoom: u32, layout: &MonitorLayout) -> Option<PhysRect> {
+    if layout.monitors.is_empty() || cur_phys.is_empty() {
+        return None;
+    }
+    let best_overlap = layout
+        .monitors
+        .iter()
+        .filter_map(|m| m.work.intersect(&cur_phys).map(|inter| (m, inter)))
+        .max_by_key(|(_, inter)| inter.area());
+
+    let reachable_mon = best_overlap.and_then(|(m, inter)| {
+        let min_px = (RESCUE_MIN_VISIBLE_PT * m.scale).round() as i32;
+        (inter.w >= min_px.min(cur_phys.w) && inter.h >= min_px.min(cur_phys.h)).then_some(m)
+    });
+
+    let center = PhysPoint { x: cur_phys.x + cur_phys.w / 2, y: cur_phys.y + cur_phys.h / 2 };
+    let target = reachable_mon
+        .or_else(|| best_overlap.map(|(m, _)| m))
+        .or_else(|| layout.nearest(center))
+        .or_else(|| layout.primary())?;
+
+    let (fw, fh) = frame_logical_size(base_logical, zoom);
+    let exp_w = ((fw * target.scale).round() as i32).max(1).min(target.work.w.max(1));
+    let exp_h = ((fh * target.scale).round() as i32).max(1).min(target.work.h.max(1));
+    let size_mismatch = (cur_phys.w - exp_w).abs() > 2 || (cur_phys.h - exp_h).abs() > 2;
+
+    if reachable_mon.is_some() && !size_mismatch {
+        return None;
+    }
+
+    let max_x = (target.work.right() - exp_w).max(target.work.x);
+    let max_y = (target.work.bottom() - exp_h).max(target.work.y);
+    let x = cur_phys.x.clamp(target.work.x, max_x);
+    let y = cur_phys.y.clamp(target.work.y, max_y);
+    let fixed = PhysRect::new(x, y, exp_w, exp_h);
+    (fixed != cur_phys).then_some(fixed)
+}
+
+/// 테마·프레임 변경 시 핀의 현재 좌상단(`cur_pos`)과 배율(`zoom`)을 유지한 채 새 논리 크기를 work 안에 맞춘다.
+pub fn clamp_pin_resize_at(cur_pos: PhysPoint, base_logical: (f64, f64), zoom: u32, layout: &MonitorLayout) -> Option<PhysRect> {
+    if layout.monitors.is_empty() {
+        return None;
+    }
+    let target = layout
+        .monitor_at(cur_pos)
+        .or_else(|| layout.nearest(cur_pos))
+        .or_else(|| layout.primary())?;
+    let (fw, fh) = frame_logical_size(base_logical, zoom);
+    let w = ((fw * target.scale).round() as i32).max(1).min(target.work.w.max(1));
+    let h = ((fh * target.scale).round() as i32).max(1).min(target.work.h.max(1));
+    let max_x = (target.work.right() - w).max(target.work.x);
+    let max_y = (target.work.bottom() - h).max(target.work.y);
+    Some(PhysRect::new(cur_pos.x.clamp(target.work.x, max_x), cur_pos.y.clamp(target.work.y, max_y), w, h))
 }
 
 /// Ctrl+휠 한 칸: 위 = 진하게(+10), 아래 = 옅게(-10).
@@ -498,5 +756,60 @@ mod tests {
         );
         // 충분히 안쪽에 있는 핀은 그대로 둔다
         assert_eq!(rescue_rect_to_layout(PhysRect::new(100, 100, 300, 200), &layout), None);
+    }
+
+    #[test]
+    fn 멀티_dpi_핀_구조는_배율에_맞춰_물리_크기를_재계산한다() {
+        // 2x Retina 모니터가 분리되어 1x FHD 모니터로 떨어졌을 때: 200x100pt @ 2x = 400x200px → 1x에서는 200x100px로 보정
+        let fhd = MonitorLayout::new(vec![
+            Monitor { id: 0, bounds: PhysRect::new(0, 0, 1920, 1080), work: PhysRect::new(0, 0, 1920, 1040), scale: 1.0, primary: true },
+        ]);
+        assert_eq!(
+            rescue_pin_to_layout(PhysRect::new(2200, 100, 400, 200), (200.0, 100.0), 100, &fhd),
+            Some(PhysRect::new(1720, 100, 200, 100))
+        );
+        // 이미 1x 위에서 200x100px로 올바르게 떠 있으면 건드리지 않는다
+        assert_eq!(rescue_pin_to_layout(PhysRect::new(100, 100, 200, 100), (200.0, 100.0), 100, &fhd), None);
+        // 리사이즈 제자리 보정은 x, y를 work 안에서만 유지한다
+        assert_eq!(
+            clamp_pin_resize_at(PhysPoint { x: 1850, y: 980 }, (240.0, 120.0), 100, &fhd),
+            Some(PhysRect::new(1680, 920, 240, 120))
+        );
+    }
+
+    #[test]
+    fn 테마_선택기는_7종만_허용하고_랜덤_연속_중복을_피한다() {
+        assert_eq!(PIN_THEMES.len(), 7);
+        assert!(!is_valid_pin_theme("graphite-paper"));
+        assert!(!is_valid_pin_theme("ink-editorial"));
+        assert!(!is_valid_pin_theme("mono-terminal"));
+
+        let mut prefs = PinStylePrefs {
+            mode: "mix-sequential".into(),
+            mix_pool: vec!["frosted-tahoe".into(), "butter-note".into(), "lavender-mist".into()],
+            ..Default::default()
+        };
+        let mut picker = PinThemePicker::default();
+        let seq = [
+            picker.pick(&prefs, PinContentKind::Text),
+            picker.pick(&prefs, PinContentKind::Text),
+            picker.pick(&prefs, PinContentKind::Text),
+            picker.pick(&prefs, PinContentKind::Text),
+        ];
+        assert_eq!(seq, ["frosted-tahoe", "butter-note", "lavender-mist", "frosted-tahoe"]);
+
+        prefs.mode = "mix-random".into();
+        prefs.mix_pool = vec!["obsidian-glass".into(), "sage-botanical".into()];
+        let mut prev = picker.pick(&prefs, PinContentKind::Image);
+        for _ in 0..12 {
+            let next = picker.pick(&prefs, PinContentKind::Image);
+            assert_ne!(next, prev, "2개 이상 풀에서는 직전과 같은 테마를 연속 배정하지 않음");
+            prev = next;
+        }
+
+        prefs.mode = "by-kind".into();
+        assert_eq!(picker.pick(&prefs, PinContentKind::Text), "butter-note");
+        assert_eq!(picker.pick(&prefs, PinContentKind::Image), "studio-window");
+        assert_eq!(picker.pick(&prefs, PinContentKind::Color), "frosted-tahoe");
     }
 }

@@ -12,6 +12,9 @@ members = [
   "apps/screen-ink/src-tauri",
 ]
 
+[patch.crates-io]
+tao = { path = "patches/tao" }
+
 [workspace.package]
 version = "1.0.0"
 edition = "2021"

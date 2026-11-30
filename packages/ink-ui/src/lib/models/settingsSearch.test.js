@@ -28,7 +28,8 @@ test('쉬운 말과 옛 말("판서", "모서리 자석", "클립보드") 모두
   assert.equal(magnetOld[0]?.id, 'capture.magnet');
 
   const clipboardOld = searchSettings('클립보드', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(clipboardOld[0]?.id, 'capture.result');
+  assert.equal(clipboardOld[0]?.id, 'general.pin');
+  assert.ok(clipboardOld.some((r) => r.id === 'capture.result'));
 });
 
 test('영어 낱말로도 설정을 찾고 영어 모드에서는 영어 제목을 돌려준다', () => {
@@ -121,4 +122,13 @@ test('칠판 기본 템플릿과 자동 잉크 색 전환 설정 검색', () => 
   assert.ok(autoKo.some((r) => r.id === 'board.autoInkColor' && r.tab === 'draw'));
   const autoEn = searchSettings('auto ink', { lang: 'en', translate: (k) => TR_EN[k] });
   assert.ok(autoEn.some((r) => r.id === 'board.autoInkColor' && r.tab === 'draw'));
+});
+
+test('클립보드 붙이기 디자인·이미지 프레임 설정 검색 (Windows·macOS 공통)', () => {
+  for (const query of ['클립보드 붙이기', '노트 디자인', '버터 노트', '이미지 프레임']) {
+    const res = searchSettings(query, { platform: 'macos', lang: 'ko', translate: (k) => TR_KO[k] });
+    assert.ok(res.some((r) => r.id === 'general.pin' && r.tab === 'general'), `"${query}" 검색 결과에 general.pin 포함`);
+  }
+  const enPin = searchSettings('note design', { platform: 'macos', lang: 'en', translate: (k) => TR_EN[k] });
+  assert.ok(enPin.some((r) => r.id === 'general.pin' && r.tab === 'general'));
 });

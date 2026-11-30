@@ -26,6 +26,7 @@ export const EVENT_MAP = Object.freeze([
   ['screen-ink://system-power', (p) => ({ type: 'systemPower', ...(p ?? {}) })],
   ['screen-ink://timer-audio-owner', (p) => ({ type: 'timerAudioOwner', owner: p?.owner ?? null })],
   ['screen-ink://timer-close-all', (p) => ({ type: 'timerCloseAll', promptOwner: p?.promptOwner ?? null })],
+  ['screen-ink://pin-style', (p) => ({ type: 'pinStyle', id: p?.id, themeId: p?.themeId, imageFrame: p?.imageFrame, layoutRev: p?.layoutRev })],
 ]);
 
 /**

@@ -60,11 +60,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             .focusable(false)
             .focused(false)
             .visible(false)
+            .tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG)
             .build()?;
         let _ = w.set_ignore_cursor_events(true);
         crate::chrome::apply_class_b(&w, true);
         if let Ok(ns) = w.ns_window() {
-            ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Overlay);
+            ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::ZoomHud);
         }
         crate::exclude_from_capture(app, LABEL);
         let _ = w.show();

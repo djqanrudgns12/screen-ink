@@ -77,9 +77,9 @@ test('툴팁은 지금 설정된 통합 슬롯 키·고정 별칭·드래그 힌
   assert.equal(toolbarTooltip(cancel, { 'c-cancel': 'Backspace' }, 'windows'), '취소 · Backspace · Esc');
   assert.equal(toolbarTooltip(save, {}, 'windows'), '저장 · Ctrl S', '설정 전 = 확정본 기본값');
   assert.equal(toolbarTooltip(save, {}, 'macos'), '저장 · ⌘S');
-  assert.equal(toolbarTooltip(pin, {}, 'windows'), '화면에 고정 · Ctrl V');
-  assert.equal(toolbarTooltip(pin, {}, 'macos'), '화면에 고정 · ⌘V');
-  assert.equal(toolbarTooltip(pin, { 'c-pin': '' }, 'windows'), '화면에 고정', '고정 키를 비웠으면 이름만');
+  assert.equal(toolbarTooltip(pin, {}, 'windows'), '캡처 붙이기 · Ctrl V');
+  assert.equal(toolbarTooltip(pin, {}, 'macos'), '캡처 붙이기 · ⌘V');
+  assert.equal(toolbarTooltip(pin, { 'c-pin': '' }, 'windows'), '캡처 붙이기', '붙이기 키를 비웠으면 이름만');
   assert.equal(toolbarTooltip(rect, {}, 'macos', '', { dragWord: '드래그' }), '사각형 · 2 · ⌘ 드래그');
   assert.equal(toolbarTooltip(rect, { 'd-rect': 'B' }, 'windows', 'Rectangle', { dragWord: 'Drag' }), 'Rectangle · B · Ctrl Drag');
   assert.equal(toolbarTooltip(pen, { 'd-pen': 'F' }, 'windows'), '펜 · F');
@@ -155,9 +155,9 @@ test('툴바 주석도구 토글 및 색·굵기 패널(R2-FIX-11) 단추 위 �
   assert.equal(toolbarTooltip(TOOLBAR_HISTORY[0], {}, 'macos'), '되돌리기 · ⌘Z');
 });
 
-test('단추 순서: 취소 · 고정 · 저장 · 복사(주황)', () => {
+test('단추 순서: 취소 · 캡처 붙이기 · 저장 · 복사(주황)', () => {
   assert.deepEqual(TOOLBAR_ACTIONS.map((a) => a.id), ['cancel', 'pin', 'save', 'copy']);
-  assert.equal(toolbarTooltip(TOOLBAR_ACTIONS[1], {}, 'windows'), '화면에 고정 · Ctrl V');
+  assert.equal(toolbarTooltip(TOOLBAR_ACTIONS[1], {}, 'windows'), '캡처 붙이기 · Ctrl V');
   assert.equal(TOOLBAR_ACTIONS.filter((a) => a.primary).map((a) => a.id).join(), 'copy');
 });
 

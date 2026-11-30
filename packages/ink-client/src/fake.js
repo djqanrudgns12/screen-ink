@@ -23,6 +23,11 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'onboarding.done': false, 'onboarding.step': 0,
     'keyboard.fkeyVerified': '',
     'topmost.border': 4, 'topmost.sound': false,
+    'pin.themeMode': 'single',
+    'pin.theme': 'frosted-tahoe',
+    'pin.mixPool': ['frosted-tahoe', 'butter-note', 'sage-botanical', 'lavender-mist'],
+    'pin.kindThemes': { text: 'butter-note', image: 'studio-window', color: 'frosted-tahoe' },
+    'pin.imageFrame': 'auto',
     'timer.defaultFace': 'aperture',
     'timer.defaultDurationSec': 300,
     'timer.fontId': 'mono',
@@ -131,9 +136,59 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       ? { screen: true, accessibility: true, screenRevoked: false, accessibilityRevoked: false }
       : undefined;
   const pendingPerms = { screen: false, accessibility: false };
-  /** 캡처 핀 흉내: id → {w, h, zoom} */
+  /** 캡처 핀 흉내: id → {kind, w, h, zoom, themeId, imageFrame, layoutRev, ...} */
   const pins = new Map();
   let pinSeq = 0;
+  let pinMixCursor = 0;
+  const PIN_THEME_LIST = ['frosted-tahoe', 'obsidian-glass', 'butter-note', 'mist-slate', 'studio-window', 'sage-botanical', 'lavender-mist'];
+  const normalizePinTheme = (id) => (PIN_THEME_LIST.includes(id) ? id : 'frosted-tahoe');
+  const normalizeImageFrame = (f) => (['auto', 'theme', 'none'].includes(f) ? f : 'auto');
+  const effectiveMixPool = () => {
+    const raw = Array.isArray(settings['pin.mixPool']) ? settings['pin.mixPool'].filter((t) => PIN_THEME_LIST.includes(t)) : [];
+    return raw.length > 0 ? raw : [normalizePinTheme(settings['pin.theme'])];
+  };
+  const themeForKind = (kind) => {
+    const kt = settings['pin.kindThemes'] ?? {};
+    if (kind === 'text') return normalizePinTheme(kt.text);
+    if (kind === 'color') return normalizePinTheme(kt.color);
+    return normalizePinTheme(kt.image);
+  };
+  const pickThemeForNewPin = (kind) => {
+    const mode = settings['pin.themeMode'];
+    if (mode === 'mix-sequential') {
+      const pool = effectiveMixPool();
+      const picked = pool[pinMixCursor % pool.length];
+      pinMixCursor += 1;
+      return picked;
+    }
+    if (mode === 'mix-random') {
+      const pool = effectiveMixPool();
+      return pool[Math.floor(Math.random() * pool.length)];
+    }
+    if (mode === 'by-kind') return themeForKind(kind);
+    return normalizePinTheme(settings['pin.theme']);
+  };
+  const reconcilePinTheme = (curTheme, kind) => {
+    const mode = settings['pin.themeMode'];
+    if (mode === 'mix-sequential' || mode === 'mix-random') {
+      const pool = effectiveMixPool();
+      return pool.includes(curTheme) ? curTheme : pool[0];
+    }
+    if (mode === 'by-kind') return themeForKind(kind);
+    return normalizePinTheme(settings['pin.theme']);
+  };
+  const syncPinStyles = () => {
+    const frame = normalizeImageFrame(settings['pin.imageFrame']);
+    for (const [id, p] of pins) {
+      const nextTheme = reconcilePinTheme(p.themeId, p.kind);
+      if (nextTheme !== p.themeId || frame !== p.imageFrame) {
+        p.themeId = nextTheme;
+        p.imageFrame = frame;
+        p.layoutRev = (p.layoutRev ?? 1) + 1;
+        emit({ type: 'pinStyle', id, themeId: p.themeId, imageFrame: p.imageFrame, layoutRev: p.layoutRev });
+      }
+    }
+  };
   const history = [];
   const recent = [];
   const recentTtl = 30 * 60 * 1000;
@@ -670,8 +725,12 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           return { ok: false, error: '0~4만 가능해요', state: state() };
         }
       }
+      if (path === 'pin.mixPool' && (!Array.isArray(value) || value.filter((t) => PIN_THEME_LIST.includes(t)).length === 0)) {
+        return { ok: false, error: '최소 1개 이상 선택해야 해요', state: state() };
+      }
       history.push({ kind: 'setting', path, prev: settings[path] });
       settings[path] = value; settingsRevision += 1; changed();
+      if (path.startsWith('pin.')) syncPinStyles();
       if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
         emit({ type: 'zoom', zoom: zoomView() });
       }
@@ -705,6 +764,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       else combos[h.id] = h.prev;
       settingsRevision += 1;
       changed();
+      syncPinStyles();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       return { ok: true, state: state() };
     },
@@ -738,6 +798,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       history.length = 0;
       settingsRevision += 1;
       changed();
+      syncPinStyles();
       if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
       island({ kind: 'result', text: '처음 상태로 되돌렸어요' });
       return state();
@@ -1004,7 +1065,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         rememberCapture(r);
         endCaptureQuiet();
         pinSeq += 1;
-        pins.set(pinSeq, { kind: 'image', w: r.w, h: r.h, baseW: r.w, baseH: r.h, hasAlpha: false, zoom: 100, visible: true });
+        pins.set(pinSeq, {
+          kind: 'image',
+          w: r.w,
+          h: r.h,
+          baseW: r.w,
+          baseH: r.h,
+          hasAlpha: false,
+          zoom: 100,
+          visible: true,
+          themeId: pickThemeForNewPin('image'),
+          imageFrame: normalizeImageFrame(settings['pin.imageFrame']),
+          layoutRev: 1,
+        });
         changed();
         return;
       }
@@ -1043,10 +1116,27 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       emitView(input.alt);
     },
     async pinInfo(id) {
-      const p = pins.get(id) ?? (id === 0 ? { kind: 'image', w: 718, h: 240, baseW: 718, baseH: 240, hasAlpha: false, zoom: 100, visible: true } : null);
+      const p = pins.get(id) ?? (id === 0
+        ? {
+            kind: 'image',
+            w: 718,
+            h: 240,
+            baseW: 718,
+            baseH: 240,
+            hasAlpha: false,
+            zoom: 100,
+            visible: true,
+            themeId: normalizePinTheme(settings['pin.theme']),
+            imageFrame: normalizeImageFrame(settings['pin.imageFrame']),
+            layoutRev: 1,
+          }
+        : null);
       if (!p) return null;
+      const themeId = normalizePinTheme(p.themeId ?? settings['pin.theme']);
+      const imageFrame = normalizeImageFrame(p.imageFrame ?? settings['pin.imageFrame']);
+      const layoutRev = p.layoutRev ?? 1;
       if (p.kind === 'color') {
-        return { kind: 'color', hex: p.hex, rgb: p.rgb, r: p.r, g: p.g, b: p.b, a: p.a ?? 255, zoom: p.zoom ?? 100, baseW: p.baseW ?? 240, baseH: p.baseH ?? 124 };
+        return { kind: 'color', hex: p.hex, rgb: p.rgb, r: p.r, g: p.g, b: p.b, a: p.a ?? 255, zoom: p.zoom ?? 100, baseW: p.baseW ?? 240, baseH: p.baseH ?? 124, themeId, imageFrame, layoutRev };
       }
       if (p.kind === 'text') {
         return {
@@ -1058,17 +1148,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           zoom: p.zoom ?? 100,
           baseW: p.baseW ?? 280,
           baseH: p.baseH ?? 120,
+          themeId,
+          imageFrame,
+          layoutRev,
         };
       }
-      return { kind: 'image', w: p.w, h: p.h, url: frameUrl, zoom: p.zoom ?? 100, baseW: p.baseW ?? p.w, baseH: p.baseH ?? p.h, hasAlpha: Boolean(p.hasAlpha) };
+      return { kind: 'image', w: p.w, h: p.h, url: frameUrl, zoom: p.zoom ?? 100, baseW: p.baseW ?? p.w, baseH: p.baseH ?? p.h, hasAlpha: Boolean(p.hasAlpha), themeId, imageFrame, layoutRev };
     },
     async pinAction(id, action) {
       const p = pins.get(id) ?? { kind: 'image', w: 718, h: 240 };
       if (action === 'close') pins.delete(id);
       else if (action === 'closeAll') pins.clear();
       else if (action === 'hideAll') {
-        const anyVisible = [...pins.values()].some((item) => item.visible !== false);
-        for (const item of pins.values()) item.visible = !anyVisible;
+        for (const item of pins.values()) item.visible = false;
       } else if (action === 'copy') {
         if (p.kind === 'color') island({ kind: 'result', variant: 'result', text: `${p.hex} 복사했어요` });
         else if (p.kind === 'text') island({ kind: 'result', variant: 'result', text: '텍스트를 복사했어요' });
@@ -1086,6 +1178,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         p.baseW = width;
         p.baseH = height;
         p.awaitFit = false;
+      }
+    },
+    async pinReflow(id, layoutRev, width, height) {
+      const p = pins.get(id);
+      if (p && p.kind === 'text' && (p.layoutRev ?? 1) === layoutRev) {
+        p.baseW = width;
+        p.baseH = height;
       }
     },
     async reportCaptureToastBounds() {},
@@ -1414,7 +1513,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (action === 'pins.closeAll') { pins.clear(); changed(); return; }
       if (action === 'pins.toggleVisibility') {
         if (pins.size === 0) {
-          island({ kind: 'info', variant: 'pin', text: '화면에 고정된 항목이 없어요' });
+          island({ kind: 'info', variant: 'pin', text: '화면에 붙인 항목이 없어요' });
           return;
         }
         const anyVisible = [...pins.values()].some((p) => p.visible !== false);
@@ -1423,13 +1522,28 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         island({
           kind: 'info',
           variant: 'pin',
-          text: anyVisible ? `고정 ${pins.size}개를 숨겼어요` : `고정 ${pins.size}개를 다시 보여요`,
+          text: anyVisible ? `붙인 항목 ${pins.size}개를 숨겼어요` : `붙인 항목 ${pins.size}개를 다시 보여요`,
         });
         return;
       }
       if (action === 'pins.fromClipboard') {
         pinSeq += 1;
-        pins.set(pinSeq, { kind: 'color', hex: '#FF5733', rgb: 'rgb(255, 87, 51)', r: 255, g: 87, b: 51, a: 255, zoom: 100, baseW: 240, baseH: 124, visible: true });
+        pins.set(pinSeq, {
+          kind: 'color',
+          hex: '#FF5733',
+          rgb: 'rgb(255, 87, 51)',
+          r: 255,
+          g: 87,
+          b: 51,
+          a: 255,
+          zoom: 100,
+          baseW: 240,
+          baseH: 124,
+          visible: true,
+          themeId: pickThemeForNewPin('color'),
+          imageFrame: normalizeImageFrame(settings['pin.imageFrame']),
+          layoutRev: 1,
+        });
         changed();
         return;
       }

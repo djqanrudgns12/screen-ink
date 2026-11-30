@@ -1,7 +1,7 @@
 {
   "capture.action.cancel": "취소",
   "capture.action.copy": "복사",
-  "capture.action.pin": "화면에 고정",
+  "capture.action.pin": "캡처 붙이기",
   "capture.action.save": "저장",
   "capture.action.style": "색·굵기",
   "capture.afterimage.label": "방금 고른 범위",

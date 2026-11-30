@@ -74,6 +74,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     keywords: ['처음', '카드', '온보딩', '다시 보기', 'onboarding', 'first run', 'welcome'],
   },
   {
+    id: 'general.pin',
+    tab: 'general',
+    tabKey: 'settings.tab.general',
+    titleKo: '클립보드 붙이기',
+    titleEn: 'Paste clipboard',
+    matchTexts: ['클립보드 붙이기', 'Paste clipboard', '디자인 적용', '이미지 프레임', 'Theme mode', 'Card themes', 'Image frame'],
+    keywords: ['클립보드', '붙이기', '노트', '디자인', '테마', '혼합', '프로스티드', '옵시디언', '버터', '미스트', '스튜디오', '세이지', '라벤더', '프레임', 'paste', 'clipboard', 'note', 'design', 'card', 'theme', 'mix', 'shuffle', 'frame', 'pin'],
+  },
+  {
     id: 'general.topmost',
     tab: 'general',
     tabKey: 'settings.tab.general',

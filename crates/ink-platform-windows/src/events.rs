@@ -132,7 +132,9 @@ pub fn set_window_shown(hwnd: isize, show: bool) -> bool {
         if show {
             SetWindowPos(hwnd as HWND, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != 0
         } else {
-            ShowWindow(hwnd as HWND, SW_HIDE) != 0
+            // `ShowWindow(SW_HIDE)`는 이전 가시성을 반환하므로 이미 숨겨진 창에서도 오류가 아니다.
+            let _ = ShowWindow(hwnd as HWND, SW_HIDE);
+            true
         }
     }
 }

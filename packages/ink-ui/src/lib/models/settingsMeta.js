@@ -49,6 +49,11 @@ export const SETTING_LABEL_KEYS = {
   'general.theme': 'meta.setting.general.theme',
   'general.lang': 'meta.setting.general.lang',
   'general.autostart': 'meta.setting.general.autostart',
+  'pin.themeMode': 'meta.setting.pin.themeMode',
+  'pin.theme': 'meta.setting.pin.theme',
+  'pin.mixPool': 'meta.setting.pin.mixPool',
+  'pin.kindThemes': 'meta.setting.pin.kindThemes',
+  'pin.imageFrame': 'meta.setting.pin.imageFrame',
   'keyboard.fkeyVerified': 'meta.setting.keyboard.fkeyVerified',
   'update.auto': 'updateUi.autoLabel',
   'update.snooze': 'integ.setting.update.snooze',
@@ -172,6 +177,26 @@ const VALUE_KEY_MAPS = {
     'black-dot': 'board.template.blackDot',
     'blue-dot': 'board.template.blueDot',
   },
+  'pin.themeMode': {
+    single: 'general.pin.modeSingle',
+    'mix-sequential': 'general.pin.modeMixSeq',
+    'mix-random': 'general.pin.modeMixRand',
+    'by-kind': 'general.pin.modeByKind',
+  },
+  'pin.theme': {
+    'frosted-tahoe': 'general.pin.themeName.frostedTahoe',
+    'obsidian-glass': 'general.pin.themeName.obsidianGlass',
+    'butter-note': 'general.pin.themeName.butterNote',
+    'mist-slate': 'general.pin.themeName.mistSlate',
+    'studio-window': 'general.pin.themeName.studioWindow',
+    'sage-botanical': 'general.pin.themeName.sageBotanical',
+    'lavender-mist': 'general.pin.themeName.lavenderMist',
+  },
+  'pin.imageFrame': {
+    auto: 'general.pin.imageFrameAuto',
+    theme: 'general.pin.imageFrameTheme',
+    none: 'general.pin.imageFrameNone',
+  },
 };
 
 /**
@@ -214,8 +239,14 @@ export function formatSettingValue(path, value, lang = 'ko') {
   if (path === 'capture.excluded') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
   }
-  if (path === 'board.recentTemplates') {
+  if (path === 'board.recentTemplates' || path === 'pin.mixPool') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
+  }
+  if (path === 'pin.kindThemes' && value && typeof value === 'object') {
+    const t = formatSettingValue('pin.theme', value.text ?? '', lang);
+    const i = formatSettingValue('pin.theme', value.image ?? '', lang);
+    const c = formatSettingValue('pin.theme', value.color ?? '', lang);
+    return `${t} / ${i} / ${c}`;
   }
   if (path === 'keyboard.fkeyVerified') {
     return value ? translate(lang, 'common.on') : translate(lang, 'common.off');

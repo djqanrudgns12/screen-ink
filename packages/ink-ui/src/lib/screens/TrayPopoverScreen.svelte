@@ -51,7 +51,9 @@
   let pinnedCount = $derived(state?.pinnedCount ?? 0);
   let pinCount = $derived(state?.pins ?? 0);
   let hiddenPins = $derived(state?.hiddenPins ?? 0);
+  let shownPins = $derived(Math.max(0, pinCount - hiddenPins));
   let allPinsHidden = $derived(pinCount > 0 && hiddenPins >= pinCount);
+  let somePinsHidden = $derived(pinCount > 0 && hiddenPins > 0 && hiddenPins < pinCount);
   let status = $derived(resolveTrayStatus(state));
   let tiles = $derived(resolveTrayTiles(state?.settings?.['capture.quickMode']));
   let recentCaptures = $derived(state?.recentCaptures ?? []);
@@ -251,7 +253,11 @@
     <div class="ink-pin-row" data-hidden={allPinsHidden ? 'true' : undefined}>
       <MenuRow
         icon="pin"
-        label={allPinsHidden ? t('tray.item.pinsHidden', { n: pinCount }) : t('tray.item.pinsCount', { n: pinCount })}
+        label={allPinsHidden
+          ? t('tray.item.pinsHidden', { n: pinCount })
+          : somePinsHidden
+            ? t('tray.item.pinsPartial', { shown: shownPins, total: pinCount })
+            : t('tray.item.pinsCount', { n: pinCount })}
         combo={comboOf('pinToggle')}
         {platform}
         onclick={() => runAction('pins.toggleVisibility')}

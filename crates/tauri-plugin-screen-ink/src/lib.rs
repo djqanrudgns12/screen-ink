@@ -1124,7 +1124,9 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .visible(false);
     #[cfg(target_os = "macos")]
     {
-        pop_builder = pop_builder.transparent(true);
+        pop_builder = pop_builder
+            .transparent(true)
+            .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1159,7 +1161,7 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         }
     });
 
-    let island = app_window(app, ISLAND, WebviewUrl::App("index.html?view=island".into()))
+    let island_builder = app_window(app, ISLAND, WebviewUrl::App("index.html?view=island".into()))
         .title(tr(app, "plugin.window.island"))
         .inner_size(ISLAND_SIZE.0, ISLAND_SIZE.1)
         .resizable(false)
@@ -1170,8 +1172,10 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .skip_taskbar(true)
         .focusable(false)
         .focused(false)
-        .visible(false)
-        .build()?;
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    let island_builder = island_builder.tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG);
+    let island = island_builder.build()?;
     chrome::apply_class_b(&island, true);
     island_hit::install(&island)?;
     #[cfg(windows)]
@@ -1182,7 +1186,7 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         }
     })?;
 
-    let capture_toast = app_window(app, CAPTURE_TOAST, WebviewUrl::App("index.html?view=capture-toast".into()))
+    let toast_builder = app_window(app, CAPTURE_TOAST, WebviewUrl::App("index.html?view=capture-toast".into()))
         .title(tr(app, "plugin.window.captureToast"))
         .inner_size(CAPTURE_TOAST_SIZE.0, CAPTURE_TOAST_SIZE.1)
         .resizable(false)
@@ -1193,8 +1197,10 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .skip_taskbar(true)
         .focusable(false)
         .focused(false)
-        .visible(false)
-        .build()?;
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    let toast_builder = toast_builder.tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG);
+    let capture_toast = toast_builder.build()?;
     chrome::apply_class_b(&capture_toast, true);
     island_hit::install_for(&capture_toast, "screen-ink://capture-toast-bounds")?;
     #[cfg(windows)]
@@ -3116,10 +3122,9 @@ fn pin_info(store: State<'_, pins::PinStore>, id: u64) -> Option<pins::PinView> 
 
 /// 핀 화면 동작: close · closeAll · hideAll · copy · copyRgb · save · drag(끌어 옮기기) · menu(오른쪽 클릭 메뉴).
 #[tauri::command]
-fn pin_action<R: Runtime>(
+async fn pin_action<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     ink: State<'_, Ink>,
-    store: State<'_, pins::PinStore>,
     id: u64,
     action: String,
 ) -> Result<(), String> {
@@ -3132,29 +3137,43 @@ fn pin_action<R: Runtime>(
             ink.lock().pin_close_all();
         }
         "hideAll" => {
-            ink.lock().toggle_pins_visibility();
+            ink.lock().hide_all_pins();
         }
-        "copy" => ink.lock().pin_copy(id),
-        "copyRgb" => ink.lock().pin_copy_rgb(id),
+        "copy" => ink.lock().pin_copy(id)?,
+        "copyRgb" => ink.lock().pin_copy_rgb(id)?,
         "save" => ink.lock().pin_save(id),
         "drag" => window.start_dragging().map_err(|e| {
             log::warn!("pin {id} drag: {e}");
             e.to_string()
         })?,
         "menu" => {
-            // macOS: NSApp 활성화·Space 점프 없이 키 패널만 앞으로 올려 우클릭 메뉴를 연다.
-            // Windows: focus_raw로 전경 전환 후 메뉴를 띄워 바깥 클릭 시 닫히게 한다.
-            #[cfg(target_os = "macos")]
-            if let Ok(ns) = window.ns_window() {
-                ink_platform_macos::window::order_front(ns);
-                ink_platform_macos::window::make_key(ns);
-            }
-            #[cfg(not(target_os = "macos"))]
-            crate::overlay::focus_raw(&window);
-            pins::popup_menu(&window, &store, id).map_err(|e| {
-                log::warn!("pin {id} menu: {e}");
+            // 동기 커맨드 안에서 모달 NSMenu 루프를 돌리면 AppManager::plugins 락을 쥔 채
+            // MainEventsCleared -> plugins.lock() 재진입으로 자기 데드락이 걸린다.
+            // async 커맨드에서 플러그인 락을 놓은 뒤 메인 스레드 태스크로 메뉴를 띄운다.
+            let app = window.app_handle().clone();
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let Some(win) = h.get_webview_window(&pins::label(id)) else {
+                    return;
+                };
+                // macOS: NSApp 활성화·Space 점프 없이 키 패널만 앞으로 올려 우클릭 메뉴를 연다.
+                // Windows: focus_raw로 전경 전환 후 메뉴를 띄워 바깥 클릭 시 닫히게 한다.
+                #[cfg(target_os = "macos")]
+                if let Ok(ns) = win.ns_window() {
+                    ink_platform_macos::window::order_front(ns);
+                    ink_platform_macos::window::make_key(ns);
+                }
+                #[cfg(not(target_os = "macos"))]
+                crate::overlay::focus_raw(&win);
+                let store = h.state::<pins::PinStore>();
+                if let Err(e) = pins::popup_menu(&win, &store, id) {
+                    log::warn!("pin {id} menu: {e}");
+                }
+            })
+            .map_err(|e| {
+                log::warn!("pin {id} menu dispatch: {e}");
                 e.to_string()
-            })?
+            })?;
         }
         other => return Err(format!("unknown pin action: {other}")),
     }
@@ -3177,6 +3196,16 @@ fn pin_fit<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id:
         return Err("pin window mismatch".into());
     }
     ink.lock().pin_fit(id, width, height);
+    Ok(())
+}
+
+/// 테마·이미지 프레임 설정 변경 뒤 텍스트 핀의 새 DOM 실측 크기를 반영해 제자리 크기만 갱신한다.
+#[tauri::command]
+fn pin_reflow<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id: u64, layout_rev: u64, width: f64, height: f64) -> Result<(), String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    ink.lock().pin_reflow(id, layout_rev, width, height);
     Ok(())
 }
 
@@ -3876,23 +3905,36 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     app.manage(pin_store.clone());
     app.manage(timer::TimerStore::default());
     app.manage(adapters::ClipboardWorker::new(app.clone()));
-    // 핀 오른쪽 클릭 메뉴(pin:<동작>:<id>) → 서비스
+    // 핀 오른쪽 클릭 메뉴(pin:<동작>:<id>) → 메뉴 트래킹 종료 뒤 다음 런루프 턴에서 안전 실행
     app.on_menu_event(|app, event| {
         let Some((action, id)) = pins::parse_menu_id(event.id().as_ref()) else { return };
-        let mut ink = app.state::<Ink>().inner().lock();
-        match action {
-            "copy" => ink.pin_copy(id),
-            "copyRgb" => ink.pin_copy_rgb(id),
-            "save" => ink.pin_save(id),
-            "hideAll" => {
-                ink.toggle_pins_visibility();
-            }
-            "close" => ink.pin_close(id),
-            "closeAll" => {
-                ink.pin_close_all();
-            }
-            _ => {}
+        let action = action.to_string();
+        if action != "closeAll" && app.state::<pins::PinStore>().get(id).is_none() {
+            return;
         }
+        crate::overlay::defer(app, move |app| {
+            if action != "closeAll" && app.state::<pins::PinStore>().get(id).is_none() {
+                return;
+            }
+            let mut ink = app.state::<Ink>().inner().lock();
+            match action.as_str() {
+                "copy" => {
+                    let _ = ink.pin_copy(id);
+                }
+                "copyRgb" => {
+                    let _ = ink.pin_copy_rgb(id);
+                }
+                "save" => ink.pin_save(id),
+                "hideAll" => {
+                    ink.hide_all_pins();
+                }
+                "close" => ink.pin_close(id),
+                "closeAll" => {
+                    ink.pin_close_all();
+                }
+                _ => {}
+            }
+        });
     });
 
     let exe_dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -4220,6 +4262,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             pin_action,
             pin_zoom,
             pin_fit,
+            pin_reflow,
             draw_ready,
             draw_frame,
             draw_finish,

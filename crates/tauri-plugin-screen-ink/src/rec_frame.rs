@@ -55,7 +55,7 @@ struct FramePlace {
 }
 
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let w = crate::app_window(app, REC_FRAME, WebviewUrl::App("index.html?view=recframe".into()))
+    let rf_builder = crate::app_window(app, REC_FRAME, WebviewUrl::App("index.html?view=recframe".into()))
         .title(crate::tr(app, "plugin.window.recFrame"))
         .inner_size(320.0, 200.0)
         .resizable(false)
@@ -66,8 +66,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .skip_taskbar(true)
         .focusable(false)
         .focused(false)
-        .visible(false)
-        .build()?;
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    let rf_builder = rf_builder.tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG);
+    let w = rf_builder.build()?;
     // 아래 앱을 그대로 쓸 수 있게(판서·클릭은 녹화 대상 앱으로)
     let _ = w.set_ignore_cursor_events(true);
     crate::chrome::apply_class_b(&w, true);

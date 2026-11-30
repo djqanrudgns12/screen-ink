@@ -5,6 +5,7 @@
 
 use crate::i18n::{tr, trf, trf_os, Lang};
 use crate::naming;
+use crate::pin;
 use crate::shortcuts::{canonicalize, catalog, Platform};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -35,6 +36,8 @@ enum Rule {
     Bool,
     Choice(&'static [&'static str]),
     BoardRecent,
+    PinMixPool,
+    PinKindThemes,
     IntRange(i64, i64),
     IntSet(&'static [i64]),
     NumSet(&'static [f64]),
@@ -154,6 +157,16 @@ fn fields() -> &'static [Field] {
             f("timer.endSound", Choice(&["winning-chimes", "clock-gong", "counter-bell", "singing-bowl", "triangle"]), json!("winning-chimes")),
             f("timer.swissStepMode", Bool, json!(false)),
             f("timer.excludeFromCapture", Bool, json!(false)),
+            // ── 클립보드 붙이기 7종 디자인 및 이미지 프레임 (PRD v3.1) ──
+            f("pin.themeMode", Choice(&pin::PIN_THEME_MODES), json!("single")),
+            f("pin.theme", Choice(&pin::PIN_THEMES), json!(pin::DEFAULT_PIN_THEME)),
+            f("pin.mixPool", PinMixPool, json!(pin::DEFAULT_PIN_MIX_POOL)),
+            f(
+                "pin.kindThemes",
+                PinKindThemes,
+                json!({ "text": "butter-note", "image": "studio-window", "color": pin::DEFAULT_PIN_THEME }),
+            ),
+            f("pin.imageFrame", Choice(&pin::PIN_IMAGE_FRAMES), json!("auto")),
         ]
     })
 }
@@ -251,6 +264,8 @@ pub fn validate_for(path: &str, value: &Value, p: Platform, lang: Lang) -> Resul
             _ => Err(invalid(path, trf(lang, "error.settings.choice", &[("options", &list.join("·"))]))),
         },
         Rule::BoardRecent => validate_board_recent(path, value, lang),
+        Rule::PinMixPool => validate_pin_mix_pool(path, value, lang),
+        Rule::PinKindThemes => validate_pin_kind_themes(path, value, lang),
         Rule::IntRange(lo, hi) => match as_int(value) {
             Some(n) if (*lo..=*hi).contains(&n) => Ok(json!(n)),
             _ => Err(invalid(path, trf(lang, "error.settings.range", &[("lo", lo), ("hi", hi)]))),
@@ -332,6 +347,47 @@ fn validate_board_recent(path: &str, value: &Value, lang: Lang) -> Result<Value,
         }
     }
     Ok(json!(out))
+}
+
+fn validate_pin_mix_pool(path: &str, value: &Value, lang: Lang) -> Result<Value, SettingError> {
+    let arr = value.as_array().ok_or_else(|| invalid(path, tr(lang, "error.settings.listFormat")))?;
+    let mut out: Vec<String> = Vec::with_capacity(pin::PIN_THEMES.len());
+    for entry in arr {
+        let Some(s) = entry.as_str() else {
+            return Err(invalid(path, tr(lang, "error.settings.listFormat")));
+        };
+        if !pin::PIN_THEMES.contains(&s) {
+            return Err(invalid(path, trf(lang, "error.settings.choice", &[("options", &pin::PIN_THEMES.join("·"))])));
+        }
+        if !out.iter().any(|x| x == s) && out.len() < pin::PIN_THEMES.len() {
+            out.push(s.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err(invalid(path, trf(lang, "error.settings.choice", &[("options", &pin::PIN_THEMES.join("·"))])));
+    }
+    Ok(json!(out))
+}
+
+fn validate_pin_kind_themes(path: &str, value: &Value, lang: Lang) -> Result<Value, SettingError> {
+    let obj = value.as_object().ok_or_else(|| invalid(path, tr(lang, "error.settings.listFormat")))?;
+    let choice_err = || invalid(path, trf(lang, "error.settings.choice", &[("options", &pin::PIN_THEMES.join("·"))]));
+    for k in obj.keys() {
+        if !matches!(k.as_str(), "text" | "image" | "color") {
+            return Err(choice_err());
+        }
+    }
+    let mut normalized = Map::new();
+    for k in ["text", "image", "color"] {
+        let Some(v) = obj.get(k).and_then(Value::as_str) else {
+            return Err(choice_err());
+        };
+        if !pin::PIN_THEMES.contains(&v) {
+            return Err(choice_err());
+        }
+        normalized.insert(k.to_string(), json!(v));
+    }
+    Ok(Value::Object(normalized))
 }
 
 fn validate_excluded(path: &str, value: &Value, p: Platform, lang: Lang) -> Result<Value, SettingError> {
@@ -900,5 +956,61 @@ mod tests {
         assert!(s.set_for("timer.noteScale", &json!(180), Platform::Win, Lang::Ko).is_ok());
         assert!(s.set_for("timer.warningDurationSec", &json!(0), Platform::Win, Lang::Ko).is_ok());
         assert!(s.set_for("timer.warningDurationSec", &json!(15), Platform::Win, Lang::Ko).is_err());
+    }
+
+    #[test]
+    fn 클립보드_붙이기_7종_테마_설정_검증_및_내보내기_왕복() {
+        let mut s = Settings::defaults(Platform::Mac);
+        assert_eq!(s.str("pin.themeMode"), "single");
+        assert_eq!(s.str("pin.theme"), "frosted-tahoe");
+        assert_eq!(s.str("pin.imageFrame"), "auto");
+        assert_eq!(
+            s.get("pin.mixPool"),
+            Some(&json!(["frosted-tahoe", "butter-note", "sage-botanical", "lavender-mist"]))
+        );
+        assert_eq!(
+            s.get("pin.kindThemes"),
+            Some(&json!({ "text": "butter-note", "image": "studio-window", "color": "frosted-tahoe" }))
+        );
+
+        // 제외된 3종(graphite-paper·ink-editorial·mono-terminal)과 빈 mixPool은 거부
+        assert!(s.set("pin.theme", &json!("graphite-paper")).is_err());
+        assert!(s.set("pin.mixPool", &json!([])).is_err());
+        assert!(s.set("pin.mixPool", &json!(["frosted-tahoe", "mono-terminal"])).is_err());
+        assert!(s.set("pin.kindThemes", &json!({ "text": "butter-note", "image": "ink-editorial", "color": "frosted-tahoe" })).is_err());
+        assert!(s.set("pin.kindThemes", &json!({ "text": "butter-note", "image": "studio-window" })).is_err());
+
+        // 중복 제거 & 정상 변경
+        s.set("pin.themeMode", &json!("mix-random")).unwrap();
+        s.set("pin.mixPool", &json!(["lavender-mist", "obsidian-glass", "lavender-mist"])).unwrap();
+        assert_eq!(s.get("pin.mixPool"), Some(&json!(["lavender-mist", "obsidian-glass"])));
+        s.set("pin.kindThemes", &json!({ "text": "mist-slate", "image": "sage-botanical", "color": "obsidian-glass" })).unwrap();
+        s.set("pin.imageFrame", &json!("theme")).unwrap();
+
+        // flatten() & 내보내기/가져오기 시 kindThemes 중첩 객체가 쪼개지지 않고 단일 리프로 보존
+        let (back, w) = Settings::from_data(&migrate(&export_file(&s)).unwrap(), Platform::Mac);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(back.str("pin.themeMode"), "mix-random");
+        assert_eq!(back.get("pin.mixPool"), Some(&json!(["lavender-mist", "obsidian-glass"])));
+        assert_eq!(
+            back.get("pin.kindThemes"),
+            Some(&json!({ "text": "mist-slate", "image": "sage-botanical", "color": "obsidian-glass" }))
+        );
+        assert_eq!(back.str("pin.imageFrame"), "theme");
+
+        // 중첩 형식 파일({ "pin": { "theme": "butter-note", "kindThemes": { ... } } })도 찢어지지 않고 로드
+        let nested = json!({
+            "pin": {
+                "theme": "butter-note",
+                "kindThemes": { "text": "obsidian-glass", "image": "mist-slate", "color": "lavender-mist" }
+            }
+        });
+        let (loaded, w2) = Settings::from_data(&nested, Platform::Win);
+        assert!(w2.is_empty(), "{w2:?}");
+        assert_eq!(loaded.str("pin.theme"), "butter-note");
+        assert_eq!(
+            loaded.get("pin.kindThemes"),
+            Some(&json!({ "text": "obsidian-glass", "image": "mist-slate", "color": "lavender-mist" }))
+        );
     }
 }

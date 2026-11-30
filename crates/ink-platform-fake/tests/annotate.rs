@@ -189,7 +189,7 @@ fn 주석_합성후_핀_그림과_핀_복사에_반영() {
         assert_eq!(board.open.get(&1), Some(&(RANGE, 300, 40)), "원래 자리·같은 크기");
         assert_annotated(&board.bgra[&1]);
     }
-    s.pin_copy(1);
+    s.pin_copy(1).unwrap();
     assert_annotated(&w.desk.0.lock().unwrap().image_bgra[0]);
 }
 

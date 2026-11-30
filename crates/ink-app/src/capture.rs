@@ -311,6 +311,14 @@ pub(crate) enum PinContent {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FitStage {
+    Unmeasured,
+    ProvisionalFit,
+    MeasuredFit,
+    Fixed,
+}
+
 #[derive(Clone)]
 pub(crate) struct PinRecord {
     pub content: PinContent,
@@ -319,7 +327,10 @@ pub(crate) struct PinRecord {
     pub base_logical: (f64, f64),
     pub anchor_cursor: PhysPoint,
     pub target_monitor_id: u32,
-    pub fit_applied: bool,
+    pub fit_stage: FitStage,
+    pub theme_id: String,
+    pub image_frame: String,
+    pub layout_rev: u64,
 }
 
 impl PinRecord {
@@ -328,6 +339,18 @@ impl PinRecord {
             PinContent::Image { capture, .. } => u64::from(capture.w) * u64::from(capture.h),
             PinContent::Color(_) | PinContent::Text { .. } => 0,
         }
+    }
+
+    fn content_kind(&self) -> pin_math::PinContentKind {
+        match &self.content {
+            PinContent::Image { .. } => pin_math::PinContentKind::Image,
+            PinContent::Color(_) => pin_math::PinContentKind::Color,
+            PinContent::Text { .. } => pin_math::PinContentKind::Text,
+        }
+    }
+
+    fn fit_ready(&self) -> bool {
+        self.fit_stage != FitStage::Unmeasured
     }
 }
 
@@ -375,6 +398,7 @@ pub struct CaptureState {
     pub(crate) pin_epoch: u64,
     pub(crate) pin_read_seq: u64,
     pub(crate) pin_read_inflight: Option<u64>,
+    pub(crate) pin_theme_picker: pin_math::PinThemePicker,
     /// 캡처 주석(4.9): 오버레이가 알린 주석 개수·결과 부탁·지금 합칠 층
     pub(crate) annot: AnnotState,
     /// 주석이 있던 캡처를 버린 직후 5초간 되살리기용으로 붙들어 둔 상태(R2-UNDO-1)
@@ -1660,7 +1684,18 @@ impl InkService {
         let cursor_local = monitor.to_local_logical(ticket.cursor);
         let existing_origins = self.visible_pin_logical_origins(&monitor);
 
-        let (kind_tag, content, base_logical, zoom, show_immediately, fit_applied, open_kind) = match result {
+        let content_kind = match &result {
+            ClipboardPinRead::Image { .. } => pin_math::PinContentKind::Image,
+            ClipboardPinRead::Color(_) => pin_math::PinContentKind::Color,
+            ClipboardPinRead::Text { .. } => pin_math::PinContentKind::Text,
+            _ => return false,
+        };
+        let prefs = self.pin_style_prefs();
+        let theme_id = self.cap.pin_theme_picker.pick(&prefs, content_kind);
+        let image_frame = prefs.image_frame.clone();
+        let layout_rev: u64 = 1;
+
+        let (kind_tag, content, base_logical, zoom, show_immediately, fit_stage, open_kind) = match result {
             ClipboardPinRead::Image { w, h, bgra, has_alpha, encoded_png } => {
                 let px_count = u64::from(w) * u64::from(h);
                 if w == 0 || h == 0 || w > pin_math::MAX_PIN_DIM || h > pin_math::MAX_PIN_DIM || px_count > pin_math::MAX_PIN_PIXELS {
@@ -1681,7 +1716,7 @@ impl InkService {
                     base_logical,
                     zoom,
                     !live_zoom,
-                    true,
+                    FitStage::Fixed,
                     PinOpenKind::Image { w, h, bgra, has_alpha, encoded_png },
                 )
             }
@@ -1691,16 +1726,16 @@ impl InkService {
                 pin_math::COLOR_CARD_LOGICAL,
                 100,
                 !live_zoom,
-                true,
+                FitStage::Fixed,
                 PinOpenKind::Color { color },
             ),
             ClipboardPinRead::Text { full, display, truncated_lines, truncated_chars } => (
                 "text",
                 PinContent::Text { full },
-                (480.0, 360.0),
+                pin_math::TEXT_CARD_MAX_LOGICAL,
                 100,
                 false, // WebView DOM 측정 후 `pin_fit`에서 최종 배치·표시
-                false,
+                FitStage::Unmeasured,
                 PinOpenKind::Text { display, truncated_lines, truncated_chars, await_fit: true },
             ),
             _ => return false,
@@ -1721,12 +1756,15 @@ impl InkService {
             target_monitor_id: monitor.id,
             target_scale: monitor.scale,
             anchor_cursor: ticket.cursor,
+            theme_id: theme_id.clone(),
+            image_frame: image_frame.clone(),
+            layout_rev,
         };
 
         match self.ports.pins.open(id, spec) {
             Ok(()) => {
                 log::info!(
-                    "pin open #{id} kind={kind_tag} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
+                    "pin open #{id} kind={kind_tag} theme={theme_id} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
                     base_logical.0,
                     base_logical.1
                 );
@@ -1739,7 +1777,10 @@ impl InkService {
                         base_logical,
                         anchor_cursor: ticket.cursor,
                         target_monitor_id: monitor.id,
-                        fit_applied,
+                        fit_stage,
+                        theme_id,
+                        image_frame,
+                        layout_rev,
                     },
                 );
                 self.emit_state();
@@ -1751,6 +1792,76 @@ impl InkService {
                 false
             }
         }
+    }
+
+    fn pin_style_prefs(&self) -> pin_math::PinStylePrefs {
+        pin_math::PinStylePrefs::from_get(|p| self.settings.get(p))
+    }
+
+    /// 설정 변경 시 열려 있는(숨김 포함) 모든 핀의 테마/프레임을 규칙에 맞게 다시 맞추고 실시간 브로드캐스트한다.
+    pub(crate) fn on_pin_style_settings_changed(&mut self) {
+        if self.cap.pins.is_empty() {
+            return;
+        }
+        let prefs = self.pin_style_prefs();
+        let mut updates = Vec::new();
+        for (&id, rec) in &mut self.cap.pins {
+            let kind = rec.content_kind();
+            let next_theme = self.cap.pin_theme_picker.reconcile_open(&rec.theme_id, &prefs, kind);
+            let next_frame = prefs.image_frame.clone();
+            if next_theme != rec.theme_id || next_frame != rec.image_frame {
+                rec.theme_id = next_theme.clone();
+                rec.image_frame = next_frame.clone();
+                rec.layout_rev += 1;
+                updates.push((id, next_theme, next_frame, rec.layout_rev));
+            }
+        }
+        if !updates.is_empty() {
+            self.ports.pins.update_style(&updates);
+        }
+    }
+
+    /// 비동기 창 생성 실패 시 예약된 핀 레코드·개수·픽셀 예산을 즉시 롤백한다.
+    pub fn on_pin_open_failed(&mut self, id: u64) {
+        if self.cap.pins.remove(&id).is_some() {
+            self.emit_state();
+            if !matches!(self.mode, Mode::LiveZoom { .. }) {
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.pin.openFailed")));
+            }
+        }
+    }
+
+    /// 우클릭 메뉴 [모두 숨기기]: 멱등하게 보이는 핀만 전부 숨긴다(이미 모두 숨겨져 있으면 아무 일도 안 함).
+    pub fn hide_all_pins(&mut self) -> usize {
+        if self.ports.probe.secure_desktop() {
+            return 0;
+        }
+        let ids: Vec<u64> = self
+            .cap
+            .pins
+            .iter()
+            .filter_map(|(&id, rec)| rec.visible.then_some(id))
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        let total = self.cap.pins.len() as u64;
+        for id in &ids {
+            if let Some(rec) = self.cap.pins.get_mut(id) {
+                rec.visible = false;
+                rec.deferred_show = false;
+            }
+        }
+        self.ports.pins.set_visible(&ids, false);
+        self.emit_state();
+        if !matches!(self.mode, Mode::LiveZoom { .. }) {
+            let mut ev = IslandEvent::new(IslandKind::Info, self.tp("island.pin.hidden", total)).variant("pin");
+            if let Some(k) = self.key_text("pinToggle") {
+                ev = ev.hints(&[(&k, &self.t("shortcuts.slot.pinToggle"))]);
+            }
+            self.island(ev);
+        }
+        ids.len()
     }
 
     /// 전역 `pinToggle` / 트레이 줄 클릭: 보이는 핀이 하나라도 있으면 전부 숨기고, 전부 숨김 상태면 다시 보인다.
@@ -1793,7 +1904,7 @@ impl InkService {
             for (&id, rec) in &mut self.cap.pins {
                 rec.visible = true;
                 rec.deferred_show = live_zoom;
-                if !live_zoom && (rec.fit_applied || !matches!(rec.content, PinContent::Text { .. })) {
+                if !live_zoom && (rec.fit_ready() || !matches!(rec.content, PinContent::Text { .. })) {
                     show_ids.push(id);
                 }
             }
@@ -1810,17 +1921,28 @@ impl InkService {
         crate::service::HotkeyOutcome::Pin
     }
 
-    /// 텍스트 핀이 WebView DOM으로 실측한 CSS 크기를 받아 1회 배치·표시한다.
+    /// 텍스트 핀이 WebView DOM으로 실측한 CSS 크기를 받아 배치·표시한다.
+    /// `provisional = true`(800ms 워치독)가 먼저 와도, 이후 실제 DOM 실측(`provisional = false`)은 1회 추가 정밀 보정한다.
     pub fn pin_fit(&mut self, id: u64, css_w: f64, css_h: f64) {
+        self.pin_fit_with_stage(id, css_w, css_h, false);
+    }
+
+    pub fn pin_fit_provisional(&mut self, id: u64, css_w: f64, css_h: f64) {
+        self.pin_fit_with_stage(id, css_w, css_h, true);
+    }
+
+    fn pin_fit_with_stage(&mut self, id: u64, css_w: f64, css_h: f64, provisional: bool) {
         let Some(existing) = self.cap.pins.get(&id).cloned() else { return };
-        if existing.fit_applied {
-            return;
+        match existing.fit_stage {
+            FitStage::MeasuredFit | FitStage::Fixed => return,
+            FitStage::ProvisionalFit if provisional => return,
+            FitStage::ProvisionalFit | FitStage::Unmeasured => {}
         }
         let layout = self.ports.monitors.layout();
         let Some(monitor) = layout
             .monitors
             .iter()
-            .find(|m| m.id == existing.target_monitor_id)
+            .find(|m| m.id == existing.target_monitor_id && m.bounds.contains(existing.anchor_cursor))
             .cloned()
             .or_else(|| self.pin_monitor_for(&layout, existing.anchor_cursor))
         else {
@@ -1830,22 +1952,68 @@ impl InkService {
         let work_h = monitor.work.h as f64 / monitor.scale;
         let Some((fit_w, fit_h)) = pin_math::clamp_text_fit(css_w, css_h, (work_w, work_h)) else { return };
 
-        let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
-        let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_w, h: work_h };
-        let cursor_local = monitor.to_local_logical(existing.anchor_cursor);
-        let existing_origins = self.visible_pin_logical_origins(&monitor);
-        let placed_local = pin_math::place_pin_logical(cursor_local, (fit_w, fit_h), work_local, &existing_origins);
-        let rect_phys = monitor.rect_to_physical(&placed_local);
+        let rect_phys = if existing.fit_stage == FitStage::ProvisionalFit {
+            let (cur_pos, cur_zoom) = self
+                .ports
+                .pins
+                .current_rect_and_zoom(id)
+                .map(|(r, z)| (PhysPoint { x: r.x, y: r.y }, z))
+                .unwrap_or((existing.anchor_cursor, 100));
+            let Some(r) = pin_math::clamp_pin_resize_at(cur_pos, (fit_w, fit_h), cur_zoom, &layout) else { return };
+            r
+        } else {
+            let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
+            let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_w, h: work_h };
+            let cursor_local = monitor.to_local_logical(existing.anchor_cursor);
+            let existing_origins = self.visible_pin_logical_origins(&monitor);
+            let placed_local = pin_math::place_pin_logical(cursor_local, (fit_w, fit_h), work_local, &existing_origins);
+            monitor.rect_to_physical(&placed_local)
+        };
 
         let suspended = matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. } | Mode::LiveZoom { .. });
         let show = existing.visible && !suspended;
-        log::info!("pin fit #{id} css={css_w:.0}x{css_h:.0} -> {fit_w:.0}x{fit_h:.0} show={show}");
+        let next_stage = if provisional { FitStage::ProvisionalFit } else { FitStage::MeasuredFit };
+        log::info!("pin fit #{id} stage={next_stage:?} css={css_w:.0}x{css_h:.0} -> {fit_w:.0}x{fit_h:.0} show={show}");
         if let Some(rec) = self.cap.pins.get_mut(&id) {
             rec.base_logical = (fit_w, fit_h);
-            rec.fit_applied = true;
+            rec.fit_stage = next_stage;
             rec.deferred_show = existing.visible && suspended;
         }
         self.ports.pins.apply_fit(id, rect_phys, (fit_w, fit_h), show);
+    }
+
+    /// 테마·프레임 변경 후 텍스트 핀이 새 레이아웃을 재측정해 제자리 크기만 갱신한다(위치·배율 유지).
+    pub fn pin_reflow(&mut self, id: u64, layout_rev: u64, css_w: f64, css_h: f64) {
+        let Some(existing) = self.cap.pins.get(&id).cloned() else { return };
+        if existing.layout_rev != layout_rev || !existing.fit_ready() {
+            return;
+        }
+        if !matches!(existing.content, PinContent::Text { .. }) {
+            return;
+        }
+        let layout = self.ports.monitors.layout();
+        let (cur_pos, cur_zoom) = self
+            .ports
+            .pins
+            .current_rect_and_zoom(id)
+            .map(|(r, z)| (PhysPoint { x: r.x, y: r.y }, z))
+            .unwrap_or((existing.anchor_cursor, 100));
+        let Some(monitor) = layout
+            .monitor_at(cur_pos)
+            .or_else(|| layout.nearest(cur_pos))
+            .or_else(|| layout.primary())
+        else {
+            return;
+        };
+        let work_w = monitor.work.w as f64 / monitor.scale;
+        let work_h = monitor.work.h as f64 / monitor.scale;
+        let Some((fit_w, fit_h)) = pin_math::clamp_text_fit(css_w, css_h, (work_w, work_h)) else { return };
+        let Some(rect_phys) = pin_math::clamp_pin_resize_at(cur_pos, (fit_w, fit_h), cur_zoom, &layout) else { return };
+        if let Some(rec) = self.cap.pins.get_mut(&id) {
+            rec.base_logical = (fit_w, fit_h);
+            rec.fit_stage = FitStage::MeasuredFit;
+        }
+        self.ports.pins.apply_reflow(id, rect_phys, (fit_w, fit_h), layout_rev);
     }
 
     /// LiveZoom/Capture/Draw 종료 후 Idle/Recording으로 돌아왔을 때 보류해 둔 핀을 일괄 표시한다.
@@ -1857,7 +2025,7 @@ impl InkService {
         for (id, rec) in &mut self.cap.pins {
             if rec.visible && rec.deferred_show {
                 rec.deferred_show = false;
-                if rec.fit_applied || !matches!(rec.content, PinContent::Text { .. }) {
+                if rec.fit_ready() || !matches!(rec.content, PinContent::Text { .. }) {
                     ids.push(*id);
                 }
             }
@@ -1892,6 +2060,10 @@ impl InkService {
         let target_monitor_id = origin_monitor.as_ref().map_or(0, |m| m.id);
         let base_logical = (w as f64 / origin_scale, h as f64 / origin_scale);
         let has_alpha = image::has_any_transparency(&px);
+        let prefs = self.pin_style_prefs();
+        let theme_id = self.cap.pin_theme_picker.pick(&prefs, pin_math::PinContentKind::Image);
+        let image_frame = prefs.image_frame.clone();
+        let layout_rev: u64 = 1;
 
         self.cap.pin_seq += 1;
         let id = self.cap.pin_seq;
@@ -1905,6 +2077,9 @@ impl InkService {
             target_monitor_id,
             target_scale: origin_scale,
             anchor_cursor: center,
+            theme_id: theme_id.clone(),
+            image_frame: image_frame.clone(),
+            layout_rev,
         };
         match self.ports.pins.open(id, spec) {
             Ok(()) => {
@@ -1919,7 +2094,10 @@ impl InkService {
                         base_logical,
                         anchor_cursor: center,
                         target_monitor_id,
-                        fit_applied: true,
+                        fit_stage: FitStage::Fixed,
+                        theme_id,
+                        image_frame,
+                        layout_rev,
                     },
                 );
                 self.maybe_play_shutter_sound();
@@ -1963,9 +2141,9 @@ impl InkService {
         ids.len()
     }
 
-    /// 핀 메뉴 [복사] / 단축키 ⌘C.
-    pub fn pin_copy(&mut self, id: u64) {
-        let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
+    /// 핀 메뉴 [복사] / 단축키 ⌘C (성공 여부를 반환해 UI가 거짓 체크를 띄우지 않게 한다).
+    pub fn pin_copy(&mut self, id: u64) -> Result<(), String> {
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return Ok(()) };
         match rec.content {
             PinContent::Image { capture: mut p, has_alpha } => {
                 match self.ports.clipboard.set_image_preserving_alpha(p.w, p.h, &p.bgra, has_alpha) {
@@ -1981,29 +2159,37 @@ impl InkService {
                         self.cap.last = Some(p.clone());
                         let ev = self.make_toast_event(CaptureToastKind::Copy, &p, false, false, false);
                         self.emit_capture_toast(ev);
+                        Ok(())
                     }
                     Err(e) => {
                         log::warn!("clipboard: {e}");
                         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                        Err(e)
                     }
                 }
             }
-            PinContent::Color(c) => {
-                self.copy_color_text(&c.hex);
-            }
+            PinContent::Color(c) => self.copy_color_text_result(&c.hex),
             PinContent::Text { full, .. } => match self.ports.clipboard.set_text(&full) {
-                Ok(()) => self.island(IslandEvent::new(IslandKind::Result, self.t("island.pin.textCopied")).variant("result")),
-                Err(_) => self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError"))),
+                Ok(()) => {
+                    self.island(IslandEvent::new(IslandKind::Result, self.t("island.pin.textCopied")).variant("result"));
+                    Ok(())
+                }
+                Err(e) => {
+                    log::warn!("clipboard text: {e}");
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                    Err(e)
+                }
             },
         }
     }
 
     /// 색상 핀 메뉴 [RGB 복사].
-    pub fn pin_copy_rgb(&mut self, id: u64) {
-        let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
+    pub fn pin_copy_rgb(&mut self, id: u64) -> Result<(), String> {
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return Ok(()) };
         if let PinContent::Color(c) = rec.content {
-            self.copy_color_text(&c.rgb);
+            return self.copy_color_text_result(&c.rgb);
         }
+        Ok(())
     }
 
     /// 핀 메뉴 [저장] / 단축키 ⌘S (이미지 핀 전용).
@@ -2250,9 +2436,19 @@ impl InkService {
     }
 
     fn copy_color_text(&mut self, value: &str) {
+        let _ = self.copy_color_text_result(value);
+    }
+
+    fn copy_color_text_result(&mut self, value: &str) -> Result<(), String> {
         match self.ports.clipboard.set_text(value) {
-            Ok(()) => self.island(IslandEvent::new(IslandKind::Result, self.tf("island.capture.copiedHex", &[("hex", &value)])).variant("result")),
-            Err(_) => self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError"))),
+            Ok(()) => {
+                self.island(IslandEvent::new(IslandKind::Result, self.tf("island.capture.copiedHex", &[("hex", &value)])).variant("result"));
+                Ok(())
+            }
+            Err(e) => {
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                Err(e)
+            }
         }
     }
 

@@ -496,22 +496,17 @@ pub fn serve<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) ->
             return not_found();
         };
         if has_alpha {
-            let png_bytes = match encoded_png {
-                Some(arc) => (*arc).clone(),
-                None => match crate::adapters::encode_png_preserving_alpha(w, h, &bgra, true) {
-                    Ok(bytes) => {
-                        let arc = std::sync::Arc::new(bytes.clone());
-                        store.set_encoded_png(id, arc);
-                        bytes
-                    }
-                    Err(_) => return not_found(),
-                },
+            let Some(arc) = encoded_png
+                .get_or_init(|| crate::adapters::encode_png_preserving_alpha(w, h, &bgra, true).ok().map(std::sync::Arc::new))
+                .as_ref()
+            else {
+                return not_found();
             };
             return Response::builder()
                 .header("Content-Type", "image/png")
                 .header("Cache-Control", "no-store")
                 .header("Access-Control-Allow-Origin", "*")
-                .body(png_bytes)
+                .body((**arc).clone())
                 .unwrap_or_else(|_| not_found());
         }
         return Response::builder()
@@ -550,18 +545,21 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
         let l = label(m.id);
         let w = match app.get_webview_window(&l) {
             Some(w) => w,
-            None => match crate::app_window(app, &l, WebviewUrl::App(format!("index.html?view=overlay&monitor={}", m.id).into()))
-                .title(crate::tr(app, "plugin.window.overlay"))
-                .decorations(false)
-                .transparent(true)
-                .shadow(false)
-                .resizable(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .visible(false)
-                .focused(false)
-                .build()
-            {
+            None => {
+                let ov_builder = crate::app_window(app, &l, WebviewUrl::App(format!("index.html?view=overlay&monitor={}", m.id).into()))
+                    .title(crate::tr(app, "plugin.window.overlay"))
+                    .decorations(false)
+                    .transparent(true)
+                    .shadow(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .visible(false)
+                    .focused(false);
+                #[cfg(target_os = "macos")]
+                let ov_builder = ov_builder.tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG);
+                match ov_builder.build()
+                {
                 Ok(w) => {
                     // 프리워밍 show() 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
                     crate::chrome::apply_class_b(&w, true);
@@ -575,7 +573,8 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
                     log::error!("overlay window {l}: {e}");
                     continue;
                 }
-            },
+            }
+            }
         };
         // 맥: 계약 물리 px → 그 화면 포인트로 직접 놓는다(혼합 배율 배치는 Tauri 물리 좌표와 다르다).
         // 메뉴 막대·Dock 위 층, 모든 Space·전체 화면 앱 위
@@ -598,6 +597,10 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
     let keep: Vec<String> = layout.monitors.iter().map(|m| label(m.id)).collect();
     for (l, w) in app.webview_windows() {
         if l.starts_with(PREFIX) && !keep.contains(&l) {
+            #[cfg(target_os = "macos")]
+            if let Ok(ns) = w.ns_window() {
+                ink_platform_macos::window::order_out(ns);
+            }
             let _ = w.destroy();
         }
     }

@@ -1,7 +1,7 @@
 {
   "capture.action.cancel": "Cancel",
   "capture.action.copy": "Copy",
-  "capture.action.pin": "Pin",
+  "capture.action.pin": "Paste",
   "capture.action.save": "Save",
   "capture.action.style": "Color & size",
   "capture.afterimage.label": "Last selection",

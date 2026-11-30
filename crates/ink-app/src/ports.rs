@@ -216,6 +216,9 @@ pub struct PinOpenSpec {
     pub target_monitor_id: u32,
     pub target_scale: f64,
     pub anchor_cursor: ink_domain::geometry::PhysPoint,
+    pub theme_id: String,
+    pub image_frame: String,
+    pub layout_rev: u64,
 }
 
 /// 전역 `pin` 단축키(메인 스레드) → 비동기 클립보드 읽기 워커 티켓.
@@ -272,6 +275,14 @@ pub trait PinHost: Send {
     fn rescue(&mut self, _layout: &MonitorLayout) {}
     /// 텍스트 핀 실측 크기 반영 후 배치·표시한다(보류 중이면 배치만).
     fn apply_fit(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _show: bool) {}
+    /// 테마·프레임 변경 후 현재 위치·배율을 유지한 채 새 논리 크기로 제자리 리플로우한다.
+    fn apply_reflow(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _layout_rev: u64) {}
+    /// 설정 변경으로 배정 테마/이미지 프레임이 바뀐 열린 핀 창에 실시간 스타일을 반영한다.
+    fn update_style(&mut self, _updates: &[(u64, String, String, u64)]) {}
+    /// 비-블로킹 저장소 스냅숏에서 핀의 현재 물리 사각형·배율(%)을 읽는다(윈도우 동기 호출 금지).
+    fn current_rect_and_zoom(&self, _id: u64) -> Option<(ink_domain::geometry::PhysRect, u32)> {
+        None
+    }
 }
 
 /// 핀 창을 못 만드는 곳(시험·미지원).

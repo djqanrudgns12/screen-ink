@@ -10,12 +10,12 @@ export const TOOLBAR_GAP = 8;
 export const TOOLBAR_EDGE = 8;
 
 /**
- * 단추(왼→오): 닫기·화면에 고정·저장·복사(주황).
+ * 단추(왼→오): 닫기·캡처 붙이기·저장·복사(주황).
  * @type {ReadonlyArray<{ id: string, icon: string, label: string, labelKey: string, slot: string, fixedAlias?: string, command: string, primary?: boolean }>}
  */
 export const TOOLBAR_ACTIONS = Object.freeze([
   { id: 'cancel', icon: 'close', label: '취소', labelKey: 'capture.action.cancel', slot: 'c-cancel', fixedAlias: 'Esc', command: 'cancel' },
-  { id: 'pin', icon: 'pin', label: '화면에 고정', labelKey: 'capture.action.pin', slot: 'c-pin', command: 'pin' },
+  { id: 'pin', icon: 'pin', label: '캡처 붙이기', labelKey: 'capture.action.pin', slot: 'c-pin', command: 'pin' },
   { id: 'save', icon: 'save', label: '저장', labelKey: 'capture.action.save', slot: 'c-save', command: 'save' },
   { id: 'copy', icon: 'copy', label: '복사', labelKey: 'capture.action.copy', slot: 'c-copy', fixedAlias: 'primaryC', command: 'copy', primary: true },
 ]);
@@ -548,7 +548,7 @@ export function placeToolOptions(bar, barSize, optsSize, viewport, anchorX = nul
 }
 
 /**
- * 툴팁 `"사각형 · 2 · Ctrl 드래그"` 또는 `"복사 · Enter · Ctrl C"` / `"화면에 고정 · Ctrl V"`. 키를 비웠으면 이름만.
+ * 툴팁 `"사각형 · 2 · Ctrl 드래그"` 또는 `"복사 · Enter · Ctrl C"` / `"캡처 붙이기 · Ctrl V"`. 키를 비웠으면 이름만.
  * @param {{ label: string, slot?: string, fixedAlias?: string, modKey?: string, key?: string }} action
  * @param {Record<string, string>} combos
  * @param {'windows' | 'macos'} [platform='windows']

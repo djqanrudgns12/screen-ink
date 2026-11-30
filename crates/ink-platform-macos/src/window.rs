@@ -1,25 +1,26 @@
 //! 우리 창의 층·Space 동작·캡처 제외(M7·M8). Tauri 창의 `ns_window()` 포인터를 받는다.
 //! 메인 스레드에서만 부른다(AppKit 규칙).
 //!
-//! 전체 화면 앱 위에 뜨기: 일반 NSWindow는 다른 앱의 전체 화면 Space에 끼어들지 못해, 앞으로 올리면
-//! macOS가 그 창이 있는 Space로 넘어간다. 그래서 오버레이·섬은 **활성화하지 않는 패널**(NSPanel +
-//! `NonactivatingPanel`)로 바꾼다. 앱을 활성화하지 않고도 키 창이 되어 Esc·Enter를 받는다.
-//! 클래스만 바꾼다(`object_setClass`): NSPanel은 NSWindow에 필드를 더하지 않는다(둘 다 528바이트,
-//! 2026-11-25 macOS 27 확인). tao 창(`TaoWindow`)은 그 뒤에 자기 상태 칸을 붙여 더 크다(536바이트) →
-//! 패널 클래스에도 같은 크기의 빈 칸을 붙여 크기를 맞춘다(우리는 그 칸을 읽거나 쓰지 않는다. tao 상태는 그대로).
-//! tao가 덮어쓴 것(키 창 여부·창 끌기)은 여기서 다시 정한다.
+//! 전체 화면 앱 위에 뜨기: 일반 `NSWindow`는 `NSWindowStyleMaskNonactivatingPanel`을 무시하고 다른 앱의 전체 화면
+//! Space로 점프한다. 따라서 패널 창은 생성 시점(`patches/tao` `TaoPanel`)부터 실제 `NSPanel` + `NonactivatingPanel`로
+//! 할당한다(실행 중 `object_setClass` 금지 — WebKit/AppKit KVO 체인 파괴 방지).
+//! 여기서는 이미 `TaoPanel`로 생성된 창에 층·Space·그림자 등 공개 AppKit 속성만 맞춘다.
 
 use crate::coords::{Placed, RectF, Space};
 use ink_domain::geometry::PhysRect;
 use objc2::msg_send;
-use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{sel, ClassType};
 use objc2_app_kit::NSPanel;
-use std::sync::OnceLock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::ffi::c_void;
+
+/// `patches/tao` `create_window`가 키 획득 가능 `TaoPanel`을 생성하도록 알리는 센티넬 태그.
+pub const PANEL_KEY_TAG: &str = "__ink_panel_key__";
+/// `patches/tao` `create_window`가 비-키 `TaoPanel`을 생성하도록 알리는 센티넬 태그.
+pub const PANEL_NOKEY_TAG: &str = "__ink_panel_nokey__";
 
 /// NSWindowCollectionBehavior: 모든 Space · 고정 · 창 순환 제외 · 전체 화면 앱 위.
 pub(crate) const ALL_SPACES: usize = 1 << 0 | 1 << 4 | 1 << 6 | 1 << 8;
@@ -49,13 +50,15 @@ pub const PIN_LEVEL: isize = 3;
 pub enum Role {
     /// 모니터별 정지 화면 오버레이
     Overlay,
+    /// 실시간 확대 HUD(비-키 패널)
+    ZoomHud,
     /// 섬(결과·안내)
     Island,
     /// 트레이 팝오버(메뉴 막대 바로 위 층)
     Popover,
     /// 녹화 범위 꺾쇠(메뉴 막대 위 층이지만 그림자·키 입력 없음)
     RecordFrame,
-    /// 화면 고정 핀(활성화하지 않는 키 패널, 모든 Space·전체 화면 위)
+    /// 클립보드 붙이기 핀(활성화하지 않는 키 패널, 모든 Space·전체 화면 위)
     Pin,
 }
 
@@ -64,70 +67,24 @@ fn window<'a>(ns_window: *mut c_void) -> Option<&'a AnyObject> {
     unsafe { (ns_window as *const AnyObject).as_ref() }
 }
 
-extern "C-unwind" fn yes(_this: *mut AnyObject, _sel: Sel) -> Bool {
-    Bool::YES
-}
-
-extern "C-unwind" fn no(_this: *mut AnyObject, _sel: Sel) -> Bool {
-    Bool::NO
-}
-
-/// 키 창이 될 수 있는(오버레이·팝오버) / 없는(섬) 패널 클래스. `size` = 바꿀 창 클래스의 인스턴스 크기. 한 번만 만든다.
-fn panel_class(key: bool, size: usize) -> &'static AnyClass {
-    static KEY: OnceLock<&'static AnyClass> = OnceLock::new();
-    static NO_KEY: OnceLock<&'static AnyClass> = OnceLock::new();
-    let (cell, name) = if key { (&KEY, c"ScreenInkKeyPanel") } else { (&NO_KEY, c"ScreenInkPanel") };
-    cell.get_or_init(|| {
-        let mut b = ClassBuilder::new(name, NSPanel::class()).expect("panel class name is unique");
-        // tao 상태 칸만큼 빈 칸(바이트 단위라 정렬 틈이 생기지 않는다)
-        for i in 0..size.saturating_sub(NSPanel::class().instance_size()) {
-            let n = std::ffi::CString::new(format!("_screenInkPad{i}")).expect("no nul");
-            b.add_ivar::<u8>(&n);
-        }
-        let key_fn: extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool = if key { yes } else { no };
-        // SAFETY: 서명이 NSWindow 메서드(BOOL 반환, 인자 없음)와 같다.
-        unsafe {
-            b.add_method(sel!(canBecomeKeyWindow), key_fn);
-            b.add_method(sel!(canBecomeMainWindow), no as extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool);
-        }
-        b.register()
-    })
-}
-
-/// 활성화하지 않는 패널로 바꾼다(이미 바꿨으면 그대로).
-fn make_panel(w: &AnyObject, key: bool) -> bool {
-    let size = w.class().instance_size();
-    let cls = panel_class(key, size);
-    if std::ptr::eq(w.class(), cls) {
-        return true;
-    }
-    if cls.instance_size() != size {
-        log::warn!("panel class size {} != window class size {size}, keeping NSWindow", cls.instance_size());
-        return false;
-    }
-    // SAFETY: NSPanel은 NSWindow와 인스턴스 배치가 같다(필드 추가 없음, 위 설명). 바꾼 뒤 부르는 것은 공개 메서드뿐.
-    unsafe {
-        AnyObject::set_class(w, cls);
-        let mask: usize = msg_send![w, styleMask];
-        let _: () = msg_send![w, setStyleMask: mask | 1 << 7]; // NSWindowStyleMaskNonactivatingPanel
-        prevent_activation(w);
-        let _: () = msg_send![w, setFloatingPanel: true];
-        let _: () = msg_send![w, setBecomesKeyOnlyIfNeeded: false];
-        let _: () = msg_send![w, setHidesOnDeactivate: false];
-        let _: () = msg_send![w, setWorksWhenModal: true];
-    }
-    true
-}
-
-/// 패널·층·Space 동작·그림자를 역할에 맞춘다.
+/// 패널·층·Space 동작·그림자를 역할에 맞춘다(생성 시점에 이미 `TaoPanel`이어야 하며 `object_setClass`는 쓰지 않는다).
 pub fn configure(ns_window: *mut c_void, role: Role) {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("configure({role:?}) called off main thread");
+        return;
+    }
     let Some(w) = window(ns_window) else { return };
-    if !make_panel(w, matches!(role, Role::Overlay | Role::Popover | Role::Pin)) {
-        log::info!("{role:?} stays a normal window (may switch Spaces over full-screen apps)");
+    // SAFETY: Objective-C 공개 메서드(isKindOfClass: / setLevel: / setCollectionBehavior: / setHasShadow: / setHidesOnDeactivate:), 메인 스레드.
+    let is_panel: Bool = unsafe { msg_send![w, isKindOfClass: NSPanel::class()] };
+    if !is_panel.as_bool() {
+        log::error!(
+            "configure({role:?}) expected NSPanel (TaoPanel), got {:?} — check tabbing_identifier sentinel",
+            w.class().name()
+        );
     }
     let level = match role {
         Role::Overlay => overlay_level(),
-        Role::Island => island_level(),
+        Role::ZoomHud | Role::Island => island_level(),
         Role::Popover | Role::RecordFrame => POPOVER_LEVEL,
         Role::Pin => PIN_LEVEL,
     };
@@ -137,6 +94,7 @@ pub fn configure(ns_window: *mut c_void, role: Role) {
         let _: () = msg_send![w, setLevel: level];
         let _: () = msg_send![w, setCollectionBehavior: ALL_SPACES];
         let _: () = msg_send![w, setHasShadow: has_shadow];
+        let _: () = msg_send![w, setHidesOnDeactivate: false];
     }
 }
 
@@ -255,8 +213,12 @@ pub fn place_rect_logical(ns_window: *mut c_void, r: RectF) -> bool {
 
 /// 창을 숨긴다(활성화·다른 창 포커스 전환 없이 `orderOut:`).
 pub fn order_out(ns_window: *mut c_void) {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("order_out called off main thread");
+        return;
+    }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: NSWindow 공개 메서드.
+    // SAFETY: NSWindow 공개 메서드(메인 스레드).
     unsafe {
         let _: () = msg_send![w, orderOut: std::ptr::null::<AnyObject>()];
     }
@@ -302,8 +264,12 @@ pub fn place_below(ns_window: *mut c_void, space: &Space, icon: RectF, pad: f64,
 
 /// 활성화하지 않고 **지금 Space** 맨 앞으로 바로(비동기 아님). 전체 화면 앱 위에서도 그 자리에 뜬다.
 pub fn order_front(ns_window: *mut c_void) {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("order_front called off main thread");
+        return;
+    }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: NSWindow 공개 메서드.
+    // SAFETY: NSWindow 공개 메서드(메인 스레드).
     unsafe {
         let _: () = msg_send![w, orderFrontRegardless];
     }
@@ -315,8 +281,12 @@ fn app() -> Option<objc2::rc::Retained<objc2_app_kit::NSApplication>> {
 
 /// 키 창으로(Esc·Enter·방향키를 받게). 활성화하지 않는 패널이라 앱을 활성화하지 않는다 → Space가 넘어가지 않는다.
 pub fn make_key(ns_window: *mut c_void) {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("make_key called off main thread");
+        return;
+    }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: NSWindow 공개 메서드.
+    // SAFETY: NSWindow 공개 메서드(메인 스레드).
     unsafe {
         let _: () = msg_send![w, makeKeyWindow];
     }
@@ -338,16 +308,18 @@ pub fn reset_cursor() {
     }
 }
 
-/// 만든 뒤에 `NonactivatingPanel`을 켜면 창 서버의 "활성화 막기" 표시가 갱신되지 않는 경우가 있다 → 키 창이 될 때
-/// 앱이 활성화되며 설정 창이 있는 다른 Space로 넘어간다(전체 화면 앱 위 트레이 팝오버가 안 보이는 원인 후보,
-/// R2-BUG-TRAY-2). 비공개 `_setPreventsActivation:`이 있으면 그 표시를 바로 갱신한다(없으면 아무 일도 없다).
-fn prevent_activation(w: &AnyObject) {
-    let sel = sel!(_setPreventsActivation:);
-    // SAFETY: 응답하는지 먼저 묻고, BOOL 하나를 받는 메서드로만 부른다.
+/// 창 닫기 직전 열려 있는 AppKit `NSMenu`의 트래킹을 안전하게 중단한다.
+pub fn cancel_active_menus() {
+    let Some(app) = app() else { return };
+    // SAFETY: NSApplication 공개 메서드(메인 스레드). 메뉴 트래킹 중 창이 파괴되면 댕글링 콜백 위험이 있다.
     unsafe {
-        let ok: Bool = msg_send![w, respondsToSelector: sel];
-        if ok.as_bool() {
-            let _: () = msg_send![w, _setPreventsActivation: Bool::YES];
+        let menu: *mut AnyObject = msg_send![&*app, menu];
+        if !menu.is_null() {
+            let _: () = msg_send![menu, cancelTracking];
+        }
+        let bar: *mut AnyObject = msg_send![&*app, mainMenu];
+        if !bar.is_null() {
+            let _: () = msg_send![bar, cancelTracking];
         }
     }
 }

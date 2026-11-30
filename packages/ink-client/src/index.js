@@ -416,9 +416,12 @@
  * @property {UpdateSteps} [steps]
  * @property {UpdateError | null} [error]
  *
- * @typedef {{kind:'image', w:number, h:number, url:string, zoom:number, baseW:number, baseH:number, hasAlpha:boolean}
- *   | {kind:'color', hex:string, rgb:string, r:number, g:number, b:number, a:number, zoom:number, baseW:number, baseH:number}
- *   | {kind:'text', text:string, truncatedLines:number, truncatedChars:boolean, awaitFit:boolean, zoom:number, baseW:number, baseH:number}} PinView
+ * @typedef {'frosted-tahoe'|'obsidian-glass'|'butter-note'|'mist-slate'|'studio-window'|'sage-botanical'|'lavender-mist'} PinThemeId
+ * @typedef {'auto'|'theme'|'none'} PinImageFrame
+ *
+ * @typedef {{kind:'image', w:number, h:number, url:string, zoom:number, baseW:number, baseH:number, hasAlpha:boolean, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}
+ *   | {kind:'color', hex:string, rgb:string, r:number, g:number, b:number, a:number, zoom:number, baseW:number, baseH:number, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}
+ *   | {kind:'text', text:string, truncatedLines:number, truncatedChars:boolean, awaitFit:boolean, zoom:number, baseW:number, baseH:number, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}} PinView
  *
  * @typedef {Object} InkClient
  * @property {() => Promise<InkState>} getState
@@ -440,10 +443,11 @@
  * @property {() => Promise<InkState>} resetAll   모두 처음으로(확인 시트 뒤)
  * @property {(session: number, ui?: {monitorId?: number, epoch?: number, loadMs?: number, paintMs?: number}) => Promise<void>} overlayReady  오버레이가 정지 이미지를 **그린 뒤**(load + 다음 프레임) — 진입 계측 M1. ui = 모니터·세대·세션 알림→load, load→그림(선택)
  * @property {(monitorId: number, handler: (ev: CaptureStreamEvent) => void) => Promise<() => void>} [subscribeCaptureChannel]  고빈도 캡처 동기화 채널(Tauri Channel) 구독
- * @property {(id: number) => Promise<PinView | null>} pinInfo  캡처 핀(R-CAP-29) · 전역 화면 고정 창이 처음 묻는 것
+ * @property {(id: number) => Promise<PinView | null>} pinInfo  캡처 핀(R-CAP-29) · 클립보드 붙이기 창이 처음 묻는 것
  * @property {(id: number, action: 'close'|'closeAll'|'hideAll'|'copy'|'copyRgb'|'save'|'drag'|'menu') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, menu = 오른쪽 클릭 메뉴)
  * @property {(id: number, dy: -1|1, fx: number, fy: number) => Promise<number | null>} pinZoom  휠 한 칸 확대(-1)·축소(1), 커서 자리 = 창 안 비율 → 새 배율(%)
  * @property {(id: number, width: number, height: number) => Promise<void>} [pinFit]  텍스트 핀 WebView 실측 크기 반영(1회 배치·표시)
+ * @property {(id: number, layoutRev: number, width: number, height: number) => Promise<void>} [pinReflow]  테마·프레임 변경 후 텍스트 핀 제자리 실측 크기 반영
  * @property {(input: CaptureInput) => Promise<void>} captureInput  오버레이 입력 전달(포인터 이동은 rAF로 묶어 프레임당 한 번). 결과는 'capture' 이벤트로
  * @property {(session: number, signal: AbortSignal) => Promise<ImageBitmap | null>} [drawFrame] 윈도우 웹뷰 공유 원본
  * @property {(session: number, paintMs?: number, loadMs?: number, renderMs?: number) => Promise<void>} drawReady  판서 배경을 그린 뒤 — 진입 계측 `mode enter draw [N ms]`(M4)
@@ -463,7 +467,7 @@
  * @property {(exclude: boolean) => Promise<{requested: boolean, effective: boolean}>} [timerSetCaptureExclude]  타이머 창 캡처·녹화 제외 전환
  * @property {() => Promise<Array<{label: string, x: number, y: number, width: number, height: number}>>} [timerOtherRects]  다른 타이머 창 논리 좌표
  * @property {(kind: 'tick'|'tick_check'|'end') => Promise<{allowed: boolean, owner: string | null}>} [timerClaimAudio]  다중 창 틱 소유권·동시 종료음 중복 방지
- * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: UpdateState | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null}) => void) => () => void} subscribe
+ * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: UpdateState | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number}) => void) => () => void} subscribe
  */
 
 /**

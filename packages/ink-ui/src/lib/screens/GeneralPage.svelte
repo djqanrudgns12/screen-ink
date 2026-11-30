@@ -7,6 +7,7 @@
   import Sheet from '../components/Sheet.svelte';
   import Keycap from '../components/Keycap.svelte';
   import FKeyVerifyCard from '../components/FKeyVerifyCard.svelte';
+  import PinStyleSection from '../components/PinStyleSection.svelte';
   import Icon from '../icons/Icon.svelte';
   import ConflictHowtoModal from './onboarding/ConflictHowtoModal.svelte';
   import { describeSettingChange } from '../models/settingsMeta.js';
@@ -472,6 +473,10 @@
           </Row>
         </div>
       </Group>
+    </section>
+
+    <section class="ink-section" data-setting-id="general.pin">
+      <PinStyleSection {settings} {setSetting} {platform} />
     </section>
 
     {#if platform !== 'macos'}

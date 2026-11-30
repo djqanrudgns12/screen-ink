@@ -149,4 +149,22 @@ test('formats update.auto and annotate.font metadata labels and values', () => {
   assert.equal(formatSettingValue('capture.toastDuration', '5s', 'en'), '5s');
   assert.equal(formatSettingValue('capture.quickFolder', '', 'ko'), '기본 저장 폴더와 같음');
   assert.equal(formatSettingValue('capture.quickFolder', 'D:\\Fast\\Shots', 'ko'), 'D:\\Fast\\Shots');
+
+  assert.equal(formatSettingValue('pin.themeMode', 'mix-sequential', 'ko'), '순차 혼합');
+  assert.equal(formatSettingValue('pin.theme', 'butter-note', 'ko'), '버터 노트');
+  assert.equal(formatSettingValue('pin.theme', 'studio-window', 'en'), 'Studio Window');
+  assert.equal(formatSettingValue('pin.imageFrame', 'theme', 'ko'), '노트 프레임');
+  assert.equal(formatSettingValue('pin.mixPool', ['frosted-tahoe', 'butter-note'], 'ko'), '2개');
+  assert.equal(
+    formatSettingValue('pin.kindThemes', { text: 'butter-note', image: 'studio-window', color: 'frosted-tahoe' }, 'ko'),
+    '버터 노트 / 스튜디오 윈도우 / 프로스티드 타호',
+  );
+  const pinChange = describeSettingChange(
+    { path: 'pin.theme', before: 'frosted-tahoe', after: 'butter-note' },
+    [],
+    'ko',
+  );
+  assert.equal(pinChange.label, '붙이기 기본 디자인');
+  assert.equal(pinChange.beforeText, '프로스티드 타호');
+  assert.equal(pinChange.afterText, '버터 노트');
 });

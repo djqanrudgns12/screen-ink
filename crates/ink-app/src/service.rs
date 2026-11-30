@@ -1554,6 +1554,9 @@ impl InkService {
         if path == "topmost.border" {
             self.update_border_style();
         }
+        if path.starts_with("pin.") {
+            self.on_pin_style_settings_changed();
+        }
         if path == "keyboard.fkeyVerified" {
             let kenv = self.keyboard_env.clone();
             self.sync_keyboard_from_env(kenv);
@@ -1624,6 +1627,8 @@ impl InkService {
                 let _ = self.settings.set_for(&path, &prev, self.platform, lang);
                 if path == "topmost.border" {
                     self.update_border_style();
+                } else if path.starts_with("pin.") {
+                    self.on_pin_style_settings_changed();
                 } else if path == "zoom.cursorStyle" || path == "zoom.minimap" {
                     self.emit_zoom();
                 } else if path == "keyboard.fkeyVerified" {
@@ -1649,6 +1654,7 @@ impl InkService {
     /// 등록을 모두 풀고 지금 설정으로 다시(가져오기·모두 처음으로·통째 되돌리기).
     fn reregister_all(&mut self) {
         self.update_border_style();
+        self.on_pin_style_settings_changed();
         self.emit_zoom();
         let all: Vec<String> = std::mem::take(&mut self.registered).into_values().collect();
         for accel in all {

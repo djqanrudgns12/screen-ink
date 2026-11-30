@@ -505,6 +505,7 @@ pub struct PinBoard {
     pub rescued: usize,
     pub closed: Vec<u64>,
     pub fail_open: bool,
+    pub style_updates: Vec<(u64, String, String, u64)>,
     /// 핀 그림 화소(BGRA, 열린 핀)
     pub bgra: BTreeMap<u64, Arc<Vec<u8>>>,
 }
@@ -566,8 +567,9 @@ impl ink_app::PinHost for FakePins {
         let ids: Vec<u64> = b.open.keys().copied().collect();
         for id in ids {
             if let Some((rect, w, h)) = b.open.get(&id).copied() {
-                if let Some(next) = ink_domain::pin::rescue_rect_to_layout(rect, layout) {
-                    b.open.insert(id, (next, w, h));
+                let (base, zoom) = b.specs.get(&id).map(|s| (s.base_logical, s.zoom)).unwrap_or(((w.max(1) as f64, h.max(1) as f64), 100));
+                if let Some(next) = ink_domain::pin::rescue_pin_to_layout(rect, base, zoom, layout) {
+                    b.open.insert(id, (next, next.w.max(1) as u32, next.h.max(1) as u32));
                     if let Some(spec) = b.specs.get_mut(&id) {
                         spec.rect = next;
                     }
@@ -587,6 +589,37 @@ impl ink_app::PinHost for FakePins {
                 spec.show_immediately = show;
             }
         }
+    }
+
+    fn apply_reflow(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), layout_rev: u64) {
+        let mut b = self.0.lock().unwrap();
+        if let Some((_, w, h)) = b.open.get(&id).copied() {
+            b.open.insert(id, (rect, w, h));
+            if let Some(spec) = b.specs.get_mut(&id) {
+                spec.rect = rect;
+                spec.base_logical = base_logical;
+                spec.layout_rev = layout_rev;
+            }
+        }
+    }
+
+    fn update_style(&mut self, updates: &[(u64, String, String, u64)]) {
+        let mut b = self.0.lock().unwrap();
+        for (id, theme_id, image_frame, layout_rev) in updates {
+            if let Some(spec) = b.specs.get_mut(id) {
+                spec.theme_id = theme_id.clone();
+                spec.image_frame = image_frame.clone();
+                spec.layout_rev = *layout_rev;
+            }
+            b.style_updates.push((*id, theme_id.clone(), image_frame.clone(), *layout_rev));
+        }
+    }
+
+    fn current_rect_and_zoom(&self, id: u64) -> Option<(PhysRect, u32)> {
+        let b = self.0.lock().unwrap();
+        let (rect, _, _) = b.open.get(&id).copied()?;
+        let zoom = b.specs.get(&id).map(|s| s.zoom).unwrap_or(100);
+        Some((rect, zoom))
     }
 }
 

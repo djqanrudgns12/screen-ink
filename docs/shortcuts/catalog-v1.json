@@ -154,7 +154,7 @@
       "id": "pin",
       "scope": "global",
       "group": "quick",
-      "label": "화면에 고정",
+      "label": "클립보드 붙이기",
       "required": false,
       "later": false,
       "windowsOnly": false
@@ -163,7 +163,7 @@
       "id": "pinToggle",
       "scope": "global",
       "group": "quick",
-      "label": "고정 숨기기·보이기",
+      "label": "붙인 항목 숨기기·보이기",
       "required": false,
       "later": false,
       "windowsOnly": false
@@ -190,7 +190,7 @@
       "id": "c-pin",
       "scope": "capture",
       "group": "capture-mode",
-      "label": "화면에 고정(캡처)",
+      "label": "캡처 붙이기",
       "required": false,
       "later": false,
       "windowsOnly": false

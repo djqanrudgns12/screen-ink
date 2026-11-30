@@ -61,7 +61,7 @@ fn 핀_메뉴_복사와_저장은_핀_그림으로() {
     let w = world();
     let mut s = service(&w);
     pin_row(&mut s);
-    s.pin_copy(1);
+    s.pin_copy(1).unwrap();
     assert_eq!(w.desk.0.lock().unwrap().images, vec![(300, 40)]);
     let copy_toast = w.last_capture_toast().unwrap();
     assert_eq!((copy_toast.kind, copy_toast.source, copy_toast.can_draw), (CaptureToastKind::Copy, CaptureToastSource::Pin, false));
@@ -70,7 +70,7 @@ fn 핀_메뉴_복사와_저장은_핀_그림으로() {
     assert_eq!(w.desk.0.lock().unwrap().saved[0].2, 300);
     let save_toast = w.last_capture_toast().unwrap();
     assert_eq!((save_toast.kind, save_toast.source, save_toast.can_draw), (CaptureToastKind::Save, CaptureToastSource::Pin, false));
-    s.pin_copy(99); // 없는 핀은 아무 일도 없다
+    s.pin_copy(99).unwrap(); // 없는 핀은 아무 일도 없다
     assert_eq!(w.desk.0.lock().unwrap().images.len(), 1);
 }
 
@@ -82,7 +82,7 @@ fn 핀_창을_못_만들면_알린다() {
     pin_row(&mut s);
     assert_eq!(s.pin_count(), 0);
     let island = w.last_island().unwrap();
-    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면에 고정하지 못했어요"));
+    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면에 붙이지 못했어요"));
 }
 
 #[test]
@@ -119,12 +119,12 @@ fn 전역_pin_티켓_중복_epoch_무효화_및_오류_섬_안내() {
     assert_eq!(s.pin_count(), 0);
 
     let cases = [
-        (ClipboardPinRead::Empty, IslandKind::Info, "클립보드에 고정할 내용이 없어요"),
-        (ClipboardPinRead::UnsupportedFile, IslandKind::Info, "이 파일 형식은 화면에 고정할 수 없어요"),
+        (ClipboardPinRead::Empty, IslandKind::Info, "클립보드에 붙일 내용이 없어요"),
+        (ClipboardPinRead::UnsupportedFile, IslandKind::Info, "이 파일 형식은 화면에 붙일 수 없어요"),
         (ClipboardPinRead::RemoteFile, IslandKind::Info, "클라우드·네트워크 파일은 먼저 내려받아 주세요"),
-        (ClipboardPinRead::Concealed, IslandKind::Info, "보안·임시 클립보드 항목은 고정하지 않아요"),
+        (ClipboardPinRead::Concealed, IslandKind::Info, "보안·임시 클립보드 항목은 붙이지 않아요"),
         (ClipboardPinRead::AccessDenied, IslandKind::Problem, "클립보드 접근 권한을 허용해 주세요"),
-        (ClipboardPinRead::TooLarge, IslandKind::Problem, "이미지가 너무 커서 고정할 수 없어요"),
+        (ClipboardPinRead::TooLarge, IslandKind::Problem, "이미지가 너무 커서 붙일 수 없어요"),
         (ClipboardPinRead::TimedOut, IslandKind::Problem, "클립보드를 읽는 데 시간이 너무 오래 걸려요"),
     ];
     for (read, want_kind, want_text) in cases {
@@ -150,8 +150,8 @@ fn 색상과_텍스트_클립보드_핀_및_pin_fit_1회성() {
     assert_eq!(w.pins.0.lock().unwrap().visible.get(&1), Some(&true));
     assert_eq!(w.pins.0.lock().unwrap().specs.get(&1).unwrap().base_logical, (240.0, 124.0));
 
-    s.pin_copy(1);
-    s.pin_copy_rgb(1);
+    s.pin_copy(1).unwrap();
+    s.pin_copy_rgb(1).unwrap();
     s.pin_save(1);
     assert_eq!(w.desk.0.lock().unwrap().texts, vec!["#1A2B3C", "rgb(26, 43, 60)"]);
     assert!(w.desk.0.lock().unwrap().saved.is_empty());
@@ -177,7 +177,7 @@ fn 색상과_텍스트_클립보드_핀_및_pin_fit_1회성() {
     s.pin_fit(2, 400.0, 200.0);
     assert_eq!(w.pins.0.lock().unwrap().specs.get(&2).unwrap().base_logical, (300.0, 90.0), "2회차 pin_fit 무시");
 
-    s.pin_copy(2);
+    s.pin_copy(2).unwrap();
     assert_eq!(w.desk.0.lock().unwrap().texts.last().map(String::as_str), Some("FULL_ORIGINAL_TEXT"));
     assert!(s.state().recent_captures.is_empty(), "클립보드 핀은 최근 캡처에 등록하지 않음");
 }
@@ -190,7 +190,7 @@ fn pin_toggle_상태기계와_숨김중_새핀_격리() {
 
     // 0개일 때 안내
     assert_eq!(s.on_hotkey("pinToggle"), HotkeyOutcome::Pin);
-    assert_eq!(w.last_island().unwrap().text, "화면에 고정된 항목이 없어요");
+    assert_eq!(w.last_island().unwrap().text, "화면에 붙인 항목이 없어요");
 
     // 핀 2개 생성
     pin_row(&mut s);
@@ -309,4 +309,69 @@ fn 상한_픽셀예산_디스플레이구조_및_외부_창파괴_동기화() {
 
     s.on_pin_window_destroyed(1);
     assert_eq!(s.pin_count(), MAX_PINS - 1);
+}
+
+#[test]
+fn 비동기_오픈실패_롤백_임시fit승격_멱등hide_all_리플로우_및_7종테마_배정() {
+    use ink_app::{ClipboardPinRead, HotkeyOutcome};
+    let w = world();
+    let mut s = service(&w);
+
+    // 1. 비동기 창 오픈 실패 롤백
+    pin_row(&mut s);
+    assert_eq!(s.pin_count(), 1);
+    {
+        // 실제 pins.rs는 builder.build() 실패 시 store.remove_if_present(1) 뒤 on_pin_open_failed(1)을 부른다.
+        let mut board = w.pins.0.lock().unwrap();
+        board.open.remove(&1);
+        board.specs.remove(&1);
+        board.visible.remove(&1);
+    }
+    s.on_pin_open_failed(1);
+    assert_eq!(s.pin_count(), 0);
+    assert_eq!(s.state().pins, 0);
+    assert_eq!(w.last_island().unwrap().text, "붙인 창을 열지 못했어요");
+
+    // 2. hideAll 멱등성(보일 때 숨기고, 이미 숨김 상태에서 다시 불러도 다시 뜨지 않음)
+    pin_row(&mut s);
+    pin_row(&mut s);
+    assert_eq!(s.hide_all_pins(), 2);
+    assert_eq!(s.state().hidden_pins, 2);
+    assert_eq!(s.hide_all_pins(), 0, "이미 모두 숨김 상태면 멱등 무동작");
+    assert_eq!(s.state().hidden_pins, 2);
+    s.pin_close_all();
+
+    // 3. 800ms 임시 fit 뒤 늦은 DOM 실측 승격 시 현재 드래그 위치 보존 + 설정 변경 시 pin_reflow
+    assert!(s.update_setting("pin.themeMode", &serde_json::json!("by-kind")).ok);
+    let HotkeyOutcome::PinFromClipboard(t) = s.on_hotkey("pin") else { panic!() };
+    assert!(s.commit_clipboard_pin(
+        t,
+        ClipboardPinRead::Text {
+            full: "Hello ShookShok".into(),
+            display: "Hello ShookShok".into(),
+            truncated_lines: 0,
+            truncated_chars: false,
+        }
+    ));
+    let id = *w.pins.0.lock().unwrap().open.keys().next_back().unwrap();
+    assert_eq!(w.pins.0.lock().unwrap().specs.get(&id).unwrap().theme_id, "butter-note");
+    s.pin_fit_provisional(id, 320.0, 140.0);
+    // 사용자가 임시 창을 (600, 300)으로 드래그했다고 가정
+    {
+        let mut board = w.pins.0.lock().unwrap();
+        board.open.insert(id, (PhysRect::new(600, 300, 320, 140), 320, 140));
+    }
+    // 늦게 도착한 실제 DOM 측정이 승격되며 드래그 위치 (600, 300)를 보존
+    s.pin_fit(id, 410.0, 210.0);
+    assert_eq!(w.pins.0.lock().unwrap().open.get(&id).unwrap().0, PhysRect::new(600, 300, 410, 210));
+    // 설정을 단일 'studio-window'로 바꾸면 실시간 style_updates 전송 + layout_rev 2
+    s.update_setting("pin.theme", &serde_json::json!("studio-window"));
+    s.update_setting("pin.themeMode", &serde_json::json!("single"));
+    let latest_rev = w.pins.0.lock().unwrap().specs.get(&id).unwrap().layout_rev;
+    assert!(latest_rev >= 2);
+    // 구세대 rev는 무시되고 최신 rev만 (600, 300) 자리에서 크기만 420x240으로 리플로우
+    s.pin_reflow(id, latest_rev - 1, 150.0, 80.0);
+    assert_eq!(w.pins.0.lock().unwrap().open.get(&id).unwrap().0, PhysRect::new(600, 300, 410, 210));
+    s.pin_reflow(id, latest_rev, 420.0, 240.0);
+    assert_eq!(w.pins.0.lock().unwrap().open.get(&id).unwrap().0, PhysRect::new(600, 300, 420, 240));
 }

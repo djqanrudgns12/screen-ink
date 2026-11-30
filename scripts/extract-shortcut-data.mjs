@@ -15,7 +15,7 @@ vm.runInNewContext(`${head}\nglobalThis.__out = { SLOTS, GROUPS, SRC, REF };`, s
 const { SLOTS, SRC, REF } = sb.__out;
 
 // 화면 라벨(12자 안)과 설정 창 묶음 — 04-screens S02
-const LABEL = { full: '모니터 전체 바로 캡처', active: '활성 창 바로 캡처', last: '직전 범위 바로 캡처', pause: '단축키 켜기·끄기', topmost: '창 항상 위', restore: '직전 판서 열기', pinToggle: '고정 숨기기·보이기', pin: '화면에 고정' };
+const LABEL = { full: '모니터 전체 바로 캡처', active: '활성 창 바로 캡처', last: '직전 범위 바로 캡처', pause: '단축키 켜기·끄기', topmost: '창 항상 위', restore: '직전 판서 열기', pinToggle: '붙인 항목 숨기기·보이기', pin: '클립보드 붙이기' };
 const GLOBAL_GROUP = { region: 'capture', window: 'capture', record: 'capture', last: 'capture', full: 'capture', active: 'capture', delay: 'capture', draw: 'tools', zoom: 'tools', board: 'tools', topmost: 'tools', restore: 'quick', pause: 'quick', pin: 'quick', pinToggle: 'quick', timer: 'quick' };
 const MODE_GROUP = { capture: 'capture-mode', draw: 'draw-mode', zoom: 'zoom-mode' };
 

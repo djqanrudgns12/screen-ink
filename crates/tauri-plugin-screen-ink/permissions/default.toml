@@ -27,6 +27,7 @@ permissions = [
   "allow-pin-action",
   "allow-pin-zoom",
   "allow-pin-fit",
+  "allow-pin-reflow",
   "allow-draw-ready",
   "allow-draw-frame",
   "allow-draw-finish",
