@@ -180,7 +180,7 @@
 
 ### 8.3 직접 배포 MSIX & `.appinstaller` (`MsixDirect` · `D8` · `D9` · `D11`)
 - [x] **통과**: 루트 `README.md`의 `## Code Signing Policy` 절(SignPath Foundation 필수 문구) 유지 확인.
-- [ ] **남음 (`D11` CI 초록 X4 + 사람 신청)**: `.github/workflows/release-msix.yml` 초록 확인(무서명 건너뜀, X4) + **사람 몫** SignPath 신청 승인 후 서명된 `.msix`·`shookshok.appinstaller` 검증.
+- [ ] **남음 (`D11` 승인 대기 / CI 초록·제출 완료)**: `.github/workflows/release-msix.yml` 실행 `46338106177` 초록 완료(Store MSIX·Direct MSIX 무서명·NSIS `.exe` 무서명·macOS 애드혹 4종 산출물), `https://ink.ssamuniverse.com/code-signing/` 공개 완료(`gh-pages` `62828ed`), `2026-11-30` SignPath Foundation 신청 제출 완료(MSIX+NSIS 병행·단독 승인자 `찰떡쌤`/`djqanrudgns12`, `Form submitted` 확인, 승인 메일 대기). 승인 후 서명된 `.msix`·NSIS `.exe`·`shookshok.appinstaller` 검증 남음.
 - [x] **통과 (`4ce8bf1`)**: `shookshok.appinstaller` XML 템플릿 및 패키지 `Uri` 일치 확인.
 - [ ] **사람 몫 (`D8` · `D9` · `D10`)**: 다른 Windows PC에서 서명 `.msix`/`.appinstaller` 내려받아 설치·SmartScreen 경고 기록, 업그레이드 시 `settings.json` 유지 및 `RegisterApplicationRestart` 자동 재시작 실기 ([human-checklist.md](../plans/2026-11-28/human-checklist.md#묶음-1-windows-서명-순서-엄수--5줄)).
 

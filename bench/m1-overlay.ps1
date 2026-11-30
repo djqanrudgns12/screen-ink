@@ -17,6 +17,31 @@ param(
 )
 
 Add-Type -AssemblyName System.Windows.Forms
+if (-not ('BenchKey.Native' -as [type])) {
+    Add-Type -Namespace BenchKey -Name Native -MemberDefinition @'
+[DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, System.UIntPtr dwExtraInfo);
+'@
+}
+function Send-Hotkey([string]$spec) {
+    $mods = New-Object System.Collections.Generic.List[byte]
+    if ($spec -match '\^|(?i)\bCtrl\+') { $mods.Add(0x11) }
+    if ($spec -match '%|(?i)\bAlt\+')  { $mods.Add(0x12) }
+    $strippedNames = $spec -replace '(?i)(Ctrl|Alt|Shift)\+', ''
+    if ($spec -match '(?i)\bShift\+' -or $strippedNames -match '\+') { $mods.Add(0x10) }
+    $clean = ($strippedNames -replace '[\^%+{}]', '').Trim().ToUpperInvariant()
+    $vk = switch -Regex ($clean) {
+        '^F(\d+)$'    { [byte](0x6F + [int]$Matches[1]) }
+        '^ESC(APE)?$' { [byte]0x1B }
+        '^[0-9A-Z]$'  { [byte][char]$clean }
+        default       { throw "Unsupported hotkey spec: $spec" }
+    }
+    foreach ($m in $mods) { [BenchKey.Native]::keybd_event($m, 0, 0, [UIntPtr]::Zero) }
+    [BenchKey.Native]::keybd_event($vk, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+    [BenchKey.Native]::keybd_event($vk, 0, 2, [UIntPtr]::Zero)
+    for ($k = $mods.Count - 1; $k -ge 0; $k--) { [BenchKey.Native]::keybd_event($mods[$k], 0, 2, [UIntPtr]::Zero) }
+}
+
 $proc = @('Shookshok', 'screen-ink') | ForEach-Object { Get-Process -Name $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
 if (-not $proc) { throw "Shookshok / screen-ink is not running" }
 if (-not $Log) {
@@ -31,9 +56,9 @@ if (-not (Test-Path $Log)) { throw "log not found: $Log" }
 
 $before = (Get-Content $Log -Encoding UTF8 | Measure-Object -Line).Lines
 for ($i = 1; $i -le $Count; $i++) {
-    [System.Windows.Forms.SendKeys]::SendWait($Key)
+    Send-Hotkey $Key
     Start-Sleep -Milliseconds $HoldMs
-    [System.Windows.Forms.SendKeys]::SendWait($Key)
+    Send-Hotkey $Key
     Start-Sleep -Milliseconds $GapMs
     if ($i % 20 -eq 0) { Write-Host "  $i / $Count" }
 }
@@ -71,7 +96,7 @@ if ($Save) {
     $desc = ($screens | ForEach-Object { "$($_.Bounds.Width)x$($_.Bounds.Height)" }) -join ' + '
     $date = Get-Date -Format 'yyyy-MM-dd'
     $out = Join-Path $PSScriptRoot "results\$date-m1-overlay.md"
-    $md = @("# M1 capture entry - $date", "", "- machine: school PC, monitors $desc", "- samples: $($total.Count) / $Count (hold $HoldMs ms, gap $GapMs ms)", "- verdict: $verdict", "", "| metric | n | p50 | p90 | p95 | max |", "|---|---|---|---|---|---|")
+    $md = @("# M1 capture entry - $date", "", "- machine: Windows PC, monitors $desc", "- samples: $($total.Count) / $Count (hold $HoldMs ms, gap $GapMs ms)", "- verdict: $verdict", "", "| metric | n | p50 | p90 | p95 | max |", "|---|---|---|---|---|---|")
     foreach ($r in $rows) { $md += "| $($r.metric) | $($r.n) | $($r.p50) | $($r.p90) | $($r.p95) | $($r.max) |" }
     [IO.File]::WriteAllLines($out, $md, (New-Object System.Text.UTF8Encoding $false))
     Write-Host "saved $out"
