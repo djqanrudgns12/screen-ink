@@ -39,7 +39,12 @@ cat > "$OUT/latest-mac.json" <<EOF
 EOF
 
 echo "올릴 파일:"; ls -la "$OUT"
-if command -v gh >/dev/null 2>&1; then
+if command -v gh >/dev/null 2>&1 && gh release view "$TAG" --repo "$REPO" --json isDraft >/dev/null 2>&1; then
+  # Windows 태그 빌드(release-msix.yml attach-draft)가 먼저 만든 초안에 합류한다. 공개된 릴리스에는 올리지 않는다.
+  [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft)" = "true" ] || { echo "$TAG 은 이미 공개됐어요 — 맥 파일을 올리지 않습니다."; exit 1; }
+  gh release upload "$TAG" --repo "$REPO" --clobber "$OUT"/*
+  echo "기존 초안 $TAG 에 맥 파일을 올렸어요 → release:verify --draft $TAG --require-mac 뒤 게시하세요."
+elif command -v gh >/dev/null 2>&1; then
   gh release create "$TAG" --repo "$REPO" --draft --title "슉쇽 $VERSION" --notes "$(printf '%s\n' "$@")" "$OUT"/*
   echo "초안을 만들었어요 → GitHub에서 확인 뒤 [Publish release]를 누르면 앱들이 하루 안에 받아요."
 else
