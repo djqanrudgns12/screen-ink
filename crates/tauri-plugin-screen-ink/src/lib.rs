@@ -175,6 +175,7 @@ struct CaptureToastState {
     gen: AtomicU64,
     active_id: AtomicU64,
     paused: AtomicBool,
+    save_as_open: AtomicBool,
 }
 
 /// 마지막으로 섬 웹뷰에 보낸 도킹 위치(업데이터 포함 단일 상태).
@@ -522,6 +523,25 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         {
             ink_platform_windows::sound::play_shutter();
         }
+    }
+
+    fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {
+        let app = self.app.clone();
+        let pictures = adapters::pictures_dir(&app);
+        tauri::async_runtime::spawn(async move {
+            let t_ticket = ticket.clone();
+            let res = match tauri::async_runtime::spawn_blocking(move || adapters::run_image_save_blocking(&pictures, &t_ticket)).await {
+                Ok(r) => r,
+                Err(e) => Err(format!("save worker panicked: {e}")),
+            };
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(ink) = h.try_state::<Ink>() {
+                    ink.lock().complete_image_save(ticket, res);
+                }
+            });
+        });
+        true
     }
 }
 
@@ -1053,6 +1073,11 @@ fn hide_capture_toast_at<R: Runtime>(app: &AppHandle<R>, generation: u64, clear_
         if let Some(st) = h.try_state::<CaptureToastState>() {
             if st.gen.load(Ordering::SeqCst) == generation {
                 if let Some(window) = h.get_webview_window(CAPTURE_TOAST) {
+                    let _ = window.set_focusable(false);
+                    #[cfg(target_os = "macos")]
+                    if let Ok(ns) = window.ns_window() {
+                        ink_platform_macos::window::set_panel_key_capable(ns, false);
+                    }
                     hide_island(&window);
                 }
                 if let Some(cid) = clear_id {
@@ -2113,8 +2138,8 @@ fn run_export_blocking(
         }
         ink_app::ExportAction::Save => {
             let saved = match (ticket.save_target.as_ref(), pictures.as_deref()) {
-                (Some(target), Some(pic_dir)) => adapters::encode_png(prep.meta.w, prep.meta.h, &prep.bgra)
-                    .and_then(|bytes| adapters::save_png_bytes(pic_dir, &target.folder, &target.stem, &bytes)),
+                (Some(target), Some(pic_dir)) => adapters::encode_image(prep.meta.w, prep.meta.h, &prep.bgra, &target.opts, true)
+                    .and_then(|enc| adapters::save_image_bytes(pic_dir, &target.folder, &target.stem, enc.format.ext(), target.date_dir.as_deref(), &enc.bytes)),
                 _ => Err("missing save target".into()),
             };
             Ok(PreparedExportOutput::Save { thumb, saved })
@@ -3219,13 +3244,48 @@ fn set_capture_toast_dialog_pause<R: Runtime>(app: &AppHandle<R>, open: bool) {
     let _ = app.emit_to(CAPTURE_TOAST, EVT_CAPTURE_TOAST_DIALOG, serde_json::json!({ "open": open }));
 }
 
-async fn save_last_as<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+async fn save_last_as<R: Runtime>(
+    app: &AppHandle<R>,
+    toast_id: Option<u64>,
+    opts: Option<ink_domain::output::SaveImageOverride>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    use ink_domain::output::ImageFormat;
     use tauri_plugin_dialog::DialogExt;
+    if let Some(st) = app.try_state::<CaptureToastState>() {
+        if st.save_as_open.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return Ok(());
+        }
+    }
+    struct SaveAsGuard<'a, R: Runtime>(&'a AppHandle<R>);
+    impl<R: Runtime> Drop for SaveAsGuard<'_, R> {
+        fn drop(&mut self) {
+            if let Some(st) = self.0.try_state::<CaptureToastState>() {
+                st.save_as_open.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+    let _guard = SaveAsGuard(app);
     set_capture_toast_dialog_pause(app, true);
-    let suggestion = on_main_thread(app, |h| h.state::<Ink>().lock().last_save_suggestion()).await;
-    let res = match suggestion {
-        Ok(Some((folder, file_name))) => {
-            let mut dialog = app.dialog().file().add_filter("PNG", &["png"]).set_file_name(&file_name);
+    let ticket_opt = on_main_thread(app, move |h| h.state::<Ink>().lock().begin_save_last_as(toast_id, opts)).await;
+    let res = match ticket_opt {
+        Ok(Some((ticket, folder, file_name))) => {
+            let mut dialog = app.dialog().file().set_file_name(&file_name);
+            #[cfg(windows)]
+            {
+                let ordered = match ticket.opts.format {
+                    ImageFormat::Png => [("PNG", &["png"][..]), ("JPEG", &["jpg", "jpeg"]), ("WebP", &["webp"])],
+                    ImageFormat::Jpg => [("JPEG", &["jpg", "jpeg"][..]), ("PNG", &["png"]), ("WebP", &["webp"])],
+                    ImageFormat::Webp => [("WebP", &["webp"][..]), ("PNG", &["png"]), ("JPEG", &["jpg", "jpeg"])],
+                };
+                for (label, exts) in ordered {
+                    dialog = dialog.add_filter(label, exts);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                dialog = dialog.add_filter("Image", &["png", "jpg", "jpeg", "webp"]);
+            }
             let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
                 Some(std::path::PathBuf::from(&folder))
             } else {
@@ -3238,7 +3298,16 @@ async fn save_last_as<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                 match picked.into_path() {
                     Ok(p) => {
                         let path = p.to_string_lossy().into_owned();
-                        on_main_thread(app, move |h| h.state::<Ink>().lock().save_last_to_path(&path))
+                        let t_ticket = ticket.clone();
+                        let save_res = match tauri::async_runtime::spawn_blocking(move || {
+                            adapters::run_image_save_to_path_blocking(&path, &t_ticket)
+                        })
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => Err(format!("save-as worker panicked: {e}")),
+                        };
+                        on_main_thread(app, move |h| h.state::<Ink>().lock().complete_image_save(ticket, save_res))
                             .await
                             .map(|_| ())
                     }
@@ -3248,11 +3317,46 @@ async fn save_last_as<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                 Ok(())
             }
         }
-        Ok(None) => on_main_thread(app, |h| h.state::<Ink>().lock().save_last()).await.map(|_| ()),
+        Ok(None) => Ok(()),
         Err(e) => Err(e),
     };
     set_capture_toast_dialog_pause(app, false);
     res
+}
+
+#[tauri::command]
+async fn save_last_with<R: Runtime>(
+    app: AppHandle<R>,
+    toast_id: Option<u64>,
+    opts: Option<ink_domain::output::SaveImageOverride>,
+    save_as: Option<bool>,
+) -> Result<(), String> {
+    if save_as.unwrap_or(false) {
+        return save_last_as(&app, toast_id, opts).await;
+    }
+    let h = app.clone();
+    app.run_on_main_thread(move || {
+        h.state::<Ink>().lock().save_last_for(toast_id, opts);
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_capture_toast_focusable<R: Runtime>(app: AppHandle<R>, focusable: bool) -> Result<(), String> {
+    let h = app.clone();
+    app.run_on_main_thread(move || {
+        if let Some(w) = h.get_webview_window(CAPTURE_TOAST) {
+            #[cfg(target_os = "macos")]
+            if let Ok(ns) = w.ns_window() {
+                ink_platform_macos::window::set_panel_key_capable(ns, focusable);
+            }
+            let _ = w.set_focusable(focusable);
+            if focusable {
+                let _ = w.set_focus();
+            }
+        }
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn take_tray_fallback_window<R: Runtime>(_app: &AppHandle<R>) -> Option<u64> {
@@ -3343,6 +3447,12 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
         "captureToast.hidden" => {
             if let Some(st) = app.try_state::<CaptureToastState>() {
                 if let Some(cid) = id {
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().clear_capture_toast(Some(cid));
+                        }
+                    });
                     if st.active_id.compare_exchange(cid, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                         return Ok(());
                     }
@@ -3365,12 +3475,16 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
         }
         "captureToast.pause" => {
             if let Some(st) = app.try_state::<CaptureToastState>() {
-                st.paused.store(true, Ordering::SeqCst);
+                if id.map_or(true, |cid| st.active_id.load(Ordering::SeqCst) == cid) {
+                    st.paused.store(true, Ordering::SeqCst);
+                }
             }
         }
         "captureToast.resume" => {
             if let Some(st) = app.try_state::<CaptureToastState>() {
-                st.paused.store(false, Ordering::SeqCst);
+                if id.map_or(true, |cid| st.active_id.load(Ordering::SeqCst) == cid) {
+                    st.paused.store(false, Ordering::SeqCst);
+                }
             }
         }
         "folder.open" => {
@@ -3467,13 +3581,13 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
         }
         "capture.saveLast" => {
             let h = app.clone();
-            app.run_on_main_thread(move || h.state::<Ink>().lock().save_last()).map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || h.state::<Ink>().lock().save_last_for(id, None)).map_err(|e| e.to_string())?;
         }
         "capture.copyLast" => {
             let h = app.clone();
             app.run_on_main_thread(move || h.state::<Ink>().lock().copy_last()).map_err(|e| e.to_string())?;
         }
-        "capture.saveLastAs" => save_last_as(&app).await?,
+        "capture.saveLastAs" => save_last_as(&app, id, None).await?,
         "capture.openLastSaved" => {
             let saved_path = on_main_thread(&app, |h| h.state::<Ink>().lock().last_saved_path()).await?;
             if let Some(path) = saved_path {
@@ -4109,7 +4223,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             capture_annotations,
             capture_commit_annotated,
             export_diagnostics,
-            ui_log
+            ui_log,
+            save_last_with,
+            set_capture_toast_focusable
         ])
         .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
         .setup(|app, _api| setup(app))

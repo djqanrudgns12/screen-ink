@@ -19,7 +19,7 @@ fn service(w: &FakeWorld) -> InkService {
 }
 
 fn shot(w: u32, h: u32, v: u8) -> Result<WindowShot, String> {
-    Ok(WindowShot { width: w, height: h, bgra: (0..w * h).flat_map(|_| [v, v, v, 255]).collect(), method: "wgc", corner_radius: 0 })
+    Ok(WindowShot { width: w, height: h, bgra: (0..w * h).flat_map(|_| [v, v, v, 255]).collect(), method: "wgc", corner_radius: 0, effective_scale: None })
 }
 
 fn click(s: &mut InkService, x: i32, y: i32) {

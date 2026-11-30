@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-set-capture-toast-focusable"
+description = "Enables the set_capture_toast_focusable command without any pre-configured scope."
+commands.allow = ["set_capture_toast_focusable"]
+
+[[permission]]
+identifier = "deny-set-capture-toast-focusable"
+description = "Denies the set_capture_toast_focusable command without any pre-configured scope."
+commands.deny = ["set_capture_toast_focusable"]

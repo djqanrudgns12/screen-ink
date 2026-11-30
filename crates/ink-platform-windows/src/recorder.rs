@@ -364,7 +364,7 @@ impl Source {
             }
         };
         let size = item.Size().map_err(hr("Size"))?;
-        let (crop, video) = match crop {
+        let (crop, base_video) = match crop {
             Some(b) => {
                 let x = b.x.clamp(0, size.Width.max(0)) as u32 & !1;
                 let y = b.y.clamp(0, size.Height.max(0)) as u32 & !1;
@@ -375,9 +375,17 @@ impl Source {
             }
             None => (None, recording::even_size(size.Width.max(0) as u32, size.Height.max(0) as u32)),
         };
-        if video.0 < 16 || video.1 < 16 {
+        if base_video.0 < 16 || base_video.1 < 16 {
             return Err("capture area too small".into());
         }
+        let video = if opts.video_size.0 >= 16 && opts.video_size.1 >= 16 {
+            (
+                (opts.video_size.0 & !1).min(base_video.0).max(16),
+                (opts.video_size.1 & !1).min(base_video.1).max(16),
+            )
+        } else {
+            base_video
+        };
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&gpu.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, POOL_FRAMES, size).map_err(hr("FramePool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(hr("Session"))?;
         let _ = session.SetIsBorderRequired(false);
@@ -694,11 +702,12 @@ impl Ring {
     }
 }
 
-/// 프레임 → 링 한 장: 모니터는 상자 자르기, 창은 같은 크기면 복사, 다르면 VideoProcessor로 줄여 가운데(검은 바탕).
+/// 프레임 → 링 한 장: 1:1 크기면 복사, 다르면 VideoProcessor(또는 CPU 영역 평균 폴백)로 줄여 가운데(검은 바탕).
 #[derive(Default)]
 struct Fitter {
     scaler: Option<Scaler>,
-    /// VideoProcessor가 안 되면(드라이버) 왼쪽 위 자르기로 — 한 번만 알린다
+    staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
+    /// VideoProcessor가 안 되면(드라이버) CPU 영역 축소로 — 한 번만 알린다
     no_scaler: bool,
 }
 
@@ -710,36 +719,119 @@ impl Fitter {
         // SAFETY: 출력 구조체 하나.
         unsafe { src.GetDesc(&mut sd) };
         let (cw, ch) = (content.0.min(sd.Width), content.1.min(sd.Height));
+        let (sx, sy, sw, sh) = match crop {
+            Some((x, y, w, h)) => (
+                x.min(sd.Width),
+                y.min(sd.Height),
+                w.min(sd.Width.saturating_sub(x)),
+                h.min(sd.Height.saturating_sub(y)),
+            ),
+            None => (0, 0, cw, ch),
+        };
+        if sw == 0 || sh == 0 {
+            return;
+        }
         let dst = &ring.tex[slot];
         let boxed = |x: u32, y: u32, w: u32, h: u32| D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
         // SAFETY: 두 텍스처 모두 같은 장치·같은 형식, 상자는 원본 안으로 가뒀다.
         unsafe {
-            if let Some((x, y, w, h)) = crop {
-                let w = w.min(sd.Width.saturating_sub(x)).min(vw);
-                let h = h.min(sd.Height.saturating_sub(y)).min(vh);
-                gpu.context.CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, Some(&boxed(x, y, w, h)));
+            // 짝수로 내린 1 px 차이 이하일 때만 직행 복사(`B-01`: maxResolution 축소는 반드시 스케일러 경유).
+            if sw >= vw && sh >= vh && sw - vw <= 1 && sh - vh <= 1 {
+                gpu.context.CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, Some(&boxed(sx, sy, vw, vh)));
                 return;
             }
-            // 짝수로 내린 1 px 차이는 그냥 자른다
-            if cw >= vw && ch >= vh && cw - vw <= 1 && ch - vh <= 1 {
-                gpu.context.CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, Some(&boxed(0, 0, vw, vh)));
+            let fit = recording::fit_inside(sw, sh, vw, vh);
+            if fit.w <= 0 || fit.h <= 0 {
                 return;
             }
-            let fit = recording::fit_inside(cw, ch, vw, vh);
-            gpu.context.ClearRenderTargetView(&ring.rtv[slot], &[0.0, 0.0, 0.0, 1.0]);
             if !self.no_scaler {
-                let ok = self.scaler_for(gpu, (cw, ch), (vw, vh), fps).and_then(|s| s.blt(src, (cw, ch), dst, fit));
+                let scaler_ready = self.scaler_for(gpu, (sd.Width, sd.Height), (vw, vh), fps);
+                if scaler_ready.is_ok() {
+                    gpu.context.ClearRenderTargetView(&ring.rtv[slot], &[0.0, 0.0, 0.0, 1.0]);
+                }
+                let ok = scaler_ready.and_then(|s| s.blt(src, (sx, sy, sw, sh), dst, fit));
                 match ok {
                     Ok(()) => return,
                     Err(e) => {
-                        log::info!("video processor unavailable ({e}), cropping instead");
+                        log::info!("video processor unavailable ({e}), using CPU downscale fallback");
                         self.no_scaler = true;
                     }
                 }
             }
-            let (w, h) = (cw.min(vw), ch.min(vh));
-            let (dx, dy) = ((vw - w) / 2, (vh - h) / 2);
-            gpu.context.CopySubresourceRegion(dst, 0, dx, dy, 0, src, 0, Some(&boxed(0, 0, w, h)));
+            self.cpu_downscale_copy(gpu, src, &sd, (sx, sy, sw, sh), dst, &ring.rtv[slot], fit);
+        }
+    }
+
+    /// GPU VideoProcessor 폴백: 좌상단만 자르지 않고 전체 선택 범위를 CPU 영역 평균으로 축소한다(`B-01`).
+    #[allow(clippy::too_many_arguments)]
+    fn cpu_downscale_copy(
+        &mut self,
+        gpu: &Gpu,
+        src: &ID3D11Texture2D,
+        sd: &D3D11_TEXTURE2D_DESC,
+        src_rect: (u32, u32, u32, u32),
+        dst: &ID3D11Texture2D,
+        rtv: &ID3D11RenderTargetView,
+        fit: ink_domain::geometry::PhysRect,
+    ) {
+        let (sx, sy, sw, sh) = src_rect;
+        let need_new = self.staging.as_ref().map_or(true, |(_, w, h, fmt)| *w != sw || *h != sh || *fmt != sd.Format);
+        if need_new {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: sw,
+                Height: sh,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: sd.Format,
+                SampleDesc: sd.SampleDesc,
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            if let Err(e) = unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut tex)) } {
+                log::warn!("recorder staging CreateTexture2D failed: {e}");
+                return;
+            }
+            let Some(tex) = tex else { return };
+            self.staging = Some((tex, sw, sh, sd.Format));
+        }
+        let Some((staging, _, _, _)) = self.staging.as_ref() else { return };
+        let src_box = D3D11_BOX { left: sx, top: sy, front: 0, right: sx + sw, bottom: sy + sh, back: 1 };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: staging 크기는 (sw, sh)로 src_box와 정확히 같고, Map/Unmap은 같은 함수 안에서 짝을 이룬다.
+        // 마지막 행은 row_pitch 패딩 없이 sw*4만 유효할 수 있으므로 (sh-1)*row_pitch + sw*4까지만 참조한다.
+        unsafe {
+            gpu.context.CopySubresourceRegion(staging, 0, 0, 0, 0, src, 0, Some(&src_box));
+            if let Err(e) = gpu.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) {
+                log::warn!("recorder staging Map failed: {e}");
+                return;
+            }
+            let row_pitch = mapped.RowPitch as usize;
+            let total = row_pitch
+                .saturating_mul((sh as usize).saturating_sub(1))
+                .saturating_add((sw as usize).saturating_mul(4));
+            let slice = if mapped.pData.is_null() || total == 0 {
+                Vec::new()
+            } else {
+                let raw = std::slice::from_raw_parts(mapped.pData as *const u8, total);
+                ink_domain::image::downscale_opaque_bgra(sw, sh, mapped.RowPitch, raw, (0, 0, sw, sh), fit.w as u32, fit.h as u32)
+            };
+            gpu.context.Unmap(staging, 0);
+            if slice.is_empty() {
+                return;
+            }
+            gpu.context.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 1.0]);
+            let dst_box = D3D11_BOX {
+                left: fit.x as u32,
+                top: fit.y as u32,
+                front: 0,
+                right: (fit.x + fit.w) as u32,
+                bottom: (fit.y + fit.h) as u32,
+                back: 1,
+            };
+            gpu.context.UpdateSubresource(dst, 0, Some(&dst_box), slice.as_ptr() as *const c_void, fit.w as u32 * 4, 0);
         }
     }
 
@@ -784,7 +876,7 @@ impl Scaler {
         }
     }
 
-    fn blt(&self, src: &ID3D11Texture2D, content: (u32, u32), dst: &ID3D11Texture2D, fit: ink_domain::geometry::PhysRect) -> Result<(), String> {
+    fn blt(&self, src: &ID3D11Texture2D, src_box: (u32, u32, u32, u32), dst: &ID3D11Texture2D, fit: ink_domain::geometry::PhysRect) -> Result<(), String> {
         let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -794,7 +886,12 @@ impl Scaler {
             ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
             Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 } },
         };
-        let src_rect = RECT { left: 0, top: 0, right: content.0 as i32, bottom: content.1 as i32 };
+        let src_rect = RECT {
+            left: src_box.0 as i32,
+            top: src_box.1 as i32,
+            right: (src_box.0 + src_box.2) as i32,
+            bottom: (src_box.1 + src_box.3) as i32,
+        };
         let dst_rect = RECT { left: fit.x, top: fit.y, right: fit.x + fit.w, bottom: fit.y + fit.h };
         let out_rect = RECT { left: 0, top: 0, right: self.output.0 as i32, bottom: self.output.1 as i32 };
         // SAFETY: 보기는 이 호출 안에서만 쓰고, 처리기·장치·텍스처는 모두 같은 장치 것이다.
@@ -973,7 +1070,8 @@ pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
 fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let dir_s = dir.to_string_lossy();
-    let stem = naming::fit_path(&dir_s, stem, "mp4");
+    let stem = naming::fit_path_checked(&dir_s, stem, "mp4")
+        .ok_or_else(|| std::io::Error::other("path too long"))?;
     let name = naming::unique_file_name(&stem, "mp4", |n| dir.join(n).exists());
     let dest = dir.join(name);
     if std::fs::rename(temp, &dest).is_ok() {
@@ -1000,8 +1098,9 @@ pub fn keep_file(temp: &Path, folder: &str, stem: &str, default_folder: &Path) -
         }
         None => (move_into(temp, default_folder, stem).map_err(|e| e.to_string())?, true),
     };
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back })
+    Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back, bytes })
 }
 
 /// 그 폴더(없으면 있는 조상)의 남은 바이트.
@@ -1116,6 +1215,7 @@ mod tests {
             .start(RecStartOpts {
                 target: RecTarget::Window { handle: trial.1 as usize as u64, rect },
                 temp_path: trial.0.clone(),
+                video_size: (320, 180),
                 fps: 30,
                 bitrate: 1_000_000,
                 mic_device: Some(device_id.into()),
@@ -1269,6 +1369,7 @@ mod tests {
         let opts = RecStartOpts {
             target: RecTarget::Monitor { monitor_id: 0, rect },
             temp_path: out_dir().join("temp").join("rec-1.mp4"),
+            video_size: ((rect.w as u32) & !1, (rect.h as u32) & !1),
             fps: 30,
             bitrate: recording::bitrate(rect.w as u32, rect.h as u32, 30),
             mic_device: None,

@@ -33,6 +33,8 @@ const COMMANDS: &[&str] = &[
     "capture_commit_annotated",
     "export_diagnostics",
     "ui_log",
+    "save_last_with",
+    "set_capture_toast_focusable",
 ];
 
 fn main() {

@@ -154,10 +154,10 @@ impl InkService {
     pub(crate) fn shoot_window_with(&mut self, w: WindowInfo, save: bool, quick_policy: bool, source: CaptureToastSource) {
         let t = Instant::now();
         match self.grab_window(&w) {
-            Ok((cw, ch, px, method)) => {
+            Ok(grab) => {
                 // 진단: 방식·크기·시간만(창 제목 없음, R-LOG-1)
-                log::info!("window shot {method} {cw}x{ch} in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
-                self.deliver_window(&w, cw, ch, px, method, save, quick_policy, source);
+                log::info!("window shot {} {}x{} in {:.0} ms", grab.method, grab.w, grab.h, t.elapsed().as_secs_f64() * 1000.0);
+                self.deliver_window(&w, grab.w, grab.h, grab.bgra, grab.method, grab.has_alpha, grab.effective_scale, save, quick_policy, source);
             }
             Err(GrabError::NoScreenPermission) => {
                 log::warn!("window shot failed: screen recording permission missing");
@@ -173,17 +173,37 @@ impl InkService {
             }
         }
     }
+}
 
+/// `grab_window` 반환 payload(`clippy::type_complexity` 회피).
+struct GrabbedWindow {
+    w: u32,
+    h: u32,
+    bgra: Vec<u8>,
+    method: &'static str,
+    has_alpha: bool,
+    effective_scale: Option<f64>,
+}
+
+impl InkService {
     /// WGC → 정지 스냅숏(F2) 또는 지금 화면(Shift+F2) 자르기.
-    fn grab_window(&mut self, w: &WindowInfo) -> Result<(u32, u32, Vec<u8>, &'static str), GrabError> {
+    fn grab_window(&mut self, w: &WindowInfo) -> Result<GrabbedWindow, GrabError> {
         match self.ports.screen.capture_window(w.handle, w.rect) {
             Ok(mut s) if s.width > 0 && s.height > 0 && image::blankness(&s.bgra) == Blankness::Content => {
                 // 사용자 결정: 귀만 투명 — 창 안 반투명(아크릴 등)은 불투명으로, 둥근 모서리 바깥만 알파 0
                 image::make_opaque(&mut s.bgra);
-                if s.corner_radius > 0 {
+                let has_alpha = s.corner_radius > 0;
+                if has_alpha {
                     image::mask_round_corners(&mut s.bgra, s.width, s.height, s.corner_radius);
                 }
-                return Ok((s.width, s.height, s.bgra, s.method));
+                return Ok(GrabbedWindow {
+                    w: s.width,
+                    h: s.height,
+                    bgra: s.bgra,
+                    method: s.method,
+                    has_alpha,
+                    effective_scale: s.effective_scale,
+                });
             }
             Err(e) if e.starts_with(WINDOW_PROTECTED) => return Err(GrabError::ProtectedOrBlank),
             Err(e) if e.starts_with(NO_SCREEN_PERMISSION) && self.cap.frames.is_empty() => return Err(GrabError::NoScreenPermission),
@@ -213,14 +233,33 @@ impl InkService {
             self.ports.screen.clear_cached_frames();
         }
         match windowshot::after_fallback(image::blankness(&px)) {
-            ShotNext::Use => Ok((cw, ch, px, "snapshot")),
+            ShotNext::Use => Ok(GrabbedWindow {
+                w: cw,
+                h: ch,
+                bgra: px,
+                method: "snapshot",
+                has_alpha: false,
+                effective_scale: None,
+            }),
             _ => Err(GrabError::ProtectedOrBlank),
         }
     }
 
     /// F1 확정과 같은 결과 길(R-OUT): 화면을 먼저 돌려주고 → 클립보드·저장 → 우측 하단 완료 프리뷰 카드.
     #[allow(clippy::too_many_arguments)]
-    fn deliver_window(&mut self, w: &WindowInfo, cw: u32, ch: u32, px: Vec<u8>, method: &str, save: bool, quick_policy: bool, source: CaptureToastSource) {
+    fn deliver_window(
+        &mut self,
+        w: &WindowInfo,
+        cw: u32,
+        ch: u32,
+        px: Vec<u8>,
+        method: &str,
+        has_alpha: bool,
+        eff_scale: Option<f64>,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+    ) {
         let app = Some(w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty());
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
         let layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
@@ -244,7 +283,20 @@ impl InkService {
             self.remember_range(w.rect);
         }
         let target_folder = self.resolve_capture_folder(quick_policy);
+        let (mut source_scale, mut scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(w.rect, &layout);
+        if let Some(es) = eff_scale {
+            if es.is_finite() && es > 0.0 {
+                source_scale = es;
+                scale_known = true;
+            }
+        } else if method != "snapshot" && scale_known && !spans_mixed_dpi {
+            let ratio = cw as f64 / w.rect.w.max(1) as f64;
+            source_scale = (source_scale * ratio).max(0.1);
+        }
+        self.cap.capture_seq += 1;
+        let cap_id = self.cap.capture_seq;
         let mut capture = LastCapture {
+            id: cap_id,
             w: cw,
             h: ch,
             bgra: Arc::new(px),
@@ -254,10 +306,16 @@ impl InkService {
             target_folder,
             saved_path: None,
             saved_name: None,
+            saved_bytes: None,
+            saved_format: None,
             thumb_url: None,
             copied: false,
             occluded_included: method != "snapshot",
             monitor_id,
+            has_alpha,
+            source_scale,
+            scale_known,
+            spans_mixed_dpi,
         };
         let recent_thumb = self.remember_capture(&capture);
         let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
@@ -283,7 +341,12 @@ impl InkService {
         let mut copied = false;
         if do_copy {
             let Some(last) = self.cap.last.clone() else { return };
-            match self.ports.clipboard.set_image(last.w, last.h, &last.bgra) {
+            let copy_res = if last.has_alpha {
+                self.ports.clipboard.set_image_preserving_alpha(last.w, last.h, &last.bgra)
+            } else {
+                self.ports.clipboard.set_image(last.w, last.h, &last.bgra)
+            };
+            match copy_res {
                 Ok(()) => {
                     copied = true;
                     if let Some(cur) = self.cap.last.as_mut() {
@@ -299,22 +362,34 @@ impl InkService {
         }
         if do_save {
             let Some(last) = self.cap.last.clone() else { return };
-            match self.save_image_to_folder(&last, &last.target_folder) {
-                Ok(saved) => {
-                    if let Some(cur) = self.cap.last.as_mut() {
-                        cur.saved_path = Some(saved.path.clone());
-                        cur.saved_name = Some(saved.name.clone());
-                    }
-                    let snapshot = self.cap.last.clone().unwrap_or(last);
-                    let kind = if copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
-                    let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, false, can_draw);
-                    self.emit_capture_toast(ev);
-                }
-                Err(e) => {
-                    log::warn!("save failed: {e}");
-                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
-                }
-            }
+            let target = self.next_save_target_in(&last.target_folder, last.app.clone());
+            let opts = self.current_save_opts(&last, None);
+            self.cap.save_req_seq += 1;
+            let ticket = crate::capture::ImageSaveTicket {
+                req_seq: self.cap.save_req_seq,
+                capture_id: last.id,
+                pin_id: None,
+                kind: crate::capture::SaveTicketKind::InitialCapture,
+                folder: target.folder,
+                stem: target.stem,
+                date_dir: target.date_dir,
+                w: last.w,
+                h: last.h,
+                bgra: last.bgra.clone(),
+                app: last.app.clone(),
+                hex: last.hex.clone(),
+                thumb_url: last.thumb_url.clone(),
+                occluded_included: last.occluded_included,
+                monitor_id: last.monitor_id,
+                opts,
+                source: last.source,
+                target_folder: last.target_folder.clone(),
+                can_draw,
+                copied,
+                is_toast_trigger: false,
+                expected_toast_id: None,
+            };
+            self.dispatch_image_save(ticket);
             return;
         }
         let Some(last) = self.cap.last.clone() else { return };

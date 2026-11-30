@@ -160,15 +160,17 @@ impl DrawExported {
     }
 }
 
-/// 판서 저장 대상(메인 스레드에서 이름·순번을 예약해 작업 스레드에 넘긴다).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 판서 저장 대상(메인 스레드에서 이름·순번·출력 옵션을 예약해 작업 스레드에 넘긴다).
+#[derive(Clone, Debug, PartialEq)]
 pub struct DrawSaveTarget {
     pub folder: String,
     pub stem: String,
+    pub opts: ink_domain::output::SaveImageOpts,
+    pub date_dir: Option<String>,
 }
 
 /// 판서 내보내기 예약표 — 1차 검증과 순번(`seq`)·저장 대상만 담는다.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DrawExportTicket {
     pub session: u64,
     pub seq: u64,
@@ -1026,7 +1028,13 @@ impl InkService {
         if meta.action == ExportAction::Copy {
             self.draw.latest_copy_seq = seq;
         }
-        let save_target = (meta.action == ExportAction::Save).then(|| self.next_save_target(None));
+        let save_target = (meta.action == ExportAction::Save).then(|| {
+            let mut t = self.next_save_target(None);
+            let scale = self.draw.session.as_ref().map(|d| d.monitor.scale).unwrap_or(1.0);
+            t.opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
+            t.date_dir = self.current_date_dir();
+            t
+        });
         Ok(DrawExportTicket { session, seq, meta, save_target })
     }
 
@@ -1115,7 +1123,15 @@ impl InkService {
                 let Some(target) = ticket.save_target.as_ref() else {
                     return DrawExported::fail("save failed");
                 };
-                let res = self.ports.files.save_png(&target.folder, &target.stem, prepared.meta.w, prepared.meta.h, &prepared.bgra);
+                let res = self.ports.files.save_image(
+                    &target.folder,
+                    &target.stem,
+                    prepared.meta.w,
+                    prepared.meta.h,
+                    &prepared.bgra,
+                    &target.opts,
+                    target.date_dir.as_deref(),
+                );
                 self.complete_draw_export_save(ticket, thumb, res)
             }
         }

@@ -158,7 +158,7 @@ pub fn shoot(window: u64, bounds: PhysRect) -> Result<WindowShot, String> {
         ShotNext::Use => {
             let corner_radius = corner_radius_from_alpha(&raw.bgra, raw.w, raw.h);
             log::debug!("window shot corner radius {corner_radius} px");
-            Ok(WindowShot { width: raw.w, height: raw.h, bgra: raw.bgra, method: "sck", corner_radius })
+            Ok(WindowShot { width: raw.w, height: raw.h, bgra: raw.bgra, method: "sck", corner_radius, effective_scale: None })
         }
         _ if b == Blankness::Unpainted => Err("window capture empty".into()),
         _ => Err("window capture black".into()),

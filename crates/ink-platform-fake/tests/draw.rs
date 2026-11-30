@@ -367,7 +367,7 @@ fn 내보내기_분리경로는_검증_순서_결과바이트를_보장한다() 
     let late_save = s.complete_draw_export_save(
         &t_save,
         (p_save.thumb_w, p_save.thumb_h, p_save.thumb_bgra),
-        Ok(SavedFile { name: "late.png".into(), path: "late.png".into(), fell_back: false }),
+        Ok(SavedFile { name: "late.png".into(), path: "late.png".into(), fell_back: false, bytes: 0 }),
     );
     assert!(late_save.ok, "닫힌 뒤 끝난 저장도 결과를 알린다");
     assert_eq!(w.last_island().unwrap().kind, IslandKind::Result);

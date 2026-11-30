@@ -235,10 +235,19 @@ impl InkService {
         self.clear_discarded_capture();
         self.rec.pending_resume_island = None;
         let fps = self.settings.get("record.fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
+        let rec_quality = ink_domain::output::RecordQuality::from_str_lossy(self.settings.str("record.quality")).unwrap_or_default();
+        let rec_max_res = ink_domain::output::RecordMaxResolution::from_str_lossy(self.settings.str("record.maxResolution")).unwrap_or_default();
         let r = target.rect();
-        let (w, h) = recording::even_size(r.w.max(0) as u32, r.h.max(0) as u32);
+        let (src_w, src_h) = recording::even_size(r.w.max(0) as u32, r.h.max(0) as u32);
+        let (w, h) = match recording::fit_max_resolution(src_w, src_h, rec_max_res) {
+            Ok(sz) => sz,
+            Err(_) => {
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
+                return;
+            }
+        };
         let folder = self.settings.str("output.folder").to_string();
-        let warn = recording::space_warning(self.rec.recorder.free_bytes(&folder), w, h, fps);
+        let warn = recording::space_warning_for(self.rec.recorder.free_bytes(&folder), w, h, fps, rec_quality);
         let Some(dir) = self.rec.recorder.temp_dir() else {
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.unsupported")));
             return;
@@ -260,8 +269,9 @@ impl InkService {
         let opts = RecStartOpts {
             target: target.clone(),
             temp_path: temp.clone(),
+            video_size: (w, h),
             fps,
-            bitrate: recording::bitrate(w, h, fps),
+            bitrate: recording::bitrate_for(w, h, fps, rec_quality),
             mic_device: mic_on.then(|| self.settings.str("record.micDevice").to_string()),
             capture_cursor: self.settings.bool("record.cursor"),
         };

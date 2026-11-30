@@ -199,7 +199,7 @@ fn shoot(p: Prepared) -> Result<WindowShot, String> {
     log::debug!("wgc window first frame {:.1} ms, {:?}, affinity {affinity}", waited.as_secs_f64() * 1000.0, kind);
     match (windowshot::after_primary(kind, affinity), pixels) {
         (ShotNext::Protected, _) => Err(format!("{WINDOW_PROTECTED}: display affinity {affinity}")),
-        (_, Some((w, hgt, bgra))) => Ok(WindowShot { width: w, height: hgt, bgra, method: "wgc", corner_radius: corner_radius(h) }),
+        (_, Some((w, hgt, bgra))) => Ok(WindowShot { width: w, height: hgt, bgra, method: "wgc", corner_radius: corner_radius(h), effective_scale: None }),
         (_, None) => Err(format!("no first frame in {FIRST_FRAME_MS} ms")),
     }
 }

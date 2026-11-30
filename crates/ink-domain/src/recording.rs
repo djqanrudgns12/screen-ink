@@ -101,28 +101,71 @@ pub fn even_size(w: u32, h: u32) -> (u32, u32) {
     ((w & !1).max(MIN_SIDE as u32), (h & !1).max(MIN_SIDE as u32))
 }
 
+/// `record.maxResolution`에 맞게 종횡비 유지 + 세로 회전 + 짝수 정렬 다운스케일 크기를 산출한다(`B-12`).
+/// 확대는 하지 않으며, 정렬 후 어느 한 변이라도 16px 미만이면 비율 왜곡 방지를 위해 오류를 반환한다.
+pub fn fit_max_resolution(w: u32, h: u32, max_res: crate::output::RecordMaxResolution) -> Result<(u32, u32), &'static str> {
+    let ew = w & !1;
+    let eh = h & !1;
+    if ew < MIN_SIDE as u32 || eh < MIN_SIDE as u32 {
+        return Err("capture area too small");
+    }
+    let Some((cap_w, cap_h)) = max_res.bounds() else {
+        return Ok((ew, eh));
+    };
+    let (bw, bh) = if eh > ew { (cap_h, cap_w) } else { (cap_w, cap_h) };
+    let scale = (bw as f64 / ew as f64).min(bh as f64 / eh as f64).min(1.0);
+    if scale >= 1.0 - 1e-9 {
+        return Ok((ew, eh));
+    }
+    let nw = ((ew as f64 * scale).round() as u32) & !1;
+    let nh = ((eh as f64 * scale).round() as u32) & !1;
+    if nw < MIN_SIDE as u32 || nh < MIN_SIDE as u32 {
+        return Err("scaled recording area too small");
+    }
+    Ok((nw, nh))
+}
+
+/// 화질 단계(`RecordQuality`)별 목표 비트레이트(bps), 1~16 Mbps 클램프.
+pub fn bitrate_for(w: u32, h: u32, fps: u32, quality: crate::output::RecordQuality) -> u32 {
+    let bits = w as f64 * h as f64 * fps.max(1) as f64 * quality.bpp_factor();
+    bits.clamp(1_000_000.0, 16_000_000.0) as u32
+}
+
 /// 목표 비트레이트(bps): 화소 × 초당 장면 × 0.08 비트(1080p30 ≈ 5 Mbps), 1~16 Mbps.
 pub fn bitrate(w: u32, h: u32, fps: u32) -> u32 {
-    let bits = w as f64 * h as f64 * fps.max(1) as f64 * 0.08;
-    bits.clamp(1_000_000.0, 16_000_000.0) as u32
+    bitrate_for(w, h, fps, crate::output::RecordQuality::Standard)
+}
+
+/// 분당 예상 바이트(화질 프리셋 기준).
+pub fn bytes_per_minute_for(w: u32, h: u32, fps: u32, quality: crate::output::RecordQuality) -> u64 {
+    bitrate_for(w, h, fps, quality) as u64 * 60 / 8
 }
 
 /// 분당 예상 바이트(목표 비트레이트 기준 — 첫 실측으로 바꿀 추정, 02 §5).
 pub fn bytes_per_minute(w: u32, h: u32, fps: u32) -> u64 {
-    bitrate(w, h, fps) as u64 * 60 / 8
+    bytes_per_minute_for(w, h, fps, crate::output::RecordQuality::Standard)
+}
+
+/// 남은 공간으로 녹화할 수 있는 분(내림, 화질 프리셋 기준).
+pub fn minutes_left_for(free_bytes: u64, w: u32, h: u32, fps: u32, quality: crate::output::RecordQuality) -> u64 {
+    free_bytes / bytes_per_minute_for(w, h, fps, quality).max(1)
 }
 
 /// 남은 공간으로 녹화할 수 있는 분(내림).
 pub fn minutes_left(free_bytes: u64, w: u32, h: u32, fps: u32) -> u64 {
-    free_bytes / bytes_per_minute(w, h, fps).max(1)
+    minutes_left_for(free_bytes, w, h, fps, crate::output::RecordQuality::Standard)
 }
 
 /// 시작 전 확인(02 §5): 10분을 못 채우면 그 분 수 — 말풍선 후 그대로 시작한다.
 pub const WARN_MINUTES: u64 = 10;
 
-pub fn space_warning(free_bytes: Option<u64>, w: u32, h: u32, fps: u32) -> Option<u64> {
-    let m = minutes_left(free_bytes?, w, h, fps);
+pub fn space_warning_for(free_bytes: Option<u64>, w: u32, h: u32, fps: u32, quality: crate::output::RecordQuality) -> Option<u64> {
+    let m = minutes_left_for(free_bytes?, w, h, fps, quality);
     (m < WARN_MINUTES).then_some(m)
+}
+
+pub fn space_warning(free_bytes: Option<u64>, w: u32, h: u32, fps: u32) -> Option<u64> {
+    space_warning_for(free_bytes, w, h, fps, crate::output::RecordQuality::Standard)
 }
 
 /// 임시 파일 이름(`%TEMP%\shookshok\rec-<id>.mp4`).
@@ -344,5 +387,27 @@ mod tests {
         assert_eq!(size_label(4_404_019), "4.2 MB");
         assert_eq!(size_label(18 * 1_048_576 + 300_000), "18 MB");
         assert_eq!(size_label(1_395_864_371), "1.3 GB");
+    }
+
+    #[test]
+    fn 녹화_화질_프리셋과_최대해상도_세로_울트라와이드_가드() {
+        use crate::output::{RecordMaxResolution as R, RecordQuality as Q};
+        assert_eq!(bitrate_for(1920, 1080, 30, Q::High), 7_464_960);
+        assert_eq!(bitrate_for(1920, 1080, 30, Q::Standard), 4_976_640);
+        assert_eq!(bitrate_for(1920, 1080, 30, Q::Compact), 3_110_400);
+
+        // 4K → 1080p / 720p
+        assert_eq!(fit_max_resolution(3840, 2160, R::P1080), Ok((1920, 1080)));
+        assert_eq!(fit_max_resolution(3840, 2160, R::P720), Ok((1280, 720)));
+        // 세로 영상(9:16): 경계 상자 회전으로 1080x1920 유지(607x1080 축소·홀수 방지)
+        assert_eq!(fit_max_resolution(1080, 1920, R::P1080), Ok((1080, 1920)));
+        assert_eq!(fit_max_resolution(1080, 1920, R::P720), Ok((720, 1280)));
+        // 21:9 울트라와이드
+        assert_eq!(fit_max_resolution(3440, 1440, R::P1080), Ok((1920, 804)));
+        // 작은 입력(< 540x960) 확대 금지
+        assert_eq!(fit_max_resolution(400, 300, R::P1080), Ok((400, 300)));
+        // 극소·극단 비율 < 16px는 왜곡 없이 오류 반환
+        assert!(fit_max_resolution(12, 12, R::P1080).is_err());
+        assert!(fit_max_resolution(3840, 20, R::P720).is_err());
     }
 }

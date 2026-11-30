@@ -146,6 +146,11 @@
  *
  * @typedef {{x: number, y: number, w: number, h: number}} PhysRect  물리 px, 가상 화면 좌표
  *
+ * @typedef {Object} SaveImageOverride  일회성(토스트/툴바) 이미지 저장 포맷·화질·배율 지정
+ * @property {'png'|'jpg'|'webp'} [format]
+ * @property {'sharp'|'balanced'|'compact'} [quality]
+ * @property {'native'|'logical1x'} [scaleMode]
+ *
  * @typedef {Object} CaptureToastEvent  우측 하단 캡처 완료 프리뷰 카드(시안 C 최종)
  * @property {number} id
  * @property {'copy'|'save'|'both'} kind
@@ -156,6 +161,11 @@
  * @property {string} [hex]
  * @property {string} [savedPath]
  * @property {string} [savedName]
+ * @property {number} [savedBytes]
+ * @property {'png'|'jpg'|'webp'} [format]
+ * @property {'sharp'|'balanced'|'compact'} [quality]
+ * @property {'native'|'logical1x'} [scaleMode]
+ * @property {boolean} [canScale1x]
  * @property {string} targetFolder
  * @property {boolean} fellBackPictures
  * @property {boolean} occludedIncluded
@@ -265,6 +275,7 @@
  *   | {type:'syncMetrics', session:number, monitorId:number, summary: any}
  *   | {type:'key', key:string, code:string, ctrl:boolean, shift:boolean, alt:boolean, meta?:boolean}
  *   | {type:'command', name:'copy'|'save'|'quickSave'|'cancel'}
+ *   | {type:'saveWith', opts: SaveImageOverride}
  *   | {type:'annotTool', tool:string|null}
  *   | {type:'annotHistory', dir:'undo'|'redo'}
  *   | {type:'annotHistorySync', monitorId:number, undoDepth:number, redoDepth:number}} CaptureInput
@@ -415,6 +426,8 @@
  * @property {(bytes: Uint8Array, name: string) => Promise<boolean>} [savePdf]  화면이 만든 PDF(내 단축키 한 장)를 저장 대화상자로 저장 — 저장하면 true, 취소 false(R2-PDF). 없는 클라이언트는 Blob 내려받기로 대신
  * @property {(active: boolean) => Promise<void>} [shortcutCapture]  설정 › 단축키 녹화 칸이 키를 받는 동안 전역 키를 조용히 푼다(true)·다시 등록(false). 없는 클라이언트는 그냥 건너뛴다(R2-KEY-REC)
  * @property {(action: InkAction, id?: number) => Promise<void>} run
+ * @property {(toastId?: number | null, opts?: SaveImageOverride | null, saveAs?: boolean) => Promise<void>} [saveLastWith]  최근 캡처(또는 해당 토스트) 일회성 포맷·화질·배율 지정 저장(`saveAs`면 다른 이름으로 저장)
+ * @property {(focusable: boolean) => Promise<void>} [setCaptureToastFocusable]  우측 하단 토스트 창 포커스 가능 여부 전환(옵션 패널 키보드 접근)
  * @property {(bounds: {x: number, y: number, width: number, height: number} | null) => Promise<void>} [reportIslandBounds]  섬 전용 창 안의 본체 위치·숨김
  * @property {(bounds: {x: number, y: number, width: number, height: number} | null) => Promise<void>} [reportCaptureToastBounds]  우측 하단 프리뷰 카드 창 안 본체 위치·숨김
  * @property {() => Promise<ImportPick>} previewImport   가져오기: 파일 고르기 + 바뀌는 항목(저장 안 함)

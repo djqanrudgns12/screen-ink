@@ -15,6 +15,9 @@ test('renders filename preview with date tokens and sequence', () => {
   const date = new Date(2026, 10, 25, 9, 5, 3);
   assert.equal(renderFilenamePreview('수업_{yyyy}{MM}{dd}_{n}', date, 1), '수업_20261125_001.png');
   assert.equal(renderFilenamePreview('{HH}{mm}{ss}_{n}', date, 12), '090503_012.png');
+  assert.equal(renderFilenamePreview('수업_{n}', date, 2, 'jpg'), '수업_002.jpg');
+  assert.equal(renderFilenamePreview('수업_{n}', date, 3, 'webp'), '수업_003.webp');
+  assert.equal(renderFilenamePreview('수업_{n}', date, 4, 'unknown'), '수업_004.png');
 });
 
 test('shortens long folder paths from the front', () => {

@@ -335,6 +335,9 @@ pub struct Inbox {
     pub capture_toasts: Vec<Option<ink_app::CaptureToastEvent>>,
     /// 찰칵 소리 재생 호출 횟수
     pub shutter_sounds: usize,
+    /// 비동기 이미지 저장 지연 시험 모드(`true`면 `deferred_image_saves`에 티켓만 적재)
+    pub defer_image_saves: bool,
+    pub deferred_image_saves: Vec<ink_app::ImageSaveTicket>,
 }
 
 #[derive(Clone, Default)]
@@ -380,6 +383,15 @@ impl Notifier for RecordingNotifier {
     fn play_shutter_sound(&self) {
         self.0.lock().unwrap().shutter_sounds += 1;
     }
+
+    fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {
+        let mut g = self.0.lock().unwrap();
+        if g.defer_image_saves {
+            g.deferred_image_saves.push(ticket);
+            return true;
+        }
+        false
+    }
 }
 
 /// UIA 색인 흉내: 창 → 요소들. 부탁받은 창을 기록한다.
@@ -419,6 +431,10 @@ pub struct Desk {
     pub images: Vec<(u32, u32)>,
     pub texts: Vec<String>,
     pub saved: Vec<(String, String, u32, u32)>,
+    pub saved_opts: Vec<ink_domain::output::SaveImageOpts>,
+    pub saved_date_dirs: Vec<Option<String>>,
+    pub saved_to_paths: Vec<String>,
+    pub alpha_preserved_copies: usize,
     pub clipboard_locked: bool,
     pub fail_save: bool,
     /// 클립보드에 넣은 그림 화소(BGRA) — `images`와 같은 순서
@@ -442,6 +458,17 @@ impl ink_app::Clipboard for FakeDesk {
         Ok(())
     }
 
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        let mut d = self.0.lock().unwrap();
+        if d.clipboard_locked {
+            return Err("locked".into());
+        }
+        d.alpha_preserved_copies += 1;
+        d.images.push((w, h));
+        d.image_bgra.push(bgra.to_vec());
+        Ok(())
+    }
+
     fn set_text(&mut self, text: &str) -> Result<(), String> {
         self.0.lock().unwrap().texts.push(text.into());
         Ok(())
@@ -450,32 +477,85 @@ impl ink_app::Clipboard for FakeDesk {
 
 impl ink_app::FileSink for FakeDesk {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<ink_app::SavedFile, String> {
+        self.save_image(folder, stem, w, h, bgra, &ink_domain::output::SaveImageOpts::default(), None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_image(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &ink_domain::output::SaveImageOpts,
+        date_dir: Option<&str>,
+    ) -> Result<ink_app::SavedFile, String> {
         let mut d = self.0.lock().unwrap();
         if d.fail_save {
             return Err("disk full".into());
         }
-        d.saved.push((folder.into(), stem.into(), w, h));
+        let (out_w, out_h) = opts.target_size(w, h);
+        let ext = opts.format.ext();
+        d.saved.push((folder.into(), stem.into(), out_w, out_h));
+        d.saved_opts.push(opts.clone());
+        d.saved_date_dirs.push(date_dir.map(str::to_string));
         d.saved_bgra.push(bgra.to_vec());
+        let bytes = bgra.len() as u64;
         drop(d);
-        Ok(ink_app::SavedFile { name: format!("{stem}.png"), path: format!("{folder}\\{stem}.png"), fell_back: folder.is_empty() })
+        let dir = match date_dir {
+            Some(dd) if !folder.is_empty() => format!("{folder}\\{dd}"),
+            _ => folder.to_string(),
+        };
+        Ok(ink_app::SavedFile {
+            name: format!("{stem}.{ext}"),
+            path: if dir.is_empty() { format!("{stem}.{ext}") } else { format!("{dir}\\{stem}.{ext}") },
+            fell_back: folder.is_empty(),
+            bytes,
+        })
     }
 
     fn save_png_to_path(&mut self, path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<ink_app::SavedFile, String> {
+        self.save_image_to_path(path, w, h, bgra, &ink_domain::output::SaveImageOpts::default())
+    }
+
+    fn save_image_to_path(
+        &mut self,
+        path: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &ink_domain::output::SaveImageOpts,
+    ) -> Result<ink_app::SavedFile, String> {
         let mut d = self.0.lock().unwrap();
         if d.fail_save {
             return Err("disk full".into());
         }
-        let (folder, name) = match path.rsplit_once(['/', '\\']) {
+        let (out_w, out_h) = opts.target_size(w, h);
+        let (folder, mut name) = match path.rsplit_once(['/', '\\']) {
             Some((dir, file)) => (dir.to_string(), file.to_string()),
             None => (String::new(), path.to_string()),
+        };
+        let detected = std::path::Path::new(&name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(ink_domain::output::ImageFormat::from_extension);
+        let final_path = if detected.is_some() {
+            path.to_string()
+        } else {
+            let ext = opts.format.ext();
+            name = format!("{name}.{ext}");
+            format!("{path}.{ext}")
         };
         let stem = match name.rsplit_once('.') {
             Some((s, _)) if !s.is_empty() => s.to_string(),
             _ => name.clone(),
         };
-        d.saved.push((folder, stem, w, h));
+        d.saved.push((folder, stem, out_w, out_h));
+        d.saved_opts.push(opts.clone());
+        d.saved_to_paths.push(final_path.clone());
         d.saved_bgra.push(bgra.to_vec());
-        Ok(ink_app::SavedFile { name, path: path.into(), fell_back: false })
+        Ok(ink_app::SavedFile { name, path: final_path, fell_back: false, bytes: bgra.len() as u64 })
     }
 
     fn write_case(&mut self, dir: &str, case: &ink_app::case::Case, frames: &[Frame]) -> Result<String, String> {
@@ -926,7 +1006,7 @@ impl ink_app::Recorder for FakeRecorder {
             return Err("no such temp file".into());
         }
         b.kept.push((t, folder.into(), stem.into()));
-        Ok(ink_app::SavedFile { name: format!("{stem}.mp4"), path: format!("{folder}/{stem}.mp4"), fell_back: folder.is_empty() })
+        Ok(ink_app::SavedFile { name: format!("{stem}.mp4"), path: format!("{folder}/{stem}.mp4"), fell_back: folder.is_empty(), bytes: 0 })
     }
 
     fn delete_file(&mut self, temp: &std::path::Path) -> Result<(), String> {

@@ -119,4 +119,12 @@
     padding: 0 8px;
     font-size: 11.5px;
   }
+
+  :global(.ink-seg[data-disabled]) {
+    opacity: 0.45;
+  }
+
+  :global(.ink-seg[data-disabled] .ink-seg-item) {
+    cursor: not-allowed;
+  }
 </style>

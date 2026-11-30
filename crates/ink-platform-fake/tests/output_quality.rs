@@ -1,0 +1,292 @@
+//! 출력 포맷·화질·배율·비동기 저장 레이스·Save As 스냅숏·녹화 상한 통합 회귀 테스트(`B-04`~`B-15`, `SIM-1`~`SIM-10`).
+
+use ink_app::capture::{AnnotatedCommit, CommitMeta};
+use ink_app::{CaptureInput, FileSink, InkService, WindowShot};
+use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
+use ink_domain::output::{ImageFormat, ImageQuality, SaveImageOverride, ScaleMode};
+use ink_domain::recording::RecTarget;
+use ink_domain::shortcuts::Platform;
+use ink_platform_fake::FakeWorld;
+use serde_json::json;
+use std::sync::Arc;
+
+fn hdpi_world() -> FakeWorld {
+    let w = FakeWorld::new();
+    let m0 = Monitor {
+        id: 0,
+        bounds: PhysRect::new(0, 0, 3840, 2160),
+        work: PhysRect::new(0, 0, 3840, 2080),
+        scale: 2.0,
+        primary: true,
+    };
+    let m1 = Monitor {
+        id: 1,
+        bounds: PhysRect::new(3840, 0, 1920, 1080),
+        work: PhysRect::new(3840, 0, 1920, 1040),
+        scale: 1.0,
+        primary: false,
+    };
+    let mut scr = w.screen.0.lock().unwrap();
+    scr.layout = MonitorLayout::new(vec![m0, m1]);
+    scr.cursor = PhysPoint { x: 200, y: 200 };
+    scr.frames = Some(vec![
+        ink_app::Frame {
+            monitor_id: 0,
+            width: 3840,
+            height: 2160,
+            bgra: Arc::new(vec![42; 3840 * 2160 * 4]),
+        },
+        ink_app::Frame {
+            monitor_id: 1,
+            width: 1920,
+            height: 1080,
+            bgra: Arc::new(vec![84; 1920 * 1080 * 4]),
+        },
+    ]);
+    drop(scr);
+    w
+}
+
+#[test]
+fn sim2_sim3_고배율_1x_축소와_혼합dpi_원본유지_및_f2_1x_이중축소_방지() {
+    let w = hdpi_world();
+    let mut s = InkService::new(w.ports(), Platform::Mac, "test");
+    s.start();
+    s.update_setting("output.format", &json!("jpg"));
+    s.update_setting("output.scaleMode", &json!("logical1x"));
+    s.update_setting("capture.result", &json!("save"));
+
+    // 1) 단일 2.0x 모니터 F1 저장 → 1/2 논리 크기로 저장 + can_scale_1x = true
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 500, y: 300 });
+    s.capture_input(CaptureInput::Up { x: 500, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Command { name: "save".into() });
+    let d = w.desk.0.lock().unwrap();
+    assert_eq!(d.saved[0].2, 200);
+    assert_eq!(d.saved[0].3, 100);
+    assert_eq!(d.saved_opts[0].format, ImageFormat::Jpg);
+    drop(d);
+    let toast = w.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
+    assert!(toast.can_scale_1x);
+
+    // 2) B-06: 2.0x + 1.0x 혼합 DPI 횡단 캡처 → logical1x여도 원본 크기 유지
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 3740, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 3940, y: 200 });
+    s.capture_input(CaptureInput::Up { x: 3940, y: 200, button: 0 });
+    s.capture_input(CaptureInput::Command { name: "save".into() });
+    let d = w.desk.0.lock().unwrap();
+    assert_eq!((d.saved[1].2, d.saved[1].3), (200, 100));
+    assert!(d.saved_opts[1].spans_mixed_dpi);
+    drop(d);
+
+    // 3) B-06: macOS F2 창 캡처가 2x 창을 1x 픽셀(800x600 대신 400x300)로 반환해도 이중 축소(200x150) 금지
+    {
+        let mut scr = w.screen.0.lock().unwrap();
+        scr.windows[0].rect = PhysRect::new(100, 100, 800, 600);
+        scr.window_shots.insert(
+            1,
+            Ok(WindowShot {
+                width: 400,
+                height: 300,
+                bgra: (0..400 * 300).flat_map(|_| [200, 200, 200, 255]).collect(),
+                method: "sck",
+                corner_radius: 10,
+                effective_scale: None,
+            }),
+        );
+    }
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    s.on_hotkey("active");
+    let d = w.desk.0.lock().unwrap();
+    assert_eq!((d.saved[2].2, d.saved[2].3), (400, 300), "1x 실제 픽셀은 이중 축소하지 않는다");
+    assert!(d.saved_opts[2].has_alpha, "둥근 모서리 알파 표시 유지");
+}
+
+#[test]
+fn sim4_b07_주석_있을때와_주석_취소_0개일때_모두_save_with_옵션_보존() {
+    let w = hdpi_world();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+
+    // 1) 주석 1개 이상일 때 SaveWith(Jpg, Compact, Native)
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 300, y: 260 });
+    s.capture_input(CaptureInput::Up { x: 300, y: 260, button: 0 });
+    s.capture_annotations_with_data(1, 0, 1, None);
+    s.capture_input(CaptureInput::SaveWith {
+        opts: SaveImageOverride {
+            format: Some(ImageFormat::Jpg),
+            quality: Some(ImageQuality::Compact),
+            scale_mode: Some(ScaleMode::Native),
+        },
+    });
+    let req = w.overlay.0.lock().unwrap().commit_requests.pop().unwrap();
+    s.capture_commit_annotated(AnnotatedCommit {
+        meta: CommitMeta {
+            session: req.session,
+            seq: req.seq,
+            action: req.action,
+            monitor_id: Some(0),
+            w: 200,
+            h: 160,
+            mosaics: vec![],
+        },
+        overlay: vec![0; 200 * 160 * 4],
+    });
+    {
+        let d = w.desk.0.lock().unwrap();
+        assert_eq!(d.saved_opts[0].format, ImageFormat::Jpg);
+        assert_eq!(d.saved_opts[0].quality, ImageQuality::Compact);
+    }
+
+    // 2) 주석 부탁 직전 주석이 0개가 되어 commit_plain 분기로 돌아가도 SaveWith 옵션 유지
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 300, y: 260 });
+    s.capture_input(CaptureInput::Up { x: 300, y: 260, button: 0 });
+    s.capture_annotations_with_data(2, 0, 1, None);
+    s.capture_input(CaptureInput::SaveWith {
+        opts: SaveImageOverride {
+            format: Some(ImageFormat::Webp),
+            quality: Some(ImageQuality::Sharp),
+            scale_mode: Some(ScaleMode::Logical1x),
+        },
+    });
+    s.capture_annotations_with_data(2, 0, 0, None);
+    let d = w.desk.0.lock().unwrap();
+    assert_eq!(d.saved_opts[1].format, ImageFormat::Webp);
+    assert_eq!(d.saved_opts[1].quality, ImageQuality::Sharp);
+    assert_eq!((d.saved[1].2, d.saved[1].3), (100, 80));
+}
+
+#[test]
+fn sim6_sim9_sim10_비동기_레이스_save_as스냅숏_닫힌토스트미부활_연속클릭합치기() {
+    let w = hdpi_world();
+    w.notifier.0.lock().unwrap().defer_image_saves = true;
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+
+    // 1) F1 캡처 A (복사 → 토스트 #1)
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 500, y: 300 });
+    s.capture_input(CaptureInput::Up { x: 500, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Command { name: "copy".into() });
+    let toast1_id = w.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap().id;
+
+    // SIM-10a: 같은 옵션으로 토스트 저장 2연속 클릭 → 티켓 1개만 발급(coalesce)
+    s.save_last_for(
+        Some(toast1_id),
+        Some(SaveImageOverride {
+            format: Some(ImageFormat::Jpg),
+            quality: Some(ImageQuality::Balanced),
+            scale_mode: None,
+        }),
+    );
+    s.save_last_for(
+        Some(toast1_id),
+        Some(SaveImageOverride {
+            format: Some(ImageFormat::Jpg),
+            quality: Some(ImageQuality::Balanced),
+            scale_mode: None,
+        }),
+    );
+    assert_eq!(w.notifier.0.lock().unwrap().deferred_image_saves.len(), 1);
+
+    // SIM-10b: 저장 도중 사용자가 토스트 닫기 → 뒤늦게 워커 완료 시 파일 메타는 반영하되 닫힌 카드 부활 금지
+    let toasts_before = w.notifier.0.lock().unwrap().capture_toasts.len();
+    s.clear_capture_toast(Some(toast1_id));
+    let t1 = w.notifier.0.lock().unwrap().deferred_image_saves.pop().unwrap();
+    let res1 = w.desk.clone().save_image(&t1.folder, &t1.stem, t1.w, t1.h, &t1.bgra, &t1.opts, t1.date_dir.as_deref());
+    s.complete_image_save(t1, res1);
+    assert_eq!(w.notifier.0.lock().unwrap().capture_toasts.len(), toasts_before, "닫힌 카드는 부활하지 않는다");
+    assert!(s.last_saved_path().is_some(), "파일 저장 경로는 갱신된다");
+
+    // 2) SIM-9 (B-15): Save As 티켓 스냅숏 후 새 F2 캡처 B가 도착해도 A의 스냅숏 픽셀을 저장한다
+    {
+        let mut scr = w.screen.0.lock().unwrap();
+        scr.window_shots.insert(
+            1,
+            Ok(WindowShot {
+                width: 200,
+                height: 150,
+                bgra: (0..200 * 150).flat_map(|_| [11, 22, 33, 255]).collect(),
+                method: "wgc",
+                corner_radius: 0,
+                effective_scale: None,
+            }),
+        );
+    }
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    s.on_hotkey("active"); // 캡처 A' (bgra = 11,22,33)
+    let toast_a_id = w.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap().id;
+    let (ticket_a, _, suggested_a) = s
+        .begin_save_last_as(
+            Some(toast_a_id),
+            Some(SaveImageOverride {
+                format: Some(ImageFormat::Webp),
+                quality: Some(ImageQuality::Compact),
+                scale_mode: Some(ScaleMode::Native),
+            }),
+        )
+        .expect("Save As 티켓 발급");
+    assert!(suggested_a.ends_with(".webp"), "선택한 포맷이 Save As 제안 확장자에 반영돼야 한다: {suggested_a}");
+    assert_eq!(ticket_a.opts.format, ImageFormat::Webp);
+    assert_eq!(&ticket_a.bgra[0..4], &[11, 22, 33, 255]);
+
+    // 대화상자 열린 동안 새 F2 캡처 B (save 설정 + defer 중이라 토스트 A'가 아직 화면에 남아있고 cap.last만 B로 바뀜) 도착
+    s.update_setting("capture.quickResult", &json!("save"));
+    {
+        let mut scr = w.screen.0.lock().unwrap();
+        scr.window_shots.insert(
+            1,
+            Ok(WindowShot {
+                width: 300,
+                height: 200,
+                bgra: (0..300 * 200).flat_map(|_| [99, 88, 77, 255]).collect(),
+                method: "wgc",
+                corner_radius: 0,
+                effective_scale: None,
+            }),
+        );
+    }
+    s.on_hotkey("active");
+    // 이 시점에 토스트 A'의 ID로 다시 save_last_for / begin_save_last_as를 호출해도 B를 저장하지 않는다.
+    let before_reqs = w.notifier.0.lock().unwrap().deferred_image_saves.len();
+    s.save_last_for(Some(toast_a_id), None);
+    assert_eq!(w.notifier.0.lock().unwrap().deferred_image_saves.len(), before_reqs, "새 캡처 뒤 이전 토스트 클릭은 차단");
+    assert!(s.begin_save_last_as(Some(toast_a_id), None).is_none(), "이전 토스트 ID는 새 캡처로 Save As 티켓을 못 만든다");
+
+    let res_a = w.desk.clone().save_image_to_path("/tmp/shot_a.jpg", ticket_a.w, ticket_a.h, &ticket_a.bgra, &ticket_a.opts);
+    s.complete_image_save(ticket_a, res_a);
+    let d = w.desk.0.lock().unwrap();
+    let saved_a = d.saved_bgra.last().unwrap();
+    assert_eq!(&saved_a[0..4], &[11, 22, 33, 255], "B가 아니라 스냅숏 A 픽셀이 저장돼야 한다");
+}
+
+#[test]
+fn sim7_f3_녹화_화질과_최대해상도_적용() {
+    let w = hdpi_world();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    w.install_recorder(&mut s);
+    s.update_setting("record.quality", &json!("compact"));
+    s.update_setting("record.maxResolution", &json!("1080p"));
+
+    let lay = w.screen.0.lock().unwrap().layout.clone();
+    s.start_recording(
+        RecTarget::Monitor {
+            monitor_id: 0,
+            rect: PhysRect::new(0, 0, 3840, 2160),
+        },
+        &lay,
+    );
+    let started = w.recorder.0.lock().unwrap().started.pop().unwrap();
+    assert_eq!(started.video_size, (1920, 1080));
+    assert_eq!(started.bitrate, 3_110_400);
+    assert_eq!(s.state().recording.width, 1920);
+    assert_eq!(s.state().recording.height, 1080);
+}

@@ -38,4 +38,6 @@ permissions = [
   "allow-capture-commit-annotated",
   "allow-export-diagnostics",
   "allow-ui-log",
+  "allow-save-last-with",
+  "allow-set-capture-toast-focusable",
 ]

@@ -29,8 +29,16 @@
   let leaving = $state(false);
   let hovered = $state(false);
   let dialogOpen = $state(false);
+  let optionsOpen = $state(false);
+  let saving = $state(false);
   let progress = $state(1);
   let reducedMotion = $state(false);
+  /** 이미 닫힌 토스트 ID가 뒤늦은 비동기 완료 알림으로 부활하지 않도록 추적(최대 16개). */
+  const dismissedIds = new Set();
+  /** 닫힘/퇴장 중 뒤늦게 도착한 동일 캡처의 모핑 전환이 카드를 되살리지 않게 막는다. */
+  let dismissedMorphedGuard = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let savingTimer = null;
 
   /** @type {HTMLElement | null} */
   let wrapEl = $state(null);
@@ -44,7 +52,7 @@
   /** @type {ReturnType<typeof setTimeout> | null} */
   let exitTimer = null;
 
-  let paused = $derived(hovered || dialogOpen);
+  let paused = $derived(hovered || dialogOpen || optionsOpen);
   let view = $derived(buildCaptureToastView(current, { lang: locale.lang, os: locale.os }));
 
   const reportBounds = createIslandBoundsReporter((bounds) => {
@@ -65,8 +73,29 @@
     }
   }
 
-  function syncPauseToHost(isPaused) {
-    void client.run(isPaused ? 'captureToast.pause' : 'captureToast.resume');
+  function clearSavingState() {
+    if (savingTimer !== null) {
+      clearTimeout(savingTimer);
+      savingTimer = null;
+    }
+    saving = false;
+  }
+
+  function armSavingState() {
+    clearSavingState();
+    saving = true;
+    savingTimer = setTimeout(() => {
+      savingTimer = null;
+      saving = false;
+    }, 10000);
+  }
+
+  function syncPauseToHost(isPaused, id = current?.id) {
+    void client.run(isPaused ? 'captureToast.pause' : 'captureToast.resume', id ?? undefined);
+  }
+
+  function syncFocusableToHost(focusable) {
+    void client.setCaptureToastFocusable?.(Boolean(focusable))?.catch?.(() => {});
   }
 
   function syncCardBounds() {
@@ -128,11 +157,22 @@
   function dismiss(immediate = false) {
     if (!current) return;
     const closingId = current.id;
+    if (closingId != null) {
+      dismissedIds.add(closingId);
+      if (dismissedIds.size > 16) {
+        const oldest = dismissedIds.values().next().value;
+        if (oldest !== undefined) dismissedIds.delete(oldest);
+      }
+    }
+    dismissedMorphedGuard = true;
     stopFrameLoop();
     clearExitTimer();
     hovered = false;
+    optionsOpen = false;
+    clearSavingState();
+    syncFocusableToHost(false);
     leaving = !immediate && !reducedMotion;
-    syncPauseToHost(false);
+    syncPauseToHost(false, closingId);
     reportBounds(null);
 
     const finish = () => {
@@ -155,15 +195,21 @@
 
   /** @param {import('@screen-ink/client').CaptureToastEvent | null} next */
   async function acceptToast(next) {
+    if (next?.id != null && dismissedIds.has(next.id)) return;
+    if (next?.morphed && (leaving || dismissedMorphedGuard)) return;
     clearExitTimer();
     if (!next || next.duration === 'off') {
+      dismissedMorphedGuard = false;
       stopFrameLoop();
       current = null;
       leaving = false;
       entering = false;
+      optionsOpen = false;
+      clearSavingState();
       totalMs = null;
       remainingMs = null;
       progress = 1;
+      syncFocusableToHost(false);
       syncPauseToHost(false);
       reportBounds(null);
       if (next?.duration === 'off' && next.id != null) {
@@ -172,9 +218,13 @@
       return;
     }
 
+    dismissedMorphedGuard = false;
     const wasOpen = Boolean(current) && !leaving;
     leaving = false;
     entering = !wasOpen && !reducedMotion;
+    optionsOpen = false;
+    clearSavingState();
+    syncFocusableToHost(false);
     current = next;
 
     const ms = resolveToastDurationMs(next);
@@ -182,7 +232,7 @@
     remainingMs = ms;
     progress = 1;
 
-    syncPauseToHost(paused);
+    syncPauseToHost(paused, next.id);
     if (paused) stopFrameLoop();
     else startFrameLoop();
 
@@ -192,22 +242,22 @@
 
   function handleMouseEnter() {
     if (!current || leaving) return;
-    if (!hovered && remainingMs !== null && !dialogOpen && rafId !== null) {
+    if (!hovered && remainingMs !== null && !dialogOpen && !optionsOpen && rafId !== null) {
       remainingMs = Math.max(0, remainingMs - Math.max(0, performance.now() - lastTickMs));
       if (totalMs && totalMs > 0) progress = remainingMs / totalMs;
     }
     hovered = true;
     stopFrameLoop();
-    syncPauseToHost(true);
+    syncPauseToHost(true, current.id);
   }
 
   function handleMouseLeave() {
     if (!hovered) return;
     hovered = false;
-    if (!dialogOpen && remainingMs !== null && totalMs !== null) {
+    if (!dialogOpen && !optionsOpen && remainingMs !== null && totalMs !== null) {
       remainingMs = computeResumeMs(remainingMs, totalMs);
       progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
-      syncPauseToHost(false);
+      syncPauseToHost(false, current?.id);
       startFrameLoop();
     }
   }
@@ -217,27 +267,90 @@
     dialogOpen = Boolean(open);
     if (prev === dialogOpen) return;
     if (dialogOpen) {
-      if (remainingMs !== null && !hovered && rafId !== null) {
+      if (remainingMs !== null && !hovered && !optionsOpen && rafId !== null) {
         remainingMs = Math.max(0, remainingMs - Math.max(0, performance.now() - lastTickMs));
         if (totalMs && totalMs > 0) progress = remainingMs / totalMs;
       }
       stopFrameLoop();
-      syncPauseToHost(true);
-    } else if (!hovered && remainingMs !== null && totalMs !== null) {
-      remainingMs = computeResumeMs(remainingMs, totalMs);
-      progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
-      syncPauseToHost(false);
-      startFrameLoop();
+      syncPauseToHost(true, current?.id);
+    } else {
+      clearSavingState();
+      if (!hovered && !optionsOpen && remainingMs !== null && totalMs !== null) {
+        remainingMs = computeResumeMs(remainingMs, totalMs);
+        progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
+        syncPauseToHost(false, current?.id);
+        startFrameLoop();
+      }
+    }
+  }
+
+  function toggleOptions(open) {
+    if (!current || leaving) return;
+    const nextOpen = Boolean(open);
+    if (optionsOpen === nextOpen) return;
+    if (nextOpen) {
+      if (remainingMs !== null && !hovered && !dialogOpen && rafId !== null) {
+        remainingMs = Math.max(0, remainingMs - Math.max(0, performance.now() - lastTickMs));
+        if (totalMs && totalMs > 0) progress = remainingMs / totalMs;
+      }
+      optionsOpen = true;
+      stopFrameLoop();
+      syncPauseToHost(true, current.id);
+      syncFocusableToHost(true);
+    } else {
+      optionsOpen = false;
+      syncFocusableToHost(false);
+      if (!hovered && !dialogOpen && remainingMs !== null && totalMs !== null) {
+        remainingMs = computeResumeMs(remainingMs, totalMs);
+        progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
+        syncPauseToHost(false, current.id);
+        startFrameLoop();
+      }
     }
   }
 
   function handleAction(action) {
+    const tid = current?.id ?? undefined;
     if (action === 'capture.toDraw' || action === 'capture.openLastSaved') {
-      void client.run(action);
+      void client.run(action, tid);
       dismiss(false);
       return;
     }
-    void client.run(action);
+    if (action === 'capture.saveLast' || action === 'capture.saveLastAs') {
+      if (saving) return;
+      armSavingState();
+      void client.run(action, tid)?.catch?.(() => clearSavingState());
+      return;
+    }
+    void client.run(action, tid);
+  }
+
+  /** @param {import('@screen-ink/client').SaveImageOverride} opts */
+  function handleSaveWith(opts) {
+    if (!current || leaving || saving) return;
+    armSavingState();
+    const tid = current.id;
+    if (typeof client.saveLastWith === 'function') {
+      void client.saveLastWith(tid, opts, false).catch(() => {
+        clearSavingState();
+      });
+    } else {
+      void client.run('capture.saveLast', tid)?.catch?.(() => clearSavingState());
+    }
+  }
+
+  /** @param {import('@screen-ink/client').SaveImageOverride} opts */
+  function handleSaveAsWith(opts) {
+    if (!current || leaving || saving) return;
+    armSavingState();
+    const tid = current.id;
+    if (typeof client.saveLastWith === 'function') {
+      void client.saveLastWith(tid, opts, true).catch(() => {
+        clearSavingState();
+      });
+    } else {
+      void client.run('capture.saveLastAs', tid)?.catch?.(() => clearSavingState());
+    }
   }
 
   onMount(() => {
@@ -269,6 +382,8 @@
         void acceptToast(ev.toast);
       } else if (ev.type === 'captureToastDialog') {
         handleDialogState(ev.open);
+      } else if (ev.type === 'island' && ev.island?.kind === 'problem') {
+        clearSavingState();
       }
     });
 
@@ -283,6 +398,8 @@
   onDestroy(() => {
     stopFrameLoop();
     clearExitTimer();
+    clearSavingState();
+    syncFocusableToHost(false);
     reportBounds(null);
   });
 </script>
@@ -300,7 +417,12 @@
       {paused}
       {entering}
       {leaving}
+      {optionsOpen}
+      {saving}
       onAction={handleAction}
+      onToggleOptions={toggleOptions}
+      onSaveWith={handleSaveWith}
+      onSaveAsWith={handleSaveAsWith}
       onDismiss={() => dismiss(false)}
       onmouseenter={handleMouseEnter}
       onmouseleave={handleMouseLeave}

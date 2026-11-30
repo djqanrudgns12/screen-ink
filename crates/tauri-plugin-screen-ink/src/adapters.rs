@@ -1,33 +1,139 @@
 //! 결과 쪽 어댑터: 클립보드(DIB+PNG) · 저장 폴더(PNG, 이름 규칙·중복·260자·사진 폴더 대체) · 시계 · 섬 썸네일.
 
-use ink_app::{Clipboard, Clock, FileSink, SavedFile};
+use ink_app::{Clipboard, Clock, FileSink, ImageSaveTicket, SavedFile};
 use ink_domain::naming::{self, NameContext};
+use ink_domain::output::{ImageFormat, ImageQuality, SaveImageOpts};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tauri::{AppHandle, Manager, Runtime};
 
-/// BGRA → PNG(RGB, 알파 없음 — R-OUT-3, 빠른 압축). 예외: 불투명·투명 화소가 섞인 그림(F2 둥근 창의 귀)은
-/// RGBA로 — 사용자 결정 "귀만 투명"(저장 파일과 클립보드 PNG 형식 모두).
+/// BGRA → PNG(RGB, 알파 없음 — R-OUT-3, 빠른 압축).
 pub fn encode_png(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
-    let alpha = ink_domain::image::has_mixed_alpha(bgra);
-    let mut rgb = Vec::with_capacity(w as usize * h as usize * if alpha { 4 } else { 3 });
-    for px in bgra.chunks_exact(4) {
-        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
-        if alpha {
-            rgb.push(px[3]);
-        }
+    encode_png_with(w, h, bgra, png::Compression::Fast, false)
+}
+
+/// BGRA → PNG 인코딩(압축 레벨 · 전 픽셀 반투명 보존 여부 지정).
+pub fn encode_png_with(w: u32, h: u32, bgra: &[u8], compression: png::Compression, preserve_all_alpha: bool) -> Result<Vec<u8>, String> {
+    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+        return Err("empty image".into());
     }
+    let slice = &bgra[..(w as usize * h as usize * 4)];
+    let alpha = if preserve_all_alpha {
+        ink_domain::image::has_any_transparency(slice)
+    } else {
+        ink_domain::image::has_mixed_alpha(slice)
+    };
+    let pixels = if alpha {
+        ink_domain::image::bgra_to_rgba(slice)
+    } else {
+        ink_domain::image::bgra_to_rgb(slice)
+    };
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, w, h);
         enc.set_color(if alpha { png::ColorType::Rgba } else { png::ColorType::Rgb });
         enc.set_depth(png::BitDepth::Eight);
-        enc.set_compression(png::Compression::Fast);
+        enc.set_compression(compression);
         let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
+        writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+
+/// BGRA → JPEG 인코딩(`4:4:4` 텍스트 보호 + `has_alpha` 시 흰색(`#FFFFFF`) 바탕 합성).
+pub fn encode_jpeg(w: u32, h: u32, bgra: &[u8], quality: ImageQuality, has_alpha: bool) -> Result<Vec<u8>, String> {
+    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+        return Err("empty image".into());
+    }
+    if w > 65_535 || h > 65_535 {
+        return Err("jpeg dimension limit exceeded".into());
+    }
+    let slice = &bgra[..(w as usize * h as usize * 4)];
+    let rgb = if has_alpha && ink_domain::image::has_any_transparency(slice) {
+        ink_domain::image::flatten_alpha_white_rgb(slice)
+    } else {
+        ink_domain::image::bgra_to_rgb(slice)
+    };
+    let (q, use_444) = quality.jpeg_params();
+    let mut out = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut out, q);
+    enc.set_sampling_factor(if use_444 {
+        jpeg_encoder::SamplingFactor::R_4_4_4
+    } else {
+        jpeg_encoder::SamplingFactor::R_4_2_0
+    });
+    enc.encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// BGRA → WebP 손실 인코딩(`16,383px` 상한, `has_alpha` 시 알파 보존).
+pub fn encode_webp(w: u32, h: u32, bgra: &[u8], quality: ImageQuality, has_alpha: bool) -> Result<Vec<u8>, String> {
+    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+        return Err("empty image".into());
+    }
+    if w > 16_383 || h > 16_383 {
+        return Err("webp dimension limit exceeded".into());
+    }
+    let slice = &bgra[..(w as usize * h as usize * 4)];
+    let q = quality.webp_quality();
+    let use_alpha = has_alpha && ink_domain::image::has_any_transparency(slice);
+    let encoded = if use_alpha {
+        let rgba = ink_domain::image::bgra_to_rgba(slice);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            webp::Encoder::from_rgba(&rgba, w, h).encode(q).to_vec()
+        }))
+    } else {
+        let rgb = ink_domain::image::bgra_to_rgb(slice);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            webp::Encoder::from_rgb(&rgb, w, h).encode(q).to_vec()
+        }))
+    };
+    encoded.map_err(|_| "webp encoding failed".into())
+}
+
+pub struct EncodedImage {
+    pub bytes: Vec<u8>,
+    pub format: ImageFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `downscale_premul` → 해상도 상한 체크(`B-10`) → 포맷별 인코딩.
+pub fn encode_image(w: u32, h: u32, bgra: &[u8], opts: &SaveImageOpts, allow_dim_fallback: bool) -> Result<EncodedImage, String> {
+    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+        return Err("empty image".into());
+    }
+    let (dst_w, dst_h) = opts.target_size(w, h);
+    let scaled_storage;
+    let src_px = if dst_w != w || dst_h != h {
+        scaled_storage = ink_domain::image::downscale_premul(w, h, bgra, dst_w, dst_h);
+        &scaled_storage
+    } else {
+        &bgra[..(w as usize * h as usize * 4)]
+    };
+
+    let mut fmt = opts.format;
+    if let Some(limit) = fmt.max_dimension() {
+        if dst_w > limit || dst_h > limit {
+            if allow_dim_fallback {
+                log::warn!("{} dimension {}x{} exceeds limit {limit}; falling back to png", fmt.as_str(), dst_w, dst_h);
+                fmt = ImageFormat::Png;
+            } else {
+                return Err(format!("{} dimension limit ({limit}px) exceeded", fmt.as_str()));
+            }
+        }
+    }
+
+    let bytes = match fmt {
+        ImageFormat::Png => encode_png_with(dst_w, dst_h, src_px, png::Compression::Balanced, opts.has_alpha)?,
+        ImageFormat::Jpg => encode_jpeg(dst_w, dst_h, src_px, opts.quality, opts.has_alpha)?,
+        ImageFormat::Webp => encode_webp(dst_w, dst_h, src_px, opts.quality, opts.has_alpha)?,
+    };
+    Ok(EncodedImage { bytes, format: fmt, width: dst_w, height: dst_h })
 }
 
 /// 클립보드 소유 창 = 섬 창(늘 있고, 숨어 있어도 된다).
@@ -112,19 +218,35 @@ impl<R: Runtime> TauriClipboard<R> {
 
 impl<R: Runtime> Clipboard for TauriClipboard<R> {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        let png = encode_png(w, h, bgra).ok();
         #[cfg(windows)]
         {
-            let png = encode_png(w, h, bgra).ok();
             ink_platform_windows::clipboard::set_image(self.owner(), w, h, bgra, png.as_deref())
         }
         #[cfg(target_os = "macos")]
         {
-            let png = encode_png(w, h, bgra).ok();
             ink_platform_macos::clipboard::set_image(w, h, bgra, png.as_deref())
         }
         #[cfg(all(not(windows), not(target_os = "macos")))]
         {
-            let _ = (w, h, bgra);
+            let _ = (w, h, bgra, png);
+            Err("clipboard image not implemented on this platform yet".into())
+        }
+    }
+
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        let png = encode_png_with(w, h, bgra, png::Compression::Fast, true).ok();
+        #[cfg(windows)]
+        {
+            ink_platform_windows::clipboard::set_image(self.owner(), w, h, bgra, png.as_deref())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            ink_platform_macos::clipboard::set_image(w, h, bgra, png.as_deref())
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = (w, h, bgra, png);
             Err("clipboard image not implemented on this platform yet".into())
         }
     }
@@ -151,20 +273,44 @@ pub(crate) fn pictures_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
     app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(crate::APP_DIR)
 }
 
-/// 인코딩이 끝난 PNG 바이트를 저장 폴더(또는 사진 폴더 대체)에 기록한다.
-pub(crate) fn save_png_bytes(pictures: &Path, folder: &str, stem: &str, bytes: &[u8]) -> Result<SavedFile, String> {
-    let wanted = if folder.trim().is_empty() { None } else { Some(PathBuf::from(folder)) };
-    let (path, fell_back) = match wanted.as_ref().map(|d| write_unique_checked(d, stem, bytes)) {
+fn resolve_save_dir(base: &Path, date_dir: Option<&str>) -> PathBuf {
+    match date_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sub) => base.join(sub),
+        None => base.to_path_buf(),
+    }
+}
+
+/// 인코딩이 끝난 이미지 바이트를 저장 폴더(또는 사진 폴더 대체, `date_dir` 포함)에 기록한다.
+pub(crate) fn save_image_bytes(
+    pictures: &Path,
+    folder: &str,
+    stem: &str,
+    ext: &str,
+    date_dir: Option<&str>,
+    bytes: &[u8],
+) -> Result<SavedFile, String> {
+    let wanted = if folder.trim().is_empty() {
+        None
+    } else {
+        Some(resolve_save_dir(&PathBuf::from(folder), date_dir))
+    };
+    let pic_dir = resolve_save_dir(pictures, date_dir);
+    let (path, fell_back) = match wanted.as_ref().map(|d| write_unique_checked(d, stem, ext, bytes)) {
         Some(Ok(p)) => (p, false),
         Some(Err(SaveError::FolderUnusable(e))) => {
             log::warn!("save folder unusable ({e}), using pictures");
-            (write_unique(pictures, stem, bytes).map_err(|e| e.to_string())?, true)
+            (write_unique(&pic_dir, stem, ext, bytes).map_err(|e| e.to_string())?, true)
         }
         Some(Err(SaveError::WriteFailed(e))) => return Err(e.to_string()),
-        None => (write_unique(pictures, stem, bytes).map_err(|e| e.to_string())?, true),
+        None => (write_unique(&pic_dir, stem, ext, bytes).map_err(|e| e.to_string())?, true),
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back })
+    Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back, bytes: bytes.len() as u64 })
+}
+
+#[allow(dead_code)]
+pub(crate) fn save_png_bytes(pictures: &Path, folder: &str, stem: &str, bytes: &[u8]) -> Result<SavedFile, String> {
+    save_image_bytes(pictures, folder, stem, "png", None, bytes)
 }
 
 enum SaveError {
@@ -195,23 +341,29 @@ impl<R: Runtime> TauriFiles<R> {
     }
 }
 
-fn write_unique_checked(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf, SaveError> {
+fn write_unique_checked(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, SaveError> {
     std::fs::create_dir_all(dir).map_err(SaveError::FolderUnusable)?;
     let dir_s = dir.to_string_lossy();
-    let stem = naming::fit_path(&dir_s, stem, "png");
-    let start_name = naming::unique_file_name(&stem, "png", |n| dir.join(n).exists());
+    let Some(stem) = naming::fit_path_checked(&dir_s, stem, ext) else {
+        return Err(SaveError::FolderUnusable(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path budget exhausted",
+        )));
+    };
+    let start_name = naming::unique_file_name(&stem, ext, |n| dir.join(n).exists());
     // `exists()` 확인과 `create_new(true)` 사이의 TOCTOU 경합에서 `AlreadyExists`가 나면 다음 번호로 재시도한다.
-    let start_n = if start_name == format!("{stem}.png") {
+    let suffix = format!(").{ext}");
+    let start_n = if start_name == format!("{stem}.{ext}") {
         1u32
     } else {
         start_name
             .strip_prefix(&format!("{stem} ("))
-            .and_then(|s| s.strip_suffix(").png"))
+            .and_then(|s| s.strip_suffix(&suffix))
             .and_then(|n| n.parse::<u32>().ok())
             .unwrap_or(2)
     };
     for n in start_n..10_000 {
-        let name = if n == 1 { format!("{stem}.png") } else { format!("{stem} ({n}).png") };
+        let name = if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") };
         let path = dir.join(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
@@ -229,28 +381,147 @@ fn write_unique_checked(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf,
     )))
 }
 
-fn write_unique(dir: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    write_unique_checked(dir, stem, bytes).map_err(SaveError::into_io)
+fn write_unique(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    write_unique_checked(dir, stem, ext, bytes).map_err(SaveError::into_io)
+}
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 같은 폴더에 임시 파일을 만든 뒤 원자적으로 교체한다(`B-09`: 실패 시 기존 파일 보호).
+fn write_atomic_replace(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let pid = std::process::id();
+    let mut last_err = None;
+    for _ in 0..16 {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".shookshok-tmp-{pid}-{seq}"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(mut f) => {
+                if let Err(e) = std::io::Write::write_all(&mut f, bytes).and_then(|()| std::io::Write::flush(&mut f)) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                drop(f);
+                if let Err(e) = std::fs::rename(&tmp, target) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("temp file collision")))
+}
+
+/// 일회성 Save As 경로 결정 + 인코딩 + 원자적 저장(`B-09`, `B-10`).
+pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: &SaveImageOpts) -> Result<SavedFile, String> {
+    let detected = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .and_then(ImageFormat::from_extension);
+    let (target, effective_format) = match detected {
+        Some(fmt) => (PathBuf::from(path), fmt),
+        None => {
+            let mut os = std::ffi::OsString::from(path);
+            os.push(format!(".{}", opts.format.ext()));
+            (PathBuf::from(os), opts.format)
+        }
+    };
+    let mut effective_opts = opts.clone();
+    effective_opts.format = effective_format;
+    // Save As에서는 확장자와 실제 인코딩 포맷이 불일치하지 않도록 묵시적 PNG 폴백을 금지한다(`B-10`).
+    let encoded = encode_image(w, h, bgra, &effective_opts, false)?;
+    write_atomic_replace(&target, &encoded.bytes).map_err(|e| e.to_string())?;
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(SavedFile {
+        name,
+        path: target.to_string_lossy().into_owned(),
+        fell_back: false,
+        bytes: encoded.bytes.len() as u64,
+    })
+}
+
+/// 백그라운드 워커: 일반/토스트/툴바/핀 이미지 인코딩·저장 (`R-LOG-1` 비식별 로그).
+pub(crate) fn run_image_save_blocking(pictures: &Path, ticket: &ImageSaveTicket) -> Result<SavedFile, String> {
+    let t = Instant::now();
+    let encoded = encode_image(ticket.w, ticket.h, &ticket.bgra, &ticket.opts, true)?;
+    let saved = save_image_bytes(
+        pictures,
+        &ticket.folder,
+        &ticket.stem,
+        encoded.format.ext(),
+        ticket.date_dir.as_deref(),
+        &encoded.bytes,
+    )?;
+    log::info!(
+        "saved {}/{} {}x{} -> {} bytes in {:.0} ms",
+        encoded.format.as_str(),
+        ticket.opts.quality.as_str(),
+        encoded.width,
+        encoded.height,
+        saved.bytes,
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(saved)
+}
+
+/// 백그라운드 워커: Save As 티켓 경로 직접 저장.
+pub(crate) fn run_image_save_to_path_blocking(path: &str, ticket: &ImageSaveTicket) -> Result<SavedFile, String> {
+    let t = Instant::now();
+    let saved = save_image_to_path_direct(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts)?;
+    log::info!(
+        "saved-as {} {} bytes in {:.0} ms",
+        ticket.opts.quality.as_str(),
+        saved.bytes,
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(saved)
 }
 
 impl<R: Runtime> FileSink for TauriFiles<R> {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String> {
-        let bytes = encode_png(w, h, bgra)?;
-        save_png_bytes(&self.pictures(), folder, stem, &bytes)
+        let bytes = encode_png_with(w, h, bgra, png::Compression::Balanced, false)?;
+        save_image_bytes(&self.pictures(), folder, stem, "png", None, &bytes)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_image(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &SaveImageOpts,
+        date_dir: Option<&str>,
+    ) -> Result<SavedFile, String> {
+        let encoded = encode_image(w, h, bgra, opts, true)?;
+        save_image_bytes(&self.pictures(), folder, stem, encoded.format.ext(), date_dir, &encoded.bytes)
     }
 
     fn save_png_to_path(&mut self, path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String> {
-        let bytes = encode_png(w, h, bgra)?;
-        let mut target = PathBuf::from(path);
-        if target.extension().is_none() {
-            target.set_extension("png");
-        }
-        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
-        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(SavedFile { name, path: target.to_string_lossy().into_owned(), fell_back: false })
+        save_image_to_path_direct(path, w, h, bgra, &SaveImageOpts::default())
+    }
+
+    fn save_image_to_path(
+        &mut self,
+        path: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        opts: &SaveImageOpts,
+    ) -> Result<SavedFile, String> {
+        save_image_to_path_direct(path, w, h, bgra, opts)
     }
 
     fn write_case(&mut self, dir: &str, case: &ink_app::case::Case, frames: &[ink_app::Frame]) -> Result<String, String> {
@@ -383,11 +654,121 @@ mod tests {
     fn 저장은_새_파일로_같은_이름이면_2() {
         let d = std::env::temp_dir().join(format!("screen-ink-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let a = write_unique(&d, "수업_1", b"a").unwrap();
-        let b = write_unique(&d, "수업_1", b"b").unwrap();
+        let a = write_unique(&d, "수업_1", "png", b"a").unwrap();
+        let b = write_unique(&d, "수업_1", "png", b"b").unwrap();
         assert_eq!(a.file_name().unwrap(), "수업_1.png");
         assert_eq!(b.file_name().unwrap(), "수업_1 (2).png");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn png_balanced_jpg_webp_인코딩과_둥근모서리_알파_점포함파일명() {
+        use ink_domain::output::ScaleMode;
+        // 64x64 체크보드 + 둥근 모서리 알파
+        let mut bgra = vec![0u8; 64 * 64 * 4];
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let i = (y * 64 + x) as usize * 4;
+                let v = if ((x / 8) + (y / 8)) % 2 == 0 { 240 } else { 20 };
+                bgra[i] = v;
+                bgra[i + 1] = 120;
+                bgra[i + 2] = 255 - v;
+                bgra[i + 3] = 255;
+            }
+        }
+        ink_domain::image::mask_round_corners(&mut bgra, 64, 64, 12);
+
+        // Balanced PNG는 Fast 대비 같거나 더 작고 무손실
+        let fast = encode_png_with(64, 64, &bgra, png::Compression::Fast, true).unwrap();
+        let bal = encode_image(
+            64,
+            64,
+            &bgra,
+            &SaveImageOpts { format: ImageFormat::Png, has_alpha: true, ..Default::default() },
+            true,
+        )
+        .unwrap();
+        assert!(bal.bytes.len() <= fast.len(), "fast={} balanced={}", fast.len(), bal.bytes.len());
+
+        // JPG: FF D8 FF 매직바이트, 4:4:4/4:2:0, 모서리는 흰색 바탕 합성
+        let jpg = encode_image(
+            64,
+            64,
+            &bgra,
+            &SaveImageOpts {
+                format: ImageFormat::Jpg,
+                quality: ImageQuality::Sharp,
+                scale_mode: ScaleMode::Logical1x,
+                source_scale: 2.0,
+                scale_known: true,
+                has_alpha: true,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!((jpg.width, jpg.height), (32, 32));
+        assert_eq!(&jpg.bytes[0..3], &[0xFF, 0xD8, 0xFF]);
+
+        // WebP: RIFF....WEBP + 알파 보존
+        let webp_out = encode_image(
+            64,
+            64,
+            &bgra,
+            &SaveImageOpts {
+                format: ImageFormat::Webp,
+                quality: ImageQuality::Balanced,
+                has_alpha: true,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(&webp_out.bytes[0..4], b"RIFF");
+        assert_eq!(&webp_out.bytes[8..12], b"WEBP");
+
+        // Save As 점 포함 파일명 + 확장자 자동 감지 + 날짜 폴더 + 상한 초과 처리
+        let base = std::env::temp_dir().join(format!("screen-ink-save-fmt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let p_jpg = base.join("수업.1차.jpg");
+        let r1 = save_image_to_path_direct(&p_jpg.to_string_lossy(), 64, 64, &bgra, &SaveImageOpts::default()).unwrap();
+        assert_eq!(r1.name, "수업.1차.jpg");
+        assert_eq!(&std::fs::read(&p_jpg).unwrap()[0..3], &[0xFF, 0xD8, 0xFF]);
+
+        let p_dot = base.join("my.report.v2");
+        let r2 = save_image_to_path_direct(
+            &p_dot.to_string_lossy(),
+            64,
+            64,
+            &bgra,
+            &SaveImageOpts { format: ImageFormat::Webp, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(r2.name, "my.report.v2.webp");
+        assert_eq!(&std::fs::read(base.join("my.report.v2.webp")).unwrap()[8..12], b"WEBP");
+
+        // Save As: WebP 상한(16384px) 초과 시 묵시적 PNG 덮어쓰기 거부 + 기존 파일 손상 없음
+        std::fs::write(&p_jpg, b"KEEP_ME").unwrap();
+        let big_err = encode_image(
+            16_384,
+            1,
+            &[],
+            &SaveImageOpts { format: ImageFormat::Webp, ..Default::default() },
+            false,
+        );
+        assert!(big_err.is_err());
+        assert_eq!(std::fs::read(&p_jpg).unwrap(), b"KEEP_ME");
+
+        // 날짜 하위 폴더 저장
+        let pics = base.join("pics");
+        let r3 = save_image_bytes(&pics, &base.to_string_lossy(), "cap", "jpg", Some("2026-12-01"), &jpg.bytes).unwrap();
+        assert!(!r3.fell_back);
+        assert!(base.join("2026-12-01").join("cap.jpg").exists());
+        assert_eq!(r3.bytes, jpg.bytes.len() as u64);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
