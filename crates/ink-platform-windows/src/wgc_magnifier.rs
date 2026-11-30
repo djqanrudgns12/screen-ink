@@ -714,14 +714,14 @@ impl WgcPipeline {
             return Err("wgc borderless denied".into());
         }
         let hmon = find_hmonitor(monitor).ok_or("hmonitor not found")?;
-        let (device, context, _) = create_device_for_monitor(hmon)?;
-        let dxgi_dev: IDXGIDevice = device.cast().map_err(hr("IDXGIDevice"))?;
+        let mon_dev = create_device_for_monitor(hmon)?;
+        let dxgi_dev: IDXGIDevice = mon_dev.device.cast().map_err(hr("IDXGIDevice"))?;
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev) }
             .map_err(hr("CreateDirect3D11DeviceFromDXGIDevice"))?
             .cast()
             .map_err(hr("IDirect3DDevice"))?;
 
-        let presenter = GpuPresenter::create(monitor, device, context)?;
+        let presenter = GpuPresenter::create(monitor, mon_dev.device, mon_dev.context)?;
         let mut guard = WgcSessionGuard {
             item: None,
             pool: None,
@@ -848,10 +848,10 @@ struct DxgiPipeline {
 impl DxgiPipeline {
     fn create(monitor: PhysRect) -> Result<Self, String> {
         let hmon = find_hmonitor(monitor).ok_or("hmonitor not found")?;
-        let (device, context, matched) = create_device_for_monitor(hmon)?;
-        let (output, desc) = matched.ok_or_else(|| "dxgi matching output not found".to_string())?;
-        let dupl = DxgiDuplicator::create(device.clone(), context.clone(), output, desc)?;
-        let presenter = GpuPresenter::create(monitor, device, context)?;
+        let mon_dev = create_device_for_monitor(hmon)?;
+        let (output, desc) = mon_dev.output.ok_or_else(|| "dxgi matching output not found".to_string())?;
+        let dupl = DxgiDuplicator::create(mon_dev.device.clone(), mon_dev.context.clone(), output, desc)?;
+        let presenter = GpuPresenter::create(monitor, mon_dev.device, mon_dev.context)?;
         Ok(Self { presenter, dupl })
     }
 

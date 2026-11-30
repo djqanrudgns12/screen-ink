@@ -116,9 +116,13 @@ pub(crate) fn find_adapter_and_output(hmon: HMONITOR) -> Result<(IDXGIAdapter1, 
     }
 }
 
-pub(crate) fn create_device_for_monitor(
-    hmon: HMONITOR,
-) -> Result<(ID3D11Device, ID3D11DeviceContext, Option<(IDXGIOutput, DXGI_OUTPUT_DESC)>), String> {
+pub(crate) struct MonitorDevice {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
+    pub output: Option<(IDXGIOutput, DXGI_OUTPUT_DESC)>,
+}
+
+pub(crate) fn create_device_for_monitor(hmon: HMONITOR) -> Result<MonitorDevice, String> {
     let matched = find_adapter_and_output(hmon).ok();
     let (mut device, mut context) = (None, None);
     if let Some((adapter, output, desc)) = matched {
@@ -138,7 +142,11 @@ pub(crate) fn create_device_for_monitor(
             )
         };
         if let (Ok(()), Some(d), Some(c)) = (res, device, context) {
-            return Ok((d, c, Some((output, desc))));
+            return Ok(MonitorDevice {
+                device: d,
+                context: c,
+                output: Some((output, desc)),
+            });
         }
         device = None;
         context = None;
@@ -158,11 +166,11 @@ pub(crate) fn create_device_for_monitor(
         )
     }
     .map_err(|e| format!("D3D11CreateDevice: {:#010x}", e.code().0))?;
-    Ok((
-        device.ok_or_else(|| "d3d11 device missing".to_string())?,
-        context.ok_or_else(|| "d3d11 context missing".to_string())?,
-        None,
-    ))
+    Ok(MonitorDevice {
+        device: device.ok_or_else(|| "d3d11 device missing".to_string())?,
+        context: context.ok_or_else(|| "d3d11 context missing".to_string())?,
+        output: None,
+    })
 }
 
 struct FrameReleaseGuard<'a>(&'a IDXGIOutputDuplication);
