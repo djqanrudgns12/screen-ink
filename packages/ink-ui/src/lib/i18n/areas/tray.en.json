@@ -28,6 +28,7 @@
   "tray.item.openFolder~mac": "Show in Finder",
   "tray.item.openFolder~win": "Open in Explorer",
   "tray.item.pinsCount": "{n} pinned",
+  "tray.item.pinsHidden": "{n} pinned · hidden",
   "tray.action.releaseAll": "Release all",
   "tray.action.closeAll": "Close all",
   "tray.footer.shortcuts": "Shortcuts",

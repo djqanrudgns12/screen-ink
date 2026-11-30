@@ -668,7 +668,7 @@ impl InkService {
     /// 다른 모드로 넘어가기 전 지금 모드 끝. 확대는 돋보기가 화면에서 사라질 때까지 기다린다(곧 찍을 수 있다).
     fn end_for_switch(&mut self) {
         match self.mode {
-            Mode::Capture { .. } => self.end_capture(),
+            Mode::Capture { .. } => self.end_capture_quiet(),
             Mode::Draw { .. } => self.end_draw(EndWhy::Switch),
             Mode::LiveZoom { .. } => {
                 self.end_zoom_settled();
@@ -897,6 +897,9 @@ impl InkService {
         if why == EndWhy::Display {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
         }
+        if matches!(why, EndWhy::Hotkey | EndWhy::Display) {
+            self.flush_deferred_pins();
+        }
     }
 
     /// 판서 끝(Esc·우클릭 1×) 또는 Rust가 먼저 끝낸 세션의 늦은 끝. `keep && 항목 ≥ 1 && draw.keep`이면 보관.
@@ -904,6 +907,7 @@ impl InkService {
         if let Some(ds) = self.active_draw(f.session).cloned() {
             let kept = self.keep_ink(&ds, f.keep, f.kept);
             self.close_draw();
+            self.flush_deferred_pins();
             if kept {
                 self.island(self.kept_island());
             }

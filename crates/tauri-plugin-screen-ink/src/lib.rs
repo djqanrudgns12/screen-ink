@@ -2046,8 +2046,10 @@ fn not_ready<R: Runtime>(app: &AppHandle<R>, slot_or_action: &str) {
 fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Instant) {
     log::debug!("hotkey {slot}");
     let outcome = app.state::<Ink>().lock().on_hotkey_at(slot, pressed);
-    if let HotkeyOutcome::Start(slot) = outcome {
-        not_ready(app, &slot);
+    match outcome {
+        HotkeyOutcome::Start(slot) => not_ready(app, &slot),
+        HotkeyOutcome::PinFromClipboard(ticket) => app.state::<adapters::ClipboardWorker>().enqueue(ticket),
+        HotkeyOutcome::Captured | HotkeyOutcome::Zoom | HotkeyOutcome::Topmost | HotkeyOutcome::Pin | HotkeyOutcome::Toggled(_) | HotkeyOutcome::Ignored | HotkeyOutcome::Draw => {}
     }
 }
 
@@ -3067,24 +3069,44 @@ fn pin_info(store: State<'_, pins::PinStore>, id: u64) -> Option<pins::PinView> 
     pins::view(&store, id)
 }
 
-/// 핀 화면 동작: close · closeAll · copy · save · drag(끌어 옮기기) · menu(오른쪽 클릭 메뉴).
+/// 핀 화면 동작: close · closeAll · hideAll · copy · copyRgb · save · drag(끌어 옮기기) · menu(오른쪽 클릭 메뉴).
 #[tauri::command]
-fn pin_action<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id: u64, action: String) -> Result<(), String> {
+fn pin_action<R: Runtime>(
+    window: tauri::WebviewWindow<R>,
+    ink: State<'_, Ink>,
+    store: State<'_, pins::PinStore>,
+    id: u64,
+    action: String,
+) -> Result<(), String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
     match action.as_str() {
         "close" => ink.lock().pin_close(id),
         "closeAll" => {
             ink.lock().pin_close_all();
         }
+        "hideAll" => {
+            ink.lock().toggle_pins_visibility();
+        }
         "copy" => ink.lock().pin_copy(id),
+        "copyRgb" => ink.lock().pin_copy_rgb(id),
         "save" => ink.lock().pin_save(id),
         "drag" => window.start_dragging().map_err(|e| {
             log::warn!("pin {id} drag: {e}");
             e.to_string()
         })?,
         "menu" => {
-            // 앞에 있지 않은 창의 팝업 메뉴는 바로 닫힌다 → 먼저 초점
-            let _ = window.set_focus();
-            pins::popup_menu(&window, id).map_err(|e| {
+            // macOS: NSApp 활성화·Space 점프 없이 키 패널만 앞으로 올려 우클릭 메뉴를 연다.
+            // Windows: focus_raw로 전경 전환 후 메뉴를 띄워 바깥 클릭 시 닫히게 한다.
+            #[cfg(target_os = "macos")]
+            if let Ok(ns) = window.ns_window() {
+                ink_platform_macos::window::order_front(ns);
+                ink_platform_macos::window::make_key(ns);
+            }
+            #[cfg(not(target_os = "macos"))]
+            crate::overlay::focus_raw(&window);
+            pins::popup_menu(&window, &store, id).map_err(|e| {
                 log::warn!("pin {id} menu: {e}");
                 e.to_string()
             })?
@@ -3097,7 +3119,20 @@ fn pin_action<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, 
 /// 핀 휠 한 칸 확대·축소(커서 자리 `fx`·`fy` = 창 안 비율). 새 배율(%).
 #[tauri::command]
 fn pin_zoom<R: Runtime>(window: tauri::WebviewWindow<R>, store: State<'_, pins::PinStore>, id: u64, dy: i32, fx: f64, fy: f64) -> Option<u32> {
+    if window.label() != pins::label(id) {
+        return None;
+    }
     pins::zoom(&window, &store, id, dy, fx, fy)
+}
+
+/// 텍스트 핀 WebView DOM 실측 크기를 반영해 1회 배치·표시한다.
+#[tauri::command]
+fn pin_fit<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id: u64, width: f64, height: f64) -> Result<(), String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    ink.lock().pin_fit(id, width, height);
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -3569,6 +3604,24 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             })
             .map_err(|e| e.to_string())?;
         }
+        "pins.toggleVisibility" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().toggle_pins_visibility();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "pins.fromClipboard" => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let outcome = h.state::<Ink>().lock().request_clipboard_pin(Instant::now());
+                if let HotkeyOutcome::PinFromClipboard(ticket) = outcome {
+                    h.state::<adapters::ClipboardWorker>().enqueue(ticket);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        }
         "capture.cancel" => {
             let h = app.clone();
             app.run_on_main_thread(move || h.state::<Ink>().lock().end_capture()).map_err(|e| e.to_string())?;
@@ -3764,13 +3817,18 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     app.manage(thumbs.clone());
     let pin_store = pins::PinStore::default();
     app.manage(pin_store.clone());
+    app.manage(adapters::ClipboardWorker::new(app.clone()));
     // 핀 오른쪽 클릭 메뉴(pin:<동작>:<id>) → 서비스
     app.on_menu_event(|app, event| {
         let Some((action, id)) = pins::parse_menu_id(event.id().as_ref()) else { return };
         let mut ink = app.state::<Ink>().inner().lock();
         match action {
             "copy" => ink.pin_copy(id),
+            "copyRgb" => ink.pin_copy_rgb(id),
             "save" => ink.pin_save(id),
+            "hideAll" => {
+                ink.toggle_pins_visibility();
+            }
             "close" => ink.pin_close(id),
             "closeAll" => {
                 ink.pin_close_all();
@@ -4098,6 +4156,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             pin_info,
             pin_action,
             pin_zoom,
+            pin_fit,
             draw_ready,
             draw_frame,
             draw_finish,

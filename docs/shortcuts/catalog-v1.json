@@ -154,18 +154,18 @@
       "id": "pin",
       "scope": "global",
       "group": "quick",
-      "label": "화면에 붙이기",
+      "label": "화면에 고정",
       "required": false,
-      "later": true,
+      "later": false,
       "windowsOnly": false
     },
     {
       "id": "pinToggle",
       "scope": "global",
       "group": "quick",
-      "label": "핀 숨기기·보이기",
+      "label": "고정 숨기기·보이기",
       "required": false,
-      "later": true,
+      "later": false,
       "windowsOnly": false
     },
     {

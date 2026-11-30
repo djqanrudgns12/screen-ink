@@ -202,20 +202,19 @@ aside.panel { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 12px);
    prd: PRD v0.3 값(빈칸 채우기용). fixed: 바꾸지 않는 줄(참고). */
 const SLOTS = [
   { g: 'global', id: 'region', name: '범위 캡처', desc: '창·UI 요소를 알아서 찾고 드래그로도 고름', need: true, prd: { win: 'F1', mac: 'F1' } },
-  { g: 'global', id: 'window', name: '창 캡처', desc: '가려진 부분까지 그 창만 · 두 번 누르면 활성 창', need: true, prd: { win: 'F2', mac: 'F2' } },
+  { g: 'global', id: 'window', name: '빠른 캡처', desc: '설정된 방식(전체 화면·활성 창·창 고르기)으로 바로 캡처', need: true, prd: { win: 'F2', mac: 'F2' } },
   { g: 'global', id: 'record', name: '화면 녹화 시작·중지', desc: '같은 키를 다시 누르면 MP4로 저장', need: true, prd: { win: 'F3', mac: 'F3' } },
   { g: 'global', id: 'draw', name: '판서', desc: '화면을 멈추고 쓰기 · 휠 확대 · 실시간 확대 중이면 그 장면을 멈춤', need: true, prd: { win: 'Alt+1', mac: 'Option+1' } },
   { g: 'global', id: 'zoom', name: '실시간 확대', desc: '움직이는 화면을 그대로 확대', need: true, prd: { win: 'Alt+2', mac: 'Option+2' } },
   { g: 'global', id: 'board', name: '칠판', desc: '빈 흰 칠판 · 안에서 W/K로 흰·검 바꾸기', need: true, prd: { win: 'Alt+3', mac: 'Option+3' } },
   { g: 'global', id: 'last', name: '직전 범위 바로 캡처', desc: '고르는 화면 없이 지난번 범위를 바로 복사', opt: 'P1' },
-  { g: 'global', id: 'full', name: '커서 모니터 전체 바로 캡처', desc: '고르는 화면 없이 모니터 한 장', opt: '선택' },
   { g: 'global', id: 'active', name: '활성 창 바로 캡처', desc: '비워 두면 "창 캡처 키 두 번"으로 동작', opt: '선택' },
   { g: 'global', id: 'delay', name: '지연 캡처', desc: '3·5·10초 뒤 범위 캡처(메뉴가 열린 화면 찍기)', opt: 'P1' },
   { g: 'global', id: 'restore', name: '직전 판서 다시 열기', desc: '판서를 열고 보관한 판서를 바로 불러옴', opt: '선택' },
   { g: 'global', id: 'pause', name: '단축키 켜기·끄기', desc: '다른 앱이 같은 키를 써야 할 때 잠시 끔', opt: '선택' },
   { g: 'global', id: 'topmost', name: '창 항상 위 고정', desc: '지금 앞에 있는 창(크롬 등)을 맨 위에 고정 · 한 번 더 = 풀기 · Windows만', opt: 'P1', noMac: true },
-  { g: 'global', id: 'pin', name: '화면에 붙이기(핀)', desc: '캡처·클립보드를 화면 위에 띄움 — Snipaste 붙이기 대신', opt: '후속' },
-  { g: 'global', id: 'pinToggle', name: '핀 모두 숨기기·보이기', desc: '띄운 핀을 한 번에 숨기고 다시 보임', opt: '후속' },
+  { g: 'global', id: 'pin', name: '화면에 고정', desc: '클립보드 이미지·색상·글자를 화면 위에 고정 — Snipaste 붙이기 대신', opt: '' },
+  { g: 'global', id: 'pinToggle', name: '고정 숨기기·보이기', desc: '띄워 둔 고정 항목을 한 번에 숨기고 다시 보임', opt: '' },
   { g: 'global', id: 'timer', name: '타이머', desc: '수업 타이머 — 아이캔 줌잇 타이머 대신', opt: '후속' },
 
   { g: 'capture', id: 'c-detect', name: '창 ↔ UI 요소 찾기 전환', prd: { win: 'Tab', mac: 'Tab' } },

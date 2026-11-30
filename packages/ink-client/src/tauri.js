@@ -78,6 +78,7 @@ export function createTauriClient() {
     pinInfo: (id) => cmd('pin_info', { id }),
     pinAction: (id, action) => cmd('pin_action', { id, action }),
     pinZoom: (id, dy, fx, fy) => cmd('pin_zoom', { id, dy, fx, fy }),
+    pinFit: (id, width, height) => cmd('pin_fit', { id, width, height }),
     drawFrame: (session, signal) => readDrawFrame(session, signal, () => cmd('draw_frame', { session })),
     drawReady: (session, paintMs, loadMs, renderMs) => cmd('draw_ready', { session, paintMs, loadMs, renderMs }),
     drawFinish: (payload) => cmd('draw_finish', { payload }),

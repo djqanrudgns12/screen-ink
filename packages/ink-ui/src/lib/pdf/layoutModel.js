@@ -19,8 +19,8 @@ const HERO_DEFS = [
 ];
 
 const HERO_IDS = new Set(HERO_DEFS.map((h) => h.id));
-const GLOBAL_EXTRA_ORDER = ['last', 'active', 'delay', 'restore', 'pause', 'topmost'];
-const LATER_EXTRA_ORDER = ['pin', 'pinToggle', 'timer'];
+const GLOBAL_EXTRA_ORDER = ['last', 'active', 'delay', 'restore', 'pause', 'topmost', 'pin', 'pinToggle'];
+const LATER_EXTRA_ORDER = ['timer'];
 
 const DRAW_COLOR_DEFS = [
   { id: 'd-red', key: 'pdf.color.red', hex: '#E5484D' },

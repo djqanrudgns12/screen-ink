@@ -484,10 +484,13 @@ impl ink_app::FileSink for FakeDesk {
     }
 }
 
-/// 핀 창 흉내: 연 핀(id → 자리·크기)과 닫은 id를 기록한다.
+/// 핀 창 흉내: 연 핀(id → 자리·크기·표시상태)과 닫은 id를 기록한다.
 #[derive(Debug, Default)]
 pub struct PinBoard {
     pub open: BTreeMap<u64, (PhysRect, u32, u32)>,
+    pub specs: BTreeMap<u64, ink_app::PinOpenSpec>,
+    pub visible: BTreeMap<u64, bool>,
+    pub rescued: usize,
     pub closed: Vec<u64>,
     pub fail_open: bool,
     /// 핀 그림 화소(BGRA, 열린 핀)
@@ -498,21 +501,80 @@ pub struct PinBoard {
 pub struct FakePins(pub Arc<Mutex<PinBoard>>);
 
 impl ink_app::PinHost for FakePins {
-    fn open(&mut self, id: u64, rect: PhysRect, w: u32, h: u32, bgra: Arc<Vec<u8>>) -> Result<(), String> {
+    fn open(&mut self, id: u64, spec: ink_app::PinOpenSpec) -> Result<(), String> {
         let mut b = self.0.lock().unwrap();
         if b.fail_open {
             return Err("no window".into());
         }
-        b.open.insert(id, (rect, w, h));
-        b.bgra.insert(id, bgra);
+        let (w, h, bgra) = match &spec.kind {
+            ink_app::PinOpenKind::Image { w, h, bgra, .. } => (*w, *h, Some(bgra.clone())),
+            ink_app::PinOpenKind::Color { .. } | ink_app::PinOpenKind::Text { .. } => {
+                (spec.rect.w.max(1) as u32, spec.rect.h.max(1) as u32, None)
+            }
+        };
+        b.open.insert(id, (spec.rect, w, h));
+        b.visible.insert(id, spec.show_immediately);
+        b.specs.insert(id, spec);
+        if let Some(px) = bgra {
+            b.bgra.insert(id, px);
+        }
         Ok(())
     }
 
     fn close(&mut self, id: u64) {
         let mut b = self.0.lock().unwrap();
         b.open.remove(&id);
+        b.specs.remove(&id);
+        b.visible.remove(&id);
         b.bgra.remove(&id);
         b.closed.push(id);
+    }
+
+    fn set_visible(&mut self, ids: &[u64], visible: bool) {
+        let mut b = self.0.lock().unwrap();
+        for id in ids {
+            if b.open.contains_key(id) {
+                b.visible.insert(*id, visible);
+            }
+        }
+    }
+
+    fn visible_origins(&self) -> Vec<PhysPoint> {
+        let b = self.0.lock().unwrap();
+        b.open
+            .iter()
+            .filter(|(id, _)| b.visible.get(id).copied().unwrap_or(false))
+            .map(|(_, (rect, _, _))| PhysPoint { x: rect.x, y: rect.y })
+            .collect()
+    }
+
+    fn rescue(&mut self, layout: &MonitorLayout) {
+        let mut b = self.0.lock().unwrap();
+        b.rescued += 1;
+        let ids: Vec<u64> = b.open.keys().copied().collect();
+        for id in ids {
+            if let Some((rect, w, h)) = b.open.get(&id).copied() {
+                if let Some(next) = ink_domain::pin::rescue_rect_to_layout(rect, layout) {
+                    b.open.insert(id, (next, w, h));
+                    if let Some(spec) = b.specs.get_mut(&id) {
+                        spec.rect = next;
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_fit(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), show: bool) {
+        let mut b = self.0.lock().unwrap();
+        if let Some((_, w, h)) = b.open.get(&id).copied() {
+            b.open.insert(id, (rect, w, h));
+            b.visible.insert(id, show);
+            if let Some(spec) = b.specs.get_mut(&id) {
+                spec.rect = rect;
+                spec.base_logical = base_logical;
+                spec.show_immediately = show;
+            }
+        }
     }
 }
 

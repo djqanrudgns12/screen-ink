@@ -50,7 +50,7 @@ function buildShortcutsFromDefaults(osKey, overrides = {}) {
       group,
       label: id,
       combo: combo ?? '',
-      later: ['pin', 'pinToggle', 'timer'].includes(id),
+      later: id === 'timer',
       windowsOnly: slot.mac === null,
     });
   }

@@ -183,27 +183,115 @@ impl VisionSource for NoVision {
     fn clear(&mut self) {}
 }
 
-/// 캡처 핀(R-CAP-29): 고른 범위를 화면 위에 떠 있는 그림 창으로. 창·확대·끌기·투명도는 어댑터,
-/// 목록과 그림(복사·저장용)은 서비스가 쥔다. 그림은 Arc라 복사 없이 함께 쓴다.
+/// 캡처 핀(R-CAP-29) 및 전역 화면 고정 콘텐츠 종류.
+#[derive(Clone, Debug)]
+pub enum PinOpenKind {
+    Image {
+        w: u32,
+        h: u32,
+        bgra: std::sync::Arc<Vec<u8>>,
+        has_alpha: bool,
+        /// 워커 스레드가 미리 인코딩한 PNG(투명 이미지 전용 — UI 스레드 `serve` 블로킹 0)
+        encoded_png: Option<std::sync::Arc<Vec<u8>>>,
+    },
+    Color {
+        color: ink_domain::pin::ParsedColor,
+    },
+    Text {
+        display: String,
+        truncated_lines: u32,
+        truncated_chars: bool,
+        await_fit: bool,
+    },
+}
+
+/// 핀 창 생성 명세(`InkService` → `PinHost`).
+#[derive(Clone, Debug)]
+pub struct PinOpenSpec {
+    pub kind: PinOpenKind,
+    pub rect: ink_domain::geometry::PhysRect,
+    pub base_logical: (f64, f64),
+    pub zoom: u32,
+    pub show_immediately: bool,
+    pub target_monitor_id: u32,
+    pub target_scale: f64,
+    pub anchor_cursor: ink_domain::geometry::PhysPoint,
+}
+
+/// 전역 `pin` 단축키(메인 스레드) → 비동기 클립보드 읽기 워커 티켓.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinReadTicket {
+    pub seq: u64,
+    pub epoch: u64,
+    pub cursor: ink_domain::geometry::PhysPoint,
+    pub target_monitor_id: u32,
+    pub target_scale_milli: u32,
+    pub pressed: std::time::Instant,
+}
+
+/// 클립보드 워커가 읽어 메인 스레드로 돌려주는 분류 결과.
+#[derive(Clone, Debug)]
+pub enum ClipboardPinRead {
+    Image {
+        w: u32,
+        h: u32,
+        bgra: std::sync::Arc<Vec<u8>>,
+        has_alpha: bool,
+        encoded_png: Option<std::sync::Arc<Vec<u8>>>,
+    },
+    Color(ink_domain::pin::ParsedColor),
+    Text {
+        full: String,
+        display: String,
+        truncated_lines: u32,
+        truncated_chars: bool,
+    },
+    Empty,
+    UnsupportedFile,
+    RemoteFile,
+    Concealed,
+    AccessDenied,
+    TooLarge,
+    TimedOut,
+    Error(String),
+}
+
+/// 캡처 핀(R-CAP-29) · 전역 화면 고정(pin/pinToggle): 창·확대·끌기·투명도는 어댑터,
+/// 상태 원본(`visible`·목록·그림)은 서비스가 쥔다. 그림은 Arc라 복사 없이 함께 쓴다.
 pub trait PinHost: Send {
-    /// `rect`(가상 화면 물리 px, 원래 자리·같은 크기)에 그림 창을 띄운다.
-    fn open(&mut self, id: u64, rect: ink_domain::geometry::PhysRect, w: u32, h: u32, bgra: std::sync::Arc<Vec<u8>>) -> Result<(), String>;
+    /// `spec.rect`(가상 화면 물리 px)에 핀 창을 만든다.
+    fn open(&mut self, id: u64, spec: PinOpenSpec) -> Result<(), String>;
     fn close(&mut self, id: u64);
+    /// 지정 핀들의 표시 상태(`visible`)를 일괄 전환한다(포커스 비탈취).
+    fn set_visible(&mut self, ids: &[u64], visible: bool);
+    /// 현재 화면에 보이는 핀들의 실제 창 원점(물리 px) — 캐스케이드 겹침 회피용.
+    fn visible_origins(&self) -> Vec<ink_domain::geometry::PhysPoint> {
+        Vec::new()
+    }
+    /// 모니터 분리/숨김 해제 뒤 화면 밖으로 나간 핀을 가장 가까운 모니터 work 안으로 구조한다.
+    fn rescue(&mut self, _layout: &MonitorLayout) {}
+    /// 텍스트 핀 실측 크기 반영 후 배치·표시한다(보류 중이면 배치만).
+    fn apply_fit(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _show: bool) {}
 }
 
 /// 핀 창을 못 만드는 곳(시험·미지원).
 pub struct NoPins;
 
 impl PinHost for NoPins {
-    fn open(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _w: u32, _h: u32, _bgra: std::sync::Arc<Vec<u8>>) -> Result<(), String> {
+    fn open(&mut self, _id: u64, _spec: PinOpenSpec) -> Result<(), String> {
         Err("pins not supported".into())
     }
     fn close(&mut self, _id: u64) {}
+    fn set_visible(&mut self, _ids: &[u64], _visible: bool) {}
 }
 
 /// 클립보드(03 §3): 이미지는 CF_DIB + PNG, 글은 유니코드. 잠겨 있으면 어댑터가 3번 다시 해 본다(50 ms).
 pub trait Clipboard: Send {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String>;
+    /// 투명 이미지 핀 복사처럼 전체 반투명 알파까지 보존해야 할 때 사용한다.
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8], _has_alpha: bool) -> Result<(), String> {
+        self.set_image(w, h, bgra)
+    }
     fn set_text(&mut self, text: &str) -> Result<(), String>;
 }
 
@@ -220,6 +308,10 @@ pub struct SavedFile {
 /// 저장 폴더(03 §3 `FileSink`): 폴더가 없으면 사진 폴더로, 같은 이름이면 ` (2)`, PNG(알파 없음).
 pub trait FileSink: Send {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String>;
+    /// 투명 이미지 핀 저장처럼 전체 반투명 알파까지 보존해야 할 때 사용한다.
+    fn save_png_preserving_alpha(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8], _has_alpha: bool) -> Result<SavedFile, String> {
+        self.save_png(folder, stem, w, h, bgra)
+    }
     /// 일회성 다른 이름으로 저장: 설정 폴더를 바꾸지 않고 지정한 경로에 그대로 쓴다.
     fn save_png_to_path(&mut self, _path: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
         Err("save_png_to_path not supported".into())

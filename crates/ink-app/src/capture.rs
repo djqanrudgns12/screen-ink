@@ -3,17 +3,18 @@
 //! 근거는 정지 순간 스냅숏(W) + 자식 창(H, 창마다 한 번) + UIA 색인(A, 일꾼 스레드 — 기다리지 않음) +
 //! 이미지(V, 배경 전처리)에서 모아 `recog::build_chain`으로 합친다. 커서가 움직일 때 다른 앱에 묻지 않는다.
 
-use crate::ports::{ElementSource, Frame, MonitorProbe, Ports, VisionSource, WindowCatalog};
+use crate::ports::{ClipboardPinRead, ElementSource, Frame, MonitorProbe, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, VisionSource, WindowCatalog};
 use crate::service::InkService;
 use crate::state::{
     CaptureGestureContext, CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, IslandEvent, IslandKind, OverlayMonitor, OverlaySession,
 };
-use ink_domain::geometry::{PhysPoint, PhysRect};
+use ink_domain::geometry::{LogicalPoint, LogicalRect, Monitor, PhysPoint, PhysRect};
 use ink_domain::history::{History, HistoryEntry};
 use ink_domain::image::{self, FrameRef};
 use ink_domain::magnet::Edges;
 use ink_domain::mode::Mode;
 use ink_domain::naming;
+use ink_domain::pin as pin_math;
 use ink_domain::recog::{build_chain_with, metrics_of, Evidence, Node, RecogMetrics};
 use ink_domain::modekeys::CaptureKeys;
 use ink_domain::selection::{Button, Command, Context, Effect, Input, Key, Phase, Selector};
@@ -297,6 +298,39 @@ pub(crate) struct CaptureHandoff {
     pub at: Instant,
 }
 
+/// 열린 핀 하나의 서비스 측 원본 레코드(SSOT).
+#[derive(Clone)]
+pub(crate) enum PinContent {
+    Image {
+        capture: LastCapture,
+        has_alpha: bool,
+    },
+    Color(pin_math::ParsedColor),
+    Text {
+        full: String,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct PinRecord {
+    pub content: PinContent,
+    pub visible: bool,
+    pub deferred_show: bool,
+    pub base_logical: (f64, f64),
+    pub anchor_cursor: PhysPoint,
+    pub target_monitor_id: u32,
+    pub fit_applied: bool,
+}
+
+impl PinRecord {
+    fn pixel_count(&self) -> u64 {
+        match &self.content {
+            PinContent::Image { capture, .. } => u64::from(capture.w) * u64::from(capture.h),
+            PinContent::Color(_) | PinContent::Text { .. } => 0,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CaptureState {
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
@@ -335,9 +369,12 @@ pub struct CaptureState {
     pub(crate) raw: Vec<RawWindow>,
     /// 진입 계측(08 §4.7): 첫 근거 도착·커서 이동 질의 시간 — 모드가 끝날 때 한 줄
     pub(crate) probe: EntryProbe,
-    /// 캡처 핀(R-CAP-29): id → 그림(복사·저장용). 앱을 끄면 사라진다.
-    pub(crate) pins: std::collections::BTreeMap<u64, LastCapture>,
+    /// 캡처 핀(R-CAP-29) 및 전역 화면 고정(pin/pinToggle): id → 상태 원본(앱을 끄면 사라진다).
+    pub(crate) pins: std::collections::BTreeMap<u64, PinRecord>,
     pub(crate) pin_seq: u64,
+    pub(crate) pin_epoch: u64,
+    pub(crate) pin_read_seq: u64,
+    pub(crate) pin_read_inflight: Option<u64>,
     /// 캡처 주석(4.9): 오버레이가 알린 주석 개수·결과 부탁·지금 합칠 층
     pub(crate) annot: AnnotState,
     /// 주석이 있던 캡처를 버린 직후 5초간 되살리기용으로 붙들어 둔 상태(R2-UNDO-1)
@@ -1446,34 +1483,428 @@ impl InkService {
         }
     }
 
+    pub(crate) fn total_pin_pixels(&self) -> u64 {
+        self.cap.pins.values().map(PinRecord::pixel_count).sum()
+    }
+
+    fn pin_monitor_for(&self, layout: &ink_domain::geometry::MonitorLayout, cursor: PhysPoint) -> Option<Monitor> {
+        layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).or_else(|| layout.primary()).cloned()
+    }
+
+    fn emit_pin_limit_island(&self, text: String) {
+        let btn = self.t("tray.action.closeAll");
+        self.island(IslandEvent::new(IslandKind::Problem, text).button(&btn, "pins.closeAll", None));
+    }
+
+    fn visible_pin_logical_origins(&self, monitor: &Monitor) -> Vec<LogicalPoint> {
+        self.ports
+            .pins
+            .visible_origins()
+            .into_iter()
+            .map(|p| monitor.to_local_logical(p))
+            .collect()
+    }
+
+    fn make_pin_capture(&self, w: u32, h: u32, bgra: Arc<Vec<u8>>, app: Option<String>, monitor_id: Option<u32>) -> LastCapture {
+        LastCapture {
+            w,
+            h,
+            bgra,
+            app,
+            hex: None,
+            source: CaptureToastSource::Pin,
+            target_folder: self.resolve_capture_folder(false),
+            saved_path: None,
+            saved_name: None,
+            thumb_url: None,
+            copied: false,
+            occluded_included: false,
+            monitor_id,
+        }
+    }
+
+    /// 전역 `pin` 단축키/트레이 요청: 잠금 안에서 상태·상한·중복만 빠르게 판정하고 티켓을 발급한다.
+    pub fn request_clipboard_pin(&mut self, pressed: Instant) -> crate::service::HotkeyOutcome {
+        if self.ports.probe.secure_desktop() {
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            log::debug!("pin ignored during capture/draw mode");
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        if self.cap.pins.len() >= pin_math::MAX_PINS {
+            self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
+            return crate::service::HotkeyOutcome::Pin;
+        }
+        if self.cap.pin_read_inflight.is_some() {
+            return crate::service::HotkeyOutcome::Pin;
+        }
+
+        let layout = self.ports.monitors.layout();
+        let cursor = self.ports.monitors.cursor();
+        let (target_monitor_id, target_scale_milli) = self
+            .pin_monitor_for(&layout, cursor)
+            .map(|m| (m.id, (m.scale * 1000.0).round() as u32))
+            .unwrap_or((0, 1000));
+
+        self.cap.pin_read_seq += 1;
+        let seq = self.cap.pin_read_seq;
+        self.cap.pin_read_inflight = Some(seq);
+        crate::service::HotkeyOutcome::PinFromClipboard(PinReadTicket {
+            seq,
+            epoch: self.cap.pin_epoch,
+            cursor,
+            target_monitor_id,
+            target_scale_milli,
+            pressed,
+        })
+    }
+
+    /// 비동기 클립보드 워커가 읽은 결과를 메인 스레드에서 검증 후 핀 창으로 생성한다.
+    pub fn commit_clipboard_pin(&mut self, ticket: PinReadTicket, result: ClipboardPinRead) -> bool {
+        if self.cap.pin_read_inflight != Some(ticket.seq) {
+            return false;
+        }
+        self.cap.pin_read_inflight = None;
+
+        if self.cap.pin_epoch != ticket.epoch {
+            return false;
+        }
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            return false;
+        }
+
+        let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        let notify_info = |svc: &Self, key: &str| {
+            if !live_zoom {
+                svc.island(IslandEvent::new(IslandKind::Info, svc.t(key)).variant("pin"));
+            }
+        };
+        let notify_problem = |svc: &Self, key: &str| {
+            if !live_zoom {
+                svc.island(IslandEvent::new(IslandKind::Problem, svc.t(key)));
+            }
+        };
+
+        match result {
+            ClipboardPinRead::Empty => {
+                notify_info(self, "island.pin.clipboardEmpty");
+                return false;
+            }
+            ClipboardPinRead::UnsupportedFile => {
+                notify_info(self, "island.pin.clipboardUnsupportedFile");
+                return false;
+            }
+            ClipboardPinRead::RemoteFile => {
+                notify_info(self, "island.pin.clipboardRemoteFile");
+                return false;
+            }
+            ClipboardPinRead::Concealed => {
+                notify_info(self, "island.pin.clipboardConcealed");
+                return false;
+            }
+            ClipboardPinRead::AccessDenied => {
+                notify_problem(self, "island.pin.clipboardAccessDenied");
+                return false;
+            }
+            ClipboardPinRead::TooLarge => {
+                notify_problem(self, "island.pin.clipboardTooLarge");
+                return false;
+            }
+            ClipboardPinRead::TimedOut => {
+                notify_problem(self, "island.pin.clipboardTimeout");
+                return false;
+            }
+            ClipboardPinRead::Error(e) => {
+                log::warn!("clipboard pin read failed: {e}");
+                notify_problem(self, "island.capture.pinError");
+                return false;
+            }
+            _ => {}
+        }
+
+        if self.cap.pins.len() >= pin_math::MAX_PINS {
+            if !live_zoom {
+                self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
+            }
+            return false;
+        }
+
+        let layout = self.ports.monitors.layout();
+        let Some(monitor) = layout
+            .monitors
+            .iter()
+            .find(|m| m.id == ticket.target_monitor_id)
+            .cloned()
+            .or_else(|| self.pin_monitor_for(&layout, ticket.cursor))
+        else {
+            notify_problem(self, "island.capture.pinError");
+            return false;
+        };
+
+        let work_logical = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            w: monitor.work.w as f64 / monitor.scale,
+            h: monitor.work.h as f64 / monitor.scale,
+        };
+        let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
+        let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_logical.w, h: work_logical.h };
+        let cursor_local = monitor.to_local_logical(ticket.cursor);
+        let existing_origins = self.visible_pin_logical_origins(&monitor);
+
+        let (content, base_logical, zoom, show_immediately, fit_applied, open_kind) = match result {
+            ClipboardPinRead::Image { w, h, bgra, has_alpha, encoded_png } => {
+                let px_count = u64::from(w) * u64::from(h);
+                if w == 0 || h == 0 || w > pin_math::MAX_PIN_DIM || h > pin_math::MAX_PIN_DIM || px_count > pin_math::MAX_PIN_PIXELS {
+                    notify_problem(self, "island.pin.clipboardTooLarge");
+                    return false;
+                }
+                if self.total_pin_pixels().saturating_add(px_count) > pin_math::MAX_TOTAL_PIN_PIXELS {
+                    if !live_zoom {
+                        self.emit_pin_limit_island(self.t("island.pin.memoryLimit"));
+                    }
+                    return false;
+                }
+                let (base_logical, zoom) = pin_math::normalize_clipboard_image_base(w, h, monitor.scale, (work_local.w, work_local.h));
+                let capture = self.make_pin_capture(w, h, bgra.clone(), None, Some(monitor.id));
+                (
+                    PinContent::Image { capture, has_alpha },
+                    base_logical,
+                    zoom,
+                    !live_zoom,
+                    true,
+                    PinOpenKind::Image { w, h, bgra, has_alpha, encoded_png },
+                )
+            }
+            ClipboardPinRead::Color(color) => (
+                PinContent::Color(color.clone()),
+                pin_math::COLOR_CARD_LOGICAL,
+                100,
+                !live_zoom,
+                true,
+                PinOpenKind::Color { color },
+            ),
+            ClipboardPinRead::Text { full, display, truncated_lines, truncated_chars } => (
+                PinContent::Text { full },
+                (280.0, 120.0),
+                100,
+                false, // WebView DOM 측정 후 `pin_fit`에서 최종 배치·표시
+                false,
+                PinOpenKind::Text { display, truncated_lines, truncated_chars, await_fit: true },
+            ),
+            _ => return false,
+        };
+
+        let frame_logical = pin_math::frame_logical_size(base_logical, zoom);
+        let placed_local = pin_math::place_pin_logical(cursor_local, frame_logical, work_local, &existing_origins);
+        let rect_phys = monitor.rect_to_physical(&placed_local);
+
+        self.cap.pin_seq += 1;
+        let id = self.cap.pin_seq;
+        let spec = PinOpenSpec {
+            kind: open_kind,
+            rect: rect_phys,
+            base_logical,
+            zoom,
+            show_immediately,
+            target_monitor_id: monitor.id,
+            target_scale: monitor.scale,
+            anchor_cursor: ticket.cursor,
+        };
+
+        match self.ports.pins.open(id, spec) {
+            Ok(()) => {
+                self.cap.pins.insert(
+                    id,
+                    PinRecord {
+                        content,
+                        visible: true,
+                        deferred_show: live_zoom,
+                        base_logical,
+                        anchor_cursor: ticket.cursor,
+                        target_monitor_id: monitor.id,
+                        fit_applied,
+                    },
+                );
+                self.emit_state();
+                true
+            }
+            Err(e) => {
+                log::warn!("clipboard pin open failed: {e}");
+                notify_problem(self, "island.capture.pinError");
+                false
+            }
+        }
+    }
+
+    /// 전역 `pinToggle` / 트레이 줄 클릭: 보이는 핀이 하나라도 있으면 전부 숨기고, 전부 숨김 상태면 다시 보인다.
+    pub fn toggle_pins_visibility(&mut self) -> crate::service::HotkeyOutcome {
+        if self.ports.probe.secure_desktop() {
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            log::debug!("pinToggle ignored during capture/draw mode");
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        if self.cap.pins.is_empty() {
+            if !live_zoom {
+                self.island(IslandEvent::new(IslandKind::Info, self.t("island.pin.none")).variant("pin"));
+            }
+            return crate::service::HotkeyOutcome::Pin;
+        }
+
+        let any_visible = self.cap.pins.values().any(|p| p.visible);
+        let ids: Vec<u64> = self.cap.pins.keys().copied().collect();
+        let count = ids.len() as u64;
+        if any_visible {
+            for rec in self.cap.pins.values_mut() {
+                rec.visible = false;
+                rec.deferred_show = false;
+            }
+            self.ports.pins.set_visible(&ids, false);
+            self.emit_state();
+            if !live_zoom {
+                let mut ev = IslandEvent::new(IslandKind::Info, self.tp("island.pin.hidden", count)).variant("pin");
+                if let Some(k) = self.key_text("pinToggle") {
+                    ev = ev.hints(&[(&k, &self.t("shortcuts.slot.pinToggle"))]);
+                }
+                self.island(ev);
+            }
+        } else {
+            let mut show_ids = Vec::with_capacity(ids.len());
+            for (&id, rec) in &mut self.cap.pins {
+                rec.visible = true;
+                rec.deferred_show = live_zoom;
+                if !live_zoom && (rec.fit_applied || !matches!(rec.content, PinContent::Text { .. })) {
+                    show_ids.push(id);
+                }
+            }
+            if !live_zoom {
+                let layout = self.ports.monitors.layout();
+                self.ports.pins.rescue(&layout);
+                if !show_ids.is_empty() {
+                    self.ports.pins.set_visible(&show_ids, true);
+                }
+                self.island(IslandEvent::new(IslandKind::Info, self.tp("island.pin.shown", count)).variant("pin"));
+            }
+            self.emit_state();
+        }
+        crate::service::HotkeyOutcome::Pin
+    }
+
+    /// 텍스트 핀이 WebView DOM으로 실측한 CSS 크기를 받아 1회 배치·표시한다.
+    pub fn pin_fit(&mut self, id: u64, css_w: f64, css_h: f64) {
+        let Some(existing) = self.cap.pins.get(&id).cloned() else { return };
+        if existing.fit_applied {
+            return;
+        }
+        let layout = self.ports.monitors.layout();
+        let Some(monitor) = layout
+            .monitors
+            .iter()
+            .find(|m| m.id == existing.target_monitor_id)
+            .cloned()
+            .or_else(|| self.pin_monitor_for(&layout, existing.anchor_cursor))
+        else {
+            return;
+        };
+        let work_w = monitor.work.w as f64 / monitor.scale;
+        let work_h = monitor.work.h as f64 / monitor.scale;
+        let Some((fit_w, fit_h)) = pin_math::clamp_text_fit(css_w, css_h, (work_w, work_h)) else { return };
+
+        let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
+        let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_w, h: work_h };
+        let cursor_local = monitor.to_local_logical(existing.anchor_cursor);
+        let existing_origins = self.visible_pin_logical_origins(&monitor);
+        let placed_local = pin_math::place_pin_logical(cursor_local, (fit_w, fit_h), work_local, &existing_origins);
+        let rect_phys = monitor.rect_to_physical(&placed_local);
+
+        let suspended = matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. } | Mode::LiveZoom { .. });
+        let show = existing.visible && !suspended;
+        if let Some(rec) = self.cap.pins.get_mut(&id) {
+            rec.base_logical = (fit_w, fit_h);
+            rec.fit_applied = true;
+            rec.deferred_show = existing.visible && suspended;
+        }
+        self.ports.pins.apply_fit(id, rect_phys, (fit_w, fit_h), show);
+    }
+
+    /// LiveZoom/Capture/Draw 종료 후 Idle/Recording으로 돌아왔을 때 보류해 둔 핀을 일괄 표시한다.
+    pub(crate) fn flush_deferred_pins(&mut self) {
+        if !matches!(self.mode, Mode::Idle | Mode::Recording { .. }) {
+            return;
+        }
+        let mut ids = Vec::new();
+        for (id, rec) in &mut self.cap.pins {
+            if rec.visible && rec.deferred_show {
+                rec.deferred_show = false;
+                if rec.fit_applied || !matches!(rec.content, PinContent::Text { .. }) {
+                    ids.push(*id);
+                }
+            }
+        }
+        if !ids.is_empty() {
+            let layout = self.ports.monitors.layout();
+            self.ports.pins.rescue(&layout);
+            self.ports.pins.set_visible(&ids, true);
+        }
+    }
+
     /// 툴바 [고정](R-CAP-29): 고른 범위를 원래 자리에 떠 있는 그림 창으로. 모드는 끝난다.
     fn pin_rect(&mut self, rect: PhysRect) {
         let Some((w, h, px, app)) = self.render_rect(rect) else { return };
         self.remember_range(rect);
         self.end_capture();
+
+        if self.cap.pins.len() >= pin_math::MAX_PINS {
+            self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
+            return;
+        }
+        let px_count = u64::from(w) * u64::from(h);
+        if self.total_pin_pixels().saturating_add(px_count) > pin_math::MAX_TOTAL_PIN_PIXELS {
+            self.emit_pin_limit_island(self.t("island.pin.memoryLimit"));
+            return;
+        }
+
+        let layout = self.ports.monitors.layout();
+        let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+        let origin_monitor = self.pin_monitor_for(&layout, center);
+        let origin_scale = origin_monitor.as_ref().map_or(1.0, |m| m.scale).max(0.5);
+        let target_monitor_id = origin_monitor.as_ref().map_or(0, |m| m.id);
+        let base_logical = (w as f64 / origin_scale, h as f64 / origin_scale);
+        let has_alpha = image::has_any_transparency(&px);
+
         self.cap.pin_seq += 1;
         let id = self.cap.pin_seq;
         let bgra = Arc::new(px);
-        let target_folder = self.resolve_capture_folder(false);
-        match self.ports.pins.open(id, rect, w, h, bgra.clone()) {
+        let spec = PinOpenSpec {
+            kind: PinOpenKind::Image { w, h, bgra: bgra.clone(), has_alpha, encoded_png: None },
+            rect,
+            base_logical,
+            zoom: 100,
+            show_immediately: true,
+            target_monitor_id,
+            target_scale: origin_scale,
+            anchor_cursor: center,
+        };
+        match self.ports.pins.open(id, spec) {
             Ok(()) => {
-                let capture = LastCapture {
-                    w,
-                    h,
-                    bgra,
-                    app,
-                    hex: None,
-                    source: CaptureToastSource::Pin,
-                    target_folder,
-                    saved_path: None,
-                    saved_name: None,
-                    thumb_url: None,
-                    copied: false,
-                    occluded_included: false,
-                    monitor_id: None,
-                };
+                let capture = self.make_pin_capture(w, h, bgra, app, Some(target_monitor_id));
                 self.remember_capture(&capture);
-                self.cap.pins.insert(id, capture);
+                self.cap.pins.insert(
+                    id,
+                    PinRecord {
+                        content: PinContent::Image { capture, has_alpha },
+                        visible: true,
+                        deferred_show: false,
+                        base_logical,
+                        anchor_cursor: center,
+                        target_monitor_id,
+                        fit_applied: true,
+                    },
+                );
                 self.maybe_play_shutter_sound();
                 self.emit_state();
             }
@@ -1484,16 +1915,26 @@ impl InkService {
         }
     }
 
-    /// 핀 닫기(더블클릭·Esc·메뉴).
+    /// 핀 닫기(더블클릭·Esc·메뉴). 좀비 창을 남기지 않기 위해 목록 유무와 무관하게 창 닫기를 요청한다.
     pub fn pin_close(&mut self, id: u64) {
+        let removed = self.cap.pins.remove(&id).is_some();
+        self.ports.pins.close(id);
+        if removed {
+            self.emit_state();
+        }
+    }
+
+    /// OS 창이 서비스 밖(⌘W·Alt+F4 등)에서 먼저 닫혔을 때 서비스 상태를 동기화한다.
+    pub fn on_pin_window_destroyed(&mut self, id: u64) {
         if self.cap.pins.remove(&id).is_some() {
-            self.ports.pins.close(id);
             self.emit_state();
         }
     }
 
     /// 핀 모두 닫기(메뉴·트레이). 닫은 개수.
     pub fn pin_close_all(&mut self) -> usize {
+        self.cap.pin_epoch += 1;
+        self.cap.pin_read_inflight = None;
         let ids: Vec<u64> = self.cap.pins.keys().copied().collect();
         for id in &ids {
             self.ports.pins.close(*id);
@@ -1505,36 +1946,57 @@ impl InkService {
         ids.len()
     }
 
-    /// 핀 메뉴 [복사].
+    /// 핀 메뉴 [복사] / 단축키 ⌘C.
     pub fn pin_copy(&mut self, id: u64) {
-        let Some(mut p) = self.cap.pins.get(&id).cloned() else { return };
-        match self.ports.clipboard.set_image(p.w, p.h, &p.bgra) {
-            Ok(()) => {
-                let fallback = self.ports.overlay.recent_thumbnail_url(id);
-                let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
-                p.thumb_url = Some(thumb);
-                p.copied = true;
-                p.saved_path = None;
-                p.saved_name = None;
-                p.target_folder = self.resolve_capture_folder(false);
-                self.cap.handoff = None;
-                self.cap.last = Some(p.clone());
-                let ev = self.make_toast_event(CaptureToastKind::Copy, &p, false, false, false);
-                self.emit_capture_toast(ev);
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
+        match rec.content {
+            PinContent::Image { capture: mut p, has_alpha } => {
+                match self.ports.clipboard.set_image_preserving_alpha(p.w, p.h, &p.bgra, has_alpha) {
+                    Ok(()) => {
+                        let fallback = self.ports.overlay.recent_thumbnail_url(id);
+                        let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
+                        p.thumb_url = Some(thumb);
+                        p.copied = true;
+                        p.saved_path = None;
+                        p.saved_name = None;
+                        p.target_folder = self.resolve_capture_folder(false);
+                        self.cap.handoff = None;
+                        self.cap.last = Some(p.clone());
+                        let ev = self.make_toast_event(CaptureToastKind::Copy, &p, false, false, false);
+                        self.emit_capture_toast(ev);
+                    }
+                    Err(e) => {
+                        log::warn!("clipboard: {e}");
+                        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                    }
+                }
             }
-            Err(e) => {
-                log::warn!("clipboard: {e}");
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+            PinContent::Color(c) => {
+                self.copy_color_text(&c.hex);
             }
+            PinContent::Text { full, .. } => match self.ports.clipboard.set_text(&full) {
+                Ok(()) => self.island(IslandEvent::new(IslandKind::Result, self.t("island.pin.textCopied")).variant("result")),
+                Err(_) => self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError"))),
+            },
         }
     }
 
-    /// 핀 메뉴 [저장].
+    /// 색상 핀 메뉴 [RGB 복사].
+    pub fn pin_copy_rgb(&mut self, id: u64) {
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
+        if let PinContent::Color(c) = rec.content {
+            self.copy_color_text(&c.rgb);
+        }
+    }
+
+    /// 핀 메뉴 [저장] / 단축키 ⌘S (이미지 핀 전용).
     pub fn pin_save(&mut self, id: u64) {
-        let Some(mut p) = self.cap.pins.get(&id).cloned() else { return };
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
+        let PinContent::Image { capture: mut p, has_alpha } = rec.content else { return };
         let folder = self.resolve_capture_folder(false);
         p.target_folder = folder.clone();
-        match self.save_image_to_folder(&p, &folder) {
+        let target = self.next_save_target_in(&folder, p.app.clone());
+        match self.ports.files.save_png_preserving_alpha(&target.folder, &target.stem, p.w, p.h, &p.bgra, has_alpha) {
             Ok(saved) => {
                 let fallback = self.ports.overlay.recent_thumbnail_url(id);
                 let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
@@ -1556,6 +2018,10 @@ impl InkService {
 
     pub fn pin_count(&self) -> usize {
         self.cap.pins.len()
+    }
+
+    pub fn hidden_pin_count(&self) -> usize {
+        self.cap.pins.values().filter(|p| !p.visible).count()
     }
 
     /// 프리뷰 카드 [파일로 저장] — 마지막 결과를 대상 폴더(output.folder 또는 capture.quickFolder)에 저장하고 제자리 변형.

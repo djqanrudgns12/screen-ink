@@ -1,16 +1,20 @@
 //! 결과 쪽 어댑터: 클립보드(DIB+PNG) · 저장 폴더(PNG, 이름 규칙·중복·260자·사진 폴더 대체) · 시계 · 섬 썸네일.
 
-use ink_app::{Clipboard, Clock, FileSink, SavedFile};
+use ink_app::{Clipboard, ClipboardPinRead, Clock, FileSink, PinReadTicket, SavedFile};
 use ink_domain::naming::{self, NameContext};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use tauri::{AppHandle, Manager, Runtime};
 
-/// BGRA → PNG(RGB, 알파 없음 — R-OUT-3, 빠른 압축). 예외: 불투명·투명 화소가 섞인 그림(F2 둥근 창의 귀)은
-/// RGBA로 — 사용자 결정 "귀만 투명"(저장 파일과 클립보드 PNG 형식 모두).
-pub fn encode_png(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
-    let alpha = ink_domain::image::has_mixed_alpha(bgra);
+/// BGRA → PNG(RGB 또는 RGBA). `preserve_any_alpha == true`이면 전체 반투명 알파까지 RGBA로 보존한다.
+pub fn encode_png_preserving_alpha(w: u32, h: u32, bgra: &[u8], preserve_any_alpha: bool) -> Result<Vec<u8>, String> {
+    let alpha = if preserve_any_alpha {
+        ink_domain::image::has_any_transparency(bgra)
+    } else {
+        ink_domain::image::has_mixed_alpha(bgra)
+    };
     let mut rgb = Vec::with_capacity(w as usize * h as usize * if alpha { 4 } else { 3 });
     for px in bgra.chunks_exact(4) {
         rgb.extend_from_slice(&[px[2], px[1], px[0]]);
@@ -28,6 +32,38 @@ pub fn encode_png(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
         writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+
+/// BGRA → PNG(RGB, 알파 없음 — R-OUT-3, 빠른 압축). 예외: 불투명·투명 화소가 섞인 그림(F2 둥근 창의 귀)은
+/// RGBA로 — 사용자 결정 "귀만 투명"(저장 파일과 클립보드 PNG 형식 모두).
+pub fn encode_png(w: u32, h: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
+    encode_png_preserving_alpha(w, h, bgra, false)
+}
+
+/// PNG 바이트를 핀용 straight BGRA + `has_alpha`로 디코딩한다(크기 상한 선검사 포함).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn decode_png_for_pin(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), String> {
+    use ink_domain::pin::{MAX_PIN_DIM, MAX_PIN_PIXELS};
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA);
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let info = reader.info();
+    let (w, h) = (info.width, info.height);
+    if w == 0 || h == 0 || w > MAX_PIN_DIM || h > MAX_PIN_DIM || u64::from(w) * u64::from(h) > MAX_PIN_PIXELS {
+        return Err("too_large".into());
+    }
+    let out_len = reader.output_buffer_size().ok_or_else(|| "too_large".to_string())?;
+    let mut buf = vec![0u8; out_len];
+    let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let used = &mut buf[..frame.buffer_size()];
+    if frame.color_type != png::ColorType::Rgba || frame.bit_depth != png::BitDepth::Eight {
+        return Err(format!("unexpected png format: {:?} {:?}", frame.color_type, frame.bit_depth));
+    }
+    for px in used.chunks_exact_mut(4) {
+        px.swap(0, 2); // RGBA → BGRA
+    }
+    let has_alpha = ink_domain::image::has_any_transparency(used);
+    Ok((w, h, used.to_vec(), has_alpha))
 }
 
 /// 클립보드 소유 창 = 섬 창(늘 있고, 숨어 있어도 된다).
@@ -112,19 +148,23 @@ impl<R: Runtime> TauriClipboard<R> {
 
 impl<R: Runtime> Clipboard for TauriClipboard<R> {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image_preserving_alpha(w, h, bgra, false)
+    }
+
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8], has_alpha: bool) -> Result<(), String> {
         #[cfg(windows)]
         {
-            let png = encode_png(w, h, bgra).ok();
+            let png = encode_png_preserving_alpha(w, h, bgra, has_alpha).ok();
             ink_platform_windows::clipboard::set_image(self.owner(), w, h, bgra, png.as_deref())
         }
         #[cfg(target_os = "macos")]
         {
-            let png = encode_png(w, h, bgra).ok();
+            let png = encode_png_preserving_alpha(w, h, bgra, has_alpha).ok();
             ink_platform_macos::clipboard::set_image(w, h, bgra, png.as_deref())
         }
         #[cfg(all(not(windows), not(target_os = "macos")))]
         {
-            let _ = (w, h, bgra);
+            let _ = (w, h, bgra, has_alpha);
             Err("clipboard image not implemented on this platform yet".into())
         }
     }
@@ -235,7 +275,11 @@ fn write_unique(dir: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf
 
 impl<R: Runtime> FileSink for TauriFiles<R> {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String> {
-        let bytes = encode_png(w, h, bgra)?;
+        self.save_png_preserving_alpha(folder, stem, w, h, bgra, false)
+    }
+
+    fn save_png_preserving_alpha(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8], has_alpha: bool) -> Result<SavedFile, String> {
+        let bytes = encode_png_preserving_alpha(w, h, bgra, has_alpha)?;
         save_png_bytes(&self.pictures(), folder, stem, &bytes)
     }
 
@@ -318,6 +362,116 @@ impl ThumbStore {
     pub fn bmp(&self, id: u64) -> Option<Vec<u8>> {
         let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         g.1.get(&id).map(|(w, h, px)| ink_domain::bmp::encode(*w, *h, px))
+    }
+}
+
+/// 단일 직렬 스레드에서 OS 클립보드 읽기·디코딩·투명 PNG 사전 인코딩을 수행하고 3초 워치독을 감시한다.
+pub struct ClipboardWorker {
+    tx: mpsc::Sender<(PinReadTicket, Arc<AtomicBool>)>,
+    deliver: Arc<dyn Fn(PinReadTicket, ClipboardPinRead) + Send + Sync>,
+}
+
+impl ClipboardWorker {
+    pub fn new<R: Runtime>(app: AppHandle<R>) -> Self {
+        let (tx, rx) = mpsc::channel::<(PinReadTicket, Arc<AtomicBool>)>();
+        let deliver_app = app.clone();
+        let deliver: Arc<dyn Fn(PinReadTicket, ClipboardPinRead) + Send + Sync> = Arc::new(move |ticket, result| {
+            let h = deliver_app.clone();
+            let _ = deliver_app.run_on_main_thread(move || {
+                h.state::<crate::Ink>().lock().commit_clipboard_pin(ticket, result);
+            });
+        });
+
+        let worker_deliver = deliver.clone();
+        #[cfg(not(target_os = "macos"))]
+        let worker_app = app.clone();
+
+        let _ = std::thread::Builder::new().name("screen-ink-clipboard-worker".into()).spawn(move || {
+            #[cfg(target_os = "macos")]
+            let cache = Mutex::new(ink_platform_macos::clipboard::ClipboardCache::default());
+            #[cfg(windows)]
+            let cache = Mutex::new(ink_platform_windows::clipboard::ClipboardCache::default());
+            #[cfg(all(not(target_os = "macos"), not(windows)))]
+            let _ = &worker_app;
+
+            while let Ok((ticket, done)) = rx.recv() {
+                if done.load(Ordering::Acquire) {
+                    continue;
+                }
+                let result = {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let (cc, mut res) = ink_platform_macos::clipboard::read_for_pin(&cache);
+                        if let ClipboardPinRead::Image { w, h, ref bgra, has_alpha: true, ref mut encoded_png } = res {
+                            if encoded_png.is_none() {
+                                if let Ok(png) = encode_png_preserving_alpha(w, h, bgra, true) {
+                                    let arc = Arc::new(png);
+                                    cache.lock().unwrap_or_else(|e| e.into_inner()).set_encoded_png(cc, &arc);
+                                    *encoded_png = Some(arc);
+                                }
+                            }
+                        }
+                        res
+                    }
+                    #[cfg(windows)]
+                    {
+                        let owner = clipboard_owner(&worker_app);
+                        let (seq, mut res) = ink_platform_windows::clipboard::read_for_pin(owner, &cache, |bytes| {
+                            decode_png_for_pin(bytes).map_err(|e| {
+                                if e == "too_large" {
+                                    ink_platform_windows::clipboard::DibError::TooLarge
+                                } else {
+                                    ink_platform_windows::clipboard::DibError::Invalid(e)
+                                }
+                            })
+                        });
+                        if let ClipboardPinRead::Image { w, h, ref bgra, has_alpha: true, ref mut encoded_png } = res {
+                            if encoded_png.is_none() {
+                                if let Ok(png) = encode_png_preserving_alpha(w, h, bgra, true) {
+                                    let arc = Arc::new(png);
+                                    cache.lock().unwrap_or_else(|e| e.into_inner()).set_encoded_png(seq, &arc);
+                                    *encoded_png = Some(arc);
+                                }
+                            }
+                        }
+                        res
+                    }
+                    #[cfg(all(not(target_os = "macos"), not(windows)))]
+                    {
+                        ClipboardPinRead::Error("clipboard pin not implemented on this platform".into())
+                    }
+                };
+                if !done.swap(true, Ordering::AcqRel) {
+                    (worker_deliver)(ticket, result);
+                }
+            }
+        });
+
+        Self { tx, deliver }
+    }
+
+    pub fn enqueue(&self, ticket: PinReadTicket) {
+        let done = Arc::new(AtomicBool::new(false));
+        let watch_done = done.clone();
+        let watch_deliver = self.deliver.clone();
+        if std::thread::Builder::new()
+            .name("screen-ink-clipboard-watchdog".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                if !watch_done.swap(true, Ordering::AcqRel) {
+                    (watch_deliver)(ticket, ClipboardPinRead::TimedOut);
+                }
+            })
+            .is_err()
+        {
+            log::warn!("failed to spawn clipboard watchdog thread");
+        }
+        if let Err(e) = self.tx.send((ticket, done.clone())) {
+            log::warn!("clipboard worker channel closed: {e}");
+            if !done.swap(true, Ordering::AcqRel) {
+                (self.deliver)(ticket, ClipboardPinRead::Error("clipboard worker stopped".into()));
+            }
+        }
     }
 }
 
@@ -464,5 +618,34 @@ mod tests {
     fn 맥_빈_클립보드_이미지는_준비_단계에서_거절한다() {
         assert!(prepare_clipboard_image(0, 0, &[], None).is_err());
         assert!(prepare_clipboard_image(0, 0, &[], Some(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn 균일_반투명_이미지는_preserving_alpha에서_rgba_png로_보존된다() {
+        let bgra: Vec<u8> = (0..4 * 4).flat_map(|_| [20u8, 40, 80, 128]).collect();
+        let plain = encode_png_preserving_alpha(4, 4, &bgra, false).unwrap();
+        let kept = encode_png_preserving_alpha(4, 4, &bgra, true).unwrap();
+
+        let dec_plain = png::Decoder::new(std::io::Cursor::new(&plain)).read_info().unwrap();
+        assert_eq!(dec_plain.info().color_type, png::ColorType::Rgb);
+
+        let (w, h, out_bgra, has_alpha) = decode_png_for_pin(&kept).unwrap();
+        assert_eq!((w, h, has_alpha), (4, 4, true));
+        assert_eq!(&out_bgra[..4], &[20, 40, 80, 128]);
+    }
+
+    #[test]
+    fn png_디코딩은_크기_상한을_초과하면_거절한다() {
+        let mut fake = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut fake, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 1, 2, 3, 255]).unwrap();
+        }
+        let (w, h, bgra, has_alpha) = decode_png_for_pin(&fake).unwrap();
+        assert_eq!((w, h, has_alpha), (2, 2, true));
+        assert_eq!(&bgra[0..8], &[0, 0, 255, 255, 0, 255, 0, 128]);
     }
 }

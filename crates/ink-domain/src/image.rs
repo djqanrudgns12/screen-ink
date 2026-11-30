@@ -464,6 +464,11 @@ pub fn has_mixed_alpha(bgra: &[u8]) -> bool {
     false
 }
 
+/// 1픽셀이라도 알파가 255보다 작은지(전부 반투명 이미지까지 포함해 투명도 보존 여부 판정).
+pub fn has_any_transparency(bgra: &[u8]) -> bool {
+    bgra.chunks_exact(4).any(|px| px[3] < 255)
+}
+
 /// 보호 콘텐츠처럼 RGB가 모두 0인지(R-WIN-3) — 빈 이미지를 클립보드에 넣지 않는 판정.
 pub fn is_all_black(bgra: &[u8]) -> bool {
     blankness(bgra) != Blankness::Content
@@ -557,5 +562,9 @@ mod alpha_tests {
         mask_round_corners(&mut img, 10, 10, 3);
         assert!(has_mixed_alpha(&img), "귀만 깎음 = RGBA");
         assert!(!has_mixed_alpha(&[0; 400]), "GDI 원본(알파 0) = RGB");
+        assert!(has_any_transparency(&[0, 0, 0, 128, 0, 0, 0, 128]), "전부 반투명도 투명 보존 대상");
+        assert!(has_any_transparency(&[0, 0, 0, 255, 1, 2, 3, 254]));
+        assert!(!has_any_transparency(&[0, 0, 0, 255, 1, 2, 3, 255]));
+        assert!(!has_any_transparency(&[]));
     }
 }

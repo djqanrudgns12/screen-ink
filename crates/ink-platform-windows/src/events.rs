@@ -193,6 +193,23 @@ pub fn exclude_from_capture(hwnd: isize, exclude: bool) -> bool {
     unsafe { SetWindowDisplayAffinity(hwnd as HWND, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 }
 }
 
+/// 핀 창을 Alt+Tab 전환 목록에서 제외한다(`WS_EX_TOOLWINDOW`, macOS `IgnoresCycle` 대칭).
+pub fn apply_pin_toolwindow(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
+    // SAFETY: 창 핸들 하나의 확장 스타일 비트만 갱신한다.
+    unsafe {
+        let style = GetWindowLongW(hwnd as HWND, GWL_EXSTYLE);
+        if style == 0 {
+            return false;
+        }
+        let next = (style | WS_EX_TOOLWINDOW as i32) & !(WS_EX_APPWINDOW as i32);
+        if next == style {
+            return true;
+        }
+        SetWindowLongW(hwnd as HWND, GWL_EXSTYLE, next) != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

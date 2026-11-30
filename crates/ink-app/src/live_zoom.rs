@@ -144,8 +144,8 @@ impl InkService {
 
     /// 트레이·명령에서 시작(단축키가 꺼져 있어도). 확대 중이면 새로 시작한다(캡처 메뉴와 같은 규칙).
     pub fn start_zoom(&mut self) {
-        self.end_zoom();
-        self.end_capture();
+        self.end_zoom_internal(false);
+        self.end_capture_quiet();
         // 판서 중이면 판서를 끝내고(보관은 늦은 끝으로) 확대로 — 판서 중 Alt+2와 같다(이어받기 일꾼이 찾은 버그)
         self.end_draw_for_switch();
         self.begin_zoom(Instant::now());
@@ -162,7 +162,7 @@ impl InkService {
         match cmd {
             ZoomCommand::Start => self.begin_zoom(pressed),
             ZoomCommand::SwitchFromCapture => {
-                self.end_capture();
+                self.end_capture_quiet();
                 self.begin_zoom(pressed);
             }
             ZoomCommand::End => self.end_zoom(),
@@ -184,7 +184,7 @@ impl InkService {
         let Some(h) = self.zoom_handoff() else { return };
         let frame = self.zoom.magnifier.original_frame();
         let t = Instant::now();
-        self.end_zoom();
+        self.end_zoom_internal(false);
         let start = DrawStart {
             monitor_id: Some(h.monitor_id),
             frame,
@@ -200,7 +200,7 @@ impl InkService {
             return 0.0;
         }
         let t = Instant::now();
-        self.end_zoom();
+        self.end_zoom_internal(false);
         self.zoom.magnifier.wait_hidden();
         ms(t.elapsed())
     }
@@ -281,6 +281,10 @@ impl InkService {
 
     /// 확대 끝(Alt+2·Esc·잠금·다른 모드 키). 확대 중이 아니면 아무 일도 없다.
     pub fn end_zoom(&mut self) {
+        self.end_zoom_internal(true);
+    }
+
+    fn end_zoom_internal(&mut self, flush_pins: bool) {
         if !self.zooming() {
             return;
         }
@@ -297,6 +301,9 @@ impl InkService {
         self.zoom.last_sent = None;
         self.ports.notifier.zoom(None);
         self.island(IslandEvent::new(IslandKind::End, ""));
+        if flush_pins {
+            self.flush_deferred_pins();
+        }
         self.emit_state();
     }
 
@@ -415,7 +422,7 @@ impl InkService {
             return;
         }
         match ev {
-            SystemEvent::Lock | SystemEvent::Suspend => self.end_zoom(),
+            SystemEvent::Lock | SystemEvent::Suspend => self.end_zoom_internal(false),
             SystemEvent::DisplayChange => {
                 self.end_zoom();
                 self.island(IslandEvent::new(IslandKind::Info, self.t("island.zoom.displayChanged")));

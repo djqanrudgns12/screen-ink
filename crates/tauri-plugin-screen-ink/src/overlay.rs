@@ -466,12 +466,35 @@ pub fn serve<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) ->
     }
     if first == Some("pin") {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
-        let Some(p) = ctx.app_handle().try_state::<crate::pins::PinStore>().and_then(|s| s.get(id)) else { return not_found() };
+        let Some(store) = ctx.app_handle().try_state::<crate::pins::PinStore>() else { return not_found() };
+        let Some(entry) = store.get(id) else { return not_found() };
+        let crate::pins::PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png } = entry.kind else {
+            return not_found();
+        };
+        if has_alpha {
+            let png_bytes = match encoded_png {
+                Some(arc) => (*arc).clone(),
+                None => match crate::adapters::encode_png_preserving_alpha(w, h, &bgra, true) {
+                    Ok(bytes) => {
+                        let arc = std::sync::Arc::new(bytes.clone());
+                        store.set_encoded_png(id, arc);
+                        bytes
+                    }
+                    Err(_) => return not_found(),
+                },
+            };
+            return Response::builder()
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "no-store")
+                .header("Access-Control-Allow-Origin", "*")
+                .body(png_bytes)
+                .unwrap_or_else(|_| not_found());
+        }
         return Response::builder()
             .header("Content-Type", "image/bmp")
             .header("Cache-Control", "no-store")
             .header("Access-Control-Allow-Origin", "*")
-            .body(ink_domain::bmp::encode(p.w, p.h, &p.bgra))
+            .body(ink_domain::bmp::encode(w, h, &bgra))
             .unwrap_or_else(|_| not_found());
     }
     let (Some("frame"), Some(s), Some(m)) = (first, parts.next(), parts.next()) else { return not_found() };
@@ -949,7 +972,7 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
 }
 
 /// Windows: 창만 보이기·숨기기(웹뷰 렌더러는 깨어 있게). 다른 곳: Tauri 기본.
-fn show_raw<R: Runtime>(w: &tauri::WebviewWindow<R>, show: bool) -> tauri::Result<()> {
+pub(crate) fn show_raw<R: Runtime>(w: &tauri::WebviewWindow<R>, show: bool) -> tauri::Result<()> {
     #[cfg(windows)]
     {
         let h = w.hwnd()?;
@@ -974,7 +997,7 @@ fn show_raw<R: Runtime>(w: &tauri::WebviewWindow<R>, show: bool) -> tauri::Resul
     }
 }
 
-fn focus_raw<R: Runtime>(w: &tauri::WebviewWindow<R>) {
+pub(crate) fn focus_raw<R: Runtime>(w: &tauri::WebviewWindow<R>) {
     #[cfg(windows)]
     {
         let mut focused = false;

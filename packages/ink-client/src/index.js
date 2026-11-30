@@ -45,6 +45,7 @@
  * @property {boolean} hotkeysEnabled
  * @property {number} pinnedCount   창 항상 위 고정(R-TOP) 개수
  * @property {number} [pins]        캡처 핀(R-CAP-29) 개수
+ * @property {number} [hiddenPins]  숨겨져 있는 핀 개수
  * @property {{id: number, capturedAt: number, thumbUrl: string}[]} [recentCaptures]   최근 찍은 순서, 찍은 시각은 유닉스 초
  * @property {RecordingState} recording   녹화(05 §8) — active면 트레이 빨간 점·녹화 섬·빨간 꺾쇠 창
  * @property {Record<string, any>} settings   설정 값(05 §1 표의 키)
@@ -92,7 +93,7 @@
  * @property {string[]} [suggestions]  줄마다 다른 추천 3개
  *
  * @typedef {'capture.region'|'capture.window'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'app.quit'|'snipaste.howto'
- *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'
+ *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'|'pins.toggleVisibility'|'pins.fromClipboard'
  *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
@@ -402,6 +403,10 @@
  * @property {UpdateSteps} [steps]
  * @property {UpdateError | null} [error]
  *
+ * @typedef {{kind:'image', w:number, h:number, url:string, zoom:number, baseW:number, baseH:number, hasAlpha:boolean}
+ *   | {kind:'color', hex:string, rgb:string, r:number, g:number, b:number, a:number, zoom:number, baseW:number, baseH:number}
+ *   | {kind:'text', text:string, truncatedLines:number, truncatedChars:boolean, awaitFit:boolean, zoom:number, baseW:number, baseH:number}} PinView
+ *
  * @typedef {Object} InkClient
  * @property {() => Promise<InkState>} getState
  * @property {(path: string, value: any) => Promise<{ok: boolean, error?: string, state: InkState}>} updateSetting
@@ -422,9 +427,10 @@
  * @property {() => Promise<InkState>} resetAll   모두 처음으로(확인 시트 뒤)
  * @property {(session: number, ui?: {monitorId?: number, epoch?: number, loadMs?: number, paintMs?: number}) => Promise<void>} overlayReady  오버레이가 정지 이미지를 **그린 뒤**(load + 다음 프레임) — 진입 계측 M1. ui = 모니터·세대·세션 알림→load, load→그림(선택)
  * @property {(monitorId: number, handler: (ev: CaptureStreamEvent) => void) => Promise<() => void>} [subscribeCaptureChannel]  고빈도 캡처 동기화 채널(Tauri Channel) 구독
- * @property {(id: number) => Promise<{w: number, h: number, url: string, zoom: number} | null>} pinInfo  캡처 핀(R-CAP-29) 창이 처음 묻는 것
- * @property {(id: number, action: 'close'|'closeAll'|'copy'|'save'|'drag'|'menu') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, menu = 오른쪽 클릭 메뉴)
+ * @property {(id: number) => Promise<PinView | null>} pinInfo  캡처 핀(R-CAP-29) · 전역 화면 고정 창이 처음 묻는 것
+ * @property {(id: number, action: 'close'|'closeAll'|'hideAll'|'copy'|'copyRgb'|'save'|'drag'|'menu') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, menu = 오른쪽 클릭 메뉴)
  * @property {(id: number, dy: -1|1, fx: number, fy: number) => Promise<number | null>} pinZoom  휠 한 칸 확대(-1)·축소(1), 커서 자리 = 창 안 비율 → 새 배율(%)
+ * @property {(id: number, width: number, height: number) => Promise<void>} [pinFit]  텍스트 핀 WebView 실측 크기 반영(1회 배치·표시)
  * @property {(input: CaptureInput) => Promise<void>} captureInput  오버레이 입력 전달(포인터 이동은 rAF로 묶어 프레임당 한 번). 결과는 'capture' 이벤트로
  * @property {(session: number, signal: AbortSignal) => Promise<ImageBitmap | null>} [drawFrame] 윈도우 웹뷰 공유 원본
  * @property {(session: number, paintMs?: number, loadMs?: number, renderMs?: number) => Promise<void>} drawReady  판서 배경을 그린 뒤 — 진입 계측 `mode enter draw [N ms]`(M4)

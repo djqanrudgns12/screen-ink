@@ -18,9 +18,9 @@ mod window_capture;
 
 pub use ports::{BorderStyle, PinError, WindowPinner};
 pub use ports::{
-    AutostartControl, Clipboard, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart, NoopUpdater, Notifier,
-    OverlayHost, PackageRuntime, PinHost, Ports, ReadyUpdate, SavedFile, ScreenSource, SettingsStore, StoreError, StoreLocation, SystemEvent, SystemProbe, UnpackagedRuntime, Updater,
-    VisionSource, WindowCatalog, NO_SCREEN_PERMISSION,
+    AutostartControl, Clipboard, ClipboardPinRead, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart, NoopUpdater,
+    Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, ReadyUpdate, SavedFile, ScreenSource, SettingsStore, StoreError, StoreLocation, SystemEvent,
+    SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_SCREEN_PERMISSION,
 };
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;

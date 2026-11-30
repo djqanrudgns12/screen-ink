@@ -84,6 +84,8 @@ pub struct InkState {
     pub pinned_count: u32,
     /// 캡처 핀 개수(R-CAP-29) — 트레이 "핀 n개 · 모두 닫기"
     pub pins: u32,
+    /// 현재 숨겨져 있는 핀 개수(`pinToggle`)
+    pub hidden_pins: u32,
     pub recent_captures: Vec<RecentCaptureView>,
     pub recording: Recording,
     pub settings: BTreeMap<String, Value>,

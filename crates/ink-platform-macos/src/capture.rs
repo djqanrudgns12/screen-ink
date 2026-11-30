@@ -15,7 +15,7 @@ use objc2::AnyThread;
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 use objc2_foundation::{NSArray, NSError};
-use objc2_screen_capture_kit::{SCCaptureResolutionType, SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager, SCShareableContent, SCStreamConfiguration};
+use objc2_screen_capture_kit::{SCCaptureResolutionType, SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
@@ -46,9 +46,12 @@ unsafe impl<T> Send for Shared<T> {}
 struct Content {
     displays: Vec<(u32, Retained<SCDisplay>)>,
     me: Option<Retained<SCRunningApplication>>,
+    pin_windows: Vec<(u32, Retained<SCWindow>)>,
 }
 
 static CACHE: Mutex<Option<Shared<Content>>> = Mutex::new(None);
+/// 정지 캡처에 예외적으로 포함할(보이는) 우리 핀 창 `CGWindowID` 목록.
+static PIN_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static ASKED: AtomicBool = AtomicBool::new(false);
 static WARMING: AtomicBool = AtomicBool::new(false);
 /// 마지막 캡처의 모니터별 그림(정지 화면 창이 가져간다).
@@ -89,11 +92,30 @@ fn fetch_content() -> Result<Content, String> {
     unsafe {
         let displays = content.displays().iter().map(|d| (d.displayID(), d)).collect();
         let me = content.applications().iter().find(|a| a.processID() == pid);
-        Ok(Content { displays, me })
+        let pin_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pin_windows = if pin_ids.is_empty() {
+            Vec::new()
+        } else {
+            content
+                .windows()
+                .iter()
+                .filter_map(|w| {
+                    let wid = w.windowID();
+                    pin_ids.contains(&wid).then_some((wid, w))
+                })
+                .collect()
+        };
+        Ok(Content { displays, me, pin_windows })
     }
 }
 
-fn capture_one(display: &SCDisplay, me: Option<&Retained<SCRunningApplication>>, w: u32, h: u32) -> mpsc::Receiver<Result<Shot, String>> {
+fn capture_one(
+    display: &SCDisplay,
+    me: Option<&Retained<SCRunningApplication>>,
+    except_pins: &[Retained<SCWindow>],
+    w: u32,
+    h: u32,
+) -> mpsc::Receiver<Result<Shot, String>> {
     let (tx, rx) = mpsc::channel();
     // SAFETY: 필터·설정은 만든 뒤 SCK에 넘기기만 한다. 처리기는 'static.
     unsafe {
@@ -101,7 +123,12 @@ fn capture_one(display: &SCDisplay, me: Option<&Retained<SCRunningApplication>>,
             Some(a) => NSArray::from_retained_slice(std::slice::from_ref(a)),
             None => NSArray::new(),
         };
-        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), display, &apps, &NSArray::new());
+        let wins: Retained<NSArray<SCWindow>> = if except_pins.is_empty() {
+            NSArray::new()
+        } else {
+            NSArray::from_retained_slice(except_pins)
+        };
+        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), display, &apps, &wins);
         let config = SCStreamConfiguration::new();
         config.setWidth(w as usize);
         config.setHeight(h as usize);
@@ -155,19 +182,27 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         request_permission_once();
         return Err(NO_PERMISSION.into());
     }
+    let pin_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let need = |c: &Content| layout.monitors.iter().all(|m| space.screen_of(m.bounds).is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display)));
-    if !cache.as_ref().is_some_and(|c| need(&c.0)) {
+    let need_displays = |c: &Content| layout.monitors.iter().all(|m| space.screen_of(m.bounds).is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display)));
+    let need_pins = |c: &Content| pin_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
+    if !cache.as_ref().is_some_and(|c| need_displays(&c.0) && need_pins(&c.0)) {
         *cache = Some(Shared(fetch_content()?));
     }
     let content = &cache.as_ref().expect("filled above").0;
+    let except_pins: Vec<Retained<SCWindow>> = content
+        .pin_windows
+        .iter()
+        .filter(|(wid, _)| pin_ids.contains(wid))
+        .map(|(_, w)| w.clone())
+        .collect();
     let jobs: Vec<_> = layout
         .monitors
         .iter()
         .map(|m| {
             let s = space.screen_of(m.bounds).ok_or("monitor not in space")?;
             let (_, d) = content.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
-            Ok::<_, String>((m.id, m.bounds, capture_one(d, content.me.as_ref(), m.bounds.w as u32, m.bounds.h as u32)))
+            Ok::<_, String>((m.id, m.bounds, capture_one(d, content.me.as_ref(), &except_pins, m.bounds.w as u32, m.bounds.h as u32)))
         })
         .collect::<Result<_, _>>()?;
     let mut out = Vec::with_capacity(jobs.len());
@@ -225,4 +260,36 @@ pub fn warm() {
 /// 디스플레이가 바뀌면 다음 캡처에서 내용 목록을 새로 받는다.
 pub fn invalidate() {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// 현재 화면에 보이는 핀 창 `CGWindowID` 목록을 갱신한다.
+/// 보이는 핀이 생기면 백그라운드에서 `SCShareableContent`를 다시 예열해 F1 진입 지연을 0으로 유지한다.
+pub fn set_visible_pin_windows(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if !changed || ids.is_empty() || !has_permission() {
+        return;
+    }
+    let already_cached = {
+        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref().is_some_and(|c| ids.iter().all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id)))
+    };
+    if already_cached || WARMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Ok(c) = fetch_content() {
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(c));
+        }
+        WARMING.store(false, Ordering::SeqCst);
+    });
 }

@@ -119,6 +119,10 @@ pub enum HotkeyOutcome {
     Zoom,
     /// 활성 창의 맨 위 고정 키를 처리함
     Topmost,
+    /// 전역 화면 고정(클립보드 워커에 비동기 읽기 요청)
+    PinFromClipboard(crate::ports::PinReadTicket),
+    /// 전역 화면 고정 / 숨기기·보이기 처리 완료
+    Pin,
     /// 단축키 잠시 끄기·켜기를 처리함
     Toggled(bool),
     Ignored,
@@ -446,6 +450,7 @@ impl InkService {
             hotkeys_enabled: self.hotkeys_enabled,
             pinned_count: self.topmost.pinned.len() as u32,
             pins: self.cap.pins.len() as u32,
+            hidden_pins: self.cap.pins.values().filter(|p| !p.visible).count() as u32,
             recent_captures: self.cap.recent.views(self.clock_ms()),
             recording: self.recording_view(),
             settings: self.settings.values.clone(),
@@ -1112,6 +1117,12 @@ impl InkService {
             self.toggle_topmost();
             return HotkeyOutcome::Topmost;
         }
+        if slot == "pin" {
+            return self.request_clipboard_pin(pressed);
+        }
+        if slot == "pinToggle" {
+            return self.toggle_pins_visibility();
+        }
         if slot == "window"
             && self.settings.str("capture.quickMode") != "pick"
             && !matches!(self.mode, Mode::Capture { kind: CaptureKind::Window, .. })
@@ -1125,7 +1136,7 @@ impl InkService {
                 HotkeyOutcome::Captured
             }
             ModeCommand::Switch(kind) => {
-                self.end_capture();
+                self.end_capture_quiet();
                 self.begin_capture(kind, pressed);
                 HotkeyOutcome::Captured
             }
@@ -1135,7 +1146,7 @@ impl InkService {
             }
             ModeCommand::ActiveWindow => {
                 // F2 두 번(400 ms 안) = 지금 활성 창(R-WIN-2)
-                self.end_capture();
+                self.end_capture_quiet();
                 self.capture_active_window_with(None, true);
                 HotkeyOutcome::Captured
             }
@@ -1189,7 +1200,7 @@ impl InkService {
     /// F2·트레이 [빠른 캡처] 실행: `capture.quickMode` 설정(`screen` | `active` | `pick`)에 따라 분기한다.
     pub fn trigger_quick_capture(&mut self, fallback_window: Option<u64>) {
         self.end_zoom_settled();
-        self.end_capture();
+        self.end_capture_quiet();
         self.end_draw_for_switch();
         match self.settings.str("capture.quickMode") {
             "active" => self.capture_active_window_with(fallback_window, true),
@@ -1202,7 +1213,7 @@ impl InkService {
     pub fn start_capture(&mut self, kind: CaptureKind) {
         // 확대 중이면 돋보기가 화면에서 사라진 뒤에 찍는다(확대 화면이 찍히지 않게)
         self.end_zoom_settled();
-        self.end_capture();
+        self.end_capture_quiet();
         self.begin_capture(kind, Instant::now());
     }
 
@@ -1430,8 +1441,17 @@ impl InkService {
         timing::stats(&self.ready_samples.iter().copied().collect::<Vec<_>>())
     }
 
+    /// 다른 모드로 전환할 때 호출하는 조용한 종료(보류 핀을 표시하지 않는다).
+    pub(crate) fn end_capture_quiet(&mut self) {
+        self.end_capture_internal(false);
+    }
+
     /// 모드 끝(Esc·우클릭·같은 키·잠금). 정지 이미지는 어댑터가 버린다.
     pub fn end_capture(&mut self) {
+        self.end_capture_internal(true);
+    }
+
+    fn end_capture_internal(&mut self, flush_pins: bool) {
         let Mode::Capture { session, .. } = self.mode else { return };
         self.ports.overlay.hide(session);
         // 녹화 중이면 녹화 상태로 돌아간다(녹화는 캡처와 겹칠 수 있음)
@@ -1450,6 +1470,9 @@ impl InkService {
             }
         }
         self.island(IslandEvent::new(IslandKind::End, ""));
+        if flush_pins {
+            self.flush_deferred_pins();
+        }
         self.emit_state();
     }
 
@@ -1467,7 +1490,11 @@ impl InkService {
         // 단계 6: 잠금·절전·모니터 해제 → 녹화 자동 중지·저장(05 §8). 배치를 다시 맞추기 전에 본다
         self.record_on_system_event(ev);
         match ev {
-            SystemEvent::Lock | SystemEvent::Suspend => self.end_capture(),
+            SystemEvent::Lock | SystemEvent::Suspend => {
+                self.cap.pin_epoch += 1;
+                self.cap.pin_read_inflight = None;
+                self.end_capture_quiet();
+            }
             SystemEvent::DisplayChange => {
                 self.overlay_epoch += 1;
                 if matches!(self.mode, Mode::Capture { .. }) {
@@ -1475,12 +1502,15 @@ impl InkService {
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
                 }
                 self.prepare_overlays();
+                let layout = self.ports.monitors.layout();
+                self.ports.pins.rescue(&layout);
             }
             SystemEvent::Unlock | SystemEvent::Resume => {
                 self.secure_notified = false;
                 // 깨어난 뒤에는 지문이 같아도 창을 다시 맞춘다(투명도·위치 재지정, R-SYS-6)
                 self.prepared = None;
                 self.prepare_overlays();
+                self.flush_deferred_pins();
             }
             SystemEvent::ThemeChange => self.emit_state(),
         }

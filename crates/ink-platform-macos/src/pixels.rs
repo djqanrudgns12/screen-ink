@@ -114,6 +114,42 @@ pub fn straight_bgra(img: &CGImage, w: usize, h: usize) -> Option<Vec<u8>> {
     Some(px)
 }
 
+/// 클립보드·이미지 디코딩용: 색 공간을 검사 없이 건너뛰지 않고 **항상 `kCGColorSpaceSRGB`**로 그려
+/// Display P3 등 ICC 프로파일을 sRGB straight BGRA로 정규화한다. 반환 = `(w, h, bgra, has_alpha)`.
+pub fn srgb_bgra_from_cgimage(img: &CGImage) -> Option<(u32, u32, Vec<u8>, bool)> {
+    let (w, h) = (CGImage::width(Some(img)), CGImage::height(Some(img)));
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let alpha = CGImage::alpha_info(Some(img));
+    let opaque_src = matches!(
+        alpha,
+        CGImageAlphaInfo::None | CGImageAlphaInfo::NoneSkipFirst | CGImageAlphaInfo::NoneSkipLast
+    );
+    if opaque_src {
+        let mut px = draw(img, w, h, BGRA_SKIP)?;
+        for a in px.iter_mut().skip(3).step_by(4) {
+            *a = 255;
+        }
+        return Some((w as u32, h as u32, px, false));
+    }
+    let mut px = draw(img, w, h, BGRA_PREMUL)?;
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a == 0 {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        } else if a < 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let has_alpha = ink_domain::image::has_any_transparency(&px);
+    Some((w as u32, h as u32, px, has_alpha))
+}
+
 /// 불투명 BGRA → CGImage(sRGB). 클립보드 TIFF용.
 pub fn image_from_bgra(w: u32, h: u32, bgra: &[u8]) -> Option<CFRetained<CGImage>> {
     let data = CFData::from_bytes(bgra);

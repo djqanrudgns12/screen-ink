@@ -248,8 +248,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     const r = rows();
     const bad = r.filter((x) => x.status === 'conflict' && x.scope === 'global');
     const owners = [...new Set(bad.map((x) => x.owner))];
+    const hiddenPins = [...pins.values()].filter((p) => p.visible === false).length;
     return {
-      platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, recording: { active: false, elapsedMs: 0, micSupported: isMac },
+      platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
       settings: { ...settings }, shortcuts: r, version: '1.0.0',
@@ -901,7 +902,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         rememberCapture(r);
         endCaptureQuiet();
         pinSeq += 1;
-        pins.set(pinSeq, { w: r.w, h: r.h, zoom: 100 });
+        pins.set(pinSeq, { kind: 'image', w: r.w, h: r.h, baseW: r.w, baseH: r.h, hasAlpha: false, zoom: 100, visible: true });
         changed();
         return;
       }
@@ -940,16 +941,50 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       emitView(input.alt);
     },
     async pinInfo(id) {
-      const p = pins.get(id) ?? (id === 0 ? { w: 718, h: 240, zoom: 100 } : null);
-      return p ? { ...p, url: frameUrl } : null;
+      const p = pins.get(id) ?? (id === 0 ? { kind: 'image', w: 718, h: 240, baseW: 718, baseH: 240, hasAlpha: false, zoom: 100, visible: true } : null);
+      if (!p) return null;
+      if (p.kind === 'color') {
+        return { kind: 'color', hex: p.hex, rgb: p.rgb, r: p.r, g: p.g, b: p.b, a: p.a ?? 255, zoom: p.zoom ?? 100, baseW: p.baseW ?? 240, baseH: p.baseH ?? 124 };
+      }
+      if (p.kind === 'text') {
+        return {
+          kind: 'text',
+          text: p.text,
+          truncatedLines: p.truncatedLines ?? 0,
+          truncatedChars: Boolean(p.truncatedChars),
+          awaitFit: Boolean(p.awaitFit),
+          zoom: p.zoom ?? 100,
+          baseW: p.baseW ?? 280,
+          baseH: p.baseH ?? 120,
+        };
+      }
+      return { kind: 'image', w: p.w, h: p.h, url: frameUrl, zoom: p.zoom ?? 100, baseW: p.baseW ?? p.w, baseH: p.baseH ?? p.h, hasAlpha: Boolean(p.hasAlpha) };
     },
     async pinAction(id, action) {
-      const p = pins.get(id) ?? { w: 718, h: 240 };
+      const p = pins.get(id) ?? { kind: 'image', w: 718, h: 240 };
       if (action === 'close') pins.delete(id);
       else if (action === 'closeAll') pins.clear();
-      else if (action === 'copy') emitCaptureToast({ kind: 'copy', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
-      else if (action === 'save') emitCaptureToast({ kind: 'save', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
+      else if (action === 'hideAll') {
+        const anyVisible = [...pins.values()].some((item) => item.visible !== false);
+        for (const item of pins.values()) item.visible = !anyVisible;
+      } else if (action === 'copy') {
+        if (p.kind === 'color') island({ kind: 'result', variant: 'result', text: `${p.hex} 복사했어요` });
+        else if (p.kind === 'text') island({ kind: 'result', variant: 'result', text: '텍스트를 복사했어요' });
+        else emitCaptureToast({ kind: 'copy', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
+      } else if (action === 'copyRgb') {
+        if (p.kind === 'color') island({ kind: 'result', variant: 'result', text: `${p.rgb} 복사했어요` });
+      } else if (action === 'save') {
+        emitCaptureToast({ kind: 'save', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
+      }
       changed();
+    },
+    async pinFit(id, width, height) {
+      const p = pins.get(id);
+      if (p && p.kind === 'text') {
+        p.baseW = width;
+        p.baseH = height;
+        p.awaitFit = false;
+      }
     },
     async reportCaptureToastBounds() {},
     async pinZoom(id, dy) {
@@ -1239,6 +1274,27 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'pins.closeAll') { pins.clear(); changed(); return; }
+      if (action === 'pins.toggleVisibility') {
+        if (pins.size === 0) {
+          island({ kind: 'info', variant: 'pin', text: '화면에 고정된 항목이 없어요' });
+          return;
+        }
+        const anyVisible = [...pins.values()].some((p) => p.visible !== false);
+        for (const p of pins.values()) p.visible = !anyVisible;
+        changed();
+        island({
+          kind: 'info',
+          variant: 'pin',
+          text: anyVisible ? `고정 ${pins.size}개를 숨겼어요` : `고정 ${pins.size}개를 다시 보여요`,
+        });
+        return;
+      }
+      if (action === 'pins.fromClipboard') {
+        pinSeq += 1;
+        pins.set(pinSeq, { kind: 'color', hex: '#FF5733', rgb: 'rgb(255, 87, 51)', r: 255, g: 87, b: 51, a: 255, zoom: 100, baseW: 240, baseH: 124, visible: true });
+        changed();
+        return;
+      }
       if (action === 'draw.acceptSuggestion' || action === 'draw.undo') {
         if (mode.mode === 'draw') emit({ type: 'drawCommand', session: mode.session, command: action.slice('draw.'.length) });
         return;

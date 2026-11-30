@@ -41,6 +41,8 @@ pub fn island_level() -> isize {
 }
 /// 팝오버 = `NSPopUpMenuWindowLevel`(메뉴 막대 위, 오버레이 아래).
 pub const POPOVER_LEVEL: isize = 101;
+/// 화면 고정 핀 = `NSFloatingWindowLevel`(일반 앱 위, 메뉴 막대·팝오버·오버레이·섬 아래).
+pub const PIN_LEVEL: isize = 3;
 
 /// 창 역할.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub enum Role {
     Popover,
     /// 녹화 범위 꺾쇠(메뉴 막대 위 층이지만 그림자·키 입력 없음)
     RecordFrame,
+    /// 화면 고정 핀(활성화하지 않는 키 패널, 모든 Space·전체 화면 위)
+    Pin,
 }
 
 fn window<'a>(ns_window: *mut c_void) -> Option<&'a AnyObject> {
@@ -118,13 +122,14 @@ fn make_panel(w: &AnyObject, key: bool) -> bool {
 /// 패널·층·Space 동작·그림자를 역할에 맞춘다.
 pub fn configure(ns_window: *mut c_void, role: Role) {
     let Some(w) = window(ns_window) else { return };
-    if !make_panel(w, matches!(role, Role::Overlay | Role::Popover)) {
+    if !make_panel(w, matches!(role, Role::Overlay | Role::Popover | Role::Pin)) {
         log::info!("{role:?} stays a normal window (may switch Spaces over full-screen apps)");
     }
     let level = match role {
         Role::Overlay => overlay_level(),
         Role::Island => island_level(),
         Role::Popover | Role::RecordFrame => POPOVER_LEVEL,
+        Role::Pin => PIN_LEVEL,
     };
     let has_shadow = role == Role::Popover;
     // SAFETY: NSWindow 공개 메서드, 인자 형식은 NSInteger·NSUInteger·BOOL.
@@ -219,6 +224,44 @@ pub fn frame_phys(ns_window: *mut c_void, space: &Space) -> Option<PhysRect> {
     let f: NSRect = unsafe { msg_send![w, frame] };
     let cg = crate::coords::cocoa_to_cg(RectF::new(f.origin.x, f.origin.y, f.size.width, f.size.height), primary_h);
     Some(space.rect_to_phys(cg))
+}
+
+/// 지금 창 틀 → CG 전역 포인트(핀 논리 줌 계산용). 메인 스레드가 아니면 None.
+pub fn frame_logical(ns_window: *mut c_void) -> Option<RectF> {
+    let (w, mtm) = (window(ns_window)?, MainThreadMarker::new()?);
+    let primary_h = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height)?;
+    // SAFETY: NSWindow 공개 메서드.
+    let f: NSRect = unsafe { msg_send![w, frame] };
+    Some(crate::coords::cocoa_to_cg(RectF::new(f.origin.x, f.origin.y, f.size.width, f.size.height), primary_h))
+}
+
+/// CG 전역 포인트 사각형 그대로 창을 놓는다(핀 논리 줌 배치용). 메인 스레드가 아니면 false.
+pub fn place_rect_logical(ns_window: *mut c_void, r: RectF) -> bool {
+    let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
+    let Some(primary_h) = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height) else { return false };
+    let frame = NSRect::new(NSPoint::new(r.x, primary_h - (r.y + r.h)), NSSize::new(r.w, r.h));
+    // SAFETY: NSWindow 공개 메서드.
+    unsafe {
+        let _: () = msg_send![w, setFrame: frame, display: true];
+    }
+    true
+}
+
+/// 창을 숨긴다(활성화·다른 창 포커스 전환 없이 `orderOut:`).
+pub fn order_out(ns_window: *mut c_void) {
+    let Some(w) = window(ns_window) else { return };
+    // SAFETY: NSWindow 공개 메서드.
+    unsafe {
+        let _: () = msg_send![w, orderOut: std::ptr::null::<AnyObject>()];
+    }
+}
+
+/// `NSWindow.windowNumber` (`CGWindowID`, ScreenCaptureKit `exceptingWindows` 매칭용).
+pub fn window_number(ns_window: *mut c_void) -> Option<u32> {
+    let w = window(ns_window)?;
+    // SAFETY: NSWindow 공개 메서드(NSInteger).
+    let n: isize = unsafe { msg_send![w, windowNumber] };
+    (n > 0).then_some(n as u32)
 }
 
 /// 화면 하나를 덮는 창 틀(Cocoa 좌표: 원점 = 주 화면 왼쪽 아래).
