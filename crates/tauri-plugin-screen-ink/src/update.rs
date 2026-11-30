@@ -3,17 +3,19 @@
 //! - 확인·다운로드·서명 검증은 **서비스 잠금 밖** 뒤 스레드에서 실행하고,
 //!   진행 상태는 `screen-ink://update` 이벤트(`UpdateSnapshot`)로 실시간 발행한다.
 //! - 맥: `ink_platform_macos::updater` (`/usr/bin/curl` · `shasum` · `codesign` · DR 일치 검증).
-//! - Windows: `ink_platform_windows::updater` (`.appinstaller` · `latest-win.json` · SHA-256 · Authenticode 서명 검증).
+//! - Windows (`exe-updater` feature): `ink_platform_windows::updater` (`latest-win-exe.json` · minisign · SHA-256 · WinVerifyTrust · NSIS).
+//! - Windows Store (`!exe-updater` 기본): 네트워크·외부 업데이터 코드가 전혀 컴파일되지 않는 무통신 스텁.
 
 #[cfg(not(windows))]
 use crate::today;
 #[cfg(windows)]
-use ink_platform_windows::updater::local_date as today;
+use ink_platform_windows::time::local_date as today;
 use crate::{tr, Ink, EVT_UPDATE, UPDATE};
 use ink_app::{IslandEvent, IslandKind};
 #[cfg(not(windows))]
 use ink_domain::mode::Mode;
 use serde::Serialize;
+#[cfg(any(not(windows), feature = "exe-updater"))]
 use std::sync::atomic::AtomicBool;
 #[cfg(not(windows))]
 use std::sync::atomic::Ordering;
@@ -30,21 +32,31 @@ pub const ACTION_SNOOZE: &str = "update.snooze";
 pub const ACTION_HIDE: &str = "update.hide";
 pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
 
+#[cfg(not(windows))]
 const FIRST_DELAY: Duration = Duration::from_secs(600);
+#[cfg(not(windows))]
 const EVERY: Duration = Duration::from_secs(24 * 3600);
+#[cfg(not(windows))]
 const RETRY: Duration = Duration::from_secs(300);
 
 const UPDATE_WINDOW_W: f64 = 344.0;
 const UPDATE_WINDOW_H: f64 = 516.0;
+#[cfg(any(not(windows), feature = "exe-updater", test))]
 const RELEASE_URL_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/";
 
+#[cfg(any(not(windows), feature = "exe-updater"))]
 static CHECKING: AtomicBool = AtomicBool::new(false);
 static CURRENT: Mutex<Option<UpdateSnapshot>> = Mutex::new(None);
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "exe-updater"))]
 mod windows;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "exe-updater"))]
 pub use windows::check;
+
+#[cfg(all(windows, not(feature = "exe-updater")))]
+mod windows_store_stub;
+#[cfg(all(windows, not(feature = "exe-updater")))]
+pub use windows_store_stub::check;
 
 #[cfg(target_os = "macos")]
 static OFFERED_MAC: Mutex<Option<ink_platform_macos::updater::Feed>> = Mutex::new(None);
@@ -107,6 +119,7 @@ pub struct UpdateSnapshot {
 }
 
 impl UpdateSteps {
+    #[cfg(any(not(windows), feature = "exe-updater", test))]
     pub fn for_status(status: &str, percent: u8) -> Self {
         match status {
             "downloading" => Self {
@@ -159,11 +172,13 @@ pub fn current_state() -> Option<UpdateSnapshot> {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+#[cfg(any(not(windows), feature = "exe-updater"))]
 pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, snap: UpdateSnapshot) {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
     let _ = app.emit(EVT_UPDATE, snap);
 }
 
+#[cfg(any(not(windows), feature = "exe-updater"))]
 fn auto_on<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.state::<Ink>().lock().settings().bool("update.auto")
 }
@@ -173,6 +188,7 @@ fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
     let _ = app.run_on_main_thread(move || h.state::<Ink>().lock().island(ev));
 }
 
+#[cfg(any(not(windows), feature = "exe-updater", test))]
 pub fn validate_release_url(url: &str) -> bool {
     let trimmed = url.trim();
     trimmed.starts_with(RELEASE_URL_PREFIX)
@@ -180,7 +196,8 @@ pub fn validate_release_url(url: &str) -> bool {
         && !trimmed.contains("..")
 }
 
-fn open_external_url(url: &str) -> Result<(), String> {
+#[cfg(any(not(windows), feature = "exe-updater"))]
+pub(super) fn open_external_url(url: &str) -> Result<(), String> {
     if !validate_release_url(url) {
         return Err("허용되지 않은 릴리스 노트 주소입니다".into());
     }
@@ -259,7 +276,6 @@ pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
 fn prune_installed_updates<R: Runtime>(app: &AppHandle<R>) {
     use ink_platform_macos::updater;
     let (Some(bundle), Ok(cache)) = (updater::current_bundle(), app.path().app_cache_dir()) else { return };
-    // 캐시에 풀어 둔 앱을 직접 열었다면 아직 설치 전이고 그 안에 실행 파일이 있다.
     if bundle.starts_with(&cache) {
         return;
     }
@@ -268,25 +284,74 @@ fn prune_installed_updates<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// 앱 시작 때 한 번: 켠 뒤 10분(시험: `SCREEN_INK_UPDATE_DELAY_SECS`)부터 하루 한 번.
+#[cfg(all(windows, feature = "exe-updater"))]
+fn jitter_range(min_secs: u64, max_secs: u64) -> Duration {
+    let span = max_secs.saturating_sub(min_secs).max(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let pid = std::process::id() as u64;
+    let mix = nanos ^ pid.wrapping_mul(2_654_435_761);
+    Duration::from_secs(min_secs + (mix % (span + 1)))
+}
+
+/// 앱 시작 시 채널·기능 플래그에 따라 자동 업데이트 스케줄러(또는 Store 공존 안내)를 시작한다.
 pub fn schedule<R: Runtime>(app: &AppHandle<R>) {
-    let first = std::env::var("SCREEN_INK_UPDATE_DELAY_SECS").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(FIRST_DELAY);
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("ink-update".into())
-        .spawn(move || {
-            // 새 꾸러미가 실행된 뒤 정리한다. 자동 확인을 꺼 두어도 이전 설치의 캐시는 여기서 회수한다.
-            #[cfg(target_os = "macos")]
-            prune_installed_updates(&app);
-            std::thread::sleep(first);
-            loop {
-                if auto_on(&app) {
-                    check(&app, false);
+    #[cfg(all(windows, not(feature = "exe-updater")))]
+    {
+        let app = app.clone();
+        std::thread::Builder::new()
+            .name("ink-store-housekeep".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(4));
+                windows_store_stub::startup_housekeeping(&app);
+            })
+            .ok();
+    }
+    #[cfg(all(windows, feature = "exe-updater"))]
+    {
+        let first = std::env::var("SCREEN_INK_UPDATE_DELAY_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_secs)
+            .unwrap_or_else(|| jitter_range(10, 45));
+        let app = app.clone();
+        std::thread::Builder::new()
+            .name("ink-update".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                windows::startup_housekeeping(&app);
+                std::thread::sleep(first.saturating_sub(Duration::from_secs(3)));
+                loop {
+                    if auto_on(&app) {
+                        windows::auto_check_if_due(&app);
+                    }
+                    // 24시간 ± 2시간 무작위 간격(학교 NAT 동시 요청 분산)
+                    std::thread::sleep(jitter_range(22 * 3600, 26 * 3600));
                 }
-                std::thread::sleep(EVERY);
-            }
-        })
-        .ok();
+            })
+            .ok();
+    }
+    #[cfg(not(windows))]
+    {
+        let first = std::env::var("SCREEN_INK_UPDATE_DELAY_SECS").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(FIRST_DELAY);
+        let app = app.clone();
+        std::thread::Builder::new()
+            .name("ink-update".into())
+            .spawn(move || {
+                #[cfg(target_os = "macos")]
+                prune_installed_updates(&app);
+                std::thread::sleep(first);
+                loop {
+                    if auto_on(&app) {
+                        check(&app, false);
+                    }
+                    std::thread::sleep(EVERY);
+                }
+            })
+            .ok();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -582,8 +647,10 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
             }
         });
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "exe-updater"))]
     windows::install(app);
+    #[cfg(all(windows, not(feature = "exe-updater")))]
+    windows_store_stub::install(app);
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let r = app.state::<Ink>().lock().install_update();
@@ -623,8 +690,10 @@ pub fn relaunch<R: Runtime>(app: &AppHandle<R>) {
             }
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "exe-updater"))]
     windows::relaunch(app);
+    #[cfg(all(windows, not(feature = "exe-updater")))]
+    windows_store_stub::relaunch(app);
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let r = app.state::<Ink>().lock().install_update();
@@ -636,10 +705,13 @@ pub fn relaunch<R: Runtime>(app: &AppHandle<R>) {
 
 /// [전체 변경 이력 보기]: 허용된 GitHub 릴리스 URL만 OS 기본 브라우저로 연다.
 pub fn open_release_notes<R: Runtime>(_app: &AppHandle<R>) {
-    let url = current_state().and_then(|s| s.release_url);
-    if let Some(url) = url {
-        if let Err(e) = open_external_url(&url) {
-            log::warn!("{e}");
+    #[cfg(any(not(windows), feature = "exe-updater"))]
+    {
+        let url = current_state().and_then(|s| s.release_url);
+        if let Some(url) = url {
+            if let Err(e) = open_external_url(&url) {
+                log::warn!("{e}");
+            }
         }
     }
 }
@@ -648,8 +720,8 @@ pub fn open_release_notes<R: Runtime>(_app: &AppHandle<R>) {
 pub fn snooze<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.state::<Ink>().lock().update_setting("update.snooze", &serde_json::Value::String(today()));
     hide_window(app);
-    #[cfg(windows)]
-    windows::defer_snoozed(app);
+    #[cfg(all(windows, feature = "exe-updater"))]
+    windows::on_snoozed();
 }
 
 #[cfg(test)]

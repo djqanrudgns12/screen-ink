@@ -66,6 +66,7 @@ test('날짜·용량·속도·남은 시간 포맷을 일관되게 만든다', (
 
 test('채널 프로파일과 4단계 파이프라인 상태를 정확히 판정한다', () => {
   assert.equal(resolveChannelProfile('win-exe').verifyKey, 'updateUi.popup.verify.winExe');
+  assert.equal(resolveChannelProfile('win-portable').applyStepKey, 'updateUi.popup.stepApplyReveal');
   assert.equal(resolveChannelProfile('mac-app').relaunchKey, 'updateUi.popup.relaunch.macApp');
   assert.equal(resolveChannelProfile('win-unpackaged').applyStepKey, 'updateUi.popup.stepApplyReveal');
   assert.equal(resolveChannelProfile('unknown').verifyKey, 'updateUi.popup.verify.generic');

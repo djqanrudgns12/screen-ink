@@ -109,7 +109,7 @@ pub fn is_newer(a: &str, b: &str) -> bool {
 /// 목록 글 → [`Feed`]. 주소는 https만(목록·파일 모두 — 위조 목록이 다른 곳을 가리키지 못하게 GitHub만).
 pub fn parse_feed(json: &str) -> Result<Feed, String> {
     let f: Feed = serde_json::from_str(json).map_err(|e| format!("feed: {e}"))?;
-    let ok_host = f.url.starts_with("https://github.com/djqanrudgns12/screen-ink/releases/download/") || f.url.starts_with("file://");
+    let ok_host = f.url.starts_with("https://github.com/djqanrudgns12/screen-ink/releases/download/") || (cfg!(test) && f.url.starts_with("file://"));
     if !ok_host {
         return Err("feed: unexpected download url".into());
     }
@@ -121,7 +121,8 @@ pub fn parse_feed(json: &str) -> Result<Feed, String> {
 
 /// 목록 받기(curl, 15초).
 pub fn fetch_feed(url: &str) -> Result<Feed, String> {
-    let body = run(Command::new("/usr/bin/curl").args(["-fsSL", "--max-time", "15", "--proto", "=https,file", url]))?;
+    let proto = if cfg!(test) { "=https,file" } else { "=https" };
+    let body = run(Command::new("/usr/bin/curl").args(["-fsSL", "--max-time", "15", "--proto", proto, url]))?;
     parse_feed(&body)
 }
 
@@ -197,8 +198,9 @@ fn sha256_of(file: &Path) -> Result<String, String> {
 }
 
 fn download_with_progress(url: &str, zip: &Path, total_hint: Option<u64>, on_progress: &mut dyn FnMut(DownloadProgress)) -> Result<(), String> {
+    let proto = if cfg!(test) { "=https,file" } else { "=https" };
     let mut child = Command::new("/usr/bin/curl")
-        .args(["-fsSL", "--max-time", "600", "--proto", "=https,file", "-o"])
+        .args(["-fsSL", "--max-time", "600", "--proto", proto, "-o"])
         .arg(zip)
         .arg(url)
         .spawn()
@@ -325,8 +327,8 @@ pub fn install(staged: &Staged, current_app: &Path) -> Result<(), String> {
         let _ = std::fs::rename(&old, current_app);
         return Err(format!("copy new: {e}"));
     }
-    // 새 앱을 1초 뒤 열고, 옛 꾸러미는 휴지통이 아니라 지운다(같은 이름 두 개가 Launchpad에 남지 않게)
-    let script = format!("sleep 1; /usr/bin/open {app}; /bin/rm -rf {old}", app = shell_quote(current_app), old = shell_quote(&old));
+    // 새 앱을 1초 뒤 정상 실행한 경우에만 옛 꾸러미를 지운다(실패 시 기존 앱 복구 가능 보존)
+    let script = format!("sleep 1 && /usr/bin/open {app} && /bin/rm -rf {old}", app = shell_quote(current_app), old = shell_quote(&old));
     Command::new("/bin/sh").args(["-c", &script]).spawn().map_err(|e| e.to_string())?;
     log::info!("update installed {} — relaunching", staged.version);
     Ok(())

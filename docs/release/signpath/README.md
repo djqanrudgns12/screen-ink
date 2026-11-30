@@ -37,7 +37,7 @@
   ```text
   ShookShok helps teachers and presenters capture specific windows or UI elements (smart capture), draw annotations directly on screen or on a blackboard, pin reference windows, record regions/windows to MP4, and perform smooth live zoom during classes or presentations.
 
-  The entire source code, build pipeline, and packaging scripts are publicly maintained under the MIT license by maintainer 찰떡쌤 (GitHub: djqanrudgns12). The app collects zero personal data, zero analytics/telemetry, and makes zero network requests on its own.
+  The entire source code, build pipeline, and packaging scripts are publicly maintained under the MIT license by maintainer 찰떡쌤 (GitHub: djqanrudgns12). The app collects zero personal data or telemetry; Store builds contain zero networking code, and direct builds only query public GitHub release metadata when the user-controllable auto-update setting is enabled.
 
   Build & Signing Pipeline:
   All Windows release binaries are built exclusively on GitHub-hosted runners via `.github/workflows/release-msix.yml` from tagged commits (`v*`) using pinned dependencies (`package-lock.json`, `Cargo.lock`).

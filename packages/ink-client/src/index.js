@@ -342,7 +342,7 @@
 
 /**
  * @typedef {'available'|'downloading'|'verifying'|'ready'|'applying'|'error'} UpdateStatus
- * @typedef {'win-exe'|'win-msix'|'win-unpackaged'|'mac-app'} UpdateChannel
+ * @typedef {'win-exe'|'win-portable'|'win-msix'|'win-unpackaged'|'mac-app'} UpdateChannel
  * @typedef {'done'|'active'|'wait'|'error'} UpdateStepState
  *
  * @typedef {Object} UpdateNotes

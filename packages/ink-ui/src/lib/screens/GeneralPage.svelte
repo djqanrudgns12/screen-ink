@@ -547,32 +547,43 @@
     <section class="ink-section" data-setting-id="general.update">
       <SectionLabel title={t('updateUi.sectionTitle')} />
       <Group>
-        <div data-setting-id="update.auto">
-          <Row label={t('updateUi.autoLabel')} sub={t('updateUi.autoSub')}>
-            <Switch
-              checked={settings['update.auto'] ?? true}
-              label={t('updateUi.autoLabel')}
-              onCheckedChange={(v) => setSetting('update.auto', v)}
+        {#if state?.channel === 'msix-store'}
+          <div data-setting-id="update.storeManaged">
+            <Row
+              label={t('updateUi.versionLabel')}
+              sub={`v${state?.version ?? '1.0.0'} · ${t('update.storeManaged')}`}
+              subMono={true}
+              stackOnNarrow={true}
             />
-          </Row>
-        </div>
-        <div data-setting-id="update.check">
-          <Row
-            label={t('updateUi.versionLabel')}
-            sub={`v${state?.version ?? '1.0.0'}`}
-            subMono={true}
-            stackOnNarrow={true}
-          >
-            <button
-              type="button"
-              class="ink-sec-btn ink-focus"
-              disabled={checkingUpdate}
-              onclick={handleCheckUpdate}
+          </div>
+        {:else}
+          <div data-setting-id="update.auto">
+            <Row label={t('updateUi.autoLabel')} sub={t('updateUi.autoSub')}>
+              <Switch
+                checked={settings['update.auto'] ?? true}
+                label={t('updateUi.autoLabel')}
+                onCheckedChange={(v) => setSetting('update.auto', v)}
+              />
+            </Row>
+          </div>
+          <div data-setting-id="update.check">
+            <Row
+              label={t('updateUi.versionLabel')}
+              sub={`v${state?.version ?? '1.0.0'}`}
+              subMono={true}
+              stackOnNarrow={true}
             >
-              {checkingUpdate ? t('updateUi.checkingBtn') : t('updateUi.checkBtn')}
-            </button>
-          </Row>
-        </div>
+              <button
+                type="button"
+                class="ink-sec-btn ink-focus"
+                disabled={checkingUpdate}
+                onclick={handleCheckUpdate}
+              >
+                {checkingUpdate ? t('updateUi.checkingBtn') : t('updateUi.checkBtn')}
+              </button>
+            </Row>
+          </div>
+        {/if}
       </Group>
     </section>
     </div>

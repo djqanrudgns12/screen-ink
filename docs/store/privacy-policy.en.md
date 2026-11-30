@@ -53,14 +53,13 @@ All core features work completely offline. The **only external network request**
 
 1. **Microsoft Store edition (Store MSIX, `MsixStore`)**
    - Updates are managed entirely by **Microsoft Store**.
-   - The app itself initiates zero external update requests.
-2. **Unpackaged (NSIS / Portable), Direct MSIX, and macOS editions**
-   - Only when **Settings > General > Updates > Check for updates automatically** (`update.auto`, enabled by default) is turned on, the app checks public release metadata 10 minutes after launch and once every 24 hours using the OS system tool (`curl.exe` on Windows or `/usr/bin/curl` on macOS):
-     - Windows unpackaged: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win.json`
-     - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json`
-     - Windows direct MSIX: `https://ink.ssamuniverse.com/shookshok.appinstaller`
+   - External updater code is excluded at compile time from Store builds, so the app initiates zero external update requests.
+2. **Direct-distribution editions (Windows NSIS / Portable, and macOS)**
+   - Only when **Settings > General > Updates > Check for updates automatically** (`update.auto`, enabled by default) is turned on, the app checks public static release metadata once per day and downloads signature-verified release assets when the user confirms an update:
+     - Windows direct editions (NSIS / Portable): `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win-exe.json` (verified with embedded minisign public keys + SHA-256)
+     - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json` (`/usr/bin/curl` + codesign DR verification)
    - No user ID, device ID, or usage data is sent with this request. Standard HTTPS server access logs (such as IP address and request timestamp) are governed by the hosting provider's privacy policy (e.g., GitHub).
-   - **How to disable**: Turning off **Settings > General > Check for updates automatically** stops all outbound network requests from the app (verified as 0 external TCP/UDP connections over 187.2 seconds in the W14 Windows portable test).
+   - **How to disable**: Turning off **Settings > General > Check for updates automatically** stops all automatic outbound update requests (manual clicks on `Check now` check once on user request).
 
 ---
 
@@ -99,6 +98,6 @@ This policy directly reflects the current codebase and verification records:
 - Local log rotation (`Shookshok.log`, 2 MB, `KeepOne`): `apps/screen-ink/src-tauri/src/lib.rs`
 - Settings schema (`update.auto`, `capture.historyMax`, `record.mic`, `annotate.font`): `crates/ink-domain/src/settings.rs`
 - Update scheduler & zero-network guard when `update.auto` is disabled: `crates/tauri-plugin-screen-ink/src/update.rs`, `crates/tauri-plugin-screen-ink/src/update/windows.rs`
-- Windows & macOS updaters (`curl.exe`/`/usr/bin/curl`, `latest-win.json`/`latest-mac.json`, `MsixStore` handling): `crates/ink-platform-windows/src/updater.rs`, `crates/ink-platform-macos/src/updater.rs`
+- Windows & macOS updaters (`latest-win-exe.json`/`latest-mac.json`, compile-time `MsixStore` isolation): `crates/ink-platform-windows/src/updater/`, `crates/ink-platform-macos/src/updater.rs`
 - Local, portable, and MSIX storage path resolution: `crates/ink-store/src/lib.rs`, `crates/ink-domain/src/package.rs`
 - Zero-network (`R-NET-2` / W14 measurement) & zero window-title (`R-LOG-1` canary test) verification: `docs/release/checklist-2.md`

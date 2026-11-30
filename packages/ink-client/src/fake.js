@@ -15,7 +15,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'LICEcap' : 'licecap.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
-    'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
+    'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
     'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.lang': lang, 'general.autostart': true,

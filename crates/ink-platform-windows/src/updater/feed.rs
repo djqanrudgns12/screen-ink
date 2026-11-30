@@ -1,0 +1,384 @@
+//! Windows `win-exe` 정적 피드(`latest-win-exe.json`) 스키마·검증·버전 비교.
+use super::keys::TrustedKeySet;
+use ink_domain::package::UpdateBackend;
+use serde::Deserialize;
+use std::collections::HashMap;
+
+pub const FEED_URL: &str = "https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win-exe.json";
+pub const FEED_SIG_URL: &str = "https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win-exe.json.minisig";
+pub const ASSETS_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/releases/download/";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/djqanrudgns12/screen-ink/releases/latest";
+pub const MAX_FEED_BYTES: usize = 256 * 1024;
+pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum FeedNotes {
+    Structured {
+        #[serde(default)]
+        highlights: Vec<String>,
+        #[serde(default)]
+        changes: Vec<String>,
+    },
+    Flat(Vec<String>),
+    #[default]
+    Empty,
+}
+
+impl FeedNotes {
+    /// 피드 노트(객체 또는 문자열 배열)를 `(highlights, changes)`로 정규화한다.
+    pub fn split(self) -> (Vec<String>, Vec<String>) {
+        match self {
+            FeedNotes::Structured { highlights, changes } => (clean_lines(highlights, 2), clean_lines(changes, 3)),
+            FeedNotes::Flat(items) => split_flat_notes(items),
+            FeedNotes::Empty => (Vec::new(), Vec::new()),
+        }
+    }
+}
+
+fn clean_lines(items: Vec<String>, limit: usize) -> Vec<String> {
+    items
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(limit)
+        .collect()
+}
+
+pub fn split_flat_notes(items: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let clean: Vec<String> = items.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let has_marker = clean.iter().any(|s| s.starts_with('!') || s.starts_with("[!]"));
+    if has_marker {
+        let mut hi = Vec::new();
+        let mut ch = Vec::new();
+        for s in clean {
+            if let Some(rest) = s.strip_prefix("[!]") {
+                let t = rest.trim().to_string();
+                if !t.is_empty() && hi.len() < 2 {
+                    hi.push(t);
+                }
+            } else if let Some(rest) = s.strip_prefix('!') {
+                let t = rest.trim().to_string();
+                if !t.is_empty() && hi.len() < 2 {
+                    hi.push(t);
+                }
+            } else if ch.len() < 3 {
+                ch.push(s);
+            }
+        }
+        return (hi, ch);
+    }
+    let hi: Vec<String> = clean.iter().take(2).cloned().collect();
+    let ch: Vec<String> = clean.into_iter().skip(2).take(3).collect();
+    (hi, ch)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthenticodePolicy {
+    #[default]
+    Optional,
+    Required,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FeedAsset {
+    pub filename: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct WinExeFeed {
+    pub schema: u32,
+    pub product: String,
+    pub os: String,
+    pub release_seq: u64,
+    pub version: String,
+    pub pub_date: String,
+    pub expires_at: String,
+    #[serde(default)]
+    pub min_inapp_version: Option<String>,
+    #[serde(default)]
+    pub authenticode_policy: AuthenticodePolicy,
+    #[serde(default)]
+    pub notes: FeedNotes,
+    #[serde(default)]
+    pub notes_en: FeedNotes,
+    #[serde(default)]
+    pub release_url: Option<String>,
+    pub assets: HashMap<String, FeedAsset>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfferSource {
+    ExeInstaller {
+        target: String,
+        filename: String,
+        url: String,
+        size: u64,
+        sha256: String,
+        signature: String,
+        require_authenticode: bool,
+    },
+    PortableZip {
+        target: String,
+        filename: String,
+        url: String,
+        size: u64,
+        sha256: String,
+        signature: String,
+        require_authenticode: bool,
+    },
+    NoticeOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferedUpdate {
+    pub release_seq: u64,
+    pub version: String,
+    pub release_date: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub release_url: String,
+    pub highlights: Vec<String>,
+    pub changes: Vec<String>,
+    pub highlights_en: Vec<String>,
+    pub changes_en: Vec<String>,
+    pub source: OfferSource,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub percent: u8,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub eta_seconds: Option<u64>,
+}
+
+pub fn parse_version(text: &str) -> Result<[u16; 4], String> {
+    let mut out = [0u16; 4];
+    let trimmed = text.trim().trim_start_matches(['v', 'V']);
+    let parts: Vec<_> = trimmed.split('.').collect();
+    if (3..=4).contains(&parts.len()) {
+        for (part, slot) in parts.iter().zip(&mut out) {
+            if part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()) {
+                return Err("판 번호에 숫자가 아닌 자리가 있어요".into());
+            }
+            *slot = part.parse().map_err(|_| "판 번호가 범위를 벗어났어요")?;
+        }
+        return Ok(out);
+    }
+    Err("판 번호는 세 자리 또는 네 자리여야 해요".into())
+}
+
+pub fn default_release_url(ver: &str) -> String {
+    let clean = ver.trim().trim_start_matches(['v', 'V']);
+    format!("https://github.com/djqanrudgns12/screen-ink/releases/tag/v{clean}")
+}
+
+fn sanitize_release_url(raw: Option<String>, ver: &str) -> String {
+    match raw {
+        Some(url) if url.starts_with("https://github.com/djqanrudgns12/screen-ink/") && !url.contains("..") && !url.chars().any(char::is_whitespace) => url,
+        _ => default_release_url(ver),
+    }
+}
+
+/// Howard Hinnant civil-from-days 역산식으로 ISO-8601 UTC 문자열(`YYYY-MM-DDTHH:MM:SSZ` 또는 `YYYY-MM-DD`)을 Unix 초로 변환한다.
+pub fn parse_utc_timestamp(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    let (date_part, time_part) = match s.split_once('T') {
+        Some((d, t)) => (d, t.strip_suffix('Z')?),
+        None => (s, "23:59:59"),
+    };
+    let mut d_it = date_part.split('-');
+    let year: i64 = d_it.next()?.parse().ok()?;
+    let month: i64 = d_it.next()?.parse().ok()?;
+    let day: i64 = d_it.next()?.parse().ok()?;
+    if d_it.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t_it = time_part.split(':');
+    let hour: i64 = t_it.next()?.parse().ok()?;
+    let min: i64 = t_it.next()?.parse().ok()?;
+    let sec_str = t_it.next()?;
+    let sec: i64 = sec_str.split('.').next()?.parse().ok()?;
+    if t_it.next().is_some() || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=59).contains(&sec) {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let total = days * 86_400 + hour * 3_600 + min * 60 + sec;
+    (total >= 0).then_some(total as u64)
+}
+
+pub fn resolve_feed_urls() -> Result<(String, String, bool), String> {
+    if let Ok(custom) = std::env::var("SCREEN_INK_UPDATE_FEED") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            let is_local = trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:");
+            let is_repo = trimmed.starts_with("https://github.com/djqanrudgns12/screen-ink/");
+            if !is_local && !is_repo {
+                return Err("허용되지 않은 SCREEN_INK_UPDATE_FEED 주소예요".into());
+            }
+            let sig = format!("{trimmed}.minisig");
+            return Ok((trimmed.to_string(), sig, is_local));
+        }
+    }
+    Ok((FEED_URL.into(), FEED_SIG_URL.into(), false))
+}
+
+fn valid_filename(name: &str, ext: &str) -> bool {
+    name.ends_with(ext)
+        && !name.contains("..")
+        && !name.is_empty()
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+fn valid_asset_url(url: &str, version: &str, filename: &str, allow_local: bool) -> bool {
+    if allow_local && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) {
+        return url.ends_with(&format!("/{filename}")) && !url.contains("..");
+    }
+    let clean_ver = version.trim().trim_start_matches(['v', 'V']);
+    url == format!("{ASSETS_PREFIX}v{clean_ver}/{filename}")
+}
+
+fn validate_asset(asset: &FeedAsset, version: &str, expected_ext: &str, allow_local: bool) -> Result<(), String> {
+    if !valid_filename(&asset.filename, expected_ext) {
+        return Err("설치 파일 이름 형식이 올바르지 않아요".into());
+    }
+    if !valid_asset_url(&asset.url, version, &asset.filename, allow_local) {
+        return Err("허용된 공식 릴리스 다운로드 주소가 아니에요".into());
+    }
+    if asset.size == 0 || asset.size > MAX_ASSET_BYTES {
+        return Err("설치 파일 크기가 허용 범위를 벗어났어요".into());
+    }
+    if asset.sha256.len() != 64 || !asset.sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("SHA-256 해시 형식이 잘못됐어요".into());
+    }
+    if asset.signature.trim().is_empty() {
+        return Err("설치 파일 minisign 서명이 비어 있어요".into());
+    }
+    Ok(())
+}
+
+pub fn asset_trusted_comment(target: &str, version: &str, filename: &str) -> String {
+    let clean_ver = version.trim().trim_start_matches(['v', 'V']);
+    format!("shookshok|win|{target}|{clean_ver}|{filename}")
+}
+
+/// 피드 바이트의 서명을 먼저 검증한 뒤 JSON 파싱·만료·순번·버전·자산 규칙을 검사한다.
+#[allow(clippy::too_many_arguments)]
+pub fn parse_and_verify_feed(
+    feed_bytes: &[u8],
+    sig_text: &str,
+    now_unix: u64,
+    last_seen_seq: u64,
+    current_version: &str,
+    backend: UpdateBackend,
+    keys: &TrustedKeySet,
+    allow_local_urls: bool,
+) -> Result<Option<OfferedUpdate>, String> {
+    if backend == UpdateBackend::Store {
+        return Err("Microsoft Store에서 업데이트를 관리해요".into());
+    }
+    if feed_bytes.is_empty() || feed_bytes.len() > MAX_FEED_BYTES {
+        return Err("업데이트 피드 크기가 허용 범위를 벗어났어요".into());
+    }
+    let verified_comment = keys.verify_bytes(feed_bytes, sig_text, |comment| {
+        if comment.starts_with("shookshok|win|feed|") {
+            Ok(())
+        } else {
+            Err("피드 서명 대상 표시가 올바르지 않아요".into())
+        }
+    })?;
+
+    let feed: WinExeFeed = serde_json::from_slice(feed_bytes).map_err(|e| format!("업데이트 목록 형식 오류: {e}"))?;
+    let expected_comment = format!("shookshok|win|feed|{}|{}", feed.release_seq, feed.version.trim().trim_start_matches(['v', 'V']));
+    if verified_comment != expected_comment {
+        return Err("피드 서명의 순번 또는 버전이 본문과 일치하지 않아요".into());
+    }
+    if feed.schema != 1 || feed.product != "shookshok" || feed.os != "windows" {
+        return Err("지원하지 않는 업데이트 피드 대상이에요".into());
+    }
+    let expires = parse_utc_timestamp(&feed.expires_at).ok_or_else(|| "피드 만료 시각 형식이 잘못됐어요".to_string())?;
+    if now_unix > expires {
+        return Err("업데이트 피드 유효 기간이 지났어요".into());
+    }
+    if feed.release_seq < last_seen_seq {
+        return Err("이전 릴리스 순번으로 되돌리는 피드는 거부해요".into());
+    }
+
+    let next_ver = parse_version(&feed.version)?;
+    let cur_ver = parse_version(current_version)?;
+    if next_ver <= cur_ver {
+        return Ok(None);
+    }
+
+    let release_date = Some(feed.pub_date.split('T').next().unwrap_or(&feed.pub_date).to_string());
+    let release_url = sanitize_release_url(feed.release_url, &feed.version);
+    let (highlights, changes) = feed.notes.split();
+    let (highlights_en, changes_en) = feed.notes_en.split();
+
+    let below_min = match feed.min_inapp_version.as_deref() {
+        Some(min_v) => cur_ver < parse_version(min_v)?,
+        None => false,
+    };
+    let require_authenticode = cfg!(feature = "require-authenticode") || feed.authenticode_policy == AuthenticodePolicy::Required;
+
+    let (source, size_bytes) = if below_min || backend == UpdateBackend::NoticeOnly {
+        (OfferSource::NoticeOnly, None)
+    } else if backend == UpdateBackend::NsisInstaller {
+        let target = "nsis-x64";
+        let asset = feed.assets.get(target).ok_or_else(|| "Windows 설치본 항목이 피드에 없어요".to_string())?;
+        validate_asset(asset, &feed.version, ".exe", allow_local_urls)?;
+        (
+            OfferSource::ExeInstaller {
+                target: target.into(),
+                filename: asset.filename.clone(),
+                url: asset.url.clone(),
+                size: asset.size,
+                sha256: asset.sha256.to_ascii_lowercase(),
+                signature: asset.signature.clone(),
+                require_authenticode,
+            },
+            Some(asset.size),
+        )
+    } else {
+        let target = "portable-x64";
+        let asset = feed.assets.get(target).ok_or_else(|| "포터블 ZIP 항목이 피드에 없어요".to_string())?;
+        validate_asset(asset, &feed.version, ".zip", allow_local_urls)?;
+        (
+            OfferSource::PortableZip {
+                target: target.into(),
+                filename: asset.filename.clone(),
+                url: asset.url.clone(),
+                size: asset.size,
+                sha256: asset.sha256.to_ascii_lowercase(),
+                signature: asset.signature.clone(),
+                require_authenticode,
+            },
+            Some(asset.size),
+        )
+    };
+
+    Ok(Some(OfferedUpdate {
+        release_seq: feed.release_seq,
+        version: feed.version.trim().trim_start_matches(['v', 'V']).to_string(),
+        release_date,
+        size_bytes,
+        release_url,
+        highlights,
+        changes,
+        highlights_en,
+        changes_en,
+        source,
+    }))
+}

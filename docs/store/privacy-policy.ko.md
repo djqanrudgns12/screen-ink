@@ -53,14 +53,13 @@
 
 1. **Microsoft Store 판 (Store MSIX, `MsixStore`)**
    - 업데이트 확인과 설치를 **Microsoft Store가 전담**합니다.
-   - 슉쇽 앱 자체는 외부 업데이트 확인 요청을 보내지 않습니다.
-2. **비패키지 판(NSIS 설치본·포터블)·직접 배포 MSIX·macOS 판**
-   - **설정 › 일반 › 업데이트 › 자동으로 새 판 확인**(`update.auto`, 기본값 켜짐)이 켜져 있을 때만 앱 실행 10분 후 및 하루 1회, OS 기본 도구(`curl.exe` 또는 `/usr/bin/curl`)를 통해 공개 릴리스 메타데이터만 확인합니다.
-     - Windows 비패키지: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win.json`
-     - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json`
-     - Windows 직접 배포 MSIX: `https://ink.ssamuniverse.com/shookshok.appinstaller`
+   - Store 빌드에는 외부 업데이터 코드가 컴파일 단계에서 제외되어 외부 업데이트 요청을 전혀 보내지 않습니다.
+2. **직접 배포판(Windows NSIS 설치본·포터블, macOS)**
+   - **설정 › 일반 › 업데이트 › 자동으로 새 판 확인**(`update.auto`, 기본값 켜짐)이 켜져 있을 때만 하루 1회 공개 릴리스 정적 메타데이터만 확인하고, 사용자가 업데이트를 선택할 때 서명 검증된 릴리스 자산을 내려받습니다.
+     - Windows 직접 배포판(NSIS·포터블): `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win-exe.json` (내장 minisign 공개키·SHA-256 검증)
+     - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json` (`/usr/bin/curl`·코드 서명 DR 검증)
    - 이 요청에는 사용자 이름, 계정, 기기 고유 식별자, 사용 통계 등 어떠한 개인정보도 실려 보내지 않습니다. 다만 HTTPS 접속 특성상 공개 호스팅 서버(GitHub 등)에 일반 웹 접속 기록(IP 주소·요청 시각 등)이 남을 수 있으며, 이는 해당 서비스의 개인정보 처리방침을 따릅니다.
-   - **끄는 방법**: **설정 › 일반 › 업데이트 › 자동으로 새 판 확인**을 끄면 위 업데이트 확인 요청을 포함한 **모든 외부 통신이 0건으로 중단**됩니다.
+   - **끄는 방법**: **설정 › 일반 › 업데이트 › 자동으로 새 판 확인**을 끄면 백그라운드 업데이트 확인을 포함한 **모든 자동 외부 통신이 0건으로 중단**됩니다(단, 사용자가 설정에서 `[지금 확인]`을 직접 누른 경우에만 1회 확인).
 
 ---
 
@@ -99,6 +98,6 @@
 - 로그 파일·순환 설정(`Shookshok.log`, 2 MB, `KeepOne`): `apps/screen-ink/src-tauri/src/lib.rs`
 - 설정 스키마(`update.auto`, `capture.historyMax`, `record.mic`, `annotate.font`): `crates/ink-domain/src/settings.rs`
 - 업데이트 스케줄 및 `update.auto` 꺼짐 시 통신 0 분기: `crates/tauri-plugin-screen-ink/src/update.rs`, `crates/tauri-plugin-screen-ink/src/update/windows.rs`
-- Windows·macOS 업데이터(`curl.exe`/`/usr/bin/curl`, `latest-win.json`/`latest-mac.json`, `MsixStore` 분기): `crates/ink-platform-windows/src/updater.rs`, `crates/ink-platform-macos/src/updater.rs`
+- Windows·macOS 업데이터(`latest-win-exe.json`/`latest-mac.json`, 컴파일 타임 `MsixStore` 격리): `crates/ink-platform-windows/src/updater/`, `crates/ink-platform-macos/src/updater.rs`
 - 로컬·포터블·MSIX 저장 경로 정책: `crates/ink-store/src/lib.rs`, `crates/ink-domain/src/package.rs`
 - 네트워크 0(`R-NET-2`·W14 실측) 및 창 제목 0(`R-LOG-1` 카나리아 시험) 검증 기록: `docs/release/checklist-2.md`

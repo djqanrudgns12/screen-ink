@@ -89,9 +89,13 @@ fn fields() -> &'static [Field] {
             f("general.theme", Choice(&["system", "light", "dark"]), json!("system")),
             f("general.lang", Choice(&["ko", "en"]), json!("ko")),
             f("general.autostart", Bool, json!(true)),
-            // 자동 업데이트(R2-UPD): 하루 한 번 + 켠 뒤 10분에 확인(끄면 통신 0), "오늘은 그만"을 누른 날(YYYY-MM-DD, 숨은 값)
+            // 자동 업데이트(R2-UPD·PRD 12): 하루 한 번(끄면 통신 0), 스누즈 날짜(YYYY-MM-DD), 마지막 확인/순번/진행 저널/공존 안내(숨은 값)
             f("update.auto", Bool, json!(true)),
             f("update.snooze", Text(10), json!("")),
+            f("update.lastCheckAt", Text(32), json!("")),
+            f("update.lastReleaseSeq", IntRange(0, 1_000_000_000), json!(0)),
+            f("update.inflight", Text(2000), json!("")),
+            f("update.coexistenceNotified", Bool, json!(false)),
             f("topmost.border", IntSet(&[0, 2, 4, 6]), json!(4)),
             f("topmost.sound", Bool, json!(false)),
             f("onboarding.done", Bool, json!(false)),

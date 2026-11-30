@@ -117,6 +117,34 @@ fn now_stamp() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// 업데이트 적용 직전 `settings.json` 사본(`settings.pre-<from>.json`)을 원자적으로 남긴다.
+pub fn backup_pre_update(settings_path: &Path, from_version: &str) -> Result<PathBuf, String> {
+    if !settings_path.is_file() {
+        return Err("설정 파일이 아직 없어 백업을 건너뜁니다".into());
+    }
+    let dir = settings_path.parent().ok_or_else(|| "설정 폴더를 찾을 수 없어요".to_string())?;
+    let clean_ver: String = from_version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    let suffix = if clean_ver.is_empty() { "unknown" } else { clean_ver.as_str() };
+    let dest = dir.join(format!("settings.pre-{suffix}.json"));
+    let tmp = dir.join(format!("settings.pre-{suffix}.json.tmp"));
+    let bytes = fs::read(settings_path).map_err(|e| format!("설정 백업 읽기 실패: {e}"))?;
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("설정 백업 쓰기 실패: {e}"))?;
+        f.write_all(&bytes).map_err(|e| format!("설정 백업 기록 실패: {e}"))?;
+        f.sync_all().map_err(|e| format!("설정 백업 동기화 실패: {e}"))?;
+    }
+    if dest.exists() {
+        let _ = fs::remove_file(&dest);
+    }
+    fs::rename(&tmp, &dest).map_err(|e| format!("설정 백업 저장 실패: {e}"))?;
+    Ok(dest)
+}
+
 impl SettingsStore for JsonFileStore {
     fn load(&mut self) -> Loaded {
         let main = self.path();
@@ -262,6 +290,18 @@ mod tests {
         fs::write(d.join(LEGACY_PORTABLE_MARKER), b"").unwrap();
         assert_eq!(resolve_dir(&d, &user, InstallChannel::Unpackaged), (d.join("data"), true));
         assert_eq!(resolve_dir(&d, &user, InstallChannel::MsixDirect), (user.clone(), false));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn 업데이트_직전_설정_백업을_원자적으로_남긴다() {
+        let d = temp_dir("pre-update");
+        let mut s = JsonFileStore::new(&d, false);
+        s.save_section("settings", &json!({ "values": { "draw.width": 8 } })).unwrap();
+        let backup = backup_pre_update(&s.path(), "v1.0.0").unwrap();
+        assert_eq!(backup.file_name().and_then(|n| n.to_str()), Some("settings.pre-1.0.0.json"));
+        assert_eq!(fs::read(&backup).unwrap(), fs::read(s.path()).unwrap());
+        assert!(!d.join("settings.pre-1.0.0.json.tmp").exists());
         let _ = fs::remove_dir_all(&d);
     }
 }

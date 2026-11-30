@@ -161,10 +161,81 @@ pub fn app_installer_uri() -> Option<String> {
 }
 
 /// 업데이트 작업 스레드가 WinRT 객체를 모두 놓은 뒤 같은 스레드에서 초기화를 해제한다.
+#[allow(dead_code)]
 pub(crate) fn with_winrt<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let api = ComBase::load()?;
     let _guard = api.init_thread()?;
     work()
+}
+
+fn read_hkcu_sz(subkey: &str, value_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let key_w = wide(subkey);
+    let val_w = wide(value_name);
+    let mut bytes: u32 = 0;
+    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, key_w.as_ptr(), val_w.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut bytes) };
+    if rc != ERROR_SUCCESS as u32 || bytes < 2 {
+        return None;
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, key_w.as_ptr(), val_w.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut bytes) };
+    if rc != ERROR_SUCCESS as u32 {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let text = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn normalize_dir_key(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().replace('/', "\\");
+    s.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// NSIS currentUser 설치 레코드의 설치 경로(`InstallLocation` 또는 `UninstallString` 부모)를 읽는다.
+pub fn nsis_install_location() -> Option<std::path::PathBuf> {
+    const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Shookshok";
+    if let Some(loc) = read_hkcu_sz(SUBKEY, "InstallLocation") {
+        return Some(std::path::PathBuf::from(loc));
+    }
+    let uninst = read_hkcu_sz(SUBKEY, "UninstallString")?;
+    let trimmed = uninst.trim().trim_matches('"');
+    std::path::Path::new(trimmed).parent().map(|p| p.to_path_buf())
+}
+
+/// 현재 실행 중인 비패키지 앱이 NSIS 설치본인지 판정한다(`uninstall.exe` 동거 + HKCU `InstallLocation` 일치).
+pub fn is_nsis_install(exe_path: &std::path::Path) -> bool {
+    let Some(exe_dir) = exe_path.parent() else { return false };
+    is_nsis_install_with(exe_dir, nsis_install_location().as_deref())
+}
+
+fn is_nsis_install_with(exe_dir: &std::path::Path, registered_dir: Option<&std::path::Path>) -> bool {
+    if !exe_dir.join("uninstall.exe").is_file() {
+        return false;
+    }
+    let Some(reg) = registered_dir else { return false };
+    normalize_dir_key(exe_dir) == normalize_dir_key(reg)
+}
+
+fn store_package_dir_exists(local_app_data: &std::path::Path) -> bool {
+    let packages = local_app_data.join("Packages");
+    let Ok(entries) = std::fs::read_dir(packages) else { return false };
+    entries.filter_map(Result::ok).any(|e| {
+        let name = e.file_name();
+        let s = name.to_string_lossy();
+        s.starts_with("com.ssamuniverse.shookshok_") && e.path().is_dir()
+    })
+}
+
+/// Store 판과 NSIS 판이 동시에 설치되어 있는지 감지한다(Feature 무관).
+pub fn detect_opposite_channel_installed(current_channel: InstallChannel) -> bool {
+    match current_channel {
+        InstallChannel::MsixStore => nsis_install_location().is_some_and(|dir| dir.join("uninstall.exe").is_file()),
+        InstallChannel::Unpackaged => std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|dir| store_package_dir_exists(&dir)),
+        InstallChannel::MsixDirect => false,
+    }
 }
 
 /// 발표·전체 화면 앱이 앞에 있는지(`SHQueryUserNotificationState`).
@@ -771,5 +842,25 @@ mod tests {
     fn 전체화면_알림_상태_조회가_정상_반환한다() {
         // 읽기 전용 OS 질의가 예외 없이 bool을 돌려준다.
         let _active = fullscreen_app_active();
+    }
+
+    #[test]
+    fn nsis_설치_여부와_상대_채널_폴더_감지가_정확하다() {
+        let root = std::env::temp_dir().join(format!("shookshok-pkg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let install_dir = root.join("Shookshok");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        assert!(!is_nsis_install_with(&install_dir, Some(&install_dir)));
+        std::fs::write(install_dir.join("uninstall.exe"), b"stub").unwrap();
+        assert!(is_nsis_install_with(&install_dir, Some(&install_dir)));
+        assert!(!is_nsis_install_with(&install_dir, Some(&root.join("Other"))));
+        assert!(!is_nsis_install_with(&install_dir, None));
+
+        let local_app = root.join("LocalAppData");
+        std::fs::create_dir_all(local_app.join("Packages")).unwrap();
+        assert!(!store_package_dir_exists(&local_app));
+        std::fs::create_dir_all(local_app.join("Packages\\com.ssamuniverse.shookshok_abc123")).unwrap();
+        assert!(store_package_dir_exists(&local_app));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

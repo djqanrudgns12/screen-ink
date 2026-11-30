@@ -58,7 +58,11 @@ if [ -f "$PREV" ]; then
   if [ "$(cat "$PREV")" = "$DR" ]; then
     echo "지난 빌드와 DR이 같아요 → 덮어 설치해도 권한이 남아야 해요(확인: 설치 뒤 F1이 바로 되는지)"
   else
-    echo "지난 빌드와 DR이 달라요 → 권한이 풀릴 수 있어요. 지난 것: $(cat "$PREV")"
+    echo "오류: 지난 빌드와 DR이 달라졌어요 → 업데이트 시 macOS 권한이 풀립니다. 지난 것: $(cat "$PREV")" >&2
+    if [ "${ALLOW_DR_CHANGE:-0}" != "1" ]; then
+      echo "의도한 인증서 교체라면 ALLOW_DR_CHANGE=1 을 주고 다시 실행하세요." >&2
+      exit 1
+    fi
   fi
 fi
 printf '%s' "$DR" > "$PREV"

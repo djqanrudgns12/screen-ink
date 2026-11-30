@@ -1,6 +1,7 @@
 ﻿# 직접 배포용 MSIX와 두 피드를 만든다. 게시와 고정 주소 호스팅은 맥에서 진행한다.
 [CmdletBinding()]
 param(
+    [switch]$AllowLegacyDirectMsix,
     [string[]]$Notes = @(),
     [string]$UploadDir = 'C:\agents\runs\W11-update\upload',
     [string]$ExePath,
@@ -8,6 +9,10 @@ param(
     [string]$CertThumbprint,
     [string]$TimestampUrl
 )
+
+if (-not $AllowLegacyDirectMsix) {
+    throw "Direct MSIX(.appinstaller)와 latest-win.json 공개 배포는 PRD 12 정책에 따라 동결되었습니다. NSIS/Portable 피드 생성은 'npm run release:feeds'와 docs/release/RELEASE-RULES.md를 사용하세요. (기존 심사/레거시 테스트가 꼭 필요할 때만 -AllowLegacyDirectMsix 스위치를 명시하세요.)"
+}
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

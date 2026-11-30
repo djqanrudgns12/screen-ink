@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = []
+store-build = ["tauri-plugin-screen-ink/store-build"]
+exe-updater = ["tauri-plugin-screen-ink/exe-updater"]
+require-authenticode = ["exe-updater", "tauri-plugin-screen-ink/require-authenticode"]
+
 [lib]
 name = "screen_ink_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

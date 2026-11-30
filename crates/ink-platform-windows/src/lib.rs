@@ -2,6 +2,9 @@
 //! - 실행 중인 프로세스: 실행 파일 이름만(창 제목·경로 X, 05 개인정보 규칙)
 //! - PowerToys: 저수준 훅이라 `RegisterHotKey` 시험으로 겹침이 안 보인다 → 모듈 설정 파일을 **읽기만** 해서 키를 안다(02 §6.2-2)
 
+#[cfg(all(feature = "store-build", feature = "exe-updater"))]
+compile_error!("store-build and exe-updater cannot be enabled together");
+
 pub mod powertoys;
 // 창 외곽·테마·동적 프레임 배치는 순수 판정을 모든 OS에서 시험하고, Win32 DWM·레지스트리는 모듈 안에서 cfg(windows)
 pub mod chrome;
@@ -20,6 +23,8 @@ pub mod freeze;
 #[cfg(windows)]
 pub mod package;
 #[cfg(windows)]
+pub mod time;
+#[cfg(all(windows, feature = "exe-updater"))]
 pub mod updater;
 #[cfg(windows)]
 pub mod screen;

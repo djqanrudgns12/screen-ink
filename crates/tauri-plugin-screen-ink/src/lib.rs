@@ -8,6 +8,9 @@
 //! 스레드 규칙: 서비스는 메인 스레드에서만 만진다(동기 명령·트레이·단축키 처리). 창을 새로 만드는
 //! 명령(`run`)만 비동기로 두고(Windows WebView2 교착 회피) 서비스 일은 메인 스레드로 넘긴다.
 
+#[cfg(all(feature = "store-build", feature = "exe-updater"))]
+compile_error!("store-build and exe-updater features cannot be enabled together");
+
 mod adapters;
 mod chrome;
 mod island_hit;
@@ -1612,7 +1615,7 @@ fn flush_settings_layout<R: Runtime>(app: &AppHandle<R>, expected_gen: Option<u6
     }
 }
 
-fn capture_and_flush_settings<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn capture_and_flush_settings<R: Runtime>(app: &AppHandle<R>) {
     let Some(w) = app.get_webview_window(SETTINGS) else { return };
     let Some(tracker) = app.try_state::<SettingsTracker>() else { return };
     let gen = {
@@ -1661,6 +1664,27 @@ fn reconcile_settings_window_on_display_change<R: Runtime>(app: &AppHandle<R>) {
 /// 설정 창(S02~S05). 이미 있으면 앞으로(05 §11-1 단일 창).
 pub fn open_settings<R: Runtime>(app: &AppHandle<R>) {
     open_settings_with(app, false);
+}
+
+/// 단일 인스턴스 중복 실행 콜백: 실행 중인 채널(Store vs 일반)과 다른 채널이 켜지려 하면 공존 안내 후 설정 창을 연다.
+pub fn handle_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
+    #[cfg(windows)]
+    {
+        let second_is_store = argv
+            .first()
+            .is_some_and(|p| p.to_ascii_lowercase().contains("\\windowsapps\\"));
+        let current_is_store = app.state::<Ink>().lock().install_channel().is_packaged();
+        if !argv.is_empty() && second_is_store != current_is_store {
+            let msg = tr(app, "update.coexistenceNotice");
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().island(IslandEvent::new(IslandKind::Info, msg));
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = argv;
+    open_settings(app);
 }
 
 /// `first_run`이면 첫 실행 시트(S06)를 위에 띄운다.
@@ -1907,7 +1931,7 @@ fn output_folder<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
 }
 
 /// 파일이면 그 파일을 고른 채로 폴더를 연다(맥 Finder `open -R`, Windows 탐색기 `/select,`). 폴더면 그 폴더.
-fn reveal_path(path: &std::path::Path) {
+pub(crate) fn reveal_path(path: &std::path::Path) {
     if !path.is_file() {
         open_folder(path);
         return;

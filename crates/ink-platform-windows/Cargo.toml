@@ -7,6 +7,21 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = []
+store-build = []
+exe-updater = [
+  "dep:reqwest",
+  "dep:minisign-verify",
+  "dep:sha2",
+  "dep:tempfile",
+  "windows/Win32_Security_WinTrust",
+  "windows/Win32_Security_Cryptography",
+  "windows/Win32_Security_Cryptography_Catalog",
+  "windows/Win32_Security_Cryptography_Sip",
+]
+require-authenticode = ["exe-updater"]
+
 [dependencies]
 ink-app.workspace = true
 ink-domain.workspace = true
@@ -16,7 +31,10 @@ log.workspace = true
 [target.'cfg(windows)'.dependencies]
 serde.workspace = true
 quick-xml = { version = "0.42", features = ["serialize"] }
-tempfile = "3"
+tempfile = { version = "3", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "system-proxy"], optional = true }
+minisign-verify = { version = "0.2", optional = true }
+sha2 = { version = "0.10", optional = true }
 uiautomation = "0.25"
 windows = { version = "0.62", features = [
   "Win32_UI_Accessibility",

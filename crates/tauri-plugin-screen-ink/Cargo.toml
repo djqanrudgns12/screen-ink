@@ -8,6 +8,12 @@ license.workspace = true
 publish = false
 links = "tauri-plugin-screen-ink"
 
+[features]
+default = []
+store-build = ["ink-platform-windows/store-build"]
+exe-updater = ["ink-platform-windows/exe-updater"]
+require-authenticode = ["exe-updater", "ink-platform-windows/require-authenticode"]
+
 [dependencies]
 ink-app.workspace = true
 ink-domain.workspace = true

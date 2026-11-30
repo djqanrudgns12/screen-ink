@@ -15,6 +15,13 @@ const CHANNEL_PROFILES = Object.freeze({
     relaunchKey: 'updateUi.popup.relaunch.winExe',
     applyStepKey: 'updateUi.popup.stepApply',
   },
+  'win-portable': {
+    channel: 'win-portable',
+    verifyKey: 'updateUi.popup.verify.winExe',
+    verifyMetaKey: 'updateUi.popup.verifyMeta.match',
+    relaunchKey: 'updateUi.popup.relaunch.winUnpackaged',
+    applyStepKey: 'updateUi.popup.stepApplyReveal',
+  },
   'win-msix': {
     channel: 'win-msix',
     verifyKey: 'updateUi.popup.verify.winMsix',

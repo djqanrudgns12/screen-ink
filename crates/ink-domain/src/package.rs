@@ -317,24 +317,39 @@ pub fn evaluate_startup_task(desired_enabled: bool, state: StartupTaskState) -> 
     }
 }
 
-/// 채널별 업데이트 경로(11-distribution §7).
+/// 채널·저장 방식·설치 형태에 따른 업데이트 백엔드(12-update-and-release §2·§3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateBackend {
-    /// 비패키지 1차 빌드: 앱 안 업데이터 없음(네트워크 0).
-    None,
-    /// Microsoft Store: `Windows.Services.Store.StoreContext`.
-    StoreContext,
-    /// 직접 배포 MSIX: `Package::CheckUpdateAvailabilityAsync` + `.appinstaller` + `PackageManager`.
-    AppInstaller,
+    /// Microsoft Store MSIX: 스토어가 전담, 외부 업데이터 코드 미포함.
+    Store,
+    /// NSIS currentUser 설치본: 인앱 자동 다운로드·서명 검증·무인 덮어쓰기·재시작.
+    NsisInstaller,
+    /// Portable ZIP: 알림·내역·서명 검증된 ZIP 다운로드 및 data 폴더 보존 안내.
+    PortableGuide,
+    /// Direct MSIX(동결) 또는 임의 비패키지 실행: 알림·공식 배포 페이지 안내만.
+    NoticeOnly,
 }
 
-/// 채널별 업데이트 경로를 고른다.
+/// 채널과 저장 방식, NSIS 설치 여부로 업데이트 백엔드를 결정한다.
+pub fn resolve_update_backend(channel: InstallChannel, storage: StorageMode, is_nsis_install: bool) -> UpdateBackend {
+    match channel {
+        InstallChannel::MsixStore => UpdateBackend::Store,
+        InstallChannel::MsixDirect => UpdateBackend::NoticeOnly,
+        InstallChannel::Unpackaged => match storage {
+            StorageMode::Portable => UpdateBackend::PortableGuide,
+            StorageMode::Installed if is_nsis_install => UpdateBackend::NsisInstaller,
+            StorageMode::Installed | StorageMode::MsixPackaged => UpdateBackend::NoticeOnly,
+        },
+    }
+}
+
+/// 채널별 기본 업데이트 경로(하위 호환 보조 함수).
 pub fn update_backend(channel: InstallChannel) -> UpdateBackend {
     match channel {
-        InstallChannel::Unpackaged => UpdateBackend::None,
-        InstallChannel::MsixStore => UpdateBackend::StoreContext,
-        InstallChannel::MsixDirect => UpdateBackend::AppInstaller,
+        InstallChannel::MsixStore => UpdateBackend::Store,
+        InstallChannel::MsixDirect => UpdateBackend::NoticeOnly,
+        InstallChannel::Unpackaged => UpdateBackend::NoticeOnly,
     }
 }
 
@@ -449,7 +464,19 @@ mod tests {
         assert_eq!(portable.label_ko, "무설치판");
         assert_eq!(portable.label(Lang::En), "Portable");
         assert_eq!(autostart_backend(InstallChannel::Unpackaged), AutostartBackend::RegistryRun);
-        assert_eq!(update_backend(InstallChannel::Unpackaged), UpdateBackend::None);
+        assert_eq!(update_backend(InstallChannel::Unpackaged), UpdateBackend::NoticeOnly);
+        assert_eq!(
+            resolve_update_backend(InstallChannel::Unpackaged, StorageMode::Portable, false),
+            UpdateBackend::PortableGuide
+        );
+        assert_eq!(
+            resolve_update_backend(InstallChannel::Unpackaged, StorageMode::Installed, true),
+            UpdateBackend::NsisInstaller
+        );
+        assert_eq!(
+            resolve_update_backend(InstallChannel::Unpackaged, StorageMode::Installed, false),
+            UpdateBackend::NoticeOnly
+        );
         assert_eq!(resolve_log_policy(InstallChannel::Unpackaged, true).location, LogLocation::PortableDataLogs);
 
         // 비패키지 + 표시 파일 없음 → 일반 설치
@@ -477,8 +504,16 @@ mod tests {
             assert!(log_p.virtualized_by_package);
             assert!(log_p.removed_on_uninstall);
         }
-        assert_eq!(update_backend(InstallChannel::MsixStore), UpdateBackend::StoreContext);
-        assert_eq!(update_backend(InstallChannel::MsixDirect), UpdateBackend::AppInstaller);
+        assert_eq!(update_backend(InstallChannel::MsixStore), UpdateBackend::Store);
+        assert_eq!(update_backend(InstallChannel::MsixDirect), UpdateBackend::NoticeOnly);
+        assert_eq!(
+            resolve_update_backend(InstallChannel::MsixStore, StorageMode::MsixPackaged, false),
+            UpdateBackend::Store
+        );
+        assert_eq!(
+            resolve_update_backend(InstallChannel::MsixDirect, StorageMode::MsixPackaged, false),
+            UpdateBackend::NoticeOnly
+        );
     }
 
     #[test]

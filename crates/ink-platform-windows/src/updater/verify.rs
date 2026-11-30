@@ -1,0 +1,134 @@
+//! 다운로드 자산의 크기 · SHA-256 · minisign 서명 · 네이티브 Windows Authenticode(`WinVerifyTrust`) 검증.
+use super::keys::TrustedKeySet;
+use std::ffi::c_void;
+use std::path::Path;
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Security::Cryptography::{CertGetCertificateContextProperty, CERT_SHA256_HASH_PROP_ID};
+use windows::Win32::Security::WinTrust::{
+    WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
+    WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+};
+
+/// SignPath 정식 인증서 SHA-256 지문 허용 목록(Phase 2 승인 후 실제 지문을 고정한다).
+/// 비어 있으면 OS 신뢰 체인 + 타임스탬프 유효성만 확인한다.
+pub const ALLOWED_CERT_SHA256_THUMBPRINTS: &[&str] = &[];
+
+struct WvtStateGuard {
+    action: GUID,
+    data: WINTRUST_DATA,
+    verified: bool,
+}
+
+impl Drop for WvtStateGuard {
+    fn drop(&mut self) {
+        if self.verified {
+            self.data.dwStateAction = WTD_STATEACTION_CLOSE;
+            unsafe {
+                WinVerifyTrust(HWND::default(), &mut self.action, (&mut self.data as *mut WINTRUST_DATA).cast::<c_void>());
+            }
+        }
+    }
+}
+
+fn format_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// PowerShell 없이 `wintrust.dll` `WinVerifyTrust`로 Authenticode 신뢰 체인·타임스탬프·서명자 지문을 검증한다.
+pub fn verify_authenticode(path: &Path, allowed_thumbprints: &[&str]) -> Result<String, String> {
+    let wide_path: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(wide_path.as_ptr()),
+        hFile: HANDLE::default(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let wvt_data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        pPolicyCallbackData: std::ptr::null_mut(),
+        pSIPClientData: std::ptr::null_mut(),
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut file_info },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        hWVTStateData: HANDLE::default(),
+        pwszURLReference: windows::core::PWSTR::null(),
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        dwUIContext: Default::default(),
+        pSignatureSettings: std::ptr::null_mut(),
+    };
+
+    let mut guard = WvtStateGuard {
+        action,
+        data: wvt_data,
+        verified: false,
+    };
+    let status = unsafe { WinVerifyTrust(HWND::default(), &mut guard.action, (&mut guard.data as *mut WINTRUST_DATA).cast::<c_void>()) };
+    guard.verified = !guard.data.hWVTStateData.is_invalid() && !guard.data.hWVTStateData.0.is_null();
+    if status != 0 {
+        return Err(format!("Authenticode 서명 검증에 실패했어요 (0x{:08x})", status as u32));
+    }
+
+    let prov_data = unsafe { WTHelperProvDataFromStateData(guard.data.hWVTStateData) };
+    if prov_data.is_null() {
+        return Err("Authenticode 인증 데이터를 읽지 못했어요".into());
+    }
+    let signer = unsafe { WTHelperGetProvSignerFromChain(prov_data, 0, false, 0) };
+    if signer.is_null() {
+        return Err("Authenticode 서명자 정보가 없어요".into());
+    }
+    let has_timestamp = unsafe { (*signer).csCounterSigners > 0 };
+    if !has_timestamp {
+        return Err("Authenticode 타임스탬프가 없는 서명이에요".into());
+    }
+    let prov_cert = unsafe { WTHelperGetProvCertFromChain(signer, 0) };
+    if prov_cert.is_null() || unsafe { (*prov_cert).pCert.is_null() } {
+        return Err("Authenticode 서명 인증서를 읽지 못했어요".into());
+    }
+    let cert_ctx = unsafe { (*prov_cert).pCert };
+    let mut hash_len: u32 = 32;
+    let mut hash_buf = [0u8; 32];
+    unsafe { CertGetCertificateContextProperty(cert_ctx, CERT_SHA256_HASH_PROP_ID, Some(hash_buf.as_mut_ptr().cast()), &mut hash_len) }
+        .map_err(|e| format!("서명 인증서 지문을 읽지 못했어요: {e}"))?;
+    let thumbprint = format_hex(&hash_buf[..hash_len as usize]);
+
+    if !allowed_thumbprints.is_empty() && !allowed_thumbprints.iter().any(|t| t.eq_ignore_ascii_case(&thumbprint)) {
+        return Err(format!("허용된 게시자 인증서 지문과 달라요({thumbprint})"));
+    }
+    Ok(thumbprint)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_downloaded_asset(
+    path: &Path,
+    actual_size: u64,
+    actual_sha256: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+    sig_text: &str,
+    expected_comment: &str,
+    keys: &TrustedKeySet,
+    require_authenticode: bool,
+    allowed_thumbprints: &[&str],
+) -> Result<(), String> {
+    if expected_size > 0 && actual_size != expected_size {
+        return Err(format!("파일 크기({actual_size})가 피드({expected_size})와 달라요"));
+    }
+    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err("설치 파일 SHA-256 해시가 피드와 일치하지 않아요".into());
+    }
+    keys.verify_file_stream(path, sig_text, expected_comment)?;
+    if require_authenticode {
+        verify_authenticode(path, allowed_thumbprints)?;
+    }
+    Ok(())
+}
