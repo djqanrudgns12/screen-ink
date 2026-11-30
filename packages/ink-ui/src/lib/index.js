@@ -38,6 +38,18 @@ export { default as CaptureOverlay } from './screens/CaptureOverlay.svelte';
 export { default as DrawOverlay } from './screens/DrawOverlay.svelte';
 export { default as PinView } from './screens/PinView.svelte';
 export { default as ZoomHud } from './screens/ZoomHud.svelte';
+export { default as UpdateFloatingWindow } from './screens/UpdateFloatingWindow.svelte';
+export {
+  formatBytes,
+  formatEta,
+  formatReleaseDate,
+  formatSpeed,
+  normalizeReleaseNotes,
+  normalizeUpdateState,
+  resolveChannelProfile,
+  resolveStepStates,
+  shouldAutoSwitchToStatus,
+} from './models/updatePopup.js';
 
 // 순수 모델
 export { eventToCombo, isEscapeOnly, isClearOnly } from './models/keyCombo.js';

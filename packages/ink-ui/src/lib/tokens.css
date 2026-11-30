@@ -256,6 +256,34 @@
   --ink-board-black-text: #C9CCD3;
   --ink-danger-soft-bg: rgba(229, 72, 77, 0.12);
   --ink-danger-soft-border: rgba(229, 72, 77, 0.45);
+
+  /* 이동형 업데이트 팝업(Editorial Glass · 알약 배지 0개) */
+  --ink-upd-bg: rgba(255, 255, 255, 0.88);
+  --ink-upd-bg-solid: #FCFCFB;
+  --ink-upd-specular: rgba(255, 255, 255, 0.94);
+  --ink-upd-hair: rgba(15, 23, 42, 0.08);
+  --ink-upd-hair-soft: rgba(15, 23, 42, 0.055);
+  --ink-upd-shadow: 0 28px 64px rgba(15, 23, 42, 0.16), 0 8px 22px rgba(15, 23, 42, 0.07), 0 0 0 0.5px rgba(15, 23, 42, 0.09);
+  --ink-upd-text: #121214;
+  --ink-upd-text-2: #383A40;
+  --ink-upd-sub: #5E616A;
+  --ink-upd-muted: #6C707A;
+  --ink-upd-hover: rgba(15, 23, 42, 0.055);
+  --ink-upd-track: rgba(15, 23, 42, 0.085);
+  --ink-upd-amber-hero: #C46B00;
+  --ink-upd-amber-text: #A85700;
+  --ink-upd-amber-dot: #FF9F0A;
+  --ink-upd-amber-ring: rgba(255, 159, 10, 0.22);
+  --ink-upd-blue-text: #1D6FD8;
+  --ink-upd-ok-text: #15803D;
+  --ink-upd-ok-btn: #1B8350;
+  --ink-upd-err-text: #C92A30;
+  --ink-upd-err-btn: #C92A30;
+  --ink-upd-btn-primary-bg: #141416;
+  --ink-upd-btn-primary-fg: #FAFAF9;
+  --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --ink-upd-btn-on-status: #FFFFFF;
+  --ink-upd-icon-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
 }
 
 [data-theme='dark'] {
@@ -398,6 +426,33 @@
   --ink-stage-fg: #E6E8EE;
   --ink-stage-border: rgba(255, 255, 255, 0.12);
   --ink-stage-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+
+  --ink-upd-bg: rgba(24, 25, 30, 0.86);
+  --ink-upd-bg-solid: #18191E;
+  --ink-upd-specular: rgba(255, 255, 255, 0.16);
+  --ink-upd-hair: rgba(255, 255, 255, 0.09);
+  --ink-upd-hair-soft: rgba(255, 255, 255, 0.06);
+  --ink-upd-shadow: 0 34px 80px rgba(0, 0, 0, 0.58), 0 8px 22px rgba(0, 0, 0, 0.30), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --ink-upd-text: #F7F8FA;
+  --ink-upd-text-2: #C9CCD3;
+  --ink-upd-sub: #9499A6;
+  --ink-upd-muted: #848A98;
+  --ink-upd-hover: rgba(255, 255, 255, 0.075);
+  --ink-upd-track: rgba(255, 255, 255, 0.10);
+  --ink-upd-amber-hero: #FF9F0A;
+  --ink-upd-amber-text: #FFB340;
+  --ink-upd-amber-dot: #FF9F0A;
+  --ink-upd-amber-ring: rgba(255, 159, 10, 0.24);
+  --ink-upd-blue-text: #60A5FA;
+  --ink-upd-ok-text: #3DD68C;
+  --ink-upd-ok-btn: #1B8451;
+  --ink-upd-err-text: #FF7A7F;
+  --ink-upd-err-btn: #D1343A;
+  --ink-upd-btn-primary-bg: #F7F8FA;
+  --ink-upd-btn-primary-fg: #111315;
+  --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  --ink-upd-btn-on-status: #FFFFFF;
+  --ink-upd-icon-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -541,6 +596,33 @@
     --ink-stage-fg: #E6E8EE;
     --ink-stage-border: rgba(255, 255, 255, 0.12);
     --ink-stage-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+
+    --ink-upd-bg: rgba(24, 25, 30, 0.86);
+    --ink-upd-bg-solid: #18191E;
+    --ink-upd-specular: rgba(255, 255, 255, 0.16);
+    --ink-upd-hair: rgba(255, 255, 255, 0.09);
+    --ink-upd-hair-soft: rgba(255, 255, 255, 0.06);
+    --ink-upd-shadow: 0 34px 80px rgba(0, 0, 0, 0.58), 0 8px 22px rgba(0, 0, 0, 0.30), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+    --ink-upd-text: #F7F8FA;
+    --ink-upd-text-2: #C9CCD3;
+    --ink-upd-sub: #9499A6;
+    --ink-upd-muted: #848A98;
+    --ink-upd-hover: rgba(255, 255, 255, 0.075);
+    --ink-upd-track: rgba(255, 255, 255, 0.10);
+    --ink-upd-amber-hero: #FF9F0A;
+    --ink-upd-amber-text: #FFB340;
+    --ink-upd-amber-dot: #FF9F0A;
+    --ink-upd-amber-ring: rgba(255, 159, 10, 0.24);
+    --ink-upd-blue-text: #60A5FA;
+    --ink-upd-ok-text: #3DD68C;
+    --ink-upd-ok-btn: #1B8451;
+    --ink-upd-err-text: #FF7A7F;
+    --ink-upd-err-btn: #D1343A;
+    --ink-upd-btn-primary-bg: #F7F8FA;
+    --ink-upd-btn-primary-fg: #111315;
+    --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.70);
+    --ink-upd-btn-on-status: #FFFFFF;
+    --ink-upd-icon-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
   }
 }
 

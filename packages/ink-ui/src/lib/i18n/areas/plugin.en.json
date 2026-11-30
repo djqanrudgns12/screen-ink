@@ -28,5 +28,6 @@
   "plugin.window.popover": "ShookShok",
   "plugin.window.recFrame": "ShookShok recording area",
   "plugin.window.settings": "ShookShok Settings",
+  "plugin.window.update": "ShookShok Update",
   "plugin.window.zoomHud": "ShookShok zoom"
 }

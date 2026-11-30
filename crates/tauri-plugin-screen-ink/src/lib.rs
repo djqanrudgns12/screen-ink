@@ -68,6 +68,7 @@ fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String>, url: Web
 pub const POPOVER: &str = "ink-popover";
 pub const SETTINGS: &str = "ink-settings";
 pub const ISLAND: &str = "ink-island";
+pub const UPDATE: &str = "ink-update";
 /// 본체 윗여백(상·하단 도킹 모두 창 안 top: 40px) · 최대 본체 크기(520×68) · 그림자(`0 14px 36px`, 3σ=54px)가 잘리지 않는 투명 여백.
 const ISLAND_TOP_INSET: f64 = 14.0;
 const ISLAND_BODY_MAX_SIZE: (f64, f64) = (520.0, 68.0);
@@ -91,6 +92,7 @@ const EVT_ISLAND_DOCK: &str = "screen-ink://island-dock";
 const EVT_CAPTURE: &str = "screen-ink://capture";
 const EVT_CAPTURE_COMMAND: &str = "screen-ink://capture-command";
 const EVT_DRAW: &str = "screen-ink://draw";
+const EVT_UPDATE: &str = "screen-ink://update";
 /// 다시 시작(화면 기록 권한 반영, M10)
 const ACTION_RELAUNCH: &str = "app.relaunch";
 /// 권한을 켜러 간 사용자를 기다리는 시간(손쉬운 사용 1초 확인·안내 섬)
@@ -774,11 +776,6 @@ fn island_body_top_y(monitor: &ink_domain::geometry::Monitor, window: PhysRect) 
 /// 모드 섬이나 활성 모드 위 일시 알림은 UI가 닫을 때까지 창을 유지하므로 8초 안전 숨김을 걸지 않는다.
 fn should_schedule_island_fallback(kind: IslandKind, mode_active: bool) -> bool {
     kind != IslandKind::Mode && kind != IslandKind::End && !mode_active
-}
-
-#[cfg(windows)]
-fn cursor_island_rect<R: Runtime>(app: &AppHandle<R>, avoid: Option<PhysRect>) -> Option<PhysRect> {
-    cursor_island_placement(app, avoid).map(|(r, _)| r)
 }
 
 /// 새 섬의 기본 모니터는 커서가 있는 화면이다. 캡처 중에는 고르기 알림이 주는 모니터를 쓴다.
@@ -3025,19 +3022,23 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
                 open_folder(&p);
             }
         }
-        // 자동 업데이트(R2-UPD): [지금 확인]은 뒤 스레드(통신은 잠금 밖), [지금 업데이트]·오늘은 그만은 메인 스레드
+        // 자동 업데이트(R2-UPD): [지금 확인]·[지금 업데이트]는 뒤 스레드, 적용·재시작·오늘은 그만·창 제어는 메인/비잠금 실행
         update::ACTION_CHECK => {
             let h = app.clone();
             std::thread::spawn(move || update::check(&h, true));
         }
-        update::ACTION_INSTALL => {
+        update::ACTION_OPEN => update::open_window(&app),
+        update::ACTION_INSTALL | update::ACTION_RETRY => update::install(&app),
+        update::ACTION_RELAUNCH => {
             let h = app.clone();
-            app.run_on_main_thread(move || update::install(&h)).map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || update::relaunch(&h)).map_err(|e| e.to_string())?;
         }
         update::ACTION_SNOOZE => {
             let h = app.clone();
             app.run_on_main_thread(move || update::snooze(&h)).map_err(|e| e.to_string())?;
         }
+        update::ACTION_HIDE => update::hide_window(&app),
+        update::ACTION_OPEN_NOTES => update::open_release_notes(&app),
         ACTION_PDF_OPEN => {
             if let Some(p) = LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                 open_file(&p);
@@ -3640,11 +3641,17 @@ pub fn install<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         .plugin(init())
 }
 
+#[tauri::command]
+fn get_update_state() -> Option<update::UpdateSnapshot> {
+    update::current_state()
+}
+
 /// screen-ink 플러그인 자체. 보통은 [`install`]을 쓴다.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("screen-ink")
         .invoke_handler(tauri::generate_handler![
             get_state,
+            get_update_state,
             update_setting,
             preview_shortcut,
             set_shortcut,

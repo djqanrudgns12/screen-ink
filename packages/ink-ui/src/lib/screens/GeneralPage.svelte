@@ -559,7 +559,7 @@
         <div data-setting-id="update.check">
           <Row
             label={t('updateUi.versionLabel')}
-            sub={`v${state?.version ?? '0.1.0'}`}
+            sub={`v${state?.version ?? '1.0.0'}`}
             subMono={true}
             stackOnNarrow={true}
           >

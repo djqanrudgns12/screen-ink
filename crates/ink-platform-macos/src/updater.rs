@@ -10,26 +10,75 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// GitHub 릴리스의 최신 판 목록(공개 저장소 — 로그인 없이 받는다). `releases/latest`는 초안·미리보기 판을 뺀다.
 pub const FEED_URL: &str = "https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum FeedNotes {
+    Structured {
+        #[serde(default)]
+        highlights: Vec<String>,
+        #[serde(default)]
+        changes: Vec<String>,
+    },
+    Flat(Vec<String>),
+    #[default]
+    Empty,
+}
+
+impl FeedNotes {
+    pub fn split(&self) -> (Vec<String>, Vec<String>) {
+        match self {
+            FeedNotes::Structured { highlights, changes } => (
+                highlights.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(2).collect(),
+                changes.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(3).collect(),
+            ),
+            FeedNotes::Flat(items) => {
+                let clean: Vec<String> = items.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                let hi: Vec<String> = clean.iter().take(2).cloned().collect();
+                let ch: Vec<String> = clean.into_iter().skip(2).take(3).collect();
+                (hi, ch)
+            }
+            FeedNotes::Empty => (Vec::new(), Vec::new()),
+        }
+    }
+}
 
 /// 목록 한 장.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Feed {
     pub version: String,
-    /// 바뀐 점(최대 3줄을 보인다)
+    /// 바뀐 점(객체 `{ highlights, changes }` 또는 문자열 배열)
     #[serde(default)]
-    pub notes: Vec<String>,
+    pub notes: FeedNotes,
+    #[serde(default, alias = "releaseDate")]
+    pub release_date: Option<String>,
+    #[serde(default, alias = "sizeBytes")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, alias = "releaseUrl")]
+    pub release_url: Option<String>,
     pub url: String,
     pub sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub percent: u8,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub eta_seconds: Option<u64>,
 }
 
 /// 받아서 확인까지 끝난 새 판.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Staged {
     pub version: String,
-    pub notes: Vec<String>,
+    pub highlights: Vec<String>,
+    pub changes: Vec<String>,
     pub app: PathBuf,
 }
 
@@ -74,6 +123,15 @@ pub fn parse_feed(json: &str) -> Result<Feed, String> {
 pub fn fetch_feed(url: &str) -> Result<Feed, String> {
     let body = run(Command::new("/usr/bin/curl").args(["-fsSL", "--max-time", "15", "--proto", "=https,file", url]))?;
     parse_feed(&body)
+}
+
+/// 메타데이터만 먼저 확인한다(새 판이 있을 때만 `Some(Feed)`).
+pub fn check_metadata(feed_url: &str, current_version: &str) -> Result<Option<Feed>, String> {
+    let feed = fetch_feed(feed_url)?;
+    if !is_newer(&feed.version, current_version) {
+        return Ok(None);
+    }
+    Ok(Some(feed))
 }
 
 /// 지금 돌고 있는 앱 꾸러미(`…/Shookshok.app`). 개발 실행(꾸러미 밖)이면 None.
@@ -138,6 +196,62 @@ fn sha256_of(file: &Path) -> Result<String, String> {
     out.split_whitespace().next().map(str::to_ascii_lowercase).ok_or_else(|| "shasum: no output".into())
 }
 
+fn download_with_progress(url: &str, zip: &Path, total_hint: Option<u64>, on_progress: &mut dyn FnMut(DownloadProgress)) -> Result<(), String> {
+    let mut child = Command::new("/usr/bin/curl")
+        .args(["-fsSL", "--max-time", "600", "--proto", "=https,file", "-o"])
+        .arg(zip)
+        .arg(url)
+        .spawn()
+        .map_err(|e| format!("{e}"))?;
+    let start = Instant::now();
+    let total = total_hint.unwrap_or(0);
+    let mut last_percent: Option<u8> = None;
+    let mut last_emit = Instant::now();
+
+    loop {
+        match child.try_wait().map_err(|e| format!("{e}"))? {
+            Some(status) => {
+                if !status.success() {
+                    return Err(format!("download failed ({status})"));
+                }
+                let final_bytes = std::fs::metadata(zip).map(|m| m.len()).unwrap_or(total);
+                let final_total = if total > 0 { total } else { final_bytes };
+                on_progress(DownloadProgress {
+                    percent: 100,
+                    downloaded_bytes: final_bytes,
+                    total_bytes: final_total,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                });
+                return Ok(());
+            }
+            None => {
+                let downloaded = std::fs::metadata(zip).map(|m| m.len()).unwrap_or(0);
+                let percent = if total > 0 {
+                    ((downloaded.min(total).saturating_mul(100)) / total).min(99) as u8
+                } else {
+                    0
+                };
+                let elapsed_ms = start.elapsed().as_millis() as u64;
+                let speed = if elapsed_ms >= 250 { downloaded.saturating_mul(1000) / elapsed_ms } else { 0 };
+                let eta_seconds = if total > downloaded && speed > 0 { Some((total - downloaded) / speed) } else { None };
+                if last_percent != Some(percent) || last_emit.elapsed() >= Duration::from_millis(250) {
+                    last_percent = Some(percent);
+                    last_emit = Instant::now();
+                    on_progress(DownloadProgress {
+                        percent,
+                        downloaded_bytes: downloaded,
+                        total_bytes: total,
+                        speed_bytes_per_sec: speed,
+                        eta_seconds,
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        }
+    }
+}
+
 /// 새 판이 있으면 받아서 확인까지(`cache` 아래). 새 판이 없으면 Ok(None). 실패는 Err(앱 동작에는 영향 없음).
 pub fn check_and_stage(feed_url: &str, current_version: &str, current_app: &Path, cache: &Path) -> Result<Option<Staged>, String> {
     let feed = fetch_feed(feed_url)?;
@@ -149,12 +263,24 @@ pub fn check_and_stage(feed_url: &str, current_version: &str, current_app: &Path
 
 /// 목록 하나를 받아 확인까지(시험이 file:// 목록으로 부른다).
 pub fn stage(feed: &Feed, current_app: &Path, cache: &Path) -> Result<Staged, String> {
+    stage_with_progress(feed, current_app, cache, |_| {}, || {})
+}
+
+/// 다운로드 진행률과 검증 전환 콜백을 받으며 스테이징한다.
+pub fn stage_with_progress(
+    feed: &Feed,
+    current_app: &Path,
+    cache: &Path,
+    mut on_progress: impl FnMut(DownloadProgress),
+    on_verifying: impl FnOnce(),
+) -> Result<Staged, String> {
     let requirement = designated_requirement(current_app)?;
     let dir = cache.join(format!("update-{}", feed.version.replace(['/', '\\', '.'], "_")));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let zip = dir.join("update.zip");
-    run(Command::new("/usr/bin/curl").args(["-fsSL", "--max-time", "600", "--proto", "=https,file", "-o"]).arg(&zip).arg(&feed.url))?;
+    download_with_progress(&feed.url, &zip, feed.size_bytes, &mut on_progress)?;
+    on_verifying();
     let got = sha256_of(&zip)?;
     if got != feed.sha256.to_ascii_lowercase() {
         let _ = std::fs::remove_dir_all(&dir);
@@ -172,8 +298,14 @@ pub fn stage(feed: &Feed, current_app: &Path, cache: &Path) -> Result<Staged, St
         let _ = std::fs::remove_dir_all(&dir);
         return Err(format!("signature: {e}"));
     }
+    let (highlights, changes) = feed.notes.split();
     log::info!("update staged {}", feed.version);
-    Ok(Staged { version: feed.version.clone(), notes: feed.notes.iter().take(3).cloned().collect(), app })
+    Ok(Staged {
+        version: feed.version.clone(),
+        highlights,
+        changes,
+        app,
+    })
 }
 
 /// 준비된 새 판으로 바꾸고 다시 연다. 성공하면 부른 쪽이 곧바로 앱을 끝내야 한다(셸이 1초 뒤 새 앱을 연다).
@@ -242,7 +374,7 @@ mod tests {
     fn 목록은_github_주소와_올바른_해시만() {
         let ok = r#"{"version":"0.2.0","notes":["a","b"],"url":"https://github.com/djqanrudgns12/screen-ink/releases/download/v0.2.0/Shookshok_0.2.0_aarch64.app.zip","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#;
         let f = parse_feed(ok).expect("feed");
-        assert_eq!((f.version.as_str(), f.notes.len()), ("0.2.0", 2));
+        assert_eq!((f.version.as_str(), f.notes.split().0.len()), ("0.2.0", 2));
         assert!(parse_feed(&ok.replace("github.com/djqanrudgns12", "evil.example.com/x")).is_err(), "다른 곳 주소는 거절");
         assert!(parse_feed(&ok.replace("0123456789abcdef0123", "xyz")).is_err(), "해시 형식");
         assert!(parse_feed("{}").is_err());
@@ -272,7 +404,15 @@ mod tests {
         };
         let before = plist(&old);
         let dr_before = designated_requirement(&old).expect("옛 판 DR");
-        let feed = Feed { version: "e2e".into(), notes: vec![], url: format!("file://{}", zip.display()), sha256: sha256_of(&zip).unwrap() };
+        let feed = Feed {
+            version: "e2e".into(),
+            notes: FeedNotes::Empty,
+            release_date: None,
+            size_bytes: None,
+            release_url: None,
+            url: format!("file://{}", zip.display()),
+            sha256: sha256_of(&zip).unwrap(),
+        };
         let cache = old.parent().unwrap().join("e2e-cache");
         let staged = stage(&feed, &old, &cache).expect("받기·확인(같은 서명자 포함)");
         install(&staged, &old).expect("바꿔 끼우기");
@@ -297,7 +437,15 @@ mod tests {
         let zip = tmp.join("new.zip");
         run(Command::new("/usr/bin/ditto").args(["-c", "-k", "--keepParent"]).arg(app).arg(&zip)).unwrap();
         let sha = sha256_of(&zip).unwrap();
-        let feed = Feed { version: "9.9.9".into(), notes: vec!["시험".into()], url: format!("file://{}", zip.display()), sha256: sha };
+        let feed = Feed {
+            version: "9.9.9".into(),
+            notes: FeedNotes::Flat(vec!["시험".into()]),
+            release_date: None,
+            size_bytes: None,
+            release_url: None,
+            url: format!("file://{}", zip.display()),
+            sha256: sha,
+        };
         let staged = stage(&feed, app, &tmp.join("cache")).expect("받기·확인");
         println!("staged {:?}", staged.app);
         assert!(staged.app.join("Contents/Info.plist").exists());

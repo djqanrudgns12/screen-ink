@@ -13,6 +13,10 @@ const SETTINGS_BG_DARK: Color = Color(28, 29, 33, 255); // #1C1D21
 const POPOVER_BG_LIGHT: Color = Color(250, 250, 248, 255); // #FAFAF8
 #[cfg(windows)]
 const POPOVER_BG_DARK: Color = Color(22, 23, 26, 255); // #16171A
+#[cfg(windows)]
+const UPDATE_BG_LIGHT: Color = Color(252, 252, 251, 255); // #FCFCFB
+#[cfg(windows)]
+const UPDATE_BG_DARK: Color = Color(24, 25, 30, 255); // #18191E
 
 /// 사용자 테마 문자열(`"system"` | `"light"` | `"dark"`)을 실제 다크 여부로 해석한다.
 pub fn resolve_dark(theme_pref: &str) -> bool {
@@ -74,7 +78,39 @@ pub fn apply_class_a<R: Runtime>(w: &WebviewWindow<R>, is_popover: bool, dark: b
     }
 }
 
-/// 테마가 바뀌었을 때 열린/숨은 Class A 창(`ink-settings`, `ink-popover`)의 네이티브 프레임·배경을 맞춘다.
+#[cfg(windows)]
+fn update_bg(dark: bool) -> Color {
+    if dark {
+        UPDATE_BG_DARK
+    } else {
+        UPDATE_BG_LIGHT
+    }
+}
+
+/// 이동형 업데이트 창(`ink-update`)에 테마별 OS 라운드·그림자·배경을 적용한다.
+pub fn apply_update_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
+    #[cfg(windows)]
+    {
+        if let Ok(h) = w.hwnd() {
+            ink_platform_windows::chrome::apply_native_chrome(h.0 as isize, dark, false);
+        }
+        let _ = w.set_background_color(Some(update_bg(dark)));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::configure_native_chrome(ns, 20.0);
+        }
+        let _ = w.set_background_color(Some(TRANSPARENT_BG));
+        let _ = dark;
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (w, dark);
+    }
+}
+
+/// 테마가 바뀌었을 때 열린/숨은 Class A 창(`ink-settings`, `ink-popover`)과 `ink-update`의 네이티브 프레임·배경을 맞춘다.
 pub fn sync_class_a_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
     for (label, is_popover) in [(crate::SETTINGS, false), (crate::POPOVER, true)] {
         let Some(w) = app.get_webview_window(label) else { continue };
@@ -93,6 +129,9 @@ pub fn sync_class_a_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
         {
             let _ = (w, is_popover, dark);
         }
+    }
+    if let Some(w) = app.get_webview_window(crate::UPDATE) {
+        apply_update_chrome(&w, dark);
     }
 }
 

@@ -500,3 +500,41 @@ test('최근 다섯 장에서 고른 그림을 열고 찍은 지 30분이 된 �
   c.simulateLock();
   assert.deepEqual((await c.getState()).recentCaptures, []);
 });
+
+test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 · 재시도 · 오늘은 그만 스누즈', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-12-05T09:00:00Z').getTime() });
+  const c = createFakeClient();
+  const updates = [];
+  c.subscribe((e) => {
+    if (e.type === 'update') updates.push(e.update);
+  });
+
+  const initial = await c.getUpdateState();
+  assert.equal(initial.status, 'available');
+  assert.equal(initial.currentVersion, '1.0.0');
+  assert.equal(initial.nextVersion, '1.1.0');
+  assert.equal(initial.notes.highlights.length, 2);
+
+  await c.run('update.install');
+  assert.equal(updates.at(-1).status, 'downloading');
+  assert.equal(updates.at(-1).steps.download, 'active');
+
+  t.mock.timers.tick(700);
+  assert.equal(updates.at(-1).status, 'verifying');
+  assert.equal(updates.at(-1).steps.verify, 'active');
+
+  t.mock.timers.tick(300);
+  assert.equal(updates.at(-1).status, 'ready');
+  assert.equal(updates.at(-1).signatureState, 'verified');
+  assert.equal(updates.at(-1).steps.verify, 'done');
+
+  c.setUpdateState({ status: 'error', signatureState: 'failed', error: { step: 'download', message: 'timeout' } });
+  assert.equal((await c.getUpdateState()).status, 'error');
+  await c.run('update.retry');
+  assert.equal(updates.at(-1).status, 'downloading');
+  t.mock.timers.tick(1000);
+  assert.equal((await c.getUpdateState()).status, 'ready');
+
+  await c.run('update.snooze');
+  assert.equal((await c.getState()).settings['update.snooze'], '2026-12-05');
+});

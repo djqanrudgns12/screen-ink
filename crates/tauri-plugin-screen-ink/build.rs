@@ -1,5 +1,6 @@
 const COMMANDS: &[&str] = &[
     "get_state",
+    "get_update_state",
     "update_setting",
     "preview_shortcut",
     "set_shortcut",

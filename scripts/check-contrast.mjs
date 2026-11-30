@@ -197,6 +197,15 @@ export const CONTRAST_PAIRS = Object.freeze([
   { fg: '--ink-island-danger', bg: '--ink-island', min: 3.0, kind: 'ui' },
   { fg: '--ink-accent', bg: '--ink-island', min: 3.0, kind: 'ui' },
   { fg: '--ink-switch-on-thumb', bg: '--ink-switch-on-bg', min: 3.0, kind: 'ui' },
+
+  // 이동형 업데이트 팝업(글자 4.5:1 · UI 3.0:1)
+  ...['--ink-upd-text', '--ink-upd-text-2', '--ink-upd-sub', '--ink-upd-muted', '--ink-upd-amber-text', '--ink-upd-blue-text', '--ink-upd-ok-text', '--ink-upd-err-text'].map(
+    (fg) => ({ fg, bg: '--ink-upd-bg-solid', min: 4.5, kind: /** @type {const} */ ('text') }),
+  ),
+  { fg: '--ink-upd-amber-hero', bg: '--ink-upd-bg-solid', min: 3.0, kind: 'ui' },
+  { fg: '--ink-upd-btn-primary-fg', bg: '--ink-upd-btn-primary-bg', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-btn-on-status', bg: '--ink-upd-ok-btn', min: 4.5, kind: 'text' },
+  { fg: '--ink-upd-btn-on-status', bg: '--ink-upd-err-btn', min: 4.5, kind: 'text' },
 ]);
 
 /**

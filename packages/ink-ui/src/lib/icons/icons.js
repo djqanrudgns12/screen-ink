@@ -61,6 +61,8 @@ export const ICON_NAMES = [
   'window-minimize',
   'window-maximize',
   'window-restore',
+  'shield-check',
+  'arrow-right',
 ];
 
 /** "지금 고른 도구"용 채움 변형 9종 */
@@ -591,6 +593,21 @@ export const ICONS = {
     shapes: [
       { tag: 'rect', attrs: { x: 5, y: 8, width: 11, height: 11, rx: 1.8 } },
       { tag: 'path', attrs: { d: 'M8.5 8V6.5A1.5 1.5 0 0 1 10 5h7.5A1.5 1.5 0 0 1 19 6.5V14a1.5 1.5 0 0 1-1.5 1.5H16' } },
+    ],
+  },
+  'shield-check': {
+    label: '서명 확인',
+    labelKey: 'icon.shieldCheck',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M12 3.5l7 3v5.2c0 4.5-3 7.8-7 9.1-4-1.3-7-4.6-7-9.1V6.5z' } },
+      { tag: 'path', attrs: { d: 'M9.3 12.2l1.9 1.9 3.6-3.7' } },
+    ],
+  },
+  'arrow-right': {
+    label: '다음',
+    labelKey: 'icon.arrowRight',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M5 12h14M13 6l6 6-6 6' } },
     ],
   },
 };

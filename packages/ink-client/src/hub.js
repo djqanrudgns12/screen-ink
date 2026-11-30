@@ -20,6 +20,7 @@ export const EVENT_MAP = Object.freeze([
   ['screen-ink://afterimage', (p) => ({ type: 'afterimage', afterimage: p })],
   ['screen-ink://zoom', (p) => ({ type: 'zoom', zoom: p ?? null })],
   ['screen-ink://capture-commit', (p) => ({ type: 'captureCommit', request: p })],
+  ['screen-ink://update', (p) => ({ type: 'update', update: p ?? null })],
 ]);
 
 /**

@@ -26,6 +26,7 @@
     Sheet,
     Switch,
     TrayPopoverScreen,
+    UpdateFloatingWindow,
     applyTheme,
     watchSystemTheme,
     setLang,
@@ -88,6 +89,46 @@
   let overlayNativeFrame = $state(params.get('native') === '1');
   /** @type {{ loadMs?: number, paintMs?: number } | null} */
   let overlayLastTiming = $state(null);
+  const initialUpdatePreset = /** @type {'available'|'downloading'|'verifying'|'ready'|'error'} */ (params.get('updateStatus') || 'available');
+  const initialUpdateChannel = /** @type {'win-exe'|'win-msix'|'win-unpackaged'|'mac-app'} */ (params.get('channel') || (initialPlatform === 'macos' ? 'mac-app' : 'win-exe'));
+  let updatePreset = $state(initialUpdatePreset);
+  let updateChannel = $state(initialUpdateChannel);
+
+  function setPreviewUpdateState(preset, channel) {
+    updatePreset = preset;
+    updateChannel = channel;
+    const sizeByChannel = {
+      'win-exe': 7759462,
+      'win-msix': 7130317,
+      'win-unpackaged': 7759462,
+      'mac-app': 9017754,
+    };
+    const total = sizeByChannel[channel] ?? 7759462;
+    const progressByPreset = {
+      available: { percent: 0, downloadedBytes: 0, totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+      downloading: { percent: 66, downloadedBytes: Math.round(total * 0.66), totalBytes: total, speedBytesPerSec: 3565158, etaSeconds: 1 },
+      verifying: { percent: 100, downloadedBytes: total, totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+      ready: { percent: 100, downloadedBytes: total, totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+      error: { percent: 38, downloadedBytes: Math.round(total * 0.38), totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+    };
+    const errorVal =
+      preset === 'error'
+        ? { step: 'download', message: '' }
+        : null;
+    /** @type {any} */ (client).setUpdateState?.({
+      status: preset,
+      channel,
+      sizeBytes: total,
+      signatureState: preset === 'error' ? 'failed' : preset === 'ready' ? 'verified' : 'trusted',
+      progress: progressByPreset[preset],
+      steps: null,
+      error: errorVal,
+    });
+  }
+
+  if (initialScreen === 'update') {
+    setPreviewUpdateState(initialUpdatePreset, initialUpdateChannel);
+  }
 
   const PREVIEW_HIGHLIGHT = { x: 240, y: 140, w: 560, h: 340 };
 
@@ -231,6 +272,7 @@
         {#each [
           { id: 'tray', label: t('meta.preview.tray') },
           { id: 'settings', label: t('meta.preview.settings') },
+          { id: 'update', label: t('meta.preview.update') },
           { id: 'first', label: t('meta.preview.first') },
           { id: 'overlay', label: t('meta.preview.overlay') },
           { id: 'cheat', label: t('meta.preview.cheat') },
@@ -351,6 +393,37 @@
               onclick={() => { cheatMode = m.id; cheatOpen = true; }}
             >
               {m.label}
+            </button>
+          {/each}
+        </div>
+      {:else if screen === 'update'}
+        <div class="pv-bar-group">
+          {#each [
+            { id: 'available', label: t('meta.preview.updateAvailable') },
+            { id: 'downloading', label: t('meta.preview.updateDownloading') },
+            { id: 'verifying', label: t('meta.preview.updateVerifying') },
+            { id: 'ready', label: t('meta.preview.updateReady') },
+            { id: 'error', label: t('meta.preview.updateError') },
+          ] as st (st.id)}
+            <button
+              type="button"
+              class="pv-pill ink-focus"
+              data-active={updatePreset === st.id ? 'true' : undefined}
+              onclick={() => setPreviewUpdateState(st.id, updateChannel)}
+            >
+              {st.label}
+            </button>
+          {/each}
+        </div>
+        <div class="pv-bar-group">
+          {#each ['win-exe', 'win-msix', 'win-unpackaged', 'mac-app'] as ch (ch)}
+            <button
+              type="button"
+              class="pv-pill ink-focus ink-mono"
+              data-active={updateChannel === ch ? 'true' : undefined}
+              onclick={() => setPreviewUpdateState(updatePreset, ch)}
+            >
+              {ch}
             </button>
           {/each}
         </div>
@@ -659,6 +732,10 @@
           ]}
         />
       </div>
+    </div>
+  {:else if screen === 'update'}
+    <div class="pv-update-stage" data-theme={theme}>
+      <UpdateFloatingWindow {client} platform={initialPlatform} />
     </div>
   {:else}
     <div class="pv-board-split">
@@ -1098,5 +1175,23 @@
     align-items: flex-end;
     gap: 12px;
     margin-top: 10px;
+  }
+
+  .pv-update-stage {
+    min-height: calc(100vh - 45px);
+    padding: 40px 24px;
+    display: grid;
+    place-items: center;
+    background:
+      radial-gradient(880px 520px at 14% 20%, rgba(255, 166, 92, 0.34), transparent 56%),
+      radial-gradient(760px 540px at 86% 24%, rgba(108, 158, 232, 0.34), transparent 58%),
+      linear-gradient(150deg, #f3f4f6 0%, #e7eaf0 52%, #dde2eb 100%);
+  }
+
+  .pv-update-stage[data-theme='dark'] {
+    background:
+      radial-gradient(880px 520px at 16% 20%, rgba(255, 159, 10, 0.16), transparent 56%),
+      radial-gradient(760px 540px at 84% 24%, rgba(59, 130, 246, 0.22), transparent 58%),
+      linear-gradient(150deg, #13151c 0%, #0e1016 52%, #090b0f 100%);
   }
 </style>

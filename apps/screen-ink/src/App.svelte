@@ -2,10 +2,10 @@
   import { onMount, untrack } from 'svelte';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
-  import { CaptureOverlay, DrawOverlay, IslandHost, PinView, RecordFrame, SettingsWindow, TrayPopoverScreen, applyTheme, watchSystemTheme } from '@screen-ink/ui';
+  import { CaptureOverlay, DrawOverlay, IslandHost, PinView, RecordFrame, SettingsWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTheme, watchSystemTheme } from '@screen-ink/ui';
   import { ZoomHud, computePopoverFit, locale, syncLang, t } from '@screen-ink/ui';
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'overlay'|'pin'|'zoom-hud'|'recframe', firstRun?: boolean, monitorId?: number, pinId?: number }} */
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'overlay'|'pin'|'zoom-hud'|'recframe'|'update', firstRun?: boolean, monitorId?: number, pinId?: number }} */
   let { client, view, firstRun = false, monitorId = 0, pinId = 0 } = $props();
 
   let pref = $state('system');
@@ -57,7 +57,12 @@
   $effect(() => {
     void locale.lang;
     if (typeof document !== 'undefined') {
-      document.title = view === 'settings' ? t('settings.title') : t('common.appTitle');
+      document.title =
+        view === 'settings'
+          ? t('settings.title')
+          : view === 'update'
+            ? t('plugin.window.update')
+            : t('common.appTitle');
     }
   });
 
@@ -249,6 +254,8 @@
   {#if recRect}
     <RecordFrame {...recRect} />
   {/if}
+{:else if view === 'update'}
+  <UpdateFloatingWindow {client} onClose={() => client.run('update.hide')} />
 {:else}
   <SettingsWindow
     {client}

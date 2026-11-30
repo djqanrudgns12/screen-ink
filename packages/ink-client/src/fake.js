@@ -209,7 +209,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, shortcuts: r, version: '0.1.0',
+      settings: { ...settings }, shortcuts: r, version: '1.0.0',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -237,6 +237,118 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const emit = (e) => subs.forEach((h) => h(e));
   const island = (island) => emit({ type: 'island', island });
   const changed = () => emit({ type: 'state', state: state() });
+
+  // ── 이동형 업데이트 팝업 시뮬레이션 ──
+  const defaultUpdateChannel =
+    platform === 'macos' ? 'mac-app' : channel === 'msix-direct' ? 'win-msix' : 'win-exe';
+  const defaultTotalBytes = platform === 'macos' ? 9017754 : 7759462;
+  /** @type {import('./index.js').UpdateState} */
+  let updateState = {
+    status: 'available',
+    channel: defaultUpdateChannel,
+    currentVersion: '1.0.0',
+    nextVersion: '1.1.0',
+    releaseDate: '2026-12-05',
+    sizeBytes: defaultTotalBytes,
+    signatureState: 'trusted',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.1.0',
+    notes: {
+      highlights: [
+        '이동형 업데이트 팝업과 실시간 진행 보고 추가',
+        '고배율 모니터 F1 스마트 캡처 경계 인식 정밀화',
+      ],
+      changes: [
+        'Alt+2 실시간 확대 0.1× 미세 배율 전환 통일',
+        '4K 판서 내보내기 직후 Esc 종료 시 유실 방지',
+        '트레이 메뉴 한글 조합 중 키 이동 안정화',
+      ],
+    },
+    progress: {
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: defaultTotalBytes,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+    },
+    steps: {
+      feed: 'done',
+      download: 'wait',
+      verify: 'wait',
+      apply: 'wait',
+    },
+    error: null,
+  };
+  /** @type {ReturnType<typeof setTimeout>[]} */
+  const updateTimers = [];
+  const clearUpdateTimers = () => {
+    while (updateTimers.length > 0) {
+      const id = updateTimers.pop();
+      if (id !== undefined) clearTimeout(id);
+    }
+  };
+  const emitUpdate = () => emit({ type: 'update', update: structuredClone(updateState) });
+  const startFakeUpdateSequence = () => {
+    clearUpdateTimers();
+    const total = Number(updateState.sizeBytes) || defaultTotalBytes;
+    updateState = {
+      ...updateState,
+      status: 'downloading',
+      signatureState: 'trusted',
+      error: null,
+      progress: {
+        percent: 12,
+        downloadedBytes: Math.round(total * 0.12),
+        totalBytes: total,
+        speedBytesPerSec: 3250585,
+        etaSeconds: 2,
+      },
+      steps: { feed: 'done', download: 'active', verify: 'wait', apply: 'wait' },
+    };
+    emitUpdate();
+
+    const stages = [
+      { delay: 220, percent: 48, speed: 3565158, eta: 1, status: 'downloading' },
+      { delay: 440, percent: 84, speed: 3774873, eta: 1, status: 'downloading' },
+      { delay: 660, percent: 100, speed: 0, eta: null, status: 'verifying' },
+      { delay: 900, percent: 100, speed: 0, eta: null, status: 'ready' },
+    ];
+    for (const st of stages) {
+      updateTimers.push(
+        setTimeout(() => {
+          if (st.status === 'downloading') {
+            updateState = {
+              ...updateState,
+              status: 'downloading',
+              progress: {
+                percent: st.percent,
+                downloadedBytes: Math.round((total * st.percent) / 100),
+                totalBytes: total,
+                speedBytesPerSec: st.speed,
+                etaSeconds: st.eta,
+              },
+              steps: { feed: 'done', download: 'active', verify: 'wait', apply: 'wait' },
+            };
+          } else if (st.status === 'verifying') {
+            updateState = {
+              ...updateState,
+              status: 'verifying',
+              progress: { percent: 100, downloadedBytes: total, totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+              steps: { feed: 'done', download: 'done', verify: 'active', apply: 'wait' },
+            };
+          } else {
+            updateState = {
+              ...updateState,
+              status: 'ready',
+              signatureState: 'verified',
+              progress: { percent: 100, downloadedBytes: total, totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+              steps: { feed: 'done', download: 'done', verify: 'done', apply: 'wait' },
+            };
+          }
+          emitUpdate();
+        }, st.delay),
+      );
+    }
+  };
 
   const zoomText = (z) => (Math.round(z * 100) % 10 === 0 ? z.toFixed(1) : z.toFixed(2));
   const drawIslandEvent = () => {
@@ -917,6 +1029,37 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'settings.reveal' || action === 'firstRun.open') return;
+      if (action === 'update.check' || action === 'update.open') {
+        emitUpdate();
+        return;
+      }
+      if (action === 'update.install' || action === 'update.retry') {
+        startFakeUpdateSequence();
+        return;
+      }
+      if (action === 'update.relaunch') {
+        clearUpdateTimers();
+        updateState = {
+          ...updateState,
+          status: 'applying',
+          steps: { feed: 'done', download: 'done', verify: 'done', apply: 'active' },
+        };
+        emitUpdate();
+        island({ kind: 'info', text: '업데이트 중이에요 · 곧 다시 켜져요' });
+        return;
+      }
+      if (action === 'update.snooze') {
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        settings['update.snooze'] = `${yyyy}-${mm}-${dd}`;
+        changed();
+        return;
+      }
+      if (action === 'update.hide' || action === 'update.openReleaseNotes') {
+        return;
+      }
       if (action === 'perm.screen') {
         if (perms && !screenNeedsRelaunch) pendingPerms.screen = true;
         return;
@@ -1125,6 +1268,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       Object.assign(perms, patch);
       changed();
       return state();
+    },
+    async getUpdateState() {
+      return structuredClone(updateState);
+    },
+    /** 시험·미리보기용: 업데이트 팝업 상태를 직접 바꾼다 */
+    setUpdateState(patch) {
+      clearUpdateTimers();
+      updateState = { ...updateState, ...patch };
+      emitUpdate();
+      return structuredClone(updateState);
     },
     subscribe(handler) { subs.add(handler); return () => subs.delete(handler); },
   };

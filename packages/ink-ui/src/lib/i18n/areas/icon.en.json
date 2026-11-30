@@ -1,5 +1,6 @@
 {
   "icon.arrow": "Arrow",
+  "icon.arrowRight": "Next",
   "icon.board": "Blackboard",
   "icon.check": "Check",
   "icon.checkCircle": "Completed",
@@ -33,6 +34,7 @@
   "icon.restore": "Last drawing",
   "icon.save": "Save",
   "icon.settings": "Settings",
+  "icon.shieldCheck": "Signature verified",
   "icon.shortcuts": "Shortcuts",
   "icon.slider": "Adjust",
   "icon.text": "Text",

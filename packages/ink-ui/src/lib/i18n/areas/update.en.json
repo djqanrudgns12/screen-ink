@@ -1,8 +1,12 @@
 {
+  "update.applying": "Updating · restarting shortly",
+  "update.autoOff": "Turn on automatic update checks first",
   "update.available": "Version {v} is ready",
   "update.detail": "Click to update and restart",
-  "update.install": "Update now",
-  "update.latest": "You're up to date",
   "update.failed": "Couldn't check for updates",
-  "update.installFailed": "Couldn't update · please download the new version"
+  "update.install": "Update now",
+  "update.installFailed": "Couldn't update · please download the new version",
+  "update.latest": "You're up to date",
+  "update.revealFile": "Open the highlighted installer file to finish updating",
+  "update.storeManaged": "Updates are managed by Microsoft Store"
 }

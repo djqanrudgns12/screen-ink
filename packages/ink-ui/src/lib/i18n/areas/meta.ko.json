@@ -120,6 +120,12 @@
   "meta.preview.tray": "상태 메뉴 (S01)",
   "meta.preview.tray~mac": "메뉴 막대 (S01)",
   "meta.preview.tray~win": "작업 표시줄 (S01)",
+  "meta.preview.update": "업데이트 (팝업)",
+  "meta.preview.updateAvailable": "알림 (노트)",
+  "meta.preview.updateDownloading": "진행 상태 (%)",
+  "meta.preview.updateError": "오류 복구",
+  "meta.preview.updateReady": "검증 완료",
+  "meta.preview.updateVerifying": "서명 검증 중",
 
   "meta.setting.capture.cursor": "마우스 커서도 찍기",
   "meta.setting.capture.element": "세부 영역까지 찾기",

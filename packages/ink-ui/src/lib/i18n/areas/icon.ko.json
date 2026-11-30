@@ -1,5 +1,6 @@
 {
   "icon.arrow": "화살표",
+  "icon.arrowRight": "다음",
   "icon.board": "칠판",
   "icon.check": "확인",
   "icon.checkCircle": "완료",
@@ -33,6 +34,7 @@
   "icon.restore": "방금 그리기",
   "icon.save": "저장",
   "icon.settings": "설정",
+  "icon.shieldCheck": "서명 확인",
   "icon.shortcuts": "단축키",
   "icon.slider": "조절",
   "icon.text": "글자",

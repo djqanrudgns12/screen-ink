@@ -473,7 +473,7 @@
       </span>
       <div class="ink-brand-meta" data-tauri-drag-region="deep">
         <p class="ink-brand-name" data-tauri-drag-region="deep">{t('settings.brand')}</p>
-        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '0.1.0'}</p>
+        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.0.0'}</p>
       </div>
     </div>
 
@@ -764,7 +764,7 @@
             <section data-setting-id="info.about">
               <SectionLabel title={t('settings.info.appSection')} />
               <Group>
-                <Row label={t('settings.info.version')} sub={state?.version ?? '0.1.0'} subMono={true} />
+                <Row label={t('settings.info.version')} sub={state?.version ?? '1.0.0'} subMono={true} />
                 <Row label={t('settings.info.maker')} sub={t('settings.info.makerName')} />
                 <Row label={t('settings.info.license')} sub="MIT" />
                 <Row label={t('about.opensource.fontsLabel')} sub={t('about.opensource.fontsSub')} stackOnNarrow={true} />
@@ -779,7 +779,7 @@
               </Group>
             </section>
             <footer class="ink-info-credit">
-              <p class="ink-info-credit-app">{t('settings.brand')} · v{state?.version ?? '0.1.0'}</p>
+              <p class="ink-info-credit-app">{t('settings.brand')} · v{state?.version ?? '1.0.0'}</p>
               <MakerCredit />
             </footer>
           </div>

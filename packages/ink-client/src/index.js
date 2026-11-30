@@ -78,7 +78,9 @@
  *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'
  *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
- *   |'perm.refresh'|'settings.reveal'|'capture.full'|'capture.reopen'|'update.check'|'update.install'|'update.snooze'|'pdf.open'|'diag.openFolder'} InkAction
+ *   |'perm.refresh'|'settings.reveal'|'capture.full'|'capture.reopen'
+ *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
+ *   |'pdf.open'|'diag.openFolder'} InkAction
  *   perm.screen·perm.accessibility = 맥 권한 요청 + 정확한 설정 칸 열기(M10) · app.relaunch = 다시 시작(화면 기록 반영)
  *   draw.acceptSuggestion·draw.undo = 판서 섬 단추([바꾸기]·[되돌리기]) → Rust가 'drawCommand' 이벤트로 오버레이 엔진에
  *   capture.cancel = 오버레이에서 Esc·우클릭(모드 끝, 정지 이미지 버림)
@@ -318,6 +320,45 @@
  */
 
 /**
+ * @typedef {'available'|'downloading'|'verifying'|'ready'|'applying'|'error'} UpdateStatus
+ * @typedef {'win-exe'|'win-msix'|'win-unpackaged'|'mac-app'} UpdateChannel
+ * @typedef {'done'|'active'|'wait'|'error'} UpdateStepState
+ *
+ * @typedef {Object} UpdateNotes
+ * @property {string[]} highlights
+ * @property {string[]} changes
+ *
+ * @typedef {Object} UpdateProgress
+ * @property {number} percent
+ * @property {number} downloadedBytes
+ * @property {number} totalBytes
+ * @property {number} [speedBytesPerSec]
+ * @property {number | null} [etaSeconds]
+ *
+ * @typedef {Object} UpdateSteps
+ * @property {UpdateStepState} feed
+ * @property {UpdateStepState} download
+ * @property {UpdateStepState} verify
+ * @property {UpdateStepState} apply
+ *
+ * @typedef {Object} UpdateError
+ * @property {string} step
+ * @property {string} message
+ *
+ * @typedef {Object} UpdateState
+ * @property {UpdateStatus} status
+ * @property {UpdateChannel} channel
+ * @property {string} currentVersion
+ * @property {string} nextVersion
+ * @property {string} [releaseDate]
+ * @property {number} [sizeBytes]
+ * @property {'trusted'|'verified'|'failed'} [signatureState]
+ * @property {string} [releaseUrl]
+ * @property {UpdateNotes | string[]} [notes]
+ * @property {UpdateProgress} [progress]
+ * @property {UpdateSteps} [steps]
+ * @property {UpdateError | null} [error]
+ *
  * @typedef {Object} InkClient
  * @property {() => Promise<InkState>} getState
  * @property {(path: string, value: any) => Promise<{ok: boolean, error?: string, state: InkState}>} updateSetting
@@ -353,7 +394,8 @@
  * @property {(session: number, monitorId: number, items: number, data?: any) => Promise<void>} [captureAnnotations]  캡처 주석(4.9 · R2-UNDO-1): 이 창의 주석 개수와 되살리기용 직렬화 데이터. 0개면 결과는 지금 경로 그대로
  * @property {(meta: CaptureCommitMeta, rgba: Uint8Array | Uint8ClampedArray | null) => Promise<void>} [captureCommitAnnotated]  'captureCommit' 부탁의 답 — 투명 주석 층(곧은 알파 RGBA, getImageData 그대로) + 모자이크 사각형. Rust가 원본에 합성
  * @property {(opts?: { includeShortcuts?: boolean }) => Promise<{ok: boolean, name?: string, error?: string}>} [exportDiagnostics]  문제 보고용 기록 묶기(R2-DIAG-1) — zip 하나로 다운로드 폴더에 저장
- * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest}) => void) => () => void} subscribe
+ * @property {() => Promise<UpdateState | null>} [getUpdateState]  이동형 업데이트 팝업 현재 상태 조회
+ * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: UpdateState | null}) => void) => () => void} subscribe
  */
 
 /**

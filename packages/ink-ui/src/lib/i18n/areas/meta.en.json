@@ -120,6 +120,12 @@
   "meta.preview.tray": "Status menu (S01)",
   "meta.preview.tray~mac": "Menu bar (S01)",
   "meta.preview.tray~win": "Taskbar (S01)",
+  "meta.preview.update": "Update (Popup)",
+  "meta.preview.updateAvailable": "Ready (Notes)",
+  "meta.preview.updateDownloading": "Downloading (%)",
+  "meta.preview.updateError": "Error recovery",
+  "meta.preview.updateReady": "Verified",
+  "meta.preview.updateVerifying": "Verifying",
 
   "meta.setting.capture.cursor": "Include mouse cursor",
   "meta.setting.capture.element": "Detect inner elements",

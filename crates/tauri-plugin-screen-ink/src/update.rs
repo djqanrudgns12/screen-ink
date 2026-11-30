@@ -1,31 +1,45 @@
-//! 자동 업데이트 흐름(R2-UPD) — 확인·받기는 **서비스 잠금 밖** 뒤 스레드에서, 알림·설치만 메인 스레드에서.
+//! 자동 업데이트 흐름(R2-UPD) 및 이동형 업데이트 플로팅 팝업(`ink-update`) 상태·창 관리.
 //!
-//! - 맥: `ink_platform_macos::updater`(OS 도구 curl·codesign, 같은 인증서 서명 확인). 켠 뒤 10분 + 하루 한 번,
-//!   설정 `update.auto`가 꺼져 있으면 통신 0. 그리기·녹화 같은 모드 중이거나 "오늘은 그만"이면 5분 뒤 다시 묻는다.
-//! - Windows: 직접 배포 MSIX는 앱 설치 관리자에 적용을 요청하고 비패키지는 검증한 설치 파일을 안내한다.
+//! - 확인·다운로드·서명 검증은 **서비스 잠금 밖** 뒤 스레드에서 실행하고,
+//!   진행 상태는 `screen-ink://update` 이벤트(`UpdateSnapshot`)로 실시간 발행한다.
+//! - 맥: `ink_platform_macos::updater` (`/usr/bin/curl` · `shasum` · `codesign` · DR 일치 검증).
+//! - Windows: `ink_platform_windows::updater` (`.appinstaller` · `latest-win.json` · SHA-256 · Authenticode 서명 검증).
 
 #[cfg(not(windows))]
 use crate::today;
 #[cfg(windows)]
 use ink_platform_windows::updater::local_date as today;
-use crate::{tr, Ink};
+use crate::{tr, Ink, EVT_UPDATE, UPDATE};
 use ink_app::{IslandEvent, IslandKind};
 #[cfg(not(windows))]
 use ink_domain::mode::Mode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use serde::Serialize;
+use std::sync::atomic::AtomicBool;
+#[cfg(not(windows))]
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WindowEvent};
 
 pub const ACTION_CHECK: &str = "update.check";
+pub const ACTION_OPEN: &str = "update.open";
 pub const ACTION_INSTALL: &str = "update.install";
+pub const ACTION_RELAUNCH: &str = "update.relaunch";
+pub const ACTION_RETRY: &str = "update.retry";
 pub const ACTION_SNOOZE: &str = "update.snooze";
+pub const ACTION_HIDE: &str = "update.hide";
+pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
 
 const FIRST_DELAY: Duration = Duration::from_secs(600);
 const EVERY: Duration = Duration::from_secs(24 * 3600);
 const RETRY: Duration = Duration::from_secs(300);
-const OFFER_MS: u32 = 30_000;
+
+const UPDATE_WINDOW_W: f64 = 344.0;
+const UPDATE_WINDOW_H: f64 = 516.0;
+const RELEASE_URL_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/";
 
 static CHECKING: AtomicBool = AtomicBool::new(false);
+static CURRENT: Mutex<Option<UpdateSnapshot>> = Mutex::new(None);
 
 #[cfg(windows)]
 mod windows;
@@ -33,7 +47,122 @@ mod windows;
 pub use windows::check;
 
 #[cfg(target_os = "macos")]
-static STAGED: std::sync::Mutex<Option<ink_platform_macos::updater::Staged>> = std::sync::Mutex::new(None);
+static OFFERED_MAC: Mutex<Option<ink_platform_macos::updater::Feed>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static STAGED_MAC: Mutex<Option<ink_platform_macos::updater::Staged>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static INSTALLING_MAC: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNotes {
+    pub highlights: Vec<String>,
+    pub changes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub percent: u8,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub eta_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSteps {
+    pub feed: String,
+    pub download: String,
+    pub verify: String,
+    pub apply: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateError {
+    pub step: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSnapshot {
+    pub status: String,
+    pub channel: String,
+    pub current_version: String,
+    pub next_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    pub signature_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_url: Option<String>,
+    pub notes: UpdateNotes,
+    pub progress: UpdateProgress,
+    pub steps: UpdateSteps,
+    pub error: Option<UpdateError>,
+}
+
+impl UpdateSteps {
+    pub fn for_status(status: &str, percent: u8) -> Self {
+        match status {
+            "downloading" => Self {
+                feed: "done".into(),
+                download: "active".into(),
+                verify: "wait".into(),
+                apply: "wait".into(),
+            },
+            "verifying" => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "active".into(),
+                apply: "wait".into(),
+            },
+            "ready" => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "done".into(),
+                apply: "wait".into(),
+            },
+            "applying" => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "done".into(),
+                apply: "active".into(),
+            },
+            "error" if percent >= 100 => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "error".into(),
+                apply: "wait".into(),
+            },
+            "error" => Self {
+                feed: "done".into(),
+                download: "error".into(),
+                verify: "wait".into(),
+                apply: "wait".into(),
+            },
+            _ => Self {
+                feed: "done".into(),
+                download: "wait".into(),
+                verify: "wait".into(),
+                apply: "wait".into(),
+            },
+        }
+    }
+}
+
+pub fn current_state() -> Option<UpdateSnapshot> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, snap: UpdateSnapshot) {
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
+    let _ = app.emit(EVT_UPDATE, snap);
+}
 
 fn auto_on<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.state::<Ink>().lock().settings().bool("update.auto")
@@ -42,6 +171,88 @@ fn auto_on<R: Runtime>(app: &AppHandle<R>) -> bool {
 fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || h.state::<Ink>().lock().island(ev));
+}
+
+pub fn validate_release_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with(RELEASE_URL_PREFIX)
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !trimmed.contains("..")
+}
+
+fn open_external_url(url: &str) -> Result<(), String> {
+    if !validate_release_url(url) {
+        return Err("허용되지 않은 릴리스 노트 주소입니다".into());
+    }
+    #[cfg(windows)]
+    let res = std::process::Command::new("explorer").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let res = std::process::Command::new("xdg-open").arg(url).spawn();
+    res.map(|_| ()).map_err(|e| format!("브라우저 열기 실패: {e}"))
+}
+
+/// 이동형 업데이트 플로팅 창(`ink-update`)을 연다. 이미 있으면 앞으로 가져온다.
+/// **`Ink` 잠금 밖에서만 부른다(Windows WebView2 생성 교착 회피).**
+pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let dark = crate::chrome::is_dark_for_app(&h);
+        if let Some(w) = h.get_webview_window(UPDATE) {
+            crate::chrome::apply_update_chrome(&w, dark);
+            let _ = w.show();
+            let _ = w.set_focus();
+            if let Some(snap) = current_state() {
+                let _ = w.emit(EVT_UPDATE, snap);
+            }
+            return;
+        }
+        let mut builder = crate::app_window(&h, UPDATE, WebviewUrl::App("index.html?view=update".into()))
+            .title(tr(&h, "plugin.window.update"))
+            .inner_size(UPDATE_WINDOW_W, UPDATE_WINDOW_H)
+            .resizable(false)
+            .minimizable(false)
+            .maximizable(false)
+            .decorations(false)
+            .shadow(true)
+            .always_on_top(true)
+            .visible(false)
+            .center();
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.transparent(true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            builder = builder.transparent(false);
+        }
+        match builder.build() {
+            Ok(w) => {
+                crate::chrome::apply_update_chrome(&w, dark);
+                let win_ref = w.clone();
+                w.on_window_event(move |e| {
+                    if let WindowEvent::CloseRequested { api, .. } = e {
+                        // 다운로드 중 닫기(X/Esc) 시에도 백그라운드 작업이 끊기지 않도록 숨김 처리한다.
+                        api.prevent_close();
+                        let _ = win_ref.hide();
+                    }
+                });
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            Err(e) => log::warn!("업데이트 팝업 창을 만들지 못했습니다: {e}"),
+        }
+    });
+}
+
+pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = h.get_webview_window(UPDATE) {
+            let _ = w.hide();
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -78,16 +289,61 @@ pub fn schedule<R: Runtime>(app: &AppHandle<R>) {
         .ok();
 }
 
-/// 확인(뒤 스레드에서 부른다). `manual` = 설정의 [지금 확인] — 결과를 늘 섬으로 알린다.
+#[cfg(target_os = "macos")]
+fn snapshot_from_mac_feed(app_version: &str, feed: &ink_platform_macos::updater::Feed, status: &str, progress: UpdateProgress, error: Option<UpdateError>) -> UpdateSnapshot {
+    let (highlights, changes) = feed.notes.split();
+    let release_url = feed
+        .release_url
+        .clone()
+        .filter(|u| validate_release_url(u))
+        .unwrap_or_else(|| format!("{RELEASE_URL_PREFIX}releases/tag/v{}", feed.version.trim_start_matches(['v', 'V'])));
+    let pct = progress.percent;
+    let signature_state = match status {
+        "error" => "failed",
+        "ready" | "applying" => "verified",
+        _ => "trusted",
+    }
+    .to_string();
+    UpdateSnapshot {
+        status: status.into(),
+        channel: "mac-app".into(),
+        current_version: app_version.into(),
+        next_version: feed.version.trim_start_matches(['v', 'V']).into(),
+        release_date: feed.release_date.clone(),
+        size_bytes: feed.size_bytes,
+        signature_state,
+        release_url: Some(release_url),
+        notes: UpdateNotes { highlights, changes },
+        progress,
+        steps: UpdateSteps::for_status(status, pct),
+        error,
+    }
+}
+
+/// 확인(뒤 스레드에서 부른다). `manual` = 설정의 [지금 확인].
 #[cfg(not(windows))]
 pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
+    if !auto_on(app) {
+        if manual {
+            island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.autoOff")));
+        }
+        return;
+    }
+    if manual {
+        if let Some(cur) = current_state() {
+            if matches!(cur.status.as_str(), "downloading" | "verifying" | "ready" | "applying") {
+                open_window(app);
+                return;
+            }
+        }
+    }
     if CHECKING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let result = stage(app);
+    let result = fetch_available(app);
     CHECKING.store(false, Ordering::SeqCst);
     match result {
-        Ok(Some(version)) => offer(app, version),
+        Ok(Some(snap)) => offer(app, snap, manual),
         Ok(None) if manual => island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.latest"))),
         Ok(None) => {}
         Err(e) => {
@@ -100,61 +356,231 @@ pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
 }
 
 #[cfg(target_os = "macos")]
-fn stage<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, String> {
+fn fetch_available<R: Runtime>(app: &AppHandle<R>) -> Result<Option<UpdateSnapshot>, String> {
     use ink_platform_macos::updater;
-    let Some(bundle) = updater::current_bundle() else { return Err("not running from an app bundle (dev build)".into()) };
-    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let version = app.package_info().version.to_string();
-    let staged = updater::check_and_stage(updater::FEED_URL, &version, &bundle, &cache)?;
-    let v = staged.as_ref().map(|s| s.version.clone());
-    if staged.is_some() {
-        *STAGED.lock().unwrap_or_else(|e| e.into_inner()) = staged;
+    if updater::current_bundle().is_none() {
+        return Err("not running from an app bundle (dev build)".into());
     }
-    Ok(v)
+    let current_ver = app.package_info().version.to_string();
+    let Some(feed) = updater::check_metadata(updater::FEED_URL, &current_ver)? else {
+        *OFFERED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(None);
+    };
+    let total = feed.size_bytes.unwrap_or(0);
+    let snap = snapshot_from_mac_feed(
+        &current_ver,
+        &feed,
+        "available",
+        UpdateProgress {
+            percent: 0,
+            downloaded_bytes: 0,
+            total_bytes: total,
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+        },
+        None,
+    );
+    *OFFERED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = Some(feed);
+    *STAGED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(Some(snap))
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn stage<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, String> {
-    let ink = app.state::<Ink>();
-    let r = ink.lock().check_update();
-    r.map(|u| u.map(|u| u.version))
+fn fetch_available<R: Runtime>(app: &AppHandle<R>) -> Result<Option<UpdateSnapshot>, String> {
+    let cur = app.package_info().version.to_string();
+    let r = app.state::<Ink>().lock().check_update()?;
+    Ok(r.map(|u| UpdateSnapshot {
+        status: "available".into(),
+        channel: u.channel.into(),
+        current_version: cur,
+        next_version: u.version,
+        release_date: None,
+        size_bytes: None,
+        signature_state: "trusted".into(),
+        release_url: None,
+        notes: UpdateNotes {
+            highlights: Vec::new(),
+            changes: Vec::new(),
+        },
+        progress: UpdateProgress::default(),
+        steps: UpdateSteps::for_status("available", 0),
+        error: None,
+    }))
 }
 
-/// 준비된 새 판을 알린다. 모드 중·"오늘은 그만"이면 5분 뒤 다시.
+#[cfg(target_os = "macos")]
+fn reopen_when_idle_mac<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let visible = h.get_webview_window(UPDATE).and_then(|w| w.is_visible().ok()).unwrap_or(false);
+        let idle = matches!(h.state::<Ink>().lock().mode(), Mode::Idle);
+        if visible || idle {
+            open_window(&h);
+        } else {
+            let h2 = h.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(RETRY);
+                if current_state().is_some_and(|s| s.status == "ready") {
+                    reopen_when_idle_mac(&h2);
+                }
+            });
+        }
+    });
+}
+
+/// 준비된 새 판을 이동형 업데이트 창으로 알린다. 자동 확인 중 사용/오늘 스누즈 상태면 5분 뒤 재시도.
 #[cfg(not(windows))]
-fn offer<R: Runtime>(app: &AppHandle<R>, version: String) {
-    let busy = {
-        let ink = app.state::<Ink>();
-        let s = ink.lock();
-        !matches!(s.mode(), Mode::Idle) || s.settings().str("update.snooze") == today()
-    };
-    if busy {
-        let app = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(RETRY);
-            offer(&app, version);
-        });
-        return;
+fn offer<R: Runtime>(app: &AppHandle<R>, snap: UpdateSnapshot, immediate: bool) {
+    publish(app, snap.clone());
+    if !immediate {
+        let busy = {
+            let ink = app.state::<Ink>();
+            let s = ink.lock();
+            !matches!(s.mode(), Mode::Idle) || s.settings().str("update.snooze") == today()
+        };
+        if busy {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(RETRY);
+                offer(&app, snap, false);
+            });
+            return;
+        }
     }
-    let text = ink_domain::i18n::trf_os(app.state::<Ink>().lock().lang(), ink_domain::shortcuts::Platform::current(), "update.available", &[("v", &version)]);
-    let ev = IslandEvent::new(IslandKind::Info, text).detail(tr(app, "update.detail")).button(&tr(app, "update.install"), ACTION_INSTALL, None).duration_ms(OFFER_MS);
-    island(app, ev);
+    open_window(app);
 }
 
-/// [지금 업데이트]: 바꿔 끼우고 다시 연다(메인 스레드에서 부른다).
+/// [지금 업데이트] / [다시 시도]: 뒤 스레드에서 다운로드·검증을 진행하고 `screen-ink://update`로 상태를 보고한다.
 pub fn install<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(target_os = "macos")]
     {
         use ink_platform_macos::updater;
-        let staged = STAGED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (Some(staged), Some(bundle)) = (staged, updater::current_bundle()) else { return };
-        match updater::install(&staged, &bundle) {
-            Ok(()) => app.exit(0),
-            Err(e) => {
-                log::warn!("update install failed: {e}");
-                app.state::<Ink>().lock().island(IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
-            }
+        if INSTALLING_MAC.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let Some(feed) = OFFERED_MAC.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            INSTALLING_MAC.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Some(bundle) = updater::current_bundle() else {
+            INSTALLING_MAC.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Ok(cache) = app.path().app_cache_dir() else {
+            INSTALLING_MAC.store(false, Ordering::SeqCst);
+            return;
+        };
+        let current_ver = app.package_info().version.to_string();
+        let initial_total = feed.size_bytes.unwrap_or(0);
+        publish(
+            app,
+            snapshot_from_mac_feed(
+                &current_ver,
+                &feed,
+                "downloading",
+                UpdateProgress {
+                    percent: 0,
+                    downloaded_bytes: 0,
+                    total_bytes: initial_total,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                },
+                None,
+            ),
+        );
+        let h = app.clone();
+        std::thread::spawn(move || {
+            let res = updater::stage_with_progress(
+                &feed,
+                &bundle,
+                &cache,
+                |p| {
+                    publish(
+                        &h,
+                        snapshot_from_mac_feed(
+                            &current_ver,
+                            &feed,
+                            "downloading",
+                            UpdateProgress {
+                                percent: p.percent,
+                                downloaded_bytes: p.downloaded_bytes,
+                                total_bytes: p.total_bytes,
+                                speed_bytes_per_sec: p.speed_bytes_per_sec,
+                                eta_seconds: p.eta_seconds,
+                            },
+                            None,
+                        ),
+                    );
+                },
+                || {
+                    let total = feed.size_bytes.unwrap_or(0);
+                    publish(
+                        &h,
+                        snapshot_from_mac_feed(
+                            &current_ver,
+                            &feed,
+                            "verifying",
+                            UpdateProgress {
+                                percent: 100,
+                                downloaded_bytes: total,
+                                total_bytes: total,
+                                speed_bytes_per_sec: 0,
+                                eta_seconds: None,
+                            },
+                            None,
+                        ),
+                    );
+                },
+            );
+            INSTALLING_MAC.store(false, Ordering::SeqCst);
+            match res {
+                Ok(staged) => {
+                    *STAGED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged);
+                    let total = current_state().and_then(|s| s.size_bytes).unwrap_or(initial_total);
+                    publish(
+                        &h,
+                        snapshot_from_mac_feed(
+                            &current_ver,
+                            &feed,
+                            "ready",
+                            UpdateProgress {
+                                percent: 100,
+                                downloaded_bytes: total,
+                                total_bytes: total,
+                                speed_bytes_per_sec: 0,
+                                eta_seconds: None,
+                            },
+                            None,
+                        ),
+                    );
+                    reopen_when_idle_mac(&h);
+                }
+                Err(e) => {
+                    log::warn!("update stage failed: {e}");
+                    let step = if e.contains("sha256") || e.contains("signature") { "verify" } else { "download" };
+                    let pct = if step == "verify" { 100 } else { current_state().map(|s| s.progress.percent).unwrap_or(0) };
+                    publish(
+                        &h,
+                        snapshot_from_mac_feed(
+                            &current_ver,
+                            &feed,
+                            "error",
+                            UpdateProgress {
+                                percent: pct,
+                                downloaded_bytes: 0,
+                                total_bytes: initial_total,
+                                speed_bytes_per_sec: 0,
+                                eta_seconds: None,
+                            },
+                            Some(UpdateError {
+                                step: step.into(),
+                                message: e,
+                            }),
+                        ),
+                    );
+                }
+            }
+        });
     }
     #[cfg(windows)]
     windows::install(app);
@@ -167,9 +593,112 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// "오늘은 그만": 오늘은 다시 묻지 않는다.
+/// [지금 다시 시작하여 적용] / [설치 파일 위치 열기]: 검증 완료된 패키지를 적용한다.
+pub fn relaunch<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    {
+        use ink_platform_macos::updater;
+        let staged = STAGED_MAC.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (Some(staged), Some(bundle)) = (staged, updater::current_bundle()) else { return };
+        if let Some(mut snap) = current_state() {
+            snap.status = "applying".into();
+            snap.steps = UpdateSteps::for_status("applying", 100);
+            publish(app, snap);
+        }
+        match updater::install(&staged, &bundle) {
+            Ok(()) => app.exit(0),
+            Err(e) => {
+                log::warn!("update install failed: {e}");
+                island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
+                if let Some(mut snap) = current_state() {
+                    snap.status = "error".into();
+                    snap.signature_state = "failed".into();
+                    snap.steps = UpdateSteps::for_status("error", 100);
+                    snap.error = Some(UpdateError {
+                        step: "apply".into(),
+                        message: e,
+                    });
+                    publish(app, snap);
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    windows::relaunch(app);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let r = app.state::<Ink>().lock().install_update();
+        if let Err(e) = r {
+            log::warn!("update install failed: {e}");
+        }
+    }
+}
+
+/// [전체 변경 이력 보기]: 허용된 GitHub 릴리스 URL만 OS 기본 브라우저로 연다.
+pub fn open_release_notes<R: Runtime>(_app: &AppHandle<R>) {
+    let url = current_state().and_then(|s| s.release_url);
+    if let Some(url) = url {
+        if let Err(e) = open_external_url(&url) {
+            log::warn!("{e}");
+        }
+    }
+}
+
+/// "오늘은 그만": 오늘 날짜를 기록하고 팝업을 숨긴다.
 pub fn snooze<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.state::<Ink>().lock().update_setting("update.snooze", &serde_json::Value::String(today()));
+    hide_window(app);
     #[cfg(windows)]
     windows::defer_snoozed(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 릴리스_노트_외부_주소는_공식_저장소_https만_허용한다() {
+        assert!(validate_release_url("https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.1.0"));
+        assert!(!validate_release_url("https://evil.example.com/screen-ink"));
+        assert!(!validate_release_url("http://github.com/djqanrudgns12/screen-ink/releases"));
+        assert!(!validate_release_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!validate_release_url("https://github.com/djqanrudgns12/screen-ink/releases/../evil"));
+        assert!(!validate_release_url("https://github.com/djqanrudgns12/screen-ink/releases\nfoo"));
+    }
+
+    #[test]
+    fn 업데이트_스냅숏_직렬화가_ui_계약과_일치한다() {
+        let snap = UpdateSnapshot {
+            status: "downloading".into(),
+            channel: "win-exe".into(),
+            current_version: "1.0.0".into(),
+            next_version: "1.1.0".into(),
+            release_date: Some("2026-12-05".into()),
+            size_bytes: Some(7759462),
+            signature_state: "trusted".into(),
+            release_url: Some("https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.1.0".into()),
+            notes: UpdateNotes {
+                highlights: vec!["기능 1".into()],
+                changes: vec!["수정 1".into()],
+            },
+            progress: UpdateProgress {
+                percent: 66,
+                downloaded_bytes: 5121245,
+                total_bytes: 7759462,
+                speed_bytes_per_sec: 3565158,
+                eta_seconds: Some(1),
+            },
+            steps: UpdateSteps::for_status("downloading", 66),
+            error: None,
+        };
+        let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(v["currentVersion"], "1.0.0");
+        assert_eq!(v["nextVersion"], "1.1.0");
+        assert_eq!(v["releaseDate"], "2026-12-05");
+        assert_eq!(v["sizeBytes"], 7759462);
+        assert_eq!(v["signatureState"], "trusted");
+        assert_eq!(v["progress"]["downloadedBytes"], 5121245);
+        assert_eq!(v["steps"]["download"], "active");
+        assert_eq!(v["steps"]["verify"], "wait");
+    }
 }
