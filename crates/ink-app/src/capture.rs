@@ -1591,11 +1591,23 @@ impl InkService {
                     self.cap.save_seq = 0;
                 }
                 self.cap.save_seq += 1;
-                let parent_folder = std::path::Path::new(&saved.path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| last.target_folder.clone());
+                fn parent_folder_of(path: &str) -> Option<String> {
+                    let native = std::path::Path::new(path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty());
+                    if native.is_some() {
+                        return native;
+                    }
+                    let trimmed = path.trim_end_matches(['/', '\\']);
+                    let (dir, _) = trimmed.rsplit_once(['/', '\\'])?;
+                    if dir.is_empty() {
+                        trimmed.starts_with('/').then(|| "/".to_string())
+                    } else {
+                        Some(dir.to_string())
+                    }
+                }
+                let parent_folder = parent_folder_of(&saved.path).unwrap_or_else(|| last.target_folder.clone());
                 last.target_folder = parent_folder;
                 last.saved_path = Some(saved.path);
                 last.saved_name = Some(saved.name);

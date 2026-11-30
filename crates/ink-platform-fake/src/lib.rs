@@ -426,10 +426,14 @@ impl ink_app::FileSink for FakeDesk {
         if d.fail_save {
             return Err("disk full".into());
         }
-        let p = std::path::Path::new(path);
-        let folder = p.parent().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = p.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| path.into());
-        let stem = p.file_stem().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+        let (folder, name) = match path.rsplit_once(['/', '\\']) {
+            Some((dir, file)) => (dir.to_string(), file.to_string()),
+            None => (String::new(), path.to_string()),
+        };
+        let stem = match name.rsplit_once('.') {
+            Some((s, _)) if !s.is_empty() => s.to_string(),
+            _ => name.clone(),
+        };
         d.saved.push((folder, stem, w, h));
         d.saved_bgra.push(bgra.to_vec());
         Ok(ink_app::SavedFile { name, path: path.into(), fell_back: false })
