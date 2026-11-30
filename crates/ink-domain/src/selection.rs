@@ -6,7 +6,7 @@
 //! - 우클릭 = 범위 다시 정하기 → 한 번 더 = 취소 · Esc = 취소 · Ctrl+A 모니터 → 한 번 더 전체 · R 직전 · , . 지난 범위
 
 use crate::geometry::{PhysPoint, PhysRect};
-use crate::magnet::{guides, rect_between_clamped, snap_point, Edges, SnapState};
+use crate::magnet::{guides, rect_between_clamped, snap_point_spatial, Edges, SnapState, FAST_STEP_LOGICAL};
 use crate::modekeys::{matches, CaptureKeys};
 use crate::recog::{first_level, src, window_index, LevelIntent, Node, NodeKind};
 use serde::{Deserialize, Serialize};
@@ -52,8 +52,17 @@ pub fn grip_at(rect: PhysRect, p: PhysPoint, tol: i32) -> Option<Grip> {
     rect.contains(p).then_some(Grip::Move)
 }
 
+pub fn is_corner_grip(grip: Grip) -> bool {
+    matches!(grip, Grip::Edges { left, top, right, bottom } if (left || right) && (top || bottom))
+}
+
 /// 잡은 곳을 `from` → `to`로 끈 결과(가상 화면 안, 최소 1×1). 변을 반대편 너머로 끌면 뒤집힌다.
 pub fn adjust_rect(base: PhysRect, grip: Grip, from: PhysPoint, to: PhysPoint, bounds: PhysRect) -> PhysRect {
+    adjust_rect_ext(base, grip, from, to, bounds, false)
+}
+
+/// 잡은 곳을 `from` → `to`로 끈 결과(`shift_lock == true`면 2축 모서리 비율 고정 포함).
+pub fn adjust_rect_ext(base: PhysRect, grip: Grip, from: PhysPoint, to: PhysPoint, bounds: PhysRect, shift_lock: bool) -> PhysRect {
     match grip {
         Grip::Move => {
             let x = (base.x + to.x - from.x).clamp(bounds.x, (bounds.right() - base.w).max(bounds.x));
@@ -61,13 +70,46 @@ pub fn adjust_rect(base: PhysRect, grip: Grip, from: PhysPoint, to: PhysPoint, b
             PhysRect::new(x, y, base.w, base.h)
         }
         Grip::Edges { left, top, right, bottom } => {
-            let cx = to.x.clamp(bounds.x, bounds.right());
-            let cy = to.y.clamp(bounds.y, bounds.bottom());
-            let (l, r) = (if left { cx } else { base.x }, if right { cx } else { base.right() });
-            let (t, b) = (if top { cy } else { base.y }, if bottom { cy } else { base.bottom() });
             if bounds.is_empty() {
                 return bounds;
             }
+            let cx = to.x.clamp(bounds.x, bounds.right());
+            let cy = to.y.clamp(bounds.y, bounds.bottom());
+            if shift_lock && (left || right) && (top || bottom) && base.w > 0 && base.h > 0 {
+                let ax = if right { base.x } else { base.right() };
+                let ay = if bottom { base.y } else { base.bottom() };
+                let dx = cx - ax;
+                let dy = cy - ay;
+                let sx = if dx < 0 { -1 } else if dx > 0 || right { 1 } else { -1 };
+                let sy = if dy < 0 { -1 } else if dy > 0 || bottom { 1 } else { -1 };
+                let aw = dx.abs();
+                let ah = dy.abs();
+                let round_pos = |v: f64| -> i32 { (v + 0.5).floor() as i32 };
+                let bw = base.w as f64;
+                let bh = base.h as f64;
+                let (mut w, mut h) = if (aw as i64) * (base.h as i64) >= (ah as i64) * (base.w as i64) {
+                    let w = aw.max(1);
+                    let h = round_pos((w as f64) * bh / bw).max(1);
+                    (w, h)
+                } else {
+                    let h = ah.max(1);
+                    let w = round_pos((h as f64) * bw / bh).max(1);
+                    (w, h)
+                };
+                let max_w = if sx > 0 { bounds.right() - ax } else { ax - bounds.x }.max(1);
+                let max_h = if sy > 0 { bounds.bottom() - ay } else { ay - bounds.y }.max(1);
+                if w > max_w {
+                    w = max_w;
+                    h = round_pos((w as f64) * bh / bw).clamp(1, max_h);
+                }
+                if h > max_h {
+                    h = max_h;
+                    w = round_pos((h as f64) * bw / bh).clamp(1, max_w);
+                }
+                return rect_between_clamped(PhysPoint { x: ax, y: ay }, PhysPoint { x: ax + sx * w, y: ay + sy * h }, bounds);
+            }
+            let (l, r) = (if left { cx } else { base.x }, if right { cx } else { base.right() });
+            let (t, b) = (if top { cy } else { base.y }, if bottom { cy } else { base.bottom() });
             let x = l.min(r).clamp(bounds.x, bounds.right() - 1);
             let y = t.min(b).clamp(bounds.y, bounds.bottom() - 1);
             PhysRect::from_edges(x, y, l.max(r).clamp(x + 1, bounds.right()), t.max(b).clamp(y + 1, bounds.bottom()))
@@ -115,6 +157,8 @@ pub enum Input {
     Move(PhysPoint),
     /// 이벤트 시점의 Alt 수식키를 함께 전달하는 이동.
     MoveWithAlt { point: PhysPoint, alt: Option<bool> },
+    /// 이벤트 시점의 Alt·Shift 수식키를 함께 전달하는 이동.
+    MoveWithMods { point: PhysPoint, alt: Option<bool>, shift: Option<bool> },
     /// -1 = 위(넓히기·부모), 1 = 아래(좁히기·자식)
     Wheel(i32),
     Down(PhysPoint, Button),
@@ -123,8 +167,12 @@ pub enum Input {
     Up(PhysPoint, Button),
     /// 이벤트 시점의 Alt 수식키를 함께 전달하는 놓기.
     UpWithAlt { point: PhysPoint, button: Button, alt: Option<bool> },
+    /// 이벤트 시점의 Alt·Shift 수식키를 함께 전달하는 놓기.
+    UpWithMods { point: PhysPoint, button: Button, alt: Option<bool>, shift: Option<bool> },
     /// 드래그·조정 중 Alt 키 상태 전환(커서 이동 없이 자석 즉시 갱신).
     Alt(bool),
+    /// 드래그·조정 중 Shift 키 상태 전환(코너 비율 고정 즉시 갱신).
+    Shift(bool),
     DoubleClick(PhysPoint),
     Key(Key),
     /// 선택 툴바 단추
@@ -253,10 +301,53 @@ pub struct GestureSnapshot {
 #[derive(Clone, Debug)]
 enum State {
     Hover { chain: Vec<Node>, level: usize, window: Option<u64>, fresh: bool },
-    Drag { anchor: PhysPoint, cur: PhysPoint, snap: SnapState, edges: Edges, bounds: PhysRect },
+    Drag { anchor: PhysPoint, cur: PhysPoint, snap: SnapState, edges: Edges, bounds: PhysRect, last_raw: Option<PhysPoint>, fast_streak: u8 },
     Confirmed { rect: PhysRect, picked_level: Option<usize> },
     /// 확정한 범위를 옮기거나 변·귀를 끄는 중
-    Adjust { grip: Grip, base: PhysRect, from: PhysPoint, cur: PhysRect, snap: SnapState, edges: Edges },
+    Adjust { grip: Grip, base: PhysRect, from: PhysPoint, cur: PhysRect, snap: SnapState, edges: Edges, last_raw: Option<PhysPoint>, fast_streak: u8 },
+}
+
+fn adjust_span(base: PhysRect, grip: Grip, p: PhysPoint) -> ((i32, i32), (i32, i32)) {
+    match grip {
+        Grip::Move => ((base.x, base.right()), (base.y, base.bottom())),
+        Grip::Edges { left, top, right, bottom } => {
+            let lx = if left { p.x } else { base.x };
+            let rx = if right { p.x } else { base.right() };
+            let ty = if top { p.y } else { base.y };
+            let by = if bottom { p.y } else { base.bottom() };
+            ((lx.min(rx), lx.max(rx)), (ty.min(by), ty.max(by)))
+        }
+    }
+}
+
+fn step_allow_grab(last_raw: &mut Option<PhysPoint>, fast_streak: &mut u8, p: PhysPoint, scale: f64) -> bool {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let max_step = (FAST_STEP_LOGICAL * s).round() as i32;
+    let allow = match *last_raw {
+        None => {
+            *fast_streak = 0;
+            true
+        }
+        Some(prev) => {
+            let step = (p.x - prev.x).abs().max((p.y - prev.y).abs());
+            if step > max_step {
+                *fast_streak = fast_streak.saturating_add(1);
+                *fast_streak < 2
+            } else {
+                *fast_streak = 0;
+                true
+            }
+        }
+    };
+    *last_raw = Some(p);
+    allow
+}
+
+fn collect_edges(ctx: &mut dyn Context, around: PhysPoint) -> Edges {
+    let mut edges = ctx.edges(around);
+    let mon = ctx.monitor_at(around);
+    edges.extend([mon.x, mon.right()], [mon.y, mon.bottom()]);
+    edges
 }
 
 pub struct Selector {
@@ -269,6 +360,8 @@ pub struct Selector {
     cursor_included: bool,
     help: bool,
     magnet: bool,
+    shift: bool,
+    armed_edges: Option<Edges>,
     history_at: Option<usize>,
     /// 화면 안 키(R-KEY-6) — 설정된 `c-*` 값
     keys: CaptureKeys,
@@ -300,6 +393,8 @@ impl Selector {
             cursor_included: false,
             help: false,
             magnet: true,
+            shift: false,
+            armed_edges: None,
             history_at: None,
             keys: CaptureKeys::default(),
             show_evidence: false,
@@ -362,8 +457,18 @@ impl Selector {
         (self.rect(), guides_v, self.magnet, phase)
     }
 
+    /// 호버가 초기 정착(`fresh == false`) 상태이고 눌림 중이 아니면 true.
+    pub fn is_settled_hover(&self) -> bool {
+        matches!(self.state, State::Hover { fresh: false, .. }) && self.pressed.is_none()
+    }
+
+    /// 포인터 제스처(누름·드래그·조정)가 진행 중이면 true.
+    pub fn is_gesture_active(&self) -> bool {
+        self.pressed.is_some() || matches!(self.state, State::Drag { .. } | State::Adjust { .. })
+    }
+
     /// `Down(Left)` 직후 아직 슬롭을 넘기 전 상태에서 JS 낙관적 진입용 경계 문맥을 만든다.
-    pub fn armed_gesture(&self, ctx: &mut dyn Context) -> Option<GestureSnapshot> {
+    pub fn armed_gesture(&mut self, ctx: &mut dyn Context) -> Option<GestureSnapshot> {
         let down = self.pressed?;
         let virtual_bounds = ctx.virtual_bounds();
         match &self.state {
@@ -391,9 +496,14 @@ impl Selector {
             }),
             State::Confirmed { .. } => {
                 let (grip, base) = self.grip_down?;
-                let mut edges = ctx.edges(down);
-                let mon = ctx.monitor_at(down);
-                edges.extend([mon.x, mon.right()], [mon.y, mon.bottom()]);
+                let edges = if grip == Grip::Move {
+                    self.armed_edges = None;
+                    Edges::default()
+                } else {
+                    let e = collect_edges(ctx, down);
+                    self.armed_edges = Some(e.clone());
+                    e
+                };
                 Some(GestureSnapshot {
                     mode: GestureMode::Armed,
                     grip: Some(grip),
@@ -407,11 +517,14 @@ impl Selector {
                 })
             }
             State::Hover { .. } => {
-                let mut edges = ctx.edges(down);
-                let mon = ctx.monitor_at(down);
-                edges.extend([mon.x, mon.right()], [mon.y, mon.bottom()]);
+                let edges = collect_edges(ctx, down);
+                self.armed_edges = Some(edges.clone());
                 let mut snap = SnapState::default();
-                let anchor = if self.magnet { snap_point(down, &edges, ctx.scale_at(down), &mut snap) } else { down };
+                let anchor = if self.magnet {
+                    snap_point_spatial(down, (down.x, down.x), (down.y, down.y), &edges, ctx.scale_at(down), true, &mut snap)
+                } else {
+                    down
+                };
                 Some(GestureSnapshot {
                     mode: GestureMode::Armed,
                     grip: None,
@@ -460,6 +573,8 @@ impl Selector {
     pub fn cancel_gesture(&mut self, ctx: &mut dyn Context) -> Effect {
         self.pressed = None;
         self.grip_down = None;
+        self.armed_edges = None;
+        self.shift = false;
         match self.state {
             State::Adjust { base, .. } => {
                 self.state = State::Confirmed { rect: base, picked_level: None };
@@ -575,20 +690,67 @@ impl Selector {
     }
 
     fn confirm(&mut self, rect: PhysRect, picked_level: Option<usize>) -> Effect {
+        self.armed_edges = None;
         self.state = State::Confirmed { rect, picked_level };
         Effect::Redraw
     }
 
+    fn update_active_geometry(&mut self, p: PhysPoint, use_step_filter: bool, scale: f64, virt: PhysRect) -> bool {
+        let magnet = self.magnet;
+        let shift = self.shift;
+        match &mut self.state {
+            State::Adjust { grip, base, from, cur, snap, edges, last_raw, fast_streak } => {
+                let allow_new_grab = if use_step_filter {
+                    step_allow_grab(last_raw, fast_streak, p, scale)
+                } else {
+                    *fast_streak = 0;
+                    true
+                };
+                let shift_corner = shift && is_corner_grip(*grip);
+                let to = if magnet && *grip != Grip::Move && !shift_corner {
+                    let (span_x, span_y) = adjust_span(*base, *grip, p);
+                    snap_point_spatial(p, span_x, span_y, edges, scale, allow_new_grab, snap)
+                } else {
+                    *snap = SnapState::default();
+                    p
+                };
+                *cur = adjust_rect_ext(*base, *grip, *from, to, virt, shift_corner);
+                true
+            }
+            State::Drag { anchor, cur, snap, edges, last_raw, fast_streak, .. } => {
+                let allow_new_grab = if use_step_filter {
+                    step_allow_grab(last_raw, fast_streak, p, scale)
+                } else {
+                    *fast_streak = 0;
+                    true
+                };
+                *cur = if magnet {
+                    let span_x = (anchor.x.min(p.x), anchor.x.max(p.x));
+                    let span_y = (anchor.y.min(p.y), anchor.y.max(p.y));
+                    snap_point_spatial(p, span_x, span_y, edges, scale, allow_new_grab, snap)
+                } else {
+                    *snap = SnapState::default();
+                    p
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn handle(&mut self, input: Input, ctx: &mut dyn Context) -> Effect {
         match input {
-            Input::Move(p) => self.on_move_with_alt(p, None, ctx),
-            Input::MoveWithAlt { point, alt } => self.on_move_with_alt(point, alt, ctx),
+            Input::Move(p) => self.on_move_with_mods(p, None, None, ctx),
+            Input::MoveWithAlt { point, alt } => self.on_move_with_mods(point, alt, None, ctx),
+            Input::MoveWithMods { point, alt, shift } => self.on_move_with_mods(point, alt, shift, ctx),
             Input::Alt(down) => self.on_alt(down, ctx),
+            Input::Shift(down) => self.on_shift(down, ctx),
             Input::Wheel(dy) => self.on_wheel(dy, ctx),
             Input::Down(p, btn) => self.on_down_with_alt(p, btn, None, ctx),
             Input::DownWithAlt { point, button, alt } => self.on_down_with_alt(point, button, alt, ctx),
-            Input::Up(p, btn) => self.on_up_with_alt(p, btn, None, ctx),
-            Input::UpWithAlt { point, button, alt } => self.on_up_with_alt(point, button, alt, ctx),
+            Input::Up(p, btn) => self.on_up_with_mods(p, btn, None, None, ctx),
+            Input::UpWithAlt { point, button, alt } => self.on_up_with_mods(point, button, alt, None, ctx),
+            Input::UpWithMods { point, button, alt, shift } => self.on_up_with_mods(point, button, alt, shift, ctx),
             Input::DoubleClick(p) => {
                 self.cursor = p;
                 self.rect().map_or(Effect::None, Effect::Copy)
@@ -609,6 +771,7 @@ impl Selector {
             Button::Left => {
                 self.cursor = p;
                 self.magnet = !alt.unwrap_or_else(|| ctx.alt_down());
+                self.armed_edges = None;
                 self.pressed = Some(p);
                 self.grip_down = match self.state {
                     State::Confirmed { rect, .. } => grip_at(rect, p, (GRIP_LOGICAL * ctx.scale_at(p)).round() as i32).map(|g| (g, rect)),
@@ -622,6 +785,8 @@ impl Selector {
                     // 범위 다시 정하기 → 한 번 더 = 취소
                     self.pressed = None;
                     self.grip_down = None;
+                    self.armed_edges = None;
+                    self.shift = false;
                     self.rehover(ctx);
                     Effect::Redraw
                 }
@@ -629,36 +794,26 @@ impl Selector {
         }
     }
 
-    fn on_up_with_alt(&mut self, p: PhysPoint, button: Button, alt: Option<bool>, ctx: &mut dyn Context) -> Effect {
+    fn on_up_with_mods(&mut self, p: PhysPoint, button: Button, alt: Option<bool>, shift: Option<bool>, ctx: &mut dyn Context) -> Effect {
         if button == Button::Right {
             return Effect::None;
         }
         let was = self.pressed.take();
         self.grip_down = None;
+        self.armed_edges = None;
         let alt_down = alt.unwrap_or_else(|| ctx.alt_down());
         self.magnet = !alt_down;
-        if let State::Adjust { grip, base, from, snap, edges, .. } = &mut self.state {
-            self.cursor = p;
-            let to = if *grip != Grip::Move && self.magnet {
-                snap_point(p, edges, ctx.scale_at(p), snap)
-            } else {
-                *snap = SnapState::default();
-                p
-            };
-            let r = adjust_rect(*base, *grip, *from, to, ctx.virtual_bounds());
-            return self.confirm(r, None);
+        if let Some(s) = shift {
+            self.shift = s;
         }
-        if let State::Drag { anchor, snap, edges, bounds, .. } = &mut self.state {
+        if matches!(self.state, State::Adjust { .. } | State::Drag { .. }) {
             self.cursor = p;
-            let end = if self.magnet {
-                snap_point(p, edges, ctx.scale_at(p), snap)
-            } else {
-                *snap = SnapState::default();
-                p
-            };
-            let r = rect_between_clamped(*anchor, end, *bounds);
-            return self.confirm(r, None);
+            self.update_active_geometry(p, false, ctx.scale_at(p), ctx.virtual_bounds());
+            let r = self.rect();
+            self.shift = false;
+            return r.map_or(Effect::None, |r| self.confirm(r, None));
         }
+        self.shift = false;
         match (was, self.rect()) {
             // 클릭 = 지금 강조를 확정(S08: 손잡이·방향키)
             (Some(_), Some(r)) if matches!(self.state, State::Hover { .. }) => self.confirm(r, self.picked_level()),
@@ -667,81 +822,61 @@ impl Selector {
     }
 
     fn on_alt(&mut self, alt_down: bool, ctx: &mut dyn Context) -> Effect {
-        let p = self.cursor;
-        let scale = ctx.scale_at(p);
-        let virt = ctx.virtual_bounds();
         let before = self.display_sig();
         self.magnet = !alt_down;
-        match &mut self.state {
-            State::Adjust { grip, base, from, cur, snap, edges } => {
-                let to = if self.magnet && *grip != Grip::Move {
-                    snap_point(p, edges, scale, snap)
-                } else {
-                    *snap = SnapState::default();
-                    p
-                };
-                *cur = adjust_rect(*base, *grip, *from, to, virt);
-            }
-            State::Drag { cur, snap, edges, .. } => {
-                *cur = if self.magnet {
-                    snap_point(p, edges, scale, snap)
-                } else {
-                    *snap = SnapState::default();
-                    p
-                };
-            }
-            _ => return Effect::None,
+        if !self.update_active_geometry(self.cursor, false, ctx.scale_at(self.cursor), ctx.virtual_bounds()) {
+            return Effect::None;
         }
         if self.display_sig() != before { Effect::Redraw } else { Effect::None }
     }
 
-    fn on_move_with_alt(&mut self, p: PhysPoint, alt: Option<bool>, ctx: &mut dyn Context) -> Effect {
+    fn on_shift(&mut self, shift_down: bool, ctx: &mut dyn Context) -> Effect {
+        let before = self.display_sig();
+        self.shift = shift_down;
+        if !self.update_active_geometry(self.cursor, false, ctx.scale_at(self.cursor), ctx.virtual_bounds()) {
+            return Effect::None;
+        }
+        if self.display_sig() != before { Effect::Redraw } else { Effect::None }
+    }
+
+    fn on_move_with_mods(&mut self, p: PhysPoint, alt: Option<bool>, shift: Option<bool>, ctx: &mut dyn Context) -> Effect {
         let moved = p != self.cursor;
         let before = self.display_sig();
         self.cursor = p;
         self.magnet = !alt.unwrap_or_else(|| ctx.alt_down());
+        if let Some(s) = shift {
+            self.shift = s;
+        }
         if let Some(down) = self.pressed {
             let far = (p.x - down.x).abs() > DRAG_SLOP || (p.y - down.y).abs() > DRAG_SLOP;
             if far && matches!(self.state, State::Confirmed { .. }) {
                 if let Some((grip, base)) = self.grip_down.take() {
-                    let mut edges = ctx.edges(p);
-                    let mon = ctx.monitor_at(p);
-                    edges.extend([mon.x, mon.right()], [mon.y, mon.bottom()]);
-                    self.state = State::Adjust { grip, base, from: down, cur: base, snap: SnapState::default(), edges };
+                    let edges = if grip == Grip::Move {
+                        self.armed_edges = None;
+                        Edges::default()
+                    } else {
+                        self.armed_edges.take().unwrap_or_else(|| collect_edges(ctx, down))
+                    };
+                    self.state = State::Adjust { grip, base, from: down, cur: base, snap: SnapState::default(), edges, last_raw: None, fast_streak: 0 };
                 }
             }
             if far && !matches!(self.state, State::Drag { .. } | State::Adjust { .. }) {
-                let mut edges = ctx.edges(down);
-                let mon = ctx.monitor_at(down);
-                edges.extend([mon.x, mon.right()], [mon.y, mon.bottom()]);
+                let edges = self.armed_edges.take().unwrap_or_else(|| collect_edges(ctx, down));
                 let mut snap = SnapState::default();
-                let anchor = if self.magnet { snap_point(down, &edges, ctx.scale_at(down), &mut snap) } else { down };
-                self.state = State::Drag { anchor, cur: p, snap: SnapState::default(), edges, bounds: ctx.virtual_bounds() };
+                let anchor = if self.magnet {
+                    snap_point_spatial(down, (down.x, down.x), (down.y, down.y), &edges, ctx.scale_at(down), true, &mut snap)
+                } else {
+                    down
+                };
+                self.state = State::Drag { anchor, cur: p, snap: SnapState::default(), edges, bounds: ctx.virtual_bounds(), last_raw: None, fast_streak: 0 };
             }
         }
         let scale = ctx.scale_at(p);
         let virt = ctx.virtual_bounds();
+        if self.update_active_geometry(p, true, scale, virt) {
+            return if self.display_sig() != before { Effect::Redraw } else { Effect::None };
+        }
         match &mut self.state {
-            State::Adjust { grip, base, from, cur, snap, edges } => {
-                // 옮기기는 자석 없이, 변·귀는 드래그처럼 가까운 경계에 붙는다(Alt = 끔)
-                let to = if self.magnet && *grip != Grip::Move {
-                    snap_point(p, edges, scale, snap)
-                } else {
-                    *snap = SnapState::default();
-                    p
-                };
-                *cur = adjust_rect(*base, *grip, *from, to, virt);
-                if self.display_sig() != before { Effect::Redraw } else { Effect::None }
-            }
-            State::Drag { cur, snap, edges, .. } => {
-                *cur = if self.magnet {
-                    snap_point(p, edges, scale, snap)
-                } else {
-                    *snap = SnapState::default();
-                    p
-                };
-                if self.display_sig() != before { Effect::Redraw } else { Effect::None }
-            }
             State::Hover { fresh: true, .. } => {
                 if (p.x - self.entry.x).abs() > FRESH_SLOP || (p.y - self.entry.y).abs() > FRESH_SLOP {
                     self.rehover(ctx);
@@ -898,7 +1033,7 @@ impl Selector {
             };
             if let Some((dx, dy)) = d {
                 let p = PhysPoint { x: self.cursor.x + dx, y: self.cursor.y + dy };
-                self.on_move_with_alt(p, None, ctx);
+                self.on_move_with_mods(p, None, None, ctx);
                 return Effect::SetCursor(p);
             }
         }
@@ -914,6 +1049,7 @@ mod tests {
     struct Ctx {
         hist: Vec<PhysRect>,
         alt: bool,
+        edges_calls: usize,
     }
 
     const MON: PhysRect = PhysRect::new(0, 0, 1920, 1080);
@@ -937,7 +1073,10 @@ mod tests {
             (c, WIN.contains(p).then_some(7))
         }
         fn edges(&mut self, _around: PhysPoint) -> Edges {
-            Edges::from_rects(&[WIN])
+            self.edges_calls += 1;
+            let mut e = Edges::from_rects(&[WIN]);
+            e.set_rects([WIN]);
+            e
         }
         fn monitor_at(&self, _p: PhysPoint) -> PhysRect {
             MON
@@ -957,7 +1096,7 @@ mod tests {
     }
 
     fn ctx() -> Ctx {
-        Ctx { hist: vec![PhysRect::new(10, 10, 50, 50), PhysRect::new(20, 20, 60, 60)], alt: false }
+        Ctx { hist: vec![PhysRect::new(10, 10, 50, 50), PhysRect::new(20, 20, 60, 60)], alt: false, edges_calls: 0 }
     }
 
     fn key(code: &str) -> Input {
@@ -1334,5 +1473,74 @@ mod tests {
         assert_eq!(conf.handle(Input::Key(tab), &mut c), Effect::None);
         assert_eq!(conf.rect(), Some(r));
         assert_eq!(conf.handle(Input::Key(ctrl_v), &mut c), Effect::Pin(r));
+    }
+
+    #[test]
+    fn move_는_edges를_생략하고_edges그립은_armed_캐시를_재사용한다() {
+        let mut c = ctx();
+        let mut s = confirmed(&mut c); // rect = (400, 300, 400, 300)
+        s.handle(Input::Down(pt(600, 450), Button::Left), &mut c);
+        let armed = s.armed_gesture(&mut c).unwrap();
+        assert_eq!(armed.grip, Some(Grip::Move));
+        assert_eq!(c.edges_calls, 0, "Move 제스처는 armed 시 edges 조회 0회");
+        s.handle(Input::Move(pt(650, 470)), &mut c);
+        assert_eq!(c.edges_calls, 0, "Move 제스처는 slop 돌파 시에도 edges 조회 0회");
+
+        let mut c2 = ctx();
+        let mut s2 = confirmed(&mut c2);
+        s2.handle(Input::Down(pt(800, 600), Button::Left), &mut c2);
+        let armed2 = s2.armed_gesture(&mut c2).unwrap();
+        assert!(is_corner_grip(armed2.grip.unwrap()));
+        assert_eq!(c2.edges_calls, 1);
+        s2.handle(Input::Move(pt(850, 650)), &mut c2);
+        assert_eq!(c2.edges_calls, 1, "armed_edges 캐시를 재사용해 추가 edges 조회 없음");
+    }
+
+    #[test]
+    fn settled_hover와_빠른이동_흡착억제와_shift_4모서리_비율고정() {
+        let mut c = ctx();
+        let mut s = Selector::new(pt(300, 300), &c);
+        assert!(!s.is_settled_hover());
+        s.handle(Input::Move(pt(320, 320)), &mut c);
+        assert!(s.is_settled_hover());
+        s.handle(Input::Down(pt(320, 320), Button::Left), &mut c);
+        assert!(!s.is_settled_hover());
+        assert!(s.is_gesture_active());
+        s.handle(Input::Up(pt(320, 320), Button::Left), &mut c);
+        assert!(!s.is_gesture_active());
+
+        // 연속 빠른 이동(fast_streak >= 2) 시 중간 경계(x=1300)를 건너뛰고 감속하면 스냅된다
+        let mut s_fast = Selector::new(pt(50, 50), &c);
+        s_fast.handle(Input::Down(pt(200, 200), Button::Left), &mut c);
+        s_fast.handle(Input::Move(pt(300, 300)), &mut c); // 첫 스텝(drag 진입)
+        s_fast.handle(Input::Move(pt(1200, 500)), &mut c); // fast_streak = 1
+        s_fast.handle(Input::Move(pt(1296, 500)), &mut c); // fast_streak = 2 → 신규 스냅 억제
+        assert_eq!(s_fast.rect().unwrap().right(), 1296);
+        s_fast.handle(Input::Move(pt(1297, 500)), &mut c); // 느린 이동 → 스냅 허용
+        assert_eq!(s_fast.rect().unwrap().right(), 1300);
+
+        // Shift 4모서리 비율 고정 + 가상 경계 클램프 + 음수 모니터 + 1축 변/Move 무시
+        let neg_bounds = PhysRect::new(-1920, 0, 3840, 1080);
+        let base = PhysRect::new(-1000, 200, 400, 200); // 2:1
+        let se = Grip::Edges { left: false, top: false, right: true, bottom: true };
+        let r_se = adjust_rect_ext(base, se, pt(-600, 400), pt(-400, 550), neg_bounds, true);
+        assert_eq!(r_se, PhysRect::new(-1000, 200, 700, 350));
+        // flip across anchor (-1000, 200) toward negative x
+        let r_flip = adjust_rect_ext(base, se, pt(-600, 400), pt(-1200, 100), neg_bounds, true);
+        assert_eq!((r_flip.x, r_flip.y, r_flip.w, r_flip.h), (-1200, 100, 200, 100));
+        // boundary clamp keeps ratio without overflowing right=1920
+        let edge_base = PhysRect::new(1600, 200, 200, 200); // 1:1
+        let r_clamp = adjust_rect_ext(edge_base, se, pt(1800, 400), pt(2200, 800), neg_bounds, true);
+        assert!(r_clamp.right() <= neg_bounds.right() && r_clamp.w == r_clamp.h);
+        // 1-axis & Move ignore shift_lock
+        let right_only = Grip::Edges { left: false, top: false, right: true, bottom: false };
+        assert_eq!(
+            adjust_rect_ext(base, right_only, pt(-600, 300), pt(-500, 380), neg_bounds, true),
+            adjust_rect_ext(base, right_only, pt(-600, 300), pt(-500, 380), neg_bounds, false),
+        );
+        assert_eq!(
+            adjust_rect_ext(base, Grip::Move, pt(-800, 300), pt(-700, 350), neg_bounds, true),
+            adjust_rect_ext(base, Grip::Move, pt(-800, 300), pt(-700, 350), neg_bounds, false),
+        );
     }
 }

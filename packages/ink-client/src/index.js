@@ -184,7 +184,7 @@
  * @property {{x: number, y: number}|null} [anchor]
  * @property {PhysRect|null} [base]
  * @property {{x: number, y: number}|null} [from]
- * @property {{xs: number[], ys: number[]}} edges
+ * @property {{xs: number[], ys: number[], rects?: PhysRect[]}} edges
  * @property {{x: number|null, y: number|null}} snapState
  * @property {PhysRect} virtualBounds
  * @property {number} layoutVersion
@@ -202,6 +202,7 @@
  * @property {number[]} [targetMonitors]            이 view를 받아야 할 대상 모니터 id 목록(합집합)
  * @property {number} [seq]                         이 view에 반영된 마지막 입력 seq
  * @property {number} [gestureId]                   진행 중 제스처 id
+ * @property {number} [gestureSeq]                  서버 단조 제스처 순번(멀티 모니터 간 역전 방지)
  * @property {{x: number|null, y: number|null}} [snapState]  서버 자석 상태(reconcile 기준)
  * @property {{x: number, y: number}} [cursor]      최근 커서(물리 px)
  * @property {CaptureGestureContext} [gesture]      제스처 진입 문맥
@@ -213,12 +214,13 @@
  * @typedef {{kind:'view', view: CaptureView} | {kind:'gesture', gesture: CaptureGestureContext}} CaptureStreamEvent
  *
  * @typedef {{type:'move', x:number, y:number}
- *   | {type:'moveBatch', session?:number, gestureId?:number, samples: Array<{x:number, y:number, alt?:boolean, seq?:number}>}
+ *   | {type:'moveBatch', session?:number, gestureId?:number, samples: Array<{x:number, y:number, alt?:boolean, shift?:boolean, seq?:number}>}
  *   | {type:'wheel', dy:-1|1}
  *   | {type:'down'|'up'|'dblclick', x:number, y:number, button:0|2}
  *   | {type:'gestureDown', x:number, y:number, button:0|2, alt?:boolean, seq?:number, gestureId?:number}
- *   | {type:'gestureUp', x:number, y:number, button:0|2, alt?:boolean, seq?:number, gestureId?:number, tailMoves?: Array<{x:number, y:number, alt?:boolean, seq?:number}>}
+ *   | {type:'gestureUp', x:number, y:number, button:0|2, alt?:boolean, shift?:boolean, seq?:number, gestureId?:number, tailMoves?: Array<{x:number, y:number, alt?:boolean, shift?:boolean, seq?:number}>}
  *   | {type:'alt', down:boolean, seq?:number, gestureId?:number}
+ *   | {type:'shift', down:boolean, seq?:number, gestureId?:number}
  *   | {type:'cancelGesture', gestureId?:number}
  *   | {type:'sceneApplied', session:number, monitorId:number, seq:number, kind:string}
  *   | {type:'syncMetrics', session:number, monitorId:number, summary: any}

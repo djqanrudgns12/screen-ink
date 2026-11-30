@@ -32,6 +32,7 @@
    *   onStyleToggle?: () => void,
    *   onAnchorChange?: (anchorX: number | null) => void,
    *   onHover?: (over: boolean) => void,
+   *   hidden?: boolean,
    *   width?: number,
    *   height?: number,
    * }}
@@ -57,6 +58,7 @@
     onStyleToggle = () => {},
     onAnchorChange = () => {},
     onHover = () => {},
+    hidden = false,
     width = $bindable(0),
     height = $bindable(0),
   } = $props();
@@ -144,6 +146,13 @@
     return () => window.removeEventListener('resize', onResize);
   });
 
+  $effect(() => {
+    if (hidden) {
+      clearTip();
+      onHover(false);
+    }
+  });
+
   onDestroy(clearTip);
 
   let previewColor = $derived(resolvePaletteHex(activeColor));
@@ -173,6 +182,8 @@
   role="toolbar"
   tabindex="-1"
   aria-label={t('capture.toolbar.label')}
+  data-hidden={hidden ? 'true' : undefined}
+  inert={hidden || undefined}
   style:transform={`translate3d(${x}px, ${y}px, 0)`}
   bind:offsetWidth={width}
   bind:offsetHeight={height}
@@ -354,6 +365,13 @@
     pointer-events: auto;
     will-change: transform;
     z-index: 6;
+  }
+
+  .ink-toolbar[data-hidden='true'] {
+    visibility: hidden;
+    pointer-events: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 
   @media (prefers-reduced-transparency: reduce) {

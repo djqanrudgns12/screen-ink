@@ -240,6 +240,9 @@ pub struct CaptureView {
     pub seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gesture_id: Option<u64>,
+    /// 서버 단조 제스처 순번(멀티 모니터 간 역전 방지용).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gesture_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snap_state: Option<ink_domain::magnet::SnapState>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -66,9 +66,8 @@
   import { TEXT_SIZE_MUL, createInkEngine, itemCount } from '../ink/inkEngine.js';
   import { evidenceBoxes } from '../models/evidence.js';
   import { gripCursor } from '../models/selectionGrip.js';
-  import { createCaptureSyncController } from '../models/captureSync.js';
+  import { createCaptureSyncController, visualSignatureOf } from '../models/captureSync.js';
   import {
-    buildMagnifierPatch,
     magnifierImagePixel,
     overlayGripCursor,
     clientToPhysical,
@@ -126,7 +125,7 @@
   /** @type {import('@screen-ink/client').PhysRect | null} */
   let sessionHighlight = $state(null);
   /** @type {import('@screen-ink/client').CaptureView | null} */
-  let captureView = $state(null);
+  let captureView = $state.raw(null);
   /** @type {import('@screen-ink/client').CaptureView | null} */
   let optimisticView = $state.raw(null);
   let effectiveView = $derived(optimisticView ?? captureView);
@@ -149,13 +148,15 @@
   /** @type {'hex' | 'rgb'} */
   let colorFormat = $state('hex');
   /** @type {{ x: number, y: number } | null} */
-  let cursorCss = $state(null);
+  let cursorCss = $state.raw(null);
   /** @type {{ x: number, y: number } | null} */
-  let cursorPhys = $state(null);
+  let cursorPhys = $state.raw(null);
   /** @type {[number, number, number]} */
-  let rgb = $state([255, 255, 255]);
-  /** @type {{ data: Uint8ClampedArray, width: number, height: number } | null} */
-  let patch = $state(null);
+  let rgb = $state.raw([255, 255, 255]);
+  /** @type {{ sx: number, sy: number, sw: number, sh: number, dstCol: number, dstRow: number } | null} */
+  let magSampleRect = $state.raw(null);
+  let magSampleRev = $state(0);
+  let sampleOk = $state(false);
   let magnifierReady = $state(false);
   let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1920);
   let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 1080);
@@ -168,7 +169,7 @@
   let rootEl = $state(null);
 
   /** @type {HTMLCanvasElement | null} */
-  let offscreenCanvas = null;
+  let offscreenCanvas = $state.raw(null);
   /** @type {CanvasRenderingContext2D | null} */
   let offscreenCtx = null;
   let offscreenW = 0;
@@ -190,6 +191,14 @@
   let moveRaf = 0;
   let firstHighlightRaf = 0;
   let pendingInputAt = 0;
+  let pendingEventTs = 0;
+  let lastDragRafAt = 0;
+  let predictPreviewEnabled = $state(false);
+  let activeMoveGrip = $state(false);
+  /** @type {{ dx: number, dy: number } | null} */
+  let predictOffsetCss = $state.raw(null);
+  /** @type {MessageChannel | null} */
+  let renderMeasureChannel = null;
   /** @type {number | null} */
   let firstHighlightReportedSession = null;
   /** @type {number | null} */
@@ -198,9 +207,10 @@
   let capturedPointerId = null;
   /** @type {{ left: number, top: number, width: number, height: number } | null} */
   let cachedRootRect = null;
-  /** @type {Array<{ clientX: number, clientY: number }>} */
+  /** @type {Array<{ clientX: number, clientY: number, shiftKey?: boolean }>} */
   let pendingPointerBatch = [];
   let pendingPointerAlt = false;
+  let pendingPointerShift = false;
   /** @type {{ clientX: number, clientY: number } | null} */
   let pendingPointer = null;
   let syncCtrl = createCaptureSyncController({
@@ -244,8 +254,6 @@
   let hasOffscreenPixels = $state(false);
   /** @type {number | null} */
   let toolbarAnchorX = $state(null);
-  let badgeW = $state(92);
-  let badgeH = $state(24);
   /** 마지막으로 Rust에 알린 주석 개수·문서 버전·스택 깊이(개수 변화 또는 항목 변경 시 스냅숏 전달) */
   let annotReported = 0;
   let annotReportedDocRev = -1;
@@ -311,9 +319,26 @@
     moveRaf = 0;
     firstHighlightRaf = 0;
     pendingInputAt = 0;
+    pendingEventTs = 0;
+    lastDragRafAt = 0;
+    predictOffsetCss = null;
     deferTimer = null;
     pendingPointer = null;
     pendingPointerBatch = [];
+  }
+
+  function scheduleRenderTaskMetric(rafStart) {
+    if (syncCtrl.activeGestureId <= 0) return;
+    if (typeof MessageChannel !== 'undefined') {
+      if (!renderMeasureChannel) renderMeasureChannel = new MessageChannel();
+      const ch = renderMeasureChannel;
+      ch.port1.onmessage = () => {
+        syncCtrl.metrics.recordRenderTask(nowMs() - rafStart);
+      };
+      ch.port2.postMessage(null);
+    } else if (typeof setTimeout === 'function') {
+      setTimeout(() => syncCtrl.metrics.recordRenderTask(nowMs() - rafStart), 0);
+    }
   }
 
   function releaseOffscreen() {
@@ -326,6 +351,12 @@
     offscreenW = 0;
     offscreenH = 0;
     hasOffscreenPixels = false;
+    magSampleRect = null;
+    sampleOk = false;
+  }
+
+  function syncActiveMoveGrip() {
+    activeMoveGrip = syncCtrl.activeGrip?.kind === 'move';
   }
 
   function clearOverlay() {
@@ -351,6 +382,7 @@
     captureView = null;
     optimisticView = null;
     syncCtrl.resetSession({ session: null, monitors: [], ownerMonitor: null });
+    syncActiveMoveGrip();
     monitor = null;
     sessionMonitors = [];
     overToolbar = false;
@@ -358,7 +390,8 @@
     deferredLoad = false;
     cursorCss = null;
     cursorPhys = null;
-    patch = null;
+    magSampleRect = null;
+    sampleOk = false;
     rgb = [255, 255, 255];
     magnifierReady = false;
     colorFormat = 'hex';
@@ -369,22 +402,34 @@
   }
 
   function sampleAtCursor() {
-    if (!monitor || !cursorPhys || !offscreenCtx) return;
+    if (!monitor || !cursorPhys || !offscreenCtx) {
+      magSampleRect = null;
+      sampleOk = false;
+      return;
+    }
     const pixel = magnifierImagePixel(cursorPhys, monitor);
     if (!pixel || pixel.x >= offscreenW || pixel.y >= offscreenH) {
-      patch = null;
+      magSampleRect = null;
+      sampleOk = false;
       return;
     }
     const { x: px, y: py } = pixel;
     const rect = computeSampleRect(px, py, offscreenW, offscreenH);
-    if (rect.sw <= 0 || rect.sh <= 0) return;
+    if (rect.sw <= 0 || rect.sh <= 0) {
+      magSampleRect = null;
+      sampleOk = false;
+      return;
+    }
     try {
-      const imgData = offscreenCtx.getImageData(rect.sx, rect.sy, rect.sw, rect.sh);
-      const built = buildMagnifierPatch(imgData.data, rect);
-      patch = { data: built.data, width: built.width, height: built.height };
-      rgb = built.centerRgb;
+      // 1×1 중심 픽셀만 읽고, 확대 패치는 Magnifier에서 offscreenCanvas → lensCanvas CPU 직접 blit한다.
+      const pxData = offscreenCtx.getImageData(px, py, 1, 1).data;
+      rgb = [pxData[0], pxData[1], pxData[2]];
+      magSampleRect = rect;
+      magSampleRev += 1;
+      sampleOk = true;
     } catch {
-      patch = null;
+      magSampleRect = null;
+      sampleOk = false;
       // 교차 출처 등으로 픽셀 읽기가 막혀도 좌표·오버레이 동작은 유지한다.
       releaseOffscreen();
     }
@@ -1052,8 +1097,13 @@
     if (activeSession === null || view?.session !== activeSession) return;
     const t0 = nowMs();
     captureView = view;
-    syncCtrl.onServerView(view);
-    optimisticView = syncCtrl.currentView ?? view;
+    const syncRes = syncCtrl.onServerView(view);
+    syncActiveMoveGrip();
+    const nextView = syncCtrl.currentView ?? view;
+    // 시각 상태 변화 없는 서버 에코는 optimisticView 재대입을 건너뛰어 불필요한 Svelte 재평가를 줄인다.
+    if (!optimisticView || syncRes?.visualChanged || visualSignatureOf(optimisticView) !== visualSignatureOf(nextView)) {
+      optimisticView = nextView;
+    }
     if (syncCtrl.activeGestureId > 0) {
       syncCtrl.metrics.recordRemoteApply(nowMs() - t0);
     }
@@ -1081,6 +1131,7 @@
           if (disposed || !ev) return;
           if (ev.kind === 'gesture' && ev.gesture) {
             syncCtrl.onServerGesture(ev.gesture);
+            syncActiveMoveGrip();
             if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
           } else if (ev.kind === 'view' && ev.view) {
             onIncomingCaptureView(ev.view);
@@ -1102,7 +1153,8 @@
         clearAfterimage();
         cancelPendingWork();
         releaseOffscreen();
-        patch = null;
+        magSampleRect = null;
+        sampleOk = false;
         rgb = [255, 255, 255];
         magnifierReady = false;
         deferredLoad = false;
@@ -1150,6 +1202,7 @@
           ownerMonitor: mon,
           allowLocalDrag: e.overlay.kind !== 'window',
         });
+        syncActiveMoveGrip();
 
         if (e.overlay.cursor && isPhysicalPointInMonitor(e.overlay.cursor.x, e.overlay.cursor.y, mon)) {
           cursorPhys = { x: Math.round(e.overlay.cursor.x), y: Math.round(e.overlay.cursor.y) };
@@ -1306,9 +1359,10 @@
     }
     if (Array.isArray(state.shortcuts)) combos = comboMap(state.shortcuts);
     if (typeof state.platform === 'string') platform = state.platform === 'macos' || state.platform === 'mac' ? 'macos' : 'windows';
-    // 캡처 주석: 판서 설정(색·굵기)·판서 키(실행 취소·다시 실행) + annotate.style
+    // 캡처 주석: 판서 설정(색·굵기)·판서 키(실행 취소·다시 실행) + annotate.style + capture.predictPreview
     if (state.settings && typeof state.settings === 'object') {
       drawSettings = state.settings;
+      predictPreviewEnabled = Boolean(state.settings['capture.predictPreview']);
       const rawStyle = state.settings['annotate.style'];
       if (typeof rawStyle === 'string' && rawStyle !== lastSyncedStyleRaw) {
         lastSyncedStyleRaw = rawStyle;
@@ -1374,13 +1428,17 @@
 
   function flushPointerMove() {
     moveRaf = 0;
+    const rafStart = nowMs();
     const batch = pendingPointerBatch;
     const pt = pendingPointer;
     const alt = pendingPointerAlt;
+    const shift = pendingPointerShift;
     const inputStartAt = pendingInputAt;
+    const eventTs = pendingEventTs;
     pendingPointerBatch = [];
     pendingPointer = null;
     pendingInputAt = 0;
+    pendingEventTs = 0;
     if (!pt || !monitor || activeSession === null) return;
 
     const rect = cachedRootRect ?? measureRootRect();
@@ -1390,7 +1448,8 @@
     cursorCss = { x: localX, y: localY };
     cursorPhys = clientToPhysical(localX, localY, monitor);
 
-    if (magnifierReady && offscreenCtx) {
+    const isMovingBox = syncCtrl.activeGestureId > 0 && syncCtrl.activeGrip?.kind === 'move';
+    if (magnifierReady && offscreenCtx && !(isMovingBox && !eyedropperActive)) {
       sampleAtCursor();
     }
 
@@ -1403,16 +1462,25 @@
         x: inp.x,
         y: inp.y,
         inside: isPhysicalPointInMonitor(inp.x, inp.y, monitor),
+        shift: item.shiftKey !== undefined ? Boolean(item.shiftKey) : shift,
       });
     }
     if (samples.length > 0) {
-      syncCtrl.onPointerMoveSamples(samples, alt);
+      syncCtrl.onPointerMoveSamples(samples, alt, shift);
       if (syncCtrl.activeGestureId > 0) {
         const v = syncCtrl.currentView;
         if (v) optimisticView = v;
         if (inputStartAt > 0) {
           syncCtrl.metrics.recordInputToPaint(nowMs() - inputStartAt);
         }
+        if (eventTs > 0) {
+          syncCtrl.metrics.recordEventToNextRaf(rafStart - eventTs);
+        }
+        if (lastDragRafAt > 0) {
+          syncCtrl.metrics.recordDragFrameDelta(rafStart - lastDragRafAt, 16.67);
+        }
+        lastDragRafAt = rafStart;
+        scheduleRenderTaskMetric(rafStart);
       }
     }
   }
@@ -1431,7 +1499,7 @@
     }
     // 주석 도구를 고른 동안 범위 밖 움직임은 고르기에 보내지 않는다(범위 안은 주석 층이 받음)
     if (shouldBlockCapturePointer(annotTool, effectiveView)) return;
-    // 확정한 범위 위: 안 = 옮기기, 변·귀 = 늘리기·줄이기 커서(끄는 동안은 gripCursor 연산 생략)
+    // 확정한 범위 위: 안 = 옮기기, 변·귀 = 늘리기·줄이기 커서(끄는 동안에는 down 시 잡은 커서를 유지한다)
     const dragging = effectiveView?.phase === 'drag' || syncCtrl.activeGestureId > 0;
     if (!dragging) {
       if (activeFrame?.state === 'confirmed' && !annotTool) {
@@ -1443,20 +1511,35 @@
       } else if (gripCss) {
         gripCss = '';
       }
-    } else if (gripCss) {
-      gripCss = '';
     }
     if (pendingInputAt === 0) pendingInputAt = nowMs();
+    if (pendingEventTs === 0 && typeof e.timeStamp === 'number' && e.timeStamp > 0) {
+      pendingEventTs = e.timeStamp;
+    }
     const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
     if (coalesced && coalesced.length > 0) {
       for (const ce of coalesced) {
-        pendingPointerBatch.push({ clientX: ce.clientX, clientY: ce.clientY });
+        pendingPointerBatch.push({ clientX: ce.clientX, clientY: ce.clientY, shiftKey: ce.shiftKey });
       }
     } else {
-      pendingPointerBatch.push({ clientX: e.clientX, clientY: e.clientY });
+      pendingPointerBatch.push({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey });
     }
     pendingPointer = { clientX: e.clientX, clientY: e.clientY };
     pendingPointerAlt = Boolean(e.altKey);
+    pendingPointerShift = Boolean(e.shiftKey);
+    if (predictPreviewEnabled && syncCtrl.activeGestureId > 0 && syncCtrl.activeGrip?.kind === 'move' && typeof e.getPredictedEvents === 'function') {
+      const pred = e.getPredictedEvents();
+      const p0 = pred && pred.length > 0 ? pred[0] : null;
+      if (p0) {
+        const dx = Math.max(-24, Math.min(24, Math.round(p0.clientX - e.clientX)));
+        const dy = Math.max(-24, Math.min(24, Math.round(p0.clientY - e.clientY)));
+        predictOffsetCss = dx === 0 && dy === 0 ? null : { dx, dy };
+      } else {
+        predictOffsetCss = null;
+      }
+    } else if (predictOffsetCss) {
+      predictOffsetCss = null;
+    }
     if (!moveRaf && typeof requestAnimationFrame === 'function') {
       moveRaf = requestAnimationFrame(flushPointerMove);
     } else if (typeof requestAnimationFrame !== 'function') {
@@ -1508,12 +1591,18 @@
     }
     const localX = rect ? e.clientX - rect.left : e.clientX;
     const localY = rect ? e.clientY - rect.top : e.clientY;
+    if (e.button === 0 && activeFrame?.state === 'confirmed' && !annotTool) {
+      gripCss = gripCursor(activeFrame.unclipped ?? activeFrame, localX, localY);
+    }
+    lastDragRafAt = 0;
+    predictOffsetCss = null;
     cursorCss = { x: localX, y: localY };
     cursorPhys = { x: input.x, y: input.y };
     if (magnifierReady && offscreenCtx) {
       sampleAtCursor();
     }
-    syncCtrl.onPointerDown({ x: input.x, y: input.y }, input.button, Boolean(e.altKey));
+    syncCtrl.onPointerDown({ x: input.x, y: input.y }, input.button, Boolean(e.altKey), Boolean(e.shiftKey));
+    syncActiveMoveGrip();
     if (syncCtrl.currentView) {
       optimisticView = syncCtrl.currentView;
     }
@@ -1530,7 +1619,12 @@
         // 이미 풀림
       }
     }
-    if (shouldBlockCapturePointer(annotTool, effectiveView)) return;
+    predictOffsetCss = null;
+    lastDragRafAt = 0;
+    if (shouldBlockCapturePointer(annotTool, effectiveView)) {
+      gripCss = '';
+      return;
+    }
     if (pendingPointer) {
       if (moveRaf && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(moveRaf);
@@ -1540,21 +1634,42 @@
     }
     const rect = cachedRootRect ?? measureRootRect();
     const input = toCapturePointerInput('up', e, monitor, rect);
-    if (!input) return;
-    syncCtrl.onPointerUp({ x: input.x, y: input.y }, input.button, Boolean(e.altKey));
+    if (!input) {
+      gripCss = '';
+      return;
+    }
+    syncCtrl.onPointerUp({ x: input.x, y: input.y }, input.button, Boolean(e.altKey), Boolean(e.shiftKey));
+    syncActiveMoveGrip();
     if (syncCtrl.currentView) {
       optimisticView = syncCtrl.currentView;
     }
+    if (activeFrame && !annotTool) {
+      const localX = rect ? e.clientX - rect.left : e.clientX;
+      const localY = rect ? e.clientY - rect.top : e.clientY;
+      gripCss = gripCursor(activeFrame.unclipped ?? activeFrame, localX, localY);
+    } else {
+      gripCss = '';
+    }
+    if (magnifierReady && offscreenCtx) {
+      sampleAtCursor();
+    }
   }
 
-  function handlePointerCancelOrLost() {
+  /** @param {PointerEvent} [e] */
+  function handlePointerCancelOrLost(e) {
     if (activeSession === null) return;
+    // 정상 pointerup에서 capturedPointerId를 이미 비운 뒤 발생한 lostpointercapture는 취소로 보지 않는다.
+    if (e?.type === 'lostpointercapture' && capturedPointerId === null) return;
     capturedPointerId = null;
     gripCss = '';
+    predictOffsetCss = null;
+    lastDragRafAt = 0;
+    pendingEventTs = 0;
     pendingPointer = null;
     pendingPointerBatch = [];
     if (syncCtrl.activeGestureId > 0) {
       syncCtrl.onPointerCancelOrLost();
+      syncActiveMoveGrip();
       optimisticView = captureView;
     }
   }
@@ -1662,7 +1777,7 @@
       eyedropper: eyedropperActive,
       confirmed,
       toolActive: Boolean(annotTool),
-      panelOpen: toolbarVisible && panelOpen,
+      panelOpen: toolbarShown && panelOpen,
       keymap: drawKeymap,
       captureKeymap,
       platform,
@@ -1720,13 +1835,21 @@
         return;
       }
     }
-    if (e.key === 'Shift' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    const gestureBusy = syncCtrl.activeGestureId > 0 || effectiveView?.phase === 'drag';
+    if (e.key === 'Shift') {
       if (e.repeat) return;
-      colorFormat = toggleColorFormat(colorFormat);
+      if (!gestureBusy && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        colorFormat = toggleColorFormat(colorFormat);
+      }
+      syncCtrl.onShiftChange(true);
+      if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+      if (gestureBusy) return;
     }
-    if (e.key === 'Alt' && !e.repeat) {
+    if (e.key === 'Alt') {
+      if (e.repeat) return;
       syncCtrl.onAltChange(true);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+      if (gestureBusy) return;
     }
     if (shouldPreventCaptureKey(e, { combos, platform })) {
       e.preventDefault();
@@ -1753,6 +1876,10 @@
       syncCtrl.onAltChange(false);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
     }
+    if (e.key === 'Shift') {
+      syncCtrl.onShiftChange(false);
+      if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+    }
   }
 
   function handleWindowBlur() {
@@ -1765,8 +1892,11 @@
       if (modChanged) annot.engine.notify();
     }
     syncCtrl.onAltChange(false);
+    syncCtrl.onShiftChange(false);
+    predictOffsetCss = null;
     if (syncCtrl.activeGestureId > 0) {
       syncCtrl.onPointerCancelOrLost();
+      syncActiveMoveGrip();
       optimisticView = captureView;
     }
   }
@@ -1794,6 +1924,23 @@
     }
     return resolveCaptureFrame(effectiveView, sessionHighlight, monitor);
   });
+  let displayFrame = $derived.by(() => {
+    if (!activeFrame) return null;
+    if (!predictPreviewEnabled || !predictOffsetCss || effectiveView?.phase !== 'drag') return activeFrame;
+    let nextX = activeFrame.x + predictOffsetCss.dx;
+    let nextY = activeFrame.y + predictOffsetCss.dy;
+    if (activeFrame.x >= 0 && activeFrame.x + activeFrame.width <= viewportW) {
+      nextX = Math.max(0, Math.min(Math.max(0, viewportW - activeFrame.width), nextX));
+    }
+    if (activeFrame.y >= 0 && activeFrame.y + activeFrame.height <= viewportH) {
+      nextY = Math.max(0, Math.min(Math.max(0, viewportH - activeFrame.height), nextY));
+    }
+    return {
+      ...activeFrame,
+      x: nextX,
+      y: nextY,
+    };
+  });
 
   let showScrim = $derived(!nativeFrame || singleSurface);
   let activeGuides = $derived(resolveMonitorGuides(effectiveView?.guides, monitor));
@@ -1801,14 +1948,27 @@
   let evidence = $derived(evidenceBoxes(effectiveView?.evidence, monitor));
 
   // 선택 툴바(R-CAP-27): 확정한 범위의 오른쪽 아래 귀가 있는 모니터에만
-  let toolbarVisible = $derived(
+  let toolbarOwnerMatch = $derived(
     Boolean(
-      effectiveView?.phase === 'confirmed' &&
-        monitor &&
+      monitor &&
         activeFrame &&
+        effectiveView?.rect &&
         toolbarOwner(effectiveView.rect, sessionMonitors.length ? sessionMonitors : [monitor]) === monitor.id,
     ),
   );
+  let toolbarShown = $derived(Boolean(effectiveView?.phase === 'confirmed' && toolbarOwnerMatch));
+  let toolbarMounted = $state(false);
+  $effect.pre(() => {
+    if (toolbarShown) {
+      toolbarMounted = true;
+    } else if (activeSession === null || effectiveView?.phase === 'hover' || !toolbarOwnerMatch) {
+      toolbarMounted = false;
+    }
+    if (!toolbarShown) {
+      overToolbar = false;
+      overOpts = false;
+    }
+  });
   let toolbarTips = $derived.by(() => {
     /** @type {Record<string, string>} */
     const tips = {};
@@ -1833,7 +1993,7 @@
     h: toolbarH || 40,
   });
   let toolbarPos = $derived(
-    toolbarVisible && activeFrame
+    toolbarShown && activeFrame
       ? placeToolbar(activeFrame, { w: viewportW, h: viewportH }, toolbarSize)
       : /** @type {{ x: number, y: number, side: 'below' | 'above' | 'inside' }} */ ({ x: 0, y: 0, side: 'below' }),
   );
@@ -1871,7 +2031,7 @@
   });
   let panelAvoidRects = $derived(topIslandRect ? [topIslandRect] : []);
   let optsPos = $derived(
-    toolbarVisible && panelOpen && annotTool
+    toolbarShown && panelOpen && annotTool
       ? placeToolOptions(
           toolbarPos,
           toolbarSize,
@@ -1890,16 +2050,26 @@
   );
   let sizeBadgeRect = $derived(effectiveView ? effectiveView.rect : sessionHighlight);
   let sizeBadgeText = $derived(activeFrame && sizeBadgeRect ? formatSizeBadge(sizeBadgeRect) : '');
+  // 매 프레임 offsetWidth 측정으로 인한 리플로우를 막기 위해 고정폭 글자 길이로 폭을 추산한다.
+  let badgeSize = $derived.by(() => {
+    if (!sizeBadgeText) return { w: 92, h: 24 };
+    let w = 18;
+    for (let i = 0; i < sizeBadgeText.length; i++) {
+      const code = sizeBadgeText.charCodeAt(i);
+      w += code >= 0xac00 && code <= 0xd7af ? 11.2 : 6.6;
+    }
+    return { w: Math.ceil(w), h: 24 };
+  });
   let sizeBadgePos = $derived(
-    activeFrame
+    displayFrame
       ? placeSizeBadge(
-          activeFrame,
+          displayFrame,
           { w: viewportW, h: viewportH },
-          { w: badgeW, h: badgeH },
+          badgeSize,
           frameVariant === 'window'
             ? { corner: 'top-right' }
             : {
-                avoidRects: toolbarVisible
+                avoidRects: toolbarShown
                   ? [{ x: toolbarPos.x, y: toolbarPos.y, w: toolbarSize.w, h: toolbarSize.h }]
                   : [],
               },
@@ -1912,7 +2082,7 @@
       annotTool,
       eyedropperActive,
       islandAtBottom,
-      toolbarAtBottom: toolbarVisible && toolbarPos.y > viewportH - 96,
+      toolbarAtBottom: toolbarShown && toolbarPos.y > viewportH - 96,
       workTopPx,
     }),
   );
@@ -1950,8 +2120,18 @@
     }
   });
 
-  let magnifierVisible = $derived(Boolean(magnifierReady && cursorCss && cursorPhys && (!annotTool || eyedropperActive) && !(toolbarVisible && (overToolbar || overOpts))));
-  let canSampleColor = $derived(sessionKind === 'region' && magnifierVisible && Boolean(patch));
+  let movingSelection = $derived(effectiveView?.phase === 'drag' && activeMoveGrip);
+  let magnifierVisible = $derived(
+    Boolean(
+      magnifierReady &&
+        cursorCss &&
+        cursorPhys &&
+        (!annotTool || eyedropperActive) &&
+        !(toolbarShown && (overToolbar || overOpts)) &&
+        (!movingSelection || eyedropperActive),
+    ),
+  );
+  let canSampleColor = $derived(sessionKind === 'region' && magnifierVisible && sampleOk);
   $effect(() => {
     if (!canSampleColor || activeSession === null || !monitor) return;
     const session = activeSession;
@@ -2025,33 +2205,33 @@
       />
     {/if}
 
-    {#if activeFrame}
+    {#if displayFrame}
       <SelectionFrame
-        x={activeFrame.x}
-        y={activeFrame.y}
-        width={activeFrame.width}
-        height={activeFrame.height}
-        state={activeFrame.state}
+        x={displayFrame.x}
+        y={displayFrame.y}
+        width={displayFrame.width}
+        height={displayFrame.height}
+        state={displayFrame.state}
         variant={frameVariant}
         radius={frameRadius}
-        instant={activeFrame.instant}
+        instant={displayFrame.instant}
         scrim={showScrim}
-        edges={activeFrame.a1?.edges}
-        corners={activeFrame.a1?.corners}
-        globalWidth={activeFrame.a1?.globalWidth}
-        globalHeight={activeFrame.a1?.globalHeight}
-        midX={activeFrame.a1?.midX}
-        midY={activeFrame.a1?.midY}
+        edges={displayFrame.a1?.edges}
+        corners={displayFrame.a1?.corners}
+        globalWidth={displayFrame.a1?.globalWidth}
+        globalHeight={displayFrame.a1?.globalHeight}
+        midX={displayFrame.a1?.midX}
+        midY={displayFrame.a1?.midY}
       />
     {:else if showScrim}
       <div class="ink-overlay-scrim" aria-hidden="true"></div>
     {/if}
 
-    {#if annotVisible && annot && monitor && activeFrame}
+    {#if annotVisible && annot && monitor && displayFrame}
       <AnnotateLayer
         engine={annot.engine}
         tool={eyedropperActive ? null : annotTool}
-        frame={activeFrame}
+        frame={displayFrame}
         anchorCss={annotAnchorCss}
         scale={monitor.scale > 0 ? monitor.scale : 1}
         {platform}
@@ -2106,16 +2286,15 @@
         data-inside={sizeBadgePos.inside ? 'true' : undefined}
         data-dragging={effectiveView?.phase === 'drag' ? 'true' : undefined}
         style:transform={`translate3d(${sizeBadgePos.x}px, ${sizeBadgePos.y}px, 0)`}
-        bind:offsetWidth={badgeW}
-        bind:offsetHeight={badgeH}
         aria-hidden="true"
       >
         {sizeBadgeText}
       </div>
     {/if}
 
-    {#if toolbarVisible}
+    {#if toolbarMounted}
       <CaptureToolbar
+        hidden={!toolbarShown}
         actions={TOOLBAR_ACTIONS}
         tools={TOOLBAR_ANNOTATE_TOOLS}
         history={TOOLBAR_HISTORY}
@@ -2139,7 +2318,7 @@
         onTool={selectTool}
         onCommand={handleToolbarCommand}
       />
-      {#if panelOpen && annotTool}
+      {#if toolbarShown && panelOpen && annotTool}
         <ColorWidthPanel
           toolId={annotTool}
           color={activeToolColor}
@@ -2196,7 +2375,9 @@
             : ''}
           flipX={magPos.flipX}
           flipY={magPos.flipY}
-          {patch}
+          sourceCanvas={offscreenCanvas}
+          sampleRect={magSampleRect}
+          sampleRev={magSampleRev}
         />
       </div>
     {/if}
@@ -2252,6 +2433,8 @@
     position: absolute;
     left: 0;
     top: 0;
+    contain: layout style paint;
+    will-change: transform;
     padding: 3px 8px;
     border-radius: 7px;
     background: var(--ink-badge-bg);

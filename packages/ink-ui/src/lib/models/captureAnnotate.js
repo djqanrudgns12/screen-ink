@@ -7,7 +7,7 @@
 
 import { drawItem, resolveInkColor } from '../ink/canvasRender.js';
 import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
-import { withBBox } from '../ink/hitTest.js';
+import { itemBBox, withBBox } from '../ink/hitTest.js';
 import {
   CAPTURE_SHARED_TOOL_KEYS,
   DRAW_COLOR_KEYS,
@@ -602,4 +602,78 @@ export function matchCaptureAnnotKey(event, o) {
   }
 
   return null;
+}
+
+/**
+ * 주석 항목들의 문서 bbox 합집합을 오버레이 CSS 좌표의 고정 백버퍼 사각형으로 계산한다.
+ * `liveClip` 드래그(축소·확장·이동) 중 캔버스 재할당·재배이크가 일어나지 않도록 `currentBaked`를 포함한다.
+ * @param {ReadonlyArray<any>} items
+ * @param {{ x: number, y: number }} anchorCss
+ * @param {{ x: number, y: number, width: number, height: number } | null | undefined} currentBaked
+ * @param {number} [pad=4]
+ * @returns {{ x: number, y: number, width: number, height: number }}
+ */
+export function computeContentBakedRect(items, anchorCss, currentBaked, pad = 4) {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const it of items ?? []) {
+    if (!it) continue;
+    const bb = it.bbox ?? itemBBox(it);
+    if (!bb || !(bb.w >= 0) || !(bb.h >= 0)) continue;
+    const lx = anchorCss.x + bb.x - pad;
+    const ly = anchorCss.y + bb.y - pad;
+    const rx = anchorCss.x + bb.x + bb.w + pad;
+    const by = anchorCss.y + bb.y + bb.h + pad;
+    if (lx < x0) x0 = lx;
+    if (ly < y0) y0 = ly;
+    if (rx > x1) x1 = rx;
+    if (by > y1) y1 = by;
+  }
+  if (!Number.isFinite(x0)) {
+    return currentBaked
+      ? { x: currentBaked.x, y: currentBaked.y, width: Math.max(1, currentBaked.width), height: Math.max(1, currentBaked.height) }
+      : { x: anchorCss.x, y: anchorCss.y, width: 1, height: 1 };
+  }
+  if (currentBaked && currentBaked.width > 0 && currentBaked.height > 0) {
+    x0 = Math.min(x0, currentBaked.x);
+    y0 = Math.min(y0, currentBaked.y);
+    x1 = Math.max(x1, currentBaked.x + currentBaked.width);
+    y1 = Math.max(y1, currentBaked.y + currentBaked.height);
+  }
+  return {
+    x: x0,
+    y: y0,
+    width: Math.max(1, x1 - x0),
+    height: Math.max(1, y1 - y0),
+  };
+}
+
+/**
+ * 고정된 `baked` 백버퍼 위에서 현재 선택 `frame` 영역만 남기도록 CSS `clip-path: inset(...)` 값을 계산한다.
+ * @param {{ x: number, y: number, width: number, height: number }} baked
+ * @param {{ x: number, y: number, width: number, height: number }} frame
+ * @returns {string}
+ */
+export function computeLiveClipInset(baked, frame) {
+  const bw = Math.max(0, baked.width);
+  const bh = Math.max(0, baked.height);
+  const fw = Math.max(0, frame.width);
+  const fh = Math.max(0, frame.height);
+  if (bw <= 0 || bh <= 0 || fw <= 0 || fh <= 0) {
+    return 'inset(100%)';
+  }
+  const bRight = baked.x + bw;
+  const bBottom = baked.y + bh;
+  const fRight = frame.x + fw;
+  const fBottom = frame.y + fh;
+  if (fRight <= baked.x || frame.x >= bRight || fBottom <= baked.y || frame.y >= bBottom) {
+    return 'inset(100%)';
+  }
+  const top = Math.max(0, frame.y - baked.y);
+  const right = Math.max(0, bRight - fRight);
+  const bottom = Math.max(0, bBottom - fBottom);
+  const left = Math.max(0, frame.x - baked.x);
+  return `inset(${top}px ${right}px ${bottom}px ${left}px)`;
 }

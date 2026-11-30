@@ -4,7 +4,9 @@
     "DRAG_SLOP": 4,
     "GRAB_LOGICAL": 8,
     "RELEASE_LOGICAL": 12,
-    "GRIP_LOGICAL": 6
+    "GRIP_LOGICAL": 6,
+    "SPAN_PAD_LOGICAL": 120,
+    "FAST_STEP_LOGICAL": 36
   },
   "snapSequences": [
     {
@@ -95,6 +97,109 @@
       "to": { "x": 120, "y": 0 },
       "bounds": { "x": -100, "y": -60, "w": 200, "h": 120 },
       "expected": { "x": 99, "y": -60, "w": 1, "h": 120 }
+    }
+  ],
+  "spatialSnapSequences": [
+    {
+      "name": "spatial_2d_span_filter_and_exit_release",
+      "edges": {
+        "xs": [0, 1920],
+        "ys": [0, 1080],
+        "rects": [
+          { "x": 500, "y": 200, "w": 180, "h": 100 },
+          { "x": 700, "y": 820, "w": 180, "h": 120 }
+        ]
+      },
+      "steps": [
+        { "p": { "x": 705, "y": 260 }, "spanX": [100, 705], "spanY": [200, 260], "scale": 1.0, "allowNewGrab": true, "out": { "x": 705, "y": 260 }, "snap": { "x": null, "y": null } },
+        { "p": { "x": 506, "y": 250 }, "spanX": [100, 506], "spanY": [200, 250], "scale": 1.0, "allowNewGrab": true, "out": { "x": 500, "y": 250 }, "snap": { "x": 500, "y": null } },
+        { "p": { "x": 503, "y": 500 }, "spanX": [450, 503], "spanY": [450, 500], "scale": 1.0, "allowNewGrab": true, "out": { "x": 503, "y": 500 }, "snap": { "x": null, "y": null } },
+        { "p": { "x": 504, "y": 250 }, "spanX": [100, 504], "spanY": [200, 250], "scale": 1.0, "allowNewGrab": false, "out": { "x": 504, "y": 250 }, "snap": { "x": null, "y": null } },
+        { "p": { "x": 506, "y": 250 }, "spanX": [100, 506], "spanY": [200, 250], "scale": 1.0, "allowNewGrab": true, "out": { "x": 500, "y": 250 }, "snap": { "x": 500, "y": null } },
+        { "p": { "x": 509, "y": 250 }, "spanX": [100, 509], "spanY": [200, 250], "scale": 1.0, "allowNewGrab": false, "out": { "x": 500, "y": 250 }, "snap": { "x": 500, "y": null } }
+      ]
+    },
+    {
+      "name": "spatial_fractional_scales_and_negative_coords",
+      "edges": {
+        "xs": [-1920, 0, 1920],
+        "ys": [0, 1080],
+        "rects": [
+          { "x": -800, "y": 150, "w": 300, "h": 200 }
+        ]
+      },
+      "steps": [
+        { "p": { "x": -790, "y": 160 }, "spanX": [-1200, -790], "spanY": [120, 160], "scale": 1.25, "allowNewGrab": true, "out": { "x": -800, "y": 150 }, "snap": { "x": -800, "y": 150 } },
+        { "p": { "x": -785, "y": 164 }, "spanX": [-1200, -785], "spanY": [120, 164], "scale": 1.5, "allowNewGrab": true, "out": { "x": -800, "y": 150 }, "snap": { "x": -800, "y": 150 } },
+        { "p": { "x": -779, "y": 172 }, "spanX": [-1200, -779], "spanY": [120, 172], "scale": 1.75, "allowNewGrab": true, "out": { "x": -800, "y": 172 }, "snap": { "x": -800, "y": null } },
+        { "p": { "x": 16, "y": 1064 }, "spanX": [-400, 16], "spanY": [600, 1064], "scale": 2.0, "allowNewGrab": true, "out": { "x": 0, "y": 1080 }, "snap": { "x": 0, "y": 1080 } }
+      ]
+    }
+  ],
+  "adjustRectShift": [
+    {
+      "base": { "x": 200, "y": 100, "w": 400, "h": 200 },
+      "grip": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": true },
+      "from": { "x": 600, "y": 300 },
+      "to": { "x": 800, "y": 420 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 200, "y": 100, "w": 640, "h": 320 }
+    },
+    {
+      "base": { "x": 200, "y": 100, "w": 300, "h": 200 },
+      "grip": { "kind": "edges", "left": true, "top": true, "right": false, "bottom": false },
+      "from": { "x": 200, "y": 100 },
+      "to": { "x": 100, "y": 50 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 100, "y": 33, "w": 400, "h": 267 }
+    },
+    {
+      "base": { "x": 200, "y": 100, "w": 300, "h": 200 },
+      "grip": { "kind": "edges", "left": false, "top": true, "right": true, "bottom": false },
+      "from": { "x": 500, "y": 100 },
+      "to": { "x": 620, "y": 60 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 200, "y": 20, "w": 420, "h": 280 }
+    },
+    {
+      "base": { "x": 200, "y": 100, "w": 300, "h": 200 },
+      "grip": { "kind": "edges", "left": true, "top": false, "right": false, "bottom": true },
+      "from": { "x": 200, "y": 300 },
+      "to": { "x": 110, "y": 390 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 65, "y": 100, "w": 435, "h": 290 }
+    },
+    {
+      "base": { "x": 1600, "y": 800, "w": 200, "h": 200 },
+      "grip": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": true },
+      "from": { "x": 1800, "y": 1000 },
+      "to": { "x": 2200, "y": 1100 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 1600, "y": 800, "w": 280, "h": 280 }
+    },
+    {
+      "base": { "x": -1000, "y": 200, "w": 400, "h": 200 },
+      "grip": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": true },
+      "from": { "x": -600, "y": 400 },
+      "to": { "x": -1200, "y": 100 },
+      "bounds": { "x": -1920, "y": 0, "w": 3840, "h": 1080 },
+      "expected": { "x": -1200, "y": 100, "w": 200, "h": 100 }
+    },
+    {
+      "base": { "x": 100, "y": 100, "w": 201, "h": 100 },
+      "grip": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": true },
+      "from": { "x": 301, "y": 200 },
+      "to": { "x": 302, "y": 301 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 100, "y": 100, "w": 404, "h": 201 }
+    },
+    {
+      "base": { "x": 200, "y": 100, "w": 400, "h": 200 },
+      "grip": { "kind": "edges", "left": false, "top": false, "right": true, "bottom": false },
+      "from": { "x": 600, "y": 200 },
+      "to": { "x": 750, "y": 280 },
+      "bounds": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+      "expected": { "x": 200, "y": 100, "w": 550, "h": 200 }
     }
   ]
 }

@@ -45,6 +45,7 @@
   let queue = $state(createIslandState());
   /** @type {number | null} */
   let captureSession = $state(null);
+  let captureDragging = $state(false);
   let platform = $state('windows');
   /** @type {'R' | 'Y' | 'G' | 'O' | 'B' | 'L' | 'W' | 'K'} */
   let defaultPenColor = $state('R');
@@ -127,10 +128,14 @@
         syncLang(e.state);
         if (e.state?.platform) platform = e.state.platform;
         if (e.state?.settings?.['draw.color']) defaultPenColor = e.state.settings['draw.color'];
-        if (e.state?.mode?.mode !== 'capture') captureSession = null;
+        if (e.state?.mode?.mode !== 'capture') {
+          captureSession = null;
+          captureDragging = false;
+        }
       } else if (e.type === 'island') {
         if (e.island?.kind === 'end') {
           captureSession = null;
+          captureDragging = false;
           resetDrawUi();
         } else if (e.island?.kind === 'mode') {
           const nextVariant = e.island.variant || e.island.mode || 'region';
@@ -163,6 +168,7 @@
             : pushIsland(queue, e.island, { now: Date.now(), reducedMotion });
       } else if (e.type === 'capture') {
         captureSession = e.view?.session ?? null;
+        captureDragging = e.view?.phase === 'drag';
         queue = applyCaptureView(queue, e.view, locale.lang);
       }
     });
@@ -189,8 +195,12 @@
       hasMeasured = false;
       return;
     }
+    if (captureDragging) return;
 
-    const syncSize = () => {
+    let sizeRaf = 0;
+    const applyMeasuredSize = () => {
+      sizeRaf = 0;
+      if (captureDragging) return;
       const rect = el.getBoundingClientRect();
       const w = Math.ceil(rect.width);
       const h = Math.ceil(rect.height);
@@ -206,11 +216,24 @@
       }
     };
 
-    syncSize();
+    // ResizeObserver 콜백 안에서는 rAF로 쓰기를 지연해 ResizeObserver loop 경고를 없앤다.
+    const scheduleSync = () => {
+      if (captureDragging) return;
+      if (typeof requestAnimationFrame !== 'function') {
+        applyMeasuredSize();
+        return;
+      }
+      if (!sizeRaf) sizeRaf = requestAnimationFrame(applyMeasuredSize);
+    };
+
+    scheduleSync();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncSize);
+    const ro = new ResizeObserver(scheduleSync);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (sizeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(sizeRaf);
+      ro.disconnect();
+    };
   });
 
   function handleKeydown(e) {
@@ -375,7 +398,8 @@
 
   $effect(() => {
     void dock;
-    if (!client.reportIslandBounds) return;
+    // 캡처 모드 중에는 Rust island_hit가 항상 클릭 통과이므로 위치 IPC를 생략하고 종료 즉시 복원한다.
+    if (!client.reportIslandBounds || captureSession !== null) return;
     const el = bodyEl;
     if (!el || isAvoid) {
       reportBounds(null);

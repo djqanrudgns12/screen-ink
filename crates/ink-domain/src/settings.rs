@@ -51,6 +51,8 @@ fn fields() -> &'static [Field] {
             f("capture.evidence", Bool, json!(false)),
             // 숨은 설정(R-CAP-30): 단일 표면(A-1) 캡처 오버레이(false면 레거시 이중 창 경로)
             f("capture.singleSurface", Bool, json!(true)),
+            // 숨은 설정(R-CAP-31): 이동/Alt 드래그 중 1프레임 예측 미리보기(표시 전용, 기본 꺼짐)
+            f("capture.predictPreview", Bool, json!(false)),
             // 빈 값 = 사진 폴더 아래 Shookshok(어댑터가 정함)
             f("output.folder", Folder, json!("")),
             f("output.template", Template, json!("Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}")),
