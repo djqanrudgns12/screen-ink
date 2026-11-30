@@ -7,6 +7,7 @@
   "island.action.openFolder~win": "Open in Explorer",
   "island.action.save": "Save",
   "island.action.undo": "Undo",
+  "island.capture.annotCommitError": "Couldn't apply markup · please try again",
   "island.capture.annotDiscarded": "Markup discarded",
   "island.capture.annotRestoreBtn": "Restore",
   "island.capture.copied": "Copied",

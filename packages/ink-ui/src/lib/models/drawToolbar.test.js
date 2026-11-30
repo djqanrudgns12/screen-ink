@@ -24,7 +24,7 @@ import {
 test('도구 막대 묶음 구성과 활성 도구 매핑', () => {
   assert.deepEqual(
     DRAW_TOOLBAR_TOOLS.map((t) => t.id),
-    ['pen', 'marker', 'eraser', 'line', 'rect', 'ellipse', 'text'],
+    ['pen', 'marker', 'eraser', 'line', 'rect', 'ellipse', 'arrow', 'text'],
   );
   assert.deepEqual(
     DRAW_TOOLBAR_HISTORY.map((h) => h.id),
@@ -33,9 +33,11 @@ test('도구 막대 묶음 구성과 활성 도구 매핑', () => {
   assert.equal(activeDrawToolId('pen', null), 'pen');
   assert.equal(activeDrawToolId('pen', 'rect'), 'rect');
   assert.equal(activeDrawToolId('pen', 'ellipse'), 'ellipse');
+  assert.equal(activeDrawToolId('pen', 'arrow'), 'arrow');
   assert.equal(activeDrawToolId('eraser', 'rect'), 'eraser');
   assert.equal(panelToolIdForDraw('line'), 'pen');
   assert.equal(panelToolIdForDraw('rect'), 'rect');
+  assert.equal(panelToolIdForDraw('arrow'), 'arrow');
   assert.equal(panelToolIdForDraw('select'), 'pen');
 });
 
@@ -84,16 +86,19 @@ test('칠판 ↔ 화면 전환 동작 계산', () => {
   });
 });
 
-test('말풍선 문구는 OS별 키 표기를 따른다', () => {
+test('말풍선 문구는 OS별 키 표기와 도형 드래그 힌트를 함께 따른다', () => {
   assert.equal(formatDrawTooltip({ label: '펜', slot: 'd-pen' }, {}, 'windows'), '펜 · P');
   assert.equal(formatDrawTooltip({ label: '되돌리기', slot: 'd-undo' }, {}, 'windows'), '되돌리기 · Ctrl Z');
   assert.equal(formatDrawTooltip({ label: '되돌리기', slot: 'd-undo' }, {}, 'macos'), '되돌리기 · ⌘Z');
   assert.equal(formatDrawTooltip({ label: '다시 하기', slot: 'd-redo' }, {}, 'macos'), '다시 하기 · ⇧⌘Z');
   assert.equal(formatDrawTooltip({ label: '사각형', modKey: 'primary' }, {}, 'macos'), '사각형 · ⌘');
   assert.equal(formatDrawTooltip({ label: '사각형', modKey: 'primary' }, {}, 'windows'), '사각형 · Ctrl');
+  assert.equal(formatDrawTooltip({ label: '사각형', slot: 'd-rect', modKey: 'primary' }, {}, 'windows', { dragWord: '드래그' }), '사각형 · 2 · Ctrl 드래그');
+  assert.equal(formatDrawTooltip({ label: '화살표', slot: 'd-arrow', modKey: 'primaryShift' }, {}, 'macos', { dragWord: 'Drag' }), '화살표 · 4 · ⇧⌘ Drag');
   assert.equal(formatDrawTooltip({ label: '직선', modKey: 'Shift' }, {}, 'macos'), '직선 · ⇧');
   assert.equal(formatDrawTooltip({ label: '원', modKey: 'Tab' }, {}, 'windows'), '원 · Tab');
   assert.equal(formatDrawTooltip({ label: '펜', slot: 'd-pen' }, { 'd-pen': '' }, 'macos'), '펜');
+  assert.equal(formatDrawTooltip({ label: '사각형', slot: 'd-rect', modKey: 'primary' }, { 'd-rect': '' }, 'windows', { dragWord: '드래그' }), '사각형 · Ctrl 드래그');
 });
 
 test('3초 무동작 흐려짐, 그리는 중 통과, 손 근접 복귀', () => {

@@ -185,7 +185,7 @@ impl InkService {
     /// `before` = 입력 직전 (고르기 방식, 범위) — 창 단계에서 고른 그대로면 창 추적.
     pub(crate) fn record_effect(&mut self, effect: &Effect, before: (&'static str, Option<PhysRect>), window: Option<(u64, PhysRect)>) -> bool {
         let rect = match effect {
-            Effect::Copy(r) | Effect::Pin(r) => *r,
+            Effect::Copy(r) => *r,
             Effect::Save { rect, .. } => *rect,
             Effect::Redraw => match self.cap.selector.as_ref() {
                 Some(s) if s.view().phase == Phase::Confirmed => match s.rect() {

@@ -776,20 +776,61 @@ impl InkService {
         PreviewResult { status, reason: a.reason_for(lang), owner: a.top().and_then(|t| t.owner.clone()), suggestions }
     }
 
-    /// 묶음 [기본값] — 그 묶음만 확정본 값으로. 등록 실패 줄은 이전 값 유지 + 이유(05 §2 U).
+    /// 묶음 [기본값] — 그 묶음만 확정본 값으로(서로 맞바꾼 키도 한꺼번에 복원). 등록 실패 줄은 이전 값 유지 + 이유(05 §2 U).
     pub fn reset_shortcut_group(&mut self, group: &str) -> InkState {
         let slots: Vec<&'static SlotDef> = catalog().slots_for(self.platform).filter(|s| s.group == group).collect();
-        let mut done = Vec::new();
-        let mut failed = 0;
-        for slot in slots {
-            let def = catalog().default_combo(&slot.id, self.platform);
+        let lang = self.lang();
+        let mut candidate = self.settings.shortcuts.clone();
+        for slot in &slots {
+            candidate.insert(slot.id.clone(), catalog().default_combo(&slot.id, self.platform));
+        }
+        let mut planned: Vec<(&'static SlotDef, String, String)> = Vec::new();
+        let mut failed = 0usize;
+        for &slot in &slots {
             let prev = self.settings.shortcut(&slot.id).to_string();
-            if def == prev {
+            let def = candidate.get(&slot.id).cloned().unwrap_or_default();
+            if def == prev && !self.failures.contains_key(&slot.id) {
                 continue;
             }
-            match self.apply_shortcut(slot, &def) {
-                Ok(_) => done.push(Undo::Shortcut { id: slot.id.clone(), prev }),
-                Err(_) => failed += 1,
+            let mut others = candidate.clone();
+            others.remove(&slot.id);
+            let a = catalog().analyze_for(slot, self.platform, &def, &others, &self.env, lang);
+            if a.hard_block().is_some() {
+                candidate.insert(slot.id.clone(), prev);
+                failed += 1;
+            } else {
+                planned.push((slot, prev, def));
+            }
+        }
+        // 전역 키를 맞바꿨을 때 옛 키가 OS 등록을 막지 않도록 먼저 푼 뒤 새 키를 등록한다.
+        for (slot, _, _) in &planned {
+            if slot.is_global() {
+                if let Some(old) = self.registered.remove(&slot.id) {
+                    self.ports.hotkeys.unregister(&old);
+                }
+            }
+        }
+        let mut done = Vec::new();
+        for (slot, prev, def) in planned {
+            let live = slot.is_global() && (self.hotkeys_enabled || slot.id == PAUSE_SLOT);
+            let mut ok = true;
+            if live && !def.is_empty() {
+                match self.try_register(slot, &def) {
+                    Ok(accel) if self.capturing_keys => self.ports.hotkeys.unregister(&accel),
+                    Ok(accel) => {
+                        self.registered.insert(slot.id.clone(), accel);
+                    }
+                    Err(_) => ok = false,
+                }
+            }
+            if ok {
+                self.failures.remove(&slot.id);
+                self.offered.remove(&slot.id);
+                let _ = self.settings.set_shortcut(&slot.id, &def, self.platform);
+                done.push(Undo::Shortcut { id: slot.id.clone(), prev });
+            } else {
+                self.restore_shortcut(&slot.id, &prev);
+                failed += 1;
             }
         }
         if !done.is_empty() {
@@ -805,7 +846,7 @@ impl InkService {
             } else {
                 self.tp("island.settings.shortcutsRestoredPartial", failed as u64)
             };
-            self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(self.lang()));
+            self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(lang));
         } else if failed > 0 {
             self.island(IslandEvent::new(IslandKind::Problem, self.tp("island.settings.shortcutsRestoredPartial", failed as u64)));
         }

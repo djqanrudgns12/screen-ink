@@ -802,12 +802,17 @@ impl Selector {
         if on(&self.keys.save) {
             return self.rect().map_or(Effect::None, |rect| Effect::Save { rect, quick: false });
         }
+        // F1 핀 고정(Ctrl+V / Cmd+V): 반드시 영역 확정(Confirmed) 상태에서만 동작한다.
+        if matches!(self.state, State::Confirmed { .. }) && on(&self.keys.pin) {
+            return self.rect().map_or(Effect::None, Effect::Pin);
+        }
         if on(&self.keys.full) {
             let mon = ctx.monitor_at(self.cursor);
             let target = if self.rect() == Some(mon) { ctx.virtual_bounds() } else { mon };
             return self.confirm(target, None);
         }
-        if on(&self.keys.detect) {
+        // Tab(창↔요소 전환): 탐색(Hover) 단계에서만 동작(확정 후 Tab+드래그 타원/범위 보호).
+        if matches!(self.state, State::Hover { .. }) && on(&self.keys.detect) {
             self.elements = !self.elements;
             self.intent = None;
             self.rehover(ctx);
@@ -1303,5 +1308,31 @@ mod tests {
         s2.handle(Input::DownWithAlt { point: pt(200, 200), button: Button::Left, alt: Some(true) }, &mut c);
         s2.handle(Input::MoveWithAlt { point: pt(4500, 1500), alt: Some(true) }, &mut c);
         assert_eq!(s2.rect(), Some(PhysRect::new(200, 200, 3640, 880)));
+    }
+
+    #[test]
+    fn f1_ctrl_v_고정은_확정_후에만_동작하고_tab_탐색은_hover에서만_동작한다() {
+        let mut c = ctx();
+        let ctrl_v = Key { key: "v".into(), code: "KeyV".into(), ctrl: true, shift: false, alt: false, meta: false };
+        let tab = Key { key: "Tab".into(), code: "Tab".into(), ctrl: false, shift: false, alt: false, meta: false };
+
+        // Hover에서는 Ctrl+V 무효, Tab은 탐색 전환
+        let mut hover = Selector::new(pt(300, 300), &c);
+        hover.handle(Input::Move(pt(320, 320)), &mut c);
+        assert_eq!(hover.handle(Input::Key(ctrl_v.clone()), &mut c), Effect::None);
+        assert_eq!(hover.handle(Input::Key(tab.clone()), &mut c), Effect::Redraw);
+
+        // Drag 중에도 Ctrl+V 무효
+        let mut dragging = Selector::new(pt(50, 50), &c);
+        dragging.handle(Input::Down(pt(200, 200), Button::Left), &mut c);
+        dragging.handle(Input::Move(pt(400, 400)), &mut c);
+        assert_eq!(dragging.handle(Input::Key(ctrl_v.clone()), &mut c), Effect::None);
+
+        // Confirmed에서만 Ctrl+V → Effect::Pin, Tab → Effect::None(범위 유지)
+        let mut conf = confirmed(&mut c);
+        let r = conf.rect().unwrap();
+        assert_eq!(conf.handle(Input::Key(tab), &mut c), Effect::None);
+        assert_eq!(conf.rect(), Some(r));
+        assert_eq!(conf.handle(Input::Key(ctrl_v), &mut c), Effect::Pin(r));
     }
 }

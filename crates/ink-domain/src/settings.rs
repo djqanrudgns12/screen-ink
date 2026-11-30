@@ -376,14 +376,41 @@ impl Settings {
         }
         let shortcuts = obj.get("shortcuts").and_then(Value::as_object);
         if let Some(map) = shortcuts {
+            let platform_slots: Vec<_> = catalog().slots_for(p).collect();
+            let valid_ids: std::collections::BTreeSet<&str> = platform_slots.iter().map(|slot| slot.id.as_str()).collect();
+            s.shortcuts.clear();
+            let mut needs_default = Vec::new();
+            // 1차: 저장된 사용자 키·명시적 비움("")을 먼저 보존한다(무손실 마이그레이션).
             for (id, v) in map {
-                let Some(c) = v.as_str() else { continue };
-                if !s.shortcuts.contains_key(id) {
+                if !valid_ids.contains(id.as_str()) {
                     continue;
                 }
-                if s.set_shortcut(id, c, p).is_err() {
-                    warnings.push(trf(lang, "error.settings.shortcutFallback", &[("id", id)]));
+                let Some(c) = v.as_str() else { continue };
+                match canonicalize(c, p) {
+                    Some(norm) => {
+                        s.shortcuts.insert(id.clone(), norm);
+                    }
+                    None => {
+                        warnings.push(trf(lang, "error.settings.shortcutFallback", &[("id", id)]));
+                        needs_default.push(id.clone());
+                    }
                 }
+            }
+            // 2차: 새로 추가된 칸(또는 1차에서 잘못된 값)만 기존 사용자 키와 안 겹칠 때 기본값으로 채운다.
+            let env = catalog().default_environment();
+            for slot in &platform_slots {
+                if s.shortcuts.contains_key(&slot.id) && !needs_default.contains(&slot.id) {
+                    continue;
+                }
+                let def = catalog().default_combo(&slot.id, p);
+                let fill = if def.is_empty() {
+                    String::new()
+                } else if catalog().analyze_for(slot, p, &def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
+                    def
+                } else {
+                    String::new()
+                };
+                s.shortcuts.insert(slot.id.clone(), fill);
             }
         }
         (s, warnings)
@@ -450,8 +477,31 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 57);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 56);
+        assert_eq!(s.shortcuts.len(), 67);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 66);
+    }
+
+    #[test]
+    fn v3_마이그레이션은_기존_커스텀과_비움을_보존하고_신규칸을_안전하게_채운다() {
+        let mut raw = json!({
+            "d-pen": "1",
+            "c-pin": "",
+            "c-copy": "P"
+        });
+        let data = json!({ "shortcuts": raw });
+        let (s, w) = Settings::from_data(&data, Platform::Win);
+        assert!(w.is_empty(), "{w:?}");
+        // 사용자 기존 키와 명시적 비움 보존
+        assert_eq!(s.shortcut("d-pen"), "1");
+        assert_eq!(s.shortcut("c-pin"), "");
+        assert_eq!(s.shortcut("c-copy"), "P");
+        // d-line 기본값("1")은 d-pen("1")과 겹치므로 비움 유지
+        assert_eq!(s.shortcut("d-line"), "");
+        // 안 겹치는 신규 기본값은 채워짐
+        assert_eq!(s.shortcut("d-rect"), "2");
+        assert_eq!(s.shortcut("d-style"), "I");
+        assert_eq!(s.shortcut("d-toolbar"), "V");
+        let _ = raw.take();
     }
 
     #[test]

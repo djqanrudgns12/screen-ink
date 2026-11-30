@@ -4,6 +4,7 @@
 
 import defaults from '../../../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import { eventToCombo } from '../models/keyCombo.js';
+import { formatComboReadable } from '../models/shortcutDisplay.js';
 
 /** @typedef {'windows' | 'macos'} Platform */
 /** @typedef {{ id: string, scope?: string, combo: string }} ShortcutLike */
@@ -20,13 +21,18 @@ import { eventToCombo } from '../models/keyCombo.js';
  * @property {boolean} [repeat]
  */
 
-/** 확정본 v1 판서 화면 안 29칸(catalog-v1 · ink-domain::shortcuts scope "draw"). */
+/** 확정본 v1 판서 화면 안 38칸(catalog-v1 · ink-domain::shortcuts scope "draw"). */
 export const DRAW_KEY_IDS = Object.freeze([
   'd-pen',
   'd-marker',
   'd-text',
   'd-select',
   'd-eraser',
+  'd-line',
+  'd-rect',
+  'd-ellipse',
+  'd-arrow',
+  'd-mosaic',
   'd-clear',
   'd-red',
   'd-yellow',
@@ -34,8 +40,12 @@ export const DRAW_KEY_IDS = Object.freeze([
   'd-orange',
   'd-blue',
   'd-lime',
+  'd-color-white',
+  'd-color-black',
   'd-white',
   'd-black',
+  'd-style',
+  'd-toolbar',
   'd-undo',
   'd-redo',
   'd-copy',
@@ -67,6 +77,8 @@ export const DRAW_COLOR_KEYS = Object.freeze({
   'd-orange': 'O',
   'd-blue': 'B',
   'd-lime': 'L',
+  'd-color-white': 'W',
+  'd-color-black': 'K',
 });
 
 /** 도구 키 → 도구. */
@@ -75,6 +87,27 @@ export const DRAW_TOOL_KEYS = Object.freeze({
   'd-marker': 'marker',
   'd-text': 'text',
   'd-select': 'select',
+  'd-eraser': 'eraser',
+});
+
+/** 도형 키 → 고정 도형(`InkEngine.shapeTool`). */
+export const DRAW_SHAPE_KEYS = Object.freeze({
+  'd-line': 'line',
+  'd-rect': 'rect',
+  'd-ellipse': 'ellipse',
+  'd-arrow': 'arrow',
+});
+
+/** F1 캡처 주석에서 공용으로 동작하는 도구·도형·모자이크 키(안 1-B). */
+export const CAPTURE_SHARED_TOOL_KEYS = Object.freeze({
+  'd-line': 'line',
+  'd-rect': 'rect',
+  'd-ellipse': 'ellipse',
+  'd-arrow': 'arrow',
+  'd-pen': 'pen',
+  'd-marker': 'marker',
+  'd-mosaic': 'mosaic',
+  'd-text': 'text',
   'd-eraser': 'eraser',
 });
 
@@ -179,25 +212,37 @@ export function matchDrawKey(event, keymap, platform = 'windows') {
   return keymap.get(combo) ?? null;
 }
 
-/** 도구 막대 숨기기/보이기 기본 물리 키(29칸 외 보조 키 — 사용자 단축키가 같은 키에 묶여 있지 않을 때만 동작). */
-export const DRAW_TOOLBAR_TOGGLE_CODE = 'KeyV';
-export const DRAW_TOOLBAR_TOGGLE_KEY = 'V';
-
 /**
- * 도구 막대 숨기기/보이기 키(`V`)인지 판정한다.
- * 사용자가 `V`를 다른 판서 동작에 직접 묶어 두었으면 그쪽을 우선한다.
+ * 도구 막대 숨기기/보이기 단축키(`d-toolbar`, 기본 `V`)인지 판정한다.
  * @param {KeyEventLike | null | undefined} event
  * @param {Map<string, string> | null | undefined} [keymap]
  * @param {Platform} [platform='windows']
  * @returns {boolean}
  */
 export function isDrawToolbarToggleKey(event, keymap, platform = 'windows') {
-  if (!event || isComposingEvent(event)) return false;
-  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false;
-  if (event.code !== DRAW_TOOLBAR_TOGGLE_CODE) return false;
-  const combo = eventToCombo(event, platform);
-  if (combo && keymap?.has(combo)) return false;
-  return true;
+  if (!event || isComposingEvent(event) || !keymap) return false;
+  return matchDrawKey(event, keymap, platform) === 'd-toolbar';
+}
+
+/**
+ * 현재 설정된 도구 막대 숨기기/보이기 단축키(`d-toolbar`) 표시 문구를 돌려준다.
+ * 비워 둔 칸(`''`)이면 빈 문자열을 돌려준다.
+ * @param {ReadonlyArray<ShortcutLike> | Record<string, string> | null | undefined} shortcutsOrCombos
+ * @param {Platform} [platform='windows']
+ * @returns {string}
+ */
+export function resolveDrawToolbarToggleLabel(shortcutsOrCombos, platform = 'windows') {
+  let raw;
+  if (Array.isArray(shortcutsOrCombos)) {
+    const row = shortcutsOrCombos.find((s) => s?.id === 'd-toolbar');
+    raw = row ? row.combo : defaultDrawCombo('d-toolbar', platform);
+  } else if (shortcutsOrCombos && typeof shortcutsOrCombos === 'object' && 'd-toolbar' in shortcutsOrCombos) {
+    raw = /** @type {Record<string, string>} */ (shortcutsOrCombos)['d-toolbar'];
+  } else {
+    raw = defaultDrawCombo('d-toolbar', platform);
+  }
+  const combo = normalizeCombo(raw, platform);
+  return combo ? formatComboReadable(combo, platform) : '';
 }
 
 /**

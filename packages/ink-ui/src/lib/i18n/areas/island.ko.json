@@ -7,6 +7,7 @@
   "island.action.openFolder~win": "탐색기에서 열기",
   "island.action.save": "저장",
   "island.action.undo": "되돌리기",
+  "island.capture.annotCommitError": "주석을 합치지 못했어요 · 다시 시도해 주세요",
   "island.capture.annotDiscarded": "주석을 지웠어요",
   "island.capture.annotRestoreBtn": "되살리기",
   "island.capture.copied": "복사했어요",

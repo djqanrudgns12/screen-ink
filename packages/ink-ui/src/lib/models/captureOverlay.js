@@ -1,4 +1,5 @@
 // 캡처 오버레이(S07) 순수 모델 — 물리↔CSS 좌표, 확대경 샘플링·위치 뒤집기, 색 표기
+import { eventToCombo } from './keyCombo.js';
 
 export const MAGNIFIER_LENS = Object.freeze({
   width: 108,
@@ -407,26 +408,36 @@ const CAPTURE_PLAIN_PREVENT_CODES = new Set([
   'Slash',
 ]);
 
-const CAPTURE_CTRL_PREVENT_CODES = new Set(['KeyA', 'KeyC', 'KeyS']);
-
 const CAPTURE_PLAIN_PREVENT_KEYS = new Set(['Escape', 'Tab', 'Enter', '?', ',', '.', '`']);
 
 /**
- * 캡처 오버레이 keydown에서 브라우저 기본 동작(Tab 포커스·Ctrl+A/C/S·방향키 스크롤·Alt 메뉴 등)을 막을지 판정한다.
+ * 캡처 오버레이 keydown에서 브라우저 기본 동작(Tab 포커스·Ctrl+A/C/S/V·방향키 스크롤·Alt 메뉴 등)을 막을지 판정한다.
+ * `opts.combos` / `opts.platform`이 주어지면 `c-pin`(Ctrl+V) 등 활성 캡처 단축키까지 동적으로 막는다.
  * @param {{ key?: string, code?: string, ctrlKey?: boolean, shiftKey?: boolean, altKey?: boolean, metaKey?: boolean } | null | undefined} event
+ * @param {{ combos?: Record<string, string> | null, platform?: 'windows' | 'macos' }} [opts]
  * @returns {boolean}
  */
-export function shouldPreventCaptureKey(event) {
+export function shouldPreventCaptureKey(event, opts = {}) {
   if (!event) return false;
   const code = event.code || '';
   const key = event.key || '';
+  const platform = opts.platform === 'macos' ? 'macos' : 'windows';
 
   if (CAPTURE_ALWAYS_PREVENT_CODES.has(code) || key === 'Escape' || key === 'Tab' || key === 'Enter' || key === 'Alt') {
     return true;
   }
-  if (event.ctrlKey && !event.altKey && !event.metaKey) {
-    if (CAPTURE_CTRL_PREVENT_CODES.has(code)) return true;
-    if (/^[acsACS]$/.test(key)) return true;
+  const combo = eventToCombo(event, platform);
+  if (combo && opts.combos) {
+    for (const [id, raw] of Object.entries(opts.combos)) {
+      if (id.startsWith('c-') && raw && raw.toLowerCase() === combo.toLowerCase()) {
+        return true;
+      }
+    }
+  }
+  const primaryOnly = platform === 'macos' ? Boolean(event.metaKey && !event.ctrlKey && !event.altKey) : Boolean(event.ctrlKey && !event.altKey && !event.metaKey);
+  if (primaryOnly) {
+    if (code === 'KeyA' || code === 'KeyC' || /^[acAC]$/.test(key)) return true;
+    if (!opts.combos && (code === 'KeyS' || code === 'KeyV' || /^[svSV]$/.test(key))) return true;
     return false;
   }
   if (!event.ctrlKey && !event.altKey && !event.metaKey) {

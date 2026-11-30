@@ -272,3 +272,57 @@ test('PDF 날짜는 이 컴퓨터 시간대의 오늘(세계 표준시 아님)',
   assert.equal(localDateStamp(new Date(2026, 10, 28, 0, 30)), '2026-11-28');
   assert.equal(localDateStamp(new Date(2026, 0, 5, 23, 59)), '2026-01-05');
 });
+
+test('기본 8개 조합({win,mac}×{ko,en}×{A4,US Letter}) 모두 1쪽에 수납되고 신규 통합 슬롯 커스터마이징이 반영된다', async () => {
+  for (const os of /** @type {const} */ (['windows', 'macos'])) {
+    const osKey = os === 'macos' ? 'mac' : 'win';
+    const shortcuts = buildShortcutsFromDefaults(osKey);
+    for (const lang of /** @type {const} */ (['ko', 'en'])) {
+      for (const region of lang === 'en' ? ['KR', 'US'] : ['KR', 'US']) {
+        const model = buildShortcutSheetModel({
+          shortcuts,
+          lang,
+          os,
+          date: '2026-11-30',
+          version: '0.1.0',
+          region,
+        });
+        assert.equal(model.pages.length, 1, `${os}/${lang}/${region} 기본 1쪽 수납 실패`);
+        const fragments = extractTextFragments(model).join(' ');
+        assert.equal(fragments.includes('Ctrl') || fragments.includes('⌘'), true);
+      }
+    }
+  }
+
+  // 신규 10종 커스터마이징(c-pin·d-line·d-color-white·d-style·d-toolbar 등) 반영 및 2바이트 PDF 생성 확인
+  const customWin = buildShortcutsFromDefaults('win', {
+    'c-pin': 'Alt+P',
+    'd-line': 'L',
+    'd-style': 'Ctrl+I',
+    'd-toolbar': 'F8',
+    'd-color-white': 'Shift+W',
+  });
+  const model = buildShortcutSheetModel({
+    shortcuts: customWin,
+    lang: 'ko',
+    os: 'windows',
+    date: '2026-11-30',
+    version: '0.1.0',
+  });
+  assert.equal(model.pages.length, 1);
+  const drawSec = model.pages[0].columns[1].find((s) => s.id === 'whileDrawing');
+  assert.ok(drawSec);
+  assert.equal(drawSec.colors.length, 8);
+  assert.equal(drawSec.shapes.length, 5);
+  assert.deepEqual(drawSec.colors.find((c) => c.id === 'd-color-white')?.tokens, ['Shift', 'W']);
+  assert.equal(drawSec.shapes.find((sh) => sh.id === 'd-line')?.modified, true);
+  assert.equal(model.pages[0].columns[0][0].rows.some((r) => r.id === 'c-pin' && r.modified), true);
+
+  const bytes = await withTimeout(
+    buildShortcutSheetPdf({ shortcuts: customWin, lang: 'ko', os: 'windows', date: '2026-11-30', version: '0.1.0' }),
+    15000,
+    'buildShortcutSheetPdf(custom-unified)',
+  );
+  const doc = await withTimeout(PDFDocument.load(bytes), 15000, 'PDFDocument.load(custom-unified)');
+  assert.equal(doc.getPageCount(), 1);
+});

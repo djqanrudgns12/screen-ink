@@ -58,7 +58,8 @@ impl InkService {
             }
             Input::Command(Command::Cancel) => self.end_capture(),
             Input::Command(Command::Save | Command::QuickSave) => self.shoot_hovered(true),
-            Input::Command(_) => self.shoot_hovered(false),
+            Input::Command(Command::Copy) => self.shoot_hovered(false),
+            Input::Command(Command::Pin) => {}
             _ => {}
         }
     }

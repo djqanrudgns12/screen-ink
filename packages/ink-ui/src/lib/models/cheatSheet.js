@@ -153,6 +153,7 @@ export function buildCheatSheetColumns(
         platform,
         { fixedLabel: tr('shortcuts.cheat.row.cursorColor'), tr },
       ),
+      buildGroupedRow(byId, [{ id: 'c-pin', key: 'shortcuts.slot.cPin' }], platform, { tr }),
       buildGroupedRow(byId, [{ id: 'c-cancel', key: 'shortcuts.slot.cCancel' }], platform, { tr }),
     ].filter(Boolean);
 
@@ -186,6 +187,7 @@ export function buildCheatSheetColumns(
       { label: tr('shortcuts.cheat.gesture.scrollBelow'), keys: [modShift, wheelKey] },
       { label: tr('shortcuts.cheat.gesture.followCursor'), note: tr('shortcuts.cheat.note.cursorMove') },
       { label: tr('shortcuts.cheat.gesture.arrowsClick'), note: tr('shortcuts.cheat.note.passThrough') },
+      { label: tr('shortcuts.cheat.row.zoomClickLock'), keys: [tr('shortcuts.cheat.key.click')] },
     ];
   } else {
     // 기본: 그리는 중(F17)
@@ -241,6 +243,24 @@ export function buildCheatSheetColumns(
         keyGroups: [[wheelKey], [modCtrl, wheelKey]],
         separator: orSep,
       },
+      buildGroupedRow(
+        byId,
+        [
+          { id: 'd-line' },
+          { id: 'd-rect' },
+          { id: 'd-ellipse' },
+          { id: 'd-arrow' },
+          { id: 'd-mosaic' },
+        ],
+        platform,
+        { fixedLabel: tr('shortcuts.cheat.row.shapes'), tr },
+      ),
+      buildGroupedRow(
+        byId,
+        [{ id: 'd-style' }, { id: 'd-toolbar' }],
+        platform,
+        { fixedLabel: tr('shortcuts.cheat.row.styleToolbar'), tr },
+      ),
       buildGroupedRow(byId, [{ id: 'd-exit' }], platform, {
         fixedLabel: tr('shortcuts.cheat.row.exitKeep'),
         tr,

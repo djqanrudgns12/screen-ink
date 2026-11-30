@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CAPTURE_SHARED_TOOL_KEYS,
+  DRAW_COLOR_KEYS,
   DRAW_KEY_IDS,
-  DRAW_TOOLBAR_TOGGLE_CODE,
-  DRAW_TOOLBAR_TOGGLE_KEY,
+  DRAW_SHAPE_KEYS,
   IME_GUARD_MS,
   LATER_DRAW_KEYS,
   buildDrawKeymap,
@@ -15,6 +16,7 @@ import {
   matchDrawKey,
   matchDrawSizeBracketKey,
   normalizeCombo,
+  resolveDrawToolbarToggleLabel,
 } from './drawKeys.js';
 import catalog from '../../../../../docs/shortcuts/catalog-v1.json' with { type: 'json' };
 
@@ -34,7 +36,7 @@ const KEY_CODES = /** @type {Record<string, string>} */ ({
 function eventOf(combo, platform = 'windows') {
   const parts = combo.split('+');
   const key = parts.pop() ?? '';
-  const code = KEY_CODES[key] ?? (/^[A-Z]$/.test(key) ? `Key${key}` : key);
+  const code = KEY_CODES[key] ?? (/^[A-Z]$/.test(key) ? `Key${key}` : /^[0-9]$/.test(key) ? `Digit${key}` : key);
   return {
     code,
     key,
@@ -61,13 +63,13 @@ test('판서_화면안키_설정값_반영_및_맥_Cmd', () => {
   assert.equal(matchDrawKey({ code: 'KeyY', ctrlKey: true }, win), 'd-redo');
 });
 
-test('확정본_29칸_기본값이_모두_판정된다', () => {
-  assert.equal(DRAW_KEY_IDS.length, 29);
+test('확정본_38칸_기본값이_모두_판정된다', () => {
+  assert.equal(DRAW_KEY_IDS.length, 38);
   const drawSlots = catalog.slots.filter((s) => s.scope === 'draw').map((s) => s.id);
   assert.deepEqual([...DRAW_KEY_IDS].sort(), [...drawSlots].sort(), 'catalog-v1 scope "draw"와 같은 칸');
   for (const platform of /** @type {const} */ (['windows', 'macos'])) {
     const map = buildDrawKeymap(null, platform);
-    assert.equal(map.size, 29, `${platform} 29칸 모두 서로 다른 키`);
+    assert.equal(map.size, 38, `${platform} 38칸 모두 서로 다른 키`);
     for (const id of DRAW_KEY_IDS) {
       const combo = defaultDrawCombo(id, platform);
       assert.ok(combo, `${id} 기본값`);
@@ -75,12 +77,17 @@ test('확정본_29칸_기본값이_모두_판정된다', () => {
     }
   }
   assert.deepEqual([...LATER_DRAW_KEYS], ['d-spot', 'd-check', 'd-number']);
+  assert.equal(DRAW_SHAPE_KEYS['d-line'], 'line');
+  assert.equal(DRAW_SHAPE_KEYS['d-arrow'], 'arrow');
+  assert.equal(CAPTURE_SHARED_TOOL_KEYS['d-mosaic'], 'mosaic');
+  assert.equal(DRAW_COLOR_KEYS['d-color-white'], 'W');
+  assert.equal(DRAW_COLOR_KEYS['d-color-black'], 'K');
 });
 
 test('비운칸은_동작하지_않는다', () => {
   const map = buildDrawKeymap([{ id: 'd-clear', combo: '' }]);
   assert.equal(matchDrawKey({ code: 'KeyE' }, map), null);
-  assert.equal(map.size, 28);
+  assert.equal(map.size, 37);
 });
 
 test('한글_자판에서도_물리키로_판정한다', () => {
@@ -117,18 +124,22 @@ test('조합_문자열_정규화_순서와_별칭', () => {
   assert.equal(normalizeCombo(null), '');
 });
 
-test('도구막대_숨기기_V키와_크기조절_대괄호키_사용자키_우선', () => {
-  assert.equal(DRAW_TOOLBAR_TOGGLE_CODE, 'KeyV');
-  assert.equal(DRAW_TOOLBAR_TOGGLE_KEY, 'V');
-
+test('도구막대_숨기기_d-toolbar_사용자_설정과_비움_처리', () => {
   const defaultMap = buildDrawKeymap(null);
   assert.equal(isDrawToolbarToggleKey({ code: 'KeyV' }, defaultMap), true);
   assert.equal(isDrawToolbarToggleKey({ code: 'KeyV', shiftKey: true }, defaultMap), false);
   assert.equal(isDrawToolbarToggleKey({ code: 'KeyV', ctrlKey: true }, defaultMap), false);
   assert.equal(isDrawToolbarToggleKey({ code: 'KeyV', isComposing: true }, defaultMap), false);
+  assert.equal(resolveDrawToolbarToggleLabel(null, 'windows'), 'V');
 
-  const customMap = buildDrawKeymap([{ id: 'd-pen', combo: 'V' }]);
-  assert.equal(isDrawToolbarToggleKey({ code: 'KeyV' }, customMap), false, '사용자가 V를 묶었으면 양보');
+  const remappedMap = buildDrawKeymap([{ id: 'd-toolbar', combo: 'Alt+H' }], 'windows');
+  assert.equal(isDrawToolbarToggleKey({ code: 'KeyV' }, remappedMap), false);
+  assert.equal(isDrawToolbarToggleKey({ code: 'KeyH', altKey: true }, remappedMap), true);
+  assert.equal(resolveDrawToolbarToggleLabel([{ id: 'd-toolbar', combo: 'Option+H' }], 'macos'), '⌥H');
+
+  const unboundMap = buildDrawKeymap([{ id: 'd-toolbar', combo: '' }]);
+  assert.equal(isDrawToolbarToggleKey({ code: 'KeyV' }, unboundMap), false);
+  assert.equal(resolveDrawToolbarToggleLabel([{ id: 'd-toolbar', combo: '' }], 'windows'), '');
 
   assert.deepEqual(matchDrawSizeBracketKey({ code: 'BracketLeft' }, defaultMap), { dir: -1, large: false });
   assert.deepEqual(matchDrawSizeBracketKey({ code: 'BracketRight', shiftKey: true }, defaultMap), { dir: 1, large: true });

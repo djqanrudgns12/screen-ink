@@ -89,6 +89,11 @@
       "win": "Tab",
       "mac": "Tab"
     },
+    "c-pin": {
+      "scope": "capture",
+      "win": "Ctrl+V",
+      "mac": "Cmd+V"
+    },
     "c-copy": {
       "scope": "capture",
       "win": "Enter",
@@ -138,6 +143,31 @@
       "scope": "capture",
       "win": "C",
       "mac": "C"
+    },
+    "d-line": {
+      "scope": "draw",
+      "win": "1",
+      "mac": "1"
+    },
+    "d-rect": {
+      "scope": "draw",
+      "win": "2",
+      "mac": "2"
+    },
+    "d-ellipse": {
+      "scope": "draw",
+      "win": "3",
+      "mac": "3"
+    },
+    "d-arrow": {
+      "scope": "draw",
+      "win": "4",
+      "mac": "4"
+    },
+    "d-mosaic": {
+      "scope": "draw",
+      "win": "5",
+      "mac": "5"
     },
     "d-pen": {
       "scope": "draw",
@@ -198,6 +228,26 @@
       "scope": "draw",
       "win": "L",
       "mac": "L"
+    },
+    "d-color-white": {
+      "scope": "draw",
+      "win": "Shift+W",
+      "mac": "Shift+W"
+    },
+    "d-color-black": {
+      "scope": "draw",
+      "win": "Shift+K",
+      "mac": "Shift+K"
+    },
+    "d-style": {
+      "scope": "draw",
+      "win": "I",
+      "mac": "I"
+    },
+    "d-toolbar": {
+      "scope": "draw",
+      "win": "V",
+      "mac": "V"
     },
     "d-white": {
       "scope": "draw",

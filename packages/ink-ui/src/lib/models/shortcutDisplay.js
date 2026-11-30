@@ -32,6 +32,11 @@ export function modifierKeyLabel(kind, platform = 'windows') {
   const target = isMac ? 'macos' : 'windows';
   const k = String(kind ?? '').toLowerCase();
   if (k === 'primary') return keycaps(isMac ? 'Cmd' : 'Ctrl', target)[0] ?? '';
+  if (k === 'primaryshift') {
+    const shift = modifierKeyLabel('shift', target);
+    const primary = modifierKeyLabel('primary', target);
+    return isMac ? `${shift}${primary}` : `${primary} ${shift}`;
+  }
   if (k === 'alt') return keycaps(isMac ? 'Option' : 'Alt', target)[0] ?? '';
   if (k === 'shift') return keycaps('Shift', target)[0] ?? '';
   if (k === 'ctrl') return keycaps('Ctrl', target)[0] ?? '';

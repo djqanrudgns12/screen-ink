@@ -8,8 +8,18 @@
 import { drawItem, resolveInkColor } from '../ink/canvasRender.js';
 import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
 import { withBBox } from '../ink/hitTest.js';
-import { matchDrawKey } from '../ink/drawKeys.js';
+import {
+  CAPTURE_SHARED_TOOL_KEYS,
+  DRAW_COLOR_KEYS,
+  buildDrawKeymap,
+  isComposingEvent,
+  matchDrawKey,
+  matchDrawSizeBracketKey,
+  normalizeCombo,
+} from '../ink/drawKeys.js';
+import { eventToCombo } from './keyCombo.js';
 import { physicalToClient } from './captureOverlay.js';
+import { defaultSlotCombo } from './shortcutDisplay.js';
 import {
   DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_WEIGHT,
@@ -17,25 +27,58 @@ import {
   normalizeFontWeight,
   sanitizeFontName,
 } from './fontPicker.js';
-import { colorForKey } from './palette.js';
 
 /** 모자이크 칸(논리 px): 기본 10, 범위 4~48(R2-ANN-2). */
 export const MOSAIC_BLOCK_DEFAULT = 10;
 export const MOSAIC_BLOCK_MIN = 4;
 export const MOSAIC_BLOCK_MAX = 48;
 
-/** 도구 한 글자 단축키(R·O·A·P·H·M·T·E). */
-export const TOOL_KEY_CODES = Object.freeze({
-  KeyR: 'rect',
-  KeyO: 'ellipse',
-  KeyA: 'arrow',
-  KeyP: 'pen',
-  KeyH: 'marker',
-  KeyM: 'mosaic',
-  KeyT: 'text',
-  KeyE: 'eraser',
-});
-export const ANNOT_TOOL_IDS = Object.freeze(Object.values(TOOL_KEY_CODES));
+/** F1 캡처 주석에서 쓰는 9종 도구 id(통합 `d-*` 슬롯 · 안 1-B). */
+export const ANNOT_TOOL_IDS = Object.freeze(['line', 'rect', 'ellipse', 'arrow', 'pen', 'marker', 'mosaic', 'text', 'eraser']);
+
+/** 확정 상태(Confirmed)에서 범위 이동용으로 쓰는 `c-*` 슬롯(주석 도구/패널이 열리지 않았을 때만 캡처로 양보). */
+export const CAPTURE_RANGE_ONLY_IDS = Object.freeze(['c-last', 'c-prev', 'c-next']);
+
+/** 주석 중에도 항상 캡처 명령이 우선되는 `c-*` 슬롯(`c-detect` Tab · `c-color` 제외). */
+export const CAPTURE_ANNOT_ACTIVE_IDS = Object.freeze(['c-cancel', 'c-copy', 'c-save', 'c-quick', 'c-pin', 'c-full', 'c-cursor']);
+
+/** 확정 상태(Confirmed)에서 캡처 명령을 가로채지 않도록 보호하는 `c-*` 슬롯(`c-detect` Tab 제외). */
+export const CAPTURE_CONFIRMED_KEY_IDS = Object.freeze([...CAPTURE_ANNOT_ACTIVE_IDS, ...CAPTURE_RANGE_ONLY_IDS]);
+
+const CAPTURE_RANGE_ONLY_SET = new Set(CAPTURE_RANGE_ONLY_IDS);
+
+/** @type {Record<'windows' | 'macos', Map<string, string>>} */
+const DEFAULT_DRAW_KEYMAPS = {
+  windows: buildDrawKeymap(null, 'windows'),
+  macos: buildDrawKeymap(null, 'macos'),
+};
+/** @type {Record<'windows' | 'macos', Map<string, string>>} */
+const DEFAULT_CAPTURE_KEYMAPS = {
+  windows: new Map(),
+  macos: new Map(),
+};
+
+/**
+ * 확정 상태 캡처 단축키(`c-*`, Tab 제외) 판정표를 만든다.
+ * @param {ReadonlyArray<{ id: string, combo: string }> | null | undefined} shortcuts
+ * @param {'windows' | 'macos'} [platform='windows']
+ * @returns {Map<string, string>}
+ */
+export function buildCaptureKeymap(shortcuts, platform = 'windows') {
+  const byId = new Map((shortcuts ?? []).map((s) => [s.id, s]));
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  for (const id of CAPTURE_CONFIRMED_KEY_IDS) {
+    const row = byId.get(id);
+    const raw = row ? row.combo : defaultSlotCombo(id, platform);
+    const combo = normalizeCombo(raw, platform);
+    if (combo && !map.has(combo)) map.set(combo, id);
+  }
+  return map;
+}
+
+DEFAULT_CAPTURE_KEYMAPS.windows = buildCaptureKeymap(null, 'windows');
+DEFAULT_CAPTURE_KEYMAPS.macos = buildCaptureKeymap(null, 'macos');
 
 /**
  * 유효한 캡처 주석 도구 id만 남기고 나머지는 null로 정규화한다.
@@ -85,13 +128,14 @@ export const ANNOT_WHEEL_STEP = 40;
  */
 
 /**
- * 도구 → 엔진에 줄 것. 도형은 엔진 손그림(pen) + 수정 키 도형(Ctrl = 사각형 · Ctrl+Shift = 화살표 · Tab = 타원),
+ * 도구 → 엔진에 줄 것. 도형은 엔진 손그림(`pen`) + 고정 도형(`shapeTool`: `line`·`rect`·`ellipse`·`arrow`),
  * 모자이크는 엔진 입력을 쓰지 않고 이 층이 mosaic 항목을 더한다.
  * @param {string | null} toolId
- * @returns {{ engineTool: 'pen' | 'marker' | 'text' | 'eraser' | null, shape: 'rect' | 'ellipse' | 'arrow' | null, mosaic: boolean }}
+ * @returns {{ engineTool: 'pen' | 'marker' | 'text' | 'eraser' | null, shape: 'line' | 'rect' | 'ellipse' | 'arrow' | null, mosaic: boolean }}
  */
 export function annotTarget(toolId) {
   switch (toolId) {
+    case 'line':
     case 'rect':
     case 'ellipse':
     case 'arrow':
@@ -106,27 +150,6 @@ export function annotTarget(toolId) {
     default:
       return { engineTool: null, shape: null, mosaic: false };
   }
-}
-
-/**
- * 도형 도구면 수정 키를 그 도형으로 고정한 포인터 표본(Alt = 점선은 그대로). 펜·형광펜은 사용자 수정 키 그대로
- * (Shift = 직선 등 판서와 같은 습관). 타원(Tab)은 표본에 없어 `tab` 값으로 따로 돌려준다(엔진 mods.tab).
- * @template {{ shiftKey?: boolean, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean }} T
- * @param {T} sample
- * @param {string | null} toolId
- * @param {'windows' | 'macos'} [platform]
- * @returns {{ sample: T, tab: boolean }}
- */
-export function applyToolMods(sample, toolId, platform = 'windows') {
-  const { shape } = annotTarget(toolId);
-  if (!shape) return { sample, tab: false };
-  const primary = shape === 'rect' || shape === 'arrow';
-  const mods = { shiftKey: shape === 'arrow', ctrlKey: false, metaKey: false };
-  if (primary) {
-    if (platform === 'macos') mods.metaKey = true;
-    else mods.ctrlKey = true;
-  }
-  return { sample: { ...sample, ...mods }, tab: shape === 'ellipse' };
 }
 
 /**
@@ -499,44 +522,83 @@ export function annotKeyRoute(event, o) {
 }
 
 /**
- * 캡처 확정 후 도구·색·굵기·스포이트 키보드 단축키 판정(R2-UI-TB-3 · R2-ANN-4).
- * - 패널이 열려 있으면 기본 8색(R·Y·G·O·B·L·K·W)을 먼저 받는다.
- * - 확정 상태에서는 R·O·A·P·H·M·T·E로 도구를 고르고, 도구가 켜진 중에는 `[` `]`(⇧ 큰 단계)·비충돌 색 키(Y·G·B·L·K·W)를 받는다.
+ * 캡처 확정 후 도구·색·굵기·스타일·지우기·스포이트 단축키 판정(안 1-B 통합 키맵).
+ * - 레거시 마이그레이션 충돌 등으로 `c-*` 확정 캡처 키(`c-pin`, `c-save`, `c-copy` 등) 또는 고정 `Ctrl/Cmd+C`가 매칭되면 캡처로 양보한다.
+ * - `d-*` 통합 키맵(`1~5`, `P/H/T/X`, `R/Y/G/O/B/L`, `Shift+W/K`, `I`, `E`) 및 `[` `]` 크기 조절을 처리한다.
  * @param {import('../ink/drawKeys.js').KeyEventLike} event
- * @param {{ editing?: boolean, eyedropper?: boolean, confirmed?: boolean, toolActive?: boolean, panelOpen?: boolean }} o
- * @returns {{ type: 'text' | 'commitText' | 'cancelEyedropper' } | { type: 'tool', id: string } | { type: 'color', code: string } | { type: 'size', dir: -1 | 1, large: boolean } | null}
+ * @param {{
+ *   editing?: boolean,
+ *   eyedropper?: boolean,
+ *   confirmed?: boolean,
+ *   toolActive?: boolean,
+ *   panelOpen?: boolean,
+ *   keymap?: Map<string, string> | null,
+ *   captureKeymap?: Map<string, string> | null,
+ *   platform?: 'windows' | 'macos',
+ * }} o
+ * @returns {
+ *   | { type: 'text' | 'commitText' | 'cancelEyedropper' | 'closePanel' | 'style' | 'clear' }
+ *   | { type: 'tool', id: string }
+ *   | { type: 'color', code: string }
+ *   | { type: 'size', dir: -1 | 1, large: boolean }
+ *   | null
+ * }
  */
 export function matchCaptureAnnotKey(event, o) {
-  if (!event || event.isComposing) return null;
+  if (!event || isComposingEvent(event)) return null;
+  const platform = o.platform === 'macos' ? 'macos' : 'windows';
   const hasPrimaryMod = Boolean(event.ctrlKey || event.metaKey || event.altKey);
   const esc = event.code === 'Escape' || event.key === 'Escape';
   if (o.editing) {
     if (esc && !hasPrimaryMod && !event.shiftKey) return { type: 'commitText' };
     return { type: 'text' };
   }
-  if (hasPrimaryMod) return null;
-
-  if (o.eyedropper && esc && !event.shiftKey) return { type: 'cancelEyedropper' };
-
-  const code = event.code || '';
-  if (o.toolActive && (code === 'BracketLeft' || code === 'BracketRight')) {
-    return { type: 'size', dir: code === 'BracketLeft' ? -1 : 1, large: Boolean(event.shiftKey) };
+  if (o.eyedropper && esc && !event.shiftKey && !hasPrimaryMod) return { type: 'cancelEyedropper' };
+  if (o.panelOpen && !o.toolActive && esc && !event.shiftKey && !hasPrimaryMod) {
+    return { type: 'closePanel' };
   }
+  if (!o.confirmed) return null;
 
-  if (event.shiftKey) return null;
+  const drawKeymap = o.keymap ?? DEFAULT_DRAW_KEYMAPS[platform];
+  const captureKeymap = o.captureKeymap ?? DEFAULT_CAPTURE_KEYMAPS[platform];
 
-  if (o.panelOpen) {
-    const c = colorForKey(code);
-    if (c) return { type: 'color', code: c };
-  }
+  // 고정 복사 별칭(Ctrl+C / Cmd+C)과 활성 캡처 단축키(c-pin = Ctrl+V 등)를 먼저 보호한다
+  const isFixedPrimaryCopy =
+    event.code === 'KeyC' &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (platform === 'macos' ? Boolean(event.metaKey && !event.ctrlKey) : Boolean(event.ctrlKey && !event.metaKey));
+  if (isFixedPrimaryCopy) return null;
 
-  if (o.confirmed && code in TOOL_KEY_CODES) {
-    return { type: 'tool', id: /** @type {Record<string, string>} */ (TOOL_KEY_CODES)[code] };
+  const combo = eventToCombo(event, platform);
+  const capId = combo ? captureKeymap?.get(combo) ?? null : null;
+  if (capId) {
+    if (!CAPTURE_RANGE_ONLY_SET.has(capId) || !(o.toolActive || o.panelOpen)) {
+      return null;
+    }
   }
 
   if (o.toolActive) {
-    const c = colorForKey(code);
-    if (c) return { type: 'color', code: c };
+    const bracket = matchDrawSizeBracketKey(event, drawKeymap, platform);
+    if (bracket) return { type: 'size', dir: bracket.dir, large: bracket.large };
+  }
+
+  const drawId = matchDrawKey(event, drawKeymap, platform);
+  if (!drawId) return null;
+
+  const sharedTool = /** @type {Record<string, string>} */ (CAPTURE_SHARED_TOOL_KEYS)[drawId];
+  if (sharedTool) return { type: 'tool', id: sharedTool };
+  if (drawId === 'd-style') return { type: 'style' };
+
+  if (o.panelOpen || o.toolActive) {
+    const color = /** @type {Record<string, string>} */ (DRAW_COLOR_KEYS)[drawId];
+    if (color) return { type: 'color', code: color };
+  }
+
+  if (o.toolActive) {
+    if (drawId === 'd-clear') return { type: 'clear' };
+    if (drawId === 'd-wup') return { type: 'size', dir: 1, large: false };
+    if (drawId === 'd-wdown') return { type: 'size', dir: -1, large: false };
   }
 
   return null;

@@ -29,6 +29,7 @@
     annotEngineSettings,
     annotKeyRoute,
     annotTarget,
+    buildCaptureKeymap,
     clampMosaicBlock,
     exportAnnotationAsync,
     matchCaptureAnnotKey,
@@ -38,6 +39,8 @@
     syncAnnotToolFromView,
     wheelStep,
   } from '../models/captureAnnotate.js';
+  import { buildDrawKeymap } from '../ink/drawKeys.js';
+  import { eventToCombo } from '../models/keyCombo.js';
   import {
     normalizeColorValue,
     pushRecentColor,
@@ -261,7 +264,9 @@
   /** @type {Record<string, any>} 판서 설정(색·굵기·떨림 보정 — 주석도 같은 값) */
   let drawSettings = {};
   /** @type {Array<{ id: string, combo: string }>} */
-  let shortcutRows = [];
+  let shortcutRows = $state([]);
+  let drawKeymap = $derived(buildDrawKeymap(shortcutRows, platform));
+  let captureKeymap = $derived(buildCaptureKeymap(shortcutRows, platform));
 
   // ── 확정 직후 주황 잔상 0.4초(R-CAP-26): Rust가 창마다 screen-ink://afterimage(그 창 CSS 사각형) ──
   /** @type {{ token: number, x: number, y: number, width: number, height: number } | null} */
@@ -763,7 +768,8 @@
       const a = ensureAnnot();
       if (!a) return;
       const target = annotTarget(norm);
-      if (target.engineTool) a.engine.setTool(target.engineTool);
+      if (target.shape) a.engine.setShapeTool(target.shape);
+      else if (target.engineTool) a.engine.setTool(target.engineTool);
       else if (a.engine.editing) a.engine.commitText();
       applyToolStyleToEngine(norm, a.engine, annotStyle);
       a.engine.notify();
@@ -1606,22 +1612,60 @@
     e.preventDefault();
   }
 
+  const CAPTURE_MOD_CODES = new Set([
+    'ShiftLeft',
+    'ShiftRight',
+    'ControlLeft',
+    'ControlRight',
+    'AltLeft',
+    'AltRight',
+    'MetaLeft',
+    'MetaRight',
+  ]);
+  const CAPTURE_NO_REPEAT_IDS = new Set(['c-pin', 'c-copy', 'c-save', 'c-quick', 'c-cancel']);
+
+  /** @param {EventTarget | null} target */
+  function isTextEditingTarget(target) {
+    return (
+      (typeof HTMLTextAreaElement !== 'undefined' && target instanceof HTMLTextAreaElement) ||
+      (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement) ||
+      (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable)
+    );
+  }
+
   /** @param {KeyboardEvent} e */
   function handleKeydown(e) {
     if (activeSession === null) return;
-    // 주석 글자 상자 · 글꼴 검색 입력 안 키는 그 입력칸이 맡는다(Enter 복사·Esc 취소로 새지 않게)
-    if (
-      (typeof HTMLTextAreaElement !== 'undefined' && e.target instanceof HTMLTextAreaElement) ||
-      (typeof HTMLInputElement !== 'undefined' && e.target instanceof HTMLInputElement)
-    ) {
+    // 주석 글자 상자 · 글꼴 검색 · contenteditable 안 키는 그 입력칸이 맡는다(Enter 복사·Esc 취소·Ctrl+V 붙여넣기로 새지 않게)
+    if (isTextEditingTarget(e.target)) {
       return;
+    }
+    const confirmed = effectiveView?.phase === 'confirmed';
+    // 확정 후 도형 수정 키 드래그(Shift 직선·Ctrl/Cmd 사각형·Tab 타원·Ctrl+Shift 화살표) Alt+1과 동일하게 동기화
+    if (confirmed && annot?.engine) {
+      const modChanged = annot.engine.updateModsFromKey(e, true);
+      if (modChanged && annot.engine.gesture?.kind === 'draw') {
+        annot.engine.revs.active++;
+        annot.engine.notify();
+      }
+      if (e.code === 'Tab' && !annotEditing) {
+        e.preventDefault();
+        return;
+      }
+      if (e.code && CAPTURE_MOD_CODES.has(e.code) && e.key !== 'Shift' && e.key !== 'Alt') {
+        syncCtrl.onBarrierInput(toCaptureKeyInput(e));
+        return;
+      }
     }
     const annotKey = matchCaptureAnnotKey(e, {
       editing: annotEditing,
       eyedropper: eyedropperActive,
-      confirmed: effectiveView?.phase === 'confirmed',
+      confirmed,
       toolActive: Boolean(annotTool),
       panelOpen: toolbarVisible && panelOpen,
+      keymap: drawKeymap,
+      captureKeymap,
+      platform,
     });
     if (annotKey) {
       if (annotKey.type === 'commitText') {
@@ -1631,8 +1675,20 @@
       }
       if (annotKey.type === 'text') return;
       e.preventDefault();
+      if (e.repeat && (annotKey.type === 'tool' || annotKey.type === 'style' || annotKey.type === 'clear' || annotKey.type === 'closePanel' || annotKey.type === 'cancelEyedropper')) {
+        return;
+      }
       if (annotKey.type === 'cancelEyedropper') {
         eyedropperActive = false;
+      } else if (annotKey.type === 'closePanel') {
+        panelOpen = false;
+      } else if (annotKey.type === 'style') {
+        toggleStylePanel();
+      } else if (annotKey.type === 'clear') {
+        if (annot && annot.engine.items.length > 0) {
+          annot.engine.runAction('d-clear');
+          annot.engine.notify();
+        }
       } else if (annotKey.type === 'tool') {
         selectTool(annotKey.id);
       } else if (annotKey.type === 'color') {
@@ -1646,12 +1702,12 @@
       return;
     }
     if (annot) {
-      const route = annotKeyRoute(e, { editing: annotEditing, toolActive: Boolean(annotTool), keymap: annot.engine.keymap, platform });
+      const route = annotKeyRoute(e, { editing: annotEditing, toolActive: Boolean(annotTool), keymap: drawKeymap, platform });
       if (route === 'text') return;
       if (route === 'release') {
         // 도구를 고른 상태의 첫 Esc = 도구만 해제(주석 유지). 도구가 없을 때 Esc = 캡처 취소(Rust)
         e.preventDefault();
-        if (annotTool) selectTool(annotTool);
+        if (!e.repeat && annotTool) selectTool(annotTool);
         return;
       }
       if (route === 'undo' || route === 'redo') {
@@ -1672,8 +1728,13 @@
       syncCtrl.onAltChange(true);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
     }
-    if (shouldPreventCaptureKey(e)) {
+    if (shouldPreventCaptureKey(e, { combos, platform })) {
       e.preventDefault();
+    }
+    if (e.repeat) {
+      const combo = eventToCombo(e, platform);
+      const capId = combo ? captureKeymap.get(combo) : null;
+      if (capId && CAPTURE_NO_REPEAT_IDS.has(capId)) return;
     }
     syncCtrl.onBarrierInput(toCaptureKeyInput(e));
   }
@@ -1681,6 +1742,13 @@
   /** @param {KeyboardEvent} e */
   function handleWindowKeyup(e) {
     if (activeSession === null) return;
+    if (annot?.engine) {
+      const modChanged = annot.engine.updateModsFromKey(e, false);
+      if (modChanged && annot.engine.gesture?.kind === 'draw') {
+        annot.engine.revs.active++;
+        annot.engine.notify();
+      }
+    }
     if (e.key === 'Alt') {
       syncCtrl.onAltChange(false);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
@@ -1689,6 +1757,13 @@
 
   function handleWindowBlur() {
     if (activeSession === null) return;
+    if (annot?.engine) {
+      const modChanged = annot.engine.updateModsFromKey(
+        { code: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false },
+        false,
+      );
+      if (modChanged) annot.engine.notify();
+    }
     syncCtrl.onAltChange(false);
     if (syncCtrl.activeGestureId > 0) {
       syncCtrl.onPointerCancelOrLost();
@@ -1737,13 +1812,19 @@
   let toolbarTips = $derived.by(() => {
     /** @type {Record<string, string>} */
     const tips = {};
+    const dragWord = t('pdf.key.drag');
     for (const item of [...TOOLBAR_ACTIONS, ...TOOLBAR_HISTORY]) {
       tips[item.id] = toolbarTooltip(item, combos, platform, item.labelKey ? t(item.labelKey) : item.label);
     }
     for (const tool of TOOLBAR_ANNOTATE_TOOLS) {
-      tips[tool.id] = toolbarTooltip(tool, combos, platform, tool.labelKey ? t(tool.labelKey) : tool.label);
+      tips[tool.id] = toolbarTooltip(tool, combos, platform, tool.labelKey ? t(tool.labelKey) : tool.label, { dragWord });
     }
-    tips[TOOLBAR_STYLE_TRIGGER.id] = t(TOOLBAR_STYLE_TRIGGER.labelKey);
+    tips[TOOLBAR_STYLE_TRIGGER.id] = toolbarTooltip(
+      TOOLBAR_STYLE_TRIGGER,
+      combos,
+      platform,
+      t(TOOLBAR_STYLE_TRIGGER.labelKey),
+    );
     return tips;
   });
   /** @type {{ w: number, h: number }} */

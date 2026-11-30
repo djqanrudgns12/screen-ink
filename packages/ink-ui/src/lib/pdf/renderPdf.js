@@ -508,8 +508,43 @@ function drawSectionHeader(page, { title, tag, x, topY, w, fonts, pageH }) {
   return topY + 16;
 }
 
+function drawTokensCentered(page, tokens, { cx, topY, h = 11.4, size = 7.0, minW = 12, padX = 3, gap = 2, modified = false, fonts, pageH }) {
+  const list = tokens ?? [];
+  if (list.length === 0) return;
+  const mod = Boolean(modified);
+  const bg = mod ? COLORS.accentKeyBg : COLORS.white;
+  const border = mod ? COLORS.accentDeep : COLORS.keyBorder;
+  const fg = mod ? COLORS.accentDeep : COLORS.ink;
+  const caps = list.map((tok) => ({
+    tok,
+    w: measureKeycap(tok, { size, minW, padX }, fonts),
+  }));
+  const totalW = caps.reduce((s, c) => s + c.w, 0) + Math.max(0, caps.length - 1) * gap;
+  let kx = cx - totalW / 2;
+  caps.forEach((c, idx) => {
+    drawKeycap(page, c.tok, {
+      x: kx,
+      topY,
+      w: c.w,
+      h,
+      size,
+      r: 2.4,
+      bg,
+      border,
+      shadow: border,
+      fg,
+      fonts,
+      pageH,
+    });
+    kx += c.w + (idx < caps.length - 1 ? gap : 0);
+  });
+}
+
 function drawColorStrip(page, colors, { x, topY, w, fonts, pageH }) {
-  const stripH = 31;
+  const perRow = colors.length > 6 ? 4 : Math.max(1, colors.length);
+  const numRows = Math.ceil(colors.length / perRow);
+  const rowH = numRows > 1 ? 26 : 31;
+  const stripH = numRows * rowH;
   drawRoundedRect(page, {
     x,
     topY,
@@ -522,52 +557,94 @@ function drawColorStrip(page, colors, { x, topY, w, fonts, pageH }) {
     pageH,
   });
 
-  const cellW = w / Math.max(1, colors.length);
+  const cellW = w / perRow;
   colors.forEach((c, idx) => {
-    const cx = x + idx * cellW + cellW / 2;
-    const dotR = 3.2;
-    const nameW = measureMixedText(c.name, 7.1, 'bodyBold', fonts);
+    const rIdx = Math.floor(idx / perRow);
+    const cIdx = idx % perRow;
+    const cx = x + cIdx * cellW + cellW / 2;
+    const rTopY = topY + rIdx * rowH;
+    const dotR = numRows > 1 ? 2.9 : 3.2;
+    const name = truncateMixedText(c.name, cellW - 14, 6.9, 'bodyBold', fonts);
+    const nameW = measureMixedText(name, 6.9, 'bodyBold', fonts);
     const totalTopW = dotR * 2 + 3 + nameW;
     const startTopX = cx - totalTopW / 2;
 
     page.drawCircle({
       x: startTopX + dotR,
-      y: pageH - (topY + 8.5),
+      y: pageH - (rTopY + (numRows > 1 ? 7.2 : 8.5)),
       size: dotR,
       color: hex(c.hex),
       borderColor: rgb(0, 0, 0),
       borderWidth: 0.4,
     });
 
-    drawMixedText(page, c.name, {
+    drawMixedText(page, name, {
       x: startTopX + dotR * 2 + 3,
-      baselineTopY: topY + 10.8,
-      size: 7.1,
+      baselineTopY: rTopY + (numRows > 1 ? 9.4 : 10.8),
+      size: 6.9,
       role: 'bodyBold',
       color: COLORS.ink,
       fonts,
       pageH,
     });
 
-    const tok = c.tokens?.[0] ?? '';
-    if (tok) {
-      const cw = measureKeycap(tok, { size: 7.4, minW: 13.5, padX: 3.5 }, fonts);
-      const mod = Boolean(c.modified);
-      drawKeycap(page, tok, {
-        x: cx - cw / 2,
-        topY: topY + 15.2,
-        w: cw,
-        h: 12,
-        size: 7.4,
-        r: 2.5,
-        bg: mod ? COLORS.accentKeyBg : COLORS.white,
-        border: mod ? COLORS.accentDeep : COLORS.keyBorder,
-        shadow: mod ? COLORS.accentDeep : COLORS.keyBorder,
-        fg: mod ? COLORS.accentDeep : COLORS.ink,
-        fonts,
-        pageH,
-      });
-    }
+    drawTokensCentered(page, c.tokens, {
+      cx,
+      topY: rTopY + (numRows > 1 ? 12.6 : 15.2),
+      h: numRows > 1 ? 11 : 12,
+      size: numRows > 1 ? 6.9 : 7.4,
+      minW: 12,
+      padX: 3,
+      gap: 2,
+      modified: c.modified,
+      fonts,
+      pageH,
+    });
+  });
+
+  return topY + stripH + 4;
+}
+
+function drawShapeStrip(page, shapes, { x, topY, w, fonts, pageH }) {
+  const stripH = 27;
+  drawRoundedRect(page, {
+    x,
+    topY,
+    w,
+    h: stripH,
+    r: 4,
+    color: COLORS.surface,
+    borderColor: COLORS.surfaceBorder,
+    borderWidth: 0.75,
+    pageH,
+  });
+
+  const cellW = w / Math.max(1, shapes.length);
+  shapes.forEach((sh, idx) => {
+    const cx = x + idx * cellW + cellW / 2;
+    const label = truncateMixedText(sh.label, cellW - 6, 6.7, 'bodyBold', fonts);
+    const labelW = measureMixedText(label, 6.7, 'bodyBold', fonts);
+    drawMixedText(page, label, {
+      x: cx - labelW / 2,
+      baselineTopY: topY + 9.2,
+      size: 6.7,
+      role: 'bodyBold',
+      color: COLORS.ink,
+      fonts,
+      pageH,
+    });
+    drawTokensCentered(page, sh.tokens, {
+      cx,
+      topY: topY + 12.8,
+      h: 11,
+      size: 6.9,
+      minW: 12,
+      padX: 3,
+      gap: 2,
+      modified: sh.modified,
+      fonts,
+      pageH,
+    });
   });
 
   return topY + stripH + 4;
@@ -963,6 +1040,9 @@ export async function buildShortcutSheetPdf(options = {}) {
         if (sec.kind === 'drawGrid') {
           if (sec.colors.length > 0) {
             y = drawColorStrip(page, sec.colors, { x: cx, topY: y, w: cw, fonts, pageH });
+          }
+          if (sec.shapes?.length > 0) {
+            y = drawShapeStrip(page, sec.shapes, { x: cx, topY: y, w: cw, fonts, pageH });
           }
           const subGap = 11;
           const subW = (cw - subGap) / 2;

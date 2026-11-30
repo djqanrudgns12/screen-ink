@@ -176,6 +176,8 @@ fn 주석_합성후_핀_그림과_핀_복사에_반영() {
     let w = world();
     let mut s = service(&w);
     let session = open(&mut s);
+    s.capture_input(CaptureInput::Down { x: 420, y: 320, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 420, y: 320, button: 0 });
     s.capture_annotations(session, 0, 3);
     s.capture_input(cmd("pin"));
     let req = *w.overlay.0.lock().unwrap().commit_requests.last().unwrap();
@@ -264,18 +266,19 @@ fn 여러_창_개수는_모니터별로_세고_다른_세션_개수는_무시() 
 }
 
 #[test]
-fn 부탁할_길이_없거나_층_크기가_틀리면_주석_없이_낸다() {
-    // 어댑터가 부탁을 못 보냄
+fn 부탁할_길이_없거나_층_크기가_틀리면_원본을_내지_않고_오류를_알린다() {
+    // 어댑터가 부탁을 못 보냄 → 실패 안전: 모자이크/주석 없는 원본 유출 방지
     let w = world();
     w.overlay.0.lock().unwrap().no_commit = true;
     let mut s = service(&w);
     let session = open(&mut s);
     s.capture_annotations(session, 0, 1);
     s.capture_input(cmd("copy"));
-    assert_eq!(s.mode(), Mode::Idle, "기다리지 않음");
-    assert_eq!(w.desk.0.lock().unwrap().images.len(), 1);
+    assert!(matches!(s.mode(), Mode::Capture { .. }), "캡처 유지");
+    assert!(w.desk.0.lock().unwrap().images.is_empty(), "미합성 원본 출력 금지");
+    assert_eq!(w.last_island().unwrap().kind, ink_app::IslandKind::Problem);
 
-    // 층 크기가 범위와 다름 → 잘못 겹치지 않게 주석 없이
+    // 층 크기가 범위와 다름 → 실패 안전: 미합성 원본 유출 방지 + 문제 섬 알림
     let w = world();
     let mut s = service(&w);
     let session = open(&mut s);
@@ -285,10 +288,9 @@ fn 부탁할_길이_없거나_층_크기가_틀리면_주석_없이_낸다() {
     let mut bad = answer(&req);
     bad.overlay.truncate(400);
     s.capture_commit_annotated(bad);
-    assert_eq!(s.mode(), Mode::Idle);
-    let d = w.desk.0.lock().unwrap();
-    assert_eq!(px(&d.image_bgra[0], 300, 5, 5), orig(5, 5));
-    assert_eq!(px(&d.image_bgra[0], 300, 100, 0), orig(100, 0), "모자이크도 빼고");
+    assert!(matches!(s.mode(), Mode::Capture { .. }), "캡처 유지");
+    assert!(w.desk.0.lock().unwrap().images.is_empty(), "미합성 원본 출력 금지");
+    assert_eq!(w.last_island().unwrap().kind, ink_app::IslandKind::Problem);
 }
 
 #[test]
@@ -485,4 +487,48 @@ fn 여러_모니터_실행_취소_다시_실행은_편집_순서대로_창에_�
             (session, 1, "redo".to_string()),
         ]
     );
+}
+
+#[test]
+fn f1_ctrl_v_고정은_확정_후에만_핀을_띄우고_중복_핀과_f2_f3은_차단한다() {
+    let ctrl_v = CaptureInput::Key { key: "v".into(), code: "KeyV".into(), ctrl: true, shift: false, alt: false, meta: false };
+
+    // 1) F1 Hover에서는 Ctrl+V 무시, Confirmed 이후에만 Ctrl+V → 핀 생성 (+ 주석 커밋 중 중복 Pin 차단)
+    let w = world();
+    let mut s = service(&w);
+    let session = open(&mut s);
+    s.capture_input(ctrl_v.clone());
+    assert_eq!(s.pin_count(), 0, "Hover 단계에서 Ctrl+V 무시");
+    assert!(matches!(s.mode(), Mode::Capture { .. }));
+
+    // 클릭으로 확정
+    s.capture_input(CaptureInput::Down { x: 420, y: 320, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 420, y: 320, button: 0, });
+    s.capture_annotations(session, 0, 1);
+    s.capture_input(ctrl_v.clone());
+    s.capture_input(ctrl_v.clone()); // 중복 Ctrl+V
+    let reqs = w.overlay.0.lock().unwrap().commit_requests.clone();
+    assert_eq!(reqs.len(), 1, "주석 핀 대기 중 중복 Pin 요청 차단");
+    assert_eq!(reqs[0].action, CommitAction::Pin);
+    s.capture_commit_annotated(answer(&reqs[0]));
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(s.pin_count(), 1);
+
+    // 2) F2 창 캡처와 F3 녹화에서는 Command::Pin / Ctrl+V가 동작하지 않는다
+    let w2 = world();
+    let mut s2 = service(&w2);
+    s2.on_hotkey("window");
+    s2.capture_input(cmd("pin"));
+    s2.capture_input(ctrl_v.clone());
+    assert!(matches!(s2.mode(), Mode::Capture { .. }), "F2는 Pin으로 종료·촬영하지 않음");
+    assert_eq!(s2.pin_count(), 0);
+    assert!(w2.desk.0.lock().unwrap().images.is_empty());
+
+    let w3 = world();
+    let mut s3 = service(&w3);
+    s3.on_hotkey("record");
+    s3.capture_input(CaptureInput::Move { x: 420, y: 320 });
+    s3.capture_input(cmd("pin"));
+    assert!(matches!(s3.mode(), Mode::Capture { .. }), "F3는 Pin으로 녹화 시작하지 않음");
+    assert_eq!(s3.pin_count(), 0);
 }

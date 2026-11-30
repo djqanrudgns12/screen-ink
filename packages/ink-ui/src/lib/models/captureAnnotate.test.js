@@ -7,7 +7,7 @@ import {
   annotKeyRoute,
   annotTarget,
   anchorToCss,
-  applyToolMods,
+  buildCaptureKeymap,
   clampMosaicBlock,
   collectTextFonts,
   cssToDoc,
@@ -46,37 +46,38 @@ function recorder() {
   return { ctx: /** @type {any} */ (t), log, names: () => log.map((e) => e[0]) };
 }
 
-test('도구 → 엔진: 도형은 손그림 + 수정 키 도형, 모자이크는 이 층이', () => {
+test('도구 → 엔진: 직선·사각형·타원·화살표는 shapeTool로, 모자이크는 이 층이', () => {
+  assert.deepEqual(annotTarget('line'), { engineTool: 'pen', shape: 'line', mosaic: false });
   assert.deepEqual(annotTarget('rect'), { engineTool: 'pen', shape: 'rect', mosaic: false });
+  assert.deepEqual(annotTarget('ellipse'), { engineTool: 'pen', shape: 'ellipse', mosaic: false });
+  assert.deepEqual(annotTarget('arrow'), { engineTool: 'pen', shape: 'arrow', mosaic: false });
   assert.deepEqual(annotTarget('marker'), { engineTool: 'marker', shape: null, mosaic: false });
   assert.deepEqual(annotTarget('mosaic'), { engineTool: null, shape: null, mosaic: true });
   assert.deepEqual(annotTarget(null), { engineTool: null, shape: null, mosaic: false });
-  // 수정 키 고정(Alt 점선은 그대로)
-  const s = { x: 1, y: 2, t: 0, shiftKey: true, ctrlKey: false, metaKey: false, altKey: true };
-  assert.deepEqual(applyToolMods(s, 'rect').sample, { ...s, shiftKey: false, ctrlKey: true, metaKey: false });
-  assert.deepEqual(applyToolMods(s, 'arrow', 'macos').sample, { ...s, shiftKey: true, ctrlKey: false, metaKey: true });
-  assert.equal(applyToolMods(s, 'ellipse').tab, true);
-  assert.equal(applyToolMods(s, 'pen').sample, s, '펜은 사용자 수정 키 그대로');
 });
 
-test('도형 도구는 엔진에서 정말 그 도형이 된다(엔진 수정 0줄)', () => {
-  for (const [tool, shape] of [['rect', 'rect'], ['arrow', 'arrow'], ['ellipse', 'ellipse']]) {
+test('도형 도구는 shapeTool로 엔진에서 정말 그 도형이 되고 수정 키 드래그도 동일하게 동작한다', () => {
+  for (const [tool, shape] of [['line', 'line'], ['rect', 'rect'], ['arrow', 'arrow'], ['ellipse', 'ellipse']]) {
     const e = createInkEngine({ docOptions: annotDocOptions(1, { x: 300, y: 200, w: 400, h: 300 }, MON100), settings: annotEngineSettings({}) });
-    e.setTool('pen');
-    const go = (/** @type {'pointerDown'|'pointerMove'|'pointerUp'} */ fn, x, y, t) => {
-      const { sample, tab } = applyToolMods({ x, y, t, button: 0, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false }, tool);
-      e.mods.tab = tab;
-      e[fn](sample);
-    };
-    go('pointerDown', 10, 10, 0);
-    go('pointerMove', 80, 50, 16);
-    go('pointerMove', 160, 90, 32);
-    go('pointerUp', 160, 90, 48);
+    e.setShapeTool(/** @type {any} */ (shape));
+    e.pointerDown({ x: 10, y: 10, t: 0, button: 0 });
+    e.pointerMove({ x: 80, y: 50, t: 16 });
+    e.pointerMove({ x: 160, y: 90, t: 32 });
+    e.pointerUp({ x: 160, y: 90, t: 48, button: 0 });
     assert.equal(e.items.length, 1, tool);
     const it = /** @type {any} */ (e.items[0]);
     assert.equal(it.kind, 'shape', tool);
     assert.equal(it.shape, shape, tool);
   }
+  // 자유 펜 상태에서도 Tab+드래그 타원, Shift+드래그 직선, Ctrl+드래그 사각형, Ctrl+Shift+드래그 화살표 동일
+  const e2 = createInkEngine({ docOptions: annotDocOptions(2, { x: 0, y: 0, w: 400, h: 300 }, MON100), settings: annotEngineSettings({}) });
+  e2.setTool('pen');
+  e2.updateModsFromKey({ code: 'Tab' }, true);
+  e2.pointerDown({ x: 20, y: 20, t: 0, button: 0 });
+  e2.pointerMove({ x: 140, y: 100, t: 16 });
+  e2.pointerUp({ x: 140, y: 100, t: 32, button: 0 });
+  e2.updateModsFromKey({ code: 'Tab' }, false);
+  assert.equal(/** @type {any} */ (e2.items[0]).shape, 'ellipse');
 });
 
 test('0.5초 멈춤 제안은 끈다(Enter = 캡처 복사와 겹침)', () => {
@@ -213,31 +214,50 @@ test('모자이크는 엔진 명령(add)으로 쌓여 실행 취소·지우개�
   assert.equal(itemCount(e.doc), 0, '지우개가 모자이크 상자를 지운다');
 });
 
-test('확정 뒤 도구 한 글자 키(R·O·A·P·H·M·T·E), 크기([·], ⇧+[·]), 색 키, 스포이트 Esc', () => {
-  const k = (/** @type {string} */ code, mods = {}) => ({ code, key: code.replace('Key', '').toLowerCase(), ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
-  // 확정 상태에서 도구 키 8종
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyR'), { confirmed: true }), { type: 'tool', id: 'rect' });
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyO'), { confirmed: true }), { type: 'tool', id: 'ellipse' });
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyA'), { confirmed: true }), { type: 'tool', id: 'arrow' });
+test('확정 뒤 통합 단축키(1~5·P/H/T/X·I·E·색·굵기) 및 활성 캡처 키 우선순위', () => {
+  const k = (/** @type {string} */ code, mods = {}) => ({
+    code,
+    key: code.replace('Key', '').replace('Digit', '').toLowerCase(),
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    ...mods,
+  });
+  // 확정 상태에서 통합 주석 도구 9종 + 스타일(I)
+  assert.deepEqual(matchCaptureAnnotKey(k('Digit1'), { confirmed: true }), { type: 'tool', id: 'line' });
+  assert.deepEqual(matchCaptureAnnotKey(k('Digit2'), { confirmed: true }), { type: 'tool', id: 'rect' });
+  assert.deepEqual(matchCaptureAnnotKey(k('Digit3'), { confirmed: true }), { type: 'tool', id: 'ellipse' });
+  assert.deepEqual(matchCaptureAnnotKey(k('Digit4'), { confirmed: true }), { type: 'tool', id: 'arrow' });
+  assert.deepEqual(matchCaptureAnnotKey(k('Digit5'), { confirmed: true }), { type: 'tool', id: 'mosaic' });
   assert.deepEqual(matchCaptureAnnotKey(k('KeyP'), { confirmed: true }), { type: 'tool', id: 'pen' });
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyH'), { confirmed: true }), { type: 'tool', id: 'marker' });
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyM'), { confirmed: true }), { type: 'tool', id: 'mosaic' });
+  assert.deepEqual(matchCaptureAnnotKey(k('KeyM'), { confirmed: true }), { type: 'tool', id: 'marker' });
   assert.deepEqual(matchCaptureAnnotKey(k('KeyT'), { confirmed: true }), { type: 'tool', id: 'text' });
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyE'), { confirmed: true }), { type: 'tool', id: 'eraser' });
-  // 고르기 중에는 도구 키를 가로채지 않는다
-  assert.equal(matchCaptureAnnotKey(k('KeyR'), { confirmed: false }), null);
-  // 패널이 열려 있으면 R/K/W 모두 색 키 우선
+  assert.deepEqual(matchCaptureAnnotKey(k('KeyD'), { confirmed: true }), { type: 'tool', id: 'eraser' });
+  assert.deepEqual(matchCaptureAnnotKey(k('KeyI'), { confirmed: true }), { type: 'style' });
+  assert.deepEqual(matchCaptureAnnotKey(k('KeyE'), { confirmed: true, toolActive: true }), { type: 'clear' });
+  // 고르기(Hover/Drag) 중에는 도구 키를 가로채지 않는다
+  assert.equal(matchCaptureAnnotKey(k('Digit1'), { confirmed: false }), null);
+  assert.equal(matchCaptureAnnotKey(k('KeyV', { ctrlKey: true }), { confirmed: true }), null, 'Ctrl+V(c-pin)는 Rust 캡처에 양보');
+  // 패널·도구 활성 중 색 키(Shift+W/K 포함) 및 크기 조절
+  // 도구/패널 미활성 확정 상태에서는 R(c-last)을 캡처로 양보하고, 주석/패널 활성 중에는 R(d-red)이 우선
+  assert.equal(matchCaptureAnnotKey(k('KeyR'), { confirmed: true, toolActive: false, panelOpen: false }), null);
   assert.deepEqual(matchCaptureAnnotKey(k('KeyR'), { confirmed: true, toolActive: true, panelOpen: true }), { type: 'color', code: 'R' });
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyK'), { confirmed: true, toolActive: true, panelOpen: true }), { type: 'color', code: 'K' });
-  // 도구 활성 중 비충돌 색 키(B 등) 및 크기 조절
+  assert.deepEqual(matchCaptureAnnotKey(k('KeyW', { shiftKey: true }), { confirmed: true, toolActive: true }), { type: 'color', code: 'W' });
+  assert.deepEqual(matchCaptureAnnotKey(k('KeyK', { shiftKey: true }), { confirmed: true, panelOpen: true }), { type: 'color', code: 'K' });
   assert.deepEqual(matchCaptureAnnotKey(k('KeyB'), { confirmed: true, toolActive: true, panelOpen: false }), { type: 'color', code: 'B' });
   assert.deepEqual(matchCaptureAnnotKey(k('BracketLeft'), { confirmed: true, toolActive: true }), { type: 'size', dir: -1, large: false });
   assert.deepEqual(matchCaptureAnnotKey(k('BracketRight', { shiftKey: true }), { confirmed: true, toolActive: true }), { type: 'size', dir: 1, large: true });
-  // 스포이트 Esc 취소
+  // 커스텀 키맵 반영 + 레거시 충돌 시 활성 캡처 키 우선
+  const customDraw = buildDrawKeymap([{ id: 'd-rect', combo: 'Alt+2' }]);
+  assert.deepEqual(matchCaptureAnnotKey(k('Digit2', { altKey: true }), { confirmed: true, keymap: customDraw }), { type: 'tool', id: 'rect' });
+  const conflictCapture = buildCaptureKeymap([{ id: 'c-save', combo: 'P' }]);
+  assert.equal(matchCaptureAnnotKey(k('KeyP'), { confirmed: true, captureKeymap: conflictCapture }), null, 'c-save=P 충돌 시 캡처 명령 우선');
+  // 스포이트 Esc 취소 · 패널만 열린 Esc 닫기 · 조합 중·글자 입력 중
   assert.deepEqual(matchCaptureAnnotKey({ ...k('Escape'), key: 'Escape' }, { eyedropper: true }), { type: 'cancelEyedropper' });
-  // 조합 중·글자 입력 중·수정키는 무시
-  assert.equal(matchCaptureAnnotKey(k('KeyR', { ctrlKey: true }), { confirmed: true }), null);
-  assert.deepEqual(matchCaptureAnnotKey(k('KeyR'), { confirmed: true, editing: true }), { type: 'text' });
+  assert.deepEqual(matchCaptureAnnotKey({ ...k('Escape'), key: 'Escape' }, { confirmed: true, panelOpen: true, toolActive: false }), { type: 'closePanel' });
+  assert.equal(matchCaptureAnnotKey(k('Digit2', { ctrlKey: true }), { confirmed: true }), null);
+  assert.deepEqual(matchCaptureAnnotKey(k('KeyP'), { confirmed: true, editing: true }), { type: 'text' });
 });
 
 test('글꼴 전달·document.fonts.load() 대기·실패 시 기본 글꼴 폴백 굽기(R2-TXT-3)', async () => {

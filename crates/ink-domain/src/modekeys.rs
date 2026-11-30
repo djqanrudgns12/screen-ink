@@ -9,6 +9,7 @@ use crate::shortcuts::parse;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptureKeys {
     pub detect: String,
+    pub pin: String,
     pub copy: String,
     pub save: String,
     pub quick: String,
@@ -25,6 +26,7 @@ impl Default for CaptureKeys {
     fn default() -> Self {
         Self {
             detect: "Tab".into(),
+            pin: "Ctrl+V".into(),
             copy: "Enter".into(),
             save: "Ctrl+S".into(),
             quick: "Ctrl+Shift+S".into(),
@@ -43,6 +45,7 @@ impl CaptureKeys {
     pub fn from_lookup(get: impl Fn(&str) -> String) -> Self {
         Self {
             detect: get("c-detect"),
+            pin: get("c-pin"),
             copy: get("c-copy"),
             save: get("c-save"),
             quick: get("c-quick"),

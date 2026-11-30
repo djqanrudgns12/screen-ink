@@ -5,6 +5,7 @@
   import { t } from '../i18n/index.svelte.js';
   import { buildFontFamilyStack, compactFontLabel, normalizeFontWeight } from '../models/fontPicker.js';
   import { resolvePaletteHex } from '../models/palette.js';
+  import { computeToolbarTooltipPosition } from '../models/tooltipPosition.js';
 
   /**
    * 선택 툴바(R2-UI-TB, 04 S08): 확정한 범위 옆 유리 알약.
@@ -67,8 +68,11 @@
   /** @type {Record<string, HTMLButtonElement | null>} */
   let toolEls = {};
 
-  /** @type {{ text: string, cx: number } | null} */
+  /** @type {{ text: string, anchorEl: HTMLElement } | null} */
   let tip = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let tipEl = $state(null);
+  let tipPos = $state({ left: 0, top: 0, ready: false });
   /** @type {ReturnType<typeof setTimeout> | null} */
   let tipTimer = null;
 
@@ -88,6 +92,28 @@
       tipTimer = null;
     }
     tip = null;
+    tipPos = { left: 0, top: 0, ready: false };
+  }
+
+  function updateTipPosition() {
+    if (!tip || !rootEl || !tipEl || typeof window === 'undefined') return;
+    const buttonRect = tip.anchorEl.getBoundingClientRect();
+    const rawBarRect = rootEl.getBoundingClientRect();
+    const barRect = { left: rawBarRect.left + rootEl.clientLeft, top: rawBarRect.top + rootEl.clientTop };
+    const tipRect = tipEl.getBoundingClientRect();
+    const pos = computeToolbarTooltipPosition({
+      buttonRect,
+      barRect,
+      tipSize: {
+        width: tipRect.width ? Math.ceil(tipRect.width) : tipEl.offsetWidth,
+        height: tipRect.height ? Math.ceil(tipRect.height) : tipEl.offsetHeight,
+      },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      margin: 8,
+      gap: 8,
+      prefer: 'above',
+    });
+    tipPos = { left: pos.left, top: pos.top, ready: true };
   }
 
   /**
@@ -100,10 +126,23 @@
     if (!btn || !text) return;
     tipTimer = setTimeout(() => {
       tipTimer = null;
-      const cx = btn.offsetLeft + btn.offsetWidth / 2;
-      tip = { text, cx };
+      tipPos = { left: 0, top: 0, ready: false };
+      tip = { text, anchorEl: btn };
     }, 400);
   }
+
+  $effect(() => {
+    if (!tip || !tipEl || !rootEl) return;
+    void tip.text;
+    void width;
+    void x;
+    void y;
+    updateTipPosition();
+    if (typeof window === 'undefined') return;
+    const onResize = () => updateTipPosition();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
 
   onDestroy(clearTip);
 
@@ -152,7 +191,14 @@
   }}
 >
   {#if tip}
-    <div class="ink-toolbar-tip" role="tooltip" style:left={`${tip.cx}px`}>
+    <div
+      bind:this={tipEl}
+      class="ink-toolbar-tip"
+      role="tooltip"
+      style:left={`${tipPos.left}px`}
+      style:top={`${tipPos.top}px`}
+      style:visibility={tipPos.ready ? 'visible' : 'hidden'}
+    >
       {tip.text}
     </div>
   {/if}
@@ -160,7 +206,7 @@
   {#if tools.length}
     {#each tools as tool (tool.id)}
       {@const label = tool.labelKey ? t(tool.labelKey) : tool.label}
-      {@const tipText = tooltips[tool.id] ?? (tool.key ? `${label} · ${tool.key}` : label)}
+      {@const tipText = tooltips[tool.id] ?? label}
       <button
         bind:this={toolEls[tool.id]}
         type="button"
@@ -398,8 +444,9 @@
 
   .ink-toolbar-tip {
     position: absolute;
-    bottom: calc(100% + 8px);
-    transform: translateX(-50%);
+    left: 0;
+    top: 0;
+    transform: none;
     padding: 4px 8px;
     border-radius: 6px;
     background: var(--tb-tip-bg);
@@ -408,8 +455,12 @@
     font-weight: 500;
     line-height: 1.25;
     white-space: nowrap;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    overflow: hidden;
+    text-overflow: ellipsis;
     pointer-events: none;
     box-shadow: var(--ink-tip-shadow);
-    z-index: 10;
+    z-index: 20;
   }
 </style>

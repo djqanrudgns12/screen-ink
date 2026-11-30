@@ -4,14 +4,14 @@
   import { docToView } from '../ink/coords.js';
   import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
   import { bakeItem, createCanvasTextMeasurer, renderActive, renderItems, resolveInkColor } from '../ink/canvasRender.js';
-  import { annotTarget, applyToolMods, layerView, mosaicItem } from '../models/captureAnnotate.js';
+  import { annotTarget, layerView, mosaicItem } from '../models/captureAnnotate.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, buildFontFamilyStack, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
 
   /**
    * 캡처 주석 층(4.9, R-CAP-28) — 판서 엔진(InkEngine)·렌더러(canvasRender)를 그대로 쓰는 얇은 부품.
    * DrawCanvas와 달리 바탕이 투명(정지 화면은 네이티브 창·<img>가 이미 그림)하고, 지금 범위(frame)만 덮는다(범위 밖 자동 잘림).
    * - 문서 원점 = 주석을 시작한 범위 왼쪽 위(anchorCss), s = 1. 범위를 옮겨도 주석은 화면 같은 자리
-   * - 도형 도구 = 엔진 손그림 + 수정 키 도형(applyToolMods), 모자이크 = 이 층이 끌어서 mosaic 항목을 add 명령으로
+   * - 도형 도구 = 엔진 손그림(pen) + 고정 도형(shapeTool), 모자이크 = 이 층이 끌어서 mosaic 항목을 add 명령으로
    * - 포인터 사건은 오버레이(범위 조정·Rust)로 보내지 않는다. 도구가 없으면 pointer-events: none
    * - 글자: 엔진 editing을 textarea로(Esc = 확정, 한글 조합 보호). 키는 상자 밖으로 새지 않게 막는다
    * @type {{
@@ -196,30 +196,24 @@
   }
 
   /**
-   * 사건 → 엔진 표본(문서 좌표 = 층 안 CSS − 보기 원점). 도형 도구면 수정 키를 그 도형으로 고정.
+   * 사건 → 엔진 표본(문서 좌표 = 층 안 CSS − 보기 원점). 사용자 수정 키(Shift·Ctrl·Tab)를 그대로 넘긴다.
    * @param {PointerEvent} ev
    * @param {PointerEvent} [parent]
    */
   function sampleOf(ev, parent = ev) {
     const v = view;
-    const { sample, tab } = applyToolMods(
-      {
-        x: ev.clientX - rootRect.left - v.tx,
-        y: ev.clientY - rootRect.top - v.ty,
-        t: ev.timeStamp,
-        button: parent.button,
-        pressure: ev.pressure,
-        pointerType: parent.pointerType,
-        shiftKey: parent.shiftKey,
-        ctrlKey: parent.ctrlKey,
-        altKey: parent.altKey,
-        metaKey: parent.metaKey,
-      },
-      tool,
-      platform,
-    );
-    engine.mods.tab = tab;
-    return sample;
+    return {
+      x: ev.clientX - rootRect.left - v.tx,
+      y: ev.clientY - rootRect.top - v.ty,
+      t: ev.timeStamp,
+      button: parent.button,
+      pressure: ev.pressure,
+      pointerType: parent.pointerType,
+      shiftKey: parent.shiftKey,
+      ctrlKey: parent.ctrlKey,
+      altKey: parent.altKey,
+      metaKey: parent.metaKey,
+    };
   }
 
   /** @param {PointerEvent | MouseEvent} ev */

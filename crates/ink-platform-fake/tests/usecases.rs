@@ -24,7 +24,7 @@ fn 첫_실행은_전역_16개를_등록하고_기본값을_저장한다() {
     let file = w.saved().expect("기본값 저장");
     assert_eq!(file["schemaVersion"], 3);
     let st = s.state();
-    assert_eq!(st.shortcuts.len(), 57);
+    assert_eq!(st.shortcuts.len(), 67);
     assert_eq!(st.conflicts.count, 0);
     assert!(s.is_first_run());
 }
@@ -388,15 +388,43 @@ fn 모두_처음으로는_기본값과_등록을_되살린다() {
 }
 
 #[test]
-fn 맥은_58칸이고_창_항상_위가_없다() {
+fn 맥은_66칸이고_창_항상_위가_없다() {
     let w = FakeWorld::new();
     let mut s = InkService::new(w.ports(), Platform::Mac, "0.1.0-test");
     s.start();
     let st = s.state();
     assert_eq!(st.platform, "macos");
-    assert_eq!(st.shortcuts.len(), 56);
+    assert_eq!(st.shortcuts.len(), 66);
     assert!(st.shortcuts.iter().all(|r| r.id != "topmost"));
     assert_eq!(w.registered_count(), 15);
+}
+
+#[test]
+fn 서로_맞바꾼_단축키_묶음_초기화와_구버전_교차_충돌을_처리한다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    // d-line과 d-rect 키를 임시 키 경유 후 맞바꿈(1↔2) → 원자적 reset_shortcut_group으로 한 번에 복원
+    assert!(s.set_shortcut("d-line", "9").ok);
+    assert!(s.set_shortcut("d-rect", "1").ok);
+    assert!(s.set_shortcut("d-line", "2").ok);
+    let st = s.reset_shortcut_group("draw-mode");
+    assert_eq!(row(&st, "d-line").combo, "1");
+    assert_eq!(row(&st, "d-rect").combo, "2");
+
+    // 저장 파일에 구버전 교차 충돌(c-copy=P, d-pen=P)이 남아 있어도 데이터 보존 + 상태에 충돌 노출
+    let w2 = FakeWorld::new();
+    w2.store.0.lock().unwrap().file = Some(json!({
+        "schemaVersion": 3,
+        "sections": { "settings": { "revision": 1, "data": {
+            "shortcuts": { "c-copy": "P", "d-pen": "P" }
+        } } }
+    }));
+    let s2 = InkService::new(w2.ports(), Platform::Win, "0.1.0-test");
+    let st2 = s2.state();
+    assert_eq!(row(&st2, "c-copy").combo, "P");
+    assert_eq!(row(&st2, "d-pen").combo, "P");
+    assert_eq!(row(&st2, "c-copy").status, RowStatus::Conflict);
+    assert_eq!(row(&st2, "d-pen").status, RowStatus::Conflict);
 }
 
 #[test]

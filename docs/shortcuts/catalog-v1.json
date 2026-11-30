@@ -196,6 +196,15 @@
       "windowsOnly": false
     },
     {
+      "id": "c-pin",
+      "scope": "capture",
+      "group": "capture-mode",
+      "label": "화면에 고정(캡처)",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
       "id": "c-copy",
       "scope": "capture",
       "group": "capture-mode",
@@ -281,6 +290,51 @@
       "scope": "capture",
       "group": "capture-mode",
       "label": "확대경 색 복사",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-line",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "직선",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-rect",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "사각형",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-ellipse",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "타원",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-arrow",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "화살표",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-mosaic",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "모자이크",
       "required": false,
       "later": false,
       "windowsOnly": false
@@ -389,6 +443,42 @@
       "scope": "draw",
       "group": "draw-mode",
       "label": "색: 연두",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-color-white",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "색: 흰색",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-color-black",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "색: 검정",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-style",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "색·굵기 패널",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "d-toolbar",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "도구 막대 숨기기",
       "required": false,
       "later": false,
       "windowsOnly": false

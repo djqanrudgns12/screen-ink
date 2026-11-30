@@ -931,16 +931,34 @@ fn show_raw<R: Runtime>(w: &tauri::WebviewWindow<R>, show: bool) -> tauri::Resul
 
 fn focus_raw<R: Runtime>(w: &tauri::WebviewWindow<R>) {
     #[cfg(windows)]
-    if let Ok(h) = w.hwnd() {
-        ink_platform_windows::events::focus_window(h.0 as isize);
-        return;
+    {
+        let mut focused = false;
+        if let Ok(h) = w.hwnd() {
+            focused = ink_platform_windows::events::focus_window(h.0 as isize);
+        }
+        if !focused {
+            let _ = w.set_focus();
+        }
+        // Alt+2 → Alt+1 전환 직후에도 WebView2 컨트롤러가 즉시 키 입력(Ctrl+드래그 도형·단축키)을 받게 한다.
+        let _ = w.with_webview(|view| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+            if let Err(e) = view.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) {
+                log::debug!("webview MoveFocus skipped: {e}");
+            }
+        });
     }
     #[cfg(target_os = "macos")]
-    if let Ok(ns) = w.ns_window() {
-        ink_platform_macos::window::make_key(ns);
-        return;
+    {
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::make_key(ns);
+            return;
+        }
+        let _ = w.set_focus();
     }
-    let _ = w.set_focus();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = w.set_focus();
+    }
 }
 
 #[cfg(test)]

@@ -12,9 +12,9 @@
     resolveInkColor,
   } from '../ink/canvasRender.js';
   import {
-    DRAW_TOOLBAR_TOGGLE_KEY,
     isDrawToolbarToggleKey,
     matchDrawSizeBracketKey,
+    resolveDrawToolbarToggleLabel,
   } from '../ink/drawKeys.js';
   import { createPenLatencyMeter } from '../ink/penMetrics.js';
   import { setLang, setOs, t } from '../i18n/index.svelte.js';
@@ -113,6 +113,7 @@
   let platformState = $state(/** @type {'windows' | 'macos'} */ ('windows'));
   /** @type {Record<string, string>} */
   let shortcutsMap = $state.raw({});
+  let toolbarToggleKey = $derived(resolveDrawToolbarToggleLabel(shortcutsMap, platformState));
   let ringVisible = $state(false);
   let pressing = $state(false);
 
@@ -556,7 +557,14 @@
       eyedropperActive = false;
       overToolbar = false;
       overPanel = false;
-      emit([{ type: 'notice', text: t('draw.notice.toolbarHidden', { key: DRAW_TOOLBAR_TOGGLE_KEY }) }]);
+      emit([
+        {
+          type: 'notice',
+          text: toolbarToggleKey
+            ? t('draw.notice.toolbarHidden', { key: toolbarToggleKey })
+            : t('draw.notice.toolbarHiddenNoKey'),
+        },
+      ]);
     } else {
       barTick += 1;
       resetToolbarIdle();
@@ -601,7 +609,26 @@
     }
     const r = engine.keyDown(keyInput(ev));
     if (r.handled || ev.code === 'Tab') ev.preventDefault();
-    emit(r.effects);
+    /** @type {import('../ink/inkEngine.js').InkEffect[]} */
+    const forward = [];
+    for (const fx of r.effects) {
+      if (fx.type === 'toggleStyle') {
+        if (toolbar) handleStyleToggle();
+      } else if (fx.type === 'toggleToolbar') {
+        if (toolbar) toggleToolbarHidden();
+      } else if (fx.type === 'toolChanged') {
+        const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
+        const pId = panelToolIdForDraw(uiId);
+        const savedSize = localStyle.tools[pId]?.size;
+        if (typeof savedSize === 'number') {
+          engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
+          engine.notify();
+        }
+      } else {
+        forward.push(fx);
+      }
+    }
+    emit(forward);
     resetToolbarIdle();
     schedule();
   }
@@ -1073,7 +1100,7 @@
       <button
         type="button"
         class="ink-draw-restore-chip ink-draw-ui"
-        aria-label={`${t('draw.toolbar.show')} (${DRAW_TOOLBAR_TOGGLE_KEY})`}
+        aria-label={toolbarToggleKey ? `${t('draw.toolbar.show')} (${toolbarToggleKey})` : t('draw.toolbar.show')}
         onpointerdown={(e) => e.stopPropagation()}
         onclick={(e) => {
           e.stopPropagation();
@@ -1081,7 +1108,9 @@
         }}
       >
         <span>{t('draw.toolbar.show')}</span>
-        <span class="ink-draw-restore-key ink-mono">{DRAW_TOOLBAR_TOGGLE_KEY}</span>
+        {#if toolbarToggleKey}
+          <span class="ink-draw-restore-key ink-mono">{toolbarToggleKey}</span>
+        {/if}
       </button>
     {/if}
 

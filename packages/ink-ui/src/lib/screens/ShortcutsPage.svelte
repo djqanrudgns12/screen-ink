@@ -1,5 +1,5 @@
 <script>
-  import { slotLabel } from '../models/shortcutLabels.js';
+  import { isF1SharedDrawSlot, slotLabel } from '../models/shortcutLabels.js';
   import { Tabs } from 'bits-ui';
   import { SHORTCUT_GROUPS } from '@screen-ink/client';
   import Banner from '../components/Banner.svelte';
@@ -253,7 +253,7 @@
                 status={disp.dotStatus}
                 sub={isRec ? t('shortcuts.recording.hint') : disp.sub}
                 hoverSub={disp.hoverSub}
-                note={disp.note}
+                note={disp.note || (isF1SharedDrawSlot(row.id) ? t('shortcuts.sharedF1Draw') : undefined)}
                 error={disp.error}
                 warning={disp.warning}
                 suggestions={disp.suggestions}

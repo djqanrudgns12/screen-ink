@@ -246,6 +246,9 @@ test('converts pointer, wheel, and keyboard events into CaptureInput contracts a
   ]) {
     assert.equal(shouldPreventCaptureKey(ev), true, `should prevent ${ev.code}`);
   }
+  assert.equal(shouldPreventCaptureKey({ key: 'v', code: 'KeyV', ctrlKey: true }, { combos: { 'c-pin': 'Ctrl+V' }, platform: 'windows' }), true);
+  assert.equal(shouldPreventCaptureKey({ key: 'b', code: 'KeyB', ctrlKey: true }, { combos: { 'c-pin': 'Ctrl+B' }, platform: 'windows' }), true);
+  assert.equal(shouldPreventCaptureKey({ key: 'v', code: 'KeyV', ctrlKey: true }, { combos: { 'c-pin': 'Ctrl+B' }, platform: 'windows' }), false);
   assert.equal(shouldPreventCaptureKey({ key: 'F12', code: 'F12' }), false);
   assert.equal(shouldPreventCaptureKey({ key: 'r', code: 'KeyR', ctrlKey: true }), false);
 });

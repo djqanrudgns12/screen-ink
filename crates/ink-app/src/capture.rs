@@ -179,7 +179,7 @@ pub enum CaptureInput {
 
 fn normalize_annot_tool(tool: Option<String>) -> Option<String> {
     match tool.as_deref() {
-        Some("rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser") => tool,
+        Some("line" | "rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser") => tool,
         _ => None,
     }
 }
@@ -1034,7 +1034,11 @@ impl InkService {
             // 주석이 없으면 commit = 지금 경로 그대로(finish·pin_rect), 있으면 오버레이에 주석 층을 부탁
             Effect::Copy(rect) => self.commit(CommitAction::Copy, rect),
             Effect::Save { rect, quick } => self.commit(if quick { CommitAction::QuickSave } else { CommitAction::Save }, rect),
-            Effect::Pin(rect) => self.commit(CommitAction::Pin, rect),
+            Effect::Pin(rect) => {
+                if !self.record_picking() {
+                    self.commit(CommitAction::Pin, rect);
+                }
+            }
         }
     }
 
@@ -1882,16 +1886,20 @@ impl InkService {
             self.commit_plain(action, rect);
             return;
         }
+        // 주석 있는 핀 커밋이 이미 진행 중이면 중복 핀 생성 방지
+        if action == CommitAction::Pin && self.cap.annot.pending.as_ref().is_some_and(|p| p.request.session == session && p.request.action == CommitAction::Pin) {
+            return;
+        }
         let expected: BTreeSet<u32> = self.cap.annot.items.iter().filter(|(_, &n)| n > 0).map(|(&m, _)| m).collect();
         self.cap.annot.seq += 1;
         let req = CommitRequest { session, seq: self.cap.annot.seq, action, rect };
         if self.ports.overlay.request_commit(&req) {
             self.cap.annot.pending = Some(PendingCommit { request: req, expected, received: BTreeSet::new(), parts: Vec::new() });
         } else {
-            // 부탁할 길이 없음(미지원 어댑터) — 주석 없이라도 결과는 낸다
+            // 실패 안전: 주석/모자이크가 빠진 원본 이미지를 내보내지 않고 오류를 알린 뒤 캡처를 유지한다.
             self.cap.annot.pending = None;
-            log::warn!("annotation request not delivered; result without annotations");
-            self.commit_plain(action, rect);
+            log::warn!("annotation request not delivered; aborting commit without leaking plain capture");
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.annotCommitError")));
         }
     }
 
@@ -1951,11 +1959,14 @@ impl InkService {
         let (w, h) = (req.rect.w.max(0) as u32, req.rect.h.max(0) as u32);
         let sized = overlay.is_empty() || (meta.w == w && meta.h == h && overlay.len() as u64 == u64::from(w) * u64::from(h) * 4);
         if !sized {
+            // 실패 안전: 층 크기가 어긋나면 모자이크/주석이 빠진 평면 이미지를 내보내지 않고 오류만 알린다.
             log::warn!("annotation layer {}x{} ({} bytes) does not match range {w}x{h}", meta.w, meta.h, overlay.len());
-        } else {
-            let order_key = self.cap.annot.order.get(&mid).copied().unwrap_or(u64::MAX);
-            pending.parts.push(CommitPart { order: order_key, monitor_id: Some(mid), mosaics: meta.mosaics, overlay });
+            self.cap.annot.pending = None;
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.annotCommitError")));
+            return;
         }
+        let order_key = self.cap.annot.order.get(&mid).copied().unwrap_or(u64::MAX);
+        pending.parts.push(CommitPart { order: order_key, monitor_id: Some(mid), mosaics: meta.mosaics, overlay });
         if pending.expected.is_subset(&pending.received) {
             self.finish_pending_commit();
         }

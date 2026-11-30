@@ -22,6 +22,7 @@ export const SLOT_I18N_KEYS = {
   'c-copy': 'shortcuts.slot.cCopy',
   'c-save': 'shortcuts.slot.cSave',
   'c-quick': 'shortcuts.slot.cQuick',
+  'c-pin': 'shortcuts.slot.cPin',
   'c-cancel': 'shortcuts.slot.cCancel',
   'c-last': 'shortcuts.slot.cLast',
   'c-prev': 'shortcuts.slot.cPrev',
@@ -34,6 +35,11 @@ export const SLOT_I18N_KEYS = {
   'd-text': 'shortcuts.slot.dText',
   'd-select': 'shortcuts.slot.dSelect',
   'd-eraser': 'shortcuts.slot.dEraser',
+  'd-line': 'shortcuts.slot.dLine',
+  'd-rect': 'shortcuts.slot.dRect',
+  'd-ellipse': 'shortcuts.slot.dEllipse',
+  'd-arrow': 'shortcuts.slot.dArrow',
+  'd-mosaic': 'shortcuts.slot.dMosaic',
   'd-clear': 'shortcuts.slot.dClear',
   'd-red': 'shortcuts.slot.dRed',
   'd-yellow': 'shortcuts.slot.dYellow',
@@ -41,8 +47,12 @@ export const SLOT_I18N_KEYS = {
   'd-orange': 'shortcuts.slot.dOrange',
   'd-blue': 'shortcuts.slot.dBlue',
   'd-lime': 'shortcuts.slot.dLime',
+  'd-color-white': 'shortcuts.slot.dColorWhite',
+  'd-color-black': 'shortcuts.slot.dColorBlack',
   'd-white': 'shortcuts.slot.dWhite',
   'd-black': 'shortcuts.slot.dBlack',
+  'd-style': 'shortcuts.slot.dStyle',
+  'd-toolbar': 'shortcuts.slot.dToolbar',
   'd-undo': 'shortcuts.slot.dUndo',
   'd-redo': 'shortcuts.slot.dRedo',
   'd-copy': 'shortcuts.slot.dCopy',
@@ -60,6 +70,40 @@ export const SLOT_I18N_KEYS = {
   'd-number': 'shortcuts.slot.dNumber',
   'z-exit': 'shortcuts.slot.zExit',
 };
+
+export const F1_SHARED_DRAW_SLOTS = new Set([
+  'd-line',
+  'd-rect',
+  'd-ellipse',
+  'd-arrow',
+  'd-mosaic',
+  'd-pen',
+  'd-marker',
+  'd-text',
+  'd-eraser',
+  'd-clear',
+  'd-red',
+  'd-yellow',
+  'd-green',
+  'd-orange',
+  'd-blue',
+  'd-lime',
+  'd-color-white',
+  'd-color-black',
+  'd-style',
+  'd-undo',
+  'd-redo',
+  'd-wup',
+  'd-wdown',
+]);
+
+/**
+ * F1 캡처 주석과 Alt+1 판서가 함께 쓰는 슬롯인지 판정한다(Rust `is_f1_shared_draw_slot` 미러).
+ * @param {string} id
+ */
+export function isF1SharedDrawSlot(id) {
+  return F1_SHARED_DRAW_SLOTS.has(id);
+}
 
 /**
  * @param {{ id: string, label: string }} row

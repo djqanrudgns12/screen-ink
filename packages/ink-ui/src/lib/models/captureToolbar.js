@@ -2,7 +2,7 @@
 // 좌표: 사각형·모니터 = 가상 화면 물리 px, 배치 = 그 모니터 오버레이 창의 CSS px.
 
 import { computeTopIslandRect, normalizeRect, placeAnchoredPopover, rectsOverlap } from './popoverPlacement.js';
-import { defaultSlotCombo, formatComboReadable } from './shortcutDisplay.js';
+import { defaultSlotCombo, formatComboReadable, modifierKeyLabel, primaryShortcut } from './shortcutDisplay.js';
 
 /** 범위와 툴바 사이(CSS px) */
 export const TOOLBAR_GAP = 8;
@@ -11,13 +11,13 @@ export const TOOLBAR_EDGE = 8;
 
 /**
  * 단추(왼→오): 닫기·화면에 고정·저장·복사(주황).
- * @type {ReadonlyArray<{ id: string, icon: string, label: string, labelKey: string, slot: string, command: string, primary?: boolean }>}
+ * @type {ReadonlyArray<{ id: string, icon: string, label: string, labelKey: string, slot: string, fixedAlias?: string, command: string, primary?: boolean }>}
  */
 export const TOOLBAR_ACTIONS = Object.freeze([
-  { id: 'cancel', icon: 'close', label: '취소', labelKey: 'capture.action.cancel', slot: 'c-cancel', command: 'cancel' },
-  { id: 'pin', icon: 'pin', label: '화면에 고정', labelKey: 'capture.action.pin', slot: '', command: 'pin' },
+  { id: 'cancel', icon: 'close', label: '취소', labelKey: 'capture.action.cancel', slot: 'c-cancel', fixedAlias: 'Esc', command: 'cancel' },
+  { id: 'pin', icon: 'pin', label: '화면에 고정', labelKey: 'capture.action.pin', slot: 'c-pin', command: 'pin' },
   { id: 'save', icon: 'save', label: '저장', labelKey: 'capture.action.save', slot: 'c-save', command: 'save' },
-  { id: 'copy', icon: 'copy', label: '복사', labelKey: 'capture.action.copy', slot: 'c-copy', command: 'copy', primary: true },
+  { id: 'copy', icon: 'copy', label: '복사', labelKey: 'capture.action.copy', slot: 'c-copy', fixedAlias: 'primaryC', command: 'copy', primary: true },
 ]);
 
 /**
@@ -196,18 +196,29 @@ export function comboMap(rows) {
 // ─────────────── 캡처 주석 도구(R2-UI-TB · R2-ANN) ───────────────
 
 /**
- * 주석 도구 8종(왼→오) + 한 글자 단축키(R·O·A·P·H·M·T·E).
- * @type {ReadonlyArray<{ id: string, icon: string, label: string, labelKey: string, key: string, tool: 'shape' | 'pen' | 'marker' | 'mosaic' | 'text' | 'eraser', shape?: 'rect' | 'ellipse' | 'arrow' }>}
+ * 주석 도구 9종(왼→오): 직선·사각형·타원·화살표·펜·형광펜·모자이크·글자·지우개.
+ * 모든 단축키는 통합 단축키 슬롯(`d-*`)에서 동적으로 읽으며 하드코딩 `key`를 두지 않는다(안 1-B).
+ * @type {ReadonlyArray<{
+ *   id: string,
+ *   icon: string,
+ *   label: string,
+ *   labelKey: string,
+ *   slot: string,
+ *   modKey?: 'Shift' | 'primary' | 'Tab' | 'primaryShift',
+ *   tool: 'shape' | 'pen' | 'marker' | 'mosaic' | 'text' | 'eraser',
+ *   shape?: 'line' | 'rect' | 'ellipse' | 'arrow',
+ * }>}
  */
 export const TOOLBAR_ANNOTATE_TOOLS = Object.freeze([
-  { id: 'rect', icon: 'rect', label: '사각형', labelKey: 'capture.tool.rect', key: 'R', tool: 'shape', shape: 'rect' },
-  { id: 'ellipse', icon: 'ellipse', label: '타원', labelKey: 'capture.tool.ellipse', key: 'O', tool: 'shape', shape: 'ellipse' },
-  { id: 'arrow', icon: 'arrow', label: '화살표', labelKey: 'capture.tool.arrow', key: 'A', tool: 'shape', shape: 'arrow' },
-  { id: 'pen', icon: 'pen', label: '펜', labelKey: 'capture.tool.pen', key: 'P', tool: 'pen' },
-  { id: 'marker', icon: 'marker', label: '형광펜', labelKey: 'capture.tool.marker', key: 'H', tool: 'marker' },
-  { id: 'mosaic', icon: 'mosaic', label: '모자이크', labelKey: 'capture.tool.mosaic', key: 'M', tool: 'mosaic' },
-  { id: 'text', icon: 'text', label: '글자', labelKey: 'capture.tool.text', key: 'T', tool: 'text' },
-  { id: 'eraser', icon: 'eraser', label: '지우개', labelKey: 'capture.tool.eraser', key: 'E', tool: 'eraser' },
+  { id: 'line', icon: 'line', label: '직선', labelKey: 'capture.tool.line', slot: 'd-line', modKey: 'Shift', tool: 'shape', shape: 'line' },
+  { id: 'rect', icon: 'rect', label: '사각형', labelKey: 'capture.tool.rect', slot: 'd-rect', modKey: 'primary', tool: 'shape', shape: 'rect' },
+  { id: 'ellipse', icon: 'ellipse', label: '타원', labelKey: 'capture.tool.ellipse', slot: 'd-ellipse', modKey: 'Tab', tool: 'shape', shape: 'ellipse' },
+  { id: 'arrow', icon: 'arrow', label: '화살표', labelKey: 'capture.tool.arrow', slot: 'd-arrow', modKey: 'primaryShift', tool: 'shape', shape: 'arrow' },
+  { id: 'pen', icon: 'pen', label: '펜', labelKey: 'capture.tool.pen', slot: 'd-pen', tool: 'pen' },
+  { id: 'marker', icon: 'marker', label: '형광펜', labelKey: 'capture.tool.marker', slot: 'd-marker', tool: 'marker' },
+  { id: 'mosaic', icon: 'mosaic', label: '모자이크', labelKey: 'capture.tool.mosaic', slot: 'd-mosaic', tool: 'mosaic' },
+  { id: 'text', icon: 'text', label: '글자', labelKey: 'capture.tool.text', slot: 'd-text', tool: 'text' },
+  { id: 'eraser', icon: 'eraser', label: '지우개', labelKey: 'capture.tool.eraser', slot: 'd-eraser', tool: 'eraser' },
 ]);
 
 /** 색·굵기 패널 토글 단추 메타. */
@@ -216,6 +227,7 @@ export const TOOLBAR_STYLE_TRIGGER = Object.freeze({
   icon: 'slider',
   label: '색·굵기',
   labelKey: 'capture.action.style',
+  slot: 'd-style',
 });
 
 /**
@@ -536,23 +548,41 @@ export function placeToolOptions(bar, barSize, optsSize, viewport, anchorX = nul
 }
 
 /**
- * 툴팁 `"사각형 · R"` 또는 `"복사 · Enter"` / `"저장 · ⌘S"`. 키를 비웠으면 이름만.
- * @param {{ label: string, slot?: string, key?: string }} action
+ * 툴팁 `"사각형 · 2 · Ctrl 드래그"` 또는 `"복사 · Enter · Ctrl C"` / `"화면에 고정 · Ctrl V"`. 키를 비웠으면 이름만.
+ * @param {{ label: string, slot?: string, fixedAlias?: string, modKey?: string, key?: string }} action
  * @param {Record<string, string>} combos
  * @param {'windows' | 'macos'} [platform='windows']
  * @param {string} [labelOverride]
+ * @param {{ dragWord?: string }} [opts]
  * @returns {string}
  */
-export function toolbarTooltip(action, combos, platform = 'windows', labelOverride = '') {
+export function toolbarTooltip(action, combos, platform = 'windows', labelOverride = '', { dragWord = '' } = {}) {
   const label = labelOverride || action.label;
-  let readable = '';
+  if (!label) return '';
+  /** @type {string[]} */
+  const tokens = [];
+  let primaryReadable = '';
   if (action.slot) {
     const combo = Object.prototype.hasOwnProperty.call(combos ?? {}, action.slot)
       ? combos[action.slot]
       : defaultSlotCombo(action.slot, platform);
-    readable = combo ? formatComboReadable(combo, platform) : '';
-  } else if (action.key) {
-    readable = action.key;
+    primaryReadable = combo ? formatComboReadable(combo, platform) : '';
+    if (primaryReadable) tokens.push(primaryReadable);
   }
-  return readable ? `${label} · ${readable}` : label;
+  if (action.fixedAlias) {
+    const aliasReadable =
+      action.fixedAlias === 'primaryC'
+        ? formatComboReadable(primaryShortcut('C', platform), platform)
+        : action.fixedAlias;
+    if (aliasReadable && aliasReadable !== primaryReadable) {
+      tokens.push(aliasReadable);
+    }
+  }
+  if (action.modKey) {
+    const mod = modifierKeyLabel(action.modKey, platform);
+    if (mod) tokens.push(dragWord ? `${mod} ${dragWord}` : mod);
+  } else if (!action.slot && action.key) {
+    tokens.push(action.key);
+  }
+  return tokens.length ? `${label} · ${tokens.join(' · ')}` : label;
 }

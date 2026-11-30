@@ -22,26 +22,27 @@ export const DRAW_TOOLBAR_GAP_PX = 10;
 export const DRAW_TOOLBAR_EDGE_PX = 8;
 
 /**
- * 그리기·칠판 도구 막대 왼쪽 묶음 7종(R2-DRAW-TB):
- * 펜 · 형광펜 · 지우개 · 도형(직선 · 사각형 · 원) · 글자.
+ * 그리기·칠판 도구 막대 왼쪽 묶음 8종(R2-DRAW-TB):
+ * 펜 · 형광펜 · 지우개 · 도형(직선 · 사각형 · 원 · 화살표) · 글자.
  * @type {ReadonlyArray<{
  *   id: string,
  *   icon: string,
  *   labelKey: string,
  *   kind: 'tool' | 'shape',
  *   tool?: 'pen' | 'marker' | 'eraser' | 'text',
- *   shape?: 'line' | 'rect' | 'ellipse',
+ *   shape?: 'line' | 'rect' | 'ellipse' | 'arrow',
  *   slot?: string,
- *   modKey?: 'Shift' | 'primary' | 'Tab',
+ *   modKey?: 'Shift' | 'primary' | 'Tab' | 'primaryShift',
  * }>}
  */
 export const DRAW_TOOLBAR_TOOLS = Object.freeze([
   Object.freeze({ id: 'pen', icon: 'pen', labelKey: 'draw.tool.pen', kind: 'tool', tool: 'pen', slot: 'd-pen' }),
   Object.freeze({ id: 'marker', icon: 'marker', labelKey: 'draw.tool.marker', kind: 'tool', tool: 'marker', slot: 'd-marker' }),
   Object.freeze({ id: 'eraser', icon: 'eraser', labelKey: 'draw.tool.eraser', kind: 'tool', tool: 'eraser', slot: 'd-eraser' }),
-  Object.freeze({ id: 'line', icon: 'line', labelKey: 'draw.tool.line', kind: 'shape', shape: 'line', modKey: 'Shift' }),
-  Object.freeze({ id: 'rect', icon: 'rect', labelKey: 'draw.tool.rect', kind: 'shape', shape: 'rect', modKey: 'primary' }),
-  Object.freeze({ id: 'ellipse', icon: 'ellipse', labelKey: 'draw.tool.ellipse', kind: 'shape', shape: 'ellipse', modKey: 'Tab' }),
+  Object.freeze({ id: 'line', icon: 'line', labelKey: 'draw.tool.line', kind: 'shape', shape: 'line', slot: 'd-line', modKey: 'Shift' }),
+  Object.freeze({ id: 'rect', icon: 'rect', labelKey: 'draw.tool.rect', kind: 'shape', shape: 'rect', slot: 'd-rect', modKey: 'primary' }),
+  Object.freeze({ id: 'ellipse', icon: 'ellipse', labelKey: 'draw.tool.ellipse', kind: 'shape', shape: 'ellipse', slot: 'd-ellipse', modKey: 'Tab' }),
+  Object.freeze({ id: 'arrow', icon: 'arrow', labelKey: 'draw.tool.arrow', kind: 'shape', shape: 'arrow', slot: 'd-arrow', modKey: 'primaryShift' }),
   Object.freeze({ id: 'text', icon: 'text', labelKey: 'draw.tool.text', kind: 'tool', tool: 'text', slot: 'd-text' }),
 ]);
 
@@ -61,7 +62,7 @@ export const DRAW_TOOLBAR_HISTORY = Object.freeze([
  * @returns {string}
  */
 export function activeDrawToolId(tool, shapeTool = null) {
-  if (tool === 'pen' && (shapeTool === 'line' || shapeTool === 'rect' || shapeTool === 'ellipse')) {
+  if (tool === 'pen' && (shapeTool === 'line' || shapeTool === 'rect' || shapeTool === 'ellipse' || shapeTool === 'arrow')) {
     return shapeTool;
   }
   return tool || 'pen';
@@ -70,10 +71,17 @@ export function activeDrawToolId(tool, shapeTool = null) {
 /**
  * 도구 막대 id → `ColorWidthPanel` / `inkSize.getToolSizeSpec`가 쓰는 toolId.
  * @param {string | null | undefined} toolId
- * @returns {'pen' | 'marker' | 'eraser' | 'text' | 'rect' | 'ellipse'}
+ * @returns {'pen' | 'marker' | 'eraser' | 'text' | 'rect' | 'ellipse' | 'arrow'}
  */
 export function panelToolIdForDraw(toolId) {
-  if (toolId === 'marker' || toolId === 'eraser' || toolId === 'text' || toolId === 'rect' || toolId === 'ellipse') {
+  if (
+    toolId === 'marker' ||
+    toolId === 'eraser' ||
+    toolId === 'text' ||
+    toolId === 'rect' ||
+    toolId === 'ellipse' ||
+    toolId === 'arrow'
+  ) {
     return toolId;
   }
   return 'pen';
@@ -188,27 +196,32 @@ export function resolveBoardToggleAction({ mode = 'draw', background = 'frame' }
 }
 
 /**
- * 도구·동작 말풍선 문구(`"펜 · P"`, `"되돌리기 · ⌘Z"`, `"사각형 · ⌘"`).
+ * 도구·동작 말풍선 문구(`"펜 · P"`, `"되돌리기 · ⌘Z"`, `"사각형 · 2 · Ctrl 드래그"`).
  * @param {{ label: string, slot?: string, modKey?: string, key?: string }} item
  * @param {Record<string, string> | null | undefined} combos
  * @param {'windows' | 'macos'} [platform='windows']
+ * @param {{ dragWord?: string }} [opts]
  * @returns {string}
  */
-export function formatDrawTooltip(item, combos, platform = 'windows') {
+export function formatDrawTooltip(item, combos, platform = 'windows', { dragWord = '' } = {}) {
   const label = item?.label ?? '';
   if (!label) return '';
-  let readable = '';
+  /** @type {string[]} */
+  const tokens = [];
   if (item.slot) {
     const map = combos ?? {};
     const raw = Object.prototype.hasOwnProperty.call(map, item.slot) ? map[item.slot] : defaultDrawCombo(item.slot, platform);
     const norm = normalizeCombo(raw, platform);
-    readable = norm ? formatComboReadable(norm, platform) : '';
-  } else if (item.modKey) {
-    readable = modifierKeyLabel(item.modKey, platform);
-  } else if (item.key) {
-    readable = item.key;
+    const cap = norm ? formatComboReadable(norm, platform) : '';
+    if (cap) tokens.push(cap);
   }
-  return readable ? `${label} · ${readable}` : label;
+  if (item.modKey) {
+    const mod = modifierKeyLabel(item.modKey, platform);
+    if (mod) tokens.push(dragWord ? `${mod} ${dragWord}` : mod);
+  } else if (!item.slot && item.key) {
+    tokens.push(item.key);
+  }
+  return tokens.length ? `${label} · ${tokens.join(' · ')}` : label;
 }
 
 /**

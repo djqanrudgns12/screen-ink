@@ -772,7 +772,7 @@ function comboEvent(combo, platform) {
   const k = parts.pop() ?? '';
   const named = /** @type {Record<string, string>} */ ({ Esc: 'Escape', Space: 'Space', Up: 'ArrowUp', Down: 'ArrowDown', '/': 'Slash' });
   return {
-    code: named[k] ?? (/^[A-Z]$/.test(k) ? `Key${k}` : k),
+    code: named[k] ?? (/^[A-Z]$/.test(k) ? `Key${k}` : /^[0-9]$/.test(k) ? `Digit${k}` : k),
     key: k,
     ctrlKey: parts.includes('Ctrl'),
     altKey: parts.includes('Alt') || parts.includes('Option'),
@@ -782,7 +782,7 @@ function comboEvent(combo, platform) {
   };
 }
 
-test('판서_키_29칸_엔진_동작표_윈도우_맥', () => {
+test('판서_키_38칸_엔진_동작표_윈도우_맥', () => {
   /** @type {Record<string, { setup?: (e: InkEngine) => void, check: (e: InkEngine, effects: any[]) => void }>} */
   const table = {
     'd-pen': { setup: (e) => e.setTool('marker'), check: (e) => assert.equal(e.tool, 'pen') },
@@ -790,6 +790,11 @@ test('판서_키_29칸_엔진_동작표_윈도우_맥', () => {
     'd-text': { check: (e) => assert.equal(e.tool, 'text') },
     'd-select': { check: (e) => assert.equal(e.tool, 'select') },
     'd-eraser': { check: (e) => assert.equal(e.tool, 'eraser') },
+    'd-line': { check: (e) => assert.equal(e.shapeTool, 'line') },
+    'd-rect': { check: (e) => assert.equal(e.shapeTool, 'rect') },
+    'd-ellipse': { check: (e) => assert.equal(e.shapeTool, 'ellipse') },
+    'd-arrow': { check: (e) => assert.equal(e.shapeTool, 'arrow') },
+    'd-mosaic': { check: (_e, fx) => assert.deepEqual(fx, []) },
     'd-clear': {
       setup: (e) => drag(e, line(10, 10, 100, 10, 4)),
       check: (e, fx) => {
@@ -803,8 +808,12 @@ test('판서_키_29칸_엔진_동작표_윈도우_맥', () => {
     'd-orange': { check: (e) => assert.equal(e.color, 'O') },
     'd-blue': { check: (e) => assert.equal(e.color, 'B') },
     'd-lime': { check: (e) => assert.equal(e.color, 'L') },
+    'd-color-white': { check: (e) => assert.equal(e.color, 'W') },
+    'd-color-black': { check: (e) => assert.equal(e.color, 'K') },
     'd-white': { check: (e) => assert.equal(e.background, 'white') },
     'd-black': { check: (e) => assert.equal(e.background, 'black') },
+    'd-style': { check: (_e, fx) => assert.deepEqual(fx, [{ type: 'toggleStyle' }]) },
+    'd-toolbar': { check: (_e, fx) => assert.deepEqual(fx, [{ type: 'toggleToolbar' }]) },
     'd-undo': { setup: (e) => drag(e, line(10, 10, 100, 10, 4)), check: (e) => assert.equal(e.items.length, 0) },
     'd-redo': {
       setup: (e) => {
@@ -834,7 +843,7 @@ test('판서_키_29칸_엔진_동작표_윈도우_맥', () => {
     'd-check': { check: (e, fx) => assert.deepEqual([fx, e.undoStack.length], [[], 0]) },
     'd-number': { check: (e, fx) => assert.deepEqual([fx, e.undoStack.length], [[], 0]) },
   };
-  assert.deepEqual(Object.keys(table).sort(), [...DRAW_KEY_IDS].sort(), '29칸 모두');
+  assert.deepEqual(Object.keys(table).sort(), [...DRAW_KEY_IDS].sort(), '38칸 모두');
   for (const platform of /** @type {const} */ (['windows', 'macos'])) {
     for (const id of DRAW_KEY_IDS) {
       const e = engine({ platform });
@@ -983,4 +992,41 @@ test('칠판_PgDn_PgUp_쪽넘기기_독립획_지금쪽만지우기_그리기모
   assert.equal(draw.background, 'black');
   assert.equal(key(draw, 'PageDown').handled, false);
   assert.equal(draw.doc.pages.length, 1);
+});
+
+test('통합_판서_단축키_도형1_4_흰검색ShiftWK_스타일I_툴바V_모자이크5_동작', () => {
+  const e = engine();
+  // 1~4: 도형 토글 및 해제
+  const fxRect = key(e, 'Digit2');
+  assert.equal(e.shapeTool, 'rect');
+  assert.equal(fxRect.handled, true);
+  assert.deepEqual(fxRect.effects, [{ type: 'toolChanged' }]);
+  key(e, 'Digit2');
+  assert.equal(e.shapeTool, null, '같은 도형 키 재입력 시 자유 펜으로 복귀');
+  key(e, 'Digit4');
+  assert.equal(e.shapeTool, 'arrow');
+
+  // repeat 억제
+  const repShape = key(e, 'Digit1', { repeat: true });
+  assert.equal(e.shapeTool, 'arrow', 'NO_REPEAT 칸은 repeat 무시');
+  assert.equal(repShape.effects.length, 0);
+
+  // Shift+W / Shift+K = 펜 색, W / K = 칠판 배경
+  key(e, 'KeyW', { shiftKey: true });
+  assert.equal(e.color, 'W');
+  assert.equal(e.background, 'frame');
+  key(e, 'KeyK', { shiftKey: true });
+  assert.equal(e.color, 'K');
+  assert.equal(e.background, 'frame');
+  key(e, 'KeyW');
+  assert.equal(e.background, 'white');
+
+  // 5(d-mosaic): Alt+1에서는 no-op
+  const mosaic = key(e, 'Digit5');
+  assert.equal(mosaic.handled, true);
+  assert.deepEqual(mosaic.effects, []);
+
+  // I(d-style), V(d-toolbar)
+  assert.deepEqual(key(e, 'KeyI').effects, [{ type: 'toggleStyle' }]);
+  assert.deepEqual(key(e, 'KeyV').effects, [{ type: 'toggleToolbar' }]);
 });

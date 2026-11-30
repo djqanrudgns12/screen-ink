@@ -146,10 +146,53 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     }
   };
 
+  const ACT_CAPTURE_HOVER = 1;
+  const ACT_CAPTURE_CONFIRMED = 2;
+  const ACT_CAPTURE_ANNOT = 4;
+  const ACT_DRAW = 8;
+  const ACT_ZOOM = 16;
+  const ACT_GLOBAL = 31;
+  const CAPTURE_RANGE_IDS = new Set(['c-last', 'c-prev', 'c-next']);
+  const F1_CONFIRMED_ANNOT_DRAW = new Set([
+    'd-line', 'd-rect', 'd-ellipse', 'd-arrow', 'd-mosaic',
+    'd-pen', 'd-marker', 'd-text', 'd-eraser', 'd-style', 'd-undo', 'd-redo', 'd-clear',
+  ]);
+  const F1_ANNOT_ONLY_DRAW = new Set([
+    'd-red', 'd-yellow', 'd-green', 'd-orange', 'd-blue', 'd-lime',
+    'd-color-white', 'd-color-black', 'd-wup', 'd-wdown',
+  ]);
+  const slotMask = (slot) => {
+    if (slot.scope === 'capture') {
+      if (slot.id === 'c-detect' || slot.id === 'c-color') return ACT_CAPTURE_HOVER;
+      if (CAPTURE_RANGE_IDS.has(slot.id)) return ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED;
+      if (slot.id === 'c-pin') return ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT;
+      return ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT;
+    }
+    if (slot.scope === 'draw') {
+      if (F1_CONFIRMED_ANNOT_DRAW.has(slot.id)) return ACT_DRAW | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT;
+      if (F1_ANNOT_ONLY_DRAW.has(slot.id)) return ACT_DRAW | ACT_CAPTURE_ANNOT;
+      return ACT_DRAW;
+    }
+    if (slot.scope === 'zoom') return ACT_ZOOM;
+    return ACT_GLOBAL;
+  };
+  const primaryCopy = isMac ? 'Cmd+C' : 'Ctrl+C';
   const judge = (slot, combo) => {
     if (!combo) return { status: 'off' };
-    const dup = catalog.slots.find((o) => o.id !== slot.id && combos[o.id] === combo && (o.scope === slot.scope || o.scope === 'global' || slot.scope === 'global'));
+    const m = slotMask(slot);
+    const dup = catalog.slots.find((o) => o.id !== slot.id && combos[o.id] === combo && (m & slotMask(o)) !== 0);
     if (dup) return { status: 'conflict', reason: `‘${dup.label}’과 겹쳐요`, owner: '슉쇽' };
+    if (slot.scope !== 'global') {
+      if (combo === primaryCopy && slot.id !== 'c-copy' && (m & (ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT)) !== 0) {
+        return { status: 'conflict', reason: `${primaryCopy}는 늘 복사예요`, owner: '슉쇽' };
+      }
+      if (combo === 'Esc' && slot.id !== 'c-cancel' && slot.id !== 'd-exit' && slot.id !== 'z-exit') {
+        return { status: 'conflict', reason: 'Esc는 늘 닫기·끝내기예요', owner: '슉쇽' };
+      }
+      if (combo === 'Tab' && slot.id !== 'c-detect' && (m & (ACT_CAPTURE_ANNOT | ACT_DRAW)) !== 0) {
+        return { status: 'conflict', reason: 'Tab은 창·원 전환에 쓰여요', owner: '슉쇽' };
+      }
+    }
     if (slot.scope === 'global' && snipasteRunning && SNIPASTE.has(combo)) return { status: 'conflict', reason: 'Snipaste가 먼저 쓰고 있어요', owner: 'Snipaste' };
     if (slot.scope === 'global' && /^[A-Z0-9]$/.test(combo)) return { status: 'conflict', reason: '글자 하나는 전역 키로 쓸 수 없어요' };
     return { status: 'ok' };
@@ -522,10 +565,26 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           return;
         }
       }
+      const matchCombo = (ev, raw) => {
+        if (!ev || ev.type !== 'key' || !raw) return false;
+        const parts = String(raw).split('+').map((p) => p.trim()).filter(Boolean);
+        const keyPart = parts.pop() || '';
+        const needCtrl = parts.some((p) => /^(ctrl|control)$/i.test(p));
+        const needAlt = parts.some((p) => /^(alt|option|opt)$/i.test(p));
+        const needShift = parts.some((p) => /^shift$/i.test(p));
+        const needMeta = parts.some((p) => /^(cmd|command|win|meta|super)$/i.test(p));
+        if (Boolean(ev.ctrl) !== needCtrl || Boolean(ev.alt) !== needAlt || Boolean(ev.shift) !== needShift || Boolean(ev.meta) !== needMeta) return false;
+        const code = ev.code || '';
+        const k = ev.key || '';
+        if (/^[A-Z]$/i.test(keyPart)) return code === `Key${keyPart.toUpperCase()}` || k.toUpperCase() === keyPart.toUpperCase();
+        if (/^[0-9]$/.test(keyPart)) return code === `Digit${keyPart}` || k === keyPart;
+        return code === keyPart || k.toLowerCase() === keyPart.toLowerCase();
+      };
+      const isPinShortcut = s.phase === 'confirmed' && mode.kind === 'region' && matchCombo(input, combos['c-pin']);
       // 캡처 주석(4.9): 주석이 있으면 결과 전에 주석 층을 부탁한다(진짜는 Rust commit → screen-ink://capture-commit)
       const commitAction =
-        input.type === 'command' && ['copy', 'save', 'quickSave', 'pin'].includes(input.name)
-          ? input.name
+        (input.type === 'command' && ['copy', 'save', 'quickSave', 'pin'].includes(input.name)) || isPinShortcut
+          ? (isPinShortcut ? 'pin' : input.name)
           : (input.type === 'key' && input.key === 'Enter') || input.type === 'dblclick'
             ? 'copy'
             : null;
@@ -615,7 +674,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       } else if (input.type === 'key' && input.key === '?') {
         s.help = !s.help;
       }
-      if (input.type === 'command' && input.name === 'pin') {
+      if ((input.type === 'command' && input.name === 'pin') || (s.phase === 'confirmed' && mode.kind === 'region' && matchCombo(input, combos['c-pin']))) {
         const r = s.rect ?? chainAt(s.p)[s.level].r;
         discarded = null;
         rememberCapture(r);

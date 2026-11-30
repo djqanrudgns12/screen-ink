@@ -1,6 +1,7 @@
 // 내 단축키 PDF(시안 4 책상 옆 한 장) 순수 레이아웃 모델 — 두 OS·두 언어 동일 구조, 묶음 비분할 2쪽 넘침 지원
 import defaults from '../../../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import { normalizeLang, normalizeOs, translate } from '../i18n/core.js';
+import { SLOT_I18N_KEYS } from '../models/shortcutLabels.js';
 
 export const PAGE_SIZES = {
   A4: { name: 'A4', width: 841.89, height: 595.28 },
@@ -27,6 +28,16 @@ const DRAW_COLOR_DEFS = [
   { id: 'd-orange', key: 'pdf.color.orange', hex: '#F97316' },
   { id: 'd-blue', key: 'pdf.color.blue', hex: '#2F6FED' },
   { id: 'd-lime', key: 'pdf.color.lime', hex: '#84CC16' },
+  { id: 'd-color-white', key: 'pdf.color.white', hex: '#FFFFFF' },
+  { id: 'd-color-black', key: 'pdf.color.black', hex: '#1A1A1A' },
+];
+
+const DRAW_SHAPE_DEFS = [
+  { id: 'd-line', key: 'draw.tool.line' },
+  { id: 'd-rect', key: 'draw.tool.rect' },
+  { id: 'd-ellipse', key: 'draw.tool.ellipse' },
+  { id: 'd-arrow', key: 'draw.tool.arrow' },
+  { id: 'd-mosaic', key: 'capture.tool.mosaic' },
 ];
 
 const DRAW_LEFT_ORDER = [
@@ -41,6 +52,7 @@ const DRAW_LEFT_ORDER = [
   'd-number',
   'd-white',
   'd-black',
+  'd-style',
 ];
 
 const DRAW_RIGHT_ORDER = [
@@ -56,67 +68,8 @@ const DRAW_RIGHT_ORDER = [
   'd-wdown',
   'd-help',
   'd-exit',
+  'd-toolbar',
 ];
-
-const SLOT_I18N_KEYS = {
-  region: 'shortcuts.slot.region',
-  window: 'shortcuts.slot.window',
-  record: 'shortcuts.slot.record',
-  draw: 'shortcuts.slot.draw',
-  zoom: 'shortcuts.slot.zoom',
-  board: 'shortcuts.slot.board',
-  last: 'shortcuts.slot.last',
-  full: 'shortcuts.slot.full',
-  active: 'shortcuts.slot.active',
-  delay: 'shortcuts.slot.delay',
-  restore: 'shortcuts.slot.restore',
-  pause: 'shortcuts.slot.pause',
-  topmost: 'shortcuts.slot.topmost',
-  pin: 'shortcuts.slot.pin',
-  pinToggle: 'shortcuts.slot.pinToggle',
-  timer: 'shortcuts.slot.timer',
-  'c-detect': 'shortcuts.slot.cDetect',
-  'c-copy': 'shortcuts.slot.cCopy',
-  'c-save': 'shortcuts.slot.cSave',
-  'c-quick': 'shortcuts.slot.cQuick',
-  'c-cancel': 'shortcuts.slot.cCancel',
-  'c-last': 'shortcuts.slot.cLast',
-  'c-prev': 'shortcuts.slot.cPrev',
-  'c-next': 'shortcuts.slot.cNext',
-  'c-full': 'shortcuts.slot.cFull',
-  'c-cursor': 'shortcuts.slot.cCursor',
-  'c-color': 'shortcuts.slot.cColor',
-  'd-pen': 'shortcuts.slot.dPen',
-  'd-marker': 'shortcuts.slot.dMarker',
-  'd-text': 'shortcuts.slot.dText',
-  'd-select': 'shortcuts.slot.dSelect',
-  'd-eraser': 'shortcuts.slot.dEraser',
-  'd-clear': 'shortcuts.slot.dClear',
-  'd-red': 'shortcuts.slot.dRed',
-  'd-yellow': 'shortcuts.slot.dYellow',
-  'd-green': 'shortcuts.slot.dGreen',
-  'd-orange': 'shortcuts.slot.dOrange',
-  'd-blue': 'shortcuts.slot.dBlue',
-  'd-lime': 'shortcuts.slot.dLime',
-  'd-white': 'shortcuts.slot.dWhite',
-  'd-black': 'shortcuts.slot.dBlack',
-  'd-undo': 'shortcuts.slot.dUndo',
-  'd-redo': 'shortcuts.slot.dRedo',
-  'd-copy': 'shortcuts.slot.dCopy',
-  'd-save': 'shortcuts.slot.dSave',
-  'd-restore': 'shortcuts.slot.dRestore',
-  'd-center': 'shortcuts.slot.dCenter',
-  'd-zin': 'shortcuts.slot.dZin',
-  'd-zout': 'shortcuts.slot.dZout',
-  'd-wup': 'shortcuts.slot.dWup',
-  'd-wdown': 'shortcuts.slot.dWdown',
-  'd-help': 'shortcuts.slot.dHelp',
-  'd-exit': 'shortcuts.slot.dExit',
-  'd-spot': 'shortcuts.slot.dSpot',
-  'd-check': 'shortcuts.slot.dCheck',
-  'd-number': 'shortcuts.slot.dNumber',
-  'z-exit': 'shortcuts.slot.zExit',
-};
 
 const MAC_KEY_MAP = {
   ctrl: '⌃',
@@ -268,11 +221,13 @@ function buildShortcutRow(row, lang, osKey) {
 function estimateSectionHeight(sec) {
   const headerH = 18;
   if (sec.kind === 'drawGrid') {
-    const stripH = 34;
+    const colorRows = sec.colors?.length > 6 ? 2 : sec.colors?.length > 0 ? 1 : 0;
+    const stripH = colorRows > 1 ? 56 : colorRows === 1 ? 35 : 0;
+    const shapeH = sec.shapes?.length > 0 ? 31 : 0;
     const maxRows = Math.max(sec.leftRows.length, sec.rightRows.length);
-    return headerH + stripH + maxRows * 15.6 + (sec.extraRows?.length ?? 0) * 15.6 + 6;
+    return headerH + stripH + shapeH + maxRows * 15.6 + (sec.extraRows?.length ?? 0) * 15.6 + 8;
   }
-  return headerH + (sec.rows?.length ?? 0) * 15.6 + 6;
+  return headerH + (sec.rows?.length ?? 0) * 15.6 + 8;
 }
 
 /**
@@ -411,6 +366,18 @@ export function buildShortcutSheetModel({
   }).filter(Boolean);
 
   const usedDrawIds = new Set(DRAW_COLOR_DEFS.map((c) => c.id));
+  const drawShapes = DRAW_SHAPE_DEFS.map((sh) => {
+    const s = byId.get(sh.id);
+    if (!s) return null;
+    usedDrawIds.add(sh.id);
+    return {
+      id: sh.id,
+      label: tr(sh.key),
+      tokens: comboToTokens(s.combo, osKey),
+      modified: isShortcutModified(s, osKey),
+    };
+  }).filter(Boolean);
+
   const drawLeft = DRAW_LEFT_ORDER.map((id) => {
     const s = byId.get(id);
     if (!s) return null;
@@ -434,13 +401,14 @@ export function buildShortcutSheetModel({
   }
 
   const col1Sections = [];
-  if (drawColors.length > 0 || drawLeft.length > 0 || drawRight.length > 0) {
+  if (drawColors.length > 0 || drawShapes.length > 0 || drawLeft.length > 0 || drawRight.length > 0) {
     col1Sections.push({
       id: 'whileDrawing',
       title: tr('pdf.section.whileDrawing'),
       tag: tr('pdf.section.whileDrawingTag'),
       kind: 'drawGrid',
       colors: drawColors,
+      shapes: drawShapes,
       leftRows: drawLeft,
       rightRows: drawRight,
     });
@@ -482,6 +450,7 @@ export function buildShortcutSheetModel({
     ...(zoomExit ? [buildShortcutRow(zoomExit, l, osKey)] : []),
     { label: tr('pdf.row.zoomLevel'), tokens: [wheelTok] },
     { label: tr('pdf.row.scrollBelow'), tokens: [modShift, wheelTok] },
+    { label: tr('pdf.row.zoomClickLock'), tokens: [tr('pdf.key.click')] },
     { label: tr('pdf.row.followCursor'), note: tr('shortcuts.cheat.note.cursorMove') },
     { label: tr('pdf.row.resize'), tokens: [wheelTok] },
     { label: tr('pdf.row.move1px'), tokens: [arrowsTok] },
@@ -635,6 +604,10 @@ export function extractTextFragments(model) {
           for (const c of sec.colors) {
             push(c.name);
             for (const tok of c.tokens) push(tok);
+          }
+          for (const sh of sec.shapes ?? []) {
+            push(sh.label);
+            for (const tok of sh.tokens ?? []) push(tok);
           }
           for (const r of [...sec.leftRows, ...sec.rightRows]) {
             push(r.label);

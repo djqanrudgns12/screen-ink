@@ -113,4 +113,25 @@ test('확대 한 장: 확대 크기는 휠, 키는 그리기·끝내기만 — �
   ]);
   assert.equal(cols[2].rows.some((r) => (r.keys || []).includes('방향키') && r.label !== '방향키·클릭'), false);
   assert.deepEqual(cols[2].rows[0], { label: '아래 앱 스크롤', keys: ['Shift', '휠'] });
+  assert.deepEqual(cols[2].rows.at(-1), { label: '화면 잠금·해제', keys: ['클릭'] });
+});
+
+test('고정 핀(c-pin)과 도형·스타일·툴바(d-*) 단축키를 한 장에 반영한다', () => {
+  const rows = [
+    ...SAMPLE_WIN,
+    { id: 'c-pin', scope: 'capture', group: 'capture-mode', label: '화면에 고정(핀)', combo: 'Ctrl+V' },
+    { id: 'd-line', scope: 'draw', group: 'draw-mode', label: '직선', combo: '1' },
+    { id: 'd-rect', scope: 'draw', group: 'draw-mode', label: '사각형', combo: '2' },
+    { id: 'd-ellipse', scope: 'draw', group: 'draw-mode', label: '원', combo: '3' },
+    { id: 'd-arrow', scope: 'draw', group: 'draw-mode', label: '화살표', combo: '4' },
+    { id: 'd-mosaic', scope: 'draw', group: 'draw-mode', label: '모자이크', combo: '5' },
+    { id: 'd-style', scope: 'draw', group: 'draw-mode', label: '색·굵기', combo: 'I' },
+    { id: 'd-toolbar', scope: 'draw', group: 'draw-mode', label: '툴바', combo: 'V' },
+  ];
+  const cap = buildCheatSheetColumns(rows, { platform: 'windows', mode: 'capture', lang: 'ko' });
+  assert.equal(cap[1].rows.some((r) => r.label === '화면에 고정(핀)' && r.keys?.join('+') === 'Ctrl+V'), true);
+
+  const drawEn = buildCheatSheetColumns(rows, { platform: 'macos', mode: 'draw', lang: 'en' });
+  assert.equal(drawEn[1].rows.some((r) => r.label === 'Line · Rect · Ellipse · Arrow · Mosaic' && r.keys?.join('') === '12345'), true);
+  assert.equal(drawEn[1].rows.some((r) => r.label === 'Color/Size · Hide toolbar' && r.keys?.join('') === 'IV'), true);
 });

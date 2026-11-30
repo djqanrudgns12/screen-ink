@@ -5,6 +5,7 @@
   import { t } from '../i18n/index.svelte.js';
   import { resolveInkColor } from '../ink/canvasRender.js';
   import { isLightColor } from '../models/palette.js';
+  import { computeToolbarTooltipPosition } from '../models/tooltipPosition.js';
   import {
     DRAW_TOOLBAR_BOTTOM_PX,
     DRAW_TOOLBAR_DIM_OPACITY,
@@ -78,8 +79,11 @@
   let styleBtnEl = $state(null);
   let barW = $state(0);
 
-  /** @type {{ text: string, cx: number } | null} */
+  /** @type {{ text: string, anchorEl: HTMLElement } | null} */
   let tip = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let tipEl = $state(null);
+  let tipPos = $state({ left: 0, top: 0, ready: false });
   /** @type {ReturnType<typeof setTimeout> | null} */
   let tipTimer = null;
 
@@ -94,6 +98,28 @@
       tipTimer = null;
     }
     tip = null;
+    tipPos = { left: 0, top: 0, ready: false };
+  }
+
+  function updateTipPosition() {
+    if (!tip || !rootEl || !tipEl || typeof window === 'undefined') return;
+    const buttonRect = tip.anchorEl.getBoundingClientRect();
+    const rawBarRect = rootEl.getBoundingClientRect();
+    const barRect = { left: rawBarRect.left + rootEl.clientLeft, top: rawBarRect.top + rootEl.clientTop };
+    const tipRect = tipEl.getBoundingClientRect();
+    const pos = computeToolbarTooltipPosition({
+      buttonRect,
+      barRect,
+      tipSize: {
+        width: tipRect.width ? Math.ceil(tipRect.width) : tipEl.offsetWidth,
+        height: tipRect.height ? Math.ceil(tipRect.height) : tipEl.offsetHeight,
+      },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      margin: 8,
+      gap: 8,
+      prefer: 'above',
+    });
+    tipPos = { left: pos.left, top: pos.top, ready: true };
   }
 
   /**
@@ -106,10 +132,21 @@
     if (!btn || !text) return;
     tipTimer = setTimeout(() => {
       tipTimer = null;
-      const cx = btn.offsetLeft + btn.offsetWidth / 2;
-      tip = { text, cx };
+      tipPos = { left: 0, top: 0, ready: false };
+      tip = { text, anchorEl: btn };
     }, 350);
   }
+
+  $effect(() => {
+    if (!tip || !tipEl || !rootEl || dimmed || panelOpen) return;
+    void tip.text;
+    void barW;
+    updateTipPosition();
+    if (typeof window === 'undefined') return;
+    const onResize = () => updateTipPosition();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
 
   onDestroy(clearTip);
 
@@ -122,7 +159,7 @@
   let dotColor = $derived(resolveInkColor(color, background));
   let dotLight = $derived(isLightColor(dotColor));
   let isMarker = $derived(activeTool === 'marker');
-  let styleTip = $derived(t('draw.action.style'));
+  let styleTip = $derived(formatDrawTooltip({ label: t('draw.action.style'), slot: 'd-style' }, combos, platform));
   let boardTip = $derived(
     formatDrawTooltip({ label: t(boardAction.labelKey), slot: boardAction.slot }, combos, platform),
   );
@@ -167,7 +204,14 @@
   }}
 >
   {#if tip && !dimmed && !panelOpen}
-    <div class="ink-draw-tip" role="tooltip" style:left={`${tip.cx}px`}>
+    <div
+      bind:this={tipEl}
+      class="ink-draw-tip"
+      role="tooltip"
+      style:left={`${tipPos.left}px`}
+      style:top={`${tipPos.top}px`}
+      style:visibility={tipPos.ready ? 'visible' : 'hidden'}
+    >
       {tip.text}
     </div>
   {/if}
@@ -178,6 +222,7 @@
       { label: t(tool.labelKey), slot: tool.slot, modKey: tool.modKey },
       combos,
       platform,
+      { dragWord: t('pdf.key.drag') },
     )}
     <button
       type="button"
@@ -450,8 +495,9 @@
 
   .ink-draw-tip {
     position: absolute;
-    bottom: calc(100% + 8px);
-    transform: translateX(-50%);
+    left: 0;
+    top: 0;
+    transform: none;
     padding: 4px 8px;
     border-radius: 6px;
     background: var(--dtb-tip-bg);
@@ -460,8 +506,12 @@
     font-weight: 500;
     line-height: 1.25;
     white-space: nowrap;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    overflow: hidden;
+    text-overflow: ellipsis;
     pointer-events: none;
     box-shadow: var(--ink-tip-shadow);
-    z-index: 10;
+    z-index: 20;
   }
 </style>

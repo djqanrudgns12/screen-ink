@@ -32,6 +32,7 @@ import {
 } from './hitTest.js';
 import {
   DRAW_COLOR_KEYS,
+  DRAW_SHAPE_KEYS,
   DRAW_TOOL_KEYS,
   LATER_DRAW_KEYS,
   buildDrawKeymap,
@@ -232,7 +233,24 @@ export const INK_NOTICES = Object.freeze({
 
 const EPS = 1e-9;
 /** 같은 키를 누르고 있어도 한 번만 처리하는 칸. */
-const NO_REPEAT = new Set(['d-clear', 'd-white', 'd-black', 'd-copy', 'd-save', 'd-restore', 'd-center', 'd-help', 'd-exit']);
+const NO_REPEAT = new Set([
+  'd-line',
+  'd-rect',
+  'd-ellipse',
+  'd-arrow',
+  'd-mosaic',
+  'd-style',
+  'd-toolbar',
+  'd-clear',
+  'd-white',
+  'd-black',
+  'd-copy',
+  'd-save',
+  'd-restore',
+  'd-center',
+  'd-help',
+  'd-exit',
+]);
 const MOD_CODES = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
 
 // ─────────────── 문서 · 항목 순수 함수 ───────────────
@@ -1989,6 +2007,11 @@ export class InkEngine {
       this.setTool(tool);
       return [];
     }
+    const shape = /** @type {Record<string, 'line' | 'rect' | 'ellipse' | 'arrow'>} */ (DRAW_SHAPE_KEYS)[id];
+    if (shape) {
+      this.setShapeTool(this.tool === 'pen' && this.shapeTool === shape ? null : shape);
+      return [{ type: 'toolChanged' }];
+    }
     const color = /** @type {Record<string, InkColor>} */ (DRAW_COLOR_KEYS)[id];
     if (color) {
       this.setColor(color);
@@ -1996,6 +2019,12 @@ export class InkEngine {
     }
     if (LATER_DRAW_KEYS.includes(id)) return [];
     switch (id) {
+      case 'd-mosaic':
+        return [];
+      case 'd-style':
+        return [{ type: 'toggleStyle' }];
+      case 'd-toolbar':
+        return [{ type: 'toggleToolbar' }];
       case 'd-clear':
         if (!this.items.length) return [];
         this.selection = [];

@@ -64,16 +64,26 @@ test('여러 모니터·혼합 배율에 걸치면 오른쪽 아래 귀가 있�
   assert.equal(toolbarOwner(null, mons), null);
 });
 
-test('툴팁은 지금 설정된 키와 도구 한 글자 키를 읽기 표기로 만든다', () => {
+test('툴팁은 지금 설정된 통합 슬롯 키·고정 별칭·드래그 힌트를 읽기 표기로 만든다', () => {
   const copy = TOOLBAR_ACTIONS.find((a) => a.id === 'copy');
+  const pin = TOOLBAR_ACTIONS.find((a) => a.id === 'pin');
+  const cancel = TOOLBAR_ACTIONS.find((a) => a.id === 'cancel');
   const save = TOOLBAR_ACTIONS.find((a) => a.id === 'save');
   const rect = TOOLBAR_ANNOTATE_TOOLS.find((t) => t.id === 'rect');
-  assert.equal(toolbarTooltip(copy, comboMap([{ id: 'c-copy', combo: 'Space' }])), '복사 · Space');
+  const pen = TOOLBAR_ANNOTATE_TOOLS.find((t) => t.id === 'pen');
+  assert.equal(toolbarTooltip(copy, comboMap([{ id: 'c-copy', combo: 'Space' }]), 'windows'), '복사 · Space · Ctrl C');
+  assert.equal(toolbarTooltip(copy, { 'c-copy': '' }, 'macos'), '복사 · ⌘C');
+  assert.equal(toolbarTooltip(cancel, {}, 'windows'), '취소 · Esc');
+  assert.equal(toolbarTooltip(cancel, { 'c-cancel': 'Backspace' }, 'windows'), '취소 · Backspace · Esc');
   assert.equal(toolbarTooltip(save, {}, 'windows'), '저장 · Ctrl S', '설정 전 = 확정본 기본값');
   assert.equal(toolbarTooltip(save, {}, 'macos'), '저장 · ⌘S');
-  assert.equal(toolbarTooltip(copy, { 'c-copy': '' }), '복사', '키를 비웠으면 이름만');
-  assert.equal(toolbarTooltip(rect, {}, 'macos'), '사각형 · R');
-  assert.equal(toolbarTooltip(rect, {}, 'macos', 'Rectangle'), 'Rectangle · R');
+  assert.equal(toolbarTooltip(pin, {}, 'windows'), '화면에 고정 · Ctrl V');
+  assert.equal(toolbarTooltip(pin, {}, 'macos'), '화면에 고정 · ⌘V');
+  assert.equal(toolbarTooltip(pin, { 'c-pin': '' }, 'windows'), '화면에 고정', '고정 키를 비웠으면 이름만');
+  assert.equal(toolbarTooltip(rect, {}, 'macos', '', { dragWord: '드래그' }), '사각형 · 2 · ⌘ 드래그');
+  assert.equal(toolbarTooltip(rect, { 'd-rect': 'B' }, 'windows', 'Rectangle', { dragWord: 'Drag' }), 'Rectangle · B · Ctrl Drag');
+  assert.equal(toolbarTooltip(pen, { 'd-pen': 'F' }, 'windows'), '펜 · F');
+  assert.equal(toolbarTooltip(TOOLBAR_STYLE_TRIGGER, {}, 'windows'), '색·굵기 · I');
 });
 
 test('크기 배지 형식과 자리 규칙(범위 왼쪽 위 바깥 → 안쪽)', () => {
@@ -89,16 +99,18 @@ test('크기 배지 형식과 자리 규칙(범위 왼쪽 위 바깥 → 안쪽)
 });
 
 test('툴바 주석도구 토글 및 색·굵기 패널(R2-FIX-11) 단추 위 배치', () => {
-  assert.deepEqual(TOOLBAR_ANNOTATE_TOOLS.map((t) => t.id), ['rect', 'ellipse', 'arrow', 'pen', 'marker', 'mosaic', 'text', 'eraser']);
-  assert.deepEqual(TOOLBAR_ANNOTATE_TOOLS.map((t) => t.key), ['R', 'O', 'A', 'P', 'H', 'M', 'T', 'E']);
+  assert.deepEqual(TOOLBAR_ANNOTATE_TOOLS.map((t) => t.id), ['line', 'rect', 'ellipse', 'arrow', 'pen', 'marker', 'mosaic', 'text', 'eraser']);
+  assert.equal(TOOLBAR_ANNOTATE_TOOLS.every((t) => !('key' in t) && typeof t.slot === 'string' && t.slot.startsWith('d-')), true, '하드코딩 key 제거 · 통합 d-* 슬롯 사용');
   assert.deepEqual(TOOLBAR_HISTORY.map((t) => t.id), ['undo', 'redo']);
   assert.equal(TOOLBAR_STYLE_TRIGGER.id, 'style');
+  assert.equal(TOOLBAR_STYLE_TRIGGER.slot, 'd-style');
 
   assert.equal(toggleAnnotTool(null, 'pen'), 'pen');
   assert.equal(toggleAnnotTool('pen', 'pen'), null);
   assert.equal(toggleAnnotTool('pen', 'mosaic'), 'mosaic');
   assert.equal(toggleAnnotTool('pen', 'zoom'), 'pen');
 
+  assert.equal(annotOptionsKind('line'), 'stroke');
   assert.equal(annotOptionsKind('rect'), 'stroke');
   assert.equal(annotOptionsKind('marker'), 'marker');
   assert.equal(annotOptionsKind('text'), 'text');
@@ -111,7 +123,7 @@ test('툴바 주석도구 토글 및 색·굵기 패널(R2-FIX-11) 단추 위 �
   assert.deepEqual(MOSAIC_BLOCKS.map((b) => b.px), [6, 10, 16]);
 
   const w = estimateToolbarWidth([TOOLBAR_ANNOTATE_TOOLS, [TOOLBAR_STYLE_TRIGGER], TOOLBAR_HISTORY, TOOLBAR_ACTIONS]);
-  assert.equal(w, 15 * 34 + 3 * 9 + 8);
+  assert.equal(w, 16 * 34 + 3 * 9 + 8);
   assert.equal(estimateToolbarWidth([[], [], TOOLBAR_ACTIONS]), 4 * 34 + 8, '빈 묶음은 구분선 없음');
 
   // R2-FIX-11: 고른 도구 단추 위에 붙는 카드 (위 우선, 모자라면 아래)
@@ -145,7 +157,7 @@ test('툴바 주석도구 토글 및 색·굵기 패널(R2-FIX-11) 단추 위 �
 
 test('단추 순서: 취소 · 고정 · 저장 · 복사(주황)', () => {
   assert.deepEqual(TOOLBAR_ACTIONS.map((a) => a.id), ['cancel', 'pin', 'save', 'copy']);
-  assert.equal(toolbarTooltip(TOOLBAR_ACTIONS[1], {}), '화면에 고정', '키 없는 단추는 이름만');
+  assert.equal(toolbarTooltip(TOOLBAR_ACTIONS[1], {}, 'windows'), '화면에 고정 · Ctrl V');
   assert.equal(TOOLBAR_ACTIONS.filter((a) => a.primary).map((a) => a.id).join(), 'copy');
 });
 

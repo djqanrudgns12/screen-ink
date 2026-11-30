@@ -349,6 +349,41 @@ impl SlotDef {
     }
 }
 
+/// 모드 안 단축키의 활성 상태 비트마스크(교차 충돌 판정용).
+pub const ACT_CAPTURE_HOVER: u8 = 1 << 0;
+pub const ACT_CAPTURE_CONFIRMED: u8 = 1 << 1;
+pub const ACT_CAPTURE_ANNOT: u8 = 1 << 2;
+pub const ACT_DRAW: u8 = 1 << 3;
+pub const ACT_ZOOM: u8 = 1 << 4;
+
+/// 칸 id + scope 기준 활성 상태 마스크. 전역 칸은 `0`(별도 전역 규칙으로 판정).
+pub fn slot_activation_mask(slot: &SlotDef) -> u8 {
+    match slot.scope.as_str() {
+        "capture" => match slot.id.as_str() {
+            "c-detect" | "c-color" => ACT_CAPTURE_HOVER,
+            "c-last" | "c-prev" | "c-next" => ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED,
+            "c-pin" => ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT,
+            _ => ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT,
+        },
+        "draw" => match slot.id.as_str() {
+            "d-line" | "d-rect" | "d-ellipse" | "d-arrow" | "d-mosaic" | "d-pen" | "d-marker" | "d-text" | "d-eraser" | "d-style" | "d-undo" | "d-redo" | "d-clear" => {
+                ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT | ACT_DRAW
+            }
+            "d-red" | "d-yellow" | "d-green" | "d-orange" | "d-blue" | "d-lime" | "d-color-white" | "d-color-black" | "d-wup" | "d-wdown" => {
+                ACT_CAPTURE_ANNOT | ACT_DRAW
+            }
+            _ => ACT_DRAW,
+        },
+        "zoom" => ACT_ZOOM,
+        _ => 0,
+    }
+}
+
+/// `d-*` 칸 중 F1 캡처 주석에서도 함께 쓰이는지 여부.
+pub fn is_f1_shared_draw_slot(id: &str) -> bool {
+    catalog().slot(id).is_some_and(|s| s.scope == "draw" && (slot_activation_mask(s) & (ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT)) != 0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum SourceLevel {
@@ -706,6 +741,21 @@ impl Catalog {
             items.push(issue(Level::Warn, &src_rule, tr(lang, "shortcut.rule.macOptionChar")));
         }
 
+        let slot_mask = slot_activation_mask(slot);
+        if !global {
+            let fixed_copy = if p == Platform::Mac { "Cmd+C" } else { "Ctrl+C" };
+            if slot.id != "c-copy" && (slot_mask & (ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT)) != 0 && combo == fixed_copy {
+                let copy_label = self.slot_label("c-copy", lang).unwrap_or_else(|| "Ctrl+C".into());
+                items.push(issue(Level::Block, &src_rule, trf(lang, "shortcut.rule.fixedAlias", &[("name", &copy_label)])));
+            }
+            if !matches!(slot.id.as_str(), "c-cancel" | "d-exit" | "z-exit") && combo == "Esc" {
+                items.push(issue(Level::Block, &src_rule, tr(lang, "shortcut.rule.fixedEsc")));
+            }
+            if slot.id != "c-detect" && (slot_mask & (ACT_CAPTURE_ANNOT | ACT_DRAW)) != 0 && combo == "Tab" {
+                items.push(issue(Level::Block, &src_rule, tr(lang, "shortcut.rule.fixedTab")));
+            }
+        }
+
         for other in &self.slots {
             if other.id == slot.id {
                 continue;
@@ -715,12 +765,15 @@ impl Catalog {
                 continue;
             }
             let other_label = self.slot_label(&other.id, lang).unwrap_or_else(|| other.label.clone());
-            if other.scope == slot.scope {
+            if global && other.is_global() {
                 items.push(issue(Level::Block, &src_table, trf(lang, "shortcut.rule.sameScope", &[("name", &other_label)])));
             } else if global {
                 items.push(issue(Level::Warn, &src_table, trf(lang, "shortcut.rule.globalShadowsMode", &[("name", &other_label)])));
             } else if other.is_global() {
                 items.push(issue(Level::Block, &src_table, trf(lang, "shortcut.rule.shadowedByGlobal", &[("name", &other_label)])));
+            } else if (slot_mask & slot_activation_mask(other)) != 0 {
+                let key = if other.scope == slot.scope { "shortcut.rule.sameScope" } else { "shortcut.rule.sharedScope" };
+                items.push(issue(Level::Block, &src_table, trf(lang, key, &[("name", &other_label)])));
             }
         }
 
@@ -793,15 +846,48 @@ mod tests {
     }
 
     #[test]
-    fn 카탈로그와_기본값이_57칸으로_맞는다() {
+    fn 카탈로그와_기본값이_67칸으로_맞는다() {
         let c = catalog();
-        assert_eq!(c.slots().len(), 57);
+        assert_eq!(c.slots().len(), 67);
         let scopes = |s: &str| c.slots().iter().filter(|x| x.scope == s).count();
-        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (16, 11, 29, 1));
-        assert_eq!(c.defaults(Platform::Win).len(), 57);
-        assert_eq!(c.defaults(Platform::Mac).len(), 56, "맥은 창 항상 위 칸이 없다");
+        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (16, 12, 38, 1));
+        assert_eq!(c.defaults(Platform::Win).len(), 67);
+        assert_eq!(c.defaults(Platform::Mac).len(), 66, "맥은 창 항상 위 칸이 없다");
         assert_eq!(c.default_combo("region", Platform::Win), "F1");
         assert_eq!(c.default_combo("pause", Platform::Win), "Alt+`");
+        assert_eq!(c.default_combo("c-pin", Platform::Win), "Ctrl+V");
+        assert_eq!(c.default_combo("c-pin", Platform::Mac), "Cmd+V");
+        assert_eq!(c.default_combo("d-rect", Platform::Win), "2");
+        assert_eq!(c.default_combo("d-style", Platform::Win), "I");
+        assert_eq!(c.default_combo("d-toolbar", Platform::Win), "V");
+    }
+
+    #[test]
+    fn 활성_상태_교차_충돌과_고정_별칭_검증을_지킨다() {
+        let c = catalog();
+        let mut assigned = c.defaults(Platform::Win);
+        let env = env_default();
+
+        // 1) c-last(R, 확정/탐색) vs d-red(R, 주석 활성 뒤): 상호 배타 → Ok
+        assert_eq!(c.analyze(c.slot("c-last").unwrap(), Platform::Win, "R", &assigned, &env).level, Level::Ok);
+        assert_eq!(c.analyze(c.slot("d-red").unwrap(), Platform::Win, "R", &assigned, &env).level, Level::Ok);
+
+        // 2) F1에서 함께 쓰는 도구(d-pen)와 확정 후 기능(c-pin, c-last, c-save)이 같은 키면 막힘
+        assert_eq!(c.analyze(c.slot("d-pen").unwrap(), Platform::Win, "Ctrl+V", &assigned, &env).level, Level::Block);
+        assert_eq!(c.analyze(c.slot("d-pen").unwrap(), Platform::Win, "R", &assigned, &env).level, Level::Block);
+        assert_eq!(c.analyze(c.slot("d-pen").unwrap(), Platform::Win, "Ctrl+S", &assigned, &env).level, Level::Block);
+        assert_eq!(c.analyze(c.slot("c-pin").unwrap(), Platform::Win, "P", &assigned, &env).level, Level::Block);
+
+        // 3) 고정 별칭(Ctrl+C, Esc, Tab 타원) 충돌 막힘
+        assert_eq!(c.analyze(c.slot("d-pen").unwrap(), Platform::Win, "Ctrl+C", &assigned, &env).level, Level::Block);
+        assert_eq!(c.analyze(c.slot("d-rect").unwrap(), Platform::Win, "Esc", &assigned, &env).level, Level::Block);
+        assert_eq!(c.analyze(c.slot("d-pen").unwrap(), Platform::Win, "Tab", &assigned, &env).level, Level::Block);
+        assert_eq!(c.analyze(c.slot("c-detect").unwrap(), Platform::Win, "Tab", &assigned, &env).level, Level::Ok);
+
+        // 4) 상호 배타인 c-save(Ctrl+S) ↔ d-save(Ctrl+S), c-copy(Space) ↔ d-center(Space) 는 허용
+        assert_eq!(c.analyze(c.slot("d-save").unwrap(), Platform::Win, "Ctrl+S", &assigned, &env).level, Level::Ok);
+        assigned.insert("c-copy".into(), "Space".into());
+        assert_eq!(c.analyze(c.slot("c-copy").unwrap(), Platform::Win, "Space", &assigned, &env).level, Level::Ok);
     }
 
     #[test]
