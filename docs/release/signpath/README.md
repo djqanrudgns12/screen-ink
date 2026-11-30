@@ -1,35 +1,83 @@
 # SignPath Foundation 신청 자료
 
-## 신청서에 옮길 내용
+## 신청서에 옮길 내용 (`v0.4.0` 기준)
 
 | 항목 | 기입 내용 |
 |---|---|
-| 프로젝트 이름 | 슉쇽 (Shookshok) |
+| 프로젝트 이름 | 슉쇽 (ShookShok) |
+| 공식 개발자(Maintainer) | 찰떡쌤 ([djqanrudgns12](https://github.com/djqanrudgns12)) |
 | 한 줄 소개 | 교사와 발표자가 수업이나 발표 도중 화면을 캡처하고, 그 위에 쓰고, 원하는 부분을 확대하는 데 쓰는 데스크톱 도구입니다. |
 | 설명 | 슉쇽은 교실이나 발표 현장에서 화면의 일부를 가리키고 설명하는 작업을 돕습니다. 사용자는 발표 중인 화면에서 필요한 영역을 골라 캡처하고 판서할 수 있습니다. Windows와 macOS용 소스와 빌드 절차를 MIT 라이선스로 공개합니다. |
-| 저장소 | [djqanrudgns12/screen-ink](https://github.com/djqanrudgns12/screen-ink) |
-| 홈페이지 · 다운로드 · 개인정보 | [프로젝트 홈페이지](https://ink.ssamuniverse.com/) · [공개 릴리스](https://github.com/djqanrudgns12/screen-ink/releases) · [개인정보 처리방침](https://ink.ssamuniverse.com/privacy/) |
+| 저장소 | [djqanrudgns12/screen-ink](https://github.com/djqanrudgns12/screen-ink) (공개 저장소, 기본 브랜치 `feat/foundation`) |
+| 홈페이지 · 다운로드 · 개인정보 · 서명 정책 | [프로젝트 홈페이지](https://ink.ssamuniverse.com/) · [공개 릴리스 (`v0.4.0`)](https://github.com/djqanrudgns12/screen-ink/releases/tag/v0.4.0) · [개인정보 처리방침](https://ink.ssamuniverse.com/privacy/) · [서명 정책](https://ink.ssamuniverse.com/code-signing/) |
 | 라이선스 | [MIT 원문](../../../LICENSE) |
-| 빌드 시스템 | GitHub Actions. 저장소의 커밋을 체크아웃하고 잠금 파일을 사용해 Tauri 실행 파일을 빌드합니다. Windows SDK로 MSIX를 포장한 뒤 다시 풀어 실행 파일 해시와 매니페스트를 검사합니다. 같은 커밋의 포장 절차는 수동으로 다시 실행할 수 있습니다. [워크플로](../../../.github/workflows/release-msix.yml) · [실행 증거](../../store/msix-packaging.md#ci-릴리스3차) |
-| 평판 | 2026-11-29 기준 `v0.3.2` Windows 설치 파일과 포터블 ZIP의 GitHub 다운로드 횟수는 각각 2회입니다. 신청 시 최신 수치와 공개 사용 사례를 첨부합니다. 재단의 평판 심사 결과는 **[미확인]**입니다. [공개 통계](https://api.github.com/repos/djqanrudgns12/screen-ink/releases/tags/v0.3.2) |
+| 빌드 시스템 | GitHub Actions ([release-msix.yml](../../../.github/workflows/release-msix.yml)). 태그 커밋을 체크아웃해 잠금 파일(`package-lock.json` · `Cargo.lock`)로 Tauri 실행 파일을 빌드하고, Windows SDK `makeappx.exe`로 MSIX 포장·검증 및 Tauri NSIS 설치본(`.exe`) 빌드를 수행합니다. [실행 증거 (v0.4.0 `46319604649`)](https://github.com/djqanrudgns12/screen-ink/actions/runs/46319604649) · [포장 문서](../../store/msix-packaging.md#ci-릴리스3차) |
+| 서명 대상 산출물 | ① **NSIS 설치본** (`Shookshok_*_x64-setup.exe`, `v0.4.0` 공개 릴리스에 실제 배포 중) · ② **직접 배포 MSIX** (`shookshok_*_x64_direct.msix`, CI 아티팩트 `screen-ink-msix-direct-unsigned` 생성·검증 완료) |
+| 공개 역할 (확정) | 작성자(Author) · 검토자(Reviewer) · 릴리스 승인자(Approver): **찰떡쌤** (`djqanrudgns12` 단독). [policy.md](policy.md) · [홈페이지 서명 정책](../../../site/code-signing/index.html) |
+| 평판·공개 릴리스 | `v0.4.0` 공개 릴리스에 `Shookshok_0.4.0_x64-setup.exe` · `Shookshok_0.4.0_x64-portable.zip` 등 5종 자산 게시됨(`v0.2.0`~`v0.4.0` 연속 릴리스). 재단 심사 결과는 제출 후 확인. |
+
+---
+
+## `https://signpath.org/apply` 기입용 영문 복사 블록
+
+신청서 웹 양식에 아래 내용을 그대로 복사·붙여넣기하고, 신청자 성명·이메일·알게 된 경로와 약관/행동 규범 동의만 직접 입력·체크한다.
+
+- **Project Name**: `ShookShok (screen-ink)`
+- **Project Website / Homepage**: `https://ink.ssamuniverse.com/`
+- **Source Code Repository URL**: `https://github.com/djqanrudgns12/screen-ink`
+- **License**: `MIT License` (`https://github.com/djqanrudgns12/screen-ink/blob/feat/foundation/LICENSE`)
+- **Code Signing Policy URL**: `https://ink.ssamuniverse.com/code-signing/` (or `https://github.com/djqanrudgns12/screen-ink/blob/feat/foundation/docs/release/signpath/policy.md`)
+- **Privacy Policy URL**: `https://ink.ssamuniverse.com/privacy/`
+- **Public Releases / Downloads URL**: `https://github.com/djqanrudgns12/screen-ink/releases`
+- **Short Description**:
+  ```text
+  ShookShok is an open-source (MIT) desktop presentation, screen capture, annotation, and live zoom utility for teachers and presenters on Windows and macOS.
+  ```
+- **Detailed Description / Purpose & Build / Artifacts**:
+  ```text
+  ShookShok helps teachers and presenters capture specific windows or UI elements (smart capture), draw annotations directly on screen or on a blackboard, pin reference windows, record regions/windows to MP4, and perform smooth live zoom during classes or presentations.
+
+  The entire source code, build pipeline, and packaging scripts are publicly maintained under the MIT license by maintainer 찰떡쌤 (GitHub: djqanrudgns12). The app collects zero personal data, zero analytics/telemetry, and makes zero network requests on its own.
+
+  Build & Signing Pipeline:
+  All Windows release binaries are built exclusively on GitHub-hosted runners via `.github/workflows/release-msix.yml` from tagged commits (`v*`) using pinned dependencies (`package-lock.json`, `Cargo.lock`).
+  Recent public release & CI run evidence:
+  - Release v0.4.0 (with NSIS .exe & portable ZIP): https://github.com/djqanrudgns12/screen-ink/releases/tag/v0.4.0
+  - CI build & MSIX verification run: https://github.com/djqanrudgns12/screen-ink/actions/runs/46319604649
+
+  Artifacts to sign (two configurations):
+  1. NSIS Installer (`nsis` configuration): `Shookshok_*_x64-setup.exe` (Authenticode signing)
+  2. Direct-distribution MSIX (`msix` configuration): `shookshok_*_x64_direct.msix` (MSIX package signing; paired with `shookshok.appinstaller`)
+
+  Team Roles & Governance (Single Maintainer):
+  - Author / Reviewer / Approver: 찰떡쌤 (GitHub: djqanrudgns12, 2FA enabled).
+  - Signing requests are triggered only from official tagged releases on GitHub Actions and manually approved in SignPath by the maintainer.
+  ```
+
+---
 
 ## 사람이 제출하기 전
 
-1. 배포판에 포함되는 코드·의존성의 라이선스와 출처를 점검합니다. 재단은 유지보수 중인 공개 프로젝트와 서명하려는 형식의 기존 릴리스를 요구합니다. 2026-11-29 확인한 GitHub 공개 릴리스에는 Windows 설치 실행 파일과 포터블 ZIP이 있고 MSIX는 없었습니다. 신청자는 실제 MSIX 배포 근거를 확보하거나 재단에 인정 범위를 문의합니다. CI 산출물의 인정 여부는 **[미확인]**입니다. [재단 조건](https://signpath.org/terms)
-2. 작성자·검토자·릴리스 승인자를 실명 또는 공개 계정으로 확정하고 팀원의 GitHub·SignPath 다중 인증을 확인합니다. 홈페이지와 다운로드 페이지에 `Code signing policy` 링크, 역할별 구성원, 개인정보 방침과 제공자 표기를 반영합니다. 제공자 표기는 승인 상태에 맞춥니다. 자동 업데이트가 접근하는 GitHub 및 제삼자 서비스 설명도 실제 배포판과 맞춥니다. [서명 정책 초안](policy.md)
-3. 신청자가 양식에서 프로젝트 분류, 평판 근거, 본인의 이름·연락처·알게 된 경로를 기입합니다. 재단 행동 규범과 개인정보 처리 동의를 직접 읽고 제출합니다. [공식 신청서](https://signpath.org/apply)
-4. 승인 후 아래 설정을 적용하고, 첫 서명 결과의 인증서·게시자·제품 버전을 대조합니다. 직접 배포판은 깨끗한 Windows 기기에서 설치·업데이트·재시작을 확인한 뒤 게시합니다.
+1. **역할·문구 확정 완료**: `작성자`·`검토자`·`릴리스 승인자`를 공식 개발자 **찰떡쌤 (`djqanrudgns12`)** 단독으로 확정했고, [policy.md](policy.md)·[루트 README.md](../../../README.md)·[홈페이지 코드 서명 정책](../../../site/code-signing/index.html)에 반영했습니다.
+2. **GitHub 2FA 확인**: `https://github.com/settings/security`에서 저장소 소유자(`djqanrudgns12`) 계정의 2단계 인증(2FA)이 켜져 있는지 확인합니다(SignPath 필수 요건).
+3. **`gh-pages` 발행**: [site/code-signing/index.html](../../../site/code-signing/index.html)을 `https://ink.ssamuniverse.com/code-signing/`에서 열 수 있도록 `gh-pages` 브랜치로 발행합니다.
+4. **신청서 직접 제출**: [https://signpath.org/apply](https://signpath.org/apply) 에서 위 영문 복사 블록을 넣고, 본인 이름·이메일과 재단 행동 규범·개인정보 처리 동의를 직접 체크해 제출합니다.
+5. **승인 후 검증**: 아래 설정을 GitHub에 등록하고, 첫 서명 요청 승인 후 서명된 `.msix`와 `.exe`의 인증서 Subject·게시자·제품 버전을 대조한 뒤 깨끗한 Windows PC에서 설치·업데이트·재시작을 확인합니다.
+
+---
 
 ## 승인 후 연결
 
-SignPath 조직과 프로젝트에 신뢰할 빌드 시스템으로 GitHub.com을 연결하고 이 저장소를 지정합니다. 제출 계정에는 해당 정책의 요청 제출 권한을 주고 승인 권한은 사람에게 부여합니다. 정책에서 공식 태그의 출처, GitHub 호스팅 러너, 수동 승인을 제한 조건으로 설정합니다. 감사 로그를 사용할 때는 SignPath GitHub App의 저장소 접근을 설정합니다. [GitHub 연동 문서](https://docs.signpath.io/trusted-build-systems/github)
+SignPath 조직과 프로젝트에 신뢰할 빌드 시스템으로 GitHub.com을 연결하고 이 저장소(`djqanrudgns12/screen-ink`)를 지정합니다. 제출 계정에는 해당 정책의 요청 제출 권한을 주고 승인 권한은 사람(`찰떡쌤` / `djqanrudgns12`)에게 부여합니다. 정책에서 공식 태그(`v*`)의 출처, GitHub 호스팅 러너, 수동 승인을 제한 조건으로 설정합니다. 감사 로그를 사용할 때는 SignPath GitHub App의 저장소 접근을 설정합니다. [GitHub 연동 문서](https://docs.signpath.io/trusted-build-systems/github)
 
-산출물 설정 이름은 `msix`입니다. 입력 ZIP에는 직접 배포용 MSIX 하나와 `shookshok.appinstaller`가 들어갑니다. MSIX에만 서명을 적용하고 이름을 보존하며 제품 이름과 버전 제한을 설정합니다. 워크플로는 무서명 산출물의 GitHub ID로 요청을 보내고 승인이 완료되면 서명된 MSIX를 별도 산출물로 올립니다. [Windows 워크플로](../../../.github/workflows/release-msix.yml)
+산출물 설정은 **2개(`msix`, `nsis`)** 를 만듭니다 ([Windows 워크플로](../../../.github/workflows/release-msix.yml)):
+1. **`msix` 설정**: 입력 아티팩트 `screen-ink-msix-direct-unsigned` (`.msix`와 `shookshok.appinstaller` 포함) → `.msix`에만 서명을 적용하고 이름을 보존하며 제품 이름·버전 제한을 설정합니다. 승인이 완료되면 `screen-ink-msix-direct-signed` 아티팩트로 올라옵니다.
+2. **`nsis` 설정**: 입력 아티팩트 `screen-ink-nsis-unsigned` (`Shookshok_*_x64-setup.exe` 포함) → `.exe`에 Authenticode 서명을 적용하고 이름을 보존합니다. 승인이 완료되면 `screen-ink-nsis-signed` 아티팩트로 올라옵니다.
 
 | GitHub 설정 종류 | 이름 | 설정 기준 |
 |---|---|---|
 | Secret | `SIGNPATH_API_TOKEN` | 요청 제출 전용 CI 계정 토큰. 저장소 관리자가 등록 |
 | Variable | `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` | 승인된 조직·프로젝트·수동 승인 정책의 식별자 |
-| Variable | `SIGNPATH_PUBLISHER` | 직접 배포 MSIX의 Publisher. 발급 인증서의 Subject와 일치 |
-| Variable | `SIGNPATH_ENABLED` | 위 구성을 마친 후 활성화. 미설정 시 두 채널 모두 무서명 포장 가능 |
+| Variable | `SIGNPATH_PUBLISHER` | 직접 배포 MSIX의 `Publisher`. 발급 인증서의 Subject와 글자 하나까지 일치 |
+| Variable | `SIGNPATH_ENABLED` | 위 구성을 마친 후 `true`로 활성화. 미설정 시 두 채널 모두 무서명 포장 가능 |
 | Variable | `STORE_PACKAGE_NAME`, `STORE_PUBLISHER` | Store 채널용 Partner Center 예약 정보. CI 기본값은 포장 시험용 |

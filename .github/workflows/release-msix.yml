@@ -1,4 +1,4 @@
-# Windows MSIX 릴리스 포장 · SignPath 서명(자리표시) 파이프라인 (D2 · D8 · D9 · D11).
+# Windows MSIX · NSIS 릴리스 포장 · SignPath 서명 파이프라인 (D2 · D8 · D9 · D11).
 # 기존 ci.yml과 분리된 릴리스 전용 워크플로다.
 #
 # SignPath Foundation 활성화 전 준비:
@@ -155,6 +155,7 @@ jobs:
         run: |
           Write-Host "SignPath 서명이 아직 비활성 상태입니다(vars.SIGNPATH_ENABLED != 'true')."
           Write-Host "필요한 비밀값/변수: secrets.SIGNPATH_API_TOKEN, vars.SIGNPATH_ORGANIZATION_ID, vars.SIGNPATH_PROJECT_SLUG, vars.SIGNPATH_SIGNING_POLICY_SLUG, vars.SIGNPATH_PUBLISHER"
+          Write-Host "승인 후 SignPath에서 산출물 설정 'msix'와 'nsis' 두 개를 연결하면 태그 푸시 시 자동 서명됩니다."
 
       - name: 스토어용 MSIX 아티팩트 업로드
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' }}
@@ -162,6 +163,42 @@ jobs:
         with:
           name: screen-ink-msix-store
           path: dist/msix/store/*.msix
+          if-no-files-found: error
+
+      # 주의: tauri build --bundles nsis는 target/release/screen-ink.exe를 인플레이스로 패치하므로
+      # 반드시 위 Store/Direct MSIX 포장이 모두 끝난 뒤에 실행해야 한다.
+      - name: Windows NSIS 설치본 빌드
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        run: npm.cmd run tauri -w @screen-ink/app -- build --bundles nsis
+
+      - name: 직접 배포용 무서명 NSIS 설치본 아티팩트 업로드
+        id: upload-nsis-unsigned
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-nsis-unsigned
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+      - name: SignPath Foundation 코드 서명 요청 (NSIS)
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && github.event_name == 'push' }}
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}'
+          artifact-configuration-slug: 'nsis'
+          github-artifact-id: '${{ steps.upload-nsis-unsigned.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'dist/nsis-signed'
+
+      - name: SignPath 서명 완료 NSIS 설치본 아티팩트 업로드
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && github.event_name == 'push' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-nsis-signed
+          path: dist/nsis-signed/*.exe
           if-no-files-found: error
 
   attach-draft:
@@ -176,6 +213,11 @@ jobs:
           pattern: screen-ink-msix-*
           path: packages
 
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: screen-ink-nsis-*
+          path: packages
+
       - name: Windows 파일을 해당 태그의 릴리스 초안에 첨부
         shell: bash
         env:
@@ -186,10 +228,12 @@ jobs:
           set -euo pipefail
           direct=packages/screen-ink-msix-direct-unsigned
           package_dir="$direct"
+          nsis_dir=packages/screen-ink-nsis-unsigned
           if [[ "$SIGNPATH_ENABLED" == true ]]; then
             package_dir=packages/screen-ink-msix-direct-signed
+            nsis_dir=packages/screen-ink-nsis-signed
           fi
-          files=(packages/screen-ink-msix-store/*.msix "$package_dir"/*.msix "$direct/shookshok.appinstaller")
+          files=(packages/screen-ink-msix-store/*.msix "$package_dir"/*.msix "$direct/shookshok.appinstaller" "$nsis_dir"/*.exe)
           for file in "${files[@]}"; do test -s "$file"; done
 
           if gh release view "$GITHUB_REF_NAME" --json isDraft,assets > release.json; then
