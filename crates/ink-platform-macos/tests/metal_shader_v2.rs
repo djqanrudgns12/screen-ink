@@ -1,3 +1,5 @@
+#![cfg(target_os = "macos")]
+
 use ink_domain::zoom::ViewportF;
 use ink_domain::zoom_filter::{compute_zoom_shader_uniforms, cpu_reference_render_rgba8, FilterMode};
 use ink_platform_macos::metal_magnifier::MetalRenderer;

@@ -101,9 +101,12 @@ pub(crate) fn find_adapter_and_output(hmon: HMONITOR) -> Result<(IDXGIAdapter1, 
                     Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
                     Err(e) => return Err(format!("EnumOutputs({o_idx}): {:#010x}", e.code().0)),
                 };
-                match output.GetDesc() {
-                    Ok(desc) if desc.Monitor == hmon => return Ok((adapter, output, desc)),
-                    _ => {}
+                let Ok(desc) = output.GetDesc() else {
+                    o_idx += 1;
+                    continue;
+                };
+                if desc.Monitor == hmon {
+                    return Ok((adapter, output, desc));
                 }
                 o_idx += 1;
             }

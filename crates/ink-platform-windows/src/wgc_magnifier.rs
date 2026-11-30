@@ -828,10 +828,8 @@ impl WgcPipeline {
 
     fn close(self) {
         let _ = self.item.RemoveClosed(self.closed_token);
-        unsafe {
-            let _ = self.session.Close();
-            let _ = self.pool.Close();
-        }
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
         self.presenter.close();
         drop(self.winrt);
     }
