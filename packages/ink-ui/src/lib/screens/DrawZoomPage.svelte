@@ -80,10 +80,11 @@
   </header>
 
   <div class="ink-page-body ink-scroll">
+    <div class="ink-page-inner">
   <section class="ink-section">
     <SectionLabel title={t('page.draw.section.pen')} />
     <Group>
-      <Row label={t('page.draw.color')}>
+      <Row label={t('page.draw.color')} stackOnNarrow={true}>
         <div role="radiogroup" aria-label={t('page.draw.colorAria')} class="ink-pen-colors">
           {#each PEN_COLOR_META as c (c.key)}
             {@const colorName = t(`capture.color.${c.key}`)}
@@ -103,7 +104,7 @@
           {/each}
         </div>
       </Row>
-      <Row label={t('page.draw.width')} sub={t('page.draw.widthSub')}>
+      <Row label={t('page.draw.width')} sub={t('page.draw.widthSub')} stackOnNarrow={true}>
         <div class="ink-slider-wrap">
           <Slider.Root
             type="single"
@@ -129,7 +130,7 @@
   <section class="ink-section">
     <SectionLabel title={t('page.draw.section.assist')} />
     <Group>
-      <Row label={t('page.draw.smoothing')}>
+      <Row label={t('page.draw.smoothing')} stackOnNarrow={true}>
         <Segmented
           label={t('page.draw.smoothing')}
           value={settings['draw.smoothing'] ?? 'light'}
@@ -157,6 +158,7 @@
       </Row>
       <Row
         label={t('page.draw.shapeApply')}
+        stackOnNarrow={true}
         class={shapeOff ? 'ink-row-sub-item ink-row-off' : 'ink-row-sub-item'}
       >
         <Segmented
@@ -176,21 +178,6 @@
   <section class="ink-section">
     <SectionLabel title={t('page.draw.section.draw')} />
     <Group>
-      <Row label={t('page.draw.startZoom')}>
-        <Segmented
-          label={t('page.draw.startZoom')}
-          mono={true}
-          value={Number(settings['draw.startZoom'] ?? 1.75)}
-          options={[
-            { value: 1.25, label: '1.25' },
-            { value: 1.5, label: '1.5' },
-            { value: 1.75, label: '1.75' },
-            { value: 2, label: '2' },
-            { value: 3, label: '3' },
-          ]}
-          onChange={(v) => setSetting('draw.startZoom', Number(v))}
-        />
-      </Row>
       <Row label={t('page.draw.keep')} sub={t('page.draw.keepSub', { key: restoreKeyLabel })}>
         <Switch
           checked={Boolean(settings['draw.keep'])}
@@ -198,7 +185,7 @@
           onCheckedChange={(v) => setSetting('draw.keep', v)}
         />
       </Row>
-      <Row label={t('page.draw.esc')}>
+      <Row label={t('page.draw.esc')} stackOnNarrow={true}>
         <Segmented
           label={t('page.draw.escAria')}
           value={settings['draw.esc'] ?? 'step'}
@@ -219,6 +206,7 @@
       <Row
         label={t('page.draw.boardPreview')}
         sub={t('page.draw.boardPreviewSub', { shortcut: boardShortcut })}
+        stackOnNarrow={true}
       >
         <div class="ink-board-previews" role="img" aria-label={t('page.draw.boardPreviewAria')}>
           {#each boardPreviews as board (board.id)}
@@ -251,7 +239,23 @@
   <section class="ink-section">
     <SectionLabel title={t('page.draw.section.zoom')} />
     <Group>
-      <Row label={t('page.draw.zoomFollow')}>
+      <Row label={t('page.draw.zoomStartScale')} stackOnNarrow={true}>
+        <Segmented
+          label={t('page.draw.zoomStartScale')}
+          mono={true}
+          value={Number(settings['zoom.startScale'] ?? 1.2)}
+          options={[
+            { value: 1.2, label: '1.2' },
+            { value: 1.5, label: '1.5' },
+            { value: 1.8, label: '1.8' },
+            { value: 2, label: '2' },
+            { value: 2.5, label: '2.5' },
+            { value: 3, label: '3' },
+          ]}
+          onChange={(v) => setSetting('zoom.startScale', Number(v))}
+        />
+      </Row>
+      <Row label={t('page.draw.zoomFollow')} stackOnNarrow={true}>
         <Segmented
           label={t('page.draw.zoomFollow')}
           value={settings['zoom.follow'] ?? 'pointer'}
@@ -270,8 +274,18 @@
           onCheckedChange={(v) => setSetting('zoom.minimap', v)}
         />
       </Row>
+      {#if platform === 'windows'}
+        <Row label={t('page.draw.zoomShareCompat')} sub={t('page.draw.zoomShareCompatSub')}>
+          <Switch
+            checked={Boolean(settings['zoom.shareCompat'])}
+            label={t('page.draw.zoomShareCompat')}
+            onCheckedChange={(v) => setSetting('zoom.shareCompat', v)}
+          />
+        </Row>
+      {/if}
     </Group>
   </section>
+    </div>
   </div>
 </div>
 
@@ -287,7 +301,7 @@
     position: absolute;
     left: 14px;
     top: 8px;
-    bottom: 14px;
+    height: 14px;
     width: 7px;
     border-left: 1.5px solid var(--ink-line-strong);
     border-bottom: 1.5px solid var(--ink-line-strong);
@@ -309,7 +323,7 @@
 
   .ink-page-head {
     flex: none;
-    padding: 18px 60px 10px 26px;
+    padding: 18px var(--ink-win-controls-reserve, 60px) 10px 26px;
   }
 
   .ink-page-title {
@@ -329,6 +343,11 @@
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
     padding: 2px 20px 22px 26px;
+  }
+
+  .ink-page-inner {
+    width: 100%;
+    max-width: 880px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -342,6 +361,8 @@
   .ink-pen-colors {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 6px;
   }
 
@@ -366,13 +387,14 @@
     display: inline-flex;
     align-items: center;
     gap: 10px;
+    max-width: 100%;
   }
 
   :global(.ink-slider) {
     position: relative;
     display: flex;
     align-items: center;
-    width: 150px;
+    width: clamp(104px, 28cqi, 150px);
     height: 18px;
     touch-action: none;
     user-select: none;
@@ -416,7 +438,10 @@
   .ink-board-previews {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 6px;
+    max-width: 100%;
     padding: 4px;
     border-radius: 8px;
     border: 1px dashed var(--ink-line);
@@ -468,5 +493,22 @@
     font-size: 9px;
     font-weight: 600;
     opacity: 0.9;
+  }
+
+  @container settings-win (width < 700px) {
+    .ink-page-head {
+      padding: 14px var(--ink-win-controls-reserve, 60px) 8px 16px;
+    }
+
+    .ink-page-body {
+      padding: 2px 12px 18px 16px;
+    }
+  }
+
+  @container settings-win (height < 520px) {
+    .ink-page-head {
+      padding-top: 12px;
+      padding-bottom: 6px;
+    }
   }
 </style>

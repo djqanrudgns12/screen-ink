@@ -483,4 +483,7 @@ pub struct LiveZoomState {
     pub cursor_css: Option<ink_domain::geometry::LogicalPoint>,
     /// 설정 `zoom.minimap`
     pub show_minimap: bool,
+    /// 화면 고정 여부(좌클릭 고정 / 우클릭 해제)
+    #[serde(default)]
+    pub locked: bool,
 }

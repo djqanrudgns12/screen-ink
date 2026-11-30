@@ -40,5 +40,7 @@
   "icon.warning": "주의",
   "icon.warningTriangle": "경고",
   "icon.window": "창 캡처",
+  "icon.windowMaximize": "창 크게",
+  "icon.windowRestore": "원래 크기로",
   "icon.zoom": "확대"
 }

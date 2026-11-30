@@ -132,13 +132,16 @@
   }
 
   :global(.ink-hmodal-dialog) {
+    container-type: inline-size;
     position: fixed;
     left: 50%;
     top: 50%;
     z-index: 76;
     transform: translate(-50%, -50%);
-    width: min(520px, calc(100vw - 32px));
-    max-height: min(620px, calc(100vh - 32px));
+    width: min(520px, calc(100vw - 28px));
+    width: min(520px, calc(100dvw - 28px));
+    max-height: min(620px, calc(100vh - 28px));
+    max-height: min(620px, calc(100dvh - 28px));
     box-sizing: border-box;
     padding: 22px 24px 18px;
     border-radius: var(--ink-r-modal);
@@ -153,6 +156,7 @@
   }
 
   .ink-hmodal-head {
+    flex: none;
     display: flex;
     align-items: flex-start;
     gap: 12px;

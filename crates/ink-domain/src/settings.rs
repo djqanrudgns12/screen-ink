@@ -77,8 +77,10 @@ fn fields() -> &'static [Field] {
             f("draw.keep", Bool, json!(true)),
             f("draw.esc", Choice(&["step", "exit"]), json!("step")),
             f("draw.rightClickPan", Bool, json!(true)),
+            f("zoom.startScale", NumSet(&[1.2, 1.5, 1.8, 2.0, 2.5, 3.0]), json!(1.2)),
             f("zoom.follow", Choice(&["pointer", "smooth", "instant"]), json!("pointer")),
             f("zoom.minimap", Bool, json!(true)),
+            f("zoom.shareCompat", Bool, json!(false)),
             f("general.theme", Choice(&["system", "light", "dark"]), json!("system")),
             f("general.lang", Choice(&["ko", "en"]), json!("ko")),
             f("general.autostart", Bool, json!(true)),
@@ -511,6 +513,19 @@ mod tests {
         assert!(s.set("draw.shapeApply", &json!("maybe")).is_err());
         assert_eq!(s.set("draw.shapeApply", &json!("auto")), Ok(json!("suggest")));
         assert_eq!(s.str("draw.shapeApply"), "auto");
+    }
+
+    #[test]
+    fn 확대_시작배율과_공유호환_설정을_검증한다() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.get("zoom.startScale"), Some(&json!(1.2)));
+        assert!(!s.bool("zoom.shareCompat"));
+        for valid in [1.2, 1.5, 1.8, 2.0, 2.5, 3.0] {
+            assert!(s.set("zoom.startScale", &json!(valid)).is_ok(), "{valid}");
+        }
+        assert!(s.set("zoom.startScale", &json!(1.3)).is_err());
+        assert_eq!(s.set("zoom.shareCompat", &json!(true)), Ok(json!(false)));
+        assert!(s.bool("zoom.shareCompat"));
     }
 
     #[test]

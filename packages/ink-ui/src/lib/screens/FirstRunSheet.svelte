@@ -288,6 +288,7 @@
         {/if}
       </div>
 
+      <div class="ink-first-body ink-scroll">
       {#if currentId === 'welcome'}
         <div class="ink-first-head">
           <AppIcon size={48} label={t('settings.brand')} />
@@ -680,6 +681,7 @@
           {/if}
         </div>
       {/if}
+      </div>
 
       <div class="ink-first-footer">
         <div class="ink-first-dots" role="group" aria-label={t('onboarding.dialogAria')}>
@@ -752,7 +754,9 @@
     <Dialog.Overlay class="ink-skip-overlay" />
     <Dialog.Content class="ink-skip-dialog" aria-label={t('onboarding.skip.title')}>
       <Dialog.Title class="ink-skip-title">{t('onboarding.skip.title')}</Dialog.Title>
-      <Dialog.Description class="ink-skip-desc">{t('onboarding.skip.desc')}</Dialog.Description>
+      <div class="ink-skip-body ink-scroll">
+        <Dialog.Description class="ink-skip-desc">{t('onboarding.skip.desc')}</Dialog.Description>
+      </div>
       <div class="ink-skip-footer">
         <Dialog.Close class="ink-first-btn ink-first-btn-sec ink-focus">
           {t('onboarding.skip.back')}
@@ -785,7 +789,11 @@
     top: 50%;
     z-index: 71;
     transform: translate(-50%, -50%);
-    width: min(540px, calc(100vw - 32px));
+    width: min(540px, calc(100vw - 28px));
+    width: min(540px, calc(100dvw - 28px));
+    max-height: calc(100vh - 28px);
+    max-height: calc(100dvh - 28px);
+    container-type: inline-size;
     box-sizing: border-box;
     padding: 20px 26px 22px;
     border-radius: var(--ink-r-modal);
@@ -804,6 +812,18 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    flex: none;
+  }
+
+  .ink-first-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding-right: 2px;
   }
 
   .ink-first-step-pill {
@@ -1389,6 +1409,7 @@
     justify-content: space-between;
     gap: 12px;
     padding-top: 2px;
+    flex: none;
   }
 
   .ink-first-dots {
@@ -1490,7 +1511,14 @@
     top: 50%;
     z-index: 81;
     transform: translate(-50%, -50%);
-    width: min(390px, calc(100vw - 32px));
+    width: min(390px, calc(100vw - 28px));
+    width: min(390px, calc(100dvw - 28px));
+    max-height: calc(100vh - 28px);
+    max-height: calc(100dvh - 28px);
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     box-sizing: border-box;
     padding: 20px 22px 18px;
     border-radius: var(--ink-r-window);
@@ -1503,13 +1531,23 @@
 
   :global(.ink-skip-title) {
     margin: 0;
+    flex: none;
     font-size: 16px;
     font-weight: 600;
     color: var(--ink-text);
   }
 
+  .ink-skip-body {
+    margin-top: 8px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
+  }
+
   :global(.ink-skip-desc) {
-    margin: 8px 0 0;
+    margin: 0;
     font-size: 13px;
     line-height: 1.5;
     color: var(--ink-text-2);
@@ -1517,8 +1555,35 @@
 
   .ink-skip-footer {
     margin-top: 16px;
+    flex: none;
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
+  }
+
+  @container (max-width: 460px) {
+    .ink-first-pillars {
+      grid-template-columns: 1fr;
+    }
+
+    .ink-first-head,
+    .ink-first-card-head,
+    .ink-first-notice,
+    .ink-first-keyhelp,
+    .ink-practice-actions,
+    .ink-first-footer {
+      flex-wrap: wrap;
+    }
+
+    .ink-first-row {
+      flex-wrap: wrap;
+      padding-top: 8px;
+      padding-bottom: 8px;
+    }
+
+    .ink-first-actions {
+      margin-left: auto;
+    }
   }
 </style>

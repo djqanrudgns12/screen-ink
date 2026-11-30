@@ -51,6 +51,8 @@ pub enum Role {
     Island,
     /// 트레이 팝오버(메뉴 막대 바로 위 층)
     Popover,
+    /// 녹화 범위 꺾쇠(메뉴 막대 위 층이지만 그림자·키 입력 없음)
+    RecordFrame,
 }
 
 fn window<'a>(ns_window: *mut c_void) -> Option<&'a AnyObject> {
@@ -116,19 +118,60 @@ fn make_panel(w: &AnyObject, key: bool) -> bool {
 /// 패널·층·Space 동작·그림자를 역할에 맞춘다.
 pub fn configure(ns_window: *mut c_void, role: Role) {
     let Some(w) = window(ns_window) else { return };
-    if !make_panel(w, role != Role::Island) {
+    if !make_panel(w, matches!(role, Role::Overlay | Role::Popover)) {
         log::info!("{role:?} stays a normal window (may switch Spaces over full-screen apps)");
     }
     let level = match role {
         Role::Overlay => overlay_level(),
         Role::Island => island_level(),
-        Role::Popover => POPOVER_LEVEL,
+        Role::Popover | Role::RecordFrame => POPOVER_LEVEL,
     };
+    let has_shadow = role == Role::Popover;
     // SAFETY: NSWindow 공개 메서드, 인자 형식은 NSInteger·NSUInteger·BOOL.
     unsafe {
         let _: () = msg_send![w, setLevel: level];
         let _: () = msg_send![w, setCollectionBehavior: ALL_SPACES];
-        let _: () = msg_send![w, setHasShadow: false];
+        let _: () = msg_send![w, setHasShadow: has_shadow];
+    }
+}
+
+/// Class A 창(`ink-settings`, `ink-popover`)에 네이티브 투명 배경·레이어 라운드 클립·네이티브 그림자를 적용한다.
+/// AppKit이 소유한 `contentView` 레이어는 교체하지 않고 속성만 조정한다.
+pub fn configure_native_chrome(ns_window: *mut c_void, corner_radius: f64) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let Some(w) = window(ns_window) else { return };
+    // SAFETY: AppKit NSWindow·NSColor·NSView·CALayer 공개 메서드(메인 스레드).
+    unsafe {
+        let clear: *mut AnyObject = msg_send![objc2::class!(NSColor), clearColor];
+        let _: () = msg_send![w, setOpaque: false];
+        if !clear.is_null() {
+            let _: () = msg_send![w, setBackgroundColor: clear];
+        }
+        let _: () = msg_send![w, setHasShadow: true];
+        let cv: *mut AnyObject = msg_send![w, contentView];
+        if !cv.is_null() {
+            let _: () = msg_send![cv, setWantsLayer: true];
+            let layer: *mut AnyObject = msg_send![cv, layer];
+            if !layer.is_null() {
+                let _: () = msg_send![layer, setCornerRadius: corner_radius];
+                let _: () = msg_send![layer, setMasksToBounds: true];
+            }
+        }
+        let _: () = msg_send![w, invalidateShadow];
+    }
+}
+
+/// 크기·배율·테두리 반경이 바뀐 뒤 네이티브 창 그림자 윤곽을 다시 계산한다.
+pub fn invalidate_shadow(ns_window: *mut c_void) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let Some(w) = window(ns_window) else { return };
+    // SAFETY: NSWindow 공개 메서드(메인 스레드).
+    unsafe {
+        let _: () = msg_send![w, invalidateShadow];
     }
 }
 

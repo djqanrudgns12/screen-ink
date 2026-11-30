@@ -13,6 +13,7 @@ use ink_domain::settings::{self, ExcludedApp, LoadError, Settings};
 use ink_domain::shortcuts::{canonicalize, catalog, spoken_for, to_accelerator, Analysis, Environment, Level, Platform, SlotDef};
 use ink_domain::snapshot::{filter_windows, CaptureKind, Snapshot};
 use ink_domain::timing::{self, EntryTiming, Stats};
+use ink_domain::window_layout::{self, SettingsWindowLayout, WindowSection};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
@@ -141,6 +142,14 @@ pub(crate) struct PendingEntry {
     pub(crate) all_ready_ms: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowLayoutSave {
+    Saved,
+    Unchanged,
+    Readonly,
+    Failed,
+}
+
 pub struct InkService {
     pub(crate) ports: Ports,
     pub(crate) platform: Platform,
@@ -187,6 +196,9 @@ pub struct InkService {
     pub(crate) microphone: Option<crate::state::MicStatus>,
     /// 손쉬운 사용 칩을 이번 실행에 보였음(캡처 모드 섬에 한 번만)
     pub(crate) ax_chip_shown: bool,
+    /// 설정 창 배치(`sections["window"]`) — 일반 설정·undo·내보내기와 독립
+    pub(crate) window_layout: WindowSection,
+    pub(crate) persisted_window_layout: Option<SettingsWindowLayout>,
 }
 
 /// 권한 단추 동작(M10) — 플러그인이 받아 요청 + 설정 칸 열기를 한다.
@@ -273,6 +285,7 @@ impl InkService {
             .and_then(|f| f.pointer("/sections/history/data"))
             .and_then(|v| serde_json::from_value::<ink_domain::history::History>(v.clone()).ok())
             .unwrap_or_default();
+        let window_layout = window_layout::parse_window_section(loaded.file.as_ref());
         let mut notices: Vec<StartupNotice> = loaded.notice.into_iter().map(StartupNotice::KeyOrText).collect();
         let mut readonly = ports.store.location().read_only;
         let mut first_run = false;
@@ -305,6 +318,7 @@ impl InkService {
         if readonly && ports.store.location().read_only {
             notices.push(StartupNotice::ReadOnlyDir);
         }
+        let persisted_window_layout = if readonly { None } else { window_layout.settings.clone() };
         let mut svc = InkService {
             ports,
             platform,
@@ -337,6 +351,8 @@ impl InkService {
             permissions: None,
             microphone: None,
             ax_chip_shown: false,
+            window_layout,
+            persisted_window_layout,
         };
         svc.refresh_environment();
         svc.prepare_overlays();
@@ -356,6 +372,44 @@ impl InkService {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// 마지막으로 기억한 설정 창(`ink-settings`) 배치.
+    pub fn settings_window_layout(&self) -> Option<SettingsWindowLayout> {
+        self.window_layout.settings.clone()
+    }
+
+    /// 설정 창 배치를 독립 섹션(`sections["window"]`)에 기록한다.
+    /// undo·`InkState` 브로드캐스트·`settings` 리비전·단축키 재등록을 일으키지 않으며 `readonly`일 때는 디스크에 쓰지 않는다.
+    /// 디스크 쓰기가 일시 실패하면 `persisted_window_layout`을 갱신하지 않아 다음 호출에서 재시도한다.
+    pub fn save_settings_window_layout(&mut self, layout: SettingsWindowLayout) -> WindowLayoutSave {
+        if self.readonly {
+            if self.window_layout.settings.as_ref() == Some(&layout) {
+                return WindowLayoutSave::Unchanged;
+            }
+            self.window_layout.version = window_layout::WINDOW_LAYOUT_VERSION;
+            self.window_layout.settings = Some(layout);
+            return WindowLayoutSave::Readonly;
+        }
+        if self.persisted_window_layout.as_ref() == Some(&layout) {
+            return WindowLayoutSave::Unchanged;
+        }
+        self.window_layout.version = window_layout::WINDOW_LAYOUT_VERSION;
+        self.window_layout.settings = Some(layout.clone());
+        match serde_json::to_value(&self.window_layout) {
+            Ok(val) => {
+                if let Err(e) = self.ports.store.save_section("window", &val) {
+                    log::warn!("settings window layout save skipped: {}", e.message(self.lang()));
+                    return WindowLayoutSave::Failed;
+                }
+                self.persisted_window_layout = Some(layout);
+                WindowLayoutSave::Saved
+            }
+            Err(e) => {
+                log::warn!("settings window layout serialize failed: {e}");
+                WindowLayoutSave::Failed
+            }
+        }
     }
 
     pub fn is_first_run(&self) -> bool {

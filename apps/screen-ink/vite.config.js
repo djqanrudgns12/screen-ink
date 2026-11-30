@@ -6,6 +6,11 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [tailwindcss(), svelte()],
   clearScreen: false,
-  server: { port: 1420, strictPort: true, fs: { allow: ['../..'] } },
+  server: {
+    port: 1420,
+    strictPort: true,
+    fs: { allow: ['../..'] },
+    watch: { ignored: ['**/src-tauri/**', '**/target/**', '**/dist/**'] },
+  },
   build: { target: 'es2022', outDir: 'dist', emptyOutDir: true },
 });

@@ -84,7 +84,12 @@ test('업데이트·도형 방식·바뀐 설정 줄 이름을 찾고 숨은 ann
   assert.equal(elem[0]?.title, '세부 영역까지 찾기');
 
   const zoomInit = searchSettings('처음 확대 크기', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(zoomInit[0]?.id, 'draw.startZoom');
+  assert.equal(zoomInit[0]?.id, 'zoom.startScale');
+
+  const winShare = searchSettings('화면 공유 호환', { platform: 'windows', lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(winShare[0]?.id, 'zoom.shareCompat');
+  const macShare = searchSettings('화면 공유 호환', { platform: 'macos', lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(macShare.some((r) => r.id === 'zoom.shareCompat'), false);
 
   const hiddenFont = searchSettings('annotate.font', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(hiddenFont.some((r) => r.id === 'annotate.font'), false);

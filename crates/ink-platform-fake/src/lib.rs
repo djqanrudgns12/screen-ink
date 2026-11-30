@@ -550,8 +550,21 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.start(monitor, source, scale)
     }
 
+    fn start_frame(&mut self, monitor: PhysRect, frame: ink_app::MagnifierFrame) -> Result<(), String> {
+        self.1.push("magnifier.start");
+        self.0.start_frame(monitor, frame)
+    }
+
     fn update(&mut self, source: PhysRect, scale: f64) -> Result<(), String> {
         self.0.update(source, scale)
+    }
+
+    fn update_frame(&mut self, frame: ink_app::MagnifierFrame) -> Result<(), String> {
+        self.0.update_frame(frame)
+    }
+
+    fn set_share_compat(&mut self, compat: bool) {
+        self.0.set_share_compat(compat);
     }
 
     fn stop(&mut self) {
@@ -562,6 +575,10 @@ impl ink_app::Magnifier for TracedMagnifier {
     fn wait_hidden(&mut self) {
         self.1.push("magnifier.wait_hidden");
         self.0.wait_hidden();
+    }
+
+    fn original_frame(&self) -> Option<Frame> {
+        self.0.original_frame()
     }
 }
 
@@ -826,6 +843,8 @@ impl ink_app::Recorder for FakeRecorder {
 pub struct MagnifierLog {
     /// 지금 띄운 돋보기(모니터, 원본, 배율)
     pub running: Option<(PhysRect, PhysRect, f64)>,
+    pub last_frame: Option<ink_app::MagnifierFrame>,
+    pub share_compat: bool,
     pub starts: usize,
     pub stops: usize,
     /// 원본·배율 갱신(틱·휠)
@@ -857,6 +876,12 @@ impl ink_app::Magnifier for FakeMagnifier {
         Ok(())
     }
 
+    fn start_frame(&mut self, monitor: PhysRect, frame: ink_app::MagnifierFrame) -> Result<(), String> {
+        self.start(monitor, frame.source, frame.viewport.scale)?;
+        self.0.lock().unwrap().last_frame = Some(frame);
+        Ok(())
+    }
+
     fn update(&mut self, source: PhysRect, scale: f64) -> Result<(), String> {
         let mut m = self.0.lock().unwrap();
         if m.fail_update || m.running.is_none() {
@@ -871,11 +896,22 @@ impl ink_app::Magnifier for FakeMagnifier {
         Ok(())
     }
 
+    fn update_frame(&mut self, frame: ink_app::MagnifierFrame) -> Result<(), String> {
+        self.update(frame.source, frame.viewport.scale)?;
+        self.0.lock().unwrap().last_frame = Some(frame);
+        Ok(())
+    }
+
+    fn set_share_compat(&mut self, compat: bool) {
+        self.0.lock().unwrap().share_compat = compat;
+    }
+
     fn stop(&mut self) {
         let mut m = self.0.lock().unwrap();
         if m.running.take().is_some() {
             m.stops += 1;
         }
+        m.last_frame = None;
     }
 
     fn wait_hidden(&mut self) {

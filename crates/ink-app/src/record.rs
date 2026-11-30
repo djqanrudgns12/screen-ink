@@ -22,6 +22,8 @@ pub const STATUS_EVERY_MS: u64 = 1000;
 const FIRST_HINT_MS: u64 = 2000;
 /// 공간 부족·마이크 안내를 보이는 동안 녹화 섬으로 덮지 않는다.
 const NOTICE_MS: u64 = 3000;
+/// 잠금·절전 중 자동 중지된 녹화의 사유 섬을 풀림·재개 시 다시 띄울 때의 표시 시간(ms).
+const RESUME_REASON_ISLAND_MS: u32 = 4000;
 
 /// 자동 중지 이유.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub struct RecordState {
     pub(crate) delay: Option<crate::quick::Delay>,
     /// 카운트다운 동안만 잡은 Esc(가속기) — 끝나면 놓는다
     pub(crate) delay_esc: Option<String>,
+    /// 잠금·절전 중 자동 중지된 사유 섬을 풀림·재개 시 다시 보이기 위해 보관한다(W47-B).
+    pub(crate) pending_resume_island: Option<IslandEvent>,
     /// F2 고르기 중 커서 아래 창(준비해 둔 창 캡처)
     pub(crate) hovered: Option<u64>,
     pub(crate) hovered_monitor: Option<u32>,
@@ -98,6 +102,7 @@ impl Default for RecordState {
             mic_notice_done: false,
             delay: None,
             delay_esc: None,
+            pending_resume_island: None,
             hovered: None,
             hovered_monitor: None,
         }
@@ -228,6 +233,7 @@ impl InkService {
             return;
         }
         self.clear_discarded_capture();
+        self.rec.pending_resume_island = None;
         let fps = self.settings.get("record.fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
         let r = target.rect();
         let (w, h) = recording::even_size(r.w.max(0) as u32, r.h.max(0) as u32);
@@ -392,10 +398,17 @@ impl InkService {
         let temp = self.rec.temp.take();
         self.reset_recording();
         // 까닭 글은 미리 만들어 둔다(닫힘이 self를 빌린 채로 남지 않게)
+        let defer_on_resume = matches!(why, Some(StopReason::Lock | StopReason::Suspend));
         let why_text = why.map(|r| self.t(r.key()));
         let with_why = move |tail: String| match &why_text {
             Some(w) => format!("{w} · {tail}"),
             None => tail,
+        };
+        let emit_stop = |svc: &mut Self, ev: IslandEvent| {
+            if defer_on_resume {
+                svc.rec.pending_resume_island = Some(ev.clone().duration_ms(RESUME_REASON_ISLAND_MS));
+            }
+            svc.island(ev);
         };
         let stats = match (result, temp) {
             (Ok(stats), Some(temp)) => (stats, temp),
@@ -403,7 +416,7 @@ impl InkService {
                 if let Err(e) = r {
                     log::warn!("recording finalize failed: {e}");
                 }
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.finalizeError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
+                emit_stop(self, IslandEvent::new(IslandKind::Problem, self.t("island.record.finalizeError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
                 return;
             }
         };
@@ -418,11 +431,11 @@ impl InkService {
                 let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
                 ev.value = Some(format!("{} · {}", recording::clock_label(stats.elapsed_ms), recording::size_label(stats.bytes)));
                 ev.detail = Some(with_why(f.name));
-                self.island(ev);
+                emit_stop(self, ev);
             }
             Err(e) => {
                 log::warn!("recording move failed: {e}");
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.moveError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
+                emit_stop(self, IslandEvent::new(IslandKind::Problem, self.t("island.record.moveError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
             }
         }
     }
@@ -479,6 +492,14 @@ impl InkService {
 
     /// 잠금·절전·녹화하던 모니터가 사라짐 → 자동 중지·저장(05 §8, 02 §7).
     pub(crate) fn record_on_system_event(&mut self, ev: SystemEvent) {
+        if matches!(ev, SystemEvent::Unlock | SystemEvent::Resume) {
+            if let Some(island) = self.rec.pending_resume_island.take() {
+                if self.mode == Mode::Idle && !self.recording_active() {
+                    self.island(island);
+                }
+            }
+            return;
+        }
         if !self.recording_active() {
             return;
         }

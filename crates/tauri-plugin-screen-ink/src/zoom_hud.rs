@@ -37,7 +37,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             .build()?;
         // 클릭·휠은 아래 앱으로(실시간 확대 중에도 원본 앱을 그대로 쓴다)
         let _ = w.set_ignore_cursor_events(true);
-        let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        crate::chrome::apply_class_b(&w, true);
         // 웹뷰 표시 상태를 한 번 켜 두고 창만 숨긴다(오버레이와 같은 방식 — 보일 때 렌더러가 이미 돌고 있게).
         // 내용이 투명하고 클릭이 통과하므로 이 순간에도 화면에는 아무것도 보이지 않는다.
         let _ = w.show();
@@ -62,7 +62,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             .visible(false)
             .build()?;
         let _ = w.set_ignore_cursor_events(true);
-        let _ = w.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        crate::chrome::apply_class_b(&w, true);
         if let Ok(ns) = w.ns_window() {
             ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Overlay);
         }
@@ -96,10 +96,11 @@ pub fn magnifier<R: Runtime>(app: &AppHandle<R>) -> Box<dyn ink_app::Magnifier> 
 mod win {
     use super::LABEL;
     use crate::{Ink, ISLAND, POPOVER};
-    use ink_app::Magnifier;
+    use ink_app::{Frame, Magnifier, MagnifierFrame, ZoomInput};
     use ink_domain::geometry::PhysRect;
     use ink_platform_windows::events::set_window_shown;
-    use ink_platform_windows::magnifier::WinMagnifier;
+    use ink_platform_windows::magnifier::ZoomHookEvent;
+    use ink_platform_windows::wgc_magnifier::WinZoomMagnifier;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -110,7 +111,7 @@ mod win {
 
     pub struct HudMagnifier<R: Runtime> {
         app: AppHandle<R>,
-        inner: WinMagnifier,
+        inner: WinZoomMagnifier,
         /// 틱 세대 — 바뀌면 이전 틱 스레드는 스스로 끝난다
         gen: Arc<AtomicU64>,
     }
@@ -119,15 +120,30 @@ mod win {
         pub fn new(app: &AppHandle<R>) -> Self {
             let h = app.clone();
             // 훅 스레드: 잠금 없이 메인 스레드 대기열로만 넘긴다(돋보기를 멈출 때 그 스레드를 기다리므로)
-            let mut inner = WinMagnifier::new(move |dy| {
+            let mut inner = WinZoomMagnifier::new(move |ev| {
+                let input = match ev {
+                    ZoomHookEvent::Wheel { dy, session, cursor } => ZoomInput::Wheel {
+                        dy,
+                        session: Some(session),
+                        cursor: Some(cursor),
+                    },
+                    ZoomHookEvent::Lock { session, cursor } => ZoomInput::Lock {
+                        session: Some(session),
+                        cursor: Some(cursor),
+                    },
+                    ZoomHookEvent::Unlock { session, cursor } => ZoomInput::Unlock {
+                        session: Some(session),
+                        cursor: Some(cursor),
+                    },
+                };
                 let h2 = h.clone();
                 let _ = h.run_on_main_thread(move || {
                     if let Some(ink) = h2.try_state::<Ink>() {
-                        ink.lock().zoom_input(ink_app::ZoomInput::Wheel { dy });
+                        ink.lock().zoom_input(input);
                     }
                 });
             });
-            // 첫 WC_MAGNIFIER 생성 ≈ 0.9 s(REPORT §3) — 앱 시작 때 숨겨서 미리 만든다(기다리지 않음)
+            // 첫 WC_MAGNIFIER 생성 ≈ 0.9 s(REPORT §3) — 폴백 경로를 위해 숨겨서 미리 만든다
             inner.prewarm();
             HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)) }
         }
@@ -180,6 +196,7 @@ mod win {
 
         fn show_hud(&self, monitor: PhysRect) {
             let Some(w) = self.app.get_webview_window(LABEL) else { return };
+            crate::chrome::apply_class_b(&w, true);
             // 위치 먼저(그 모니터 배율을 받게) → 크기
             let _ = w.set_position(PhysicalPosition::new(monitor.x, monitor.y));
             let _ = w.set_size(PhysicalSize::new(monitor.w.max(1) as u32, monitor.h.max(1) as u32));
@@ -197,6 +214,10 @@ mod win {
     }
 
     impl<R: Runtime> Magnifier for HudMagnifier<R> {
+        fn set_share_compat(&mut self, compat: bool) {
+            self.inner.set_share_compat(compat);
+        }
+
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
             let exclude: Vec<isize> = [LABEL, ISLAND, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
             self.inner.set_exclude(exclude);
@@ -206,14 +227,35 @@ mod win {
             Ok(())
         }
 
+        fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
+            let exclude: Vec<isize> = [LABEL, ISLAND, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
+            self.inner.set_exclude(exclude);
+            self.inner.start_frame(monitor, frame)?;
+            self.show_hud(monitor);
+            self.spawn_ticks();
+            Ok(())
+        }
+
         fn update(&mut self, source: PhysRect, scale: f64) -> Result<(), String> {
             self.inner.update(source, scale)
+        }
+
+        fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.inner.update_frame(frame)
         }
 
         fn stop(&mut self) {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.inner.stop();
             self.hide_hud();
+        }
+
+        fn wait_hidden(&mut self) {
+            self.inner.wait_hidden();
+        }
+
+        fn original_frame(&self) -> Option<Frame> {
+            self.inner.original_frame()
         }
     }
 }
@@ -224,7 +266,7 @@ mod win {
 mod mac {
     use super::LABEL;
     use crate::Ink;
-    use ink_app::Magnifier;
+    use ink_app::{Frame, Magnifier, MagnifierFrame};
     use ink_domain::geometry::PhysRect;
     use ink_platform_macos::magnifier::MacMagnifier;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -324,8 +366,19 @@ mod mac {
             Ok(())
         }
 
+        fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
+            self.inner.start_frame(monitor, frame)?;
+            self.show_hud(monitor);
+            self.spawn_ticks();
+            Ok(())
+        }
+
         fn update(&mut self, source: PhysRect, scale: f64) -> Result<(), String> {
             self.inner.update(source, scale)
+        }
+
+        fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.inner.update_frame(frame)
         }
 
         fn stop(&mut self) {
@@ -336,6 +389,10 @@ mod mac {
 
         fn wait_hidden(&mut self) {
             self.inner.wait_hidden();
+        }
+
+        fn original_frame(&self) -> Option<Frame> {
+            self.inner.original_frame()
         }
     }
 }

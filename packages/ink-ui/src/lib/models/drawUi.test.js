@@ -19,6 +19,7 @@ import {
   formatBoardIslandMeta,
   formatBoardIslandText,
   getDrawPaletteSwatches,
+  isDrawCanvasReady,
   isDrawIslandVariant,
   isPointerLeavingViewport,
   normalizeMinimapViewport,
@@ -29,6 +30,7 @@ import {
   shouldAvoidIsland,
   shouldClearAvoidOnOverlayLeave,
   shouldClearLocalAvoidOnIslandEvent,
+  shouldEmitDrawFirstPaint,
   shouldExpandDrawPalette,
 } from './drawUi.js';
 
@@ -331,4 +333,25 @@ test('결함 F: 위치 지도 라벨이 뷰포트 사각 테두리와 닿지 않
   assert.match(MINIMAP_SVELTE, /chooseMinimapLabelCorner/);
   assert.match(MINIMAP_SVELTE, /data-corner=/);
   assert.match(MINIMAP_SVELTE, /line-height:\s*1;/);
+});
+
+test('W47-A: Alt+Shift+1 복원 완료 전에는 캔버스 준비·첫 페인트 보고를 대기한다', () => {
+  // 보통 Alt+1: 배경 이미지가 오면 바로 준비
+  assert.equal(isDrawCanvasReady({ frameUrl: 'ink://frame', hasBgImage: false, restorePending: false }), false);
+  assert.equal(isDrawCanvasReady({ frameUrl: 'ink://frame', hasBgImage: true, restorePending: false }), true);
+  assert.equal(isDrawCanvasReady({ frameUrl: 'ink://frame', bgFailed: true, restorePending: false }), true);
+  assert.equal(isDrawCanvasReady({ frameUrl: '', restorePending: false }), true);
+
+  // Alt+Shift+1 복원 중: 배경 이미지가 와도·칠판이어도 restorePending 해제 전엔 대기
+  assert.equal(isDrawCanvasReady({ frameUrl: 'ink://frame', hasBgImage: true, restorePending: true }), false);
+  assert.equal(isDrawCanvasReady({ frameUrl: '', restorePending: true }), false);
+  assert.equal(isDrawCanvasReady({ frameUrl: 'ink://frame', bgFailed: true, restorePending: true }), false);
+
+  // onFirstPaint 판정
+  assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: false, background: 'frame', hasImage: true }), false);
+  assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: false, background: 'white', hasImage: false }), false);
+  assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'frame', hasImage: false }), false);
+  assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'frame', hasImage: true }), true);
+  assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'white', hasImage: false }), true);
+  assert.equal(shouldEmitDrawFirstPaint({ firstPainted: true, readyToPaint: true, background: 'white', hasImage: false }), false);
 });

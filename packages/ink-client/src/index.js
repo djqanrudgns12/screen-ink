@@ -234,16 +234,22 @@
  * @property {number} session
  * @property {number} monitorId
  * @property {string} monitorLabel   위치 지도 이름('모니터 1', 배치 순서 — 창 제목 없음)
- * @property {number} scale          1.25 · 1.5 · 2 · 2.5 · 3 · 4 · 6 · 8
- * @property {string} scaleLabel     섬·배지 글자('×2.0', '×1.25')
+ * @property {number} scale          1.0 ~ 8.0 (0.1× 격자 · 기본 시작 1.2×)
+ * @property {string} scaleLabel     섬·배지 글자('×1.2', '×2.0')
  * @property {{x: number, y: number, w: number, h: number}} viewport  위치 지도 0..1(원본 사각형 / 모니터)
  * @property {{x: number, y: number}} [cursorCss]  확대 화면 위 커서(HUD 창 안 CSS px) — 44px 주황 후광 중심. 확대 화면 밖이면 없음
  * @property {boolean} showMinimap   설정 zoom.minimap
+ * @property {boolean} [locked]      좌클릭으로 화면 고정 중인지
  *
- * @typedef {{type:'wheel', dy:number} | {type:'scroll', notches:number} | {type:'key', slot:'z-exit'} | {type:'exit'}} ZoomInput
- *   실시간 확대 입력(미리보기·HUD). wheel dy = 음수 위(더 확대) / 양수 아래(덜 확대), 한 칸 = ×2^(1/8)(격자 위, 1×~8×).
- *   scroll = 트랙패드 같은 연속 스크롤(칸의 소수배, 격자 없이). 배율은 휠로만, 키는 끝내기(z-exit) 하나.
- *   실제 앱의 휠은 Rust 돋보기 훅이 받는다(확대 모니터 안 세로 휠, Shift+휠은 아래 앱으로).
+ * @typedef {| {type:'wheel', dy:number, session?:number, cursor?:{x:number, y:number}}
+ *   | {type:'scroll', notches:number, session?:number, cursor?:{x:number, y:number}}
+ *   | {type:'lock', session?:number, cursor?:{x:number, y:number}}
+ *   | {type:'unlock', session?:number, cursor?:{x:number, y:number}}
+ *   | {type:'key', slot:'z-exit'}
+ *   | {type:'exit', session?:number}} ZoomInput
+ *   실시간 확대 입력(미리보기·HUD). wheel dy = 음수 위(더 확대) / 양수 아래(덜 확대), 한 칸 = 0.1×(격자 위, 1×~8×).
+ *   scroll = 트랙패드 같은 연속 스크롤(칸의 소수배, 격자 없이). lock/unlock = 좌클릭 고정 / 우클릭 해제.
+ *   실제 앱의 휠·클릭은 Rust 돋보기 훅이 받는다(확대 모니터 안 세로 휠·클릭, Shift+휠은 아래 앱으로).
  */
 
 // ───────────── 판서·칠판(A §2.5) ─────────────

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{cursor_island_rect, tr_for, IslandGen, EVT_ISLAND, ISLAND};
+use crate::{cursor_island_rect, set_island_dock, tr_for, IslandDock, IslandGen, EVT_ISLAND, ISLAND};
 use ink_app::InkService;
 use ink_domain::mode::Mode;
 use ink_domain::package::{should_defer_update, UpdateDeferInput};
@@ -105,6 +105,8 @@ fn offer<R: Runtime>(app: &AppHandle<R>, ready: Arc<Ready>) {
         item.generation = Some(generation);
         drop(pending);
         let Some(window) = h.get_webview_window(ISLAND) else { return };
+        crate::chrome::apply_class_b(&window, true);
+        set_island_dock(&h, IslandDock::Top);
         if let Ok(hwnd) = window.hwnd() {
             use ink_platform_windows::screen;
             screen::show_island(hwnd.0 as isize, cursor_island_rect(&h, None));

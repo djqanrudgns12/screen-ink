@@ -196,10 +196,15 @@ export const ERASER_WIDTH_MUL = 1.5;
 export const SELECT_TOLERANCE_PX = 6;
 export const HANDLE_RADIUS_PX = 8;
 /**
- * 휠 한 단계로 볼 누적 deltaY(px). 맥 WebKit은 마우스 휠 한 칸을 40 px로 준다(Windows WebView2는 100 px) —
- * 50이면 맥에서 두 칸째에야 확대됐다(2026-11-26 맥 실측). 사건 하나는 한 단계만 넘기므로 Windows 한 칸도 한 단계.
+ * 휠 한 단계로 볼 누적 deltaY(px).
+ * Windows WebView2 마우스 휠 한 칸 = 100 px(고해상도/프리시전은 누적 후 나머지 유지),
+ * macOS WebKit 마우스 휠 한 칸 = 40 px(Alt+1 휠 정밀도 보강).
  */
-export const WHEEL_STEP_DELTA = 40;
+export const WHEEL_STEP_DELTA_WIN = 100;
+export const WHEEL_STEP_DELTA_MAC = 40;
+export const WHEEL_STEP_DELTA = WHEEL_STEP_DELTA_MAC;
+/** 휠 확대/축소 및 손 모드 복귀 직후 가장자리 자동 밀기를 잠시 막는 보호 시간(ms). */
+export const EDGE_PUSH_SUPPRESS_MS = 250;
 /** 화살표 머리 길이 = 굵기 × 3.5(최소 6). */
 export const ARROW_HEAD_MUL = 3.5;
 /** 멈춤 도형 제안이 저절로 사라지는 시간(ms). */
@@ -643,7 +648,11 @@ export class InkEngine {
     this.revs = { doc: 0, view: 0, active: 0, hidden: 0 };
     /** @type {{ kind: 'append', page: number, item: Item } | { kind: 'full' }} */
     this.lastChange = { kind: 'full' };
-    this.wheelAcc = 0;
+    this.zoomWheelAcc = 0;
+    this.widthWheelAcc = 0;
+    this.edgePushCooldownMs = 0;
+    /** @type {number | null} */
+    this.cooldownLastTick = null;
     /** @type {number | null} */
     this.lastTick = null;
     this.seq = 0;
@@ -853,7 +862,7 @@ export class InkEngine {
     const g = this.gesture;
     if (g?.kind === 'draw' && !g.held && this.freehandHoldEligible(g)) return true;
     if (this.suggestion) return true; // 4초 뒤 저절로 버림
-    return this.edgePushActive();
+    return this.edgePushInZone();
   }
 
   /** 안쪽 알림을 꺼내 비운다(화면이 직접 부른 setTool 등 뒤에 써도 된다). @returns {InkEffect[]} */
@@ -1078,10 +1087,27 @@ export class InkEngine {
     return true;
   }
 
-  edgePushActive() {
-    if (this.view.s <= 1 + EPS || !this.cursor || this.editing) return false;
+  edgePushInZone() {
+    if (this.view.s <= 1 + EPS || this.tool === 'pan' || !this.cursor || this.editing) return false;
     const d = edgePushDelta(this.cursor, this.viewport, 16);
     return d.dx !== 0 || d.dy !== 0;
+  }
+
+  edgePushActive() {
+    return this.edgePushCooldownMs <= 0 && this.edgePushInZone();
+  }
+
+  /**
+   * 손 모드를 직전 쓰기/선택 도구로 되돌린다(shapeTool·selection 보존).
+   * @param {{ swallow?: boolean }} [opts]
+   */
+  exitPanMode(opts = {}) {
+    this.tool = this.prevTool === 'pan' ? 'pen' : this.prevTool;
+    this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
+    this.cooldownLastTick = null;
+    if (opts.swallow) this.gesture = { kind: 'swallow' };
+    this.revs.active++;
+    this.notify();
   }
 
   // ── 도구 · 색 · 바탕 ──
@@ -1402,10 +1428,7 @@ export class InkEngine {
       return [...fx, ...this.takeEffects()];
     }
     if (this.tool === 'pan') {
-      this.tool = this.prevTool === 'pan' ? 'pen' : this.prevTool;
-      this.gesture = { kind: 'swallow' };
-      this.revs.active++;
-      this.notify();
+      this.exitPanMode({ swallow: true });
       return [...fx, ...this.takeEffects()];
     }
     const d = this.docPoint(e);
@@ -1424,7 +1447,8 @@ export class InkEngine {
   rightClick() {
     if (this.editing) this.commitText();
     if (this.view.s > 1 + EPS && this.config.rightClickPan) {
-      if (this.tool !== 'pan') this.setTool('pan');
+      if (this.tool === 'pan') this.exitPanMode({ swallow: false });
+      else this.setTool('pan');
       return [];
     }
     return [{ type: 'exit', reason: 'rightClick' }];
@@ -1871,20 +1895,41 @@ export class InkEngine {
   // ── 휠 · tick ──
 
   /**
-   * 휠: 그냥 = 확대 단계(커서 고정점), Ctrl(맥 Cmd)+휠 = 굵기 1~30(고른 항목이 있으면 그 굵기).
-   * @param {{ x: number, y: number, deltaY: number, ctrlKey?: boolean, metaKey?: boolean }} e  deltaY는 px로 맞춰서
+   * 휠: 그냥 = 확대 단계(0.1× 격자, 커서 고정점), Ctrl(맥 Cmd)+휠 = 굵기 1~30(고른 항목이 있으면 그 굵기).
+   * @param {{ x: number, y: number, deltaY: number, deltaMode?: number, ctrlKey?: boolean, metaKey?: boolean }} e
    * @returns {InkEffect[]}
    */
   wheel(e) {
     this.cursor = { x: e.x, y: e.y };
-    if (this.wheelAcc !== 0 && Math.sign(this.wheelAcc) !== Math.sign(e.deltaY)) this.wheelAcc = 0;
-    this.wheelAcc += e.deltaY;
-    if (Math.abs(this.wheelAcc) < WHEEL_STEP_DELTA) return [];
-    const dir = this.wheelAcc < 0 ? 1 : -1;
-    this.wheelAcc = 0;
+    const stepDelta = this.platform === 'macos' ? WHEEL_STEP_DELTA_MAC : WHEEL_STEP_DELTA_WIN;
+    const mode = e.deltaMode ?? 0;
+    const raw = mode === 1 ? e.deltaY * (stepDelta / 3) : mode === 2 ? e.deltaY * stepDelta : e.deltaY;
+    if (!Number.isFinite(raw) || raw === 0) return [];
     const widthMode = this.platform === 'macos' ? Boolean(e.metaKey) : Boolean(e.ctrlKey);
-    const changed = widthMode ? this.changeWidth(dir) : this.zoomStep(dir, { x: e.x, y: e.y });
-    if (changed) this.notify();
+    const key = widthMode ? 'widthWheelAcc' : 'zoomWheelAcc';
+    if (this[key] !== 0 && Math.sign(this[key]) !== Math.sign(raw)) this[key] = 0;
+    this[key] += raw;
+    const steps = Math.trunc(this[key] / stepDelta);
+    if (steps === 0) return [];
+    this[key] -= steps * stepDelta;
+    const dir = steps < 0 ? 1 : -1;
+    const count = Math.abs(steps);
+    let changed = false;
+    for (let i = 0; i < count; i++) {
+      const stepChanged = widthMode ? this.changeWidth(dir) : this.zoomStep(dir, { x: e.x, y: e.y });
+      if (!stepChanged) {
+        this[key] = 0;
+        break;
+      }
+      changed = true;
+    }
+    if (changed) {
+      if (!widthMode) {
+        this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
+        this.cooldownLastTick = null;
+      }
+      this.notify();
+    }
     return this.takeEffects();
   }
 
@@ -1898,6 +1943,16 @@ export class InkEngine {
     const gap = this.lastTick == null ? 0 : t - this.lastTick;
     const dt = gap > 100 ? 1000 / 60 : gap;
     this.lastTick = t;
+    if (this.edgePushCooldownMs > 0) {
+      if (this.cooldownLastTick == null) {
+        this.cooldownLastTick = t;
+      } else {
+        const cdDt = Math.max(0, t - this.cooldownLastTick);
+        this.cooldownLastTick = t;
+        this.edgePushCooldownMs = Math.max(0, this.edgePushCooldownMs - cdDt);
+        if (this.edgePushCooldownMs <= 0) this.cooldownLastTick = null;
+      }
+    }
     let changed = false;
     const g = this.gesture;
     if (g?.kind === 'draw') changed = this.checkHold(t) || changed;
@@ -2102,8 +2157,7 @@ export class InkEngine {
       return [];
     }
     if (this.tool === 'pan') {
-      this.tool = this.prevTool === 'pan' ? 'pen' : this.prevTool;
-      this.revs.active++;
+      this.exitPanMode({ swallow: false });
       return [];
     }
     if (this.view.s > 1 + EPS) {

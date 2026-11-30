@@ -40,5 +40,7 @@
   "icon.warning": "Warning",
   "icon.warningTriangle": "Alert",
   "icon.window": "Window capture",
+  "icon.windowMaximize": "Maximize window",
+  "icon.windowRestore": "Restore window size",
   "icon.zoom": "Zoom"
 }

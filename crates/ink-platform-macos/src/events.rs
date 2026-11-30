@@ -142,6 +142,12 @@ pub fn menu_bar_is_light() -> bool {
     MENU_BAR.is_light()
 }
 
+/// 시스템 다크 모드 여부(`AppleInterfaceStyle == Dark`). 메뉴 막대 배경화면에 영향받지 않는다.
+pub fn system_is_dark() -> bool {
+    let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
+    style.is_some_and(|s| s.isEqualToString(ns_string!("Dark")))
+}
+
 /// 화면이 잠겨 있는지(`CGSSessionScreenIsLocked`). 단축키를 조용히 무시할 때(R-SYS-3).
 pub fn screen_locked() -> bool {
     // SAFETY: 받은 사전은 CF 소유권 규칙(Copy)대로 여기서 놓는다. CFDictionary ↔ NSDictionary는 무료 다리.

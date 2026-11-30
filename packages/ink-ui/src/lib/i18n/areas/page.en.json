@@ -68,7 +68,7 @@
   "page.draw.keep": "Keep on exit",
   "page.draw.keepSub": "Reopen with {key}",
   "page.draw.rightClickPan": "Right-click while zoomed",
-  "page.draw.rightClickPanSub": "Drag to pan · exit at 1×",
+  "page.draw.rightClickPanSub": "Pan view · right-click or left-click to write again · exit at 1×",
   "page.draw.section.assist": "Smoothing",
   "page.draw.section.draw": "Drawing",
   "page.draw.section.pen": "Pen",
@@ -97,6 +97,9 @@
   "page.draw.zoomFollow.smooth": "Center",
   "page.draw.zoomMinimap": "Show minimap",
   "page.draw.zoomMinimapSub": "Small in corner",
+  "page.draw.zoomShareCompat": "Screen-share compatibility",
+  "page.draw.zoomShareCompatSub": "Turn on if magnified view is hidden in screen sharing",
+  "page.draw.zoomStartScale": "Initial zoom scale",
 
   "page.shortcuts.preset.applied": "Preset applied",
   "page.shortcuts.preset.undoIncomplete": "Some shortcuts could not be restored. Check the current keys in Settings.",

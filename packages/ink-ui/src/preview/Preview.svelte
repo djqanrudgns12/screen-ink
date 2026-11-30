@@ -49,6 +49,22 @@
   const stepRaw = params.get('step');
   const initialStep = stepRaw !== null && stepRaw !== '' ? Number(stepRaw) : undefined;
   const hideBar = params.get('chrome') === '0';
+  const initialFluid = params.get('fluid') === '1';
+
+  const SIZE_PRESETS = [
+    { id: 'default', label: '900×600', width: null, height: null, fluid: false },
+    { id: '560x440', label: '560×440', width: 560, height: 440, fluid: true },
+    { id: '700x520', label: '700×520', width: 700, height: 520, fluid: true },
+    { id: '900x600', label: '900×600f', width: 900, height: 600, fluid: true },
+    { id: '1280x800', label: '1280×800', width: 1280, height: 800, fluid: true },
+    { id: 'full', label: 'Full', width: null, height: null, fluid: true },
+  ];
+
+  let settingsPresetId = $state(initialFluid ? 'full' : 'default');
+  let settingsMaximized = $state(false);
+  const activeSettingsPreset = $derived(
+    SIZE_PRESETS.find((p) => p.id === settingsPresetId) ?? SIZE_PRESETS[0],
+  );
 
   setLang(initialLang);
   setOs(initialPlatform);
@@ -260,6 +276,26 @@
             {t('meta.preview.firstSheet')}
           </button>
         </div>
+        <div class="pv-bar-group">
+          {#each SIZE_PRESETS as preset (preset.id)}
+            <button
+              type="button"
+              class="pv-pill ink-focus"
+              data-active={settingsPresetId === preset.id ? 'true' : undefined}
+              onclick={() => (settingsPresetId = preset.id)}
+            >
+              {preset.label}
+            </button>
+          {/each}
+          <button
+            type="button"
+            class="pv-pill ink-focus"
+            data-active={settingsMaximized ? 'true' : undefined}
+            onclick={() => (settingsMaximized = !settingsMaximized)}
+          >
+            {settingsMaximized ? t('settings.restore') : t('settings.maximize')}
+          </button>
+        </div>
       {:else if screen === 'first'}
         <div class="pv-bar-group">
           <button
@@ -374,14 +410,30 @@
       </section>
     </div>
   {:else if screen === 'settings'}
-    <div class="pv-stage">
-      <SettingsWindow
-        {client}
-        initialTab={/** @type {any} */ (tab)}
-        firstRun={settingsFirstRun}
-        initialHelpGuide={initialGuide}
-        onFirstRunClose={() => (settingsFirstRun = false)}
-      />
+    <div
+      class="pv-stage"
+      class:pv-stage-full={activeSettingsPreset.id === 'full'}
+      class:pv-stage-framed={activeSettingsPreset.width !== null}
+    >
+      <div
+        class="pv-settings-frame"
+        style={activeSettingsPreset.width !== null
+          ? `width: ${activeSettingsPreset.width}px; height: ${activeSettingsPreset.height}px;`
+          : activeSettingsPreset.id === 'full'
+            ? 'width: 100%; height: 100%;'
+            : undefined}
+      >
+        <SettingsWindow
+          {client}
+          initialTab={/** @type {any} */ (tab)}
+          firstRun={settingsFirstRun}
+          initialHelpGuide={initialGuide}
+          fluid={activeSettingsPreset.fluid}
+          maximized={settingsMaximized}
+          onToggleMaximize={() => (settingsMaximized = !settingsMaximized)}
+          onFirstRunClose={() => (settingsFirstRun = false)}
+        />
+      </div>
     </div>
   {:else if screen === 'first'}
     <div class="pv-stage">
@@ -739,6 +791,12 @@
     flex-direction: column;
   }
 
+  .pv-shell:has(.pv-stage-full) {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
   .pv-bar {
     position: relative;
     z-index: 80;
@@ -791,6 +849,29 @@
     display: grid;
     place-items: center;
     padding: 24px;
+  }
+
+  .pv-stage-full {
+    display: flex;
+    align-items: stretch;
+    justify-content: stretch;
+    padding: 0;
+    min-height: 0;
+  }
+
+  .pv-stage-framed {
+    padding: 16px;
+  }
+
+  .pv-settings-frame {
+    display: contents;
+  }
+
+  .pv-stage-full .pv-settings-frame,
+  .pv-stage-framed .pv-settings-frame {
+    display: block;
+    min-width: 0;
+    min-height: 0;
   }
 
   .pv-overlay-launcher {

@@ -19,6 +19,8 @@ test('formats setting values into short Korean and English labels', () => {
   assert.equal(formatSettingValue('draw.shapeApply', 'suggest', 'en'), 'Ask first');
   assert.equal(formatSettingValue('record.fps', 60), '60fps');
   assert.equal(formatSettingValue('draw.startZoom', 1.75), '×1.75');
+  assert.equal(formatSettingValue('zoom.startScale', 1.2), '×1.2');
+  assert.equal(formatSettingValue('zoom.shareCompat', true), '켬');
   assert.equal(formatSettingValue('record.micDevice', ''), '기본 장치');
   assert.equal(formatSettingValue('record.micDevice', '', 'en'), 'System default');
   assert.equal(formatSettingValue('record.micDevice', 'USB 마이크'), 'USB 마이크');

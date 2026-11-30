@@ -181,14 +181,10 @@ impl Surface {
         let dpi = GetDpiForWindow(target).max(96);
         let scaled = |px: u32| ((px * dpi + 48) / 96) as i32;
         let mut pref = 0i32;
-        DwmGetWindowAttribute(target, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&mut pref as *mut i32).cast(), 4);
-        let radius = if IsZoomed(target) != 0 || pref == DWMWCP_DONOTROUND {
-            0
-        } else if pref == DWMWCP_ROUNDSMALL {
-            4
-        } else {
-            8
-        };
+        let hr = DwmGetWindowAttribute(target, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&mut pref as *mut i32).cast(), 4);
+        let win_style = GetWindowLongPtrW(target, GWL_STYLE) as u32;
+        let has_frame = (win_style & WS_CAPTION) == WS_CAPTION || (win_style & WS_THICKFRAME) != 0;
+        let radius = crate::chrome::target_corner_radius_px(IsZoomed(target) != 0, crate::chrome::is_win11(), hr == 0, pref, has_frame);
         let shape = Shape {
             width: r.right - r.left,
             height: r.bottom - r.top,

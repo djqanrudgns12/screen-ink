@@ -482,3 +482,31 @@ export function buildBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang = 
     },
   ];
 }
+
+/**
+ * 판서/칠판 오버레이 캔버스 노출 준비 여부.
+ * Alt+Shift+1 복원 시작(`restorePending`) 중에는 배경 이미지가 로드되었더라도 복원이 끝날 때까지 숨김 유지.
+ * @param {{ frameUrl?: string, bgFailed?: boolean, hasBgImage?: boolean, restorePending?: boolean }} [opts]
+ */
+export function isDrawCanvasReady({
+  frameUrl = '',
+  bgFailed = false,
+  hasBgImage = false,
+  restorePending = false,
+} = {}) {
+  return Boolean((!frameUrl || bgFailed || hasBgImage) && !restorePending);
+}
+
+/**
+ * DrawCanvas가 첫 페인트 완료(`onFirstPaint`)를 보고해도 되는지 판정한다.
+ * 복원 대기 중에는 첫 프레임을 보고하지 않아 빈 화면 노출을 막는다.
+ * @param {{ firstPainted?: boolean, readyToPaint?: boolean, background?: string, hasImage?: boolean }} [opts]
+ */
+export function shouldEmitDrawFirstPaint({
+  firstPainted = false,
+  readyToPaint = true,
+  background = 'frame',
+  hasImage = false,
+} = {}) {
+  return Boolean(!firstPainted && readyToPaint && (background !== 'frame' || hasImage));
+}

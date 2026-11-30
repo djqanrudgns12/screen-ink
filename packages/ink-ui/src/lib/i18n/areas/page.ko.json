@@ -68,7 +68,7 @@
   "page.draw.keep": "나갈 때 보관",
   "page.draw.keepSub": "{key}로 다시 열기",
   "page.draw.rightClickPan": "확대 중 오른쪽 클릭",
-  "page.draw.rightClickPanSub": "화면 옮기기 · 확대 전엔 끝내기",
+  "page.draw.rightClickPanSub": "화면 옮기기 · 다시 우클릭·좌클릭으로 쓰기 복귀 · 확대 전엔 끝내기",
   "page.draw.section.assist": "보정",
   "page.draw.section.draw": "그리기",
   "page.draw.section.pen": "펜",
@@ -97,6 +97,9 @@
   "page.draw.zoomFollow.smooth": "가운데로",
   "page.draw.zoomMinimap": "위치 지도 보이기",
   "page.draw.zoomMinimapSub": "모서리에 작게",
+  "page.draw.zoomShareCompat": "화면 공유 호환 모드",
+  "page.draw.zoomShareCompatSub": "화상회의 공유 화면에 확대가 안 보일 때 켜세요",
+  "page.draw.zoomStartScale": "처음 확대 크기",
 
   "page.shortcuts.preset.applied": "추천 묶음을 적용했어요",
   "page.shortcuts.preset.undoIncomplete": "일부 단축키를 원래대로 되돌리지 못했어요. 설정의 단축키 목록에서 현재 키를 확인하세요.",

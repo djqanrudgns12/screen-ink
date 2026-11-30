@@ -13,8 +13,9 @@
 use crate::coords::{Placed, RectF};
 use crate::window::{overlay_level, screen_frame, ALL_SPACES};
 use block2::RcBlock;
-use ink_app::Frame;
+use ink_app::{Frame, MagnifierFrame};
 use ink_domain::geometry::PhysRect;
+use ink_domain::zoom::{FollowMode, ViewportF};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -26,7 +27,7 @@ use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_screen_capture_kit::{SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -79,15 +80,26 @@ extern "C" {
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
 const UTF8: u32 = 0x0800_0100;
 
-/// 원본 왼쪽 위(물리 px)·배율 → 층 `contentsRect`(정규화, 원점 왼쪽 아래 — 층 좌표는 뒤집지 않는다).
-/// Windows 돋보기와 같은 **고른 배율**: 크기 = 모니터 / 배율(정수로 올린 원본 크기가 아니라 — 늘이면 가로·세로 배율이
-/// 조금씩 달라져 커서와 그림이 어긋난다). 그림 위쪽 = 화면 위쪽이므로 y는 아래에서 잰다: `1 − 위/높이 − 1/배율`.
-pub fn contents_rect(monitor: PhysRect, source: PhysRect, scale: f64) -> RectF {
+/// 연속 원점(`ViewportF`) -> 층 `contentsRect`(정규화, 원점 왼쪽 아래).
+/// 정수 반올림 없이 실수 원점을 그대로 넘겨 톱니 떨림 0을 유지한다.
+pub fn contents_rect_f(monitor: PhysRect, vp: ViewportF) -> RectF {
     let (mw, mh) = (monitor.w.max(1) as f64, monitor.h.max(1) as f64);
-    let k = if scale.is_finite() && scale >= 1.0 { 1.0 / scale } else { 1.0 };
-    let x = (source.x - monitor.x) as f64 / mw;
-    let top = (source.y - monitor.y) as f64 / mh;
-    RectF::new(x, 1.0 - top - k, k, k)
+    let k = if vp.scale.is_finite() && vp.scale >= 1.0 { 1.0 / vp.scale } else { 1.0 };
+    let x = (vp.ox / mw).clamp(0.0, (1.0 - k).max(0.0));
+    let top = (vp.oy / mh).clamp(0.0, (1.0 - k).max(0.0));
+    RectF::new(x, (1.0 - top - k).max(0.0), k, k)
+}
+
+/// 원본 왼쪽 위(물리 px)·배율 → 층 `contentsRect`(하위 호환 래퍼).
+pub fn contents_rect(monitor: PhysRect, source: PhysRect, scale: f64) -> RectF {
+    contents_rect_f(
+        monitor,
+        ViewportF {
+            ox: (source.x - monitor.x) as f64,
+            oy: (source.y - monitor.y) as f64,
+            scale,
+        },
+    )
 }
 
 fn cg(r: RectF) -> CGRect {
@@ -214,13 +226,15 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
     Panel { window, root, image, cursor, current: None }
 }
 
-/// SCK 표본 큐에서 프레임을 받는다. 첫 프레임은 `start`가 기다리는 채널로, 그다음은 메인 대기열로 붙인다.
+/// SCK 표본 큐에서 프레임을 받는다. 첫 프레임은 `start`가 기다리는 채널로, 그다음은 단일 슬롯 최신 교체 후 메인 대기열로 붙인다.
 /// 세대가 바뀌면(멈춤) 버린다.
 struct Sink {
     excludes_self: bool,
     gen: Arc<AtomicU64>,
     mine: u64,
     first: Mutex<Option<mpsc::Sender<Hold<CFTypeRef>>>>,
+    latest: Arc<Mutex<Option<Hold<CFTypeRef>>>>,
+    dispatch_pending: Arc<AtomicBool>,
 }
 
 impl Sink {
@@ -246,9 +260,23 @@ impl Sink {
             }
             return;
         }
+        // 단일 슬롯 최신 교체: 아직 메인 스레드가 못 가져간 지난 프레임은 바로 해제해 대기열 적체를 막는다.
+        let prev = self.latest.lock().unwrap_or_else(|e| e.into_inner()).replace(pb);
+        if let Some(old) = prev {
+            // SAFETY: 덮어쓴 미처리 프레임 retain 해제.
+            unsafe { CFRelease(old.0) };
+        }
+        if self.dispatch_pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let (gen, mine) = (self.gen.clone(), self.mine);
+        let latest = self.latest.clone();
+        let flag = self.dispatch_pending.clone();
         dispatch2::DispatchQueue::main().exec_async(move || {
-            let pb = pb;
+            flag.store(false, Ordering::SeqCst);
+            let Some(pb) = latest.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                return;
+            };
             let used = gen.load(Ordering::SeqCst) == mine
                 && PANEL.with_borrow_mut(|p| match p.as_mut() {
                     Some(p) => {
@@ -262,6 +290,15 @@ impl Sink {
                 unsafe { CFRelease(pb.0) };
             }
         });
+    }
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        if let Some(leftover) = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            // SAFETY: 남은 미처리 프레임 해제.
+            unsafe { CFRelease(leftover.0) };
+        }
     }
 }
 
@@ -330,10 +367,27 @@ fn allow_background_cursor() -> bool {
     }
 }
 
-/// 커서 화소(실수 물리 px)가 확대 화면에서 놓이는 자리 — 그 화소 가운데를 맞춘다(도메인 `screen_of`와 같은 고른 배율).
+/// 커서 화소(실수 물리 px)가 확대 화면에서 놓이는 자리(연속 원점 `ViewportF` 기준).
+pub fn magnified_point_f(monitor: PhysRect, vp: ViewportF, cursor: (f64, f64)) -> (f64, f64) {
+    let ox = monitor.x as f64 + vp.ox;
+    let oy = monitor.y as f64 + vp.oy;
+    (
+        monitor.x as f64 + (cursor.0 + 0.5 - ox) * vp.scale - 0.5,
+        monitor.y as f64 + (cursor.1 + 0.5 - oy) * vp.scale - 0.5,
+    )
+}
+
+/// 커서 화소(실수 물리 px)가 확대 화면에서 놓이는 자리 — 하위 호환 래퍼.
 pub fn magnified_point(monitor: PhysRect, source: PhysRect, scale: f64, cursor: (f64, f64)) -> (f64, f64) {
-    let f = |m: i32, s: i32, c: f64| m as f64 + (c + 0.5 - s as f64) * scale - 0.5;
-    (f(monitor.x, source.x, cursor.0), f(monitor.y, source.y, cursor.1))
+    magnified_point_f(
+        monitor,
+        ViewportF {
+            ox: (source.x - monitor.x) as f64,
+            oy: (source.y - monitor.y) as f64,
+            scale,
+        },
+        cursor,
+    )
 }
 
 /// 지금 시스템 커서 그림·핫스팟·크기(포인트). Apple이 `currentSystemCursor`를 nil로 바꾸면 None.
@@ -367,7 +421,11 @@ struct CursorState {
 }
 
 impl CursorState {
-    fn sync(&mut self, placed: &Placed, monitor: PhysRect, source: PhysRect, scale: f64) {
+    fn sync(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF, locked: bool) {
+        if locked {
+            self.restore();
+            return;
+        }
         if !self.allowed {
             return;
         }
@@ -386,12 +444,12 @@ impl CursorState {
             self.shape = cursor_shape();
         }
         self.ticks = self.ticks.wrapping_add(1);
-        let (qx, qy) = magnified_point(monitor, source, scale, c);
+        let (qx, qy) = magnified_point_f(monitor, vp, c);
         PANEL.with_borrow(|p| {
             let Some(p) = p.as_ref() else { return };
             quiet(|| match (&self.shape, self.hidden) {
                 (Some(shape), true) => {
-                    let k = scale.clamp(1.0, CURSOR_MAX_SCALE);
+                    let k = vp.scale.clamp(1.0, CURSOR_MAX_SCALE);
                     let (w, h) = (shape.size.0 * k, shape.size.1 * k);
                     // 확대 자리(물리 px) → 이 화면 포인트(왼쪽 위 원점) → 층(왼쪽 아래 원점)
                     let left = (qx - monitor.x as f64) / placed.scale - shape.hot.0 * k;
@@ -433,31 +491,62 @@ struct Live {
 
 type InputFn = Arc<dyn Fn(ink_app::ZoomInput) + Send + Sync>;
 
-/// `Magnifier`(맥). `on_input`(휠 칸·트랙패드·Esc)은 가로채기 스레드에서 불린다(잠금 없이 메인 대기열로만 넘길 것).
+/// `Magnifier`(맥). `on_input`(휠 칸·트랙패드·클릭·Esc)은 가로채기 스레드에서 불린다(잠금 없이 메인 대기열로만 넘길 것).
 pub struct MacMagnifier {
     live: Option<Live>,
     gen: Arc<AtomicU64>,
+    session: Arc<AtomicU64>,
+    locked: Arc<AtomicBool>,
     on_input: InputFn,
 }
 
 /// 가로챈 사건 → 서비스 입력.
 pub fn to_input(ev: crate::wheel::TapEvent) -> ink_app::ZoomInput {
     match ev {
-        crate::wheel::TapEvent::Notches(dy) => ink_app::ZoomInput::Wheel { dy },
-        crate::wheel::TapEvent::Scroll(notches) => ink_app::ZoomInput::Scroll { notches },
-        crate::wheel::TapEvent::Escape => ink_app::ZoomInput::Exit,
+        crate::wheel::TapEvent::Notches { dy, session, cursor } => ink_app::ZoomInput::Wheel {
+            dy,
+            session: Some(session),
+            cursor: Some(cursor),
+        },
+        crate::wheel::TapEvent::Scroll { notches, session, cursor } => ink_app::ZoomInput::Scroll {
+            notches,
+            session: Some(session),
+            cursor: Some(cursor),
+        },
+        crate::wheel::TapEvent::Lock { session, cursor } => ink_app::ZoomInput::Lock {
+            session: Some(session),
+            cursor: Some(cursor),
+        },
+        crate::wheel::TapEvent::Unlock { session, cursor } => ink_app::ZoomInput::Unlock {
+            session: Some(session),
+            cursor: Some(cursor),
+        },
+        crate::wheel::TapEvent::Escape { session } => ink_app::ZoomInput::Exit { session: Some(session) },
     }
 }
 
 impl MacMagnifier {
     pub fn new(on_input: impl Fn(ink_app::ZoomInput) + Send + Sync + 'static) -> Self {
-        MacMagnifier { live: None, gen: Arc::new(AtomicU64::new(0)), on_input: Arc::new(on_input) }
+        MacMagnifier {
+            live: None,
+            gen: Arc::new(AtomicU64::new(0)),
+            session: Arc::new(AtomicU64::new(0)),
+            locked: Arc::new(AtomicBool::new(false)),
+            on_input: Arc::new(on_input),
+        }
     }
 
     fn open_stream(&self, monitor: PhysRect, display: u32, mine: u64, first: mpsc::Sender<Hold<CFTypeRef>>) -> Result<(Retained<SCStream>, Retained<ZoomOutput>), String> {
         let display = crate::capture::shareable_display(display)?;
         let me = crate::capture::shareable_me();
-        let output = ZoomOutput::new(Sink { excludes_self: me.is_some(), gen: self.gen.clone(), mine, first: Mutex::new(Some(first)) });
+        let output = ZoomOutput::new(Sink {
+            excludes_self: me.is_some(),
+            gen: self.gen.clone(),
+            mine,
+            first: Mutex::new(Some(first)),
+            latest: Arc::new(Mutex::new(None)),
+            dispatch_pending: Arc::new(AtomicBool::new(false)),
+        });
         // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬.
         let stream = unsafe {
             let apps: Retained<NSArray<SCRunningApplication>> = match &me {
@@ -490,11 +579,29 @@ impl MacMagnifier {
 
 impl ink_app::Magnifier for MacMagnifier {
     fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
+        let frame = MagnifierFrame {
+            session: 0,
+            monitor_id: 0,
+            source,
+            viewport: ViewportF {
+                ox: (source.x - monitor.x) as f64,
+                oy: (source.y - monitor.y) as f64,
+                scale,
+            },
+            locked: false,
+            follow: FollowMode::Pointer,
+        };
+        ink_app::Magnifier::start_frame(self, monitor, frame)
+    }
+
+    fn start_frame(&mut self, monitor: PhysRect, frame_req: MagnifierFrame) -> Result<(), String> {
         let mtm = MainThreadMarker::new().ok_or("magnifier must start on the main thread")?;
         ink_app::Magnifier::stop(self);
         if !crate::permissions::screen() {
             return Err(ink_app::NO_SCREEN_PERMISSION.into());
         }
+        self.session.store(frame_req.session, Ordering::SeqCst);
+        self.locked.store(frame_req.locked, Ordering::SeqCst);
         let t = Instant::now();
         let space = crate::space();
         let placed = *space.screen_of(monitor).ok_or("monitor not in space")?;
@@ -513,7 +620,7 @@ impl ink_app::Magnifier for MacMagnifier {
             let p = p.get_or_insert_with(|| make_panel(mtm));
             p.window.setFrame_display(frame, false);
             let full = cg(RectF::new(0.0, 0.0, placed.pt.w, placed.pt.h));
-            let r = contents_rect(monitor, source, scale);
+            let r = contents_rect_f(monitor, frame_req.viewport);
             quiet(|| {
                 p.root.setFrame(full);
                 p.image.setFrame(full);
@@ -524,9 +631,17 @@ impl ink_app::Magnifier for MacMagnifier {
             p.window.orderFrontRegardless();
         });
         let mut cursor = CursorState { allowed: allow_background_cursor(), hidden: false, ticks: 0, shape: None };
-        cursor.sync(&placed, monitor, source, scale);
+        cursor.sync(&placed, monitor, frame_req.viewport, frame_req.locked);
         let cb = self.on_input.clone();
-        let wheel = crate::wheel::start(monitor, move |ev| cb(to_input(ev)));
+        let active_session = self.session.clone();
+        let wheel = crate::wheel::start(monitor, self.session.clone(), move |ev| {
+            if let crate::wheel::TapEvent::Escape { session } = ev {
+                if active_session.load(Ordering::SeqCst) != session {
+                    return;
+                }
+            }
+            cb(to_input(ev));
+        });
         log::info!(
             "zoom started: first frame {:.0} ms, shown {:.0} ms (cursor hide {}, wheel tap {})",
             streamed.as_secs_f64() * 1000.0,
@@ -539,14 +654,33 @@ impl ink_app::Magnifier for MacMagnifier {
     }
 
     fn update(&mut self, source: PhysRect, scale: f64) -> Result<(), String> {
+        let Some(live) = self.live.as_ref() else { return Err("zoom not running".into()) };
+        let frame = MagnifierFrame {
+            session: self.session.load(Ordering::SeqCst),
+            monitor_id: 0,
+            source,
+            viewport: ViewportF {
+                ox: (source.x - live.monitor.x) as f64,
+                oy: (source.y - live.monitor.y) as f64,
+                scale,
+            },
+            locked: self.locked.load(Ordering::SeqCst),
+            follow: FollowMode::Pointer,
+        };
+        ink_app::Magnifier::update_frame(self, frame)
+    }
+
+    fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
         let Some(live) = self.live.as_mut() else { return Err("zoom not running".into()) };
-        let r = contents_rect(live.monitor, source, scale);
+        self.session.store(frame.session, Ordering::SeqCst);
+        self.locked.store(frame.locked, Ordering::SeqCst);
+        let r = contents_rect_f(live.monitor, frame.viewport);
         PANEL.with_borrow(|p| {
             if let Some(p) = p.as_ref() {
                 quiet(|| p.image.setContentsRect(cg(r)));
             }
         });
-        live.cursor.sync(&live.placed, live.monitor, source, scale);
+        live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked);
         Ok(())
     }
 
@@ -559,6 +693,7 @@ impl ink_app::Magnifier for MacMagnifier {
     }
 
     fn stop(&mut self) {
+        self.session.store(0, Ordering::SeqCst);
         let Some(mut live) = self.live.take() else { return };
         self.gen.fetch_add(1, Ordering::SeqCst);
         live.cursor.restore();

@@ -26,7 +26,7 @@
 </script>
 
 {#if zoom}
-  <div class="ink-zoom-hud {className}" aria-hidden="true" data-session={zoom.session}>
+  <div class="ink-zoom-hud {className}" aria-hidden="true" data-session={zoom.session} data-locked={zoom.locked ? 'true' : 'false'}>
     {#if halo}
       <span
         class="ink-zoom-halo"

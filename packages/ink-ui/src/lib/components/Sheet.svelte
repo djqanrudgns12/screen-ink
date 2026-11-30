@@ -111,11 +111,15 @@
   }
 
   :global(.ink-sheet-content) {
+    container-type: inline-size;
     position: fixed;
     left: 50%;
     top: 50%;
     z-index: 61;
-    width: min(380px, calc(100vw - 32px));
+    width: min(380px, calc(100vw - 28px));
+    width: min(380px, calc(100dvw - 28px));
+    max-height: calc(100vh - 28px);
+    max-height: calc(100dvh - 28px);
     transform: translate(-50%, -50%);
     box-sizing: border-box;
     padding: 20px 22px 18px;
@@ -124,14 +128,18 @@
     color: var(--ink-text);
     box-shadow: var(--ink-shadow-window);
     font-family: var(--ink-font-sans);
+    display: flex;
+    flex-direction: column;
     outline: none;
   }
 
   :global(.ink-sheet-content[data-width='md']) {
-    width: min(440px, calc(100vw - 32px));
+    width: min(440px, calc(100vw - 28px));
+    width: min(440px, calc(100dvw - 28px));
   }
 
   :global(.ink-sheet-title) {
+    flex: none;
     margin: 0;
     font-size: 16px;
     font-weight: 600;
@@ -139,6 +147,7 @@
   }
 
   :global(.ink-sheet-desc) {
+    flex: none;
     margin: 8px 0 0;
     font-size: 13px;
     line-height: 1.5;
@@ -146,13 +155,19 @@
   }
 
   .ink-sheet-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     margin-top: 14px;
   }
 
   .ink-sheet-footer {
+    flex: none;
     margin-top: 18px;
     display: flex;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 8px;
   }
 

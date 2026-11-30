@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::http::{Request, Response};
 use tauri::ipc::Channel;
-use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, UriSchemeContext, WebviewUrl};
 
 pub const SCHEME: &str = "ink";
@@ -506,6 +505,8 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
                 .build()
             {
                 Ok(w) => {
+                    // 프리워밍 show() 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
+                    crate::chrome::apply_class_b(&w, true);
                     // 웹뷰 표시 상태를 한 번 켜 두고 창만 숨긴다(이후 보이기·숨기기는 Win32로, 렌더러는 깨어 있게).
                     // 내용이 투명하므로 이 순간에도 화면에는 아무것도 보이지 않는다.
                     let _ = w.show();
@@ -532,7 +533,7 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
             let _ = w.set_position(PhysicalPosition::new(m.bounds.x, m.bounds.y));
             let _ = w.set_size(PhysicalSize::new(m.bounds.w as u32, m.bounds.h as u32));
         }
-        let _ = w.set_background_color(Some(Color(0, 0, 0, 0)));
+        crate::chrome::apply_class_b(&w, true);
     }
     #[cfg(target_os = "macos")]
     ink_platform_macos::freeze::prepare(&layout.monitors.iter().map(|m| m.id).collect::<Vec<_>>());
@@ -676,8 +677,8 @@ impl<R: Runtime> TauriOverlayHost<R> {
             if l.starts_with(PREFIX) {
                 let _ = show_raw(&w, false);
                 let _ = w.set_ignore_cursor_events(false);
-                // R-SYS-6: 투명 배경 다시 지정은 숨긴 뒤에(다음 진입의 시간을 쓰지 않게)
-                let _ = w.set_background_color(Some(Color(0, 0, 0, 0)));
+                // R-SYS-6: 투명 배경·Class B 속성 다시 지정은 숨긴 뒤에(다음 진입의 시간을 쓰지 않게)
+                crate::chrome::apply_class_b(&w, true);
             }
         }
         // 맥: 설정 창을 쓰는 중이 아니면 포커스를 원래 앱으로(전체 화면 앱에서 키가 계속 먹게)
@@ -849,6 +850,7 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
         for (l, payload) in targets {
             let Some(w) = self.app.get_webview_window(&l) else { continue };
             let _ = w.set_ignore_cursor_events(true);
+            crate::chrome::apply_class_b(&w, true);
             // 그 창 기준 CSS 사각형을 그 창에만 — 화면(CaptureOverlay)이 SelectionFrame state="afterimage"로 그린다
             let _ = self.app.emit_to(l.as_str(), EVT_AFTERIMAGE, &payload);
             if show_raw(&w, true).is_ok() {
@@ -877,7 +879,7 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                         #[cfg(not(windows))]
                         let _ = show_raw(&w, false);
                         let _ = w.set_ignore_cursor_events(false);
-                        let _ = w.set_background_color(Some(Color(0, 0, 0, 0)));
+                        crate::chrome::apply_class_b(&w, true);
                         // 클릭 통과 해제가 창 스타일을 다시 적용한다. 잔상 창은 그 뒤에 숨겨야 입력이 돌아간다.
                         #[cfg(windows)]
                         let _ = show_raw(&w, false);

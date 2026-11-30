@@ -85,6 +85,7 @@ export {
   toggleColorFormat,
 } from './models/captureOverlay.js';
 export { resolveTheme, applyTheme, watchSystemTheme } from './models/theme.js';
+export { computePopoverFit } from './models/popoverFit.js';
 export {
   validateFilenameTemplate,
   renderFilenamePreview,

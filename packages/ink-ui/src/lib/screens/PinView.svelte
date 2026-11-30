@@ -162,11 +162,19 @@
     cursor: move;
     user-select: none;
     -webkit-user-select: none;
-    /* 1px 주황 테두리 35% — 올리면 100%(04 S08) */
+  }
+
+  /* 1px 주황 테두리는 불투명 img 위에 겹치고, .ink-pin opacity와 함께 변한다(04 S08) */
+  .ink-pin::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink-accent) 35%, transparent);
   }
 
-  .ink-pin.hover {
+  .ink-pin.hover::after {
     box-shadow: inset 0 0 0 1px var(--ink-accent);
   }
 
@@ -182,6 +190,7 @@
     position: absolute;
     top: 6px;
     right: 6px;
+    z-index: 2;
     width: 22px;
     height: 22px;
     padding: 0;
@@ -206,6 +215,7 @@
     position: absolute;
     left: 50%;
     bottom: 8px;
+    z-index: 2;
     transform: translateX(-50%);
     max-width: calc(100% - 16px);
     padding: 3px 9px;
@@ -223,6 +233,7 @@
     position: absolute;
     left: 50%;
     top: 50%;
+    z-index: 2;
     transform: translate(-50%, -50%);
     padding: 4px 10px;
     border-radius: var(--ink-r-island);

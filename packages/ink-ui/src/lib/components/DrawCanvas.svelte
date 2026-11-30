@@ -1,7 +1,8 @@
 <script>
   import { onMount, untrack } from 'svelte';
-  import { docToView } from '../ink/coords.js';
+  import { docToView, viewToDoc } from '../ink/coords.js';
   import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
+  import { createWebglBg } from '../ink/webglBg.js';
   import {
     bakeItem,
     createCanvasTextMeasurer,
@@ -19,7 +20,7 @@
   import { createPenLatencyMeter } from '../ink/penMetrics.js';
   import { setLang, setOs, t } from '../i18n/index.svelte.js';
   import { comboMap } from '../models/captureToolbar.js';
-  import { computeCursorRing } from '../models/drawUi.js';
+  import { computeCursorRing, shouldEmitDrawFirstPaint } from '../models/drawUi.js';
   import {
     DRAW_TOOLBAR_IDLE_MS,
     DRAW_TOOLBAR_PROXIMITY_PX,
@@ -48,6 +49,7 @@
    * @type {{
    *   engine: import('../ink/inkEngine.js').InkEngine,
    *   backgroundImage?: CanvasImageSource | null,
+   *   readyToPaint?: boolean,
    *   desynchronized?: boolean,
    *   keyboard?: boolean,
    *   cursorRing?: boolean,
@@ -56,7 +58,7 @@
    *   styleState?: import('../models/inkSize.js').AnnotateStyleState | null,
    *   onStyleChange?: (next: import('../models/inkSize.js').AnnotateStyleState, meta: { kind: 'color' | 'size', toolId: string, color?: string, size?: number }) => void,
    *   onEffect?: (effect: import('../ink/inkEngine.js').InkEffect) => void,
-   *   onPenMetrics?: (summary: import('../ink/penMetrics.js').PenLatencySummary) => void,
+   *   onPenMetrics?: (summary: import('../ink/penMetrics.js').PenLatencySummary | import('../ink/penMetrics.js').PenLatencyDetail) => void,
    *   onFirstPaint?: (at: number, renderMs: number) => void,
    *   class?: string,
    * }}
@@ -64,6 +66,7 @@
   let {
     engine,
     backgroundImage = null,
+    readyToPaint = true,
     desynchronized = true,
     keyboard = true,
     cursorRing = true,
@@ -81,6 +84,9 @@
   let rootEl = $state(null);
   /** @type {HTMLCanvasElement | null} */
   let bgEl = $state(null);
+  /** @type {HTMLCanvasElement | null} */
+  let bgGlEl = $state(null);
+  let glActive = $state(false);
   /** @type {HTMLDivElement | null} */
   let frameLayer = $state(null);
   /** @type {HTMLCanvasElement | null} */
@@ -144,6 +150,15 @@
   // 그리기 상태(반응형 아님 — rAF 안에서만)
   /** @type {CanvasRenderingContext2D | null} */
   let bgCtx = null;
+  /** @type {ReturnType<typeof createWebglBg>} */
+  let glBg = null;
+  let glLost = false;
+  /** @type {{ w: number, h: number } | null} */
+  let devicePixelBox = null;
+  /** @type {HTMLCanvasElement | null} */
+  let eye1xCanvas = null;
+  /** @type {CanvasRenderingContext2D | null} */
+  let eye1xCtx = null;
   /** @type {CanvasRenderingContext2D | null} */
   let bakedCtx = null;
   /** @type {CanvasRenderingContext2D | null} */
@@ -191,14 +206,36 @@
     if (engine.needsTick()) schedule();
   }
 
+  function ensureEye1x() {
+    if (!eye1xCanvas && typeof document !== 'undefined') {
+      eye1xCanvas = createCanvas(1, 1);
+      eye1xCtx = eye1xCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    return eye1xCtx;
+  }
+
   function refreshEyedropperCapability() {
-    if (!bgCtx || bgState !== 'frame' || !backgroundImage || canvasW <= 0 || canvasH <= 0) {
+    if (engine.background !== 'frame' || !backgroundImage || canvasW <= 0 || canvasH <= 0) {
       canEyedropper = false;
       if (eyedropperActive) eyedropperActive = false;
       return;
     }
     try {
-      bgCtx.getImageData(0, 0, 1, 1);
+      if (glActive) {
+        const ctx1 = ensureEye1x();
+        if (!ctx1) {
+          canEyedropper = false;
+          return;
+        }
+        ctx1.clearRect(0, 0, 1, 1);
+        ctx1.drawImage(backgroundImage, 0, 0, 1, 1, 0, 0, 1, 1);
+        ctx1.getImageData(0, 0, 1, 1);
+      } else if (bgCtx) {
+        bgCtx.getImageData(0, 0, 1, 1);
+      } else {
+        canEyedropper = false;
+        return;
+      }
       canEyedropper = true;
     } catch {
       canEyedropper = false;
@@ -229,6 +266,7 @@
       // 맥 판서는 이미 디코딩한 원본을 웹뷰의 이미지 층에 놓는다.
       // 획과 같은 문서→화면 변환을 써서 고해상도 캔버스 복사와 동기 픽셀 읽기를 건너뛴다.
       if (bg === 'frame' && frameLayer && image instanceof HTMLImageElement && image.src.startsWith('ink://localhost/frame/')) {
+        glActive = false;
         if (frameLayer.firstChild !== image) frameLayer.replaceChildren(image);
         const { s, tx, ty } = e.view;
         image.style.width = `${e.doc.docSize.w}px`;
@@ -237,7 +275,27 @@
         canEyedropper = true;
       } else {
         if (frameLayer?.firstChild) frameLayer.replaceChildren();
-        drawBackground(bgCtx, { background: bg, image, view: e.view, dpr, docSize: e.doc.docSize, canvasW, canvasH });
+        const dprX = cssW > 0 ? canvasW / cssW : dpr;
+        const dprY = cssH > 0 ? canvasH / cssH : dpr;
+        const usedGl =
+          bg === 'frame' &&
+          Boolean(image) &&
+          Boolean(glBg) &&
+          !glLost &&
+          glBg.render({ image, view: e.view, docSize: e.doc.docSize, dpr, dprX, dprY, canvasW, canvasH });
+        glActive = usedGl;
+        drawBackground(bgCtx, {
+          background: bg,
+          image,
+          skipFrameImage: usedGl,
+          view: e.view,
+          dpr,
+          dprX,
+          dprY,
+          docSize: e.doc.docSize,
+          canvasW,
+          canvasH,
+        });
         refreshEyedropperCapability();
       }
     }
@@ -260,7 +318,7 @@
     }
     drawn = { view: e.revs.view, doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, bg, image };
     sizeDirty = false;
-    if (!firstPainted && (bg !== 'frame' || image)) {
+    if (shouldEmitDrawFirstPaint({ firstPainted, readyToPaint, background: bg, hasImage: Boolean(image) })) {
       firstPainted = true;
       const at = performance.now();
       onFirstPaint?.(at, at - paintStart);
@@ -312,9 +370,10 @@
     viewportW = cssW;
     viewportH = cssH;
     barTick += 1;
-    canvasW = Math.max(1, Math.round(cssW * dpr));
-    canvasH = Math.max(1, Math.round(cssH * dpr));
-    for (const c of [bgEl, bakedEl, activeEl]) {
+    canvasW = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.w)) : Math.max(1, Math.round(cssW * dpr));
+    canvasH = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.h)) : Math.max(1, Math.round(cssH * dpr));
+    for (const c of [bgEl, bgGlEl, bakedEl, activeEl]) {
+      if (!c) continue;
       c.width = canvasW;
       c.height = canvasH;
     }
@@ -391,17 +450,34 @@
 
   /** @param {number} clientX @param {number} clientY */
   function pickEyedropperAt(clientX, clientY) {
-    if (!bgCtx || !canEyedropper || canvasW <= 0 || canvasH <= 0) return false;
+    if (!canEyedropper || canvasW <= 0 || canvasH <= 0) return false;
     const x = clientX - rootRect.left;
     const y = clientY - rootRect.top;
-    const px = Math.max(0, Math.min(canvasW - 1, Math.round(x * dpr)));
-    const py = Math.max(0, Math.min(canvasH - 1, Math.round(y * dpr)));
     try {
-      // 이미지 층의 화면 색은 실제로 고를 때만 같은 변환으로 그려 읽는다.
-      if (frameLayer?.firstChild) {
-        drawBackground(bgCtx, { background: 'frame', image: backgroundImage, view: engine.view, dpr, docSize: engine.doc.docSize, canvasW, canvasH });
+      /** @type {Uint8ClampedArray | null} */
+      let data = null;
+      if (engine.background === 'frame' && backgroundImage) {
+        const imgW = /** @type {any} */ (backgroundImage).naturalWidth || /** @type {any} */ (backgroundImage).width || 0;
+        const imgH = /** @type {any} */ (backgroundImage).naturalHeight || /** @type {any} */ (backgroundImage).height || 0;
+        const ctx1 = imgW > 0 && imgH > 0 ? ensureEye1x() : null;
+        if (ctx1) {
+          const docPt = viewToDoc(x, y, engine.view);
+          const sx = Math.max(0, Math.min(imgW - 1, Math.floor((docPt.dx / Math.max(1, engine.doc.docSize.w)) * imgW)));
+          const sy = Math.max(0, Math.min(imgH - 1, Math.floor((docPt.dy / Math.max(1, engine.doc.docSize.h)) * imgH)));
+          ctx1.clearRect(0, 0, 1, 1);
+          ctx1.drawImage(backgroundImage, sx, sy, 1, 1, 0, 0, 1, 1);
+          data = ctx1.getImageData(0, 0, 1, 1).data;
+        }
       }
-      const data = bgCtx.getImageData(px, py, 1, 1).data;
+      if (!data && bgCtx) {
+        const px = Math.max(0, Math.min(canvasW - 1, Math.round(x * dpr)));
+        const py = Math.max(0, Math.min(canvasH - 1, Math.round(y * dpr)));
+        if (frameLayer?.firstChild) {
+          drawBackground(bgCtx, { background: 'frame', image: backgroundImage, view: engine.view, dpr, docSize: engine.doc.docSize, canvasW, canvasH });
+        }
+        data = bgCtx.getImageData(px, py, 1, 1).data;
+      }
+      if (!data) return false;
       const hex = rgbToHex([data[0], data[1], data[2]]);
       handlePanelColor(hex, { recordRecent: true });
       eyedropperActive = false;
@@ -437,7 +513,7 @@
     ev.preventDefault();
     pressing = ev.button === 0;
     emit(engine.pointerDown(sampleOf(ev)));
-    if (engine.gesture?.kind === 'draw') meter.mark(ev.timeStamp);
+    if (engine.gesture?.kind === 'draw') meter.mark(ev.timeStamp, 'down');
     ringVisible = true;
     moveRing(ev);
     schedule();
@@ -454,7 +530,10 @@
     const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
     const samples = list.length ? list : [ev];
     for (const s of samples) emit(engine.pointerMove(sampleOf(s, ev)));
-    if (engine.gesture?.kind === 'draw') meter.mark(ev.timeStamp);
+    if (engine.gesture?.kind === 'draw') {
+      meter.mark(ev.timeStamp, 'move');
+      schedule();
+    }
     moveRing(ev);
     if (!overToolbar && !overPanel && !eyedropperActive) ringVisible = true;
     if (engine.needsTick()) schedule();
@@ -521,12 +600,12 @@
     if (isUiTarget(ev.target)) return;
     ev.preventDefault();
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
-    const k = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? cssH || 800 : 1;
     emit(
       engine.wheel({
         x: ev.clientX - rootRect.left,
         y: ev.clientY - rootRect.top,
-        deltaY: ev.deltaY * k,
+        deltaY: ev.deltaY,
+        deltaMode: ev.deltaMode,
         ctrlKey: ev.ctrlKey,
         metaKey: ev.metaKey,
       }),
@@ -776,11 +855,11 @@
 
   /**
    * M5 펜 지연 요약을 내보내고 비운다(그리기를 끝내기 직전 DrawOverlay가 부른다 → drawPenMetrics).
-   * @returns {import('../ink/penMetrics.js').PenLatencySummary}
+   * @returns {import('../ink/penMetrics.js').PenLatencyDetail}
    */
   export function flushPenMetrics() {
-    if (meter.pendingCount) meter.painted(performance.now());
-    const s = meter.summary();
+    meter.discardPending();
+    const s = meter.detail();
     meter.reset();
     if (s.n) onPenMetrics?.(s);
     return s;
@@ -799,8 +878,23 @@
 
   onMount(() => {
     if (!bgEl || !bakedEl || !activeEl || !rootEl) return;
-    const layers = [bgEl, bakedEl, activeEl];
+    const layers = [bgEl, bgGlEl, bakedEl, activeEl].filter(Boolean);
     bgCtx = bgEl.getContext('2d', { alpha: false, willReadFrequently: true });
+    glBg = bgGlEl
+      ? createWebglBg(bgGlEl, {
+          onContextLost: () => {
+            glLost = true;
+            glActive = false;
+            sizeDirty = true;
+            schedule();
+          },
+          onContextRestored: () => {
+            glLost = false;
+            sizeDirty = true;
+            schedule();
+          },
+        })
+      : null;
     bakedCtx = bakedEl.getContext('2d', { alpha: true });
     activeCtx = activeEl.getContext('2d', { alpha: true, desynchronized });
     const measureCtx = createCanvas(1, 1).getContext('2d');
@@ -812,8 +906,21 @@
     syncDom();
     const root = rootEl;
     root.addEventListener('wheel', handleWheel, { passive: false });
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => resize()) : null;
-    ro?.observe(root);
+    const ro =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver((entries) => {
+            const dp = entries[0]?.devicePixelContentBoxSize?.[0];
+            devicePixelBox = dp && dp.inlineSize > 0 && dp.blockSize > 0 ? { w: dp.inlineSize, h: dp.blockSize } : null;
+            resize();
+          })
+        : null;
+    if (ro) {
+      try {
+        ro.observe(root, { box: 'device-pixel-content-box' });
+      } catch {
+        ro.observe(root);
+      }
+    }
     /** @type {MediaQueryList | null} */
     let dprQuery = null;
     const onDpr = () => {
@@ -841,9 +948,13 @@
       raf = 0;
       flushPenMetrics();
       for (const layer of layers) {
+        if (!layer) continue;
         layer.width = 0;
         layer.height = 0;
       }
+      glBg?.destroy();
+      glBg = null;
+      glActive = false;
       drawn.image = null;
       bgCtx = bakedCtx = activeCtx = null;
     };
@@ -852,6 +963,10 @@
   $effect(() => {
     void backgroundImage;
     schedule();
+  });
+
+  $effect(() => {
+    if (readyToPaint) schedule();
   });
 
   $effect(() => {
@@ -976,6 +1091,7 @@
   oncontextmenu={handleContextMenu}
 >
   <canvas bind:this={bgEl} class="ink-draw-layer ink-draw-bg"></canvas>
+  <canvas bind:this={bgGlEl} class="ink-draw-layer ink-draw-bg-gl" hidden={!glActive} aria-hidden="true"></canvas>
   <div bind:this={frameLayer} class="ink-draw-layer ink-frame-image" style:background={FRAME_PLACEHOLDER}></div>
   <canvas bind:this={bakedEl} class="ink-draw-layer ink-draw-baked"></canvas>
   <canvas bind:this={activeEl} class="ink-draw-layer ink-draw-active"></canvas>

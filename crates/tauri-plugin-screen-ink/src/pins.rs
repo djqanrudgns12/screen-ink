@@ -108,6 +108,7 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                 .build();
             match built {
                 Ok(win) => {
+                    crate::chrome::apply_class_b(&win, true);
                     // 맥: 혼합 배율에서 Tauri 물리 좌표는 옆 화면으로 어긋난다 → 메인 스레드에서 포인트로 직접 놓는다(M16)
                     #[cfg(target_os = "macos")]
                     {

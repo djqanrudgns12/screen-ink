@@ -19,13 +19,17 @@
   import { syncLang, t } from '../i18n/index.svelte.js';
 
   /**
-   * 설정 창(S02~S05 + 사용 설명서 + 설정 찾기, 900×600) + S06 첫 실행 카드.
+   * 설정 창(S02~S05 + 사용 설명서 + 설정 찾기, 기본 900×600 · 가변 fluid 지원) + S06 첫 실행 카드.
    * 설정 창 안 Ctrl+Z(맥 Cmd+Z) = client.undo(), Ctrl+K(맥 Cmd+K) = 설정 찾기.
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   initialTab?: 'shortcuts' | 'capture' | 'draw' | 'general' | 'help' | 'info',
    *   firstRun?: boolean,
+   *   firstRunNonce?: number,
    *   initialHelpGuide?: string | null,
+   *   fluid?: boolean,
+   *   maximized?: boolean,
+   *   onToggleMaximize?: () => void,
    *   onClose?: () => void,
    *   onFirstRunClose?: () => void,
    *   class?: string,
@@ -35,7 +39,11 @@
     client,
     initialTab = 'shortcuts',
     firstRun = false,
+    firstRunNonce = 0,
     initialHelpGuide = null,
+    fluid = false,
+    maximized = false,
+    onToggleMaximize = undefined,
     onClose = undefined,
     onFirstRunClose = undefined,
     class: className = '',
@@ -53,19 +61,108 @@
   let state = $state(null);
   let isRecordingShortcut = $state(false);
   let firstRunOpen = $state(false);
+  let lastFirstRunNonce = 0;
   let noticesDismissed = $state(false);
 
-  // 설정 찾기(R2-SET-1)
+  // 설정 찾기(R2-SET-1) + 반응형 Compact 레일
   let searchQuery = $state('');
   let searchOpen = $state(false);
+  let compactSearchOpen = $state(false);
+  let isCompactWidth = $state(false);
+  let popoverPos = $state({ left: 12, top: 96 });
+  let railTooltip = $state(/** @type {{ text: string, top: number } | null} */ (null));
   let searchIndex = $state(0);
   let helpInitialGuide = $state(/** @type {string | null} */ (null));
+  /** @type {HTMLElement | null} */
+  let winEl = $state(null);
+  /** @type {HTMLElement | null} */
+  let searchBoxEl = $state(null);
+  /** @type {HTMLButtonElement | null} */
+  let searchTriggerEl = $state(null);
+  /** @type {HTMLElement | null} */
+  let searchLayerEl = $state(null);
   /** @type {HTMLInputElement | null} */
   let searchInputEl = $state(null);
   /** @type {HTMLElement | null} */
   let mainEl = $state(null);
   let flashTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null);
   let lastFlashedEl = /** @type {HTMLElement | null} */ (null);
+
+  function showRailTooltip(el, text) {
+    if (!isCompactWidth || !winEl || !el || !text) {
+      railTooltip = null;
+      return;
+    }
+    const wr = winEl.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    railTooltip = {
+      text,
+      top: Math.max(12, Math.round(er.top - wr.top + er.height / 2)),
+    };
+  }
+
+  function hideRailTooltip() {
+    railTooltip = null;
+  }
+
+  function syncPopoverPos() {
+    if (!winEl || !searchBoxEl) return;
+    const wr = winEl.getBoundingClientRect();
+    const sr = searchBoxEl.getBoundingClientRect();
+    if (wr.width <= 0 || sr.width <= 0) return;
+    popoverPos = {
+      left: Math.max(8, Math.round(sr.left - wr.left)),
+      top: Math.max(44, Math.round(sr.bottom - wr.top + 6)),
+    };
+  }
+
+  $effect(() => {
+    if (!winEl || typeof ResizeObserver === 'undefined') return;
+    const updateWidth = (entries) => {
+      if (!winEl) return;
+      const boxW = entries?.[0]?.contentBoxSize?.[0]?.inlineSize ?? entries?.[0]?.contentRect?.width;
+      const w = typeof boxW === 'number' && boxW > 0 ? boxW : winEl.getBoundingClientRect().width;
+      if (w > 0) {
+        const nextCompact = w < 700;
+        if (nextCompact !== isCompactWidth) {
+          const wasSearchFocused = typeof document !== 'undefined' && document.activeElement === searchInputEl;
+          const selStart = wasSearchFocused ? (searchInputEl?.selectionStart ?? null) : null;
+          const selEnd = wasSearchFocused ? (searchInputEl?.selectionEnd ?? null) : null;
+          if (nextCompact && searchOpen) {
+            compactSearchOpen = true;
+          } else if (!nextCompact) {
+            compactSearchOpen = false;
+            railTooltip = null;
+          }
+          isCompactWidth = nextCompact;
+          if (wasSearchFocused && (nextCompact ? searchOpen : true)) {
+            void tick().then(() => {
+              if (!searchInputEl) return;
+              searchInputEl.focus({ preventScroll: true });
+              if (selStart !== null && selEnd !== null) {
+                try {
+                  searchInputEl.setSelectionRange(selStart, selEnd);
+                } catch {
+                  // 일부 입력 모드 예외 무시
+                }
+              }
+            });
+          }
+        }
+      }
+      if (searchOpen && !isCompactWidth) syncPopoverPos();
+    };
+    updateWidth();
+    const ro = new ResizeObserver((entries) => updateWidth(entries));
+    ro.observe(winEl);
+    return () => ro.disconnect();
+  });
+
+  $effect(() => {
+    if (searchOpen && !isCompactWidth) {
+      syncPopoverPos();
+    }
+  });
 
   $effect(() => {
     const on = isRecordingShortcut;
@@ -86,6 +183,13 @@
 
   $effect(() => {
     firstRunOpen = firstRun;
+  });
+
+  $effect(() => {
+    if (firstRunNonce > 0 && firstRunNonce !== lastFirstRunNonce) {
+      lastFirstRunNonce = firstRunNonce;
+      firstRunOpen = true;
+    }
   });
 
   $effect(() => {
@@ -141,6 +245,7 @@
   async function jumpToSetting(tabId, settingId, matchTexts = []) {
     switchTab(tabId);
     searchOpen = false;
+    compactSearchOpen = false;
     if (settingId?.startsWith('help:')) {
       helpInitialGuide = settingId.slice('help:'.length);
     }
@@ -192,6 +297,28 @@
     }
   }
 
+  async function openSearchAndFocus() {
+    if (isCompactWidth) {
+      compactSearchOpen = true;
+    } else {
+      syncPopoverPos();
+    }
+    searchOpen = true;
+    await tick();
+    searchInputEl?.focus();
+    searchInputEl?.select();
+  }
+
+  async function closeSearchPanel(restoreTriggerFocus = false) {
+    searchOpen = false;
+    compactSearchOpen = false;
+    searchInputEl?.blur();
+    if (restoreTriggerFocus && isCompactWidth) {
+      await tick();
+      searchTriggerEl?.focus();
+    }
+  }
+
   function handleSearchKeydown(e) {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -210,18 +337,42 @@
       const picked = searchResults[searchIndex] ?? searchResults[0];
       if (picked) void jumpToSetting(picked.tab, picked.id, picked.matchTexts);
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       e.stopPropagation();
       if (searchQuery) {
         searchQuery = '';
       } else {
-        searchOpen = false;
-        searchInputEl?.blur();
+        void closeSearchPanel(true);
       }
     }
   }
 
+  function handleCompactPanelKeydown(e) {
+    if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (searchQuery) {
+        searchQuery = '';
+        searchInputEl?.focus();
+      } else {
+        void closeSearchPanel(true);
+      }
+    }
+  }
+
+  function handleWindowPointerdown(e) {
+    if (!searchOpen && !compactSearchOpen) return;
+    const target = /** @type {Node | null} */ (e.target);
+    if (!target) return;
+    if (searchLayerEl?.contains(target) || searchBoxEl?.contains(target) || searchTriggerEl?.contains(target)) {
+      return;
+    }
+    searchOpen = false;
+    compactSearchOpen = false;
+  }
+
   function handleWindowKeydown(e) {
-    if (isRecordingShortcut || firstRunOpen) return;
+    if (e.defaultPrevented || isRecordingShortcut || firstRunOpen) return;
     if (typeof document !== 'undefined' && document.querySelector('[data-dialog-content]')) {
       return;
     }
@@ -233,9 +384,7 @@
 
     if (primaryMod && !e.altKey && !e.shiftKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
       e.preventDefault();
-      searchInputEl?.focus();
-      searchInputEl?.select();
-      searchOpen = true;
+      void openSearchAndFocus();
       return;
     }
 
@@ -248,8 +397,9 @@
     }
 
     if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
-      if (searchOpen) {
-        searchOpen = false;
+      if (searchOpen || compactSearchOpen) {
+        e.preventDefault();
+        void closeSearchPanel(true);
         return;
       }
       onClose?.();
@@ -268,96 +418,157 @@
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} onpointerdown={handleWindowPointerdown} />
 
-<div role="dialog" aria-label={t('settings.title')} class="ink-settings-win {className}">
+{#snippet searchResultsList()}
+  <div
+    id="ink-search-listbox"
+    class="ink-search-popover-list ink-scroll"
+    role="listbox"
+    aria-label={t('settings.search.resultsAria')}
+  >
+    {#if searchResults.length === 0}
+      <p class="ink-search-empty">{t('settings.search.empty')}</p>
+    {:else}
+      {#each searchResults as item, idx (item.id)}
+        <button
+          id="ink-search-opt-{idx}"
+          type="button"
+          role="option"
+          aria-selected={idx === searchIndex}
+          class="ink-search-item ink-focus"
+          data-active={idx === searchIndex ? 'true' : undefined}
+          onmouseenter={() => (searchIndex = idx)}
+          onclick={() => jumpToSetting(item.tab, item.id, item.matchTexts)}
+        >
+          <span class="ink-search-item-main">
+            <span class="ink-search-item-title">{item.title}</span>
+            <span class="ink-search-item-tab">{item.tabLabel}</span>
+          </span>
+          {#if item.combo}
+            <Keycap combo={item.combo} {platform} variant="dim" />
+          {/if}
+        </button>
+      {/each}
+    {/if}
+  </div>
+{/snippet}
+
+<div
+  bind:this={winEl}
+  role="dialog"
+  aria-label={t('settings.title')}
+  class="ink-settings-win {className}"
+  data-fluid={fluid ? 'true' : undefined}
+  data-maximized={maximized ? 'true' : undefined}
+  data-has-max={onToggleMaximize ? 'true' : undefined}
+>
   <nav aria-label={t('settings.nav.aria')} class="ink-sidebar">
-    <div class="ink-brand" data-tauri-drag-region>
-      <span class="ink-brand-icon" data-tauri-drag-region>
+    <div class="ink-brand" data-tauri-drag-region="deep">
+      <span class="ink-brand-icon" data-tauri-drag-region="deep">
         <AppIcon size={28} />
       </span>
-      <div class="ink-brand-meta" data-tauri-drag-region>
-        <p class="ink-brand-name" data-tauri-drag-region>{t('settings.brand')}</p>
-        <p class="ink-brand-ver ink-mono" data-tauri-drag-region>{state?.version ?? '0.1.0'}</p>
+      <div class="ink-brand-meta" data-tauri-drag-region="deep">
+        <p class="ink-brand-name" data-tauri-drag-region="deep">{t('settings.brand')}</p>
+        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '0.1.0'}</p>
       </div>
     </div>
 
-    <div class="ink-search-box">
-      <div class="ink-search-field">
-        <span class="ink-search-icon" aria-hidden="true">
-          <Icon name="zoom" size={13} />
-        </span>
-        <input
-          bind:this={searchInputEl}
-          type="text"
-          class="ink-search-input ink-focus"
-          placeholder={t('settings.search.placeholder')}
-          aria-label={t('settings.search.aria')}
-          bind:value={searchQuery}
-          onfocus={() => (searchOpen = true)}
-          oninput={() => {
-            searchOpen = true;
-            searchIndex = 0;
-          }}
-          onkeydown={handleSearchKeydown}
-        />
-        {#if searchQuery}
-          <button
-            type="button"
-            class="ink-search-clear ink-focus"
-            aria-label={t('settings.search.clear')}
-            onclick={() => {
-              searchQuery = '';
-              searchInputEl?.focus();
+    {#if isCompactWidth}
+      <button
+        bind:this={searchTriggerEl}
+        type="button"
+        class="ink-search-trigger ink-focus"
+        aria-label={t('settings.search.open')}
+        aria-expanded={compactSearchOpen}
+        title={t('settings.search.open')}
+        data-tooltip={t('settings.search.open')}
+        data-active={compactSearchOpen ? 'true' : undefined}
+        onmouseenter={(e) => showRailTooltip(e.currentTarget, t('settings.search.open'))}
+        onfocus={(e) => showRailTooltip(e.currentTarget, t('settings.search.open'))}
+        onmouseleave={hideRailTooltip}
+        onblur={hideRailTooltip}
+        onclick={() => {
+          hideRailTooltip();
+          if (compactSearchOpen) {
+            void closeSearchPanel(false);
+          } else {
+            void openSearchAndFocus();
+          }
+        }}
+      >
+        <Icon name="zoom" size={16} />
+      </button>
+    {:else}
+      <div bind:this={searchBoxEl} class="ink-search-box">
+        <div class="ink-search-field">
+          <span class="ink-search-icon" aria-hidden="true">
+            <Icon name="zoom" size={13} />
+          </span>
+          <input
+            bind:this={searchInputEl}
+            type="text"
+            role="combobox"
+            aria-expanded={searchOpen && searchQuery.trim().length > 0}
+            aria-controls="ink-search-listbox"
+            aria-activedescendant={searchOpen && searchQuery.trim().length > 0 && searchResults[searchIndex]
+              ? `ink-search-opt-${searchIndex}`
+              : undefined}
+            class="ink-search-input ink-focus"
+            placeholder={t('settings.search.placeholder')}
+            aria-label={t('settings.search.aria')}
+            bind:value={searchQuery}
+            onfocus={() => {
+              syncPopoverPos();
+              searchOpen = true;
             }}
-          >
-            <Icon name="close" size={11} />
-          </button>
-        {:else}
-          <span class="ink-search-kbd ink-mono" aria-hidden="true">{t('settings.search.shortcut')}</span>
-        {/if}
-      </div>
-
-      {#if searchOpen && searchQuery.trim().length > 0}
-        <div class="ink-search-popover ink-scroll" role="listbox" aria-label={t('settings.search.resultsAria')}>
-          {#if searchResults.length === 0}
-            <p class="ink-search-empty">{t('settings.search.empty')}</p>
+            oninput={() => {
+              syncPopoverPos();
+              searchOpen = true;
+              searchIndex = 0;
+            }}
+            onkeydown={handleSearchKeydown}
+          />
+          {#if searchQuery}
+            <button
+              type="button"
+              class="ink-search-clear ink-focus"
+              aria-label={t('settings.search.clear')}
+              onclick={() => {
+                searchQuery = '';
+                searchInputEl?.focus();
+              }}
+            >
+              <Icon name="close" size={11} />
+            </button>
           {:else}
-            {#each searchResults as item, idx (item.id)}
-              <button
-                type="button"
-                role="option"
-                aria-selected={idx === searchIndex}
-                class="ink-search-item ink-focus"
-                data-active={idx === searchIndex ? 'true' : undefined}
-                onmouseenter={() => (searchIndex = idx)}
-                onclick={() => jumpToSetting(item.tab, item.id, item.matchTexts)}
-              >
-                <span class="ink-search-item-main">
-                  <span class="ink-search-item-title">{item.title}</span>
-                  <span class="ink-search-item-tab">{item.tabLabel}</span>
-                </span>
-                {#if item.combo}
-                  <Keycap combo={item.combo} {platform} variant="dim" />
-                {/if}
-              </button>
-            {/each}
+            <span class="ink-search-kbd ink-mono" aria-hidden="true">{t('settings.search.shortcut')}</span>
           {/if}
         </div>
-      {/if}
-    </div>
+      </div>
+    {/if}
 
     {#each NAV_ITEMS as item (item.id)}
       {@const on = activeTab === item.id}
       <button
         type="button"
         class="ink-nav ink-focus"
+        aria-label={t(item.key)}
+        title={isCompactWidth ? t(item.key) : undefined}
+        data-tooltip={t(item.key)}
         data-active={on ? 'true' : undefined}
         aria-current={on ? 'page' : undefined}
-        onclick={() => switchTab(item.id)}
+        onmouseenter={(e) => showRailTooltip(e.currentTarget, t(item.key))}
+        onfocus={(e) => showRailTooltip(e.currentTarget, t(item.key))}
+        onmouseleave={hideRailTooltip}
+        onblur={hideRailTooltip}
+        onclick={() => {
+          hideRailTooltip();
+          switchTab(item.id);
+        }}
       >
         <Icon name={item.icon} size={16} accent={on} inverted={on} />
-        <span>{t(item.key)}</span>
+        <span class="ink-nav-label">{t(item.key)}</span>
       </button>
     {/each}
 
@@ -366,24 +577,126 @@
     <button
       type="button"
       class="ink-nav ink-focus"
+      aria-label={t('settings.tab.info')}
+      title={isCompactWidth ? t('settings.tab.info') : undefined}
+      data-tooltip={t('settings.tab.info')}
       data-active={activeTab === 'info' ? 'true' : undefined}
       aria-current={activeTab === 'info' ? 'page' : undefined}
-      onclick={() => switchTab('info')}
+      onmouseenter={(e) => showRailTooltip(e.currentTarget, t('settings.tab.info'))}
+      onfocus={(e) => showRailTooltip(e.currentTarget, t('settings.tab.info'))}
+      onmouseleave={hideRailTooltip}
+      onblur={hideRailTooltip}
+      onclick={() => {
+        hideRailTooltip();
+        switchTab('info');
+      }}
     >
       <Icon name="info" size={16} accent={false} inverted={activeTab === 'info'} />
-      <span>{t('settings.tab.info')}</span>
+      <span class="ink-nav-label">{t('settings.tab.info')}</span>
     </button>
   </nav>
 
+  {#if isCompactWidth && railTooltip}
+    <div class="ink-rail-tooltip" role="tooltip" style:top={`${railTooltip.top}px`}>
+      {railTooltip.text}
+    </div>
+  {/if}
+
+  {#if (isCompactWidth && compactSearchOpen) || (!isCompactWidth && searchOpen && searchQuery.trim().length > 0)}
+    <div bind:this={searchLayerEl} class="ink-search-layer">
+      {#if isCompactWidth && compactSearchOpen}
+        <div
+          class="ink-compact-search-panel"
+          role="dialog"
+          tabindex="-1"
+          aria-label={t('settings.search.aria')}
+          onkeydown={handleCompactPanelKeydown}
+        >
+          <div class="ink-search-field">
+            <span class="ink-search-icon" aria-hidden="true">
+              <Icon name="zoom" size={13} />
+            </span>
+            <input
+              bind:this={searchInputEl}
+              type="text"
+              role="combobox"
+              aria-expanded={searchQuery.trim().length > 0}
+              aria-controls="ink-search-listbox"
+              aria-activedescendant={searchQuery.trim().length > 0 && searchResults[searchIndex]
+                ? `ink-search-opt-${searchIndex}`
+                : undefined}
+              class="ink-search-input ink-focus"
+              placeholder={t('settings.search.placeholder')}
+              aria-label={t('settings.search.aria')}
+              bind:value={searchQuery}
+              oninput={() => {
+                searchOpen = true;
+                searchIndex = 0;
+              }}
+              onkeydown={handleSearchKeydown}
+            />
+            {#if searchQuery}
+              <button
+                type="button"
+                class="ink-search-clear ink-focus"
+                aria-label={t('settings.search.clear')}
+                onclick={() => {
+                  searchQuery = '';
+                  searchInputEl?.focus();
+                }}
+              >
+                <Icon name="close" size={11} />
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="ink-search-clear ink-focus"
+                aria-label={t('settings.close')}
+                onclick={() => void closeSearchPanel(true)}
+              >
+                <Icon name="close" size={11} />
+              </button>
+            {/if}
+          </div>
+          {#if searchQuery.trim().length > 0}
+            <div class="ink-compact-search-results">
+              {@render searchResultsList()}
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <div
+          class="ink-search-popover"
+          style:left={`${popoverPos.left}px`}
+          style:top={`${popoverPos.top}px`}
+        >
+          {@render searchResultsList()}
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   <main bind:this={mainEl} class="ink-main">
-    <button
-      type="button"
-      aria-label={t('settings.close')}
-      class="ink-close-btn ink-focus"
-      onclick={() => onClose?.()}
-    >
-      <Icon name="close" size={16} />
-    </button>
+    <div class="ink-win-controls">
+      {#if onToggleMaximize}
+        <button
+          type="button"
+          aria-label={maximized ? t('settings.restore') : t('settings.maximize')}
+          class="ink-win-btn ink-focus"
+          onclick={() => onToggleMaximize?.()}
+        >
+          <Icon name={maximized ? 'window-restore' : 'window-maximize'} size={15} />
+        </button>
+      {/if}
+      <button
+        type="button"
+        aria-label={t('settings.close')}
+        class="ink-win-btn ink-close-btn ink-focus"
+        onclick={() => onClose?.()}
+      >
+        <Icon name="close" size={16} />
+      </button>
+    </div>
 
     {#if state?.readonly || noticeText}
       <div class="ink-top-banners">
@@ -434,27 +747,29 @@
           <h1 class="ink-info-title" data-tauri-drag-region>{t('settings.info.title')}</h1>
         </header>
         <div class="ink-info-body ink-scroll">
-          <section data-setting-id="info.about">
-            <SectionLabel title={t('settings.info.appSection')} />
-            <Group>
-              <Row label={t('settings.info.version')} sub={state?.version ?? '0.1.0'} subMono={true} />
-              <Row label={t('settings.info.maker')} sub={t('settings.info.makerName')} />
-              <Row label={t('settings.info.license')} sub="MIT" />
-              <Row label={t('about.opensource.fontsLabel')} sub={t('about.opensource.fontsSub')} />
-              <Row label={t('about.opensource.iconsLabel')} sub={t('about.opensource.iconsSub')} />
-              <Row label={t('about.opensource.libsLabel')} sub={t('about.opensource.libsSub')} />
-            </Group>
-          </section>
-          <section>
-            <SectionLabel title={t('about.privacy.section')} />
-            <Group>
-              <Row label={t('about.privacy.label')} sub={t('about.privacy.sub')} />
-            </Group>
-          </section>
-          <footer class="ink-info-credit">
-            <p class="ink-info-credit-app">{t('settings.brand')} · v{state?.version ?? '0.1.0'}</p>
-            <MakerCredit />
-          </footer>
+          <div class="ink-info-inner">
+            <section data-setting-id="info.about">
+              <SectionLabel title={t('settings.info.appSection')} />
+              <Group>
+                <Row label={t('settings.info.version')} sub={state?.version ?? '0.1.0'} subMono={true} />
+                <Row label={t('settings.info.maker')} sub={t('settings.info.makerName')} />
+                <Row label={t('settings.info.license')} sub="MIT" />
+                <Row label={t('about.opensource.fontsLabel')} sub={t('about.opensource.fontsSub')} stackOnNarrow={true} />
+                <Row label={t('about.opensource.iconsLabel')} sub={t('about.opensource.iconsSub')} stackOnNarrow={true} />
+                <Row label={t('about.opensource.libsLabel')} sub={t('about.opensource.libsSub')} stackOnNarrow={true} />
+              </Group>
+            </section>
+            <section>
+              <SectionLabel title={t('about.privacy.section')} />
+              <Group>
+                <Row label={t('about.privacy.label')} sub={t('about.privacy.sub')} stackOnNarrow={true} />
+              </Group>
+            </section>
+            <footer class="ink-info-credit">
+              <p class="ink-info-credit-app">{t('settings.brand')} · v{state?.version ?? '0.1.0'}</p>
+              <MakerCredit />
+            </footer>
+          </div>
         </div>
       </div>
     {/if}
@@ -472,6 +787,8 @@
 
 <style>
   .ink-settings-win {
+    --ink-win-controls-reserve: 60px;
+    container: settings-win / size;
     position: relative;
     width: 900px;
     height: 600px;
@@ -486,6 +803,22 @@
     font-family: var(--ink-font-sans);
   }
 
+  .ink-settings-win[data-has-max='true'] {
+    --ink-win-controls-reserve: 90px;
+  }
+
+  .ink-settings-win[data-fluid='true'] {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+  }
+
+  .ink-settings-win[data-maximized='true'] {
+    border-radius: 0;
+    box-shadow: none;
+  }
+
   .ink-sidebar {
     position: relative;
     width: 196px;
@@ -497,6 +830,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    z-index: 2;
   }
 
   .ink-brand {
@@ -534,6 +868,28 @@
   .ink-search-box {
     position: relative;
     margin: 0 2px 10px;
+  }
+
+  .ink-search-trigger {
+    position: relative;
+    width: 38px;
+    height: 34px;
+    margin: 0 0 6px;
+    border: 0;
+    border-radius: var(--ink-r-row);
+    background: var(--ink-input-bg);
+    box-shadow: inset 0 0 0 1px var(--ink-line);
+    color: var(--ink-text-2);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .ink-search-trigger:hover,
+  .ink-search-trigger[data-active='true'] {
+    background: var(--ink-hover);
+    color: var(--ink-text);
   }
 
   .ink-search-field {
@@ -598,18 +954,50 @@
     color: var(--ink-text);
   }
 
+  /* 사이드바 스크롤과 분리된 형제 검색 레이어(Short 높이에서도 팝오버 좌우 절단 방지) */
+  .ink-search-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 40;
+  }
+
   .ink-search-popover {
     position: absolute;
-    left: 0;
-    top: calc(100% + 6px);
-    width: 286px;
-    max-height: 310px;
-    overflow-y: auto;
-    z-index: 40;
+    pointer-events: auto;
+    width: min(286px, calc(100cqw - 24px));
     padding: 6px;
     border-radius: var(--ink-r-popover);
     background: var(--ink-surface);
     box-shadow: var(--ink-shadow-popover);
+    box-sizing: border-box;
+  }
+
+  .ink-compact-search-panel {
+    position: absolute;
+    left: 66px;
+    top: 14px;
+    width: min(310px, calc(100cqw - 80px));
+    pointer-events: auto;
+    padding: 8px;
+    border-radius: var(--ink-r-popover);
+    background: var(--ink-surface);
+    box-shadow: var(--ink-shadow-popover);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    box-sizing: border-box;
+  }
+
+  .ink-compact-search-results {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ink-search-popover-list {
+    max-height: min(310px, calc(100cqh - 110px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -666,6 +1054,7 @@
   }
 
   .ink-nav {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -682,6 +1071,7 @@
     cursor: pointer;
     width: 100%;
     box-sizing: border-box;
+    flex: none;
   }
 
   .ink-nav:hover:not([data-active='true']) {
@@ -695,11 +1085,19 @@
     font-weight: 500;
   }
 
+  .ink-nav-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .ink-nav-spacer {
     flex: 1;
+    min-height: 8px;
   }
 
   .ink-main {
+    container: settings-main / inline-size;
     position: relative;
     flex: 1;
     min-width: 0;
@@ -735,14 +1133,20 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 14px 48px 0 26px;
+    padding: 14px var(--ink-win-controls-reserve, 60px) 0 26px;
   }
 
-  .ink-close-btn {
+  .ink-win-controls {
     position: absolute;
     top: 12px;
     right: 12px;
-    z-index: 3;
+    z-index: 5;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ink-win-btn {
     width: 26px;
     height: 26px;
     border: 0;
@@ -754,7 +1158,7 @@
     cursor: pointer;
   }
 
-  .ink-close-btn:hover {
+  .ink-win-btn:hover {
     background: var(--ink-hover);
     color: var(--ink-text);
   }
@@ -769,7 +1173,7 @@
 
   .ink-info-head {
     flex: none;
-    padding: 18px 60px 12px 26px;
+    padding: 18px var(--ink-win-controls-reserve, 60px) 12px 26px;
   }
 
   .ink-info-title {
@@ -778,7 +1182,28 @@
     font-size: 19px;
     font-weight: 600;
     color: var(--ink-text);
+    white-space: nowrap;
     user-select: none;
+  }
+
+  .ink-info-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding: 2px 20px 22px 26px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ink-info-inner {
+    width: 100%;
+    max-width: 880px;
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
 
   .ink-info-credit {
@@ -797,15 +1222,108 @@
     user-select: none;
   }
 
-  .ink-info-body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    padding: 2px 20px 22px 26px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
+  .ink-rail-tooltip {
+    position: absolute;
+    left: 66px;
+    transform: translateY(-50%);
+    padding: 4px 8px;
+    border-radius: var(--ink-r-row);
+    background: var(--ink-tip-bg);
+    color: var(--ink-tip-fg);
+    box-shadow: var(--ink-tip-shadow);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 40;
+  }
+
+  /* ── 반응형 5구간: Compact(<700) · Medium(700~859) · Standard(860~1119) · Wide(≥1120) · Short(H<520) ── */
+  @container settings-win (width < 700px) {
+    .ink-sidebar {
+      width: 58px;
+      padding: 12px 6px;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .ink-brand {
+      padding: 2px 0 8px;
+      justify-content: center;
+    }
+
+    .ink-brand-meta {
+      display: none;
+    }
+
+    .ink-nav {
+      width: 38px;
+      height: 36px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    .ink-nav-label {
+      display: none;
+    }
+
+    .ink-top-banners {
+      padding: 12px var(--ink-win-controls-reserve, 60px) 0 16px;
+    }
+
+    .ink-info-head {
+      padding: 14px var(--ink-win-controls-reserve, 60px) 10px 16px;
+    }
+
+    .ink-info-body {
+      padding: 2px 12px 18px 16px;
+    }
+  }
+
+  @container settings-win (width >= 700px) and (width < 860px) {
+    .ink-sidebar {
+      width: 164px;
+      padding: 14px 8px;
+    }
+
+    .ink-brand {
+      padding: 2px 6px 10px;
+    }
+
+    .ink-search-kbd {
+      display: none;
+    }
+  }
+
+  @container settings-win (width >= 1120px) {
+    .ink-sidebar {
+      width: clamp(196px, 18cqw, 232px);
+    }
+  }
+
+  @container settings-win (height < 520px) {
+    .ink-sidebar {
+      padding-top: 10px;
+      padding-bottom: 10px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    .ink-brand {
+      padding-bottom: 6px;
+    }
+
+    .ink-search-box {
+      margin-bottom: 6px;
+    }
+
+    .ink-info-head {
+      padding-top: 12px;
+      padding-bottom: 8px;
+    }
+
+    .ink-search-popover-list {
+      max-height: min(310px, calc(100cqh - 92px));
+    }
   }
 </style>

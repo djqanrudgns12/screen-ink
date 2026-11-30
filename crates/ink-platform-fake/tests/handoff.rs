@@ -78,14 +78,14 @@ fn 확대중_alt1은_그_순간_배율과_위치를_그대로_판서로_이어�
     cursor(&w, 960, 540);
     let mut s = service(&w);
     s.on_hotkey("zoom");
-    // 휠 네 칸(2 × 2^(4/8) = 2√2배), 커서를 옮겨 따라가게 한 뒤의 값(배율 전환도 끝남)
-    s.zoom_input(ZoomInput::Wheel { dy: -4 });
+    // 휠 여섯 칸(1.2 + 0.6 = 1.8×), 커서를 옮겨 따라가게 한 뒤의 값(배율 전환도 끝남)
+    s.zoom_input(ZoomInput::Wheel { dy: -6, session: None, cursor: None });
     cursor(&w, 1500, 700);
     for _ in 0..30 {
         s.tick_zoom_with(DT);
     }
     let h = s.zoom_handoff().expect("확대 중");
-    assert!((h.scale - 2.0 * 2f64.sqrt()).abs() < 1e-9, "{}", h.scale);
+    assert!((h.scale - 1.8).abs() < 1e-9, "{}", h.scale);
     assert!(h.tx < 0.0 && h.ty < 0.0, "가운데가 아닌 곳: {h:?}");
     let before = captures(&w);
 
@@ -104,7 +104,7 @@ fn 확대중_alt1은_그_순간_배율과_위치를_그대로_판서로_이어�
     assert!(!w.is_registered("Escape"));
     // 판서 섬은 처음부터 이어받은 배율
     let island = w.last_island().unwrap();
-    assert_eq!((island.variant.as_deref(), island.value.as_deref()), (Some("draw"), Some("×2.83")));
+    assert_eq!((island.variant.as_deref(), island.value.as_deref()), (Some("draw"), Some("×1.8")));
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn 진입_계측에_출처_zoom과_배율이_남는다() {
     s.on_hotkey("draw");
     let line = s.draw_entry_line(Some(4.0)).expect("그리기 전");
     assert!(line.starts_with("mode enter draw ["), "{line}");
-    assert!(line.contains("(from zoom, scale 2, hide "), "{line}");
+    assert!(line.contains("(from zoom, scale 1.2, hide "), "{line}");
     assert!(line.contains(", capture ") && line.ends_with(", ui paint 4)"), "{line}");
     let Mode::Draw { session, .. } = s.mode() else { panic!("판서 중") };
     assert!(s.draw_ready(session, Some(4.0)).is_some());
@@ -147,14 +147,14 @@ fn 오른쪽_150퍼센트_모니터_확대는_커서가_옮겨가도_그_모니�
     let mut s = service(&w);
     s.on_hotkey("zoom");
     let h = s.zoom_handoff().unwrap();
-    assert_eq!((h.monitor_id, h.s, h.tx, h.ty), (1, 2.0, -960.0, -600.0));
+    assert_eq!(h.monitor_id, 1);
     // 확대 중 커서가 왼쪽 모니터로 — 확대는 그 모니터에 머문다
     cursor(&w, 400, 300);
     s.tick_zoom_with(DT);
     s.on_hotkey("draw");
     let (ds, frame) = last_draw(&w);
     assert_eq!((ds.monitor.id, ds.monitor.scale, frame), (1, 1.5, Some((2880, 1800))));
-    assert_eq!(ds.initial_view, view_of(2.0, -960.0, -600.0));
+    assert_eq!(ds.initial_view, view_of(h.s, h.tx, h.ty));
     assert_eq!(ds.cursor, PhysPoint { x: 400, y: 300 }, "펜 고리는 지금 커서");
 }
 
@@ -163,7 +163,7 @@ fn 확대중_트레이_판서도_이어받고_칠판_직전판서는_1배로_연
     let w = world();
     let mut s = service(&w);
     s.on_hotkey("zoom");
-    s.zoom_input(ZoomInput::Wheel { dy: -2 });
+    s.zoom_input(ZoomInput::Wheel { dy: -2, session: None, cursor: None });
     let h = s.zoom_handoff().unwrap();
     s.start_draw(DrawKind::Draw);
     assert_eq!(last_draw(&w).0.initial_view, view_of(h.s, h.tx, h.ty));

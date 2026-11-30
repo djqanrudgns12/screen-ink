@@ -153,9 +153,9 @@ fn draw_보관과_같은모니터_배율변경_다른모니터_복원() {
     let same = s.draw_restore(session);
     assert_eq!(same.status, KeptCompat::Same);
     assert_eq!(same.kept.as_ref().unwrap().document, doc(1));
-    // 불러온 뒤에는 모드 섬의 "이전 판서" 안내를 거둔다(불러왔어요 문구는 엔진 restoreKept → drawIsland 안내)
+    // 불러온 뒤에는 모드 섬의 "이전 판서" 안내를 거두고 기본 휠 안내를 보인다(불러왔어요 문구는 엔진 restoreKept → drawIsland 안내)
     let mode_island = w.last_island().unwrap();
-    assert_eq!((mode_island.kind, mode_island.detail.clone()), (IslandKind::Mode, None));
+    assert_eq!((mode_island.kind, mode_island.detail.as_deref()), (IslandKind::Mode, Some("휠 확대·축소")));
     // 지난 세션 번호로는 불러오지 않는다
     assert_eq!(s.draw_restore(session + 1).status, KeptCompat::None);
     s.draw_finish(finish(session, 1));
@@ -193,7 +193,7 @@ fn alt_shift_1_직전판서_바로_열기() {
     let ds = w.notifier.0.lock().unwrap().draws.last().cloned().unwrap();
     assert!(ds.restore_on_open, "열자마자 복원");
     assert_eq!(ds.kept_compatible, KeptCompat::Same);
-    assert_eq!(w.last_island().unwrap().detail, None, "바로 복원하니 안내는 없다");
+    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("휠 확대·축소"), "바로 복원하니 이전 판서 안내는 없고 기본 휠 안내만");
     assert_eq!(s.draw_restore(ds.session).status, KeptCompat::Same);
     assert!(!s.draw_session().unwrap().restore_on_open);
 
@@ -501,7 +501,7 @@ fn 판서_섬_갱신과_펜_지연_계측() {
     s.draw_island(DrawIslandPatch { session: Some(session + 1), tool: Some("pen".into()), ..Default::default() });
     assert_eq!(w.notifier.0.lock().unwrap().islands.len(), n);
 
-    assert_eq!(s.draw_pen_metrics(PenSample { n: 120, p50: 7.5, p95: 13.25, max: 40.0 }).as_deref(), Some("pen latency n=120 p50=7.5 p95=13.2 max=40.0 ms"));
+    assert_eq!(s.draw_pen_metrics(PenSample { n: 120, p50: 7.5, p95: 13.25, max: 40.0, ..Default::default() }).as_deref(), Some("pen latency n=120 p50=7.5 p95=13.2 max=40.0 ms"));
     assert_eq!(s.draw_pen_metrics(PenSample::default()), None);
 
     // 멈춤 도형 제안: 섬 글이 제안이 되고 [바꾸기] 단추 → 섬 명령으로 엔진에

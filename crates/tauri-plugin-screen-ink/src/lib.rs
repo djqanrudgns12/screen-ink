@@ -9,6 +9,7 @@
 //! 명령(`run`)만 비동기로 두고(Windows WebView2 교착 회피) 서비스 일은 메인 스레드로 넘긴다.
 
 mod adapters;
+mod chrome;
 mod island_hit;
 mod overlay;
 mod pins;
@@ -19,22 +20,23 @@ mod update;
 
 use ink_app::{
     HotkeyError, HotkeyOutcome, HotkeyRegistry, ImportPreview, InkService, InkState, IslandEvent, IslandKind, MonitorProbe, Notifier, Ports, PreviewResult, ScreenSource,
-    SetShortcutResult, SystemProbe, UpdateResult, WindowCatalog,
+    SetShortcutResult, SystemProbe, UpdateResult, WindowCatalog, WindowLayoutSave,
 };
 #[cfg(any(windows, target_os = "macos"))]
 use ink_app::SystemEvent;
 #[cfg(all(not(windows), not(target_os = "macos")))]
 use ink_domain::shortcuts::LiveBinding;
-use ink_domain::geometry::PhysRect;
+use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::i18n::Lang;
 use ink_domain::selection::Phase;
 use ink_domain::shortcuts::{catalog, Platform};
 use ink_domain::snapshot::CaptureKind;
+use ink_domain::window_layout::{self, SettingsWindowLayout};
 use overlay::{FrameStore, TauriOverlayHost};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
@@ -66,17 +68,16 @@ fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String>, url: Web
 pub const POPOVER: &str = "ink-popover";
 pub const SETTINGS: &str = "ink-settings";
 pub const ISLAND: &str = "ink-island";
-/// 본체 윗여백(IslandHost `top: 14px`)·최대 본체 크기(520×68)·그림자(`0 14px 36px`)가 잘리지 않는 투명 여백.
+/// 본체 윗여백(상·하단 도킹 모두 창 안 top: 40px) · 최대 본체 크기(520×68) · 그림자(`0 14px 36px`, 3σ=54px)가 잘리지 않는 투명 여백.
 const ISLAND_TOP_INSET: f64 = 14.0;
 const ISLAND_BODY_MAX_SIZE: (f64, f64) = (520.0, 68.0);
-const ISLAND_SHADOW_PAD_X: f64 = 52.0;
-const ISLAND_SHADOW_PAD_BOTTOM: f64 = 66.0;
+const ISLAND_SHADOW_PAD_X: f64 = 54.0;
+const ISLAND_SHADOW_PAD_TOP: f64 = 40.0;
+const ISLAND_SHADOW_PAD_BOTTOM: f64 = 68.0;
 const ISLAND_SIZE: (f64, f64) = (
     ISLAND_BODY_MAX_SIZE.0 + ISLAND_SHADOW_PAD_X * 2.0,
-    ISLAND_TOP_INSET + ISLAND_BODY_MAX_SIZE.1 + ISLAND_SHADOW_PAD_BOTTOM,
+    ISLAND_SHADOW_PAD_TOP + ISLAND_BODY_MAX_SIZE.1 + ISLAND_SHADOW_PAD_BOTTOM,
 );
-/// 상단 회피로 화면 아래에 놓을 때는 본체가 작업 영역 아래에서 과도하게 뜨지 않게 높이를 맞춘다.
-const ISLAND_BOTTOM_HEIGHT: f64 = 100.0;
 const TRAY_ID: &str = "screen-ink";
 /// 화면에 보이는 앱 이름(docs/brand/README.md). 내부 식별자(플러그인·이벤트·트레이 ID)는 `screen-ink` 그대로.
 pub const APP_NAME: &str = "슉쇽";
@@ -86,6 +87,7 @@ pub const APP_DIR: &str = "Shookshok";
 const LEGACY_DIR: &str = "screen-ink";
 const EVT_STATE: &str = "screen-ink://state";
 const EVT_ISLAND: &str = "screen-ink://island";
+const EVT_ISLAND_DOCK: &str = "screen-ink://island-dock";
 const EVT_CAPTURE: &str = "screen-ink://capture";
 const EVT_CAPTURE_COMMAND: &str = "screen-ink://capture-command";
 const EVT_DRAW: &str = "screen-ink://draw";
@@ -121,14 +123,19 @@ struct TrayPinTarget {
     opened: Option<(u64, u32)>,
 }
 
+/// Windows: 마지막으로 팝오버를 연 트레이 아이콘 사각형(창 크기·배율 바뀔 때 재정렬용).
+#[cfg(windows)]
+#[derive(Default)]
+struct PopoverAnchorWin(Mutex<Option<Rect>>);
+
 /// 맥: 팝오버를 붙인 메뉴 막대 아이콘(CG 전역 포인트). 카드 크기가 바뀌면 다시 붙인다.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 struct PopoverAnchor(Mutex<Option<ink_platform_macos::coords::RectF>>);
 
-/// 맥 팝오버: 카드 둘레 투명 여백(App.svelte `.popover-shell` padding)과 메뉴 막대 아래 틈(pt).
+/// 맥 팝오버: 카드 둘레 투명 여백(0pt — 네이티브 레이어 클립+그림자)과 메뉴 막대 아래 틈(pt).
 #[cfg(target_os = "macos")]
-const POPOVER_PAD: f64 = 8.0;
+const POPOVER_PAD: f64 = 0.0;
 #[cfg(target_os = "macos")]
 const POPOVER_GAP: f64 = 5.0;
 
@@ -143,6 +150,27 @@ fn anchor_popover<R: Runtime>(app: &AppHandle<R>) {
 /// 섬 창 세대 — 새 섬이 오면 이전 안전 타이머는 무시.
 #[derive(Default)]
 struct IslandGen(AtomicU64);
+
+/// 마지막으로 섬 웹뷰에 보낸 도킹 위치(업데이터 포함 단일 상태).
+#[derive(Default)]
+struct IslandDockState(Mutex<Option<IslandDock>>);
+
+pub(crate) fn set_island_dock<R: Runtime>(app: &AppHandle<R>, dock: IslandDock) {
+    let changed = if let Some(st) = app.try_state::<IslandDockState>() {
+        let mut last = st.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != Some(dock) {
+            *last = Some(dock);
+            true
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+    if changed {
+        let _ = app.emit_to(ISLAND, EVT_ISLAND_DOCK, dock.as_str());
+    }
+}
 
 // ───────────────────────── 어댑터 ─────────────────────────
 
@@ -198,14 +226,34 @@ struct TauriNotifier<R: Runtime> {
     capture_island_rect: Mutex<Option<PhysRect>>,
     /// 모드 섬에 마지막으로 보낸 캡처 상태 지문 + 크기 + 시각(델타·100ms 스로틀).
     last_island_state: Mutex<Option<IslandCaptureSnapshot>>,
+    /// 마지막으로 네이티브 Class A 창에 반영한 다크 여부(서비스 잠금 밖에서 동기화).
+    last_dark: Mutex<Option<bool>>,
     /// 모드 섬(판서·칠판·확대·녹화·캡처)이 떠 있는 동안 8초 안전 숨김을 걸지 않는다.
     mode_island_active: AtomicBool,
+    /// 직전 모드 섬의 variant("zoom" 등) — 같은 모드 섬 갱신 중 불필요한 모니터 탐색·SetWindowPos 생략.
+    last_mode_variant: Mutex<Option<String>>,
 }
 
 impl<R: Runtime> Notifier for TauriNotifier<R> {
     fn state(&self, state: &InkState) {
         island_hit::mode(&self.app, state.mode);
         let _ = self.app.emit(EVT_STATE, state);
+        let dark = chrome::resolve_dark(&state.theme);
+        let dark_changed = {
+            let mut last = self.last_dark.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != Some(dark) {
+                *last = Some(dark);
+                true
+            } else {
+                false
+            }
+        };
+        if dark_changed {
+            // 지연 실행 시점의 최신 테마를 메인 스레드에서 다시 읽어 역전(A→B 레이스)을 방지한다.
+            overlay::defer(&self.app, move |app| {
+                chrome::sync_class_a_theme(app, chrome::is_dark_for_app(app));
+            });
+        }
         // 녹화 범위 꺾쇠 창(단계 6.4) — 녹화 중이면 그 모니터를 덮고, 아니면 숨김
         rec_frame::sync(&self.app, &state.recording);
         let mode = if state.recording.active {
@@ -264,20 +312,41 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         // 모드 끝은 거두기만 — 창을 새로 보이지 않는다(UI가 섬을 치우면 창도 숨김)
         if event.kind == IslandKind::End {
             self.mode_island_active.store(false, Ordering::SeqCst);
+            *self.last_mode_variant.lock().unwrap_or_else(|e| e.into_inner()) = None;
             *self.last_island_state.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
                 self.app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst);
             }
         } else {
-            if event.kind == IslandKind::Mode {
-                self.mode_island_active.store(true, Ordering::SeqCst);
+            let was_mode_active = if event.kind == IslandKind::Mode {
+                self.mode_island_active.swap(true, Ordering::SeqCst)
+            } else {
+                self.mode_island_active.load(Ordering::SeqCst)
+            };
+            let prev_variant = if event.kind == IslandKind::Mode {
+                let mut guard = self.last_mode_variant.lock().unwrap_or_else(|e| e.into_inner());
+                let prev = guard.clone();
+                *guard = event.variant.clone();
+                prev
+            } else {
+                None
+            };
+            let same_zoom_island = was_mode_active
+                && event.kind == IslandKind::Mode
+                && event.variant.as_deref() == Some("zoom")
+                && prev_variant.as_deref() == Some("zoom");
+            if !same_zoom_island {
+                let mode_active = self.mode_island_active.load(Ordering::SeqCst);
+                let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
+                let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
+                let placement = cursor_island_placement(&self.app, event.avoid_rect);
+                if let Some((_, dock)) = placement {
+                    set_island_dock(&self.app, dock);
+                }
+                let target = placement.map(|(r, _)| r);
+                *self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()) = target.filter(|_| capture_mode);
+                show_island(&self.app, target, keep_open);
             }
-            let mode_active = self.mode_island_active.load(Ordering::SeqCst);
-            let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
-            let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
-            let target = cursor_island_rect(&self.app, event.avoid_rect);
-            *self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()) = target.filter(|_| capture_mode);
-            show_island(&self.app, target, keep_open);
         }
         if event.secondary_button.as_ref().is_some_and(|b| b.action == ACTION_TO_DRAW) {
             release_capture_frame_later(&self.app);
@@ -290,7 +359,8 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
 
     fn capture(&self, view: &ink_app::CaptureView) {
         if let Some(monitor) = &view.island_monitor {
-            let next = island_window_rect(monitor, view.selection.rect);
+            let (next, dock) = island_placement(monitor, view.selection.rect);
+            set_island_dock(&self.app, dock);
             let previous = self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).replace(next);
             if previous != Some(next) {
                 show_island(&self.app, Some(next), true);
@@ -638,35 +708,67 @@ fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
     }
 }
 
-/// 섬 웹뷰 창(`ink-island`)의 물리 픽셀 자리.
-/// `IslandHost.svelte`가 창 안쪽 위에서 14 논리 px 내려 본체를 그리므로(좌우·아래 그림자 여백 포함),
-/// 창 원점은 작업 영역 윗변(`work.y`)에 맞춘다 → 본체 윗변 = `work.y + 14` 논리 px(Windows·macOS 공통).
-/// 겹침 회피는 투명 그림자 여백이 아닌 실제 섬 본체 영역만으로 판정한다.
-fn island_window_rect(monitor: &ink_domain::geometry::Monitor, avoid: Option<PhysRect>) -> PhysRect {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IslandDock {
+    Top,
+    Bottom,
+}
+
+impl IslandDock {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+fn overlap_area(a: PhysRect, b: PhysRect) -> i64 {
+    a.intersect(&b).map_or(0, |r| i64::from(r.w) * i64::from(r.h))
+}
+
+/// 섬 웹뷰 창(`ink-island`)의 물리 픽셀 자리와 도킹 위치.
+/// 상·하단 모두 본체 위쪽 `ISLAND_SHADOW_PAD_TOP(40pt)` + 좌우 `54pt` + 아래 `68pt` 여백을 확보한다.
+/// 상단 도킹 시 `desired_body_y(work.y + 14pt)`에서 위로 `top_inset(40pt)` 올린 자리에 창을 놓아
+/// 본체 위치와 히트박스를 그대로 유지하면서 위쪽 그림자 26pt 잘림도 함께 없앤다.
+fn island_placement(monitor: &ink_domain::geometry::Monitor, avoid: Option<PhysRect>) -> (PhysRect, IslandDock) {
     let work = monitor.work;
     let px = |logical: f64| (logical * monitor.scale).round() as i32;
     let w = px(ISLAND_SIZE.0).min(work.w);
     let h = px(ISLAND_SIZE.1).min(work.h);
-    let mut rect = PhysRect::new(work.x + (work.w - w) / 2, work.y, w, h);
     let body_w = px(ISLAND_BODY_MAX_SIZE.0).min(work.w);
     let body_h = px(ISLAND_BODY_MAX_SIZE.1).min(work.h);
-    let body = PhysRect::new(
-        work.x + (work.w - body_w) / 2,
-        work.y + px(ISLAND_TOP_INSET).min(work.h - body_h),
-        body_w,
-        body_h,
-    );
-    if avoid.is_some_and(|a| body.intersect(&a).is_some()) {
-        let bottom_h = px(ISLAND_BOTTOM_HEIGHT).min(work.h);
-        rect.h = bottom_h;
-        rect.y = work.bottom() - bottom_h;
+    let top_inset = px(ISLAND_SHADOW_PAD_TOP).min((h - body_h).max(0));
+    let desired_body_y = work.y + px(ISLAND_TOP_INSET).min((work.h - body_h).max(0));
+    let win_x = work.x + (work.w - w) / 2;
+    let top_win = PhysRect::new(win_x, desired_body_y - top_inset, w, h);
+    let body_x = work.x + (work.w - body_w) / 2;
+    let top_body = PhysRect::new(body_x, desired_body_y, body_w, body_h);
+    let Some(avoid_rect) = avoid else {
+        return (top_win, IslandDock::Top);
+    };
+    let top_overlap = overlap_area(top_body, avoid_rect);
+    if top_overlap == 0 {
+        return (top_win, IslandDock::Top);
     }
-    rect
+    let bottom_win = PhysRect::new(win_x, work.bottom() - h, w, h);
+    let bottom_body = PhysRect::new(body_x, bottom_win.y + top_inset, body_w, body_h);
+    let bottom_overlap = overlap_area(bottom_body, avoid_rect);
+    if bottom_overlap < top_overlap {
+        (bottom_win, IslandDock::Bottom)
+    } else {
+        (top_win, IslandDock::Top)
+    }
+}
+
+#[cfg(test)]
+fn island_window_rect(monitor: &ink_domain::geometry::Monitor, avoid: Option<PhysRect>) -> PhysRect {
+    island_placement(monitor, avoid).0
 }
 
 #[cfg(test)]
 fn island_body_top_y(monitor: &ink_domain::geometry::Monitor, window: PhysRect) -> i32 {
-    window.y + (ISLAND_TOP_INSET * monitor.scale).round() as i32
+    window.y + (ISLAND_SHADOW_PAD_TOP * monitor.scale).round() as i32
 }
 
 /// 모드 섬이나 활성 모드 위 일시 알림은 UI가 닫을 때까지 창을 유지하므로 8초 안전 숨김을 걸지 않는다.
@@ -674,17 +776,22 @@ fn should_schedule_island_fallback(kind: IslandKind, mode_active: bool) -> bool 
     kind != IslandKind::Mode && kind != IslandKind::End && !mode_active
 }
 
+#[cfg(windows)]
+fn cursor_island_rect<R: Runtime>(app: &AppHandle<R>, avoid: Option<PhysRect>) -> Option<PhysRect> {
+    cursor_island_placement(app, avoid).map(|(r, _)| r)
+}
+
 /// 새 섬의 기본 모니터는 커서가 있는 화면이다. 캡처 중에는 고르기 알림이 주는 모니터를 쓴다.
-fn cursor_island_rect<R: Runtime>(_app: &AppHandle<R>, avoid: Option<PhysRect>) -> Option<PhysRect> {
+fn cursor_island_placement<R: Runtime>(_app: &AppHandle<R>, avoid: Option<PhysRect>) -> Option<(PhysRect, IslandDock)> {
     #[cfg(windows)]
     {
         use ink_platform_windows::screen;
-        screen::monitor_layout().nearest(screen::cursor_pos()).map(|m| island_window_rect(m, avoid))
+        screen::monitor_layout().nearest(screen::cursor_pos()).map(|m| island_placement(m, avoid))
     }
     #[cfg(target_os = "macos")]
     {
         let space = ink_platform_macos::space();
-        space.layout().nearest(ink_platform_macos::display::cursor(&space)).map(|m| island_window_rect(m, avoid))
+        space.layout().nearest(ink_platform_macos::display::cursor(&space)).map(|m| island_placement(m, avoid))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -693,7 +800,7 @@ fn cursor_island_rect<R: Runtime>(_app: &AppHandle<R>, avoid: Option<PhysRect>) 
         let wa = m.work_area();
         let work = PhysRect::new(wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32);
         let monitor = ink_domain::geometry::Monitor { id: 0, work, bounds: work, scale: m.scale_factor(), primary: false };
-        Some(island_window_rect(&monitor, avoid))
+        Some(island_placement(&monitor, avoid))
     }
 }
 
@@ -707,6 +814,7 @@ fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_op
                 return;
             }
             if let Some(w) = app.get_webview_window(ISLAND) {
+                chrome::apply_class_b(&w, true);
                 if let Ok(h) = w.hwnd() {
                     ink_platform_windows::screen::show_island(h.0 as isize, target);
                     island_hit::shown(&w);
@@ -779,24 +887,45 @@ fn place_island<R: Runtime>(w: &tauri::WebviewWindow<R>, target: Option<PhysRect
 }
 
 fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let popover = app_window(app, POPOVER, WebviewUrl::App("index.html?view=popover".into()))
+    let dark = chrome::is_dark_for_app(app);
+    let mut pop_builder = app_window(app, POPOVER, WebviewUrl::App("index.html?view=popover".into()))
         .title(tr(app, "plugin.window.popover"))
-        // 카드 252 × 약 418~448 + 둘레 투명 여백 8씩(App.svelte `.popover-shell`) — 창 = 카드 + 그림자만(R2-UI-TRAY-1)
-        .inner_size(268.0, 464.0)
+        // 네이티브 라운드+그림자(Class A): 창 = 카드 영역(Windows 불투명 · macOS AppKit 레이어 라운드)
+        .inner_size(252.0, 440.0)
         .resizable(false)
         .decorations(false)
-        .transparent(true)
-        .shadow(false)
+        .shadow(true)
         .always_on_top(true)
         .skip_taskbar(true)
-        .visible(false)
-        .build()?;
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    {
+        pop_builder = pop_builder.transparent(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        pop_builder = pop_builder.transparent(false);
+    }
+    let popover = pop_builder.build()?;
+    chrome::apply_class_a(&popover, true, dark);
     let handle = app.clone();
     popover.on_window_event(move |e| {
-        // 맥: 카드에 맞춰 창 크기가 바뀌면 왼쪽 아래가 고정돼 윗변이 움직인다 → 아이콘 아래에 다시 붙인다
         #[cfg(target_os = "macos")]
-        if let WindowEvent::Resized(_) = e {
+        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
             anchor_popover(&handle);
+            if let Some(w) = handle.get_webview_window(POPOVER) {
+                chrome::invalidate_macos_shadow(&w);
+            }
+        }
+        #[cfg(windows)]
+        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            if let Some(w) = handle.get_webview_window(POPOVER) {
+                if w.is_visible().unwrap_or(false) {
+                    if let Some(tray_rect) = *handle.state::<PopoverAnchorWin>().0.lock().unwrap_or_else(|e| e.into_inner()) {
+                        place_popover_near(&w, tray_rect);
+                    }
+                }
+            }
         }
         if let WindowEvent::Focused(false) = e {
             if let Some(w) = handle.get_webview_window(POPOVER) {
@@ -819,6 +948,7 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .focused(false)
         .visible(false)
         .build()?;
+    chrome::apply_class_b(&island, true);
     island_hit::install(&island)?;
     #[cfg(windows)]
     // 웹뷰는 한 번 켜 놓고 최상위 창만 Win32로 보이거나 숨긴다. Tauri show는 뒤에 다시 열 때 포커스를 가져간다.
@@ -852,6 +982,10 @@ fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         log::info!("tray click: ignored (closed {} ms ago)", app.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()).map_or(0, |t| t.elapsed().as_millis()));
         return;
     }
+    #[cfg(windows)]
+    {
+        *app.state::<PopoverAnchorWin>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray_rect);
+    }
     // 맥: tray-icon 사각형은 "포인트 × 그 화면 배율" → 포인트로 돌려 아이콘 바로 아래에 붙인다(혼합 배율에서도 정확)
     #[cfg(target_os = "macos")]
     {
@@ -872,13 +1006,16 @@ fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         let mut saved = state.lock().unwrap_or_else(|e| e.into_inner());
         saved.opened = target.or(saved.before_click.take());
     }
-    {
+    let dark = {
         let ink = app.state::<Ink>();
         let mut s = ink.lock();
         s.refresh_environment();
         let st = s.state();
+        let dark = chrome::resolve_dark(&st.theme);
         let _ = app.emit(EVT_STATE, &st);
-    }
+        dark
+    };
+    chrome::apply_class_a(&w, true, dark);
     // 맥: 활성화하지 않는 패널을 지금 Space(전체 화면 앱 포함)에 올리고 키 창으로만 — 앱을 활성화하면 Space가 넘어간다.
     // Tauri `show()`는 부르지 않는다(층·순서를 다시 써 전체 화면 창 뒤로 갈 수 있다 — R2-BUG-TRAY-4). 창 보임은 NSWindow가 판단한다.
     // 클릭마다 판단 근거를 한 줄 남긴다(R2-BUG-TRAY-1 — 숫자·참거짓만): 재발하면 이 줄로 가설을 가린다.
@@ -900,34 +1037,428 @@ fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     let shown = w.show();
     #[cfg(windows)]
     if shown.is_ok() {
+        // 표시 직후 유효해진 DWMWA_EXTENDED_FRAME_BOUNDS 기준으로 보이는 테두리(V)를 최종 수렴시킨다.
+        place_popover_near(&w, tray_rect);
         log::info!("트레이 팝오버 표시 [{:.1} ms]", clicked.elapsed().as_secs_f64() * 1000.0);
     }
     let _ = shown;
     let _ = w.set_focus();
 }
 
-/// 트레이 아이콘 위(작업 표시줄이 위면 아래)에, 모니터 작업 영역 안으로 가둔다(Windows).
-#[cfg(not(target_os = "macos"))]
+/// 트레이 아이콘 위(작업 표시줄이 위면 아래)에 보이는 테두리(V) 기준으로 정렬한다(Windows).
+#[cfg(windows)]
+fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_rect: Rect) {
+    use ink_platform_windows::chrome::{compute_popover_origin, frame_metrics, FrameMetrics};
+
+    let scale_hint = w.scale_factor().unwrap_or(1.0);
+    let pos = tray_rect.position.to_physical::<i32>(scale_hint);
+    let size = tray_rect.size.to_physical::<i32>(scale_hint);
+    let tray = PhysRect::new(pos.x, pos.y, size.width.max(1), size.height.max(1));
+    let center = ink_domain::geometry::PhysPoint { x: tray.x + tray.w / 2, y: tray.y + tray.h / 2 };
+
+    let layout = ink_platform_windows::screen::monitor_layout();
+    let (work, scale) = if let Some(m) = layout.monitor_at(center).or_else(|| layout.nearest(center)) {
+        (m.work, m.scale)
+    } else if let Ok(Some(m)) = w.monitor_from_point(f64::from(center.x), f64::from(center.y)) {
+        let wa = m.work_area();
+        (PhysRect::new(wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32), m.scale_factor())
+    } else {
+        return;
+    };
+    let gap = (6.0 * scale).round() as i32;
+    let Ok(hwnd) = w.hwnd() else { return };
+    for _ in 0..2 {
+        let metrics = frame_metrics(hwnd.0 as isize).or_else(|| {
+            let op = w.outer_position().ok()?;
+            let os = w.outer_size().ok()?;
+            let r = PhysRect::new(op.x, op.y, os.width as i32, os.height as i32);
+            Some(FrameMetrics { window: r, visible: r, client: r })
+        });
+        let Some(metrics) = metrics else { break };
+        let (x, y) = compute_popover_origin(tray, work, metrics, gap);
+        if x == metrics.window.x && y == metrics.window.y {
+            break;
+        }
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_rect: Rect) {
     let scale = w.scale_factor().unwrap_or(1.0);
     let pos = tray_rect.position.to_physical::<i32>(scale);
     let size = tray_rect.size.to_physical::<i32>(scale);
     if let Ok(win) = w.outer_size() {
         let (ww, wh) = (win.width as i32, win.height as i32);
-        let gap = (6.0 * scale) as i32;
-        let mut x = pos.x + size.width / 2 - ww / 2;
-        let mut y = pos.y - wh - gap;
+        let gap = (6.0 * scale).round() as i32;
+        let ideal_x = pos.x + size.width / 2 - ww / 2;
+        let mut ideal_y = pos.y - wh - gap;
         if let Ok(Some(m)) = w.monitor_from_point(pos.x as f64, pos.y as f64) {
             let wa = m.work_area();
             let (left, top) = (wa.position.x, wa.position.y);
             let (right, bottom) = (left + wa.size.width as i32, top + wa.size.height as i32);
-            if y < top {
-                y = pos.y + size.height + gap; // 작업 표시줄이 위
+            if ideal_y < top {
+                ideal_y = pos.y + size.height + gap;
             }
-            x = x.clamp(left + gap, (right - ww - gap).max(left));
-            y = y.clamp(top, (bottom - wh).max(top));
+            let min_x = left + gap;
+            let max_x = right - ww - gap;
+            let x = if min_x <= max_x {
+                ideal_x.clamp(min_x, max_x)
+            } else if left <= right - ww {
+                ideal_x.clamp(left, right - ww)
+            } else {
+                left
+            };
+            let y = if top <= bottom - wh { ideal_y.clamp(top, bottom - wh) } else { top };
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+            return;
         }
-        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.set_position(PhysicalPosition::new(ideal_x, ideal_y));
+    }
+}
+
+#[derive(Default)]
+struct DebounceState {
+    deadline: Option<Instant>,
+    gen: u64,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct SettingsTrackerState {
+    generation: u64,
+    debounce_seq: u64,
+    restoring: bool,
+    closing: bool,
+    reopen_on_destroy: Option<bool>,
+    pending_display_reconcile: bool,
+    last_normal: Option<SettingsWindowLayout>,
+    pending: Option<SettingsWindowLayout>,
+    last_persisted: Option<SettingsWindowLayout>,
+    last_min_size: Option<(f64, f64)>,
+    frame_insets_phys: (i32, i32),
+    cached_monitors: Option<MonitorLayout>,
+    worker_started: bool,
+}
+
+/// 설정 창(`ink-settings`)의 리사이즈·이동 단일 디바운스 워커, 세대 토큰, 정상 프레임 기억.
+#[derive(Default)]
+struct SettingsTracker {
+    inner: Mutex<SettingsTrackerState>,
+    debounce: Arc<(Mutex<DebounceState>, Condvar)>,
+}
+
+fn current_monitors() -> MonitorLayout {
+    #[cfg(windows)]
+    {
+        ink_platform_windows::screen::monitor_layout()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ink_platform_macos::space().layout()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        MonitorLayout::default()
+    }
+}
+
+fn monitors_for_settings<R: Runtime>(app: &AppHandle<R>, refresh: bool) -> MonitorLayout {
+    if !refresh {
+        if let Some(tracker) = app.try_state::<SettingsTracker>() {
+            let st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = st.cached_monitors {
+                return cached.clone();
+            }
+        }
+    }
+    let fresh = current_monitors();
+    if let Some(tracker) = app.try_state::<SettingsTracker>() {
+        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.cached_monitors = Some(fresh.clone());
+    }
+    fresh
+}
+
+fn schedule_settings_debounce<R: Runtime>(app: &AppHandle<R>, gen: u64, seq: u64) {
+    let Some(tracker) = app.try_state::<SettingsTracker>() else { return };
+    {
+        let (lock, cvar) = &*tracker.debounce;
+        let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
+        slot.deadline = Some(Instant::now() + Duration::from_millis(300));
+        slot.gen = gen;
+        slot.seq = seq;
+        cvar.notify_one();
+    }
+    let need_spawn = {
+        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st.worker_started {
+            false
+        } else {
+            st.worker_started = true;
+            true
+        }
+    };
+    if need_spawn {
+        let deb = Arc::clone(&tracker.debounce);
+        let h = app.clone();
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*deb;
+            loop {
+                let (gen, seq) = {
+                    let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        match slot.deadline {
+                            None => slot = cvar.wait(slot).unwrap_or_else(|e| e.into_inner()),
+                            Some(dl) => {
+                                let now = Instant::now();
+                                if now >= dl {
+                                    slot.deadline = None;
+                                    break (slot.gen, slot.seq);
+                                }
+                                let (next, _) = cvar.wait_timeout(slot, dl - now).unwrap_or_else(|e| e.into_inner());
+                                slot = next;
+                            }
+                        }
+                    }
+                };
+                let h_flush = h.clone();
+                if h.run_on_main_thread(move || flush_settings_layout(&h_flush, Some(gen), Some(seq))).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+fn read_settings_outer<R: Runtime>(w: &tauri::WebviewWindow<R>) -> Option<(PhysPoint, (u32, u32))> {
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = w.ns_window() {
+        let space = ink_platform_macos::space();
+        if let Some(r) = ink_platform_macos::window::frame_phys(ns, &space) {
+            if r.w > 0 && r.h > 0 {
+                return Some((PhysPoint { x: r.x, y: r.y }, (r.w as u32, r.h as u32)));
+            }
+        }
+    }
+    let pos = w.outer_position().ok()?;
+    let size = w.outer_size().ok()?;
+    Some((PhysPoint { x: pos.x, y: pos.y }, (size.width, size.height)))
+}
+
+fn position_settings_window<R: Runtime>(w: &tauri::WebviewWindow<R>, rect: PhysRect) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = w.ns_window() {
+        let space = ink_platform_macos::space();
+        if ink_platform_macos::window::place_rect(ns, &space, rect) {
+            return;
+        }
+    }
+    let _ = w.set_position(PhysicalPosition::new(rect.x, rect.y));
+}
+
+#[cfg(windows)]
+fn windows_placement_flags<R: Runtime>(w: &tauri::WebviewWindow<R>) -> Option<(bool, bool)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED};
+    let raw = w.hwnd().ok()?;
+    let mut wp = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowPlacement(HWND(raw.0), &mut wp) }.ok()?;
+    let is_min = wp.showCmd == SW_SHOWMINIMIZED.0 as u32;
+    let is_max = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+    Some((is_min, is_max))
+}
+
+fn sync_settings_min_size<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>) {
+    let monitors = monitors_for_settings(app, false);
+    let target = read_settings_outer(w)
+        .and_then(|(pos, size)| {
+            let center = PhysPoint {
+                x: pos.x.saturating_add((size.0 / 2) as i32),
+                y: pos.y.saturating_add((size.1 / 2) as i32),
+            };
+            monitors.nearest(center)
+        })
+        .or_else(|| monitors.primary());
+    let Some(mon) = target else { return };
+    let next_min = window_layout::effective_min_size(mon.work, mon.scale);
+    if let Some(tracker) = app.try_state::<SettingsTracker>() {
+        let st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st.last_min_size == Some(next_min) {
+            return;
+        }
+    }
+    if w.set_min_size(Some(tauri::LogicalSize::new(next_min.0, next_min.1))).is_ok() {
+        if let Some(tracker) = app.try_state::<SettingsTracker>() {
+            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+            st.last_min_size = Some(next_min);
+        }
+    }
+}
+
+fn capture_settings_snapshot<R: Runtime>(
+    w: &tauri::WebviewWindow<R>,
+    monitors: &MonitorLayout,
+    prev_normal: Option<&SettingsWindowLayout>,
+) -> Option<(SettingsWindowLayout, Option<(i32, i32)>)> {
+    if w.is_minimized().ok()? {
+        return None;
+    }
+    let mut maximized = w.is_maximized().ok()?;
+    #[cfg(windows)]
+    if let Some((wp_min, wp_max)) = windows_placement_flags(w) {
+        if wp_min {
+            return None;
+        }
+        if wp_max {
+            maximized = true;
+        }
+    }
+    let (outer_pos, outer_size) = read_settings_outer(w)?;
+    let inner = w.inner_size().ok()?;
+    let window_scale = w.scale_factor().ok()?;
+    let insets = if !maximized {
+        Some((
+            outer_size.0.saturating_sub(inner.width) as i32,
+            outer_size.1.saturating_sub(inner.height) as i32,
+        ))
+    } else {
+        None
+    };
+    let layout = window_layout::capture_layout(
+        outer_pos,
+        (inner.width, inner.height),
+        outer_size,
+        window_scale,
+        maximized,
+        monitors,
+        prev_normal,
+    )?;
+    Some((layout, insets))
+}
+
+fn record_settings_snapshot<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>, expected_gen: u64, debounce: bool) -> bool {
+    let Some(tracker) = app.try_state::<SettingsTracker>() else { return false };
+    let prev_normal = {
+        let st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != expected_gen {
+            return false;
+        }
+        st.last_normal.clone()
+    };
+    let monitors = monitors_for_settings(app, false);
+    let Some((snap, insets)) = capture_settings_snapshot(w, &monitors, prev_normal.as_ref()) else {
+        return false;
+    };
+    let seq_to_schedule = {
+        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != expected_gen {
+            return false;
+        }
+        if let Some(ins) = insets {
+            st.frame_insets_phys = ins;
+        }
+        if !snap.maximized {
+            st.last_normal = Some(snap.clone());
+        }
+        if st.pending.as_ref() == Some(&snap) || (st.pending.is_none() && st.last_persisted.as_ref() == Some(&snap)) {
+            return false;
+        }
+        st.pending = Some(snap);
+        st.debounce_seq = st.debounce_seq.wrapping_add(1);
+        st.debounce_seq
+    };
+    if debounce {
+        schedule_settings_debounce(app, expected_gen, seq_to_schedule);
+    }
+    true
+}
+
+fn flush_settings_layout<R: Runtime>(app: &AppHandle<R>, expected_gen: Option<u64>, expected_seq: Option<u64>) {
+    let Some(tracker) = app.try_state::<SettingsTracker>() else { return };
+    let candidate = {
+        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if expected_gen.is_some_and(|g| st.generation != g) {
+            return;
+        }
+        if expected_seq.is_some_and(|s| st.debounce_seq != s) {
+            return;
+        }
+        let Some(layout) = st.pending.take() else { return };
+        if st.last_persisted.as_ref() == Some(&layout) {
+            return;
+        }
+        layout
+    };
+    let outcome = if let Some(ink) = app.try_state::<Ink>() {
+        ink.lock().save_settings_window_layout(candidate.clone())
+    } else {
+        return;
+    };
+    let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if expected_gen.map_or(true, |g| st.generation == g) {
+        match outcome {
+            WindowLayoutSave::Saved | WindowLayoutSave::Unchanged => {
+                st.last_persisted = Some(candidate);
+            }
+            WindowLayoutSave::Readonly => {
+                st.last_persisted = Some(candidate);
+            }
+            WindowLayoutSave::Failed => {
+                if st.pending.is_none() {
+                    st.pending = Some(candidate);
+                }
+            }
+        }
+    }
+}
+
+fn capture_and_flush_settings<R: Runtime>(app: &AppHandle<R>) {
+    let Some(w) = app.get_webview_window(SETTINGS) else { return };
+    let Some(tracker) = app.try_state::<SettingsTracker>() else { return };
+    let gen = {
+        let st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.generation
+    };
+    if w.is_visible().unwrap_or(false) {
+        let _ = record_settings_snapshot(app, &w, gen, false);
+    }
+    flush_settings_layout(app, Some(gen), None);
+}
+
+fn reconcile_settings_window_on_display_change<R: Runtime>(app: &AppHandle<R>) {
+    let monitors = monitors_for_settings(app, true);
+    let Some(w) = app.get_webview_window(SETTINGS) else { return };
+    if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
+        if let Some(tracker) = app.try_state::<SettingsTracker>() {
+            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+            st.pending_display_reconcile = true;
+        }
+        return;
+    }
+    let insets = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.pending_display_reconcile = false;
+        st.frame_insets_phys
+    } else {
+        (0, 0)
+    };
+    sync_settings_min_size(app, &w);
+    let Some((pos, size)) = read_settings_outer(&w) else { return };
+    let current_outer = PhysRect::new(pos.x, pos.y, size.0 as i32, size.1 as i32);
+    if let Some(next_rect) = window_layout::ensure_visible_on_display_change(current_outer, &monitors, insets) {
+        if w.is_maximized().unwrap_or(false) {
+            let _ = w.unmaximize();
+        }
+        position_settings_window(&w, next_rect);
+        if next_rect.w != current_outer.w || next_rect.h != current_outer.h {
+            let inner_w = (next_rect.w - insets.0.max(0)).max(1) as u32;
+            let inner_h = (next_rect.h - insets.1.max(0)).max(1) as u32;
+            let _ = w.set_size(tauri::PhysicalSize::new(inner_w, inner_h));
+        }
     }
 }
 
@@ -941,25 +1472,101 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
     if let Some(p) = app.get_webview_window(POPOVER) {
         let _ = p.hide();
     }
+    let dark = chrome::is_dark_for_app(app);
     if let Some(w) = app.get_webview_window(SETTINGS) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+        let closing = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if st.closing {
+                st.reopen_on_destroy = Some(first_run);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if closing {
+            return;
+        }
+        let show_existing = |win: &tauri::WebviewWindow<R>, app_h: &AppHandle<R>| {
+            chrome::apply_class_a(win, false, dark);
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+            let need_reconcile = if let Some(tracker) = app_h.try_state::<SettingsTracker>() {
+                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).pending_display_reconcile
+            } else {
+                false
+            };
+            if need_reconcile {
+                reconcile_settings_window_on_display_change(app_h);
+            }
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let w2 = w.clone();
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || show_existing(&w2, &app2));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            show_existing(&w, app);
+        }
         return;
     }
+    let saved = app.try_state::<Ink>().and_then(|ink| ink.lock().settings_window_layout());
+    let monitors = monitors_for_settings(app, true);
+    let insets = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+        tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).frame_insets_phys
+    } else {
+        (0, 0)
+    };
+    let placement = window_layout::resolve_placement(saved.as_ref(), &monitors, insets);
+
     let url = if first_run { "index.html?view=settings&first=1" } else { "index.html?view=settings" };
-    let built = app_window(app, SETTINGS, WebviewUrl::App(url.into()))
+    let mut builder = app_window(app, SETTINGS, WebviewUrl::App(url.into()))
         .title(tr(app, "plugin.window.settings"))
-        .inner_size(900.0, 600.0)
-        .resizable(false)
-        .maximizable(false)
+        .inner_size(placement.inner_w_logical, placement.inner_h_logical)
+        .min_inner_size(placement.min_w_logical, placement.min_h_logical)
+        .resizable(true)
+        .maximizable(true)
         .decorations(false)
-        .center()
-        .build();
+        .shadow(true)
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.transparent(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(false);
+    }
+    if placement.centered_fallback {
+        builder = builder.center();
+    }
+    let built = builder.build();
     match built {
         Ok(w) => {
+            let init_normal = saved.as_ref().map(|s| SettingsWindowLayout { maximized: false, ..s.clone() });
+            let gen = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                st.generation = st.generation.wrapping_add(1);
+                st.debounce_seq = st.debounce_seq.wrapping_add(1);
+                st.restoring = true;
+                st.closing = false;
+                st.reopen_on_destroy = None;
+                st.pending_display_reconcile = false;
+                st.last_normal = init_normal;
+                st.last_persisted = saved;
+                st.pending = None;
+                st.last_min_size = Some((placement.min_w_logical, placement.min_h_logical));
+                st.generation
+            } else {
+                1
+            };
+
             // 녹화 중 설정 창이 뒤로 가거나 닫히면 전역 키를 바로 되살린다(R2-KEY-REC-2).
-            // 서비스가 잠금을 쥔 채 창을 닫는 길이 있어(settings.close) 여기서 바로 잠그지 않고 메인 대기열로 미룬다.
+            // 창 표시·배치 전에 이벤트 리스너를 먼저 연결해 초기 복원·빠른 조작 이벤트를 빠뜨리지 않는다.
             let h = app.clone();
             w.on_window_event(move |e| {
                 if matches!(e, WindowEvent::Focused(false) | WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }) {
@@ -970,11 +1577,127 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         }
                     });
                 }
+                match e {
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                        #[cfg(target_os = "macos")]
+                        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                            if let Some(win) = h.get_webview_window(SETTINGS) {
+                                chrome::invalidate_macos_shadow(&win);
+                            }
+                        }
+                        if matches!(e, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                            if let Some(win) = h.get_webview_window(SETTINGS) {
+                                sync_settings_min_size(&h, &win);
+                            }
+                        }
+                        let Some(tracker) = h.try_state::<SettingsTracker>() else { return };
+                        let (cur_gen, restoring) = {
+                            let st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            (st.generation, st.restoring)
+                        };
+                        if restoring || cur_gen != gen {
+                            return;
+                        }
+                        if let Some(win) = h.get_webview_window(SETTINGS) {
+                            let _ = record_settings_snapshot(&h, &win, gen, true);
+                        }
+                    }
+                    WindowEvent::CloseRequested { .. } => {
+                        capture_and_flush_settings(&h);
+                    }
+                    WindowEvent::Destroyed => {
+                        let reopen = if let Some(tracker) = h.try_state::<SettingsTracker>() {
+                            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if st.generation == gen {
+                                st.closing = false;
+                                st.restoring = false;
+                            }
+                            st.reopen_on_destroy.take()
+                        } else {
+                            None
+                        };
+                        if let Some(fr) = reopen {
+                            let h_reopen = h.clone();
+                            let _ = h.run_on_main_thread(move || open_settings_with(&h_reopen, fr));
+                        }
+                    }
+                    _ => {}
+                }
             });
+
+            #[cfg(target_os = "macos")]
+            {
+                let w2 = w.clone();
+                let outer_rect = placement.outer_rect_phys;
+                let centered = placement.centered_fallback;
+                let maximized = placement.maximized;
+                let _ = app.run_on_main_thread(move || {
+                    chrome::apply_class_a(&w2, false, dark);
+                    if !centered {
+                        position_settings_window(&w2, outer_rect);
+                    }
+                    let _ = w2.show();
+                    let _ = w2.set_focus();
+                    if maximized {
+                        let _ = w2.maximize();
+                    }
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                chrome::apply_class_a(&w, false, dark);
+                if !placement.centered_fallback {
+                    position_settings_window(&w, placement.outer_rect_phys);
+                    if !placement.maximized {
+                        let _ = w.set_size(tauri::LogicalSize::new(placement.inner_w_logical, placement.inner_h_logical));
+                    }
+                }
+                if placement.maximized {
+                    let _ = w.maximize();
+                }
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+
+            // 초기 위치·크기·최대화 적용 중 발생하는 OS 이벤트 유예 후 실제 창 상태를 한 번 확정 캡처한다.
+            let settle_app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                let settle_main = settle_app.clone();
+                if settle_app
+                    .run_on_main_thread(move || {
+                        if let Some(tracker) = settle_main.try_state::<SettingsTracker>() {
+                            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if st.generation != gen {
+                                return;
+                            }
+                            st.restoring = false;
+                        }
+                        if let Some(win) = settle_main.get_webview_window(SETTINGS) {
+                            sync_settings_min_size(&settle_main, &win);
+                            let _ = record_settings_snapshot(&settle_main, &win, gen, true);
+                        }
+                    })
+                    .is_err()
+                {
+                    if let Some(tracker) = settle_app.try_state::<SettingsTracker>() {
+                        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.generation == gen {
+                            st.restoring = false;
+                        }
+                    }
+                }
+            });
+
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || handle.state::<Ink>().lock().begin_settings_session());
         }
-        Err(e) => log::error!("settings window: {e}"),
+        Err(e) => {
+            if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).closing = false;
+            }
+            log::error!("settings window: {e}");
+        }
     }
 }
 
@@ -2236,7 +2959,10 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
         "settings.open" | "snipaste.howto" => open_settings(&app),
         "firstRun.open" => {
             // 일반 > 첫 실행 안내 [다시 보기]: 열린 설정 창이면 그 창에 시트를 띄우라고 알린다
-            if app.get_webview_window(SETTINGS).is_some() {
+            let is_closing = app
+                .try_state::<SettingsTracker>()
+                .is_some_and(|t| t.inner.lock().unwrap_or_else(|e| e.into_inner()).closing);
+            if app.get_webview_window(SETTINGS).is_some() && !is_closing {
                 open_settings(&app);
                 let _ = app.emit_to(SETTINGS, EVT_FIRST_RUN, ());
             } else {
@@ -2244,9 +2970,25 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             }
         }
         "settings.close" => {
-            if let Some(w) = app.get_webview_window(SETTINGS) {
-                let _ = w.close();
+            if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).closing = true;
             }
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                capture_and_flush_settings(&h);
+                if let Some(w) = h.get_webview_window(SETTINGS) {
+                    let _ = w.close();
+                } else if let Some(tracker) = h.try_state::<SettingsTracker>() {
+                    let reopen = {
+                        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        st.closing = false;
+                        st.reopen_on_destroy.take()
+                    };
+                    if let Some(fr) = reopen {
+                        open_settings_with(&h, fr);
+                    }
+                }
+            });
         }
         "popover.close" => hide(POPOVER),
         #[cfg(windows)]
@@ -2579,10 +3321,14 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     let started = Instant::now();
     app.manage(PopoverClock::default());
     #[cfg(windows)]
+    app.manage(PopoverAnchorWin::default());
+    #[cfg(windows)]
     app.manage(Mutex::new(TrayPinTarget::default()));
     #[cfg(target_os = "macos")]
     app.manage(PopoverAnchor::default());
     app.manage(IslandGen::default());
+    app.manage(IslandDockState::default());
+    app.manage(SettingsTracker::default());
     app.manage(HotkeySlots::default());
     let frames = FrameStore::default();
     app.manage(frames.clone());
@@ -2628,7 +3374,9 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
             last_lang: Mutex::new(None),
             capture_island_rect: Mutex::new(None),
             last_island_state: Mutex::new(None),
+            last_dark: Mutex::new(None),
             mode_island_active: AtomicBool::new(false),
+            last_mode_variant: Mutex::new(None),
         }),
         screen,
         windows,
@@ -2737,9 +3485,17 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
     {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
         use ink_platform_macos::window::{configure, Role};
+        let dark = chrome::is_dark_for_app(app);
         for (label, role) in [(ISLAND, Role::Island), (POPOVER, Role::Popover)] {
-            if let Some(ns) = app.get_webview_window(label).and_then(|w| w.ns_window().ok()) {
-                configure(ns, role);
+            if let Some(w) = app.get_webview_window(label) {
+                if let Ok(ns) = w.ns_window() {
+                    configure(ns, role);
+                }
+                if label == POPOVER {
+                    chrome::apply_class_a(&w, true, dark);
+                } else {
+                    chrome::apply_class_b(&w, true);
+                }
             }
         }
     }
@@ -2808,6 +3564,28 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
+    log::info!("system event {ev:?}");
+    let is_display = matches!(ev, SystemEvent::DisplayChange);
+    let theme_pref = {
+        let ink = h.state::<Ink>();
+        let mut s = ink.lock();
+        s.on_system_event(ev);
+        s.state().theme
+    };
+    if is_display {
+        reconcile_settings_window_on_display_change(h);
+    }
+    match ev {
+        SystemEvent::ThemeChange | SystemEvent::Resume | SystemEvent::Unlock | SystemEvent::DisplayChange => {
+            chrome::sync_class_a_theme(h, chrome::resolve_dark(&theme_pref));
+            chrome::restore_all_transparent_windows(h);
+        }
+        _ => {}
+    }
+}
+
 /// 잠금·절전·디스플레이 변경·테마(R-SYS-3). 사건 스레드 → 메인 스레드로 넘겨 서비스에.
 fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(windows)]
@@ -2815,10 +3593,7 @@ fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
         let handle = app.clone();
         ink_platform_windows::events::listen(move |ev: SystemEvent| {
             let h = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                log::info!("system event {ev:?}");
-                h.state::<Ink>().lock().on_system_event(ev);
-            });
+            let _ = handle.run_on_main_thread(move || handle_system_event(&h, ev));
         });
     }
     #[cfg(target_os = "macos")]
@@ -2826,10 +3601,7 @@ fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
         let handle = app.clone();
         ink_platform_macos::events::listen(move |ev: SystemEvent| {
             let h = handle.clone();
-            let _ = handle.run_on_main_thread(move || {
-                log::info!("system event {ev:?}");
-                h.state::<Ink>().lock().on_system_event(ev);
-            });
+            let _ = handle.run_on_main_thread(move || handle_system_event(&h, ev));
         });
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -2907,9 +3679,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
         .setup(|app, _api| setup(app))
         .on_event(|_app, event| {
-            // 창 고정은 종료 이벤트를 받는 메인 스레드에서만 푼다.
-            #[cfg(windows)]
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
+                capture_and_flush_settings(_app);
+                #[cfg(windows)]
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
             }
             // 트레이 상주 앱: 마지막 창을 닫아도 끝나지 않는다(끝내기는 팝오버 [끝내기] = exit(0))
@@ -3396,58 +4168,73 @@ mod tests {
     #[test]
     fn g4f_공통_섬_위_여백은_모든_모니터에서_본체_윗변이_작업영역_위_14논리px() {
         use ink_domain::geometry::Monitor;
-        // Windows 4K 200%
+        // Windows 4K 200% (520 + 54*2 = 628pt = 1256px, 40 + 68 + 68 = 176pt = 352px, 위 그림자 보정 -26pt = -52px)
         let m_4k = Monitor { id: 0, bounds: PhysRect::new(0, 0, 3840, 2160), work: PhysRect::new(0, 0, 3840, 2064), scale: 2.0, primary: true };
-        let r_4k = island_window_rect(&m_4k, None);
-        assert_eq!(r_4k, PhysRect::new(1296, 0, 1248, 296));
+        let (r_4k, dock_4k) = island_placement(&m_4k, None);
+        assert_eq!(dock_4k, IslandDock::Top);
+        assert_eq!(r_4k, PhysRect::new(1292, -52, 1256, 352));
         assert_eq!(island_body_top_y(&m_4k, r_4k), 28);
 
         // Windows FHD 100% (오른쪽 모니터)
         let m_fhd = Monitor { id: 1, bounds: PhysRect::new(3840, 0, 1920, 1080), work: PhysRect::new(3840, 0, 1920, 1032), scale: 1.0, primary: false };
         let r_fhd = island_window_rect(&m_fhd, None);
-        assert_eq!(r_fhd, PhysRect::new(4488, 0, 624, 148));
+        assert_eq!(r_fhd, PhysRect::new(4486, -26, 628, 176));
         assert_eq!(island_body_top_y(&m_fhd, r_fhd), 14);
 
         // Windows 150%
         let m_150 = Monitor { id: 0, bounds: PhysRect::new(0, 0, 2880, 1800), work: PhysRect::new(0, 0, 2880, 1728), scale: 1.5, primary: true };
         let r_150 = island_window_rect(&m_150, None);
-        assert_eq!(r_150.y, 0);
+        assert_eq!(r_150.y, 21 - 60);
         assert_eq!(island_body_top_y(&m_150, r_150), 21);
 
-        // macOS Retina 2x (메뉴 막대 37pt = 74px)
+        // macOS Retina 2x (메뉴 막대 37pt = 74px → 창 원점 74 - 52 = 22px, 본체 윗변 = 102px)
         let m_mac2 = Monitor { id: 0, bounds: PhysRect::new(0, 0, 3024, 1964), work: PhysRect::new(0, 74, 3024, 1890), scale: 2.0, primary: true };
         let r_mac2 = island_window_rect(&m_mac2, None);
-        assert_eq!(r_mac2.y, 74);
+        assert_eq!(r_mac2.y, 22);
         assert_eq!(island_body_top_y(&m_mac2, r_mac2), 102);
 
-        // macOS 1x (메뉴 막대 25pt)
+        // macOS 1x (메뉴 막대 25pt → 창 원점 25 - 26 = -1px, 본체 윗변 = 39px)
         let m_mac1 = Monitor { id: 1, bounds: PhysRect::new(3024, 0, 1920, 1080), work: PhysRect::new(3024, 25, 1920, 1055), scale: 1.0, primary: false };
         let r_mac1 = island_window_rect(&m_mac1, None);
-        assert_eq!(r_mac1.y, 25);
+        assert_eq!(r_mac1.y, -1);
         assert_eq!(island_body_top_y(&m_mac1, r_mac1), 39);
 
-        // 상단 겹침 시 작업 영역 아래로 회피
-        let r_avoid = island_window_rect(&m_4k, Some(PhysRect::new(1280, 20, 820, 320)));
-        assert_eq!(r_avoid, PhysRect::new(1296, 2064 - 200, 1248, 200));
+        // 상단 겹침 시 작업 영역 아래로 회피(40 + 68 + 68 = 176pt = 352px @2x)
+        let (r_avoid, dock_avoid) = island_placement(&m_4k, Some(PhysRect::new(1280, 20, 820, 320)));
+        assert_eq!(dock_avoid, IslandDock::Bottom);
+        assert_eq!(r_avoid, PhysRect::new(1292, 2064 - 352, 1256, 352));
         // 안 겹치면 상단 유지
-        let r_keep = island_window_rect(&m_4k, Some(PhysRect::new(1280, 240, 820, 320)));
+        let (r_keep, dock_keep) = island_placement(&m_4k, Some(PhysRect::new(1280, 240, 820, 320)));
+        assert_eq!(dock_keep, IslandDock::Top);
         assert_eq!(r_keep, r_4k);
     }
 
     #[test]
     fn g4g_섬_창은_그림자_여백을_충분히_확보하고_본체_영역만으로_회피를_판정한다() {
         use ink_domain::geometry::Monitor;
-        // 0 14px 36px(가우시안 sigma=18pt) 그림자가 8비트 sRGB에서 0으로 잦아들려면 좌우 ≥ 48pt, 아래 ≥ 62pt 필요
-        let pad_x = (ISLAND_SIZE.0 - 520.0) / 2.0;
-        let pad_bottom = ISLAND_SIZE.1 - 14.0 - 68.0;
-        assert!(pad_x >= 48.0, "좌우 그림자 여백 부족: {pad_x}");
-        assert!(pad_bottom >= 62.0, "아래 그림자 여백 부족: {pad_bottom}");
+        // 0 14px 36px(가우시안 sigma=18pt, 3sigma=54pt): 위 40pt, 아래 68pt, 좌우 54pt 확보
+        let pad_x = (ISLAND_SIZE.0 - ISLAND_BODY_MAX_SIZE.0) / 2.0;
+        let pad_top = ISLAND_SIZE.1 - ISLAND_BODY_MAX_SIZE.1 - ISLAND_SHADOW_PAD_BOTTOM;
+        let pad_bottom = ISLAND_SIZE.1 - ISLAND_SHADOW_PAD_TOP - ISLAND_BODY_MAX_SIZE.1;
+        assert!(pad_x >= 54.0, "좌우 그림자 여백 부족: {pad_x}");
+        assert!(pad_top >= 40.0, "위 그림자 여백 부족: {pad_top}");
+        assert!(pad_bottom >= 68.0, "아래 그림자 여백 부족: {pad_bottom}");
 
-        // 본체(14..82pt = 28..164px @2x) 아래 투명 그림자 여백(164..296px)에만 닿는 선택은 상단 유지
+        // 본체(14..82pt = 28..164px @2x) 아래 투명 그림자 여백에만 닿는 선택은 상단 유지
         let m_4k = Monitor { id: 0, bounds: PhysRect::new(0, 0, 3840, 2160), work: PhysRect::new(0, 0, 3840, 2064), scale: 2.0, primary: true };
         let top = island_window_rect(&m_4k, None);
         let below_body = PhysRect::new(1400, 180, 1000, 300);
         assert_eq!(island_window_rect(&m_4k, Some(below_body)), top);
+
+        // 상단·하단 모두 겹치면 겹치는 면적이 더 작은 쪽 선택(전체 화면 선택은 동률 → 상단 유지)
+        let (r_full, dock_full) = island_placement(&m_4k, Some(m_4k.work));
+        assert_eq!(dock_full, IslandDock::Top);
+        assert_eq!(r_full, top);
+
+        // 상단은 전부 덮고 하단은 10px만 스치면 하단 선택
+        let mostly_top = PhysRect::new(1000, 0, 1600, 1802);
+        let (_r_bot, dock_bot) = island_placement(&m_4k, Some(mostly_top));
+        assert_eq!(dock_bot, IslandDock::Bottom);
     }
 
     #[test]
@@ -3463,5 +4250,72 @@ mod tests {
         assert!(!should_schedule_island_fallback(IslandKind::Info, true));
         assert!(!should_schedule_island_fallback(IslandKind::End, false));
         assert!(should_schedule_island_fallback(IslandKind::Result, false));
+    }
+
+    #[test]
+    fn 진단_내보내기에_설정창_배치_좌표와_모니터_식별자가_유출되지_않는다() {
+        use ink_app::SettingsStore;
+        use ink_domain::settings::{self, Settings};
+        use ink_domain::window_layout::{self, MonitorHint, SettingsWindowLayout};
+
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("screen_ink_diag_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard(dir.clone());
+
+        let s = Settings::defaults(Platform::Win);
+        let raw_disk = serde_json::json!({
+            "schemaVersion": 3,
+            "sections": {
+                "settings": { "revision": 1, "data": s.to_data() },
+                "window": {
+                    "revision": 1,
+                    "data": window_layout::WindowSection {
+                        version: window_layout::WINDOW_LAYOUT_VERSION,
+                        settings: Some(SettingsWindowLayout {
+                            width: 1024.0,
+                            height: 680.0,
+                            offset_x: 123.0,
+                            offset_y: 456.0,
+                            maximized: false,
+                            monitor: Some(MonitorHint {
+                                id: 777,
+                                work_x_phys: -1920,
+                                work_y_phys: -120,
+                                work_w_phys: 1920,
+                                work_h_phys: 1040,
+                                scale_milli: 1250,
+                            }),
+                        }),
+                    }
+                }
+            }
+        });
+        std::fs::write(dir.join("settings.json"), serde_json::to_vec_pretty(&raw_disk).unwrap()).unwrap();
+
+        let mut store = ink_store::JsonFileStore::new(dir, false);
+        let loaded = store.load();
+        let file = loaded.file.as_ref().expect("settings.json loaded from disk");
+        let parsed_win = window_layout::parse_window_section(Some(file));
+        assert!(parsed_win.settings.is_some());
+
+        let data = settings::migrate(file).unwrap();
+        let (reloaded_settings, _) = Settings::from_data(&data, Platform::Win);
+        let exported = settings::export_file(&reloaded_settings);
+        let sanitized = diag::sanitize_settings_for_diag(&exported, true);
+        let serialized = serde_json::to_string(&sanitized).unwrap();
+        assert!(sanitized.get("window").is_none());
+        assert!(sanitized.get("sections").is_none());
+        assert!(!serialized.contains("offsetX"));
+        assert!(!serialized.contains("workXPhys"));
+        assert!(!serialized.contains("777"));
+        assert!(!serialized.contains("1024"));
     }
 }

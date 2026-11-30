@@ -150,6 +150,8 @@
   "meta.setting.topmost.sound": "Always-on-top sound",
   "meta.setting.zoom.follow": "Follow cursor",
   "meta.setting.zoom.minimap": "Show minimap",
+  "meta.setting.zoom.shareCompat": "Screen-share compatibility",
+  "meta.setting.zoom.startScale": "Initial zoom scale",
 
   "meta.storage.installed": "Installed",
   "meta.storage.installed~mac": "App bundle",

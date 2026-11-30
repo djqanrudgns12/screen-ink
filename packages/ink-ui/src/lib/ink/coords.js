@@ -9,13 +9,15 @@
  * @typedef {{ bounds: Rect, scale: number }} MonitorGeometry  bounds = 물리 px, scale = 배율(1.5 = 150%)
  */
 
-/** 휠 확대 단계(R-DRAW-9, 02 §3.5). */
+/** 휠 한 칸 배율 간격(Alt+1 / Alt+2 공통 0.1× 격자). */
+export const ZOOM_STEP = 0.1;
+/** 휠 확대 단계(레거시 호환 상수). */
 export const ZOOM_STEPS = Object.freeze([1, 1.25, 1.5, 1.75, 2, 3, 4, 6, 8]);
-/** 설정 `draw.startZoom`이 고를 수 있는 값. */
+/** 설정 `draw.startZoom` 호환 상수. */
 export const START_ZOOM_CHOICES = Object.freeze([1.25, 1.5, 1.75, 2, 3, 4]);
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 8;
-export const DEFAULT_START_ZOOM = 1.75;
+export const DEFAULT_START_ZOOM = 1.2;
 /** 화면 기준 굵기의 문서 굵기 하한. */
 export const MIN_DOC_WIDTH = 0.25;
 /** 가장자리 밀기: 가장자리 안쪽 폭(CSS px)과 속도(CSS px/초, 60fps에서 12px/프레임). */
@@ -170,21 +172,17 @@ export function zoomAt(view, nextS, cursor, viewport, docSize) {
 }
 
 /**
- * 다음 확대 단계. 1×에서 첫 확대는 시작 배율로 바로 간다.
+ * 다음 확대 단계(정확히 0.1× 단위, 1.0× ~ 8.0×).
+ * 중간값(예: 1.25)에 있어도 다음 0.1× 격자 눈금으로 스냅한다.
  * @param {number} s  지금 배율
  * @param {1 | -1} dir  1 = 확대, -1 = 축소
- * @param {number} [startZoom]
+ * @param {number} [_startZoom]  하위 호환 인자(무시)
  */
-export function nextZoomStep(s, dir, startZoom = DEFAULT_START_ZOOM) {
-  if (dir > 0) {
-    if (s <= MIN_ZOOM + EPS) {
-      return START_ZOOM_CHOICES.includes(startZoom) ? startZoom : DEFAULT_START_ZOOM;
-    }
-    for (const step of ZOOM_STEPS) if (step > s + EPS) return step;
-    return MAX_ZOOM;
-  }
-  for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) if (ZOOM_STEPS[i] < s - EPS) return ZOOM_STEPS[i];
-  return MIN_ZOOM;
+export function nextZoomStep(s, dir, _startZoom = DEFAULT_START_ZOOM) {
+  const cur = clamp(s, MIN_ZOOM, MAX_ZOOM);
+  const tenths = cur * 10;
+  const nextTenths = dir > 0 ? Math.min(80, Math.floor(tenths + 1e-6) + 1) : Math.max(10, Math.ceil(tenths - 1e-6) - 1);
+  return nextTenths / 10;
 }
 
 /**

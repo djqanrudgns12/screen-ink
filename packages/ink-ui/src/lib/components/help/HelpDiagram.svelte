@@ -36,6 +36,17 @@
     box-shadow: var(--ink-group-ring);
   }
 
+  @container (max-width: 380px) {
+    .ink-help-diagram {
+      gap: 4px;
+      padding: 10px;
+    }
+
+    .ink-help-node-label {
+      font-size: 10.5px;
+    }
+  }
+
   .ink-help-node {
     flex: 1;
     min-width: 0;

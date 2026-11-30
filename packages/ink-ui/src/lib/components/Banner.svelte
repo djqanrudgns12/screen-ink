@@ -26,7 +26,8 @@
   } = $props();
 </script>
 
-<div role="status" class="ink-banner {className}" data-kind={kind}>
+<div class="ink-banner-host {className}">
+<div role="status" class="ink-banner" data-kind={kind}>
   <span class="ink-banner-icon">
     <Icon name={kind === 'info' ? 'info' : 'warning'} size={16} />
   </span>
@@ -48,8 +49,13 @@
     {/if}
   </div>
 </div>
+</div>
 
 <style>
+  .ink-banner-host {
+    container: ink-banner / inline-size;
+  }
+
   .ink-banner {
     display: flex;
     align-items: center;
@@ -125,5 +131,32 @@
 
   .ink-banner-btn:active {
     opacity: 0.85;
+  }
+
+  @container ink-banner (max-width: 520px) {
+    .ink-banner {
+      flex-wrap: wrap;
+      align-items: flex-start;
+      row-gap: 8px;
+      padding: 9px 10px 9px 12px;
+    }
+
+    .ink-banner-icon {
+      margin-top: 2px;
+    }
+
+    .ink-banner-text {
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      line-height: 1.4;
+      flex: 1 1 180px;
+    }
+
+    .ink-banner-actions {
+      width: 100%;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
   }
 </style>

@@ -210,7 +210,7 @@ test('확대_2배에서_4px는_문서_2px로_저장', () => {
   assert.equal(e.editing?.fontSize, 12);
 });
 
-test('스마트_우클릭_1배는_종료_확대중은_손모드_좌클릭_복귀', () => {
+test('스마트_우클릭_1배는_종료_확대중은_손모드_좌클릭_및_재우클릭_복귀', () => {
   const e = engine();
   assert.deepEqual(click(e, 500, 500, 2), [{ type: 'exit', reason: 'rightClick' }]);
 
@@ -220,12 +220,35 @@ test('스마트_우클릭_1배는_종료_확대중은_손모드_좌클릭_복귀
   e.pointerMove({ x: 520, y: 510, t: 8 }); // 버튼 없이 움직여도 따라감
   assert.deepEqual(e.view, { s: 2, tx: -480, ty: -290 });
   click(e, 520, 510, 2);
-  assert.equal(e.tool, 'pan', '손 모드에서 다시 우클릭 = 유지');
+  assert.equal(e.tool, 'pen', '손 모드에서 다시 우클릭 = 쓰기 모드로 토글 복귀');
   assert.equal(e.view.s, 2, '1×로 풀지 않음');
 
+  // 도형 도구·선택 상태도 pan 왕복 시 유지
+  e.setShapeTool('rect');
+  click(e, 520, 510, 2);
+  assert.equal(e.tool, 'pan');
+  click(e, 520, 510, 2);
+  assert.equal(e.tool, 'pen');
+  assert.equal(e.shapeTool, 'rect', 'shapeTool 유지');
+  e.setShapeTool(null);
+
+  // pan → 좌클릭으로 고정 복귀 시 클릭 삼킴
+  click(e, 520, 510, 2);
+  assert.equal(e.tool, 'pan');
   click(e, 600, 600, 0);
   assert.equal(e.tool, 'pen', '좌클릭 = 직전 도구');
   assert.equal(e.items.length, 0, '복귀 클릭에서는 획을 시작하지 않음');
+
+  // selection 유지 확인
+  drag(e, line(600, 600, 700, 600, 8));
+  e.setTool('select');
+  click(e, 650, 600, 0);
+  assert.equal(e.selection.length, 1);
+  click(e, 650, 600, 2);
+  assert.equal(e.tool, 'pan');
+  click(e, 650, 600, 2);
+  assert.equal(e.tool, 'select');
+  assert.equal(e.selection.length, 1, '선택 상태 유지');
 
   const off = engine({ settings: { 'draw.rightClickPan': false } });
   off.setView({ s: 2, tx: 0, ty: 0 });
@@ -515,17 +538,29 @@ test('고르기_끌어_이동은_move_모서리는_resize', () => {
   assert.deepEqual([/** @type {any} */ (r.items[0]).x2, /** @type {any} */ (r.items[0]).y2], [300, 200]);
 });
 
-test('휠_첫휠_시작배율_Ctrl휠_굵기_Space_1배_방향키', () => {
-  const e = engine({ settings: { 'draw.startZoom': 1.75 } });
-  e.wheel({ x: 960, y: 540, deltaY: -100 });
-  assert.equal(e.view.s, 1.75);
-  for (let i = 0; i < 5; i++) e.wheel({ x: 960, y: 540, deltaY: -10 }); // 작은 터치패드 휠 40 누적 = 한 단계
-  assert.equal(e.view.s, 2);
-  const mac = engine({ settings: { 'draw.startZoom': 1.75 } });
+test('휠_0_1배율_누적나머지_Ctrl휠_굵기_Space_1배_방향키', () => {
+  const e = engine();
+  e.wheel({ x: 960, y: 540, deltaY: -100 }); // Win 100px = +0.1×
+  assert.equal(e.view.s, 1.1);
+  for (let i = 0; i < 4; i++) e.wheel({ x: 960, y: 540, deltaY: -25 }); // 작은 터치패드 누적 100 = 한 단계
+  assert.equal(e.view.s, 1.2);
+  e.wheel({ x: 960, y: 540, deltaY: -130 }); // 1칸 + 나머지 -30 유지
+  assert.equal(e.view.s, 1.3);
+  e.wheel({ x: 960, y: 540, deltaY: -70 }); // -30 + -70 = -100 -> 1.4
+  assert.equal(e.view.s, 1.4);
+  e.wheel({ x: 960, y: 540, deltaY: 3, deltaMode: 1 }); // DOM_DELTA_LINE 3줄 = Win 1칸
+  assert.equal(e.view.s, 1.3);
+
+  const mac = engine({ platform: 'macos' });
   mac.wheel({ x: 960, y: 540, deltaY: -40 }); // 맥 WebKit 마우스 휠 한 칸
-  assert.equal(mac.view.s, 1.75, '맥 휠 한 칸 = 첫 휠');
-  e.wheel({ x: 960, y: 540, deltaY: 100 });
-  assert.equal(e.view.s, 1.75);
+  assert.equal(mac.view.s, 1.1, '맥 휠 한 칸 = 0.1×');
+
+  // 클램프 경계(1.0)에서 나머지 0 초기화
+  e.wheel({ x: 960, y: 540, deltaY: 450 });
+  assert.equal(e.view.s, 1);
+  e.wheel({ x: 960, y: 540, deltaY: -100 });
+  assert.equal(e.view.s, 1.1, '클램프 후 반대 휠 즉시 1칸 반응');
+
   e.wheel({ x: 10, y: 10, deltaY: -100, ctrlKey: true });
   assert.equal(e.widthPx, 5);
   for (let i = 0; i < 40; i++) e.wheel({ x: 10, y: 10, deltaY: 100, ctrlKey: true });
@@ -533,9 +568,9 @@ test('휠_첫휠_시작배율_Ctrl휠_굵기_Space_1배_방향키', () => {
   key(e, 'ArrowUp', { ctrlKey: true });
   assert.equal(e.widthPx, 2, 'Ctrl+Up');
   key(e, 'ArrowUp');
-  assert.equal(e.view.s, 2, 'Up = 확대');
+  assert.equal(e.view.s, 1.2, 'Up = 확대');
   key(e, 'ArrowDown');
-  assert.equal(e.view.s, 1.75);
+  assert.equal(e.view.s, 1.1);
   assert.deepEqual(key(e, 'Space').effects, [{ type: 'centerCursor' }]);
   assert.deepEqual(e.view, { s: 1, tx: 0, ty: 0 }, 'Space = 1× 복귀');
 });
@@ -685,6 +720,20 @@ test('가장자리_밀기와_멈춤판정은_tick으로_돈다', () => {
   assert.equal(one.needsTick(), false, '1×에서는 밀지 않음');
   one.pointerDown({ x: 100, y: 100, t: 0, button: 0 });
   assert.equal(one.needsTick(), true, '그리는 중 = 멈춤 판정 대기');
+
+  // 유휴 상태(tick(100)) 뒤 휠 확대 → 긴 공백 뒤 첫 틱(tick(1100))에서 쿨다운이 즉시 소진되지 않아야 한다
+  const w = engine();
+  w.tick(100);
+  w.wheel({ x: 1915, y: 500, deltaY: -200 });
+  assert.equal(w.needsTick(), true);
+  const txBefore = w.view.tx;
+  w.tick(1100);
+  assert.equal(w.view.tx, txBefore, '유휴 후 첫 틱에서도 250ms 보호 유지');
+  w.tick(1250);
+  assert.equal(w.view.tx, txBefore, '250ms 이내 가장자리 밀기 억제');
+  w.tick(1360);
+  w.tick(1376);
+  assert.ok(w.view.tx < txBefore, '250ms 경과 후 가장자리 밀기 재개');
 });
 
 test('글자_바깥클릭_확정과_더블클릭_다시고치기', () => {
@@ -832,8 +881,8 @@ test('판서_키_38칸_엔진_동작표_윈도우_맥', () => {
         assert.equal(e.view.s, 1);
       },
     },
-    'd-zin': { check: (e) => assert.equal(e.view.s, 1.75) },
-    'd-zout': { setup: (e) => e.setView({ s: 3, tx: 0, ty: 0 }), check: (e) => assert.equal(e.view.s, 2) },
+    'd-zin': { check: (e) => assert.equal(e.view.s, 1.1) },
+    'd-zout': { setup: (e) => e.setView({ s: 3, tx: 0, ty: 0 }), check: (e) => assert.equal(e.view.s, 2.9) },
     'd-wup': { check: (e) => assert.equal(e.widthPx, 5) },
     'd-wdown': { check: (e) => assert.equal(e.widthPx, 3) },
     'd-help': { check: (e, fx) => assert.deepEqual([e.helpOpen, fx], [true, [{ type: 'help', open: true }]]) },

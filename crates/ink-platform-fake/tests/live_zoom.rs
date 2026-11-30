@@ -47,31 +47,31 @@ fn 쉬다가_alt2는_커서_모니터에_돋보기와_확대_섬을_띄우고_es
     assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
     assert!(matches!(s.mode(), Mode::LiveZoom { monitor_id: 0, .. }));
     assert!(matches!(s.state().mode, Mode::LiveZoom { .. }));
-    // 커서 (400, 300), ×2 → 원본 960×540. 기본(마우스 위치대로): 원본 왼쪽 = 커서 × (1 − 1/2)
-    assert_eq!(running(&w), Some((FHD, PhysRect::new(200, 150, 960, 540), 2.0)));
+    // 커서 (400, 300), 기본 1.2× → 원본 1600×900. 마우스 위치대로: 원본 왼쪽 ≈ 커서 × (1 − 1/1.2)
+    assert_eq!(running(&w), Some((FHD, PhysRect::new(67, 50, 1600, 900), 1.2)));
 
     let island = w.last_island().unwrap();
     assert_eq!((island.kind, island.variant.as_deref(), island.mode.as_deref()), (IslandKind::Mode, Some("zoom"), Some("zoom")));
     assert_eq!(island.text, "화면 확대");
-    assert_eq!(island.detail.as_deref(), Some("움직이는 화면 그대로"));
-    assert_eq!(island.value.as_deref(), Some("×2.0"));
+    assert_eq!(island.detail.as_deref(), Some("휠 배율 · 좌클릭 고정"));
+    assert_eq!(island.value.as_deref(), Some("×1.2"));
     let keys: Vec<&str> = island.hints.iter().map(|h| h.key.as_str()).collect();
-    assert_eq!(keys, ["휠", "Alt 1", "Esc"]);
+    assert_eq!(keys, ["휠", "클릭", "Alt 1", "Esc"]);
 
     assert!(ZOOM_KEYS.iter().all(|k| w.is_registered(k)));
     assert!(ARROWS.iter().all(|k| !w.is_registered(k)), "방향키는 잡지 않는다");
     assert_eq!(w.registered_count(), globals + 1);
 
     let hud = w.last_zoom().flatten().expect("HUD 상태");
-    assert_eq!((hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.show_minimap), ("모니터 1", "×2.0", true));
-    assert_eq!((hud.viewport.x, hud.viewport.w, hud.viewport.h), (200.0 / 1920.0, 0.5, 0.5));
+    assert_eq!((hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.show_minimap, hud.locked), ("모니터 1", "×1.2", true, false));
+    assert!((hud.viewport.w - 1.0 / 1.2).abs() < 1e-6 && (hud.viewport.h - 1.0 / 1.2).abs() < 1e-6);
     // 확대 화면의 커서 = 실제 커서 핫스폿 — 클릭 자리가 곧 보이는 자리
     let c = hud.cursor_css.expect("커서가 확대 화면 안");
     assert_eq!((c.x, c.y), (400.0, 300.0));
     // 커서를 옮기면 다음 틱에 그 자리 둘레가 확대된다(모서리 → 모서리)
     cursor(&w, 1919, 1079);
     assert!(s.tick_zoom_with(DT));
-    assert_eq!(running(&w).unwrap().1, PhysRect::new(960, 540, 960, 540));
+    assert_eq!(running(&w).unwrap().1, PhysRect::new(320, 180, 1600, 900));
     let c = w.last_zoom().flatten().unwrap().cursor_css.unwrap();
     assert_eq!((c.x, c.y), (1919.0, 1079.0));
 }
@@ -136,7 +136,7 @@ fn check_pointer_halo(platform: Platform) {
             assert!(dx.abs() <= 1.0 && dy.abs() <= 1.0, "{platform:?} {dpi}, {}배 ({x}, {y}) 오차 ({dx}, {dy})", hud.scale);
         };
         check(x, y);
-        for _ in 0..16 { s.zoom_input(ZoomInput::Wheel { dy: -1 }); }
+        for _ in 0..70 { s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None }); }
         settle(&mut s);
         assert_eq!(s.zoom_view().unwrap().scale, 8.0);
         check(x, y);
@@ -154,16 +154,15 @@ fn 맥_가운데로_따라가는_두_방식은_확대된_커서에_후광을_놓
         assert!(s.update_setting("zoom.follow", &json!(follow)).ok);
         cursor(&w, 700, 400);
         s.on_hotkey("zoom");
-        // 첫 가짜 모니터는 100%. 맥 돋보기가 그리는 커서 핫스폿은 원본 화소 가운데를 확대한 자리다.
         let check = |x: i32, y: i32| {
-            let (_, source, scale) = running(&w).unwrap();
-            let hotspot_x = (f64::from(x - source.x) + 0.5) * scale - 0.5;
-            let hotspot_y = (f64::from(y - source.y) + 0.5) * scale - 0.5;
+            let vp = w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport;
+            let hotspot_x = (f64::from(x) - vp.ox + 0.5) * vp.scale - 0.5;
+            let hotspot_y = (f64::from(y) - vp.oy + 0.5) * vp.scale - 0.5;
             let c = w.last_zoom().flatten().unwrap().cursor_css.unwrap();
-            assert!((c.x - hotspot_x).abs() <= 1.0 && (c.y - hotspot_y).abs() <= 1.0, "{follow} {scale}배 {c:?}");
+            assert!((c.x - hotspot_x).abs() <= 1.0 && (c.y - hotspot_y).abs() <= 1.0, "{follow} {}배 {c:?}", vp.scale);
         };
         check(700, 400);
-        s.zoom_input(ZoomInput::Wheel { dy: -16 });
+        s.zoom_input(ZoomInput::Wheel { dy: -68, session: None, cursor: None });
         settle(&mut s);
         assert_eq!(running(&w).unwrap().2, 8.0);
         check(700, 400);
@@ -174,7 +173,7 @@ fn 맥_가운데로_따라가는_두_방식은_확대된_커서에_후광을_놓
 }
 
 #[test]
-fn 휠은_목표_배율을_9퍼센트씩_옮기고_화면은_틱마다_부드럽게_따라가며_1배까지() {
+fn 휠은_목표_배율을_0점1씩_옮기고_화면은_틱마다_부드럽게_따라가며_1배까지() {
     let w = FakeWorld::new();
     cursor(&w, 1100, 600);
     let mut s = service(&w);
@@ -182,59 +181,98 @@ fn 휠은_목표_배율을_9퍼센트씩_옮기고_화면은_틱마다_부드럽
     let at = |w: &FakeWorld| w.last_zoom().flatten().unwrap().cursor_css.unwrap();
     let before = at(&w);
 
-    // 휠 한 칸: 목표 = 2 × 2^(1/8), 섬 글자는 바로·화면은 아직 그대로
-    s.zoom_input(ZoomInput::Wheel { dy: -1 });
-    let up = 2f64.powf(9.0 / 8.0);
-    assert!((s.zoom_view().unwrap().target - up).abs() < 1e-9);
-    assert_eq!(w.last_island().unwrap().value.as_deref(), Some("×2.2"));
-    assert_eq!(running(&w).unwrap().2, 2.0, "화면은 틱이 옮긴다");
-    // 첫 틱 = 남은 로그 거리의 0.3만큼 — 사이 배율을 거쳐 간다
+    // 휠 한 칸: 목표 = 1.2 + 0.1 = 1.3, 섬 글자는 바로·화면은 아직 그대로
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    assert_eq!(s.zoom_view().unwrap().target, 1.3);
+    assert_eq!(w.last_island().unwrap().value.as_deref(), Some("×1.3"));
+    assert_eq!(running(&w).unwrap().2, 1.2, "화면은 틱이 옮긴다");
     s.tick_zoom_with(DT);
     let mid = running(&w).unwrap().2;
-    assert!(mid > 2.0 && mid < up, "{mid}");
+    assert!(mid > 1.2 && mid < 1.3, "{mid}");
     settle(&mut s);
-    assert!((running(&w).unwrap().2 - up).abs() < 1e-9);
-    assert_eq!(w.last_zoom().flatten().unwrap().scale_label, "×2.2");
-    // 커서 아래 점이 제자리(배율 한 화소 안)
+    assert!((running(&w).unwrap().2 - 1.3).abs() < 1e-9);
+    assert_eq!(w.last_zoom().flatten().unwrap().scale_label, "×1.3");
     let after = at(&w);
-    assert!((after.x - before.x).abs() <= up && (after.y - before.y).abs() <= up, "{before:?} → {after:?}");
+    assert!((after.x - before.x).abs() <= 1.3 && (after.y - before.y).abs() <= 1.3, "{before:?} → {after:?}");
 
-    // 여러 칸을 빨리 돌려도 목표만 쌓이고 화면은 한 번에 부드럽게
-    s.zoom_input(ZoomInput::Wheel { dy: -1 });
-    s.zoom_input(ZoomInput::Wheel { dy: -1 });
-    s.zoom_input(ZoomInput::Wheel { dy: 1 });
+    // 여러 칸을 빨리 돌려도 목표만 쌓이고 화면은 한 번에 부드럽게 (1.3 + 0.2 - 0.1 = 1.4)
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    s.zoom_input(ZoomInput::Wheel { dy: 1, session: None, cursor: None });
     settle(&mut s);
-    assert!((running(&w).unwrap().2 - 2f64.powf(10.0 / 8.0)).abs() < 1e-9);
+    assert!((running(&w).unwrap().2 - 1.4).abs() < 1e-9);
     // 없어진 칸(z-in·z-out)과 확대 화면 안 다른 키 이름은 아무 일도 안 한다
     assert_eq!(s.on_hotkey("z-in"), HotkeyOutcome::Ignored);
     s.zoom_input(ZoomInput::Key { slot: "z-in".into() });
-    assert!((s.zoom_view().unwrap().target - 2f64.powf(10.0 / 8.0)).abs() < 1e-9);
+    assert!((s.zoom_view().unwrap().target - 1.4).abs() < 1e-9);
 
     // 1×까지 내려가도 끝내지 않는다 — 원본 = 모니터 전체
-    for _ in 0..30 {
-        s.zoom_input(ZoomInput::Wheel { dy: 1 });
+    for _ in 0..10 {
+        s.zoom_input(ZoomInput::Wheel { dy: 1, session: None, cursor: None });
     }
     settle(&mut s);
     assert_eq!(running(&w).unwrap(), (FHD, FHD, 1.0));
     assert_eq!(w.last_island().unwrap().value.as_deref(), Some("×1.0"));
     assert!(zooming(&s));
-    for _ in 0..30 {
-        s.zoom_input(ZoomInput::Wheel { dy: -1 });
+    for _ in 0..75 {
+        s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
     }
     settle(&mut s);
     assert_eq!(running(&w).unwrap().2, 8.0);
     let src = running(&w).unwrap().1;
     assert!(FHD.intersect(&src) == Some(src), "원본은 모니터 안: {src:?}");
-    // 트랙패드(연속): 칸의 소수배, 격자 없이
-    s.zoom_input(ZoomInput::Scroll { notches: 0.5 });
+    // 트랙패드(연속): 칸의 소수배(0.5칸 = 0.05배율)
+    s.zoom_input(ZoomInput::Scroll { notches: 0.5, session: None, cursor: None });
     settle(&mut s);
-    assert!((running(&w).unwrap().2 - 8.0 / 2f64.powf(0.5 / 8.0)).abs() < 1e-9);
+    assert!((running(&w).unwrap().2 - 7.95).abs() < 1e-9);
 
     s.zoom_input(ZoomInput::Key { slot: "z-exit".into() });
     assert_eq!(s.mode(), Mode::Idle);
     // 확대가 아닐 때의 입력은 무시
-    s.zoom_input(ZoomInput::Wheel { dy: -1 });
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
     assert_eq!(w.magnifier.0.lock().unwrap().starts, 1);
+}
+
+#[test]
+fn 좌클릭_고정_후_휠_배율과_우클릭_재개_및_옛_세션_무시() {
+    let w = FakeWorld::new();
+    cursor(&w, 960, 540);
+    let mut s = service(&w);
+    assert!(s.update_setting("zoom.startScale", &json!(1.5)).ok);
+    s.on_hotkey("zoom");
+    let Mode::LiveZoom { session, .. } = s.mode() else { panic!() };
+    assert_eq!(running(&w).unwrap().2, 1.5);
+
+    // 좌클릭 고정
+    s.zoom_input(ZoomInput::Lock { session: Some(session), cursor: Some(PhysPoint { x: 960, y: 540 }) });
+    assert!(w.last_zoom().flatten().unwrap().locked);
+    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("화면 고정됨 · 휠 배율 · 우클릭 이동"));
+    let locked_vp = w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport;
+
+    // 고정 중 커서를 옮겨도 원본 사각형이 움직이지 않는다
+    cursor(&w, 200, 200);
+    s.tick_zoom_with(DT);
+    assert_eq!(w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport, locked_vp);
+
+    // 고정 중 휠 조정은 가능 (1.5 → 1.7)
+    s.zoom_input(ZoomInput::Wheel { dy: -2, session: Some(session), cursor: Some(PhysPoint { x: 200, y: 200 }) });
+    settle(&mut s);
+    assert!((s.zoom_view().unwrap().scale - 1.7).abs() < 1e-9);
+    assert!(w.last_zoom().flatten().unwrap().locked);
+
+    // 옛 세션 번호 입력은 무시
+    s.zoom_input(ZoomInput::Unlock { session: Some(session - 1), cursor: None });
+    assert!(w.last_zoom().flatten().unwrap().locked);
+
+    // 우클릭 해제 → 다시 따라가기 모드
+    s.zoom_input(ZoomInput::Unlock { session: Some(session), cursor: Some(PhysPoint { x: 200, y: 200 }) });
+    assert!(!w.last_zoom().flatten().unwrap().locked);
+    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("휠 배율 · 좌클릭 고정"));
+    for _ in 0..10 {
+        s.tick_zoom_with(DT);
+    }
+    let follow_vp = w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport;
+    assert_ne!(follow_vp, locked_vp);
 }
 
 #[test]
@@ -244,30 +282,30 @@ fn 가운데로_따라가기는_부드럽고_죽은_영역에서는_멈추고_�
     let mut s = service(&w);
     s.update_setting("zoom.follow", &json!("smooth"));
     s.on_hotkey("zoom");
-    assert_eq!(running(&w).unwrap().1, PhysRect::new(480, 270, 960, 540));
+    assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
     let sent = || w.notifier.0.lock().unwrap().zooms.len();
 
-    // 죽은 영역(±48) 안 — 원본은 그대로, 틱마다 돋보기에 같은 값을 알린다(멈춤 감시 신호)
+    // 죽은 영역(±80) 안 — 원본은 그대로, 틱마다 돋보기에 같은 값을 알린다(멈춤 감시 신호)
     cursor(&w, 1000, 540);
     assert!(s.tick_zoom_with(DT));
-    assert_eq!(running(&w).unwrap().1, PhysRect::new(480, 270, 960, 540));
+    assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
     assert_eq!(w.magnifier.0.lock().unwrap().updates.len(), 1);
     let n = sent();
     assert!(s.tick_zoom_with(DT));
     assert_eq!(sent(), n, "바뀐 것이 없으면 HUD에 다시 보내지 않는다");
 
-    // 바깥 — 죽은 영역을 넘은 만큼(440 − 48)의 0.35
+    // 바깥 — 죽은 영역을 넘은 만큼(440 − 80)의 0.35
     cursor(&w, 1400, 540);
     s.tick_zoom_with(DT);
     let v = s.zoom_view().unwrap();
-    assert!((v.center_x - (960.0 + 392.0 * 0.35)).abs() < 1e-9, "{}", v.center_x);
-    assert_eq!(running(&w).unwrap().1.x, 617);
+    assert!((v.center_x - (960.0 + 360.0 * 0.35)).abs() < 1e-9, "{}", v.center_x);
+    assert_eq!(running(&w).unwrap().1.x, 286);
 
-    // 바로 따라가기로 바꾸면 다음 틱부터
+    // 바로 따라가기로 바꾸면 다음 틱부터(가장자리 1920−800=1120에 가둔다)
     s.update_setting("zoom.follow", &json!("instant"));
     s.tick_zoom_with(DT);
-    assert_eq!(s.zoom_view().unwrap().center_x, 1400.0);
-    assert_eq!(running(&w).unwrap().1.x, 920);
+    assert_eq!(s.zoom_view().unwrap().center_x, 1120.0);
+    assert_eq!(running(&w).unwrap().1.x, 320);
 
     // 위치 지도 끄기도 다음 틱에 HUD로
     s.update_setting("zoom.minimap", &json!(false));
@@ -426,9 +464,9 @@ fn 이어받기_값은_그_모니터_판서_초기_변환과_같다() {
     let mut s = service(&w);
     s.on_hotkey("zoom");
     let h = s.zoom_handoff().expect("확대 중");
-    assert_eq!((h.monitor_id, h.scale), (1, 2.0));
-    assert_eq!(h.source, PhysRect::new(1920 + 720, 450, 1440, 900));
-    assert_eq!((h.s, h.tx, h.ty), (2.0, -960.0, -600.0));
+    assert_eq!((h.monitor_id, h.scale), (1, 1.2));
+    assert_eq!(h.source, PhysRect::new(1920 + 240, 150, 2400, 1500));
+    assert!((h.s - 1.2).abs() < 1e-9 && (h.tx + 240.08333333333334 / 1.5 * 1.2).abs() < 1e-6 && (h.ty + 150.08333333333334 / 1.5 * 1.2).abs() < 1e-6, "{h:?}");
     let hud = w.last_zoom().flatten().unwrap();
     assert_eq!(hud.monitor_label, "모니터 2");
     // 후광 = CSS px(물리 / 1.5)

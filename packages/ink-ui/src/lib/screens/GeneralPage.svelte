@@ -193,6 +193,7 @@
   </header>
 
   <div class="ink-page-body ink-scroll">
+    <div class="ink-page-inner">
     <section class="ink-section" data-setting-id="general.checkup">
       <div class="ink-checkup-head">
         <SectionLabel title={t('general.checkup.title')} />
@@ -353,7 +354,7 @@
       <SectionLabel title={t('general.appearance.title')} />
       <Group>
         <div data-setting-id="general.theme">
-          <Row label={t('general.appearance.theme')}>
+          <Row label={t('general.appearance.theme')} stackOnNarrow={true}>
             <Segmented
               label={t('general.appearance.theme')}
               value={settings['general.theme'] ?? 'system'}
@@ -367,7 +368,7 @@
           </Row>
         </div>
         <div data-setting-id="general.lang">
-          <Row label={t('general.appearance.lang')}>
+          <Row label={t('general.appearance.lang')} stackOnNarrow={true}>
             <Segmented
               label={t('general.appearance.lang')}
               value={settings['general.lang'] ?? 'ko'}
@@ -416,7 +417,7 @@
       <section class="ink-section" data-setting-id="general.topmost">
         <SectionLabel title={t('general.topmost.title')} tag={t('general.topmost.tag')} />
         <Group>
-          <Row label={t('general.topmost.border')} sub="px" subMono={true}>
+          <Row label={t('general.topmost.border')} sub="px" subMono={true} stackOnNarrow={true}>
             <Segmented
               label={t('general.topmost.borderAria')}
               mono={true}
@@ -441,6 +442,7 @@
             label={t('general.topmost.pinned')}
             sub={t('general.topmost.pinnedCount', { n: pinnedCount })}
             subMono={true}
+            stackOnNarrow={true}
           >
             <button
               type="button"
@@ -459,7 +461,7 @@
       <SectionLabel title={t('general.data.title')} />
       <Group>
         <div data-setting-id="general.location">
-          <Row label={t('general.data.location')} sub={locationText} subMono={true}>
+          <Row label={t('general.data.location')} sub={locationText} subMono={true} stackOnNarrow={true}>
             <button
               type="button"
               class="ink-sec-btn ink-focus"
@@ -471,7 +473,7 @@
           </Row>
         </div>
         <div data-setting-id="general.transfer">
-          <Row label={t('general.data.transfer')} error={importError}>
+          <Row label={t('general.data.transfer')} error={importError} stackOnNarrow={true}>
             <div class="ink-inline-actions">
               <button
                 type="button"
@@ -491,7 +493,7 @@
           </Row>
         </div>
         <div data-setting-id="general.logs">
-          <Row label={t('general.data.logs')} sub={t('general.data.logsSub')}>
+          <Row label={t('general.data.logs')} sub={t('general.data.logsSub')} stackOnNarrow={true}>
             <button
               type="button"
               class="ink-sec-btn ink-focus"
@@ -502,7 +504,7 @@
           </Row>
         </div>
         <div data-setting-id="about.diag">
-          <Row label={t('about.diag.label')} sub={t('about.diag.sub')}>
+          <Row label={t('about.diag.label')} sub={t('about.diag.sub')} stackOnNarrow={true}>
             <div class="ink-inline-actions">
               <label class="ink-diag-check">
                 <input
@@ -528,6 +530,7 @@
             label={t('general.data.reset')}
             sub={t('general.data.resetSub')}
             danger={true}
+            stackOnNarrow={true}
           >
             <button
               type="button"
@@ -558,6 +561,7 @@
             label={t('updateUi.versionLabel')}
             sub={`v${state?.version ?? '0.1.0'}`}
             subMono={true}
+            stackOnNarrow={true}
           >
             <button
               type="button"
@@ -571,6 +575,7 @@
         </div>
       </Group>
     </section>
+    </div>
   </div>
 </div>
 
@@ -654,7 +659,7 @@
 
   .ink-page-head {
     flex: none;
-    padding: 18px 60px 12px 26px;
+    padding: 18px var(--ink-win-controls-reserve, 60px) 12px 26px;
   }
 
   .ink-page-title {
@@ -674,6 +679,11 @@
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
     padding: 2px 20px 22px 26px;
+  }
+
+  .ink-page-inner {
+    width: 100%;
+    max-width: 880px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -688,7 +698,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 4px 10px;
   }
 
   .ink-checkup-summary {
@@ -708,6 +719,8 @@
   .ink-inline-actions {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 6px;
   }
 
@@ -790,7 +803,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px 10px;
     min-height: 30px;
     padding: 4px 2px;
     border-top: 1px solid var(--ink-hair);
@@ -812,14 +826,18 @@
   .ink-import-diff {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     flex: none;
+    max-width: 100%;
     white-space: nowrap;
   }
 
   .ink-import-before {
     font-size: 11.5px;
     color: var(--ink-sub);
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .ink-import-arrow {
@@ -831,6 +849,8 @@
     font-size: 12px;
     font-weight: 500;
     color: var(--ink-text);
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .ink-import-warns {
@@ -857,5 +877,28 @@
     text-overflow: clip;
     text-align: right;
     line-height: 1.35;
+  }
+
+  @container ink-row (max-width: 470px) {
+    [data-setting-id='about.diag'] :global(.ink-row-sub) {
+      text-align: left;
+    }
+  }
+
+  @container settings-win (width < 700px) {
+    .ink-page-head {
+      padding: 18px calc(20px + var(--ink-win-controls-reserve, 0px)) 12px 20px;
+    }
+
+    .ink-page-body {
+      padding: 4px 20px 24px;
+    }
+  }
+
+  @container settings-win (height < 520px) {
+    .ink-page-head {
+      padding-top: 14px;
+      padding-bottom: 10px;
+    }
   }
 </style>

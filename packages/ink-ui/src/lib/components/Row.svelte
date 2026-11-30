@@ -15,6 +15,7 @@
    *   recording?: boolean,
    *   shaking?: boolean,
    *   clickable?: boolean,
+   *   stackOnNarrow?: boolean,
    *   error?: string,
    *   warning?: string,
    *   note?: string,
@@ -37,6 +38,7 @@
     recording = false,
     shaking = false,
     clickable = false,
+    stackOnNarrow = false,
     error = '',
     warning = '',
     note = '',
@@ -63,6 +65,7 @@
   class="ink-row-wrap {className}"
   data-recording={recording ? 'true' : undefined}
   data-shaking={shaking ? 'true' : undefined}
+  data-stack-narrow={stackOnNarrow ? 'true' : undefined}
 >
   {#if clickable}
     <div
@@ -90,7 +93,9 @@
       {#if status}
         <span class="ink-status-dot" data-status={status} aria-hidden="true"></span>
       {/if}
-      {@render children?.()}
+      <div class="ink-row-control">
+        {@render children?.()}
+      </div>
     </div>
   {:else}
     <div class="ink-row">
@@ -112,7 +117,9 @@
       {#if status}
         <span class="ink-status-dot" data-status={status} aria-hidden="true"></span>
       {/if}
-      {@render children?.()}
+      <div class="ink-row-control">
+        {@render children?.()}
+      </div>
     </div>
   {/if}
 
@@ -145,6 +152,7 @@
 
 <style>
   .ink-row-wrap {
+    container: ink-row / inline-size;
     border-top: 1px solid var(--ink-hair);
     transition: background-color 100ms ease;
   }
@@ -269,11 +277,20 @@
     background: var(--ink-danger);
   }
 
+  .ink-row-control {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    max-width: 100%;
+    min-width: 0;
+  }
+
   .ink-row-feedback {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 6px 10px;
     padding: 0 13px 8px;
     font-size: 11.5px;
   }
@@ -306,7 +323,57 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+  }
+
+  @container ink-row (max-width: 470px) {
+    .ink-row-wrap[data-stack-narrow='true'] .ink-row {
+      flex-wrap: wrap;
+      padding-top: 7px;
+      padding-bottom: 7px;
+      row-gap: 6px;
+    }
+
+    .ink-row-wrap[data-stack-narrow='true'] .ink-row-label {
+      flex: 1 1 auto;
+      min-width: 0;
+      white-space: normal;
+      line-height: 1.35;
+    }
+
+    .ink-row-wrap[data-stack-narrow='true'] .ink-row-sub {
+      white-space: normal;
+      line-height: 1.35;
+    }
+
+    .ink-row-wrap[data-stack-narrow='true'] .ink-row-control {
+      flex: 1 0 100%;
+      width: 100%;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .ink-row-error,
+    .ink-row-warn,
+    .ink-row-note {
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+    }
+  }
+
+  @container ink-row (max-width: 430px) {
+    .ink-row-label {
+      flex: 1 1 0%;
+      min-width: 0;
+      white-space: normal;
+      line-height: 1.35;
+    }
+
+    .ink-row-sub {
+      max-width: 45%;
+    }
   }
 
   .ink-suggest-label {

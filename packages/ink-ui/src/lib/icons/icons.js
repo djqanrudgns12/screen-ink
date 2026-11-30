@@ -58,6 +58,8 @@ export const ICON_NAMES = [
   'window-top',
   'line',
   'trash',
+  'window-maximize',
+  'window-restore',
 ];
 
 /** "지금 고른 도구"용 채움 변형 9종 */
@@ -566,6 +568,21 @@ export const ICONS = {
       { tag: 'path', attrs: { d: 'M8 19.5l-4-4a1.5 1.5 0 0 1 0-2.1l9.4-9.4a1.5 1.5 0 0 1 2.1 0l4.5 4.5a1.5 1.5 0 0 1 0 2.1L12 19.5z' } },
       { tag: 'path', attrs: { d: 'M9.5 8.5l6 6' } },
       { tag: 'path', attrs: { d: 'M11.5 19.5h8.5' } },
+    ],
+  },
+  'window-maximize': {
+    label: '창 크게',
+    labelKey: 'icon.windowMaximize',
+    shapes: [
+      { tag: 'rect', attrs: { x: 5, y: 5, width: 14, height: 14, rx: 2 } },
+    ],
+  },
+  'window-restore': {
+    label: '원래 크기로',
+    labelKey: 'icon.windowRestore',
+    shapes: [
+      { tag: 'rect', attrs: { x: 5, y: 8, width: 11, height: 11, rx: 1.8 } },
+      { tag: 'path', attrs: { d: 'M8.5 8V6.5A1.5 1.5 0 0 1 10 5h7.5A1.5 1.5 0 0 1 19 6.5V14a1.5 1.5 0 0 1-1.5 1.5H16' } },
     ],
   },
 };

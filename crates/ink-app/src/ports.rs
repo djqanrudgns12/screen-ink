@@ -367,12 +367,33 @@ pub enum SystemEvent {
 pub const ZOOM_UNSUPPORTED: &str = "unsupported:live-zoom";
 
 /// 실시간 확대(03 §3 `Magnifier`, R-ZOOM-1·4): 모니터를 덮는 돋보기 창을 띄우고 원본 사각형·배율만 바꾼다.
-/// 판단(따라가기·단계·끝내기)은 서비스가 한다. 자기 창(섬·HUD·팝오버)을 돋보기 원본에서 빼는 일은 어댑터가 안다.
+/// 연속 좌표 `ViewportF`와 고정 상태 `locked`를 함께 넘겨 실수 서브픽셀 렌더와 고정 모드를 지원한다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MagnifierFrame {
+    pub session: u64,
+    pub monitor_id: u32,
+    pub source: ink_domain::geometry::PhysRect,
+    pub viewport: ink_domain::zoom::ViewportF,
+    pub locked: bool,
+    pub follow: ink_domain::zoom::FollowMode,
+}
+
+/// 판단(따라가기·고정·단계·끝내기)은 서비스가 한다. 자기 창(섬·HUD·팝오버)을 돋보기 원본에서 빼는 일은 어댑터가 안다.
 pub trait Magnifier: Send {
     /// `monitor`(가상 화면 물리 px) 전체를 덮어 `source`를 `scale`배로 비춘다. 첫 그림이 나올 때까지 기다린다.
     fn start(&mut self, monitor: ink_domain::geometry::PhysRect, source: ink_domain::geometry::PhysRect, scale: f64) -> Result<(), String>;
+    /// 연속 좌표·세션·고정 상태까지 전달하는 시작 메서드(기본 구현은 `start` 위임).
+    fn start_frame(&mut self, monitor: ink_domain::geometry::PhysRect, frame: MagnifierFrame) -> Result<(), String> {
+        self.start(monitor, frame.source, frame.viewport.scale)
+    }
     /// 틱마다 원본·배율(같은 값이어도 부른다 — 어댑터의 멈춤 감시 신호). 돋보기가 스스로 멈췄으면 `Err`.
     fn update(&mut self, source: ink_domain::geometry::PhysRect, scale: f64) -> Result<(), String>;
+    /// 연속 좌표·세션·고정 상태까지 전달하는 갱신 메서드(기본 구현은 `update` 위임).
+    fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+        self.update(frame.source, frame.viewport.scale)
+    }
+    /// 원격 화면 공유 호환 모드 여부(Windows: WGC `WDA_EXCLUDEFROMCAPTURE` 대신 `WinMagnifier` 사용).
+    fn set_share_compat(&mut self, _compat: bool) {}
     fn stop(&mut self);
     /// `stop` 뒤 곧바로 정지 캡처를 할 때(5.3 판서 이어받기·확대 중 캡처 키) 숨긴 돋보기가 화면에서 실제로
     /// 사라질 때까지(화면 갱신 한 번) 기다린다 — 확대 화면이 캡처에 찍히지 않게.

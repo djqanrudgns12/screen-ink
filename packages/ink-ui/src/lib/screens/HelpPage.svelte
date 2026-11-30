@@ -27,7 +27,7 @@
   let modalOpen = $state(false);
 
   $effect(() => {
-    if (initialGuideId) {
+    if (initialGuideId && HELP_GUIDES.some((g) => g.id === initialGuideId)) {
       activeGuideId = initialGuideId;
       modalOpen = true;
     }
@@ -83,6 +83,7 @@
   </header>
 
   <div class="ink-page-body ink-scroll">
+    <div class="ink-help-inner">
     <div class="ink-help-grid">
       {#each HELP_GUIDES as guide (guide.id)}
         {@const combo = comboFor(guide.shortcutId)}
@@ -107,6 +108,7 @@
         </button>
       {/each}
     </div>
+    </div>
   </div>
 </div>
 
@@ -130,7 +132,7 @@
 
   .ink-page-head {
     flex: none;
-    padding: 18px 60px 10px 26px;
+    padding: 18px var(--ink-win-controls-reserve, 60px) 10px 26px;
   }
 
   .ink-page-title {
@@ -158,10 +160,49 @@
     padding: 4px 20px 22px 26px;
   }
 
+  .ink-help-inner {
+    container: ink-help / inline-size;
+    width: 100%;
+    max-width: 1080px;
+  }
+
   .ink-help-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+  }
+
+  @container ink-help (max-width: 479px) {
+    .ink-help-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @container ink-help (min-width: 820px) {
+    .ink-help-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @container settings-win (width < 700px) {
+    .ink-help-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ink-page-head {
+      padding: 14px var(--ink-win-controls-reserve, 60px) 8px 16px;
+    }
+
+    .ink-page-body {
+      padding: 4px 12px 18px 16px;
+    }
+  }
+
+  @container settings-win (height < 520px) {
+    .ink-page-head {
+      padding-top: 12px;
+      padding-bottom: 6px;
+    }
   }
 
   .ink-help-card {

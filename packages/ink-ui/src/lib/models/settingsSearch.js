@@ -295,13 +295,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     keywords: ['도형', '바꾸는 방식', '묻고 바꾸기', '바로 바꾸기', 'shape', 'suggest', 'auto'],
   },
   {
-    id: 'draw.startZoom',
+    id: 'zoom.startScale',
     tab: 'draw',
     tabKey: 'settings.tab.draw',
     titleKo: '처음 확대 크기',
-    titleEn: 'Initial zoom',
-    matchTexts: ['처음 확대 크기', 'Initial zoom', '첫 휠 배율', 'First wheel zoom'],
-    keywords: ['판서', '그리기', '확대', '휠', '배율', '처음 확대', 'zoom', 'wheel', 'scale', 'initial'],
+    titleEn: 'Initial zoom scale',
+    matchTexts: ['처음 확대 크기', 'Initial zoom scale', 'Initial zoom', '실시간 확대', '시작 배율'],
+    keywords: ['실시간 확대', '확대', '휠', '배율', '처음 확대', 'zoom', 'wheel', 'scale', 'initial', '1.2'],
   },
   {
     id: 'draw.keep',
@@ -356,6 +356,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleEn: 'Show minimap',
     matchTexts: ['위치 지도 보이기', 'Show minimap'],
     keywords: ['실시간 확대', '확대', '미니맵', '지도', 'minimap', 'zoom', 'map'],
+  },
+  {
+    id: 'zoom.shareCompat',
+    tab: 'draw',
+    tabKey: 'settings.tab.draw',
+    platformOnly: 'windows',
+    titleKo: '화면 공유 호환 모드',
+    titleEn: 'Screen-share compatibility',
+    matchTexts: ['화면 공유 호환 모드', 'Screen-share compatibility'],
+    keywords: ['실시간 확대', '화면 공유', '줌', '팀즈', '디스코드', '호환', 'share', 'compat'],
   },
 
   // ── 사용 설명서 ──

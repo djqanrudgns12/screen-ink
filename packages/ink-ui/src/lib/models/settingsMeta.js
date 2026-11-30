@@ -32,8 +32,10 @@ export const SETTING_LABEL_KEYS = {
   'draw.rightClickPan': 'meta.setting.draw.rightClickPan',
   'annotate.font': 'integ.setting.annotate.font',
   'annotate.style': 'integ.setting.annotate.style',
+  'zoom.startScale': 'meta.setting.zoom.startScale',
   'zoom.follow': 'meta.setting.zoom.follow',
   'zoom.minimap': 'meta.setting.zoom.minimap',
+  'zoom.shareCompat': 'meta.setting.zoom.shareCompat',
   'general.theme': 'meta.setting.general.theme',
   'general.lang': 'meta.setting.general.lang',
   'general.autostart': 'meta.setting.general.autostart',
@@ -115,7 +117,7 @@ export function formatSettingValue(path, value, lang = 'ko') {
   if (path === 'output.folder') return shortenPath(String(value ?? ''), 22);
   if (path === 'record.fps') return `${value}fps`;
   if (path === 'draw.width') return `${value}px`;
-  if (path === 'draw.startZoom') return `×${value}`;
+  if (path === 'draw.startZoom' || path === 'zoom.startScale') return `×${value}`;
   if (path === 'capture.historyMax') return translate(lang, 'meta.value.countItems', { n: value });
   if (path === 'capture.delay') return `${value}s`;
   if (path === 'annotate.font') {

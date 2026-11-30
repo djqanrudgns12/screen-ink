@@ -154,10 +154,11 @@
   </header>
 
   <div class="ink-page-body ink-scroll">
+    <div class="ink-page-inner">
   <section class="ink-section">
     <SectionLabel title={t('page.capture.section.result')} />
     <Group>
-      <Row label={t('page.capture.result')}>
+      <Row label={t('page.capture.result')} stackOnNarrow={true}>
         <Segmented
           label={t('page.capture.resultAria')}
           value={settings['capture.result'] ?? 'copy'}
@@ -193,6 +194,7 @@
         label={t('page.capture.folder')}
         sub={shortenPath(settings['output.folder'] ?? '')}
         subMono={true}
+        stackOnNarrow={true}
       >
         <div class="ink-inline-actions">
           <button
@@ -216,6 +218,7 @@
         label={t('page.capture.template')}
         sub={t('page.capture.templateTokensHint', { tokens: '{yyyy}{MM}{dd} {HH}{mm}{ss} {n}' })}
         error={templateError || ''}
+        stackOnNarrow={true}
       >
         <div class="ink-template-box">
           <input
@@ -252,18 +255,19 @@
           onCheckedChange={(v) => setSetting('capture.magnet', v)}
         />
       </Row>
-      <Row label={t('page.capture.excluded')} sub={t('page.capture.excludedAutoNote')}>
+      <Row label={t('page.capture.excluded')} sub={t('page.capture.excludedAutoNote')} stackOnNarrow={true}>
         <div class="ink-chips">
           {#each excluded as item (item.exe)}
-            <button
-              type="button"
-              class="ink-chip ink-mono ink-focus"
-              onclick={() => removeExcluded(item.exe)}
-              aria-label={t('page.capture.excludedRemoveAria', { app: item.exe })}
-            >
-              <span>{item.exe}</span>
-              <span class="ink-chip-x" aria-hidden="true">×</span>
-            </button>
+              <button
+                type="button"
+                class="ink-chip ink-mono ink-focus"
+                title={item.exe}
+                onclick={() => removeExcluded(item.exe)}
+                aria-label={t('page.capture.excludedRemoveAria', { app: item.exe })}
+              >
+                <span class="ink-chip-name">{item.exe}</span>
+                <span class="ink-chip-x" aria-hidden="true">×</span>
+              </button>
           {/each}
           {#if addingExe}
             <input
@@ -294,7 +298,7 @@
   <section class="ink-section">
     <SectionLabel title={t('page.capture.section.record')} />
     <Group>
-      <Row label={t('page.capture.fps')}>
+      <Row label={t('page.capture.fps')} stackOnNarrow={true}>
         <Segmented
           label={t('page.capture.fpsAria')}
           value={Number(settings['record.fps'] ?? 30)}
@@ -308,6 +312,7 @@
       <Row
         label={t('page.capture.mic')}
         sub={settings['record.mic'] ? micDeviceLabel : t('page.capture.micPickOnFirst')}
+        stackOnNarrow={true}
       >
         <div class="ink-inline-actions">
           {#if settings['record.mic']}
@@ -328,7 +333,7 @@
   <section class="ink-section">
     <SectionLabel title={t('page.capture.section.history')} />
     <Group>
-      <Row label={t('page.capture.history')} sub={t('page.capture.historySub', { n: historyMax })} subMono={true}>
+      <Row label={t('page.capture.history')} sub={t('page.capture.historySub', { n: historyMax })} subMono={true} stackOnNarrow={true}>
         <button
           type="button"
           class="ink-sec-btn ink-focus"
@@ -340,6 +345,7 @@
       </Row>
     </Group>
   </section>
+    </div>
   </div>
 </div>
 
@@ -376,7 +382,7 @@
 
   .ink-page-head {
     flex: none;
-    padding: 18px 60px 12px 26px;
+    padding: 18px var(--ink-win-controls-reserve, 60px) 12px 26px;
   }
 
   .ink-page-title {
@@ -396,6 +402,11 @@
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
     padding: 2px 20px 22px 26px;
+  }
+
+  .ink-page-inner {
+    width: 100%;
+    max-width: 880px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -409,6 +420,8 @@
   .ink-inline-actions {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 6px;
     flex: none;
   }
@@ -447,11 +460,13 @@
     align-items: flex-end;
     gap: 4px;
     min-width: 0;
-    max-width: 260px;
+    width: 100%;
+    max-width: min(260px, 100%);
   }
 
   .ink-text-input {
-    width: 174px;
+    width: min(174px, 100%);
+    max-width: 100%;
     height: 26px;
     padding: 0 10px;
     box-sizing: border-box;
@@ -467,7 +482,7 @@
   }
 
   .ink-template-preview {
-    max-width: 260px;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: 11px;
@@ -478,8 +493,10 @@
   .ink-chips {
     display: inline-flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 6px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 
   /* R2-FIX-9: 지울 수 있는 칩만 테두리 + × 로 표시 */
@@ -487,6 +504,8 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    max-width: 100%;
+    min-width: 0;
     height: 22px;
     padding: 0 8px;
     border: 1px solid var(--ink-line-strong);
@@ -496,6 +515,29 @@
     font-size: 11px;
     white-space: nowrap;
     cursor: pointer;
+  }
+
+  .ink-chip-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  @container settings-win (width < 700px) {
+    .ink-page-head {
+      padding: 14px var(--ink-win-controls-reserve, 60px) 10px 16px;
+    }
+
+    .ink-page-body {
+      padding: 2px 12px 18px 16px;
+    }
+  }
+
+  @container settings-win (height < 520px) {
+    .ink-page-head {
+      padding-top: 12px;
+      padding-bottom: 8px;
+    }
   }
 
   .ink-chip:hover {

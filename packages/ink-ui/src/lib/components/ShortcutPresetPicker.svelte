@@ -273,6 +273,7 @@
 
 <style>
   .ink-presets {
+    container: ink-presets / inline-size;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -581,5 +582,34 @@
   .ink-preset-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  @container ink-presets (max-width: 560px) {
+    .ink-presets-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container settings-win (width < 640px) {
+    .ink-presets-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @container ink-presets (max-width: 440px) {
+    .ink-presets-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ink-preset-preview-head,
+    .ink-preset-diff-row,
+    .ink-preset-applied {
+      flex-wrap: wrap;
+      row-gap: 6px;
+    }
+
+    .ink-preset-diff-keys {
+      margin-left: auto;
+    }
   }
 </style>

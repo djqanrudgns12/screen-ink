@@ -157,7 +157,19 @@ async function auditDom(page, { rootSelector, platform, checkOverlapSelectors = 
   const forbidden = platform === 'macos' ? WIN_ONLY_TERMS : MAC_ONLY_TERMS;
   return page.evaluate(
     ({ rootSelector, forbidden, checkOverlapSelectors }) => {
-      const root = rootSelector ? document.querySelector(rootSelector) : document.body;
+      const isVisible = (el) => {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0.5 && r.height > 0.5;
+      };
+
+      let root = document.body;
+      if (rootSelector) {
+        const matches = [...document.querySelectorAll(rootSelector)];
+        const visibleMatches = matches.filter((el) => isVisible(el));
+        root = visibleMatches.at(-1) ?? null;
+      }
       if (!root) {
         return {
           found: false,
@@ -174,13 +186,6 @@ async function auditDom(page, { rootSelector, platform, checkOverlapSelectors = 
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const rootRect = root.getBoundingClientRect();
-
-      const isVisible = (el) => {
-        const cs = getComputedStyle(el);
-        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0.5 && r.height > 0.5;
-      };
 
       const describeEl = (el) => {
         const tag = el.tagName.toLowerCase();
@@ -465,10 +470,18 @@ async function captureAndAudit(page, { id, label, lang, platform, theme, rootSel
 
   try {
     if (clipTarget) {
-      const loc = page.locator(clipTarget).first();
-      if ((await loc.count()) > 0 && (await loc.isVisible())) {
-        await loc.screenshot({ path: filePath, animations: 'disabled' });
-      } else {
+      const locs = page.locator(clipTarget);
+      const count = await locs.count();
+      let captured = false;
+      for (let idx = count - 1; idx >= 0; idx -= 1) {
+        const candidate = locs.nth(idx);
+        if (await candidate.isVisible()) {
+          await candidate.screenshot({ path: filePath, animations: 'disabled' });
+          captured = true;
+          break;
+        }
+      }
+      if (!captured) {
         await page.screenshot({ path: filePath, animations: 'disabled' });
       }
     } else {

@@ -3,6 +3,8 @@
 //! - PowerToys: 저수준 훅이라 `RegisterHotKey` 시험으로 겹침이 안 보인다 → 모듈 설정 파일을 **읽기만** 해서 키를 안다(02 §6.2-2)
 
 pub mod powertoys;
+// 창 외곽·테마·동적 프레임 배치는 순수 판정을 모든 OS에서 시험하고, Win32 DWM·레지스트리는 모듈 안에서 cfg(windows)
+pub mod chrome;
 #[cfg(windows)]
 pub mod topmost;
 #[cfg(windows)]
@@ -23,6 +25,8 @@ pub mod updater;
 pub mod screen;
 #[cfg(windows)]
 pub mod magnifier;
+#[cfg(windows)]
+pub mod wgc_magnifier;
 // 3b-dpi·3b-msaa(D12·R-CAP-4): 순수 판정은 어느 OS에서나 시험하고, Win32 부분은 모듈 안에서 cfg(windows)
 pub mod dpi;
 pub mod msaa;

@@ -23,6 +23,7 @@
     drawMinimapState,
     estimateDrawIslandHeight,
     estimateTopIslandRect,
+    isDrawCanvasReady,
     sessionCursorToCss,
     shouldAvoidIsland,
     shouldClearAvoidOnOverlayLeave,
@@ -70,8 +71,12 @@
   let initialCursor = $derived(sessionCursorToCss(session));
 
   let frameUrl = $derived(session.board ? '' : session.monitor?.frameUrl || '');
+  // Alt+Shift+1 복원이 끝나기 전에는 빈 캔버스가 먼저 보이지 않게 대기한다(W47-A).
+  let restorePending = $state(untrack(() => Boolean(session.restoreOnOpen)));
   // 정지 화면이 읽히기 전에는 캔버스를 숨긴다 — 투명 창 너머 바탕이 곧 그 화면이라, 빈 바탕색이 번쩍이지 않게
-  let canvasReady = $derived(!frameUrl || bgFailed || bgImage !== null);
+  let canvasReady = $derived(
+    isDrawCanvasReady({ frameUrl, bgFailed, hasBgImage: bgImage !== null, restorePending }),
+  );
 
   let finished = false;
   let readySent = false;
@@ -362,8 +367,14 @@
 
   /** Ctrl+Shift+R · restoreOnOpen — Rust 판정(모니터·배율) → 엔진에 싣기(안내 문구는 엔진이 낸다). */
   async function restore() {
-    const r = await client.drawRestore(sessionId);
-    for (const fx of engine.restoreKept(r?.kept ?? null, r?.status ?? 'none')) handleEffect(fx);
+    try {
+      const r = await client.drawRestore(sessionId);
+      if (finished) return;
+      for (const fx of engine.restoreKept(r?.kept ?? null, r?.status ?? 'none')) handleEffect(fx);
+    } finally {
+      restorePending = false;
+      canvasRef?.redraw?.();
+    }
   }
 
   // Alt+Shift+1: 열자마자 복원. 판서 중 다시 누르면 같은 세션이 restoreOnOpen=true로 한 번 더 온다
@@ -414,6 +425,7 @@
       bind:this={canvasRef}
       {engine}
       backgroundImage={bgImage}
+      readyToPaint={!restorePending}
       {initialCursor}
       styleState={drawStyle}
       onStyleChange={handleStyleChange}

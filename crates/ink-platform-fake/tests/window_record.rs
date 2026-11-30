@@ -592,3 +592,33 @@ fn 창_추적_녹화_꺾쇠_이동_숨김_및_미지원_어댑터() {
     s.on_tracked_window_rect(Some(r2));
     assert_eq!(w.notifier.0.lock().unwrap().record_frames.len(), 4);
 }
+
+#[test]
+fn 잠금_절전_자동중지_사유_섬은_풀림_재개때_다시_표시한다() {
+    for (ev, resume_ev, reason) in [
+        (SystemEvent::Lock, SystemEvent::Unlock, "화면 잠김"),
+        (SystemEvent::Suspend, SystemEvent::Resume, "절전 전환"),
+    ] {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        s.on_system_event(ev);
+        assert!(!s.recording_active(), "{ev:?}");
+        let immediate = w.last_island().unwrap();
+        assert_eq!(immediate.kind, IslandKind::Result);
+        assert!(immediate.detail.as_deref().is_some_and(|d| d.starts_with(reason)), "{:?}", immediate.detail);
+
+        // 잠금 해제·절전 복귀 시 같은 사유 섬을 4초 동안 다시 띄운다.
+        s.on_system_event(resume_ev);
+        let resumed = w.last_island().unwrap();
+        assert_eq!(resumed.kind, IslandKind::Result);
+        assert_eq!(resumed.duration_ms, Some(4000));
+        assert!(resumed.detail.as_deref().is_some_and(|d| d.starts_with(reason)), "{:?}", resumed.detail);
+
+        // 두 번째 복귀 이벤트에서는 중복으로 띄우지 않는다.
+        let count_before = w.islands().len();
+        s.on_system_event(resume_ev);
+        assert_eq!(w.islands().len(), count_before);
+    }
+}

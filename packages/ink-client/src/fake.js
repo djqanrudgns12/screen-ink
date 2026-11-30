@@ -16,7 +16,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
-    'zoom.follow': 'pointer', 'zoom.minimap': true,
+    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.lang': lang, 'general.autostart': true,
     'onboarding.done': false, 'onboarding.step': 0,
     'topmost.border': 4, 'topmost.sound': false,
@@ -121,6 +121,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let saveSeq = 0;
   /** 실시간 확대 흉내(Alt+2): 배율만 쥐고 1920×1080 가운데를 비춘다 */
   let zoomScale = 0;
+  let zoomLocked = false;
   /** 이어받기 흉내(3e-handoff): 결과 섬 [판서로]가 쓸 방금 고른 범위(다음 모드 진입이면 버림) */
   let lastRange = null;
   /** 다음 판서 진입의 시작 보기(확대 → 판서 · [판서로]) */
@@ -281,22 +282,29 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     island({ kind: 'end', text: '' });
   };
   // ── 실시간 확대 흉내(진짜 계산은 Rust ink-domain::zoom) ──
-  // 배율 = 2^(k/8), 1×~8×(k 0~24) — Rust `wheel_target`. 미리보기는 부드러운 전환 없이 목표로 바로 간다
-  const NOTCHES_PER_DOUBLE = 8;
+  // 한 칸 = 0.1× 격자(1.0×~8.0×) — Rust `wheel_target`. 미리보기는 부드러운 전환 없이 목표로 바로 간다
   const scaleLabel = (s) => `×${(Math.round(s * 10) / 10).toFixed(1)}`;
   const zoomView = () => ({
     session: mode.session, monitorId: 0, monitorLabel: '모니터 1', scale: zoomScale, scaleLabel: scaleLabel(zoomScale),
     viewport: { x: (1 - 1 / zoomScale) / 2, y: (1 - 1 / zoomScale) / 2, w: 1 / zoomScale, h: 1 / zoomScale },
-    cursorCss: { x: 960, y: 540 }, showMinimap: Boolean(settings['zoom.minimap']),
+    cursorCss: { x: 960, y: 540 }, showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
   });
   const zoomIsland = () => island({
-    kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대', detail: '움직이는 화면 그대로', value: scaleLabel(zoomScale),
-    hints: [{ key: '휠', label: '배율' }, { key: isMac ? '⌥1' : 'Alt 1', label: '멈추고 쓰기' }, { key: 'Esc', label: '끝' }],
+    kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대',
+    detail: zoomLocked ? '화면 고정됨 · 휠로 배율 조정 · 우클릭 해제' : '마우스 휠로 배율 조정 · 좌클릭 고정',
+    value: scaleLabel(zoomScale),
+    hints: [
+      { key: '휠', label: '배율' },
+      zoomLocked ? { key: '우클릭', label: '다시 이동' } : { key: '클릭', label: '화면 고정' },
+      { key: isMac ? '⌥1' : 'Alt 1', label: '멈추고 쓰기' },
+      { key: 'Esc', label: '끝' },
+    ],
   });
   const endZoom = () => {
     if (mode.mode !== 'liveZoom') return;
     mode = { mode: 'idle' };
     zoomScale = 0;
+    zoomLocked = false;
     emit({ type: 'zoom', zoom: null });
     island({ kind: 'end', text: '' });
     changed();
@@ -319,16 +327,23 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     if (mode.mode === 'capture') endCaptureQuiet();
     sessionSeq += 1;
     mode = { mode: 'liveZoom', session: sessionSeq, monitorId: 0, startedMs: Date.now() };
-    zoomScale = 2;
+    zoomScale = Number(settings['zoom.startScale'] ?? 1.2);
+    zoomLocked = false;
     changed();
     zoomIsland();
     emit({ type: 'zoom', zoom: zoomView() });
   };
   const stepZoom = (notches, snap) => {
-    const now = Math.log2(zoomScale) * NOTCHES_PER_DOUBLE;
-    const n = Math.max(1, Math.round(Math.abs(notches)));
-    const k = snap ? (notches < 0 ? Math.floor(now + 1e-6) + n : Math.ceil(now - 1e-6) - n) : now - notches;
-    const next = Math.min(8, Math.max(1, 2 ** (k / NOTCHES_PER_DOUBLE)));
+    if (!Number.isFinite(notches) || notches === 0) return;
+    let next;
+    if (snap) {
+      const tenths = zoomScale * 10;
+      const n = Math.max(1, Math.round(Math.abs(notches)));
+      const nextT = notches < 0 ? Math.floor(tenths + 1e-6) + n : Math.ceil(tenths - 1e-6) - n;
+      next = Math.min(80, Math.max(10, Math.round(nextT))) / 10;
+    } else {
+      next = Math.min(8, Math.max(1, zoomScale - notches * 0.1));
+    }
     if (Math.abs(next - zoomScale) < 1e-9) return;
     zoomScale = next;
     zoomIsland();
@@ -729,9 +744,18 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async zoomInput(input) {
       if (mode.mode !== 'liveZoom' || !input) return;
+      if (input.session != null && input.session !== mode.session) return;
       if (input.type === 'wheel') stepZoom(input.dy, true);
       else if (input.type === 'scroll') stepZoom(input.notches, false);
-      else if ((input.type === 'key' && input.slot === 'z-exit') || input.type === 'exit') endZoom();
+      else if (input.type === 'lock') {
+        zoomLocked = true;
+        zoomIsland();
+        emit({ type: 'zoom', zoom: zoomView() });
+      } else if (input.type === 'unlock') {
+        zoomLocked = false;
+        zoomIsland();
+        emit({ type: 'zoom', zoom: zoomView() });
+      } else if ((input.type === 'key' && input.slot === 'z-exit') || input.type === 'exit') endZoom();
     },
     async overlayReady(session, ui) {
       if (mode.mode === 'capture' && mode.session === session) readyLog.push(ui?.monitorId ?? session);

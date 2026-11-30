@@ -55,7 +55,7 @@ apps/screen-ink              단독 앱 셸
 | 의존성 | `npm install` |
 | 시험 | `cargo test --workspace --exclude screen-ink --exclude tauri-plugin-screen-ink` · `npm test` · `npm run check` |
 | 화면 미리보기(가짜 클라이언트) | `npm run ui:dev` → http://localhost:5180/?screen=tray · settings · island · board · first · cheat · overlay(`&evidence=1` 인식 근거 보기) |
-| 앱 실행 | `npm run app:dev` (트레이 상주, 첫 실행은 설정 창 + 안내 시트) |
+| 앱 실행 | `npm run tauri dev` (또는 `npm run app:dev`, 트레이 상주 · 첫 실행은 설정 창 + 안내 시트) |
 | 단축키 자료 다시 만들기 | `npm run shortcuts:data` (입력표 → `docs/shortcuts/catalog-v1.json`) |
 | 진입 시간(M1) 재기 | 앱을 띄운 채 `powershell -ExecutionPolicy Bypass -File bench\m1-overlay.ps1 -Count 100 -Save` |
 | 인식 재생 시험(08 §5.2) | `cargo test -p ink-platform-fake --test replay` · 보고서 `cargo run -p ink-platform-fake --bin recog-replay` · 사례 뜨기는 [bench/recog/README.md](bench/recog/README.md) |

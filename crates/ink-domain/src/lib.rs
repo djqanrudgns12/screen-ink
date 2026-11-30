@@ -21,6 +21,7 @@ pub mod snapshot;
 pub mod text;
 pub mod timing;
 pub mod topmost;
+pub mod window_layout;
 pub mod zoom;
 pub mod windowshot;
 

@@ -229,6 +229,14 @@ pub struct DrawIslandPatch {
     pub suggestion: Option<String>,
 }
 
+/// 포인터 입력 이벤트 종류 — 스파이크 진단 로그용(개인정보 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PenEventKind {
+    Down,
+    Move,
+}
+
 /// `drawPenMetrics` — 소프트웨어 펜 지연(M5) 요약.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 pub struct PenSample {
@@ -236,6 +244,12 @@ pub struct PenSample {
     pub p50: f64,
     pub p95: f64,
     pub max: f64,
+    #[serde(default)]
+    pub over50: u32,
+    #[serde(default, rename = "maxIndex")]
+    pub max_index: Option<u32>,
+    #[serde(default, rename = "maxKind")]
+    pub max_kind: Option<PenEventKind>,
 }
 
 impl PenSample {
@@ -245,7 +259,23 @@ impl PenSample {
         if self.n == 0 || !ok(self.p50) || !ok(self.p95) || !ok(self.max) {
             return None;
         }
-        Some(format!("pen latency n={} p50={:.1} p95={:.1} max={:.1} ms", self.n, self.p50, self.p95, self.max))
+        let base = format!("pen latency n={} p50={:.1} p95={:.1} max={:.1} ms", self.n, self.p50, self.p95, self.max);
+        if self.over50 == 0 {
+            return Some(base);
+        }
+        let mut extra = format!(" (over50={}", self.over50);
+        if let Some(idx) = self.max_index.filter(|&i| i > 0) {
+            extra.push_str(&format!(" max#={idx}"));
+        }
+        if let Some(kind) = self.max_kind {
+            let label = match kind {
+                PenEventKind::Down => "down",
+                PenEventKind::Move => "move",
+            };
+            extra.push_str(&format!(" kind={label}"));
+        }
+        extra.push(')');
+        Some(format!("{base}{extra}"))
     }
 }
 
@@ -432,11 +462,13 @@ pub(crate) fn draw_island_event(board: bool, look: &Look, kept_hint: Option<&str
         ev
     } else {
         let tool = tool_label(&look.tool, lang);
+        let h_wheel = tr(lang, "island.hint.key.wheel");
+        let h_zoom = tr(lang, "island.zoom.hint.scale");
         let h_keep = tr(lang, "island.draw.hint.keep");
         let h_keys = tr(lang, "island.hint.shortcuts");
         let mut ev = IslandEvent::new(IslandKind::Mode, trf(lang, "island.draw.title", &[("tool", &tool)]))
             .variant("draw")
-            .hints(&[("Esc", &h_keep), ("?", &h_keys)]);
+            .hints(&[(&h_wheel, &h_zoom), ("Esc", &h_keep), ("?", &h_keys)]);
         ev.pen_color = Some(look.color.clone());
         ev.pen_width = Some(format!("{}px", look.width.round() as i64));
         if look.zoom > 1.0 + 1e-9 {
@@ -449,6 +481,15 @@ pub(crate) fn draw_island_event(board: bool, look: &Look, kept_hint: Option<&str
     ev.avoid = look.avoid;
     if let Some(h) = kept_hint {
         ev.detail = Some(h.into());
+    } else if !on_board {
+        let detail_key = if look.tool == "pan" {
+            "island.draw.detailPan"
+        } else if look.zoom > 1.0 + 1e-9 {
+            "island.draw.detailZoomed"
+        } else {
+            "island.draw.detail"
+        };
+        ev.detail = Some(tr(lang, detail_key));
     }
     // 멈춤 도형 제안(제안형): 그동안 섬 글이 제안이 되고 [바꾸기] = 엔진 acceptSuggestion(Enter와 같음)
     if let Some(s) = &look.suggestion {
@@ -1207,11 +1248,27 @@ mod tests {
 
     #[test]
     fn 펜_지연_한_줄과_이상한_값_거르기() {
-        let s = PenSample { n: 240, p50: 8.24, p95: 14.6, max: 31.0 };
+        let s = PenSample { n: 240, p50: 8.24, p95: 14.6, max: 31.0, ..Default::default() };
         assert_eq!(s.log_line().as_deref(), Some("pen latency n=240 p50=8.2 p95=14.6 max=31.0 ms"));
         assert_eq!(PenSample { n: 0, ..s }.log_line(), None);
         assert_eq!(PenSample { p95: f64::NAN, ..s }.log_line(), None);
         assert_eq!(PenSample { max: -1.0, ..s }.log_line(), None);
+
+        // 50ms 초과 스파이크가 있으면 over50/max#/kind 진단 꼬리를 붙인다(camelCase JSON 역직렬화 포함).
+        let spike: PenSample = serde_json::from_value(json!({
+            "n": 2909,
+            "p50": 4.5,
+            "p95": 8.3,
+            "max": 209.2,
+            "over50": 1,
+            "maxIndex": 1204,
+            "maxKind": "down"
+        }))
+        .unwrap();
+        assert_eq!(
+            spike.log_line().as_deref(),
+            Some("pen latency n=2909 p50=4.5 p95=8.3 max=209.2 ms (over50=1 max#=1204 kind=down)")
+        );
     }
 
     #[test]

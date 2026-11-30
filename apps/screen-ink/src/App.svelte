@@ -3,7 +3,7 @@
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
   import { CaptureOverlay, DrawOverlay, IslandHost, PinView, RecordFrame, SettingsWindow, TrayPopoverScreen, applyTheme, watchSystemTheme } from '@screen-ink/ui';
-  import { ZoomHud, locale, syncLang, t } from '@screen-ink/ui';
+  import { ZoomHud, computePopoverFit, locale, syncLang, t } from '@screen-ink/ui';
 
   /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'overlay'|'pin'|'zoom-hud'|'recframe', firstRun?: boolean, monitorId?: number, pinId?: number }} */
   let { client, view, firstRun = false, monitorId = 0, pinId = 0 } = $props();
@@ -14,6 +14,7 @@
   // 첫 실행 시트: 창을 열 때 ?first=1, 이미 열린 창이면 이벤트로 다시(일반 > [다시 보기])
   let showFirstRun = $state(untrack(() => firstRun));
   let firstRunKey = $state(0);
+  let settingsMaximized = $state(false);
   // 오버레이 창: 지금 모드와 마지막 판서 세션 — 판서면 그 모니터 창만 DrawOverlay, 아니면 CaptureOverlay(창 재사용, A §2.5)
   /** @type {import('@screen-ink/client').Mode} */
   let mode = $state({ mode: 'idle' });
@@ -62,27 +63,130 @@
 
   onMount(() => {
     if (view !== 'settings') return;
-    const un = listen('screen-ink://first-run', () => {
+    let alive = true;
+    const win = getCurrentWindow();
+    let syncSeq = 0;
+    const syncMax = () => {
+      const seq = ++syncSeq;
+      void win
+        .isMaximized()
+        .then((v) => {
+          if (alive && seq === syncSeq) settingsMaximized = v;
+        })
+        .catch(() => {});
+    };
+    const unFirst = listen('screen-ink://first-run', () => {
       showFirstRun = true;
       firstRunKey += 1;
     });
-    return () => un.then((f) => f());
+    const unResized = win.onResized(syncMax);
+    void unResized.then(() => {
+      if (alive) syncMax();
+    });
+    return () => {
+      alive = false;
+      void unFirst.then((f) => f());
+      void unResized.then((f) => f());
+    };
   });
 
-  // 팝오버: 카드 크기에 창을 맞춘다(투명 여백 8px).
+  function handleToggleSettingsMaximize() {
+    void getCurrentWindow().toggleMaximize();
+  }
+
+  // 팝오버: 변형(scale) 없는 카드 자연 크기에 창을 정확히 맞춘다(여백 0px, 직렬화·중복 방지).
   onMount(() => {
     if (view !== 'popover' || !shell) return;
+    let alive = true;
     const win = getCurrentWindow();
-    const fit = () => {
-      const card = shell.firstElementChild;
+    let lastW = 0;
+    let lastH = 0;
+    let lastDpr = 0;
+    let inflight = false;
+    let pending = false;
+
+    const applyFit = async () => {
+      if (!alive || !shell) return;
+      if (inflight) {
+        pending = true;
+        return;
+      }
+      const card = /** @type {HTMLElement | null} */ (shell.firstElementChild);
       if (!card) return;
-      const r = card.getBoundingClientRect();
-      win.setSize(new LogicalSize(Math.ceil(r.width) + 16, Math.ceil(r.height) + 16));
+      const body = /** @type {HTMLElement | null} */ (card.querySelector('.ink-popover-body'));
+      const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+      const wasCapped = shell.dataset.capped === 'true';
+      const next = computePopoverFit({
+        cardWidth: card.offsetWidth,
+        cardHeight: card.offsetHeight,
+        bodyScrollHeight: body?.scrollHeight ?? 0,
+        bodyClientHeight: body?.clientHeight ?? 0,
+        availWidth: typeof window !== 'undefined' ? (window.screen?.availWidth ?? 0) : 0,
+        availHeight: typeof window !== 'undefined' ? (window.screen?.availHeight ?? 0) : 0,
+        wasCapped,
+      });
+      if (!next) return;
+      shell.dataset.capped = next.capped ? 'true' : 'false';
+      if (next.width === lastW && next.height === lastH && dpr === lastDpr) return;
+      inflight = true;
+      try {
+        await win.setSize(new LogicalSize(next.width, next.height));
+        if (alive) {
+          lastW = next.width;
+          lastH = next.height;
+          lastDpr = dpr;
+        }
+      } catch {
+        // 실패 시 캐시를 남기지 않아 다음 포커스·배율 변경에서 다시 적용한다
+      } finally {
+        inflight = false;
+        if (pending && alive) {
+          pending = false;
+          void applyFit();
+        }
+      }
+    };
+
+    const fit = () => {
+      void applyFit();
     };
     const ro = new ResizeObserver(fit);
-    ro.observe(shell);
+    const observeCard = () => {
+      const card = shell?.firstElementChild;
+      if (card) ro.observe(card);
+    };
+    observeCard();
+    const mo = new MutationObserver(() => {
+      ro.disconnect();
+      observeCard();
+      fit();
+    });
+    mo.observe(shell, { childList: true, subtree: true });
+    const onVisibility = () => {
+      if (!document.hidden) fit();
+    };
+    window.addEventListener('resize', fit);
+    window.addEventListener('focus', fit);
+    document.addEventListener('visibilitychange', onVisibility);
     fit();
-    return () => ro.disconnect();
+    return () => {
+      alive = false;
+      ro.disconnect();
+      mo.disconnect();
+      window.removeEventListener('resize', fit);
+      window.removeEventListener('focus', fit);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  });
+
+  // 섬 도킹 위치(top | bottom): Rust가 회피 여부에 따라 알린다
+  let islandDock = $state(/** @type {'top' | 'bottom'} */ ('top'));
+  onMount(() => {
+    if (view !== 'island') return;
+    const un = listen('screen-ink://island-dock', (e) => {
+      islandDock = e.payload === 'bottom' ? 'bottom' : 'top';
+    });
+    return () => un.then((f) => f());
   });
 
   // 녹화 범위 꺾쇠(단계 6.4): Rust가 창 안 논리 px로 범위를 알린다
@@ -123,7 +227,7 @@
   </div>
 {:else if view === 'island'}
   <div bind:this={shell}>
-    <IslandHost {client} />
+    <IslandHost {client} dock={islandDock} />
   </div>
 {:else if view === 'overlay'}
   {#if drawHere}
@@ -142,15 +246,22 @@
     <RecordFrame {...recRect} />
   {/if}
 {:else}
-  {#key firstRunKey}
-    <SettingsWindow {client} firstRun={showFirstRun} onClose={() => client.run('settings.close')} />
-  {/key}
+  <SettingsWindow
+    {client}
+    fluid={true}
+    maximized={settingsMaximized}
+    onToggleMaximize={handleToggleSettingsMaximize}
+    firstRun={showFirstRun}
+    firstRunNonce={firstRunKey}
+    onClose={() => client.run('settings.close')}
+  />
 {/if}
 
 <style>
   .popover-shell {
-    display: inline-block;
-    padding: 8px;
+    display: block;
+    width: fit-content;
+    padding: 0;
   }
 
   /* 녹화 범위 꺾쇠 창: 투명·넘침 숨김(모니터 전체를 덮는 클릭 통과 창) */

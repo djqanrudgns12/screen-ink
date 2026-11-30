@@ -36,10 +36,11 @@
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   position?: 'fixed' | 'inline',
+   *   dock?: 'top' | 'bottom',
    *   class?: string,
    * }}
    */
-  let { client, position = 'fixed', class: className = '' } = $props();
+  let { client, position = 'fixed', dock = 'top', class: className = '' } = $props();
 
   let queue = $state(createIslandState());
   /** @type {number | null} */
@@ -373,6 +374,7 @@
   );
 
   $effect(() => {
+    void dock;
     if (!client.reportIslandBounds) return;
     const el = bodyEl;
     if (!el || isAvoid) {
@@ -381,6 +383,7 @@
     }
     const measure = () => reportBounds(el.getBoundingClientRect());
     measure();
+    const dockRaf = requestAnimationFrame(measure);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     window.addEventListener('resize', measure);
@@ -400,6 +403,7 @@
     }
     el.addEventListener('transitionrun', startMove);
     return () => {
+      cancelAnimationFrame(dockRaf);
       observer.disconnect();
       window.removeEventListener('resize', measure);
       el.removeEventListener('transitionrun', startMove);
@@ -429,7 +433,7 @@
 />
 
 {#if current}
-  <div class="ink-island-host {className}" data-position={position}>
+  <div class="ink-island-host {className}" data-position={position} data-dock={dock}>
     <div class="ink-island-anchor" bind:this={anchorEl}>
       <div
         class="ink-island-morph"
@@ -506,7 +510,7 @@
     position: fixed;
     left: 0;
     right: 0;
-    top: 14px;
+    top: 40px;
   }
 
   .ink-island-anchor {

@@ -527,3 +527,104 @@ fn 맥과_windows는_os_맞춤_글과_예외_앱_검증을_쓴다() {
     assert!(!win_err.ok);
     assert!(win_err.error.as_deref().is_some_and(|e| e.contains("hwp.exe")), "{:?}", win_err.error);
 }
+
+#[test]
+fn 창_배치_저장은_설정_undo_리비전_상태통지를_건드리지_않고_격리된다() {
+    use ink_app::service::WindowLayoutSave;
+    use ink_domain::window_layout::{MonitorHint, SettingsWindowLayout};
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let initial_rev = w.saved().unwrap()["sections"]["settings"]["revision"].as_u64().unwrap();
+    let states_before = w.notifier.0.lock().unwrap().states;
+    let writes_before = w.store.0.lock().unwrap().writes;
+
+    let layout = SettingsWindowLayout {
+        width: 1024.0,
+        height: 680.0,
+        offset_x: 40.0,
+        offset_y: 25.0,
+        maximized: false,
+        monitor: Some(MonitorHint {
+            id: 0,
+            work_x_phys: 0,
+            work_y_phys: 0,
+            work_w_phys: 1920,
+            work_h_phys: 1040,
+            scale_milli: 1000,
+        }),
+    };
+
+    assert_eq!(s.save_settings_window_layout(layout.clone()), WindowLayoutSave::Saved);
+    // 같은 값 중복 기록은 차단
+    assert_eq!(s.save_settings_window_layout(layout.clone()), WindowLayoutSave::Unchanged);
+    assert_eq!(w.store.0.lock().unwrap().writes, writes_before + 1);
+    assert_eq!(w.notifier.0.lock().unwrap().states, states_before);
+    assert!(!s.can_undo());
+
+    let file = w.saved().unwrap();
+    assert_eq!(file["sections"]["settings"]["revision"].as_u64().unwrap(), initial_rev);
+    assert_eq!(file["sections"]["window"]["data"]["version"], 1);
+    assert_eq!(file["sections"]["window"]["data"]["settings"]["width"], 1024.0);
+
+    // 일반 설정 변경과 교차해도 두 섹션이 모두 보존된다
+    assert!(s.update_setting("draw.width", &json!(8)).ok);
+    let after_setting = w.saved().unwrap();
+    assert_eq!(after_setting["sections"]["window"]["data"]["settings"]["width"], 1024.0);
+    assert_eq!(after_setting["sections"]["settings"]["data"]["values"]["draw.width"], 8);
+
+    // export에는 window 섹션이 포함되지 않으며, import 미리보기·적용·undo·reset 후에도 창 배치는 보존된다
+    let exported = s.export_file();
+    assert!(exported.pointer("/sections/window").is_none());
+    assert!(exported.get("window").is_none());
+
+    let mut import_payload = exported.clone();
+    import_payload["values"]["draw.width"] = json!(12);
+    let preview = s.preview_import(&import_payload);
+    assert!(preview.ok);
+    assert_eq!(s.settings_window_layout(), Some(layout.clone()));
+    let imported = s.apply_import(&import_payload);
+    assert!(imported.ok);
+    assert_eq!(s.settings_window_layout(), Some(layout.clone()));
+
+    assert!(s.undo().ok);
+    assert_eq!(s.settings_window_layout(), Some(layout.clone()));
+
+    let _ = s.reset_all();
+    assert_eq!(s.settings_window_layout(), Some(layout.clone()));
+    assert_eq!(w.saved().unwrap()["sections"]["window"]["data"]["settings"]["width"], 1024.0);
+
+    // 새 서비스 인스턴스로 재로드해도 그대로 복원된다
+    let s2 = service(&w);
+    assert_eq!(s2.settings_window_layout(), Some(layout));
+}
+
+#[test]
+fn 미래_스키마_readonly에서는_창_배치를_디스크에_쓰지_않고_메모리만_유지한다() {
+    use ink_app::service::WindowLayoutSave;
+    use ink_domain::window_layout::SettingsWindowLayout;
+
+    let w = FakeWorld::new();
+    w.store.0.lock().unwrap().file = Some(json!({
+        "schemaVersion": 999,
+        "sections": {
+            "settings": { "revision": 1, "data": {} },
+            "window": { "revision": 1, "data": { "version": 1, "settings": { "width": 800.0, "height": 500.0, "offsetX": 10.0, "offsetY": 10.0, "maximized": false } } }
+        }
+    }));
+
+    let mut s = service(&w);
+    let writes_before = w.store.0.lock().unwrap().writes;
+    let next = SettingsWindowLayout {
+        width: 1100.0,
+        height: 700.0,
+        offset_x: 20.0,
+        offset_y: 30.0,
+        maximized: true,
+        monitor: None,
+    };
+    assert_eq!(s.save_settings_window_layout(next.clone()), WindowLayoutSave::Readonly);
+    assert_eq!(w.store.0.lock().unwrap().writes, writes_before);
+    assert_eq!(s.settings_window_layout(), Some(next));
+    assert_eq!(w.saved().unwrap()["schemaVersion"], 999);
+}

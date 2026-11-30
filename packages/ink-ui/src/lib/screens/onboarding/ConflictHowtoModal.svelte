@@ -99,12 +99,16 @@
   }
 
   :global(.ink-howto-dialog) {
+    container-type: inline-size;
     position: fixed;
     left: 50%;
     top: 50%;
     z-index: 81;
     transform: translate(-50%, -50%);
-    width: min(440px, calc(100vw - 32px));
+    width: min(440px, calc(100vw - 28px));
+    width: min(440px, calc(100dvw - 28px));
+    max-height: calc(100vh - 28px);
+    max-height: calc(100dvh - 28px);
     box-sizing: border-box;
     padding: 22px 24px 18px;
     border-radius: var(--ink-r-modal);
@@ -119,6 +123,7 @@
   }
 
   .ink-howto-head {
+    flex: none;
     display: flex;
     align-items: flex-start;
     gap: 12px;
@@ -155,6 +160,10 @@
   }
 
   .ink-howto-steps {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     margin: 0;
     padding: 12px 14px;
     list-style: none;
@@ -196,6 +205,8 @@
 
   .ink-howto-footer {
     display: flex;
+    flex: none;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
   }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPenLatencyMeter, summarizeLatency } from './penMetrics.js';
+import { PEN_LATENCY_SPIKE_MS, createPenLatencyMeter, summarizeLatency } from './penMetrics.js';
 
 test('펜지연_요약은_가까운순위_p50_p95_max', () => {
   const v = Array.from({ length: 100 }, (_, i) => i + 1); // 1~100 ms
@@ -30,4 +30,24 @@ test('표본_상한을_넘으면_오래된것부터_덮어씀', () => {
   for (const ms of [1, 2, 3, 40, 50]) m.record(ms);
   assert.equal(m.count, 3);
   assert.deepEqual(m.summary(), { n: 3, p50: 40, p95: 50, max: 50 });
+});
+
+test('W45: discardPending과 50ms 초과 스파이크 진단(detail)을 정확히 집계한다', () => {
+  assert.equal(PEN_LATENCY_SPIKE_MS, 50);
+  const m = createPenLatencyMeter();
+  m.mark(10, 'down');
+  m.painted(20); // 10ms (1st, down)
+  m.mark(30, 'move');
+  m.painted(45); // 15ms (2nd, move)
+  m.mark(50, 'move');
+  m.discardPending(); // 종료 전 미페인트 표본은 버림
+  assert.equal(m.pendingCount, 0);
+  assert.deepEqual(m.detail(), { n: 2, p50: 10, p95: 15, max: 15, over50: 0, maxIndex: 2, maxKind: 'move' });
+
+  m.mark(100, 'down');
+  m.painted(309.2); // 209.2ms (3rd, down)
+  assert.deepEqual(m.detail(), { n: 3, p50: 15, p95: 209.2, max: 209.2, over50: 1, maxIndex: 3, maxKind: 'down' });
+
+  m.reset();
+  assert.deepEqual(m.detail(), { n: 0, p50: 0, p95: 0, max: 0, over50: 0 });
 });

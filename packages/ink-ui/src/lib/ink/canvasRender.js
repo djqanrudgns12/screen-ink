@@ -101,8 +101,9 @@ export function clearCanvas(ctx, w, h) {
 
 /**
  * 0층 배경: 정지 화면(frame) 또는 흰·검은 칠판.
+ * WebGL2 층이 이미 정지 화면을 그렸으면(`o.skipFrameImage`) 투명하게 비워 아래 WebGL 캔버스가 보이게 한다.
  * @param {Ctx2D} ctx
- * @param {{ background: InkBackground, image?: CanvasImageSource | null, view: ViewTransform, dpr: number, docSize: { w: number, h: number }, canvasW: number, canvasH: number }} o
+ * @param {{ background: InkBackground, image?: CanvasImageSource | null, skipFrameImage?: boolean, view: ViewTransform, dpr: number, dprX?: number, dprY?: number, docSize: { w: number, h: number }, canvasW: number, canvasH: number }} o
  */
 export function drawBackground(ctx, o) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -111,11 +112,37 @@ export function drawBackground(ctx, o) {
     ctx.fillRect(0, 0, o.canvasW, o.canvasH);
     return;
   }
+  if (o.skipFrameImage && o.image) {
+    ctx.clearRect(0, 0, o.canvasW, o.canvasH);
+    return;
+  }
   ctx.fillStyle = FRAME_PLACEHOLDER;
   ctx.fillRect(0, 0, o.canvasW, o.canvasH);
   if (!o.image) return;
-  setViewTransform(ctx, o.view, o.dpr);
+  const effDprX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
+  const effDprY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effDprX;
+  const imgW = /** @type {any} */ (o.image).naturalWidth || /** @type {any} */ (o.image).width || 0;
+  const imgH = /** @type {any} */ (o.image).naturalHeight || /** @type {any} */ (o.image).height || 0;
+  const docW = Math.max(1, o.docSize.w);
+  const docH = Math.max(1, o.docSize.h);
+  const stepX1 = Math.abs(imgW / (docW * effDprX) - 1) < 1e-4;
+  const stepY1 = Math.abs(imgH / (docH * effDprY) - 1) < 1e-4;
+  const oneToOne =
+    Math.abs(o.view.s - 1) < 1e-4 &&
+    Math.abs(o.view.tx) < 1e-3 &&
+    Math.abs(o.view.ty) < 1e-3 &&
+    imgW === o.canvasW &&
+    imgH === o.canvasH &&
+    stepX1 &&
+    stepY1;
+  if (oneToOne) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(o.image, 0, 0, o.canvasW, o.canvasH);
+    return;
+  }
+  ctx.setTransform(effDprX * o.view.s, 0, 0, effDprY * o.view.s, effDprX * o.view.tx, effDprY * o.view.ty);
   ctx.imageSmoothingEnabled = true;
+  if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(o.image, 0, 0, o.docSize.w, o.docSize.h);
 }
 

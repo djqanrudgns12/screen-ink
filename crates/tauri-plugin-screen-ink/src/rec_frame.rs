@@ -70,10 +70,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .build()?;
     // 아래 앱을 그대로 쓸 수 있게(판서·클릭은 녹화 대상 앱으로)
     let _ = w.set_ignore_cursor_events(true);
-    // 맥: 활성화하지 않는 패널 · 모든 Space · 앱 창 위(팝오버 층)
+    crate::chrome::apply_class_b(&w, true);
+    // 맥: 활성화하지 않는 패널 · 모든 Space · 메뉴 막대 위(그림자 없음 Role::RecordFrame)
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
-        ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Popover);
+        ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::RecordFrame);
     }
     Ok(())
 }
@@ -157,6 +158,9 @@ fn apply_windows_rect<R: Runtime>(app: &AppHandle<R>, frame: Option<(PhysRect, b
     let Ok(scale) = w.scale_factor() else { return };
     let place = FramePlace { x: (rect.x - pos.x) as f64 / scale, y: (rect.y - pos.y) as f64 / scale, width: rect.w as f64 / scale, height: rect.h as f64 / scale, aligned: tracking };
     let _ = app.emit_to(REC_FRAME, EVT_REC_FRAME, place);
+    if prev.is_none() {
+        crate::chrome::apply_class_b(&w, true);
+    }
     if prev.is_some() || ink_platform_windows::events::set_window_shown(hwnd.0 as isize, true) {
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = next;
     }

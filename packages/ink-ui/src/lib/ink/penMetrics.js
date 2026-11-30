@@ -2,8 +2,10 @@
 // performance.now()까지의 소프트웨어 지연을 모아 { n, p50, p95, max }로 요약한다. DOM 의존 0.
 
 /** @typedef {{ n: number, p50: number, p95: number, max: number }} PenLatencySummary */
+/** @typedef {{ n: number, p50: number, p95: number, max: number, over50: number, maxIndex?: number, maxKind?: 'down' | 'move' }} PenLatencyDetail */
 
 /** 표본을 이만큼까지만 보관(오래된 것부터 덮어씀). */
+export const PEN_LATENCY_SPIKE_MS = 50;
 export const PEN_METRICS_MAX_SAMPLES = 20000;
 
 /**
@@ -29,11 +31,29 @@ export function createPenLatencyMeter(opts = {}) {
   /** @type {number[]} */
   let samples = [];
   let head = 0;
-  /** @type {number[]} */
+  /** @type {Array<{ t: number, kind: 'down' | 'move' }>} */
   let pending = [];
-  /** @param {number} ms */
-  const record = (ms) => {
+  let totalSeen = 0;
+  let over50Count = 0;
+  let maxVal = -1;
+  let maxIndex = 0;
+  /** @type {'down' | 'move' | undefined} */
+  let maxKind = undefined;
+
+  /**
+   * @param {number} ms
+   * @param {'down' | 'move'} [kind='move']
+   */
+  const record = (ms, kind = 'move') => {
     if (!(ms >= 0) || !Number.isFinite(ms)) return;
+    const normKind = kind === 'down' ? 'down' : 'move';
+    totalSeen += 1;
+    if (ms > PEN_LATENCY_SPIKE_MS) over50Count += 1;
+    if (ms > maxVal) {
+      maxVal = ms;
+      maxIndex = totalSeen;
+      maxKind = normKind;
+    }
     if (samples.length < cap) samples.push(ms);
     else {
       samples[head] = ms;
@@ -41,17 +61,24 @@ export function createPenLatencyMeter(opts = {}) {
     }
   };
   return {
-    /** @param {number} eventTimeStamp */
-    mark(eventTimeStamp) {
-      pending.push(eventTimeStamp);
+    /**
+     * @param {number} eventTimeStamp
+     * @param {'down' | 'move'} [kind='move']
+     */
+    mark(eventTimeStamp, kind = 'move') {
+      pending.push({ t: eventTimeStamp, kind: kind === 'down' ? 'down' : 'move' });
     },
     /** 그린 직후 부른다. @param {number} now */
     painted(now) {
       if (!pending.length) return 0;
-      for (const t of pending) record(now - t);
+      for (const entry of pending) record(now - entry.t, entry.kind);
       const k = pending.length;
       pending = [];
       return k;
+    },
+    /** 실제 페인트 없이 종료될 때 미그린 대기 표본을 가짜 지연으로 넣지 않고 버린다. */
+    discardPending() {
+      pending = [];
     },
     record,
     get count() {
@@ -64,10 +91,24 @@ export function createPenLatencyMeter(opts = {}) {
     summary() {
       return summarizeLatency(samples);
     },
+    /** @returns {PenLatencyDetail} */
+    detail() {
+      const base = summarizeLatency(samples);
+      return {
+        ...base,
+        over50: over50Count,
+        ...(maxIndex > 0 ? { maxIndex, maxKind } : {}),
+      };
+    },
     reset() {
       samples = [];
       pending = [];
       head = 0;
+      totalSeen = 0;
+      over50Count = 0;
+      maxVal = -1;
+      maxIndex = 0;
+      maxKind = undefined;
     },
   };
 }

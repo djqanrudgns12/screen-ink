@@ -76,15 +76,16 @@ test('물리_문서_변환_배율150_오른쪽_모니터', () => {
   assert.deepEqual(docRectToPhys({ x: 10.2, y: 0, w: 1, h: 1 }, mon), { x: 1935, y: 0, w: 2, h: 2 });
 });
 
-test('확대_단계_첫휠은_시작배율로_점프', () => {
-  assert.equal(nextZoomStep(1, 1, 1.75), 1.75);
-  assert.equal(nextZoomStep(1, 1, 3), 3);
-  assert.equal(nextZoomStep(1, 1, 9), 1.75, '모르는 시작 배율 → 기본 1.75');
-  assert.equal(nextZoomStep(1.75, 1), 2);
-  assert.equal(nextZoomStep(4, 1), 6);
+test('확대_단계_Alt1은_0_1배율_격자로_움직인다', () => {
+  assert.equal(nextZoomStep(1, 1, 1.75), 1.1);
+  assert.equal(nextZoomStep(1.1, 1), 1.2);
+  assert.equal(nextZoomStep(1.2, 1), 1.3);
+  assert.equal(nextZoomStep(1.25, 1), 1.3, '중간값에서도 0.1× 격자로 스냅');
+  assert.equal(nextZoomStep(1.25, -1), 1.2);
+  assert.equal(nextZoomStep(7.9, 1), 8);
   assert.equal(nextZoomStep(8, 1), 8);
-  assert.equal(nextZoomStep(8, -1), 6);
-  assert.equal(nextZoomStep(1.25, -1), 1);
+  assert.equal(nextZoomStep(8, -1), 7.9);
+  assert.equal(nextZoomStep(1.1, -1), 1);
   assert.equal(nextZoomStep(1, -1), 1);
 });
 

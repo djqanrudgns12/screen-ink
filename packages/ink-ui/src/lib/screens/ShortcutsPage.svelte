@@ -211,6 +211,7 @@
   </header>
 
   <div class="ink-page-body ink-scroll">
+    <div class="ink-page-inner">
     {#if scopeTab === 'global' && conflictHeadline}
       <Banner
         kind="conflict"
@@ -275,6 +276,7 @@
         </section>
       {/if}
     {/each}
+    </div>
   </div>
 </div>
 
@@ -291,8 +293,9 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 18px 60px 12px 26px;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 18px var(--ink-win-controls-reserve, 60px) 12px 26px;
   }
 
   .ink-page-body {
@@ -302,6 +305,11 @@
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
     padding: 2px 20px 22px 26px;
+  }
+
+  .ink-page-inner {
+    width: 100%;
+    max-width: 880px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -309,7 +317,7 @@
 
   .ink-page-title {
     margin: 0;
-    flex: 1;
+    flex: 1 0 auto;
     font-family: var(--ink-font-display);
     font-size: 19px;
     font-weight: 600;
@@ -397,5 +405,22 @@
     font-size: 11px;
     color: var(--ink-sub);
     white-space: nowrap;
+  }
+
+  @container settings-win (width < 700px) {
+    .ink-page-head {
+      padding: 14px var(--ink-win-controls-reserve, 60px) 10px 16px;
+    }
+
+    .ink-page-body {
+      padding: 2px 12px 18px 16px;
+    }
+  }
+
+  @container settings-win (height < 520px) {
+    .ink-page-head {
+      padding-top: 12px;
+      padding-bottom: 8px;
+    }
   }
 </style>
