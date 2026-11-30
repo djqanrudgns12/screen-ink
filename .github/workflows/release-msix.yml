@@ -2,7 +2,7 @@
 #
 # 서명 순서 (P0 불변):
 #   1. Store 무서명 MSIX (target-store, --features store-build, 외부 업데이터 문자열 0건 검증)
-#   2. Direct MSIX 심사 증거 아티팩트 (target-store, 공개 Draft 미첨부)
+#   2. Direct MSIX 심사 증거 아티팩트 (target-store, 수동 실행 전용 · 태그 빌드 제외 · 공개 Draft 미첨부)
 #   3. Windows EXE/Portable (--features exe-updater) → SignPath Authenticode (활성 시) → minisign 피드 서명
 #
 # 필수 Variables / Secrets:
@@ -117,9 +117,9 @@ jobs:
           path: dist/msix/store/*.msix
           if-no-files-found: error
 
-      # 2. Direct MSIX 심사 증거 아티팩트 (공개 Draft 미첨부)
+      # 2. Direct MSIX 심사 증거 아티팩트 — 수동 실행(workflow_dispatch) 전용. 태그 빌드에서는 돌지 않는다.
       - name: Direct MSIX 포장 및 검증 (SignPath 심사 증거용)
-        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.channel == 'both' || inputs.channel == 'direct') }}
         shell: pwsh
         env:
           SIGNPATH_PUBLISHER: ${{ vars.SIGNPATH_PUBLISHER }}
@@ -145,7 +145,7 @@ jobs:
 
       - name: Direct 무서명 MSIX 아티팩트 업로드 (CI 증거)
         id: upload-direct-unsigned
-        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.channel == 'both' || inputs.channel == 'direct') }}
         uses: actions/upload-artifact@v4
         with:
           name: screen-ink-msix-direct-unsigned
@@ -155,7 +155,7 @@ jobs:
           if-no-files-found: error
 
       - name: SignPath Foundation 코드 서명 요청 (MSIX 증거)
-        if: ${{ vars.SIGNPATH_ENABLED == 'true' && github.event_name == 'push' }}
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && github.event_name == 'workflow_dispatch' && (inputs.channel == 'both' || inputs.channel == 'direct') }}
         uses: signpath/github-action-submit-signing-request@v2
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
