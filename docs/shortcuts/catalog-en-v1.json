@@ -52,6 +52,7 @@
     "d-toolbar": "Hide/show toolbar",
     "d-white": "Whiteboard",
     "d-black": "Blackboard",
+    "d-board-picker": "Choose board background",
     "d-undo": "Undo",
     "d-redo": "Redo",
     "d-copy": "Copy drawing",

@@ -135,6 +135,7 @@
  * @property {string} [thumbUrl]    결과 섬 썸네일(ink://thumb/…, 작은 BMP)
  * @property {string} [buttonKey]   단추 옆 키캡(예: 'Ctrl+S')
  * @property {'R'|'Y'|'G'|'O'|'B'|'L'|'W'|'K'} [penColor]  판서 섬(variant 'draw'·'board')의 지금 색 점
+ * @property {string} [penHex]       보드 대비 보정 후 실제 표시 색('#RRGGBB')
  * @property {string} [penWidth]    판서 섬의 굵기('4px')
  * @property {boolean} [idleDim]    판서 섬 4초 무동작 40% 물러남
  * @property {boolean} [avoid]      커서가 섬 bbox+24px 안에 와서 위로 비켜 감
@@ -321,6 +322,9 @@
  * @property {{x: number, y: number}} cursor 단축키 순간 커서(물리 px)
  * @property {boolean} [zoomLinked]  Alt+2 실시간 확대에서 좌클릭/Alt+1로 연동 진입한 판서인지
  * @property {boolean} [deferRightClickUp]  macOS 무권한 환경에서 우클릭 복귀를 pointerup에 발송할지
+ * @property {string} [boardTemplate]        칠판 기본 템플릿 ID('white-dot' 등 10종)
+ * @property {boolean} [autoInkColor]        칠판 자동 색 추천 사용 여부
+ * @property {string} [initialDrawColor]     일반 판서 기본 색 코드('R' 등)
  *
  * @typedef {Object} KeptInk  보관 판서(메모리 한 장, 디스크에 쓰지 않음) — 모니터·지문·크기·배율은 Rust가 세션에서 채움
  * @property {number} monitorId
@@ -345,16 +349,18 @@
  * @property {number} h              = session.monitor.bounds.h
  * @property {number} [session]      있으면 지금 세션일 때만 받음
  * @property {'rgba'|'bgra'} [format] 기본 rgba(캔버스 getImageData 그대로)
+ * @property {number} [ticket]       입력 시점 `drawExportReserve`로 예약한 순번 티켓
  *
  * @typedef {Object} DrawIslandPatch  판서 섬 한 줄(보낸 것만 바뀜)
  * @property {number} [session]
  * @property {'R'|'Y'|'G'|'O'|'B'|'L'|'W'|'K'} [color]
+ * @property {string} [penHex]      보드 대비 보정 후 실제 표시 색('#RRGGBB')
  * @property {'pen'|'marker'|'text'|'select'|'eraser'|'pan'} [tool]
  * @property {number} [widthPx]      화면 기준 굵기 1~30
  * @property {number} [zoom]         1~8
  * @property {number} [pageIndex]
  * @property {number} [pageCount]
- * @property {'frame'|'white'|'black'} [background]
+ * @property {string} [background]
  * @property {boolean} [idleDim]     4초 무동작 40% 물러남
  * @property {boolean} [avoid]       커서가 섬 bbox+24px 안에 와서 위로 비켜 감
  * @property {string} [notice]       보정·안내 한 줄('수평으로 맞췄어요' 등)
@@ -441,6 +447,7 @@
  * @property {(session: number, paintMs?: number, loadMs?: number, renderMs?: number) => Promise<void>} drawReady  판서 배경을 그린 뒤 — 진입 계측 `mode enter draw [N ms]`(M4)
  * @property {(payload: DrawFinishPayload) => Promise<void>} drawFinish  판서 끝(Esc·우클릭 1×) · Rust가 먼저 끝낸 세션의 늦은 끝
  * @property {(session: number) => Promise<DrawRestoreResult>} drawRestore  Ctrl+Shift+R · restoreOnOpen
+ * @property {(action: 'copy'|'save', w: number, h: number, session?: number) => Promise<{ok: boolean, ticket?: number, error?: string}>} [drawExportReserve]  입력 순간 비동기 내보내기 티켓 선예약
  * @property {(action: 'copy'|'save', bytes: ArrayBuffer|ArrayBufferView, meta: DrawExportMeta) => Promise<{ok: boolean, name?: string, error?: string}>} drawExport
  *   합성 결과(배경 + 판서) 원본 바이트를 base64 없이(원본 바이트 IPC). bytes 길이 = w × h × 4
  * @property {(patch: DrawIslandPatch) => Promise<void>} drawIsland

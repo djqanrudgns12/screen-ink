@@ -3,6 +3,7 @@
 import { DRAW_SETTING_MAX_PX, TEXT_SIZE_MUL } from '../ink/inkEngine.js';
 import { defaultDrawCombo, normalizeCombo } from '../ink/drawKeys.js';
 import { clamp } from '../ink/coords.js';
+import { isLightBoard } from '../ink/boardTemplates.js';
 import { BASIC_COLOR_CODES } from './palette.js';
 import { clampToolSize, getToolSizeSpec } from './inkSize.js';
 import { computeTopIslandRect, placeAnchoredPopover } from './popoverPlacement.js';
@@ -138,14 +139,15 @@ export function drawIslandColor(color) {
 
 /**
  * `DrawOverlay`에서 Rust `drawIsland`로 보낼 패치 객체를 조립한다(S12 · S14).
- * 쪽 번호(`pageIndex`/`pageCount`)·배경(`white`/`black`/`frame`)·색·굵기를 함께 정규화한다.
+ * 쪽 번호(`pageIndex`/`pageCount`)·배경(10종/`frame`)·색·`penHex`·굵기를 함께 정규화한다.
  * @param {number} sessionId
  * @param {{
  *   color?: string | null,
+ *   penHex?: string | null,
  *   tool?: string,
  *   widthPx?: number,
  *   zoom?: number,
- *   background?: 'frame' | 'white' | 'black',
+ *   background?: string,
  *   pageIndex?: number,
  *   pageCount?: number,
  *   suggestion?: string | null,
@@ -157,6 +159,7 @@ export function buildDrawIslandPatch(sessionId, patch, opts = {}) {
   return {
     session: sessionId,
     ...(color ? { color } : {}),
+    ...(patch?.penHex ? { penHex: patch.penHex } : {}),
     tool: patch?.tool,
     widthPx: clampDrawSettingWidth(patch?.widthPx ?? 4),
     zoom: patch?.zoom,
@@ -171,16 +174,17 @@ export function buildDrawIslandPatch(sessionId, patch, opts = {}) {
 
 /**
  * 칠판 ↔ 화면 전환 단추의 다음 배경·라벨 키·아이콘을 결정한다.
- * - 그리기 모드(`mode === 'draw'`): 화면(`frame`) ↔ 칠판(`white`), 검은 칠판이면 화면으로 복귀.
- * - 칠판 모드(`mode === 'board'`): 흰 칠판(`white`) ↔ 검은 칠판(`black`).
- * @param {{ mode?: 'draw' | 'board' | 'capture', background?: 'frame' | 'white' | 'black' }} opts
- * @returns {{ nextBackground: 'frame' | 'white' | 'black', labelKey: string, icon: 'board' | 'monitor' | 'dark', slot: string }}
+ * - 그리기 모드(`mode === 'draw'`): 화면(`frame`) ↔ 칠판(`white-dot`), 보드 위면 화면으로 복귀.
+ * - 칠판 모드(`mode === 'board'`): 밝은 보드 ↔ 어두운 보드.
+ * @param {{ mode?: 'draw' | 'board' | 'capture', background?: string }} opts
+ * @returns {{ nextBackground: 'frame' | 'white' | 'black' | 'white-dot' | 'black-slate', labelKey: string, icon: 'board' | 'monitor' | 'dark', slot: string }}
  */
 export function resolveBoardToggleAction({ mode = 'draw', background = 'frame' } = {}) {
+  const light = isLightBoard(background);
   if (mode === 'board') {
-    const toBlack = background !== 'black';
+    const toBlack = light;
     return {
-      nextBackground: toBlack ? 'black' : 'white',
+      nextBackground: toBlack ? 'black-slate' : 'white-dot',
       labelKey: toBlack ? 'draw.action.toBlackboard' : 'draw.action.toWhiteboard',
       icon: toBlack ? 'dark' : 'board',
       slot: toBlack ? 'd-black' : 'd-white',
@@ -188,10 +192,10 @@ export function resolveBoardToggleAction({ mode = 'draw', background = 'frame' }
   }
   const onBoard = background !== 'frame';
   return {
-    nextBackground: onBoard ? 'frame' : 'white',
+    nextBackground: onBoard ? 'frame' : 'white-dot',
     labelKey: onBoard ? 'draw.action.toScreen' : 'draw.action.toBoard',
     icon: onBoard ? 'monitor' : 'board',
-    slot: background === 'black' ? 'd-black' : 'd-white',
+    slot: !onBoard || light ? 'd-white' : 'd-black',
   };
 }
 
@@ -340,4 +344,36 @@ export function placeDrawColorPanel(barRect, panelSize, viewport, anchorCenterX 
   const arrowPad = Math.min(18, Math.max(8, pw / 4));
   const arrowX = Math.round(Math.min(Math.max(arrowPad, targetCx - placed.left), Math.max(arrowPad, pw - arrowPad)));
   return { x: placed.left, y: placed.top, side: placed.side, arrowX };
+}
+
+/**
+ * 칠판 배경 피커 팝오버 자리 계산.
+ * 툴바가 숨겨진 상태(`toolbarHidden: true` 또는 `barRect == null`)에서 `Shift+B`로 열면 화면 하단 중앙 안전 위치에 연다.
+ * @param {{ left: number, top: number, width: number, height: number } | null | undefined} barRect
+ * @param {{ w: number, h: number }} panelSize
+ * @param {{ w: number, h: number, left?: number, top?: number }} viewport
+ * @param {number | null} [anchorCenterX]
+ * @param {{
+ *   toolbarHidden?: boolean,
+ *   avoidTopIsland?: boolean,
+ *   avoidRects?: ReadonlyArray<import('./popoverPlacement.js').RectLike | null | undefined>,
+ *   monitor?: import('./popoverPlacement.js').MonitorBoundsLike | null,
+ * }} [opts]
+ * @returns {{ x: number, y: number, side: 'above' | 'below', arrowX: number }}
+ */
+export function placeBoardPickerPanel(barRect, panelSize, viewport, anchorCenterX = null, opts = {}) {
+  const vw = Math.max(0, viewport.w);
+  const vh = Math.max(0, viewport.h);
+  const pw = Math.min(Math.max(0, panelSize.w), Math.max(0, vw - 16));
+  const ph = Math.min(Math.max(0, panelSize.h), Math.max(0, vh - 16));
+  const leftBase = Number.isFinite(viewport.left) ? /** @type {number} */ (viewport.left) : 0;
+  const topBase = Number.isFinite(viewport.top) ? /** @type {number} */ (viewport.top) : 0;
+
+  if (opts.toolbarHidden || !barRect) {
+    const x = Math.round(leftBase + Math.max(8, (vw - pw) / 2));
+    const maxY = topBase + Math.max(8, vh - ph - 8);
+    const y = Math.round(Math.min(maxY, topBase + Math.max(8, vh - ph - 24)));
+    return { x, y, side: 'above', arrowX: Math.round(pw / 2) };
+  }
+  return placeDrawColorPanel(barRect, { w: pw, h: ph }, viewport, anchorCenterX, opts);
 }

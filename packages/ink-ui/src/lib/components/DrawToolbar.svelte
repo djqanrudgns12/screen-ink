@@ -4,6 +4,7 @@
   import AnnotateGlyph from './AnnotateGlyph.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { resolveInkColor } from '../ink/canvasRender.js';
+  import { getBoardTemplate } from '../ink/boardTemplates.js';
   import { isLightColor } from '../models/palette.js';
   import { computeToolbarTooltipPosition } from '../models/tooltipPosition.js';
   import {
@@ -26,13 +27,14 @@
    *   color?: string,
    *   sizeValue?: number,
    *   sizeUnit?: 'px' | 'pt',
-   *   background?: 'frame' | 'white' | 'black',
+   *   background?: import('../ink/boardTemplates.js').InkBackground,
    *   mode?: 'draw' | 'board' | 'capture',
    *   zoomLinked?: boolean,
    *   canUndo?: boolean,
    *   canRedo?: boolean,
    *   hasItems?: boolean,
    *   panelOpen?: boolean,
+   *   boardPickerOpen?: boolean,
    *   dimmed?: boolean,
    *   interactive?: boolean,
    *   platform?: 'windows' | 'macos',
@@ -41,11 +43,13 @@
    *   onStyleToggle?: () => void,
    *   onUndo?: () => void,
    *   onRedo?: () => void,
-   *   onBoardToggle?: (nextBackground: 'frame' | 'white' | 'black') => void,
+   *   onBoardToggle?: (nextBackground: string) => void,
+   *   onBoardPickerToggle?: () => void,
    *   onClear?: () => void,
    *   onClose?: () => void,
    *   onHover?: (over: boolean) => void,
    *   onStyleAnchorChange?: (centerX: number | null) => void,
+   *   onBoardAnchorChange?: (centerX: number | null) => void,
    * }}
    */
   let {
@@ -60,6 +64,7 @@
     canRedo = false,
     hasItems = false,
     panelOpen = false,
+    boardPickerOpen = false,
     dimmed = false,
     interactive = true,
     platform = 'windows',
@@ -69,16 +74,20 @@
     onUndo = () => {},
     onRedo = () => {},
     onBoardToggle = () => {},
+    onBoardPickerToggle = undefined,
     onClear = () => {},
     onClose = () => {},
     onHover = () => {},
     onStyleAnchorChange = () => {},
+    onBoardAnchorChange = () => {},
   } = $props();
 
   /** @type {HTMLDivElement | null} */
   let rootEl = $state(null);
   /** @type {HTMLButtonElement | null} */
   let styleBtnEl = $state(null);
+  /** @type {HTMLButtonElement | null} */
+  let boardBtnEl = $state(null);
   let barW = $state(0);
 
   /** @type {{ text: string, anchorEl: HTMLElement } | null} */
@@ -157,13 +166,19 @@
     return rootEl ? rootEl.getBoundingClientRect() : null;
   }
 
+  /** 칠판 배경 단추에 포커스를 복귀한다(Esc 닫기 후 접근성). */
+  export function focusBoardButton() {
+    boardBtnEl?.focus?.();
+  }
+
   let boardAction = $derived(resolveBoardToggleAction({ mode, background }));
-  let dotColor = $derived(resolveInkColor(color, background));
-  let dotLight = $derived(isLightColor(dotColor));
+  let activeBoardMeta = $derived(getBoardTemplate(background));
   let isMarker = $derived(activeTool === 'marker');
+  let dotColor = $derived(resolveInkColor(color, background, { tool: isMarker ? 'marker' : 'pen' }));
+  let dotLight = $derived(isLightColor(dotColor));
   let styleTip = $derived(formatDrawTooltip({ label: t('draw.action.style'), slot: 'd-style' }, combos, platform));
   let boardTip = $derived(
-    formatDrawTooltip({ label: t(boardAction.labelKey), slot: boardAction.slot }, combos, platform),
+    formatDrawTooltip({ label: t('draw.boardPicker.openButton'), slot: 'd-board-picker' }, combos, platform),
   );
   let clearTipText = $derived(formatDrawTooltip({ label: t('draw.action.clear'), slot: 'd-clear' }, combos, platform));
   let closeTipText = $derived(
@@ -177,6 +192,12 @@
       onStyleAnchorChange(r.left + r.width / 2);
     } else {
       onStyleAnchorChange(null);
+    }
+    if (boardBtnEl && rootEl) {
+      const r = boardBtnEl.getBoundingClientRect();
+      onBoardAnchorChange(r.left + r.width / 2);
+    } else {
+      onBoardAnchorChange(null);
     }
   });
 </script>
@@ -308,9 +329,13 @@
   <span class="ink-draw-divider" aria-hidden="true"></span>
 
   <button
+    bind:this={boardBtnEl}
     type="button"
-    class="ink-draw-btn"
+    class="ink-draw-board-btn"
+    class:active={boardPickerOpen}
     data-action="board-toggle"
+    aria-haspopup="dialog"
+    aria-expanded={boardPickerOpen}
     aria-label={boardTip}
     onpointerenter={(e) => scheduleTip(e.currentTarget, boardTip)}
     onpointerleave={clearTip}
@@ -319,10 +344,21 @@
     onclick={(e) => {
       e.stopPropagation();
       clearTip();
-      onBoardToggle(boardAction.nextBackground);
+      if (onBoardPickerToggle) onBoardPickerToggle();
+      else onBoardToggle(boardAction.nextBackground);
     }}
   >
-    <Icon name={boardAction.icon} size={18} accent={false} />
+    {#if activeBoardMeta}
+      <span
+        class="ink-draw-board-swatch"
+        class:light={isLightColor(activeBoardMeta.fallbackHex)}
+        style:background={activeBoardMeta.fallbackHex}
+        aria-hidden="true"
+      ></span>
+    {:else}
+      <Icon name={boardAction.icon} size={17} accent={false} />
+    {/if}
+    <span class="ink-draw-board-caret" aria-hidden="true">▾</span>
   </button>
 
   <button
@@ -411,7 +447,8 @@
   }
 
   .ink-draw-btn,
-  .ink-draw-style-btn {
+  .ink-draw-style-btn,
+  .ink-draw-board-btn {
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -433,6 +470,31 @@
     border-radius: 8px;
   }
 
+  .ink-draw-board-btn {
+    min-width: 38px;
+    gap: 4px;
+    padding: 0 7px;
+    border-radius: 8px;
+  }
+
+  .ink-draw-board-swatch {
+    width: 13px;
+    height: 13px;
+    border-radius: 4px;
+    box-shadow: var(--ink-draw-dot-ring);
+    flex: none;
+  }
+
+  .ink-draw-board-swatch.light {
+    box-shadow: var(--ink-swatch-ring-dark-on-light);
+  }
+
+  .ink-draw-board-caret {
+    font-size: 10px;
+    line-height: 1;
+    opacity: 0.78;
+  }
+
   .ink-draw-style-btn {
     gap: 6px;
     padding: 0 9px;
@@ -440,12 +502,14 @@
   }
 
   .ink-draw-btn:hover,
-  .ink-draw-style-btn:hover {
+  .ink-draw-style-btn:hover,
+  .ink-draw-board-btn:hover {
     background: var(--dtb-hover);
   }
 
   .ink-draw-btn:focus-visible,
-  .ink-draw-style-btn:focus-visible {
+  .ink-draw-style-btn:focus-visible,
+  .ink-draw-board-btn:focus-visible {
     outline: 2px solid var(--ink-accent);
     outline-offset: 1px;
   }
@@ -460,7 +524,8 @@
   }
 
   .ink-draw-btn.active,
-  .ink-draw-style-btn.active {
+  .ink-draw-style-btn.active,
+  .ink-draw-board-btn.active {
     background: var(--dtb-active-bg);
     color: var(--ink-accent);
     box-shadow: inset 0 0 0 1.5px var(--ink-accent);

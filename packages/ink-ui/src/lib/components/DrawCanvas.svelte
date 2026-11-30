@@ -12,6 +12,8 @@
     renderItems,
     resolveInkColor,
   } from '../ink/canvasRender.js';
+  import { BoardSurfaceCache, releaseDecodedBoardAssets, requestBoardAssets } from '../ink/boardSurface.js';
+  import { DEFAULT_BOARD_ID, isLightBoard } from '../ink/boardTemplates.js';
   import {
     isDrawToolbarToggleKey,
     matchDrawSizeBracketKey,
@@ -30,6 +32,7 @@
     isNearRect,
     panelToolIdForDraw,
     placeDrawColorPanel,
+    placeBoardPickerPanel,
     resolveDrawToolbarVisibility,
   } from '../models/drawToolbar.js';
   import { normalizeColorValue, pushRecentColor, rgbToHex } from '../models/palette.js';
@@ -39,6 +42,7 @@
     getToolSizeSpec,
     stepSize,
   } from '../models/inkSize.js';
+  import BoardPickerPanel from './BoardPickerPanel.svelte';
   import ColorWidthPanel from './ColorWidthPanel.svelte';
   import DrawToolbar from './DrawToolbar.svelte';
 
@@ -59,10 +63,14 @@
    *   deferRightClickUp?: boolean,
    *   initialCursor?: { x: number, y: number } | null,
    *   styleState?: import('../models/inkSize.js').AnnotateStyleState | null,
+   *   recentBoards?: ReadonlyArray<string>,
+   *   defaultBoardId?: string,
+   *   onPinDefaultBoard?: (id: import('../ink/boardTemplates.js').BoardTemplateId) => void,
    *   onStyleChange?: (next: import('../models/inkSize.js').AnnotateStyleState, meta: { kind: 'color' | 'size', toolId: string, color?: string, size?: number }) => void,
    *   onEffect?: (effect: import('../ink/inkEngine.js').InkEffect) => void,
    *   onPenMetrics?: (summary: import('../ink/penMetrics.js').PenLatencySummary | import('../ink/penMetrics.js').PenLatencyDetail) => void,
    *   onFirstPaint?: (at: number, renderMs: number) => void,
+   *   disabled?: boolean,
    *   class?: string,
    * }}
    */
@@ -79,10 +87,14 @@
     deferRightClickUp = false,
     initialCursor = null,
     styleState = null,
+    recentBoards = [],
+    defaultBoardId = DEFAULT_BOARD_ID,
+    onPinDefaultBoard = undefined,
     onStyleChange,
     onEffect,
     onPenMetrics,
     onFirstPaint,
+    disabled = false,
     class: className = '',
   } = $props();
 
@@ -118,6 +130,7 @@
   let colorCode = $state('R');
   /** @type {import('../ink/inkEngine.js').InkBackground} */
   let bgState = $state('frame');
+  let autoInkColorState = $state(true);
   let eraserCss = $state(16);
   let canUndo = $state(false);
   let canRedo = $state(false);
@@ -137,10 +150,16 @@
   let overPanel = $state(false);
   let nearToolbar = $state(false);
   let panelOpen = $state(false);
+  let boardPickerOpen = $state(false);
+  let overBoardPicker = $state(false);
   let eyedropperActive = $state(false);
   let canEyedropper = $state(false);
   /** @type {number | null} */
   let styleAnchorX = $state(null);
+  /** @type {number | null} */
+  let boardAnchorX = $state(null);
+  let pageIndex = $state(0);
+  let pageCount = $state(1);
   let panelW = $state(284);
   let panelH = $state(216);
   let viewportW = $state(1280);
@@ -176,8 +195,10 @@
   let canvasW = 0;
   let canvasH = 0;
   let sizeDirty = true;
-  /** @type {{ view: number, doc: number, hidden: number, active: number, bg: string, image: CanvasImageSource | null | undefined }} */
-  let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '', image: undefined };
+  const surfaceCache = new BoardSurfaceCache();
+  let bgReadyVersion = 0;
+  /** @type {{ view: number, doc: number, hidden: number, active: number, bg: string, bgReady: number, autoInk: boolean, image: CanvasImageSource | null | undefined }} */
+  let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '', bgReady: 0, autoInk: true, image: undefined };
   /** @type {{ x: number, y: number, w: number, h: number } | null} */
   let activeDirty = null;
   let raf = 0;
@@ -274,6 +295,8 @@
     const image = backgroundImage;
     const viewChanged = sizeDirty || e.revs.view !== drawn.view;
     const bgChanged = bg !== drawn.bg;
+    const bgReadyChanged = bgReadyVersion !== drawn.bgReady;
+    const autoInkChanged = e.config.autoInkColor !== drawn.autoInk;
     const dprX = cssW > 0 ? canvasW / cssW : dpr;
     const dprY = cssH > 0 ? canvasH / cssH : dpr;
     const imageW = image instanceof HTMLImageElement ? image.naturalWidth : /** @type {any} */ (image)?.width;
@@ -286,13 +309,14 @@
       canvasW,
       canvasH,
       background: bg,
+      minimalSafeOnly: !e.config.autoInkColor,
       image,
       imageScale: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
       imageScaleX: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
       imageScaleY: typeof imageH === 'number' && imageH > 0 ? imageH / e.doc.docSize.h : 1,
       createCanvas,
     };
-    if (viewChanged || bgChanged || image !== drawn.image) {
+    if (viewChanged || bgChanged || bgReadyChanged || image !== drawn.image) {
       if (frameLayer?.firstChild) frameLayer.replaceChildren();
       const usedGl =
         bg === 'frame' &&
@@ -320,6 +344,19 @@
             docSize: e.doc.docSize,
             canvasW,
             canvasH,
+            surfaceCache,
+          });
+        }
+        if (bg !== 'frame') {
+          requestBoardAssets(bg, {
+            physW: canvasW,
+            physH: canvasH,
+            onReady: () => {
+              if (!bakedCtx) return;
+              surfaceCache.clear();
+              bgReadyVersion += 1;
+              schedule();
+            },
           });
         }
       }
@@ -330,13 +367,13 @@
     }
     const docChanged = e.revs.doc !== drawn.doc;
     const hiddenChanged = e.revs.hidden !== drawn.hidden;
-    if (viewChanged || bgChanged || docChanged || hiddenChanged) {
+    if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged) {
       const appendOnly =
-        !viewChanged && !bgChanged && !hiddenChanged && e.revs.doc === drawn.doc + 1 && e.lastChange.kind === 'append';
+        !viewChanged && !bgChanged && !autoInkChanged && !hiddenChanged && e.revs.doc === drawn.doc + 1 && e.lastChange.kind === 'append';
       if (appendOnly && e.lastChange.kind === 'append') bakeItem(bakedCtx, e.lastChange.item, base);
       else renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden });
     }
-    if (viewChanged || bgChanged || docChanged || hiddenChanged || e.revs.active !== drawn.active) {
+    if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged || e.revs.active !== drawn.active) {
       const pv = e.getPreview();
       activeDirty = renderActive(
         activeCtx,
@@ -345,7 +382,7 @@
         activeDirty,
       );
     }
-    drawn = { view: e.revs.view, doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, bg, image };
+    drawn = { view: e.revs.view, doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, bg, bgReady: bgReadyVersion, autoInk: e.config.autoInkColor, image };
     sizeDirty = false;
     if (shouldEmitDrawFirstPaint({ firstPainted, readyToPaint, background: bg, hasImage: Boolean(image), bgFailed })) {
       firstPainted = true;
@@ -363,6 +400,9 @@
     widthPx = e.widthPx;
     colorCode = e.color;
     bgState = e.background;
+    autoInkColorState = e.config.autoInkColor;
+    pageIndex = e.doc.activePage;
+    pageCount = e.doc.pages.length;
     eraserCss = e.eraserRadius * e.view.s * 2;
     canUndo = e.canUndo;
     canRedo = e.canRedo;
@@ -378,7 +418,7 @@
     const uiId = activeDrawToolId(e.tool, e.shapeTool);
     const pId = panelToolIdForDraw(uiId);
     const syncedSize = engineWidthToDrawToolSize(pId, e.widthPx);
-    if (localStyle.tools[pId]?.size !== syncedSize) {
+    if (e.background === 'frame' && localStyle.tools[pId]?.size !== syncedSize) {
       untrack(() => {
         const prevEntry = localStyle.tools[pId] ?? { size: syncedSize };
         localStyle = {
@@ -524,7 +564,12 @@
 
   /** @param {PointerEvent} ev */
   function handlePointerDown(ev) {
+    if (disabled) return;
     if (ev.target === taEl || isUiTarget(ev.target)) return;
+    if (boardPickerOpen) {
+      boardPickerOpen = false;
+      overBoardPicker = false;
+    }
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     if (eyedropperActive) {
       ev.preventDefault();
@@ -561,6 +606,7 @@
 
   /** @param {PointerEvent} ev */
   function handlePointerMove(ev) {
+    if (disabled) return;
     updateToolbarProximity(ev.clientX, ev.clientY);
     if (isUiTarget(ev.target) && !engine.gesture) {
       ringVisible = false;
@@ -582,6 +628,7 @@
   /** @param {PointerEvent} ev */
   function handlePointerUp(ev) {
     pressing = false;
+    if (disabled) return;
     resetToolbarIdle();
     if (pendingDeferredRightClick && ev.button === 2) {
       pendingDeferredRightClick = false;
@@ -652,6 +699,7 @@
 
   /** @param {WheelEvent} ev */
   function handleWheel(ev) {
+    if (disabled) return;
     if (isUiTarget(ev.target)) return;
     ev.preventDefault();
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
@@ -688,9 +736,12 @@
     toolbarHidden = !toolbarHidden;
     if (toolbarHidden) {
       panelOpen = false;
+      boardPickerOpen = false;
       eyedropperActive = false;
       overToolbar = false;
       overPanel = false;
+      overBoardPicker = false;
+      rootEl?.focus?.();
       emit([
         {
           type: 'notice',
@@ -705,12 +756,31 @@
     }
   }
 
+  function closeBoardPicker({ restoreFocus = true } = {}) {
+    if (!boardPickerOpen) return;
+    boardPickerOpen = false;
+    overBoardPicker = false;
+    if (restoreFocus) {
+      if (toolbarHidden) rootEl?.focus?.();
+      else toolbarRef?.focusBoardButton?.();
+    }
+    resetToolbarIdle();
+  }
+
   /** @param {KeyboardEvent} ev */
   function handleKeyDown(ev) {
-    if (!keyboard) return;
+    if (disabled || !keyboard) return;
     if ((ev.isComposing || ev.keyCode === 229) && (ev.code === 'Escape' || ev.key === 'Escape')) return;
     if (toolbar && !ev.isComposing) {
       const esc = ev.code === 'Escape' || ev.key === 'Escape';
+      if (boardPickerOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        closeBoardPicker({ restoreFocus: true });
+        return;
+      }
+      if (boardPickerOpen && ev.code === 'Tab') {
+        return;
+      }
       if (eyedropperActive && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
         ev.preventDefault();
         eyedropperActive = false;
@@ -729,13 +799,16 @@
         toggleToolbarHidden();
         return;
       }
-      if (!engine.editing && !engine.gesture) {
+      if (!engine.editing && !engine.gesture && !boardPickerOpen) {
         const bracket = matchDrawSizeBracketKey(ev, engine.keymap, engine.platform);
         if (bracket) {
           ev.preventDefault();
           const pId = panelToolIdForDraw(activeDrawToolId(engine.tool, engine.shapeTool));
           const spec = getToolSizeSpec(pId);
-          const cur = localStyle.tools[pId]?.size ?? engineWidthToDrawToolSize(pId, engine.widthPx);
+          const cur =
+            engine.background !== 'frame'
+              ? engineWidthToDrawToolSize(pId, engine.widthPx)
+              : (localStyle.tools[pId]?.size ?? engineWidthToDrawToolSize(pId, engine.widthPx));
           handlePanelSize(stepSize(cur, bracket.dir, spec, { large: bracket.large }));
           resetToolbarIdle();
           return;
@@ -749,6 +822,8 @@
     for (const fx of r.effects) {
       if (fx.type === 'toggleStyle') {
         if (toolbar) handleStyleToggle();
+      } else if (fx.type === 'toggleBoardPicker') {
+        if (toolbar) handleBoardPickerToggle();
       } else if (fx.type === 'toggleToolbar') {
         if (toolbar) toggleToolbarHidden();
       } else if (fx.type === 'toolChanged') {
@@ -814,11 +889,27 @@
   function handleStyleToggle() {
     panelOpen = !panelOpen;
     if (panelOpen) {
+      boardPickerOpen = false;
+      overBoardPicker = false;
       barTick += 1;
     } else {
       eyedropperActive = false;
       overPanel = false;
     }
+    resetToolbarIdle();
+  }
+
+  function handleBoardPickerToggle() {
+    if (boardPickerOpen) {
+      closeBoardPicker({ restoreFocus: true });
+      return;
+    }
+    // 상호 배타 매트릭스: 스포이트·색패널을 닫고 피커를 연다(툴바 숨김 상태에서도 단독 오픈).
+    eyedropperActive = false;
+    panelOpen = false;
+    overPanel = false;
+    boardPickerOpen = true;
+    barTick += 1;
     resetToolbarIdle();
   }
 
@@ -831,19 +922,24 @@
     if (!norm) return;
     engine.setColor(norm);
     engine.notify();
-    const pId = panelToolIdForDraw(activeDrawToolId(engine.tool, engine.shapeTool));
+    const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
+    const pId = panelToolIdForDraw(uiId);
     const key = pId === 'eraser' ? 'pen' : pId;
     const prev = localStyle.tools[key] ?? { size: getToolSizeSpec(key).defaultVal };
     const recentColors =
       recordRecent || norm.startsWith('#') ? pushRecentColor(localStyle.recentColors, norm) : localStyle.recentColors;
-    const nextStyle = {
-      ...localStyle,
-      lastColor: norm,
-      recentColors,
-      tools: { ...localStyle.tools, [key]: { ...prev, color: norm } },
-    };
+    // 칠판 위에서 고른 색은 화면 주석 저장색(tools[].color / lastColor)을 덮어쓰지 않고 세션 상태만 갱신한다.
+    const onBoard = engine.background !== 'frame';
+    const nextStyle = onBoard
+      ? { ...localStyle, recentColors }
+      : {
+          ...localStyle,
+          lastColor: norm,
+          recentColors,
+          tools: { ...localStyle.tools, [key]: { ...prev, color: norm } },
+        };
     localStyle = nextStyle;
-    onStyleChange?.(nextStyle, { kind: 'color', toolId: activeDrawToolId(engine.tool, engine.shapeTool), color: norm });
+    onStyleChange?.(nextStyle, { kind: 'color', toolId: uiId, color: norm });
     schedule();
     resetToolbarIdle();
   }
@@ -857,11 +953,14 @@
     engine.setWidth(drawToolSizeToEngineWidth(pId, clamped));
     engine.notify();
     const prev = localStyle.tools[pId] ?? { size: spec.defaultVal };
-    const nextStyle = {
-      ...localStyle,
-      tools: { ...localStyle.tools, [pId]: { ...prev, size: clamped } },
-    };
-    localStyle = nextStyle;
+    const onBoard = engine.background !== 'frame';
+    const nextStyle = onBoard
+      ? localStyle
+      : {
+          ...localStyle,
+          tools: { ...localStyle.tools, [pId]: { ...prev, size: clamped } },
+        };
+    if (!onBoard) localStyle = nextStyle;
     onStyleChange?.(nextStyle, { kind: 'size', toolId: uiId, size: clamped });
     schedule();
     resetToolbarIdle();
@@ -873,10 +972,35 @@
     resetToolbarIdle();
   }
 
-  /** @param {'frame' | 'white' | 'black'} nextBg */
+  /** @param {string} nextBg */
   function handleBoardToggle(nextBg) {
     eyedropperActive = false;
+    closeBoardPicker({ restoreFocus: true });
     engine.setBackground(nextBg);
+    emit(engine.takeEffects());
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleBoardPrevPage() {
+    if (engine.prevBoardPage()) {
+      engine.notify();
+      schedule();
+    }
+    resetToolbarIdle();
+  }
+
+  function handleBoardNextPage() {
+    if (engine.doc.activePage < engine.doc.pages.length - 1 && engine.gotoPage(engine.doc.activePage + 1)) {
+      engine.notify();
+      schedule();
+    }
+    resetToolbarIdle();
+  }
+
+  function handleBoardNewPage() {
+    engine.addPage();
+    engine.notify();
     schedule();
     resetToolbarIdle();
   }
@@ -1018,7 +1142,16 @@
       }
       drawn.image = null;
       bgCtx = bakedCtx = activeCtx = null;
+      surfaceCache.dispose();
+      releaseDecodedBoardAssets();
     };
+  });
+
+  $effect(() => {
+    if (disabled) {
+      pressing = false;
+      ringVisible = false;
+    }
   });
 
   $effect(() => {
@@ -1066,7 +1199,7 @@
       fontSize: fs,
       width: m.w * viewState.s + fs,
       height: Math.max(m.h, editing.fontSize * TEXT_LINE_HEIGHT) * viewState.s,
-      color: resolveInkColor(editing.color, bgState),
+      color: resolveInkColor(editing.color, bgState, { tool: 'text', minimalSafeOnly: !autoInkColorState }),
       family: editing.fontFamily,
     };
   });
@@ -1106,11 +1239,30 @@
       hidden: toolbarHidden,
       drawing: toolbarDrawing,
       idleDim: toolbarIdleDim,
-      hovering: overToolbar || overPanel,
-      panelOpen,
+      hovering: overToolbar || overPanel || overBoardPicker,
+      panelOpen: panelOpen || boardPickerOpen,
       nearToolbar,
     }),
   );
+  let boardPickerPos = $derived.by(() => {
+    void barTick;
+    void boardPickerOpen;
+    const vw = viewportW || 1280;
+    const vh = viewportH || 720;
+    const rect = toolbarHidden ? null : toolbarRef?.getBarRect?.();
+    const barRect =
+      rect && rect.width > 0
+        ? { left: rect.left - rootRect.left, top: rect.top - rootRect.top, width: rect.width, height: rect.height }
+        : null;
+    const anchor = typeof boardAnchorX === 'number' ? boardAnchorX - rootRect.left : null;
+    return placeBoardPickerPanel(
+      barRect,
+      { w: 468, h: Math.min(560, Math.max(240, vh - 96)) },
+      { w: vw, h: vh },
+      anchor,
+      { toolbarHidden },
+    );
+  });
   let panelPos = $derived.by(() => {
     void barTick;
     void panelOpen;
@@ -1135,10 +1287,12 @@
 <div
   bind:this={rootEl}
   class="ink-draw {className}"
+  tabindex="-1"
+  data-board-tone={bgState === 'frame' ? 'frame' : isLightBoard(bgState) ? 'light' : 'dark'}
   data-tool={toolState}
   data-shape={shapeToolState ?? undefined}
   data-eyedropper={eyedropperActive ? 'true' : undefined}
-  data-ring={cursorRing && ring && !overToolbar && !overPanel && !eyedropperActive ? 'true' : undefined}
+  data-ring={cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !eyedropperActive ? 'true' : undefined}
   data-pressing={pressing ? 'true' : undefined}
   role="application"
   aria-label={t('draw.canvas.label')}
@@ -1178,7 +1332,7 @@
     ></textarea>
   {/if}
 
-  {#if cursorRing && ring && !overToolbar && !overPanel && !eyedropperActive}
+  {#if cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !eyedropperActive}
     <div
       bind:this={ringEl}
       class="ink-draw-ring"
@@ -1219,6 +1373,7 @@
         {canRedo}
         {hasItems}
         {panelOpen}
+        {boardPickerOpen}
         dimmed={toolbarVis.dimmed}
         interactive={toolbarVis.interactive}
         platform={platformState}
@@ -1228,6 +1383,7 @@
         onUndo={handleToolbarUndo}
         onRedo={handleToolbarRedo}
         onBoardToggle={handleBoardToggle}
+        onBoardPickerToggle={handleBoardPickerToggle}
         onClear={handleToolbarClear}
         onClose={handleToolbarClose}
         onHover={(v) => {
@@ -1236,6 +1392,7 @@
           resetToolbarIdle();
         }}
         onStyleAnchorChange={(cx) => (styleAnchorX = cx)}
+        onBoardAnchorChange={(cx) => (boardAnchorX = cx)}
       />
 
       {#if panelOpen}
@@ -1290,6 +1447,33 @@
           <span class="ink-draw-restore-key ink-mono">{toolbarToggleKey}</span>
         {/if}
       </button>
+    {/if}
+
+    {#if boardPickerOpen}
+      <BoardPickerPanel
+        open={boardPickerOpen}
+        currentId={bgState}
+        defaultId={defaultBoardId}
+        recentIds={recentBoards}
+        mode={engine.doc.mode}
+        {pageIndex}
+        {pageCount}
+        platform={platformState}
+        combos={shortcutsMap}
+        pos={boardPickerPos}
+        onSelect={(id) => handleBoardToggle(id)}
+        onPinDefault={(id) => onPinDefaultBoard?.(id)}
+        onBackToScreen={() => handleBoardToggle('frame')}
+        onPrevPage={handleBoardPrevPage}
+        onNextPage={handleBoardNextPage}
+        onNewPage={handleBoardNewPage}
+        onClose={() => closeBoardPicker({ restoreFocus: true })}
+        onHover={(v) => {
+          overBoardPicker = v;
+          if (v) ringVisible = false;
+          resetToolbarIdle();
+        }}
+      />
     {/if}
 
     {#if eyedropperActive}
@@ -1364,6 +1548,10 @@
     transform-origin: top left;
   }
 
+  .ink-draw:focus {
+    outline: none;
+  }
+
   .ink-draw-text {
     position: absolute;
     margin: 0;
@@ -1378,6 +1566,14 @@
     line-height: 1.3;
     caret-color: currentColor;
     pointer-events: auto;
+  }
+
+  .ink-draw[data-board-tone='light'] .ink-draw-text {
+    outline: 1px dashed var(--ink-board-outline-light);
+  }
+
+  .ink-draw[data-board-tone='dark'] .ink-draw-text {
+    outline: 1px dashed var(--ink-board-outline-dark);
   }
 
   .ink-draw-ring {

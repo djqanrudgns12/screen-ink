@@ -126,6 +126,11 @@
   "meta.preview.updateReady": "검증 완료",
   "meta.preview.updateVerifying": "서명 검증 중",
 
+  "meta.setting.board.autoInkColor": "칠판에 맞는 펜 색 자동 추천",
+  "meta.setting.board.defaultTemplate": "기본 칠판",
+  "meta.setting.board.lastDarkTemplate": "마지막 어두운 칠판",
+  "meta.setting.board.lastLightTemplate": "마지막 밝은 칠판",
+  "meta.setting.board.recentTemplates": "최근 사용한 칠판",
   "meta.setting.capture.cursor": "마우스 커서도 찍기",
   "meta.setting.capture.element": "세부 영역까지 찾기",
   "meta.setting.capture.excluded": "찾지 않을 앱",

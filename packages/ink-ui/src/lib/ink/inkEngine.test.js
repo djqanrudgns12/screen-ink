@@ -445,30 +445,57 @@ test('짧은_한글점은_원본점_유지_긴획은_보정과_점줄이기', ()
   assert.equal(/** @type {any} */ (pen.items[0]).points[0].p, 0.9);
 });
 
-test('칠판_W_K_전환과_판서중_토글', () => {
+test('칠판_W_K_전환과_5종_순환_및_판서중_토글', () => {
   const d = engine();
   assert.equal(d.background, 'frame');
   key(d, 'KeyK');
-  assert.equal(d.background, 'black');
+  assert.equal(d.background, 'black-slate');
+  assert.equal(d.color, 'W', '어두운 칠판 자동 고대비 펜 색 W');
   key(d, 'KeyK');
   assert.equal(d.background, 'frame', '같은 키 = 원래 화면');
+  assert.equal(d.color, 'R', '원래 화면 복귀 시 기존 펜 색 R 복구');
   key(d, 'KeyW');
-  assert.equal(d.background, 'white');
+  assert.equal(d.background, 'white-dot');
+  assert.equal(d.color, 'K', '밝은 칠판 자동 고대비 펜 색 K');
   key(d, 'KeyK');
-  assert.equal(d.background, 'black');
+  assert.equal(d.background, 'black-slate');
   d.undo();
-  assert.equal(d.background, 'white', 'setBg도 되돌리기');
+  assert.equal(d.background, 'white-dot', 'setBg도 되돌리기');
+  d.undo();
+  assert.equal(d.background, 'frame');
+  assert.equal(d.color, 'R', 'Undo로 frame 복귀 시 펜 색도 R로 복구');
 
   const b = engine({ docOptions: { mode: 'board' } });
-  assert.equal(b.background, 'white');
+  assert.equal(b.background, 'white-dot');
+  assert.equal(b.color, 'K');
   key(b, 'KeyK');
-  assert.equal(b.background, 'black');
+  assert.equal(b.background, 'black-slate');
+  assert.equal(b.color, 'W');
   key(b, 'KeyW');
-  assert.equal(b.background, 'white');
-  const n = b.undoStack.length;
+  assert.equal(b.background, 'white-dot');
+  // 칠판 모드에서 같은 톤 키(W)를 다시 누르면 밝은 칠판 5종 순환
   key(b, 'KeyW');
-  assert.equal(b.undoStack.length, n, '이미 흰 칠판이면 명령 없음');
-  assert.deepEqual(b.islandPatch, { color: 'R', tool: 'pen', widthPx: 4, zoom: 1, background: 'white', board: true, pageIndex: 0, pageCount: 1, suggestion: null });
+  assert.equal(b.background, 'white-frame');
+  key(b, 'KeyW');
+  assert.equal(b.background, 'paper-dot');
+  key(b, 'KeyW');
+  assert.equal(b.background, 'paper-grid');
+  key(b, 'KeyW');
+  assert.equal(b.background, 'paper-ruled');
+  key(b, 'KeyW');
+  assert.equal(b.background, 'white-dot');
+  assert.deepEqual(b.islandPatch, {
+    color: 'K',
+    penHex: '#1A1A1A',
+    tool: 'pen',
+    widthPx: 4,
+    zoom: 1,
+    background: 'white-dot',
+    board: true,
+    pageIndex: 0,
+    pageCount: 1,
+    suggestion: null,
+  });
 });
 
 test('색키와_Ctrl휠은_고른항목_setAttr_되돌리기', () => {
@@ -860,8 +887,9 @@ test('판서_키_38칸_엔진_동작표_윈도우_맥', () => {
     'd-lime': { check: (e) => assert.equal(e.color, 'L') },
     'd-color-white': { check: (e) => assert.equal(e.color, 'W') },
     'd-color-black': { check: (e) => assert.equal(e.color, 'K') },
-    'd-white': { check: (e) => assert.equal(e.background, 'white') },
-    'd-black': { check: (e) => assert.equal(e.background, 'black') },
+    'd-white': { check: (e) => assert.equal(e.background, 'white-dot') },
+    'd-black': { check: (e) => assert.equal(e.background, 'black-slate') },
+    'd-board-picker': { check: (_e, fx) => assert.deepEqual(fx, [{ type: 'toggleBoardPicker' }]) },
     'd-style': { check: (_e, fx) => assert.deepEqual(fx, [{ type: 'toggleStyle' }]) },
     'd-toolbar': { check: (_e, fx) => assert.deepEqual(fx, [{ type: 'toggleToolbar' }]) },
     'd-undo': { setup: (e) => drag(e, line(10, 10, 100, 10, 4)), check: (e) => assert.equal(e.items.length, 0) },
@@ -966,7 +994,7 @@ test('도구막대_도형도구_굵기64px_배경전환_영어알림', () => {
   assert.equal(e.setWidth(50), true);
   assert.equal(e.widthPx, 50);
   assert.equal(e.setBackground('white'), true);
-  assert.equal(e.background, 'white');
+  assert.equal(e.background, 'white-dot');
   assert.equal(e.setBackground('frame'), true);
   assert.equal(e.background, 'frame');
 
@@ -988,7 +1016,7 @@ test('칠판_PgDn_PgUp_쪽넘기기_독립획_지금쪽만지우기_그리기모
   assert.equal(r1.handled, true);
   assert.equal(board.doc.activePage, 1);
   assert.equal(board.doc.pages.length, 2);
-  assert.equal(board.background, 'black', '새 쪽도 현재 칠판 바탕을 잇는다');
+  assert.equal(board.background, 'black-slate', '새 쪽도 현재 칠판 바탕을 잇는다');
   assert.equal(board.items.length, 0, '새 쪽은 빈 칠판');
   assert.equal(board.islandPatch.pageIndex, 1);
   assert.equal(board.islandPatch.pageCount, 2);
@@ -1039,7 +1067,7 @@ test('칠판_PgDn_PgUp_쪽넘기기_독립획_지금쪽만지우기_그리기모
   assert.equal(key(draw, 'PageDown').handled, false);
   assert.equal(key(draw, 'PageUp').handled, false);
   key(draw, 'KeyK');
-  assert.equal(draw.background, 'black');
+  assert.equal(draw.background, 'black-slate');
   assert.equal(key(draw, 'PageDown').handled, false);
   assert.equal(draw.doc.pages.length, 1);
 });
@@ -1069,7 +1097,7 @@ test('통합_판서_단축키_도형1_4_흰검색ShiftWK_스타일I_툴바V_모�
   assert.equal(e.color, 'K');
   assert.equal(e.background, 'frame');
   key(e, 'KeyW');
-  assert.equal(e.background, 'white');
+  assert.equal(e.background, 'white-dot');
 
   // 5(d-mosaic): Alt+1에서는 no-op
   const mosaic = key(e, 'Digit5');
@@ -1116,4 +1144,93 @@ test('확대_연동_ZoomDraw_우클릭_복귀_Esc_1배율스킵_edgePush억제',
   // Esc(step): 2.5배에서도 1× 리셋 단계를 건너뛰고 바로 전체 종료(exit)
   const escFx = key(zd, 'Escape').effects;
   assert.deepEqual(escFx, [{ type: 'exit', reason: 'esc' }]);
+});
+
+test('비오염_자동색상_상태기계_원자적Undo_형광펜복구_텍스트보호_autoInkColor꺼짐', () => {
+  // 1) 화면 형광펜 G → 보드 진입(Y 자동추천) → 보드에서 파랑 B 수동 선택 → 화면 복귀/Undo 시 형광펜 G와 펜 R 완벽 복구
+  const e = engine({ settings: { 'draw.color': 'R' } });
+  e.setTool('marker');
+  e.setColor('G');
+  assert.equal(e.color, 'G');
+  const prevUndo = e.undoStack.length;
+  assert.equal(e.setBackground('green-chalk'), true);
+  assert.equal(e.undoStack.length, prevUndo + 1, 'setBg는 원자적 1건만 스택에 쌓는다');
+  assert.equal(e.color, 'Y', '초록 칠판 형광펜 자동 추천 Y');
+  e.setColor('B'); // 보드 위 명시적 변경 → userMarkerColor(G)를 오염시키지 않음
+  assert.equal(e.color, 'B');
+  assert.equal(e.userMarkerColor, 'G');
+  assert.equal(e.setBackground('frame'), true);
+  assert.equal(e.color, 'G', '화면 복귀 시 형광펜 G 완벽 복구');
+  e.setTool('pen');
+  assert.equal(e.color, 'R', '펜 색 R도 비오염 유지');
+
+  // Undo 1번으로 frame → green-chalk → Undo → frame 왕복 검증
+  e.setBackground('white-dot');
+  assert.equal(e.color, 'K');
+  e.undo();
+  assert.equal(e.background, 'frame');
+  assert.equal(e.color, 'R');
+
+  // 2) editing.id != null 중 배경 전환 시 editing.color 원본을 변조하지 않음
+  e.setTool('text');
+  e.setColor('K');
+  click(e, 200, 200);
+  e.textInput('안녕');
+  click(e, 50, 50); // 확정 -> items[0].kind === 'text', color === 'K'
+  const textId = e.items[0].id;
+  e.editTextItem(textId);
+  assert.equal(e.editing?.id, textId);
+  e.setBackground('black-slate');
+  assert.equal(e.editing?.color, 'K', '편집 중 원본 editing.color는 유지(표시 색만 resolveBoardInkColor)');
+
+  // 3) autoInkColor: false 시 draw.color 그대로 유지
+  const manual = engine({ docOptions: { mode: 'board', background: 'green-chalk' }, autoInkColor: false, initialDrawColor: 'B', settings: { 'draw.color': 'B' } });
+  assert.equal(manual.color, 'B');
+
+  // 4) restoreKept 레거시(white/black) 정규화 + board 모드에서 frame 페이지 치환
+  const board = engine({ docOptions: { mode: 'board', background: 'blue-dot' } });
+  board.restoreKept(
+    {
+      schemaVersion: 1,
+      id: 'k',
+      mode: 'draw',
+      monitorId: 0,
+      layoutFingerprint: '',
+      docSize: { w: 1920, h: 1080 },
+      physSize: { w: 1920, h: 1080 },
+      scale: 1,
+      frameId: null,
+      background: 'frame',
+      activePage: 0,
+      view: { s: 1, tx: 0, ty: 0 },
+      pages: [
+        { id: 'p1', background: 'frame', items: [] },
+        { id: 'p2', background: 'white', items: [] },
+        { id: 'p3', background: 'black', items: [] },
+      ],
+    },
+    'same',
+  );
+  assert.deepEqual(
+    board.doc.pages.map((p) => p.background),
+    ['blue-dot', 'white-dot', 'black-slate'],
+  );
+
+  // 5) Shift+B(d-board-picker) & NO_REPEAT 검증
+  const firstPicker = key(board, 'KeyB', { shiftKey: true });
+  assert.deepEqual(firstPicker.effects, [{ type: 'toggleBoardPicker' }]);
+  const repeatPicker = key(board, 'KeyB', { shiftKey: true, repeat: true });
+  assert.deepEqual(repeatPicker.effects, [], 'Shift+B는 repeat 무시');
+
+  // 6) 칠판 세션 진입 후 첫 setSettings(..., { initial: true })가 자동 펜 색을 덮어쓰지 않음
+  const greenAuto = engine({
+    docOptions: { mode: 'board', background: 'green-chalk' },
+    autoInkColor: true,
+    initialDrawColor: 'R',
+    settings: { 'draw.color': 'R', 'board.autoInkColor': true },
+  });
+  assert.equal(greenAuto.color, 'W');
+  greenAuto.setSettings({ 'draw.color': 'R', 'board.autoInkColor': true }, { initial: true });
+  assert.equal(greenAuto.color, 'W', '첫 setSettings에서도 green-chalk 추천 펜 W 유지');
+  assert.equal(greenAuto.islandPatch.penHex, '#FFFFFF');
 });

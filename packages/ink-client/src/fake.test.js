@@ -3,17 +3,19 @@ import assert from 'node:assert/strict';
 import { createFakeClient } from './fake.js';
 import { keycaps } from './index.js';
 
-test('확정본 66칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
+test('확정본 67칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
   const c = createFakeClient();
   const s = await c.getState();
-  assert.equal(s.shortcuts.length, 66);
+  assert.equal(s.shortcuts.length, 67);
   assert.equal(s.conflicts.count, 3);
   assert.equal(s.conflicts.app, '다른 캡처 앱');
+  assert.equal(s.settings['board.defaultTemplate'], 'white-dot');
+  assert.equal(s.settings['board.autoInkColor'], true);
 });
 
 test('맥에서는 창 항상 위 칸이 빠진다', async () => {
   const s = await createFakeClient({ platform: 'macos' }).getState();
-  assert.equal(s.shortcuts.length, 65);
+  assert.equal(s.shortcuts.length, 66);
   assert.ok(!s.shortcuts.some((r) => r.id === 'topmost'));
 });
 
@@ -154,7 +156,7 @@ test('칠판은 배경 주소 없이 흰 바탕과 쪽 표시', async () => {
   const ds = seen.find((e) => e.type === 'draw').draw;
   assert.equal(ds.board, true);
   assert.equal(ds.monitor.frameUrl, undefined);
-  assert.deepEqual([seen.at(-1).island.text, seen.at(-1).island.value], ['칠판 · 흰색', '1 / 1']);
+  assert.deepEqual([seen.at(-1).island.text, seen.at(-1).island.value], ['칠판 · 도트 화이트', '1 / 1']);
 });
 
 test('끝내기: 항목이 있으면 보관 + 섬, 다음 판서에서 같은 모니터로 복원', async () => {
@@ -276,7 +278,7 @@ test('판서 섬 조각과 안내, 펜 지연 기록', async () => {
   await c.drawIsland({ background: 'black', color: 'W', idleDim: false, avoid: false });
   assert.deepEqual(
     [seen.at(-1).island.variant, seen.at(-1).island.penColor, seen.at(-1).island.text, seen.at(-1).island.idleDim, seen.at(-1).island.avoid],
-    ['board', 'W', '칠판 · 검은색', false, false],
+    ['board', 'W', '칠판 · 블랙 슬레이트', false, false],
   );
 });
 
@@ -595,4 +597,33 @@ test('F2 빠른 캡처 모드·전용 폴더·인플레이스 모핑·토스트 
   await c.updateSetting('capture.quickMode', 'screen');
   await c.run('capture.window');
   assert.equal(events.filter((e) => e.type === 'captureToast').length, prevCount);
+});
+
+test('칠판 세션 동기 필드와 선예약 티켓(drawExportReserve→Esc→drawExport)을 지원한다', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+  await c.updateSetting('board.defaultTemplate', 'blue-dot');
+  await c.updateSetting('board.autoInkColor', true);
+  await c.run('board');
+  const drawEv = events.findLast((e) => e.type === 'draw').draw;
+  assert.equal(drawEv.boardTemplate, 'blue-dot');
+  assert.equal(drawEv.autoInkColor, true);
+  assert.equal(drawEv.initialDrawColor, 'R');
+  const islandEv = events.findLast((e) => e.type === 'island').island;
+  assert.equal(islandEv.text, '칠판 · 네이비 도트');
+  assert.equal(islandEv.penHex, '#FFFFFF');
+
+  const rsv1 = await c.drawExportReserve('copy', 1920, 1080, drawEv.session);
+  const rsv2 = await c.drawExportReserve('copy', 1920, 1080, drawEv.session);
+  assert.equal(rsv1.ok, true);
+  assert.equal(rsv2.ok, true);
+
+  await c.drawFinish({ session: drawEv.session, action: 'exit', keep: false });
+  const rgba = new Uint8Array(1920 * 1080 * 4);
+  const stale = await c.drawExport('copy', rgba, { w: 1920, h: 1080, session: drawEv.session, ticket: rsv1.ticket });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.error, 'superseded');
+  const ok = await c.drawExport('copy', rgba, { w: 1920, h: 1080, session: drawEv.session, ticket: rsv2.ticket });
+  assert.equal(ok.ok, true);
 });

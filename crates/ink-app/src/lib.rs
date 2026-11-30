@@ -26,8 +26,8 @@ pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowS
 pub use quick::Delay;
 pub use capture::CaptureInput;
 pub use draw::{
-    prepare_draw_export, DrawExportMeta, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget, ExportAction,
-    KeptInk, KeptPayload, PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
+    prepare_draw_export, DrawExportMeta, DrawExportReservation, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget,
+    ExportAction, KeptInk, KeptPayload, PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
 };
 pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;

@@ -6,6 +6,9 @@
 import { INK_COLORS, TEXT_LINE_HEIGHT } from './inkEngine.js';
 import { arrowHeadPoints, itemBBox, unionRect, ARROW_HEAD_DEG } from './hitTest.js';
 import { docRectToView } from './coords.js';
+import { BOARD_TEMPLATE_MAP, getBoardTemplate, isDarkBoard } from './boardTemplates.js';
+import { resolveBoardInkColor, selectionColorForBoard } from './boardContrast.js';
+import { drawBoardSurface } from './boardSurface.js';
 
 /**
  * @typedef {import('./inkEngine.js').Item} Item
@@ -57,10 +60,15 @@ import { docRectToView } from './coords.js';
  * @property {number} [imageScaleX]  배경 이미지 X px / 문서 px
  * @property {number} [imageScaleY]  배경 이미지 Y px / 문서 px
  * @property {(w: number, h: number) => any} [createCanvas]  모자이크 축소 버퍼
+ * @property {boolean} [minimalSafeOnly]  자동 고대비 보정 끔(흑/백 최소 안전 치환만)
  */
 
-/** 칠판 바탕 색. */
-export const BOARD_COLORS = Object.freeze({ white: '#FFFFFF', black: '#121212' });
+/** 칠판 바탕 대표 색(하위 호환 white/black 별칭 포함). */
+export const BOARD_COLORS = Object.freeze({
+  ...Object.fromEntries(Object.entries(BOARD_TEMPLATE_MAP).map(([id, tpl]) => [id, tpl.fallbackHex])),
+  white: BOARD_TEMPLATE_MAP['white-dot'].fallbackHex,
+  black: BOARD_TEMPLATE_MAP['black-slate'].fallbackHex,
+});
 export const MARKER_OPACITY_ON_BLACK = 0.45;
 /** 고르기 테두리·핸들(--ink-accent). */
 export const SELECTION_COLOR = '#FF9F0A';
@@ -69,15 +77,13 @@ export const HANDLE_SIZE_PX = 8;
 export const FRAME_PLACEHOLDER = '#2A2B2E';
 
 /**
- * 표시 색: 검은 칠판에서 K(검정) → 흰색.
+ * 표시 색: 보드 톤·배경 대비에 맞춰 비파괴 보정(어두운 보드 K→W, 밝은 보드 W→K, 저대비 리프트/싱크).
  * @param {string} code
  * @param {InkBackground} background
+ * @param {{ tool?: string, minimalSafeOnly?: boolean }} [opts]
  */
-export function resolveInkColor(code, background) {
-  if (background === 'black' && code === 'K') return INK_COLORS.W;
-  // 내 색·스포이트(R2-ANN-1): `#RRGGBB`는 그대로 그린다(저장·내보내기도 같은 색)
-  if (typeof code === 'string' && /^#[0-9a-fA-F]{6}$/.test(code)) return code;
-  return /** @type {Record<string, string>} */ (INK_COLORS)[code] ?? INK_COLORS.R;
+export function resolveInkColor(code, background, opts = {}) {
+  return resolveBoardInkColor(code, background, opts);
 }
 
 /**
@@ -112,8 +118,18 @@ export function clearCanvas(ctx, w, h) {
 export function drawBackground(ctx, o) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (o.background !== 'frame') {
-    ctx.fillStyle = BOARD_COLORS[o.background];
-    ctx.fillRect(0, 0, o.canvasW, o.canvasH);
+    drawBoardSurface(ctx, {
+      background: o.background,
+      view: o.view,
+      dpr: o.dpr,
+      dprX: o.dprX,
+      dprY: o.dprY,
+      docSize: o.docSize,
+      canvasW: o.canvasW,
+      canvasH: o.canvasH,
+      cache: /** @type {any} */ (o).surfaceCache ?? null,
+      onAssetReady: /** @type {any} */ (o).onAssetReady,
+    });
     return;
   }
   if (o.skipFrameImage && o.image) {
@@ -189,16 +205,23 @@ function tracePath(ctx, pts) {
  * @param {DrawOptions} o
  */
 function applyAlpha(ctx, item, o) {
-  const marker = item.tool === 'marker' || item.opacity < 1;
+  const isGhost = /** @type {any} */ (item).id === 'ghost' || Boolean(/** @type {any} */ (item).isGhost);
+  const marker = !isGhost && (item.tool === 'marker' || item.opacity < 1);
   if (!marker) {
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = isGhost ? item.opacity : 1;
     ctx.globalCompositeOperation = 'source-over';
     return;
   }
-  if (o.background === 'black') {
-    ctx.globalAlpha = MARKER_OPACITY_ON_BLACK;
+  const tpl = getBoardTemplate(o.background);
+  if (tpl && tpl.tone === 'dark') {
+    ctx.globalAlpha = tpl.markerAlpha ?? MARKER_OPACITY_ON_BLACK;
+    ctx.globalCompositeOperation = 'source-over';
+  } else if (tpl) {
+    // 라이트 보드는 1× 화면과 내보내기가 완전히 일치하도록 source-over 통일(명도 대비 >= 1.25 보정 alpha 적용)
+    ctx.globalAlpha = tpl.markerAlpha ?? item.opacity;
     ctx.globalCompositeOperation = 'source-over';
   } else {
+    // 정지 화면(frame) 및 캡처 주석: 내보내기 시에만 multiply 유지
     ctx.globalAlpha = item.opacity;
     ctx.globalCompositeOperation = o.composite ? 'multiply' : 'source-over';
   }
@@ -222,8 +245,9 @@ function applyDash(ctx, width, dashed) {
 export function drawStroke(ctx, item, o) {
   const pts = item.points;
   if (!pts.length) return;
-  const color = resolveInkColor(item.color, o.background);
-  const marker = item.tool === 'marker';
+  const isGhost = /** @type {any} */ (item).id === 'ghost' || Boolean(/** @type {any} */ (item).isGhost);
+  const marker = !isGhost && (item.tool === 'marker' || item.opacity < 1);
+  const color = resolveInkColor(item.color, o.background, { tool: marker ? 'marker' : 'pen', minimalSafeOnly: o.minimalSafeOnly });
   applyAlpha(ctx, item, o);
   ctx.strokeStyle = color;
   ctx.lineJoin = 'round';
@@ -257,7 +281,9 @@ export function drawStroke(ctx, item, o) {
  * @param {DrawOptions} o
  */
 export function drawShape(ctx, item, o) {
-  const color = resolveInkColor(item.color, o.background);
+  const isGhost = /** @type {any} */ (item).id === 'ghost' || Boolean(/** @type {any} */ (item).isGhost);
+  const marker = !isGhost && item.opacity < 1;
+  const color = resolveInkColor(item.color, o.background, { tool: marker ? 'marker' : 'shape', minimalSafeOnly: o.minimalSafeOnly });
   applyAlpha(ctx, item, o);
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
@@ -313,7 +339,7 @@ export function fontOf(fontSize, fontFamily) {
 export function drawText(ctx, item, o) {
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = resolveInkColor(item.color, o.background);
+  ctx.fillStyle = resolveInkColor(item.color, o.background, { tool: 'text', minimalSafeOnly: o.minimalSafeOnly });
   ctx.font = fontOf(item.fontSize, item.fontFamily);
   ctx.textBaseline = 'top';
   const lh = item.fontSize * TEXT_LINE_HEIGHT;
@@ -372,9 +398,9 @@ export function drawItem(ctx, item, o) {
  * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, hidden?: ReadonlySet<string> }} o
  */
 export function renderItems(ctx, items, o) {
-  clearCanvas(ctx, o.canvasW, o.canvasH);
   const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
   const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
+  clearCanvas(ctx, o.canvasW, o.canvasH);
   setViewTransform(ctx, o.view, effX, effY);
   let drawn = 0;
   for (const it of items) {
@@ -443,14 +469,15 @@ export function activeViewBounds(layer, view, pad = HANDLE_SIZE_PX) {
  * @param {boolean} handles
  * @param {number} [dprY]
  */
-export function drawSelection(ctx, box, view, dprX, handles, dprY = dprX) {
+export function drawSelection(ctx, box, view, dprX, handles, dprY = dprX, background = 'frame') {
   const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
   const r = docRectToView(box, view);
+  const selColor = selectionColorForBoard(background);
   ctx.save();
   ctx.setTransform(dprX, 0, 0, effY, 0, 0);
   ctx.globalAlpha = 1;
   ctx.setLineDash([]);
-  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.strokeStyle = selColor;
   ctx.lineWidth = 1.5;
   ctx.strokeRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
   if (handles) {
@@ -477,16 +504,17 @@ export function drawSelection(ctx, box, view, dprX, handles, dprY = dprX) {
  * @param {number} dprX
  * @param {number} [dprY]
  */
-export function drawMarquee(ctx, rect, view, dprX, dprY = dprX) {
+export function drawMarquee(ctx, rect, view, dprX, dprY = dprX, background = 'frame') {
   const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
   const r = docRectToView(rect, view);
+  const selColor = selectionColorForBoard(background);
   ctx.save();
   ctx.setTransform(dprX, 0, 0, effY, 0, 0);
   ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(255, 159, 10, 0.08)';
+  ctx.fillStyle = selColor === '#C26204' ? 'rgba(194, 98, 4, 0.09)' : 'rgba(255, 159, 10, 0.08)';
   ctx.fillRect(r.x, r.y, r.w, r.h);
   ctx.setLineDash([4, 3]);
-  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.strokeStyle = selColor;
   ctx.lineWidth = 1;
   ctx.strokeRect(r.x, r.y, r.w, r.h);
   ctx.restore();
@@ -501,12 +529,12 @@ export function drawMarquee(ctx, rect, view, dprX, dprY = dprX) {
  * @returns {Rect | null}
  */
 export function renderActive(ctx, layer, o, prevDirty) {
+  const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
+  const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
   if (prevDirty) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(prevDirty.x, prevDirty.y, prevDirty.w, prevDirty.h);
   }
-  const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
-  const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
   const bounds = activeViewBounds(layer, o.view);
   const dirty = bounds ? toCanvasRect(bounds, effX, o.canvasW, o.canvasH, effY) : null;
   if (!dirty) return null;
@@ -514,8 +542,8 @@ export function renderActive(ctx, layer, o, prevDirty) {
     setViewTransform(ctx, o.view, effX, effY);
     for (const it of layer.items) drawItem(ctx, it, o);
   }
-  if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, effX, effY);
-  if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, effX, layer.handles ?? false, effY);
+  if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, effX, effY, o.background);
+  if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, effX, layer.handles ?? false, effY, o.background);
   return dirty;
 }
 
@@ -524,7 +552,7 @@ export function renderActive(ctx, layer, o, prevDirty) {
  * 확대 중 Ctrl+C·Ctrl+S도 늘 모니터 전체(사용자 결정) — doc.view(확대·이동)는 읽지 않는다.
  * @param {Ctx2D} ctx
  * @param {InkDocument} doc
- * @param {{ image?: CanvasImageSource | null, pageIndex?: number, createCanvas?: (w: number, h: number) => any }} [o]
+ * @param {{ image?: CanvasImageSource | null, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean }} [o]
  */
 export function renderDocument(ctx, doc, o = {}) {
   const page = doc.pages[o.pageIndex ?? doc.activePage];
@@ -539,19 +567,33 @@ export function renderDocument(ctx, doc, o = {}) {
     ctx.fillRect(0, 0, doc.physSize.w, doc.physSize.h);
     if (o.image) ctx.drawImage(o.image, 0, 0, doc.physSize.w, doc.physSize.h);
   } else {
-    ctx.fillStyle = BOARD_COLORS[background];
-    ctx.fillRect(0, 0, doc.physSize.w, doc.physSize.h);
+    drawBoardSurface(ctx, {
+      background,
+      view: { s: 1, tx: 0, ty: 0 },
+      dpr: kx,
+      dprX: kx,
+      dprY: ky,
+      docSize: doc.docSize,
+      canvasW: doc.physSize.w,
+      canvasH: doc.physSize.h,
+      cache: null,
+    });
   }
   ctx.setTransform(kx, 0, 0, ky, 0, 0);
+  const imgW = /** @type {any} */ (o.image)?.naturalWidth || /** @type {any} */ (o.image)?.width || 0;
+  const imgH = /** @type {any} */ (o.image)?.naturalHeight || /** @type {any} */ (o.image)?.height || 0;
+  const imageScaleX = imgW > 0 ? imgW / doc.docSize.w : kx;
+  const imageScaleY = imgH > 0 ? imgH / doc.docSize.h : ky;
   /** @type {DrawOptions} */
   const opts = {
     background,
     composite: true,
     image: o.image ?? null,
     imageScale: kx,
-    imageScaleX: kx,
-    imageScaleY: ky,
+    imageScaleX,
+    imageScaleY,
     createCanvas: o.createCanvas,
+    minimalSafeOnly: o.minimalSafeOnly,
   };
   for (const it of page.items) drawItem(ctx, it, opts);
 }

@@ -22,6 +22,7 @@ export { default as Magnifier } from './components/Magnifier.svelte';
 export { default as MiniMap } from './components/MiniMap.svelte';
 export { default as PinFrame } from './components/PinFrame.svelte';
 export { default as CaptureToast } from './components/CaptureToast.svelte';
+export { default as BoardPickerPanel } from './components/BoardPickerPanel.svelte';
 export { default as MakerCredit } from './components/MakerCredit.svelte';
 
 // 화면

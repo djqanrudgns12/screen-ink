@@ -29,6 +29,8 @@ pub const EXPORT_H: &str = "x-ink-h";
 pub const EXPORT_SESSION: &str = "x-ink-session";
 /// 선택 — `rgba`(기본, 캔버스 getImageData) | `bgra`
 pub const EXPORT_FORMAT: &str = "x-ink-format";
+/// 선택 — 입력 순간 `draw_export_reserve`로 발급한 예약 순번
+pub const EXPORT_TICKET: &str = "x-ink-ticket";
 /// 한 변 상한(16K) — 잘못된 머리글로 큰 버퍼를 잡지 않게
 const EXPORT_MAX_SIDE: u32 = 16_384;
 /// 섬 안내 한 줄 길이 상한(글자)
@@ -41,7 +43,79 @@ pub const DRAW_COMMANDS: [&str; 2] = ["acceptSuggestion", "undo"];
 
 const INK_COLORS: [&str; 8] = ["R", "Y", "G", "O", "B", "L", "W", "K"];
 const TOOLS: [&str; 6] = ["pen", "marker", "text", "select", "eraser", "pan"];
-const BACKGROUNDS: [&str; 3] = ["frame", "white", "black"];
+
+fn normalize_board_bg(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "frame" => Some("frame"),
+        "white" | "white-dot" => Some("white-dot"),
+        "white-frame" => Some("white-frame"),
+        "paper-dot" => Some("paper-dot"),
+        "paper-grid" => Some("paper-grid"),
+        "paper-ruled" => Some("paper-ruled"),
+        "green-chalk" => Some("green-chalk"),
+        "green-wood" => Some("green-wood"),
+        "black" | "black-slate" => Some("black-slate"),
+        "black-dot" => Some("black-dot"),
+        "blue-dot" => Some("blue-dot"),
+        _ => None,
+    }
+}
+
+fn is_light_board_bg(bg: &str) -> bool {
+    matches!(bg, "white-dot" | "white-frame" | "paper-dot" | "paper-grid" | "paper-ruled")
+}
+
+fn board_short_i18n_key(bg: &str) -> &'static str {
+    match normalize_board_bg(bg).unwrap_or("white-dot") {
+        "white-frame" => "board.short.whiteFrame",
+        "paper-dot" => "board.short.paperDot",
+        "paper-grid" => "board.short.paperGrid",
+        "paper-ruled" => "board.short.paperRuled",
+        "green-chalk" => "board.short.greenChalk",
+        "green-wood" => "board.short.greenWood",
+        "black-slate" => "board.short.blackSlate",
+        "black-dot" => "board.short.blackDot",
+        "blue-dot" => "board.short.blueDot",
+        _ => "board.short.whiteDot",
+    }
+}
+
+fn valid_hex_color(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+fn fallback_board_pen_hex(code: &str, bg: &str) -> &'static str {
+    if is_light_board_bg(bg) {
+        match code {
+            "R" => "#E5484D",
+            "Y" => "#B45309",
+            "G" => "#15803D",
+            "O" => "#C2410C",
+            "B" => "#2563EB",
+            "L" => "#15803D",
+            "W" => "#1A1A1A",
+            "K" => "#1A1A1A",
+            _ => "#1A1A1A",
+        }
+    } else {
+        match code {
+            "R" => "#FCA5A5",
+            "Y" => "#FDE047",
+            "G" => "#6EE7B7",
+            "O" => "#FB923C",
+            "B" => "#93C5FD",
+            "L" => "#86EFAC",
+            "W" => "#FFFFFF",
+            "K" => "#FFFFFF",
+            _ => "#FFFFFF",
+        }
+    }
+}
 
 fn ms(d: std::time::Duration) -> f64 {
     d.as_secs_f64() * 1000.0
@@ -122,6 +196,8 @@ pub struct DrawExportMeta {
     pub session: Option<u64>,
     /// 본문이 이미 BGRA(기본은 RGBA → Rust가 바꾼다)
     pub bgra: bool,
+    /// 입력 순간 미리 발급받은 예약 티켓(`x-ink-ticket`)
+    pub ticket: Option<u64>,
 }
 
 impl DrawExportMeta {
@@ -149,12 +225,27 @@ impl DrawExportMeta {
             Some("bgra") => true,
             Some(other) => return Err(format!("unknown pixel format: {other}")),
         };
-        Ok(DrawExportMeta { action, w, h, session, bgra })
+        let ticket = match get(EXPORT_TICKET) {
+            Some(s) => Some(s.trim().parse::<u64>().map_err(|_| format!("bad {EXPORT_TICKET}"))?),
+            None => None,
+        };
+        Ok(DrawExportMeta { action, w, h, session, bgra, ticket })
     }
 
     pub fn byte_len(&self) -> usize {
         self.w as usize * self.h as usize * 4
     }
+}
+
+/// 입력 시점 내보내기 예약 결과(`drawExportReserve`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawExportReservation {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// `drawExport` 결과(`{ok, name?}`). `error`는 진단용(화면 문구는 섬이 보인다).
@@ -221,6 +312,8 @@ pub struct DrawIslandPatch {
     pub session: Option<u64>,
     /// R·Y·G·O·B·L·W·K
     pub color: Option<String>,
+    /// 보드 대비 보정 후 실제 표시 색 (`#RRGGBB`)
+    pub pen_hex: Option<String>,
     /// pen · marker · text · select · eraser · pan
     pub tool: Option<String>,
     /// 화면 기준 굵기 1~30
@@ -389,10 +482,11 @@ pub fn entry_line_from(source: DrawSource, scale: f64, board: bool, total_ms: f6
     format!("mode enter {what} [{total_ms:.0} ms] ({from}capture {capture_ms:.0}, show {show_ms:.0}{paint})")
 }
 
-/// 판서 섬 한 줄의 지금 값(색·도구·굵기·배율·쪽·바탕·도형 제안).
+    /// 판서 섬 한 줄의 지금 값(색·도구·굵기·배율·쪽·바탕·도형 제안).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
     color: String,
+    pen_hex: Option<String>,
     tool: String,
     width: f64,
     zoom: f64,
@@ -406,7 +500,7 @@ pub(crate) struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Look { color: "R".into(), tool: "pen".into(), width: 4.0, zoom: 1.0, page: 0, pages: 1, background: "frame".into(), suggestion: None, idle_dim: None, avoid: None }
+        Look { color: "R".into(), pen_hex: None, tool: "pen".into(), width: 4.0, zoom: 1.0, page: 0, pages: 1, background: "frame".into(), suggestion: None, idle_dim: None, avoid: None }
     }
 }
 
@@ -421,14 +515,21 @@ impl Look {
             look.width = w.clamp(1.0, 30.0);
         }
         if board {
-            look.background = "white".into();
+            let bg = normalize_board_bg(s.str("board.defaultTemplate")).filter(|b| *b != "frame").unwrap_or("white-dot");
+            look.background = bg.into();
+            if s.bool("board.autoInkColor") {
+                look.color = if is_light_board_bg(bg) { "K" } else { "W" }.into();
+            }
+            look.pen_hex = Some(fallback_board_pen_hex(&look.color, bg).into());
         }
         look
     }
 
     fn merge(&mut self, p: &DrawIslandPatch) {
+        let mut color_or_bg_changed = false;
         if let Some(c) = p.color.as_deref().filter(|c| INK_COLORS.contains(c)) {
             self.color = c.into();
+            color_or_bg_changed = true;
         }
         if let Some(t) = p.tool.as_deref().filter(|t| TOOLS.contains(t)) {
             self.tool = t.into();
@@ -446,8 +547,14 @@ impl Look {
             self.page = i;
         }
         self.page = self.page.min(self.pages - 1);
-        if let Some(b) = p.background.as_deref().filter(|b| BACKGROUNDS.contains(b)) {
+        if let Some(b) = p.background.as_deref().and_then(normalize_board_bg) {
             self.background = b.into();
+            color_or_bg_changed = true;
+        }
+        if let Some(hex) = p.pen_hex.as_deref().and_then(valid_hex_color) {
+            self.pen_hex = Some(hex);
+        } else if color_or_bg_changed {
+            self.pen_hex = if self.background == "frame" { None } else { Some(fallback_board_pen_hex(&self.color, &self.background).into()) };
         }
         if p.idle_dim.is_some() {
             self.idle_dim = p.idle_dim;
@@ -475,7 +582,7 @@ pub(crate) fn draw_island_event_with(
 ) -> IslandEvent {
     let on_board = board || look.background != "frame";
     let mut ev = if on_board {
-        let bg = tr(lang, if look.background == "black" { "island.draw.board.black" } else { "island.draw.board.white" });
+        let bg = tr(lang, board_short_i18n_key(&look.background));
         let h_bg = tr(lang, "island.draw.hint.bg");
         let h_keep = tr(lang, "island.draw.hint.keep");
         let h_keys = tr(lang, "island.hint.shortcuts");
@@ -491,8 +598,8 @@ pub(crate) fn draw_island_event_with(
                 .hints(&[("W·K", &h_bg), ("Esc", &h_keep), ("?", &h_keys)])
         };
         ev.value = Some(format!("{} / {}", look.page + 1, look.pages));
-        // 칠판에서도 지금 펜 색 점(검은 칠판의 K는 화면이 흰색으로 바꿔 그림)
         ev.pen_color = Some(look.color.clone());
+        ev.pen_hex = look.pen_hex.clone();
         ev
     } else {
         let tool = tool_label(&look.tool, lang);
@@ -513,6 +620,7 @@ pub(crate) fn draw_island_event_with(
                 .hints(&[(&h_wheel, &h_zoom), ("Esc", &h_keep), ("?", &h_keys)])
         };
         ev.pen_color = Some(look.color.clone());
+        ev.pen_hex = look.pen_hex.clone();
         ev.pen_width = Some(format!("{}px", look.width.round() as i64));
         if look.zoom > 1.0 + 1e-9 {
             ev.value = Some(zoom_label(look.zoom));
@@ -601,6 +709,8 @@ pub struct DrawState {
     /// 비동기 내보내기 순번과 가장 최근 복사 순번(느린 이전 복사가 새 복사를 덮지 않게)
     pub(crate) export_seq: u64,
     pub(crate) latest_copy_seq: u64,
+    /// 입력 시점 미리 예약한 비동기 내보내기 티켓 목록(Esc 직후에도 예약된 내보내기 완료 허용)
+    pub(crate) reserved_exports: Vec<DrawExportTicket>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -914,6 +1024,12 @@ impl InkService {
         // 칠판은 늘 1×(이어받기는 정지 화면 판서만)
         let initial_view = if board { DrawViewTransform::default() } else { view };
         let defer_right_click_up = zoom_linked && !self.zoom.magnifier.supports_click_draw();
+        let board_template = normalize_board_bg(self.settings.str("board.defaultTemplate"))
+            .filter(|b| *b != "frame")
+            .unwrap_or("white-dot")
+            .to_string();
+        let auto_ink_color = self.settings.bool("board.autoInkColor");
+        let initial_draw_color = self.settings.str("draw.color").to_string();
         let mut ds = DrawSession {
             session,
             board,
@@ -926,6 +1042,9 @@ impl InkService {
             cursor,
             zoom_linked,
             defer_right_click_up,
+            board_template,
+            auto_ink_color,
+            initial_draw_color,
         };
 
         let t = Instant::now();
@@ -1132,8 +1251,67 @@ impl InkService {
 
     // ───────────── 내보내기 ─────────────
 
-    /// 1단계(메인 스레드): 모드·세션·모니터 크기·바이트 길이를 검증하고 내보내기 순번과 저장 파일명을 예약한다.
+    /// 0단계(입력 순간 · 메인 스레드): 비동기 에셋 디코딩 전에 내보내기 티켓(순번·저장 이름)을 먼저 예약한다.
+    /// 이후 Esc로 판서가 닫히더라도 예약된 티켓은 `begin_draw_export`에서 소비해 완료까지 이어진다.
+    pub fn reserve_draw_export(&mut self, action: ExportAction, w: u32, h: u32, session_filter: Option<u64>) -> Result<DrawExportTicket, DrawExported> {
+        let Mode::Draw { session, .. } = self.mode else { return Err(DrawExported::fail("not drawing")) };
+        if session_filter.is_some_and(|s| s != session) {
+            return Err(DrawExported::fail("stale session"));
+        }
+        let Some(bounds) = self.draw.session.as_ref().map(|d| d.monitor.bounds) else {
+            return Err(DrawExported::fail("not drawing"));
+        };
+        if i64::from(w) != i64::from(bounds.w) || i64::from(h) != i64::from(bounds.h) {
+            log::warn!("draw export reserve rejected: {}x{} is not the monitor size {}x{}", w, h, bounds.w, bounds.h);
+            return Err(DrawExported::fail("not monitor size"));
+        }
+        if w == 0 || h == 0 || w > EXPORT_MAX_SIDE || h > EXPORT_MAX_SIDE {
+            return Err(DrawExported::fail("bad dimensions"));
+        }
+        self.draw.export_seq += 1;
+        let seq = self.draw.export_seq;
+        if action == ExportAction::Copy {
+            self.draw.latest_copy_seq = seq;
+            // 복사는 최신 요청만 유효하므로 앞선 미소비 복사 예약을 정리해 저장 예약이 밀리지 않게 한다.
+            self.draw.reserved_exports.retain(|t| t.meta.action != ExportAction::Copy);
+        }
+        let save_target = (action == ExportAction::Save).then(|| self.next_save_target(None));
+        let meta = DrawExportMeta { action, w, h, session: Some(session), bgra: false, ticket: Some(seq) };
+        let ticket = DrawExportTicket { session, seq, meta, save_target };
+        if self.draw.reserved_exports.len() >= 64 {
+            if let Some(pos) = self.draw.reserved_exports.iter().position(|t| t.meta.action == ExportAction::Copy) {
+                self.draw.reserved_exports.remove(pos);
+            } else {
+                self.draw.reserved_exports.remove(0);
+            }
+        }
+        self.draw.reserved_exports.push(ticket.clone());
+        Ok(ticket)
+    }
+
+    /// 1단계(메인 스레드): 모드·세션·모니터 크기·바이트 길이를 검증하고 내보내기 순번과 저장 파일명을 예약(또는 선예약 티켓 소비)한다.
     pub fn begin_draw_export(&mut self, meta: DrawExportMeta, byte_len: usize) -> Result<DrawExportTicket, DrawExported> {
+        if let Some(seq) = meta.ticket {
+            let Some(pos) = self.draw.reserved_exports.iter().position(|t| t.seq == seq) else {
+                return Err(DrawExported::fail("stale ticket"));
+            };
+            let mut ticket = self.draw.reserved_exports.remove(pos);
+            if ticket.meta.action != meta.action || ticket.meta.w != meta.w || ticket.meta.h != meta.h {
+                return Err(DrawExported::fail("ticket mismatch"));
+            }
+            if meta.session.is_some_and(|s| s != ticket.session) {
+                return Err(DrawExported::fail("stale session"));
+            }
+            if byte_len != meta.byte_len() {
+                log::warn!("draw export size mismatch: {} bytes for {}x{}", byte_len, meta.w, meta.h);
+                return Err(DrawExported::fail("size mismatch"));
+            }
+            if let Err(reason) = self.draw_export_valid(&ticket) {
+                return Err(DrawExported::fail(reason));
+            }
+            ticket.meta = meta;
+            return Ok(ticket);
+        }
         let Mode::Draw { session, .. } = self.mode else { return Err(DrawExported::fail("not drawing")) };
         if meta.session.is_some_and(|s| s != session) {
             return Err(DrawExported::fail("stale session"));
@@ -1357,10 +1535,10 @@ mod tests {
     fn 내보내기_머리글을_읽고_틀리면_거절() {
         let headers = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
         let m = DrawExportMeta::parse(headers(&[("x-ink-action", "copy"), ("x-ink-w", "1920"), ("x-ink-h", " 1080 ")])).unwrap();
-        assert_eq!(m, DrawExportMeta { action: ExportAction::Copy, w: 1920, h: 1080, session: None, bgra: false });
+        assert_eq!(m, DrawExportMeta { action: ExportAction::Copy, w: 1920, h: 1080, session: None, bgra: false, ticket: None });
         assert_eq!(m.byte_len(), 1920 * 1080 * 4);
-        let m = DrawExportMeta::parse(headers(&[("x-ink-action", "save"), ("x-ink-w", "2"), ("x-ink-h", "3"), ("x-ink-session", "7"), ("x-ink-format", "bgra")])).unwrap();
-        assert_eq!((m.action, m.session, m.bgra), (ExportAction::Save, Some(7), true));
+        let m = DrawExportMeta::parse(headers(&[("x-ink-action", "save"), ("x-ink-w", "2"), ("x-ink-h", "3"), ("x-ink-session", "7"), ("x-ink-format", "bgra"), ("x-ink-ticket", "42")])).unwrap();
+        assert_eq!((m.action, m.session, m.bgra, m.ticket), (ExportAction::Save, Some(7), true, Some(42)));
         assert!(DrawExportMeta::parse(headers(&[("x-ink-action", "print"), ("x-ink-w", "2"), ("x-ink-h", "3")])).is_err());
         assert!(DrawExportMeta::parse(headers(&[("x-ink-action", "copy"), ("x-ink-w", "0"), ("x-ink-h", "3")])).is_err());
         assert!(DrawExportMeta::parse(headers(&[("x-ink-action", "copy"), ("x-ink-w", "99999"), ("x-ink-h", "3")])).is_err());
@@ -1438,16 +1616,19 @@ mod tests {
 
         let mut board = Look { background: "white".into(), ..Look::default() };
         let ev = draw_island_event(true, &board, None, Lang::Ko);
-        assert_eq!((ev.text.as_str(), ev.variant.as_deref(), ev.value.as_deref(), ev.mode.as_deref()), ("칠판 · 흰색", Some("board"), Some("1 / 1"), Some("board")));
+        assert_eq!((ev.text.as_str(), ev.variant.as_deref(), ev.value.as_deref(), ev.mode.as_deref()), ("칠판 · 도트 화이트", Some("board"), Some("1 / 1"), Some("board")));
         let ev_en = draw_island_event(true, &board, None, Lang::En);
-        assert_eq!(ev_en.text.as_str(), "Board · White");
-        board.merge(&DrawIslandPatch { background: Some("black".into()), page_index: Some(5), page_count: Some(3), ..Default::default() });
+        assert_eq!(ev_en.text.as_str(), "Board · Dot White");
+        board.merge(&DrawIslandPatch { background: Some("black".into()), pen_hex: Some("#93c5fd".into()), page_index: Some(5), page_count: Some(3), ..Default::default() });
         let ev = draw_island_event(true, &board, None, Lang::Ko);
-        assert_eq!((ev.text.as_str(), ev.value.as_deref()), ("칠판 · 검은색", Some("3 / 3")));
+        assert_eq!((ev.text.as_str(), ev.value.as_deref(), ev.pen_hex.as_deref()), ("칠판 · 블랙 슬레이트", Some("3 / 3"), Some("#93C5FD")));
+        board.merge(&DrawIslandPatch { background: Some("green-chalk".into()), ..Default::default() });
+        let ev = draw_island_event(true, &board, None, Lang::Ko);
+        assert_eq!((ev.text.as_str(), ev.pen_hex.as_deref()), ("칠판 · 초록 칠판", Some("#FCA5A5")));
         // 판서(Alt+1) 중 W = 흰 칠판 바탕 — 섬은 칠판 모양, 모드 이름은 그대로 draw
         let w = Look { background: "white".into(), ..Look::default() };
         let ev = draw_island_event(false, &w, None, Lang::Ko);
-        assert_eq!((ev.text.as_str(), ev.mode.as_deref()), ("칠판 · 흰색", Some("draw")));
+        assert_eq!((ev.text.as_str(), ev.mode.as_deref()), ("칠판 · 도트 화이트", Some("draw")));
     }
 
     #[test]
@@ -1464,18 +1645,22 @@ mod tests {
             cursor: ink_domain::geometry::PhysPoint { x: 5, y: 6 },
             zoom_linked: false,
             defer_right_click_up: false,
+            board_template: "green-chalk".into(),
+            auto_ink_color: true,
+            initial_draw_color: "R".into(),
         };
         let v = serde_json::to_value(&ds).unwrap();
         assert_eq!(v["layoutFingerprint"], "0,0,1920,1080@100");
         assert_eq!(v["initialView"], json!({ "s": 1.0, "tx": 0.0, "ty": 0.0 }));
         assert_eq!((v["restoreOnOpen"].clone(), v["hasKept"].clone(), v["keptCompatible"].clone()), (json!(true), json!(true), json!("differentMonitor")));
+        assert_eq!((v["boardTemplate"].clone(), v["autoInkColor"].clone(), v["initialDrawColor"].clone()), (json!("green-chalk"), json!(true), json!("R")));
         assert_eq!(v["monitor"]["bounds"]["w"], 1920);
         let k = serde_json::to_value(kept(1, 10, 20, 1.5)).unwrap();
         assert_eq!(k, json!({ "monitorId": 1, "layoutFingerprint": "", "physW": 10, "physH": 20, "scale": 1.5, "board": false, "document": {} }));
         // UI가 KeptInk 전체를 보내도 document만 쓴다
         let f: DrawFinish = serde_json::from_value(json!({ "session": 2, "keep": true, "kept": { "monitorId": 9, "document": { "items": [1] } } })).unwrap();
         assert_eq!((f.session, f.keep, ink_items(&f.kept.unwrap().document)), (2, true, 1));
-        let p: DrawIslandPatch = serde_json::from_value(json!({ "color": "G", "widthPx": 6, "pageCount": 2 })).unwrap();
-        assert_eq!((p.color.as_deref(), p.width_px, p.page_count), (Some("G"), Some(6.0), Some(2)));
+        let p: DrawIslandPatch = serde_json::from_value(json!({ "color": "G", "penHex": "#6EE7B7", "widthPx": 6, "pageCount": 2 })).unwrap();
+        assert_eq!((p.color.as_deref(), p.pen_hex.as_deref(), p.width_px, p.page_count), (Some("G"), Some("#6EE7B7"), Some(6.0), Some(2)));
     }
 }

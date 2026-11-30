@@ -310,6 +310,9 @@ pub struct IslandEvent {
     /// 판서 섬(`variant: "draw"`)의 지금 색 점(R·Y·G·O·B·L·W·K)
     #[serde(rename = "penColor", skip_serializing_if = "Option::is_none")]
     pub pen_color: Option<String>,
+    /// 보드 대비 보정 후 실제 화면에 쓰이는 펜 HEX (`#RRGGBB`)
+    #[serde(rename = "penHex", skip_serializing_if = "Option::is_none")]
+    pub pen_hex: Option<String>,
     /// 판서 섬의 굵기(`4px`)
     #[serde(rename = "penWidth", skip_serializing_if = "Option::is_none")]
     pub pen_width: Option<String>,
@@ -355,6 +358,7 @@ impl IslandEvent {
             button_key: None,
             chip: None,
             pen_color: None,
+            pen_hex: None,
             pen_width: None,
             secondary_button: None,
             secondary_button_key: None,
@@ -473,6 +477,12 @@ pub struct DrawSession {
     /// macOS 손쉬운 사용 권한 미허용 시 우클릭 `pointerup`에서 확대 복귀를 보낼지
     #[serde(default)]
     pub defer_right_click_up: bool,
+    /// 칠판 기본 템플릿 ID (`board.defaultTemplate`)
+    pub board_template: String,
+    /// 칠판 진입/전환 시 고대비 펜 색 자동 추천 여부 (`board.autoInkColor`)
+    pub auto_ink_color: bool,
+    /// 일반 판서 기본 펜 색 코드 (`draw.color`)
+    pub initial_draw_color: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

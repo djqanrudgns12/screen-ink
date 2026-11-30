@@ -39,7 +39,7 @@ fn last_text(w: &FakeWorld) -> String {
 }
 
 fn export(action: ExportAction, w: u32, h: u32, session: Option<u64>) -> DrawExportMeta {
-    DrawExportMeta { action, w, h, session, bgra: false }
+    DrawExportMeta { action, w, h, session, bgra: false, ticket: None }
 }
 
 #[test]
@@ -89,7 +89,12 @@ fn alt_3_칠판은_캡처하지_않고_빈_바탕() {
     assert_eq!(w.notifier.0.lock().unwrap().draws[0].monitor.frame_url, None);
     assert!(matches!(s.mode(), Mode::Draw { board: true, .. }));
     let island = w.last_island().unwrap();
-    assert_eq!((island.text.as_str(), island.variant.as_deref(), island.value.as_deref(), island.mode.as_deref()), ("칠판 · 흰색", Some("board"), Some("1 / 1"), Some("board")));
+    assert_eq!((island.text.as_str(), island.variant.as_deref(), island.value.as_deref(), island.mode.as_deref()), ("칠판 · 도트 화이트", Some("board"), Some("1 / 1"), Some("board")));
+    assert_eq!(ds.board_template, "white-dot");
+    assert!(ds.auto_ink_color);
+    assert_eq!(ds.initial_draw_color, "R");
+    assert_eq!(island.pen_color.as_deref(), Some("K"));
+    assert_eq!(island.pen_hex.as_deref(), Some("#1A1A1A"));
     // 같은 키 = 끝
     s.on_hotkey("board");
     assert_eq!(s.mode(), Mode::Idle);
@@ -613,4 +618,53 @@ fn 내보내기_오류_알림은_복사와_저장_문제_섬을_띄운다() {
     assert_eq!((direct_copy.ok, w.last_island().unwrap().kind, last_text(&w)), (false, IslandKind::Problem, "복사하지 못했어요".to_string()));
     let direct_save = s.notify_draw_export_error(ExportAction::Save, "main thread dropped");
     assert_eq!((direct_save.ok, w.last_island().unwrap().kind, last_text(&w)), (false, IslandKind::Problem, "저장하지 못했어요".to_string()));
+}
+
+#[test]
+fn 칠판_기본_템플릿과_선예약_내보내기_티켓은_esc_종료_후에도_완료된다() {
+    let w = FakeWorld::new();
+    {
+        let mut scr = w.screen.0.lock().unwrap();
+        scr.layout.monitors[0].bounds = PhysRect::new(0, 0, 4, 2);
+        scr.layout.monitors[0].work = PhysRect::new(0, 0, 4, 2);
+        scr.cursor = PhysPoint { x: 1, y: 1 };
+    }
+    let mut s = service(&w);
+    assert!(s.update_setting("board.defaultTemplate", &serde_json::json!("green-chalk")).ok);
+    assert!(s.update_setting("board.autoInkColor", &serde_json::json!(false)).ok);
+    assert!(s.update_setting("draw.color", &serde_json::json!("B")).ok);
+
+    assert_eq!(s.on_hotkey("board"), HotkeyOutcome::Draw);
+    let ds = w.notifier.0.lock().unwrap().draws.last().cloned().unwrap();
+    assert_eq!((ds.board_template.as_str(), ds.auto_ink_color, ds.initial_draw_color.as_str()), ("green-chalk", false, "B"));
+    let island = w.last_island().unwrap();
+    assert_eq!((island.text.as_str(), island.pen_color.as_deref(), island.pen_hex.as_deref()), ("칠판 · 초록 칠판", Some("B"), Some("#93C5FD")));
+
+    // Ctrl+C 직후 500ms 디코딩 전에 사용자가 Esc로 종료해도 선예약 티켓으로 복사 완료 가능
+    let reserved = s.reserve_draw_export(ExportAction::Copy, 4, 2, Some(ds.session)).unwrap();
+    s.draw_finish(finish(ds.session, 1));
+    assert_eq!(s.mode(), Mode::Idle);
+
+    let rgba = vec![9u8; 4 * 2 * 4];
+    let mut meta = export(ExportAction::Copy, 4, 2, Some(ds.session));
+    meta.ticket = Some(reserved.seq);
+    let ticket = s.begin_draw_export(meta, rgba.len()).unwrap();
+    let prep = prepare_draw_export(ticket.meta, rgba).unwrap();
+    let res = s.finish_draw_export(&ticket, prep);
+    assert!(res.ok);
+    assert_eq!(w.desk.0.lock().unwrap().images, vec![(4, 2)]);
+    assert!(s.begin_draw_export(meta, 32).is_err(), "한 번 소비한 티켓은 재사용 불가");
+
+    // Save 1건 예약 후 연속 Copy 20회가 들어와도 앞선 Save 예약은 밀리지 않고 정상 소비됨
+    assert_eq!(s.on_hotkey("board"), HotkeyOutcome::Draw);
+    let ds2 = w.notifier.0.lock().unwrap().draws.last().cloned().unwrap();
+    let save_ticket = s.reserve_draw_export(ExportAction::Save, 4, 2, Some(ds2.session)).unwrap();
+    for _ in 0..20 {
+        let _ = s.reserve_draw_export(ExportAction::Copy, 4, 2, Some(ds2.session)).unwrap();
+    }
+    let mut save_meta = export(ExportAction::Save, 4, 2, Some(ds2.session));
+    save_meta.ticket = Some(save_ticket.seq);
+    let resolved_save = s.begin_draw_export(save_meta, 32).unwrap();
+    let prep_save = prepare_draw_export(resolved_save.meta, vec![7u8; 32]).unwrap();
+    assert!(s.finish_draw_export(&resolved_save, prep_save).ok);
 }

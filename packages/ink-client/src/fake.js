@@ -17,6 +17,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
+    'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
     'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.lang': lang, 'general.autostart': true,
     'onboarding.done': false, 'onboarding.step': 0,
@@ -33,6 +34,27 @@ const CAPTURE_ISLAND = {
 const CAPTURE_ACTION = { 'capture.region': 'region', 'capture.window': 'window', 'record.toggle': 'record' };
 const DRAW_ACTION = { draw: 'draw', board: 'board', 'draw.restore': 'restore' };
 const DRAW_TOOLS = { pen: '펜', marker: '형광펜', text: '글자', select: '고르기', eraser: '지우개', pan: '손' };
+const BOARD_SHORT_KO = {
+  'white-dot': '도트 화이트', 'white-frame': '실버 화이트', 'paper-dot': '아이보리 도트', 'paper-grid': '모눈 노트', 'paper-ruled': '줄 노트',
+  'green-chalk': '초록 칠판', 'green-wood': '원목 칠판', 'black-slate': '블랙 슬레이트', 'black-dot': '다크 도트', 'blue-dot': '네이비 도트',
+};
+const BOARD_SHORT_EN = {
+  'white-dot': 'Dot White', 'white-frame': 'Silver White', 'paper-dot': 'Ivory Dot', 'paper-grid': 'Grid Paper', 'paper-ruled': 'Ruled Paper',
+  'green-chalk': 'Green Chalk', 'green-wood': 'Wood Chalk', 'black-slate': 'Black Slate', 'black-dot': 'Dark Dot', 'blue-dot': 'Navy Dot',
+};
+const LIGHT_BOARDS = new Set(['white-dot', 'white-frame', 'paper-dot', 'paper-grid', 'paper-ruled']);
+const normalizeBoardBg = (bg) => {
+  if (bg === 'white') return 'white-dot';
+  if (bg === 'black') return 'black-slate';
+  if (bg === 'frame' || bg in BOARD_SHORT_KO) return bg;
+  return 'white-dot';
+};
+const fallbackBoardPenHex = (code, bg) => {
+  if (LIGHT_BOARDS.has(bg)) {
+    return ({ R: '#E5484D', Y: '#B45309', G: '#15803D', O: '#C2410C', B: '#2563EB', L: '#15803D', W: '#1A1A1A', K: '#1A1A1A' })[code] || '#1A1A1A';
+  }
+  return ({ R: '#FCA5A5', Y: '#FDE047', G: '#6EE7B7', O: '#FB923C', B: '#93C5FD', L: '#86EFAC', W: '#FFFFFF', K: '#FFFFFF' })[code] || '#FFFFFF';
+};
 const RESTORE_TEXT = { same: '이전 판서를 불러왔어요', rescaled: '배율이 바뀌어 크기를 맞췄어요', differentMonitor: '다른 모니터라 불러올 수 없어요', none: '불러올 판서가 없어요' };
 
 /** InkDocument 항목 수(쪽마다 items) — Rust ink_items와 같은 규칙. */
@@ -141,10 +163,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let kept = null;
   /** @type {{session: number, board: boolean, quiet: boolean} | null} */
   let ended = null;
-  /** @type {{color: string, tool: string, widthPx: number, zoom: number, pageIndex: number, pageCount: number, background: string, idleDim?: boolean, avoid?: boolean, suggestion?: string | null}} */
-  let look = { color: 'R', tool: 'pen', widthPx: 4, zoom: 1, pageIndex: 0, pageCount: 1, background: 'frame', idleDim: undefined, avoid: undefined, suggestion: null };
+  /** @type {{color: string, penHex?: string | null, tool: string, widthPx: number, zoom: number, pageIndex: number, pageCount: number, background: string, idleDim?: boolean, avoid?: boolean, suggestion?: string | null}} */
+  let look = { color: 'R', penHex: null, tool: 'pen', widthPx: 4, zoom: 1, pageIndex: 0, pageCount: 1, background: 'frame', idleDim: undefined, avoid: undefined, suggestion: null };
   /** @type {any[]} */
   const drawLog = [];
+  let exportSeq = 0;
+  let latestCopySeq = 0;
+  const reservedExports = new Map();
   let saveSeq = 0;
   /** 실시간 확대 흉내(Alt+2): 배율만 쥐고 1920×1080 가운데를 비춘다 */
   let zoomScale = 0;
@@ -446,8 +471,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       ...(typeof look.avoid === 'boolean' ? { avoid: look.avoid } : {}),
     };
     if (drawSession?.board || look.background !== 'frame') {
+      const bgId = normalizeBoardBg(look.background);
+      const isEn = settings['general.lang'] === 'en';
+      const label = (isEn ? BOARD_SHORT_EN[bgId] : BOARD_SHORT_KO[bgId]) ?? (isEn ? 'Dot White' : '도트 화이트');
       return {
-        ...base, variant: 'board', penColor: look.color, text: `칠판 · ${look.background === 'black' ? '검은색' : '흰색'}`, value: `${look.pageIndex + 1} / ${look.pageCount}`,
+        ...base, variant: 'board', penColor: look.color,
+        ...(look.penHex ? { penHex: look.penHex } : {}),
+        text: isEn ? `Board · ${label}` : `칠판 · ${label}`, value: `${look.pageIndex + 1} / ${look.pageCount}`,
         ...(zoomLinked ? { detail: '우클릭 지우고 이동 · 휠 배율 · Esc 종료' } : {}),
         hints: zoomLinked
           ? [{ key: '우클릭', label: '지우고 이동' }, { key: 'Esc', label: '종료' }, { key: '?', label: '단축키' }]
@@ -455,7 +485,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       };
     }
     if (look.suggestion) {
-      return { ...base, variant: 'draw', text: look.suggestion, penColor: look.color, penWidth: `${Math.round(look.widthPx)}px`, button: { label: '바꾸기', action: 'draw.acceptSuggestion' } };
+      return { ...base, variant: 'draw', text: look.suggestion, penColor: look.color, ...(look.penHex ? { penHex: look.penHex } : {}), penWidth: `${Math.round(look.widthPx)}px`, button: { label: '바꾸기', action: 'draw.acceptSuggestion' } };
     }
     const restoreKey = combos['d-restore'];
     const hint = zoomLinked
@@ -464,7 +494,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         ? `${restoreKey} 이전 판서`
         : undefined;
     return {
-      ...base, variant: 'draw', text: `판서 · ${DRAW_TOOLS[look.tool] ?? '펜'}`, penColor: look.color, penWidth: `${Math.round(look.widthPx)}px`,
+      ...base, variant: 'draw', text: `판서 · ${DRAW_TOOLS[look.tool] ?? '펜'}`, penColor: look.color, ...(look.penHex ? { penHex: look.penHex } : {}), penWidth: `${Math.round(look.widthPx)}px`,
       ...(look.zoom > 1 ? { value: `×${zoomText(look.zoom)}` } : {}),
       ...(hint ? { detail: hint } : {}),
       hints: zoomLinked
@@ -543,8 +573,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       restoreOnOpen: false, hasKept: Boolean(kept), keptCompatible: kept ? 'same' : 'none', cursor: { x: 960, y: 540 },
       zoomLinked: true,
       deferRightClickUp: platform === 'macos' && perms?.accessibility === false,
+      boardTemplate: normalizeBoardBg(settings['board.defaultTemplate'] || 'white-dot'),
+      autoInkColor: Boolean(settings['board.autoInkColor'] ?? true),
+      initialDrawColor: settings['draw.color'] || 'R',
     };
-    look = { color: settings['draw.color'], tool: 'pen', widthPx: settings['draw.width'], zoom: view.s, pageIndex: 0, pageCount: 1, background: 'frame' };
+    look = { color: settings['draw.color'], penHex: null, tool: 'pen', widthPx: settings['draw.width'], zoom: view.s, pageIndex: 0, pageCount: 1, background: 'frame' };
     mode = { mode: 'draw', session: sessionSeq, board: false, zoomLinked: true, monitorId: 0, startedMs: Date.now() };
     emit({ type: 'draw', draw: drawSession });
     changed();
@@ -1168,12 +1201,34 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (status === 'none') island({ kind: 'info', text: RESTORE_TEXT.none });
       return status === 'same' ? { status, kept: { ...kept } } : { status };
     },
-    async drawExport(action, bytes, meta) {
-      if (mode.mode !== 'draw' || (meta?.session != null && meta.session !== mode.session)) return { ok: false, error: 'not drawing' };
-      if (!meta || bytes?.byteLength !== meta.w * meta.h * 4) return { ok: false, error: 'size mismatch' };
-      // 확대 중이어도 늘 모니터 전체(물리 해상도 그대로) — 사용자 결정 2026-11-26
+    async drawExportReserve(action, w, h, session) {
+      if (mode.mode !== 'draw' || (session != null && session !== mode.session)) return { ok: false, error: 'not drawing' };
       const b = drawSession?.monitor?.bounds;
-      if (!b || meta.w !== b.w || meta.h !== b.h) return { ok: false, error: 'not monitor size' };
+      if (!b || w !== b.w || h !== b.h) return { ok: false, error: 'not monitor size' };
+      exportSeq += 1;
+      const ticket = exportSeq;
+      if (action === 'copy') latestCopySeq = ticket;
+      reservedExports.set(ticket, { session: mode.session, action, w, h, seq: ticket });
+      return { ok: true, ticket };
+    },
+    async drawExport(action, bytes, meta) {
+      if (meta?.ticket != null) {
+        const rec = reservedExports.get(meta.ticket);
+        if (!rec) return { ok: false, error: 'stale ticket' };
+        reservedExports.delete(meta.ticket);
+        if (rec.action !== action || rec.w !== meta.w || rec.h !== meta.h) return { ok: false, error: 'ticket mismatch' };
+        if (meta.session != null && meta.session !== rec.session) return { ok: false, error: 'stale session' };
+        if (action === 'copy' && rec.seq < latestCopySeq) return { ok: false, error: 'superseded' };
+        if (bytes?.byteLength !== meta.w * meta.h * 4) return { ok: false, error: 'size mismatch' };
+      } else {
+        if (mode.mode !== 'draw' || (meta?.session != null && meta.session !== mode.session)) return { ok: false, error: 'not drawing' };
+        if (!meta || bytes?.byteLength !== meta.w * meta.h * 4) return { ok: false, error: 'size mismatch' };
+        // 확대 중이어도 늘 모니터 전체(물리 해상도 그대로) — 사용자 결정 2026-11-26
+        const b = drawSession?.monitor?.bounds;
+        if (!b || meta.w !== b.w || meta.h !== b.h) return { ok: false, error: 'not monitor size' };
+        exportSeq += 1;
+        if (action === 'copy') latestCopySeq = exportSeq;
+      }
       drawLog.push({ type: 'export', action, w: meta.w, h: meta.h, bytes: bytes.byteLength });
       if (action === 'copy') {
         island({ kind: 'result', variant: 'result', text: '복사했어요', value: `${meta.w}×${meta.h}`, detail: isMac ? '한글·PPT에 ⌘V' : '한글·PPT에 Ctrl+V' });
@@ -1188,6 +1243,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       const p = patch ?? {};
       if (mode.mode !== 'draw' || (p.session != null && p.session !== mode.session)) return;
       for (const k of ['color', 'tool', 'widthPx', 'zoom', 'pageIndex', 'pageCount', 'background', 'idleDim', 'avoid']) if (p[k] != null) look[k] = p[k];
+      if (typeof p.penHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(p.penHex)) look.penHex = p.penHex.toUpperCase();
+      else if (p.background != null || p.color != null) look.penHex = look.background === 'frame' ? null : fallbackBoardPenHex(look.color, normalizeBoardBg(look.background));
       look.suggestion = p.suggestion || null;
       island(drawIslandEvent());
       if (p.notice) island({ kind: 'info', text: p.notice, ...(p.noticeAction === 'undo' ? { button: { label: '되돌리기', action: 'draw.undo' } } : {}) });
@@ -1397,6 +1454,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         endZoom();
         if (!settings['draw.keep']) kept = null;
         const board = kind === 'board' || (kind === 'restore' && Boolean(kept?.board));
+        const boardTpl = normalizeBoardBg(settings['board.defaultTemplate'] || 'white-dot');
+        const autoInk = Boolean(settings['board.autoInkColor'] ?? true);
+        const initColor = settings['draw.color'] || 'R';
         sessionSeq += 1;
         const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
         drawSession = {
@@ -1404,8 +1464,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           monitor: { id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, ...(board || !drawFrameUrl ? {} : { frameUrl: drawFrameUrl }) },
           layoutFingerprint: '0,0,1920,1080@100', initialView: view ?? { s: 1, tx: 0, ty: 0 },
           restoreOnOpen: kind === 'restore', hasKept: Boolean(kept), keptCompatible: kept ? 'same' : 'none', cursor: { x: 760, y: 420 },
+          boardTemplate: boardTpl,
+          autoInkColor: autoInk,
+          initialDrawColor: initColor,
         };
-        look = { color: settings['draw.color'], tool: 'pen', widthPx: settings['draw.width'], zoom: view?.s ?? 1, pageIndex: 0, pageCount: 1, background: board ? 'white' : 'frame' };
+        const boardColor = board && autoInk ? (LIGHT_BOARDS.has(boardTpl) ? 'K' : 'W') : initColor;
+        look = {
+          color: boardColor,
+          penHex: board ? fallbackBoardPenHex(boardColor, boardTpl) : null,
+          tool: 'pen',
+          widthPx: settings['draw.width'],
+          zoom: view?.s ?? 1,
+          pageIndex: 0,
+          pageCount: 1,
+          background: board ? boardTpl : 'frame',
+        };
         mode = { mode: 'draw', session: sessionSeq, board, monitorId: 0, startedMs: Date.now() };
         // 세션 먼저, 상태 나중(Rust와 같은 순서)
         emit({ type: 'draw', draw: drawSession });

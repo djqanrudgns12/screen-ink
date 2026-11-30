@@ -50,6 +50,7 @@ export const SLOT_I18N_KEYS = {
   'd-color-black': 'shortcuts.slot.dColorBlack',
   'd-white': 'shortcuts.slot.dWhite',
   'd-black': 'shortcuts.slot.dBlack',
+  'd-board-picker': 'shortcuts.slot.dBoardPicker',
   'd-style': 'shortcuts.slot.dStyle',
   'd-toolbar': 'shortcuts.slot.dToolbar',
   'd-undo': 'shortcuts.slot.dUndo',

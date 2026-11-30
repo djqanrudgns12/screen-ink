@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "draw_finish",
     "draw_restore",
     "draw_export",
+    "draw_export_reserve",
     "draw_island",
     "draw_pen_metrics",
     "zoom_input",

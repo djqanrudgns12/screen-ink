@@ -16,6 +16,7 @@ import {
   formatDrawTooltip,
   isNearRect,
   panelToolIdForDraw,
+  placeBoardPickerPanel,
   placeDrawColorPanel,
   resolveBoardToggleAction,
   resolveDrawToolbarVisibility,
@@ -61,29 +62,44 @@ test('패널 크기 ↔ 엔진 굵기 변환과 판서 설정 1~30 범위 제한
 
 test('칠판 ↔ 화면 전환 동작 계산', () => {
   assert.deepEqual(resolveBoardToggleAction({ mode: 'draw', background: 'frame' }), {
-    nextBackground: 'white',
+    nextBackground: 'white-dot',
     labelKey: 'draw.action.toBoard',
     icon: 'board',
     slot: 'd-white',
   });
-  assert.deepEqual(resolveBoardToggleAction({ mode: 'draw', background: 'white' }), {
+  assert.deepEqual(resolveBoardToggleAction({ mode: 'draw', background: 'white-dot' }), {
     nextBackground: 'frame',
     labelKey: 'draw.action.toScreen',
     icon: 'monitor',
     slot: 'd-white',
   });
-  assert.deepEqual(resolveBoardToggleAction({ mode: 'board', background: 'white' }), {
-    nextBackground: 'black',
+  assert.deepEqual(resolveBoardToggleAction({ mode: 'draw', background: 'green-chalk' }), {
+    nextBackground: 'frame',
+    labelKey: 'draw.action.toScreen',
+    icon: 'monitor',
+    slot: 'd-black',
+  });
+  assert.deepEqual(resolveBoardToggleAction({ mode: 'board', background: 'paper-dot' }), {
+    nextBackground: 'black-slate',
     labelKey: 'draw.action.toBlackboard',
     icon: 'dark',
     slot: 'd-black',
   });
-  assert.deepEqual(resolveBoardToggleAction({ mode: 'board', background: 'black' }), {
-    nextBackground: 'white',
+  assert.deepEqual(resolveBoardToggleAction({ mode: 'board', background: 'black-slate' }), {
+    nextBackground: 'white-dot',
     labelKey: 'draw.action.toWhiteboard',
     icon: 'board',
     slot: 'd-white',
   });
+});
+
+test('배경 피커(d-board-picker) 동적 말풍선 단축키 표기', () => {
+  assert.equal(formatDrawTooltip({ label: '배경 템플릿', slot: 'd-board-picker' }, {}, 'windows'), '배경 템플릿 · Shift B');
+  assert.equal(formatDrawTooltip({ label: '배경 템플릿', slot: 'd-board-picker' }, {}, 'macos'), '배경 템플릿 · ⇧B');
+  assert.equal(
+    formatDrawTooltip({ label: '배경 템플릿', slot: 'd-board-picker' }, { 'd-board-picker': 'Ctrl+B' }, 'windows'),
+    '배경 템플릿 · Ctrl B',
+  );
 });
 
 test('말풍선 문구는 OS별 키 표기와 도형 드래그 힌트를 함께 따른다', () => {
@@ -202,6 +218,42 @@ test('칠판 쪽·배경·색·굵기 섬 패치를 정규화해 만든다', () 
       avoid: false,
     },
   );
-  const custom = buildDrawIslandPatch(9, { color: '#123456', tool: 'marker', widthPx: 8, background: 'white', pageIndex: 0, pageCount: 1 });
+  const custom = buildDrawIslandPatch(9, { color: '#123456', penHex: '#FF9F0A', tool: 'marker', widthPx: 8, background: 'white-dot', pageIndex: 0, pageCount: 1 });
   assert.equal('color' in custom, false, '기본 8색 밖 HEX는 섬 패치에서 생략');
+  assert.equal(custom.penHex, '#FF9F0A', 'penHex는 전달 시 섬 패치에 포함');
+});
+
+test('칠판 배경 피커 팝오버 배치 (일반·툴바 숨김·소형 뷰포트)', () => {
+  const normal = placeBoardPickerPanel(
+    { left: 320, top: 720, width: 560, height: 42 },
+    { w: 468, h: 360 },
+    { w: 1280, h: 800 },
+    440,
+  );
+  assert.equal(normal.side, 'above');
+  assert.ok(normal.x >= 8 && normal.x + 468 <= 1280 - 8);
+  assert.ok(normal.y >= 8);
+
+  const hiddenBar = placeBoardPickerPanel(
+    null,
+    { w: 468, h: 360 },
+    { w: 1280, h: 800 },
+    null,
+    { toolbarHidden: true },
+  );
+  assert.equal(hiddenBar.side, 'above');
+  assert.equal(hiddenBar.x, Math.round((1280 - 468) / 2));
+  assert.equal(hiddenBar.y, 800 - 360 - 24);
+  assert.equal(hiddenBar.arrowX, 234);
+
+  const smallVp = placeBoardPickerPanel(
+    { left: 20, top: 380, width: 520, height: 42 },
+    { w: 468, h: 520 },
+    { w: 560, h: 440 },
+    260,
+    { toolbarHidden: true },
+  );
+  assert.ok(smallVp.x >= 8 && smallVp.y >= 8);
+  assert.ok(smallVp.x <= 560 - 8);
+  assert.ok(smallVp.y <= 440 - 8);
 });

@@ -126,6 +126,11 @@
   "meta.preview.updateReady": "Verified",
   "meta.preview.updateVerifying": "Verifying",
 
+  "meta.setting.board.autoInkColor": "Auto-pick readable ink color",
+  "meta.setting.board.defaultTemplate": "Default board",
+  "meta.setting.board.lastDarkTemplate": "Last dark board",
+  "meta.setting.board.lastLightTemplate": "Last light board",
+  "meta.setting.board.recentTemplates": "Recent boards",
   "meta.setting.capture.cursor": "Include mouse cursor",
   "meta.setting.capture.element": "Detect inner elements",
   "meta.setting.capture.excluded": "Excluded apps",

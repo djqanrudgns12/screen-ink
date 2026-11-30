@@ -45,10 +45,21 @@ import {
 
 import { INK_COLORS, INK_COLOR_CODES } from '../models/palette.js';
 import { translate } from '../i18n/core.js';
+import {
+  DEFAULT_BOARD_ID,
+  DEFAULT_DARK_BOARD_ID,
+  DEFAULT_LIGHT_BOARD_ID,
+  cycleBoardByTone,
+  isBoardBackground,
+  isKnownBackground,
+  isLightBoard,
+  normalizeBackgroundId,
+} from './boardTemplates.js';
+import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
 
 /**
  * @typedef {'R' | 'Y' | 'G' | 'O' | 'B' | 'L' | 'W' | 'K' | 'NV' | 'PU' | 'PK' | 'TL' | 'BR' | 'GR' | 'LY' | 'SB' | (string & {})} InkColor
- * @typedef {'frame' | 'white' | 'black'} InkBackground
+ * @typedef {import('./boardTemplates.js').InkBackground} InkBackground
  * @typedef {'pen' | 'marker' | 'text' | 'select' | 'eraser' | 'pan'} InkTool
  * @typedef {'draw' | 'board' | 'capture'} InkMode
  * @typedef {{ x: number, y: number, w: number, h: number }} Rect
@@ -145,7 +156,9 @@ import { translate } from '../i18n/core.js';
  *   | { type: 'centerCursor' }
  *   | { type: 'notice', text: string, action?: 'undo' }
  *   | { type: 'suggest', text: string, shape: 'line' | 'circle' | 'ellipse' | 'rect' | 'arrow' }
- *   | { type: 'suggestEnd', accepted: boolean }} InkEffect
+ *   | { type: 'suggestEnd', accepted: boolean }
+ *   | { type: 'toggleBoardPicker' }
+ *   | { type: 'boardChanged', templateId: import('./boardTemplates.js').BoardTemplateId }} InkEffect
  *   suggest = 0.5초 멈춤 도형 제안(draw.shapeApply 'suggest') — 섬에 "원으로 바꿀까요? · Enter", 섬 클릭 = acceptSuggestion()
  *   suggestEnd = 제안이 끝남(수락 또는 버림) — 섬 제안을 걷는다
  *
@@ -250,6 +263,7 @@ const NO_REPEAT = new Set([
   'd-clear',
   'd-white',
   'd-black',
+  'd-board-picker',
   'd-copy',
   'd-save',
   'd-restore',
@@ -270,7 +284,9 @@ export function createInkDocument(opts = {}) {
   const mode = opts.mode ?? 'draw';
   const docSize = { ...(opts.docSize ?? { w: 1920, h: 1080 }) };
   const scale = opts.scale ?? 1;
-  const background = opts.background ?? (mode === 'board' ? 'white' : 'frame');
+  const defaultBg = mode === 'board' ? DEFAULT_BOARD_ID : 'frame';
+  const background = normalizeBackgroundId(opts.background ?? defaultBg, DEFAULT_BOARD_ID);
+  const resolvedRootBg = mode === 'board' && background === 'frame' ? DEFAULT_BOARD_ID : background;
   return {
     schemaVersion: INK_SCHEMA_VERSION,
     id: opts.id ?? `${mode}-0`,
@@ -281,8 +297,14 @@ export function createInkDocument(opts = {}) {
     physSize: { ...(opts.physSize ?? { w: Math.round(docSize.w * scale), h: Math.round(docSize.h * scale) }) },
     scale,
     frameId: opts.frameId ?? null,
-    background,
-    pages: opts.pages ? opts.pages.map((p) => ({ ...p, items: p.items.slice() })) : [{ id: 'page-1', background, items: [] }],
+    background: resolvedRootBg,
+    pages: opts.pages
+      ? opts.pages.map((p) => ({
+          ...p,
+          background: normalizeBackgroundId(p.background, DEFAULT_BOARD_ID),
+          items: p.items.slice(),
+        }))
+      : [{ id: 'page-1', background: resolvedRootBg, items: [] }],
     activePage: opts.activePage ?? 0,
     view: { ...(opts.view ?? IDENTITY_VIEW) },
   };
@@ -290,10 +312,13 @@ export function createInkDocument(opts = {}) {
 
 /**
  * DrawSession(Rust `screen-ink://draw`)에서 문서 만들기 옵션.
- * @param {{ session: number, board?: boolean, monitor: { id: number, bounds: Rect, scale: number }, layoutFingerprint?: string }} session
+ * @param {{ session: number, board?: boolean, boardTemplate?: string, monitor: { id: number, bounds: Rect, scale: number }, layoutFingerprint?: string }} session
+ * @param {Record<string, any>} [settings]
  */
-export function documentOptionsFromSession(session) {
+export function documentOptionsFromSession(session, settings = {}) {
   const mode = session.board ? 'board' : 'draw';
+  const tpl = normalizeBackgroundId(session.boardTemplate ?? settings?.['board.defaultTemplate'] ?? DEFAULT_BOARD_ID, DEFAULT_BOARD_ID);
+  const boardBg = tpl === 'frame' ? DEFAULT_BOARD_ID : tpl;
   return {
     id: `${mode}-${session.session}`,
     mode: /** @type {InkMode} */ (mode),
@@ -303,6 +328,7 @@ export function documentOptionsFromSession(session) {
     physSize: { w: session.monitor.bounds.w, h: session.monitor.bounds.h },
     scale: session.monitor.scale,
     frameId: session.board ? null : session.session,
+    ...(session.board ? { background: boardBg } : {}),
   };
 }
 
@@ -606,6 +632,20 @@ export class InkEngine {
     this.shapeTool = null;
     /** @type {InkColor} */
     this.color = 'R';
+    /** @type {InkColor} */
+    this.userPenColor = 'R';
+    /** @type {InkColor} */
+    this.userMarkerColor = 'Y';
+    /** @type {InkColor | null} */
+    this.boardUserPenColor = null;
+    /** @type {InkColor | null} */
+    this.boardUserMarkerColor = null;
+    /** @type {InkColor | null} */
+    this.preBoardPenColor = null;
+    /** @type {InkColor | null} */
+    this.preBoardMarkerColor = null;
+    /** 사용자가 직접 색을 바꾼 적이 있는지(늦은 getState 덮어쓰기 방지). */
+    this.hasUserColorInput = false;
     this.widthPx = 4;
     /** @type {'ko' | 'en'} */
     this.lang = 'ko';
@@ -618,6 +658,9 @@ export class InkEngine {
       esc: /** @type {'step' | 'exit'} */ ('step'),
       rightClickPan: true,
       zoomLinked: Boolean(opts.zoomLinked),
+      autoInkColor: opts.autoInkColor !== undefined ? Boolean(opts.autoInkColor) : true,
+      lastLightTemplate: DEFAULT_LIGHT_BOARD_ID,
+      lastDarkTemplate: DEFAULT_DARK_BOARD_ID,
     };
     this.setSettings(opts.settings ?? {}, { initial: true });
     /** @type {Map<string, string>} */
@@ -649,6 +692,10 @@ export class InkEngine {
     this.outbox = [];
     /** 화면이 다시 그릴 곳을 알 수 있게 바뀔 때마다 올린다. */
     this.revs = { doc: 0, view: 0, active: 0, hidden: 0 };
+    if (typeof opts.initialDrawColor === 'string' && opts.initialDrawColor) {
+      this.userPenColor = opts.initialDrawColor;
+    }
+    this.syncActiveInkColor('frame');
     /** @type {{ kind: 'append', page: number, item: Item } | { kind: 'full' }} */
     this.lastChange = { kind: 'full' };
     this.zoomWheelAcc = 0;
@@ -688,9 +735,30 @@ export class InkEngine {
     if (typeof s['draw.startZoom'] === 'number') this.config.startZoom = s['draw.startZoom'];
     if (s['draw.esc'] === 'step' || s['draw.esc'] === 'exit') this.config.esc = s['draw.esc'];
     if (typeof s['draw.rightClickPan'] === 'boolean') this.config.rightClickPan = s['draw.rightClickPan'];
+    if (typeof s['board.autoInkColor'] === 'boolean') this.config.autoInkColor = s['board.autoInkColor'];
+    if (typeof s['board.lastLightTemplate'] === 'string' && isKnownBackground(s['board.lastLightTemplate'])) {
+      const id = normalizeBackgroundId(s['board.lastLightTemplate'], DEFAULT_LIGHT_BOARD_ID);
+      if (isLightBoard(id)) this.config.lastLightTemplate = /** @type {import('./boardTemplates.js').BoardTemplateId} */ (id);
+    }
+    if (typeof s['board.lastDarkTemplate'] === 'string' && isKnownBackground(s['board.lastDarkTemplate'])) {
+      const id = normalizeBackgroundId(s['board.lastDarkTemplate'], DEFAULT_DARK_BOARD_ID);
+      if (id !== 'frame' && !isLightBoard(id)) this.config.lastDarkTemplate = /** @type {import('./boardTemplates.js').BoardTemplateId} */ (id);
+    }
     if (opts.initial) {
-      if (INK_COLOR_CODES.includes(s['draw.color'])) this.color = s['draw.color'];
+      if (!this.hasUserColorInput && INK_COLOR_CODES.includes(s['draw.color'])) {
+        this.userPenColor = s['draw.color'];
+        if (this.background === 'frame') {
+          this.color = s['draw.color'];
+        }
+      }
       if (typeof s['draw.width'] === 'number') this.widthPx = clamp(Math.round(s['draw.width']), MIN_WIDTH_PX, DRAW_SETTING_MAX_PX);
+      if (this.revs && this.background !== 'frame' && !this.hasUserColorInput) {
+        this.syncActiveInkColor(this.background);
+        if (this.listeners?.size) this.notify();
+      }
+    } else if (typeof s['board.autoInkColor'] === 'boolean' && this.background !== 'frame') {
+      this.syncActiveInkColor(this.background);
+      if (this.listeners?.size) this.notify();
     }
     if (!opts.initial && langChanged && this.listeners?.size) this.notify();
   }
@@ -762,6 +830,10 @@ export class InkEngine {
   get islandPatch() {
     return {
       color: this.color,
+      penHex: resolveBoardInkColor(this.color, this.background, {
+        tool: this.tool === 'marker' ? 'marker' : 'pen',
+        minimalSafeOnly: !this.config.autoInkColor,
+      }),
       tool: this.tool,
       widthPx: this.widthPx,
       zoom: this.view.s,
@@ -956,9 +1028,10 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
     if (!cmd) return false;
+    const prevBg = this.background;
     this.doc = invertCommand(this.doc, cmd);
     this.redoStack.push(cmd);
-    this.afterHistory(cmd);
+    this.afterHistory(cmd, prevBg);
     return true;
   }
 
@@ -966,20 +1039,25 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.redoStack.pop();
     if (!cmd) return false;
+    const prevBg = this.background;
     this.doc = applyCommand(this.doc, cmd);
     this.undoStack.push(cmd);
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
-    this.afterHistory(cmd);
+    this.afterHistory(cmd, prevBg);
     return true;
   }
 
-  /** @param {InkCommand} cmd */
-  afterHistory(cmd) {
+  /**
+   * @param {InkCommand} cmd
+   * @param {InkBackground} [prevBg]
+   */
+  afterHistory(cmd, prevBg = this.background) {
     if (cmd.type !== 'addPage' && cmd.type !== 'replaceDoc' && cmd.page !== this.doc.activePage && cmd.page < this.doc.pages.length) {
       this.doc = { ...this.doc, activePage: cmd.page };
     }
     const ids = new Set(this.items.map((i) => i.id));
     this.selection = this.selection.filter((id) => ids.has(id));
+    this.syncActiveInkColor(prevBg);
     this.markDoc({ kind: 'full' });
   }
 
@@ -1129,7 +1207,11 @@ export class InkEngine {
       this.prevTool = tool;
     }
     this.tool = tool;
-    this.revs.active++;
+    if (tool === 'pen' || tool === 'marker' || tool === 'text') {
+      this.syncActiveInkColor(this.background);
+    } else {
+      this.revs.active++;
+    }
   }
 
   /**
@@ -1164,8 +1246,53 @@ export class InkEngine {
     return true;
   }
 
+  /**
+   * 배경·도구 전환 시 사용자 원래 색을 오염시키지 않고 활성 잉크 색(`this.color`)을 동기화한다.
+   * - 자동 전환 중 절대 `this.setColor()`를 호출하지 않으며 `editing.color` 원본도 건드리지 않는다.
+   * @param {InkBackground} [prevBg]
+   */
+  syncActiveInkColor(prevBg = this.background) {
+    const bg = this.background;
+    if (prevBg === 'frame' && bg !== 'frame') {
+      if (this.preBoardPenColor == null) this.preBoardPenColor = this.userPenColor;
+      if (this.preBoardMarkerColor == null) this.preBoardMarkerColor = this.userMarkerColor;
+      this.boardUserPenColor = null;
+      this.boardUserMarkerColor = null;
+    } else if (prevBg !== 'frame' && bg === 'frame') {
+      if (this.preBoardPenColor != null) this.userPenColor = this.preBoardPenColor;
+      if (this.preBoardMarkerColor != null) this.userMarkerColor = this.preBoardMarkerColor;
+      this.preBoardPenColor = null;
+      this.preBoardMarkerColor = null;
+      this.boardUserPenColor = null;
+      this.boardUserMarkerColor = null;
+    }
+
+    if (bg === 'frame') {
+      this.color = this.tool === 'marker' ? this.userMarkerColor : this.userPenColor;
+    } else {
+      const picked = pickSmartInkColor({
+        background: bg,
+        tool: this.tool,
+        userPenColor: this.config.autoInkColor ? this.boardUserPenColor : (this.boardUserPenColor ?? this.userPenColor),
+        userMarkerColor: this.config.autoInkColor ? this.boardUserMarkerColor : (this.boardUserMarkerColor ?? this.userMarkerColor),
+        drawColor: this.userPenColor,
+        autoInkColor: this.config.autoInkColor,
+      });
+      this.color = picked.color;
+    }
+    this.revs.active++;
+  }
+
   /** @param {InkColor} color */
   setColor(color) {
+    this.hasUserColorInput = true;
+    if (this.background === 'frame') {
+      if (this.tool === 'marker') this.userMarkerColor = color;
+      else this.userPenColor = color;
+    } else {
+      if (this.tool === 'marker') this.boardUserMarkerColor = color;
+      else this.boardUserPenColor = color;
+    }
     this.color = color;
     if (this.editing) this.editing = { ...this.editing, color };
     if (this.selection.length) this.setAttrSelected((it) => (it.kind !== 'mosaic' && it.color !== color ? { color } : null));
@@ -1173,36 +1300,63 @@ export class InkEngine {
   }
 
   /**
-   * 바탕 직접 전환('frame' · 'white' · 'black', 도구 막대 칠판 ↔ 화면 전환).
-   * @param {InkBackground} target
+   * 바탕 전환 공통 내부 처리 — Undo 스택엔 `setBg` 1건만 쌓고 색 상태 기계를 동기화한다.
+   * @param {InkBackground} next
+   * @param {boolean} notify
    */
-  setBackground(target) {
-    if (target !== 'frame' && target !== 'white' && target !== 'black') return false;
-    if (this.doc.mode === 'board' && target === 'frame') return false;
+  _applyBackground(next, notify) {
+    if (this.doc.mode === 'board' && next === 'frame') return false;
     const cur = this.background;
-    if (target === cur) return false;
-    this.push({ type: 'setBg', page: this.doc.activePage, before: cur, after: target });
-    this.notify();
+    if (next === cur) return false;
+    if (next !== 'frame') {
+      if (isLightBoard(next)) this.config.lastLightTemplate = /** @type {import('./boardTemplates.js').BoardTemplateId} */ (next);
+      else this.config.lastDarkTemplate = /** @type {import('./boardTemplates.js').BoardTemplateId} */ (next);
+    }
+    this.push({ type: 'setBg', page: this.doc.activePage, before: cur, after: next });
+    this.syncActiveInkColor(cur);
+    if (next !== 'frame') {
+      this.outbox.push({ type: 'boardChanged', templateId: /** @type {import('./boardTemplates.js').BoardTemplateId} */ (next) });
+    }
+    if (notify) this.notify();
     return true;
   }
 
   /**
-   * W/K: 판서 중엔 흰·검은 칠판 ↔ 원래 화면 토글, 칠판(Alt+3)에선 흰 ↔ 검은.
-   * @param {'white' | 'black'} target
+   * 바탕 직접 전환('frame' · 10종 템플릿 · 레거시 'white'/'black').
+   * @param {InkBackground | string} target
+   */
+  setBackground(target) {
+    if (!isKnownBackground(target)) return false;
+    const next = normalizeBackgroundId(target);
+    return this._applyBackground(next, true);
+  }
+
+  /**
+   * W/K: 판서 중엔 밝은/어두운 칠판 ↔ 원래 화면 토글, 칠판(Alt+3)에선 같은 톤 5종 순환 또는 반대 톤 전환.
+   * @param {'white' | 'black' | 'light' | 'dark'} target
    */
   toggleBackground(target) {
+    const tone = target === 'black' || target === 'dark' ? 'dark' : 'light';
     const cur = this.background;
     /** @type {InkBackground} */
     let next;
-    if (this.doc.mode === 'board') next = target;
-    else next = cur === target ? this.doc.background : target;
-    if (next === cur) return false;
-    this.push({ type: 'setBg', page: this.doc.activePage, before: cur, after: next });
-    return true;
+    if (this.doc.mode === 'board') {
+      const sameTone = cur !== 'frame' && (tone === 'light') === isLightBoard(cur);
+      next = sameTone
+        ? cycleBoardByTone(cur, tone).id
+        : tone === 'light'
+          ? this.config.lastLightTemplate
+          : this.config.lastDarkTemplate;
+    } else {
+      const onTargetTone = isBoardBackground(cur) && (tone === 'light') === isLightBoard(cur);
+      next = onTargetTone ? 'frame' : tone === 'light' ? this.config.lastLightTemplate : this.config.lastDarkTemplate;
+    }
+    return this._applyBackground(next, false);
   }
 
-  /** 칠판 새 장(R-BOARD-2 · #18). */
+  /** 칠판 새 장(R-BOARD-2 · #18) — 현재 페이지 템플릿을 물려받는다. */
   addPage() {
+    const prevBg = this.background;
     if (this.editing) this.commitText();
     this.pageSeq += 1;
     const index = this.doc.activePage + 1;
@@ -1213,11 +1367,13 @@ export class InkEngine {
       this.revs.hidden++;
     }
     this.push({ type: 'addPage', index, page });
+    this.syncActiveInkColor(prevBg);
   }
 
   /** @param {number} index */
   gotoPage(index) {
     if (index < 0 || index >= this.doc.pages.length || index === this.doc.activePage) return false;
+    const prevBg = this.background;
     if (this.editing) this.commitText();
     this.dropSuggestion();
     this.doc = { ...this.doc, activePage: index };
@@ -1226,6 +1382,7 @@ export class InkEngine {
       this.hidden = new Set();
       this.revs.hidden++;
     }
+    this.syncActiveInkColor(prevBg);
     this.markDoc({ kind: 'full' });
     return true;
   }
@@ -2101,6 +2258,8 @@ export class InkEngine {
       case 'd-black':
         this.toggleBackground('black');
         return [];
+      case 'd-board-picker':
+        return [{ type: 'toggleBoardPicker' }];
       case 'd-undo':
         if (this.gesture) this.cancelGesture();
         else this.undo();
@@ -2184,6 +2343,7 @@ export class InkEngine {
    * @param {InkDocument} doc
    */
   loadDocument(doc) {
+    const prevBg = this.background;
     this.dropSuggestion();
     this.doc = createInkDocument(doc);
     this.undoStack = [];
@@ -2196,7 +2356,7 @@ export class InkEngine {
     this.view = clampView(this.view, this.viewport, this.doc.docSize);
     this.revs.view++;
     this.revs.hidden++;
-    this.revs.active++;
+    this.syncActiveInkColor(prevBg);
     this.markDoc({ kind: 'full' });
     this.notify();
   }
@@ -2211,11 +2371,20 @@ export class InkEngine {
     if (status === 'differentMonitor') return [{ type: 'notice', text: this.noticeOf('differentMonitor') }];
     const src = kept && 'document' in kept ? kept.document : /** @type {InkDocument | null | undefined} */ (kept);
     if (status === 'none' || !src || !Array.isArray(src.pages)) return [];
+    const prevBg = this.background;
     let pages = createInkDocument(src).pages;
     if (status === 'rescaled' && src.docSize?.w > 0) {
       const k = this.doc.docSize.w / src.docSize.w;
       pages = rescaleDocument(createInkDocument(src), k).pages;
     }
+    const boardDefaultBg = this.doc.background === 'frame' ? DEFAULT_BOARD_ID : this.doc.background;
+    pages = pages.map((p) => {
+      const norm = normalizeBackgroundId(p.background, DEFAULT_BOARD_ID);
+      return {
+        ...p,
+        background: this.doc.mode === 'board' && norm === 'frame' ? boardDefaultBg : norm,
+      };
+    });
     // 실행 취소할 수 있는 명령 하나로(그 전 기록은 그대로) — Ctrl+Z 1번 = 복원 전 그리기
     if (this.editing) this.commitText();
     this.cancelGesture();
@@ -2230,7 +2399,7 @@ export class InkEngine {
       after: { pages, activePage: clamp(src.activePage ?? 0, 0, pages.length - 1) },
     });
     this.syncIdCounters();
-    this.revs.active++;
+    this.syncActiveInkColor(prevBg);
     this.notify();
     return [...this.takeEffects(), { type: 'notice', text: this.noticeOf(status === 'rescaled' ? 'rescaled' : 'restored') }];
   }

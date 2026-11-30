@@ -33,6 +33,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-draw-finish`
 - `allow-draw-restore`
 - `allow-draw-export`
+- `allow-draw-export-reserve`
 - `allow-draw-island`
 - `allow-draw-pen-metrics`
 - `allow-zoom-input`
@@ -228,6 +229,32 @@ Enables the draw_export command without any pre-configured scope.
 <td>
 
 Denies the draw_export command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-draw-export-reserve`
+
+</td>
+<td>
+
+Enables the draw_export_reserve command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-draw-export-reserve`
+
+</td>
+<td>
+
+Denies the draw_export_reserve command without any pre-configured scope.
 
 </td>
 </tr>

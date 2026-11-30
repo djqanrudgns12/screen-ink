@@ -5,6 +5,7 @@
   import Island from '../lib/components/Island.svelte';
   import MiniMap from '../lib/components/MiniMap.svelte';
   import { locale, setLang, setOs, syncLang, t } from '../lib/i18n/index.svelte.js';
+  import { getBoardTemplate } from '../lib/ink/boardTemplates.js';
   import { InkEngine } from '../lib/ink/inkEngine.js';
   import { renderDocument } from '../lib/ink/canvasRender.js';
   import {
@@ -218,7 +219,7 @@
   }
 
   function toggleBoardBackground() {
-    const next = patch.background === 'frame' ? 'white' : patch.background === 'white' ? 'black' : 'frame';
+    const next = patch.background === 'frame' ? 'white-dot' : patch.background === 'white-dot' ? 'black-slate' : 'frame';
     engine.setBackground(next);
   }
 
@@ -300,13 +301,10 @@
     }),
   );
   let islandAvoid = $derived(cursorAvoid && !suggestion && !forcePalette && !paletteTransient);
-  let currentBgName = $derived(
-    patch.background === 'white'
-      ? t('page.draw.boardWhite')
-      : patch.background === 'black'
-        ? t('page.draw.boardBlack')
-        : t('meta.preview.drawBgScreen'),
-  );
+  let currentBgName = $derived.by(() => {
+    const tpl = getBoardTemplate(patch.background);
+    return tpl ? t(tpl.shortLabelI18nKey) : t('meta.preview.drawBgScreen');
+  });
 </script>
 
 <svelte:window onkeydown={resetIdle} />
@@ -332,6 +330,7 @@
       <Island
         variant={isBoardView ? 'board' : 'draw'}
         penColor={patch.color}
+        penHex={patch.penHex || ''}
         penWidth={isBoardView ? '' : `${patch.widthPx}px`}
         text={suggestion ? suggestion : isBoardView ? boardText.text : t('island.draw.title', { tool: toolLabel(patch.tool) })}
         value={suggestion ? '' : isBoardView ? boardText.value : zoomValue}

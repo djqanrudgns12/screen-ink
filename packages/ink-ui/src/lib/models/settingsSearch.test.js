@@ -108,3 +108,17 @@ test('업데이트·도형 방식·바뀐 설정 줄 이름을 찾고 숨은 ann
   const toastEn = searchSettings('toast', { lang: 'en', translate: (k) => TR_EN[k] });
   assert.equal(toastEn[0]?.id, 'capture.toastDuration');
 });
+
+test('칠판 기본 템플릿과 자동 잉크 색 전환 설정 검색', () => {
+  for (const query of ['화이트보드', '초록 칠판', '블루프린트']) {
+    const res = searchSettings(query, { lang: 'ko', translate: (k) => TR_KO[k] });
+    assert.ok(res.some((r) => r.id === 'board.defaultTemplate' && r.tab === 'draw'), `"${query}" 검색 결과에 board.defaultTemplate 포함`);
+  }
+  const chEn = searchSettings('chalkboard', { lang: 'en', translate: (k) => TR_EN[k] });
+  assert.ok(chEn.some((r) => r.id === 'board.defaultTemplate' && r.tab === 'draw'));
+
+  const autoKo = searchSettings('자동 펜', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(autoKo.some((r) => r.id === 'board.autoInkColor' && r.tab === 'draw'));
+  const autoEn = searchSettings('auto ink', { lang: 'en', translate: (k) => TR_EN[k] });
+  assert.ok(autoEn.some((r) => r.id === 'board.autoInkColor' && r.tab === 'draw'));
+});

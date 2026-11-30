@@ -3,6 +3,7 @@
 
 import { INK_COLORS, MARKER_OPACITY } from '../ink/inkEngine.js';
 import { BOARD_COLORS, resolveInkColor } from '../ink/canvasRender.js';
+import { BOARD_TEMPLATES, getBoardTemplate, isLightBoard, normalizeBoardTemplateId } from '../ink/boardTemplates.js';
 import { clamp, visibleDocFraction } from '../ink/coords.js';
 import { translate } from '../i18n/core.js';
 
@@ -274,8 +275,13 @@ export function formatBoardIslandMeta({ text = '', detail = '', value = '' } = {
  * 칠판 배경·쪽 번호로 표준 섬 문구("칠판 · 흰색" + "1 / 1")를 만든다.
  * @param {{ background?: 'frame' | 'white' | 'black', pageIndex?: number, pageCount?: number, lang?: string }} opts
  */
-export function formatBoardIslandText({ background = 'white', pageIndex = 0, pageCount = 1, lang = 'ko' } = {}) {
-  const bgLabel = translate(lang, background === 'black' ? 'island.draw.board.black' : 'island.draw.board.white');
+export function formatBoardIslandText({ background = 'white-dot', pageIndex = 0, pageCount = 1, lang = 'ko' } = {}) {
+  const tpl = getBoardTemplate(background) ?? getBoardTemplate('white-dot');
+  const translated = tpl ? translate(lang, tpl.shortLabelI18nKey) : '';
+  const bgLabel =
+    translated && tpl && translated !== tpl.shortLabelI18nKey
+      ? translated
+      : translate(lang, tpl?.tone === 'dark' ? 'island.draw.board.black' : 'island.draw.board.white');
   const total = Math.max(1, Math.floor(Number(pageCount) || 1));
   const current = clamp(Math.floor(Number(pageIndex) || 0) + 1, 1, total);
   const text = translate(lang, 'island.draw.boardTitle', { bg: bgLabel });
@@ -309,7 +315,7 @@ export function computeCursorRing({
       kind: 'eraser',
       diameter: d,
       dot: 0,
-      color: background === 'white' ? '#1A1A1A' : '#FFFFFF',
+      color: isLightBoard(background) ? '#1A1A1A' : '#FFFFFF',
       dotOpacity: 0,
       dashed: true,
     };
@@ -320,7 +326,7 @@ export function computeCursorRing({
       kind: 'pen',
       diameter: Math.max(18, dot + 12),
       dot,
-      color: resolveInkColor(color, background),
+      color: resolveInkColor(color, background, { tool: 'pen' }),
       dotOpacity: 1,
       dashed: false,
     };
@@ -331,7 +337,7 @@ export function computeCursorRing({
       kind: 'marker',
       diameter: Math.max(20, dot + 12),
       dot,
-      color: resolveInkColor(color, background),
+      color: resolveInkColor(color, background, { tool: 'marker' }),
       dotOpacity: MARKER_OPACITY,
       dashed: false,
     };
@@ -458,7 +464,7 @@ export function drawMinimapState(view, viewport, docSize) {
  * 고른 펜 색·굵기를 그대로 비추고, 검은 칠판의 검정 펜(K)은 흰색 자동 치환을 반영한다.
  * @param {{ penColor?: string, penWidth?: number, lang?: string }} [opts]
  */
-export function buildBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang = 'ko' } = {}) {
+export function buildBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang = 'ko', autoInkColor = false } = {}) {
   const w = clamp(Number.isFinite(penWidth) ? penWidth : 4, 1, 30);
   const strokeWidth = Math.round(clamp(w * 0.45 + 0.8, 1.5, 6.5) * 10) / 10;
   return [
@@ -467,7 +473,7 @@ export function buildBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang = 
       key: 'W',
       label: translate(lang, 'page.draw.boardWhite'),
       bg: BOARD_COLORS.white,
-      strokeColor: resolveInkColor(penColor, 'white'),
+      strokeColor: resolveInkColor(autoInkColor ? 'K' : penColor, 'white', { tool: 'pen' }),
       strokeWidth,
       substituted: false,
     },
@@ -476,11 +482,39 @@ export function buildBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang = 
       key: 'K',
       label: translate(lang, 'page.draw.boardBlack'),
       bg: BOARD_COLORS.black,
-      strokeColor: resolveInkColor(penColor, 'black'),
+      strokeColor: resolveInkColor(autoInkColor ? 'W' : penColor, 'black', { tool: 'pen' }),
       strokeWidth,
-      substituted: penColor === 'K',
+      substituted: penColor === 'K' || autoInkColor,
     },
   ];
+}
+
+/**
+ * 10종 칠판 템플릿의 설정·피커 미리보기 메타데이터(현재 펜 색/자동색 반영).
+ * @param {{ penColor?: string, penWidth?: number, lang?: string, autoInkColor?: boolean }} [opts]
+ */
+export function buildAllBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang = 'ko', autoInkColor = true } = {}) {
+  const w = clamp(Number.isFinite(penWidth) ? penWidth : 4, 1, 30);
+  const strokeWidth = Math.round(clamp(w * 0.45 + 0.8, 1.5, 6.5) * 10) / 10;
+  return BOARD_TEMPLATES.map((tpl) => {
+    const code = autoInkColor ? tpl.recommendedColor : penColor;
+    const strokeColor = resolveInkColor(code, tpl.id, { tool: 'pen' });
+    const markerColor = resolveInkColor(tpl.recommendedMarkerColor, tpl.id, { tool: 'marker' });
+    const labelRaw = translate(lang, tpl.labelI18nKey);
+    return {
+      id: tpl.id,
+      tone: tpl.tone,
+      group: tpl.group,
+      key: tpl.tone === 'light' ? 'W' : 'K',
+      label: labelRaw && labelRaw !== tpl.labelI18nKey ? labelRaw : tpl.id,
+      bg: tpl.fallbackHex,
+      strokeColor,
+      markerColor,
+      markerAlpha: tpl.markerAlpha,
+      strokeWidth,
+      substituted: !autoInkColor && ((tpl.tone === 'dark' && penColor === 'K') || (tpl.tone === 'light' && penColor === 'W')),
+    };
+  });
 }
 
 /**

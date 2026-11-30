@@ -8,7 +8,10 @@
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
   import { defaultSlotCombo, formatComboReadable } from '../models/shortcutDisplay.js';
   import { formatShapeOnHoldSub } from '../models/settingsMeta.js';
-  import { buildBoardPreviewSamples } from '../models/drawUi.js';
+  import { buildAllBoardPreviewSamples, buildBoardPreviewSamples } from '../models/drawUi.js';
+  import { BOARD_TEMPLATE_MAP, DEFAULT_BOARD_ID, DARK_BOARD_IDS, LIGHT_BOARD_IDS, normalizeBoardTemplateId } from '../ink/boardTemplates.js';
+  import { BOARD_THUMB_URLS } from '../ink/boardThumbs.js';
+  import { resolveBoardInkColor } from '../ink/boardContrast.js';
   import { normalizeCursorStyle } from '../models/zoomHud.js';
 
   /**
@@ -65,10 +68,26 @@
   let boardShortcut = $derived(
     formatComboReadable(boardCombo || defaultSlotCombo('board', platform), platform),
   );
+  let boardPickerCombo = $derived(
+    state?.shortcuts?.find((s) => s.id === 'd-board-picker')?.combo ?? defaultSlotCombo('d-board-picker', platform),
+  );
+  let boardPickerShortcut = $derived(
+    formatComboReadable(boardPickerCombo || defaultSlotCombo('d-board-picker', platform), platform),
+  );
+  let defaultBoardId = $derived(normalizeBoardTemplateId(settings['board.defaultTemplate'], DEFAULT_BOARD_ID));
+  let autoInkColor = $derived(settings['board.autoInkColor'] !== false);
+  let selectedBoardMeta = $derived(BOARD_TEMPLATE_MAP[defaultBoardId]);
+  let selectedPenHex = $derived(
+    resolveBoardInkColor(autoInkColor ? selectedBoardMeta.recommendedColor : penColor, defaultBoardId, { tool: 'pen' }),
+  );
+  let selectedMarkerHex = $derived(
+    resolveBoardInkColor(autoInkColor ? selectedBoardMeta.recommendedMarkerColor : penColor, defaultBoardId, { tool: 'marker' }),
+  );
   let shapeOnHoldSub = $derived(formatShapeOnHoldSub(shapeApply, platform, locale.lang, dUndoCombo));
   // "멈추면 도형으로"가 꺼져 있으면 도형 바꾸는 방식은 쓸 일이 없다 — 들여쓰기+흐리게
   let shapeOff = $derived(!settings['draw.shapeOnHold']);
-  let boardPreviews = $derived(buildBoardPreviewSamples({ penColor, penWidth, lang: locale.lang }));
+  let allBoardSamples = $derived(buildAllBoardPreviewSamples({ penColor, penWidth, autoInkColor, lang: locale.lang }));
+  let allBoardSampleMap = $derived(Object.fromEntries(allBoardSamples.map((s) => [s.id, s])));
   let zoomCursorStyle = $derived(normalizeCursorStyle(settings['zoom.cursorStyle']));
 
   function setSetting(path, value) {
@@ -205,35 +224,103 @@
           onCheckedChange={(v) => setSetting('draw.rightClickPan', v)}
         />
       </Row>
-      <Row
-        label={t('page.draw.boardPreview')}
-        sub={t('page.draw.boardPreviewSub', { shortcut: boardShortcut })}
-        stackOnNarrow={true}
-      >
-        <div class="ink-board-previews" role="img" aria-label={t('page.draw.boardPreviewAria')}>
-          {#each boardPreviews as board (board.id)}
-            <div
-              class="ink-board-mini"
-              data-board={board.id}
-              style:background={board.bg}
-              title={board.substituted ? t('page.draw.boardPreviewSubstituted', { label: board.label }) : board.label}
-            >
-              <svg viewBox="0 0 84 40" class="ink-board-mini-svg" aria-hidden="true">
-                <path
-                  d="M 10 24 C 22 10, 34 30, 48 16 S 66 24, 74 14"
-                  fill="none"
-                  stroke={board.strokeColor}
-                  stroke-width={board.strokeWidth}
-                  stroke-linecap="round"
-                />
-              </svg>
-              <span class="ink-board-mini-tag">
-                <kbd class="ink-mono">{board.key}</kbd>
-                <span>{board.id === 'white' ? t('page.draw.boardBgWhite') : t('page.draw.boardBgBlack')}</span>
+    </Group>
+  </section>
+
+  <section class="ink-section" data-setting-anchor="board.defaultTemplate">
+    <SectionLabel title={t('page.draw.boardSection')} />
+    <Group>
+      <div class="ink-board-settings-card" role="region" aria-label={t('page.draw.boardPreviewAria')}>
+        <div class="ink-board-stage" style:background={selectedBoardMeta.fallbackHex}>
+          <img src={BOARD_THUMB_URLS[defaultBoardId]} alt="" class="ink-board-stage-bg" />
+          <svg viewBox="0 0 320 72" class="ink-board-stage-svg" aria-hidden="true">
+            <path
+              d="M 18 46 C 58 18, 98 54, 146 28 S 224 44, 294 22"
+              fill="none"
+              stroke={selectedMarkerHex}
+              stroke-opacity={selectedBoardMeta.markerAlpha}
+              stroke-width={Math.min(18, Math.max(8, penWidth * 1.4))}
+              stroke-linecap="butt"
+            />
+            <path
+              d="M 18 46 C 58 18, 98 54, 146 28 S 224 44, 294 22"
+              fill="none"
+              stroke={selectedPenHex}
+              stroke-width={Math.min(7, Math.max(2, penWidth * 0.65))}
+              stroke-linecap="round"
+            />
+          </svg>
+          <div class="ink-board-stage-overlay">
+            <span class="ink-board-stage-name">{t(selectedBoardMeta.labelI18nKey)}</span>
+            <span class="ink-board-stage-chips">
+              <span class="ink-board-stage-chip">
+                <span class="ink-board-stage-dot" style:background={selectedPenHex}></span>
+                {t('page.draw.boardPreviewPen')}
               </span>
-            </div>
-          {/each}
+              <span class="ink-board-stage-chip">
+                <span class="ink-board-stage-dot" style:background={selectedMarkerHex}></span>
+                {t('page.draw.boardPreviewMarker')}
+              </span>
+            </span>
+          </div>
         </div>
+
+        <div class="ink-board-picker-header">
+          <div class="ink-board-picker-label">{t('page.draw.boardDefaultLabel')}</div>
+          <div class="ink-board-picker-sub">{t('page.draw.boardDefaultDesc', { shortcut: boardPickerShortcut })} · {boardShortcut}</div>
+        </div>
+
+        {#each [
+          { key: 'light', heading: t('page.draw.boardLightHeading'), ids: LIGHT_BOARD_IDS },
+          { key: 'dark', heading: t('page.draw.boardDarkHeading'), ids: DARK_BOARD_IDS },
+        ] as grp (grp.key)}
+          <div class="ink-board-group">
+            <div class="ink-board-group-title">{grp.heading}</div>
+            <div class="ink-board-grid" role="radiogroup" aria-label={grp.heading}>
+              {#each grp.ids as bid (bid)}
+                {@const sample = allBoardSampleMap[bid]}
+                {@const tpl = BOARD_TEMPLATE_MAP[bid]}
+                {@const active = defaultBoardId === bid}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={t(tpl.labelI18nKey)}
+                  class="ink-board-card ink-focus"
+                  class:active
+                  onclick={() => setSetting('board.defaultTemplate', bid)}
+                >
+                  <div class="ink-board-card-thumb" style:background={tpl.fallbackHex}>
+                    <img src={BOARD_THUMB_URLS[bid]} alt="" loading="lazy" decoding="async" />
+                    <svg viewBox="0 0 84 40" class="ink-board-card-stroke" aria-hidden="true">
+                      <path
+                        d="M 12 24 C 24 12, 36 28, 50 16 S 66 24, 72 14"
+                        fill="none"
+                        stroke={sample?.strokeColor ?? selectedPenHex}
+                        stroke-width={sample?.strokeWidth ?? 2.5}
+                        stroke-linecap="round"
+                      />
+                    </svg>
+                    {#if active}
+                      <span class="ink-board-card-check" aria-hidden="true">✓</span>
+                    {/if}
+                  </div>
+                  <div class="ink-board-card-meta">
+                    <span class="ink-board-card-name">{t(tpl.shortLabelI18nKey)}</span>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      </div>
+
+      <Row label={t('page.draw.boardAutoInkLabel')} sub={t('page.draw.boardAutoInkDesc')}>
+        <Switch
+          checked={autoInkColor}
+          label={t('page.draw.boardAutoInkLabel')}
+          onCheckedChange={(v) => setSetting('board.autoInkColor', v)}
+        />
       </Row>
     </Group>
   </section>
@@ -491,64 +578,204 @@
   }
 
   /* R2-FIX-12: 단추가 아닌 비대화형 미리보기 프레임으로 구분 */
-  .ink-board-previews {
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 6px;
-    max-width: 100%;
-    padding: 4px;
-    border-radius: 8px;
-    border: 1px dashed var(--ink-line);
-    background: var(--ink-raised);
-    cursor: default;
-    user-select: none;
-    pointer-events: none;
+  .ink-board-settings-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 14px;
+    min-width: 0;
   }
 
-  .ink-board-mini {
+  .ink-board-stage {
     position: relative;
-    width: 90px;
-    height: 42px;
-    border-radius: calc(var(--ink-r-row) - 1px);
-    box-sizing: border-box;
+    height: 76px;
+    border-radius: var(--ink-r-row, 8px);
     overflow: hidden;
-    flex: none;
+    border: 1px solid var(--ink-line);
+    box-shadow: var(--ink-board-stage-shadow);
   }
 
-  .ink-board-mini[data-board='white'] {
-    box-shadow: inset 0 0 0 1px var(--ink-line);
-    color: var(--ink-board-white-text);
+  .ink-board-stage-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    opacity: 0.92;
   }
 
-  .ink-board-mini[data-board='black'] {
-    box-shadow: var(--ink-board-black-ring);
-    color: var(--ink-board-black-text);
-  }
-
-  .ink-board-mini-svg {
+  .ink-board-stage-svg {
+    position: relative;
     display: block;
     width: 100%;
     height: 100%;
+    z-index: 1;
   }
 
-  .ink-board-mini-tag {
+  .ink-board-stage-overlay {
     position: absolute;
-    left: 6px;
-    bottom: 4px;
-    display: inline-flex;
+    inset: auto 8px 6px 8px;
+    display: flex;
     align-items: center;
-    gap: 4px;
-    font-size: 9.5px;
-    line-height: 1;
+    justify-content: space-between;
+    gap: 8px;
+    z-index: 2;
     pointer-events: none;
   }
 
-  .ink-board-mini-tag kbd {
-    font-size: 9px;
+  .ink-board-stage-name {
+    font-size: 11px;
     font-weight: 600;
-    opacity: 0.9;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--ink-hud-bg-soft);
+    color: var(--ink-pen-fg-light);
+  }
+
+  .ink-board-stage-chips {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ink-board-stage-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--ink-hud-bg-soft);
+    color: var(--ink-pen-fg-light);
+  }
+
+  .ink-board-stage-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    box-shadow: var(--ink-draw-dot-ring);
+  }
+
+  .ink-board-picker-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ink-board-picker-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-text);
+  }
+
+  .ink-board-picker-sub {
+    font-size: 11.5px;
+    color: var(--ink-text-sub);
+  }
+
+  .ink-board-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .ink-board-group-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-text-sub);
+  }
+
+  .ink-board-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+    min-width: 0;
+  }
+
+  @container settings-win (width < 620px) {
+    .ink-board-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .ink-board-card {
+    padding: 4px;
+    border-radius: var(--ink-r-row, 8px);
+    border: 1px solid var(--ink-line);
+    background: var(--ink-raised);
+    color: var(--ink-text);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .ink-board-card:hover {
+    border-color: var(--ink-line-strong);
+  }
+
+  .ink-board-card.active {
+    border-color: var(--ink-accent);
+    box-shadow: inset 0 0 0 1px var(--ink-accent);
+  }
+
+  .ink-board-card-thumb {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: 5px;
+    overflow: hidden;
+    border: 1px solid var(--ink-line-soft);
+  }
+
+  .ink-board-card-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .ink-board-card-stroke {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .ink-board-card-check {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    background: var(--ink-accent);
+    color: var(--ink-pen-fg-light);
+    font-size: 9.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .ink-board-card-meta {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    padding: 0 2px;
+  }
+
+  .ink-board-card-name {
+    font-size: 11px;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .ink-zoom-cursor-picker {

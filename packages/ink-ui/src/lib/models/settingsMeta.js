@@ -34,6 +34,11 @@ export const SETTING_LABEL_KEYS = {
   'draw.keep': 'meta.setting.draw.keep',
   'draw.esc': 'meta.setting.draw.esc',
   'draw.rightClickPan': 'meta.setting.draw.rightClickPan',
+  'board.defaultTemplate': 'meta.setting.board.defaultTemplate',
+  'board.autoInkColor': 'meta.setting.board.autoInkColor',
+  'board.recentTemplates': 'meta.setting.board.recentTemplates',
+  'board.lastLightTemplate': 'meta.setting.board.lastLightTemplate',
+  'board.lastDarkTemplate': 'meta.setting.board.lastDarkTemplate',
   'annotate.font': 'integ.setting.annotate.font',
   'annotate.style': 'integ.setting.annotate.style',
   'zoom.startScale': 'meta.setting.zoom.startScale',
@@ -122,6 +127,32 @@ const VALUE_KEY_MAPS = {
     ko: 'general.appearance.langKo',
     en: 'general.appearance.langEn',
   },
+  'board.defaultTemplate': {
+    'white-dot': 'board.template.whiteDot',
+    'white-frame': 'board.template.whiteFrame',
+    'paper-dot': 'board.template.paperDot',
+    'paper-grid': 'board.template.paperGrid',
+    'paper-ruled': 'board.template.paperRuled',
+    'green-chalk': 'board.template.greenChalk',
+    'green-wood': 'board.template.greenWood',
+    'black-slate': 'board.template.blackSlate',
+    'black-dot': 'board.template.blackDot',
+    'blue-dot': 'board.template.blueDot',
+  },
+  'board.lastLightTemplate': {
+    'white-dot': 'board.template.whiteDot',
+    'white-frame': 'board.template.whiteFrame',
+    'paper-dot': 'board.template.paperDot',
+    'paper-grid': 'board.template.paperGrid',
+    'paper-ruled': 'board.template.paperRuled',
+  },
+  'board.lastDarkTemplate': {
+    'green-chalk': 'board.template.greenChalk',
+    'green-wood': 'board.template.greenWood',
+    'black-slate': 'board.template.blackSlate',
+    'black-dot': 'board.template.blackDot',
+    'blue-dot': 'board.template.blueDot',
+  },
 };
 
 /**
@@ -162,6 +193,9 @@ export function formatSettingValue(path, value, lang = 'ko') {
   }
   if (path === 'topmost.border') return Number(value) === 0 ? translate(lang, 'common.off') : `${value}px`;
   if (path === 'capture.excluded') {
+    return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
+  }
+  if (path === 'board.recentTemplates') {
     return translate(lang, 'meta.value.countItems', { n: Array.isArray(value) ? value.length : 0 });
   }
   if (path === 'keyboard.fkeyVerified') {

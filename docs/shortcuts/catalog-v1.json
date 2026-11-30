@@ -493,6 +493,15 @@
       "windowsOnly": false
     },
     {
+      "id": "d-board-picker",
+      "scope": "draw",
+      "group": "draw-mode",
+      "label": "칠판 배경 선택",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
       "id": "d-undo",
       "scope": "draw",
       "group": "draw-mode",

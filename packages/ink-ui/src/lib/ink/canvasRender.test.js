@@ -13,6 +13,7 @@ import {
   resolveInkColor,
   toCanvasRect,
 } from './canvasRender.js';
+import { BOARD_TEMPLATE_IDS, BOARD_TEMPLATE_MAP } from './boardTemplates.js';
 import { INK_COLORS, createInkDocument } from './inkEngine.js';
 import { withBBox } from './hitTest.js';
 
@@ -90,12 +91,12 @@ test('검은칠판에서_K는_흰색으로_치환', () => {
   assert.equal(t.calls('fillText')[0][4].fillStyle, '#FFFFFF');
 });
 
-test('형광펜은_alpha_0_38_butt_검은칠판_0_45_내보내기만_multiply', () => {
+test('형광펜은_alpha_0_48_butt_검은칠판_0_45_내보내기만_multiply', () => {
   const m = stroke({ tool: 'marker', opacity: 0.38, color: 'Y' });
   const light = recorder();
   drawItem(light.ctx, m, { background: 'white' });
   const s1 = light.calls('stroke')[0][1];
-  assert.equal(s1.globalAlpha, 0.38);
+  assert.equal(s1.globalAlpha, 0.48);
   assert.equal(s1.lineCap, 'butt');
   assert.equal(s1.globalCompositeOperation, 'source-over', '층이 나뉜 화면에서는 alpha만');
   const black = recorder();
@@ -281,4 +282,92 @@ test('모자이크_내보내기_createCanvas_전달시_비회색_샘플링', () 
   assert.equal(smalls[0][0], 4);
   assert.equal(smalls[0][1], 2);
   assert.equal(r.calls('drawImage').length, 2, '배경 + 모자이크 축소본 확대');
+});
+
+test('칠판_마커_합성규칙_구형마커_고스트_10종템플릿_렌더링', () => {
+  // 1) 화면(frame) 내보내기 마커는 multiply, 라이트·다크 칠판 마커는 source-over 통일
+  const frameDoc = createInkDocument({ docSize: { w: 100, h: 100 }, physSize: { w: 100, h: 100 }, scale: 1 });
+  frameDoc.pages[0].items.push(stroke({ id: 'm-frame', tool: 'marker', opacity: 0.38 }));
+  const frameOut = recorder();
+  renderDocument(frameOut.ctx, frameDoc, { image: /** @type {any} */ ({ width: 100, height: 100 }) });
+  assert.equal(frameOut.calls('stroke')[0][1].globalCompositeOperation, 'multiply');
+
+  for (const bg of ['white-dot', 'black-slate']) {
+    const boardDoc = createInkDocument({ mode: 'board', docSize: { w: 100, h: 100 }, physSize: { w: 100, h: 100 }, scale: 1 });
+    boardDoc.pages[0].background = bg;
+    boardDoc.pages[0].items.push(stroke({ id: `m-${bg}`, tool: 'marker', opacity: 0.38 }));
+    const boardOut = recorder();
+    renderDocument(boardOut.ctx, boardDoc);
+    assert.equal(boardOut.calls('stroke')[0][1].globalCompositeOperation, 'source-over', `${bg} 마커는 source-over`);
+  }
+
+  // 2) 구형 ShapeItem 마커(tool 없음, opacity 0.38)는 마커 합성 적용, 고스트 미리보기(id: 'ghost')는 multiply 미적용
+  const legacyMarkerShape = withBBox({
+    id: 'legacy-shape',
+    kind: 'shape',
+    shape: 'rect',
+    color: 'Y',
+    width: 6,
+    opacity: 0.38,
+    dashed: false,
+    x1: 10,
+    y1: 10,
+    x2: 50,
+    y2: 40,
+  });
+  const legacyRec = recorder();
+  drawItem(legacyRec.ctx, legacyMarkerShape, { background: 'frame', composite: true });
+  assert.deepEqual(
+    legacyRec.calls('set').find((c) => c[1] === 'globalCompositeOperation'),
+    ['set', 'globalCompositeOperation', 'multiply'],
+  );
+
+  const ghostShape = withBBox({
+    id: 'ghost',
+    kind: 'shape',
+    shape: 'rect',
+    color: 'O',
+    width: 2,
+    opacity: 0.38,
+    dashed: false,
+    x1: 10,
+    y1: 10,
+    x2: 50,
+    y2: 40,
+  });
+  const ghostRec = recorder();
+  drawItem(ghostRec.ctx, ghostShape, { background: 'frame', composite: true });
+  assert.deepEqual(
+    ghostRec.calls('set').find((c) => c[1] === 'globalCompositeOperation'),
+    ['set', 'globalCompositeOperation', 'source-over'],
+  );
+  assert.deepEqual(
+    ghostRec.calls('set').find((c) => c[1] === 'globalAlpha'),
+    ['set', 'globalAlpha', 0.38],
+  );
+
+  // 3) 10종 템플릿 전체 renderDocument 실행 및 fallbackHex 채움 검증
+  assert.equal(BOARD_TEMPLATE_IDS.length, 10);
+  for (const id of BOARD_TEMPLATE_IDS) {
+    const doc = createInkDocument({ mode: 'board', docSize: { w: 160, h: 90 }, physSize: { w: 320, h: 180 }, scale: 2 });
+    doc.pages[0].background = id;
+    doc.pages[0].items.push(stroke({ id: `s-${id}`, color: BOARD_TEMPLATE_MAP[id].recommendedColor }));
+    const rec = recorder();
+    renderDocument(rec.ctx, doc);
+    assert.equal(rec.calls('fillRect')[0][5].fillStyle, BOARD_TEMPLATE_MAP[id].fallbackHex, `${id} 배경 채움`);
+    assert.ok(rec.calls('stroke').length >= 1, `${id} 획 렌더링`);
+    assert.equal(
+      rec.calls('stroke').at(-1)[1].strokeStyle,
+      resolveInkColor(BOARD_TEMPLATE_MAP[id].recommendedColor, id),
+      `${id} 추천 펜 색상 적용`,
+    );
+  }
+
+  // 4) minimalSafeOnly: autoInkColor=false 시 일반 색(Y 등)은 원본 유지, W/K만 최소 안전 치환
+  const autoY = resolveInkColor('Y', 'white-dot', { tool: 'pen', minimalSafeOnly: false });
+  const manualY = resolveInkColor('Y', 'white-dot', { tool: 'pen', minimalSafeOnly: true });
+  const manualW = resolveInkColor('W', 'white-dot', { tool: 'pen', minimalSafeOnly: true });
+  assert.equal(autoY, '#B45309');
+  assert.equal(manualY, INK_COLORS.Y);
+  assert.equal(manualW, INK_COLORS.K);
 });

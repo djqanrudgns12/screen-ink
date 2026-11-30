@@ -320,6 +320,15 @@
   --ink-board-white-text: #5E5E5B;
   --ink-board-black-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
   --ink-board-black-text: #C9CCD3;
+  --ink-board-outline-light: rgba(26, 26, 26, 0.44);
+  --ink-board-outline-dark: rgba(255, 255, 255, 0.44);
+  --ink-board-stage-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --ink-bp-card-bg: rgba(0, 0, 0, 0.035);
+  --ink-bp-subtle-bg: rgba(0, 0, 0, 0.04);
+  --ink-bp-pin-bg: rgba(0, 0, 0, 0.45);
+  --ink-bp-pin-fg: rgba(255, 255, 255, 0.72);
+  --ink-bp-pin-bg-active: rgba(0, 0, 0, 0.68);
+  --ink-bp-pin-active: #FBBF24;
   --ink-danger-soft-bg: rgba(229, 72, 77, 0.12);
   --ink-danger-soft-border: rgba(229, 72, 77, 0.45);
 
@@ -460,6 +469,8 @@
   --ink-tb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 36px rgba(0, 0, 0, 0.42);
   --ink-tb-dot-ring: rgba(255, 255, 255, 0.45);
   --ink-tip-bg: rgba(14, 15, 18, 0.94);
+  --ink-bp-card-bg: rgba(255, 255, 255, 0.06);
+  --ink-bp-subtle-bg: rgba(255, 255, 255, 0.04);
 
   --ink-cw-bg: rgba(20, 21, 25, 0.88);
   --ink-cw-fg: #F7F8FA;
@@ -630,6 +641,8 @@
     --ink-tb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 36px rgba(0, 0, 0, 0.42);
     --ink-tb-dot-ring: rgba(255, 255, 255, 0.45);
     --ink-tip-bg: rgba(14, 15, 18, 0.94);
+    --ink-bp-card-bg: rgba(255, 255, 255, 0.06);
+    --ink-bp-subtle-bg: rgba(255, 255, 255, 0.04);
 
     --ink-cw-bg: rgba(20, 21, 25, 0.88);
     --ink-cw-fg: #F7F8FA;

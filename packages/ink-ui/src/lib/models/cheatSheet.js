@@ -226,7 +226,7 @@ export function buildCheatSheetColumns(
       ),
       buildGroupedRow(
         byId,
-        [{ id: 'd-white' }, { id: 'd-black' }],
+        [{ id: 'd-white' }, { id: 'd-black' }, { id: 'd-board-picker' }],
         platform,
         { fixedLabel: tr('shortcuts.cheat.row.boards'), tr },
       ),

@@ -13,6 +13,8 @@
   import { syncLang } from '../i18n/index.svelte.js';
   import { InkEngine, documentOptionsFromSession } from '../ink/inkEngine.js';
   import { renderDocument } from '../ink/canvasRender.js';
+  import { ensureBoardAssetsLoaded } from '../ink/boardSurface.js';
+  import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId, updateRecentBoardTemplates } from '../ink/boardTemplates.js';
   import { BASIC_COLOR_CODES } from '../models/palette.js';
   import { parseAnnotateStyle, serializeAnnotateStyle } from '../models/inkSize.js';
   import { buildDrawIslandPatch, clampDrawSettingWidth } from '../models/drawToolbar.js';
@@ -54,6 +56,8 @@
         docOptions: documentOptionsFromSession(session),
         view: session.initialView,
         zoomLinked: Boolean(session.zoomLinked),
+        autoInkColor: session.autoInkColor,
+        initialDrawColor: session.initialDrawColor,
         viewport: { w: typeof window !== 'undefined' ? window.innerWidth : session.monitor.bounds.w, h: typeof window !== 'undefined' ? window.innerHeight : session.monitor.bounds.h },
       }),
   );
@@ -80,6 +84,7 @@
   );
 
   let finished = false;
+  let closing = $state(false);
   let readySent = false;
   let pendingEarlyRightUp = false;
   let readyRaf1 = 0;
@@ -90,6 +95,14 @@
   let lastSyncedStyleRaw = '';
   /** @type {import('../models/inkSize.js').AnnotateStyleState | null} */
   let drawStyle = $state.raw(null);
+  /** @type {import('../ink/boardTemplates.js').BoardTemplateId[]} */
+  let recentBoards = $state.raw([]);
+  /** @type {import('../ink/boardTemplates.js').BoardTemplateId} */
+  let defaultBoardId = $state(untrack(() => normalizeBoardTemplateId(session.boardTemplate, DEFAULT_BOARD_ID)));
+  let localExportSeq = 0;
+  let latestCopySeq = 0;
+  /** @type {Set<Promise<void>>} */
+  const pendingExports = new Set();
   let idleDim = false;
   let cursorAvoid = false;
   let leftOverlay = false;
@@ -178,6 +191,8 @@
     // 처음 한 번은 펜 색·굵기도 설정값으로(그 뒤에는 그리는 중 바꾼 값을 지킨다)
     if (state.settings) {
       engine.setSettings(state.settings, { initial: !stateApplied });
+      recentBoards = updateRecentBoardTemplates(state.settings['board.recentTemplates']);
+      defaultBoardId = normalizeBoardTemplateId(state.settings['board.defaultTemplate'], DEFAULT_BOARD_ID);
       const rawStyle = typeof state.settings['annotate.style'] === 'string' ? state.settings['annotate.style'] : '';
       if (rawStyle && rawStyle !== lastSyncedStyleRaw) {
         lastSyncedStyleRaw = rawStyle;
@@ -190,18 +205,31 @@
 
   /**
    * 도구 막대·색 굵기 패널 변경을 설정에 저장한다.
-   * Rust 설정 `draw.width`는 1~30, `draw.color`는 기본 8색으로 제한한다(R2-ANN-5).
+   * - 칠판(`background !== 'frame'`) 위에서는 세션 전용 스타일 상태만 갱신하고 `draw.color`/`draw.width`/`tools[].color`/`lastColor`를 오염시키지 않는다.
    * @param {import('../models/inkSize.js').AnnotateStyleState} next
    * @param {{ kind: 'color' | 'size', toolId: string, color?: string, size?: number }} meta
    */
   function handleStyleChange(next, meta) {
     drawStyle = next;
+    const onBoard = engine.background !== 'frame';
+    if (typeof client?.updateSetting !== 'function') return;
+    if (onBoard) {
+      // 칠판에서는 최근 색 팔레트만 기존 annotate.style에 안전 병합(도구별 저장색·lastColor·draw.color 보존)
+      if (lastSyncedStyleRaw && Array.isArray(next?.recentColors)) {
+        const base = parseAnnotateStyle(lastSyncedStyleRaw);
+        const merged = serializeAnnotateStyle({ ...base, recentColors: next.recentColors });
+        if (merged !== lastSyncedStyleRaw) {
+          lastSyncedStyleRaw = merged;
+          Promise.resolve(client.updateSetting('annotate.style', merged)).catch(() => {});
+        }
+      }
+      return;
+    }
     const raw = serializeAnnotateStyle(next);
-    if (raw !== lastSyncedStyleRaw && typeof client?.updateSetting === 'function') {
+    if (raw !== lastSyncedStyleRaw) {
       lastSyncedStyleRaw = raw;
       Promise.resolve(client.updateSetting('annotate.style', raw)).catch(() => {});
     }
-    if (typeof client?.updateSetting !== 'function') return;
     if (
       meta?.kind === 'size' &&
       typeof meta.size === 'number' &&
@@ -211,6 +239,15 @@
     }
     if (meta?.kind === 'color' && meta.color && BASIC_COLOR_CODES.includes(meta.color)) {
       Promise.resolve(client.updateSetting('draw.color', meta.color)).catch(() => {});
+    }
+  }
+
+  /** @param {import('../ink/boardTemplates.js').BoardTemplateId} templateId */
+  function handlePinDefaultBoard(templateId) {
+    const id = normalizeBoardTemplateId(templateId, DEFAULT_BOARD_ID);
+    defaultBoardId = id;
+    if (typeof client?.updateSetting === 'function') {
+      Promise.resolve(client.updateSetting('board.defaultTemplate', id)).catch(() => {});
     }
   }
 
@@ -353,41 +390,93 @@
       case 'suggestEnd':
         pushIsland();
         break;
+      case 'boardChanged': {
+        const nextRecent = updateRecentBoardTemplates(recentBoards, fx.templateId);
+        recentBoards = nextRecent;
+        if (typeof client?.updateSetting === 'function') {
+          Promise.resolve(client.updateSetting('board.recentTemplates', nextRecent)).catch(() => {});
+          Promise.resolve(
+            client.updateSetting(
+              isLightBoard(fx.templateId) ? 'board.lastLightTemplate' : 'board.lastDarkTemplate',
+              fx.templateId,
+            ),
+          ).catch(() => {});
+        }
+        break;
+      }
     }
   }
 
   /**
    * Ctrl+C · Ctrl+S: 확대 중이어도 늘 모니터 전체(물리 해상도 그대로, 사용자 결정) — 배경 + 지금 장 합성 → 원본 바이트.
+   * - 입력 즉시 문서를 스냅샷하고 Rust 티켓을 선예약(`drawExportReserve`)해 500ms 디코딩 직후 `Esc` 종료 경합에도 완료를 보장한다.
    * @param {'copy' | 'save'} action
    */
   async function exportImage(action) {
-    const doc = engine.exportDocument();
-    if (doc.pages[doc.activePage]?.background === 'frame' && !bgImage) {
-      await loadingFrame;
-      if (!bgImage || finished) return;
-    }
-    const { w, h } = doc.physSize;
+    const snapDoc = engine.exportDocument();
+    const { w, h } = snapDoc.physSize;
     if (!(w > 0 && h > 0) || typeof document === 'undefined') return;
-    /** @type {OffscreenCanvas | HTMLCanvasElement} */
-    const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-    const ctx = /** @type {any} */ (canvas.getContext('2d', { willReadFrequently: true }));
-    if (!ctx) return;
-    let pixels;
+    const seq = ++localExportSeq;
+    if (action === 'copy') latestCopySeq = seq;
+    const activeBg = snapDoc.pages[snapDoc.activePage]?.background ?? 'frame';
+
+    const work = (async () => {
+      const reserved =
+        typeof client.drawExportReserve === 'function'
+          ? await client.drawExportReserve(action, w, h, sessionId)
+          : { ok: true, ticket: undefined };
+      if (reserved && reserved.ok === false) return;
+
+      if (activeBg === 'frame') {
+        if (!bgImage) {
+          await loadingFrame;
+          if (!bgImage) return;
+        }
+      } else {
+        await ensureBoardAssetsLoaded(activeBg, { physW: w, physH: h });
+      }
+      if (action === 'copy' && seq !== latestCopySeq) return;
+
+      /** @type {OffscreenCanvas | HTMLCanvasElement} */
+      const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+      const ctx = /** @type {any} */ (canvas.getContext('2d', { willReadFrequently: true }));
+      if (!ctx) return;
+      let pixels;
+      try {
+        /** @param {number} mw @param {number} mh */
+        const createCanvas = (mw, mh) =>
+          typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
+        renderDocument(ctx, snapDoc, {
+          image: bgImage,
+          createCanvas,
+          minimalSafeOnly: !engine.config.autoInkColor,
+        });
+        pixels = ctx.getImageData(0, 0, w, h).data;
+      } catch {
+        console.warn('판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
+        return;
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (action === 'copy' && seq !== latestCopySeq) return;
+      const exportRes = await client.drawExport(action, pixels, {
+        w,
+        h,
+        session: sessionId,
+        ...(reserved?.ticket != null ? { ticket: reserved.ticket } : {}),
+      });
+      if (exportRes && exportRes.ok === false) {
+        client.uiLog?.('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
+      }
+    })();
+
+    pendingExports.add(work);
     try {
-      /** @param {number} mw @param {number} mh */
-      const createCanvas = (mw, mh) =>
-        typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
-      renderDocument(ctx, doc, { image: bgImage, createCanvas });
-      pixels = ctx.getImageData(0, 0, w, h).data;
-    } catch {
-      // 배경이 교차 출처로 막혔으면 내보낼 수 없다(조용히 실패하지 않게 섬은 Rust가 띄우지 못함 — 기록만)
-      console.warn('판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
-      return;
+      await work;
     } finally {
-      canvas.width = 0;
-      canvas.height = 0;
+      pendingExports.delete(work);
     }
-    await client.drawExport(action, pixels, { w, h, session: sessionId });
   }
 
   /** Ctrl+Shift+R · restoreOnOpen — Rust 판정(모니터·배율) → 엔진에 싣기(안내 문구는 엔진이 낸다). */
@@ -409,10 +498,25 @@
 
   // ───────────── 끝내기 · 늦은 끝 ─────────────
 
+  /** 진행 중인 비동기 내보내기를 최대 timeoutMs까지 기다린다. */
+  async function flushPendingExports(timeoutMs = 5000) {
+    if (pendingExports.size === 0) return;
+    let timer;
+    await Promise.race([
+      Promise.allSettled([...pendingExports]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  }
+
   /** ZoomDraw → LiveZoom 복귀(그린 내용은 보관하지 않고 현재 확대·이동만 승계). 세션당 한 번. */
-  function returnToZoom(view) {
+  async function returnToZoom(view) {
     if (finished) return;
     finished = true;
+    closing = true;
+    const savedView = view ? { s: view.s, tx: view.tx, ty: view.ty } : { ...engine.view };
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
     readyRaf1 = 0;
@@ -422,18 +526,20 @@
     } catch {
       // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
     }
+    await flushPendingExports(5000);
     client.drawFinish({
       session: sessionId,
       action: 'returnToZoom',
       keep: false,
-      view: view ? { s: view.s, tx: view.tx, ty: view.ty } : { ...engine.view },
+      view: savedView,
     });
   }
 
   /** 판서 끝(보관 여부는 Rust가 draw.keep·항목 수로 정한다). 세션당 한 번. */
-  function finish() {
+  async function finish() {
     if (finished) return;
     finished = true;
+    closing = true;
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
     readyRaf1 = 0;
@@ -444,6 +550,7 @@
       // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
     }
     const doc = engine.hasItems() ? engine.exportDocument() : null;
+    await flushPendingExports(5000);
     client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined });
   }
 
@@ -486,6 +593,7 @@
   data-monitor={monitorId}
   data-board={session.board ? 'true' : undefined}
   role="presentation"
+  style:pointer-events={closing ? 'none' : undefined}
   onpointermove={handleOverlayPointerMove}
   onpointerdown={handleOverlayPointerDown}
   onpointerup={handleOverlayPointerUp}
@@ -500,10 +608,15 @@
       backgroundImage={bgImage}
       {bgFailed}
       readyToPaint={!restorePending}
+      keyboard={!helpOpen && !closing}
+      disabled={closing}
       zoomLinked={Boolean(session.zoomLinked)}
       deferRightClickUp={Boolean(session.deferRightClickUp)}
       {initialCursor}
       styleState={drawStyle}
+      {recentBoards}
+      {defaultBoardId}
+      onPinDefaultBoard={handlePinDefaultBoard}
       onStyleChange={handleStyleChange}
       onEffect={handleEffect}
       onPenMetrics={(sample) => client.drawPenMetrics(sample)}

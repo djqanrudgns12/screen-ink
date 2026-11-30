@@ -44,6 +44,7 @@ export const DRAW_KEY_IDS = Object.freeze([
   'd-color-black',
   'd-white',
   'd-black',
+  'd-board-picker',
   'd-style',
   'd-toolbar',
   'd-undo',

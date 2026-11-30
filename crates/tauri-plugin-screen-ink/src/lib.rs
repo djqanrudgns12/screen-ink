@@ -3022,6 +3022,26 @@ fn draw_restore(ink: State<'_, Ink>, session: u64) -> ink_app::DrawRestoreResult
     ink.lock().draw_restore(session)
 }
 
+/// 입력 시점 내보내기 예약(`Ctrl+C` / `Ctrl+S`): 비동기 에셋 디코딩 직후 `Esc`로 닫혀도 완료를 허용한다.
+#[tauri::command]
+fn draw_export_reserve(ink: State<'_, Ink>, action: String, w: u32, h: u32, session: Option<u64>) -> ink_app::DrawExportReservation {
+    let act = match action.trim() {
+        "copy" => ink_app::ExportAction::Copy,
+        "save" => ink_app::ExportAction::Save,
+        other => {
+            return ink_app::DrawExportReservation {
+                ok: false,
+                ticket: None,
+                error: Some(format!("unknown export action: {other}")),
+            };
+        }
+    };
+    match ink.lock().reserve_draw_export(act, w, h, session) {
+        Ok(ticket) => ink_app::DrawExportReservation { ok: true, ticket: Some(ticket.seq), error: None },
+        Err(failed) => ink_app::DrawExportReservation { ok: false, ticket: None, error: failed.error },
+    }
+}
+
 /// 합성 결과 원본 바이트(base64 아님, 03 §4) — 본문 = RGBA, 머리글 `x-ink-action`·`x-ink-w`·`x-ink-h`.
 /// 무거운 순수 변환·인코딩·DIB 생성·파일 쓰기는 작업 스레드로 내리고, 메인 스레드에는 검증·클립보드 핸들 등록·서비스 상태 갱신만 남긴다.
 #[tauri::command]
@@ -4183,6 +4203,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             draw_finish,
             draw_restore,
             draw_export,
+            draw_export_reserve,
             draw_island,
             draw_pen_metrics,
             zoom_input,

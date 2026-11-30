@@ -10,6 +10,7 @@ import {
   DRAW_PALETTE_EXPAND_MS,
   DRAW_PEN_SWATCHES,
   ISLAND_AVOID_MARGIN_PX,
+  buildAllBoardPreviewSamples,
   buildBoardPreviewSamples,
   chooseMinimapLabelCorner,
   computeCursorRing,
@@ -94,23 +95,28 @@ test('커서가 섬 bbox+24px 안에 오면 비켜 가고 바깥이면 그대로
   assert.equal(estimateTopIslandRect(0), null);
 });
 
-test('칠판 섬 문구는 "칠판 · 흰색 · 1 / 1" 모양을 중복 구분점 없이 만든다', () => {
+test('칠판 섬 문구는 "칠판 · 도트 화이트 · 1 / 1" 등 10종 템플릿 짧은 이름을 중복 구분점 없이 만든다', () => {
   assert.deepEqual(formatBoardIslandText({ background: 'white', pageIndex: 0, pageCount: 1 }), {
-    text: '칠판 · 흰색',
+    text: '칠판 · 도트 화이트',
     value: '1 / 1',
-    combined: '칠판 · 흰색 · 1 / 1',
+    combined: '칠판 · 도트 화이트 · 1 / 1',
   });
   assert.deepEqual(formatBoardIslandText({ background: 'black', pageIndex: 1, pageCount: 3 }), {
-    text: '칠판 · 검은색',
+    text: '칠판 · 블랙 슬레이트',
     value: '2 / 3',
-    combined: '칠판 · 검은색 · 2 / 3',
+    combined: '칠판 · 블랙 슬레이트 · 2 / 3',
   });
-  assert.equal(formatBoardIslandMeta({ text: '칠판 · 흰색', value: '1 / 1' }).combined, '칠판 · 흰색 · 1 / 1');
-  assert.equal(formatBoardIslandMeta({ text: '칠판', detail: '흰색', value: '1 / 3' }).combined, '칠판 · 흰색 · 1 / 3');
+  assert.deepEqual(formatBoardIslandText({ background: 'green-chalk', pageIndex: 0, pageCount: 2 }), {
+    text: '칠판 · 초록 칠판',
+    value: '1 / 2',
+    combined: '칠판 · 초록 칠판 · 1 / 2',
+  });
+  assert.equal(formatBoardIslandMeta({ text: '칠판 · 도트 화이트', value: '1 / 1' }).combined, '칠판 · 도트 화이트 · 1 / 1');
+  assert.equal(formatBoardIslandMeta({ text: '칠판', detail: '도트 화이트', value: '1 / 3' }).combined, '칠판 · 도트 화이트 · 1 / 3');
   assert.deepEqual(formatBoardIslandText({ background: 'white', pageIndex: 0, pageCount: 1, lang: 'en' }), {
-    text: 'Board · White',
+    text: 'Board · Dot White',
     value: '1 / 1',
-    combined: 'Board · White · 1 / 1',
+    combined: 'Board · Dot White · 1 / 1',
   });
 });
 
@@ -144,6 +150,11 @@ test('펜 색 고리 커서는 도구·색·화면 굵기·검은 칠판 치환�
   const eraserBlack = computeCursorRing({ tool: 'eraser', background: 'black', eraserCss: 10 });
   assert.equal(eraserBlack?.color, '#FFFFFF');
   assert.equal(eraserBlack?.diameter, 16);
+
+  const eraserPaper = computeCursorRing({ tool: 'eraser', background: 'paper-dot', eraserCss: 20 });
+  assert.equal(eraserPaper?.color, '#1A1A1A');
+  const eraserBlue = computeCursorRing({ tool: 'eraser', background: 'blue-dot', eraserCss: 20 });
+  assert.equal(eraserBlue?.color, '#FFFFFF');
 
   assert.equal(computeCursorRing({ tool: 'text' }), null);
   assert.equal(computeCursorRing({ tool: 'select' }), null);
@@ -189,14 +200,14 @@ test('판서 MiniMap은 확대(view.s > 1)일 때만 보이고 영역 비율을 
   });
 });
 
-test('칠판 미리 보기는 흰/검은 칠판과 지금 펜 색·굵기·검은 칠판 검정 치환을 계산한다', () => {
+test('칠판 미리 보기는 흰/검은 칠판과 지금 펜 색·굵기·고대비 보정·검은 칠판 검정 치환을 계산한다', () => {
   const samples = buildBoardPreviewSamples({ penColor: 'O', penWidth: 4 });
   assert.equal(samples.length, 2);
   assert.deepEqual(
     samples.map((s) => [s.id, s.key, s.label, s.bg, s.strokeColor]),
     [
-      ['white', 'W', '흰 칠판', '#FFFFFF', '#F97316'],
-      ['black', 'K', '검은 칠판', '#121212', '#F97316'],
+      ['white', 'W', '흰 칠판', '#ECF1F2', '#C2410C'],
+      ['black', 'K', '검은 칠판', '#232322', '#F97316'],
     ],
   );
   assert.ok(samples[0].strokeWidth >= 1.5 && samples[0].strokeWidth <= 6.5);
@@ -206,6 +217,12 @@ test('칠판 미리 보기는 흰/검은 칠판과 지금 펜 색·굵기·검�
   assert.equal(thick[1].strokeColor, '#FFFFFF');
   assert.equal(thick[1].substituted, true);
   assert.ok(thick[0].strokeWidth > samples[0].strokeWidth);
+
+  const all10 = buildAllBoardPreviewSamples({ penColor: 'K', penWidth: 6 });
+  assert.equal(all10.length, 10);
+  assert.equal(all10.filter((s) => s.tone === 'light').length, 5);
+  assert.equal(all10.filter((s) => s.tone === 'dark').length, 5);
+  assert.equal(all10.find((s) => s.id === 'green-chalk')?.strokeColor, '#FFFFFF');
 });
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));

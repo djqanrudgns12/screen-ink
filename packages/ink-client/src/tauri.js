@@ -20,6 +20,7 @@ function exportRequest(action, bytes, meta) {
   const headers = { 'x-ink-action': action, 'x-ink-w': String(meta.w), 'x-ink-h': String(meta.h) };
   if (meta.session != null) headers['x-ink-session'] = String(meta.session);
   if (meta.format) headers['x-ink-format'] = meta.format;
+  if (meta.ticket != null) headers['x-ink-ticket'] = String(meta.ticket);
   return { body, headers };
 }
 
@@ -83,6 +84,7 @@ export function createTauriClient() {
     drawReady: (session, paintMs, loadMs, renderMs) => cmd('draw_ready', { session, paintMs, loadMs, renderMs }),
     drawFinish: (payload) => cmd('draw_finish', { payload }),
     drawRestore: (session) => cmd('draw_restore', { session }),
+    drawExportReserve: (action, w, h, session) => cmd('draw_export_reserve', { action, w, h, session }),
     drawExport: (action, bytes, meta) => {
       const { body, headers } = exportRequest(action, bytes, meta);
       return cmd('draw_export', body, { headers });

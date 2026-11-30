@@ -1037,13 +1037,13 @@ mod tests {
     }
 
     #[test]
-    fn 카탈로그와_기본값이_66칸으로_맞는다() {
+    fn 카탈로그와_기본값이_67칸으로_맞는다() {
         let c = catalog();
-        assert_eq!(c.slots().len(), 66);
+        assert_eq!(c.slots().len(), 67);
         let scopes = |s: &str| c.slots().iter().filter(|x| x.scope == s).count();
-        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (15, 12, 38, 1));
-        assert_eq!(c.defaults(Platform::Win).len(), 66);
-        assert_eq!(c.defaults(Platform::Mac).len(), 65, "맥은 창 항상 위 칸이 없다");
+        assert_eq!((scopes("global"), scopes("capture"), scopes("draw"), scopes("zoom")), (15, 12, 39, 1));
+        assert_eq!(c.defaults(Platform::Win).len(), 67);
+        assert_eq!(c.defaults(Platform::Mac).len(), 66, "맥은 창 항상 위 칸이 없다");
         assert_eq!(c.default_combo("region", Platform::Win), "F1");
         assert_eq!(c.default_combo("pause", Platform::Win), "Alt+`");
         assert_eq!(c.default_combo("c-pin", Platform::Win), "Ctrl+V");
@@ -1051,6 +1051,8 @@ mod tests {
         assert_eq!(c.default_combo("d-rect", Platform::Win), "2");
         assert_eq!(c.default_combo("d-style", Platform::Win), "I");
         assert_eq!(c.default_combo("d-toolbar", Platform::Win), "V");
+        assert_eq!(c.default_combo("d-board-picker", Platform::Win), "Shift+B");
+        assert_eq!(c.default_combo("d-board-picker", Platform::Mac), "Shift+B");
     }
 
     #[test]

@@ -153,7 +153,7 @@
               }, DRAW_PALETTE_EXPAND_MS);
             }
             lastDrawColor = nextColor;
-            const sig = `${nextVariant}|${e.island.text}|${e.island.detail ?? ''}|${e.island.value ?? ''}|${nextColor}|${e.island.penWidth ?? ''}|${e.island.button?.action ?? ''}`;
+            const sig = `${nextVariant}|${e.island.text}|${e.island.detail ?? ''}|${e.island.value ?? ''}|${nextColor}|${e.island.penHex ?? ''}|${e.island.penWidth ?? ''}|${e.island.button?.action ?? ''}`;
             if (sig !== lastDrawSig || e.island.idleDim === false) {
               lastDrawSig = sig;
               bumpDrawActivity();
@@ -492,6 +492,7 @@
                   keyHint={current.keyHint || ''}
                   countdown={current.countdown ?? null}
                   penColor={resolvedPenColor}
+                  penHex={current.penHex || ''}
                   penWidth={current.penWidth || ''}
                   paletteExpanded={isDrawMode && drawPaletteExpanded}
                   idleDim={isIdleDim}

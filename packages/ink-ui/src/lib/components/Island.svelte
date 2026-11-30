@@ -9,6 +9,7 @@
     shouldExpandDrawPalette,
   } from '../models/drawUi.js';
   import { extractHexColor, formatCapturePath, shouldOmitButtonKeys } from '../models/islandQueue.js';
+  import { isLightColor } from '../models/palette.js';
   import Keycap from './Keycap.svelte';
 
   /**
@@ -30,6 +31,7 @@
    *   keyHint?: string,
    *   countdown?: number | null,
    *   penColor?: 'R' | 'Y' | 'G' | 'O' | 'B' | 'L' | 'W' | 'K',
+   *   penHex?: string,
    *   penWidth?: string,
    *   paletteExpanded?: boolean,
    *   idleDim?: boolean,
@@ -66,6 +68,7 @@
     keyHint = '',
     countdown = null,
     penColor = undefined,
+    penHex = '',
     penWidth = '',
     paletteExpanded = false,
     idleDim = false,
@@ -173,6 +176,8 @@
 
   let mutedSurface = $derived(variant === 'off' || variant === 'security');
   let activePenColor = $derived(penColor ?? (variant === 'draw' ? 'R' : undefined));
+  let penDotBg = $derived(penHex || (activePenColor ? `var(--ink-pen-${activePenColor})` : ''));
+  let penDotBordered = $derived(penHex ? !isLightColor(penHex) : activePenColor === 'K');
   let hasPenPalette = $derived((variant === 'draw' || variant === 'board') && Boolean(activePenColor));
   let paletteSwatches = $derived(getDrawPaletteSwatches(variant === 'board', locale.lang));
   let showExpandedPalette = $derived(hasPenPalette && (paletteExpanded || paletteHovered || paletteTransient));
@@ -298,8 +303,8 @@
           {:else}
             <span
               class="ink-island-pen-dot"
-              data-bordered={activePenColor === 'K' ? 'true' : undefined}
-              style:background={`var(--ink-pen-${activePenColor})`}
+              data-bordered={penDotBordered ? 'true' : undefined}
+              style:background={penDotBg}
               aria-hidden="true"
             ></span>
           {/if}
@@ -355,8 +360,8 @@
             {:else}
               <span
                 class="ink-island-pen-dot"
-                data-bordered={activePenColor === 'K' ? 'true' : undefined}
-                style:background={`var(--ink-pen-${activePenColor})`}
+                data-bordered={penDotBordered ? 'true' : undefined}
+                style:background={penDotBg}
                 aria-hidden="true"
               ></span>
             {/if}

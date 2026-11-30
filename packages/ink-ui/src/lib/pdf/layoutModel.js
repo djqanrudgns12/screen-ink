@@ -53,6 +53,7 @@ const DRAW_LEFT_ORDER = [
   'd-number',
   'd-white',
   'd-black',
+  'd-board-picker',
   'd-style',
 ];
 

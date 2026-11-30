@@ -13,11 +13,28 @@ use std::sync::OnceLock;
 
 pub const SCHEMA_VERSION: u32 = 3;
 pub const MAX_EXCLUDED_APPS: usize = 64;
+pub const MAX_RECENT_BOARDS: usize = 4;
+
+pub const BOARD_TEMPLATES: [&str; 10] = [
+    "white-dot",
+    "white-frame",
+    "paper-dot",
+    "paper-grid",
+    "paper-ruled",
+    "green-chalk",
+    "green-wood",
+    "black-slate",
+    "black-dot",
+    "blue-dot",
+];
+pub const LIGHT_BOARD_TEMPLATES: [&str; 5] = ["white-dot", "white-frame", "paper-dot", "paper-grid", "paper-ruled"];
+pub const DARK_BOARD_TEMPLATES: [&str; 5] = ["green-chalk", "green-wood", "black-slate", "black-dot", "blue-dot"];
 
 #[derive(Clone, Debug)]
 enum Rule {
     Bool,
     Choice(&'static [&'static str]),
+    BoardRecent,
     IntRange(i64, i64),
     IntSet(&'static [i64]),
     NumSet(&'static [f64]),
@@ -83,6 +100,11 @@ fn fields() -> &'static [Field] {
             f("draw.keep", Bool, json!(true)),
             f("draw.esc", Choice(&["step", "exit"]), json!("step")),
             f("draw.rightClickPan", Bool, json!(true)),
+            f("board.defaultTemplate", Choice(&BOARD_TEMPLATES), json!("white-dot")),
+            f("board.autoInkColor", Bool, json!(true)),
+            f("board.recentTemplates", BoardRecent, json!([])),
+            f("board.lastLightTemplate", Choice(&LIGHT_BOARD_TEMPLATES), json!("white-dot")),
+            f("board.lastDarkTemplate", Choice(&DARK_BOARD_TEMPLATES), json!("black-slate")),
             f("zoom.startScale", NumSet(&[1.2, 1.5, 1.8, 2.0, 2.5, 3.0]), json!(1.2)),
             f("zoom.follow", Choice(&["pointer", "smooth", "instant"]), json!("pointer")),
             f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
@@ -204,6 +226,7 @@ pub fn validate_for(path: &str, value: &Value, p: Platform, lang: Lang) -> Resul
             Some(s) if list.contains(&s) => Ok(json!(s)),
             _ => Err(invalid(path, trf(lang, "error.settings.choice", &[("options", &list.join("·"))]))),
         },
+        Rule::BoardRecent => validate_board_recent(path, value, lang),
         Rule::IntRange(lo, hi) => match as_int(value) {
             Some(n) if (*lo..=*hi).contains(&n) => Ok(json!(n)),
             _ => Err(invalid(path, trf(lang, "error.settings.range", &[("lo", lo), ("hi", hi)]))),
@@ -268,6 +291,23 @@ fn valid_excluded_name(name: &str, p: Platform) -> bool {
         Platform::Win => lower.ends_with(".exe") && lower != ".exe",
         Platform::Mac => name.chars().count() <= 128 && !lower.ends_with(".exe") && lower != ".app",
     }
+}
+
+fn validate_board_recent(path: &str, value: &Value, lang: Lang) -> Result<Value, SettingError> {
+    let arr = value.as_array().ok_or_else(|| invalid(path, tr(lang, "error.settings.listFormat")))?;
+    let mut out: Vec<String> = Vec::with_capacity(MAX_RECENT_BOARDS);
+    for entry in arr {
+        let Some(s) = entry.as_str() else {
+            return Err(invalid(path, tr(lang, "error.settings.listFormat")));
+        };
+        if !BOARD_TEMPLATES.contains(&s) {
+            return Err(invalid(path, trf(lang, "error.settings.choice", &[("options", &BOARD_TEMPLATES.join("·"))])));
+        }
+        if !out.iter().any(|x| x == s) && out.len() < MAX_RECENT_BOARDS {
+            out.push(s.to_string());
+        }
+    }
+    Ok(json!(out))
 }
 
 fn validate_excluded(path: &str, value: &Value, p: Platform, lang: Lang) -> Result<Value, SettingError> {
@@ -520,8 +560,8 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 66);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 65);
+        assert_eq!(s.shortcuts.len(), 67);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 66);
     }
 
     #[test]
@@ -794,5 +834,29 @@ mod tests {
         assert_eq!(conflict.shortcut("draw"), "Option+5");
         assert_eq!(conflict.shortcut("pin"), "Option+Shift+V");
         assert_eq!(conflict.shortcut("pinToggle"), "Option+6");
+    }
+
+    #[test]
+    fn 칠판_템플릿_설정_5종_검증_및_recent_중복_4개_상한() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.str("board.defaultTemplate"), "white-dot");
+        assert!(s.bool("board.autoInkColor"));
+        assert_eq!(s.get("board.recentTemplates"), Some(&json!([])));
+        assert_eq!(s.str("board.lastLightTemplate"), "white-dot");
+        assert_eq!(s.str("board.lastDarkTemplate"), "black-slate");
+
+        assert!(s.set("board.defaultTemplate", &json!("green-chalk")).is_ok());
+        assert!(s.set("board.defaultTemplate", &json!("blue-grid")).is_err());
+        assert!(s.set("board.lastLightTemplate", &json!("black-slate")).is_err());
+        assert!(s.set("board.lastDarkTemplate", &json!("white-dot")).is_err());
+
+        s.set(
+            "board.recentTemplates",
+            &json!(["green-chalk", "paper-grid", "green-chalk", "blue-dot", "white-frame", "paper-ruled"]),
+        )
+        .unwrap();
+        assert_eq!(s.get("board.recentTemplates"), Some(&json!(["green-chalk", "paper-grid", "blue-dot", "white-frame"])));
+        assert!(s.set("board.recentTemplates", &json!(["white-dot", "invalid-id"])).is_err());
+        assert!(s.set("board.recentTemplates", &json!("white-dot")).is_err());
     }
 }

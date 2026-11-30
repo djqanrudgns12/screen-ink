@@ -254,6 +254,11 @@
       "win": "K",
       "mac": "K"
     },
+    "d-board-picker": {
+      "scope": "draw",
+      "win": "Shift+B",
+      "mac": "Shift+B"
+    },
     "d-undo": {
       "scope": "draw",
       "win": "Ctrl+Z",
