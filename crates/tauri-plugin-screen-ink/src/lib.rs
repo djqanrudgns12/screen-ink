@@ -1307,16 +1307,18 @@ fn capture_settings_snapshot<R: Runtime>(
     if w.is_minimized().ok()? {
         return None;
     }
-    let mut maximized = w.is_maximized().ok()?;
+    let base_max = w.is_maximized().ok()?;
     #[cfg(windows)]
-    if let Some((wp_min, wp_max)) = windows_placement_flags(w) {
+    let maximized = if let Some((wp_min, wp_max)) = windows_placement_flags(w) {
         if wp_min {
             return None;
         }
-        if wp_max {
-            maximized = true;
-        }
-    }
+        base_max || wp_max
+    } else {
+        base_max
+    };
+    #[cfg(not(windows))]
+    let maximized = base_max;
     let (outer_pos, outer_size) = read_settings_outer(w)?;
     let inner = w.inner_size().ok()?;
     let window_scale = w.scale_factor().ok()?;
@@ -1488,7 +1490,7 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
         if closing {
             return;
         }
-        let show_existing = |win: &tauri::WebviewWindow<R>, app_h: &AppHandle<R>| {
+        let show_existing = move |win: &tauri::WebviewWindow<R>, app_h: &AppHandle<R>| {
             chrome::apply_class_a(win, false, dark);
             let _ = win.unminimize();
             let _ = win.show();
