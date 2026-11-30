@@ -80,7 +80,7 @@ mod tests {
         w.topmost = true;
         assert_eq!(decide(&w, 1), Skip("이 창은 원래 맨 위에 있어요"));
         w.has_powertoys_prop = true;
-        assert_eq!(decide(&w, 1), Skip("PowerToys가 고정한 창이에요"));
+        assert_eq!(decide(&w, 1), Skip("다른 앱이 고정한 창이에요"));
         w.has_our_prop = true;
         assert_eq!(decide(&w, 1), Unpin);
         assert_eq!(decide(&w, 7), Skip("이 창은 고정할 수 없어요"));

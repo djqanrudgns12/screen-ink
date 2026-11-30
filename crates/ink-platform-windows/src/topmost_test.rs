@@ -221,7 +221,7 @@ fn 실제_창_고정과_테두리_추적() {
         SetPropW(hwnd, wide(PROP_POWERTOYS).as_ptr(), 1usize as _);
         assert_eq!(
             decide(&port.candidate(h).unwrap(), std::process::id()),
-            TopmostDecision::Skip("PowerToys가 고정한 창이에요")
+            TopmostDecision::Skip("다른 앱이 고정한 창이에요")
         );
         assert!(!port.candidate(h).unwrap().topmost);
         RemovePropW(hwnd, wide(PROP_POWERTOYS).as_ptr());

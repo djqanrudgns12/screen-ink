@@ -1,6 +1,6 @@
 {
   "topmost.unavailable": "이 창은 고정할 수 없어요",
-  "topmost.powerToys": "PowerToys가 고정한 창이에요",
+  "topmost.powerToys": "다른 앱이 고정한 창이에요",
   "topmost.alreadyTopmost": "이 창은 원래 맨 위에 있어요",
   "topmost.pinned": "‘{app}’을 맨 위에 고정했어요",
   "topmost.pinnedUnnamed": "이 창을 맨 위에 고정했어요",

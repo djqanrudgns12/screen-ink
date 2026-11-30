@@ -5,7 +5,6 @@ import {
   canAdvanceStep,
   canJumpToStep,
   createPracticeTracker,
-  getConflictHowtoKind,
   getOnboardingSteps,
   resolveInitialStep,
   stepPracticeTracker,
@@ -67,12 +66,6 @@ test('점 표시 점프는 뒤로 가기는 항상 허용하고, 앞서는 필�
   assert.equal(canJumpToStep(3, 1, 'macos', onlyScreen, false), false);
   assert.equal(canJumpToStep(4, 1, 'macos', onlyScreen, true), true);
   assert.equal(canJumpToStep(5, 1, 'windows', undefined, false), false);
-});
-
-test('겹침 앱 이름에 맞는 끄는 법 모달 종류를 고른다', () => {
-  assert.equal(getConflictHowtoKind('Snipaste'), 'snipaste');
-  assert.equal(getConflictHowtoKind('Microsoft PowerToys'), 'powertoys');
-  assert.equal(getConflictHowtoKind('OtherApp'), 'generic');
 });
 
 test('설정 일반 점검 요약은 맥 권한 상태와 Windows 겹침·시작 상태를 계산한다', () => {

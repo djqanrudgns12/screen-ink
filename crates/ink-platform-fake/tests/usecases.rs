@@ -45,6 +45,18 @@ fn snipaste가_f1_계열을_쥐고_있으면_3줄이_겹침이고_앱_이름을_
 }
 
 #[test]
+fn 감지된_앱_없이_f1이_점유되면_앱_이름을_추정하지_않는다() {
+    let w = FakeWorld::new();
+    w.taken(&["F1"]);
+    let st = service(&w).state();
+    let region = row(&st, "region");
+    assert_eq!(region.status, RowStatus::Conflict);
+    assert_eq!(region.owner, None);
+    assert_eq!(region.reason.as_deref(), Some("다른 앱이 먼저 쓰고 있어요"));
+    assert_eq!(st.conflicts.app, None);
+}
+
+#[test]
 fn snipaste가_켜져_있어도_키를_안_쥐었으면_등록해서_확인한다() {
     let w = FakeWorld::new();
     w.running(&["Snipaste.exe"]);

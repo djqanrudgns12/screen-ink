@@ -103,7 +103,7 @@ test('formats first-run conflict notice for Snipaste, PowerToys, and generic con
   );
   assert.deepEqual(
     formatFirstRunConflict({ count: 1, app: 'PowerToys 항상 위', combos: ['Alt+Shift+D'] }, 'windows'),
-    { prefix: '', app: 'PowerToys', suffix: "에서 '항상 위'를 끄면 Alt Shift D 사용 가능", canHowto: true },
+    { prefix: '', app: 'PowerToys 항상 위', suffix: '에서 Alt Shift D 키를 쓰고 있어요', canHowto: true },
   );
   assert.deepEqual(
     formatFirstRunConflict({ count: 2, combos: ['F1', 'F2'] }),

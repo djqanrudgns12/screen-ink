@@ -1,7 +1,6 @@
 <script>
   import { Dialog } from 'bits-ui';
   import Icon from '../../icons/Icon.svelte';
-  import { getConflictHowtoKind } from '../../models/onboarding.js';
   import { t } from '../../i18n/index.svelte.js';
 
   /**
@@ -19,33 +18,16 @@
     onOpenShortcuts = undefined,
   } = $props();
 
-  let kind = $derived(getConflictHowtoKind(appName));
   let titleText = $derived(
     appName
       ? t('onboarding.howto.title', { app: appName })
       : t('onboarding.howto.genericTitle'),
   );
-  let steps = $derived.by(() => {
-    if (kind === 'snipaste') {
-      return [
-        t('onboarding.howto.snipaste1'),
-        t('onboarding.howto.snipaste2'),
-        t('onboarding.howto.snipaste3'),
-      ];
-    }
-    if (kind === 'powertoys') {
-      return [
-        t('onboarding.howto.powertoys1'),
-        t('onboarding.howto.powertoys2'),
-        t('onboarding.howto.powertoys3'),
-      ];
-    }
-    return [
-      t('onboarding.howto.generic1', { app: appName || 'App' }),
-      t('onboarding.howto.generic2'),
-      t('onboarding.howto.generic3'),
-    ];
-  });
+  let steps = $derived([
+    t('onboarding.howto.generic1'),
+    t('onboarding.howto.generic2'),
+    t('onboarding.howto.generic3'),
+  ]);
 
   function handleOpenShortcuts() {
     open = false;

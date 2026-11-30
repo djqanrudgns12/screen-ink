@@ -797,7 +797,6 @@
 
           <Banner
             kind="conflict"
-            lead="Snipaste"
             message={t('meta.preview.boardBannerMsg')}
             primaryLabel={t('shortcuts.conflict.howto')}
             onPrimary={() => client.run('snipaste.howto')}

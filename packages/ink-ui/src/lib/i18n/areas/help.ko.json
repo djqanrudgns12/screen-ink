@@ -132,7 +132,7 @@
   "help.troubleshoot.item1Title~win": "F1·F2 단축키가 동작하지 않을 때",
   "help.troubleshoot.item1Desc": "권한이나 단축키 겹침 상태를 확인해 보세요",
   "help.troubleshoot.item1Desc~mac": "시스템 설정의 화면 기록·손쉬운 사용 권한이 켜져 있는지 점검하세요. 화면 기록은 켠 뒤 다시 시작이 필요할 수 있어요.",
-  "help.troubleshoot.item1Desc~win": "Snipaste·PowerToys 같은 다른 앱이 같은 키를 먼저 쓰고 있을 수 있어요. 일반 탭 점검에서 끄는 법을 보세요.",
+  "help.troubleshoot.item1Desc~win": "다른 앱이 같은 키를 먼저 쓰고 있을 수 있어요. 설정 › 일반 › 점검에서 겹친 키를 확인하세요.",
 
   "help.troubleshoot.item2Title": "단축키가 아예 반응하지 않을 때",
   "help.troubleshoot.item2Desc": "상태 메뉴에서 단축키가 잠시 꺼져 있거나 다른 앱과 겹쳤을 수 있어요",

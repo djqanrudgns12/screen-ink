@@ -33,7 +33,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleKo: '단축키·시작 점검',
     titleEn: 'Shortcuts & startup check',
     matchTexts: ['단축키·시작 점검', 'Shortcuts & startup check', '단축키 겹침'],
-    keywords: ['점검', '단축키 겹침', 'snipaste', 'powertoys', 'conflict', 'checkup', 'startup'],
+    keywords: ['점검', '단축키 겹침', '단축키 충돌', '다른 앱', 'conflict', 'checkup', 'startup'],
     platformOnly: 'windows',
   },
   // ── 일반 › 모양·시작·창·데이터 ──

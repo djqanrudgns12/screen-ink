@@ -694,8 +694,9 @@ impl InkService {
         match self.ports.hotkeys.register(&slot.id, &accel) {
             Ok(()) => Ok(accel),
             Err(HotkeyError::Taken) => {
-                // 카탈로그 추정이 있으면 그 앱 이름, 없으면 실행 중인 대체 앱 중 하나도 확신할 수 없으니 "다른 앱"
-                let owner = a.items.iter().find(|i| i.verifiable).and_then(|i| i.owner.clone());
+                // 실제 실행 중인 후보가 하나일 때만 앱 이름을 표시한다.
+                let mut candidates = a.items.iter().filter(|i| i.verifiable && i.level == Level::Block).filter_map(|i| i.owner.as_ref());
+                let owner = candidates.next().filter(|first| candidates.all(|other| other == *first)).cloned();
                 let reason = owner
                     .as_ref()
                     .map(|o| self.tf("shortcut.reason.owner", &[("owner", o)]))

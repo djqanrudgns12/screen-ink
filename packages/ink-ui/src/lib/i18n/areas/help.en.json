@@ -132,7 +132,7 @@
   "help.troubleshoot.item1Title~win": "F1 or F2 shortcuts don’t respond",
   "help.troubleshoot.item1Desc": "Check your permissions and shortcut status",
   "help.troubleshoot.item1Desc~mac": "Verify Screen Recording and Accessibility in System Settings. Screen Recording may require a relaunch after enabling.",
-  "help.troubleshoot.item1Desc~win": "Another app like Snipaste or PowerToys may own the key. See How to turn off in Settings › General.",
+  "help.troubleshoot.item1Desc~win": "Another app may be using the same shortcut. Check Settings › General for conflicts.",
 
   "help.troubleshoot.item2Title": "No shortcuts work at all",
   "help.troubleshoot.item2Desc": "Shortcuts may be paused or blocked by a conflict",

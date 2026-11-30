@@ -12,7 +12,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
   return {
     'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
     'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
-    'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'LICEcap' : 'licecap.exe', mode: 'exclude', auto: false }],
+    'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
@@ -195,7 +195,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return { status: 'conflict', reason: 'Tab은 창·원 전환에 쓰여요', owner: '슉쇽' };
       }
     }
-    if (slot.scope === 'global' && snipasteRunning && SNIPASTE.has(combo)) return { status: 'conflict', reason: 'Snipaste가 먼저 쓰고 있어요', owner: 'Snipaste' };
+    if (slot.scope === 'global' && snipasteRunning && SNIPASTE.has(combo)) {
+      const english = settings['general.lang'] === 'en';
+      return {
+        status: 'conflict',
+        reason: english ? 'Another capture app is using this shortcut' : '다른 캡처 앱이 먼저 쓰고 있어요',
+        owner: english ? 'Another capture app' : '다른 캡처 앱',
+      };
+    }
     if (slot.scope === 'global' && /^[A-Z0-9]$/.test(combo)) return { status: 'conflict', reason: '글자 하나는 전역 키로 쓸 수 없어요' };
     return { status: 'ok' };
   };

@@ -73,18 +73,6 @@ export function canJumpToStep(targetIndex, currentIndex, platform, permissions, 
 }
 
 /**
- * 겹침 앱 이름에 따른 [끄는 법] 모달 종류를 고른다(R2-FIX-2).
- * @param {string | undefined | null} appName
- * @returns {'snipaste' | 'powertoys' | 'generic'}
- */
-export function getConflictHowtoKind(appName) {
-  const name = String(appName ?? '').toLowerCase();
-  if (name.includes('snipaste')) return 'snipaste';
-  if (name.includes('powertoys')) return 'powertoys';
-  return 'generic';
-}
-
-/**
  * 설정 › 일반 › 점검 묶음의 항목과 한 줄 요약 상태를 만든다(R2-ONB-6).
  * @param {any} state
  * @param {{ screenAsked?: boolean }} [opts]

@@ -1,6 +1,6 @@
 {
   "topmost.unavailable": "This window can’t be pinned",
-  "topmost.powerToys": "PowerToys pinned this window",
+  "topmost.powerToys": "Another app pinned this window",
   "topmost.alreadyTopmost": "This window is already on top",
   "topmost.pinned": "Pinned {app} on top",
   "topmost.pinnedUnnamed": "Pinned this window on top",

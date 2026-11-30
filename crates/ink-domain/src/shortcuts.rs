@@ -1068,7 +1068,7 @@ mod tests {
         let s = c.slot("active").unwrap();
         let assigned = c.defaults(Platform::Win);
         let win_shift_s = c.analyze_for(s, Platform::Win, "Win+Shift+S", &assigned, &env_default(), Lang::En);
-        assert_eq!(win_shift_s.top().unwrap().what, "Snipping Tool — Area snip");
+        assert_eq!(win_shift_s.top().unwrap().what, "Windows region capture");
 
         let mut env = env_default();
         env.keep.insert("snipaste".into(), true);
@@ -1094,6 +1094,6 @@ mod tests {
         let fallback = Catalog::from_json(CATALOG_JSON, "{}", DEFAULTS_JSON).unwrap();
         assert_eq!(fallback.slot_label("draw", Lang::En).as_deref(), Some("판서"));
         let fb = fallback.analyze_for(s, Platform::Win, "Win+Shift+S", &assigned, &env_default(), Lang::En);
-        assert_eq!(fb.top().unwrap().what, "캡처 도구 — 영역 캡처");
+        assert_eq!(fb.top().unwrap().what, "Windows 영역 캡처");
     }
 }

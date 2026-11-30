@@ -256,15 +256,6 @@ export function formatLocationSub(
 export function formatFirstRunConflict(conflicts, platform = 'windows', lang = 'ko') {
   if (!conflicts || conflicts.count <= 0) return null;
   const app = conflicts.app || '';
-  if (app.includes('PowerToys')) {
-    const combo = formatComboReadable(defaultSlotCombo('topmost', 'windows'), platform);
-    return {
-      prefix: '',
-      app: 'PowerToys',
-      suffix: translate(lang, 'meta.conflict.powertoys', { combo }),
-      canHowto: true,
-    };
-  }
   const combos = (conflicts.combos ?? []).filter(Boolean);
   const mainKeys = combos.map((c) => c.split('+').at(-1) || '').filter(Boolean);
   const allFKeys = mainKeys.length > 0 && mainKeys.every((k) => /^F([1-9]|1[0-9]|2[0-4])$/i.test(k));

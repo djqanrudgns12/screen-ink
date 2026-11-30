@@ -129,7 +129,7 @@ test('다른 앱과 겹치는 키가 있으면 미리보기에 겹침을 표시�
   const preview = await previewPresetWithClient(client, 'snipaste', next.shortcuts, 'windows');
   const pinChange = preview.changes.find((c) => c.id === 'pin');
   assert.equal(pinChange?.status, 'conflict');
-  assert.equal(pinChange?.owner, 'Snipaste');
+  assert.equal(pinChange?.owner, '다른 캡처 앱');
   assert.ok(preview.conflictCount >= 1);
 });
 

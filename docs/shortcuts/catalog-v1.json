@@ -704,14 +704,14 @@
       "src": "win",
       "platform": "win",
       "combo": "Win+Shift+S",
-      "what": "캡처 도구 — 영역 캡처",
+      "what": "Windows 영역 캡처",
       "level": null
     },
     {
       "src": "win",
       "platform": "win",
       "combo": "PrtScn",
-      "what": "캡처 도구 열기(Windows 11 기본 · 설정 > 접근성 > 키보드에서 끌 수 있음)",
+      "what": "화면 캡처 열기(Windows 11 기본 · 설정 > 접근성 > 키보드에서 끌 수 있음)",
       "level": "warn"
     },
     {
@@ -732,7 +732,7 @@
       "src": "win",
       "platform": "win",
       "combo": "Win+Shift+R",
-      "what": "캡처 도구 화면 녹화(최신 Windows 11)",
+      "what": "Windows 화면 녹화(최신 Windows 11)",
       "level": null
     },
     {
@@ -893,7 +893,7 @@
       "src": "win",
       "platform": "win",
       "combo": "Alt+Space",
-      "what": "창 메뉴(이 PC에서는 PowerToys Run이 씀)",
+      "what": "창 메뉴",
       "level": "warn"
     },
     {

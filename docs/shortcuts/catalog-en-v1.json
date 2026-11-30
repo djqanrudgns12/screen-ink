@@ -88,13 +88,13 @@
       "src": "win",
       "platform": "win",
       "combo": "Win+Shift+S",
-      "what": "Snipping Tool — Area snip"
+      "what": "Windows region capture"
     },
     {
       "src": "win",
       "platform": "win",
       "combo": "PrtScn",
-      "what": "Snipping Tool (Windows 11 default · turn off in Settings > Accessibility > Keyboard)"
+      "what": "Open screen capture (Windows 11 default · turn off in Settings > Accessibility > Keyboard)"
     },
     {
       "src": "win",
@@ -112,7 +112,7 @@
       "src": "win",
       "platform": "win",
       "combo": "Win+Shift+R",
-      "what": "Snipping Tool screen recording (Windows 11)"
+      "what": "Windows screen recording (Windows 11)"
     },
     {
       "src": "win",
@@ -250,7 +250,7 @@
       "src": "win",
       "platform": "win",
       "combo": "Alt+Space",
-      "what": "Window menu (may conflict with PowerToys Run)"
+      "what": "Window menu"
     },
     {
       "src": "win",

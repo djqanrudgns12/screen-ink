@@ -8,7 +8,7 @@ test('확정본 66칸이 행으로 나오고 Snipaste 겹침 3개를 요약한�
   const s = await c.getState();
   assert.equal(s.shortcuts.length, 66);
   assert.equal(s.conflicts.count, 3);
-  assert.equal(s.conflicts.app, 'Snipaste');
+  assert.equal(s.conflicts.app, '다른 캡처 앱');
 });
 
 test('맥에서는 창 항상 위 칸이 빠진다', async () => {
@@ -394,7 +394,7 @@ test('맥 미리보기 OS 분기: 추천 키·예외 앱·경로·가져오기·
   const mac = createFakeClient({ platform: 'macos', frameUrl: 'frame.png' });
   const s = await mac.getState();
   assert.equal(s.settings['output.folder'], '~/Pictures/Shookshok');
-  assert.deepEqual(s.settings['capture.excluded'], [{ exe: 'LICEcap', mode: 'exclude', auto: false }]);
+  assert.deepEqual(s.settings['capture.excluded'], [{ exe: 'Example Recorder', mode: 'exclude', auto: false }]);
   assert.equal(s.location.path, '~/Library/Application Support/Shookshok/settings.json');
 
   const bad = await mac.setShortcut('active', 'Option+1');
