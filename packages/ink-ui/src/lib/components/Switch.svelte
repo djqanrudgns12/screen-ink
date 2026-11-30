@@ -39,12 +39,12 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    width: 32px;
-    height: 18px;
+    width: 38px;
+    height: 22px;
     padding: 2px;
     box-sizing: border-box;
     border: 0;
-    border-radius: 9px;
+    border-radius: 999px;
     background: var(--ink-switch-off-bg);
     cursor: pointer;
     flex: none;
@@ -62,8 +62,8 @@
 
   :global(.ink-switch-thumb) {
     display: block;
-    width: 14px;
-    height: 14px;
+    width: 18px;
+    height: 18px;
     border-radius: 50%;
     background: var(--ink-switch-off-thumb);
     box-shadow: var(--ink-shadow-thumb);
@@ -74,8 +74,8 @@
   }
 
   :global(.ink-switch[data-state='checked'] .ink-switch-thumb) {
-    transform: translateX(14px);
+    transform: translateX(16px);
     background: var(--ink-switch-on-thumb);
-    box-shadow: none;
+    box-shadow: var(--ink-shadow-thumb);
   }
 </style>

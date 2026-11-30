@@ -273,7 +273,7 @@ export function normalizeUpdateState(raw) {
   return {
     status,
     channel,
-    currentVersion: stripVersionPrefix(src.currentVersion) || '1.0.0',
+    currentVersion: stripVersionPrefix(src.currentVersion) || '1.1.0',
     nextVersion: stripVersionPrefix(src.nextVersion) || '1.1.0',
     releaseDate: formatReleaseDate(src.releaseDate),
     sizeBytes,

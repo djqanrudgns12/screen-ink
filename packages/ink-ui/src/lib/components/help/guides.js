@@ -1,27 +1,22 @@
-// 사용 설명서 카드 8장 메타(R2-HELP-1~4)
+import { GUIDE_PHOTOS } from './guideAssets.js';
 
 /**
- * @typedef {{
- *   id: 'capture' | 'markup' | 'draw' | 'board' | 'zoom' | 'record' | 'shortcuts' | 'troubleshoot',
- *   icon: string,
- *   shortcutId?: string,
- *   tryAction?: string,
- *   targetTab?: 'shortcuts' | 'general',
- *   stepKeys: string[],
- *   tipKeys: string[],
- *   diagram: Array<{ icon: string, labelKey: string, keyLabel?: string }>,
- * }} HelpGuideDef
+ * 사용 설명서 9종 카드 메타데이터 (3×3 실사진 그리드).
+ * OS별 단축키 문자열은 state.shortcuts 에서 동적으로 읽으므로 여기에는 OS 키 조합을 하드코딩하지 않는다.
  */
-
-/** @type {HelpGuideDef[]} */
 export const HELP_GUIDES = [
   {
     id: 'capture',
+    category: 'core',
+    photo: GUIDE_PHOTOS.capture,
     icon: 'region',
     shortcutId: 'region',
+    staticKey: null,
     tryAction: 'capture.region',
-    stepKeys: ['help.capture.s1', 'help.capture.s2', 'help.capture.s3', 'help.capture.s4'],
-    tipKeys: ['help.capture.t1', 'help.capture.t2', 'help.capture.t3'],
+    settingsTab: 'capture',
+    i18nPrefix: 'help.capture',
+    stepKeys: ['s1', 's2', 's3', 's4'],
+    tipKeys: ['t1', 't2', 't3'],
     diagram: [
       { icon: 'shortcuts', labelKey: 'help.capture.d1' },
       { icon: 'region', labelKey: 'help.capture.d2' },
@@ -30,11 +25,16 @@ export const HELP_GUIDES = [
   },
   {
     id: 'markup',
+    category: 'core',
+    photo: GUIDE_PHOTOS.markup,
     icon: 'rect',
-    shortcutId: 'pin',
+    shortcutId: null,
+    staticKey: 'Enter',
     tryAction: 'capture.region',
-    stepKeys: ['help.markup.s1', 'help.markup.s2', 'help.markup.s3', 'help.markup.s4'],
-    tipKeys: ['help.markup.t1', 'help.markup.t2', 'help.markup.t3'],
+    settingsTab: 'capture',
+    i18nPrefix: 'help.markup',
+    stepKeys: ['s1', 's2', 's3', 's4'],
+    tipKeys: ['t1', 't2', 't3'],
     diagram: [
       { icon: 'rect', labelKey: 'help.markup.d1' },
       { icon: 'pin', labelKey: 'help.markup.d2' },
@@ -42,12 +42,35 @@ export const HELP_GUIDES = [
     ],
   },
   {
+    id: 'record',
+    category: 'core',
+    photo: GUIDE_PHOTOS.record,
+    icon: 'record',
+    shortcutId: 'record',
+    staticKey: null,
+    tryAction: 'record.toggle',
+    settingsTab: 'recording',
+    i18nPrefix: 'help.record',
+    stepKeys: ['s1', 's2', 's3', 's4'],
+    tipKeys: ['t1', 't2'],
+    diagram: [
+      { icon: 'region', labelKey: 'help.record.d1' },
+      { icon: 'record', labelKey: 'help.record.d2' },
+      { icon: 'folder', labelKey: 'help.record.d3' },
+    ],
+  },
+  {
     id: 'draw',
+    category: 'teach',
+    photo: GUIDE_PHOTOS.draw,
     icon: 'draw',
     shortcutId: 'draw',
+    staticKey: null,
     tryAction: 'draw',
-    stepKeys: ['help.draw.s1', 'help.draw.s2', 'help.draw.s3', 'help.draw.s4'],
-    tipKeys: ['help.draw.t1', 'help.draw.t2', 'help.draw.t3'],
+    settingsTab: 'draw',
+    i18nPrefix: 'help.draw',
+    stepKeys: ['s1', 's2', 's3', 's4'],
+    tipKeys: ['t1', 't2', 't3'],
     diagram: [
       { icon: 'draw', labelKey: 'help.draw.d1' },
       { icon: 'pen', labelKey: 'help.draw.d2' },
@@ -56,11 +79,16 @@ export const HELP_GUIDES = [
   },
   {
     id: 'board',
+    category: 'teach',
+    photo: GUIDE_PHOTOS.board,
     icon: 'board',
     shortcutId: 'board',
+    staticKey: null,
     tryAction: 'board',
-    stepKeys: ['help.board.s1', 'help.board.s2', 'help.board.s3', 'help.board.s4'],
-    tipKeys: ['help.board.t1', 'help.board.t2'],
+    settingsTab: 'draw',
+    i18nPrefix: 'help.board',
+    stepKeys: ['s1', 's2', 's3', 's4'],
+    tipKeys: ['t1', 't2'],
     diagram: [
       { icon: 'board', labelKey: 'help.board.d1' },
       { icon: 'dark', labelKey: 'help.board.d2' },
@@ -69,11 +97,16 @@ export const HELP_GUIDES = [
   },
   {
     id: 'zoom',
+    category: 'teach',
+    photo: GUIDE_PHOTOS.zoom,
     icon: 'zoom',
     shortcutId: 'zoom',
+    staticKey: null,
     tryAction: 'zoom',
-    stepKeys: ['help.zoom.s1', 'help.zoom.s2', 'help.zoom.s3', 'help.zoom.s4'],
-    tipKeys: ['help.zoom.t1', 'help.zoom.t2', 'help.zoom.t3'],
+    settingsTab: 'zoom',
+    i18nPrefix: 'help.zoom',
+    stepKeys: ['s1', 's2', 's3', 's4'],
+    tipKeys: ['t1', 't2', 't3'],
     diagram: [
       { icon: 'zoom', labelKey: 'help.zoom.d1' },
       { icon: 'slider', labelKey: 'help.zoom.d2' },
@@ -81,68 +114,74 @@ export const HELP_GUIDES = [
     ],
   },
   {
-    id: 'record',
-    icon: 'record',
-    shortcutId: 'record',
-    tryAction: 'record.toggle',
-    stepKeys: ['help.record.s1', 'help.record.s2', 'help.record.s3', 'help.record.s4'],
-    tipKeys: ['help.record.t1', 'help.record.t2'],
+    id: 'pin',
+    category: 'tools',
+    photo: GUIDE_PHOTOS.pin,
+    icon: 'pin',
+    shortcutId: 'pin',
+    staticKey: null,
+    tryAction: 'pins.fromClipboard',
+    settingsTab: 'pin',
+    i18nPrefix: 'help.pin',
+    stepKeys: ['s1', 's2', 's3'],
+    tipKeys: ['t1', 't2'],
     diagram: [
-      { icon: 'region', labelKey: 'help.record.d1' },
-      { icon: 'record', labelKey: 'help.record.d2' },
-      { icon: 'folder', labelKey: 'help.record.d3' },
+      { icon: 'copy', labelKey: 'help.pin.d1' },
+      { icon: 'pin', labelKey: 'help.pin.d2' },
+      { icon: 'window', labelKey: 'help.pin.d3' },
+    ],
+  },
+  {
+    id: 'timer',
+    category: 'tools',
+    photo: GUIDE_PHOTOS.timer,
+    icon: 'timer',
+    shortcutId: 'timer',
+    staticKey: null,
+    tryAction: 'timer.open',
+    settingsTab: 'timer',
+    i18nPrefix: 'help.timer',
+    stepKeys: ['s1', 's2', 's3'],
+    tipKeys: ['t1', 't2'],
+    diagram: [
+      { icon: 'timer', labelKey: 'help.timer.d1' },
+      { icon: 'text', labelKey: 'help.timer.d2' },
+      { icon: 'check-circle', labelKey: 'help.timer.d3' },
     ],
   },
   {
     id: 'shortcuts',
+    category: 'tools',
+    photo: GUIDE_PHOTOS.shortcuts,
     icon: 'shortcuts',
-    shortcutId: 'd-help',
-    targetTab: 'shortcuts',
-    stepKeys: ['help.shortcuts.s1', 'help.shortcuts.s2', 'help.shortcuts.s3', 'help.shortcuts.s4'],
-    tipKeys: ['help.shortcuts.t1', 'help.shortcuts.t2'],
+    shortcutId: null,
+    staticKey: '?',
+    tryAction: null,
+    settingsTab: 'shortcuts',
+    i18nPrefix: 'help.shortcuts',
+    stepKeys: ['s1', 's2', 's3', 's4'],
+    tipKeys: ['t1', 't2'],
     diagram: [
-      { icon: 'help-circle', labelKey: 'help.shortcuts.d1' },
-      { icon: 'shortcuts', labelKey: 'help.shortcuts.d2' },
-      { icon: 'check-circle', labelKey: 'help.shortcuts.d3' },
-    ],
-  },
-  {
-    id: 'troubleshoot',
-    icon: 'warning-triangle',
-    targetTab: 'general',
-    stepKeys: ['help.troubleshoot.s1', 'help.troubleshoot.s2', 'help.troubleshoot.s3'],
-    tipKeys: ['help.troubleshoot.t1', 'help.troubleshoot.t2'],
-    diagram: [
-      { icon: 'warning-triangle', labelKey: 'help.troubleshoot.d1' },
-      { icon: 'settings', labelKey: 'help.troubleshoot.d2' },
-      { icon: 'check-circle', labelKey: 'help.troubleshoot.d3' },
+      { icon: 'shortcuts', labelKey: 'help.shortcuts.d1' },
+      { icon: 'pen', labelKey: 'help.shortcuts.d2' },
+      { icon: 'undo', labelKey: 'help.shortcuts.d3' },
     ],
   },
 ];
 
+export const GUIDES = HELP_GUIDES;
+
+/** 문제 해결 자주 묻는 항목 4종 (단축키·문제 해결 상세 및 사용 설명서 하단에서 함께 표시) */
 export const TROUBLESHOOT_ITEMS = [
-  {
-    id: 'primary',
-    titleKey: 'help.troubleshoot.item1Title',
-    descKey: 'help.troubleshoot.item1Desc',
-    target: 'checkup',
-  },
-  {
-    id: 'hotkeys',
-    titleKey: 'help.troubleshoot.item2Title',
-    descKey: 'help.troubleshoot.item2Desc',
-    target: 'checkup',
-  },
-  {
-    id: 'zoom',
-    titleKey: 'help.troubleshoot.item3Title',
-    descKey: 'help.troubleshoot.item3Desc',
-    target: 'checkup',
-  },
-  {
-    id: 'reset',
-    titleKey: 'help.troubleshoot.item4Title',
-    descKey: 'help.troubleshoot.item4Desc',
-    target: 'reset',
-  },
+  { id: 'perm', titleKey: 'help.troubleshoot.item1Title', descKey: 'help.troubleshoot.item1Desc', targetTab: 'general' },
+  { id: 'paused', titleKey: 'help.troubleshoot.item2Title', descKey: 'help.troubleshoot.item2Desc', targetTab: 'shortcuts' },
+  { id: 'zoom', titleKey: 'help.troubleshoot.item3Title', descKey: 'help.troubleshoot.item3Desc', targetTab: 'zoom' },
+  { id: 'reset', titleKey: 'help.troubleshoot.item4Title', descKey: 'help.troubleshoot.item4Desc', targetTab: 'general' },
 ];
+
+/** 검색 ID(`help:troubleshoot` 등)에서 실제 9종 가이드 ID를 찾는다. */
+export function resolveGuideId(rawId) {
+  if (!rawId) return null;
+  if (rawId === 'troubleshoot') return 'shortcuts';
+  return HELP_GUIDES.some((g) => g.id === rawId) ? rawId : null;
+}

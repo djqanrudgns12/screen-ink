@@ -120,6 +120,7 @@ fn fields() -> &'static [Field] {
             f("zoom.minimap", Bool, json!(true)),
             f("zoom.shareCompat", Bool, json!(false)),
             f("general.theme", Choice(&["system", "light", "dark"]), json!("system")),
+            f("general.textScale", Choice(&["normal", "large"]), json!("normal")),
             f("general.lang", Choice(&["ko", "en"]), json!("ko")),
             f("general.autostart", Bool, json!(true)),
             // 자동 업데이트(R2-UPD·PRD 12): 하루 한 번(끄면 통신 0), 스누즈 날짜(YYYY-MM-DD), 마지막 확인/순번/진행 저널/공존 안내(숨은 값)
@@ -1045,5 +1046,15 @@ mod tests {
         assert!(validate("record.quality", &json!("high")).is_ok());
         assert!(validate("record.maxResolution", &json!("1080p")).is_ok());
         assert!(validate("record.maxResolution", &json!("4k")).is_err());
+    }
+
+    #[test]
+    fn general_글자크기_설정은_하위호환과_유효값만_허용한다() {
+        let old = json!({ "values": { "general.theme": "light" }, "shortcuts": {} });
+        let (s, w) = Settings::from_data(&old, Platform::Mac);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.str("general.textScale"), "normal");
+        assert_eq!(validate("general.textScale", &json!("large")).unwrap(), json!("large"));
+        assert!(validate("general.textScale", &json!("huge")).is_err());
     }
 }

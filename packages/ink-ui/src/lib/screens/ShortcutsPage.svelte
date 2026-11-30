@@ -3,7 +3,6 @@
   import { Tabs } from 'bits-ui';
   import { SHORTCUT_GROUPS } from '@screen-ink/client';
   import Banner from '../components/Banner.svelte';
-  import SectionLabel from '../components/SectionLabel.svelte';
   import Group from '../components/Group.svelte';
   import Row from '../components/Row.svelte';
   import Keycap from '../components/Keycap.svelte';
@@ -38,6 +37,7 @@
 
   let state = $state(null);
   let scopeTab = $state('global');
+  let collapsedGroups = $state(/** @type {Record<string, boolean>} */ ({}));
   let recordingId = $state(null);
   let testingFkey = $state(false);
   let fkeyCancelNonce = $state(0);
@@ -125,6 +125,13 @@
   function groupTitle(group) {
     const key = GROUP_I18N_KEYS[group.id];
     return key ? t(key) : group.title;
+  }
+
+  function toggleGroup(groupId) {
+    collapsedGroups = {
+      ...collapsedGroups,
+      [groupId]: !collapsedGroups[groupId],
+    };
   }
 
   function rowLabel(row) {
@@ -306,49 +313,68 @@
 
     {#each visibleGroups as group (group.id)}
       {@const items = rowsForGroup(group.id)}
+      {@const collapsed = Boolean(collapsedGroups[group.id])}
       {#if items.length > 0}
         <section class="ink-section">
-          <SectionLabel
-            title={groupTitle(group)}
-            actionLabel={t('shortcuts.action.resetGroup')}
-            onAction={() => resetGroup(group.id)}
-          />
-          <Group>
-            {#each items as row (row.id)}
-              {@const isRec = recordingId === row.id}
-              {@const disp = getShortcutRowDisplay(row, {
-                isRecording: isRec,
-                feedback: feedbackById[row.id],
-                bannerApp,
-              })}
-              <Row
-                label={rowLabel(row)}
-                later={Boolean(row.later)}
-                recording={isRec}
-                shaking={shakingId === row.id}
-                clickable={true}
-                status={disp.dotStatus}
-                sub={isRec ? t('shortcuts.recording.hint') : disp.sub}
-                hoverSub={disp.hoverSub}
-                note={disp.note || (isF1SharedDrawSlot(row.id) ? t('shortcuts.sharedF1Draw') : undefined)}
-                error={disp.error}
-                warning={disp.warning}
-                suggestions={disp.suggestions}
-                onSelectSuggestion={(combo) => commitCombo(row.id, combo)}
-                onclick={() => startRecording(row.id)}
-              >
-                {#if row.combo}
-                  <Keycap
-                    combo={row.combo}
-                    {platform}
-                    variant={isRec ? 'waiting' : 'default'}
-                  />
-                {:else}
-                  <span class="ink-empty-key">{isRec ? t('shortcuts.state.recording') : t('shortcuts.state.empty')}</span>
-                {/if}
-              </Row>
-            {/each}
-          </Group>
+          <div class="ink-shortcut-group-head">
+            <button
+              type="button"
+              class="ink-group-collapse-btn ink-focus"
+              aria-expanded={!collapsed}
+              aria-label={t('page.shortcuts.collapseGroupAria', { name: groupTitle(group) })}
+              onclick={() => toggleGroup(group.id)}
+            >
+              <span class="ink-group-chevron" class:is-collapsed={collapsed} aria-hidden="true">▾</span>
+              <span class="ink-group-name">{groupTitle(group)}</span>
+              <span class="ink-group-count ink-mono">{items.length}</span>
+            </button>
+            <button
+              type="button"
+              class="ink-group-reset-btn ink-focus"
+              onclick={() => resetGroup(group.id)}
+            >
+              {t('shortcuts.action.resetGroup')}
+            </button>
+          </div>
+          {#if !collapsed}
+            <Group>
+              {#each items as row (row.id)}
+                {@const isRec = recordingId === row.id}
+                {@const disp = getShortcutRowDisplay(row, {
+                  isRecording: isRec,
+                  feedback: feedbackById[row.id],
+                  bannerApp,
+                })}
+                <Row
+                  settingId={`shortcut:${row.id}`}
+                  label={rowLabel(row)}
+                  later={Boolean(row.later)}
+                  recording={isRec}
+                  shaking={shakingId === row.id}
+                  clickable={true}
+                  status={disp.dotStatus}
+                  sub={isRec ? t('shortcuts.recording.hint') : disp.sub}
+                  hoverSub={disp.hoverSub}
+                  note={disp.note || (isF1SharedDrawSlot(row.id) ? t('shortcuts.sharedF1Draw') : undefined)}
+                  error={disp.error}
+                  warning={disp.warning}
+                  suggestions={disp.suggestions}
+                  onSelectSuggestion={(combo) => commitCombo(row.id, combo)}
+                  onclick={() => startRecording(row.id)}
+                >
+                  {#if row.combo}
+                    <Keycap
+                      combo={row.combo}
+                      {platform}
+                      variant={isRec ? 'waiting' : 'default'}
+                    />
+                  {:else}
+                    <span class="ink-empty-key">{isRec ? t('shortcuts.state.recording') : t('shortcuts.state.empty')}</span>
+                  {/if}
+                </Row>
+              {/each}
+            </Group>
+          {/if}
         </section>
       {/if}
     {/each}
@@ -357,49 +383,78 @@
 </div>
 
 <style>
-  .ink-page {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
   .ink-page-head {
-    flex: none;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px 10px;
-    padding: 18px var(--ink-win-controls-reserve, 60px) 12px 26px;
-  }
-
-  .ink-page-body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    padding: 2px 20px 22px 26px;
-  }
-
-  .ink-page-inner {
-    width: 100%;
-    max-width: 880px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
   }
 
   .ink-page-title {
-    margin: 0;
     flex: 1 0 auto;
-    font-family: var(--ink-font-display);
-    font-size: 19px;
-    font-weight: 600;
+  }
+
+  .ink-shortcut-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px 7px;
+  }
+
+  .ink-group-collapse-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: transparent;
+    padding: 2px 6px 2px 2px;
+    border-radius: 6px;
+    font-family: inherit;
+    color: var(--ink-text-2);
+    cursor: pointer;
+  }
+
+  .ink-group-collapse-btn:hover {
+    background: var(--ink-hover);
     color: var(--ink-text);
-    white-space: nowrap;
-    user-select: none;
+  }
+
+  .ink-group-chevron {
+    display: inline-block;
+    font-size: 11px;
+    color: var(--ink-muted);
+    transition: transform var(--ink-t-fast) var(--ink-ease);
+  }
+
+  .ink-group-chevron.is-collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .ink-group-name {
+    font-size: var(--ink-fs-md);
+    font-weight: 600;
+  }
+
+  .ink-group-count {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .ink-group-reset-btn {
+    border: 0;
+    background: transparent;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: var(--ink-fs-xs);
+    font-weight: 500;
+    color: var(--ink-accent-text);
+    cursor: pointer;
+  }
+
+  .ink-group-reset-btn:hover {
+    background: var(--ink-accent-soft);
   }
 
   .ink-pdf-btn {
@@ -481,22 +536,5 @@
     font-size: 11px;
     color: var(--ink-sub);
     white-space: nowrap;
-  }
-
-  @container settings-win (width < 700px) {
-    .ink-page-head {
-      padding: 14px var(--ink-win-controls-reserve, 60px) 10px 16px;
-    }
-
-    .ink-page-body {
-      padding: 2px 12px 18px 16px;
-    }
-  }
-
-  @container settings-win (height < 520px) {
-    .ink-page-head {
-      padding-top: 12px;
-      padding-bottom: 8px;
-    }
   }
 </style>

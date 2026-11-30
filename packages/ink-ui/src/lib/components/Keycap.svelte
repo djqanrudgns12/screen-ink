@@ -51,18 +51,19 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 18px;
-    height: 19px;
-    padding: 0 5px;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
     box-sizing: border-box;
     border-radius: var(--ink-r-key);
-    font-size: 10.5px;
+    font-size: var(--ink-fs-xs);
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
     color: var(--ink-text-2);
     background: var(--ink-key-bg);
     border: 1px solid var(--ink-key-border);
+    box-shadow: var(--ink-key-shadow);
   }
 
   .ink-kbd[data-variant='hover'] {

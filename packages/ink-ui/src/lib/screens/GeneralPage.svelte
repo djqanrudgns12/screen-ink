@@ -7,7 +7,6 @@
   import Sheet from '../components/Sheet.svelte';
   import Keycap from '../components/Keycap.svelte';
   import FKeyVerifyCard from '../components/FKeyVerifyCard.svelte';
-  import PinStyleSection from '../components/PinStyleSection.svelte';
   import Icon from '../icons/Icon.svelte';
   import ConflictHowtoModal from './onboarding/ConflictHowtoModal.svelte';
   import { describeSettingChange } from '../models/settingsMeta.js';
@@ -123,7 +122,6 @@
 
   let settings = $derived(state?.settings ?? {});
   let platform = $derived(state?.platform ?? 'windows');
-  let pinnedCount = $derived(state?.pinnedCount ?? 0);
   let autostartNotice = $derived(state?.autostartNotice ?? '');
   let checkup = $derived(summarizeCheckup(state, { screenAsked }));
   let conflicts = $derived(state?.conflicts ?? { count: 0, app: undefined, combos: [] });
@@ -429,6 +427,23 @@
             />
           </Row>
         </div>
+        <div data-setting-id="general.textScale">
+          <Row
+            label={t('general.appearance.textScale')}
+            sub={t('general.appearance.textScaleSub')}
+            stackOnNarrow={true}
+          >
+            <Segmented
+              label={t('general.appearance.textScale')}
+              value={settings['general.textScale'] ?? 'normal'}
+              options={[
+                { value: 'normal', label: t('general.appearance.textScaleNormal') },
+                { value: 'large', label: t('general.appearance.textScaleLarge') },
+              ]}
+              onChange={(v) => setSetting('general.textScale', String(v))}
+            />
+          </Row>
+        </div>
         <div data-setting-id="general.lang">
           <Row label={t('general.appearance.lang')} stackOnNarrow={true}>
             <Segmented
@@ -474,54 +489,6 @@
         </div>
       </Group>
     </section>
-
-    <section class="ink-section" data-setting-id="general.pin">
-      <PinStyleSection {settings} {setSetting} {platform} />
-    </section>
-
-    {#if platform !== 'macos'}
-      <section class="ink-section" data-setting-id="general.topmost">
-        <SectionLabel title={t('general.topmost.title')} tag={t('general.topmost.tag')} />
-        <Group>
-          <Row label={t('general.topmost.border')} sub="px" subMono={true} stackOnNarrow={true}>
-            <Segmented
-              label={t('general.topmost.borderAria')}
-              mono={true}
-              value={Number(settings['topmost.border'] ?? 4)}
-              options={[
-                { value: 0, label: t('general.topmost.borderOff') },
-                { value: 2, label: '2' },
-                { value: 4, label: '4' },
-                { value: 6, label: '6' },
-              ]}
-              onChange={(v) => setSetting('topmost.border', Number(v))}
-            />
-          </Row>
-          <Row label={t('general.topmost.sound')}>
-            <Switch
-              checked={Boolean(settings['topmost.sound'])}
-              label={t('general.topmost.sound')}
-              onCheckedChange={(v) => setSetting('topmost.sound', v)}
-            />
-          </Row>
-          <Row
-            label={t('general.topmost.pinned')}
-            sub={t('general.topmost.pinnedCount', { n: pinnedCount })}
-            subMono={true}
-            stackOnNarrow={true}
-          >
-            <button
-              type="button"
-              class="ink-sec-btn ink-focus"
-              disabled={pinnedCount === 0}
-              onclick={() => client.run('pin.releaseAll')}
-            >
-              {t('general.topmost.releaseAll')}
-            </button>
-          </Row>
-        </Group>
-      </section>
-    {/if}
 
     <section class="ink-section">
       <SectionLabel title={t('general.data.title')} />
@@ -617,7 +584,7 @@
           <div data-setting-id="update.storeManaged">
             <Row
               label={t('updateUi.versionLabel')}
-              sub={`v${state?.version ?? '1.0.0'} · ${t('update.storeManaged')}`}
+              sub={`v${state?.version ?? '1.1.0'} · ${t('update.storeManaged')}`}
               subMono={true}
               stackOnNarrow={true}
             />
@@ -635,7 +602,7 @@
           <div data-setting-id="update.check">
             <Row
               label={t('updateUi.versionLabel')}
-              sub={`v${state?.version ?? '1.0.0'}`}
+              sub={`v${state?.version ?? '1.1.0'}`}
               subMono={true}
               stackOnNarrow={true}
             >
@@ -726,46 +693,6 @@
 />
 
 <style>
-  .ink-page {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .ink-page-head {
-    flex: none;
-    padding: 18px var(--ink-win-controls-reserve, 60px) 12px 26px;
-  }
-
-  .ink-page-title {
-    margin: 0;
-    font-family: var(--ink-font-display);
-    font-size: 19px;
-    font-weight: 600;
-    color: var(--ink-text);
-    white-space: nowrap;
-    user-select: none;
-  }
-
-  .ink-page-body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    padding: 2px 20px 22px 26px;
-  }
-
-  .ink-page-inner {
-    width: 100%;
-    max-width: 880px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
   .ink-section {
     display: flex;
     flex-direction: column;
@@ -963,23 +890,6 @@
   @container ink-row (max-width: 470px) {
     [data-setting-id='about.diag'] :global(.ink-row-sub) {
       text-align: left;
-    }
-  }
-
-  @container settings-win (width < 700px) {
-    .ink-page-head {
-      padding: 18px calc(20px + var(--ink-win-controls-reserve, 0px)) 12px 20px;
-    }
-
-    .ink-page-body {
-      padding: 4px 20px 24px;
-    }
-  }
-
-  @container settings-win (height < 520px) {
-    .ink-page-head {
-      padding-top: 14px;
-      padding-bottom: 10px;
     }
   }
 </style>

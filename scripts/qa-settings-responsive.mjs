@@ -27,9 +27,9 @@ const VIEWPORTS = [
   { width: 560, height: 440, tier: 'compact' },
   { width: 699, height: 519, tier: 'compact' },
   { width: 700, height: 520, tier: 'medium' },
-  { width: 859, height: 600, tier: 'medium' },
-  { width: 860, height: 600, tier: 'standard' },
-  { width: 900, height: 600, tier: 'standard' },
+  { width: 879, height: 600, tier: 'medium' },
+  { width: 880, height: 600, tier: 'standard' },
+  { width: 980, height: 680, tier: 'standard' },
   { width: 1119, height: 700, tier: 'standard' },
   { width: 1120, height: 700, tier: 'wide' },
   { width: 1440, height: 900, tier: 'wide' },
@@ -41,7 +41,19 @@ const BOUNDARY_DARK_EN = [
   { width: 1440, height: 900, tier: 'wide' },
 ];
 
-const TABS = ['shortcuts', 'capture', 'draw', 'general', 'help', 'info'];
+const TABS = [
+  'capture',
+  'recording',
+  'draw',
+  'zoom',
+  'pin',
+  'timer',
+  'storage',
+  'shortcuts',
+  'general',
+  'help',
+  'info',
+];
 
 async function findFreePort() {
   return new Promise((res, rej) => {
@@ -151,7 +163,7 @@ async function auditLayout(page, { vp, tab, lang, theme, platform }) {
         }
       }
 
-      // 사이드바 티어 폭 검사
+      // 사이드바 티어 폭 + 세로 넘침(980×680) 검사
       const sidebar = document.querySelector('.ink-sidebar');
       if (!sidebar || !isVisible(sidebar)) {
         issues.push('missing visible .ink-sidebar');
@@ -162,11 +174,14 @@ async function auditLayout(page, { vp, tab, lang, theme, platform }) {
           const trigger = sidebar.querySelector('.ink-search-trigger');
           if (!isVisible(trigger)) issues.push('compact .ink-search-trigger not visible');
         } else if (tier === 'medium') {
-          if (sbWidth < 156 || sbWidth > 172) issues.push(`medium sidebar width ${sbWidth} not ~164px`);
+          if (sbWidth < 196 || sbWidth > 212) issues.push(`medium sidebar width ${sbWidth} not ~204px`);
         } else if (tier === 'standard') {
-          if (sbWidth < 188 || sbWidth > 204) issues.push(`standard sidebar width ${sbWidth} not ~196px`);
+          if (sbWidth < 216 || sbWidth > 232) issues.push(`standard sidebar width ${sbWidth} not ~224px`);
         } else if (tier === 'wide') {
-          if (sbWidth < 194 || sbWidth > 236) issues.push(`wide sidebar width ${sbWidth} out of [196..232]`);
+          if (sbWidth < 218 || sbWidth > 256) issues.push(`wide sidebar width ${sbWidth} out of [220..252]`);
+        }
+        if (vh >= 680 && sidebar.scrollHeight > sidebar.clientHeight + 1.5) {
+          issues.push(`sidebar vertical overflow at ${vw}x${vh}: scrollHeight=${sidebar.scrollHeight} > clientHeight=${sidebar.clientHeight}`);
         }
       }
 
@@ -311,8 +326,28 @@ async function run() {
       await infoBtn.scrollIntoViewIfNeeded();
       await infoBtn.click();
       await settle(page, 40);
-      const infoVisible = await page.locator('.ink-info-page').isVisible();
+      const infoVisible = await page.locator('[data-setting-id="info.about"]').isVisible();
       assert(infoVisible, `[${vp.width}x${vp.height}] info tab not reachable via click`, errors);
+    }
+
+    // 1-B. 980×680 크게(+2px) 글자 크기 모드 검증
+    await page.setViewportSize({ width: 980, height: 680 });
+    await page.emulateMedia({ colorScheme: 'light' });
+    for (const tab of ['capture', 'storage', 'timer', 'help']) {
+      const url = `${baseUrl}/?screen=settings&tab=${tab}&platform=macos&lang=ko&theme=light&textScale=large&fluid=1&chrome=0`;
+      await page.goto(url, { waitUntil: 'networkidle' });
+      await settle(page, 40);
+      const scaleAttr = await page.locator('.ink-settings-win').getAttribute('data-text-scale');
+      assert(scaleAttr === 'large', `[textScale=large tab=${tab}] missing data-text-scale="large"`, errors);
+      for (const issue of await auditLayout(page, {
+        vp: { width: 980, height: 680, tier: 'standard' },
+        tab,
+        lang: 'ko',
+        theme: 'light',
+        platform: 'macos',
+      })) {
+        errors.push(`[ko/light/macos 980x680 textScale=large tab=${tab}] ${issue}`);
+      }
     }
 
     // 2. 경계 뷰포트 en/dark + macOS 560x440 검증
@@ -494,21 +529,19 @@ async function run() {
       await settle(page, 40);
     }
 
-    // 4-3. HelpGuideModal (유효한 ID 'draw' 사용) + Tab/Esc 검사
+    // 4-3. 사용 설명서 인페이지 마스터-상세 전환 (guide=draw) + 실사진 로드 + Escape 목록 복귀 검사
     await page.goto(`${baseUrl}/?screen=settings&tab=help&guide=draw&platform=windows&lang=ko&theme=light&fluid=1&chrome=0`, {
       waitUntil: 'networkidle',
     });
     await settle(page, 60);
-    await verifyDialogFits(page, '.ink-hmodal-dialog', 560, 440, 'HelpGuideModal', errors);
-    const guideTitleLen = await page.locator('.ink-hmodal-title').evaluate((el) => el.textContent?.trim().length ?? 0);
-    assert(guideTitleLen > 0, '[HelpGuideModal] Missing guide title text', errors);
-    await page.keyboard.press('Tab');
-    const focusInGuide = await page.evaluate(() => Boolean(document.activeElement?.closest('.ink-hmodal-dialog')));
-    assert(focusInGuide, '[HelpGuideModal] Tab escaped dialog focus trap', errors);
+    assert(await page.locator('.ink-guide-hero-img').isVisible(), '[HelpDetail] Hero image not visible for guide=draw', errors);
+    assert(await page.locator('.ink-help-back').isVisible(), '[HelpDetail] Back button not visible in detail view', errors);
+    const heroLoaded = await page.locator('.ink-guide-hero-img').evaluate((img) => img.complete && img.naturalWidth > 0);
+    assert(heroLoaded, '[HelpDetail] Hero webp image failed to load', errors);
     await page.keyboard.press('Escape');
     await settle(page, 40);
-    assert(!(await page.locator('.ink-hmodal-dialog').isVisible()), '[HelpGuideModal] Escape did not close guide modal', errors);
-    assert(await page.locator('.ink-settings-win').isVisible(), '[HelpGuideModal] Escape closed parent settings window', errors);
+    assert(await page.locator('.ink-guide-grid').isVisible(), '[HelpDetail] Escape did not return to 3x3 guide grid', errors);
+    assert(await page.locator('.ink-settings-win').isVisible(), '[HelpDetail] Escape closed parent settings window', errors);
 
     // 4-4. Sheet (초기화 경고 다이얼로그)
     await page.goto(`${baseUrl}/?screen=settings&tab=general&platform=windows&lang=ko&theme=light&fluid=1&chrome=0`, {

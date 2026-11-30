@@ -154,6 +154,7 @@
   "meta.setting.draw.width": "Width",
   "meta.setting.general.autostart": "Start at login",
   "meta.setting.general.lang": "Language",
+  "meta.setting.general.textScale": "Text size",
   "meta.setting.general.theme": "Theme",
   "meta.setting.keyboard.fkeyVerified": "Function key check",
   "meta.setting.output.dateSubfolder": "Organize in date folders",

@@ -31,8 +31,15 @@ export { default as SettingsWindow } from './screens/SettingsWindow.svelte';
 export { default as RecordFrame } from './screens/RecordFrame.svelte';
 export { default as ShortcutsPage } from './screens/ShortcutsPage.svelte';
 export { default as CapturePage } from './screens/CapturePage.svelte';
+export { default as RecordingPage } from './screens/RecordingPage.svelte';
+export { default as DrawBoardPage } from './screens/DrawBoardPage.svelte';
 export { default as DrawZoomPage } from './screens/DrawZoomPage.svelte';
+export { default as ZoomPage } from './screens/ZoomPage.svelte';
+export { default as PinPage } from './screens/PinPage.svelte';
+export { default as TimerPage } from './screens/TimerPage.svelte';
+export { default as StoragePage } from './screens/StoragePage.svelte';
 export { default as GeneralPage } from './screens/GeneralPage.svelte';
+export { default as AboutPage } from './screens/AboutPage.svelte';
 export { default as FirstRunSheet } from './screens/FirstRunSheet.svelte';
 export { default as CheatSheet } from './screens/CheatSheet.svelte';
 export { default as IslandHost } from './screens/IslandHost.svelte';
@@ -100,7 +107,7 @@ export {
   formatColor,
   toggleColorFormat,
 } from './models/captureOverlay.js';
-export { resolveTheme, applyTheme, watchSystemTheme } from './models/theme.js';
+export { resolveTheme, applyTheme, watchSystemTheme, resolveTextScale, applyTextScale } from './models/theme.js';
 export { computePopoverFit } from './models/popoverFit.js';
 export {
   validateFilenameTemplate,

@@ -36,31 +36,41 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    margin: 0 4px 6px;
+    margin: 0 2px 8px;
     gap: 8px;
   }
 
   .ink-section-title {
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.04em;
-    color: var(--ink-sub);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--ink-fs-md);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink-text-2);
     white-space: nowrap;
   }
 
   .ink-section-tag {
-    margin-left: 4px;
-    font-size: 10px;
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: var(--ink-chip-bg);
+    border: 1px solid var(--ink-card-border);
+    font-size: var(--ink-fs-xs);
+    font-weight: 500;
     color: var(--ink-sub);
   }
 
   .ink-section-action {
     border: 0;
     background: none;
-    padding: 0 2px;
-    border-radius: 4px;
+    padding: 2px 4px;
+    border-radius: 5px;
     font-family: inherit;
-    font-size: 11.5px;
+    font-size: var(--ink-fs-sm);
     font-weight: 500;
     color: var(--ink-accent-text);
     white-space: nowrap;

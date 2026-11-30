@@ -850,7 +850,7 @@
   }
 
   .ink-pin-picker-label {
-    font-size: 12px;
+    font-size: var(--ink-fs-xs);
     color: var(--ink-sub);
   }
 
@@ -1076,7 +1076,7 @@
   }
 
   .ink-pin-kind-label {
-    font-size: 12px;
+    font-size: var(--ink-fs-xs);
     font-weight: 500;
     color: var(--ink-text);
   }

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const WINDOW_LAYOUT_VERSION: u32 = 1;
-pub const DEFAULT_WIDTH: f64 = 900.0;
-pub const DEFAULT_HEIGHT: f64 = 600.0;
+pub const DEFAULT_WIDTH: f64 = 980.0;
+pub const DEFAULT_HEIGHT: f64 = 680.0;
 pub const MIN_WIDTH: f64 = 560.0;
 pub const MIN_HEIGHT: f64 = 440.0;
 pub const ABS_MIN_DIM: f64 = 1.0;
@@ -436,16 +436,16 @@ mod tests {
     }
 
     #[test]
-    fn 저장값이_없으면_900x600_주모니터_중앙과_통상_최소_560x440() {
+    fn 저장값이_없으면_980x680_주모니터_중앙과_통상_최소_560x440() {
         let layout = dual_mixed_layout();
         let resolved = resolve_placement(None, &layout, (0, 0));
         assert!(resolved.centered_fallback);
-        assert_eq!(resolved.inner_w_logical, 900.0);
-        assert_eq!(resolved.inner_h_logical, 600.0);
+        assert_eq!(resolved.inner_w_logical, 980.0);
+        assert_eq!(resolved.inner_h_logical, 680.0);
         assert_eq!(resolved.min_w_logical, 560.0);
         assert_eq!(resolved.min_h_logical, 440.0);
         assert!(!resolved.maximized);
-        assert_eq!(resolved.outer_pos_phys, PhysPoint { x: (3840 - 1350) / 2, y: (2088 - 900) / 2 });
+        assert_eq!(resolved.outer_pos_phys, PhysPoint { x: (3840 - 1470) / 2, y: (2088 - 1020) / 2 });
     }
 
     #[test]
@@ -522,7 +522,7 @@ mod tests {
         // 최소화(0x0)는 무시
         assert!(capture_layout(PhysPoint { x: 0, y: 0 }, (0, 0), (0, 0), 1.5, false, &layout, Some(&normal)).is_none());
 
-        // 최초 실행 직후 직전 프레임 없이 바로 최대화해도 기본 900x600 일반 프레임과 함께 최대화가 기록된다
+        // 최초 실행 직후 직전 프레임 없이 바로 최대화해도 기본 980x680 일반 프레임과 함께 최대화가 기록된다
         let first_max = capture_layout(
             PhysPoint { x: 0, y: 0 },
             (3840, 2088),
@@ -534,8 +534,8 @@ mod tests {
         )
         .unwrap();
         assert!(first_max.maximized);
-        assert_eq!(first_max.width, 900.0);
-        assert_eq!(first_max.height, 600.0);
+        assert_eq!(first_max.width, 980.0);
+        assert_eq!(first_max.height, 680.0);
     }
 
     #[test]

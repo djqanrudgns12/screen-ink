@@ -44,7 +44,7 @@
   const initialTheme = params.get('theme') || (initialScreen === 'first' || initialScreen === 'cheat' ? 'dark' : 'light');
   const initialPlatform = /** @type {'windows' | 'macos'} */ (params.get('platform') === 'macos' ? 'macos' : 'windows');
   const initialLang = params.get('lang') === 'en' ? 'en' : 'ko';
-  const initialTab = params.get('tab') || 'shortcuts';
+  const initialTab = params.get('tab') || 'capture';
   const initialFirstRun = params.get('firstRun') === '1';
   const initialGuide = params.get('guide') || null;
   const stepRaw = params.get('step');
@@ -53,10 +53,10 @@
   const initialFluid = params.get('fluid') === '1';
 
   const SIZE_PRESETS = [
-    { id: 'default', label: '900×600', width: null, height: null, fluid: false },
+    { id: 'default', label: '980×680', width: null, height: null, fluid: false },
     { id: '560x440', label: '560×440', width: 560, height: 440, fluid: true },
     { id: '700x520', label: '700×520', width: 700, height: 520, fluid: true },
-    { id: '900x600', label: '900×600f', width: 900, height: 600, fluid: true },
+    { id: '980x680', label: '980×680f', width: 980, height: 680, fluid: true },
     { id: '1280x800', label: '1280×800', width: 1280, height: 800, fluid: true },
     { id: 'full', label: 'Full', width: null, height: null, fluid: true },
   ];
@@ -293,9 +293,14 @@
       {#if screen === 'settings'}
         <div class="pv-bar-group">
           {#each [
-            { id: 'shortcuts', label: t('settings.tab.shortcuts') },
             { id: 'capture', label: t('settings.tab.capture') },
+            { id: 'recording', label: t('settings.tab.recording') },
             { id: 'draw', label: t('settings.tab.draw') },
+            { id: 'zoom', label: t('settings.tab.zoom') },
+            { id: 'pin', label: t('settings.tab.pin') },
+            { id: 'timer', label: t('settings.tab.timer') },
+            { id: 'storage', label: t('settings.tab.storage') },
+            { id: 'shortcuts', label: t('settings.tab.shortcuts') },
             { id: 'general', label: t('settings.tab.general') },
             { id: 'help', label: t('settings.tab.help') },
             { id: 'info', label: t('settings.tab.info') },

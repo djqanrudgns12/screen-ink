@@ -43,6 +43,7 @@ if (stepParam !== null && stepParam !== '') {
 
 // ?evidence=1 — 숨은 "인식 근거 보기"(capture.evidence)를 켠 채로
 if (params.get('evidence') === '1') client.updateSetting('capture.evidence', true);
+if (params.get('textScale') === 'large') client.updateSetting('general.textScale', 'large');
 
 // ?qa=capture-sync — G2 픽셀 무결성·ResizeObserver 검증 하네스. ?draw=1 — 판서 캔버스 데모.
 const target = /** @type {HTMLElement} */ (document.getElementById('app'));

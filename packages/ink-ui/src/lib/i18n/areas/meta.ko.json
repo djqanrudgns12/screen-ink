@@ -154,6 +154,7 @@
   "meta.setting.draw.width": "굵기",
   "meta.setting.general.autostart": "로그인하면 실행",
   "meta.setting.general.lang": "언어",
+  "meta.setting.general.textScale": "글자 크기",
   "meta.setting.general.theme": "테마",
   "meta.setting.keyboard.fkeyVerified": "기능 키 확인 상태",
   "meta.setting.output.dateSubfolder": "날짜별 폴더에 정리",

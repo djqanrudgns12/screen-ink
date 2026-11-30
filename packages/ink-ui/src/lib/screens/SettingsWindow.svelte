@@ -5,25 +5,27 @@
   import Icon from '../icons/Icon.svelte';
   import Keycap from '../components/Keycap.svelte';
   import Banner from '../components/Banner.svelte';
-  import SectionLabel from '../components/SectionLabel.svelte';
-  import Group from '../components/Group.svelte';
-  import Row from '../components/Row.svelte';
-  import MakerCredit from '../components/MakerCredit.svelte';
   import ShortcutsPage from './ShortcutsPage.svelte';
   import CapturePage from './CapturePage.svelte';
-  import DrawZoomPage from './DrawZoomPage.svelte';
+  import RecordingPage from './RecordingPage.svelte';
+  import DrawBoardPage from './DrawBoardPage.svelte';
+  import ZoomPage from './ZoomPage.svelte';
+  import PinPage from './PinPage.svelte';
+  import TimerPage from './TimerPage.svelte';
+  import StoragePage from './StoragePage.svelte';
   import GeneralPage from './GeneralPage.svelte';
   import HelpPage from './HelpPage.svelte';
+  import AboutPage from './AboutPage.svelte';
   import FirstRunSheet from './FirstRunSheet.svelte';
   import { searchSettings } from '../models/settingsSearch.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
 
   /**
-   * 설정 창(S02~S05 + 사용 설명서 + 설정 찾기, 기본 900×600 · 가변 fluid 지원) + S06 첫 실행 카드.
-   * 설정 창 안 Ctrl+Z(맥 Cmd+Z) = client.undo(), Ctrl+K(맥 Cmd+K) = 설정 찾기.
+   * 설정 창(v5 Studio Graphite — 11개 메뉴 3구역 사이드바 · 기본 980×680 · 가변 fluid 지원) + 첫 실행 카드.
+   * 설정 창 안 Undo / Find 단축키 지원.
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
-   *   initialTab?: 'shortcuts' | 'capture' | 'draw' | 'general' | 'help' | 'info',
+   *   initialTab?: 'capture' | 'recording' | 'draw' | 'zoom' | 'pin' | 'timer' | 'storage' | 'shortcuts' | 'general' | 'help' | 'info' | 'guide' | 'about',
    *   firstRun?: boolean,
    *   firstRunNonce?: number,
    *   initialHelpGuide?: string | null,
@@ -38,7 +40,7 @@
    */
   let {
     client,
-    initialTab = 'shortcuts',
+    initialTab = 'capture',
     firstRun = false,
     firstRunNonce = 0,
     initialHelpGuide = null,
@@ -51,18 +53,43 @@
     class: className = '',
   } = $props();
 
-  const NAV_ITEMS = [
-    { id: 'shortcuts', key: 'settings.tab.shortcuts', icon: 'shortcuts' },
+  const FEATURE_NAV_ITEMS = [
     { id: 'capture', key: 'settings.tab.capture', icon: 'region' },
+    { id: 'recording', key: 'settings.tab.recording', icon: 'record' },
     { id: 'draw', key: 'settings.tab.draw', icon: 'draw' },
-    { id: 'general', key: 'settings.tab.general', icon: 'settings' },
-    { id: 'help', key: 'settings.tab.help', icon: 'help-circle' },
+    { id: 'zoom', key: 'settings.tab.zoom', icon: 'zoom' },
+    { id: 'pin', key: 'settings.tab.pin', icon: 'pin' },
+    { id: 'timer', key: 'settings.tab.timer', icon: 'timer' },
   ];
 
-  let activeTab = $state('shortcuts');
+  const COMMON_NAV_ITEMS = [
+    { id: 'storage', key: 'settings.tab.storage', icon: 'folder' },
+    { id: 'shortcuts', key: 'settings.tab.shortcuts', icon: 'shortcuts' },
+    { id: 'general', key: 'settings.tab.general', icon: 'settings' },
+  ];
+
+  const FOOTER_NAV_ITEMS = [
+    { id: 'help', key: 'settings.tab.help', icon: 'help-circle' },
+    { id: 'info', key: 'settings.tab.info', icon: 'info' },
+  ];
+
+  const VALID_TABS = new Set([
+    ...FEATURE_NAV_ITEMS.map((x) => x.id),
+    ...COMMON_NAV_ITEMS.map((x) => x.id),
+    ...FOOTER_NAV_ITEMS.map((x) => x.id),
+  ]);
+
+  function normalizeTabId(tabId) {
+    if (tabId === 'guide') return 'help';
+    if (tabId === 'about') return 'info';
+    return VALID_TABS.has(tabId) ? tabId : 'capture';
+  }
+
+  let activeTab = $state('capture');
   let state = $state(null);
   let isRecordingShortcut = $state(false);
   let isTestingFkey = $state(false);
+  let isInHelpDetail = $state(false);
   let firstRunOpen = $state(false);
   let lastFirstRunNonce = 0;
   let noticesDismissed = $state(false);
@@ -191,7 +218,7 @@
   });
 
   $effect(() => {
-    activeTab = initialTab;
+    activeTab = normalizeTabId(initialTab);
   });
 
   $effect(() => {
@@ -231,6 +258,7 @@
 
   let platform = $derived(state?.platform ?? 'windows');
   let lang = $derived(state?.settings?.['general.lang'] ?? 'ko');
+  let textScale = $derived(state?.settings?.['general.textScale'] === 'large' ? 'large' : 'normal');
   let searchResults = $derived(
     searchSettings(searchQuery, {
       lang,
@@ -254,10 +282,14 @@
   );
 
   function switchTab(tabId) {
-    activeTab = tabId;
+    const target = normalizeTabId(tabId);
+    activeTab = target;
     isRecordingShortcut = false;
     isTestingFkey = false;
-    if (tabId !== 'help') helpInitialGuide = null;
+    if (target !== 'help') {
+      helpInitialGuide = null;
+      isInHelpDetail = false;
+    }
   }
 
   async function jumpToSetting(tabId, settingId, matchTexts = []) {
@@ -420,6 +452,9 @@
         void closeSearchPanel(true);
         return;
       }
+      if (activeTab === 'help' && isInHelpDetail) {
+        return;
+      }
       onClose?.();
     }
   }
@@ -472,11 +507,36 @@
   </div>
 {/snippet}
 
+{#snippet navButton(item)}
+  {@const on = activeTab === item.id}
+  <button
+    type="button"
+    class="ink-nav ink-focus"
+    aria-label={t(item.key)}
+    title={isCompactWidth ? t(item.key) : undefined}
+    data-tooltip={t(item.key)}
+    data-active={on ? 'true' : undefined}
+    aria-current={on ? 'page' : undefined}
+    onmouseenter={(e) => showRailTooltip(e.currentTarget, t(item.key))}
+    onfocus={(e) => showRailTooltip(e.currentTarget, t(item.key))}
+    onmouseleave={hideRailTooltip}
+    onblur={hideRailTooltip}
+    onclick={() => {
+      hideRailTooltip();
+      switchTab(item.id);
+    }}
+  >
+    <Icon name={item.icon} size={16} accent={on} inverted={on} />
+    <span class="ink-nav-label">{t(item.key)}</span>
+  </button>
+{/snippet}
+
 <div
   bind:this={winEl}
   role="dialog"
   aria-label={t('settings.title')}
   class="ink-settings-win {className}"
+  data-text-scale={textScale}
   data-fluid={fluid ? 'true' : undefined}
   data-maximized={maximized ? 'true' : undefined}
   data-has-min={onMinimize ? 'true' : undefined}
@@ -489,7 +549,7 @@
       </span>
       <div class="ink-brand-meta" data-tauri-drag-region="deep">
         <p class="ink-brand-name" data-tauri-drag-region="deep">{t('settings.brand')}</p>
-        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.0.0'}</p>
+        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.1.0'}</p>
       </div>
     </div>
 
@@ -567,52 +627,22 @@
       </div>
     {/if}
 
-    {#each NAV_ITEMS as item (item.id)}
-      {@const on = activeTab === item.id}
-      <button
-        type="button"
-        class="ink-nav ink-focus"
-        aria-label={t(item.key)}
-        title={isCompactWidth ? t(item.key) : undefined}
-        data-tooltip={t(item.key)}
-        data-active={on ? 'true' : undefined}
-        aria-current={on ? 'page' : undefined}
-        onmouseenter={(e) => showRailTooltip(e.currentTarget, t(item.key))}
-        onfocus={(e) => showRailTooltip(e.currentTarget, t(item.key))}
-        onmouseleave={hideRailTooltip}
-        onblur={hideRailTooltip}
-        onclick={() => {
-          hideRailTooltip();
-          switchTab(item.id);
-        }}
-      >
-        <Icon name={item.icon} size={16} accent={on} inverted={on} />
-        <span class="ink-nav-label">{t(item.key)}</span>
-      </button>
+    <div class="ink-nav-section-label">{t('settings.navSection.features')}</div>
+    {#each FEATURE_NAV_ITEMS as item (item.id)}
+      {@render navButton(item)}
+    {/each}
+
+    <div class="ink-nav-section-label">{t('settings.navSection.common')}</div>
+    {#each COMMON_NAV_ITEMS as item (item.id)}
+      {@render navButton(item)}
     {/each}
 
     <div class="ink-nav-spacer" data-tauri-drag-region></div>
+    <div class="ink-nav-divider" aria-hidden="true"></div>
 
-    <button
-      type="button"
-      class="ink-nav ink-focus"
-      aria-label={t('settings.tab.info')}
-      title={isCompactWidth ? t('settings.tab.info') : undefined}
-      data-tooltip={t('settings.tab.info')}
-      data-active={activeTab === 'info' ? 'true' : undefined}
-      aria-current={activeTab === 'info' ? 'page' : undefined}
-      onmouseenter={(e) => showRailTooltip(e.currentTarget, t('settings.tab.info'))}
-      onfocus={(e) => showRailTooltip(e.currentTarget, t('settings.tab.info'))}
-      onmouseleave={hideRailTooltip}
-      onblur={hideRailTooltip}
-      onclick={() => {
-        hideRailTooltip();
-        switchTab('info');
-      }}
-    >
-      <Icon name="info" size={16} accent={false} inverted={activeTab === 'info'} />
-      <span class="ink-nav-label">{t('settings.tab.info')}</span>
-    </button>
+    {#each FOOTER_NAV_ITEMS as item (item.id)}
+      {@render navButton(item)}
+    {/each}
   </nav>
 
   {#if isCompactWidth && railTooltip}
@@ -746,16 +776,26 @@
       </div>
     {/if}
 
-    {#if activeTab === 'shortcuts'}
+    {#if activeTab === 'capture'}
+      <CapturePage {client} />
+    {:else if activeTab === 'recording'}
+      <RecordingPage {client} />
+    {:else if activeTab === 'draw'}
+      <DrawBoardPage {client} />
+    {:else if activeTab === 'zoom'}
+      <ZoomPage {client} />
+    {:else if activeTab === 'pin'}
+      <PinPage {client} />
+    {:else if activeTab === 'timer'}
+      <TimerPage {client} />
+    {:else if activeTab === 'storage'}
+      <StoragePage {client} />
+    {:else if activeTab === 'shortcuts'}
       <ShortcutsPage
         {client}
         onRecordingChange={(v) => (isRecordingShortcut = v)}
         onTestingChange={(v) => (isTestingFkey = v)}
       />
-    {:else if activeTab === 'capture'}
-      <CapturePage {client} />
-    {:else if activeTab === 'draw'}
-      <DrawZoomPage {client} />
     {:else if activeTab === 'general'}
       <GeneralPage
         {client}
@@ -771,41 +811,20 @@
         {client}
         initialGuideId={helpInitialGuide}
         onNavigateTab={(tabId) => switchTab(tabId)}
+        onDetailChange={(inDetail) => {
+          isInHelpDetail = inDetail;
+          if (!inDetail) helpInitialGuide = null;
+        }}
         onOpenCheckup={(target) =>
           jumpToSetting('general', target === 'reset' ? 'general.reset' : 'general.checkup')
         }
+        onOpenFirstRun={() => {
+          firstRunOpen = true;
+          void client.run('firstRun.open');
+        }}
       />
     {:else}
-      <div class="ink-info-page">
-        <header class="ink-info-head" data-tauri-drag-region>
-          <h1 class="ink-info-title" data-tauri-drag-region>{t('settings.info.title')}</h1>
-        </header>
-        <div class="ink-info-body ink-scroll">
-          <div class="ink-info-inner">
-            <section data-setting-id="info.about">
-              <SectionLabel title={t('settings.info.appSection')} />
-              <Group>
-                <Row label={t('settings.info.version')} sub={state?.version ?? '1.0.0'} subMono={true} />
-                <Row label={t('settings.info.maker')} sub={t('settings.info.makerName')} />
-                <Row label={t('settings.info.license')} sub="MIT" />
-                <Row label={t('about.opensource.fontsLabel')} sub={t('about.opensource.fontsSub')} stackOnNarrow={true} />
-                <Row label={t('about.opensource.iconsLabel')} sub={t('about.opensource.iconsSub')} stackOnNarrow={true} />
-                <Row label={t('about.opensource.libsLabel')} sub={t('about.opensource.libsSub')} stackOnNarrow={true} />
-              </Group>
-            </section>
-            <section>
-              <SectionLabel title={t('about.privacy.section')} />
-              <Group>
-                <Row label={t('about.privacy.label')} sub={t('about.privacy.sub')} stackOnNarrow={true} />
-              </Group>
-            </section>
-            <footer class="ink-info-credit">
-              <p class="ink-info-credit-app">{t('settings.brand')} · v{state?.version ?? '1.0.0'}</p>
-              <MakerCredit />
-            </footer>
-          </div>
-        </div>
-      </div>
+      <AboutPage {client} />
     {/if}
   </main>
 </div>
@@ -825,8 +844,8 @@
     --ink-win-controls-reserve: 60px;
     container: settings-win / size;
     position: relative;
-    width: 900px;
-    height: 600px;
+    width: 980px;
+    height: 680px;
     max-width: 100vw;
     max-height: 100vh;
     border-radius: var(--ink-r-window);
@@ -836,6 +855,7 @@
     color: var(--ink-text);
     box-shadow: var(--ink-shadow-window);
     font-family: var(--ink-font-sans);
+    font-size: var(--ink-fs-base);
   }
 
   .ink-settings-win[data-has-min='true'],
@@ -861,10 +881,10 @@
 
   .ink-sidebar {
     position: relative;
-    width: 196px;
+    width: 224px;
     flex: none;
     box-sizing: border-box;
-    padding: 16px 10px;
+    padding: 16px 12px 14px;
     background: var(--ink-sidebar);
     border-right: 1px solid var(--ink-sidebar-border);
     display: flex;
@@ -1093,6 +1113,15 @@
     color: var(--ink-sub);
   }
 
+  .ink-nav-section-label {
+    padding: 8px 10px 3px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--ink-muted);
+    user-select: none;
+  }
+
   .ink-nav {
     position: relative;
     display: flex;
@@ -1105,7 +1134,7 @@
     background: transparent;
     color: var(--ink-text-2);
     font-family: inherit;
-    font-size: 13px;
+    font-size: var(--ink-fs-base);
     text-align: left;
     white-space: nowrap;
     cursor: pointer;
@@ -1133,7 +1162,14 @@
 
   .ink-nav-spacer {
     flex: 1;
-    min-height: 8px;
+    min-height: 6px;
+  }
+
+  .ink-nav-divider {
+    height: 1px;
+    margin: 4px 8px 6px;
+    background: var(--ink-line);
+    flex: none;
   }
 
   .ink-main {
@@ -1173,7 +1209,101 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 14px var(--ink-win-controls-reserve, 60px) 0 26px;
+    padding: 40px var(--ink-win-controls-reserve, 96px) 0 32px;
+  }
+
+  .ink-top-banners + :global(.ink-page .ink-page-head) {
+    padding-top: 12px;
+  }
+
+  :global(.ink-page) {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  :global(.ink-page-head) {
+    flex: none;
+    width: 100%;
+    max-width: calc(660px + 56px);
+    margin: 0 auto;
+    box-sizing: border-box;
+    padding: 40px 24px 14px 32px;
+  }
+
+  :global(.ink-page-title) {
+    margin: 0;
+    font-family: var(--ink-font-display);
+    font-size: var(--ink-fs-lg);
+    font-weight: 600;
+    color: var(--ink-text);
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  :global(.ink-page-body) {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding: 2px 24px 28px 32px;
+  }
+
+  :global(.ink-page-inner) {
+    width: 100%;
+    max-width: 660px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  :global(.ink-btn) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: var(--ink-r-btn);
+    border: 1px solid var(--ink-btn-border);
+    background: var(--ink-surface);
+    color: var(--ink-text);
+    font-family: inherit;
+    font-size: var(--ink-fs-xs);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--ink-t-fast) var(--ink-ease), border-color var(--ink-t-fast) var(--ink-ease);
+  }
+
+  :global(.ink-btn:hover:not(:disabled)) {
+    background: var(--ink-hover);
+  }
+
+  :global(.ink-btn:disabled) {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  :global(.ink-input) {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: var(--ink-r-btn);
+    border: 1px solid var(--ink-btn-border);
+    background: var(--ink-surface);
+    color: var(--ink-text);
+    font-family: inherit;
+    font-size: var(--ink-fs-sm);
+    box-sizing: border-box;
+    outline: none;
+  }
+
+  :global(.ink-input:focus-visible) {
+    border-color: var(--ink-accent);
   }
 
   .ink-win-controls {
@@ -1203,65 +1333,6 @@
     color: var(--ink-text);
   }
 
-  .ink-info-page {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .ink-info-head {
-    flex: none;
-    padding: 18px var(--ink-win-controls-reserve, 60px) 12px 26px;
-  }
-
-  .ink-info-title {
-    margin: 0;
-    font-family: var(--ink-font-display);
-    font-size: 19px;
-    font-weight: 600;
-    color: var(--ink-text);
-    white-space: nowrap;
-    user-select: none;
-  }
-
-  .ink-info-body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    padding: 2px 20px 22px 26px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .ink-info-inner {
-    width: 100%;
-    max-width: 880px;
-    min-height: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .ink-info-credit {
-    margin-top: auto;
-    padding-top: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .ink-info-credit-app {
-    margin: 0;
-    font-size: 11px;
-    line-height: 16px;
-    color: var(--ink-sub);
-    user-select: none;
-  }
-
   .ink-rail-tooltip {
     position: absolute;
     left: 66px;
@@ -1278,13 +1349,13 @@
     z-index: 40;
   }
 
-  /* ── 반응형 5구간: Compact(<700) · Medium(700~859) · Standard(860~1119) · Wide(≥1120) · Short(H<520) ── */
+  /* ── 반응형 5구간: Compact(<700) · Medium(700~879) · Standard(880~1119) · Wide(≥1120) · Short(H<520) ── */
   @container settings-win (width < 700px) {
     .ink-sidebar {
       width: 58px;
       padding: 12px 6px;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
     }
 
     .ink-brand {
@@ -1292,13 +1363,14 @@
       justify-content: center;
     }
 
-    .ink-brand-meta {
+    .ink-brand-meta,
+    .ink-nav-section-label {
       display: none;
     }
 
     .ink-nav {
       width: 38px;
-      height: 36px;
+      height: 32px;
       padding: 0;
       justify-content: center;
     }
@@ -1307,23 +1379,29 @@
       display: none;
     }
 
+    .ink-nav-divider {
+      width: 24px;
+      margin: 4px 0;
+    }
+
     .ink-top-banners {
-      padding: 12px var(--ink-win-controls-reserve, 60px) 0 16px;
+      padding: 40px var(--ink-win-controls-reserve, 96px) 0 18px;
     }
 
-    .ink-info-head {
-      padding: 14px var(--ink-win-controls-reserve, 60px) 10px 16px;
+    :global(.ink-page-head) {
+      max-width: calc(660px + 32px);
+      padding: 40px 14px 10px 18px;
     }
 
-    .ink-info-body {
-      padding: 2px 12px 18px 16px;
+    :global(.ink-page-body) {
+      padding: 2px 14px 20px 18px;
     }
   }
 
-  @container settings-win (width >= 700px) and (width < 860px) {
+  @container settings-win (width >= 700px) and (width < 880px) {
     .ink-sidebar {
-      width: 164px;
-      padding: 14px 8px;
+      width: 204px;
+      padding: 14px 10px;
     }
 
     .ink-brand {
@@ -1337,7 +1415,7 @@
 
   @container settings-win (width >= 1120px) {
     .ink-sidebar {
-      width: clamp(196px, 18cqw, 232px);
+      width: clamp(224px, 18cqw, 248px);
     }
   }
 
@@ -1357,8 +1435,8 @@
       margin-bottom: 6px;
     }
 
-    .ink-info-head {
-      padding-top: 12px;
+    :global(.ink-page-head) {
+      padding-top: 40px;
       padding-bottom: 8px;
     }
 

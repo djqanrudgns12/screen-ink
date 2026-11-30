@@ -13,6 +13,9 @@ test('formats setting values into short Korean and English labels', () => {
   assert.equal(formatSettingValue('general.theme', 'system'), '기기 설정');
   assert.equal(formatSettingValue('general.theme', 'dark', 'en'), 'Dark');
   assert.equal(formatSettingValue('general.theme', 'system', 'en'), 'System');
+  assert.equal(formatSettingValue('general.textScale', 'normal'), '보통 (14px)');
+  assert.equal(formatSettingValue('general.textScale', 'large'), '크게 (+2px)');
+  assert.equal(formatSettingValue('general.textScale', 'large', 'en'), 'Large (+2px)');
   assert.equal(formatSettingValue('draw.width', 8), '8px');
   assert.equal(formatSettingValue('draw.shapeApply', 'suggest'), '묻고 바꾸기');
   assert.equal(formatSettingValue('draw.shapeApply', 'auto'), '바로 바꾸기');

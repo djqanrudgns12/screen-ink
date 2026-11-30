@@ -65,6 +65,8 @@
     border-radius: var(--ink-r-seg);
     background: var(--ink-seg-bg);
     box-shadow: var(--ink-seg-ring);
+    border: 1px solid var(--ink-card-border);
+    background-clip: padding-box;
     overflow: hidden;
     flex: none;
   }
@@ -74,32 +76,38 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    height: var(--ink-seg-item-h);
-    padding: 0 10px;
+    min-height: var(--ink-seg-item-h);
+    padding: 4px 11px;
     border: 0;
     border-left: var(--ink-seg-item-border);
     border-radius: var(--ink-r-seg-item);
     background: transparent;
-    color: var(--ink-text-2);
+    color: var(--ink-sub);
     font-family: inherit;
-    font-size: 12px;
-    font-weight: 400;
+    font-size: var(--ink-fs-sm);
+    font-weight: 500;
+    line-height: 1.2;
     white-space: nowrap;
     cursor: pointer;
     transition:
       background-color 150ms cubic-bezier(0.25, 0.9, 0.35, 1),
-      color 150ms cubic-bezier(0.25, 0.9, 0.35, 1);
+      color 150ms cubic-bezier(0.25, 0.9, 0.35, 1),
+      box-shadow 150ms cubic-bezier(0.25, 0.9, 0.35, 1);
   }
 
   :global(.ink-seg-item:first-child) {
     border-left: 0;
   }
 
+  :global(.ink-seg-item:hover:not([data-state='checked'])) {
+    color: var(--ink-text);
+  }
+
   :global(.ink-seg-item[data-state='checked']) {
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-    font-weight: 500;
-    border-left-color: var(--ink-invert);
+    background: var(--ink-seg-active-bg);
+    color: var(--ink-seg-active-text);
+    box-shadow: var(--ink-seg-active-shadow);
+    font-weight: 600;
   }
 
   :global(.ink-seg-item:active) {
@@ -107,17 +115,17 @@
   }
 
   .ink-seg-count {
-    font-size: 11px;
+    font-size: var(--ink-fs-xs);
     color: var(--ink-sub);
   }
 
   :global(.ink-seg-item[data-state='checked']) .ink-seg-count {
-    color: var(--ink-key-on-invert-text);
+    color: var(--ink-accent-text);
   }
 
   :global(.ink-seg.is-compact .ink-seg-item) {
-    padding: 0 8px;
-    font-size: 11.5px;
+    padding: 3px 8px;
+    font-size: var(--ink-fs-xs);
   }
 
   :global(.ink-seg[data-disabled]) {

@@ -27,6 +27,29 @@ export function applyTheme(target, pref, systemPrefersDark = false) {
 }
 
 /**
+ * 사용자 글자 크기 설정(`normal` | `large`)을 정규화한다.
+ * @param {'normal'|'large'|string|null|undefined} val
+ * @returns {'normal'|'large'}
+ */
+export function resolveTextScale(val) {
+  return val === 'large' ? 'large' : 'normal';
+}
+
+/**
+ * 요소에 `data-text-scale` 속성을 적용하고 해석된 크기를 돌려준다.
+ * @param {{ setAttribute?: (k: string, v: string) => void } | null | undefined} target
+ * @param {'normal'|'large'|string|null|undefined} val
+ * @returns {'normal'|'large'}
+ */
+export function applyTextScale(target, val) {
+  const resolved = resolveTextScale(val);
+  if (target && typeof target.setAttribute === 'function') {
+    target.setAttribute('data-text-scale', resolved);
+  }
+  return resolved;
+}
+
+/**
  * 시스템 다크 모드 변경을 구독한다.
  * @param {(isDark: boolean) => void} onChange
  * @param {((q: string) => MediaQueryList) | null} [matchMediaFn]

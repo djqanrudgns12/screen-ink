@@ -13,8 +13,10 @@
 <style>
   .ink-group {
     background: var(--ink-group-bg);
+    border: 1px solid var(--ink-card-border);
     border-radius: var(--ink-r-group);
-    box-shadow: var(--ink-group-ring);
+    box-shadow: var(--ink-card-shadow), var(--ink-card-sheen);
+    background-clip: padding-box;
     overflow: hidden;
   }
 </style>

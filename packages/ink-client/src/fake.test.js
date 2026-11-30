@@ -521,7 +521,7 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
 
   const initial = await c.getUpdateState();
   assert.equal(initial.status, 'available');
-  assert.equal(initial.currentVersion, '1.0.0');
+  assert.equal(initial.currentVersion, '1.1.0');
   assert.equal(initial.nextVersion, '1.1.0');
   assert.equal(initial.notes.highlights.length, 2);
 

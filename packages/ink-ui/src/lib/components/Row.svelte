@@ -39,6 +39,10 @@
     shaking = false,
     clickable = false,
     stackOnNarrow = false,
+    settingId = undefined,
+    off = false,
+    subItem = false,
+    badge = '',
     error = '',
     warning = '',
     note = '',
@@ -63,6 +67,9 @@
 
 <div
   class="ink-row-wrap {className}"
+  class:is-off={off}
+  class:is-sub-item={subItem}
+  data-setting-id={settingId || undefined}
   data-recording={recording ? 'true' : undefined}
   data-shaking={shaking ? 'true' : undefined}
   data-stack-narrow={stackOnNarrow ? 'true' : undefined}
@@ -77,7 +84,9 @@
     >
       <span class="ink-row-label" data-danger={danger ? 'true' : undefined}>
         {label}
-        {#if later}
+        {#if badge}
+          <span class="ink-later-tag ink-mono">{badge}</span>
+        {:else if later}
           <span class="ink-later-tag">{t('common.later')}</span>
         {/if}
       </span>
@@ -105,7 +114,9 @@
     <div class="ink-row">
       <span class="ink-row-label" data-danger={danger ? 'true' : undefined}>
         {label}
-        {#if later}
+        {#if badge}
+          <span class="ink-later-tag ink-mono">{badge}</span>
+        {:else if later}
           <span class="ink-later-tag">{t('common.later')}</span>
         {/if}
       </span>
@@ -180,10 +191,10 @@
   .ink-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    min-height: 33px;
-    padding: 4px 13px;
-    font-size: 13px;
+    gap: 12px;
+    min-height: 46px;
+    padding: 11px 16px;
+    font-size: var(--ink-fs-base);
     color: var(--ink-text);
     box-sizing: border-box;
   }
@@ -219,9 +230,9 @@
 
   .ink-row-wrap[data-stack-narrow='true'] .ink-row {
     flex-wrap: wrap;
-    padding-top: 7px;
-    padding-bottom: 7px;
-    row-gap: 6px;
+    padding-top: 11px;
+    padding-bottom: 11px;
+    row-gap: 8px;
   }
 
   .ink-row-label {
@@ -230,8 +241,10 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    font-size: var(--ink-fs-base);
+    font-weight: 500;
     white-space: normal;
-    line-height: 1.35;
+    line-height: 1.4;
   }
 
   .ink-row-label[data-danger='true'] {
@@ -241,10 +254,10 @@
   .ink-later-tag {
     display: inline-flex;
     align-items: center;
-    height: 16px;
-    padding: 0 5px;
-    border-radius: 4px;
-    font-size: 10px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: var(--ink-fs-xs);
     font-weight: 500;
     color: var(--ink-sub);
     background: var(--ink-chip-bg);
@@ -252,13 +265,14 @@
 
   .ink-row-sub {
     flex: 1 1 180px;
-    font-size: 11.5px;
+    font-size: var(--ink-fs-sm);
     color: var(--ink-sub);
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
-    line-height: 1.4;
-    overflow-wrap: break-word;
+    line-height: 1.45;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
     min-width: 0;
   }
 
@@ -283,7 +297,7 @@
 
   .ink-row-sub[data-recording='true'] {
     color: var(--ink-accent-text);
-    font-size: 11px;
+    font-size: var(--ink-fs-xs);
   }
 
   .ink-status-dot {
@@ -430,5 +444,23 @@
 
   .ink-suggest-chip:active {
     opacity: 0.85;
+  }
+
+  .ink-row-wrap.is-off > .ink-row,
+  .ink-row-wrap.is-off > .ink-row-clickable {
+    opacity: 0.56;
+  }
+
+  .ink-row-wrap.is-sub-item > .ink-row,
+  .ink-row-wrap.is-sub-item > .ink-row-clickable {
+    padding-left: 32px;
+  }
+
+  .ink-row-wrap.is-sub-item > .ink-row .ink-row-label::before,
+  .ink-row-wrap.is-sub-item > .ink-row-clickable .ink-row-label::before {
+    content: '└';
+    margin-right: 6px;
+    color: var(--ink-muted);
+    font-size: var(--ink-fs-xs);
   }
 </style>

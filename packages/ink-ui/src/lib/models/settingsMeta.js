@@ -53,6 +53,7 @@ export const SETTING_LABEL_KEYS = {
   'zoom.minimap': 'meta.setting.zoom.minimap',
   'zoom.shareCompat': 'meta.setting.zoom.shareCompat',
   'general.theme': 'meta.setting.general.theme',
+  'general.textScale': 'meta.setting.general.textScale',
   'general.lang': 'meta.setting.general.lang',
   'general.autostart': 'meta.setting.general.autostart',
   'pin.themeMode': 'meta.setting.pin.themeMode',
@@ -122,6 +123,8 @@ const VALUE_KEY_MAPS = {
     O: 'capture.color.O',
     B: 'capture.color.B',
     L: 'capture.color.L',
+    W: 'capture.color.W',
+    K: 'capture.color.K',
   },
   'draw.smoothing': {
     off: 'page.draw.smoothing.off',
@@ -152,6 +155,10 @@ const VALUE_KEY_MAPS = {
     system: 'general.appearance.themeSystem',
     light: 'general.appearance.themeLight',
     dark: 'general.appearance.themeDark',
+  },
+  'general.textScale': {
+    normal: 'general.appearance.textScaleNormal',
+    large: 'general.appearance.textScaleLarge',
   },
   'general.lang': {
     ko: 'general.appearance.langKo',
@@ -227,6 +234,22 @@ const VALUE_KEY_MAPS = {
     '1080p': 'page.capture.recordRes.1080p',
     '720p': 'page.capture.recordRes.720p',
   },
+  'timer.defaultFace': {
+    aperture: 'timer.face.aperture',
+    flip: 'timer.face.flip',
+    vernier: 'timer.face.vernier',
+    swiss: 'timer.face.swiss',
+  },
+  'timer.noteAlign': {
+    auto: 'timer.settings.alignAuto',
+    center: 'timer.settings.alignCenter',
+    left: 'timer.settings.alignLeft',
+  },
+  'timer.layoutFocus': {
+    balanced: 'timer.settings.focusBalanced',
+    note: 'timer.settings.focusNote',
+    timer: 'timer.settings.focusTimer',
+  },
 };
 
 /**
@@ -260,6 +283,18 @@ export function formatSettingValue(path, value, lang = 'ko') {
   if (path === 'draw.startZoom' || path === 'zoom.startScale') return `×${value}`;
   if (path === 'capture.historyMax') return translate(lang, 'meta.value.countItems', { n: value });
   if (path === 'capture.delay') return `${value}s`;
+  if (path === 'timer.defaultDurationSec') return translate(lang, 'timer.secUnit', { n: value });
+  if (path === 'timer.warningLeadSec') return translate(lang, 'timer.secUnit', { n: value });
+  if (path === 'timer.warningDurationSec') {
+    return Number(value) === 0 ? translate(lang, 'timer.settings.warningUntilEnd') : translate(lang, 'timer.secUnit', { n: value });
+  }
+  if (path === 'timer.titleScale' || path === 'timer.noteScale' || path === 'timer.volume') return `${value}%`;
+  if (path === 'timer.tickSound' || path === 'timer.warningSound' || path === 'timer.endSound') {
+    const camel = String(value ?? '').replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+    const key = `timer.soundName.${camel}`;
+    const res = translate(lang, key);
+    return res === key ? String(value) : res;
+  }
   if (path === 'annotate.font') {
     if (!value) return translate(lang, 'common.empty');
     const parsed = parseFontSetting(value);

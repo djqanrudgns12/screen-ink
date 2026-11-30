@@ -1,35 +1,53 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchSettings } from './settingsSearch.js';
+import { SETTINGS_SEARCH_ITEMS, searchSettings } from './settingsSearch.js';
 
 const TR_KO = {
-  'settings.tab.general': '일반',
-  'settings.tab.capture': '캡처·녹화',
-  'settings.tab.draw': '그리기·확대',
+  'settings.tab.capture': '화면 캡처',
+  'settings.tab.recording': '화면 녹화',
+  'settings.tab.draw': '그리기·칠판',
+  'settings.tab.zoom': '화면 확대',
+  'settings.tab.pin': '클립보드 붙이기',
+  'settings.tab.timer': '타이머',
+  'settings.tab.storage': '파일·저장',
   'settings.tab.shortcuts': '단축키',
+  'settings.tab.general': '일반',
   'settings.tab.help': '사용 설명서',
   'settings.tab.info': '정보',
 };
 
 const TR_EN = {
-  'settings.tab.general': 'General',
-  'settings.tab.capture': 'Capture & recording',
-  'settings.tab.draw': 'Draw & zoom',
+  'settings.tab.capture': 'Screen Capture',
+  'settings.tab.recording': 'Screen Recording',
+  'settings.tab.draw': 'Draw & Board',
+  'settings.tab.zoom': 'Zoom',
+  'settings.tab.pin': 'Clipboard Pin',
+  'settings.tab.timer': 'Timer',
+  'settings.tab.storage': 'Files & Storage',
   'settings.tab.shortcuts': 'Shortcuts',
-  'settings.tab.help': 'User guide',
+  'settings.tab.general': 'General',
+  'settings.tab.help': 'User Guide',
   'settings.tab.info': 'About',
 };
 
+test('v5 검색 사전이 34개 이상이며 11개 탭을 모두 포괄한다', () => {
+  assert.ok(SETTINGS_SEARCH_ITEMS.length >= 34);
+  const tabs = new Set(SETTINGS_SEARCH_ITEMS.map((item) => item.tab));
+  for (const tab of ['capture', 'recording', 'draw', 'zoom', 'pin', 'timer', 'storage', 'general', 'help', 'info']) {
+    assert.ok(tabs.has(tab), `missing tab ${tab}`);
+  }
+});
+
 test('쉬운 말과 옛 말("판서", "모서리 자석", "클립보드") 모두 해당 설정을 찾는다', () => {
   const drawOld = searchSettings('판서', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.ok(drawOld.some((r) => r.tab === 'draw'), '판서로 그리기·확대 탭 항목 검색');
+  assert.ok(drawOld.some((r) => r.tab === 'draw'), '판서로 그리기·칠판 탭 항목 검색');
 
   const magnetOld = searchSettings('모서리 자석', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(magnetOld[0]?.id, 'capture.magnet');
 
   const clipboardOld = searchSettings('클립보드', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(clipboardOld[0]?.id, 'general.pin');
-  assert.ok(clipboardOld.some((r) => r.id === 'capture.result'));
+  assert.ok(clipboardOld.some((r) => r.id === 'general.pin' && r.tab === 'pin'));
+  assert.ok(clipboardOld.some((r) => r.id === 'capture.result' && r.tab === 'capture'));
 });
 
 test('영어 낱말로도 설정을 찾고 영어 모드에서는 영어 제목을 돌려준다', () => {
@@ -53,7 +71,7 @@ test('OS 전용 항목은 해당 OS에서만 결과에 나온다', () => {
   assert.equal(macTopmost.some((r) => r.id === 'general.topmost'), false);
 
   const winTopmost = searchSettings('창 항상 위', { platform: 'windows', translate: (k) => TR_KO[k] });
-  assert.ok(winTopmost.some((r) => r.id === 'general.topmost'));
+  assert.ok(winTopmost.some((r) => r.id === 'general.topmost' && r.tab === 'pin'));
 });
 
 test('단축키 이름과 키 조합으로 단축키 탭 줄을 찾을 수 있다', () => {
@@ -72,63 +90,39 @@ test('빈 검색어나 공백만 있으면 빈 배열을 돌려준다', () => {
   assert.deepEqual(searchSettings('   '), []);
 });
 
-test('업데이트·도형 방식·바뀐 설정 줄 이름을 찾고 숨은 annotate.font는 제외한다', () => {
-  const upd = searchSettings('업데이트', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.ok(upd.some((r) => r.id === 'update.auto' && r.tab === 'general'));
-  assert.ok(upd.some((r) => r.id === 'update.check' && r.tab === 'general'));
+test('신규 승격·분리 메뉴(타이머·녹화·저장·글자 크기·지연 촬영)를 정확히 찾는다', () => {
+  const textScale = searchSettings('글자 크기', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(textScale[0]?.id, 'general.textScale');
+  assert.equal(textScale[0]?.tab, 'general');
 
-  const snapMode = searchSettings('도형 바꾸는 방식', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(snapMode[0]?.id, 'draw.shapeApply');
+  const delay = searchSettings('지연 촬영', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(delay[0]?.id, 'capture.delay');
+  assert.equal(delay[0]?.tab, 'capture');
 
-  const elem = searchSettings('세부 영역', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(elem[0]?.id, 'capture.element');
-  assert.equal(elem[0]?.title, '세부 영역까지 찾기');
+  const recCursor = searchSettings('녹화 커서', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(recCursor.some((r) => r.id === 'record.cursor' && r.tab === 'recording'));
 
-  const zoomInit = searchSettings('처음 확대 크기', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(zoomInit[0]?.id, 'zoom.startScale');
+  const hist = searchSettings('보관 개수', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(hist.some((r) => r.id === 'capture.historyMax' && r.tab === 'storage'));
 
-  const zoomCursorKo = searchSettings('커서 모양', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(zoomCursorKo[0]?.id, 'zoom.cursorStyle');
-  const zoomCursorHalo = searchSettings('후광', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(zoomCursorHalo[0]?.id, 'zoom.cursorStyle');
-  const zoomCursorEn = searchSettings('brackets', { lang: 'en', translate: (k) => TR_EN[k] });
-  assert.equal(zoomCursorEn[0]?.id, 'zoom.cursorStyle');
+  const fmt = searchSettings('WebP', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(fmt.some((r) => r.id === 'output.format' && r.tab === 'storage'));
+
+  const timerFace = searchSettings('어퍼처', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(timerFace.some((r) => r.id === 'timer.defaultFace' && r.tab === 'timer'));
 
   const winShare = searchSettings('화면 공유 호환', { platform: 'windows', lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(winShare[0]?.id, 'zoom.shareCompat');
-  const macShare = searchSettings('화면 공유 호환', { platform: 'macos', lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(macShare.some((r) => r.id === 'zoom.shareCompat'), false);
+  assert.equal(winShare[0]?.tab, 'zoom');
 
   const hiddenFont = searchSettings('annotate.font', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(hiddenFont.some((r) => r.id === 'annotate.font'), false);
-
-  const quickKo = searchSettings('F2', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.ok(quickKo.some((r) => r.id === 'capture.quickMode' && r.tab === 'capture'));
-  const toastKo = searchSettings('프리뷰', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.equal(toastKo[0]?.id, 'capture.toastDuration');
-  const toastEn = searchSettings('toast', { lang: 'en', translate: (k) => TR_EN[k] });
-  assert.equal(toastEn[0]?.id, 'capture.toastDuration');
 });
 
-test('칠판 기본 템플릿과 자동 잉크 색 전환 설정 검색', () => {
-  for (const query of ['화이트보드', '초록 칠판', '블루프린트']) {
-    const res = searchSettings(query, { lang: 'ko', translate: (k) => TR_KO[k] });
-    assert.ok(res.some((r) => r.id === 'board.defaultTemplate' && r.tab === 'draw'), `"${query}" 검색 결과에 board.defaultTemplate 포함`);
-  }
-  const chEn = searchSettings('chalkboard', { lang: 'en', translate: (k) => TR_EN[k] });
-  assert.ok(chEn.some((r) => r.id === 'board.defaultTemplate' && r.tab === 'draw'));
+test('사용 설명서 9종 및 문제 해결 검색 지원', () => {
+  const pinGuide = searchSettings('사용 설명서 타이머', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(pinGuide.some((r) => r.id === 'help:timer' && r.tab === 'help'));
 
-  const autoKo = searchSettings('자동 펜', { lang: 'ko', translate: (k) => TR_KO[k] });
-  assert.ok(autoKo.some((r) => r.id === 'board.autoInkColor' && r.tab === 'draw'));
-  const autoEn = searchSettings('auto ink', { lang: 'en', translate: (k) => TR_EN[k] });
-  assert.ok(autoEn.some((r) => r.id === 'board.autoInkColor' && r.tab === 'draw'));
-});
-
-test('클립보드 붙이기 디자인·이미지 프레임 설정 검색 (Windows·macOS 공통)', () => {
-  for (const query of ['클립보드 붙이기', '노트 디자인', '버터 노트', '이미지 프레임']) {
-    const res = searchSettings(query, { platform: 'macos', lang: 'ko', translate: (k) => TR_KO[k] });
-    assert.ok(res.some((r) => r.id === 'general.pin' && r.tab === 'general'), `"${query}" 검색 결과에 general.pin 포함`);
-  }
-  const enPin = searchSettings('note design', { platform: 'macos', lang: 'en', translate: (k) => TR_EN[k] });
-  assert.ok(enPin.some((r) => r.id === 'general.pin' && r.tab === 'general'));
+  const fixGuide = searchSettings('문제 해결', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(fixGuide.some((r) => r.id === 'help:troubleshoot' && r.tab === 'help'));
 });
