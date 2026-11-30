@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>시안 01 · 어퍼처 프리시전 (Aperture Precision) — 슉쇽 타이머</title>
+  <link rel="stylesheet" href="./fonts.css" />
+  <style>
+    :root {
+      --stage-card-bg: var(--ink-surface);
+      --stage-ring: var(--ink-line);
+    }
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--ink-bg);
+    }
+    .canvas-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 24px 40px;
+    }
+
+    /* 메인 맥 윈도우 */
+    .ap-window {
+      width: 980px;
+      max-width: 100%;
+      min-height: 600px;
+      border-radius: var(--ink-r-win);
+      background: var(--ink-window-bg);
+      box-shadow: var(--ink-shadow-window);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: width 220ms cubic-bezier(.2,.8,.2,1), min-height 220ms cubic-bezier(.2,.8,.2,1), border-radius 180ms ease;
+    }
+    .ap-window.is-widget {
+      width: 348px;
+      min-height: 368px;
+    }
+    .ap-window.is-warning {
+      box-shadow: 0 0 0 1.5px var(--ink-accent), var(--ink-shadow-window);
+    }
+    .ap-window.is-complete {
+      box-shadow: 0 0 0 1.5px var(--ink-ok), var(--ink-shadow-window);
+    }
+
+    /* macOS 신호등 타이틀바 */
+    .ap-titlebar {
+      height: 46px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--ink-hair);
+      background: var(--ink-sidebar);
+      flex: none;
+    }
+    .ap-lights {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 68px;
+    }
+    .ap-light {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--ink-line-strong);
+      border: 0.5px solid rgba(0,0,0,0.08);
+    }
+    .ap-lights:hover .ap-light.c { background: #FF5F57; }
+    .ap-lights:hover .ap-light.m { background: #FEBC2E; }
+    .ap-lights:hover .ap-light.z { background: #28C840; }
+
+    /* 4종 모드 세그먼트 */
+    .ap-mode-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--ink-bg);
+      border: 1px solid var(--ink-line);
+    }
+    .ap-mode-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 11px;
+      border-radius: 7px;
+      border: 0;
+      background: transparent;
+      color: var(--ink-sub);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .ap-mode-tab svg { width: 13px; height: 13px; }
+    .ap-mode-tab:hover { color: var(--ink-text); }
+    .ap-mode-tab.active {
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+    }
+    .ap-window.is-widget .ap-mode-tabs { display: none; }
+
+    .ap-win-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ap-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-sub);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .ap-icon-btn svg { width: 14px; height: 14px; }
+    .ap-icon-btn:hover {
+      background: var(--ink-hover);
+      color: var(--ink-text);
+    }
+    .ap-icon-btn.active {
+      background: var(--ink-accent-soft);
+      color: var(--ink-accent-text);
+      border-color: rgba(255, 159, 10, 0.3);
+    }
+
+    /* 워크스페이스: 좌측 무대 + 우측 인스펙터 */
+    .ap-body {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+    .ap-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 22px 28px 24px;
+      min-width: 0;
+    }
+    .ap-window.is-widget .ap-stage {
+      padding: 16px 18px 18px;
+    }
+
+    /* 상단 활동 제목 + 상태 뱃지 */
+    .ap-head-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .ap-title-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--ink-text);
+      font-family: var(--ink-font-display);
+      font-size: 18px;
+      font-weight: 600;
+      outline: none;
+      padding: 4px 6px;
+      border-radius: 6px;
+    }
+    .ap-window.is-widget .ap-title-input { font-size: 14px; }
+    .ap-title-input:hover, .ap-title-input:focus {
+      background: var(--ink-hover);
+    }
+    .ap-status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 10px;
+      border-radius: 999px;
+      background: var(--ink-surface);
+      border: 1px solid var(--ink-line);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-sub);
+      white-space: nowrap;
+    }
+    .ap-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ink-muted);
+    }
+    .is-running .ap-status-dot { background: var(--ink-accent); }
+    .is-warning .ap-status-dot { background: var(--ink-accent); animation: pulse 900ms infinite; }
+    .is-complete .ap-status-dot { background: var(--ink-ok); }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    /* 중앙 정밀 광학 무대 */
+    .ap-center-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      width: 100%;
+      margin: 10px 0;
+    }
+
+    /* 1. 디지털 조리개 다이얼 */
+    .ap-digital-rig {
+      position: relative;
+      width: 316px;
+      height: 316px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ap-window.is-widget .ap-digital-rig {
+      width: 210px;
+      height: 210px;
+    }
+    .ap-digital-ring-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .ap-digital-readout {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+    .ap-time-btn {
+      border: 0;
+      background: transparent;
+      color: var(--ink-text);
+      font-size: 64px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      padding: 6px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .ap-window.is-widget .ap-time-btn { font-size: 42px; }
+    .ap-time-btn:hover { background: var(--ink-hover); }
+    .is-warning .ap-time-btn { color: var(--ink-accent); }
+    .is-complete .ap-time-btn { color: var(--ink-ok); }
+
+    .ap-quick-input {
+      width: 150px;
+      height: 44px;
+      border-radius: 10px;
+      border: 1.5px solid var(--ink-accent);
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      text-align: center;
+      font-size: 24px;
+      font-weight: 600;
+      outline: none;
+    }
+    .ap-sub-caption {
+      font-size: 12px;
+      color: var(--ink-sub);
+      white-space: nowrap;
+    }
+
+    /* 2. 아날로그 광학 베젤 + SVG */
+    .ap-analog-rig {
+      position: relative;
+      width: 320px;
+      height: 320px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ap-window.is-widget .ap-analog-rig {
+      width: 210px;
+      height: 210px;
+    }
+    .ap-analog-bezel {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      user-select: none;
+    }
+    /* 라이트 테마에서는 흑연 베젤이 은은히 대비를 이루는 물리 오브제처럼 보이도록 그림자 부여 */
+    [data-theme='light'] .ap-analog-bezel {
+      filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.16));
+    }
+    .ap-analog-svg {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+    }
+    .ap-analog-svg .dial-sector { fill: rgba(255, 159, 10, 0.24); }
+    .ap-analog-svg .tick-major { stroke: rgba(247, 248, 250, 0.72); stroke-width: 2.2; }
+    .ap-analog-svg .tick-minor { stroke: rgba(247, 248, 250, 0.24); stroke-width: 1.1; }
+    .ap-analog-svg .dial-num { fill: #C9CCD3; font-family: var(--ink-font-mono); font-size: 14px; font-weight: 500; }
+    .ap-analog-svg .dial-hand { stroke: #FF9F0A; stroke-width: 3.4; }
+    .ap-analog-svg .dial-hub-outer { fill: #FF9F0A; }
+    .ap-analog-svg .dial-hub-inner { fill: #141518; }
+    .ap-analog-svg .dial-tip { fill: #141518; stroke: #FF9F0A; stroke-width: 2.2; }
+    .ap-analog-readout {
+      margin-top: 8px;
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--ink-text);
+    }
+
+    /* 3. 모래시계 */
+    .ap-hourglass-rig {
+      position: relative;
+      width: 194px;
+      height: 320px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 14px;
+    }
+    .ap-window.is-widget .ap-hourglass-rig {
+      width: 130px;
+      height: 214px;
+    }
+    .ap-hg-backdrop {
+      position: absolute;
+      inset: 14px 20px;
+      background: #0B0C0E;
+      border-radius: 12px;
+      z-index: 0;
+    }
+    .ap-hg-svg {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+    }
+    .ap-hg-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      z-index: 2;
+      mix-blend-mode: screen;
+      pointer-events: none;
+    }
+    .ap-hg-frame-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    /* 4. 스톱워치 */
+    .ap-stopwatch-rig {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .ap-sw-time {
+      font-size: 68px;
+      font-weight: 600;
+      line-height: 1;
+      color: var(--ink-text);
+    }
+    .ap-window.is-widget .ap-sw-time { font-size: 40px; }
+    .ap-sw-time small {
+      font-size: 0.42em;
+      color: var(--ink-accent);
+      margin-left: 4px;
+    }
+
+    /* 하단 컨트롤 독 */
+    .ap-controls {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .ap-primary-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .ap-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 38px;
+      padding: 0 16px;
+      border-radius: 10px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .ap-btn svg { width: 14px; height: 14px; }
+    .ap-btn:hover:not(:disabled) { background: var(--ink-hover); }
+    .ap-btn:disabled { opacity: 0.4; cursor: default; }
+    .ap-btn.primary {
+      background: var(--ink-invert);
+      color: var(--ink-on-invert);
+      border-color: transparent;
+      min-width: 112px;
+      font-weight: 600;
+    }
+    .ap-btn.primary.running {
+      background: var(--ink-accent);
+      color: #111315;
+    }
+    .ap-btn.primary:hover:not(:disabled) { opacity: 0.92; }
+
+    .ap-adjust-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .ap-window.is-widget .ap-adjust-row { display: none; }
+    .ap-chip {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-raised);
+      color: var(--ink-text-2);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .ap-chip:hover:not(:disabled) {
+      background: var(--ink-hover);
+      color: var(--ink-text);
+    }
+
+    /* 우측 인스펙터 패널 */
+    .ap-inspector {
+      width: 312px;
+      border-left: 1px solid var(--ink-hair);
+      background: var(--ink-sidebar);
+      padding: 18px 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      overflow-y: auto;
+    }
+    .ap-window.is-widget .ap-inspector,
+    .ap-inspector.hidden { display: none; }
+    .ap-sec-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-sub);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .ap-preset-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .ap-preset-btn {
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .ap-preset-btn:hover:not(:disabled) { background: var(--ink-hover); }
+    .ap-preset-btn.selected {
+      border-color: var(--ink-accent);
+      background: var(--ink-accent-soft);
+      color: var(--ink-accent-text);
+      font-weight: 600;
+    }
+    .ap-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: var(--ink-surface);
+      border: 1px solid var(--ink-hair);
+      margin-bottom: 6px;
+    }
+    .ap-row-label {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .ap-row-label strong { font-size: 13px; font-weight: 500; color: var(--ink-text); }
+    .ap-row-label span { font-size: 11.5px; color: var(--ink-sub); }
+    .ap-switch {
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      border: 0;
+      padding: 2px;
+      background: var(--ink-line-strong);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      transition: background 150ms ease;
+    }
+    .ap-switch i {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      transform: translateX(0);
+      transition: transform 150ms ease;
+    }
+    .ap-switch.on { background: var(--ink-accent); }
+    .ap-switch.on i { transform: translateX(16px); background: #111315; }
+    .ap-select {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-raised);
+      color: var(--ink-text);
+      font-size: 12px;
+    }
+    .ap-laps-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 240px;
+      overflow-y: auto;
+    }
+    .ap-lap-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--ink-surface);
+      border: 1px solid var(--ink-hair);
+      font-size: 12px;
+    }
+    .ap-toast {
+      font-size: 12px;
+      color: var(--ink-accent-text);
+      min-height: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-dock">
+    <div class="proto-dock-left">
+      <span class="proto-brand"><i class="proto-dot"></i>슉쇽 타이머 시안</span>
+      <nav class="proto-nav" aria-label="시안 목록">
+        <a href="./index.html">비교</a>
+        <a href="./01-aperture-dial.html" class="active">01 어퍼처</a>
+        <a href="./02-island-morph.html">02 아일랜드</a>
+        <a href="./03-editorial-glass.html">03 글래스</a>
+        <a href="./04-tactile-flap.html">04 플립</a>
+        <a href="./05-minimal-deck.html">05 덱</a>
+      </nav>
+    </div>
+    <div class="proto-dock-center">
+      <button type="button" class="proto-btn" id="dockThemeBtn">테마: 다크</button>
+      <button type="button" class="proto-btn" id="dockWidgetBtn">미니 위젯</button>
+      <span class="proto-sep"></span>
+      <button type="button" class="proto-btn warn" id="dockWarnBtn">경고 시뮬(4초)</button>
+      <button type="button" class="proto-btn done" id="dockDoneBtn">종료 시뮬</button>
+    </div>
+    <div class="proto-dock-right">
+      <span style="color:#969BA6">Leica·Braun 정밀 광학 다이얼</span>
+    </div>
+  </div>
+
+  <main class="canvas-wrap">
+    <section class="ap-window" id="win">
+      <header class="ap-titlebar">
+        <div class="ap-lights" aria-hidden="true">
+          <span class="ap-light c"></span>
+          <span class="ap-light m"></span>
+          <span class="ap-light z"></span>
+        </div>
+
+        <div class="ap-mode-tabs" role="tablist" aria-label="타이머 종류">
+          <button class="ap-mode-tab active" data-kind="digital"><span class="ico" data-ico="digital"></span>디지털</button>
+          <button class="ap-mode-tab" data-kind="analog"><span class="ico" data-ico="analog"></span>아날로그</button>
+          <button class="ap-mode-tab" data-kind="hourglass"><span class="ico" data-ico="hourglass"></span>모래시계</button>
+          <button class="ap-mode-tab" data-kind="stopwatch"><span class="ico" data-ico="stopwatch"></span>스톱워치</button>
+        </div>
+
+        <div class="ap-win-actions">
+          <button type="button" class="ap-icon-btn" id="btnPin" title="항상 위"><span class="ico" data-ico="pin"></span></button>
+          <button type="button" class="ap-icon-btn" id="btnWidget" title="미니 위젯 전환"><span class="ico" data-ico="pip"></span><span>위젯</span></button>
+          <button type="button" class="ap-icon-btn active" id="btnInspector" title="설정 패널"><span class="ico" data-ico="sliders"></span></button>
+        </div>
+      </header>
+
+      <div class="ap-body">
+        <div class="ap-stage">
+          <div class="ap-head-row">
+            <input class="ap-title-input" id="titleInput" value="모둠 토의 집중 타이머" maxlength="36" aria-label="활동 제목" />
+            <span class="ap-status-chip" id="statusChip"><i class="ap-status-dot"></i><span id="statusText">준비됨</span></span>
+          </div>
+
+          <div class="ap-center-stage">
+            <!-- 디지털 -->
+            <div class="ap-digital-rig" id="stageDigital">
+              <svg class="ap-digital-ring-svg" viewBox="0 0 300 300">
+                <circle cx="150" cy="150" r="134" fill="none" stroke="var(--ink-line)" stroke-width="2" />
+                <circle cx="150" cy="150" r="122" fill="none" stroke="var(--ink-hair)" stroke-width="8" />
+                <circle id="digitalArc" cx="150" cy="150" r="122" fill="none" stroke="var(--ink-accent)" stroke-width="8"
+                  stroke-linecap="round" transform="rotate(-90 150 150)"
+                  stroke-dasharray="766.55" stroke-dashoffset="0" />
+              </svg>
+              <div class="ap-digital-readout">
+                <button type="button" class="ap-time-btn mono-nums" id="digitalTimeBtn" title="클릭해서 시간 바로 입력">05:00</button>
+                <input type="text" class="ap-quick-input mono-nums" id="quickInput" hidden placeholder="예: 5m, 90s" />
+                <span class="ap-sub-caption" id="digitalHint">숫자를 눌러 바로 입력 · / 단축키</span>
+              </div>
+            </div>
+
+            <!-- 아날로그 -->
+            <div id="stageAnalog" style="display:none;flex-direction:column;align-items:center;">
+              <div class="ap-analog-rig">
+                <img class="ap-analog-bezel" src="./assets/01-aperture-bezel-dark.png" alt="아날로그 광학 베젤" />
+                <svg class="ap-analog-svg" id="analogSvg" viewBox="0 0 300 300"></svg>
+              </div>
+              <div class="ap-analog-readout mono-nums" id="analogReadout">05:00</div>
+            </div>
+
+            <!-- 모래시계 -->
+            <div id="stageHourglass" style="display:none;flex-direction:column;align-items:center;gap:8px;">
+              <div class="ap-hourglass-rig">
+                <img class="ap-hg-frame-img" src="./assets/01-aperture-hourglass.png" alt="보로실리케이트 모래시계" />
+                <svg class="ap-hg-svg" viewBox="0 0 200 330">
+                  <defs>
+                    <clipPath id="apHgTopClip">
+                      <path d="M36 44 H164 Q161 104 104 160 H96 Q39 104 36 44 Z" />
+                    </clipPath>
+                    <clipPath id="apHgBotClip">
+                      <path d="M96 170 H104 Q161 226 164 286 H36 Q39 226 96 170 Z" />
+                    </clipPath>
+                  </defs>
+                  <rect id="hgUpper" x="40" y="46" width="120" height="114" fill="#FF9F0A" opacity="0.88" clip-path="url(#apHgTopClip)" />
+                  <rect id="hgLower" x="40" y="284" width="120" height="0" fill="#FF9F0A" opacity="0.88" clip-path="url(#apHgBotClip)" />
+                  <line id="hgStream" x1="100" y1="162" x2="100" y2="284" stroke="#FFB340" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round" style="display:none;" />
+                </svg>
+                <img class="ap-hg-img" src="./assets/01-aperture-hourglass.png" alt="" aria-hidden="true" />
+              </div>
+              <div class="ap-analog-readout mono-nums" id="hgReadout">05:00</div>
+            </div>
+
+            <!-- 스톱워치 -->
+            <div class="ap-stopwatch-rig" id="stageStopwatch" style="display:none;">
+              <div class="ap-sw-time mono-nums" id="swReadout">00:00<small>.00</small></div>
+              <span class="ap-sub-caption" id="swLapMeta">경과 시간 · 1/100초 정밀 측정</span>
+            </div>
+          </div>
+
+          <div class="ap-controls">
+            <div class="ap-toast" id="toastMsg"></div>
+            <div class="ap-primary-bar">
+              <button type="button" class="ap-btn" id="btnReset"><span class="ico" data-ico="reset"></span><span id="resetLbl">다시 설정</span></button>
+              <button type="button" class="ap-btn primary" id="btnPrimary"><span class="ico" data-ico="play"></span><span id="primaryLbl">시작</span></button>
+              <button type="button" class="ap-btn" id="btnLap" hidden><span class="ico" data-ico="flag"></span><span>기록</span></button>
+            </div>
+            <div class="ap-adjust-row" id="adjustRow">
+              <button class="ap-chip" data-adj="-60000">−1분</button>
+              <button class="ap-chip" data-adj="-10000">−10초</button>
+              <button class="ap-chip" data-adj="10000">+10초</button>
+              <button class="ap-chip" data-adj="60000">+1분</button>
+              <button class="ap-chip" data-adj="300000">+5분</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="ap-inspector" id="inspector">
+          <div id="presetBlock">
+            <div class="ap-sec-title"><span>빠른 시간</span><span class="mono-nums">최대 60:00</span></div>
+            <div class="ap-preset-grid" id="presetGrid"></div>
+          </div>
+
+          <div id="dialRangeBlock" hidden>
+            <div class="ap-sec-title"><span>다이얼 한 바퀴</span></div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="ap-preset-btn" id="range30Btn" style="flex:1">30분</button>
+              <button type="button" class="ap-preset-btn selected" id="range60Btn" style="flex:1">60분</button>
+            </div>
+          </div>
+
+          <div id="lapsBlock" hidden>
+            <div class="ap-sec-title"><span>구간 기록</span><span class="mono-nums" id="lapCountLbl">0</span></div>
+            <div class="ap-laps-list" id="lapsList"></div>
+          </div>
+
+          <div>
+            <div class="ap-sec-title"><span>소리 · 화면 연동</span></div>
+            <div class="ap-row">
+              <div class="ap-row-label"><strong>시계음</strong><span>초 단위 리듬 틱</span></div>
+              <button type="button" class="ap-switch on" id="swTick" aria-pressed="true"><i></i></button>
+            </div>
+            <div class="ap-row" id="warnSoundRow">
+              <div class="ap-row-label"><strong>종료 경고음</strong><span>5초 전 알림</span></div>
+              <button type="button" class="ap-switch on" id="swWarn" aria-pressed="true"><i></i></button>
+            </div>
+            <div class="ap-row" id="endSoundRow">
+              <div class="ap-row-label"><strong>종료음</strong><span>완료 시 차임</span></div>
+              <button type="button" class="ap-switch on" id="swEnd" aria-pressed="true"><i></i></button>
+            </div>
+            <div class="ap-row">
+              <div class="ap-row-label"><strong>캡처·녹화 제외</strong><span>강의 녹화 시 숨김</span></div>
+              <button type="button" class="ap-switch" id="swHideCap" aria-pressed="false"><i></i></button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import {
+      createTimer, sampleTimer, transitionTimer, formatTime, sandFraction,
+      sandHeights, parseQuickDuration, buildAnalogDialSvg, createStudioSound, INK_ICONS
+    } from './timer-core.js';
+
+    document.querySelectorAll('.ico').forEach((el) => {
+      const name = el.dataset.ico;
+      if (INK_ICONS[name]) el.innerHTML = INK_ICONS[name];
+    });
+
+    const sound = createStudioSound();
+    let timer = createTimer('digital', 300000);
+    let dialRange = 60;
+    let tickOn = true, warnOn = true, endOn = true;
+    let lastWholeSec = -1;
+    let lastWarnSec = -1;
+    let endPlayed = false;
+
+    const win = document.getElementById('win');
+    const digitalArc = document.getElementById('digitalArc');
+    const digitalTimeBtn = document.getElementById('digitalTimeBtn');
+    const quickInput = document.getElementById('quickInput');
+    const analogReadout = document.getElementById('analogReadout');
+    const hgReadout = document.getElementById('hgReadout');
+    const swReadout = document.getElementById('swReadout');
+    const hgUpper = document.getElementById('hgUpper');
+    const hgLower = document.getElementById('hgLower');
+    const hgStream = document.getElementById('hgStream');
+    const statusText = document.getElementById('statusText');
+    const btnPrimary = document.getElementById('btnPrimary');
+    const primaryLbl = document.getElementById('primaryLbl');
+    const btnReset = document.getElementById('btnReset');
+    const resetLbl = document.getElementById('resetLbl');
+    const btnLap = document.getElementById('btnLap');
+    const toastMsg = document.getElementById('toastMsg');
+
+    const analogCtrl = buildAnalogDialSvg(document.getElementById('analogSvg'), {
+      range: dialRange,
+      sectorRadius: 108,
+      tickOuter: 112,
+      tickMajorInner: 102,
+      tickMinorInner: 107,
+      numRadius: 88,
+      handRadius: 78,
+      onSetMs: (ms, preview) => {
+        if (ms > 1800000) dialRange = 60;
+        timer = transitionTimer(timer, { type: 'set', ms });
+        if (!preview) updateUi();
+        else analogReadout.textContent = formatTime(ms, false);
+      },
+    });
+
+    const presetGrid = document.getElementById('presetGrid');
+    [0.5, 1, 2, 3, 5, 10, 15, 25].forEach((m) => {
+      const b = document.createElement('button');
+      b.className = 'ap-preset-btn';
+      b.dataset.ms = String(m * 60000);
+      b.textContent = m < 1 ? `${m * 60}초` : `${m}분`;
+      b.onclick = () => {
+        if (timer.phase === 'running') return;
+        timer = transitionTimer(timer, { type: 'set', ms: m * 60000 });
+        if (m * 60000 > 1800000) dialRange = 60;
+        updateUi();
+      };
+      presetGrid.appendChild(b);
+    });
+
+    function switchMode(kind) {
+      timer = transitionTimer(timer, { type: 'switchKind', kind });
+      document.querySelectorAll('.ap-mode-tab').forEach((t) => t.classList.toggle('active', t.dataset.kind === kind));
+      document.getElementById('stageDigital').style.display = kind === 'digital' ? 'flex' : 'none';
+      document.getElementById('stageAnalog').style.display = kind === 'analog' ? 'flex' : 'none';
+      document.getElementById('stageHourglass').style.display = kind === 'hourglass' ? 'flex' : 'none';
+      document.getElementById('stageStopwatch').style.display = kind === 'stopwatch' ? 'flex' : 'none';
+      document.getElementById('presetBlock').hidden = kind === 'stopwatch';
+      document.getElementById('dialRangeBlock').hidden = kind !== 'analog';
+      document.getElementById('lapsBlock').hidden = kind !== 'stopwatch';
+      document.getElementById('warnSoundRow').hidden = kind === 'stopwatch';
+      document.getElementById('endSoundRow').hidden = kind === 'stopwatch';
+      document.getElementById('adjustRow').style.display = kind === 'stopwatch' ? 'none' : 'flex';
+      btnLap.hidden = kind !== 'stopwatch';
+      resetLbl.textContent = kind === 'stopwatch' ? '초기화' : '다시 설정';
+      endPlayed = false;
+      updateUi();
+    }
+
+    document.querySelectorAll('.ap-mode-tab').forEach((tab) => {
+      tab.onclick = () => switchMode(tab.dataset.kind);
+    });
+
+    function updateUi() {
+      const view = sampleTimer(timer);
+      if (timer.phase === 'running' && view.phase === 'completed') {
+        timer = transitionTimer(timer, { type: 'sample' });
+      }
+      const isSw = timer.kind === 'stopwatch';
+      const warning = !isSw && view.phase === 'running' && view.remainingMs > 0 && view.remainingMs <= 5000;
+      const complete = view.phase === 'completed';
+
+      win.classList.toggle('is-running', view.phase === 'running');
+      win.classList.toggle('is-warning', warning);
+      win.classList.toggle('is-complete', complete);
+
+      statusText.textContent =
+        complete ? '시간 종료' : warning ? '종료 임박' : view.phase === 'running' ? '진행 중' : view.phase === 'paused' ? '일시정지' : '준비됨';
+
+      primaryLbl.textContent =
+        view.phase === 'running' ? '일시정지' : complete ? '다시 시작' : view.phase === 'paused' ? '계속하기' : '시작';
+      btnPrimary.classList.toggle('running', view.phase === 'running');
+      btnPrimary.querySelector('.ico').innerHTML = view.phase === 'running' ? INK_ICONS.pause : INK_ICONS.play;
+      btnPrimary.disabled = !isSw && view.remainingMs <= 0 && !complete;
+      btnLap.disabled = view.phase !== 'running';
+
+      const txt = formatTime(isSw ? view.elapsedMs : view.remainingMs, isSw);
+      digitalTimeBtn.textContent = txt;
+      analogReadout.textContent = txt;
+      hgReadout.textContent = txt;
+
+      if (isSw) {
+        const [main, centi] = txt.split('.');
+        swReadout.innerHTML = `${main}<small>.${centi}</small>`;
+        document.getElementById('lapCountLbl').textContent = String(timer.laps.length);
+        const lapsList = document.getElementById('lapsList');
+        lapsList.innerHTML = [...timer.laps].reverse().map((l) => `
+          <div class="ap-lap-item mono-nums">
+            <span>#${String(l.sequence).padStart(2,'0')}</span>
+            <strong>${formatTime(l.elapsedMs, true)}</strong>
+            <span style="color:var(--ink-accent-text)">+${formatTime(l.splitMs, true)}</span>
+          </div>
+        `).join('') || '<div style="font-size:12px;color:var(--ink-sub);padding:8px 0;">실행 중 [기록]을 누르면 쌓여요.</div>';
+      }
+
+      const frac = isSw ? ((view.elapsedMs % 60000) / 60000) : sandFraction(view);
+      const circ = 2 * Math.PI * 122;
+      digitalArc.style.strokeDashoffset = String(circ * (1 - frac));
+      digitalArc.style.stroke = complete ? 'var(--ink-ok)' : 'var(--ink-accent)';
+
+      analogCtrl.render(view.remainingMs, view.phase !== 'running', dialRange);
+
+      const h = sandHeights(sandFraction(view), 114);
+      hgUpper.setAttribute('y', String(160 - h.upper));
+      hgUpper.setAttribute('height', String(h.upper));
+      hgLower.setAttribute('y', String(284 - h.lower));
+      hgLower.setAttribute('height', String(h.lower));
+      hgStream.style.display = view.phase === 'running' && view.remainingMs > 0 ? '' : 'none';
+
+      presetGrid.querySelectorAll('.ap-preset-btn').forEach((b) => {
+        b.classList.toggle('selected', Number(b.dataset.ms) === view.remainingMs && !isSw);
+        b.disabled = view.phase === 'running';
+      });
+
+      if (view.phase === 'running') {
+        const sec = isSw ? Math.floor(view.elapsedMs / 1000) : Math.ceil(view.remainingMs / 1000);
+        if (sec !== lastWholeSec) {
+          lastWholeSec = sec;
+          if (tickOn) sound.tick('clock-closeup');
+          if (!isSw && warnOn && sec <= 5 && sec > 0 && sec !== lastWarnSec) {
+            lastWarnSec = sec;
+            sound.warning('double-beep');
+          }
+        }
+      } else {
+        lastWholeSec = -1;
+      }
+      if (complete && !endPlayed) {
+        endPlayed = true;
+        if (endOn) sound.end('winning-chimes');
+      }
+    }
+
+    function loop() {
+      if (timer.phase === 'running') updateUi();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    btnPrimary.onclick = () => {
+      endPlayed = false;
+      const actType = timer.phase === 'running' ? 'pause' : timer.phase === 'completed' ? 'restart' : 'start';
+      timer = transitionTimer(timer, { type: actType });
+      updateUi();
+    };
+    btnReset.onclick = () => { endPlayed = false; timer = transitionTimer(timer, { type: 'reset' }); updateUi(); };
+    btnLap.onclick = () => { timer = transitionTimer(timer, { type: 'record' }); updateUi(); };
+    document.querySelectorAll('[data-adj]').forEach((b) => {
+      b.onclick = () => {
+        endPlayed = false;
+        timer = transitionTimer(timer, { type: 'adjust', ms: Number(b.dataset.adj) });
+        updateUi();
+      };
+    });
+
+    function openQuickInput() {
+      if (timer.phase === 'running') return;
+      digitalTimeBtn.hidden = true;
+      quickInput.hidden = false;
+      quickInput.value = '';
+      quickInput.focus();
+    }
+    function commitQuickInput() {
+      const parsed = parseQuickDuration(quickInput.value);
+      quickInput.hidden = true;
+      digitalTimeBtn.hidden = false;
+      if (quickInput.value.trim() === '') return;
+      if (!parsed.ok) {
+        toastMsg.textContent = parsed.error;
+        return;
+      }
+      toastMsg.textContent = '';
+      timer = transitionTimer(timer, { type: 'set', ms: parsed.ms });
+      updateUi();
+    }
+    digitalTimeBtn.onclick = openQuickInput;
+    quickInput.onkeydown = (e) => {
+      if (e.key === 'Enter') commitQuickInput();
+      if (e.key === 'Escape') { quickInput.value = ''; commitQuickInput(); }
+    };
+    quickInput.onblur = commitQuickInput;
+
+    document.getElementById('range30Btn').onclick = () => {
+      if (timer.remainingMs > 1800000) return;
+      dialRange = 30;
+      document.getElementById('range30Btn').classList.add('selected');
+      document.getElementById('range60Btn').classList.remove('selected');
+      updateUi();
+    };
+    document.getElementById('range60Btn').onclick = () => {
+      dialRange = 60;
+      document.getElementById('range60Btn').classList.add('selected');
+      document.getElementById('range30Btn').classList.remove('selected');
+      updateUi();
+    };
+
+    const toggleSwitch = (el, setter) => {
+      el.onclick = () => {
+        const next = !el.classList.contains('on');
+        el.classList.toggle('on', next);
+        el.setAttribute('aria-pressed', String(next));
+        setter(next);
+      };
+    };
+    toggleSwitch(document.getElementById('swTick'), (v) => (tickOn = v));
+    toggleSwitch(document.getElementById('swWarn'), (v) => (warnOn = v));
+    toggleSwitch(document.getElementById('swEnd'), (v) => (endOn = v));
+    toggleSwitch(document.getElementById('swHideCap'), () => {});
+
+    document.getElementById('btnPin').onclick = (e) => e.currentTarget.classList.toggle('active');
+    document.getElementById('btnInspector').onclick = (e) => {
+      e.currentTarget.classList.toggle('active');
+      document.getElementById('inspector').classList.toggle('hidden');
+    };
+    const toggleWidget = () => {
+      const next = !win.classList.contains('is-widget');
+      win.classList.toggle('is-widget', next);
+      document.getElementById('btnWidget').classList.toggle('active', next);
+      document.getElementById('dockWidgetBtn').classList.toggle('active', next);
+    };
+    document.getElementById('btnWidget').onclick = toggleWidget;
+    document.getElementById('dockWidgetBtn').onclick = toggleWidget;
+
+    document.getElementById('dockThemeBtn').onclick = (e) => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      e.currentTarget.textContent = `테마: ${next === 'dark' ? '다크' : '라이트'}`;
+    };
+
+    document.getElementById('dockWarnBtn').onclick = () => {
+      if (timer.kind === 'stopwatch') switchMode('digital');
+      endPlayed = false;
+      timer = transitionTimer(createTimer(timer.kind, 4000), { type: 'start' });
+      updateUi();
+    };
+    document.getElementById('dockDoneBtn').onclick = () => {
+      if (timer.kind === 'stopwatch') switchMode('digital');
+      timer = { ...createTimer(timer.kind, 300000), remainingMs: 0, elapsedMs: 300000, phase: 'completed' };
+      updateUi();
+    };
+
+    window.addEventListener('keydown', (e) => {
+      if (e.target.closest('input')) return;
+      if (e.code === 'Space') { e.preventDefault(); btnPrimary.click(); }
+      if (e.key === '/') { e.preventDefault(); if (timer.kind === 'digital') openQuickInput(); }
+    });
+
+    updateUi();
+  </script>
+</body>
+</html>

@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>시안 03 · 에디토리얼 글래스 (macOS Sequoia Glass & 4-Widget) — 슉쇽 타이머</title>
+  <link rel="stylesheet" href="./fonts.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--ink-bg);
+    }
+
+    /* macOS 스튜디오 바탕화면 질감 (무채색 알루미늄·그래파이트 추상 톤, 무지개 금지) */
+    .studio-wallpaper {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 20% 22%, rgba(255, 255, 255, 0.72), transparent 48%),
+        radial-gradient(circle at 82% 78%, rgba(210, 209, 203, 0.78), transparent 52%),
+        linear-gradient(135deg, #EAEAE5 0%, #DFDFD9 55%, #D4D4CD 100%);
+    }
+    [data-theme='dark'] .studio-wallpaper {
+      background:
+        radial-gradient(circle at 24% 20%, rgba(56, 58, 66, 0.45), transparent 46%),
+        radial-gradient(circle at 78% 82%, rgba(30, 32, 38, 0.7), transparent 52%),
+        linear-gradient(135deg, #16171B 0%, #101114 60%, #0C0D10 100%);
+    }
+
+    /* 자석 도킹 위치 시뮬레이션 */
+    .studio-wallpaper.dock-tr { align-items: flex-start; justify-content: flex-end; }
+    .studio-wallpaper.dock-br { align-items: flex-end; justify-content: flex-end; }
+
+    /* 유리 위젯 본체 */
+    .glass-card {
+      background: var(--ink-glass);
+      backdrop-filter: blur(28px) saturate(1.55);
+      -webkit-backdrop-filter: blur(28px) saturate(1.55);
+      box-shadow: var(--ink-glass-ring);
+      border-radius: 20px;
+      color: var(--ink-text);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: width 240ms cubic-bezier(.2,.8,.2,1), height 240ms cubic-bezier(.2,.8,.2,1), border-radius 200ms ease;
+    }
+    .glass-card.is-warning { box-shadow: 0 0 0 1.5px var(--ink-accent), var(--ink-glass-ring); }
+    .glass-card.is-complete { box-shadow: 0 0 0 1.5px var(--ink-ok), var(--ink-glass-ring); }
+
+    /* 5가지 폼팩터: standard / card / strip / tile / tall */
+    .glass-card.form-standard { width: 640px; height: 470px; padding: 18px 22px 20px; }
+    .glass-card.form-card     { width: 344px; height: 264px; padding: 14px 16px 16px; border-radius: 18px; }
+    .glass-card.form-strip    { width: 348px; height: 112px; padding: 10px 14px; border-radius: 16px; }
+    .glass-card.form-tile     { width: 224px; height: 224px; padding: 12px 14px; border-radius: 18px; }
+    .glass-card.form-tall     { width: 260px; height: 400px; padding: 14px 16px 16px; border-radius: 18px; }
+
+    /* 상단 리본 */
+    .gl-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex: none;
+    }
+    .gl-title-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .gl-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ink-muted);
+      flex: none;
+    }
+    .is-running .gl-dot { background: var(--ink-accent); }
+    .is-complete .gl-dot { background: var(--ink-ok); }
+    .gl-title {
+      font-family: var(--ink-font-display);
+      font-size: 14px;
+      font-weight: 600;
+      border: 0;
+      background: transparent;
+      color: var(--ink-text);
+      outline: none;
+      min-width: 0;
+      width: 140px;
+    }
+    .form-standard .gl-title { font-size: 16px; width: 200px; }
+
+    .gl-mode-seg {
+      display: inline-flex;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 8px;
+      background: rgba(128, 128, 128, 0.12);
+    }
+    .gl-mode-btn {
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 0;
+      background: transparent;
+      color: var(--ink-sub);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .gl-mode-btn.active {
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+    .glass-card:not(.form-standard) .gl-mode-seg { display: none; }
+
+    .gl-tools {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .gl-ico-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      border: 0;
+      background: transparent;
+      color: var(--ink-sub);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .gl-ico-btn svg { width: 13px; height: 13px; }
+    .gl-ico-btn:hover { background: rgba(128,128,128,0.12); color: var(--ink-text); }
+    .gl-ico-btn.active { background: var(--ink-accent-soft); color: var(--ink-accent-text); }
+
+    /* 본문 스테이지 */
+    .gl-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 0;
+    }
+    .form-strip .gl-body {
+      flex-direction: row;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    /* 디지털 */
+    .gl-time {
+      font-size: 76px;
+      font-weight: 600;
+      line-height: 1;
+      color: var(--ink-text);
+      cursor: pointer;
+    }
+    .form-card .gl-time { font-size: 56px; }
+    .form-strip .gl-time { font-size: 38px; }
+    .form-tile .gl-time { font-size: 42px; }
+    .form-tall .gl-time { font-size: 54px; }
+    .is-warning .gl-time { color: var(--ink-accent-icon); }
+    [data-theme='dark'] .is-warning .gl-time { color: var(--ink-accent); }
+    .is-complete .gl-time { color: var(--ink-ok); }
+
+    .gl-bar-track {
+      width: 100%;
+      max-width: 420px;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(128, 128, 128, 0.16);
+      overflow: hidden;
+    }
+    .form-strip .gl-bar-track { display: none; }
+    .gl-bar-fill {
+      height: 100%;
+      background: var(--ink-accent);
+      border-radius: 999px;
+    }
+    .is-complete .gl-bar-fill { background: var(--ink-ok); }
+
+    /* 아날로그 새틴 실버 */
+    .gl-analog-wrap {
+      position: relative;
+      width: 248px;
+      height: 248px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .form-card .gl-analog-wrap { width: 132px; height: 132px; }
+    .form-tile .gl-analog-wrap { width: 118px; height: 118px; }
+    .form-tall .gl-analog-wrap { width: 176px; height: 176px; }
+    .form-strip .gl-analog-wrap { width: 52px; height: 52px; }
+    .gl-analog-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+    .gl-analog-wrap svg {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+    }
+    .gl-analog-wrap .dial-sector { fill: rgba(255, 159, 10, 0.25); }
+    .gl-analog-wrap .tick-major { stroke: rgba(18, 18, 18, 0.56); stroke-width: 2.2; }
+    .gl-analog-wrap .tick-minor { stroke: rgba(18, 18, 18, 0.22); stroke-width: 1.1; }
+    .gl-analog-wrap .dial-num { fill: #3A3A38; font-family: var(--ink-font-mono); font-size: 13px; font-weight: 500; }
+    .gl-analog-wrap .dial-hand { stroke: #C46B00; stroke-width: 3.4; }
+    .gl-analog-wrap .dial-hub-outer { fill: #C46B00; }
+    .gl-analog-wrap .dial-hub-inner { fill: #FAFAF8; }
+    .gl-analog-wrap .dial-tip { fill: #FFFFFF; stroke: #C46B00; stroke-width: 2.2; }
+
+    /* 모래시계 초투명 유리 */
+    .gl-hg-wrap {
+      position: relative;
+      width: 146px;
+      height: 256px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .form-card .gl-hg-wrap { width: 78px; height: 136px; }
+    .form-tile .gl-hg-wrap { width: 68px; height: 118px; }
+    .form-tall .gl-hg-wrap { width: 112px; height: 196px; }
+    .form-strip .gl-hg-wrap { width: 32px; height: 54px; }
+    .gl-hg-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .gl-hg-wrap svg {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 스톱워치 */
+    .gl-sw-time { font-size: 64px; font-weight: 600; line-height: 1; }
+    .form-card .gl-sw-time { font-size: 48px; }
+    .form-strip .gl-sw-time { font-size: 30px; }
+    .form-tile .gl-sw-time { font-size: 34px; }
+    .gl-sw-time small { font-size: 0.42em; color: var(--ink-accent-icon); margin-left: 3px; }
+
+    .gl-sub-readout {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink-text-2);
+    }
+    .form-strip .gl-sub-readout { display: none; }
+
+    /* 컨트롤 바 */
+    .gl-foot {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      flex: none;
+    }
+    .form-strip .gl-foot { display: none; }
+    .gl-strip-actions {
+      display: none;
+      gap: 6px;
+    }
+    .form-strip .gl-strip-actions { display: inline-flex; }
+
+    .gl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--ink-line);
+      background: rgba(255, 255, 255, 0.55);
+      color: var(--ink-text);
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    [data-theme='dark'] .gl-btn { background: rgba(255,255,255,0.08); }
+    .gl-btn svg { width: 13px; height: 13px; }
+    .gl-btn.primary {
+      background: var(--ink-invert);
+      color: var(--ink-on-invert);
+      border-color: transparent;
+      font-weight: 600;
+      min-width: 94px;
+    }
+    .gl-btn.primary.running { background: var(--ink-accent); color: #111315; }
+    .form-tile .gl-btn span { display: none; }
+    .form-tile .gl-btn.primary { min-width: 44px; padding: 0 12px; }
+    .gl-step {
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--ink-line);
+      background: transparent;
+      color: var(--ink-text-2);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .glass-card:not(.form-standard):not(.form-card) .gl-step { display: none; }
+
+    .gl-note {
+      width: 100%;
+      border: 0;
+      background: rgba(128,128,128,0.08);
+      border-radius: 8px;
+      padding: 6px 10px;
+      color: var(--ink-text-2);
+      font-size: 12px;
+      text-align: center;
+      outline: none;
+    }
+    .form-strip .gl-note, .form-tile .gl-note { display: none; }
+  </style>
+</head>
+<body>
+  <div class="proto-dock">
+    <div class="proto-dock-left">
+      <span class="proto-brand"><i class="proto-dot"></i>슉쇽 타이머 시안</span>
+      <nav class="proto-nav">
+        <a href="./index.html">비교</a>
+        <a href="./01-aperture-dial.html">01 어퍼처</a>
+        <a href="./02-island-morph.html">02 아일랜드</a>
+        <a href="./03-editorial-glass.html" class="active">03 글래스</a>
+        <a href="./04-tactile-flap.html">04 플립</a>
+        <a href="./05-minimal-deck.html">05 덱</a>
+      </nav>
+    </div>
+    <div class="proto-dock-center">
+      <button type="button" class="proto-btn" id="dockThemeBtn">테마: 라이트</button>
+      <span class="proto-sep"></span>
+      <button type="button" class="proto-btn active" data-form="standard">일반 창</button>
+      <button type="button" class="proto-btn" data-form="card">Card</button>
+      <button type="button" class="proto-btn" data-form="strip">Strip</button>
+      <button type="button" class="proto-btn" data-form="tile">Tile</button>
+      <button type="button" class="proto-btn" data-form="tall">Tall</button>
+      <span class="proto-sep"></span>
+      <button type="button" class="proto-btn" id="dockSnapBtn">자석: 중앙</button>
+      <button type="button" class="proto-btn warn" id="dockWarnBtn">경고</button>
+    </div>
+    <div class="proto-dock-right">
+      <span style="color:#969BA6">macOS 유리 위젯 4종 폼팩터</span>
+    </div>
+  </div>
+
+  <div class="studio-wallpaper" id="wallpaper">
+    <section class="glass-card form-standard" id="card">
+      <header class="gl-head">
+        <div class="gl-title-wrap">
+          <i class="gl-dot"></i>
+          <input class="gl-title" value="에디토리얼 타이머" aria-label="활동 제목" />
+        </div>
+
+        <div class="gl-mode-seg" role="tablist">
+          <button class="gl-mode-btn active" data-kind="digital">디지털</button>
+          <button class="gl-mode-btn" data-kind="analog">아날로그</button>
+          <button class="gl-mode-btn" data-kind="hourglass">모래시계</button>
+          <button class="gl-mode-btn" data-kind="stopwatch">스톱워치</button>
+        </div>
+
+        <div class="gl-tools">
+          <button type="button" class="gl-ico-btn" id="btnHideCap" title="녹화 시 숨기기"><span class="ico" data-ico="eyeOff"></span></button>
+          <button type="button" class="gl-ico-btn active" id="btnPin" title="항상 위"><span class="ico" data-ico="pin"></span></button>
+          <button type="button" class="gl-ico-btn" id="btnCycleForm" title="위젯 크기 순환"><span class="ico" data-ico="pip"></span></button>
+        </div>
+      </header>
+
+      <div class="gl-body">
+        <!-- 디지털 -->
+        <div id="glDigital" style="display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;">
+          <div class="gl-time mono-nums" id="glTime">05:00</div>
+          <div class="gl-bar-track"><div class="gl-bar-fill" id="glBar" style="width:100%"></div></div>
+        </div>
+
+        <!-- 아날로그 -->
+        <div id="glAnalog" style="display:none;flex-direction:column;align-items:center;gap:6px;">
+          <div class="gl-analog-wrap">
+            <img src="./assets/03-glass-dial-silver.png" alt="새틴 실버 아날로그 다이얼" />
+            <svg id="glAnalogSvg" viewBox="0 0 300 300"></svg>
+          </div>
+          <div class="gl-sub-readout mono-nums" id="glAnalogText">05:00</div>
+        </div>
+
+        <!-- 모래시계 -->
+        <div id="glHourglass" style="display:none;flex-direction:column;align-items:center;gap:6px;">
+          <div class="gl-hg-wrap">
+            <img src="./assets/03-glass-vessel-clear.png" alt="초투명 유리 모래시계" />
+            <svg viewBox="0 0 200 350">
+              <defs>
+                <clipPath id="glTopClip"><path d="M40 54 H160 Q158 112 104 170 H96 Q42 112 40 54 Z" /></clipPath>
+                <clipPath id="glBotClip"><path d="M96 180 H104 Q158 238 160 296 H40 Q42 238 96 180 Z" /></clipPath>
+              </defs>
+              <rect id="glHgUp" x="36" y="54" width="128" height="116" fill="#FF9F0A" opacity="0.72" clip-path="url(#glTopClip)" />
+              <rect id="glHgDn" x="36" y="296" width="128" height="0" fill="#FF9F0A" opacity="0.72" clip-path="url(#glBotClip)" />
+              <line id="glHgStream" x1="100" y1="172" x2="100" y2="296" stroke="#D97706" stroke-width="2" stroke-dasharray="2 5" style="display:none;" />
+            </svg>
+          </div>
+          <div class="gl-sub-readout mono-nums" id="glHgText">05:00</div>
+        </div>
+
+        <!-- 스톱워치 -->
+        <div id="glStopwatch" style="display:none;flex-direction:column;align-items:center;gap:6px;">
+          <div class="gl-sw-time mono-nums" id="glSwText">00:00<small>.00</small></div>
+        </div>
+
+        <!-- Strip 전용 인라인 버튼 -->
+        <div class="gl-strip-actions">
+          <button type="button" class="gl-btn primary" id="stripPrimary"><span class="ico" data-ico="play"></span></button>
+          <button type="button" class="gl-btn" id="stripReset"><span class="ico" data-ico="reset"></span></button>
+        </div>
+
+        <input class="gl-note" value="짝과 서로의 풀이를 비교하며 핵심 한 줄 정리하기" aria-label="활동 설명" />
+      </div>
+
+      <footer class="gl-foot">
+        <button type="button" class="gl-step" data-adj="-60000">−1분</button>
+        <button type="button" class="gl-btn" id="glReset"><span class="ico" data-ico="reset"></span><span>재설정</span></button>
+        <button type="button" class="gl-btn primary" id="glPrimary"><span class="ico" data-ico="play"></span><span id="glPrimaryLbl">시작</span></button>
+        <button type="button" class="gl-btn" id="glLap" hidden><span class="ico" data-ico="flag"></span><span>기록</span></button>
+        <button type="button" class="gl-step" data-adj="60000">+1분</button>
+      </footer>
+    </section>
+  </div>
+
+  <script type="module">
+    import {
+      createTimer, sampleTimer, transitionTimer, formatTime, sandFraction,
+      sandHeights, buildAnalogDialSvg, createStudioSound, INK_ICONS
+    } from './timer-core.js';
+
+    document.querySelectorAll('.ico').forEach((el) => {
+      if (INK_ICONS[el.dataset.ico]) el.innerHTML = INK_ICONS[el.dataset.ico];
+    });
+
+    const sound = createStudioSound();
+    let timer = createTimer('digital', 300000);
+    const forms = ['standard', 'card', 'strip', 'tile', 'tall'];
+    let currentForm = 'standard';
+    let snapIdx = 0;
+    const snaps = ['', 'dock-tr', 'dock-br'];
+    const snapLabels = ['자석: 중앙', '자석: 우상단', '자석: 우하단'];
+    let lastSec = -1, endPlayed = false;
+
+    const card = document.getElementById('card');
+    const wallpaper = document.getElementById('wallpaper');
+    const glPrimary = document.getElementById('glPrimary');
+    const stripPrimary = document.getElementById('stripPrimary');
+    const glPrimaryLbl = document.getElementById('glPrimaryLbl');
+
+    const analogCtrl = buildAnalogDialSvg(document.getElementById('glAnalogSvg'), {
+      range: 60,
+      sectorRadius: 91,
+      tickOuter: 94,
+      tickMajorInner: 85,
+      tickMinorInner: 89,
+      numRadius: 73,
+      handRadius: 65,
+      onSetMs: (ms, preview) => {
+        timer = transitionTimer(timer, { type: 'set', ms });
+        if (!preview) updateUi();
+        else document.getElementById('glAnalogText').textContent = formatTime(ms, false);
+      },
+    });
+
+    function setForm(form) {
+      currentForm = form;
+      forms.forEach((f) => card.classList.remove(`form-${f}`));
+      card.classList.add(`form-${form}`);
+      document.querySelectorAll('[data-form]').forEach((b) => b.classList.toggle('active', b.dataset.form === form));
+    }
+
+    function switchMode(kind) {
+      timer = transitionTimer(timer, { type: 'switchKind', kind });
+      document.querySelectorAll('.gl-mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.kind === kind));
+      document.getElementById('glDigital').style.display = kind === 'digital' ? 'flex' : 'none';
+      document.getElementById('glAnalog').style.display = kind === 'analog' ? 'flex' : 'none';
+      document.getElementById('glHourglass').style.display = kind === 'hourglass' ? 'flex' : 'none';
+      document.getElementById('glStopwatch').style.display = kind === 'stopwatch' ? 'flex' : 'none';
+      document.getElementById('glLap').hidden = kind !== 'stopwatch';
+      document.querySelectorAll('.gl-step').forEach((s) => (s.style.display = kind === 'stopwatch' ? 'none' : ''));
+      endPlayed = false;
+      updateUi();
+    }
+
+    function updateUi() {
+      const view = sampleTimer(timer);
+      if (timer.phase === 'running' && view.phase === 'completed') {
+        timer = transitionTimer(timer, { type: 'sample' });
+      }
+      const isSw = timer.kind === 'stopwatch';
+      const warn = !isSw && view.phase === 'running' && view.remainingMs > 0 && view.remainingMs <= 5000;
+      const done = view.phase === 'completed';
+
+      card.classList.toggle('is-running', view.phase === 'running');
+      card.classList.toggle('is-warning', warn);
+      card.classList.toggle('is-complete', done);
+
+      const txt = formatTime(isSw ? view.elapsedMs : view.remainingMs, isSw);
+      document.getElementById('glTime').textContent = txt;
+      document.getElementById('glAnalogText').textContent = txt;
+      document.getElementById('glHgText').textContent = txt;
+      if (isSw) {
+        const [m, c] = txt.split('.');
+        document.getElementById('glSwText').innerHTML = `${m}<small>.${c}</small>`;
+      }
+
+      const frac = isSw ? ((view.elapsedMs % 60000) / 60000) : sandFraction(view);
+      document.getElementById('glBar').style.width = `${frac * 100}%`;
+
+      const running = view.phase === 'running';
+      glPrimary.classList.toggle('running', running);
+      stripPrimary.classList.toggle('running', running);
+      glPrimaryLbl.textContent = running ? '일시정지' : done ? '다시 시작' : '시작';
+      glPrimary.querySelector('.ico').innerHTML = running ? INK_ICONS.pause : INK_ICONS.play;
+      stripPrimary.querySelector('.ico').innerHTML = running ? INK_ICONS.pause : INK_ICONS.play;
+
+      analogCtrl.render(view.remainingMs, !running, 60);
+      const h = sandHeights(sandFraction(view), 116);
+      document.getElementById('glHgUp').setAttribute('y', String(170 - h.upper));
+      document.getElementById('glHgUp').setAttribute('height', String(h.upper));
+      document.getElementById('glHgDn').setAttribute('y', String(296 - h.lower));
+      document.getElementById('glHgDn').setAttribute('height', String(h.lower));
+      document.getElementById('glHgStream').style.display = running && view.remainingMs > 0 ? '' : 'none';
+
+      if (running) {
+        const s = isSw ? Math.floor(view.elapsedMs / 1000) : Math.ceil(view.remainingMs / 1000);
+        if (s !== lastSec) { lastSec = s; sound.tick('water-drop'); }
+      } else lastSec = -1;
+      if (done && !endPlayed) { endPlayed = true; sound.end('winning-chimes'); }
+    }
+
+    function loop() {
+      if (timer.phase === 'running') updateUi();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    const togglePlay = () => {
+      endPlayed = false;
+      timer = transitionTimer(timer, { type: timer.phase === 'running' ? 'pause' : timer.phase === 'completed' ? 'restart' : 'start' });
+      updateUi();
+    };
+    const doReset = () => { endPlayed = false; timer = transitionTimer(timer, { type: 'reset' }); updateUi(); };
+    glPrimary.onclick = togglePlay;
+    stripPrimary.onclick = togglePlay;
+    document.getElementById('glReset').onclick = doReset;
+    document.getElementById('stripReset').onclick = doReset;
+    document.getElementById('glLap').onclick = () => { timer = transitionTimer(timer, { type: 'record' }); updateUi(); };
+    document.querySelectorAll('.gl-mode-btn').forEach((b) => { b.onclick = () => switchMode(b.dataset.kind); });
+    document.querySelectorAll('.gl-step').forEach((b) => {
+      b.onclick = () => { endPlayed = false; timer = transitionTimer(timer, { type: 'adjust', ms: Number(b.dataset.adj) }); updateUi(); };
+    });
+
+    document.querySelectorAll('[data-form]').forEach((b) => { b.onclick = () => setForm(b.dataset.form); });
+    document.getElementById('btnCycleForm').onclick = () => {
+      setForm(forms[(forms.indexOf(currentForm) + 1) % forms.length]);
+    };
+    document.getElementById('btnPin').onclick = (e) => e.currentTarget.classList.toggle('active');
+    document.getElementById('btnHideCap').onclick = (e) => e.currentTarget.classList.toggle('active');
+
+    document.getElementById('dockSnapBtn').onclick = (e) => {
+      if (snaps[snapIdx]) wallpaper.classList.remove(snaps[snapIdx]);
+      snapIdx = (snapIdx + 1) % snaps.length;
+      if (snaps[snapIdx]) wallpaper.classList.add(snaps[snapIdx]);
+      e.currentTarget.textContent = snapLabels[snapIdx];
+    };
+    document.getElementById('dockThemeBtn').onclick = (e) => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      e.currentTarget.textContent = `테마: ${next === 'dark' ? '다크' : '라이트'}`;
+    };
+    document.getElementById('dockWarnBtn').onclick = () => {
+      if (timer.kind === 'stopwatch') switchMode('digital');
+      endPlayed = false;
+      timer = transitionTimer(createTimer(timer.kind, 4000), { type: 'start' });
+      updateUi();
+    };
+
+    updateUi();
+  </script>
+</body>
+</html>
