@@ -6,10 +6,6 @@
 //! - Windows (`exe-updater` feature): `ink_platform_windows::updater` (`latest-win-exe.json` · minisign · SHA-256 · WinVerifyTrust · NSIS).
 //! - Windows Store (`!exe-updater` 기본): 네트워크·외부 업데이터 코드가 전혀 컴파일되지 않는 무통신 스텁.
 
-#[cfg(not(windows))]
-use crate::today;
-#[cfg(windows)]
-use ink_platform_windows::time::local_date as today;
 use crate::{tr, Ink, EVT_UPDATE, UPDATE};
 use ink_app::{IslandEvent, IslandKind};
 #[cfg(not(windows))]
@@ -47,6 +43,87 @@ const RELEASE_URL_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/";
 #[cfg(any(not(windows), feature = "exe-updater"))]
 static CHECKING: AtomicBool = AtomicBool::new(false);
 static CURRENT: Mutex<Option<UpdateSnapshot>> = Mutex::new(None);
+
+// 재시작 판정은 OS 호출과 분리해 모든 개발 환경에서 같은 저널을 시험한다.
+#[cfg(any(all(windows, feature = "exe-updater"), test))]
+mod inflight {
+    use super::UpdateNotes;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Deserialize, Serialize)]
+    pub(super) struct InflightJournal {
+        from: String,
+        to: String,
+        #[serde(default)]
+        target_exe: String,
+        #[serde(default)]
+        notes: Vec<String>,
+        attempts: u32,
+        // 이번 설치가 결과 확인을 기다리는 동안만 참이다. 예전 저널은 시작할 때 이미 횟수를 올렸다.
+        #[serde(default)]
+        awaiting_restart: bool,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Restart {
+        Installed,
+        Failed,
+        OtherInstallation,
+        Unchanged,
+    }
+
+    impl InflightJournal {
+        pub(super) fn begin(from: String, to: &str, target_exe: String, notes: UpdateNotes, previous: Option<&Self>) -> Self {
+            let attempts = previous.map_or(0, |j| j.failures_for(to, &target_exe));
+            Self {
+                from,
+                to: to.into(),
+                target_exe,
+                notes: notes.highlights.into_iter().chain(notes.changes).collect(),
+                attempts,
+                awaiting_restart: true,
+            }
+        }
+
+        // 입력 경로는 NSIS 채널을 확인한 뒤 canonicalize한 절대 경로다.
+        fn matches_exe(&self, exe: &str) -> bool {
+            !self.target_exe.is_empty() && self.target_exe.to_lowercase() == exe.to_lowercase()
+        }
+
+        fn failures_for(&self, to: &str, exe: &str) -> u32 {
+            if self.to == to && (self.target_exe.is_empty() || self.matches_exe(exe)) {
+                self.attempts
+            } else {
+                0
+            }
+        }
+
+        pub(super) fn blocks_offer(&self, to: &str, nsis_exe: &str) -> bool {
+            self.failures_for(to, nsis_exe) >= 2
+        }
+
+        pub(super) fn record_failure(&mut self) {
+            if self.awaiting_restart {
+                self.attempts = self.attempts.saturating_add(1);
+                self.awaiting_restart = false;
+            }
+        }
+
+        pub(super) fn on_restart(&mut self, version: &str, nsis_exe: Option<&str>) -> Restart {
+            if !nsis_exe.is_some_and(|exe| self.matches_exe(exe)) {
+                return Restart::OtherInstallation;
+            }
+            if version == self.to {
+                Restart::Installed
+            } else if version == self.from && self.awaiting_restart {
+                self.record_failure();
+                Restart::Failed
+            } else {
+                Restart::Unchanged
+            }
+        }
+    }
+}
 
 #[cfg(all(windows, feature = "exe-updater"))]
 mod windows;
@@ -478,7 +555,14 @@ fn reopen_when_idle_mac<R: Runtime>(app: &AppHandle<R>) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         let visible = h.get_webview_window(UPDATE).and_then(|w| w.is_visible().ok()).unwrap_or(false);
-        let idle = matches!(h.state::<Ink>().lock().mode(), Mode::Idle);
+        let ink = h.state::<Ink>();
+        let idle = {
+            let s = ink.lock();
+            if !visible && !allow_auto_popup(s.settings().str("update.snooze"), &local_today()) {
+                return;
+            }
+            matches!(s.mode(), Mode::Idle)
+        };
         if visible || idle {
             open_window(&h);
         } else {
@@ -501,7 +585,7 @@ fn offer<R: Runtime>(app: &AppHandle<R>, snap: UpdateSnapshot, immediate: bool) 
         let busy = {
             let ink = app.state::<Ink>();
             let s = ink.lock();
-            !matches!(s.mode(), Mode::Idle) || s.settings().str("update.snooze") == today()
+            !matches!(s.mode(), Mode::Idle) || !allow_auto_popup(s.settings().str("update.snooze"), &local_today())
         };
         if busy {
             let app = app.clone();
@@ -716,9 +800,27 @@ pub fn open_release_notes<R: Runtime>(_app: &AppHandle<R>) {
     }
 }
 
+#[cfg(windows)]
+use ink_platform_windows::time::local_date as local_today;
+
+#[cfg(target_os = "macos")]
+fn local_today() -> String {
+    let now = ink_platform_macos::local_time();
+    format!("{:04}-{:02}-{:02}", now.year, now.month, now.day)
+}
+
+// 네이티브 업데이터가 없는 플랫폼의 기존 대체 경로.
+#[cfg(not(any(windows, target_os = "macos")))]
+use crate::today as local_today;
+
+#[cfg(any(not(windows), feature = "exe-updater", test))]
+fn allow_auto_popup(snooze: &str, today: &str) -> bool {
+    snooze != today
+}
+
 /// "오늘은 그만": 오늘 날짜를 기록하고 팝업을 숨긴다.
 pub fn snooze<R: Runtime>(app: &AppHandle<R>) {
-    let _ = app.state::<Ink>().lock().update_setting("update.snooze", &serde_json::Value::String(today()));
+    let _ = app.state::<Ink>().lock().update_setting("update.snooze", &serde_json::Value::String(local_today()));
     hide_window(app);
     #[cfg(all(windows, feature = "exe-updater"))]
     windows::on_snoozed();
@@ -727,6 +829,82 @@ pub fn snooze<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 지역_날짜는_연월일_형식이다() {
+        let date = local_today();
+        assert_eq!(date.len(), 10);
+        for (i, byte) in date.bytes().enumerate() {
+            if matches!(i, 4 | 7) {
+                assert_eq!(byte, b'-');
+            } else {
+                assert!(byte.is_ascii_digit());
+            }
+        }
+        assert!((1..=12).contains(&date[5..7].parse::<u8>().unwrap()));
+        assert!((1..=31).contains(&date[8..].parse::<u8>().unwrap()));
+    }
+
+    #[test]
+    fn 지역_자정이_지나면_자동_팝업을_다시_허용한다() {
+        assert!(!allow_auto_popup("2026-11-30", "2026-11-30"));
+        assert!(allow_auto_popup("2026-11-30", "2026-12-01"));
+        assert!(allow_auto_popup("", "2026-11-30"));
+    }
+
+    const EXE: &str = r"C:\Apps\Shookshok.exe";
+
+    fn begin_install(to: &str, previous: Option<&inflight::InflightJournal>) -> inflight::InflightJournal {
+        inflight::InflightJournal::begin(
+            "1.0.0".into(),
+            to,
+            EXE.into(),
+            UpdateNotes { highlights: vec!["새 기능".into()], changes: vec!["오류 수정".into()] },
+            previous,
+        )
+    }
+
+    #[test]
+    fn 옛_저널은_읽되_경로_확인_없이_완료하지_않는다() {
+        let mut legacy: inflight::InflightJournal = serde_json::from_str(r#"{"from":"1.0.0","to":"1.1.0","attempts":2}"#).unwrap();
+        assert_eq!(legacy.on_restart("1.1.0", Some(EXE)), inflight::Restart::OtherInstallation);
+        assert!(legacy.blocks_offer("1.1.0", EXE));
+        assert!(!legacy.blocks_offer("1.2.0", EXE));
+    }
+
+    #[test]
+    fn 저널에_실행_경로와_노트를_저장하고_같은_설치만_완료한다() {
+        let journal = begin_install("1.1.0", None);
+        let raw = serde_json::to_value(journal).unwrap();
+        assert_eq!(raw["target_exe"], EXE);
+        assert_eq!(raw["notes"], serde_json::json!(["새 기능", "오류 수정"]));
+        assert_eq!(raw["attempts"], 0);
+
+        let mut restored: inflight::InflightJournal = serde_json::from_value(raw).unwrap();
+        assert_eq!(restored.on_restart("1.1.0", None), inflight::Restart::OtherInstallation);
+        assert_eq!(restored.on_restart("1.0.0", Some(r"D:\Other\Shookshok.exe")), inflight::Restart::OtherInstallation);
+        assert_eq!(restored.on_restart("1.1.0", Some(r"D:\Other\Shookshok.exe")), inflight::Restart::OtherInstallation);
+        assert_eq!(restored.on_restart("1.1.0", Some(r"c:\apps\SHOOKSHOK.exe")), inflight::Restart::Installed);
+    }
+
+    #[test]
+    fn 같은_설치에서_같은_판이_두_번_실패해야_자동_제안을_멈춘다() {
+        use inflight::Restart;
+        let mut first = begin_install("1.1.0", None);
+        assert_eq!(first.on_restart("1.0.0", Some(EXE)), Restart::Failed);
+        let raw = serde_json::to_value(&first).unwrap();
+        assert_eq!(raw["attempts"], 1);
+        let mut first: inflight::InflightJournal = serde_json::from_value(raw).unwrap();
+        assert_eq!(first.on_restart("1.0.0", Some(EXE)), Restart::Unchanged);
+        assert!(!first.blocks_offer("1.1.0", EXE));
+
+        let mut retry = begin_install("1.1.0", Some(&first));
+        assert_eq!(retry.on_restart("1.0.0", Some(EXE)), Restart::Failed);
+        assert!(retry.blocks_offer("1.1.0", EXE));
+        assert!(!retry.blocks_offer("1.1.0", r"D:\Other\Shookshok.exe"));
+        assert!(!retry.blocks_offer("1.2.0", EXE));
+        assert_eq!(serde_json::to_value(begin_install("1.2.0", Some(&retry))).unwrap()["attempts"], 0);
+    }
 
     #[test]
     fn 릴리스_노트_외부_주소는_공식_저장소_https만_허용한다() {

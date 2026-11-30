@@ -1,12 +1,12 @@
 //! Windows `win-exe` / `win-portable` 인앱 자동 업데이터 연결(`exe-updater` feature 전용).
 
+use super::inflight::{InflightJournal, Restart};
 use super::*;
 use ink_domain::i18n::Lang;
 use ink_platform_windows::{
     package, time,
     updater::{self, apply_nsis, OfferSource, OfferedUpdate},
 };
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,18 +14,10 @@ use std::sync::{Arc, Mutex};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 const MIN_AUTO_CHECK_INTERVAL_SECS: u64 = 20 * 3600;
-const MAX_INAPP_FAILURES_PER_TARGET: u32 = 2;
 
 struct Pending {
     offered: Arc<OfferedUpdate>,
     verified_file: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct InflightJournal {
-    from: String,
-    to: String,
-    attempts: u32,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -91,16 +83,45 @@ fn read_inflight<R: Runtime>(app: &AppHandle<R>) -> Option<InflightJournal> {
     serde_json::from_str::<InflightJournal>(&raw).ok()
 }
 
+fn current_nsis_exe() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if updater::current_backend(Some(&exe)) != ink_domain::package::UpdateBackend::NsisInstaller {
+        return Err("현재 실행 파일이 NSIS 설치본이 아니에요".into());
+    }
+    exe.canonicalize().map_err(|e| e.to_string())?.into_os_string().into_string().map_err(|_| "설치 경로를 문자열로 저장할 수 없어요".into())
+}
+
+fn write_inflight<R: Runtime>(app: &AppHandle<R>, journal: Option<&InflightJournal>) -> Result<(), String> {
+    let compact = journal.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    let result = app.state::<Ink>().lock().update_setting("update.inflight", &Value::String(compact));
+    if result.ok {
+        Ok(())
+    } else {
+        Err(result.error.unwrap_or_else(|| "업데이트 적용 기록을 저장할 수 없어요".into()))
+    }
+}
+
 /// 앱 시작 시 직전 업데이트 적용 결과(`update.inflight`)와 Store↔NSIS 이중 설치 흔적을 한 번 점검한다.
 pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) {
     let current_ver = app.package_info().version.to_string();
     let current_clean = current_ver.trim_start_matches(['v', 'V']).to_string();
 
-    if let Some(journal) = read_inflight(app) {
-        if current_clean == journal.to {
-            let _ = app.state::<Ink>().lock().update_setting("update.inflight", &Value::String(String::new()));
-        } else if current_clean == journal.from && journal.attempts >= 1 {
-            island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
+    if let Some(mut journal) = read_inflight(app) {
+        let exe = current_nsis_exe();
+        let saved = match journal.on_restart(&current_clean, exe.as_deref().ok()) {
+            Restart::Installed => write_inflight(app, None),
+            Restart::Failed => {
+                island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
+                write_inflight(app, Some(&journal))
+            }
+            Restart::OtherInstallation => {
+                log::warn!("NSIS 설치 채널과 대상 실행 경로를 확인할 수 없어 업데이트 적용 기록을 보존합니다.");
+                Ok(())
+            }
+            Restart::Unchanged => Ok(()),
+        };
+        if let Err(e) = saved {
+            log::warn!("업데이트 적용 기록 저장 실패: {e}");
         }
     }
 
@@ -177,8 +198,8 @@ pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
             }
             if !manual {
                 if let Some(journal) = read_inflight(app) {
-                    if journal.to == offered.version && journal.attempts >= MAX_INAPP_FAILURES_PER_TARGET {
-                        log::warn!("대상 판 {} 적용이 {}회 실패해 자동 팝업을 건너뜁니다.", offered.version, journal.attempts);
+                    if current_nsis_exe().is_ok_and(|exe| journal.blocks_offer(&offered.version, &exe)) {
+                        log::warn!("대상 판 {} 적용이 2회 이상 실패해 자동 팝업을 건너뜁니다.", offered.version);
                         return;
                     }
                 }
@@ -213,12 +234,12 @@ fn offer<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, immediate:
         }
         drop(pending);
 
-        let (lang, snoozed_today) = {
+        let (lang, allow_auto) = {
             let ink = h.state::<Ink>();
             let s = ink.lock();
-            (s.lang(), s.settings().str("update.snooze") == today())
+            (s.lang(), allow_auto_popup(s.settings().str("update.snooze"), &local_today()))
         };
-        if !immediate && snoozed_today {
+        if !immediate && !allow_auto {
             return;
         }
 
@@ -408,7 +429,10 @@ pub(super) fn install<R: Runtime>(app: &AppHandle<R>) {
                         None,
                     ),
                 );
-                open_window(&h);
+                let visible = h.get_webview_window(UPDATE).and_then(|w| w.is_visible().ok()).unwrap_or(false);
+                if visible || allow_auto_popup(h.state::<Ink>().lock().settings().str("update.snooze"), &local_today()) {
+                    open_window(&h);
+                }
             }
             Err(e) => {
                 log::warn!("업데이트 받기·검증 실패: {e}");
@@ -501,23 +525,24 @@ pub(super) fn relaunch<R: Runtime>(app: &AppHandle<R>) {
             if let Err(e) = ink_store::backup_pre_update(&settings_path, &current_clean) {
                 log::warn!("업데이트 전 설정 백업 실패: {e}");
             }
-            let prev_attempts = read_inflight(app).filter(|j| j.to == offered.version).map(|j| j.attempts).unwrap_or(0);
-            let journal = InflightJournal {
-                from: current_clean,
-                to: offered.version.clone(),
-                attempts: prev_attempts.saturating_add(1),
-            };
-            if let Ok(compact) = serde_json::to_string(&journal) {
-                let _ = app.state::<Ink>().lock().update_setting("update.inflight", &Value::String(compact));
-            }
+            let applied = current_nsis_exe().and_then(|exe| {
+                let mut journal = InflightJournal::begin(current_clean, &offered.version, exe, localized_notes(lang, &offered), read_inflight(app).as_ref());
+                write_inflight(app, Some(&journal))?;
 
-            // 2. 창 배치·설정 저장 + 단축키/핀 정리
-            crate::capture_and_flush_settings(app);
-            let _ = app.global_shortcut().unregister_all();
-            app.state::<Ink>().lock().unpin_all(false);
+                // 2. 창 배치·설정 저장 + 단축키/핀 정리
+                crate::capture_and_flush_settings(app);
+                let _ = app.global_shortcut().unregister_all();
+                app.state::<Ink>().lock().unpin_all(false);
 
-            // 3. 실행 직전 SHA-256 TOCTOU 재검사 후 무인 NSIS 설치기 실행 + 앱 종료
-            match apply_nsis::launch_nsis_update(&path, sha256) {
+                // 3. 실행 직전 SHA-256 재검사 후 무인 NSIS 설치기를 시작한다.
+                apply_nsis::launch_nsis_update(&path, sha256).inspect_err(|_| {
+                    journal.record_failure();
+                    if let Err(e) = write_inflight(app, Some(&journal)) {
+                        log::warn!("업데이트 실패 횟수 저장 실패: {e}");
+                    }
+                })
+            });
+            match applied {
                 Ok(()) => app.exit(0),
                 Err(e) => {
                     log::warn!("NSIS 업데이트 적용 실패: {e}");
