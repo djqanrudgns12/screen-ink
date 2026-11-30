@@ -129,14 +129,14 @@
     const PRESETS = [
       { id: '01-smart-capture', key: 'F1', ko: { title: '표와 버튼을 알아서 캡처', sub: 'F1 누르고 올리면 경계를 자동 인식 · 휠로 범위 조절' }, en: { title: 'Smart UI Capture in One Click', sub: 'Press F1 & hover to detect tables, buttons, and cards' } },
       { id: '02-screen-draw', key: 'Alt+1', ko: { title: '화면 멈추고 그 위에 바로 판서', sub: 'Alt+1 · 펜·형광펜·화살표·도형 · 0.1배 휠 확대' }, en: { title: 'Freeze & Draw Over Any Screen', sub: 'Alt+1 · Pen, highlighter, arrows & smooth 0.1x zoom' } },
-      { id: '03-live-zoom', key: 'Alt+2', ko: { title: '작은 글씨도 최대 8배 실시간 확대', sub: 'Alt+2 · 1.2배 시작 · 클릭 고정 · 부드러운 추적' }, en: { title: 'Crisp Live Screen Zoom up to 8x', sub: 'Alt+2 · Starts at 1.2x · Click to freeze · Smooth tracking' } },
-      { id: '04-quick-capture-card', key: 'F2', ko: { title: '가려진 창만 찍고 바로 복사·모자이크', sub: 'F2 단일 창 투명 모서리 · 모자이크·화살표·화면 고정' }, en: { title: 'Clean Window Capture & Instant Blur', sub: 'F2 occluded window PNG · Mosaic blur & floating pin' } },
+      { id: '03-live-zoom', key: 'Alt+2', ko: { title: '작은 글씨도 최대 8배 실시간 확대', sub: 'Alt+2 · 1.2배 시작 · 클릭 위치 고정 · 부드러운 추적' }, en: { title: 'Crisp Live Screen Zoom up to 8x', sub: 'Alt+2 · Starts at 1.2x · Click to lock position · Smooth tracking' } },
+      { id: '04-quick-capture-card', key: 'F1', ko: { title: '영역 잡고 바로 모자이크·화살표 주석', sub: 'F1 주석 막대 · 모자이크·화살표·도형 · 화면 고정·저장·복사' }, en: { title: 'Capture & Annotate with Blur & Arrows', sub: 'F1 toolbar · Mosaic blur, arrows & shapes · Pin, save & copy' } },
       { id: '05-whiteboard', key: 'Alt+3', ko: { title: '한 번에 꺼내는 흰색·검정 빈 칠판', sub: 'Alt+3 · 여러 쪽 넘기기 · W/K 전환 · 도형·텍스트' }, en: { title: 'Instant White & Dark Multi-Page Board', sub: 'Alt+3 · Multiple pages · White/Dark toggle · Shapes' } },
-      { id: '06-dual-4k', key: '4K·DPI', ko: { title: '4K·듀얼 모니터도 흐림 없이 또렷하게', sub: '200%+100% 혼합 배율 경계 오차 0px · 4K 판서 멈춤 없음' }, en: { title: 'Sharp Across 4K & Mixed-DPI Displays', sub: 'Zero pixel seam across mixed DPI · Lag-free 4K draw' } },
-      { id: '07-shortcuts-settings', key: '59 Keys', ko: { title: '59개 단축키를 내 손에 맞게 설정', sub: '타 앱 키 겹침 자동 알림 · 단축키 한 장 PDF 내보내기' }, en: { title: 'Customize All 59 Shortcuts Your Way', sub: 'Instant conflict alerts · Printable PDF cheat sheet' } },
+      { id: '06-dual-4k', key: '4K·DPI', ko: { title: '4K·듀얼 모니터도 흐림 없이 또렷하게', sub: '4K 200% + FHD 100% 혼합 배율 환경에서 또렷한 캡처·판서' }, en: { title: 'Sharp Across 4K & Mixed-DPI Displays', sub: 'Crisp capture & drawing across 4K 200% + FHD 100% displays' } },
+      { id: '07-shortcuts-settings', key: '66 Keys', ko: { title: '66개 단축키를 내 손에 맞게 설정', sub: '전역 15 · 화면 안 51 · 키 겹침 알림 · PDF로 받기' }, en: { title: 'Customize All 66 Shortcuts Your Way', sub: '15 global · 51 in-mode · Conflict alerts · PDF cheat sheet' } },
       { id: '08-dark-theme', key: 'Theme', ko: { title: '눈이 편한 다크 아일랜드와 트레이 메뉴', sub: '라이트·다크·시스템 자동 전환 · 한국어·영어 즉시 변경' }, en: { title: 'Sleek Dark Island UI & Instant Tray Menu', sub: 'Light, dark, or system theme · Instant KO/EN switch' } },
-      { id: '09-offline-free', key: 'MIT', ko: { title: '무료 · 광고 0 · 로그인 0 · 통신 0', sub: 'MIT 오픈소스 · 관리자 권한 없이 설치 · 창 제목 비기록' }, en: { title: '100% Free · Zero Ads · True Offline', sub: 'MIT Open Source · No admin rights · Zero telemetry' } },
-      { id: '10-whats-new-1-0-0', key: 'v1.0.0', ko: { title: '1.0.0: 더 똑똑해진 조정과 창 고정', sub: 'F1 2D 자석 맞춤·Shift 비율 고정 · Alt+Shift+D 창 고정' }, en: { title: '1.0.0: Smart Snapping & Always on Top', sub: 'F1 2D edge snap & Shift ratio lock · Alt+Shift+D pin' } }
+      { id: '09-offline-free', key: 'MIT', ko: { title: '무료 · 광고 0 · 로그인 0 · 오프라인', sub: 'MIT 오픈소스 · Store판 외부 통신 0 · 창 제목 비기록' }, en: { title: '100% Free · Zero Ads · True Offline', sub: 'MIT Open Source · Store zero outbound · No window title logs' } },
+      { id: '10-whats-new-1-0-0', key: 'v1.0.0', ko: { title: '1.0.0: 더 똑똑해진 F1 자석 맞춤', sub: 'F1 가로·세로 자석 안내선 · Shift 비율 고정 · Alt+Shift+D 창 고정' }, en: { title: '1.0.0: Smarter F1 2D Edge Snapping', sub: 'F1 2D snap guides & Shift ratio lock · Alt+Shift+D pin' } }
     ];
 
     const presetEl = document.getElementById('preset');

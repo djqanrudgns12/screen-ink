@@ -148,7 +148,7 @@ $env:SCREEN_INK_UPDATE_DELAY_SECS = "5"
    ```sh
    APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh \
      "Windows 설치판도 앱 안에서 바로 업데이트돼요" \
-     "Alt+2 확대가 더 선명해지고 클릭으로 화면을 고정해요" \
+     "Alt+2 확대가 더 선명해지고 클릭으로 확대 위치를 고정해요" \
      "F1 영역 조정에 자석 맞춤과 Shift 비율 고정이 생겼어요"
    ```
    - `e72f35f` 동작: `v1.0.0` Draft가 이미 있으면 `gh release upload v1.0.0 --repo djqanrudgns12/screen-ink --clobber`로 맥 자산 3종(`Shookshok_1.0.0_aarch64.app.zip`, `Shookshok_1.0.0_aarch64.dmg`, `latest-mac.json`)을 기존 Draft에 합류시킨다. 이미 공개된 릴리스면 `exit 1`로 중단한다.

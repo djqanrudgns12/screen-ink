@@ -50,10 +50,10 @@
 문제집 표나 그래프를 일일이 마우스로 끌지 않아도 F1 한 번이면 경계를 알아서 잡아 줍니다. F3으로 영역이나 모니터를 골라 MP4 영상으로 녹화할 때 안내 막대와 테두리는 영상에 찍히지 않아 깔끔합니다.
 
 • 발표·화상 회의 진행할 때
-공유 화면 위에서 Alt+1로 핵심 수치를 짚어 주고, Alt+Shift+D로 중요한 참고 창을 다른 창 맨 위에 고정해 두세요. 4K 200%와 FHD 100%처럼 배율이 다른 듀얼 모니터를 넘나들어도 경계 밀림이나 흐림 없이 또렷합니다.
+공유 화면 위에서 Alt+1로 핵심 수치를 짚어 주고, Alt+Shift+D로 중요한 참고 창을 다른 창 맨 위에 고정해 두세요. 4K 200%와 FHD 100%처럼 배율이 다른 듀얼 모니터를 넘나들어도 흐림 없이 또렷합니다.
 
 • 튜토리얼·안내 자료 만들 때
-캡처한 영역 위에서 곧바로 화살표·도형·글자·모자이크로 민감 정보를 가리고 복사할 수 있습니다. 다른 창에 일부 가려진 창도 F2 한 번으로 그 창만 둥근 모서리 그대로 깨끗하게 저장합니다.
+캡처한 영역 위에서 곧바로 화살표·도형·글자·모자이크로 민감 정보를 가리고 복사·저장·화면에 고정할 수 있습니다. F2 빠른 캡처 설정에서 '창 고르기'를 켜면 다른 창에 일부 가려진 창도 둥근 모서리 그대로 깨끗하게 저장합니다.
 
 • 매일 쓰는 빠른 스크린샷이 필요할 때
 작업 표시줄에 조용히 대기하다가 F1과 마우스 휠만으로 원하는 묶음을 골라 클립보드에 바로 복사합니다. 단색 영역을 잡으면 HEX 색상 코드도 클릭 한 번에 복사됩니다.
@@ -61,10 +61,10 @@
 단축키 한눈에
 
 • F1: 스마트 영역 캡처 (표·버튼·창 자동 인식, 휠로 범위 조절, 방향키 1px 이동)
-• F2: 가려진 창까지 깨끗하게 단일 창 캡처
+• F2: 빠른 원클릭 캡처 (기본: 커서 모니터 전체 / 설정 시 창 고르기)
 • F3: 지정 영역 또는 전체 모니터 MP4 화면 녹화
 • Alt+1: 화면 고정 후 판서·도형·글자 필기 및 휠 확대
-• Alt+2: 움직이는 화면·영상을 커서 따라 1배~8배 실시간 확대
+• Alt+2: 움직이는 화면·영상을 커서 따라 1배~8배 실시간 확대 (클릭으로 확대 위치 고정)
 • Alt+3: 흰색·검정 다중 페이지 칠판 모드
 • Alt+Shift+D: 현재 창을 항상 맨 위에 고정
 
@@ -72,27 +72,27 @@
 
 • 완전 무료 오픈소스(MIT): 유료 구독, 기능 잠금, 워터마크가 없습니다.
 • 광고·로그인·외부 통신 0: Microsoft Store 버전은 외부 업데이트 요청조차 보내지 않는 완전 오프라인으로 동작하며, 진단 로그에도 다른 앱의 창 제목이나 파일 이름을 남기지 않습니다.
-• 학교·공용 PC 친화적: 관리자 권한 없이 사용자 단위로 설치되며, 제거 시 앱 데이터도 깔끔히 정리됩니다. 전역·모드 안 단축키 59개를 전부 원하는 키로 바꾸고 충돌 알림도 받을 수 있습니다.
+• 학교·공용 PC 친화적: 관리자 권한 없이 사용자 단위로 설치되며, 제거 시 앱 데이터도 깔끔히 정리됩니다. 전역 15개·화면 안 51개 총 66개 단축키를 전부 원하는 키로 바꾸고 충돌 알림도 받을 수 있습니다.
 
 1.0.0에서 새로워진 점
 
-• Alt+2 실시간 확대가 시작 배율 1.2배·휠 0.1배 단위로 더 정밀해졌고, 클릭으로 화면 고정·우클릭으로 추적 재개가 가능합니다.
+• Alt+2 실시간 확대가 시작 배율 1.2배·휠 0.1배 단위로 더 정밀해졌고, 클릭으로 확대 위치 고정·우클릭으로 추적 재개가 가능합니다.
 • Alt+1 판서 중에도 0.1배 단위 휠 확대와 우클릭 손 모드 전환을 통일했습니다.
 • F1 영역 조정 도구가 화면을 가리지 않도록 다듬고, 가로·세로 자석 맞춤과 Shift 비율 고정을 더했습니다.
-• F2 빠른 캡처 직후 오른쪽 아래 미리보기 카드에서 바로 복사·저장·고정할 수 있습니다.
+• F2 빠른 캡처 직후 오른쪽 아래 미리보기 카드에서 바로 복사·저장·그리기 열기 등을 이어갈 수 있습니다.
 
 자세한 안내와 개인정보 처리방침, 문의는 아래 스토어 추가 정보의 웹 사이트 및 지원 링크에서 확인할 수 있습니다.
 ```
 
-### 2.3 새로운 기능 (`What's new in this version`, 302자 / 1.0.0 노트 기반)
+### 2.3 새로운 기능 (`What's new in this version`, 312자 / 1.0.0 노트 기반)
 
 > **참고**: Microsoft Learn 가이드는 첫 제출에서 공란을 권장하나, Partner Center 제출 화면에 칸이 활성화되어 있는 경우 아래 사용자 언어 요약을 입력한다.
 
 ```text
-• Alt+2 실시간 확대가 시작 배율 1.2배와 0.1배 휠 조절로 더 정밀해졌고, 클릭으로 화면 고정·우클릭으로 추적 재개 및 5종 커서 선택을 지원합니다.
+• Alt+2 실시간 확대가 시작 배율 1.2배와 0.1배 휠 조절로 더 정밀해졌고, 클릭으로 확대 위치 고정·우클릭으로 추적 재개 및 5종 커서 선택을 지원합니다.
 • Alt+1 화면 판서에서도 0.1배 휠 확대와 우클릭 손 모드 이동을 똑같이 쓸 수 있습니다.
 • F1 영역 조정 도구가 화면을 가리지 않게 다듬어졌고, 가로·세로 자석 맞춤과 Shift 비율 고정이 추가되었습니다.
-• F2 빠른 창 캡처 뒤 오른쪽 아래 미리보기 카드에서 바로 복사·저장·고정할 수 있고, F1 확정 뒤 Ctrl+V 고정과 설정 창 최소화 버튼을 더했습니다.
+• F2 빠른 캡처 뒤 오른쪽 아래 미리보기 카드에서 바로 복사·저장·그리기 열기를 이어갈 수 있고, F1 확정 뒤 Ctrl+V 고정과 설정 창 최소화 버튼을 더했습니다.
 ```
 
 ### 2.4 제품 기능 (`Product features`, 8개 / 각 200자 이내 · 글머리 기호 없음)
@@ -101,11 +101,11 @@
 F1 스마트 화면 캡처로 커서 아래 표·그림·단추·창 경계를 자동 인식하고 휠로 범위를 조절하세요
 캡처 영역에 사각형·화살표·펜·형광펜·모자이크·글자 주석을 넣고 화면 위에 고정하거나 HEX 색을 복사하세요
 Alt+1 화면 판서로 공유 화면을 멈추고 펜·도형으로 필기하며 0.1배 단위로 세밀하게 확대하세요
-Alt+2 실시간 화면 확대로 움직이는 영상과 작은 글씨를 커서 따라 최대 8배까지 선명하게 키우고 클릭으로 고정하세요
-F2 창 캡처로 다른 창에 가려진 창도 둥근 투명 모서리 그대로 찍고 미리보기 카드에서 바로 복사·저장하세요
+Alt+2 실시간 화면 확대로 움직이는 영상과 작은 글씨를 커서 따라 최대 8배까지 선명하게 키우고 클릭으로 확대 위치를 고정하세요
+F2 빠른 캡처로 모니터 전체나 고른 창을 바로 찍고 오른쪽 아래 미리보기 카드에서 복사·저장하세요
 F3 화면 녹화로 고른 범위나 모니터를 안내 창 노출 없이 깔끔한 MP4 영상으로 저장하세요
 Alt+3 발표 칠판으로 흰색·검정 여러 쪽을 넘기며 판서하고 Alt+Shift+D로 중요한 창을 맨 위에 고정하세요
-전역·모드 안 단축키 59개를 자유롭게 바꾸고, 광고·로그인·외부 통신 0건의 무료 앱을 4K·듀얼 모니터에서 쓰세요
+전역·화면 안 단축키 66개를 자유롭게 바꾸고, 광고·로그인·외부 통신 0건의 Store 무료 앱을 4K·듀얼 모니터에서 쓰세요
 ```
 
 ### 2.5 검색어 (`Keywords`, 7개 · 각 ≤40자 · 고유 단어 9개 ≤21 · 가격어/타사명 없음)
@@ -140,17 +140,17 @@ Built for Every Screen Workflow
 
 • Classroom & Online Teaching: Zoom up to 8x around your cursor with Alt+2 so students read small text effortlessly. Press Alt+1 to freeze the screen and annotate with pens and highlighters, or open a multi-page white or dark whiteboard with Alt+3.
 • Course & Video Creation: Stop dragging boxes around charts and problem sets—F1 detects content boundaries for you. Recording with F3 saves MP4 videos while hiding ShookShok's own frame and bar.
-• Presentations & Meetings: Pause live slides with Alt+1 to draw arrows and callouts, and keep reference windows pinned on top with Alt+Shift+D. Mixed-DPI setups (such as 4K 200% plus 1080p 100%) stay sharp with zero seam.
-• Tutorials & Docs: Add arrows, shapes, text, or mosaic blur right after selecting an area. Press F2 to capture a partially covered window cleanly with transparent rounded corners.
+• Presentations & Meetings: Pause live slides with Alt+1 to draw arrows and callouts, and keep reference windows pinned on top with Alt+Shift+D. Mixed-DPI setups (such as 4K 200% plus 1080p 100%) stay crisp and clear.
+• Tutorials & Docs: Add arrows, shapes, text, or mosaic blur right after selecting an area, then copy, save, or pin on top. Switch F2 quick capture to window mode to capture partially covered windows cleanly with rounded corners.
 • Everyday Screenshots: Sitting quietly in your tray, ShookShok responds instantly to F1 and wheel adjustments, and copies HEX color codes from solid areas in one click.
 
 Core Shortcuts at a Glance
 
 • F1: Smart capture (auto-detects UI elements, wheel scope, 1px nudge)
-• F2: Clean single-window capture, even when covered
+• F2: One-press quick capture (monitor by default, or window picker)
 • F3: Region or monitor MP4 screen recording
 • Alt+1: Freeze screen to draw, highlight, and zoom
-• Alt+2: Live 1x–8x cursor magnification
+• Alt+2: Live 1x–8x cursor magnification (click to lock zoom position)
 • Alt+3: Multi-page white or dark whiteboard
 • Alt+Shift+D: Pin or unpin the active window on top
 
@@ -158,24 +158,24 @@ Why People Trust ShookShok
 
 • Free & Open Source (MIT): No paid tiers, watermarks, or paywalls.
 • Zero Ads, Accounts, or Telemetry: The Store build omits external update checks for true offline use and never logs other apps' window titles.
-• Per-User & Customizable: Installs without admin prompts and lets you remap all 59 shortcuts with conflict alerts and PDF cheat-sheet export.
+• Per-User & Customizable: Installs without admin prompts and lets you remap all 66 shortcuts (15 global, 51 in-mode) with conflict alerts and PDF cheat-sheet export.
 
 What's New in 1.0.0
 
-• Alt+2 starts at 1.2x with 0.1x steps, click-to-freeze, and 5 cursor styles.
+• Alt+2 starts at 1.2x with 0.1x steps, click to lock zoom position, and 5 cursor styles.
 • Alt+1 adds 0.1x wheel zoom and right-click hand panning.
 • F1 adds 2D edge snapping and Shift ratio lock; F2 adds a preview card.
 
 Visit the website, privacy policy, and support links in the Store listing info below.
 ```
 
-### 3.2 What's new in this version (459 chars)
+### 3.2 What's new in this version
 
 ```text
-• Alt+2 live zoom now starts at 1.2x with 0.1x wheel steps, click-to-freeze, right-click tracking resume, and 5 cursor styles.
+• Alt+2 live zoom now starts at 1.2x with 0.1x wheel steps, click to lock the zoom position, right-click tracking resume, and 5 cursor styles.
 • Alt+1 screen drawing now supports unified 0.1x wheel zoom and right-click hand panning.
 • F1 region adjustment features a non-intrusive layout, 2D edge snapping, and Shift aspect lock.
-• F2 quick capture adds a bottom-right preview card for instant copy, save, or pin, alongside Ctrl+V pin after F1 and a Settings minimize button.
+• F2 quick capture adds a bottom-right preview card for instant copy, save, or draw follow-ups, alongside Ctrl+V pin after F1 and a Settings minimize button.
 ```
 
 ### 3.3 Product features (8 items / ≤ 200 chars each · no bullets)
@@ -184,11 +184,11 @@ Visit the website, privacy policy, and support links in the Store listing info b
 Capture tables, images, buttons, and windows automatically with F1 and resize scope with the scroll wheel
 Annotate captures immediately with arrows, shapes, highlighter, mosaic blur, or text, pin on top, or copy HEX colors
 Freeze any screen with Alt+1 to draw crisp annotations and zoom smoothly in 0.1x wheel steps with right-click pan
-Magnify live videos and tiny text up to 8x around your cursor with Alt+2, starting at 1.2x with click-to-freeze
-Capture any window cleanly with F2—even covered areas—and copy, save, or pin straight from the preview card
+Magnify live videos and tiny text up to 8x around your cursor with Alt+2, starting at 1.2x with click-to-lock position
+Capture the active monitor or a picked window with F2 and copy or save straight from the preview card
 Record regions or monitors to MP4 with F3 while keeping ShookShok's own overlay UI out of the video
 Open a multi-page white or dark whiteboard with Alt+3 and pin key reference windows on top with Alt+Shift+D
-Customize all 59 shortcuts with conflict alerts and work offline with zero ads or logins across 4K mixed-DPI monitors
+Customize all 66 shortcuts with conflict alerts and work offline with zero ads or logins in the Store build across 4K monitors
 ```
 
 ### 3.4 Keywords (7 terms · ≤ 40 chars each · 9 unique words ≤ 21)
@@ -248,6 +248,6 @@ Privacy & Network Behavior:
 How to test:
 1. Launch ShookShok. It runs in the notification area (tray); an onboarding sheet appears on first run.
 2. Press F1 and hover over any window to highlight UI elements. Scroll the wheel to adjust scope, click to open the annotation toolbar, and copy, save, or pin the selection.
-3. Press F2 to capture a window cleanly, F3 to record an area/monitor to MP4, Alt+1 to draw on a frozen monitor, Alt+2 for live cursor magnification (click to freeze), and Alt+3 for a blank whiteboard. Press Esc to exit any mode.
-4. Open Settings from the tray icon to customize all 59 shortcuts or switch between Korean and English immediately.
+3. Press F2 for quick capture (current monitor by default, or window picker in settings), F3 to record an area/monitor to MP4, Alt+1 to draw on a frozen monitor, Alt+2 for live cursor magnification (click to lock zoom position), and Alt+3 for a blank whiteboard. Press Esc to exit any mode.
+4. Open Settings from the tray icon to customize all 66 shortcuts or switch between Korean and English immediately.
 ```
