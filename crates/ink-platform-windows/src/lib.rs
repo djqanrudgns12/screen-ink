@@ -7,6 +7,7 @@ compile_error!("store-build and exe-updater cannot be enabled together");
 
 pub mod powertoys;
 pub mod keyboard;
+pub mod shell;
 // 창 외곽·테마·동적 프레임 배치는 순수 판정을 모든 OS에서 시험하고, Win32 DWM·레지스트리는 모듈 안에서 cfg(windows)
 pub mod chrome;
 #[cfg(windows)]

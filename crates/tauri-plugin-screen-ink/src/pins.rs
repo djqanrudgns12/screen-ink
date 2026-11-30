@@ -11,6 +11,7 @@ use ink_domain::geometry::{LogicalRect, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::pin::{next_zoom, rescue_pin_to_layout, zoom_rect_logical, ParsedColor};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(not(windows))]
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, WindowEvent};
 
@@ -695,6 +696,7 @@ pub fn zoom<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64
 }
 
 /// 오른쪽 클릭 메뉴(이미지/색상/텍스트 핀별 동작 구분) — 고르면 `pin:<동작>:<id>` 메뉴 사건.
+#[cfg(not(windows))]
 pub fn popup_menu<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64) -> tauri::Result<()> {
     let app = win.app_handle();
     let lang = crate::lang_of(app);
@@ -727,6 +729,69 @@ pub fn popup_menu<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, i
             win.popup_menu(&menu)
         }
     }
+}
+
+/// Windows 오른쪽 클릭 메뉴(비-WebView2 전용 호스트 HWND로 `MoveFocus` 경합을 피한다).
+#[cfg(windows)]
+pub fn popup_menu_windows<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64) -> Result<(Option<&'static str>, bool), String> {
+    use ink_platform_windows::events::{show_popup_menu, PopupMenuEntry};
+
+    let app = win.app_handle();
+    let lang = crate::lang_of(app);
+    let kind = store.get(id).map(|e| e.kind);
+    let specs: &[(&'static str, &'static str)] = match kind {
+        Some(PinEntryKind::Color { .. }) => &[
+            ("copy", "plugin.pinMenu.copyHex"),
+            ("copyRgb", "plugin.pinMenu.copyRgb"),
+            ("", ""),
+            ("hideAll", "plugin.pinMenu.hideAll"),
+            ("close", "plugin.pinMenu.close"),
+            ("closeAll", "plugin.pinMenu.closeAll"),
+        ],
+        Some(PinEntryKind::Text { .. }) => &[
+            ("copy", "plugin.pinMenu.copyText"),
+            ("", ""),
+            ("hideAll", "plugin.pinMenu.hideAll"),
+            ("close", "plugin.pinMenu.close"),
+            ("closeAll", "plugin.pinMenu.closeAll"),
+        ],
+        _ => &[
+            ("copy", "plugin.pinMenu.copy"),
+            ("save", "plugin.pinMenu.save"),
+            ("", ""),
+            ("hideAll", "plugin.pinMenu.hideAll"),
+            ("close", "plugin.pinMenu.close"),
+            ("closeAll", "plugin.pinMenu.closeAll"),
+        ],
+    };
+
+    let mut actions: Vec<&'static str> = Vec::with_capacity(specs.len());
+    let mut rows: Vec<Option<(u32, String)>> = Vec::with_capacity(specs.len());
+    for &(action, key) in specs {
+        if action.is_empty() {
+            rows.push(None);
+        } else {
+            actions.push(action);
+            rows.push(Some((actions.len() as u32, crate::tr_for(lang, key))));
+        }
+    }
+    let entries: Vec<PopupMenuEntry<'_>> = rows
+        .iter()
+        .map(|row| match row {
+            None => PopupMenuEntry::Separator,
+            Some((item_id, label)) => PopupMenuEntry::Item {
+                id: *item_id,
+                label: label.as_str(),
+            },
+        })
+        .collect();
+
+    let outcome = show_popup_menu(&entries)?;
+    let selected = outcome
+        .selected
+        .and_then(|cmd| usize::try_from(cmd).ok()?.checked_sub(1))
+        .and_then(|idx| actions.get(idx).copied());
+    Ok((selected, outcome.host_still_foreground))
 }
 
 /// 메뉴 항목 id → (동작, 핀 id).

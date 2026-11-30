@@ -1991,23 +1991,25 @@ fn normalize_win_explorer_path(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('/', "\\")
 }
 
-/// 파일이면 그 파일을 고른 채로 폴더를 연다(맥 Finder `open -R`, Windows 탐색기 `/select,`). 폴더면 그 폴더.
+/// 파일이면 그 파일을 고른 채로 폴더를 연다(맥 Finder `open -R`, Windows 셸 COM 선택). 폴더면 그 폴더.
 pub(crate) fn reveal_path(path: &std::path::Path) {
     if !path.is_file() {
         open_folder(path);
         return;
     }
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg("-R").arg(path).spawn();
     #[cfg(windows)]
-    let r = {
-        let norm = normalize_win_explorer_path(path);
-        std::process::Command::new("explorer").arg(format!("/select,{norm}")).spawn()
-    };
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
-    if let Err(e) = r {
-        log::warn!("reveal failed: {e}");
+    {
+        ink_platform_windows::shell::reveal_file(path);
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let r = std::process::Command::new("open").arg("-R").arg(path).spawn();
+        #[cfg(not(target_os = "macos"))]
+        let r = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+        if let Err(e) = r {
+            log::warn!("reveal failed: {e}");
+        }
     }
 }
 
@@ -3129,6 +3131,36 @@ fn pin_info(store: State<'_, pins::PinStore>, id: u64) -> Option<pins::PinView> 
     pins::view(&store, id)
 }
 
+/// 핀 오른쪽 클릭 메뉴 동작을 다음 런루프 턴에서 안전 실행한다(`app.on_menu_event`·Windows 팝업 호스트 공용).
+pub(crate) fn dispatch_pin_menu_action<R: Runtime>(app: &AppHandle<R>, id: u64, action: String) {
+    if action != "closeAll" && app.state::<pins::PinStore>().get(id).is_none() {
+        return;
+    }
+    crate::overlay::defer(app, move |app| {
+        if action != "closeAll" && app.state::<pins::PinStore>().get(id).is_none() {
+            return;
+        }
+        let mut ink = app.state::<Ink>().inner().lock();
+        match action.as_str() {
+            "copy" => {
+                let _ = ink.pin_copy(id);
+            }
+            "copyRgb" => {
+                let _ = ink.pin_copy_rgb(id);
+            }
+            "save" => ink.pin_save(id),
+            "hideAll" => {
+                ink.hide_all_pins();
+            }
+            "close" => ink.pin_close(id),
+            "closeAll" => {
+                ink.pin_close_all();
+            }
+            _ => {}
+        }
+    });
+}
+
 /// 핀 화면 동작: close · closeAll · hideAll · copy · copyRgb · save · drag(끌어 옮기기) · menu(오른쪽 클릭 메뉴).
 #[tauri::command]
 async fn pin_action<R: Runtime>(
@@ -3172,11 +3204,37 @@ async fn pin_action<R: Runtime>(
                     ink_platform_macos::window::order_front(ns);
                     ink_platform_macos::window::make_key(ns);
                 }
-                #[cfg(not(target_os = "macos"))]
-                crate::overlay::focus_raw(&win);
-                let store = h.state::<pins::PinStore>();
-                if let Err(e) = pins::popup_menu(&win, &store, id) {
-                    log::warn!("pin {id} menu: {e}");
+                #[cfg(target_os = "macos")]
+                {
+                    let store = h.state::<pins::PinStore>();
+                    if let Err(e) = pins::popup_menu(&win, &store, id) {
+                        log::warn!("pin {id} menu: {e}");
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    let store = h.state::<pins::PinStore>();
+                    match pins::popup_menu_windows(&win, &store, id) {
+                        Ok((selected, host_still_foreground)) => {
+                            if let Some(action) = selected {
+                                crate::dispatch_pin_menu_action(&h, id, action.to_string());
+                            }
+                            if matches!(selected, Some("copy" | "copyRgb")) || (selected.is_none() && host_still_foreground) {
+                                if let Ok(hwnd) = win.hwnd() {
+                                    ink_platform_windows::events::focus_window(hwnd.0 as isize);
+                                }
+                            }
+                        }
+                        Err(e) => log::warn!("pin {id} menu: {e}"),
+                    }
+                }
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                {
+                    crate::overlay::focus_raw(&win);
+                    let store = h.state::<pins::PinStore>();
+                    if let Err(e) = pins::popup_menu(&win, &store, id) {
+                        log::warn!("pin {id} menu: {e}");
+                    }
                 }
             })
             .map_err(|e| {
@@ -3940,33 +3998,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     // 핀 오른쪽 클릭 메뉴(pin:<동작>:<id>) → 메뉴 트래킹 종료 뒤 다음 런루프 턴에서 안전 실행
     app.on_menu_event(|app, event| {
         let Some((action, id)) = pins::parse_menu_id(event.id().as_ref()) else { return };
-        let action = action.to_string();
-        if action != "closeAll" && app.state::<pins::PinStore>().get(id).is_none() {
-            return;
-        }
-        crate::overlay::defer(app, move |app| {
-            if action != "closeAll" && app.state::<pins::PinStore>().get(id).is_none() {
-                return;
-            }
-            let mut ink = app.state::<Ink>().inner().lock();
-            match action.as_str() {
-                "copy" => {
-                    let _ = ink.pin_copy(id);
-                }
-                "copyRgb" => {
-                    let _ = ink.pin_copy_rgb(id);
-                }
-                "save" => ink.pin_save(id),
-                "hideAll" => {
-                    ink.hide_all_pins();
-                }
-                "close" => ink.pin_close(id),
-                "closeAll" => {
-                    ink.pin_close_all();
-                }
-                _ => {}
-            }
-        });
+        dispatch_pin_menu_action(app, id, action.to_string());
     });
 
     let exe_dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();

@@ -233,6 +233,133 @@ pub fn apply_pin_toolwindow(hwnd: isize) -> bool {
     }
 }
 
+pub enum PopupMenuEntry<'a> {
+    Item { id: u32, label: &'a str },
+    Separator,
+}
+
+pub struct PopupMenuOutcome {
+    pub selected: Option<u32>,
+    pub host_still_foreground: bool,
+}
+
+fn ensure_pin_menu_host() -> Result<HWND, String> {
+    use std::sync::Once;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPED};
+
+    static CLASS_INIT: Once = Once::new();
+    thread_local! {
+        static PIN_MENU_HOST: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+    }
+
+    PIN_MENU_HOST.with(|cell| {
+        let existing = cell.get();
+        // SAFETY: 동일 UI 스레드에서 생성한 HWND 유효성만 조회한다.
+        if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+            return Ok(existing);
+        }
+        let class_name = wide("ShookshokPinMenuHost");
+        // SAFETY: 프로세스 내 1회 클래스 등록과 숨김 도구 창 생성만 수행한다.
+        unsafe {
+            let inst = GetModuleHandleW(null());
+            CLASS_INIT.call_once(|| {
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(DefWindowProcW),
+                    hInstance: inst,
+                    lpszClassName: class_name.as_ptr(),
+                    ..std::mem::zeroed()
+                };
+                RegisterClassW(&wc);
+            });
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+                class_name.as_ptr(),
+                null(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                inst,
+                null(),
+            );
+            if hwnd.is_null() {
+                return Err(format!("CreateWindowExW failed: {}", std::io::Error::last_os_error()));
+            }
+            cell.set(hwnd);
+            Ok(hwnd)
+        }
+    })
+}
+
+/// WebView2와 분리된 전용 Win32 숨김 창을 전경·소유자로 삼아 컨텍스트 메뉴를 띄운다.
+pub fn show_popup_menu(entries: &[PopupMenuEntry<'_>]) -> Result<PopupMenuOutcome, String> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetForegroundWindow, PostMessageW, TrackPopupMenuEx, HMENU, MF_SEPARATOR,
+        MF_STRING, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_NULL,
+    };
+
+    struct MenuGuard(HMENU);
+    impl Drop for MenuGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `CreatePopupMenu`로 생성한 메뉴 핸들 정리.
+                unsafe {
+                    let _ = DestroyMenu(self.0);
+                }
+            }
+        }
+    }
+
+    let host_hwnd = ensure_pin_menu_host()?;
+    // SAFETY: UI 스레드에서 메뉴 핸들 생성·구축 및 `TrackPopupMenuEx` 모달 추적을 수행한다.
+    let hmenu = unsafe { CreatePopupMenu() };
+    if hmenu.is_null() {
+        return Err(format!("CreatePopupMenu failed: {}", std::io::Error::last_os_error()));
+    }
+    let _menu_guard = MenuGuard(hmenu);
+
+    for entry in entries {
+        match entry {
+            PopupMenuEntry::Separator => unsafe {
+                if AppendMenuW(hmenu, MF_SEPARATOR, 0, null()) == 0 {
+                    return Err(format!("AppendMenuW separator failed: {}", std::io::Error::last_os_error()));
+                }
+            },
+            PopupMenuEntry::Item { id, label } => {
+                debug_assert!(*id > 0, "popup menu item id must be non-zero");
+                let text = wide(label);
+                unsafe {
+                    if AppendMenuW(hmenu, MF_STRING, *id as usize, text.as_ptr()) == 0 {
+                        return Err(format!("AppendMenuW item failed: {}", std::io::Error::last_os_error()));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pt = POINT { x: 0, y: 0 };
+    // SAFETY: 커서 화면 좌표 조회, 스레드 마우스 캡처 해제, 비-WebView2 호스트 전경 전환 뒤 메뉴를 띄운다.
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 {
+            return Err(format!("GetCursorPos failed: {}", std::io::Error::last_os_error()));
+        }
+        let _ = ReleaseCapture();
+        let _ = focus_window(host_hwnd as isize);
+        let cmd = TrackPopupMenuEx(hmenu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, host_hwnd, null());
+        let _ = PostMessageW(host_hwnd, WM_NULL, 0, 0);
+        let host_still_foreground = GetForegroundWindow() == host_hwnd;
+        Ok(PopupMenuOutcome {
+            selected: (cmd > 0).then_some(cmd as u32),
+            host_still_foreground,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
