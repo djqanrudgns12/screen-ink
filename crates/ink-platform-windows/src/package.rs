@@ -196,11 +196,16 @@ fn normalize_dir_key(path: &std::path::Path) -> String {
 pub fn nsis_install_location() -> Option<std::path::PathBuf> {
     const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Shookshok";
     if let Some(loc) = read_hkcu_sz(SUBKEY, "InstallLocation") {
-        return Some(std::path::PathBuf::from(loc));
+        return Some(nsis_location_path(&loc).to_path_buf());
     }
     let uninst = read_hkcu_sz(SUBKEY, "UninstallString")?;
     let trimmed = uninst.trim().trim_matches('"');
     std::path::Path::new(trimmed).parent().map(|p| p.to_path_buf())
+}
+
+// Tauri NSIS는 공백이 없는 경로도 큰따옴표 한 쌍으로 감싸서 기록한다.
+fn nsis_location_path(loc: &str) -> &std::path::Path {
+    std::path::Path::new(loc.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(loc))
 }
 
 /// 현재 실행 중인 비패키지 앱이 NSIS 설치본인지 판정한다(`uninstall.exe` 동거 + HKCU `InstallLocation` 일치).
@@ -853,6 +858,8 @@ mod tests {
         assert!(!is_nsis_install_with(&install_dir, Some(&install_dir)));
         std::fs::write(install_dir.join("uninstall.exe"), b"stub").unwrap();
         assert!(is_nsis_install_with(&install_dir, Some(&install_dir)));
+        let quoted = format!("\"{}\"", install_dir.display());
+        assert!(is_nsis_install_with(&install_dir, Some(nsis_location_path(&quoted))));
         assert!(!is_nsis_install_with(&install_dir, Some(&root.join("Other"))));
         assert!(!is_nsis_install_with(&install_dir, None));
 

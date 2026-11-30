@@ -252,7 +252,17 @@ pub fn current_state() -> Option<UpdateSnapshot> {
 #[cfg(any(not(windows), feature = "exe-updater"))]
 pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, snap: UpdateSnapshot) {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
-    let _ = app.emit(EVT_UPDATE, snap);
+    if let Err(e) = app.emit(EVT_UPDATE, snap) {
+        log::warn!("업데이트 상태 이벤트 전송 실패: {e}");
+    }
+}
+
+#[cfg(windows)]
+fn record_coexistence_notice<R: Runtime>(app: &AppHandle<R>) {
+    let result = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::CoexistenceNotified);
+    if let Err(e) = result {
+        log::warn!("업데이트 중복 설치 안내 기록 저장 실패: {e}");
+    }
 }
 
 #[cfg(any(not(windows), feature = "exe-updater"))]
@@ -291,14 +301,15 @@ pub(super) fn open_external_url(url: &str) -> Result<(), String> {
 /// **`Ink` 잠금 밖에서만 부른다(Windows WebView2 생성 교착 회피).**
 pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
     let h = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    if let Err(e) = app.run_on_main_thread(move || {
         let dark = crate::chrome::is_dark_for_app(&h);
         if let Some(w) = h.get_webview_window(UPDATE) {
             crate::chrome::apply_update_chrome(&w, dark);
-            let _ = w.show();
-            let _ = w.set_focus();
+            show_update_window(&w);
             if let Some(snap) = current_state() {
-                let _ = w.emit(EVT_UPDATE, snap);
+                if let Err(e) = w.emit(EVT_UPDATE, snap) {
+                    log::warn!("업데이트 팝업에 상태 전송 실패: {e}");
+                }
             }
             return;
         }
@@ -332,12 +343,24 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
                         let _ = win_ref.hide();
                     }
                 });
-                let _ = w.show();
-                let _ = w.set_focus();
+                show_update_window(&w);
             }
             Err(e) => log::warn!("업데이트 팝업 창을 만들지 못했습니다: {e}"),
         }
-    });
+    }) {
+        log::warn!("업데이트 팝업 열기를 메인 스레드에 전달하지 못했습니다: {e}");
+    }
+}
+
+fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>) {
+    if let Err(e) = w.show() {
+        log::warn!("업데이트 팝업 표시 실패: {e}");
+        return;
+    }
+    log::info!("업데이트 팝업 표시 요청 성공");
+    if let Err(e) = w.set_focus() {
+        log::warn!("업데이트 팝업 포커스 요청 실패: {e}");
+    }
 }
 
 pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
@@ -820,7 +843,10 @@ fn allow_auto_popup(snooze: &str, today: &str) -> bool {
 
 /// "오늘은 그만": 오늘 날짜를 기록하고 팝업을 숨긴다.
 pub fn snooze<R: Runtime>(app: &AppHandle<R>) {
-    let _ = app.state::<Ink>().lock().update_setting("update.snooze", &serde_json::Value::String(local_today()));
+    let result = app.state::<Ink>().lock().update_setting("update.snooze", &serde_json::Value::String(local_today()));
+    if !result.ok {
+        log::warn!("오늘 업데이트 알림 끄기 저장 실패: {}", result.error.as_deref().unwrap_or("원인 미상"));
+    }
     hide_window(app);
     #[cfg(all(windows, feature = "exe-updater"))]
     windows::on_snoozed();

@@ -30,6 +30,35 @@ fn 첫_실행은_전역_15개를_등록하고_기본값을_저장한다() {
 }
 
 #[test]
+fn 첫_업데이트_확인은_ui_호출_없이_시각과_순번을_함께_저장한다() {
+    use ink_app::package::UpdateRecord::Checked;
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.is_first_run());
+    let states = w.notifier.0.lock().unwrap().states;
+    let writes = w.store.0.lock().unwrap().writes;
+    s.save_update_record(Checked { at: 100, release_seq: Some(11) }).unwrap();
+    let saved = w.saved().unwrap();
+    let values = &saved["sections"]["settings"]["data"]["values"];
+    assert_eq!(values["update.lastCheckAt"], "100");
+    assert_eq!(values["update.lastReleaseSeq"], 11);
+    assert_eq!(w.store.0.lock().unwrap().writes, writes + 1);
+    // 새 판이 없거나 저장에 실패해도 기존 순번을 잃지 않는다.
+    s.save_update_record(Checked { at: 101, release_seq: None }).unwrap();
+    assert_eq!(s.settings().get("update.lastReleaseSeq"), Some(&json!(11)));
+    w.store.0.lock().unwrap().fail_writes = true;
+    let before = w.saved();
+    assert!(s.save_update_record(Checked { at: 102, release_seq: Some(12) }).is_err());
+    assert_eq!(w.saved(), before);
+    assert_eq!(s.settings().str("update.lastCheckAt"), "101");
+    assert_eq!(s.settings().get("update.lastReleaseSeq"), Some(&json!(11)));
+    assert_eq!(w.notifier.0.lock().unwrap().states, states);
+    assert!(w.islands().is_empty());
+    assert!(!s.can_undo());
+}
+
+#[test]
 fn snipaste가_f1_계열을_쥐고_있으면_3줄이_겹침이고_앱_이름을_말한다() {
     let w = FakeWorld::new();
     w.running(&["Snipaste.exe"]).taken(&["F1", "F3", "Shift+F1"]);

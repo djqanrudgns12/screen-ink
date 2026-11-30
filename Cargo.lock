@@ -4368,6 +4368,7 @@ version = "1.0.0"
 dependencies = [
  "ink-app",
  "ink-domain",
+ "ink-platform-fake",
  "ink-platform-macos",
  "ink-platform-windows",
  "ink-store",

@@ -34,6 +34,7 @@ pub fn check_metadata(current_version: &str, last_seen_seq: u64, enabled: impl F
     }
     let exe = std::env::current_exe().ok();
     let backend = current_backend(exe.as_deref());
+    log::info!("업데이트 피드 확인 시작 (현재 {current_version}, 저장된 순번 {last_seen_seq}, 백엔드 {backend:?})");
     let (feed_url, sig_url, allow_local) = feed::resolve_feed_urls()?;
     let feed_bytes = fetch::fetch_small(&feed_url, allow_local)?;
     let sig_bytes = fetch::fetch_small(&sig_url, allow_local)?;

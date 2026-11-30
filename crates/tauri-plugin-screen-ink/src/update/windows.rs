@@ -2,12 +2,12 @@
 
 use super::inflight::{InflightJournal, Restart};
 use super::*;
+use ink_app::package::UpdateRecord;
 use ink_domain::i18n::Lang;
 use ink_platform_windows::{
     package, time,
     updater::{self, apply_nsis, OfferSource, OfferedUpdate},
 };
-use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -93,12 +93,7 @@ fn current_nsis_exe() -> Result<String, String> {
 
 fn write_inflight<R: Runtime>(app: &AppHandle<R>, journal: Option<&InflightJournal>) -> Result<(), String> {
     let compact = journal.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
-    let result = app.state::<Ink>().lock().update_setting("update.inflight", &Value::String(compact));
-    if result.ok {
-        Ok(())
-    } else {
-        Err(result.error.unwrap_or_else(|| "업데이트 적용 기록을 저장할 수 없어요".into()))
-    }
+    app.state::<Ink>().lock().save_update_record(UpdateRecord::Inflight(compact))
 }
 
 /// 앱 시작 시 직전 업데이트 적용 결과(`update.inflight`)와 Store↔NSIS 이중 설치 흔적을 한 번 점검한다.
@@ -131,7 +126,7 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) {
         (s.settings().bool("update.coexistenceNotified"), s.install_channel())
     };
     if !already_notified && package::detect_opposite_channel_installed(channel) {
-        let _ = app.state::<Ink>().lock().update_setting("update.coexistenceNotified", &Value::Bool(true));
+        record_coexistence_notice(app);
         island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.coexistenceNotice")));
     }
 }
@@ -171,65 +166,76 @@ pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
     if CHECKING.swap(true, Ordering::SeqCst) {
         return;
     }
+    check_once(app, manual);
+    CHECKING.store(false, Ordering::SeqCst);
+}
 
+fn check_once<R: Runtime>(app: &AppHandle<R>, manual: bool) {
     let current_ver = app.package_info().version.to_string();
     let last_seq = {
         let ink = app.state::<Ink>();
         let s = ink.lock();
         s.settings().get("update.lastReleaseSeq").and_then(|v| v.as_u64()).unwrap_or(0)
     };
-    let result = updater::check_metadata(&current_ver, last_seq, || manual || auto_on(app));
-    CHECKING.store(false, Ordering::SeqCst);
-
-    if result.is_ok() {
-        let now_str = time::unix_now().to_string();
-        let _ = app.state::<Ink>().lock().update_setting("update.lastCheckAt", &Value::String(now_str));
-    }
-
-    match result {
-        Ok(Some(offered)) => {
-            if !manual && !auto_on(app) {
-                return;
-            }
-            if offered.release_seq > last_seq {
-                if let Ok(n) = i64::try_from(offered.release_seq) {
-                    let _ = app.state::<Ink>().lock().update_setting("update.lastReleaseSeq", &Value::from(n));
-                }
-            }
-            if !manual {
-                if let Some(journal) = read_inflight(app) {
-                    if current_nsis_exe().is_ok_and(|exe| journal.blocks_offer(&offered.version, &exe)) {
-                        log::warn!("대상 판 {} 적용이 2회 이상 실패해 자동 팝업을 건너뜁니다.", offered.version);
-                        return;
-                    }
-                }
-            }
-            let offered = Arc::new(offered);
-            *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
-                offered: offered.clone(),
-                verified_file: None,
-            });
-            offer(app, offered, manual);
-        }
-        Ok(None) => {
-            if manual {
-                island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.latest")));
-            }
-        }
+    let candidate = match updater::check_metadata(&current_ver, last_seq, || manual || auto_on(app)) {
+        Ok(candidate) => candidate,
         Err(e) => {
             log::warn!("업데이트 확인 실패: {e}");
             if manual {
                 island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.failed")));
             }
+            return;
+        }
+    };
+    finish_check(app, &current_ver, last_seq, candidate, manual);
+}
+
+fn finish_check<R: Runtime>(app: &AppHandle<R>, current_ver: &str, last_seq: u64, candidate: Option<OfferedUpdate>, manual: bool) {
+    if !manual && !auto_on(app) {
+        log::info!("확인 중 자동 업데이트가 꺼져 결과를 건너뜁니다.");
+        return;
+    }
+    let release_seq = candidate.as_ref().map(|o| o.release_seq);
+    if let Some(offered) = &candidate {
+        log::info!("업데이트 확인 성공: {current_ver} → {} (순번 {}, 수동 확인 {manual})", offered.version, offered.release_seq);
+    } else {
+        log::info!("업데이트 확인 완료: 제안 없음 (현재 {current_ver}, 수동 확인 {manual})");
+    }
+    let at = time::unix_now();
+    let saved = app.state::<Ink>().lock().save_update_record(UpdateRecord::Checked { at, release_seq });
+    match saved {
+        Ok(()) => log::info!("업데이트 확인 기록 저장 완료 (시각 {at}, 순번 {})", release_seq.unwrap_or(last_seq)),
+        Err(e) => log::warn!("업데이트 확인 기록 저장 실패 (시각 {at}): {e}"),
+    }
+
+    let Some(offered) = candidate else {
+        if manual {
+            island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.latest")));
+        }
+        return;
+    };
+    if !manual {
+        if let Some(journal) = read_inflight(app) {
+            if current_nsis_exe().is_ok_and(|exe| journal.blocks_offer(&offered.version, &exe)) {
+                log::warn!("대상 판 {} 적용이 2회 이상 실패해 자동 팝업을 건너뜁니다.", offered.version);
+                return;
+            }
         }
     }
+    let offered = Arc::new(offered);
+    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
+        offered: offered.clone(),
+        verified_file: None,
+    });
+    offer(app, offered, manual);
 }
 
 fn offer<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, immediate: bool) {
     let h = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    if let Err(e) = app.run_on_main_thread(move || {
         let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         if !pending.as_ref().is_some_and(|p| Arc::ptr_eq(&p.offered, &offered)) {
+            log::info!("대기 중인 제안이 바뀌어 {} 팝업을 건너뜁니다.", offered.version);
             return;
         }
         drop(pending);
@@ -237,9 +243,10 @@ fn offer<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, immediate:
         let (lang, allow_auto) = {
             let ink = h.state::<Ink>();
             let s = ink.lock();
-            (s.lang(), allow_auto_popup(s.settings().str("update.snooze"), &local_today()))
+            (s.lang(), s.settings().bool("update.auto") && allow_auto_popup(s.settings().str("update.snooze"), &local_today()))
         };
         if !immediate && !allow_auto {
+            log::info!("자동 업데이트 또는 오늘 알림이 꺼져 {} 팝업을 건너뜁니다.", offered.version);
             return;
         }
 
@@ -259,9 +266,12 @@ fn offer<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, immediate:
             },
             None,
         );
+        log::info!("업데이트 {} 제안을 발행하고 팝업을 엽니다.", offered.version);
         publish(&h, snap);
         open_window(&h);
-    });
+    }) {
+        log::warn!("업데이트 제안을 메인 스레드에 전달하지 못했습니다: {e}");
+    }
 }
 
 pub(super) fn on_snoozed() {
@@ -570,5 +580,47 @@ pub(super) fn relaunch<R: Runtime>(app: &AppHandle<R>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 첫_실행에서_확인_기록을_저장한_뒤_업데이트_창을_연다() {
+        let world = ink_platform_fake::FakeWorld::new();
+        let service = ink_app::InkService::new(world.ports(), ink_domain::shortcuts::Platform::Win, "1.0.0");
+        assert!(service.is_first_run());
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.package_info_mut().version = "1.0.0".parse().unwrap();
+        let app = tauri::test::mock_builder().build(context).unwrap();
+        app.manage(Ink(Mutex::new(service)));
+        let candidate = OfferedUpdate {
+            release_seq: 11,
+            version: "1.0.1".into(),
+            release_date: None,
+            size_bytes: None,
+            release_url: String::new(),
+            highlights: Vec::new(),
+            changes: Vec::new(),
+            highlights_en: Vec::new(),
+            changes_en: Vec::new(),
+            source: OfferSource::NoticeOnly,
+        };
+        let states = world.notifier.0.lock().unwrap().states;
+        finish_check(app.handle(), "1.0.0", 0, Some(candidate), false);
+        let saved = world.saved().unwrap();
+        let values = &saved["sections"]["settings"]["data"]["values"];
+        assert!(values["update.lastCheckAt"].as_str().unwrap().parse::<u64>().is_ok());
+        assert_eq!(values["update.lastReleaseSeq"], 11);
+        assert_eq!(world.notifier.0.lock().unwrap().states, states);
+        let snapshot = current_state().unwrap();
+        assert_eq!(snapshot.status, "available");
+        assert_eq!(snapshot.current_version, "1.0.0");
+        assert_eq!(snapshot.next_version, "1.0.1");
+        assert!(app.get_webview_window(UPDATE).is_some());
+        CURRENT.lock().unwrap().take();
+        PENDING.lock().unwrap().take();
     }
 }

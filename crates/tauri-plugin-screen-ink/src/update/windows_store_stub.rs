@@ -3,7 +3,6 @@
 
 use super::*;
 use ink_platform_windows::package;
-use serde_json::Value;
 
 pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
     if manual {
@@ -22,7 +21,7 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) {
         (s.settings().bool("update.coexistenceNotified"), s.install_channel())
     };
     if !already_notified && package::detect_opposite_channel_installed(channel) {
-        let _ = app.state::<Ink>().lock().update_setting("update.coexistenceNotified", &Value::Bool(true));
+        record_coexistence_notice(app);
         island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.coexistenceNotice")));
     }
 }

@@ -6,6 +6,14 @@
 use crate::ports::{AutostartControl, NoopAutostart, NoopUpdater, PackageRuntime, ReadyUpdate, UnpackagedRuntime, Updater};
 use crate::service::InkService;
 use ink_domain::package::{AutostartNotice, InstallChannel};
+use serde_json::Value;
+
+/// 사용자 설정과 별개로 업데이터가 기록하는 값.
+pub enum UpdateRecord {
+    Checked { at: u64, release_seq: Option<u64> },
+    Inflight(String),
+    CoexistenceNotified,
+}
 
 pub(crate) struct PackageState {
     pub(crate) runtime: Box<dyn PackageRuntime>,
@@ -26,6 +34,37 @@ impl Default for PackageState {
 }
 
 impl InkService {
+    /// 내부 기록을 한 번에 저장한다. 작업 스레드가 서비스 잠금 안에서 트레이·웹뷰 알림을 기다리면
+    /// 메인 스레드가 같은 잠금을 기다리는 동안 다음 업데이트 단계로 넘어갈 수 없다.
+    pub fn save_update_record(&mut self, record: UpdateRecord) -> Result<(), String> {
+        if self.readonly {
+            return Err(self.t("error.settings.readOnlyDir"));
+        }
+        let mut next = self.settings.clone();
+        let lang = self.lang();
+        let mut set = |key, value| next.set_for(key, &value, self.platform, lang).map_err(|e| e.message(lang));
+        match record {
+            UpdateRecord::Checked { at, release_seq } => {
+                set("update.lastCheckAt", Value::String(at.to_string()))?;
+                let previous = self.settings.get("update.lastReleaseSeq").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(seq) = release_seq.filter(|seq| *seq > previous) {
+                    set("update.lastReleaseSeq", Value::from(seq))?;
+                }
+            }
+            UpdateRecord::Inflight(journal) => {
+                set("update.inflight", Value::String(journal))?;
+            }
+            UpdateRecord::CoexistenceNotified => {
+                set("update.coexistenceNotified", Value::Bool(true))?;
+            }
+        }
+        if self.settings != next {
+            self.ports.store.save_section("settings", &next.to_data()).map_err(|e| e.message(lang))?;
+            self.settings = next;
+        }
+        Ok(())
+    }
+
     /// 패키지 런타임 어댑터를 꽂는다(기본 = `UnpackagedRuntime`).
     pub fn set_package_runtime(&mut self, runtime: Box<dyn PackageRuntime>) {
         self.pkg.runtime = runtime;
