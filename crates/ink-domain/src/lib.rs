@@ -24,6 +24,7 @@ pub mod timing;
 pub mod topmost;
 pub mod window_layout;
 pub mod zoom;
+pub mod zoom_filter;
 pub mod windowshot;
 
 pub use shortcuts::{Level, Platform};

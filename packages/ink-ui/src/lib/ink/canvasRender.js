@@ -54,6 +54,8 @@ import { docRectToView } from './coords.js';
  * @property {boolean} [composite]   배경과 같은 캔버스(내보내기) — 밝은 바탕 형광펜 multiply
  * @property {CanvasImageSource | null} [image]  모자이크 원본(배경 정지 이미지)
  * @property {number} [imageScale]   배경 이미지 px / 문서 px
+ * @property {number} [imageScaleX]  배경 이미지 X px / 문서 px
+ * @property {number} [imageScaleY]  배경 이미지 Y px / 문서 px
  * @property {(w: number, h: number) => any} [createCanvas]  모자이크 축소 버퍼
  */
 
@@ -79,13 +81,15 @@ export function resolveInkColor(code, background) {
 }
 
 /**
- * 문서 좌표로 그리게 변환(dpr × 보기).
+ * 문서 좌표로 그리게 변환(dprX/dprY × 보기).
  * @param {Ctx2D} ctx
  * @param {ViewTransform} view
- * @param {number} dpr
+ * @param {number} dprX
+ * @param {number} [dprY]
  */
-export function setViewTransform(ctx, view, dpr) {
-  ctx.setTransform(dpr * view.s, 0, 0, dpr * view.s, dpr * view.tx, dpr * view.ty);
+export function setViewTransform(ctx, view, dprX, dprY = dprX) {
+  const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
+  ctx.setTransform(dprX * view.s, 0, 0, effY * view.s, dprX * view.tx, effY * view.ty);
 }
 
 /**
@@ -329,13 +333,14 @@ export function drawMosaic(ctx, item, o) {
   ctx.globalCompositeOperation = 'source-over';
   const block = Math.max(1, item.blockSize);
   if (o.image && o.createCanvas) {
-    const k = o.imageScale ?? 1;
+    const kx = o.imageScaleX ?? o.imageScale ?? 1;
+    const ky = o.imageScaleY ?? o.imageScale ?? kx;
     const cw = Math.max(1, Math.ceil(item.w / block));
     const ch = Math.max(1, Math.ceil(item.h / block));
     const small = o.createCanvas(cw, ch);
     const sctx = small.getContext('2d');
     sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(o.image, item.x * k, item.y * k, item.w * k, item.h * k, 0, 0, cw, ch);
+    sctx.drawImage(o.image, item.x * kx, item.y * ky, item.w * kx, item.h * ky, 0, 0, cw, ch);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(small, 0, 0, cw, ch, item.x, item.y, item.w, item.h);
     ctx.imageSmoothingEnabled = true;
@@ -364,11 +369,13 @@ export function drawItem(ctx, item, o) {
  * 1층 전체 다시 그리기(Undo·이동·확대·바탕 바뀜). 숨긴 항목(지우는 중·옮기는 중·고치는 글자)은 뺀다.
  * @param {Ctx2D} ctx
  * @param {ReadonlyArray<Item>} items
- * @param {DrawOptions & { view: ViewTransform, dpr: number, canvasW: number, canvasH: number, hidden?: ReadonlySet<string> }} o
+ * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, hidden?: ReadonlySet<string> }} o
  */
 export function renderItems(ctx, items, o) {
   clearCanvas(ctx, o.canvasW, o.canvasH);
-  setViewTransform(ctx, o.view, o.dpr);
+  const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
+  const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
+  setViewTransform(ctx, o.view, effX, effY);
   let drawn = 0;
   for (const it of items) {
     if (o.hidden?.has(it.id)) continue;
@@ -382,26 +389,30 @@ export function renderItems(ctx, items, o) {
  * 1층 증분: 새로 굳힌 1획만 더 그린다.
  * @param {Ctx2D} ctx
  * @param {Item} item
- * @param {DrawOptions & { view: ViewTransform, dpr: number }} o
+ * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number }} o
  */
 export function bakeItem(ctx, item, o) {
-  setViewTransform(ctx, o.view, o.dpr);
+  const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
+  const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
+  setViewTransform(ctx, o.view, effX, effY);
   drawItem(ctx, item, o);
 }
 
 /**
  * 화면 CSS 사각형 → 덮는 백버퍼 정수 사각형.
  * @param {Rect} r
- * @param {number} dpr
+ * @param {number} dprX
  * @param {number} canvasW
  * @param {number} canvasH
+ * @param {number} [dprY]
  * @returns {Rect | null}
  */
-export function toCanvasRect(r, dpr, canvasW, canvasH) {
-  const x = Math.max(0, Math.floor(r.x * dpr));
-  const y = Math.max(0, Math.floor(r.y * dpr));
-  const x2 = Math.min(canvasW, Math.ceil((r.x + r.w) * dpr));
-  const y2 = Math.min(canvasH, Math.ceil((r.y + r.h) * dpr));
+export function toCanvasRect(r, dprX, canvasW, canvasH, dprY = dprX) {
+  const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
+  const x = Math.max(0, Math.floor(r.x * dprX));
+  const y = Math.max(0, Math.floor(r.y * effY));
+  const x2 = Math.min(canvasW, Math.ceil((r.x + r.w) * dprX));
+  const y2 = Math.min(canvasH, Math.ceil((r.y + r.h) * effY));
   if (x2 <= x || y2 <= y) return null;
   return { x, y, w: x2 - x, h: y2 - y };
 }
@@ -428,13 +439,15 @@ export function activeViewBounds(layer, view, pad = HANDLE_SIZE_PX) {
  * @param {Ctx2D} ctx
  * @param {Rect} box  문서
  * @param {ViewTransform} view
- * @param {number} dpr
+ * @param {number} dprX
  * @param {boolean} handles
+ * @param {number} [dprY]
  */
-export function drawSelection(ctx, box, view, dpr, handles) {
+export function drawSelection(ctx, box, view, dprX, handles, dprY = dprX) {
+  const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
   const r = docRectToView(box, view);
   ctx.save();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(dprX, 0, 0, effY, 0, 0);
   ctx.globalAlpha = 1;
   ctx.setLineDash([]);
   ctx.strokeStyle = SELECTION_COLOR;
@@ -461,12 +474,14 @@ export function drawSelection(ctx, box, view, dpr, handles) {
  * @param {Ctx2D} ctx
  * @param {Rect} rect  문서
  * @param {ViewTransform} view
- * @param {number} dpr
+ * @param {number} dprX
+ * @param {number} [dprY]
  */
-export function drawMarquee(ctx, rect, view, dpr) {
+export function drawMarquee(ctx, rect, view, dprX, dprY = dprX) {
+  const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
   const r = docRectToView(rect, view);
   ctx.save();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(dprX, 0, 0, effY, 0, 0);
   ctx.globalAlpha = 1;
   ctx.fillStyle = 'rgba(255, 159, 10, 0.08)';
   ctx.fillRect(r.x, r.y, r.w, r.h);
@@ -481,7 +496,7 @@ export function drawMarquee(ctx, rect, view, dpr) {
  * 2층 다시 그리기: 이전 dirty rect만 지우고 지금 획·미리보기·고르기를 그린 뒤 새 dirty rect(백버퍼 px)를 돌려준다.
  * @param {Ctx2D} ctx
  * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, handles?: boolean }} layer
- * @param {DrawOptions & { view: ViewTransform, dpr: number, canvasW: number, canvasH: number }} o
+ * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number }} o
  * @param {Rect | null} prevDirty
  * @returns {Rect | null}
  */
@@ -490,15 +505,17 @@ export function renderActive(ctx, layer, o, prevDirty) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(prevDirty.x, prevDirty.y, prevDirty.w, prevDirty.h);
   }
+  const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
+  const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
   const bounds = activeViewBounds(layer, o.view);
-  const dirty = bounds ? toCanvasRect(bounds, o.dpr, o.canvasW, o.canvasH) : null;
+  const dirty = bounds ? toCanvasRect(bounds, effX, o.canvasW, o.canvasH, effY) : null;
   if (!dirty) return null;
   if (layer.items.length) {
-    setViewTransform(ctx, o.view, o.dpr);
+    setViewTransform(ctx, o.view, effX, effY);
     for (const it of layer.items) drawItem(ctx, it, o);
   }
-  if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, o.dpr);
-  if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, o.dpr, layer.handles ?? false);
+  if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, effX, effY);
+  if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, effX, layer.handles ?? false, effY);
   return dirty;
 }
 
@@ -511,7 +528,8 @@ export function renderActive(ctx, layer, o, prevDirty) {
  */
 export function renderDocument(ctx, doc, o = {}) {
   const page = doc.pages[o.pageIndex ?? doc.activePage];
-  const k = doc.physSize.w / doc.docSize.w;
+  const kx = doc.physSize.w / doc.docSize.w;
+  const ky = doc.physSize.h / doc.docSize.h;
   const background = page.background;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
@@ -524,9 +542,17 @@ export function renderDocument(ctx, doc, o = {}) {
     ctx.fillStyle = BOARD_COLORS[background];
     ctx.fillRect(0, 0, doc.physSize.w, doc.physSize.h);
   }
-  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.setTransform(kx, 0, 0, ky, 0, 0);
   /** @type {DrawOptions} */
-  const opts = { background, composite: true, image: o.image ?? null, imageScale: k, createCanvas: o.createCanvas };
+  const opts = {
+    background,
+    composite: true,
+    image: o.image ?? null,
+    imageScale: kx,
+    imageScaleX: kx,
+    imageScaleY: ky,
+    createCanvas: o.createCanvas,
+  };
   for (const it of page.items) drawItem(ctx, it, opts);
 }
 

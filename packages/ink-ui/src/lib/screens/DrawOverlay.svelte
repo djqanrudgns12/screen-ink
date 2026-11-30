@@ -134,7 +134,10 @@
         bgImage = image;
       }
     })().catch(() => {
-      if (!abort.signal.aborted) bgFailed = true;
+      if (!abort.signal.aborted) {
+        bgFailed = true;
+        client.uiLog?.('warn', 'draw frame decode failed');
+      }
     });
     return () => {
       abort.abort();
@@ -371,7 +374,10 @@
     if (!ctx) return;
     let pixels;
     try {
-      renderDocument(ctx, doc, { image: bgImage });
+      /** @param {number} mw @param {number} mh */
+      const createCanvas = (mw, mh) =>
+        typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
+      renderDocument(ctx, doc, { image: bgImage, createCanvas });
       pixels = ctx.getImageData(0, 0, w, h).data;
     } catch {
       // 배경이 교차 출처로 막혔으면 내보낼 수 없다(조용히 실패하지 않게 섬은 Rust가 띄우지 못함 — 기록만)
@@ -492,6 +498,7 @@
       bind:this={canvasRef}
       {engine}
       backgroundImage={bgImage}
+      {bgFailed}
       readyToPaint={!restorePending}
       zoomLinked={Boolean(session.zoomLinked)}
       deferRightClickUp={Boolean(session.deferRightClickUp)}

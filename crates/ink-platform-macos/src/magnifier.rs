@@ -121,10 +121,13 @@ struct Panel {
     window: Retained<NSPanel>,
     root: Retained<CALayer>,
     image: Retained<CALayer>,
+    metal: Option<crate::metal_magnifier::MetalRenderer>,
     /// 확대 커서(시스템 커서 그림)
     cursor: Retained<CALayer>,
     /// 지금 층에 붙은 프레임(CVPixelBuffer, retain) — 붙어 있는 동안 SCK 풀이 다시 쓰지 않게 쥔다
     current: Option<CFTypeRef>,
+    /// Metal 재렌더용 마지막 뷰포트·모니터 좌표
+    last_vp: Option<(ViewportF, PhysRect)>,
 }
 
 /// `work` 영역(Dock/메뉴바 자동 숨김 등) 변동을 무시하고 동일 물리 디스플레이·해상도·배율인지 판정한다(`3-DRAW-MAC`).
@@ -142,8 +145,8 @@ impl Panel {
         // SAFETY: 패널이 붙잡은 완전한 표본이다. 메인 스레드에서 빌린 동안 교체될 수 없다.
         unsafe {
             let (w, h) = (CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb));
-            if w != screen.phys.w as usize || h != screen.phys.h as usize {
-                log::debug!("mac zoom original_frame miss: reason=size_mismatch got={}x{} expected={}x{}", w, h, screen.phys.w, screen.phys.h);
+            if w == 0 || h == 0 {
+                log::debug!("mac zoom original_frame miss: reason=zero_size");
                 return None;
             }
             if CVPixelBufferGetPixelFormatType(pb) != u32::from_be_bytes(*b"BGRA") {
@@ -168,19 +171,93 @@ impl Panel {
                 log::debug!("mac zoom original_frame miss: reason=copy_rows_failed");
                 return None;
             };
-            Some(Frame { monitor_id: screen.id, width: w as u32, height: h as u32, bgra: Arc::new(bgra) })
+            let target_w = u32::try_from(screen.phys.w).ok()?;
+            let target_h = u32::try_from(screen.phys.h).ok()?;
+            let bgra = if w != target_w as usize || h != target_h as usize {
+                let Some(norm) = ink_domain::zoom_filter::normalize_bgra_frame(
+                    &bgra,
+                    w as u32,
+                    h as u32,
+                    target_w,
+                    target_h,
+                ) else {
+                    log::debug!(
+                        "mac zoom original_frame miss: reason=normalize_failed got={}x{} expected={}x{}",
+                        w,
+                        h,
+                        target_w,
+                        target_h
+                    );
+                    return None;
+                };
+                log::info!("mac zoom original_frame normalized: {}x{} -> {}x{}", w, h, target_w, target_h);
+                norm
+            } else {
+                bgra
+            };
+            Some(Frame {
+                monitor_id: screen.id,
+                width: target_w,
+                height: target_h,
+                bgra: Arc::new(bgra),
+            })
+        }
+    }
+
+    fn configure_layers(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF) {
+        self.last_vp = Some((vp, monitor));
+        let full = cg(RectF::new(0.0, 0.0, placed.pt.w, placed.pt.h));
+        let r = contents_rect_f(monitor, vp);
+        quiet(|| {
+            self.root.setFrame(full);
+            self.root.setContentsScale(placed.scale);
+            self.image.setFrame(full);
+            self.image.setContentsScale(placed.scale);
+            self.image.setContentsRect(cg(r));
+            self.cursor.setContentsScale(placed.scale);
+            if let Some(m) = self.metal.as_mut() {
+                m.configure(placed.pt.w, placed.pt.h, placed.scale, monitor.w.max(1) as u32, monitor.h.max(1) as u32);
+                self.image.setHidden(true);
+                m.layer().setHidden(false);
+            } else {
+                self.image.setHidden(false);
+            }
+        });
+    }
+
+    fn rerender_current(&self) {
+        if let (Some(pb), Some(m), Some((vp, mon))) = (self.current, self.metal.as_ref(), self.last_vp) {
+            // SAFETY: `self.current`는 `set_frame`에서 유효한 `CVPixelBufferRef`로 retain되어 보관 중이다.
+            unsafe {
+                let _ = m.render_pixel_buffer(pb, vp, mon);
+            }
         }
     }
 
     /// 프레임 하나를 붙이고 지난 것을 놓는다(None = 비우기). 암묵 애니메이션 없이.
     fn set_frame(&mut self, pb: Option<CFTypeRef>) {
-        quiet(|| {
-            // SAFETY: IOSurfaceRef는 IOSurface 객체와 무료 다리 — 층이 contents로 따로 쥔다(retain).
-            unsafe {
-                let surface = pb.map(|p| CVPixelBufferGetIOSurface(p)).filter(|s| !s.is_null());
-                self.image.setContents(surface.map(|s| &*(s as *const AnyObject)));
+        if pb.is_none() {
+            self.last_vp = None;
+        }
+        let has_metal = match (pb, self.metal.as_ref(), self.last_vp) {
+            (Some(p), Some(m), Some((vp, mon))) => {
+                // SAFETY: 호출자가 방금 retain해 넘긴 유효한 `CVPixelBufferRef`.
+                unsafe {
+                    let _ = m.render_pixel_buffer(p, vp, mon);
+                }
+                true
             }
-        });
+            _ => self.metal.is_some() && pb.is_none(),
+        };
+        if !has_metal {
+            quiet(|| {
+                // SAFETY: IOSurfaceRef는 IOSurface 객체와 무료 다리 — 층이 contents로 따로 쥔다(retain).
+                unsafe {
+                    let surface = pb.map(|p| CVPixelBufferGetIOSurface(p)).filter(|s| !s.is_null());
+                    self.image.setContents(surface.map(|s| &*(s as *const AnyObject)));
+                }
+            });
+        }
         if let Some(old) = std::mem::replace(&mut self.current, pb) {
             // SAFETY: 이전에 retain한 것을 놓는다.
             unsafe { CFRelease(old) };
@@ -239,15 +316,25 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
     }
     let root = CALayer::layer();
     let image = CALayer::layer();
+    let metal = match crate::metal_magnifier::MetalRenderer::new() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("mac zoom metal init failed, falling back to CALayer: {e}");
+            None
+        }
+    };
     let cursor = CALayer::layer();
     cursor.setHidden(true);
     root.addSublayer(&image);
+    if let Some(m) = &metal {
+        root.addSublayer(m.layer());
+    }
     root.addSublayer(&cursor);
     let view = NSView::initWithFrame(NSView::alloc(mtm), rect);
     view.setLayer(Some(&root));
     view.setWantsLayer(true);
     window.setContentView(Some(&view));
-    Panel { window, root, image, cursor, current: None }
+    Panel { window, root, image, metal, cursor, current: None, last_vp: None }
 }
 
 /// SCK 표본 큐에서 프레임을 받는다. 첫 프레임은 `start`가 기다리는 채널로, 그다음은 단일 슬롯 최신 교체 후 메인 대기열로 붙인다.
@@ -576,10 +663,15 @@ impl MacMagnifier {
         skip_next_frame: Arc<AtomicBool>,
         first: mpsc::Sender<Hold<CFTypeRef>>,
     ) -> Result<(Retained<SCStream>, Retained<ZoomOutput>), String> {
-        let display = crate::capture::shareable_display(display)?;
-        let me = crate::capture::shareable_me();
+        let display_id = display;
+        let display = crate::capture::shareable_display(display_id)?;
+        // P0-MAC-SELF: 자기 앱 제외 목록 확보 실패 시 빈 필터로 피드백 루프를 열지 않고 실패로 반환한다.
+        let me = crate::capture::shareable_me()
+            .or_else(crate::capture::shareable_me)
+            .ok_or_else(|| "zoom: cannot exclude self application from capture".to_string())?;
+        let hz = crate::display::refresh_hz(display_id).clamp(60.0, 120.0).round() as i32;
         let output = ZoomOutput::new(Sink {
-            excludes_self: me.is_some(),
+            excludes_self: true,
             gen: self.gen.clone(),
             mine,
             paused,
@@ -590,16 +682,13 @@ impl MacMagnifier {
         });
         // SAFETY: 필터·설정·스트림은 만든 뒤 SCK에 넘긴다. 표본 큐는 직렬.
         let stream = unsafe {
-            let apps: Retained<NSArray<SCRunningApplication>> = match &me {
-                Some(a) => NSArray::from_retained_slice(std::slice::from_ref(a)),
-                None => NSArray::new(),
-            };
+            let apps: Retained<NSArray<SCRunningApplication>> = NSArray::from_retained_slice(std::slice::from_ref(&me));
             let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), &display, &apps, &NSArray::new());
             let config = SCStreamConfiguration::new();
             config.setCaptureResolution(objc2_screen_capture_kit::SCCaptureResolutionType::Best);
             config.setWidth(monitor.w.max(2) as usize);
             config.setHeight(monitor.h.max(2) as usize);
-            config.setMinimumFrameInterval(CMTime::new(1, 60));
+            config.setMinimumFrameInterval(CMTime::new(1, hz));
             // 커서는 우리가 그린다(숨긴 커서는 SCK가 찍지 않는다)
             config.setShowsCursor(false);
             config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
@@ -659,16 +748,13 @@ impl ink_app::Magnifier for MacMagnifier {
             return Err("zoom first frame timed out".into());
         };
         let streamed = t.elapsed();
+        let hz = crate::display::refresh_hz(placed.display);
+        let mut metal_info: Option<(u32, u32)> = None;
         PANEL.with_borrow_mut(|p| {
             let p = p.get_or_insert_with(|| make_panel(mtm));
             p.window.setFrame_display(frame, false);
-            let full = cg(RectF::new(0.0, 0.0, placed.pt.w, placed.pt.h));
-            let r = contents_rect_f(monitor, frame_req.viewport);
-            quiet(|| {
-                p.root.setFrame(full);
-                p.image.setFrame(full);
-                p.image.setContentsRect(cg(r));
-            });
+            p.configure_layers(&placed, monitor, frame_req.viewport);
+            metal_info = p.metal.as_ref().map(|m| m.drawable_size());
             p.set_frame(Some(first.0));
             CATransaction::flush();
             p.window.orderFrontRegardless();
@@ -685,6 +771,16 @@ impl ink_app::Magnifier for MacMagnifier {
             }
             cb(to_input(ev));
         });
+        let (dw, dh) = metal_info.unwrap_or((monitor.w.max(1) as u32, monitor.h.max(1) as u32));
+        log::info!(
+            "mac zoom metal: active={} scale={:.2} drawable={}x{} hz={:.0} excludes_self={}",
+            metal_info.is_some(),
+            placed.scale,
+            dw,
+            dh,
+            hz,
+            true
+        );
         log::info!(
             "zoom started: first frame {:.0} ms, shown {:.0} ms (cursor hide {}, wheel tap {})",
             streamed.as_secs_f64() * 1000.0,
@@ -718,9 +814,14 @@ impl ink_app::Magnifier for MacMagnifier {
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         let r = contents_rect_f(live.monitor, frame.viewport);
-        PANEL.with_borrow(|p| {
-            if let Some(p) = p.as_ref() {
-                quiet(|| p.image.setContentsRect(cg(r)));
+        PANEL.with_borrow_mut(|p| {
+            if let Some(p) = p.as_mut() {
+                p.last_vp = Some((frame.viewport, live.monitor));
+                if p.metal.is_some() {
+                    p.rerender_current();
+                } else {
+                    quiet(|| p.image.setContentsRect(cg(r)));
+                }
             }
         });
         live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked, frame.follow);
@@ -775,9 +876,14 @@ impl ink_app::Magnifier for MacMagnifier {
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         let r = contents_rect_f(live.monitor, frame.viewport);
-        PANEL.with_borrow(|p| {
-            if let Some(p) = p.as_ref() {
-                quiet(|| p.image.setContentsRect(cg(r)));
+        PANEL.with_borrow_mut(|p| {
+            if let Some(p) = p.as_mut() {
+                p.last_vp = Some((frame.viewport, live.monitor));
+                if p.metal.is_some() {
+                    p.rerender_current();
+                } else {
+                    quiet(|| p.image.setContentsRect(cg(r)));
+                }
                 CATransaction::flush();
                 p.window.orderFrontRegardless();
             }

@@ -24,6 +24,8 @@ pub mod keyboard;
 #[cfg(target_os = "macos")]
 pub mod magnifier;
 #[cfg(target_os = "macos")]
+pub mod metal_magnifier;
+#[cfg(target_os = "macos")]
 pub mod permissions;
 #[cfg(target_os = "macos")]
 mod pixels;

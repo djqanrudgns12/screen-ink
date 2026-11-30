@@ -331,8 +331,20 @@ mod mac {
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Manager, Runtime};
 
-    /// 서비스 틱 간격(≈60 Hz). 프레임 붙이기는 SCK가 따로 한다.
-    const TICK: Duration = Duration::from_millis(16);
+    /// 서비스 틱 간격(60Hz → 16ms, 100Hz 이상 ProMotion/고주사율 → 8ms). 프레임 붙이기는 SCK·Metal이 따로 한다.
+    fn tick_interval(monitor: Option<PhysRect>) -> Duration {
+        let hz = monitor
+            .and_then(|m| {
+                let s = ink_platform_macos::space();
+                s.screen_of(m).map(|p| ink_platform_macos::display::refresh_hz(p.display))
+            })
+            .unwrap_or(60.0);
+        if hz >= 100.0 {
+            Duration::from_millis(8)
+        } else {
+            Duration::from_millis(16)
+        }
+    }
 
     pub struct HudMagnifier<R: Runtime> {
         app: AppHandle<R>,
@@ -360,11 +372,12 @@ mod mac {
         fn spawn_ticks(&self) {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             let (g, app) = (self.gen.clone(), self.app.clone());
+            let tick = tick_interval(self.last_monitor);
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
                 let mut next = Instant::now();
                 loop {
-                    next += TICK;
+                    next += tick;
                     let now = Instant::now();
                     if next > now {
                         std::thread::sleep(next - now);

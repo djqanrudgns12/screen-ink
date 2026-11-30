@@ -49,6 +49,7 @@
    * @type {{
    *   engine: import('../ink/inkEngine.js').InkEngine,
    *   backgroundImage?: CanvasImageSource | null,
+   *   bgFailed?: boolean,
    *   readyToPaint?: boolean,
    *   desynchronized?: boolean,
    *   keyboard?: boolean,
@@ -68,6 +69,7 @@
   let {
     engine,
     backgroundImage = null,
+    bgFailed = false,
     readyToPaint = true,
     desynchronized = true,
     keyboard = true,
@@ -219,6 +221,20 @@
     return eye1xCtx;
   }
 
+  let drawnGl = false;
+
+  function ensureBgCtx() {
+    if (!bgEl) return null;
+    if (bgEl.width !== canvasW || bgEl.height !== canvasH) {
+      bgEl.width = canvasW;
+      bgEl.height = canvasH;
+    }
+    if (!bgCtx) {
+      bgCtx = bgEl.getContext('2d', { alpha: false, willReadFrequently: true });
+    }
+    return bgCtx;
+  }
+
   function refreshEyedropperCapability() {
     if (engine.background !== 'frame' || !backgroundImage || canvasW <= 0 || canvasH <= 0) {
       canEyedropper = false;
@@ -235,11 +251,13 @@
         ctx1.clearRect(0, 0, 1, 1);
         ctx1.drawImage(backgroundImage, 0, 0, 1, 1, 0, 0, 1, 1);
         ctx1.getImageData(0, 0, 1, 1);
-      } else if (bgCtx) {
-        bgCtx.getImageData(0, 0, 1, 1);
       } else {
-        canEyedropper = false;
-        return;
+        const ctx2d = ensureBgCtx();
+        if (!ctx2d) {
+          canEyedropper = false;
+          return;
+        }
+        ctx2d.getImageData(0, 0, 1, 1);
       }
       canEyedropper = true;
     } catch {
@@ -249,60 +267,66 @@
   }
 
   function paint() {
-    if (!bgCtx || !bakedCtx || !activeCtx || canvasW === 0) return;
+    if (!bakedCtx || !activeCtx || canvasW === 0) return;
     const paintStart = firstPainted ? 0 : performance.now();
     const e = engine;
     const bg = e.background;
     const image = backgroundImage;
     const viewChanged = sizeDirty || e.revs.view !== drawn.view;
     const bgChanged = bg !== drawn.bg;
+    const dprX = cssW > 0 ? canvasW / cssW : dpr;
+    const dprY = cssH > 0 ? canvasH / cssH : dpr;
     const imageW = image instanceof HTMLImageElement ? image.naturalWidth : /** @type {any} */ (image)?.width;
+    const imageH = image instanceof HTMLImageElement ? image.naturalHeight : /** @type {any} */ (image)?.height;
     const base = {
       view: e.view,
       dpr,
+      dprX,
+      dprY,
       canvasW,
       canvasH,
       background: bg,
       image,
       imageScale: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
+      imageScaleX: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
+      imageScaleY: typeof imageH === 'number' && imageH > 0 ? imageH / e.doc.docSize.h : 1,
       createCanvas,
     };
     if (viewChanged || bgChanged || image !== drawn.image) {
-      // 맥 판서는 이미 디코딩한 원본을 웹뷰의 이미지 층에 놓는다.
-      // 획과 같은 문서→화면 변환을 써서 고해상도 캔버스 복사와 동기 픽셀 읽기를 건너뛴다.
-      if (bg === 'frame' && frameLayer && image instanceof HTMLImageElement && image.src.startsWith('ink://localhost/frame/')) {
-        glActive = false;
-        if (frameLayer.firstChild !== image) frameLayer.replaceChildren(image);
-        const { s, tx, ty } = e.view;
-        image.style.width = `${e.doc.docSize.w}px`;
-        image.style.height = `${e.doc.docSize.h}px`;
-        image.style.transform = `matrix(${s}, 0, 0, ${s}, ${tx}, ${ty})`;
-        canEyedropper = true;
-      } else {
-        if (frameLayer?.firstChild) frameLayer.replaceChildren();
-        const dprX = cssW > 0 ? canvasW / cssW : dpr;
-        const dprY = cssH > 0 ? canvasH / cssH : dpr;
-        const usedGl =
-          bg === 'frame' &&
-          Boolean(image) &&
-          Boolean(glBg) &&
-          !glLost &&
-          glBg.render({ image, view: e.view, docSize: e.doc.docSize, dpr, dprX, dprY, canvasW, canvasH });
-        glActive = usedGl;
-        drawBackground(bgCtx, {
-          background: bg,
-          image,
-          skipFrameImage: usedGl,
-          view: e.view,
-          dpr,
-          dprX,
-          dprY,
-          docSize: e.doc.docSize,
-          canvasW,
-          canvasH,
-        });
+      if (frameLayer?.firstChild) frameLayer.replaceChildren();
+      const usedGl =
+        bg === 'frame' &&
+        Boolean(image) &&
+        Boolean(glBg) &&
+        !glLost &&
+        glBg.render({ image, view: e.view, docSize: e.doc.docSize, dpr, dprX, dprY, canvasW, canvasH });
+      glActive = usedGl;
+      if (usedGl && bgCtx && bgEl) {
+        bgEl.width = 0;
+        bgEl.height = 0;
+        bgCtx = null;
+      }
+      if (!usedGl) {
+        const ctx2d = ensureBgCtx();
+        if (ctx2d) {
+          drawBackground(ctx2d, {
+            background: bg,
+            image,
+            skipFrameImage: false,
+            view: e.view,
+            dpr,
+            dprX,
+            dprY,
+            docSize: e.doc.docSize,
+            canvasW,
+            canvasH,
+          });
+        }
+      }
+      if (bgChanged || image !== drawn.image || usedGl !== drawnGl) {
         refreshEyedropperCapability();
       }
+      drawnGl = usedGl;
     }
     const docChanged = e.revs.doc !== drawn.doc;
     const hiddenChanged = e.revs.hidden !== drawn.hidden;
@@ -323,7 +347,7 @@
     }
     drawn = { view: e.revs.view, doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, bg, image };
     sizeDirty = false;
-    if (shouldEmitDrawFirstPaint({ firstPainted, readyToPaint, background: bg, hasImage: Boolean(image) })) {
+    if (shouldEmitDrawFirstPaint({ firstPainted, readyToPaint, background: bg, hasImage: Boolean(image), bgFailed })) {
       firstPainted = true;
       const at = performance.now();
       onFirstPaint?.(at, at - paintStart);
@@ -366,7 +390,7 @@
   }
 
   function resize() {
-    if (!rootEl || !bgEl || !bakedEl || !activeEl) return;
+    if (!rootEl || !bakedEl || !activeEl) return;
     const r = rootEl.getBoundingClientRect();
     rootRect = r;
     dpr = window.devicePixelRatio || 1;
@@ -377,7 +401,8 @@
     barTick += 1;
     canvasW = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.w)) : Math.max(1, Math.round(cssW * dpr));
     canvasH = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.h)) : Math.max(1, Math.round(cssH * dpr));
-    for (const c of [bgEl, bgGlEl, bakedEl, activeEl]) {
+    const needBg = Boolean(bgCtx) || !glBg || glLost || engine.background !== 'frame';
+    for (const c of [needBg ? bgEl : null, bgGlEl, bakedEl, activeEl]) {
       if (!c) continue;
       c.width = canvasW;
       c.height = canvasH;
@@ -474,13 +499,16 @@
           data = ctx1.getImageData(0, 0, 1, 1).data;
         }
       }
-      if (!data && bgCtx) {
-        const px = Math.max(0, Math.min(canvasW - 1, Math.round(x * dpr)));
-        const py = Math.max(0, Math.min(canvasH - 1, Math.round(y * dpr)));
-        if (frameLayer?.firstChild) {
-          drawBackground(bgCtx, { background: 'frame', image: backgroundImage, view: engine.view, dpr, docSize: engine.doc.docSize, canvasW, canvasH });
+      if (!data) {
+        const ctx2d = ensureBgCtx();
+        if (ctx2d) {
+          const dprX = cssW > 0 ? canvasW / cssW : dpr;
+          const dprY = cssH > 0 ? canvasH / cssH : dpr;
+          const px = Math.max(0, Math.min(canvasW - 1, Math.round(x * dprX)));
+          const py = Math.max(0, Math.min(canvasH - 1, Math.round(y * dprY)));
+          drawBackground(ctx2d, { background: 'frame', image: backgroundImage, view: engine.view, dpr, dprX, dprY, docSize: engine.doc.docSize, canvasW, canvasH });
+          data = ctx2d.getImageData(px, py, 1, 1).data;
         }
-        data = bgCtx.getImageData(px, py, 1, 1).data;
       }
       if (!data) return false;
       const hex = rgbToHex([data[0], data[1], data[2]]);
@@ -905,9 +933,8 @@
   }
 
   onMount(() => {
-    if (!bgEl || !bakedEl || !activeEl || !rootEl) return;
-    const layers = [bgEl, bgGlEl, bakedEl, activeEl].filter(Boolean);
-    bgCtx = bgEl.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!bakedEl || !activeEl || !rootEl) return;
+    const layers = [bgEl, bakedEl, activeEl].filter(Boolean);
     glBg = bgGlEl
       ? createWebglBg(bgGlEl, {
           onContextLost: () => {
@@ -1000,7 +1027,7 @@
   });
 
   $effect(() => {
-    if (readyToPaint) schedule();
+    if (readyToPaint || bgFailed) schedule();
   });
 
   $effect(() => {
@@ -1125,7 +1152,7 @@
   oncontextmenu={handleContextMenu}
 >
   <canvas bind:this={bgEl} class="ink-draw-layer ink-draw-bg"></canvas>
-  <canvas bind:this={bgGlEl} class="ink-draw-layer ink-draw-bg-gl" hidden={!glActive} aria-hidden="true"></canvas>
+  <canvas bind:this={bgGlEl} class="ink-draw-layer ink-draw-bg-gl" data-active={glActive ? 'true' : 'false'} aria-hidden="true"></canvas>
   <div bind:this={frameLayer} class="ink-draw-layer ink-frame-image" style:background={FRAME_PLACEHOLDER}></div>
   <canvas bind:this={bakedEl} class="ink-draw-layer ink-draw-baked"></canvas>
   <canvas bind:this={activeEl} class="ink-draw-layer ink-draw-active"></canvas>
@@ -1316,6 +1343,14 @@
     width: 100%;
     height: 100%;
     pointer-events: none;
+  }
+
+  .ink-draw-bg-gl {
+    opacity: 0;
+  }
+
+  .ink-draw-bg-gl[data-active='true'] {
+    opacity: 1;
   }
 
   .ink-frame-image:empty {

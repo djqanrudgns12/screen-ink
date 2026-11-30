@@ -91,3 +91,14 @@ pub fn set_cursor(space: &Space, p: PhysPoint) {
 pub fn alt_down() -> bool {
     CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(CGEventFlags::MaskAlternate)
 }
+
+/// 대상 디스플레이의 현재 주사율(Hz). 조회 불가 또는 0 이하(가상/VRR 미보고)면 60.0을 반환한다.
+pub fn refresh_hz(display: u32) -> f64 {
+    let mode = CGDisplayCopyDisplayMode(display);
+    let hz = CGDisplayMode::refresh_rate(mode.as_deref());
+    if hz.is_finite() && hz > 1.0 {
+        hz.clamp(30.0, 240.0)
+    } else {
+        60.0
+    }
+}

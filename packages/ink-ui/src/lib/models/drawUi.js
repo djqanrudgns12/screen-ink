@@ -499,14 +499,16 @@ export function isDrawCanvasReady({
 
 /**
  * DrawCanvas가 첫 페인트 완료(`onFirstPaint`)를 보고해도 되는지 판정한다.
- * 복원 대기 중에는 첫 프레임을 보고하지 않아 빈 화면 노출을 막는다.
- * @param {{ firstPainted?: boolean, readyToPaint?: boolean, background?: string, hasImage?: boolean }} [opts]
+ * 복원 대기 중에는 첫 프레임을 보고하지 않아 빈 화면 노출을 막고,
+ * 배경 디코드 실패(`bgFailed`) 시에는 동결 배경 데드락을 막기 위해 즉시 통지를 허용한다.
+ * @param {{ firstPainted?: boolean, readyToPaint?: boolean, background?: string, hasImage?: boolean, bgFailed?: boolean }} [opts]
  */
 export function shouldEmitDrawFirstPaint({
   firstPainted = false,
   readyToPaint = true,
   background = 'frame',
   hasImage = false,
+  bgFailed = false,
 } = {}) {
-  return Boolean(!firstPainted && readyToPaint && (background !== 'frame' || hasImage));
+  return Boolean(!firstPainted && readyToPaint && (background !== 'frame' || hasImage || bgFailed));
 }

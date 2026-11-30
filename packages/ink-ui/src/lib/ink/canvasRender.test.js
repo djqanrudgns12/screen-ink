@@ -252,3 +252,33 @@ test('칠판_여러쪽_내보내기는_지금_쪽만_합성한다', () => {
   assert.equal(r.calls('fillRect')[0][5].fillStyle, BOARD_COLORS.black);
   assert.equal(r.calls('stroke').length, 2, '지금 쪽(2쪽)의 획 2개만 그림');
 });
+
+test('비균일_dprX_dprY는_잉크층과_dirty_rect에_축별_적용된다', () => {
+  const r = recorder();
+  const drawn = renderItems(r.ctx, [stroke()], { ...BASE, dpr: 1.5, dprX: 1.501, dprY: 1.499 });
+  assert.equal(drawn, 1);
+  const tr = r.calls('setTransform').at(-1);
+  assert.ok(tr);
+  assert.ok(Math.abs(tr[1] - 3.002) < 1e-9);
+  assert.ok(Math.abs(tr[4] - 2.998) < 1e-9);
+  assert.ok(Math.abs(tr[5] - -15.01) < 1e-9);
+  assert.ok(Math.abs(tr[6] - -29.98) < 1e-9);
+  assert.deepEqual(toCanvasRect({ x: 10, y: 10, w: 10, h: 10 }, 1.501, 500, 500, 1.499), { x: 15, y: 14, w: 16, h: 16 });
+});
+
+test('모자이크_내보내기_createCanvas_전달시_비회색_샘플링', () => {
+  const doc = createInkDocument({ docSize: { w: 100, h: 100 }, physSize: { w: 200, h: 200 }, scale: 2 });
+  doc.pages[0].items.push({ id: 'mz', kind: 'mosaic', blockSize: 10, x: 10, y: 10, w: 40, h: 20 });
+  const r = recorder();
+  const smalls = [];
+  const createCanvas = (w, h) => {
+    const c = recorder();
+    smalls.push([w, h, c]);
+    return { width: w, height: h, getContext: () => c.ctx };
+  };
+  renderDocument(r.ctx, doc, { image: /** @type {any} */ ({ width: 200, height: 200 }), createCanvas });
+  assert.equal(smalls.length, 1);
+  assert.equal(smalls[0][0], 4);
+  assert.equal(smalls[0][1], 2);
+  assert.equal(r.calls('drawImage').length, 2, '배경 + 모자이크 축소본 확대');
+});

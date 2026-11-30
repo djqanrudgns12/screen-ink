@@ -99,6 +99,18 @@ impl Layers {
         });
     }
 
+    /// Retina/혼합 배율에서 layer-hosting 층 나무에 실제 backing scale을 명시 반영한다.
+    fn set_scale(&self, scale: f64) {
+        let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        quiet(|| {
+            self.root.setContentsScale(s);
+            self.image.setContentsScale(s);
+            for d in &self.dims {
+                d.setContentsScale(s);
+            }
+        });
+    }
+
     /// 밝게 둘 자리(왼쪽 위 원점 포인트). None = 전체 어둡게.
     fn hole(&self, hole: Option<RectF>) {
         let (w, h) = self.size;
@@ -190,6 +202,7 @@ pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra:
         p.screen = Some(s);
         p.window.setFrame_display(frame, false);
         let framed = ms(t);
+        p.layers.set_scale(s.scale);
         p.layers.set_image(s.pt.w, s.pt.h, Some(&img));
         p.layers.hole(highlight.map(|r| s.local_to_pt(r)));
         let layered = ms(t);

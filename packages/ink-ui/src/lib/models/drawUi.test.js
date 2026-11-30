@@ -351,6 +351,7 @@ test('W47-A: Alt+Shift+1 복원 완료 전에는 캔버스 준비·첫 페인트
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: false, background: 'frame', hasImage: true }), false);
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: false, background: 'white', hasImage: false }), false);
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'frame', hasImage: false }), false);
+  assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'frame', hasImage: false, bgFailed: true }), true);
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'frame', hasImage: true }), true);
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'white', hasImage: false }), true);
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: true, readyToPaint: true, background: 'white', hasImage: false }), false);
