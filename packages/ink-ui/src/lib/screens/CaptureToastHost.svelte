@@ -80,8 +80,29 @@
       reportBounds(null);
       return;
     }
+    if (card instanceof HTMLElement && card.offsetWidth > 0 && card.offsetHeight > 0) {
+      let x = 0;
+      let y = 0;
+      /** @type {HTMLElement | null} */
+      let el = card;
+      while (el) {
+        x += el.offsetLeft;
+        y += el.offsetTop;
+        el = el.offsetParent instanceof HTMLElement ? el.offsetParent : null;
+      }
+      reportBounds({ x, y, width: card.offsetWidth, height: card.offsetHeight });
+      return;
+    }
     const r = card.getBoundingClientRect();
     reportBounds({ x: r.left, y: r.top, width: r.width, height: r.height });
+  }
+
+  /** @param {AnimationEvent} e */
+  function handleAnimationEnd(e) {
+    if (e.animationName === 'ink-toast-enter') {
+      entering = false;
+      syncCardBounds();
+    }
   }
 
   function startFrameLoop() {
@@ -106,6 +127,7 @@
 
   function dismiss(immediate = false) {
     if (!current) return;
+    const closingId = current.id;
     stopFrameLoop();
     clearExitTimer();
     hovered = false;
@@ -121,7 +143,7 @@
       totalMs = null;
       remainingMs = null;
       progress = 1;
-      void client.run('captureToast.hidden');
+      void client.run('captureToast.hidden', closingId ?? undefined);
     };
 
     if (immediate || reducedMotion) {
@@ -144,7 +166,9 @@
       progress = 1;
       syncPauseToHost(false);
       reportBounds(null);
-      if (!next) void client.run('captureToast.hidden');
+      if (next?.duration === 'off' && next.id != null) {
+        void client.run('captureToast.hidden', next.id);
+      }
       return;
     }
 
@@ -267,6 +291,7 @@
   class="ink-toast-host {className}"
   class:is-fixed={position === 'fixed'}
   bind:this={wrapEl}
+  onanimationend={handleAnimationEnd}
 >
   {#if view}
     <CaptureToast

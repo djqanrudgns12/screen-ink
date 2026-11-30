@@ -5,7 +5,7 @@
 //! 바뀔 때마다 어댑터가 item·pool·session을 미리 만들어 둔다(spikes §1: ≈15 ms 숨김).
 
 use crate::capture::{CaptureHandoff, CaptureInput, LastCapture};
-use crate::ports::{Frame, WINDOW_PROTECTED};
+use crate::ports::{Frame, NO_SCREEN_PERMISSION, WINDOW_PROTECTED};
 use crate::service::InkService;
 use crate::state::{CaptureToastKind, CaptureToastSource, CaptureView, IslandEvent, IslandKind};
 use ink_domain::geometry::PhysPoint;
@@ -19,6 +19,11 @@ use ink_domain::snapshot::{filter_windows, CaptureKind, WindowInfo};
 use ink_domain::windowshot::{self, ShotNext};
 use std::sync::Arc;
 use std::time::Instant;
+
+enum GrabError {
+    NoScreenPermission,
+    ProtectedOrBlank,
+}
 
 /// 창 목록의 실행 파일 이름과 맥 번들 식별자만 표시 이름의 근거로 쓴다.
 fn window_label(exe: &str, class: &str, platform: Platform) -> String {
@@ -124,6 +129,10 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
+        self.end_zoom_settled();
+        self.end_capture();
+        self.end_draw_for_switch();
+        self.prepare_overlays();
         let layout = self.ports.monitors.layout();
         let raw = self.ports.windows.windows();
         let excluded: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
@@ -137,30 +146,36 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.noActive")));
             return;
         };
-        self.dismiss_capture_toast();
         self.clear_discarded_capture();
         self.shoot_window_with(w, false, quick_policy, CaptureToastSource::ActiveWindow);
     }
 
-    /// 찍기 → 결과(복사·저장·프리뷰 카드). 보호 화면이면 안내만.
+    /// 찍기 → 결과(복사·저장·프리뷰 카드). 보호 화면이나 권한 거부는 안내만.
     pub(crate) fn shoot_window_with(&mut self, w: WindowInfo, save: bool, quick_policy: bool, source: CaptureToastSource) {
         let t = Instant::now();
         match self.grab_window(&w) {
-            Some((cw, ch, px, method)) => {
+            Ok((cw, ch, px, method)) => {
                 // 진단: 방식·크기·시간만(창 제목 없음, R-LOG-1)
                 log::info!("window shot {method} {cw}x{ch} in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
                 self.deliver_window(&w, cw, ch, px, method, save, quick_policy, source);
             }
-            None => {
+            Err(GrabError::NoScreenPermission) => {
+                log::warn!("window shot failed: screen recording permission missing");
+                self.end_capture();
+                self.dismiss_capture_toast();
+                self.island(self.no_screen_permission_island());
+            }
+            Err(GrabError::ProtectedOrBlank) => {
                 log::info!("window shot refused: protected or blank");
                 self.end_capture();
+                self.dismiss_capture_toast();
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.window.protected")).detail(self.t("island.window.protectedDetail")));
             }
         }
     }
 
-    /// WGC → 정지 스냅숏(F2) 또는 지금 화면(Shift+F2) 자르기. 보호 화면이면 `None`.
-    fn grab_window(&mut self, w: &WindowInfo) -> Option<(u32, u32, Vec<u8>, &'static str)> {
+    /// WGC → 정지 스냅숏(F2) 또는 지금 화면(Shift+F2) 자르기.
+    fn grab_window(&mut self, w: &WindowInfo) -> Result<(u32, u32, Vec<u8>, &'static str), GrabError> {
         match self.ports.screen.capture_window(w.handle, w.rect) {
             Ok(mut s) if s.width > 0 && s.height > 0 && image::blankness(&s.bgra) == Blankness::Content => {
                 // 사용자 결정: 귀만 투명 — 창 안 반투명(아크릴 등)은 불투명으로, 둥근 모서리 바깥만 알파 0
@@ -168,16 +183,23 @@ impl InkService {
                 if s.corner_radius > 0 {
                     image::mask_round_corners(&mut s.bgra, s.width, s.height, s.corner_radius);
                 }
-                return Some((s.width, s.height, s.bgra, s.method));
+                return Ok((s.width, s.height, s.bgra, s.method));
             }
-            Err(e) if e.starts_with(WINDOW_PROTECTED) => return None,
+            Err(e) if e.starts_with(WINDOW_PROTECTED) => return Err(GrabError::ProtectedOrBlank),
+            Err(e) if e.starts_with(NO_SCREEN_PERMISSION) && self.cap.frames.is_empty() => return Err(GrabError::NoScreenPermission),
             Ok(s) => log::info!("window capture {} gave a blank frame, cropping the snapshot", s.method),
             Err(e) => log::info!("window capture unavailable ({e}), cropping the snapshot"),
         }
         let layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
         let fresh: Vec<Frame>;
-        let frames: &[Frame] = if self.cap.frames.is_empty() {
-            fresh = self.ports.screen.capture(&layout).ok()?;
+        let used_fresh_capture = self.cap.frames.is_empty();
+        let frames: &[Frame] = if used_fresh_capture {
+            self.ports.overlay.cancel_afterimage();
+            fresh = match self.ports.screen.capture(&layout) {
+                Ok(f) => f,
+                Err(e) if e.starts_with(NO_SCREEN_PERMISSION) => return Err(GrabError::NoScreenPermission),
+                Err(_) => return Err(GrabError::ProtectedOrBlank),
+            };
             &fresh
         } else {
             &self.cap.frames
@@ -187,9 +209,12 @@ impl InkService {
             .filter_map(|f| layout.monitors.iter().find(|m| m.id == f.monitor_id).map(|m| FrameRef { bounds: m.bounds, w: f.width, h: f.height, bgra: &f.bgra }))
             .collect();
         let (cw, ch, px) = image::crop(&refs, w.rect);
+        if used_fresh_capture {
+            self.ports.screen.clear_cached_frames();
+        }
         match windowshot::after_fallback(image::blankness(&px)) {
-            ShotNext::Use => Some((cw, ch, px, "snapshot")),
-            _ => None,
+            ShotNext::Use => Ok((cw, ch, px, "snapshot")),
+            _ => Err(GrabError::ProtectedOrBlank),
         }
     }
 
@@ -197,11 +222,13 @@ impl InkService {
     #[allow(clippy::too_many_arguments)]
     fn deliver_window(&mut self, w: &WindowInfo, cw: u32, ch: u32, px: Vec<u8>, method: &str, save: bool, quick_policy: bool, source: CaptureToastSource) {
         let app = Some(w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty());
-        let afterimage = match self.mode {
-            Mode::Capture { session, .. } => self.snapshot.as_ref().map(|s| (session, s.layout.clone())),
-            _ => None,
-        };
+        let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
         let layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
+        let feedback_session = self.session().unwrap_or_else(|| {
+            self.session_seq += 1;
+            self.session_seq
+        });
+        let use_shutter_flash = !is_overlay_capture || matches!(source, CaptureToastSource::ActiveWindow | CaptureToastSource::QuickScreen | CaptureToastSource::LastRange);
         let center = PhysPoint { x: w.rect.x + w.rect.w / 2, y: w.rect.y + w.rect.h / 2 };
         let mon = layout.monitor_at(center).or_else(|| layout.nearest(center));
         let monitor_id = mon.map(|m| m.id);
@@ -236,14 +263,17 @@ impl InkService {
         let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
         capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
-        if matches!(self.mode, Mode::Capture { .. }) {
+        if is_overlay_capture {
             self.end_capture();
         } else {
             self.emit_state();
         }
-        if let Some((session, layout)) = afterimage {
-            self.ports.overlay.flash_afterimage(session, w.rect, &layout);
+        if use_shutter_flash {
+            self.ports.overlay.flash_shutter(feedback_session, w.rect, &layout);
+        } else {
+            self.ports.overlay.flash_afterimage(feedback_session, w.rect, &layout);
         }
+        self.maybe_play_shutter_sound();
         let can_draw = handoff.is_some();
         self.cap.handoff = handoff;
 

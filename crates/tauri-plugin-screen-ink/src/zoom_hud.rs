@@ -221,7 +221,7 @@ mod win {
         }
 
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
-            let exclude: Vec<isize> = [LABEL, ISLAND, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
+            let exclude: Vec<isize> = [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
             self.inner.set_exclude(exclude);
             self.inner.start(monitor, source, scale)?;
             self.last_monitor = Some(monitor);
@@ -231,7 +231,7 @@ mod win {
         }
 
         fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
-            let exclude: Vec<isize> = [LABEL, ISLAND, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
+            let exclude: Vec<isize> = [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
             self.inner.set_exclude(exclude);
             self.inner.start_frame(monitor, frame)?;
             self.last_monitor = Some(monitor);

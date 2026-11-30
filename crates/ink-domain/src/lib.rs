@@ -18,6 +18,7 @@ pub mod selection;
 pub mod settings;
 pub mod shortcuts;
 pub mod snapshot;
+pub mod sound;
 pub mod text;
 pub mod timing;
 pub mod topmost;

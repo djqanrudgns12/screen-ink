@@ -178,6 +178,8 @@ pub struct OverlaySession {
     /// 단일 표면(A-1) 모드 여부: true면 네이티브 창은 순수 밝은 원본 전용, WebView가 4-quad 스크림·테두리를 그린다.
     #[serde(default)]
     pub single_surface: bool,
+    /// 자동 맞춤(`capture.magnet`) 활성화 여부.
+    pub magnet_enabled: bool,
     /// 모니터별 준비 신호 세대(epoch): 구세대·모니터 재연결 응답을 거른다.
     #[serde(default)]
     pub epoch: u64,

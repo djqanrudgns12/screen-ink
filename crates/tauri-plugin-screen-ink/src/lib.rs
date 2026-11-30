@@ -169,10 +169,11 @@ fn anchor_popover<R: Runtime>(app: &AppHandle<R>) {
 #[derive(Default)]
 struct IslandGen(AtomicU64);
 
-/// 캡처 프리뷰 카드 세대·일시정지(마우스 올림 · 다른 이름으로 저장 대화상자).
+/// 캡처 프리뷰 카드 세대·활성 ID·일시정지(마우스 올림 · 다른 이름으로 저장 대화상자).
 #[derive(Default)]
 struct CaptureToastState {
     gen: AtomicU64,
+    active_id: AtomicU64,
     paused: AtomicBool,
 }
 
@@ -497,17 +498,29 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                     release_capture_frame_later(&self.app);
                 }
                 let target = resolve_capture_toast_placement(&self.app, ev.monitor_id);
-                show_capture_toast(&self.app, target, &ev.duration, ev.morphed);
+                show_capture_toast(&self.app, target, &ev.duration, ev.morphed, ev.id);
                 let _ = self.app.emit(EVT_CAPTURE_TOAST, Some(ev));
             }
             None => {
                 if let Some(st) = self.app.try_state::<CaptureToastState>() {
+                    st.active_id.store(0, Ordering::SeqCst);
                     let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
                     st.paused.store(false, Ordering::SeqCst);
-                    hide_capture_toast_at(&self.app, generation);
+                    hide_capture_toast_at(&self.app, generation, None);
                 }
                 let _ = self.app.emit(EVT_CAPTURE_TOAST, None::<ink_app::CaptureToastEvent>);
             }
+        }
+    }
+
+    fn play_shutter_sound(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = self.app.run_on_main_thread(ink_platform_macos::sound::play_shutter);
+        }
+        #[cfg(windows)]
+        {
+            ink_platform_windows::sound::play_shutter();
         }
     }
 }
@@ -982,8 +995,11 @@ fn resolve_capture_toast_placement<R: Runtime>(_app: &AppHandle<R>, monitor_id: 
     }
 }
 
-fn show_capture_toast<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, duration: &str, morphed: bool) {
-    let gen = app.state::<CaptureToastState>().gen.fetch_add(1, Ordering::SeqCst) + 1;
+fn show_capture_toast<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, duration: &str, morphed: bool, toast_id: u64) {
+    let st = app.state::<CaptureToastState>();
+    st.active_id.store(toast_id, Ordering::SeqCst);
+    st.paused.store(false, Ordering::SeqCst);
+    let gen = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
     #[cfg(windows)]
     {
         overlay::defer(app, move |app| {
@@ -1027,17 +1043,23 @@ fn show_capture_toast<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, 
                 active_ms += 250;
             }
         }
-        hide_capture_toast_at(&app, gen);
+        hide_capture_toast_at(&app, gen, Some(toast_id));
     });
 }
 
-fn hide_capture_toast_at<R: Runtime>(app: &AppHandle<R>, generation: u64) {
+fn hide_capture_toast_at<R: Runtime>(app: &AppHandle<R>, generation: u64, clear_id: Option<u64>) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(st) = h.try_state::<CaptureToastState>() {
             if st.gen.load(Ordering::SeqCst) == generation {
                 if let Some(window) = h.get_webview_window(CAPTURE_TOAST) {
                     hide_island(&window);
+                }
+                if let Some(cid) = clear_id {
+                    let _ = st.active_id.compare_exchange(cid, 0, Ordering::SeqCst, Ordering::SeqCst);
+                    if let Some(ink) = h.try_state::<Ink>() {
+                        ink.lock().clear_capture_toast(Some(cid));
+                    }
                 }
             }
         }
@@ -3320,9 +3342,25 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
         }
         "captureToast.hidden" => {
             if let Some(st) = app.try_state::<CaptureToastState>() {
-                let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
-                st.paused.store(false, Ordering::SeqCst);
-                hide_capture_toast_at(&app, generation);
+                if let Some(cid) = id {
+                    if st.active_id.compare_exchange(cid, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                        return Ok(());
+                    }
+                    let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    st.paused.store(false, Ordering::SeqCst);
+                    hide_capture_toast_at(&app, generation, Some(cid));
+                } else {
+                    st.active_id.store(0, Ordering::SeqCst);
+                    let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    st.paused.store(false, Ordering::SeqCst);
+                    hide_capture_toast_at(&app, generation, None);
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().clear_capture_toast(None);
+                        }
+                    });
+                }
             }
         }
         "captureToast.pause" => {

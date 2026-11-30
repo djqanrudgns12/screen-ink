@@ -105,6 +105,8 @@ pub struct Screen {
     pub prepared_windows: Vec<Option<u64>>,
     /// `capture_window`를 부른 창
     pub window_captures: Vec<u64>,
+    /// 비오버레이 즉시 캡처 뒤 `clear_cached_frames` 호출 횟수
+    pub cached_clears: usize,
 }
 
 impl Default for Screen {
@@ -132,6 +134,7 @@ impl Default for Screen {
             window_shots: HashMap::new(),
             prepared_windows: Vec::new(),
             window_captures: Vec::new(),
+            cached_clears: 0,
         }
     }
 }
@@ -150,6 +153,14 @@ impl ScreenSource for FakeScreen {
             return Ok(f.clone());
         }
         Ok(layout.monitors.iter().map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![0; 64]) }).collect())
+    }
+
+    fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
+        None
+    }
+
+    fn clear_cached_frames(&mut self) {
+        self.0.lock().unwrap().cached_clears += 1;
     }
 
     fn prepare_window(&mut self, window: Option<u64>) {
@@ -199,6 +210,10 @@ pub struct OverlayLog {
     pub commit_requests: Vec<ink_app::capture::CommitRequest>,
     /// 주석 층을 부탁할 길이 없는 척(request_commit = false)
     pub no_commit: bool,
+    /// 잔상·셔터 플래시 기록 `(session, rect, is_shutter_flash)`
+    pub afterimages: Vec<(u64, PhysRect, bool)>,
+    /// 연속 캡처 전 진행 중 잔상 취소 호출 횟수
+    pub afterimage_cancels: usize,
 }
 
 #[derive(Clone, Default)]
@@ -251,6 +266,18 @@ impl OverlayHost for FakeOverlay {
         o.showing = Some((session.session, usize::from(frame.is_some())));
         o.draws.push((session.clone(), frame.as_ref().map(|f| (f.width, f.height))));
         Ok(frame.map(|f| format!("fake://frame/{}/{}", session.session, f.monitor_id)))
+    }
+
+    fn flash_afterimage(&mut self, session: u64, rect: PhysRect, _layout: &MonitorLayout) {
+        self.0.lock().unwrap().afterimages.push((session, rect, false));
+    }
+
+    fn flash_shutter(&mut self, session: u64, rect: PhysRect, _layout: &MonitorLayout) {
+        self.0.lock().unwrap().afterimages.push((session, rect, true));
+    }
+
+    fn cancel_afterimage(&mut self) {
+        self.0.lock().unwrap().afterimage_cancels += 1;
     }
 }
 
@@ -306,6 +333,8 @@ pub struct Inbox {
     pub record_frames: Vec<Option<PhysRect>>,
     /// 우측 하단 캡처 완료 프리뷰 카드(`None` = 닫기)
     pub capture_toasts: Vec<Option<ink_app::CaptureToastEvent>>,
+    /// 찰칵 소리 재생 호출 횟수
+    pub shutter_sounds: usize,
 }
 
 #[derive(Clone, Default)]
@@ -346,6 +375,10 @@ impl Notifier for RecordingNotifier {
 
     fn capture_toast(&self, event: Option<&ink_app::CaptureToastEvent>) {
         self.0.lock().unwrap().capture_toasts.push(event.cloned());
+    }
+
+    fn play_shutter_sound(&self) {
+        self.0.lock().unwrap().shutter_sounds += 1;
     }
 }
 
@@ -529,6 +562,10 @@ impl ScreenSource for TracedScreen {
         self.0.cursor_sprite()
     }
 
+    fn clear_cached_frames(&mut self) {
+        self.0.clear_cached_frames();
+    }
+
     // 단계 6 창 캡처도 그대로 넘긴다(감싸개가 기본 구현 "지원 안 함"으로 가리지 않게)
     fn prepare_window(&mut self, window: Option<u64>) {
         self.0.prepare_window(window);
@@ -572,6 +609,14 @@ impl OverlayHost for TracedOverlay {
 
     fn flash_afterimage(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
         self.0.flash_afterimage(session, rect, layout);
+    }
+
+    fn flash_shutter(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
+        self.0.flash_shutter(session, rect, layout);
+    }
+
+    fn cancel_afterimage(&mut self) {
+        self.0.cancel_afterimage();
     }
 
     fn request_commit(&mut self, request: &ink_app::capture::CommitRequest) -> bool {

@@ -423,7 +423,7 @@
   }
 
   .ink-sel-frame[data-state='afterimage'] {
-    outline: 2px solid var(--ink-afterimage);
+    box-shadow: inset 0 0 0 2px var(--ink-afterimage);
     border-radius: 2px;
     animation: ink-afterimage 400ms linear forwards;
   }

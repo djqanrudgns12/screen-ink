@@ -1121,7 +1121,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async run(action, id) {
       if (action === 'island.ready') return;
-      if (action === 'captureToast.hidden') { lastToast = null; return; }
+      if (action === 'captureToast.hidden') {
+        if (id == null || !lastToast || Number(lastToast.id) === Number(id)) lastToast = null;
+        return;
+      }
       if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick') return;
       if (action === 'capture.reopen') {
         const entry = recent.find((e) => e.id === id && Date.now() - e.at < recentTtl);

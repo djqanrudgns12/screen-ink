@@ -149,6 +149,15 @@ test('첫 실행 연습 카드 추적기는 캡처 진입 뒤 결과/잔상/핀 
   t4 = stepPracticeTracker(t4, { type: 'state', state: { mode: { mode: 'capture' }, pins: 1 } });
   t4 = stepPracticeTracker(t4, { type: 'state', state: { mode: { mode: 'idle' }, pins: 2 } });
   assert.equal(t4.completed, true);
+
+  // 5) captureToast 신규 완료 이벤트(F1·F2 공통)로 완료, 모핑·null은 무시
+  let t5 = createPracticeTracker(0);
+  t5 = stepPracticeTracker(t5, { type: 'captureToast', toast: null });
+  assert.equal(t5.completed, false);
+  t5 = stepPracticeTracker(t5, { type: 'captureToast', toast: { id: 1, morphed: true } });
+  assert.equal(t5.completed, false);
+  t5 = stepPracticeTracker(t5, { type: 'captureToast', toast: { id: 2, morphed: false, source: 'quickScreen' } });
+  assert.equal(t5.completed, true);
 });
 
 test('기능 키 점검 요약은 전역 F키와 키보드 상태에 따라 표시·이슈 수를 계산한다', () => {

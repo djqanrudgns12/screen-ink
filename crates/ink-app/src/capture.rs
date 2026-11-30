@@ -510,9 +510,11 @@ macro_rules! ctx {
 impl InkService {
     /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인 부탁 + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
     pub(crate) fn warm_evidence(&mut self, snap: &Snapshot, frames: &[Frame], cursor: PhysPoint) {
-        if let Some(w) = snap.window_at(cursor, true) {
-            if !w.window_only {
-                self.ports.elements.request(w.handle, &w.exe);
+        if self.settings.bool("capture.element") {
+            if let Some(w) = snap.window_at(cursor, true) {
+                if !w.window_only {
+                    self.ports.elements.request(w.handle, &w.exe);
+                }
             }
         }
         self.ports.vision.prepare(frames, &snap.layout, cursor);
@@ -525,9 +527,15 @@ impl InkService {
         // 화면 안 키는 지금 설정값(R-KEY-6) — 설정을 바꾸면 다음 진입부터
         let keys = CaptureKeys::from_lookup(|id| self.settings.shortcut(id).to_string());
         let evidence = self.settings.bool("capture.evidence");
+        let elements = self.settings.bool("capture.element");
+        let magnet = self.settings.bool("capture.magnet");
         let sel = {
             let ctx = ctx!(self, &snap);
-            Selector::new(cursor, &ctx).with_keys(keys).with_evidence(evidence)
+            Selector::new(cursor, &ctx)
+                .with_keys(keys)
+                .with_evidence(evidence)
+                .with_elements(elements)
+                .with_magnet(magnet)
         };
         self.cap.selector = Some(sel);
         self.snapshot = Some(snap);
@@ -562,9 +570,16 @@ impl InkService {
         self.cap.frames = frames;
         let keys = CaptureKeys::from_lookup(|id| self.settings.shortcut(id).to_string());
         let evidence = self.settings.bool("capture.evidence");
+        let elements = self.settings.bool("capture.element");
+        let magnet = self.settings.bool("capture.magnet");
         let sel = {
             let ctx = ctx!(self, &snap);
-            Selector::new(cursor, &ctx).with_keys(keys).with_evidence(evidence).with_confirmed(rect)
+            Selector::new(cursor, &ctx)
+                .with_keys(keys)
+                .with_evidence(evidence)
+                .with_elements(elements)
+                .with_magnet(magnet)
+                .with_confirmed(rect)
         };
         self.cap.selector = Some(sel);
         self.snapshot = Some(snap);
@@ -608,7 +623,7 @@ impl InkService {
         self.ports.vision.clear();
     }
 
-    fn session(&self) -> Option<u64> {
+    pub(crate) fn session(&self) -> Option<u64> {
         match self.mode {
             Mode::Capture { session, .. } => Some(session),
             _ => None,
@@ -1240,6 +1255,24 @@ impl InkService {
         }
     }
 
+    /// UI·타이머가 이미 카드를 숨긴 뒤 서비스의 마지막 토스트 상태만 정리한다(`notifier.capture_toast(None)` 미재전송).
+    pub fn clear_capture_toast(&mut self, id: Option<u64>) {
+        let should_clear = match (self.cap.last_toast.as_ref(), id) {
+            (Some(last), Some(cid)) => last.id == cid,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if should_clear {
+            self.cap.last_toast = None;
+        }
+    }
+
+    pub(crate) fn maybe_play_shutter_sound(&self) {
+        if self.settings.bool("capture.sound") {
+            self.ports.notifier.play_shutter_sound();
+        }
+    }
+
     /// 범위 확정 → 자르기 → (복사 | 저장) → 기록 → 모드 끝 → 완료 프리뷰 카드.
     pub(crate) fn finish(&mut self, rect: PhysRect, save: bool, _quick: bool) {
         self.finish_with(rect, save, false, CaptureToastSource::Region);
@@ -1254,7 +1287,10 @@ impl InkService {
         self.remember_range(rect);
         let hex = image::uniform_color(w, h, &px).map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
 
-        let afterimage = self.session().zip(self.snapshot.as_ref().map(|s| s.layout.clone()));
+        let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
+        let feedback_layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
+        let feedback_session = self.session().or_else(|| self.snapshot.as_ref().map(|s| s.id)).unwrap_or(self.session_seq);
+        let use_shutter_flash = !is_overlay_capture || matches!(source, CaptureToastSource::QuickScreen | CaptureToastSource::ActiveWindow | CaptureToastSource::LastRange);
         let target_folder = self.resolve_capture_folder(quick_policy);
         let handoff = self.handoff_of(rect);
         let monitor_id = handoff.as_ref().map(|h| h.monitor_id);
@@ -1279,14 +1315,17 @@ impl InkService {
         capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
         // 화면을 먼저 돌려준다(클립보드·파일은 그 뒤)
-        if matches!(self.mode, Mode::Capture { .. }) {
+        if is_overlay_capture {
             self.end_capture();
         } else {
             self.emit_state();
         }
-        if let Some((session, layout)) = afterimage {
-            self.ports.overlay.flash_afterimage(session, rect, &layout);
+        if use_shutter_flash {
+            self.ports.overlay.flash_shutter(feedback_session, rect, &feedback_layout);
+        } else {
+            self.ports.overlay.flash_afterimage(feedback_session, rect, &feedback_layout);
         }
+        self.maybe_play_shutter_sound();
         let to_draw = handoff.is_some();
         self.cap.handoff = handoff;
 
@@ -1435,6 +1474,7 @@ impl InkService {
                 };
                 self.remember_capture(&capture);
                 self.cap.pins.insert(id, capture);
+                self.maybe_play_shutter_sound();
                 self.emit_state();
             }
             Err(e) => {
@@ -2085,6 +2125,7 @@ impl InkService {
         self.overlay_epoch += 1;
         let overlay_epoch = self.overlay_epoch;
         let single_surface = resolve_single_surface(self.settings.bool("capture.singleSurface"));
+        let magnet_enabled = self.settings.bool("capture.magnet");
         let restored_annotations = (!d.annot_snapshots.is_empty()).then(|| serde_json::Value::Array(d.annot_snapshots.values().cloned().collect()));
         let overlay = OverlaySession {
             session,
@@ -2092,6 +2133,7 @@ impl InkService {
             cursor: d.snapshot.cursor,
             native_frame: false,
             single_surface,
+            magnet_enabled,
             epoch: overlay_epoch,
             highlight: Some(d.rect),
             monitors: layout

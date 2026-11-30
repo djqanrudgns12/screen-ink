@@ -164,6 +164,7 @@ pub fn apply_class_b<R: Runtime>(w: &WebviewWindow<R>, disable_transitions: bool
 pub fn restore_all_transparent_windows<R: Runtime>(app: &AppHandle<R>) {
     for (label, w) in app.webview_windows() {
         let is_class_b = label == crate::ISLAND
+            || label == crate::CAPTURE_TOAST
             || label == crate::zoom_hud::LABEL
             || label == crate::rec_frame::REC_FRAME
             || crate::overlay::is_overlay_label(&label)

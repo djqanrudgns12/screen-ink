@@ -1221,6 +1221,7 @@ impl InkService {
         self.clear_discarded_capture();
         let t = Instant::now();
         self.prepare_overlays();
+        self.ports.overlay.cancel_afterimage();
         let layout = self.prepared.clone().unwrap_or_default();
         let cursor = self.ports.monitors.cursor();
         let probe_ms = ms(t.elapsed());
@@ -1261,6 +1262,7 @@ impl InkService {
         self.overlay_epoch += 1;
         let overlay_epoch = self.overlay_epoch;
         let single_surface = crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
+        let magnet_enabled = self.settings.bool("capture.magnet");
         let windows = filter_windows(&raw, &layout, std::process::id(), &self.excluded_apps());
         if self.case_dir_on() {
             let own = std::process::id();
@@ -1275,6 +1277,7 @@ impl InkService {
             cursor,
             native_frame: false,
             single_surface,
+            magnet_enabled,
             epoch: overlay_epoch,
             highlight,
             monitors: layout

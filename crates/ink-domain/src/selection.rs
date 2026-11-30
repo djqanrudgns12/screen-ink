@@ -359,6 +359,7 @@ pub struct Selector {
     intent: Option<LevelIntent>,
     cursor_included: bool,
     help: bool,
+    magnet_enabled: bool,
     magnet: bool,
     shift: bool,
     armed_edges: Option<Edges>,
@@ -392,6 +393,7 @@ impl Selector {
             intent: None,
             cursor_included: false,
             help: false,
+            magnet_enabled: true,
             magnet: true,
             shift: false,
             armed_edges: None,
@@ -411,6 +413,19 @@ impl Selector {
     /// 설정된 화면 안 키로 판정한다(R-KEY-6).
     pub fn with_keys(mut self, keys: CaptureKeys) -> Selector {
         self.keys = keys;
+        self
+    }
+
+    /// 세부 영역까지 찾기(`capture.element`) 초기 설정.
+    pub fn with_elements(mut self, on: bool) -> Selector {
+        self.elements = on;
+        self
+    }
+
+    /// 자동 맞춤(`capture.magnet`) 초기 설정.
+    pub fn with_magnet(mut self, on: bool) -> Selector {
+        self.magnet_enabled = on;
+        self.magnet = on;
         self
     }
 
@@ -770,7 +785,7 @@ impl Selector {
         match button {
             Button::Left => {
                 self.cursor = p;
-                self.magnet = !alt.unwrap_or_else(|| ctx.alt_down());
+                self.magnet = self.magnet_enabled && !alt.unwrap_or_else(|| ctx.alt_down());
                 self.armed_edges = None;
                 self.pressed = Some(p);
                 self.grip_down = match self.state {
@@ -802,7 +817,7 @@ impl Selector {
         self.grip_down = None;
         self.armed_edges = None;
         let alt_down = alt.unwrap_or_else(|| ctx.alt_down());
-        self.magnet = !alt_down;
+        self.magnet = self.magnet_enabled && !alt_down;
         if let Some(s) = shift {
             self.shift = s;
         }
@@ -823,7 +838,7 @@ impl Selector {
 
     fn on_alt(&mut self, alt_down: bool, ctx: &mut dyn Context) -> Effect {
         let before = self.display_sig();
-        self.magnet = !alt_down;
+        self.magnet = self.magnet_enabled && !alt_down;
         if !self.update_active_geometry(self.cursor, false, ctx.scale_at(self.cursor), ctx.virtual_bounds()) {
             return Effect::None;
         }
@@ -843,7 +858,7 @@ impl Selector {
         let moved = p != self.cursor;
         let before = self.display_sig();
         self.cursor = p;
-        self.magnet = !alt.unwrap_or_else(|| ctx.alt_down());
+        self.magnet = self.magnet_enabled && !alt.unwrap_or_else(|| ctx.alt_down());
         if let Some(s) = shift {
             self.shift = s;
         }
@@ -1542,5 +1557,26 @@ mod tests {
             adjust_rect_ext(base, Grip::Move, pt(-800, 300), pt(-700, 350), neg_bounds, true),
             adjust_rect_ext(base, Grip::Move, pt(-800, 300), pt(-700, 350), neg_bounds, false),
         );
+    }
+
+    #[test]
+    fn elements와_magnet_설정을_끄면_요소와_자석이_꺼진다() {
+        let mut c = ctx();
+        // capture.element = false → 커서 아래 창/요소가 있어도 창 수준에서 멈춘다
+        let mut s_no_el = Selector::new(pt(300, 300), &c).with_elements(false);
+        s_no_el.handle(Input::Move(pt(320, 320)), &mut c);
+        assert_eq!(s_no_el.view().path, vec!["창"]);
+        assert_eq!(s_no_el.rect(), Some(PhysRect::new(100, 100, 1200, 800)));
+
+        // capture.magnet = false → 스냅 경계 근처에서도 흡착되지 않고 magnet=false 유지
+        let mut s_no_mag = Selector::new(pt(50, 50), &c).with_magnet(false);
+        assert!(!s_no_mag.view().magnet);
+        s_no_mag.handle(Input::Down(pt(200, 200), Button::Left), &mut c);
+        s_no_mag.handle(Input::Move(pt(1296, 500)), &mut c); // x=1300 경계에서 4px 이내지만 비흡착
+        assert!(!s_no_mag.view().magnet);
+        assert_eq!(s_no_mag.rect().unwrap().right(), 1296);
+        // Alt 떼기 이벤트가 와도 설정이 꺼져 있으므로 magnet=false 유지
+        s_no_mag.handle(Input::Alt(false), &mut c);
+        assert!(!s_no_mag.view().magnet);
     }
 }

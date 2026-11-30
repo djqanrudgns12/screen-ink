@@ -1061,13 +1061,14 @@
     // 고르기 화면(어둡게·툴바)이 아직 남아 있으면 걷고 잔상만
     if (activeSession !== null) clearOverlay();
     const token = ++afterimageSeq;
-    afterimage = { token, ...css };
+    const durationMs = Math.max(0, ev.durationMs ?? 400);
+    afterimage = { token, flash: Boolean(ev.flash), durationMs, ...css };
     afterimageTimer = setTimeout(
       () => {
         afterimageTimer = null;
         if (afterimage?.token === token) afterimage = null;
       },
-      Math.max(0, ev.durationMs ?? 400) + 40,
+      durationMs + 40,
     );
   }
 
@@ -1201,6 +1202,7 @@
           monitors: sessionMonitors,
           ownerMonitor: mon,
           allowLocalDrag: e.overlay.kind !== 'window',
+          magnetEnabled: e.overlay.magnetEnabled ?? true,
         });
         syncActiveMoveGrip();
 
@@ -2391,18 +2393,31 @@
 {/if}
 
 {#if afterimage}
-  <!-- 확정 직후 고른 자리 주황 잔상 0.4초(R-CAP-26). 창은 클릭 통과(Rust), 여기도 포인터를 받지 않는다 -->
+  <!-- 확정 직후 고른 자리 주황 잔상 또는 즉시 캡처 셔터 플래시(R-CAP-26). 창은 클릭 통과(Rust), 여기도 포인터를 받지 않는다 -->
   <div class="ink-afterimage-layer" aria-hidden="true">
-    <SelectionFrame
-      x={afterimage.x}
-      y={afterimage.y}
-      width={afterimage.width}
-      height={afterimage.height}
-      state="afterimage"
-      scrim={false}
-      instant
-      label={t('capture.afterimage.label')}
-    />
+    {#key afterimage.token}
+      {#if afterimage.flash}
+        <div
+          class="ink-shutter-flash"
+          style:left="{afterimage.x}px"
+          style:top="{afterimage.y}px"
+          style:width="{afterimage.width}px"
+          style:height="{afterimage.height}px"
+          style:--shutter-ms="{afterimage.durationMs}ms"
+        ></div>
+      {:else}
+        <SelectionFrame
+          x={afterimage.x}
+          y={afterimage.y}
+          width={afterimage.width}
+          height={afterimage.height}
+          state="afterimage"
+          scrim={false}
+          instant
+          label={t('capture.afterimage.label')}
+        />
+      {/if}
+    {/key}
   </div>
 {/if}
 
@@ -2500,6 +2515,28 @@
     pointer-events: none;
     background: transparent;
     z-index: 41;
+  }
+
+  .ink-shutter-flash {
+    position: absolute;
+    box-sizing: border-box;
+    pointer-events: none;
+    border-radius: 2px;
+    background: var(--ink-shutter-flash-bg);
+    box-shadow: var(--ink-shutter-flash-shadow);
+    animation: ink-shutter-flash var(--shutter-ms, 320ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes ink-shutter-flash {
+    0% {
+      opacity: 0.96;
+    }
+    24% {
+      opacity: 0.82;
+    }
+    100% {
+      opacity: 0;
+    }
   }
 
   .ink-overlay-img {

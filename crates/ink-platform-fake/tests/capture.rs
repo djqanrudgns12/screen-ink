@@ -198,3 +198,15 @@ fn 단축키를_꺼도_캡처는_트레이에서_시작할_수_있게_모드만_
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Ignored);
     assert_eq!(s.mode(), Mode::Idle);
 }
+
+#[test]
+fn capture_element와_magnet_설정이_선택기에_반영된다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.element", &json!(false)).ok);
+    assert!(s.update_setting("capture.magnet", &json!(false)).ok);
+    s.on_hotkey("region");
+    assert!(w.elements.0.lock().unwrap().requested.is_empty(), "capture.element=false면 UIA/AX 색인을 요청하지 않는다");
+    let shown = w.overlay.0.lock().unwrap().shown.last().unwrap().clone();
+    assert!(!shown.magnet_enabled);
+}

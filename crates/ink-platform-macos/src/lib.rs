@@ -30,6 +30,8 @@ mod pixels;
 #[cfg(target_os = "macos")]
 pub mod recorder;
 #[cfg(target_os = "macos")]
+pub mod sound;
+#[cfg(target_os = "macos")]
 pub mod window;
 #[cfg(target_os = "macos")]
 pub mod updater;
@@ -84,6 +86,10 @@ mod mac {
 
         fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
             cursor::sprite(&space())
+        }
+
+        fn clear_cached_frames(&mut self) {
+            capture::clear_images();
         }
 
         fn prepare_window(&mut self, window: Option<u64>) {

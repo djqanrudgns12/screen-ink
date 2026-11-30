@@ -417,3 +417,30 @@ test('무효 에코 스킵 · Shift 코너 비율 고정 · 배치 경계 fastSt
     assert.equal(dump.includes(forbidden), false);
   }
 });
+
+test('magnetEnabled=false이면 드래그·조정 중 자동 맞춤과 가이드가 꺼진다', () => {
+  const sent = [];
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, work: { x: 0, y: 0, w: 1920, h: 1040 }, scale: 1 };
+  const ctrl = createCaptureSyncController({
+    sendInput(input) {
+      sent.push(input);
+    },
+  });
+  ctrl.resetSession({ session: 31, monitors: [mon], ownerMonitor: mon, magnetEnabled: false });
+  ctrl.onPointerDown({ x: 200, y: 200 }, 0, false, false);
+  ctrl.onServerGesture({
+    session: 31,
+    gestureId: 1,
+    baseSeq: 1,
+    mode: 'armed',
+    down: { x: 200, y: 200 },
+    edges: { xs: [500], ys: [400], rects: [{ x: 500, y: 100, w: 200, h: 300 }] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+    layoutVersion: 1,
+  });
+  ctrl.onPointerMoveSamples([{ x: 497, y: 397 }], false, false);
+  assert.equal(ctrl.currentView.magnet, false);
+  assert.deepEqual(ctrl.currentView.guides, []);
+  assert.equal(ctrl.currentView.rect.x + ctrl.currentView.rect.w, 497);
+});

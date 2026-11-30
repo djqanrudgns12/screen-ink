@@ -9,7 +9,7 @@ use ink_app::state::CaptureGestureContext;
 use ink_app::{CaptureView, Frame, OverlayHost, OverlaySession};
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::http::{Request, Response};
@@ -23,10 +23,12 @@ pub const EVT_AFTERIMAGE: &str = "screen-ink://afterimage";
 pub const EVT_CAPTURE_COMMIT: &str = "screen-ink://capture-commit";
 /// 확정 직후 고른 자리 주황 잔상 지속 시간(R-CAP-26 · 10 §6).
 pub const AFTERIMAGE_DURATION_MS: u64 = 400;
+/// 즉시 캡처(F2·Shift+F1·Shift+F2) 셔터 플래시 지속 시간.
+pub const SHUTTER_FLASH_DURATION_MS: u64 = 320;
 const PREFIX: &str = "ink-overlay-";
 
 /// 잔상 알림 — 창마다 그 창 CSS 사각형을 담아 `emit_to`로 보낸다. 오버레이 화면(`CaptureOverlay.svelte`)이
-/// `SelectionFrame state="afterimage"`로 그리고, `prefers-reduced-motion: reduce`면 화면 쪽에서 건너뛴다.
+/// `SelectionFrame state="afterimage"`(또는 `flash == true`일 때 셔터 플래시)로 그리고, `prefers-reduced-motion: reduce`면 화면 쪽에서 건너뛴다.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AfterimagePayload {
@@ -39,6 +41,9 @@ pub struct AfterimagePayload {
     pub css: CssRect,
     /// 세대(늦게 끝난 타이머가 새 잔상을 지우지 않게)
     pub token: u64,
+    /// 즉시 캡처 셔터 깜빡임 여부(`false`면 JSON 생략)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flash: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -73,12 +78,18 @@ pub fn afterimage_targets(rect: PhysRect, layout: &MonitorLayout) -> Vec<(u32, C
         .collect()
 }
 
-/// 잔상 대상 창마다 보낼 알림(창 이름, 알림). 순수 함수 — 시험은 모든 OS에서 돈다.
-pub fn afterimage_payloads(session: u64, rect: PhysRect, layout: &MonitorLayout, token: u64) -> Vec<(String, AfterimagePayload)> {
+/// 잔상/셔터 플래시 대상 창마다 보낼 알림(창 이름, 알림). 순수 함수 — 시험은 모든 OS에서 돈다.
+pub fn afterimage_payloads_with(session: u64, rect: PhysRect, layout: &MonitorLayout, token: u64, flash: bool, duration_ms: u64) -> Vec<(String, AfterimagePayload)> {
     afterimage_targets(rect, layout)
         .into_iter()
-        .map(|(monitor_id, css)| (label(monitor_id), AfterimagePayload { session, rect, duration_ms: AFTERIMAGE_DURATION_MS, monitor_id, css, token }))
+        .map(|(monitor_id, css)| (label(monitor_id), AfterimagePayload { session, rect, duration_ms, monitor_id, css, token, flash }))
         .collect()
+}
+
+/// 잔상 대상 창마다 보낼 알림(창 이름, 알림). 순수 함수 — 시험은 모든 OS에서 돈다.
+#[allow(dead_code)]
+pub fn afterimage_payloads(session: u64, rect: PhysRect, layout: &MonitorLayout, token: u64) -> Vec<(String, AfterimagePayload)> {
+    afterimage_payloads_with(session, rect, layout, token, false, AFTERIMAGE_DURATION_MS)
 }
 
 pub fn label(monitor: u32) -> String {
@@ -573,6 +584,8 @@ pub struct TauriOverlayHost<R: Runtime> {
     thumbs: crate::adapters::ThumbStore,
     /// 잔상 400 ms 타이머 세대 — 새 세션 시작·숨기기가 오면 이전 타이머는 무시
     afterimage_gen: Arc<AtomicU64>,
+    /// 현재 잔상/셔터 플래시로 오버레이 창이 떠 있는지 여부
+    afterimage_active: Arc<AtomicBool>,
 }
 
 /// 썸네일 주소(`frame_url`과 같은 규칙).
@@ -597,11 +610,65 @@ impl<R: Runtime> TauriOverlayHost<R> {
             single_surface: false,
             thumbs,
             afterimage_gen: Arc::new(AtomicU64::new(0)),
+            afterimage_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
     fn bump_afterimage_gen(&self) -> u64 {
+        self.afterimage_active.store(false, Ordering::SeqCst);
         self.afterimage_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn flash_feedback(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout, flash: bool, duration_ms: u64) {
+        if afterimage_targets(rect, layout).is_empty() {
+            return;
+        }
+        let token = self.bump_afterimage_gen();
+        let targets = afterimage_payloads_with(session, rect, layout, token, flash, duration_ms);
+        let mut shown_labels = Vec::with_capacity(targets.len());
+        for (l, payload) in targets {
+            let Some(w) = self.app.get_webview_window(&l) else { continue };
+            let _ = w.set_ignore_cursor_events(true);
+            crate::chrome::apply_class_b(&w, true);
+            // 그 창 기준 CSS 사각형을 그 창에만 — 화면(CaptureOverlay)이 SelectionFrame/셔터 플래시로 그린다
+            let _ = self.app.emit_to(l.as_str(), EVT_AFTERIMAGE, &payload);
+            if show_raw(&w, true).is_ok() {
+                shown_labels.push(l);
+            } else {
+                let _ = w.set_ignore_cursor_events(false);
+            }
+        }
+        if shown_labels.is_empty() {
+            return;
+        }
+        self.afterimage_active.store(true, Ordering::SeqCst);
+        let app = self.app.clone();
+        let gen = self.afterimage_gen.clone();
+        let active = self.afterimage_active.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(duration_ms));
+            if gen.load(Ordering::SeqCst) != token {
+                return;
+            }
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if gen.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                active.store(false, Ordering::SeqCst);
+                for l in &shown_labels {
+                    if let Some(w) = h.get_webview_window(l) {
+                        #[cfg(not(windows))]
+                        let _ = show_raw(&w, false);
+                        let _ = w.set_ignore_cursor_events(false);
+                        crate::chrome::apply_class_b(&w, true);
+                        // 클릭 통과 해제가 창 스타일을 다시 적용한다. 잔상 창은 그 뒤에 숨겨야 입력이 돌아간다.
+                        #[cfg(windows)]
+                        let _ = show_raw(&w, false);
+                    }
+                }
+            });
+        });
     }
 
     /// 정지 화면을 네이티브 창에 바로 그린다(Windows GDI·맥 CALayer). 모든 모니터에 그렸으면 true.
@@ -841,52 +908,28 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
     }
 
     fn flash_afterimage(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
-        if afterimage_targets(rect, layout).is_empty() {
+        self.flash_feedback(session, rect, layout, false, AFTERIMAGE_DURATION_MS);
+    }
+
+    fn flash_shutter(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
+        self.flash_feedback(session, rect, layout, true, SHUTTER_FLASH_DURATION_MS);
+    }
+
+    fn cancel_afterimage(&mut self) {
+        if !self.afterimage_active.swap(false, Ordering::SeqCst) {
             return;
         }
-        let token = self.bump_afterimage_gen();
-        let targets = afterimage_payloads(session, rect, layout, token);
-        let mut shown_labels = Vec::with_capacity(targets.len());
-        for (l, payload) in targets {
-            let Some(w) = self.app.get_webview_window(&l) else { continue };
-            let _ = w.set_ignore_cursor_events(true);
-            crate::chrome::apply_class_b(&w, true);
-            // 그 창 기준 CSS 사각형을 그 창에만 — 화면(CaptureOverlay)이 SelectionFrame state="afterimage"로 그린다
-            let _ = self.app.emit_to(l.as_str(), EVT_AFTERIMAGE, &payload);
-            if show_raw(&w, true).is_ok() {
-                shown_labels.push(l);
-            } else {
+        self.bump_afterimage_gen();
+        for (l, w) in self.app.webview_windows() {
+            if l.starts_with(PREFIX) {
+                #[cfg(not(windows))]
+                let _ = show_raw(&w, false);
                 let _ = w.set_ignore_cursor_events(false);
+                crate::chrome::apply_class_b(&w, true);
+                #[cfg(windows)]
+                let _ = show_raw(&w, false);
             }
         }
-        if shown_labels.is_empty() {
-            return;
-        }
-        let app = self.app.clone();
-        let gen = self.afterimage_gen.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(AFTERIMAGE_DURATION_MS));
-            if gen.load(Ordering::SeqCst) != token {
-                return;
-            }
-            let h = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                if gen.load(Ordering::SeqCst) != token {
-                    return;
-                }
-                for l in &shown_labels {
-                    if let Some(w) = h.get_webview_window(l) {
-                        #[cfg(not(windows))]
-                        let _ = show_raw(&w, false);
-                        let _ = w.set_ignore_cursor_events(false);
-                        crate::chrome::apply_class_b(&w, true);
-                        // 클릭 통과 해제가 창 스타일을 다시 적용한다. 잔상 창은 그 뒤에 숨겨야 입력이 돌아간다.
-                        #[cfg(windows)]
-                        let _ = show_raw(&w, false);
-                    }
-                }
-            });
-        });
     }
 
     fn request_commit(&mut self, request: &ink_app::capture::CommitRequest) -> bool {
@@ -1038,6 +1081,15 @@ mod tests {
             serde_json::json!({ "session": 4, "rect": { "x": 1820, "y": 300, "w": 400, "h": 150 }, "durationMs": 400, "monitorId": 0, "css": { "x": 1820.0, "y": 300.0, "w": 400.0, "h": 150.0 }, "token": 9 })
         );
         assert!(afterimage_payloads(4, PhysRect::new(0, 0, 0, 10), &layout, 9).is_empty());
+
+        let shutter = afterimage_payloads_with(5, PhysRect::new(0, 0, 1920, 1080), &layout, 12, true, SHUTTER_FLASH_DURATION_MS);
+        assert_eq!(shutter.len(), 1);
+        assert_eq!(shutter[0].0, "ink-overlay-0");
+        assert!(shutter[0].1.flash);
+        assert_eq!(shutter[0].1.duration_ms, SHUTTER_FLASH_DURATION_MS);
+        let shutter_json = serde_json::to_value(&shutter[0].1).unwrap();
+        assert_eq!(shutter_json["flash"], true);
+        assert_eq!(shutter_json["durationMs"], SHUTTER_FLASH_DURATION_MS);
     }
 
     #[test]

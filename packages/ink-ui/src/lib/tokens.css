@@ -287,6 +287,8 @@
   --ink-zoom-pointer-stroke: #121212;
   --ink-zoom-pointer-filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
   --ink-evidence-stroke: rgba(0, 0, 0, 0.75);
+  --ink-shutter-flash-bg: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.30) 52%, rgba(17, 17, 20, 0.18) 100%);
+  --ink-shutter-flash-shadow: inset 0 0 0 3px var(--ink-accent), inset 0 0 28px rgba(17, 17, 20, 0.16);
   --ink-text-shadow-subtle: 0 0 1px rgba(0, 0, 0, 0.35);
   --ink-board-white-text: #5E5E5B;
   --ink-board-black-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.14);

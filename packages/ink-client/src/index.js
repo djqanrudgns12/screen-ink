@@ -171,6 +171,7 @@
  * @property {number} [monitorId]   이 알림을 받는 오버레이 창의 모니터(Rust가 창마다 emit_to)
  * @property {{x: number, y: number, w: number, h: number}} [css]  그 창 기준 CSS 사각형 — 없으면 화면이 rect를 직접 바꾼다
  * @property {number} [token]       세대(늦게 끝난 타이머가 새 잔상을 지우지 않게)
+ * @property {boolean} [flash]      true = 즉시 캡처(F2 등) 셔터 플래시
  *
  * @typedef {'copy'|'save'|'quickSave'|'pin'} CommitAction
  *
@@ -207,6 +208,7 @@
  * @property {boolean} nativeFrame  true = 네이티브 창이 이미 정지 화면(50% 어둡게 + 강조만 밝게)을 그림 →
  *   UI는 이미지·어둡게를 깔지 않고 투명 층(테두리·꺾쇠·확대경·크기)만. 이미지는 확대경용으로 늦게 읽음
  * @property {boolean} [singleSurface]  true = A-1 단일 표면(네이티브는 순수 원본만, WebView가 스크림·틀·꺾쇠 전담)
+ * @property {boolean} [magnetEnabled]  자동 맞춤(`capture.magnet`) 활성화 여부
  * @property {number} [epoch]           모니터 구성·오버레이 epoch 세대
  * @property {PhysRect} [highlight] 첫 강조(물리 px) — 진입 순간 = 커서 모니터 전체(F1·F3), F2 = 커서 아래 창
  * @property {any} [restoredAnnotations]  버린 주석 되살리기(R2-UNDO-1): 복원할 주석 스냅숏 목록

@@ -53,7 +53,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
+        self.end_zoom_settled();
         self.end_capture();
+        self.end_draw_for_switch();
         let layout = self.ports.monitors.layout();
         let Some(rect) = self.cap.ranges.for_layout(&layout.fingerprint()).first().copied() else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.noRecent")));
@@ -67,7 +69,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
+        self.end_zoom_settled();
         self.end_capture();
+        self.end_draw_for_switch();
         let layout = self.ports.monitors.layout();
         let cursor = self.ports.monitors.cursor();
         let Some(rect) = layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).map(|m| m.bounds) else {
@@ -79,17 +83,20 @@ impl InkService {
 
     /// 지금 화면을 찍어 F1 확정과 같은 길(`finish_with`)로 — 잠깐 스냅숏을 쥐었다가 버린다.
     fn capture_rect_now(&mut self, rect: PhysRect, layout: MonitorLayout, quick_policy: bool, source: CaptureToastSource) {
-        self.dismiss_capture_toast();
         self.clear_discarded_capture();
+        self.prepare_overlays();
+        self.ports.overlay.cancel_afterimage();
         let frames = match self.ports.screen.capture(&layout) {
             Ok(f) if !f.is_empty() => f,
             Err(e) if e.starts_with(NO_SCREEN_PERMISSION) => {
                 log::warn!("capture failed: {e}");
+                self.dismiss_capture_toast();
                 self.island(self.no_screen_permission_island());
                 return;
             }
             other => {
                 log::warn!("capture failed: {}", other.err().as_deref().unwrap_or("no frames"));
+                self.dismiss_capture_toast();
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                 return;
             }
@@ -107,6 +114,7 @@ impl InkService {
         self.snapshot = None;
         self.cap.frames.clear();
         self.cap.cursor = None;
+        self.ports.screen.clear_cached_frames();
     }
 
     /// `Alt+F1`: 3·5·10초(`capture.delay`) 뒤 F1. 카운트다운 중 같은 키 = 취소.
@@ -120,7 +128,9 @@ impl InkService {
         if self.secure_blocked() {
             return;
         }
+        self.end_zoom_settled();
         self.end_capture();
+        self.end_draw_for_switch();
         self.clear_discarded_capture();
         let secs = self.settings.get("capture.delay").and_then(|v| v.as_u64()).unwrap_or(3).clamp(1, 60) as u32;
         self.rec.delay = Some(Delay { due_ms: self.clock_ms() + secs as u64 * 1000, shown: secs });

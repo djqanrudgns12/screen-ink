@@ -488,6 +488,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   let ownerMonitor = null;
   let virtualBounds = { x: 0, y: 0, w: 0, h: 0 };
   let allowLocalDrag = true;
+  let magnetEnabled = true;
 
   let gestureSeq = 0;
   let nextSeq = 0;
@@ -583,6 +584,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   /** @param {{ x: number, y: number }} p @param {boolean} alt @param {boolean} [shift=shiftDown] @param {any} [g=active] @param {boolean} [useStepFilter=true] */
   function stepGestureSample(p, alt, shift = shiftDown, g = active, useStepFilter = true) {
     if (!g) return;
+    const useMagnet = magnetEnabled && !alt;
     if (g.mode === 'armed') {
       const far = Math.abs(p.x - g.down.x) > DRAG_SLOP || Math.abs(p.y - g.down.y) > DRAG_SLOP;
       if (!far) return;
@@ -595,7 +597,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       } else {
         g.mode = 'drag';
         const sSnap = { x: null, y: null };
-        g.anchor = !alt
+        g.anchor = useMagnet
           ? snapPointSpatial(g.down, [g.down.x, g.down.x], [g.down.y, g.down.y], g.edges, scaleAt(monitors, g.down), true, sSnap)
           : { ...g.down };
         g.snapState = { x: null, y: null };
@@ -609,7 +611,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
 
     if (g.mode === 'drag' && g.anchor) {
       let curPt;
-      if (!alt) {
+      if (useMagnet) {
         const spanX = /** @type {[number, number]} */ ([Math.min(g.anchor.x, p.x), Math.max(g.anchor.x, p.x)]);
         const spanY = /** @type {[number, number]} */ ([Math.min(g.anchor.y, p.y), Math.max(g.anchor.y, p.y)]);
         curPt = snapPointSpatial(p, spanX, spanY, g.edges, s, allowNewGrab, g.snapState);
@@ -629,12 +631,12 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         path: [],
         level: -1,
         guides: guidesOf(rect, g.snapState),
-        magnet: !alt,
+        magnet: useMagnet,
       };
     } else if (g.mode === 'adjust' && g.base && g.grip && g.from) {
       const shiftCorner = Boolean(shift) && isCornerGrip(g.grip);
       let to;
-      if (!alt && g.grip.kind !== 'move' && !shiftCorner) {
+      if (useMagnet && g.grip.kind !== 'move' && !shiftCorner) {
         const lx = g.grip.left ? p.x : g.base.x;
         const rx = g.grip.right ? p.x : g.base.x + g.base.w;
         const ty = g.grip.top ? p.y : g.base.y;
@@ -664,7 +666,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         path: [],
         level: -1,
         guides: guidesOf(rect, g.snapState),
-        magnet: !alt,
+        magnet: useMagnet,
       };
     }
   }
@@ -677,12 +679,13 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   }
 
   return {
-    /** @param {{ session: number | null, monitors: any[], ownerMonitor: any, allowLocalDrag?: boolean }} init */
+    /** @param {{ session: number | null, monitors: any[], ownerMonitor: any, allowLocalDrag?: boolean, magnetEnabled?: boolean }} init */
     resetSession(init) {
       session = init.session;
       monitors = Array.isArray(init.monitors) ? init.monitors : [];
       ownerMonitor = init.ownerMonitor ?? null;
       allowLocalDrag = init.allowLocalDrag ?? true;
+      magnetEnabled = init.magnetEnabled ?? true;
       virtualBounds = virtualBoundsOf(monitors);
       gestureSeq = 0;
       nextSeq = 0;

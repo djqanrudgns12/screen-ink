@@ -1,6 +1,6 @@
 //! 단계 6 통합 시험(가짜 세계): F2 창 캡처·대체 사슬 · 바로 캡처 키 4종 · F3 녹화 범위·자동 중지·복구·겹침.
 
-use ink_app::{CaptureInput, CaptureToastKind, CaptureToastSource, Frame, HotkeyOutcome, InkService, IslandKind, MicAccess, SystemEvent, WindowShot, ACTION_PERM_MIC, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
+use ink_app::{CaptureInput, CaptureToastKind, CaptureToastSource, Frame, HotkeyOutcome, InkService, IslandKind, MicAccess, SystemEvent, WindowShot, ACTION_PERM_MIC, NO_SCREEN_PERMISSION, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysRect};
 use ink_domain::mode::Mode;
 use ink_domain::recording::{Leftover, RecTarget};
@@ -701,4 +701,91 @@ fn f2_모드별_결과_전용폴더_제자리변형_다른이름저장_꺼짐설
     w.desk.0.lock().unwrap().clipboard_locked = true;
     s.on_hotkey("window");
     assert_eq!((w.last_island().unwrap().kind, w.last_island().unwrap().text.as_str()), (IslandKind::Problem, "복사하지 못했어요"));
+}
+
+#[test]
+fn f2_연속_캡처는_토스트를_제자리에서_갱신하고_셔터플래시와_찰칵소리를_실행한다() {
+    use serde_json::json;
+
+    let w = FakeWorld::new();
+    colored_frames(&w);
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(300, 200, 150));
+    let mut s = service(&w);
+
+    // 1) F1 영역 캡처 완료: 잔상(flash=false) + 토스트, sound=false → 0회
+    s.on_hotkey("region");
+    click(&mut s, 400, 300);
+    s.capture_input(CaptureInput::Command { name: "copy".into() });
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 0);
+    assert_eq!(w.overlay.0.lock().unwrap().afterimages.len(), 1);
+    assert!(!w.overlay.0.lock().unwrap().afterimages[0].2, "F1은 일반 잔상");
+    let first_toast = w.last_capture_toast().unwrap();
+
+    // 2) F1 뒤 F2(screen) 즉시 실행: 중간에 None(닫힘) 없이 새 토스트 + 셔터 플래시 + 캐시 해제 + sound 켜면 재생
+    assert!(s.update_setting("capture.sound", &json!(true)).ok);
+    let cancels_before = w.overlay.0.lock().unwrap().afterimage_cancels;
+    s.on_hotkey("window");
+    let toasts = w.capture_toast_events();
+    assert!(!toasts.iter().any(|t| t.is_none()), "F2 직전 불필요한 None 토스트가 없어야 함: {toasts:?}");
+    let second_toast = w.last_capture_toast().unwrap();
+    assert!(second_toast.id > first_toast.id);
+    assert_eq!(second_toast.source, CaptureToastSource::QuickScreen);
+    assert_eq!(w.overlay.0.lock().unwrap().afterimage_cancels, cancels_before + 1);
+    assert_eq!(w.overlay.0.lock().unwrap().afterimages.len(), 2);
+    assert!(w.overlay.0.lock().unwrap().afterimages[1].2, "F2 screen은 셔터 플래시");
+    assert_eq!(w.screen.0.lock().unwrap().cached_clears, 1);
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 1);
+
+    // 3) 구 id로 clear_capture_toast를 불러도 최신 토스트를 지우지 않는다
+    s.clear_capture_toast(Some(first_toast.id));
+    assert!(s.last_save_suggestion().is_some());
+    s.save_last();
+    let morphed_toast = w.last_capture_toast().unwrap();
+    assert!(morphed_toast.morphed, "모핑에서는 찰칵 소리 추가 안 함");
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 1);
+
+    // 4) F2(active) 및 Shift+F1도 셔터 플래시 + 찰칵 소리
+    s.capture_active_window();
+    assert!(w.overlay.0.lock().unwrap().afterimages.last().unwrap().2);
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 2);
+
+    s.capture_last_range();
+    assert!(w.overlay.0.lock().unwrap().afterimages.last().unwrap().2);
+    assert_eq!(w.screen.0.lock().unwrap().cached_clears, 2);
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 3);
+
+    // 5) 핀 고정 성공 시에도 찰칵 소리 1회
+    s.on_hotkey("region");
+    click(&mut s, 400, 300);
+    s.capture_input(CaptureInput::Command { name: "pin".into() });
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 4);
+
+    // 6) 판서(Draw) 중 Shift+F1 / F2 active 호출 시 판서 모드를 끝내고 즉시 캡처한다
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Draw { .. }));
+    s.capture_last_range();
+    assert_eq!(s.mode(), Mode::Idle);
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Draw { .. }));
+    s.capture_active_window();
+    assert_eq!(s.mode(), Mode::Idle);
+
+    // 7) 최신 id로 clear_capture_toast 호출 뒤에는 dismiss_capture_toast가 None을 추가 발행하지 않는다
+    let current_id = w.last_capture_toast().unwrap().id;
+    let count_before = w.capture_toast_events().len();
+    s.clear_capture_toast(Some(current_id));
+    s.dismiss_capture_toast();
+    assert_eq!(w.capture_toast_events().len(), count_before);
+}
+
+#[test]
+fn 활성_창_캡처에서_화면_기록_권한_없음은_권한_안내를_띄운다() {
+    let w = FakeWorld::new();
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    w.screen.0.lock().unwrap().window_shots.insert(1, Err(format!("{NO_SCREEN_PERMISSION}: denied")));
+    let mut s = service(&w);
+    s.capture_active_window();
+    let island = w.last_island().unwrap();
+    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면 기록 권한이 필요해요"));
 }

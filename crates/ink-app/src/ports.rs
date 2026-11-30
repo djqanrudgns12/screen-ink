@@ -87,6 +87,8 @@ pub trait ScreenSource: Send {
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
         None
     }
+    /// 비오버레이 즉시 캡처 뒤 OS 정지 프레임 캐시(macOS CGImage 등)를 비운다.
+    fn clear_cached_frames(&mut self) {}
     /// F2 고르기 중 커서 아래 창이 정해졌다 — 창 캡처 준비(item·pool·session)를 미리 해 둔다. `None` = 준비한 것 버리기.
     fn prepare_window(&mut self, _window: Option<u64>) {}
     /// F2 창 단독 캡처(가려진 부분 포함). 첫 프레임 시간 제한·보호 화면 판정(`windowshot::after_primary`)은 어댑터가 한다.
@@ -268,6 +270,12 @@ pub trait OverlayHost: Send {
     /// 확정 직후 고른 자리에 주황 잔상 0.4초(R-CAP-26). 클릭 통과·비포커스로 띄우고 400 ms 뒤 숨긴다.
     /// 기본 구현은 no-op(가짜·미지원 어댑터 호환).
     fn flash_afterimage(&mut self, _session: u64, _rect: ink_domain::geometry::PhysRect, _layout: &MonitorLayout) {}
+    /// 즉시 캡처(F2·Shift+F1·Shift+F2) 셔터 깜빡임 + 테두리 피드백(클릭 통과·포커스 비침탈).
+    fn flash_shutter(&mut self, session: u64, rect: ink_domain::geometry::PhysRect, layout: &MonitorLayout) {
+        self.flash_afterimage(session, rect, layout);
+    }
+    /// 진행 중인 잔상·셔터 플래시 창을 즉시 숨긴다(연속 캡처 시 직전 플래시가 찍히지 않게).
+    fn cancel_afterimage(&mut self) {}
     /// 캡처 주석(4.9): 주석이 있는 범위의 결과를 내기 전에 오버레이에 주석 층을 부탁한다
     /// (`screen-ink://capture-commit`). 오버레이는 `InkService::capture_commit_annotated`로 답한다.
     /// 부탁을 보낼 수 없으면(기본 구현) `false` → 서비스는 주석 없이 지금 경로로 끝낸다.
@@ -341,6 +349,8 @@ pub trait Notifier: Send + Sync {
     fn zoom(&self, _state: Option<&crate::state::LiveZoomState>) {}
     /// 우측 하단 캡처 완료 프리뷰 카드(`screen-ink://capture-toast`, 숨길 때는 `None`).
     fn capture_toast(&self, _event: Option<&crate::state::CaptureToastEvent>) {}
+    /// 캡처 완료 찰칵 소리(설정이 켜졌을 때만 서비스가 부른다).
+    fn play_shutter_sound(&self) {}
 }
 
 pub struct Ports {

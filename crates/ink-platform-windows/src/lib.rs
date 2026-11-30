@@ -30,6 +30,8 @@ pub mod updater;
 #[cfg(windows)]
 pub mod screen;
 #[cfg(windows)]
+pub mod sound;
+#[cfg(windows)]
 pub mod magnifier;
 #[cfg(windows)]
 pub mod wgc_magnifier;

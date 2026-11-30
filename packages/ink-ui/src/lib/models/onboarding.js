@@ -208,18 +208,26 @@ export function createPracticeTracker(initialPins = 0) {
 }
 
 /**
- * 클라이언트 구독 이벤트(`state` · `island` · `afterimage`)로 연습 캡처 완료를 판정한다.
- * - 캡처 진입(`mode === 'capture'`) 뒤 `afterimage` 또는 결과 섬(`island.kind === 'result'`)이 오거나
+ * 클라이언트 구독 이벤트(`state` · `island` · `afterimage` · `captureToast`)로 연습 캡처 완료를 판정한다.
+ * - 캡처 진입(`mode === 'capture'`) 뒤 `afterimage`·`captureToast`(모핑 제외)·결과 섬(`island.kind === 'result'`)이 오거나
  *   핀 개수(`pins`)가 늘어나면 완료로 본다.
+ * - F2 빠른 캡처(`Idle → captureToast`)도 완료로 본다.
  * - 캡처 진입 뒤 아무 결과 없이 `idle` 등으로 돌아오면 취소로 보고 대기 상태를 푼다.
  * @param {{ sawCapture: boolean, completed: boolean, pins: number }} tracker
- * @param {{ type: string, state?: any, island?: any }} event
+ * @param {{ type: string, state?: any, island?: any, toast?: any }} event
  */
 export function stepPracticeTracker(tracker, event) {
   if (!tracker || tracker.completed || !event) return tracker;
 
   if (event.type === 'afterimage') {
     return { ...tracker, sawCapture: false, completed: true };
+  }
+
+  if (event.type === 'captureToast') {
+    if (event.toast && !event.toast.morphed) {
+      return { ...tracker, sawCapture: false, completed: true };
+    }
+    return tracker;
   }
 
   if (event.type === 'island') {

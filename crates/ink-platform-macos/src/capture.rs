@@ -197,7 +197,7 @@ pub(crate) fn take_image(monitor: u32, w: u32, h: u32) -> Option<CFRetained<CGIm
 }
 
 /// 쥐고 있던 그림을 놓는다(모드 끝).
-pub(crate) fn clear_images() {
+pub fn clear_images() {
     IMAGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
