@@ -1,6 +1,6 @@
 //! 고르기 흐름(단계 3): 입력 → 강조·보기 → 복사·저장·기록, 느린 앱 강등.
 
-use ink_app::{CaptureInput, InkService, IslandKind};
+use ink_app::{CaptureInput, CaptureToastKind, CaptureToastSource, InkService, IslandKind};
 use ink_domain::geometry::PhysRect;
 use ink_domain::mode::Mode;
 use ink_domain::recog::{Control, ElementCand};
@@ -57,9 +57,9 @@ fn enter는_복사하고_기록을_남기고_결과_섬() {
     s.capture_input(key("Enter"));
     assert_eq!(s.mode(), Mode::Idle);
     assert_eq!(w.desk.0.lock().unwrap().images, vec![(300, 40)]);
-    let island = w.last_island().unwrap();
-    assert_eq!((island.kind, island.text.as_str(), island.value.as_deref()), (IslandKind::Result, "복사했어요", Some("300×40")));
-    assert_eq!(island.button.unwrap().action, "capture.saveLast");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!((toast.kind, toast.source, toast.width, toast.height), (CaptureToastKind::Copy, CaptureToastSource::Region, 300, 40));
+    assert!(toast.thumb_url.as_deref().is_some_and(|u| u.starts_with("fake://thumb/")));
     let file = w.saved().unwrap();
     assert_eq!(file["sections"]["history"]["data"]["entries"][0]["rect"]["w"], 300);
     // 다음 진입에서 R = 직전 범위
@@ -74,8 +74,8 @@ fn 단색이면_hex_칩() {
     let mut s = service(&w);
     s.on_hotkey("region");
     s.capture_input(key("Enter")); // 모니터 전체 — 가짜 이미지는 전부 0(검정)
-    let island = w.last_island().unwrap();
-    assert_eq!(island.chip.unwrap().label, "#000000 복사");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!(toast.hex.as_deref(), Some("#000000"));
     s.copy_last_hex();
     assert_eq!(w.desk.0.lock().unwrap().texts, vec!["#000000".to_string()]);
 }
@@ -91,7 +91,9 @@ fn ctrl_s는_이름_규칙으로_저장하고_순번이_오른다() {
     }
     let saved = w.desk.0.lock().unwrap().saved.clone();
     assert_eq!(saved.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), vec!["수업_20260304_1", "수업_20260304_2"]);
-    assert_eq!(w.last_island().unwrap().text, "사진 폴더에 저장했어요", "폴더를 안 정했으면 사진 폴더");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!(toast.kind, CaptureToastKind::Save);
+    assert!(toast.fell_back_pictures, "폴더를 안 정했으면 사진 폴더");
 }
 
 #[test]
@@ -103,7 +105,7 @@ fn 결과_설정이_둘_다면_복사하고_저장() {
     s.capture_input(key("Enter"));
     assert_eq!(w.desk.0.lock().unwrap().images.len(), 1);
     assert_eq!(w.desk.0.lock().unwrap().saved.len(), 1);
-    assert_eq!(w.last_island().unwrap().text, "복사하고 저장했어요");
+    assert_eq!(w.last_capture_toast().unwrap().kind, CaptureToastKind::Both);
 }
 
 #[test]

@@ -7,7 +7,7 @@
   import Keycap from '../components/Keycap.svelte';
   import { syncLang, t } from '../i18n/index.svelte.js';
   import { primaryShortcut } from '../models/shortcutDisplay.js';
-  import { TRAY_TILES, formatElapsed, resolveTrayStatus } from '../models/trayMenu.js';
+  import { TRAY_TILES, formatElapsed, resolveTrayStatus, resolveTrayTiles } from '../models/trayMenu.js';
 
   /**
    * S01 메뉴 막대 / 작업 표시줄 팝오버 화면(F03 · R2-UI-TRAY · 후보 #2 Paperlogy).
@@ -51,6 +51,7 @@
   let pinnedCount = $derived(state?.pinnedCount ?? 0);
   let pinCount = $derived(state?.pins ?? 0);
   let status = $derived(resolveTrayStatus(state));
+  let tiles = $derived(resolveTrayTiles(state?.settings?.['capture.quickMode']));
   let recentCaptures = $derived(state?.recentCaptures ?? []);
   let now = $state(Date.now());
   $effect(() => {
@@ -121,7 +122,7 @@
   {/snippet}
 
   <div class="ink-tray-tiles" role="group" aria-label={t('tray.menu.aria')}>
-    {#each TRAY_TILES as tile (tile.id)}
+    {#each tiles as tile (tile.id)}
       {@const isRec = tile.id === 'record' && recording}
       {@const tileLabel = isRec ? t('tray.tile.recordStop') : t(tile.labelKey)}
       {@const combo = comboOf(tile.slotId)}

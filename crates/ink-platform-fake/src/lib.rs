@@ -224,6 +224,10 @@ impl OverlayHost for FakeOverlay {
         }
     }
 
+    fn thumbnail(&mut self, w: u32, h: u32, _bgra: Vec<u8>) -> Option<String> {
+        Some(format!("fake://thumb/{w}x{h}"))
+    }
+
     fn request_commit(&mut self, request: &ink_app::capture::CommitRequest) -> bool {
         let mut o = self.0.lock().unwrap();
         if o.no_commit {
@@ -294,6 +298,8 @@ pub struct Inbox {
     pub zooms: Vec<Option<ink_app::LiveZoomState>>,
     /// 창 추적 녹화 빨간 꺾쇠 변화 기록(`Some(rect)` = 표시/이동, `None` = 숨김)
     pub record_frames: Vec<Option<PhysRect>>,
+    /// 우측 하단 캡처 완료 프리뷰 카드(`None` = 닫기)
+    pub capture_toasts: Vec<Option<ink_app::CaptureToastEvent>>,
 }
 
 #[derive(Clone, Default)]
@@ -330,6 +336,10 @@ impl Notifier for RecordingNotifier {
 
     fn record_frame(&self, rect: Option<PhysRect>) {
         self.0.lock().unwrap().record_frames.push(rect);
+    }
+
+    fn capture_toast(&self, event: Option<&ink_app::CaptureToastEvent>) {
+        self.0.lock().unwrap().capture_toasts.push(event.cloned());
     }
 }
 
@@ -371,6 +381,7 @@ pub struct Desk {
     pub texts: Vec<String>,
     pub saved: Vec<(String, String, u32, u32)>,
     pub clipboard_locked: bool,
+    pub fail_save: bool,
     /// 클립보드에 넣은 그림 화소(BGRA) — `images`와 같은 순서
     pub image_bgra: Vec<Vec<u8>>,
     /// 저장한 그림 화소(BGRA) — `saved`와 같은 순서
@@ -401,10 +412,27 @@ impl ink_app::Clipboard for FakeDesk {
 impl ink_app::FileSink for FakeDesk {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<ink_app::SavedFile, String> {
         let mut d = self.0.lock().unwrap();
+        if d.fail_save {
+            return Err("disk full".into());
+        }
         d.saved.push((folder.into(), stem.into(), w, h));
         d.saved_bgra.push(bgra.to_vec());
         drop(d);
         Ok(ink_app::SavedFile { name: format!("{stem}.png"), path: format!("{folder}\\{stem}.png"), fell_back: folder.is_empty() })
+    }
+
+    fn save_png_to_path(&mut self, path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<ink_app::SavedFile, String> {
+        let mut d = self.0.lock().unwrap();
+        if d.fail_save {
+            return Err("disk full".into());
+        }
+        let p = std::path::Path::new(path);
+        let folder = p.parent().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = p.file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| path.into());
+        let stem = p.file_stem().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+        d.saved.push((folder, stem, w, h));
+        d.saved_bgra.push(bgra.to_vec());
+        Ok(ink_app::SavedFile { name, path: path.into(), fell_back: false })
     }
 
     fn write_case(&mut self, dir: &str, case: &ink_app::case::Case, frames: &[Frame]) -> Result<String, String> {
@@ -665,6 +693,14 @@ impl FakeWorld {
 
     pub fn islands(&self) -> Vec<IslandEvent> {
         self.notifier.0.lock().unwrap().islands.clone()
+    }
+
+    pub fn last_capture_toast(&self) -> Option<ink_app::CaptureToastEvent> {
+        self.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten()
+    }
+
+    pub fn capture_toast_events(&self) -> Vec<Option<ink_app::CaptureToastEvent>> {
+        self.notifier.0.lock().unwrap().capture_toasts.clone()
     }
 }
 

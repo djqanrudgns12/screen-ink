@@ -10,6 +10,8 @@
   "tray.status.conflict": "키 {n}개 겹침",
   "tray.tile.region": "영역",
   "tray.tile.window": "창",
+  "tray.tile.windowPick": "창 고르기",
+  "tray.tile.active": "활성 창",
   "tray.tile.full": "전체",
   "tray.tile.record": "녹화",
   "tray.tile.recordStop": "중지",

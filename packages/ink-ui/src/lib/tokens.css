@@ -87,6 +87,36 @@
   --ink-island-danger: #FF5A5F;
   --ink-island-danger-glow: rgba(255, 90, 95, 0.22);
 
+  --ink-toast-bg: rgba(16, 17, 20, 0.94);
+  --ink-toast-border: rgba(255, 255, 255, 0.12);
+  --ink-toast-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ink-toast-text: #F7F8FA;
+  --ink-toast-text-sub: rgba(247, 248, 250, 0.72);
+  --ink-toast-text-meta: rgba(247, 248, 250, 0.46);
+  --ink-toast-thumb-bg: #181B20;
+  --ink-toast-thumb-ring: rgba(255, 255, 255, 0.10);
+  --ink-toast-cta-amber-bg: #FF9F0A;
+  --ink-toast-cta-amber-text: #111315;
+  --ink-toast-cta-light-bg: #F7F8FA;
+  --ink-toast-cta-light-text: #111315;
+  --ink-toast-cta-ghost-bg: rgba(255, 255, 255, 0.08);
+  --ink-toast-cta-ghost-border: rgba(255, 255, 255, 0.12);
+  --ink-toast-cta-ghost-text: rgba(247, 248, 250, 0.90);
+  --ink-toast-cta-danger-bg: rgba(255, 90, 95, 0.14);
+  --ink-toast-cta-danger-border: rgba(255, 90, 95, 0.28);
+  --ink-toast-progress-track: rgba(255, 255, 255, 0.06);
+  --ink-toast-progress-fill: rgba(255, 159, 10, 0.65);
+  --ink-toast-progress-paused: rgba(255, 255, 255, 0.38);
+  --ink-toast-pill-bg: rgba(12, 13, 16, 0.78);
+  --ink-toast-hex-bg: rgba(12, 13, 16, 0.8);
+  --ink-toast-hex-hover-bg: rgba(12, 13, 16, 0.94);
+  --ink-toast-hex-swatch-ring: rgba(255, 255, 255, 0.28);
+  --ink-toast-cta-ghost-hover-bg: rgba(255, 255, 255, 0.14);
+  --ink-toast-close-text: #8e939e;
+  --ink-toast-draw-text: #d1d4dc;
+  --ink-toast-ok: #3DD68C;
+  --ink-toast-ok-bg: rgba(61, 214, 140, 0.16);
+
   /* 확대경·지도 */
   --ink-minimap-bg: rgba(0, 0, 0, 0.85);
   --ink-minimap-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.1);

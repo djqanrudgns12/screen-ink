@@ -33,8 +33,8 @@ pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;
 pub use service::{HotkeyOutcome, ImportPreview, InkService, WindowLayoutSave, ACTION_PERM_AX, ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN, PAUSE_SLOT};
 pub use state::{
-    CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind, KeptCompat, OverlayMonitor, OverlaySession,
-    PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
+    CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind,
+    KeptCompat, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
 };
 pub use live_zoom::{ZoomHandoff, ZoomInput};
 pub use ports::{Magnifier, MagnifierFrame, NoMagnifier, ZOOM_UNSUPPORTED};

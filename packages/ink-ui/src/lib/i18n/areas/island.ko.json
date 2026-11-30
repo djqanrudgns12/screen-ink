@@ -149,5 +149,23 @@
   "island.zoom.stopped": "확대를 끝냈어요",
   "island.zoom.stoppedDetail": "확대 화면이 멈췄어요",
   "island.zoom.title": "화면 확대",
-  "island.zoom.unsupported": "화면 확대를 지원하지 않아요"
+  "island.zoom.unsupported": "화면 확대를 지원하지 않아요",
+
+  "captureToast.action.copy": "클립보드에 복사",
+  "captureToast.action.dismiss": "닫기",
+  "captureToast.action.draw": "그리기로 열기",
+  "captureToast.action.reveal": "폴더에서 열기",
+  "captureToast.action.reveal~mac": "Finder에서 보기",
+  "captureToast.action.reveal~win": "탐색기에서 열기",
+  "captureToast.action.save": "파일로 저장",
+  "captureToast.action.saveAs": "다른 위치…",
+  "captureToast.aria": "캡처 완료 미리보기",
+  "captureToast.sub.askCopy": "클립보드에도 복사할까요?",
+  "captureToast.sub.askSave": "파일로 저장할까요?",
+  "captureToast.sub.occluded": "가려진 부분 포함",
+  "captureToast.sub.pictures": "사진 폴더",
+  "captureToast.title.both": "복사하고 저장했어요",
+  "captureToast.title.copied": "클립보드에 복사했어요",
+  "captureToast.title.saved": "파일로 저장했어요",
+  "captureToast.title.savedPictures": "사진 폴더에 저장했어요"
 }

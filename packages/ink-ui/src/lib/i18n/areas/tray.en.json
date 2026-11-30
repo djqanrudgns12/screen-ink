@@ -10,6 +10,8 @@
   "tray.status.conflict": "{n} key conflicts",
   "tray.tile.region": "Region",
   "tray.tile.window": "Window",
+  "tray.tile.windowPick": "Pick win",
+  "tray.tile.active": "Active win",
   "tray.tile.full": "Full screen",
   "tray.tile.record": "Record",
   "tray.tile.recordStop": "Stop",

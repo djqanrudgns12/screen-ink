@@ -3,14 +3,15 @@
 import defaults from '../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import catalog from '../../../docs/shortcuts/catalog-v1.json' with { type: 'json' };
 
-const SNIPASTE = new Set(['F1', 'F3', 'Shift+F1', 'Ctrl+F1']);
+const SNIPASTE = new Set(['F1', 'F3', 'Shift+F1']);
 const SUGGEST_WIN = ['Ctrl+Alt+1', 'Ctrl+Alt+2', 'Ctrl+Alt+3', 'Alt+Shift+2', 'Alt+Shift+3', 'Ctrl+Shift+F1', 'Alt+Shift+F1', 'Ctrl+Alt+Q'];
 const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shift+2', 'Option+Shift+3', 'Cmd+Shift+F1', 'Option+Shift+F1', 'Cmd+Option+Q'];
 
 function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
-    'capture.result': 'copy', 'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true,
+    'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
+    'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'LICEcap' : 'licecap.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
@@ -237,6 +238,45 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const emit = (e) => subs.forEach((h) => h(e));
   const island = (island) => emit({ type: 'island', island });
   const changed = () => emit({ type: 'state', state: state() });
+  let toastSeq = 0;
+  /** @type {any} */
+  let lastToast = null;
+  /** @type {string | null} */
+  let lastSavedPath = null;
+  const resolveTargetFolder = (source) => {
+    const isQuick = source === 'quickScreen' || source === 'activeWindow' || source === 'windowPick';
+    if (isQuick && settings['capture.quickFolder']) return settings['capture.quickFolder'];
+    return settings['output.folder'];
+  };
+  const joinFolder = (folder, name) => (folder.endsWith('/') || folder.endsWith('\\') ? `${folder}${name}` : `${folder}${isMac ? '/' : '\\'}${name}`);
+  const emitCaptureToast = ({ kind, source, rect, hex = null, morphed = false, canDraw = true, savedName = null, savedPath = null }) => {
+    const duration = settings['capture.toastDuration'] || '5s';
+    if (duration === 'off') return;
+    const targetFolder = resolveTargetFolder(source);
+    const name = savedName ?? (kind !== 'copy' ? `수업_2026-03-04_09050${++saveSeq}.png` : null);
+    const fullPath = savedPath ?? (name ? joinFolder(targetFolder, name) : null);
+    if (fullPath) lastSavedPath = fullPath;
+    const toast = {
+      id: ++toastSeq,
+      kind,
+      source,
+      width: rect.w,
+      height: rect.h,
+      ...(frameUrl ? { thumbUrl: frameUrl } : {}),
+      ...(hex ? { hex } : {}),
+      ...(fullPath ? { savedPath: fullPath } : {}),
+      ...(name ? { savedName: name } : {}),
+      targetFolder,
+      fellBackPictures: false,
+      occludedIncluded: false,
+      morphed,
+      canDraw,
+      ...(canDraw && combos.draw ? { drawKey: combos.draw } : {}),
+      duration,
+    };
+    lastToast = toast;
+    emit({ type: 'captureToast', toast });
+  };
 
   // ── 이동형 업데이트 팝업 시뮬레이션 ──
   const defaultUpdateChannel =
@@ -822,24 +862,33 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (input.type === 'command' && (input.name === 'save' || input.name === 'quickSave')) {
         const r = s.rect ?? chainAt(s.p)[s.level].r;
         const finishedSession = mode.session;
+        const source = mode.kind === 'window' ? 'windowPick' : 'region';
         discarded = null;
         rememberCapture(r);
         endCaptureQuiet();
         emit({ type: 'afterimage', afterimage: { session: finishedSession, rect: r, durationMs: 400 } });
         lastRange = r;
-        island({ kind: 'result', variant: 'result', text: '저장했어요', value: `${r.w}×${r.h}`, detail: '수업_2026-03-04_090507.png', thumbUrl: frameUrl, button: { label: '폴더 열기', action: 'folder.open' }, ...toDrawButton() });
+        emitCaptureToast({ kind: 'save', source, rect: r, savedName: '수업_2026-03-04_090507.png' });
         return;
       }
       if ((input.type === 'key' && input.key === 'Enter') || input.type === 'dblclick' || (input.type === 'command' && input.name === 'copy')) {
         const r = s.rect ?? chainAt(s.p)[s.level].r;
         const finishedSession = mode.session;
+        const source = mode.kind === 'window' ? 'windowPick' : 'region';
+        const kind = input.type === 'command' && input.name === 'copy' ? 'copy' : (settings['capture.result'] || 'copy');
         lastHex = '#FFFFFF';
         discarded = null;
         rememberCapture(r);
         endCaptureQuiet();
         emit({ type: 'afterimage', afterimage: { session: finishedSession, rect: r, durationMs: 400 } });
         lastRange = r;
-        island({ kind: 'result', variant: 'result', text: '복사했어요', value: `${r.w}×${r.h}`, detail: isMac ? '한글·PPT에 ⌘V' : '한글·PPT에 Ctrl+V', thumbUrl: frameUrl, button: { label: '저장', action: 'capture.saveLast' }, buttonKey: isMac ? 'Cmd+S' : 'Ctrl+S', chip: { label: `${lastHex} 복사`, action: 'capture.copyHex' }, ...toDrawButton() });
+        emitCaptureToast({
+          kind,
+          source,
+          rect: r,
+          hex: lastHex,
+          ...(kind !== 'copy' ? { savedName: '수업_2026-03-04_090507.png' } : {}),
+        });
         return;
       }
       emitView(input.alt);
@@ -849,12 +898,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       return p ? { ...p, url: frameUrl } : null;
     },
     async pinAction(id, action) {
+      const p = pins.get(id) ?? { w: 718, h: 240 };
       if (action === 'close') pins.delete(id);
       else if (action === 'closeAll') pins.clear();
-      else if (action === 'copy') island({ kind: 'result', variant: 'result', text: '복사했어요' });
-      else if (action === 'save') island({ kind: 'result', variant: 'result', text: '저장했어요', button: { label: '폴더 열기', action: 'folder.open' } });
+      else if (action === 'copy') emitCaptureToast({ kind: 'copy', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
+      else if (action === 'save') emitCaptureToast({ kind: 'save', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
       changed();
     },
+    async reportCaptureToastBounds() {},
     async pinZoom(id, dy) {
       const p = pins.get(id) ?? { zoom: 100 };
       const levels = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400];
@@ -1015,11 +1066,17 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     simulateLock() {
       const hadRecent = recent.length > 0;
       forgetRecent();
+      if (lastToast) {
+        lastToast = null;
+        emit({ type: 'captureToast', toast: null });
+      }
       if (mode.mode === 'draw') endDraw(true);
       else if (hadRecent) changed();
     },
     async run(action, id) {
       if (action === 'island.ready') return;
+      if (action === 'captureToast.hidden') { lastToast = null; return; }
+      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick') return;
       if (action === 'capture.reopen') {
         const entry = recent.find((e) => e.id === id && Date.now() - e.at < recentTtl);
         if (entry) {
@@ -1029,11 +1086,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
         return;
       }
-      if (action === 'capture.full') {
-        lastRange = { x: 0, y: 0, w: 1920, h: 1080 };
-        rememberCapture(lastRange);
+      if (action === 'capture.active') {
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        const r = { x: 240, y: 120, w: 1440, h: 820 };
+        lastRange = r;
+        rememberCapture(r);
         changed();
-        island({ kind: 'result', text: '복사했어요', value: '1920×1080', ...toDrawButton() });
+        emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'activeWindow', rect: r });
+        return;
+      }
+      if (action === 'capture.window' && settings['capture.quickMode'] !== 'pick') {
+        if (settings['capture.quickMode'] === 'active') return this.run('capture.active');
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        const r = { x: 0, y: 0, w: 1920, h: 1080 };
+        lastRange = r;
+        rememberCapture(r);
+        changed();
+        emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
       if (action === 'settings.reveal' || action === 'firstRun.open') return;
@@ -1257,10 +1328,78 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         history.push({ kind: 'setting', path: 'output.folder', prev: settings['output.folder'] });
         settings['output.folder'] = isMac ? '~/Desktop/수업자료/캡처' : 'D:\\수업자료\\캡처'; changed(); return;
       }
+      if (action === 'folder.pickQuick') {
+        history.push({ kind: 'setting', path: 'capture.quickFolder', prev: settings['capture.quickFolder'] });
+        settings['capture.quickFolder'] = isMac ? '~/Desktop/빠른캡처' : 'D:\\빠른캡처'; changed(); return;
+      }
+      if (action === 'folder.resetQuick') {
+        history.push({ kind: 'setting', path: 'capture.quickFolder', prev: settings['capture.quickFolder'] });
+        settings['capture.quickFolder'] = ''; changed(); return;
+      }
       if (action === 'settings.export') { island({ kind: 'result', text: '설정을 내보냈어요' }); return; }
       if (action === 'capture.history.clear') { island({ kind: 'info', text: '지울 기록이 없어요' }); return; }
       if (action === 'capture.saveLast') {
-        island({ kind: 'result', variant: 'result', text: '저장했어요', detail: '수업_2026-03-04_090507.png', button: { label: '폴더 열기', action: 'folder.open' } });
+        const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+        const source = lastToast?.source ?? 'quickScreen';
+        emitCaptureToast({
+          kind: 'save',
+          source,
+          rect,
+          hex: lastToast?.hex ?? null,
+          morphed: true,
+          canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+          savedName: '수업_2026-03-04_090507.png',
+        });
+        return;
+      }
+      if (action === 'capture.saveLastAs') {
+        emit({ type: 'captureToastDialog', open: true });
+        try {
+          const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+          const source = lastToast?.source ?? 'quickScreen';
+          const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
+          const savedName = '직접지정_090507.png';
+          const savedPath = joinFolder(oneOffFolder, savedName);
+          lastSavedPath = savedPath;
+          if (settings['capture.toastDuration'] !== 'off') {
+            lastToast = {
+              id: ++toastSeq,
+              kind: 'save',
+              source,
+              width: rect.w,
+              height: rect.h,
+              ...(frameUrl ? { thumbUrl: frameUrl } : {}),
+              ...(lastToast?.hex ? { hex: lastToast.hex } : {}),
+              savedPath,
+              savedName,
+              targetFolder: oneOffFolder,
+              fellBackPictures: false,
+              occludedIncluded: false,
+              morphed: true,
+              canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+              ...(lastToast?.drawKey ? { drawKey: lastToast.drawKey } : {}),
+              duration: settings['capture.toastDuration'] || '5s',
+            };
+            emit({ type: 'captureToast', toast: lastToast });
+          }
+        } finally {
+          emit({ type: 'captureToastDialog', open: false });
+        }
+        return;
+      }
+      if (action === 'capture.copyLast') {
+        const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+        const source = lastToast?.source ?? 'quickScreen';
+        emitCaptureToast({
+          kind: 'both',
+          source,
+          rect,
+          hex: lastToast?.hex ?? null,
+          morphed: true,
+          canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+          savedName: lastToast?.savedName ?? null,
+          savedPath: lastToast?.savedPath ?? lastSavedPath,
+        });
         return;
       }
       if (action === 'capture.copyHex') {

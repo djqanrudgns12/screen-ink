@@ -15,6 +15,7 @@ import {
   resolvePopoverEscape,
   imeChoseongOf,
   resolveTrayStatus,
+  resolveTrayTiles,
 } from './trayMenu.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -26,11 +27,22 @@ test('트레이 치수와 4칸 동작 타일 명세', () => {
     TRAY_TILES.map((t) => [t.id, t.icon, t.action]),
     [
       ['region', 'region', 'capture.region'],
-      ['window', 'window', 'capture.window'],
-      ['full', 'monitor', 'capture.full'],
+      ['quick', 'monitor', 'capture.window'],
+      ['active', 'window', 'capture.active'],
       ['record', 'record', 'record.toggle'],
     ],
   );
+  assert.deepEqual(resolveTrayTiles('active').slice(1, 3).map((t) => [t.icon, t.labelKey]), [
+    ['window', 'tray.tile.active'],
+    ['window', 'tray.tile.active'],
+  ]);
+  assert.deepEqual(resolveTrayTiles('pick')[1], {
+    id: 'quick',
+    icon: 'window',
+    labelKey: 'tray.tile.windowPick',
+    action: 'capture.window',
+    slotId: 'window',
+  });
 });
 
 test('formatElapsed는 밀리초를 MM:SS로 포맷한다', () => {

@@ -41,6 +41,10 @@ fn fields() -> &'static [Field] {
         let f = |path, rule, default| Field { path, rule, default };
         vec![
             f("capture.result", Choice(&["copy", "save", "both"]), json!("copy")),
+            f("capture.quickMode", Choice(&["screen", "active", "pick"]), json!("screen")),
+            f("capture.quickResult", Choice(&["copy", "save", "both"]), json!("copy")),
+            f("capture.quickFolder", Folder, json!("")),
+            f("capture.toastDuration", Choice(&["off", "3s", "5s", "10s", "15s", "stay"]), json!("5s")),
             f("capture.cursor", Bool, json!(false)),
             f("capture.sound", Bool, json!(false)),
             f("capture.element", Bool, json!(true)),
@@ -480,8 +484,8 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 67);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 66);
+        assert_eq!(s.shortcuts.len(), 66);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 65);
     }
 
     #[test]
@@ -527,6 +531,67 @@ mod tests {
         assert!(s.set("zoom.startScale", &json!(1.3)).is_err());
         assert_eq!(s.set("zoom.shareCompat", &json!(true)), Ok(json!(false)));
         assert!(s.bool("zoom.shareCompat"));
+    }
+
+    #[test]
+    fn 확대_커서_스타일_검증과_기존_파일_하위호환() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.str("zoom.cursorStyle"), "brackets");
+        for valid in ["brackets", "ring", "drop", "pill", "pulse"] {
+            assert!(s.set("zoom.cursorStyle", &json!(valid)).is_ok(), "{valid}");
+            assert_eq!(s.str("zoom.cursorStyle"), valid);
+        }
+        assert!(s.set("zoom.cursorStyle", &json!("halo")).is_err());
+        assert!(s.set("zoom.cursorStyle", &json!("")).is_err());
+
+        // 기존 v3 파일에 zoom.cursorStyle이 없어도 기본값 "brackets"로 채워진다
+        let (legacy, warnings) = Settings::from_data(&json!({ "values": { "zoom.minimap": false } }), Platform::Win);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(legacy.str("zoom.cursorStyle"), "brackets");
+        assert!(!legacy.bool("zoom.minimap"));
+    }
+
+    #[test]
+    fn f2_빠른_캡처와_완료_프리뷰_설정_검증과_구버전_하위호환() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.str("capture.quickMode"), "screen");
+        assert_eq!(s.str("capture.quickResult"), "copy");
+        assert_eq!(s.str("capture.quickFolder"), "");
+        assert_eq!(s.str("capture.toastDuration"), "5s");
+
+        for mode in ["screen", "active", "pick"] {
+            assert!(s.set("capture.quickMode", &json!(mode)).is_ok(), "{mode}");
+        }
+        assert!(s.set("capture.quickMode", &json!("window")).is_err());
+
+        for res in ["copy", "save", "both"] {
+            assert!(s.set("capture.quickResult", &json!(res)).is_ok(), "{res}");
+        }
+        assert!(s.set("capture.quickResult", &json!("pin")).is_err());
+
+        for dur in ["off", "3s", "5s", "10s", "15s", "stay"] {
+            assert!(s.set("capture.toastDuration", &json!(dur)).is_ok(), "{dur}");
+        }
+        assert!(s.set("capture.toastDuration", &json!("20s")).is_err());
+        assert!(s.set("capture.toastDuration", &json!("desktop")).is_err());
+
+        assert!(s.set("capture.quickFolder", &json!("D:\\Captures\\Quick")).is_ok());
+
+        // 구버전 파일에 삭제된 full 단축키가 있고 새 4개 키가 없어도 경고 없이 읽고 기본값으로 채운다
+        let (legacy, warnings) = Settings::from_data(
+            &json!({
+                "values": { "capture.result": "both" },
+                "shortcuts": { "full": "Ctrl+F1", "window": "F2" }
+            }),
+            Platform::Win,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!legacy.shortcuts.contains_key("full"));
+        assert_eq!(legacy.shortcut("window"), "F2");
+        assert_eq!(legacy.str("capture.quickMode"), "screen");
+        assert_eq!(legacy.str("capture.quickResult"), "copy");
+        assert_eq!(legacy.str("capture.quickFolder"), "");
+        assert_eq!(legacy.str("capture.toastDuration"), "5s");
     }
 
     #[test]
@@ -619,21 +684,6 @@ mod tests {
         let d = a.diff(&b);
         assert_eq!(d.len(), 2);
         assert_eq!(d[1].path, "shortcuts.pin");
-    }
-
-    #[test]
-    fn 확대_커서_스타일_설정_검증과_구버전_하위호환() {
-        let mut s = Settings::defaults(Platform::Win);
-        assert_eq!(s.str("zoom.cursorStyle"), "brackets");
-        for style in ["brackets", "ring", "drop", "pill", "pulse"] {
-            assert!(s.set("zoom.cursorStyle", &json!(style)).is_ok(), "{style}");
-        }
-        assert!(s.set("zoom.cursorStyle", &json!("halo")).is_err());
-
-        let (legacy, warnings) = Settings::from_data(&json!({ "values": { "zoom.minimap": false } }), Platform::Win);
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(legacy.str("zoom.cursorStyle"), "brackets");
-        assert!(!legacy.bool("zoom.minimap"));
     }
 
     #[test]

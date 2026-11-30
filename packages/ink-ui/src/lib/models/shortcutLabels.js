@@ -9,7 +9,6 @@ export const SLOT_I18N_KEYS = {
   zoom: 'shortcuts.slot.zoom',
   board: 'shortcuts.slot.board',
   last: 'shortcuts.slot.last',
-  full: 'shortcuts.slot.full',
   active: 'shortcuts.slot.active',
   delay: 'shortcuts.slot.delay',
   restore: 'shortcuts.slot.restore',

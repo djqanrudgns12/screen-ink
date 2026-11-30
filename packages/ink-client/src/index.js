@@ -78,7 +78,8 @@
  *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'
  *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
- *   |'perm.refresh'|'settings.reveal'|'capture.full'|'capture.reopen'
+ *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
+ *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
  *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'} InkAction
  *   perm.screen·perm.accessibility = 맥 권한 요청 + 정확한 설정 칸 열기(M10) · app.relaunch = 다시 시작(화면 기록 반영)
@@ -126,6 +127,24 @@
  * @property {number} [durationMs]  보이는 시간(ms) — 없으면 종류별 기본(권한 안내처럼 설정 앱을 다녀올 동안 남길 때)
  *
  * @typedef {{x: number, y: number, w: number, h: number}} PhysRect  물리 px, 가상 화면 좌표
+ *
+ * @typedef {Object} CaptureToastEvent  우측 하단 캡처 완료 프리뷰 카드(시안 C 최종)
+ * @property {number} id
+ * @property {'copy'|'save'|'both'} kind
+ * @property {'region'|'quickScreen'|'activeWindow'|'windowPick'|'lastRange'|'pin'} source
+ * @property {number} width
+ * @property {number} height
+ * @property {string} [thumbUrl]
+ * @property {string} [hex]
+ * @property {string} [savedPath]
+ * @property {string} [savedName]
+ * @property {string} targetFolder
+ * @property {boolean} fellBackPictures
+ * @property {boolean} occludedIncluded
+ * @property {boolean} morphed
+ * @property {boolean} canDraw
+ * @property {string} [drawKey]
+ * @property {'off'|'3s'|'5s'|'10s'|'15s'|'stay'} duration
  *
  * @typedef {Object} AfterimageEvent  확정 직후 고른 자리 주황 잔상 0.4초(R-CAP-26)
  * @property {number} session
@@ -375,6 +394,7 @@
  * @property {(active: boolean) => Promise<void>} [shortcutCapture]  설정 › 단축키 녹화 칸이 키를 받는 동안 전역 키를 조용히 푼다(true)·다시 등록(false). 없는 클라이언트는 그냥 건너뛴다(R2-KEY-REC)
  * @property {(action: InkAction, id?: number) => Promise<void>} run
  * @property {(bounds: {x: number, y: number, width: number, height: number} | null) => Promise<void>} [reportIslandBounds]  섬 전용 창 안의 본체 위치·숨김
+ * @property {(bounds: {x: number, y: number, width: number, height: number} | null) => Promise<void>} [reportCaptureToastBounds]  우측 하단 프리뷰 카드 창 안 본체 위치·숨김
  * @property {() => Promise<ImportPick>} previewImport   가져오기: 파일 고르기 + 바뀌는 항목(저장 안 함)
  * @property {(path: string) => Promise<{ok: boolean, error?: string, state: InkState}>} applyImport  시트 [가져오기] — 되돌리기 1건
  * @property {() => Promise<InkState>} resetAll   모두 처음으로(확인 시트 뒤)
@@ -397,7 +417,7 @@
  * @property {(meta: CaptureCommitMeta, rgba: Uint8Array | Uint8ClampedArray | null) => Promise<void>} [captureCommitAnnotated]  'captureCommit' 부탁의 답 — 투명 주석 층(곧은 알파 RGBA, getImageData 그대로) + 모자이크 사각형. Rust가 원본에 합성
  * @property {(opts?: { includeShortcuts?: boolean }) => Promise<{ok: boolean, name?: string, error?: string}>} [exportDiagnostics]  문제 보고용 기록 묶기(R2-DIAG-1) — zip 하나로 다운로드 폴더에 저장
  * @property {() => Promise<UpdateState | null>} [getUpdateState]  이동형 업데이트 팝업 현재 상태 조회
- * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: UpdateState | null}) => void) => () => void} subscribe
+ * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: UpdateState | null}) => void) => () => void} subscribe
  */
 
 /**

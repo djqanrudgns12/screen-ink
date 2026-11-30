@@ -39,7 +39,7 @@ function buildShortcutsFromDefaults(osKey, overrides = {}) {
           ? 'draw-mode'
           : scope === 'zoom'
             ? 'zoom-mode'
-            : ['region', 'window', 'record', 'last', 'full', 'active', 'delay'].includes(id)
+            : ['region', 'window', 'record', 'last', 'active', 'delay'].includes(id)
               ? 'capture'
               : ['draw', 'zoom', 'board', 'topmost'].includes(id)
                 ? 'tools'

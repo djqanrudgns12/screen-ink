@@ -55,7 +55,7 @@
       "id": "window",
       "scope": "global",
       "group": "capture",
-      "label": "창 캡처",
+      "label": "빠른 캡처",
       "required": true,
       "later": false,
       "windowsOnly": false
@@ -101,15 +101,6 @@
       "scope": "global",
       "group": "capture",
       "label": "직전 범위 바로 캡처",
-      "required": false,
-      "later": false,
-      "windowsOnly": false
-    },
-    {
-      "id": "full",
-      "scope": "global",
-      "group": "capture",
-      "label": "모니터 전체 바로 캡처",
       "required": false,
       "later": false,
       "windowsOnly": false

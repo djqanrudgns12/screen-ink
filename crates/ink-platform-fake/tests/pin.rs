@@ -1,6 +1,6 @@
 //! 캡처 핀(R-CAP-29): 툴바 [고정] → 원래 자리·같은 크기 핀 창, 닫기·모두 닫기·복사·저장, 트레이 개수.
 
-use ink_app::{CaptureInput, InkService, IslandKind};
+use ink_app::{CaptureInput, CaptureToastKind, CaptureToastSource, InkService, IslandKind};
 use ink_domain::geometry::PhysRect;
 use ink_domain::mode::Mode;
 use ink_domain::recog::{Control, ElementCand};
@@ -63,10 +63,13 @@ fn 핀_메뉴_복사와_저장은_핀_그림으로() {
     pin_row(&mut s);
     s.pin_copy(1);
     assert_eq!(w.desk.0.lock().unwrap().images, vec![(300, 40)]);
-    assert_eq!(w.last_island().unwrap().text, "복사했어요");
+    let copy_toast = w.last_capture_toast().unwrap();
+    assert_eq!((copy_toast.kind, copy_toast.source, copy_toast.can_draw), (CaptureToastKind::Copy, CaptureToastSource::Pin, false));
     s.pin_save(1);
     assert_eq!(w.desk.0.lock().unwrap().saved.len(), 1);
     assert_eq!(w.desk.0.lock().unwrap().saved[0].2, 300);
+    let save_toast = w.last_capture_toast().unwrap();
+    assert_eq!((save_toast.kind, save_toast.source, save_toast.can_draw), (CaptureToastKind::Save, CaptureToastSource::Pin, false));
     s.pin_copy(99); // 없는 핀은 아무 일도 없다
     assert_eq!(w.desk.0.lock().unwrap().images.len(), 1);
 }

@@ -4,10 +4,10 @@
 //! 그것도 RGB 전부 0이면 "이 창은 가져올 수 없어요"(빈 이미지는 클립보드에 넣지 않는다). 고르는 동안 커서 아래 창이
 //! 바뀔 때마다 어댑터가 item·pool·session을 미리 만들어 둔다(spikes §1: ≈15 ms 숨김).
 
-use crate::capture::{CaptureInput, LastCapture};
+use crate::capture::{CaptureHandoff, CaptureInput, LastCapture};
 use crate::ports::{Frame, WINDOW_PROTECTED};
 use crate::service::InkService;
-use crate::state::{CaptureView, IslandEvent, IslandKind};
+use crate::state::{CaptureToastKind, CaptureToastSource, CaptureView, IslandEvent, IslandKind};
 use ink_domain::geometry::PhysPoint;
 use ink_domain::image::{self, Blankness, FrameRef};
 use ink_domain::mode::Mode;
@@ -110,38 +110,45 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.none")));
             return;
         };
-        self.shoot_window(w, save);
+        self.shoot_window_with(w, save, true, CaptureToastSource::WindowPick);
     }
 
     /// `Shift+F2`·F2 두 번(R-WIN-2): 지금 활성 창을 고르기 없이 바로.
     pub fn capture_active_window(&mut self) {
+        self.capture_active_window_with(None, false);
+    }
+
+    /// `fallback_handle` = 트레이 클릭 등으로 포커스를 잃기 직전 창 핸들, `quick_policy` = F2 빠른 캡처 정책 사용 여부.
+    pub fn capture_active_window_with(&mut self, fallback_handle: Option<u64>, quick_policy: bool) {
         if self.secure_blocked() {
             return;
         }
-        let Some(handle) = self.ports.probe.foreground_window() else {
-            self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.noActive")));
-            return;
-        };
         let layout = self.ports.monitors.layout();
         let raw = self.ports.windows.windows();
         let excluded: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         // 최소화·숨김·우리 창은 거른다(F2 목록과 같은 규칙)
-        let Some(w) = filter_windows(&raw, &layout, std::process::id(), &excluded).into_iter().find(|w| w.handle == handle) else {
+        let windows = filter_windows(&raw, &layout, std::process::id(), &excluded);
+        let fg = self.ports.probe.foreground_window();
+        let chosen = fg
+            .and_then(|h| windows.iter().find(|w| w.handle == h).cloned())
+            .or_else(|| fallback_handle.and_then(|h| windows.iter().find(|w| w.handle == h).cloned()));
+        let Some(w) = chosen else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.noActive")));
             return;
         };
+        self.dismiss_capture_toast();
         self.clear_discarded_capture();
-        self.shoot_window(w, false);
+        self.shoot_window_with(w, false, quick_policy, CaptureToastSource::ActiveWindow);
     }
 
-    /// 찍기 → 결과(복사·저장·섬). 보호 화면이면 안내만.
-    pub(crate) fn shoot_window(&mut self, w: WindowInfo, save: bool) {
+    /// 찍기 → 결과(복사·저장·프리뷰 카드). 보호 화면이면 안내만.
+    pub(crate) fn shoot_window_with(&mut self, w: WindowInfo, save: bool, quick_policy: bool, source: CaptureToastSource) {
         let t = Instant::now();
         match self.grab_window(&w) {
             Some((cw, ch, px, method)) => {
                 // 진단: 방식·크기·시간만(창 제목 없음, R-LOG-1)
                 log::info!("window shot {method} {cw}x{ch} in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
-                self.deliver_window(&w, cw, ch, px, method, save);
+                self.deliver_window(&w, cw, ch, px, method, save, quick_policy, source);
             }
             None => {
                 log::info!("window shot refused: protected or blank");
@@ -185,19 +192,48 @@ impl InkService {
         }
     }
 
-    /// F1 확정과 같은 결과 길(R-OUT): 화면을 먼저 돌려주고 → 클립보드·저장 → 결과 섬.
-    fn deliver_window(&mut self, w: &WindowInfo, cw: u32, ch: u32, px: Vec<u8>, method: &str, save: bool) {
+    /// F1 확정과 같은 결과 길(R-OUT): 화면을 먼저 돌려주고 → 클립보드·저장 → 우측 하단 완료 프리뷰 카드.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_window(&mut self, w: &WindowInfo, cw: u32, ch: u32, px: Vec<u8>, method: &str, save: bool, quick_policy: bool, source: CaptureToastSource) {
         let app = Some(w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty());
         let afterimage = match self.mode {
             Mode::Capture { session, .. } => self.snapshot.as_ref().map(|s| (session, s.layout.clone())),
             _ => None,
         };
+        let layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
+        let center = PhysPoint { x: w.rect.x + w.rect.w / 2, y: w.rect.y + w.rect.h / 2 };
+        let mon = layout.monitor_at(center).or_else(|| layout.nearest(center));
+        let monitor_id = mon.map(|m| m.id);
+        let handoff = monitor_id.map(|id| CaptureHandoff {
+            rect: w.rect,
+            monitor_id: id,
+            layout_fingerprint: layout.fingerprint(),
+            frame: self.cap.frames.iter().find(|f| f.monitor_id == id).cloned(),
+            at: Instant::now(),
+        });
         if self.snapshot.is_some() {
             // Shift+F1 "직전 범위"가 이 창 자리를 다시 찍을 수 있게
             self.remember_range(w.rect);
         }
-        let capture = LastCapture { w: cw, h: ch, bgra: Arc::new(px), app, hex: None };
-        let thumb = Some(self.remember_capture(&capture));
+        let target_folder = self.resolve_capture_folder(quick_policy);
+        let mut capture = LastCapture {
+            w: cw,
+            h: ch,
+            bgra: Arc::new(px),
+            app,
+            hex: None,
+            source,
+            target_folder,
+            saved_path: None,
+            saved_name: None,
+            thumb_url: None,
+            copied: false,
+            occluded_included: method != "snapshot",
+            monitor_id,
+        };
+        let recent_thumb = self.remember_capture(&capture);
+        let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
+        capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
         if matches!(self.mode, Mode::Capture { .. }) {
             self.end_capture();
@@ -207,14 +243,22 @@ impl InkService {
         if let Some((session, layout)) = afterimage {
             self.ports.overlay.flash_afterimage(session, w.rect, &layout);
         }
-        let result = self.settings.str("capture.result").to_string();
+        let can_draw = handoff.is_some();
+        self.cap.handoff = handoff;
+
+        let result = self.resolve_capture_result(quick_policy);
         let do_copy = !save && result != "save";
         let do_save = save || result == "save" || result == "both";
         let mut copied = false;
         if do_copy {
             let Some(last) = self.cap.last.clone() else { return };
             match self.ports.clipboard.set_image(last.w, last.h, &last.bgra) {
-                Ok(()) => copied = true,
+                Ok(()) => {
+                    copied = true;
+                    if let Some(cur) = self.cap.last.as_mut() {
+                        cur.copied = true;
+                    }
+                }
                 Err(e) => {
                     log::warn!("clipboard: {e}");
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
@@ -223,24 +267,28 @@ impl InkService {
             }
         }
         if do_save {
-            if let Some(mut ev) = self.save_last_inner() {
-                if copied {
-                    ev.text = self.t("island.capture.copiedAndSaved");
+            let Some(last) = self.cap.last.clone() else { return };
+            match self.save_image_to_folder(&last, &last.target_folder) {
+                Ok(saved) => {
+                    if let Some(cur) = self.cap.last.as_mut() {
+                        cur.saved_path = Some(saved.path.clone());
+                        cur.saved_name = Some(saved.name.clone());
+                    }
+                    let snapshot = self.cap.last.clone().unwrap_or(last);
+                    let kind = if copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
+                    let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, false, can_draw);
+                    self.emit_capture_toast(ev);
                 }
-                ev.thumb_url = thumb;
-                self.island(ev);
+                Err(e) => {
+                    log::warn!("save failed: {e}");
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+                }
             }
             return;
         }
-        let save_key = self.key_text("c-save");
-        let mut ev = IslandEvent::new(IslandKind::Result, self.t("island.window.copied"))
-            .variant("result")
-            .button(&self.t("island.action.save"), "capture.saveLast", save_key.as_deref());
-        ev.value = Some(format!("{cw}×{ch}"));
-        // 스냅숏 자르기는 가린 창까지 함께 찍힌다 — 그때는 "가려진 부분까지"라고 하지 않는다
-        ev.detail = Some(if method == "snapshot" { self.t("island.capture.pasteHint") } else { self.t("island.window.occludedPasteHint") });
-        ev.thumb_url = thumb;
-        self.island(ev);
+        let Some(last) = self.cap.last.clone() else { return };
+        let ev = self.make_toast_event(CaptureToastKind::Copy, &last, false, false, can_draw);
+        self.emit_capture_toast(ev);
     }
 }
 

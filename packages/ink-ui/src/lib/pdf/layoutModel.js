@@ -18,7 +18,7 @@ const HERO_DEFS = [
 ];
 
 const HERO_IDS = new Set(HERO_DEFS.map((h) => h.id));
-const GLOBAL_EXTRA_ORDER = ['last', 'full', 'active', 'delay', 'restore', 'pause', 'topmost'];
+const GLOBAL_EXTRA_ORDER = ['last', 'active', 'delay', 'restore', 'pause', 'topmost'];
 const LATER_EXTRA_ORDER = ['pin', 'pinToggle', 'timer'];
 
 const DRAW_COLOR_DEFS = [

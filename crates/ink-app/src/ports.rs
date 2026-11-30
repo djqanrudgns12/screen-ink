@@ -214,6 +214,10 @@ pub struct SavedFile {
 /// 저장 폴더(03 §3 `FileSink`): 폴더가 없으면 사진 폴더로, 같은 이름이면 ` (2)`, PNG(알파 없음).
 pub trait FileSink: Send {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String>;
+    /// 일회성 다른 이름으로 저장: 설정 폴더를 바꾸지 않고 지정한 경로에 그대로 쓴다.
+    fn save_png_to_path(&mut self, _path: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+        Err("save_png_to_path not supported".into())
+    }
     /// 인식 시험 사례 쓰기(개발용, `case::Case`): `dir/<id>.json` + 모니터별 PNG(`case.monitors[].frame`). 쓴 JSON 경로.
     fn write_case(&mut self, _dir: &str, _case: &crate::case::Case, _frames: &[Frame]) -> Result<String, String> {
         Err("unsupported".into())
@@ -331,6 +335,8 @@ pub trait Notifier: Send + Sync {
     fn draw_command(&self, _session: u64, _command: &str) {}
     /// 실시간 확대 상태(`screen-ink://zoom`) — 확대 HUD(후광·위치 지도)가 그린다. 확대가 끝나면 `None`.
     fn zoom(&self, _state: Option<&crate::state::LiveZoomState>) {}
+    /// 우측 하단 캡처 완료 프리뷰 카드(`screen-ink://capture-toast`, 숨길 때는 `None`).
+    fn capture_toast(&self, _event: Option<&crate::state::CaptureToastEvent>) {}
 }
 
 pub struct Ports {

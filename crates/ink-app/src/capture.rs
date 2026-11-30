@@ -5,7 +5,9 @@
 
 use crate::ports::{ElementSource, Frame, MonitorProbe, Ports, VisionSource, WindowCatalog};
 use crate::service::InkService;
-use crate::state::{CaptureGestureContext, CaptureView, IslandButton, IslandEvent, IslandKind, OverlayMonitor, OverlaySession};
+use crate::state::{
+    CaptureGestureContext, CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, IslandEvent, IslandKind, OverlayMonitor, OverlaySession,
+};
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::history::{History, HistoryEntry};
 use ink_domain::image::{self, FrameRef};
@@ -218,7 +220,7 @@ impl From<CaptureInput> for Input {
     }
 }
 
-/// 마지막 결과(섬의 [저장]·[HEX 복사]가 모드 밖에서 쓴다).
+/// 마지막 결과(프리뷰 카드 [저장]·[다른 위치…]·[복사]·[HEX 복사]가 모드 밖에서 쓴다).
 #[derive(Clone)]
 pub(crate) struct LastCapture {
     pub w: u32,
@@ -226,6 +228,14 @@ pub(crate) struct LastCapture {
     pub bgra: Arc<Vec<u8>>,
     pub app: Option<String>,
     pub hex: Option<String>,
+    pub source: CaptureToastSource,
+    pub target_folder: String,
+    pub saved_path: Option<String>,
+    pub saved_name: Option<String>,
+    pub thumb_url: Option<String>,
+    pub copied: bool,
+    pub occluded_included: bool,
+    pub monitor_id: Option<u32>,
 }
 
 /// 결과 섬 [판서로]가 정지 프레임을 쥐고 있는 시간(B §2.3·§5 — M3 대기 메모리). 지나면 프레임만 놓고,
@@ -311,6 +321,9 @@ pub struct CaptureState {
     pub(crate) discarded: Option<DiscardedCapture>,
     /// 마지막 사슬의 판정 계측 숫자(R2-CAP-6) — 확정 때 한 줄
     pub(crate) metrics: Option<Vec<RecogMetrics>>,
+    /// 우측 하단 완료 프리뷰 카드 순번·마지막 상태
+    pub(crate) toast_seq: u64,
+    pub(crate) last_toast: Option<CaptureToastEvent>,
 }
 
 /// 한 번의 고르기 동안 잰 것(08 §4.7 "첫 강조 ≤ 진입 + 30 ms", "커서 이동 질의 ≤ 5 ms").
@@ -1116,8 +1129,81 @@ impl InkService {
         }
     }
 
-    /// 범위 확정 → 자르기 → (복사 | 저장) → 기록 → 모드 끝 → 결과 섬.
+    pub(crate) fn resolve_capture_folder(&self, quick_policy: bool) -> String {
+        if quick_policy {
+            let quick = self.settings.str("capture.quickFolder").trim();
+            if !quick.is_empty() {
+                return quick.to_string();
+            }
+        }
+        self.settings.str("output.folder").to_string()
+    }
+
+    pub(crate) fn resolve_capture_result(&self, quick_policy: bool) -> String {
+        self.settings.str(if quick_policy { "capture.quickResult" } else { "capture.result" }).to_string()
+    }
+
+    pub(crate) fn preview_thumbnail(&mut self, w: u32, h: u32, bgra: &[u8], fallback: String) -> String {
+        let (tw, th, px) = image::thumbnail(w, h, bgra, 560, 360);
+        self.ports.overlay.thumbnail(tw, th, px).unwrap_or(fallback)
+    }
+
+    pub(crate) fn make_toast_event(
+        &self,
+        kind: CaptureToastKind,
+        last: &LastCapture,
+        fell_back_pictures: bool,
+        morphed: bool,
+        can_draw: bool,
+    ) -> CaptureToastEvent {
+        let draw_key = can_draw.then(|| self.settings.shortcut("draw").trim().to_string()).filter(|k| !k.is_empty());
+        CaptureToastEvent {
+            id: 0,
+            kind,
+            source: last.source,
+            width: last.w,
+            height: last.h,
+            thumb_url: last.thumb_url.clone(),
+            hex: last.hex.clone(),
+            saved_path: last.saved_path.clone(),
+            saved_name: last.saved_name.clone(),
+            target_folder: last.target_folder.clone(),
+            fell_back_pictures,
+            occluded_included: last.occluded_included,
+            morphed,
+            can_draw,
+            draw_key,
+            duration: self.settings.str("capture.toastDuration").to_string(),
+            monitor_id: last.monitor_id,
+        }
+    }
+
+    pub(crate) fn emit_capture_toast(&mut self, mut event: CaptureToastEvent) {
+        let duration = self.settings.str("capture.toastDuration").to_string();
+        if duration == "off" && (!event.morphed || self.cap.last_toast.is_none()) {
+            return;
+        }
+        self.cap.toast_seq += 1;
+        event.id = self.cap.toast_seq;
+        event.duration = duration;
+        self.cap.last_toast = Some(event.clone());
+        self.ports.notifier.capture_toast(Some(&event));
+    }
+
+    /// 현재 떠 있는 완료 프리뷰 카드를 즉시 닫는다.
+    pub fn dismiss_capture_toast(&mut self) {
+        if self.cap.last_toast.take().is_some() {
+            self.ports.notifier.capture_toast(None);
+        }
+    }
+
+    /// 범위 확정 → 자르기 → (복사 | 저장) → 기록 → 모드 끝 → 완료 프리뷰 카드.
     pub(crate) fn finish(&mut self, rect: PhysRect, save: bool, _quick: bool) {
+        self.finish_with(rect, save, false, CaptureToastSource::Region);
+    }
+
+    /// 범위·출처(F1/F2/Shift+F1) 정책에 맞춰 결과를 내보내고 우측 하단 프리뷰 카드를 알린다.
+    pub(crate) fn finish_with(&mut self, rect: PhysRect, save: bool, quick_policy: bool, source: CaptureToastSource) {
         if self.cap.case_dir.is_some() {
             self.write_case(rect);
         }
@@ -1126,11 +1212,29 @@ impl InkService {
         let hex = image::uniform_color(w, h, &px).map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
 
         let afterimage = self.session().zip(self.snapshot.as_ref().map(|s| s.layout.clone()));
-        let capture = LastCapture { w, h, bgra: Arc::new(px), app, hex: hex.clone() };
-        let thumb = Some(self.remember_capture(&capture));
-        self.cap.last = Some(capture);
-        // [판서로]용 범위·그 모니터 정지 프레임 — 모드가 끝나면 프레임 목록을 비우므로 그 전에 쥔다
+        let target_folder = self.resolve_capture_folder(quick_policy);
         let handoff = self.handoff_of(rect);
+        let monitor_id = handoff.as_ref().map(|h| h.monitor_id);
+        let bgra = Arc::new(px);
+        let mut capture = LastCapture {
+            w,
+            h,
+            bgra,
+            app,
+            hex,
+            source,
+            target_folder,
+            saved_path: None,
+            saved_name: None,
+            thumb_url: None,
+            copied: false,
+            occluded_included: false,
+            monitor_id,
+        };
+        let recent_thumb = self.remember_capture(&capture);
+        let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
+        capture.thumb_url = Some(thumb_url);
+        self.cap.last = Some(capture);
         // 화면을 먼저 돌려준다(클립보드·파일은 그 뒤)
         if matches!(self.mode, Mode::Capture { .. }) {
             self.end_capture();
@@ -1142,19 +1246,20 @@ impl InkService {
         }
         let to_draw = handoff.is_some();
         self.cap.handoff = handoff;
-        let draw_key = self.settings.shortcut("draw").to_string();
-        let to_draw_label = self.t("island.capture.toDraw");
-        let with_to_draw = |ev: IslandEvent| if to_draw && ev.kind == IslandKind::Result { ev.secondary(&to_draw_label, "capture.toDraw", Some(&draw_key)) } else { ev };
 
-        let result = self.settings.str("capture.result").to_string();
+        let result = self.resolve_capture_result(quick_policy);
         let do_copy = !save && result != "save";
         let do_save = save || result == "save" || result == "both";
-        let size = format!("{w}×{h}");
         let mut copied = false;
         if do_copy {
             let Some(last) = self.cap.last.clone() else { return };
             match self.ports.clipboard.set_image(last.w, last.h, &last.bgra) {
-                Ok(()) => copied = true,
+                Ok(()) => {
+                    copied = true;
+                    if let Some(cur) = self.cap.last.as_mut() {
+                        cur.copied = true;
+                    }
+                }
                 Err(e) => {
                     log::warn!("clipboard: {e}");
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
@@ -1163,26 +1268,29 @@ impl InkService {
             }
         }
         if do_save {
-            if let Some(mut ev) = self.save_last_inner() {
-                if copied {
-                    ev.text = self.t("island.capture.copiedAndSaved");
+            let Some(last) = self.cap.last.clone() else { return };
+            let res = self.save_image_to_folder(&last, &last.target_folder);
+            match res {
+                Ok(saved) => {
+                    if let Some(cur) = self.cap.last.as_mut() {
+                        cur.saved_path = Some(saved.path.clone());
+                        cur.saved_name = Some(saved.name.clone());
+                    }
+                    let snapshot = self.cap.last.clone().unwrap_or(last);
+                    let kind = if copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
+                    let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, false, to_draw);
+                    self.emit_capture_toast(ev);
                 }
-                ev.thumb_url = thumb;
-                self.island(with_to_draw(ev));
+                Err(e) => {
+                    log::warn!("save failed: {e}");
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+                }
             }
             return;
         }
-        let save_key = self.key_text("c-save");
-        let mut ev = IslandEvent::new(IslandKind::Result, self.t("island.capture.copied"))
-            .variant("result")
-            .button(&self.t("island.action.save"), "capture.saveLast", save_key.as_deref());
-        ev.value = Some(size);
-        ev.detail = Some(self.t("island.capture.pasteHint"));
-        ev.thumb_url = thumb;
-        if let Some(h) = hex {
-            ev.chip = Some(IslandButton { label: self.tf("island.capture.copyHexChip", &[("hex", &h)]), action: "capture.copyHex".into() });
-        }
-        self.island(with_to_draw(ev));
+        let Some(last) = self.cap.last.clone() else { return };
+        let ev = self.make_toast_event(CaptureToastKind::Copy, &last, false, false, to_draw);
+        self.emit_capture_toast(ev);
     }
 
     /// [판서로]에 넘길 것: 범위 가운데가 속한 모니터(없으면 가까운 모니터)와 그 모니터 정지 프레임(Arc 복제 — 픽셀 복사 없음).
@@ -1264,9 +1372,24 @@ impl InkService {
         self.cap.pin_seq += 1;
         let id = self.cap.pin_seq;
         let bgra = Arc::new(px);
+        let target_folder = self.resolve_capture_folder(false);
         match self.ports.pins.open(id, rect, w, h, bgra.clone()) {
             Ok(()) => {
-                let capture = LastCapture { w, h, bgra, app, hex: None };
+                let capture = LastCapture {
+                    w,
+                    h,
+                    bgra,
+                    app,
+                    hex: None,
+                    source: CaptureToastSource::Pin,
+                    target_folder,
+                    saved_path: None,
+                    saved_name: None,
+                    thumb_url: None,
+                    copied: false,
+                    occluded_included: false,
+                    monitor_id: None,
+                };
                 self.remember_capture(&capture);
                 self.cap.pins.insert(id, capture);
                 self.emit_state();
@@ -1301,12 +1424,20 @@ impl InkService {
 
     /// 핀 메뉴 [복사].
     pub fn pin_copy(&mut self, id: u64) {
-        let Some(p) = self.cap.pins.get(&id).cloned() else { return };
+        let Some(mut p) = self.cap.pins.get(&id).cloned() else { return };
         match self.ports.clipboard.set_image(p.w, p.h, &p.bgra) {
             Ok(()) => {
-                let mut ev = IslandEvent::new(IslandKind::Result, self.t("island.capture.copied")).variant("result");
-                ev.value = Some(format!("{}×{}", p.w, p.h));
-                self.island(ev);
+                let fallback = self.ports.overlay.recent_thumbnail_url(id);
+                let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
+                p.thumb_url = Some(thumb);
+                p.copied = true;
+                p.saved_path = None;
+                p.saved_name = None;
+                p.target_folder = self.resolve_capture_folder(false);
+                self.cap.handoff = None;
+                self.cap.last = Some(p.clone());
+                let ev = self.make_toast_event(CaptureToastKind::Copy, &p, false, false, false);
+                self.emit_capture_toast(ev);
             }
             Err(e) => {
                 log::warn!("clipboard: {e}");
@@ -1317,31 +1448,134 @@ impl InkService {
 
     /// 핀 메뉴 [저장].
     pub fn pin_save(&mut self, id: u64) {
-        let Some(p) = self.cap.pins.get(&id).cloned() else { return };
-        let ev = self.save_image(&p);
-        self.island(ev);
+        let Some(mut p) = self.cap.pins.get(&id).cloned() else { return };
+        let folder = self.resolve_capture_folder(false);
+        p.target_folder = folder.clone();
+        match self.save_image_to_folder(&p, &folder) {
+            Ok(saved) => {
+                let fallback = self.ports.overlay.recent_thumbnail_url(id);
+                let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
+                p.thumb_url = Some(thumb);
+                p.copied = false;
+                p.saved_path = Some(saved.path);
+                p.saved_name = Some(saved.name);
+                self.cap.handoff = None;
+                self.cap.last = Some(p.clone());
+                let ev = self.make_toast_event(CaptureToastKind::Save, &p, saved.fell_back, false, false);
+                self.emit_capture_toast(ev);
+            }
+            Err(e) => {
+                log::warn!("save failed: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            }
+        }
     }
 
     pub fn pin_count(&self) -> usize {
         self.cap.pins.len()
     }
 
-    /// 섬 [저장] — 마지막 결과를 저장 폴더에.
+    /// 프리뷰 카드 [파일로 저장] — 마지막 결과를 대상 폴더(output.folder 또는 capture.quickFolder)에 저장하고 제자리 변형.
     pub fn save_last(&mut self) {
-        if let Some(ev) = self.save_last_inner() {
-            self.island(ev);
-        } else if self.cap.last.is_none() {
+        let Some(mut last) = self.cap.last.clone() else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
+            return;
+        };
+        let folder = last.target_folder.clone();
+        match self.save_image_to_folder(&last, &folder) {
+            Ok(saved) => {
+                last.saved_path = Some(saved.path);
+                last.saved_name = Some(saved.name);
+                let kind = if last.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
+                let can_draw = self.cap.handoff.is_some();
+                self.cap.last = Some(last.clone());
+                let ev = self.make_toast_event(kind, &last, saved.fell_back, true, can_draw);
+                self.emit_capture_toast(ev);
+            }
+            Err(e) => {
+                log::warn!("save failed: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            }
         }
     }
 
-    pub(crate) fn save_last_inner(&mut self) -> Option<IslandEvent> {
-        let last = self.cap.last.clone()?;
-        Some(self.save_image(&last))
+    /// 프리뷰 카드 [클립보드에 복사] — 마지막 결과를 클립보드에 넣고 제자리 변형.
+    pub fn copy_last(&mut self) {
+        let Some(mut last) = self.cap.last.clone() else {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
+            return;
+        };
+        match self.ports.clipboard.set_image(last.w, last.h, &last.bgra) {
+            Ok(()) => {
+                last.copied = true;
+                let kind = if last.saved_path.is_some() { CaptureToastKind::Both } else { CaptureToastKind::Copy };
+                let can_draw = self.cap.handoff.is_some();
+                self.cap.last = Some(last.clone());
+                let ev = self.make_toast_event(kind, &last, false, true, can_draw);
+                self.emit_capture_toast(ev);
+            }
+            Err(e) => {
+                log::warn!("clipboard: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+            }
+        }
     }
 
-    /// 저장 파일 이름(설정 템플릿·오늘 순번)과 대상 폴더를 정한다.
-    pub(crate) fn next_save_target(&mut self, app: Option<String>) -> crate::draw::DrawSaveTarget {
+    /// 일회성 [다른 위치…] 저장 대화상자의 기본 폴더·파일 이름 제안(순번 상태를 바꾸지 않고 읽기만).
+    pub fn last_save_suggestion(&self) -> Option<(String, String)> {
+        let last = self.cap.last.as_ref()?;
+        let mut t = self.ports.clock.local();
+        let day = (t.year, t.month, t.day);
+        t.n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
+        t.app = last.app.clone();
+        let template = self.settings.str("output.template").to_string();
+        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
+        Some((last.target_folder.clone(), format!("{stem}.png")))
+    }
+
+    /// 일회성 [다른 위치…] 저장 — 설정(`output.folder`·`capture.quickFolder`)을 바꾸지 않고 지정 경로에 저장한다.
+    pub fn save_last_to_path(&mut self, path: &str) {
+        let Some(mut last) = self.cap.last.clone() else {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
+            return;
+        };
+        match self.ports.files.save_png_to_path(path, last.w, last.h, &last.bgra) {
+            Ok(saved) => {
+                let t = self.ports.clock.local();
+                let day = (t.year, t.month, t.day);
+                if self.cap.save_day != day {
+                    self.cap.save_day = day;
+                    self.cap.save_seq = 0;
+                }
+                self.cap.save_seq += 1;
+                let parent_folder = std::path::Path::new(&saved.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| last.target_folder.clone());
+                last.target_folder = parent_folder;
+                last.saved_path = Some(saved.path);
+                last.saved_name = Some(saved.name);
+                let kind = if last.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
+                let can_draw = self.cap.handoff.is_some();
+                self.cap.last = Some(last.clone());
+                let ev = self.make_toast_event(kind, &last, false, true, can_draw);
+                self.emit_capture_toast(ev);
+            }
+            Err(e) => {
+                log::warn!("save failed: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            }
+        }
+    }
+
+    /// 마지막으로 저장한 파일 전체 경로(프리뷰 카드 [탐색기에서 열기]용).
+    pub fn last_saved_path(&self) -> Option<String> {
+        self.cap.last.as_ref().and_then(|l| l.saved_path.clone())
+    }
+
+    /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다.
+    pub(crate) fn next_save_target_in(&mut self, folder: &str, app: Option<String>) -> crate::draw::DrawSaveTarget {
         let mut t = self.ports.clock.local();
         let day = (t.year, t.month, t.day);
         if self.cap.save_day != day {
@@ -1353,11 +1587,16 @@ impl InkService {
         t.app = app;
         let template = self.settings.str("output.template").to_string();
         let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
-        let folder = self.settings.str("output.folder").to_string();
-        crate::draw::DrawSaveTarget { folder, stem }
+        crate::draw::DrawSaveTarget { folder: folder.to_string(), stem }
     }
 
-    /// 저장 결과를 결과/문제 섬 알림으로 바꾼다.
+    /// 저장 파일 이름(설정 템플릿·오늘 순번)과 대상 폴더를 정한다.
+    pub(crate) fn next_save_target(&mut self, app: Option<String>) -> crate::draw::DrawSaveTarget {
+        let folder = self.settings.str("output.folder").to_string();
+        self.next_save_target_in(&folder, app)
+    }
+
+    /// 저장 결과를 결과/문제 섬 알림으로 바꾼다(판서 내보내기용).
     pub(crate) fn save_result_island(&self, result: Result<crate::ports::SavedFile, String>) -> IslandEvent {
         match result {
             Ok(f) => {
@@ -1373,10 +1612,16 @@ impl InkService {
         }
     }
 
-    /// 그림 하나를 저장 폴더에(이름 규칙·오늘 순번) → 결과 섬.
+    pub(crate) fn save_image_to_folder(&mut self, last: &LastCapture, folder: &str) -> Result<crate::ports::SavedFile, String> {
+        let target = self.next_save_target_in(folder, last.app.clone());
+        self.ports.files.save_png(&target.folder, &target.stem, last.w, last.h, &last.bgra)
+    }
+
+    /// 그림 하나를 저장 폴더에(이름 규칙·오늘 순번) → 결과 섬(호환용).
+    #[allow(dead_code)]
     pub(crate) fn save_image(&mut self, last: &LastCapture) -> IslandEvent {
-        let target = self.next_save_target(last.app.clone());
-        let res = self.ports.files.save_png(&target.folder, &target.stem, last.w, last.h, &last.bgra);
+        let folder = last.target_folder.clone();
+        let res = self.save_image_to_folder(last, &folder);
         self.save_result_island(res)
     }
 

@@ -34,7 +34,7 @@ test('주석이 없으면 부탁 없이 바로 결과', async () => {
   const { c, seen } = await scene(0);
   assert.equal(seen.filter((e) => e.type === 'captureCommit').length, 0);
   assert.equal((await c.getState()).mode.mode, 'idle');
-  assert.equal(seen.filter((e) => e.type === 'island').at(-1).island.text, '복사했어요');
+  assert.equal(seen.filter((e) => e.type === 'captureToast').at(-1).toast.kind, 'copy');
 });
 
 test('주석이 있으면 부탁 → 답(순번 맞을 때만) → 결과', async () => {

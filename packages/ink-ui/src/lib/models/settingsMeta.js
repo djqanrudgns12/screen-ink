@@ -7,6 +7,10 @@ import { normalizeOs, translate } from '../i18n/core.js';
 /** @type {Record<string, string>} 설정 키 → 카탈로그 키 */
 export const SETTING_LABEL_KEYS = {
   'capture.result': 'meta.setting.capture.result',
+  'capture.quickMode': 'meta.setting.capture.quickMode',
+  'capture.quickResult': 'meta.setting.capture.quickResult',
+  'capture.quickFolder': 'meta.setting.capture.quickFolder',
+  'capture.toastDuration': 'meta.setting.capture.toastDuration',
   'capture.cursor': 'meta.setting.capture.cursor',
   'capture.sound': 'meta.setting.capture.sound',
   'capture.element': 'meta.setting.capture.element',
@@ -56,6 +60,24 @@ const VALUE_KEY_MAPS = {
     copy: 'page.capture.result.copy',
     save: 'page.capture.result.save',
     both: 'page.capture.result.both',
+  },
+  'capture.quickMode': {
+    screen: 'page.capture.quickMode.screen',
+    active: 'page.capture.quickMode.active',
+    pick: 'page.capture.quickMode.pick',
+  },
+  'capture.quickResult': {
+    copy: 'page.capture.quickResult.copy',
+    save: 'page.capture.quickResult.save',
+    both: 'page.capture.quickResult.both',
+  },
+  'capture.toastDuration': {
+    off: 'page.capture.toastDuration.off',
+    '3s': 'page.capture.toastDuration.3s',
+    '5s': 'page.capture.toastDuration.5s',
+    '10s': 'page.capture.toastDuration.10s',
+    '15s': 'page.capture.toastDuration.15s',
+    stay: 'page.capture.toastDuration.stay',
   },
   'draw.color': {
     R: 'capture.color.R',
@@ -123,6 +145,10 @@ export function formatSettingValue(path, value, lang = 'ko') {
   if (typeof value === 'boolean') return translate(lang, value ? 'common.on' : 'common.off');
   if (path === 'record.micDevice') return value ? String(value) : translate(lang, 'page.capture.micDefault');
   if (path === 'output.folder') return shortenPath(String(value ?? ''), 22);
+  if (path === 'capture.quickFolder') {
+    const raw = String(value ?? '').trim();
+    return raw ? shortenPath(raw, 22) : translate(lang, 'page.capture.quickFolderDefault');
+  }
   if (path === 'record.fps') return `${value}fps`;
   if (path === 'draw.width') return `${value}px`;
   if (path === 'draw.startZoom' || path === 'zoom.startScale') return `×${value}`;

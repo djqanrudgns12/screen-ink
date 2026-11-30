@@ -1,6 +1,8 @@
-//! 섬의 투명 여백은 통과시키고, 덮개가 없을 때만 실제 본체가 입력을 받는다.
+//! 섬·프리뷰 카드의 투명 여백은 통과시키고, 덮개가 없을 때만 실제 본체가 입력을 받는다.
 use ink_domain::mode::Mode;
+use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Listener, Manager, Runtime, WebviewWindow, WindowEvent};
 
@@ -104,22 +106,32 @@ enum Change {
     Stop,
 }
 
-fn notify<R: Runtime>(app: &AppHandle<R>, change: Change) {
-    if let Some(tx) = app.try_state::<Sender<Change>>() {
-        let _ = tx.send(change);
+#[derive(Default)]
+struct HitRegistry(Mutex<HashMap<String, Sender<Change>>>);
+
+fn notify_window<R: Runtime>(app: &AppHandle<R>, label: &str, change: Change) {
+    if let Some(reg) = app.try_state::<HitRegistry>() {
+        if let Some(tx) = reg.0.lock().unwrap_or_else(|e| e.into_inner()).get(label).cloned() {
+            let _ = tx.send(change);
+        }
     }
 }
 
 pub fn shown<R: Runtime>(w: &WebviewWindow<R>) {
-    notify(w.app_handle(), Change::Placement(origin(w)));
+    notify_window(w.app_handle(), w.label(), Change::Placement(origin(w)));
 }
 
 pub fn hidden<R: Runtime>(w: &WebviewWindow<R>) {
-    notify(w.app_handle(), Change::Placement(None));
+    notify_window(w.app_handle(), w.label(), Change::Placement(None));
 }
 
 pub fn mode<R: Runtime>(app: &AppHandle<R>, mode: Mode) {
-    notify(app, Change::Mode(mode));
+    if let Some(reg) = app.try_state::<HitRegistry>() {
+        let txs: Vec<Sender<Change>> = reg.0.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        for tx in txs {
+            let _ = tx.send(Change::Mode(mode));
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -155,16 +167,30 @@ fn set_ignore<R: Runtime>(w: &WebviewWindow<R>, ignore: bool) -> tauri::Result<(
 }
 
 pub fn install<R: Runtime>(w: &WebviewWindow<R>) -> tauri::Result<()> {
+    install_for(w, "screen-ink://island-bounds")
+}
+
+pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str) -> tauri::Result<()> {
     w.set_ignore_cursor_events(true)?;
     let (tx, rx) = mpsc::channel();
-    w.app_handle().manage(tx.clone());
+    if w.app_handle().try_state::<HitRegistry>().is_none() {
+        w.app_handle().manage(HitRegistry::default());
+    }
+    w.app_handle()
+        .state::<HitRegistry>()
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(w.label().to_string(), tx.clone());
     let body_tx = tx.clone();
-    w.listen("screen-ink://island-bounds", move |event| {
+    w.listen(bounds_event, move |event| {
         if let Ok(body) = serde_json::from_str(event.payload()) {
             let _ = body_tx.send(Change::Body(body));
         }
     });
     let window = w.clone();
+    let app_for_destroy = w.app_handle().clone();
+    let label_for_destroy = w.label().to_string();
     w.on_window_event(move |event| match event {
         WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
             if window.is_visible().unwrap_or(false) =>
@@ -172,15 +198,19 @@ pub fn install<R: Runtime>(w: &WebviewWindow<R>) -> tauri::Result<()> {
             shown(&window)
         }
         WindowEvent::Destroyed => {
+            if let Some(reg) = app_for_destroy.try_state::<HitRegistry>() {
+                reg.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&label_for_destroy);
+            }
             let _ = tx.send(Change::Stop);
         }
         _ => {}
     });
 
+    let thread_name = format!("{}-hit", w.label());
     let w = w.clone();
     let mut mode = w.state::<crate::Ink>().lock().mode();
     std::thread::Builder::new()
-        .name("ink-island-hit".into())
+        .name(thread_name)
         .spawn(move || {
             let mut body = None;
             let mut placement = None;

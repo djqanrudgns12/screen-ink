@@ -100,4 +100,11 @@ test('업데이트·도형 방식·바뀐 설정 줄 이름을 찾고 숨은 ann
 
   const hiddenFont = searchSettings('annotate.font', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(hiddenFont.some((r) => r.id === 'annotate.font'), false);
+
+  const quickKo = searchSettings('F2', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(quickKo.some((r) => r.id === 'capture.quickMode' && r.tab === 'capture'));
+  const toastKo = searchSettings('프리뷰', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(toastKo[0]?.id, 'capture.toastDuration');
+  const toastEn = searchSettings('toast', { lang: 'en', translate: (k) => TR_EN[k] });
+  assert.equal(toastEn[0]?.id, 'capture.toastDuration');
 });

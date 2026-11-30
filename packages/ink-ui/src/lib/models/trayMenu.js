@@ -10,15 +10,26 @@ const HANGUL_CHOSEONG = [
 ];
 
 /**
- * 상단 2×2 동작 타일 4칸 명세(영역·창·전체·녹화).
+ * F2 빠른 캡처 설정(`capture.quickMode`)에 맞는 2×2 동작 타일 4칸을 돌려준다.
  * 아이콘 이름은 icons.js 기준('region'·'window'·'monitor'·'record').
+ * @param {'screen' | 'active' | 'pick' | string} [quickMode='screen']
  */
-export const TRAY_TILES = [
-  { id: 'region', icon: 'region', labelKey: 'tray.tile.region', action: 'capture.region', slotId: 'region' },
-  { id: 'window', icon: 'window', labelKey: 'tray.tile.window', action: 'capture.window', slotId: 'window' },
-  { id: 'full', icon: 'monitor', labelKey: 'tray.tile.full', action: 'capture.full', slotId: 'full' },
-  { id: 'record', icon: 'record', labelKey: 'tray.tile.record', action: 'record.toggle', slotId: 'record' },
-];
+export function resolveTrayTiles(quickMode = 'screen') {
+  const quickTile =
+    quickMode === 'pick'
+      ? { id: 'quick', icon: 'window', labelKey: 'tray.tile.windowPick', action: 'capture.window', slotId: 'window' }
+      : quickMode === 'active'
+        ? { id: 'quick', icon: 'window', labelKey: 'tray.tile.active', action: 'capture.window', slotId: 'window' }
+        : { id: 'quick', icon: 'monitor', labelKey: 'tray.tile.full', action: 'capture.window', slotId: 'window' };
+  return [
+    { id: 'region', icon: 'region', labelKey: 'tray.tile.region', action: 'capture.region', slotId: 'region' },
+    quickTile,
+    { id: 'active', icon: 'window', labelKey: 'tray.tile.active', action: 'capture.active', slotId: 'active' },
+    { id: 'record', icon: 'record', labelKey: 'tray.tile.record', action: 'record.toggle', slotId: 'record' },
+  ];
+}
+
+export const TRAY_TILES = resolveTrayTiles('screen');
 
 /**
  * 녹화 경과 시간(ms)을 MM:SS 문자열로 바꾼다.

@@ -1,6 +1,6 @@
 //! 단계 6 통합 시험(가짜 세계): F2 창 캡처·대체 사슬 · 바로 캡처 키 4종 · F3 녹화 범위·자동 중지·복구·겹침.
 
-use ink_app::{CaptureInput, Frame, HotkeyOutcome, InkService, IslandKind, MicAccess, SystemEvent, WindowShot, ACTION_PERM_MIC, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
+use ink_app::{CaptureInput, CaptureToastKind, CaptureToastSource, Frame, HotkeyOutcome, InkService, IslandKind, MicAccess, SystemEvent, WindowShot, ACTION_PERM_MIC, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysRect};
 use ink_domain::mode::Mode;
 use ink_domain::recording::{Leftover, RecTarget};
@@ -41,6 +41,7 @@ fn f2_창_클릭은_그_창만_wgc로_찍고_고르는_동안_미리_준비한�
     let w = FakeWorld::new();
     w.screen.0.lock().unwrap().window_shots.insert(1, shot(120, 80, 200));
     let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
     assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
     // 진입 순간 커서 아래 창을 강조하고 캡처를 미리 준비
     assert_eq!(w.screen.0.lock().unwrap().prepared_windows, vec![Some(1)]);
@@ -54,10 +55,9 @@ fn f2_창_클릭은_그_창만_wgc로_찍고_고르는_동안_미리_준비한�
     assert_eq!(s.mode(), Mode::Idle);
     assert_eq!(w.screen.0.lock().unwrap().window_captures, vec![1]);
     assert_eq!(w.desk.0.lock().unwrap().images, vec![(120, 80)], "창 내용 크기 그대로(가려진 부분 포함)");
-    let island = w.last_island().unwrap();
-    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Result, "창을 복사했어요"));
-    assert_eq!(island.value.as_deref(), Some("120×80"));
-    assert_eq!(island.detail.as_deref(), Some("가려진 부분까지 · Ctrl+V"));
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!((toast.kind, toast.source, toast.width, toast.height), (CaptureToastKind::Copy, CaptureToastSource::WindowPick, 120, 80));
+    assert!(toast.occluded_included);
     assert_eq!(w.screen.0.lock().unwrap().prepared_windows.last(), Some(&None), "모드가 끝나면 준비를 버린다");
 }
 
@@ -68,10 +68,11 @@ fn f2_wgc가_안되면_스냅숏을_자르고_보호화면은_복사하지_않�
     w.screen.0.lock().unwrap().window_shots.insert(1, Err("first frame timeout".into()));
     colored_frames(&w);
     let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
     s.on_hotkey("window");
     s.capture_input(CaptureInput::Key { key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false });
     assert_eq!(w.desk.0.lock().unwrap().images, vec![(1200, 800)]);
-    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("문서·발표에 Ctrl+V"), "자른 그림은 가린 창도 찍혀서 '가려진 부분까지'라 하지 않음");
+    assert!(!w.last_capture_toast().unwrap().occluded_included, "자른 그림은 가린 창도 찍혀서 '가려진 부분까지'라 하지 않음");
 
     // 2) 표시 선호도가 걸린 창(어댑터가 WINDOW_PROTECTED) → 대체 없이 안내, 클립보드 그대로
     w.screen.0.lock().unwrap().window_shots.insert(1, Err(format!("{WINDOW_PROTECTED}: display affinity")));
@@ -86,6 +87,7 @@ fn f2_wgc가_안되면_스냅숏을_자르고_보호화면은_복사하지_않�
     let w = FakeWorld::new();
     w.screen.0.lock().unwrap().window_shots.insert(1, shot(64, 48, 0));
     let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
     s.on_hotkey("window");
     click(&mut s, 400, 300);
     assert_eq!(w.last_island().unwrap().text, "이 창은 가져올 수 없어요");
@@ -96,6 +98,7 @@ fn f2_wgc가_안되면_스냅숏을_자르고_보호화면은_복사하지_않�
 fn f2_창_없는_자리_클릭과_esc_우클릭() {
     let w = FakeWorld::new();
     let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
     s.on_hotkey("window");
     s.capture_input(CaptureInput::Move { x: 1500, y: 950 });
     click(&mut s, 1500, 950);
@@ -121,11 +124,13 @@ fn f2_400ms_두번_활성창_및_바로캡처_4종() {
     assert_eq!(s.on_hotkey("last"), HotkeyOutcome::Captured);
     assert_eq!(w.last_island().unwrap().text, "이전 범위가 없어요");
 
-    // Ctrl+F1: 커서 모니터 전체
-    s.on_hotkey("full");
+    // F2 기본(quickMode = "screen"): 고르기 화면 없이 작업표시줄 포함 커서 모니터 전체 바로 캡처·복사
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
     assert_eq!(w.desk.0.lock().unwrap().images.last(), Some(&(1920, 1080)));
     assert_eq!(s.mode(), Mode::Idle, "고르기 화면 없이");
     assert!(w.overlay.0.lock().unwrap().showing.is_none());
+    let quick_toast = w.last_capture_toast().unwrap();
+    assert_eq!((quick_toast.kind, quick_toast.source, quick_toast.width, quick_toast.height), (CaptureToastKind::Copy, CaptureToastSource::QuickScreen, 1920, 1080));
 
     // Shift+F1: 방금 범위(모니터 전체)를 다시
     s.on_hotkey("last");
@@ -138,7 +143,8 @@ fn f2_400ms_두번_활성창_및_바로캡처_4종() {
     s.on_hotkey("active");
     assert_eq!(w.desk.0.lock().unwrap().images.last(), Some(&(120, 80)));
 
-    // F2 두 번(400 ms 안) = 활성 창(강조 없이 바로)
+    // quickMode = "pick"일 때 F2 두 번(400 ms 안) = 활성 창(강조 없이 바로)
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
     let before = w.desk.0.lock().unwrap().images.len();
     s.on_hotkey("window");
     assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
@@ -146,7 +152,7 @@ fn f2_400ms_두번_활성창_및_바로캡처_4종() {
     assert_eq!(w.desk.0.lock().unwrap().images.len(), before + 1);
     assert_eq!(w.screen.0.lock().unwrap().window_captures, vec![1, 1]);
 
-    // F2로 창을 찍으면 Shift+F1의 "직전 범위"는 그 창 자리
+    // F2(pick)로 창을 찍으면 Shift+F1의 "직전 범위"는 그 창 자리
     s.on_hotkey("window");
     click(&mut s, 400, 300);
     s.on_hotkey("last");
@@ -191,7 +197,7 @@ fn 지연_초는_설정을_따르고_보안_화면에서는_시작하지_않는�
     assert_eq!(w.last_island().unwrap().countdown, Some(5));
     s.on_hotkey("delay");
     w.probe.0.lock().unwrap().secure_desktop = true;
-    s.on_hotkey("full");
+    s.on_hotkey("window");
     assert_eq!(w.last_island().unwrap().variant.as_deref(), Some("security"));
     assert!(w.desk.0.lock().unwrap().images.is_empty());
 }
@@ -621,4 +627,78 @@ fn 잠금_절전_자동중지_사유_섬은_풀림_재개때_다시_표시한다
         s.on_system_event(resume_ev);
         assert_eq!(w.islands().len(), count_before);
     }
+}
+
+#[test]
+fn f2_모드별_결과_전용폴더_제자리변형_다른이름저장_꺼짐설정을_검증한다() {
+    use serde_json::json;
+
+    // 1) F2 quickMode = "screen" + quickResult = "save" + quickFolder 상속 vs 전용 경로
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.update_setting("output.folder", &json!("D:\\Cap\\Default")).ok);
+    assert!(s.update_setting("capture.quickResult", &json!("save")).ok);
+    // quickFolder 비움 → output.folder 상속
+    s.on_hotkey("window");
+    assert!(w.desk.0.lock().unwrap().images.is_empty());
+    assert_eq!(w.desk.0.lock().unwrap().saved.len(), 1);
+    assert_eq!(w.desk.0.lock().unwrap().saved[0].0, "D:\\Cap\\Default");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!(toast.kind, CaptureToastKind::Save);
+    assert_eq!(toast.source, CaptureToastSource::QuickScreen);
+    assert_eq!(toast.target_folder, "D:\\Cap\\Default");
+    assert!(!toast.morphed);
+
+    // 카드 내 [클립보드에 복사] → 제자리 변형(Both, morphed: true)
+    s.copy_last();
+    assert_eq!(w.desk.0.lock().unwrap().images.len(), 1);
+    let morphed_copy = w.last_capture_toast().unwrap();
+    assert_eq!(morphed_copy.kind, CaptureToastKind::Both);
+    assert!(morphed_copy.morphed);
+
+    // quickFolder 별도 지정 + quickMode = "active" + fallback handle 지원
+    assert!(s.update_setting("capture.quickFolder", &json!("D:\\Cap\\Quick")).ok);
+    assert!(s.update_setting("capture.quickMode", &json!("active")).ok);
+    assert!(s.update_setting("capture.quickResult", &json!("copy")).ok);
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(320, 200, 180));
+    s.trigger_quick_capture(Some(1));
+    let active_toast = w.last_capture_toast().unwrap();
+    assert_eq!((active_toast.kind, active_toast.source, active_toast.width, active_toast.height), (CaptureToastKind::Copy, CaptureToastSource::ActiveWindow, 320, 200));
+    assert_eq!(active_toast.target_folder, "D:\\Cap\\Quick");
+
+    // 카드 내 [파일로 저장] → quickFolder로 저장 후 제자리 변형
+    s.save_last();
+    assert_eq!(w.desk.0.lock().unwrap().saved.last().map(|v| v.0.as_str()), Some("D:\\Cap\\Quick"));
+    let morphed_save = w.last_capture_toast().unwrap();
+    assert_eq!(morphed_save.kind, CaptureToastKind::Both);
+    assert!(morphed_save.morphed);
+
+    // 2) 일회성 [다른 위치…] 저장은 설정 폴더를 건드리지 않는다
+    assert!(s.update_setting("capture.quickMode", &json!("screen")).ok);
+    s.on_hotkey("window");
+    let suggestion = s.last_save_suggestion().unwrap();
+    assert_eq!(suggestion.0, "D:\\Cap\\Quick");
+    assert!(suggestion.1.ends_with(".png"));
+    s.save_last_to_path("E:\\OneOff\\custom_shot.png");
+    assert_eq!(s.settings().str("output.folder"), "D:\\Cap\\Default");
+    assert_eq!(s.settings().str("capture.quickFolder"), "D:\\Cap\\Quick");
+    assert_eq!(s.last_saved_path().as_deref(), Some("E:\\OneOff\\custom_shot.png"));
+    let oneoff_toast = w.last_capture_toast().unwrap();
+    assert_eq!(oneoff_toast.kind, CaptureToastKind::Both);
+    assert!(oneoff_toast.morphed);
+    assert_eq!(oneoff_toast.target_folder, "E:\\OneOff");
+    assert_eq!(oneoff_toast.saved_name.as_deref(), Some("custom_shot.png"));
+
+    // 3) 시스템 사건·새 모드 진입 시 프리뷰 카드 닫힘
+    s.on_system_event(SystemEvent::Lock);
+    assert_eq!(w.capture_toast_events().last().unwrap(), &None);
+
+    // 4) toastDuration = "off"면 성공 프리뷰는 억제하지만, 오류는 상단 섬으로 반드시 알린다
+    assert!(s.update_setting("capture.toastDuration", &json!("off")).ok);
+    let toasts_before = w.capture_toast_events().len();
+    s.on_hotkey("window");
+    assert_eq!(w.capture_toast_events().len(), toasts_before, "off일 때는 성공 토스트 없음");
+    w.desk.0.lock().unwrap().clipboard_locked = true;
+    s.on_hotkey("window");
+    assert_eq!((w.last_island().unwrap().kind, w.last_island().unwrap().text.as_str()), (IslandKind::Problem, "복사하지 못했어요"));
 }

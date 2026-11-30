@@ -446,8 +446,9 @@ fn 판서와_캡처는_서로_끝내고_전환() {
     s.draw_finish(finish(drawing, 2));
     assert_eq!(s.kept_ink().unwrap().document, doc(2));
     assert_eq!(w.last_island().unwrap(), capture_island);
-    // 판서 중 F2는 활성 창이 아니라 그냥 창 캡처로
+    // 판서 중 F2(창 고르기 설정일 때)는 활성 창이 아니라 그냥 창 캡처로
     s.end_capture();
+    assert!(s.update_setting("capture.quickMode", &json!("pick")).ok);
     s.on_hotkey("draw");
     assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
     assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Window, .. }));

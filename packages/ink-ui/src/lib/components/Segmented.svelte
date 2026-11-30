@@ -8,6 +8,7 @@
    *   value?: string | number,
    *   label?: string,
    *   mono?: boolean,
+   *   compact?: boolean,
    *   disabled?: boolean,
    *   onChange?: (value: any) => void,
    *   class?: string,
@@ -18,6 +19,7 @@
     value = $bindable(''),
     label = '',
     mono = false,
+    compact = false,
     disabled = false,
     onChange = undefined,
     class: className = '',
@@ -39,7 +41,7 @@
   orientation="horizontal"
   {disabled}
   aria-label={label || undefined}
-  class="ink-seg {mono ? 'ink-mono' : ''} {className}"
+  class="ink-seg {mono ? 'ink-mono' : ''} {compact ? 'is-compact' : ''} {className}"
 >
   {#each options as opt (String(opt.value))}
     <RadioGroup.Item
@@ -111,5 +113,10 @@
 
   :global(.ink-seg-item[data-state='checked']) .ink-seg-count {
     color: var(--ink-key-on-invert-text);
+  }
+
+  :global(.ink-seg.is-compact .ink-seg-item) {
+    padding: 0 8px;
+    font-size: 11.5px;
   }
 </style>

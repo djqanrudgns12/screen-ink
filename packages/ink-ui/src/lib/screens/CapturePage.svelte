@@ -67,6 +67,8 @@
 
   let settings = $derived(state?.settings ?? {});
   let platform = $derived(state?.platform ?? 'windows');
+  let quickMode = $derived(String(settings['capture.quickMode'] ?? 'screen'));
+  let quickFolder = $derived(String(settings['capture.quickFolder'] ?? '').trim());
   let micDevices = $derived([
     { id: '', label: t('page.capture.micDefault') },
     ...rawMicDevices.filter((d) => d && d.id && d.label),
@@ -158,7 +160,11 @@
   <section class="ink-section">
     <SectionLabel title={t('page.capture.section.result')} />
     <Group>
-      <Row label={t('page.capture.result')} stackOnNarrow={true}>
+      <Row
+        data-setting-id="capture.result"
+        label={t('page.capture.result')}
+        stackOnNarrow={true}
+      >
         <Segmented
           label={t('page.capture.resultAria')}
           value={settings['capture.result'] ?? 'copy'}
@@ -168,6 +174,27 @@
             { value: 'both', label: t('page.capture.result.both') },
           ]}
           onChange={(v) => setSetting('capture.result', v)}
+        />
+      </Row>
+      <Row
+        data-setting-id="capture.toastDuration"
+        label={t('page.capture.toastDuration')}
+        sub={t('page.capture.toastDurationSub')}
+        stackOnNarrow={true}
+      >
+        <Segmented
+          compact={true}
+          label={t('page.capture.toastDurationAria')}
+          value={settings['capture.toastDuration'] ?? '5s'}
+          options={[
+            { value: 'off', label: t('page.capture.toastDuration.off') },
+            { value: '3s', label: t('page.capture.toastDuration.3s') },
+            { value: '5s', label: t('page.capture.toastDuration.5s') },
+            { value: '10s', label: t('page.capture.toastDuration.10s') },
+            { value: '15s', label: t('page.capture.toastDuration.15s') },
+            { value: 'stay', label: t('page.capture.toastDuration.stay') },
+          ]}
+          onChange={(v) => setSetting('capture.toastDuration', v)}
         />
       </Row>
       <Row label={t('page.capture.cursor')} sub={t('page.capture.cursorSub', { key: cursorKeyLabel })}>
@@ -183,6 +210,79 @@
           label={t('page.capture.sound')}
           onCheckedChange={(v) => setSetting('capture.sound', v)}
         />
+      </Row>
+    </Group>
+  </section>
+
+  <section class="ink-section">
+    <SectionLabel title={t('page.capture.section.quick')} />
+    <Group>
+      <Row
+        data-setting-id="capture.quickMode"
+        label={t('page.capture.quickMode')}
+        sub={t(`page.capture.quickModeSub.${quickMode === 'active' || quickMode === 'pick' ? quickMode : 'screen'}`)}
+        stackOnNarrow={true}
+      >
+        <Segmented
+          label={t('page.capture.quickModeAria')}
+          value={quickMode}
+          options={[
+            { value: 'screen', label: t('page.capture.quickMode.screen') },
+            { value: 'active', label: t('page.capture.quickMode.active') },
+            { value: 'pick', label: t('page.capture.quickMode.pick') },
+          ]}
+          onChange={(v) => setSetting('capture.quickMode', v)}
+        />
+      </Row>
+      <Row
+        data-setting-id="capture.quickResult"
+        label={t('page.capture.quickResult')}
+        stackOnNarrow={true}
+      >
+        <Segmented
+          label={t('page.capture.quickResultAria')}
+          value={settings['capture.quickResult'] ?? 'copy'}
+          options={[
+            { value: 'copy', label: t('page.capture.quickResult.copy') },
+            { value: 'save', label: t('page.capture.quickResult.save') },
+            { value: 'both', label: t('page.capture.quickResult.both') },
+          ]}
+          onChange={(v) => setSetting('capture.quickResult', v)}
+        />
+      </Row>
+      <Row
+        data-setting-id="capture.quickFolder"
+        label={t('page.capture.quickFolder')}
+        sub={quickFolder ? shortenPath(quickFolder, 32) : t('page.capture.quickFolderDefault')}
+        subMono={Boolean(quickFolder)}
+        stackOnNarrow={true}
+      >
+        <div class="ink-inline-actions">
+          <button
+            type="button"
+            class="ink-sec-btn ink-focus"
+            aria-label={t('page.capture.quickFolderOpenAria')}
+            onclick={() => client.run('folder.openQuick')}
+          >
+            {t('common.open')}
+          </button>
+          <button
+            type="button"
+            class="ink-sec-btn ink-focus"
+            onclick={() => client.run('folder.pickQuick')}
+          >
+            {t('common.change')}
+          </button>
+          {#if quickFolder}
+            <button
+              type="button"
+              class="ink-sec-btn ink-focus"
+              onclick={() => client.run('folder.resetQuick')}
+            >
+              {t('page.capture.quickFolderReset')}
+            </button>
+          {/if}
+        </div>
       </Row>
     </Group>
   </section>

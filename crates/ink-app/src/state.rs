@@ -492,3 +492,53 @@ pub struct LiveZoomState {
     #[serde(default)]
     pub locked: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureToastKind {
+    Copy,
+    Save,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureToastSource {
+    Region,
+    QuickScreen,
+    ActiveWindow,
+    WindowPick,
+    LastRange,
+    Pin,
+}
+
+/// 우측 하단 캡처 완료 프리뷰 카드(`screen-ink://capture-toast`, 시안 C 최종).
+/// 모든 캡처 경로(F1·F2·Shift+F1·Shift+F2·지연·핀)의 성공 알림을 하나로 통일한다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureToastEvent {
+    pub id: u64,
+    pub kind: CaptureToastKind,
+    pub source: CaptureToastSource,
+    pub width: u32,
+    pub height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_name: Option<String>,
+    pub target_folder: String,
+    pub fell_back_pictures: bool,
+    pub occluded_included: bool,
+    pub morphed: bool,
+    pub can_draw: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draw_key: Option<String>,
+    pub duration: String,
+    /// 이 프리뷰를 띄울 모니터 id(호스트 창 배치용, 직렬화 제외)
+    #[serde(skip)]
+    pub monitor_id: Option<u32>,
+}

@@ -239,6 +239,20 @@ impl<R: Runtime> FileSink for TauriFiles<R> {
         save_png_bytes(&self.pictures(), folder, stem, &bytes)
     }
 
+    fn save_png_to_path(&mut self, path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String> {
+        let bytes = encode_png(w, h, bgra)?;
+        let mut target = PathBuf::from(path);
+        if target.extension().is_none() {
+            target.set_extension("png");
+        }
+        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(SavedFile { name, path: target.to_string_lossy().into_owned(), fell_back: false })
+    }
+
     fn write_case(&mut self, dir: &str, case: &ink_app::case::Case, frames: &[ink_app::Frame]) -> Result<String, String> {
         write_case(Path::new(dir), case, frames)
     }

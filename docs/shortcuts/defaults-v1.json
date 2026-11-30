@@ -39,11 +39,6 @@
       "win": "Shift+F1",
       "mac": "Shift+F1"
     },
-    "full": {
-      "scope": "global",
-      "win": "Ctrl+F1",
-      "mac": "Ctrl+Option+F1"
-    },
     "active": {
       "scope": "global",
       "win": "Shift+F2",

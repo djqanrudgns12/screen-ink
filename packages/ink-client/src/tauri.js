@@ -28,6 +28,7 @@ export function createTauriClient() {
   /** @type {ReturnType<typeof createEventHub> | null} */
   let hub = null;
   let boundsDelivery = Promise.resolve();
+  let toastBoundsDelivery = Promise.resolve();
   return {
     getState: () => cmd('get_state'),
     updateSetting: (path, value) => cmd('update_setting', { path, value }),
@@ -48,6 +49,11 @@ export function createTauriClient() {
       // 스프링이 넓어지는 중에 숨더라도 앞선 보고가 뒤늦게 본체를 되살리지 않도록 순서를 지킨다.
       const sent = boundsDelivery.then(() => emitTo('ink-island', 'screen-ink://island-bounds', bounds));
       boundsDelivery = sent.catch(() => {});
+      return sent;
+    },
+    reportCaptureToastBounds(bounds) {
+      const sent = toastBoundsDelivery.then(() => emitTo('ink-capture-toast', 'screen-ink://capture-toast-bounds', bounds));
+      toastBoundsDelivery = sent.catch(() => {});
       return sent;
     },
     previewImport: () => cmd('preview_import'),

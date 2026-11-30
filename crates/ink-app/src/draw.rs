@@ -686,6 +686,7 @@ impl InkService {
 
     /// `pressed` = 단추를 받은 순간(진입 계측의 시작점이자 30초 판정의 지금 — 시험은 나중 시각을 준다).
     pub fn capture_to_draw_at(&mut self, pressed: Instant) {
+        self.dismiss_capture_toast();
         let Some(h) = self.cap.handoff.take() else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.noCapture")));
             return;
@@ -736,7 +737,8 @@ impl InkService {
             }
             return;
         }
-        // 새 모드에 들어가면 결과 섬 [판서로]·되살리기는 더 누를 수 없다 — 쥐어 둔 프레임을 놓는다
+        // 새 모드에 들어가면 프리뷰 카드·[판서로]·되살리기는 더 누를 수 없다 — 쥐어 둔 프레임을 놓는다
+        self.dismiss_capture_toast();
         self.cap.handoff = None;
         self.clear_discarded_capture();
         self.prepare_overlays();

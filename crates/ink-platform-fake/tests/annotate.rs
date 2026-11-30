@@ -2,7 +2,7 @@
 //! 주석이 없으면 지금 경로 그대로(부탁 0번). 판정(키·단추·더블클릭 → 결과)은 늘 Rust 고르기 상태 기계.
 
 use ink_app::capture::{AnnotatedCommit, CommitAction, CommitMeta, CommitRequest};
-use ink_app::{CaptureInput, Frame, InkService};
+use ink_app::{CaptureInput, CaptureToastKind, Frame, InkService};
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::image::MosaicRect;
 use ink_domain::mode::Mode;
@@ -149,8 +149,8 @@ fn 주석_합성후_복사_결과에_반영() {
     assert_eq!(d.images, vec![(300, 40)]);
     assert_annotated(&d.image_bgra[0]);
     drop(d);
-    assert_eq!(w.last_island().unwrap().text, "복사했어요");
-    // 섬 [저장]도 주석이 합성된 마지막 결과
+    assert_eq!(w.last_capture_toast().unwrap().kind, CaptureToastKind::Copy);
+    // 프리뷰 카드 [저장]도 주석이 합성된 마지막 결과
     s.save_last();
     assert_annotated(&w.desk.0.lock().unwrap().saved_bgra[0]);
 }
@@ -514,9 +514,10 @@ fn f1_ctrl_v_고정은_확정_후에만_핀을_띄우고_중복_핀과_f2_f3은_
     assert_eq!(s.mode(), Mode::Idle);
     assert_eq!(s.pin_count(), 1);
 
-    // 2) F2 창 캡처와 F3 녹화에서는 Command::Pin / Ctrl+V가 동작하지 않는다
+    // 2) F2 창 고르기(pick)와 F3 녹화에서는 Command::Pin / Ctrl+V가 동작하지 않는다
     let w2 = world();
     let mut s2 = service(&w2);
+    assert!(s2.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
     s2.on_hotkey("window");
     s2.capture_input(cmd("pin"));
     s2.capture_input(ctrl_v.clone());

@@ -23,6 +23,7 @@
   "plugin.tray.topmost.one": "1 window on top",
   "plugin.tray.topmost.other": "{n} windows on top",
   "plugin.window.island": "ShookShok notice",
+  "plugin.window.captureToast": "ShookShok capture preview",
   "plugin.window.overlay": "ShookShok screen",
   "plugin.window.pin": "ShookShok pinned capture",
   "plugin.window.popover": "ShookShok",

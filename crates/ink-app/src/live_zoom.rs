@@ -214,6 +214,7 @@ impl InkService {
             }
             return;
         }
+        self.dismiss_capture_toast();
         let t = Instant::now();
         let layout = self.ports.monitors.layout();
         let cursor = self.ports.monitors.cursor();

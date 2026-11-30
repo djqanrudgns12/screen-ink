@@ -1,7 +1,7 @@
 //! 이어받기(5.3 확대 → 판서 · 3e-handoff 결과 섬 [판서로]): 값 유지, 돋보기 숨김 → 화면 갱신 → 캡처 순서,
 //! 프레임 재사용(캡처 0회), 다른 모니터·배율, 30초·모드 진입·화면 구성 변경 때 프레임 놓기.
 
-use ink_app::{CaptureInput, DrawViewTransform, HotkeyOutcome, InkService, IslandKind, SystemEvent, ZoomInput};
+use ink_app::{CaptureInput, CaptureToastKind, DrawViewTransform, HotkeyOutcome, InkService, IslandKind, SystemEvent, ZoomInput};
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::mode::{DrawKind, Mode};
 use ink_domain::recog::{Control, ElementCand};
@@ -219,34 +219,28 @@ fn 확대중_alt1_캡처가_실패하면_확대는_끝나고_문제_섬() {
 // ───────────────────────── 3e-handoff 결과 섬 [판서로] ─────────────────────────
 
 #[test]
-fn 결과_섬에_판서로_단추와_키캡() {
+fn 결과_섬이_아니라_프리뷰_카드에_판서로_정보와_키캡이_실린다() {
     let w = world();
     let mut s = service(&w);
     capture_at(&mut s, &w, 420, 320);
-    let island = w.last_island().unwrap();
-    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Result, "복사했어요"));
-    assert_eq!(island.button.as_ref().unwrap().action, "capture.saveLast", "주 단추는 그대로 [저장]");
-    let second = island.secondary_button.clone().expect("[그리기로]");
-    assert_eq!((second.label.as_str(), second.action.as_str()), ("그리기로", "capture.toDraw"));
-    assert_eq!(island.secondary_button_key.as_deref(), Some("Alt+1"));
-    let v = serde_json::to_value(&island).unwrap();
-    assert_eq!(v["secondaryButton"], json!({ "label": "그리기로", "action": "capture.toDraw" }));
-    assert_eq!(v["secondaryButtonKey"], "Alt+1");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!(toast.kind, CaptureToastKind::Copy);
+    assert!(toast.can_draw);
+    assert_eq!(toast.draw_key.as_deref(), Some("Alt+1"));
     assert!(s.capture_frame_held());
 
-    // 판서 키를 비우면 키캡 없이 단추만
+    // 판서 키를 비우면 키캡 없이 can_draw만 true
     s.set_shortcut("draw", "");
     capture_at(&mut s, &w, 420, 320);
-    let island = w.last_island().unwrap();
-    assert!(island.secondary_button.is_some() && island.secondary_button_key.is_none());
-    assert!(serde_json::to_value(&island).unwrap().get("secondaryButtonKey").is_none());
+    let toast = w.last_capture_toast().unwrap();
+    assert!(toast.can_draw && toast.draw_key.is_none());
 
-    // 저장 결과 섬도 [폴더 열기] 옆에 [판서로]
+    // 저장 결과 카드도 can_draw true
     s.update_setting("capture.result", &json!("save"));
     capture_at(&mut s, &w, 420, 320);
-    let island = w.last_island().unwrap();
-    assert_eq!(island.button.as_ref().unwrap().action, "folder.open");
-    assert_eq!(island.secondary_button.unwrap().action, "capture.toDraw");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!(toast.kind, CaptureToastKind::Save);
+    assert!(toast.can_draw);
 }
 
 #[test]

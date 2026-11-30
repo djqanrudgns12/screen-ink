@@ -149,5 +149,23 @@
   "island.zoom.stopped": "Zoom ended",
   "island.zoom.stoppedDetail": "Zoom view stopped",
   "island.zoom.title": "Zoom",
-  "island.zoom.unsupported": "Zoom isn't supported here"
+  "island.zoom.unsupported": "Zoom isn't supported here",
+
+  "captureToast.action.copy": "Copy image",
+  "captureToast.action.dismiss": "Dismiss",
+  "captureToast.action.draw": "Open in Draw",
+  "captureToast.action.reveal": "Open folder",
+  "captureToast.action.reveal~mac": "Show in Finder",
+  "captureToast.action.reveal~win": "Open in Explorer",
+  "captureToast.action.save": "Save to file",
+  "captureToast.action.saveAs": "Save as…",
+  "captureToast.aria": "Capture completion preview",
+  "captureToast.sub.askCopy": "Also copy to clipboard?",
+  "captureToast.sub.askSave": "Save as file?",
+  "captureToast.sub.occluded": "Includes covered area",
+  "captureToast.sub.pictures": "Pictures",
+  "captureToast.title.both": "Copied and saved",
+  "captureToast.title.copied": "Copied to clipboard",
+  "captureToast.title.saved": "Saved to file",
+  "captureToast.title.savedPictures": "Saved to Pictures"
 }

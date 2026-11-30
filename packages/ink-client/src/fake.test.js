@@ -3,17 +3,17 @@ import assert from 'node:assert/strict';
 import { createFakeClient } from './fake.js';
 import { keycaps } from './index.js';
 
-test('확정본 67칸이 행으로 나오고 Snipaste 겹침 4개를 요약한다', async () => {
+test('확정본 66칸이 행으로 나오고 Snipaste 겹침 3개를 요약한다', async () => {
   const c = createFakeClient();
   const s = await c.getState();
-  assert.equal(s.shortcuts.length, 67);
-  assert.equal(s.conflicts.count, 4);
+  assert.equal(s.shortcuts.length, 66);
+  assert.equal(s.conflicts.count, 3);
   assert.equal(s.conflicts.app, 'Snipaste');
 });
 
 test('맥에서는 창 항상 위 칸이 빠진다', async () => {
   const s = await createFakeClient({ platform: 'macos' }).getState();
-  assert.equal(s.shortcuts.length, 66);
+  assert.equal(s.shortcuts.length, 65);
   assert.ok(!s.shortcuts.some((r) => r.id === 'topmost'));
 });
 
@@ -77,7 +77,8 @@ test('고르기 흉내: 휠은 단계, 클릭은 확정, Enter는 결과 섬', a
   await c.captureInput({ type: 'up', x: 800, y: 500, button: 0 });
   assert.equal(seen.filter((e) => e.type === 'capture').at(-1).view.phase, 'confirmed');
   await c.captureInput({ type: 'key', key: 'Enter', code: 'Enter', ctrl: false, shift: false, alt: false });
-  assert.equal(seen.at(-1).island.kind, 'result');
+  assert.equal(seen.at(-1).type, 'captureToast');
+  assert.equal(seen.at(-1).toast.kind, 'copy');
   assert.equal((await c.getState()).mode.mode, 'idle');
 });
 
@@ -90,10 +91,10 @@ test('선택 툴바 단추(command)는 키와 같은 결과', async () => {
   await c.captureInput({ type: 'down', x: 800, y: 500, button: 0 });
   await c.captureInput({ type: 'up', x: 800, y: 500, button: 0 });
   await c.captureInput({ type: 'command', name: 'copy' });
-  assert.equal(seen.at(-1).island.text, '복사했어요');
+  assert.equal(seen.at(-1).toast.kind, 'copy');
   await c.run('capture.region');
   await c.captureInput({ type: 'command', name: 'save' });
-  assert.equal(seen.at(-1).island.text, '저장했어요');
+  assert.equal(seen.at(-1).toast.kind, 'save');
   await c.run('capture.region');
   await c.captureInput({ type: 'command', name: 'cancel' });
   assert.equal((await c.getState()).mode.mode, 'idle');
@@ -293,10 +294,11 @@ test('결과 섬 HEX 칩과 주황 잔상 0.4초 이벤트를 흉내 낸다', as
   assert.equal(afterimage.durationMs, 400);
   assert.equal(afterimage.rect.w, 720);
 
-  const resultIsland = seen.at(-1).island;
-  assert.deepEqual(resultIsland.chip, { label: '#FFFFFF 복사', action: 'capture.copyHex' });
+  const toast = seen.at(-1).toast;
+  assert.equal(toast.hex, '#FFFFFF');
+  assert.equal(toast.width, 720);
 
-  await c.run(resultIsland.chip.action);
+  await c.run('capture.copyHex');
   assert.equal(seen.at(-1).island.kind, 'result');
   assert.equal(seen.at(-1).island.text, '#FFFFFF 복사했어요');
 
@@ -312,14 +314,14 @@ test('이어받기 흉내: 결과 섬 [판서로]는 고른 범위를 꽉 차게
   const seen = [];
   c.subscribe((e) => seen.push(e));
 
-  // 결과 섬 [판서로] — 2행(720×40)을 화면 88%에: min(0.88·1920/720, 0.88·1080/40) = 2.346… → 2.34
+  // 결과 토스트 [그리기로] — 2행(720×40)을 화면 88%에: min(0.88·1920/720, 0.88·1080/40) = 2.346… → 2.34
   await c.run('capture.region');
   await c.captureInput({ type: 'move', x: 800, y: 500 });
   await c.captureInput({ type: 'command', name: 'copy' });
-  const result = seen.at(-1).island;
-  assert.deepEqual(result.secondaryButton, { label: '판서로', action: 'capture.toDraw' });
-  assert.equal(result.secondaryButtonKey, 'Alt+1');
-  await c.run(result.secondaryButton.action);
+  const toast = seen.at(-1).toast;
+  assert.equal(toast.canDraw, true);
+  assert.equal(toast.drawKey, 'Alt+1');
+  await c.run('capture.toDraw');
   const draw = seen.filter((e) => e.type === 'draw').at(-1).draw;
   assert.equal(draw.initialView.s, 2.34);
   assert.equal((await c.getState()).mode.mode, 'draw');
@@ -417,9 +419,10 @@ test('맥 미리보기 OS 분기: 추천 키·예외 앱·경로·가져오기·
 
   await mac.run('capture.region');
   await mac.captureInput({ type: 'command', name: 'copy' });
-  const copyIsl = seen.at(-1).island;
-  assert.equal(copyIsl.detail, '한글·PPT에 ⌘V');
-  assert.equal(copyIsl.buttonKey, 'Cmd+S');
+  const copyToast = seen.at(-1).toast;
+  assert.equal(copyToast.kind, 'copy');
+  assert.equal(copyToast.drawKey, 'Option+1');
+  assert.equal(copyToast.targetFolder, '~/Pictures/Shookshok');
 
   await mac.run('folder.pick');
   assert.equal((await mac.getState()).settings['output.folder'], '~/Desktop/수업자료/캡처');
@@ -537,4 +540,54 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
 
   await c.run('update.snooze');
   assert.equal((await c.getState()).settings['update.snooze'], '2026-12-05');
+});
+
+test('F2 빠른 캡처 모드·전용 폴더·인플레이스 모핑·토스트 끔 설정', async () => {
+  const c = createFakeClient({ frameUrl: 'frame.png' });
+  const events = [];
+  c.subscribe((e) => events.push(e));
+
+  // 기본 F2(screen + copy)
+  await c.run('capture.window');
+  assert.equal((await c.getState()).mode.mode, 'idle');
+  let toast = events.findLast((e) => e.type === 'captureToast').toast;
+  assert.deepEqual([toast.source, toast.kind, toast.width, toast.height, toast.morphed], ['quickScreen', 'copy', 1920, 1080, false]);
+
+  // [파일로 저장] 인플레이스 전환
+  await c.run('capture.saveLast');
+  toast = events.findLast((e) => e.type === 'captureToast').toast;
+  assert.deepEqual([toast.kind, toast.morphed], ['save', true]);
+
+  // [다른 위치…] 저장 시 다이얼로그 일시 정지 이벤트 발행 + 기본 폴더 미변경
+  await c.run('folder.pickQuick');
+  assert.equal((await c.getState()).settings['capture.quickFolder'], 'D:\\빠른캡처');
+  await c.run('capture.saveLastAs');
+  const dialogs = events.filter((e) => e.type === 'captureToastDialog').map((e) => e.open);
+  assert.deepEqual(dialogs, [true, false]);
+  assert.equal((await c.getState()).settings['capture.quickFolder'], 'D:\\빠른캡처');
+
+  // F2 active + both -> 전용 폴더 사용 + [클립보드에 복사] morph 테스트
+  await c.updateSetting('capture.quickMode', 'active');
+  await c.updateSetting('capture.quickResult', 'save');
+  await c.run('capture.window');
+  toast = events.findLast((e) => e.type === 'captureToast').toast;
+  assert.deepEqual([toast.source, toast.kind, toast.width, toast.height, toast.targetFolder], ['activeWindow', 'save', 1440, 820, 'D:\\빠른캡처']);
+  await c.run('capture.copyLast');
+  toast = events.findLast((e) => e.type === 'captureToast').toast;
+  assert.deepEqual([toast.kind, toast.morphed], ['both', true]);
+
+  // F2 pick -> 창 고르기 오버레이 진입
+  await c.updateSetting('capture.quickMode', 'pick');
+  await c.run('capture.window');
+  assert.equal((await c.getState()).mode.mode, 'capture');
+  await c.run('capture.cancel');
+
+  // 전용 폴더 초기화 및 toastDuration=off
+  await c.run('folder.resetQuick');
+  assert.equal((await c.getState()).settings['capture.quickFolder'], '');
+  await c.updateSetting('capture.toastDuration', 'off');
+  const prevCount = events.filter((e) => e.type === 'captureToast').length;
+  await c.updateSetting('capture.quickMode', 'screen');
+  await c.run('capture.window');
+  assert.equal(events.filter((e) => e.type === 'captureToast').length, prevCount);
 });

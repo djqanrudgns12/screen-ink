@@ -71,6 +71,7 @@ fn 같은_키는_끝_다른_캡처_키는_전환() {
 fn f2_두_번은_활성_창_요청으로_넘긴다() {
     let w = FakeWorld::new();
     let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
     s.on_hotkey("window");
     // 단계 6.1부터 서비스가 활성 창을 바로 찍는다(자세한 흐름은 tests/window_record.rs)
     assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);

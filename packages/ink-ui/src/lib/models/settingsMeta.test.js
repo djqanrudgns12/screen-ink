@@ -141,4 +141,12 @@ test('formats update.auto and annotate.font metadata labels and values', () => {
   assert.equal(fontChange.label, '주석 글꼴');
   assert.equal(fontChange.beforeText, '비움');
   assert.equal(fontChange.afterText, 'Paperlogy SB');
+
+  assert.equal(formatSettingValue('capture.quickMode', 'screen', 'ko'), '화면 전체');
+  assert.equal(formatSettingValue('capture.quickMode', 'active', 'en'), 'Active window');
+  assert.equal(formatSettingValue('capture.quickResult', 'both', 'ko'), '복사+저장');
+  assert.equal(formatSettingValue('capture.toastDuration', 'stay', 'ko'), '직접 닫기');
+  assert.equal(formatSettingValue('capture.toastDuration', '5s', 'en'), '5s');
+  assert.equal(formatSettingValue('capture.quickFolder', '', 'ko'), '기본 저장 폴더와 같음');
+  assert.equal(formatSettingValue('capture.quickFolder', 'D:\\Fast\\Shots', 'ko'), 'D:\\Fast\\Shots');
 });

@@ -1,10 +1,10 @@
-//! 바로 캡처 키 4종(단계 6.2, R-CAP-13·R-KEY-5, 시안 E §2.2):
-//! `last`(Shift+F1) 직전 범위 · `full`(Ctrl+F1) 커서 모니터 · `active`(Shift+F2) 활성 창 · `delay`(Alt+F1) 지연 캡처.
-//! 고르기 화면 없이 지금 화면을 찍어 F1 확정과 같은 결과(복사·저장·기록·결과 섬)로 끝낸다.
+//! 바로 캡처 키(단계 6.2, R-CAP-13·R-KEY-5):
+//! `last`(Shift+F1) 직전 범위 · `active`(Shift+F2) 활성 창 · `delay`(Alt+F1) 지연 캡처 · `window`(F2 빠른 캡처).
+//! 고르기 화면 없이 지금 화면을 찍어 F1 확정과 같은 결과(복사·저장·기록·우측 하단 프리뷰 카드)로 끝낸다.
 
 use crate::ports::NO_SCREEN_PERMISSION;
 use crate::service::InkService;
-use crate::state::{IslandEvent, IslandHint, IslandKind};
+use crate::state::{CaptureToastSource, IslandEvent, IslandHint, IslandKind};
 use ink_domain::geometry::{MonitorLayout, PhysRect};
 use ink_domain::settings::ExcludedApp;
 use ink_domain::shortcuts::{spoken_for, to_accelerator, Platform};
@@ -18,7 +18,7 @@ pub struct Delay {
 }
 
 impl InkService {
-    /// 트레이·명령에서 바로 캡처(단축키가 꺼져 있거나 비워 두어도): `full`·`active`·`last`·`delay`(트레이 타일 [전체]).
+    /// 트레이·명령에서 바로 캡처(단축키가 꺼져 있거나 비워 두어도): `quick`·`active`·`last`·`delay`.
     pub fn start_quick(&mut self, slot: &str) {
         self.quick_hotkey(slot);
     }
@@ -26,7 +26,7 @@ impl InkService {
     pub(crate) fn quick_hotkey(&mut self, slot: &str) {
         match slot {
             "last" => self.capture_last_range(),
-            "full" => self.capture_cursor_monitor(),
+            "quick" | "window" => self.trigger_quick_capture(None),
             "active" => {
                 self.end_capture();
                 self.capture_active_window();
@@ -59,11 +59,11 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.noRecent")));
             return;
         };
-        self.capture_rect_now(rect, layout);
+        self.capture_rect_now(rect, layout, false, CaptureToastSource::LastRange);
     }
 
-    /// `Ctrl+F1`: 커서가 있는 모니터 전체(작업 표시줄 포함).
-    pub fn capture_cursor_monitor(&mut self) {
+    /// `F2` 빠른 캡처(`capture.quickMode = "screen"`): 커서가 있는 모니터 전체(작업 표시줄 포함).
+    pub fn capture_quick_screen(&mut self) {
         if self.secure_blocked() {
             return;
         }
@@ -74,11 +74,12 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
             return;
         };
-        self.capture_rect_now(rect, layout);
+        self.capture_rect_now(rect, layout, true, CaptureToastSource::QuickScreen);
     }
 
-    /// 지금 화면을 찍어 F1 확정과 같은 길(`finish`)로 — 잠깐 스냅숏을 쥐었다가 버린다.
-    fn capture_rect_now(&mut self, rect: PhysRect, layout: MonitorLayout) {
+    /// 지금 화면을 찍어 F1 확정과 같은 길(`finish_with`)로 — 잠깐 스냅숏을 쥐었다가 버린다.
+    fn capture_rect_now(&mut self, rect: PhysRect, layout: MonitorLayout, quick_policy: bool, source: CaptureToastSource) {
+        self.dismiss_capture_toast();
         self.clear_discarded_capture();
         let frames = match self.ports.screen.capture(&layout) {
             Ok(f) if !f.is_empty() => f,
@@ -101,7 +102,7 @@ impl InkService {
         self.session_seq += 1;
         self.snapshot = Some(Snapshot { id: self.session_seq, kind: CaptureKind::Region, layout, windows, cursor });
         self.cap.frames = frames;
-        self.finish(rect, false, false);
+        self.finish_with(rect, false, quick_policy, source);
         // 고르기 모드가 아니라 `end_capture`가 비우지 않는다
         self.snapshot = None;
         self.cap.frames.clear();

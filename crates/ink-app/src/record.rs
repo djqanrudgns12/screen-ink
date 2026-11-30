@@ -155,7 +155,7 @@ impl InkService {
                 self.stop_recording();
                 Some(HotkeyOutcome::Captured)
             }
-            "last" | "full" | "active" | "delay" => {
+            "last" | "active" | "delay" => {
                 self.quick_hotkey(slot);
                 Some(HotkeyOutcome::Captured)
             }

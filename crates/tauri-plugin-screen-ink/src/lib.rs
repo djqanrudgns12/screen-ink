@@ -68,6 +68,7 @@ fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String>, url: Web
 pub const POPOVER: &str = "ink-popover";
 pub const SETTINGS: &str = "ink-settings";
 pub const ISLAND: &str = "ink-island";
+pub const CAPTURE_TOAST: &str = "ink-capture-toast";
 pub const UPDATE: &str = "ink-update";
 /// 본체 윗여백(상·하단 도킹 모두 창 안 top: 40px) · 최대 본체 크기(520×68) · 그림자(`0 14px 36px`, 3σ=54px)가 잘리지 않는 투명 여백.
 const ISLAND_TOP_INSET: f64 = 14.0;
@@ -79,6 +80,16 @@ const ISLAND_SIZE: (f64, f64) = (
     ISLAND_BODY_MAX_SIZE.0 + ISLAND_SHADOW_PAD_X * 2.0,
     ISLAND_SHADOW_PAD_TOP + ISLAND_BODY_MAX_SIZE.1 + ISLAND_SHADOW_PAD_BOTTOM,
 );
+/// 우측 하단 캡처 완료 프리뷰 카드(시안 C 최종, 420×118 카드 + 그림자 투명 여백 = 484×194).
+const CAPTURE_TOAST_CARD_SIZE: (f64, f64) = (420.0, 118.0);
+const CAPTURE_TOAST_PAD_X: f64 = 32.0;
+const CAPTURE_TOAST_PAD_TOP: f64 = 28.0;
+const CAPTURE_TOAST_PAD_BOTTOM: f64 = 48.0;
+const CAPTURE_TOAST_MARGIN: f64 = 16.0;
+const CAPTURE_TOAST_SIZE: (f64, f64) = (
+    CAPTURE_TOAST_CARD_SIZE.0 + CAPTURE_TOAST_PAD_X * 2.0,
+    CAPTURE_TOAST_PAD_TOP + CAPTURE_TOAST_CARD_SIZE.1 + CAPTURE_TOAST_PAD_BOTTOM,
+);
 const TRAY_ID: &str = "screen-ink";
 /// 화면에 보이는 앱 이름(docs/brand/README.md). 내부 식별자(플러그인·이벤트·트레이 ID)는 `screen-ink` 그대로.
 pub const APP_NAME: &str = "슉쇽";
@@ -89,6 +100,8 @@ const LEGACY_DIR: &str = "screen-ink";
 const EVT_STATE: &str = "screen-ink://state";
 const EVT_ISLAND: &str = "screen-ink://island";
 const EVT_ISLAND_DOCK: &str = "screen-ink://island-dock";
+const EVT_CAPTURE_TOAST: &str = "screen-ink://capture-toast";
+const EVT_CAPTURE_TOAST_DIALOG: &str = "screen-ink://capture-toast-dialog";
 const EVT_CAPTURE: &str = "screen-ink://capture";
 const EVT_CAPTURE_COMMAND: &str = "screen-ink://capture-command";
 const EVT_DRAW: &str = "screen-ink://draw";
@@ -152,6 +165,13 @@ fn anchor_popover<R: Runtime>(app: &AppHandle<R>) {
 /// 섬 창 세대 — 새 섬이 오면 이전 안전 타이머는 무시.
 #[derive(Default)]
 struct IslandGen(AtomicU64);
+
+/// 캡처 프리뷰 카드 세대·일시정지(마우스 올림 · 다른 이름으로 저장 대화상자).
+#[derive(Default)]
+struct CaptureToastState {
+    gen: AtomicU64,
+    paused: AtomicBool,
+}
 
 /// 마지막으로 섬 웹뷰에 보낸 도킹 위치(업데이터 포함 단일 상태).
 #[derive(Default)]
@@ -463,6 +483,27 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     fn record_frame(&self, rect: Option<ink_domain::geometry::PhysRect>) {
         rec_frame::set_rect(&self.app, rect);
     }
+
+    fn capture_toast(&self, event: Option<&ink_app::CaptureToastEvent>) {
+        match event {
+            Some(ev) => {
+                if ev.can_draw {
+                    release_capture_frame_later(&self.app);
+                }
+                let target = resolve_capture_toast_placement(&self.app, ev.monitor_id);
+                show_capture_toast(&self.app, target, &ev.duration, ev.morphed);
+                let _ = self.app.emit(EVT_CAPTURE_TOAST, Some(ev));
+            }
+            None => {
+                if let Some(st) = self.app.try_state::<CaptureToastState>() {
+                    let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    st.paused.store(false, Ordering::SeqCst);
+                    hide_capture_toast_at(&self.app, generation);
+                }
+                let _ = self.app.emit(EVT_CAPTURE_TOAST, None::<ink_app::CaptureToastEvent>);
+            }
+        }
+    }
 }
 
 /// A 근거 어댑터: Windows = UIA 색인 일꾼, 맥 = AX 색인 일꾼(끝나면 메인 스레드에서 서비스에 알림), 그 밖 = 없음.
@@ -693,6 +734,7 @@ fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
     for (label, key) in [
         (POPOVER, "plugin.window.popover"),
         (ISLAND, "plugin.window.island"),
+        (CAPTURE_TOAST, "plugin.window.captureToast"),
         (SETTINGS, "plugin.window.settings"),
         (rec_frame::REC_FRAME, "plugin.window.recFrame"),
         (zoom_hud::LABEL, "plugin.window.zoomHud"),
@@ -863,6 +905,139 @@ fn hide_island<R: Runtime>(window: &tauri::WebviewWindow<R>) {
     }
 }
 
+/// 우측 하단 캡처 프리뷰 카드 창(`ink-capture-toast`)의 물리 픽셀 배치(`work_area` 우측 하단 16px 여백 + 그림자 여백).
+fn capture_toast_placement(monitor: &ink_domain::geometry::Monitor) -> PhysRect {
+    let work = monitor.work;
+    let px = |logical: f64| (logical * monitor.scale).round() as i32;
+    let w = px(CAPTURE_TOAST_SIZE.0).min(monitor.bounds.w.max(1));
+    let h = px(CAPTURE_TOAST_SIZE.1).min(monitor.bounds.h.max(1));
+    let card_w = px(CAPTURE_TOAST_CARD_SIZE.0).min(work.w.max(1));
+    let card_h = px(CAPTURE_TOAST_CARD_SIZE.1).min(work.h.max(1));
+    let pad_x = px(CAPTURE_TOAST_PAD_X);
+    let pad_top = px(CAPTURE_TOAST_PAD_TOP);
+    let margin = px(CAPTURE_TOAST_MARGIN);
+    let card_x = (work.right() - margin - card_w).max(work.x);
+    let card_y = (work.bottom() - margin - card_h).max(work.y);
+    PhysRect::new(card_x - pad_x, card_y - pad_top, w, h)
+}
+
+fn capture_toast_fallback_ms(duration: &str, morphed: bool) -> Option<u64> {
+    if duration == "stay" {
+        return None;
+    }
+    if duration == "off" {
+        return Some(3_000);
+    }
+    if morphed {
+        return Some(2_500 + 3_000);
+    }
+    let ui_ms = match duration {
+        "3s" => 3_000,
+        "5s" => 5_000,
+        "10s" => 10_000,
+        "15s" => 15_000,
+        _ => 5_000,
+    };
+    Some(ui_ms + 3_000)
+}
+
+fn resolve_capture_toast_placement<R: Runtime>(_app: &AppHandle<R>, monitor_id: Option<u32>) -> Option<PhysRect> {
+    #[cfg(windows)]
+    {
+        use ink_platform_windows::screen;
+        let layout = screen::monitor_layout();
+        monitor_id
+            .and_then(|id| layout.monitors.iter().find(|m| m.id == id))
+            .or_else(|| layout.nearest(screen::cursor_pos()))
+            .map(capture_toast_placement)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let space = ink_platform_macos::space();
+        let layout = space.layout();
+        monitor_id
+            .and_then(|id| layout.monitors.iter().find(|m| m.id == id))
+            .or_else(|| layout.nearest(ink_platform_macos::display::cursor(&space)))
+            .map(capture_toast_placement)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = monitor_id;
+        let w = _app.get_webview_window(CAPTURE_TOAST)?;
+        let m = _app
+            .cursor_position()
+            .ok()
+            .and_then(|p| w.monitor_from_point(p.x, p.y).ok().flatten())
+            .or_else(|| w.primary_monitor().ok().flatten())?;
+        let wa = m.work_area();
+        let work = PhysRect::new(wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32);
+        let monitor = ink_domain::geometry::Monitor { id: 0, work, bounds: work, scale: m.scale_factor(), primary: false };
+        Some(capture_toast_placement(&monitor))
+    }
+}
+
+fn show_capture_toast<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, duration: &str, morphed: bool) {
+    let gen = app.state::<CaptureToastState>().gen.fetch_add(1, Ordering::SeqCst) + 1;
+    #[cfg(windows)]
+    {
+        overlay::defer(app, move |app| {
+            if app.state::<CaptureToastState>().gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Some(w) = app.get_webview_window(CAPTURE_TOAST) {
+                chrome::apply_class_b(&w, true);
+                if let Ok(h) = w.hwnd() {
+                    ink_platform_windows::screen::show_island(h.0 as isize, target);
+                    island_hit::shown(&w);
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if handle.state::<CaptureToastState>().gen.load(Ordering::SeqCst) == gen {
+                if let Some(w) = handle.get_webview_window(CAPTURE_TOAST) {
+                    place_island(&w, target);
+                    island_hit::shown(&w);
+                }
+            }
+        });
+    }
+    let Some(fallback_ms) = capture_toast_fallback_ms(duration, morphed) else {
+        return;
+    };
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut active_ms = 0u64;
+        while active_ms < fallback_ms {
+            std::thread::sleep(Duration::from_millis(250));
+            let Some(st) = app.try_state::<CaptureToastState>() else { return };
+            if st.gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if !st.paused.load(Ordering::SeqCst) {
+                active_ms += 250;
+            }
+        }
+        hide_capture_toast_at(&app, gen);
+    });
+}
+
+fn hide_capture_toast_at<R: Runtime>(app: &AppHandle<R>, generation: u64) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(st) = h.try_state::<CaptureToastState>() {
+            if st.gen.load(Ordering::SeqCst) == generation {
+                if let Some(window) = h.get_webview_window(CAPTURE_TOAST) {
+                    hide_island(&window);
+                }
+            }
+        }
+    });
+}
+
 #[cfg(not(windows))]
 fn place_island<R: Runtime>(w: &tauri::WebviewWindow<R>, target: Option<PhysRect>) {
     if let Some(r) = target {
@@ -952,6 +1127,28 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     island.with_webview(|view| unsafe {
         if let Err(e) = view.controller().SetIsVisible(true) {
             log::warn!("섬 웹뷰 표시 준비 실패: {e}");
+        }
+    })?;
+
+    let capture_toast = app_window(app, CAPTURE_TOAST, WebviewUrl::App("index.html?view=capture-toast".into()))
+        .title(tr(app, "plugin.window.captureToast"))
+        .inner_size(CAPTURE_TOAST_SIZE.0, CAPTURE_TOAST_SIZE.1)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .build()?;
+    chrome::apply_class_b(&capture_toast, true);
+    island_hit::install_for(&capture_toast, "screen-ink://capture-toast-bounds")?;
+    #[cfg(windows)]
+    capture_toast.with_webview(|view| unsafe {
+        if let Err(e) = view.controller().SetIsVisible(true) {
+            log::warn!("캡처 토스트 웹뷰 표시 준비 실패: {e}");
         }
     })?;
     rec_frame::build(app)?;
@@ -2947,6 +3144,84 @@ async fn pick_output_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
     .map_err(|e| e.to_string())
 }
 
+async fn pick_quick_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(picked) = app.dialog().file().blocking_pick_folder() else { return Ok(()) };
+    let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+    let h = app.clone();
+    app.run_on_main_thread(move || {
+        h.state::<Ink>().lock().update_setting("capture.quickFolder", &Value::String(path));
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn quick_output_folder<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
+    let configured = app.state::<Ink>().lock().settings().str("capture.quickFolder").trim().to_string();
+    if !configured.is_empty() {
+        return Some(configured.into());
+    }
+    output_folder(app)
+}
+
+fn set_capture_toast_dialog_pause<R: Runtime>(app: &AppHandle<R>, open: bool) {
+    if let Some(st) = app.try_state::<CaptureToastState>() {
+        st.paused.store(open, Ordering::SeqCst);
+    }
+    let _ = app.emit_to(CAPTURE_TOAST, EVT_CAPTURE_TOAST_DIALOG, serde_json::json!({ "open": open }));
+}
+
+async fn save_last_as<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    use tauri_plugin_dialog::DialogExt;
+    set_capture_toast_dialog_pause(app, true);
+    let suggestion = on_main_thread(app, |h| h.state::<Ink>().lock().last_save_suggestion()).await;
+    let res = match suggestion {
+        Ok(Some((folder, file_name))) => {
+            let mut dialog = app.dialog().file().add_filter("PNG", &["png"]).set_file_name(&file_name);
+            let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
+                Some(std::path::PathBuf::from(&folder))
+            } else {
+                output_folder(app).filter(|p| p.is_dir())
+            };
+            if let Some(dir) = dir_path {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(picked) = dialog.blocking_save_file() {
+                match picked.into_path() {
+                    Ok(p) => {
+                        let path = p.to_string_lossy().into_owned();
+                        on_main_thread(app, move |h| h.state::<Ink>().lock().save_last_to_path(&path))
+                            .await
+                            .map(|_| ())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            } else {
+                Ok(())
+            }
+        }
+        Ok(None) => on_main_thread(app, |h| h.state::<Ink>().lock().save_last()).await.map(|_| ()),
+        Err(e) => Err(e),
+    };
+    set_capture_toast_dialog_pause(app, false);
+    res
+}
+
+fn take_tray_fallback_window<R: Runtime>(_app: &AppHandle<R>) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        _app.state::<Mutex<TrayPinTarget>>()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .opened
+            .take()
+            .map(|(hwnd, _)| hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// 화면 동작(`InkAction`). 창을 만들 수 있어 비동기, 서비스 일은 메인 스레드로.
 #[tauri::command]
 async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> Result<(), String> {
@@ -3016,11 +3291,42 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             let generation = app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
             hide_island_at(&app, generation);
         }
+        "captureToast.hidden" => {
+            if let Some(st) = app.try_state::<CaptureToastState>() {
+                let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
+                st.paused.store(false, Ordering::SeqCst);
+                hide_capture_toast_at(&app, generation);
+            }
+        }
+        "captureToast.pause" => {
+            if let Some(st) = app.try_state::<CaptureToastState>() {
+                st.paused.store(true, Ordering::SeqCst);
+            }
+        }
+        "captureToast.resume" => {
+            if let Some(st) = app.try_state::<CaptureToastState>() {
+                st.paused.store(false, Ordering::SeqCst);
+            }
+        }
         "folder.open" => {
             hide(POPOVER);
             if let Some(p) = output_folder(&app) {
                 open_folder(&p);
             }
+        }
+        "folder.openQuick" => {
+            hide(POPOVER);
+            if let Some(p) = quick_output_folder(&app) {
+                open_folder(&p);
+            }
+        }
+        "folder.pickQuick" => pick_quick_folder(&app).await?,
+        "folder.resetQuick" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().update_setting("capture.quickFolder", &Value::String(String::new()));
+            })
+            .map_err(|e| e.to_string())?;
         }
         // 자동 업데이트(R2-UPD): [지금 확인]·[지금 업데이트]는 뒤 스레드, 적용·재시작·오늘은 그만·창 제어는 메인/비잠금 실행
         update::ACTION_CHECK => {
@@ -3098,6 +3404,19 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             let h = app.clone();
             app.run_on_main_thread(move || h.state::<Ink>().lock().save_last()).map_err(|e| e.to_string())?;
         }
+        "capture.copyLast" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().copy_last()).map_err(|e| e.to_string())?;
+        }
+        "capture.saveLastAs" => save_last_as(&app).await?,
+        "capture.openLastSaved" => {
+            let saved_path = on_main_thread(&app, |h| h.state::<Ink>().lock().last_saved_path()).await?;
+            if let Some(path) = saved_path {
+                reveal_path(std::path::Path::new(&path));
+            } else if let Some(dir) = output_folder(&app) {
+                open_folder(&dir);
+            }
+        }
         "capture.copyHex" => {
             let h = app.clone();
             app.run_on_main_thread(move || h.state::<Ink>().lock().copy_last_hex()).map_err(|e| e.to_string())?;
@@ -3120,16 +3439,27 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             })
             .map_err(|e| e.to_string())?;
         }
-        // 트레이 타일 [전체](R2-UI-TRAY-2): 커서 모니터 바로 캡처 — 단축키를 비워 두어도 된다
-        "capture.full" => {
+        "capture.region" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || start_capture(&h, CaptureKind::Region)).map_err(|e| e.to_string())?;
+        }
+        "capture.window" => {
             hide(POPOVER);
             let h = app.clone();
-            app.run_on_main_thread(move || h.state::<Ink>().lock().start_quick("full")).map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || {
+                let fallback = take_tray_fallback_window(&h);
+                h.state::<Ink>().lock().trigger_quick_capture(fallback);
+            })
+            .map_err(|e| e.to_string())?;
         }
-        "capture.region" | "capture.window" => {
-            let kind = if action == "capture.region" { CaptureKind::Region } else { CaptureKind::Window };
+        "capture.active" => {
+            hide(POPOVER);
             let h = app.clone();
-            app.run_on_main_thread(move || start_capture(&h, kind)).map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || {
+                let fallback = take_tray_fallback_window(&h);
+                h.state::<Ink>().lock().capture_active_window_with(fallback, false);
+            })
+            .map_err(|e| e.to_string())?;
         }
         "draw" | "board" | "draw.restore" => {
             let kind = match action.as_str() {
@@ -3331,6 +3661,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     #[cfg(target_os = "macos")]
     app.manage(PopoverAnchor::default());
     app.manage(IslandGen::default());
+    app.manage(CaptureToastState::default());
     app.manage(IslandDockState::default());
     app.manage(SettingsTracker::default());
     app.manage(HotkeySlots::default());
@@ -3490,7 +3821,7 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
         use ink_platform_macos::window::{configure, Role};
         let dark = chrome::is_dark_for_app(app);
-        for (label, role) in [(ISLAND, Role::Island), (POPOVER, Role::Popover)] {
+        for (label, role) in [(ISLAND, Role::Island), (CAPTURE_TOAST, Role::Island), (POPOVER, Role::Popover)] {
             if let Some(w) = app.get_webview_window(label) {
                 if let Ok(ns) = w.ns_window() {
                     configure(ns, role);
@@ -3504,6 +3835,7 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
         }
     }
     exclude_from_capture(app, ISLAND);
+    exclude_from_capture(app, CAPTURE_TOAST);
     exclude_from_capture(app, POPOVER);
     exclude_from_capture(app, rec_frame::REC_FRAME);
     listen_system_events(app);
@@ -3774,6 +4106,7 @@ mod tests {
             "plugin.tray.topmost.one",
             "plugin.tray.topmost.other",
             "plugin.window.island",
+            "plugin.window.captureToast",
             "plugin.window.overlay",
             "plugin.window.pin",
             "plugin.window.popover",
@@ -4327,5 +4660,59 @@ mod tests {
         assert!(!serialized.contains("workXPhys"));
         assert!(!serialized.contains("777"));
         assert!(!serialized.contains("1024"));
+    }
+
+    #[test]
+    fn capture_toast_배치와_대체_타이머를_검증한다() {
+        use ink_domain::geometry::Monitor;
+
+        // 1) 100% 1920x1080, 아래 작업표시줄(40px): 카드 우하단 = (1920 - 16 - 420, 1040 - 16 - 118)
+        let m_1x = Monitor {
+            id: 0,
+            bounds: PhysRect::new(0, 0, 1920, 1080),
+            work: PhysRect::new(0, 0, 1920, 1040),
+            scale: 1.0,
+            primary: true,
+        };
+        let r_1x = capture_toast_placement(&m_1x);
+        assert_eq!(r_1x, PhysRect::new(1484 - 32, 906 - 28, 484, 194));
+
+        // 2) 150% 4K + 음수 좌표 보조 모니터 + 왼쪽 작업표시줄(80px)
+        let m_15x = Monitor {
+            id: 1,
+            bounds: PhysRect::new(-2880, 0, 2880, 1620),
+            work: PhysRect::new(-2800, 0, 2800, 1620),
+            scale: 1.5,
+            primary: false,
+        };
+        let r_15x = capture_toast_placement(&m_15x);
+        assert_eq!(r_15x.w, (CAPTURE_TOAST_SIZE.0 * 1.5).round() as i32);
+        assert_eq!(r_15x.h, (CAPTURE_TOAST_SIZE.1 * 1.5).round() as i32);
+        let card_right = r_15x.x + 48 + (CAPTURE_TOAST_CARD_SIZE.0 * 1.5).round() as i32;
+        let card_bottom = r_15x.y + 42 + (CAPTURE_TOAST_CARD_SIZE.1 * 1.5).round() as i32;
+        assert_eq!(card_right, m_15x.work.right() - 24);
+        assert_eq!(card_bottom, m_15x.work.bottom() - 24);
+
+        // 3) 200% 위쪽 작업표시줄
+        let m_2x = Monitor {
+            id: 2,
+            bounds: PhysRect::new(0, 0, 3840, 2160),
+            work: PhysRect::new(0, 80, 3840, 2080),
+            scale: 2.0,
+            primary: false,
+        };
+        let r_2x = capture_toast_placement(&m_2x);
+        assert_eq!(r_2x.w, 968);
+        assert_eq!(r_2x.h, 388);
+        assert_eq!(r_2x.y, 2160 - 32 - 236 - 56);
+
+        // 4) 대체 타이머: stay는 None, 나머지는 UI 타이머 + 3초 여유
+        assert_eq!(capture_toast_fallback_ms("stay", false), None);
+        assert_eq!(capture_toast_fallback_ms("stay", true), None);
+        assert_eq!(capture_toast_fallback_ms("3s", false), Some(6_000));
+        assert_eq!(capture_toast_fallback_ms("5s", false), Some(8_000));
+        assert_eq!(capture_toast_fallback_ms("10s", false), Some(13_000));
+        assert_eq!(capture_toast_fallback_ms("15s", false), Some(18_000));
+        assert_eq!(capture_toast_fallback_ms("5s", true), Some(5_500));
     }
 }

@@ -1032,6 +1032,13 @@ impl InkService {
             self.toggle_topmost();
             return HotkeyOutcome::Topmost;
         }
+        if slot == "window"
+            && self.settings.str("capture.quickMode") != "pick"
+            && !matches!(self.mode, Mode::Capture { kind: CaptureKind::Window, .. })
+        {
+            self.trigger_quick_capture(None);
+            return HotkeyOutcome::Captured;
+        }
         match mode::on_hotkey(&self.mode, slot, self.now_ms()) {
             ModeCommand::Start(kind) => {
                 self.begin_capture(kind, pressed);
@@ -1049,7 +1056,7 @@ impl InkService {
             ModeCommand::ActiveWindow => {
                 // F2 두 번(400 ms 안) = 지금 활성 창(R-WIN-2)
                 self.end_capture();
-                self.capture_active_window();
+                self.capture_active_window_with(None, true);
                 HotkeyOutcome::Captured
             }
             ModeCommand::Ignore => HotkeyOutcome::Start(slot.to_string()),
@@ -1099,6 +1106,18 @@ impl InkService {
         self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
     }
 
+    /// F2·트레이 [빠른 캡처] 실행: `capture.quickMode` 설정(`screen` | `active` | `pick`)에 따라 분기한다.
+    pub fn trigger_quick_capture(&mut self, fallback_window: Option<u64>) {
+        self.end_zoom_settled();
+        self.end_capture();
+        self.end_draw_for_switch();
+        match self.settings.str("capture.quickMode") {
+            "active" => self.capture_active_window_with(fallback_window, true),
+            "pick" => self.begin_capture(CaptureKind::Window, Instant::now()),
+            _ => self.capture_quick_screen(),
+        }
+    }
+
     /// 트레이 메뉴·명령에서 시작(단축키가 꺼져 있어도). 이미 캡처 중이면 새로 시작.
     pub fn start_capture(&mut self, kind: CaptureKind) {
         // 확대 중이면 돋보기가 화면에서 사라진 뒤에 찍는다(확대 화면이 찍히지 않게)
@@ -1116,7 +1135,8 @@ impl InkService {
             }
             return;
         }
-        // 새 캡처가 지난 결과 섬([판서로])·버린 주석 되살리기를 덮는다 — 쥐어 둔 프레임을 놓는다
+        // 새 캡처가 지난 프리뷰 카드·[판서로]·버린 주석 되살리기를 덮는다 — 쥐어 둔 프레임을 놓는다
+        self.dismiss_capture_toast();
         self.cap.handoff = None;
         self.clear_discarded_capture();
         let t = Instant::now();
@@ -1354,8 +1374,9 @@ impl InkService {
     pub fn on_system_event(&mut self, ev: SystemEvent) {
         self.draw_on_system_event(ev);
         self.zoom_system_event(ev);
-        // 잠금·절전·화면 구성 변경 뒤의 [판서로]·되살리기는 쓸 수 없다 — 쥐어 둔 범위·프레임을 놓는다
+        // 잠금·절전·화면 구성 변경 뒤의 프리뷰 카드·[판서로]·되살리기는 쓸 수 없다 — 쥐어 둔 범위·프레임을 놓는다
         if matches!(ev, SystemEvent::Lock | SystemEvent::Suspend | SystemEvent::DisplayChange) {
+            self.dismiss_capture_toast();
             self.clear_recent();
             self.cap.handoff = None;
             self.clear_discarded_capture();

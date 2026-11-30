@@ -1,6 +1,6 @@
 //! 유스케이스 흐름 시험(03 §7 ink-app 줄): 단축키 트랜잭션·롤백·추천·잠시 끄기, 설정 바로 반영·되돌리기.
 
-use ink_app::{CaptureInput, HotkeyOutcome, InkService, IslandKind, RowStatus};
+use ink_app::{CaptureInput, CaptureToastKind, HotkeyOutcome, InkService, IslandKind, RowStatus};
 use ink_domain::shortcuts::{LiveBinding, Platform};
 use ink_platform_fake::FakeWorld;
 use serde_json::json;
@@ -16,26 +16,26 @@ fn row<'a>(st: &'a ink_app::InkState, id: &str) -> &'a ink_app::ShortcutRow {
 }
 
 #[test]
-fn 첫_실행은_전역_16개를_등록하고_기본값을_저장한다() {
+fn 첫_실행은_전역_15개를_등록하고_기본값을_저장한다() {
     let w = FakeWorld::new();
     let s = service(&w);
-    assert_eq!(w.registered_count(), 16);
+    assert_eq!(w.registered_count(), 15);
     assert!(w.is_registered("F1") && w.is_registered("Alt+Backquote") && w.is_registered("Alt+Shift+KeyD"));
     let file = w.saved().expect("기본값 저장");
     assert_eq!(file["schemaVersion"], 3);
     let st = s.state();
-    assert_eq!(st.shortcuts.len(), 67);
+    assert_eq!(st.shortcuts.len(), 66);
     assert_eq!(st.conflicts.count, 0);
     assert!(s.is_first_run());
 }
 
 #[test]
-fn snipaste가_f1_계열을_쥐고_있으면_4줄이_겹침이고_앱_이름을_말한다() {
+fn snipaste가_f1_계열을_쥐고_있으면_3줄이_겹침이고_앱_이름을_말한다() {
     let w = FakeWorld::new();
-    w.running(&["Snipaste.exe"]).taken(&["F1", "F3", "Shift+F1", "Control+F1"]);
+    w.running(&["Snipaste.exe"]).taken(&["F1", "F3", "Shift+F1"]);
     let s = service(&w);
     let st = s.state();
-    assert_eq!(st.conflicts.count, 4);
+    assert_eq!(st.conflicts.count, 3);
     assert_eq!(st.conflicts.app.as_deref(), Some("Snipaste"));
     assert_eq!(row(&st, "region").status, RowStatus::Conflict);
     assert_eq!(row(&st, "region").reason.as_deref(), Some("Snipaste에서 먼저 쓰고 있어요"));
@@ -210,7 +210,7 @@ fn 잠시_끄면_alt_백틱만_남고_다시_누르면_켜진다() {
     assert_eq!(w.last_island().unwrap().kind, IslandKind::Off);
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Ignored);
     assert_eq!(s.on_hotkey("pause"), HotkeyOutcome::Toggled(true));
-    assert_eq!(w.registered_count(), 16);
+    assert_eq!(w.registered_count(), 15);
     assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
     assert_eq!(s.on_hotkey("draw"), HotkeyOutcome::Draw, "캡처 중 Alt+1 = 캡처를 끝내고 판서로");
 }
@@ -339,9 +339,9 @@ fn 더_새_스키마_파일은_읽기만_하고_저장하지_않는다() {
 #[test]
 fn snipaste를_끄고_다시_보면_실패했던_줄이_살아난다() {
     let w = FakeWorld::new();
-    w.running(&["Snipaste.exe"]).taken(&["F1", "F3", "Shift+F1", "Control+F1"]);
+    w.running(&["Snipaste.exe"]).taken(&["F1", "F3", "Shift+F1"]);
     let mut s = service(&w);
-    assert_eq!(s.state().conflicts.count, 4);
+    assert_eq!(s.state().conflicts.count, 3);
     w.running(&[]).taken(&[]);
     s.begin_settings_session();
     assert_eq!(s.state().conflicts.count, 0);
@@ -382,21 +382,21 @@ fn 모두_처음으로는_기본값과_등록을_되살린다() {
     let st = s.reset_all();
     assert_eq!(st.settings["zoom.minimap"], json!(true));
     assert!(w.is_registered("Alt+F1"));
-    assert_eq!(w.registered_count(), 16);
+    assert_eq!(w.registered_count(), 15);
     assert!(!s.can_undo());
     assert!(!s.is_first_run(), "첫 실행 안내는 다시 띄우지 않는다");
 }
 
 #[test]
-fn 맥은_66칸이고_창_항상_위가_없다() {
+fn 맥은_65칸이고_창_항상_위가_없다() {
     let w = FakeWorld::new();
     let mut s = InkService::new(w.ports(), Platform::Mac, "0.1.0-test");
     s.start();
     let st = s.state();
     assert_eq!(st.platform, "macos");
-    assert_eq!(st.shortcuts.len(), 66);
+    assert_eq!(st.shortcuts.len(), 65);
     assert!(st.shortcuts.iter().all(|r| r.id != "topmost"));
-    assert_eq!(w.registered_count(), 15);
+    assert_eq!(w.registered_count(), 14);
 }
 
 #[test]
@@ -461,22 +461,23 @@ fn 영어_전환_뒤_섬과_오류가_영어로_나온다() {
     let bad = s.update_setting("draw.width", &json!(99));
     assert_eq!(bad.error.as_deref(), Some("Choose a value between 1 and 30"));
 
-    // 캡처 복사·저장 섬
+    // 캡처 복사·저장 프리뷰 카드
     w.taken(&[]);
     s.set_hotkeys_enabled(false);
     s.set_hotkeys_enabled(true);
     s.on_hotkey("region");
     s.capture_input(CaptureInput::Key { key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false });
-    let copied = w.last_island().unwrap();
-    assert_eq!(copied.text, "Copied");
-    assert_eq!(copied.detail.as_deref(), Some("Paste with Ctrl+V"));
-    assert_eq!(copied.button.as_ref().map(|b| b.label.as_str()), Some("Save"));
-    assert_eq!(copied.secondary_button.as_ref().map(|b| b.label.as_str()), Some("Draw"));
+    let copied = w.last_capture_toast().unwrap();
+    assert_eq!(copied.kind, CaptureToastKind::Copy);
+    assert!(copied.can_draw);
+    assert_eq!(copied.draw_key.as_deref(), Some("Alt+1"));
 
     s.save_last();
-    let saved = w.last_island().unwrap();
-    assert_eq!(saved.text, "Saved to Pictures");
-    assert_eq!(saved.button.as_ref().map(|b| b.label.as_str()), Some("Open in Explorer"));
+    let saved = w.last_capture_toast().unwrap();
+    assert_eq!(saved.kind, CaptureToastKind::Both);
+    assert!(saved.morphed);
+    assert!(saved.fell_back_pictures);
+    assert!(saved.saved_name.is_some());
 }
 
 #[test]
@@ -489,17 +490,17 @@ fn 맥과_windows는_os_맞춤_글과_예외_앱_검증을_쓴다() {
     s_mac.start();
     s_mac.on_hotkey("region");
     s_mac.capture_input(enter.clone());
-    let detail_mac = w_mac.last_island().unwrap().detail.unwrap();
-    assert_eq!(detail_mac, "문서·발표에 ⌘V");
-    assert!(!detail_mac.contains("Ctrl"));
+    let toast_mac = w_mac.last_capture_toast().unwrap();
+    assert_eq!(toast_mac.kind, CaptureToastKind::Copy);
+    assert_eq!(toast_mac.draw_key.as_deref(), Some("Option+1"));
     s_mac.save_last();
-    assert_eq!(w_mac.last_island().unwrap().button.unwrap().label, "Finder에서 보기");
+    assert!(w_mac.last_capture_toast().unwrap().saved_path.is_some());
     assert!(s_mac.set_shortcut("delay", "").ok);
     assert_eq!(w_mac.last_island().unwrap().detail.as_deref(), Some("메뉴 막대에서 열 수 있어요"));
 
     assert!(s_mac.update_setting("general.lang", &json!("en")).ok);
     s_mac.save_last();
-    assert_eq!(w_mac.last_island().unwrap().button.unwrap().label, "Show in Finder");
+    assert_eq!(w_mac.last_capture_toast().unwrap().kind, CaptureToastKind::Both);
     assert!(s_mac.set_shortcut("active", "").ok);
     assert_eq!(w_mac.last_island().unwrap().detail.as_deref(), Some("Open from menu bar"));
 
@@ -514,11 +515,11 @@ fn 맥과_windows는_os_맞춤_글과_예외_앱_검증을_쓴다() {
     let mut s_win = service(&w_win);
     s_win.on_hotkey("region");
     s_win.capture_input(enter);
-    let detail_win = w_win.last_island().unwrap().detail.unwrap();
-    assert_eq!(detail_win, "문서·발표에 Ctrl+V");
-    assert!(!detail_win.contains('⌘'));
+    let toast_win = w_win.last_capture_toast().unwrap();
+    assert_eq!(toast_win.kind, CaptureToastKind::Copy);
+    assert_eq!(toast_win.draw_key.as_deref(), Some("Alt+1"));
     s_win.save_last();
-    assert_eq!(w_win.last_island().unwrap().button.unwrap().label, "탐색기에서 열기");
+    assert!(w_win.last_capture_toast().unwrap().saved_path.is_some());
     assert!(s_win.set_shortcut("delay", "").ok);
     assert_eq!(w_win.last_island().unwrap().detail.as_deref(), Some("작업 표시줄에서 열 수 있어요"));
 
