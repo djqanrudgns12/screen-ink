@@ -1,5 +1,7 @@
 # 01. SignPath Foundation 신청·연결 (`D11`)
 
+> **상태 (2026-11-30): 보류** — SignPath Foundation 1차 신청 미승인(대외 인지도 부족) 및 PRD 12 Direct MSIX 신규 공개 동결. 인지도 확보 후 SignPath 재신청 시에만 재개하며, 당면 Windows 배포는 Microsoft Store(`D1`→`D5`→`D6`) + PRD 12 NSIS `.exe`(`minisign`)로 진행.
+
 - **언제 쓰나**: Windows 직접 배포용 `.msix` 코드 서명을 위해 SignPath Foundation 오픈소스 신청과 GitHub Actions 연동을 마칠 때
 - **누가**: 사용자(GitHub 2FA·SignPath 신청서 제출·Secrets/Variables 등록·첫 서명 수동 승인) + Windows 에이전트(자료 점검·명령 안내·워크플로 확인·진척 갱신)
 - **사전 조건**: 팀원/소유자 GitHub 2단계 인증(2FA) 활성화, 저장소 공개(`D7` 완료) 및 `README.md`의 `## Code Signing Policy` 유지

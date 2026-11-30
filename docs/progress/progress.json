@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "updated": "2026-11-30",
-  "basis": "feat/foundation 05ac353(v0.4.0 게시 뒤) — PRD v4.0 + R-CAP-30 마스터 플랜(P6) 편입",
+  "basis": "feat/foundation 18569a0(v0.4.0 게시 + PRD 12 구현 뒤) — PRD v4.0 + R-CAP-30 마스터 플랜(P6) + 2026-11-30 SignPath 1차 미승인(보류) 반영",
   "scale": {
     "done": { "label": "완료", "value": 1, "meaning": "완료 기준까지 확인함" },
     "verify": { "label": "확인 남음", "value": 0.8, "meaning": "구현·시험은 끝, 완료 기준의 실제 확인(눈·측정·실기)이 남음" },
@@ -216,7 +216,7 @@
           "items": [
             { "id": "D1", "title": "개발자 계정(개인, 무료: 신분증·셀카)", "platform": "common", "days": 0.25, "status": "partial", "phase": "P5", "note": "게시자 표시 이름 찰떡쌤. 신분증 인증 때문에 등록 보류(사용자가 신분증 지참 후 진행)", "level": "easy" },
             { "id": "D2", "title": "MSIX 포장 파이프라인(Tauri 빌드 → 매니페스트·아이콘·makeappx)", "platform": "win", "days": 1, "status": "done", "note": "scripts/package-msix.ps1 + 매니페스트 템플릿, store·direct 포장·풀기 검증 통과(서명 없음)" },
-            { "id": "D3", "title": "패키지 모드 대응: 자동 실행 StartupTask·포터블 표시 무시·저장 위치", "platform": "win", "days": 0.5, "status": "verify", "phase": "P5", "note": "패키지 판정·StartupTask·저장 위치 정적 점검·시험 14개 통과(4ce8bf1). 남음: 실제 MSIX 설치 확인(사람 승인)", "level": "mid" },
+            { "id": "D3", "title": "패키지 모드 대응: 자동 실행 StartupTask·포터블 표시 무시·저장 위치", "platform": "win", "days": 0.5, "status": "verify", "phase": "P5", "note": "패키지 판정·StartupTask·저장 위치 정적 점검·시험 14개 통과(4ce8bf1). 남음: 실제 MSIX 설치 확인(사람 승인; SignPath 1차 미승인·PRD 12 Direct MSIX 동결로 Store MSIX 기준 확인 예정)", "level": "mid" },
             { "id": "D4", "title": "스토어 등록 자료(설명·스크린숏·개인정보 처리방침 URL·연령 등급)", "platform": "common", "days": 0.5, "status": "done", "note": "등록 설명 한·영·개인정보 처리방침·로고(cb1b247), Windows 실제 스크린숏 12장 1920×1080·개인정보 0(W36 3528f6a). 03·04는 아래 도구 막대가 위 2/3 밖 — 제출 때 사람이 고를 것", "level": "easy", "phase": "P4" },
             { "id": "D5", "title": "인증 제출·통과", "platform": "win", "days": 0.5, "status": "todo", "phase": "P5", "level": "mid" },
             { "id": "D6", "title": "winget(msstore) 설치 확인·학교 PC Store 허용 여부 확인", "platform": "win", "days": 0.25, "status": "partial", "phase": "P5", "note": "학교 PC 스토어 열림 확인(사용자 2026-11-26), winget 확인 남음", "level": "easy" }
@@ -227,10 +227,10 @@
           "name": "파일 직접 공유(선택)",
           "items": [
             { "id": "D7", "title": "저장소 공개: 라이선스 → 라이선스 필드 → 공개 전환", "platform": "common", "days": 0.25, "status": "done", "note": "MIT, 2026-11-26 공개 전환" },
-            { "id": "D8", "title": "서명한 MSIX 한 파일 배포판(직접 배포 Publisher·WebView2 없을 때 안내·내려받은 파일 경고 확인)", "platform": "win", "days": 0.5, "status": "verify", "phase": "P5", "note": "무서명 MSIX 한 파일·MakeAppx unpack·WebView2 부재 안내 확인(4ce8bf1). 남음: 배포 인증서로 서명·설치·다운로드 경고 실기(사람 승인)", "level": "mid" },
-            { "id": "D9", "title": "자동 업데이트: .appinstaller 호스팅·릴리스 스크립트·실행 중 적용 시점 확인", "platform": "win", "days": 0.5, "status": "verify", "phase": "P5", "note": "업데이트 확인(latest-win.json)·.appinstaller·릴리스 초안 스크립트 scripts/release-win.ps1(74861b2). 남음: 서명한 MSIX로 실제 설치·업데이트(사람 승인)", "level": "mid" },
-            { "id": "D10", "title": "업데이트 팝업: 준비되면 바로 띄우고 클릭 한 번에 몇 초 안 설치·자동 재시작(모드·전체 화면 중엔 미룸)", "platform": "win", "days": 1, "status": "verify", "phase": "P5", "note": "새 판 알림 섬·[지금 업데이트]·모드·녹화·전체 화면 중 미룸·자동 확인 끄면 통신 0(74861b2). 남음: 실제 적용·자동 재시작 실기(사람 승인)", "level": "hard" },
-            { "id": "D11", "title": "SignPath Foundation 신청: 서명 정책 문구·GitHub Actions 릴리스 빌드·2단계 인증", "platform": "common", "days": 0.5, "status": "done", "note": "release-msix 실패 원인(-Channel 위치 인자) 고침·맥 애드혹 빌드 작업·태그 때만 초안 첨부(9c9c87c·8950a61), r3/x4 실행 46239975257 성공(MSIX 2종·맥 dmg). 신청서·서명 정책 docs/release/signpath(a2f9309). 제출은 사람(§10); 2026-11-30 SignPath 신청 제출 완료(MSIX+NSIS 병행·단독 승인자 찰떡쌤, code-signing 웹 공개 62828ed, CI 46338106177 4종 산출물 성공, 승인 대기)", "level": "mid", "phase": "P4" },
+            { "id": "D8", "title": "서명한 MSIX 한 파일 배포판(직접 배포 Publisher·WebView2 없을 때 안내·내려받은 파일 경고 확인)", "platform": "win", "days": 0.5, "status": "verify", "phase": "P5", "note": "무서명 MSIX 한 파일·MakeAppx unpack·WebView2 부재 안내 확인(4ce8bf1). 2026-11-30 SignPath 1차 미승인 및 PRD 12 Direct MSIX 신규 공개 동결로 직접 배포 주 경로를 NSIS .exe(minisign)로 전환; SignPath 재신청 승인 시에만 재개", "level": "mid" },
+            { "id": "D9", "title": "자동 업데이트: .appinstaller 호스팅·릴리스 스크립트·실행 중 적용 시점 확인", "platform": "win", "days": 0.5, "status": "verify", "phase": "P5", "note": "업데이트 확인(latest-win.json)·.appinstaller·릴리스 초안 스크립트 scripts/release-win.ps1(74861b2) + PRD 12 win-exe(latest-win-exe.json·minisign) 구현(18569a0). Direct MSIX(.appinstaller) 공개는 동결, 실기 확인은 NSIS win-exe 기준", "level": "mid" },
+            { "id": "D10", "title": "업데이트 팝업: 준비되면 바로 띄우고 클릭 한 번에 몇 초 안 설치·자동 재시작(모드·전체 화면 중엔 미룸)", "platform": "win", "days": 1, "status": "verify", "phase": "P5", "note": "새 판 알림 섬·[지금 업데이트]·모드·녹화·전체 화면 중 미룸·자동 확인 끄면 통신 0(74861b2) + PRD 12 플로팅 팝업·win-exe(18569a0). 남음: NSIS win-exe 실제 적용·자동 재시작 실기(사람 승인)", "level": "hard" },
+            { "id": "D11", "title": "SignPath Foundation 신청: 서명 정책 문구·GitHub Actions 릴리스 빌드·2단계 인증", "platform": "common", "days": 0.5, "status": "partial", "note": "2026-11-30 17:47 KST SignPath Foundation 1차 신청 미승인(사유: 대외 인지도·공적 신뢰 신호 부족, 인지도 확보 후 재신청 환영). CI·정책 준비 완료, 공개 페이지(site·README) 크레딧 문구 정정 후 보류. 1순위 공식 서명은 Microsoft Store(D1·D5), 단기 직접 배포는 PRD 12 NSIS+minisign으로 운영", "level": "mid", "phase": "P4" },
             { "id": "D12", "title": "배포 주소: GitHub Pages(개인정보 처리방침·지원) + ink.ssamuniverse.com", "platform": "common", "days": 0.5, "status": "done", "note": "2026-11-26 HTTPS 강제까지. .appinstaller 파일 올리기는 D9" }
           ]
         }

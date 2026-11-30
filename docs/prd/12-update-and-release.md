@@ -1,8 +1,8 @@
 # 12. Windows·macOS 배포 채널 및 인앱 자동 업데이트 고도화 PRD
 
-- **문서 상태**: 초안 (구현 계획 포함)
+- **문서 상태**: 초안 (구현 계획 포함 · **2026-11-30 SignPath 1차 미승인 반영**)
 - **작성일**: 2026-11-30
-- **기준 커밋**: `50145a0` (`75dff8f` 이후)
+- **기준 커밋**: `50145a0` (`75dff8f` 이후) · `2026-11-30 17:47 KST` SignPath Foundation 1차 신청 미승인(대외 인지도 부족, 보류·추후 재신청) 반영
 - **선행·연관 문서**: [11-distribution.md](11-distribution.md) · [msix-packaging.md](../store/msix-packaging.md) · [signpath/README.md](../release/signpath/README.md) · [signpath/policy.md](../release/signpath/policy.md)
 - **비교 참조**: `D:\vibecoding\Tidy-Task-Local` (`src-tauri/src/app_update.rs`, `scripts/release-build.mjs`, `scripts/release-verify.mjs`, `scripts/lib/updaterRelease.mjs`)
 - **교차 검토 반영**: Claude Opus 5.5 (`xhigh`) 1차 아키텍처 검토 + Astra 6.2 (`xhigh`) 코드·정책 교차 검수 통합
@@ -14,10 +14,10 @@
 ### 1.1 최우선 가치 및 4대 목표
 - **최우선 가치**: **사용자 편의성**(수동 재다운로드·설치 과정 소거)과 **배포 안정성**(서명 무결성·학교망 호환·장애 시 기존 앱 보존).
 - **4대 목표**:
-  1. **SmartScreen 무경고/최소화 배포**: 일반 사용자는 Microsoft Store(첫날부터 SmartScreen 0)로, 직접 배포 파일은 SignPath 공인 코드 서명 + 인앱 업데이트(MotW 미부착)로 경고를 없애거나 최소화한다.
+  1. **SmartScreen 무경고/최소화 배포**: 일반 사용자는 **Microsoft Store(첫날부터 SmartScreen 0)** 를 1순위 공식 서명 채널로 사용하고, 직접 배포 파일은 초기 무서명(`minisign` 무결성 검증 + 인앱 자동 업데이트로 MotW 미부착)으로 운영하다가 추후 SignPath 재신청 승인(또는 공인 CA 확보) 시 Authenticode 코드 서명을 추가한다.
   2. **학교 PC 등 전 환경 호환성**: 관리자 권한 없음(`currentUser`), 동일 공용 NAT IP(50~300대 동시 부팅), 조직 루트 TLS 검사 프록시, PowerShell 제한, Store/AppInstaller 차단, 복원 솔루션(C: 매일 초기화) 환경에서 모두 정상 동작한다.
   3. **Microsoft Store 동시 배포**: Microsoft Store Policy 10.2를 준수하기 위해 Store 빌드에서 외부 자체 업데이터 코드를 컴파일 단계부터 완전히 제외한다.
-  4. **인앱 푸시 알림 & 원클릭 자동 진행**: 실행 시 새 버전이 있으면 이미 구현된 업데이트 팝업을 띄워 변경 내역 확인 → 다운로드 → 검증 → 자동 설치·재시작까지 인앱에서 완료하고, 초기 우선 배포 사용자도 추후 SignPath 정식 서명판으로 수동 재다운로드 없이 자동 승계된다.
+  4. **인앱 푸시 알림 & 원클릭 자동 진행**: 실행 시 새 버전이 있으면 이미 구현된 업데이트 팝업을 띄워 변경 내역 확인 → 다운로드 → 검증 → 자동 설치·재시작까지 인앱에서 완료하고, 초기 우선 배포 사용자도 추후 공인 서명판(SignPath 재신청 승인 등)으로 수동 재다운로드 없이 자동 승계된다.
 
 ### 1.2 범위 및 비목표 (Non-Goals)
 - **범위에 포함**:
@@ -29,7 +29,7 @@
 - **비목표 (명시적 제외)**:
   - **업데이트 알림 UI 재설계 금지**: `75dff8f`에서 구현된 `UpdateFloatingWindow.svelte` · `updatePopup.js` · `UpdateSnapshot` 계약을 그대로 재사용한다.
   - **추가 알림 UX / 수업 방해 고도화 금지**: 별도의 3층 알림(상단 배너·트레이 배지 등) 신설이나 수업 중 알림 지연·차단 UX 고도화는 하지 않는다. 실행 시 새 판이 있으면 팝업으로 알리고, 사용자가 `"오늘은 그만"`(`update.snooze`)을 누르면 오늘 다시 띄우지 않는 기존 동작을 유지한다.
-  - **Direct MSIX (`.appinstaller`) 신규 공개 동결**: 실사용자가 0명이고 이중 설치·학교 차단 리스크가 커 신규 공개를 중단한다(단, SignPath 심사 기간 중 워크플로 증거는 유지).
+  - **Direct MSIX (`.appinstaller`) 신규 공개 영구 동결**: 실사용자가 0명이고 이중 설치·학교 차단 리스크가 크며, 2026-11-30 SignPath 1차 미승인으로 심사 증거 유지 필요도 종료되어 신규 공개를 중단한다(공개 Draft 미첨부).
   - **Portable ZIP 자동 자기 교체(1단계 제외)**: 1단계에서는 새 버전 알림·검증된 ZIP 다운로드·기존 `data\` 보존 안내까지만 제공한다.
 
 ### 1.3 코드에서 확인한 필수 전제
@@ -56,9 +56,9 @@
 | 우선순위 | 채널 | 사용자 설치 형태 | SmartScreen | 업데이트 주체 | 주 대상 환경 |
 |---|---|---|---|---|---|
 | **1순위 (일반·Store 허용 학교)** | **Microsoft Store MSIX** | **Store 링크 클릭 1번**(ZIP·`.bat`·인증서 설치 불필요) | **첫날부터 0** (Microsoft 서명) | **Microsoft Store(OS) 전담** (앱 내 외부 통신 0) | 개인 PC, Store 열리는 학교 PC, AppLocker가 사용자 폴더 실행을 막는 PC |
-| **1순위 대체 (Store 차단 학교·직접 공유)** | **NSIS `.exe` (`currentUser`)** *(SignPath 서명 + minisign)* | **단일 `.exe` 더블클릭 1번**(무관리자, ZIP·`.bat` 불필요) | 최초 웹 다운로드 시 평판 누적 필요 → **인앱 업데이트 시 0** | **인앱 자동 업데이트** (`win-exe` 채널, `latest-win-exe.json`) | Store/AppInstaller 차단 학교 PC, 관리자 권한 없는 교실 PC, 파일 직접 전달 |
-| **3순위 (예외·공용 PC)** | **Portable ZIP** *(SignPath 내부 PE 서명)* | ZIP 압축 해제 후 `Shookshok.exe` 실행(`data\` 폴더 저장) | 최초 웹 다운로드 시 평판 누적 필요 | 1단계: **인앱 알림·내역·검증 ZIP 다운로드** + `data\` 보존 안내 | 복원 솔루션 PC(C: 매일 초기화 → D:/USB 운용), 설치 금지 PC |
-| **동결** | Direct MSIX (`.appinstaller`) | — | — | **신규 공개 동결** | 실사용자 0명. SignPath 심사 중 CI 증거 빌드만 남기고 공개 Draft 첨부에서는 제외 |
+| **1순위 대체 (Store 차단 학교·직접 공유)** | **NSIS `.exe` (`currentUser`)** *(당분간 무서명 + `minisign` · 추후 SignPath 재신청 승인 시 Authenticode 추가)* | **단일 `.exe` 더블클릭 1번**(무관리자, ZIP·`.bat` 불필요) | 최초 웹 다운로드 시 평판 누적 필요 → **인앱 업데이트 시 0** | **인앱 자동 업데이트** (`win-exe` 채널, `latest-win-exe.json`) | Store/AppInstaller 차단 학교 PC, 관리자 권한 없는 교실 PC, 파일 직접 전달 |
+| **3순위 (예외·공용 PC)** | **Portable ZIP** *(당분간 무서명 + `minisign` · 추후 SignPath 재신청 승인 시 내부 PE 서명)* | ZIP 압축 해제 후 `Shookshok.exe` 실행(`data\` 폴더 저장) | 최초 웹 다운로드 시 평판 누적 필요 | 1단계: **인앱 알림·내역·검증 ZIP 다운로드** + `data\` 보존 안내 | 복원 솔루션 PC(C: 매일 초기화 → D:/USB 운용), 설치 금지 PC |
+| **동결** | Direct MSIX (`.appinstaller`) | — | — | **신규 공개 영구 동결** | 실사용자 0명 및 SignPath 1차 미승인(2026-11-30). 공개 Draft 첨부 제외 |
 | **macOS** | **로컬 고정 서명 `.dmg` / `.app.zip`** | DMG 드래그 설치 / 인앱 `.app.zip` 자동 교체 | 자체 서명 1회 허용 | 기존 `latest-mac.json` + 동일 DR 검증 교체 유지 | Apple Silicon Mac (로컬 `Shookshok Self Sign` 인증서 필수, CI ad-hoc `-` 배포 금지) |
 
 #### Microsoft Store(MSIX) 단일 파일/단일 클릭 구조 확인
@@ -107,8 +107,9 @@
    - **② 자산 무결성 검증**: 내려받은 `.exe`/`.zip`의 `size` · `SHA-256` + `assets.<target>.signature`(minisign) 검증.
      - 자산 trusted comment 형식: `shookshok|win|<target>|<version>|<filename>` → 구판 재전송·자산 바꿔치기·다운그레이드 차단.
    - **③ Authenticode 검증 (PowerShell 제거)**: `WinVerifyTrust`(`windows` 크레이트 `Win32_Security_WinTrust`)를 직접 호출해 `return == 0`, 신뢰 체인 유효, 타임스탬프 존재, **허용 서명 키/지문 집합**을 함께 확인한다(Subject 문자열 단독 판정 금지).
-   - **④ Authenticode 강제 정책 (빌드 타임 고정)**:
-     - 첫 SignPath 정식 서명판(`1.0.0` 정식 오픈 시)부터 컴파일 타임 기능(`require-authenticode`)을 켜서 **서명판 → 무서명판 하향을 영구 차단**한다.
+   - **④ Authenticode 강제 정책 (보류 — 추후 SignPath 재신청 승인 등 공인 CA 확보 시 활성화)**:
+     - 2026-11-30 SignPath 1차 미승인에 따라 당분간 비서명 다리판(`minisign` + `SHA-256` 검증, `require-authenticode` off)으로 운영한다.
+     - 추후 SignPath 재신청 승인(또는 공인 CA 확보) 후 첫 정식 서명판부터 컴파일 타임 기능(`require-authenticode`)을 켜서 **서명판 → 무서명판 하향을 영구 차단**한다.
      - 무서명 다리판에서 서명판으로 넘어갈 때는 서명된 피드의 `"authenticode_policy": "required"`를 검증해 전환한다. 이후 `WinVerifyTrust` 실패, 인증서 조회 오류 시 즉시 중단한다.
 
 3. **확인 주기 · 기존 팝업 연동 · 안전 적용 순서**
@@ -201,7 +202,7 @@
    - **바이너리 격리 검사**: 생성된 exe에 `latest-win-exe.json`, `releases/latest/download`, `reqwest` 업데이터 문자열 0건 확인.
 2. **`build-win-exe` (`v*` 태그 푸시)**:
    - `--features exe-updater`로 빌드 → 내부 PE 서명(활성 시) → NSIS `setup.exe` + `package-portable.ps1` 포터블 ZIP 생성.
-   - *(SignPath 심사 대기 중에는 신청서 정합성 유지를 위해 Direct MSIX 아티팩트 빌드·검증만 유지하고, 공개 Draft 첨부에서는 제외.)*
+   - *(2026-11-30 SignPath 1차 미승인으로 심사 증거 유지 목적이 종료되었으므로, Direct MSIX 아티팩트 단계는 공개 Draft에서 계속 제외하고 추후 CI 정리 시 제거 또는 선택화 검토.)*
 3. **`sign-authenticode` (`vars.SIGNPATH_ENABLED == 'true'`)**:
    - `wait-for-completion-timeout-in-seconds`를 수동 승인 대기 시간에 맞게 명시(현재 미지정으로 인한 CI 타임아웃 방지). 서명 필수 빌드에서 실패 시 즉시 중단.
 4. **`mac-signed-input` (로컬 Mac 고정 서명 유지)**:
@@ -248,13 +249,15 @@
 | **W1-5** | 릴리스 운영 규칙 & 자동 검증 스크립트 | `docs/release/RELEASE-RULES.md`, `scripts/release-verify.mjs`, `package.json` | `npm run release:verify` (`--draft` / `--live`) 구현(§7의 8대 검증 자동화) 및 운영 체크리스트 문서화 |
 | **W1-6** | 시험군 우선 배포 & Store 첫 제출 | — | ① 로컬 시험 피드로 N → N+1 실전 리허설 통과, ② 제한된 시험군에 NSIS `.exe` 배포(`0.4.0` 사용자는 1회 덮어쓰기 안내), ③ Partner Center에 Store MSIX 제출 |
 
-### Phase 2: SignPath 승인 전환 & 내부 PE 서명 (정식 오픈)
+### Phase 2: *(보류)* SignPath 재신청 승인(또는 공인 CA 확보) 전환 & 내부 PE 서명
+
+> **보류 사유 (2026-11-30)**: SignPath Foundation 1차 신청이 대외 인지도 부족으로 미승인되어, Phase 1의 무서명 NSIS(`minisign` 검증) + Microsoft Store 1순위 전략으로 먼저 운영하며 인지도를 확보한 뒤 재신청 승인 시점에 Phase 2를 착수한다.
 
 | ID | 작업 항목 | 대상 파일 | 세부 내용 및 완료 기준(DoD) |
 |---|---|---|---|
-| **W2-1** | 내부 PE·제거기→외부 NSIS 서명 파이프라인 | `.github/workflows/release-msix.yml`, `scripts/package-portable.ps1` | SignPath Secrets/Variables 등록(`SIGNPATH_ENABLED=true`), `wait-for-completion-timeout-in-seconds` 설정, 내부 PE + 제거기 + 포터블 내부 PE + 외부 `setup.exe` 순차 서명 확정, **서명 완료 바이트에 minisign 서명** |
+| **W2-1** | 내부 PE·제거기→외부 NSIS 서명 파이프라인 | `.github/workflows/release-msix.yml`, `scripts/package-portable.ps1` | SignPath 재신청 승인(또는 공인 CA 확보) 후 Secrets/Variables 등록(`SIGNPATH_ENABLED=true`), `wait-for-completion-timeout-in-seconds` 설정, 내부 PE + 제거기 + 포터블 내부 PE + 외부 `setup.exe` 순차 서명 확정, **서명 완료 바이트에 minisign 서명** |
 | **W2-2** | Authenticode 강제 정책 활성화 | `crates/ink-platform-windows/Cargo.toml`, `crates/ink-platform-windows/src/updater.rs` | `require-authenticode` feature 활성화 + 허용 서명 키/지문 고정 + 타임스탬프 검증. 서명판에서 무서명판 하향 시도 시 `WinVerifyTrust` 거부 확인 |
-| **W2-3** | 무서명판 → 서명판 승계 검증 & 정식 오픈 | — | 기존 Phase 1 배포판에서 SignPath 서명판으로 원클릭 자동 승계 + 후속 서명판 연속 갱신 검증 후 Store(1순위) + 서명 NSIS(2순위) 전면 공개 |
+| **W2-3** | 무서명판 → 서명판 승계 검증 & 전면 전환 | — | 기존 Phase 1 배포판에서 정식 서명판으로 원클릭 자동 승계 + 후속 서명판 연속 갱신 검증 후 Store(1순위) + 서명 NSIS(2순위) 전환 |
 
 ### Phase 3: 후속 고도화 (선택)
 

@@ -45,6 +45,8 @@
 
 ## 묶음 1. Windows 서명 (순서 엄수 · 5줄)
 
+> **상태 (2026-11-30): 보류** — SignPath Foundation 1차 신청 미승인(대외 인지도 부족) 및 PRD 12 Direct MSIX 신규 공개 동결. 인지도 확보 후 SignPath 재신청 시에만 재개하며, 당면 Windows 배포는 Microsoft Store(`D1`→`D5`→`D6`) + PRD 12 NSIS `.exe`(`minisign`)로 진행.
+
 > 반드시 **`D11` → `D8` → `D3` → `D9` → `D10`** 순서대로 진행한다. SignPath 서명이 완료된 `.msix`가 나와야 `D8`~`D10` 실기가 가능하다.
 
 ### 1-1. `D11` — SignPath Foundation 신청 제출 · GitHub 2FA · Secrets/Variables 등록

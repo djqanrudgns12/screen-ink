@@ -7,11 +7,11 @@
 | 채널 | 대상 환경 | 빌드 feature | 배포 형태 | 업데이트 방식 |
 |---|---|---|---|---|
 | **Microsoft Store (1순위)** | 일반 사용자, Store 허용 학교 PC | `store-build` (**`exe-updater` 미포함**) | Store 단일 `.msix` 제출 | OS Store 자동 업데이트(앱 내 외부 통신 0건) |
-| **NSIS `.exe` (1순위 대체)** | Store 차단 학교 PC, 관리자 권한 없음(`currentUser`) | `exe-updater` (`require-authenticode`는 Phase 2부터) | 단일 `Shookshok_<v>_x64-setup.exe` | 인앱 `win-exe` 자동 업데이트 (`latest-win-exe.json`) |
+| **NSIS `.exe` (1순위 대체)** | Store 차단 학교 PC, 관리자 권한 없음(`currentUser`) | `exe-updater` (`require-authenticode`는 추후 SignPath 재신청 승인 등 공인 CA 확보 시 활성화) | 단일 `Shookshok_<v>_x64-setup.exe` | 인앱 `win-exe` 자동 업데이트 (`latest-win-exe.json`) |
 | **Portable ZIP (예외)** | C: 초기화(복원) PC, USB 운용 | `exe-updater` | `Shookshok_<v>_x64-portable.zip` (`Shookshok.portable` 포함) | 인앱 알림·검증 ZIP 다운로드 + `data\` 보존 안내 |
 | **macOS** | Apple Silicon Mac | 기본(OS 도구 사용) | 로컬 `Shookshok Self Sign` `.dmg` / `.app.zip` | `latest-mac.json` + 동일 DR 서명 검증 교체 |
 
-- Direct MSIX (`.appinstaller`)는 신규 공개를 **동결**한다(SignPath 심사 중 CI 증거 빌드만 유지, 공개 Draft 미첨부).
+- Direct MSIX (`.appinstaller`)는 신규 공개를 **영구 동결**한다(2026-11-30 SignPath 1차 미승인에 따라 심사 증거 유지 목적도 종료; 공개 Draft 미첨부).
 
 ---
 
@@ -19,7 +19,7 @@
 
 1. Store MSIX (`store-build`, `exe-updater` 제외)를 별도 타깃(`target-store`)에 빌드·격리 검증한다.
 2. NSIS/Portable 바이너리(`--features exe-updater`)를 빌드한다.
-3. **(SignPath 활성 시)** 내부 `screen-ink.exe` · `uninstall.exe` · 포터블 `Shookshok.exe` → 외부 `setup.exe` 순으로 Authenticode 서명을 완료한다.
+3. **(추후 SignPath 재신청 승인 등 Authenticode 서명 활성 시)** 내부 `screen-ink.exe` · `uninstall.exe` · 포터블 `Shookshok.exe` → 외부 `setup.exe` 순으로 Authenticode 서명을 완료한다.
 4. **모든 Authenticode 서명이 끝난 최종 바이트**에 대해 `minisign` (`scripts/sign-release-feeds.mjs`) 서명을 생성한다.
    - SignPath 서명 전에 `minisign`을 찍으면 PE 서명 시 해시가 바뀌어 전 사용자 업데이트 검증이 실패한다.
 

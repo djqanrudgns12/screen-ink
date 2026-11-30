@@ -1,5 +1,7 @@
 # 03. 서명 MSIX 설치·패키지 모드·업그레이드·자동 재시작 실기 (`D8`·`D3`·`D9`·`D10`)
 
+> **상태 (2026-11-30): 보류** — SignPath Foundation 1차 신청 미승인(대외 인지도 부족) 및 PRD 12 Direct MSIX 신규 공개 동결. 인지도 확보 후 SignPath 재신청 시에만 재개하며, 당면 Windows 배포는 Microsoft Store(`D1`→`D5`→`D6`) + PRD 12 NSIS `.exe`(`minisign`)로 진행.
+
 - **언제 쓰나**: `01-signpath-submit.md`(`D11`) 승인으로 SignPath 서명된 직접 배포 `.msix`가 나온 뒤, 실제 설치부터 자동 업데이트 재시작까지 순서대로 검증할 때
 - **누가**: 사용자(다른 Windows PC에서 MSIX 설치·SmartScreen 확인·시작 앱 변경·`gh-pages` 발행 승인·업데이트 클릭) + Windows 에이전트(서명/해시 검증·`appinstaller`/`latest-win.json` 준비·통신 0/로그 확인·문서/진척 갱신)
 - **사전 조건**: 순서 엄수 **`D8` → `D3` → `D9` → `D10`**. `D11` SignPath 서명 완료 `.msix` 확보, 시험용 깨끗한 Windows 10/11 PC(인증서 수동 설치 없는 환경)

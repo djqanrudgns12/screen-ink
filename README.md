@@ -92,7 +92,6 @@ apps/screen-ink              단독 앱 셸
 
 ## Code Signing Policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Applied to official Windows MSIX and NSIS `.exe` releases upon approval.)*
-
+- **Current Status (2026-11-30)**: Windows direct-distribution builds (NSIS `.exe`, Portable `.zip`) are currently **unsigned for Authenticode** (in-app update integrity is verified via `minisign` + SHA-256). Official signed Windows distribution will launch first via **Microsoft Store (MSIX, signed by Microsoft)**. The initial SignPath Foundation OSS application was declined due to early-stage public visibility; we plan to reapply once community adoption grows.
 - **Maintainer / Authors / Reviewers / Approvers**: **찰떡쌤** ([djqanrudgns12](https://github.com/djqanrudgns12))
 - **Full Policy**: [docs/release/signpath/policy.md](docs/release/signpath/policy.md) · [https://ink.ssamuniverse.com/code-signing/](https://ink.ssamuniverse.com/code-signing/) · [Privacy Policy](https://ink.ssamuniverse.com/privacy/)

@@ -57,6 +57,8 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 
 ## 3. 릴리스 CI & SignPath Foundation 준비 (`D11`)
 
+> **상태 갱신 (2026-11-30)**: SignPath Foundation 1차 신청이 대외 인지도 부족으로 미승인되어 `SIGNPATH_ENABLED`는 당분간 비활성(`false`)을 유지하며, 직접 배포용 Direct MSIX(`.appinstaller`) 신규 공개는 [PRD 12](../prd/12-update-and-release.md)에서 동결했습니다. 공식 Windows 서명 배포는 **Microsoft Store MSIX(1순위)** 로 진행하고, 직접 배포는 **NSIS `.exe` + `minisign` 인앱 업데이터**로 운영한 뒤 인지도가 쌓이면 SignPath에 재신청합니다.
+
 `.github/workflows/release-msix.yml`은 태그(`v*`) 푸시 또는 수동 실행 시 `windows-latest`에서 스토어용·직접 배포용 `.msix`와 `shookshok.appinstaller`를 생성·검증한다.
 
 - SignPath 서명 단계는 `vars.SIGNPATH_ENABLED == 'true'`이고 버전 태그가 푸시될 때만 실행된다.

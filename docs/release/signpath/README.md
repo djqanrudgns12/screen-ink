@@ -1,6 +1,18 @@
 # SignPath Foundation 신청 자료
 
-## 신청서에 옮길 내용 (`v0.4.0` 기준)
+> **심사 결과 (2026-11-30 17:47 KST): 1차 신청 미승인(보류)**
+> - **사유**: 코드 품질이나 서명 정책 문제가 아니라 **대외 인지도 및 공적 신뢰 신호 부족**(GitHub stars·forks·기여자 수, 외부 기사·YouTube·Reddit·Stack Overflow 등 독립 언급, 기관 후원, 지속 활동)으로 인해 현재 시점에서는 Foundation 명의 인증서 발급이 보류되었습니다.
+> - **재신청 안내**: 영구 거절이 아니며, 프로젝트가 더 넓은 인지도를 얻은 뒤 **언제든 재신청 환영** 안내를 받았습니다. 유료 구독 안내는 무료/저비용 원칙상 채택하지 않으며, 우선 **Microsoft Store(MSIX, 1순위 공식 서명)** 및 **PRD 12의 무서명 NSIS `.exe` + `minisign` 인앱 자동 업데이트**로 운영하면서 인지도를 쌓은 뒤 재신청합니다.
+
+## 재신청 전 준비 체크리스트
+
+1. **커뮤니티 신호 축적**: GitHub 스타·포크·기여자 및 연속 공개 릴리스(`v0.4.0` 이후) 이력을 충분히 쌓는다.
+2. **외부 언급·소개 확보**: 쌤유니버스, 유튜브 시연 영상, 교사/개발자 커뮤니티 글·후기 등 외부에서 확인 가능한 독립 레퍼런스 링크를 모은다.
+3. **크레딧 문구 재반영**: 재신청 직전 `README.md`, `site/index.html`, `site/code-signing/index.html`, `docs/release/signpath/policy.md`에 SignPath 필수 크레딧 문구(`Free code signing provided by SignPath.io, certificate by SignPath Foundation.`)를 다시 활성화한다.
+
+---
+
+## (추후 재신청 참고용) 신청서에 옮길 내용 (`v0.4.0` 기준)
 
 | 항목 | 기입 내용 |
 |---|---|
@@ -18,7 +30,7 @@
 
 ---
 
-## `https://signpath.org/apply` 기입용 영문 복사 블록
+## (추후 재신청 참고용) `https://signpath.org/apply` 기입용 영문 복사 블록
 
 신청서 웹 양식에 아래 내용을 그대로 복사·붙여넣기하고, 신청자 성명·이메일·알게 된 경로와 약관/행동 규범 동의만 직접 입력·체크한다.
 
@@ -66,7 +78,7 @@
 
 ---
 
-## 승인 후 연결
+## (추후 재신청 승인 후) 연결 절차
 
 SignPath 조직과 프로젝트에 신뢰할 빌드 시스템으로 GitHub.com을 연결하고 이 저장소(`djqanrudgns12/screen-ink`)를 지정합니다. 제출 계정에는 해당 정책의 요청 제출 권한을 주고 승인 권한은 사람(`찰떡쌤` / `djqanrudgns12`)에게 부여합니다. 정책에서 공식 태그(`v*`)의 출처, GitHub 호스팅 러너, 수동 승인을 제한 조건으로 설정합니다. 감사 로그를 사용할 때는 SignPath GitHub App의 저장소 접근을 설정합니다. [GitHub 연동 문서](https://docs.signpath.io/trusted-build-systems/github)
 
