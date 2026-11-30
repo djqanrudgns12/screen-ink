@@ -56,8 +56,8 @@
 ## 5. 릴리스 표준 절차 및 긴급 중단
 
 1. 버전 확인 (`tauri.conf.json`, `Cargo.toml`, `package.json` 일치 + `release-verify` 통과).
-2. 태그 푸시 (`vX.Y.Z`) → `release-msix.yml`이 Draft 생성 및 `latest-win-exe.json` 서명.
-3. 로컬 Mac (`Shookshok Self Sign`)에서 `APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh ...` 실행(DR 변경 시 `exit 1` 중단) 후 Draft에 합류.
-4. 게시 전 검증: `npm run release:verify -- --draft vX.Y.Z`
-5. GitHub UI에서 Draft 수동 Publish → 직후 `npm run release:verify -- --live vX.Y.Z` 실행.
+2. 태그 푸시 (`vX.Y.Z`) → `release-msix.yml`이 Windows Draft를 먼저 생성하고 `latest-win-exe.json`을 서명한다(`package-msix` → `sign-feeds` → `attach-draft`; Direct MSIX는 `workflow_dispatch` 전용, 노트는 `docs/release/notes-<v>.md` §1 사용, Actions 맥 `ad-hoc` 산출물은 릴리스 미첨부) (2026-11-30 `6985286`·`8503abb`).
+3. Windows 실기 관문(직전 공개판 위 덮어쓰기 + 로컬 시험 피드 인앱 업데이트 리허설) 후, 로컬 Mac(`Shookshok Self Sign`)에서 같은 3줄 노트로 `APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh "<노트1>" "<노트2>" "<노트3>"`을 실행해 기존 Draft에 `gh release upload --clobber`로 합류한다(이미 공개된 릴리스면 중단; DR 불일치 시 `mac-build-dmg.sh` `exit 1` 중단, `ALLOW_DR_CHANGE=1`은 원인 보고 뒤에만 사용) (2026-11-30 `e72f35f`·`8503abb`).
+4. 게시 전 검증: `npm run release:verify -- --draft vX.Y.Z --require-mac` (2026-11-30 `e72f35f`).
+5. 사용자 승인 뒤 공개(`gh release edit vX.Y.Z --repo djqanrudgns12/screen-ink --draft=false --latest` 또는 GitHub UI 수동 Publish) → 직후 `npm run release:verify -- --live vX.Y.Z` 실행 → 공개 뒤 맥 권한 유지 실기 확인(맥 업데이터는 `releases/latest`만 보므로 공개 뒤에만 가능하며, 공개 전 근거는 `mac-build-dmg.sh`의 동일 DR 확인) (2026-11-30 `e72f35f`).
 6. **긴급 확산 중단 / 롤포워드**: 문제 판 발견 시 즉시 `gh release edit <직전 정상 태그> --latest`로 `latest` 포인터를 되돌리고, 수정 후 항상 상위 패치 버전과 더 큰 `release_seq`로 재배포한다(하향 버전 재사용 금지).
