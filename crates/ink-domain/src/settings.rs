@@ -80,7 +80,13 @@ fn fields() -> &'static [Field] {
             // 빈 값 = 사진 폴더 아래 Shookshok(어댑터가 정함)
             f("output.folder", Folder, json!("")),
             f("output.template", Template, json!("Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}")),
+            f("output.format", Choice(&["png", "jpg", "webp"]), json!("png")),
+            f("output.quality", Choice(&["sharp", "balanced", "compact"]), json!("balanced")),
+            f("output.scaleMode", Choice(&["native", "logical1x"]), json!("native")),
+            f("output.dateSubfolder", Bool, json!(false)),
             f("record.fps", IntSet(&[30, 60]), json!(30)),
+            f("record.quality", Choice(&["high", "standard", "compact"]), json!("standard")),
+            f("record.maxResolution", Choice(&["original", "1080p", "720p"]), json!("original")),
             f("record.mic", Bool, json!(false)),
             // 빈 값 = 기본 장치. 장치가 사라지면 마이크를 끄고 알린다(05 §1)
             f("record.micDevice", Text(256), json!("")),
@@ -1012,5 +1018,32 @@ mod tests {
             loaded.get("pin.kindThemes"),
             Some(&json!({ "text": "obsidian-glass", "image": "mist-slate", "color": "lavender-mist" }))
         );
+    }
+
+    #[test]
+    fn 출력_화질_녹화_설정_하위호환과_토큰_검증() {
+        // 구버전 v3 설정(신규 6키 누락)을 읽으면 경고 0건 + 안전한 기본값 채움
+        let old = json!({
+            "values": { "output.template": "custom_{yyyy}", "record.fps": 60 },
+            "shortcuts": {}
+        });
+        let (s, w) = Settings::from_data(&old, Platform::Win);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.str("output.format"), "png");
+        assert_eq!(s.str("output.quality"), "balanced");
+        assert_eq!(s.str("output.scaleMode"), "native");
+        assert!(!s.bool("output.dateSubfolder"));
+        assert_eq!(s.str("record.quality"), "standard");
+        assert_eq!(s.str("record.maxResolution"), "original");
+
+        // 유효/비유효 값 검증
+        assert!(validate("output.format", &json!("jpg")).is_ok());
+        assert!(validate("output.format", &json!("webp")).is_ok());
+        assert!(validate("output.format", &json!("avif")).is_err());
+        assert!(validate("output.quality", &json!("sharp")).is_ok());
+        assert!(validate("output.scaleMode", &json!("logical1x")).is_ok());
+        assert!(validate("record.quality", &json!("high")).is_ok());
+        assert!(validate("record.maxResolution", &json!("1080p")).is_ok());
+        assert!(validate("record.maxResolution", &json!("4k")).is_err());
     }
 }

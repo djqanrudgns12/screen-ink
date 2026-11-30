@@ -76,9 +76,25 @@
   let cursorCombo = $derived(state?.shortcuts?.find((s) => s.id === 'c-cursor')?.combo ?? '');
   let cursorKeyLabel = $derived(formatComboReadable(cursorCombo, platform) || '`');
   let templateError = $derived(validateFilenameTemplate(draftTemplate, locale.lang));
-  let templatePreview = $derived(renderFilenamePreview(draftTemplate));
   let excluded = $derived(Array.isArray(settings['capture.excluded']) ? settings['capture.excluded'] : []);
   let historyMax = $derived(Number(settings['capture.historyMax'] ?? 20));
+  let outputFormat = $derived(String(settings['output.format'] ?? 'png'));
+  let outputQuality = $derived(String(settings['output.quality'] ?? 'balanced'));
+  let outputScaleMode = $derived(String(settings['output.scaleMode'] ?? 'native'));
+  let outputDateSubfolder = $derived(Boolean(settings['output.dateSubfolder']));
+  let templatePreview = $derived.by(() => {
+    const file = renderFilenamePreview(draftTemplate, undefined, undefined, outputFormat);
+    return outputDateSubfolder ? `2026-11-25/${file}` : file;
+  });
+  let recordFps = $derived(Number(settings['record.fps'] ?? 30));
+  let recordQuality = $derived(String(settings['record.quality'] ?? 'standard'));
+  let recordMaxResolution = $derived(String(settings['record.maxResolution'] ?? 'original'));
+  let recordMbPerMin = $derived.by(() => {
+    const [w, h] = recordMaxResolution === '720p' ? [1280, 720] : [1920, 1080];
+    const bpp = recordQuality === 'high' ? 0.12 : recordQuality === 'compact' ? 0.05 : 0.08;
+    const bitrate = Math.max(1_000_000, Math.round(w * h * recordFps * bpp));
+    return Math.max(1, Math.round((bitrate * 60) / 8 / 1_048_576));
+  });
   let micDeviceId = $derived(String(settings['record.micDevice'] ?? ''));
   let micDeviceLabel = $derived(
     micDeviceId
@@ -335,6 +351,53 @@
           {/if}
         </div>
       </Row>
+      <Row label={t('page.capture.format')} sub={t('page.capture.formatSub')} stackOnNarrow={true}>
+        <Segmented
+          label={t('page.capture.formatAria')}
+          value={outputFormat}
+          options={[
+            { value: 'png', label: t('page.capture.format.png') },
+            { value: 'jpg', label: t('page.capture.format.jpg') },
+            { value: 'webp', label: t('page.capture.format.webp') },
+          ]}
+          onChange={(v) => setSetting('output.format', String(v))}
+        />
+      </Row>
+      <Row
+        label={t('page.capture.quality')}
+        sub={outputFormat === 'png' ? t('page.capture.qualityPngNote') : t('page.capture.qualitySub')}
+        stackOnNarrow={true}
+      >
+        <Segmented
+          label={t('page.capture.qualityAria')}
+          value={outputQuality}
+          disabled={outputFormat === 'png'}
+          options={[
+            { value: 'sharp', label: t('page.capture.quality.sharp') },
+            { value: 'balanced', label: t('page.capture.quality.balanced') },
+            { value: 'compact', label: t('page.capture.quality.compact') },
+          ]}
+          onChange={(v) => setSetting('output.quality', String(v))}
+        />
+      </Row>
+      <Row label={t('page.capture.scaleMode')} sub={t('page.capture.scaleModeSub')} stackOnNarrow={true}>
+        <Segmented
+          label={t('page.capture.scaleModeAria')}
+          value={outputScaleMode}
+          options={[
+            { value: 'native', label: t('page.capture.scaleMode.native') },
+            { value: 'logical1x', label: t('page.capture.scaleMode.logical1x') },
+          ]}
+          onChange={(v) => setSetting('output.scaleMode', String(v))}
+        />
+      </Row>
+      <Row label={t('page.capture.dateSubfolder')} sub={t('page.capture.dateSubfolderSub')}>
+        <Switch
+          checked={outputDateSubfolder}
+          label={t('page.capture.dateSubfolder')}
+          onCheckedChange={(v) => setSetting('output.dateSubfolder', v)}
+        />
+      </Row>
     </Group>
   </section>
 
@@ -401,12 +464,44 @@
       <Row label={t('page.capture.fps')} stackOnNarrow={true}>
         <Segmented
           label={t('page.capture.fpsAria')}
-          value={Number(settings['record.fps'] ?? 30)}
+          value={recordFps}
           options={[
             { value: 30, label: '30 fps' },
             { value: 60, label: '60 fps' },
           ]}
           onChange={(v) => setSetting('record.fps', Number(v))}
+        />
+      </Row>
+      <Row
+        label={t('page.capture.recordQuality')}
+        sub={t('page.capture.recordQualitySub', {
+          mb: recordMbPerMin,
+          res: recordMaxResolution === '720p' ? '720p' : '1080p',
+          fps: recordFps,
+        })}
+        stackOnNarrow={true}
+      >
+        <Segmented
+          label={t('page.capture.recordQualityAria')}
+          value={recordQuality}
+          options={[
+            { value: 'high', label: t('page.capture.recordQuality.high') },
+            { value: 'standard', label: t('page.capture.recordQuality.standard') },
+            { value: 'compact', label: t('page.capture.recordQuality.compact') },
+          ]}
+          onChange={(v) => setSetting('record.quality', String(v))}
+        />
+      </Row>
+      <Row label={t('page.capture.recordRes')} sub={t('page.capture.recordResSub')} stackOnNarrow={true}>
+        <Segmented
+          label={t('page.capture.recordResAria')}
+          value={recordMaxResolution}
+          options={[
+            { value: 'original', label: t('page.capture.recordRes.original') },
+            { value: '1080p', label: t('page.capture.recordRes.1080p') },
+            { value: '720p', label: t('page.capture.recordRes.720p') },
+          ]}
+          onChange={(v) => setSetting('record.maxResolution', String(v))}
         />
       </Row>
       <Row

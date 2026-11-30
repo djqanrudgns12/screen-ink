@@ -6,6 +6,7 @@ import {
   TOAST_MORPH_MS,
   buildCaptureToastView,
   computeResumeMs,
+  formatFileBytes,
   resolveToastDurationMs,
 } from './captureToast.js';
 
@@ -94,4 +95,35 @@ test('유지 시간(stay/off/ms)과 호버 이탈 최소 1.5초 유예 계산', 
   assert.equal(computeResumeMs(400, 5000), TOAST_LEAVE_GRACE_MS);
   assert.equal(computeResumeMs(3200, 5000), 3200);
   assert.equal(computeResumeMs(null, null), null);
+});
+
+test('포맷 분할·실측 파일 크기·옵션 기본값 계산', () => {
+  assert.equal(formatFileBytes(512), '512 B');
+  assert.equal(formatFileBytes(3816), '3.7 KB');
+  assert.equal(formatFileBytes(18 * 1_048_576 + 300_000), '18 MB');
+  assert.equal(formatFileBytes(null), '');
+
+  const copyView = buildCaptureToastView(
+    baseEvent({ format: 'webp', quality: 'compact', scaleMode: 'logical1x', canScale1x: true }),
+    { lang: 'ko', os: 'windows' },
+  );
+  assert.equal(copyView.showFormatSplit, true);
+  assert.equal(copyView.canScale1x, true);
+  assert.deepEqual(copyView.defaultOpts, { format: 'webp', quality: 'compact', scaleMode: 'logical1x' });
+  assert.equal(copyView.savedSizeLabel, '');
+
+  const saveView = buildCaptureToastView(
+    baseEvent({
+      kind: 'save',
+      savedName: 'shot_01.jpg',
+      savedBytes: 145_408,
+      format: 'jpg',
+      quality: 'sharp',
+      scaleMode: 'native',
+    }),
+    { lang: 'ko', os: 'windows' },
+  );
+  assert.equal(saveView.showFormatSplit, false);
+  assert.equal(saveView.savedSizeLabel, '142.0 KB');
+  assert.equal(saveView.savedFormatTag, 'JPG');
 });

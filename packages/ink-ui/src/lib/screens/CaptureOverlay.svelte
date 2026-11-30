@@ -3,6 +3,7 @@
   import AnnotateLayer from '../components/AnnotateLayer.svelte';
   import CaptureToolbar from '../components/CaptureToolbar.svelte';
   import ColorWidthPanel from '../components/ColorWidthPanel.svelte';
+  import SaveOptionsPopover from '../components/SaveOptionsPopover.svelte';
   import Magnifier from '../components/Magnifier.svelte';
   import SelectionFrame from '../components/SelectionFrame.svelte';
   import { setLang, syncLang, t } from '../i18n/index.svelte.js';
@@ -250,10 +251,16 @@
   /** @type {ReturnType<typeof setTimeout> | null} */
   let fontFallbackTimer = null;
   let panelOpen = $state(false);
+  let saveMenuOpen = $state(false);
+  let saveOptsW = $state(248);
+  let saveOptsH = $state(0);
   let eyedropperActive = $state(false);
   let hasOffscreenPixels = $state(false);
   /** @type {number | null} */
   let toolbarAnchorX = $state(null);
+  /** @type {number | null} */
+  let saveAnchorX = $state(null);
+  let outputDefaults = $state({ format: 'png', quality: 'balanced', scaleMode: 'native' });
   /** 마지막으로 Rust에 알린 주석 개수·문서 버전·스택 깊이(개수 변화 또는 항목 변경 시 스냅숏 전달) */
   let annotReported = 0;
   let annotReportedDocRev = -1;
@@ -787,6 +794,7 @@
     annotWheel = 0;
     annotFontPreview = null;
     panelOpen = false;
+    saveMenuOpen = false;
     eyedropperActive = false;
     overOpts = false;
     releaseMosaicSource();
@@ -824,6 +832,7 @@
       flushAnnotText();
       panelOpen = false;
     }
+    saveMenuOpen = false;
     annotTool = norm;
   }
 
@@ -845,14 +854,16 @@
    */
   function closePanelOnOutsidePress(e) {
     // 스포이트로 색을 따는 누름은 그대로(따고 나면 패널이 다시 열린다)
-    if (!panelOpen || eyedropperActive) return;
+    if ((!panelOpen || eyedropperActive) && !saveMenuOpen) return;
     const el = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
-    if (el?.closest('.ink-cw-panel, [role="toolbar"]')) return;
+    if (el?.closest('.ink-cw-panel, .ink-save-popover, [role="toolbar"]')) return;
     panelOpen = false;
+    saveMenuOpen = false;
     eyedropperActive = false;
   }
 
   function toggleStylePanel() {
+    saveMenuOpen = false;
     if (!annotTool) {
       // 색·굵기 단추는 패널을 열라고 누르는 것 — 도구가 없으면 펜을 고르면서 패널도 연다(첫 누름에 안 열리던 것, 2026-11-28 화면 확인)
       selectTool('pen');
@@ -861,6 +872,22 @@
     }
     panelOpen = !panelOpen;
     if (!panelOpen) eyedropperActive = false;
+  }
+
+  function toggleSaveMenu() {
+    if (!saveMenuOpen) {
+      panelOpen = false;
+      eyedropperActive = false;
+    }
+    saveMenuOpen = !saveMenuOpen;
+  }
+
+  /** @param {import('@screen-ink/client').SaveImageOverride} opts */
+  function handleSaveWith(opts) {
+    saveMenuOpen = false;
+    overOpts = false;
+    flushAnnotText();
+    syncCtrl.onBarrierInput({ type: 'saveWith', opts });
   }
 
   /**
@@ -1364,6 +1391,14 @@
     // 캡처 주석: 판서 설정(색·굵기)·판서 키(실행 취소·다시 실행) + annotate.style + capture.predictPreview
     if (state.settings && typeof state.settings === 'object') {
       drawSettings = state.settings;
+      const fmt = state.settings['output.format'];
+      const qual = state.settings['output.quality'];
+      const scaleMode = state.settings['output.scaleMode'];
+      outputDefaults = {
+        format: fmt === 'jpg' || fmt === 'webp' ? fmt : 'png',
+        quality: qual === 'sharp' || qual === 'compact' ? qual : 'balanced',
+        scaleMode: scaleMode === 'logical1x' ? 'logical1x' : 'native',
+      };
       predictPreviewEnabled = Boolean(state.settings['capture.predictPreview']);
       const rawStyle = state.settings['annotate.style'];
       if (typeof rawStyle === 'string' && rawStyle !== lastSyncedStyleRaw) {
@@ -1757,7 +1792,22 @@
     if (isTextEditingTarget(e.target)) {
       return;
     }
+    // 저장 옵션 팝오버 내부 포커스일 때는 Tab/Enter/Space가 버튼에 그대로 작동하게 두고 Esc만 팝오버를 닫는다.
+    if (saveMenuOpen && e.target instanceof Element && e.target.closest('.ink-save-popover')) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        saveMenuOpen = false;
+        overOpts = false;
+      }
+      return;
+    }
     const confirmed = effectiveView?.phase === 'confirmed';
+    if (saveMenuOpen && e.key === 'Escape') {
+      e.preventDefault();
+      saveMenuOpen = false;
+      overOpts = false;
+      return;
+    }
     // 확정 후 도형 수정 키 드래그(Shift 직선·Ctrl/Cmd 사각형·Tab 타원·Ctrl+Shift 화살표) Alt+1과 동일하게 동기화
     if (confirmed && annot?.engine) {
       const modChanged = annot.engine.updateModsFromKey(e, true);
@@ -2050,6 +2100,35 @@
           showArrow: false,
         }),
   );
+  let saveOptsPos = $derived(
+    toolbarShown && saveMenuOpen
+      ? placeToolOptions(
+          toolbarPos,
+          toolbarSize,
+          { w: saveOptsW || 248, h: saveOptsH || 176 },
+          { w: viewportW, h: viewportH },
+          saveAnchorX,
+          { avoidRects: panelAvoidRects, selection: activeFrame },
+        )
+      : /** @type {{ x: number, y: number, side: 'above' | 'below', arrowX: number, showArrow: boolean }} */ ({
+          x: 0,
+          y: 0,
+          side: 'below',
+          arrowX: 0,
+          showArrow: false,
+        }),
+  );
+  let saveCanScale1x = $derived.by(() => {
+    const r = effectiveView?.rect ?? sessionHighlight;
+    if (!r || !(r.w > 0) || !(r.h > 0) || !monitor || !(monitor.scale > 1.01)) return false;
+    const hit = sessionMonitors.filter((m) => {
+      const b = m?.bounds;
+      return b && r.x < b.x + b.w && r.x + r.w > b.x && r.y < b.y + b.h && r.y + r.h > b.y;
+    });
+    if (hit.length <= 1) return (hit[0]?.scale ?? monitor.scale) > 1.01;
+    const first = hit[0].scale ?? 1;
+    return first > 1.01 && hit.every((m) => Math.abs((m.scale ?? 1) - first) <= 0.01);
+  });
   let sizeBadgeRect = $derived(effectiveView ? effectiveView.rect : sessionHighlight);
   let sizeBadgeText = $derived(activeFrame && sizeBadgeRect ? formatSizeBadge(sizeBadgeRect) : '');
   // 매 프레임 offsetWidth 측정으로 인한 리플로우를 막기 위해 고정폭 글자 길이로 폭을 추산한다.
@@ -2302,6 +2381,7 @@
         history={TOOLBAR_HISTORY}
         activeTool={annotTool}
         {panelOpen}
+        {saveMenuOpen}
         activeColor={activeToolColor}
         activeSize={activeToolSize}
         activeFont={effectiveFont}
@@ -2316,10 +2396,33 @@
         bind:height={toolbarH}
         onHover={(v) => (overToolbar = v)}
         onAnchorChange={(cx) => (toolbarAnchorX = cx)}
+        onSaveAnchorChange={(cx) => (saveAnchorX = cx)}
         onStyleToggle={toggleStylePanel}
+        onSaveMenuToggle={toggleSaveMenu}
         onTool={selectTool}
         onCommand={handleToolbarCommand}
       />
+      {#if toolbarShown && saveMenuOpen}
+        <SaveOptionsPopover
+          format={/** @type {'png'|'jpg'|'webp'} */ (outputDefaults.format)}
+          quality={/** @type {'sharp'|'balanced'|'compact'} */ (outputDefaults.quality)}
+          scaleMode={/** @type {'native'|'logical1x'} */ (outputDefaults.scaleMode)}
+          canScale1x={saveCanScale1x}
+          x={saveOptsPos.x}
+          y={saveOptsPos.y}
+          side={saveOptsPos.side}
+          arrowX={saveOptsPos.arrowX}
+          showArrow={saveOptsPos.showArrow}
+          bind:boxWidth={saveOptsW}
+          bind:boxHeight={saveOptsH}
+          onSaveWith={handleSaveWith}
+          onClose={() => {
+            saveMenuOpen = false;
+            overOpts = false;
+          }}
+          onHover={(v) => (overOpts = v)}
+        />
+      {/if}
       {#if toolbarShown && panelOpen && annotTool}
         <ColorWidthPanel
           toolId={annotTool}

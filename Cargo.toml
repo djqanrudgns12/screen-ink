@@ -46,11 +46,29 @@ opt-level = 3
 [profile.dev.package.ink-vision]
 opt-level = 3
 
-# PNG 인코딩(저장·클립보드)도 개발 빌드에서 빠르게
+# PNG·JPG·WebP 인코딩(저장·클립보드)도 개발 빌드에서 빠르게(`B-13`)
 [profile.dev.package.png]
 opt-level = 3
 
 [profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+
+[profile.dev.package.webp]
+opt-level = 3
+
+[profile.dev.package.libwebp-sys]
 opt-level = 3
 
 [profile.release]

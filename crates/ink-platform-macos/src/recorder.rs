@@ -743,7 +743,12 @@ impl Recorder for MacRecorder {
             std::fs::create_dir_all(dir).map_err(|e| format!("temp dir: {e}"))?;
         }
         let space = crate::space();
-        let (filter, source, w, h) = filter_for(&opts.target, &space)?;
+        let (filter, source, base_w, base_h) = filter_for(&opts.target, &space)?;
+        let (w, h) = if opts.video_size.0 >= 16 && opts.video_size.1 >= 16 {
+            ((opts.video_size.0 & !1).min(base_w).max(16), (opts.video_size.1 & !1).min(base_h).max(16))
+        } else {
+            (base_w, base_h)
+        };
         let fps = opts.fps.clamp(1, 60);
         let resolved_mic = if self.mic_supported() { resolve_mic_device(opts.mic_device.as_deref()) } else { None };
         let mut mic_active = resolved_mic.is_some();
@@ -948,7 +953,8 @@ pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
 fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let dir_s = dir.to_string_lossy();
-    let stem = naming::fit_path(&dir_s, stem, "mp4");
+    let stem = naming::fit_path_checked(&dir_s, stem, "mp4")
+        .ok_or_else(|| std::io::Error::other("path too long"))?;
     let name = naming::unique_file_name(&stem, "mp4", |n| dir.join(n).exists());
     let dest = dir.join(name);
     if std::fs::rename(temp, &dest).is_ok() {
@@ -975,8 +981,9 @@ pub fn keep_file(temp: &Path, folder: &str, stem: &str, default_folder: &Path) -
         }
         None => (move_into(temp, default_folder, stem).map_err(|e| e.to_string())?, true),
     };
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back })
+    Ok(SavedFile { name, path: path.to_string_lossy().into_owned(), fell_back, bytes })
 }
 
 /// 그 폴더(없으면 있는 조상)의 남은 바이트(`statvfs`).
@@ -1070,6 +1077,7 @@ mod tests {
         rec.start(RecStartOpts {
             target: RecTarget::Region { monitor_id: m.id, rect },
             temp_path: temp.clone(),
+            video_size: (320, 240),
             fps: 30,
             bitrate: recording::bitrate(320, 240, 30),
             mic_device: None,
@@ -1100,6 +1108,7 @@ mod tests {
         rec.start(RecStartOpts {
             target: RecTarget::Monitor { monitor_id: m.id, rect: m.bounds },
             temp_path: temp.clone(),
+            video_size: ((m.bounds.w as u32) & !1, (m.bounds.h as u32) & !1),
             fps: 30,
             bitrate,
             mic_device: None,

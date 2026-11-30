@@ -14,7 +14,8 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
-    'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
+    'output.format': 'png', 'output.quality': 'balanced', 'output.scaleMode': 'native', 'output.dateSubfolder': false,
+    'record.fps': 30, 'record.quality': 'standard', 'record.maxResolution': 'original', 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
@@ -396,13 +397,41 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     return settings['output.folder'];
   };
   const joinFolder = (folder, name) => (folder.endsWith('/') || folder.endsWith('\\') ? `${folder}${name}` : `${folder}${isMac ? '/' : '\\'}${name}`);
-  const emitCaptureToast = ({ kind, source, rect, hex = null, morphed = false, canDraw = true, savedName = null, savedPath = null }) => {
+  const estimateSavedBytes = (w, h, format, quality, scaleMode) => {
+    const px = Math.max(1, w * h) * (scaleMode === 'logical1x' ? 0.5 : 1);
+    const factor =
+      format === 'png'
+        ? 0.42
+        : format === 'webp'
+          ? quality === 'sharp' ? 0.14 : quality === 'compact' ? 0.05 : 0.08
+          : quality === 'sharp' ? 0.18 : quality === 'compact' ? 0.06 : 0.11;
+    return Math.max(512, Math.round(px * factor));
+  };
+  const emitCaptureToast = ({
+    kind,
+    source,
+    rect,
+    hex = null,
+    morphed = false,
+    canDraw = true,
+    savedName = null,
+    savedPath = null,
+    savedBytes = null,
+    format = undefined,
+    quality = undefined,
+    scaleMode = undefined,
+    canScale1x = true,
+  }) => {
     const duration = settings['capture.toastDuration'] || '5s';
     if (duration === 'off') return;
+    const fmt = format ?? String(settings['output.format'] || 'png');
+    const qual = quality ?? String(settings['output.quality'] || 'balanced');
+    const scale = scaleMode ?? String(settings['output.scaleMode'] || 'native');
     const targetFolder = resolveTargetFolder(source);
-    const name = savedName ?? (kind !== 'copy' ? `수업_2026-03-04_09050${++saveSeq}.png` : null);
+    const name = savedName ?? (kind !== 'copy' ? `수업_2026-03-04_09050${++saveSeq}.${fmt}` : null);
     const fullPath = savedPath ?? (name ? joinFolder(targetFolder, name) : null);
     if (fullPath) lastSavedPath = fullPath;
+    const bytes = kind !== 'copy' ? (savedBytes ?? estimateSavedBytes(rect.w, rect.h, fmt, qual, scale)) : undefined;
     const toast = {
       id: ++toastSeq,
       kind,
@@ -413,6 +442,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       ...(hex ? { hex } : {}),
       ...(fullPath ? { savedPath: fullPath } : {}),
       ...(name ? { savedName: name } : {}),
+      ...(bytes !== undefined ? { savedBytes: bytes } : {}),
+      format: fmt,
+      quality: qual,
+      scaleMode: scale,
+      canScale1x,
       targetFolder,
       fellBackPictures: false,
       occludedIncluded: false,
@@ -1081,16 +1115,27 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         changed();
         return;
       }
-      if (input.type === 'command' && (input.name === 'save' || input.name === 'quickSave')) {
+      if ((input.type === 'command' && (input.name === 'save' || input.name === 'quickSave')) || input.type === 'saveWith') {
         const r = s.rect ?? chainAt(s.p)[s.level].r;
         const finishedSession = mode.session;
         const source = mode.kind === 'window' ? 'windowPick' : 'region';
+        const ov = input.type === 'saveWith' ? (input.opts ?? {}) : {};
+        const fmt = ov.format ?? String(settings['output.format'] || 'png');
+        const qual = ov.quality ?? String(settings['output.quality'] || 'balanced');
+        const scale = ov.scaleMode ?? String(settings['output.scaleMode'] || 'native');
         discarded = null;
         rememberCapture(r);
         endCaptureQuiet();
         emit({ type: 'afterimage', afterimage: { session: finishedSession, rect: r, durationMs: 400 } });
         lastRange = r;
-        emitCaptureToast({ kind: 'save', source, rect: r, savedName: '수업_2026-03-04_090507.png' });
+        emitCaptureToast({
+          kind: 'save',
+          source,
+          rect: r,
+          format: fmt,
+          quality: qual,
+          scaleMode: scale,
+        });
         return;
       }
       if ((input.type === 'key' && input.key === 'Enter') || input.type === 'dblclick' || (input.type === 'command' && input.name === 'copy')) {
@@ -1109,7 +1154,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           source,
           rect: r,
           hex: lastHex,
-          ...(kind !== 'copy' ? { savedName: '수업_2026-03-04_090507.png' } : {}),
         });
         return;
       }
@@ -1188,6 +1232,51 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
     },
     async reportCaptureToastBounds() {},
+    async setCaptureToastFocusable() {},
+    async saveLastWith(toastId, opts, saveAs = false) {
+      if (toastId != null && lastToast && Number(lastToast.id) !== Number(toastId)) return;
+      const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+      const source = lastToast?.source ?? 'quickScreen';
+      const fmt = opts?.format ?? String(settings['output.format'] || 'png');
+      const qual = opts?.quality ?? String(settings['output.quality'] || 'balanced');
+      const scale = opts?.scaleMode ?? String(settings['output.scaleMode'] || 'native');
+      if (saveAs) {
+        emit({ type: 'captureToastDialog', open: true });
+        try {
+          const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
+          const savedName = `직접지정_090507.${fmt}`;
+          emitCaptureToast({
+            kind: 'save',
+            source,
+            rect,
+            hex: lastToast?.hex ?? null,
+            morphed: true,
+            canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+            savedName,
+            savedPath: joinFolder(oneOffFolder, savedName),
+            format: fmt,
+            quality: qual,
+            scaleMode: scale,
+            canScale1x: lastToast?.canScale1x ?? true,
+          });
+        } finally {
+          emit({ type: 'captureToastDialog', open: false });
+        }
+        return;
+      }
+      emitCaptureToast({
+        kind: 'save',
+        source,
+        rect,
+        hex: lastToast?.hex ?? null,
+        morphed: true,
+        canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+        format: fmt,
+        quality: qual,
+        scaleMode: scale,
+        canScale1x: lastToast?.canScale1x ?? true,
+      });
+    },
     async pinZoom(id, dy) {
       const p = pins.get(id) ?? { zoom: 100 };
       const levels = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400];
@@ -1747,7 +1836,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           hex: lastToast?.hex ?? null,
           morphed: true,
           canDraw: lastToast?.canDraw ?? Boolean(lastRange),
-          savedName: '수업_2026-03-04_090507.png',
+          canScale1x: lastToast?.canScale1x ?? true,
         });
         return;
       }
@@ -1757,7 +1846,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
           const source = lastToast?.source ?? 'quickScreen';
           const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
-          const savedName = '직접지정_090507.png';
+          const fmt = String(settings['output.format'] || 'png');
+          const qual = String(settings['output.quality'] || 'balanced');
+          const scale = String(settings['output.scaleMode'] || 'native');
+          const savedName = `직접지정_090507.${fmt}`;
           const savedPath = joinFolder(oneOffFolder, savedName);
           lastSavedPath = savedPath;
           if (settings['capture.toastDuration'] !== 'off') {
@@ -1771,6 +1863,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
               ...(lastToast?.hex ? { hex: lastToast.hex } : {}),
               savedPath,
               savedName,
+              savedBytes: estimateSavedBytes(rect.w, rect.h, fmt, qual, scale),
+              format: fmt,
+              quality: qual,
+              scaleMode: scale,
+              canScale1x: lastToast?.canScale1x ?? true,
               targetFolder: oneOffFolder,
               fellBackPictures: false,
               occludedIncluded: false,

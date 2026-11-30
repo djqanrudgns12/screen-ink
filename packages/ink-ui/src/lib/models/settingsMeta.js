@@ -20,7 +20,13 @@ export const SETTING_LABEL_KEYS = {
   'capture.delay': 'integ.setting.capture.delay',
   'output.folder': 'meta.setting.output.folder',
   'output.template': 'meta.setting.output.template',
+  'output.format': 'meta.setting.output.format',
+  'output.quality': 'meta.setting.output.quality',
+  'output.scaleMode': 'meta.setting.output.scaleMode',
+  'output.dateSubfolder': 'meta.setting.output.dateSubfolder',
   'record.fps': 'meta.setting.record.fps',
+  'record.quality': 'meta.setting.record.quality',
+  'record.maxResolution': 'meta.setting.record.maxResolution',
   'record.mic': 'meta.setting.record.mic',
   'record.micDevice': 'meta.setting.record.micDevice',
   'record.cursor': 'integ.setting.record.cursor',
@@ -196,6 +202,30 @@ const VALUE_KEY_MAPS = {
     auto: 'general.pin.imageFrameAuto',
     theme: 'general.pin.imageFrameTheme',
     none: 'general.pin.imageFrameNone',
+  },
+  'output.format': {
+    png: 'page.capture.format.png',
+    jpg: 'page.capture.format.jpg',
+    webp: 'page.capture.format.webp',
+  },
+  'output.quality': {
+    sharp: 'page.capture.quality.sharp',
+    balanced: 'page.capture.quality.balanced',
+    compact: 'page.capture.quality.compact',
+  },
+  'output.scaleMode': {
+    native: 'page.capture.scaleMode.native',
+    logical1x: 'page.capture.scaleMode.logical1x',
+  },
+  'record.quality': {
+    high: 'page.capture.recordQuality.high',
+    standard: 'page.capture.recordQuality.standard',
+    compact: 'page.capture.recordQuality.compact',
+  },
+  'record.maxResolution': {
+    original: 'page.capture.recordRes.original',
+    '1080p': 'page.capture.recordRes.1080p',
+    '720p': 'page.capture.recordRes.720p',
   },
 };
 

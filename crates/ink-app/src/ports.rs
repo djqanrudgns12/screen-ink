@@ -299,8 +299,8 @@ impl PinHost for NoPins {
 /// 클립보드(03 §3): 이미지는 CF_DIB + PNG, 글은 유니코드. 잠겨 있으면 어댑터가 3번 다시 해 본다(50 ms).
 pub trait Clipboard: Send {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String>;
-    /// 투명 이미지 핀 복사처럼 전체 반투명 알파까지 보존해야 할 때 사용한다.
-    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8], _has_alpha: bool) -> Result<(), String> {
+    /// 반투명 핀처럼 전체 픽셀 알파를 보존해야 하는 이미지를 클립보드에 넣는다.
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
         self.set_image(w, h, bgra)
     }
     fn set_text(&mut self, text: &str) -> Result<(), String>;
@@ -314,18 +314,45 @@ pub struct SavedFile {
     pub path: String,
     /// 설정 폴더가 없어 사진 폴더로 바꿔 저장함(R-OUT-2)
     pub fell_back: bool,
+    /// 실제 디스크에 기록한 파일 크기(바이트)
+    pub bytes: u64,
 }
 
-/// 저장 폴더(03 §3 `FileSink`): 폴더가 없으면 사진 폴더로, 같은 이름이면 ` (2)`, PNG(알파 없음).
+/// 저장 폴더(03 §3 `FileSink`): 폴더가 없으면 사진 폴더로, 같은 이름이면 ` (2)`, 포맷·화질·배율 옵션 적용.
 pub trait FileSink: Send {
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String>;
     /// 투명 이미지 핀 저장처럼 전체 반투명 알파까지 보존해야 할 때 사용한다.
     fn save_png_preserving_alpha(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8], _has_alpha: bool) -> Result<SavedFile, String> {
         self.save_png(folder, stem, w, h, bgra)
     }
+    /// 설정된 포맷·화질·고해상도 배율·날짜 하위 폴더 옵션으로 이미지를 저장한다.
+    #[allow(clippy::too_many_arguments)]
+    fn save_image(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        _opts: &ink_domain::output::SaveImageOpts,
+        _date_dir: Option<&str>,
+    ) -> Result<SavedFile, String> {
+        self.save_png(folder, stem, w, h, bgra)
+    }
     /// 일회성 다른 이름으로 저장: 설정 폴더를 바꾸지 않고 지정한 경로에 그대로 쓴다.
     fn save_png_to_path(&mut self, _path: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
         Err("save_png_to_path not supported".into())
+    }
+    /// 일회성 다른 이름으로 저장(확장자 기반 포맷 감지 + 화질/배율 옵션 적용).
+    fn save_image_to_path(
+        &mut self,
+        path: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        _opts: &ink_domain::output::SaveImageOpts,
+    ) -> Result<SavedFile, String> {
+        self.save_png_to_path(path, w, h, bgra)
     }
     /// 인식 시험 사례 쓰기(개발용, `case::Case`): `dir/<id>.json` + 모니터별 PNG(`case.monitors[].frame`). 쓴 JSON 경로.
     fn write_case(&mut self, _dir: &str, _case: &crate::case::Case, _frames: &[Frame]) -> Result<String, String> {
@@ -460,6 +487,10 @@ pub trait Notifier: Send + Sync {
     fn capture_toast(&self, _event: Option<&crate::state::CaptureToastEvent>) {}
     /// 캡처 완료 찰칵 소리(설정이 켜졌을 때만 서비스가 부른다).
     fn play_shutter_sound(&self) {}
+    /// 백그라운드 스레드에서 이미지 인코딩·저장을 비동기로 실행할 수 있으면 `true`를 반환한다.
+    fn spawn_image_save(&self, _ticket: crate::capture::ImageSaveTicket) -> bool {
+        false
+    }
 }
 
 pub struct Ports {
@@ -683,6 +714,8 @@ pub struct WindowShot {
     pub method: &'static str,
     /// Win11 둥근 모서리 반지름(물리 px, 0 = 각짐) — 서비스가 알파로 깎는다
     pub corner_radius: u32,
+    /// OS 창 캡처가 실제 반환한 픽셀의 유효 배율(모니터 배율과 다를 때 이중 축소 방지, `B-06`)
+    pub effective_scale: Option<f64>,
 }
 
 /// `Recorder::start` 오류가 이 말로 시작하면 이 플랫폼에는 아직 녹화가 없다.
@@ -697,9 +730,11 @@ pub struct RecStartOpts {
     pub target: ink_domain::recording::RecTarget,
     /// `%TEMP%\shookshok\rec-<id>.mp4` — 마무리가 끝나야 저장 폴더로 옮긴다
     pub temp_path: std::path::PathBuf,
+    /// 확정 인코딩 비디오 크기(짝수, `maxResolution` 적용 후)
+    pub video_size: (u32, u32),
     /// 30 | 60
     pub fps: u32,
-    /// 목표 비트레이트(bps, `recording::bitrate`)
+    /// 목표 비트레이트(bps, `recording::bitrate_for`)
     pub bitrate: u32,
     /// `None` = 마이크 끔, `Some("")` = 기본 장치
     pub mic_device: Option<String>,

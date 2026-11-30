@@ -24,13 +24,16 @@
    *   isMarker?: boolean,
    *   canUndo?: boolean,
    *   canRedo?: boolean,
+   *   saveMenuOpen?: boolean,
    *   tooltips?: Record<string, string>,
    *   x?: number,
    *   y?: number,
    *   onCommand?: (command: string) => void,
    *   onTool?: (id: string) => void,
    *   onStyleToggle?: () => void,
+   *   onSaveMenuToggle?: () => void,
    *   onAnchorChange?: (anchorX: number | null) => void,
+   *   onSaveAnchorChange?: (anchorX: number | null) => void,
    *   onHover?: (over: boolean) => void,
    *   hidden?: boolean,
    *   width?: number,
@@ -50,13 +53,16 @@
     isMarker = false,
     canUndo = false,
     canRedo = false,
+    saveMenuOpen = false,
     tooltips = {},
     x = 0,
     y = 0,
     onCommand = () => {},
     onTool = () => {},
     onStyleToggle = () => {},
+    onSaveMenuToggle = () => {},
     onAnchorChange = () => {},
+    onSaveAnchorChange = () => {},
     onHover = () => {},
     hidden = false,
     width = $bindable(0),
@@ -67,6 +73,8 @@
   let rootEl = $state(null);
   /** @type {HTMLButtonElement | null} */
   let styleBtnEl = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let saveSplitEl = $state(null);
   /** @type {Record<string, HTMLButtonElement | null>} */
   let toolEls = {};
 
@@ -172,6 +180,15 @@
       onAnchorChange(target.offsetLeft + target.offsetWidth / 2);
     } else {
       onAnchorChange(null);
+    }
+  });
+
+  $effect(() => {
+    void width;
+    if (saveSplitEl && rootEl) {
+      onSaveAnchorChange(saveSplitEl.offsetLeft + saveSplitEl.offsetWidth / 2);
+    } else {
+      onSaveAnchorChange(null);
     }
   });
 </script>
@@ -311,24 +328,66 @@
   {#each actions as a (a.id)}
     {@const label = a.labelKey ? t(a.labelKey) : a.label}
     {@const tipText = tooltips[a.id] ?? label}
-    <button
-      type="button"
-      class="ink-toolbar-btn"
-      class:primary={a.primary}
-      data-action={a.id}
-      aria-label={tipText}
-      onpointerenter={(e) => scheduleTip(e.currentTarget, tipText)}
-      onpointerleave={clearTip}
-      onfocus={(e) => scheduleTip(e.currentTarget, tipText)}
-      onblur={clearTip}
-      onclick={(e) => {
-        e.stopPropagation();
-        clearTip();
-        onCommand(a.command);
-      }}
-    >
-      <Icon name={a.icon} size={18} accent={false} />
-    </button>
+    {#if a.id === 'save'}
+      <div class="ink-toolbar-split" bind:this={saveSplitEl}>
+        <button
+          type="button"
+          class="ink-toolbar-btn ink-toolbar-split-main"
+          class:primary={a.primary}
+          data-action={a.id}
+          aria-label={tipText}
+          onpointerenter={(e) => scheduleTip(e.currentTarget, tipText)}
+          onpointerleave={clearTip}
+          onfocus={(e) => scheduleTip(e.currentTarget, tipText)}
+          onblur={clearTip}
+          onclick={(e) => {
+            e.stopPropagation();
+            clearTip();
+            onCommand(a.command);
+          }}
+        >
+          <Icon name={a.icon} size={18} accent={false} />
+        </button>
+        <button
+          type="button"
+          class="ink-toolbar-caret"
+          class:active={saveMenuOpen}
+          data-action="save-options"
+          aria-label={t('capture.action.saveOptions')}
+          aria-expanded={saveMenuOpen}
+          onpointerenter={(e) => scheduleTip(e.currentTarget, t('capture.action.saveOptions'))}
+          onpointerleave={clearTip}
+          onfocus={(e) => scheduleTip(e.currentTarget, t('capture.action.saveOptions'))}
+          onblur={clearTip}
+          onclick={(e) => {
+            e.stopPropagation();
+            clearTip();
+            onSaveMenuToggle();
+          }}
+        >
+          <span aria-hidden="true">▾</span>
+        </button>
+      </div>
+    {:else}
+      <button
+        type="button"
+        class="ink-toolbar-btn"
+        class:primary={a.primary}
+        data-action={a.id}
+        aria-label={tipText}
+        onpointerenter={(e) => scheduleTip(e.currentTarget, tipText)}
+        onpointerleave={clearTip}
+        onfocus={(e) => scheduleTip(e.currentTarget, tipText)}
+        onblur={clearTip}
+        onclick={(e) => {
+          e.stopPropagation();
+          clearTip();
+          onCommand(a.command);
+        }}
+      >
+        <Icon name={a.icon} size={18} accent={false} />
+      </button>
+    {/if}
   {/each}
 </div>
 
@@ -431,6 +490,50 @@
 
   .ink-toolbar-btn.primary:hover {
     filter: brightness(1.08);
+  }
+
+  .ink-toolbar-split {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    border-radius: 8px;
+  }
+
+  .ink-toolbar-split-main {
+    width: 28px;
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+  }
+
+  .ink-toolbar-caret {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px 8px 8px 4px;
+    background: transparent;
+    color: var(--tb-fg);
+    font-size: 10px;
+    cursor: pointer;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+  }
+
+  .ink-toolbar-caret:hover {
+    background: var(--tb-hover);
+  }
+
+  .ink-toolbar-caret.active {
+    background: var(--tb-active-bg);
+    color: var(--ink-accent);
+    box-shadow: inset 0 0 0 1.5px var(--ink-accent);
+  }
+
+  .ink-toolbar-caret:focus-visible {
+    outline: 2px solid var(--ink-accent);
+    outline-offset: 1px;
   }
 
   .ink-toolbar-style-dot {

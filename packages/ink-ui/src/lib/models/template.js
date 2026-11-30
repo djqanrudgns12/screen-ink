@@ -20,11 +20,14 @@ export function validateFilenameTemplate(template, lang = 'ko') {
  * @param {string} template
  * @param {Date} [now]
  * @param {number} [seq=1]
+ * @param {'png'|'jpg'|'webp'|string} [ext='png']
  * @returns {string}
  */
-export function renderFilenamePreview(template, now = new Date(2026, 10, 25, 10, 31, 0), seq = 1) {
+export function renderFilenamePreview(template, now = new Date(2026, 10, 25, 10, 31, 0), seq = 1, ext = 'png') {
   const pad2 = (n) => String(n).padStart(2, '0');
   const pad3 = (n) => String(n).padStart(3, '0');
+  const rawExt = String(ext || 'png').toLowerCase();
+  const safeExt = rawExt === 'jpg' || rawExt === 'jpeg' ? 'jpg' : rawExt === 'webp' ? 'webp' : 'png';
   const name = (template || 'capture')
     .replaceAll('{yyyy}', String(now.getFullYear()))
     .replaceAll('{MM}', pad2(now.getMonth() + 1))
@@ -33,7 +36,7 @@ export function renderFilenamePreview(template, now = new Date(2026, 10, 25, 10,
     .replaceAll('{mm}', pad2(now.getMinutes()))
     .replaceAll('{ss}', pad2(now.getSeconds()))
     .replaceAll('{n}', pad3(seq));
-  return `${name}.png`;
+  return `${name}.${safeExt}`;
 }
 
 /**

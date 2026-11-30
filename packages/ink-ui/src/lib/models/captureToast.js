@@ -18,6 +18,21 @@ export const TOAST_EXIT_MS = 160;
 export const TOAST_PAD = Object.freeze({ top: 28, right: 32, bottom: 48, left: 32 });
 
 /**
+ * Rust `ink_domain::recording::size_label`과 동일한 단위로 파일 크기를 포맷한다.
+ * @param {number | null | undefined} bytes
+ * @returns {string}
+ */
+export function formatFileBytes(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1_048_576) return `${(bytes / 1024).toFixed(1)} KB`;
+  const mb = bytes / 1_048_576;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+  if (mb >= 10) return `${Math.round(mb)} MB`;
+  return `${mb.toFixed(1)} MB`;
+}
+
+/**
  * 토스트 유지 시간(ms). `stay`면 `null`(직접 닫기), `morphed`면 2500ms, `off`/없음이면 0.
  * @param {{ duration?: string, morphed?: boolean } | null | undefined} event
  * @returns {number | null}
@@ -121,11 +136,26 @@ export function buildCaptureToastView(event, { lang = 'ko', os = 'windows' } = {
     ? { label: event.hex, action: 'capture.copyHex' }
     : null;
 
+  const format = event.format === 'jpg' || event.format === 'webp' ? event.format : 'png';
+  const quality = event.quality === 'sharp' || event.quality === 'compact' ? event.quality : 'balanced';
+  const scaleMode = event.scaleMode === 'logical1x' ? 'logical1x' : 'native';
+  const defaultOpts = { format, quality, scaleMode };
+  const canScale1x = Boolean(event.canScale1x);
+  const showFormatSplit = !morphed && kind === 'copy';
+  const savedBytes = typeof event.savedBytes === 'number' && event.savedBytes > 0 ? event.savedBytes : null;
+  const savedSizeLabel = kind !== 'copy' && savedBytes ? formatFileBytes(savedBytes) : '';
+  const savedFormatTag = kind !== 'copy' ? format.toUpperCase() : '';
+
   return {
     id: event.id,
     kind,
     morphed,
     sizeLabel: `${event.width}×${event.height}`,
+    savedSizeLabel,
+    savedFormatTag,
+    showFormatSplit,
+    defaultOpts,
+    canScale1x,
     thumbUrl: event.thumbUrl || '',
     hexChip,
     title,

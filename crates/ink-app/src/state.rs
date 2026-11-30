@@ -585,6 +585,15 @@ pub struct CaptureToastEvent {
     pub saved_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale_mode: Option<String>,
+    pub can_scale_1x: bool,
     pub target_folder: String,
     pub fell_back_pictures: bool,
     pub occluded_included: bool,

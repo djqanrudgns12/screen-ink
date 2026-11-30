@@ -150,16 +150,47 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
+/// 날짜별 하위 폴더 이름(`YYYY-MM-DD`).
+pub fn date_folder_name(ctx: &NameContext) -> String {
+    format!("{:04}-{:02}-{:02}", ctx.year, ctx.month, ctx.day)
+}
+
+/// 폴더 경로 길이 + 구분자 + `" (9999)."` + 확장자 + 종료 NUL까지 **UTF-16 코드 유닛** 기준으로
+/// `MAX_PATH_CHARS`(260) 안에 맞도록 줄기 **앞부분**을 줄인다. 공간이 0이면 `None` 반환(`B-14`).
+pub fn fit_path_checked(dir: &str, stem: &str, ext: &str) -> Option<String> {
+    let dir_u16 = dir.encode_utf16().count();
+    let ext_u16 = ext.encode_utf16().count();
+    // dir + '\' + stem + " (9999)"(7) + '.'(1) + ext + NUL(1)
+    let overhead = dir_u16 + 1 + 7 + 1 + ext_u16 + 1;
+    let budget = MAX_PATH_CHARS.saturating_sub(overhead);
+    if budget == 0 {
+        return None;
+    }
+    if stem.encode_utf16().count() <= budget {
+        return Some(stem.to_string());
+    }
+    // 뒤쪽 날짜·순번을 살리며 UTF-16 단위가 budget 이하가 되는 접미사를 구한다.
+    let chars: Vec<char> = stem.chars().collect();
+    let mut acc = 0usize;
+    let mut keep_start = chars.len();
+    for (idx, ch) in chars.iter().enumerate().rev() {
+        let u16_len = ch.len_utf16();
+        if acc + u16_len > budget {
+            break;
+        }
+        acc += u16_len;
+        keep_start = idx;
+    }
+    if keep_start >= chars.len() {
+        return None;
+    }
+    let out: String = chars[keep_start..].iter().collect();
+    (!out.is_empty()).then_some(out)
+}
+
 /// 폴더 경로 길이까지 합쳐 260자를 넘으면 줄기 **앞부분**을 줄인다(뒤쪽 날짜·순번을 살림).
 pub fn fit_path(dir: &str, stem: &str, ext: &str) -> String {
-    // dir + 구분자 + stem + " (99)" 여유 + "." + ext
-    let budget = MAX_PATH_CHARS.saturating_sub(dir.chars().count() + 1 + 5 + 1 + ext.chars().count());
-    let n = stem.chars().count();
-    if n <= budget {
-        return stem.to_string();
-    }
-    let keep = budget.max(8);
-    stem.chars().skip(n.saturating_sub(keep)).collect()
+    fit_path_checked(dir, stem, ext).unwrap_or_default()
 }
 
 /// 같은 이름이 있으면 ` (2)`, ` (3)` … 를 붙인다. `exists`는 "확장자 포함 파일 이름"을 받는다.
@@ -219,7 +250,17 @@ mod tests {
         let stem = format!("{}_20260304_3", "x".repeat(100));
         let fitted = fit_path(&dir, &stem, "png");
         assert!(fitted.ends_with("_20260304_3"));
-        assert!(dir.chars().count() + 1 + fitted.chars().count() + 5 + 4 <= MAX_PATH_CHARS);
+        assert!(dir.encode_utf16().count() + 1 + fitted.encode_utf16().count() + 7 + 1 + 3 < MAX_PATH_CHARS);
+
+        // B-14: 이모지(UTF-16 2단위) + " (9999).webp" + NUL 예산 검사 & 너무 긴 폴더 시 None
+        let emoji_stem = format!("{}_20260304", "🎨".repeat(30));
+        let fitted_emoji = fit_path_checked(&dir, &emoji_stem, "webp").unwrap();
+        let total_u16 = dir.encode_utf16().count() + 1 + fitted_emoji.encode_utf16().count() + 7 + 1 + 4 + 1;
+        assert!(total_u16 <= MAX_PATH_CHARS);
+
+        let too_long_dir = format!("C:\\{}", "d".repeat(250));
+        assert_eq!(fit_path_checked(&too_long_dir, "abc", "webp"), None);
+        assert_eq!(date_folder_name(&ctx()), "2026-03-04");
     }
 
     #[test]

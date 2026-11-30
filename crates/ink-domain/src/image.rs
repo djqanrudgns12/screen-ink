@@ -549,6 +549,166 @@ mod window_shot_tests {
     }
 }
 
+/// BGRA → RGB 3바이트 패킹(알파 채널 제거).
+pub fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
+    for px in bgra.chunks_exact(4) {
+        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+    }
+    rgb
+}
+
+/// BGRA → RGBA 4바이트 패킹.
+pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for px in bgra.chunks_exact(4) {
+        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    }
+    rgba
+}
+
+/// straight-alpha BGRA를 흰색(`#FFFFFF`) 바탕에 합성해 RGB 3바이트로 평탄화한다(`B-04` 검은 귀 방지).
+pub fn flatten_alpha_white_rgb(bgra: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
+    for px in bgra.chunks_exact(4) {
+        let a = px[3] as u32;
+        if a == 255 {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        } else if a == 0 {
+            rgb.extend_from_slice(&[255, 255, 255]);
+        } else {
+            let inv = 255 - a;
+            let r = ((px[2] as u32 * a + 255 * inv + 127) / 255) as u8;
+            let g = ((px[1] as u32 * a + 255 * inv + 127) / 255) as u8;
+            let b = ((px[0] as u32 * a + 255 * inv + 127) / 255) as u8;
+            rgb.extend_from_slice(&[r, g, b]);
+        }
+    }
+    rgb
+}
+
+/// Premultiplied alpha 영역 평균 다운스케일러(`B-05` 둥근 모서리 회색/검은 halo 차단).
+/// 정수 2×뿐 아니라 Windows 125/150/175% 비정수 HiDPI 배율에서도 정확히 동작한다.
+pub fn downscale_premul(w: u32, h: u32, bgra: &[u8], dst_w: u32, dst_h: u32) -> Vec<u8> {
+    if w == 0 || h == 0 || dst_w == 0 || dst_h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+        return Vec::new();
+    }
+    if w == dst_w && h == dst_h {
+        return bgra[..(w as usize * h as usize * 4)].to_vec();
+    }
+    let scale_x = w as f64 / dst_w as f64;
+    let scale_y = h as f64 / dst_h as f64;
+    let mut out = vec![0u8; dst_w as usize * dst_h as usize * 4];
+    for oy in 0..dst_h {
+        let sy0 = oy as f64 * scale_y;
+        let sy1 = (oy + 1) as f64 * scale_y;
+        let iy0 = (sy0.floor() as u32).min(h - 1);
+        let iy1 = ((sy1.ceil() as u32).max(iy0 + 1)).min(h);
+        for ox in 0..dst_w {
+            let sx0 = ox as f64 * scale_x;
+            let sx1 = (ox + 1) as f64 * scale_x;
+            let ix0 = (sx0.floor() as u32).min(w - 1);
+            let ix1 = ((sx1.ceil() as u32).max(ix0 + 1)).min(w);
+            let mut sum_w = 0.0f64;
+            let mut sum_aw = 0.0f64;
+            let mut sum_b = 0.0f64;
+            let mut sum_g = 0.0f64;
+            let mut sum_r = 0.0f64;
+            for sy in iy0..iy1 {
+                let wy = (sy1.min((sy + 1) as f64) - sy0.max(sy as f64)).max(0.0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                let row = sy as usize * w as usize;
+                for sx in ix0..ix1 {
+                    let wx = (sx1.min((sx + 1) as f64) - sx0.max(sx as f64)).max(0.0);
+                    let weight = wx * wy;
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let i = (row + sx as usize) * 4;
+                    let a_norm = bgra[i + 3] as f64 / 255.0;
+                    let aw = a_norm * weight;
+                    sum_w += weight;
+                    sum_aw += aw;
+                    sum_b += bgra[i] as f64 * aw;
+                    sum_g += bgra[i + 1] as f64 * aw;
+                    sum_r += bgra[i + 2] as f64 * aw;
+                }
+            }
+            let di = (oy as usize * dst_w as usize + ox as usize) * 4;
+            if sum_w > 0.0 && sum_aw > 1e-9 {
+                out[di] = (sum_b / sum_aw).round().clamp(0.0, 255.0) as u8;
+                out[di + 1] = (sum_g / sum_aw).round().clamp(0.0, 255.0) as u8;
+                out[di + 2] = (sum_r / sum_aw).round().clamp(0.0, 255.0) as u8;
+                out[di + 3] = ((sum_aw / sum_w) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 불투명 BGRA 프레임의 부분 사각형(`src_rect`)을 `(dst_w, dst_h)`로 축소한다(Windows 녹화기 GPU 폴백용 `B-01`).
+pub fn downscale_opaque_bgra(
+    src_w: u32,
+    src_h: u32,
+    src_stride_bytes: u32,
+    bgra: &[u8],
+    src_rect: (u32, u32, u32, u32),
+    dst_w: u32,
+    dst_h: u32,
+) -> Vec<u8> {
+    let (rx, ry, rw, rh) = src_rect;
+    if rw == 0 || rh == 0 || dst_w == 0 || dst_h == 0 || rx + rw > src_w || ry + rh > src_h {
+        return Vec::new();
+    }
+    let stride = src_stride_bytes as usize;
+    if stride < src_w as usize * 4 || bgra.len() < (ry + rh - 1) as usize * stride + (rx + rw) as usize * 4 {
+        return Vec::new();
+    }
+    let sx_ratio = rw as f64 / dst_w as f64;
+    let sy_ratio = rh as f64 / dst_h as f64;
+    let mut out = vec![255u8; dst_w as usize * dst_h as usize * 4];
+    for oy in 0..dst_h {
+        let sy0 = oy as f64 * sy_ratio;
+        let sy1 = (oy + 1) as f64 * sy_ratio;
+        let iy0 = (sy0.floor() as u32).min(rh - 1);
+        let iy1 = ((sy1.ceil() as u32).max(iy0 + 1)).min(rh);
+        for ox in 0..dst_w {
+            let sx0 = ox as f64 * sx_ratio;
+            let sx1 = (ox + 1) as f64 * sx_ratio;
+            let ix0 = (sx0.floor() as u32).min(rw - 1);
+            let ix1 = ((sx1.ceil() as u32).max(ix0 + 1)).min(rw);
+            let mut sum_w = 0.0f64;
+            let (mut sb, mut sg, mut sr) = (0.0f64, 0.0f64, 0.0f64);
+            for sy in iy0..iy1 {
+                let wy = (sy1.min((sy + 1) as f64) - sy0.max(sy as f64)).max(0.0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                let row = (ry + sy) as usize * stride;
+                for sx in ix0..ix1 {
+                    let wx = (sx1.min((sx + 1) as f64) - sx0.max(sx as f64)).max(0.0);
+                    let w = wx * wy;
+                    let i = row + (rx + sx) as usize * 4;
+                    sum_w += w;
+                    sb += bgra[i] as f64 * w;
+                    sg += bgra[i + 1] as f64 * w;
+                    sr += bgra[i + 2] as f64 * w;
+                }
+            }
+            if sum_w > 0.0 {
+                let di = (oy as usize * dst_w as usize + ox as usize) * 4;
+                out[di] = (sb / sum_w).round().clamp(0.0, 255.0) as u8;
+                out[di + 1] = (sg / sum_w).round().clamp(0.0, 255.0) as u8;
+                out[di + 2] = (sr / sum_w).round().clamp(0.0, 255.0) as u8;
+                out[di + 3] = 255;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod alpha_tests {
     use super::*;
@@ -557,14 +717,42 @@ mod alpha_tests {
     fn 귀만_투명한_그림만_알파가_섞였다고_본다() {
         let mut img: Vec<u8> = (0..100).flat_map(|_| [9, 9, 9, 128]).collect();
         assert!(!has_mixed_alpha(&img), "모두 반투명 = 섞이지 않음");
+        assert!(has_any_transparency(&img), "모두 반투명도 알파 보존 대상");
         make_opaque(&mut img);
         assert!(!has_mixed_alpha(&img), "모두 불투명 = RGB");
+        assert!(!has_any_transparency(&img));
         mask_round_corners(&mut img, 10, 10, 3);
         assert!(has_mixed_alpha(&img), "귀만 깎음 = RGBA");
+        assert!(has_any_transparency(&img));
         assert!(!has_mixed_alpha(&[0; 400]), "GDI 원본(알파 0) = RGB");
         assert!(has_any_transparency(&[0, 0, 0, 128, 0, 0, 0, 128]), "전부 반투명도 투명 보존 대상");
         assert!(has_any_transparency(&[0, 0, 0, 255, 1, 2, 3, 254]));
         assert!(!has_any_transparency(&[0, 0, 0, 255, 1, 2, 3, 255]));
         assert!(!has_any_transparency(&[]));
+    }
+
+    #[test]
+    fn 알파_평탄화와_premul_다운스케일_halo_방지() {
+        // B-04: 투명 검은 픽셀([0,0,0,0]) + 반투명 파란 픽셀([255,0,0,128]) → 흰색 바탕 합성
+        let bgra = vec![0, 0, 0, 0, 255, 0, 0, 128, 10, 20, 30, 255];
+        let rgb = flatten_alpha_white_rgb(&bgra);
+        assert_eq!(&rgb[0..3], &[255, 255, 255], "투명 모서리는 순백");
+        assert_eq!(rgb[3], 127, "반투명 R=0 + 흰색");
+        assert_eq!(rgb[5], 255, "반투명 B=255 + 흰색");
+        assert_eq!(&rgb[6..9], &[30, 20, 10], "불투명 픽셀 그대로");
+
+        // B-05: [0,0,0,0] 3개 + [255,255,255,255] 1개를 2x2→1x1 축소 시 RGB 255 유지(회색 127 halo 없음)
+        let block = vec![
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 255, 255, 255, 255,
+        ];
+        let scaled = downscale_premul(2, 2, &block, 1, 1);
+        assert_eq!(scaled, vec![255, 255, 255, 64]);
+
+        // Windows 1.5x 비정수 배율: 300x150 → 200x100
+        let src: Vec<u8> = (0..300 * 150).flat_map(|_| [40, 80, 120, 255]).collect();
+        let non_int = downscale_premul(300, 150, &src, 200, 100);
+        assert_eq!(non_int.len(), 200 * 100 * 4);
+        assert_eq!(&non_int[0..4], &[40, 80, 120, 255]);
     }
 }

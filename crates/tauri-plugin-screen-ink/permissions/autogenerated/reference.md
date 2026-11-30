@@ -46,6 +46,8 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-timer-set-capture-exclude`
 - `allow-timer-other-rects`
 - `allow-timer-claim-audio`
+- `allow-save-last-with`
+- `allow-set-capture-toast-focusable`
 
 ## Permission Table
 
@@ -761,6 +763,32 @@ Denies the run command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-save-last-with`
+
+</td>
+<td>
+
+Enables the save_last_with command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-save-last-with`
+
+</td>
+<td>
+
+Denies the save_last_with command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-save-pdf`
 
 </td>
@@ -780,6 +808,32 @@ Enables the save_pdf command without any pre-configured scope.
 <td>
 
 Denies the save_pdf command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-set-capture-toast-focusable`
+
+</td>
+<td>
+
+Enables the set_capture_toast_focusable command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-set-capture-toast-focusable`
+
+</td>
+<td>
+
+Denies the set_capture_toast_focusable command without any pre-configured scope.
 
 </td>
 </tr>

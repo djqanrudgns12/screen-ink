@@ -98,6 +98,11 @@ pub fn configure(ns_window: *mut c_void, role: Role) {
     }
 }
 
+/// `TaoPanel`은 `tauri::WebviewWindow::set_focusable(key)`로 `canBecomeKeyWindow`를 직접 전환하므로 별도 `object_setClass`는 하지 않는다.
+pub fn set_panel_key_capable(ns_window: *mut c_void, key: bool) {
+    let _ = (ns_window, key);
+}
+
 /// Class A 창(`ink-settings`, `ink-popover`)에 네이티브 투명 배경·레이어 라운드 클립·네이티브 그림자를 적용한다.
 /// AppKit이 소유한 `contentView` 레이어는 교체하지 않고 속성만 조정한다.
 pub fn configure_native_chrome(ns_window: *mut c_void, corner_radius: f64) {

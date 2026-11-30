@@ -224,7 +224,7 @@ mod tests {
     }
     impl FileSink for DummyDesk {
         fn save_png(&mut self, _f: &str, _s: &str, _w: u32, _h: u32, _b: &[u8]) -> Result<SavedFile, String> {
-            Ok(SavedFile { name: "a.png".into(), path: "a.png".into(), fell_back: false })
+            Ok(SavedFile { name: "a.png".into(), path: "a.png".into(), fell_back: false, bytes: 0 })
         }
     }
     struct DummyClock;

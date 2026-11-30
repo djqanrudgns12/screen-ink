@@ -46,6 +46,9 @@ export function createTauriClient() {
       if (action === 'island.ready' && !(await hub?.islandReady)) return;
       return cmd('run', { action, id });
     },
+    saveLastWith: (toastId, opts, saveAs = false) =>
+      cmd('save_last_with', { toastId: toastId ?? null, opts: opts ?? null, saveAs: Boolean(saveAs) }),
+    setCaptureToastFocusable: (focusable) => cmd('set_capture_toast_focusable', { focusable: Boolean(focusable) }),
     reportIslandBounds(bounds) {
       // 스프링이 넓어지는 중에 숨더라도 앞선 보고가 뒤늦게 본체를 되살리지 않도록 순서를 지킨다.
       const sent = boundsDelivery.then(() => emitTo('ink-island', 'screen-ink://island-bounds', bounds));

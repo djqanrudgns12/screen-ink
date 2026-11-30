@@ -10,6 +10,7 @@ pub mod magnet;
 pub mod modekeys;
 pub mod mode;
 pub mod naming;
+pub mod output;
 pub mod package;
 pub mod pin;
 pub mod recog;
