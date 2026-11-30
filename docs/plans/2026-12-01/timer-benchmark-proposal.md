@@ -1,9 +1,9 @@
 # 슉쇽(ShookShok) 타이머 v2 벤치마킹 전수조사 · 통합 멀티탭 아키텍처 · 7종 시안 제안서
 
-작성일: 2026-12-01 · 대상: `screen-ink` (슉쇽) · 벤치마킹 기준: `Tidy-Task-Local` `c3061fe` (v6.1.0) · 상태: **통합 셸 구축, Tidy Task 전수 로직 이식, 수용 2종 개편 및 신규 5종 시안 제작·Playwright 검증 완료**
+작성일: 2026-12-01 · 대상: `screen-ink` (슉쇽) · 벤치마킹 기준: `Tidy-Task-Local` `c3061fe` (v6.1.0) · 상태: **4종 확정(어퍼처 · 스플릿 플립 · 버니어 · 스위스) → [정식 PRD v2 (PRD-타이머-고도화.md)](file:///Users/bodyking/Desktop/Architecture/screen-ink/docs/plans/2026-12-01/PRD-타이머-고도화.md)로 격상 완료**
 
 > [!NOTE]
-> 2차 검토 피드백에 따라 **어퍼처(`01-aperture`)와 스플릿 플립(`02-split-flap`)을 수용**하고 두 시안에도 **활동 제목 바로 밑 활동 설명 배치 및 100% 통일된 UI/UX 셸**을 적용했다. 또한 상단 탭 하나로 시계 페이스만 전환해 쓰는 **통합 멀티탭 아키텍처**와 함께, 선택 가능한 **신규 시계 디자인 5종**을 [timer-v2 비교 갤러리](file:///Users/bodyking/Desktop/Architecture/screen-ink/docs/mockups/timer-v2/index.html)로 구축했다.
+> 사용자 최종 선택으로 **어퍼처(`aperture`) · 스플릿 플립(`flip`) · 버니어(`vernier`) · 스위스(`swiss`)** 4종 페이스가 확정되었습니다. 물리 애니메이션·Lookahead 오디오 싱크·에셋 정규화·Tidy Task 전수 로직·`screen-ink` Rust/Tauri 계약 및 Astra 6.2 xhigh 정밀 검수 결과는 정식 구현 기준서인 **[PRD-타이머-고도화.md](file:///Users/bodyking/Desktop/Architecture/screen-ink/docs/plans/2026-12-01/PRD-타이머-고도화.md)**를 따릅니다.
 
 ---
 
