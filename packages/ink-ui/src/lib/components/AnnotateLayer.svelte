@@ -4,7 +4,7 @@
   import { docToView } from '../ink/coords.js';
   import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
   import { bakeItem, createCanvasTextMeasurer, renderActive, renderItems, resolveInkColor } from '../ink/canvasRender.js';
-  import { annotTarget, layerView, mosaicItem } from '../models/captureAnnotate.js';
+  import { annotTarget, computeContentBakedRect, computeLiveClipInset, layerView, mosaicItem } from '../models/captureAnnotate.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, buildFontFamilyStack, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
 
   /**
@@ -89,30 +89,36 @@
 
   /** @type {{ x: number, y: number, width: number, height: number }} */
   let bakedRect = $state.raw(untrack(() => ({ x: frame.x, y: frame.y, width: frame.width, height: frame.height })));
+  let wasLiveClip = false;
 
   $effect.pre(() => {
     const f = frame;
-    const b = bakedRect;
-    const fitsInside =
-      b &&
-      f.x >= b.x - 1e-6 &&
-      f.y >= b.y - 1e-6 &&
-      f.x + f.width <= b.x + b.width + 1e-6 &&
-      f.y + f.height <= b.y + b.height + 1e-6;
-    if (!liveClip || !fitsInside) {
-      if (!b || b.x !== f.x || b.y !== f.y || b.width !== f.width || b.height !== f.height) {
-        bakedRect = { x: f.x, y: f.y, width: f.width, height: f.height };
+    if (liveClip) {
+      if (!wasLiveClip) {
+        wasLiveClip = true;
+        const target = computeContentBakedRect(engine.items, anchorCss, bakedRect);
+        const b = bakedRect;
+        if (!b || b.x !== target.x || b.y !== target.y || b.width !== target.width || b.height !== target.height) {
+          bakedRect = target;
+        }
       }
+      return;
+    }
+    wasLiveClip = false;
+    const b = bakedRect;
+    if (!b || b.x !== f.x || b.y !== f.y || b.width !== f.width || b.height !== f.height) {
+      bakedRect = { x: f.x, y: f.y, width: f.width, height: f.height };
     }
   });
 
   let view = $derived(layerView(anchorCss, frame));
   let bakeView = $derived(layerView(anchorCss, bakedRect));
   let layoutKey = $derived(`${bakedRect.x}|${bakedRect.y}|${bakedRect.width}|${bakedRect.height}|${anchorCss.x}|${anchorCss.y}|${scale}`);
+  let liveClipInset = $derived(liveClip ? computeLiveClipInset(bakedRect, frame) : undefined);
   let stageTransform = $derived(
-    bakedRect.x !== frame.x || bakedRect.y !== frame.y
-      ? `translate3d(${bakedRect.x - frame.x}px, ${bakedRect.y - frame.y}px, 0)`
-      : 'translate3d(0, 0, 0)',
+    liveClip || (bakedRect.x === frame.x && bakedRect.y === frame.y)
+      ? 'translate3d(0, 0, 0)'
+      : `translate3d(${bakedRect.x - frame.x}px, ${bakedRect.y - frame.y}px, 0)`,
   );
   let activeFont = $derived(fontFamily || DEFAULT_FONT_FAMILY);
   let activeWeight = $derived(normalizeFontWeight(fontWeight));
@@ -454,12 +460,15 @@
   class="ink-annot {className}"
   data-tool={tool ?? undefined}
   data-ring={ring ? 'true' : undefined}
+  data-live-clip={liveClip ? 'true' : undefined}
   role="application"
   aria-label={t('capture.layer.label')}
-  style:left={`${frame.x}px`}
-  style:top={`${frame.y}px`}
-  style:width={`${Math.max(0, frame.width)}px`}
-  style:height={`${Math.max(0, frame.height)}px`}
+  style:left={liveClip ? '0px' : `${frame.x}px`}
+  style:top={liveClip ? '0px' : `${frame.y}px`}
+  style:width={liveClip ? `${Math.max(0, bakedRect.width)}px` : `${Math.max(0, frame.width)}px`}
+  style:height={liveClip ? `${Math.max(0, bakedRect.height)}px` : `${Math.max(0, frame.height)}px`}
+  style:transform={liveClip ? `translate3d(${bakedRect.x}px, ${bakedRect.y}px, 0)` : undefined}
+  style:clip-path={liveClipInset}
   onpointerdown={handlePointerDown}
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}

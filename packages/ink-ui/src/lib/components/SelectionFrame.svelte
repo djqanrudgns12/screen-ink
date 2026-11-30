@@ -72,12 +72,23 @@
   let scrimFill = $derived(frameState === 'recording' ? 'var(--ink-scrim-rec)' : 'var(--ink-scrim-capture)');
   let bracketStroke = $derived(frameState === 'recording' ? 'var(--ink-danger)' : 'var(--ink-accent)');
 
-  // 4-quad 비겹침 스크림 좌표(공유 경계)
-  let qL = $derived(Math.max(0, x));
-  let qT = $derived(Math.max(0, y));
-  let qR = $derived(Math.max(qL, x + safeW));
-  let qB = $derived(Math.max(qT, y + safeH));
-  let qW = $derived(qR - qL);
+  // 4-quad 비겹침 스크림 좌표(물리 픽셀 경계로 맞춰 분수 DPR 1px 이음새 방지)
+  let dpr = $state(typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1);
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const syncDpr = () => {
+      const next = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+      if (next !== dpr) dpr = next;
+    };
+    syncDpr();
+    window.addEventListener('resize', syncDpr);
+    return () => window.removeEventListener('resize', syncDpr);
+  });
+  const snapPx = (/** @type {number} */ v) => Math.round(v * dpr) / dpr;
+  let qL = $derived(snapPx(Math.max(0, x)));
+  let qT = $derived(snapPx(Math.max(0, y)));
+  let qR = $derived(Math.max(qL, snapPx(Math.max(0, x + safeW))));
+  let qB = $derived(Math.max(qT, snapPx(Math.max(0, y + safeH))));
   let qH = $derived(qB - qT);
 
   // 변 가운데 손잡이(이 모니터 클립 영역 안에 중앙점이 들어올 때만 표시)
@@ -87,6 +98,10 @@
   let resolvedMidY = $derived(
     midY === undefined ? (effH >= 48 ? safeH / 2 : null) : midY === null ? null : midY - y,
   );
+  // F1 고르기/확정 · F3 녹화 실시간 틀: 레이아웃(width/height) 변이 없이 GPU transform만 갱신
+  let isRegionLive = $derived(!isWindow && frameState !== 'afterimage');
+  let safeMidX = $derived(resolvedMidX ?? safeW / 2);
+  let safeMidY = $derived(resolvedMidY ?? safeH / 2);
 
   // F2 창 캡처 실제 외곽 변·둥글기 스타일 (style directives로 transform/width와 충돌 방지)
   let bTopW = $derived(isWindow ? `${edges.top ? 2 : 0}px` : undefined);
@@ -101,26 +116,25 @@
 
 {#if showScrim}
   <div class="ink-sel-scrim-layer" aria-hidden="true" style:--ink-scrim-fill={scrimFill}>
-    {#if qT > 0}
-      <div class="ink-sel-quad ink-sel-quad-top" style:height={`${qT}px`}></div>
-    {/if}
-    <div class="ink-sel-quad ink-sel-quad-bottom" style:top={`${qB}px`}></div>
-    {#if qL > 0 && qH > 0}
-      <div
-        class="ink-sel-quad ink-sel-quad-left"
-        style:top={`${qT}px`}
-        style:width={`${qL}px`}
-        style:height={`${qH}px`}
-      ></div>
-    {/if}
-    {#if qH > 0}
-      <div
-        class="ink-sel-quad ink-sel-quad-right"
-        style:top={`${qT}px`}
-        style:left={`${qR}px`}
-        style:height={`${qH}px`}
-      ></div>
-    {/if}
+    <div
+      class="ink-sel-quad ink-sel-quad-top"
+      style:transform={`scale3d(1, ${qT / 100}, 1)`}
+      style:visibility={qT > 0 ? undefined : 'hidden'}
+    ></div>
+    <div
+      class="ink-sel-quad ink-sel-quad-bottom"
+      style:transform={`translate3d(0, ${qB}px, 0)`}
+    ></div>
+    <div
+      class="ink-sel-quad ink-sel-quad-left"
+      style:transform={`translate3d(0, ${qT}px, 0) scale3d(${qL / 100}, ${qH / 100}, 1)`}
+      style:visibility={qL > 0 && qH > 0 ? undefined : 'hidden'}
+    ></div>
+    <div
+      class="ink-sel-quad ink-sel-quad-right"
+      style:transform={`translate3d(${qR}px, ${qT}px, 0) scale3d(1, ${qH / 100}, 1)`}
+      style:visibility={qH > 0 ? undefined : 'hidden'}
+    ></div>
     {#if isWindow && windowRadius > 0}
       {#if corners.tl}
         <svg
@@ -175,11 +189,12 @@
   class="ink-sel-frame {className}"
   data-state={frameState}
   data-variant={variant}
+  data-live-region={isRegionLive ? 'true' : undefined}
   data-scrim={showScrim ? 'true' : undefined}
   data-instant={instant ? 'true' : undefined}
   style:transform={`translate3d(${x}px, ${y}px, 0)`}
-  style:width={`${safeW}px`}
-  style:height={`${safeH}px`}
+  style:width={isRegionLive ? undefined : `${safeW}px`}
+  style:height={isRegionLive ? undefined : `${safeH}px`}
   style:border-top-width={bTopW}
   style:border-right-width={bRightW}
   style:border-bottom-width={bBottomW}
@@ -189,89 +204,125 @@
   style:border-bottom-right-radius={rBR}
   style:border-bottom-left-radius={rBL}
 >
-  {#if showBorder}
-    {#if edges.top}<span class="ink-sel-edge ink-edge-t" aria-hidden="true"></span>{/if}
-    {#if edges.bottom}<span class="ink-sel-edge ink-edge-b" aria-hidden="true"></span>{/if}
-    {#if edges.left}<span class="ink-sel-edge ink-edge-l" aria-hidden="true"></span>{/if}
-    {#if edges.right}<span class="ink-sel-edge ink-edge-r" aria-hidden="true"></span>{/if}
-  {/if}
+  {#if isRegionLive}
+    <span
+      class="ink-sel-edge ink-edge-t"
+      aria-hidden="true"
+      style:transform={`translate3d(0, 0, 0) scale3d(${safeW / 100}, 1, 1)`}
+      style:visibility={showBorder && edges.top ? undefined : 'hidden'}
+    ></span>
+    <span
+      class="ink-sel-edge ink-edge-b"
+      aria-hidden="true"
+      style:transform={`translate3d(0, ${Math.max(0, safeH - 1.5)}px, 0) scale3d(${safeW / 100}, 1, 1)`}
+      style:visibility={showBorder && edges.bottom ? undefined : 'hidden'}
+    ></span>
+    <span
+      class="ink-sel-edge ink-edge-l"
+      aria-hidden="true"
+      style:transform={`translate3d(0, 0, 0) scale3d(1, ${safeH / 100}, 1)`}
+      style:visibility={showBorder && edges.left ? undefined : 'hidden'}
+    ></span>
+    <span
+      class="ink-sel-edge ink-edge-r"
+      aria-hidden="true"
+      style:transform={`translate3d(${Math.max(0, safeW - 1.5)}px, 0, 0) scale3d(1, ${safeH / 100}, 1)`}
+      style:visibility={showBorder && edges.right ? undefined : 'hidden'}
+    ></span>
 
-  {#if frameState !== 'afterimage' && !isWindow && arm > 0}
-    {#if corners.tl}
-      <svg
-        aria-hidden="true"
-        class="ink-sel-bracket"
-        width="20"
-        height="20"
-        viewBox="-2 -2 20 20"
-        style:transform={`translate3d(${-offset - 2}px, ${-offset - 2}px, 0)`}
-      >
-        <path d={`M0 ${arm}V0H${arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    {/if}
-    {#if corners.tr}
-      <svg
-        aria-hidden="true"
-        class="ink-sel-bracket"
-        width="20"
-        height="20"
-        viewBox="-16 -2 20 20"
-        style:transform={`translate3d(${safeW + offset - 16}px, ${-offset - 2}px, 0)`}
-      >
-        <path d={`M${-arm} 0H0V${arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    {/if}
-    {#if corners.br}
-      <svg
-        aria-hidden="true"
-        class="ink-sel-bracket"
-        width="20"
-        height="20"
-        viewBox="-16 -16 20 20"
-        style:transform={`translate3d(${safeW + offset - 16}px, ${safeH + offset - 16}px, 0)`}
-      >
-        <path d={`M0 ${-arm}V0H${-arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    {/if}
-    {#if corners.bl}
-      <svg
-        aria-hidden="true"
-        class="ink-sel-bracket"
-        width="20"
-        height="20"
-        viewBox="-2 -16 20 20"
-        style:transform={`translate3d(${-offset - 2}px, ${safeH + offset - 16}px, 0)`}
-      >
-        <path d={`M${arm} 0H0V${-arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-      </svg>
-    {/if}
-  {/if}
+    <svg
+      aria-hidden="true"
+      class="ink-sel-bracket"
+      width="20"
+      height="20"
+      viewBox="-2 -2 20 20"
+      style:transform={`translate3d(${-offset - 2}px, ${-offset - 2}px, 0)`}
+      style:visibility={arm > 0 && corners.tl ? undefined : 'hidden'}
+    >
+      <path d={`M0 ${arm}V0H${arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <svg
+      aria-hidden="true"
+      class="ink-sel-bracket"
+      width="20"
+      height="20"
+      viewBox="-16 -2 20 20"
+      style:transform={`translate3d(${safeW + offset - 16}px, ${-offset - 2}px, 0)`}
+      style:visibility={arm > 0 && corners.tr ? undefined : 'hidden'}
+    >
+      <path d={`M${-arm} 0H0V${arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <svg
+      aria-hidden="true"
+      class="ink-sel-bracket"
+      width="20"
+      height="20"
+      viewBox="-16 -16 20 20"
+      style:transform={`translate3d(${safeW + offset - 16}px, ${safeH + offset - 16}px, 0)`}
+      style:visibility={arm > 0 && corners.br ? undefined : 'hidden'}
+    >
+      <path d={`M0 ${-arm}V0H${-arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <svg
+      aria-hidden="true"
+      class="ink-sel-bracket"
+      width="20"
+      height="20"
+      viewBox="-2 -16 20 20"
+      style:transform={`translate3d(${-offset - 2}px, ${safeH + offset - 16}px, 0)`}
+      style:visibility={arm > 0 && corners.bl ? undefined : 'hidden'}
+    >
+      <path d={`M${arm} 0H0V${-arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
 
-  {#if frameState === 'confirmed' && !isWindow}
-    {#if corners.tl}
-      <span class="ink-sel-handle" style:transform="translate3d(-4px, -4px, 0)" aria-hidden="true"></span>
-    {/if}
-    {#if corners.tr}
-      <span class="ink-sel-handle" style:transform={`translate3d(${safeW - 4}px, -4px, 0)`} aria-hidden="true"></span>
-    {/if}
-    {#if corners.bl}
-      <span class="ink-sel-handle" style:transform={`translate3d(-4px, ${safeH - 4}px, 0)`} aria-hidden="true"></span>
-    {/if}
-    {#if corners.br}
-      <span class="ink-sel-handle" style:transform={`translate3d(${safeW - 4}px, ${safeH - 4}px, 0)`} aria-hidden="true"></span>
-    {/if}
-    {#if edges.top && resolvedMidX !== null}
-      <span class="ink-sel-handle" style:transform={`translate3d(${resolvedMidX - 4}px, -4px, 0)`} aria-hidden="true"></span>
-    {/if}
-    {#if edges.bottom && resolvedMidX !== null}
-      <span class="ink-sel-handle" style:transform={`translate3d(${resolvedMidX - 4}px, ${safeH - 4}px, 0)`} aria-hidden="true"></span>
-    {/if}
-    {#if edges.left && resolvedMidY !== null}
-      <span class="ink-sel-handle" style:transform={`translate3d(-4px, ${resolvedMidY - 4}px, 0)`} aria-hidden="true"></span>
-    {/if}
-    {#if edges.right && resolvedMidY !== null}
-      <span class="ink-sel-handle" style:transform={`translate3d(${safeW - 4}px, ${resolvedMidY - 4}px, 0)`} aria-hidden="true"></span>
-    {/if}
+    <span
+      class="ink-sel-handle"
+      style:transform="translate3d(-4px, -4px, 0)"
+      style:visibility={frameState === 'confirmed' && corners.tl ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
+    <span
+      class="ink-sel-handle"
+      style:transform={`translate3d(${safeW - 4}px, -4px, 0)`}
+      style:visibility={frameState === 'confirmed' && corners.tr ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
+    <span
+      class="ink-sel-handle"
+      style:transform={`translate3d(-4px, ${safeH - 4}px, 0)`}
+      style:visibility={frameState === 'confirmed' && corners.bl ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
+    <span
+      class="ink-sel-handle"
+      style:transform={`translate3d(${safeW - 4}px, ${safeH - 4}px, 0)`}
+      style:visibility={frameState === 'confirmed' && corners.br ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
+    <span
+      class="ink-sel-handle"
+      style:transform={`translate3d(${safeMidX - 4}px, -4px, 0)`}
+      style:visibility={frameState === 'confirmed' && edges.top && resolvedMidX !== null ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
+    <span
+      class="ink-sel-handle"
+      style:transform={`translate3d(${safeMidX - 4}px, ${safeH - 4}px, 0)`}
+      style:visibility={frameState === 'confirmed' && edges.bottom && resolvedMidX !== null ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
+    <span
+      class="ink-sel-handle"
+      style:transform={`translate3d(-4px, ${safeMidY - 4}px, 0)`}
+      style:visibility={frameState === 'confirmed' && edges.left && resolvedMidY !== null ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
+    <span
+      class="ink-sel-handle"
+      style:transform={`translate3d(${safeW - 4}px, ${safeMidY - 4}px, 0)`}
+      style:visibility={frameState === 'confirmed' && edges.right && resolvedMidY !== null ? undefined : 'hidden'}
+      aria-hidden="true"
+    ></span>
   {/if}
 </div>
 
@@ -281,32 +332,42 @@
     inset: 0;
     pointer-events: none;
     overflow: hidden;
+    contain: strict;
   }
 
   .ink-sel-quad {
     position: absolute;
     background: var(--ink-scrim-fill, var(--ink-scrim-capture));
     pointer-events: none;
+    will-change: transform;
   }
 
   .ink-sel-quad-top {
     left: 0;
-    right: 0;
     top: 0;
+    width: 100%;
+    height: 100px;
+    transform-origin: 0 0;
   }
 
   .ink-sel-quad-bottom {
-    left: 0;
-    right: 0;
-    bottom: 0;
+    inset: 0;
   }
 
   .ink-sel-quad-left {
     left: 0;
+    top: 0;
+    width: 100px;
+    height: 100px;
+    transform-origin: 0 0;
   }
 
   .ink-sel-quad-right {
-    right: 0;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100px;
+    transform-origin: 0 0;
   }
 
   .ink-sel-corner-mask {
@@ -326,38 +387,33 @@
     transition: none;
   }
 
+  .ink-sel-frame[data-live-region='true'] {
+    width: 0;
+    height: 0;
+    overflow: visible;
+    will-change: transform;
+  }
+
   .ink-sel-edge {
     position: absolute;
+    left: 0;
+    top: 0;
     background: var(--ink-accent);
     pointer-events: none;
+    transform-origin: 0 0;
+    will-change: transform;
   }
 
-  .ink-edge-t {
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 1.5px;
-  }
-
+  .ink-edge-t,
   .ink-edge-b {
-    left: 0;
-    right: 0;
-    bottom: 0;
+    width: 100px;
     height: 1.5px;
   }
 
-  .ink-edge-l {
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 1.5px;
-  }
-
+  .ink-edge-l,
   .ink-edge-r {
-    right: 0;
-    top: 0;
-    bottom: 0;
     width: 1.5px;
+    height: 100px;
   }
 
   .ink-sel-frame[data-variant='window'][data-state='picking'],
@@ -378,6 +434,7 @@
     top: 0;
     pointer-events: none;
     overflow: visible;
+    will-change: transform;
   }
 
   .ink-sel-handle {
@@ -390,5 +447,14 @@
     background: var(--ink-surface);
     border: 1.5px solid var(--ink-accent);
     box-sizing: border-box;
+    will-change: transform;
+  }
+
+  @media (forced-colors: active) {
+    .ink-sel-quad,
+    .ink-sel-edge,
+    .ink-sel-handle {
+      forced-color-adjust: none;
+    }
   }
 </style>

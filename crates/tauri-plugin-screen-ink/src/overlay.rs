@@ -242,11 +242,11 @@ pub fn resolve_cross_monitor_input(
             *last_outside = None;
             I::Up { x: rx, y: ry, button }
         }
-        I::GestureUp { x, y, button, alt, seq, gesture_id, tail_moves } => {
+        I::GestureUp { x, y, button, alt, shift, seq, gesture_id, tail_moves } => {
             let tail_moves = resolve_tail(tail_moves, &mut cached_cursor, last_outside, &mut actual_cursor);
             let (rx, ry) = resolve_up_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
             *last_outside = None;
-            I::GestureUp { x: rx, y: ry, button, alt, seq, gesture_id, tail_moves }
+            I::GestureUp { x: rx, y: ry, button, alt, shift, seq, gesture_id, tail_moves }
         }
         I::Dblclick { x, y } => {
             let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
@@ -1056,8 +1056,8 @@ mod tests {
                 session: Some(1),
                 gesture_id: Some(1),
                 samples: vec![
-                    MoveSample { x: 100, y: 100, alt: Some(false), seq: Some(1) },
-                    MoveSample { x: -800, y: 600, alt: Some(false), seq: Some(2) },
+                    MoveSample { x: 100, y: 100, alt: Some(false), shift: Some(false), seq: Some(1) },
+                    MoveSample { x: -800, y: 600, alt: Some(false), shift: Some(false), seq: Some(2) },
                 ],
             },
             owner,
@@ -1081,6 +1081,7 @@ mod tests {
                 y: 610,
                 button: 0,
                 alt: Some(false),
+                shift: Some(false),
                 seq: Some(3),
                 gesture_id: Some(1),
                 tail_moves: vec![],

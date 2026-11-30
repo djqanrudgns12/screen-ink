@@ -11,7 +11,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
     'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
-    'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true,
+    'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'LICEcap' : 'licecap.exe', mode: 'exclude', auto: false }],
     'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
     'record.fps': 30, 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
@@ -790,6 +790,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       } else if (input.type === 'alt') {
         if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
         s.alt = Boolean(input.down);
+      } else if (input.type === 'shift') {
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
       } else if (input.type === 'cancelGesture') {
         s.down = null;
         if (s.phase === 'drag') {

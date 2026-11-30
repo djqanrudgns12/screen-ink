@@ -383,12 +383,15 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 
     fn capture(&self, view: &ink_app::CaptureView) {
-        if let Some(monitor) = &view.island_monitor {
-            let (next, dock) = island_placement(monitor, view.selection.rect);
-            set_island_dock(&self.app, dock);
-            let previous = self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).replace(next);
-            if previous != Some(next) {
-                show_island(&self.app, Some(next), true);
+        // 드래그 중에는 섬 창 이동·도크 전환 SetWindowPos를 보류해 창 이동 경합을 없앤다(Confirmed/Hover 시 복귀).
+        if view.selection.phase != ink_domain::selection::Phase::Drag {
+            if let Some(monitor) = &view.island_monitor {
+                let (next, dock) = island_placement(monitor, view.selection.rect);
+                set_island_dock(&self.app, dock);
+                let previous = self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).replace(next);
+                if previous != Some(next) {
+                    show_island(&self.app, Some(next), true);
+                }
             }
         }
         // 모드 섬(`ink-island`)에는 상태/경로 전이 또는 크기 변경(드래그 중 100ms 이상 경과) 시에만 델타 송신

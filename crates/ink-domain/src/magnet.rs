@@ -6,12 +6,18 @@ use serde::{Deserialize, Serialize};
 
 pub const GRAB_LOGICAL: f64 = 8.0;
 pub const RELEASE_LOGICAL: f64 = 12.0;
+/// 2D 공간 자석에서 직교 축 겹침 허용 여백(논리 px × 배율).
+pub const SPAN_PAD_LOGICAL: f64 = 120.0;
+/// 빠른 이동 중 신규 흡착을 억제하는 연속 표본 거리 문턱(논리 px × 배율).
+pub const FAST_STEP_LOGICAL: f64 = 36.0;
 
-/// 세로 경계 x들과 가로 경계 y들(정렬·중복 없음).
+/// 세로 경계 x들과 가로 경계 y들(정렬·중복 없음) + 2D 공간 필터용 사각형 목록.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edges {
     pub xs: Vec<i32>,
     pub ys: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rects: Vec<PhysRect>,
 }
 
 impl Edges {
@@ -23,6 +29,18 @@ impl Edges {
         }
         e.normalize();
         e
+    }
+
+    /// 2D 공간 자석용 후보 사각형을 저장한다(8×8 이상만 남기고 정렬·중복 제거).
+    pub fn set_rects(&mut self, rects: impl IntoIterator<Item = PhysRect>) {
+        self.rects.clear();
+        for r in rects {
+            if r.w >= 8 && r.h >= 8 {
+                self.rects.push(r);
+            }
+        }
+        self.rects.sort_unstable_by_key(|r| (r.x, r.y, r.w, r.h));
+        self.rects.dedup();
     }
 
     pub fn extend(&mut self, xs: impl IntoIterator<Item = i32>, ys: impl IntoIterator<Item = i32>) {
@@ -56,10 +74,19 @@ pub struct SnapState {
     pub y: Option<i32>,
 }
 
+fn effective_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
 /// 점 하나를 경계에 붙인다. `scale` = 그 모니터 배율.
 pub fn snap_point(p: PhysPoint, edges: &Edges, scale: f64, state: &mut SnapState) -> PhysPoint {
-    let grab = (GRAB_LOGICAL * scale).round() as i32;
-    let release = (RELEASE_LOGICAL * scale).round() as i32;
+    let s = effective_scale(scale);
+    let grab = (GRAB_LOGICAL * s).round() as i32;
+    let release = (RELEASE_LOGICAL * s).round() as i32;
     let axis = |v: i32, list: &[i32], held: &mut Option<i32>| -> i32 {
         if let Some(h) = *held {
             if (v - h).abs() <= release {
@@ -76,6 +103,88 @@ pub fn snap_point(p: PhysPoint, edges: &Edges, scale: f64, state: &mut SnapState
         }
     };
     PhysPoint { x: axis(p.x, &edges.xs, &mut state.x), y: axis(p.y, &edges.ys, &mut state.y) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn snap_axis_spatial(
+    v: i32,
+    ortho_lo: i32,
+    ortho_hi: i32,
+    global: &[i32],
+    rects: &[PhysRect],
+    x_axis: bool,
+    grab: i32,
+    release: i32,
+    allow_new_grab: bool,
+    held: &mut Option<i32>,
+) -> i32 {
+    let active_rect = |r: &PhysRect| {
+        if x_axis {
+            r.bottom() >= ortho_lo && r.y <= ortho_hi
+        } else {
+            r.right() >= ortho_lo && r.x <= ortho_hi
+        }
+    };
+    let rect_edges = |r: &PhysRect| if x_axis { [r.x, r.right()] } else { [r.y, r.bottom()] };
+
+    if let Some(h) = *held {
+        let in_global = global.binary_search(&h).is_ok();
+        let in_rects = !in_global && rects.iter().any(|r| active_rect(r) && rect_edges(r).contains(&h));
+        if (v - h).abs() <= release && (in_global || in_rects) {
+            return h;
+        }
+        *held = None;
+    }
+    if !allow_new_grab {
+        return v;
+    }
+
+    let mut best = nearest(global, v, grab);
+    let mut best_dist = best.map_or(i32::MAX, |c| (c - v).abs());
+    for r in rects {
+        if !active_rect(r) {
+            continue;
+        }
+        for cand in rect_edges(r) {
+            let d = (cand - v).abs();
+            if d <= grab && (d < best_dist || (d == best_dist && best.map_or(true, |b| cand < b))) {
+                best = Some(cand);
+                best_dist = d;
+            }
+        }
+    }
+    if let Some(n) = best {
+        *held = Some(n);
+        n
+    } else {
+        v
+    }
+}
+
+/// 2D 공간 스팬 겹침 + 빠른 이동 억제 기반 자석 스냅(R-CAP-31).
+pub fn snap_point_spatial(
+    p: PhysPoint,
+    span_x: (i32, i32),
+    span_y: (i32, i32),
+    edges: &Edges,
+    scale: f64,
+    allow_new_grab: bool,
+    state: &mut SnapState,
+) -> PhysPoint {
+    let s = effective_scale(scale);
+    let grab = (GRAB_LOGICAL * s).round() as i32;
+    let release = (RELEASE_LOGICAL * s).round() as i32;
+    let pad = (SPAN_PAD_LOGICAL * s).round() as i32;
+
+    let y_lo = span_y.0.min(span_y.1).saturating_sub(pad);
+    let y_hi = span_y.0.max(span_y.1).saturating_add(pad);
+    let x_lo = span_x.0.min(span_x.1).saturating_sub(pad);
+    let x_hi = span_x.0.max(span_x.1).saturating_add(pad);
+
+    PhysPoint {
+        x: snap_axis_spatial(p.x, y_lo, y_hi, &edges.xs, &edges.rects, true, grab, release, allow_new_grab, &mut state.x),
+        y: snap_axis_spatial(p.y, x_lo, x_hi, &edges.ys, &edges.rects, false, grab, release, allow_new_grab, &mut state.y),
+    }
 }
 
 /// 두 점(경계 좌표) → 사각형(끝 포함 아님, 최소 1×1).
@@ -146,5 +255,47 @@ mod tests {
         assert_eq!(rect_between(PhysPoint { x: 5, y: 5 }, PhysPoint { x: 5, y: 5 }).w, 1);
         let g = guides(&r, &SnapState { x: Some(100), y: None });
         assert_eq!(g, vec![(100, 100, 100, 400)]);
+    }
+
+    #[test]
+    fn 공간_자석은_직교스팬밖_사각형을_거르고_스팬이탈시_해제하며_빠른이동은_억제한다() {
+        let near_rect = PhysRect::new(500, 300, 180, 120);
+        let far_rect = PhysRect::new(800, 900, 180, 120);
+        let mut e = Edges::default();
+        e.extend([0, 1920], [0, 1080]);
+        e.set_rects([near_rect, far_rect, PhysRect::new(100, 100, 6, 40)]);
+        // 8x8 미만 사각형은 걸러진다
+        assert_eq!(e.rects, vec![near_rect, far_rect]);
+
+        // 직교 스팬 y=(200, 350)에서는 far_rect(y=900..1020) x=800에 붙지 않는다
+        let mut s = SnapState::default();
+        let p_far = snap_point_spatial(PhysPoint { x: 804, y: 320 }, (100, 804), (200, 320), &e, 1.0, true, &mut s);
+        assert_eq!(p_far.x, 804);
+        assert_eq!(s.x, None);
+
+        // 스팬 y=(200, 320)과 겹치는 near_rect x=500에는 붙는다
+        let p_near = snap_point_spatial(PhysPoint { x: 505, y: 320 }, (100, 505), (200, 320), &e, 1.0, true, &mut s);
+        assert_eq!(p_near.x, 500);
+        assert_eq!(s.x, Some(500));
+
+        // 직교 축 스팬(y: 600..650, pad=120 → near_rect.bottom()=420 < 480)을 벗어나면 release 반경 안이라도 해제된다
+        let p_out = snap_point_spatial(PhysPoint { x: 502, y: 620 }, (100, 502), (600, 620), &e, 1.0, true, &mut s);
+        assert_eq!(p_out.x, 502);
+        assert_eq!(s.x, None);
+
+        // allow_new_grab=false이면 새 흡착은 억제되지만 이미 붙은 상태는 release 반경 내 유지된다
+        let p_hold = snap_point_spatial(PhysPoint { x: 505, y: 320 }, (100, 505), (200, 320), &e, 1.0, true, &mut s);
+        assert_eq!(p_hold.x, 500);
+        let p_still_hold = snap_point_spatial(PhysPoint { x: 509, y: 320 }, (100, 509), (200, 320), &e, 1.0, false, &mut s);
+        assert_eq!(p_still_hold.x, 500);
+        let mut fresh = SnapState::default();
+        let p_suppressed = snap_point_spatial(PhysPoint { x: 504, y: 320 }, (100, 504), (200, 320), &e, 1.0, false, &mut fresh);
+        assert_eq!(p_suppressed.x, 504);
+
+        // 전역 xs(모니터 1920)는 직교 스팬과 무관하게 항상 활성
+        let mut g_state = SnapState::default();
+        let p_global = snap_point_spatial(PhysPoint { x: 1915, y: 950 }, (100, 1915), (900, 950), &e, 1.0, true, &mut g_state);
+        assert_eq!(p_global.x, 1920);
+        assert_eq!(g_state.x, Some(1920));
     }
 }

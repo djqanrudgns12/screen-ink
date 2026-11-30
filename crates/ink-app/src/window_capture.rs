@@ -98,6 +98,7 @@ impl InkService {
             annot_can_redo: false,
             seq: Some(self.cap.last_input_seq),
             gesture_id: None,
+            gesture_seq: None,
             snap_state: None,
             cursor: Some(p),
             gesture: None,

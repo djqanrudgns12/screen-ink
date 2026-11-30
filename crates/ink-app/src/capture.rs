@@ -46,6 +46,8 @@ pub struct MoveSample {
     #[serde(default)]
     pub alt: Option<bool>,
     #[serde(default)]
+    pub shift: Option<bool>,
+    #[serde(default)]
     pub seq: Option<u64>,
 }
 
@@ -79,6 +81,14 @@ pub struct CaptureSyncMetrics {
     pub reconcile_count: u64,
     #[serde(default)]
     pub channel_events: u64,
+    #[serde(default)]
+    pub event_to_next_raf_p50_ms: f64,
+    #[serde(default)]
+    pub event_to_next_raf_p95_ms: f64,
+    #[serde(default)]
+    pub jank_ratio: f64,
+    #[serde(default)]
+    pub render_task_p95_ms: f64,
 }
 
 /// 느린 앱 문턱(R-CAP-15): 하위 트리 색인이 이 시간을 2번 넘으면 그 앱은 창 단위로만.
@@ -126,6 +136,8 @@ pub enum CaptureInput {
         #[serde(default)]
         alt: Option<bool>,
         #[serde(default)]
+        shift: Option<bool>,
+        #[serde(default)]
         seq: Option<u64>,
         #[serde(default, rename = "gestureId")]
         gesture_id: Option<u64>,
@@ -134,6 +146,14 @@ pub enum CaptureInput {
     },
     /// 드래그·조정 중 Alt 수식키 전환 장벽.
     Alt {
+        down: bool,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
+    /// 드래그·조정 중 Shift 수식키 전환 장벽(코너 비율 고정).
+    Shift {
         down: bool,
         #[serde(default)]
         seq: Option<u64>,
@@ -191,13 +211,16 @@ impl From<CaptureInput> for Input {
         let btn = |b: u8| if b == 2 { Button::Right } else { Button::Left };
         match i {
             CaptureInput::Move { x, y } => Input::Move(PhysPoint { x, y }),
-            CaptureInput::MoveBatch { samples, .. } => samples.last().map_or(Input::Key(Key::default()), |s| Input::MoveWithAlt { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt }),
+            CaptureInput::MoveBatch { samples, .. } => {
+                samples.last().map_or(Input::Key(Key::default()), |s| Input::MoveWithMods { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt, shift: s.shift })
+            }
             CaptureInput::Wheel { dy } => Input::Wheel(dy.signum()),
             CaptureInput::Down { x, y, button } => Input::Down(PhysPoint { x, y }, btn(button)),
             CaptureInput::GestureDown { x, y, button, alt, .. } => Input::DownWithAlt { point: PhysPoint { x, y }, button: btn(button), alt },
             CaptureInput::Up { x, y, button } => Input::Up(PhysPoint { x, y }, btn(button)),
-            CaptureInput::GestureUp { x, y, button, alt, .. } => Input::UpWithAlt { point: PhysPoint { x, y }, button: btn(button), alt },
+            CaptureInput::GestureUp { x, y, button, alt, shift, .. } => Input::UpWithMods { point: PhysPoint { x, y }, button: btn(button), alt, shift },
             CaptureInput::Alt { down, .. } => Input::Alt(down),
+            CaptureInput::Shift { down, .. } => Input::Shift(down),
             CaptureInput::Dblclick { x, y } => Input::DoubleClick(PhysPoint { x, y }),
             CaptureInput::Key { key, code, ctrl, shift, alt, meta } => Input::Key(Key { key, code, ctrl, shift, alt, meta }),
             CaptureInput::Command { name } => match name.as_str() {
@@ -429,17 +452,20 @@ impl Context for Ctx<'_> {
     }
 
     fn edges(&mut self, around: PhysPoint) -> Edges {
-        let mut rects: Vec<PhysRect> = self.snap.windows.iter().map(|w| w.rect).collect();
-        rects.extend(self.snap.layout.monitors.iter().flat_map(|m| [m.bounds, m.work]));
+        let mut e = Edges::default();
+        let (xs, ys) = self.vision.edges_near(around);
+        e.extend(
+            self.snap.layout.monitors.iter().flat_map(|m| [m.bounds.x, m.bounds.right(), m.work.x, m.work.right()]).chain(xs),
+            self.snap.layout.monitors.iter().flat_map(|m| [m.bounds.y, m.bounds.bottom(), m.work.y, m.work.bottom()]).chain(ys),
+        );
+        let mut spatial: Vec<PhysRect> = self.snap.windows.iter().map(|w| w.rect).collect();
         if let Some(w) = self.snap.window_at(around, true) {
-            rects.extend(self.elements.rects(w.handle));
+            spatial.extend(self.elements.rects(w.handle));
             if let Some(kids) = self.children.get(&w.handle) {
-                rects.extend(kids.iter().copied());
+                spatial.extend(kids.iter().copied());
             }
         }
-        let mut e = Edges::from_rects(rects.iter());
-        let (xs, ys) = self.vision.edges_near(around);
-        e.extend(xs, ys);
+        e.set_rects(spatial);
         e
     }
 
@@ -656,6 +682,7 @@ impl InkService {
             annot_can_redo,
             seq: Some(self.cap.last_input_seq),
             gesture_id,
+            gesture_seq: (self.cap.gesture_seq > 0).then_some(self.cap.gesture_seq),
             snap_state: Some(snap_state),
             cursor: Some(cursor),
             gesture,
@@ -713,13 +740,17 @@ impl InkService {
         if let CaptureInput::SyncMetrics { session, monitor_id, summary } = input {
             if (self.session() == Some(session) || self.cap.last_session == session) && summary.samples > 0 {
                 log::info!(
-                    "M-CAP-SYNC mon={monitor_id} n={} p50={:.2} p95={:.2} max={:.2} rtt_p95={:.2} rem_p95={:.2} ms coalesced={} batches={} stale={} reconcile={} ch={}",
+                    "M-CAP-SYNC mon={monitor_id} n={} p50={:.2} p95={:.2} max={:.2} rtt_p95={:.2} rem_p95={:.2} raf_p50={:.2} raf_p95={:.2} jank={:.3} task_p95={:.2} ms coalesced={} batches={} stale={} reconcile={} ch={}",
                     summary.samples,
                     summary.p50_ms,
                     summary.p95_ms,
                     summary.max_ms,
                     summary.rtt_p95_ms,
                     summary.remote_p95_ms,
+                    summary.event_to_next_raf_p50_ms,
+                    summary.event_to_next_raf_p95_ms,
+                    summary.jank_ratio,
+                    summary.render_task_p95_ms,
                     summary.coalesced_samples,
                     summary.batches_sent,
                     summary.stale_seq_discarded,
@@ -761,6 +792,7 @@ impl InkService {
                 | CaptureInput::Up { .. }
                 | CaptureInput::GestureUp { .. }
                 | CaptureInput::Alt { .. }
+                | CaptureInput::Shift { .. }
                 | CaptureInput::CancelGesture { .. }
                 | CaptureInput::Dblclick { .. }
                 | CaptureInput::Wheel { .. } => return,
@@ -799,13 +831,24 @@ impl InkService {
                 let n = samples.len();
                 {
                     let mut ctx = ctx!(self, &snap);
-                    for s in samples {
-                        if let Some(seq) = s.seq {
-                            self.cap.last_input_seq = self.cap.last_input_seq.max(seq);
+                    if sel.is_settled_hover() {
+                        for s in &samples {
+                            if let Some(seq) = s.seq {
+                                self.cap.last_input_seq = self.cap.last_input_seq.max(seq);
+                            }
                         }
-                        let e = sel.handle(Input::MoveWithAlt { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt }, &mut ctx);
-                        if !matches!(e, Effect::None) {
-                            effect = e;
+                        if let Some(s) = samples.last() {
+                            effect = sel.handle(Input::MoveWithMods { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt, shift: s.shift }, &mut ctx);
+                        }
+                    } else {
+                        for s in samples {
+                            if let Some(seq) = s.seq {
+                                self.cap.last_input_seq = self.cap.last_input_seq.max(seq);
+                            }
+                            let e = sel.handle(Input::MoveWithMods { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt, shift: s.shift }, &mut ctx);
+                            if !matches!(e, Effect::None) {
+                                effect = e;
+                            }
                         }
                     }
                 }
@@ -839,7 +882,7 @@ impl InkService {
                 self.apply(effect);
                 return;
             }
-            CaptureInput::GestureUp { x, y, button, alt, seq, gesture_id, tail_moves } => {
+            CaptureInput::GestureUp { x, y, button, alt, shift, seq, gesture_id, tail_moves } => {
                 if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) {
                     return;
                 }
@@ -856,9 +899,9 @@ impl InkService {
                         if let Some(ts) = tm.seq {
                             self.cap.last_input_seq = self.cap.last_input_seq.max(ts);
                         }
-                        sel.handle(Input::MoveWithAlt { point: PhysPoint { x: tm.x, y: tm.y }, alt: tm.alt }, &mut ctx);
+                        sel.handle(Input::MoveWithMods { point: PhysPoint { x: tm.x, y: tm.y }, alt: tm.alt, shift: tm.shift }, &mut ctx);
                     }
-                    sel.handle(Input::UpWithAlt { point: PhysPoint { x, y }, button: btn, alt }, &mut ctx)
+                    sel.handle(Input::UpWithMods { point: PhysPoint { x, y }, button: btn, alt, shift }, &mut ctx)
                 };
                 let phase = sel.view().phase;
                 if phase != Phase::Confirmed {
@@ -902,7 +945,7 @@ impl InkService {
             _ => None,
         };
         let input_seq = match &input {
-            CaptureInput::GestureDown { seq, .. } | CaptureInput::Alt { seq, .. } => *seq,
+            CaptureInput::GestureDown { seq, .. } | CaptureInput::Alt { seq, .. } | CaptureInput::Shift { seq, .. } => *seq,
             _ => None,
         };
         if let Some(s) = input_seq {
@@ -926,7 +969,7 @@ impl InkService {
             (eff, armed)
         };
         if let Some(g) = armed_ctx {
-            self.cap.gesture_seq = down_gesture_id.map_or(self.cap.gesture_seq + 1, |gid| self.cap.gesture_seq.max(gid).max(1));
+            self.cap.gesture_seq = self.cap.gesture_seq.saturating_add(1).max(down_gesture_id.unwrap_or(0));
             let owner_id = snap.layout.nearest(g.down).map(|m| m.id);
             let gctx = self.make_gesture_ctx(g);
             self.cap.selector = Some(sel);
@@ -1631,6 +1674,10 @@ impl InkService {
             return false;
         }
         if k.key == "Shift" && !k.ctrl && !k.alt && !k.meta {
+            // 드래그·범위 조정 중에는 Shift를 코너 비율 고정에 쓰므로 HEX/RGB 전환을 막는다.
+            if self.cap.selector.as_ref().is_some_and(Selector::is_gesture_active) {
+                return false;
+            }
             self.cap.magnifier_rgb = !self.cap.magnifier_rgb;
             let command = if self.cap.magnifier_rgb { "magnifier-rgb" } else { "magnifier-hex" };
             if let (Some(session), Some(snap)) = (self.session(), &self.snapshot) {
@@ -2601,5 +2648,173 @@ mod tests {
             assert!(!svc.discarded_capture_held(), "{slot}");
             assert!(rec.0.lock().unwrap().events.contains(&"drop_held:1".to_string()), "{slot}");
         }
+    }
+
+    #[test]
+    fn 다중모니터_gesture_seq와_호버배치_및_shift_활성제스처_방지() {
+        use crate::ports::*;
+        use crate::state::{InkState, OverlaySession};
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct CapRec(Arc<Mutex<CapRecInner>>);
+        #[derive(Default)]
+        struct CapRecInner {
+            views: Vec<CaptureView>,
+            commands: Vec<String>,
+            copied_texts: Vec<String>,
+        }
+        impl OverlayHost for CapRec {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> {
+                Ok(None)
+            }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, _session: u64) {}
+        }
+
+        struct Stub(CapRec);
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl Notifier for Stub {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+            fn capture(&self, view: &CaptureView) {
+                self.0 .0.lock().unwrap().views.push(view.clone());
+            }
+            fn capture_command(&self, _session: u64, _monitor_id: u32, command: &str) {
+                self.0 .0.lock().unwrap().commands.push(command.to_string());
+            }
+        }
+        impl ScreenSource for Stub {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame {
+                        monitor_id: m.id,
+                        width: m.bounds.w as u32,
+                        height: m.bounds.h as u32,
+                        bgra: Arc::new(vec![0xAA; (m.bounds.w * m.bounds.h * 4) as usize]),
+                    })
+                    .collect())
+            }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> { vec![] }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![
+                    Monitor { id: 0, bounds: PhysRect::new(0, 0, 1920, 1080), work: PhysRect::new(0, 0, 1920, 1080), scale: 1.0, primary: true },
+                    Monitor { id: 1, bounds: PhysRect::new(1920, 0, 1920, 1080), work: PhysRect::new(1920, 0, 1920, 1080), scale: 1.0, primary: false },
+                ])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 200, y: 200 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clipboard for Stub {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+            fn set_text(&mut self, t: &str) -> Result<(), String> {
+                self.0 .0.lock().unwrap().copied_texts.push(t.to_string());
+                Ok(())
+            }
+        }
+        impl FileSink for Stub {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false })
+            }
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 11, day: 30, hour: 10, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let rec = CapRec::default();
+        let ports = Ports {
+            hotkeys: Box::new(Stub(rec.clone())),
+            probe: Box::new(Stub(rec.clone())),
+            store: Box::new(Stub(rec.clone())),
+            notifier: Box::new(Stub(rec.clone())),
+            screen: Box::new(Stub(rec.clone())),
+            windows: Box::new(Stub(rec.clone())),
+            monitors: Box::new(Stub(rec.clone())),
+            overlay: Box::new(rec.clone()),
+            elements: Box::new(Stub(rec.clone())),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(Stub(rec.clone())),
+            files: Box::new(Stub(rec.clone())),
+            pins: Box::new(NoPins),
+            clock: Box::new(Stub(rec.clone())),
+        };
+
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+        svc.start_capture(CaptureKind::Region);
+
+        // 1) idle hover 중 Shift는 RGB/HEX 토글을 보낸다
+        svc.capture_input(CaptureInput::Key { key: "Shift".into(), code: "ShiftLeft".into(), ctrl: false, shift: true, alt: false, meta: false });
+        assert_eq!(rec.0.lock().unwrap().commands, vec!["magnifier-rgb".to_string(), "magnifier-rgb".to_string()]);
+
+        // 2) MagnifierReady(true) 보고 + C 키 색 복사 동작 확인
+        svc.capture_input(CaptureInput::MagnifierReady { session: 1, monitor_id: 0, ready: true });
+        svc.capture_input(CaptureInput::Key { key: "c".into(), code: "KeyC".into(), ctrl: false, shift: false, alt: false, meta: false });
+        assert_eq!(rec.0.lock().unwrap().copied_texts, vec!["170, 170, 170".to_string()]);
+
+        // 3) settled hover MoveBatch(16표본 coalesced): last_input_seq = max(seq) 반영
+        svc.capture_input(CaptureInput::Move { x: 240, y: 240 });
+        let samples: Vec<MoveSample> = (1..=16).map(|i| MoveSample { x: 240 + i, y: 240, alt: Some(false), shift: Some(false), seq: Some(100 + i as u64) }).collect();
+        svc.capture_input(CaptureInput::MoveBatch { session: Some(1), gesture_id: None, samples });
+        assert_eq!(svc.cap.last_input_seq, 116);
+
+        // 4) 첫 제스처(gestureId=1) 진행 중 Shift 키는 magnifier-hex 토글을 막는다
+        rec.0.lock().unwrap().commands.clear();
+        svc.capture_input(CaptureInput::GestureDown { x: 200, y: 200, button: 0, alt: Some(false), seq: Some(117), gesture_id: Some(1) });
+        svc.capture_input(CaptureInput::MoveBatch {
+            session: Some(1),
+            gesture_id: Some(1),
+            samples: vec![MoveSample { x: 500, y: 400, alt: Some(false), shift: Some(false), seq: Some(118) }],
+        });
+        svc.capture_input(CaptureInput::Key { key: "Shift".into(), code: "ShiftLeft".into(), ctrl: false, shift: true, alt: false, meta: false });
+        assert!(rec.0.lock().unwrap().commands.is_empty(), "활성 제스처 중 Shift는 RGB/HEX 전환을 억제한다");
+
+        svc.capture_input(CaptureInput::GestureUp { x: 500, y: 400, button: 0, alt: Some(false), shift: Some(false), seq: Some(119), gesture_id: Some(1), tail_moves: vec![] });
+        // 우클릭 → hover 복귀 후 gesture_id=None 이동도 버려지지 않는다
+        svc.capture_input(CaptureInput::Down { x: 500, y: 400, button: 2 });
+        svc.capture_input(CaptureInput::Up { x: 500, y: 400, button: 2 });
+        svc.capture_input(CaptureInput::MoveBatch {
+            session: Some(1),
+            gesture_id: None,
+            samples: vec![MoveSample { x: 2100, y: 300, alt: Some(false), shift: Some(false), seq: Some(120) }],
+        });
+        assert_eq!(svc.cap.last_input_seq, 120);
+        // 두 번째 제스처는 gesture_seq=2로 단조 증가한다 (slop 돌파 후 MoveBatch 시 emit_capture 발동)
+        svc.capture_input(CaptureInput::GestureDown { x: 2100, y: 300, button: 0, alt: Some(false), seq: Some(121), gesture_id: Some(2) });
+        assert_eq!(svc.cap.gesture_seq, 2);
+        svc.capture_input(CaptureInput::MoveBatch {
+            session: Some(1),
+            gesture_id: Some(2),
+            samples: vec![MoveSample { x: 2300, y: 450, alt: Some(false), shift: Some(false), seq: Some(122) }],
+        });
+        let last_view = rec.0.lock().unwrap().views.last().unwrap().clone();
+        assert_eq!(last_view.gesture_seq, Some(2));
     }
 }

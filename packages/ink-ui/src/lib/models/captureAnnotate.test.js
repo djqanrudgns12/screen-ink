@@ -25,6 +25,8 @@ import {
   shouldBlockCapturePointer,
   syncAnnotToolFromView,
   wheelStep,
+  computeContentBakedRect,
+  computeLiveClipInset,
 } from './captureAnnotate.js';
 import { createInkEngine, itemCount } from '../ink/inkEngine.js';
 import { buildDrawKeymap } from '../ink/drawKeys.js';
@@ -362,4 +364,41 @@ test('4K 200% + FHD 100% 혼합 배율 경계 캡처에서 양쪽 모니터 주�
   assert.deepEqual(rightDoc, { x: 400, y: 160 });
   const rightTf = exportTransform(anchor, rect, monRight.scale);
   assert.deepEqual([rightDoc.x * rightTf[0] + rightTf[4], rightDoc.y * rightTf[3] + rightTf[5]], [400, 160]);
+});
+
+test('AnnotateLayer liveClip 백버퍼 고정 사각형과 clip-path inset 계산이 정확하다', () => {
+  const anchorCss = { x: 200, y: 100 };
+  const initial = { x: 200, y: 100, width: 300, height: 200 };
+
+  // 항목이 비어 있으면 현재 백버퍼 크기를 그대로 보존한다
+  assert.deepEqual(computeContentBakedRect([], anchorCss, initial), initial);
+
+  const pen = withBBox({
+    id: 'p1',
+    kind: 'stroke',
+    tool: 'pen',
+    color: 'R',
+    width: 4,
+    opacity: 1,
+    dashed: false,
+    points: [
+      { x: 10, y: 10, p: 0.5, t: 0 },
+      { x: 120, y: 90, p: 0.5, t: 16 },
+    ],
+  });
+  const mosaic = withBBox({ id: 'm1', kind: 'mosaic', x: -20, y: -15, w: 60, h: 40, blockSize: 10 });
+  const text = withBBox({ id: 't1', kind: 'text', color: 'B', fontFamily: 'Freesentation', fontSize: 20, x: 280, y: 180, w: 80, h: 26, text: '안내' });
+
+  // 범위 안 항목만 있으면 initial 안에 포함되므로 크기가 늘어나지 않는다
+  assert.deepEqual(computeContentBakedRect([pen], anchorCss, initial), initial);
+
+  // 범위 밖 모자이크·글자가 있으면 pad=4 합집합으로 한 번 확장된다
+  const expanded = computeContentBakedRect([pen, mosaic, text], anchorCss, initial, 4);
+  assert.deepEqual(expanded, { x: 176, y: 81, width: 388, height: 229 });
+
+  // liveClip inset: 축소·이동·확장·완전 이탈·빈 영역 계산 검증
+  assert.equal(computeLiveClipInset(initial, { x: 220, y: 130, width: 200, height: 120 }), 'inset(30px 80px 50px 20px)');
+  assert.equal(computeLiveClipInset(initial, { x: 150, y: 80, width: 400, height: 300 }), 'inset(0px 0px 0px 0px)');
+  assert.equal(computeLiveClipInset(initial, { x: 600, y: 100, width: 100, height: 100 }), 'inset(100%)');
+  assert.equal(computeLiveClipInset(initial, { x: 220, y: 120, width: 0, height: 100 }), 'inset(100%)');
 });

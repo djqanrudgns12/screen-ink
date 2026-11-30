@@ -13,6 +13,9 @@
    *   flipX?: boolean,
    *   flipY?: boolean,
    *   patch?: { data: Uint8ClampedArray, width: number, height: number } | null,
+   *   sourceCanvas?: HTMLCanvasElement | null,
+   *   sampleRect?: { sx: number, sy: number, sw: number, sh: number, dstCol: number, dstRow: number } | null,
+   *   sampleRev?: number,
    *   class?: string,
    * }}
    */
@@ -24,10 +27,17 @@
     flipX = false,
     flipY = false,
     patch = null,
+    sourceCanvas = null,
+    sampleRect = null,
+    sampleRev = 0,
     class: className = '',
   } = $props();
 
   let lensCanvas = $state(null);
+  /** @type {CanvasRenderingContext2D | null} */
+  let lensCtx = null;
+  /** @type {HTMLCanvasElement | null} */
+  let lensCtxOwner = null;
   /** @type {HTMLCanvasElement | null} */
   let patchCanvas = null;
   /** @type {CanvasRenderingContext2D | null} */
@@ -38,11 +48,37 @@
 
   $effect(() => {
     const canvas = lensCanvas;
-    const currentPatch = patch;
-    if (!canvas || !currentPatch || typeof document === 'undefined') return;
-
-    const ctx = canvas.getContext('2d');
+    if (!canvas || typeof document === 'undefined') return;
+    if (lensCtxOwner !== canvas) {
+      lensCtxOwner = canvas;
+      lensCtx = canvas.getContext('2d', { willReadFrequently: true });
+    }
+    const ctx = lensCtx;
     if (!ctx) return;
+
+    if (sourceCanvas && sampleRect) {
+      void sampleRev;
+      const r = sampleRect;
+      ctx.clearRect(0, 0, MAGNIFIER_LENS.width, MAGNIFIER_LENS.height);
+      ctx.imageSmoothingEnabled = false;
+      if (r.sw > 0 && r.sh > 0) {
+        ctx.drawImage(
+          sourceCanvas,
+          r.sx,
+          r.sy,
+          r.sw,
+          r.sh,
+          MAGNIFIER_LENS.drawOffsetX + r.dstCol * MAGNIFIER_LENS.zoom,
+          MAGNIFIER_LENS.drawOffsetY + r.dstRow * MAGNIFIER_LENS.zoom,
+          r.sw * MAGNIFIER_LENS.zoom,
+          r.sh * MAGNIFIER_LENS.zoom,
+        );
+      }
+      return;
+    }
+
+    const currentPatch = patch;
+    if (!currentPatch) return;
 
     if (!patchCanvas || patchCanvas.width !== currentPatch.width || patchCanvas.height !== currentPatch.height) {
       patchCanvas = document.createElement('canvas');
@@ -75,7 +111,7 @@
   data-flip-y={flipY ? 'true' : undefined}
 >
   <div class="ink-mag-lens">
-    {#if patch}
+    {#if patch || (sourceCanvas && sampleRect)}
       <canvas
         bind:this={lensCanvas}
         class="ink-mag-canvas"
