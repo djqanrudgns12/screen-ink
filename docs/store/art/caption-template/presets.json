@@ -1,0 +1,132 @@
+[
+  {
+    "id": "01-smart-capture",
+    "order": 1,
+    "key": "F1",
+    "ko": {
+      "title": "표와 버튼을 알아서 캡처",
+      "sub": "F1 누르고 올리면 경계를 자동 인식 · 휠로 범위 조절"
+    },
+    "en": {
+      "title": "Smart UI Capture in One Click",
+      "sub": "Press F1 & hover to detect tables, buttons, and cards"
+    }
+  },
+  {
+    "id": "02-screen-draw",
+    "order": 2,
+    "key": "Alt+1",
+    "ko": {
+      "title": "화면 멈추고 그 위에 바로 판서",
+      "sub": "Alt+1 · 펜·형광펜·화살표·도형 · 0.1배 휠 확대"
+    },
+    "en": {
+      "title": "Freeze & Draw Over Any Screen",
+      "sub": "Alt+1 · Pen, highlighter, arrows & smooth 0.1x zoom"
+    }
+  },
+  {
+    "id": "03-live-zoom",
+    "order": 3,
+    "key": "Alt+2",
+    "ko": {
+      "title": "작은 글씨도 최대 8배 실시간 확대",
+      "sub": "Alt+2 · 1.2배 시작 · 클릭 고정 · 부드러운 추적"
+    },
+    "en": {
+      "title": "Crisp Live Screen Zoom up to 8x",
+      "sub": "Alt+2 · Starts at 1.2x · Click to freeze · Smooth tracking"
+    }
+  },
+  {
+    "id": "04-quick-capture-card",
+    "order": 4,
+    "key": "F2",
+    "ko": {
+      "title": "가려진 창만 찍고 바로 복사·모자이크",
+      "sub": "F2 단일 창 투명 모서리 · 모자이크·화살표·화면 고정"
+    },
+    "en": {
+      "title": "Clean Window Capture & Instant Blur",
+      "sub": "F2 occluded window PNG · Mosaic blur & floating pin"
+    }
+  },
+  {
+    "id": "05-whiteboard",
+    "order": 5,
+    "key": "Alt+3",
+    "ko": {
+      "title": "한 번에 꺼내는 흰색·검정 빈 칠판",
+      "sub": "Alt+3 · 여러 쪽 넘기기 · W/K 전환 · 도형·텍스트"
+    },
+    "en": {
+      "title": "Instant White & Dark Multi-Page Board",
+      "sub": "Alt+3 · Multiple pages · White/Dark toggle · Shapes"
+    }
+  },
+  {
+    "id": "06-dual-4k",
+    "order": 6,
+    "key": "4K·DPI",
+    "ko": {
+      "title": "4K·듀얼 모니터도 흐림 없이 또렷하게",
+      "sub": "200%+100% 혼합 배율 경계 오차 0px · 4K 판서 멈춤 없음"
+    },
+    "en": {
+      "title": "Sharp Across 4K & Mixed-DPI Displays",
+      "sub": "Zero pixel seam across mixed DPI · Lag-free 4K draw"
+    }
+  },
+  {
+    "id": "07-shortcuts-settings",
+    "order": 7,
+    "key": "59 Keys",
+    "ko": {
+      "title": "59개 단축키를 내 손에 맞게 설정",
+      "sub": "타 앱 키 겹침 자동 알림 · 단축키 한 장 PDF 내보내기"
+    },
+    "en": {
+      "title": "Customize All 59 Shortcuts Your Way",
+      "sub": "Instant conflict alerts · Printable PDF cheat sheet"
+    }
+  },
+  {
+    "id": "08-dark-theme",
+    "order": 8,
+    "key": "Theme",
+    "ko": {
+      "title": "눈이 편한 다크 아일랜드와 트레이 메뉴",
+      "sub": "라이트·다크·시스템 자동 전환 · 한국어·영어 즉시 변경"
+    },
+    "en": {
+      "title": "Sleek Dark Island UI & Instant Tray Menu",
+      "sub": "Light, dark, or system theme · Instant KO/EN switch"
+    }
+  },
+  {
+    "id": "09-offline-free",
+    "order": 9,
+    "key": "MIT",
+    "ko": {
+      "title": "무료 · 광고 0 · 로그인 0 · 통신 0",
+      "sub": "MIT 오픈소스 · 관리자 권한 없이 설치 · 창 제목 비기록"
+    },
+    "en": {
+      "title": "100% Free · Zero Ads · True Offline",
+      "sub": "MIT Open Source · No admin rights · Zero telemetry"
+    }
+  },
+  {
+    "id": "10-whats-new-1-0-0",
+    "order": 10,
+    "key": "v1.0.0",
+    "ko": {
+      "title": "1.0.0: 더 똑똑해진 조정과 창 고정",
+      "sub": "F1 2D 자석 맞춤·Shift 비율 고정 · Alt+Shift+D 창 고정"
+    },
+    "en": {
+      "title": "1.0.0: Smart Snapping & Always on Top",
+      "sub": "F1 2D edge snap & Shift ratio lock · Alt+Shift+D pin"
+    }
+  }
+]

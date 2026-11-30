@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>슉쇽 Store 스크린숏 문구 띠 합성기</title>
+  <style>
+    :root {
+      --bg: #111214;
+      --surface: #1c1d21;
+      --raised: #26272c;
+      --line: #2c2e35;
+      --text: #f7f8fa;
+      --sub: #8e939e;
+      --accent: #ff9f0a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'IBM Plex Sans KR', -apple-system, BlinkMacSystemFont, 'Malgun Gothic', sans-serif;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      margin-bottom: 18px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--sub);
+    }
+    select, input[type="text"], button {
+      background: var(--raised);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #111315;
+      font-weight: 700;
+      border-color: var(--accent);
+      cursor: pointer;
+    }
+    button { cursor: pointer; }
+    .hint {
+      font-size: 12px;
+      color: var(--sub);
+      margin-bottom: 12px;
+    }
+    .stage {
+      background: #000;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px;
+      overflow: auto;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      max-width: 1280px;
+      height: auto;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <label>장면 프리셋 (01~10)
+      <select id="preset"></select>
+    </label>
+    <label>언어
+      <select id="lang">
+        <option value="ko">한국어 (ko-KR)</option>
+        <option value="en">English (en-US)</option>
+      </select>
+    </label>
+    <label>해상도
+      <select id="res">
+        <option value="1920x1080">1920 × 1080 (FHD)</option>
+        <option value="3840x2160">3840 × 2160 (4K UHD)</option>
+      </select>
+    </label>
+    <label>문구 띠 테마
+      <select id="theme">
+        <option value="dark">다크 아일랜드 (#111214)</option>
+        <option value="light">라이트 그래파이트 (#EFEFEC)</option>
+      </select>
+    </label>
+    <label>단축키 배지
+      <input id="keyText" type="text" size="10" />
+    </label>
+    <label>큰 문구
+      <input id="titleText" type="text" size="26" />
+    </label>
+    <label>보조 문구
+      <input id="subText" type="text" size="34" />
+    </label>
+    <label>실제 스크린숏 PNG
+      <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp" />
+    </label>
+    <button id="exportBtn" class="primary">PNG 저장</button>
+  </div>
+  <div class="hint">
+    규칙: 상단 168px(@1080p) 문구 띠 아래에 실제 Windows 앱 스크린숏을 배치하며, 하단 1/3 Store 오버레이 안전선을 점선으로 미리 볼 수 있습니다(저장 PNG에는 안전선이 빠집니다).
+    <label style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;margin-left:12px;">
+      <input id="showSafe" type="checkbox" checked /> 하단 1/3 안전선 표시(미리보기 전용)
+    </label>
+  </div>
+  <div class="stage">
+    <canvas id="cv" width="1920" height="1080"></canvas>
+  </div>
+
+  <script>
+    const PRESETS = [
+      { id: '01-smart-capture', key: 'F1', ko: { title: '표와 버튼을 알아서 캡처', sub: 'F1 누르고 올리면 경계를 자동 인식 · 휠로 범위 조절' }, en: { title: 'Smart UI Capture in One Click', sub: 'Press F1 & hover to detect tables, buttons, and cards' } },
+      { id: '02-screen-draw', key: 'Alt+1', ko: { title: '화면 멈추고 그 위에 바로 판서', sub: 'Alt+1 · 펜·형광펜·화살표·도형 · 0.1배 휠 확대' }, en: { title: 'Freeze & Draw Over Any Screen', sub: 'Alt+1 · Pen, highlighter, arrows & smooth 0.1x zoom' } },
+      { id: '03-live-zoom', key: 'Alt+2', ko: { title: '작은 글씨도 최대 8배 실시간 확대', sub: 'Alt+2 · 1.2배 시작 · 클릭 고정 · 부드러운 추적' }, en: { title: 'Crisp Live Screen Zoom up to 8x', sub: 'Alt+2 · Starts at 1.2x · Click to freeze · Smooth tracking' } },
+      { id: '04-quick-capture-card', key: 'F2', ko: { title: '가려진 창만 찍고 바로 복사·모자이크', sub: 'F2 단일 창 투명 모서리 · 모자이크·화살표·화면 고정' }, en: { title: 'Clean Window Capture & Instant Blur', sub: 'F2 occluded window PNG · Mosaic blur & floating pin' } },
+      { id: '05-whiteboard', key: 'Alt+3', ko: { title: '한 번에 꺼내는 흰색·검정 빈 칠판', sub: 'Alt+3 · 여러 쪽 넘기기 · W/K 전환 · 도형·텍스트' }, en: { title: 'Instant White & Dark Multi-Page Board', sub: 'Alt+3 · Multiple pages · White/Dark toggle · Shapes' } },
+      { id: '06-dual-4k', key: '4K·DPI', ko: { title: '4K·듀얼 모니터도 흐림 없이 또렷하게', sub: '200%+100% 혼합 배율 경계 오차 0px · 4K 판서 멈춤 없음' }, en: { title: 'Sharp Across 4K & Mixed-DPI Displays', sub: 'Zero pixel seam across mixed DPI · Lag-free 4K draw' } },
+      { id: '07-shortcuts-settings', key: '59 Keys', ko: { title: '59개 단축키를 내 손에 맞게 설정', sub: '타 앱 키 겹침 자동 알림 · 단축키 한 장 PDF 내보내기' }, en: { title: 'Customize All 59 Shortcuts Your Way', sub: 'Instant conflict alerts · Printable PDF cheat sheet' } },
+      { id: '08-dark-theme', key: 'Theme', ko: { title: '눈이 편한 다크 아일랜드와 트레이 메뉴', sub: '라이트·다크·시스템 자동 전환 · 한국어·영어 즉시 변경' }, en: { title: 'Sleek Dark Island UI & Instant Tray Menu', sub: 'Light, dark, or system theme · Instant KO/EN switch' } },
+      { id: '09-offline-free', key: 'MIT', ko: { title: '무료 · 광고 0 · 로그인 0 · 통신 0', sub: 'MIT 오픈소스 · 관리자 권한 없이 설치 · 창 제목 비기록' }, en: { title: '100% Free · Zero Ads · True Offline', sub: 'MIT Open Source · No admin rights · Zero telemetry' } },
+      { id: '10-whats-new-1-0-0', key: 'v1.0.0', ko: { title: '1.0.0: 더 똑똑해진 조정과 창 고정', sub: 'F1 2D 자석 맞춤·Shift 비율 고정 · Alt+Shift+D 창 고정' }, en: { title: '1.0.0: Smart Snapping & Always on Top', sub: 'F1 2D edge snap & Shift ratio lock · Alt+Shift+D pin' } }
+    ];
+
+    const presetEl = document.getElementById('preset');
+    const langEl = document.getElementById('lang');
+    const resEl = document.getElementById('res');
+    const themeEl = document.getElementById('theme');
+    const keyEl = document.getElementById('keyText');
+    const titleEl = document.getElementById('titleText');
+    const subEl = document.getElementById('subText');
+    const showSafeEl = document.getElementById('showSafe');
+    const fileInput = document.getElementById('fileInput');
+    const exportBtn = document.getElementById('exportBtn');
+    const cv = document.getElementById('cv');
+    const ctx = cv.getContext('2d');
+
+    let loadedImg = null;
+
+    PRESETS.forEach((p, idx) => {
+      const opt = document.createElement('option');
+      opt.value = idx;
+      opt.textContent = `${String(idx + 1).padStart(2, '0')} · ${p.ko.title}`;
+      presetEl.appendChild(opt);
+    });
+
+    function syncFields() {
+      const p = PRESETS[Number(presetEl.value)];
+      const l = langEl.value;
+      keyEl.value = p.key;
+      titleEl.value = p[l].title;
+      subEl.value = p[l].sub;
+      render(true);
+    }
+
+    function drawRoundRect(c, x, y, w, h, r) {
+      c.beginPath();
+      c.roundRect(x, y, w, h, r);
+    }
+
+    function render(withSafeLine) {
+      const [W, H] = resEl.value.split('x').map(Number);
+      cv.width = W;
+      cv.height = H;
+      const S = W / 1920;
+      const bannerH = Math.round(168 * S);
+      const isDark = themeEl.value === 'dark';
+
+      // Background
+      ctx.fillStyle = isDark ? '#111214' : '#EFEFEC';
+      ctx.fillRect(0, 0, W, H);
+
+      // Screenshot area (placed below banner, letterboxed/cover-contained cleanly)
+      const areaY = bannerH;
+      const areaH = H - bannerH;
+      if (loadedImg) {
+        const iw = loadedImg.naturalWidth || loadedImg.width;
+        const ih = loadedImg.naturalHeight || loadedImg.height;
+        const scale = Math.min(W / iw, areaH / ih);
+        const dw = Math.round(iw * scale);
+        const dh = Math.round(ih * scale);
+        const dx = Math.round((W - dw) / 2);
+        const dy = areaY + Math.round((areaH - dh) / 2);
+        ctx.drawImage(loadedImg, dx, dy, dw, dh);
+      } else {
+        ctx.fillStyle = isDark ? '#16171A' : '#E3E3DE';
+        ctx.fillRect(0, areaY, W, areaH);
+        ctx.fillStyle = isDark ? '#8E939E' : '#5E5E5B';
+        ctx.font = `500 ${Math.round(28 * S)}px "IBM Plex Sans KR", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('여기에 실제 Windows 앱 스크린숏 PNG를 불러오세요 (또는 파일 드래그 앤 드롭)', W / 2, areaY + areaH / 2);
+        ctx.textAlign = 'left';
+      }
+
+      // Top banner
+      const grad = ctx.createLinearGradient(0, 0, W, 0);
+      if (isDark) {
+        grad.addColorStop(0, '#111214');
+        grad.addColorStop(0.55, '#16171A');
+        grad.addColorStop(1, '#111214');
+      } else {
+        grad.addColorStop(0, '#EFEFEC');
+        grad.addColorStop(0.55, '#F7F7F5');
+        grad.addColorStop(1, '#EFEFEC');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, bannerH);
+
+      const glow = ctx.createRadialGradient(260 * S, 84 * S, 10 * S, 260 * S, 84 * S, 480 * S);
+      glow.addColorStop(0, 'rgba(255, 159, 10, 0.14)');
+      glow.addColorStop(1, 'rgba(255, 159, 10, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, W, bannerH);
+
+      ctx.strokeStyle = isDark ? '#2C2E35' : '#DDDDD8';
+      ctx.lineWidth = Math.max(1, S);
+      ctx.beginPath();
+      ctx.moveTo(0, bannerH - 0.5 * S);
+      ctx.lineTo(W, bannerH - 0.5 * S);
+      ctx.stroke();
+
+      // Island key badge
+      ctx.font = `600 ${Math.round(28 * S)}px "IBM Plex Mono", "IBM Plex Sans KR", monospace`;
+      const keyW = Math.max(132 * S, ctx.measureText(keyEl.value).width + 76 * S);
+      const bx = 64 * S;
+      const by = 44 * S;
+      const bh = 80 * S;
+      ctx.fillStyle = '#000000';
+      drawRoundRect(ctx, bx, by, keyW, bh, 40 * S);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 159, 10, 0.55)';
+      ctx.lineWidth = 1.5 * S;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FF9F0A';
+      ctx.beginPath();
+      ctx.arc(bx + 30 * S, by + bh / 2, 6.5 * S, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#F7F8FA';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(keyEl.value, bx + 48 * S, by + bh / 2 + 1 * S);
+
+      // Headline & subtitle
+      const tx = bx + keyW + 32 * S;
+      ctx.fillStyle = isDark ? '#F7F8FA' : '#121212';
+      ctx.font = `700 ${Math.round(44 * S)}px "IBM Plex Sans KR", "Malgun Gothic", sans-serif`;
+      ctx.fillText(titleEl.value, tx, 64 * S);
+
+      ctx.fillStyle = isDark ? '#C9CCD3' : '#5E5E5B';
+      ctx.font = `400 ${Math.round(22 * S)}px "IBM Plex Sans KR", "Malgun Gothic", sans-serif`;
+      ctx.fillText(subEl.value, tx, 114 * S);
+
+      // Brand pill on right
+      const brandLabel = langEl.value === 'ko' ? '슉쇽' : 'ShookShok';
+      ctx.font = `600 ${Math.round(22 * S)}px "IBM Plex Sans KR", sans-serif`;
+      const bw = ctx.measureText(brandLabel).width + 82 * S;
+      const brx = W - 64 * S - bw;
+      ctx.fillStyle = isDark ? '#1C1D21' : '#FFFFFF';
+      drawRoundRect(ctx, brx, 56 * S, bw, 56 * S, 28 * S);
+      ctx.fill();
+      ctx.strokeStyle = isDark ? '#2C2E35' : '#DDDDD8';
+      ctx.stroke();
+
+      ctx.fillStyle = isDark ? '#FF9F0A' : '#D97706';
+      ctx.beginPath();
+      ctx.arc(brx + 28 * S, 84 * S, 6 * S, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = isDark ? '#F7F8FA' : '#121212';
+      ctx.fillText(brandLabel, brx + 46 * S, 85 * S);
+      ctx.textBaseline = 'alphabetic';
+
+      // Preview-only Store bottom 1/3 guide
+      if (withSafeLine && showSafeEl.checked) {
+        const ySafe = Math.round(H * (2 / 3));
+        ctx.save();
+        ctx.setLineDash([12 * S, 8 * S]);
+        ctx.strokeStyle = 'rgba(255, 159, 10, 0.7)';
+        ctx.lineWidth = 2 * S;
+        ctx.beginPath();
+        ctx.moveTo(0, ySafe);
+        ctx.lineTo(W, ySafe);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255, 159, 10, 0.85)';
+        ctx.font = `600 ${Math.round(16 * S)}px "IBM Plex Mono", sans-serif`;
+        ctx.fillText('STORE OVERLAY SAFE LINE (TOP 2/3 ABOVE)', 24 * S, ySafe - 10 * S);
+        ctx.restore();
+      }
+    }
+
+    function loadFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => { loadedImg = img; render(true); };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    presetEl.addEventListener('change', syncFields);
+    langEl.addEventListener('change', syncFields);
+    [resEl, themeEl, keyEl, titleEl, subEl, showSafeEl].forEach(el =>
+      el.addEventListener('input', () => render(true))
+    );
+    fileInput.addEventListener('change', e => loadFile(e.target.files[0]));
+    window.addEventListener('dragover', e => e.preventDefault());
+    window.addEventListener('drop', e => {
+      e.preventDefault();
+      if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+    });
+    exportBtn.addEventListener('click', () => {
+      render(false);
+      const p = PRESETS[Number(presetEl.value)];
+      const a = document.createElement('a');
+      a.download = `${p.id}-${langEl.value}.png`;
+      a.href = cv.toDataURL('image/png');
+      a.click();
+      render(true);
+    });
+
+    syncFields();
+  </script>
+</body>
+</html>

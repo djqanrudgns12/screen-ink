@@ -1,9 +1,9 @@
-# Microsoft Store 첫 제출 문안 원고 (`슉쇽 (ShookShok)` 1.0.0)
+# Microsoft Store 첫 제출 문안 원고 (`슉쇽 (ShookShok)` 1.0.0 · ASO 고도화본)
 
-- **작성일**: 2026-11-30
+- **작성·고도화일**: 2026-11-30
 - **대상 버전**: `1.0.0` (Windows Store MSIX, `MsixStore`)
 - **Partner Center 제품**: `9P6TXTXNCL95` (`슉쇽 (ShookShok)`, Submission 1 초안)
-- **근거 자료**: [README.md](../../README.md) · [notes-1.0.0.md](../release/notes-1.0.0.md) · [msix-packaging.md](msix-packaging.md) · [microsoft-store-listing.md](microsoft-store-listing.md) · [AppxManifest.template.xml](../../apps/screen-ink/src-tauri/packaging/msix/AppxManifest.template.xml) · `site/index.html` · `site/privacy/index.html`
+- **근거 및 전략 문서**: [aso-strategy.md](aso-strategy.md) · [screenshot-shotlist.md](screenshot-shotlist.md) · [notes-1.0.0.md](../release/notes-1.0.0.md) · [msix-packaging.md](msix-packaging.md) · [AppxManifest.template.xml](../../apps/screen-ink/src-tauri/packaging/msix/AppxManifest.template.xml) · `site/index.html` · `site/privacy/index.html`
 
 ---
 
@@ -11,136 +11,194 @@
 
 | 항목 | 값 | 근거 / 메모 |
 |---|---|---|
-| 제품 이름 (예약) | `슉쇽 (ShookShok)` | Partner Center 예약 완료 (`9P6TXTXNCL95`) |
+| 제품 이름 (예약) | `슉쇽 (ShookShok)` | Partner Center 예약 완료 (`9P6TXTXNCL95`). 키워드 결합 부제 추가 예약 여부는 [aso-strategy.md](aso-strategy.md) §2.5 참조 |
 | 가격 책정 및 가용성 | 전 세계 모든 시장 · 공개(Public) · 무료(`Free`) · 인증 후 즉시 출시(일정 기본값) · 평가판/할인 없음 | 무료 오픈소스(MIT) |
 | 범주 / 하위 범주 | **생산성 (`Productivity`)** / 하위 범주 **없음** | 보조 범주 비움 |
 | 저작권 및 상표 정보 | `© 2026 찰떡쌤` | 요청 기준 |
 | 개인정보 처리방침 URL | `https://ink.ssamuniverse.com/privacy/` | `site/privacy/index.html` |
 | 웹 사이트 | `https://ink.ssamuniverse.com/` | `site/index.html` |
 | 지원 연락처 | `https://github.com/djqanrudgns12/screen-ink/issues` | 공개 이슈 트래커 (개인 이메일 미사용) |
-| 개인 정보 접근/수집 | **아니요** (개인정보 수집·전송 없음, 설정·캡처는 로컬에만 저장) | `site/privacy/index.html` §1~§4 (단, `runFullTrust` 정책상 URL 제공이 필요할 수 있어 Partner Center 속성 UI 확인) |
-| 시스템 요구 사항 | **최소**: Windows 10 버전 2004(빌드 19041) 이상, x64, 키보드·마우스<br>**권장**: Windows 11, 배율이 다른 다중 모니터 지원 | `AppxManifest.template.xml` (`MinVersion="10.0.19041.0"`, `MaxVersionTested="10.0.26100.0"`) |
+| 개인 정보 접근/수집 | **아니요** (개인정보 수집·전송 없음, 설정·캡처는 로컬에만 저장) | `site/privacy/index.html` §1~§4 (`속성`에서 아니요 선택 시 URL 칸이 숨겨질 수 있으므로 인증 시 요구 여부 확인) |
+| 시스템 요구 사항 | **최소**: Windows 10 버전 2004(빌드 19041) 이상, 64비트(x64), 키보드·마우스<br>**권장**: Windows 11, 4K 고해상도 및 다중·혼합 배율 모니터 지원 | `AppxManifest.template.xml` (`MinVersion="10.0.19041.0"`, `MaxVersionTested="10.0.26100.0"`) |
 | 제출 옵션 | 인증 통과 후 **수동 게시**("지금 게시를 선택할 때까지 이 제출을 게시하지 않습니다.") | 사용자가 공개 시점 결정 |
 
 ---
 
-## 2. 한국어 스토어 목록 (`ko-KR`, 기본)
+## 2. 한국어 스토어 목록 (`ko-KR`, 기본 · A안 최종본)
 
-### 2.1 짧은 설명 (`Short description`, 107자 / 270자 이내 권장)
+*(A/B 대조용 B안은 [aso-strategy.md](aso-strategy.md) §3.1 참조)*
+
+### 2.1 짧은 설명 (`Short description`, 115자 / 270자 이내 권장)
 
 ```text
-단축키 한 번으로 화면을 똑똑하게 캡처하고, 실시간으로 확대하고, 그 위에 바로 그리는 발표·수업용 도구입니다. 계정이나 개인정보 수집 없이 오프라인으로 동작합니다.
+수업과 발표 중 단축키 하나로 화면 캡처, 화면 판서, 실시간 확대를 바로 쓰는 무료 오프라인 도구입니다. F1 스마트 캡처가 표와 버튼을 알아서 잡아 주고, 광고·로그인·외부 통신 없이 가볍게 동작합니다.
 ```
 
-### 2.2 설명 (`Description`, 약 1,330자 / 최대 10,000자 · 평문 · HTML/URL 없음)
+### 2.2 설명 (`Description`, 1,715자 / 최대 10,000자 · 평문 · 이모지/URL 없음)
 
 ```text
-슉쇽(ShookShok)은 교실이나 발표 자리에서 화면을 공유하며 설명하는 분들을 위해 만든 가벼운 데스크톱 도구입니다. 평소에는 작업 표시줄에 조용히 상주하다가, 단축키 한 번으로 원하는 영역을 똑똑하게 캡처하고, 필요한 부분을 실시간으로 확대하며, 화면 위에 바로 필기할 수 있습니다.
+수업과 발표 흐름을 끊지 않고, 단축키 하나로 화면 캡처·화면 판서·실시간 확대를 끝내세요.
+표·그림·버튼을 알아서 잡는 F1 스마트 캡처와 4K·듀얼 모니터에서도 또렷한 화면을 제공합니다.
+광고, 계정 로그인, 외부 통신 없이 무료로 쓰는 오픈소스 화면 도구입니다.
 
-■ 똑똑한 범위 캡처와 화면 주석 (F1)
-F1을 누르고 마우스를 올리면 커서 아래의 표, 그림, 단추, 창을 자동으로 인식해 강조합니다. 마우스 휠을 굴려 더 큰 묶음이나 더 작은 요소로 범위를 쉽게 오갈 수 있고, 직접 드래그할 때는 창과 화면 경계에 자석처럼 맞춰지며 방향키로 1px 단위 미세 조정과 Shift 비율 고정도 지원합니다. 범위를 확정한 뒤에는 바로 복사·저장하거나, 사각형·타원·화살표·펜·형광펜·모자이크·글자 도구로 주석을 달고 Ctrl+V 또는 단추로 화면 위에 고정(핀)해 둘 수 있습니다. 단색 영역을 잡으면 HEX 색 코드도 한 번에 복사합니다.
+이럴 때 써 보세요
 
-■ 가려진 창 캡처와 화면 녹화 (F2 · F3)
-F2를 누르면 다른 창에 일부 가려진 창도 그 창만 깨끗하게 PNG로 캡처하며, 찍은 뒤 오른쪽 아래 미리보기 카드에서 바로 복사·저장·고정할 수 있습니다. F3을 누르면 고른 범위나 모니터 전체를 MP4(H.264) 영상으로 녹화하며, 녹화 중 안내 막대와 테두리 표시는 결과 영상에 찍히지 않습니다.
+• 교실 대면·원격 수업에서
+교과서 PDF나 웹 화면의 작은 글씨를 Alt+2로 8배까지 실시간 확대해 보여 주고, Alt+1로 화면을 멈춘 채 펜과 형광펜으로 바로 밑줄을 긋습니다. 빈 칠판이 필요할 때는 Alt+3으로 흰색·검정 여러 쪽 칠판을 꺼내 풀이를 이어 갑니다.
 
-■ 화면 위 그리기 · 실시간 확대 · 칠판 (Alt+1 · Alt+2 · Alt+3)
-발표 중 Alt+1을 누르면 화면을 멈춘 채 펜·형광펜·도형·글자로 필기하고 마우스 휠(0.1배 단위)로 확대할 수 있으며, 우클릭으로 화면 이동(손) 모드를 전환합니다. Alt+2는 움직이는 화면과 영상을 1.2배 시작 배율부터 0.1배 단위로 커서에 맞춰 실시간 확대하며, 좌클릭으로 화면 고정·우클릭으로 추적 재개·5가지 확대 커서를 지원합니다. Alt+3은 흰색과 검은색 전환이 가능한 여러 쪽 빈 칠판을 엽니다. Alt+Shift+D로 중요한 창을 다른 창 맨 위에 고정할 수도 있습니다.
+• 학원·온라인 강의 준비할 때
+문제집 표나 그래프를 일일이 마우스로 끌지 않아도 F1 한 번이면 경계를 알아서 잡아 줍니다. F3으로 영역이나 모니터를 골라 MP4 영상으로 녹화할 때 안내 막대와 테두리는 영상에 찍히지 않아 깔끔합니다.
 
-■ 수업·발표 환경에 맞춘 설계
-전역 단축키와 모드 안 단축키 59개를 모두 원하는 키로 바꿀 수 있고, 다른 프로그램과 키가 겹치면 미리 알려 줍니다. 단축키 안내표는 한 번에 PDF로 저장할 수 있습니다. 한국어와 영어를 재시작 없이 바로 전환할 수 있으며, 배율이 서로 다른 듀얼 모니터(예: 4K와 FHD)에서도 정확하게 동작합니다.
+• 발표·화상 회의 진행할 때
+공유 화면 위에서 Alt+1로 핵심 수치를 짚어 주고, Alt+Shift+D로 중요한 참고 창을 다른 창 맨 위에 고정해 두세요. 4K 200%와 FHD 100%처럼 배율이 다른 듀얼 모니터를 넘나들어도 경계 밀림이나 흐림 없이 또렷합니다.
 
-■ 개인정보를 모으지 않는 무료 오픈소스
-계정 로그인, 광고, 사용 통계 수집이 전혀 없습니다. 캡처한 그림과 녹화 영상은 사용자의 컴퓨터와 클립보드에만 남으며, 진단 기록 파일에도 다른 앱의 창 제목이나 개인 파일 이름을 기록하지 않습니다. Microsoft Store 판은 스토어가 업데이트를 전담하여 외부 네트워크 통신을 하지 않습니다.
+• 튜토리얼·안내 자료 만들 때
+캡처한 영역 위에서 곧바로 화살표·도형·글자·모자이크로 민감 정보를 가리고 복사할 수 있습니다. 다른 창에 일부 가려진 창도 F2 한 번으로 그 창만 둥근 모서리 그대로 깨끗하게 저장합니다.
+
+• 매일 쓰는 빠른 스크린샷이 필요할 때
+작업 표시줄에 조용히 대기하다가 F1과 마우스 휠만으로 원하는 묶음을 골라 클립보드에 바로 복사합니다. 단색 영역을 잡으면 HEX 색상 코드도 클릭 한 번에 복사됩니다.
+
+단축키 한눈에
+
+• F1: 스마트 영역 캡처 (표·버튼·창 자동 인식, 휠로 범위 조절, 방향키 1px 이동)
+• F2: 가려진 창까지 깨끗하게 단일 창 캡처
+• F3: 지정 영역 또는 전체 모니터 MP4 화면 녹화
+• Alt+1: 화면 고정 후 판서·도형·글자 필기 및 휠 확대
+• Alt+2: 움직이는 화면·영상을 커서 따라 1배~8배 실시간 확대
+• Alt+3: 흰색·검정 다중 페이지 칠판 모드
+• Alt+Shift+D: 현재 창을 항상 맨 위에 고정
+
+믿고 쓰는 이유
+
+• 완전 무료 오픈소스(MIT): 유료 구독, 기능 잠금, 워터마크가 없습니다.
+• 광고·로그인·외부 통신 0: Microsoft Store 버전은 외부 업데이트 요청조차 보내지 않는 완전 오프라인으로 동작하며, 진단 로그에도 다른 앱의 창 제목이나 파일 이름을 남기지 않습니다.
+• 학교·공용 PC 친화적: 관리자 권한 없이 사용자 단위로 설치되며, 제거 시 앱 데이터도 깔끔히 정리됩니다. 전역·모드 안 단축키 59개를 전부 원하는 키로 바꾸고 충돌 알림도 받을 수 있습니다.
+
+1.0.0에서 새로워진 점
+
+• Alt+2 실시간 확대가 시작 배율 1.2배·휠 0.1배 단위로 더 정밀해졌고, 클릭으로 화면 고정·우클릭으로 추적 재개가 가능합니다.
+• Alt+1 판서 중에도 0.1배 단위 휠 확대와 우클릭 손 모드 전환을 통일했습니다.
+• F1 영역 조정 도구가 화면을 가리지 않도록 다듬고, 가로·세로 자석 맞춤과 Shift 비율 고정을 더했습니다.
+• F2 빠른 캡처 직후 오른쪽 아래 미리보기 카드에서 바로 복사·저장·고정할 수 있습니다.
+
+자세한 안내와 개인정보 처리방침, 문의는 아래 스토어 추가 정보의 웹 사이트 및 지원 링크에서 확인할 수 있습니다.
 ```
 
-### 2.3 새로운 기능 (`What's new in this version`, 1.0.0 노트 기반)
+### 2.3 새로운 기능 (`What's new in this version`, 302자 / 1.0.0 노트 기반)
 
-> **참고**: Microsoft Store 첫 제출에서는 비워 두는 것이 공식 권장이나, 입력 칸이 열려 있을 때 아래 1.0.0 요약을 사용할 수 있습니다(Store판에서 제외된 직접 배포용 인앱 업데이터 내용은 제외).
+> **참고**: Microsoft Learn 가이드는 첫 제출에서 공란을 권장하나, Partner Center 제출 화면에 칸이 활성화되어 있는 경우 아래 사용자 언어 요약을 입력한다.
 
 ```text
-슉쇽 1.0.0 첫 정식 출시:
-- F1 스마트 영역 캡처: 자석 경계 맞춤, Shift 비율 고정, 확정 후 화면 고정(핀) 및 주석 도구 제공
-- F2 창 캡처: 가려진 창까지 깔끔한 캡처 및 오른쪽 아래 미리보기 카드(복사·저장·고정) 지원
-- F3 화면 녹화: 선택 범위·모니터 전체 MP4 녹화(안내 막대 미노출)
-- Alt+1 화면 위 그리기 · Alt+2 실시간 확대(1.2배 시작, 0.1배 휠, 클릭 고정 및 5종 커서) · Alt+3 빈 칠판
-- 59개 단축키 맞춤 설정, 한/영 즉시 전환 및 오프라인 동작
+• Alt+2 실시간 확대가 시작 배율 1.2배와 0.1배 휠 조절로 더 정밀해졌고, 클릭으로 화면 고정·우클릭으로 추적 재개 및 5종 커서 선택을 지원합니다.
+• Alt+1 화면 판서에서도 0.1배 휠 확대와 우클릭 손 모드 이동을 똑같이 쓸 수 있습니다.
+• F1 영역 조정 도구가 화면을 가리지 않게 다듬어졌고, 가로·세로 자석 맞춤과 Shift 비율 고정이 추가되었습니다.
+• F2 빠른 창 캡처 뒤 오른쪽 아래 미리보기 카드에서 바로 복사·저장·고정할 수 있고, F1 확정 뒤 Ctrl+V 고정과 설정 창 최소화 버튼을 더했습니다.
 ```
 
 ### 2.4 제품 기능 (`Product features`, 8개 / 각 200자 이내 · 글머리 기호 없음)
 
 ```text
-F1 한 번으로 커서 아래 표·그림·단추·창을 자동 인식하고 마우스 휠로 범위 크기 조절
-직접 드래그 시 창·화면 경계 자석 맞춤, Shift 비율 고정 및 방향키 1px 미세 조정 지원
-캡처 확정 뒤 사각형·타원·화살표·펜·형광펜·모자이크·글자 주석과 화면 위 고정(핀) 및 HEX 색 복사
-F2로 다른 창에 가려진 창까지 깨끗한 PNG 캡처 및 미리보기 카드에서 바로 복사·저장·고정
-F3으로 지정 범위 또는 모니터 전체를 MP4(H.264) 영상으로 녹화(안내 UI 미노출)
-Alt+1 화면 위 필기·휠 확대와 Alt+2 실시간 커서 확대(클릭 고정·5종 커서) 및 Alt+3 다중 쪽 빈 칠판
-전역·모드 안 단축키 59개 맞춤 설정, 키 겹침 알림, 단축키 안내표 PDF 저장 및 창 항상 위 고정(Alt+Shift+D)
-계정·광고·통계 수집 없이 오프라인 동작, 배율 혼합 듀얼 모니터 및 한/영 즉시 전환 지원
+F1 스마트 화면 캡처로 커서 아래 표·그림·단추·창 경계를 자동 인식하고 휠로 범위를 조절하세요
+캡처 영역에 사각형·화살표·펜·형광펜·모자이크·글자 주석을 넣고 화면 위에 고정하거나 HEX 색을 복사하세요
+Alt+1 화면 판서로 공유 화면을 멈추고 펜·도형으로 필기하며 0.1배 단위로 세밀하게 확대하세요
+Alt+2 실시간 화면 확대로 움직이는 영상과 작은 글씨를 커서 따라 최대 8배까지 선명하게 키우고 클릭으로 고정하세요
+F2 창 캡처로 다른 창에 가려진 창도 둥근 투명 모서리 그대로 찍고 미리보기 카드에서 바로 복사·저장하세요
+F3 화면 녹화로 고른 범위나 모니터를 안내 창 노출 없이 깔끔한 MP4 영상으로 저장하세요
+Alt+3 발표 칠판으로 흰색·검정 여러 쪽을 넘기며 판서하고 Alt+Shift+D로 중요한 창을 맨 위에 고정하세요
+전역·모드 안 단축키 59개를 자유롭게 바꾸고, 광고·로그인·외부 통신 0건의 무료 앱을 4K·듀얼 모니터에서 쓰세요
 ```
 
-### 2.5 키워드 (`Keywords`, 7개 / 각 40자 이내)
+### 2.5 검색어 (`Keywords`, 7개 · 각 ≤40자 · 고유 단어 9개 ≤21 · 가격어/타사명 없음)
 
-`화면 캡처`, `스크린샷`, `캡처 도구`, `화면 그리기`, `화면 확대`, `칠판`, `발표 도구`
+`화면 캡처`, `화면 판서`, `화면 확대`, `스크린샷`, `화면 그리기`, `화면 녹화`, `발표 칠판`
+
+### 2.6 추가 시스템 요구 사항 (`Additional system requirements`)
+
+- **최소**: `Windows 10 버전 2004(빌드 19041) 이상, 64비트(x64), 키보드 및 마우스`
+- **권장**: `Windows 11, 4K 고해상도 및 다중·혼합 배율 모니터 지원`
 
 ---
 
-## 3. English Store Listing (`en-US`)
+## 3. English Store Listing (`en-US` · Final A-Variant)
 
-### 3.0 Short description (157 chars / recommended ≤ 270)
+*(B-Variant for sequential comparison is documented in [aso-strategy.md](aso-strategy.md) §3.2.)*
+
+### 3.0 Short description (181 chars / recommended ≤ 270)
 
 ```text
-Smart screen capture, live magnification, and on-screen drawing built for teachers and presenters. Works offline with no accounts and zero personal data collection.
+Capture smartly, annotate over any screen, and zoom live with one shortcut for classes and presentations. Works offline with zero ads, zero logins, and free open-source reliability.
 ```
 
-### 3.1 Description (1,996 chars / max 10,000 · plain text · no HTML/URLs)
+### 3.1 Description (2,487 chars / max 10,000 · plain text · no HTML/emojis/URLs)
 
 ```text
-ShookShok is a lightweight desktop tool built for teachers and presenters who share their screen. Sitting quietly in the notification area, it lets you capture smart UI regions, zoom into live content, and draw directly over your screen with quick keyboard shortcuts.
+Capture smartly, draw over any screen, and zoom live with a single shortcut—without breaking your class or presentation flow.
+Press F1 to snap to tables, images, and buttons automatically with crisp clarity across 4K and mixed-DPI dual monitors.
+ShookShok is free, open-source software with zero ads, zero logins, and zero outbound telemetry.
 
-■ Smart Region Capture and Annotations (F1)
-Press F1 and hover over any window to highlight tables, images, buttons, or panels under your cursor. Scroll the mouse wheel to step up to parent containers or down to smaller elements, or drag freely with 2D edge snapping, Shift aspect-ratio lock, and 1px arrow-key nudging. After selecting an area, copy or save it immediately, annotate with rectangles, ellipses, arrows, pen, highlighter, mosaic blur, or text, or pin the capture floating above other windows. Single-color selections also offer one-click HEX color copying.
+Built for Every Screen Workflow
 
-■ Window Capture and Screen Recording (F2 · F3)
-Press F2 to capture a single window cleanly—even parts covered by other windows—with quick copy, save, and pin actions from the preview card. Press F3 to record a selected area or an entire monitor as an MP4 (H.264) video while keeping ShookShok's recording frame and status pill excluded from the video.
+• Classroom & Online Teaching: Zoom up to 8x around your cursor with Alt+2 so students read small text effortlessly. Press Alt+1 to freeze the screen and annotate with pens and highlighters, or open a multi-page white or dark whiteboard with Alt+3.
+• Course & Video Creation: Stop dragging boxes around charts and problem sets—F1 detects content boundaries for you. Recording with F3 saves MP4 videos while hiding ShookShok's own frame and bar.
+• Presentations & Meetings: Pause live slides with Alt+1 to draw arrows and callouts, and keep reference windows pinned on top with Alt+Shift+D. Mixed-DPI setups (such as 4K 200% plus 1080p 100%) stay sharp with zero seam.
+• Tutorials & Docs: Add arrows, shapes, text, or mosaic blur right after selecting an area. Press F2 to capture a partially covered window cleanly with transparent rounded corners.
+• Everyday Screenshots: Sitting quietly in your tray, ShookShok responds instantly to F1 and wheel adjustments, and copies HEX color codes from solid areas in one click.
 
-■ Screen Drawing, Live Magnifier, and Whiteboard (Alt+1 · Alt+2 · Alt+3)
-Press Alt+1 to freeze the screen, draw with pens, highlighters, shapes, and text, zoom in 0.1x wheel steps, and switch to hand pan mode with a right click. Press Alt+2 for live cursor-following magnification starting at 1.2x with 0.1x wheel steps, left-click freeze, right-click resume, and five cursor styles. Press Alt+3 to open a multi-page white or dark whiteboard, or press Alt+Shift+D to pin any window always on top.
+Core Shortcuts at a Glance
 
-■ Built for Classrooms and Mixed-DPI Monitors
-Customize all 59 global and in-mode shortcuts with conflict detection, export a shortcut cheat-sheet PDF, switch between Korean and English instantly, and work accurately across mixed-DPI dual monitors.
+• F1: Smart capture (auto-detects UI elements, wheel scope, 1px nudge)
+• F2: Clean single-window capture, even when covered
+• F3: Region or monitor MP4 screen recording
+• Alt+1: Freeze screen to draw, highlight, and zoom
+• Alt+2: Live 1x–8x cursor magnification
+• Alt+3: Multi-page white or dark whiteboard
+• Alt+Shift+D: Pin or unpin the active window on top
 
-■ Private, Offline, and Open Source
-ShookShok has no accounts, no ads, and no telemetry. Captures and recordings stay on your clipboard or local folder, diagnostic logs never record window titles or personal file names, and the Microsoft Store edition receives updates solely through Microsoft Store with zero outbound network requests.
+Why People Trust ShookShok
+
+• Free & Open Source (MIT): No paid tiers, watermarks, or paywalls.
+• Zero Ads, Accounts, or Telemetry: The Store build omits external update checks for true offline use and never logs other apps' window titles.
+• Per-User & Customizable: Installs without admin prompts and lets you remap all 59 shortcuts with conflict alerts and PDF cheat-sheet export.
+
+What's New in 1.0.0
+
+• Alt+2 starts at 1.2x with 0.1x steps, click-to-freeze, and 5 cursor styles.
+• Alt+1 adds 0.1x wheel zoom and right-click hand panning.
+• F1 adds 2D edge snapping and Shift ratio lock; F2 adds a preview card.
+
+Visit the website, privacy policy, and support links in the Store listing info below.
 ```
 
-### 3.2 What's new in this version (1.0.0)
+### 3.2 What's new in this version (459 chars)
 
 ```text
-ShookShok 1.0.0 initial release:
-- F1 smart region capture with 2D edge snapping, Shift aspect lock, annotations, and floating pin
-- F2 clean window capture with bottom-right preview card for quick copy, save, and pin
-- F3 region and monitor MP4 screen recording (recording UI excluded)
-- Alt+1 on-screen drawing, Alt+2 live magnification (1.2x start, 0.1x wheel steps, click-to-freeze, 5 cursor styles), and Alt+3 multi-page whiteboard
-- 59 customizable shortcuts, instant Korean/English switching, and offline-first operation
+• Alt+2 live zoom now starts at 1.2x with 0.1x wheel steps, click-to-freeze, right-click tracking resume, and 5 cursor styles.
+• Alt+1 screen drawing now supports unified 0.1x wheel zoom and right-click hand panning.
+• F1 region adjustment features a non-intrusive layout, 2D edge snapping, and Shift aspect lock.
+• F2 quick capture adds a bottom-right preview card for instant copy, save, or pin, alongside Ctrl+V pin after F1 and a Settings minimize button.
 ```
 
 ### 3.3 Product features (8 items / ≤ 200 chars each · no bullets)
 
 ```text
-Press F1 to auto-detect tables, images, buttons, and windows under the cursor and resize via mouse wheel
-Drag selections with 2D edge snapping, Shift aspect-ratio lock, and 1px arrow-key nudging
-Annotate captures with shapes, arrows, pen, highlighter, mosaic, and text, pin on top, or copy HEX colors
-Press F2 for clean window capture including covered areas, with quick copy, save, and pin preview card
-Press F3 to record a selected region or full monitor as MP4 (H.264) without recording ShookShok UI
-Press Alt+1 to draw on a frozen screen, Alt+2 for live cursor zoom (click to freeze), and Alt+3 for a whiteboard
-Customize all 59 shortcuts with conflict alerts, export a shortcut PDF guide, and pin windows on top (Alt+Shift+D)
-Works offline with no accounts, ads, or telemetry, supporting mixed-DPI dual monitors and instant KR/EN switch
+Capture tables, images, buttons, and windows automatically with F1 and resize scope with the scroll wheel
+Annotate captures immediately with arrows, shapes, highlighter, mosaic blur, or text, pin on top, or copy HEX colors
+Freeze any screen with Alt+1 to draw crisp annotations and zoom smoothly in 0.1x wheel steps with right-click pan
+Magnify live videos and tiny text up to 8x around your cursor with Alt+2, starting at 1.2x with click-to-freeze
+Capture any window cleanly with F2—even covered areas—and copy, save, or pin straight from the preview card
+Record regions or monitors to MP4 with F3 while keeping ShookShok's own overlay UI out of the video
+Open a multi-page white or dark whiteboard with Alt+3 and pin key reference windows on top with Alt+Shift+D
+Customize all 59 shortcuts with conflict alerts and work offline with zero ads or logins across 4K mixed-DPI monitors
 ```
 
-### 3.4 Keywords (7 terms / max 40 chars each)
+### 3.4 Keywords (7 terms · ≤ 40 chars each · 9 unique words ≤ 21)
 
-`screen capture`, `screenshot`, `snipping tool`, `screen draw`, `magnifier`, `whiteboard`, `presentation`
+`screen capture`, `screenshot`, `screen annotation`, `screen zoom`, `whiteboard`, `screen recorder`, `presentation draw`
+
+### 3.5 Additional system requirements
+
+- **Minimum**: `Windows 10 version 2004 (Build 19041) or later, 64-bit (x64), keyboard and mouse`
+- **Recommended**: `Windows 11, 4K HiDPI and multi-monitor mixed-DPI setups supported`
 
 ---
 
@@ -158,40 +216,19 @@ Works offline with no accounts, ads, or telemetry, supporting mixed-DPI dual mon
 
 ---
 
-## 5. 스크린숏 및 스토어 로고 목록
+## 5. 스크린숏 기획표 및 스토어 그래픽 자산
 
-저장소 기존 이미지(`docs/store/screenshots/`, `docs/store/assets/`) 규격 확인 결과: 모두 `PNG`, **1920×1080**(최소 기준 1366×768 이상 충족), 파일당 48KB~284KB(50MB 미만), 개인정보 미포함.
+- **10장 기획표 · 촬영 절차 · 문구 띠 틀**: [screenshot-shotlist.md](screenshot-shotlist.md) 및 [art/caption-template/](art/caption-template/README.md) 참조.
+- **기존 0.4.0 촬영본** (`docs/store/screenshots/{ko,en}/01..06.png`, `1920×1080` PNG)은 1.0.0 신규 촬영 전까지 베이스로 보관하되, 1.0.0 최종본은 문구 띠와 1.0.0 화면을 반영해 촬영한다.
 
-> **참고**: `06-settings-shortcuts.png`(한/영) 좌상단에 `0.4.0` 버전 표기가 남아 있으므로, 1.0.0 최종 제출 전 1.0.0 화면으로 교체 촬영하면 더욱 정확합니다(기능·UI 구성은 동일).
-
-### 5.1 한국어 스크린숏 (`docs/store/screenshots/ko/`)
-
-| 순서 | 파일 경로 | 해상도 | 캡션 (200자 이내) |
-|---:|---|---:|---|
-| 1 | `docs/store/screenshots/ko/01-smart-capture.png` | 1920×1080 | F1을 누르고 마우스를 올리면 표·그림·단추를 알아서 찾아 강조합니다. |
-| 2 | `docs/store/screenshots/ko/02-capture-annotate.png` | 1920×1080 | 캡처한 범위 위에 도형·화살표·형광펜·모자이크를 바로 표시하고 복사합니다. |
-| 3 | `docs/store/screenshots/ko/03-screen-draw.png` | 1920×1080 | 수업 자료 위에서 Alt+1로 화면을 멈추고 확대하며 바로 필기할 수 있습니다. |
-| 4 | `docs/store/screenshots/ko/04-whiteboard.png` | 1920×1080 | Alt+3으로 빈 칠판을 열어 여러 쪽을 오가며 깔끔하게 판서할 수 있습니다. |
-| 5 | `docs/store/screenshots/ko/05-live-zoom.png` | 1920×1080 | Alt+2로 움직이는 화면과 영상을 커서에 맞춰 최대 8배까지 실시간 확대합니다. |
-| 6 | `docs/store/screenshots/ko/06-settings-shortcuts.png` | 1920×1080 | 59개 단축키를 원하는 키로 바꾸고 겹침을 바로 확인하며 PDF로도 저장합니다. |
-
-### 5.2 영어 스크린숏 (`docs/store/screenshots/en/`)
-
-| 순서 | 파일 경로 | 해상도 | Caption (≤ 200 chars) |
-|---:|---|---:|---|
-| 1 | `docs/store/screenshots/en/01-smart-capture.png` | 1920×1080 | Press F1 and hover to automatically highlight tables, images, and buttons. |
-| 2 | `docs/store/screenshots/en/02-capture-annotate.png` | 1920×1080 | Annotate selected captures with shapes, arrows, highlighter, and mosaic blur. |
-| 3 | `docs/store/screenshots/en/03-screen-draw.png` | 1920×1080 | Freeze the screen with Alt+1, zoom in with the wheel, and draw right on top. |
-| 4 | `docs/store/screenshots/en/04-whiteboard.png` | 1920×1080 | Open a multi-page white or dark board with Alt+3 for clean explanations. |
-| 5 | `docs/store/screenshots/en/05-live-zoom.png` | 1920×1080 | Magnify live screens and videos up to 8x following your cursor with Alt+2. |
-| 6 | `docs/store/screenshots/en/06-settings-shortcuts.png` | 1920×1080 | Customize all 59 shortcuts with conflict detection and export a PDF guide. |
-
-### 5.3 스토어 로고 자산 (`docs/store/assets/`)
+### 5.1 스토어 그래픽 자산 (`docs/store/assets/` · `docs/store/art/`)
 
 | 용도 | 파일 경로 | 해상도 |
 |---|---|---:|
-| `1:1 App tile icon` | `docs/store/assets/store-tile-300x300.png` | 300×300 |
-| `16:9 Super hero art` | `docs/store/assets/store-hero-1920x1080.png` | 1920×1080 |
+| `1:1 App tile icon` | `docs/store/assets/store-tile-300x300.png` | `300×300` |
+| `16:9 Super hero art (4K)` | `docs/store/art/store-hero-3840x2160.png` | `3840×2160` |
+| `1:1 Box art` | `docs/store/art/store-box-2160x2160.png` | `2160×2160` |
+| `2:3 Poster art` | `docs/store/art/store-poster-1440x2160.png` | `1440×2160` |
 
 ---
 
