@@ -14,6 +14,7 @@ use objc2_app_kit::{
 use objc2_foundation::{ns_string, NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber, NSRect, NSString, NSUserDefaults};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicI8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Callback = Arc<dyn Fn(SystemEvent) + Send + Sync>;
@@ -97,14 +98,35 @@ impl MenuBarAppearance {
 }
 
 static MENU_BAR: MenuBarAppearance = MenuBarAppearance(Mutex::new(None));
+static THEME_SEQ: AtomicU64 = AtomicU64::new(0);
+// -1: 미정, 0: dark, 1: light
+static LAST_EMITTED_LIGHT: AtomicI8 = AtomicI8::new(-1);
+
+fn current_light_flag() -> i8 {
+    i8::from(MENU_BAR.is_light())
+}
 
 fn update_menu_bar(view: &NSView) {
     if MENU_BAR.update(&view.effectiveAppearance()) {
-        // 단추를 만들거나 아이콘을 바꾸는 도중에도 호출될 수 있다. 서비스 잠금은 다음 메인 큐 차례에 잡는다.
-        dispatch2::DispatchQueue::main().exec_async(|| {
-            if let Some(cb) = CALLBACK.get() {
-                cb(SystemEvent::ThemeChange);
+        let seq = THEME_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        // 기동 직후·아이콘 갱신 중 AppKit이 밝기 모양을 여러 번 오가도 마지막 안정 상태만 한 번 통지한다.
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if THEME_SEQ.load(Ordering::SeqCst) != seq {
+                return;
             }
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if THEME_SEQ.load(Ordering::SeqCst) != seq {
+                    return;
+                }
+                let next = current_light_flag();
+                if LAST_EMITTED_LIGHT.swap(next, Ordering::SeqCst) == next {
+                    return;
+                }
+                if let Some(cb) = CALLBACK.get() {
+                    cb(SystemEvent::ThemeChange);
+                }
+            });
         });
     }
 }
@@ -134,7 +156,8 @@ pub fn observe_menu_bar(item: &NSStatusItem) {
     // AppKit의 initWithFrame:으로 이 하위 클래스를 초기화한다. 단추가 뷰를 소유한다.
     let view: Retained<MenuBarAppearanceView> = unsafe { msg_send![MenuBarAppearanceView::alloc(mtm), initWithFrame: NSRect::ZERO] };
     button.addSubview(&view);
-    update_menu_bar(&button);
+    MENU_BAR.update(&button.effectiveAppearance());
+    LAST_EMITTED_LIGHT.store(current_light_flag(), Ordering::SeqCst);
 }
 
 /// 단추를 얻기 전이나 모양을 해석할 수 없을 때는 시스템 설정을 쓴다.

@@ -659,8 +659,9 @@
 
 <style>
   .ink-update-panel {
-    width: 344px;
-    height: 516px;
+    width: min(344px, 100vw);
+    height: min(516px, 100vh);
+    max-height: 100vh;
     display: flex;
     flex-direction: column;
     overflow: hidden;

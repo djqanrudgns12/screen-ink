@@ -205,14 +205,14 @@ impl MouseHookMachine {
     pub fn arm_return_from_draw(&mut self, now_ms: u64) {
         self.mode = HookMode::Active;
         self.transition_since_ms = None;
-        self.swallow_right_up = true;
+        self.swallow_right_up = false;
         self.right_debounce_until_ms = now_ms.saturating_add(RIGHT_DEBOUNCE_MS);
     }
 
     pub fn arm_return_from_draw_until(&mut self, until_ms: u64) {
         self.mode = HookMode::Active;
         self.transition_since_ms = None;
-        self.swallow_right_up = true;
+        self.swallow_right_up = false;
         self.right_debounce_until_ms = until_ms;
     }
 
@@ -1344,10 +1344,10 @@ mod tests {
         assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 2, false, 820), (false, None));
         assert_eq!(m.step_at(MouseHookInput::RightDown { cursor: inside }, 2, false, 830), (false, None));
 
-        // 6) S08: arm_return_from_draw 후 WM_RBUTTONUP + 220ms 디바운스 내 RightDown 흡수
+        // 6) S08/P1-4: arm_return_from_draw 직후 짝 없는 RightUp은 OS에 통과(VK_RBUTTON 잔류 방지), 220ms 디바운스 내 RightDown은 흡수
         m.arm_return_from_draw(900);
         assert_eq!(m.mode(), HookMode::Active);
-        assert_eq!(m.step_at(MouseHookInput::RightUp, 3, false, 950), (true, None));
+        assert_eq!(m.step_at(MouseHookInput::RightUp, 3, false, 950), (false, None));
         assert_eq!(m.step_at(MouseHookInput::RightDown { cursor: outside }, 3, false, 1050), (true, None));
         assert_eq!(m.step_at(MouseHookInput::RightUp, 3, false, 1060), (true, None));
         assert_eq!(m.step_at(MouseHookInput::RightDown { cursor: outside }, 3, false, 1130), (false, None));
@@ -1358,9 +1358,10 @@ mod tests {
         assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 2500), (false, None));
         assert_eq!(m.mode(), HookMode::Paused);
 
-        // 8) draining 중에는 짝 LeftUp만 마저 삼키고 새 입력은 통과
+        // 8) draining 중에는 실제 down과 짝을 이룬 LeftUp·RightUp만 마저 삼키고 새 입력은 통과
         m.arm_return_from_draw(3000);
         assert!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 5, false, 3010).0);
+        assert!(m.step_at(MouseHookInput::RightDown { cursor: inside }, 5, false, 3012).0);
         assert_eq!(m.step(MouseHookInput::LeftDown { cursor: inside }, 5, true), (false, None));
         assert_eq!(m.step(MouseHookInput::RightUp, 5, true), (true, None));
         assert_eq!(m.step(MouseHookInput::LeftUp, 5, true), (true, None));

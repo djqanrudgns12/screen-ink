@@ -28,6 +28,7 @@
    *   sizeValue?: number,
    *   sizeUnit?: 'px' | 'pt',
    *   background?: import('../ink/boardTemplates.js').InkBackground,
+   *   autoInkColor?: boolean,
    *   mode?: 'draw' | 'board' | 'capture',
    *   zoomLinked?: boolean,
    *   canUndo?: boolean,
@@ -58,6 +59,7 @@
     sizeValue = 4,
     sizeUnit = 'px',
     background = 'frame',
+    autoInkColor = true,
     mode = 'draw',
     zoomLinked = false,
     canUndo = false,
@@ -148,8 +150,24 @@
     }, 350);
   }
 
+  /** 키보드 탭 등 :focus-visible 진입 시에만 말풍선을 예약한다(마우스 클릭·프로그래매틱 focus 복귀 시 잔존 방지). */
+  function scheduleFocusTip(btn, text) {
+    if (!btn || !text) return;
+    try {
+      if (typeof btn.matches === 'function' && !btn.matches(':focus-visible')) return;
+    } catch {
+      return;
+    }
+    scheduleTip(btn, text);
+  }
+
+  /** 외부(캔버스 포인터 다운 등)에서도 열린 툴바 말풍선을 즉시 닫는다. */
+  export function clearToolbarTip() {
+    clearTip();
+  }
+
   $effect(() => {
-    if (!tip || !tipEl || !rootEl || dimmed || panelOpen) return;
+    if (!tip || !tipEl || !rootEl || dimmed || panelOpen || boardPickerOpen) return;
     void tip.text;
     void barW;
     updateTipPosition();
@@ -174,7 +192,9 @@
   let boardAction = $derived(resolveBoardToggleAction({ mode, background }));
   let activeBoardMeta = $derived(getBoardTemplate(background));
   let isMarker = $derived(activeTool === 'marker');
-  let dotColor = $derived(resolveInkColor(color, background, { tool: isMarker ? 'marker' : 'pen' }));
+  let dotColor = $derived(
+    resolveInkColor(color, background, { tool: isMarker ? 'marker' : 'pen', minimalSafeOnly: !autoInkColor }),
+  );
   let dotLight = $derived(isLightColor(dotColor));
   let styleTip = $derived(formatDrawTooltip({ label: t('draw.action.style'), slot: 'd-style' }, combos, platform));
   let boardTip = $derived(
@@ -258,7 +278,7 @@
       aria-label={tipText}
       onpointerenter={(e) => scheduleTip(e.currentTarget, tipText)}
       onpointerleave={clearTip}
-      onfocus={(e) => scheduleTip(e.currentTarget, tipText)}
+      onfocus={(e) => scheduleFocusTip(e.currentTarget, tipText)}
       onblur={clearTip}
       onclick={(e) => {
         e.stopPropagation();
@@ -283,7 +303,7 @@
     aria-label={`${styleTip} (${sizeValue}${sizeUnit})`}
     onpointerenter={(e) => scheduleTip(e.currentTarget, styleTip)}
     onpointerleave={clearTip}
-    onfocus={(e) => scheduleTip(e.currentTarget, styleTip)}
+    onfocus={(e) => scheduleFocusTip(e.currentTarget, styleTip)}
     onblur={clearTip}
     onclick={(e) => {
       e.stopPropagation();
@@ -313,7 +333,7 @@
       aria-label={tipText}
       onpointerenter={(e) => scheduleTip(e.currentTarget, tipText)}
       onpointerleave={clearTip}
-      onfocus={(e) => scheduleTip(e.currentTarget, tipText)}
+      onfocus={(e) => scheduleFocusTip(e.currentTarget, tipText)}
       onblur={clearTip}
       onclick={(e) => {
         e.stopPropagation();
@@ -339,7 +359,7 @@
     aria-label={boardTip}
     onpointerenter={(e) => scheduleTip(e.currentTarget, boardTip)}
     onpointerleave={clearTip}
-    onfocus={(e) => scheduleTip(e.currentTarget, boardTip)}
+    onfocus={(e) => scheduleFocusTip(e.currentTarget, boardTip)}
     onblur={clearTip}
     onclick={(e) => {
       e.stopPropagation();
@@ -369,7 +389,7 @@
     aria-label={clearTipText}
     onpointerenter={(e) => scheduleTip(e.currentTarget, clearTipText)}
     onpointerleave={clearTip}
-    onfocus={(e) => scheduleTip(e.currentTarget, clearTipText)}
+    onfocus={(e) => scheduleFocusTip(e.currentTarget, clearTipText)}
     onblur={clearTip}
     onclick={(e) => {
       e.stopPropagation();
@@ -387,7 +407,7 @@
     aria-label={closeTipText}
     onpointerenter={(e) => scheduleTip(e.currentTarget, closeTipText)}
     onpointerleave={clearTip}
-    onfocus={(e) => scheduleTip(e.currentTarget, closeTipText)}
+    onfocus={(e) => scheduleFocusTip(e.currentTarget, closeTipText)}
     onblur={clearTip}
     onclick={(e) => {
       e.stopPropagation();

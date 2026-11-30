@@ -179,7 +179,7 @@
   }
 
   .ink-cheat-card {
-    width: min(920px, calc(100vw - 32px));
+    width: min(980px, calc(100vw - 32px));
     box-sizing: border-box;
     padding: 18px 18px 16px;
     border-radius: var(--ink-r-modal);
@@ -268,7 +268,7 @@
 
   .ink-cheat-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.24fr) minmax(0, 0.88fr);
     gap: 8px;
   }
 
@@ -323,9 +323,10 @@
   .ink-cheat-label {
     flex: 1;
     min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    line-height: 1.3;
+    overflow: visible;
+    text-overflow: clip;
   }
 
   .ink-cheat-groups {

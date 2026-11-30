@@ -560,12 +560,12 @@
     align-items: flex-end;
     gap: 4px;
     min-width: 0;
-    width: 100%;
-    max-width: min(260px, 100%);
+    width: 308px;
+    max-width: 100%;
   }
 
   .ink-text-input {
-    width: min(174px, 100%);
+    width: 100%;
     max-width: 100%;
     height: 26px;
     padding: 0 10px;

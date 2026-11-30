@@ -1023,7 +1023,7 @@ impl InkService {
         let kept_compatible = kept_compat(self.draw.kept.as_ref(), &monitor);
         // 칠판은 늘 1×(이어받기는 정지 화면 판서만)
         let initial_view = if board { DrawViewTransform::default() } else { view };
-        let defer_right_click_up = zoom_linked && !self.zoom.magnifier.supports_click_draw();
+        let defer_right_click_up = zoom_linked;
         let board_template = normalize_board_bg(self.settings.str("board.defaultTemplate"))
             .filter(|b| *b != "frame")
             .unwrap_or("white-dot")

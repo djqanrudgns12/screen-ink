@@ -204,11 +204,17 @@ export function imeChoseongOf(event) {
  * @returns {{ type: 'close' } | { type: 'focus', index: number } | { type: 'activate', index: number } | { type: 'noop' }}
  */
 export function resolveMenuKeyAction(event, items, currentIndex) {
-  if (!event || event.ctrlKey || event.metaKey || event.altKey) {
+  if (!event) {
     return { type: 'noop' };
   }
   const key = event.key ?? '';
   const code = event.code ?? '';
+  if (!event.altKey && !event.shiftKey && (event.ctrlKey || event.metaKey) && (code === 'Comma' || key === ',')) {
+    return { type: 'settings' };
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    return { type: 'noop' };
+  }
   if (key === 'Escape' || (code === 'Escape' && isImeKey(event))) {
     return { type: 'close' };
   }

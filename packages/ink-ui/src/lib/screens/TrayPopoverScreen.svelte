@@ -80,7 +80,7 @@
   }
 </script>
 
-<TrayPopover label={t('tray.menu.aria')} {platform} {onClose} class={className}>
+<TrayPopover label={t('tray.menu.aria')} {platform} {onClose} onOpenSettings={() => runAction('settings.open')} class={className}>
   {#snippet header()}
     <AppIcon size={20} />
     <span class="ink-tray-brand">{t('tray.brand')}</span>

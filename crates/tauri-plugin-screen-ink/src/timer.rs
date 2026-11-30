@@ -67,11 +67,7 @@ impl TimerStore {
         let mut g = self.lock();
         g.focus_seq += 1;
         let seq = g.focus_seq;
-        if let Some(e) = g.entries.get_mut(label) {
-            e.last_focus_seq = seq;
-        } else {
-            return None;
-        }
+        g.entries.get_mut(label)?.last_focus_seq = seq;
         g.audio_owner = Some(label.to_string());
         g.audio_owner.clone()
     }
@@ -142,6 +138,7 @@ impl TimerStore {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn macos_capture_lists(&self) -> (Vec<u32>, Vec<u32>) {
         let g = self.lock();
         let mut include = Vec::new();
@@ -274,10 +271,13 @@ fn cascade_origin_logical<R: Runtime>(app: &AppHandle<R>, anchor_label: Option<&
     let wa_y = wa.position.y as f64 / mscale;
     let wa_w = wa.size.width as f64 / mscale;
     let wa_h = wa.size.height as f64 / mscale;
-    Some(clamp_cascade(cur_x, cur_y, DEFAULT_W, DEFAULT_H, wa_x, wa_y, wa_w, wa_h))
+    Some(clamp_cascade((cur_x, cur_y), (DEFAULT_W, DEFAULT_H), (wa_x, wa_y, wa_w, wa_h)))
 }
 
-fn clamp_cascade(cur_x: f64, cur_y: f64, win_w: f64, win_h: f64, wa_x: f64, wa_y: f64, wa_w: f64, wa_h: f64) -> (f64, f64) {
+fn clamp_cascade(cur: (f64, f64), win: (f64, f64), work: (f64, f64, f64, f64)) -> (f64, f64) {
+    let (cur_x, cur_y) = cur;
+    let (win_w, win_h) = win;
+    let (wa_x, wa_y, wa_w, wa_h) = work;
     let max_x = (wa_x + wa_w - win_w).max(wa_x);
     let max_y = (wa_y + wa_h - win_h).max(wa_y);
     let mut nx = cur_x + CASCADE_STEP;
@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn 계단식_좌표는_작업영역_밖으로_넘치지_않는다() {
-        let (x, y) = clamp_cascade(1050.0, 480.0, 920.0, 620.0, 0.0, 0.0, 1920.0, 1080.0);
+        let (x, y) = clamp_cascade((1050.0, 480.0), (920.0, 620.0), (0.0, 0.0, 1920.0, 1080.0));
         assert!(x <= 1000.0 && y <= 460.0);
     }
 }

@@ -373,3 +373,32 @@ test('W47-A: Alt+Shift+1 복원 완료 전에는 캔버스 준비·첫 페인트
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: false, readyToPaint: true, background: 'white', hasImage: false }), true);
   assert.equal(shouldEmitDrawFirstPaint({ firstPainted: true, readyToPaint: true, background: 'white', hasImage: false }), false);
 });
+
+test('자동 잉크 색 꺼짐 시 computeCursorRing은 minimalSafeOnly로 최소 대비 안전만 적용한다', () => {
+  const autoYellow = computeCursorRing({
+    tool: 'pen',
+    color: 'Y',
+    widthPx: 4,
+    background: 'white',
+    minimalSafeOnly: false,
+  });
+  const manualYellow = computeCursorRing({
+    tool: 'pen',
+    color: 'Y',
+    widthPx: 4,
+    background: 'white',
+    minimalSafeOnly: true,
+  });
+  const manualWhite = computeCursorRing({
+    tool: 'pen',
+    color: 'W',
+    widthPx: 4,
+    background: 'white',
+    minimalSafeOnly: true,
+  });
+
+  // 자동잉크 켜짐에서는 노랑이 어두운 색으로 대비 보정되지만, 꺼짐(minimalSafeOnly)에서는 원색 노랑을 유지하고 동일색(W on white)만 보호한다
+  assert.ok(autoYellow?.color && manualYellow?.color);
+  assert.notEqual(autoYellow.color, manualYellow.color);
+  assert.equal(manualWhite?.color, '#1A1A1A');
+});

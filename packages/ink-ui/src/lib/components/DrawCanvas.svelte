@@ -162,6 +162,8 @@
   let pageCount = $state(1);
   let panelW = $state(284);
   let panelH = $state(216);
+  let boardPickerW = $state(468);
+  let boardPickerH = $state(320);
   let viewportW = $state(1280);
   let viewportH = $state(720);
   let barTick = $state(0);
@@ -566,6 +568,7 @@
   function handlePointerDown(ev) {
     if (disabled) return;
     if (ev.target === taEl || isUiTarget(ev.target)) return;
+    toolbarRef?.clearToolbarTip?.();
     if (boardPickerOpen) {
       boardPickerOpen = false;
       overBoardPicker = false;
@@ -972,10 +975,10 @@
     resetToolbarIdle();
   }
 
-  /** @param {string} nextBg */
-  function handleBoardToggle(nextBg) {
+  /** @param {string} nextBg @param {boolean} [viaKeyboard] */
+  function handleBoardToggle(nextBg, viaKeyboard = false) {
     eyedropperActive = false;
-    closeBoardPicker({ restoreFocus: true });
+    closeBoardPicker({ restoreFocus: viaKeyboard });
     engine.setBackground(nextBg);
     emit(engine.takeEffects());
     schedule();
@@ -1224,6 +1227,7 @@
       widthPx,
       background: bgState,
       eraserCss,
+      minimalSafeOnly: !autoInkColorState,
     }),
   );
 
@@ -1244,6 +1248,15 @@
       nearToolbar,
     }),
   );
+  let boardPickerMaxH = $derived.by(() => {
+    void barTick;
+    void boardPickerOpen;
+    const vh = viewportH || 720;
+    const topReserve = vh < 620 ? 58 : 72;
+    const rect = toolbarHidden ? null : toolbarRef?.getBarRect?.();
+    const bottomEdge = rect && rect.width > 0 ? rect.top - rootRect.top - 10 : vh - 24;
+    return Math.min(560, Math.max(180, Math.floor(bottomEdge - topReserve)));
+  });
   let boardPickerPos = $derived.by(() => {
     void barTick;
     void boardPickerOpen;
@@ -1255,12 +1268,18 @@
         ? { left: rect.left - rootRect.left, top: rect.top - rootRect.top, width: rect.width, height: rect.height }
         : null;
     const anchor = typeof boardAnchorX === 'number' ? boardAnchorX - rootRect.left : null;
+    const topReserve = vh < 620 ? 58 : 72;
+    const pw = Math.min(boardPickerW || 468, Math.max(240, vw - 16));
+    const ph = Math.min(boardPickerH || 320, boardPickerMaxH);
     return placeBoardPickerPanel(
       barRect,
-      { w: 468, h: Math.min(560, Math.max(240, vh - 96)) },
+      { w: pw, h: ph },
       { w: vw, h: vh },
       anchor,
-      { toolbarHidden },
+      {
+        toolbarHidden,
+        avoidRects: [{ left: 0, top: 0, width: vw, height: topReserve }],
+      },
     );
   });
   let panelPos = $derived.by(() => {
@@ -1367,6 +1386,7 @@
         sizeValue={activeToolSize}
         sizeUnit={panelSpec.unit}
         background={bgState}
+        autoInkColor={autoInkColorState}
         mode={engine.doc.mode}
         {zoomLinked}
         {canUndo}
@@ -1461,7 +1481,10 @@
         platform={platformState}
         combos={shortcutsMap}
         pos={boardPickerPos}
-        onSelect={(id) => handleBoardToggle(id)}
+        maxHeight={boardPickerMaxH}
+        bind:boxWidth={boardPickerW}
+        bind:boxHeight={boardPickerH}
+        onSelect={(id, viaKeyboard) => handleBoardToggle(id, Boolean(viaKeyboard))}
         onPinDefault={(id) => onPinDefaultBoard?.(id)}
         onBackToScreen={() => handleBoardToggle('frame')}
         onPrevPage={handleBoardPrevPage}

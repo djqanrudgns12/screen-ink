@@ -155,10 +155,24 @@
       }
       if (searchOpen && !isCompactWidth) syncPopoverPos();
     };
+    let roRafId = null;
+    const scheduleWidthUpdate = (entries) => {
+      if (roRafId !== null) return;
+      roRafId = requestAnimationFrame(() => {
+        roRafId = null;
+        updateWidth(entries);
+      });
+    };
     updateWidth();
-    const ro = new ResizeObserver((entries) => updateWidth(entries));
+    const ro = new ResizeObserver((entries) => scheduleWidthUpdate(entries));
     ro.observe(winEl);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (roRafId !== null) {
+        cancelAnimationFrame(roRafId);
+        roRafId = null;
+      }
+    };
   });
 
   $effect(() => {

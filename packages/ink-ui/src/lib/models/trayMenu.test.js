@@ -288,3 +288,10 @@ test('C7: 한글 IME 조합 중에도 Escape·방향키·Home·End가 동작한�
   // 일반 조합 문자는 여전히 noop 회귀 없음
   assert.deepEqual(resolveMenuKeyAction({ key: '영', isComposing: true }, items, 0), { type: 'noop' });
 });
+
+test('P2: 트레이 팝오버에서 Mod+, 단축키는 settings 동작을 반환한다', () => {
+  const items = [{ label: '영역' }, { label: '창' }];
+  assert.deepEqual(resolveMenuKeyAction({ key: ',', code: 'Comma', ctrlKey: true }, items, -1), { type: 'settings' });
+  assert.deepEqual(resolveMenuKeyAction({ key: ',', code: 'Comma', metaKey: true }, items, 0), { type: 'settings' });
+  assert.deepEqual(resolveMenuKeyAction({ key: ',', code: 'Comma' }, items, 0), { type: 'noop' });
+});

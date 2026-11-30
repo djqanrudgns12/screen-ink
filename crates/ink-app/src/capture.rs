@@ -244,6 +244,14 @@ impl From<CaptureInput> for Input {
     }
 }
 
+/// 다른 위치 저장 대화상자가 열린 동안 후속 캡처가 와도 원래 선택한 화면을 저장하도록 보관하는 스냅샷.
+#[derive(Clone)]
+pub struct PendingSaveAs {
+    pub folder: String,
+    pub file_name: String,
+    pub(crate) capture: LastCapture,
+}
+
 /// 마지막 결과(프리뷰 카드 [저장]·[다른 위치…]·[복사]·[HEX 복사]가 모드 밖에서 쓴다).
 #[derive(Clone)]
 pub(crate) struct LastCapture {
@@ -2273,6 +2281,13 @@ impl InkService {
         }
     }
 
+    /// 일회성 [다른 위치…] 저장 대화상자용 기본 폴더·파일 이름과 현재 캡처 스냅샷을 함께 반환한다.
+    pub fn prepare_save_last_as(&self) -> Option<PendingSaveAs> {
+        let capture = self.cap.last.clone()?;
+        let (folder, file_name) = self.last_save_suggestion()?;
+        Some(PendingSaveAs { folder, file_name, capture })
+    }
+
     /// 일회성 [다른 위치…] 저장 대화상자의 기본 폴더·파일 이름 제안(순번 상태를 바꾸지 않고 읽기만).
     pub fn last_save_suggestion(&self) -> Option<(String, String)> {
         let last = self.cap.last.as_ref()?;
@@ -2285,12 +2300,7 @@ impl InkService {
         Some((last.target_folder.clone(), format!("{stem}.png")))
     }
 
-    /// 일회성 [다른 위치…] 저장 — 설정(`output.folder`·`capture.quickFolder`)을 바꾸지 않고 지정 경로에 저장한다.
-    pub fn save_last_to_path(&mut self, path: &str) {
-        let Some(mut last) = self.cap.last.clone() else {
-            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
-            return;
-        };
+    fn save_captured_to_path(&mut self, mut last: LastCapture, path: &str) {
         match self.ports.files.save_png_to_path(path, last.w, last.h, &last.bgra) {
             Ok(saved) => {
                 let t = self.ports.clock.local();
@@ -2316,21 +2326,40 @@ impl InkService {
                         Some(dir.to_string())
                     }
                 }
+                let still_current = self.cap.last.as_ref().is_some_and(|cur| Arc::ptr_eq(&cur.bgra, &last.bgra));
                 let parent_folder = parent_folder_of(&saved.path).unwrap_or_else(|| last.target_folder.clone());
                 last.target_folder = parent_folder;
                 last.saved_path = Some(saved.path);
                 last.saved_name = Some(saved.name);
-                let kind = if last.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
-                let can_draw = self.cap.handoff.is_some();
-                self.cap.last = Some(last.clone());
-                let ev = self.make_toast_event(kind, &last, false, true, can_draw);
-                self.emit_capture_toast(ev);
+                if still_current {
+                    let kind = if last.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
+                    let can_draw = self.cap.handoff.is_some();
+                    self.cap.last = Some(last.clone());
+                    let ev = self.make_toast_event(kind, &last, false, true, can_draw);
+                    self.emit_capture_toast(ev);
+                } else {
+                    self.island(IslandEvent::new(IslandKind::Result, self.t("island.capture.saved")).variant("result"));
+                }
             }
             Err(e) => {
                 log::warn!("save failed: {e}");
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
             }
         }
+    }
+
+    /// 대화상자를 열기 직전에 잡아 둔 스냅샷을 지정 경로에 저장한다(대화상자 중 새 캡처 경합 방지).
+    pub fn save_snapshot_to_path(&mut self, pending: PendingSaveAs, path: &str) {
+        self.save_captured_to_path(pending.capture, path);
+    }
+
+    /// 일회성 [다른 위치…] 저장 — 설정(`output.folder`·`capture.quickFolder`)을 바꾸지 않고 지정 경로에 저장한다.
+    pub fn save_last_to_path(&mut self, path: &str) {
+        let Some(last) = self.cap.last.clone() else {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
+            return;
+        };
+        self.save_captured_to_path(last, path);
     }
 
     /// 마지막으로 저장한 파일 전체 경로(프리뷰 카드 [탐색기에서 열기]용).
@@ -3550,5 +3579,135 @@ mod tests {
         });
         let last_view = rec.0.lock().unwrap().views.last().unwrap().clone();
         assert_eq!(last_view.gesture_seq, Some(2));
+    }
+
+    #[test]
+    fn 다른위치_저장_대화상자_중_후속_캡처가_와도_원래_스냅샷을_저장한다() {
+        use crate::*;
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct StateSpy {
+            pixel_fill: u8,
+            saved: Vec<(String, u32, u32, Vec<u8>)>,
+        }
+        #[derive(Clone, Default)]
+        struct Spy(Arc<Mutex<StateSpy>>);
+        impl OverlayHost for Spy {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> { Ok(None) }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, _session: u64) {}
+        }
+        impl Notifier for Spy {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+        }
+        impl ScreenSource for Spy {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                let fill = self.0.lock().unwrap().pixel_fill;
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![fill; (m.bounds.w * m.bounds.h * 4) as usize]) })
+                    .collect())
+            }
+        }
+        impl FileSink for Spy {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false })
+            }
+            fn save_png_to_path(&mut self, path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String> {
+                self.0.lock().unwrap().saved.push((path.to_string(), w, h, bgra.to_vec()));
+                let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("saved.png").to_string();
+                Ok(SavedFile { name, path: path.to_string(), fell_back: false })
+            }
+        }
+        struct Stub;
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn foreground_window(&self) -> Option<u64> { Some(7) }
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> { vec![] }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 128, 96), work: PhysRect::new(0, 0, 128, 96), scale: 1.0, primary: true }])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 20, y: 20 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clipboard for Stub {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+            fn set_text(&mut self, _t: &str) -> Result<(), String> { Ok(()) }
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 12, day: 1, hour: 4, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let spy = Spy(Arc::new(Mutex::new(StateSpy { pixel_fill: 17, saved: vec![] })));
+        let ports = Ports {
+            hotkeys: Box::new(Stub),
+            probe: Box::new(Stub),
+            store: Box::new(Stub),
+            notifier: Box::new(spy.clone()),
+            screen: Box::new(spy.clone()),
+            windows: Box::new(Stub),
+            monitors: Box::new(Stub),
+            overlay: Box::new(spy.clone()),
+            elements: Box::new(Stub),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(Stub),
+            files: Box::new(spy.clone()),
+            pins: Box::new(NoPins),
+            clock: Box::new(Stub),
+        };
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+
+        // 1) 첫 번째 캡처 (60x40, pixel_fill = 17)
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Down { x: 10, y: 12, button: 0 });
+        svc.capture_input(CaptureInput::Move { x: 70, y: 52 });
+        svc.capture_input(CaptureInput::Up { x: 70, y: 52, button: 0 });
+        svc.capture_input(CaptureInput::Command { name: "copy".into() });
+        let pending = svc.prepare_save_last_as().expect("first capture snapshot exists");
+
+        // 2) 저장 대화상자 열린 동안 두 번째 캡처 (30x20, pixel_fill = 99)
+        spy.0.lock().unwrap().pixel_fill = 99;
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Down { x: 0, y: 0, button: 0 });
+        svc.capture_input(CaptureInput::Move { x: 30, y: 20 });
+        svc.capture_input(CaptureInput::Up { x: 30, y: 20, button: 0 });
+        svc.capture_input(CaptureInput::Command { name: "copy".into() });
+        assert_eq!(svc.cap.last.as_ref().unwrap().w, 30);
+
+        // 3) 원래 대화상자 완료 시 스냅샷(60x40, 17)이 파일로 저장되고 cap.last(30x20)는 유지된다
+        svc.save_snapshot_to_path(pending, "/tmp/qa-save-as-race.png");
+        let saved = spy.0.lock().unwrap().saved.clone();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, "/tmp/qa-save-as-race.png");
+        assert_eq!((saved[0].1, saved[0].2), (60, 40));
+        assert!(saved[0].3.chunks_exact(4).all(|px| px[0] == 17 && px[1] == 17 && px[2] == 17 && px[3] == 255));
+        assert_eq!(svc.cap.last.as_ref().unwrap().w, 30);
     }
 }

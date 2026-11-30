@@ -82,7 +82,11 @@
         {/if}
       </span>
       {#if sub}
-        <span class="ink-row-sub {subMono ? 'ink-mono' : ''}" data-recording={recording ? 'true' : undefined}>
+        <span
+          class="ink-row-sub {subMono ? 'ink-mono' : ''}"
+          title={subMono ? sub : undefined}
+          data-recording={recording ? 'true' : undefined}
+        >
           {sub}
         </span>
       {:else if hoverSub}
@@ -106,7 +110,11 @@
         {/if}
       </span>
       {#if sub}
-        <span class="ink-row-sub {subMono ? 'ink-mono' : ''}" data-recording={recording ? 'true' : undefined}>
+        <span
+          class="ink-row-sub {subMono ? 'ink-mono' : ''}"
+          title={subMono ? sub : undefined}
+          data-recording={recording ? 'true' : undefined}
+        >
           {sub}
         </span>
       {:else if hoverSub}
@@ -209,12 +217,21 @@
     background: transparent;
   }
 
+  .ink-row-wrap[data-stack-narrow='true'] .ink-row {
+    flex-wrap: wrap;
+    padding-top: 7px;
+    padding-bottom: 7px;
+    row-gap: 6px;
+  }
+
   .ink-row-label {
-    flex: 1 0 auto;
+    flex: 0 1 auto;
+    max-width: 100%;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    white-space: nowrap;
+    white-space: normal;
+    line-height: 1.35;
   }
 
   .ink-row-label[data-danger='true'] {
@@ -234,12 +251,23 @@
   }
 
   .ink-row-sub {
+    flex: 1 1 180px;
     font-size: 11.5px;
     color: var(--ink-sub);
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.4;
+    overflow-wrap: break-word;
+    min-width: 0;
+  }
+
+  .ink-row-sub.ink-mono {
+    flex: 0 1 auto;
+    max-width: 100%;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    min-width: 0;
   }
 
   .ink-row-sub-hover {
@@ -280,7 +308,8 @@
   .ink-row-control {
     display: inline-flex;
     align-items: center;
-    flex: 0 1 auto;
+    flex: 0 0 auto;
+    margin-left: auto;
     max-width: 100%;
     min-width: 0;
   }

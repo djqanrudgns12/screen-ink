@@ -156,7 +156,7 @@ pub fn decode_dib(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), DibError> {
         (0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0)
     };
 
-    let use_alpha = bpp == 32 && ((bi_size >= 108 && a_mask != 0) || (comp == BI_ALPHABITFIELDS && a_mask != 0));
+    let use_alpha = bpp == 32 && a_mask != 0 && (bi_size >= 108 || comp == BI_ALPHABITFIELDS);
     let src = &bytes[pixel_offset..pixel_offset + expected_image_bytes];
     let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
     let mut maybe_premul = use_alpha;

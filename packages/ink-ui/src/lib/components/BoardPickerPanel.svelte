@@ -27,7 +27,10 @@
    *   platform?: 'windows' | 'macos',
    *   combos?: Record<string, string>,
    *   pos?: { x: number, y: number, side?: 'above' | 'below' },
-   *   onSelect?: (id: import('../ink/boardTemplates.js').BoardTemplateId) => void,
+   *   maxHeight?: number,
+   *   boxWidth?: number,
+   *   boxHeight?: number,
+   *   onSelect?: (id: import('../ink/boardTemplates.js').BoardTemplateId, viaKeyboard?: boolean) => void,
    *   onPinDefault?: (id: import('../ink/boardTemplates.js').BoardTemplateId) => void,
    *   onBackToScreen?: () => void,
    *   onPrevPage?: () => void,
@@ -48,6 +51,9 @@
     platform = 'windows',
     combos = {},
     pos = { x: 0, y: 0, side: 'above' },
+    maxHeight = 560,
+    boxWidth = $bindable(0),
+    boxHeight = $bindable(0),
     onSelect = () => {},
     onPinDefault = () => {},
     onBackToScreen = () => {},
@@ -137,7 +143,7 @@
     if (ev.code === 'Enter' || ev.code === 'NumpadEnter' || ev.code === 'Space') {
       ev.preventDefault();
       ev.stopPropagation();
-      onSelect(id);
+      onSelect(id, true);
     }
   }
 </script>
@@ -145,6 +151,8 @@
 {#if open}
   <div
     bind:this={panelEl}
+    bind:offsetWidth={boxWidth}
+    bind:offsetHeight={boxHeight}
     class="ink-board-picker ink-draw-ui"
     role="dialog"
     aria-modal="false"
@@ -153,6 +161,7 @@
     data-side={pos.side ?? 'above'}
     style:left={`${pos.x}px`}
     style:top={`${pos.y}px`}
+    style:max-height={`${Math.max(180, Math.round(maxHeight))}px`}
     onpointerenter={() => onHover(true)}
     onpointerleave={() => onHover(false)}
     onpointerdown={stop}
@@ -277,24 +286,26 @@
 
     {#if mode === 'board'}
       <div class="ink-bp-pages" aria-label={t('draw.boardPicker.pages')}>
-        <button
-          type="button"
-          class="ink-bp-page-btn"
-          disabled={pageIndex <= 0}
-          aria-label={t('draw.boardPicker.prevPage')}
-          onclick={onPrevPage}
-        >
-          ◀
-        </button>
-        <span class="ink-bp-page-val ink-mono">{pageIndex + 1} / {pageCount}</span>
-        <button
-          type="button"
-          class="ink-bp-page-btn"
-          aria-label={t('draw.boardPicker.nextPage')}
-          onclick={onNextPage}
-        >
-          ▶
-        </button>
+        <div class="ink-bp-page-nav">
+          <button
+            type="button"
+            class="ink-bp-page-btn"
+            disabled={pageIndex <= 0}
+            aria-label={t('draw.boardPicker.prevPage')}
+            onclick={onPrevPage}
+          >
+            ◀
+          </button>
+          <span class="ink-bp-page-val ink-mono">{pageIndex + 1} / {pageCount}</span>
+          <button
+            type="button"
+            class="ink-bp-page-btn"
+            aria-label={t('draw.boardPicker.nextPage')}
+            onclick={onNextPage}
+          >
+            ▶
+          </button>
+        </div>
         <button type="button" class="ink-bp-new-page" onclick={onNewPage}>
           + {t('draw.boardPicker.newPage')}
         </button>
@@ -611,10 +622,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 8px;
     padding: 8px 12px;
     border-top: 1px solid var(--ink-tb-divider);
     flex: none;
+  }
+
+  .ink-bp-page-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .ink-bp-page-btn,

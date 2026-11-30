@@ -168,10 +168,23 @@
     };
     checkOverflow();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(checkOverflow);
+    let roRafId = null;
+    const ro = new ResizeObserver(() => {
+      if (roRafId !== null) return;
+      roRafId = requestAnimationFrame(() => {
+        roRafId = null;
+        checkOverflow();
+      });
+    });
     ro.observe(el);
     if (meta) ro.observe(meta);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (roRafId !== null) {
+        cancelAnimationFrame(roRafId);
+        roRafId = null;
+      }
+    };
   });
 
   let mutedSurface = $derived(variant === 'off' || variant === 'security');

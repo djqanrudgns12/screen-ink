@@ -1126,6 +1126,7 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     {
         pop_builder = pop_builder
             .transparent(true)
+            .accept_first_mouse(true)
             .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG);
     }
     #[cfg(not(target_os = "macos"))]
@@ -1985,6 +1986,11 @@ fn output_folder<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     app.path().picture_dir().ok().map(|p| p.join(APP_DIR))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn normalize_win_explorer_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('/', "\\")
+}
+
 /// 파일이면 그 파일을 고른 채로 폴더를 연다(맥 Finder `open -R`, Windows 탐색기 `/select,`). 폴더면 그 폴더.
 pub(crate) fn reveal_path(path: &std::path::Path) {
     if !path.is_file() {
@@ -1994,7 +2000,10 @@ pub(crate) fn reveal_path(path: &std::path::Path) {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg("-R").arg(path).spawn();
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    let r = {
+        let norm = normalize_win_explorer_path(path);
+        std::process::Command::new("explorer").arg(format!("/select,{norm}")).spawn()
+    };
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
     if let Err(e) = r {
@@ -2007,7 +2016,7 @@ fn open_file(path: &std::path::Path) {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(path).spawn();
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(path).spawn();
+    let r = std::process::Command::new("explorer").arg(normalize_win_explorer_path(path)).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
     if let Err(e) = r {
@@ -2018,12 +2027,12 @@ fn open_file(path: &std::path::Path) {
 fn open_folder(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
     #[cfg(windows)]
-    let cmd = "explorer";
+    let res = std::process::Command::new("explorer").arg(normalize_win_explorer_path(path)).spawn();
     #[cfg(target_os = "macos")]
-    let cmd = "open";
+    let res = std::process::Command::new("open").arg(path).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let cmd = "xdg-open";
-    if let Err(e) = std::process::Command::new(cmd).arg(path).spawn() {
+    let res = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = res {
         log::warn!("open folder failed: {e}");
     }
 }
@@ -3181,32 +3190,54 @@ async fn pin_action<R: Runtime>(
 }
 
 /// 핀 휠 한 칸 확대·축소(커서 자리 `fx`·`fy` = 창 안 비율). 새 배율(%).
+/// WebView2 `WebMessageReceived` 콜백 안에서 `SetWindowPos` 재진입으로 앱이 굳지 않도록 async로 분리한다.
 #[tauri::command]
-fn pin_zoom<R: Runtime>(window: tauri::WebviewWindow<R>, store: State<'_, pins::PinStore>, id: u64, dy: i32, fx: f64, fy: f64) -> Option<u32> {
+async fn pin_zoom<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+    dy: i32,
+    fx: f64,
+    fy: f64,
+) -> Option<u32> {
     if window.label() != pins::label(id) {
         return None;
     }
-    pins::zoom(&window, &store, id, dy, fx, fy)
+    on_main_thread(&app, move |h| pins::zoom(&window, &h.state::<pins::PinStore>(), id, dy, fx, fy))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// 텍스트 핀 WebView DOM 실측 크기를 반영해 1회 배치·표시한다.
 #[tauri::command]
-fn pin_fit<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id: u64, width: f64, height: f64) -> Result<(), String> {
+async fn pin_fit<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
     if window.label() != pins::label(id) {
         return Err("pin window mismatch".into());
     }
-    ink.lock().pin_fit(id, width, height);
-    Ok(())
+    on_main_thread(&app, move |h| h.state::<Ink>().lock().pin_fit(id, width, height)).await
 }
 
 /// 테마·이미지 프레임 설정 변경 뒤 텍스트 핀의 새 DOM 실측 크기를 반영해 제자리 크기만 갱신한다.
 #[tauri::command]
-fn pin_reflow<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id: u64, layout_rev: u64, width: f64, height: f64) -> Result<(), String> {
+async fn pin_reflow<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+    layout_rev: u64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
     if window.label() != pins::label(id) {
         return Err("pin window mismatch".into());
     }
-    ink.lock().pin_reflow(id, layout_rev, width, height);
-    Ok(())
+    on_main_thread(&app, move |h| h.state::<Ink>().lock().pin_reflow(id, layout_rev, width, height)).await
 }
 
 #[derive(serde::Serialize)]
@@ -3331,10 +3362,11 @@ fn set_capture_toast_dialog_pause<R: Runtime>(app: &AppHandle<R>, open: bool) {
 async fn save_last_as<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     use tauri_plugin_dialog::DialogExt;
     set_capture_toast_dialog_pause(app, true);
-    let suggestion = on_main_thread(app, |h| h.state::<Ink>().lock().last_save_suggestion()).await;
-    let res = match suggestion {
-        Ok(Some((folder, file_name))) => {
-            let mut dialog = app.dialog().file().add_filter("PNG", &["png"]).set_file_name(&file_name);
+    let prepared = on_main_thread(app, |h| h.state::<Ink>().lock().prepare_save_last_as()).await;
+    let res = match prepared {
+        Ok(Some(pending)) => {
+            let folder = pending.folder.clone();
+            let mut dialog = app.dialog().file().add_filter("PNG", &["png"]).set_file_name(&pending.file_name);
             let dir_path = if !folder.trim().is_empty() && std::path::Path::new(&folder).is_dir() {
                 Some(std::path::PathBuf::from(&folder))
             } else {
@@ -3347,7 +3379,7 @@ async fn save_last_as<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
                 match picked.into_path() {
                     Ok(p) => {
                         let path = p.to_string_lossy().into_owned();
-                        on_main_thread(app, move |h| h.state::<Ink>().lock().save_last_to_path(&path))
+                        on_main_thread(app, move |h| h.state::<Ink>().lock().save_snapshot_to_path(pending, &path))
                             .await
                             .map(|_| ())
                     }
@@ -4153,6 +4185,17 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
 
 #[cfg(any(windows, target_os = "macos"))]
 fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
+    #[cfg(target_os = "macos")]
+    if matches!(ev, SystemEvent::ThemeChange) {
+        static LAST_THEME: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
+        let pref = h.state::<Ink>().lock().state().theme;
+        let state = (chrome::resolve_dark(&pref), light_taskbar());
+        let mut last = LAST_THEME.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == Some(state) {
+            return;
+        }
+        *last = Some(state);
+    }
     log::info!("system event {ev:?}");
     let is_display = matches!(ev, SystemEvent::DisplayChange);
     let theme_pref = {
@@ -4977,5 +5020,22 @@ mod tests {
         assert_eq!(capture_toast_fallback_ms("10s", false), Some(13_000));
         assert_eq!(capture_toast_fallback_ms("15s", false), Some(18_000));
         assert_eq!(capture_toast_fallback_ms("5s", true), Some(5_500));
+    }
+
+    #[test]
+    fn windows_explorer_경로_구분자를_정규화한다() {
+        use std::path::Path;
+        assert_eq!(
+            normalize_win_explorer_path(Path::new("C:/Users/bodyking/exports/shot.png")),
+            "C:\\Users\\bodyking\\exports\\shot.png"
+        );
+        assert_eq!(
+            normalize_win_explorer_path(Path::new(r"C:\Users\bodyking\exports\shot.png")),
+            r"C:\Users\bodyking\exports\shot.png"
+        );
+        assert_eq!(
+            normalize_win_explorer_path(Path::new("//server/share/exports/shot.png")),
+            r"\\server\share\exports\shot.png"
+        );
     }
 }

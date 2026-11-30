@@ -291,7 +291,7 @@
                   onclick={() => setSetting('board.defaultTemplate', bid)}
                 >
                   <div class="ink-board-card-thumb" style:background={tpl.fallbackHex}>
-                    <img src={BOARD_THUMB_URLS[bid]} alt="" loading="lazy" decoding="async" />
+                    <img src={BOARD_THUMB_URLS[bid]} alt="" decoding="async" />
                     <svg viewBox="0 0 84 40" class="ink-board-card-stroke" aria-hidden="true">
                       <path
                         d="M 12 24 C 24 12, 36 28, 50 16 S 66 24, 72 14"

@@ -13,6 +13,7 @@
    *   platform?: 'windows' | 'macos',
    *   onClose?: () => void,
    *   onOpenChange?: (open: boolean) => void,
+   *   onOpenSettings?: () => void,
    *   trigger?: import('svelte').Snippet,
    *   header?: import('svelte').Snippet,
    *   footer?: import('svelte').Snippet,
@@ -26,6 +27,7 @@
     platform = 'windows',
     onClose = undefined,
     onOpenChange = undefined,
+    onOpenSettings = undefined,
     trigger = undefined,
     header = undefined,
     footer = undefined,
@@ -107,9 +109,22 @@
     } else if (result.type === 'activate') {
       e.preventDefault();
       nodes[result.index]?.click();
+    } else if (result.type === 'settings') {
+      e.preventDefault();
+      onOpenSettings?.();
+    }
+  }
+
+  function handleWindowKeydown(e) {
+    if (!open || trigger || !onOpenSettings) return;
+    if (!e.altKey && !e.shiftKey && (e.ctrlKey || e.metaKey) && (e.code === 'Comma' || e.key === ',')) {
+      e.preventDefault();
+      onOpenSettings();
     }
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 {#if trigger}
   <DropdownMenu.Root

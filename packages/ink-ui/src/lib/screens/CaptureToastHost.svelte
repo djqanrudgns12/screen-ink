@@ -247,8 +247,15 @@
     }).catch(() => {});
 
     let ro = null;
+    let roRafId = null;
     if (typeof ResizeObserver !== 'undefined' && wrapEl) {
-      ro = new ResizeObserver(() => syncCardBounds());
+      ro = new ResizeObserver(() => {
+        if (roRafId !== null) return;
+        roRafId = requestAnimationFrame(() => {
+          roRafId = null;
+          syncCardBounds();
+        });
+      });
       ro.observe(wrapEl);
     }
 
@@ -276,6 +283,10 @@
       disposed = true;
       unsub?.();
       ro?.disconnect();
+      if (roRafId !== null) {
+        cancelAnimationFrame(roRafId);
+        roRafId = null;
+      }
       mq?.removeEventListener?.('change', updateReduced);
     };
   });

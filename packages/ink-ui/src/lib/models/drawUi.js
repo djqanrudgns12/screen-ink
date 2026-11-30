@@ -307,6 +307,7 @@ export function computeCursorRing({
   widthPx = 4,
   background = 'frame',
   eraserCss = 16,
+  minimalSafeOnly = false,
 } = /** @type {any} */ ({})) {
   const w = clamp(Number.isFinite(widthPx) ? widthPx : 4, 1, 30);
   if (tool === 'eraser') {
@@ -326,7 +327,7 @@ export function computeCursorRing({
       kind: 'pen',
       diameter: Math.max(18, dot + 12),
       dot,
-      color: resolveInkColor(color, background, { tool: 'pen' }),
+      color: resolveInkColor(color, background, { tool: 'pen', minimalSafeOnly }),
       dotOpacity: 1,
       dashed: false,
     };
@@ -337,7 +338,7 @@ export function computeCursorRing({
       kind: 'marker',
       diameter: Math.max(20, dot + 12),
       dot,
-      color: resolveInkColor(color, background, { tool: 'marker' }),
+      color: resolveInkColor(color, background, { tool: 'marker', minimalSafeOnly }),
       dotOpacity: MARKER_OPACITY,
       dashed: false,
     };
