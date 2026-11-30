@@ -66,7 +66,7 @@ test('발표용 기본 묶음(presentation)은 defaults-v1.json과 정확히 일
 test('자리바꿈·순환이 있는 변경 목록도 충돌 없이 적용 순서를 짠다', () => {
   const chainOrder = planPresetApplyOrder([
     { id: 'record', before: 'F3', after: 'F4' },
-    { id: 'pin', before: 'Alt+Shift+V', after: 'F3' },
+    { id: 'pin', before: 'Alt+5', after: 'F3' },
   ]);
   assert.deepEqual(chainOrder, [
     { id: 'record', combo: 'F4' },

@@ -301,6 +301,7 @@ impl InkService {
         let mut notices: Vec<StartupNotice> = loaded.notice.into_iter().map(StartupNotice::KeyOrText).collect();
         let mut readonly = ports.store.location().read_only;
         let mut first_run = false;
+        let mut migrated_pin_shortcut = false;
         let settings = match loaded.file {
             None => {
                 first_run = true;
@@ -311,6 +312,13 @@ impl InkService {
                 match settings::migrate(&file) {
                     Ok(data) => {
                         let (s, warnings) = Settings::from_data_for(&data, platform, init_lang);
+                        if let Some(sc) = data.get("shortcuts").and_then(Value::as_object) {
+                            migrated_pin_shortcut = ["pin", "pinToggle"].into_iter().any(|id| {
+                                sc.get(id)
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|old| !old.is_empty() && old != s.shortcut(id))
+                            });
+                        }
                         notices.extend(warnings.into_iter().map(StartupNotice::Text));
                         s
                     }
@@ -370,9 +378,9 @@ impl InkService {
         };
         svc.refresh_environment();
         svc.prepare_overlays();
-        if first_run && !svc.readonly {
+        if (first_run || migrated_pin_shortcut) && !svc.readonly {
             if let Err(e) = svc.save() {
-                log::warn!("first save failed: {e:?}");
+                log::warn!("first/migrated save failed: {e:?}");
             }
         }
         svc

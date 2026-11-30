@@ -190,7 +190,9 @@ fn url_is_local_image(url: &NSURL) -> Result<(std::path::PathBuf, u64), Clipboar
     if !url.isFileURL() {
         return Err(ClipboardPinRead::UnsupportedFile);
     }
-    let Some(path_ns) = url.path() else {
+    let resolved = url.filePathURL();
+    let target = resolved.as_deref().unwrap_or(url);
+    let Some(path_ns) = target.path() else {
         return Err(ClipboardPinRead::UnsupportedFile);
     };
     let path = std::path::PathBuf::from(path_ns.to_string());

@@ -127,6 +127,15 @@ const OLD_DEFAULTS: [(&str, &str); 2] = [
     ("zoom.follow", "smooth"),
 ];
 
+/// 옛 전역 단축키 기본값(2026-12-01 `pin`·`pinToggle`을 Alt/⌥+5·6으로 교체) — 커스텀/비움은 건드리지 않고,
+/// 새 기본값이 다른 슬롯과 Block 충돌하지 않을 때만 안전하게 교체한다.
+const OLD_SHORTCUT_DEFAULTS: &[(&str, Platform, &str)] = &[
+    ("pin", Platform::Win, "Alt+Shift+V"),
+    ("pin", Platform::Mac, "Option+Shift+V"),
+    ("pinToggle", Platform::Win, "Alt+Shift+H"),
+    ("pinToggle", Platform::Mac, "Option+Shift+H"),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingError {
     UnknownKey(String),
@@ -426,6 +435,25 @@ impl Settings {
                     String::new()
                 };
                 s.shortcuts.insert(slot.id.clone(), fill);
+            }
+            // 3차: 미사용 구 기본값이 저장된 경우, 새 기본값이 다른 슬롯과 Block 충돌하지 않으면 안전하게 교체한다.
+            for &(slot_id, plat, old_combo) in OLD_SHORTCUT_DEFAULTS {
+                if plat != p {
+                    continue;
+                }
+                if s.shortcuts.get(slot_id).map(String::as_str) != Some(old_combo) {
+                    continue;
+                }
+                let Some(slot_def) = platform_slots.iter().find(|slot| slot.id == slot_id) else {
+                    continue;
+                };
+                let new_def = catalog().default_combo(slot_id, p);
+                if new_def.is_empty() || new_def == old_combo {
+                    continue;
+                }
+                if catalog().analyze_for(slot_def, p, &new_def, &s.shortcuts, &env, lang).level < crate::shortcuts::Level::Block {
+                    s.shortcuts.insert(slot_id.to_string(), new_def);
+                }
             }
         }
         (s, warnings)
@@ -728,5 +756,43 @@ mod tests {
         let (back, w) = Settings::from_data(&migrate(&export_file(&s)).unwrap(), Platform::Mac);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(back.str("keyboard.fkeyVerified"), "mac|fn=1|dev=046d:c548");
+    }
+
+    #[test]
+    fn 구_핀_기본_단축키_마이그레이션은_충돌과_사용자_변경을_존중한다() {
+        // 1) Win/Mac 모두 미사용 구 기본값은 Alt/Option+5·6으로 교체
+        let (win, w1) = Settings::from_data(
+            &json!({ "shortcuts": { "pin": "Alt+Shift+V", "pinToggle": "Alt+Shift+H" } }),
+            Platform::Win,
+        );
+        assert!(w1.is_empty(), "{w1:?}");
+        assert_eq!(win.shortcut("pin"), "Alt+5");
+        assert_eq!(win.shortcut("pinToggle"), "Alt+6");
+
+        let (mac, w2) = Settings::from_data(
+            &json!({ "shortcuts": { "pin": "Option+Shift+V", "pinToggle": "Option+Shift+H" } }),
+            Platform::Mac,
+        );
+        assert!(w2.is_empty(), "{w2:?}");
+        assert_eq!(mac.shortcut("pin"), "Option+5");
+        assert_eq!(mac.shortcut("pinToggle"), "Option+6");
+
+        // 2) 커스텀 값("F3")과 명시적 비움("")은 건드리지 않는다
+        let (custom, _) = Settings::from_data(
+            &json!({ "shortcuts": { "pin": "F3", "pinToggle": "" } }),
+            Platform::Win,
+        );
+        assert_eq!(custom.shortcut("pin"), "F3");
+        assert_eq!(custom.shortcut("pinToggle"), "");
+
+        // 3) 다른 슬롯이 이미 Option+5를 점유 중이면 pin의 구 기본값("Option+Shift+V")을 보존하고,
+        //    충돌하지 않는 pinToggle("Option+Shift+H")만 "Option+6"으로 교체한다.
+        let (conflict, _) = Settings::from_data(
+            &json!({ "shortcuts": { "draw": "Option+5", "pin": "Option+Shift+V", "pinToggle": "Option+Shift+H" } }),
+            Platform::Mac,
+        );
+        assert_eq!(conflict.shortcut("draw"), "Option+5");
+        assert_eq!(conflict.shortcut("pin"), "Option+Shift+V");
+        assert_eq!(conflict.shortcut("pinToggle"), "Option+6");
     }
 }

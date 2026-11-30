@@ -1,4 +1,5 @@
 <script>
+  import { tick } from 'svelte';
   import { DRAG_START_PX, OPACITY_MAX, OPACITY_MIN, anchorOf, nextOpacity } from '../models/pin.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
 
@@ -19,7 +20,7 @@
   let tip = $state('');
   let hover = $state(false);
   let copiedField = $state('');
-  let fitSent = $state(false);
+  let fitSent = false;
   let textReady = $state(false);
   /** @type {HTMLDivElement | null} */
   let measureEl = $state(null);
@@ -90,13 +91,18 @@
   $effect(() => {
     if (!info || info.kind !== 'text' || !info.awaitFit || fitSent || !measureEl) return;
     let alive = true;
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let fitTimer;
     const fontsReady =
       typeof document !== 'undefined' && document.fonts?.ready
         ? document.fonts.ready.catch(() => {})
         : Promise.resolve();
-    Promise.race([fontsReady, new Promise((r) => setTimeout(r, 150))]).then(() => {
+    (async () => {
+      await tick();
+      await Promise.race([fontsReady, new Promise((r) => setTimeout(r, 150))]);
       if (!alive || fitSent || !measureEl) return;
-      requestAnimationFrame(() => {
+      // 숨긴 창(WKWebView/WebView2)은 rAF가 정지할 수 있으므로 setTimeout으로 다음 레이아웃 턴에 실측한다.
+      fitTimer = setTimeout(() => {
         if (!alive || fitSent || !measureEl) return;
         const rect = measureEl.getBoundingClientRect();
         const w = Math.max(120, Math.ceil(rect.width));
@@ -113,17 +119,19 @@
             }
             textReady = true;
           })
-          .catch(() => {
+          .catch((err) => {
+            console.error('pinFit failed:', err);
             if (!alive) return;
             if (info && info.kind === 'text') {
               info = { ...info, baseW: w, baseH: h, awaitFit: false };
             }
             textReady = true;
           });
-      });
-    });
+      }, 0);
+    })();
     return () => {
       alive = false;
+      clearTimeout(fitTimer);
     };
   });
 
@@ -566,8 +574,14 @@
     height: auto;
     min-width: 120px;
     max-width: 480px;
+    max-height: 360px;
     visibility: hidden;
     pointer-events: none;
+  }
+
+  .ink-pin-text-measure .ink-pin-text-body {
+    flex: none;
+    overflow: visible;
   }
 
   .ink-pin-text-head {

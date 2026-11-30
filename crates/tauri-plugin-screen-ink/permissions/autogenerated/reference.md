@@ -27,6 +27,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-pin-info`
 - `allow-pin-action`
 - `allow-pin-zoom`
+- `allow-pin-fit`
 - `allow-draw-ready`
 - `allow-draw-frame`
 - `allow-draw-finish`
@@ -487,6 +488,32 @@ Enables the pin_action command without any pre-configured scope.
 <td>
 
 Denies the pin_action command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-fit`
+
+</td>
+<td>
+
+Enables the pin_fit command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-fit`
+
+</td>
+<td>
+
+Denies the pin_fit command without any pre-configured scope.
 
 </td>
 </tr>

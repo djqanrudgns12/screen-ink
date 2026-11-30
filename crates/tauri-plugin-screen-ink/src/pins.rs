@@ -353,6 +353,7 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
 
                     #[cfg(target_os = "macos")]
                     let app_main = app.clone();
+                    let app_wd = app.clone();
                     let store_main = store.clone();
                     let _ = app.run_on_main_thread(move || {
                         let Some(entry) = store_main.get(id) else {
@@ -365,12 +366,20 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                             ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Pin);
                         }
                         #[cfg(windows)]
-                        if let Ok(h) = win.hwnd() {
-                            ink_platform_windows::events::apply_pin_toolwindow(h.0 as isize);
+                        {
+                            let _ = win.with_webview(move |view| unsafe {
+                                if let Err(e) = view.controller().SetIsVisible(true) {
+                                    log::warn!("pin {id} webview SetIsVisible failed: {e}");
+                                }
+                            });
+                            if let Ok(h) = win.hwnd() {
+                                ink_platform_windows::events::apply_pin_toolwindow(h.0 as isize);
+                            }
                         }
                         let _ = win.set_ignore_cursor_events(false);
                         place_window_phys(&win, entry.rect);
-                        let should_show = entry.visible && !matches!(entry.kind, PinEntryKind::Text { await_fit: true, .. });
+                        let await_fit = matches!(entry.kind, PinEntryKind::Text { await_fit: true, .. });
+                        let should_show = entry.visible && !await_fit;
                         if should_show {
                             #[cfg(target_os = "macos")]
                             if let Ok(ns) = win.ns_window() {
@@ -382,6 +391,18 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                             }
                             #[cfg(target_os = "macos")]
                             sync_visible_pin_windows(&store_main, &app_main);
+                        } else if await_fit {
+                            let store_wd = store_main.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(800));
+                                if matches!(store_wd.get(id), Some(PinEntry { kind: PinEntryKind::Text { await_fit: true, .. }, .. })) {
+                                    log::warn!("pin {id} fit timed out; applying fallback");
+                                    let h = app_wd.clone();
+                                    let _ = app_wd.run_on_main_thread(move || {
+                                        h.state::<crate::Ink>().lock().pin_fit(id, 320.0, 140.0);
+                                    });
+                                }
+                            });
                         }
                     });
                 }

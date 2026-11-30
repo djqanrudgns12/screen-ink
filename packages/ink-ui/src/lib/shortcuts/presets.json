@@ -19,8 +19,8 @@
         "delay": "Alt+F1",
         "restore": "Alt+Shift+1",
         "pause": "Alt+`",
-        "pin": "Alt+Shift+V",
-        "pinToggle": "Alt+Shift+H"
+        "pin": "Alt+5",
+        "pinToggle": "Alt+6"
       },
       "mac": {
         "region": "F1",
@@ -34,8 +34,8 @@
         "delay": "Option+F1",
         "restore": "Option+Shift+1",
         "pause": "Option+`",
-        "pin": "Option+Shift+V",
-        "pinToggle": "Option+Shift+H"
+        "pin": "Option+5",
+        "pinToggle": "Option+6"
       }
     },
     {
@@ -89,8 +89,8 @@
         "delay": "Alt+Shift+Q",
         "restore": "Alt+Shift+1",
         "pause": "Alt+`",
-        "pin": "Alt+Shift+V",
-        "pinToggle": "Alt+Shift+H"
+        "pin": "Alt+5",
+        "pinToggle": "Alt+6"
       },
       "mac": {
         "region": "Ctrl+Option+Q",
@@ -104,8 +104,8 @@
         "delay": "Ctrl+Option+Shift+Q",
         "restore": "Option+Shift+1",
         "pause": "Option+`",
-        "pin": "Option+Shift+V",
-        "pinToggle": "Option+Shift+H"
+        "pin": "Option+5",
+        "pinToggle": "Option+6"
       }
     }
   ]

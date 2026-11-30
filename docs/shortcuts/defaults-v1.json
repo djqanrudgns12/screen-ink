@@ -66,13 +66,13 @@
     },
     "pin": {
       "scope": "global",
-      "win": "Alt+Shift+V",
-      "mac": "Option+Shift+V"
+      "win": "Alt+5",
+      "mac": "Option+5"
     },
     "pinToggle": {
       "scope": "global",
-      "win": "Alt+Shift+H",
-      "mac": "Option+Shift+H"
+      "win": "Alt+6",
+      "mac": "Option+6"
     },
     "timer": {
       "scope": "global",

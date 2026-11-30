@@ -1588,30 +1588,37 @@ impl InkService {
 
         match result {
             ClipboardPinRead::Empty => {
+                log::info!("pin skipped: clipboard empty");
                 notify_info(self, "island.pin.clipboardEmpty");
                 return false;
             }
             ClipboardPinRead::UnsupportedFile => {
+                log::info!("pin skipped: unsupported file");
                 notify_info(self, "island.pin.clipboardUnsupportedFile");
                 return false;
             }
             ClipboardPinRead::RemoteFile => {
+                log::info!("pin skipped: remote or icloud file");
                 notify_info(self, "island.pin.clipboardRemoteFile");
                 return false;
             }
             ClipboardPinRead::Concealed => {
+                log::info!("pin skipped: concealed clipboard");
                 notify_info(self, "island.pin.clipboardConcealed");
                 return false;
             }
             ClipboardPinRead::AccessDenied => {
+                log::info!("pin skipped: clipboard access denied");
                 notify_problem(self, "island.pin.clipboardAccessDenied");
                 return false;
             }
             ClipboardPinRead::TooLarge => {
+                log::info!("pin skipped: clipboard too large");
                 notify_problem(self, "island.pin.clipboardTooLarge");
                 return false;
             }
             ClipboardPinRead::TimedOut => {
+                log::info!("pin skipped: clipboard read timed out");
                 notify_problem(self, "island.pin.clipboardTimeout");
                 return false;
             }
@@ -1653,7 +1660,7 @@ impl InkService {
         let cursor_local = monitor.to_local_logical(ticket.cursor);
         let existing_origins = self.visible_pin_logical_origins(&monitor);
 
-        let (content, base_logical, zoom, show_immediately, fit_applied, open_kind) = match result {
+        let (kind_tag, content, base_logical, zoom, show_immediately, fit_applied, open_kind) = match result {
             ClipboardPinRead::Image { w, h, bgra, has_alpha, encoded_png } => {
                 let px_count = u64::from(w) * u64::from(h);
                 if w == 0 || h == 0 || w > pin_math::MAX_PIN_DIM || h > pin_math::MAX_PIN_DIM || px_count > pin_math::MAX_PIN_PIXELS {
@@ -1669,6 +1676,7 @@ impl InkService {
                 let (base_logical, zoom) = pin_math::normalize_clipboard_image_base(w, h, monitor.scale, (work_local.w, work_local.h));
                 let capture = self.make_pin_capture(w, h, bgra.clone(), None, Some(monitor.id));
                 (
+                    "image",
                     PinContent::Image { capture, has_alpha },
                     base_logical,
                     zoom,
@@ -1678,6 +1686,7 @@ impl InkService {
                 )
             }
             ClipboardPinRead::Color(color) => (
+                "color",
                 PinContent::Color(color.clone()),
                 pin_math::COLOR_CARD_LOGICAL,
                 100,
@@ -1686,8 +1695,9 @@ impl InkService {
                 PinOpenKind::Color { color },
             ),
             ClipboardPinRead::Text { full, display, truncated_lines, truncated_chars } => (
+                "text",
                 PinContent::Text { full },
-                (280.0, 120.0),
+                (480.0, 360.0),
                 100,
                 false, // WebView DOM 측정 후 `pin_fit`에서 최종 배치·표시
                 false,
@@ -1715,6 +1725,11 @@ impl InkService {
 
         match self.ports.pins.open(id, spec) {
             Ok(()) => {
+                log::info!(
+                    "pin open #{id} kind={kind_tag} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
+                    base_logical.0,
+                    base_logical.1
+                );
                 self.cap.pins.insert(
                     id,
                     PinRecord {
@@ -1758,6 +1773,7 @@ impl InkService {
         let any_visible = self.cap.pins.values().any(|p| p.visible);
         let ids: Vec<u64> = self.cap.pins.keys().copied().collect();
         let count = ids.len() as u64;
+        log::info!("pin toggle: {} {} pin(s)", if any_visible { "hide" } else { "show" }, count);
         if any_visible {
             for rec in self.cap.pins.values_mut() {
                 rec.visible = false;
@@ -1823,6 +1839,7 @@ impl InkService {
 
         let suspended = matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. } | Mode::LiveZoom { .. });
         let show = existing.visible && !suspended;
+        log::info!("pin fit #{id} css={css_w:.0}x{css_h:.0} -> {fit_w:.0}x{fit_h:.0} show={show}");
         if let Some(rec) = self.cap.pins.get_mut(&id) {
             rec.base_logical = (fit_w, fit_h);
             rec.fit_applied = true;
