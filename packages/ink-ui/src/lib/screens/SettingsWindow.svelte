@@ -29,6 +29,7 @@
    *   initialHelpGuide?: string | null,
    *   fluid?: boolean,
    *   maximized?: boolean,
+   *   onMinimize?: () => void,
    *   onToggleMaximize?: () => void,
    *   onClose?: () => void,
    *   onFirstRunClose?: () => void,
@@ -43,6 +44,7 @@
     initialHelpGuide = null,
     fluid = false,
     maximized = false,
+    onMinimize = undefined,
     onToggleMaximize = undefined,
     onClose = undefined,
     onFirstRunClose = undefined,
@@ -461,6 +463,7 @@
   class="ink-settings-win {className}"
   data-fluid={fluid ? 'true' : undefined}
   data-maximized={maximized ? 'true' : undefined}
+  data-has-min={onMinimize ? 'true' : undefined}
   data-has-max={onToggleMaximize ? 'true' : undefined}
 >
   <nav aria-label={t('settings.nav.aria')} class="ink-sidebar">
@@ -678,6 +681,16 @@
 
   <main bind:this={mainEl} class="ink-main">
     <div class="ink-win-controls">
+      {#if onMinimize}
+        <button
+          type="button"
+          aria-label={t('settings.minimize')}
+          class="ink-win-btn ink-focus"
+          onclick={() => onMinimize?.()}
+        >
+          <Icon name="window-minimize" size={15} />
+        </button>
+      {/if}
       {#if onToggleMaximize}
         <button
           type="button"
@@ -803,8 +816,13 @@
     font-family: var(--ink-font-sans);
   }
 
+  .ink-settings-win[data-has-min='true'],
   .ink-settings-win[data-has-max='true'] {
     --ink-win-controls-reserve: 90px;
+  }
+
+  .ink-settings-win[data-has-min='true'][data-has-max='true'] {
+    --ink-win-controls-reserve: 120px;
   }
 
   .ink-settings-win[data-fluid='true'] {

@@ -58,6 +58,7 @@ export const ICON_NAMES = [
   'window-top',
   'line',
   'trash',
+  'window-minimize',
   'window-maximize',
   'window-restore',
 ];
@@ -568,6 +569,13 @@ export const ICONS = {
       { tag: 'path', attrs: { d: 'M8 19.5l-4-4a1.5 1.5 0 0 1 0-2.1l9.4-9.4a1.5 1.5 0 0 1 2.1 0l4.5 4.5a1.5 1.5 0 0 1 0 2.1L12 19.5z' } },
       { tag: 'path', attrs: { d: 'M9.5 8.5l6 6' } },
       { tag: 'path', attrs: { d: 'M11.5 19.5h8.5' } },
+    ],
+  },
+  'window-minimize': {
+    label: '최소화',
+    labelKey: 'icon.windowMinimize',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M5 12h14' } },
     ],
   },
   'window-maximize': {

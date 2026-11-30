@@ -1531,6 +1531,7 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
         .inner_size(placement.inner_w_logical, placement.inner_h_logical)
         .min_inner_size(placement.min_w_logical, placement.min_h_logical)
         .resizable(true)
+        .minimizable(true)
         .maximizable(true)
         .decorations(false)
         .shadow(true)

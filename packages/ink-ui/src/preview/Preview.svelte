@@ -430,6 +430,7 @@
           initialHelpGuide={initialGuide}
           fluid={activeSettingsPreset.fluid}
           maximized={settingsMaximized}
+          onMinimize={() => {}}
           onToggleMaximize={() => (settingsMaximized = !settingsMaximized)}
           onFirstRunClose={() => (settingsFirstRun = false)}
         />

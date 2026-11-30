@@ -9,6 +9,7 @@
   "settings.nav.aria": "Settings sections",
   "settings.brand": "ShookShok",
   "settings.close": "Close",
+  "settings.minimize": "Minimize window",
   "settings.maximize": "Maximize window",
   "settings.restore": "Restore window size",
   "settings.readonly": "These settings were created by a newer version and won’t be saved",

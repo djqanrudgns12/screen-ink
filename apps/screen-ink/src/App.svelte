@@ -90,6 +90,10 @@
     };
   });
 
+  function handleMinimizeSettings() {
+    void getCurrentWindow().minimize();
+  }
+
   function handleToggleSettingsMaximize() {
     void getCurrentWindow().toggleMaximize();
   }
@@ -250,6 +254,7 @@
     {client}
     fluid={true}
     maximized={settingsMaximized}
+    onMinimize={handleMinimizeSettings}
     onToggleMaximize={handleToggleSettingsMaximize}
     firstRun={showFirstRun}
     firstRunNonce={firstRunKey}
