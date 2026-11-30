@@ -356,3 +356,23 @@ test('결함 2: 복사 결과 섬 안내(ko·en·win·mac)는 520 논리 px 안�
     }
   }
 });
+
+test('Zoom ↔ ZoomDraw 5회 연속 왕복 시 modeUses.zoom은 세션당 1회만 증가하고 힌트를 유지한다', () => {
+  let s = createIslandState();
+  const zoomMode = { kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대', hints: [{ key: '휠', label: '배율' }] };
+  const drawMode = { kind: 'mode', mode: 'zoom-draw', variant: 'draw', text: '판서 · 펜', hints: [{ key: '우클릭', label: '지우고 이동' }] };
+
+  s = pushIsland(s, zoomMode, { now: 100 });
+  assert.equal(s.modeUses.zoom, 1);
+
+  for (let i = 0; i < 5; i += 1) {
+    s = pushIsland(s, drawMode, { now: 200 + i * 20 });
+    assert.equal(s.modeUses.zoom, 1);
+    assert.equal(s.modeUses['zoom-draw'], undefined);
+    assert.equal(shouldShowHintLine(s), true);
+
+    s = pushIsland(s, zoomMode, { now: 210 + i * 20 });
+    assert.equal(s.modeUses.zoom, 1);
+    assert.equal(shouldShowHintLine(s), true);
+  }
+});

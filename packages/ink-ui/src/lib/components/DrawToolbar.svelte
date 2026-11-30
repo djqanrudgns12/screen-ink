@@ -28,6 +28,7 @@
    *   sizeUnit?: 'px' | 'pt',
    *   background?: 'frame' | 'white' | 'black',
    *   mode?: 'draw' | 'board' | 'capture',
+   *   zoomLinked?: boolean,
    *   canUndo?: boolean,
    *   canRedo?: boolean,
    *   hasItems?: boolean,
@@ -54,6 +55,7 @@
     sizeUnit = 'px',
     background = 'frame',
     mode = 'draw',
+    zoomLinked = false,
     canUndo = false,
     canRedo = false,
     hasItems = false,
@@ -164,7 +166,9 @@
     formatDrawTooltip({ label: t(boardAction.labelKey), slot: boardAction.slot }, combos, platform),
   );
   let clearTipText = $derived(formatDrawTooltip({ label: t('draw.action.clear'), slot: 'd-clear' }, combos, platform));
-  let closeTipText = $derived(formatDrawTooltip({ label: t('draw.action.close'), slot: 'd-exit' }, combos, platform));
+  let closeTipText = $derived(
+    formatDrawTooltip({ label: t(zoomLinked ? 'draw.action.closeZoomDraw' : 'draw.action.close'), slot: 'd-exit' }, combos, platform),
+  );
 
   $effect(() => {
     void barW;

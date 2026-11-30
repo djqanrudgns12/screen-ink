@@ -114,9 +114,9 @@ fn 돋보기를_숨기고_화면_갱신을_기다린_뒤에_그_모니터를_찍
     s.on_hotkey("zoom");
     w.timeline.clear();
     s.on_hotkey("draw");
-    assert_eq!(w.timeline.events(), ["magnifier.stop", "magnifier.wait_hidden", "screen.capture", "overlay.show_draw"]);
+    assert_eq!(w.timeline.events(), ["magnifier.pause", "magnifier.wait_hidden", "screen.capture", "overlay.show_draw", "magnifier.mark_draw_visible"]);
     let m = w.magnifier.0.lock().unwrap();
-    assert_eq!((m.stops, m.waits, m.on_screen), (1, 1, false), "찍을 때 돋보기는 화면에 없다");
+    assert_eq!((m.pauses, m.waits, m.on_screen), (1, 1, false), "찍을 때 돋보기는 화면에 없다");
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn 확대중_트레이_판서도_이어받고_칠판_직전판서는_1배로_연
 
     // 칠판(Alt+3)은 확대를 끝내고 1× 빈 바탕
     let Mode::Draw { session, .. } = s.mode() else { panic!() };
-    s.draw_finish(ink_app::DrawFinish { session, keep: false, kept: None });
+    s.draw_finish(ink_app::DrawFinish { session, keep: false, kept: None, ..Default::default() });
     s.on_hotkey("zoom");
     w.timeline.clear();
     s.on_hotkey("board");
@@ -331,7 +331,7 @@ fn 삼십초가_지나면_프레임을_놓고_판서로는_새로_찍어_같은_
 
     // 놓기 타이머가 늦어도 30초 뒤의 클릭은 새로 찍는다
     let Mode::Draw { session, .. } = s.mode() else { panic!() };
-    s.draw_finish(ink_app::DrawFinish { session, keep: false, kept: None });
+    s.draw_finish(ink_app::DrawFinish { session, keep: false, kept: None, ..Default::default() });
     capture_at(&mut s, &w, 420, 320);
     let before = captures(&w);
     s.capture_to_draw_at(later);
@@ -360,7 +360,7 @@ fn 다른_모드로_가거나_잠그면_판서로_프레임을_놓는다() {
     capture_at(&mut s, &w, 420, 320);
     s.on_hotkey("draw");
     let Mode::Draw { session, .. } = s.mode() else { panic!() };
-    s.draw_finish(ink_app::DrawFinish { session, keep: false, kept: None });
+    s.draw_finish(ink_app::DrawFinish { session, keep: false, kept: None, ..Default::default() });
     gone(&mut s, &w);
 
     capture_at(&mut s, &w, 420, 320);

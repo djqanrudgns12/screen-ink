@@ -214,6 +214,10 @@ pub struct OverlayLog {
     pub afterimages: Vec<(u64, PhysRect, bool)>,
     /// 연속 캡처 전 진행 중 잔상 취소 호출 횟수
     pub afterimage_cancels: usize,
+    /// `set_keep_warm` 이력
+    pub keep_warm_log: Vec<bool>,
+    /// 모니터별 가상 창 핸들
+    pub overlay_handles: BTreeMap<u32, isize>,
 }
 
 #[derive(Clone, Default)]
@@ -278,6 +282,14 @@ impl OverlayHost for FakeOverlay {
 
     fn cancel_afterimage(&mut self) {
         self.0.lock().unwrap().afterimage_cancels += 1;
+    }
+
+    fn overlay_window_handle(&self, monitor_id: u32) -> Option<isize> {
+        self.0.lock().unwrap().overlay_handles.get(&monitor_id).copied()
+    }
+
+    fn set_keep_warm(&mut self, warm: bool) {
+        self.0.lock().unwrap().keep_warm_log.push(warm);
     }
 }
 
@@ -685,6 +697,14 @@ impl OverlayHost for TracedOverlay {
         self.1.push("overlay.request_commit");
         self.0.request_commit(request)
     }
+
+    fn overlay_window_handle(&self, monitor_id: u32) -> Option<isize> {
+        self.0.overlay_window_handle(monitor_id)
+    }
+
+    fn set_keep_warm(&mut self, warm: bool) {
+        self.0.set_keep_warm(warm);
+    }
 }
 
 struct TracedMagnifier(FakeMagnifier, Timeline);
@@ -728,6 +748,35 @@ impl ink_app::Magnifier for TracedMagnifier {
 
     fn original_frame(&self) -> Option<Frame> {
         self.0.original_frame()
+    }
+
+    fn pause(&mut self) -> Result<ink_app::PauseOutcome, String> {
+        self.1.push("magnifier.pause");
+        self.0.pause()
+    }
+
+    fn hide_paused(&mut self) {
+        self.1.push("magnifier.hide_paused");
+        self.0.hide_paused();
+    }
+
+    fn resume_frame(&mut self, frame: ink_app::MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
+        self.1.push("magnifier.resume_frame");
+        self.0.resume_frame(frame, overlay_hint)
+    }
+
+    fn finish_resume(&mut self, frame: ink_app::MagnifierFrame) {
+        self.1.push("magnifier.finish_resume");
+        self.0.finish_resume(frame);
+    }
+
+    fn mark_draw_visible(&mut self) {
+        self.1.push("magnifier.mark_draw_visible");
+        self.0.mark_draw_visible();
+    }
+
+    fn supports_click_draw(&self) -> bool {
+        self.0.supports_click_draw()
     }
 }
 
@@ -1019,6 +1068,17 @@ pub struct MagnifierLog {
     /// 숨겼지만 화면 합성에는 아직 남아 있음(`stop` 뒤 `wait_hidden` 전) — 이때 찍으면 확대 화면이 찍힌다
     pub on_screen: bool,
     pub waits: usize,
+    pub paused_view: Option<(PhysRect, PhysRect, f64)>,
+    pub pauses: usize,
+    pub hide_paused_calls: usize,
+    pub resumes: usize,
+    pub finish_resumes: usize,
+    pub draw_visible_marks: usize,
+    pub original_frame: Option<Frame>,
+    pub pause_outcome: Option<ink_app::PauseOutcome>,
+    pub fail_resume_remaining: usize,
+    pub click_draw_supported: Option<bool>,
+    pub resume_overlay_hints: Vec<Option<isize>>,
 }
 
 #[derive(Clone, Default)]
@@ -1030,7 +1090,7 @@ impl ink_app::Magnifier for FakeMagnifier {
         if let Some(e) = m.fail_start.clone() {
             return Err(e);
         }
-        if m.running.is_some() {
+        if m.running.is_some() || m.paused_view.is_some() {
             return Err("already running".into());
         }
         m.starts += 1;
@@ -1076,7 +1136,8 @@ impl ink_app::Magnifier for FakeMagnifier {
 
     fn stop(&mut self) {
         let mut m = self.0.lock().unwrap();
-        if m.running.take().is_some() {
+        let was_active = m.running.take().is_some() || m.paused_view.take().is_some();
+        if was_active {
             m.stops += 1;
         }
         m.last_frame = None;
@@ -1088,6 +1149,59 @@ impl ink_app::Magnifier for FakeMagnifier {
         if m.running.is_none() {
             m.on_screen = false;
         }
+    }
+
+    fn original_frame(&self) -> Option<Frame> {
+        self.0.lock().unwrap().original_frame.clone()
+    }
+
+    fn pause(&mut self) -> Result<ink_app::PauseOutcome, String> {
+        let mut m = self.0.lock().unwrap();
+        let Some(r) = m.running.take() else {
+            return Err("magnifier not active".into());
+        };
+        m.pauses += 1;
+        m.paused_view = Some(r);
+        let outcome = m.pause_outcome.unwrap_or(if m.original_frame.is_some() {
+            ink_app::PauseOutcome::FrozenBackdrop
+        } else {
+            ink_app::PauseOutcome::HiddenWarm
+        });
+        m.on_screen = outcome == ink_app::PauseOutcome::FrozenBackdrop;
+        Ok(outcome)
+    }
+
+    fn hide_paused(&mut self) {
+        let mut m = self.0.lock().unwrap();
+        m.hide_paused_calls += 1;
+        m.on_screen = false;
+    }
+
+    fn resume_frame(&mut self, frame: ink_app::MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
+        let mut m = self.0.lock().unwrap();
+        m.resume_overlay_hints.push(overlay_hint);
+        if m.fail_resume_remaining > 0 {
+            m.fail_resume_remaining -= 1;
+            return Err("injected resume failure".into());
+        }
+        let prev = m.paused_view.take().ok_or_else(|| "magnifier not paused".to_string())?;
+        m.resumes += 1;
+        m.running = Some((prev.0, frame.source, frame.viewport.scale));
+        m.last_frame = Some(frame);
+        m.on_screen = true;
+        Ok(())
+    }
+
+    fn finish_resume(&mut self, _frame: ink_app::MagnifierFrame) {
+        self.0.lock().unwrap().finish_resumes += 1;
+    }
+
+    fn mark_draw_visible(&mut self) {
+        self.0.lock().unwrap().draw_visible_marks += 1;
+    }
+
+    fn supports_click_draw(&self) -> bool {
+        self.0.lock().unwrap().click_draw_supported.unwrap_or(true)
     }
 }
 

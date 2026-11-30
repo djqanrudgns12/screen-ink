@@ -113,7 +113,8 @@ test('확대 한 장: 확대 크기는 휠, 키는 그리기·끝내기만 — �
   ]);
   assert.equal(cols[2].rows.some((r) => (r.keys || []).includes('방향키') && r.label !== '방향키·클릭'), false);
   assert.deepEqual(cols[2].rows[0], { label: '아래 앱 스크롤', keys: ['Shift', '휠'] });
-  assert.deepEqual(cols[2].rows.at(-1), { label: '화면 잠금·해제', keys: ['클릭'] });
+  assert.deepEqual(cols[2].rows.at(-2), { label: '좌클릭 고정·판서', keys: ['좌클릭'] });
+  assert.deepEqual(cols[2].rows.at(-1), { label: '우클릭 지우고 이동', keys: ['우클릭'] });
 });
 
 test('고정 핀(c-pin)과 도형·스타일·툴바(d-*) 단축키를 한 장에 반영한다', () => {

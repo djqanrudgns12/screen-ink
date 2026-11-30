@@ -137,11 +137,32 @@ pub fn set_window_shown(hwnd: isize, show: bool) -> bool {
     }
 }
 
-/// 키 입력을 받도록 앞으로(단축키를 받은 프로세스라 전경 전환이 허용된다).
+/// 키 입력을 받도록 앞으로(단축키 또는 마우스 훅 경로에서 전경 잠금을 우회해 `DrawOverlay`에 포커스를 준다).
 pub fn focus_window(hwnd: isize) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
-    // SAFETY: 창 핸들 하나.
-    unsafe { SetForegroundWindow(hwnd as HWND) != 0 }
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, SetForegroundWindow,
+    };
+    let target = hwnd as HWND;
+    // SAFETY: 대상 창 핸들과 현재 포그라운드 창 스레드 간 입력 연결만 잠시 붙였다 뗀다.
+    unsafe {
+        if SetForegroundWindow(target) != 0 {
+            return true;
+        }
+        let fg = GetForegroundWindow();
+        if fg.is_null() || IsHungAppWindow(fg) != 0 {
+            return false;
+        }
+        let fg_tid = GetWindowThreadProcessId(fg, null_mut());
+        let my_tid = GetCurrentThreadId();
+        if fg_tid != 0 && fg_tid != my_tid && AttachThreadInput(my_tid, fg_tid, 1) != 0 {
+            let _ = BringWindowToTop(target);
+            let ok = SetForegroundWindow(target) != 0;
+            let _ = AttachThreadInput(my_tid, fg_tid, 0);
+            return ok;
+        }
+        false
+    }
 }
 
 /// 창 캡처를 열기 직전 전경에 있던 외부 창. 창 제목은 읽지 않는다.

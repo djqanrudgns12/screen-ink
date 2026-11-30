@@ -70,7 +70,7 @@
  *
  * @typedef {{mode: 'idle'}
  *   | {mode: 'capture', session: number, kind: 'region'|'window'|'record', startedMs: number}
- *   | {mode: 'draw', session: number, board: boolean, monitorId: number, startedMs: number}} Mode
+ *   | {mode: 'draw', session: number, board: boolean, zoomLinked?: boolean, monitorId: number, startedMs: number}} Mode
  *   draw = Alt+1 판서(board=false) · Alt+3 칠판(board=true). 그 모니터(monitorId) 오버레이 창만 DrawOverlay를 띄운다.
  *
  * @typedef {Object} RecordingState
@@ -144,6 +144,7 @@
  * @property {number} [countdown]   지연 캡처 섬(variant 'delay')의 남은 초
  * @property {boolean} [micOff]     녹화 섬(variant 'record')의 마이크 꺼짐 아이콘
  * @property {number} [durationMs]  보이는 시간(ms) — 없으면 종류별 기본(권한 안내처럼 설정 앱을 다녀올 동안 남길 때)
+ * @property {number} [monitorId]   모드 섬이 핀 고정될 대상 모니터 id
  *
  * @typedef {{x: number, y: number, w: number, h: number}} PhysRect  물리 px, 가상 화면 좌표
  *
@@ -318,6 +319,8 @@
  * @property {boolean} hasKept               보관 판서가 있음
  * @property {KeptCompat} keptCompatible
  * @property {{x: number, y: number}} cursor 단축키 순간 커서(물리 px)
+ * @property {boolean} [zoomLinked]  Alt+2 실시간 확대에서 좌클릭/Alt+1로 연동 진입한 판서인지
+ * @property {boolean} [deferRightClickUp]  macOS 무권한 환경에서 우클릭 복귀를 pointerup에 발송할지
  *
  * @typedef {Object} KeptInk  보관 판서(메모리 한 장, 디스크에 쓰지 않음) — 모니터·지문·크기·배율은 Rust가 세션에서 채움
  * @property {number} monitorId
@@ -330,8 +333,10 @@
  *
  * @typedef {Object} DrawFinishPayload
  * @property {number} session
+ * @property {'exit'|'returnToZoom'} [action]  생략 시 'exit'
  * @property {boolean} keep          보관할지(설정 draw.keep이 꺼져 있으면 Rust가 무시)
  * @property {{document: any}} [kept]  항목이 1개 이상일 때만 보관됨(다른 필드는 Rust가 채움)
+ * @property {DrawViewTransform} [view]  returnToZoom 시 현재 DrawCanvas 뷰 변환
  *
  * @typedef {{status: KeptCompat, kept?: KeptInk}} DrawRestoreResult  kept는 same·rescaled일 때만. 섬 문구는 Rust가 띄움
  *

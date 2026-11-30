@@ -75,6 +75,14 @@ export function getAutoDismissMs(island, { hasActiveMode = false, reducedMotion 
 }
 
 /**
+ * 확대(zoom)와 확대 연동 판서(zoom-draw)는 동일 확대 세션으로 취급한다(왕복마다 modeUses 증가 방지, D-4).
+ * @param {string | undefined | null} key
+ */
+function modeSessionKey(key) {
+  return key === 'zoom-draw' ? 'zoom' : key;
+}
+
+/**
  * 새 섬 이벤트를 넣는다. 한 번에 하나 규칙 + 대체 규칙 적용.
  * @param {IslandQueueState} state
  * @param {any} island
@@ -89,8 +97,9 @@ export function pushIsland(state, island, { now = Date.now(), reducedMotion = fa
   const modeUses = { ...state.modeUses };
 
   if (island.kind === 'mode') {
-    const modeKey = island.modeKey || island.mode || island.text;
-    if (modeKey && (!state.activeMode || (state.activeMode.modeKey || state.activeMode.mode || state.activeMode.text) !== modeKey)) {
+    const modeKey = modeSessionKey(island.modeKey || island.mode || island.text);
+    const prevKey = state.activeMode ? modeSessionKey(state.activeMode.modeKey || state.activeMode.mode || state.activeMode.text) : null;
+    if (modeKey && prevKey !== modeKey) {
       modeUses[modeKey] = (modeUses[modeKey] || 0) + 1;
     }
     return {
@@ -213,7 +222,7 @@ export function shouldShowHintLine(state, modeKey) {
   const hints = state.current.hints;
   if (!Array.isArray(hints) || hints.length === 0) return false;
   if (state.helpOpen) return true;
-  const key = modeKey || state.current.modeKey || state.current.mode || state.current.text;
+  const key = modeSessionKey(modeKey || state.current.modeKey || state.current.mode || state.current.text);
   const uses = state.modeUses[key] || 0;
   return uses <= HINT_MAX_AUTO_SHOW;
 }

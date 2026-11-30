@@ -187,7 +187,8 @@ export function buildCheatSheetColumns(
       { label: tr('shortcuts.cheat.gesture.scrollBelow'), keys: [modShift, wheelKey] },
       { label: tr('shortcuts.cheat.gesture.followCursor'), note: tr('shortcuts.cheat.note.cursorMove') },
       { label: tr('shortcuts.cheat.gesture.arrowsClick'), note: tr('shortcuts.cheat.note.passThrough') },
-      { label: tr('shortcuts.cheat.row.zoomClickLock'), keys: [tr('shortcuts.cheat.key.click')] },
+      { label: tr('shortcuts.cheat.row.zoomClickLock'), keys: [tr('shortcuts.cheat.key.leftClick')] },
+      { label: tr('shortcuts.cheat.row.zoomRightReturn'), keys: [tr('shortcuts.cheat.key.rightClick')] },
     ];
   } else {
     // 기본: 그리는 중(F17)

@@ -26,8 +26,8 @@ pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowS
 pub use quick::Delay;
 pub use capture::CaptureInput;
 pub use draw::{
-    prepare_draw_export, DrawExportMeta, DrawExportTicket, DrawExported, DrawFinish, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget, ExportAction, KeptInk, KeptPayload,
-    PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
+    prepare_draw_export, DrawExportMeta, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget, ExportAction,
+    KeptInk, KeptPayload, PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
 };
 pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;
@@ -40,5 +40,5 @@ pub use state::{
     KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
 };
 pub use live_zoom::{ZoomHandoff, ZoomInput};
-pub use ports::{Magnifier, MagnifierFrame, NoMagnifier, ZOOM_UNSUPPORTED};
+pub use ports::{Magnifier, MagnifierFrame, NoMagnifier, PauseOutcome, ZOOM_UNSUPPORTED};
 pub use state::{LiveZoomState, MicStatus};

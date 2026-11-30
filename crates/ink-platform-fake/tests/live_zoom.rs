@@ -53,7 +53,7 @@ fn 쉬다가_alt2는_커서_모니터에_돋보기와_확대_섬을_띄우고_es
     let island = w.last_island().unwrap();
     assert_eq!((island.kind, island.variant.as_deref(), island.mode.as_deref()), (IslandKind::Mode, Some("zoom"), Some("zoom")));
     assert_eq!(island.text, "화면 확대");
-    assert_eq!(island.detail.as_deref(), Some("휠 배율 · 좌클릭 고정"));
+    assert_eq!(island.detail.as_deref(), Some("휠 배율 · 좌클릭 판서 · Esc 종료"));
     assert_eq!(island.value.as_deref(), Some("×1.2"));
     let keys: Vec<&str> = island.hints.iter().map(|h| h.key.as_str()).collect();
     assert_eq!(keys, ["휠", "클릭", "Alt 1", "Esc"]);
@@ -237,7 +237,7 @@ fn 휠은_목표_배율을_0점1씩_옮기고_화면은_틱마다_부드럽게_�
 }
 
 #[test]
-fn 좌클릭_고정_후_휠_배율과_우클릭_재개_및_옛_세션_무시() {
+fn 좌클릭_진입은_zoom_draw로_전환하고_우클릭_복귀와_옛_세션을_가린다() {
     let w = FakeWorld::new();
     cursor(&w, 960, 540);
     let mut s = service(&w);
@@ -246,36 +246,33 @@ fn 좌클릭_고정_후_휠_배율과_우클릭_재개_및_옛_세션_무시() {
     let Mode::LiveZoom { session, .. } = s.mode() else { panic!() };
     assert_eq!(running(&w).unwrap().2, 1.5);
 
-    // 좌클릭 고정
+    // 옛 세션 번호 Lock은 무시
+    s.zoom_input(ZoomInput::Lock { session: Some(session - 1), cursor: Some(PhysPoint { x: 960, y: 540 }) });
+    assert!(zooming(&s));
+
+    // 좌클릭 → 곧바로 ZoomDraw 진입
     s.zoom_input(ZoomInput::Lock { session: Some(session), cursor: Some(PhysPoint { x: 960, y: 540 }) });
-    assert!(w.last_zoom().flatten().unwrap().locked);
-    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("화면 고정됨 · 휠 배율 · 우클릭 이동"));
-    let locked_vp = w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport;
+    let Mode::Draw { session: draw_session, zoom_linked: true, .. } = s.mode() else {
+        panic!("ZoomDraw여야: {:?}", s.mode());
+    };
+    assert_eq!(running(&w), None);
+    assert_eq!(w.magnifier.0.lock().unwrap().pauses, 1);
 
-    // 고정 중 커서를 옮겨도 원본 사각형이 움직이지 않는다
-    cursor(&w, 200, 200);
-    s.tick_zoom_with(DT);
-    assert_eq!(w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport, locked_vp);
-
-    // 고정 중 휠 조정은 가능 (1.5 → 1.7)
-    s.zoom_input(ZoomInput::Wheel { dy: -2, session: Some(session), cursor: Some(PhysPoint { x: 200, y: 200 }) });
-    settle(&mut s);
-    assert!((s.zoom_view().unwrap().scale - 1.7).abs() < 1e-9);
-    assert!(w.last_zoom().flatten().unwrap().locked);
-
-    // 옛 세션 번호 입력은 무시
-    s.zoom_input(ZoomInput::Unlock { session: Some(session - 1), cursor: None });
-    assert!(w.last_zoom().flatten().unwrap().locked);
-
-    // 우클릭 해제 → 다시 따라가기 모드
-    s.zoom_input(ZoomInput::Unlock { session: Some(session), cursor: Some(PhysPoint { x: 200, y: 200 }) });
-    assert!(!w.last_zoom().flatten().unwrap().locked);
-    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("휠 배율 · 좌클릭 고정"));
+    // 우클릭 복귀(ReturnToZoom) → 1.5× 유지한 채 LiveZoom Following 복귀
+    s.draw_finish(ink_app::DrawFinish {
+        session: draw_session,
+        action: ink_app::DrawFinishAction::ReturnToZoom,
+        keep: false,
+        kept: None,
+        view: None,
+    });
+    assert!(zooming(&s));
+    assert!((s.zoom_view().unwrap().scale - 1.5).abs() < 1e-9);
+    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("휠 배율 · 좌클릭 판서 · Esc 종료"));
     for _ in 0..10 {
         s.tick_zoom_with(DT);
     }
-    let follow_vp = w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport;
-    assert_ne!(follow_vp, locked_vp);
+    assert!(s.zoom_view().is_some());
 }
 
 #[test]
@@ -336,15 +333,22 @@ fn 확대_중_커서_스타일_변경과_hud_포인터_전달() {
     assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
     assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pill");
 
-    // Smooth 추적에서는 HUD 포인터 요청 true, 좌클릭 고정 시 false, 우클릭 해제 시 true
+    // Smooth 추적에서는 HUD 포인터 요청 true, ZoomDraw 중 HUD 포인터 false, 우클릭 복귀 시 true
     assert!(s.update_setting("zoom.follow", &json!("smooth")).ok);
     assert!(s.tick_zoom_with(DT));
     assert!(w.last_zoom().flatten().unwrap().render_pointer);
 
     s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
-    assert!(!w.last_zoom().flatten().unwrap().render_pointer);
+    let Mode::Draw { session: ds, .. } = s.mode() else { panic!() };
+    assert_eq!(w.last_zoom(), Some(None));
 
-    s.zoom_input(ZoomInput::Unlock { session: None, cursor: None });
+    s.draw_finish(ink_app::DrawFinish {
+        session: ds,
+        action: ink_app::DrawFinishAction::ReturnToZoom,
+        keep: false,
+        kept: None,
+        view: None,
+    });
     assert!(w.last_zoom().flatten().unwrap().render_pointer);
 }
 

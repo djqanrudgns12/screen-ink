@@ -12,7 +12,7 @@
 //!   강화된 `WinMagnifier`로 투명하게 폴백한다.
 
 use crate::magnifier::{spawn_mouse_hook, HookFn, MouseHook, WinMagnifier, ZoomHookEvent};
-use ink_app::{Frame, Magnifier, MagnifierFrame};
+use ink_app::{Frame, Magnifier, MagnifierFrame, PauseOutcome};
 use ink_domain::geometry::PhysRect;
 use ink_domain::zoom::{FollowMode, ViewportF};
 use std::ffi::c_void;
@@ -212,6 +212,10 @@ impl WatchdogState {
 enum Cmd {
     Stop,
     ReadFrame { reply: mpsc::Sender<Option<Frame>> },
+    Pause { reply: mpsc::Sender<Result<(), String>> },
+    HidePaused { reply: mpsc::Sender<()> },
+    ResumeVisual { vp: ViewportF, overlay_hwnd: isize, reply: mpsc::Sender<Result<(), String>> },
+    FinishResume { vp: ViewportF, reply: mpsc::Sender<Result<u32, String>> },
 }
 
 struct SharedState {
@@ -701,11 +705,16 @@ impl WgcPipeline {
     }
 
     fn show(&self, monitor: PhysRect) {
+        self.show_behind(monitor, 0);
+    }
+
+    fn show_behind(&self, monitor: PhysRect, overlay_hwnd: isize) {
         unsafe {
+            let after = if overlay_hwnd != 0 { HWND(overlay_hwnd as *mut c_void) } else { HWND_TOPMOST };
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 self.hwnd,
-                Some(HWND_TOPMOST),
+                Some(after),
                 monitor.x,
                 monitor.y,
                 monitor.w.max(1),
@@ -869,6 +878,43 @@ impl WgcMagnifier {
         rx.recv_timeout(READBACK_WAIT).ok().flatten()
     }
 
+    pub fn pause(&mut self) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or("wgc magnifier not active")?;
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return Err("wgc magnifier lost".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::Pause { reply: tx });
+        rx.recv_timeout(CMD_WAIT).map_err(|_| "wgc pause timed out".to_string())?
+    }
+
+    pub fn hide_paused(&mut self) {
+        let Some(live) = self.live.as_ref() else { return };
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::HidePaused { reply: tx });
+        let _ = rx.recv_timeout(Duration::from_millis(200));
+    }
+
+    pub fn resume_visual(&mut self, vp: ViewportF, overlay_hwnd: isize) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or("wgc magnifier not active")?;
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return Err("wgc magnifier lost".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::ResumeVisual { vp, overlay_hwnd, reply: tx });
+        rx.recv_timeout(CMD_WAIT).map_err(|_| "wgc resume visual timed out".to_string())?
+    }
+
+    pub fn finish_resume(&mut self, vp: ViewportF) -> Result<u32, String> {
+        let live = self.live.as_ref().ok_or("wgc magnifier not active")?;
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return Err("wgc magnifier lost".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::FinishResume { vp, reply: tx });
+        rx.recv_timeout(CMD_WAIT).map_err(|_| "wgc finish resume timed out".to_string())?
+    }
+
     pub fn stop(&mut self) {
         let Some(mut live) = self.live.take() else { return };
         live.shared.stop.store(true, Ordering::SeqCst);
@@ -976,6 +1022,7 @@ fn run_wgc_worker(
     let _ = init_tx.send(Ok(pipe.hwnd.0 as isize));
 
     let mut rendered_vp: Option<ViewportF> = Some(initial_vp);
+    let mut paused = false;
     let mut msg = MSG::default();
     'worker: loop {
         if shared.stop.load(Ordering::SeqCst) || pipe.closed.load(Ordering::SeqCst) {
@@ -998,7 +1045,56 @@ fn run_wgc_worker(
                     let f = pipe.read_original_frame(0);
                     let _ = reply.send(f);
                 }
+                Cmd::Pause { reply } => {
+                    paused = true;
+                    let _ = reply.send(Ok(()));
+                }
+                Cmd::HidePaused { reply } => {
+                    pipe.hide();
+                    let _ = reply.send(());
+                }
+                Cmd::ResumeVisual { vp, overlay_hwnd, reply } => {
+                    shared.set_viewport(vp);
+                    if !pipe.waitable.is_invalid() {
+                        let _ = unsafe { WaitForSingleObjectEx(pipe.waitable, 32, false) };
+                    }
+                    let res = match pipe.render(vp, out_w, out_h) {
+                        Ok(()) => {
+                            rendered_vp = Some(vp);
+                            pipe.show_behind(monitor, overlay_hwnd);
+                            Ok(())
+                        }
+                        Err(e) => {
+                            if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
+                                log::warn!("wgc resume device lost: {:#010x}", e.code().0);
+                                shared.lost.store(true, Ordering::SeqCst);
+                            }
+                            Err(format!("wgc resume render failed: {:#010x}", e.code().0))
+                        }
+                    };
+                    let _ = reply.send(res);
+                }
+                Cmd::FinishResume { vp, reply } => {
+                    unsafe {
+                        let _ = DwmFlush();
+                    }
+                    let mut drained = 0u32;
+                    while let Ok(f) = pipe.pool.TryGetNextFrame() {
+                        let _ = f.Close();
+                        drained += 1;
+                    }
+                    shared.set_viewport(vp);
+                    pipe.show(monitor);
+                    paused = false;
+                    let _ = reply.send(Ok(drained));
+                }
             }
+        }
+
+        // ZoomDraw 일시 정지 중에는 3초 워치독을 중단하고 깨끗한 cached_tex/화면 프레임을 보존한다(P0-3).
+        if paused {
+            std::thread::sleep(IDLE_SLEEP);
+            continue;
         }
 
         let (vp, heartbeat) = shared.latest();
@@ -1223,6 +1319,71 @@ impl Magnifier for WinZoomMagnifier {
             }
             ActiveBackend::Win | ActiveBackend::None => None,
         }
+    }
+
+    fn pause(&mut self) -> Result<PauseOutcome, String> {
+        if let Some(h) = &self.hook {
+            h.set_transitioning();
+        }
+        match self.active {
+            ActiveBackend::Wgc => {
+                self.wgc.pause()?;
+                Ok(PauseOutcome::FrozenBackdrop)
+            }
+            ActiveBackend::Win => self.win.pause(),
+            ActiveBackend::None => Err("magnifier not active".into()),
+        }
+    }
+
+    fn hide_paused(&mut self) {
+        if self.active == ActiveBackend::Wgc {
+            self.wgc.hide_paused();
+        }
+    }
+
+    fn mark_draw_visible(&mut self) {
+        if let Some(h) = &self.hook {
+            h.mark_draw_visible();
+        }
+    }
+
+    fn resume_frame(&mut self, frame: MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
+        self.session.store(frame.session, Ordering::SeqCst);
+        match self.active {
+            ActiveBackend::Wgc => {
+                if frame.follow != FollowMode::Pointer {
+                    return Err("follow mode changed".into());
+                }
+                self.wgc.resume_visual(frame.viewport, overlay_hint.unwrap_or(0))?;
+                if let Some(h) = &self.hook {
+                    h.arm_return_from_draw();
+                }
+                Ok(())
+            }
+            ActiveBackend::Win => {
+                self.win.resume_frame(frame, overlay_hint)?;
+                if let Some(h) = &self.hook {
+                    h.arm_return_from_draw();
+                }
+                Ok(())
+            }
+            ActiveBackend::None => Err("magnifier not active".into()),
+        }
+    }
+
+    fn finish_resume(&mut self, frame: MagnifierFrame) {
+        match self.active {
+            ActiveBackend::Wgc => match self.wgc.finish_resume(frame.viewport) {
+                Ok(drained) => log::debug!("zoom_draw wgc resume drained={drained}"),
+                Err(e) => log::warn!("wgc finish_resume failed: {e}"),
+            },
+            ActiveBackend::Win => self.win.finish_resume(frame),
+            ActiveBackend::None => {}
+        }
+    }
+
+    fn supports_click_draw(&self) -> bool {
+        self.active == ActiveBackend::None || self.hook.is_some()
     }
 }
 

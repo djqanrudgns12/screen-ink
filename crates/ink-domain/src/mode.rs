@@ -12,7 +12,15 @@ pub enum Mode {
     Idle,
     Capture { session: u64, kind: CaptureKind, started_ms: u64 },
     /// 판서(Alt+1, 정지 화면 위)·칠판(Alt+3, `board`) — 커서 모니터 하나(A §2.5)
-    Draw { session: u64, board: bool, monitor_id: u32, started_ms: u64 },
+    Draw {
+        session: u64,
+        board: bool,
+        monitor_id: u32,
+        started_ms: u64,
+        /// `Alt+2` 실시간 확대에서 진입해 우클릭으로 확대 이동 복귀가 가능한 연동 세션 여부.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        zoom_linked: bool,
+    },
     /// 실시간 확대(Alt+2, 단계 5) — 커서 모니터 하나. 판정은 `zoom::on_hotkey`가 먼저 한다.
     LiveZoom { session: u64, monitor_id: u32, started_ms: u64 },
     /// 녹화 중이고 다른 모드가 없음(05 §8). 녹화는 판서·확대·캡처와 겹칠 수 있어 이 값은 "쉬는 중 + 녹화"를 뜻한다
@@ -129,7 +137,7 @@ mod tests {
         assert_eq!(on_hotkey(&Mode::Idle, "board", 0), ModeCommand::StartDraw(DrawKind::Board));
         assert_eq!(on_hotkey(&Mode::Idle, "restore", 0), ModeCommand::StartDraw(DrawKind::Restore));
 
-        let draw = Mode::Draw { session: 2, board: false, monitor_id: 0, started_ms: 0 };
+        let draw = Mode::Draw { session: 2, board: false, monitor_id: 0, started_ms: 0, zoom_linked: false };
         assert_eq!(on_hotkey(&draw, "draw", 50), ModeCommand::End, "Alt+1 중 Alt+1 = 끝(보관)");
         assert_eq!(on_hotkey(&draw, "board", 50), ModeCommand::SwitchDraw(DrawKind::Board));
         assert_eq!(on_hotkey(&draw, "restore", 50), ModeCommand::DrawRestore, "판서 중 Alt+Shift+1 = 그 자리 복원");
@@ -137,7 +145,7 @@ mod tests {
         // 판서 중 F2는 두 번 누르기가 아니라 전환
         assert_eq!(on_hotkey(&draw, "window", 50), ModeCommand::Switch(CaptureKind::Window));
 
-        let board = Mode::Draw { session: 3, board: true, monitor_id: 1, started_ms: 0 };
+        let board = Mode::Draw { session: 3, board: true, monitor_id: 1, started_ms: 0, zoom_linked: false };
         assert_eq!(on_hotkey(&board, "board", 50), ModeCommand::End);
         assert_eq!(on_hotkey(&board, "draw", 50), ModeCommand::SwitchDraw(DrawKind::Draw));
         assert_eq!(on_hotkey(&board, "restore", 50), ModeCommand::SwitchDraw(DrawKind::Restore));
@@ -147,8 +155,14 @@ mod tests {
 
     #[test]
     fn 판서_모드는_ui로_camel_case() {
-        let m = Mode::Draw { session: 4, board: true, monitor_id: 1, started_ms: 9 };
+        let m = Mode::Draw { session: 4, board: true, monitor_id: 1, started_ms: 9, zoom_linked: false };
         assert_eq!(serde_json::to_value(m).unwrap(), serde_json::json!({ "mode": "draw", "session": 4, "board": true, "monitorId": 1, "startedMs": 9 }));
+        let linked = Mode::Draw { session: 5, board: false, monitor_id: 1, started_ms: 9, zoom_linked: true };
+        assert_eq!(
+            serde_json::to_value(linked).unwrap(),
+            serde_json::json!({ "mode": "draw", "session": 5, "board": false, "monitorId": 1, "startedMs": 9, "zoomLinked": true })
+        );
+        assert_eq!(on_hotkey(&linked, "draw", 50), ModeCommand::End);
     }
 
     #[test]

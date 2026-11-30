@@ -173,7 +173,11 @@ pub(crate) fn shareable_me() -> Option<Retained<SCRunningApplication>> {
     if cache.as_ref().map_or(true, |c| c.0.me.is_none()) {
         *cache = Some(Shared(fetch_content().ok()?));
     }
-    cache.as_ref().and_then(|c| c.0.me.clone())
+    let me = cache.as_ref().and_then(|c| c.0.me.clone());
+    if me.is_none() {
+        log::debug!("mac shareable_me missing after refresh");
+    }
+    me
 }
 
 /// 모니터마다 정지 이미지. 크기가 어긋나면(배율이 그 사이 바뀜) 실패로 알린다.

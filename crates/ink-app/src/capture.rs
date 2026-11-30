@@ -2585,6 +2585,7 @@ impl InkService {
         }
         self.end_zoom_settled();
         self.end_capture();
+        self.end_draw_for_switch();
 
         self.session_seq += 1;
         let session = self.session_seq;

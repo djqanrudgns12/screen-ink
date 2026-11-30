@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  EDGE_PUSH_SUPPRESS_MS,
   INK_NOTICES,
   InkEngine,
   MAX_UNDO,
@@ -1078,4 +1079,41 @@ test('통합_판서_단축키_도형1_4_흰검색ShiftWK_스타일I_툴바V_모�
   // I(d-style), V(d-toolbar)
   assert.deepEqual(key(e, 'KeyI').effects, [{ type: 'toggleStyle' }]);
   assert.deepEqual(key(e, 'KeyV').effects, [{ type: 'toggleToolbar' }]);
+});
+
+test('확대_연동_ZoomDraw_우클릭_복귀_Esc_1배율스킵_edgePush억제', () => {
+  const zd = new InkEngine({
+    zoomLinked: true,
+    view: { s: 2.5, tx: -300, ty: -200 },
+    viewport: { w: 1920, h: 1080 },
+    settings: { 'draw.rightClickPan': true, 'draw.esc': 'step' },
+  });
+  assert.equal(zd.edgePushCooldownMs, EDGE_PUSH_SUPPRESS_MS, '진입 직후 가장자리 밀기 억제');
+
+  // rightClickPan: true 여도 확대 연동 모드에서는 즉시 returnToZoom 반환
+  const ret1 = click(zd, 400, 300, 2);
+  assert.deepEqual(ret1, [{ type: 'returnToZoom', view: { s: 2.5, tx: -300, ty: -200 } }]);
+
+  // 1.0배율로 축소한 상태에서도 우클릭 시 exit가 아닌 returnToZoom 반환
+  zd.setView({ s: 1, tx: 0, ty: 0 });
+  assert.deepEqual(click(zd, 400, 300, 2), [{ type: 'returnToZoom', view: { s: 1, tx: 0, ty: 0 } }]);
+
+  // 획 드래그(gesture != null) 도중 우클릭은 무시
+  zd.setView({ s: 2.5, tx: -300, ty: -200 });
+  zd.pointerDown({ x: 500, y: 500, button: 0, t: 10 });
+  assert.deepEqual(zd.pointerDown({ x: 520, y: 520, button: 2, t: 20 }), []);
+  zd.pointerUp({ x: 530, y: 530, button: 0, t: 30 });
+
+  // 텍스트 편집 중 캔버스 우클릭 → 편집 취소 후 returnToZoom
+  zd.setTool('text');
+  click(zd, 600, 600, 0);
+  zd.textInput('임시 글자');
+  assert.ok(zd.editing);
+  const retText = click(zd, 200, 200, 2);
+  assert.equal(zd.editing, null);
+  assert.deepEqual(retText, [{ type: 'returnToZoom', view: { s: 2.5, tx: -300, ty: -200 } }]);
+
+  // Esc(step): 2.5배에서도 1× 리셋 단계를 건너뛰고 바로 전체 종료(exit)
+  const escFx = key(zd, 'Escape').effects;
+  assert.deepEqual(escFx, [{ type: 'exit', reason: 'esc' }]);
 });

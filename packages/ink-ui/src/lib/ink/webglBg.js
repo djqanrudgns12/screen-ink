@@ -299,7 +299,15 @@ export function createWebglBg(canvas, hooks = {}) {
       if (tex) gl.deleteTexture(tex);
       if (vao) gl.deleteVertexArray(vao);
       if (prog) gl.deleteProgram(prog);
+      try {
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      } catch {
+        // 컨텍스트 강제 해제 미지원 환경 무시
+      }
     }
+    canvas.width = 0;
+    canvas.height = 0;
+    gl = null;
     uploadedImage = null;
     prog = null;
     vao = null;

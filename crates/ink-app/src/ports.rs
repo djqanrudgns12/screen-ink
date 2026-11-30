@@ -374,6 +374,12 @@ pub trait OverlayHost: Send {
     fn request_commit(&mut self, _request: &crate::capture::CommitRequest) -> bool {
         false
     }
+    /// `monitor_id`에 대응하는 오버레이 창 핸들(Windows HWND) — 돋보기 재개 Z-순서 배치용.
+    fn overlay_window_handle(&self, _monitor_id: u32) -> Option<isize> {
+        None
+    }
+    /// 실시간 확대↔판서 왕복 중 오버레이 숨김 시 WebView2 메모리 강등(LOW)을 유예할지.
+    fn set_keep_warm(&mut self, _warm: bool) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,6 +496,17 @@ pub struct MagnifierFrame {
     pub follow: ink_domain::zoom::FollowMode,
 }
 
+/// `Magnifier::pause` 결과 — 일시 정지 직후 배경 창이 화면에 남아 있는지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseOutcome {
+    /// 돋보기 창을 화면에 동결 유지(Zero-Flicker 2단계 숨김 대기).
+    FrozenBackdrop,
+    /// `WinMagnifier` 폴백 등: `pause()` 단계에서 이미 숨김 완료(스레드는 Warm 유지).
+    HiddenWarm,
+    /// Warm pause 미지원: 기존 `stop` 폴백.
+    StoppedFallback,
+}
+
 /// 판단(따라가기·고정·단계·끝내기)은 서비스가 한다. 자기 창(섬·HUD·팝오버)을 돋보기 원본에서 빼는 일은 어댑터가 안다.
 pub trait Magnifier: Send {
     /// `monitor`(가상 화면 물리 px) 전체를 덮어 `source`를 `scale`배로 비춘다. 첫 그림이 나올 때까지 기다린다.
@@ -518,6 +535,25 @@ pub trait Magnifier: Send {
     /// 지금 돋보기에 표시한 마지막 완전한 원본. 앱 창·커서를 제외한 모니터 전체를 물리 해상도로 돌려준다.
     fn original_frame(&self) -> Option<Frame> {
         None
+    }
+    /// `ZoomDraw` 진입을 위해 파이프라인·훅 스레드는 웜 유지한 채 일시 정지한다.
+    fn pause(&mut self) -> Result<PauseOutcome, String> {
+        self.stop();
+        Ok(PauseOutcome::StoppedFallback)
+    }
+    /// `DrawOverlay` 첫 페인트 커밋(`draw_ready`) 직후 동결 유지하던 배경 창을 숨긴다.
+    fn hide_paused(&mut self) {}
+    /// 일시 정지된 돋보기를 지정된 뷰포트로 재개한다(`overlay_hint`는 Z-순서 배치용).
+    fn resume_frame(&mut self, _frame: MagnifierFrame, _overlay_hint: Option<isize>) -> Result<(), String> {
+        Err("resume not supported".into())
+    }
+    /// `overlay.hide()` 직후 호출 — WGC FramePool 드레인·커서 동기화·훅 재활성화 마무리.
+    fn finish_resume(&mut self, _frame: MagnifierFrame) {}
+    /// `show_draw()` 완료 직후 훅 상태를 `Transitioning → Paused`로 전환한다.
+    fn mark_draw_visible(&mut self) {}
+    /// 좌클릭 가로채기 훅이 실제로 활성인지(macOS 손쉬운 사용 권한 미허용 시 false).
+    fn supports_click_draw(&self) -> bool {
+        true
     }
 }
 

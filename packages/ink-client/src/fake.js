@@ -149,6 +149,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** 실시간 확대 흉내(Alt+2): 배율만 쥐고 1920×1080 가운데를 비춘다 */
   let zoomScale = 0;
   let zoomLocked = false;
+  let suspendedZoomScale = 0;
   /** 이어받기 흉내(3e-handoff): 결과 섬 [판서로]가 쓸 방금 고른 범위(다음 모드 진입이면 버림) */
   let lastRange = null;
   /** 다음 판서 진입의 시작 보기(확대 → 판서 · [판서로]) */
@@ -436,28 +437,39 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
 
   const zoomText = (z) => (Math.round(z * 100) % 10 === 0 ? z.toFixed(1) : z.toFixed(2));
   const drawIslandEvent = () => {
+    const zoomLinked = Boolean(drawSession?.zoomLinked);
     const base = {
       kind: 'mode',
-      mode: drawSession?.board ? 'board' : 'draw',
+      mode: zoomLinked ? 'zoom-draw' : drawSession?.board ? 'board' : 'draw',
+      monitorId: 0,
       ...(typeof look.idleDim === 'boolean' ? { idleDim: look.idleDim } : {}),
       ...(typeof look.avoid === 'boolean' ? { avoid: look.avoid } : {}),
     };
     if (drawSession?.board || look.background !== 'frame') {
       return {
         ...base, variant: 'board', penColor: look.color, text: `칠판 · ${look.background === 'black' ? '검은색' : '흰색'}`, value: `${look.pageIndex + 1} / ${look.pageCount}`,
-        hints: [{ key: 'W·K', label: '바탕' }, { key: 'Esc', label: '보관' }, { key: '?', label: '단축키' }],
+        ...(zoomLinked ? { detail: '우클릭 지우고 이동 · 휠 배율 · Esc 종료' } : {}),
+        hints: zoomLinked
+          ? [{ key: '우클릭', label: '지우고 이동' }, { key: 'Esc', label: '종료' }, { key: '?', label: '단축키' }]
+          : [{ key: 'W·K', label: '바탕' }, { key: 'Esc', label: '보관' }, { key: '?', label: '단축키' }],
       };
     }
     if (look.suggestion) {
       return { ...base, variant: 'draw', text: look.suggestion, penColor: look.color, penWidth: `${Math.round(look.widthPx)}px`, button: { label: '바꾸기', action: 'draw.acceptSuggestion' } };
     }
     const restoreKey = combos['d-restore'];
-    const hint = drawSession?.hasKept && !drawSession.restoreOnOpen && restoreKey ? `${restoreKey} 이전 판서` : undefined;
+    const hint = zoomLinked
+      ? '우클릭 지우고 이동 · 휠 배율 · Esc 종료'
+      : drawSession?.hasKept && !drawSession.restoreOnOpen && restoreKey
+        ? `${restoreKey} 이전 판서`
+        : undefined;
     return {
       ...base, variant: 'draw', text: `판서 · ${DRAW_TOOLS[look.tool] ?? '펜'}`, penColor: look.color, penWidth: `${Math.round(look.widthPx)}px`,
       ...(look.zoom > 1 ? { value: `×${zoomText(look.zoom)}` } : {}),
       ...(hint ? { detail: hint } : {}),
-      hints: [{ key: 'Esc', label: '보관' }, { key: '?', label: '단축키' }],
+      hints: zoomLinked
+        ? [{ key: '우클릭', label: '지우고 이동' }, { key: 'Esc', label: '종료' }, { key: '?', label: '단축키' }]
+        : [{ key: 'Esc', label: '보관' }, { key: '?', label: '단축키' }],
     };
   };
   const keptIsland = () => ({ kind: 'result', text: combos.restore ? `판서를 보관했어요 · ${combos.restore}` : '판서를 보관했어요' });
@@ -486,18 +498,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'), renderPointer: false,
     showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
   });
-  const zoomIsland = () => island({
-    kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대',
-    detail: zoomLocked ? '화면 고정됨 · 휠로 배율 조정 · 우클릭 해제' : '마우스 휠로 배율 조정 · 좌클릭 고정',
-    value: scaleLabel(zoomScale),
-    hints: [
-      { key: '휠', label: '배율' },
-      zoomLocked ? { key: '우클릭', label: '다시 이동' } : { key: '클릭', label: '화면 고정' },
-      { key: isMac ? '⌥1' : 'Alt 1', label: '멈추고 쓰기' },
-      { key: 'Esc', label: '끝' },
-    ],
-  });
+  const zoomIsland = () => {
+    const noTap = isMac && perms?.accessibility === false;
+    return island({
+      kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대', monitorId: 0,
+      detail: noTap ? `휠 배율 · ⌥1 판서 · Esc 종료` : '마우스 휠 배율 · 좌클릭 판서 · Esc 종료',
+      value: scaleLabel(zoomScale),
+      hints: [
+        { key: '휠', label: '배율' },
+        noTap ? { key: '⌥1', label: '판서' } : { key: '좌클릭', label: '즉시 판서' },
+        { key: 'Esc', label: '종료' },
+      ],
+    });
+  };
   const endZoom = () => {
+    suspendedZoomScale = 0;
     if (mode.mode !== 'liveZoom') return;
     mode = { mode: 'idle' };
     zoomScale = 0;
@@ -505,6 +520,35 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     emit({ type: 'zoom', zoom: null });
     island({ kind: 'end', text: '' });
     changed();
+  };
+  const openZoomDraw = () => {
+    if (mode.mode !== 'liveZoom') return;
+    suspendedZoomScale = zoomScale;
+    const view = zoomHandoffView();
+    const drawFrameUrl = nextFrameUrl ?? frameUrl;
+    nextFrameUrl = null;
+    nextView = null;
+    lastRange = null;
+    discarded = null;
+    zoomScale = 0;
+    zoomLocked = false;
+    emit({ type: 'zoom', zoom: null });
+    if (!settings['draw.keep']) kept = null;
+    sessionSeq += 1;
+    const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+    drawSession = {
+      session: sessionSeq, board: false,
+      monitor: { id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, ...(drawFrameUrl ? { frameUrl: drawFrameUrl } : {}) },
+      layoutFingerprint: '0,0,1920,1080@100', initialView: view,
+      restoreOnOpen: false, hasKept: Boolean(kept), keptCompatible: kept ? 'same' : 'none', cursor: { x: 960, y: 540 },
+      zoomLinked: true,
+      deferRightClickUp: platform === 'macos' && perms?.accessibility === false,
+    };
+    look = { color: settings['draw.color'], tool: 'pen', widthPx: settings['draw.width'], zoom: view.s, pageIndex: 0, pageCount: 1, background: 'frame' };
+    mode = { mode: 'draw', session: sessionSeq, board: false, zoomLinked: true, monitorId: 0, startedMs: Date.now() };
+    emit({ type: 'draw', draw: drawSession });
+    changed();
+    island(drawIslandEvent());
   };
   const endCaptureQuiet = () => {
     if (mode.mode !== 'capture') return;
@@ -1000,13 +1044,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (input.type === 'wheel') stepZoom(input.dy, true);
       else if (input.type === 'scroll') stepZoom(input.notches, false);
       else if (input.type === 'lock') {
-        zoomLocked = true;
-        zoomIsland();
-        emit({ type: 'zoom', zoom: zoomView() });
+        openZoomDraw();
       } else if (input.type === 'unlock') {
-        zoomLocked = false;
-        zoomIsland();
-        emit({ type: 'zoom', zoom: zoomView() });
+        // LiveZoom에서 우클릭(unlock)은 배경 앱 컨텍스트 메뉴만 차단하는 no-op
       } else if ((input.type === 'key' && input.slot === 'z-exit') || input.type === 'exit') endZoom();
     },
     async overlayReady(session, ui) {
@@ -1087,9 +1127,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (mode.mode === 'draw' && mode.session === session) drawLog.push({ type: 'ready', session, paintMs });
     },
     async drawFinish(payload) {
-      const { session, keep = false, kept: data } = payload ?? {};
+      const { session, action = 'exit', keep = false, kept: data, view } = payload ?? {};
+      if (action === 'returnToZoom') {
+        if (mode.mode === 'draw' && mode.session === session && drawSession?.zoomLinked) {
+          const nextScale = Number.isFinite(view?.s) ? Math.min(8, Math.max(1, Number(view.s))) : (suspendedZoomScale || 1.2);
+          suspendedZoomScale = 0;
+          drawSession = null;
+          zoomScale = nextScale;
+          zoomLocked = false;
+          sessionSeq += 1;
+          mode = { mode: 'liveZoom', session: sessionSeq, monitorId: 0, startedMs: Date.now() };
+          changed();
+          zoomIsland();
+          emit({ type: 'zoom', zoom: zoomView() });
+        }
+        return;
+      }
       if (mode.mode === 'draw' && mode.session === session) {
         const stored = keepInk(drawSession, keep, data);
+        suspendedZoomScale = 0;
         mode = { mode: 'idle' };
         drawSession = null;
         changed();
@@ -1300,7 +1356,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'zoom') {
-        if (mode.mode === 'draw') endDraw(true);
+        if (mode.mode === 'draw') {
+          const wasZoomLinked = Boolean(drawSession?.zoomLinked);
+          endDraw(true);
+          if (wasZoomLinked) {
+            suspendedZoomScale = 0;
+            return;
+          }
+        }
         lastRange = null;
         startZoom();
         return;
@@ -1316,6 +1379,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         if (kind === 'restore' && mode.mode === 'draw' && !mode.board) {
           drawSession = { ...drawSession, restoreOnOpen: true };
           emit({ type: 'draw', draw: drawSession });
+          return;
+        }
+        if (kind === 'draw' && mode.mode === 'liveZoom' && !nextView) {
+          openZoomDraw();
           return;
         }
         // 이어받기: [판서로]가 정한 보기, 확대 중 판서는 그 확대 그대로(칠판·직전 판서는 1×)

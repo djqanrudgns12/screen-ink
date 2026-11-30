@@ -9,7 +9,7 @@ function record(c) {
   return events;
 }
 
-test('실시간 확대: 시작하면 1.2× liveZoom 모드·확대 섬·HUD 상태, 좌우클릭 고정/해제, 끝내면 null', async () => {
+test('실시간 확대: 시작하면 1.2× liveZoom 모드·확대 섬·HUD 상태, 좌클릭 원클릭 판서 및 우클릭 복귀, 끝내면 null', async () => {
   const c = createFakeClient();
   const ev = record(c);
   await c.run('zoom');
@@ -17,7 +17,7 @@ test('실시간 확대: 시작하면 1.2× liveZoom 모드·확대 섬·HUD 상�
   assert.equal(s.mode.mode, 'liveZoom');
   const island = ev.filter((e) => e.type === 'island').at(-1).island;
   assert.deepEqual([island.kind, island.variant, island.text, island.value], ['mode', 'zoom', '실시간 확대', '×1.2']);
-  assert.deepEqual(island.hints.map((h) => h.key), ['휠', '클릭', 'Alt 1', 'Esc']);
+  assert.deepEqual(island.hints.map((h) => h.key), ['휠', '좌클릭', 'Esc']);
   const zoom = ev.filter((e) => e.type === 'zoom').at(-1).zoom;
   assert.equal(zoom.monitorLabel, '모니터 1');
   assert.equal(zoom.scale, 1.2);
@@ -30,12 +30,37 @@ test('실시간 확대: 시작하면 1.2× liveZoom 모드·확대 섬·HUD 상�
   assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom.cursorStyle, 'ring');
 
   await c.zoomInput({ type: 'lock', session: zoom.session + 999 });
-  assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom.locked, false, '옛 세션 lock 무시');
-  await c.zoomInput({ type: 'lock' });
-  assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom.locked, true);
-  assert.deepEqual(ev.filter((e) => e.type === 'island').at(-1).island.hints.map((h) => h.key), ['휠', '우클릭', 'Alt 1', 'Esc']);
+  assert.equal((await c.getState()).mode.mode, 'liveZoom', '옛 세션 lock 무시');
+
+  // 우클릭(unlock) in LiveZoom은 no-op (모드 유지)
   await c.zoomInput({ type: 'unlock' });
-  assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom.locked, false);
+  assert.equal((await c.getState()).mode.mode, 'liveZoom');
+
+  // 좌클릭(lock) → 즉시 ZoomDraw(zoomLinked=true) 진입, IslandKind::End 미발행
+  const beforeLockIdx = ev.length;
+  await c.zoomInput({ type: 'lock' });
+  const drawState = await c.getState();
+  assert.equal(drawState.mode.mode, 'draw');
+  assert.equal(drawState.mode.zoomLinked, true);
+  assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom, null);
+  const lockIslands = ev.slice(beforeLockIdx).filter((e) => e.type === 'island').map((e) => e.island);
+  assert.equal(lockIslands.some((i) => i.kind === 'end'), false);
+  assert.equal(lockIslands.at(-1).mode, 'zoom-draw');
+  assert.deepEqual(lockIslands.at(-1).hints.map((h) => h.key), ['우클릭', 'Esc', '?']);
+
+  // 판서 중 휠로 2.5× 확대한 뒤 우클릭(returnToZoom) → 배율 승계, keptInk 오염 없음
+  const beforeReturnIdx = ev.length;
+  await c.drawFinish({
+    session: drawState.mode.session,
+    action: 'returnToZoom',
+    keep: true,
+    kept: { document: { items: [{ id: 's1' }] } },
+    view: { s: 2.5, tx: -100, ty: -80 },
+  });
+  assert.equal((await c.getState()).mode.mode, 'liveZoom');
+  assert.equal(c.keptInk, null);
+  assert.equal(ev.filter((e) => e.type === 'zoom').at(-1).zoom.scale, 2.5);
+  assert.equal(ev.slice(beforeReturnIdx).filter((e) => e.type === 'island').some((e) => e.island.kind === 'end'), false);
 
   await c.zoomInput({ type: 'key', slot: 'z-exit' });
   assert.equal((await c.getState()).mode.mode, 'idle');

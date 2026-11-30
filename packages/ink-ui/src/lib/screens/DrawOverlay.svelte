@@ -53,12 +53,13 @@
       new InkEngine({
         docOptions: documentOptionsFromSession(session),
         view: session.initialView,
+        zoomLinked: Boolean(session.zoomLinked),
         viewport: { w: typeof window !== 'undefined' ? window.innerWidth : session.monitor.bounds.w, h: typeof window !== 'undefined' ? window.innerHeight : session.monitor.bounds.h },
       }),
   );
   const sessionId = untrack(() => session.session);
   const drawModeUseCount = untrack(() =>
-    recordDrawModeUse(seenDrawModeSessions, session.board ? 'board' : 'draw', sessionId),
+    recordDrawModeUse(seenDrawModeSessions, session.zoomLinked ? 'zoom-draw' : session.board ? 'board' : 'draw', sessionId),
   );
 
   let helpOpen = $state(false);
@@ -80,6 +81,9 @@
 
   let finished = false;
   let readySent = false;
+  let pendingEarlyRightUp = false;
+  let readyRaf1 = 0;
+  let readyRaf2 = 0;
   let imageReadyAt = 0;
   let stateApplied = false;
   let lastPatchKey = '';
@@ -144,7 +148,19 @@
   function sendReady(at, renderMs) {
     if (readySent) return;
     readySent = true;
-    client.drawReady(sessionId, at - mountedAt, imageReadyAt ? imageReadyAt - mountedAt : undefined, renderMs);
+    const paintMs = at - mountedAt;
+    const loadMs = imageReadyAt ? imageReadyAt - mountedAt : undefined;
+    if (session.zoomLinked && typeof requestAnimationFrame === 'function') {
+      readyRaf1 = requestAnimationFrame(() => {
+        readyRaf1 = 0;
+        readyRaf2 = requestAnimationFrame(() => {
+          readyRaf2 = 0;
+          if (!finished) client.drawReady(sessionId, paintMs, loadMs, renderMs);
+        });
+      });
+      return;
+    }
+    client.drawReady(sessionId, paintMs, loadMs, renderMs);
   }
 
   // ───────────── 설정·키(화면 안 키는 설정값에서, R-KEY-6) ─────────────
@@ -309,6 +325,9 @@
       case 'exit':
         finish();
         break;
+      case 'returnToZoom':
+        returnToZoom(fx.view);
+        break;
       case 'copy':
       case 'save':
         exportImage(fx.type);
@@ -384,10 +403,35 @@
 
   // ───────────── 끝내기 · 늦은 끝 ─────────────
 
+  /** ZoomDraw → LiveZoom 복귀(그린 내용은 보관하지 않고 현재 확대·이동만 승계). 세션당 한 번. */
+  function returnToZoom(view) {
+    if (finished) return;
+    finished = true;
+    if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
+    if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
+    readyRaf1 = 0;
+    readyRaf2 = 0;
+    try {
+      canvasRef?.flushPenMetrics?.();
+    } catch {
+      // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
+    }
+    client.drawFinish({
+      session: sessionId,
+      action: 'returnToZoom',
+      keep: false,
+      view: view ? { s: view.s, tx: view.tx, ty: view.ty } : { ...engine.view },
+    });
+  }
+
   /** 판서 끝(보관 여부는 Rust가 draw.keep·항목 수로 정한다). 세션당 한 번. */
   function finish() {
     if (finished) return;
     finished = true;
+    if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
+    if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
+    readyRaf1 = 0;
+    readyRaf2 = 0;
     try {
       canvasRef?.flushPenMetrics?.();
     } catch {
@@ -400,6 +444,28 @@
   $effect(() => {
     return () => finish();
   });
+
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerDown(e) {
+    resetIdleTimer();
+    if (!canvasReady && session.zoomLinked && e.button === 2) {
+      e.preventDefault();
+      if (session.deferRightClickUp) {
+        pendingEarlyRightUp = true;
+      } else {
+        returnToZoom(session.initialView);
+      }
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerUp(e) {
+    if (pendingEarlyRightUp && e.button === 2) {
+      e.preventDefault();
+      pendingEarlyRightUp = false;
+      returnToZoom(session.initialView);
+    }
+  }
 
   /** @param {MouseEvent} e */
   function handleContextMenu(e) {
@@ -415,7 +481,8 @@
   data-board={session.board ? 'true' : undefined}
   role="presentation"
   onpointermove={handleOverlayPointerMove}
-  onpointerdown={resetIdleTimer}
+  onpointerdown={handleOverlayPointerDown}
+  onpointerup={handleOverlayPointerUp}
   onpointerleave={handleOverlayPointerLeave}
   onwheel={resetIdleTimer}
   oncontextmenu={handleContextMenu}
@@ -426,6 +493,8 @@
       {engine}
       backgroundImage={bgImage}
       readyToPaint={!restorePending}
+      zoomLinked={Boolean(session.zoomLinked)}
+      deferRightClickUp={Boolean(session.deferRightClickUp)}
       {initialCursor}
       styleState={drawStyle}
       onStyleChange={handleStyleChange}

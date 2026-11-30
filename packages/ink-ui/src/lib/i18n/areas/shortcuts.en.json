@@ -46,7 +46,8 @@
   "shortcuts.cheat.row.prevRange": "Previous areas",
   "shortcuts.cheat.row.cursorColor": "Cursor · Copy color",
   "shortcuts.cheat.row.stopAndDraw": "Stop & draw",
-  "shortcuts.cheat.row.zoomClickLock": "Lock · Unlock view",
+  "shortcuts.cheat.row.zoomClickLock": "Left-click lock & draw",
+  "shortcuts.cheat.row.zoomRightReturn": "Right-click clear & move",
   "shortcuts.cheat.row.exit": "Exit",
 
   "shortcuts.cheat.gesture.straightLine": "Line",
@@ -72,6 +73,8 @@
   "shortcuts.cheat.key.wheel": "Scroll",
   "shortcuts.cheat.key.arrows": "Arrows",
   "shortcuts.cheat.key.click": "Click",
+  "shortcuts.cheat.key.leftClick": "Left-click",
+  "shortcuts.cheat.key.rightClick": "Right-click",
   "shortcuts.cheat.note.doubleClick": "Double-click",
   "shortcuts.cheat.note.rightClick": "Right-click",
   "shortcuts.cheat.note.cursorMove": "Move cursor",

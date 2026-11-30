@@ -137,6 +137,7 @@ import { translate } from '../i18n/core.js';
  *   setAttr.next = 항목마다 다른 값(고른 획들의 굵기 ±1 등). 없으면 patch를 모두에.
  *
  * @typedef {{ type: 'exit', reason: 'esc' | 'rightClick' }
+ *   | { type: 'returnToZoom', view: ViewTransform }
  *   | { type: 'copy' }
  *   | { type: 'save' }
  *   | { type: 'restore' }
@@ -579,6 +580,7 @@ function idNumber(id) {
  * @property {Size} [viewport]   화면 CSS 크기(기본 = 문서 크기)
  * @property {ViewTransform} [view]  시작 보기(실시간 확대 → 판서 이어받기)
  * @property {'windows' | 'macos'} [platform]
+ * @property {boolean} [zoomLinked]
  * @property {ReadonlyArray<{ id: string, combo: string }>} [shortcuts]  state.shortcuts
  * @property {EngineSettings | Record<string, any>} [settings]  state.settings
  * @property {(text: string, fontSize: number, fontFamily: string) => { w: number, h: number }} [measureText]
@@ -615,6 +617,7 @@ export class InkEngine {
       startZoom: DEFAULT_START_ZOOM,
       esc: /** @type {'step' | 'exit'} */ ('step'),
       rightClickPan: true,
+      zoomLinked: Boolean(opts.zoomLinked),
     };
     this.setSettings(opts.settings ?? {}, { initial: true });
     /** @type {Map<string, string>} */
@@ -650,7 +653,7 @@ export class InkEngine {
     this.lastChange = { kind: 'full' };
     this.zoomWheelAcc = 0;
     this.widthWheelAcc = 0;
-    this.edgePushCooldownMs = 0;
+    this.edgePushCooldownMs = this.config.zoomLinked ? EDGE_PUSH_SUPPRESS_MS : 0;
     /** @type {number | null} */
     this.cooldownLastTick = null;
     /** @type {number | null} */
@@ -1445,6 +1448,13 @@ export class InkEngine {
 
   /** @returns {InkEffect[]} */
   rightClick() {
+    if (this.config.zoomLinked) {
+      if (this.editing) {
+        this.editing = null;
+        this.revs.active++;
+      }
+      return [{ type: 'returnToZoom', view: { ...this.view } }];
+    }
     if (this.editing) this.commitText();
     if (this.view.s > 1 + EPS && this.config.rightClickPan) {
       if (this.tool === 'pan') this.exitPanMode({ swallow: false });
@@ -2160,7 +2170,7 @@ export class InkEngine {
       this.exitPanMode({ swallow: false });
       return [];
     }
-    if (this.view.s > 1 + EPS) {
+    if (!this.config.zoomLinked && this.view.s > 1 + EPS) {
       this.setView(IDENTITY_VIEW);
       return [];
     }

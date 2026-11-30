@@ -54,6 +54,8 @@
    *   keyboard?: boolean,
    *   cursorRing?: boolean,
    *   toolbar?: boolean,
+   *   zoomLinked?: boolean,
+   *   deferRightClickUp?: boolean,
    *   initialCursor?: { x: number, y: number } | null,
    *   styleState?: import('../models/inkSize.js').AnnotateStyleState | null,
    *   onStyleChange?: (next: import('../models/inkSize.js').AnnotateStyleState, meta: { kind: 'color' | 'size', toolId: string, color?: string, size?: number }) => void,
@@ -71,6 +73,8 @@
     keyboard = true,
     cursorRing = true,
     toolbar = true,
+    zoomLinked = false,
+    deferRightClickUp = false,
     initialCursor = null,
     styleState = null,
     onStyleChange,
@@ -122,6 +126,7 @@
   let toolbarToggleKey = $derived(resolveDrawToolbarToggleLabel(shortcutsMap, platformState));
   let ringVisible = $state(false);
   let pressing = $state(false);
+  let pendingDeferredRightClick = false;
 
   // 도구 막대 · 색·굵기 패널 상태(R2-DRAW-TB · R2-ANN-5)
   let toolbarHidden = $state(false);
@@ -511,6 +516,13 @@
       }
     }
     ev.preventDefault();
+    if (ev.button === 2 && zoomLinked && deferRightClickUp && !engine.gesture) {
+      pendingDeferredRightClick = true;
+      ringVisible = true;
+      moveRing(ev);
+      schedule();
+      return;
+    }
     pressing = ev.button === 0;
     emit(engine.pointerDown(sampleOf(ev)));
     if (engine.gesture?.kind === 'draw') meter.mark(ev.timeStamp, 'down');
@@ -543,6 +555,20 @@
   function handlePointerUp(ev) {
     pressing = false;
     resetToolbarIdle();
+    if (pendingDeferredRightClick && ev.button === 2) {
+      pendingDeferredRightClick = false;
+      try {
+        rootEl?.releasePointerCapture(ev.pointerId);
+      } catch {
+        // 캡처가 이미 풀림
+      }
+      if (!isUiTarget(ev.target) && ev.target !== taEl) {
+        emit(engine.rightClick());
+        engine.notify();
+      }
+      schedule();
+      return;
+    }
     if (isUiTarget(ev.target) && !engine.gesture) return;
     if (ev.target === taEl && !engine.gesture) return;
     emit(engine.pointerUp(sampleOf(ev)));
@@ -556,6 +582,7 @@
 
   function handlePointerCancel() {
     pressing = false;
+    pendingDeferredRightClick = false;
     engine.pointerCancel();
     resetToolbarIdle();
     schedule();
@@ -653,6 +680,7 @@
   /** @param {KeyboardEvent} ev */
   function handleKeyDown(ev) {
     if (!keyboard) return;
+    if ((ev.isComposing || ev.keyCode === 229) && (ev.code === 'Escape' || ev.key === 'Escape')) return;
     if (toolbar && !ev.isComposing) {
       const esc = ev.code === 'Escape' || ev.key === 'Escape';
       if (eyedropperActive && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
@@ -947,14 +975,20 @@
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       flushPenMetrics();
+      glBg?.destroy();
+      glBg = null;
+      glActive = false;
       for (const layer of layers) {
         if (!layer) continue;
         layer.width = 0;
         layer.height = 0;
       }
-      glBg?.destroy();
-      glBg = null;
-      glActive = false;
+      if (eye1xCanvas) {
+        eye1xCanvas.width = 0;
+        eye1xCanvas.height = 0;
+        eye1xCanvas = null;
+        eye1xCtx = null;
+      }
       drawn.image = null;
       bgCtx = bakedCtx = activeCtx = null;
     };
@@ -1153,6 +1187,7 @@
         sizeUnit={panelSpec.unit}
         background={bgState}
         mode={engine.doc.mode}
+        {zoomLinked}
         {canUndo}
         {canRedo}
         {hasItems}

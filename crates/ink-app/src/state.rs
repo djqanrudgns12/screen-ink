@@ -334,6 +334,9 @@ pub struct IslandEvent {
     /// 보이는 시간(ms) — 없으면 종류별 기본값(UI `islandQueue`). 권한 안내처럼 설정 앱을 다녀올 동안 남겨 둘 때
     #[serde(rename = "durationMs", skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u32>,
+    /// 모드 섬을 고정 배치할 모니터 id(멀티 모니터에서 커서 이동으로 섬이 점프하지 않게)
+    #[serde(rename = "monitorId", skip_serializing_if = "Option::is_none")]
+    pub monitor_id: Option<u32>,
 }
 
 impl IslandEvent {
@@ -360,7 +363,14 @@ impl IslandEvent {
             countdown: None,
             mic_off: false,
             duration_ms: None,
+            monitor_id: None,
         }
+    }
+
+    /// 섬이 놓일 모니터 id를 고정한다.
+    pub fn monitor(mut self, id: u32) -> Self {
+        self.monitor_id = Some(id);
+        self
     }
 
     /// 보이는 시간(ms)을 정한다.
@@ -457,6 +467,12 @@ pub struct DrawSession {
     pub kept_compatible: KeptCompat,
     /// 단축키 순간 커서(물리 px, 가상 화면) — 첫 이동 전 펜 고리 자리
     pub cursor: ink_domain::geometry::PhysPoint,
+    /// `Alt+2` 실시간 확대에서 진입해 우클릭으로 확대 이동 복귀가 가능한 연동 세션인지
+    #[serde(default)]
+    pub zoom_linked: bool,
+    /// macOS 손쉬운 사용 권한 미허용 시 우클릭 `pointerup`에서 확대 복귀를 보낼지
+    #[serde(default)]
+    pub defer_right_click_up: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

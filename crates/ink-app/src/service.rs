@@ -1211,9 +1211,10 @@ impl InkService {
 
     /// 트레이 메뉴·명령에서 시작(단축키가 꺼져 있어도). 이미 캡처 중이면 새로 시작.
     pub fn start_capture(&mut self, kind: CaptureKind) {
-        // 확대 중이면 돋보기가 화면에서 사라진 뒤에 찍는다(확대 화면이 찍히지 않게)
+        // 확대·판서 중이면 정리한 뒤 찍는다(확대 화면이 찍히거나 판서 오버레이가 남지 않게)
         self.end_zoom_settled();
         self.end_capture_quiet();
+        self.end_draw_for_switch();
         self.begin_capture(kind, Instant::now());
     }
 

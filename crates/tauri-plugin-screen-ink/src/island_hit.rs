@@ -283,12 +283,14 @@ mod tests {
                 board: false,
                 monitor_id: 0,
                 started_ms: 2,
+                zoom_linked: false,
             },
             Mode::Draw {
                 session: 3,
                 board: true,
                 monitor_id: 0,
                 started_ms: 3,
+                zoom_linked: false,
             },
             Mode::LiveZoom {
                 session: 4,

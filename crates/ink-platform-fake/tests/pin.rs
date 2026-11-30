@@ -240,7 +240,7 @@ fn 모드_매트릭스_capture_draw_무시_및_live_zoom_보류_전환_안정성
     s.on_hotkey("draw");
     assert_eq!(s.on_hotkey("pin"), HotkeyOutcome::Ignored);
     assert_eq!(s.on_hotkey("pinToggle"), HotkeyOutcome::Ignored);
-    s.draw_finish(DrawFinish { session: 2, keep: false, kept: None });
+    s.draw_finish(DrawFinish { session: 2, keep: false, kept: None, ..Default::default() });
 
     // LiveZoom 중 pin 생성 및 pinToggle 복원은 보류됨 (LiveZoom -> Draw 전환 시에도 깜박 노출 0)
     s.on_hotkey("zoom");
@@ -259,7 +259,7 @@ fn 모드_매트릭스_capture_draw_무시_및_live_zoom_보류_전환_안정성
         Mode::Draw { session, .. } => session,
         _ => panic!(),
     };
-    s.draw_finish(DrawFinish { session: draw_session, keep: false, kept: None });
+    s.draw_finish(DrawFinish { session: draw_session, keep: false, kept: None, ..Default::default() });
     assert_eq!(s.mode(), Mode::Idle);
     assert_eq!(w.pins.0.lock().unwrap().visible.get(&1), Some(&true), "Idle 복귀 시 보류 핀 일괄 표시");
 }

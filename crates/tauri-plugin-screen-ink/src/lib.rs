@@ -365,7 +365,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 let mode_active = self.mode_island_active.load(Ordering::SeqCst);
                 let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
                 let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
-                let placement = cursor_island_placement(&self.app, event.avoid_rect);
+                let placement = monitor_island_placement(&self.app, event.monitor_id, event.avoid_rect);
                 if let Some((_, dock)) = placement {
                     set_island_dock(&self.app, dock);
                 }
@@ -837,6 +837,27 @@ fn island_body_top_y(monitor: &ink_domain::geometry::Monitor, window: PhysRect) 
 /// 모드 섬이나 활성 모드 위 일시 알림은 UI가 닫을 때까지 창을 유지하므로 8초 안전 숨김을 걸지 않는다.
 fn should_schedule_island_fallback(kind: IslandKind, mode_active: bool) -> bool {
     kind != IslandKind::Mode && kind != IslandKind::End && !mode_active
+}
+
+/// 지정된 모니터 id에 섬을 핀 고정한다(LiveZoom ↔ ZoomDraw 멀티 모니터 점프 방지).
+/// `monitor_id`가 없거나 해당 모니터를 찾지 못하면 커서 모니터로 폴백한다.
+fn monitor_island_placement<R: Runtime>(app: &AppHandle<R>, monitor_id: Option<u32>, avoid: Option<PhysRect>) -> Option<(PhysRect, IslandDock)> {
+    if let Some(id) = monitor_id {
+        #[cfg(windows)]
+        {
+            if let Some(m) = ink_platform_windows::screen::monitor_layout().monitors.iter().find(|m| m.id == id) {
+                return Some(island_placement(m, avoid));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let space = ink_platform_macos::space();
+            if let Some(m) = space.layout().monitors.iter().find(|m| m.id == id) {
+                return Some(island_placement(m, avoid));
+            }
+        }
+    }
+    cursor_island_placement(app, avoid)
 }
 
 /// 새 섬의 기본 모니터는 커서가 있는 화면이다. 캡처 중에는 고르기 알림이 주는 모니터를 쓴다.

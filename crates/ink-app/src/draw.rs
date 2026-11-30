@@ -65,16 +65,30 @@ pub struct KeptInk {
     pub document: Value,
 }
 
+/// `drawFinish` 종료 목적.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DrawFinishAction {
+    #[default]
+    Exit,
+    ReturnToZoom,
+}
+
 /// `drawFinish` 내용(A §2.5).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawFinish {
     pub session: u64,
+    #[serde(default)]
+    pub action: DrawFinishAction,
     /// 보관할지(설정 `draw.keep`이 꺼져 있으면 무시)
     #[serde(default)]
     pub keep: bool,
     #[serde(default)]
     pub kept: Option<KeptPayload>,
+    /// `ReturnToZoom` 시 현재 `DrawCanvas` 뷰 변환(판서 중 휠 확대·팬 승계용)
+    #[serde(default)]
+    pub view: Option<DrawViewTransform>,
 }
 
 /// UI가 넘기는 보관 내용 — `{document}`만 쓴다(KeptInk 모양 전체를 보내도 나머지는 세션 값으로 바뀐다).
@@ -446,16 +460,36 @@ impl Look {
 }
 
 /// 판서 모드 섬(04 S12·S14): 판서 = `[●] 그리기 · 펜 4px ×1.75`, 칠판 = `칠판 · 흰색 1 / 1`.
+#[cfg(test)]
 pub(crate) fn draw_island_event(board: bool, look: &Look, kept_hint: Option<&str>, lang: Lang) -> IslandEvent {
+    draw_island_event_with(board, look, kept_hint, false, None, lang)
+}
+
+pub(crate) fn draw_island_event_with(
+    board: bool,
+    look: &Look,
+    kept_hint: Option<&str>,
+    zoom_linked: bool,
+    monitor_id: Option<u32>,
+    lang: Lang,
+) -> IslandEvent {
     let on_board = board || look.background != "frame";
     let mut ev = if on_board {
         let bg = tr(lang, if look.background == "black" { "island.draw.board.black" } else { "island.draw.board.white" });
         let h_bg = tr(lang, "island.draw.hint.bg");
         let h_keep = tr(lang, "island.draw.hint.keep");
         let h_keys = tr(lang, "island.hint.shortcuts");
-        let mut ev = IslandEvent::new(IslandKind::Mode, trf(lang, "island.draw.boardTitle", &[("bg", &bg)]))
-            .variant("board")
-            .hints(&[("W·K", &h_bg), ("Esc", &h_keep), ("?", &h_keys)]);
+        let mut ev = if zoom_linked {
+            let h_right = tr(lang, "island.hint.key.rightClick");
+            let h_return = tr(lang, "island.draw.hint.returnZoom");
+            IslandEvent::new(IslandKind::Mode, trf(lang, "island.draw.boardTitle", &[("bg", &bg)]))
+                .variant("board")
+                .hints(&[(&h_right, &h_return), ("W·K", &h_bg), ("Esc", &h_keep)])
+        } else {
+            IslandEvent::new(IslandKind::Mode, trf(lang, "island.draw.boardTitle", &[("bg", &bg)]))
+                .variant("board")
+                .hints(&[("W·K", &h_bg), ("Esc", &h_keep), ("?", &h_keys)])
+        };
         ev.value = Some(format!("{} / {}", look.page + 1, look.pages));
         // 칠판에서도 지금 펜 색 점(검은 칠판의 K는 화면이 흰색으로 바꿔 그림)
         ev.pen_color = Some(look.color.clone());
@@ -466,9 +500,18 @@ pub(crate) fn draw_island_event(board: bool, look: &Look, kept_hint: Option<&str
         let h_zoom = tr(lang, "island.zoom.hint.scale");
         let h_keep = tr(lang, "island.draw.hint.keep");
         let h_keys = tr(lang, "island.hint.shortcuts");
-        let mut ev = IslandEvent::new(IslandKind::Mode, trf(lang, "island.draw.title", &[("tool", &tool)]))
-            .variant("draw")
-            .hints(&[(&h_wheel, &h_zoom), ("Esc", &h_keep), ("?", &h_keys)]);
+        let mut ev = if zoom_linked {
+            let h_right = tr(lang, "island.hint.key.rightClick");
+            let h_return = tr(lang, "island.draw.hint.returnZoom");
+            let h_exit = tr(lang, "island.zoom.hint.exit");
+            IslandEvent::new(IslandKind::Mode, trf(lang, "island.draw.title", &[("tool", &tool)]))
+                .variant("draw")
+                .hints(&[(&h_right, &h_return), (&h_wheel, &h_zoom), ("Esc", &h_exit)])
+        } else {
+            IslandEvent::new(IslandKind::Mode, trf(lang, "island.draw.title", &[("tool", &tool)]))
+                .variant("draw")
+                .hints(&[(&h_wheel, &h_zoom), ("Esc", &h_keep), ("?", &h_keys)])
+        };
         ev.pen_color = Some(look.color.clone());
         ev.pen_width = Some(format!("{}px", look.width.round() as i64));
         if look.zoom > 1.0 + 1e-9 {
@@ -476,13 +519,16 @@ pub(crate) fn draw_island_event(board: bool, look: &Look, kept_hint: Option<&str
         }
         ev
     };
-    ev.mode = Some(if board { "board" } else { "draw" }.into());
+    ev.mode = Some(if zoom_linked { "zoom-draw" } else if board { "board" } else { "draw" }.into());
+    ev.monitor_id = monitor_id;
     ev.idle_dim = look.idle_dim;
     ev.avoid = look.avoid;
     if let Some(h) = kept_hint {
         ev.detail = Some(h.into());
     } else if !on_board {
-        let detail_key = if look.tool == "pan" {
+        let detail_key = if zoom_linked {
+            "island.draw.detailZoomLinked"
+        } else if look.tool == "pan" {
             "island.draw.detailPan"
         } else if look.zoom > 1.0 + 1e-9 {
             "island.draw.detailZoomed"
@@ -490,6 +536,8 @@ pub(crate) fn draw_island_event(board: bool, look: &Look, kept_hint: Option<&str
             "island.draw.detail"
         };
         ev.detail = Some(tr(lang, detail_key));
+    } else if zoom_linked {
+        ev.detail = Some(tr(lang, "island.draw.detailZoomLinked"));
     }
     // 멈춤 도형 제안(제안형): 그동안 섬 글이 제안이 되고 [바꾸기] = 엔진 acceptSuggestion(Enter와 같음)
     if let Some(s) = &look.suggestion {
@@ -530,11 +578,13 @@ pub(crate) struct DrawStart {
     pub frame: Option<Frame>,
     pub view: DrawViewTransform,
     pub source: DrawSource,
+    /// `Alt+2` 실시간 확대 연동 세션 여부
+    pub zoom_linked: bool,
 }
 
 impl Default for DrawStart {
     fn default() -> Self {
-        DrawStart { monitor_id: None, frame: None, view: DrawViewTransform::default(), source: DrawSource::Key }
+        DrawStart { monitor_id: None, frame: None, view: DrawViewTransform::default(), source: DrawSource::Key, zoom_linked: false }
     }
 }
 
@@ -606,9 +656,13 @@ impl InkService {
             self.capture_to_draw_at(pressed);
             return Some(HotkeyOutcome::Draw);
         }
-        // 판서 중 실시간 확대 키 = 판서를 끝내고(보관은 늦은 끝으로) 확대로 — 확대 판정은 쉬는 상태에서 다시
+        // 판서 중 실시간 확대 키: 확대 연동 세션(ZoomDraw)이면 확대+판서 전체 종료, 일반 판서면 끝내고 확대로 전환
         if drawing && slot == ink_domain::zoom::ZOOM_SLOT {
-            self.end_draw(EndWhy::Switch);
+            let zoom_linked = matches!(self.mode, Mode::Draw { zoom_linked: true, .. });
+            self.end_draw(EndWhy::Hotkey);
+            if zoom_linked {
+                return Some(HotkeyOutcome::Draw);
+            }
             return Some(self.zoom_hotkey(slot, pressed).unwrap_or(HotkeyOutcome::Ignored));
         }
         let now = self.epoch.elapsed().as_millis() as u64;
@@ -709,7 +763,13 @@ impl InkService {
         self.begin_draw_with(
             DrawKind::Draw,
             pressed,
-            DrawStart { monitor_id: Some(mon.id), frame: fresh, view: DrawViewTransform { s, tx, ty }, source: DrawSource::Capture { reused } },
+            DrawStart {
+                monitor_id: Some(mon.id),
+                frame: fresh,
+                view: DrawViewTransform { s, tx, ty },
+                source: DrawSource::Capture { reused },
+                zoom_linked: false,
+            },
         );
     }
 
@@ -731,6 +791,12 @@ impl InkService {
     /// 모니터 한 장 캡처(칠판은 건너뜀, 넘겨받은 프레임이 있으면 그대로) → 그 모니터 오버레이 창 → 세션 알림 → 모드 → 섬.
     pub(crate) fn begin_draw_with(&mut self, kind: DrawKind, pressed: Instant, start: DrawStart) {
         if self.ports.probe.secure_desktop() {
+            if start.zoom_linked {
+                self.end_suspended_zoom(false);
+                self.mode = self.rest_mode();
+                self.island(IslandEvent::new(IslandKind::End, ""));
+                self.emit_state();
+            }
             if !self.secure_notified {
                 self.secure_notified = true;
                 self.island(IslandEvent::new(IslandKind::Off, self.t("island.security")).variant("security"));
@@ -744,7 +810,7 @@ impl InkService {
         self.prepare_overlays();
         let layout = self.prepared.clone().unwrap_or_default();
         let cursor = self.ports.monitors.cursor();
-        let DrawStart { monitor_id, mut frame, mut view, mut source } = start;
+        let DrawStart { monitor_id, mut frame, mut view, mut source, zoom_linked } = start;
         let wanted = monitor_id.and_then(|id| layout.monitors.iter().find(|m| m.id == id)).cloned();
         if let (Some(id), None) = (monitor_id, wanted.as_ref()) {
             log::warn!("draw: monitor {id} is gone — cursor monitor at 1x");
@@ -753,6 +819,12 @@ impl InkService {
         }
         let Some(mon) = wanted.or_else(|| layout.nearest(cursor).cloned()) else {
             log::warn!("draw: no monitor in layout");
+            if zoom_linked {
+                self.end_suspended_zoom(false);
+                self.mode = self.rest_mode();
+                self.island(IslandEvent::new(IslandKind::End, ""));
+                self.emit_state();
+            }
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
             return;
         };
@@ -772,6 +844,12 @@ impl InkService {
             *reused = reuse.is_some();
             if !*reused {
                 let t = Instant::now();
+                if zoom_linked && self.zoom.suspended.as_ref().is_some_and(|s| s.backdrop_visible) {
+                    if let Some(s) = self.zoom.suspended.as_mut() {
+                        s.backdrop_visible = false;
+                    }
+                    self.zoom.magnifier.hide_paused();
+                }
                 self.zoom.magnifier.wait_hidden();
                 *hide_ms += ms(t.elapsed());
             }
@@ -793,17 +871,35 @@ impl InkService {
                     Some(f) => Some(f),
                     None => {
                         log::warn!("draw capture: no frame for the cursor monitor");
+                        if zoom_linked {
+                            self.end_suspended_zoom(false);
+                            self.mode = self.rest_mode();
+                            self.island(IslandEvent::new(IslandKind::End, ""));
+                            self.emit_state();
+                        }
                         self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                         return;
                     }
                 },
                 Err(e) if e.starts_with(NO_SCREEN_PERMISSION) => {
                     log::warn!("draw capture failed: {e}");
+                    if zoom_linked {
+                        self.end_suspended_zoom(false);
+                        self.mode = self.rest_mode();
+                        self.island(IslandEvent::new(IslandKind::End, ""));
+                        self.emit_state();
+                    }
                     self.island(self.no_screen_permission_island());
                     return;
                 }
                 Err(e) => {
                     log::warn!("draw capture failed: {e}");
+                    if zoom_linked {
+                        self.end_suspended_zoom(false);
+                        self.mode = self.rest_mode();
+                        self.island(IslandEvent::new(IslandKind::End, ""));
+                        self.emit_state();
+                    }
                     self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
                     return;
                 }
@@ -817,6 +913,7 @@ impl InkService {
         let kept_compatible = kept_compat(self.draw.kept.as_ref(), &monitor);
         // 칠판은 늘 1×(이어받기는 정지 화면 판서만)
         let initial_view = if board { DrawViewTransform::default() } else { view };
+        let defer_right_click_up = zoom_linked && !self.zoom.magnifier.supports_click_draw();
         let mut ds = DrawSession {
             session,
             board,
@@ -827,6 +924,8 @@ impl InkService {
             has_kept: self.draw.kept.is_some(),
             kept_compatible,
             cursor,
+            zoom_linked,
+            defer_right_click_up,
         };
 
         let t = Instant::now();
@@ -835,9 +934,18 @@ impl InkService {
             Err(e) => {
                 log::warn!("draw overlay show failed: {e}");
                 self.ports.overlay.hide(session);
+                if zoom_linked {
+                    self.end_suspended_zoom(false);
+                    self.mode = self.rest_mode();
+                    self.island(IslandEvent::new(IslandKind::End, ""));
+                    self.emit_state();
+                }
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.draw.openError")));
                 return;
             }
+        }
+        if zoom_linked {
+            self.zoom.magnifier.mark_draw_visible();
         }
         let show_ms = ms(t.elapsed());
 
@@ -846,7 +954,7 @@ impl InkService {
         self.draw.look = Look::from_settings(&self.settings, board);
         // 섬의 배율도 처음부터 이어받은 값(UI는 첫 모양을 다시 보내지 않는다)
         self.draw.look.zoom = initial_view.s.clamp(ink_domain::zoom::DRAW_MIN_ZOOM, ink_domain::zoom::DRAW_MAX_ZOOM);
-        self.mode = Mode::Draw { session, board, monitor_id: ds.monitor.id, started_ms: self.epoch.elapsed().as_millis() as u64 };
+        self.mode = Mode::Draw { session, board, monitor_id: ds.monitor.id, started_ms: self.epoch.elapsed().as_millis() as u64, zoom_linked };
         // 세션 먼저, 상태 나중 — 오버레이가 세션을 쥔 채 판서 화면으로 바뀐다
         self.ports.notifier.draw(&ds);
         self.draw.session = Some(ds);
@@ -854,9 +962,13 @@ impl InkService {
         self.emit_draw_island();
     }
 
-    /// UI가 배경을 그렸다 → 진입 계측(M4) 한 줄. 진입 시간(ms)을 돌려준다.
+    /// UI가 배경을 그렸다 → 진입 계측(M4) 한 줄 + `ZoomDraw` 동결 배경 숨김. 진입 시간(ms)을 돌려준다.
     pub fn draw_ready(&mut self, session: u64, paint_ms: Option<f64>) -> Option<f64> {
         self.active_draw(session)?;
+        if let Some(s) = self.zoom.suspended.as_mut().filter(|s| s.backdrop_visible) {
+            s.backdrop_visible = false;
+            self.zoom.magnifier.hide_paused();
+        }
         let (total, line) = self.entry_measure(paint_ms)?;
         self.draw.entry = None;
         log::info!("{line}");
@@ -878,9 +990,12 @@ impl InkService {
     // ───────────── 끝 · 보관 ─────────────
 
     /// 오버레이를 숨기고 쉬는 상태로. 끝난 세션을 돌려준다.
-    fn close_draw(&mut self) -> Option<DrawSession> {
-        let Mode::Draw { session, .. } = self.mode else { return None };
+    pub(crate) fn close_draw_with(&mut self, settle_suspended: bool) -> Option<DrawSession> {
+        let Mode::Draw { session, zoom_linked, .. } = self.mode else { return None };
         self.ports.overlay.hide(session);
+        if zoom_linked || self.zoom.suspended.is_some() {
+            self.end_suspended_zoom(settle_suspended);
+        }
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
         self.mode = self.rest_mode();
         self.draw.entry = None;
@@ -892,7 +1007,7 @@ impl InkService {
 
     /// Rust가 먼저 끝냄(같은 키·다른 모드·잠금·화면 변경). 문서는 웹뷰에 있어 늦은 `drawFinish`를 기다린다.
     fn end_draw(&mut self, why: EndWhy) {
-        let Some(ds) = self.close_draw() else { return };
+        let Some(ds) = self.close_draw_with(why == EndWhy::Switch) else { return };
         self.draw.ended = Some(Ended { session: ds, quiet: why != EndWhy::Hotkey });
         if why == EndWhy::Display {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
@@ -902,11 +1017,20 @@ impl InkService {
         }
     }
 
-    /// 판서 끝(Esc·우클릭 1×) 또는 Rust가 먼저 끝낸 세션의 늦은 끝. `keep && 항목 ≥ 1 && draw.keep`이면 보관.
+    /// 판서 끝(Esc·우클릭 1×) · `ZoomDraw` 우클릭 복귀(`ReturnToZoom`) 또는 Rust가 먼저 끝낸 세션의 늦은 끝.
+    /// `Exit`에서 `keep && 항목 ≥ 1 && draw.keep`이면 보관. `ReturnToZoom`은 보관하지 않는다.
     pub fn draw_finish(&mut self, f: DrawFinish) {
+        if f.action == DrawFinishAction::ReturnToZoom {
+            if let Some(ds) = self.active_draw(f.session) {
+                if ds.zoom_linked {
+                    self.resume_zoom_from_draw(f.session, f.view);
+                }
+            }
+            return;
+        }
         if let Some(ds) = self.active_draw(f.session).cloned() {
             let kept = self.keep_ink(&ds, f.keep, f.kept);
-            self.close_draw();
+            self.close_draw_with(false);
             self.flush_deferred_pins();
             if kept {
                 self.island(self.kept_island());
@@ -1153,7 +1277,7 @@ impl InkService {
     pub(crate) fn emit_draw_island(&self) {
         let Some(ds) = self.draw.session.as_ref() else { return };
         let hint = self.kept_hint();
-        self.island(draw_island_event(ds.board, &self.draw.look, hint.as_deref(), self.lang()));
+        self.island(draw_island_event_with(ds.board, &self.draw.look, hint.as_deref(), ds.zoom_linked, Some(ds.monitor.id), self.lang()));
     }
 
     /// 판서 섬 한 줄 갱신(색·도구·굵기·배율·쪽) + 안내 한 줄.
@@ -1338,6 +1462,8 @@ mod tests {
             has_kept: true,
             kept_compatible: KeptCompat::DifferentMonitor,
             cursor: ink_domain::geometry::PhysPoint { x: 5, y: 6 },
+            zoom_linked: false,
+            defer_right_click_up: false,
         };
         let v = serde_json::to_value(&ds).unwrap();
         assert_eq!(v["layoutFingerprint"], "0,0,1920,1080@100");

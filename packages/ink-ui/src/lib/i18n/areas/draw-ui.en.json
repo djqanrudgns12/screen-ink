@@ -1,6 +1,7 @@
 {
   "draw.action.clear": "Clear all",
   "draw.action.close": "Close",
+  "draw.action.closeZoomDraw": "Close zoom & draw",
   "draw.action.redo": "Redo",
   "draw.action.style": "Color & size",
   "draw.action.toBlackboard": "Blackboard",

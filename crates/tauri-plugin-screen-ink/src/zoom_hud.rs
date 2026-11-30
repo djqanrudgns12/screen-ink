@@ -96,7 +96,7 @@ pub fn magnifier<R: Runtime>(app: &AppHandle<R>) -> Box<dyn ink_app::Magnifier> 
 mod win {
     use super::LABEL;
     use crate::{Ink, ISLAND, POPOVER};
-    use ink_app::{Frame, Magnifier, MagnifierFrame, ZoomInput};
+    use ink_app::{Frame, Magnifier, MagnifierFrame, PauseOutcome, ZoomInput};
     use ink_domain::geometry::PhysRect;
     use ink_domain::zoom::FollowMode;
     use ink_platform_windows::events::set_window_shown;
@@ -270,6 +270,49 @@ mod win {
         fn original_frame(&self) -> Option<Frame> {
             self.inner.original_frame()
         }
+
+        fn pause(&mut self) -> Result<PauseOutcome, String> {
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            self.hide_hud();
+            let out = self.inner.pause()?;
+            if out == PauseOutcome::FrozenBackdrop {
+                let app = self.app.clone();
+                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().hide_paused_zoom_if_stale();
+                        }
+                    });
+                });
+            }
+            Ok(out)
+        }
+
+        fn hide_paused(&mut self) {
+            self.inner.hide_paused();
+        }
+
+        fn resume_frame(&mut self, frame: MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
+            self.inner.resume_frame(frame, overlay_hint)
+        }
+
+        fn finish_resume(&mut self, frame: MagnifierFrame) {
+            self.inner.finish_resume(frame);
+            if let Some(m) = self.last_monitor {
+                self.show_hud(m);
+            }
+            self.spawn_ticks();
+        }
+
+        fn mark_draw_visible(&mut self) {
+            self.inner.mark_draw_visible();
+        }
+
+        fn supports_click_draw(&self) -> bool {
+            self.inner.supports_click_draw()
+        }
     }
 }
 
@@ -279,7 +322,7 @@ mod win {
 mod mac {
     use super::LABEL;
     use crate::Ink;
-    use ink_app::{Frame, Magnifier, MagnifierFrame};
+    use ink_app::{Frame, Magnifier, MagnifierFrame, PauseOutcome};
     use ink_domain::geometry::PhysRect;
     use ink_domain::zoom::FollowMode;
     use ink_platform_macos::magnifier::MacMagnifier;
@@ -296,6 +339,7 @@ mod mac {
         inner: MacMagnifier,
         /// 틱 세대 — 바뀌면 이전 틱 스레드는 스스로 끝난다
         gen: Arc<AtomicU64>,
+        last_monitor: Option<PhysRect>,
     }
 
     impl<R: Runtime> HudMagnifier<R> {
@@ -310,7 +354,7 @@ mod mac {
                     }
                 });
             });
-            HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)) }
+            HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
         }
 
         fn spawn_ticks(&self) {
@@ -375,6 +419,7 @@ mod mac {
     impl<R: Runtime> Magnifier for HudMagnifier<R> {
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
             self.inner.start(monitor, source, scale)?;
+            self.last_monitor = Some(monitor);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -382,6 +427,7 @@ mod mac {
 
         fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.start_frame(monitor, frame)?;
+            self.last_monitor = Some(monitor);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -402,6 +448,7 @@ mod mac {
         fn stop(&mut self) {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.inner.stop();
+            self.last_monitor = None;
             self.hide_hud();
         }
 
@@ -411,6 +458,49 @@ mod mac {
 
         fn original_frame(&self) -> Option<Frame> {
             self.inner.original_frame()
+        }
+
+        fn pause(&mut self) -> Result<PauseOutcome, String> {
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            self.hide_hud();
+            let out = self.inner.pause()?;
+            if out == PauseOutcome::FrozenBackdrop {
+                let app = self.app.clone();
+                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().hide_paused_zoom_if_stale();
+                        }
+                    });
+                });
+            }
+            Ok(out)
+        }
+
+        fn hide_paused(&mut self) {
+            self.inner.hide_paused();
+        }
+
+        fn resume_frame(&mut self, frame: MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
+            self.inner.resume_frame(frame, overlay_hint)
+        }
+
+        fn finish_resume(&mut self, frame: MagnifierFrame) {
+            self.inner.finish_resume(frame);
+            if let Some(m) = self.last_monitor {
+                self.show_hud(m);
+            }
+            self.spawn_ticks();
+        }
+
+        fn mark_draw_visible(&mut self) {
+            self.inner.mark_draw_visible();
+        }
+
+        fn supports_click_draw(&self) -> bool {
+            self.inner.supports_click_draw()
         }
     }
 }

@@ -471,6 +471,31 @@ pub fn to_draw_transform(view: &LiveZoomView, monitor_scale: f64) -> (f64, f64, 
     (s, -(vp.ox / ms) * s, -(vp.oy / ms) * s)
 }
 
+/// 판서 변환 `(s, tx, ty)`(문서 논리 px 기준)를 실시간 확대 연속 뷰포트 `ViewportF`(모니터 내부 물리 px)로 역변환한다.
+pub fn from_draw_transform(monitor_bounds: PhysRect, monitor_scale: f64, s: f64, tx: f64, ty: f64) -> ViewportF {
+    let ms = if monitor_scale.is_finite() && monitor_scale > 0.0 { monitor_scale } else { 1.0 };
+    let scale = clamp_scale(s);
+    let raw_ox = if tx.is_finite() { (-tx / scale) * ms } else { 0.0 };
+    let raw_oy = if ty.is_finite() { (-ty / scale) * ms } else { 0.0 };
+    let (ox, oy) = clamp_origin(raw_ox, raw_oy, monitor_bounds, scale);
+    ViewportF {
+        ox: if ox == 0.0 { 0.0 } else { ox },
+        oy: if oy == 0.0 { 0.0 } else { oy },
+        scale,
+    }
+}
+
+/// `ZoomDraw` 종료 시 전달된 최종 판서 뷰를 `LiveZoomView`에 반영하고
+/// `Following` + 120 ms 재연결 블렌드로 복귀 준비한다(고정 중·판서 중 변경된 배율·팬 위치 그대로 승계).
+pub fn apply_draw_transform_and_resume(view: &mut LiveZoomView, monitor_scale: f64, s: f64, tx: f64, ty: f64) {
+    let vp = from_draw_transform(view.monitor_bounds, monitor_scale, s, tx, ty);
+    view.viewport = vp;
+    view.target = vp.scale;
+    view.sync_from_viewport();
+    view.pan_state = PanState::Following;
+    view.reengage_remaining_sec = REENGAGE_BLEND_SEC;
+}
+
 /// 판서 엔진 `clampAxis`와 같은 가두기: 내용이 화면보다 크면 `[화면 − 내용, 0]`, 작으면 `[0, 남는 폭]`.
 fn clamp_axis(t: f64, view_len: f64, content_len: f64) -> f64 {
     let free = view_len - content_len;
@@ -988,6 +1013,39 @@ mod tests {
         let across = fit_rect_view(FHD, 1.0, PhysRect::new(1720, 440, 400, 200));
         let only = fit_rect_view(FHD, 1.0, PhysRect::new(1720, 440, 200, 200));
         assert_eq!(across, only);
+    }
+
+    #[test]
+    fn 판서변환_왕복_역변환은_다양한_배율_분수dpi_음수좌표에서_오차0에_수렴한다() {
+        for bounds in [
+            FHD,
+            PhysRect::new(1920, 0, 2880, 1800),
+            PhysRect::new(-1920, -320, 1920, 1080),
+            PhysRect::new(-3840, 0, 3840, 2160),
+        ] {
+            for ms in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+                for s in [1.0, 1.2, 1.7, 2.5, 4.0, 8.0] {
+                    let v = LiveZoomView::start(0, bounds, s, p(bounds.x + bounds.w / 3, bounds.y + bounds.h / 4), FollowMode::Pointer);
+                    let (ds, tx, ty) = to_draw_transform(&v, ms);
+                    let back = from_draw_transform(bounds, ms, ds, tx, ty);
+                    assert!((back.scale - v.viewport.scale).abs() < 1e-12, "{bounds:?} {ms} {s}: scale");
+                    assert!((back.ox - v.viewport.ox).abs() < 1e-9, "{bounds:?} {ms} {s}: ox {} vs {}", back.ox, v.viewport.ox);
+                    assert!((back.oy - v.viewport.oy).abs() < 1e-9, "{bounds:?} {ms} {s}: oy {} vs {}", back.oy, v.viewport.oy);
+                }
+            }
+        }
+        // 1.0× 정규화(-0.0 방지) 및 범위 밖/NaN 클램프 + Following/120ms 블렌드 복귀
+        let mut v = LiveZoomView::start(0, FHD, 2.5, p(500, 400), FollowMode::Pointer);
+        lock_view(&mut v);
+        let id = from_draw_transform(FHD, 1.5, 1.0, 120.0, 80.0);
+        assert_eq!(id, ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 });
+        assert!(id.ox.is_sign_positive() && id.oy.is_sign_positive());
+        let nan_safe = from_draw_transform(FHD, f64::NAN, f64::INFINITY, f64::NAN, -1e9);
+        assert_eq!(nan_safe.scale, LIVE_ZOOM_START);
+        apply_draw_transform_and_resume(&mut v, 1.0, 4.0, -1440.0, -810.0);
+        assert_eq!((v.scale, v.target, v.pan_state), (4.0, 4.0, PanState::Following));
+        assert!((v.reengage_remaining_sec - REENGAGE_BLEND_SEC).abs() < 1e-12);
+        assert!((v.viewport.ox - 360.0).abs() < 1e-9 && (v.viewport.oy - 202.5).abs() < 1e-9);
     }
 
     #[test]

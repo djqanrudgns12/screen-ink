@@ -127,18 +127,32 @@ struct Panel {
     current: Option<CFTypeRef>,
 }
 
+/// `work` 영역(Dock/메뉴바 자동 숨김 등) 변동을 무시하고 동일 물리 디스플레이·해상도·배율인지 판정한다(`3-DRAW-MAC`).
+pub fn placed_same_display(a: &Placed, b: &Placed) -> bool {
+    a.display == b.display && a.phys == b.phys && (a.scale - b.scale).abs() < 1e-6
+}
+
 impl Panel {
     /// 층의 확대 사각형과 커서 층을 합성하기 전의 BGRA 버퍼를 판서에 넘긴다.
     fn original_frame(&self, screen: &Placed) -> Option<Frame> {
-        let pb = self.current?;
+        let Some(pb) = self.current else {
+            log::debug!("mac zoom original_frame miss: reason=no_pb");
+            return None;
+        };
         // SAFETY: 패널이 붙잡은 완전한 표본이다. 메인 스레드에서 빌린 동안 교체될 수 없다.
         unsafe {
             let (w, h) = (CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb));
-            if w != screen.phys.w as usize || h != screen.phys.h as usize || CVPixelBufferGetPixelFormatType(pb) != u32::from_be_bytes(*b"BGRA") {
+            if w != screen.phys.w as usize || h != screen.phys.h as usize {
+                log::debug!("mac zoom original_frame miss: reason=size_mismatch got={}x{} expected={}x{}", w, h, screen.phys.w, screen.phys.h);
+                return None;
+            }
+            if CVPixelBufferGetPixelFormatType(pb) != u32::from_be_bytes(*b"BGRA") {
+                log::debug!("mac zoom original_frame miss: reason=format_mismatch");
                 return None;
             }
             const READ_ONLY: u64 = 1;
             if CVPixelBufferLockBaseAddress(pb, READ_ONLY) != 0 {
+                log::debug!("mac zoom original_frame miss: reason=lock_failed");
                 return None;
             }
             let base = CVPixelBufferGetBaseAddress(pb);
@@ -150,7 +164,11 @@ impl Panel {
                 copy_rows(std::slice::from_raw_parts(base, size), w, h, CVPixelBufferGetBytesPerRow(pb))
             };
             CVPixelBufferUnlockBaseAddress(pb, READ_ONLY);
-            Some(Frame { monitor_id: screen.id, width: w as u32, height: h as u32, bgra: Arc::new(bgra?) })
+            let Some(bgra) = bgra else {
+                log::debug!("mac zoom original_frame miss: reason=copy_rows_failed");
+                return None;
+            };
+            Some(Frame { monitor_id: screen.id, width: w as u32, height: h as u32, bgra: Arc::new(bgra) })
         }
     }
 
@@ -238,6 +256,8 @@ struct Sink {
     excludes_self: bool,
     gen: Arc<AtomicU64>,
     mine: u64,
+    paused: Arc<AtomicBool>,
+    skip_next_frame: Arc<AtomicBool>,
     first: Mutex<Option<mpsc::Sender<Hold<CFTypeRef>>>>,
     latest: Arc<Mutex<Option<Hold<CFTypeRef>>>>,
     dispatch_pending: Arc<AtomicBool>,
@@ -245,7 +265,10 @@ struct Sink {
 
 impl Sink {
     fn on_frame(&self, buf: &CMSampleBuffer) {
-        if self.gen.load(Ordering::SeqCst) != self.mine {
+        if self.gen.load(Ordering::SeqCst) != self.mine || self.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.skip_next_frame.swap(false, Ordering::SeqCst) {
             return;
         }
         // SAFETY: SCK가 준 살아 있는 표본. 완전한 프레임만(화면이 그대로면 SCK가 이미지 없는 표본을 준다).
@@ -492,7 +515,9 @@ struct Live {
     monitor: PhysRect,
     placed: Placed,
     cursor: CursorState,
-    _wheel: Option<crate::wheel::WheelTap>,
+    paused: Arc<AtomicBool>,
+    skip_next_frame: Arc<AtomicBool>,
+    wheel: Option<crate::wheel::WheelTap>,
 }
 
 type InputFn = Arc<dyn Fn(ink_app::ZoomInput) + Send + Sync>;
@@ -542,13 +567,23 @@ impl MacMagnifier {
         }
     }
 
-    fn open_stream(&self, monitor: PhysRect, display: u32, mine: u64, first: mpsc::Sender<Hold<CFTypeRef>>) -> Result<(Retained<SCStream>, Retained<ZoomOutput>), String> {
+    fn open_stream(
+        &self,
+        monitor: PhysRect,
+        display: u32,
+        mine: u64,
+        paused: Arc<AtomicBool>,
+        skip_next_frame: Arc<AtomicBool>,
+        first: mpsc::Sender<Hold<CFTypeRef>>,
+    ) -> Result<(Retained<SCStream>, Retained<ZoomOutput>), String> {
         let display = crate::capture::shareable_display(display)?;
         let me = crate::capture::shareable_me();
         let output = ZoomOutput::new(Sink {
             excludes_self: me.is_some(),
             gen: self.gen.clone(),
             mine,
+            paused,
+            skip_next_frame,
             first: Mutex::new(Some(first)),
             latest: Arc::new(Mutex::new(None)),
             dispatch_pending: Arc::new(AtomicBool::new(false)),
@@ -613,8 +648,10 @@ impl ink_app::Magnifier for MacMagnifier {
         let placed = *space.screen_of(monitor).ok_or("monitor not in space")?;
         let frame = screen_frame(mtm, &placed).ok_or("no screen frame")?;
         let mine = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let paused = Arc::new(AtomicBool::new(false));
+        let skip_next_frame = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let (stream, output) = self.open_stream(monitor, placed.display, mine, tx)?;
+        let (stream, output) = self.open_stream(monitor, placed.display, mine, paused.clone(), skip_next_frame.clone(), tx)?;
         let Ok(first) = rx.recv_timeout(FIRST_FRAME_WAIT) else {
             self.gen.fetch_add(1, Ordering::SeqCst);
             // SAFETY: 살아 있는 스트림을 멈춘다(실패 길).
@@ -655,7 +692,7 @@ impl ink_app::Magnifier for MacMagnifier {
             if cursor.allowed { "on" } else { "off" },
             if wheel.is_some() { "on" } else { "off" }
         );
-        self.live = Some(Live { stream: Hold(stream), output: Hold(output), monitor, placed, cursor, _wheel: wheel });
+        self.live = Some(Live { stream: Hold(stream), output: Hold(output), monitor, placed, cursor, paused, skip_next_frame, wheel });
         Ok(())
     }
 
@@ -692,10 +729,76 @@ impl ink_app::Magnifier for MacMagnifier {
 
     fn original_frame(&self) -> Option<Frame> {
         let live = self.live.as_ref()?;
-        if !live.output.0.ivars().excludes_self || crate::refresh_space().screen_of(live.monitor) != Some(&live.placed) {
+        if !live.output.0.ivars().excludes_self {
+            log::debug!("mac zoom original_frame miss: reason=excludes_self_false");
+            return None;
+        }
+        let refreshed = crate::refresh_space();
+        let cur = refreshed.screen_of(live.monitor);
+        if !cur.is_some_and(|c| placed_same_display(c, &live.placed)) {
+            log::debug!("mac zoom original_frame miss: reason=screen_mismatch");
             return None;
         }
         PANEL.with_borrow(|p| p.as_ref()?.original_frame(&live.placed))
+    }
+
+    fn pause(&mut self) -> Result<ink_app::PauseOutcome, String> {
+        let Some(live) = self.live.as_mut() else {
+            return Err("zoom not running".into());
+        };
+        live.paused.store(true, Ordering::SeqCst);
+        live.cursor.restore();
+        if let Some(w) = &live.wheel {
+            w.set_transitioning();
+        }
+        Ok(ink_app::PauseOutcome::FrozenBackdrop)
+    }
+
+    fn hide_paused(&mut self) {
+        PANEL.with_borrow(|p| {
+            if let Some(p) = p.as_ref() {
+                p.window.orderOut(None);
+            }
+        });
+    }
+
+    fn mark_draw_visible(&mut self) {
+        if let Some(w) = self.live.as_ref().and_then(|l| l.wheel.as_ref()) {
+            w.mark_draw_visible();
+        }
+    }
+
+    fn resume_frame(&mut self, frame: MagnifierFrame, _overlay_hint: Option<isize>) -> Result<(), String> {
+        let Some(live) = self.live.as_mut() else {
+            return Err("zoom not running".into());
+        };
+        self.session.store(frame.session, Ordering::SeqCst);
+        self.locked.store(frame.locked, Ordering::SeqCst);
+        let r = contents_rect_f(live.monitor, frame.viewport);
+        PANEL.with_borrow(|p| {
+            if let Some(p) = p.as_ref() {
+                quiet(|| p.image.setContentsRect(cg(r)));
+                CATransaction::flush();
+                p.window.orderFrontRegardless();
+            }
+        });
+        if let Some(w) = &live.wheel {
+            w.arm_return_from_draw();
+        }
+        Ok(())
+    }
+
+    fn finish_resume(&mut self, frame: MagnifierFrame) {
+        let Some(live) = self.live.as_mut() else { return };
+        if !live.output.0.ivars().excludes_self {
+            live.skip_next_frame.store(true, Ordering::SeqCst);
+        }
+        live.paused.store(false, Ordering::SeqCst);
+        live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked, frame.follow);
+    }
+
+    fn supports_click_draw(&self) -> bool {
+        self.live.as_ref().map_or(true, |l| l.wheel.is_some())
     }
 
     fn stop(&mut self) {
@@ -777,5 +880,28 @@ mod tests {
         assert!(!should_draw_magnified_cursor(true, FollowMode::Smooth));
         assert!(should_draw_magnified_cursor(false, FollowMode::Instant));
         assert!(!should_draw_magnified_cursor(true, FollowMode::Instant));
+    }
+
+    #[test]
+    fn placed_동치_비교는_work_변동을_무시한다() {
+        let a = Placed {
+            display: 1,
+            id: 0,
+            pt: RectF::new(0.0, 0.0, 1440.0, 900.0),
+            phys: PhysRect::new(0, 0, 2880, 1800),
+            work: PhysRect::new(0, 50, 2880, 1750),
+            scale: 2.0,
+            primary: true,
+        };
+        let b = Placed {
+            work: PhysRect::new(0, 50, 2880, 1650),
+            ..a
+        };
+        let c = Placed {
+            phys: PhysRect::new(0, 0, 1920, 1080),
+            ..a
+        };
+        assert!(placed_same_display(&a, &b));
+        assert!(!placed_same_display(&a, &c));
     }
 }

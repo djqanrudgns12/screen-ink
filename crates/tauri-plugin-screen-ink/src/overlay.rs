@@ -318,11 +318,12 @@ pub(crate) use windows_webview::{post_draw_frame, track_webview_memory};
 
 #[cfg(windows)]
 mod windows_webview {
-    use super::{Frame, FrameStore};
+    use super::{Frame, FrameStore, PREFIX};
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
-    use tauri::{Manager, Runtime, WebviewWindow};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment12, ICoreWebView2SharedBuffer, ICoreWebView2_17, ICoreWebView2_19,
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
@@ -351,9 +352,32 @@ mod windows_webview {
         });
     }
 
+    static KEEP_WARM: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn set_keep_warm<R: Runtime>(app: &AppHandle<R>, warm: bool) {
+        let prev = KEEP_WARM.swap(warm, Ordering::SeqCst);
+        if !warm && prev {
+            for (l, w) in app.webview_windows() {
+                if !l.starts_with(PREFIX) {
+                    continue;
+                }
+                let host = w.clone();
+                let _ = w.with_webview(move |view| unsafe {
+                    let Ok(hwnd) = host.hwnd() else { return };
+                    let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
+                    set_memory_level(&web, hwnd);
+                });
+            }
+        }
+    }
+
     fn set_memory_level(web: &ICoreWebView2_19, hwnd: HWND) {
         unsafe {
-            let level = if IsWindowVisible(hwnd).as_bool() { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
+            let visible = IsWindowVisible(hwnd).as_bool();
+            if !visible && KEEP_WARM.load(Ordering::SeqCst) {
+                return;
+            }
+            let level = if visible { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
             if let Err(e) = web.SetMemoryUsageTargetLevel(level) {
                 log::debug!("웹뷰 메모리 목표 변경 실패: {e}");
             }
@@ -968,6 +992,25 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
             }
         }
         sent
+    }
+
+    fn overlay_window_handle(&self, monitor_id: u32) -> Option<isize> {
+        #[cfg(windows)]
+        {
+            self.app.get_webview_window(&label(monitor_id)).and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = monitor_id;
+            None
+        }
+    }
+
+    fn set_keep_warm(&mut self, warm: bool) {
+        #[cfg(windows)]
+        windows_webview::set_keep_warm(&self.app, warm);
+        #[cfg(not(windows))]
+        let _ = warm;
     }
 }
 

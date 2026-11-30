@@ -412,7 +412,12 @@ test('맥 미리보기 OS 분기: 추천 키·예외 앱·경로·가져오기·
 
   await mac.run('zoom');
   const zoomIsl = seen.filter((e) => e.type === 'island').at(-1).island;
-  assert.ok(zoomIsl.hints.some((h) => h.key === '⌥1'));
+  assert.ok(zoomIsl.hints.some((h) => h.key === '좌클릭'));
+  const macNoTap = createFakeClient({ platform: 'macos', frameUrl: 'frame.png', permissions: { screen: true, accessibility: false } });
+  const noTapSeen = [];
+  macNoTap.subscribe((e) => noTapSeen.push(e));
+  await macNoTap.run('zoom');
+  assert.ok(noTapSeen.filter((e) => e.type === 'island').at(-1).island.hints.some((h) => h.key === '⌥1'));
 
   await mac.setHotkeysEnabled(false);
   assert.equal(seen.at(-1).island.detail, '⌥`');
