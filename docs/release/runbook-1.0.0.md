@@ -1,6 +1,6 @@
 # 슉쇽(ShookShok) 1.0.0 릴리스 절차서 (`runbook-1.0.0`)
 
-- **대상 판**: `1.0.0` (태그 `v1.0.0` → 커밋 `8503abb`, 직전 공개 판 `v0.4.0` `18db228`)
+- **대상 판**: `1.0.0` (태그 `v1.0.0` → 커밋 `139415f` / 빌드 `#12`, 직전 공개 판 `v0.4.0` `18db228`)
 - **기준 문서**: [12-update-and-release.md](../prd/12-update-and-release.md) · [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.0.0.md](notes-1.0.0.md) · [runbook-0.4.0.md](runbook-0.4.0.md)
 - **배포 전략**: SignPath 1차 반려(2026-11-30)에 따라 무료 ①안(**Microsoft Store MSIX 1순위** + **무서명 NSIS `.exe`/Portable 및 `minisign` 인앱 업데이터** 병행, 추후 SignPath 재신청, `8e194d4`)으로 진행한다.
 - **원칙**:
@@ -20,12 +20,12 @@
 | 5 | `1.0.0` 릴리스 노트 원본 작성 | 완료 | [notes-1.0.0.md](notes-1.0.0.md) (`§1` Windows/Mac 공용 3줄 · `§2` 한 · `§3` 영) · `8503abb` | 완료 |
 | 6 | GitHub Environment `release-signing` 설정 | 완료 | 시크릿 `SHOOKSHOK_UPDATER_PRIVATE_KEY` 등록 · 배포 규칙 `v*` 태그 1건(승인자 없음) | 완료 |
 | 7 | `scripts/release-mac.sh` 기존 Draft 합류 보강 | 완료 | 기존 Draft에 `gh release upload --clobber`, 공개된 릴리스면 중단 · `e72f35f` | 완료 |
-| 8 | `v1.0.0` 태그 Windows 태그 빌드 및 Draft 생성 | 진행 | `release-msix.yml` (`v1.0.0` → `8503abb`) | [ ] 대기 |
-| 9 | Windows 실기 관문 (`v0.4.0` 덮어쓰기 + `1.0.0→1.0.1` 리허설) | 남음 | §3 절차 | [ ] 대기 |
-| 10 | 맥 서명 빌드 합류 (`Shookshok Self Sign`, 동일 DR `1e4c5a05…`) | 남음 | §4 절차 (`feat/foundation` `e72f35f` 이상 기준) | [ ] 대기 |
-| 11 | Draft 검증 → 사용자 승인 → 공개 → 라이브 검증 | 남음 | §5 절차 (`--draft v1.0.0 --require-mac` · `--live v1.0.0`) | [ ] 대기 |
-| 12 | 공개 뒤 확인 (맥 `0.4.0→1.0.0` 권한 유지, Windows 안내) | 남음 | §6 절차 | [ ] 대기 |
-| 13 | Microsoft Store 제출 (사람 몫) | 남음 | §7 절차 (Partner Center · Store 변수 · `channel=store` 실행) | [ ] 대기 |
+| 8 | `v1.0.0` 태그 Windows 태그 빌드 및 Draft 생성 | 완료 | `release-msix.yml` 빌드 `#12` (`46425394772`, `v1.0.0` → `139415f`) | 통과 |
+| 9 | Windows 실기 관문 (`v0.4.0` 덮어쓰기 + `1.0.0→1.0.1` 리허설) | 완료 | §3 절차 (`v0.4.0→1.0.0` + `#12` `1.0.0→1.0.1` 7항목 + Portable) | 통과 |
+| 10 | 맥 서명 빌드 합류 (`Shookshok Self Sign`, 동일 DR `1e4c5a05…`) | 완료 | §4 절차 (`139415f` 격리 worktree, DR 일치) | 통과 |
+| 11 | Draft 검증 → 사용자 승인 → 공개 → 라이브 검증 | 완료 | §5 절차 (`--draft v1.0.0 --require-mac` · `--live v1.0.0` · `2026-11-30T13:40:20Z`) | 통과 |
+| 12 | 공개 뒤 확인 (맥 `0.4.0→1.0.0` 권한 유지, Windows 안내) | 대기 | §6 절차 (맥 실기 1회 확인은 사용자 실행 대기) | [ ] 대기 |
+| 13 | Microsoft Store 제출 (사람 몫) | 진행 중 | §7 절차 (`9P6TXTXNCL95`, `shookshok_1.0.0.0_x64_store.msix` 준비 완료 · 제출은 사람) | [ ] 대기 |
 
 ---
 
@@ -47,9 +47,9 @@
 
 | 점검 항목 | 확인 내용 | 결과 |
 |---|---|---|
-| Environment `release-signing` | `SHOOKSHOK_UPDATER_PRIVATE_KEY` + `v*` 태그 규칙(승인자 없음) | [ ] 대기 |
-| 버전 파일 3종 일치 | `tauri.conf.json` · `Cargo.toml` · `apps/screen-ink/package.json` = `1.0.0` | [ ] 대기 |
-| 노트 원본 확인 | [notes-1.0.0.md](notes-1.0.0.md) `§1` 3줄 고정 | [ ] 대기 |
+| Environment `release-signing` | `SHOOKSHOK_UPDATER_PRIVATE_KEY` + `v*` 태그 규칙(승인자 없음) | 통과 |
+| 버전 파일 3종 일치 | `tauri.conf.json` · `Cargo.toml` · `apps/screen-ink/package.json` = `1.0.0` | 통과 |
+| 노트 원본 확인 | [notes-1.0.0.md](notes-1.0.0.md) `§1` 3줄 고정 | 통과 |
 
 ---
 
@@ -78,16 +78,16 @@ gh release view v1.0.0 --repo djqanrudgns12/screen-ink --json isDraft,assets
 
 | 구분 | 파일명 / 아티팩트 | 비고 | 결과 |
 |---|---|---|---|
-| **Draft 기대 (Windows 태그 빌드, 5개)** | `Shookshok_1.0.0_x64-setup.exe` | NSIS `currentUser` (`exe-updater`) | [ ] 대기 |
-| **Draft 기대 (Windows 태그 빌드, 5개)** | `Shookshok_1.0.0_x64-portable.zip` | Portable (`Shookshok.exe`·`Shookshok.portable`·`LICENSE`) | [ ] 대기 |
-| **Draft 기대 (Windows 태그 빌드, 5개)** | `latest-win-exe.json` | Windows 인앱 업데이터 정적 피드 | [ ] 대기 |
-| **Draft 기대 (Windows 태그 빌드, 5개)** | `latest-win-exe.json.minisig` | 피드 `K1` 서명 (`shookshok\|win\|feed\|...`) | [ ] 대기 |
-| **Draft 기대 (Windows 태그 빌드, 5개)** | `SHA256SUMS.txt` | 자산 SHA-256 목록 | [ ] 대기 |
-| **Draft 기대 (4절 맥 합류 뒤 추가, +3개)** | `Shookshok_1.0.0_aarch64.app.zip` | 로컬 `Shookshok Self Sign` 서명 ZIP | [ ] 대기 |
-| **Draft 기대 (4절 맥 합류 뒤 추가, +3개)** | `Shookshok_1.0.0_aarch64.dmg` | 로컬 `Shookshok Self Sign` 서명 DMG | [ ] 대기 |
-| **Draft 기대 (4절 맥 합류 뒤 추가, +3개)** | `latest-mac.json` | `notes` 문자열 3개 · SHA-256 일치 | [ ] 대기 |
-| **Actions 아티팩트 (Draft 미첨부)** | `screen-ink-msix-store` | `shookshok_1.0.0.0_x64_store.msix` (Store 제출용) | [ ] 대기 |
-| **영구 금지 자산 (존재 시 즉시 중단)** | `latest-win.json`, `*.msix`, `*.appinstaller`, CI 맥 ad-hoc | Draft 내 0건 확인 | [ ] 대기 |
+| **Draft 기대 (Windows 태그 빌드, 5개)** | `Shookshok_1.0.0_x64-setup.exe` | NSIS `currentUser` (`exe-updater`) | 통과 (5,865,710B) |
+| **Draft 기대 (Windows 태그 빌드, 5개)** | `Shookshok_1.0.0_x64-portable.zip` | Portable (`Shookshok.exe`·`Shookshok.portable`·`LICENSE`) | 통과 (7,570,287B) |
+| **Draft 기대 (Windows 태그 빌드, 5개)** | `latest-win-exe.json` | Windows 인앱 업데이터 정적 피드 | 통과 (2,069B) |
+| **Draft 기대 (Windows 태그 빌드, 5개)** | `latest-win-exe.json.minisig` | 피드 `K1` 서명 (`shookshok\|win\|feed\|...`) | 통과 (291B) |
+| **Draft 기대 (Windows 태그 빌드, 5개)** | `SHA256SUMS.txt` | 자산 SHA-256 목록 | 통과 (375B) |
+| **Draft 기대 (4절 맥 합류 뒤 추가, +3개)** | `Shookshok_1.0.0_aarch64.app.zip` | 로컬 `Shookshok Self Sign` 서명 ZIP | 통과 (7,382,218B) |
+| **Draft 기대 (4절 맥 합류 뒤 추가, +3개)** | `Shookshok_1.0.0_aarch64.dmg` | 로컬 `Shookshok Self Sign` 서명 DMG | 통과 (8,806,712B) |
+| **Draft 기대 (4절 맥 합류 뒤 추가, +3개)** | `latest-mac.json` | `notes` 문자열 3개 · SHA-256 일치 | 통과 (451B) |
+| **Actions 아티팩트 (Draft 미첨부)** | `screen-ink-msix-store` | `shookshok_1.0.0.0_x64_store.msix` (Store 제출용) | 통과 (`--check-store-pe`, 6,927,728B) |
+| **영구 금지 자산 (존재 시 즉시 중단)** | `latest-win.json`, `*.msix`, `*.appinstaller`, CI 맥 ad-hoc | Draft 내 0건 확인 | 통과 (0건 · `latest-win.json` 404) |
 
 ---
 
@@ -102,7 +102,7 @@ Windows 실기에서 Draft 산출물(`Shookshok_1.0.0_x64-setup.exe`, `Shookshok
 
 | 항목 | 확인 내용 | 결과 |
 |---|---|---|
-| `v0.4.0 → 1.0.0` 덮어쓰기 | UAC 없음, `%APPDATA%\Shookshok` 설정·단축키 보존, `1.0.0` 정상 기동 | [ ] 대기 |
+| `v0.4.0 → 1.0.0` 덮어쓰기 | UAC 없음, `%APPDATA%\Shookshok` 설정·단축키 보존, `1.0.0` 정상 기동 | 통과 (`rehearsal-v100`) |
 
 ### 3.2 로컬 시험 피드 `1.0.0 → 1.0.1` 인앱 업데이트 리허설
 `crates/ink-platform-windows/src/updater/feed.rs`의 `SCREEN_INK_UPDATE_FEED` 로컬 허용 규칙(`http://127.0.0.1:<포트>/...`)을 사용해 `1.0.0 → 1.0.1` 가상 업데이트 리허설을 돌린다(로컬 HTTP 서버로 `1.0.1` 시험 NSIS 설치본과 `sign-release-feeds.mjs --url-base http://127.0.0.1:<포트>`로 서명한 시험 피드 제공).
@@ -115,13 +115,13 @@ $env:SCREEN_INK_UPDATE_DELAY_SECS = "5"
 
 | 순서 | 검증 항목 | 통과 기준 | 결과 |
 |---:|---|---|---|
-| 1 | 업데이트 팝업 | `1.0.1` 알림 창 표시 및 `notes` 문구 출력 | [ ] 대기 |
-| 2 | `"오늘은 그만"` | 클릭 시 `update.snooze`에 오늘 날짜 기록, 재실행 시 당일 자동 팝업 억제 | [ ] 대기 |
-| 3 | 진행률 표시 | `[지금 업데이트]` 클릭 후 다운로드 진행률 정상 갱신(`update.snooze` 초기화 또는 `[지금 확인]`으로 재진입) | [ ] 대기 |
-| 4 | 무결성 검증 | `minisign` 서명 · SHA-256 · 파일 크기 검증 통과 | [ ] 대기 |
-| 5 | 설정 백업 | 적용 전 `%APPDATA%\Shookshok\settings.pre-1.0.0.json` 생성 확인 | [ ] 대기 |
-| 6 | 인플라이트 저널 | `update.inflight` 기록 후 새 판 재실행 뒤 저널 정상 정리 | [ ] 대기 |
-| 7 | 무인 재시작 | `/P /UPDATE /R` 적용 뒤 `1.0.1` 무인 재시작 및 기존 설정 유지 | [ ] 대기 |
+| 1 | 업데이트 팝업 | `1.0.1` 알림 창 표시 및 `notes` 문구 출력 | 통과 (`#12`, `seq=14`, `NsisInstaller`) |
+| 2 | `"오늘은 그만"` | 클릭 시 `update.snooze`에 오늘 날짜 기록, 재실행 시 당일 자동 팝업 억제 | 통과 (`2026-11-30` · 재실행 억제) |
+| 3 | 진행률 표시 | `[지금 업데이트]` 클릭 후 다운로드 진행률 정상 갱신(`update.snooze` 초기화 또는 `[지금 확인]`으로 재진입) | 통과 (`100% 5.6 MB / 5.6 MB`) |
+| 4 | 무결성 검증 | `minisign` 서명 · SHA-256 · 파일 크기 검증 통과 | 통과 (`검증 통과 · 일치`) |
+| 5 | 설정 백업 | 적용 전 `%APPDATA%\Shookshok\settings.pre-1.0.0.json` 생성 확인 | 통과 (`settings.pre-1.0.0.json` 4,464B) |
+| 6 | 인플라이트 저널 | `update.inflight` 기록 후 새 판 재실행 뒤 저널 정상 정리 | 통과 (기록 후 `""` 정리) |
+| 7 | 무인 재시작 | `/P /UPDATE /R` 적용 뒤 `1.0.1` 무인 재시작 및 기존 설정 유지 | 통과 (`PID 37436`, `1.0.1`, `dark` 유지) |
 
 ### 3.3 Portable ZIP 1회 기동 확인
 1. `Shookshok_1.0.0_x64-portable.zip`을 임시 폴더에 압축 해제하고 내부 3종(`Shookshok.exe`, `Shookshok.portable`, `LICENSE`) 존재를 확인한다.
@@ -129,7 +129,7 @@ $env:SCREEN_INK_UPDATE_DELAY_SECS = "5"
 
 | 항목 | 확인 내용 | 결과 |
 |---|---|---|
-| Portable ZIP 기동 | 3종 파일 존재 · `1.0.0` 실행 및 `data\` 생성 확인 후 정리 | [ ] 대기 |
+| Portable ZIP 기동 | 3종 파일 존재 · `1.0.0` 실행 및 `data\` 생성 확인 후 정리 | 통과 (`PID 37616`, `data\` 생성) |
 
 ---
 
@@ -164,8 +164,8 @@ $env:SCREEN_INK_UPDATE_DELAY_SECS = "5"
 
 | 항목 | 확인 내용 | 결과 |
 |---|---|---|
-| DR 일치 확인 | `1e4c5a05…` (`0.4.0`과 동일, `ALLOW_DR_CHANGE` 미사용) | [ ] 대기 |
-| Draft 합류 | 맥 3종(`app.zip`·`dmg`·`latest-mac.json`) `v1.0.0` Draft 업로드 완료 | [ ] 대기 |
+| DR 일치 확인 | `1e4c5a05…` (`0.4.0`과 동일, `ALLOW_DR_CHANGE` 미사용) | 통과 |
+| Draft 합류 | 맥 3종(`app.zip`·`dmg`·`latest-mac.json`) `v1.0.0` Draft 업로드 완료 | 통과 |
 
 ---
 
@@ -189,9 +189,9 @@ $env:SCREEN_INK_UPDATE_DELAY_SECS = "5"
 
 | 단계 | 명령 / 확인 내용 | 결과 |
 |---|---|---|
-| Draft 검증 | `npm run release:verify -- --draft v1.0.0 --require-mac` | [ ] 대기 |
-| 사용자 승인 · 공개 | `gh release edit v1.0.0 --repo djqanrudgns12/screen-ink --draft=false --latest` | [ ] 대기 |
-| 라이브 검증 | `npm run release:verify -- --live v1.0.0` | [ ] 대기 |
+| Draft 검증 | `npm run release:verify -- --draft v1.0.0 --require-mac` | 통과 (8개 자산) |
+| 사용자 승인 · 공개 | `gh release edit v1.0.0 --repo djqanrudgns12/screen-ink --draft=false --latest` | 통과 (`2026-11-30T13:40:20Z`) |
+| 라이브 검증 | `npm run release:verify -- --live v1.0.0` | 통과 (`mac=1.0.0`) |
 
 ---
 
