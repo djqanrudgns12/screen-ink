@@ -102,13 +102,7 @@ pub fn target_corner_radius_px(zoomed: bool, win11: bool, dwm_ok: bool, pref: i3
         DWMWCP_DONOTROUND => 0,
         DWMWCP_ROUNDSMALL => 4,
         DWMWCP_ROUND => 8,
-        DWMWCP_DEFAULT => {
-            if has_frame {
-                8
-            } else {
-                0
-            }
-        }
+        DWMWCP_DEFAULT if has_frame => 8,
         _ => 0,
     }
 }

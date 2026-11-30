@@ -35,7 +35,7 @@ export function resolveBinName(env = process.env) {
   }
   let manager = 'npm';
   if (env.npm_execpath) {
-    const stem = path.parse(env.npm_execpath).name.toLowerCase();
+    const stem = path.posix.parse(String(env.npm_execpath).replace(/\\/g, '/')).name.toLowerCase();
     if (stem && stem !== 'npm-cli') {
       manager = stem;
     }

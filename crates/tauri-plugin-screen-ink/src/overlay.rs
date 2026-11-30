@@ -263,7 +263,7 @@ pub fn resolve_cross_monitor_input(
 
 /// 오버레이가 보낸 포인터 점이 자기 모니터 밖이면 `outside()`(실제 커서 등)로 바꾼다.
 /// 맥은 누른 모니터의 웹뷰가 창 밖 이동까지 받고 자기 배율로 환산하므로, 배율이 다른 옆 모니터에서는 점이 어긋난다.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(test)]
 pub fn pointer_inside(input: ink_app::CaptureInput, monitor: PhysRect, outside: impl FnMut() -> PhysPoint) -> ink_app::CaptureInput {
     let mut last = None;
     resolve_cross_monitor_input(input, monitor, &mut last, outside)
