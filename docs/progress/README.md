@@ -1,6 +1,6 @@
 # 진척도
 
-> 자동 생성 — 고치지 말고 [progress.json](progress.json)을 고친 뒤 `npm run progress`. 기준일 2026-11-30 · feat/foundation 18569a0(v0.4.0 게시 + PRD 12 구현 뒤) — PRD v4.0 + R-CAP-30 마스터 플랜(P6) + 2026-11-30 SignPath 1차 미승인(보류) 반영
+> 자동 생성 — 고치지 말고 [progress.json](progress.json)을 고친 뒤 `npm run progress`. 기준일 2026-12-01 · feat/foundation 1a94b05(칠판 10종·실시간 캡처 R-CAP-30·핀 v3·맥 3차/Windows W48~W51 실기 전수검증 PASS 뒤) — docs/qa/2026-12-01/real-device-qa.md 반영
 
 ## 계산 규칙
 
@@ -22,16 +22,16 @@
 | Windows 배포·스토어(11-distribution) | 6.25 | **76.0%** | `███████████████░░░░░` | 4 | 4 | 3 | 1 |
 | 2차 고도화(PRD-2차 마스터 플랜) | 17.25 | **98.3%** | `████████████████████` | 17 | 1 | 0 | 0 |
 | 3차 마무리(PRD-3차) — 새 일 | 5.75 | **100.0%** | `████████████████████` | 10 | 0 | 0 | 0 |
-| 4차 고도화(캡처 실시간 동기화·무잔상 R-CAP-30) | 4.5 | **64.4%** | `█████████████░░░░░░░` | 1 | 3 | 0 | 2 |
-| **전체** | 75.9 | **93.6%** | `███████████████████░` | 116 | 19 | 5 | 3 |
+| 4차 고도화(캡처 실시간 동기화·R-CAP-30 + 칠판 10종·핀 v3 실기기 전수검증) | 6.2 | **84.7%** | `█████████████████░░░` | 5 | 4 | 1 | 0 |
+| **전체** | 77.6 | **94.6%** | `███████████████████░` | 120 | 20 | 6 | 1 |
 
 ### 플랫폼별
 
 | 플랫폼 | 작업일 | 진척 | 남은 작업일(환산) |
 |---|---:|---:|---:|
-| 공통 | 42.82 | 96.6% | 1.47 |
-| Windows | 17.48 | 86.1% | 2.42 |
-| 맥 | 15.6 | 93.9% | 0.95 |
+| 공통 | 44.52 | 96.7% | 1.47 |
+| Windows | 17.48 | 87.6% | 2.17 |
+| 맥 | 15.6 | 96.5% | 0.55 |
 
 ## 3차 단계(PRD-3차)
 
@@ -44,8 +44,8 @@
 | 3단계 — 측정 + 인식 | 11 | 6.99 | **92.9%** | `███████████████████░` | 9 | 2 | 0.5 | 인식 Top-1 ≥ 85%·Top-3 ≥ 93%·새 장면 ≥ 80% · 1시간 대기 진입 ≤ 150 ms · Snipaste 대조 |
 | 4단계 — 배포 준비 + 0.4.0 | 5 | 1.96 | **87.2%** | `█████████████████░░░` | 4 | 1 | 0.25 | CI 릴리스 빌드 초록 · 스토어 자료 · 0.4.0 게시 |
 | 5단계 — 사람 몫 | 26 | 12.61 | **80.2%** | `████████████████░░░░` | 7 | 19 | 2.49 | PRD-3차 §10 체크리스트 |
-| 4차 고도화 — 캡처 실시간 동기화·무잔상(R-CAP-30) | 6 | 4.5 | **64.4%** | `█████████████░░░░░░░` | 1 | 5 | 1.6 | Stage ② A-1 시제품(M1·W20·무섬광) 통과 → M-CAP-SYNC(0px·p95≤2T/3T·누락0) + M3·M7·RB-20 무회귀 |
-| **3차 전체** | 87 | 50.53 | **90.4%** | `██████████████████░░` | 60 | 27 | 4.85 | |
+| 4차 고도화 — 캡처 실시간 동기화·무잔상(R-CAP-30) | 6 | 4.5 | **78.9%** | `████████████████░░░░` | 1 | 5 | 0.95 | Stage ② A-1 시제품(M1·W20·무섬광) 통과 → M-CAP-SYNC(0px·p95≤2T/3T·누락0) + M3·M7·RB-20 무회귀 |
+| **3차 전체** | 87 | 50.53 | **91.7%** | `██████████████████░░` | 60 | 27 | 4.2 | |
 
 ### 1단계 — 고침 + 맥 실기 — 100.0%
 
@@ -143,14 +143,14 @@
 - [~] `D10` 업데이트 팝업: 준비되면 바로 띄우고 클릭 한 번에 몇 초 안 설치·자동 재시작(모드·전체 화면 중엔 미룸) — Windows · 1일 · 확인 남음
 - [x] `3-MAC-FULLSCREEN` 맥 전체 화면 앱 위에서 F1 캡처가 안 바뀌던 것(사용자 발견 2026-11-28) — 맥 · 0.25일 · 완료
 
-### 4차 고도화 — 캡처 실시간 동기화·무잔상(R-CAP-30) — 64.4%
+### 4차 고도화 — 캡처 실시간 동기화·무잔상(R-CAP-30) — 78.9%
 
 - [x] `CAP-SYNC-1` 기준선 계측·합성 픽셀 fixture·JS↔Rust 자석/경계 동등성 선행 정리(Drag::Up Alt·클램프·표시값 가드) — 공통 · 0.5일 · 완료
 - [~] `CAP-SYNC-2` A-1 단일 표면 시제품(4-quad 스크림·고정 장식·0ms·순수 원본 freeze·모니터별 준비 신호) 및 M1/W20/분수 DPI 선행 관문 — 공통 · 1일 · 확인 남음
 - [~] `CAP-SYNC-3` 입력·자석 낙관적 로컬 드래그(gesture 문맥·getCoalescedEvents·순서 보존 배치·(session,gesture,seq) 조정·핫패스 정리) — 공통 · 1일 · 확인 남음
 - [~] `CAP-SYNC-4` 멀티 모니터 Tauri Channel 동기화·양 OS 창 밖 전역 물리 좌표 보정·AnnotateLayer 클립·F2/F3/섬 델타 통합·M-CAP-SYNC 계측 — 공통 · 1일 · 확인 남음
-- [ ] `CAP-SYNC-5` Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) — Windows · 0.5일 · 안 함
-- [ ] `CAP-SYNC-6` macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) — 맥 · 0.5일 · 안 함
+- [~] `CAP-SYNC-5` Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) — Windows · 0.5일 · 진행 중
+- [~] `CAP-SYNC-6` macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) — 맥 · 0.5일 · 확인 남음
 
 ## 지금 할 순서
 
@@ -165,9 +165,9 @@
 | 난이도 | 작음(≤0.3일) | 보통(≤0.6일) | 큼(>0.6일) | 합계 |
 |---|---:|---:|---:|---:|
 | 상 | 1개 · 0.04일 | 3개 · 0.31일 | 6개 · 1.4일 | 10개 · 1.75일 |
-| 중 | — | 11개 · 2.57일 | — | 11개 · 2.57일 |
+| 중 | — | 11개 · 1.92일 | — | 11개 · 1.92일 |
 | 하 | 4개 · 0.35일 | 2개 · 0.17일 | — | 6개 · 0.52일 |
-| **합계** | 5개 · 0.39일 | 16개 · 3.06일 | 6개 · 1.4일 | 27개 · 4.85일 |
+| **합계** | 5개 · 0.39일 | 16개 · 2.41일 | 6개 · 1.4일 | 27개 · 4.19일 |
 
 ### 난이도 상 (10개, 남은 1.75일)
 
@@ -182,17 +182,17 @@
 - `4.2` DrawCanvas 렌더러 + M5(G5) 측정 — 공통 · 0.38일 · 확인 남음
 - `3b-dpi` DPI 모르는 창 좌표 보정(D12) — Windows · 0.2일 · 확인 남음
 
-### 난이도 중 (11개, 남은 2.57일)
+### 난이도 중 (11개, 남은 1.92일)
 
 - `D5` 인증 제출·통과 — Windows · 0.5일 · 안 함
-- `CAP-SYNC-5` Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) — Windows · 0.5일 · 안 함
-- `CAP-SYNC-6` macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) — 맥 · 0.5일 · 안 함
 - `D11` SignPath Foundation 신청: 서명 정책 문구·GitHub Actions 릴리스 빌드·2단계 인증 — 공통 · 0.5일 · 진행 중
+- `CAP-SYNC-5` Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) — Windows · 0.5일 · 진행 중
 - `3f-win-cases` Windows 사례 뜨기(RB 17종)·기준선 — Windows · 0.4일 · 진행 중
 - `7.1` 벤치 M1~M10 학교 PC·혼합 배율 — Windows · 0.36일 · 진행 중
 - `D3` 패키지 모드 대응: 자동 실행 StartupTask·포터블 표시 무시·저장 위치 — Windows · 0.5일 · 확인 남음
 - `D8` 서명한 MSIX 한 파일 배포판(직접 배포 Publisher·WebView2 없을 때 안내·내려받은 파일 경고 확인) — Windows · 0.5일 · 확인 남음
 - `D9` 자동 업데이트: .appinstaller 호스팅·릴리스 스크립트·실행 중 적용 시점 확인 — Windows · 0.5일 · 확인 남음
+- `CAP-SYNC-6` macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) — 맥 · 0.5일 · 확인 남음
 - `7.7` 디자인 관문(S01~S17 = v3) — 공통 · 0.36일 · 확인 남음
 - `6.5.1` WindowPinner — Windows · 0.34일 · 확인 남음
 
@@ -432,18 +432,27 @@
 | `3-MAC-FULLSCREEN` | 맥 전체 화면 앱 위에서 F1 캡처가 안 바뀌던 것(사용자 발견 2026-11-28) | 맥 | 0.25 | ✅ 완료 | 원인: Claude 앱이 층 1000에 화면 크기 창을 두어 정지 화면(999)을 덮음 → 캡처·판서·확대 창을 CGShieldingWindowLevel로(9b8960d). 층 1000 시험 가림 창 위에서 F1·판서·확대 진입 실기 통과(2단계), 그 뒤 0.4.0 실기에서 회귀 없음 |
 | `3-REL-040` | 0.4.0 릴리스(인식·배포 준비) | 공통 | 0.25 | ✅ 완료 | v0.4.0 게시(2026-11-30 07:46 KST, 대상 18db228, 최신 릴리스). 맥 dmg·app.zip·latest-mac.json, Windows 설치본·포터블. 공개 업데이트 목록 0.4.0·zip SHA-256 일치(868c40e7…) |
 
-## 4차 고도화(캡처 실시간 동기화·무잔상 R-CAP-30) — 64.4%
+## 4차 고도화(캡처 실시간 동기화·R-CAP-30 + 칠판 10종·핀 v3 실기기 전수검증) — 84.7%
 
-### F1 캡처 단일 표면 동기화·무잔상(R-CAP-30) — 64.4%
+### F1 캡처 단일 표면 동기화·무잔상(R-CAP-30) — 78.9%
 
 | id | 할 일 | 플랫폼 | 일 | 상태 | 메모 |
 |---|---|---|---:|---|---|
 | `CAP-SYNC-1` | 기준선 계측·합성 픽셀 fixture·JS↔Rust 자석/경계 동등성 선행 정리(Drag::Up Alt·클램프·표시값 가드) | 공통 | 0.5 | ✅ 완료 | ink-domain magnet/selection(DRAG_SLOP=4·MoveWithAlt/GestureDown/GestureUp/Alt·display_sig 가드·capture_sync_golden fixture) 및 JS 순수 미러(captureSync.js·captureOverlay.js) 100% 동등성 검증 완료 |
-| `CAP-SYNC-2` | A-1 단일 표면 시제품(4-quad 스크림·고정 장식·0ms·순수 원본 freeze·모니터별 준비 신호) 및 M1/W20/분수 DPI 선행 관문 | 공통 | 1 | 🟡 확인 남음 | 구현·자동 검증 완료(SelectionFrame 4-quad 비겹침·125/150/175/200% 이음새 0px·Freeze::show_bright 순수 원본·capture.singleSurface 기본 true·모니터별 overlayReady·highlight first [webview] 분기). 실기 눈·PresentMon M1/W20 관문은 CAP-SYNC-5/6 남음 |
-| `CAP-SYNC-3` | 입력·자석 낙관적 로컬 드래그(gesture 문맥·getCoalescedEvents·순서 보존 배치·(session,gesture,seq) 조정·핫패스 정리) | 공통 | 1 | 🟡 확인 남음 | 구현·시뮬레이션 검증 완료(CaptureGestureContext·getCoalescedEvents 배치·pre-down hover seq 보호·1-rAF optimisticView·Alt/pointercancel/lostpointercapture 장벽·배지 블러 오프). 실기 144Hz/4K M-CAP-SYNC 측정은 CAP-SYNC-5/6 남음 |
-| `CAP-SYNC-4` | 멀티 모니터 Tauri Channel 동기화·양 OS 창 밖 전역 물리 좌표 보정·AnnotateLayer 클립·F2/F3/섬 델타 통합·M-CAP-SYNC 계측 | 공통 | 1 | 🟡 확인 남음 | 구현·단위 검증 완료(CaptureChannels 합집합 직송·TauriNotifier 섬 100ms 델타·resolve_cross_monitor_input 스냅백 방지·AnnotateLayer liveClip·CaptureSyncMetrics 요약 로그). 이종 배율 듀얼 모니터 및 macOS 실기 확인은 CAP-SYNC-5/6 남음 |
-| `CAP-SYNC-5` | Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) | Windows | 0.5 | ⬜ 안 함 |  |
-| `CAP-SYNC-6` | macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) | 맥 | 0.5 | ⬜ 안 함 |  |
+| `CAP-SYNC-2` | A-1 단일 표면 시제품(4-quad 스크림·고정 장식·0ms·순수 원본 freeze·모니터별 준비 신호) 및 M1/W20/분수 DPI 선행 관문 | 공통 | 1 | 🟡 확인 남음 | 구현·자동 검증 + Windows W48b/W49 4-quad 비겹침·이음새 0px·60케이스 Playwright 통과. 분수 DPI(125/150%) 실기 및 PresentMon M1/W20 관문은 CAP-SYNC-5 남음 |
+| `CAP-SYNC-3` | 입력·자석 낙관적 로컬 드래그(gesture 문맥·getCoalescedEvents·순서 보존 배치·(session,gesture,seq) 조정·핫패스 정리) | 공통 | 1 | 🟡 확인 남음 | 구현·시뮬레이션 검증 + Windows W48b/W49/W50(Shift 비율·2축 스냅·stale=0) 통과. 고주사율(144Hz+) M-CAP-SYNC 정밀 계측은 CAP-SYNC-5 남음 |
+| `CAP-SYNC-4` | 멀티 모니터 Tauri Channel 동기화·양 OS 창 밖 전역 물리 좌표 보정·AnnotateLayer 클립·F2/F3/섬 델타 통합·M-CAP-SYNC 계측 | 공통 | 1 | 🟡 확인 남음 | 구현·단위 검증 + Windows 4K 200%+FHD 100% 횡단(617×140·86,380px 0차이·RTT p95=1.60ms·stale=0) 및 macOS 듀얼 통과. 이종 125/150% DPI 실기 확인은 CAP-SYNC-5/6 남음 |
+| `CAP-SYNC-5` | Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) | Windows | 0.5 | 🟡 진행 중 | 집 4K 200%+FHD 100% 혼합 DPI 횡단(86,380px 차이 0·RTT p95=1.60ms·stale=0) 및 F1 모자이크(W50) 실기 통과. 남음: 학교 PC 듀얼 FHD, 125/150% 배율, PresentMon/ETW 프레임 계측 |
+| `CAP-SYNC-6` | macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) | 맥 | 0.5 | 🟡 확인 남음 | macOS R1/R2/R3 Retina+외장 실기 스모크 통과(M-CAP-SYNC p95=16ms, F1 600×400, F2 3840×2160, Metal Opt+2 120Hz 96ms, F3 3.88s). 장시간 연속·전 프레임 외장 횡단 계측만 남음 |
+
+### 양 OS 실기기 전수검증(2026-12-01, 도메인 A~H) — 100.0%
+
+| id | 할 일 | 플랫폼 | 일 | 상태 | 메모 |
+|---|---|---|---:|---|---|
+| `QA-BOARD-10` | 10종 칠판·피커 위치·자동 색 추천 OFF/ON·툴팁 정리 실기기 통과 | 공통 | 0.5 | ✅ 완료 | macOS R2/R3 + Windows W48/W49 + Playwright(Chromium+WebKit 0결함): 10종 순환/피커 겹침 0·툴팁 잔존 0·자동 색 OFF 일치(minimalSafeOnly)·형광펜 알파·마지막 획 동기 내보내기 통과 |
+| `QA-PIN-V3` | 클립보드 핀 크래시·교착 소거 및 Win32 메뉴·테마 리플로(3/3) 통과 | 공통 | 0.5 | ✅ 완료 | macOS 3차(7a75acf, TaoPanel, Pin fit 198×65·CRASH 11→11) + Windows W50/W51(1a94b05, async pin_fit/zoom/reflow 휠·테마 리플로 WM_NULL max 1.597ms, 비-WebView2 ShookshokPinMenuHost 테마 변경 직후 우클릭 Close 3/3·Copy HEX→Esc·바깥 클릭 통과) |
+| `QA-CAP-EX` | F2 Save As 스냅샷 경합 차단 및 Windows 탐색기 COM 단일 선택(3/3) 통과 | 공통 | 0.3 | ✅ 완료 | W49/W50 Save As 중 Shift+F2 경합 바이트 동일 SHA-256 확인; 1a94b05 SHOpenFolderAndSelectItems+IShellWindows 전환 뒤 W51 슬래시 경로 콜드 오픈 3/3(646·502·614ms) 단일 파일 선택 통과 |
+| `QA-UI-48` | 설정 6탭(48조합·File name 0px 넘침)·트레이 Ctrl+,·ResizeObserver loop 0 통과 | 공통 | 0.4 | ✅ 완료 | W49/W50/Playwright: 48조합 131뷰포트·Row 1,233표본·CapturePage 파일명 8조합 286/286(0px)·CheatSheet 한/영·Update 344×516·Tray Ctrl+, 517ms·ResizeObserver loop 0건·Alt+2 우클릭 복귀 VK_RBUTTON MSB 0 통과 |
 
 ## 남은 일 — 플랫폼별
 
@@ -455,9 +464,9 @@
 - [~] `D1` 개발자 계정(개인, 무료: 신분증·셀카) — 진행 중 (게시자 표시 이름 찰떡쌤. 신분증 인증 때문에 등록 보류(사용자가 신분증 지참 후 진행))
 - [~] `D11` SignPath Foundation 신청: 서명 정책 문구·GitHub Actions 릴리스 빌드·2단계 인증 — 진행 중 (2026-11-30 17:47 KST SignPath Foundation 1차 신청 미승인(사유: 대외 인지도·공적 신뢰 신호 부족, 인지도 확보 후 재신청 환영). CI·정책 준비 완료, 공개 페이지(site·README) 크레딧 문구 정정 후 보류. 1순위 공식 서명은 Microsoft Store(D1·D5), 단기 직접 배포는 PRD 12 NSIS+minisign으로 운영)
 - [~] `R2-CAP` 스마트 캡처 가림 인지 — 확인 남음 (합성 16/16·다중 모니터 주석 동기화. 실제 가림 장면: 앞 창·뒤 단추 적중, 오른쪽이 가린 둥근 그림은 남은 변이 어긋남(1차 5/8·2차 6/9) — 가림 계약(R2-CAP-2)을 지키면서 고칠 방법 없음, 알려진 한계로 0.4.0 노트에)
-- [~] `CAP-SYNC-2` A-1 단일 표면 시제품(4-quad 스크림·고정 장식·0ms·순수 원본 freeze·모니터별 준비 신호) 및 M1/W20/분수 DPI 선행 관문 — 확인 남음 (구현·자동 검증 완료(SelectionFrame 4-quad 비겹침·125/150/175/200% 이음새 0px·Freeze::show_bright 순수 원본·capture.singleSurface 기본 true·모니터별 overlayReady·highlight first [webview] 분기). 실기 눈·PresentMon M1/W20 관문은 CAP-SYNC-5/6 남음)
-- [~] `CAP-SYNC-3` 입력·자석 낙관적 로컬 드래그(gesture 문맥·getCoalescedEvents·순서 보존 배치·(session,gesture,seq) 조정·핫패스 정리) — 확인 남음 (구현·시뮬레이션 검증 완료(CaptureGestureContext·getCoalescedEvents 배치·pre-down hover seq 보호·1-rAF optimisticView·Alt/pointercancel/lostpointercapture 장벽·배지 블러 오프). 실기 144Hz/4K M-CAP-SYNC 측정은 CAP-SYNC-5/6 남음)
-- [~] `CAP-SYNC-4` 멀티 모니터 Tauri Channel 동기화·양 OS 창 밖 전역 물리 좌표 보정·AnnotateLayer 클립·F2/F3/섬 델타 통합·M-CAP-SYNC 계측 — 확인 남음 (구현·단위 검증 완료(CaptureChannels 합집합 직송·TauriNotifier 섬 100ms 델타·resolve_cross_monitor_input 스냅백 방지·AnnotateLayer liveClip·CaptureSyncMetrics 요약 로그). 이종 배율 듀얼 모니터 및 macOS 실기 확인은 CAP-SYNC-5/6 남음)
+- [~] `CAP-SYNC-2` A-1 단일 표면 시제품(4-quad 스크림·고정 장식·0ms·순수 원본 freeze·모니터별 준비 신호) 및 M1/W20/분수 DPI 선행 관문 — 확인 남음 (구현·자동 검증 + Windows W48b/W49 4-quad 비겹침·이음새 0px·60케이스 Playwright 통과. 분수 DPI(125/150%) 실기 및 PresentMon M1/W20 관문은 CAP-SYNC-5 남음)
+- [~] `CAP-SYNC-3` 입력·자석 낙관적 로컬 드래그(gesture 문맥·getCoalescedEvents·순서 보존 배치·(session,gesture,seq) 조정·핫패스 정리) — 확인 남음 (구현·시뮬레이션 검증 + Windows W48b/W49/W50(Shift 비율·2축 스냅·stale=0) 통과. 고주사율(144Hz+) M-CAP-SYNC 정밀 계측은 CAP-SYNC-5 남음)
+- [~] `CAP-SYNC-4` 멀티 모니터 Tauri Channel 동기화·양 OS 창 밖 전역 물리 좌표 보정·AnnotateLayer 클립·F2/F3/섬 델타 통합·M-CAP-SYNC 계측 — 확인 남음 (구현·단위 검증 + Windows 4K 200%+FHD 100% 횡단(617×140·86,380px 0차이·RTT p95=1.60ms·stale=0) 및 macOS 듀얼 통과. 이종 125/150% DPI 실기 확인은 CAP-SYNC-5/6 남음)
 
 ### Windows (14개)
 
@@ -474,11 +483,11 @@
 - [~] `D8` 서명한 MSIX 한 파일 배포판(직접 배포 Publisher·WebView2 없을 때 안내·내려받은 파일 경고 확인) — 확인 남음 (무서명 MSIX 한 파일·MakeAppx unpack·WebView2 부재 안내 확인(4ce8bf1). 2026-11-30 SignPath 1차 미승인 및 PRD 12 Direct MSIX 신규 공개 동결로 직접 배포 주 경로를 NSIS .exe(minisign)로 전환; SignPath 재신청 승인 시에만 재개)
 - [~] `D9` 자동 업데이트: .appinstaller 호스팅·릴리스 스크립트·실행 중 적용 시점 확인 — 확인 남음 (업데이트 확인(latest-win.json)·.appinstaller·릴리스 초안 스크립트 scripts/release-win.ps1(74861b2) + PRD 12 win-exe(latest-win-exe.json·minisign) 구현(18569a0). Direct MSIX(.appinstaller) 공개는 동결, 실기 확인은 NSIS win-exe 기준)
 - [~] `D10` 업데이트 팝업: 준비되면 바로 띄우고 클릭 한 번에 몇 초 안 설치·자동 재시작(모드·전체 화면 중엔 미룸) — 확인 남음 (새 판 알림 섬·[지금 업데이트]·모드·녹화·전체 화면 중 미룸·자동 확인 끄면 통신 0(74861b2) + PRD 12 플로팅 팝업·win-exe(18569a0). 남음: NSIS win-exe 실제 적용·자동 재시작 실기(사람 승인))
-- [ ] `CAP-SYNC-5` Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) — 안 함
+- [~] `CAP-SYNC-5` Windows 실기 검증(학교 PC 듀얼 FHD · 집 4K 200%+125/150% 혼합 DPI · PresentMon/ETW · M1/W20/M3/RB-20 무회귀) — 진행 중 (집 4K 200%+FHD 100% 혼합 DPI 횡단(86,380px 차이 0·RTT p95=1.60ms·stale=0) 및 F1 모자이크(W50) 실기 통과. 남음: 학교 PC 듀얼 FHD, 125/150% 배율, PresentMon/ETW 프레임 계측)
 
 ### 맥 (4개)
 
 - [~] `M5` 알림 덮개 거르기(D23) — 확인 남음 (알림 센터 창이 있는 상태의 F2 통과. 배너가 뜬 상태는 스크립트 알림이 시스템 설정에서 허용돼야 뜸(osascript 배너 안 뜸 — 사용자 권한))
 - [~] `M11` 시스템 사건·지역 시각 — 확인 남음
 - [~] `M15` 맥 F3 녹화(Recorder 포트: SCStream + AVAssetWriter H.264) — 확인 남음 (recorder.rs SCStream→AVAssetWriter H.264 + 마이크 AAC. 맥 실기: 13초·10분·20초 범위 녹화, 정지 화면 길이 고침(ed8319e), 창 녹화 32 s(교착 고침 4ea376e 뒤). 남음: 실제 잠금·절전 자동 중지, 소리·화면 입 모양 싱크 눈 확인(사람))
-- [ ] `CAP-SYNC-6` macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) — 안 함
+- [~] `CAP-SYNC-6` macOS 실기 검증(Retina+외장 화면 횡단 · NSPanel 순수 원본 핸드오프 · M-CAP-SYNC/M1/F2/F3 무회귀) — 확인 남음 (macOS R1/R2/R3 Retina+외장 실기 스모크 통과(M-CAP-SYNC p95=16ms, F1 600×400, F2 3840×2160, Metal Opt+2 120Hz 96ms, F3 3.88s). 장시간 연속·전 프레임 외장 횡단 계측만 남음)

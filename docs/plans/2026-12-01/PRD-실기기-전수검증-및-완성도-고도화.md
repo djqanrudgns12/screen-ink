@@ -163,3 +163,16 @@
 1. **자동 검증 전수 통과**: `check-board-assets.mjs`, `i18n:check`, `npm test`(신규 회귀 테스트 포함), `npm run check`, `npm run build`, `qa-settings-responsive.mjs`, `qa-capture-sync.mjs`, `qa-board-visuals.mjs`(Chromium+WebKit DOM 결함 0·콘솔 에러 0), `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `check-windows.sh`.
 2. **macOS Round 2 실기기 Pass**: 서명 `.app` 기준 D-P0-1/D-P0-2/D-P1-2/D-P2-1/D-P2-3/D-P2-5/D-P2-6/D-P3-3 및 도메인 A~H 전체 통과, `DiagnosticReports` 신규 크래시 0건.
 3. **Windows Round 2 (`W49-real-qa-r2`) 실기기 Pass**: `W48` + `W48b` P1~P3 전체(`pin_fit`, `pin_zoom`, `save_last_as` 레이스, `VK_RBUTTON` 잔류, `explorer /select,` 슬래시, 자동 색 추천 OFF, `TrayPopover` `Ctrl+,`, `CapturePage` `900×600` En & `File name`, `Row` 설명, `CheatSheet` 한/영, `ResizeObserver loop` 0회, `Clippy` 통과) 재검증 **P0~P3 = 0건**.
+
+---
+
+## 5. 최종 통합 및 검증 결과 (Round 2 ~ Round 4 완료)
+
+- **최종 통합 커밋**: `1a94b0521c1c6bf833880e4f66a6a2dfaffdee31` (`origin/feat/foundation` `1ad9c48` 기반 통합)
+- **macOS 실기기 최종 검증**: `83fce8a`(2차)·`7a75acf`(3차 서명 번들 `Shookshok.app`, `launch 284 ms`, 기동 `ThemeChange` 1회, 텍스트/색상 핀 `MeasuredFit`·우클릭 메뉴·`Esc` 파괴에서 `DiagnosticReports` 신규 크래시 `11→11` 0건, 칠판/Metal 확대/F1/F2/F3 모두 통과). (`1a94b05`는 Windows 전용 경로만 수정.)
+- **Windows 실기기 최종 검증 (`W49` → `W50` → `W51-real-qa-r4`)**:
+  - `W50` (`7a75acf`)에서 `CapturePage` 파일명 입력칸 8조합 `286/286` (0px 넘침), `magnifier.rs:1365` 테스트(572/572), `F1` 모자이크 243,200/243,200px 통과.
+  - `W50`에서 발견된 Windows 특이 엣지 2건은 `1a94b05`에서 근본 수정 후 **`W51-real-qa-r4` (`A61E2251...`, 574 passed / 0 failed, `code=0`)로 최종 PASS** 확정:
+    1. 설정 테마 변경 직후 사전 좌클릭 없는 핀 우클릭 `Close`: 전용 비-WebView2 팝업 호스트(`ShookshokPinMenuHost`)로 **3/3 세션 (100%) PASS** (`Copy HEX → Esc`, 바깥 클릭 포함).
+    2. `P2-3` 슬래시 경로 `Open in Explorer` 단일 파일 선택: `SHChangeNotify` + `SHOpenFolderAndSelectItems` + `IShellWindows` 검증으로 **콜드 오픈 포함 3/3 (100%) PASS** (`646ms / 502ms / 614ms`).
+- **최종 보고서**: [2026-12-01 실기기 전수검증 보고서](../../qa/2026-12-01/real-device-qa.md)
