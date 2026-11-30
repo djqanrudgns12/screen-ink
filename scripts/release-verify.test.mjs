@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { generateKeyPair } from './lib/minisign.mjs';
-import { checkStorePe, verifyLocalStage } from './release-verify.mjs';
+import { checkStorePe, parseZipEntries, verifyLocalStage } from './release-verify.mjs';
 import { generateWinExeFeed } from './sign-release-feeds.mjs';
 
 function makeMinimalZip(entries) {
@@ -140,6 +140,70 @@ test('release-verify: 정상 스테이징 통과 및 금지 파일·서명 변�
       pubkeys,
     });
     assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /Shookshok\.portable/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+/** makeMinimalZip 결과를 MakeAppx(MSIX)처럼 ZIP64 레코드로 바꾼다: 크기·위치는 0xFFFFFFFF + 확장 필드, 끝에 ZIP64 EOCD·로케이터. */
+function toZip64(zip) {
+  const entries = parseZipEntries(zip);
+  const eocdAt = zip.length - 22;
+  const cdStart = zip.readUInt32LE(eocdAt + 16);
+  const locals = zip.subarray(0, cdStart);
+  const cds = [];
+  let ptr = cdStart;
+  for (const e of entries) {
+    const nameLen = zip.readUInt16LE(ptr + 28);
+    const head = Buffer.from(zip.subarray(ptr, ptr + 46));
+    const uncompressed = head.readUInt32LE(24);
+    head.writeUInt32LE(0xffffffff, 20);
+    head.writeUInt32LE(0xffffffff, 24);
+    head.writeUInt32LE(0xffffffff, 42);
+    head.writeUInt16LE(4 + 24, 30);
+    const extra = Buffer.alloc(4 + 24);
+    extra.writeUInt16LE(0x0001, 0);
+    extra.writeUInt16LE(24, 2);
+    extra.writeBigUInt64LE(BigInt(uncompressed), 4);
+    extra.writeBigUInt64LE(BigInt(e.compressedSize), 12);
+    extra.writeBigUInt64LE(BigInt(e.localHeaderOffset), 20);
+    cds.push(head, zip.subarray(ptr + 46, ptr + 46 + nameLen), extra);
+    ptr += 46 + nameLen;
+  }
+  const cd = Buffer.concat(cds);
+  const z64 = Buffer.alloc(56);
+  z64.writeUInt32LE(0x06064b50, 0);
+  z64.writeBigUInt64LE(44n, 4);
+  z64.writeUInt16LE(45, 12);
+  z64.writeUInt16LE(45, 14);
+  z64.writeBigUInt64LE(BigInt(entries.length), 24);
+  z64.writeBigUInt64LE(BigInt(entries.length), 32);
+  z64.writeBigUInt64LE(BigInt(cd.length), 40);
+  z64.writeBigUInt64LE(BigInt(locals.length), 48);
+  const loc = Buffer.alloc(20);
+  loc.writeUInt32LE(0x07064b50, 0);
+  loc.writeBigUInt64LE(BigInt(locals.length + cd.length), 8);
+  loc.writeUInt32LE(1, 16);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0xffff, 8);
+  eocd.writeUInt16LE(0xffff, 10);
+  eocd.writeUInt32LE(0xffffffff, 12);
+  eocd.writeUInt32LE(0xffffffff, 16);
+  return Buffer.concat([locals, cd, z64, loc, eocd]);
+}
+
+test('release-verify: ZIP64 MSIX 안의 Store 실행 파일도 격리 검사한다', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-zip64-'));
+  try {
+    const clean = path.join(tmp, 'clean_store.msix');
+    fs.writeFileSync(clean, toZip64(makeMinimalZip([['AppxManifest.xml', Buffer.from('<Package/>')], ['screen-ink.exe', makeFakePe('store clean')]])));
+    assert.deepEqual(parseZipEntries(fs.readFileSync(clean)).map((e) => e.name), ['AppxManifest.xml', 'screen-ink.exe']);
+    assert.equal(checkStorePe(clean).ok, true);
+
+    const dirty = path.join(tmp, 'dirty_store.msix');
+    fs.writeFileSync(dirty, toZip64(makeMinimalZip([['screen-ink.exe', makeFakePe('latest-win-exe.json')]])));
+    assert.throws(() => checkStorePe(dirty), /Store 격리 위반/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

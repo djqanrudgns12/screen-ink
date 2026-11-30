@@ -46,8 +46,18 @@ export function parseZipEntries(buf) {
   if (eocdOffset < 0) {
     throw new Error('올바른 ZIP 파일이 아닙니다(EOCD 누락).');
   }
-  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
-  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  let totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  // ZIP64(MakeAppx가 만드는 MSIX 포함): EOCD 값이 0xFFFF/0xFFFFFFFF이면 ZIP64 EOCD 로케이터 → ZIP64 EOCD에서 실제 값을 읽는다.
+  const locatorOffset = eocdOffset - 20;
+  if (locatorOffset >= 0 && buf.readUInt32LE(locatorOffset) === 0x07064b50) {
+    const z64Offset = Number(buf.readBigUInt64LE(locatorOffset + 8));
+    if (z64Offset + 56 > buf.length || buf.readUInt32LE(z64Offset) !== 0x06064b50) {
+      throw new Error('ZIP64 끝 레코드가 손상되었습니다.');
+    }
+    totalEntries = Number(buf.readBigUInt64LE(z64Offset + 32));
+    cdOffset = Number(buf.readBigUInt64LE(z64Offset + 48));
+  }
   const entries = [];
   let ptr = cdOffset;
   for (let i = 0; i < totalEntries; i += 1) {
@@ -55,12 +65,33 @@ export function parseZipEntries(buf) {
       throw new Error('ZIP 중앙 디렉터리가 손상되었습니다.');
     }
     const method = buf.readUInt16LE(ptr + 10);
-    const compressedSize = buf.readUInt32LE(ptr + 20);
+    let compressedSize = buf.readUInt32LE(ptr + 20);
+    const uncompressedSize32 = buf.readUInt32LE(ptr + 24);
     const nameLen = buf.readUInt16LE(ptr + 28);
     const extraLen = buf.readUInt16LE(ptr + 30);
     const commentLen = buf.readUInt16LE(ptr + 32);
-    const localHeaderOffset = buf.readUInt32LE(ptr + 42);
+    let localHeaderOffset = buf.readUInt32LE(ptr + 42);
     const name = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+    // ZIP64 확장 필드(0x0001): 0xFFFFFFFF인 값만 원래 크기·압축 크기·로컬 헤더 위치 순서로 들어 있다.
+    let ex = ptr + 46 + nameLen;
+    const exEnd = ex + extraLen;
+    while (ex + 4 <= exEnd) {
+      const id = buf.readUInt16LE(ex);
+      const size = buf.readUInt16LE(ex + 2);
+      if (id === 0x0001) {
+        let p = ex + 4;
+        if (uncompressedSize32 === 0xffffffff) p += 8;
+        if (compressedSize === 0xffffffff) {
+          compressedSize = Number(buf.readBigUInt64LE(p));
+          p += 8;
+        }
+        if (localHeaderOffset === 0xffffffff) {
+          localHeaderOffset = Number(buf.readBigUInt64LE(p));
+        }
+        break;
+      }
+      ex += 4 + size;
+    }
     entries.push({ name, method, compressedSize, localHeaderOffset });
     ptr += 46 + nameLen + extraLen + commentLen;
   }
