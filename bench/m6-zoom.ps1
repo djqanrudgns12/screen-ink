@@ -11,8 +11,8 @@
 #   powershell -ExecutionPolicy Bypass -File bench\m6-zoom.ps1 -Entry -Count 20
 #   powershell -ExecutionPolicy Bypass -File bench\m6-zoom.ps1 -Seconds 60 -PresentMon C:\tools\PresentMon.exe -AutoZoom -Save -Label 1080p
 #
-# Requirements: screen-ink running with default Alt+2; for the fps mode a 1080p video playing full screen on the
-# monitor under the cursor. Alt+2 is a registered global hotkey, so the OS delivers it to screen-ink only.
+# Requirements: Shookshok / screen-ink running with default Alt+2 (or pass -Key); for the fps mode a 1080p video playing full screen on the
+# monitor under the cursor. Alt+2 is a registered global hotkey, so the OS delivers it to the app only.
 param(
     [switch]$Entry,
     [int]$Count = 20,
@@ -23,13 +23,24 @@ param(
     [switch]$LegacyFlags,
     [switch]$AutoZoom,
     [string]$Label = '',
-    [string]$Log = "$env:LOCALAPPDATA\kr.screenink.desktop\logs\screen-ink.log",
+    [string]$Log = '',
+    [string]$Key = '%2',
     [string]$OutDir = "$env:TEMP\screen-ink-m6",
     [switch]$Save
 )
 
 Add-Type -AssemblyName System.Windows.Forms
-if (-not (Get-Process screen-ink -ErrorAction SilentlyContinue)) { throw "screen-ink is not running" }
+$proc = @('Shookshok', 'screen-ink') | ForEach-Object { Get-Process -Name $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+if (-not $proc) { throw "Shookshok / screen-ink is not running" }
+$procExe = "$($proc.ProcessName).exe"
+if (-not $Log) {
+    $candidates = @()
+    if ($proc.Path) { $candidates += Join-Path (Split-Path -Parent $proc.Path) 'data\logs\Shookshok.log' }
+    $candidates += "$env:LOCALAPPDATA\com.ssamuniverse.shookshok\logs\Shookshok.log"
+    $candidates += "$env:LOCALAPPDATA\kr.screenink.desktop\logs\screen-ink.log"
+    $Log = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Log) { $Log = "$env:LOCALAPPDATA\com.ssamuniverse.shookshok\logs\Shookshok.log" }
+}
 if (-not (Test-Path $Log)) { throw "log not found: $Log" }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
@@ -44,7 +55,7 @@ function New-LogLines([int]$skip) {
     return Get-Content $Log -Encoding UTF8 | Select-Object -Skip $skip
 }
 
-function Press-Zoom { [System.Windows.Forms.SendKeys]::SendWait('%2') }
+function Press-Zoom { [System.Windows.Forms.SendKeys]::SendWait($Key) }
 
 $screens = [System.Windows.Forms.Screen]::AllScreens
 $desc = ($screens | ForEach-Object { "$($_.Bounds.Width)x$($_.Bounds.Height)" }) -join ' + '
@@ -91,7 +102,7 @@ $csvApp = Join-Path $OutDir 'presentmon-screen-ink.csv'
 $csvDwm = Join-Path $OutDir 'presentmon-dwm.csv'
 $jobs = @()
 if ($PresentMon -and (Test-Path $PresentMon)) {
-    foreach ($t in @(@{ name = 'screen-ink.exe'; csv = $csvApp; session = 'ink_m6_app' }, @{ name = 'dwm.exe'; csv = $csvDwm; session = 'ink_m6_dwm' })) {
+    foreach ($t in @(@{ name = $procExe; csv = $csvApp; session = 'ink_m6_app' }, @{ name = 'dwm.exe'; csv = $csvDwm; session = 'ink_m6_dwm' })) {
         if (Test-Path $t.csv) { Remove-Item $t.csv -Force }
         if ($LegacyFlags) {
             $pmArgs = @('-process_name', $t.name, '-timed', "$Seconds", '-terminate_after_timed', '-output_file', $t.csv, '-session_name', $t.session, '-stop_existing_session')
@@ -131,7 +142,7 @@ foreach ($l in (New-LogLines $before)) {
 }
 
 $rows = @()
-if ($app) { $rows += [pscustomobject]@{ source = 'PresentMon screen-ink.exe'; fps = $app.fps; p95_ms = $app.p95ms; note = "$($app.presents) presents" } }
+if ($app) { $rows += [pscustomobject]@{ source = "PresentMon $procExe"; fps = $app.fps; p95_ms = $app.p95ms; note = "$($app.presents) presents" } }
 if ($dwm) { $rows += [pscustomobject]@{ source = 'PresentMon dwm.exe (baseline)'; fps = $dwm.fps; p95_ms = $dwm.p95ms; note = "$($dwm.presents) presents" } }
 if ($frames) { $rows += [pscustomobject]@{ source = 'app frame loop (log)'; fps = $frames.fps; p95_ms = [double]::NaN; note = "$($frames.frames) frames / $($frames.secs) s, max gap $($frames.maxGap) ms" } }
 $rows | Format-Table -AutoSize

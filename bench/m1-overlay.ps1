@@ -1,28 +1,39 @@
 # M1 capture-entry benchmark for screen-ink (PRD R-CAP-2: p50 <= 80 ms, p95 <= 150 ms, capture p50 <= 55 ms).
 # Presses the region hotkey (F1) to enter, then again to leave, N times, and aggregates the app's own
 # "overlay ready [N ms] (capture N, show N, ...)" log lines written during this run.
-# Requirements: screen-ink is running with the default F1 key. Nothing else is sent to other apps:
-# F1 is a registered global hotkey, so the OS delivers it to screen-ink only.
+# Requirements: Shookshok / screen-ink is running with the default F1 key (or pass -Key '^%{F1}' for Ctrl+Alt+F1).
+# Nothing else is sent to other apps: the hotkey is a registered global hotkey, so the OS delivers it to the app only.
 #
 #   powershell -ExecutionPolicy Bypass -File bench\m1-overlay.ps1 -Count 100
 #   powershell -ExecutionPolicy Bypass -File bench\m1-overlay.ps1 -Count 100 -Save
+#   powershell -ExecutionPolicy Bypass -File bench\m1-overlay.ps1 -Count 100 -Key '^%{F1}'
 param(
     [int]$Count = 100,
     [int]$HoldMs = 350,
     [int]$GapMs = 350,
-    [string]$Log = "$env:LOCALAPPDATA\kr.screenink.desktop\logs\screen-ink.log",
+    [string]$Log = '',
+    [string]$Key = '{F1}',
     [switch]$Save
 )
 
 Add-Type -AssemblyName System.Windows.Forms
-if (-not (Get-Process screen-ink -ErrorAction SilentlyContinue)) { throw "screen-ink is not running" }
+$proc = @('Shookshok', 'screen-ink') | ForEach-Object { Get-Process -Name $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+if (-not $proc) { throw "Shookshok / screen-ink is not running" }
+if (-not $Log) {
+    $candidates = @()
+    if ($proc.Path) { $candidates += Join-Path (Split-Path -Parent $proc.Path) 'data\logs\Shookshok.log' }
+    $candidates += "$env:LOCALAPPDATA\com.ssamuniverse.shookshok\logs\Shookshok.log"
+    $candidates += "$env:LOCALAPPDATA\kr.screenink.desktop\logs\screen-ink.log"
+    $Log = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Log) { $Log = "$env:LOCALAPPDATA\com.ssamuniverse.shookshok\logs\Shookshok.log" }
+}
 if (-not (Test-Path $Log)) { throw "log not found: $Log" }
 
 $before = (Get-Content $Log -Encoding UTF8 | Measure-Object -Line).Lines
 for ($i = 1; $i -le $Count; $i++) {
-    [System.Windows.Forms.SendKeys]::SendWait('{F1}')
+    [System.Windows.Forms.SendKeys]::SendWait($Key)
     Start-Sleep -Milliseconds $HoldMs
-    [System.Windows.Forms.SendKeys]::SendWait('{F1}')
+    [System.Windows.Forms.SendKeys]::SendWait($Key)
     Start-Sleep -Milliseconds $GapMs
     if ($i % 20 -eq 0) { Write-Host "  $i / $Count" }
 }
