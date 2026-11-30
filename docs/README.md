@@ -10,6 +10,7 @@
 | [handoff/prompts/README.md](handoff/prompts/README.md) | 남은 작업별 실행 프롬프트 목록(`00`~`14`) |
 | [progress/README.md](progress/README.md) | 전체·플랫폼별·3차 단계별 진척도 (원본 [progress.json](progress/progress.json)에서 자동 생성) |
 | [plans/2026-11-28/human-checklist.md](plans/2026-11-28/human-checklist.md) | 사람 몫 체크리스트 따라 하기 절차서 및 남은 항목 부록 표 |
+| [plans/2026-11-30/PRD-4차-실기-서명-배포.md](plans/2026-11-30/PRD-4차-실기-서명-배포.md) | **4차 실기·서명·배포 계획(PRD v4.0)** (Store 3주 보류 대체 전략·SignPath 서명·3기기 실행 순서·예상 소요시간) |
 | [plans/2026-11-28/PRD-3차-마무리.md](plans/2026-11-28/PRD-3차-마무리.md) | 3차 마무리 계획(목표치·결정·단계별 관문·진행 기록) |
 | [release/notes-0.4.0.md](release/notes-0.4.0.md) | 0.4.0 한·영 릴리스 노트, 업데이트 섬 3줄, 알려진 한계 |
 | [release/runbook-0.4.0.md](release/runbook-0.4.0.md) | 0.4.0 릴리스 절차서(관문 표·판 번호 3파일·빌드·게시·되돌리기) |
@@ -22,7 +23,7 @@
 |---|---|---|
 | `docs/handoff/` | 인수인계 문서·실행 프롬프트·서명/원격 운영법 | [handoff/README.md](handoff/README.md) |
 | `docs/progress/` | 기능·단계별 진척 원본과 자동 생성 보고서 | [progress/README.md](progress/README.md) · [progress/progress.json](progress/progress.json) |
-| `docs/plans/` | 1~3차 실행 계획, 사람 몫 절차서, 일감 브리프 | `2026-11-28/` ([PRD-3차-마무리.md](plans/2026-11-28/PRD-3차-마무리.md), [human-checklist.md](plans/2026-11-28/human-checklist.md)) |
+| `docs/plans/` | 1~4차 실행 계획, 사람 몫 절차서, 일감 브리프 | `2026-11-30/` ([PRD-4차-실기-서명-배포.md](plans/2026-11-30/PRD-4차-실기-서명-배포.md)), `2026-11-28/` ([PRD-3차-마무리.md](plans/2026-11-28/PRD-3차-마무리.md), [human-checklist.md](plans/2026-11-28/human-checklist.md)) |
 | `docs/prd/` | 1차 구현 계약·세부 명세 11권(`01`~`11`) | [01-feature-inventory.md](prd/01-feature-inventory.md) ~ [11-distribution.md](prd/11-distribution.md) |
 | `docs/release/` | 릴리스 노트·절차서·점검표·SignPath 신청 자료 | [notes-0.4.0.md](release/notes-0.4.0.md) · [runbook-0.4.0.md](release/runbook-0.4.0.md) · [signpath/README.md](release/signpath/README.md) |
 | `docs/store/` | Microsoft Store 등록 자료·개인정보 처리방침·MSIX 안내·스크린숏·로고 | [microsoft-store-listing.md](store/microsoft-store-listing.md) · [msix-packaging.md](store/msix-packaging.md) · [assets/README.md](store/assets/README.md) |
