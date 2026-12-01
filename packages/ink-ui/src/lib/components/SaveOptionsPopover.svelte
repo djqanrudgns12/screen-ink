@@ -1,4 +1,5 @@
 <script>
+  import { tick } from 'svelte';
   import ImageSizeSelect from './ImageSizeSelect.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
@@ -44,6 +45,8 @@
   /** @type {import('@screen-ink/client').ImageScaleMode} */
   let draftScaleMode = $state('native');
   let syncedOnce = false;
+  /** @type {HTMLDivElement | null} */
+  let popoverEl = $state(null);
 
   $effect(() => {
     if (!syncedOnce) {
@@ -53,6 +56,42 @@
       draftScaleMode = scaleMode;
     }
   });
+
+  $effect(() => {
+    const el = popoverEl;
+    if (!el) return;
+    let alive = true;
+    void tick().then(() => {
+      if (!alive || !el) return;
+      const first = /** @type {HTMLElement | null} */ (
+        el.querySelector('button:not(:disabled), select:not(:disabled)')
+      );
+      first?.focus();
+    });
+    return () => {
+      alive = false;
+    };
+  });
+
+  /** @param {KeyboardEvent} e */
+  function handleKeyDown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (e.key === 'Tab' && popoverEl) {
+      const items = [...popoverEl.querySelectorAll('button:not(:disabled), select:not(:disabled)')];
+      if (!items.length) return;
+      e.preventDefault();
+      const idx = items.indexOf(/** @type {Element} */ (document.activeElement));
+      const next = e.shiftKey
+        ? (idx <= 0 ? items.length - 1 : idx - 1)
+        : (idx + 1) % items.length;
+      /** @type {HTMLElement} */ (items[next]).focus();
+    }
+  }
 
   /** @param {Event} e */
   function stop(e) {
@@ -69,6 +108,7 @@
 </script>
 
 <div
+  bind:this={popoverEl}
   class="ink-save-popover"
   role="dialog"
   tabindex="-1"
@@ -78,6 +118,18 @@
   bind:offsetHeight={boxHeight}
   onpointerenter={() => onHover(true)}
   onpointerleave={() => onHover(false)}
+  onfocusin={() => onHover(true)}
+  onfocusout={(e) => {
+    if (
+      e.currentTarget instanceof HTMLElement &&
+      e.relatedTarget instanceof Node &&
+      e.currentTarget.contains(e.relatedTarget)
+    ) {
+      return;
+    }
+    onHover(false);
+  }}
+  onkeydown={handleKeyDown}
   onpointerdown={stop}
   onpointermove={stop}
   onpointerup={stop}
@@ -158,6 +210,8 @@
     --sp-border: var(--ink-cw-border);
     --sp-soft: var(--ink-cw-soft);
     --sp-shadow: var(--ink-cw-shadow);
+    --ink-size-select-opt-bg: var(--ink-surface);
+    --ink-size-select-opt-fg: var(--ink-text);
 
     position: absolute;
     left: 0;

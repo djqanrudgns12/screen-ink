@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  EXTRA_CAPTURE_ACTIONS,
   TRAY_POPOVER_WIDTH_PX,
   TRAY_ROW_HEIGHT_PX,
   TRAY_TILES,
@@ -294,4 +295,16 @@ test('P2: 트레이 팝오버에서 Mod+, 단축키는 settings 동작을 반환
   assert.deepEqual(resolveMenuKeyAction({ key: ',', code: 'Comma', ctrlKey: true }, items, -1), { type: 'settings' });
   assert.deepEqual(resolveMenuKeyAction({ key: ',', code: 'Comma', metaKey: true }, items, 0), { type: 'settings' });
   assert.deepEqual(resolveMenuKeyAction({ key: ',', code: 'Comma' }, items, 0), { type: 'noop' });
+});
+
+test('트레이 캡처 더 보기 7항목이 고유 ID·아이콘·i18n 키를 가진다', () => {
+  const ko = JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'areas', 'tray.ko.json'), 'utf8'));
+  const en = JSON.parse(readFileSync(join(HERE, '..', 'i18n', 'areas', 'tray.en.json'), 'utf8'));
+  assert.equal(EXTRA_CAPTURE_ACTIONS.length, 7);
+  assert.equal(new Set(EXTRA_CAPTURE_ACTIONS.map((a) => a.id)).size, 7);
+  assert.equal(new Set(EXTRA_CAPTURE_ACTIONS.map((a) => a.icon)).size, 7);
+  for (const { id } of EXTRA_CAPTURE_ACTIONS) {
+    assert.ok(ko[`tray.capture.${id}`], `tray.ko.json에 tray.capture.${id} 없음`);
+    assert.ok(en[`tray.capture.${id}`], `tray.en.json에 tray.capture.${id} 없음`);
+  }
 });

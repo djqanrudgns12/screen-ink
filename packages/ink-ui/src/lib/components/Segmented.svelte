@@ -9,6 +9,7 @@
    *   label?: string,
    *   mono?: boolean,
    *   compact?: boolean,
+   *   wrap?: boolean,
    *   disabled?: boolean,
    *   onChange?: (value: any) => void,
    *   class?: string,
@@ -20,6 +21,7 @@
     label = '',
     mono = false,
     compact = false,
+    wrap = false,
     disabled = false,
     onChange = undefined,
     class: className = '',
@@ -41,7 +43,7 @@
   orientation="horizontal"
   {disabled}
   aria-label={label || undefined}
-  class="ink-seg {mono ? 'ink-mono' : ''} {compact ? 'is-compact' : ''} {className}"
+  class="ink-seg {mono ? 'ink-mono' : ''} {compact ? 'is-compact' : ''} {wrap ? 'is-wrap' : ''} {className}"
 >
   {#each options as opt (String(opt.value))}
     <RadioGroup.Item
@@ -60,6 +62,9 @@
   :global(.ink-seg) {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: var(--ink-seg-pad);
     gap: var(--ink-seg-gap);
     border-radius: var(--ink-r-seg);
@@ -67,8 +72,15 @@
     box-shadow: var(--ink-seg-ring);
     border: 1px solid var(--ink-card-border);
     background-clip: padding-box;
-    overflow: hidden;
-    flex: none;
+    flex: 0 1 auto;
+  }
+
+  :global(.ink-seg.is-wrap) {
+    justify-content: flex-start;
+  }
+
+  :global(.ink-seg.is-wrap .ink-seg-item::before) {
+    display: none;
   }
 
   :global(.ink-seg-item) {

@@ -14,6 +14,7 @@
     "test": "node --test \"scripts/*.test.mjs\" \"scripts/lib/*.test.mjs\" && npm run test --workspaces --if-present",
     "check": "npm run check --workspaces --if-present",
     "ui:dev": "npm run dev -w @screen-ink/ui",
+    "e2e": "playwright test",
     "app:dev": "node scripts/tauri.mjs dev",
     "app:build": "node scripts/tauri.mjs build",
     "app:build:store": "node scripts/tauri.mjs build --no-bundle --features store-build,telemetry",

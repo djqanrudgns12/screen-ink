@@ -19,7 +19,7 @@
   .ink-image-size {
     min-width: 0;
     max-width: 100%;
-    height: 26px;
+    height: var(--ink-size-select-h, 26px);
     padding-inline: 6px;
     border: 1px solid var(--ink-size-select-border, var(--sp-border, var(--ink-line)));
     border-radius: 6px;
@@ -31,7 +31,7 @@
   }
 
   .ink-image-size option {
-    color: var(--ink-text);
-    background: var(--ink-bg);
+    color: var(--ink-size-select-opt-fg, var(--ink-text));
+    background: var(--ink-size-select-opt-bg, var(--ink-bg));
   }
 </style>

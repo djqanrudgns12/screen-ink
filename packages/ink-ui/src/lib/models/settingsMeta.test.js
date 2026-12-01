@@ -6,6 +6,7 @@ import {
   formatLocationSub,
   formatSettingValue,
   formatShapeOnHoldSub,
+  parseFixedSizeInput,
 } from './settingsMeta.js';
 
 test('formats setting values into short Korean and English labels', () => {
@@ -172,4 +173,17 @@ test('formats update.auto and annotate.font metadata labels and values', () => {
   assert.equal(pinChange.label, '붙이기 기본 디자인');
   assert.equal(pinChange.beforeText, '프로스티드 타호');
   assert.equal(pinChange.afterText, '버터 노트');
+});
+
+test('고정 영역 크기 입력 검증(parseFixedSizeInput)이 정수만 허용하고 잘못된 값은 되돌린다', () => {
+  assert.deepEqual(parseFixedSizeInput('800', 640), { ok: true, value: 800 });
+  assert.deepEqual(parseFixedSizeInput(' 1 ', 640), { ok: true, value: 1 });
+  assert.deepEqual(parseFixedSizeInput('8192', 480), { ok: true, value: 8192 });
+  assert.deepEqual(parseFixedSizeInput('0', 640), { ok: false, value: 640 });
+  assert.deepEqual(parseFixedSizeInput('9000', 640), { ok: false, value: 640 });
+  assert.deepEqual(parseFixedSizeInput('640.5', 640), { ok: false, value: 640 });
+  assert.deepEqual(parseFixedSizeInput('', 640), { ok: false, value: 640 });
+  assert.deepEqual(parseFixedSizeInput('1e3', 640), { ok: false, value: 640 });
+  assert.deepEqual(parseFixedSizeInput('abc', 480), { ok: false, value: 480 });
+  assert.equal(formatSettingValue('capture.fixedWidth', 640), '640px');
 });

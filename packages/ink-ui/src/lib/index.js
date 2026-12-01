@@ -113,6 +113,9 @@ export {
   formatRgb,
   formatColor,
   toggleColorFormat,
+  resolveCustomSelectionKey,
+  computeFixedCaptureRect,
+  computeCustomBadgePosition,
 } from './models/captureOverlay.js';
 export { resolveTheme, applyTheme, watchSystemTheme, resolveTextScale, applyTextScale } from './models/theme.js';
 export { computePopoverFit } from './models/popoverFit.js';
@@ -134,6 +137,7 @@ export {
   formatShapeOnHoldSub,
   formatLocationSub,
   formatFirstRunConflict,
+  parseFixedSizeInput,
 } from './models/settingsMeta.js';
 export {
   subjectParticle,

@@ -16,3 +16,6 @@ packages/*/dist/
 *.local.md
 .local/
 .wrangler/
+test-results/
+playwright-report/
+blob-report/

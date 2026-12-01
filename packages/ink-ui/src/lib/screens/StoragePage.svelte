@@ -401,6 +401,7 @@
       <Segmented
         label={t('page.capture.scaleModeAria')}
         value={scaleMode}
+        wrap={true}
         options={[
           { value: 'native', label: t('page.capture.scaleMode.native') },
           { value: 'logical1x', label: t('page.capture.scaleMode.logical1x') },

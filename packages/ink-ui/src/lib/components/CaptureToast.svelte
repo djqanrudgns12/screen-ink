@@ -23,6 +23,8 @@
    *   onDismiss?: () => void,
    *   onmouseenter?: () => void,
    *   onmouseleave?: () => void,
+   *   onfocusin?: (e: FocusEvent) => void,
+   *   onfocusout?: (e: FocusEvent) => void,
    *   class?: string,
    * }}
    */
@@ -41,6 +43,8 @@
     onDismiss = undefined,
     onmouseenter = undefined,
     onmouseleave = undefined,
+    onfocusin = undefined,
+    onfocusout = undefined,
     class: className = '',
   } = $props();
 
@@ -51,8 +55,11 @@
   /** @type {import('@screen-ink/client').ImageScaleMode} */
   let draftScaleMode = $state('native');
   let lastViewId = -1;
+  /** @type {HTMLElement | null} */
+  let cardEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let optionsEl = $state(null);
+  let prevOptionsOpen = false;
 
   $effect(() => {
     const id = view?.id ?? -1;
@@ -66,7 +73,24 @@
   });
 
   $effect(() => {
-    if (!optionsOpen) return;
+    const wasOpen = prevOptionsOpen;
+    prevOptionsOpen = optionsOpen;
+    if (!optionsOpen) {
+      if (wasOpen) {
+        let alive = true;
+        void tick().then(() => {
+          if (!alive || !cardEl) return;
+          const caretBtn = /** @type {HTMLElement | null} */ (
+            cardEl.querySelector('.ink-toast-split-caret')
+          );
+          caretBtn?.focus();
+        });
+        return () => {
+          alive = false;
+        };
+      }
+      return;
+    }
     let alive = true;
     void tick().then(() => {
       if (!alive || !optionsEl) return;
@@ -132,6 +156,7 @@
 {#if view}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <section
+    bind:this={cardEl}
     class="ink-toast-card {className}"
     class:is-entering={entering}
     class:is-leaving={leaving}
@@ -142,6 +167,8 @@
     aria-label={view.ariaLabel}
     {onmouseenter}
     {onmouseleave}
+    {onfocusin}
+    {onfocusout}
     onkeydown={handleOptionsKeyDown}
     oncontextmenu={handleContextMenu}
   >
@@ -757,6 +784,9 @@
     --ink-size-select-bg: var(--ink-toast-cta-ghost-bg);
     --ink-size-select-fg: var(--ink-toast-cta-ghost-text);
     --ink-size-select-border: var(--ink-toast-cta-ghost-border);
+    --ink-size-select-h: 22px;
+    --ink-size-select-opt-bg: var(--ink-toast-thumb-bg);
+    --ink-size-select-opt-fg: var(--ink-toast-text);
   }
 
   .ink-toast-opt-note {

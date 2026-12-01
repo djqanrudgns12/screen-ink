@@ -96,7 +96,7 @@
   "page.capture.resultAria": "Enter or double-click action",
   "page.capture.scaleMode": "Export resolution",
   "page.capture.scaleMode.logical1x": "Display size (1×)",
-  "page.capture.scaleMode.native": "Native size",
+  "page.capture.scaleMode.native": "Original size",
   "page.capture.scaleModeAria": "Export resolution",
   "page.capture.scaleModeSub": "Display size (1×) only removes HiDPI scaling; 50% and 1920 px max make files lighter",
   "page.capture.section.history": "History",
