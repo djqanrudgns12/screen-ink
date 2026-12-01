@@ -6,6 +6,7 @@ pub mod case;
 pub mod draw;
 pub mod live_zoom;
 pub mod package;
+pub mod pending;
 pub mod ports;
 mod quick;
 mod recent;
@@ -16,6 +17,7 @@ pub mod topmost;
 pub mod vision;
 mod window_capture;
 
+pub use pending::{PendingOp, Resolve};
 pub use ports::{BorderStyle, PinError, WindowPinner};
 pub use ports::{
     AutostartControl, Clipboard, ClipboardPinRead, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart, NoopUpdater,

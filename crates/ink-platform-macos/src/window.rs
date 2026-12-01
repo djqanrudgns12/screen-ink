@@ -22,8 +22,34 @@ pub const PANEL_KEY_TAG: &str = "__ink_panel_key__";
 /// `patches/tao` `create_window`가 비-키 `TaoPanel`을 생성하도록 알리는 센티넬 태그.
 pub const PANEL_NOKEY_TAG: &str = "__ink_panel_nokey__";
 
-/// NSWindowCollectionBehavior: 모든 Space · 고정 · 창 순환 제외 · 전체 화면 앱 위.
-pub(crate) const ALL_SPACES: usize = 1 << 0 | 1 << 4 | 1 << 6 | 1 << 8;
+/// `NSWindowCollectionBehavior` 상호배타 비트 충돌(`CanJoinAllSpaces` vs `MoveToActiveSpace`)을 금지하는 정책(`LC-04`).
+/// 기존 비트에 `|`로 누적하지 않고 매번 전체 비트마스크를 계산해 덮어쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpacePolicy {
+    /// 모든 Space · 고정 · 창 순환 제외 · 전체 화면 보조(오버레이·섬·핀 등).
+    AllSpaces,
+    /// 현재 활성 Space로 이동 · 창 순환 제외 · 전체 화면 보조(업데이트 창 등 비활성화 일반 창).
+    MoveToActive,
+    /// 시스템 기본 Space 관리.
+    Managed,
+}
+
+impl SpacePolicy {
+    pub const fn behavior_bits(self) -> usize {
+        const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+        const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+        const STATIONARY: usize = 1 << 4;
+        const IGNORES_CYCLE: usize = 1 << 6;
+        const FULL_SCREEN_AUX: usize = 1 << 8;
+        match self {
+            Self::AllSpaces => CAN_JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULL_SCREEN_AUX,
+            Self::MoveToActive => MOVE_TO_ACTIVE_SPACE | IGNORES_CYCLE | FULL_SCREEN_AUX,
+            Self::Managed => 0,
+        }
+    }
+}
+
+pub(crate) const ALL_SPACES: usize = SpacePolicy::AllSpaces.behavior_bits();
 extern "C" {
     fn CGShieldingWindowLevel() -> i32;
 }
@@ -103,7 +129,7 @@ pub fn configure(ns_window: *mut c_void, role: Role) {
         // SAFETY: NSWindow 공개 메서드, 인자 형식은 NSInteger·NSUInteger·BOOL.
         unsafe {
             let _: () = msg_send![w, setLevel: level];
-            let _: () = msg_send![w, setCollectionBehavior: ALL_SPACES];
+            let _: () = msg_send![w, setCollectionBehavior: SpacePolicy::AllSpaces.behavior_bits()];
             let _: () = msg_send![w, setHasShadow: has_shadow];
             let _: () = msg_send![w, setHidesOnDeactivate: false];
         }
@@ -182,11 +208,19 @@ pub fn place(ns_window: *mut c_void, space: &Space, bounds: PhysRect) -> bool {
     .is_some()
 }
 
+fn primary_h_for_space(mtm: MainThreadMarker, space: &Space) -> Option<f64> {
+    if space.primary_height.is_finite() && space.primary_height > 0.0 {
+        Some(space.primary_height)
+    } else {
+        NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height)
+    }
+}
+
 /// 계약 물리 px 사각형 그대로 창을 놓는다(핀 창 — 원래 자리 1:1). 혼합 배율에서 Tauri 물리 좌표는 옆 화면으로
 /// 어긋나서(4K에서 50pt, FHD에서 190pt, 2026-11-26 실측) 포인트로 바꿔 직접 놓는다. 메인 스레드가 아니면 false.
 pub fn place_rect(ns_window: *mut c_void, space: &Space, r: PhysRect) -> bool {
     let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
-    let Some(primary_h) = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height) else { return false };
+    let Some(primary_h) = primary_h_for_space(mtm, space) else { return false };
     let RectF { x, y, w: pw, h: ph } = space.rect_to_points(r);
     let Some(frame) = finite_ns_rect(x, primary_h - (y + ph), pw, ph) else {
         log::warn!("window::place_rect skipped non-finite rect: ({x}, {y}, {pw}, {ph})");
@@ -201,14 +235,21 @@ pub fn place_rect(ns_window: *mut c_void, space: &Space, r: PhysRect) -> bool {
     .is_some()
 }
 
+/// 지금 창 틀 → (계약 물리 px, 중심 화면 배율). 메인 스레드가 아니면 `None`(`CORE-04`/`NEW-16`).
+pub fn frame_phys_and_scale(ns_window: *mut c_void, space: &Space) -> Option<(PhysRect, f64)> {
+    let (w, mtm) = (window(ns_window)?, MainThreadMarker::new()?);
+    let primary_h = primary_h_for_space(mtm, space)?;
+    crate::guard::objc_guard("window::frame_phys", || {
+        // SAFETY: NSWindow 공개 메서드.
+        let f: NSRect = unsafe { msg_send![w, frame] };
+        let cg = crate::coords::cocoa_to_cg(RectF::new(f.origin.x, f.origin.y, f.size.width, f.size.height), primary_h);
+        (space.rect_to_phys(cg), space.scale_for_rect(cg))
+    })
+}
+
 /// 지금 창 틀 → 계약 물리 px(핀 휠 확대가 지금 자리를 읽을 때). 메인 스레드가 아니면 None.
 pub fn frame_phys(ns_window: *mut c_void, space: &Space) -> Option<PhysRect> {
-    let (w, mtm) = (window(ns_window)?, MainThreadMarker::new()?);
-    let primary_h = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height)?;
-    // SAFETY: NSWindow 공개 메서드.
-    let f: NSRect = unsafe { msg_send![w, frame] };
-    let cg = crate::coords::cocoa_to_cg(RectF::new(f.origin.x, f.origin.y, f.size.width, f.size.height), primary_h);
-    Some(space.rect_to_phys(cg))
+    frame_phys_and_scale(ns_window, space).map(|(r, _)| r)
 }
 
 /// 지금 창 틀 → CG 전역 포인트(핀 논리 줌 계산용). 메인 스레드가 아니면 None.
@@ -272,7 +313,7 @@ pub(crate) fn screen_frame(mtm: MainThreadMarker, s: &Placed) -> Option<NSRect> 
 /// 맥은 창 크기를 바꿀 때 왼쪽 아래를 고정하므로, 크기가 바뀔 때마다 다시 불러 윗변을 붙든다.
 pub fn place_below(ns_window: *mut c_void, space: &Space, icon: RectF, pad: f64, gap: f64) -> bool {
     let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
-    let Some(primary_h) = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height) else { return false };
+    let Some(primary_h) = primary_h_for_space(mtm, space) else { return false };
     let (cx, cy) = (icon.x + icon.w / 2.0, icon.y + icon.h / 2.0);
     let Some(s) = space.screens.iter().find(|s| cx >= s.pt.x && cx < s.pt.right() && cy >= s.pt.y && cy < s.pt.bottom()).or(space.screens.first()) else { return false };
     // SAFETY: NSWindow 공개 메서드.
@@ -320,12 +361,10 @@ pub fn show_non_activating(ns_window: *mut c_void) -> bool {
     let Some(w) = window(ns_window) else {
         return false;
     };
-    const NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
     crate::guard::objc_guard("window::show_non_activating", || {
-        // SAFETY: NSWindow 공개 메서드(메인 스레드). 현재 활성 Space로 이동 후 orderFrontRegardless로 비활성 표시한다.
+        // SAFETY: NSWindow 공개 메서드(메인 스레드). OR 누적 없이 SpacePolicy::MoveToActive로 전체 마스크를 덮어쓴다(LC-04).
         unsafe {
-            let cur: usize = msg_send![w, collectionBehavior];
-            let _: () = msg_send![w, setCollectionBehavior: cur | NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE];
+            let _: () = msg_send![w, setCollectionBehavior: SpacePolicy::MoveToActive.behavior_bits()];
             let _: () = msg_send![w, orderFrontRegardless];
         }
     })
@@ -517,5 +556,24 @@ pub fn deactivate() {
     // SAFETY: NSApplication 공개 메서드.
     unsafe {
         let _: () = msg_send![&*app, deactivate];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SpacePolicy;
+
+    #[test]
+    fn space_policy는_상호배타_비트를_동시에_세우지_않는다() {
+        const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+        const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+        for policy in [SpacePolicy::AllSpaces, SpacePolicy::MoveToActive, SpacePolicy::Managed] {
+            let bits = policy.behavior_bits();
+            assert!(!(bits & CAN_JOIN_ALL_SPACES != 0 && bits & MOVE_TO_ACTIVE_SPACE != 0));
+        }
+        assert_ne!(SpacePolicy::MoveToActive.behavior_bits() & MOVE_TO_ACTIVE_SPACE, 0);
+        assert_eq!(SpacePolicy::MoveToActive.behavior_bits() & CAN_JOIN_ALL_SPACES, 0);
+        assert_ne!(SpacePolicy::AllSpaces.behavior_bits() & CAN_JOIN_ALL_SPACES, 0);
+        assert_eq!(SpacePolicy::AllSpaces.behavior_bits() & MOVE_TO_ACTIVE_SPACE, 0);
     }
 }

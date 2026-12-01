@@ -105,6 +105,8 @@ pub struct Space {
     pub screens: Vec<Placed>,
     /// 맞닿은 채 밀기로 정했으면 true, `포인트 × 가장 큰 배율` 대체 배치면 false
     pub packed: bool,
+    /// Cocoa ↔ CG 뒤집기용 주 화면 포인트 높이(`screens[primary].frame.h` 캐시 — 반복 열거 회피, NEW-16).
+    pub primary_height: f64,
 }
 
 /// 포인트 → 물리 px(그 화면 기준). 변환 규칙 ①.
@@ -230,7 +232,13 @@ impl Space {
         for (i, p) in out.iter_mut().enumerate() {
             p.id = i as u32;
         }
-        Self { screens: out, packed }
+        let primary_height = screens
+            .iter()
+            .find(|s| s.primary)
+            .or_else(|| screens.first())
+            .map(|s| s.frame.h)
+            .unwrap_or(0.0);
+        Self { screens: out, packed, primary_height }
     }
 
     /// 계약 모니터 배치.
@@ -275,6 +283,12 @@ impl Space {
             }
             None => PhysRect::from_edges(r.x.round() as i32, r.y.round() as i32, r.right().round() as i32, r.bottom().round() as i32),
         }
+    }
+
+    /// 창 중심이 놓인 화면의 배율(`rect_to_phys`와 동일 SSOT — DOM 박스 배율 통일용, CORE-04).
+    pub fn scale_for_rect(&self, r: RectF) -> f64 {
+        let (cx, cy) = r.center();
+        self.screen_at_pt(cx, cy).map(|s| s.scale).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0)
     }
 
     /// 물리 px 사각형 → CG 전역 포인트(핀 창처럼 임의 사각형을 포인트로 놓을 때). [`Self::rect_to_phys`]의 반대 —
@@ -488,5 +502,34 @@ mod tests {
         assert_eq!(finite_rect(0.0, 0.0, 100.0, -10.0), None);
         assert_eq!(finite_rect(0.0, 0.0, f64::NEG_INFINITY, 100.0), None);
         assert_eq!(finite_rect(0.0, 0.0, 200_000.0, 100.0), None);
+    }
+
+    #[test]
+    fn 혼합_dpi_우측_좌측음수_상단_화면걸침에서_중심배율과_물리좌표가_0px로_일치한다() {
+        let s = Space::new(&[
+            scr(1, 0.0, 0.0, 1920.0, 1080.0, 2.0, true),
+            scr(2, 1920.0, 0.0, 1920.0, 1080.0, 1.0, false),
+            scr(3, -1920.0, 0.0, 1920.0, 1080.0, 1.0, false),
+            scr(4, 0.0, -1080.0, 1920.0, 1080.0, 1.5, false),
+        ]);
+        assert!((s.primary_height - 1080.0).abs() < 1e-9);
+        // 1) 우측 FHD 위 창
+        let right_win = RectF::new(2020.0, 100.0, 800.0, 500.0);
+        assert_eq!(s.rect_to_phys(right_win), PhysRect::new(3940, 100, 800, 500));
+        assert_eq!(s.scale_for_rect(right_win), 1.0);
+        // 2) 좌측 음수 FHD 위 창
+        let left_win = RectF::new(-1000.0, 100.0, 600.0, 400.0);
+        assert_eq!(s.rect_to_phys(left_win), PhysRect::new(-1000, 100, 600, 400));
+        assert_eq!(s.scale_for_rect(left_win), 1.0);
+        // 3) 상단 1.5x 위 창
+        let top_win = RectF::new(100.0, -900.0, 600.0, 400.0);
+        assert_eq!(s.scale_for_rect(top_win), 1.5);
+        let top_phys = s.rect_to_phys(top_win);
+        assert_eq!((top_phys.w, top_phys.h), (900, 600));
+        // 4) 두 화면 걸침(중심이 오른쪽 1.0x 화면) -> 상자·배율 모두 동일 화면(1.0) 사용
+        let span_win = RectF::new(1800.0, 100.0, 600.0, 400.0);
+        assert_eq!(s.scale_for_rect(span_win), 1.0);
+        let span_phys = s.rect_to_phys(span_win);
+        assert_eq!((span_phys.w, span_phys.h), (600, 400));
     }
 }

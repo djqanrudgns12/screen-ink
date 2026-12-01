@@ -11,7 +11,7 @@
 //! - 패널·층은 메인 스레드 전용(thread_local). 서비스는 메인 스레드에서 부른다.
 
 use crate::coords::{Placed, RectF};
-use crate::window::{overlay_level, screen_frame, ALL_SPACES};
+use crate::window::{overlay_level, screen_frame, SpacePolicy};
 use block2::RcBlock;
 use ink_app::{Frame, MagnifierFrame};
 use ink_domain::geometry::PhysRect;
@@ -330,7 +330,7 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
     window.setIgnoresMouseEvents(true);
     window.setHidesOnDeactivate(false);
     window.setLevel(mag_level());
-    window.setCollectionBehavior(NSWindowCollectionBehavior(ALL_SPACES));
+    window.setCollectionBehavior(NSWindowCollectionBehavior(SpacePolicy::AllSpaces.behavior_bits()));
     // 확인용(SCREEN_INK_ZOOM_SHARE=1): 화면 찍기에 돋보기가 보이게 — 배율·뒤집기 실측에만 쓴다
     let share = std::env::var("SCREEN_INK_ZOOM_SHARE").is_ok_and(|v| v == "1");
     window.setSharingType(if share { NSWindowSharingType::ReadOnly } else { NSWindowSharingType::None });
@@ -565,10 +565,73 @@ fn cursor_shape() -> Option<Shape> {
     Some(Shape { image: cg, hot: (hot.x, hot.y), size: (size.width, size.height) })
 }
 
-/// 진짜 커서: 그 모니터 안이면 숨기고 확대 커서를 그린다, 밖이면 보인다(숨긴 만큼만 되돌린다).
+fn system_set_cursor_hidden(hidden: bool) -> bool {
+    // SAFETY: 숨김·보임은 CursorHideLease의 hidden 상태 변화와 1:1 짝을 맞춘다.
+    let rc = unsafe {
+        if hidden {
+            CGDisplayHideCursor(CGMainDisplayID())
+        } else {
+            CGDisplayShowCursor(CGMainDisplayID())
+        }
+    };
+    rc == 0
+}
+
+fn system_show_cursor() {
+    // SAFETY: Drop 시 hidden == true인 1회 숨김을 반드시 되돌린다.
+    unsafe {
+        let _ = CGDisplayShowCursor(CGMainDisplayID());
+    }
+}
+
+/// 진짜 커서 숨김/표시 카운트 짝을 보장하는 RAII 임대 가드(`NEW-12`).
+struct CursorHideLease {
+    hidden: bool,
+    on_drop_show: fn(),
+}
+
+impl CursorHideLease {
+    fn new() -> Self {
+        Self { hidden: false, on_drop_show: system_show_cursor }
+    }
+
+    #[cfg(test)]
+    fn with_drop_hook(on_drop_show: fn()) -> Self {
+        Self { hidden: false, on_drop_show }
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    fn sync_with<F: FnOnce(bool) -> bool>(&mut self, want_hidden: bool, apply: F) {
+        if want_hidden != self.hidden && apply(want_hidden) {
+            self.hidden = want_hidden;
+        }
+    }
+
+    fn show_with<F: FnOnce(bool) -> bool>(&mut self, apply: F) {
+        self.sync_with(false, apply);
+    }
+}
+
+impl Drop for CursorHideLease {
+    fn drop(&mut self) {
+        if self.hidden {
+            (self.on_drop_show)();
+            self.hidden = false;
+        }
+    }
+}
+
+fn resolve_want_cursor_hidden(allowed: bool, locked: bool, follow: FollowMode, inside: bool, shape_ready: bool) -> bool {
+    should_draw_magnified_cursor(locked, follow) && allowed && inside && shape_ready
+}
+
+/// 진짜 커서: 그 모니터 안이고 커서 모양 준비가 끝난 뒤에만 숨기고 확대 커서를 그린다(`DZ-08`/`NEW-12`).
 struct CursorState {
     allowed: bool,
-    hidden: bool,
+    lease: CursorHideLease,
     ticks: u32,
     shape: Option<Shape>,
 }
@@ -582,25 +645,21 @@ impl CursorState {
         if !self.allowed {
             return;
         }
-        let (x, y) = crate::display::cursor_pt();
-        // 실수 물리 px(그 화면 기준) — 정수로 자르지 않아 확대 커서가 화소 단위로 튀지 않는다
-        let c = (placed.phys.x as f64 + (x - placed.pt.x) * placed.scale, placed.phys.y as f64 + (y - placed.pt.y) * placed.scale);
-        let inside = x >= placed.pt.x && x < placed.pt.right() && y >= placed.pt.y && y < placed.pt.bottom();
-        if inside != self.hidden {
-            // SAFETY: 숨김·보임은 짝을 맞춘다(hidden 상태로 센다).
-            let ok = unsafe { if inside { CGDisplayHideCursor(CGMainDisplayID()) } else { CGDisplayShowCursor(CGMainDisplayID()) } } == 0;
-            if ok {
-                self.hidden = inside;
-            }
-        }
+        // DZ-08: cursor_shape() 확보를 숨김보다 먼저 수행해 None일 때 OS 커서까지 사라지지 않게 한다.
         if self.ticks % CURSOR_SHAPE_TICKS == 0 || self.shape.is_none() {
             self.shape = cursor_shape();
         }
         self.ticks = self.ticks.wrapping_add(1);
+        let (x, y) = crate::display::cursor_pt();
+        // 실수 물리 px(그 화면 기준) — 정수로 자르지 않아 확대 커서가 화소 단위로 튀지 않는다
+        let c = (placed.phys.x as f64 + (x - placed.pt.x) * placed.scale, placed.phys.y as f64 + (y - placed.pt.y) * placed.scale);
+        let inside = x >= placed.pt.x && x < placed.pt.right() && y >= placed.pt.y && y < placed.pt.bottom();
+        let want_hidden = resolve_want_cursor_hidden(self.allowed, locked, follow, inside, self.shape.is_some());
+        self.lease.sync_with(want_hidden, system_set_cursor_hidden);
         let (qx, qy) = magnified_point_f(monitor, vp, c);
         PANEL.with_borrow(|p| {
             let Some(p) = p.as_ref() else { return };
-            quiet(|| match (&self.shape, self.hidden) {
+            quiet(|| match (&self.shape, self.lease.is_hidden()) {
                 (Some(shape), true) => {
                     let k = CURSOR_MAX_SCALE;
                     let (w, h) = (shape.size.0 * k, shape.size.1 * k);
@@ -622,13 +681,7 @@ impl CursorState {
     }
 
     fn restore(&mut self) {
-        if self.hidden {
-            // SAFETY: 숨긴 것 한 번을 되돌린다.
-            unsafe {
-                let _ = CGDisplayShowCursor(CGMainDisplayID());
-            }
-            self.hidden = false;
-        }
+        self.lease.show_with(system_set_cursor_hidden);
         PANEL.with_borrow(|p| {
             if let Some(p) = p.as_ref() {
                 quiet(|| p.cursor.setHidden(true));
@@ -812,7 +865,7 @@ impl ink_app::Magnifier for MacMagnifier {
             unsafe { stream.stopCaptureWithCompletionHandler(None) };
             return Err("zoom panel objc exception".into());
         }
-        let mut cursor = CursorState { allowed: allow_background_cursor(), hidden: false, ticks: 0, shape: None };
+        let mut cursor = CursorState { allowed: allow_background_cursor(), lease: CursorHideLease::new(), ticks: 0, shape: None };
         cursor.sync(&placed, monitor, frame_req.viewport, frame_req.locked, frame_req.follow);
         let cb = self.on_input.clone();
         let active_session = self.session.clone();
@@ -1068,5 +1121,47 @@ mod tests {
         };
         assert!(placed_same_display(&a, &b));
         assert!(!placed_same_display(&a, &c));
+    }
+
+    #[test]
+    fn cursor_hide_lease는_drop시_짝을_맞춰_복구하고_shape_없으면_숨기지_않는다() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DROP_RESTORE_COUNT: AtomicUsize = AtomicUsize::new(0);
+        fn count_restore() {
+            DROP_RESTORE_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+
+        DROP_RESTORE_COUNT.store(0, Ordering::SeqCst);
+        // 1) shape가 없으면(inside 여도) 시스템 커서를 숨기지 않는다(DZ-08).
+        assert!(!resolve_want_cursor_hidden(true, false, FollowMode::Smooth, true, false));
+        assert!(resolve_want_cursor_hidden(true, false, FollowMode::Smooth, true, true));
+
+        // 2) 숨김 상태로 Drop되면 정확히 1회 복구 콜백 호출(NEW-12).
+        {
+            let mut lease = CursorHideLease::with_drop_hook(count_restore);
+            lease.sync_with(true, |_| true);
+            assert!(lease.is_hidden());
+        }
+        assert_eq!(DROP_RESTORE_COUNT.load(Ordering::SeqCst), 1);
+
+        // 3) 이미 show로 풀렸으면 Drop 시 중복 복구하지 않는다.
+        {
+            let mut lease = CursorHideLease::with_drop_hook(count_restore);
+            lease.sync_with(true, |_| true);
+            lease.show_with(|h| {
+                assert!(!h);
+                true
+            });
+            assert!(!lease.is_hidden());
+        }
+        assert_eq!(DROP_RESTORE_COUNT.load(Ordering::SeqCst), 1);
+
+        // 4) hide 시스템 호출이 실패하면 hidden 상태를 올리지 않으므로 Drop 복구도 없다.
+        {
+            let mut lease = CursorHideLease::with_drop_hook(count_restore);
+            lease.sync_with(true, |_| false);
+            assert!(!lease.is_hidden());
+        }
+        assert_eq!(DROP_RESTORE_COUNT.load(Ordering::SeqCst), 1);
     }
 }

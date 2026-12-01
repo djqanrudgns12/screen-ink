@@ -12,7 +12,7 @@
 //! 메인 스레드 전용이다. 패널은 메인 스레드의 thread_local에만 두고, 다른 스레드에서 부르면 아무것도 하지 않는다.
 
 use crate::coords::{around, cocoa_to_cg, Placed, RectF, Space};
-use crate::window::{overlay_level, screen_frame, ALL_SPACES};
+use crate::window::{overlay_level, screen_frame, SpacePolicy};
 use crate::{capture, pixels};
 use ink_domain::geometry::PhysRect;
 use objc2::rc::Retained;
@@ -168,7 +168,7 @@ fn make(mtm: MainThreadMarker) -> Panel {
     window.setIgnoresMouseEvents(true);
     window.setHidesOnDeactivate(false);
     window.setLevel(freeze_level());
-    window.setCollectionBehavior(NSWindowCollectionBehavior(ALL_SPACES));
+    window.setCollectionBehavior(NSWindowCollectionBehavior(SpacePolicy::AllSpaces.behavior_bits()));
     window.setSharingType(NSWindowSharingType::None);
     // 창 색 공간을 그림(SCK sRGB)과 맞춘다: 안 맞으면 층을 넘길 때(flush) CPU가 4K 그림 전체를 디스플레이 색으로
     // 바꿔 24 ms가 든다 → 3.5 ms(2026-11-26 실측). 화면에 낼 때의 색 변환은 창 서버가 한다.

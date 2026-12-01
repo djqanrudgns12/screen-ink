@@ -5283,16 +5283,9 @@ fn report_self_layout<R: Runtime>(
     if lbl.is_empty() {
         return;
     }
-    let inner_origin = win
-        .inner_position()
-        .or_else(|_| win.outer_position())
-        .map(|p| (p.x, p.y))
-        .unwrap_or((0, 0));
-    let outer_size = win
-        .outer_size()
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((0, 0));
-    let eff_scale = win.scale_factor().ok().or(scale).unwrap_or(1.0);
+    let Some((inner_origin, outer_size, eff_scale)) = surfaces::window_phys_geometry(&win, scale) else {
+        return;
+    };
     let geometry_rev = rev.unwrap_or(1);
     if let Some(sls) = app.try_state::<surfaces::SelfLayoutStore>() {
         sls.record(&lbl, geometry_rev, inner_origin, outer_size, eff_scale, &boxes);

@@ -98,11 +98,13 @@ impl SelfLayoutStore {
     }
 
     fn record_handles(&self, pairs: Vec<(u64, String)>) {
-        let mut g = self.handle_labels.lock().unwrap_or_else(|e| e.into_inner());
-        g.clear();
+        // NEW-18: 락 밖에서 새 맵을 완성한 뒤 원자적으로 교체한다.
+        let mut next = HashMap::with_capacity(pairs.len());
         for (h, l) in pairs {
-            g.insert(h, l);
+            next.insert(h, l);
         }
+        let mut g = self.handle_labels.lock().unwrap_or_else(|e| e.into_inner());
+        *g = next;
     }
 
     fn root_bounds(&self, label: &str, cur_inner_origin: (i32, i32), cur_outer_size: (i32, i32)) -> Option<PhysRect> {
@@ -133,6 +135,7 @@ impl SelfLayoutStore {
         }
     }
 
+    #[cfg(test)]
     fn dom_for_handle(
         &self,
         handle: u64,
@@ -228,6 +231,50 @@ fn native_handle<R: Runtime>(win: &WebviewWindow<R>) -> Option<u64> {
     }
 }
 
+/// 창 원점·크기·중심 배율을 단일 계약으로 읽는다(`CORE-04` + `NEW-16`).
+///
+/// - macOS: `ink_platform_macos::space()` 캐시 + `frame_phys_and_scale`로 읽고,
+///   실패(비-메인 스레드 등) 시 tao 좌표(`inner_position`/`outer_size`/`scale_factor`)로 **절대 폴백하지 않는다**.
+/// - Windows/기타: Tauri PMv2 물리 좌표·배율을 사용한다.
+pub(crate) fn window_phys_geometry<R: Runtime>(
+    win: &WebviewWindow<R>,
+    fallback_scale: Option<f64>,
+) -> Option<((i32, i32), (i32, i32), f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = fallback_scale;
+        let ns = win.ns_window().ok()?;
+        let space = ink_platform_macos::space();
+        let (r, scale) = ink_platform_macos::window::frame_phys_and_scale(ns, &space)?;
+        if r.w <= 0 || r.h <= 0 || !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        Some(((r.x, r.y), (r.w, r.h), scale))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let inner_origin = win
+            .inner_position()
+            .or_else(|_| win.outer_position())
+            .map(|p| (p.x, p.y))
+            .ok()?;
+        let outer_size = win
+            .outer_size()
+            .map(|s| (s.width as i32, s.height as i32))
+            .ok()?;
+        if outer_size.0 <= 0 || outer_size.1 <= 0 {
+            return None;
+        }
+        let eff_scale = win
+            .scale_factor()
+            .ok()
+            .or(fallback_scale)
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(1.0);
+        Some((inner_origin, outer_size, eff_scale))
+    }
+}
+
 /// macOS `SCContentFilter(exceptingWindows:)`용 사용자 앱 창(`UserSettings`·`UserUpdater` 등) ID 동기화.
 #[cfg(target_os = "macos")]
 pub fn sync_macos_app_surfaces<R: Runtime>(app: &AppHandle<R>) {
@@ -312,36 +359,29 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
         for (label, win) in self.app.webview_windows() {
             let Some(handle) = native_handle(&win) else { continue };
             let role = classify_label(&label);
-            let outer_size = win.outer_size().map(|s| (s.width as i32, s.height as i32)).unwrap_or((0, 0));
-            let inner_origin = win
-                .inner_position()
-                .or_else(|_| win.outer_position())
-                .map(|p| (p.x, p.y))
-                .unwrap_or((0, 0));
+            let root_bounds = window_phys_geometry(&win, None)
+                .and_then(|(inner_origin, outer_size, _)| self.store.root_bounds(&label, inner_origin, outer_size));
             let (effective_exclude, content_bounds) = match role {
                 SurfaceRole::UserPin => {
                     let id = label.strip_prefix(crate::pins::PREFIX).and_then(|s| s.parse::<u64>().ok());
                     let pin = id.and_then(|i| pin_store.as_ref().and_then(|ps| ps.get(i)));
                     let ex = pin.as_ref().map_or(true, |e| !e.visible);
-                    let cb = self
-                        .store
-                        .root_bounds(&label, inner_origin, outer_size)
-                        .or_else(|| pin.map(|e| e.rect));
+                    let cb = root_bounds.or_else(|| pin.map(|e| e.rect));
                     (ex, cb)
                 }
                 SurfaceRole::UserTimer => {
                     let ex = timer_store
                         .as_ref()
                         .is_some_and(|ts| ts.effective_exclude(&label));
-                    let cb = self.store.root_bounds(&label, inner_origin, outer_size);
-                    (ex, cb)
+                    (ex, root_bounds)
                 }
                 SurfaceRole::CaptureInfra => (true, None),
                 SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu => {
                     let visible = win.is_visible().unwrap_or(false);
-                    (!visible, self.store.root_bounds(&label, inner_origin, outer_size))
+                    (!visible, root_bounds)
                 }
             };
+            let geometry_rev = self.store.revision(&label);
             handle_pairs.push((handle, label.clone()));
             records.push(SurfaceRecord {
                 handle,
@@ -349,7 +389,7 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
                 role,
                 content_bounds,
                 effective_exclude,
-                geometry_rev: self.store.revision(&handle_pairs.last().expect("pushed").1),
+                geometry_rev,
             });
         }
         self.store.record_handles(handle_pairs);
@@ -359,18 +399,17 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
     }
 
     fn self_dom(&self, window: u64, expected_frame: PhysRect) -> Vec<SelfDomNode> {
-        let label = self.store.label_for_handle(window);
-        let win = label.as_deref().and_then(|l| self.app.get_webview_window(l));
-        let cur_inner_origin = win
-            .as_ref()
-            .and_then(|w| w.inner_position().or_else(|_| w.outer_position()).ok())
-            .map(|p| (p.x, p.y));
-        let cur_outer_size = win
-            .as_ref()
-            .and_then(|w| w.outer_size().ok())
-            .map(|s| (s.width as i32, s.height as i32));
+        let Some(label) = self.store.label_for_handle(window) else {
+            return Vec::new();
+        };
+        let Some(win) = self.app.get_webview_window(&label) else {
+            return Vec::new();
+        };
+        let Some((cur_inner_origin, cur_outer_size, _)) = window_phys_geometry(&win, None) else {
+            return Vec::new();
+        };
         self.store
-            .dom_for_handle(window, cur_inner_origin, cur_outer_size, expected_frame)
+            .dom_for_label(&label, Some(cur_inner_origin), Some(cur_outer_size), expected_frame)
     }
 }
 
@@ -431,5 +470,18 @@ mod tests {
         let dom = store.dom_for_handle(77, Some((200, 150)), Some((368, 288)), content_bounds);
         assert_eq!(dom.len(), 2);
         assert_eq!(dom[1].rect, PhysRect::new(240, 370, 80, 28));
+    }
+
+    #[test]
+    fn record_handles는_이전_맵을_원자적으로_교체한다() {
+        let store = SelfLayoutStore::default();
+        store.record_handles(vec![(1, "ink-pin-1".into()), (2, "ink-settings".into())]);
+        assert_eq!(store.label_for_handle(1).as_deref(), Some("ink-pin-1"));
+        assert_eq!(store.label_for_handle(2).as_deref(), Some("ink-settings"));
+
+        store.record_handles(vec![(2, "ink-settings".into()), (3, "ink-timer-1".into())]);
+        assert_eq!(store.label_for_handle(1), None);
+        assert_eq!(store.label_for_handle(2).as_deref(), Some("ink-settings"));
+        assert_eq!(store.label_for_handle(3).as_deref(), Some("ink-timer-1"));
     }
 }
