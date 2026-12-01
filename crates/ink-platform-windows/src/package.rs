@@ -160,14 +160,6 @@ pub fn app_installer_uri() -> Option<String> {
     query_winrt_package_info().app_installer_uri
 }
 
-/// 업데이트 작업 스레드가 WinRT 객체를 모두 놓은 뒤 같은 스레드에서 초기화를 해제한다.
-#[allow(dead_code)]
-pub(crate) fn with_winrt<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let api = ComBase::load()?;
-    let _guard = api.init_thread()?;
-    work()
-}
-
 fn read_hkcu_sz(subkey: &str, value_name: &str) -> Option<String> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
     let key_w = wide(subkey);
@@ -245,18 +237,10 @@ pub fn detect_opposite_channel_installed(current_channel: InstallChannel) -> boo
 
 /// 발표·전체 화면 앱이 앞에 있는지 3상태로 판정한다(Option A Fail-Open: 명백한 `Blocked`만 보류).
 pub fn presentation_state() -> PresentationState {
-    let Some(shell32) = LoadedModule::load("shell32.dll") else {
-        return PresentationState::Clear;
-    };
-    let Some(proc) = shell32.proc(b"SHQueryUserNotificationState\0") else {
-        return PresentationState::Clear;
-    };
-    type QueryFn = unsafe extern "system" fn(*mut i32) -> i32;
-    // SAFETY: `SHQueryUserNotificationState(QUERY_USER_NOTIFICATION_STATE*) -> HRESULT`.
-    let func: QueryFn = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, QueryFn>(proc) };
+    use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
     let mut state: i32 = 0;
-    // SAFETY: 출력 정수 포인터 하나만 넘긴다.
-    let hr = unsafe { func(&mut state) };
+    // SAFETY: `SHQueryUserNotificationState(QUERY_USER_NOTIFICATION_STATE*) -> HRESULT`.
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
     if hr != S_OK {
         return PresentationState::Clear;
     }

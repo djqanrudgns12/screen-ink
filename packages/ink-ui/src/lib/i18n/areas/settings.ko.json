@@ -25,10 +25,6 @@
   "settings.search.aria": "설정 찾기",
   "settings.search.clear": "검색어 지우기",
   "settings.search.empty": "일치하는 설정 없음",
-  "settings.search.emptyHint": "기능 이름, 단축키, 파일 형식 등으로 검색",
-  "settings.search.footer": "↑↓ 이동 · Enter 열기 · Esc 닫기",
-  "settings.search.settingsGroup": "설정 · 설명서",
-  "settings.search.shortcutsGroup": "단축키",
   "settings.search.shortcut": "K",
   "settings.search.shortcut~mac": "⌘K",
   "settings.search.shortcut~win": "Ctrl+K",
@@ -37,12 +33,6 @@
   "settings.info.appSection": "앱",
   "settings.info.version": "버전",
   "settings.info.maker": "만든 이",
-  "settings.info.makerName": "찰떡쌤",
   "settings.info.license": "라이선스",
-  "settings.info.opensource": "오픈소스 고지",
-  "settings.info.opensourceList": "Freesentation · Paperlogy · IBM Plex Mono · Pretendard · Lucide Icons (ISC) · Svelte · bits-ui · Tauri",
-  "settings.info.connectSection": "연결",
-  "settings.info.connectTag": "2차",
-  "settings.info.updatesLabel": "통계·자동 업데이트",
-  "settings.info.updatesSub": "설정과 캡처는 로컬에만 보관하며 통계·업데이트는 일반에서 전환 가능"
+  "settings.info.opensource": "오픈소스 고지"
 }

@@ -79,7 +79,7 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 | 로그인 자동 실행 | Run 레지스트리(`tauri-plugin-autostart`) | `StartupTask("ShookshokStartup")` | `StartupTask("ShookshokStartup")` |
 | `Shookshok.portable` · `screen-ink.portable` | 있으면 `exe_dir\data` 사용 | **무시**(설치 폴더 읽기 전용) | **무시**(설치 폴더 읽기 전용) |
 | 설정·로그 저장 위치 | 포터블(`data`) 또는 `%APPDATA%`·`%LOCALAPPDATA%` | 패키지 가상화 경로(제거 시 함께 정리) | 패키지 가상화 경로(제거 시 함께 정리) |
-| 업데이트 경로 | `UpdateBackend::None`(네트워크 0) | `StoreContext` | `.appinstaller` + `PackageManager` |
+| 업데이트 경로 | `win-exe` 인앱 업데이터 (`latest-win-exe.json`, `exe-updater` 피처) | `StoreContext` (외부 업데이터 0바이트) | `.appinstaller` + `PackageManager` |
 ## CI 릴리스(3차)
 
 `v0.2.0`부터 `v0.3.2`까지 네 번 모두 Store MSIX 포장 단계에서 중단됐다. PowerShell 배열의 첫 문자열 `-Channel`이 위치 인자로 바인딩되어 `ValidateSet('store','direct')`에서 거부됐다. 두 채널 모두 해시 테이블로 이름과 값을 전달한다. 실행 파일 빌드는 `npm.cmd`를 사용해 PowerShell에서 `--no-bundle` 인자를 보존한다. [v0.3.2 실패 로그](https://github.com/djqanrudgns12/screen-ink/actions/runs/46131617616)
@@ -88,7 +88,7 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 |---|---|
 | `gh workflow run release-msix.yml --ref <브랜치>` | 기본값으로 Windows 두 채널과 맥을 함께 빌드한다. 직접 배포용 설치 관리자 URL은 앱 버전에서 만들고 필요하면 `release_tag`로 지정한다. 수동 실행은 Actions 산출물만 올린다. |
 | `gh workflow run release-mac.yml --ref <브랜치>` | 워크플로가 기본 브랜치에 등록된 뒤 맥만 따로 빌드할 수 있다. `ditto`로 묶은 애드혹 서명 앱 ZIP과 DMG를 하나의 산출물로 올린다. |
-| `v*` 태그 푸시 | 두 빌드가 성공하면 Windows 전용 첨부 작업이 해당 태그의 초안을 만들거나 기존 초안에 파일을 추가한다. 이미 공개된 릴리스이면 중단한다. Store MSIX, 직접 배포 MSIX, `shookshok.appinstaller`를 첨부한다. SignPath가 켜져 있으면 승인된 직접 배포 MSIX를 사용한다. 맥 애드혹 묶음은 Actions에서 받는다. |
+| `v*` 태그 푸시 | 두 빌드가 성공하면 Windows 전용 첨부 작업이 해당 태그의 초안을 만들거나 기존 초안에 파일을 추가한다. 이미 공개된 릴리스이면 중단한다. 공개 허용 Windows 직접 배포 자산(`Shookshok_*_x64-setup.exe`, `Shookshok_*_x64-portable.zip`, `latest-win-exe.json`, `.minisig`, `SHA256SUMS.txt`)만 초안에 첨부한다(MSIX 및 `.appinstaller`, Actions 맥 애드혹 묶음은 CI 아티팩트로만 유지하며 공개 릴리스/Draft 미첨부). |
 
 무서명 직접 배포 MSIX는 포장 검증용이다. 공식 게시 전에는 배포자가 인증서와 설치를 확인한다. 맥 사용자에게 업데이트를 제공하려면 기존 배포 신원으로 서명한 앱과 그 앱의 업데이트 피드를 준비한다.
 

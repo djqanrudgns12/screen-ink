@@ -219,13 +219,17 @@
     return color === val;
   }
 
+  /** @type {{ left: number, width: number } | null} */
+  let trackRectCache = null;
+
   /** @param {number} clientX */
   function updateFromClientX(clientX) {
     if (!trackEl) return;
-    const rect = trackEl.getBoundingClientRect();
+    const rect = trackRectCache ?? trackEl.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const res = sliderToValue(ratio, spec, { snap: true });
+    if (res.value === size) return;
     onSize(res.value);
   }
 
@@ -235,6 +239,10 @@
     e.stopPropagation();
     e.preventDefault();
     dragging = true;
+    if (trackEl) {
+      const r = trackEl.getBoundingClientRect();
+      trackRectCache = { left: r.left, width: r.width };
+    }
     try {
       trackEl?.setPointerCapture(e.pointerId);
     } catch {
@@ -256,6 +264,7 @@
     if (!dragging) return;
     e.stopPropagation();
     dragging = false;
+    trackRectCache = null;
     try {
       trackEl?.releasePointerCapture(e.pointerId);
     } catch {

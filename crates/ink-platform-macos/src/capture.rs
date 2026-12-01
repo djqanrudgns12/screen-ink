@@ -60,6 +60,14 @@ static APP_SURFACE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static RECORDER_EXCLUDE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static ASKED: AtomicBool = AtomicBool::new(false);
 static WARMING: AtomicBool = AtomicBool::new(false);
+static WARM_DIRTY: AtomicBool = AtomicBool::new(false);
+
+struct WarmGuard;
+impl Drop for WarmGuard {
+    fn drop(&mut self) {
+        WARMING.store(false, Ordering::SeqCst);
+    }
+}
 /// 마지막 캡처의 모니터별 그림(정지 화면 창이 가져간다).
 static IMAGES: Mutex<Vec<(u32, Shared<CFRetained<CGImage>>)>> = Mutex::new(Vec::new());
 
@@ -198,28 +206,57 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
     let mut include_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     include_ids.extend(TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
     include_ids.extend(APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let need_displays = |c: &Content| layout.monitors.iter().all(|m| space.screen_of(m.bounds).is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display)));
     let need_pins = |c: &Content| include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
-    if !cache.as_ref().is_some_and(|c| need_displays(&c.0) && need_pins(&c.0)) {
-        *cache = Some(Shared(fetch_content()?));
+
+    struct CaptureSnapshot {
+        me: Option<Retained<SCRunningApplication>>,
+        except_pins: Vec<Retained<SCWindow>>,
+        targets: Vec<(u32, ink_domain::geometry::PhysRect, Retained<SCDisplay>)>,
     }
-    let content = &cache.as_ref().expect("filled above").0;
-    let except_pins: Vec<Retained<SCWindow>> = content
-        .pin_windows
-        .iter()
-        .filter(|(wid, _)| include_ids.contains(wid))
-        .map(|(_, w)| w.clone())
+
+    let extract_snapshot = |c: &Content| -> Result<CaptureSnapshot, String> {
+        let except_pins: Vec<Retained<SCWindow>> = c
+            .pin_windows
+            .iter()
+            .filter(|(wid, _)| include_ids.contains(wid))
+            .map(|(_, w)| w.clone())
+            .collect();
+        let targets = layout
+            .monitors
+            .iter()
+            .map(|m| {
+                let s = space.screen_of(m.bounds).ok_or("monitor not in space")?;
+                let (_, d) = c.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
+                Ok::<_, String>((m.id, m.bounds, d.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CaptureSnapshot { me: c.me.clone(), except_pins, targets })
+    };
+
+    let cached_hit = {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .as_ref()
+            .filter(|c| need_displays(&c.0) && need_pins(&c.0))
+            .map(|c| extract_snapshot(&c.0))
+    };
+
+    let CaptureSnapshot { me, except_pins, targets } = match cached_hit {
+        Some(res) => res?,
+        None => {
+            // SCShareableContent 조회는 수십 ms~수 초가 걸리므로 CACHE 락 밖에서 수행한다.
+            let fresh = fetch_content()?;
+            let snap = extract_snapshot(&fresh)?;
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
+            snap
+        }
+    };
+
+    let jobs: Vec<_> = targets
+        .into_iter()
+        .map(|(id, b, d)| (id, b, capture_one(&d, me.as_ref(), &except_pins, b.w as u32, b.h as u32)))
         .collect();
-    let jobs: Vec<_> = layout
-        .monitors
-        .iter()
-        .map(|m| {
-            let s = space.screen_of(m.bounds).ok_or("monitor not in space")?;
-            let (_, d) = content.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
-            Ok::<_, String>((m.id, m.bounds, capture_one(d, content.me.as_ref(), &except_pins, m.bounds.w as u32, m.bounds.h as u32)))
-        })
-        .collect::<Result<_, _>>()?;
     let mut out = Vec::with_capacity(jobs.len());
     let mut images = Vec::with_capacity(jobs.len());
     for (id, b, rx) in jobs {
@@ -227,7 +264,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         let (w, h) = (shot.w, shot.h);
         if (w, h) != (b.w as u32, b.h as u32) {
             // 다음 진입에서 내용 목록을 다시 받게
-            *cache = None;
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return Err(format!("frame size {w}x{h} != monitor {}x{}", b.w, b.h));
         }
         log::debug!("capture monitor {id} {w}x{h}: sck {:.0} ms, convert {:.0} ms", shot.sck_ms, shot.convert_ms);
@@ -257,18 +294,23 @@ pub fn warm() {
         return;
     }
     std::thread::spawn(|| {
+        let _guard = WarmGuard;
         let t = Instant::now();
         match fetch_content() {
             Ok(c) => {
                 let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if g.is_none() {
+                if g.is_none() || WARM_DIRTY.load(Ordering::SeqCst) {
                     *g = Some(Shared(c));
                 }
                 log::debug!("shareable content warmed in {:.0} ms", ms(t.elapsed()));
             }
             Err(e) => log::debug!("shareable content warm failed: {e}"),
         }
-        WARMING.store(false, Ordering::SeqCst);
+        if WARM_DIRTY.swap(false, Ordering::SeqCst) {
+            if let Ok(c) = fetch_content() {
+                *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(c));
+            }
+        }
     });
 }
 
@@ -285,14 +327,24 @@ fn warm_window_ids(ids: &[u32]) {
         let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         g.as_ref().is_some_and(|c| ids.iter().all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id)))
     };
-    if already_cached || WARMING.swap(true, Ordering::SeqCst) {
+    if already_cached {
+        return;
+    }
+    if WARMING.swap(true, Ordering::SeqCst) {
+        WARM_DIRTY.store(true, Ordering::SeqCst);
         return;
     }
     std::thread::spawn(|| {
-        if let Ok(c) = fetch_content() {
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(c));
+        let _guard = WarmGuard;
+        loop {
+            WARM_DIRTY.store(false, Ordering::SeqCst);
+            if let Ok(c) = fetch_content() {
+                *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(c));
+            }
+            if !WARM_DIRTY.load(Ordering::SeqCst) {
+                break;
+            }
         }
-        WARMING.store(false, Ordering::SeqCst);
     });
 }
 

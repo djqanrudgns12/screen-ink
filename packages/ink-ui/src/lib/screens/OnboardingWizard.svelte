@@ -225,6 +225,7 @@
 
   $effect(() => {
     if (platform !== 'macos') return;
+    if (permissions != null && permissions.screen && permissions.accessibility) return;
     void client.run('perm.refresh');
     const timer = setInterval(() => {
       void client.run('perm.refresh');

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { generateKeyPair } from './lib/minisign.mjs';
+import { generateKeyPair, signData } from './lib/minisign.mjs';
 import { checkStorePe, checkTelemetryBinary, parseZipEntries, verifyLocalStage } from './release-verify.mjs';
 import { generateWinExeFeed } from './sign-release-feeds.mjs';
 
@@ -249,5 +249,77 @@ test('release-verify: 텔레메트리 바이너리 검사는 프록시 엔드포
   }
 });
 
-// 미사용 경고 방지용 참조
-void execFileSync;
+test('release-verify: expires_at NaN·SHA256SUMS 누락·--require-mac 정합성을 검증한다', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-verify-strict-'));
+  try {
+    const nsis = path.join(tmp, 'Shookshok_1.0.1_x64-setup.exe');
+    const portable = path.join(tmp, 'Shookshok_1.0.1_x64-portable.zip');
+    fs.writeFileSync(nsis, makeFakePe('clean-nsis'));
+    fs.writeFileSync(
+      portable,
+      makeMinimalZip([
+        ['Shookshok.exe', makeFakePe('clean-portable')],
+        ['Shookshok.portable', Buffer.alloc(0)],
+        ['LICENSE', Buffer.from('MIT')],
+      ]),
+    );
+
+    const kp = generateKeyPair('verify-strict');
+    const pubkeys = [{ name: 'TEST', keyId: kp.keyId, publicKeyBase64: kp.publicKeyBase64 }];
+    generateWinExeFeed({
+      version: '1.0.1',
+      releaseSeq: 2,
+      nsisPath: nsis,
+      portablePath: portable,
+      outDir: tmp,
+      privateKeyInput: kp.secretPayload,
+      pubkeys,
+    });
+
+    // 1. requireMac 누락 차단
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, requireMac: true }), /latest-mac\.json/);
+
+    // 2. 정상 latest-mac.json + app.zip 검증 통과 및 해시 불일치 차단
+    const macZipName = 'Shookshok_1.0.1_aarch64.app.zip';
+    const macZipBuf = makeMinimalZip([['Shookshok.app/Contents/Info.plist', Buffer.from('<plist/>')]]);
+    fs.writeFileSync(path.join(tmp, macZipName), macZipBuf);
+    const macSha = createHash('sha256').update(macZipBuf).digest('hex');
+    const macFeedPath = path.join(tmp, 'latest-mac.json');
+    fs.writeFileSync(
+      macFeedPath,
+      JSON.stringify({
+        version: '1.0.1',
+        url: `https://github.com/djqanrudgns12/screen-ink/releases/download/v1.0.1/${macZipName}`,
+        sha256: macSha,
+        notes: ['!테스트 노트'],
+      }),
+    );
+    assert.equal(verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, requireMac: true }).ok, true);
+
+    fs.writeFileSync(path.join(tmp, macZipName), Buffer.from('tampered-zip'));
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys, requireMac: true }), /SHA-256 불일치/);
+    fs.unlinkSync(path.join(tmp, macZipName));
+    fs.unlinkSync(macFeedPath);
+
+    // 3. SHA256SUMS.txt 누락 파일 기재 차단 및 필수 항목 누락 차단
+    const sumsPath = path.join(tmp, 'SHA256SUMS.txt');
+    const origSums = fs.readFileSync(sumsPath, 'utf8');
+    fs.writeFileSync(sumsPath, `${origSums}${'0'.repeat(64)}  ghost-file.zip\n`);
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /기재 파일 누락/);
+    fs.writeFileSync(sumsPath, origSums.split('\n').slice(1).join('\n'));
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /필수 항목 누락/);
+    fs.writeFileSync(sumsPath, origSums);
+
+    // 4. expires_at NaN 우회 차단 (유효 minisign 재서명 후 Date.parse NaN 검증)
+    const feedPath = path.join(tmp, 'latest-win-exe.json');
+    const sigPath = path.join(tmp, 'latest-win-exe.json.minisig');
+    const badFeed = JSON.parse(fs.readFileSync(feedPath, 'utf8'));
+    badFeed.expires_at = 'not-a-date';
+    const badBytes = Buffer.from(JSON.stringify(badFeed, null, 2));
+    fs.writeFileSync(feedPath, badBytes);
+    fs.writeFileSync(sigPath, signData(badBytes, kp.secretPayload, 'shookshok|win|feed|2|1.0.1'), 'utf8');
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /만료/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

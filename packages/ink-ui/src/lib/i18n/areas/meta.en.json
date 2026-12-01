@@ -36,7 +36,6 @@
   "meta.preview.cheatModeDraw": "Draw",
   "meta.preview.cheatModeZoom": "Zoom",
   "meta.preview.cheatReopen": "Reopen cheat sheet",
-  "meta.preview.drawBgBoard": "Board",
   "meta.preview.drawBgLabel": "Background: {bg}",
   "meta.preview.drawBgScreen": "Screen",
   "meta.preview.drawCopySynth": "{action} composited {w}×{h} (preview only)",

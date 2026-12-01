@@ -66,25 +66,38 @@ function checkOutsideCircleAlpha(file, cx = 419.5, cy = 420.0, rMax = 405.5) {
 }
 
 if (failures.length === 0) {
-  const apL = measureCircleSpan(path.join(DIR, 'aperture-bezel-light.webp'));
-  const apD = measureCircleSpan(path.join(DIR, 'aperture-bezel-dark.webp'));
-  if (Math.abs(apL.width - apD.width) > 4) {
-    failures.push(`Aperture bezel outer span mismatch: light=${apL.width} dark=${apD.width}`);
-  }
-  console.log('Aperture span check:', { apL, apD });
-
-  for (const circleFile of ['aperture-bezel-light.webp', 'aperture-bezel-dark.webp', 'swiss-bezel.webp']) {
-    const out = checkOutsideCircleAlpha(path.join(DIR, circleFile));
-    console.log(`Outside circle alpha (${circleFile}):`, out);
-    if (out.strayPixels > 0 || out.maxA > 3) {
-      failures.push(`${circleFile} has stray opaque shadow/pixels outside circle: ${JSON.stringify(out)}`);
+  const magickAvailable = (() => {
+    try {
+      execFileSync('magick', ['--version'], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
     }
-  }
+  })();
 
-  const verL = execFileSync('magick', ['identify', '-format', '%wx%h', path.join(DIR, 'vernier-rail-light.webp')], { encoding: 'utf8' }).trim();
-  const verD = execFileSync('magick', ['identify', '-format', '%wx%h', path.join(DIR, 'vernier-rail-dark.webp')], { encoding: 'utf8' }).trim();
-  if (verL !== '1200x180' || verD !== '1200x180') {
-    failures.push(`Vernier dimensions mismatch: light=${verL} dark=${verD}`);
+  if (magickAvailable) {
+    const apL = measureCircleSpan(path.join(DIR, 'aperture-bezel-light.webp'));
+    const apD = measureCircleSpan(path.join(DIR, 'aperture-bezel-dark.webp'));
+    if (Math.abs(apL.width - apD.width) > 4) {
+      failures.push(`Aperture bezel outer span mismatch: light=${apL.width} dark=${apD.width}`);
+    }
+    console.log('Aperture span check:', { apL, apD });
+
+    for (const circleFile of ['aperture-bezel-light.webp', 'aperture-bezel-dark.webp', 'swiss-bezel.webp']) {
+      const out = checkOutsideCircleAlpha(path.join(DIR, circleFile));
+      console.log(`Outside circle alpha (${circleFile}):`, out);
+      if (out.strayPixels > 0 || out.maxA > 3) {
+        failures.push(`${circleFile} has stray opaque shadow/pixels outside circle: ${JSON.stringify(out)}`);
+      }
+    }
+
+    const verL = execFileSync('magick', ['identify', '-format', '%wx%h', path.join(DIR, 'vernier-rail-light.webp')], { encoding: 'utf8' }).trim();
+    const verD = execFileSync('magick', ['identify', '-format', '%wx%h', path.join(DIR, 'vernier-rail-dark.webp')], { encoding: 'utf8' }).trim();
+    if (verL !== '1200x180' || verD !== '1200x180') {
+      failures.push(`Vernier dimensions mismatch: light=${verL} dark=${verD}`);
+    }
+  } else {
+    console.log('Note: magick 미설치 환경 — 파일 존재·예산 검사만 수행합니다.');
   }
 }
 

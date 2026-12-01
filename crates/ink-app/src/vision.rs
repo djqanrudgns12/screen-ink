@@ -8,6 +8,7 @@
 use crate::ports::{Frame, VisionSource};
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::recog::{VisionCand, VisionKind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// 커서 주변 먼저 전처리할 반폭(08 §4.7 "커서 주변 1024² 먼저").
@@ -52,6 +53,7 @@ impl Slot {
 struct Inner {
     /// 모드마다 올라간다 — 늦게 끝난 지난 전처리는 버린다.
     generation: u64,
+    cancel: Arc<AtomicBool>,
     slots: Vec<Slot>,
 }
 
@@ -113,6 +115,7 @@ struct Job {
     inner: Arc<Mutex<Inner>>,
     ready: Ready,
     generation: u64,
+    cancel: Arc<AtomicBool>,
     index: usize,
     bounds: PhysRect,
     frame: Frame,
@@ -121,11 +124,14 @@ struct Job {
 impl Job {
     /// `roi_at` = 커서(이미지 좌표). 모니터가 1024²보다 크면 그 주변을 먼저 한다.
     fn run(self, roi_at: Option<(u32, u32)>) {
-        let Job { inner, ready, generation, index, bounds, frame: f } = self;
+        let Job { inner, ready, generation, cancel, index, bounds, frame: f } = self;
         let (w, h) = (f.width, f.height);
         if let Some((cx, cy)) = roi_at.filter(|_| w > 2 * ROI_HALF || h > 2 * ROI_HALF) {
             let t = std::time::Instant::now();
-            let p = ink_vision::prepare_roi(&f.bgra, w, h, cx, cy, ROI_HALF);
+            let p = ink_vision::prepare_roi_cancelable(&f.bgra, w, h, cx, cy, ROI_HALF, &cancel);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let (x0, y0) = (cx.saturating_sub(ROI_HALF), cy.saturating_sub(ROI_HALF));
             let (x1, y1) = ((cx + ROI_HALF).min(w), (cy + ROI_HALF).min(h));
             let area = PhysRect::from_edges(bounds.x + x0 as i32, bounds.y + y0 as i32, bounds.x + x1 as i32, bounds.y + y1 as i32);
@@ -135,8 +141,14 @@ impl Job {
             }
             ready();
         }
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let t = std::time::Instant::now();
-        let p = ink_vision::prepare_shared(f.bgra, w, h);
+        let p = ink_vision::prepare_shared_cancelable(f.bgra, w, h, &cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         log::debug!("vision full monitor {} {}x{} {:.1} ms", f.monitor_id, w, h, t.elapsed().as_secs_f64() * 1000.0);
         if store(&inner, generation, index, |s| {
             s.full = Some(Arc::new(p));
@@ -150,8 +162,11 @@ impl Job {
 impl VisionSource for VisionEngine {
     fn prepare(&mut self, frames: &[Frame], layout: &MonitorLayout, cursor: PhysPoint) {
         let mut jobs = Vec::new();
-        let generation = {
+        let (generation, cancel) = {
             let mut g = self.lock();
+            g.cancel.store(true, Ordering::Release);
+            let next_cancel = Arc::new(AtomicBool::new(false));
+            g.cancel = next_cancel.clone();
             g.generation += 1;
             g.slots.clear();
             for f in frames {
@@ -164,10 +179,18 @@ impl VisionSource for VisionEngine {
                 jobs.push((g.slots.len(), bounds, f.clone()));
                 g.slots.push(Slot { bounds, roi: None, full: None });
             }
-            g.generation
+            (g.generation, next_cancel)
         };
         for (index, bounds, f) in jobs {
-            let job = Job { inner: self.inner.clone(), ready: self.on_ready.clone(), generation, index, bounds, frame: f };
+            let job = Job {
+                inner: self.inner.clone(),
+                ready: self.on_ready.clone(),
+                generation,
+                cancel: cancel.clone(),
+                index,
+                bounds,
+                frame: f,
+            };
             if !self.threaded {
                 job.run(None);
                 continue;

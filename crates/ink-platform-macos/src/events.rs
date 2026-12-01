@@ -110,23 +110,18 @@ fn update_menu_bar(view: &NSView) {
     if MENU_BAR.update(&view.effectiveAppearance()) {
         let seq = THEME_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         // 기동 직후·아이콘 갱신 중 AppKit이 밝기 모양을 여러 번 오가도 마지막 안정 상태만 한 번 통지한다.
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(250));
+        let when = dispatch2::DispatchTime::NOW.time(250_000_000);
+        let _ = dispatch2::DispatchQueue::main().after(when, move || {
             if THEME_SEQ.load(Ordering::SeqCst) != seq {
                 return;
             }
-            dispatch2::DispatchQueue::main().exec_async(move || {
-                if THEME_SEQ.load(Ordering::SeqCst) != seq {
-                    return;
-                }
-                let next = current_light_flag();
-                if LAST_EMITTED_LIGHT.swap(next, Ordering::SeqCst) == next {
-                    return;
-                }
-                if let Some(cb) = CALLBACK.get() {
-                    cb(SystemEvent::ThemeChange);
-                }
-            });
+            let next = current_light_flag();
+            if LAST_EMITTED_LIGHT.swap(next, Ordering::SeqCst) == next {
+                return;
+            }
+            if let Some(cb) = CALLBACK.get() {
+                cb(SystemEvent::ThemeChange);
+            }
         });
     }
 }

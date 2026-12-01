@@ -60,7 +60,7 @@ All core features work offline. The only outbound HTTPS requests ShookShok can p
 2. **Anonymous feature usage statistics (all editions, opt-out anytime)**
    - **What is sent**: Strictly non-identifying usage events (event name, tool category, bucketed counts/durations, app version, OS/arch, and distribution channel `win-store` / `win-nsis` / `win-portable` / `mac-app`).
    - **Daily ephemeral ID (no cross-day tracking)**: Uses a random ID rotated daily at midnight KST so devices or users cannot be linked across days. Screenshots, text content, window titles, file names, and IP addresses are never sent or stored.
-   - **First-party IP-stripping proxy**: Events are posted to `https://telemetry.ssamuniverse.com/v1/batch` (Cloudflare Worker), which strips client IP (`$ip: null`), GeoIP metadata, and any non-whitelisted properties before forwarding strictly anonymous counts to PostHog (`person_profiles: identified_only`).
+   - **First-party IP-stripping proxy**: Events are posted to `https://telemetry.ssamuniverse.com/v1/batch` (Cloudflare Worker), which overwrites client IP (`$ip: '0.0.0.0'`), sets `$geoip_disable: true` and `$process_person_profile: false`, and strips any non-whitelisted properties before forwarding strictly anonymous counts to PostHog.
    - **How to disable & inspect**: Turning off **Settings > General > Anonymous usage statistics** (`telemetry.enabled`) immediately purges any queued local events and reduces telemetry network requests to zero. You can inspect the exact last 20 transmitted payloads anytime via **View recently sent items**.
 
 ---
@@ -103,4 +103,4 @@ This policy directly reflects the current codebase and verification records:
 - Update scheduler & zero-network guard when `update.auto` is disabled: `crates/tauri-plugin-screen-ink/src/update.rs`, `crates/tauri-plugin-screen-ink/src/update/windows.rs`
 - Windows & macOS updaters (`latest-win-exe.json`/`latest-mac.json`, compile-time `MsixStore` isolation): `crates/ink-platform-windows/src/updater/`, `crates/ink-platform-macos/src/updater.rs`
 - Local, portable, and MSIX storage path resolution: `crates/ink-store/src/lib.rs`, `crates/ink-domain/src/package.rs`
-- Zero-network (`R-NET-2` / W14 measurement) & zero window-title (`R-LOG-1` canary test) verification: `docs/release/checklist-2.md`
+- Telemetry allowlist, IP/PII stripping & zero window-title log verification: `infra/telemetry-worker/test/worker.test.mjs`, `crates/tauri-plugin-screen-ink/src/lib.rs`

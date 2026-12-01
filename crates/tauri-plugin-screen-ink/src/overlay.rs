@@ -445,7 +445,35 @@ mod windows_webview {
                     return;
                 }
             };
+            let err_tx = tx.clone();
             tauri::async_runtime::spawn_blocking(move || {
+                struct TransferCleanup<R: Runtime> {
+                    app: AppHandle<R>,
+                    key: usize,
+                    tx: tauri::async_runtime::Sender<Result<(), String>>,
+                    disarmed: bool,
+                }
+                impl<R: Runtime> Drop for TransferCleanup<R> {
+                    fn drop(&mut self) {
+                        if !self.disarmed {
+                            let key = self.key;
+                            let tx = self.tx.clone();
+                            let _ = self.app.run_on_main_thread(move || {
+                                TRANSFERS.with_borrow_mut(|pending| {
+                                    let _ = pending.remove(&key);
+                                });
+                                let _ = tx.try_send(Err("판서 공유 전송이 중단되었습니다".into()));
+                            });
+                        }
+                    }
+                }
+                // `write_pixels` 중 패닉이나 오류 경로에서도 `TRANSFERS` 참조를 반드시 해제한다.
+                let mut cleanup = TransferCleanup {
+                    app: app.clone(),
+                    key,
+                    tx: err_tx,
+                    disarmed: false,
+                };
                 let started = std::time::Instant::now();
                 let written = write_pixels(mapping, &frame.bgra);
                 let write_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -455,18 +483,26 @@ mod windows_webview {
                     frame.width, frame.height
                 ));
                 drop(frame);
-                let _ = app.run_on_main_thread(move || {
-                    let (web, buffer) = TRANSFERS.with_borrow_mut(|pending| pending.remove(&key)).expect("공유 버퍼는 한 번만 게시한다");
-                    let result = if store.get(session, monitor).is_none() {
-                        Err("종료된 판서입니다".into())
-                    } else {
-                        written.and_then(|()| unsafe { web.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &metadata) }).map_err(|e| e.to_string())
-                    };
-                    if result.is_ok() {
-                        log::debug!("판서 공유 {session}: 원본 {size}바이트, 일꾼 변환·쓰기 {write_ms:.1} ms, 웹뷰 게시 완료");
-                    }
-                    let _ = tx.try_send(result);
-                });
+                if app
+                    .run_on_main_thread(move || {
+                        let Some((web, buffer)) = TRANSFERS.with_borrow_mut(|pending| pending.remove(&key)) else {
+                            let _ = tx.try_send(Err("판서 공유 버퍼를 찾지 못했습니다".into()));
+                            return;
+                        };
+                        let result = if store.get(session, monitor).is_none() {
+                            Err("종료된 판서입니다".into())
+                        } else {
+                            written.and_then(|()| unsafe { web.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &metadata) }).map_err(|e| e.to_string())
+                        };
+                        if result.is_ok() {
+                            log::debug!("판서 공유 {session}: 원본 {size}바이트, 일꾼 변환·쓰기 {write_ms:.1} ms, 웹뷰 게시 완료");
+                        }
+                        let _ = tx.try_send(result);
+                    })
+                    .is_ok()
+                {
+                    cleanup.disarmed = true;
+                }
             });
         }).map_err(|e| e.to_string())?;
         rx.recv().await.ok_or("판서 창이 닫혔습니다")?
@@ -631,7 +667,7 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
 /// 다른 스레드에서 메인 스레드 대기열로(즉시 실행이 아니라 이벤트 루프가 돈 뒤에).
 pub fn defer<R: Runtime>(app: &AppHandle<R>, f: impl FnOnce(&AppHandle<R>) + Send + 'static) {
     let h = app.clone();
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let inner = h.clone();
         if let Err(e) = h.run_on_main_thread(move || f(&inner)) {
             log::error!("defer to main thread failed: {e}");
@@ -714,8 +750,8 @@ impl<R: Runtime> TauriOverlayHost<R> {
         let app = self.app.clone();
         let gen = self.afterimage_gen.clone();
         let active = self.afterimage_active.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(duration_ms));
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(duration_ms)).await;
             if gen.load(Ordering::SeqCst) != token {
                 return;
             }

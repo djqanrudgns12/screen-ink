@@ -314,7 +314,7 @@ unsafe extern "system" fn pin_toolbar_wndproc(h: HWND, msg: u32, w: WPARAM, l: L
 pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
     use std::sync::atomic::Ordering;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongPtrW, SetWindowLongW, GWL_EXSTYLE, GWLP_WNDPROC, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, GetWindowLongW, SetWindowLongPtrW, SetWindowLongW, GWL_EXSTYLE, GWLP_WNDPROC, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
     if hwnd == 0 {
         return false;
@@ -330,10 +330,19 @@ pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
         }
         PIN_TOOLBAR_NOACTIVATE.store(true, Ordering::SeqCst);
         if PIN_TOOLBAR_HWND.load(Ordering::SeqCst) != hwnd {
-            let prev = SetWindowLongPtrW(hwnd as HWND, GWLP_WNDPROC, pin_toolbar_wndproc as *const () as isize);
-            if prev != 0 {
+            let self_proc = pin_toolbar_wndproc as *const () as isize;
+            let cur = GetWindowLongPtrW(hwnd as HWND, GWLP_WNDPROC);
+            if cur != 0 && cur != self_proc {
+                // 서브클래스 교체 도중 동기 메시지가 들어와도 원 proc가 비어 있지 않도록 먼저 기록한다.
                 PIN_TOOLBAR_HWND.store(hwnd, Ordering::SeqCst);
-                PIN_TOOLBAR_ORIG_WNDPROC.store(prev, Ordering::SeqCst);
+                PIN_TOOLBAR_ORIG_WNDPROC.store(cur, Ordering::SeqCst);
+                let prev = SetWindowLongPtrW(hwnd as HWND, GWLP_WNDPROC, self_proc);
+                if prev == 0 {
+                    PIN_TOOLBAR_HWND.store(0, Ordering::SeqCst);
+                    PIN_TOOLBAR_ORIG_WNDPROC.store(0, Ordering::SeqCst);
+                } else if prev != cur {
+                    PIN_TOOLBAR_ORIG_WNDPROC.store(prev, Ordering::SeqCst);
+                }
             }
         }
     }

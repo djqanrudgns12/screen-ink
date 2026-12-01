@@ -206,13 +206,48 @@ pub fn capture_monitor(bounds: PhysRect) -> Result<Vec<u8>, String> {
     if w <= 0 || h <= 0 {
         return Err("empty monitor".into());
     }
-    // SAFETY: GDI 객체는 만든 순서의 반대로 모두 돌려준다. 비트 포인터는 DIB가 살아 있는 동안만 읽는다.
+    // SAFETY: GDI 객체는 RAII 가드로 만든 순서의 반대로 돌려준다. 비트 포인터는 DIB가 살아 있는 동안만 읽는다.
     unsafe {
+        let len = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| "capture_monitor buffer overflow".to_string())?;
+        struct DcGuard(windows_sys::Win32::Graphics::Gdi::HDC);
+        impl Drop for DcGuard {
+            fn drop(&mut self) {
+                unsafe { ReleaseDC(null_mut(), self.0) };
+            }
+        }
+        struct MemDcGuard(windows_sys::Win32::Graphics::Gdi::HDC);
+        impl Drop for MemDcGuard {
+            fn drop(&mut self) {
+                unsafe { DeleteDC(self.0) };
+            }
+        }
+        struct DibGuard(
+            windows_sys::Win32::Graphics::Gdi::HDC,
+            windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
+            windows_sys::Win32::Graphics::Gdi::HBITMAP,
+        );
+        impl Drop for DibGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    SelectObject(self.0, self.1);
+                    DeleteObject(self.2);
+                }
+            }
+        }
+
         let screen = GetDC(null_mut());
         if screen.is_null() {
             return Err("GetDC failed".into());
         }
+        let _screen_guard = DcGuard(screen);
         let mem = CreateCompatibleDC(screen);
+        if mem.is_null() {
+            return Err("CreateCompatibleDC failed".into());
+        }
+        let _mem_guard = MemDcGuard(mem);
         let mut bmi: BITMAPINFO = std::mem::zeroed();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -225,25 +260,22 @@ pub fn capture_monitor(bounds: PhysRect) -> Result<Vec<u8>, String> {
         };
         let mut bits: *mut c_void = null_mut();
         let dib = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let result = if dib.is_null() || bits.is_null() {
-            Err("CreateDIBSection failed".to_string())
+        if dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            return Err("CreateDIBSection failed".to_string());
+        }
+        let old = SelectObject(mem, dib);
+        let _dib_guard = DibGuard(mem, old, dib);
+        let ok = BitBlt(mem, 0, 0, w, h, screen, bounds.x, bounds.y, SRCCOPY | CAPTUREBLT) != 0;
+        GdiFlush();
+        if ok {
+            let px = std::slice::from_raw_parts(bits as *const u8, len);
+            Ok(px.to_vec())
         } else {
-            let old = SelectObject(mem, dib);
-            let ok = BitBlt(mem, 0, 0, w, h, screen, bounds.x, bounds.y, SRCCOPY | CAPTUREBLT) != 0;
-            GdiFlush();
-            let r = if ok {
-                let px = std::slice::from_raw_parts(bits as *const u8, (w as usize) * (h as usize) * 4);
-                Ok(px.to_vec())
-            } else {
-                Err("BitBlt failed".to_string())
-            };
-            SelectObject(mem, old);
-            DeleteObject(dib);
-            r
-        };
-        DeleteDC(mem);
-        ReleaseDC(null_mut(), screen);
-        result
+            Err("BitBlt failed".to_string())
+        }
     }
 }
 
@@ -277,22 +309,32 @@ pub fn cursor_sprite() -> Option<ink_domain::image::CursorSprite> {
         if !ii.hbmMask.is_null() {
             DeleteObject(ii.hbmMask);
         }
+        let bytes = (w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4))?;
         let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return None;
+        }
         let draw = |fill: u8| -> Option<Vec<u8>> {
             let mem = CreateCompatibleDC(screen);
+            if mem.is_null() {
+                return None;
+            }
             let mut bmi: BITMAPINFO = std::mem::zeroed();
             bmi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
             let mut bits: *mut c_void = null_mut();
             let dib = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             if dib.is_null() || bits.is_null() {
+                if !dib.is_null() {
+                    DeleteObject(dib);
+                }
                 DeleteDC(mem);
                 return None;
             }
             let old = SelectObject(mem, dib);
-            std::ptr::write_bytes(bits as *mut u8, fill, (w * h * 4) as usize);
+            std::ptr::write_bytes(bits as *mut u8, fill, bytes);
             DrawIconEx(mem, 0, 0, ci.hCursor, w, h, 0, null_mut(), DI_NORMAL);
             GdiFlush();
-            let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec();
+            let px = std::slice::from_raw_parts(bits as *const u8, bytes).to_vec();
             SelectObject(mem, old);
             DeleteObject(dib);
             DeleteDC(mem);

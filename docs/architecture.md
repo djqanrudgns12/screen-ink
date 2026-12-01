@@ -6,24 +6,24 @@
 
 Dependencies point strictly inward (`ink-domain` ← `ink-app` ← adapters / Tauri plugin):
 
-| Crate | Responsibility |
-|---|---|
-| `ink-domain` | Pure domain rules and state machines: geometry/mixed-DPI coordinates, recognition chain fusion (`recog`), selection, undoable strokes, Lanczos3 resampling, shortcut conflict rules, naming templates, settings schema, package channel classification. Zero OS/Tauri dependencies. |
-| `ink-app` | Application use cases (`InkService`) and port traits (`ports.rs`) for capture, magnification, recording, shortcuts, storage, and updates. |
-| `ink-store` | Atomic settings persistence, alternating backups, corruption recovery, and portable mode (`Shookshok.portable`) detection. |
-| `ink-vision` | Screen edge/flat/ladder preprocessing for smart region detection. |
-| `ink-platform-windows` | Windows native adapters: WGC, DXGI/GDI capture, UIA/MSAA accessibility, Magnification API & WGC shader zoom, Media Foundation H.264 recording, `RegisterHotKey`, COM shell reveal, and `minisign`-verified in-app updater (`exe-updater` feature). |
-| `ink-platform-macos` | macOS native adapters: ScreenCaptureKit, Accessibility (`AX`), Metal zero-copy magnifier, `NSPanel` overlays, `AVFoundation`, and DR-verified updater. |
-| `ink-platform-fake` | Deterministic fake adapters, `recog-replay` / `recog-truth` CLI evaluators, and holdout scene suites (`bench/recog`). |
-| `tauri-plugin-screen-ink` | Tauri plugin wiring commands, events, tray icon art, multi-window orchestration (`overlay`, `island`, `pin`, `pinbar`, `timer`, `wizard`, `settings`), opt-out telemetry worker, and update scheduler. |
+| Crate | Entry Path | Responsibility |
+|---|---|---|
+| `ink-domain` | `crates/ink-domain/src/lib.rs` | Pure domain rules: mixed-DPI geometry, recognition fusion (`recog.rs`), single-pass crop & separable Lanczos3 resampling (`image.rs`, `resample.rs`), shortcut/naming/settings schemas, package channel classification. Zero OS/Tauri dependencies. |
+| `ink-app` | `crates/ink-app/src/service.rs` | Application use cases (`InkService`) and port traits (`ports.rs`) for capture, magnification, recording, shortcuts, storage, and updates. |
+| `ink-store` | `crates/ink-store/src/lib.rs` | Shared `write_bytes_atomic` persistence, alternating backups, corruption recovery, and portable mode (`Shookshok.portable`) detection. |
+| `ink-vision` | `crates/ink-vision/src/lib.rs` | Cancelable screen edge/flat/ladder preprocessing (`AtomicBool`), cached shared luma buffers, and 0-alloc `xycut` region detection (`recog-replay` 96.9% Top-1). |
+| `ink-platform-windows` | `crates/ink-platform-windows/src/lib.rs` | Windows native adapters: WGC, DXGI/GDI capture, UIA/MSAA accessibility, Magnification API & WGC shader zoom, Media Foundation H.264 recording, `RegisterHotKey`, shell reveal, and `minisign` updater (`exe-updater`). |
+| `ink-platform-macos` | `crates/ink-platform-macos/src/lib.rs` | macOS native adapters: lock-free ScreenCaptureKit snapshot, Accessibility (`AX`), Metal zero-copy magnifier, `NSPanel` overlays, `AVFoundation`, and DR-verified updater. |
+| `ink-platform-fake` | `crates/ink-platform-fake/src/lib.rs` | Deterministic fake adapters, `recog-replay` / `recog-truth` CLI evaluators, and holdout scene suites (`bench/recog`). |
+| `tauri-plugin-screen-ink` | `crates/tauri-plugin-screen-ink/src/lib.rs` | Tauri plugin wiring commands, async `tokio::time::sleep` timers, `spawn_blocking` I/O/dialog offload, multi-window orchestration (`overlay`, `island`, `pin`, `pinbar`, `timer`, `wizard`, `settings`), idle-suspending telemetry worker, and update scheduler. |
 
 ## 2. App Shell & Frontend (`apps/`, `packages/`)
 
-- **`packages/ink-client`**: Shared `InkClient` contract with Tauri (`tauri.js`) and browser-preview fake (`fake.js`) implementations. UI components never call Tauri `invoke` directly.
-- **`packages/ink-ui`**: Svelte 5 + Tailwind v4 design system, screens (`SettingsWindow`, `OnboardingWizard`, `CaptureOverlay`, `DrawOverlay`, `PinView`, `PinToolbarWindow`, `TimerWindow`, `CheatSheet`, `UpdateFloatingWindow`), and i18n bundles compiled from `i18n/areas/*.json`.
-- **`apps/screen-ink`**: Standalone Tauri 2 shell (`com.ssamuniverse.shookshok`) embedding `tauri-plugin-screen-ink`.
+- **`packages/ink-client/src/`**: Shared `InkClient` contract with Tauri (`tauri.js`) and dynamically imported browser-preview fake (`fake.js`), gated by runtime environment so release WebViews load zero mock data.
+- **`packages/ink-ui/src/lib/`**: Svelte 5 + Tailwind v4 UI split by Tauri window (`SettingsWindow`, `OnboardingWizard`, `CaptureOverlay`, `DrawOverlay`, `PinView`, `PinToolbarWindow`, `TimerWindow`, `CheatSheet`, `UpdateFloatingWindow`) with lazy-loaded PDF export (`pdf-lib`/`fontkit`) and i18n bundles compiled from `i18n/areas/*.json`.
+- **`apps/screen-ink/`**: Standalone Tauri 2 shell (`com.ssamuniverse.shookshok`) embedding `tauri-plugin-screen-ink`.
 
 ## 3. Infrastructure & Build Channels
 
-- **`infra/telemetry-worker`**: Stateless Cloudflare Worker proxy that strips client IP/UA/non-whitelisted fields before forwarding daily-ephemeral anonymous counts.
-- **Channel isolation**: Store MSIX builds compile with `--features store-build,telemetry` (`store-build` + `exe-updater` fails at compile time via `compile_error!`). Direct Windows builds use `--features exe-updater,telemetry`.
+- **`infra/telemetry-worker/src/index.mjs`**: Stateless Cloudflare Worker proxy enforcing early token checks, exact `application/json` validation, bounded stream cancellation, strict ISO-8601/ephemeral ID checks, and server-side privacy overrides (`$ip: '0.0.0.0'`, `$geoip_disable: true`, `$process_person_profile: false`) with an 8.5s upstream timeout.
+- **Channel isolation**: Store MSIX builds compile with `--features store-build,telemetry` (`CARGO_TARGET_DIR=target-store`, enforced automatically by `scripts/tauri.mjs` & `scripts/package-msix.ps1`). Direct Windows builds use `--features exe-updater,telemetry`.

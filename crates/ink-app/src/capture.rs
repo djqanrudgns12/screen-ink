@@ -3134,20 +3134,6 @@ impl InkService {
         }
     }
 
-    pub(crate) fn save_image_to_folder(&mut self, last: &LastCapture, folder: &str) -> Result<crate::ports::SavedFile, String> {
-        let target = self.next_save_target_in(folder, last.app.clone());
-        let opts = self.current_save_opts(last, None);
-        self.ports.files.save_image(&target.folder, &target.stem, last.w, last.h, &last.bgra, &opts, target.date_dir.as_deref())
-    }
-
-    /// 그림 하나를 저장 폴더에(이름 규칙·오늘 순번) → 결과 섬(호환용).
-    #[allow(dead_code)]
-    pub(crate) fn save_image(&mut self, last: &LastCapture) -> IslandEvent {
-        let folder = last.target_folder.clone();
-        let res = self.save_image_to_folder(last, &folder);
-        self.save_result_island(res)
-    }
-
     /// 키 초점이 다른 모니터에 있어도 커서 모니터의 정지 원본과 같은 표기를 쓴다.
     fn magnifier_key(&mut self, k: &Key) -> bool {
         if !matches!(self.mode, Mode::Capture { kind: CaptureKind::Region, .. }) {
@@ -3755,11 +3741,6 @@ impl InkService {
         self.cap.annot.layer = Some(AnnotLayer { mosaics, overlays });
         self.commit_plain_with_opts(p.request.action, p.request.rect, p.save_opts);
         self.cap.annot.layer = None;
-    }
-
-    #[allow(dead_code)]
-    fn commit_plain(&mut self, action: CommitAction, rect: PhysRect) {
-        self.commit_plain_with_opts(action, rect, None);
     }
 
     fn commit_plain_with_opts(&mut self, action: CommitAction, rect: PhysRect, save_opts: Option<SaveImageOverride>) {

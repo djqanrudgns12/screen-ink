@@ -6,8 +6,6 @@
 
 #![cfg_attr(all(windows, not(feature = "exe-updater")), allow(dead_code))]
 
-use std::cmp::Ordering;
-
 pub const MIN_RELAUNCH_COOLDOWN_SECS: u64 = 60;
 pub const COLD_BOOT_UPTIME_THRESHOLD_SECS: u64 = 180;
 pub const RESUME_MIN_GUARD_SECS: u64 = 300;
@@ -489,11 +487,6 @@ impl SchedulerCore {
             None
         }
     }
-
-    #[allow(dead_code)]
-    pub fn is_auto_poll_enabled(&self) -> bool {
-        self.auto_enabled && !matches!(self.poll, PollState::Stopping)
-    }
 }
 
 #[allow(dead_code)]
@@ -699,10 +692,6 @@ pub fn normalize_version(text: &str) -> Option<[u64; 4]> {
         out[idx] = val;
     }
     Some(out)
-}
-
-pub fn cmp_versions(a: &str, b: &str) -> Option<Ordering> {
-    Some(normalize_version(a)?.cmp(&normalize_version(b)?))
 }
 
 /// 정수 초 또는 RFC 9110 IMF-fixdate `Retry-After`를 해석해 대기 초(`1..=86400`)로 돌려준다.

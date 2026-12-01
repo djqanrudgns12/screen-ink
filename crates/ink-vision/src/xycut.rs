@@ -22,30 +22,64 @@ struct CutCandidate {
 }
 
 fn merge_interval_coverage(segs_a: &[Seg], segs_b: &[Seg], lo: i32, hi: i32) -> (i32, bool, bool) {
-    let mut spans: Vec<(i32, i32)> = Vec::new();
-    for s in segs_a.iter().chain(segs_b.iter()) {
-        let a = (s.start as i32).max(lo);
-        let b = (s.end as i32).min(hi);
-        if b > a {
-            spans.push((a, b));
-        }
-    }
-    if spans.is_empty() {
+    if hi <= lo {
         return (0, false, false);
     }
-    spans.sort_unstable();
+    let mut ia = segs_a.partition_point(|s| (s.end as i32) <= lo);
+    let mut ib = segs_b.partition_point(|s| (s.end as i32) <= lo);
+    let mut has_any = false;
+    let mut first_start = 0i32;
+    let mut cur_a = 0i32;
+    let mut cur_b = 0i32;
     let mut covered = 0i32;
-    let mut cur_a = spans[0].0;
-    let mut cur_b = spans[0].1;
-    let first_start = cur_a;
-    for &(a, b) in &spans[1..] {
-        if a <= cur_b + 2 {
+
+    loop {
+        let next_a = segs_a.get(ia).and_then(|s| {
+            let a = (s.start as i32).max(lo);
+            (a < hi).then(|| (a, (s.end as i32).min(hi)))
+        });
+        let next_b = segs_b.get(ib).and_then(|s| {
+            let a = (s.start as i32).max(lo);
+            (a < hi).then(|| (a, (s.end as i32).min(hi)))
+        });
+        let (a, b) = match (next_a, next_b) {
+            (Some(va), Some(vb)) => {
+                if va.0 <= vb.0 {
+                    ia += 1;
+                    va
+                } else {
+                    ib += 1;
+                    vb
+                }
+            }
+            (Some(va), None) => {
+                ia += 1;
+                va
+            }
+            (None, Some(vb)) => {
+                ib += 1;
+                vb
+            }
+            (None, None) => break,
+        };
+        if b <= a {
+            continue;
+        }
+        if !has_any {
+            has_any = true;
+            first_start = a;
+            cur_a = a;
+            cur_b = b;
+        } else if a <= cur_b + 2 {
             cur_b = cur_b.max(b);
         } else {
             covered += cur_b - cur_a;
             cur_a = a;
             cur_b = b;
         }
+    }
+    if !has_any {
+        return (0, false, false);
     }
     covered += cur_b - cur_a;
     let last_end = cur_b;

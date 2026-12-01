@@ -59,9 +59,9 @@ RB-18에서는 메모 뒤에 `--cloaked PID HWND`를 주면 DWM 숨김 속성을
 - **RB-04**: Win32 시험 앱이 자기 컨트롤의 물리 px 정답을 직접 쓴다.
   ```powershell
   cargo build --release --manifest-path bench/recog/tools/rb04-win32/Cargo.toml
-  <target>eleaseb04-win32.exe --dpi pmv2 --out rb04-truth.json     # 창을 옮기면 다시 씀
+  <target>\release\rb04-win32.exe --dpi pmv2 --out rb04-truth.json     # 창을 옮기면 다시 씀
   # F1 → Enter로 사례를 뜬 뒤
-  <target>eleaseb04-win32.exe merge bench/recog/cases/<사례>.json rb04-truth.json "RB-04 Win32 100%"
+  <target>\release\rb04-win32.exe merge bench/recog/cases/<사례>.json rb04-truth.json "RB-04 Win32 100%"
   ```
   `--dpi unaware|system`은 D12(DPI 모르는 창) 시험용 — 정답은 언제나 물리 px.
 
@@ -96,7 +96,7 @@ cargo run -p ink-platform-fake --bin recog-replay -- --holdout --min-top1 80 # 8
 ```
 
 - **보지 않는 규칙**: 인식 규칙·문턱값을 고칠 때 `holdout/` 사례를 보거나 맞추지 않는다.
-- `baseline.json`과 섞지 않고 기준선 검사 없이 Top-1·Top-3·경계 오차만 보고한다. CI(`.github/workflows/ci.yml`) 기존 재생 시험은 `cases/`만 돈다.
+- `baseline.json`과 섞지 않고 기준선 검사 없이 Top-1·Top-3·경계 오차만 보고한다. CI(`.github/workflows/ci.yml`)는 `cases/` 회귀 시험과 `holdout`·`holdout2` Top-1 ≥ 80% 관문을 각각 실행한다.
 
 ## 판정
 

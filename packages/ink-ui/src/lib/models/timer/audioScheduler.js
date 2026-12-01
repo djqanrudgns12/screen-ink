@@ -64,9 +64,10 @@ export function createTimerAudioScheduler(opts = {}) {
   const bufferPromises = new Map();
   /** @type {Map<string, AudioBuffer>} */
   const bufferCache = new Map();
-  /** @type {Set<{ node: AudioBufferSourceNode, generation: number }>} */
+  /** @type {Set<{ node: AudioBufferSourceNode, gain: GainNode, generation: number }>} */
   const activeNodes = new Set();
   const scheduledKeys = new Set();
+  const MAX_SCHEDULED_KEYS = 256;
 
   let generation = 0;
   let disposed = false;
@@ -177,6 +178,11 @@ export function createTimerAudioScheduler(opts = {}) {
       } catch {
         // ignore
       }
+      try {
+        item.gain.disconnect();
+      } catch {
+        // ignore
+      }
       activeNodes.delete(item);
     }
   }
@@ -194,7 +200,13 @@ export function createTimerAudioScheduler(opts = {}) {
       void loadBuffer(entry.url);
       return;
     }
-    if (key) scheduledKeys.add(key);
+    if (key) {
+      if (scheduledKeys.size >= MAX_SCHEDULED_KEYS) {
+        const oldest = scheduledKeys.values().next().value;
+        if (oldest !== undefined) scheduledKeys.delete(oldest);
+      }
+      scheduledKeys.add(key);
+    }
 
     const ts = typeof c.getOutputTimestamp === 'function' ? c.getOutputTimestamp() : {};
     const { startAt, offsetSec } = computeAudioScheduleTime({
@@ -215,10 +227,15 @@ export function createTimerAudioScheduler(opts = {}) {
     subGain.connect(masterGain);
 
     const myGen = generation;
-    const record = { node: source, generation: myGen };
+    const record = { node: source, gain: subGain, generation: myGen };
     activeNodes.add(record);
     source.onended = () => {
       activeNodes.delete(record);
+      try {
+        source.disconnect();
+      } catch {
+        // ignore
+      }
       try {
         subGain.disconnect();
       } catch {
@@ -256,9 +273,21 @@ export function createTimerAudioScheduler(opts = {}) {
     g.gain.value = isKnob ? 0.32 : 1.0;
     source.connect(g);
     g.connect(masterGain);
-    const record = { node: source, generation };
+    const record = { node: source, gain: g, generation };
     activeNodes.add(record);
-    source.onended = () => activeNodes.delete(record);
+    source.onended = () => {
+      activeNodes.delete(record);
+      try {
+        source.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        g.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     try {
       source.start(c.currentTime, 0, isKnob ? Math.min(buf.duration, 0.08) : buf.duration);
     } catch {

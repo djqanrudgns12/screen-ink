@@ -196,6 +196,38 @@ export function formatRunningAppMessage(processes, platform = process.platform) 
   ].join('\n');
 }
 
+/**
+ * `--features store-build`가 포함되고 `CARGO_TARGET_DIR`가 비어 있으면
+ * `target-store`로 격리 경로를 반환한다.
+ */
+export function resolveStoreTargetDir(args, env = process.env, repoRoot = REPO_ROOT) {
+  if (String(env?.CARGO_TARGET_DIR ?? '').trim() !== '') {
+    return null;
+  }
+  const list = Array.isArray(args) ? args : [];
+  for (let i = 0; i < list.length; i += 1) {
+    const arg = list[i];
+    if (arg === '--') {
+      break;
+    }
+    let val = '';
+    if ((arg === '--features' || arg === '-f') && i + 1 < list.length) {
+      val = String(list[++i] ?? '');
+    } else if (arg.startsWith('--features=')) {
+      val = arg.slice('--features='.length);
+    } else if (arg.startsWith('-f=')) {
+      val = arg.slice('-f='.length);
+    }
+    if (val) {
+      const tokens = val.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+      if (tokens.includes('store-build')) {
+        return path.join(repoRoot, 'target-store');
+      }
+    }
+  }
+  return null;
+}
+
 export async function runTauri(rawArgs = process.argv.slice(2)) {
   const originalCwd = process.cwd();
   const binName = resolveBinName(process.env);
@@ -222,6 +254,10 @@ export async function runTauri(rawArgs = process.argv.slice(2)) {
   }
 
   applySanitizedEnv(process.env, sanitizeNpmEnv(process.env, APP_DIR));
+  const isolatedTargetDir = resolveStoreTargetDir(args, process.env, REPO_ROOT);
+  if (isolatedTargetDir) {
+    process.env.CARGO_TARGET_DIR = isolatedTargetDir;
+  }
   process.chdir(APP_DIR);
 
   try {

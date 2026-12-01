@@ -18,7 +18,7 @@
     switchTimerMode,
   } from '../models/timer/engine.js';
   import { computeAlarmPlan, resolveResumeRecovery } from '../models/timer/alarmPlan.js';
-  import { END_SOUNDS, TICK_SOUNDS, WARNING_SOUNDS } from '../models/timer/soundLibrary.js';
+  import { getSoundEntry } from '../models/timer/soundLibrary.js';
   import { LOOKAHEAD_MS, POLL_INTERVAL_MS, createTimerAudioScheduler } from '../models/timer/audioScheduler.js';
   import { createFlipQueue } from '../models/timer/flipQueue.js';
   import { createDisplaySyncController, fromRustSettings } from '../models/timer/timerDisplayPreferences.js';
@@ -86,6 +86,9 @@
   let programmaticMoveLock = false;
   let moveLockTimer = null;
   let snapDebounceTimer = null;
+  let boundsRefreshTimer = null;
+  let reducedMotion = false;
+  let syncActiveLoops = () => {};
   let completionClaiming = false;
   let completedTrackedForRun = false;
   let boundaryError = $state(null);
@@ -189,9 +192,12 @@
   async function refreshCurrentBounds(isSnugNow = false) {
     if (!tauriWindow) return;
     try {
-      const scale = Math.max(0.5, await tauriWindow.scaleFactor());
-      const pos = await tauriWindow.outerPosition();
-      const size = await tauriWindow.outerSize();
+      const [rawScale, pos, size] = await Promise.all([
+        tauriWindow.scaleFactor(),
+        tauriWindow.outerPosition(),
+        tauriWindow.outerSize(),
+      ]);
+      const scale = Math.max(0.5, rawScale);
       modeTracker.recordBounds({
         x: pos.x / scale,
         y: pos.y / scale,
@@ -201,6 +207,23 @@
     } catch {
       // ignore in fake/non-tauri
     }
+  }
+
+  function scheduleRefreshBounds(isSnugNow = false) {
+    if (!tauriWindow) return;
+    if (boundsRefreshTimer) clearTimeout(boundsRefreshTimer);
+    boundsRefreshTimer = setTimeout(() => {
+      boundsRefreshTimer = null;
+      if (!programmaticMoveLock) void refreshCurrentBounds(isSnugNow);
+    }, 120);
+  }
+
+  function preloadSelectedAudio() {
+    audio.preloadEntries([
+      getSoundEntry('tick', prefs.tickSound),
+      getSoundEntry('warning', prefs.warningSound),
+      getSoundEntry('end', prefs.endSound),
+    ]);
   }
 
   function scheduleSnapAfterMove() {
@@ -254,82 +277,105 @@
     }
   }
 
-  async function handleStartPause() {
-    const t = performance.now();
-    await audio.unlock();
-    audio.preloadEntries([...TICK_SOUNDS, ...WARNING_SOUNDS, ...END_SOUNDS]);
+  let startPauseInFlight = false;
 
-    if (snap.running) {
-      snap = pauseTimer(snap, t);
-      audio.cancelPending(true);
-      flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
-      flipSlots = flipQueue.snapshot();
-      trackTimerRunAction('pause');
-    } else {
-      completionClaiming = false;
-      completedTrackedForRun = false;
-      const resumed =
-        snap.mode === TIMER_MODES.STOPWATCH
-          ? (snap.baseElapsedMs ?? 0) > 0
-          : snap.baseRemainingMs > 0 && snap.baseRemainingMs < snap.totalMs;
-      audio.resetDedupeKeys();
-      await syncAudioOwnershipOnStart();
-      snap = startTimer(snap, t);
-      trackTimerRunAction(resumed ? 'resume' : 'start');
+  async function handleStartPause() {
+    if (startPauseInFlight) return;
+    startPauseInFlight = true;
+    try {
+      const t = performance.now();
+      nowMs = t;
+      await audio.unlock();
+      preloadSelectedAudio();
+
+      if (snap.running) {
+        snap = pauseTimer(snap, t);
+        audio.cancelPending(true);
+        flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
+        flipSlots = flipQueue.snapshot();
+        trackTimerRunAction('pause');
+      } else {
+        completionClaiming = false;
+        completedTrackedForRun = false;
+        const resumed =
+          snap.mode === TIMER_MODES.STOPWATCH
+            ? (snap.baseElapsedMs ?? 0) > 0
+            : snap.baseRemainingMs > 0 && snap.baseRemainingMs < snap.totalMs;
+        audio.resetDedupeKeys();
+        await syncAudioOwnershipOnStart();
+        snap = startTimer(snap, t);
+        trackTimerRunAction(resumed ? 'resume' : 'start');
+      }
+      syncActiveLoops();
+    } finally {
+      startPauseInFlight = false;
     }
   }
 
   function handleReset() {
+    const t = performance.now();
+    nowMs = t;
     audio.cancelPending(true);
     completionClaiming = false;
     completedTrackedForRun = false;
     snap = resetTimer(snap);
-    const ev = evaluateTimer(snap, performance.now());
+    const ev = evaluateTimer(snap, t);
     flipQueue.cancelAll(ev.parts.digits);
     flipSlots = flipQueue.snapshot();
+    syncActiveLoops();
     trackTimerRunAction('reset');
   }
 
   function handleLap() {
-    snap = recordLap(snap, performance.now());
+    const t = performance.now();
+    nowMs = t;
+    snap = recordLap(snap, t);
     trackTimerRunAction('lap');
   }
 
   function handleSelectFace(face) {
     if (!CLOCK_FACES.includes(face) || snap.face === face) return;
     const t = performance.now();
+    nowMs = t;
     snap = switchClockFace(snap, face);
     flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
     flipSlots = flipQueue.snapshot();
+    syncActiveLoops();
   }
 
   function handleSwitchMode(mode) {
     if (snap.mode === mode) return;
     const t = performance.now();
+    nowMs = t;
     audio.cancelPending(true);
     snap = switchTimerMode(snap, mode === TIMER_MODES.STOPWATCH ? TIMER_MODES.STOPWATCH : TIMER_MODES.COUNTDOWN, t);
     flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
     flipSlots = flipQueue.snapshot();
+    syncActiveLoops();
   }
 
   function handleSelectDurationSec(sec) {
+    const t = performance.now();
+    nowMs = t;
     audio.cancelPending(true);
     completionClaiming = false;
     snap = setCountdownDurationSec(snap, sec);
-    const ev = evaluateTimer(snap, performance.now());
+    const ev = evaluateTimer(snap, t);
     flipQueue.cancelAll(ev.parts.digits);
     flipSlots = flipQueue.snapshot();
+    syncActiveLoops();
   }
 
   function handleAdjustSeconds(deltaSec) {
     const t = performance.now();
+    nowMs = t;
     const next = adjustCountdownSeconds(snap, deltaSec, t);
     snap = next;
     const ev = evaluateTimer(next, t);
     if (snap.face === 'flip') {
-      const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       if (flipQueue.updateDigits(ev.parts.digits, t, { immediate: reducedMotion })) {
         flipSlots = flipQueue.snapshot();
+        syncActiveLoops();
       }
     }
   }
@@ -349,6 +395,9 @@
     }
     if (key === 'tickSound' || key === 'warningSound' || key === 'endSound' || key === 'tickEnabled') {
       audio.cancelPending(true);
+      if (key === 'tickSound') audio.preloadEntries([getSoundEntry('tick', value)]);
+      else if (key === 'warningSound') audio.preloadEntries([getSoundEntry('warning', value)]);
+      else if (key === 'endSound') audio.preloadEntries([getSoundEntry('end', value)]);
     }
     await syncCtrl.updatePref(key, value);
   }
@@ -509,6 +558,7 @@
   }
 
   onMount(() => {
+    let alive = true;
     isDark = readDarkThemeFromDom();
     const domObs = typeof MutationObserver !== 'undefined'
       ? new MutationObserver(() => {
@@ -523,10 +573,19 @@
     const onMedia = () => { isDark = readDarkThemeFromDom(); };
     media?.addEventListener?.('change', onMedia);
 
+    const motionMedia = typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+    const syncReducedMotion = () => {
+      reducedMotion = Boolean(motionMedia?.matches);
+    };
+    syncReducedMotion();
+    motionMedia?.addEventListener?.('change', syncReducedMotion);
+
     const onResizeWin = () => {
       winW = window.innerWidth || 920;
       winH = window.innerHeight || 620;
-      void refreshCurrentBounds(surface.snugWidget || widgetMode);
+      scheduleRefreshBounds(surface.snugWidget || widgetMode);
     };
     window.addEventListener('resize', onResizeWin);
 
@@ -555,15 +614,28 @@
       void (async () => {
         try {
           const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          if (!alive) return;
           tauriWindow = getCurrentWindow();
           windowLabel = tauriWindow.label;
-          unsubResize = await tauriWindow.onResized(async () => {
-            if (!programmaticMoveLock) await refreshCurrentBounds(surface.snugWidget || widgetMode);
+          const offResize = await tauriWindow.onResized(() => {
+            if (!alive) return;
+            if (!programmaticMoveLock) scheduleRefreshBounds(surface.snugWidget || widgetMode);
           });
-          unsubMove = await tauriWindow.onMoved(() => {
-            scheduleSnapAfterMove();
+          if (!alive) {
+            offResize();
+            return;
+          }
+          unsubResize = offResize;
+          const offMove = await tauriWindow.onMoved(() => {
+            if (alive) scheduleSnapAfterMove();
           });
+          if (!alive) {
+            offMove();
+            return;
+          }
+          unsubMove = offMove;
           const ready = await client.timerReady?.();
+          if (!alive) return;
           if (ready) {
             windowLabel = ready.windowLabel || windowLabel;
             platform = ready.platform || platform;
@@ -583,7 +655,7 @@
 
     let initializedFaceFromSettings = Boolean(initialQueryFace);
     void client.getState().then((s) => {
-      if (!s) return;
+      if (!alive || !s) return;
       platform = s.platform || platform;
       syncCtrl.applyRemoteState(s);
       const nextPrefs = fromRustSettings(s.settings);
@@ -622,45 +694,14 @@
       }
     });
 
-    // 60fps UI & 플립 애니메이션 프레임 루프
+    // 실행 중이거나 플립 카드가 움직이는 동안에만 60fps rAF·오디오 루프를 가동한다(유휴 시 CPU 0%)
     let rafId = 0;
-    const stepFrame = () => {
-      const tNow = performance.now();
-      nowMs = tNow;
-      const curEval = evaluateTimer(snap, tNow);
-      if (snap.face === 'flip') {
-        const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-        const changed = flipQueue.updateDigits(curEval.parts.digits, tNow, { immediate: reduced });
-        const settled = flipQueue.tick(tNow);
-        if (changed || settled) {
-          flipSlots = flipQueue.snapshot();
-        }
-      }
-      if (snap.running && snap.mode === TIMER_MODES.COUNTDOWN && curEval.remainingMs <= 0 && !completionClaiming) {
-        completionClaiming = true;
-        audio.cancelPending(true);
-        snap = completeTimer(snap, tNow);
-        if (!completedTrackedForRun) {
-          completedTrackedForRun = true;
-          trackTimerRunAction('completed');
-        }
-        flipQueue.cancelAll(['0', '0', '0', '0']);
-        flipSlots = flipQueue.snapshot();
-        if (prefs.endEnabled) {
-          void (async () => {
-            const claim = client.timerClaimAudio ? await client.timerClaimAudio('end').catch(() => ({ allowed: true })) : { allowed: true };
-            if (claim?.allowed) {
-              void audio.playPreview('end', prefs.endSound, false);
-            }
-          })();
-        }
-      }
-      rafId = requestAnimationFrame(stepFrame);
-    };
-    rafId = requestAnimationFrame(stepFrame);
+    /** @type {ReturnType<typeof setInterval> | null} */
+    let audioTimer = null;
 
-    // 25ms Single Master Clock Lookahead 오디오 스케줄러 루프
-    const audioTimer = setInterval(() => {
+    const hasActiveFlip = () => snap.face === 'flip' && flipSlots.some((s) => s.flipping);
+
+    const runAudioTick = () => {
       const tNow = performance.now();
       const curEval = evaluateTimer(snap, tNow);
       if (!curEval.running) return;
@@ -698,15 +739,71 @@
           audio.scheduleEntryAtMono('tick', prefs.tickSound, targetBoundaryMs, tNow, boundaryId);
         }
       }
-    }, POLL_INTERVAL_MS);
+    };
+
+    const stepFrame = () => {
+      rafId = 0;
+      if (!alive) return;
+      const tNow = performance.now();
+      nowMs = tNow;
+      const curEval = evaluateTimer(snap, tNow);
+      if (snap.face === 'flip') {
+        const changed = flipQueue.updateDigits(curEval.parts.digits, tNow, { immediate: reducedMotion });
+        const settled = flipQueue.tick(tNow);
+        if (changed || settled) {
+          flipSlots = flipQueue.snapshot();
+        }
+      }
+      if (snap.running && snap.mode === TIMER_MODES.COUNTDOWN && curEval.remainingMs <= 0 && !completionClaiming) {
+        completionClaiming = true;
+        audio.cancelPending(true);
+        snap = completeTimer(snap, tNow);
+        if (!completedTrackedForRun) {
+          completedTrackedForRun = true;
+          trackTimerRunAction('completed');
+        }
+        flipQueue.cancelAll(['0', '0', '0', '0']);
+        flipSlots = flipQueue.snapshot();
+        if (prefs.endEnabled) {
+          void (async () => {
+            const claim = client.timerClaimAudio ? await client.timerClaimAudio('end').catch(() => ({ allowed: true })) : { allowed: true };
+            if (claim?.allowed) {
+              void audio.playPreview('end', prefs.endSound, false);
+            }
+          })();
+        }
+      }
+      syncActiveLoops();
+    };
+
+    syncActiveLoops = () => {
+      if (!alive) return;
+      if ((snap.running || hasActiveFlip()) && !rafId) {
+        rafId = requestAnimationFrame(stepFrame);
+      } else if (!snap.running && !hasActiveFlip() && rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (snap.running && audioTimer === null) {
+        audioTimer = setInterval(runAudioTick, POLL_INTERVAL_MS);
+      } else if (!snap.running && audioTimer !== null) {
+        clearInterval(audioTimer);
+        audioTimer = null;
+      }
+    };
+    syncActiveLoops();
 
     return () => {
-      cancelAnimationFrame(rafId);
-      clearInterval(audioTimer);
+      alive = false;
+      syncActiveLoops = () => {};
+      if (rafId) cancelAnimationFrame(rafId);
+      if (audioTimer !== null) clearInterval(audioTimer);
+      if (boundsRefreshTimer) clearTimeout(boundsRefreshTimer);
       if (moveLockTimer) clearTimeout(moveLockTimer);
       if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
       domObs?.disconnect();
       media?.removeEventListener?.('change', onMedia);
+      motionMedia?.removeEventListener?.('change', syncReducedMotion);
       window.removeEventListener('resize', onResizeWin);
       window.removeEventListener('keydown', onKeyGlobal);
       window.removeEventListener('beforeunload', onBeforeUnload);

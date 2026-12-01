@@ -14,9 +14,9 @@ set -eu
 COUNT="${1:-100}"
 HOLD="${HOLD:-0.35}"
 GAP="${GAP:-0.35}"
-LOG="${LOG:-$HOME/Library/Logs/kr.screenink.desktop/screen-ink.log}"
+LOG="${LOG:-$HOME/Library/Logs/com.ssamuniverse.shookshok/Shookshok.log}"
 
-pgrep -x screen-ink >/dev/null || { echo "screen-ink가 실행 중이 아니에요" >&2; exit 1; }
+{ pgrep -x screen-ink >/dev/null || pgrep -x Shookshok >/dev/null; } || { echo "screen-ink/Shookshok이 실행 중이 아니에요" >&2; exit 1; }
 [ -f "$LOG" ] || { echo "로그가 없어요: $LOG" >&2; exit 1; }
 
 before=$(wc -l < "$LOG")

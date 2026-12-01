@@ -48,6 +48,10 @@ pub trait SystemProbe: Send {
     /// 다른 앱 설정 파일에서 읽은, 지금 잡혀 있는 전역 키(저수준 훅이라 등록 시험으로 안 보이는 것).
     /// 그 앱이 실행 중이 아니면 `Some(빈 목록)`, 읽을 수 없으면 `None`.
     fn live_bindings(&self) -> Option<Vec<LiveBinding>>;
+    /// 이미 조회한 실행 중인 프로세스 목록을 재사용해 live_bindings를 읽는다.
+    fn live_bindings_with(&self, _running_apps: &[String]) -> Option<Vec<LiveBinding>> {
+        self.live_bindings()
+    }
     /// UAC·잠금 화면 같은 보안 데스크톱이 앞에 있음(R-SYS-3: 단축키를 조용히 무시).
     fn secure_desktop(&self) -> bool {
         false
@@ -63,6 +67,10 @@ pub trait SystemProbe: Send {
     /// 연결된 키보드와 macOS 표준 기능 키 설정(읽기 전용, 추가 권한 없음).
     fn keyboard_env(&self) -> ink_domain::shortcuts::KeyboardEnv {
         ink_domain::shortcuts::KeyboardEnv::default()
+    }
+    /// 이미 조회한 실행 중인 프로세스 목록을 재사용해 키보드 환경을 읽는다.
+    fn keyboard_env_with(&self, _running_apps: &[String]) -> ink_domain::shortcuts::KeyboardEnv {
+        self.keyboard_env()
     }
 }
 

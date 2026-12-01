@@ -4,13 +4,7 @@
   "help.subtitle~mac": "Tailored for macOS shortcuts and settings · Click any card to learn more",
   "help.subtitle~win": "Tailored for Windows shortcuts and settings · Click any card to learn more",
   "help.card.unset": "Unset",
-  "help.modal.steps": "How to use",
-  "help.modal.tips": "Good to know",
-  "help.modal.try": "Try it",
-  "help.modal.check": "Check now",
-  "help.modal.close": "Close",
   "help.modal.diagramAria": "Feature flow diagram",
-
   "help.capture.title": "Three capture modes",
   "help.capture.summary": "Snap regions, windows, or full screens quickly",
   "help.capture.d1": "Press key",
@@ -39,7 +33,6 @@
   "help.capture.t3": "Saved files go to the folder chosen in Files & Storage settings",
   "help.capture.t3~mac": "After saving, click the notification button to reveal the file in Finder",
   "help.capture.t3~win": "After saving, click the notification button to open the folder in Explorer",
-
   "help.markup.title": "Markup, paste, and copy",
   "help.markup.summary": "Add shapes or mosaic, paste on screen, or copy immediately",
   "help.markup.d1": "Add markup",
@@ -54,7 +47,6 @@
   "help.markup.t1~win": "After copying, press Ctrl+V to paste into PowerPoint, Word, or chat",
   "help.markup.t2": "Drag a pasted item to move it, and scroll the wheel to resize",
   "help.markup.t3": "Click Draw on the result toast to zoom right into that area for drawing",
-
   "help.draw.title": "Draw on screen",
   "help.draw.summary": "Freeze the current screen and annotate with pens and shapes",
   "help.draw.d1": "Freeze screen",
@@ -69,7 +61,6 @@
   "help.draw.t1~win": "Press Ctrl+Z to undo, and use [ or ] to adjust stroke width",
   "help.draw.t2": "Use Reopen last anytime to bring back your previous drawing",
   "help.draw.t3": "Color keys (R, Y, G, O, B, L) work directly without opening the palette",
-
   "help.board.title": "Whiteboard",
   "help.board.summary": "Open a clean white or black board to explain ideas",
   "help.board.d1": "Open board",
@@ -81,7 +72,6 @@
   "help.board.s4": "Save or copy your board anytime to share class notes",
   "help.board.t1": "All Draw shortcuts for tools, undo, and colors work the same way",
   "help.board.t2": "On the black board, dark ink automatically turns light so it stays readable",
-
   "help.zoom.title": "Zoom",
   "help.zoom.summary": "Magnify live motion smoothly around your pointer",
   "help.zoom.d1": "Start zoom",
@@ -94,7 +84,6 @@
   "help.zoom.t1": "Hold Shift while scrolling to pass scroll events through to the app below",
   "help.zoom.t2": "Watch the corner minimap to see where you are on the monitor",
   "help.zoom.t3": "Press Esc to return cleanly to 1× view",
-
   "help.record.title": "Screen recording",
   "help.record.summary": "Record a selected region or window smoothly as video",
   "help.record.d1": "Pick region",
@@ -110,7 +99,6 @@
   "help.record.t2": "Finished recordings open directly from your save folder",
   "help.record.t2~mac": "Click the notification button when done to reveal the video in Finder",
   "help.record.t2~win": "Click the notification button when done to open the video in Explorer",
-
   "help.shortcuts.title": "Shortcuts",
   "help.shortcuts.summary": "Customize keys anytime and press ? for an instant cheat sheet",
   "help.shortcuts.d1": "? cheat sheet",
@@ -126,7 +114,6 @@
   "help.shortcuts.t1~mac": "On MacBooks you may need fn+F1 unless standard function keys are enabled in System Settings (external Logitech keyboards also use Fn+Esc or Logi Options+)",
   "help.shortcuts.t1~win": "On laptops or Logitech keyboards, if F1–F3 trigger volume/brightness instead, toggle Fn Lock with Fn+Esc (or vendor app) or switch shortcuts",
   "help.shortcuts.t2": "Conflicts show an orange dot and three ready-to-use alternative suggestions",
-
   "help.troubleshoot.title": "Troubleshooting",
   "help.troubleshoot.summary": "Quick fixes for permissions, shortcut conflicts, zoom, and resets",
   "help.troubleshoot.d1": "Check status",
@@ -137,28 +124,22 @@
   "help.troubleshoot.s3": "Use Reset all in Settings › General › Data if you want a clean slate",
   "help.troubleshoot.t1": "If another app claims the same shortcut, the first app opened usually wins",
   "help.troubleshoot.t2": "Diagnostic logs never store window titles or personal file names",
-  "help.troubleshoot.tryLabel": "Check now",
-
   "help.troubleshoot.item1Title": "Permissions or shortcut conflicts",
   "help.troubleshoot.item1Title~mac": "Captures look blank or windows aren’t detected",
   "help.troubleshoot.item1Title~win": "F1 or F2 shortcuts don’t respond",
   "help.troubleshoot.item1Desc": "Check your permissions and shortcut status",
   "help.troubleshoot.item1Desc~mac": "Verify Screen Recording and Accessibility in System Settings. Screen Recording may require a relaunch after enabling.",
   "help.troubleshoot.item1Desc~win": "Another app may be using the same shortcut. Check Settings › General for conflicts.",
-
   "help.troubleshoot.item2Title": "No shortcuts work at all",
   "help.troubleshoot.item2Desc": "Shortcuts may be paused or blocked by a conflict",
   "help.troubleshoot.item2Desc~mac": "Check the menu bar icon for an orange dot or dimmed state and verify Toggle shortcuts is on.",
   "help.troubleshoot.item2Desc~win": "Check the taskbar menu to confirm shortcuts are enabled and resolve any orange conflicts.",
-
   "help.troubleshoot.item3Title": "Zoom won’t start or freezes",
   "help.troubleshoot.item3Desc": "Verify permission or scroll zoom level",
   "help.troubleshoot.item3Desc~mac": "Screen Recording permission is required for Zoom. Relaunch ShookShok after enabling it.",
   "help.troubleshoot.item3Desc~win": "Scroll the wheel up to zoom in; protected DRM windows may appear hidden for privacy.",
-
   "help.troubleshoot.item4Title": "Want to reset everything to defaults",
   "help.troubleshoot.item4Desc": "Open Settings › General › Data and click [Reset all]",
-
   "help.quick.title": "Quick & Delayed Capture",
   "help.quick.summary": "Snap in one F2 press or give yourself 3–10s to open popups and context menus",
   "help.quick.d1": "Press shortcut",
@@ -169,7 +150,6 @@
   "help.quick.s3": "Configure what F2 captures and where it saves under Settings › Capture",
   "help.quick.t1": "Press Esc anytime during the delay countdown to cancel safely",
   "help.quick.t2": "Assign a dedicated quick-capture folder to separate instant grabs from curated screenshots",
-
   "help.pin.title": "Clipboard Pin",
   "help.pin.summary": "Float copied screenshots, text notes, or color hex swatches above every window",
   "help.pin.d1": "Copy item",
@@ -180,7 +160,6 @@
   "help.pin.s3": "Drag pinned cards anywhere on screen and scroll your mouse wheel to resize smoothly",
   "help.pin.t1": "Pick from 7 card themes (Butter Note, Frosted Tahoe, Botanical, and more) in Settings › Clipboard Pin",
   "help.pin.t2": "Use the toggle pins shortcut to briefly hide all floating cards during presentations",
-
   "help.timer.title": "4 Studio Timers",
   "help.timer.summary": "Run classroom activities and talks with four clock faces and gentle chime warnings",
   "help.timer.d1": "Open timer",

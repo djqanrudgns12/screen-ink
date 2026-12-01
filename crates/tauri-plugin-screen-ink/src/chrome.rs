@@ -40,7 +40,7 @@ pub fn resolve_dark(theme_pref: &str) -> bool {
 
 /// 현재 서비스 상태의 테마를 읽어 다크 여부를 구한다. **`Ink` 잠금 밖에서만 부른다.**
 pub fn is_dark_for_app<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let pref = app.try_state::<crate::Ink>().map(|ink| ink.lock().state().theme);
+    let pref = app.try_state::<crate::Ink>().map(|ink| ink.lock().settings().str("general.theme").to_string());
     resolve_dark(pref.as_deref().unwrap_or("system"))
 }
 

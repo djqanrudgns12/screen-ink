@@ -113,10 +113,22 @@ impl SystemProbe for WindowsProbe {
     fn keyboard_env(&self) -> ink_domain::shortcuts::KeyboardEnv {
         #[cfg(windows)]
         {
-            keyboard::probe(&self.running_apps())
+            self.keyboard_env_with(&self.running_apps())
         }
         #[cfg(not(windows))]
         {
+            ink_domain::shortcuts::KeyboardEnv::default()
+        }
+    }
+
+    fn keyboard_env_with(&self, running_apps: &[String]) -> ink_domain::shortcuts::KeyboardEnv {
+        #[cfg(windows)]
+        {
+            keyboard::probe(running_apps)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = running_apps;
             ink_domain::shortcuts::KeyboardEnv::default()
         }
     }

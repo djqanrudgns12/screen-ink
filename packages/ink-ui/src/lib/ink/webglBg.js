@@ -650,6 +650,9 @@ export function createWebglBg(canvas, hooks = {}) {
   let failedImages = new WeakSet();
   let texSize = { w: 0, h: 0 };
   let lost = false;
+  /** @type {Int32Array | number[] | null} */
+  let cachedMaxVp = null;
+  let cachedMaxTexSize = 0;
 
   function releaseGlObjects() {
     if (gl && !gl.isContextLost()) {
@@ -711,6 +714,13 @@ export function createWebglBg(canvas, hooks = {}) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (typeof gl.getParameter === 'function') {
+      cachedMaxVp = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+      cachedMaxTexSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0;
+    } else {
+      cachedMaxVp = null;
+      cachedMaxTexSize = 0;
+    }
     uploadedImage = null;
     texSize = { w: 0, h: 0 };
     return true;
@@ -754,7 +764,9 @@ export function createWebglBg(canvas, hooks = {}) {
 
     const dbW = Number(gl.drawingBufferWidth) || o.canvasW;
     const dbH = Number(gl.drawingBufferHeight) || o.canvasH;
-    const maxVp = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    const maxVp =
+      cachedMaxVp ??
+      (typeof gl.getParameter === 'function' ? (cachedMaxVp = gl.getParameter(gl.MAX_VIEWPORT_DIMS)) : null);
     const vpMaxW = maxVp?.[0] > 0 ? maxVp[0] : dbW;
     const vpMaxH = maxVp?.[1] > 0 ? maxVp[1] : dbH;
     const effOutW = Math.max(1, Math.min(dbW, vpMaxW));
@@ -762,7 +774,9 @@ export function createWebglBg(canvas, hooks = {}) {
     const isRawBgra = o.image?.kind === 'raw-bgra' && o.image.data instanceof Uint8Array;
 
     if (uploadedImage !== o.image || texSize.w !== sz.w || texSize.h !== sz.h) {
-      const maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0;
+      const maxTex =
+        cachedMaxTexSize ||
+        (typeof gl.getParameter === 'function' ? (cachedMaxTexSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0) : 0);
       if (maxTex > 0 && (sz.w > maxTex || sz.h > maxTex)) {
         if (typeof o.image === 'object') failedImages.add(o.image);
         uploadedImage = null;

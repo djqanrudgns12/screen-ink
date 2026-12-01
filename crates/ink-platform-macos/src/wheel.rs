@@ -70,10 +70,13 @@ extern "C" {
 extern "C" {
     static kCFRunLoopCommonModes: CFTypeRef;
     fn CFMachPortCreateRunLoopSource(alloc: CFTypeRef, port: CFTypeRef, order: isize) -> CFTypeRef;
+    fn CFMachPortInvalidate(port: CFTypeRef);
     fn CFRunLoopGetCurrent() -> CFTypeRef;
     fn CFRunLoopAddSource(rl: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
     fn CFRunLoopRun();
     fn CFRunLoopStop(rl: CFTypeRef);
+    fn CFRunLoopSourceInvalidate(source: CFTypeRef);
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFRelease(cf: CFTypeRef);
 }
 
@@ -477,12 +480,26 @@ pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) +
             unsafe {
                 (*ctx).tap = tap;
                 let src = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+                if src.is_null() {
+                    log::warn!("zoom wheel tap source creation failed");
+                    CFMachPortInvalidate(tap);
+                    CFRelease(tap);
+                    drop(Box::from_raw(ctx));
+                    let _ = tx.send(None);
+                    return;
+                }
                 let rl = CFRunLoopGetCurrent();
                 CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
                 CGEventTapEnable(tap, true);
-                let _ = tx.send(Some(rl as usize));
-                CFRunLoopRun();
+                let rl_retained = CFRetain(rl);
+                if tx.send(Some(rl_retained as usize)).is_err() {
+                    CFRelease(rl_retained);
+                } else {
+                    CFRunLoopRun();
+                }
                 CGEventTapEnable(tap, false);
+                CFRunLoopSourceInvalidate(src);
+                CFMachPortInvalidate(tap);
                 CFRelease(src);
                 CFRelease(tap);
                 drop(Box::from_raw(ctx));
@@ -512,10 +529,19 @@ impl Drop for WheelTap {
     fn drop(&mut self) {
         self.draining.store(true, Ordering::SeqCst);
         let rl = self.run_loop;
-        let Some(t) = self.thread.take() else { return };
+        let Some(t) = self.thread.take() else {
+            if rl != 0 {
+                // SAFETY: start에서 CFRetain으로 소유권을 확보한 CFRunLoopRef.
+                unsafe { CFRelease(rl as CFTypeRef) };
+            }
+            return;
+        };
         if self.pending_ups.load(Ordering::SeqCst) == 0 {
-            // SAFETY: 그 스레드의 실행 고리를 멈춘다(다른 스레드에서 불러도 된다).
-            unsafe { CFRunLoopStop(rl as CFTypeRef) };
+            // SAFETY: start에서 CFRetain으로 보유한 실행 고리를 멈춘 뒤 참조를 해제한다.
+            unsafe {
+                CFRunLoopStop(rl as CFTypeRef);
+                CFRelease(rl as CFTypeRef);
+            }
             let _ = t.join();
             return;
         }
@@ -526,7 +552,11 @@ impl Drop for WheelTap {
             while pending.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            unsafe { CFRunLoopStop(rl as CFTypeRef) };
+            // SAFETY: start에서 CFRetain으로 보유해 두었으므로 스레드 종료 여부와 무관하게 UAF가 나지 않는다.
+            unsafe {
+                CFRunLoopStop(rl as CFTypeRef);
+                CFRelease(rl as CFTypeRef);
+            }
             let _ = t.join();
         });
     }

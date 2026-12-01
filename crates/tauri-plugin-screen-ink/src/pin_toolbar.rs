@@ -72,12 +72,13 @@ pub struct PinToolbarSyncPayload {
     pub close_sub: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct DragSession {
     session_seq: u64,
     start_cursor_logical: (f64, f64),
     start_offset: (f64, f64),
     scale: f64,
+    monitors: MonitorLayout,
 }
 
 #[derive(Default)]
@@ -182,9 +183,6 @@ fn apply_toolbar_focusable<R: Runtime>(app: &AppHandle<R>, focusable: bool) {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(ns) = w.ns_window() {
-            ink_platform_macos::window::set_panel_key_capable(ns, focusable);
-        }
         let _ = w.set_focusable(focusable);
         if focusable {
             let _ = w.set_focus();
@@ -289,6 +287,16 @@ fn emit_state_to_pin<R: Runtime>(
 }
 
 fn compute_and_place_for_pin<R: Runtime>(app: &AppHandle<R>, pin_id: u64, emit_kind: Option<&'static str>, force_close_sub: bool) -> bool {
+    compute_and_place_for_pin_with_layout(app, pin_id, emit_kind, force_close_sub, None)
+}
+
+fn compute_and_place_for_pin_with_layout<R: Runtime>(
+    app: &AppHandle<R>,
+    pin_id: u64,
+    emit_kind: Option<&'static str>,
+    force_close_sub: bool,
+    cached_layout: Option<&MonitorLayout>,
+) -> bool {
     // 잠금 순서: PinStore(읽기 후 즉시 해제) → PinToolbarStore
     let pin_entry = app.state::<crate::pins::PinStore>().get(pin_id);
     let Some(entry) = pin_entry else {
@@ -299,8 +307,15 @@ fn compute_and_place_for_pin<R: Runtime>(app: &AppHandle<R>, pin_id: u64, emit_k
         close(app, Some(pin_id));
         return false;
     }
-    let layout = crate::current_monitors();
-    let Some(mon) = monitor_for_pin(&layout, entry.rect) else {
+    let owned_layout;
+    let layout = match cached_layout {
+        Some(l) => l,
+        None => {
+            owned_layout = crate::current_monitors();
+            &owned_layout
+        }
+    };
+    let Some(mon) = monitor_for_pin(layout, entry.rect) else {
         return false;
     };
     let Some(win) = app.get_webview_window(PIN_TOOLBAR) else {
@@ -477,8 +492,8 @@ fn schedule_blur_close<R: Runtime>(app: &AppHandle<R>, seq: u64) {
         g.blur_gen.fetch_add(1, Ordering::SeqCst) + 1
     };
     let h = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(BLUR_GRACE_MS));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(BLUR_GRACE_MS)).await;
         let main_h = h.clone();
         let _ = h.run_on_main_thread(move || {
             let (pin_id, still_same, focus_borrowed, in_grace) = {
@@ -749,6 +764,7 @@ pub fn drag_start<R: Runtime>(app: &AppHandle<R>, session_seq: u64, reset_to_aut
         return;
     }
 
+    let monitors = crate::current_monitors();
     let store = app.state::<PinToolbarStore>();
     let mut g = store.lock();
     if !g.open || g.session_seq != session_seq {
@@ -769,27 +785,32 @@ pub fn drag_start<R: Runtime>(app: &AppHandle<R>, session_seq: u64, reset_to_aut
         start_cursor_logical: cursor_l,
         start_offset: current_offset,
         scale,
+        monitors,
     });
 }
 
 pub fn drag_step<R: Runtime>(app: &AppHandle<R>, session_seq: u64) {
-    let pin_id = {
+    let (pin_id, monitors) = {
         let store = app.state::<PinToolbarStore>();
         let mut g = store.lock();
-        let Some(drag) = g.drag else {
+        let Some((drag_seq, drag_scale, drag_start_cursor, drag_start_offset, monitors)) = g
+            .drag
+            .as_ref()
+            .map(|d| (d.session_seq, d.scale, d.start_cursor_logical, d.start_offset, d.monitors.clone()))
+        else {
             return;
         };
-        if !g.open || drag.session_seq != session_seq {
+        if !g.open || drag_seq != session_seq {
             return;
         }
-        let cur = cursor_logical_for_scale(drag.scale);
-        let dx = cur.0 - drag.start_cursor_logical.0;
-        let dy = cur.1 - drag.start_cursor_logical.1;
-        g.manual_offset = Some((drag.start_offset.0 + dx, drag.start_offset.1 + dy));
-        g.active_pin_id
+        let cur = cursor_logical_for_scale(drag_scale);
+        let dx = cur.0 - drag_start_cursor.0;
+        let dy = cur.1 - drag_start_cursor.1;
+        g.manual_offset = Some((drag_start_offset.0 + dx, drag_start_offset.1 + dy));
+        (g.active_pin_id, monitors)
     };
     if let Some(pid) = pin_id {
-        compute_and_place_for_pin(app, pid, None, false);
+        compute_and_place_for_pin_with_layout(app, pid, None, false, Some(&monitors));
     }
 }
 
@@ -797,7 +818,7 @@ pub fn drag_end<R: Runtime>(app: &AppHandle<R>, session_seq: u64) {
     let pin_id = {
         let store = app.state::<PinToolbarStore>();
         let mut g = store.lock();
-        if g.drag.is_some_and(|d| d.session_seq == session_seq) {
+        if g.drag.as_ref().is_some_and(|d| d.session_seq == session_seq) {
             g.drag = None;
         }
         if g.open && g.session_seq == session_seq {
@@ -838,8 +859,8 @@ pub fn on_pin_moved<R: Runtime>(app: &AppHandle<R>, pin_id: u64) {
     }
     hide_toolbar_window(app);
     let h = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(MOVE_REATTACH_MS));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(MOVE_REATTACH_MS)).await;
         let main_h = h.clone();
         let _ = h.run_on_main_thread(move || {
             let reopen = {

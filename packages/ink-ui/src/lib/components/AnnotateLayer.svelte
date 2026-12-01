@@ -123,12 +123,23 @@
   let activeFont = $derived(fontFamily || DEFAULT_FONT_FAMILY);
   let activeWeight = $derived(normalizeFontWeight(fontWeight));
 
+  /** @type {HTMLCanvasElement | null} */
+  let mosaicScratch = null;
+
   /** @param {number} w @param {number} h */
   function createCanvas(w, h) {
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     return c;
+  }
+
+  /** @param {number} w @param {number} h */
+  function createMosaicScratch(w, h) {
+    if (!mosaicScratch) mosaicScratch = document.createElement('canvas');
+    if (mosaicScratch.width !== w) mosaicScratch.width = w;
+    if (mosaicScratch.height !== h) mosaicScratch.height = h;
+    return mosaicScratch;
   }
 
   function schedule() {
@@ -167,7 +178,7 @@
       background: /** @type {'frame'} */ ('frame'),
       image: mosaicImage,
       imageScale: scale,
-      createCanvas,
+      createCanvas: createMosaicScratch,
     };
     const layoutChanged = drawn.layout !== layoutKey;
     const imageChanged = drawn.image !== mosaicImage;
@@ -283,7 +294,9 @@
     }
     if (ev.target === taEl && !engine.gesture) return;
     const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
-    for (const c of list.length ? list : [ev]) engine.pointerMove(sampleOf(c, ev));
+    const batch = [];
+    for (const c of list.length ? list : [ev]) batch.push(sampleOf(c, ev));
+    engine.pointerMoveBatch(batch);
   }
 
   /** @param {PointerEvent} ev */
@@ -355,6 +368,12 @@
 
   onMount(() => {
     if (!bakedEl || !activeEl) return;
+    const updateRootRect = () => {
+      if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    };
+    updateRootRect();
+    const ro = typeof ResizeObserver !== 'undefined' && rootEl ? new ResizeObserver(updateRootRect) : null;
+    if (ro && rootEl) ro.observe(rootEl);
     bakedCtx = bakedEl.getContext('2d', { alpha: true });
     activeCtx = activeEl.getContext('2d', { alpha: true });
     const measureCtx = createCanvas(1, 1).getContext('2d');
@@ -366,15 +385,17 @@
     syncDom();
     schedule();
     return () => {
+      ro?.disconnect();
       unsubscribe();
       if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
       raf = 0;
-      for (const c of [bakedEl, activeEl]) {
+      for (const c of [bakedEl, activeEl, mosaicScratch]) {
         if (c) {
           c.width = 0;
           c.height = 0;
         }
       }
+      mosaicScratch = null;
     };
   });
 
@@ -388,6 +409,7 @@
   $effect(() => {
     const fam = activeFont;
     const w = activeWeight;
+    let cancelled = false;
     if (engine.editing) {
       const cur = /** @type {any} */ (engine.editing);
       if (cur.fontFamily !== fam || cur.fontWeight !== w) {
@@ -399,13 +421,17 @@
     if (typeof document !== 'undefined' && document.fonts && typeof document.fonts.load === 'function') {
       Promise.resolve(document.fonts.load(formatCanvasFont(24, fam, w), '가A1'))
         .then(() => {
+          if (cancelled) return;
           drawn.doc = -1;
           schedule();
         })
         .catch(() => {
-          onFontFallback?.(fam);
+          if (!cancelled) onFontFallback?.(fam);
         });
     }
+    return () => {
+      cancelled = true;
+    };
   });
 
   // 글자 입력 상자가 열리면 포커스(커서는 끝으로)

@@ -20,43 +20,48 @@ function magick(args) {
 }
 
 // 정원 페더 알파 마스크 생성 (r = 403, 바깥 반경 404.5에서 알파 0)
-const maskPath = path.join(os.tmpdir(), 'shookshok-circle-mask-840.png');
-magick([
-  '-size', '840x840', 'xc:black',
-  '-fill', 'white',
-  '-draw', 'circle 419.5,420 419.5,17',
-  '-blur', '0x0.6',
-  '-alpha', 'copy',
-  maskPath,
-]);
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-timer-assets-'));
+const maskPath = path.join(tmpDir, 'circle-mask-840.png');
+try {
+  magick([
+    '-size', '840x840', 'xc:black',
+    '-fill', 'white',
+    '-draw', 'circle 419.5,420 419.5,17',
+    '-blur', '0x0.6',
+    '-alpha', 'copy',
+    maskPath,
+  ]);
 
-// 1) aperture-bezel-dark: 중심정렬 808px 외경 + 원형 DstIn 마스크
-magick([
-  path.join(SRC, '01-aperture-bezel-dark.png'),
-  '-alpha', 'set', '-gravity', 'center', '-background', 'none', '-extent', '840x840',
-  maskPath, '-compose', 'DstIn', '-composite',
-  '-define', 'webp:lossless=false', '-quality', '92', '-define', 'webp:alpha-quality=98',
-  path.join(OUT, 'aperture-bezel-dark.webp'),
-]);
+  // 1) aperture-bezel-dark: 중심정렬 808px 외경 + 원형 DstIn 마스크
+  magick([
+    path.join(SRC, '01-aperture-bezel-dark.png'),
+    '-alpha', 'set', '-gravity', 'center', '-background', 'none', '-extent', '840x840',
+    maskPath, '-compose', 'DstIn', '-composite',
+    '-define', 'webp:lossless=false', '-quality', '92', '-define', 'webp:alpha-quality=98',
+    path.join(OUT, 'aperture-bezel-dark.webp'),
+  ]);
 
-// 2) aperture-bezel-light: 다크 외경(799px)과 1px 이내로 일치하도록 확대·크롭
-magick([
-  path.join(SRC, '01-aperture-bezel-light.png'),
-  '-alpha', 'set', '-resize', '1098x1098',
-  '-gravity', 'center', '-background', 'none', '-crop', '840x840+0+0', '+repage',
-  maskPath, '-compose', 'DstIn', '-composite',
-  '-define', 'webp:lossless=false', '-quality', '92', '-define', 'webp:alpha-quality=98',
-  path.join(OUT, 'aperture-bezel-light.webp'),
-]);
+  // 2) aperture-bezel-light: 다크 외경(799px)과 1px 이내로 일치하도록 확대·크롭
+  magick([
+    path.join(SRC, '01-aperture-bezel-light.png'),
+    '-alpha', 'set', '-resize', '1098x1098',
+    '-gravity', 'center', '-background', 'none', '-crop', '840x840+0+0', '+repage',
+    maskPath, '-compose', 'DstIn', '-composite',
+    '-define', 'webp:lossless=false', '-quality', '92', '-define', 'webp:alpha-quality=98',
+    path.join(OUT, 'aperture-bezel-light.webp'),
+  ]);
 
-// 3) swiss-bezel: 원형 DstIn 마스크로 (700, 804) 등 원 밖 바닥 그림자 100% 절삭
-magick([
-  path.join(SRC, '04-swiss-bezel.png'),
-  '-alpha', 'set', '-gravity', 'center', '-background', 'none', '-extent', '840x840',
-  maskPath, '-compose', 'DstIn', '-composite',
-  '-define', 'webp:lossless=false', '-quality', '92', '-define', 'webp:alpha-quality=98',
-  path.join(OUT, 'swiss-bezel.webp'),
-]);
+  // 3) swiss-bezel: 원형 DstIn 마스크로 (700, 804) 등 원 밖 바닥 그림자 100% 절삭
+  magick([
+    path.join(SRC, '04-swiss-bezel.png'),
+    '-alpha', 'set', '-gravity', 'center', '-background', 'none', '-extent', '840x840',
+    maskPath, '-compose', 'DstIn', '-composite',
+    '-define', 'webp:lossless=false', '-quality', '92', '-define', 'webp:alpha-quality=98',
+    path.join(OUT, 'swiss-bezel.webp'),
+  ]);
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
 
 // 4) flap-chassis: 외곽 1px 디헤일로 & WebP 저장
 magick([

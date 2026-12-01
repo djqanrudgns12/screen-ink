@@ -194,7 +194,11 @@ mod mac {
         }
 
         fn keyboard_env(&self) -> ink_domain::shortcuts::KeyboardEnv {
-            crate::keyboard::probe(&self.running_apps())
+            self.keyboard_env_with(&self.running_apps())
+        }
+
+        fn keyboard_env_with(&self, running_apps: &[String]) -> ink_domain::shortcuts::KeyboardEnv {
+            crate::keyboard::probe(running_apps)
         }
     }
 

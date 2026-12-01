@@ -381,7 +381,7 @@
             type="button"
             class="ink-btn ink-sound-preview ink-focus"
             aria-label={t('page.timer.previewTickAria')}
-            onclick={() => playTimerSoundPreview(tickSound, muted ? 40 : volume)}
+            onclick={() => playTimerSoundPreview('tick', tickSound, muted ? 40 : volume)}
           >
             <Icon name="play" size={12} />
             <span>{t('timer.action.preview')}</span>
@@ -422,7 +422,7 @@
             type="button"
             class="ink-btn ink-sound-preview ink-focus"
             aria-label={t('page.timer.previewWarningAria')}
-            onclick={() => playTimerSoundPreview(warningSound, muted ? 40 : volume)}
+            onclick={() => playTimerSoundPreview('warning', warningSound, muted ? 40 : volume)}
           >
             <Icon name="play" size={12} />
             <span>{t('timer.action.preview')}</span>
@@ -486,7 +486,7 @@
             type="button"
             class="ink-btn ink-sound-preview ink-focus"
             aria-label={t('page.timer.previewEndAria')}
-            onclick={() => playTimerSoundPreview(endSound, muted ? 40 : volume)}
+            onclick={() => playTimerSoundPreview('end', endSound, muted ? 40 : volume)}
           >
             <Icon name="play" size={12} />
             <span>{t('timer.action.preview')}</span>

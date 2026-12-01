@@ -5,7 +5,7 @@ use ink_domain::naming::{self, NameContext};
 use ink_domain::output::{ImageFormat, ImageQuality, SaveImageOpts};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 use tauri::{AppHandle, Manager, Runtime};
@@ -20,12 +20,23 @@ pub fn encode_png_preserving_alpha(w: u32, h: u32, bgra: &[u8], preserve_any_alp
     encode_png_with(w, h, bgra, png::Compression::Fast, preserve_any_alpha)
 }
 
-/// BGRA → PNG 인코딩(압축 레벨 · 전 픽셀 반투명 보존 여부 지정).
-pub fn encode_png_with(w: u32, h: u32, bgra: &[u8], compression: png::Compression, preserve_all_alpha: bool) -> Result<Vec<u8>, String> {
-    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+fn required_bgra_len(w: u32, h: u32) -> Result<usize, String> {
+    if w == 0 || h == 0 {
         return Err("empty image".into());
     }
-    let slice = &bgra[..(w as usize * h as usize * 4)];
+    (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "image buffer overflow".into())
+}
+
+/// BGRA → PNG 인코딩(압축 레벨 · 전 픽셀 반투명 보존 여부 지정).
+pub fn encode_png_with(w: u32, h: u32, bgra: &[u8], compression: png::Compression, preserve_all_alpha: bool) -> Result<Vec<u8>, String> {
+    let need = required_bgra_len(w, h)?;
+    if bgra.len() < need {
+        return Err("empty image".into());
+    }
+    let slice = &bgra[..need];
     let alpha = if preserve_all_alpha {
         ink_domain::image::has_any_transparency(slice)
     } else {
@@ -63,26 +74,28 @@ pub fn decode_png_for_pin(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), Str
     let out_len = reader.output_buffer_size().ok_or_else(|| "too_large".to_string())?;
     let mut buf = vec![0u8; out_len];
     let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    let used = &mut buf[..frame.buffer_size()];
+    let used_len = frame.buffer_size();
     if frame.color_type != png::ColorType::Rgba || frame.bit_depth != png::BitDepth::Eight {
         return Err(format!("unexpected png format: {:?} {:?}", frame.color_type, frame.bit_depth));
     }
-    for px in used.chunks_exact_mut(4) {
+    buf.truncate(used_len);
+    for px in buf.chunks_exact_mut(4) {
         px.swap(0, 2); // RGBA → BGRA
     }
-    let has_alpha = ink_domain::image::has_any_transparency(used);
-    Ok((w, h, used.to_vec(), has_alpha))
+    let has_alpha = ink_domain::image::has_any_transparency(&buf);
+    Ok((w, h, buf, has_alpha))
 }
 
 /// BGRA → JPEG 인코딩(`4:4:4` 텍스트 보호 + `has_alpha` 시 흰색(`#FFFFFF`) 바탕 합성).
 pub fn encode_jpeg(w: u32, h: u32, bgra: &[u8], quality: ImageQuality, has_alpha: bool) -> Result<Vec<u8>, String> {
-    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+    let need = required_bgra_len(w, h)?;
+    if bgra.len() < need {
         return Err("empty image".into());
     }
     if w > 65_535 || h > 65_535 {
         return Err("jpeg dimension limit exceeded".into());
     }
-    let slice = &bgra[..(w as usize * h as usize * 4)];
+    let slice = &bgra[..need];
     let rgb = if has_alpha && ink_domain::image::has_any_transparency(slice) {
         ink_domain::image::flatten_alpha_white_rgb(slice)
     } else {
@@ -103,13 +116,14 @@ pub fn encode_jpeg(w: u32, h: u32, bgra: &[u8], quality: ImageQuality, has_alpha
 
 /// BGRA → WebP 손실 인코딩(`16,383px` 상한, `has_alpha` 시 알파 보존).
 pub fn encode_webp(w: u32, h: u32, bgra: &[u8], quality: ImageQuality, has_alpha: bool) -> Result<Vec<u8>, String> {
-    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+    let need = required_bgra_len(w, h)?;
+    if bgra.len() < need {
         return Err("empty image".into());
     }
     if w > 16_383 || h > 16_383 {
         return Err("webp dimension limit exceeded".into());
     }
-    let slice = &bgra[..(w as usize * h as usize * 4)];
+    let slice = &bgra[..need];
     let q = quality.webp_quality();
     let use_alpha = has_alpha && ink_domain::image::has_any_transparency(slice);
     let encoded = if use_alpha {
@@ -135,7 +149,8 @@ pub struct EncodedImage {
 
 /// `downscale_premul` → 해상도 상한 체크(`B-10`) → 포맷별 인코딩.
 pub fn encode_image(w: u32, h: u32, bgra: &[u8], opts: &SaveImageOpts, allow_dim_fallback: bool) -> Result<EncodedImage, String> {
-    if w == 0 || h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+    let need = required_bgra_len(w, h)?;
+    if bgra.len() < need {
         return Err("empty image".into());
     }
     let (dst_w, dst_h) = opts.target_size(w, h);
@@ -144,7 +159,7 @@ pub fn encode_image(w: u32, h: u32, bgra: &[u8], opts: &SaveImageOpts, allow_dim
         scaled_storage = ink_domain::image::downscale_premul(w, h, bgra, dst_w, dst_h);
         &scaled_storage
     } else {
-        &bgra[..(w as usize * h as usize * 4)]
+        &bgra[..need]
     };
 
     let mut fmt = opts.format;
@@ -416,44 +431,6 @@ fn write_unique(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Res
     write_unique_checked(dir, stem, ext, bytes).map_err(SaveError::into_io)
 }
 
-static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// 같은 폴더에 임시 파일을 만든 뒤 원자적으로 교체한다(`B-09`: 실패 시 기존 파일 보호).
-fn write_atomic_replace(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let pid = std::process::id();
-    let mut last_err = None;
-    for _ in 0..16 {
-        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".shookshok-tmp-{pid}-{seq}"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(mut f) => {
-                if let Err(e) = std::io::Write::write_all(&mut f, bytes).and_then(|()| std::io::Write::flush(&mut f)) {
-                    drop(f);
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e);
-                }
-                drop(f);
-                if let Err(e) = std::fs::rename(&tmp, target) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e);
-                }
-                return Ok(());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_err = Some(e);
-                continue;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| std::io::Error::other("temp file collision")))
-}
-
 /// 일회성 Save As 경로 결정 + 인코딩 + 원자적 저장(`B-09`, `B-10`).
 pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: &SaveImageOpts) -> Result<SavedFile, String> {
     let detected = Path::new(path)
@@ -472,7 +449,7 @@ pub fn save_image_to_path_direct(path: &str, w: u32, h: u32, bgra: &[u8], opts: 
     effective_opts.format = effective_format;
     // Save As에서는 확장자와 실제 인코딩 포맷이 불일치하지 않도록 묵시적 PNG 폴백을 금지한다(`B-10`).
     let encoded = encode_image(w, h, bgra, &effective_opts, false)?;
-    write_atomic_replace(&target, &encoded.bytes).map_err(|e| e.to_string())?;
+    ink_store::write_bytes_atomic(&target, &encoded.bytes)?;
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(SavedFile {
         name,

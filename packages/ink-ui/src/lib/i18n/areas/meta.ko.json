@@ -36,7 +36,6 @@
   "meta.preview.cheatModeDraw": "그리기",
   "meta.preview.cheatModeZoom": "실시간 확대",
   "meta.preview.cheatReopen": "단축키 한 장 다시 열기",
-  "meta.preview.drawBgBoard": "칠판",
   "meta.preview.drawBgLabel": "바탕: {bg}",
   "meta.preview.drawBgScreen": "화면",
   "meta.preview.drawCopySynth": "{action} 합성 {w}×{h} (미리보기 — 실제 저장 없음)",

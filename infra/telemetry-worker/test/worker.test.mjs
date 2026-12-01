@@ -313,3 +313,113 @@ test('PRD §2.4의 36개 표준 이벤트 화이트리스트가 누락 없이 �
     assert.equal(ALLOWED_EVENTS.has(name), true);
   }
 });
+
+test('정확한 media-type·Content-Length·토큰 선검증 및 IP/제어문자/비ISO timestamp 차단이 동작한다', async () => {
+  // application/json-patch+json 거부, charset 파라미터 허용
+  const patchType = await handleRequest(
+    new Request(BASE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json-patch+json' },
+      body: JSON.stringify({ batch: [{ event: 'app_active', distinct_id: VALID_ID }] }),
+    }),
+    VALID_ENV,
+  );
+  assert.equal(patchType.status, 415);
+
+  // 잘못된 Content-Length ('0', '1e2', '-1') -> 400
+  for (const badLen of ['0', '1e2', '-1']) {
+    const resBadLen = await handleRequest(
+      makeJsonReq(
+        { batch: [{ event: 'app_active', distinct_id: VALID_ID }] },
+        { headers: { 'Content-Length': badLen } },
+      ),
+      VALID_ENV,
+    );
+    assert.equal(resBadLen.status, 400, `Content-Length=${badLen} must return 400`);
+  }
+
+  // 토큰 미설정 시 본문을 읽지 않고 스트림 취소 후 503 반환
+  let pulled = false;
+  let cancelled = false;
+  const unreadStream = new ReadableStream({
+    pull() {
+      pulled = true;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const missingTokenRes = await handleRequest(
+    new Request(BASE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: unreadStream,
+      duplex: 'half',
+    }),
+    { TELEMETRY_KILL_SWITCH: '0' },
+  );
+  assert.equal(missingTokenRes.status, 503);
+  assert.equal(cancelled, true);
+  assert.equal(pulled, false);
+
+  // IP 리터럴 distinct_id 드롭, Rust 32-hex eph ID 허용, 비ISO timestamp·제어문자 필터링
+  const rustId = 'eph-2026-12-01-0123456789abcdef0123456789abcdef';
+  let upstreamPayload = null;
+  let sawAbortSignal = false;
+  const res = await handleRequest(
+    new Request(BASE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({
+        batch: [
+          { event: 'app_active', distinct_id: '192.168.10.20' },
+          { event: 'app_active', distinct_id: '2001:0db8::1' },
+          {
+            event: 'draw_session_finished',
+            distinct_id: rustId,
+            timestamp: 'invalid-date-string',
+            properties: {
+              source: 'tray\x00bad',
+              tools_used: ['pen', 'bad\nline'],
+              zoom_used: true,
+            },
+          },
+        ],
+      }),
+    }),
+    VALID_ENV,
+    async (req) => {
+      sawAbortSignal = req.signal instanceof AbortSignal;
+      upstreamPayload = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  assert.equal(sawAbortSignal, true);
+  assert.equal(upstreamPayload.batch.length, 1);
+  assert.equal(upstreamPayload.batch[0].distinct_id, rustId);
+  assert.equal(upstreamPayload.batch[0].timestamp, undefined);
+  assert.equal(upstreamPayload.batch[0].properties.source, undefined);
+  assert.equal(upstreamPayload.batch[0].properties.tools_used, undefined);
+  assert.equal(upstreamPayload.batch[0].properties.zoom_used, true);
+});
+
+test('업스트림 401/403은 503과 Retry-After: 3600을 반환하고 HTTP-date Retry-After를 해석한다', async () => {
+  const reqPayload = { batch: [{ event: 'app_active', distinct_id: VALID_ID }] };
+
+  for (const status of [401, 403]) {
+    const authFail = await handleRequest(makeJsonReq(reqPayload), VALID_ENV, async () => {
+      return new Response('unauthorized', { status });
+    });
+    assert.equal(authFail.status, 503);
+    assert.equal(authFail.headers.get('retry-after'), '3600');
+  }
+
+  const futureDate = new Date(Date.now() + 300_000).toUTCString();
+  const dateRetry = await handleRequest(makeJsonReq(reqPayload), VALID_ENV, async () => {
+    return new Response('busy', { status: 503, headers: { 'Retry-After': futureDate } });
+  });
+  assert.equal(dateRetry.status, 503);
+  const secs = Number(dateRetry.headers.get('retry-after'));
+  assert.equal(secs >= 250 && secs <= 310, true, `unexpected parsed Retry-After seconds: ${secs}`);
+});

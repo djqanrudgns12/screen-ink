@@ -2,6 +2,7 @@
 //! 밝기·경사 → 가로/세로 곧은 경계 조각(CSR 구간 목록) + 행·열 누적합(O(1) 경계 지지율).
 
 use crate::{GRAD_THRESHOLD, MIN_SEGMENT_LEN};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// 곧은 경계 조각 안에서 허용하는 최대 끊김(1~2 px 교차선·안티에일리어싱 틈).
@@ -23,7 +24,15 @@ const PARALLEL_MIN_PIXELS: usize = 1_000_000;
 /// `SCREEN_INK_VISION_V3=0`이면 v3 약경계·보더 스냅·XY-Cut·타일을 끄고 v2 순수 픽셀 동작으로 되돌린다.
 #[inline]
 pub(crate) fn vision_v3_enabled() -> bool {
-    !std::env::var_os("SCREEN_INK_VISION_V3").is_some_and(|v| v == "0")
+    #[cfg(not(test))]
+    {
+        static V3: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *V3.get_or_init(|| !std::env::var_os("SCREEN_INK_VISION_V3").is_some_and(|v| v == "0"))
+    }
+    #[cfg(test)]
+    {
+        !std::env::var_os("SCREEN_INK_VISION_V3").is_some_and(|v| v == "0")
+    }
 }
 
 const WEAK_STEP_MIN: i32 = 4;
@@ -71,6 +80,9 @@ pub(crate) struct PrepData {
     pub weak_v_segs: Vec<Seg>,
     pub weak_v_col_offsets: Vec<u32>,
     pub weak_v_nonempty_xs: Vec<i32>,
+    /// 강경계 + 약경계 비어 있지 않은 행/열 사전 병합(질의마다 재정렬 제거).
+    pub merged_h_nonempty_ys: Vec<i32>,
+    pub merged_v_nonempty_xs: Vec<i32>,
 }
 
 impl PrepData {
@@ -97,6 +109,8 @@ impl PrepData {
             weak_v_segs: Vec::new(),
             weak_v_col_offsets: Vec::new(),
             weak_v_nonempty_xs: Vec::new(),
+            merged_h_nonempty_ys: Vec::new(),
+            merged_v_nonempty_xs: Vec::new(),
         }
     }
 
@@ -194,8 +208,13 @@ impl PrepData {
         if b <= a {
             return 0;
         }
+        let segs = self.weak_h_row_segs(ly);
+        let start = segs.partition_point(|s| (s.end as i32) <= a);
         let mut sum = 0u32;
-        for s in self.weak_h_row_segs(ly) {
+        for s in &segs[start..] {
+            if s.start as i32 >= b {
+                break;
+            }
             let lo = a.max(s.start as i32);
             let hi = b.min(s.end as i32);
             if hi > lo {
@@ -212,8 +231,13 @@ impl PrepData {
         if b <= a {
             return 0;
         }
+        let segs = self.weak_v_col_segs(lx);
+        let start = segs.partition_point(|s| (s.end as i32) <= a);
         let mut sum = 0u32;
-        for s in self.weak_v_col_segs(lx) {
+        for s in &segs[start..] {
+            if s.start as i32 >= b {
+                break;
+            }
             let lo = a.max(s.start as i32);
             let hi = b.min(s.end as i32);
             if hi > lo {
@@ -312,17 +336,33 @@ struct BandOut {
     v_tail: Vec<RunState>,
 }
 
+impl BandOut {
+    fn empty() -> Self {
+        Self {
+            h_segs: Vec::new(),
+            h_row_counts: Vec::new(),
+            h_nonempty_ys: Vec::new(),
+            v_interior: Vec::new(),
+            v_head: Vec::new(),
+            v_tail: Vec::new(),
+        }
+    }
+}
+
 /// 행 범위 `[y_start, y_end)`를 처리한다.
 /// `h_band`: 길이 `(y_end - y_start) * stride` (`h_prefix[y_start..y_end]`).
 /// `v_band`: 길이 `(y_end - y_start) * stride` (`v_prefix[(y_start + 1)..=(y_end)]`, 대역 내부 0 기준 누적합).
+#[allow(clippy::too_many_arguments)]
 fn process_band(
     roi_bgra: &[u8],
+    shared_ybuf: Option<&[u8]>,
     rw_u: usize,
     rh_u: usize,
     y_start: usize,
     y_end: usize,
     h_band: &mut [u16],
     v_band: &mut [u16],
+    cancel: &AtomicBool,
 ) -> BandOut {
     let stride = rw_u + 1;
     let roi_row_bytes = rw_u * 4;
@@ -338,40 +378,57 @@ fn process_band(
     let mut v_states = vec![RunState::EMPTY; rw_u + 1];
     let mut previous_edges = Vec::new();
 
-    // 5행 슬라이딩 밝기 버퍼(y-2..=y+2 미리 채움)
-    let mut luma_ring: [Vec<u8>; 5] = std::array::from_fn(|_| vec![0u8; rw_u]);
-    let pre_lo = y_start.saturating_sub(2);
-    let pre_hi = (y_start + 2).min(rh_u);
-    for init_y in pre_lo..pre_hi {
-        fill_luma_row(&roi_bgra[init_y * roi_row_bytes..(init_y + 1) * roi_row_bytes], &mut luma_ring[init_y % 5]);
-    }
+    // `shared_ybuf`가 없을 때(v3 비활성 또는 작은 ROI)만 5행 슬라이딩 밝기 버퍼를 쓴다.
+    let mut luma_ring: Option<[Vec<u8>; 5]> = if shared_ybuf.is_none() {
+        let mut ring: [Vec<u8>; 5] = std::array::from_fn(|_| vec![0u8; rw_u]);
+        let pre_lo = y_start.saturating_sub(2);
+        let pre_hi = (y_start + 2).min(rh_u);
+        for init_y in pre_lo..pre_hi {
+            fill_luma_row(&roi_bgra[init_y * roi_row_bytes..(init_y + 1) * roi_row_bytes], &mut ring[init_y % 5]);
+        }
+        Some(ring)
+    } else {
+        None
+    };
 
     let head_cutoff = (y_start as u16).saturating_add(MAX_SEG_GAP);
     let y_end_16 = y_end as u16;
 
     for local_y in 0..band_rows {
+        if (local_y & 31) == 0 && cancel.load(Ordering::Relaxed) {
+            return BandOut::empty();
+        }
         let ly = y_start + local_y;
-        if ly + 2 < rh_u {
-            let ny = ly + 2;
-            fill_luma_row(&roi_bgra[ny * roi_row_bytes..(ny + 1) * roi_row_bytes], &mut luma_ring[ny % 5]);
+        if let Some(ring) = luma_ring.as_mut() {
+            if ly + 2 < rh_u {
+                let ny = ly + 2;
+                fill_luma_row(&roi_bgra[ny * roi_row_bytes..(ny + 1) * roi_row_bytes], &mut ring[ny % 5]);
+            }
         }
 
         let cur_row = &roi_bgra[ly * roi_row_bytes..(ly + 1) * roi_row_bytes];
-        let cur_luma = &luma_ring[ly % 5];
+        let y_row_slice = |row: usize| -> &[u8] {
+            if let Some(yb) = shared_ybuf {
+                &yb[row * rw_u..(row + 1) * rw_u]
+            } else {
+                &luma_ring.as_ref().unwrap()[row % 5]
+            }
+        };
+        let cur_luma = y_row_slice(ly);
 
         // 같은 두 줄 사이에는 가로 경계가 없어 0으로 시작한 누적합을 그대로 쓴다.
         let repeated = ly > 0 && cur_row == &roi_bgra[(ly - 1) * roi_row_bytes..ly * roi_row_bytes];
         if ly >= 1 && !repeated {
             let h_start_idx = h_segs.len();
             let prev_row = &roi_bgra[(ly - 1) * roi_row_bytes..ly * roi_row_bytes];
-            let prev_luma = &luma_ring[(ly - 1) % 5];
+            let prev_luma = y_row_slice(ly - 1);
             let can_v_flat = ly >= 2 && ly + 1 < rh_u;
             let can_v_aa = ly >= 2 && ly + 2 < rh_u;
             let (luma_m2, luma_p1, luma_p2) = if can_v_flat {
                 (
-                    &luma_ring[(ly - 2) % 5][..],
-                    &luma_ring[(ly + 1) % 5][..],
-                    if can_v_aa { &luma_ring[(ly + 2) % 5][..] } else { &[][..] },
+                    y_row_slice(ly - 2),
+                    y_row_slice(ly + 1),
+                    if can_v_aa { y_row_slice(ly + 2) } else { &[][..] },
                 )
             } else {
                 (&[][..], &[][..], &[][..])
@@ -566,22 +623,38 @@ fn process_band(
 
 /// ROI `[x0, x0+rw) × [y0, y0+rh)` 전처리 실행(큰 화면은 자동으로 멀티스레드 대역 분할).
 pub(crate) fn build_roi(bgra: &[u8], w: u32, h: u32, x0: u32, y0: u32, rw: u32, rh: u32) -> PrepData {
-    build_roi_with_threads(bgra, (w, h), (x0, y0), (rw, rh), band_threads(rw, rh))
+    let never = AtomicBool::new(false);
+    build_roi_with_threads_cancelable(bgra, (w, h), (x0, y0), (rw, rh), band_threads(rw, rh), &never)
+}
+
+pub(crate) fn build_roi_cancelable(
+    bgra: &[u8],
+    full: (u32, u32),
+    origin: (u32, u32),
+    roi: (u32, u32),
+    cancel: &AtomicBool,
+) -> PrepData {
+    build_roi_with_threads_cancelable(bgra, full, origin, roi, band_threads(roi.0, roi.1), cancel)
 }
 
 fn band_threads(rw: u32, rh: u32) -> usize {
     if (rw as usize).saturating_mul(rh as usize) >= PARALLEL_MIN_PIXELS && rh >= 256 {
-        std::thread::available_parallelism().map_or(1, |n| n.get()).min(4)
+        std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 4)
     } else {
         1
     }
 }
 
 pub(crate) fn build_shared(bgra: Arc<Vec<u8>>, w: u32, h: u32) -> PrepData {
-    if !valid_pixels(&bgra, (w, h), (w, h)) {
+    let never = AtomicBool::new(false);
+    build_shared_cancelable(bgra, w, h, &never)
+}
+
+pub(crate) fn build_shared_cancelable(bgra: Arc<Vec<u8>>, w: u32, h: u32, cancel: &AtomicBool) -> PrepData {
+    if cancel.load(Ordering::Relaxed) || !valid_pixels(&bgra, (w, h), (w, h)) {
         return PrepData::empty(w, h);
     }
-    analyze_pixels(bgra, (w, h), (0, 0), (w, h), band_threads(w, h))
+    analyze_pixels(bgra, (w, h), (0, 0), (w, h), band_threads(w, h), cancel)
 }
 
 fn valid_pixels(bgra: &[u8], (w, h): (u32, u32), (rw, rh): (u32, u32)) -> bool {
@@ -590,6 +663,7 @@ fn valid_pixels(bgra: &[u8], (w, h): (u32, u32), (rw, rh): (u32, u32)) -> bool {
         && (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).is_some_and(|n| n <= bgra.len())
 }
 
+#[cfg(test)]
 pub(crate) fn build_roi_with_threads(
     bgra: &[u8],
     full: (u32, u32),
@@ -597,10 +671,22 @@ pub(crate) fn build_roi_with_threads(
     roi: (u32, u32),
     requested_threads: usize,
 ) -> PrepData {
+    let never = AtomicBool::new(false);
+    build_roi_with_threads_cancelable(bgra, full, origin, roi, requested_threads, &never)
+}
+
+fn build_roi_with_threads_cancelable(
+    bgra: &[u8],
+    full: (u32, u32),
+    origin: (u32, u32),
+    roi: (u32, u32),
+    requested_threads: usize,
+    cancel: &AtomicBool,
+) -> PrepData {
     let (w, h) = full;
     let (x0, y0) = origin;
     let (rw, rh) = roi;
-    if !valid_pixels(bgra, full, roi) {
+    if cancel.load(Ordering::Relaxed) || !valid_pixels(bgra, full, roi) {
         return PrepData::empty(w, h);
     }
 
@@ -622,7 +708,49 @@ pub(crate) fn build_roi_with_threads(
         buf
     };
 
-    analyze_pixels(Arc::new(roi_bgra), full, origin, roi, requested_threads)
+    analyze_pixels(Arc::new(roi_bgra), full, origin, roi, requested_threads, cancel)
+}
+
+fn merge_sorted_nonempty(a: &[i32], b: &[i32]) -> Vec<i32> {
+    if b.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut ia, mut ib) = (0usize, 0usize);
+    while ia < a.len() && ib < b.len() {
+        let next = match a[ia].cmp(&b[ib]) {
+            std::cmp::Ordering::Less => {
+                let v = a[ia];
+                ia += 1;
+                v
+            }
+            std::cmp::Ordering::Greater => {
+                let v = b[ib];
+                ib += 1;
+                v
+            }
+            std::cmp::Ordering::Equal => {
+                let v = a[ia];
+                ia += 1;
+                ib += 1;
+                v
+            }
+        };
+        if out.last().copied() != Some(next) {
+            out.push(next);
+        }
+    }
+    for &v in &a[ia..] {
+        if out.last().copied() != Some(v) {
+            out.push(v);
+        }
+    }
+    for &v in &b[ib..] {
+        if out.last().copied() != Some(v) {
+            out.push(v);
+        }
+    }
+    out
 }
 
 fn analyze_pixels(
@@ -631,14 +759,19 @@ fn analyze_pixels(
     (x0, y0): (u32, u32),
     (rw, rh): (u32, u32),
     requested_threads: usize,
+    cancel: &AtomicBool,
 ) -> PrepData {
+    if cancel.load(Ordering::Relaxed) {
+        return PrepData::empty(w, h);
+    }
     let (rw_u, rh_u) = (rw as usize, rh as usize);
     let stride = rw_u + 1;
     let prefix_len = stride * (rh_u + 1);
     let mut h_prefix = vec![0u16; prefix_len];
     let mut v_prefix = vec![0u16; prefix_len];
 
-    let n_bands = requested_threads.clamp(1, (rh_u / 32).max(1));
+    let hw_cap = std::thread::available_parallelism().map_or(1, |n| n.get()).max(1);
+    let n_bands = requested_threads.min(hw_cap).clamp(1, (rh_u / 32).max(1));
     let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(n_bands);
     for b in 0..n_bands {
         let ys = (b * rh_u) / n_bands;
@@ -648,11 +781,40 @@ fn analyze_pixels(
         }
     }
 
+    let need_weak = vision_v3_enabled() && rw_u >= WEAK_MIN_LEN && rh_u >= WEAK_MIN_LEN;
+    let shared_ybuf = need_weak.then(|| {
+        let mut ybuf = vec![0u8; rw_u * rh_u];
+        if ranges.len() <= 1 {
+            fill_luma_row(&roi_bgra[..rw_u * rh_u * 4], &mut ybuf);
+        } else {
+            let mut rest = ybuf.as_mut_slice();
+            let mut slices = Vec::with_capacity(ranges.len());
+            for &(ys, ye) in &ranges {
+                let (l, r) = rest.split_at_mut((ye - ys) * rw_u);
+                slices.push((ys, l));
+                rest = r;
+            }
+            let bgra_ref = &roi_bgra;
+            std::thread::scope(|s| {
+                for (ys, yslice) in slices {
+                    s.spawn(move || {
+                        let start = ys * rw_u * 4;
+                        fill_luma_row(&bgra_ref[start..start + yslice.len() * 4], yslice);
+                    });
+                }
+            });
+        }
+        ybuf
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return PrepData::empty(w, h);
+    }
+
     // 2. 대역별 병렬(또는 단일 스레드) 전처리
     let bands: Vec<BandOut> = if ranges.len() <= 1 {
         let h_slice = &mut h_prefix[..rh_u * stride];
         let v_slice = &mut v_prefix[stride..(rh_u + 1) * stride];
-        vec![process_band(&roi_bgra, rw_u, rh_u, 0, rh_u, h_slice, v_slice)]
+        vec![process_band(&roi_bgra, shared_ybuf.as_deref(), rw_u, rh_u, 0, rh_u, h_slice, v_slice, cancel)]
     } else {
         let mut h_rest = &mut h_prefix[..rh_u * stride];
         let mut v_rest = &mut v_prefix[stride..(rh_u + 1) * stride];
@@ -667,6 +829,7 @@ fn analyze_pixels(
             h_rest = hr;
             v_rest = vr;
         }
+        let ybuf_ref = shared_ybuf.as_deref();
         std::thread::scope(|s| {
             let handles: Vec<_> = ranges
                 .iter()
@@ -674,12 +837,15 @@ fn analyze_pixels(
                 .zip(v_slices)
                 .map(|((&(ys, ye), hs), vs)| {
                     let bgra_ref = &roi_bgra;
-                    s.spawn(move || process_band(bgra_ref, rw_u, rh_u, ys, ye, hs, vs))
+                    s.spawn(move || process_band(bgra_ref, ybuf_ref, rw_u, rh_u, ys, ye, hs, vs, cancel))
                 })
                 .collect();
             handles.into_iter().map(|h| h.join().expect("ink-vision band worker")).collect()
         })
     };
+    if cancel.load(Ordering::Relaxed) {
+        return PrepData::empty(w, h);
+    }
 
     // 3. 멀티 대역일 때 v_prefix 누적합 오프셋 보정(병렬)
     if ranges.len() > 1 {
@@ -810,11 +976,16 @@ fn analyze_pixels(
     }
 
     let (weak_h_segs, weak_h_row_offsets, weak_h_nonempty_ys, weak_v_segs, weak_v_col_offsets, weak_v_nonempty_xs) =
-        if vision_v3_enabled() && rw_u >= WEAK_MIN_LEN && rh_u >= WEAK_MIN_LEN {
-            extract_weak_csrs(&roi_bgra, rw_u, rh_u)
+        if let Some(ybuf) = shared_ybuf.as_deref() {
+            extract_weak_csrs(ybuf, &roi_bgra, rw_u, rh_u, cancel)
         } else {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
+    if cancel.load(Ordering::Relaxed) {
+        return PrepData::empty(w, h);
+    }
+    let merged_h_nonempty_ys = merge_sorted_nonempty(&h_nonempty_ys, &weak_h_nonempty_ys);
+    let merged_v_nonempty_xs = merge_sorted_nonempty(&v_nonempty_xs, &weak_v_nonempty_xs);
 
     PrepData {
         full_w: w,
@@ -838,6 +1009,8 @@ fn analyze_pixels(
         weak_v_segs,
         weak_v_col_offsets,
         weak_v_nonempty_xs,
+        merged_h_nonempty_ys,
+        merged_v_nonempty_xs,
     }
 }
 
@@ -845,10 +1018,6 @@ struct WeakCsrResult {
     segs: Vec<Seg>,
     offsets: Vec<u32>,
     nonempty: Vec<i32>,
-}
-
-fn luma_at(px: &[u8]) -> u8 {
-    ((px[2] as u16 * 77 + px[1] as u16 * 150 + px[0] as u16 * 29) >> 8) as u8
 }
 
 #[inline]
@@ -1087,11 +1256,14 @@ fn validate_weak_run(
     pass * 8 >= stations * 5
 }
 
-fn scan_weak_h_band(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, ys: usize, ye: usize) -> Vec<(usize, Seg)> {
+fn scan_weak_h_band(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, ys: usize, ye: usize, cancel: &AtomicBool) -> Vec<(usize, Seg)> {
     let mut out = Vec::new();
     let y_lo = ys.max(2);
     let y_hi = ye.min(rh.saturating_sub(2));
     for y in y_lo..y_hi {
+        if (y & 31) == 0 && cancel.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
         let mut start = usize::MAX;
         let mut end = 0usize;
         let mut hits = 0usize;
@@ -1126,40 +1298,60 @@ fn scan_weak_h_band(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, ys: usize, y
     out
 }
 
-fn scan_weak_v_band(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, xs: usize, xe: usize) -> Vec<(usize, Seg)> {
+#[derive(Clone, Copy)]
+struct WeakColState {
+    start: usize,
+    end: usize,
+    hits: usize,
+    hair_hits: usize,
+}
+
+impl WeakColState {
+    const EMPTY: Self = Self { start: usize::MAX, end: 0, hits: 0, hair_hits: 0 };
+}
+
+fn scan_weak_v_band(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, xs: usize, xe: usize, cancel: &AtomicBool) -> Vec<(usize, Seg)> {
+    const TILE_COLS: usize = 64;
     let mut out = Vec::new();
     let x_lo = xs.max(2);
     let x_hi = xe.min(rw.saturating_sub(2));
-    for x in x_lo..x_hi {
-        let mut start = usize::MAX;
-        let mut end = 0usize;
-        let mut hits = 0usize;
-        let mut hair_hits = 0usize;
-        for y in 2..rh.saturating_sub(2) {
-            let (hit, hair) = is_weak_boundary_sample(ybuf, bgra, rw, rh, x, y, false);
-            if hit {
-                if start == usize::MAX {
-                    start = y;
-                    end = y + 1;
-                    hits = 1;
-                    hair_hits = usize::from(hair);
-                } else if y - end <= WEAK_MAX_GAP {
-                    end = y + 1;
-                    hits += 1;
-                    hair_hits += usize::from(hair);
-                } else {
-                    if validate_weak_run(ybuf, bgra, rw, rh, x, start, end, hits, hair_hits, false) {
-                        out.push((x, Seg { start: start as u16, end: end as u16 }));
+    let y_hi = rh.saturating_sub(2);
+    if x_lo >= x_hi || y_hi <= 2 {
+        return out;
+    }
+    // 행 우선 64열 타일링: ybuf·bgra 행 접근을 L1/L2 캐시에 붙들어 열 방향 stride 미스를 줄인다.
+    for xb in (x_lo..x_hi).step_by(TILE_COLS) {
+        let xt_end = (xb + TILE_COLS).min(x_hi);
+        let tile_w = xt_end - xb;
+        let mut states = [WeakColState::EMPTY; TILE_COLS];
+        for y in 2..y_hi {
+            if (y & 31) == 0 && cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            for (dx, st) in states[..tile_w].iter_mut().enumerate() {
+                let x = xb + dx;
+                let (hit, hair) = is_weak_boundary_sample(ybuf, bgra, rw, rh, x, y, false);
+                if hit {
+                    if st.start == usize::MAX {
+                        *st = WeakColState { start: y, end: y + 1, hits: 1, hair_hits: usize::from(hair) };
+                    } else if y - st.end <= WEAK_MAX_GAP {
+                        st.end = y + 1;
+                        st.hits += 1;
+                        st.hair_hits += usize::from(hair);
+                    } else {
+                        if validate_weak_run(ybuf, bgra, rw, rh, x, st.start, st.end, st.hits, st.hair_hits, false) {
+                            out.push((x, Seg { start: st.start as u16, end: st.end as u16 }));
+                        }
+                        *st = WeakColState { start: y, end: y + 1, hits: 1, hair_hits: usize::from(hair) };
                     }
-                    start = y;
-                    end = y + 1;
-                    hits = 1;
-                    hair_hits = usize::from(hair);
                 }
             }
         }
-        if start != usize::MAX && validate_weak_run(ybuf, bgra, rw, rh, x, start, end, hits, hair_hits, false) {
-            out.push((x, Seg { start: start as u16, end: end as u16 }));
+        for (dx, st) in states[..tile_w].iter().enumerate() {
+            let x = xb + dx;
+            if st.start != usize::MAX && validate_weak_run(ybuf, bgra, rw, rh, x, st.start, st.end, st.hits, st.hair_hits, false) {
+                out.push((x, Seg { start: st.start as u16, end: st.end as u16 }));
+            }
         }
     }
     out
@@ -1197,34 +1389,30 @@ fn pack_csr(items: Vec<(usize, Seg)>, axis_len: usize) -> WeakCsrResult {
 
 type WeakCsrsTuple = (Vec<Seg>, Vec<u32>, Vec<i32>, Vec<Seg>, Vec<u32>, Vec<i32>);
 
-fn extract_weak_csrs(bgra: &[u8], rw: usize, rh: usize) -> WeakCsrsTuple {
-    let mut ybuf = vec![0u8; rw * rh];
-    for (i, px) in bgra.chunks_exact(4).take(rw * rh).enumerate() {
-        ybuf[i] = luma_at(px);
-    }
+fn extract_weak_csrs(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, cancel: &AtomicBool) -> WeakCsrsTuple {
     let n_threads = if rw * rh >= PARALLEL_MIN_PIXELS {
-        std::thread::available_parallelism().map_or(1, |n| n.get()).min(4)
+        std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 4)
     } else {
         1
     };
     let (h_items, v_items) = if n_threads <= 1 {
-        (scan_weak_h_band(&ybuf, bgra, rw, rh, 0, rh), scan_weak_v_band(&ybuf, bgra, rw, rh, 0, rw))
+        (scan_weak_h_band(ybuf, bgra, rw, rh, 0, rh, cancel), scan_weak_v_band(ybuf, bgra, rw, rh, 0, rw, cancel))
     } else {
+        let h_workers = (n_threads / 2).max(1);
+        let v_workers = (n_threads - h_workers).max(1);
         std::thread::scope(|s| {
-            let h_handles: Vec<_> = (0..n_threads)
+            let h_handles: Vec<_> = (0..h_workers)
                 .map(|b| {
-                    let ys = (b * rh) / n_threads;
-                    let ye = ((b + 1) * rh) / n_threads;
-                    let yr = &ybuf;
-                    s.spawn(move || scan_weak_h_band(yr, bgra, rw, rh, ys, ye))
+                    let ys = (b * rh) / h_workers;
+                    let ye = ((b + 1) * rh) / h_workers;
+                    s.spawn(move || scan_weak_h_band(ybuf, bgra, rw, rh, ys, ye, cancel))
                 })
                 .collect();
-            let v_handles: Vec<_> = (0..n_threads)
+            let v_handles: Vec<_> = (0..v_workers)
                 .map(|b| {
-                    let xs = (b * rw) / n_threads;
-                    let xe = ((b + 1) * rw) / n_threads;
-                    let yr = &ybuf;
-                    s.spawn(move || scan_weak_v_band(yr, bgra, rw, rh, xs, xe))
+                    let xs = (b * rw) / v_workers;
+                    let xe = ((b + 1) * rw) / v_workers;
+                    s.spawn(move || scan_weak_v_band(ybuf, bgra, rw, rh, xs, xe, cancel))
                 })
                 .collect();
             let mut h_all = Vec::new();
@@ -1238,6 +1426,9 @@ fn extract_weak_csrs(bgra: &[u8], rw: usize, rh: usize) -> WeakCsrsTuple {
             (h_all, v_all)
         })
     };
+    if cancel.load(Ordering::Relaxed) {
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    }
     let hc = pack_csr(h_items, rh);
     let vc = pack_csr(v_items, rw);
     (hc.segs, hc.offsets, hc.nonempty, vc.segs, vc.offsets, vc.nonempty)

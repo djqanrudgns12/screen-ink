@@ -254,7 +254,7 @@ fn sync_platform_capture_lists(store: &TimerStore) {
 
 fn default_exclude_setting<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<crate::Ink>()
-        .and_then(|ink| ink.lock().state().settings.get("timer.excludeFromCapture").and_then(|v| v.as_bool()))
+        .map(|ink| ink.lock().settings().bool("timer.excludeFromCapture"))
         .unwrap_or(false)
 }
 
@@ -462,11 +462,11 @@ pub async fn timer_ready<R: Runtime>(
     let label = ensure_timer_label(&window)?;
     let store_c = store.inner().clone();
     let lbl_c = label.clone();
-    let default_exclude = default_exclude_setting(&app);
     crate::on_main_thread(&app, move |h| {
         let Some(w) = h.get_webview_window(&lbl_c) else {
             return Err("timer window gone".to_string());
         };
+        let default_exclude = default_exclude_setting(h);
         let requested = {
             let g = store_c.lock();
             g.entries.get(&lbl_c).map(|e| e.exclude_from_capture).unwrap_or(default_exclude)

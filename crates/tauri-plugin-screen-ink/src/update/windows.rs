@@ -416,7 +416,7 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                 let ink = state_ref.lock();
                 (
                     ink.has_active_session_or_recording(),
-                    PathBuf::from(ink.state().location.path),
+                    PathBuf::from(ink.store_path()),
                     ink.lang(),
                 )
             };

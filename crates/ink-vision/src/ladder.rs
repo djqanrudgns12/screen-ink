@@ -70,32 +70,14 @@ pub(crate) struct BoxHit {
     h_closed: bool,
 }
 
-/// ROI 좌표 사각형의 경계 지지율(전체 둘레 비율 + 네 변 중 최솟값).
-#[allow(dead_code)]
-#[inline]
-pub(crate) fn rect_support_local(data: &PrepData, r: PhysRect) -> (f32, f32) {
-    rect_support_local_excluding(data, r, &[])
-}
-
-fn visible_span_hits(
+fn visible_span_hits_with_buf(
     span0: i32,
     span1: i32,
-    blocked: &[(i32, i32)],
+    intervals: &mut [(i32, i32)],
     edge_fn: impl Fn(i32, i32) -> u32,
 ) -> (u32, i32) {
     if span1 <= span0 {
         return (0, 0);
-    }
-    if blocked.is_empty() {
-        return (edge_fn(span0, span1), span1 - span0);
-    }
-    let mut intervals: Vec<(i32, i32)> = Vec::new();
-    for &(a, b) in blocked {
-        let ca = a.max(span0);
-        let cb = b.min(span1);
-        if cb > ca {
-            intervals.push((ca, cb));
-        }
     }
     if intervals.is_empty() {
         return (edge_fn(span0, span1), span1 - span0);
@@ -104,7 +86,7 @@ fn visible_span_hits(
     let mut cur = span0;
     let mut hits = 0u32;
     let mut vis_len = 0i32;
-    for (ba, bb) in intervals {
+    for &(ba, bb) in intervals.iter() {
         if ba > cur {
             hits += edge_fn(cur, ba);
             vis_len += ba - cur;
@@ -150,20 +132,6 @@ fn rect_support_with_mode(data: &PrepData, r: PhysRect, occluders: &[PhysRect], 
         return (total, min_side);
     }
 
-    let blocked_h = |y: i32| -> Vec<(i32, i32)> {
-        occluders
-            .iter()
-            .filter(|o| (y - o.y).abs() <= OCCLUDER_EDGE_TOL || (y - o.bottom()).abs() <= OCCLUDER_EDGE_TOL || (y > o.y && y < o.bottom()))
-            .map(|o| (o.x - OCCLUDER_EDGE_TOL, o.right() + OCCLUDER_EDGE_TOL))
-            .collect()
-    };
-    let blocked_v = |x: i32| -> Vec<(i32, i32)> {
-        occluders
-            .iter()
-            .filter(|o| (x - o.x).abs() <= OCCLUDER_EDGE_TOL || (x - o.right()).abs() <= OCCLUDER_EDGE_TOL || (x > o.x && x < o.right()))
-            .map(|o| (o.y - OCCLUDER_EDGE_TOL, o.bottom() + OCCLUDER_EDGE_TOL))
-            .collect()
-    };
     let h_hits = |y: i32, a: i32, b: i32| {
         if include_weak {
             data.any_h_edge_count(y, a, b)
@@ -178,10 +146,53 @@ fn rect_support_with_mode(data: &PrepData, r: PhysRect, occluders: &[PhysRect], 
             data.v_edge_count(x, a, b)
         }
     };
-    let (top_h, top_len) = visible_span_hits(lx0, lx1, &blocked_h(ly0), |a, b| h_hits(ly0, a, b));
-    let (bot_h, bot_len) = visible_span_hits(lx0, lx1, &blocked_h(ly1), |a, b| h_hits(ly1, a, b));
-    let (left_h, left_len) = visible_span_hits(ly0, ly1, &blocked_v(lx0), |a, b| v_hits(lx0, a, b));
-    let (right_h, right_len) = visible_span_hits(ly0, ly1, &blocked_v(lx1), |a, b| v_hits(lx1, a, b));
+    let (top_h, top_len, bot_h, bot_len, left_h, left_len, right_h, right_len) = if occluders.is_empty() {
+        (
+            h_hits(ly0, lx0, lx1),
+            lx1 - lx0,
+            h_hits(ly1, lx0, lx1),
+            lx1 - lx0,
+            v_hits(lx0, ly0, ly1),
+            ly1 - ly0,
+            v_hits(lx1, ly0, ly1),
+            ly1 - ly0,
+        )
+    } else {
+        let mut buf: Vec<(i32, i32)> = Vec::new();
+        let fill_h = |y: i32, out: &mut Vec<(i32, i32)>| {
+            out.clear();
+            for o in occluders {
+                if (y - o.y).abs() <= OCCLUDER_EDGE_TOL || (y - o.bottom()).abs() <= OCCLUDER_EDGE_TOL || (y > o.y && y < o.bottom()) {
+                    let ca = (o.x - OCCLUDER_EDGE_TOL).max(lx0);
+                    let cb = (o.right() + OCCLUDER_EDGE_TOL).min(lx1);
+                    if cb > ca {
+                        out.push((ca, cb));
+                    }
+                }
+            }
+        };
+        let fill_v = |x: i32, out: &mut Vec<(i32, i32)>| {
+            out.clear();
+            for o in occluders {
+                if (x - o.x).abs() <= OCCLUDER_EDGE_TOL || (x - o.right()).abs() <= OCCLUDER_EDGE_TOL || (x > o.x && x < o.right()) {
+                    let ca = (o.y - OCCLUDER_EDGE_TOL).max(ly0);
+                    let cb = (o.bottom() + OCCLUDER_EDGE_TOL).min(ly1);
+                    if cb > ca {
+                        out.push((ca, cb));
+                    }
+                }
+            }
+        };
+        fill_h(ly0, &mut buf);
+        let (top_h, top_len) = visible_span_hits_with_buf(lx0, lx1, &mut buf, |a, b| h_hits(ly0, a, b));
+        fill_h(ly1, &mut buf);
+        let (bot_h, bot_len) = visible_span_hits_with_buf(lx0, lx1, &mut buf, |a, b| h_hits(ly1, a, b));
+        fill_v(lx0, &mut buf);
+        let (left_h, left_len) = visible_span_hits_with_buf(ly0, ly1, &mut buf, |a, b| v_hits(lx0, a, b));
+        fill_v(lx1, &mut buf);
+        let (right_h, right_len) = visible_span_hits_with_buf(ly0, ly1, &mut buf, |a, b| v_hits(lx1, a, b));
+        (top_h, top_len, bot_h, bot_len, left_h, left_len, right_h, right_len)
+    };
     let vis_perim = (top_len + bot_len + left_len + right_len) as f32;
     if vis_perim <= 0.0 {
         return (0.0, 0.0);
@@ -245,20 +256,16 @@ fn push_coalesced_v(out: &mut Vec<VEdge>, cand: VEdge, prefer_outer_smaller: boo
     out.push(cand);
 }
 
-fn merge_sorted_coords(a: &[i32], b: &[i32]) -> Vec<i32> {
-    if b.is_empty() || !vision_v3_enabled() {
-        return a.to_vec();
+fn nonempty_coords<'a>(strong: &'a [i32], merged: &'a [i32]) -> &'a [i32] {
+    if merged.is_empty() || !vision_v3_enabled() {
+        strong
+    } else {
+        merged
     }
-    let mut merged = Vec::with_capacity(a.len() + b.len());
-    merged.extend_from_slice(a);
-    merged.extend_from_slice(b);
-    merged.sort_unstable();
-    merged.dedup();
-    merged
 }
 
 fn collect_h_dir(data: &PrepData, x: i32, y: i32, above: bool, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<HEdge> {
-    let ys = merge_sorted_coords(&data.h_nonempty_ys, &data.weak_h_nonempty_ys);
+    let ys = nonempty_coords(&data.h_nonempty_ys, &data.merged_h_nonempty_ys);
     let pos = ys.partition_point(|&hy| hy <= y);
     let v3 = vision_v3_enabled();
     let near_cap = if v3 { MAX_NEAR_EDGES.min(limit) } else { limit };
@@ -305,7 +312,7 @@ fn collect_h_below(data: &PrepData, x: i32, y: i32, limit: usize, slack: i32, oc
 }
 
 fn collect_v_dir(data: &PrepData, x: i32, y: i32, left: bool, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<VEdge> {
-    let xs = merge_sorted_coords(&data.v_nonempty_xs, &data.weak_v_nonempty_xs);
+    let xs = nonempty_coords(&data.v_nonempty_xs, &data.merged_v_nonempty_xs);
     let pos = xs.partition_point(|&vx| vx <= x);
     let v3 = vision_v3_enabled();
     let near_cap = if v3 { MAX_NEAR_EDGES.min(limit) } else { limit };
@@ -513,12 +520,6 @@ pub(crate) fn dedup_hits(hits: Vec<BoxHit>) -> Vec<BoxHit> {
     }
     out.sort_by_key(|c| c.rect.area());
     out
-}
-
-/// ROI 좌표 `(lx, ly)`에서 상자 사다리(작은 것 → 큰 것, 최대 5개)를 찾는다.
-#[allow(dead_code)]
-pub(crate) fn find_box_ladder(data: &PrepData, lx: i32, ly: i32) -> Vec<BoxHit> {
-    find_box_ladder_excluding(data, lx, ly, &[])
 }
 
 /// 앞 창 경계(`occluders` ±2 px)를 제외하고 상자 사다리를 찾는다(R2-CAP-2·4).

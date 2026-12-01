@@ -21,23 +21,28 @@ use objc2_core_foundation::CFArray;
 use objc2_core_graphics::{
     kCGNullWindowID, CGDisplayBounds, CGDisplayMirrorsDisplay, CGGetActiveDisplayList, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+use objc2_foundation::{ns_string, NSArray, NSDictionary, NSNumber, NSString};
 use std::collections::HashMap;
 
 /// 앱 창이 아닌 화면 장식의 소유자.
 const CHROME_OWNERS: [&str; 1] = ["Window Server"];
 const CHROME_BUNDLES: [&str; 1] = ["com.apple.dock"];
 
-fn num(d: &NSDictionary<NSString, AnyObject>, key: &str) -> Option<Retained<NSNumber>> {
-    d.objectForKey(&NSString::from_str(key)).and_then(|o| o.downcast::<NSNumber>().ok())
+fn num(d: &NSDictionary<NSString, AnyObject>, key: &NSString) -> Option<Retained<NSNumber>> {
+    d.objectForKey(key).and_then(|o| o.downcast::<NSNumber>().ok())
 }
 
 fn bounds(d: &NSDictionary<NSString, AnyObject>) -> Option<RectF> {
-    let b = d.objectForKey(&NSString::from_str("kCGWindowBounds"))?.downcast::<NSDictionary>().ok()?;
+    let b = d.objectForKey(ns_string!("kCGWindowBounds"))?.downcast::<NSDictionary>().ok()?;
     // SAFETY: CG가 만든 경계 사전은 NSString → NSNumber.
     let b: &NSDictionary<NSString, AnyObject> = unsafe { &*(&*b as *const NSDictionary as *const NSDictionary<NSString, AnyObject>) };
-    let f = |k: &str| num(b, k).map(|n| n.doubleValue());
-    Some(RectF::new(f("X")?, f("Y")?, f("Width")?, f("Height")?))
+    let f = |k: &NSString| num(b, k).map(|n| n.doubleValue());
+    Some(RectF::new(
+        f(ns_string!("X"))?,
+        f(ns_string!("Y"))?,
+        f(ns_string!("Width"))?,
+        f(ns_string!("Height"))?,
+    ))
 }
 
 #[derive(Clone, Default)]
@@ -64,7 +69,7 @@ pub(crate) fn owner_and_bounds(window: u32) -> Option<(i32, RectF)> {
     // SAFETY: 위 `top_windows`와 같은 무료 다리.
     let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe { &*(&*list as *const CFArray as *const NSArray<NSDictionary<NSString, AnyObject>>) };
     let d = list.iter().next()?;
-    Some((num(&d, "kCGWindowOwnerPID")?.intValue(), bounds(&d)?))
+    Some((num(&d, ns_string!("kCGWindowOwnerPID"))?.intValue(), bounds(&d)?))
 }
 
 /// 창 추적 녹화용: 대상 창이 지금 화면에 보이면 물리 사각형, 최소화·다른 Space·숨김이면 `None`.
@@ -73,10 +78,10 @@ pub(crate) fn visible_rect(window: u32, space: &Space) -> Option<PhysRect> {
     // SAFETY: 위 `owner_and_bounds`와 같은 무료 다리.
     let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe { &*(&*list as *const CFArray as *const NSArray<NSDictionary<NSString, AnyObject>>) };
     let d = list.iter().next()?;
-    if !num(&d, "kCGWindowIsOnscreen").is_some_and(|n| n.boolValue()) {
+    if !num(&d, ns_string!("kCGWindowIsOnscreen")).is_some_and(|n| n.boolValue()) {
         return None;
     }
-    let alpha = num(&d, "kCGWindowAlpha").map(|n| n.doubleValue()).unwrap_or(1.0);
+    let alpha = num(&d, ns_string!("kCGWindowAlpha")).map(|n| n.doubleValue()).unwrap_or(1.0);
     if alpha <= 0.0 {
         return None;
     }
@@ -96,9 +101,9 @@ pub fn top_windows(space: &Space) -> Vec<RawWindow> {
     let mut apps: HashMap<i32, App> = HashMap::new();
     let mut out = Vec::with_capacity(list.count());
     for d in list.iter() {
-        let (Some(id), Some(pid)) = (num(&d, "kCGWindowNumber"), num(&d, "kCGWindowOwnerPID")) else { continue };
+        let (Some(id), Some(pid)) = (num(&d, ns_string!("kCGWindowNumber")), num(&d, ns_string!("kCGWindowOwnerPID"))) else { continue };
         let pid = pid.intValue();
-        let owner = d.objectForKey(&NSString::from_str("kCGWindowOwnerName")).and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
+        let owner = d.objectForKey(ns_string!("kCGWindowOwnerName")).and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
         if CHROME_OWNERS.contains(&owner.as_str()) {
             continue;
         }
@@ -106,8 +111,8 @@ pub fn top_windows(space: &Space) -> Vec<RawWindow> {
         if CHROME_BUNDLES.contains(&app.bundle.as_str()) {
             continue;
         }
-        let layer = num(&d, "kCGWindowLayer").map(|n| n.intValue()).unwrap_or(0);
-        let alpha = num(&d, "kCGWindowAlpha").map(|n| n.doubleValue()).unwrap_or(1.0);
+        let layer = num(&d, ns_string!("kCGWindowLayer")).map(|n| n.intValue()).unwrap_or(0);
+        let alpha = num(&d, ns_string!("kCGWindowAlpha")).map(|n| n.doubleValue()).unwrap_or(1.0);
         let rect = bounds(&d).map(|r| space.rect_to_phys(r)).unwrap_or_default();
         out.push(RawWindow {
             handle: id.unsignedIntValue() as u64,
@@ -215,13 +220,13 @@ pub fn presentation_state() -> PresentationState {
     let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe { &*(&*list as *const CFArray as *const NSArray<NSDictionary<NSString, AnyObject>>) };
     let mut probed = Vec::with_capacity(list.count());
     for d in list.iter() {
-        let Some(pid) = num(&d, "kCGWindowOwnerPID").map(|v| v.intValue()) else {
+        let Some(pid) = num(&d, ns_string!("kCGWindowOwnerPID")).map(|v| v.intValue()) else {
             continue;
         };
-        let layer = num(&d, "kCGWindowLayer").map(|v| v.intValue()).unwrap_or(0);
-        let alpha = num(&d, "kCGWindowAlpha").map(|v| v.doubleValue()).unwrap_or(1.0);
+        let layer = num(&d, ns_string!("kCGWindowLayer")).map(|v| v.intValue()).unwrap_or(0);
+        let alpha = num(&d, ns_string!("kCGWindowAlpha")).map(|v| v.doubleValue()).unwrap_or(1.0);
         let owner = d
-            .objectForKey(&NSString::from_str("kCGWindowOwnerName"))
+            .objectForKey(ns_string!("kCGWindowOwnerName"))
             .and_then(|o| o.downcast::<NSString>().ok())
             .map(|s| s.to_string())
             .unwrap_or_default();

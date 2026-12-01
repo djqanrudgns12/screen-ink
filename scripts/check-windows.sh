@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 맥에서 Windows 앱·플러그인·어댑터를 링크 없이 검사한다.
-# 준비: rustup, clippy, Homebrew의 llvm
+# 맥(또는 Windows)에서 Windows 타깃 크레이트를 링크 없이 clippy로 검사한다.
+# 준비(macOS): rustup, clippy, Homebrew의 llvm (+ 선택: cargo-xwin 시 libwebp-sys 포함 전체 검사)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,6 +16,24 @@ command -v llvm-rc >/dev/null || { echo 'llvm-rc가 필요합니다. brew instal
 export CC_x86_64_pc_windows_msvc="${CC_x86_64_pc_windows_msvc:-clang-cl}"
 rustup target add "$target"
 
-scope=(--locked --workspace --exclude ink-platform-macos --target "$target")
-cargo check "${scope[@]}"
-cargo clippy "${scope[@]}" --all-targets -- -D warnings
+is_windows_host=0
+case "$(uname -s)" in
+  MINGW*|CYGWIN*|MSYS*|Windows_NT*) is_windows_host=1 ;;
+esac
+
+if [[ "$is_windows_host" -eq 1 ]] || command -v cargo-xwin >/dev/null; then
+  runner=(cargo)
+  if [[ "$is_windows_host" -eq 0 ]] && command -v cargo-xwin >/dev/null; then
+    runner=(cargo xwin)
+  fi
+  "${runner[@]}" clippy --locked --workspace --exclude ink-platform-macos --target "$target" --all-targets -- -D warnings
+  "${runner[@]}" clippy --locked -p ink-platform-windows -p tauri-plugin-screen-ink --target "$target" --features exe-updater,telemetry --all-targets -- -D warnings
+  "${runner[@]}" clippy --locked -p tauri-plugin-screen-ink --target "$target" --features store-build,telemetry --all-targets -- -D warnings
+else
+  # macOS에 Windows UCRT/MSVC 헤더(xwin)가 없으면 C stdlib(libwebp-sys) 미포함 순수 Rust 크레이트만 검사한다.
+  pure_pkgs=(-p ink-platform-windows -p ink-app -p ink-domain -p ink-vision -p ink-store -p ink-platform-fake)
+  cargo clippy --locked "${pure_pkgs[@]}" --target "$target" --all-targets -- -D warnings
+  cargo clippy --locked -p ink-platform-windows --target "$target" --features exe-updater --all-targets -- -D warnings
+  cargo clippy --locked -p ink-platform-windows --target "$target" --features store-build --all-targets -- -D warnings
+  echo "참고: libwebp-sys C 헤더(cargo-xwin)가 없어 tauri-plugin-screen-ink·screen-ink Windows 타깃은 Windows CI에서 검증됩니다."
+fi

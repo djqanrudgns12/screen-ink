@@ -15,31 +15,35 @@ pub struct FrameRef<'a> {
 /// 범위 `r`을 잘라 한 장으로. 모니터 사이 틈은 검정(불투명).
 pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
     let (w, h) = (r.w.max(0) as usize, r.h.max(0) as usize);
-    let mut out = vec![0u8; w * h * 4];
+    let Some(total_bytes) = w.checked_mul(h).and_then(|px| px.checked_mul(4)) else {
+        return (0, 0, Vec::new());
+    };
+    let mut out = vec![0u8; total_bytes];
     for px in out.chunks_exact_mut(4) {
         px[3] = 255;
     }
     for f in frames {
         let Some(part) = f.bounds.intersect(&r) else { continue };
-        let row_len = part.w as usize * 4;
+        let Some(row_len) = (part.w.max(0) as usize).checked_mul(4) else { continue };
         for y in 0..part.h {
             let sy = (part.y - f.bounds.y + y) as usize;
             let sx = (part.x - f.bounds.x) as usize;
-            let src = (sy * f.w as usize + sx) * 4;
+            let Some(src) = sy.checked_mul(f.w as usize).and_then(|v| v.checked_add(sx)).and_then(|v| v.checked_mul(4)) else {
+                continue;
+            };
             let dy = (part.y - r.y + y) as usize;
             let dx = (part.x - r.x) as usize;
-            let dst = (dy * w + dx) * 4;
-            if let (Some(s), Some(d)) = (f.bgra.get(src..src + row_len), out.get_mut(dst..dst + row_len)) {
+            let Some(dst) = dy.checked_mul(w).and_then(|v| v.checked_add(dx)).and_then(|v| v.checked_mul(4)) else {
+                continue;
+            };
+            if let (Some(s), Some(d)) = (
+                src.checked_add(row_len).and_then(|end| f.bgra.get(src..end)),
+                dst.checked_add(row_len).and_then(|end| out.get_mut(dst..end)),
+            ) {
                 d.copy_from_slice(s);
-            }
-        }
-        // GDI가 알파 바이트를 0으로 남길 수 있다 → 그 부분만 불투명으로
-        for y in 0..part.h {
-            let dy = (part.y - r.y + y) as usize;
-            let dx = (part.x - r.x) as usize;
-            let start = (dy * w + dx) * 4;
-            for px in out[start..start + row_len].chunks_exact_mut(4) {
-                px[3] = 255;
+                for px in d.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
             }
         }
     }
@@ -102,12 +106,21 @@ pub fn alpha_from_two(black: &[u8], white: &[u8]) -> Vec<u8> {
 
 /// 상자 필터로 `max_w×max_h` 안에 들어가게 줄인다(키우지는 않음).
 pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
-    if w == 0 || h == 0 {
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
+        return (0, 0, Vec::new());
+    }
+    let Some(src_bytes) = (w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4)) else {
+        return (0, 0, Vec::new());
+    };
+    if bgra.len() < src_bytes {
         return (0, 0, Vec::new());
     }
     let s = (max_w as f64 / w as f64).min(max_h as f64 / h as f64).min(1.0);
     let (tw, th) = (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1));
-    let mut out = vec![0u8; (tw * th * 4) as usize];
+    let Some(dst_bytes) = (tw as usize).checked_mul(th as usize).and_then(|px| px.checked_mul(4)) else {
+        return (0, 0, Vec::new());
+    };
+    let mut out = vec![0u8; dst_bytes];
     for ty in 0..th {
         let (y0, y1) = ((ty * h / th) as usize, (((ty + 1) * h / th).max(ty * h / th + 1)) as usize);
         for tx in 0..tw {
@@ -123,7 +136,7 @@ pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u
                     n += 1;
                 }
             }
-            let o = ((ty * tw + tx) * 4) as usize;
+            let o = (ty as usize * tw as usize + tx as usize) * 4;
             for c in 0..4 {
                 out[o + c] = (acc[c] / n.max(1)) as u8;
             }
@@ -134,8 +147,9 @@ pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u
 
 /// 92% 이상이 한 색(채널마다 ±6)이면 그 색(RGB). 큰 범위는 간격을 두고 본다(50 ms 예산 안).
 pub fn uniform_color(w: u32, h: u32, bgra: &[u8]) -> Option<[u8; 3]> {
-    let total = w as usize * h as usize;
-    if total == 0 {
+    let total = (w as usize).checked_mul(h as usize)?;
+    let need = total.checked_mul(4)?;
+    if total == 0 || bgra.len() < need {
         return None;
     }
     let step = (total / 200_000).max(1);
@@ -590,58 +604,86 @@ pub fn flatten_alpha_white_rgb(bgra: &[u8]) -> Vec<u8> {
 /// Premultiplied alpha 영역 평균 다운스케일러(`B-05` 둥근 모서리 회색/검은 halo 차단).
 /// 정수 2×뿐 아니라 Windows 125/150/175% 비정수 HiDPI 배율에서도 정확히 동작한다.
 pub fn downscale_premul(w: u32, h: u32, bgra: &[u8], dst_w: u32, dst_h: u32) -> Vec<u8> {
-    if w == 0 || h == 0 || dst_w == 0 || dst_h == 0 || bgra.len() < (w as usize * h as usize * 4) {
+    let Some(src_bytes) = (w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    let Some(dst_bytes) = (dst_w as usize).checked_mul(dst_h as usize).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || dst_w == 0 || dst_h == 0 || bgra.len() < src_bytes {
         return Vec::new();
     }
     if w == dst_w && h == dst_h {
-        return bgra[..(w as usize * h as usize * 4)].to_vec();
+        return bgra[..src_bytes].to_vec();
     }
     let scale_x = w as f64 / dst_w as f64;
     let scale_y = h as f64 / dst_h as f64;
-    let mut out = vec![0u8; dst_w as usize * dst_h as usize * 4];
+    // 분리형 2패스(가로 -> 세로) box 평균: O(Sx*Sy) -> O(Sx+Sy)
+    let Some(horiz_len) = (dst_w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    let mut horiz = vec![0.0f64; horiz_len];
+    for sy in 0..h as usize {
+        let srow = sy * w as usize * 4;
+        let hrow = sy * dst_w as usize * 4;
+        for ox in 0..dst_w as usize {
+            let sx0 = ox as f64 * scale_x;
+            let sx1 = (ox + 1) as f64 * scale_x;
+            let ix0 = (sx0.floor() as u32).min(w - 1);
+            let ix1 = ((sx1.ceil() as u32).max(ix0 + 1)).min(w);
+            let mut sum_wx = 0.0f64;
+            let (mut sum_b, mut sum_g, mut sum_r, mut sum_a) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            for sx in ix0..ix1 {
+                let wx = (sx1.min((sx + 1) as f64) - sx0.max(sx as f64)).max(0.0);
+                if wx <= 0.0 {
+                    continue;
+                }
+                let i = srow + sx as usize * 4;
+                let a = bgra[i + 3] as f64 / 255.0;
+                let aw = a * wx;
+                sum_wx += wx;
+                sum_a += aw;
+                sum_b += bgra[i] as f64 * aw;
+                sum_g += bgra[i + 1] as f64 * aw;
+                sum_r += bgra[i + 2] as f64 * aw;
+            }
+            if sum_wx > 0.0 {
+                let d = hrow + ox * 4;
+                let inv = 1.0 / sum_wx;
+                horiz[d] = sum_b * inv;
+                horiz[d + 1] = sum_g * inv;
+                horiz[d + 2] = sum_r * inv;
+                horiz[d + 3] = sum_a * inv;
+            }
+        }
+    }
+    let mut out = vec![0u8; dst_bytes];
     for oy in 0..dst_h {
         let sy0 = oy as f64 * scale_y;
         let sy1 = (oy + 1) as f64 * scale_y;
         let iy0 = (sy0.floor() as u32).min(h - 1);
         let iy1 = ((sy1.ceil() as u32).max(iy0 + 1)).min(h);
         for ox in 0..dst_w {
-            let sx0 = ox as f64 * scale_x;
-            let sx1 = (ox + 1) as f64 * scale_x;
-            let ix0 = (sx0.floor() as u32).min(w - 1);
-            let ix1 = ((sx1.ceil() as u32).max(ix0 + 1)).min(w);
-            let mut sum_w = 0.0f64;
-            let mut sum_aw = 0.0f64;
-            let mut sum_b = 0.0f64;
-            let mut sum_g = 0.0f64;
-            let mut sum_r = 0.0f64;
+            let mut sum_wy = 0.0f64;
+            let (mut sum_b, mut sum_g, mut sum_r, mut sum_aw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
             for sy in iy0..iy1 {
                 let wy = (sy1.min((sy + 1) as f64) - sy0.max(sy as f64)).max(0.0);
                 if wy <= 0.0 {
                     continue;
                 }
-                let row = sy as usize * w as usize;
-                for sx in ix0..ix1 {
-                    let wx = (sx1.min((sx + 1) as f64) - sx0.max(sx as f64)).max(0.0);
-                    let weight = wx * wy;
-                    if weight <= 0.0 {
-                        continue;
-                    }
-                    let i = (row + sx as usize) * 4;
-                    let a_norm = bgra[i + 3] as f64 / 255.0;
-                    let aw = a_norm * weight;
-                    sum_w += weight;
-                    sum_aw += aw;
-                    sum_b += bgra[i] as f64 * aw;
-                    sum_g += bgra[i + 1] as f64 * aw;
-                    sum_r += bgra[i + 2] as f64 * aw;
-                }
+                let i = (sy as usize * dst_w as usize + ox as usize) * 4;
+                sum_wy += wy;
+                sum_b += horiz[i] * wy;
+                sum_g += horiz[i + 1] * wy;
+                sum_r += horiz[i + 2] * wy;
+                sum_aw += horiz[i + 3] * wy;
             }
             let di = (oy as usize * dst_w as usize + ox as usize) * 4;
-            if sum_w > 0.0 && sum_aw > 1e-9 {
+            if sum_wy > 0.0 && sum_aw > 1e-9 {
                 out[di] = (sum_b / sum_aw).round().clamp(0.0, 255.0) as u8;
                 out[di + 1] = (sum_g / sum_aw).round().clamp(0.0, 255.0) as u8;
                 out[di + 2] = (sum_r / sum_aw).round().clamp(0.0, 255.0) as u8;
-                out[di + 3] = ((sum_aw / sum_w) * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[di + 3] = ((sum_aw / sum_wy) * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -659,49 +701,100 @@ pub fn downscale_opaque_bgra(
     dst_h: u32,
 ) -> Vec<u8> {
     let (rx, ry, rw, rh) = src_rect;
-    if rw == 0 || rh == 0 || dst_w == 0 || dst_h == 0 || rx + rw > src_w || ry + rh > src_h {
+    let (Some(rx_end), Some(ry_end)) = (rx.checked_add(rw), ry.checked_add(rh)) else {
+        return Vec::new();
+    };
+    if rw == 0 || rh == 0 || dst_w == 0 || dst_h == 0 || rx_end > src_w || ry_end > src_h {
         return Vec::new();
     }
     let stride = src_stride_bytes as usize;
-    if stride < src_w as usize * 4 || bgra.len() < (ry + rh - 1) as usize * stride + (rx + rw) as usize * 4 {
+    let Some(min_stride) = (src_w as usize).checked_mul(4) else { return Vec::new() };
+    let Some(need) = (ry_end - 1)
+        .checked_mul(src_stride_bytes)
+        .map(|v| v as usize)
+        .and_then(|row| (rx_end as usize).checked_mul(4).and_then(|cols| row.checked_add(cols)))
+    else {
+        return Vec::new();
+    };
+    let Some(dst_bytes) = (dst_w as usize).checked_mul(dst_h as usize).and_then(|px| px.checked_mul(4)) else {
+        return Vec::new();
+    };
+    if stride < min_stride || bgra.len() < need {
         return Vec::new();
     }
     let sx_ratio = rw as f64 / dst_w as f64;
     let sy_ratio = rh as f64 / dst_h as f64;
-    let mut out = vec![255u8; dst_w as usize * dst_h as usize * 4];
+    let mut out = vec![255u8; dst_bytes];
+    if rw == dst_w && rh == dst_h {
+        let row_bytes = dst_w as usize * 4;
+        for y in 0..dst_h as usize {
+            let s = (ry as usize + y) * stride + rx as usize * 4;
+            let d = y * row_bytes;
+            out[d..d + row_bytes].copy_from_slice(&bgra[s..s + row_bytes]);
+            for px in out[d..d + row_bytes].chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+        return out;
+    }
+    let Some(horiz_len) = (dst_w as usize).checked_mul(rh as usize).and_then(|px| px.checked_mul(3)) else {
+        return Vec::new();
+    };
+    let mut horiz = vec![0.0f64; horiz_len];
+    for sy in 0..rh {
+        let srow = (ry + sy) as usize * stride + rx as usize * 4;
+        let hrow = sy as usize * dst_w as usize * 3;
+        for ox in 0..dst_w {
+            let sx0 = ox as f64 * sx_ratio;
+            let sx1 = (ox + 1) as f64 * sx_ratio;
+            let ix0 = (sx0.floor() as u32).min(rw - 1);
+            let ix1 = ((sx1.ceil() as u32).max(ix0 + 1)).min(rw);
+            let mut sum_wx = 0.0f64;
+            let (mut sb, mut sg, mut sr) = (0.0f64, 0.0f64, 0.0f64);
+            for sx in ix0..ix1 {
+                let wx = (sx1.min((sx + 1) as f64) - sx0.max(sx as f64)).max(0.0);
+                if wx <= 0.0 {
+                    continue;
+                }
+                let i = srow + sx as usize * 4;
+                sum_wx += wx;
+                sb += bgra[i] as f64 * wx;
+                sg += bgra[i + 1] as f64 * wx;
+                sr += bgra[i + 2] as f64 * wx;
+            }
+            if sum_wx > 0.0 {
+                let d = hrow + ox as usize * 3;
+                let inv = 1.0 / sum_wx;
+                horiz[d] = sb * inv;
+                horiz[d + 1] = sg * inv;
+                horiz[d + 2] = sr * inv;
+            }
+        }
+    }
     for oy in 0..dst_h {
         let sy0 = oy as f64 * sy_ratio;
         let sy1 = (oy + 1) as f64 * sy_ratio;
         let iy0 = (sy0.floor() as u32).min(rh - 1);
         let iy1 = ((sy1.ceil() as u32).max(iy0 + 1)).min(rh);
         for ox in 0..dst_w {
-            let sx0 = ox as f64 * sx_ratio;
-            let sx1 = (ox + 1) as f64 * sx_ratio;
-            let ix0 = (sx0.floor() as u32).min(rw - 1);
-            let ix1 = ((sx1.ceil() as u32).max(ix0 + 1)).min(rw);
-            let mut sum_w = 0.0f64;
+            let mut sum_wy = 0.0f64;
             let (mut sb, mut sg, mut sr) = (0.0f64, 0.0f64, 0.0f64);
             for sy in iy0..iy1 {
                 let wy = (sy1.min((sy + 1) as f64) - sy0.max(sy as f64)).max(0.0);
                 if wy <= 0.0 {
                     continue;
                 }
-                let row = (ry + sy) as usize * stride;
-                for sx in ix0..ix1 {
-                    let wx = (sx1.min((sx + 1) as f64) - sx0.max(sx as f64)).max(0.0);
-                    let w = wx * wy;
-                    let i = row + (rx + sx) as usize * 4;
-                    sum_w += w;
-                    sb += bgra[i] as f64 * w;
-                    sg += bgra[i + 1] as f64 * w;
-                    sr += bgra[i + 2] as f64 * w;
-                }
+                let i = (sy as usize * dst_w as usize + ox as usize) * 3;
+                sum_wy += wy;
+                sb += horiz[i] * wy;
+                sg += horiz[i + 1] * wy;
+                sr += horiz[i + 2] * wy;
             }
-            if sum_w > 0.0 {
+            if sum_wy > 0.0 {
                 let di = (oy as usize * dst_w as usize + ox as usize) * 4;
-                out[di] = (sb / sum_w).round().clamp(0.0, 255.0) as u8;
-                out[di + 1] = (sg / sum_w).round().clamp(0.0, 255.0) as u8;
-                out[di + 2] = (sr / sum_w).round().clamp(0.0, 255.0) as u8;
+                out[di] = (sb / sum_wy).round().clamp(0.0, 255.0) as u8;
+                out[di + 1] = (sg / sum_wy).round().clamp(0.0, 255.0) as u8;
+                out[di + 2] = (sr / sum_wy).round().clamp(0.0, 255.0) as u8;
                 out[di + 3] = 255;
             }
         }

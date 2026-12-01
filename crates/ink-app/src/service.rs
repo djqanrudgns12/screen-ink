@@ -787,8 +787,7 @@ impl InkService {
             crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
                 .prop("kind", "fkey_verify"),
         );
-        self.emit_state();
-        self.state()
+        self.emit_and_return_state()
     }
 
     /// 저장된 기능 키 검증 지문을 지워 다시 미검증 상태로 돌린다(Undo 대상 아님).
@@ -801,8 +800,7 @@ impl InkService {
             }
         }
         self.refresh_keyboard();
-        self.emit_state();
-        self.state()
+        self.emit_and_return_state()
     }
 
     /// 시작할 때 한 번: 업데이트·재서명 뒤 화면 기록 권한이 풀렸으면 바로 알린다(M10).
@@ -827,7 +825,8 @@ impl InkService {
     pub fn refresh_environment(&mut self) {
         self.refresh_permissions();
         self.refresh_microphone();
-        let running: BTreeSet<String> = self.ports.probe.running_apps().into_iter().map(|s| s.to_lowercase()).collect();
+        let running_list = self.ports.probe.running_apps();
+        let running: BTreeSet<String> = running_list.iter().map(|s| s.to_lowercase()).collect();
         let mut env = catalog().default_environment();
         for v in env.keep.values_mut() {
             *v = false;
@@ -837,7 +836,7 @@ impl InkService {
                 env.keep.insert(key.to_string(), true);
             }
         }
-        match self.ports.probe.live_bindings() {
+        match self.ports.probe.live_bindings_with(&running_list) {
             // 설정 파일에서 정확한 키를 읽었으면 카탈로그 추정(PowerToys 기본 키)은 버린다
             Some(live) => {
                 env.keep.insert("powertoys".into(), false);
@@ -851,7 +850,8 @@ impl InkService {
             }
         }
         self.env = env;
-        self.refresh_keyboard();
+        let kenv = self.ports.probe.keyboard_env_with(&running_list);
+        self.sync_keyboard_from_env(kenv);
         if self.hotkeys_enabled && !self.capturing_keys {
             let failed: Vec<String> = self.failures.keys().cloned().collect();
             for id in failed {
@@ -1132,8 +1132,7 @@ impl InkService {
             if self.save().is_err() {
                 self.revert(Undo::Batch(done));
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
-                self.emit_state();
-                return self.state();
+                return self.emit_and_return_state();
             }
             self.history.push(Undo::Batch(done));
             let text = if failed == 0 {
@@ -1149,8 +1148,7 @@ impl InkService {
         } else if failed > 0 {
             self.island(IslandEvent::new(IslandKind::Problem, self.tp("island.settings.shortcutsRestoredPartial", failed as u64)));
         }
-        self.emit_state();
-        self.state()
+        self.emit_and_return_state()
     }
 
     /// 지금 화면 언어(설정 `general.lang`, R2-I18N).
@@ -1214,8 +1212,7 @@ impl InkService {
             crate::ports::TelemetryEvent::activity("hotkeys_paused_toggled", Some("system_ui"))
                 .prop("enabled", enabled),
         );
-        self.emit_state();
-        self.state()
+        self.emit_and_return_state()
     }
 
     /// 설정에서 단축키 녹화를 시작한다(R2-KEY-REC-1): 녹화 칸이 키를 받도록 **모든 전역 키(잠시 끄기 칸 포함)를 조용히 푼다**.
@@ -1788,8 +1785,7 @@ impl InkService {
                 .prop("action", "updated")
                 .prop("setting_key", path),
         );
-        self.emit_state();
-        UpdateResult { ok: true, error: None, state: self.state() }
+        UpdateResult { ok: true, error: None, state: self.emit_and_return_state() }
     }
 
     /// 설정 창을 열 때·닫을 때 — 되돌리기 기록은 "이번에 연 동안"만(05 §1).
@@ -1821,8 +1817,7 @@ impl InkService {
                     .prop("action", "undo"),
             );
         }
-        self.emit_state();
-        UpdateResult { ok: saved.is_ok(), error: saved.err().map(|f| f.reason), state: self.state() }
+        UpdateResult { ok: saved.is_ok(), error: saved.err().map(|f| f.reason), state: self.emit_and_return_state() }
     }
 
     fn revert(&mut self, entry: Undo) {
@@ -1937,8 +1932,7 @@ impl InkService {
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
                 .prop("action", "import"),
         );
-        self.emit_state();
-        UpdateResult { ok: true, error: None, state: self.state() }
+        UpdateResult { ok: true, error: None, state: self.emit_and_return_state() }
     }
 
     /// 모두 처음으로(확인 시트 뒤). 첫 실행 안내·업데이트 내부 상태(`lastReleaseSeq`·`inflight`·`snooze` 등)는 보존한다.
@@ -1969,11 +1963,14 @@ impl InkService {
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
                 .prop("action", "reset_all"),
         );
-        self.emit_state();
-        self.state()
+        self.emit_and_return_state()
     }
 
     // ───────────── 내부 ─────────────
+
+    pub fn store_path(&self) -> String {
+        self.ports.store.location().path
+    }
 
     fn save(&mut self) -> Result<(), Failure> {
         if self.readonly {
@@ -1987,6 +1984,12 @@ impl InkService {
             .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })?;
         self.settings_revision += 1;
         Ok(())
+    }
+
+    pub(crate) fn emit_and_return_state(&self) -> InkState {
+        let state = self.state();
+        self.ports.notifier.state(&state);
+        state
     }
 
     pub(crate) fn emit_state(&self) {

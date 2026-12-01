@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BOX, D3D11_CPU
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, GetWindowRect, IsZoomed};
 
@@ -103,34 +103,58 @@ fn hwnd(window: u64) -> HWND {
     HWND(window as usize as *mut c_void)
 }
 
-fn worker(rx: Receiver<Job>) {
-    // SAFETY: 이 스레드를 MTA로 — WinRT 객체는 이 스레드에서만 만든다.
-    unsafe {
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+struct RoGuard(bool);
+
+impl RoGuard {
+    fn enter() -> Self {
+        // S_OK/S_FALSE(Ok(()))일 때만 해제하고 RPC_E_CHANGED_MODE 등은 건드리지 않는다.
+        // SAFETY: 이 스레드의 WinRT 아파트를 연다.
+        Self(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok())
     }
+}
+
+impl Drop for RoGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: `enter`에서 직접 연 WinRT 아파트만 닫는다.
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
+fn worker(rx: Receiver<Job>) {
+    let _ro = RoGuard::enter();
     log_border_access();
-    let mut ready: Option<Prepared> = None;
+    struct ReadyGuard(Option<Prepared>);
+    impl Drop for ReadyGuard {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                p.close();
+            }
+        }
+    }
+    let mut ready = ReadyGuard(None);
     for job in rx {
         match job {
             Job::Prepare(None) => {
-                if let Some(p) = ready.take() {
+                if let Some(p) = ready.0.take() {
                     p.close();
                 }
             }
             Job::Prepare(Some(w)) => {
-                if ready.as_ref().map(|p| p.window) == Some(w) {
+                if ready.0.as_ref().map(|p| p.window) == Some(w) {
                     continue;
                 }
-                if let Some(p) = ready.take() {
+                if let Some(p) = ready.0.take() {
                     p.close();
                 }
                 match prepare(w) {
-                    Ok(p) => ready = Some(p),
+                    Ok(p) => ready.0 = Some(p),
                     Err(e) => log::debug!("window capture prepare failed: {e}"),
                 }
             }
             Job::Shoot { window, reply } => {
-                let p = match ready.take() {
+                let p = match ready.0.take() {
                     Some(p) if p.window == window => Ok(p),
                     other => {
                         if let Some(p) = other {
@@ -142,6 +166,9 @@ fn worker(rx: Receiver<Job>) {
                 let _ = reply.send(p.and_then(shoot));
             }
         }
+    }
+    if let Some(p) = ready.0.take() {
+        p.close();
     }
 }
 

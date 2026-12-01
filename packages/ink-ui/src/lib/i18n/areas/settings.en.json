@@ -25,10 +25,6 @@
   "settings.search.aria": "Search settings",
   "settings.search.clear": "Clear search",
   "settings.search.empty": "No matching settings",
-  "settings.search.emptyHint": "Try a feature name, shortcut key, or format",
-  "settings.search.footer": "↑↓ Move · Enter Open · Esc Close",
-  "settings.search.settingsGroup": "Settings & Guides",
-  "settings.search.shortcutsGroup": "Shortcuts",
   "settings.search.shortcut": "K",
   "settings.search.shortcut~mac": "⌘K",
   "settings.search.shortcut~win": "Ctrl+K",
@@ -37,12 +33,6 @@
   "settings.info.appSection": "App",
   "settings.info.version": "Version",
   "settings.info.maker": "Maker",
-  "settings.info.makerName": "Chaltteok-ssaem",
   "settings.info.license": "License",
-  "settings.info.opensource": "Open-source notices",
-  "settings.info.opensourceList": "Freesentation · Paperlogy · IBM Plex Mono · Pretendard · Lucide Icons (ISC) · Svelte · bits-ui · Tauri",
-  "settings.info.connectSection": "Connection",
-  "settings.info.connectTag": "v2",
-  "settings.info.updatesLabel": "Telemetry & updates",
-  "settings.info.updatesSub": "Captures stay local; anonymous stats and update checks can be toggled in General"
+  "settings.info.opensource": "Open-source notices"
 }

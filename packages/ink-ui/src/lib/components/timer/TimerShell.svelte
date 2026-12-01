@@ -469,7 +469,7 @@
         <div class="controls-dock" class:compact={compactControls}>
           <div class="primary-actions">
             {#if snap.mode === 'countdown' && !surface.snugWidget}
-              <button type="button" class="nudge-btn" onclick={() => onAdjustSeconds(-60)}>-1분</button>
+              <button type="button" class="nudge-btn" onclick={() => onAdjustSeconds(-60)}>-{t('timer.minUnit', { n: 1 })}</button>
             {/if}
 
             <button
@@ -492,7 +492,7 @@
             {/if}
 
             {#if snap.mode === 'countdown' && !surface.snugWidget}
-              <button type="button" class="nudge-btn" onclick={() => onAdjustSeconds(60)}>+1분</button>
+              <button type="button" class="nudge-btn" onclick={() => onAdjustSeconds(60)}>+{t('timer.minUnit', { n: 1 })}</button>
             {/if}
           </div>
 

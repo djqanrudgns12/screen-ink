@@ -12,5 +12,18 @@ export default defineConfig({
     fs: { allow: ['../..'] },
     watch: { ignored: ['**/src-tauri/**', '**/target/**', '**/dist/**'] },
   },
-  build: { target: 'es2022', outDir: 'dist', emptyOutDir: true },
+  build: {
+    target: 'es2022',
+    outDir: 'dist',
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/svelte/')) return 'vendor-svelte';
+          if (id.includes('/packages/ink-ui/src/lib/i18n/')) return 'shared-i18n';
+          if (id.includes('/packages/ink-client/') || id.includes('/node_modules/@tauri-apps/')) return 'shared-client';
+        },
+      },
+    },
+  },
 });

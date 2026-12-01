@@ -167,7 +167,7 @@ fn set_ignore<R: Runtime>(w: &WebviewWindow<R>, ignore: bool) -> tauri::Result<(
 
 #[cfg(windows)]
 fn set_ignore<R: Runtime>(w: &WebviewWindow<R>, ignore: bool) -> tauri::Result<()> {
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, WIN32_ERROR};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_TRANSPARENT,
     };
@@ -177,14 +177,15 @@ fn set_ignore<R: Runtime>(w: &WebviewWindow<R>, ignore: bool) -> tauri::Result<(
     // WS_EX_LAYERED와 나머지 속성은 보존하고, 이 창의 클릭 통과 비트만 바꾼다.
     let hwnd = HWND(w.hwnd()?.0);
     unsafe {
+        SetLastError(WIN32_ERROR(0));
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        if style == 0 && GetLastError().0 != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
         let bit = WS_EX_TRANSPARENT.0 as i32;
-        if style == 0
-            || SetWindowLongW(
-                hwnd,
-                GWL_EXSTYLE,
-                if ignore { style | bit } else { style & !bit },
-            ) == 0
+        SetLastError(WIN32_ERROR(0));
+        if SetWindowLongW(hwnd, GWL_EXSTYLE, if ignore { style | bit } else { style & !bit }) == 0
+            && GetLastError().0 != 0
         {
             return Err(std::io::Error::last_os_error().into());
         }

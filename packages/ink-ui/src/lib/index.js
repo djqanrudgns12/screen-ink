@@ -33,7 +33,6 @@ export { default as ShortcutsPage } from './screens/ShortcutsPage.svelte';
 export { default as CapturePage } from './screens/CapturePage.svelte';
 export { default as RecordingPage } from './screens/RecordingPage.svelte';
 export { default as DrawBoardPage } from './screens/DrawBoardPage.svelte';
-export { default as DrawZoomPage } from './screens/DrawZoomPage.svelte';
 export { default as ZoomPage } from './screens/ZoomPage.svelte';
 export { default as PinPage } from './screens/PinPage.svelte';
 export { default as TimerPage } from './screens/TimerPage.svelte';

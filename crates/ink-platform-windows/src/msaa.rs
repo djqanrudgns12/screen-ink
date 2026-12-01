@@ -213,7 +213,7 @@ mod win {
     use std::time::Instant;
     use windows::core::Interface;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Com::{CoInitializeEx, IDispatch, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, IDispatch, COINIT_MULTITHREADED};
     use windows::Win32::System::Variant::{VARIANT, VT_DISPATCH, VT_I4};
     use windows::Win32::UI::Accessibility::{AccessibleChildren, AccessibleObjectFromWindow, IAccessible};
 
@@ -309,14 +309,33 @@ mod win {
         reply: mpsc::Sender<Vec<ElementCand>>,
     }
 
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn enter() -> Self {
+            // S_OK/S_FALSE(hr.is_ok())일 때만 해제하고 RPC_E_CHANGED_MODE 등은 건드리지 않는다.
+            // SAFETY: 이 스레드의 COM 아파트 참조 수를 1 올린다.
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: `enter`에서 직접 연 COM 아파트만 닫는다.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
     fn spawn_worker() -> Option<mpsc::Sender<Req>> {
         let (tx, rx) = mpsc::channel::<Req>();
         std::thread::Builder::new()
             .name("screen-ink-msaa".into())
             .spawn(move || {
                 // D11: 질의 스레드는 MTA로 명시 초기화
-                // SAFETY: 이 스레드에서 한 번, 끝날 때까지 유지.
-                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let _com = ComGuard::enter();
                 while let Ok(req) = rx.recv() {
                     let out = index_window(req.hwnd);
                     // 부르는 쪽이 이미 포기했으면 보낼 곳이 없다 — 그대로 다음

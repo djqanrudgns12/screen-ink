@@ -3,11 +3,17 @@ export const MAX_BATCH_SIZE = 50;
 export const ALLOWED_PATH = '/v1/batch';
 export const DEFAULT_INGEST_URL = 'https://us.i.posthog.com/batch/';
 export const PROXY_USER_AGENT = 'Shookshok-Telemetry-Proxy/1';
+export const UPSTREAM_TIMEOUT_MS = 8500;
 
-const DISTINCT_ID_RE = /^[a-zA-Z0-9._:-]{8,128}$/;
+// IP 리터럴(. / :)이 distinct_id로 유입되지 않도록 영숫자·밑줄·하이픈만 허용한다.
+const DISTINCT_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
 
 export const ALLOWED_COMMON_PROPS = new Set([
-  'schema_version',
   'app_version',
   'os',
   'arch',
@@ -123,20 +129,24 @@ function jsonResponse(body, status, extraHeaders = {}) {
   });
 }
 
+function cancelBodyQuietly(msg) {
+  msg?.body?.cancel().catch(() => {});
+}
+
 function sanitizePropValue(value) {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value : undefined;
   }
   if (typeof value === 'string') {
-    if (value.length > 64) return undefined;
+    if (value.length > 64 || CONTROL_CHAR_RE.test(value)) return undefined;
     return value;
   }
   if (Array.isArray(value)) {
     if (value.length > 16) return undefined;
     const out = [];
     for (const item of value) {
-      if (typeof item !== 'string' || item.length === 0 || item.length > 32) {
+      if (typeof item !== 'string' || item.length === 0 || item.length > 32 || CONTROL_CHAR_RE.test(item)) {
         return undefined;
       }
       out.push(item);
@@ -148,7 +158,7 @@ function sanitizePropValue(value) {
 
 function sanitizeProperties(eventName, rawProps) {
   const allowedEventKeys = ALLOWED_EVENT_PROPS[eventName];
-  const out = {};
+  const out = Object.create(null);
   if (rawProps && typeof rawProps === 'object' && !Array.isArray(rawProps)) {
     for (const [key, val] of Object.entries(rawProps)) {
       if (!ALLOWED_COMMON_PROPS.has(key) && !allowedEventKeys.has(key)) {
@@ -160,7 +170,7 @@ function sanitizeProperties(eventName, rawProps) {
       }
     }
   }
-  // 서버 측 프라이버시 경계 강제 덮어쓰기 (IP / GeoIP / Person Profile 비활성화)
+  // 서버 측 프라이버시 경계 강제 덮어쓰기 (IP / GeoIP / Person Profile / 스키마 버전)
   out.$ip = '0.0.0.0';
   out.$geoip_disable = true;
   out.$process_person_profile = false;
@@ -189,7 +199,11 @@ function sanitizeEventItem(raw) {
     distinct_id: distinctId,
     properties: sanitizeProperties(raw.event, raw.properties),
   };
-  if (typeof raw.timestamp === 'string' && raw.timestamp.length >= 10 && raw.timestamp.length <= 40) {
+  if (
+    typeof raw.timestamp === 'string' &&
+    ISO_TIMESTAMP_RE.test(raw.timestamp) &&
+    Number.isFinite(Date.parse(raw.timestamp))
+  ) {
     entry.timestamp = raw.timestamp;
   }
   return entry;
@@ -198,11 +212,18 @@ function sanitizeEventItem(raw) {
 async function readBodyWithLimit(request, maxBytes) {
   const rawLen = request.headers.get('content-length');
   if (rawLen !== null) {
-    const declared = Number(rawLen);
-    if (!Number.isFinite(declared) || declared < 0) {
+    const trimmedLen = rawLen.trim();
+    if (!/^\d+$/.test(trimmedLen)) {
+      cancelBodyQuietly(request);
+      return { errorStatus: 400 };
+    }
+    const declared = Number(trimmedLen);
+    if (!Number.isSafeInteger(declared) || declared === 0) {
+      cancelBodyQuietly(request);
       return { errorStatus: 400 };
     }
     if (declared > maxBytes) {
+      cancelBodyQuietly(request);
       return { errorStatus: 413 };
     }
   }
@@ -232,10 +253,16 @@ async function readBodyWithLimit(request, maxBytes) {
     }
   } catch {
     return { errorStatus: 400 };
+  } finally {
+    reader.releaseLock();
   }
 
   if (total === 0) {
     return { errorStatus: 400 };
+  }
+
+  if (chunks.length === 1) {
+    return { text: UTF8_DECODER.decode(chunks[0]) };
   }
 
   const merged = new Uint8Array(total);
@@ -244,15 +271,21 @@ async function readBodyWithLimit(request, maxBytes) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { text: new TextDecoder('utf-8', { fatal: false }).decode(merged) };
+  return { text: UTF8_DECODER.decode(merged) };
 }
 
 function parseRetryAfterHeader(raw) {
   if (!raw) return '120';
   const trimmed = raw.trim();
-  if (/^\d{1,5}$/.test(trimmed)) {
-    const secs = Math.min(86400, Math.max(1, Number(trimmed)));
-    return String(secs);
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (!Number.isFinite(secs)) return '86400';
+    return String(Math.min(86400, Math.max(1, Math.trunc(secs))));
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs)) {
+    const deltaSecs = Math.ceil((targetMs - Date.now()) / 1000);
+    return String(Math.min(86400, Math.max(1, deltaSecs)));
   }
   return '120';
 }
@@ -260,23 +293,35 @@ function parseRetryAfterHeader(raw) {
 export async function handleRequest(request, env = {}, fetchFn = fetch) {
   const url = new URL(request.url);
   if (url.pathname !== ALLOWED_PATH || url.search !== '') {
+    cancelBodyQuietly(request);
     return jsonResponse({ ok: false, error: 'not_found' }, 404);
   }
 
   if (request.method !== 'POST') {
+    cancelBodyQuietly(request);
     return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
 
   if (String(env.TELEMETRY_KILL_SWITCH ?? '0') === '1') {
+    cancelBodyQuietly(request);
     return jsonResponse({ ok: false, error: 'disabled' }, 503, { 'Retry-After': '3600' });
   }
 
+  const token = typeof env.POSTHOG_PROJECT_TOKEN === 'string' ? env.POSTHOG_PROJECT_TOKEN.trim() : '';
+  if (!token) {
+    cancelBodyQuietly(request);
+    return jsonResponse({ ok: false, error: 'not_configured' }, 503, { 'Retry-After': '3600' });
+  }
+
   if (request.headers.get('content-encoding')) {
+    cancelBodyQuietly(request);
     return jsonResponse({ ok: false, error: 'unsupported_encoding' }, 415);
   }
 
   const contentType = request.headers.get('content-type') ?? '';
-  if (!contentType.toLowerCase().startsWith('application/json')) {
+  const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
+  if (mediaType !== 'application/json') {
+    cancelBodyQuietly(request);
     return jsonResponse({ ok: false, error: 'unsupported_media_type' }, 415);
   }
 
@@ -315,15 +360,14 @@ export async function handleRequest(request, env = {}, fetchFn = fetch) {
     return jsonResponse({ ok: false, error: 'no_valid_events' }, 400);
   }
 
-  const token = typeof env.POSTHOG_PROJECT_TOKEN === 'string' ? env.POSTHOG_PROJECT_TOKEN.trim() : '';
-  if (!token) {
-    return jsonResponse({ ok: false, error: 'not_configured' }, 503, { 'Retry-After': '3600' });
-  }
-
   const ingestUrl =
     typeof env.POSTHOG_INGEST_URL === 'string' && env.POSTHOG_INGEST_URL.startsWith('https://')
       ? env.POSTHOG_INGEST_URL
       : DEFAULT_INGEST_URL;
+
+  // Node/Workers 이벤트 루프를 묶지 않도록 clearTimeout과 함께 AbortController 타임아웃을 적용한다.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
   // 수신 요청의 IP·UA·Cookie·Origin·Referer 등 일절 복사하지 않고 새 Request 생성
   const upstreamReq = new Request(ingestUrl, {
@@ -336,6 +380,7 @@ export async function handleRequest(request, env = {}, fetchFn = fetch) {
       api_key: token,
       batch: sanitizedBatch,
     }),
+    signal: controller.signal,
   });
 
   let upstreamRes;
@@ -343,10 +388,18 @@ export async function handleRequest(request, env = {}, fetchFn = fetch) {
     upstreamRes = await fetchFn(upstreamReq);
   } catch {
     return jsonResponse({ ok: false, error: 'upstream_unreachable' }, 503, { 'Retry-After': '120' });
+  } finally {
+    clearTimeout(timer);
   }
+
+  cancelBodyQuietly(upstreamRes);
 
   if (upstreamRes.ok) {
     return jsonResponse({ ok: true, accepted: sanitizedBatch.length }, 202);
+  }
+
+  if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+    return jsonResponse({ ok: false, error: 'upstream_auth_failed' }, 503, { 'Retry-After': '3600' });
   }
 
   if (upstreamRes.status === 400 || upstreamRes.status === 413) {

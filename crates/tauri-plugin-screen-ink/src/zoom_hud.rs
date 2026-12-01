@@ -285,8 +285,8 @@ mod win {
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
-                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
-                    std::thread::sleep(Duration::from_millis(400));
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {
@@ -304,8 +304,8 @@ mod win {
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
-                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
-                    std::thread::sleep(Duration::from_millis(400));
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {
@@ -506,8 +506,8 @@ mod mac {
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
-                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
-                    std::thread::sleep(Duration::from_millis(400));
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {
@@ -525,8 +525,8 @@ mod mac {
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
-                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
-                    std::thread::sleep(Duration::from_millis(400));
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {

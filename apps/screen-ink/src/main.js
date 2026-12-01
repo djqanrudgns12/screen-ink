@@ -2,7 +2,6 @@
 import './app.css';
 import { mount } from 'svelte';
 import { createTauriClient } from '@screen-ink/client/tauri';
-import { createFakeClient } from '@screen-ink/client/fake';
 import { invoke } from '@tauri-apps/api/core';
 import App from './App.svelte';
 
@@ -49,37 +48,42 @@ document.documentElement.dataset.view = view;
 const isTauri = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 const previewPlatform = params.get('platform') === 'macos' ? 'macos' : params.get('platform') === 'windows' ? 'windows' : navigator.platform?.toLowerCase().includes('mac') ? 'macos' : 'windows';
 const previewLang = params.get('lang') === 'en' ? 'en' : 'ko';
-const client = isTauri
-  ? createTauriClient()
-  : createFakeClient({ platform: previewPlatform, lang: previewLang });
+async function bootstrap() {
+  let client;
+  if (isTauri) {
+    client = createTauriClient({ view });
+  } else {
+    const { createFakeClient } = await import('@screen-ink/client/fake');
+    client = createFakeClient({ platform: previewPlatform, lang: previewLang });
+    const themeQ = params.get('theme');
+    const scaleQ = params.get('textScale');
+    if (themeQ === 'light' || themeQ === 'dark' || themeQ === 'system') {
+      void client.updateSetting('general.theme', themeQ);
+    }
+    if (scaleQ === 'large' || scaleQ === 'normal') {
+      void client.updateSetting('general.textScale', scaleQ);
+    }
+  }
 
-if (!isTauri) {
-  const themeQ = params.get('theme');
-  const scaleQ = params.get('textScale');
-  if (themeQ === 'light' || themeQ === 'dark' || themeQ === 'system') {
-    void client.updateSetting('general.theme', themeQ);
-  }
-  if (scaleQ === 'large' || scaleQ === 'normal') {
-    void client.updateSetting('general.textScale', scaleQ);
-  }
+  const rawStep = params.get('step');
+  const parsedStep = rawStep !== null && rawStep !== '' && Number.isFinite(Number(rawStep)) ? Number(rawStep) : null;
+
+  mount(App, {
+    target: document.getElementById('app'),
+    props: {
+      client,
+      view,
+      firstRun: params.get('first') === '1',
+      wizardStep: parsedStep,
+      wizardReplay: params.get('replay') === '1',
+      monitorId: Number(params.get('monitor') ?? 0),
+      pinId: Number(params.get('pin') ?? 0),
+      timerId: Number(params.get('id') ?? 1),
+    },
+  });
 }
 
-const rawStep = params.get('step');
-const parsedStep = rawStep !== null && rawStep !== '' && Number.isFinite(Number(rawStep)) ? Number(rawStep) : null;
-
-mount(App, {
-  target: document.getElementById('app'),
-  props: {
-    client,
-    view,
-    firstRun: params.get('first') === '1',
-    wizardStep: parsedStep,
-    wizardReplay: params.get('replay') === '1',
-    monitorId: Number(params.get('monitor') ?? 0),
-    pinId: Number(params.get('pin') ?? 0),
-    timerId: Number(params.get('id') ?? 1),
-  },
-});
+void bootstrap();
 
 // 글 상자 초점(R2-TXT-0): 맥은 웹뷰 입력 문맥을 바로잡는다(한글 조합), Windows는 할 일 없음
 window.addEventListener('ink-text-focus', (e) => {

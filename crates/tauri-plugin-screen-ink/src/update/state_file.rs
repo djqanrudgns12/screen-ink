@@ -6,8 +6,7 @@
 #![cfg_attr(all(windows, not(feature = "exe-updater")), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
 pub const STATE_FILE_NAME: &str = "update-check-state.json";
@@ -87,37 +86,11 @@ pub fn save_atomic(path: &Path, state: &UpdateCheckState, readonly: bool) -> Res
     if readonly {
         return Ok(());
     }
-    let Some(parent) = path.parent() else {
+    if path.parent().filter(|p| !p.as_os_str().is_empty()).is_none() {
         return Err("상태 파일 상위 폴더가 없어요".into());
-    };
-    fs::create_dir_all(parent).map_err(|e| format!("상태 캐시 폴더 생성 실패: {e}"))?;
-
-    let tmp_name = format!(
-        ".{}.tmp-{}",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("update-check-state.json"),
-        std::process::id()
-    );
-    let tmp_path = parent.join(tmp_name);
+    }
     let bytes = serde_json::to_vec(state).map_err(|e| format!("상태 직렬화 실패: {e}"))?;
-
-    {
-        let mut f = File::create(&tmp_path).map_err(|e| format!("임시 상태 파일 생성 실패: {e}"))?;
-        f.write_all(&bytes).map_err(|e| format!("임시 상태 파일 쓰기 실패: {e}"))?;
-        f.sync_all().map_err(|e| format!("임시 상태 파일 동기화 실패: {e}"))?;
-    }
-
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        #[cfg(windows)]
-        {
-            let _ = fs::remove_file(path);
-            if fs::rename(&tmp_path, path).is_ok() {
-                return Ok(());
-            }
-        }
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("상태 파일 교체 실패: {e}"));
-    }
-    Ok(())
+    ink_store::write_bytes_atomic(path, &bytes).map_err(|e| format!("상태 파일 교체 실패: {e}"))
 }
 
 #[cfg(test)]

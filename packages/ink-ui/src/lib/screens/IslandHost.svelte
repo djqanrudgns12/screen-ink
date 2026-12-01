@@ -331,7 +331,7 @@
             } else if (act) {
               await client.run(act);
             }
-            if (queue.seq === seq && current.kind !== 'mode') {
+            if (queue.seq === seq && current?.kind !== 'mode') {
               queue = dismissIsland(queue);
             }
           },
@@ -405,7 +405,15 @@
       reportBounds(null);
       return;
     }
-    const measure = () => reportBounds(el.getBoundingClientRect());
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      reportBounds({
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      });
+    };
     measure();
     const dockRaf = requestAnimationFrame(measure);
     const observer = new ResizeObserver(measure);

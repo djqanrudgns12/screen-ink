@@ -39,5 +39,5 @@ This Code Signing Policy governs official Windows release artifacts built from t
 | **Approver** | Verifies tag, commit, and GitHub Actions run provenance before manually approving each SignPath signing request | **찰떡쌤** ([`djqanrudgns12`](https://github.com/djqanrudgns12)) |
 
 - **Build & Signing Governance**: Only tagged releases (`v*`) built from verified commits on GitHub-hosted runners are submitted to SignPath (`artifact-configuration-slug`: `msix` and `nsis`). Every signing request requires explicit manual approval in SignPath by the designated Approver, protected with multi-factor authentication (2FA).
-- **Privacy Policy**: ShookShok collects no personal data, telemetry, or analytics. See [https://ink.ssamuniverse.com/privacy/](https://ink.ssamuniverse.com/privacy/).
+- **Privacy Policy**: ShookShok collects no personal data; optional opt-out anonymous feature counters (daily ephemeral ID, IP-stripped via first-party proxy) are documented in [https://ink.ssamuniverse.com/privacy/](https://ink.ssamuniverse.com/privacy/).
 - **Code Signing Credit (pending future reapplication approval)**: Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

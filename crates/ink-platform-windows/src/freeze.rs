@@ -228,6 +228,25 @@ impl Freeze {
     }
 }
 
+impl Drop for Freeze {
+    fn drop(&mut self) {
+        if self.windows.is_empty() {
+            return;
+        }
+        let hwnds: Vec<isize> = self.windows.drain().map(|(_, h)| h).collect();
+        {
+            let mut f = frames().lock().unwrap_or_else(|e| e.into_inner());
+            for &h in &hwnds {
+                f.remove(&h);
+            }
+        }
+        for h in hwnds {
+            // SAFETY: 락 해제 후 이 인스턴스가 만든 정지 화면 창만 파괴한다(동기 WM_PAINT 재진입 교착 방지).
+            unsafe { DestroyWindow(h as HWND) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

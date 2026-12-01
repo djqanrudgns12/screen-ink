@@ -46,7 +46,6 @@ cargo test -p ink-platform-windows --test rb15_16 real:: -- --ignored --test-thr
    출력의 `인식 Unaware · 창 DPI 96 · 모니터 DPI 144 · 비 1.500` 줄을 보고서에 옮긴다.
 3. 같은 것을 `--dpi system`(rb04)으로 한 번 더 — System-aware 창은 시스템 DPI ≠ 모니터 DPI인 모니터에서만 가상화된다.
 4. 앱에서 눈으로: `capture.evidence: true`(설정 파일)로 `npm run app:dev` → F1 → RB-20 위에서 회색 칸과 근거 테두리(MSAA만 잡은 요소는 청록 `M`)가 겹치는지.
-5. 스파이크 도구(`spikes\dpi`·`spikes\msaa`)도 같은 창으로 다시 돌려 숫자를 맞춰 본다.
 
 ## 3. `3f-frozen` RB-20 멈춘 앱 (모드마다 2분, 합 8분)
 

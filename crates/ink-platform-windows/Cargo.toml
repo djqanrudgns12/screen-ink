@@ -11,6 +11,7 @@ publish = false
 default = []
 store-build = []
 exe-updater = [
+  "dep:serde",
   "dep:reqwest",
   "dep:minisign-verify",
   "dep:sha2",
@@ -29,8 +30,7 @@ serde_json.workspace = true
 log.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-serde.workspace = true
-quick-xml = { version = "0.42", features = ["serialize"] }
+serde = { workspace = true, optional = true }
 tempfile = { version = "3", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "system-proxy"], optional = true }
 minisign-verify = { version = "0.2", optional = true }
@@ -41,8 +41,6 @@ windows = { version = "0.62", features = [
   "Win32_System_Com",
   # 단계 6: F2 창 캡처(WGC)·F3 녹화(Media Foundation) — spikes-windows §1·§2
   "Foundation",
-  "ApplicationModel",
-  "Management_Deployment",
   "Devices_Enumeration",
   "Graphics",
   "Graphics_Capture",

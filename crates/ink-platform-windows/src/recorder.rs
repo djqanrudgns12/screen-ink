@@ -37,7 +37,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
 
 /// 우리 텍스처 링 크기(spikes §2 함정 4).
@@ -139,6 +139,25 @@ impl WinRecorder {
     }
 }
 
+struct RoGuard(bool);
+
+impl RoGuard {
+    fn enter() -> Self {
+        // S_OK/S_FALSE(Ok(()))일 때만 해제하고 RPC_E_CHANGED_MODE 등은 건드리지 않는다.
+        // SAFETY: 이 스레드의 WinRT 아파트를 연다.
+        Self(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+impl Drop for RoGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: `enter`에서 직접 연 WinRT 아파트만 닫는다.
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
 impl Recorder for WinRecorder {
     fn mic_supported(&self) -> bool {
         true
@@ -169,10 +188,7 @@ impl Recorder for WinRecorder {
         let dir = self.temp_dir.clone();
         let _ = std::thread::Builder::new().name("shookshok-rec-warm".into()).spawn(move || {
             let t = Instant::now();
-            // SAFETY: 이 스레드를 MTA로.
-            unsafe {
-                let _ = RoInitialize(RO_INIT_MULTITHREADED);
-            }
+            let _ro = RoGuard::enter();
             let warm = || -> Result<(), String> {
                 ensure_mf()?;
                 let gpu = gpu::shared()?;
@@ -286,10 +302,7 @@ impl Drop for WinRecorder {
 // ───────────── 녹화 스레드 ─────────────
 
 fn run(opts: RecStartOpts, stop: Arc<AtomicBool>, shared: Arc<Shared>, ready: Sender<Result<(), String>>) -> Result<RecStats, String> {
-    // SAFETY: 이 스레드를 MTA로 — WGC·MF 객체는 이 스레드에서만 만든다.
-    unsafe {
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
-    }
+    let _ro = RoGuard::enter();
     let began = Instant::now();
     let src = match Source::open(&opts) {
         Ok(s) => s,

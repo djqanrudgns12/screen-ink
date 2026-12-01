@@ -32,7 +32,7 @@
 
 ### 설치 · 업데이트 채널 안내
 
-- **Windows (Microsoft Store · 1순위)**: Microsoft Store에서 자동 업데이트됩니다(앱 내 외부 통신 없음).
+- **Windows (Microsoft Store · 1순위)**: Microsoft Store에서 자동 업데이트됩니다(앱 내 외부 업데이터 통신 0건 · 선택적 익명 통계만 프록시 전송).
 - **Windows (직접 설치본 / 포터블)**: `Shookshok_1.8.0_x64-setup.exe` 또는 `Shookshok_1.8.0_x64-portable.zip` (인앱 자동 업데이트 및 `minisign` 서명·SHA-256 무결성 검증 지원).
 - **macOS (Apple Silicon)**: `Shookshok_1.8.0_aarch64.dmg` 또는 `Shookshok_1.8.0_aarch64.app.zip` (기존 `Shookshok Self Sign` 사용자는 앱 내 업데이트 시 동일 DR 검증으로 화면 기록·손쉬운 사용 권한이 그대로 유지됩니다).
 
@@ -46,7 +46,7 @@
 - **Smart Capture v3 (96.9% Top-1), Shift+Click Union & Ctrl+Z Undo**: Combines dual weak-edge CSR, recursive top-down `XY-Cut` splitting, `border_ring_snap`, and multi-occluder scanline cropping—reaching 96.9% Top-1 / 97.6% Top-3 / 0.57px error (p95 2.3ms) and strong blind holdouts—plus privacy-safe SelfDOM 8-zone snapping (zero UIA overhead), `Shift+Click` multi-region union, `Ctrl+Z`/`Cmd+Z` rect undo, cross-source `LevelIntent v2`, hysteresis, and localized `capture.path.*` breadcrumbs.
 - **Shader v3 Crisp Zoom Across Both OS & 8-Direction Pin Resize / Formatting Bar**: Unifies Rust, D3D11 HLSL, Metal MSL, and WebGL2 under Shader v3 with the `Crisp text sharpening` toggle, zero-copy `bgra8` SharedBuffer, atomic zoom-to-draw handoff, and D3D11/WGC leak fixes; adds 8-direction lossless Lanczos3 pin resizing, corner vector font scaling, `200 lines / 16,000 chars` capacity, and the external non-activating `ink-pinbar` formatting popup.
 - **6-Step Setup Wizard 2.0 & Settings Window v6.1 Studio Craft**: Launches a true once-per-install `ink-wizard` with real photo guides, preset layouts, inline 8-key recording, and a 5-second live capture demo; upgrades all 11 settings tabs with squircle headers, 28 Lucide icons, 2-line alignment, storage stats, and improved filename templates.
-- **15-Minute Smart Updater v2, Opt-Out Anonymous Telemetry & Repo Polish**: Accelerates update checks to every 15 minutes while respecting active presentations/recordings, and pairs privacy-preserving daily rotating telemetry (`daily_ephemeral` + IP-stripping proxy, opt-out with transparent payload preview; excluded from Microsoft Store builds) with cleaner public docs.
+- **15-Minute Smart Updater v2, Opt-Out Anonymous Telemetry & Repo Polish**: Accelerates update checks to every 15 minutes while respecting active presentations/recordings, and pairs privacy-preserving daily rotating telemetry (`daily_ephemeral` + IP-stripping proxy, opt-out with transparent payload preview) with cleaner public docs.
 
 ### Download & Update Channels
 

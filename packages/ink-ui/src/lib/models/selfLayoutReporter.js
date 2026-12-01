@@ -216,6 +216,8 @@ export function attachSelfLayoutReporter(rootEl, client, label) {
 
   let disposed = false;
   let rafId = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let debounceTimer = null;
   let rev = 0;
   let prevSig = '';
 
@@ -242,17 +244,30 @@ export function attachSelfLayoutReporter(rootEl, client, label) {
     }
   };
 
-  const schedule = () => {
-    if (disposed || rafId !== null) return;
-    if (typeof requestAnimationFrame === 'function') {
-      rafId = requestAnimationFrame(flush);
-    } else {
-      flush();
+  const schedule = (immediate = false) => {
+    if (disposed) return;
+    if (immediate) {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      if (rafId !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(flush);
+      } else {
+        flush();
+      }
+      return;
     }
+    if (debounceTimer !== null) return;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      schedule(true);
+    }, 150);
   };
 
   // 초기 마운트 직후 1회 보고
-  schedule();
+  schedule(true);
 
   const ro =
     typeof ResizeObserver === 'function'
@@ -280,6 +295,10 @@ export function attachSelfLayoutReporter(rootEl, client, label) {
 
   return () => {
     disposed = true;
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
     if (rafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(rafId);
       rafId = null;

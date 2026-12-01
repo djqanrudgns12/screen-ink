@@ -121,9 +121,13 @@ pub fn decode_image_bytes(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, bool), Ima
         return Err(ImageDecodeError::Invalid("empty bytes".into()));
     }
     let cf_data = objc2_core_foundation::CFData::from_bytes(bytes);
+    decode_cf_data((&*cf_data as *const objc2_core_foundation::CFData).cast())
+}
+
+fn decode_cf_data(cf_data_ref: *const c_void) -> Result<(u32, u32, Vec<u8>, bool), ImageDecodeError> {
     // SAFETY: ImageIO Create/Copy 규칙 객체를 CfOwn / CFRetained로 즉시 소유 관리한다.
     let img: CFRetained<CGImage> = unsafe {
-        let src = CfOwn::from_raw(CGImageSourceCreateWithData((&*cf_data as *const objc2_core_foundation::CFData).cast(), std::ptr::null()))
+        let src = CfOwn::from_raw(CGImageSourceCreateWithData(cf_data_ref, std::ptr::null()))
             .ok_or_else(|| ImageDecodeError::Invalid("CGImageSourceCreateWithData failed".into()))?;
         if CGImageSourceGetCount(src.as_ptr()) == 0 {
             return Err(ImageDecodeError::Invalid("no image frame".into()));
@@ -367,8 +371,12 @@ fn read_pasteboard_once(pb: &NSPasteboard, cache: &Mutex<ClipboardCache>) -> (is
             if data.len() > max_raw {
                 return (cc, ClipboardPinRead::TooLarge);
             }
-            let bytes = data.to_vec();
-            return match decode_image_bytes(&bytes) {
+            if data.is_empty() {
+                return (cc, ClipboardPinRead::Error("empty bytes".into()));
+            }
+            // NSData와 CFDataRef는 무료 다리(toll-free bridged)이므로 복사 없이 바로 디코딩한다.
+            let cf_ref = (&*data as *const NSData).cast::<c_void>();
+            return match decode_cf_data(cf_ref) {
                 Ok((w, h, bgra, has_alpha)) => {
                     let arc = Arc::new(bgra);
                     let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -466,7 +474,10 @@ fn write_prepared_image(pb: &NSPasteboard, png: Option<&[u8]>, tiff: Option<&[u8
 }
 
 fn write_image(pb: &NSPasteboard, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<(), String> {
-    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+    let Some(need) = (w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4)) else {
+        return Err("image too large".into());
+    };
+    if w == 0 || h == 0 || bgra.len() < need {
         return Err("empty image".into());
     }
     let tiff = tiff_from_bgra(w, h, bgra);

@@ -36,7 +36,7 @@
   let { client, pinId = 0 } = $props();
 
   /** @type {import('@screen-ink/client').PinView | null} */
-  let info = $state(null);
+  let info = $state.raw(null);
   let platform = $state('windows');
   let opacity = $state(100);
   let tip = $state('');
@@ -65,7 +65,13 @@
 
   // 텍스트 핀 서식 & 외부 툴바 연동 상태
   let cardStyle = $state(/** @type {Record<string, any>} */ ({ ...DEFAULT_CARD_STYLE }));
-  let runs = $state(/** @type {Array<Record<string, any>>} */ ([]));
+  let runs = $state.raw(/** @type {Array<Record<string, any>>} */ ([]));
+  let resizeStepSeq = 0;
+
+  /** @param {Array<Record<string, any>>} list */
+  function cloneRuns(list) {
+    return structuredClone($state.snapshot(list));
+  }
   const styleHistory = createStyleHistory({ cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] }, 50);
   let historyTick = $state(0);
   let selectionRange = $state(/** @type {{ start: number, end: number } | null} */ (null));
@@ -232,7 +238,7 @@
   function commitRichStyle(nextCard, nextRuns) {
     cardStyle = nextCard;
     runs = nextRuns;
-    styleHistory.push({ cardStyle: { ...nextCard }, runs: structuredClone(nextRuns) });
+    styleHistory.push({ cardStyle: { ...nextCard }, runs: cloneRuns(nextRuns) });
     historyTick += 1;
     if (selectionRange && !focusBorrowed) {
       void tick().then(() => restoreDomSelection(selectionRange));
@@ -442,10 +448,10 @@
     });
 
     client.getState().then((s) => {
-      if (!alive) return;
+      if (!alive || !s) return;
       platform = s.platform ?? 'windows';
       syncLang(s);
-    });
+    }).catch(() => {});
 
     client.pinInfo(pinId).then((v) => {
       if (!alive) return;
@@ -473,7 +479,7 @@
         displayUrl = initial.url ?? '';
       }
       textReady = initial.kind !== 'text' || !initial.awaitFit;
-    });
+    }).catch(() => {});
 
     return () => {
       alive = false;
@@ -601,7 +607,7 @@
     resizeSnapped100 = false;
     cornerStartFontPx = Number(cardStyle.fontSize) || 13;
     cornerStartW = Math.max(1, logicalW);
-    cornerStartRuns = structuredClone(runs);
+    cornerStartRuns = cloneRuns(runs);
     const ok = await client.pinResizeStart?.(pinId, dir, chromeInsets)?.catch(() => false);
     if (ok) {
       await stepPinResize(shiftFree);
@@ -610,8 +616,9 @@
 
   async function stepPinResize(shiftFree) {
     if (!resizing || !info) return;
+    const seq = ++resizeStepSeq;
     const res = await client.pinResizeStep?.(pinId, shiftFree)?.catch(() => null);
-    if (!res || !resizing) return;
+    if (!res || !resizing || seq !== resizeStepSeq) return;
     info = { ...info, baseW: res.w, baseH: res.h, zoom: 100 };
     resizeSnapped100 = Boolean(res.snapped100);
     resizeAspectFree = Boolean(res.aspectFree);
@@ -657,7 +664,7 @@
       info = { ...info, baseW: ended.w, baseH: ended.h, zoom: ended.zoom ?? 100 };
     }
     if (wasTextCorner && prevFont !== cornerStartFontPx) {
-      styleHistory.push({ cardStyle: { ...cardStyle }, runs: structuredClone(runs) });
+      styleHistory.push({ cardStyle: { ...cardStyle }, runs: cloneRuns(runs) });
       historyTick += 1;
     }
   }
@@ -1185,7 +1192,8 @@
 {/if}
 
 <style>
-  :global(html), :global(body) {
+  :global(html[data-view='pin']),
+  :global(html[data-view='pin'] body) {
     background: transparent !important;
     margin: 0;
     padding: 0;

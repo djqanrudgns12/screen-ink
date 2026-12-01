@@ -6,6 +6,7 @@
   import MakerCredit from '../components/MakerCredit.svelte';
   import AppIcon from '../icons/AppIcon.svelte';
   import { extractUpdateEnvelope } from '../models/updatePopup.js';
+  import { createUpdateCheckController } from '../models/updateCheckController.js';
   import { t } from '../i18n/index.svelte.js';
 
   /**
@@ -21,96 +22,19 @@
   let checkingUpdate = $state(false);
   let checkNotice = $state('');
   let scrolled = $state(false);
-  let checkSeq = 0;
-  let pendingCheckRequestId = '';
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let checkSafetyTimer = null;
 
-  function clearCheckSafetyTimer() {
-    if (checkSafetyTimer) {
-      clearTimeout(checkSafetyTimer);
-      checkSafetyTimer = null;
-    }
-  }
+  const checkCtrl = createUpdateCheckController({
+    getClient: () => client,
+    prefix: 'about-check',
+    canCheck: () => appChannel !== 'msix-store',
+    onChange: (patch) => {
+      if (patch.checkingUpdate !== undefined) checkingUpdate = patch.checkingUpdate;
+      if (patch.checkNotice !== undefined) checkNotice = patch.checkNotice;
+    },
+  });
 
-  /** @param {import('@screen-ink/client').UpdateCheckFinished} result */
-  function applyCheckOutcome(result) {
-    clearCheckSafetyTimer();
-    checkingUpdate = false;
-    pendingCheckRequestId = '';
-    switch (result.outcome) {
-      case 'latest':
-        checkNotice = t('updateUi.checkResult.latest');
-        break;
-      case 'available':
-        checkNotice = '';
-        break;
-      case 'active':
-        checkNotice = t('updateUi.checkResult.active');
-        break;
-      case 'deferred':
-        checkNotice = t('updateUi.checkResult.deferred');
-        break;
-      case 'rateLimited':
-        checkNotice = t('updateUi.checkResult.rateLimited', {
-          s: Math.max(1, Number(result.retryAfterSecs ?? 60)),
-        });
-        break;
-      case 'storeManaged':
-        checkNotice = t('update.storeManaged');
-        break;
-      case 'failed':
-      case 'cancelled':
-      default:
-        checkNotice = t('updateUi.checkResult.failed');
-        break;
-    }
-  }
-
-  async function handleCheckUpdate() {
-    if (checkingUpdate || appChannel === 'msix-store') return;
-    clearCheckSafetyTimer();
-    const requestId = `about-check-${Date.now()}-${++checkSeq}`;
-    pendingCheckRequestId = requestId;
-    checkingUpdate = true;
-    checkNotice = '';
-
-    checkSafetyTimer = setTimeout(() => {
-      if (pendingCheckRequestId !== requestId) return;
-      if (typeof client?.getUpdateCheckResult === 'function') {
-        void client
-          .getUpdateCheckResult(requestId)
-          .then((found) => {
-            if (pendingCheckRequestId !== requestId) return;
-            if (found) {
-              applyCheckOutcome(found);
-            } else {
-              checkingUpdate = false;
-              checkNotice = t('updateUi.checkResult.timeout');
-            }
-          })
-          .catch(() => {
-            if (pendingCheckRequestId !== requestId) return;
-            checkingUpdate = false;
-            checkNotice = t('updateUi.checkResult.timeout');
-          });
-      } else {
-        checkingUpdate = false;
-        checkNotice = t('updateUi.checkResult.timeout');
-      }
-    }, 40_000);
-
-    try {
-      await client?.whenUpdateReady?.();
-      await client?.run?.('update.check', undefined, { requestId });
-    } catch {
-      if (pendingCheckRequestId === requestId) {
-        clearCheckSafetyTimer();
-        pendingCheckRequestId = '';
-        checkingUpdate = false;
-        checkNotice = t('updateUi.checkResult.failed');
-      }
-    }
+  function handleCheckUpdate() {
+    return checkCtrl.startCheck();
   }
 
   $effect(() => {
@@ -138,14 +62,14 @@
         telemetryEnabled = e.state.settings?.['telemetry.enabled'] ?? telemetryEnabled;
       } else if (e.type === 'update') {
         updateState = extractUpdateEnvelope(e.update).snapshot;
-      } else if (e.type === 'updateCheckFinished' && e.result && e.result.requestId === pendingCheckRequestId) {
-        applyCheckOutcome(e.result);
+      } else {
+        checkCtrl.handleCheckEvent(e);
       }
     });
     return () => {
       alive = false;
       unsub?.();
-      clearCheckSafetyTimer();
+      checkCtrl.dispose();
     };
   });
 

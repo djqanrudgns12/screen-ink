@@ -91,6 +91,8 @@
   /** @type {HTMLButtonElement | null} */
   let boardBtnEl = $state(null);
   let barW = $state(0);
+  /** @type {DOMRect | null} */
+  let cachedBarRect = null;
 
   /** @type {{ text: string, anchorEl: HTMLElement } | null} */
   let tip = $state(null);
@@ -181,7 +183,9 @@
 
   /** 현재 도구 막대 바깥 사각형(CSS px)을 돌려준다. */
   export function getBarRect() {
-    return rootEl ? rootEl.getBoundingClientRect() : null;
+    if (cachedBarRect) return cachedBarRect;
+    cachedBarRect = rootEl ? rootEl.getBoundingClientRect() : null;
+    return cachedBarRect;
   }
 
   /** 칠판 배경 단추에 포커스를 복귀한다(Esc 닫기 후 접근성). */
@@ -207,6 +211,17 @@
 
   $effect(() => {
     void barW;
+    if (!rootEl) {
+      cachedBarRect = null;
+    } else {
+      cachedBarRect = rootEl.getBoundingClientRect();
+    }
+    const onResize = () => {
+      cachedBarRect = rootEl ? rootEl.getBoundingClientRect() : null;
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', onResize, { passive: true });
+    }
     if (styleBtnEl && rootEl) {
       const r = styleBtnEl.getBoundingClientRect();
       onStyleAnchorChange(r.left + r.width / 2);
@@ -219,6 +234,9 @@
     } else {
       onBoardAnchorChange(null);
     }
+    return () => {
+      if (typeof window !== 'undefined') window.removeEventListener('resize', onResize);
+    };
   });
 </script>
 

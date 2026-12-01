@@ -8,7 +8,7 @@
 #[cfg(target_os = "macos")]
 use super::scheduler::OfferActionKind;
 use super::scheduler::{
-    cmp_versions, parse_retry_after, reduce, ApplyOutcome, CheckId, CheckOutcome, CheckTrigger, ClockAndDate, ClockSample, Effect, Event,
+    parse_retry_after, reduce, ApplyOutcome, CheckId, CheckOutcome, CheckTrigger, ClockAndDate, ClockSample, Effect, Event,
     FetchMode, GatePresentation, GateSnapshot, JobId, ManualFinishReason, Offer, OfferLifecycle, PlatformKind, PollState,
     SchedulerConfig, SchedulerCore, ShowTicket, Step, SuppressionPolicy, TransferOutcome,
 };
@@ -1789,9 +1789,4 @@ fn make_mac_snapshot(
         steps: UpdateSteps::for_status(status, pct),
         error,
     }
-}
-
-#[allow(dead_code)]
-fn _cmp_ver_ref() {
-    let _ = cmp_versions("1.0.0", "1.0.1");
 }

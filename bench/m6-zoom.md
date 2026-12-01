@@ -13,7 +13,7 @@
 
 ## 2. 준비
 
-1. 릴리스 빌드(`npm run app:build`)를 켠다. 기본 단축키(`Alt+2`) 그대로. 로그: `%LOCALAPPDATA%\kr.screenink.desktop\logs\screen-ink.log`.
+1. 릴리스 빌드(`npm run app:build`)를 켠다. 기본 단축키(`Alt+2`) 그대로. 로그: `%LOCALAPPDATA%\com.ssamuniverse.shookshok\logs\Shookshok.log`.
 2. [PresentMon](https://github.com/GameTechDev/PresentMon) 콘솔판(2.x 권장, 1.x면 `-LegacyFlags`). 관리자 권한 PowerShell이 필요할 수 있다.
 3. 영상: 1080p 30/60 fps 로컬 파일(인터넷 없이) 또는 유튜브 1080p, **커서 모니터 전체 화면**으로 재생.
 4. 4K: 1080p 환경에서 4K 측정이 필요할 때는 4K 모니터 PC 또는 그래픽 드라이버 가상 고해상도(NVIDIA DSR · AMD VSR)로 3840×2160을 구성해 측정한다. 어느 쪽이었는지 결과에 적는다.
@@ -61,7 +61,7 @@ fps는 세 군데에서 모은다.
 | 결과 | 결정 | 할 일 |
 |---|---|---|
 | 1080p ≥ 30 · 4K ≥ 30 | **Magnification API 확정** | 결과 파일만 남긴다 |
-| 1080p ≥ 30 · 4K < 30 | **1차는 1080p 기준 마감**, 2안을 2차로 | `bench/results/<날짜>-m6-zoom.md`에 결정 메모: 수치·기기·영상, "2안(WGC `CreateForMonitor` → D3D11/wgpu 셰이더 확대) 2차 이관" |
+| 1080p ≥ 30 · 4K < 30 | **1차는 1080p 기준 마감**, 2안을 2차로 | `output/bench/<날짜>-m6-zoom.md`에 결정 메모: 수치·기기·영상, "2안(WGC `CreateForMonitor` → D3D11/wgpu 셰이더 확대) 2차 이관" |
 | 1080p < 30 | **2안 시제품 바로 착수** | 원인 먼저 기록: 앱 로그 `max gap`(긴 끊김) · dwm 기준선 · CPU/GPU 사용률(작업 관리자) |
 | 측정 불가(Present 0 + 로그 없음) | 보류 | 눈 확인(슬로모션)으로 대신 판정, 로그 줄이 안 나온 이유를 따로 본다 |
 

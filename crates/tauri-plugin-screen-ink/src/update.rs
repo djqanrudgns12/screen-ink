@@ -122,19 +122,19 @@ mod inflight {
             self.failures_for(to, nsis_exe) >= 2
         }
 
-        #[allow(dead_code)]
+        #[cfg(all(windows, feature = "exe-updater"))]
         pub(super) fn blocks_current(&self, nsis_exe: &str) -> bool {
             self.blocks_offer(&self.to, nsis_exe)
         }
 
-        #[allow(dead_code)]
+        #[cfg_attr(not(any(windows, test)), allow(dead_code))]
         pub(super) fn to_version(&self) -> &str {
             &self.to
         }
 
         /// 필수 복구 필드(`from`, `to`, `target_exe`, `attempts`, `awaiting_restart`)를 우선 직렬화한 뒤
         /// 남는 바이트 예산에 맞춰 `notes`를 절단해 `max_len` 이하를 보장한다(`B-18`).
-        #[allow(dead_code)]
+        #[cfg_attr(not(any(windows, test)), allow(dead_code))]
         pub(super) fn to_compact_json_capped(&self, max_len: usize) -> Result<String, String> {
             let full = serde_json::to_string(self).map_err(|e| e.to_string())?;
             if full.len() <= max_len {
@@ -641,11 +641,6 @@ pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe
     {
         coordinator::start(app.clone(), probe);
     }
-}
-
-#[allow(dead_code)]
-pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
-    check_with_request(app, manual, None);
 }
 
 pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_id: Option<String>) {

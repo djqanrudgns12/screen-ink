@@ -14,12 +14,11 @@
  */
 
 import { chromium, webkit } from '@playwright/test';
-import { spawn } from 'node:child_process';
-import { createServer } from 'node:net';
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
+import { findFreePort, startViteServer, waitForHttp } from './lib/qa-vite.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -68,72 +67,6 @@ const MAC_ONLY_TERMS = [
   { name: 'Menu bar', source: '\\bMenu\\s+bar\\b', flags: 'i' },
   { name: 'System Settings', source: '\\bSystem\\s+Settings\\b', flags: 'i' },
 ];
-
-// ── 유틸리티 ──
-async function findFreePort() {
-  return new Promise((res, rej) => {
-    const srv = createServer();
-    srv.unref();
-    srv.on('error', rej);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 5185;
-      srv.close(() => res(port));
-    });
-  });
-}
-
-async function waitForHttp(url, timeoutMs = 25000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const r = await fetch(url);
-      if (r.ok) return;
-    } catch {
-      // 서버 기동 대기
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`Vite 미리보기 서버 응답 시간 초과: ${url}`);
-}
-
-function startViteServer(port) {
-  const viteBin = join(ROOT, 'node_modules', '.bin', 'vite');
-  const child = spawn(viteBin, ['--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-    cwd: UI_PKG_DIR,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, BROWSER: 'none' },
-  });
-  let logs = '';
-  child.stdout?.on('data', (d) => {
-    logs += d.toString();
-  });
-  child.stderr?.on('data', (d) => {
-    logs += d.toString();
-  });
-  return {
-    child,
-    getLogs: () => logs,
-    stop: async () => {
-      if (child.exitCode !== null || child.killed) return;
-      child.kill('SIGTERM');
-      await new Promise((r) => {
-        const t = setTimeout(() => {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // 무시
-          }
-          r();
-        }, 3000);
-        child.once('exit', () => {
-          clearTimeout(t);
-          r();
-        });
-      });
-    },
-  };
-}
 
 function stats(values) {
   if (!values.length) return { n: 0, min: 0, p50: 0, p95: 0, max: 0, avg: 0 };
@@ -1189,10 +1122,10 @@ async function measurePerfInBrowser(browserType, browserName, baseUrl) {
 
 // ── 메인 ──
 async function main() {
-  const port = await findFreePort();
+  const port = await findFreePort(5185);
   const baseUrl = `http://127.0.0.1:${port}`;
   console.log(`[미리보기 서버] Vite 기동 중: ${baseUrl}`);
-  const vite = startViteServer(port);
+  const vite = startViteServer({ port, rootDir: ROOT, cwd: UI_PKG_DIR });
 
   const summary = {
     date: DATE_STR,

@@ -63,13 +63,12 @@
     <div
       class="flip-pair"
       onwheel={(e) => handleSlotWheel('min', e)}
-      title={mode === 'countdown' ? undefined : undefined}
     >
       {#each [0, 1] as idx (idx)}
         {@const slot = slots[idx] ?? { curr: '0', prev: '0', next: '0', flipping: false, flipGen: 0 }}
         <div class="flap-card" data-slot={idx} data-flipping={slot.flipping ? 'true' : 'false'}>
-          <div class="flap-half top static"><span>{slot.flipping ? slot.next : slot.curr}</span></div>
-          <div class="flap-half bottom static"><span>{slot.flipping ? slot.prev : slot.curr}</span></div>
+          <div class="flap-half top"><span>{slot.flipping ? slot.next : slot.curr}</span></div>
+          <div class="flap-half bottom"><span>{slot.flipping ? slot.prev : slot.curr}</span></div>
 
           {#if slot.flipping}
             {#key slot.flipGen}
@@ -100,8 +99,8 @@
       {#each [2, 3] as idx (idx)}
         {@const slot = slots[idx] ?? { curr: '0', prev: '0', next: '0', flipping: false, flipGen: 0 }}
         <div class="flap-card" data-slot={idx} data-flipping={slot.flipping ? 'true' : 'false'}>
-          <div class="flap-half top static"><span>{slot.flipping ? slot.next : slot.curr}</span></div>
-          <div class="flap-half bottom static"><span>{slot.flipping ? slot.prev : slot.curr}</span></div>
+          <div class="flap-half top"><span>{slot.flipping ? slot.next : slot.curr}</span></div>
+          <div class="flap-half bottom"><span>{slot.flipping ? slot.prev : slot.curr}</span></div>
 
           {#if slot.flipping}
             {#key slot.flipGen}

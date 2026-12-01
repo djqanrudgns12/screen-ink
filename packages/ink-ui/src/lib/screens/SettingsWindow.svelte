@@ -90,7 +90,7 @@
   }
 
   let activeTab = $state('capture');
-  let state = $state(null);
+  let state = $state.raw(null);
   let isRecordingShortcut = $state(false);
   let isTestingFkey = $state(false);
   let isInHelpDetail = $state(false);

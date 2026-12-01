@@ -82,7 +82,7 @@ fn color_span(data: &PrepData, seed: [u8; 3], x: i32, y: i32, vertical: bool) ->
 
 /// 네 변을 따라 안쪽은 시드 색, 바로 바깥은 다른 색인지 확인한다. 모니터 끝은
 /// 물리 경계로 인정하되 잘린 전처리 영역 끝이나 단색 화면 전체는 후보가 될 수 없다.
-pub(crate) fn solid_box(data: &PrepData, x: i32, y: i32) -> Option<(PhysRect, f32)> {
+pub(crate) fn solid_box(data: &PrepData, x: i32, y: i32, local_occ: &[PhysRect]) -> Option<(PhysRect, f32)> {
     let (width, height) = (data.rw as i32, data.rh as i32);
     let seed = px_bgr(&data.bgra, width as usize, x as usize, y as usize);
     let (mut left, mut right) = color_span(data, seed, x, y, false);
@@ -129,7 +129,7 @@ pub(crate) fn solid_box(data: &PrepData, x: i32, y: i32) -> Option<(PhysRect, f3
         }
     }
     let snapped = if prep::vision_v3_enabled() {
-        border_ring_snap(data, rect, &[])
+        border_ring_snap(data, rect, local_occ)
     } else {
         rect
     };
@@ -274,10 +274,16 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
             check_side(2, occ_t),
             check_side(3, occ_b),
         ];
-        let matched: Vec<i32> = sides.iter().filter_map(|s| *s).collect();
-        if matched.len() >= 3 {
-            let min_l = *matched.iter().min().unwrap();
-            let max_l = *matched.iter().max().unwrap();
+        let mut matched_buf = [0i32; 4];
+        let mut matched_len = 0usize;
+        for val in sides.into_iter().flatten() {
+            matched_buf[matched_len] = val;
+            matched_len += 1;
+        }
+        if matched_len >= 3 {
+            let slice = &matched_buf[..matched_len];
+            let min_l = slice.iter().copied().min().unwrap();
+            let max_l = slice.iter().copied().max().unwrap();
             if max_l - min_l <= 18 {
                 let nl = if sides[0].is_some() { r.x - width } else { r.x };
                 let nr = if sides[1].is_some() { r.right() + width } else { r.right() };
@@ -567,13 +573,6 @@ fn dominant_side_bg(samples: &[[u8; 3]], check_start: bool, check_end: bool) -> 
     None
 }
 
-/// 이미지 요소(`local_rect`, ROI 좌표) 안에서 여백·부드러운 그림자를 걷어내어 실제 그림 가장자리를 다시 잰다.
-/// 여백 없는 사진(예: 상단 하늘)이나 너무 작은 영역은 원래 사각형을 그대로 돌려준다.
-#[allow(dead_code)]
-pub(crate) fn refine_image_bounds(data: &PrepData, local_rect: PhysRect) -> PhysRect {
-    refine_image_bounds_with_occluders(data, local_rect, &[])
-}
-
 /// 앞 창(`occluders`, ROI 좌표)에 가려 잘린 변은 여백 찾기를 건너뛰고 나머지 변의 여백·그림자를 걷어낸다(R2-CAP-2·3).
 pub(crate) fn refine_image_bounds_with_occluders(
     data: &PrepData,
@@ -593,7 +592,7 @@ pub(crate) fn refine_image_bounds_with_occluders(
     // 접근성 그림 여백에 옆 도형이 걸쳐도 네 변이 확인된 단색 그림은
     // 자체 경계로 잰다. 하늘처럼 그림의 한쪽에만 닿는 영역은 제외한다.
     if occluders.is_empty() {
-        if let Some((r, _)) = solid_box(data, clipped.x + clipped.w / 2, clipped.y + clipped.h / 2) {
+        if let Some((r, _)) = solid_box(data, clipped.x + clipped.w / 2, clipped.y + clipped.h / 2, occluders) {
             if r.x > clipped.x && r.y > clipped.y && r.right() < clipped.right() && r.bottom() < clipped.bottom()
                 && r.area() as f64 >= clipped.area() as f64 * 0.6 {
                 return r;

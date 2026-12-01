@@ -47,8 +47,10 @@ export TELEMETRY_ENDPOINT="${TELEMETRY_ENDPOINT:-https://telemetry.ssamuniverse.
 
 npm run app:build -- --bundles app,dmg --features telemetry
 
+VERSION=$(sed -n 's/.*"version": *"\([0-9][0-9.]*\)".*/\1/p' apps/screen-ink/src-tauri/tauri.conf.json | head -1)
 APP=$(ls -d target/release/bundle/macos/*.app 2>/dev/null | head -1)
-DMG=$(ls target/release/bundle/dmg/*.dmg 2>/dev/null | head -1)
+DMG=$(ls -t target/release/bundle/dmg/*"_${VERSION}_"*.dmg 2>/dev/null | head -1 || true)
+[ -n "$DMG" ] || DMG=$(ls -t target/release/bundle/dmg/*.dmg 2>/dev/null | head -1 || true)
 [ -n "$APP" ] || { echo "빌드한 .app을 찾지 못했어요(target/release/bundle/macos)"; exit 1; }
 
 codesign --verify --deep --strict "$APP"

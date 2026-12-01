@@ -1,6 +1,5 @@
 // 단축키 PDF 파일명 생성 및 저장(Tauri savePdf 우선, 없으면 브라우저 Blob 내려받기)
 import { normalizeLang } from '../i18n/core.js';
-import { buildShortcutSheetPdf } from './renderPdf.js';
 import { localDateStamp } from './layoutModel.js';
 
 /**
@@ -31,6 +30,7 @@ export function suggestedShortcutPdfName(lang = 'ko', date) {
 export async function exportShortcutSheetPdf(client, options = {}) {
   const date = options.date || localDateStamp();
   const name = suggestedShortcutPdfName(options.lang, date);
+  const { buildShortcutSheetPdf } = await import('./renderPdf.js');
   const bytes = await buildShortcutSheetPdf({ ...options, date });
 
   if (typeof client?.savePdf === 'function') {

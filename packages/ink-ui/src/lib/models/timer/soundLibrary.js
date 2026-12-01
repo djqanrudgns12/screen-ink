@@ -44,6 +44,19 @@ export function getSoundEntry(role, id) {
 }
 
 /**
+ * 역할 없이 id만으로 음원 메타데이터를 찾는다(미리듣기 하위호환용).
+ * @param {string} id
+ * @returns {SoundEntry | null}
+ */
+export function findSoundEntryById(id) {
+  for (const map of [SOUND_INDEX.tick, SOUND_INDEX.warning, SOUND_INDEX.end]) {
+    const found = map.get(id);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
  * 역할에 속한 유효한 음원인지 검사한다.
  * @param {'tick'|'warning'|'end'} role
  * @param {string} id

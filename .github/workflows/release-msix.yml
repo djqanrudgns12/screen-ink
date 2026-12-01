@@ -146,9 +146,7 @@ jobs:
             EmitAppInstaller = $true
             Verify = $true
           }
-          if ($env:GITHUB_EVENT_NAME -eq 'push') {
-            $options.ReleaseTag = $env:GITHUB_REF_NAME
-          } elseif ($env:INPUT_TAG) {
+          if ($env:INPUT_TAG) {
             $options.ReleaseTag = $env:INPUT_TAG
           }
           if ($env:SIGNPATH_PUBLISHER) {

@@ -153,6 +153,7 @@ function Resolve-ReleaseExe {
   if ($env:CARGO_TARGET_DIR) {
     $dirs += (Join-Path $env:CARGO_TARGET_DIR 'release')
   }
+  $dirs += (Join-Path $RepoRoot 'target-store\release')
   $dirs += (Join-Path $RepoRoot 'target\release')
   $dirs += (Join-Path $TauriDir 'target\release')
 
@@ -269,21 +270,40 @@ if ($signtool) {
   Write-Host "[msix] signtool: (없음 — 무서명 포장은 정상 진행)"
 }
 
-# ── 3. Tauri release exe 빌드 또는 재사용 ──
+# ── 3. Tauri release exe 빌드 또는 재사용 (항상 store-build,telemetry + target-store 격리) ──
+$effectiveTargetDir = $null
 if (-not $SkipBuild) {
-  Write-Host "[msix] Tauri 릴리스 빌드 시작 (npm run tauri -w @screen-ink/app -- build --no-bundle)..."
+  Write-Host "[msix] Tauri Store 격리 릴리스 빌드 시작 (npm run tauri -w @screen-ink/app -- build --no-bundle --features store-build,telemetry)..."
+  $prevTargetDir = $env:CARGO_TARGET_DIR
+  $effectiveTargetDir = if ($prevTargetDir) { $prevTargetDir } else { Join-Path $RepoRoot 'target-store' }
+  $env:CARGO_TARGET_DIR = $effectiveTargetDir
   Push-Location $RepoRoot
   try {
-    & npm run tauri -w @screen-ink/app -- build --no-bundle
+    & npm run tauri -w @screen-ink/app -- build --no-bundle --features store-build,telemetry
     if ($LASTEXITCODE -ne 0) {
       throw "Tauri 빌드 실패 (종료 코드 $LASTEXITCODE)"
     }
   } finally {
+    if ($null -eq $prevTargetDir -or $prevTargetDir -eq '') {
+      Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+    } else {
+      $env:CARGO_TARGET_DIR = $prevTargetDir
+    }
     Pop-Location
   }
 }
 
-$resolvedExe = Resolve-ReleaseExe -ExplicitPath $ExePath -ExecutableNames $exeCandidates
+$resolvedExePathArg = $ExePath
+if (-not $resolvedExePathArg -and $effectiveTargetDir) {
+  foreach ($name in $exeCandidates) {
+    $candidate = Join-Path (Join-Path $effectiveTargetDir 'release') $name
+    if (Test-Path $candidate) {
+      $resolvedExePathArg = $candidate
+      break
+    }
+  }
+}
+$resolvedExe = Resolve-ReleaseExe -ExplicitPath $resolvedExePathArg -ExecutableNames $exeCandidates
 if (-not $resolvedExe) {
   $joined = $exeCandidates -join ', '
   throw "릴리스 실행 파일($joined)을 찾을 수 없습니다. -SkipBuild를 빼거나 -ExePath를 지정하세요."
@@ -472,6 +492,13 @@ try {
         if ($aiMain.Publisher -ne $resolvedPublisher) { throw ".appinstaller MainPackage.Publisher 불일치" }
         if ($aiMain.Version -ne $resolvedVersion) { throw ".appinstaller MainPackage.Version 불일치" }
         if (-not $aiMain.Uri.EndsWith("/$msixFileName")) { throw ".appinstaller MainPackage.Uri 산출물 이름 불일치" }
+      }
+
+      $verifyScript = Join-Path $RepoRoot 'scripts\release-verify.mjs'
+      Write-Host "[msix] Store PE 격리 검사 중..."
+      & node $verifyScript --check-store-pe $msixOutPath
+      if ($LASTEXITCODE -ne 0) {
+        throw "Store PE 격리 검증 실패 (종료 코드 $LASTEXITCODE)"
       }
 
       Write-Host "[msix] 검증 통과: Identity=$($ident.Name) v$($ident.Version) ($($ident.ProcessorArchitecture)), DisplayName=$($props.DisplayName), PublisherDisplayName=$($props.PublisherDisplayName), Executable=$($appNode.Executable), StartupTask=$($startup.TaskId)"

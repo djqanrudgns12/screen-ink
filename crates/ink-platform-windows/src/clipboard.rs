@@ -312,7 +312,7 @@ mod win32 {
         if !open(owner) {
             return (seq, WinClipboardRaw::Error("clipboard busy".into()));
         }
-        let _guard = ClipboardGuard;
+        let guard = ClipboardGuard;
 
         // 1. 비밀 / 클립보드 기록 제외 형식 차단
         let fmt_exclude = reg_format("ExcludeClipboardContentFromMonitorProcessing");
@@ -328,7 +328,7 @@ mod win32 {
             }
         }
 
-        // 2. CF_HDROP 파일 URL 2갈래
+        // 2. CF_HDROP 파일 URL 2갈래 (문자열 복사 직후 클립보드 락 해제 뒤 파일 I/O 수행)
         if unsafe { IsClipboardFormatAvailable(CF_HDROP) } != 0 {
             let h = unsafe { GetClipboardData(CF_HDROP) };
             if !h.is_null() {
@@ -343,6 +343,7 @@ mod win32 {
                 }
                 let mut buf = vec![0u16; len as usize + 1];
                 unsafe { DragQueryFileW(hdrop, 0, buf.as_mut_ptr(), len + 1) };
+                drop(guard);
                 let s = String::from_utf16_lossy(&buf[..len as usize]);
                 let path = std::path::PathBuf::from(&s);
                 if s.starts_with("\\\\") {

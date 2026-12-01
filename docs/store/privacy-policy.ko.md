@@ -60,7 +60,7 @@
 2. **익명 기능 사용 통계 (모든 배포 형태, 설정에서 언제든 끌 수 있음)**
    - **목적 및 전송 항목**: 기능별 사용 빈도(캡처·판서·칠판·실시간 확대·녹화·핀·교실 타이머·설정)를 파악해 성능과 UX를 개선하기 위해 이벤트 이름, 도구 종류, 버킷화된 개수/시간, 앱 버전, OS/아키텍처, 배포 채널(`win-store` / `win-nsis` / `win-portable` / `mac-app`)만 전송합니다.
    - **비식별·날짜별 일회성 식별자**: 한국 표준시(KST) 자정마다 바뀌는 무작위 일일 식별자만 사용하므로 날짜가 바뀌면 같은 PC나 사용자를 이어서 추적할 수 없습니다. 화면 캡처, 텍스트 내용, 창 제목, 파일 경로, IP 주소 등 개인정보는 수집하거나 전송하지 않습니다.
-   - **자체 프록시 및 IP 제거**: 데이터는 직접 운영 프록시(`https://telemetry.ssamuniverse.com/v1/batch`, Cloudflare Workers)를 거쳐 클라이언트 IP(`$ip: null`)와 GeoIP, 허용 목록 외 속성을 모두 제거한 뒤 익명 집계 저장소(PostHog, `person_profiles: identified_only`)에 기록됩니다.
+   - **자체 프록시 및 IP 제거**: 데이터는 직접 운영 프록시(`https://telemetry.ssamuniverse.com/v1/batch`, Cloudflare Workers)를 거쳐 클라이언트 IP(`$ip: '0.0.0.0'`), GeoIP 비활성화(`$geoip_disable: true`), 프로필 생성 차단(`$process_person_profile: false`), 허용 목록 외 속성을 모두 제거한 뒤 익명 집계 저장소(PostHog)에 기록됩니다.
    - **끄는 방법 및 투명성**: **설정 › 일반 › 익명 사용 통계**(`telemetry.enabled`)를 끄면 대기 중인 로컬 큐를 즉시 폐기하고 통계 관련 외부 통신을 즉시 0건으로 중단합니다. **`최근 보낸 항목 보기`**를 통해 최근 전송된 20건의 원문을 직접 확인할 수 있습니다.
 
 ---
@@ -103,4 +103,4 @@
 - 업데이트 스케줄 및 `update.auto` 꺼짐 시 통신 0 분기: `crates/tauri-plugin-screen-ink/src/update.rs`, `crates/tauri-plugin-screen-ink/src/update/windows.rs`
 - Windows·macOS 업데이터(`latest-win-exe.json`/`latest-mac.json`, 컴파일 타임 `MsixStore` 격리): `crates/ink-platform-windows/src/updater/`, `crates/ink-platform-macos/src/updater.rs`
 - 로컬·포터블·MSIX 저장 경로 정책: `crates/ink-store/src/lib.rs`, `crates/ink-domain/src/package.rs`
-- 네트워크 0(`R-NET-2`·W14 실측) 및 창 제목 0(`R-LOG-1` 카나리아 시험) 검증 기록: `docs/release/checklist-2.md`
+- 익명 통계 화이트리스트·IP/PII 차단 및 창 제목 비기록 검증: `infra/telemetry-worker/test/worker.test.mjs`, `crates/tauri-plugin-screen-ink/src/lib.rs`

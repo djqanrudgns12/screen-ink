@@ -47,18 +47,27 @@
     major: i % 5 === 0,
   }));
 
+  /** @type {{ cx: number, cy: number } | null} */
+  let dialCenter = null;
+
   function handlePointerDown(e) {
     if (mode !== 'countdown' || !dialEl || !onAdjustSeconds || e.button !== 0) return;
     dragging = true;
     accDeg = 0;
+    const rect = dialEl.getBoundingClientRect();
+    dialCenter = { cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2 };
     lastPt = { x: e.clientX, y: e.clientY };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   }
 
   function handlePointerMove(e) {
     if (!dragging || !dialEl || !onAdjustSeconds) return;
-    const rect = dialEl.getBoundingClientRect();
-    const center = { cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2 };
+    const center =
+      dialCenter ??
+      (() => {
+        const rect = dialEl.getBoundingClientRect();
+        return { cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2 };
+      })();
     const nextPt = { x: e.clientX, y: e.clientY };
     const deltaDeg = knobAngleDeltaDeg(lastPt, nextPt, center);
     lastPt = nextPt;
@@ -75,6 +84,7 @@
   function handlePointerUp(e) {
     if (!dragging) return;
     dragging = false;
+    dialCenter = null;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
   }
 

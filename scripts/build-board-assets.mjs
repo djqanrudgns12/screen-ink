@@ -1,6 +1,7 @@
 // 확정 10종 칠판 시안으로부터 WebP 에셋 팩(전략 A 타일 · 전략 B 9-Slice · 전략 C 4버킷 · 썸네일)을 생성한다.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,7 +13,7 @@ if (!SRC_DIR || !fs.existsSync(SRC_DIR)) {
   console.error('원본 칠판 시안 폴더가 필요합니다: BOARD_SRC_DIR=<dir> 또는 --src=<dir>');
   process.exit(2);
 }
-const TMP_DIR = path.join(ROOT, '.tmp-board-assets');
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-board-assets-'));
 
 const BOARDS = [
   { id: 'white-dot', file: 'wb-2-microdot.jpg', strategy: 'A' },
@@ -28,7 +29,6 @@ const BOARDS = [
 ];
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
-fs.mkdirSync(TMP_DIR, { recursive: true });
 
 // Swift CoreGraphics 헬퍼: 전략 A/B 무패턴 Seamless 512x512 타일 + 전략 B 9-Slice 아틀라스 + 전략 C 고주파 그레인 생성
 const swiftCode = `
@@ -236,6 +236,7 @@ if mode == "tile" {
 }
 `;
 
+try {
 const swiftScript = path.join(TMP_DIR, 'gen.swift');
 fs.writeFileSync(swiftScript, swiftCode);
 const swiftBin = path.join(TMP_DIR, 'gen-bin');
@@ -316,6 +317,7 @@ const grainPng = path.join(TMP_DIR, 'slate-grain.png');
 const grainWebp = path.join(OUT_DIR, 'slate-grain.webp');
 execFileSync(swiftBin, ['grain', grainPng]);
 execFileSync('cwebp', ['-quiet', '-q', '90', grainPng, '-o', grainWebp]);
-
-fs.rmSync(TMP_DIR, { recursive: true, force: true });
+} finally {
+  fs.rmSync(TMP_DIR, { recursive: true, force: true });
+}
 console.log('Generated board assets in:', path.relative(ROOT, OUT_DIR));

@@ -73,6 +73,16 @@ pub fn prepare_shared(bgra: std::sync::Arc<Vec<u8>>, w: u32, h: u32) -> Prepared
     Prepared { data: prep::build_shared(bgra, w, h) }
 }
 
+/// 취소 플래그를 확인하며 전체 화면 픽셀을 전처리한다(모드 이탈/재시작 시 조기 중단).
+pub fn prepare_shared_cancelable(
+    bgra: std::sync::Arc<Vec<u8>>,
+    w: u32,
+    h: u32,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Prepared {
+    Prepared { data: prep::build_shared_cancelable(bgra, w, h, cancel) }
+}
+
 /// 커서 `(cx, cy)` 주변 `±half` 영역만 먼저 전처리한다(08 §4.7).
 /// 반환된 `Prepared`의 모든 메서드 입출력 좌표는 원본 이미지 기준 물리 px다.
 pub fn prepare_roi(bgra: &[u8], w: u32, h: u32, cx: u32, cy: u32, half: u32) -> Prepared {
@@ -83,6 +93,25 @@ pub fn prepare_roi(bgra: &[u8], w: u32, h: u32, cx: u32, cy: u32, half: u32) -> 
     let rw = x1.saturating_sub(x0);
     let rh = y1.saturating_sub(y0);
     Prepared { data: prep::build_roi(bgra, w, h, x0, y0, rw, rh) }
+}
+
+/// 취소 플래그를 확인하며 커서 주변 ROI를 전처리한다.
+pub fn prepare_roi_cancelable(
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    cx: u32,
+    cy: u32,
+    half: u32,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Prepared {
+    let x0 = cx.saturating_sub(half).min(w);
+    let y0 = cy.saturating_sub(half).min(h);
+    let x1 = cx.saturating_add(half).min(w);
+    let y1 = cy.saturating_add(half).min(h);
+    let rw = x1.saturating_sub(x0);
+    let rh = y1.saturating_sub(y0);
+    Prepared { data: prep::build_roi_cancelable(bgra, (w, h), (x0, y0), (rw, rh), cancel) }
 }
 
 impl Prepared {
@@ -140,7 +169,7 @@ impl Prepared {
             }
         }
 
-        let flat = flat::solid_box(&self.data, lx, ly).or_else(|| {
+        let flat = flat::solid_box(&self.data, lx, ly, &local_occ).or_else(|| {
             flat::find_flat_region(&self.data, lx, ly).map(|r| {
                 let snapped = if prep::vision_v3_enabled() {
                     flat::border_ring_snap(&self.data, r, &local_occ)

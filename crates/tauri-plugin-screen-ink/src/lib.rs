@@ -1064,8 +1064,8 @@ fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_op
         return;
     }
     let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(ISLAND_FALLBACK);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ISLAND_FALLBACK).await;
         hide_island_at(&app, gen);
     });
 }
@@ -1198,10 +1198,10 @@ fn show_capture_toast<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, 
         return;
     };
     let app = app.clone();
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let mut active_ms = 0u64;
         while active_ms < fallback_ms {
-            std::thread::sleep(Duration::from_millis(250));
+            tokio::time::sleep(Duration::from_millis(250)).await;
             let Some(st) = app.try_state::<CaptureToastState>() else { return };
             if st.gen.load(Ordering::SeqCst) != gen {
                 return;
@@ -1221,10 +1221,6 @@ fn hide_capture_toast_at<R: Runtime>(app: &AppHandle<R>, generation: u64, clear_
             if st.gen.load(Ordering::SeqCst) == generation {
                 if let Some(window) = h.get_webview_window(CAPTURE_TOAST) {
                     let _ = window.set_focusable(false);
-                    #[cfg(target_os = "macos")]
-                    if let Ok(ns) = window.ns_window() {
-                        ink_platform_macos::window::set_panel_key_capable(ns, false);
-                    }
                     hide_island(&window);
                 }
                 if let Some(cid) = clear_id {
@@ -2288,8 +2284,8 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
 
             // 초기 위치·크기·최대화 적용 중 발생하는 OS 이벤트 유예 후 실제 창 상태를 한 번 확정 캡처한다.
             let settle_app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150));
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 let settle_main = settle_app.clone();
                 if settle_app
                     .run_on_main_thread(move || {
@@ -2343,11 +2339,6 @@ fn output_folder<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
     app.path().picture_dir().ok().map(|p| p.join(APP_DIR))
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-fn normalize_win_explorer_path(path: &std::path::Path) -> String {
-    path.to_string_lossy().replace('/', "\\")
-}
-
 /// 파일이면 그 파일을 고른 채로 폴더를 연다(맥 Finder `open -R`, Windows 셸 COM 선택). 폴더면 그 폴더.
 pub(crate) fn reveal_path(path: &std::path::Path) -> bool {
     if !path.is_file() {
@@ -2380,7 +2371,9 @@ fn open_file(path: &std::path::Path) {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(path).spawn();
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer").arg(normalize_win_explorer_path(path)).spawn();
+    let r = std::process::Command::new("explorer")
+        .arg(ink_platform_windows::shell::normalize_explorer_path(path))
+        .spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
     if let Err(e) = r {
@@ -2391,7 +2384,9 @@ fn open_file(path: &std::path::Path) {
 fn open_folder(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
     #[cfg(windows)]
-    let res = std::process::Command::new("explorer").arg(normalize_win_explorer_path(path)).spawn();
+    let res = std::process::Command::new("explorer")
+        .arg(ink_platform_windows::shell::normalize_explorer_path(path))
+        .spawn();
     #[cfg(target_os = "macos")]
     let res = std::process::Command::new("open").arg(path).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -2405,11 +2400,11 @@ fn open_folder(path: &std::path::Path) {
 const ACTION_TO_DRAW: &str = "capture.toDraw";
 
 /// [판서로]가 쥔 정지 프레임(모니터 한 장, 4K ≈ 33 MB)을 30초 뒤에 놓는다(B §5, M3 대기 메모리).
-/// 서비스 잠금을 쥔 채 불린다 — 여기서는 스레드만 띄우고, 놓기는 그 뒤 메인 스레드에서(새 결과면 서비스가 나이로 거른다).
+/// 서비스 잠금을 쥔 채 불린다 — 여기서는 비동기 태스크만 예약하고, 놓기는 그 뒤 메인 스레드에서(새 결과면 서비스가 나이로 거른다).
 fn release_capture_frame_later<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(ink_app::capture::CAPTURE_FRAME_TTL + Duration::from_millis(200));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ink_app::capture::CAPTURE_FRAME_TTL + Duration::from_millis(200)).await;
         let h = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(ink) = h.try_state::<Ink>() {
@@ -2424,8 +2419,8 @@ fn release_capture_frame_later<R: Runtime>(app: &AppHandle<R>) {
 /// 주석을 버린 뒤 띄운 5초 [되살리기] 대기가 끝나면 정지 프레임을 놓는다(R2-UNDO-1).
 fn release_discarded_capture_later<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(ink_app::capture::CAPTURE_UNDO_TTL + Duration::from_millis(100));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ink_app::capture::CAPTURE_UNDO_TTL + Duration::from_millis(100)).await;
         let h = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(ink) = h.try_state::<Ink>() {
@@ -2912,13 +2907,15 @@ fn capture_annotations(ink: State<'_, Ink>, session: u64, monitor_id: u32, items
 /// 캡처 주석(4.9): `screen-ink://capture-commit` 부탁에 대한 답 — 원본 바이트 본문
 /// `[머리 길이 u32 LE][머리 JSON][주석 층 RGBA]`(base64 없음, B §2.1). 합성·복사·저장·핀은 서비스가.
 #[tauri::command]
-fn capture_commit_annotated(ink: State<'_, Ink>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+async fn capture_commit_annotated<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err("annotation layer must be sent as raw bytes".into());
     };
-    let commit = ink_app::capture::AnnotatedCommit::decode(body)?;
-    ink.lock().capture_commit_annotated(commit);
-    Ok(())
+    let raw = body.clone();
+    let commit = tauri::async_runtime::spawn_blocking(move || ink_app::capture::AnnotatedCommit::decode(&raw))
+        .await
+        .map_err(|e| format!("annotation decode failed: {e}"))??;
+    on_main_thread(&app, move |h| h.state::<Ink>().lock().capture_commit_annotated(commit)).await
 }
 
 /// 글 상자가 초점을 받았다(R2-TXT-0 맥 한글 조합): 그 창의 웹뷰 입력 문맥을 지금 입력 문맥으로 바로잡는다
@@ -2966,7 +2963,9 @@ async fn system_fonts<R: Runtime>(app: AppHandle<R>) -> Vec<String> {
     #[cfg(windows)]
     {
         let _ = app;
-        let mut v = windows_font_families();
+        let mut v = tauri::async_runtime::spawn_blocking(windows_font_families)
+            .await
+            .unwrap_or_default();
         tidy_font_names(&mut v);
         v
     }
@@ -2992,8 +2991,17 @@ struct AudioInput {
 
 /// 이 컴퓨터 마이크 장치 목록(설정 › 녹화). 이름만 화면에 쓰고 로그·기록에 남기지 않는다.
 #[tauri::command]
-fn audio_inputs(ink: State<'_, Ink>) -> Vec<AudioInput> {
-    ink.lock().audio_inputs().into_iter().map(|(id, label)| AudioInput { id, label }).collect()
+async fn audio_inputs<R: Runtime>(app: AppHandle<R>) -> Vec<AudioInput> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Ink>()
+            .lock()
+            .audio_inputs()
+            .into_iter()
+            .map(|(id, label)| AudioInput { id, label })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// `HKLM\…\Fonts` 값 이름("Malgun Gothic Bold (TrueType)", "Segoe UI & Segoe UI Semilight (TrueType)")에서 집 이름만.
@@ -3173,14 +3181,29 @@ mod diag {
         entries
     }
 
+    const fn make_crc32_table() -> [u32; 256] {
+        let mut table = [0u32; 256];
+        let mut i = 0usize;
+        while i < 256 {
+            let mut c = i as u32;
+            let mut j = 0;
+            while j < 8 {
+                let mask = (c & 1).wrapping_neg();
+                c = (c >> 1) ^ (0xEDB8_8320 & mask);
+                j += 1;
+            }
+            table[i] = c;
+            i += 1;
+        }
+        table
+    }
+
+    const CRC32_TABLE: [u32; 256] = make_crc32_table();
+
     pub(crate) fn crc32(data: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;
         for &b in data {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            }
+            crc = (crc >> 8) ^ CRC32_TABLE[((crc ^ u32::from(b)) & 0xFF) as usize];
         }
         !crc
     }
@@ -3320,28 +3343,34 @@ async fn export_diagnostics<R: Runtime>(app: AppHandle<R>, include_shortcuts: Op
         let st = s.state();
         (st.version, st.channel, s.lang(), s.export_file(), s.monitor_layout())
     };
-    let logs = app.path().app_log_dir().ok().map(|d| diag::collect_log_texts(&d)).unwrap_or_default();
-    let date = today();
-    let bytes = diag::build_diag_zip(&diag::DiagInput {
-        version: &version,
-        channel,
-        lang,
-        layout: &layout,
-        exported_settings: &exported_settings,
-        include_shortcuts: include,
-        logs: &logs,
-        date: &date,
-    });
-    let dir = app
+    let log_dir = app.path().app_log_dir().ok();
+    let download_dir = app
         .path()
         .download_dir()
         .or_else(|_| app.path().document_dir())
         .or_else(|_| app.path().home_dir())
         .map_err(|e| e.to_string());
-    let saved = dir.and_then(|d| {
-        let wanted = diag::diag_zip_name(lang, &date);
-        write_unique_zip(&d, &wanted, &bytes).map_err(|e| e.to_string())
-    });
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        let logs = log_dir.map(|d| diag::collect_log_texts(&d)).unwrap_or_default();
+        let date = today();
+        let bytes = diag::build_diag_zip(&diag::DiagInput {
+            version: &version,
+            channel,
+            lang,
+            layout: &layout,
+            exported_settings: &exported_settings,
+            include_shortcuts: include,
+            logs: &logs,
+            date: &date,
+        });
+        download_dir.and_then(|d| {
+            let wanted = diag::diag_zip_name(lang, &date);
+            write_unique_zip(&d, &wanted, &bytes).map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| format!("diag worker panicked: {e}"))
+    .and_then(|r| r);
     match saved {
         Ok(path) => {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -3413,9 +3442,17 @@ async fn save_pdf<R: Runtime>(app: AppHandle<R>, bytes: Vec<u8>, name: String) -
         let _ = std::fs::create_dir_all(&dir);
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_save_file() else { return Ok(false) };
+    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(false);
+    };
     let path = picked.into_path().map_err(|e| e.to_string())?;
-    let ok = std::fs::write(&path, &bytes).is_ok();
+    let path_for_write = path.clone();
+    let ok = tauri::async_runtime::spawn_blocking(move || std::fs::write(&path_for_write, &bytes).is_ok())
+        .await
+        .unwrap_or(false);
     if ok {
         *LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
         telemetry::record_app(&app, ink_app::TelemetryEvent::activity("shortcut_pdf_exported", Some("system_ui")));
@@ -3601,90 +3638,100 @@ pub(crate) fn dispatch_pin_menu_action<R: Runtime>(app: &AppHandle<R>, id: u64, 
 #[tauri::command]
 async fn pin_action<R: Runtime>(
     window: tauri::WebviewWindow<R>,
-    ink: State<'_, Ink>,
     id: u64,
     action: String,
 ) -> Result<(), String> {
     if window.label() != pins::label(id) {
         return Err("pin window mismatch".into());
     }
-    match action.as_str() {
-        "close" => ink.lock().pin_close(id),
-        "closeAll" => {
-            ink.lock().pin_close_all();
-        }
-        "hideAll" => {
-            ink.lock().hide_all_pins();
-        }
-        "copy" => ink.lock().pin_copy(id)?,
-        "copyRgb" => ink.lock().pin_copy_rgb(id)?,
-        "save" => ink.lock().pin_save(id),
-        "drag" => {
-            pin_toolbar::on_pin_move_or_resize_start(window.app_handle(), id);
-            window.start_dragging().map_err(|e| {
-                log::warn!("pin {id} drag: {e}");
-                e.to_string()
-            })?
-        }
-        "menu" => {
-            pin_toolbar::on_pin_menu_opened(window.app_handle(), id);
-            // 동기 커맨드 안에서 모달 NSMenu 루프를 돌리면 AppManager::plugins 락을 쥔 채
-            // MainEventsCleared -> plugins.lock() 재진입으로 자기 데드락이 걸린다.
-            // async 커맨드에서 플러그인 락을 놓은 뒤 메인 스레드 태스크로 메뉴를 띄운다.
-            let app = window.app_handle().clone();
-            let h = app.clone();
-            app.run_on_main_thread(move || {
-                let Some(win) = h.get_webview_window(&pins::label(id)) else {
-                    return;
-                };
-                // macOS: NSApp 활성화·Space 점프 없이 키 패널만 앞으로 올려 우클릭 메뉴를 연다.
-                // Windows: focus_raw로 전경 전환 후 메뉴를 띄워 바깥 클릭 시 닫히게 한다.
-                #[cfg(target_os = "macos")]
-                if let Ok(ns) = win.ns_window() {
-                    ink_platform_macos::window::order_front(ns);
-                    ink_platform_macos::window::make_key(ns);
+    if action == "menu" {
+        // 동기 커맨드 안에서 모달 NSMenu 루프를 돌리면 AppManager::plugins 락을 쥔 채
+        // MainEventsCleared -> plugins.lock() 재진입으로 자기 데드락이 걸린다.
+        // async 커맨드에서 플러그인 락을 놓은 뒤 메인 스레드 태스크로 메뉴를 띄운다.
+        let app = window.app_handle().clone();
+        let h = app.clone();
+        app.run_on_main_thread(move || {
+            let Some(win) = h.get_webview_window(&pins::label(id)) else {
+                return;
+            };
+            pin_toolbar::on_pin_menu_opened(&h, id);
+            // macOS: NSApp 활성화·Space 점프 없이 키 패널만 앞으로 올려 우클릭 메뉴를 연다.
+            // Windows: focus_raw로 전경 전환 후 메뉴를 띄워 바깥 클릭 시 닫히게 한다.
+            #[cfg(target_os = "macos")]
+            if let Ok(ns) = win.ns_window() {
+                ink_platform_macos::window::order_front(ns);
+                ink_platform_macos::window::make_key(ns);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let store = h.state::<pins::PinStore>();
+                if let Err(e) = pins::popup_menu(&win, &store, id) {
+                    log::warn!("pin {id} menu: {e}");
                 }
-                #[cfg(target_os = "macos")]
-                {
-                    let store = h.state::<pins::PinStore>();
-                    if let Err(e) = pins::popup_menu(&win, &store, id) {
-                        log::warn!("pin {id} menu: {e}");
-                    }
-                }
-                #[cfg(windows)]
-                {
-                    let store = h.state::<pins::PinStore>();
-                    match pins::popup_menu_windows(&win, &store, id) {
-                        Ok((selected, host_still_foreground)) => {
-                            if let Some(action) = selected {
-                                crate::dispatch_pin_menu_action(&h, id, action.to_string());
-                            }
-                            if matches!(selected, Some("copy" | "copyRgb")) || (selected.is_none() && host_still_foreground) {
-                                if let Ok(hwnd) = win.hwnd() {
-                                    ink_platform_windows::events::focus_window(hwnd.0 as isize);
-                                }
+            }
+            #[cfg(windows)]
+            {
+                let store = h.state::<pins::PinStore>();
+                match pins::popup_menu_windows(&win, &store, id) {
+                    Ok((selected, host_still_foreground)) => {
+                        if let Some(action) = selected {
+                            crate::dispatch_pin_menu_action(&h, id, action.to_string());
+                        }
+                        if matches!(selected, Some("copy" | "copyRgb")) || (selected.is_none() && host_still_foreground) {
+                            if let Ok(hwnd) = win.hwnd() {
+                                ink_platform_windows::events::focus_window(hwnd.0 as isize);
                             }
                         }
-                        Err(e) => log::warn!("pin {id} menu: {e}"),
                     }
+                    Err(e) => log::warn!("pin {id} menu: {e}"),
                 }
-                #[cfg(all(not(windows), not(target_os = "macos")))]
-                {
-                    crate::overlay::focus_raw(&win);
-                    let store = h.state::<pins::PinStore>();
-                    if let Err(e) = pins::popup_menu(&win, &store, id) {
-                        log::warn!("pin {id} menu: {e}");
-                    }
+            }
+            #[cfg(all(not(windows), not(target_os = "macos")))]
+            {
+                crate::overlay::focus_raw(&win);
+                let store = h.state::<pins::PinStore>();
+                if let Err(e) = pins::popup_menu(&win, &store, id) {
+                    log::warn!("pin {id} menu: {e}");
                 }
-            })
-            .map_err(|e| {
-                log::warn!("pin {id} menu dispatch: {e}");
-                e.to_string()
-            })?;
-        }
-        other => return Err(format!("unknown pin action: {other}")),
+            }
+        })
+        .map_err(|e| {
+            log::warn!("pin {id} menu dispatch: {e}");
+            e.to_string()
+        })?;
+        return Ok(());
     }
-    Ok(())
+    if !matches!(action.as_str(), "close" | "closeAll" | "hideAll" | "copy" | "copyRgb" | "save" | "drag") {
+        return Err(format!("unknown pin action: {action}"));
+    }
+    crate::on_main_thread(window.app_handle(), move |h| -> Result<(), String> {
+        let ink = h.state::<Ink>();
+        match action.as_str() {
+            "close" => ink.lock().pin_close(id),
+            "closeAll" => {
+                ink.lock().pin_close_all();
+            }
+            "hideAll" => {
+                ink.lock().hide_all_pins();
+            }
+            "copy" => ink.lock().pin_copy(id)?,
+            "copyRgb" => ink.lock().pin_copy_rgb(id)?,
+            "save" => ink.lock().pin_save(id),
+            "drag" => {
+                let Some(win) = h.get_webview_window(&pins::label(id)) else {
+                    return Ok(());
+                };
+                pin_toolbar::on_pin_move_or_resize_start(h, id);
+                win.start_dragging().map_err(|e| {
+                    log::warn!("pin {id} drag: {e}");
+                    e.to_string()
+                })?;
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    })
+    .await?
 }
 
 /// 핀 휠 한 칸 확대·축소(커서 자리 `fx`·`fy` = 창 안 비율). 새 배율(%).
@@ -3900,11 +3947,19 @@ fn read_json_file(path: &std::path::Path, lang: Lang) -> Result<Value, String> {
 async fn preview_import<R: Runtime>(app: AppHandle<R>) -> Result<ImportPick, String> {
     use tauri_plugin_dialog::DialogExt;
     let lang = lang_of(&app);
-    let Some(picked) = app.dialog().file().add_filter(tr_for(lang, "plugin.settings.fileFilter"), &["json"]).blocking_pick_file() else {
+    let dialog = app.dialog().file().add_filter(tr_for(lang, "plugin.settings.fileFilter"), &["json"]);
+    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
+        .await
+        .map_err(|e| e.to_string())?
+    else {
         return Ok(ImportPick { cancelled: true, path: None, preview: None });
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
-    let preview = match read_json_file(&path, lang) {
+    let path_for_read = path.clone();
+    let read_res = tauri::async_runtime::spawn_blocking(move || read_json_file(&path_for_read, lang))
+        .await
+        .map_err(|e| e.to_string())?;
+    let preview = match read_res {
         Ok(file) => app.state::<Ink>().lock().preview_import(&file),
         Err(e) => ImportPreview { ok: false, error: Some(e), changes: vec![], warnings: vec![] },
     };
@@ -3953,12 +4008,22 @@ pub(crate) fn today() -> String {
 async fn export_settings<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     use tauri_plugin_dialog::DialogExt;
     let name = format!("{APP_DIR}-settings-{}.json", today());
-    let Some(picked) = app.dialog().file().add_filter(tr(app, "plugin.settings.fileFilter"), &["json"]).set_file_name(&name).blocking_save_file() else {
+    let dialog = app
+        .dialog()
+        .file()
+        .add_filter(tr(app, "plugin.settings.fileFilter"), &["json"])
+        .set_file_name(&name);
+    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|e| e.to_string())?
+    else {
         return Ok(());
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(&app.state::<Ink>().lock().export_file()).map_err(|e| e.to_string())?;
-    let ok = std::fs::write(&path, body).is_ok();
+    let ok = tauri::async_runtime::spawn_blocking(move || std::fs::write(&path, body).is_ok())
+        .await
+        .unwrap_or(false);
     let h = app.clone();
     app.run_on_main_thread(move || {
         let ink = h.state::<Ink>();
@@ -3976,7 +4041,13 @@ async fn export_settings<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 
 async fn pick_output_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     use tauri_plugin_dialog::DialogExt;
-    let Some(picked) = app.dialog().file().blocking_pick_folder() else { return Ok(()) };
+    let dialog = app.dialog().file();
+    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
     let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
     let h = app.clone();
     app.run_on_main_thread(move || {
@@ -3987,7 +4058,13 @@ async fn pick_output_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String
 
 async fn pick_quick_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     use tauri_plugin_dialog::DialogExt;
-    let Some(picked) = app.dialog().file().blocking_pick_folder() else { return Ok(()) };
+    let dialog = app.dialog().file();
+    let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
     let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
     let h = app.clone();
     app.run_on_main_thread(move || {
@@ -4061,7 +4138,10 @@ async fn save_last_as<R: Runtime>(
             if let Some(dir) = dir_path {
                 dialog = dialog.set_directory(dir);
             }
-            if let Some(picked) = dialog.blocking_save_file() {
+            if let Some(picked) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+                .await
+                .map_err(|e| e.to_string())?
+            {
                 match picked.into_path() {
                     Ok(p) => {
                         let path = p.to_string_lossy().into_owned();
@@ -4113,10 +4193,6 @@ fn set_capture_toast_focusable<R: Runtime>(app: AppHandle<R>, focusable: bool) -
     let h = app.clone();
     app.run_on_main_thread(move || {
         if let Some(w) = h.get_webview_window(CAPTURE_TOAST) {
-            #[cfg(target_os = "macos")]
-            if let Ok(ns) = w.ns_window() {
-                ink_platform_macos::window::set_panel_key_capable(ns, focusable);
-            }
             let _ = w.set_focusable(focusable);
             if focusable {
                 let _ = w.set_focus();
@@ -4369,7 +4445,7 @@ async fn run<R: Runtime>(
         }
         // 설정 › 일반 › 설정 위치 [열기](R2-FIX-1): 저장 폴더가 아니라 설정 파일이 있는 곳을 그 파일을 고른 채로
         "settings.reveal" => {
-            let path = app.state::<Ink>().lock().state().location.path;
+            let path = app.state::<Ink>().lock().store_path();
             reveal_path(std::path::Path::new(&path));
         }
         "folder.pick" => pick_output_folder(&app).await?,
@@ -4604,10 +4680,10 @@ async fn run<R: Runtime>(
             .map_err(|e| e.to_string())?;
             // 손쉬운 사용은 켜자마자 반영된다 → 1초마다 보고 켜지면 알린다(다시 시작 필요 없음)
             let h = app.clone();
-            std::thread::spawn(move || {
+            tauri::async_runtime::spawn(async move {
                 let until = Instant::now() + PERMISSION_WAIT;
                 while Instant::now() < until {
-                    std::thread::sleep(Duration::from_secs(1));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     if ink_platform_macos::permissions::accessibility() {
                         let app = h.clone();
                         let _ = h.run_on_main_thread(move || {
@@ -4871,7 +4947,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     // 잠금을 쥔 채 돌고, 창을 만들면 창 생성 훅이 같은 잠금을 잡아 교착된다. 다른 스레드에서
     // run_on_main_thread를 부르면 즉시 실행이 아니라 이벤트 루프 대기열로 들어간다.
     let handle = app.clone();
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let h = handle.clone();
         if let Err(e) = handle.run_on_main_thread(move || {
             if let Err(e) = finish_setup(&h, initial, wizard_trigger, autostart, started) {
@@ -4903,8 +4979,8 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigge
     build_static_windows(app)?;
     // 업데이트·재서명 뒤 화면 기록 권한이 풀렸는지(M10) — 섬 화면이 준비된 뒤에 알린다
     let h = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2));
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let app = h.clone();
         let _ = h.run_on_main_thread(move || app.state::<Ink>().lock().startup_permission_check());
     });
@@ -5079,7 +5155,7 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
     #[cfg(target_os = "macos")]
     if matches!(ev, SystemEvent::ThemeChange) {
         static LAST_THEME: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
-        let pref = h.state::<Ink>().lock().state().theme;
+        let pref = h.state::<Ink>().lock().settings().str("general.theme").to_string();
         let state = (chrome::resolve_dark(&pref), light_taskbar());
         let mut last = LAST_THEME.lock().unwrap_or_else(|e| e.into_inner());
         if *last == Some(state) {
@@ -5093,7 +5169,7 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
         let ink = h.state::<Ink>();
         let mut s = ink.lock();
         s.on_system_event(ev);
-        s.state().theme
+        s.settings().str("general.theme").to_string()
     };
     if is_display {
         reconcile_settings_window_on_display_change(h);
@@ -5983,19 +6059,20 @@ mod tests {
         assert_eq!(capture_toast_fallback_ms("5s", true), Some(5_500));
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_explorer_경로_구분자를_정규화한다() {
         use std::path::Path;
         assert_eq!(
-            normalize_win_explorer_path(Path::new("C:/Users/alice/exports/shot.png")),
+            ink_platform_windows::shell::normalize_explorer_path(Path::new("C:/Users/alice/exports/shot.png")),
             "C:\\Users\\alice\\exports\\shot.png"
         );
         assert_eq!(
-            normalize_win_explorer_path(Path::new(r"C:\Users\alice\exports\shot.png")),
+            ink_platform_windows::shell::normalize_explorer_path(Path::new(r"C:\Users\alice\exports\shot.png")),
             r"C:\Users\alice\exports\shot.png"
         );
         assert_eq!(
-            normalize_win_explorer_path(Path::new("//server/share/exports/shot.png")),
+            ink_platform_windows::shell::normalize_explorer_path(Path::new("//server/share/exports/shot.png")),
             r"\\server\share\exports\shot.png"
         );
     }

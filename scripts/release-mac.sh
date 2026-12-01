@@ -19,8 +19,10 @@ REPO="djqanrudgns12/screen-ink"
 
 sh scripts/mac-build-dmg.sh
 
-APP=$(ls -d target/release/bundle/macos/*.app | head -1)
-DMG=$(ls target/release/bundle/dmg/*.dmg | head -1)
+APP=$(ls -d target/release/bundle/macos/*.app 2>/dev/null | head -1)
+DMG=$(ls -t target/release/bundle/dmg/*"_${VERSION}_"*.dmg 2>/dev/null | head -1 || true)
+[ -n "$APP" ] || { echo "빌드한 .app을 찾지 못했어요"; exit 1; }
+[ -n "$DMG" ] || { echo "현재 판(${VERSION})의 .dmg를 찾지 못했어요(target/release/bundle/dmg)"; exit 1; }
 OUT=target/release/upload
 rm -rf "$OUT"; mkdir -p "$OUT"
 ZIP="$OUT/Shookshok_${VERSION}_aarch64.app.zip"
@@ -30,8 +32,28 @@ SIZE=$(/usr/bin/stat -f %z "$ZIP")
 RELEASE_DATE=$(/bin/date -u +%Y-%m-%d)
 cp "$DMG" "$OUT/"
 
-# 바뀐 점(인자 최대 5개) → JSON 배열 (v0.4.0 Vec<String> 하위 호환 + v1.0.0+ 5줄 팝업)
-NOTES=$(node -e 'console.log(JSON.stringify(process.argv.slice(1, 6)))' "$@")
+# 바뀐 점(인자 최대 5개; 미전달 시 notes-<v>.md §1에서 자동 추출) → JSON 배열 (v0.4.0 Vec<String> 하위 호환)
+NOTES_FILE="docs/release/notes-${VERSION}.md"
+if [ "$#" -gt 0 ]; then
+  NOTES=$(node -e 'console.log(JSON.stringify(process.argv.slice(1, 6)))' "$@")
+  NOTES_BODY=$(printf '%s\n' "$@")
+elif [ -f "$NOTES_FILE" ]; then
+  NOTES=$(node --input-type=module -e '
+    import fs from "node:fs";
+    import { extractNotesFromMarkdown } from "./scripts/sign-release-feeds.mjs";
+    const { notes } = extractNotesFromMarkdown(fs.readFileSync(process.argv[1], "utf8"));
+    console.log(JSON.stringify(notes.slice(0, 5)));
+  ' "$NOTES_FILE")
+  NOTES_BODY=$(node --input-type=module -e '
+    import fs from "node:fs";
+    import { extractNotesFromMarkdown } from "./scripts/sign-release-feeds.mjs";
+    const { notes } = extractNotesFromMarkdown(fs.readFileSync(process.argv[1], "utf8"));
+    console.log(notes.slice(0, 5).join("\n"));
+  ' "$NOTES_FILE")
+else
+  NOTES="[]"
+  NOTES_BODY=""
+fi
 cat > "$OUT/latest-mac.json" <<EOF
 {
   "version": "$VERSION",
@@ -51,7 +73,7 @@ if command -v gh >/dev/null 2>&1 && gh release view "$TAG" --repo "$REPO" --json
   gh release upload "$TAG" --repo "$REPO" --clobber "$OUT"/*
   echo "기존 초안 $TAG 에 맥 파일을 올렸어요 → release:verify --draft $TAG --require-mac 뒤 게시하세요."
 elif command -v gh >/dev/null 2>&1; then
-  gh release create "$TAG" --repo "$REPO" --draft --title "슉쇽 $VERSION" --notes "$(printf '%s\n' "$@")" "$OUT"/*
+  gh release create "$TAG" --repo "$REPO" --draft --title "슉쇽 $VERSION" --notes "$NOTES_BODY" "$OUT"/*
   echo "초안을 만들었어요 → GitHub에서 확인 뒤 [Publish release]를 누르면 앱들이 하루 안에 받아요."
 else
   echo "gh가 없어요 — $OUT 의 파일을 릴리스 $TAG 에 직접 올리고 게시하세요."

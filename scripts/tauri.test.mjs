@@ -11,6 +11,7 @@ import {
   normalizeConfigArgs,
   parseRunningAppProcesses,
   resolveBinName,
+  resolveStoreTargetDir,
   sanitizeNpmEnv,
 } from './tauri.mjs';
 
@@ -173,4 +174,17 @@ test('formatRunningAppMessage는 OS별 종료 명령과 안내를 포함한다',
   const macMsg = formatRunningAppMessage([{ name: 'Shookshok', pid: 2020 }], 'darwin');
   assert.match(macMsg, /Shookshok \(PID 2020\)/);
   assert.match(macMsg, /kill 2020/);
+});
+
+test('resolveStoreTargetDir은 store-build 포함 시 target-store를 반환하고 기존 CARGO_TARGET_DIR는 존중한다', () => {
+  const expected = path.join(REPO_ROOT, 'target-store');
+  assert.equal(resolveStoreTargetDir(['build', '--no-bundle', '--features', 'store-build'], {}), expected);
+  assert.equal(resolveStoreTargetDir(['build', '--features=store-build,telemetry'], {}), expected);
+  assert.equal(resolveStoreTargetDir(['build', '-f', 'telemetry,store-build'], { CARGO_TARGET_DIR: '' }), expected);
+  assert.equal(
+    resolveStoreTargetDir(['build', '--features', 'store-build,telemetry'], { CARGO_TARGET_DIR: 'D:\\custom-target' }),
+    null,
+  );
+  assert.equal(resolveStoreTargetDir(['build', '--features', 'exe-updater,telemetry'], {}), null);
+  assert.equal(resolveStoreTargetDir(['build', '--', '--features', 'store-build'], {}), null);
 });

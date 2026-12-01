@@ -125,22 +125,22 @@
   let singleSurface = $state(false);
   let sessionEpoch = $state(0);
   /** @type {import('@screen-ink/client').PhysRect | null} */
-  let sessionHighlight = $state(null);
+  let sessionHighlight = $state.raw(null);
   /** @type {import('@screen-ink/client').CaptureView | null} */
   let captureView = $state.raw(null);
   /** @type {import('@screen-ink/client').CaptureView | null} */
   let optimisticView = $state.raw(null);
   let effectiveView = $derived(optimisticView ?? captureView);
   /** @type {import('@screen-ink/client').OverlayMonitor | null} */
-  let monitor = $state(null);
+  let monitor = $state.raw(null);
   let frameUrl = $state('');
   let deferredLoad = $state(false);
   /** 이 세션의 모든 모니터(선택 툴바를 어느 모니터에 띄울지) */
   /** @type {import('@screen-ink/client').OverlayMonitor[]} */
-  let sessionMonitors = $state([]);
+  let sessionMonitors = $state.raw([]);
   /** 칸 id → 지금 키(툴팁) */
   /** @type {Record<string, string>} */
-  let combos = $state({});
+  let combos = $state.raw({});
   /** @type {'windows' | 'macos'} */
   let platform = $state('windows');
   let toolbarW = $state(0);
@@ -239,17 +239,17 @@
   let annotColor = $state('R');
   let annotWidth = $state(4);
   let annotBlock = $state(MOSAIC_BLOCK_DEFAULT);
-  let annotStyle = $state(createDefaultAnnotateStyle());
+  let annotStyle = $state.raw(createDefaultAnnotateStyle());
   let lastSyncedStyleRaw = '';
   let annotFont = $state(DEFAULT_FONT_FAMILY);
   let annotFontWeight = $state(DEFAULT_FONT_WEIGHT);
   /** @type {string[]} */
-  let annotRecentFonts = $state([]);
+  let annotRecentFonts = $state.raw([]);
   /** @type {{ family: string, weight: number } | null} */
-  let annotFontPreview = $state(null);
+  let annotFontPreview = $state.raw(null);
   let lastSyncedFontRaw = '';
   /** @type {string[]} */
-  let systemFonts = $state([]);
+  let systemFonts = $state.raw([]);
   let systemFontsLoaded = false;
   let fontFallbackNotice = $state('');
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -287,7 +287,7 @@
   /** @type {Record<string, any>} 판서 설정(색·굵기·떨림 보정 — 주석도 같은 값) */
   let drawSettings = {};
   /** @type {Array<{ id: string, combo: string }>} */
-  let shortcutRows = $state([]);
+  let shortcutRows = $state.raw([]);
   let drawKeymap = $derived(buildDrawKeymap(shortcutRows, platform));
   let captureKeymap = $derived(buildCaptureKeymap(shortcutRows, platform));
 
@@ -376,6 +376,7 @@
 
   function clearOverlay() {
     flushSyncMetrics();
+    flushAnnotStyleSave();
     // 모드가 끝남 — 주석은 버린다(Rust 쪽 세션도 끝났으니 알리지 않음)
     dropAnnot(false);
     cancelPendingWork();
@@ -455,7 +456,7 @@
   /**
    * 첫 그림이 끝난 뒤에만 오프스크린 캔버스를 한 번 만든다.
    * @param {number} session
-   * @param {HTMLImageElement | ImageBitmap | null} sourceImg
+   * @param {HTMLImageElement | ImageBitmap | { kind: 'raw-bgra', width: number, height: number, data: Uint8Array | null, toCanvasSource?: () => any } | null} sourceImg
    * @param {boolean} requirePixels  true면 픽셀을 읽을 수 있을 때만 확대경을 연다(nativeFrame 늦은 읽기)
    */
   function initOffscreenCanvas(session, sourceImg, requirePixels = false) {
@@ -470,12 +471,45 @@
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (ctx) {
         try {
-          ctx.drawImage(sourceImg, 0, 0);
-          offscreenCanvas = canvas;
-          offscreenCtx = ctx;
-          offscreenW = canvas.width;
-          offscreenH = canvas.height;
-          drawn = true;
+          if ('kind' in sourceImg && sourceImg.kind === 'raw-bgra') {
+            const srcData = sourceImg.data;
+            if (srcData instanceof Uint8Array) {
+              const n = width * height * 4;
+              const rgba = new Uint8ClampedArray(n);
+              for (let i = 0; i < n; i += 4) {
+                rgba[i] = srcData[i + 2];
+                rgba[i + 1] = srcData[i + 1];
+                rgba[i + 2] = srcData[i];
+                rgba[i + 3] = 255;
+              }
+              if (typeof ImageData === 'function') {
+                ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
+              } else {
+                const imgData = ctx.createImageData(width, height);
+                imgData.data.set(rgba);
+                ctx.putImageData(imgData, 0, 0);
+              }
+              drawn = true;
+            } else {
+              const fallbackCanvas = sourceImg.toCanvasSource?.();
+              if (fallbackCanvas) {
+                ctx.drawImage(fallbackCanvas, 0, 0);
+                drawn = true;
+              }
+            }
+          } else {
+            ctx.drawImage(/** @type {CanvasImageSource} */ (sourceImg), 0, 0);
+            drawn = true;
+          }
+          if (drawn) {
+            offscreenCanvas = canvas;
+            offscreenCtx = ctx;
+            offscreenW = canvas.width;
+            offscreenH = canvas.height;
+          } else {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
         } catch {
           releaseOffscreen();
         }
@@ -699,14 +733,35 @@
     return a;
   }
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let annotStyleSaveTimer = null;
+  let pendingAnnotStyleRaw = '';
+
+  function flushAnnotStyleSave() {
+    if (annotStyleSaveTimer !== null) {
+      clearTimeout(annotStyleSaveTimer);
+      annotStyleSaveTimer = null;
+    }
+    if (!pendingAnnotStyleRaw || typeof client?.updateSetting !== 'function') {
+      pendingAnnotStyleRaw = '';
+      return;
+    }
+    const raw = pendingAnnotStyleRaw;
+    pendingAnnotStyleRaw = '';
+    Promise.resolve(client.updateSetting('annotate.style', raw)).catch(() => {});
+  }
+
   /** @param {any} next */
   function persistAnnotStyle(next) {
     annotStyle = next;
     annotStyleChanged = true;
     const raw = serializeAnnotateStyle(next);
+    if (raw === lastSyncedStyleRaw && !pendingAnnotStyleRaw) return;
     lastSyncedStyleRaw = raw;
+    pendingAnnotStyleRaw = raw;
     if (typeof client?.updateSetting === 'function') {
-      Promise.resolve(client.updateSetting('annotate.style', raw)).catch(() => {});
+      if (annotStyleSaveTimer !== null) clearTimeout(annotStyleSaveTimer);
+      annotStyleSaveTimer = setTimeout(flushAnnotStyleSave, 150);
     }
   }
 
@@ -1009,6 +1064,7 @@
    * @param {import('@screen-ink/client').CaptureCommitRequest} req
    */
   async function handleCommitRequest(req) {
+    flushAnnotStyleSave();
     const a = annot;
     if (!a || !monitor || activeSession === null || req.session !== activeSession || a.session !== req.session) return;
     if (typeof client.captureCommitAnnotated !== 'function') return;
@@ -1030,10 +1086,10 @@
       scale,
       createCanvas,
     });
+    if (activeSession !== req.session || annot !== a) return;
     if (out.fontFallback) {
       showFontFallbackNotice();
     }
-    if (activeSession !== req.session || annot !== a) return;
     if (!annotSessionTracked && items.length > 0) {
       annotSessionTracked = true;
       trackUi(
@@ -1352,11 +1408,18 @@
 
     return () => {
       disposed = true;
+      flushAnnotStyleSave();
       channelOff?.();
       off();
       clearOverlay();
       clearAfterimage();
       clearFontFallbackNotice();
+      if (renderMeasureChannel) {
+        renderMeasureChannel.port1.onmessage = null;
+        renderMeasureChannel.port1.close();
+        renderMeasureChannel.port2.close();
+        renderMeasureChannel = null;
+      }
     };
   });
 
@@ -1464,14 +1527,22 @@
         })
         .catch(() => {});
     }
-    if (!systemFontsLoaded && typeof client?.systemFonts === 'function') {
-      systemFontsLoaded = true;
-      Promise.resolve(client.systemFonts())
-        .then((list) => {
-          if (alive && Array.isArray(list)) systemFonts = list;
-        })
-        .catch(() => {});
-    }
+    return () => {
+      alive = false;
+    };
+  });
+
+  $effect(() => {
+    if (annotTool !== 'text' || !panelOpen || systemFontsLoaded || typeof client?.systemFonts !== 'function') return;
+    let alive = true;
+    systemFontsLoaded = true;
+    Promise.resolve(client.systemFonts())
+      .then((list) => {
+        if (alive && Array.isArray(list)) systemFonts = list;
+      })
+      .catch(() => {
+        if (alive) systemFontsLoaded = false;
+      });
     return () => {
       alive = false;
     };
@@ -1513,6 +1584,11 @@
 
     cursorCss = { x: localX, y: localY };
     cursorPhys = clientToPhysical(localX, localY, monitor);
+
+    if (eyedropperActive) {
+      if (magnifierReady && offscreenCtx) sampleAtCursor();
+      return;
+    }
 
     const isMovingBox = syncCtrl.activeGestureId > 0 && syncCtrl.activeGrip?.kind === 'move';
     if (magnifierReady && offscreenCtx && !(isMovingBox && !eyedropperActive)) {
@@ -1556,11 +1632,12 @@
     if (activeSession === null || !monitor) return;
     const rect = cachedRootRect ?? measureRootRect();
     if (eyedropperActive) {
-      const localX = rect ? e.clientX - rect.left : e.clientX;
-      const localY = rect ? e.clientY - rect.top : e.clientY;
-      cursorCss = { x: localX, y: localY };
-      cursorPhys = clientToPhysical(localX, localY, monitor);
-      if (magnifierReady && offscreenCtx) sampleAtCursor();
+      pendingPointer = { clientX: e.clientX, clientY: e.clientY };
+      if (!moveRaf && typeof requestAnimationFrame === 'function') {
+        moveRaf = requestAnimationFrame(flushPointerMove);
+      } else if (typeof requestAnimationFrame !== 'function') {
+        flushPointerMove();
+      }
       return;
     }
     // 주석 도구를 고른 동안 범위 밖 움직임은 고르기에 보내지 않는다(범위 안은 주석 층이 받음)
@@ -1625,6 +1702,11 @@
         return;
       }
       if (e.button === 0) {
+        const rect = cachedRootRect ?? measureRootRect();
+        const localX = rect ? e.clientX - rect.left : e.clientX;
+        const localY = rect ? e.clientY - rect.top : e.clientY;
+        cursorCss = { x: localX, y: localY };
+        cursorPhys = clientToPhysical(localX, localY, monitor);
         if (hasOffscreenPixels && offscreenCtx) sampleAtCursor();
         const hex = rgbToHex(rgb);
         setAnnotColor(hex, { recordRecent: true });
@@ -2275,7 +2357,9 @@
     /** @param {boolean} ready */
     const report = (ready) => captureClient.captureInput({ type: 'magnifierReady', session, monitorId, ready });
     void report(true);
-    return () => { void report(false); };
+    return () => {
+      if (activeSession === session) void report(false);
+    };
   });
 
   let magBoxW = $derived(colorFormat === 'rgb' ? 214 : 186);

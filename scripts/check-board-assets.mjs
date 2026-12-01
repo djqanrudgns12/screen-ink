@@ -41,7 +41,7 @@ if (totalBytes > MAX_TOTAL_BYTES) {
 const tileFiles = REQUIRED_FILES.filter((f) => f.endsWith('-tile.webp'));
 const magickAvailable = (() => {
   try {
-    execFileSync('which', ['magick'], { stdio: 'ignore' });
+    execFileSync('magick', ['--version'], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -51,10 +51,9 @@ const magickAvailable = (() => {
 if (magickAvailable) {
   for (const tf of tileFiles) {
     const full = path.join(ASSET_DIR, tf);
-    // 좌우/상하 끝 1px 평균 차분 검사
+    // 좌우 끝 1px 평균 차분 검사
     const out = execFileSync('magick', [
       full,
-      '-format', '%[fx:abs(mean.r - mean.r)]',
       '(', '-clone', '0', '-crop', '1x512+0+0', '+repage', ')',
       '(', '-clone', '0', '-crop', '1x512+511+0', '+repage', ')',
       '-delete', '0',

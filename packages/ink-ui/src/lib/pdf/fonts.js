@@ -1,6 +1,14 @@
 // PDF 생성용 내장 TTF 글꼴 로더 (네트워크 요청 없음 — 로컬 파일/번들 에셋만 사용)
 
-const PDF_FONT_FILES = {
+const PDF_FONT_URLS = {
+  display: new URL('../fonts/pdf/Paperlogy-6SemiBold.ttf', import.meta.url),
+  body: new URL('../fonts/pdf/Freesentation-4Regular.ttf', import.meta.url),
+  bodyBold: new URL('../fonts/pdf/Freesentation-6SemiBold.ttf', import.meta.url),
+  mono: new URL('../fonts/pdf/IBMPlexMono-Medium.ttf', import.meta.url),
+  symbols: new URL('../fonts/pdf/Pretendard-Symbols.ttf', import.meta.url),
+};
+
+const PDF_FONT_NAMES = {
   display: 'Paperlogy-6SemiBold.ttf',
   body: 'Freesentation-4Regular.ttf',
   bodyBold: 'Freesentation-6SemiBold.ttf',
@@ -8,7 +16,7 @@ const PDF_FONT_FILES = {
   symbols: 'Pretendard-Symbols.ttf',
 };
 
-/** @type {Promise<Record<keyof typeof PDF_FONT_FILES, Uint8Array>> | null} */
+/** @type {Promise<Record<keyof typeof PDF_FONT_URLS, Uint8Array>> | null} */
 let cachedFontsPromise = null;
 
 /**
@@ -33,12 +41,13 @@ export function assertTrueTypeBytes(bytes, filename) {
   return bytes;
 }
 
-async function readFontAsset(filename) {
-  const url = new URL(`../fonts/pdf/${filename}`, import.meta.url);
+async function readFontAsset(role) {
+  const url = PDF_FONT_URLS[role];
+  const filename = PDF_FONT_NAMES[role];
   if (url.protocol === 'file:' && typeof process !== 'undefined' && process.versions?.node) {
     const [{ readFile }, { fileURLToPath }] = await Promise.all([
-      import('node:fs/promises'),
-      import('node:url'),
+      import(/* @vite-ignore */ 'node:fs/promises'),
+      import(/* @vite-ignore */ 'node:url'),
     ]);
     const buf = await readFile(fileURLToPath(url));
     return assertTrueTypeBytes(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), filename);
@@ -58,7 +67,7 @@ export function loadPdfFonts() {
   if (!cachedFontsPromise) {
     cachedFontsPromise = (async () => {
       const entries = await Promise.all(
-        Object.entries(PDF_FONT_FILES).map(async ([role, file]) => [role, await readFontAsset(file)]),
+        Object.keys(PDF_FONT_URLS).map(async (role) => [role, await readFontAsset(role)]),
       );
       return Object.fromEntries(entries);
     })().catch((err) => {

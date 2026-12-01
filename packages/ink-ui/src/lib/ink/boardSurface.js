@@ -692,6 +692,16 @@ export function drawBoardSurface(ctx, o) {
         return;
       }
     }
+    if (cache) {
+      const baseKey = `${id}|base|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}|${tileImg ? 1 : 0}`;
+      const baseBuf = cache.getOrBuild(baseKey, w, h, (cctx) => paintMaterialBase(cctx, w, h, tpl, tileImg));
+      if (baseBuf) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(baseBuf, 0, 0, w, h);
+        paintNineSliceFrame(ctx, atlasImg, docSize, view, dprX, dprY, tpl.slicePx);
+        return;
+      }
+    }
     paintMaterialBase(ctx, w, h, tpl, tileImg);
     paintNineSliceFrame(ctx, atlasImg, docSize, view, dprX, dprY, tpl.slicePx);
     return;

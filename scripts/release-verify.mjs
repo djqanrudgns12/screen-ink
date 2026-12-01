@@ -298,8 +298,9 @@ export function verifyLocalStage({
   if (verifiedFeed.trustedComment !== `shookshok|win|feed|${feed.release_seq}|${version}`) {
     throw new Error(`피드 trusted comment 불일치: ${verifiedFeed.trustedComment}`);
   }
-  if (Date.parse(feed.expires_at) <= now.getTime()) {
-    throw new Error(`피드가 이미 만료되었습니다: ${feed.expires_at}`);
+  const expiresMs = Date.parse(feed.expires_at);
+  if (!Number.isFinite(expiresMs) || expiresMs <= now.getTime()) {
+    throw new Error(`피드 만료 시각이 없거나 이미 만료되었습니다: ${feed.expires_at}`);
   }
 
   const expectedTargets = {
@@ -346,7 +347,7 @@ export function verifyLocalStage({
     }
   }
 
-  // SHA256SUMS.txt 검사(있을 경우 모든 줄 검증)
+  // SHA256SUMS.txt 검사(모든 기재 파일 실존·해시 일치 및 필수 4종 포함 검증)
   const sumsPath = path.join(dir, 'SHA256SUMS.txt');
   if (!fs.existsSync(sumsPath)) {
     throw new Error('SHA256SUMS.txt가 누락되었습니다.');
@@ -356,14 +357,30 @@ export function verifyLocalStage({
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
+  const listedSumFiles = new Set();
   for (const line of sumLines) {
     const m = /^([0-9a-fA-F]{64})\s{2}(.+)$/.exec(line);
     if (!m) throw new Error(`SHA256SUMS.txt 형식 오류: ${line}`);
+    if (path.basename(m[2]) !== m[2]) {
+      throw new Error(`SHA256SUMS.txt 경로 이탈 오류: ${m[2]}`);
+    }
     const fpath = path.join(dir, m[2]);
-    if (fs.existsSync(fpath)) {
-      if (sha256Hex(fs.readFileSync(fpath)) !== m[1].toLowerCase()) {
-        throw new Error(`SHA256SUMS.txt 해시 불일치: ${m[2]}`);
-      }
+    if (!fs.existsSync(fpath)) {
+      throw new Error(`SHA256SUMS.txt 기재 파일 누락: ${m[2]}`);
+    }
+    if (sha256Hex(fs.readFileSync(fpath)) !== m[1].toLowerCase()) {
+      throw new Error(`SHA256SUMS.txt 해시 불일치: ${m[2]}`);
+    }
+    listedSumFiles.add(m[2]);
+  }
+  for (const reqSum of [
+    expectedTargets['nsis-x64'],
+    expectedTargets['portable-x64'],
+    'latest-win-exe.json',
+    'latest-win-exe.json.minisig',
+  ]) {
+    if (!listedSumFiles.has(reqSum)) {
+      throw new Error(`SHA256SUMS.txt 필수 항목 누락: ${reqSum}`);
     }
   }
 
@@ -374,7 +391,14 @@ export function verifyLocalStage({
   }
   if (fs.existsSync(macFeedPath)) {
     const mac = JSON.parse(fs.readFileSync(macFeedPath, 'utf8'));
-    if (!String(mac.url || '').startsWith(`${REPO_URL}/releases/download/`) || !String(mac.url || '').endsWith('.zip')) {
+    if (!/^\d+\.\d+\.\d+$/.test(String(mac.version || ''))) {
+      throw new Error(`latest-mac.json version 형식 오류: ${mac.version}`);
+    }
+    const macUrl = String(mac.url || '');
+    const validMacUrl = allowLocalUrls
+      ? /^https?:\/\//i.test(macUrl)
+      : macUrl.startsWith(`${REPO_URL}/releases/download/`);
+    if (!validMacUrl || !macUrl.endsWith('.zip')) {
       throw new Error(`latest-mac.json url 규격 오류: ${mac.url}`);
     }
     if (!/^[0-9a-fA-F]{64}$/.test(String(mac.sha256 || ''))) {
@@ -382,6 +406,16 @@ export function verifyLocalStage({
     }
     if (!Array.isArray(mac.notes) || !mac.notes.every((n) => typeof n === 'string')) {
       throw new Error('latest-mac.json notes는 문자열 배열(Vec<String>)이어야 구버전 맥 앱과 호환됩니다.');
+    }
+    if (requireMac && macUrl.startsWith(`${REPO_URL}/releases/download/v${version}/`)) {
+      const macZipName = path.posix.basename(new URL(macUrl).pathname);
+      const macZipPath = path.join(dir, macZipName);
+      if (!fs.existsSync(macZipPath)) {
+        throw new Error(`latest-mac.json이 가리키는 맥 번들 ZIP이 누락되었습니다: ${macZipName}`);
+      }
+      if (sha256Hex(fs.readFileSync(macZipPath)) !== String(mac.sha256).toLowerCase()) {
+        throw new Error(`맥 번들 ZIP SHA-256 불일치: ${macZipName}`);
+      }
     }
   }
 

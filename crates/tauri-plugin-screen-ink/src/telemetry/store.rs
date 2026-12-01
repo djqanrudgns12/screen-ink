@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 pub const STATE_FILE_NAME: &str = "telemetry-state.json";
@@ -126,23 +125,12 @@ pub fn save_state_atomic(path: &Path, state: &TelemetryDiskState, writable: bool
     if !writable {
         return;
     }
-    if let Some(parent) = path.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
     let Ok(bytes) = serde_json::to_vec(state) else {
         return;
     };
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(mut f) = fs::File::create(&tmp) {
-        if f.write_all(&bytes).is_ok() && f.sync_all().is_ok() {
-            drop(f);
-            let _ = fs::rename(&tmp, path);
-            return;
-        }
+    if let Err(e) = ink_store::write_bytes_atomic(path, &bytes) {
+        log::warn!("telemetry state save failed: {e}");
     }
-    let _ = fs::remove_file(&tmp);
 }
 
 pub fn delete_state_file(path: &Path) {

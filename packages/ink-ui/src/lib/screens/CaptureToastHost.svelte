@@ -24,7 +24,7 @@
   let { client, position = 'fixed', class: className = '' } = $props();
 
   /** @type {import('@screen-ink/client').CaptureToastEvent | null} */
-  let current = $state(null);
+  let current = $state.raw(null);
   let entering = $state(false);
   let leaving = $state(false);
   let hovered = $state(false);

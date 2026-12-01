@@ -21,6 +21,7 @@ use objc2_core_graphics::CGImage;
 use objc2_foundation::NSError;
 use objc2_screen_capture_kit::{SCCaptureResolutionType, SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -36,6 +37,8 @@ unsafe impl<T> Send for Shared<T> {}
 
 /// 미리 찾아 둔 창(창 번호, SCK 창).
 static PREPARED: Mutex<Option<(u32, Shared<Retained<SCWindow>>)>> = Mutex::new(None);
+/// 비동기 프리캡처 세대 번호(이전 호버 창 스레드가 최신 캐시를 덮어쓰지 않도록 보호).
+static PREPARE_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// SCK가 준 한 장(곧은 알파 BGRA)과 요청 → 도착 시간, 그림의 알파 정보(`CGImageAlphaInfo`).
 struct Raw {
@@ -69,14 +72,20 @@ pub(crate) fn find(window: u32) -> Result<Retained<SCWindow>, String> {
 /// F2 고르기 중 커서 아래 창이 정해졌다 — SCK 창을 뒤에서 찾아 둔다(`None` = 버리기). 부른 스레드는 기다리지 않는다.
 pub fn prepare(window: Option<u64>) {
     let Some(id) = window.map(|w| w as u32) else {
+        PREPARE_GEN.fetch_add(1, Ordering::SeqCst);
         *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return;
     };
     if PREPARED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(w, _)| *w == id) {
         return;
     }
+    let gen = PREPARE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || match find(id) {
-        Ok(w) => *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Shared(w))),
+        Ok(w) => {
+            if PREPARE_GEN.load(Ordering::SeqCst) == gen {
+                *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Shared(w)));
+            }
+        }
         Err(e) => log::debug!("window capture prepare failed: {e}"),
     });
 }

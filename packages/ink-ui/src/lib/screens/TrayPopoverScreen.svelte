@@ -19,7 +19,7 @@
    */
   let { client, onClose = undefined, class: className = '' } = $props();
 
-  let state = $state(null);
+  let state = $state.raw(null);
 
   $effect(() => {
     let acceptInitial = true;

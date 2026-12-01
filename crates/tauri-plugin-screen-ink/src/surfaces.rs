@@ -121,6 +121,18 @@ impl SelfLayoutStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).get(label).map(|s| s.geometry_rev).unwrap_or(0)
     }
 
+    fn self_dom_disabled() -> bool {
+        #[cfg(not(test))]
+        {
+            static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *DISABLED.get_or_init(|| std::env::var_os("SCREEN_INK_SELF_DOM").is_some_and(|v| v == "0"))
+        }
+        #[cfg(test)]
+        {
+            std::env::var_os("SCREEN_INK_SELF_DOM").is_some_and(|v| v == "0")
+        }
+    }
+
     fn dom_for_handle(
         &self,
         handle: u64,
@@ -128,7 +140,7 @@ impl SelfLayoutStore {
         cur_outer_size: Option<(i32, i32)>,
         expected_frame: PhysRect,
     ) -> Vec<SelfDomNode> {
-        if std::env::var_os("SCREEN_INK_SELF_DOM").is_some_and(|v| v == "0") {
+        if Self::self_dom_disabled() {
             return Vec::new();
         }
         let Some(label) = self.label_for_handle(handle) else { return Vec::new() };
@@ -142,7 +154,7 @@ impl SelfLayoutStore {
         cur_outer_size: Option<(i32, i32)>,
         expected_frame: PhysRect,
     ) -> Vec<SelfDomNode> {
-        if std::env::var_os("SCREEN_INK_SELF_DOM").is_some_and(|v| v == "0") {
+        if Self::self_dom_disabled() {
             return Vec::new();
         }
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());

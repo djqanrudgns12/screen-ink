@@ -4,7 +4,7 @@
 //   node scripts/i18n-build.mjs          합쳐서 쓴다
 //   node scripts/i18n-build.mjs --check  합친 결과가 저장된 것과 같은지만 본다(다르면 실패)
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'packages', 'ink-ui', 'src', 'lib', 'i18n');
@@ -47,7 +47,7 @@ export function serialize(obj) {
   return `${JSON.stringify(obj, null, 2)}\n`;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const check = process.argv.includes('--check');
   const { out, errors } = buildCatalogs();
   if (errors.length) {

@@ -433,8 +433,10 @@ impl TelemetryWorkerCore {
         if !self.should_flush(now_unix, force) {
             return;
         }
-        save_state_atomic(&self.state_path, &self.state, self.writable);
-        self.dirty_since_unix = None;
+        if self.dirty_since_unix.is_some() {
+            save_state_atomic(&self.state_path, &self.state, self.writable);
+            self.dirty_since_unix = None;
+        }
 
         while !self.state.queue.is_empty() {
             if !self.enabled || !self.enabled_flag.load(Ordering::Acquire) {
@@ -511,29 +513,70 @@ pub fn unix_now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+pub type ShutdownLatchSlot = Arc<Mutex<Option<Arc<(Mutex<bool>, Condvar)>>>>;
+
+#[allow(dead_code)]
 pub fn run_worker_loop(
     cfg: WorkerConfig,
     rx: std::sync::mpsc::Receiver<TelemetryCmd>,
     preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
     enabled_flag: Arc<AtomicBool>,
+    transport: Box<dyn TelemetryTransport>,
+) {
+    run_worker_loop_with_shutdown(cfg, rx, preview_ring, enabled_flag, None, transport);
+}
+
+pub fn run_worker_loop_with_shutdown(
+    cfg: WorkerConfig,
+    rx: std::sync::mpsc::Receiver<TelemetryCmd>,
+    preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
+    enabled_flag: Arc<AtomicBool>,
+    shutdown_latch: Option<ShutdownLatchSlot>,
     mut transport: Box<dyn TelemetryTransport>,
 ) {
     let mut core = TelemetryWorkerCore::new(cfg, preview_ring, enabled_flag, unix_now_secs());
     core.maybe_emit_app_version_seen(unix_now_secs());
 
+    let sync_enabled = |core: &mut TelemetryWorkerCore| {
+        let latest = core.enabled_flag.load(Ordering::Acquire);
+        if latest != core.enabled {
+            core.set_enabled(latest, unix_now_secs());
+        }
+    };
+    let finish_latch = |core: &mut TelemetryWorkerCore, transport: &mut dyn TelemetryTransport, latch: Arc<(Mutex<bool>, Condvar)>| {
+        core.flush_and_stop(transport, unix_now_secs());
+        let (lock, cv) = &*latch;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    };
+
     loop {
-        match rx.recv_timeout(Duration::from_secs(5)) {
+        sync_enabled(&mut core);
+        if let Some(latch) = shutdown_latch
+            .as_ref()
+            .and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).take())
+        {
+            finish_latch(&mut core, &mut *transport, latch);
+            return;
+        }
+        let wait_cmd = if (core.enabled && !core.state.queue.is_empty()) || core.dirty_since_unix.is_some() {
+            rx.recv_timeout(Duration::from_secs(5))
+        } else {
+            rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+        };
+        match wait_cmd {
             Ok(TelemetryCmd::Event(ev)) => {
+                sync_enabled(&mut core);
                 core.handle_event(ev, unix_now_secs());
                 while let Ok(more) = rx.try_recv() {
                     match more {
                         TelemetryCmd::Event(ev2) => core.handle_event(ev2, unix_now_secs()),
                         TelemetryCmd::SetEnabled(v) => core.set_enabled(v, unix_now_secs()),
                         TelemetryCmd::FlushAndStop(latch) => {
-                            core.flush_and_stop(&mut *transport, unix_now_secs());
-                            let (lock, cv) = &*latch;
-                            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                            cv.notify_all();
+                            if let Some(slot) = shutdown_latch.as_ref() {
+                                *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            }
+                            finish_latch(&mut core, &mut *transport, latch);
                             return;
                         }
                     }
@@ -543,10 +586,10 @@ pub fn run_worker_loop(
                 core.set_enabled(v, unix_now_secs());
             }
             Ok(TelemetryCmd::FlushAndStop(latch)) => {
-                core.flush_and_stop(&mut *transport, unix_now_secs());
-                let (lock, cv) = &*latch;
-                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                cv.notify_all();
+                if let Some(slot) = shutdown_latch.as_ref() {
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+                finish_latch(&mut core, &mut *transport, latch);
                 return;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -555,6 +598,7 @@ pub fn run_worker_loop(
                 return;
             }
         }
+        sync_enabled(&mut core);
         let now = unix_now_secs();
         core.flush_once(&mut *transport, now, false);
         core.maybe_debounce_save(now);

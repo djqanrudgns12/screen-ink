@@ -14,10 +14,9 @@
  */
 
 import { chromium } from '@playwright/test';
-import { spawn } from 'node:child_process';
-import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findFreePort, startViteServer, waitForHttp } from './lib/qa-vite.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -54,71 +53,6 @@ const TABS = [
   'help',
   'info',
 ];
-
-async function findFreePort() {
-  return new Promise((res, rej) => {
-    const srv = createServer();
-    srv.unref();
-    srv.on('error', rej);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 5193;
-      srv.close(() => res(port));
-    });
-  });
-}
-
-async function waitForHttp(url, timeoutMs = 25000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const r = await fetch(url);
-      if (r.ok) return;
-    } catch {
-      // 기동 대기
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`Vite 미리보기 서버 응답 시간 초과: ${url}`);
-}
-
-function startViteServer(port) {
-  const viteJs = join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-  const child = spawn(process.execPath, [viteJs, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-    cwd: UI_PKG_DIR,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, BROWSER: 'none' },
-  });
-  let logs = '';
-  child.stdout?.on('data', (d) => {
-    logs += d.toString();
-  });
-  child.stderr?.on('data', (d) => {
-    logs += d.toString();
-  });
-  return {
-    child,
-    getLogs: () => logs,
-    stop: async () => {
-      if (child.exitCode !== null || child.killed) return;
-      child.kill('SIGTERM');
-      await new Promise((r) => {
-        const t = setTimeout(() => {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // 무시
-          }
-          r();
-        }, 3000);
-        child.once('exit', () => {
-          clearTimeout(t);
-          r();
-        });
-      });
-    },
-  };
-}
 
 async function settle(page, ms = 60) {
   await page.evaluate(async () => {
@@ -288,7 +222,7 @@ async function verifyDialogFits(page, selector, vw, vh, label, errors) {
 async function run() {
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
-  const server = startViteServer(port);
+  const server = startViteServer({ port, rootDir: ROOT, cwd: UI_PKG_DIR });
   const errors = [];
   const consoleErrors = [];
   const pageErrors = [];

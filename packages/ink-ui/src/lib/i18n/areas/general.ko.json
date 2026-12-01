@@ -44,7 +44,6 @@
   "general.startup.autostartSub~mac": "메뉴 막대에 조용히",
   "general.startup.autostartSub~win": "작업 표시줄에 조용히",
   "general.startup.firstRun": "첫 실행 안내",
-  "general.startup.reviewBtn": "다시 보기",
   "general.pin.title": "클립보드 붙이기",
   "general.pin.desc": "텍스트·캡처·색상을 화면에 붙일 노트 디자인 선택",
   "general.pin.previewBadge": "실시간 미리보기",

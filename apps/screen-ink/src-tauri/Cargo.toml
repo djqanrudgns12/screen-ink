@@ -16,7 +16,7 @@ telemetry = ["tauri-plugin-screen-ink/telemetry"]
 
 [lib]
 name = "screen_ink_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

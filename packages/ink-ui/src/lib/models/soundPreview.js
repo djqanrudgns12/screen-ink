@@ -1,4 +1,4 @@
-import { getSoundEntry } from './timer/soundLibrary.js';
+import { findSoundEntryById, getSoundEntry } from './timer/soundLibrary.js';
 
 let activeCtx = null;
 let activeAudio = null;
@@ -103,13 +103,20 @@ function playSynthFallback(role, volumeRatio) {
 /**
  * 타이머 설정 화면 음원 미리듣기. `/audio/timer/...` 실제 WAV를 우선 재생하고,
  * 미리보기 전용 dev 서버 등 WAV 경로가 없을 때는 짧은 Web Audio 톤으로 대체한다.
- * @param {string} soundId
- * @param {number} [volume] 0..=100
+ * @param {'tick'|'warning'|'end'|string} roleOrId  역할('tick'|'warning'|'end') 또는 하위호환용 음원 id
+ * @param {string|number} [soundIdOrVolume]
+ * @param {number} [volume=75] 0..=100
  */
-export async function playTimerSoundPreview(soundId, volume = 75) {
-  const entry = getSoundEntry(soundId);
+export async function playTimerSoundPreview(roleOrId, soundIdOrVolume, volume = 75) {
+  const hasExplicitRole =
+    (roleOrId === 'tick' || roleOrId === 'warning' || roleOrId === 'end') &&
+    typeof soundIdOrVolume === 'string';
+  const entry = hasExplicitRole
+    ? getSoundEntry(roleOrId, soundIdOrVolume)
+    : (findSoundEntryById(roleOrId) ?? getSoundEntry('tick', roleOrId));
   if (!entry) return;
-  const volRatio = Math.max(0, Math.min(1, Number(volume) / 100 || 0.75));
+  const rawVolume = hasExplicitRole ? volume : (soundIdOrVolume ?? 75);
+  const volRatio = Math.max(0, Math.min(1, Number(rawVolume) / 100 || 0.75));
   if (typeof Audio === 'undefined') {
     playSynthFallback(entry.role, volRatio);
     return;

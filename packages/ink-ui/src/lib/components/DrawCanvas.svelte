@@ -7,7 +7,6 @@
     bakeItem,
     createCanvasTextMeasurer,
     drawBackground,
-    FRAME_PLACEHOLDER,
     renderActive,
     renderItems,
     resolveInkColor,
@@ -107,8 +106,6 @@
   /** @type {HTMLCanvasElement | null} */
   let bgGlEl = $state(null);
   let glActive = $state(false);
-  /** @type {HTMLDivElement | null} */
-  let frameLayer = $state(null);
   /** @type {HTMLCanvasElement | null} */
   let bakedEl = $state(null);
   /** @type {HTMLCanvasElement | null} */
@@ -189,6 +186,11 @@
   let eye1xCanvas = null;
   /** @type {CanvasRenderingContext2D | null} */
   let eye1xCtx = null;
+  /** @type {HTMLCanvasElement | null} */
+  let mosaicScratch = null;
+  let lastDomDocRev = -1;
+  let lastDomViewRev = -1;
+  let lastDomHiddenRev = -1;
   /** @type {CanvasRenderingContext2D | null} */
   let bakedCtx = null;
   /** @type {CanvasRenderingContext2D | null} */
@@ -222,6 +224,14 @@
     c.width = w;
     c.height = h;
     return c;
+  }
+
+  /** @param {number} w @param {number} h */
+  function createMosaicScratch(w, h) {
+    if (!mosaicScratch) mosaicScratch = document.createElement('canvas');
+    if (mosaicScratch.width !== w) mosaicScratch.width = w;
+    if (mosaicScratch.height !== h) mosaicScratch.height = h;
+    return mosaicScratch;
   }
 
   function schedule() {
@@ -324,10 +334,9 @@
       imageScale: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
       imageScaleX: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
       imageScaleY: typeof imageH === 'number' && imageH > 0 ? imageH / e.doc.docSize.h : 1,
-      createCanvas,
+      createCanvas: createMosaicScratch,
     };
     if (viewChanged || bgChanged || bgReadyChanged || image !== drawn.image) {
-      if (frameLayer?.firstChild) frameLayer.replaceChildren();
       const usedGl =
         bg === 'frame' &&
         Boolean(image) &&
@@ -416,6 +425,25 @@
 
   function syncDom() {
     const e = engine;
+    if (
+      e.revs.doc === lastDomDocRev &&
+      e.revs.view === lastDomViewRev &&
+      e.revs.hidden === lastDomHiddenRev &&
+      e.editing === editing &&
+      e.tool === toolState &&
+      e.shapeTool === shapeToolState &&
+      e.widthPx === widthPx &&
+      e.color === colorCode &&
+      e.background === bgState &&
+      e.config.autoInkColor === autoInkColorState &&
+      e.doc.activePage === pageIndex &&
+      e.doc.pages.length === pageCount
+    ) {
+      return;
+    }
+    lastDomDocRev = e.revs.doc;
+    lastDomViewRev = e.revs.view;
+    lastDomHiddenRev = e.revs.hidden;
     if (e.editing !== editing) editing = e.editing;
     if (e.view !== viewState) viewState = e.view;
     toolState = e.tool;
@@ -557,6 +585,7 @@
         const hex = rgbToHex([d[off + 2], d[off + 1], d[off]]);
         handlePanelColor(hex, { recordRecent: true });
         eyedropperActive = false;
+        onUiEvent?.('eyedropper');
         return true;
       }
       /** @type {Uint8ClampedArray | null} */
@@ -644,15 +673,17 @@
   /** @param {PointerEvent} ev */
   function handlePointerMove(ev) {
     if (disabled) return;
-    updateToolbarProximity(ev.clientX, ev.clientY);
+    if (!engine.gesture) updateToolbarProximity(ev.clientX, ev.clientY);
     if (isUiTarget(ev.target) && !engine.gesture) {
       ringVisible = false;
       return;
     }
     if (ev.target === taEl && !engine.gesture) return;
     const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
-    const samples = list.length ? list : [ev];
-    for (const s of samples) emit(engine.pointerMove(sampleOf(s, ev)));
+    const rawSamples = list.length ? list : [ev];
+    const batch = [];
+    for (let i = 0; i < rawSamples.length; i++) batch.push(sampleOf(rawSamples[i], ev));
+    emit(engine.pointerMoveBatch(batch));
     if (engine.gesture?.kind === 'draw') {
       meter.mark(ev.timeStamp, 'move');
       schedule();
@@ -1183,6 +1214,11 @@
         eye1xCanvas = null;
         eye1xCtx = null;
       }
+      if (mosaicScratch) {
+        mosaicScratch.width = 0;
+        mosaicScratch.height = 0;
+        mosaicScratch = null;
+      }
       drawn.image = null;
       bgCtx = bakedCtx = activeCtx = null;
       surfaceCache.dispose();
@@ -1366,7 +1402,6 @@
 >
   <canvas bind:this={bgEl} class="ink-draw-layer ink-draw-bg"></canvas>
   <canvas bind:this={bgGlEl} class="ink-draw-layer ink-draw-bg-gl" data-active={glActive ? 'true' : 'false'} aria-hidden="true"></canvas>
-  <div bind:this={frameLayer} class="ink-draw-layer ink-frame-image" style:background={FRAME_PLACEHOLDER}></div>
   <canvas bind:this={bakedEl} class="ink-draw-layer ink-draw-baked"></canvas>
   <canvas bind:this={activeEl} class="ink-draw-layer ink-draw-active"></canvas>
 
@@ -1598,17 +1633,6 @@
 
   .ink-draw-bg-gl[data-active='true'] {
     opacity: 1;
-  }
-
-  .ink-frame-image:empty {
-    display: none;
-  }
-
-  .ink-frame-image :global(img) {
-    display: block;
-    max-width: none;
-    max-height: none;
-    transform-origin: top left;
   }
 
   .ink-draw:focus {

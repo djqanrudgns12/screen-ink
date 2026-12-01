@@ -15,13 +15,17 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime, State};
-use worker::{run_worker_loop, TelemetryCmd, WorkerConfig, SHUTDOWN_WAIT_MS};
+use worker::{run_worker_loop_with_shutdown, TelemetryCmd, WorkerConfig, SHUTDOWN_WAIT_MS};
 
 const CHANNEL_CAPACITY: usize = 512;
+
+type ShutdownSignal = Arc<(Mutex<bool>, Condvar)>;
+type ShutdownLatch = Arc<Mutex<Option<ShutdownSignal>>>;
 
 pub struct NativeTelemetry {
     tx: SyncSender<TelemetryCmd>,
     enabled: Arc<AtomicBool>,
+    shutdown_latch: ShutdownLatch,
     preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
     channel: String,
     environment: String,
@@ -32,6 +36,7 @@ impl NativeTelemetry {
     pub fn start(data_dir: PathBuf, channel: String, app_version: String, initial_enabled: bool) -> Arc<Self> {
         let writable = ink_store::is_writable_dir(&data_dir);
         let enabled = Arc::new(AtomicBool::new(initial_enabled));
+        let shutdown_latch = Arc::new(Mutex::new(None));
         let preview_ring = Arc::new(Mutex::new(VecDeque::new()));
         let (tx, rx) = mpsc::sync_channel::<TelemetryCmd>(CHANNEL_CAPACITY);
         let environment = resolve_environment().to_string();
@@ -54,9 +59,10 @@ impl NativeTelemetry {
 
         let preview_clone = preview_ring.clone();
         let enabled_clone = enabled.clone();
+        let shutdown_clone = shutdown_latch.clone();
         if std::thread::Builder::new()
             .name("ink-telemetry".into())
-            .spawn(move || run_worker_loop(cfg, rx, preview_clone, enabled_clone, transport))
+            .spawn(move || run_worker_loop_with_shutdown(cfg, rx, preview_clone, enabled_clone, Some(shutdown_clone), transport))
             .is_err()
         {
             log::warn!("telemetry worker spawn failed");
@@ -65,6 +71,7 @@ impl NativeTelemetry {
         Arc::new(Self {
             tx,
             enabled,
+            shutdown_latch,
             preview_ring,
             channel,
             environment,
@@ -82,9 +89,9 @@ impl NativeTelemetry {
             return;
         }
         let latch = Arc::new((Mutex::new(false), Condvar::new()));
-        if self.tx.try_send(TelemetryCmd::FlushAndStop(latch.clone())).is_err() {
-            return;
-        }
+        // 채널이 이벤트로 찼더라도 종료 플러시가 유실되지 않도록 래치를 공유 슬롯에도 남긴다.
+        *self.shutdown_latch.lock().unwrap_or_else(|e| e.into_inner()) = Some(latch.clone());
+        let _ = self.tx.try_send(TelemetryCmd::FlushAndStop(latch.clone()));
         let (lock, cv) = &*latch;
         let g = lock.lock().unwrap_or_else(|e| e.into_inner());
         let _ = cv.wait_timeout_while(g, Duration::from_millis(SHUTDOWN_WAIT_MS), |done| !*done);

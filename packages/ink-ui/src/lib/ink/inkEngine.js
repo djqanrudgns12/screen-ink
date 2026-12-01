@@ -1633,14 +1633,15 @@ export class InkEngine {
 
   /**
    * @param {PointerSample} e
+   * @param {boolean} [emitNotify=true]
    * @returns {InkEffect[]}
    */
-  pointerMove(e) {
+  pointerMove(e, emitNotify = true) {
     const prev = this.cursor;
     this.cursor = { x: e.x, y: e.y };
     const modsChanged = this.updateMods(e);
     if (this.tool === 'pan' && prev) {
-      if (this.setView(panBy(this.view, e.x - prev.x, e.y - prev.y, this.viewport, this.doc.docSize))) this.notify();
+      if (this.setView(panBy(this.view, e.x - prev.x, e.y - prev.y, this.viewport, this.doc.docSize)) && emitNotify) this.notify();
       return [];
     }
     const g = this.gesture;
@@ -1662,7 +1663,33 @@ export class InkEngine {
       g.end = d;
       this.revs.active++;
     } else if (modsChanged) this.revs.active++;
-    this.notify();
+    if (emitNotify) this.notify();
+    return [];
+  }
+
+  /**
+   * coalesced 포인터 샘플 배치를 한 번에 적용하고 마지막에 notify()를 1회만 호출한다.
+   * @param {ReadonlyArray<PointerSample>} samples
+   * @returns {InkEffect[]}
+   */
+  pointerMoveBatch(samples) {
+    if (!samples || samples.length === 0) return [];
+    const prevViewRev = this.revs.view;
+    const prevActiveRev = this.revs.active;
+    const prevDocRev = this.revs.doc;
+    const prevHiddenRev = this.revs.hidden;
+    for (let i = 0; i < samples.length; i++) {
+      this.pointerMove(samples[i], false);
+    }
+    if (
+      this.gesture ||
+      this.revs.view !== prevViewRev ||
+      this.revs.active !== prevActiveRev ||
+      this.revs.doc !== prevDocRev ||
+      this.revs.hidden !== prevHiddenRev
+    ) {
+      this.notify();
+    }
     return [];
   }
 

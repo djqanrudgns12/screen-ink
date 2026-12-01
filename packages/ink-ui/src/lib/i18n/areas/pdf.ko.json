@@ -43,7 +43,6 @@
   "pdf.color.white": "흰색",
   "pdf.color.black": "검정",
   "pdf.row.zoomWidth": "확대 · 굵기",
-  "pdf.row.zoomExit": "확대 끝내기",
   "pdf.row.zoomLevel": "확대 크기 조절 (1×–8×)",
   "pdf.row.zoomClickLock": "좌클릭 고정·판서",
   "pdf.row.zoomRightReturn": "우클릭 지우고 이동",

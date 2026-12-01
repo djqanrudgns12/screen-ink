@@ -36,7 +36,7 @@
   /** @type {'notes' | 'status'} */
   let activeTab = $state('notes');
   /** @type {any} */
-  let rawState = $state(null);
+  let rawState = $state.raw(null);
   /** @type {'windows' | 'macos'} */
   let platform = $state('windows');
   /** @type {string | null} */

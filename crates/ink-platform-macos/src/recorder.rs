@@ -217,11 +217,21 @@ struct Sink {
     last_frame: Mutex<Option<Hold<CFRetained<CMSampleBuffer>>>>,
     /// 한 프레임 길이(나노초)
     frame_ns: i64,
+    /// `halt()` 진입 후 잔여 표본 콜백 차단 및 `writer`/`input` 직렬화.
+    stopped: AtomicBool,
+    writer_lock: Mutex<()>,
 }
 
 impl Sink {
     /// 완전한 화면 프레임 하나를 작성기에 넣는다(표본 큐에서).
     fn on_frame(&self, buf: &CMSampleBuffer) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let _wl = self.writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         // SAFETY: SCK가 넘긴 살아 있는 표본. 읽기 전용 함수들.
         unsafe {
             if !buf.is_valid() || !frame_complete(buf) {
@@ -265,6 +275,13 @@ impl Sink {
         let Some(audio_input) = &self.audio_input else {
             return;
         };
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let _wl = self.writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         // SAFETY: SCK가 넘긴 살아 있는 표본.
         unsafe {
             if !buf.is_valid() || !buf.data_is_ready() || !self.started.load(Ordering::SeqCst) {
@@ -660,22 +677,32 @@ impl MacRecorder {
             log::warn!("recorder stop: {e}");
         }
         let sink = &live.sink;
+        sink.stopped.store(true, Ordering::Release);
+        let wl = sink.writer_lock.lock().unwrap_or_else(|e| e.into_inner());
         let frames = sink.frames.load(Ordering::SeqCst);
         let elapsed_ms = sink.t0.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
         let writer = &sink.writer.0;
         if !finish {
-            // SAFETY: 살아 있는 작성기.
-            unsafe { writer.cancelWriting() };
+            if unsafe { writer.status() } == AVAssetWriterStatus::Writing {
+                // SAFETY: writer_lock 보유 중이며 stopped=true이므로 표본 처리기가 접근하지 않는다.
+                unsafe { writer.cancelWriting() };
+            }
+            drop(wl);
             return Some((live.temp, Err("aborted".into())));
         }
         if !sink.started.load(Ordering::SeqCst) || frames == 0 {
+            if unsafe { writer.status() } == AVAssetWriterStatus::Writing {
+                // SAFETY: writer_lock 보유 중이며 stopped=true. 0프레임이라도 열린 파일 핸들을 닫는다.
+                unsafe { writer.cancelWriting() };
+            }
+            drop(wl);
             return Some((live.temp, Err("no frames".into())));
         }
         let (tx, rx) = mpsc::channel::<()>();
         let done = RcBlock::new(move || {
             let _ = tx.send(());
         });
-        // SAFETY: 스트림 정지가 끝나 표본 처리기가 더 불리지 않는다 — 이 스레드만 작성기를 만진다.
+        // SAFETY: stopped=true 및 writer_lock 보유 중이므로 이 스레드만 작성기를 만진다.
         unsafe { hold_last_frame_to_end(sink) };
         // SAFETY: 입력을 닫고 마무리(moov) — 완료 처리기는 AV 큐에서 돈다.
         unsafe {
@@ -685,6 +712,7 @@ impl MacRecorder {
             }
             writer.finishWritingWithCompletionHandler(&done);
         }
+        drop(wl);
         let r = match rx.recv_timeout(FINISH_WAIT) {
             // SAFETY: 마무리가 끝난 작성기의 상태 읽기.
             Ok(()) if unsafe { writer.status() } == AVAssetWriterStatus::Completed => {
@@ -767,6 +795,8 @@ impl Recorder for MacRecorder {
                 window_target: matches!(opts.target, RecTarget::Window { .. }),
                 last_frame: Mutex::new(None),
                 frame_ns: 1_000_000_000 / fps as i64,
+                stopped: AtomicBool::new(false),
+                writer_lock: Mutex::new(()),
             });
             let output = RecOutput::new(sink.clone());
             Ok((sink, output))

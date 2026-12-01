@@ -162,6 +162,7 @@
         void syncLayoutToRust();
       } else if (ev.type === 'pinToolbarHide') {
         if (ev.sessionSeq != null && sessionSeq !== 0 && ev.sessionSeq !== sessionSeq) return;
+        cancelGripDrag();
         visible = false;
         openSub = null;
         sizeInputEditing = false;
@@ -170,6 +171,7 @@
       }
     });
     return () => {
+      cancelGripDrag();
       unsub?.();
     };
   });
@@ -177,8 +179,6 @@
   $effect(() => {
     void visible;
     void openSub;
-    void barOffset;
-    void subOffset;
     if (!barEl) return;
     const ro = new ResizeObserver(() => {
       void syncLayoutToRust();
@@ -235,6 +235,14 @@
   // 그립([⠿]) 수동 드래그
   let gripDragging = false;
   let gripRaf = 0;
+
+  function cancelGripDrag() {
+    gripDragging = false;
+    if (gripRaf) {
+      cancelAnimationFrame(gripRaf);
+      gripRaf = 0;
+    }
+  }
 
   /** @param {PointerEvent} e */
   function onGripDown(e) {
@@ -720,15 +728,6 @@
 {/if}
 
 <style>
-  :global(html), :global(body) {
-    background: transparent !important;
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-  }
-
   .ink-pb-stage {
     position: relative;
     width: 100%;

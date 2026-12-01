@@ -8,7 +8,6 @@
   "onboarding.nav.finish": "Get started",
   "onboarding.nav.tryNow": "Try it now",
   "onboarding.langLabel": "Language",
-
   "onboarding.welcome.title": "Welcome to ShookShok",
   "onboarding.welcome.sub": "Lives quietly until you press a shortcut",
   "onboarding.welcome.sub~mac": "Lives in your menu bar until you press a shortcut",
@@ -20,7 +19,6 @@
   "onboarding.welcome.drawDesc": "Sketch right over your screen or on a whiteboard",
   "onboarding.welcome.zoomTitle": "Zoom",
   "onboarding.welcome.zoomDesc": "Magnify live motion smoothly while presenting",
-
   "onboarding.permScreen.title": "Allow Screen Recording",
   "onboarding.permScreen.sub": "macOS requires Screen Recording permission to capture your screen",
   "onboarding.permScreen.statusOk": "Enabled",
@@ -33,7 +31,6 @@
   "onboarding.permScreen.openBtn": "Open settings",
   "onboarding.permScreen.relaunchBtn": "Relaunch to verify",
   "onboarding.permScreen.relaunchHint": "Screen Recording often takes a quick relaunch to apply",
-
   "onboarding.permAx.title": "Allow Accessibility",
   "onboarding.permAx.sub": "Needed to detect window bounds and listen for global shortcuts",
   "onboarding.permAx.statusOk": "Enabled",
@@ -44,13 +41,11 @@
   "onboarding.permAx.step2": "Turn on ShookShok under Accessibility",
   "onboarding.permAx.step3": "We check automatically and update as soon as it’s on",
   "onboarding.permAx.openBtn": "Open settings",
-
   "onboarding.skip.link": "I’ll do this later (some features won’t work)",
   "onboarding.skip.title": "Skip permissions for now?",
   "onboarding.skip.desc": "Screen capture and window detection won’t work without these permissions. You can turn them on anytime in Settings › General.",
   "onboarding.skip.back": "Go back",
   "onboarding.skip.confirm": "Skip for now",
-
   "onboarding.conflicts.title": "Shortcut check",
   "onboarding.conflicts.sub": "Checking whether other apps already claim your shortcuts",
   "onboarding.conflicts.okTitle": "No shortcut conflicts",
@@ -61,7 +56,6 @@
   "onboarding.conflicts.howtoBtn": "How to turn off",
   "onboarding.conflicts.changeBtn": "Change shortcuts",
   "onboarding.conflicts.fkeyInfo": "While active, F1–F3 override Help, Rename, and Find in other apps",
-
   "onboarding.autostart.title": "Start at sign-in",
   "onboarding.autostart.sub": "Keep ShookShok ready in the background when you sign in",
   "onboarding.autostart.sub~mac": "Keep ShookShok ready in your menu bar when you turn on your Mac",
@@ -71,7 +65,6 @@
   "onboarding.autostart.rowSub~mac": "Starts quietly in the menu bar",
   "onboarding.autostart.rowSub~win": "Starts quietly in the taskbar",
   "onboarding.autostart.hint": "You can change this anytime in Settings › General",
-
   "onboarding.keys.title": "Three keys to know",
   "onboarding.keys.sub": "Remember just these three shortcuts to get started",
   "onboarding.keys.regionLabel": "Region capture",
@@ -87,7 +80,6 @@
   "onboarding.keys.fkeyConfirmed": "F1–F3 work directly without holding fn",
   "onboarding.keys.cheatHint": "Press ? inside any mode for a quick shortcut cheat sheet",
   "onboarding.keys.changeBtn": "Change shortcuts",
-
   "onboarding.ready.title": "You’re all set",
   "onboarding.ready.sub": "Try your first capture right away with the practice card below",
   "onboarding.ready.skippedWarn": "Some permissions are still off. You can enable them anytime in Settings › General.",
@@ -95,8 +87,6 @@
   "onboarding.ready.skippedWarn~win": "Some items still need attention. Review them anytime in Settings › General.",
   "onboarding.ready.practiceBadge": "Practice",
   "onboarding.ready.practiceTitle": "First capture practice",
-  "onboarding.ready.practiceDesc": "Press {key} or click [Try it now] below to capture",
-  "onboarding.ready.practiceDescNoKey": "Click [Try it now] below to capture",
   "onboarding.ready.practicePrompt": "Press {key} to capture this card",
   "onboarding.ready.practicePromptNoKey": "Use the button below to capture this card",
   "onboarding.ready.practiceSampleLabel": "Practice target",
@@ -105,7 +95,6 @@
   "onboarding.ready.practiceDoneTitle": "Nice capture!",
   "onboarding.ready.practiceDoneDesc": "You can capture anytime with that same shortcut",
   "onboarding.ready.practiceNextKeys": "Next keys to try",
-
   "onboarding.howto.title": "How to turn off {app} shortcuts",
   "onboarding.howto.genericTitle": "How to resolve shortcut conflicts",
   "onboarding.howto.sub": "Disable the shortcut in the other app or pick a new key in ShookShok",
@@ -114,7 +103,6 @@
   "onboarding.howto.generic3": "Or click [Open shortcuts] below to pick a different key in ShookShok",
   "onboarding.howto.openShortcuts": "Open shortcuts",
   "onboarding.howto.close": "Close",
-
   "onboarding.wiz.brand": "ShookShok Setup Wizard",
   "onboarding.wiz.replayBadge": "Review · Keeping settings",
   "onboarding.wiz.stepAria": "Step {current}: {title}",
@@ -125,14 +113,12 @@
   "onboarding.wiz.nav.finish": "Start using ShookShok",
   "onboarding.wiz.nav.doneReplay": "Done",
   "onboarding.wiz.nav.openSettings": "All settings",
-
   "onboarding.wiz.step.welcome": "Welcome · Basics",
   "onboarding.wiz.step.capture": "Capture · Recording",
   "onboarding.wiz.step.teach": "Draw · Board · Zoom",
   "onboarding.wiz.step.tools": "Pins · Timers",
   "onboarding.wiz.step.shortcuts": "Shortcuts",
   "onboarding.wiz.step.ready": "Ready",
-
   "onboarding.wiz.s1.title": "Welcome to ShookShok",
   "onboarding.wiz.s1.sub": "Everything you need for teaching and presenting on screen in one quiet app",
   "onboarding.wiz.s1.sub~mac": "Lives quietly in your menu bar until a shortcut brings it right up",
@@ -155,7 +141,6 @@
   "onboarding.wiz.s1.autostartSub": "Stay ready in the background",
   "onboarding.wiz.s1.autostartSub~mac": "Stay ready in the menu bar",
   "onboarding.wiz.s1.autostartSub~win": "Stay ready in the taskbar",
-
   "onboarding.wiz.s2.title": "Snap what you need or record video",
   "onboarding.wiz.s2.sub": "Auto-detected UI bounds, quick markup & mosaic, and distraction-free MP4 capture",
   "onboarding.wiz.s2.tabCapture": "Smart Capture",
@@ -175,7 +160,6 @@
   "onboarding.wiz.s2.recHigh": "High",
   "onboarding.wiz.s2.recStandard": "Standard",
   "onboarding.wiz.s2.recCompact": "Compact",
-
   "onboarding.wiz.s3.title": "Draw, open boards, and zoom live",
   "onboarding.wiz.s3.sub": "Freeze your screen to annotate, pull up textured boards, or magnify motion up to 8x",
   "onboarding.wiz.s3.tabDraw": "Draw on Screen",
@@ -197,7 +181,6 @@
   "onboarding.wiz.s3.shapeSub": "Pause at the end of a stroke for clean boxes, circles, or arrows",
   "onboarding.wiz.s3.crispLabel": "Text sharpness boost in zoom",
   "onboarding.wiz.s3.crispSub": "Keep small text and code sharp when magnified",
-
   "onboarding.wiz.s4.title": "Float reference pins & run class timers",
   "onboarding.wiz.s4.sub": "Pin screenshots or notes above every window and track group activities with four clock styles",
   "onboarding.wiz.s4.tabPin": "Clipboard Pin",
@@ -214,7 +197,6 @@
   "onboarding.wiz.s4.timerFaceSwiss": "Swiss",
   "onboarding.wiz.s4.timerDurLabel": "Default timer length",
   "onboarding.wiz.s4.minUnit": "{n}m",
-
   "onboarding.wiz.s5.title": "Pick shortcuts that fit your muscle memory",
   "onboarding.wiz.s5.sub": "Apply a recommended layout in one click or click any row on the right to record your own key",
   "onboarding.wiz.s5.presetsTitle": "Recommended layouts",
@@ -225,10 +207,8 @@
   "onboarding.wiz.s5.recording": "Press keys…",
   "onboarding.wiz.s5.unset": "Unset",
   "onboarding.wiz.s5.conflictOk": "All shortcuts ready to use",
-  "onboarding.wiz.s5.conflictOkSub": "No conflicts detected with other apps",
   "onboarding.wiz.s5.conflictCount": "{n} shortcut conflict(s) found",
   "onboarding.wiz.s5.howtoBtn": "How to fix",
-
   "onboarding.wiz.s6.title": "5-second test drive & summary",
   "onboarding.wiz.s6.sub": "Try your first capture right here and review your setup before you start",
   "onboarding.wiz.s6.permTitle": "macOS permissions",

@@ -11,7 +11,54 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+/// 대상과 같은 폴더에 임시 파일을 배타(`create_new`)로 써 `sync_all` 뒤 원자 교체한다.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("상위 폴더 생성 실패: {e}"))?;
+    let pid = std::process::id();
+    let mut last_err = None;
+    for _ in 0..16 {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".shookshok-tmp-{pid}-{seq}"));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(mut f) => {
+                let mut guard = TempFileGuard(Some(tmp.clone()));
+                f.write_all(bytes).map_err(|e| format!("임시 파일 쓰기 실패: {e}"))?;
+                f.sync_all().map_err(|e| format!("임시 파일 동기화 실패: {e}"))?;
+                drop(f);
+                fs::rename(&tmp, path).map_err(|e| format!("파일 교체 실패: {e}"))?;
+                guard.0 = None;
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+                continue;
+            }
+            Err(e) => return Err(format!("임시 파일 생성 실패: {e}")),
+        }
+    }
+    Err(last_err
+        .map(|e| format!("임시 파일 충돌: {e}"))
+        .unwrap_or_else(|| "임시 파일 충돌".into()))
+}
 
 pub const FILE_NAME: &str = "settings.json";
 pub const PORTABLE_MARKER: &str = "Shookshok.portable";
@@ -95,14 +142,9 @@ impl JsonFileStore {
         self.last_backup = Some(Instant::now());
     }
 
-    fn write_atomic(&self, value: &Value) -> std::io::Result<()> {
-        let tmp = self.dir.join(format!("{FILE_NAME}.tmp"));
-        {
-            let mut f = fs::File::create(&tmp)?;
-            f.write_all(serde_json::to_string_pretty(value).expect("직렬화").as_bytes())?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, self.path())
+    fn write_atomic(&self, value: &Value) -> Result<(), StoreError> {
+        let encoded = serde_json::to_string_pretty(value).map_err(|e| StoreError::Io(e.to_string()))?;
+        write_bytes_atomic(&self.path(), encoded.as_bytes()).map_err(StoreError::Io)
     }
 }
 
@@ -135,17 +177,8 @@ pub fn backup_pre_update(settings_path: &Path, from_version: &str) -> Result<Pat
         .collect();
     let suffix = if clean_ver.is_empty() { "unknown" } else { clean_ver.as_str() };
     let dest = dir.join(format!("settings.pre-{suffix}.json"));
-    let tmp = dir.join(format!("settings.pre-{suffix}.json.tmp"));
     let bytes = fs::read(settings_path).map_err(|e| format!("설정 백업 읽기 실패: {e}"))?;
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| format!("설정 백업 쓰기 실패: {e}"))?;
-        f.write_all(&bytes).map_err(|e| format!("설정 백업 기록 실패: {e}"))?;
-        f.sync_all().map_err(|e| format!("설정 백업 동기화 실패: {e}"))?;
-    }
-    if dest.exists() {
-        let _ = fs::remove_file(&dest);
-    }
-    fs::rename(&tmp, &dest).map_err(|e| format!("설정 백업 저장 실패: {e}"))?;
+    write_bytes_atomic(&dest, &bytes).map_err(|e| format!("설정 백업 저장 실패: {e}"))?;
     Ok(dest)
 }
 
@@ -191,7 +224,7 @@ impl SettingsStore for JsonFileStore {
         }
         let revision = next["sections"][name]["revision"].as_u64().unwrap_or(0) + 1;
         next["sections"][name] = json!({ "revision": revision, "data": data });
-        self.write_atomic(&next).map_err(|e| StoreError::Io(e.to_string()))?;
+        self.write_atomic(&next)?;
         self.file = next;
         if self.last_backup.map_or(true, |t| t.elapsed() >= BACKUP_EVERY) {
             self.rotate_backup();

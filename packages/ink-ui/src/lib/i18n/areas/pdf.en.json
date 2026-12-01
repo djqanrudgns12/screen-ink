@@ -43,7 +43,6 @@
   "pdf.color.white": "White",
   "pdf.color.black": "Black",
   "pdf.row.zoomWidth": "Zoom · Width",
-  "pdf.row.zoomExit": "Exit zoom",
   "pdf.row.zoomLevel": "Zoom level (1×–8×)",
   "pdf.row.zoomClickLock": "Left-click lock & draw",
   "pdf.row.zoomRightReturn": "Right-click clear & move",

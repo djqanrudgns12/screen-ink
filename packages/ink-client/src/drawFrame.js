@@ -5,19 +5,24 @@
  * @param {number} height
  */
 export function createRawBgraImage(data, width, height) {
+  /** @type {Uint8Array | null} */
+  let rawData = data;
   /** @type {any} */
   let canvasCache = null;
   return {
     kind: /** @type {const} */ ('raw-bgra'),
     width,
     height,
-    data,
+    get data() {
+      return rawData;
+    },
     /**
      * 2D 폴백 · 모자이크 · PNG 내보내기가 필요할 때만 1회 BGRA -> RGBA(불투명 alpha=255) 변환 캔버스를 만든다.
      * @param {(w: number, h: number) => any} [createCanvas]
      */
     toCanvasSource(createCanvas) {
       if (canvasCache) return canvasCache;
+      if (!rawData) return null;
       const factory =
         createCanvas ??
         ((w, h) => {
@@ -31,9 +36,9 @@ export function createRawBgraImage(data, width, height) {
       const rgba = new Uint8ClampedArray(width * height * 4);
       const n = width * height * 4;
       for (let i = 0; i < n; i += 4) {
-        rgba[i] = data[i + 2];
-        rgba[i + 1] = data[i + 1];
-        rgba[i + 2] = data[i];
+        rgba[i] = rawData[i + 2];
+        rgba[i + 1] = rawData[i + 1];
+        rgba[i + 2] = rawData[i];
         rgba[i + 3] = 255;
       }
       if (typeof ImageData === 'function') {
@@ -58,6 +63,7 @@ export function createRawBgraImage(data, width, height) {
         }
         canvasCache = null;
       }
+      rawData = null;
     },
   };
 }

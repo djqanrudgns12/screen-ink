@@ -131,6 +131,33 @@
 
   /** @type {Promise<void> | undefined} */
   let loadingFrame;
+  const deferredFrameCloses = new Set();
+
+  function closeFrameSafely(img) {
+    if (!img) return;
+    if (pendingExports.size > 0) {
+      deferredFrameCloses.add(img);
+      return;
+    }
+    if (typeof img.close === 'function') img.close();
+  }
+
+  function flushDeferredFrameCloses() {
+    if (pendingExports.size > 0 || deferredFrameCloses.size === 0) return;
+    for (const img of deferredFrameCloses) {
+      if (typeof img?.close === 'function') img.close();
+    }
+    deferredFrameCloses.clear();
+  }
+
+  function logUi(level, message) {
+    if (typeof client.uiLog === 'function') {
+      void client.uiLog(level, message);
+    } else {
+      console.debug(`[draw:${level}]`, message);
+    }
+  }
+
   $effect(() => {
     const url = frameUrl;
     if (!url) return;
@@ -143,7 +170,7 @@
       if (client.drawFrame && url.startsWith('http://ink.localhost/')) {
         bitmap = await client.drawFrame(sessionId, abort.signal);
         if (abort.signal.aborted) {
-          bitmap?.close();
+          closeFrameSafely(bitmap);
           return;
         }
       }
@@ -172,17 +199,18 @@
     })().catch(() => {
       if (!abort.signal.aborted) {
         bgFailed = true;
-        client.uiLog?.('warn', 'draw frame decode failed');
+        logUi('warn', 'draw frame decode failed');
       }
     });
     return () => {
       abort.abort();
-      if (bgImage && bgImage !== bitmap && typeof bgImage.close === 'function') {
-        bgImage.close();
-      }
-      bitmap?.close?.();
       fallbackImage?.removeAttribute('src');
-      bgImage = null;
+      const curBg = bgImage;
+      if (curBg && curBg !== bitmap) closeFrameSafely(curBg);
+      closeFrameSafely(bitmap);
+      if (pendingExports.size === 0) {
+        bgImage = null;
+      }
     };
   });
 
@@ -197,7 +225,7 @@
     const paintMs = at - mountedAt;
     const loadMs = imageReadyAt ? imageReadyAt - mountedAt : undefined;
     if (paintInfo) {
-      client.uiLog?.(
+      logUi(
         'info',
         `draw first-paint renderMs=${(renderMs ?? 0).toFixed(1)} usedGl=${Boolean(paintInfo.usedGl)} bgFailed=${Boolean(paintInfo.bgFailed)}`,
       );
@@ -239,6 +267,35 @@
     pushIsland();
   }
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let styleSaveTimer = null;
+  /** @type {Array<[string, unknown]>} */
+  let pendingStyleSaves = [];
+
+  function flushStyleSaves() {
+    if (styleSaveTimer !== null) {
+      clearTimeout(styleSaveTimer);
+      styleSaveTimer = null;
+    }
+    if (!pendingStyleSaves.length || typeof client?.updateSetting !== 'function') {
+      pendingStyleSaves = [];
+      return;
+    }
+    const batch = pendingStyleSaves;
+    pendingStyleSaves = [];
+    for (const [k, v] of batch) {
+      Promise.resolve(client.updateSetting(k, v)).catch(() => {});
+    }
+  }
+
+  function queueStyleSetting(path, value) {
+    const idx = pendingStyleSaves.findIndex(([k]) => k === path);
+    if (idx >= 0) pendingStyleSaves[idx] = [path, value];
+    else pendingStyleSaves.push([path, value]);
+    if (styleSaveTimer !== null) clearTimeout(styleSaveTimer);
+    styleSaveTimer = setTimeout(flushStyleSaves, 150);
+  }
+
   /**
    * 도구 막대·색 굵기 패널 변경을 설정에 저장한다.
    * - 칠판(`background !== 'frame'`) 위에서는 세션 전용 스타일 상태만 갱신하고 `draw.color`/`draw.width`/`tools[].color`/`lastColor`를 오염시키지 않는다.
@@ -256,7 +313,7 @@
         const merged = serializeAnnotateStyle({ ...base, recentColors: next.recentColors });
         if (merged !== lastSyncedStyleRaw) {
           lastSyncedStyleRaw = merged;
-          Promise.resolve(client.updateSetting('annotate.style', merged)).catch(() => {});
+          queueStyleSetting('annotate.style', merged);
         }
       }
       return;
@@ -264,17 +321,17 @@
     const raw = serializeAnnotateStyle(next);
     if (raw !== lastSyncedStyleRaw) {
       lastSyncedStyleRaw = raw;
-      Promise.resolve(client.updateSetting('annotate.style', raw)).catch(() => {});
+      queueStyleSetting('annotate.style', raw);
     }
     if (
       meta?.kind === 'size' &&
       typeof meta.size === 'number' &&
       (meta.toolId === 'pen' || meta.toolId === 'line' || meta.toolId === 'rect' || meta.toolId === 'ellipse')
     ) {
-      Promise.resolve(client.updateSetting('draw.width', clampDrawSettingWidth(meta.size))).catch(() => {});
+      queueStyleSetting('draw.width', clampDrawSettingWidth(meta.size));
     }
     if (meta?.kind === 'color' && meta.color && BASIC_COLOR_CODES.includes(meta.color)) {
-      Promise.resolve(client.updateSetting('draw.color', meta.color)).catch(() => {});
+      queueStyleSetting('draw.color', meta.color);
     }
   }
 
@@ -336,7 +393,12 @@
     return buildDrawIslandPatch(sessionId, engine.islandPatch, { idleDim, avoid: cursorAvoid });
   }
 
+  let lastIdleResetAt = 0;
+
   function resetIdleTimer() {
+    const now = nowMs();
+    if (!idleDim && idleTimer !== null && now - lastIdleResetAt < 500) return;
+    lastIdleResetAt = now;
     if (idleTimer !== null) clearTimeout(idleTimer);
     if (idleDim) {
       idleDim = false;
@@ -411,12 +473,15 @@
     const unsubscribe = engine.subscribe(() => {
       syncMinimap();
       resetIdleTimer();
-      pushIsland();
+      if (engine.gesture?.kind !== 'draw') {
+        pushIsland();
+      }
     });
     syncMinimap();
     resetIdleTimer();
     return () => {
       alive = false;
+      flushStyleSaves();
       if (idleTimer !== null) {
         clearTimeout(idleTimer);
         idleTimer = null;
@@ -558,7 +623,7 @@
         ...(reserved?.ticket != null ? { ticket: reserved.ticket } : {}),
       });
       if (exportRes && exportRes.ok === false) {
-        client.uiLog?.('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
+        logUi('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
       }
     })();
 
@@ -567,6 +632,10 @@
       await work;
     } finally {
       pendingExports.delete(work);
+      if (pendingExports.size === 0) {
+        flushDeferredFrameCloses();
+        if (finished) bgImage = null;
+      }
     }
   }
 
@@ -635,6 +704,7 @@
     if (finished) return;
     finished = true;
     closing = true;
+    flushStyleSaves();
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
     readyRaf1 = 0;
@@ -647,6 +717,8 @@
     const doc = engine.hasItems() ? engine.exportDocument() : null;
     const summary = buildFinishSummary();
     await flushPendingExports(5000);
+    flushDeferredFrameCloses();
+    bgImage = null;
     client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined }, summary);
   }
 

@@ -1,4 +1,4 @@
-# 푸시마다: 순수 크레이트·인식 재생(ubuntu) + Windows·맥 어댑터 빌드·clippy + UI 시험·진척도 보고서 검사.
+# 푸시마다: 순수 크레이트·인식 재생(ubuntu) + Windows·맥 어댑터 빌드·단위 시험·clippy + UI 시험·빌드·에셋 검사.
 # 공개 저장소라 러너 시간은 무료. OS 화면이 필요한 시험(실제 앱·M1 진입 시간)은 각 개발 PC에서 따로 잰다.
 name: ci
 on:
@@ -70,11 +70,15 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # Windows에서 고친 공통 코드가 맥 빌드를 깨지 않는지
+      # Windows에서 고친 공통 코드가 맥 빌드를 깨지 않는지 + 비GUI 단위 시험
       - name: clippy(맥 어댑터·플러그인 포함)
         run: |
           cargo clippy --workspace --exclude screen-ink --exclude ink-platform-windows --all-targets -- -D warnings
           cargo clippy -p tauri-plugin-screen-ink --features telemetry --all-targets -- -D warnings
+      - name: 시험(맥 어댑터·플러그인 비GUI 단위 시험)
+        run: |
+          cargo test -p ink-platform-macos --lib -- --test-threads=1
+          cargo test -p tauri-plugin-screen-ink --features telemetry --lib -- --test-threads=1
 
   ui:
     runs-on: ubuntu-latest
@@ -88,5 +92,8 @@ jobs:
       - run: npm run i18n:check
       - run: npm test
       - run: npm run check
+      - run: npm run build
+      - name: 에셋 무결성 검사
+        run: node scripts/check-board-assets.mjs && node scripts/check-timer-assets.mjs
       - name: 텔레메트리 워커 시험
         run: node --test infra/telemetry-worker/test/worker.test.mjs

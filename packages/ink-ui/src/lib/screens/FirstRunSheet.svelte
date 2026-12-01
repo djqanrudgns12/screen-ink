@@ -156,9 +156,10 @@
       (!permissions.screen || !permissions.accessibility),
   );
 
-  // 맥 권한 카드가 열려 있는 동안 1초마다 상태를 다시 읽는다(R2-ONB-2)
+  // 맥 권한 카드가 열려 있고 미승인 권한이 있을 때만 1초마다 상태를 다시 읽는다(R2-ONB-2)
   $effect(() => {
     if (!open || platform !== 'macos') return;
+    if (permissions != null && !hasMissingPerm) return;
     runAction('perm.refresh');
     const timer = setInterval(() => {
       runAction('perm.refresh');

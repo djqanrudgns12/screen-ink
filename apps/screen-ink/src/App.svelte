@@ -2,8 +2,25 @@
   import { onMount, untrack } from 'svelte';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
-  import { CaptureOverlay, CaptureToastHost, DrawOverlay, IslandHost, OnboardingWizard, PinToolbarWindow, PinView, RecordFrame, SettingsWindow, TimerWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui';
-  import { ZoomHud, computePopoverFit, locale, syncLang, t } from '@screen-ink/ui';
+  import { applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui/models/theme.js';
+  import { computePopoverFit } from '@screen-ink/ui/models/popoverFit.js';
+  import { locale, syncLang, t } from '@screen-ink/ui/i18n/index.svelte.js';
+
+  const VIEW_LOADERS = {
+    popover: () => import('@screen-ink/ui/screens/TrayPopoverScreen.svelte'),
+    island: () => import('@screen-ink/ui/screens/IslandHost.svelte'),
+    'capture-toast': () => import('@screen-ink/ui/screens/CaptureToastHost.svelte'),
+    pin: () => import('@screen-ink/ui/screens/PinView.svelte'),
+    'pin-toolbar': () => import('@screen-ink/ui/screens/PinToolbarWindow.svelte'),
+    'zoom-hud': () => import('@screen-ink/ui/screens/ZoomHud.svelte'),
+    recframe: () => import('@screen-ink/ui/screens/RecordFrame.svelte'),
+    update: () => import('@screen-ink/ui/screens/UpdateFloatingWindow.svelte'),
+    wizard: () => import('@screen-ink/ui/screens/OnboardingWizard.svelte'),
+    timer: () => import('@screen-ink/ui/screens/TimerWindow.svelte'),
+    settings: () => import('@screen-ink/ui/screens/SettingsWindow.svelte'),
+  };
+  const loadCaptureOverlay = () => import('@screen-ink/ui/screens/CaptureOverlay.svelte');
+  const loadDrawOverlay = () => import('@screen-ink/ui/screens/DrawOverlay.svelte');
 
   /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, pinId?: number, timerId?: number }} */
   let { client, view, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, pinId = 0, timerId = 1 } = $props();
@@ -28,6 +45,68 @@
       ? drawSession
       : null,
   );
+
+  /** @type {any} */
+  let ViewComponent = $state.raw(null);
+  /** @type {any} */
+  let CaptureOverlayComp = $state.raw(null);
+  /** @type {any} */
+  let DrawOverlayComp = $state.raw(null);
+
+  $effect(() => {
+    const v = view;
+    let alive = true;
+    if (v === 'overlay') {
+      ViewComponent = null;
+      if (!CaptureOverlayComp) {
+        void loadCaptureOverlay().then((m) => {
+          if (alive) CaptureOverlayComp = m.default;
+        });
+      }
+      if (!DrawOverlayComp) {
+        const prefetchDraw = () => {
+          if (!alive || DrawOverlayComp) return;
+          void loadDrawOverlay().then((m) => {
+            if (alive) DrawOverlayComp = m.default;
+          });
+        };
+        if (typeof requestIdleCallback === 'function') {
+          const id = requestIdleCallback(prefetchDraw, { timeout: 400 });
+          return () => {
+            alive = false;
+            cancelIdleCallback(id);
+          };
+        }
+        const tId = setTimeout(prefetchDraw, 120);
+        return () => {
+          alive = false;
+          clearTimeout(tId);
+        };
+      }
+      return () => {
+        alive = false;
+      };
+    }
+    const loader = VIEW_LOADERS[/** @type {keyof typeof VIEW_LOADERS} */ (v)] ?? VIEW_LOADERS.settings;
+    void loader().then((m) => {
+      if (alive) ViewComponent = m.default;
+    });
+    return () => {
+      alive = false;
+    };
+  });
+
+  $effect(() => {
+    if (drawHere && !DrawOverlayComp) {
+      let alive = true;
+      void loadDrawOverlay().then((m) => {
+        if (alive) DrawOverlayComp = m.default;
+      });
+      return () => {
+        alive = false;
+      };
+    }
+  });
 
   $effect(() => {
     // 언어·OS는 모든 창(8개)이 여기서 맞춘다(R2-I18N-2 — 바꾸면 다시 시작 없이 바로)
@@ -262,53 +341,73 @@
 
 {#if view === 'popover'}
   <div class="popover-shell" bind:this={shell}>
-    <TrayPopoverScreen {client} onClose={() => client.run('popover.close')} />
+    {#if ViewComponent}
+      <ViewComponent {client} onClose={() => client.run('popover.close')} />
+    {/if}
   </div>
 {:else if view === 'island'}
   <div bind:this={shell}>
-    <IslandHost {client} dock={islandDock} />
+    {#if ViewComponent}
+      <ViewComponent {client} dock={islandDock} />
+    {/if}
   </div>
 {:else if view === 'capture-toast'}
-  <CaptureToastHost {client} />
+  {#if ViewComponent}
+    <ViewComponent {client} />
+  {/if}
 {:else if view === 'overlay'}
   {#if drawHere}
     {#key drawHere.session}
-      <DrawOverlay {client} {monitorId} session={drawHere} />
+      {#if DrawOverlayComp}
+        <DrawOverlayComp {client} {monitorId} session={drawHere} />
+      {/if}
     {/key}
-  {:else}
-    <CaptureOverlay {client} {monitorId} />
+  {:else if CaptureOverlayComp}
+    <CaptureOverlayComp {client} {monitorId} />
   {/if}
 {:else if view === 'pin'}
-  <PinView {client} {pinId} />
+  {#if ViewComponent}
+    <ViewComponent {client} {pinId} />
+  {/if}
 {:else if view === 'pin-toolbar'}
-  <PinToolbarWindow {client} />
+  {#if ViewComponent}
+    <ViewComponent {client} />
+  {/if}
 {:else if view === 'zoom-hud'}
-  <ZoomHud {client} />
+  {#if ViewComponent}
+    <ViewComponent {client} />
+  {/if}
 {:else if view === 'recframe'}
-  {#if recRect}
-    <RecordFrame {...recRect} />
+  {#if recRect && ViewComponent}
+    <ViewComponent {...recRect} />
   {/if}
 {:else if view === 'update'}
-  <UpdateFloatingWindow {client} onClose={() => client.run('update.hide')} />
+  {#if ViewComponent}
+    <ViewComponent {client} onClose={() => client.run('update.hide')} />
+  {/if}
 {:else if view === 'wizard'}
-  <OnboardingWizard
-    {client}
-    initialStep={activeWizardStep}
-    replay={activeWizardReplay}
-    onClose={() => client.run('wizard.close')}
-    onOpenSettings={() => client.run('wizard.openSettings')}
-  />
+  {#if ViewComponent}
+    <ViewComponent
+      {client}
+      initialStep={activeWizardStep}
+      replay={activeWizardReplay}
+      onClose={() => client.run('wizard.close')}
+      onOpenSettings={() => client.run('wizard.openSettings')}
+    />
+  {/if}
 {:else if view === 'timer'}
   <svelte:boundary>
-    <TimerWindow {client} {timerId} />
+    {#if ViewComponent}
+      <ViewComponent {client} {timerId} />
+    {/if}
     {#snippet failed(_err, reset)}
       <div class="boundary-outer" role="alert">
         <button type="button" onclick={reset}>{t('timer.boundary.retry')}</button>
       </div>
     {/snippet}
   </svelte:boundary>
-{:else}
-  <SettingsWindow
+{:else if ViewComponent}
+  <ViewComponent
     {client}
     fluid={true}
     maximized={settingsMaximized}

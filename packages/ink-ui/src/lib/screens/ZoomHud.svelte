@@ -21,7 +21,7 @@
   let { client, class: className = '' } = $props();
 
   /** @type {import('@screen-ink/client').LiveZoomState | null} */
-  let zoom = $state(null);
+  let zoom = $state.raw(null);
   let pulseSeq = $state(0);
   let pulseActive = $state(false);
   let vw = $state(typeof window !== 'undefined' ? window.innerWidth : 1920);

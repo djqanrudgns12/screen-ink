@@ -24,15 +24,75 @@ function exportRequest(action, bytes, meta) {
   return { body, headers };
 }
 
-/** @returns {import('./index.js').InkClient} */
-export function createTauriClient() {
+const VIEW_EVENTS = Object.freeze({
+  popover: ['screen-ink://state'],
+  settings: ['screen-ink://state', 'screen-ink://update', 'screen-ink://update-check-finished'],
+  wizard: ['screen-ink://state', 'screen-ink://afterimage', 'screen-ink://island', 'screen-ink://capture-toast'],
+  island: ['screen-ink://state', 'screen-ink://island', 'screen-ink://capture'],
+  'capture-toast': ['screen-ink://state', 'screen-ink://capture-toast', 'screen-ink://capture-toast-dialog', 'screen-ink://island'],
+  overlay: [
+    'screen-ink://state',
+    'screen-ink://overlay',
+    'screen-ink://capture',
+    'screen-ink://capture-command',
+    'screen-ink://draw',
+    'screen-ink://draw-command',
+    'screen-ink://afterimage',
+    'screen-ink://capture-commit',
+  ],
+  pin: ['screen-ink://state', 'screen-ink://pin-style', 'screen-ink://pin-image-ready', 'screen-ink://pin-toolbar-cmd', 'screen-ink://pin-toolbar-state'],
+  'pin-toolbar': ['screen-ink://state', 'screen-ink://pin-toolbar-open', 'screen-ink://pin-toolbar-sync', 'screen-ink://pin-toolbar-hide'],
+  'zoom-hud': ['screen-ink://state', 'screen-ink://zoom'],
+  recframe: ['screen-ink://state'],
+  update: ['screen-ink://state', 'screen-ink://update', 'screen-ink://update-check-finished'],
+  timer: ['screen-ink://state', 'screen-ink://system-power', 'screen-ink://timer-audio-owner', 'screen-ink://timer-close-all'],
+});
+
+/**
+ * @param {{ view?: string }} [opts]
+ * @returns {import('./index.js').InkClient}
+ */
+export function createTauriClient(opts = {}) {
   /** @type {ReturnType<typeof createEventHub> | null} */
   let hub = null;
-  let boundsDelivery = Promise.resolve();
+  const allowedEvents = opts?.view && VIEW_EVENTS[opts.view] ? new Set(VIEW_EVENTS[opts.view]) : null;
+  /** @type {Promise<import('./index.js').InkState> | null} */
+  let inflightState = null;
+  let islandBoundsInFlight = false;
+  let hasPendingIslandBounds = false;
+  /** @type {any} */
+  let pendingIslandBounds = null;
   let toastBoundsDelivery = Promise.resolve();
   let pinToolbarBoundsDelivery = Promise.resolve();
+
+  function ensureHub() {
+    hub ??= createEventHub(listen, allowedEvents);
+    return hub;
+  }
+
+  async function flushIslandBounds() {
+    if (islandBoundsInFlight || !hasPendingIslandBounds) return;
+    islandBoundsInFlight = true;
+    try {
+      while (hasPendingIslandBounds) {
+        hasPendingIslandBounds = false;
+        const next = pendingIslandBounds;
+        await emitTo('ink-island', 'screen-ink://island-bounds', next);
+      }
+    } finally {
+      islandBoundsInFlight = false;
+    }
+  }
+
   return {
-    getState: () => cmd('get_state'),
+    getState: () => {
+      if (!inflightState) {
+        inflightState = cmd('get_state').finally(() => {
+          inflightState = null;
+        });
+      }
+      return inflightState;
+    },
     getStorageStats: () => cmd('get_storage_stats'),
     updateSetting: (path, value) => cmd('update_setting', { path, value }),
     previewShortcut: (id, combo) => cmd('preview_shortcut', { id, combo }),
@@ -57,10 +117,10 @@ export function createTauriClient() {
       cmd('save_last_with', { toastId: toastId ?? null, opts: opts ?? null, saveAs: Boolean(saveAs) }),
     setCaptureToastFocusable: (focusable) => cmd('set_capture_toast_focusable', { focusable: Boolean(focusable) }),
     reportIslandBounds(bounds) {
-      // 스프링이 넓어지는 중에 숨더라도 앞선 보고가 뒤늦게 본체를 되살리지 않도록 순서를 지킨다.
-      const sent = boundsDelivery.then(() => emitTo('ink-island', 'screen-ink://island-bounds', bounds));
-      boundsDelivery = sent.catch(() => {});
-      return sent;
+      // 스프링이 넓어지는 중에 숨더라도 중간 프레임은 건너뛰고 최신 본체 좌표(또는 숨김 null)만 직렬 전송한다.
+      pendingIslandBounds = bounds;
+      hasPendingIslandBounds = true;
+      return flushIslandBounds();
     },
     reportCaptureToastBounds(bounds) {
       const sent = toastBoundsDelivery.then(() => emitTo('ink-capture-toast', 'screen-ink://capture-toast-bounds', bounds));
@@ -136,14 +196,13 @@ export function createTauriClient() {
     timerClaimAudio: (kind) => cmd('timer_claim_audio', { kind }),
     reportSelfLayout: (payload) => cmd('report_self_layout', payload),
     getUpdateCheckResult: (requestId) => cmd('get_update_check_result', { requestId }),
+    uiLog: (level, message) => cmd('ui_log', { level, message: String(message ?? '').slice(0, 400) }).catch(() => {}),
     whenUpdateReady() {
-      hub ??= createEventHub(listen);
-      return hub.updateReady;
+      return ensureHub().updateReady;
     },
     subscribe(handler) {
       // 창마다 듣기는 한 번만(hub.js — 구독마다 listen을 걸면 등록 전에 온 사건을 놓친다)
-      hub ??= createEventHub(listen);
-      return hub.add(handler);
+      return ensureHub().add(handler);
     },
   };
 }

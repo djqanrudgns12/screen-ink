@@ -151,7 +151,9 @@ unsafe fn run(target: HWND, pid: u32, mut style: BorderStyle, ready: mpsc::SyncS
             UnhookWinEvent(hook);
         }
     }
-    KillTimer(hwnd, timer);
+    if timer != 0 {
+        KillTimer(hwnd, timer);
+    }
     DestroyWindow(hwnd);
 }
 
@@ -239,7 +241,10 @@ unsafe fn paint(hwnd: HWND, at: POINT, s: Shape) -> bool {
     }
     let mut bits = null_mut();
     let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if bitmap.is_null() {
+    if bitmap.is_null() || bits.is_null() {
+        if !bitmap.is_null() {
+            DeleteObject(bitmap);
+        }
         DeleteDC(dc);
         return false;
     }

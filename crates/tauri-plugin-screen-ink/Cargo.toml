@@ -23,8 +23,9 @@ serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "system-proxy"], optional = true }
-getrandom = { version = "0.4", optional = true }
+getrandom = { version = "0.3", optional = true }
 tauri = { version = "2.10", features = ["tray-icon"] }
+tokio = { version = "1", default-features = false, features = ["time"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
