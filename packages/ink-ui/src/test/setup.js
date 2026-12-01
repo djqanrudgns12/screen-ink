@@ -5,19 +5,7 @@ import { afterEach, beforeEach } from 'vitest';
 beforeEach(async () => {
   await setup();
   return () => {
-    try {
-      cleanup();
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('effect_update_depth_exceeded')) {
-        // 의도된 반응성 루프 재현 시험(test.fails) 직후 Svelte 5의 잔류 batch 정리에서
-        // 동일 오류가 재발생할 수 있으므로 DOM만 비우고 테스트 실행 자체를 오염시키지 않는다.
-        if (typeof document !== 'undefined') {
-          document.body.innerHTML = '';
-        }
-        return;
-      }
-      throw err;
-    }
+    cleanup();
   };
 });
 
