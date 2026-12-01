@@ -41,9 +41,14 @@ export function createTauriClient() {
     savePdf: (bytes, name) => cmd('save_pdf', { bytes: Array.from(bytes), name }),
     systemFonts: () => cmd('system_fonts'),
     audioInputs: () => cmd('audio_inputs'),
-    async run(action, id) {
+    async run(action, id, opts) {
       if (action === 'island.ready' && !(await hub?.islandReady)) return;
-      return cmd('run', { action, id });
+      return cmd('run', {
+        action,
+        id,
+        offerId: opts?.offerId ?? null,
+        requestId: opts?.requestId ?? null,
+      });
     },
     reportIslandBounds(bounds) {
       // 스프링이 넓어지는 중에 숨더라도 앞선 보고가 뒤늦게 본체를 되살리지 않도록 순서를 지킨다.
@@ -94,6 +99,11 @@ export function createTauriClient() {
     captureCommitAnnotated: (meta, rgba) => invoke('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba)),
     exportDiagnostics: (opts) => cmd('export_diagnostics', { includeShortcuts: opts?.includeShortcuts ?? true }),
     getUpdateState: () => cmd('get_update_state'),
+    getUpdateCheckResult: (requestId) => cmd('get_update_check_result', { requestId }),
+    whenUpdateReady() {
+      hub ??= createEventHub(listen);
+      return hub.updateReady;
+    },
     subscribe(handler) {
       // 창마다 듣기는 한 번만(hub.js — 구독마다 listen을 걸면 등록 전에 온 사건을 놓친다)
       hub ??= createEventHub(listen);

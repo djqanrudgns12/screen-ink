@@ -11,13 +11,16 @@
 //! - WindowServer(메뉴 막대·커서)·Dock 소유 창은 앱 창이 아니라 화면 장식이라 목록에서 뺀다
 
 use crate::coords::{RectF, Space};
+use ink_app::ports::PresentationState;
 use ink_domain::geometry::PhysRect;
 use ink_domain::snapshot::RawWindow;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_foundation::CFArray;
-use objc2_core_graphics::{kCGNullWindowID, CGWindowListCopyWindowInfo, CGWindowListOption};
+use objc2_core_graphics::{
+    kCGNullWindowID, CGDisplayBounds, CGDisplayMirrorsDisplay, CGGetActiveDisplayList, CGWindowListCopyWindowInfo, CGWindowListOption,
+};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use std::collections::HashMap;
 
@@ -142,9 +145,111 @@ pub(crate) fn pick_foreground(list: &[RawWindow], front_pid: Option<u32>, own_pi
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeWindow {
+    pub pid: i32,
+    pub layer: i32,
+    pub alpha: f64,
+    pub owner: String,
+    pub bounds: RectF,
+}
+
+/// 모든 활성 디스플레이와 화면상 창으로 발표/전체 화면 점유 여부를 3상태로 판정한다(순수 함수).
+/// 창 제목은 참조하지 않으며, Finder 일반/훑어보기 창은 포함하고 시스템 크롬·자체 앱·배경·반투명은 제외한다.
+pub fn classify_presentation(displays: &[RectF], windows: &[ProbeWindow], own_pid: i32) -> PresentationState {
+    if displays.is_empty() {
+        return PresentationState::Unknown;
+    }
+    let mut saw_ambiguous = false;
+    for w in windows {
+        if w.pid == own_pid || w.layer < 0 || w.alpha < 0.9 {
+            continue;
+        }
+        if CHROME_OWNERS.contains(&w.owner.as_str()) || w.owner == "Dock" {
+            continue;
+        }
+        for d in displays {
+            let w_right = w.bounds.x + w.bounds.w;
+            let w_bottom = w.bounds.y + w.bounds.h;
+            let d_right = d.x + d.w;
+            let d_bottom = d.y + d.h;
+            if w.bounds.x > d.x + 2.0 || w_right < d_right - 2.0 {
+                continue;
+            }
+            let full_height = w.bounds.y <= d.y + 2.0 && w_bottom >= d_bottom - 2.0;
+            let notched_or_menubar = w.bounds.y <= d.y + 44.0 && w_bottom >= d_bottom - 2.0;
+            if full_height || (w.layer > 0 && notched_or_menubar) {
+                return PresentationState::Blocked;
+            }
+            if w.layer == 0 && notched_or_menubar {
+                saw_ambiguous = true;
+            }
+        }
+    }
+    if saw_ambiguous {
+        PresentationState::Unknown
+    } else {
+        PresentationState::Clear
+    }
+}
+
+/// 백그라운드 스레드에서도 안전하게 발표/전체 화면 여부를 조회한다(`NSScreen`/`capture::warm()` 미호출).
+pub fn presentation_state() -> PresentationState {
+    let mut ids = [0u32; 16];
+    let mut n = 0u32;
+    // SAFETY: 스택 버퍼 길이를 넘겨 활성 디스플레이 ID만 읽는다.
+    let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut n) };
+    if err != objc2_core_graphics::CGError(0) {
+        return PresentationState::Unknown;
+    }
+    let displays: Vec<RectF> = ids[..n as usize]
+        .iter()
+        .copied()
+        .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
+        .map(|id| {
+            let r = CGDisplayBounds(id);
+            RectF::new(r.origin.x, r.origin.y, r.size.width, r.size.height)
+        })
+        .collect();
+    if displays.is_empty() {
+        return PresentationState::Unknown;
+    }
+
+    let opts = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) else {
+        return PresentationState::Unknown;
+    };
+    // SAFETY: CFArray와 NSArray는 무료 다리(toll-free bridged)이고 원소는 CoreGraphics 사전이다.
+    let list: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe { &*(&*list as *const CFArray as *const NSArray<NSDictionary<NSString, AnyObject>>) };
+    let mut probed = Vec::with_capacity(list.count());
+    for d in list.iter() {
+        let Some(pid) = num(&d, "kCGWindowOwnerPID").map(|v| v.intValue()) else {
+            continue;
+        };
+        let layer = num(&d, "kCGWindowLayer").map(|v| v.intValue()).unwrap_or(0);
+        let alpha = num(&d, "kCGWindowAlpha").map(|v| v.doubleValue()).unwrap_or(1.0);
+        let owner = d
+            .objectForKey(&NSString::from_str("kCGWindowOwnerName"))
+            .and_then(|o| o.downcast::<NSString>().ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let Some(rect) = bounds(&d) else { continue };
+        probed.push(ProbeWindow {
+            pid,
+            layer,
+            alpha,
+            owner,
+            bounds: rect,
+        });
+    }
+    classify_presentation(&displays, &probed, std::process::id() as i32)
+}
+
 #[cfg(test)]
 mod foreground_tests {
-    use super::pick_foreground;
+    use super::{classify_presentation, pick_foreground, ProbeWindow};
+    use crate::coords::RectF;
+    use ink_app::ports::PresentationState;
     use ink_domain::geometry::PhysRect;
     use ink_domain::snapshot::RawWindow;
 
@@ -169,5 +274,63 @@ mod foreground_tests {
     fn 맨_앞_앱에_창이_없으면_없음() {
         let list = [w(2, 5, false)];
         assert_eq!(pick_foreground(&list, Some(7), 1), None);
+    }
+
+    fn pw(pid: i32, layer: i32, alpha: f64, owner: &str, bounds: RectF) -> ProbeWindow {
+        ProbeWindow {
+            pid,
+            layer,
+            alpha,
+            owner: owner.into(),
+            bounds,
+        }
+    }
+
+    #[test]
+    fn 보조_디스플레이_슬라이드와_특수_발표_창을_차단으로_분류한다() {
+        let displays = [RectF::new(0.0, 0.0, 1512.0, 982.0), RectF::new(1512.0, 0.0, 1920.0, 1080.0)];
+        // 주 화면엔 발표자 노트 창, 보조 화면엔 전체 슬라이드
+        let windows = [
+            pw(200, 0, 1.0, "Microsoft PowerPoint", RectF::new(40.0, 60.0, 1000.0, 700.0)),
+            pw(200, 0, 1.0, "Microsoft PowerPoint", RectF::new(1512.0, 0.0, 1920.0, 1080.0)),
+        ];
+        assert_eq!(classify_presentation(&displays, &windows, 999), PresentationState::Blocked);
+
+        // 비Zero layer + 노치 38pt 여백 특수 발표 창
+        let special = [pw(300, 1000, 1.0, "Keynote", RectF::new(0.0, 38.0, 1512.0, 944.0))];
+        assert_eq!(classify_presentation(&displays, &special, 999), PresentationState::Blocked);
+    }
+
+    #[test]
+    fn 모호한_최대화는_미정으로_보류하고_자체창_배경_반투명은_무시한다() {
+        let displays = [RectF::new(0.0, 0.0, 1512.0, 982.0)];
+        // layer=0이고 메뉴바/노치 높이만큼 빠진 창은 Unknown으로 보수 보류
+        let ambiguous = [pw(400, 0, 1.0, "Safari", RectF::new(0.0, 25.0, 1512.0, 957.0))];
+        assert_eq!(classify_presentation(&displays, &ambiguous, 999), PresentationState::Unknown);
+
+        // 자체 앱 전체 창·배경(layer < 0)·반투명(alpha < 0.9)·Window Server는 무시 -> Clear
+        let ignorable = [
+            pw(999, 0, 1.0, "Shookshok", RectF::new(0.0, 0.0, 1512.0, 982.0)),
+            pw(10, -2147483624, 1.0, "Finder", RectF::new(0.0, 0.0, 1512.0, 982.0)),
+            pw(20, 0, 0.5, "Overlay", RectF::new(0.0, 0.0, 1512.0, 982.0)),
+            pw(30, 24, 1.0, "Window Server", RectF::new(0.0, 0.0, 1512.0, 982.0)),
+        ];
+        assert_eq!(classify_presentation(&displays, &ignorable, 999), PresentationState::Clear);
+
+        // Finder 일반/훑어보기 창(layer >= 0)이 전체를 덮으면 Blocked
+        let finder_full = [pw(10, 0, 1.0, "Finder", RectF::new(0.0, 0.0, 1512.0, 982.0))];
+        assert_eq!(classify_presentation(&displays, &finder_full, 999), PresentationState::Blocked);
+
+        // 디스플레이 정보 없으면 Unknown
+        assert_eq!(classify_presentation(&[], &ignorable, 999), PresentationState::Unknown);
+
+        // 다중 모니터에서 왼쪽 모니터에 걸친 창이나 높이가 모자란 창은 오른쪽 모니터를 덮었다고 오판하지 않는다.
+        let dual = [RectF::new(0.0, 0.0, 1920.0, 1080.0), RectF::new(1920.0, 0.0, 1920.0, 1080.0)];
+        let cross_or_partial = [
+            pw(200, 0, 1.0, "Preview", RectF::new(-500.0, 0.0, 1920.0, 1080.0)),
+            pw(200, 0, 1.0, "Preview", RectF::new(1000.0, 0.0, 1920.0, 1080.0)),
+            pw(200, 0, 1.0, "Preview", RectF::new(1920.0, 0.0, 1920.0, 900.0)),
+        ];
+        assert_eq!(classify_presentation(&dual, &cross_or_partial, 999), PresentationState::Clear);
     }
 }

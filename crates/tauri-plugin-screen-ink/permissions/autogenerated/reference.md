@@ -6,6 +6,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 
 - `allow-get-state`
 - `allow-get-update-state`
+- `allow-get-update-check-result`
 - `allow-update-setting`
 - `allow-preview-shortcut`
 - `allow-set-shortcut`
@@ -409,6 +410,32 @@ Enables the get_state command without any pre-configured scope.
 <td>
 
 Denies the get_state command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-get-update-check-result`
+
+</td>
+<td>
+
+Enables the get_update_check_result command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-get-update-check-result`
+
+</td>
+<td>
+
+Denies the get_update_check_result command without any pre-configured scope.
 
 </td>
 </tr>

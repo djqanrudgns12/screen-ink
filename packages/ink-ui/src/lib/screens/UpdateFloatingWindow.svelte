@@ -9,6 +9,7 @@
     formatSpeed,
     normalizeUpdateState,
     resolveChannelProfile,
+    resolveIncomingUpdate,
     shouldAutoSwitchToStatus,
   } from '../models/updatePopup.js';
 
@@ -39,25 +40,12 @@
   let platform = $state('windows');
   /** @type {string | null} */
   let lastStatus = null;
+  let lastRevision = 0;
 
   onMount(() => {
     let alive = true;
     if (client) {
-      if (typeof client.getState === 'function') {
-        void client.getState().then((s) => {
-          if (!alive || !s) return;
-          syncLang(s);
-          if (!platformProp && (s.platform === 'windows' || s.platform === 'macos')) {
-            platform = s.platform;
-          }
-        });
-      }
-      if (typeof client.getUpdateState === 'function') {
-        void client.getUpdateState().then((u) => {
-          if (!alive || !u) return;
-          applyIncomingUpdate(u);
-        });
-      }
+      // B-15 · P1 #12: 네이티브 listen('screen-ink://update') 등록 완료 뒤 getUpdateState()를 호출한다.
       const off = client.subscribe((e) => {
         if (!alive) return;
         if (e.type === 'state') {
@@ -69,6 +57,24 @@
           applyIncomingUpdate(e.update);
         }
       });
+      if (typeof client.getState === 'function') {
+        void client.getState().then((s) => {
+          if (!alive || !s) return;
+          syncLang(s);
+          if (!platformProp && (s.platform === 'windows' || s.platform === 'macos')) {
+            platform = s.platform;
+          }
+        });
+      }
+      if (typeof client.getUpdateState === 'function') {
+        void Promise.resolve(client.whenUpdateReady?.()).then(() => {
+          if (!alive) return null;
+          return client.getUpdateState?.();
+        }).then((u) => {
+          if (!alive || u === undefined) return;
+          applyIncomingUpdate(u);
+        });
+      }
       return () => {
         alive = false;
         off?.();
@@ -83,13 +89,19 @@
    * @param {any} nextRaw
    */
   function applyIncomingUpdate(nextRaw) {
-    if (!nextRaw) {
+    const decision = resolveIncomingUpdate(lastRevision, nextRaw);
+    if (!decision.accept) {
+      return;
+    }
+    lastRevision = decision.revision;
+    const snap = decision.snapshot;
+    if (!snap) {
       rawState = null;
       lastStatus = null;
       return;
     }
-    rawState = nextRaw;
-    const nextNorm = normalizeUpdateState(nextRaw);
+    rawState = snap;
+    const nextNorm = normalizeUpdateState(snap);
     if (shouldAutoSwitchToStatus(lastStatus, nextNorm.status)) {
       activeTab = 'status';
     } else if (lastStatus && lastStatus !== 'available' && nextNorm.status === 'available') {
@@ -286,12 +298,15 @@
     ];
   });
 
+  let hasLiveOffer = $derived(Boolean(update ?? rawState));
+
   /**
    * @param {import('@screen-ink/client').InkAction} action
+   * @param {{ offerId?: string, requestId?: string }} [opts]
    */
-  function dispatch(action) {
+  function dispatch(action, opts = undefined) {
     if (!client) return;
-    void client.run(action);
+    void client.run(action, undefined, opts);
   }
 
   function handleClose() {
@@ -303,13 +318,24 @@
   }
 
   function handleInstall() {
+    if (!hasLiveOffer) return;
+    if (ui.actionKind === 'openRelease') {
+      dispatch('update.openReleaseNotes');
+      return;
+    }
     activeTab = 'status';
-    dispatch('update.install');
+    dispatch('update.install', ui.offerId ? { offerId: ui.offerId } : undefined);
   }
 
   function handleRetry() {
+    if (!hasLiveOffer) return;
     activeTab = 'status';
-    dispatch('update.retry');
+    dispatch('update.retry', ui.offerId ? { offerId: ui.offerId } : undefined);
+  }
+
+  function handleCancel() {
+    if (!hasLiveOffer) return;
+    dispatch('update.cancel', ui.offerId ? { offerId: ui.offerId } : undefined);
   }
 
   function handleSnooze() {
@@ -317,7 +343,8 @@
   }
 
   function handleRelaunch() {
-    dispatch('update.relaunch');
+    if (!hasLiveOffer) return;
+    dispatch('update.relaunch', ui.offerId ? { offerId: ui.offerId } : undefined);
   }
 
   function handleOpenReleaseNotes() {
@@ -615,26 +642,31 @@
   <footer class="ink-upd-footer">
     {#if ui.status === 'available'}
       <div class="ink-upd-action-row">
-        <button type="button" class="ink-upd-btn-ghost ink-focus" onclick={handleSnooze}>
+        <button type="button" class="ink-upd-btn-ghost ink-focus" disabled={!hasLiveOffer} onclick={handleSnooze}>
           {t('updateUi.popup.snooze')}
         </button>
-        <button type="button" class="ink-upd-btn-primary ink-focus" onclick={handleInstall}>
-          {t('updateUi.popup.install')}
+        <button type="button" class="ink-upd-btn-primary ink-focus" disabled={!hasLiveOffer} onclick={handleInstall}>
+          {ui.actionKind === 'openRelease' ? t('updateUi.popup.openReleaseBtn') : t('updateUi.popup.install')}
         </button>
       </div>
     {:else if isBusy}
       <div class="ink-upd-busy-row">
         <span class="ink-upd-bg-note">{t('updateUi.popup.bgRunning')}</span>
-        <button type="button" class="ink-upd-btn-soft ink-focus" onclick={handleClose}>
-          {t('updateUi.popup.hide')}
-        </button>
+        <div class="ink-upd-busy-actions">
+          <button type="button" class="ink-upd-btn-ghost-sm ink-focus" disabled={!hasLiveOffer} onclick={handleCancel}>
+            {t('updateUi.popup.cancel')}
+          </button>
+          <button type="button" class="ink-upd-btn-soft ink-focus" onclick={handleClose}>
+            {t('updateUi.popup.hide')}
+          </button>
+        </div>
       </div>
     {:else if ui.status === 'ready'}
       <div class="ink-upd-ready-stack">
-        <button type="button" class="ink-upd-btn-ok ink-focus" onclick={handleRelaunch}>
+        <button type="button" class="ink-upd-btn-ok ink-focus" disabled={!hasLiveOffer} onclick={handleRelaunch}>
           {t(profile.relaunchKey)}
         </button>
-        <button type="button" class="ink-upd-btn-quiet ink-focus" onclick={handleSnooze}>
+        <button type="button" class="ink-upd-btn-quiet ink-focus" disabled={!hasLiveOffer} onclick={handleSnooze}>
           {t('updateUi.popup.laterRelaunch')}
         </button>
       </div>
@@ -649,7 +681,7 @@
         <button type="button" class="ink-upd-btn-ghost ink-focus" onclick={handleClose}>
           {t('updateUi.popup.close')}
         </button>
-        <button type="button" class="ink-upd-btn-err ink-focus" onclick={handleRetry}>
+        <button type="button" class="ink-upd-btn-err ink-focus" disabled={!hasLiveOffer} onclick={handleRetry}>
           {t('updateUi.popup.retry')}
         </button>
       </div>
@@ -1234,6 +1266,32 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+
+  .ink-upd-busy-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .ink-upd-btn-ghost-sm {
+    height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-upd-sub);
+    cursor: pointer;
+    transition: opacity 80ms ease, background-color 120ms ease, color 120ms ease;
+  }
+
+  .ink-upd-btn-ghost-sm:hover {
+    background: var(--ink-upd-hover);
+    color: var(--ink-upd-text);
   }
 
   .ink-upd-bg-note {

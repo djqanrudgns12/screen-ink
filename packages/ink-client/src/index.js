@@ -91,13 +91,13 @@
  * @property {string} [reason]
  * @property {string[]} [suggestions]  줄마다 다른 추천 3개
  *
- * @typedef {'capture.region'|'capture.window'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'app.quit'|'snipaste.howto'
+ * @typedef {'capture.region'|'capture.window'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'firstRun.closed'|'app.quit'|'snipaste.howto'
  *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'
  *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
- *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
+ *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'
  *   |'fkey.verify'|'fkey.reset'|'fkey.openSettings'|'fkey.openLogi'} InkAction
  *   perm.screen·perm.accessibility = 맥 권한 요청 + 정확한 설정 칸 열기(M10) · app.relaunch = 다시 시작(화면 기록 반영)
@@ -388,7 +388,15 @@
  * @property {string} step
  * @property {string} message
  *
+ * @typedef {Object} UpdateCheckFinished
+ * @property {string} requestId
+ * @property {'latest'|'available'|'active'|'deferred'|'rateLimited'|'failed'|'storeManaged'|'cancelled'} outcome
+ * @property {number} [retryAfterSecs]
+ *
  * @typedef {Object} UpdateState
+ * @property {number} [revision]
+ * @property {string} [offerId]
+ * @property {'install'|'downloadPortable'|'openRelease'} [actionKind]
  * @property {UpdateStatus} status
  * @property {UpdateChannel} channel
  * @property {string} currentVersion
@@ -414,7 +422,7 @@
  * @property {() => Promise<Array<{id: string, label: string}>>} [audioInputs]  이 컴퓨터 마이크 장치 목록(설정 › 녹화) — 화면에만 쓰고 로그에 남기지 않는다
  * @property {(bytes: Uint8Array, name: string) => Promise<boolean>} [savePdf]  화면이 만든 PDF(내 단축키 한 장)를 저장 대화상자로 저장 — 저장하면 true, 취소 false(R2-PDF). 없는 클라이언트는 Blob 내려받기로 대신
  * @property {(active: boolean) => Promise<void>} [shortcutCapture]  설정 › 단축키 녹화 칸이 키를 받는 동안 전역 키를 조용히 푼다(true)·다시 등록(false). 없는 클라이언트는 그냥 건너뛴다(R2-KEY-REC)
- * @property {(action: InkAction, id?: number) => Promise<void>} run
+ * @property {(action: InkAction, id?: number, opts?: { offerId?: string, requestId?: string }) => Promise<void>} run
  * @property {(bounds: {x: number, y: number, width: number, height: number} | null) => Promise<void>} [reportIslandBounds]  섬 전용 창 안의 본체 위치·숨김
  * @property {(bounds: {x: number, y: number, width: number, height: number} | null) => Promise<void>} [reportCaptureToastBounds]  우측 하단 프리뷰 카드 창 안 본체 위치·숨김
  * @property {() => Promise<ImportPick>} previewImport   가져오기: 파일 고르기 + 바뀌는 항목(저장 안 함)
@@ -438,8 +446,10 @@
  * @property {(session: number, monitorId: number, items: number, data?: any) => Promise<void>} [captureAnnotations]  캡처 주석(4.9 · R2-UNDO-1): 이 창의 주석 개수와 되살리기용 직렬화 데이터. 0개면 결과는 지금 경로 그대로
  * @property {(meta: CaptureCommitMeta, rgba: Uint8Array | Uint8ClampedArray | null) => Promise<void>} [captureCommitAnnotated]  'captureCommit' 부탁의 답 — 투명 주석 층(곧은 알파 RGBA, getImageData 그대로) + 모자이크 사각형. Rust가 원본에 합성
  * @property {(opts?: { includeShortcuts?: boolean }) => Promise<{ok: boolean, name?: string, error?: string}>} [exportDiagnostics]  문제 보고용 기록 묶기(R2-DIAG-1) — zip 하나로 다운로드 폴더에 저장
- * @property {() => Promise<UpdateState | null>} [getUpdateState]  이동형 업데이트 팝업 현재 상태 조회
- * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: UpdateState | null}) => void) => () => void} subscribe
+ * @property {() => Promise<{revision: number, snapshot: UpdateState | null} | UpdateState | null>} [getUpdateState]  이동형 업데이트 팝업 현재 상태 조회(리비전 봉투 또는 스냅숏)
+ * @property {(requestId: string) => Promise<UpdateCheckFinished | null>} [getUpdateCheckResult]  수동 확인 단발 종결 결과 조회
+ * @property {() => Promise<boolean>} [whenUpdateReady]  업데이트 이벤트 구독 준비 완료 대기
+ * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: {revision: number, snapshot: UpdateState | null} | UpdateState | null} | {type: 'updateCheckFinished', result: UpdateCheckFinished | null}) => void) => () => void} subscribe
  */
 
 /**

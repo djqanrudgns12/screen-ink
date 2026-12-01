@@ -49,6 +49,7 @@ pub use mac::*;
 mod mac {
     use crate::coords::Space;
     use crate::{capture, cursor, display, windows};
+    use ink_app::ports::{PresentationProbe, PresentationState};
     use ink_app::{Frame, MonitorProbe, ScreenSource, SystemProbe, WindowCatalog};
     use ink_domain::geometry::{MonitorLayout, PhysPoint};
     use ink_domain::shortcuts::LiveBinding;
@@ -131,6 +132,34 @@ mod mac {
     /// `SystemProbe`: 실행 중인 앱(실행 파일 이름, 소문자). PowerToys 같은 다른 앱 설정 읽기는 맥에 없다.
     #[derive(Default)]
     pub struct MacProbe;
+
+    /// macOS 발표/전체 화면 탐지기(`PopupGate` G2).
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct MacPresentationProbe;
+
+    impl PresentationProbe for MacPresentationProbe {
+        fn probe(&self) -> PresentationState {
+            crate::windows::presentation_state()
+        }
+    }
+
+    /// OS 부팅 이후 경과 시간(초, `sysctl kern.boottime`). 수면 시간을 포함한 wall-clock 경과 시간이며 실패 시 `None`.
+    pub fn os_uptime_secs() -> Option<u64> {
+        // SAFETY: `sysctl([CTL_KERN, KERN_BOOTTIME])`로 `libc::timeval` 하나를 읽는다.
+        unsafe {
+            let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+            let mut boottime: libc::timeval = std::mem::zeroed();
+            let mut size = std::mem::size_of::<libc::timeval>();
+            if libc::sysctl(mib.as_mut_ptr(), 2, (&mut boottime as *mut libc::timeval).cast(), &mut size, std::ptr::null_mut(), 0) != 0 {
+                return None;
+            }
+            let now = libc::time(std::ptr::null_mut());
+            if now <= 0 || boottime.tv_sec <= 0 || now < boottime.tv_sec {
+                return None;
+            }
+            Some((now - boottime.tv_sec) as u64)
+        }
+    }
 
     impl SystemProbe for MacProbe {
         fn running_apps(&self) -> Vec<String> {

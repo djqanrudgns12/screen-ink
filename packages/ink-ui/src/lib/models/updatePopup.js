@@ -270,7 +270,20 @@ export function normalizeUpdateState(raw) {
     etaSeconds,
   };
 
+  const revisionRaw = Number(src.revision ?? 0);
+  const revision = Number.isFinite(revisionRaw) && revisionRaw > 0 ? Math.floor(revisionRaw) : 0;
+  const offerId = typeof src.offerId === 'string' ? src.offerId : '';
+  const actionKind =
+    src.actionKind === 'openRelease' || src.actionKind === 'downloadPortable' || src.actionKind === 'install'
+      ? src.actionKind
+      : channel === 'win-portable'
+        ? 'downloadPortable'
+        : 'install';
+
   return {
+    revision,
+    offerId,
+    actionKind,
     status,
     channel,
     currentVersion: stripVersionPrefix(src.currentVersion) || '1.0.0',
@@ -308,4 +321,52 @@ export function shouldAutoSwitchToStatus(prevStatus, nextStatus) {
     nextStatus === 'error';
   if (!isActive) return false;
   return !prevStatus || prevStatus === 'available';
+}
+
+/**
+ * 스냅숏 또는 `{ revision, snapshot }` 봉투에서 리비전과 실제 스냅숏을 꺼낸다 (`B-15`).
+ * @param {any} raw
+ * @returns {{ revision: number, snapshot: any | null }}
+ */
+export function extractUpdateEnvelope(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { revision: 0, snapshot: null };
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'snapshot')) {
+    const revRaw = Number(raw.revision ?? 0);
+    const revision = Number.isFinite(revRaw) && revRaw > 0 ? Math.floor(revRaw) : 0;
+    const snapshot = raw.snapshot && typeof raw.snapshot === 'object' ? raw.snapshot : null;
+    return { revision, snapshot };
+  }
+  const revRaw = Number(raw.revision ?? 0);
+  const revision = Number.isFinite(revRaw) && revRaw > 0 ? Math.floor(revRaw) : 0;
+  return { revision, snapshot: raw };
+}
+
+/**
+ * 직전까지 수락한 최대 리비전(`lastRevision`)을 기준으로 봉투/스냅숏 수락 여부를 판정한다 (`B-15`, `P1 #12`).
+ * 철회(`{ revision: 7, snapshot: null }`) 뒤에 도착한 구 리비전 초기 조회(`{ revision: 5, snapshot: {...} }`)를 차단한다.
+ * @param {number} lastRevision
+ * @param {any} incomingRaw
+ * @returns {{ accept: boolean, revision: number, snapshot: any | null }}
+ */
+export function resolveIncomingUpdate(lastRevision, incomingRaw) {
+  const { revision, snapshot } = extractUpdateEnvelope(incomingRaw);
+  const curRev = Number.isFinite(Number(lastRevision)) && Number(lastRevision) > 0 ? Math.floor(Number(lastRevision)) : 0;
+  if (curRev > 0 && revision > 0 && revision < curRev) {
+    return { accept: false, revision: curRev, snapshot };
+  }
+  const nextRevision = revision > 0 ? Math.max(curRev, revision) : curRev;
+  return { accept: true, revision: nextRevision, snapshot };
+}
+
+/**
+ * 스냅숏 `revision` 단조 증가 역전 방지 검사 (`B-15`).
+ * @param {any} current
+ * @param {any} incoming
+ * @returns {boolean}
+ */
+export function shouldAcceptSnapshot(current, incoming) {
+  const curRev = typeof current === 'number' ? current : Number(current?.revision ?? 0);
+  return resolveIncomingUpdate(curRev, incoming).accept;
 }

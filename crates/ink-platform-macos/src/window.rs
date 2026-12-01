@@ -260,6 +260,21 @@ pub fn order_front(ns_window: *mut c_void) {
     }
 }
 
+/// 앱 활성화나 키 포커스를 빼앗지 않고 일반 창을 표시한다(메인 스레드 전용).
+pub fn show_non_activating(ns_window: *mut c_void) -> bool {
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    let Some(w) = window(ns_window) else {
+        return false;
+    };
+    // SAFETY: NSWindow 공개 메서드(메인 스레드). orderFrontRegardless는 앱 활성화·키 창 변경 없이 창만 표시한다.
+    unsafe {
+        let _: () = msg_send![w, orderFrontRegardless];
+    }
+    true
+}
+
 fn app() -> Option<objc2::rc::Retained<objc2_app_kit::NSApplication>> {
     MainThreadMarker::new().map(objc2_app_kit::NSApplication::sharedApplication)
 }

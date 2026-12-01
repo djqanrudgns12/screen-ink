@@ -164,7 +164,9 @@
     onTestingChange?.(true);
 
     try {
-      await client?.shortcutCapture?.(true);
+      if (!delegateCapture) {
+        await client?.shortcutCapture?.(true);
+      }
     } catch {
       // 일부 어댑터(테스트)는 shortcutCapture가 없을 수 있다
     }

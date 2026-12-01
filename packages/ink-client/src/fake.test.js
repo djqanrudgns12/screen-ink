@@ -514,11 +514,29 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
 
   const initial = await c.getUpdateState();
   assert.equal(initial.status, 'available');
+  assert.equal(initial.revision, 1);
+  assert.equal(initial.actionKind, 'install');
+  assert.ok(initial.offerId);
   assert.equal(initial.currentVersion, '1.0.0');
   assert.equal(initial.nextVersion, '1.1.0');
   assert.equal(initial.notes.highlights.length, 2);
 
-  await c.run('update.install');
+  const checkFinished = [];
+  c.subscribe((e) => {
+    if (e.type === 'updateCheckFinished') checkFinished.push(e.result);
+  });
+  await c.run('update.check', undefined, { requestId: 'req-fake-1' });
+  assert.deepEqual(checkFinished, [{ requestId: 'req-fake-1', outcome: 'available' }]);
+  assert.deepEqual(await c.getUpdateCheckResult('req-fake-1'), { requestId: 'req-fake-1', outcome: 'available' });
+
+  await c.run('update.install', undefined, { offerId: initial.offerId });
+  assert.equal(updates.at(-1).status, 'downloading');
+  assert.equal(updates.at(-1).steps.download, 'active');
+
+  await c.run('update.cancel', undefined, { offerId: initial.offerId });
+  assert.equal((await c.getUpdateState()).status, 'available');
+
+  await c.run('update.install', undefined, { offerId: initial.offerId });
   assert.equal(updates.at(-1).status, 'downloading');
   assert.equal(updates.at(-1).steps.download, 'active');
 

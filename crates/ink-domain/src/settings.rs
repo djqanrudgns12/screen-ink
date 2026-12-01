@@ -91,7 +91,7 @@ fn fields() -> &'static [Field] {
             f("general.theme", Choice(&["system", "light", "dark"]), json!("system")),
             f("general.lang", Choice(&["ko", "en"]), json!("ko")),
             f("general.autostart", Bool, json!(true)),
-            // 자동 업데이트(R2-UPD·PRD 12): 하루 한 번(끄면 통신 0), 스누즈 날짜(YYYY-MM-DD), 마지막 확인/순번/진행 저널/공존 안내(숨은 값)
+            // 자동 업데이트(R2-UPD·PRD 12 Phase 1.5): 시작(3~8초/15~45초)·약 1시간마다(끄면 자동 통신 0), 스누즈 날짜/마지막 확인/순번/진행 저널/공존 안내(숨은 값)
             f("update.auto", Bool, json!(true)),
             f("update.snooze", Text(10), json!("")),
             f("update.lastCheckAt", Text(32), json!("")),
@@ -230,9 +230,26 @@ pub fn validate_for(path: &str, value: &Value, p: Platform, lang: Lang) -> Resul
     }
 }
 
-/// 내보내기 파일(05 §1 R): 설정만, 기록·로그 제외.
+/// 사용자 설정 내보내기·가져오기·되돌리기(`Undo::Whole`)·일반 `update_setting` IPC에서 제외할 내부 운영 키.
+pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
+    "update.snooze",
+    "update.lastCheckAt",
+    "update.lastReleaseSeq",
+    "update.inflight",
+    "update.coexistenceNotified",
+];
+
+pub fn is_internal_runtime_key(path: &str) -> bool {
+    INTERNAL_RUNTIME_KEYS.contains(&path)
+}
+
+/// 내보내기 파일(05 §1 R): 사용자 설정만, 기록·로그·내부 업데이트 운영 키 제외.
 pub fn export_file(s: &Settings) -> Value {
-    json!({ "schemaVersion": SCHEMA_VERSION, "app": "shookshok", "settings": s.to_data() })
+    let mut values = s.values.clone();
+    for key in INTERNAL_RUNTIME_KEYS {
+        values.remove(*key);
+    }
+    json!({ "schemaVersion": SCHEMA_VERSION, "app": "shookshok", "settings": { "values": values, "shortcuts": s.shortcuts } })
 }
 
 fn as_int(v: &Value) -> Option<i64> {
@@ -433,8 +450,20 @@ impl Settings {
 
     /// 가져오기 확인 시트용 — 바뀌는 항목 목록("12개 항목이 바뀌어요").
     pub fn diff(&self, other: &Settings) -> Vec<Change> {
+        self.diff_filtered(other, false)
+    }
+
+    /// 가져오기·미리보기용 — 내부 업데이트 운영 키를 제외한 사용자 설정 변경만 비교한다.
+    pub fn diff_user_settings(&self, other: &Settings) -> Vec<Change> {
+        self.diff_filtered(other, true)
+    }
+
+    fn diff_filtered(&self, other: &Settings, skip_internal: bool) -> Vec<Change> {
         let mut out = Vec::new();
         for (path, before) in &self.values {
+            if skip_internal && is_internal_runtime_key(path) {
+                continue;
+            }
             let after = other.values.get(path).cloned().unwrap_or(Value::Null);
             if *before != after {
                 out.push(Change { path: path.clone(), before: before.clone(), after });
@@ -447,6 +476,15 @@ impl Settings {
             }
         }
         out
+    }
+
+    /// `source`의 내부 업데이트 운영 키(`INTERNAL_RUNTIME_KEYS`)를 현재 설정 위로 보존한다.
+    pub fn preserve_internal_runtime_from(&mut self, source: &Settings) {
+        for key in INTERNAL_RUNTIME_KEYS {
+            if let Some(val) = source.get(key) {
+                self.values.insert((*key).to_string(), val.clone());
+            }
+        }
     }
 }
 
@@ -728,5 +766,37 @@ mod tests {
         let (back, w) = Settings::from_data(&migrate(&export_file(&s)).unwrap(), Platform::Mac);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(back.str("keyboard.fkeyVerified"), "mac|fn=1|dev=046d:c548");
+    }
+
+    #[test]
+    fn 내보내기와_diff와_보존은_내부_업데이트_운영_키를_격리한다() {
+        let mut cur = Settings::defaults(Platform::Win);
+        cur.set("update.snooze", &json!("2026-12-01")).unwrap();
+        cur.set("update.lastCheckAt", &json!("1796000000")).unwrap();
+        cur.set("update.lastReleaseSeq", &json!(42)).unwrap();
+        cur.set("update.inflight", &json!(r#"{"from":"1.0.0","to":"1.0.1"}"#)).unwrap();
+        cur.set("update.coexistenceNotified", &json!(true)).unwrap();
+        cur.set("update.auto", &json!(false)).unwrap();
+
+        let exported = export_file(&cur);
+        let vals = exported["settings"]["values"].as_object().unwrap();
+        assert_eq!(vals.get("update.auto"), Some(&json!(false)));
+        for key in INTERNAL_RUNTIME_KEYS {
+            assert!(!vals.contains_key(*key), "내부 키 {key}가 내보내기에 포함됨");
+        }
+
+        let mut imported = Settings::defaults(Platform::Win);
+        imported.set("draw.width", &json!(10)).unwrap();
+        let diff = cur.diff_user_settings(&imported);
+        assert!(diff.iter().all(|c| !is_internal_runtime_key(&c.path)));
+        assert!(diff.iter().any(|c| c.path == "update.auto"));
+        assert!(diff.iter().any(|c| c.path == "draw.width"));
+
+        imported.preserve_internal_runtime_from(&cur);
+        assert_eq!(imported.get("update.lastReleaseSeq"), Some(&json!(42)));
+        assert_eq!(imported.str("update.snooze"), "2026-12-01");
+        assert!(imported.str("update.inflight").contains("1.0.1"));
+        assert!(imported.bool("update.coexistenceNotified"));
+        assert!(imported.bool("update.auto"));
     }
 }

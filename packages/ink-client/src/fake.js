@@ -327,6 +327,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const defaultTotalBytes = platform === 'macos' ? 9017754 : 7759462;
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
+    revision: 1,
+    offerId: `fake:1:1.1.0:${defaultUpdateChannel}`,
+    actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
     currentVersion: '1.0.0',
@@ -361,6 +364,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     error: null,
   };
+  const checkResults = new Map();
   /** @type {ReturnType<typeof setTimeout>[]} */
   const updateTimers = [];
   const clearUpdateTimers = () => {
@@ -369,7 +373,12 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (id !== undefined) clearTimeout(id);
     }
   };
-  const emitUpdate = () => emit({ type: 'update', update: structuredClone(updateState) });
+  const emitUpdate = (bumpRevision = true) => {
+    if (bumpRevision) {
+      updateState = { ...updateState, revision: (updateState.revision ?? 0) + 1 };
+    }
+    emit({ type: 'update', update: structuredClone(updateState) });
+  };
   const startFakeUpdateSequence = () => {
     clearUpdateTimers();
     const total = Number(updateState.sizeBytes) || defaultTotalBytes;
@@ -1119,7 +1128,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (mode.mode === 'draw') endDraw(true);
       else if (hadRecent) changed();
     },
-    async run(action, id) {
+    async run(action, id, opts) {
       if (action === 'island.ready') return;
       if (action === 'captureToast.hidden') {
         if (id == null || !lastToast || Number(lastToast.id) === Number(id)) lastToast = null;
@@ -1156,16 +1165,36 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'firstRun.open') return;
-      if (action === 'update.check' || action === 'update.open') {
-        emitUpdate();
+      if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed') return;
+      if (action === 'update.check') {
+        const requestId = opts?.requestId;
+        const outcome =
+          updateState.status === 'downloading' || updateState.status === 'verifying' || updateState.status === 'ready' || updateState.status === 'applying'
+            ? 'active'
+            : updateState.status === 'available' || updateState.status === 'error'
+              ? 'available'
+              : 'latest';
+        if (requestId) {
+          const res = { requestId, outcome };
+          checkResults.set(requestId, res);
+          emit({ type: 'updateCheckFinished', result: res });
+        }
+        if (outcome === 'available' || outcome === 'active') {
+          emitUpdate(false);
+        }
+        return;
+      }
+      if (action === 'update.open') {
+        emitUpdate(false);
         return;
       }
       if (action === 'update.install' || action === 'update.retry') {
+        if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
         startFakeUpdateSequence();
         return;
       }
       if (action === 'update.relaunch') {
+        if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
         clearUpdateTimers();
         updateState = {
           ...updateState,
@@ -1174,6 +1203,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         };
         emitUpdate();
         island({ kind: 'info', text: '업데이트 중이에요 · 곧 다시 켜져요' });
+        return;
+      }
+      if (action === 'update.cancel') {
+        if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
+        clearUpdateTimers();
+        updateState = {
+          ...updateState,
+          status: 'available',
+          progress: { percent: 0, downloadedBytes: 0, totalBytes: updateState.sizeBytes ?? 0, speedBytesPerSec: 0, etaSeconds: null },
+          steps: { feed: 'done', download: 'wait', verify: 'wait', apply: 'wait' },
+          error: null,
+        };
+        emitUpdate();
         return;
       }
       if (action === 'update.snooze') {
@@ -1482,6 +1524,12 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async getUpdateState() {
       return structuredClone(updateState);
+    },
+    async getUpdateCheckResult(requestId) {
+      return checkResults.get(requestId) ?? null;
+    },
+    async whenUpdateReady() {
+      return true;
     },
     /** 시험·미리보기용: 업데이트 팝업 상태를 직접 바꾼다 */
     setUpdateState(patch) {

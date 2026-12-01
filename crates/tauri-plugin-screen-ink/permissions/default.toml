@@ -5,6 +5,7 @@ description = "screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모
 permissions = [
   "allow-get-state",
   "allow-get-update-state",
+  "allow-get-update-check-result",
   "allow-update-setting",
   "allow-preview-shortcut",
   "allow-set-shortcut",
