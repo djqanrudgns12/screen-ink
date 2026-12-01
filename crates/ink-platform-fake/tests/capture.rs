@@ -616,23 +616,24 @@ fn 스크롤_모든_출구에서_esc_해제_커서_복원_및_세션_종료가_�
         assert_eq!((toast.source, toast.height), (CaptureToastSource::Scroll, 456));
     }
 
-    // 6) 전경 창 변경 후 2초 경과 → 부분 결과 + scrollPartial + 커서 복원 + Esc 해제
+    // 6) 전경 창이 중간에 바뀌어도 멈추지 않는다(맥 실기 2026-12-02: 오버레이가 닫힌 뒤 앞쪽 창 값이 늦게 바뀌어
+    //    한 단계 뒤 멈추던 회귀). 끝까지 이어 붙여 바닥 도달로 정상 결과, 부분 안내 없음.
     {
         let (world, mut app, original) = scroll_world();
         world.probe.0.lock().unwrap().foreground = Some(1);
         start_scroll_only(&world, &mut app);
         let base = app.clock_ms();
-        let ends_before = end_islands_count(&world);
         app.tick_at(base + 500);  // prepare (foreground = 1)
         app.tick_at(base + 1000); // 1st capture(0) + scroll_down(1)
-        app.tick_at(base + 1500); // 2nd capture(32) → 높이 424 + scroll_down(2)
         world.probe.0.lock().unwrap().foreground = Some(2);
-        app.tick_at(base + 2000); // paused_since
-        app.tick_at(base + 4100); // 2초 경과
-        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        for step in 3..=12 {
+            app.tick_at(base + step * 500);
+        }
+        let toast = world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().cloned().expect("스크롤 결과 카드");
+        assert_eq!((toast.source, toast.height), (CaptureToastSource::Scroll, 456), "전경이 바뀌어도 끝까지 이어 붙인다");
+        assert_ne!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
         assert!(!esc_registered(&world));
         assert_eq!(world.screen.0.lock().unwrap().cursor, original);
-        assert_eq!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
     }
 
     // 7) 완료 단축키 / 섬 [완료] → 정상 결과(scrollPartial 없음), 1회 End, Esc 해제, 커서 복원

@@ -128,7 +128,6 @@ pub(crate) struct ScrollSession {
     layout: String,
     cursor: PhysPoint,
     original_cursor: PhysPoint,
-    foreground: Option<u64>,
     app: Option<String>,
     due_ms: u64,
     /// 대상 창 준비(`prepare_scroll_target`)를 마쳤는지 — 오버레이가 완전히 사라진 다음 틱에 한다.
@@ -315,7 +314,6 @@ impl InkService {
             app,
             original_cursor,
             cursor,
-            foreground: None,
             due_ms: self.clock_ms() + SCROLL_SETTLE_MS,
             armed: false,
             steps: 0,
@@ -367,13 +365,16 @@ impl InkService {
             self.deliver_scroll(session, true);
             return;
         }
+        // 사용자가 마우스를 잡으면 잠시 멈추고, 돌아오지 않으면 이어 붙인 부분으로 끝낸다.
+        // 전경 창 비교는 하지 않는다 — 맥은 오버레이가 닫히고 섬이 바뀌는 사이 앞쪽 창 값이 늦게 흔들려(실기 2026-12-02:
+        // 한 단계 뒤 멈춤) 오판한다. 대상이 바뀌는 경우는 Windows `scroll_down`(전경 확인 → Err)과 겹침 실패(NoMatch)가 이미 막는다.
         let cursor = self.ports.monitors.cursor();
-        let foreground = self.ports.probe.foreground_window();
         let moved = cursor.x.abs_diff(session.cursor.x) > SCROLL_CURSOR_SLOP || cursor.y.abs_diff(session.cursor.y) > SCROLL_CURSOR_SLOP;
-        if moved || (session.steps > 0 && session.foreground != foreground) {
+        if moved {
             let since = *session.paused_since.get_or_insert(now);
             if now.saturating_sub(since) >= SCROLL_PAUSE_FINISH_MS {
-                self.deliver_scroll(session, !moved);
+                log::info!("scroll capture finished: pointer moved away for {SCROLL_PAUSE_FINISH_MS} ms after {} steps", session.steps);
+                self.deliver_scroll(session, false);
             } else {
                 self.cap.scroll = Some(session);
             }
@@ -384,7 +385,6 @@ impl InkService {
             match self.ports.monitors.prepare_scroll_target() {
                 Ok(()) => {
                     session.armed = true;
-                    session.foreground = self.ports.probe.foreground_window();
                     session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
                     self.cap.scroll = Some(session);
                 }
@@ -409,18 +409,23 @@ impl InkService {
                 self.island(self.no_screen_permission_island());
                 return;
             }
-            Err(_) => {
+            Err(e) => {
+                log::info!("scroll capture stopped: region capture failed after {} steps: {e}", session.steps);
                 self.deliver_scroll(session, true);
                 return;
             }
         };
-        match session.stitcher.push_frame(pixels, session.skipped) {
+        let outcome = session.stitcher.push_frame(pixels, session.skipped);
+        // 실기 진단(SCREEN_INK_LOG=debug): 단계마다 고른 오프셋·고정 띠·누적 높이
+        log::debug!("scroll capture step {}: {:?}", session.steps, outcome);
+        match outcome {
             ScrollFrameOutcome::Initial { .. } | ScrollFrameOutcome::Stitched { .. } | ScrollFrameOutcome::Unchanged { .. } => {}
             ScrollFrameOutcome::ReachedBottom => {
                 self.deliver_scroll(session, false);
                 return;
             }
             ScrollFrameOutcome::HitLimit | ScrollFrameOutcome::NoMatch => {
+                log::info!("scroll capture stopped: {outcome:?} after {} steps", session.steps);
                 self.deliver_scroll(session, true);
                 return;
             }
@@ -454,8 +459,6 @@ impl InkService {
                 return;
             }
         }
-        // 휠을 보낸 뒤의 전경 창을 기준으로 삼는다(준비 단계에서 대상 창을 앞으로 가져온 것까지 반영)
-        session.foreground = self.ports.probe.foreground_window();
         session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
         self.cap.scroll = Some(session);
     }
