@@ -1,6 +1,5 @@
 use crate::commands::diagnostics::{ACTION_DIAG_OPEN_FOLDER, LAST_DIAG_ZIP};
 use crate::commands::draw::{ACTION_PDF_OPEN, LAST_PDF};
-use crate::commands::settings::sync_runtime_toggles;
 use crate::export::{
     export_settings, on_main_thread, open_file, open_folder, output_folder, pick_output_folder,
     pick_quick_folder, quick_output_folder, reveal_path, save_last_as,
@@ -48,6 +47,9 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
         }
         let _ = app.global_shortcut().unregister_all();
         capture_and_flush_settings(app);
+        if let Some(store) = app.try_state::<ink_store::StoreHandle>() {
+            store.flush_and_join();
+        }
         drop(done);
     });
 }
@@ -342,11 +344,7 @@ pub async fn run<R: Runtime>(
         }
         "folder.pickQuick" => pick_quick_folder(&app).await?,
         "folder.resetQuick" => {
-            let h = app.clone();
-            app.run_on_main_thread(move || {
-                h.state::<Ink>().lock().update_setting("capture.quickFolder", &Value::String(String::new()));
-            })
-            .map_err(|e| e.to_string())?;
+            let _ = crate::commands::settings::update_setting_async(&app, "capture.quickFolder".into(), Value::String(String::new())).await;
         }
         // 자동 업데이트(R2-UPD): 모든 확인·전송·적용·창 제어는 코디네이터/스텁을 통해 처리
         update::ACTION_CHECK => update::check_with_request(&app, true, request_id),
@@ -447,23 +445,7 @@ pub async fn run<R: Runtime>(
             }).await?;
         }
         "undo" => {
-            let h = app.clone();
-            app.run_on_main_thread(move || {
-                let ink = h.state::<Ink>();
-                let (old_auto, old_tel, r, new_auto, new_tel) = {
-                    let mut s = ink.lock();
-                    let old_auto = s.settings().bool("update.auto");
-                    let old_tel = s.settings().bool("telemetry.enabled");
-                    let r = s.undo();
-                    let new_auto = s.settings().bool("update.auto");
-                    let new_tel = s.settings().bool("telemetry.enabled");
-                    (old_auto, old_tel, r, new_auto, new_tel)
-                };
-                if r.ok {
-                    sync_runtime_toggles(&h, old_auto, new_auto, old_tel, new_tel);
-                }
-            })
-            .map_err(|e| e.to_string())?;
+            let _ = crate::commands::settings::undo_async(&app).await;
         }
         "capture.region" | "capture.fixed" | "capture.freehand" | "capture.scroll" => {
             let kind = CaptureKind::from_slot(&action["capture.".len()..]).expect("capture selection action");

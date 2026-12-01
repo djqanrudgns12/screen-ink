@@ -1,11 +1,14 @@
-use crate::export::output_folder;
+use crate::export::{on_main_thread, output_folder};
 use crate::setup::sync_autostart;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::setup::LAST_THEME_DARK;
 use crate::{adapters, lang_of, telemetry, timer, tr_for, update, Ink};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::chrome;
-use ink_app::{ImportPreview, InkState, PreviewResult, SetShortcutResult, UpdateResult};
+use ink_app::{
+    ApplyImportStep, ImportPreview, InkState, PreviewResult, ResetAllStep, ResetShortcutGroupStep,
+    SetShortcutResult, SetShortcutStep, SettingUpdateStep, StoreError, UndoStep, UpdateResult,
+};
 use ink_domain::i18n::Lang;
 use serde_json::Value;
 use std::sync::Arc;
@@ -36,37 +39,81 @@ pub async fn get_storage_stats<R: Runtime>(app: AppHandle<R>) -> adapters::Stora
         .unwrap_or_default()
 }
 
-#[tauri::command]
-pub fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String, value: Value) -> UpdateResult {
+pub(crate) async fn wait_store_ack(mut rx: tauri::async_runtime::Receiver<Result<(), StoreError>>) -> Result<(), StoreError> {
+    rx.recv()
+        .await
+        .unwrap_or_else(|| Err(StoreError::Io("store worker closed".into())))
+}
+
+pub(crate) async fn update_setting_async<R: Runtime>(app: &AppHandle<R>, path: String, value: Value) -> Result<UpdateResult, String> {
     if ink_domain::settings::is_internal_runtime_key(&path) {
-        return UpdateResult {
+        let state = on_main_thread(app, |h| h.state::<Ink>().lock().state()).await?;
+        return Ok(UpdateResult {
             ok: false,
             error: Some("내부 업데이트 운영 설정은 직접 수정할 수 없어요".into()),
-            state: ink.lock().state(),
-        };
+            state,
+        });
     }
-    let (old_auto, old_tel, mut r, new_auto, new_tel) = {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let path_begin = path.clone();
+    let (old_auto, old_tel, step) = on_main_thread(app, move |h| {
+        let ink = h.state::<Ink>();
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
         let old_tel = s.settings().bool("telemetry.enabled");
-        let r = s.update_setting(&path, &value);
-        let new_auto = s.settings().bool("update.auto");
-        let new_tel = s.settings().bool("telemetry.enabled");
-        (old_auto, old_tel, r, new_auto, new_tel)
+        let step = s.begin_update_setting_with_ack(&path_begin, &value, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }));
+        (old_auto, old_tel, step)
+    })
+    .await?;
+
+    let (mut r, new_auto, new_tel, autostart_val, timer_excl_val) = match step {
+        SettingUpdateStep::Done(r) => {
+            let (new_auto, new_tel) = on_main_thread(app, |h| {
+                let ink = h.state::<Ink>();
+                let s = ink.lock();
+                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
+            })
+            .await?;
+            let autostart_val = r.state.settings.get("general.autostart").and_then(Value::as_bool).unwrap_or(false);
+            let timer_excl_val = r.state.settings.get("timer.excludeFromCapture").and_then(Value::as_bool).unwrap_or(false);
+            (r, new_auto, new_tel, autostart_val, timer_excl_val)
+        }
+        SettingUpdateStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(app, move |h| {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                let r = s.finish_update_setting(pending, write_res);
+                let new_auto = s.settings().bool("update.auto");
+                let new_tel = s.settings().bool("telemetry.enabled");
+                let autostart_val = s.settings().bool("general.autostart");
+                let timer_excl_val = s.settings().bool("timer.excludeFromCapture");
+                (r, new_auto, new_tel, autostart_val, timer_excl_val)
+            })
+            .await?
+        }
     };
+
     if r.ok && path == "general.autostart" {
-        sync_autostart(&app, value.as_bool().unwrap_or(false));
-        r.state = ink.lock().state();
+        sync_autostart(app, autostart_val);
+        r.state = on_main_thread(app, |h| h.state::<Ink>().lock().state()).await?;
     } else if r.ok && path == "timer.excludeFromCapture" {
-        timer::apply_capture_exclude_all(&app, value.as_bool().unwrap_or(false));
+        timer::apply_capture_exclude_all(app, timer_excl_val);
     } else if r.ok && path == "general.theme" {
         #[cfg(any(windows, target_os = "macos"))]
         LAST_THEME_DARK.store(i8::from(chrome::resolve_dark(&r.state.theme)), std::sync::atomic::Ordering::SeqCst);
     }
     if r.ok {
-        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
+        sync_runtime_toggles(app, old_auto, new_auto, old_tel, new_tel);
     }
-    r
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn update_setting<R: Runtime>(app: AppHandle<R>, path: String, value: Value) -> Result<UpdateResult, String> {
+    update_setting_async(&app, path, value).await
 }
 
 #[tauri::command]
@@ -75,30 +122,86 @@ pub fn preview_shortcut(ink: State<'_, Ink>, id: String, combo: String) -> Previ
 }
 
 #[tauri::command]
-pub fn set_shortcut(ink: State<'_, Ink>, id: String, combo: String) -> SetShortcutResult {
-    ink.lock().set_shortcut(&id, &combo)
+pub async fn set_shortcut<R: Runtime>(app: AppHandle<R>, id: String, combo: String) -> Result<SetShortcutResult, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let step = on_main_thread(&app, move |h| {
+        h.state::<Ink>().lock().begin_set_shortcut_with_ack(&id, &combo, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    match step {
+        SetShortcutStep::Done(r) => Ok(r),
+        SetShortcutStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_set_shortcut(pending, write_res)).await
+        }
+    }
 }
 
 #[tauri::command]
-pub fn reset_shortcut_group(ink: State<'_, Ink>, group: String) -> InkState {
-    ink.lock().reset_shortcut_group(&group)
+pub async fn reset_shortcut_group<R: Runtime>(app: AppHandle<R>, group: String) -> Result<InkState, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let step = on_main_thread(&app, move |h| {
+        h.state::<Ink>().lock().begin_reset_shortcut_group_with_ack(&group, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }))
+    })
+    .await?;
+    match step {
+        ResetShortcutGroupStep::Done(s) => Ok(s),
+        ResetShortcutGroupStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_reset_shortcut_group(pending, write_res)).await
+        }
+    }
 }
 
-#[tauri::command]
-pub fn undo<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> UpdateResult {
-    let (old_auto, old_tel, r, new_auto, new_tel) = {
+pub(crate) async fn undo_async<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateResult, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let (old_auto, old_tel, step) = on_main_thread(app, move |h| {
+        let ink = h.state::<Ink>();
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
         let old_tel = s.settings().bool("telemetry.enabled");
-        let r = s.undo();
-        let new_auto = s.settings().bool("update.auto");
-        let new_tel = s.settings().bool("telemetry.enabled");
-        (old_auto, old_tel, r, new_auto, new_tel)
+        let step = s.begin_undo_with_ack(Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }));
+        (old_auto, old_tel, step)
+    })
+    .await?;
+    let (r, new_auto, new_tel) = match step {
+        UndoStep::Done(r) => {
+            let (new_auto, new_tel) = on_main_thread(app, |h| {
+                let ink = h.state::<Ink>();
+                let s = ink.lock();
+                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
+            })
+            .await?;
+            (r, new_auto, new_tel)
+        }
+        UndoStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(app, move |h| {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                let r = s.finish_undo(pending, write_res);
+                let new_auto = s.settings().bool("update.auto");
+                let new_tel = s.settings().bool("telemetry.enabled");
+                (r, new_auto, new_tel)
+            })
+            .await?
+        }
     };
     if r.ok {
-        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
+        sync_runtime_toggles(app, old_auto, new_auto, old_tel, new_tel);
     }
-    r
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn undo<R: Runtime>(app: AppHandle<R>) -> Result<UpdateResult, String> {
+    undo_async(&app).await
 }
 
 #[tauri::command]
@@ -150,18 +253,44 @@ pub fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, acti
 }
 
 #[tauri::command]
-pub fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState {
-    let (old_auto, old_tel, state, new_auto, new_tel) = {
+pub async fn reset_all<R: Runtime>(app: AppHandle<R>) -> Result<InkState, String> {
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let (old_auto, old_tel, step) = on_main_thread(&app, move |h| {
+        let ink = h.state::<Ink>();
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
         let old_tel = s.settings().bool("telemetry.enabled");
-        let state = s.reset_all();
-        let new_auto = s.settings().bool("update.auto");
-        let new_tel = s.settings().bool("telemetry.enabled");
-        (old_auto, old_tel, state, new_auto, new_tel)
+        let step = s.begin_reset_all_with_ack(Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }));
+        (old_auto, old_tel, step)
+    })
+    .await?;
+    let (state, new_auto, new_tel) = match step {
+        ResetAllStep::Done(state) => {
+            let (new_auto, new_tel) = on_main_thread(&app, |h| {
+                let ink = h.state::<Ink>();
+                let s = ink.lock();
+                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
+            })
+            .await?;
+            (state, new_auto, new_tel)
+        }
+        ResetAllStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                let state = s.finish_reset_all(pending, write_res);
+                let new_auto = s.settings().bool("update.auto");
+                let new_tel = s.settings().bool("telemetry.enabled");
+                (state, new_auto, new_tel)
+            })
+            .await?
+        }
     };
     sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
-    state
+    Ok(state)
 }
 
 /// 이 컴퓨터 글꼴 집 이름(글자 도구 글꼴 고르기 R2-TXT-4) — 이름만, 화면에만(로그·파일에 쓰지 않는다).
@@ -301,24 +430,56 @@ pub async fn preview_import<R: Runtime>(app: AppHandle<R>) -> Result<ImportPick,
 
 /// 가져오기 2단계: 시트에서 [가져오기]를 눌렀을 때.
 #[tauri::command]
-pub fn apply_import<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String) -> UpdateResult {
-    let lang = ink.lock().lang();
-    match read_json_file(std::path::Path::new(&path), lang) {
-        Ok(file) => {
-            let (old_auto, old_tel, r, new_auto, new_tel) = {
+pub async fn apply_import<R: Runtime>(app: AppHandle<R>, path: String) -> Result<UpdateResult, String> {
+    let lang = on_main_thread(&app, |h| h.state::<Ink>().lock().lang()).await?;
+    let path_buf = std::path::PathBuf::from(path);
+    let read_res = tauri::async_runtime::spawn_blocking(move || read_json_file(&path_buf, lang))
+        .await
+        .map_err(|e| e.to_string())?;
+    let file = match read_res {
+        Ok(file) => file,
+        Err(e) => {
+            let state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
+            return Ok(UpdateResult { ok: false, error: Some(e), state });
+        }
+    };
+    let (tx, rx) = tauri::async_runtime::channel(1);
+    let (old_auto, old_tel, step) = on_main_thread(&app, move |h| {
+        let ink = h.state::<Ink>();
+        let mut s = ink.lock();
+        let old_auto = s.settings().bool("update.auto");
+        let old_tel = s.settings().bool("telemetry.enabled");
+        let step = s.begin_apply_import_with_ack(&file, Box::new(move |res| {
+            let _ = tx.try_send(res);
+        }));
+        (old_auto, old_tel, step)
+    })
+    .await?;
+    let (r, new_auto, new_tel) = match step {
+        ApplyImportStep::Done(r) => {
+            let (new_auto, new_tel) = on_main_thread(&app, |h| {
+                let ink = h.state::<Ink>();
+                let s = ink.lock();
+                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
+            })
+            .await?;
+            (r, new_auto, new_tel)
+        }
+        ApplyImportStep::Pending(pending) => {
+            let write_res = wait_store_ack(rx).await;
+            on_main_thread(&app, move |h| {
+                let ink = h.state::<Ink>();
                 let mut s = ink.lock();
-                let old_auto = s.settings().bool("update.auto");
-                let old_tel = s.settings().bool("telemetry.enabled");
-                let r = s.apply_import(&file);
+                let r = s.finish_apply_import(pending, write_res);
                 let new_auto = s.settings().bool("update.auto");
                 let new_tel = s.settings().bool("telemetry.enabled");
-                (old_auto, old_tel, r, new_auto, new_tel)
-            };
-            if r.ok {
-                sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
-            }
-            r
+                (r, new_auto, new_tel)
+            })
+            .await?
         }
-        Err(e) => UpdateResult { ok: false, error: Some(e), state: ink.lock().state() },
+    };
+    if r.ok {
+        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     }
+    Ok(r)
 }

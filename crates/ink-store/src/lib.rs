@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod worker;
+pub use worker::{StoreHandle, StoreWorker};
+
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 const RENAME_BACKOFF_MS: [u64; 5] = [10, 20, 30, 40, 50];
 const READ_IO_BACKOFF_MS: [u64; 3] = [10, 20, 40];

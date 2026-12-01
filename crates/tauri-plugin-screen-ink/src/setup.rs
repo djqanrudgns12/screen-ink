@@ -360,6 +360,8 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
     let telemetry_dir = dir.clone();
+    let (store_worker, store_handle) = ink_store::StoreWorker::open_json(dir, portable);
+    app.manage(store_handle);
     let (screen, raw_windows, monitors) = screen_ports();
     let self_layout = surfaces::SelfLayoutStore::default();
     app.manage(self_layout.clone());
@@ -367,7 +369,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
-        store: Box::new(ink_store::JsonFileStore::new(dir, portable)),
+        store: Box::new(store_worker),
         notifier: Box::new(TauriNotifier {
             app: app.clone(),
             tray_mode: Mutex::new(None),

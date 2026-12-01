@@ -525,10 +525,26 @@ pub struct StoreLocation {
     pub read_only: bool,
 }
 
+/// 비동기 저장 워커 완료 알림 콜백(`StoreWorker` → 호출자).
+pub type StoreAck = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
+
 /// 설정 파일(05 공통 규칙: 원자적 쓰기·백업 교대·손상 복구).
 pub trait SettingsStore: Send {
     fn load(&mut self) -> Loaded;
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError>;
+    /// 비동기 직렬 저장(기본 구현은 동기 `save_section` 실행 후 `ack` 호출).
+    fn save_section_async(&mut self, name: &str, data: Value, ack: Option<StoreAck>) {
+        let res = self.save_section(name, &data);
+        if let Some(cb) = ack {
+            cb(res);
+        }
+    }
+    /// 비동기 직렬 워커 백엔드인지 여부(`InkService`가 비블로킹 저장 여부를 판정한다).
+    fn is_async_worker(&self) -> bool {
+        false
+    }
+    /// 대기 중인 모든 비동기 쓰기를 완료하고 워커를 정리한다.
+    fn flush_and_join(&mut self) {}
     fn location(&self) -> StoreLocation;
 }
 

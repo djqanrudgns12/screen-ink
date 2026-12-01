@@ -697,7 +697,7 @@ fn handle_msg<R: Runtime>(
                     _ => 0,
                 };
                 if incoming_seq > ctx.persisted_release_seq {
-                    let save_res = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(incoming_seq));
+                    let save_res = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::LastReleaseSeq(incoming_seq));
                     if save_res.is_ok() {
                         ctx.persisted_release_seq = incoming_seq;
                     } else {
@@ -1196,13 +1196,13 @@ fn execute_effects<R: Runtime>(
             Effect::SaveReleaseSeq(seq) => {
                 if !ctx.readonly
                     && seq > ctx.persisted_release_seq
-                    && app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(seq)).is_ok()
+                    && super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::LastReleaseSeq(seq)).is_ok()
                 {
                     ctx.persisted_release_seq = seq;
                 }
             }
             Effect::SaveSnoozeDate(date) => {
-                let _ = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::Snooze(date));
+                let _ = super::save_update_record_off_lock(app, ink_app::package::UpdateRecord::Snooze(date));
             }
             Effect::ProbePresentation => {
                 let next_gate = GateSnapshot {
@@ -1617,10 +1617,7 @@ fn run_apply_worker<R: Runtime>(
                         super::windows::PreApplyCheck::Valid { release_seq } => {
                             let mut saved_seq = None;
                             if !readonly && release_seq > last_release_seq {
-                                if app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                if super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_err()
                                 {
                                     push_msg(CoordMsg::ApplyFinished {
@@ -1642,10 +1639,7 @@ fn run_apply_worker<R: Runtime>(
                             let mut saved_seq = None;
                             if !readonly
                                 && release_seq > last_release_seq
-                                && app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                && super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_ok()
                             {
                                 saved_seq = Some(release_seq);
@@ -1663,10 +1657,7 @@ fn run_apply_worker<R: Runtime>(
                         super::windows::PreApplyCheck::Superseded { release_seq, offer: new_off } => {
                             let mut saved_seq = None;
                             if !readonly && release_seq > last_release_seq {
-                                if app_bg
-                                    .state::<Ink>()
-                                    .lock()
-                                    .save_update_record(ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
+                                if super::save_update_record_off_lock(&app_bg, ink_app::package::UpdateRecord::LastReleaseSeq(release_seq))
                                     .is_err()
                                 {
                                     push_msg(CoordMsg::ApplyFinished {

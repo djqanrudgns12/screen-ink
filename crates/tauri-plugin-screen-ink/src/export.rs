@@ -316,11 +316,8 @@ pub(crate) async fn pick_output_folder<R: Runtime>(app: &AppHandle<R>) -> Result
         return Ok(());
     };
     let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
-    let h = app.clone();
-    app.run_on_main_thread(move || {
-        h.state::<Ink>().lock().update_setting("output.folder", &Value::String(path));
-    })
-    .map_err(|e| e.to_string())
+    let _ = crate::commands::settings::update_setting_async(app, "output.folder".into(), Value::String(path)).await;
+    Ok(())
 }
 
 pub(crate) async fn pick_quick_folder<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -333,11 +330,8 @@ pub(crate) async fn pick_quick_folder<R: Runtime>(app: &AppHandle<R>) -> Result<
         return Ok(());
     };
     let path = picked.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
-    let h = app.clone();
-    app.run_on_main_thread(move || {
-        h.state::<Ink>().lock().update_setting("capture.quickFolder", &Value::String(path));
-    })
-    .map_err(|e| e.to_string())
+    let _ = crate::commands::settings::update_setting_async(app, "capture.quickFolder".into(), Value::String(path)).await;
+    Ok(())
 }
 
 pub(crate) fn quick_output_folder<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
