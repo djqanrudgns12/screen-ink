@@ -1,33 +1,33 @@
-//! Windows `win-exe` / `win-portable` 인앱 자동 업데이터 연결(`exe-updater` feature 전용).
+//! Windows `win-exe` / `win-portable` 인앱 자동 업데이터 어댑터(`exe-updater` feature 전용).
 
 use super::inflight::{InflightJournal, Restart};
+use super::scheduler::{ApplyOutcome, OfferActionKind, RetryAction, Step, TransferOutcome};
 use super::*;
 use ink_app::package::UpdateRecord;
+use ink_app::IslandKind;
 use ink_domain::i18n::Lang;
 use ink_platform_windows::{
     package, time,
-    updater::{self, apply_nsis, OfferSource, OfferedUpdate},
+    updater::{self, apply_nsis, OfferSource, OfferedUpdate, WinFeedReply},
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-const MIN_AUTO_CHECK_INTERVAL_SECS: u64 = 20 * 3600;
-
-struct Pending {
-    offered: Arc<OfferedUpdate>,
-    verified_file: Option<PathBuf>,
-}
-
-static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
-static INSTALLING: AtomicBool = AtomicBool::new(false);
-static CANCEL_DOWNLOAD: AtomicBool = AtomicBool::new(false);
-
-fn ui_channel(offered: &OfferedUpdate) -> &'static str {
+pub(super) fn ui_channel(offered: &OfferedUpdate) -> &'static str {
     match offered.source {
         OfferSource::ExeInstaller { .. } | OfferSource::NoticeOnly => "win-exe",
         OfferSource::PortableZip { .. } => "win-portable",
+    }
+}
+
+pub(super) fn action_kind(offered: &OfferedUpdate) -> OfferActionKind {
+    match offered.source {
+        OfferSource::ExeInstaller { .. } => OfferActionKind::Install,
+        OfferSource::PortableZip { .. } => OfferActionKind::DownloadPortable,
+        OfferSource::NoticeOnly => OfferActionKind::OpenRelease,
     }
 }
 
@@ -45,7 +45,8 @@ fn localized_notes(lang: Lang, offered: &OfferedUpdate) -> UpdateNotes {
     }
 }
 
-fn make_snapshot(
+pub(super) fn make_snapshot(
+    revision: u64,
     current_version: &str,
     lang: Lang,
     offered: &OfferedUpdate,
@@ -60,6 +61,9 @@ fn make_snapshot(
     };
     let pct = progress.percent;
     UpdateSnapshot {
+        revision,
+        offer_id: offered.offer_id(),
+        action_kind: action_kind(offered).as_wire_str().into(),
         status: status.into(),
         channel: ui_channel(offered).into(),
         current_version: current_version.trim_start_matches(['v', 'V']).into(),
@@ -75,7 +79,7 @@ fn make_snapshot(
     }
 }
 
-fn read_inflight<R: Runtime>(app: &AppHandle<R>) -> Option<InflightJournal> {
+pub(super) fn read_inflight<R: Runtime>(app: &AppHandle<R>) -> Option<InflightJournal> {
     let raw = app.state::<Ink>().lock().settings().str("update.inflight").to_string();
     if raw.trim().is_empty() {
         return None;
@@ -83,23 +87,32 @@ fn read_inflight<R: Runtime>(app: &AppHandle<R>) -> Option<InflightJournal> {
     serde_json::from_str::<InflightJournal>(&raw).ok()
 }
 
-fn current_nsis_exe() -> Result<String, String> {
+pub(super) fn current_nsis_exe() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if updater::current_backend(Some(&exe)) != ink_domain::package::UpdateBackend::NsisInstaller {
         return Err("현재 실행 파일이 NSIS 설치본이 아니에요".into());
     }
-    exe.canonicalize().map_err(|e| e.to_string())?.into_os_string().into_string().map_err(|_| "설치 경로를 문자열로 저장할 수 없어요".into())
+    exe.canonicalize()
+        .map_err(|e| e.to_string())?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "설치 경로를 문자열로 저장할 수 없어요".into())
 }
 
 fn write_inflight<R: Runtime>(app: &AppHandle<R>, journal: Option<&InflightJournal>) -> Result<(), String> {
-    let compact = journal.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    let compact = journal
+        .map(|j| j.to_compact_json_capped(2000))
+        .transpose()?
+        .unwrap_or_default();
     app.state::<Ink>().lock().save_update_record(UpdateRecord::Inflight(compact))
 }
 
-/// 앱 시작 시 직전 업데이트 적용 결과(`update.inflight`)와 Store↔NSIS 이중 설치 흔적을 한 번 점검한다.
-pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) {
+/// 앱 시작 시 직전 업데이트 적용 결과(`update.inflight`)와 Store↔NSIS 이중 설치 흔적을 한 번 점검하고
+/// 자동 팝업 억제 대상 버전(2회 이상 적용 실패)을 돌려준다.
+pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     let current_ver = app.package_info().version.to_string();
     let current_clean = current_ver.trim_start_matches(['v', 'V']).to_string();
+    let mut blocked_version = None;
 
     if let Some(mut journal) = read_inflight(app) {
         let exe = current_nsis_exe();
@@ -110,200 +123,76 @@ pub(super) fn startup_housekeeping<R: Runtime>(app: &AppHandle<R>) {
                 write_inflight(app, Some(&journal))
             }
             Restart::OtherInstallation => {
-                log::warn!("NSIS 설치 채널과 대상 실행 경로를 확인할 수 없어 업데이트 적용 기록을 보존합니다.");
+                log::warn!("event=startup_housekeeping outcome=other_installation");
                 Ok(())
             }
             Restart::Unchanged => Ok(()),
         };
         if let Err(e) = saved {
-            log::warn!("업데이트 적용 기록 저장 실패: {e}");
+            log::warn!("event=startup_housekeeping outcome=inflight_save_failed err={}", e.chars().count());
+        }
+        if let Ok(exe_path) = exe {
+            if journal.blocks_current(&exe_path) {
+                blocked_version = Some(journal.to_version().to_string());
+            }
         }
     }
 
-    let (already_notified, channel) = {
-        let ink = app.state::<Ink>();
-        let s = ink.lock();
-        (s.settings().bool("update.coexistenceNotified"), s.install_channel())
-    };
-    if !already_notified && package::detect_opposite_channel_installed(channel) {
-        record_coexistence_notice(app);
-        island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.coexistenceNotice")));
-    }
-}
-
-pub(super) fn auto_check_if_due<R: Runtime>(app: &AppHandle<R>) {
-    let last_at: Option<u64> = {
-        let ink = app.state::<Ink>();
-        let s = ink.lock();
-        s.settings().str("update.lastCheckAt").trim().parse().ok()
-    };
-    if let Some(prev) = last_at {
-        if time::unix_now().saturating_sub(prev) < MIN_AUTO_CHECK_INTERVAL_SECS {
-            return;
-        }
-    }
-    check(app, false);
-}
-
-pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
-    if !manual && !auto_on(app) {
-        return;
-    }
-    if matches!(package::detect_channel(), ink_domain::package::InstallChannel::MsixStore) {
-        if manual {
-            island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.storeManaged")));
-        }
-        return;
-    }
-    if manual {
-        if let Some(cur) = current_state() {
-            if matches!(cur.status.as_str(), "downloading" | "verifying" | "ready" | "applying") {
-                open_window(app);
+    let cur_channel = package::detect_channel();
+    if package::detect_opposite_channel_installed(cur_channel) && cur_channel == ink_domain::package::InstallChannel::Unpackaged {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state_ref = h.state::<Ink>();
+            let (already_notified, lang) = {
+                let service = state_ref.lock();
+                (service.settings().bool("update.coexistenceNotified"), service.lang())
+            };
+            if already_notified {
                 return;
             }
-        }
-    }
-    if CHECKING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    check_once(app, manual);
-    CHECKING.store(false, Ordering::SeqCst);
-}
-
-fn check_once<R: Runtime>(app: &AppHandle<R>, manual: bool) {
-    let current_ver = app.package_info().version.to_string();
-    let last_seq = {
-        let ink = app.state::<Ink>();
-        let s = ink.lock();
-        s.settings().get("update.lastReleaseSeq").and_then(|v| v.as_u64()).unwrap_or(0)
-    };
-    let candidate = match updater::check_metadata(&current_ver, last_seq, || manual || auto_on(app)) {
-        Ok(candidate) => candidate,
-        Err(e) => {
-            log::warn!("업데이트 확인 실패: {e}");
-            if manual {
-                island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.failed")));
+            let msg = crate::tr_for(lang, "update.coexistenceNotice");
+            let mut service = state_ref.lock();
+            if !service.settings().bool("update.coexistenceNotified") {
+                service.island(IslandEvent::new(IslandKind::Info, msg));
+                let _ = service.save_update_record(UpdateRecord::CoexistenceNotified);
             }
-            return;
-        }
-    };
-    finish_check(app, &current_ver, last_seq, candidate, manual);
-}
-
-fn finish_check<R: Runtime>(app: &AppHandle<R>, current_ver: &str, last_seq: u64, candidate: Option<OfferedUpdate>, manual: bool) {
-    if !manual && !auto_on(app) {
-        log::info!("확인 중 자동 업데이트가 꺼져 결과를 건너뜁니다.");
-        return;
-    }
-    let release_seq = candidate.as_ref().map(|o| o.release_seq);
-    if let Some(offered) = &candidate {
-        log::info!("업데이트 확인 성공: {current_ver} → {} (순번 {}, 수동 확인 {manual})", offered.version, offered.release_seq);
-    } else {
-        log::info!("업데이트 확인 완료: 제안 없음 (현재 {current_ver}, 수동 확인 {manual})");
-    }
-    let at = time::unix_now();
-    let saved = app.state::<Ink>().lock().save_update_record(UpdateRecord::Checked { at, release_seq });
-    match saved {
-        Ok(()) => log::info!("업데이트 확인 기록 저장 완료 (시각 {at}, 순번 {})", release_seq.unwrap_or(last_seq)),
-        Err(e) => log::warn!("업데이트 확인 기록 저장 실패 (시각 {at}): {e}"),
+        });
     }
 
-    let Some(offered) = candidate else {
-        if manual {
-            island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.latest")));
-        }
-        return;
-    };
-    if !manual {
-        if let Some(journal) = read_inflight(app) {
-            if current_nsis_exe().is_ok_and(|exe| journal.blocks_offer(&offered.version, &exe)) {
-                log::warn!("대상 판 {} 적용이 2회 이상 실패해 자동 팝업을 건너뜁니다.", offered.version);
-                return;
+    let _ = package::unregister_application_restart();
+    if let Ok(cache) = app.path().app_cache_dir() {
+        let updates_dir = cache.join("updates");
+        if let Ok(entries) = std::fs::read_dir(updates_dir) {
+            for e in entries.filter_map(Result::ok) {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "exe" || x == "tmp") {
+                    let _ = std::fs::remove_file(p);
+                }
             }
         }
     }
-    let offered = Arc::new(offered);
-    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
-        offered: offered.clone(),
-        verified_file: None,
-    });
-    offer(app, offered, manual);
+    blocked_version
 }
 
-fn offer<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, immediate: bool) {
-    let h = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || {
-        let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if !pending.as_ref().is_some_and(|p| Arc::ptr_eq(&p.offered, &offered)) {
-            log::info!("대기 중인 제안이 바뀌어 {} 팝업을 건너뜁니다.", offered.version);
-            return;
-        }
-        drop(pending);
-
-        let (lang, allow_auto) = {
-            let ink = h.state::<Ink>();
-            let s = ink.lock();
-            (s.lang(), s.settings().bool("update.auto") && allow_auto_popup(s.settings().str("update.snooze"), &local_today()))
-        };
-        if !immediate && !allow_auto {
-            log::info!("자동 업데이트 또는 오늘 알림이 꺼져 {} 팝업을 건너뜁니다.", offered.version);
-            return;
-        }
-
-        let current_ver = h.package_info().version.to_string();
-        let total = offered.size_bytes.unwrap_or(0);
-        let snap = make_snapshot(
-            &current_ver,
-            lang,
-            &offered,
-            "available",
-            UpdateProgress {
-                percent: 0,
-                downloaded_bytes: 0,
-                total_bytes: total,
-                speed_bytes_per_sec: 0,
-                eta_seconds: None,
+pub(super) fn download_and_verify_sync<R: Runtime>(
+    app: &AppHandle<R>,
+    offered: Arc<OfferedUpdate>,
+    cancel: Arc<AtomicBool>,
+    on_progress: &dyn Fn(UpdateProgress, bool),
+) -> Result<(TransferOutcome, Option<PathBuf>), String> {
+    let Ok(cache) = app.path().app_cache_dir() else {
+        return Ok((
+            TransferOutcome::Error {
+                step: Step::Download,
+                retry: super::scheduler::RetryAction::Redownload,
+                message: "캐시 폴더를 찾지 못했어요".into(),
             },
             None,
-        );
-        log::info!("업데이트 {} 제안을 발행하고 팝업을 엽니다.", offered.version);
-        publish(&h, snap);
-        open_window(&h);
-    }) {
-        log::warn!("업데이트 제안을 메인 스레드에 전달하지 못했습니다: {e}");
-    }
-}
-
-pub(super) fn on_snoozed() {
-    CANCEL_DOWNLOAD.store(true, Ordering::SeqCst);
-}
-
-pub(super) fn install<R: Runtime>(app: &AppHandle<R>) {
-    if INSTALLING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let offered = {
-        let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        pending.as_ref().map(|p| p.offered.clone())
+        ));
     };
-    let Some(offered) = offered else {
-        INSTALLING.store(false, Ordering::SeqCst);
-        return;
-    };
+    let updates_dir = cache.join("updates");
 
-    if matches!(offered.source, OfferSource::NoticeOnly) {
-        INSTALLING.store(false, Ordering::SeqCst);
-        if let Err(e) = open_external_url(&offered.release_url) {
-            log::warn!("{e}");
-        }
-        hide_window(app);
-        return;
-    }
-
-    let current_ver = app.package_info().version.to_string();
-    let lang = app.state::<Ink>().lock().lang();
-    let total = offered.size_bytes.unwrap_or(0);
-    let (target, filename, url, size, sha256, signature, require_authenticode) = match &offered.source {
+    let (target, filename, url, size, sha256, signature, require_authenticode, is_portable) = match &offered.source {
         OfferSource::ExeInstaller {
             target,
             filename,
@@ -312,8 +201,8 @@ pub(super) fn install<R: Runtime>(app: &AppHandle<R>) {
             sha256,
             signature,
             require_authenticode,
-        }
-        | OfferSource::PortableZip {
+        } => (target, filename, url, *size, sha256, signature, *require_authenticode, false),
+        OfferSource::PortableZip {
             target,
             filename,
             url,
@@ -321,262 +210,273 @@ pub(super) fn install<R: Runtime>(app: &AppHandle<R>) {
             sha256,
             signature,
             require_authenticode,
-        } => (
-            target.clone(),
-            filename.clone(),
-            url.clone(),
-            *size,
-            sha256.clone(),
-            signature.clone(),
-            *require_authenticode,
-        ),
+        } => (target, filename, url, *size, sha256, signature, *require_authenticode, true),
         OfferSource::NoticeOnly => {
-            INSTALLING.store(false, Ordering::SeqCst);
-            return;
+            let _ = super::open_external_url(&offered.release_url);
+            return Ok((TransferOutcome::PortableCompleted, None));
         }
     };
 
-    CANCEL_DOWNLOAD.store(false, Ordering::SeqCst);
-    publish(
-        app,
-        make_snapshot(
-            &current_ver,
-            lang,
-            &offered,
-            "downloading",
-            UpdateProgress {
-                percent: 0,
-                downloaded_bytes: 0,
-                total_bytes: total,
-                speed_bytes_per_sec: 0,
-                eta_seconds: None,
-            },
-            None,
-        ),
+    let spec = updater::AssetDownloadSpec {
+        target,
+        filename,
+        url,
+        version: &offered.version,
+        size,
+        sha256,
+        signature,
+        require_authenticode,
+        cache: &updates_dir,
+    };
+
+    let verify_phase = Arc::new(AtomicBool::new(false));
+    let vp2 = verify_phase.clone();
+    let res = updater::download_and_verify_asset(
+        &spec,
+        || !cancel.load(Ordering::Acquire),
+        |p| {
+            on_progress(
+                UpdateProgress {
+                    percent: p.percent,
+                    downloaded_bytes: p.downloaded_bytes,
+                    total_bytes: p.total_bytes,
+                    speed_bytes_per_sec: p.speed_bytes_per_sec,
+                    eta_seconds: p.eta_seconds,
+                },
+                false,
+            );
+        },
+        || {
+            vp2.store(true, Ordering::Release);
+            on_progress(
+                UpdateProgress {
+                    percent: 100,
+                    downloaded_bytes: size,
+                    total_bytes: size,
+                    speed_bytes_per_sec: 0,
+                    eta_seconds: None,
+                },
+                true,
+            );
+        },
     );
 
-    let offered_bg = offered.clone();
-    let h = app.clone();
-    std::thread::spawn(move || {
-        let res = h.path().app_cache_dir().map_err(|e| e.to_string()).and_then(|cache| {
-            let update_dir = cache.join("updates");
-            let spec = updater::AssetDownloadSpec {
-                target: &target,
-                filename: &filename,
-                url: &url,
-                version: &offered_bg.version,
-                size,
-                sha256: &sha256,
-                signature: &signature,
-                require_authenticode,
-                cache: &update_dir,
-            };
-            updater::download_and_verify_asset(
-                &spec,
-                || !CANCEL_DOWNLOAD.load(Ordering::SeqCst),
-                |p| {
-                    publish(
-                        &h,
-                        make_snapshot(
-                            &current_ver,
-                            lang,
-                            &offered_bg,
-                            "downloading",
-                            UpdateProgress {
-                                percent: p.percent,
-                                downloaded_bytes: p.downloaded_bytes,
-                                total_bytes: p.total_bytes,
-                                speed_bytes_per_sec: p.speed_bytes_per_sec,
-                                eta_seconds: p.eta_seconds,
-                            },
-                            None,
-                        ),
-                    );
-                },
-                || {
-                    publish(
-                        &h,
-                        make_snapshot(
-                            &current_ver,
-                            lang,
-                            &offered_bg,
-                            "verifying",
-                            UpdateProgress {
-                                percent: 100,
-                                downloaded_bytes: total,
-                                total_bytes: total,
-                                speed_bytes_per_sec: 0,
-                                eta_seconds: None,
-                            },
-                            None,
-                        ),
-                    );
-                },
-            )
-        });
-        INSTALLING.store(false, Ordering::SeqCst);
-        match res {
-            Ok(path) => {
-                if let Some(item) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    if Arc::ptr_eq(&item.offered, &offered_bg) {
-                        item.verified_file = Some(path);
-                    }
-                }
-                publish(
-                    &h,
-                    make_snapshot(
-                        &current_ver,
-                        lang,
-                        &offered_bg,
-                        "ready",
-                        UpdateProgress {
-                            percent: 100,
-                            downloaded_bytes: total,
-                            total_bytes: total,
-                            speed_bytes_per_sec: 0,
-                            eta_seconds: None,
+    if cancel.load(Ordering::Acquire) {
+        return Ok((TransferOutcome::Cancelled, None));
+    }
+
+    match res {
+        Ok(path) => {
+            if is_portable {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+                let p_show = path.clone();
+                if app
+                    .run_on_main_thread(move || {
+                        let _ = tx.send(crate::reveal_path(&p_show));
+                    })
+                    .is_err()
+                {
+                    return Ok((
+                        TransferOutcome::Error {
+                            step: Step::Apply,
+                            retry: RetryAction::Reapply,
+                            message: "받은 포터블 파일 위치를 열지 못했어요. 다시 시도해 주세요.".into(),
                         },
-                        None,
-                    ),
-                );
-                let visible = h.get_webview_window(UPDATE).and_then(|w| w.is_visible().ok()).unwrap_or(false);
-                if visible || allow_auto_popup(h.state::<Ink>().lock().settings().str("update.snooze"), &local_today()) {
-                    open_window(&h);
+                        Some(path),
+                    ));
                 }
-            }
-            Err(e) => {
-                log::warn!("업데이트 받기·검증 실패: {e}");
-                let step = if e.contains("해시") || e.contains("서명") || e.contains("Authenticode") || e.contains("지문") {
-                    "verify"
+                let revealed = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false);
+                if revealed {
+                    island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.portableSaved")));
+                    Ok((TransferOutcome::PortableCompleted, None))
                 } else {
-                    "download"
-                };
-                let pct = if step == "verify" {
-                    100
-                } else {
-                    current_state().map(|s| s.progress.percent).unwrap_or(0)
-                };
-                publish(
-                    &h,
-                    make_snapshot(
-                        &current_ver,
-                        lang,
-                        &offered_bg,
-                        "error",
-                        UpdateProgress {
-                            percent: pct,
-                            downloaded_bytes: 0,
-                            total_bytes: total,
-                            speed_bytes_per_sec: 0,
-                            eta_seconds: None,
+                    Ok((
+                        TransferOutcome::Error {
+                            step: Step::Apply,
+                            retry: RetryAction::Reapply,
+                            message: "받은 포터블 파일 위치를 열지 못했어요. 다시 시도해 주세요.".into(),
                         },
-                        Some(UpdateError {
-                            step: step.into(),
-                            message: e,
-                        }),
-                    ),
-                );
+                        Some(path),
+                    ))
+                }
+            } else {
+                Ok((TransferOutcome::Ready, Some(path)))
             }
         }
-    });
+        Err(msg) => {
+            let step = if verify_phase.load(Ordering::Acquire) {
+                Step::Verify
+            } else {
+                Step::Download
+            };
+            Ok((
+                TransferOutcome::Error {
+                    step,
+                    retry: super::scheduler::RetryAction::Redownload,
+                    message: msg,
+                },
+                None,
+            ))
+        }
+    }
 }
 
-pub(super) fn relaunch<R: Runtime>(app: &AppHandle<R>) {
-    let (offered, verified_file) = {
-        let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(item) = pending.as_ref() else { return };
-        (item.offered.clone(), item.verified_file.clone())
+pub(super) enum PreApplyCheck {
+    Valid { release_seq: u64 },
+    Withdrawn { release_seq: u64 },
+    Superseded { release_seq: u64, offer: Arc<OfferedUpdate> },
+    Hold(String),
+}
+
+/// Ready 적용 직전 최신 서명 피드를 무조건부 재조회해 철회·상위 교체를 차단한다(P0 #2).
+pub(super) fn verify_ready_before_apply(
+    current_version: &str,
+    last_seen_seq: u64,
+    offered: &OfferedUpdate,
+    enabled: &dyn Fn() -> bool,
+) -> PreApplyCheck {
+    match updater::check_metadata_v2(current_version, last_seen_seq, false, enabled) {
+        Ok(WinFeedReply::Fresh { validated, .. } | WinFeedReply::NotModified { validated, .. }) => {
+            let seq = validated.release_seq;
+            match validated.offer {
+                None => PreApplyCheck::Withdrawn { release_seq: seq },
+                Some(latest) if latest.offer_id() != offered.offer_id() => PreApplyCheck::Superseded {
+                    release_seq: seq,
+                    offer: Arc::new(latest),
+                },
+                Some(_) => PreApplyCheck::Valid { release_seq: seq },
+            }
+        }
+        Err(_) => PreApplyCheck::Hold("최신 서명 피드를 확인하지 못해 설치를 잠시 보류했어요.".into()),
+    }
+}
+
+/// 적용 직전 재검사 → 백업 → `update.inflight` 기록 → SHA-256 재확인 → NSIS 무인 설치 실행 + 성공 시 핀 해제/종료 · 실패 시 롤백.
+pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, path: Option<PathBuf>) -> ApplyOutcome {
+    let Some(path) = path.filter(|p| p.is_file()) else {
+        return ApplyOutcome::Failed {
+            message: "검증된 설치 파일이 없어요. 다시 받아 주세요.".into(),
+            retry: RetryAction::Redownload,
+        };
     };
-    let current_ver = app.package_info().version.to_string();
-    let current_clean = current_ver.trim_start_matches(['v', 'V']).to_string();
-    let lang = app.state::<Ink>().lock().lang();
-    let total = offered.size_bytes.unwrap_or(0);
+
+    if time::unix_now() > offered.expires_at {
+        let _ = std::fs::remove_file(&path);
+        return ApplyOutcome::Failed {
+            message: "업데이트 피드 유효 기간이 지나 다시 받아야 해요.".into(),
+            retry: RetryAction::Redownload,
+        };
+    }
 
     match &offered.source {
-        OfferSource::NoticeOnly => {
-            if let Err(e) = open_external_url(&offered.release_url) {
-                log::warn!("{e}");
+        OfferSource::PortableZip { sha256, .. } => {
+            if let Err(e) = apply_nsis::sha256_file(&path).and_then(|got| {
+                if got.eq_ignore_ascii_case(sha256) {
+                    Ok(())
+                } else {
+                    Err("설치 파일 해시가 검증 이후 바뀌었어요".into())
+                }
+            }) {
+                let _ = std::fs::remove_file(&path);
+                return ApplyOutcome::Failed {
+                    message: e,
+                    retry: RetryAction::Redownload,
+                };
             }
-            hide_window(app);
+            if crate::reveal_path(&path) {
+                island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.portableSaved")));
+                ApplyOutcome::PortableCompleted
+            } else {
+                ApplyOutcome::Failed {
+                    message: "받은 포터블 파일 위치를 열지 못했어요. 다시 시도해 주세요.".into(),
+                    retry: RetryAction::Reapply,
+                }
+            }
         }
-        OfferSource::PortableZip { .. } => {
-            if let Some(path) = verified_file {
-                crate::reveal_path(&path);
-                island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.portableGuide")));
-                hide_window(app);
-            }
+        OfferSource::NoticeOnly => {
+            let _ = super::open_external_url(&offered.release_url);
+            ApplyOutcome::PortableCompleted
         }
         OfferSource::ExeInstaller { sha256, .. } => {
-            let Some(path) = verified_file else {
-                island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
-                return;
+            // 판서 세션·녹화 저장 중이면 절대 종료/적용하지 않고 Ready 상태를 유지한다(B-18).
+            let (busy, settings_path, lang) = {
+                let state_ref = app.state::<Ink>();
+                let ink = state_ref.lock();
+                (
+                    ink.has_active_session_or_recording(),
+                    PathBuf::from(ink.state().location.path),
+                    ink.lang(),
+                )
             };
-            publish(
-                app,
-                make_snapshot(
-                    &current_ver,
-                    lang,
-                    &offered,
-                    "applying",
-                    UpdateProgress {
-                        percent: 100,
-                        downloaded_bytes: total,
-                        total_bytes: total,
-                        speed_bytes_per_sec: 0,
-                        eta_seconds: None,
-                    },
-                    None,
-                ),
-            );
-            island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.applying")));
-
-            // 1. 설정 pre-update 백업 & update.inflight 저널 기록 (단일행 JSON)
-            let settings_path = PathBuf::from(app.state::<Ink>().lock().state().location.path);
-            if let Err(e) = ink_store::backup_pre_update(&settings_path, &current_clean) {
-                log::warn!("업데이트 전 설정 백업 실패: {e}");
+            if busy {
+                island(app, IslandEvent::new(IslandKind::Info, "판서나 녹화가 진행 중이어서 적용을 보류했어요."));
+                return ApplyOutcome::BusyKeepReady;
             }
-            let applied = current_nsis_exe().and_then(|exe| {
-                let mut journal = InflightJournal::begin(current_clean, &offered.version, exe, localized_notes(lang, &offered), read_inflight(app).as_ref());
-                write_inflight(app, Some(&journal))?;
 
-                // 2. 창 배치·설정 저장 + 단축키/핀 정리
-                crate::capture_and_flush_settings(app);
-                let _ = app.global_shortcut().unregister_all();
-                app.state::<Ink>().lock().unpin_all(false);
+            let Ok(nsis_exe) = current_nsis_exe() else {
+                return ApplyOutcome::Failed {
+                    message: "NSIS 설치본에서만 자동 재시작 업데이트를 쓸 수 있어요.".into(),
+                    retry: RetryAction::OpenRelease,
+                };
+            };
 
-                // 3. 실행 직전 SHA-256 재검사 후 무인 NSIS 설치기를 시작한다.
-                apply_nsis::launch_nsis_update(&path, sha256).inspect_err(|_| {
-                    journal.record_failure();
-                    if let Err(e) = write_inflight(app, Some(&journal)) {
-                        log::warn!("업데이트 실패 횟수 저장 실패: {e}");
-                    }
-                })
-            });
-            match applied {
-                Ok(()) => app.exit(0),
+            // 최종 SHA-256 검증을 단축키 해제 전에 먼저 수행한다.
+            if let Err(e) = apply_nsis::sha256_file(&path).and_then(|got| {
+                if got.eq_ignore_ascii_case(sha256) {
+                    Ok(())
+                } else {
+                    Err("설치 파일 해시가 검증 이후 바뀌었어요".into())
+                }
+            }) {
+                let _ = std::fs::remove_file(&path);
+                return ApplyOutcome::Failed {
+                    message: e,
+                    retry: RetryAction::Redownload,
+                };
+            }
+
+            let current_clean = app.package_info().version.to_string().trim_start_matches(['v', 'V']).to_string();
+            if let Err(e) = ink_store::backup_pre_update(&settings_path, &current_clean) {
+                log::warn!("event=apply_prepared outcome=backup_failed");
+                return ApplyOutcome::Failed {
+                    message: e,
+                    retry: RetryAction::Reapply,
+                };
+            }
+
+            let prev = read_inflight(app);
+            let journal = InflightJournal::begin(current_clean, &offered.version, nsis_exe, localized_notes(lang, &offered), prev.as_ref());
+            if let Err(e) = write_inflight(app, Some(&journal)) {
+                return ApplyOutcome::Failed {
+                    message: e,
+                    retry: RetryAction::Reapply,
+                };
+            }
+
+            let _ = package::register_application_restart("--restarted-after-update");
+            let _ = app.global_shortcut().unregister_all();
+
+            match apply_nsis::launch_nsis_update(&path, sha256) {
+                Ok(()) => {
+                    // 실행 성공 뒤에만 핀을 해제해 실패 시 핀이 사라지지 않게 보장한다(P1 #7).
+                    app.state::<Ink>().lock().unpin_all(false);
+                    app.exit(0);
+                    ApplyOutcome::LaunchedExit
+                }
                 Err(e) => {
-                    log::warn!("NSIS 업데이트 적용 실패: {e}");
+                    // B-18 롤백: 단축키 복원, Restart 등록 해제, 직전 저널 상태로 복원
+                    let _ = package::unregister_application_restart();
+                    let _ = write_inflight(app, prev.as_ref());
+                    app.state::<Ink>().lock().restore_hotkeys();
                     island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
-                    publish(
-                        app,
-                        make_snapshot(
-                            &current_ver,
-                            lang,
-                            &offered,
-                            "error",
-                            UpdateProgress {
-                                percent: 100,
-                                downloaded_bytes: total,
-                                total_bytes: total,
-                                speed_bytes_per_sec: 0,
-                                eta_seconds: None,
-                            },
-                            Some(UpdateError {
-                                step: "apply".into(),
-                                message: e,
-                            }),
-                        ),
-                    );
+                    let integrity_or_missing = !path.is_file() || e.contains("해시") || e.contains("없어");
+                    if integrity_or_missing {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    ApplyOutcome::Failed {
+                        message: e,
+                        retry: if integrity_or_missing { RetryAction::Redownload } else { RetryAction::Reapply },
+                    }
                 }
             }
         }
@@ -586,41 +486,98 @@ pub(super) fn relaunch<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::scheduler::{
+        reduce, CheckTrigger, ClockAndDate, ClockSample, Effect, Event, GatePresentation, GateSnapshot, Offer, PlatformKind, PopupState,
+        SchedulerConfig, SchedulerCore, SuppressionPolicy,
+    };
+
+    fn dummy_offered(ver: &str, seq: u64) -> OfferedUpdate {
+        OfferedUpdate {
+            release_seq: seq,
+            expires_at: 2_000_000_000,
+            version: ver.into(),
+            release_date: Some("2026-12-01".into()),
+            size_bytes: Some(2048),
+            release_url: "https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.0.1".into(),
+            highlights: vec!["핵심".into()],
+            changes: vec!["수정".into()],
+            highlights_en: vec!["Highlight".into()],
+            changes_en: vec!["Fix".into()],
+            source: OfferSource::ExeInstaller {
+                target: "nsis-x64".into(),
+                filename: "Shookshok_1.0.1_x64-setup.exe".into(),
+                url: "https://github.com/djqanrudgns12/screen-ink/releases/download/v1.0.1/Shookshok_1.0.1_x64-setup.exe".into(),
+                size: 2048,
+                sha256: "0".repeat(64),
+                signature: "sig".into(),
+                require_authenticode: false,
+            },
+        }
+    }
 
     #[test]
-    fn 첫_실행에서_확인_기록을_저장한_뒤_업데이트_창을_연다() {
+    fn 무교착으로_확인_기록과_후보_스냅숏을_저장한다() {
         let world = ink_platform_fake::FakeWorld::new();
-        let service = ink_app::InkService::new(world.ports(), ink_domain::shortcuts::Platform::Win, "1.0.0");
-        assert!(service.is_first_run());
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.package_info_mut().version = "1.0.0".parse().unwrap();
-        let app = tauri::test::mock_builder().build(context).unwrap();
-        app.manage(Ink(Mutex::new(service)));
-        let candidate = OfferedUpdate {
-            release_seq: 11,
-            version: "1.0.1".into(),
-            release_date: None,
-            size_bytes: None,
-            release_url: String::new(),
-            highlights: Vec::new(),
-            changes: Vec::new(),
-            highlights_en: Vec::new(),
-            changes_en: Vec::new(),
-            source: OfferSource::NoticeOnly,
+        let mut service = ink_app::InkService::new(world.ports(), ink_domain::shortcuts::Platform::Win, "1.0.0");
+        service.save_update_record(UpdateRecord::LastReleaseSeq(42)).unwrap();
+        assert_eq!(service.settings().get("update.lastReleaseSeq").and_then(serde_json::Value::as_u64), Some(42));
+
+        let offered = dummy_offered("1.0.1", 42);
+        let snap = make_snapshot(7, "1.0.0", Lang::Ko, &offered, "available", UpdateProgress::default(), None);
+        assert_eq!(snap.revision, 7);
+        assert_eq!(snap.action_kind, "install");
+        assert!(snap.offer_id.starts_with("win:42:1.0.1:"));
+    }
+
+    #[test]
+    fn 온보딩_진행_중에는_자동_업데이트_팝업이_보류되고_종료_시_재평가된다() {
+        let offered = dummy_offered("1.0.1", 42);
+        let mut core = SchedulerCore::new(
+            SchedulerConfig {
+                platform: PlatformKind::Windows,
+                current_version: "1.0.0".into(),
+                auto_enabled: true,
+                last_success_unix: 0,
+                retry_not_before_unix: 0,
+                last_release_seq: 1,
+                delay_override_secs: Some(0),
+            },
+            SuppressionPolicy::default(),
+            GateSnapshot {
+                mode_idle: true,
+                presentation: GatePresentation::Clear,
+                locked_or_secure: false,
+                onboarding_open: true,
+                shortcut_capture: false,
+            },
+            99,
+        );
+        let now = ClockAndDate {
+            clock: ClockSample {
+                mono_ms: 1000,
+                unix_secs: 1_760_000_000,
+            },
+            local_date: "2026-12-01".into(),
+            secs_until_local_midnight: 43_200,
         };
-        let states = world.notifier.0.lock().unwrap().states;
-        finish_check(app.handle(), "1.0.0", 0, Some(candidate), false);
-        let saved = world.saved().unwrap();
-        let values = &saved["sections"]["settings"]["data"]["values"];
-        assert!(values["update.lastCheckAt"].as_str().unwrap().parse::<u64>().is_ok());
-        assert_eq!(values["update.lastReleaseSeq"], 11);
-        assert_eq!(world.notifier.0.lock().unwrap().states, states);
-        let snapshot = current_state().unwrap();
-        assert_eq!(snapshot.status, "available");
-        assert_eq!(snapshot.current_version, "1.0.0");
-        assert_eq!(snapshot.next_version, "1.0.1");
-        assert!(app.get_webview_window(UPDATE).is_some());
-        CURRENT.lock().unwrap().take();
-        PENDING.lock().unwrap().take();
+        core.offer = super::scheduler::OfferLifecycle::Available(Offer {
+            id: offered.offer_id(),
+            version: offered.version,
+            release_seq: offered.release_seq,
+            expires_at: Some(offered.expires_at),
+            action_kind: OfferActionKind::Install,
+        });
+        let blocked_gate = core.gate;
+        let eff_deferred = reduce(&mut core, Event::GateChanged { gate: blocked_gate }, now.clone());
+        assert!(!eff_deferred.iter().any(|e| matches!(e, Effect::ShowWindow { .. })));
+        assert!(matches!(core.popup, PopupState::Deferred { reasons, .. } if reasons.onboarding_open));
+
+        let clear_gate = GateSnapshot {
+            onboarding_open: false,
+            ..core.gate
+        };
+        let eff_clear = reduce(&mut core, Event::GateChanged { gate: clear_gate }, now);
+        assert!(eff_clear.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
+        let _ = CheckTrigger::Startup;
     }
 }

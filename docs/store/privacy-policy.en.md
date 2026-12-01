@@ -55,11 +55,11 @@ All core features work completely offline. The **only external network request**
    - Updates are managed entirely by **Microsoft Store**.
    - External updater code is excluded at compile time from Store builds, so the app initiates zero external update requests.
 2. **Direct-distribution editions (Windows NSIS / Portable, and macOS)**
-   - Only when **Settings > General > Updates > Check for updates automatically** (`update.auto`, enabled by default) is turned on, the app checks public static release metadata once per day and downloads signature-verified release assets when the user confirms an update:
+   - Only when **Settings > General > Updates > Check for updates automatically** (`update.auto`, enabled by default) is turned on, the app automatically checks public static release metadata on launch and about every hour, and downloads signature-verified release assets when the user confirms an update:
      - Windows direct editions (NSIS / Portable): `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win-exe.json` (verified with embedded minisign public keys + SHA-256)
      - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json` (`/usr/bin/curl` + codesign DR verification)
    - No user ID, device ID, or usage data is sent with this request. Standard HTTPS server access logs (such as IP address and request timestamp) are governed by the hosting provider's privacy policy (e.g., GitHub).
-   - **How to disable**: Turning off **Settings > General > Check for updates automatically** stops all automatic outbound update requests (manual clicks on `Check now` check once on user request).
+   - **How to disable**: Automatically checks on launch and about every hour. Clicking `Check now` connects once even when off; otherwise, all automatic outbound update requests stay at zero.
 
 ---
 

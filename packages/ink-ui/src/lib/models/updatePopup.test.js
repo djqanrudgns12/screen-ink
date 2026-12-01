@@ -8,7 +8,9 @@ import {
   normalizeReleaseNotes,
   normalizeUpdateState,
   resolveChannelProfile,
+  resolveIncomingUpdate,
   resolveStepStates,
+  shouldAcceptSnapshot,
   shouldAutoSwitchToStatus,
 } from './updatePopup.js';
 
@@ -126,4 +128,31 @@ test('normalizeUpdateState와 자동 탭 전환 조건을 검증한다', () => {
   assert.equal(shouldAutoSwitchToStatus('downloading', 'verifying'), false);
   assert.equal(shouldAutoSwitchToStatus('verifying', 'ready'), false);
   assert.equal(shouldAutoSwitchToStatus('available', 'available'), false);
+
+  assert.equal(norm.actionKind, 'install');
+  const openRel = normalizeUpdateState({
+    revision: 5,
+    offerId: 'win:12:1.2.0:notice',
+    actionKind: 'openRelease',
+    status: 'available',
+    channel: 'win-exe',
+  });
+  assert.equal(openRel.revision, 5);
+  assert.equal(openRel.offerId, 'win:12:1.2.0:notice');
+  assert.equal(openRel.actionKind, 'openRelease');
+
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, { revision: 4 }), false);
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, { revision: 5 }), true);
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, { revision: 6 }), true);
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, null), true);
+
+  // P1 #12: 리비전 봉투 기반 철회(null) 이후 구 리비전 스냅숏이 되살아나지 않아야 한다.
+  const withdrawn = resolveIncomingUpdate(5, { revision: 7, snapshot: null });
+  assert.deepEqual(withdrawn, { accept: true, revision: 7, snapshot: null });
+  const stalePoll = resolveIncomingUpdate(withdrawn.revision, {
+    revision: 5,
+    snapshot: { status: 'available', offerId: 'win:5:1.0.1:nsis' },
+  });
+  assert.equal(stalePoll.accept, false);
+  assert.equal(stalePoll.revision, 7);
 });

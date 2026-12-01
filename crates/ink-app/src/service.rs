@@ -1643,7 +1643,9 @@ impl InkService {
                 }
             }
             Undo::Whole(prev) => {
-                self.settings = *prev;
+                let mut next = *prev;
+                next.preserve_internal_runtime_from(&self.settings);
+                self.settings = next;
                 let kenv = self.keyboard_env.clone();
                 self.sync_keyboard_from_env(kenv);
                 self.reregister_all();
@@ -1681,20 +1683,34 @@ impl InkService {
         Ok(Settings::from_data_for(&data, self.platform, lang))
     }
 
-    /// 무엇이 바뀌는지만 본다(취소하면 변경 0).
+    pub fn is_readonly(&self) -> bool {
+        self.readonly
+    }
+
+    pub fn has_active_session_or_recording(&self) -> bool {
+        self.mode != Mode::Idle || self.recording_active()
+    }
+
+    /// 업데이트 적용 직전 실행 실패 시 해제했던 전역 단축키와 훅 상태를 복원한다(`B-18`).
+    pub fn restore_hotkeys(&mut self) {
+        self.reregister_all();
+    }
+
+    /// 무엇이 바뀌는지만 본다(취소하면 변경 0, 내부 업데이트 운영 키 제외).
     pub fn preview_import(&self, file: &Value) -> ImportPreview {
         match self.read_import(file) {
-            Ok((next, warnings)) => ImportPreview { ok: true, error: None, changes: self.settings.diff(&next), warnings },
+            Ok((next, warnings)) => ImportPreview { ok: true, error: None, changes: self.settings.diff_user_settings(&next), warnings },
             Err(e) => ImportPreview { ok: false, error: Some(e), changes: vec![], warnings: vec![] },
         }
     }
 
     /// [가져오기]를 누르면 한 번에 반영(되돌리기 기록 1건). 겹친 단축키 줄만 실패로 남는다(05 §11-11).
     pub fn apply_import(&mut self, file: &Value) -> UpdateResult {
-        let (next, _) = match self.read_import(file) {
+        let (mut next, _) = match self.read_import(file) {
             Ok(x) => x,
             Err(e) => return UpdateResult { ok: false, error: Some(e), state: self.state() },
         };
+        next.preserve_internal_runtime_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
         if let Err(f) = self.save() {
             self.settings = prev;
@@ -1716,12 +1732,14 @@ impl InkService {
         UpdateResult { ok: true, error: None, state: self.state() }
     }
 
-    /// 모두 처음으로(확인 시트 뒤). 첫 실행 안내 기록은 남겨 둔다.
+    /// 모두 처음으로(확인 시트 뒤). 첫 실행 안내·업데이트 내부 상태(`lastReleaseSeq`·`inflight`·`snooze` 등)는 보존한다.
     pub fn reset_all(&mut self) -> InkState {
         let onboarding = self.settings.get("onboarding.done").cloned();
-        let prev = std::mem::replace(&mut self.settings, Settings::defaults(self.platform));
+        let mut next = Settings::defaults(self.platform);
+        next.preserve_internal_runtime_from(&self.settings);
+        let prev = std::mem::replace(&mut self.settings, next);
         if let Some(v) = onboarding {
-            let _ = self.settings.set("onboarding.done", &v);
+            let _ = self.settings.set_for("onboarding.done", &v, self.platform, self.lang());
         }
         if self.save().is_err() {
             self.settings = prev;

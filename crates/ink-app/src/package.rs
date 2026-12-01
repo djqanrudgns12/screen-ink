@@ -11,6 +11,8 @@ use serde_json::Value;
 /// 사용자 설정과 별개로 업데이터가 기록하는 값.
 pub enum UpdateRecord {
     Checked { at: u64, release_seq: Option<u64> },
+    LastReleaseSeq(u64),
+    Snooze(String),
     Inflight(String),
     CoexistenceNotified,
 }
@@ -50,6 +52,15 @@ impl InkService {
                 if let Some(seq) = release_seq.filter(|seq| *seq > previous) {
                     set("update.lastReleaseSeq", Value::from(seq))?;
                 }
+            }
+            UpdateRecord::LastReleaseSeq(seq) => {
+                let previous = self.settings.get("update.lastReleaseSeq").and_then(Value::as_u64).unwrap_or(0);
+                if seq > previous {
+                    set("update.lastReleaseSeq", Value::from(seq))?;
+                }
+            }
+            UpdateRecord::Snooze(date) => {
+                set("update.snooze", Value::String(date))?;
             }
             UpdateRecord::Inflight(journal) => {
                 set("update.inflight", Value::String(journal))?;

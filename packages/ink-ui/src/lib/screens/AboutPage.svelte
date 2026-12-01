@@ -4,6 +4,7 @@
   import SectionLabel from '../components/SectionLabel.svelte';
   import MakerCredit from '../components/MakerCredit.svelte';
   import AppIcon from '../icons/AppIcon.svelte';
+  import { extractUpdateEnvelope } from '../models/updatePopup.js';
   import { t } from '../i18n/index.svelte.js';
 
   /**
@@ -13,7 +14,101 @@
   let { client } = $props();
 
   let version = $state('1.1.0');
+  let appChannel = $state('');
   let updateState = $state(/** @type {Record<string, any> | null} */ (null));
+  let checkingUpdate = $state(false);
+  let checkNotice = $state('');
+  let checkSeq = 0;
+  let pendingCheckRequestId = '';
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let checkSafetyTimer = null;
+
+  function clearCheckSafetyTimer() {
+    if (checkSafetyTimer) {
+      clearTimeout(checkSafetyTimer);
+      checkSafetyTimer = null;
+    }
+  }
+
+  /** @param {import('@screen-ink/client').UpdateCheckFinished} result */
+  function applyCheckOutcome(result) {
+    clearCheckSafetyTimer();
+    checkingUpdate = false;
+    pendingCheckRequestId = '';
+    switch (result.outcome) {
+      case 'latest':
+        checkNotice = t('updateUi.checkResult.latest');
+        break;
+      case 'available':
+        checkNotice = '';
+        break;
+      case 'active':
+        checkNotice = t('updateUi.checkResult.active');
+        break;
+      case 'deferred':
+        checkNotice = t('updateUi.checkResult.deferred');
+        break;
+      case 'rateLimited':
+        checkNotice = t('updateUi.checkResult.rateLimited', {
+          s: Math.max(1, Number(result.retryAfterSecs ?? 60)),
+        });
+        break;
+      case 'storeManaged':
+        checkNotice = t('update.storeManaged');
+        break;
+      case 'failed':
+      case 'cancelled':
+      default:
+        checkNotice = t('updateUi.checkResult.failed');
+        break;
+    }
+  }
+
+  async function handleCheckUpdate() {
+    if (checkingUpdate || appChannel === 'msix-store') return;
+    clearCheckSafetyTimer();
+    const requestId = `about-check-${Date.now()}-${++checkSeq}`;
+    pendingCheckRequestId = requestId;
+    checkingUpdate = true;
+    checkNotice = '';
+
+    checkSafetyTimer = setTimeout(() => {
+      if (pendingCheckRequestId !== requestId) return;
+      if (typeof client?.getUpdateCheckResult === 'function') {
+        void client
+          .getUpdateCheckResult(requestId)
+          .then((found) => {
+            if (pendingCheckRequestId !== requestId) return;
+            if (found) {
+              applyCheckOutcome(found);
+            } else {
+              checkingUpdate = false;
+              checkNotice = t('updateUi.checkResult.timeout');
+            }
+          })
+          .catch(() => {
+            if (pendingCheckRequestId !== requestId) return;
+            checkingUpdate = false;
+            checkNotice = t('updateUi.checkResult.timeout');
+          });
+      } else {
+        checkingUpdate = false;
+        checkNotice = t('updateUi.checkResult.timeout');
+      }
+    }, 20_000);
+
+    try {
+      await client?.whenUpdateReady?.();
+      await client?.run?.('update.check', undefined, { requestId });
+    } catch {
+      if (pendingCheckRequestId === requestId) {
+        clearCheckSafetyTimer();
+        pendingCheckRequestId = '';
+        checkingUpdate = false;
+        checkNotice = t('updateUi.checkResult.failed');
+      }
+    }
+  }
 
   $effect(() => {
     const c = client;
@@ -21,30 +116,38 @@
     c.getState().then((s) => {
       if (!alive) return;
       version = s.version ?? '1.1.0';
+      appChannel = s.channel ?? '';
       updateState = s.update ?? null;
     });
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
         version = e.state.version ?? version;
+        appChannel = e.state.channel ?? appChannel;
         updateState = e.state.update ?? updateState;
-      } else if (e.type === 'update' && e.update) {
-        updateState = e.update;
+      } else if (e.type === 'update') {
+        updateState = extractUpdateEnvelope(e.update).snapshot;
+      } else if (e.type === 'updateCheckFinished' && e.result && e.result.requestId === pendingCheckRequestId) {
+        applyCheckOutcome(e.result);
       }
     });
     return () => {
       alive = false;
       unsub?.();
+      clearCheckSafetyTimer();
     };
   });
 
+  let isStoreManaged = $derived(appChannel === 'msix-store');
   let updateStatus = $derived(updateState?.status ?? 'idle');
-  let updateAvailableVersion = $derived(updateState?.availableVersion ?? '');
+  let updateAvailableVersion = $derived(updateState?.nextVersion ?? updateState?.availableVersion ?? '');
   let updateSub = $derived.by(() => {
-    if (updateStatus === 'checking') return t('updateUi.checkingBtn');
+    if (isStoreManaged) return t('update.storeManaged');
+    if (checkingUpdate || updateStatus === 'checking') return t('updateUi.checkingBtn');
     if (updateStatus === 'available' || updateStatus === 'ready') {
       return t('update.available', { v: updateAvailableVersion || version });
     }
+    if (checkNotice) return checkNotice;
     if (updateStatus === 'upToDate') return t('update.latest');
     return t('about.headerSub');
   });
@@ -78,16 +181,20 @@
     <Row label={t('settings.info.maker')}>
       <MakerCredit variant="maker" />
     </Row>
-    <Row label={t('updateUi.checkBtn')} sub={updateSub} stackOnNarrow={true}>
-      <button
-        type="button"
-        class="ink-btn ink-focus"
-        disabled={updateStatus === 'checking'}
-        onclick={() => client.run('update.check')}
-      >
-        {updateStatus === 'checking' ? t('updateUi.checkingBtn') : t('updateUi.checkBtn')}
-      </button>
-    </Row>
+    {#if isStoreManaged}
+      <Row label={t('updateUi.checkBtn')} sub={t('update.storeManaged')} stackOnNarrow={true} />
+    {:else}
+      <Row label={t('updateUi.checkBtn')} sub={updateSub} stackOnNarrow={true}>
+        <button
+          type="button"
+          class="ink-btn ink-focus"
+          disabled={checkingUpdate || updateStatus === 'checking'}
+          onclick={handleCheckUpdate}
+        >
+          {checkingUpdate || updateStatus === 'checking' ? t('updateUi.checkingBtn') : t('updateUi.checkBtn')}
+        </button>
+      </Row>
+    {/if}
   </Group>
 
   <SectionLabel title={t('about.privacy.section')} />

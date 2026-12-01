@@ -27,11 +27,12 @@ export const EVENT_MAP = Object.freeze([
   ['screen-ink://timer-audio-owner', (p) => ({ type: 'timerAudioOwner', owner: p?.owner ?? null })],
   ['screen-ink://timer-close-all', (p) => ({ type: 'timerCloseAll', promptOwner: p?.promptOwner ?? null })],
   ['screen-ink://pin-style', (p) => ({ type: 'pinStyle', id: p?.id, themeId: p?.themeId, imageFrame: p?.imageFrame, layoutRev: p?.layoutRev })],
+  ['screen-ink://update-check-finished', (p) => ({ type: 'updateCheckFinished', result: p ?? null })],
 ]);
 
 /**
  * @param {ListenFn} listen
- * @returns {{ islandReady: Promise<boolean>, add: (handler: (e: any) => void) => () => void }}
+ * @returns {{ islandReady: Promise<boolean>, updateReady: Promise<boolean>, add: (handler: (e: any) => void) => () => void }}
  */
 export function createEventHub(listen) {
   /** @type {Set<(e: any) => void>} */
@@ -45,12 +46,19 @@ export function createEventHub(listen) {
     for (const h of [...subs]) h(ev);
   };
   let islandReady = Promise.resolve(false);
+  /** @type {Promise<boolean>[]} */
+  const updatePromises = [];
   for (const [name, to] of EVENT_MAP) {
     const ready = listen(name, (e) => dispatch(to(e.payload))).then(() => true, () => false);
     if (name === 'screen-ink://island') islandReady = ready;
+    if (name === 'screen-ink://update' || name === 'screen-ink://update-check-finished') {
+      updatePromises.push(ready);
+    }
   }
+  const updateReady = updatePromises.length > 0 ? Promise.all(updatePromises).then((ok) => ok.every(Boolean)) : Promise.resolve(true);
   return {
     islandReady,
+    updateReady,
     add(handler) {
       subs.add(handler);
       // 지금 캡처 중이면 마지막 세션을 한 번 다시 준다(붙기 전에 지나간 사건)

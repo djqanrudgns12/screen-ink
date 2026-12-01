@@ -475,6 +475,18 @@
           "markdownDescription": "Denies the get_state command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_update_check_result command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-update-check-result",
+          "markdownDescription": "Enables the get_update_check_result command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_update_check_result command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-update-check-result",
+          "markdownDescription": "Denies the get_update_check_result command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_update_state command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-update-state",
@@ -811,10 +823,10 @@
           "markdownDescription": "Denies the zoom_input command without any pre-configured scope."
         },
         {
-          "description": "screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있게 한다.\n#### This default permission set includes:\n\n- `allow-get-state`\n- `allow-get-update-state`\n- `allow-update-setting`\n- `allow-preview-shortcut`\n- `allow-set-shortcut`\n- `allow-reset-shortcut-group`\n- `allow-undo`\n- `allow-set-hotkeys-enabled`\n- `allow-shortcut-capture`\n- `allow-save-pdf`\n- `allow-system-fonts`\n- `allow-audio-inputs`\n- `allow-text-focus`\n- `allow-run`\n- `allow-preview-import`\n- `allow-apply-import`\n- `allow-reset-all`\n- `allow-overlay-ready`\n- `allow-capture-channel`\n- `allow-capture-input`\n- `allow-pin-info`\n- `allow-pin-action`\n- `allow-pin-zoom`\n- `allow-pin-fit`\n- `allow-pin-reflow`\n- `allow-draw-ready`\n- `allow-draw-frame`\n- `allow-draw-finish`\n- `allow-draw-restore`\n- `allow-draw-export`\n- `allow-draw-export-reserve`\n- `allow-draw-island`\n- `allow-draw-pen-metrics`\n- `allow-zoom-input`\n- `allow-capture-annotations`\n- `allow-capture-commit-annotated`\n- `allow-export-diagnostics`\n- `allow-ui-log`\n- `allow-timer-ready`\n- `allow-timer-set-capture-exclude`\n- `allow-timer-other-rects`\n- `allow-timer-claim-audio`\n- `allow-save-last-with`\n- `allow-set-capture-toast-focusable`",
+          "description": "screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있게 한다.\n#### This default permission set includes:\n\n- `allow-get-state`\n- `allow-get-update-state`\n- `allow-get-update-check-result`\n- `allow-update-setting`\n- `allow-preview-shortcut`\n- `allow-set-shortcut`\n- `allow-reset-shortcut-group`\n- `allow-undo`\n- `allow-set-hotkeys-enabled`\n- `allow-shortcut-capture`\n- `allow-save-pdf`\n- `allow-system-fonts`\n- `allow-audio-inputs`\n- `allow-text-focus`\n- `allow-run`\n- `allow-preview-import`\n- `allow-apply-import`\n- `allow-reset-all`\n- `allow-overlay-ready`\n- `allow-capture-channel`\n- `allow-capture-input`\n- `allow-pin-info`\n- `allow-pin-action`\n- `allow-pin-zoom`\n- `allow-pin-fit`\n- `allow-pin-reflow`\n- `allow-draw-ready`\n- `allow-draw-frame`\n- `allow-draw-finish`\n- `allow-draw-restore`\n- `allow-draw-export`\n- `allow-draw-export-reserve`\n- `allow-draw-island`\n- `allow-draw-pen-metrics`\n- `allow-zoom-input`\n- `allow-capture-annotations`\n- `allow-capture-commit-annotated`\n- `allow-export-diagnostics`\n- `allow-ui-log`\n- `allow-timer-ready`\n- `allow-timer-set-capture-exclude`\n- `allow-timer-other-rects`\n- `allow-timer-claim-audio`\n- `allow-save-last-with`\n- `allow-set-capture-toast-focusable`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있게 한다.\n#### This default permission set includes:\n\n- `allow-get-state`\n- `allow-get-update-state`\n- `allow-update-setting`\n- `allow-preview-shortcut`\n- `allow-set-shortcut`\n- `allow-reset-shortcut-group`\n- `allow-undo`\n- `allow-set-hotkeys-enabled`\n- `allow-shortcut-capture`\n- `allow-save-pdf`\n- `allow-system-fonts`\n- `allow-audio-inputs`\n- `allow-text-focus`\n- `allow-run`\n- `allow-preview-import`\n- `allow-apply-import`\n- `allow-reset-all`\n- `allow-overlay-ready`\n- `allow-capture-channel`\n- `allow-capture-input`\n- `allow-pin-info`\n- `allow-pin-action`\n- `allow-pin-zoom`\n- `allow-pin-fit`\n- `allow-pin-reflow`\n- `allow-draw-ready`\n- `allow-draw-frame`\n- `allow-draw-finish`\n- `allow-draw-restore`\n- `allow-draw-export`\n- `allow-draw-export-reserve`\n- `allow-draw-island`\n- `allow-draw-pen-metrics`\n- `allow-zoom-input`\n- `allow-capture-annotations`\n- `allow-capture-commit-annotated`\n- `allow-export-diagnostics`\n- `allow-ui-log`\n- `allow-timer-ready`\n- `allow-timer-set-capture-exclude`\n- `allow-timer-other-rects`\n- `allow-timer-claim-audio`\n- `allow-save-last-with`\n- `allow-set-capture-toast-focusable`"
+          "markdownDescription": "screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있게 한다.\n#### This default permission set includes:\n\n- `allow-get-state`\n- `allow-get-update-state`\n- `allow-get-update-check-result`\n- `allow-update-setting`\n- `allow-preview-shortcut`\n- `allow-set-shortcut`\n- `allow-reset-shortcut-group`\n- `allow-undo`\n- `allow-set-hotkeys-enabled`\n- `allow-shortcut-capture`\n- `allow-save-pdf`\n- `allow-system-fonts`\n- `allow-audio-inputs`\n- `allow-text-focus`\n- `allow-run`\n- `allow-preview-import`\n- `allow-apply-import`\n- `allow-reset-all`\n- `allow-overlay-ready`\n- `allow-capture-channel`\n- `allow-capture-input`\n- `allow-pin-info`\n- `allow-pin-action`\n- `allow-pin-zoom`\n- `allow-pin-fit`\n- `allow-pin-reflow`\n- `allow-draw-ready`\n- `allow-draw-frame`\n- `allow-draw-finish`\n- `allow-draw-restore`\n- `allow-draw-export`\n- `allow-draw-export-reserve`\n- `allow-draw-island`\n- `allow-draw-pen-metrics`\n- `allow-zoom-input`\n- `allow-capture-annotations`\n- `allow-capture-commit-annotated`\n- `allow-export-diagnostics`\n- `allow-ui-log`\n- `allow-timer-ready`\n- `allow-timer-set-capture-exclude`\n- `allow-timer-other-rects`\n- `allow-timer-claim-audio`\n- `allow-save-last-with`\n- `allow-set-capture-toast-focusable`"
         },
         {
           "description": "윈도우의 판서 창이 해당 모니터 원본을 공유 메모리로 받도록 허용한다.",

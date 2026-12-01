@@ -670,3 +670,50 @@ fn 미래_스키마_readonly에서는_창_배치를_디스크에_쓰지_않고_�
     assert_eq!(s.settings_window_layout(), Some(next));
     assert_eq!(w.saved().unwrap()["schemaVersion"], 999);
 }
+
+#[test]
+fn 가져오기와_되돌리기와_초기화_뒤에도_업데이트_순번과_저널은_보존된다() {
+    use ink_app::package::UpdateRecord::{Checked, CoexistenceNotified, Inflight, Snooze};
+
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.update_setting("onboarding.done", &json!(true));
+    s.save_update_record(Checked { at: 100, release_seq: Some(15) }).unwrap();
+    s.save_update_record(Inflight(r#"{"from":"1.0.0","to":"1.0.1"}"#.into())).unwrap();
+    s.save_update_record(Snooze("2026-12-01".into())).unwrap();
+    s.save_update_record(CoexistenceNotified).unwrap();
+
+    // 구형/다른 PC 설정 파일 가져오기 시 사용자 설정만 바뀌고 순번·저널·스누즈는 보존
+    let imported_doc = json!({
+        "schemaVersion": 3,
+        "app": "shookshok",
+        "settings": { "values": { "draw.width": 12, "update.lastReleaseSeq": 0 } }
+    });
+    let prev_preview = s.preview_import(&imported_doc);
+    assert!(prev_preview.ok);
+    assert!(prev_preview.changes.iter().all(|c| !ink_domain::settings::is_internal_runtime_key(&c.path)));
+
+    let res = s.apply_import(&imported_doc);
+    assert!(res.ok);
+    assert_eq!(s.settings().get("draw.width"), Some(&json!(12)));
+    assert_eq!(s.settings().get("update.lastReleaseSeq"), Some(&json!(15)));
+    assert!(s.settings().str("update.inflight").contains("1.0.1"));
+    assert_eq!(s.settings().str("update.snooze"), "2026-12-01");
+    assert!(s.settings().bool("update.coexistenceNotified"));
+
+    // 가져오기 이후 순번이 더 올라간 상태에서 Undo::Whole을 해도 16이 과거 15로 되돌아가지 않음
+    s.save_update_record(Checked { at: 200, release_seq: Some(16) }).unwrap();
+    s.undo();
+    assert_eq!(s.settings().get("update.lastReleaseSeq"), Some(&json!(16)));
+    assert!(s.settings().str("update.inflight").contains("1.0.1"));
+    assert_eq!(s.settings().str("update.snooze"), "2026-12-01");
+    assert!(s.settings().bool("update.coexistenceNotified"));
+
+    // 모두 처음으로 후에도 onboarding.done, lastReleaseSeq, inflight, snooze, coexistenceNotified 보존
+    s.reset_all();
+    assert!(s.settings().bool("onboarding.done"));
+    assert_eq!(s.settings().get("update.lastReleaseSeq"), Some(&json!(16)));
+    assert!(s.settings().str("update.inflight").contains("1.0.1"));
+    assert_eq!(s.settings().str("update.snooze"), "2026-12-01");
+    assert!(s.settings().bool("update.coexistenceNotified"));
+}

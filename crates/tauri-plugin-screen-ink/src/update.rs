@@ -1,48 +1,68 @@
 //! 자동 업데이트 흐름(R2-UPD) 및 이동형 업데이트 플로팅 팝업(`ink-update`) 상태·창 관리.
 //!
-//! - 확인·다운로드·서명 검증은 **서비스 잠금 밖** 뒤 스레드에서 실행하고,
-//!   진행 상태는 `screen-ink://update` 이벤트(`UpdateSnapshot`)로 실시간 발행한다.
-//! - 맥: `ink_platform_macos::updater` (`/usr/bin/curl` · `shasum` · `codesign` · DR 일치 검증).
+//! - 확인·다운로드·서명 검증은 단일 `Condvar` 조정 스레드(`coordinator`)와 **서비스 잠금 밖** 워커에서 실행하며,
+//!   진행 상태는 `screen-ink://update` (`UpdateSnapshot`) 및 `screen-ink://update-check-finished` 이벤트로 발행한다.
+//! - 맥: `ink_platform_macos::updater` (`/usr/bin/curl` · `shasum` · `codesign` · DR/Info.plist 일치 검증).
 //! - Windows (`exe-updater` feature): `ink_platform_windows::updater` (`latest-win-exe.json` · minisign · SHA-256 · WinVerifyTrust · NSIS).
-//! - Windows Store (`!exe-updater` 기본): 네트워크·외부 업데이터 코드가 전혀 컴파일되지 않는 무통신 스텁.
+//! - Windows Store (`!exe-updater` 기본): 네트워크·스케줄러·외부 업데이터 코드가 전혀 컴파일되지 않는 무통신 스텁.
 
-use crate::{tr, Ink, EVT_UPDATE, UPDATE};
-use ink_app::{IslandEvent, IslandKind};
-#[cfg(not(windows))]
-use ink_domain::mode::Mode;
+use crate::{tr, Ink, UPDATE};
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use crate::EVT_UPDATE;
+use ink_app::ports::PresentationProbe;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use ink_app::ports::PresentationState;
+use ink_app::{IslandEvent, SystemEvent};
 use serde::Serialize;
-#[cfg(any(not(windows), feature = "exe-updater"))]
-use std::sync::atomic::AtomicBool;
-#[cfg(not(windows))]
-use std::sync::atomic::Ordering;
-use std::sync::Mutex;
-use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WindowEvent};
+use std::collections::VecDeque;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use tauri::{WebviewUrl, WindowEvent};
 
 pub const ACTION_CHECK: &str = "update.check";
 pub const ACTION_OPEN: &str = "update.open";
 pub const ACTION_INSTALL: &str = "update.install";
 pub const ACTION_RELAUNCH: &str = "update.relaunch";
 pub const ACTION_RETRY: &str = "update.retry";
+pub const ACTION_CANCEL: &str = "update.cancel";
 pub const ACTION_SNOOZE: &str = "update.snooze";
 pub const ACTION_HIDE: &str = "update.hide";
 pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
+pub const EVT_UPDATE_CHECK_FINISHED: &str = "screen-ink://update-check-finished";
 
-#[cfg(not(windows))]
-const FIRST_DELAY: Duration = Duration::from_secs(600);
-#[cfg(not(windows))]
-const EVERY: Duration = Duration::from_secs(24 * 3600);
-#[cfg(not(windows))]
-const RETRY: Duration = Duration::from_secs(300);
-
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 const UPDATE_WINDOW_W: f64 = 344.0;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 const UPDATE_WINDOW_H: f64 = 516.0;
-#[cfg(any(not(windows), feature = "exe-updater", test))]
+const CHECK_RESULTS_CAPACITY: usize = 16;
+
+#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
 const RELEASE_URL_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/";
 
-#[cfg(any(not(windows), feature = "exe-updater"))]
-static CHECKING: AtomicBool = AtomicBool::new(false);
-static CURRENT: Mutex<Option<UpdateSnapshot>> = Mutex::new(None);
+static CURRENT: Mutex<UpdateStateEnvelope> = Mutex::new(UpdateStateEnvelope {
+    revision: 0,
+    snapshot: None,
+});
+static CHECK_RESULTS: Mutex<VecDeque<UpdateCheckFinishedPayload>> = Mutex::new(VecDeque::new());
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+static ACTIVE_SHOW_TICKET: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+pub mod scheduler;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+pub mod state_file;
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(crate) mod coordinator;
+
+#[cfg(all(windows, feature = "exe-updater"))]
+mod windows;
+
+#[cfg(all(windows, not(feature = "exe-updater")))]
+mod windows_store_stub;
 
 // 재시작 판정은 OS 호출과 분리해 모든 개발 환경에서 같은 저널을 시험한다.
 #[cfg(any(all(windows, feature = "exe-updater"), test))]
@@ -50,7 +70,7 @@ mod inflight {
     use super::UpdateNotes;
     use serde::{Deserialize, Serialize};
 
-    #[derive(Debug, Deserialize, Serialize)]
+    #[derive(Clone, Debug, Deserialize, Serialize)]
     pub(super) struct InflightJournal {
         from: String,
         to: String,
@@ -102,6 +122,68 @@ mod inflight {
             self.failures_for(to, nsis_exe) >= 2
         }
 
+        #[allow(dead_code)]
+        pub(super) fn blocks_current(&self, nsis_exe: &str) -> bool {
+            self.blocks_offer(&self.to, nsis_exe)
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn to_version(&self) -> &str {
+            &self.to
+        }
+
+        /// 필수 복구 필드(`from`, `to`, `target_exe`, `attempts`, `awaiting_restart`)를 우선 직렬화한 뒤
+        /// 남는 바이트 예산에 맞춰 `notes`를 절단해 `max_len` 이하를 보장한다(`B-18`).
+        #[allow(dead_code)]
+        pub(super) fn to_compact_json_capped(&self, max_len: usize) -> Result<String, String> {
+            let full = serde_json::to_string(self).map_err(|e| e.to_string())?;
+            if full.len() <= max_len {
+                return Ok(full);
+            }
+            let base = Self {
+                notes: Vec::new(),
+                ..self.clone()
+            };
+            let base_json = serde_json::to_string(&base).map_err(|e| e.to_string())?;
+            if base_json.len() > max_len {
+                return Err(format!("업데이트 진행 저널 필수 필드가 허용 상한({max_len}바이트)을 넘었어요"));
+            }
+            if base_json.len() == max_len {
+                return Ok(base_json);
+            }
+            let mut fitted_notes = Vec::new();
+            for line in &self.notes {
+                let mut candidate = Self {
+                    notes: fitted_notes.clone(),
+                    ..base.clone()
+                };
+                candidate.notes.push(line.clone());
+                let json = serde_json::to_string(&candidate).map_err(|e| e.to_string())?;
+                if json.len() <= max_len {
+                    fitted_notes.push(line.clone());
+                } else {
+                    // 남는 공간에 맞춰 한 줄을 안전하게 UTF-8 경계로 절단한다.
+                    let mut truncated = line.clone();
+                    while !truncated.is_empty() {
+                        truncated.pop();
+                        let mut partial = fitted_notes.clone();
+                        if !truncated.is_empty() {
+                            partial.push(format!("{truncated}…"));
+                        }
+                        let try_cand = Self { notes: partial, ..base.clone() };
+                        if serde_json::to_string(&try_cand).map(|s| s.len() <= max_len).unwrap_or(false) {
+                            if !truncated.is_empty() {
+                                fitted_notes.push(format!("{truncated}…"));
+                            }
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            serde_json::to_string(&Self { notes: fitted_notes, ..base }).map_err(|e| e.to_string())
+        }
+
         pub(super) fn record_failure(&mut self) {
             if self.awaiting_restart {
                 self.attempts = self.attempts.saturating_add(1);
@@ -124,23 +206,6 @@ mod inflight {
         }
     }
 }
-
-#[cfg(all(windows, feature = "exe-updater"))]
-mod windows;
-#[cfg(all(windows, feature = "exe-updater"))]
-pub use windows::check;
-
-#[cfg(all(windows, not(feature = "exe-updater")))]
-mod windows_store_stub;
-#[cfg(all(windows, not(feature = "exe-updater")))]
-pub use windows_store_stub::check;
-
-#[cfg(target_os = "macos")]
-static OFFERED_MAC: Mutex<Option<ink_platform_macos::updater::Feed>> = Mutex::new(None);
-#[cfg(target_os = "macos")]
-static STAGED_MAC: Mutex<Option<ink_platform_macos::updater::Staged>> = Mutex::new(None);
-#[cfg(target_os = "macos")]
-static INSTALLING_MAC: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,6 +243,9 @@ pub struct UpdateError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSnapshot {
+    pub revision: u64,
+    pub offer_id: String,
+    pub action_kind: String,
     pub status: String,
     pub channel: String,
     pub current_version: String,
@@ -193,6 +261,22 @@ pub struct UpdateSnapshot {
     pub progress: UpdateProgress,
     pub steps: UpdateSteps,
     pub error: Option<UpdateError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStateEnvelope {
+    pub revision: u64,
+    pub snapshot: Option<UpdateSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckFinishedPayload {
+    pub request_id: String,
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
 }
 
 impl UpdateSteps {
@@ -245,29 +329,47 @@ impl UpdateSteps {
     }
 }
 
-pub fn current_state() -> Option<UpdateSnapshot> {
+pub fn current_state_envelope() -> UpdateStateEnvelope {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-#[cfg(any(not(windows), feature = "exe-updater"))]
-pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, snap: UpdateSnapshot) {
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
-    if let Err(e) = app.emit(EVT_UPDATE, snap) {
-        log::warn!("업데이트 상태 이벤트 전송 실패: {e}");
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub fn current_state() -> Option<UpdateSnapshot> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).snapshot.clone()
+}
+
+pub fn get_update_check_result(request_id: &str) -> Option<UpdateCheckFinishedPayload> {
+    CHECK_RESULTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .rfind(|entry| entry.request_id == request_id)
+        .cloned()
+}
+
+pub(super) fn record_and_emit_check_finished<R: Runtime>(app: &AppHandle<R>, payload: UpdateCheckFinishedPayload) {
+    {
+        let mut guard = CHECK_RESULTS.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= CHECK_RESULTS_CAPACITY {
+            guard.pop_front();
+        }
+        guard.push_back(payload.clone());
+    }
+    if let Err(e) = app.emit(EVT_UPDATE_CHECK_FINISHED, payload) {
+        log::warn!("event=check_finished_emit outcome=failed err={}", e.to_string().chars().count());
     }
 }
 
-#[cfg(windows)]
-fn record_coexistence_notice<R: Runtime>(app: &AppHandle<R>) {
-    let result = app.state::<Ink>().lock().save_update_record(ink_app::package::UpdateRecord::CoexistenceNotified);
-    if let Err(e) = result {
-        log::warn!("업데이트 중복 설치 안내 기록 저장 실패: {e}");
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Option<UpdateSnapshot>) {
+    let envelope = UpdateStateEnvelope {
+        revision,
+        snapshot: snap,
+    };
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = envelope.clone();
+    if let Err(e) = app.emit(EVT_UPDATE, envelope) {
+        log::warn!("event=update_snapshot_emit outcome=failed err={}", e.to_string().chars().count());
     }
-}
-
-#[cfg(any(not(windows), feature = "exe-updater"))]
-fn auto_on<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.state::<Ink>().lock().settings().bool("update.auto")
 }
 
 fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
@@ -275,7 +377,7 @@ fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
     let _ = app.run_on_main_thread(move || h.state::<Ink>().lock().island(ev));
 }
 
-#[cfg(any(not(windows), feature = "exe-updater", test))]
+#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
 pub fn validate_release_url(url: &str) -> bool {
     let trimmed = url.trim();
     trimmed.starts_with(RELEASE_URL_PREFIX)
@@ -283,7 +385,7 @@ pub fn validate_release_url(url: &str) -> bool {
         && !trimmed.contains("..")
 }
 
-#[cfg(any(not(windows), feature = "exe-updater"))]
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 pub(super) fn open_external_url(url: &str) -> Result<(), String> {
     if !validate_release_url(url) {
         return Err("허용되지 않은 릴리스 노트 주소입니다".into());
@@ -292,25 +394,52 @@ pub(super) fn open_external_url(url: &str) -> Result<(), String> {
     let res = std::process::Command::new("explorer").arg(url).spawn();
     #[cfg(target_os = "macos")]
     let res = std::process::Command::new("/usr/bin/open").arg(url).spawn();
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let res = std::process::Command::new("xdg-open").arg(url).spawn();
     res.map(|_| ()).map_err(|e| format!("브라우저 열기 실패: {e}"))
 }
 
-/// 이동형 업데이트 플로팅 창(`ink-update`)을 연다. 이미 있으면 앞으로 가져온다.
-/// **`Ink` 잠금 밖에서만 부른다(Windows WebView2 생성 교착 회피).**
-pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn open_window_with_focus<R: Runtime>(
+    app: &AppHandle<R>,
+    offer_id: String,
+    ticket: scheduler::ShowTicket,
+    focus: bool,
+    probe: Arc<dyn PresentationProbe>,
+) {
+    ACTIVE_SHOW_TICKET.store(ticket.0, Ordering::Release);
     let h = app.clone();
     if let Err(e) = app.run_on_main_thread(move || {
+        // P1 #4: 메인 스레드 진입 직후 티켓·후보·라이브 게이트를 다시 확인해 뒤늦은 자동 팝업/포커스 탈취를 막는다.
+        if coordinator::is_stopping() || ACTIVE_SHOW_TICKET.load(Ordering::Acquire) != ticket.0 {
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            return;
+        }
+        if !current_state().as_ref().is_some_and(|s| s.offer_id == offer_id) {
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            return;
+        }
+        if !focus {
+            let mode_idle = h.state::<Ink>().lock().mode() == ink_domain::mode::Mode::Idle;
+            let locked = coordinator::os_locked_or_secure_now();
+            let onboarding = coordinator::is_onboarding_open_now();
+            let shortcut_cap = coordinator::is_shortcut_capture_now();
+            if !mode_idle || locked || onboarding || shortcut_cap || probe.probe() != PresentationState::Clear {
+                coordinator::push_msg(coordinator::CoordMsg::GateUpdate {
+                    mode_idle: Some(mode_idle),
+                    locked_or_secure: Some(locked),
+                    onboarding_open: Some(onboarding),
+                    shortcut_capture: Some(shortcut_cap),
+                });
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+                return;
+            }
+        }
+
         let dark = crate::chrome::is_dark_for_app(&h);
         if let Some(w) = h.get_webview_window(UPDATE) {
             crate::chrome::apply_update_chrome(&w, dark);
-            show_update_window(&w);
-            if let Some(snap) = current_state() {
-                if let Err(e) = w.emit(EVT_UPDATE, snap) {
-                    log::warn!("업데이트 팝업에 상태 전송 실패: {e}");
-                }
-            }
+            let shown = show_update_window(&w, focus);
+            let _ = w.emit(EVT_UPDATE, current_state_envelope());
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown });
             return;
         }
         let mut builder = crate::app_window(&h, UPDATE, WebviewUrl::App("index.html?view=update".into()))
@@ -338,32 +467,62 @@ pub fn open_window<R: Runtime>(app: &AppHandle<R>) {
                 let win_ref = w.clone();
                 w.on_window_event(move |e| {
                     if let WindowEvent::CloseRequested { api, .. } = e {
-                        // 다운로드 중 닫기(X/Esc) 시에도 백그라운드 작업이 끊기지 않도록 숨김 처리한다.
+                        // 다운로드 중 닫기(X/Esc) 시에도 백그라운드 작업이 끊기지 않도록 숨김 처리하고 스케줄러에 알린다.
                         api.prevent_close();
-                        let _ = win_ref.hide();
+                        hide_window(win_ref.app_handle());
                     }
                 });
-                show_update_window(&w);
+                let shown = show_update_window(&w, focus);
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown });
             }
-            Err(e) => log::warn!("업데이트 팝업 창을 만들지 못했습니다: {e}"),
+            Err(e) => {
+                log::warn!("event=update_window_build outcome=failed err={}", e.to_string().chars().count());
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            }
         }
     }) {
-        log::warn!("업데이트 팝업 열기를 메인 스레드에 전달하지 못했습니다: {e}");
+        log::warn!("event=update_window_dispatch outcome=failed err={}", e.to_string().chars().count());
+        coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
     }
 }
 
-fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>) {
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) -> bool {
+    if !focus {
+        #[cfg(windows)]
+        {
+            if let Ok(hwnd) = w.hwnd() {
+                if ink_platform_windows::events::set_window_shown(hwnd.0 as isize, true) {
+                    return true;
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(ns) = w.ns_window() {
+                if ink_platform_macos::window::show_non_activating(ns) {
+                    return true;
+                }
+            }
+        }
+    }
     if let Err(e) = w.show() {
-        log::warn!("업데이트 팝업 표시 실패: {e}");
-        return;
+        log::warn!("event=popup_show outcome=failed err={}", e.to_string().chars().count());
+        return false;
     }
-    log::info!("업데이트 팝업 표시 요청 성공");
-    if let Err(e) = w.set_focus() {
-        log::warn!("업데이트 팝업 포커스 요청 실패: {e}");
+    if focus {
+        if let Err(e) = w.set_focus() {
+            log::warn!("event=focus_requested outcome=failed err={}", e.to_string().chars().count());
+        } else {
+            log::info!("event=focus_requested outcome=ok");
+        }
     }
+    true
 }
 
-pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn hide_window_only<R: Runtime>(app: &AppHandle<R>) {
+    ACTIVE_SHOW_TICKET.store(0, Ordering::Release);
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = h.get_webview_window(UPDATE) {
@@ -372,484 +531,161 @@ pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+/// 수동으로 업데이트 창을 연다. Store 판이거나 활성 후보가 없으면 빈 창을 열지 않는다(`B-22`).
+pub fn open_window<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    {
+        if current_state().is_some() {
+            coordinator::push_msg(coordinator::CoordMsg::OpenManualWindow);
+        }
+    }
+}
+
+pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    ACTIVE_SHOW_TICKET.store(0, Ordering::Release);
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = h.get_webview_window(UPDATE) {
+            let _ = w.hide();
+        }
+    });
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::HidePopup);
+}
+
 #[cfg(target_os = "macos")]
-fn prune_installed_updates<R: Runtime>(app: &AppHandle<R>) {
+pub(super) fn prune_installed_updates<R: Runtime>(app: &AppHandle<R>) {
     use ink_platform_macos::updater;
     let (Some(bundle), Ok(cache)) = (updater::current_bundle(), app.path().app_cache_dir()) else { return };
     if bundle.starts_with(&cache) {
         return;
     }
     if let Err(e) = updater::prune_installed_updates(&cache, &app.package_info().version.to_string()) {
-        log::warn!("업데이트 캐시를 정리하지 못했습니다: {e}");
+        log::warn!("event=prune_updates outcome=failed err={}", e.to_string().chars().count());
     }
 }
 
-#[cfg(all(windows, feature = "exe-updater"))]
-fn jitter_range(min_secs: u64, max_secs: u64) -> Duration {
-    let span = max_secs.saturating_sub(min_secs).max(1);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64)
-        .unwrap_or(0);
-    let pid = std::process::id() as u64;
-    let mix = nanos ^ pid.wrapping_mul(2_654_435_761);
-    Duration::from_secs(min_secs + (mix % (span + 1)))
-}
-
-/// 앱 시작 시 채널·기능 플래그에 따라 자동 업데이트 스케줄러(또는 Store 공존 안내)를 시작한다.
-pub fn schedule<R: Runtime>(app: &AppHandle<R>) {
+/// 앱 시작 시 채널·기능 플래그에 따라 자동 업데이트 스케줄러(또는 Store 무통신 하우스키핑)를 시작한다.
+pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe>) {
     #[cfg(all(windows, not(feature = "exe-updater")))]
     {
+        let _ = probe;
         let app = app.clone();
         std::thread::Builder::new()
             .name("ink-store-housekeep".into())
             .spawn(move || {
-                std::thread::sleep(Duration::from_secs(4));
+                std::thread::sleep(std::time::Duration::from_secs(4));
                 windows_store_stub::startup_housekeeping(&app);
             })
             .ok();
     }
-    #[cfg(all(windows, feature = "exe-updater"))]
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     {
-        let first = std::env::var("SCREEN_INK_UPDATE_DELAY_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .map(Duration::from_secs)
-            .unwrap_or_else(|| jitter_range(10, 45));
-        let app = app.clone();
-        std::thread::Builder::new()
-            .name("ink-update".into())
-            .spawn(move || {
-                std::thread::sleep(Duration::from_secs(3));
-                windows::startup_housekeeping(&app);
-                std::thread::sleep(first.saturating_sub(Duration::from_secs(3)));
-                loop {
-                    if auto_on(&app) {
-                        windows::auto_check_if_due(&app);
-                    }
-                    // 24시간 ± 2시간 무작위 간격(학교 NAT 동시 요청 분산)
-                    std::thread::sleep(jitter_range(22 * 3600, 26 * 3600));
-                }
-            })
-            .ok();
-    }
-    #[cfg(not(windows))]
-    {
-        let first = std::env::var("SCREEN_INK_UPDATE_DELAY_SECS").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(FIRST_DELAY);
-        let app = app.clone();
-        std::thread::Builder::new()
-            .name("ink-update".into())
-            .spawn(move || {
-                #[cfg(target_os = "macos")]
-                prune_installed_updates(&app);
-                std::thread::sleep(first);
-                loop {
-                    if auto_on(&app) {
-                        check(&app, false);
-                    }
-                    std::thread::sleep(EVERY);
-                }
-            })
-            .ok();
+        coordinator::start(app.clone(), probe);
     }
 }
 
-#[cfg(target_os = "macos")]
-fn snapshot_from_mac_feed(app_version: &str, feed: &ink_platform_macos::updater::Feed, status: &str, progress: UpdateProgress, error: Option<UpdateError>) -> UpdateSnapshot {
-    let (highlights, changes) = feed.notes.split();
-    let release_url = feed
-        .release_url
-        .clone()
-        .filter(|u| validate_release_url(u))
-        .unwrap_or_else(|| format!("{RELEASE_URL_PREFIX}releases/tag/v{}", feed.version.trim_start_matches(['v', 'V'])));
-    let pct = progress.percent;
-    let signature_state = match status {
-        "error" => "failed",
-        "ready" | "applying" => "verified",
-        _ => "trusted",
-    }
-    .to_string();
-    UpdateSnapshot {
-        status: status.into(),
-        channel: "mac-app".into(),
-        current_version: app_version.into(),
-        next_version: feed.version.trim_start_matches(['v', 'V']).into(),
-        release_date: feed.release_date.clone(),
-        size_bytes: feed.size_bytes,
-        signature_state,
-        release_url: Some(release_url),
-        notes: UpdateNotes { highlights, changes },
-        progress,
-        steps: UpdateSteps::for_status(status, pct),
-        error,
-    }
-}
-
-/// 확인(뒤 스레드에서 부른다). `manual` = 설정의 [지금 확인].
-#[cfg(not(windows))]
+#[allow(dead_code)]
 pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
-    if !auto_on(app) {
+    check_with_request(app, manual, None);
+}
+
+pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_id: Option<String>) {
+    #[cfg(all(windows, not(feature = "exe-updater")))]
+    windows_store_stub::check(app, manual, request_id);
+
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    {
+        let _ = app;
         if manual {
-            island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.autoOff")));
-        }
-        return;
-    }
-    if manual {
-        if let Some(cur) = current_state() {
-            if matches!(cur.status.as_str(), "downloading" | "verifying" | "ready" | "applying") {
-                open_window(app);
-                return;
-            }
-        }
-    }
-    if CHECKING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let result = fetch_available(app);
-    CHECKING.store(false, Ordering::SeqCst);
-    match result {
-        Ok(Some(snap)) => offer(app, snap, manual),
-        Ok(None) if manual => island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.latest"))),
-        Ok(None) => {}
-        Err(e) => {
-            log::warn!("update check failed: {e}");
-            if manual {
-                island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.failed")));
-            }
+            coordinator::push_msg(coordinator::CoordMsg::ManualCheck(request_id));
         }
     }
 }
 
-#[cfg(target_os = "macos")]
-fn fetch_available<R: Runtime>(app: &AppHandle<R>) -> Result<Option<UpdateSnapshot>, String> {
-    use ink_platform_macos::updater;
-    if updater::current_bundle().is_none() {
-        return Err("not running from an app bundle (dev build)".into());
-    }
-    let current_ver = app.package_info().version.to_string();
-    let Some(feed) = updater::check_metadata(updater::FEED_URL, &current_ver)? else {
-        *OFFERED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return Ok(None);
-    };
-    let total = feed.size_bytes.unwrap_or(0);
-    let snap = snapshot_from_mac_feed(
-        &current_ver,
-        &feed,
-        "available",
-        UpdateProgress {
-            percent: 0,
-            downloaded_bytes: 0,
-            total_bytes: total,
-            speed_bytes_per_sec: 0,
-            eta_seconds: None,
-        },
-        None,
-    );
-    *OFFERED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = Some(feed);
-    *STAGED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    Ok(Some(snap))
+pub fn install<R: Runtime>(_app: &AppHandle<R>, expected_offer_id: Option<String>) {
+    let _ = &expected_offer_id;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::RequestTransfer { expected_offer_id });
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
-fn fetch_available<R: Runtime>(app: &AppHandle<R>) -> Result<Option<UpdateSnapshot>, String> {
-    let cur = app.package_info().version.to_string();
-    let r = app.state::<Ink>().lock().check_update()?;
-    Ok(r.map(|u| UpdateSnapshot {
-        status: "available".into(),
-        channel: u.channel.into(),
-        current_version: cur,
-        next_version: u.version,
-        release_date: None,
-        size_bytes: None,
-        signature_state: "trusted".into(),
-        release_url: None,
-        notes: UpdateNotes {
-            highlights: Vec::new(),
-            changes: Vec::new(),
-        },
-        progress: UpdateProgress::default(),
-        steps: UpdateSteps::for_status("available", 0),
-        error: None,
-    }))
+pub fn relaunch<R: Runtime>(_app: &AppHandle<R>, expected_offer_id: Option<String>) {
+    let _ = &expected_offer_id;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::RequestRelaunch { expected_offer_id });
 }
 
-#[cfg(target_os = "macos")]
-fn reopen_when_idle_mac<R: Runtime>(app: &AppHandle<R>) {
-    let h = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let visible = h.get_webview_window(UPDATE).and_then(|w| w.is_visible().ok()).unwrap_or(false);
-        let ink = h.state::<Ink>();
-        let idle = {
-            let s = ink.lock();
-            if !visible && !allow_auto_popup(s.settings().str("update.snooze"), &local_today()) {
-                return;
-            }
-            matches!(s.mode(), Mode::Idle)
-        };
-        if visible || idle {
-            open_window(&h);
-        } else {
-            let h2 = h.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(RETRY);
-                if current_state().is_some_and(|s| s.status == "ready") {
-                    reopen_when_idle_mac(&h2);
-                }
-            });
-        }
-    });
+pub fn cancel_transfer<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::CancelTransfer);
 }
 
-/// 준비된 새 판을 이동형 업데이트 창으로 알린다. 자동 확인 중 사용/오늘 스누즈 상태면 5분 뒤 재시도.
-#[cfg(not(windows))]
-fn offer<R: Runtime>(app: &AppHandle<R>, snap: UpdateSnapshot, immediate: bool) {
-    publish(app, snap.clone());
-    if !immediate {
-        let busy = {
-            let ink = app.state::<Ink>();
-            let s = ink.lock();
-            !matches!(s.mode(), Mode::Idle) || !allow_auto_popup(s.settings().str("update.snooze"), &local_today())
-        };
-        if busy {
-            let app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(RETRY);
-                offer(&app, snap, false);
-            });
-            return;
-        }
-    }
-    open_window(app);
+pub fn snooze<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::SnoozeToday);
 }
 
-/// [지금 업데이트] / [다시 시도]: 뒤 스레드에서 다운로드·검증을 진행하고 `screen-ink://update`로 상태를 보고한다.
-pub fn install<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(target_os = "macos")]
-    {
-        use ink_platform_macos::updater;
-        if INSTALLING_MAC.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let Some(feed) = OFFERED_MAC.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-            INSTALLING_MAC.store(false, Ordering::SeqCst);
-            return;
-        };
-        let Some(bundle) = updater::current_bundle() else {
-            INSTALLING_MAC.store(false, Ordering::SeqCst);
-            return;
-        };
-        let Ok(cache) = app.path().app_cache_dir() else {
-            INSTALLING_MAC.store(false, Ordering::SeqCst);
-            return;
-        };
-        let current_ver = app.package_info().version.to_string();
-        let initial_total = feed.size_bytes.unwrap_or(0);
-        publish(
-            app,
-            snapshot_from_mac_feed(
-                &current_ver,
-                &feed,
-                "downloading",
-                UpdateProgress {
-                    percent: 0,
-                    downloaded_bytes: 0,
-                    total_bytes: initial_total,
-                    speed_bytes_per_sec: 0,
-                    eta_seconds: None,
-                },
-                None,
-            ),
-        );
-        let h = app.clone();
-        std::thread::spawn(move || {
-            let res = updater::stage_with_progress(
-                &feed,
-                &bundle,
-                &cache,
-                |p| {
-                    publish(
-                        &h,
-                        snapshot_from_mac_feed(
-                            &current_ver,
-                            &feed,
-                            "downloading",
-                            UpdateProgress {
-                                percent: p.percent,
-                                downloaded_bytes: p.downloaded_bytes,
-                                total_bytes: p.total_bytes,
-                                speed_bytes_per_sec: p.speed_bytes_per_sec,
-                                eta_seconds: p.eta_seconds,
-                            },
-                            None,
-                        ),
-                    );
-                },
-                || {
-                    let total = feed.size_bytes.unwrap_or(0);
-                    publish(
-                        &h,
-                        snapshot_from_mac_feed(
-                            &current_ver,
-                            &feed,
-                            "verifying",
-                            UpdateProgress {
-                                percent: 100,
-                                downloaded_bytes: total,
-                                total_bytes: total,
-                                speed_bytes_per_sec: 0,
-                                eta_seconds: None,
-                            },
-                            None,
-                        ),
-                    );
-                },
-            );
-            INSTALLING_MAC.store(false, Ordering::SeqCst);
-            match res {
-                Ok(staged) => {
-                    *STAGED_MAC.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged);
-                    let total = current_state().and_then(|s| s.size_bytes).unwrap_or(initial_total);
-                    publish(
-                        &h,
-                        snapshot_from_mac_feed(
-                            &current_ver,
-                            &feed,
-                            "ready",
-                            UpdateProgress {
-                                percent: 100,
-                                downloaded_bytes: total,
-                                total_bytes: total,
-                                speed_bytes_per_sec: 0,
-                                eta_seconds: None,
-                            },
-                            None,
-                        ),
-                    );
-                    reopen_when_idle_mac(&h);
-                }
-                Err(e) => {
-                    log::warn!("update stage failed: {e}");
-                    let step = if e.contains("sha256") || e.contains("signature") { "verify" } else { "download" };
-                    let pct = if step == "verify" { 100 } else { current_state().map(|s| s.progress.percent).unwrap_or(0) };
-                    publish(
-                        &h,
-                        snapshot_from_mac_feed(
-                            &current_ver,
-                            &feed,
-                            "error",
-                            UpdateProgress {
-                                percent: pct,
-                                downloaded_bytes: 0,
-                                total_bytes: initial_total,
-                                speed_bytes_per_sec: 0,
-                                eta_seconds: None,
-                            },
-                            Some(UpdateError {
-                                step: step.into(),
-                                message: e,
-                            }),
-                        ),
-                    );
-                }
-            }
-        });
-    }
-    #[cfg(all(windows, feature = "exe-updater"))]
-    windows::install(app);
-    #[cfg(all(windows, not(feature = "exe-updater")))]
-    windows_store_stub::install(app);
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let r = app.state::<Ink>().lock().install_update();
-        if let Err(e) = r {
-            log::warn!("update install failed: {e}");
-        }
-    }
-}
-
-/// [지금 다시 시작하여 적용] / [설치 파일 위치 열기]: 검증 완료된 패키지를 적용한다.
-pub fn relaunch<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(target_os = "macos")]
-    {
-        use ink_platform_macos::updater;
-        let staged = STAGED_MAC.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (Some(staged), Some(bundle)) = (staged, updater::current_bundle()) else { return };
-        if let Some(mut snap) = current_state() {
-            snap.status = "applying".into();
-            snap.steps = UpdateSteps::for_status("applying", 100);
-            publish(app, snap);
-        }
-        match updater::install(&staged, &bundle) {
-            Ok(()) => app.exit(0),
-            Err(e) => {
-                log::warn!("update install failed: {e}");
-                island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
-                if let Some(mut snap) = current_state() {
-                    snap.status = "error".into();
-                    snap.signature_state = "failed".into();
-                    snap.steps = UpdateSteps::for_status("error", 100);
-                    snap.error = Some(UpdateError {
-                        step: "apply".into(),
-                        message: e,
-                    });
-                    publish(app, snap);
-                }
-            }
-        }
-    }
-    #[cfg(all(windows, feature = "exe-updater"))]
-    windows::relaunch(app);
-    #[cfg(all(windows, not(feature = "exe-updater")))]
-    windows_store_stub::relaunch(app);
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let r = app.state::<Ink>().lock().install_update();
-        if let Err(e) = r {
-            log::warn!("update install failed: {e}");
-        }
-    }
-}
-
-/// [전체 변경 이력 보기]: 허용된 GitHub 릴리스 URL만 OS 기본 브라우저로 연다.
 pub fn open_release_notes<R: Runtime>(_app: &AppHandle<R>) {
-    #[cfg(any(not(windows), feature = "exe-updater"))]
-    {
-        let url = current_state().and_then(|s| s.release_url);
-        if let Some(url) = url {
-            if let Err(e) = open_external_url(&url) {
-                log::warn!("{e}");
-            }
-        }
-    }
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::OpenReleaseNotes);
 }
 
-#[cfg(windows)]
+pub fn set_auto_enabled<R: Runtime>(_app: &AppHandle<R>, enabled: bool) {
+    let _ = enabled;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::AutoEnabled(enabled));
+}
+
+pub fn set_onboarding_open<R: Runtime>(_app: &AppHandle<R>, open: bool) {
+    let _ = open;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::set_onboarding_open_flag(open);
+}
+
+pub fn set_shortcut_capture<R: Runtime>(_app: &AppHandle<R>, active: bool) {
+    let _ = active;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::set_shortcut_capture_flag(active);
+}
+
+pub fn on_mode_idle<R: Runtime>(_app: &AppHandle<R>, idle: bool) {
+    let _ = idle;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::set_mode_idle_flag(idle);
+}
+
+pub fn on_system_event<R: Runtime>(_app: &AppHandle<R>, ev: SystemEvent) {
+    let _ = ev;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::handle_system_event(ev);
+}
+
+pub fn begin_shutdown<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::begin_shutdown();
+}
+
+pub fn flush_shutdown<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::flush_shutdown();
+}
+
+#[cfg(all(windows, test))]
 use ink_platform_windows::time::local_date as local_today;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn local_today() -> String {
     let now = ink_platform_macos::local_time();
     format!("{:04}-{:02}-{:02}", now.year, now.month, now.day)
 }
 
-// 네이티브 업데이터가 없는 플랫폼의 기존 대체 경로.
 #[cfg(not(any(windows, target_os = "macos")))]
 use crate::today as local_today;
 
-#[cfg(any(not(windows), feature = "exe-updater", test))]
+#[cfg(test)]
 fn allow_auto_popup(snooze: &str, today: &str) -> bool {
     snooze != today
-}
-
-/// "오늘은 그만": 오늘 날짜를 기록하고 팝업을 숨긴다.
-pub fn snooze<R: Runtime>(app: &AppHandle<R>) {
-    let result = app.state::<Ink>().lock().update_setting("update.snooze", &serde_json::Value::String(local_today()));
-    if !result.ok {
-        log::warn!("오늘 업데이트 알림 끄기 저장 실패: {}", result.error.as_deref().unwrap_or("원인 미상"));
-    }
-    hide_window(app);
-    #[cfg(all(windows, feature = "exe-updater"))]
-    windows::on_snoozed();
 }
 
 #[cfg(test)]
@@ -885,7 +721,10 @@ mod tests {
             "1.0.0".into(),
             to,
             EXE.into(),
-            UpdateNotes { highlights: vec!["새 기능".into()], changes: vec!["오류 수정".into()] },
+            UpdateNotes {
+                highlights: vec!["새 기능".into()],
+                changes: vec!["오류 수정".into()],
+            },
             previous,
         )
     }
@@ -933,6 +772,27 @@ mod tests {
     }
 
     #[test]
+    fn inflight_저널은_필수_필드_우선_직렬화로_2000바이트를_넘지_않는다() {
+        let huge = inflight::InflightJournal::begin(
+            "1.0.0".into(),
+            "1.1.0",
+            EXE.into(),
+            UpdateNotes {
+                highlights: vec!["a".repeat(1500), "b".repeat(1500)],
+                changes: vec!["c".repeat(1500)],
+            },
+            None,
+        );
+        let compact = huge.to_compact_json_capped(2000).unwrap();
+        assert!(compact.len() <= 2000, "compact json len={}", compact.len());
+        let parsed: inflight::InflightJournal = serde_json::from_str(&compact).unwrap();
+        assert_eq!(parsed.to_version(), "1.1.0");
+
+        let oversized_path = inflight::InflightJournal::begin("1.0.0".into(), "1.1.0", "X".repeat(2100), UpdateNotes { highlights: vec![], changes: vec![] }, None);
+        assert!(oversized_path.to_compact_json_capped(2000).is_err());
+    }
+
+    #[test]
     fn 릴리스_노트_외부_주소는_공식_저장소_https만_허용한다() {
         assert!(validate_release_url("https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.1.0"));
         assert!(!validate_release_url("https://evil.example.com/screen-ink"));
@@ -945,6 +805,9 @@ mod tests {
     #[test]
     fn 업데이트_스냅숏_직렬화가_ui_계약과_일치한다() {
         let snap = UpdateSnapshot {
+            revision: 3,
+            offer_id: "win:10:1.1.0:nsis:abc".into(),
+            action_kind: "install".into(),
             status: "downloading".into(),
             channel: "win-exe".into(),
             current_version: "1.0.0".into(),
@@ -968,6 +831,9 @@ mod tests {
             error: None,
         };
         let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(v["revision"], 3);
+        assert_eq!(v["offerId"], "win:10:1.1.0:nsis:abc");
+        assert_eq!(v["actionKind"], "install");
         assert_eq!(v["currentVersion"], "1.0.0");
         assert_eq!(v["nextVersion"], "1.1.0");
         assert_eq!(v["releaseDate"], "2026-12-05");

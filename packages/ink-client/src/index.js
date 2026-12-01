@@ -93,13 +93,13 @@
  * @property {string} [reason]
  * @property {string[]} [suggestions]  줄마다 다른 추천 3개
  *
- * @typedef {'capture.region'|'capture.window'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'app.quit'|'snipaste.howto'
+ * @typedef {'capture.region'|'capture.window'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'firstRun.closed'|'app.quit'|'snipaste.howto'
  *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'|'pins.toggleVisibility'|'pins.fromClipboard'
  *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
- *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
+ *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'
  *   |'timer.open'|'timer.new'|'timer.closeAll'
  *   |'fkey.verify'|'fkey.reset'|'fkey.openSettings'|'fkey.openLogi'} InkAction
@@ -413,7 +413,15 @@
  * @property {string} step
  * @property {string} message
  *
+ * @typedef {Object} UpdateCheckFinished
+ * @property {string} requestId
+ * @property {'latest'|'available'|'active'|'deferred'|'rateLimited'|'failed'|'storeManaged'|'cancelled'} outcome
+ * @property {number} [retryAfterSecs]
+ *
  * @typedef {Object} UpdateState
+ * @property {number} [revision]
+ * @property {string} [offerId]
+ * @property {'install'|'downloadPortable'|'openRelease'} [actionKind]
  * @property {UpdateStatus} status
  * @property {UpdateChannel} channel
  * @property {string} currentVersion
@@ -446,7 +454,7 @@
  * @property {() => Promise<Array<{id: string, label: string}>>} [audioInputs]  이 컴퓨터 마이크 장치 목록(설정 › 녹화) — 화면에만 쓰고 로그에 남기지 않는다
  * @property {(bytes: Uint8Array, name: string) => Promise<boolean>} [savePdf]  화면이 만든 PDF(내 단축키 한 장)를 저장 대화상자로 저장 — 저장하면 true, 취소 false(R2-PDF). 없는 클라이언트는 Blob 내려받기로 대신
  * @property {(active: boolean) => Promise<void>} [shortcutCapture]  설정 › 단축키 녹화 칸이 키를 받는 동안 전역 키를 조용히 푼다(true)·다시 등록(false). 없는 클라이언트는 그냥 건너뛴다(R2-KEY-REC)
- * @property {(action: InkAction, id?: number) => Promise<void>} run
+ * @property {(action: InkAction, id?: number, opts?: { offerId?: string, requestId?: string }) => Promise<void>} run
  * @property {(toastId?: number | null, opts?: SaveImageOverride | null, saveAs?: boolean) => Promise<void>} [saveLastWith]  최근 캡처(또는 해당 토스트) 일회성 포맷·화질·배율 지정 저장(`saveAs`면 다른 이름으로 저장)
  * @property {(focusable: boolean) => Promise<void>} [setCaptureToastFocusable]  우측 하단 토스트 창 포커스 가능 여부 전환(옵션 패널 키보드 접근)
  * @property {(bounds: {x: number, y: number, width: number, height: number} | null) => Promise<void>} [reportIslandBounds]  섬 전용 창 안의 본체 위치·숨김
@@ -475,12 +483,14 @@
  * @property {(session: number, monitorId: number, items: number, data?: any) => Promise<void>} [captureAnnotations]  캡처 주석(4.9 · R2-UNDO-1): 이 창의 주석 개수와 되살리기용 직렬화 데이터. 0개면 결과는 지금 경로 그대로
  * @property {(meta: CaptureCommitMeta, rgba: Uint8Array | Uint8ClampedArray | null) => Promise<void>} [captureCommitAnnotated]  'captureCommit' 부탁의 답 — 투명 주석 층(곧은 알파 RGBA, getImageData 그대로) + 모자이크 사각형. Rust가 원본에 합성
  * @property {(opts?: { includeShortcuts?: boolean }) => Promise<{ok: boolean, name?: string, error?: string}>} [exportDiagnostics]  문제 보고용 기록 묶기(R2-DIAG-1) — zip 하나로 다운로드 폴더에 저장
- * @property {() => Promise<UpdateState | null>} [getUpdateState]  이동형 업데이트 팝업 현재 상태 조회
+ * @property {() => Promise<{revision: number, snapshot: UpdateState | null} | UpdateState | null>} [getUpdateState]  이동형 업데이트 팝업 현재 상태 조회(리비전 봉투 또는 스냅숏)
+ * @property {(requestId: string) => Promise<UpdateCheckFinished | null>} [getUpdateCheckResult]  수동 확인 단발 종결 결과 조회
+ * @property {() => Promise<boolean>} [whenUpdateReady]  업데이트 이벤트 구독 준비 완료 대기
  * @property {() => Promise<{windowLabel: string, excludeRequested: boolean, excludeEffective: boolean, audioOwner: string | null, platform: string}>} [timerReady]  타이머 창 준비 완료 및 표시
  * @property {(exclude: boolean) => Promise<{requested: boolean, effective: boolean}>} [timerSetCaptureExclude]  타이머 창 캡처·녹화 제외 전환
  * @property {() => Promise<Array<{label: string, x: number, y: number, width: number, height: number}>>} [timerOtherRects]  다른 타이머 창 논리 좌표
  * @property {(kind: 'tick'|'tick_check'|'end') => Promise<{allowed: boolean, owner: string | null}>} [timerClaimAudio]  다중 창 틱 소유권·동시 종료음 중복 방지
- * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: UpdateState | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number}) => void) => () => void} subscribe
+ * @property {(handler: (e: {type: 'state', state: InkState} | {type: 'island', island: IslandEvent} | {type: 'captureToast', toast: CaptureToastEvent | null} | {type: 'captureToastDialog', open: boolean} | {type: 'overlay', overlay: OverlaySession} | {type: 'capture', view: CaptureView} | {type: 'afterimage', afterimage: AfterimageEvent} | {type: 'zoom', zoom: LiveZoomState | null} | {type: 'draw', draw: DrawSession} | ({type: 'drawCommand'} & DrawCommand) | ({type: 'captureCommand'} & CaptureCommand) | {type: 'captureCommit', request: CaptureCommitRequest} | {type: 'update', update: {revision: number, snapshot: UpdateState | null} | UpdateState | null} | {type: 'updateCheckFinished', result: UpdateCheckFinished | null} | {type: 'systemPower', kind?: string} | {type: 'timerAudioOwner', owner: string | null} | {type: 'timerCloseAll', promptOwner: string | null} | {type: 'pinStyle', id: number, themeId: PinThemeId, imageFrame: PinImageFrame, layoutRev: number}) => void) => () => void} subscribe
  */
 
 /**

@@ -107,6 +107,40 @@ pub fn verify_authenticode(path: &Path, allowed_thumbprints: &[&str]) -> Result<
     Ok(thumbprint)
 }
 
+/// 포터블 ZIP은 컨테이너 자체가 WinVerifyTrust를 지원하지 않으므로, 임시 폴더에 내부 `Shookshok.exe`만 추출해 검증한다(B-24).
+pub(crate) fn verify_portable_zip_authenticode(zip_path: &Path, allowed_thumbprints: &[&str]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let parent = zip_path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("verify-pe-")
+        .tempdir_in(parent)
+        .map_err(|e| format!("포터블 검증 임시 폴더 생성 실패: {e}"))?;
+    let mut cmd = std::process::Command::new(r"C:\Windows\System32\tar.exe");
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .arg("-xf")
+        .arg(zip_path)
+        .arg("-C")
+        .arg(tmp_dir.path())
+        .arg("Shookshok.exe");
+    let out = cmd.output().map_err(|e| format!("포터블 압축 해제 실행 실패: {e}"))?;
+    if !out.status.success() {
+        return Err("포터블 ZIP에서 Shookshok.exe를 꺼내지 못했어요".into());
+    }
+    let exe_path = tmp_dir.path().join("Shookshok.exe");
+    let meta = std::fs::symlink_metadata(&exe_path).map_err(|_| "포터블 ZIP에 Shookshok.exe가 없어요".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("포터블 ZIP 내부 실행 파일 형식이 올바르지 않아요".into());
+    }
+    let root_canon = tmp_dir.path().canonicalize().map_err(|e| format!("검증 경로 확인 실패: {e}"))?;
+    let exe_canon = exe_path.canonicalize().map_err(|e| format!("실행 파일 경로 확인 실패: {e}"))?;
+    if !exe_canon.starts_with(&root_canon) {
+        return Err("포터블 ZIP 경로가 검증 폴더를 벗어났어요".into());
+    }
+    verify_authenticode(&exe_canon, allowed_thumbprints)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn verify_downloaded_asset(
     path: &Path,
@@ -119,6 +153,7 @@ pub fn verify_downloaded_asset(
     keys: &TrustedKeySet,
     require_authenticode: bool,
     allowed_thumbprints: &[&str],
+    is_portable_zip: bool,
 ) -> Result<(), String> {
     if expected_size > 0 && actual_size != expected_size {
         return Err(format!("파일 크기({actual_size})가 피드({expected_size})와 달라요"));
@@ -128,7 +163,11 @@ pub fn verify_downloaded_asset(
     }
     keys.verify_file_stream(path, sig_text, expected_comment)?;
     if require_authenticode {
-        verify_authenticode(path, allowed_thumbprints)?;
+        if is_portable_zip {
+            verify_portable_zip_authenticode(path, allowed_thumbprints)?;
+        } else {
+            verify_authenticode(path, allowed_thumbprints)?;
+        }
     }
     Ok(())
 }

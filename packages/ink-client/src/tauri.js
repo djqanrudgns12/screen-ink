@@ -42,9 +42,14 @@ export function createTauriClient() {
     savePdf: (bytes, name) => cmd('save_pdf', { bytes: Array.from(bytes), name }),
     systemFonts: () => cmd('system_fonts'),
     audioInputs: () => cmd('audio_inputs'),
-    async run(action, id) {
+    async run(action, id, opts) {
       if (action === 'island.ready' && !(await hub?.islandReady)) return;
-      return cmd('run', { action, id });
+      return cmd('run', {
+        action,
+        id,
+        offerId: opts?.offerId ?? null,
+        requestId: opts?.requestId ?? null,
+      });
     },
     saveLastWith: (toastId, opts, saveAs = false) =>
       cmd('save_last_with', { toastId: toastId ?? null, opts: opts ?? null, saveAs: Boolean(saveAs) }),
@@ -105,6 +110,11 @@ export function createTauriClient() {
     timerSetCaptureExclude: (exclude) => cmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
     timerOtherRects: () => cmd('timer_other_rects'),
     timerClaimAudio: (kind) => cmd('timer_claim_audio', { kind }),
+    getUpdateCheckResult: (requestId) => cmd('get_update_check_result', { requestId }),
+    whenUpdateReady() {
+      hub ??= createEventHub(listen);
+      return hub.updateReady;
+    },
     subscribe(handler) {
       // 창마다 듣기는 한 번만(hub.js — 구독마다 listen을 걸면 등록 전에 온 사건을 놓친다)
       hub ??= createEventHub(listen);

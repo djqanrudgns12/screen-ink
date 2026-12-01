@@ -647,6 +647,31 @@ pub struct UnpackagedRuntime;
 
 impl PackageRuntime for UnpackagedRuntime {}
 
+/// 업데이터 자동 팝업 방해 금지(`G2`) 판정 결과(PRD 12 §9.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationState {
+    /// 전경 전체화면 발표·영상·미확정 차단 요소가 없음(자동 팝업 허용).
+    Clear,
+    /// 전경 전체화면/발표 모드 활성.
+    Blocked,
+    /// 판정 불가 또는 일반 최대화/Stage Manager 등과 구분 불가(안전 보류).
+    Unknown,
+}
+
+/// 업데이터용 전경 전체화면·발표 감지 포트(양 OS 명시 주입, 추가 TCC 권한 불필요).
+pub trait PresentationProbe: Send + Sync {
+    fn probe(&self) -> PresentationState;
+}
+
+/// 미지원·시험용 기본 발표 감지 어댑터(`Clear`).
+pub struct NoopPresentationProbe;
+
+impl PresentationProbe for NoopPresentationProbe {
+    fn probe(&self) -> PresentationState {
+        PresentationState::Clear
+    }
+}
+
 /// 로그인 자동 실행 제어 포트(D3: 비패키지 Run 키 / MSIX StartupTask 분기).
 pub trait AutostartControl: Send {
     fn backend(&self) -> ink_domain::package::AutostartBackend {

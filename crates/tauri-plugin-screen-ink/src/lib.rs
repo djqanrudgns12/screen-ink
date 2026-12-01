@@ -109,6 +109,7 @@ const EVT_CAPTURE_TOAST_DIALOG: &str = "screen-ink://capture-toast-dialog";
 const EVT_CAPTURE: &str = "screen-ink://capture";
 const EVT_CAPTURE_COMMAND: &str = "screen-ink://capture-command";
 const EVT_DRAW: &str = "screen-ink://draw";
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 const EVT_UPDATE: &str = "screen-ink://update";
 /// 다시 시작(화면 기록 권한 반영, M10)
 const ACTION_RELAUNCH: &str = "app.relaunch";
@@ -266,6 +267,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     fn state(&self, state: &InkState) {
         island_hit::mode(&self.app, state.mode);
         let _ = self.app.emit(EVT_STATE, state);
+        update::on_mode_idle(&self.app, state.mode == ink_domain::mode::Mode::Idle);
         let dark = chrome::resolve_dark(&state.theme);
         let dark_changed = {
             let mut last = self.last_dark.lock().unwrap_or_else(|e| e.into_inner());
@@ -1405,6 +1407,7 @@ struct DebounceState {
 #[derive(Default)]
 struct SettingsTrackerState {
     generation: u64,
+    onboarding_gen: Option<u64>,
     debounce_seq: u64,
     restoring: bool,
     closing: bool,
@@ -1853,6 +1856,8 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
             let gen = if let Some(tracker) = app.try_state::<SettingsTracker>() {
                 let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.generation = st.generation.wrapping_add(1);
+                let g = st.generation;
+                st.onboarding_gen = first_run.then_some(g);
                 st.debounce_seq = st.debounce_seq.wrapping_add(1);
                 st.restoring = true;
                 st.closing = false;
@@ -1862,10 +1867,11 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                 st.last_persisted = saved;
                 st.pending = None;
                 st.last_min_size = Some((placement.min_w_logical, placement.min_h_logical));
-                st.generation
+                g
             } else {
                 1
             };
+            update::set_onboarding_open(app, first_run);
 
             // 녹화 중 설정 창이 뒤로 가거나 닫히면 전역 키를 바로 되살린다(R2-KEY-REC-2).
             // 창 표시·배치 전에 이벤트 리스너를 먼저 연결해 초기 복원·빠른 조작 이벤트를 빠뜨리지 않는다.
@@ -1877,6 +1883,7 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         if let Some(ink) = h2.try_state::<Ink>() {
                             ink.lock().end_shortcut_capture();
                         }
+                        update::set_shortcut_capture(&h2, false);
                     });
                 }
                 match e {
@@ -1906,21 +1913,44 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                     }
                     WindowEvent::CloseRequested { .. } => {
                         capture_and_flush_settings(&h);
+                        let clear_onboarding = if let Some(tracker) = h.try_state::<SettingsTracker>() {
+                            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if st.onboarding_gen == Some(gen) {
+                                st.onboarding_gen = None;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if clear_onboarding {
+                            update::set_onboarding_open(&h, false);
+                        }
                     }
                     WindowEvent::Destroyed => {
-                        let reopen = if let Some(tracker) = h.try_state::<SettingsTracker>() {
+                        let (reopen, clear_onboarding) = if let Some(tracker) = h.try_state::<SettingsTracker>() {
                             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                             if st.generation == gen {
                                 st.closing = false;
                                 st.restoring = false;
                             }
-                            st.reopen_on_destroy.take()
+                            let reopen = st.reopen_on_destroy.take();
+                            let clear = if st.onboarding_gen == Some(gen) && reopen != Some(true) {
+                                st.onboarding_gen = None;
+                                true
+                            } else {
+                                false
+                            };
+                            (reopen, clear)
                         } else {
-                            None
+                            (None, false)
                         };
                         if let Some(fr) = reopen {
                             let h_reopen = h.clone();
                             let _ = h.run_on_main_thread(move || open_settings_with(&h_reopen, fr));
+                        } else if clear_onboarding {
+                            update::set_onboarding_open(&h, false);
                         }
                     }
                     _ => {}
@@ -1996,7 +2026,14 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
         }
         Err(e) => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
-                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).closing = false;
+                let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                st.closing = false;
+                if first_run {
+                    st.onboarding_gen = None;
+                }
+            }
+            if first_run {
+                update::set_onboarding_open(app, false);
             }
             log::error!("settings window: {e}");
         }
@@ -2017,14 +2054,15 @@ fn normalize_win_explorer_path(path: &std::path::Path) -> String {
 }
 
 /// 파일이면 그 파일을 고른 채로 폴더를 연다(맥 Finder `open -R`, Windows 셸 COM 선택). 폴더면 그 폴더.
-pub(crate) fn reveal_path(path: &std::path::Path) {
+pub(crate) fn reveal_path(path: &std::path::Path) -> bool {
     if !path.is_file() {
         open_folder(path);
-        return;
+        return path.exists();
     }
     #[cfg(windows)]
     {
         ink_platform_windows::shell::reveal_file(path);
+        true
     }
     #[cfg(not(windows))]
     {
@@ -2032,8 +2070,12 @@ pub(crate) fn reveal_path(path: &std::path::Path) {
         let r = std::process::Command::new("open").arg("-R").arg(path).spawn();
         #[cfg(not(target_os = "macos"))]
         let r = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
-        if let Err(e) = r {
-            log::warn!("reveal failed: {e}");
+        match r {
+            Ok(_) => true,
+            Err(e) => {
+                log::warn!("reveal failed: {e}");
+                false
+            }
         }
     }
 }
@@ -2373,10 +2415,26 @@ fn get_state(ink: State<'_, Ink>) -> InkState {
 
 #[tauri::command]
 fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String, value: Value) -> UpdateResult {
-    let mut r = ink.lock().update_setting(&path, &value);
+    if ink_domain::settings::is_internal_runtime_key(&path) {
+        return UpdateResult {
+            ok: false,
+            error: Some("내부 업데이트 운영 설정은 직접 수정할 수 없어요".into()),
+            state: ink.lock().state(),
+        };
+    }
+    let (old_auto, mut r, new_auto) = {
+        let mut s = ink.lock();
+        let old_auto = s.settings().bool("update.auto");
+        let r = s.update_setting(&path, &value);
+        let new_auto = s.settings().bool("update.auto");
+        (old_auto, r, new_auto)
+    };
     if r.ok && path == "general.autostart" {
         sync_autostart(&app, value.as_bool().unwrap_or(false));
         r.state = ink.lock().state();
+    }
+    if r.ok && old_auto != new_auto {
+        update::set_auto_enabled(&app, new_auto);
     }
     r
 }
@@ -2397,8 +2455,18 @@ fn reset_shortcut_group(ink: State<'_, Ink>, group: String) -> InkState {
 }
 
 #[tauri::command]
-fn undo(ink: State<'_, Ink>) -> UpdateResult {
-    ink.lock().undo()
+fn undo<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> UpdateResult {
+    let (old_auto, r, new_auto) = {
+        let mut s = ink.lock();
+        let old_auto = s.settings().bool("update.auto");
+        let r = s.undo();
+        let new_auto = s.settings().bool("update.auto");
+        (old_auto, r, new_auto)
+    };
+    if r.ok && old_auto != new_auto {
+        update::set_auto_enabled(&app, new_auto);
+    }
+    r
 }
 
 #[tauri::command]
@@ -2418,9 +2486,11 @@ fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, active: 
     let gen = SHORTCUT_CAPTURE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     if !active {
         ink.lock().end_shortcut_capture();
+        update::set_shortcut_capture(&app, false);
         return;
     }
     ink.lock().begin_shortcut_capture();
+    update::set_shortcut_capture(&app, true);
     std::thread::spawn(move || {
         std::thread::sleep(SHORTCUT_CAPTURE_LIMIT);
         if SHORTCUT_CAPTURE_GEN.load(Ordering::SeqCst) != gen {
@@ -2428,20 +2498,38 @@ fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, active: 
         }
         let h = app.clone();
         let _ = app.run_on_main_thread(move || {
+            if SHORTCUT_CAPTURE_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let mut restored = false;
             if let Some(ink) = h.try_state::<Ink>() {
                 let mut ink = ink.lock();
                 if ink.capturing_shortcut() {
                     log::info!("shortcut capture timed out — hotkeys restored");
                     ink.end_shortcut_capture();
+                    restored = true;
                 }
+            }
+            if restored {
+                update::set_shortcut_capture(&h, false);
             }
         });
     });
 }
 
 #[tauri::command]
-fn reset_all(ink: State<'_, Ink>) -> InkState {
-    ink.lock().reset_all()
+fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState {
+    let (old_auto, state, new_auto) = {
+        let mut s = ink.lock();
+        let old_auto = s.settings().bool("update.auto");
+        let state = s.reset_all();
+        let new_auto = s.settings().bool("update.auto");
+        (old_auto, state, new_auto)
+    };
+    if old_auto != new_auto {
+        update::set_auto_enabled(&app, new_auto);
+    }
+    state
 }
 
 /// 오버레이가 정지 이미지를 그렸다 → 진입 계측(M1) 한 줄.
@@ -3358,10 +3446,22 @@ async fn preview_import<R: Runtime>(app: AppHandle<R>) -> Result<ImportPick, Str
 
 /// 가져오기 2단계: 시트에서 [가져오기]를 눌렀을 때.
 #[tauri::command]
-fn apply_import(ink: State<'_, Ink>, path: String) -> UpdateResult {
+fn apply_import<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String) -> UpdateResult {
     let lang = ink.lock().lang();
     match read_json_file(std::path::Path::new(&path), lang) {
-        Ok(file) => ink.lock().apply_import(&file),
+        Ok(file) => {
+            let (old_auto, r, new_auto) = {
+                let mut s = ink.lock();
+                let old_auto = s.settings().bool("update.auto");
+                let r = s.apply_import(&file);
+                let new_auto = s.settings().bool("update.auto");
+                (old_auto, r, new_auto)
+            };
+            if r.ok && old_auto != new_auto {
+                update::set_auto_enabled(&app, new_auto);
+            }
+            r
+        }
         Err(e) => UpdateResult { ok: false, error: Some(e), state: ink.lock().state() },
     }
 }
@@ -3575,7 +3675,13 @@ fn take_tray_fallback_window<R: Runtime>(_app: &AppHandle<R>) -> Option<u64> {
 
 /// 화면 동작(`InkAction`). 창을 만들 수 있어 비동기, 서비스 일은 메인 스레드로.
 #[tauri::command]
-async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> Result<(), String> {
+async fn run<R: Runtime>(
+    app: AppHandle<R>,
+    action: String,
+    id: Option<u64>,
+    offer_id: Option<String>,
+    request_id: Option<String>,
+) -> Result<(), String> {
     let hide = |label: &str| {
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.hide();
@@ -3584,16 +3690,27 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
     match action.as_str() {
         "settings.open" | "snipaste.howto" => open_settings(&app),
         "firstRun.open" => {
-            // 일반 > 첫 실행 안내 [다시 보기]: 열린 설정 창이면 그 창에 시트를 띄우라고 알린다
+            // 일반 > 첫 실행 안내 [다시 보기]: 열린 설정 창이면 그 창 세대에 귀속시키고, 닫히는 중이면 새 창 생성 성공 뒤 켠다.
             let is_closing = app
                 .try_state::<SettingsTracker>()
                 .is_some_and(|t| t.inner.lock().unwrap_or_else(|e| e.into_inner()).closing);
             if app.get_webview_window(SETTINGS).is_some() && !is_closing {
+                if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                    let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    st.onboarding_gen = Some(st.generation);
+                }
+                update::set_onboarding_open(&app, true);
                 open_settings(&app);
                 let _ = app.emit_to(SETTINGS, EVT_FIRST_RUN, ());
             } else {
                 open_settings_with(&app, true);
             }
+        }
+        "firstRun.closed" => {
+            if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).onboarding_gen = None;
+            }
+            update::set_onboarding_open(&app, false);
         }
         "settings.close" => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
@@ -3705,21 +3822,13 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
             })
             .map_err(|e| e.to_string())?;
         }
-        // 자동 업데이트(R2-UPD): [지금 확인]·[지금 업데이트]는 뒤 스레드, 적용·재시작·오늘은 그만·창 제어는 메인/비잠금 실행
-        update::ACTION_CHECK => {
-            let h = app.clone();
-            std::thread::spawn(move || update::check(&h, true));
-        }
+        // 자동 업데이트(R2-UPD): 모든 확인·전송·적용·창 제어는 코디네이터/스텁을 통해 처리
+        update::ACTION_CHECK => update::check_with_request(&app, true, request_id),
         update::ACTION_OPEN => update::open_window(&app),
-        update::ACTION_INSTALL | update::ACTION_RETRY => update::install(&app),
-        update::ACTION_RELAUNCH => {
-            let h = app.clone();
-            app.run_on_main_thread(move || update::relaunch(&h)).map_err(|e| e.to_string())?;
-        }
-        update::ACTION_SNOOZE => {
-            let h = app.clone();
-            app.run_on_main_thread(move || update::snooze(&h)).map_err(|e| e.to_string())?;
-        }
+        update::ACTION_INSTALL | update::ACTION_RETRY => update::install(&app, offer_id),
+        update::ACTION_RELAUNCH => update::relaunch(&app, offer_id),
+        update::ACTION_CANCEL => update::cancel_transfer(&app),
+        update::ACTION_SNOOZE => update::snooze(&app),
         update::ACTION_HIDE => update::hide_window(&app),
         update::ACTION_OPEN_NOTES => update::open_release_notes(&app),
         ACTION_PDF_OPEN => {
@@ -3812,7 +3921,17 @@ async fn run<R: Runtime>(app: AppHandle<R>, action: String, id: Option<u64>) -> 
         "undo" => {
             let h = app.clone();
             app.run_on_main_thread(move || {
-                h.state::<Ink>().lock().undo();
+                let ink = h.state::<Ink>();
+                let (old_auto, r, new_auto) = {
+                    let mut s = ink.lock();
+                    let old_auto = s.settings().bool("update.auto");
+                    let r = s.undo();
+                    let new_auto = s.settings().bool("update.auto");
+                    (old_auto, r, new_auto)
+                };
+                if r.ok && old_auto != new_auto {
+                    update::set_auto_enabled(&h, new_auto);
+                }
             })
             .map_err(|e| e.to_string())?;
         }
@@ -4229,6 +4348,21 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {
+    #[cfg(all(windows, feature = "exe-updater"))]
+    {
+        std::sync::Arc::new(ink_platform_windows::package::WindowsPresentationProbe)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::sync::Arc::new(ink_platform_macos::MacPresentationProbe)
+    }
+    #[cfg(not(any(target_os = "macos", all(windows, feature = "exe-updater"))))]
+    {
+        std::sync::Arc::new(ink_app::ports::NoopPresentationProbe)
+    }
+}
+
 fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bool, autostart: bool, started: Instant) -> tauri::Result<()> {
     build_static_windows(app)?;
     // 업데이트·재서명 뒤 화면 기록 권한이 풀렸는지(M10) — 섬 화면이 준비된 뒤에 알린다
@@ -4241,8 +4375,12 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
     if let Err(e) = zoom_hud::build(app) {
         log::error!("zoom hud window: {e}");
     }
-    // 자동 업데이트: 켠 뒤 10분부터 하루 한 번(설정에서 끄면 통신 0)
-    update::schedule(app);
+    // B-20: first_run 시 온보딩 플래그를 스케줄러 시작 전에 먼저 세워 초기 팝업 경합을 막는다.
+    if first_run {
+        update::set_onboarding_open(app, true);
+    }
+    // 자동 업데이트: 실행 시(적응형 지연)와 약 1시간마다(설정에서 끄면 자동 통신 0)
+    update::schedule(app, presentation_probe());
     // 맥: 독 아이콘 없이 메뉴 막대에만(트레이 앱), 섬은 오버레이 위·모든 Space
     #[cfg(target_os = "macos")]
     {
@@ -4364,6 +4502,7 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
         }
         _ => {}
     }
+    update::on_system_event(h, ev);
 }
 
 /// 잠금·절전·디스플레이 변경·테마(R-SYS-3). 사건 스레드 → 메인 스레드로 넘겨 서비스에.
@@ -4418,8 +4557,13 @@ pub fn install<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
 }
 
 #[tauri::command]
-fn get_update_state() -> Option<update::UpdateSnapshot> {
-    update::current_state()
+fn get_update_state() -> update::UpdateStateEnvelope {
+    update::current_state_envelope()
+}
+
+#[tauri::command]
+fn get_update_check_result(request_id: String) -> Option<update::UpdateCheckFinishedPayload> {
+    update::get_update_check_result(&request_id)
 }
 
 /// screen-ink 플러그인 자체. 보통은 [`install`]을 쓴다.
@@ -4428,6 +4572,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .invoke_handler(tauri::generate_handler![
             get_state,
             get_update_state,
+            get_update_check_result,
             update_setting,
             preview_shortcut,
             set_shortcut,
@@ -4474,6 +4619,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
         .setup(|app, _api| setup(app))
         .on_event(|_app, event| {
+            if matches!(event, RunEvent::ExitRequested { code: Some(_), .. }) {
+                update::begin_shutdown(_app);
+            }
+            if matches!(event, RunEvent::Exit) {
+                update::flush_shutdown(_app);
+            }
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
                 capture_and_flush_settings(_app);
                 #[cfg(windows)]

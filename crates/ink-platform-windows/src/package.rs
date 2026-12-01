@@ -5,7 +5,7 @@
 //! - 비패키지 실행 시에는 `GetCurrentPackageFullName` 한 번(`APPMODEL_ERROR_NO_PACKAGE = 15700`)으로
 //!   즉시 반환해 WinRT 초기화를 건너뛴다.
 
-use ink_app::ports::{AutostartControl, PackageRuntime};
+use ink_app::ports::{AutostartControl, PackageRuntime, PresentationProbe, PresentationState};
 use ink_domain::package::{
     autostart_backend, classify_channel, evaluate_startup_task, is_fullscreen_notification_state, AutostartBackend, AutostartNotice, InstallChannel,
     PackageSignature, StartupTaskState, STARTUP_TASK_ID,
@@ -243,13 +243,13 @@ pub fn detect_opposite_channel_installed(current_channel: InstallChannel) -> boo
     }
 }
 
-/// 발표·전체 화면 앱이 앞에 있는지(`SHQueryUserNotificationState`).
-pub fn fullscreen_app_active() -> bool {
+/// 발표·전체 화면 앱이 앞에 있는지 3상태로 판정한다(`SHQueryUserNotificationState` + 전경 모니터 덮음).
+pub fn presentation_state() -> PresentationState {
     let Some(shell32) = LoadedModule::load("shell32.dll") else {
-        return false;
+        return PresentationState::Unknown;
     };
     let Some(proc) = shell32.proc(b"SHQueryUserNotificationState\0") else {
-        return false;
+        return PresentationState::Unknown;
     };
     type QueryFn = unsafe extern "system" fn(*mut i32) -> i32;
     // SAFETY: `SHQueryUserNotificationState(QUERY_USER_NOTIFICATION_STATE*) -> HRESULT`.
@@ -257,11 +257,29 @@ pub fn fullscreen_app_active() -> bool {
     let mut state: i32 = 0;
     // SAFETY: 출력 정수 포인터 하나만 넘긴다.
     let hr = unsafe { func(&mut state) };
-    (hr == S_OK && is_fullscreen_notification_state(state)) || foreground_covers_monitor()
+    if hr != S_OK {
+        return PresentationState::Unknown;
+    }
+    if state == 1 || is_fullscreen_notification_state(state) {
+        return PresentationState::Blocked;
+    }
+    if !(1..=7).contains(&state) {
+        return PresentationState::Unknown;
+    }
+    match foreground_covers_monitor_state() {
+        Some(true) => PresentationState::Blocked,
+        Some(false) => PresentationState::Clear,
+        None => PresentationState::Unknown,
+    }
+}
+
+/// 발표·전체 화면 앱이 앞에 있는지(`SHQueryUserNotificationState`).
+pub fn fullscreen_app_active() -> bool {
+    presentation_state() == PresentationState::Blocked
 }
 
 /// 셸이 발표 모드로 분류하지 않은 브라우저 영상·슬라이드 쇼도 확인한다.
-fn foreground_covers_monitor() -> bool {
+fn foreground_covers_monitor_state() -> Option<bool> {
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
@@ -270,19 +288,25 @@ fn foreground_covers_monitor() -> bool {
     // 전경 창의 내용 영역만 읽는다. 제목 표시줄이 있는 최대화 창과 바탕 화면은 제외한다.
     unsafe {
         let hwnd = GetForegroundWindow();
-        if hwnd.is_null() || hwnd == GetShellWindow() || matches!(crate::screen::class_name(hwnd).as_str(), "Progman" | "WorkerW") {
-            return false;
+        if hwnd.is_null() {
+            return None;
+        }
+        if hwnd == GetShellWindow() || matches!(crate::screen::class_name(hwnd).as_str(), "Progman" | "WorkerW") {
+            return Some(false);
         }
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        if monitor.is_null() {
+            return None;
+        }
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         let mut client: RECT = std::mem::zeroed();
         let mut origin = POINT { x: 0, y: 0 };
         if GetMonitorInfoW(monitor, &mut info) == 0 || GetClientRect(hwnd, &mut client) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
-            return false;
+            return None;
         }
         let screen = info.rcMonitor;
-        origin.x <= screen.left && origin.y <= screen.top && origin.x + client.right >= screen.right && origin.y + client.bottom >= screen.bottom
+        Some(origin.x <= screen.left && origin.y <= screen.top && origin.x + client.right >= screen.right && origin.y + client.bottom >= screen.bottom)
     }
 }
 
@@ -754,6 +778,16 @@ pub fn set_startup_task_enabled(task_id: &str, enabled: bool) -> Result<StartupT
 /// Windows `PackageRuntime` 어댑터.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowsPackageRuntime;
+
+/// Windows 발표·전체 화면 상태 탐지기(`PopupGate` G2).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowsPresentationProbe;
+
+impl PresentationProbe for WindowsPresentationProbe {
+    fn probe(&self) -> PresentationState {
+        presentation_state()
+    }
+}
 
 impl PackageRuntime for WindowsPackageRuntime {
     fn channel(&self) -> InstallChannel {

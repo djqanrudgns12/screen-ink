@@ -138,6 +138,7 @@ pub enum OfferSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfferedUpdate {
     pub release_seq: u64,
+    pub expires_at: u64,
     pub version: String,
     pub release_date: Option<String>,
     pub size_bytes: Option<u64>,
@@ -147,6 +148,33 @@ pub struct OfferedUpdate {
     pub highlights_en: Vec<String>,
     pub changes_en: Vec<String>,
     pub source: OfferSource,
+}
+
+impl OfferedUpdate {
+    /// 같은 버전 내 자산 교체까지 구분하기 위한 안정적 자산 식별자.
+    pub fn asset_identity(&self) -> String {
+        match &self.source {
+            OfferSource::ExeInstaller { target, sha256, .. } | OfferSource::PortableZip { target, sha256, .. } => {
+                let prefix_len = sha256.len().min(12);
+                format!("{target}:{}", &sha256[..prefix_len])
+            }
+            OfferSource::NoticeOnly => "notice".to_string(),
+        }
+    }
+
+    /// 스케줄러·UI 간 원자 일치를 보장하는 후보 고유 ID.
+    pub fn offer_id(&self) -> String {
+        format!("win:{}:{}:{}", self.release_seq, self.version, self.asset_identity())
+    }
+}
+
+/// 서명·만료·순번 검증이 끝난 전체 피드 결과(`next_ver <= cur_ver`여도 `release_seq`·`expires_at`을 보존한다).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedFeed {
+    pub release_seq: u64,
+    pub expires_at: u64,
+    pub version: String,
+    pub offer: Option<OfferedUpdate>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -274,9 +302,9 @@ pub fn asset_trusted_comment(target: &str, version: &str, filename: &str) -> Str
     format!("shookshok|win|{target}|{clean_ver}|{filename}")
 }
 
-/// 피드 바이트의 서명을 먼저 검증한 뒤 JSON 파싱·만료·순번·버전·자산 규칙을 검사한다.
+/// 피드 바이트의 서명을 먼저 검증한 뒤 JSON 파싱·만료·순번·버전·자산 규칙을 검사하고 `ValidatedFeed`를 반환한다.
 #[allow(clippy::too_many_arguments)]
-pub fn parse_and_verify_feed(
+pub fn parse_and_verify_feed_full(
     feed_bytes: &[u8],
     sig_text: &str,
     now_unix: u64,
@@ -285,7 +313,7 @@ pub fn parse_and_verify_feed(
     backend: UpdateBackend,
     keys: &TrustedKeySet,
     allow_local_urls: bool,
-) -> Result<Option<OfferedUpdate>, String> {
+) -> Result<ValidatedFeed, String> {
     if backend == UpdateBackend::Store {
         return Err("Microsoft Store에서 업데이트를 관리해요".into());
     }
@@ -301,7 +329,8 @@ pub fn parse_and_verify_feed(
     })?;
 
     let feed: WinExeFeed = serde_json::from_slice(feed_bytes).map_err(|e| format!("업데이트 목록 형식 오류: {e}"))?;
-    let expected_comment = format!("shookshok|win|feed|{}|{}", feed.release_seq, feed.version.trim().trim_start_matches(['v', 'V']));
+    let clean_ver = feed.version.trim().trim_start_matches(['v', 'V']).to_string();
+    let expected_comment = format!("shookshok|win|feed|{}|{}", feed.release_seq, clean_ver);
     if verified_comment != expected_comment {
         return Err("피드 서명의 순번 또는 버전이 본문과 일치하지 않아요".into());
     }
@@ -319,7 +348,12 @@ pub fn parse_and_verify_feed(
     let next_ver = parse_version(&feed.version)?;
     let cur_ver = parse_version(current_version)?;
     if next_ver <= cur_ver {
-        return Ok(None);
+        return Ok(ValidatedFeed {
+            release_seq: feed.release_seq,
+            expires_at: expires,
+            version: clean_ver,
+            offer: None,
+        });
     }
 
     let release_date = Some(feed.pub_date.split('T').next().unwrap_or(&feed.pub_date).to_string());
@@ -369,16 +403,47 @@ pub fn parse_and_verify_feed(
         )
     };
 
-    Ok(Some(OfferedUpdate {
+    Ok(ValidatedFeed {
         release_seq: feed.release_seq,
-        version: feed.version.trim().trim_start_matches(['v', 'V']).to_string(),
-        release_date,
-        size_bytes,
-        release_url,
-        highlights,
-        changes,
-        highlights_en,
-        changes_en,
-        source,
-    }))
+        expires_at: expires,
+        version: clean_ver.clone(),
+        offer: Some(OfferedUpdate {
+            release_seq: feed.release_seq,
+            expires_at: expires,
+            version: clean_ver,
+            release_date,
+            size_bytes,
+            release_url,
+            highlights,
+            changes,
+            highlights_en,
+            changes_en,
+            source,
+        }),
+    })
+}
+
+/// 피드 바이트의 서명을 먼저 검증한 뒤 새 판 제안만 돌려준다(기존 호환 래퍼).
+#[allow(clippy::too_many_arguments)]
+pub fn parse_and_verify_feed(
+    feed_bytes: &[u8],
+    sig_text: &str,
+    now_unix: u64,
+    last_seen_seq: u64,
+    current_version: &str,
+    backend: UpdateBackend,
+    keys: &TrustedKeySet,
+    allow_local_urls: bool,
+) -> Result<Option<OfferedUpdate>, String> {
+    parse_and_verify_feed_full(
+        feed_bytes,
+        sig_text,
+        now_unix,
+        last_seen_seq,
+        current_version,
+        backend,
+        keys,
+        allow_local_urls,
+    )
+    .map(|v| v.offer)
 }

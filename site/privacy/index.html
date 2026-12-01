@@ -11,7 +11,7 @@
 <main>
   <header class="top"><img class="logo" src="../icon.png" width="24" height="24" alt=""><a href="../">슉쇽</a></header>
   <h1>개인정보 처리방침</h1>
-  <p class="muted">시행일 2026-11-30</p>
+  <p class="muted">시행일 2026-12-01</p>
   <div class="lang"><a href="#ko">한국어</a><a href="#en">English</a></div>
 
   <section id="ko">
@@ -36,7 +36,7 @@
     <ul>
       <li>기본 기능은 모두 오프라인으로 동작하며, 개인정보·계정·기기 식별자·사용 통계를 수집하거나 전송하지 않습니다.</li>
       <li><strong>Microsoft Store 판</strong>은 업데이트 확인과 설치를 Microsoft Store가 전담하며, 앱 자체에는 외부 업데이트 통신 코드가 포함되지 않습니다(외부 요청 0건).</li>
-      <li><strong>직접 배포판(Windows NSIS·포터블, macOS)</strong>은 설정에서 <strong>자동으로 새 판 확인</strong>이 켜져 있을 때(기본값 켜짐)만 하루 한 번 GitHub Releases의 공개 정적 메타데이터(<code>latest-win-exe.json</code> 또는 <code>latest-mac.json</code>)를 조회하고, 사용자가 업데이트를 선택하면 공개 릴리스 자산을 내려받습니다. 이때 일반 HTTPS 접속과 마찬가지로 IP 주소 등 접속 기록이 GitHub에 전달될 수 있으며 GitHub의 개인정보 처리방침이 적용됩니다. 앱 설정에서 자동 확인을 끄면 백그라운드 외부 통신은 0건입니다.</li>
+      <li><strong>직접 배포판(Windows NSIS·포터블, macOS)</strong>은 설정에서 <strong>자동으로 새 판 확인</strong>이 켜져 있을 때(기본값 켜짐)만 실행 시와 약 1시간마다 GitHub Releases의 공개 정적 메타데이터(<code>latest-win-exe.json</code> 또는 <code>latest-mac.json</code>)를 조회하고, 사용자가 업데이트를 선택하면 공개 릴리스 자산을 내려받습니다. 자동 확인을 꺼도 사용자가 설정에서 <strong>지금 확인</strong>을 누르면 한 번 연결하며, 끄고 누르지 않으면 백그라운드 외부 통신은 0건입니다. 이때 일반 HTTPS 접속과 마찬가지로 IP 주소 등 접속 기록이 GitHub에 전달될 수 있으며 GitHub의 개인정보 처리방침이 적용됩니다.</li>
       <li>화면 표시에 쓰는 Microsoft Edge WebView2 구성 요소는 Microsoft의 정책에 따라 스스로 업데이트할 수 있습니다.</li>
       <li>Windows의 클립보드 기록·동기화를 켜 두었다면, 클립보드에 복사한 캡처는 Windows 설정에 따라 처리됩니다.</li>
     </ul>
@@ -55,7 +55,7 @@
 
   <section id="en" lang="en">
     <h1>Privacy Policy</h1>
-    <p class="muted">Effective 2026-11-30</p>
+    <p class="muted">Effective 2026-12-01</p>
     <div class="card"><strong>Summary:</strong> ShookShok does not collect personal information and does not send anything anywhere. Captures and settings stay on your computer.</div>
 
     <h2>1. Information we collect</h2>
@@ -76,7 +76,7 @@
     <ul>
       <li>All core features work offline, and ShookShok collects or sends no personal data, accounts, device identifiers, or usage telemetry.</li>
       <li><strong>Microsoft Store edition</strong>: Updates are managed solely by Microsoft Store; the Store build excludes external updater code and initiates zero outbound update requests.</li>
-      <li><strong>Direct-distribution editions (Windows NSIS/Portable, macOS)</strong>: Only when <strong>Check for updates automatically</strong> is enabled (on by default) does the app fetch public static release metadata (<code>latest-win-exe.json</code> or <code>latest-mac.json</code>) from GitHub Releases once per day, and download verified release assets when you choose to update. Standard HTTPS connection metadata (such as your IP address) is handled under GitHub's privacy policy. Turning off automatic update checks stops all background outbound requests.</li>
+      <li><strong>Direct-distribution editions (Windows NSIS/Portable, macOS)</strong>: Only when <strong>Check for updates automatically</strong> is enabled (on by default) does the app check public static release metadata (<code>latest-win-exe.json</code> or <code>latest-mac.json</code>) from GitHub Releases on launch and about every hour, and download verified release assets when you choose to update. Clicking <strong>Check now</strong> connects once even when off; with automatic checks off and no manual check, background outbound requests are zero. Standard HTTPS connection metadata (such as your IP address) is handled under GitHub's privacy policy.</li>
       <li>The Microsoft Edge WebView2 component used to draw the interface may update itself under Microsoft's policies.</li>
       <li>If Windows clipboard history or sync is turned on, captures copied to the clipboard are handled according to your Windows settings.</li>
     </ul>

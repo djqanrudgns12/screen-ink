@@ -38,6 +38,11 @@
   let screenAsked = $state(false);
   let howtoOpen = $state(false);
   let checkingUpdate = $state(false);
+  let checkNotice = $state('');
+  let checkSeq = 0;
+  let pendingCheckRequestId = '';
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let checkSafetyTimer = null;
   let includeShortcutsInDiag = $state(true);
   let bundlingDiag = $state(false);
   let fkeyPanelOpen = $state(false);
@@ -60,15 +65,91 @@
     return client.run(/** @type {any} */ (action));
   }
 
+  function clearCheckSafetyTimer() {
+    if (checkSafetyTimer) {
+      clearTimeout(checkSafetyTimer);
+      checkSafetyTimer = null;
+    }
+  }
+
+  /** @param {import('@screen-ink/client').UpdateCheckFinished} result */
+  function applyCheckOutcome(result) {
+    clearCheckSafetyTimer();
+    checkingUpdate = false;
+    pendingCheckRequestId = '';
+    switch (result.outcome) {
+      case 'latest':
+        checkNotice = t('updateUi.checkResult.latest');
+        break;
+      case 'available':
+        checkNotice = '';
+        break;
+      case 'active':
+        checkNotice = t('updateUi.checkResult.active');
+        break;
+      case 'deferred':
+        checkNotice = t('updateUi.checkResult.deferred');
+        break;
+      case 'rateLimited':
+        checkNotice = t('updateUi.checkResult.rateLimited', {
+          s: Math.max(1, Number(result.retryAfterSecs ?? 60)),
+        });
+        break;
+      case 'storeManaged':
+        checkNotice = t('update.storeManaged');
+        break;
+      case 'failed':
+      case 'cancelled':
+      default:
+        checkNotice = t('updateUi.checkResult.failed');
+        break;
+    }
+  }
+
   async function handleCheckUpdate() {
     if (checkingUpdate) return;
+    clearCheckSafetyTimer();
+    const requestId = `check-${Date.now()}-${++checkSeq}`;
+    pendingCheckRequestId = requestId;
     checkingUpdate = true;
+    checkNotice = '';
+
+    checkSafetyTimer = setTimeout(() => {
+      if (pendingCheckRequestId !== requestId) return;
+      if (typeof client.getUpdateCheckResult === 'function') {
+        void client
+          .getUpdateCheckResult(requestId)
+          .then((found) => {
+            if (pendingCheckRequestId !== requestId) return;
+            if (found) {
+              applyCheckOutcome(found);
+            } else {
+              // P2 #19: 늦게 도착하는 종결 이벤트를 받을 수 있도록 pendingCheckRequestId는 유지한다.
+              checkingUpdate = false;
+              checkNotice = t('updateUi.checkResult.timeout');
+            }
+          })
+          .catch(() => {
+            if (pendingCheckRequestId !== requestId) return;
+            checkingUpdate = false;
+            checkNotice = t('updateUi.checkResult.timeout');
+          });
+      } else {
+        checkingUpdate = false;
+        checkNotice = t('updateUi.checkResult.timeout');
+      }
+    }, 20_000);
+
     try {
-      await runAction('update.check');
+      await client.whenUpdateReady?.();
+      await client.run('update.check', undefined, { requestId });
     } catch {
-      // 확인 실패 안내는 Rust 섬에서 처리
-    } finally {
-      checkingUpdate = false;
+      if (pendingCheckRequestId === requestId) {
+        clearCheckSafetyTimer();
+        pendingCheckRequestId = '';
+        checkingUpdate = false;
+        checkNotice = t('updateUi.checkResult.failed');
+      }
     }
   }
 
@@ -102,10 +183,14 @@
     });
     const off = client.subscribe((e) => {
       if (e.type === 'state') state = e.state;
+      else if (e.type === 'updateCheckFinished' && e.result && e.result.requestId === pendingCheckRequestId) {
+        applyCheckOutcome(e.result);
+      }
     });
     return () => {
       alive = false;
       off();
+      clearCheckSafetyTimer();
       if (micWatch) clearInterval(micWatch);
     };
   });
@@ -602,8 +687,8 @@
           <div data-setting-id="update.check">
             <Row
               label={t('updateUi.versionLabel')}
-              sub={`v${state?.version ?? '1.1.0'}`}
-              subMono={true}
+              sub={checkNotice ? `v${state?.version ?? '1.1.0'} · ${checkNotice}` : `v${state?.version ?? '1.1.0'}`}
+              subMono={!checkNotice}
               stackOnNarrow={true}
             >
               <button

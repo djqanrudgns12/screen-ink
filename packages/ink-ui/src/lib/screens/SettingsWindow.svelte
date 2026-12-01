@@ -461,11 +461,13 @@
 
   function handleFirstRunClose() {
     firstRunOpen = false;
+    void client?.run?.('firstRun.closed');
     onFirstRunClose?.();
   }
 
   function handleFirstRunShortcuts() {
     firstRunOpen = false;
+    void client?.run?.('firstRun.closed');
     switchTab('shortcuts');
     onFirstRunClose?.();
   }
