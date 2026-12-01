@@ -312,6 +312,10 @@ pub(crate) struct LastCapture {
     pub saved_name: Option<String>,
     pub saved_bytes: Option<u64>,
     pub saved_format: Option<ImageFormat>,
+    pub saved_width: Option<u32>,
+    pub saved_height: Option<u32>,
+    pub saved_quality: Option<ImageQuality>,
+    pub saved_scale_mode: Option<ScaleMode>,
     pub thumb_url: Option<String>,
     pub copied: bool,
     pub occluded_included: bool,
@@ -1477,20 +1481,28 @@ impl InkService {
             .saved_format
             .map(|f| f.as_str().to_string())
             .or_else(|| Some(self.settings.str("output.format").to_string()));
+        let quality = last
+            .saved_quality
+            .map(|q| q.as_str().to_string())
+            .or_else(|| Some(self.settings.str("output.quality").to_string()));
+        let scale_mode = last
+            .saved_scale_mode
+            .map(|s| s.as_str().to_string())
+            .or_else(|| Some(self.settings.str("output.scaleMode").to_string()));
         CaptureToastEvent {
             id: 0,
             kind,
             source: last.source,
-            width: last.w,
-            height: last.h,
+            width: last.saved_width.unwrap_or(last.w),
+            height: last.saved_height.unwrap_or(last.h),
             thumb_url: last.thumb_url.clone(),
             hex: last.hex.clone(),
             saved_path: last.saved_path.clone(),
             saved_name: last.saved_name.clone(),
             saved_bytes: last.saved_bytes,
             format,
-            quality: Some(self.settings.str("output.quality").to_string()),
-            scale_mode: Some(self.settings.str("output.scaleMode").to_string()),
+            quality,
+            scale_mode,
             can_scale_1x: last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01,
             target_folder: last.target_folder.clone(),
             fell_back_pictures,
@@ -1667,6 +1679,10 @@ impl InkService {
             saved_name: None,
             saved_bytes: None,
             saved_format: None,
+            saved_width: None,
+            saved_height: None,
+            saved_quality: None,
+            saved_scale_mode: None,
             thumb_url: None,
             copied: false,
             occluded_included: false,
@@ -1928,6 +1944,10 @@ impl InkService {
             saved_name: None,
             saved_bytes: None,
             saved_format: None,
+            saved_width: None,
+            saved_height: None,
+            saved_quality: None,
+            saved_scale_mode: None,
             thumb_url: None,
             copied: false,
             occluded_included: false,
@@ -1944,8 +1964,8 @@ impl InkService {
         if self.ports.probe.secure_desktop() {
             return crate::service::HotkeyOutcome::Ignored;
         }
-        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
-            log::debug!("pin ignored during capture/draw mode");
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) || self.cap.scroll.is_some() {
+            log::debug!("pin ignored during capture/draw/scroll mode");
             return crate::service::HotkeyOutcome::Ignored;
         }
         if self.cap.pins.len() >= pin_math::MAX_PINS {
@@ -2525,6 +2545,15 @@ impl InkService {
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &pin_layout);
         let has_alpha = image::has_any_transparency(&px);
         self.remember_range(rect);
+        if let Some(snap) = self.snapshot.as_ref() {
+            self.cap.repeat = Some(crate::capture_extra::RepeatTarget::Region {
+                rect,
+                layout: snap.layout.fingerprint(),
+                source: CaptureToastSource::Region,
+                quick_policy: false,
+                polygon: None,
+            });
+        }
         self.end_capture();
 
         if self.cap.pins.len() >= pin_math::MAX_PINS {
@@ -2668,6 +2697,10 @@ impl InkService {
                         p.saved_name = None;
                         p.saved_bytes = None;
                         p.saved_format = None;
+                        p.saved_width = None;
+                        p.saved_height = None;
+                        p.saved_quality = None;
+                        p.saved_scale_mode = None;
                         p.target_folder = self.resolve_capture_folder(false);
                         self.cap.handoff = None;
                         self.cap.last = Some(p.clone());
@@ -2862,6 +2895,7 @@ impl InkService {
         }
         match result {
             Ok(saved) => {
+                let (saved_w, saved_h) = ticket.opts.target_size(ticket.w, ticket.h);
                 if ticket.kind == SaveTicketKind::Pin {
                     let superseded_by_newer = self.cap.last.as_ref().is_some_and(|l| l.id > ticket.capture_id);
                     if superseded_by_newer {
@@ -2886,6 +2920,10 @@ impl InkService {
                         saved_name: Some(saved.name),
                         saved_bytes: Some(saved.bytes),
                         saved_format: Some(pin_fmt),
+                        saved_width: Some(saved_w),
+                        saved_height: Some(saved_h),
+                        saved_quality: Some(ticket.opts.quality),
+                        saved_scale_mode: Some(ticket.opts.scale_mode),
                         thumb_url: ticket.thumb_url,
                         copied: false,
                         occluded_included: false,
@@ -2930,6 +2968,10 @@ impl InkService {
                         cur.saved_name = Some(saved.name.clone());
                         cur.saved_bytes = Some(saved.bytes);
                         cur.saved_format = Some(detected_fmt);
+                        cur.saved_width = Some(saved_w);
+                        cur.saved_height = Some(saved_h);
+                        cur.saved_quality = Some(ticket.opts.quality);
+                        cur.saved_scale_mode = Some(ticket.opts.scale_mode);
                     }
                 } else {
                     // 이미 더 새로운 캡처로 교체된 경우 토스트/최신 상태를 덮어쓰지 않고 조용히 끝낸다(`SIM-6`).
@@ -2950,8 +2992,7 @@ impl InkService {
                 let Some(snapshot) = self.cap.last.clone() else { return };
                 let kind = if ticket.copied || snapshot.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
                 let can_draw = if ticket.is_toast_trigger { self.cap.handoff.is_some() } else { ticket.can_draw };
-                let mut ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
-                (ev.width, ev.height) = ticket.opts.target_size(ticket.w, ticket.h);
+                let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
                 self.emit_capture_toast(ev);
             }
             Err(e) => {
