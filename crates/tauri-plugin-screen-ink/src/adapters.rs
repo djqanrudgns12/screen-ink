@@ -264,6 +264,7 @@ impl<R: Runtime> TauriClipboard<R> {
 
 impl<R: Runtime> Clipboard for TauriClipboard<R> {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image");
         let png = encode_png(w, h, bgra).ok();
         #[cfg(windows)]
         {
@@ -281,6 +282,7 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
     }
 
     fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_preserving_alpha");
         let png = encode_png_with(w, h, bgra, png::Compression::Fast, true).ok();
         #[cfg(windows)]
         {
@@ -298,6 +300,7 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_text");
         #[cfg(windows)]
         {
             ink_platform_windows::clipboard::set_text(self.owner(), text)
@@ -413,7 +416,11 @@ fn write_unique_checked(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Resu
         let path = dir.join(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
-                std::io::Write::write_all(&mut f, bytes).map_err(SaveError::WriteFailed)?;
+                if let Err(e) = std::io::Write::write_all(&mut f, bytes) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(SaveError::WriteFailed(e));
+                }
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

@@ -10,6 +10,7 @@ pub use capture_extra::{
 pub mod case;
 pub mod draw;
 pub mod live_zoom;
+pub mod lock_guard;
 pub mod package;
 pub mod pending;
 pub mod ports;

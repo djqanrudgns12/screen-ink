@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+const RENAME_BACKOFF_MS: [u64; 5] = [10, 20, 30, 40, 50];
+const READ_IO_BACKOFF_MS: [u64; 3] = [10, 20, 40];
 
 struct TempFileGuard(Option<PathBuf>);
 
@@ -26,8 +28,49 @@ impl Drop for TempFileGuard {
     }
 }
 
+fn is_retryable_rename_error(e: &std::io::Error) -> bool {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(e.raw_os_error(), Some(5 | 32 | 33)) {
+        // ERROR_ACCESS_DENIED(5), ERROR_SHARING_VIOLATION(32), ERROR_LOCK_VIOLATION(33)
+        return true;
+    }
+    false
+}
+
+fn rename_with_retry_fn<F>(delays_ms: &[u64], mut rename_op: F) -> std::io::Result<()>
+where
+    F: FnMut(usize) -> std::io::Result<()>,
+{
+    for attempt in 0..=delays_ms.len() {
+        match rename_op(attempt) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < delays_ms.len() && is_retryable_rename_error(&e) => {
+                let ms = delays_ms[attempt];
+                if ms > 0 {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_with_retry_fn(&RENAME_BACKOFF_MS, |_| fs::rename(from, to))
+}
+
 /// 대상과 같은 폴더에 임시 파일을 배타(`create_new`)로 써 `sync_all` 뒤 원자 교체한다.
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    ink_app::lock_guard::assert_no_ink_lock("ink_store::write_bytes_atomic");
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -44,7 +87,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
                 f.write_all(bytes).map_err(|e| format!("임시 파일 쓰기 실패: {e}"))?;
                 f.sync_all().map_err(|e| format!("임시 파일 동기화 실패: {e}"))?;
                 drop(f);
-                fs::rename(&tmp, path).map_err(|e| format!("파일 교체 실패: {e}"))?;
+                rename_with_retry(&tmp, path).map_err(|e| format!("파일 교체 실패: {e}"))?;
                 guard.0 = None;
                 return Ok(());
             }
@@ -87,6 +130,21 @@ pub fn resolve_dir(exe_dir: &Path, user_config: &Path, channel: InstallChannel) 
     (dir, policy.use_portable_dir)
 }
 
+#[derive(Debug)]
+pub enum ReadError {
+    Corrupt(String),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Corrupt(msg) => write!(f, "corrupt settings: {msg}"),
+            Self::Io(err) => write!(f, "io error: {err}"),
+        }
+    }
+}
+
 pub struct JsonFileStore {
     dir: PathBuf,
     portable: bool,
@@ -110,18 +168,77 @@ impl JsonFileStore {
         self.dir.join(format!("{FILE_NAME}.bak"))
     }
 
-    fn read(path: &Path) -> Result<Option<Value>, String> {
+    pub fn read(path: &Path) -> Result<Option<Value>, ReadError> {
         match fs::read(path) {
             Ok(bytes) => {
                 let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes); // 메모장 BOM
-                let v: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-                if v.get("schemaVersion").is_none() {
-                    return Err("missing schemaVersion".into());
+                let v: Value = serde_json::from_slice(bytes).map_err(|e| ReadError::Corrupt(e.to_string()))?;
+                if !v.is_object() || v.get("schemaVersion").is_none() {
+                    return Err(ReadError::Corrupt("missing schemaVersion".into()));
                 }
                 Ok(Some(v))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(ReadError::Io(e)),
+        }
+    }
+
+    fn load_with_reader<F>(&mut self, mut reader: F) -> Loaded
+    where
+        F: FnMut(&Path) -> Result<Option<Value>, ReadError>,
+    {
+        let main = self.path();
+        let mut res = reader(&main);
+        if matches!(res, Err(ReadError::Io(_))) {
+            for &ms in &READ_IO_BACKOFF_MS {
+                std::thread::sleep(Duration::from_millis(ms));
+                res = reader(&main);
+                if !matches!(res, Err(ReadError::Io(_))) {
+                    break;
+                }
+            }
+        }
+        match res {
+            Ok(None) => Loaded { file: None, notice: None },
+            Ok(Some(v)) => {
+                self.read_only |= newer_schema(&v);
+                self.file = v.clone();
+                if !self.read_only {
+                    self.rotate_backup();
+                }
+                Loaded { file: Some(v), notice: None }
+            }
+            Err(ReadError::Io(err)) => {
+                // 일시/권한 I/O 오류는 파일 손상이 아니므로 .broken-* 이동·기본값 초기화를 하지 않는다.
+                log::warn!("settings io error (keeping original file, read-only fallback): {err}");
+                self.read_only = true;
+                match reader(&self.backup_path()) {
+                    Ok(Some(v)) => {
+                        self.file = v.clone();
+                        Loaded { file: Some(v), notice: None }
+                    }
+                    _ => Loaded { file: None, notice: None },
+                }
+            }
+            Err(ReadError::Corrupt(err)) => {
+                log::warn!("settings corrupt: {err}");
+                let broken = self.dir.join(format!("{FILE_NAME}.broken-{}", now_stamp()));
+                let kept = rename_with_retry(&main, &broken).is_ok();
+                match reader(&self.backup_path()) {
+                    Ok(Some(v)) => {
+                        self.read_only |= newer_schema(&v);
+                        self.file = v.clone();
+                        if !self.read_only {
+                            let _ = self.write_atomic(&v);
+                        }
+                        Loaded { file: Some(v), notice: Some("store.notice.recoveredBackup".into()) }
+                    }
+                    _ => Loaded {
+                        file: None,
+                        notice: Some(if kept { "store.notice.resetKeptBroken" } else { "store.notice.reset" }.into()),
+                    },
+                }
+            }
         }
     }
 
@@ -136,10 +253,14 @@ impl JsonFileStore {
                 return;
             }
         }
-        if let Err(e) = fs::copy(&main, &bak) {
-            log::warn!("settings backup failed: {e}");
+        match fs::read(&main).map_err(|e| e.to_string()).and_then(|bytes| write_bytes_atomic(&bak, &bytes)) {
+            Ok(()) => {
+                self.last_backup = Some(Instant::now());
+            }
+            Err(e) => {
+                log::warn!("settings backup failed: {e}");
+            }
         }
-        self.last_backup = Some(Instant::now());
     }
 
     fn write_atomic(&self, value: &Value) -> Result<(), StoreError> {
@@ -153,10 +274,22 @@ pub fn is_writable_dir(dir: &Path) -> bool {
 }
 
 fn probe_writable(dir: &Path) -> bool {
-    let p = dir.join(".write-test");
-    let ok = fs::write(&p, b"ok").is_ok();
-    let _ = fs::remove_file(&p);
-    ok
+    let pid = std::process::id();
+    for _ in 0..8 {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = dir.join(format!(".shookshok-probe-{pid}-{seq}"));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(mut f) => {
+                let ok = f.write_all(b"ok").is_ok();
+                drop(f);
+                let _ = fs::remove_file(&p);
+                return ok;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 fn now_stamp() -> u64 {
@@ -188,38 +321,11 @@ fn newer_schema(file: &Value) -> bool {
 
 impl SettingsStore for JsonFileStore {
     fn load(&mut self) -> Loaded {
-        let main = self.path();
-        match Self::read(&main) {
-            Ok(None) => Loaded { file: None, notice: None },
-            Ok(Some(v)) => {
-                self.read_only |= newer_schema(&v);
-                self.file = v.clone();
-                if !self.read_only {
-                    self.rotate_backup();
-                }
-                Loaded { file: Some(v), notice: None }
-            }
-            Err(err) => {
-                log::warn!("settings unreadable: {err}");
-                let broken = self.dir.join(format!("{FILE_NAME}.broken-{}", now_stamp()));
-                let kept = fs::rename(&main, &broken).is_ok();
-                match Self::read(&self.backup_path()) {
-                    Ok(Some(v)) => {
-                        self.read_only |= newer_schema(&v);
-                        self.file = v.clone();
-                        let _ = self.write_atomic(&v);
-                        Loaded { file: Some(v), notice: Some("store.notice.recoveredBackup".into()) }
-                    }
-                    _ => Loaded {
-                        file: None,
-                        notice: Some(if kept { "store.notice.resetKeptBroken" } else { "store.notice.reset" }.into()),
-                    },
-                }
-            }
-        }
+        self.load_with_reader(Self::read)
     }
 
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
+        ink_app::lock_guard::assert_no_ink_lock("JsonFileStore::save_section");
         if self.read_only {
             return Err(StoreError::Io("read-only".into()));
         }
@@ -361,5 +467,83 @@ mod tests {
         assert_eq!(fs::read(&backup).unwrap(), fs::read(s.path()).unwrap());
         assert!(!d.join("settings.pre-1.0.0.json.tmp").exists());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rename_일시_오류는_백오프_재시도로_성공하고_초과_시_실패한다() {
+        let mut attempts = 0usize;
+        let ok = rename_with_retry_fn(&[0, 0, 0, 0, 0], |_| {
+            attempts += 1;
+            if attempts <= 2 {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(ok.is_ok());
+        assert_eq!(attempts, 3);
+
+        let mut fail_attempts = 0usize;
+        let err = rename_with_retry_fn(&[0, 0, 0, 0, 0], |_| {
+            fail_attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        assert!(err.is_err());
+        assert_eq!(fail_attempts, 6);
+    }
+
+    #[test]
+    fn 일시_io_오류는_손상_초기화하지_않고_지속_io_오류도_원본을_보존한다() {
+        let d = temp_dir("io-err");
+        let path = d.join(FILE_NAME);
+        let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{"draw.width":9}}}}}"#;
+        fs::write(&path, original).unwrap();
+
+        // 1회 일시 PermissionDenied 뒤 성공 → 정상 로드, broken 파일 없음
+        let mut calls = 0usize;
+        let mut s1 = JsonFileStore::new(&d, false);
+        let loaded = s1.load_with_reader(|p| {
+            calls += 1;
+            if calls == 1 {
+                Err(ReadError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)))
+            } else {
+                JsonFileStore::read(p)
+            }
+        });
+        assert_eq!(loaded.file.unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], 9);
+        assert!(loaded.notice.is_none());
+        assert!(!s1.read_only);
+        assert!(!fs::read_dir(&d).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".broken-")));
+
+        // 지속 PermissionDenied → broken 이동/초기화 없이 read_only 전환 및 원본 보존
+        let mut s2 = JsonFileStore::new(&d, false);
+        let loaded2 = s2.load_with_reader(|_| Err(ReadError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied))));
+        assert!(s2.read_only);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!fs::read_dir(&d).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".broken-")));
+        let _ = loaded2;
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn 백업_교대_실패_시_last_backup을_갱신하지_않는다() {
+        let d = temp_dir("backup-fail");
+        let mut s = JsonFileStore::new(&d, false);
+        s.save_section("settings", &json!({ "values": { "a": 1 } })).unwrap();
+        // backup_path 위치에 디렉터리를 만들어 쓰기를 실패하게 만든다
+        let _ = fs::remove_file(s.backup_path());
+        fs::create_dir_all(s.backup_path()).unwrap();
+        s.last_backup = None;
+        s.rotate_backup();
+        assert!(s.last_backup.is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[should_panic(expected = "Ink::lock()")]
+    fn 잠금_보유_중_write_bytes_atomic_호출을_차단한다() {
+        let d = temp_dir("lock-guard-atomic");
+        let _guard = ink_app::lock_guard::InkLockScope::enter();
+        let _ = write_bytes_atomic(&d.join("a.json"), b"{}");
     }
 }

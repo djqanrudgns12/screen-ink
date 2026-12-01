@@ -288,7 +288,7 @@ pub(crate) async fn export_settings<R: Runtime>(app: &AppHandle<R>) -> Result<()
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(&app.state::<Ink>().lock().export_file()).map_err(|e| e.to_string())?;
-    let ok = tauri::async_runtime::spawn_blocking(move || std::fs::write(&path, body).is_ok())
+    let ok = tauri::async_runtime::spawn_blocking(move || ink_store::write_bytes_atomic(&path, body.as_bytes()).is_ok())
         .await
         .unwrap_or(false);
     let h = app.clone();
