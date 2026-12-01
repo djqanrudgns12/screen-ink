@@ -2145,9 +2145,10 @@ export class InkEngine {
 
   /**
    * @param {PointerSample} e
+   * @param {{ appendLast?: boolean }} [opts]  appendLast=false면 e 위치를 획에 더하지 않는다(놓친 pointerup 자동 복구)
    * @returns {InkEffect[]}
    */
-  pointerUp(e) {
+  pointerUp(e, opts = {}) {
     this.cursor = { x: e.x, y: e.y };
     this.updateMods(e);
     if (!this.gesture) return this.takeEffects();
@@ -2155,7 +2156,7 @@ export class InkEngine {
     if (e.button != null && e.button !== startBtn && this.gesture.kind !== 'swallow') {
       return this.takeEffects();
     }
-    const fx = this.finishGesture(e);
+    const fx = this.finishGesture(e, opts);
     this.notify();
     return [...this.takeEffects(), ...fx];
   }

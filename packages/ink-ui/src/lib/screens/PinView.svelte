@@ -791,6 +791,8 @@
       client.pinAction(pinId, 'close').catch(() => {});
     } else if (e.code === 'KeyC') {
       e.preventDefault();
+      // 키를 누르고 있을 때의 자동 반복은 복사를 다시 보내지 않는다(큰 이미지 복사 대기열 폭주 방지)
+      if (e.repeat) return;
       if (info.kind === 'text') {
         const curSel = textBodyEl ? resolveDomSelectionOffsets(textBodyEl) : null;
         const activeText = curSel && !curSel.collapsed

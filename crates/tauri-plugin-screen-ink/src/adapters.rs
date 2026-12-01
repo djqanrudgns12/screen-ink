@@ -703,7 +703,8 @@ pub struct ClipboardWorker {
 
 impl ClipboardWorker {
     pub fn new<R: Runtime>(app: AppHandle<R>) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<ClipboardTask>(4);
+        // 쓰기 작업 하나가 4K 이미지(약 33 MB)를 들고 있어 대기열 크기로 메모리를 묶는다
+        let (tx, rx) = mpsc::sync_channel::<ClipboardTask>(8);
         let deliver_app = app.clone();
         let deliver: Arc<dyn Fn(PinReadTicket, ClipboardPinRead) + Send + Sync> = Arc::new(move |ticket, result| {
             let h = deliver_app.clone();
@@ -817,16 +818,12 @@ impl ClipboardWorker {
 
     pub fn writer(&self) -> impl Fn(ink_app::capture::ClipboardJob) -> Result<(), ink_app::capture::ClipboardJob> + Send + 'static {
         let tx = self.tx.clone();
-        // 대기열이 차 있으면 실패로 돌려보내지 않고 한 칸이 빌 때까지 기다린다(연속 복사도 마지막까지 성공).
-        move |job| match tx.try_send(ClipboardTask::Write(job)) {
-            Ok(()) => Ok(()),
-            Err(mpsc::TrySendError::Full(task)) => tx.send(task).map_err(|mpsc::SendError(task)| match task {
-                ClipboardTask::Write(job) => job,
-                _ => unreachable!(),
-            }),
-            Err(mpsc::TrySendError::Disconnected(ClipboardTask::Write(job))) => Err(job),
-            Err(mpsc::TrySendError::Disconnected(_)) => unreachable!(),
-        }
+        // 메인 스레드(Ink 잠금 보유)에서 불린다 — 절대 막혀 기다리지 않는다. 작업자가 창 핸들 조회로
+        // 메인을 기다릴 수 있어(Windows hwnd), 여기서 기다리면 서로를 기다리는 교착이 된다. 가득 차면 그 복사만 실패로 안내한다.
+        move |job| tx.try_send(ClipboardTask::Write(job)).map_err(|e| match e {
+            mpsc::TrySendError::Full(ClipboardTask::Write(job)) | mpsc::TrySendError::Disconnected(ClipboardTask::Write(job)) => job,
+            _ => unreachable!(),
+        })
     }
 
     pub fn enqueue(&self, ticket: PinReadTicket) {
@@ -845,12 +842,8 @@ impl ClipboardWorker {
         {
             log::warn!("failed to spawn clipboard watchdog thread");
         }
-        let sent = match self.tx.try_send(ClipboardTask::Read(ticket, done.clone())) {
-            Err(mpsc::TrySendError::Full(task)) => self.tx.send(task).map_err(|_| "disconnected"),
-            Err(mpsc::TrySendError::Disconnected(_)) => Err("disconnected"),
-            Ok(()) => Ok(()),
-        };
-        if let Err(e) = sent {
+        // 메인 스레드에서 불릴 수 있으므로 막혀 기다리지 않는다(위 writer와 같은 이유)
+        if let Err(e) = self.tx.try_send(ClipboardTask::Read(ticket, done.clone())) {
             log::warn!("clipboard worker channel closed: {e}");
             if !done.swap(true, Ordering::AcqRel) {
                 (self.deliver)(ticket, ClipboardPinRead::Error("clipboard worker stopped".into()));

@@ -747,12 +747,8 @@ impl CursorState {
             self.shape = cursor_shape();
         }
         self.ticks = self.ticks.wrapping_add(1);
-        let (x, y, c, inside) = if let Some(pt) = ink_app::live_zoom::current_tick_cursor() {
-            let x = placed.pt.x + (pt.x as f64 - placed.phys.x as f64) / placed.scale;
-            let y = placed.pt.y + (pt.y as f64 - placed.phys.y as f64) / placed.scale;
-            let inside = placed.phys.contains(pt);
-            (x, y, (pt.x as f64, pt.y as f64), inside)
-        } else {
+        // 틱 커서(정수 물리 px)를 쓰면 확대 커서가 배율만큼 계단처럼 튄다 → 실수 좌표를 읽는다
+        let (x, y, c, inside) = {
             let (x, y) = crate::display::cursor_pt();
             // 실수 물리 px(그 화면 기준) — 정수로 자르지 않아 확대 커서가 화소 단위로 튀지 않는다
             let c = (placed.phys.x as f64 + (x - placed.pt.x) * placed.scale, placed.phys.y as f64 + (y - placed.pt.y) * placed.scale);

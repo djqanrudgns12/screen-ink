@@ -39,7 +39,8 @@ fn can_skip_island_reposition(
     let Some(variant) = event.variant.as_deref() else {
         return false;
     };
-    if !matches!(variant, "zoom" | "draw" | "board") {
+    // 판서·칠판은 패치마다 다시 표시해 섬의 Z 순서를 오버레이 위로 세운다(활성화된 판서 창이 섬을 덮는 것 방지).
+    if !matches!(variant, "zoom") {
         return false;
     }
     prev.is_some_and(|p| {
@@ -455,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn draw_and_board_same_placement_skips_reposition_and_counts_zero() {
+    fn draw_and_board_reposition_every_patch_zoom_skips_same_placement() {
         use std::sync::atomic::AtomicUsize;
 
         let active = AtomicBool::new(false);
@@ -487,47 +488,47 @@ mod tests {
         send(&mode_event("draw", Some(1), None));
         assert_eq!(counts(), (1, 1));
 
-        // 2. 같은 모니터·같은 avoid_rect의 draw 패치 20회 → 모니터 열거·SetWindowPos 0회
+        // 2. draw 패치는 매번 다시 표시한다(섬 Z 순서 유지)
         for _ in 0..20 {
             let mut patch = mode_event("draw", Some(1), None);
             patch.avoid = Some(true);
             patch.idle_dim = Some(false);
             send(&patch);
         }
-        assert_eq!(counts(), (1, 1));
+        assert_eq!(counts(), (21, 21));
 
-        // 3. board 전환 시 1회 배치, 이후 동일 board 패치 10회는 0회
+        // 3. board도 패치마다 다시 표시
         send(&mode_event("board", Some(1), None));
-        assert_eq!(counts(), (2, 2));
+        assert_eq!(counts(), (22, 22));
         for _ in 0..10 {
             send(&mode_event("board", Some(1), None));
         }
-        assert_eq!(counts(), (2, 2));
+        assert_eq!(counts(), (32, 32));
 
         // 4. 모니터 변경 또는 avoid_rect 변경 시 재배치
         send(&mode_event("board", Some(2), None));
-        assert_eq!(counts(), (3, 3));
+        assert_eq!(counts(), (33, 33));
         send(&mode_event("board", Some(2), Some(PhysRect::new(0, 0, 100, 50))));
-        assert_eq!(counts(), (4, 4));
+        assert_eq!(counts(), (34, 34));
 
         // 5. zoom도 동일 배치만 생략, 모니터 변경 시 재배치
         send(&mode_event("zoom", Some(2), None));
-        assert_eq!(counts(), (5, 5));
+        assert_eq!(counts(), (35, 35));
         send(&mode_event("zoom", Some(2), None));
-        assert_eq!(counts(), (5, 5));
+        assert_eq!(counts(), (35, 35));
         send(&mode_event("zoom", Some(1), None));
-        assert_eq!(counts(), (6, 6));
+        assert_eq!(counts(), (36, 36));
 
         // 6. 판서 중 Info 알림(모두 지우기 [되돌리기]) 수신 시 mode_island_active 유지 + last_mode_variant 초기화
         let info = IslandEvent::new(IslandKind::Info, "판서를 모두 지웠어요").button("되돌리기", "draw.undo", None);
         send(&info);
-        assert_eq!(counts(), (7, 7));
+        assert_eq!(counts(), (37, 37));
         assert!(active.load(Ordering::SeqCst));
         assert!(last.lock().unwrap().is_none());
 
         // 다음 Mode 이벤트는 다시 1회 배치
         send(&mode_event("draw", Some(1), None));
-        assert_eq!(counts(), (8, 8));
+        assert_eq!(counts(), (38, 38));
 
         // 7. End 수신 시 상태 초기화 및 추가 배치 없음
         send(&IslandEvent::new(IslandKind::End, ""));

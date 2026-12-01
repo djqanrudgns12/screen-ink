@@ -592,7 +592,10 @@ pub fn to_event(continuous: bool, lines: i64, points: i64, session: u64, cursor:
 unsafe fn run_loop_until_stopped(stop_flag: &AtomicBool) {
     while !stop_flag.load(Ordering::Acquire) {
         // SAFETY: `kCFRunLoopDefaultMode`는 정적 상수이며, 현재 스레드 런루프만 실행한다.
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+        // 1 = kCFRunLoopRunFinished: 탭 소스가 무효화돼 더 돌릴 것이 없다 → 공회전(CPU 100%) 대신 끝낸다
+        if unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) } == 1 {
+            break;
+        }
     }
 }
 

@@ -144,8 +144,18 @@ const MAX_DECODED_ASSETS = 8;
 const assetPromises = new Map();
 /** @type {Map<string, CanvasImageSource>} */
 const decodedAssets = new Map();
-/** @type {Set<string>} */
-const failedAssets = new Set();
+/** 실패한 에셋 키 → 실패 시각(ms). 무한 재요청은 막고, 일시 실패는 일정 시간 뒤 다시 받는다. @type {Map<string, number>} */
+const failedAssets = new Map();
+const FAILED_ASSET_RETRY_MS = 5000;
+
+/** @param {string} key */
+function isAssetFailedRecently(key) {
+  const at = failedAssets.get(key);
+  if (at === undefined) return false;
+  if (Date.now() - at < FAILED_ASSET_RETRY_MS) return true;
+  failedAssets.delete(key);
+  return false;
+}
 /** @type {WeakMap<object, number>} */
 const scopedLoadSeq = new WeakMap();
 let bgLoadSeq = 0;
@@ -186,7 +196,7 @@ function loadSingleAsset(key) {
     decodedAssets.set(key, hit);
     return Promise.resolve(hit);
   }
-  if (failedAssets.has(key)) return Promise.resolve(null);
+  if (isAssetFailedRecently(key)) return Promise.resolve(null);
   const existing = assetPromises.get(key);
   if (existing) return existing;
   const loader = /** @type {Record<string, () => Promise<{ default: string }>>} */ (ASSET_LOADERS)[key];
@@ -197,7 +207,7 @@ function loadSingleAsset(key) {
       const mod = await loader();
       const url = mod?.default;
       if (!url) {
-        failedAssets.add(key);
+        failedAssets.set(key, Date.now());
         return null;
       }
       const img = new Image();
@@ -216,7 +226,7 @@ function loadSingleAsset(key) {
       rememberDecodedAsset(key, out);
       return out;
     } catch {
-      failedAssets.add(key);
+      failedAssets.set(key, Date.now());
       return null;
     } finally {
       assetPromises.delete(key);
@@ -262,7 +272,7 @@ export async function ensureBoardAssetsLoaded(background, opts = {}) {
  */
 export function requestBoardAssets(background, opts = {}) {
   const keys = requiredAssetKeysForBoard(background, opts.physW, opts.physH);
-  if (!keys.length || keys.every((k) => decodedAssets.has(k) || failedAssets.has(k))) return;
+  if (!keys.length || keys.every((k) => decodedAssets.has(k) || isAssetFailedRecently(k))) return;
   const scope = opts.scope && typeof opts.scope === 'object' ? opts.scope : null;
   const token = scope ? (scopedLoadSeq.get(scope) ?? 0) + 1 : ++bgLoadSeq;
   if (scope) scopedLoadSeq.set(scope, token);
@@ -279,7 +289,7 @@ export function requestBoardAssets(background, opts = {}) {
  */
 export function prewarmBoardAssets(background, opts = {}) {
   const keys = requiredAssetKeysForBoard(background, opts.physW, opts.physH);
-  if (!keys.length || keys.every((k) => decodedAssets.has(k) || failedAssets.has(k))) return;
+  if (!keys.length || keys.every((k) => decodedAssets.has(k) || isAssetFailedRecently(k))) return;
   for (const k of keys) void loadSingleAsset(k);
 }
 

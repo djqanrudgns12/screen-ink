@@ -1577,3 +1577,16 @@ test('놓친_pointerup_뒤_새_좌클릭_우클릭은_그린_획을_마지막_�
     assert.ok(xs.length > 0 && Math.max(...xs) < 400, `버튼 ${button}: 새로 누른 지점(900)까지 선을 잇지 않는다`);
   }
 });
+
+test('pointerUp_appendLast_false는_떼는_지점을_획에_더하지_않는다', () => {
+  const e = engine();
+  let t = 0;
+  e.pointerDown({ x: 100, y: 100, t, button: 0, buttons: 1 });
+  for (const [x, y] of [[140, 110], [180, 120], [220, 130]]) e.pointerMove({ x, y, t: (t += 8), buttons: 1 });
+  e.pointerUp({ x: 900, y: 700, t: (t += 8), button: 0 }, { appendLast: false });
+  assert.equal(e.gesture, null);
+  const strokes = e.items.filter((it) => it.kind === 'stroke');
+  assert.equal(strokes.length, 1);
+  const xs = (strokes[0].points ?? []).map((p) => (Array.isArray(p) ? p[0] : p.x));
+  assert.ok(xs.length > 0 && Math.max(...xs) < 400, '떼는 지점(900)까지 선을 잇지 않는다');
+});

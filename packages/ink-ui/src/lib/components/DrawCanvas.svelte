@@ -839,7 +839,9 @@
     }
     const isStandaloneRight = ev.button === 2 && (ev.buttons & 1) === 0;
     if (activePointerId !== null && ev.pointerId !== activePointerId) {
-      if (isStandaloneRight) {
+      // 단독 우클릭, 또는 새 primary 포인터(펜·터치는 누를 때마다 새 id): 남은 포인터는 pointerup을 놓친 것으로 본다.
+      // 남은 제스처는 엔진 pointerDown이 마지막 점에서 확정한다. primary가 아닌 둘째 손가락은 무시.
+      if (isStandaloneRight || ev.isPrimary) {
         activePointerId = null;
         activeButton = -1;
         pressing = false;
@@ -893,7 +895,8 @@
       activeButton = -1;
       pressing = false;
       pendingDeferredRightClick = false;
-      emit(engine.pointerUp({ ...sampleOf(ev), button: recoveredBtn }));
+      // 다시 들어온 지점까지 선을 잇지 않고 마지막으로 그린 점에서 확정
+      emit(engine.pointerUp({ ...sampleOf(ev), button: recoveredBtn }, { appendLast: false }));
       try {
         if (rootEl?.hasPointerCapture?.(ev.pointerId)) rootEl.releasePointerCapture(ev.pointerId);
       } catch {
@@ -930,7 +933,10 @@
   function handlePointerUp(ev) {
     if (disabled) return;
     if (activePointerId !== null && ev.pointerId !== activePointerId) return;
-    if (activeButton !== -1 && ev.button !== activeButton && !pendingDeferredRightClick) return;
+    // 버튼이 달라도 모든 버튼이 떼졌으면(buttons===0) 제스처를 마친다 — 왼·오른쪽을 함께 누르고 오른쪽을 나중에 뗀 경우
+    const otherButtonUp = activeButton !== -1 && ev.button !== activeButton && !pendingDeferredRightClick;
+    if (otherButtonUp && ev.buttons !== 0) return;
+    const upButton = otherButtonUp ? activeButton : ev.button;
     activePointerId = null;
     activeButton = -1;
     pressing = false;
@@ -955,7 +961,7 @@
     } catch {
       // 캡처가 이미 풀림
     }
-    emit(engine.pointerUp(sampleOf(ev)));
+    emit(engine.pointerUp({ ...sampleOf(ev), button: upButton }));
     schedule();
   }
 

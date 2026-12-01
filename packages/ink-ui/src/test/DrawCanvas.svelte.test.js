@@ -219,3 +219,63 @@ test('A-01: DrawCanvas 합성 포인터 시퀀스(정상·buttons=0·펜 호버�
   expect(engine.items.length).toBe(2);
   expect(engine.tool).toBe('pen');
 });
+
+/** @param {any} stroke */
+function strokeMaxX(stroke) {
+  const xs = (stroke?.points ?? []).map((/** @type {any} */ p) => (Array.isArray(p) ? p[0] : p.x));
+  return xs.length ? Math.max(...xs) : NaN;
+}
+
+test('A-01 회귀: 터치 pointerup을 놓쳐도 새 primary pointerId 입력은 받고 둘째 손가락은 무시한다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const { getByRole } = render(DrawCanvas, { props: { engine, toolbar: false } });
+  await tick();
+  const root = getByRole('application');
+  const touch = { pointerType: 'touch' };
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { ...touch, pointerId: 10, button: 0, buttons: 1, clientX: 50, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { ...touch, pointerId: 10, button: -1, buttons: 1, clientX: 150, clientY: 50 }));
+  // pointerup 유실 → 다음 터치는 새 id(primary)
+  root.dispatchEvent(createPointerEvent('pointerdown', { ...touch, pointerId: 11, button: 0, buttons: 1, clientX: 50, clientY: 200 }));
+  // 둘째 손가락(isPrimary=false)은 무시
+  root.dispatchEvent(createPointerEvent('pointerdown', { ...touch, pointerId: 12, isPrimary: false, button: 0, buttons: 1, clientX: 600, clientY: 600 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { ...touch, pointerId: 11, button: -1, buttons: 1, clientX: 150, clientY: 200 }));
+  expect(engine.gesture?.kind).toBe('draw');
+  root.dispatchEvent(createPointerEvent('pointerup', { ...touch, pointerId: 11, button: 0, buttons: 0, clientX: 150, clientY: 200 }));
+  await tick();
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(2);
+});
+
+test('A-01 회귀: 왼·오른 버튼을 함께 누르고 오른쪽을 나중에 떼도 획이 확정된다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const cancelSpy = vi.spyOn(engine, 'pointerCancel');
+  const { getByRole } = render(DrawCanvas, { props: { engine, toolbar: false } });
+  await tick();
+  const root = getByRole('application');
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 1, button: 0, buttons: 1, clientX: 50, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 1, clientX: 150, clientY: 50 }));
+  // 마지막으로 떼진 버튼이 오른쪽(button 2, buttons 0)
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 1, button: 2, buttons: 0, clientX: 150, clientY: 50 }));
+  dispatchLostPointerCapture(root, { pointerId: 1 });
+  await tick();
+  expect(cancelSpy).toHaveBeenCalledTimes(0);
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(1);
+});
+
+test('A-01 회귀: 마우스 buttons=0 자동 복구는 다시 들어온 지점까지 선을 잇지 않는다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const { getByRole } = render(DrawCanvas, { props: { engine, toolbar: false } });
+  await tick();
+  const root = getByRole('application');
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 1, button: 0, buttons: 1, clientX: 60, clientY: 90 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 1, clientX: 160, clientY: 90 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 0, clientX: 900, clientY: 600 }));
+  await tick();
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(1);
+  expect(strokeMaxX(engine.items[0])).toBeLessThan(400);
+});
