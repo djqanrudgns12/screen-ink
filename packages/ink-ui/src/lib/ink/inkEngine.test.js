@@ -1449,3 +1449,62 @@ test('A-13: 손상 문서(pages: []·비배열 items) 복원 시 예외 없이 �
   assert.equal(malformed.activePage, 0);
 });
 
+test('A-09: tab_key_and_zoom_linked_hidden_regression — Tab 해제·확대 연동 우클릭·전환 시 제스처/편집 정리', () => {
+  // 1) 편집 중 Tab 해제가 누락되어 mods.tab이 고착되지 않는다
+  const e = engine();
+  e.keyDown({ code: 'Tab' });
+  assert.equal(e.mods.tab, true);
+  e.openText(100, 100);
+  e.keyUp({ code: 'Tab' });
+  assert.equal(e.mods.tab, false, '편집 중에도 Tab 해제는 반영되어야 한다');
+  e.commitText();
+  e.setTool('pen');
+  drag(e, [
+    [10, 10],
+    [120, 40],
+  ]);
+  assert.equal(e.items[0].kind, 'stroke', 'Tab 해제 후 손그림은 타원이 아닌 자유 획이어야 한다');
+
+  // 2) zoomLinked 상태에서 텍스트 편집 중 우클릭하면 editing과 hidden이 모두 비워진다
+  const z = engine({ zoomLinked: true });
+  z.setTool('text');
+  click(z, 100, 100);
+  z.textInput('확대 메모');
+  z.commitText();
+  const textId = z.items[0].id;
+  z.editTextItem(textId);
+  assert.equal(z.hidden.has(textId), true);
+  const rfx = z.pointerDown({ x: 50, y: 50, t: 10, button: 2 });
+  assert.equal(rfx[0].type, 'returnToZoom');
+  assert.equal(z.editing, null);
+  assert.equal(z.hidden.size, 0, '확대 연동 우클릭 시 편집 중 숨겼던 항목이 복원되어야 한다');
+
+  // 3) 제스처 진행 중 도구/페이지 전환 및 편집 중 undo/redo 시 정리
+  const b = engine({ docOptions: { mode: 'board' } });
+  b.pointerDown({ x: 20, y: 20, t: 1, button: 0 });
+  assert.equal(b.gesture?.kind, 'draw');
+  b.setTool('eraser');
+  assert.equal(b.gesture, null, 'setTool 시 진행 제스처 정리');
+
+  b.setTool('pen');
+  b.pointerDown({ x: 20, y: 20, t: 2, button: 0 });
+  b.addPage();
+  assert.equal(b.gesture, null, 'addPage 시 진행 제스처 정리');
+
+  b.pointerDown({ x: 20, y: 20, t: 3, button: 0 });
+  b.gotoPage(0);
+  assert.equal(b.gesture, null, 'gotoPage 시 진행 제스처 정리');
+
+  b.setTool('text');
+  click(b, 50, 50);
+  b.textInput('첫 글');
+  b.commitText();
+  const tid = b.items[0].id;
+  b.editTextItem(tid);
+  b.textInput('수정된 글');
+  assert.equal(b.hidden.has(tid), true);
+  b.undo();
+  assert.equal(b.editing, null, 'undo 시 편집 종료');
+  assert.equal(b.hidden.size, 0, 'undo 시 hidden 정리');
+});
+

@@ -88,3 +88,36 @@ test('A-08: 상단 경계 및 avoidRects 충돌 시 액션 바가 아래(below)�
   expect(bar.dataset.side).toBe('below');
   expect(Number.parseFloat(bar.style.top)).toBeGreaterThan(120);
 });
+
+test('A-09: stopKeyPropagation 환경에서도 Tab keyup이 상위로 전파되어 Tab 고착을 막는다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  engine.keyDown({ code: 'Tab' });
+  expect(engine.mods.tab).toBe(true);
+  engine.setTool('text');
+  engine.openText(200, 200);
+
+  let bubbledTabUp = 0;
+  const onWinKeyUp = (/** @type {KeyboardEvent} */ ev) => {
+    if (ev.code === 'Tab' || ev.key === 'Tab') bubbledTabUp += 1;
+  };
+  window.addEventListener('keyup', onWinKeyUp);
+  try {
+    const { container } = render(TextOverlayControl, {
+      props: {
+        engine,
+        editing: engine.editing,
+        selectedText: null,
+        selectionBox: null,
+        view: engine.view,
+        viewport: { w: 1280, h: 720 },
+        stopKeyPropagation: true,
+      },
+    });
+    await tick();
+    const textarea = /** @type {HTMLTextAreaElement} */ (container.querySelector('.ink-text-editor-input'));
+    textarea.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true }));
+    expect(bubbledTabUp).toBe(1);
+  } finally {
+    window.removeEventListener('keyup', onWinKeyUp);
+  }
+});

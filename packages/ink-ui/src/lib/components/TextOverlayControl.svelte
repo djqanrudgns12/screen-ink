@@ -247,7 +247,7 @@
   /** @param {KeyboardEvent} ev */
   function handleTextKeyUp(ev) {
     if (!stopKeyPropagation) return;
-    if (ev.key !== 'Alt' && ev.key !== 'Shift' && ev.key !== 'Control' && ev.key !== 'Meta') {
+    if (ev.key !== 'Alt' && ev.key !== 'Shift' && ev.key !== 'Control' && ev.key !== 'Meta' && ev.key !== 'Tab' && ev.code !== 'Tab') {
       ev.stopPropagation();
     }
   }

@@ -1161,6 +1161,8 @@ export class InkEngine {
   }
 
   undo() {
+    if (this.gesture) this.cancelGesture();
+    if (this.editing) this.commitText();
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
     if (!cmd) return false;
@@ -1172,6 +1174,8 @@ export class InkEngine {
   }
 
   redo() {
+    if (this.gesture) this.cancelGesture();
+    if (this.editing) this.commitText();
     this.dropSuggestion();
     const cmd = this.redoStack.pop();
     if (!cmd) return false;
@@ -1331,6 +1335,7 @@ export class InkEngine {
 
   /** @param {InkTool} tool */
   setTool(tool) {
+    if (this.gesture) this.cancelGesture();
     if (tool !== 'pan') {
       this.dropSuggestion();
       this.shapeTool = null;
@@ -1505,6 +1510,7 @@ export class InkEngine {
 
   /** 칠판 새 장(R-BOARD-2 · #18) — 현재 페이지 템플릿을 물려받는다. */
   addPage() {
+    if (this.gesture) this.cancelGesture();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.pageSeq += 1;
@@ -1522,6 +1528,7 @@ export class InkEngine {
   /** @param {number} index */
   gotoPage(index) {
     if (index < 0 || index >= this.doc.pages.length || index === this.doc.activePage) return false;
+    if (this.gesture) this.cancelGesture();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.dropSuggestion();
@@ -2035,6 +2042,10 @@ export class InkEngine {
     if (this.config.zoomLinked) {
       if (this.editing) {
         this.editing = null;
+        if (this.hidden.size) {
+          this.hidden = new Set();
+          this.revs.hidden++;
+        }
         this.revs.active++;
       }
       return [{ type: 'returnToZoom', view: { ...this.view } }];
@@ -2635,7 +2646,7 @@ export class InkEngine {
    */
   updateModsFromKey(e, down = true) {
     let changed = false;
-    if (e.code === 'Tab' && !this.editing) {
+    if (e.code === 'Tab' && (!down || !this.editing)) {
       changed = this.mods.tab !== down;
       this.mods.tab = down;
     }
