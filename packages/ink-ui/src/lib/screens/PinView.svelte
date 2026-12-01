@@ -1,5 +1,5 @@
 <script>
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import PinResizeHandles from '../components/PinResizeHandles.svelte';
   import { DRAG_START_PX, anchorOf, nextOpacity } from '../models/pin.js';
   import {
@@ -400,94 +400,98 @@
   }
 
   $effect(() => {
-    let alive = true;
-    fitSent = false;
-    textReady = false;
-    reflowTargetRev = 0;
-    lastReflowRev = 0;
-    pendingStyle = null;
-    styleHistory.reset({ cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] });
-    historyTick += 1;
-
-    const unsub = client.subscribe((ev) => {
-      if (!alive) return;
-      if (ev?.type === 'pinStyle' && Number(ev.id) === Number(pinId)) {
-        applyStyleEvent({
-          themeId: normalizePinTheme(ev.themeId),
-          imageFrame: normalizeImageFrame(ev.imageFrame),
-          layoutRev: Number(ev.layoutRev ?? 0),
-        });
-      } else if (ev?.type === 'pinImageReady' && Number(ev.id) === Number(pinId)) {
-        const rev = Number(ev.rev ?? 0);
-        if (rev < activeImageRev) return;
-        activeImageRev = rev;
-        const nextUrl = String(ev.url ?? '');
-        if (!nextUrl) return;
-        if (typeof Image !== 'undefined') {
-          const pre = new Image();
-          pre.onload = () => {
-            if (alive && activeImageRev === rev) {
-              displayUrl = nextUrl;
-            }
-          };
-          pre.src = nextUrl;
-        } else {
-          displayUrl = nextUrl;
-        }
-      } else if (ev?.type === 'pinToolbarCmd' && Number(ev.pinId) === Number(pinId)) {
-        applyToolbarCommand(ev.cmd);
-      } else if (ev?.type === 'pinToolbarState' && Number(ev.pinId) === Number(pinId)) {
-        const wasBorrowed = focusBorrowed;
-        toolbarOpen = Boolean(ev.open);
-        toolbarMode = ev.mode === 'card' ? 'card' : 'selection';
-        toolbarSubOpen = Boolean(ev.subOpen);
-        focusBorrowed = Boolean(ev.focusBorrowed);
-        if (wasBorrowed && !focusBorrowed && selectionRange) {
-          void tick().then(() => restoreDomSelection(selectionRange));
-        }
-      }
-    });
-
-    client.getState().then((s) => {
-      if (!alive || !s) return;
-      platform = s.platform ?? 'windows';
-      syncLang(s);
-    }).catch(() => {});
-
-    client.pinInfo(pinId).then((v) => {
-      if (!alive) return;
-      if (!v) {
-        client.pinAction(pinId, 'close').catch(() => {});
-        return;
-      }
-      let initial = {
-        ...v,
-        themeId: normalizePinTheme(v.themeId),
-        imageFrame: normalizeImageFrame(v.imageFrame),
-        layoutRev: Number(v.layoutRev ?? 1),
-      };
-      if (pendingStyle && pendingStyle.layoutRev >= initial.layoutRev) {
-        initial = {
-          ...initial,
-          themeId: pendingStyle.themeId,
-          imageFrame: pendingStyle.imageFrame,
-          layoutRev: pendingStyle.layoutRev,
-        };
-      }
+    const currentClient = client;
+    const currentPinId = pinId;
+    return untrack(() => {
+      let alive = true;
+      fitSent = false;
+      textReady = false;
+      reflowTargetRev = 0;
+      lastReflowRev = 0;
       pendingStyle = null;
-      info = initial;
-      if (initial.kind === 'image' && activeImageRev <= 0) {
-        displayUrl = initial.url ?? '';
-      }
-      textReady = initial.kind !== 'text' || !initial.awaitFit;
-    }).catch(() => {});
+      styleHistory.reset({ cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] });
+      historyTick += 1;
 
-    return () => {
-      alive = false;
-      unsub?.();
-      clearTimeout(tipTimer);
-      clearTimeout(copiedTimer);
-    };
+      const unsub = currentClient.subscribe((ev) => {
+        if (!alive) return;
+        if (ev?.type === 'pinStyle' && Number(ev.id) === Number(currentPinId)) {
+          applyStyleEvent({
+            themeId: normalizePinTheme(ev.themeId),
+            imageFrame: normalizeImageFrame(ev.imageFrame),
+            layoutRev: Number(ev.layoutRev ?? 0),
+          });
+        } else if (ev?.type === 'pinImageReady' && Number(ev.id) === Number(currentPinId)) {
+          const rev = Number(ev.rev ?? 0);
+          if (rev < activeImageRev) return;
+          activeImageRev = rev;
+          const nextUrl = String(ev.url ?? '');
+          if (!nextUrl) return;
+          if (typeof Image !== 'undefined') {
+            const pre = new Image();
+            pre.onload = () => {
+              if (alive && activeImageRev === rev) {
+                displayUrl = nextUrl;
+              }
+            };
+            pre.src = nextUrl;
+          } else {
+            displayUrl = nextUrl;
+          }
+        } else if (ev?.type === 'pinToolbarCmd' && Number(ev.pinId) === Number(currentPinId)) {
+          applyToolbarCommand(ev.cmd);
+        } else if (ev?.type === 'pinToolbarState' && Number(ev.pinId) === Number(currentPinId)) {
+          const wasBorrowed = focusBorrowed;
+          toolbarOpen = Boolean(ev.open);
+          toolbarMode = ev.mode === 'card' ? 'card' : 'selection';
+          toolbarSubOpen = Boolean(ev.subOpen);
+          focusBorrowed = Boolean(ev.focusBorrowed);
+          if (wasBorrowed && !focusBorrowed && selectionRange) {
+            void tick().then(() => restoreDomSelection(selectionRange));
+          }
+        }
+      });
+
+      currentClient.getState().then((s) => {
+        if (!alive || !s) return;
+        platform = s.platform ?? 'windows';
+        syncLang(s);
+      }).catch(() => {});
+
+      currentClient.pinInfo(currentPinId).then((v) => {
+        if (!alive) return;
+        if (!v) {
+          currentClient.pinAction(currentPinId, 'close').catch(() => {});
+          return;
+        }
+        let initial = {
+          ...v,
+          themeId: normalizePinTheme(v.themeId),
+          imageFrame: normalizeImageFrame(v.imageFrame),
+          layoutRev: Number(v.layoutRev ?? 1),
+        };
+        if (pendingStyle && pendingStyle.layoutRev >= initial.layoutRev) {
+          initial = {
+            ...initial,
+            themeId: pendingStyle.themeId,
+            imageFrame: pendingStyle.imageFrame,
+            layoutRev: pendingStyle.layoutRev,
+          };
+        }
+        pendingStyle = null;
+        info = initial;
+        if (initial.kind === 'image' && activeImageRev <= 0) {
+          displayUrl = initial.url ?? '';
+        }
+        textReady = initial.kind !== 'text' || !initial.awaitFit;
+      }).catch(() => {});
+
+      return () => {
+        alive = false;
+        unsub?.();
+        clearTimeout(tipTimer);
+        clearTimeout(copiedTimer);
+      };
+    });
   });
 
   let needInitialFit = $derived(info?.kind === 'text' && Boolean(info?.awaitFit));
