@@ -179,10 +179,18 @@
     let perfRafId = 0;
     /** @type {number | null} */
     let perfPendingT = null;
+    /** @type {number | null} */
+    let perfPendingSampleT = null;
     /** @type {number[]} */
     const perfSamples = [];
+    /** 커서를 읽은 순간 → HUD rAF 까지(지연 보상이 메우는 시간) */
+    /** @type {number[]} */
+    const perfSampleAges = [];
     /** @type {ReturnType<typeof setInterval> | null} */
     let perfTimer = null;
+
+    /** @param {number[]} sorted @param {number} q */
+    const quantile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1))];
 
     const flushZoomPerf = () => {
       if (perfSamples.length === 0) return;
@@ -190,15 +198,22 @@
       perfSamples.length = 0;
       const n = sorted.length;
       const p50 = sorted[Math.min(n - 1, Math.floor((n - 1) * 0.5))];
-      const p95 = sorted[Math.min(n - 1, Math.ceil(n * 0.95) - 1)];
+      const p95 = quantile(sorted, 0.95);
       const max = sorted[n - 1];
-      const msg = `perf: zoom-hud n=${n} p50_ms=${p50.toFixed(2)} p95_ms=${p95.toFixed(2)} max_ms=${max.toFixed(2)}`;
+      let msg = `perf: zoom-hud n=${n} p50_ms=${p50.toFixed(2)} p95_ms=${p95.toFixed(2)} max_ms=${max.toFixed(2)}`;
+      if (perfSampleAges.length > 0) {
+        const ages = perfSampleAges.slice().sort((a, b) => a - b);
+        perfSampleAges.length = 0;
+        msg += ` sample_p50_ms=${quantile(ages, 0.5).toFixed(2)} sample_p95_ms=${quantile(ages, 0.95).toFixed(2)}`;
+      }
       client.uiLog?.('info', msg.slice(0, 400));
     };
 
-    const recordZoomPerf = (perfT) => {
+    /** @param {unknown} perfT @param {unknown} sampleT */
+    const recordZoomPerf = (perfT, sampleT) => {
       if (typeof perfT !== 'number' || !Number.isFinite(perfT)) return;
       perfPendingT = perfT;
+      perfPendingSampleT = typeof sampleT === 'number' && Number.isFinite(sampleT) && sampleT > 0 ? sampleT : null;
       if (!perfTimer) {
         perfTimer = setInterval(flushZoomPerf, 10_000);
       }
@@ -207,10 +222,17 @@
           perfRafId = 0;
           if (perfPendingT == null) return;
           const sentT = perfPendingT;
+          const sampleT = perfPendingSampleT;
           perfPendingT = null;
-          const dt = performance.timeOrigin + performance.now() - sentT;
+          perfPendingSampleT = null;
+          const wallNow = performance.timeOrigin + performance.now();
+          const dt = wallNow - sentT;
           if (Number.isFinite(dt) && dt >= 0 && dt < 60_000) {
             perfSamples.push(dt);
+          }
+          const age = sampleT == null ? NaN : wallNow - sampleT;
+          if (Number.isFinite(age) && age >= 0 && age < 60_000) {
+            perfSampleAges.push(age);
           }
         });
       }
@@ -222,7 +244,7 @@
     function onEvent(e) {
       const next = applyZoomEvent(lastRaw, e);
       if (e.type === 'zoom' && e.zoom) {
-        recordZoomPerf(/** @type {any} */ (e.zoom).perfT);
+        recordZoomPerf(/** @type {any} */ (e.zoom).perfT, e.zoom.sampleT);
       }
       if (next === lastRaw) return;
       if (!next || normalizeCursorStyle(next.cursorStyle) !== 'pulse') {
