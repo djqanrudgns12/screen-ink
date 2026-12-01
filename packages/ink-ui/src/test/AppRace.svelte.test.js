@@ -100,7 +100,7 @@ test('C2-22: 느린 초기 getState() 응답이 먼저 도착한 subscribe draw 
   await new Promise((r) => setTimeout(r, 20));
   await tick();
   expect(container.querySelector('.ink-draw-overlay')).toBeTruthy();
-});
+}, 20000); // CI 러너에서 App·설정 화면 동적 로드가 5초 기본 제한을 넘는다(단언은 그대로)
 
 test('Phase 0 추가: Tauri 밖(window.__TAURI_INTERNALS__ 없음)에서 view=settings 마운트 시 getCurrentWindow()를 부르지 않는다', async () => {
   getCurrentWindowSpy.mockClear();
@@ -116,7 +116,7 @@ test('Phase 0 추가: Tauri 밖(window.__TAURI_INTERNALS__ 없음)에서 view=se
       () => {
         expect(container.querySelector('.ink-settings-win')).toBeTruthy();
       },
-      { timeout: 5000 },
+      { timeout: 15000 },
     );
     expect(getCurrentWindowSpy).toHaveBeenCalledTimes(0);
   } finally {
@@ -124,4 +124,4 @@ test('Phase 0 추가: Tauri 밖(window.__TAURI_INTERNALS__ 없음)에서 view=se
       /** @type {any} */ (window).__TAURI_INTERNALS__ = prevInternals;
     }
   }
-});
+}, 20000); // CI 러너에서 App·설정 화면 동적 로드가 5초 기본 제한을 넘는다(단언은 그대로)

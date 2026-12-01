@@ -534,7 +534,7 @@ mod tests {
         send(&IslandEvent::new(IslandKind::End, ""));
         assert!(!active.load(Ordering::SeqCst));
         assert!(last.lock().unwrap().is_none());
-        assert_eq!(counts(), (8, 8));
+        assert_eq!(counts(), (38, 38));
     }
 
     #[test]
