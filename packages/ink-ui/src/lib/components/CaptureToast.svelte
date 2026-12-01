@@ -1,5 +1,6 @@
 <script>
   import { tick } from 'svelte';
+  import ImageSizeSelect from './ImageSizeSelect.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
 
@@ -22,6 +23,8 @@
    *   onDismiss?: () => void,
    *   onmouseenter?: () => void,
    *   onmouseleave?: () => void,
+   *   onfocusin?: (e: FocusEvent) => void,
+   *   onfocusout?: (e: FocusEvent) => void,
    *   class?: string,
    * }}
    */
@@ -40,6 +43,8 @@
     onDismiss = undefined,
     onmouseenter = undefined,
     onmouseleave = undefined,
+    onfocusin = undefined,
+    onfocusout = undefined,
     class: className = '',
   } = $props();
 
@@ -47,10 +52,14 @@
 
   let draftFormat = $state('png');
   let draftQuality = $state('balanced');
+  /** @type {import('@screen-ink/client').ImageScaleMode} */
   let draftScaleMode = $state('native');
   let lastViewId = -1;
+  /** @type {HTMLElement | null} */
+  let cardEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let optionsEl = $state(null);
+  let prevOptionsOpen = false;
 
   $effect(() => {
     const id = view?.id ?? -1;
@@ -64,7 +73,24 @@
   });
 
   $effect(() => {
-    if (!optionsOpen) return;
+    const wasOpen = prevOptionsOpen;
+    prevOptionsOpen = optionsOpen;
+    if (!optionsOpen) {
+      if (wasOpen) {
+        let alive = true;
+        void tick().then(() => {
+          if (!alive || !cardEl) return;
+          const caretBtn = /** @type {HTMLElement | null} */ (
+            cardEl.querySelector('.ink-toast-split-caret')
+          );
+          caretBtn?.focus();
+        });
+        return () => {
+          alive = false;
+        };
+      }
+      return;
+    }
     let alive = true;
     void tick().then(() => {
       if (!alive || !optionsEl) return;
@@ -82,7 +108,7 @@
     return {
       format: /** @type {'png'|'jpg'|'webp'} */ (draftFormat),
       quality: /** @type {'sharp'|'balanced'|'compact'} */ (draftQuality),
-      scaleMode: /** @type {'native'|'logical1x'} */ (draftScaleMode),
+      scaleMode: draftScaleMode,
     };
   }
 
@@ -110,7 +136,7 @@
       return;
     }
     if (e.key === 'Tab' && optionsEl) {
-      const items = [...optionsEl.querySelectorAll('button:not(:disabled)')];
+      const items = [...optionsEl.querySelectorAll('button:not(:disabled), select:not(:disabled)')];
       if (!items.length) return;
       e.preventDefault();
       const idx = items.indexOf(/** @type {Element} */ (document.activeElement));
@@ -130,6 +156,7 @@
 {#if view}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <section
+    bind:this={cardEl}
     class="ink-toast-card {className}"
     class:is-entering={entering}
     class:is-leaving={leaving}
@@ -140,6 +167,8 @@
     aria-label={view.ariaLabel}
     {onmouseenter}
     {onmouseleave}
+    {onfocusin}
+    {onfocusout}
     onkeydown={handleOptionsKeyDown}
     oncontextmenu={handleContextMenu}
   >
@@ -160,17 +189,7 @@
             {/each}
           </div>
 
-          {#if view.canScale1x}
-            <button
-              type="button"
-              class="ink-toast-chip-toggle ink-focus"
-              class:is-active={draftScaleMode === 'logical1x'}
-              aria-pressed={draftScaleMode === 'logical1x'}
-              onclick={() => (draftScaleMode = draftScaleMode === 'logical1x' ? 'native' : 'logical1x')}
-            >
-              {t('captureToast.options.scale1x')}
-            </button>
-          {/if}
+          <ImageSizeSelect bind:value={draftScaleMode} canScale1x={view.canScale1x} />
 
           <button
             type="button"
@@ -760,25 +779,14 @@
     cursor: default;
   }
 
-  .ink-toast-chip-toggle {
-    height: 24px;
-    padding: 0 9px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--ink-toast-cta-ghost-bg);
-    box-shadow: inset 0 0 0 1px var(--ink-toast-cta-ghost-border);
-    color: var(--ink-toast-cta-ghost-text);
-    font-family: var(--ink-font-sans);
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-  }
 
-  .ink-toast-chip-toggle.is-active {
-    background: var(--ink-toast-cta-light-bg);
-    color: var(--ink-toast-cta-light-text);
-    font-weight: 600;
+  .ink-toast-options {
+    --ink-size-select-bg: var(--ink-toast-cta-ghost-bg);
+    --ink-size-select-fg: var(--ink-toast-cta-ghost-text);
+    --ink-size-select-border: var(--ink-toast-cta-ghost-border);
+    --ink-size-select-h: 22px;
+    --ink-size-select-opt-bg: var(--ink-toast-thumb-bg);
+    --ink-size-select-opt-fg: var(--ink-toast-text);
   }
 
   .ink-toast-opt-note {

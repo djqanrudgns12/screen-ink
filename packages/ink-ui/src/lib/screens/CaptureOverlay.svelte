@@ -72,6 +72,8 @@
     magnifierImagePixel,
     overlayGripCursor,
     clientToPhysical,
+    computeCustomBadgePosition,
+    computeFixedCaptureRect,
     computeMagnifierPosition,
     computeSampleRect,
     findMonitorForOverlay,
@@ -81,6 +83,7 @@
     physicalToClient,
     resolveCaptureFrame,
     resolveCaptureStageHint,
+    resolveCustomSelectionKey,
     resolveMonitorGuides,
     selectionFrameVariant,
     shouldPreventCaptureKey,
@@ -117,8 +120,20 @@
 
   /** @type {number | null} */
   let activeSession = $state(null);
-  /** @type {'region' | 'window' | 'record'} */
+  /** @type {import('@screen-ink/client').OverlaySession['kind']} */
   let sessionKind = $state('region');
+  /** 고정 영역·자유형·스크롤: 요소 사슬 없이 오버레이가 모양을 직접 받는다(Rust `FinishCustom`). */
+  let customSelection = $derived(['fixed', 'freehand', 'scroll'].includes(sessionKind));
+  /** @type {[number, number] | null} */
+  let fixedSize = $state(null);
+  /** 화면에 그리는 점(물리 px). 자유형은 `freehandBuf`에 모았다가 프레임당 한 번만 바꿔 경로 재계산을 줄인다. */
+  /** @type {{x: number, y: number}[]} */
+  let customPoints = $state.raw([]);
+  /** @type {{x: number, y: number}[]} */
+  let freehandBuf = [];
+  let freehandRaf = 0;
+  /** @type {number | null} */
+  let customPointer = $state(null);
   let nativeFrame = $state(false);
   let singleSurface = $state(false);
   let sessionEpoch = $state(0);
@@ -378,6 +393,7 @@
       loaderImgEl.removeAttribute('src');
     }
     activeSession = null;
+    resetCustomDrag();
     nativeFrame = false;
     singleSurface = false;
     sessionEpoch = 0;
@@ -587,6 +603,8 @@
       deferTimer = setTimeout(() => {
         deferTimer = null;
         if (session !== activeSession) return;
+        // 사용자 지정 선택은 확대경을 쓰지 않는다 — 픽셀을 읽지 않는다(유령 확대경·4K 디코딩 방지)
+        if (customSelection) return;
         if (isNative) {
           if (frameUrl) {
             void loadNativePixels(session);
@@ -1290,6 +1308,8 @@
         lastMonitor = mon;
         activeSession = e.overlay.session;
         sessionKind = e.overlay.kind;
+        fixedSize = e.overlay.fixedSize ?? null;
+        resetCustomDrag();
         nativeFrame = isNative;
         singleSurface = Boolean(e.overlay.singleSurface);
         sessionEpoch = typeof e.overlay.epoch === 'number' ? e.overlay.epoch : 0;
@@ -1316,6 +1336,7 @@
 
         if (e.overlay.cursor && isPhysicalPointInMonitor(e.overlay.cursor.x, e.overlay.cursor.y, mon)) {
           cursorPhys = { x: Math.round(e.overlay.cursor.x), y: Math.round(e.overlay.cursor.y) };
+          if (sessionKind === 'fixed') customPoints = [cursorPhys];
           cursorCss = physicalToClient(e.overlay.cursor.x, e.overlay.cursor.y, mon);
         } else {
           cursorPhys = null;
@@ -1499,7 +1520,7 @@
       outputDefaults = {
         format: fmt === 'jpg' || fmt === 'webp' ? fmt : 'png',
         quality: qual === 'sharp' || qual === 'compact' ? qual : 'balanced',
-        scaleMode: scaleMode === 'logical1x' ? 'logical1x' : 'native',
+        scaleMode: ['logical1x', 'half', 'max1920'].includes(String(scaleMode)) ? String(scaleMode) : 'native',
       };
       predictPreviewEnabled = Boolean(state.settings['capture.predictPreview']);
       const rawStyle = state.settings['annotate.style'];
@@ -1638,8 +1659,73 @@
   }
 
   /** @param {PointerEvent} e */
+  function customPoint(e) {
+    const rect = cachedRootRect ?? measureRootRect();
+    const point = clientToPhysical(e.clientX - (rect?.left ?? 0), e.clientY - (rect?.top ?? 0), monitor);
+    const bounds = monitor.bounds;
+    return {
+      x: Math.max(bounds.x, Math.min(bounds.x + bounds.w - 1, point.x)),
+      y: Math.max(bounds.y, Math.min(bounds.y + bounds.h - 1, point.y)),
+    };
+  }
+
+  /** Rust가 받는 자유형 점 상한(`finish_custom_selection`)보다 하나 적게 — 손을 뗄 때 끝점을 더한다. */
+  const FREEHAND_MAX_POINTS = 4095;
+
+  function resetCustomDrag() {
+    if (freehandRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(freehandRaf);
+    freehandRaf = 0;
+    freehandBuf = [];
+    customPoints = [];
+    customPointer = null;
+  }
+
+  function flushFreehand() {
+    freehandRaf = 0;
+    customPoints = freehandBuf.slice();
+  }
+
+  /** @param {{x: number, y: number}} point */
+  function pushFreehand(point) {
+    const last = freehandBuf[freehandBuf.length - 1];
+    if (last && Math.hypot(point.x - last.x, point.y - last.y) < 2 * (monitor?.scale ?? 1)) return;
+    // 상한에 닿으면 조용히 끊지 않고 점을 하나 걸러 솎는다(처음·끝은 남김) — 긴 경로도 끝까지 이어진다
+    if (freehandBuf.length >= FREEHAND_MAX_POINTS) {
+      const n = freehandBuf.length;
+      freehandBuf = freehandBuf.filter((_, i) => i % 2 === 0 || i === n - 1);
+    }
+    freehandBuf.push(point);
+    if (!freehandRaf) {
+      if (typeof requestAnimationFrame === 'function') freehandRaf = requestAnimationFrame(flushFreehand);
+      else flushFreehand();
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function moveCustomPointer(e) {
+    const point = customPoint(e);
+    if (!point) return;
+    if (sessionKind === 'fixed') {
+      customPoints = [point];
+    } else if (customPointer === e.pointerId && customPoints.length) {
+      if (sessionKind === 'scroll') customPoints = [customPoints[0], point];
+      else pushFreehand(point);
+    }
+  }
+
+  /**
+   * 확정은 Rust가 세션으로 거른다(끝난 세션의 두 번째 확정은 버림) — 화면 쪽에서 잠그지 않는다(실패 시 영구 먹통 방지).
+   * @param {{x: number, y: number}[]} points
+   */
+  function submitCustomSelection(points) {
+    if (activeSession === null) return;
+    sendCaptureInput({ type: 'finishCustom', session: activeSession, points });
+  }
+
+  /** @param {PointerEvent} e */
   function handlePointerMove(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) return moveCustomPointer(e);
     const rect = cachedRootRect ?? measureRootRect();
     if (eyedropperActive) {
       pendingPointer = { clientX: e.clientX, clientY: e.clientY };
@@ -1703,6 +1789,37 @@
   /** @param {PointerEvent} e */
   function handlePointerDown(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) {
+      if (e.button === 2) {
+        e.preventDefault();
+        if (customPointer !== null) {
+          try {
+            rootEl?.releasePointerCapture?.(customPointer);
+          } catch {
+            // 이미 풀림
+          }
+        }
+        resetCustomDrag();
+        sendCaptureInput({ type: 'command', name: 'cancel' });
+        return;
+      }
+      if (e.button !== 0 || customPointer !== null) return;
+      const point = customPoint(e);
+      if (!point) return;
+      if (sessionKind === 'fixed') {
+        submitCustomSelection([point]);
+      } else {
+        freehandBuf = [point];
+        customPoints = [point];
+        customPointer = e.pointerId;
+        try {
+          rootEl?.setPointerCapture?.(e.pointerId);
+        } catch {
+          // 포인터가 이미 사라졌으면 잡지 못해도 그대로 그린다
+        }
+      }
+      return;
+    }
     if (eyedropperActive) {
       e.preventDefault();
       e.stopPropagation();
@@ -1776,6 +1893,22 @@
   /** @param {PointerEvent} e */
   function handlePointerUp(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) {
+      if (customPointer !== e.pointerId) return;
+      try {
+        rootEl?.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // 이미 풀렸다
+      }
+      const point = customPoint(e);
+      const start = customPoints[0];
+      const path = freehandBuf;
+      resetCustomDrag();
+      if (point && start) {
+        submitCustomSelection(sessionKind === 'scroll' ? [start, point] : [...path, point]);
+      }
+      return;
+    }
     if (capturedPointerId === e.pointerId) {
       capturedPointerId = null;
       try {
@@ -1823,6 +1956,13 @@
   /** @param {PointerEvent} [e] */
   function handlePointerCancelOrLost(e) {
     if (activeSession === null) return;
+    if (customSelection) {
+      if (!e || customPointer === e.pointerId) {
+        if (sessionKind === 'fixed') customPointer = null;
+        else resetCustomDrag();
+      }
+      return;
+    }
     // 정상 pointerup에서 capturedPointerId를 이미 비운 뒤 발생한 lostpointercapture는 취소로 보지 않는다.
     if (e?.type === 'lostpointercapture' && capturedPointerId === null) return;
     capturedPointerId = null;
@@ -1841,7 +1981,7 @@
 
   /** @param {MouseEvent} e */
   function handleDblClick(e) {
-    if (activeSession === null || !monitor) return;
+    if (activeSession === null || !monitor || customSelection) return;
     if (shouldBlockCapturePointer(annotTool, effectiveView)) return; // 도구를 고른 동안 더블클릭은 복사가 아니다
     const rect = cachedRootRect ?? measureRootRect();
     const input = toCapturePointerInput('dblclick', e, monitor, rect);
@@ -1852,6 +1992,10 @@
   /** @param {WheelEvent} e */
   function handleWheel(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) {
+      e.preventDefault();
+      return;
+    }
     if (shouldBlockCapturePointer(annotTool, effectiveView)) {
       // 주석 중 휠: Ctrl(맥 Cmd)+휠 = 굵기·모자이크 칸, 그냥 휠은 삼킨다(확정 뒤 범위는 휠로 바뀌지 않음)
       e.preventDefault();
@@ -1870,11 +2014,15 @@
   $effect(() => {
     const el = rootEl;
     if (!el) return;
+    if (activeSession !== null) {
+      measureRootRect();
+    }
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
   });
 
   function handlePointerLeave() {
+    if (customSelection && sessionKind === 'fixed') customPoints = [];
     gripCss = '';
     if (capturedPointerId === null && syncCtrl.activeGestureId === 0) {
       if (moveRaf && typeof cancelAnimationFrame === 'function') {
@@ -1919,6 +2067,21 @@
   /** @param {KeyboardEvent} e */
   function handleKeydown(e) {
     if (activeSession === null) return;
+    if (customSelection) {
+      const action = resolveCustomSelectionKey(e, { sessionKind, combos, platform });
+      if (action) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (action === 'cancel') {
+          resetCustomDrag();
+          sendCaptureInput({ type: 'command', name: 'cancel' });
+        } else {
+          // 커서가 다른 모니터에 있으면 이 창에는 점이 없다 — 빈 점이면 Rust가 지금 OS 커서 기준으로 찍는다
+          submitCustomSelection(customPoints);
+        }
+      }
+      return;
+    }
     // 주석 글자 상자 · 글꼴 검색 · contenteditable 안 키는 그 입력칸이 맡는다(Enter 복사·Esc 취소·Ctrl+V 붙여넣기로 새지 않게)
     if (isTextEditingTarget(e.target)) {
       return;
@@ -2110,6 +2273,8 @@
 
   function handleWindowBlur() {
     if (activeSession === null) return;
+    // Alt+Tab·알림 등으로 창이 포커스를 잃으면 그리던 자유형·스크롤 드래그만 버린다(오버레이는 그대로, 다시 그리면 됨)
+    if (customSelection && customPointer !== null && sessionKind !== 'fixed') resetCustomDrag();
     wheelAccum.reset();
     if (annot?.engine) {
       const modChanged = annot.engine.updateModsFromKey(
@@ -2138,7 +2303,56 @@
   /** 확정한 범위 위 커서 모양(selectionGrip.js) */
   let gripCss = $state('');
 
+  /** 사용자 지정 선택 모양: SVG 경로 + 물리 px 사각형(크기 배지) + 화면 좌표 사각형(배지 위치). */
+  let customShape = $derived.by(() => {
+    if (!customSelection || !monitor || !customPoints.length) return null;
+    const bounds = monitor.bounds;
+    /** @param {{x: number, y: number, w: number, h: number}} r */
+    const box = (r) => {
+      const a = physicalToClient(r.x, r.y, monitor);
+      const b = physicalToClient(r.x + r.w, r.y + r.h, monitor);
+      return { rect: r, client: { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }, path: `M${a.x} ${a.y}H${b.x}V${b.y}H${a.x}Z` };
+    };
+    if (sessionKind === 'fixed' && fixedSize) {
+      const rect = computeFixedCaptureRect(customPoints[0], fixedSize, bounds);
+      return rect ? box(rect) : null;
+    }
+    if (sessionKind === 'scroll' && customPoints.length === 2) {
+      // Rust `PhysRect::spanning`처럼 끝점을 포함한다(미리보기와 결과가 1 px까지 같게)
+      const [p, q] = customPoints;
+      return box({ x: Math.min(p.x, q.x), y: Math.min(p.y, q.y), w: Math.abs(p.x - q.x) + 1, h: Math.abs(p.y - q.y) + 1 });
+    }
+    if (sessionKind === 'freehand' && customPoints.length > 1) {
+      const path = 'M' + customPoints.map((p) => {
+        const cx = Math.max(bounds.x, Math.min(bounds.x + bounds.w - 1, p.x));
+        const cy = Math.max(bounds.y, Math.min(bounds.y + bounds.h - 1, p.y));
+        const c = physicalToClient(cx, cy, monitor);
+        return `${c.x} ${c.y}`;
+      }).join('L') + 'Z';
+      return { rect: null, client: null, path };
+    }
+    return null;
+  });
+
+  let customPath = $derived(customShape?.path ?? '');
+  /** 고정 영역·스크롤은 저장될 물리 픽셀 크기를 보여 준다(고정 영역 크기 단위·스크롤 최소 크기 판단용). */
+  let customBadgeText = $derived(customShape?.rect ? formatSizeBadge(customShape.rect) : '');
+  let customBadgePos = $derived(
+    computeCustomBadgePosition(customShape?.client, { w: viewportW, h: viewportH }, customBadgeText),
+  );
+  let customLiveText = $derived.by(() => {
+    if (!customSelection || activeSession === null) return '';
+    if (sessionKind === 'fixed' && fixedSize) {
+      const badge = formatSizeBadge({ w: fixedSize[0], h: fixedSize[1] });
+      return badge ? `${t('page.capture.fixedTitle')} ${badge}` : t('page.capture.fixedTitle');
+    }
+    if (sessionKind === 'freehand') return t('tray.capture.freehand');
+    if (sessionKind === 'scroll') return t('tray.capture.scroll');
+    return '';
+  });
+
   let activeFrame = $derived.by(() => {
+    if (customSelection) return null;
     if (selection) {
       return {
         x: selection.x,
@@ -2395,11 +2609,12 @@
   let movingSelection = $derived(effectiveView?.phase === 'drag' && activeMoveGrip);
   let magnifierVisible = $derived(
     Boolean(
-      magnifierReady &&
+      !customSelection &&
+        magnifierReady &&
         cursorCss &&
         cursorPhys &&
         (!annotTool || eyedropperActive) &&
-        !(toolbarShown && (overToolbar || overOpts)) &&
+        !(toolbarShown && (overToolbar || overOpts || saveMenuOpen)) &&
         (!movingSelection || eyedropperActive),
     ),
   );
@@ -2485,7 +2700,27 @@
       />
     {/if}
 
-    {#if displayFrame}
+    {#if customSelection}
+      <svg class="ink-custom-selection" aria-hidden="true">
+        <path d={`M-99999 -99999H99999V99999H-99999Z ${customPath}`} fill-rule="evenodd" />
+        {#if customPath}<path class="ink-custom-outline" d={customPath} />{/if}
+      </svg>
+      {#if customBadgeText}
+        <div
+          class="ink-size-badge ink-mono"
+          data-variant="region"
+          style:transform={`translate3d(${customBadgePos.x}px, ${customBadgePos.y}px, 0)`}
+          aria-hidden="true"
+        >
+          {customBadgeText}
+        </div>
+      {/if}
+      {#if customLiveText}
+        <div class="ink-sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {customLiveText}
+        </div>
+      {/if}
+    {:else if displayFrame}
       <SelectionFrame
         x={displayFrame.x}
         y={displayFrame.y}
@@ -2609,7 +2844,7 @@
         <SaveOptionsPopover
           format={/** @type {'png'|'jpg'|'webp'} */ (outputDefaults.format)}
           quality={/** @type {'sharp'|'balanced'|'compact'} */ (outputDefaults.quality)}
-          scaleMode={/** @type {'native'|'logical1x'} */ (outputDefaults.scaleMode)}
+          scaleMode={/** @type {import('@screen-ink/client').ImageScaleMode} */ (outputDefaults.scaleMode)}
           canScale1x={saveCanScale1x}
           x={saveOptsPos.x}
           y={saveOptsPos.y}
@@ -2733,6 +2968,33 @@
 {/if}
 
 <style>
+  .ink-custom-selection {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    fill: var(--ink-scrim-capture);
+  }
+
+  .ink-custom-outline {
+    fill: none;
+    stroke: var(--ink-accent);
+    stroke-width: 2;
+  }
+
+  .ink-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .ink-overlay {
     position: fixed;
     inset: 0;

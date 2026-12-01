@@ -28,6 +28,7 @@
   let entering = $state(false);
   let leaving = $state(false);
   let hovered = $state(false);
+  let focused = $state(false);
   let dialogOpen = $state(false);
   let optionsOpen = $state(false);
   let saving = $state(false);
@@ -52,7 +53,7 @@
   /** @type {ReturnType<typeof setTimeout> | null} */
   let exitTimer = null;
 
-  let paused = $derived(hovered || dialogOpen || optionsOpen);
+  let paused = $derived(hovered || dialogOpen || optionsOpen || focused);
   let view = $derived(buildCaptureToastView(current, { lang: locale.lang, os: locale.os }));
 
   const reportBounds = createIslandBoundsReporter((bounds) => {
@@ -168,6 +169,7 @@
     stopFrameLoop();
     clearExitTimer();
     hovered = false;
+    focused = false;
     optionsOpen = false;
     clearSavingState();
     syncFocusableToHost(false);
@@ -222,6 +224,7 @@
     const wasOpen = Boolean(current) && !leaving;
     leaving = false;
     entering = !wasOpen && !reducedMotion;
+    focused = false;
     optionsOpen = false;
     clearSavingState();
     syncFocusableToHost(false);
@@ -243,7 +246,7 @@
 
   function handleMouseEnter() {
     if (!current || leaving) return;
-    if (!hovered && remainingMs !== null && !dialogOpen && !optionsOpen && rafId !== null) {
+    if (!hovered && remainingMs !== null && !dialogOpen && !optionsOpen && !focused && rafId !== null) {
       remainingMs = Math.max(0, remainingMs - Math.max(0, performance.now() - lastTickMs));
       if (totalMs && totalMs > 0) progress = remainingMs / totalMs;
     }
@@ -255,7 +258,37 @@
   function handleMouseLeave() {
     if (!hovered) return;
     hovered = false;
-    if (!dialogOpen && !optionsOpen && remainingMs !== null && totalMs !== null) {
+    if (!dialogOpen && !optionsOpen && !focused && remainingMs !== null && totalMs !== null) {
+      remainingMs = computeResumeMs(remainingMs, totalMs);
+      progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
+      syncPauseToHost(false, current?.id);
+      startFrameLoop();
+    }
+  }
+
+  function handleFocusIn() {
+    if (!current || leaving) return;
+    if (!focused && remainingMs !== null && !hovered && !dialogOpen && !optionsOpen && rafId !== null) {
+      remainingMs = Math.max(0, remainingMs - Math.max(0, performance.now() - lastTickMs));
+      if (totalMs && totalMs > 0) progress = remainingMs / totalMs;
+    }
+    focused = true;
+    stopFrameLoop();
+    syncPauseToHost(true, current.id);
+  }
+
+  /** @param {FocusEvent} e */
+  function handleFocusOut(e) {
+    if (
+      e.currentTarget instanceof HTMLElement &&
+      e.relatedTarget instanceof Node &&
+      e.currentTarget.contains(e.relatedTarget)
+    ) {
+      return;
+    }
+    if (!focused) return;
+    focused = false;
+    if (!hovered && !dialogOpen && !optionsOpen && remainingMs !== null && totalMs !== null) {
       remainingMs = computeResumeMs(remainingMs, totalMs);
       progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
       syncPauseToHost(false, current?.id);
@@ -268,7 +301,7 @@
     dialogOpen = Boolean(open);
     if (prev === dialogOpen) return;
     if (dialogOpen) {
-      if (remainingMs !== null && !hovered && !optionsOpen && rafId !== null) {
+      if (remainingMs !== null && !hovered && !optionsOpen && !focused && rafId !== null) {
         remainingMs = Math.max(0, remainingMs - Math.max(0, performance.now() - lastTickMs));
         if (totalMs && totalMs > 0) progress = remainingMs / totalMs;
       }
@@ -276,7 +309,7 @@
       syncPauseToHost(true, current?.id);
     } else {
       clearSavingState();
-      if (!hovered && !optionsOpen && remainingMs !== null && totalMs !== null) {
+      if (!hovered && !optionsOpen && !focused && remainingMs !== null && totalMs !== null) {
         remainingMs = computeResumeMs(remainingMs, totalMs);
         progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
         syncPauseToHost(false, current?.id);
@@ -290,7 +323,7 @@
     const nextOpen = Boolean(open);
     if (optionsOpen === nextOpen) return;
     if (nextOpen) {
-      if (remainingMs !== null && !hovered && !dialogOpen && rafId !== null) {
+      if (remainingMs !== null && !hovered && !dialogOpen && !focused && rafId !== null) {
         remainingMs = Math.max(0, remainingMs - Math.max(0, performance.now() - lastTickMs));
         if (totalMs && totalMs > 0) progress = remainingMs / totalMs;
       }
@@ -301,7 +334,7 @@
     } else {
       optionsOpen = false;
       syncFocusableToHost(false);
-      if (!hovered && !dialogOpen && remainingMs !== null && totalMs !== null) {
+      if (!hovered && !dialogOpen && !focused && remainingMs !== null && totalMs !== null) {
         remainingMs = computeResumeMs(remainingMs, totalMs);
         progress = totalMs > 0 ? Math.min(1, remainingMs / totalMs) : 1;
         syncPauseToHost(false, current.id);
@@ -441,6 +474,8 @@
       onDismiss={() => dismiss(false)}
       onmouseenter={handleMouseEnter}
       onmouseleave={handleMouseLeave}
+      onfocusin={handleFocusIn}
+      onfocusout={handleFocusOut}
     />
   {/if}
 </div>

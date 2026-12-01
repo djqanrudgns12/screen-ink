@@ -59,7 +59,11 @@ pub const DRAW_SLOT: &str = "draw";
 
 /// 확대 중 누르면 확대를 끝내고 그 키를 원래대로 처리하는 칸(다른 모드를 여는 키, 03 §3).
 /// 핀·타이머·창 항상 위처럼 화면을 바꾸지 않는 키는 확대를 그대로 둔다. 판서(Alt+1)는 이어받기(`ToDraw`).
-const ENDS_ZOOM: [&str; 8] = ["region", "window", "record", "board", "last", "active", "delay", "restore"];
+const ENDS_ZOOM: [&str; 14] = [
+    "region", "window", "record", "board", "last", "active", "delay", "restore",
+    // 캡처 더 보기(모든 모니터·창 선택·고정 영역·자유형·스크롤·직전 캡처 반복) — 확대 화면이 찍히거나 휠 탭이 남지 않게
+    "desktop", "pickWindow", "fixed", "freehand", "scroll", "repeat",
+];
 
 /// [판서로](3e-handoff) 초기 확대 여백: 고른 범위가 화면의 88% 안에 꽉 차게(B §2.3).
 pub const FIT_MARGIN: f64 = 0.88;
@@ -1067,7 +1071,9 @@ mod tests {
         assert_eq!(on_hotkey(&zoom, "z-in"), None);
         assert_eq!(on_hotkey(&zoom, "z-out"), None);
         // 다른 모드 키는 확대를 끝내고 넘긴다, 핀·타이머는 확대를 그대로 둔다
-        for s in ["region", "window", "record", "board", "last", "active", "delay", "restore"] {
+        for s in [
+            "region", "window", "record", "board", "last", "active", "delay", "restore", "desktop", "pickWindow", "fixed", "freehand", "scroll", "repeat",
+        ] {
             assert_eq!(on_hotkey(&zoom, s), Some(ZoomCommand::EndThenPass), "{s}");
             assert_eq!(on_hotkey(&idle, s), None, "{s}");
         }

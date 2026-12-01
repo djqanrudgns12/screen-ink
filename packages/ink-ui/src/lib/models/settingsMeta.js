@@ -8,6 +8,8 @@ import { normalizeOs, translate } from '../i18n/core.js';
 export const SETTING_LABEL_KEYS = {
   'capture.result': 'meta.setting.capture.result',
   'capture.quickMode': 'meta.setting.capture.quickMode',
+  'capture.fixedWidth': 'meta.setting.capture.fixedWidth',
+  'capture.fixedHeight': 'meta.setting.capture.fixedHeight',
   'capture.quickResult': 'meta.setting.capture.quickResult',
   'capture.quickFolder': 'meta.setting.capture.quickFolder',
   'capture.toastDuration': 'meta.setting.capture.toastDuration',
@@ -225,6 +227,8 @@ const VALUE_KEY_MAPS = {
   'output.scaleMode': {
     native: 'page.capture.scaleMode.native',
     logical1x: 'page.capture.scaleMode.logical1x',
+    half: 'capture.saveOpts.scale.half',
+    max1920: 'capture.saveOpts.scale.max1920',
   },
   'record.quality': {
     high: 'page.capture.recordQuality.high',
@@ -282,6 +286,7 @@ export function formatSettingValue(path, value, lang = 'ko') {
   }
   if (path === 'record.fps') return `${value}fps`;
   if (path === 'draw.width') return `${value}px`;
+  if (path === 'capture.fixedWidth' || path === 'capture.fixedHeight') return `${value}px`;
   if (path === 'draw.startZoom' || path === 'zoom.startScale') return `×${value}`;
   if (path === 'capture.historyMax') return translate(lang, 'meta.value.countItems', { n: value });
   if (path === 'capture.delay') return `${value}s`;
@@ -449,6 +454,27 @@ export function formatFirstRunConflict(conflicts, platform = 'windows', lang = '
     suffix: translate(lang, 'meta.conflict.generic', { n: conflicts.count }),
     canHowto: false,
   };
+}
+
+/**
+ * 고정 영역 너비·높이 직접 입력 문자열을 검증한다(`1..=8192` 정수만 허용).
+ * 소수·음수·빈 값·지수 표기·범위 밖 값은 `{ ok: false, value: fallback }`으로 되돌린다.
+ * @param {string | number | null | undefined} raw
+ * @param {number} [fallback=640]
+ * @returns {{ ok: boolean, value: number }}
+ */
+export function parseFixedSizeInput(raw, fallback = 640) {
+  const safeFallback =
+    Number.isInteger(fallback) && fallback >= 1 && fallback <= 8192 ? fallback : 640;
+  const trimmed = String(raw ?? '').trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, value: safeFallback };
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n) || n < 1 || n > 8192) {
+    return { ok: false, value: safeFallback };
+  }
+  return { ok: true, value: n };
 }
 
 export { subjectParticle };

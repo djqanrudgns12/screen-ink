@@ -1,4 +1,6 @@
 <script>
+  import { tick } from 'svelte';
+  import ImageSizeSelect from './ImageSizeSelect.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
 
@@ -7,7 +9,7 @@
    * @type {{
    *   format?: 'png'|'jpg'|'webp',
    *   quality?: 'sharp'|'balanced'|'compact',
-   *   scaleMode?: 'native'|'logical1x',
+   *   scaleMode?: import('@screen-ink/client').ImageScaleMode,
    *   canScale1x?: boolean,
    *   x?: number,
    *   y?: number,
@@ -40,8 +42,11 @@
 
   let draftFormat = $state('png');
   let draftQuality = $state('balanced');
+  /** @type {import('@screen-ink/client').ImageScaleMode} */
   let draftScaleMode = $state('native');
   let syncedOnce = false;
+  /** @type {HTMLDivElement | null} */
+  let popoverEl = $state(null);
 
   $effect(() => {
     if (!syncedOnce) {
@@ -52,6 +57,42 @@
     }
   });
 
+  $effect(() => {
+    const el = popoverEl;
+    if (!el) return;
+    let alive = true;
+    void tick().then(() => {
+      if (!alive || !el) return;
+      const first = /** @type {HTMLElement | null} */ (
+        el.querySelector('button:not(:disabled), select:not(:disabled)')
+      );
+      first?.focus();
+    });
+    return () => {
+      alive = false;
+    };
+  });
+
+  /** @param {KeyboardEvent} e */
+  function handleKeyDown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (e.key === 'Tab' && popoverEl) {
+      const items = [...popoverEl.querySelectorAll('button:not(:disabled), select:not(:disabled)')];
+      if (!items.length) return;
+      e.preventDefault();
+      const idx = items.indexOf(/** @type {Element} */ (document.activeElement));
+      const next = e.shiftKey
+        ? (idx <= 0 ? items.length - 1 : idx - 1)
+        : (idx + 1) % items.length;
+      /** @type {HTMLElement} */ (items[next]).focus();
+    }
+  }
+
   /** @param {Event} e */
   function stop(e) {
     e.stopPropagation();
@@ -61,12 +102,13 @@
     onSaveWith({
       format: /** @type {'png'|'jpg'|'webp'} */ (draftFormat),
       quality: /** @type {'sharp'|'balanced'|'compact'} */ (draftQuality),
-      scaleMode: /** @type {'native'|'logical1x'} */ (draftScaleMode),
+      scaleMode: draftScaleMode,
     });
   }
 </script>
 
 <div
+  bind:this={popoverEl}
   class="ink-save-popover"
   role="dialog"
   tabindex="-1"
@@ -76,6 +118,18 @@
   bind:offsetHeight={boxHeight}
   onpointerenter={() => onHover(true)}
   onpointerleave={() => onHover(false)}
+  onfocusin={() => onHover(true)}
+  onfocusout={(e) => {
+    if (
+      e.currentTarget instanceof HTMLElement &&
+      e.relatedTarget instanceof Node &&
+      e.currentTarget.contains(e.relatedTarget)
+    ) {
+      return;
+    }
+    onHover(false);
+  }}
+  onkeydown={handleKeyDown}
   onpointerdown={stop}
   onpointermove={stop}
   onpointerup={stop}
@@ -141,18 +195,7 @@
     </div>
   </div>
 
-  {#if canScale1x}
-    <button
-      type="button"
-      class="ink-save-scale-toggle ink-focus"
-      class:active={draftScaleMode === 'logical1x'}
-      aria-pressed={draftScaleMode === 'logical1x'}
-      onclick={() => (draftScaleMode = draftScaleMode === 'logical1x' ? 'native' : 'logical1x')}
-    >
-      <span>{t('captureToast.options.scale1x')}</span>
-      <span class="ink-save-check" aria-hidden="true">{draftScaleMode === 'logical1x' ? '✓' : ''}</span>
-    </button>
-  {/if}
+  <ImageSizeSelect bind:value={draftScaleMode} {canScale1x} />
 
   <button type="button" class="ink-save-submit ink-focus" onclick={submit}>
     {t('captureToast.options.save')}
@@ -167,6 +210,8 @@
     --sp-border: var(--ink-cw-border);
     --sp-soft: var(--ink-cw-soft);
     --sp-shadow: var(--ink-cw-shadow);
+    --ink-size-select-opt-bg: var(--ink-surface);
+    --ink-size-select-opt-fg: var(--ink-text);
 
     position: absolute;
     left: 0;
@@ -298,31 +343,6 @@
 
   .ink-save-seg-btn:disabled {
     cursor: default;
-  }
-
-  .ink-save-scale-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 28px;
-    padding: 0 10px;
-    border: 1px solid var(--sp-border);
-    border-radius: 8px;
-    background: transparent;
-    color: var(--sp-fg);
-    font-size: 11.5px;
-    cursor: pointer;
-  }
-
-  .ink-save-scale-toggle.active {
-    border-color: var(--ink-accent);
-    background: color-mix(in srgb, var(--ink-accent) 14%, transparent);
-  }
-
-  .ink-save-check {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--ink-accent);
   }
 
   .ink-save-submit {

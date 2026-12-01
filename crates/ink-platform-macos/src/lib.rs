@@ -89,6 +89,10 @@ mod mac {
             capture::capture(layout, &space())
         }
 
+        fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String> {
+            capture::capture_region(monitor, rect, &space())
+        }
+
         fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
             cursor::sprite(&space())
         }
@@ -126,6 +130,18 @@ mod mac {
 
         fn set_cursor(&self, p: PhysPoint) {
             display::set_cursor(&space(), p)
+        }
+
+        fn prepare_scroll_target(&self) -> Result<(), String> {
+            crate::wheel::prepare_scroll_target()
+        }
+
+        fn scroll_down(&self) -> Result<bool, String> {
+            crate::wheel::scroll_down()
+        }
+
+        fn scroll_step_px(&self, monitor: &ink_domain::geometry::Monitor) -> Option<u32> {
+            crate::wheel::scroll_step_px(monitor)
         }
 
         fn alt_down(&self) -> bool {

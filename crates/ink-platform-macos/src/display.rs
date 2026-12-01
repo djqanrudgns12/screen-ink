@@ -7,8 +7,8 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
 use objc2_core_graphics::{
-    CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMirrorsDisplay, CGDisplayMode, CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID,
-    CGGetActiveDisplayList, CGMainDisplayID, CGWarpMouseCursorPosition,
+    CGAssociateMouseAndMouseCursorPosition, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMirrorsDisplay, CGDisplayMode, CGEvent, CGEventFlags, CGEventSource,
+    CGEventSourceStateID, CGGetActiveDisplayList, CGMainDisplayID, CGWarpMouseCursorPosition,
 };
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSNumber, NSString};
@@ -78,18 +78,29 @@ pub fn cursor(space: &Space) -> PhysPoint {
     space.to_phys(x, y)
 }
 
-/// WASD 1 px 이동. 포인트로 돌려 옮긴다(배율 2면 1 px = 0.5pt).
+/// WASD 1 px 이동·스크롤 커서 위치 지정. 포인트로 돌려 옮기고 0.25s 입력 억제를 바로 푼다.
 pub fn set_cursor(space: &Space, p: PhysPoint) {
     let (x, y) = space.to_points(p);
     let r = CGWarpMouseCursorPosition(CGPoint { x, y });
     if r.0 != 0 {
         log::debug!("CGWarpMouseCursorPosition failed: {}", r.0);
+    } else {
+        // CGWarpMouseCursorPosition 뒤 기본 0.25초 사용자 마우스 억제 때문에 틱 일시 정지 판정이 늦지 않도록 즉시 재연결한다.
+        let _ = CGAssociateMouseAndMouseCursorPosition(true);
     }
 }
 
 /// ⌥(Option)를 누르고 있는지.
 pub fn alt_down() -> bool {
     CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(CGEventFlags::MaskAlternate)
+}
+
+/// ⌘·⌃·⌥·⇧ 중 하나라도 누르고 있는지(스크롤 캡처가 휠을 보내면 확대·가로 스크롤이 되는 조합).
+pub fn any_modifier_down() -> bool {
+    let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+    [CGEventFlags::MaskCommand, CGEventFlags::MaskControl, CGEventFlags::MaskAlternate, CGEventFlags::MaskShift]
+        .into_iter()
+        .any(|m| flags.contains(m))
 }
 
 /// 대상 디스플레이의 현재 주사율(Hz). 조회 불가 또는 0 이하(가상/VRR 미보고)면 60.0을 반환한다.

@@ -1,4 +1,11 @@
 {
+  "capture.saveOpts.scaleLabel": "저장 해상도",
+  "capture.saveOpts.scale.native": "원본 크기",
+  "capture.saveOpts.scale.half": "50%",
+  "capture.saveOpts.scale.max1920": "긴 변 1920px",
+  "page.capture.fixedTitle": "고정 영역",
+  "page.capture.fixedWidth": "너비 (px)",
+  "page.capture.fixedHeight": "높이 (px)",
   "capture.action.cancel": "취소",
   "capture.action.copy": "복사",
   "capture.action.pin": "캡처 붙이기",
@@ -95,5 +102,6 @@
   "capture.tool.pen": "펜",
   "capture.tool.rect": "사각형",
   "capture.tool.text": "글자",
-  "capture.toolbar.label": "캡처 작업 모음"
+  "capture.toolbar.label": "캡처 작업 모음",
+  "page.capture.fixedSub": "저장되는 이미지의 실제 픽셀 크기예요. 고해상도 화면에서는 화면에 더 작게 보여요."
 }

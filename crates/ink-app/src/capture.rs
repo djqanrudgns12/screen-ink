@@ -105,6 +105,7 @@ const SLOW_INDEX_MS: f64 = 500.0;
 pub enum CaptureInput {
     MagnifierReady { session: u64, #[serde(rename = "monitorId")] monitor_id: u32, ready: bool },
     Move { x: i32, y: i32 },
+    FinishCustom { session: u64, points: Vec<PhysPoint> },
     /// 순서 보존 포인터 이동 묶음(coalesced 표본 전체).
     MoveBatch {
         #[serde(default)]
@@ -241,7 +242,8 @@ impl From<CaptureInput> for Input {
                 "cancel" => Input::Command(Command::Cancel),
                 _ => Input::Key(Key::default()),
             },
-            CaptureInput::MagnifierReady { .. }
+            CaptureInput::FinishCustom { .. }
+            | CaptureInput::MagnifierReady { .. }
             | CaptureInput::CancelGesture { .. }
             | CaptureInput::SceneApplied { .. }
             | CaptureInput::SyncMetrics { .. }
@@ -310,6 +312,10 @@ pub(crate) struct LastCapture {
     pub saved_name: Option<String>,
     pub saved_bytes: Option<u64>,
     pub saved_format: Option<ImageFormat>,
+    pub saved_width: Option<u32>,
+    pub saved_height: Option<u32>,
+    pub saved_quality: Option<ImageQuality>,
+    pub saved_scale_mode: Option<ScaleMode>,
     pub thumb_url: Option<String>,
     pub copied: bool,
     pub occluded_included: bool,
@@ -431,6 +437,8 @@ pub struct CaptureState {
     magnifier_monitors: BTreeSet<u32>,
     magnifier_rgb: bool,
     pub(crate) selector: Option<Selector>,
+    pub(crate) repeat: Option<crate::capture_extra::RepeatTarget>,
+    pub(crate) scroll: Option<crate::capture_extra::ScrollSession>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) children: HashMap<u64, Vec<PhysRect>>,
     pub(crate) self_surfaces: SurfaceSnapshot,
@@ -946,6 +954,16 @@ impl InkService {
         if !matches!(input, CaptureInput::Move { .. } | CaptureInput::MoveBatch { .. }) {
             self.cap.native_move_pending = false;
         }
+        if let CaptureInput::FinishCustom { session, points } = input {
+            self.finish_custom_selection(session, points);
+            return;
+        }
+        if matches!(self.mode, Mode::Capture { kind, .. } if kind.uses_custom_selection()) {
+            if matches!(&input, CaptureInput::Command { name } if name == "cancel") {
+                self.end_capture();
+            }
+            return;
+        }
         // F2는 창 하나만 고른다(요소 사슬 없음, 02 §2) — 단계 6 창 캡처
         if self.window_picking() {
             return self.window_input(input);
@@ -996,6 +1014,7 @@ impl InkService {
                     }
                 }
                 CaptureInput::Command { .. }
+                | CaptureInput::FinishCustom { .. }
                 | CaptureInput::SaveWith { .. }
                 | CaptureInput::MagnifierReady { .. }
                 | CaptureInput::SceneApplied { .. }
@@ -1462,20 +1481,28 @@ impl InkService {
             .saved_format
             .map(|f| f.as_str().to_string())
             .or_else(|| Some(self.settings.str("output.format").to_string()));
+        let quality = last
+            .saved_quality
+            .map(|q| q.as_str().to_string())
+            .or_else(|| Some(self.settings.str("output.quality").to_string()));
+        let scale_mode = last
+            .saved_scale_mode
+            .map(|s| s.as_str().to_string())
+            .or_else(|| Some(self.settings.str("output.scaleMode").to_string()));
         CaptureToastEvent {
             id: 0,
             kind,
             source: last.source,
-            width: last.w,
-            height: last.h,
+            width: last.saved_width.unwrap_or(last.w),
+            height: last.saved_height.unwrap_or(last.h),
             thumb_url: last.thumb_url.clone(),
             hex: last.hex.clone(),
             saved_path: last.saved_path.clone(),
             saved_name: last.saved_name.clone(),
             saved_bytes: last.saved_bytes,
             format,
-            quality: Some(self.settings.str("output.quality").to_string()),
-            scale_mode: Some(self.settings.str("output.scaleMode").to_string()),
+            quality,
+            scale_mode,
             can_scale_1x: last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01,
             target_folder: last.target_folder.clone(),
             fell_back_pictures,
@@ -1559,11 +1586,66 @@ impl InkService {
         source: CaptureToastSource,
         save_opts: Option<SaveImageOverride>,
     ) {
+        self.finish_rect(rect, save, quick_policy, source, save_opts, None);
+    }
+
+    pub(crate) fn finish_shape(
+        &mut self,
+        rect: PhysRect,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        polygon: Option<Vec<PhysPoint>>,
+    ) {
+        self.finish_rect(rect, save, quick_policy, source, None, polygon);
+    }
+
+    fn finish_rect(
+        &mut self,
+        rect: PhysRect,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        save_opts: Option<SaveImageOverride>,
+        polygon: Option<Vec<PhysPoint>>,
+    ) {
         if self.cap.case_dir.is_some() {
             self.write_case(rect);
         }
-        let Some((w, h, px, app)) = self.render_rect(rect) else { return };
-        self.remember_range(rect);
+        let Some((w, h, mut px, app)) = self.render_rect(rect) else { return };
+        if let Some(points) = polygon.as_ref() {
+            image::mask_polygon(&mut px, rect, points);
+            if px.chunks_exact(4).all(|p| p[3] == 0) {
+                // 선만 그은 자유형 — 결과 없이 고르기를 이어 간다(다시 그리면 된다)
+                self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.freehandTooSmall")));
+                return;
+            }
+        }
+        // 자유형의 바깥 사각형은 "직전 범위"(Shift+F1)로 남기지 않는다 — 모양 없이 사각형으로 다시 찍혀 놀라게 된다
+        if polygon.is_none() {
+            self.remember_range(rect);
+        }
+        if let Some(snap) = self.snapshot.as_ref() {
+            use crate::capture_extra::RepeatTarget;
+            self.cap.repeat = Some(match source {
+                CaptureToastSource::Desktop => RepeatTarget::Desktop,
+                CaptureToastSource::QuickScreen => RepeatTarget::QuickScreen,
+                _ => RepeatTarget::Region { rect, layout: snap.layout.fingerprint(), source, quick_policy, polygon },
+            });
+        }
+        self.deliver_rect(rect, (w, h, px, app), save, quick_policy, source, save_opts);
+    }
+
+    pub(crate) fn deliver_rect(
+        &mut self,
+        rect: PhysRect,
+        rendered: (u32, u32, Vec<u8>, Option<String>),
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        save_opts: Option<SaveImageOverride>,
+    ) {
+        let (w, h, px, app) = rendered;
         let hex = image::uniform_color(w, h, &px).map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
 
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
@@ -1576,7 +1658,9 @@ impl InkService {
         let use_shutter_flash = !is_overlay_capture || matches!(source, CaptureToastSource::QuickScreen | CaptureToastSource::ActiveWindow | CaptureToastSource::LastRange);
         let target_folder = self.resolve_capture_folder(quick_policy);
         let handoff = self.handoff_of(rect);
-        let monitor_id = handoff.as_ref().map(|h| h.monitor_id);
+        let monitor_id = handoff.as_ref().map(|h| h.monitor_id).or_else(|| {
+            feedback_layout.nearest(PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 }).map(|m| m.id)
+        });
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &feedback_layout);
         let has_alpha = image::has_any_transparency(&px);
         let bgra = Arc::new(px);
@@ -1595,6 +1679,10 @@ impl InkService {
             saved_name: None,
             saved_bytes: None,
             saved_format: None,
+            saved_width: None,
+            saved_height: None,
+            saved_quality: None,
+            saved_scale_mode: None,
             thumb_url: None,
             copied: false,
             occluded_included: false,
@@ -1651,8 +1739,8 @@ impl InkService {
         }
         if do_save {
             let Some(last) = self.cap.last.clone() else { return };
-            let target = self.next_save_target_in(&last.target_folder, last.app.clone());
             let opts = self.current_save_opts(&last, save_opts.as_ref());
+            let target = self.next_save_target_in_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
             if is_region_capture {
                 self.emit_capture_completed(
                     is_delay_capture,
@@ -1856,6 +1944,10 @@ impl InkService {
             saved_name: None,
             saved_bytes: None,
             saved_format: None,
+            saved_width: None,
+            saved_height: None,
+            saved_quality: None,
+            saved_scale_mode: None,
             thumb_url: None,
             copied: false,
             occluded_included: false,
@@ -1872,8 +1964,8 @@ impl InkService {
         if self.ports.probe.secure_desktop() {
             return crate::service::HotkeyOutcome::Ignored;
         }
-        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
-            log::debug!("pin ignored during capture/draw mode");
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) || self.cap.scroll.is_some() {
+            log::debug!("pin ignored during capture/draw/scroll mode");
             return crate::service::HotkeyOutcome::Ignored;
         }
         if self.cap.pins.len() >= pin_math::MAX_PINS {
@@ -2453,6 +2545,15 @@ impl InkService {
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &pin_layout);
         let has_alpha = image::has_any_transparency(&px);
         self.remember_range(rect);
+        if let Some(snap) = self.snapshot.as_ref() {
+            self.cap.repeat = Some(crate::capture_extra::RepeatTarget::Region {
+                rect,
+                layout: snap.layout.fingerprint(),
+                source: CaptureToastSource::Region,
+                quick_policy: false,
+                polygon: None,
+            });
+        }
         self.end_capture();
 
         if self.cap.pins.len() >= pin_math::MAX_PINS {
@@ -2596,6 +2697,10 @@ impl InkService {
                         p.saved_name = None;
                         p.saved_bytes = None;
                         p.saved_format = None;
+                        p.saved_width = None;
+                        p.saved_height = None;
+                        p.saved_quality = None;
+                        p.saved_scale_mode = None;
                         p.target_folder = self.resolve_capture_folder(false);
                         self.cap.handoff = None;
                         self.cap.last = Some(p.clone());
@@ -2790,6 +2895,7 @@ impl InkService {
         }
         match result {
             Ok(saved) => {
+                let (saved_w, saved_h) = ticket.opts.target_size(ticket.w, ticket.h);
                 if ticket.kind == SaveTicketKind::Pin {
                     let superseded_by_newer = self.cap.last.as_ref().is_some_and(|l| l.id > ticket.capture_id);
                     if superseded_by_newer {
@@ -2814,6 +2920,10 @@ impl InkService {
                         saved_name: Some(saved.name),
                         saved_bytes: Some(saved.bytes),
                         saved_format: Some(pin_fmt),
+                        saved_width: Some(saved_w),
+                        saved_height: Some(saved_h),
+                        saved_quality: Some(ticket.opts.quality),
+                        saved_scale_mode: Some(ticket.opts.scale_mode),
                         thumb_url: ticket.thumb_url,
                         copied: false,
                         occluded_included: false,
@@ -2858,6 +2968,10 @@ impl InkService {
                         cur.saved_name = Some(saved.name.clone());
                         cur.saved_bytes = Some(saved.bytes);
                         cur.saved_format = Some(detected_fmt);
+                        cur.saved_width = Some(saved_w);
+                        cur.saved_height = Some(saved_h);
+                        cur.saved_quality = Some(ticket.opts.quality);
+                        cur.saved_scale_mode = Some(ticket.opts.scale_mode);
                     }
                 } else {
                     // 이미 더 새로운 캡처로 교체된 경우 토스트/최신 상태를 덮어쓰지 않고 조용히 끝낸다(`SIM-6`).
@@ -3656,6 +3770,7 @@ impl InkService {
                 .iter()
                 .map(|m| OverlayMonitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary, frame_url: None })
                 .collect(),
+            fixed_size: None,
             restored_annotations,
         };
         self.cap.single_surface = single_surface;

@@ -134,3 +134,18 @@ test('사용 설명서 9종 및 문제 해결 검색 지원', () => {
   const fixGuide = searchSettings('문제 해결', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.ok(fixGuide.some((r) => r.id === 'help:troubleshoot' && r.tab === 'help'));
 });
+
+test('저장 해상도(1920·50%·Original size)와 고정 영역 검색을 지원한다', () => {
+  const r1920 = searchSettings('1920', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(r1920[0]?.id, 'output.scaleMode');
+  assert.equal(r1920[0]?.tab, 'storage');
+
+  const r50 = searchSettings('50%', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(r50[0]?.id, 'output.scaleMode');
+
+  const rOrig = searchSettings('Original size', { lang: 'en', translate: (k) => TR_EN[k] });
+  assert.equal(rOrig[0]?.id, 'output.scaleMode');
+
+  const rFixed = searchSettings('고정', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.ok(rFixed.some((r) => r.id === 'capture.fixedWidth' && r.tab === 'capture'));
+});

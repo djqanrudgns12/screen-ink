@@ -7,7 +7,7 @@
   import Keycap from '../components/Keycap.svelte';
   import { syncLang, t } from '../i18n/index.svelte.js';
   import { primaryShortcut } from '../models/shortcutDisplay.js';
-  import { TRAY_TILES, formatElapsed, resolveTrayStatus, resolveTrayTiles } from '../models/trayMenu.js';
+  import { EXTRA_CAPTURE_ACTIONS, formatElapsed, resolveTrayStatus, resolveTrayTiles } from '../models/trayMenu.js';
 
   /**
    * S01 메뉴 막대 / 작업 표시줄 팝오버 화면(F03 · R2-UI-TRAY · 후보 #2 Paperlogy).
@@ -20,6 +20,24 @@
   let { client, onClose = undefined, class: className = '' } = $props();
 
   let state = $state.raw(null);
+  let captureExpanded = $state(false);
+  const extraGroupId = $props.id();
+
+  $effect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const resetExpanded = () => {
+      captureExpanded = false;
+    };
+    const onVisibility = () => {
+      if (document.hidden) captureExpanded = false;
+    };
+    window.addEventListener('blur', resetExpanded);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', resetExpanded);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  });
 
   $effect(() => {
     let acceptInitial = true;
@@ -80,7 +98,16 @@
   }
 </script>
 
-<TrayPopover label={t('tray.menu.aria')} {platform} {onClose} onOpenSettings={() => runAction('settings.open')} class={className}>
+<TrayPopover
+  label={t('tray.menu.aria')}
+  {platform}
+  onClose={() => {
+    captureExpanded = false;
+    onClose?.();
+  }}
+  onOpenSettings={() => runAction('settings.open')}
+  class={className}
+>
   {#snippet header()}
     <AppIcon size={20} />
     <span class="ink-tray-brand">{t('tray.brand')}</span>
@@ -155,6 +182,37 @@
       </button>
     {/each}
   </div>
+
+  <MenuRow
+    icon="region"
+    label={t('tray.capture.more')}
+    expanded={captureExpanded}
+    controls={captureExpanded ? extraGroupId : undefined}
+    onclick={() => (captureExpanded = !captureExpanded)}
+  >
+    {#snippet trailing()}
+      <span class="ink-extra-chevron" data-open={captureExpanded ? 'true' : undefined} aria-hidden="true">
+        <Icon name="chevron-down" size={14} accent={false} />
+      </span>
+    {/snippet}
+  </MenuRow>
+  {#if captureExpanded}
+    <div id={extraGroupId} class="ink-extra-capture" role="group" aria-label={t('tray.capture.more')}>
+      {#each EXTRA_CAPTURE_ACTIONS as { id, icon } (id)}
+        <MenuRow
+          {icon}
+          label={t(`tray.capture.${id}`)}
+          combo={comboOf(id)}
+          {platform}
+          keyDim={!hotkeysEnabled}
+          onclick={() => {
+            captureExpanded = false;
+            runAction(`capture.${id}`);
+          }}
+        />
+      {/each}
+    </div>
+  {/if}
 
   <div class="ink-tray-sep-inline" role="separator"></div>
 
@@ -302,6 +360,29 @@
 </TrayPopover>
 
 <style>
+  .ink-extra-chevron {
+    display: inline-flex;
+    color: var(--ink-muted);
+    transform: rotate(-90deg);
+    transition: transform 120ms ease;
+  }
+
+  .ink-extra-chevron[data-open='true'] {
+    transform: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ink-extra-chevron {
+      transition: none;
+    }
+  }
+
+  .ink-extra-capture {
+    margin-inline-start: 14px;
+    padding-inline-start: 4px;
+    border-inline-start: 1px solid var(--ink-line);
+  }
+
   .ink-tray-brand {
     flex: 1;
     min-width: 0;

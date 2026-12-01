@@ -71,6 +71,8 @@ fn fields() -> &'static [Field] {
         vec![
             f("capture.result", Choice(&["copy", "save", "both"]), json!("copy")),
             f("capture.quickMode", Choice(&["screen", "active", "pick"]), json!("screen")),
+            f("capture.fixedWidth", IntRange(1, 8192), json!(640)),
+            f("capture.fixedHeight", IntRange(1, 8192), json!(480)),
             f("capture.quickResult", Choice(&["copy", "save", "both"]), json!("copy")),
             f("capture.quickFolder", Folder, json!("")),
             f("capture.toastDuration", Choice(&["off", "3s", "5s", "10s", "15s", "stay"]), json!("5s")),
@@ -91,7 +93,7 @@ fn fields() -> &'static [Field] {
             f("output.template", Template, json!("Shookshok_{yyyy}-{MM}-{dd}_{n}")),
             f("output.format", Choice(&["png", "jpg", "webp"]), json!("png")),
             f("output.quality", Choice(&["sharp", "balanced", "compact"]), json!("balanced")),
-            f("output.scaleMode", Choice(&["native", "logical1x"]), json!("native")),
+            f("output.scaleMode", Choice(&["native", "logical1x", "half", "max1920"]), json!("native")),
             f("output.dateSubfolder", Bool, json!(false)),
             f("record.fps", IntSet(&[30, 60]), json!(30)),
             f("record.quality", Choice(&["high", "standard", "compact"]), json!("standard")),
@@ -726,8 +728,8 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 67);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 66);
+        assert_eq!(s.shortcuts.len(), 73);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 72);
     }
 
     #[test]
@@ -1218,5 +1220,49 @@ mod tests {
         assert!(validate("onboarding.resumeOnceStep", &json!(-1)).is_ok());
         assert!(validate("onboarding.resumeOnceStep", &json!(5)).is_ok());
         assert!(validate("onboarding.resumeOnceStep", &json!(-2)).is_err());
+    }
+
+    #[test]
+    fn 고정영역과_저장배율_새_설정은_내보내기_가져오기_구버전_호환을_유지한다() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.get("capture.fixedWidth"), Some(&json!(640)));
+        assert_eq!(s.get("capture.fixedHeight"), Some(&json!(480)));
+        assert_eq!(s.str("output.scaleMode"), "native");
+
+        assert!(s.set("capture.fixedWidth", &json!(1)).is_ok());
+        assert!(s.set("capture.fixedWidth", &json!(8192)).is_ok());
+        assert!(s.set("capture.fixedWidth", &json!(0)).is_err());
+        assert!(s.set("capture.fixedHeight", &json!(8193)).is_err());
+        for mode in ["native", "logical1x", "half", "max1920"] {
+            assert!(s.set("output.scaleMode", &json!(mode)).is_ok(), "{mode}");
+        }
+        assert!(s.set("output.scaleMode", &json!("quarter")).is_err());
+
+        // 내보내기 → 마이그레이션 → 가져오기 왕복 보존
+        s.set("capture.fixedWidth", &json!(1280)).unwrap();
+        s.set("capture.fixedHeight", &json!(720)).unwrap();
+        s.set("output.scaleMode", &json!("max1920")).unwrap();
+        let exported = export_file(&s);
+        let data = migrate(&exported).unwrap();
+        let (reimported, warnings) = Settings::from_data(&data, Platform::Win);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reimported.get("capture.fixedWidth"), Some(&json!(1280)));
+        assert_eq!(reimported.get("capture.fixedHeight"), Some(&json!(720)));
+        assert_eq!(reimported.str("output.scaleMode"), "max1920");
+
+        // 구버전 설정(새 키 없음) → 기본값 유지
+        let legacy = json!({ "schemaVersion": 3, "settings": { "values": { "output.format": "png" }, "shortcuts": {} } });
+        let (from_legacy, warnings) = Settings::from_data(&migrate(&legacy).unwrap(), Platform::Mac);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(from_legacy.get("capture.fixedWidth"), Some(&json!(640)));
+        assert_eq!(from_legacy.get("capture.fixedHeight"), Some(&json!(480)));
+        assert_eq!(from_legacy.str("output.scaleMode"), "native");
+
+        // 잘못된 값 포함 시 경고와 함께 기본값 폴백
+        let broken = json!({ "values": { "capture.fixedWidth": 0, "output.scaleMode": "invalid" } });
+        let (repaired, warnings) = Settings::from_data(&broken, Platform::Win);
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(repaired.get("capture.fixedWidth"), Some(&json!(640)));
+        assert_eq!(repaired.str("output.scaleMode"), "native");
     }
 }

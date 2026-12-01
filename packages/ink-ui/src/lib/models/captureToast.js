@@ -138,7 +138,7 @@ export function buildCaptureToastView(event, { lang = 'ko', os = 'windows' } = {
 
   const format = event.format === 'jpg' || event.format === 'webp' ? event.format : 'png';
   const quality = event.quality === 'sharp' || event.quality === 'compact' ? event.quality : 'balanced';
-  const scaleMode = event.scaleMode === 'logical1x' ? 'logical1x' : 'native';
+  const scaleMode = ['logical1x', 'half', 'max1920'].includes(String(event.scaleMode)) ? event.scaleMode : 'native';
   const defaultOpts = { format, quality, scaleMode };
   const canScale1x = Boolean(event.canScale1x);
   const showFormatSplit = !morphed && kind === 'copy';

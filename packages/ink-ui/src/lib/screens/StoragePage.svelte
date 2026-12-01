@@ -401,9 +401,12 @@
       <Segmented
         label={t('page.capture.scaleModeAria')}
         value={scaleMode}
+        wrap={true}
         options={[
           { value: 'native', label: t('page.capture.scaleMode.native') },
           { value: 'logical1x', label: t('page.capture.scaleMode.logical1x') },
+          { value: 'half', label: t('capture.saveOpts.scale.half') },
+          { value: 'max1920', label: t('capture.saveOpts.scale.max1920') },
         ]}
         onChange={(v) => setSetting('output.scaleMode', String(v))}
       />

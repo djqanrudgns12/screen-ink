@@ -1,4 +1,11 @@
 {
+  "capture.saveOpts.scaleLabel": "Export resolution",
+  "capture.saveOpts.scale.native": "Original size",
+  "capture.saveOpts.scale.half": "50%",
+  "capture.saveOpts.scale.max1920": "1920 px max",
+  "page.capture.fixedTitle": "Fixed region",
+  "page.capture.fixedWidth": "Width (px)",
+  "page.capture.fixedHeight": "Height (px)",
   "capture.action.cancel": "Cancel",
   "capture.action.copy": "Copy",
   "capture.action.pin": "Paste",
@@ -95,5 +102,6 @@
   "capture.tool.pen": "Pen",
   "capture.tool.rect": "Rectangle",
   "capture.tool.text": "Text",
-  "capture.toolbar.label": "Capture toolbar"
+  "capture.toolbar.label": "Capture toolbar",
+  "page.capture.fixedSub": "The actual pixel size of the saved image. It looks smaller on high-density displays."
 }

@@ -88,9 +88,24 @@ pub struct Frame {
 /// 서비스는 "화면을 가져오지 못했어요" 대신 권한 안내를 띄운다.
 pub const NO_SCREEN_PERMISSION: &str = "permission:screen-recording";
 
+/// `MonitorProbe::prepare_scroll_target` 오류가 이 말로 시작하면 입력 보내기 권한(맥 손쉬운 사용)이 없다는 뜻.
+pub const NO_ACCESSIBILITY_PERMISSION: &str = "permission:accessibility";
+
 /// 정지 캡처(03 §3 `ScreenSource`).
 pub trait ScreenSource: Send {
     fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String>;
+    /// 지정한 모니터 안의 물리 사각형 하나만 찍어 불투명 BGRA로 돌려준다(스크롤 캡처용).
+    /// 기본 구현은 해당 모니터 전체를 찍은 뒤 잘라 내며, 플랫폼 어댑터가 영역 단위 캡처로 최적화할 수 있다.
+    fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String> {
+        let frames = self.capture(&MonitorLayout::new(vec![monitor.clone()]))?;
+        self.clear_cached_frames();
+        let frame = frames.into_iter().find(|f| f.monitor_id == monitor.id).ok_or_else(|| "monitor frame missing".to_string())?;
+        let (_, _, pixels) = ink_domain::image::crop(
+            &[ink_domain::image::FrameRef { bounds: monitor.bounds, w: frame.width, h: frame.height, bgra: &frame.bgra }],
+            rect,
+        );
+        Ok(pixels)
+    }
     /// 같은 순간의 커서 모양(` 키·"커서도 찍기"로 결과에 합성).
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
         None
@@ -129,6 +144,21 @@ pub trait MonitorProbe: Send {
     fn cursor(&self) -> PhysPoint;
     /// WASD 1 px 이동(S07).
     fn set_cursor(&self, _p: PhysPoint) {}
+    /// 스크롤 캡처 시작 직전: 포인터 아래 최상위 창이 스크롤 대상이 될 수 있는지 보고, 필요하면 앞으로 가져온다.
+    /// 우리 앱 창·작업 표시줄·바탕 화면이면 오류. 권한이 없으면 `NO_ACCESSIBILITY_PERMISSION`으로 시작하는 오류.
+    fn prepare_scroll_target(&self) -> Result<(), String> {
+        Err("scrolling capture not supported".into())
+    }
+    /// 현재 포인터 아래 콘텐츠를 한 단계 아래로 스크롤한다.
+    /// `Ok(false)` = 이번 단계는 잠시 건너뜀(보조 키를 누르고 있음 등) — 다음 단계에서 다시 시도한다.
+    fn scroll_down(&self) -> Result<bool, String> {
+        Err("scrolling capture not supported".into())
+    }
+    /// 휠 한 칸(`scroll_down`)의 예상 세로 이동량(물리 px).
+    /// 고정 픽셀 델타를 보내는 플랫폼(macOS: 72 pt × 배율)만 힌트를 제공하고, 그 밖은 `None`(전수 탐색).
+    fn scroll_step_px(&self, _monitor: &ink_domain::geometry::Monitor) -> Option<u32> {
+        None
+    }
     /// Alt를 누르고 있는지(드래그 자석 끔).
     fn alt_down(&self) -> bool {
         false

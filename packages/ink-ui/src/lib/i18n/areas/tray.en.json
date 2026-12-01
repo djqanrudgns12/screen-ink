@@ -1,4 +1,12 @@
 {
+  "tray.capture.more": "More capture options",
+  "tray.capture.delay": "Delayed capture",
+  "tray.capture.desktop": "All monitors",
+  "tray.capture.pickWindow": "Select window",
+  "tray.capture.fixed": "Fixed region",
+  "tray.capture.freehand": "Freehand capture",
+  "tray.capture.scroll": "Scrolling capture",
+  "tray.capture.repeat": "Repeat last capture",
   "tray.brand": "ShookShok",
   "tray.menu.aria": "ShookShok menu",
   "tray.menu.aria~mac": "ShookShok menu bar menu",

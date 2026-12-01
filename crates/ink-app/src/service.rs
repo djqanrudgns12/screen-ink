@@ -23,7 +23,7 @@ const TIMING_KEEP: usize = 500;
 
 /// 단축키를 잠시 꺼도 남겨 두는 칸(`` Alt+` ``).
 pub const PAUSE_SLOT: &str = "pause";
-/// 지연 촬영 카운트다운 동안에만 임시 임대하는 취소 키(Esc) 전용 칸.
+/// 지연 촬영 카운트다운·스크롤 캡처 동안에만 임시 임대하는 취소 키(Esc) 전용 칸.
 pub const DELAY_CANCEL_SLOT: &str = "__delay_cancel__";
 const PROBE_SLOT: &str = "__probe";
 
@@ -285,6 +285,25 @@ impl InkService {
                     ],
                 )
             }
+            CaptureKind::Fixed => (
+                self.t("island.capture.fixedTitle"),
+                "region",
+                vec![
+                    (self.t("island.hint.key.click"), self.t("island.hint.shoot")),
+                    ("Enter".into(), self.t("island.hint.shoot")),
+                    ("Esc".into(), self.t("island.hint.cancel")),
+                ],
+            ),
+            CaptureKind::Freehand => (
+                self.t("island.capture.freehandTitle"),
+                "region",
+                vec![(self.t("island.hint.key.drag"), self.t("island.hint.draw")), ("Esc".into(), self.t("island.hint.cancel"))],
+            ),
+            CaptureKind::Scroll => (
+                self.t("island.capture.scrollTitle"),
+                "region",
+                vec![(self.t("island.hint.key.drag"), self.t("island.hint.area")), ("Esc".into(), self.t("island.hint.cancel"))],
+            ),
             CaptureKind::Record => (
                 self.t("island.capture.recordTitle"),
                 "region",
@@ -1030,6 +1049,7 @@ impl InkService {
                     return self.fail_result(None, f);
                 }
                 self.history.push(Undo::Shortcut { id: id.to_string(), prev });
+                self.refresh_cancel_esc_and_island();
                 let ev = if combo.is_empty() {
                     IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared")).detail(self.t("shortcut.emptyHint")).undo_button_for(lang)
                 } else {
@@ -1137,6 +1157,7 @@ impl InkService {
                 return self.emit_and_return_state();
             }
             self.history.push(Undo::Batch(done));
+            self.refresh_cancel_esc_and_island();
             let text = if failed == 0 {
                 self.t("island.settings.shortcutsRestored")
             } else {
@@ -1151,6 +1172,52 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Problem, self.tp("island.settings.shortcutsRestoredPartial", failed as u64)));
         }
         self.emit_and_return_state()
+    }
+
+    /// 현재 떠 있는 모드 섬(스크롤·지연·캡처·판서·확대·녹화)을 지금 언어·단축키 설정으로 다시 보낸다.
+    fn refresh_active_island(&mut self) {
+        if self.cap.scroll.is_some() {
+            self.island(self.scroll_island());
+            return;
+        }
+        if let Some(d) = self.rec.delay {
+            self.island(self.delay_island(d.shown));
+            return;
+        }
+        match self.mode {
+            Mode::Capture { kind, .. } => {
+                self.island(self.capture_island(kind));
+                if kind == CaptureKind::Window {
+                    self.hover_window(self.ports.monitors.cursor(), true);
+                } else {
+                    self.emit_capture();
+                }
+            }
+            Mode::Draw { .. } => self.emit_draw_island(),
+            Mode::LiveZoom { .. } => {
+                if let Some(v) = self.zoom.view {
+                    self.island(self.zoom_island(v.target));
+                }
+            }
+            Mode::Recording { .. } => {
+                let elapsed = self.clock_ms().saturating_sub(self.rec.started_ms);
+                self.island(self.record_island(elapsed));
+            }
+            Mode::Idle => {}
+        }
+    }
+
+    /// 단축키가 바뀐 뒤 진행 중인 스크롤·지연 캡처의 임시 Esc 겹침 여부와 모드 섬 키캡을 갱신한다.
+    fn refresh_cancel_esc_and_island(&mut self) {
+        if self.cap.scroll.is_some() || self.rec.delay.is_some() {
+            self.release_delay_esc();
+            self.hold_cancel_esc();
+        }
+        if self.cap.scroll.is_some() {
+            self.island(self.scroll_island());
+        } else if let Some(d) = self.rec.delay {
+            self.island(self.delay_island(d.shown));
+        }
     }
 
     /// 지금 화면 언어(설정 `general.lang`, R2-I18N).
@@ -1257,7 +1324,11 @@ impl InkService {
     pub fn on_hotkey_at(&mut self, slot: &str, pressed: Instant) -> HotkeyOutcome {
         // 지연 취소(Esc) 전용 임시 칸은 게이트(단축키 정지·녹화·미등록)보다 먼저 처리해 전역 Esc 잠김을 막는다(CAP-01/NEW-04).
         if slot == DELAY_CANCEL_SLOT {
-            self.cancel_delay_with_notice();
+            if self.cap.scroll.is_some() {
+                self.cancel_scroll_capture();
+            } else {
+                self.cancel_delay_with_notice();
+            }
             return HotkeyOutcome::Captured;
         }
         // 녹화 중에는 운영체제가 키를 못 풀었더라도 아무것도 실행하지 않는다(R2-KEY-REC-4 이중 안전)
@@ -1366,7 +1437,7 @@ impl InkService {
         true
     }
 
-    fn excluded_apps(&self) -> Vec<ExcludedApp> {
+    pub(crate) fn excluded_apps(&self) -> Vec<ExcludedApp> {
         self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
     }
 
@@ -1408,6 +1479,10 @@ impl InkService {
                 self.secure_notified = true;
                 self.island(IslandEvent::new(IslandKind::Off, self.t("island.security")).variant("security"));
             }
+            return;
+        }
+        // 맥 스크롤 캡처는 휠 사건을 보내야 한다 — 영역을 고르게 한 뒤에 막지 않고 들어가기 전에 알린다
+        if kind == CaptureKind::Scroll && self.scroll_needs_permission() {
             return;
         }
         // 새 캡처가 지난 프리뷰 카드·[판서로]·버린 주석 되살리기를 덮는다 — 쥐어 둔 프레임을 놓는다
@@ -1464,7 +1539,8 @@ impl InkService {
         let session = self.session_seq;
         self.overlay_epoch += 1;
         let overlay_epoch = self.overlay_epoch;
-        let single_surface = crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
+        // 고정·자유형·스크롤은 WebView가 모양대로 스크림을 그린다 — 네이티브 창은 원본 정지 프레임만(레거시 강제보다 앞선다)
+        let single_surface = kind.uses_custom_selection() || crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
         let magnet_enabled = self.settings.bool("capture.magnet");
         let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &self.excluded_apps(), &surfaces, allow_transient);
         self.cap.self_surfaces = surfaces.clone();
@@ -1497,6 +1573,7 @@ impl InkService {
                 .iter()
                 .map(|m| OverlayMonitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary, frame_url: None })
                 .collect(),
+            fixed_size: (kind == CaptureKind::Fixed).then(|| self.fixed_capture_size()),
             restored_annotations: None,
         };
         self.cap.single_surface = single_surface;
@@ -1508,7 +1585,9 @@ impl InkService {
         // 근거 준비는 화면을 띄우기 전에 배경에서 시작한다 — 커서 아래 창 UIA 색인(미리 깨우기, D9)과
         // V 전처리가 정지 화면 그리기와 겹친다(08 §4.7 "캡처와 겹쳐서 0 ms 추가"). 메인 스레드는 기다리지 않는다.
         self.cap.probe = crate::capture::EntryProbe { pressed: Some(pressed), window: snapshot.window_at(cursor, true).map(|w| w.handle), ..Default::default() };
-        self.warm_evidence(&snapshot, &kept, cursor);
+        if !kind.uses_custom_selection() {
+            self.warm_evidence(&snapshot, &kept, cursor);
+        }
 
         let t = Instant::now();
         let painted_at = match self.ports.overlay.show(&overlay, frames) {
@@ -1566,7 +1645,11 @@ impl InkService {
         self.island(ev);
         self.emit_state();
         // 고르기 시작: 상태 기계(근거는 위에서 이미 준비 중)
-        self.start_selection(kept, cursor);
+        if kind.uses_custom_selection() {
+            self.cap.frames = kept;
+        } else {
+            self.start_selection(kept, cursor);
+        }
         // 단계 6: F2 = 커서 아래 창 강조 + 창 캡처 준비, F3 = 녹화기 미리 준비
         self.after_entry(kind, cursor);
     }
@@ -1663,6 +1746,7 @@ impl InkService {
     }
 
     fn end_capture_internal(&mut self, flush_pins: bool) {
+        self.cancel_scroll_capture();
         let Mode::Capture { session, .. } = self.mode else { return };
         self.ports.overlay.hide(session);
         // 녹화 중이면 녹화 상태로 돌아간다(녹화는 캡처와 겹칠 수 있음)
@@ -1710,6 +1794,8 @@ impl InkService {
             }
             SystemEvent::DisplayChange => {
                 self.overlay_epoch += 1;
+                // 스크롤 캡처는 이어 붙인 부분까지 결과로 낸다(배치가 바뀌어도 이미 찍은 픽셀은 맞다)
+                self.interrupt_scroll_capture();
                 if matches!(self.mode, Mode::Capture { .. }) {
                     self.end_capture();
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
@@ -1775,27 +1861,7 @@ impl InkService {
         }
         if path == "general.lang" {
             self.emit_zoom();
-            match self.mode {
-                Mode::Capture { kind, .. } => {
-                    self.island(self.capture_island(kind));
-                    if kind == CaptureKind::Window {
-                        self.hover_window(self.ports.monitors.cursor(), true);
-                    } else {
-                        self.emit_capture();
-                    }
-                }
-                Mode::Draw { .. } => self.emit_draw_island(),
-                Mode::LiveZoom { .. } => {
-                    if let Some(v) = self.zoom.view {
-                        self.island(self.zoom_island(v.target));
-                    }
-                }
-                Mode::Recording { .. } => {
-                    let elapsed = self.clock_ms().saturating_sub(self.rec.started_ms);
-                    self.island(self.record_island(elapsed));
-                }
-                Mode::Idle => {}
-            }
+            self.refresh_active_island();
         }
         self.track(
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
@@ -1851,9 +1917,15 @@ impl InkService {
                 } else if path == "keyboard.fkeyVerified" {
                     let kenv = self.keyboard_env.clone();
                     self.sync_keyboard_from_env(kenv);
+                } else if path == "general.lang" {
+                    self.emit_zoom();
+                    self.refresh_active_island();
                 }
             }
-            Undo::Shortcut { id, prev } => self.restore_shortcut(&id, &prev),
+            Undo::Shortcut { id, prev } => {
+                self.restore_shortcut(&id, &prev);
+                self.refresh_cancel_esc_and_island();
+            }
             Undo::Batch(list) => {
                 for e in list.into_iter().rev() {
                     self.revert(e);
@@ -1906,7 +1978,8 @@ impl InkService {
     }
 
     pub fn has_active_session_or_recording(&self) -> bool {
-        self.mode != Mode::Idle || self.recording_active()
+        // 스크롤 캡처는 모드가 Idle인 채 커서·휠을 쥐고 있다 — 업데이트 재시작이 끼어들면 안 된다
+        self.mode != Mode::Idle || self.recording_active() || self.cap.scroll.is_some()
     }
 
     /// 업데이트 적용 직전 실행 실패 시 해제했던 전역 단축키와 훅 상태를 복원한다(`B-18`).
@@ -2021,6 +2094,7 @@ impl InkService {
 
 impl Drop for InkService {
     fn drop(&mut self) {
+        self.cancel_scroll_capture();
         self.release_delay_esc();
     }
 }

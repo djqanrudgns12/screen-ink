@@ -33,6 +33,9 @@ import {
   computeSampleRect,
   buildMagnifierPatch,
   computeMagnifierPosition,
+  computeFixedCaptureRect,
+  computeCustomBadgePosition,
+  resolveCustomSelectionKey,
   formatHex,
   formatRgb,
   formatColor,
@@ -462,4 +465,80 @@ test('결함 A: 범위 고르기 중에는 중복 하단 안내 알약을 띄우
   assert.equal(overlayGripCursor('picking', null, false, 'nwse-resize', true), 'nwse-resize');
   assert.equal(overlayGripCursor('picking', null, false, 'nwse-resize', false), undefined);
   assert.equal(overlayGripCursor('confirmed', 'pen', false, 'nwse-resize', true), undefined);
+});
+
+test('고정 영역 미리보기 사각형이 모니터 경계와 음수 좌표에서 Rust 계산과 일치한다', () => {
+  const mon1 = { x: 0, y: 0, w: 1920, h: 1080 };
+  assert.deepEqual(computeFixedCaptureRect({ x: 960, y: 540 }, [640, 480], mon1), {
+    x: 640,
+    y: 300,
+    w: 640,
+    h: 480,
+  });
+  // 왼쪽 위 모서리 경계 클램프
+  assert.deepEqual(computeFixedCaptureRect({ x: 10, y: 10 }, [640, 480], mon1), {
+    x: 0,
+    y: 0,
+    w: 640,
+    h: 480,
+  });
+  // 오른쪽 아래 모서리 경계 클램프
+  assert.deepEqual(computeFixedCaptureRect({ x: 1919, y: 1079 }, [640, 480], mon1), {
+    x: 1280,
+    y: 600,
+    w: 640,
+    h: 480,
+  });
+  // 보조 모니터 음수 좌표 + 고정 크기가 모니터보다 클 때
+  const monNeg = { x: -1280, y: -200, w: 1280, h: 720 };
+  assert.deepEqual(computeFixedCaptureRect({ x: -600, y: 100 }, [2000, 1000], monNeg), {
+    x: -1280,
+    y: -200,
+    w: 1280,
+    h: 720,
+  });
+});
+
+test('사용자 지정 선택 키 판정은 c-cancel·c-copy 재지정과 IME 물리 코드를 처리한다', () => {
+  // 기본 Esc·Enter 및 IME Process 상태
+  assert.equal(resolveCustomSelectionKey({ key: 'Escape', code: 'Escape' }, { sessionKind: 'fixed' }), 'cancel');
+  assert.equal(resolveCustomSelectionKey({ key: 'Process', code: 'Escape' }, { sessionKind: 'freehand' }), 'cancel');
+  assert.equal(resolveCustomSelectionKey({ key: 'Enter', code: 'Enter' }, { sessionKind: 'fixed' }), 'submit');
+  assert.equal(resolveCustomSelectionKey({ key: 'Process', code: 'NumpadEnter' }, { sessionKind: 'fixed' }), 'submit');
+  assert.equal(resolveCustomSelectionKey({ key: 'Enter', code: 'Enter' }, { sessionKind: 'freehand' }), null);
+
+  // 수식키가 붙은 Enter는 기본 설정에서 오인식하지 않는다
+  assert.equal(
+    resolveCustomSelectionKey({ key: 'Enter', code: 'Enter', ctrlKey: true }, { sessionKind: 'fixed' }),
+    null,
+  );
+
+  // 사용자 재지정 조합(c-cancel, c-copy) 반영
+  const combos = { 'c-cancel': 'q', 'c-copy': 'ctrl+enter' };
+  assert.equal(
+    resolveCustomSelectionKey({ key: 'q', code: 'KeyQ' }, { sessionKind: 'scroll', combos, platform: 'windows' }),
+    'cancel',
+  );
+  assert.equal(
+    resolveCustomSelectionKey(
+      { key: 'Enter', code: 'Enter', ctrlKey: true },
+      { sessionKind: 'fixed', combos, platform: 'windows' },
+    ),
+    'submit',
+  );
+});
+
+test('사용자 지정 선택 크기 배지가 뷰포트 네 모서리에서 잘리지 않는다', () => {
+  const vp = { w: 1280, h: 800 };
+  const normal = computeCustomBadgePosition({ x: 200, y: 200, w: 300, h: 200 }, vp, '640 × 480');
+  assert.deepEqual(normal, { x: 200, y: 406 });
+
+  // 아래쪽 여유 없으면 위로 이동
+  const nearBottom = computeCustomBadgePosition({ x: 200, y: 500, w: 300, h: 280 }, vp, '640 × 480');
+  assert.deepEqual(nearBottom, { x: 200, y: 470 });
+
+  // 오른쪽 끝·전체 높이에서도 뷰포트 안쪽에 고정
+  const full = computeCustomBadgePosition({ x: 1240, y: 0, w: 100, h: 800 }, vp, '1920 × 1080');
+  assert.ok(full.x <= vp.w - 8 && full.x >= 8);
+  assert.ok(full.y <= vp.h - 24 - 8 && full.y >= 8);
 });

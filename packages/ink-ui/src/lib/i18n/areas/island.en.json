@@ -1,4 +1,13 @@
 {
+  "island.capture.fixedTitle": "Click to capture a fixed area",
+  "island.capture.freehandTitle": "Draw around the area to capture",
+  "island.capture.scrollTitle": "Drag over the scrolling content",
+  "island.capture.scrolling": "Capturing scrolling content",
+  "island.capture.scrollFinish": "Finish",
+  "island.capture.scrollCancel": "Cancel",
+  "island.capture.scrollBounds": "Select a larger scrolling area",
+  "island.capture.scrollNoMovement": "Nothing scrolled. Select content that scrolls vertically.",
+  "island.capture.scrollPartial": "Captured the portion that could be joined",
   "board.group.blackboard": "Blackboard",
   "board.group.blueprint": "Blueprint",
   "board.group.chalkboard": "Chalkboard",
@@ -215,5 +224,10 @@
   "captureToast.title.both": "Copied and saved",
   "captureToast.title.copied": "Copied to clipboard",
   "captureToast.title.saved": "Saved to file",
-  "captureToast.title.savedPictures": "Saved to Pictures"
+  "captureToast.title.savedPictures": "Saved to Pictures",
+  "island.capture.scrollNoTarget": "Couldn't find a window to scroll. Select content inside a window.",
+  "island.capture.scrollNeedsAx": "Scrolling capture needs Accessibility permission",
+  "island.capture.freehandTooSmall": "Draw a slightly larger shape",
+  "island.perm.openAxBtn": "Turn on",
+  "island.hint.draw": "Draw"
 }

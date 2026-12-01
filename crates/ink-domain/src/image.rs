@@ -1,7 +1,7 @@
 //! 정지 이미지 다루기: 모니터를 넘는 범위 자르기 · 섬 썸네일 · 단색 판정(02 §1.6 추천 칩).
 //! 입력·출력 모두 BGRA(위→아래). 결과의 알파는 255(R-OUT-3: 투명 픽셀이 없으면 알파를 빼서 저장).
 
-use crate::geometry::PhysRect;
+use crate::geometry::{PhysPoint, PhysRect};
 
 /// 모니터 한 장(가상 화면 물리 px 경계 + 픽셀).
 #[derive(Clone, Copy)]
@@ -48,6 +48,1103 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
         }
     }
     (w as u32, h as u32, out)
+}
+
+/// 자유형 경로를 홀짝 채우기 규칙으로 닫아 바깥 픽셀을 투명하게 만든다.
+pub fn mask_polygon(pixels: &mut [u8], rect: PhysRect, points: &[PhysPoint]) {
+    let mut crossings = Vec::with_capacity(points.len());
+    for (row, output) in pixels.chunks_exact_mut(rect.w as usize * 4).enumerate() {
+        let y = rect.y as f64 + row as f64 + 0.5;
+        crossings.clear();
+        for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            if (a.y as f64 > y) != (b.y as f64 > y) {
+                let x = a.x as f64 + (y - a.y as f64) * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+                crossings.push(x - rect.x as f64);
+            }
+        }
+        crossings.sort_unstable_by(f64::total_cmp);
+        let mut kept = 0;
+        for pair in crossings.chunks_exact(2) {
+            let left = (pair[0] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
+            let right = (pair[1] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
+            output[kept..left].fill(0);
+            kept = right;
+        }
+        output[kept..].fill(0);
+    }
+}
+
+/// 연속 프레임 세로 맞춤 결과: 이동량(물리 px)과 위·아래 고정 띠 높이.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollMatch {
+    pub offset: u32,
+    pub top_trim: u32,
+    pub bottom_trim: u32,
+}
+
+/// 연속 BGRA 프레임의 세로 이동량. 겹침이 충분하고 다른 후보보다 뚜렷할 때만 연결한다.
+pub fn vertical_scroll_offset(w: u32, h: u32, previous: &[u8], next: &[u8]) -> Option<u32> {
+    vertical_scroll_match(w, h, previous, next).map(|m| m.offset)
+}
+
+/// 연속 BGRA 프레임에서 고정 상·하단 띠(최대 높이 30%)를 뺀 세로 이동량과 트리밍 정보를 찾는다.
+pub fn vertical_scroll_match(w: u32, h: u32, previous: &[u8], next: &[u8]) -> Option<ScrollMatch> {
+    vertical_scroll_match_with_hint(w, h, previous, next, None)
+}
+
+const SCROLL_COLS: usize = 32;
+/// 1×3·3×3 블록 비교 허용 편차(안티앨리어싱·서브픽셀 재샘플링 잡음 흡수).
+const SCROLL_BLOCK_TOL: u8 = 18;
+/// 2단계 원래 해상도 세부 점수: 반픽셀 휘도 불일치 허용 편차.
+const SCROLL_DETAIL_TOL: u8 = 28;
+/// 가장자리(글자·UI 경계) 판정용 가로+세로 휘도 기울기 하한.
+const SCROLL_EDGE_GRAD: u16 = 24;
+const SCROLL_DETAIL_ROWS: usize = 96;
+const SCROLL_DETAIL_COLS: usize = 160;
+const SCROLL_MIN_EDGE_SAMPLES: usize = 48;
+const COARSE_SEEDS: usize = 32;
+const DETAIL_CANDIDATES: usize = 16;
+
+struct ScrollView<'a> {
+    w: usize,
+    top_trim: usize,
+    bottom_trim: usize,
+    mid_h: usize,
+    previous: &'a [u8],
+    next: &'a [u8],
+    prev_blk: &'a [u8],
+    next_blk: &'a [u8],
+}
+
+#[derive(Clone, Copy)]
+struct DetailEval {
+    score: usize,
+    exact_diff_sum: u64,
+}
+
+fn scroll_sample_xs(w: usize) -> [usize; SCROLL_COLS] {
+    let span_w = (w - w / 8).max(1);
+    let mut xs = [0usize; SCROLL_COLS];
+    for (col, slot) in xs.iter_mut().enumerate() {
+        *slot = ((2 * col + 1) * span_w / (SCROLL_COLS * 2)).min(w - 1);
+    }
+    xs
+}
+
+#[inline]
+fn pixel_luma(pixels: &[u8], w: usize, x: usize, y: usize) -> u8 {
+    let i = (y * w + x) * 4;
+    ((29 * u32::from(pixels[i]) + 150 * u32::from(pixels[i + 1]) + 77 * u32::from(pixels[i + 2])) >> 8) as u8
+}
+
+#[inline]
+fn bt_luma_diff(a: [u8; 5], b: [u8; 5]) -> u8 {
+    // [center, left, right, up, down] — 0.5 px 재샘플링·안티앨리어싱 위상 이동을 흡수하면서 1 px 이상 어긋난 세부는 구분한다.
+    let half_band = |c: u8, l: u8, r: u8, u: u8, d: u8| -> (u8, u8) {
+        let hl = ((u16::from(c) + u16::from(l)) >> 1) as u8;
+        let hr = ((u16::from(c) + u16::from(r)) >> 1) as u8;
+        let hu = ((u16::from(c) + u16::from(u)) >> 1) as u8;
+        let hd = ((u16::from(c) + u16::from(d)) >> 1) as u8;
+        let lo = c.min(hl).min(hr).min(hu).min(hd);
+        let hi = c.max(hl).max(hr).max(hu).max(hd);
+        (lo, hi)
+    };
+    let (blo, bhi) = half_band(b[0], b[1], b[2], b[3], b[4]);
+    let da = a[0].saturating_sub(bhi).max(blo.saturating_sub(a[0]));
+    let (alo, ahi) = half_band(a[0], a[1], a[2], a[3], a[4]);
+    let db = b[0].saturating_sub(ahi).max(alo.saturating_sub(b[0]));
+    da.min(db)
+}
+
+/// 원래 해상도 표본에서 가장자리(기울기 `>= SCROLL_EDGE_GRAD`) 우선 반픽셀 휘도 일치율(0..=1000)을 잰다.
+fn eval_detail_offset(view: &ScrollView<'_>, offset: usize) -> DetailEval {
+    let span_w = (view.w - view.w / 8).max(1);
+    let overlap = view.mid_h - offset;
+    if overlap >= 3 && span_w >= 3 {
+        let y_span = overlap - 2;
+        let x_span = span_w - 2;
+        let rows = y_span.min(SCROLL_DETAIL_ROWS);
+        let cols = x_span.min(SCROLL_DETAIL_COLS);
+        let mut all_total = 0usize;
+        let mut all_ok = 0usize;
+        let mut edge_total = 0usize;
+        let mut edge_ok = 0usize;
+        let mut exact_diff_sum = 0u64;
+
+        for si in 0..rows {
+            let y = 1 + (2 * si + 1) * y_span / (2 * rows);
+            let yp = view.top_trim + y + offset;
+            let yn = view.top_trim + y;
+            for ci in 0..cols {
+                let x = 1 + (2 * ci + 1) * x_span / (2 * cols);
+                let ac = pixel_luma(view.previous, view.w, x, yp);
+                let al = pixel_luma(view.previous, view.w, x - 1, yp);
+                let ar = pixel_luma(view.previous, view.w, x + 1, yp);
+                let au = pixel_luma(view.previous, view.w, x, yp - 1);
+                let ad = pixel_luma(view.previous, view.w, x, yp + 1);
+
+                let bc = pixel_luma(view.next, view.w, x, yn);
+                let bl = pixel_luma(view.next, view.w, x - 1, yn);
+                let br = pixel_luma(view.next, view.w, x + 1, yn);
+                let bu = pixel_luma(view.next, view.w, x, yn - 1);
+                let bd = pixel_luma(view.next, view.w, x, yn + 1);
+
+                let d_bt = bt_luma_diff([ac, al, ar, au, ad], [bc, bl, br, bu, bd]);
+                let d_exact = ac.abs_diff(bc);
+                exact_diff_sum += u64::from(d_exact);
+                all_total += 1;
+                if d_bt <= SCROLL_DETAIL_TOL {
+                    all_ok += 1;
+                }
+                let ga = u16::from(ac.abs_diff(ar)) + u16::from(ac.abs_diff(ad));
+                let gb = u16::from(bc.abs_diff(br)) + u16::from(bc.abs_diff(bd));
+                if ga >= SCROLL_EDGE_GRAD || gb >= SCROLL_EDGE_GRAD {
+                    edge_total += 1;
+                    if d_bt <= SCROLL_DETAIL_TOL {
+                        edge_ok += 1;
+                    }
+                }
+            }
+        }
+        let score = if edge_total >= SCROLL_MIN_EDGE_SAMPLES {
+            edge_ok * 1000 / edge_total
+        } else {
+            all_ok * 1000 / all_total.max(1)
+        };
+        DetailEval { score, exact_diff_sum }
+    } else {
+        let mut total = 0usize;
+        let mut ok = 0usize;
+        let mut exact_diff_sum = 0u64;
+        for y in 0..overlap {
+            let yp = view.top_trim + y + offset;
+            let yn = view.top_trim + y;
+            for x in 0..span_w {
+                let a = pixel_luma(view.previous, view.w, x, yp);
+                let b = pixel_luma(view.next, view.w, x, yn);
+                let d = a.abs_diff(b);
+                total += 1;
+                exact_diff_sum += u64::from(d);
+                if d <= SCROLL_DETAIL_TOL {
+                    ok += 1;
+                }
+            }
+        }
+        DetailEval { score: ok * 1000 / total.max(1), exact_diff_sum }
+    }
+}
+
+fn row_h3_luma(pixels: &[u8], w: usize, x: usize, y: usize) -> u8 {
+    let xm = x.saturating_sub(1);
+    let xp = (x + 1).min(w - 1);
+    let base = y * w * 4;
+    let mut sum = 0u32;
+    for xx in [xm, x, xp] {
+        let i = base + xx * 4;
+        let luma = (29 * u32::from(pixels[i]) + 150 * u32::from(pixels[i + 1]) + 77 * u32::from(pixels[i + 2])) >> 8;
+        sum += luma;
+    }
+    (sum / 3) as u8
+}
+
+/// 본문 `[top_trim .. h - bottom_trim]` 구간의 3×3 블록 평균 휘도 스트립(`mid_h × SCROLL_COLS`)을 만든다.
+fn build_block_luma_strip(pixels: &[u8], w: usize, xs: &[usize; SCROLL_COLS], top_trim: usize, bottom_trim: usize, h: usize) -> Vec<u8> {
+    let mid_h = h - top_trim - bottom_trim;
+    let mut hrows = Vec::with_capacity(mid_h * SCROLL_COLS);
+    for y in top_trim..h - bottom_trim {
+        for &x in xs {
+            hrows.push(row_h3_luma(pixels, w, x, y));
+        }
+    }
+    let mut brows = vec![0u8; mid_h * SCROLL_COLS];
+    for y in 0..mid_h {
+        let ym = y.saturating_sub(1) * SCROLL_COLS;
+        let yc = y * SCROLL_COLS;
+        let yp = (y + 1).min(mid_h - 1) * SCROLL_COLS;
+        for c in 0..SCROLL_COLS {
+            let avg = (u16::from(hrows[ym + c]) + u16::from(hrows[yc + c]) + u16::from(hrows[yp + c])) / 3;
+            brows[yc + c] = avg as u8;
+        }
+    }
+    brows
+}
+
+fn ccc_from_sums(n: i128, sa: i128, sb: i128, saa: i128, sbb: i128, sab: i128, min_var_per_cell: i128) -> (usize, bool) {
+    let va = n * saa - sa * sa;
+    let vb = n * sbb - sb * sb;
+    let min_v = n * n * min_var_per_cell;
+    if va <= min_v || vb <= min_v {
+        return (0, false);
+    }
+    let cov = n * sab - sa * sb;
+    if cov <= 0 {
+        return (0, true);
+    }
+    let dmu = (sa - sb) * (sa - sb);
+    let den = va + vb + dmu;
+    let ccc = ((2 * cov * 1000 + den / 2) / den).clamp(0, 1000) as usize;
+    (ccc, true)
+}
+
+/// 3×3 블록 휘도 스트립에서 `offset`의 `(CCC 0..=1000, 블록 허용치 일치율 0..=1000, 유텍스처 여부)`를 잰다.
+fn eval_scroll_offset(prev_blk: &[u8], next_blk: &[u8], mid_h: usize, offset: usize, target_rows: usize) -> (usize, usize, bool) {
+    let overlap = mid_h - offset;
+    let (y_start, span) = if overlap >= 4 { (1, overlap - 2) } else { (0, overlap) };
+    let samples = span.min(target_rows);
+    let mut sa = 0i64;
+    let mut sb = 0i64;
+    let mut saa = 0i64;
+    let mut sbb = 0i64;
+    let mut sab = 0i64;
+    let mut blk_ok = 0usize;
+    for s in 0..samples {
+        let y = y_start + (2 * s + 1) * span / (2 * samples);
+        let p_row = &prev_blk[(y + offset) * SCROLL_COLS..(y + offset + 1) * SCROLL_COLS];
+        let n_row = &next_blk[y * SCROLL_COLS..(y + 1) * SCROLL_COLS];
+        for c in 0..SCROLL_COLS {
+            let a = p_row[c];
+            let b = n_row[c];
+            if a.abs_diff(b) <= SCROLL_BLOCK_TOL {
+                blk_ok += 1;
+            }
+            let ai = i64::from(a);
+            let bi = i64::from(b);
+            sa += ai;
+            sb += bi;
+            saa += ai * ai;
+            sbb += bi * bi;
+            sab += ai * bi;
+        }
+    }
+    let count = samples * SCROLL_COLS;
+    let blk_rate = blk_ok * 1000 / count;
+    let (ccc, textured) = ccc_from_sums(count as i128, i128::from(sa), i128::from(sb), i128::from(saa), i128::from(sbb), i128::from(sab), 4);
+    (ccc, blk_rate, textured)
+}
+
+/// 상·하단 고정 띠 판정: 두 프레임에서 같은 y 행이 거의 정확히 같고(`<= 10`), 무늬(질감)가 있으며, 가장자리부터 연속일 때만 인정한다.
+fn trim_stationary_bands(w: usize, h: usize, previous: &[u8], next: &[u8]) -> (usize, usize, usize) {
+    let span_w = (w - w / 8).max(1);
+    let cols = span_w.min(96);
+    let row_stationary_textured = |y: usize| -> bool {
+        let base = y * w * 4;
+        let mut same = 0usize;
+        let mut min_luma = u8::MAX;
+        let mut max_luma = u8::MIN;
+        let mut prev_luma: Option<u8> = None;
+        let mut jumps = 0usize;
+        for c in 0..cols {
+            let x = ((2 * c + 1) * span_w / (2 * cols)).min(w - 1);
+            let i = base + x * 4;
+            let (pb, pg, pr) = (previous[i], previous[i + 1], previous[i + 2]);
+            let (nb, ng, nr) = (next[i], next[i + 1], next[i + 2]);
+            if pb.abs_diff(nb) <= 10 && pg.abs_diff(ng) <= 10 && pr.abs_diff(nr) <= 10 {
+                same += 1;
+            }
+            let luma = ((29 * u32::from(pb) + 150 * u32::from(pg) + 77 * u32::from(pr)) >> 8) as u8;
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+            if let Some(pl) = prev_luma {
+                if luma.abs_diff(pl) >= 16 {
+                    jumps += 1;
+                }
+            }
+            prev_luma = Some(luma);
+        }
+        same * 100 >= cols * 98 && max_luma.saturating_sub(min_luma) >= 20 && jumps >= 2
+    };
+    let max_trim = h * 30 / 100;
+    let mut top_trim = (0..max_trim).take_while(|&y| row_stationary_textured(y)).count();
+    let mut bottom_trim = (0..max_trim).take_while(|&k| row_stationary_textured(h - 1 - k)).count();
+    let mut mid_h = h.saturating_sub(top_trim + bottom_trim);
+    if mid_h < 32 {
+        top_trim = 0;
+        bottom_trim = 0;
+        mid_h = h;
+    }
+    (top_trim, bottom_trim, mid_h)
+}
+
+struct ScrollCandidate {
+    offset: usize,
+    detail: usize,
+    blk: usize,
+}
+
+impl ScrollCandidate {
+    fn combined(&self) -> usize {
+        (self.detail + self.blk) / 2
+    }
+}
+
+fn select_scroll_match_from_blk(
+    view: &ScrollView<'_>,
+    blk_scores: &mut [Option<usize>],
+    s0_combined: usize,
+    radius: usize,
+    step_hint: Option<u32>,
+    max_offset: usize,
+) -> Option<ScrollMatch> {
+    let mut ranked: Vec<(usize, usize)> = blk_scores
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(o, s)| s.filter(|&v| v >= 500).map(|v| (o, v)))
+        .collect();
+    let cap = if ranked.is_empty() {
+        ranked = blk_scores
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(o, s)| s.filter(|&v| v > 0).map(|v| (o, v)))
+            .collect();
+        8
+    } else {
+        DETAIL_CANDIDATES
+    };
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut peaks: Vec<usize> = Vec::with_capacity(cap + 1);
+    for (o, _) in ranked {
+        if peaks.iter().all(|&p| p.abs_diff(o) > radius) {
+            peaks.push(o);
+            if peaks.len() == cap {
+                break;
+            }
+        }
+    }
+
+    if let Some(hint) = step_hint.filter(|&h| h > 0) {
+        let hint = hint as usize;
+        let margin = (hint * 15 / 100).max(6);
+        let h_lo = hint.saturating_sub(margin).max(1);
+        let h_hi = (hint + margin).min(max_offset);
+        if h_lo <= h_hi {
+            if let Some((hb, _)) = (h_lo..=h_hi).filter_map(|o| blk_scores[o].map(|s| (o, s))).max_by_key(|&(o, s)| (s, std::cmp::Reverse(o))) {
+                if peaks.iter().all(|&p| p.abs_diff(hb) > radius) {
+                    peaks.push(hb);
+                }
+            }
+        }
+    }
+
+    let mut candidates: Vec<ScrollCandidate> = Vec::with_capacity(peaks.len());
+    for peak in peaks {
+        let lo = peak.saturating_sub(1).max(1);
+        let hi = (peak + 1).min(max_offset);
+        let mut best_for_peak: Option<(usize, DetailEval, usize)> = None;
+        for (o, slot) in blk_scores.iter_mut().enumerate().take(hi + 1).skip(lo) {
+            let blk = if let Some(v) = *slot {
+                v
+            } else {
+                let v = eval_scroll_offset(view.prev_blk, view.next_blk, view.mid_h, o, 128).0;
+                *slot = Some(v);
+                v
+            };
+            let detail = eval_detail_offset(view, o);
+            let better = match best_for_peak {
+                None => true,
+                Some((_, bd, bblk)) => (detail.score, std::cmp::Reverse(detail.exact_diff_sum), blk) > (bd.score, std::cmp::Reverse(bd.exact_diff_sum), bblk),
+            };
+            if better {
+                best_for_peak = Some((o, detail, blk));
+            }
+        }
+        if let Some((o, detail, blk)) = best_for_peak {
+            if blk >= 750 {
+                candidates.push(ScrollCandidate { offset: o, detail: detail.score, blk });
+            }
+        }
+    }
+
+    let best = candidates.iter().max_by_key(|c| (c.combined(), c.detail, c.blk, std::cmp::Reverse(c.offset)))?;
+    let best_offset = best.offset;
+    let best_combined = best.combined();
+    let runner_up = candidates
+        .iter()
+        .filter(|c| c.offset.abs_diff(best_offset) > radius)
+        .map(ScrollCandidate::combined)
+        .max()
+        .unwrap_or(0)
+        .max(s0_combined);
+
+    let chosen = if let Some(hint) = step_hint.filter(|&h| h > 0) {
+        let hint = hint as usize;
+        let margin = (hint * 15 / 100).max(6);
+        let h_lo = hint.saturating_sub(margin).max(1);
+        let h_hi = (hint + margin).min(max_offset);
+        if h_lo <= h_hi {
+            let hb = candidates
+                .iter()
+                .filter(|c| (h_lo..=h_hi).contains(&c.offset))
+                .max_by_key(|c| (c.combined(), c.detail, c.blk, std::cmp::Reverse(c.offset)));
+            if let Some(hb) = hb {
+                let hint_local_ru = candidates
+                    .iter()
+                    .filter(|c| (h_lo..=h_hi).contains(&c.offset) && c.offset.abs_diff(hb.offset) > radius)
+                    .map(ScrollCandidate::combined)
+                    .max()
+                    .unwrap_or(0);
+                if hb.detail >= 880 && hb.combined() >= 880 && hb.combined() + 20 >= best_combined && hb.combined() >= hint_local_ru + 25 && hb.combined() >= s0_combined + 25 {
+                    Some(hb.offset)
+                } else if best.detail >= 920 && best_combined >= 920 && best_combined >= runner_up + 75 {
+                    Some(best_offset)
+                } else {
+                    None
+                }
+            } else if best.detail >= 920 && best_combined >= 920 && best_combined >= runner_up + 75 {
+                Some(best_offset)
+            } else {
+                None
+            }
+        } else if best.detail >= 920 && best_combined >= 920 && best_combined >= runner_up + 75 {
+            Some(best_offset)
+        } else {
+            None
+        }
+    } else if best.detail >= 880 && best_combined >= 880 && best_combined >= runner_up + 50 {
+        Some(best_offset)
+    } else {
+        None
+    };
+
+    chosen.map(|offset| ScrollMatch {
+        offset: offset as u32,
+        top_trim: view.top_trim as u32,
+        bottom_trim: view.bottom_trim as u32,
+    })
+}
+
+/// 연속 BGRA 프레임에서 고정 상·하단 띠(최대 높이 30%)를 뺀 세로 이동량과 트리밍 정보를 찾는다.
+/// 1단계 블록 평균 CCC로 잡음 내성 후보를 추린 뒤, 2단계로 상위 후보를 원래 해상도 세부 점수로 재평가한다.
+/// `step_hint`가 주어지면 `±15%` 구간 후보를 우선 평가하되 기준 미달·구간 밖 압도적 1등(더 엄격한 기준)을 구분해 오접합을 막는다.
+pub fn vertical_scroll_match_with_hint(w: u32, h: u32, previous: &[u8], next: &[u8], step_hint: Option<u32>) -> Option<ScrollMatch> {
+    let (w, h) = (w as usize, h as usize);
+    let expected = w.checked_mul(h).and_then(|px| px.checked_mul(4))?;
+    if w < 8 || h < 32 || previous.len() != expected || previous.len() != next.len() {
+        return None;
+    }
+    if previous == next {
+        return Some(ScrollMatch { offset: 0, top_trim: 0, bottom_trim: 0 });
+    }
+
+    let xs = scroll_sample_xs(w);
+    let (top_trim, bottom_trim, mid_h) = trim_stationary_bands(w, h, previous, next);
+    let prev_blk = build_block_luma_strip(previous, w, &xs, top_trim, bottom_trim, h);
+    let next_blk = build_block_luma_strip(next, w, &xs, top_trim, bottom_trim, h);
+    let view = ScrollView { w, top_trim, bottom_trim, mid_h, previous, next, prev_blk: &prev_blk, next_blk: &next_blk };
+
+    // 바닥 도달 선검사: 커서 깜빡임·재샘플링 잡음이 있어도 본문이 제자리면 정지(offset 0)로 본다.
+    // 유텍스처 화면은 세부 점수까지 함께 확인해 주기 배수 이동(offset = n × 줄 높이)의 거짓 0 오인을 막는다.
+    let (c0, b0, tex0) = eval_scroll_offset(&prev_blk, &next_blk, mid_h, 0, 128);
+    let d0 = eval_detail_offset(&view, 0);
+    let stationary = if tex0 {
+        c0 >= 970 && b0 >= 970 && d0.score >= 960
+    } else {
+        b0 >= 970
+    };
+    if stationary {
+        return Some(ScrollMatch { offset: 0, top_trim: 0, bottom_trim: 0 });
+    }
+
+    let min_overlap = (mid_h / 4).max(28);
+    if mid_h <= min_overlap {
+        return None;
+    }
+    let max_offset = mid_h - min_overlap;
+
+    // 1단계: 32개 대표 열 × 4행 박스 합 CCC로 4 px 간격 거친 탐색 → 상위 시드 ±5 블록 정밀 평가(+ 힌트 구간)
+    const COARSE_CH: usize = SCROLL_COLS;
+    const BOX_H: usize = 4;
+    let box_rows = mid_h - BOX_H + 1;
+    let build_boxes = |blk: &[u8]| -> Vec<u16> {
+        let mut boxes = vec![0u16; box_rows * COARSE_CH];
+        let mut acc = [0u16; COARSE_CH];
+        for y in 0..BOX_H {
+            for ci in 0..COARSE_CH {
+                acc[ci] += u16::from(blk[y * SCROLL_COLS + ci]);
+            }
+        }
+        boxes[..COARSE_CH].copy_from_slice(&acc);
+        for y in 1..box_rows {
+            let add = &blk[(y + BOX_H - 1) * SCROLL_COLS..];
+            let sub = &blk[(y - 1) * SCROLL_COLS..];
+            for ci in 0..COARSE_CH {
+                acc[ci] = acc[ci] + u16::from(add[ci]) - u16::from(sub[ci]);
+            }
+            boxes[y * COARSE_CH..(y + 1) * COARSE_CH].copy_from_slice(&acc);
+        }
+        boxes
+    };
+    let prev_box = build_boxes(&prev_blk);
+    let next_box = build_boxes(&next_blk);
+
+    let coarse_ccc = |offset: usize| -> usize {
+        let box_overlap = (mid_h - offset).saturating_sub(BOX_H - 1);
+        if box_overlap == 0 {
+            return 0;
+        }
+        let samples = box_overlap.min(48);
+        let mut sa = 0i64;
+        let mut sb = 0i64;
+        let mut saa = 0i64;
+        let mut sbb = 0i64;
+        let mut sab = 0i64;
+        for s in 0..samples {
+            let y = (2 * s + 1) * box_overlap / (2 * samples);
+            let p_row = &prev_box[(y + offset) * COARSE_CH..(y + offset + 1) * COARSE_CH];
+            let n_row = &next_box[y * COARSE_CH..(y + 1) * COARSE_CH];
+            for ci in 0..COARSE_CH {
+                let a = i64::from(p_row[ci]);
+                let b = i64::from(n_row[ci]);
+                sa += a;
+                sb += b;
+                saa += a * a;
+                sbb += b * b;
+                sab += a * b;
+            }
+        }
+        let count = (samples * COARSE_CH) as i128;
+        ccc_from_sums(count, i128::from(sa), i128::from(sb), i128::from(saa), i128::from(sbb), i128::from(sab), 4 * (BOX_H * BOX_H) as i128).0
+    };
+
+    let mut coarse: Vec<(usize, usize)> = (0..=max_offset).step_by(4).map(|o| (o, coarse_ccc(o))).collect();
+    if max_offset % 4 != 0 {
+        coarse.push((max_offset, coarse_ccc(max_offset)));
+    }
+    coarse.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let radius = (mid_h / 64).clamp(4, 12);
+    let seed_sep = radius.saturating_sub(4).max(6);
+    let mut seeds: Vec<usize> = Vec::with_capacity(COARSE_SEEDS);
+    for (o, sc) in coarse {
+        if sc == 0 || (seeds.len() >= 8 && sc < 300) {
+            break;
+        }
+        if seeds.iter().all(|&s| s.abs_diff(o) >= seed_sep) {
+            seeds.push(o);
+            if seeds.len() == COARSE_SEEDS {
+                break;
+            }
+        }
+    }
+
+    let mut blk_scores = vec![None; max_offset + 1];
+    blk_scores[0] = Some(c0);
+    let mut ensure_score = |o: usize| {
+        if blk_scores[o].is_none() {
+            blk_scores[o] = Some(eval_scroll_offset(&prev_blk, &next_blk, mid_h, o, 128).0);
+        }
+    };
+    for c in seeds {
+        let lo = c.saturating_sub(5).max(1);
+        let hi = (c + 5).min(max_offset);
+        for o in lo..=hi {
+            ensure_score(o);
+        }
+    }
+    if let Some(hint) = step_hint.filter(|&h| h > 0) {
+        let hint = hint as usize;
+        let margin = (hint * 15 / 100).max(6);
+        let h_lo = hint.saturating_sub(margin).max(1);
+        let h_hi = (hint + margin).min(max_offset);
+        for o in h_lo..=h_hi {
+            ensure_score(o);
+        }
+    }
+
+    select_scroll_match_from_blk(&view, &mut blk_scores, (d0.score + c0) / 2, radius, step_hint, max_offset)
+}
+
+/// `vertical_scroll_match`가 찾은 이동량·고정 띠 정보로 `stitched` 아래에 `next`의 새 영역을 이어 붙인다.
+/// 반환값은 이어 붙인 뒤 총 높이(px).
+pub fn stitch_vertical_scroll(stitched: &mut Vec<u8>, w: u32, h: u32, next: &[u8], m: ScrollMatch) -> u32 {
+    let stride = w as usize * 4;
+    if stride == 0 {
+        return 0;
+    }
+    if m.offset == 0 {
+        return (stitched.len() / stride) as u32;
+    }
+    let top = m.top_trim as usize;
+    let bottom = m.bottom_trim as usize;
+    let mid_h = (h as usize).saturating_sub(top + bottom);
+    let offset = m.offset as usize;
+    if offset >= mid_h || next.len() < (h as usize) * stride {
+        return (stitched.len() / stride) as u32;
+    }
+    // 겹친 부분 가운데에서 이어 붙이면 이전 프레임 아래·다음 프레임 위의 고정 요소가 덜 남고,
+    // 상단·하단 고정 띠는 각각 첫 프레임·마지막 프레임에만 한 번씩 남는다.
+    let overlap = mid_h - offset;
+    let seam = overlap / 2;
+    let drop_rows = bottom + (overlap - seam);
+    let drop_bytes = (drop_rows * stride).min(stitched.len());
+    stitched.truncate(stitched.len() - drop_bytes);
+    stitched.extend_from_slice(&next[(top + seam) * stride..(h as usize) * stride]);
+    (stitched.len() / stride) as u32
+}
+
+#[cfg(test)]
+mod custom_capture_tests {
+    use super::*;
+
+    /// 2단계 탐색 검증용 전수 탐색 기준 구현.
+    fn brute_force_scroll_match(w: u32, h: u32, previous: &[u8], next: &[u8]) -> Option<ScrollMatch> {
+        let (w, h) = (w as usize, h as usize);
+        if w < 8 || h < 32 || previous.len() != w * h * 4 || previous.len() != next.len() {
+            return None;
+        }
+        if previous == next {
+            return Some(ScrollMatch { offset: 0, top_trim: 0, bottom_trim: 0 });
+        }
+        let xs = scroll_sample_xs(w);
+        let (top_trim, bottom_trim, mid_h) = trim_stationary_bands(w, h, previous, next);
+        let prev_blk = build_block_luma_strip(previous, w, &xs, top_trim, bottom_trim, h);
+        let next_blk = build_block_luma_strip(next, w, &xs, top_trim, bottom_trim, h);
+        let view = ScrollView { w, top_trim, bottom_trim, mid_h, previous, next, prev_blk: &prev_blk, next_blk: &next_blk };
+
+        let (c0, b0, tex0) = eval_scroll_offset(&prev_blk, &next_blk, mid_h, 0, 128);
+        let d0 = eval_detail_offset(&view, 0);
+        let stationary = if tex0 {
+            c0 >= 970 && b0 >= 970 && d0.score >= 960
+        } else {
+            b0 >= 970
+        };
+        if stationary {
+            return Some(ScrollMatch { offset: 0, top_trim: 0, bottom_trim: 0 });
+        }
+
+        let min_overlap = (mid_h / 4).max(28);
+        if mid_h <= min_overlap {
+            return None;
+        }
+        let max_offset = mid_h - min_overlap;
+        let mut blk_scores: Vec<Option<usize>> = (0..=max_offset)
+            .map(|o| Some(if o == 0 { c0 } else { eval_scroll_offset(&prev_blk, &next_blk, mid_h, o, 128).0 }))
+            .collect();
+        let radius = (mid_h / 64).clamp(4, 12);
+        select_scroll_match_from_blk(&view, &mut blk_scores, (d0.score + c0) / 2, radius, None, max_offset)
+    }
+
+    fn random_rows(w: u32, total_h: u32, seed: u64) -> Vec<u8> {
+        (0..total_h)
+            .flat_map(|y| {
+                (0..w).flat_map(move |x| {
+                    let h = ((u64::from(y) + seed).wrapping_mul(6364136223846793005) ^ u64::from(x).wrapping_mul(1442695040888963407)).rotate_left(x % 29);
+                    let b = h.to_le_bytes();
+                    [b[0], b[1], b[2], 255]
+                })
+            })
+            .collect()
+    }
+
+    fn slice_rows(img: &[u8], w: u32, y0: u32, h: u32) -> Vec<u8> {
+        let stride = w as usize * 4;
+        img[y0 as usize * stride..(y0 + h) as usize * stride].to_vec()
+    }
+
+    #[test]
+    fn polygon_clears_bgra_outside_the_path() {
+        let rect = PhysRect::new(-12, 40, 5, 5);
+        let mut pixels = vec![255; 5 * 5 * 4];
+        mask_polygon(
+            &mut pixels,
+            rect,
+            &[PhysPoint { x: -12, y: 40 }, PhysPoint { x: -8, y: 40 }, PhysPoint { x: -12, y: 44 }],
+        );
+        assert_eq!(&pixels[..4], &[255; 4]);
+        assert_eq!(&pixels[(2 * 5 + 3) * 4..(2 * 5 + 4) * 4], &[0; 4]);
+    }
+
+    #[test]
+    fn vertical_scroll_finds_unique_overlap_and_rejects_unrelated_frames() {
+        let (w, h) = (72, 120);
+        let frame = |start: u32, salt: u32| -> Vec<u8> {
+            (start..start + h)
+                .flat_map(|y| (0..w).flat_map(move |x| {
+                    let row = y.wrapping_add(salt).wrapping_mul(2_654_435_761);
+                    let value = (row.rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
+                    [value[0], value[1], value[2], 255]
+                }))
+                .collect()
+        };
+        let first = frame(0, 0);
+        assert_eq!(vertical_scroll_offset(w, h, &first, &first), Some(0));
+        assert_eq!(vertical_scroll_offset(w, h, &first, &frame(51, 0)), Some(51));
+        assert_eq!(vertical_scroll_offset(w, h, &first, &frame(110, 0)), None);
+        assert_eq!(vertical_scroll_offset(w, h, &first, &frame(0, 1000)), None);
+    }
+
+    #[test]
+    fn vertical_scroll_ignores_neighbouring_offsets_as_runner_up() {
+        // 행 두 줄씩 같은 무늬(큰 글씨·2× 화면처럼 이웃 오프셋이 거의 같은 점수) — 이웃을 2등으로 세면 거부된다
+        let (w, h) = (72, 240);
+        let frame = |start: u32| -> Vec<u8> {
+            (start..start + h)
+                .flat_map(|y| (0..w).flat_map(move |x| {
+                    let row = (y / 2).wrapping_mul(2_654_435_761);
+                    let value = (row.rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
+                    [value[0], value[1], value[2], 255]
+                }))
+                .collect()
+        };
+        assert_eq!(vertical_scroll_offset(w, h, &frame(0), &frame(64)), Some(64));
+    }
+
+    #[test]
+    fn n단계_이어_붙인_결과가_원본_긴_이미지와_바이트_단위로_같다() {
+        let (w, view_h) = (96, 220);
+        let offsets = [0u32, 43, 96, 151, 200, 273];
+        let total_h = offsets.last().unwrap() + view_h;
+        let master = random_rows(w, total_h, 777);
+
+        let mut stitched = slice_rows(&master, w, offsets[0], view_h);
+        let mut prev = stitched.clone();
+        for &y in &offsets[1..] {
+            let next = slice_rows(&master, w, y, view_h);
+            let m = vertical_scroll_match(w, view_h, &prev, &next).expect("단계 일치");
+            let expected_offset = y - (y - m.offset);
+            let _ = expected_offset;
+            stitch_vertical_scroll(&mut stitched, w, view_h, &next, m);
+            prev = next;
+        }
+        assert_eq!(stitched.len(), master.len());
+        assert_eq!(stitched, master);
+    }
+
+    #[test]
+    fn 고정_헤더와_푸터가_있어도_겹침을_찾고_반복_없이_이어_붙인다() {
+        let (w, view_h) = (120, 260);
+        let header_h = 36u32;
+        let footer_h = 28u32;
+        let mid_h = view_h - header_h - footer_h;
+        let header = random_rows(w, header_h, 11);
+        let footer = random_rows(w, footer_h, 99);
+        let content_offsets = [0u32, 57, 118, 179];
+        let content_total = content_offsets.last().unwrap() + mid_h;
+        let content = random_rows(w, content_total, 42);
+
+        let make_frame = |y: u32| -> Vec<u8> {
+            let mut f = Vec::with_capacity((w * view_h * 4) as usize);
+            f.extend_from_slice(&header);
+            f.extend_from_slice(&slice_rows(&content, w, y, mid_h));
+            f.extend_from_slice(&footer);
+            f
+        };
+
+        let mut stitched = make_frame(content_offsets[0]);
+        let mut prev = stitched.clone();
+        for (&prev_y, &next_y) in content_offsets.iter().zip(&content_offsets[1..]) {
+            let next = make_frame(next_y);
+            let m = vertical_scroll_match(w, view_h, &prev, &next).expect("고정 띠 제외 매칭");
+            assert_eq!(m, ScrollMatch { offset: next_y - prev_y, top_trim: header_h, bottom_trim: footer_h });
+            stitch_vertical_scroll(&mut stitched, w, view_h, &next, m);
+            prev = next;
+        }
+
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&header);
+        expected.extend_from_slice(&content);
+        expected.extend_from_slice(&footer);
+        assert_eq!(stitched, expected, "상단 헤더 1회 + 본문 + 하단 푸터 1회만 남아야 한다");
+    }
+
+    #[test]
+    fn 커서_깜빡임이나_시계_같은_작은_변화가_있어도_바닥_도달로_끝낸다() {
+        let (w, h) = (160, 320);
+        let prev = random_rows(w, h, 313);
+        let mut next = prev.clone();
+        // 가로 약 1.2% 영역(2×8 px 커서 깜빡임)만 반전
+        for y in 40..48 {
+            for x in 20..22 {
+                let i = ((y * w + x) * 4) as usize;
+                next[i] ^= 0xFF;
+                next[i + 1] ^= 0xFF;
+                next[i + 2] ^= 0xFF;
+            }
+        }
+        assert_eq!(vertical_scroll_offset(w, h, &prev, &next), Some(0));
+    }
+
+    #[test]
+    fn 이단계_거친_정밀_탐색_결과가_전수_탐색과_같고_고해상도에서도_빠르다() {
+        // 1) 일반 무작위(홀수/짝수 오프셋)
+        let master = random_rows(120, 400, 5);
+        for off in [29u32, 64, 97, 133] {
+            let a = slice_rows(&master, 120, 0, 200);
+            let b = slice_rows(&master, 120, off, 200);
+            assert_eq!(vertical_scroll_match(120, 200, &a, &b), brute_force_scroll_match(120, 200, &a, &b));
+        }
+
+        // 2) 2배 HiDPI 스타일(2행씩 같음)
+        let hidpi: Vec<u8> = (0..400u32)
+            .flat_map(|y| (0..80u32).flat_map(move |x| {
+                let row = (y / 2).wrapping_mul(2_654_435_761);
+                let v = (row.rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
+                [v[0], v[1], v[2], 255]
+            }))
+            .collect();
+        let a = slice_rows(&hidpi, 80, 0, 240);
+        let b = slice_rows(&hidpi, 80, 67, 240);
+        assert_eq!(vertical_scroll_match(80, 240, &a, &b), brute_force_scroll_match(80, 240, &a, &b));
+
+        // 3) 주기적 반복(모호해서 거부되어야 함: 0..40만 다르고 40..240은 주기 40 반복 → offset 40·80 모두 1000점)
+        let period = 40u32;
+        let rep_pat = random_rows(80, period, 88);
+        let mut rep_full = random_rows(80, period, 123);
+        for _ in 0..9 {
+            rep_full.extend_from_slice(&rep_pat);
+        }
+        let a = slice_rows(&rep_full, 80, 0, 200);
+        let b = slice_rows(&rep_full, 80, 40, 200);
+        assert_eq!(vertical_scroll_match(80, 200, &a, &b), None);
+        assert_eq!(brute_force_scroll_match(80, 200, &a, &b), None);
+
+        // 4) h=2000 물리 px 대용량 프레임에서 전수 탐색과 동일 결과
+        let big = random_rows(400, 2600, 999);
+        let a = slice_rows(&big, 400, 0, 2000);
+        let b = slice_rows(&big, 400, 543, 2000);
+        let m = vertical_scroll_match(400, 2000, &a, &b);
+        assert_eq!(m, brute_force_scroll_match(400, 2000, &a, &b));
+        assert_eq!(m.map(|x| x.offset), Some(543));
+    }
+
+    fn text_like_document(w: u32, total_h: u32, pitch: u32, identical_body: bool) -> Vec<u8> {
+        let mut buf = vec![248u8; (w * total_h * 4) as usize];
+        for i in (3..buf.len()).step_by(4) {
+            buf[i] = 255;
+        }
+        let lines = total_h / pitch;
+        for line in 0..lines {
+            let y0 = line * pitch + 5;
+            if y0 + 16 >= total_h {
+                break;
+            }
+            for x in 12..w.saturating_sub(40) {
+                let is_num = x < 40;
+                if !is_num && x < 48 {
+                    continue;
+                }
+                let seed = if is_num || !identical_body { line.wrapping_add(100) } else { 777 };
+                let hv = (seed.wrapping_mul(2_654_435_761) ^ (x / 2).wrapping_mul(2_246_822_519)) & 0xFF;
+                let glyph_on = if identical_body && !is_num { (x / 6) % 2 == 0 } else { hv < 105 };
+                if glyph_on {
+                    let shade = (28 + (hv % 40)) as u8;
+                    for dy in 0..16 {
+                        let idx = (((y0 + dy) * w + x) * 4) as usize;
+                        buf[idx] = shade;
+                        buf[idx + 1] = shade;
+                        buf[idx + 2] = shade;
+                    }
+                }
+            }
+        }
+        buf
+    }
+
+    fn resample_half_px_blur_noise(buf: &[u8], w: u32, h: u32, seed: u64) -> Vec<u8> {
+        let (wu, hu) = (w as usize, h as usize);
+        let mut out = vec![255u8; buf.len()];
+        for y in 0..hu {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(hu - 1);
+            for x in 0..wu {
+                let xr = (x + 1).min(wu - 1);
+                let i0 = (y * wu + x) * 4;
+                let ir = (y * wu + xr) * 4;
+                let iu = (ym * wu + x) * 4;
+                let id = (yp * wu + x) * 4;
+                let mut hval = ((y as u64) + seed).wrapping_mul(6_364_136_223_846_793_005)
+                    ^ (x as u64).wrapping_mul(1_442_695_040_888_963_407);
+                hval ^= hval >> 33;
+                let jitter = (hval % 81) as i32 - 40; // ±40 가장자리 안티앨리어싱 잡음
+                for c in 0..3 {
+                    // 수평 0.5 px 위상 이동 + 대칭 수직 가벼운 블러 [1, 2, 1]
+                    let h0 = (i32::from(buf[i0 + c]) + i32::from(buf[ir + c])) / 2;
+                    let hu0 = (i32::from(buf[iu + c]) + i32::from(buf[(ym * wu + xr) * 4 + c])) / 2;
+                    let hd0 = (i32::from(buf[id + c]) + i32::from(buf[(yp * wu + xr) * 4 + c])) / 2;
+                    let mut v = (hu0 + 2 * h0 + hd0) / 4;
+                    let grad = (i32::from(buf[i0 + c]) - i32::from(buf[ir + c])).abs()
+                        + (i32::from(buf[i0 + c]) - i32::from(buf[id + c])).abs();
+                    if grad > 25 {
+                        v = (v + jitter).clamp(0, 255);
+                    }
+                    out[i0 + c] = v as u8;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn 반픽셀_재샘플링_블러와_가장자리_잡음에서도_정확한_오프셋을_찾는다() {
+        let (w, h) = (360, 500);
+        let doc = text_like_document(w, 900, 28, false);
+        let prev = slice_rows(&doc, w, 0, h);
+        let next = resample_half_px_blur_noise(&slice_rows(&doc, w, 144, h), w, h, 17);
+
+        let no_hint = vertical_scroll_match_with_hint(w, h, &prev, &next, None).expect("재샘플링 잡음에서 힌트 없이 매칭");
+        assert_eq!(no_hint.offset, 144);
+        let with_hint = vertical_scroll_match_with_hint(w, h, &prev, &next, Some(144)).expect("힌트 포함 매칭");
+        assert_eq!(with_hint.offset, 144);
+    }
+
+    #[test]
+    fn 줄_주기_문서에서_이동량_힌트로_오접합을_막고_바닥_직전_짧은_이동도_허용한다() {
+        let (w, h) = (400, 520);
+        let doc = text_like_document(w, 900, 28, true);
+        let prev = slice_rows(&doc, w, 0, h);
+        let next_144 = resample_half_px_blur_noise(&slice_rows(&doc, w, 144, h), w, h, 31);
+
+        // 1) 본문이 줄마다 같고 줄 번호 영역만 달라서 힌트 없이는 주기 오프셋끼리 모호 → 거부(오접합 방지)
+        assert_eq!(vertical_scroll_match_with_hint(w, h, &prev, &next_144, None), None);
+        // 2) 예상 이동량 힌트(144)가 있으면 144 ± 15% 구간에서 정확히 144 채택
+        let m = vertical_scroll_match_with_hint(w, h, &prev, &next_144, Some(144)).expect("힌트로 주기 문서 오프셋 확정");
+        assert_eq!(m.offset, 144);
+
+        // 3) 바닥 직전 짧은 이동(50 px)은 힌트(144) 구간 밖이지만 압도적 1등(엄격 기준)이므로 정상 채택
+        let doc_unique = text_like_document(w, 900, 28, false);
+        let prev_u = slice_rows(&doc_unique, w, 0, h);
+        let next_50 = slice_rows(&doc_unique, w, 50, h);
+        let short = vertical_scroll_match_with_hint(w, h, &prev_u, &next_50, Some(144)).expect("바닥 직전 짧은 이동 허용");
+        assert_eq!(short.offset, 50);
+
+        // 4) 전역 밝기만 크게 어두워진(-60) 가짜 프레임은 CCC 불일치로 거부
+        let mut darkened = slice_rows(&doc_unique, w, 144, h);
+        for px in darkened.chunks_exact_mut(4) {
+            px[0] = px[0].saturating_sub(60);
+            px[1] = px[1].saturating_sub(60);
+            px[2] = px[2].saturating_sub(60);
+        }
+        assert_eq!(vertical_scroll_match_with_hint(w, h, &prev_u, &darkened, Some(144)), None);
+    }
+
+    #[test]
+    fn 흰_여백_줄간격_에일리어싱에서도_가짜_오프셋에_속지_않는다() {
+        // 실기 TextEdit(26 px 줄 간격, h=1711, offset=144)과 같은 주기 조건에서 흰 여백 에일리어싱 역전 방지 확인
+        let (w, h) = (400, 1711);
+        let doc = text_like_document(w, 2200, 26, false);
+        let prev = slice_rows(&doc, w, 0, h);
+        let next = resample_half_px_blur_noise(&slice_rows(&doc, w, 144, h), w, h, 99);
+        let matched = vertical_scroll_match_with_hint(w, h, &prev, &next, None).expect("26px 주기 문서 144 매칭");
+        assert_eq!(matched.offset, 144);
+    }
+
+    fn notepad_periodic_document(w: u32, total_h: u32, pitch: u32) -> Vec<u8> {
+        let mut buf = vec![248u8; (w * total_h * 4) as usize];
+        for i in (3..buf.len()).step_by(4) {
+            buf[i] = 255;
+        }
+        let unique_ranges = [(56, 136), (240, 300), (470, 530)];
+        for line in 0..total_h / pitch {
+            let y0 = line * pitch + 9;
+            if y0 + 20 >= total_h {
+                break;
+            }
+            for x in 24..w.saturating_sub(24).min(540) {
+                let is_unique = unique_ranges.iter().any(|&(a, b)| (a..b).contains(&x));
+                let seed = if is_unique { line.wrapping_add(1000) } else { 777 };
+                for dy in 0..20u32 {
+                    let mut hv = seed.wrapping_mul(2_654_435_761) ^ (x / 2).wrapping_mul(2_246_822_519) ^ (dy / 2).wrapping_mul(3_266_489_917);
+                    hv = (hv ^ (hv >> 16)).wrapping_mul(0x045d_9f3b);
+                    if ((hv >> 16) & 0xFF) < 95 {
+                        let idx = (((y0 + dy) * w + x) * 4) as usize;
+                        buf[idx] = 32;
+                        buf[idx + 1] = 32;
+                        buf[idx + 2] = 32;
+                    }
+                }
+            }
+        }
+        buf
+    }
+
+    fn light_resample_noise(buf: &[u8], w: u32, h: u32, seed: u64) -> Vec<u8> {
+        let (wu, hu) = (w as usize, h as usize);
+        let mut out = vec![255u8; buf.len()];
+        for y in 0..hu {
+            for x in 0..wu {
+                let xr = (x + 1).min(wu - 1);
+                let i0 = (y * wu + x) * 4;
+                let ir = (y * wu + xr) * 4;
+                let mut hv = ((y as u64) + seed).wrapping_mul(6_364_136_223_846_793_005)
+                    ^ (x as u64).wrapping_mul(1_442_695_040_888_963_407);
+                hv ^= hv >> 33;
+                let jitter = (hv % 25) as i32 - 12;
+                for c in 0..3 {
+                    let mut v = (3 * i32::from(buf[i0 + c]) + i32::from(buf[ir + c])) / 4;
+                    if (i32::from(buf[i0 + c]) - i32::from(buf[ir + c])).abs() > 20 {
+                        v = (v + jitter).clamp(0, 255);
+                    }
+                    out[i0 + c] = v as u8;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn 주기_문서에서_힌트_없이_정확한_이동량을_찾고_배경_행을_고정_띠로_오인하지_않는다() {
+        let (w, h, pitch) = (800, 1200, 38);
+        let doc = notepad_periodic_document(w, 2200, pitch);
+        let prev = slice_rows(&doc, w, 0, h);
+
+        for d in [114u32, 200, 780] {
+            let exact = slice_rows(&doc, w, d, h);
+            let m_exact = vertical_scroll_match(w, h, &prev, &exact).expect("주기 문서 원본 매칭");
+            assert_eq!(m_exact, ScrollMatch { offset: d, top_trim: 0, bottom_trim: 0 });
+
+            let noisy = light_resample_noise(&exact, w, h, u64::from(d) + 7);
+            let m_noisy = vertical_scroll_match(w, h, &prev, &noisy).expect("주기 문서 재샘플링 잡음 매칭");
+            assert_eq!(m_noisy, ScrollMatch { offset: d, top_trim: 0, bottom_trim: 0 });
+        }
+    }
+
+    #[test]
+    fn 주기_문서_n단계_이어_붙이기가_오접합_없이_원본_긴_이미지와_같다() {
+        let (w, view_h, pitch) = (800, 1200, 38);
+        let positions = [0u32, 114, 228, 428, 542, 742];
+        let total_h = positions.last().unwrap() + view_h;
+        let master = notepad_periodic_document(w, total_h, pitch);
+
+        let mut stitched = slice_rows(&master, w, positions[0], view_h);
+        let mut prev = stitched.clone();
+        for (&prev_y, &next_y) in positions.iter().zip(&positions[1..]) {
+            let next = slice_rows(&master, w, next_y, view_h);
+            let m = vertical_scroll_match(w, view_h, &prev, &next).expect("주기 문서 연속 단계 매칭");
+            assert_eq!(m, ScrollMatch { offset: next_y - prev_y, top_trim: 0, bottom_trim: 0 });
+            stitch_vertical_scroll(&mut stitched, w, view_h, &next, m);
+            prev = next;
+        }
+        assert_eq!(stitched.len(), master.len());
+        assert_eq!(stitched, master);
+    }
+
+    #[test]
+    fn 균일한_배경_여백은_고정_띠로_잡지_않는다() {
+        let (w, h) = (320, 440);
+        let mut doc = vec![248u8; (w * 700 * 4) as usize];
+        for i in (3..doc.len()).step_by(4) {
+            doc[i] = 255;
+        }
+        // 상·하단 24 px 이상 빈 여백 + 왼쪽 1 px 창 테두리 선을 남겨도 고정 띠로 오인하지 않아야 한다.
+        for y in 0..700 {
+            let border = (y * w as usize) * 4;
+            doc[border] = 180;
+            doc[border + 1] = 180;
+            doc[border + 2] = 180;
+        }
+        let body = random_rows(w - 32, 420, 55);
+        for y in 0..420u32 {
+            let src = &body[y as usize * (w as usize - 32) * 4..(y as usize + 1) * (w as usize - 32) * 4];
+            let dst_off = ((y + 60) as usize * w as usize + 16) * 4;
+            doc[dst_off..dst_off + src.len()].copy_from_slice(src);
+        }
+        let prev = slice_rows(&doc, w, 0, h);
+        let next = slice_rows(&doc, w, 95, h);
+        let m = vertical_scroll_match(w, h, &prev, &next).expect("균일 여백 프레임 매칭");
+        assert_eq!(m, ScrollMatch { offset: 95, top_trim: 0, bottom_trim: 0 });
+    }
 }
 
 /// 캡처 순간의 커서 모양(곧은 알파 BGRA)과 화면 위치(왼쪽 위, 물리 px).

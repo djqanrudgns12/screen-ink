@@ -8,7 +8,7 @@ use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::shortcuts::{KeyboardEnv, LiveBinding};
 use ink_domain::snapshot::{RawWindow, SelfDomNode, SurfaceSnapshot};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 pub mod replay;
@@ -97,6 +97,18 @@ pub struct Screen {
     pub captures: usize,
     /// 진짜 이미지(재생 시험). 없으면 검은 작은 이미지.
     pub frames: Option<Vec<Frame>>,
+    /// 스크롤 캡처: `scroll_down` 한 번마다 다음 프레임 묶음으로 바뀐다.
+    pub scrolled_frames: VecDeque<Vec<Frame>>,
+    /// 스크롤 캡처: `prepare_scroll_target`이 돌려줄 오류(없으면 성공)
+    pub scroll_target_error: Option<String>,
+    /// 스크롤 캡처: `scroll_down`이 돌려줄 오류(없으면 성공)
+    pub scroll_down_error: Option<String>,
+    /// 스크롤 캡처: 앞으로 이만큼은 `scroll_down`이 "건너뜀"(보조 키 누름)을 돌려준다
+    pub scroll_skips: u32,
+    /// 스크롤 캡처: 실제로 보낸 휠 단계 수
+    pub scrolls: u32,
+    /// 스크롤 캡처: 예상 세로 이동량 힌트(물리 px)
+    pub scroll_step_px: Option<u32>,
     /// 창 → H 자식 창
     pub children: HashMap<u64, Vec<PhysRect>>,
     /// v3: 우리 앱 창 스냅숏
@@ -134,6 +146,12 @@ impl Default for Screen {
             fail_reason: None,
             captures: 0,
             frames: None,
+            scrolled_frames: VecDeque::new(),
+            scroll_target_error: None,
+            scroll_down_error: None,
+            scroll_skips: 0,
+            scrolls: 0,
+            scroll_step_px: None,
             children: HashMap::new(),
             self_surfaces: SurfaceSnapshot::default(),
             self_dom: HashMap::new(),
@@ -205,6 +223,34 @@ impl MonitorProbe for FakeScreen {
 
     fn cursor(&self) -> PhysPoint {
         self.0.lock().unwrap().cursor
+    }
+
+    fn set_cursor(&self, point: PhysPoint) {
+        self.0.lock().unwrap().cursor = point;
+    }
+
+    fn prepare_scroll_target(&self) -> Result<(), String> {
+        self.0.lock().unwrap().scroll_target_error.clone().map_or(Ok(()), Err)
+    }
+
+    fn scroll_down(&self) -> Result<bool, String> {
+        let mut screen = self.0.lock().unwrap();
+        if screen.scroll_skips > 0 {
+            screen.scroll_skips -= 1;
+            return Ok(false);
+        }
+        if let Some(err) = screen.scroll_down_error.clone() {
+            return Err(err);
+        }
+        screen.scrolls += 1;
+        if let Some(frames) = screen.scrolled_frames.pop_front() {
+            screen.frames = Some(frames);
+        }
+        Ok(true)
+    }
+
+    fn scroll_step_px(&self, _monitor: &Monitor) -> Option<u32> {
+        self.0.lock().unwrap().scroll_step_px
     }
 }
 

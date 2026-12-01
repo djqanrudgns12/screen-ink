@@ -15,7 +15,7 @@
   /**
    * 화면 위 검은 알약 섬(S17 / F09 / F10 / F18).
    * @type {{
-   *   variant?: 'region' | 'window' | 'record' | 'draw' | 'zoom' | 'board' | 'result' | 'delay' | 'pin' | 'problem' | 'off' | 'security' | 'info',
+   *   variant?: 'region' | 'window' | 'record' | 'draw' | 'zoom' | 'board' | 'result' | 'delay' | 'scroll' | 'pin' | 'problem' | 'off' | 'security' | 'info',
    *   text: string,
    *   lead?: string,
    *   detail?: string,
@@ -385,7 +385,7 @@
       <span class="ink-island-main">
         {#if lead}
           <strong>{lead}</strong>{text}
-        {:else if variant === 'region' || variant === 'window' || variant === 'delay' || variant === 'zoom' || variant === 'board'}
+        {:else if variant === 'region' || variant === 'window' || variant === 'delay' || variant === 'scroll' || variant === 'zoom' || variant === 'board'}
           <strong>{text}</strong>
         {:else}
           {text}

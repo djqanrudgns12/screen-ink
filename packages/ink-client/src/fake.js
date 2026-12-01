@@ -10,6 +10,7 @@ const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shi
 function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
+    'capture.fixedWidth': 640, 'capture.fixedHeight': 480,
     'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
     'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
@@ -57,7 +58,15 @@ const CAPTURE_ISLAND = {
   window: { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: 'F2', label: '활성 창' }, { key: 'Esc', label: '취소' }] },
   record: { text: '녹화 범위', variant: 'region', hints: [{ key: '드래그', label: '범위' }, { key: '클릭', label: '모니터' }, { key: 'Esc', label: '취소' }] },
 };
-const CAPTURE_ACTION = { 'capture.region': 'region', 'capture.window': 'window', 'record.toggle': 'record' };
+const CAPTURE_ACTION = {
+  'capture.region': 'region',
+  'capture.window': 'window',
+  'capture.pickWindow': 'window',
+  'capture.fixed': 'fixed',
+  'capture.freehand': 'freehand',
+  'capture.scroll': 'scroll',
+  'record.toggle': 'record',
+};
 const DRAW_ACTION = { draw: 'draw', board: 'board', 'draw.restore': 'restore' };
 const DRAW_TOOLS = { pen: '펜', marker: '형광펜', text: '글자', select: '고르기', eraser: '지우개', pan: '손' };
 const BOARD_SHORT_KO = {
@@ -397,16 +406,57 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let toastSeq = 0;
   /** @type {any} */
   let lastToast = null;
+  /** @type {{ w: number, h: number } | null} */
+  let lastRawToastSize = null;
   /** @type {string | null} */
   let lastSavedPath = null;
+  /** @type {{ rect: { x: number, y: number, w: number, h: number }, resultRect: { x: number, y: number, w: number, h: number } } | null} */
+  let scrollSession = null;
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let delayTimer = null;
+  const cancelScrollQuiet = () => {
+    if (!scrollSession) return;
+    scrollSession = null;
+    island({ kind: 'end', text: '' });
+  };
+  const cancelDelayQuiet = () => {
+    if (delayTimer === null) return;
+    clearInterval(delayTimer);
+    delayTimer = null;
+    island({ kind: 'end', text: '' });
+  };
   const resolveTargetFolder = (source) => {
     const isQuick = source === 'quickScreen' || source === 'activeWindow' || source === 'windowPick';
     if (isQuick && settings['capture.quickFolder']) return settings['capture.quickFolder'];
     return settings['output.folder'];
   };
   const joinFolder = (folder, name) => (folder.endsWith('/') || folder.endsWith('\\') ? `${folder}${name}` : `${folder}${isMac ? '/' : '\\'}${name}`);
-  const estimateSavedBytes = (w, h, format, quality, scaleMode) => {
-    const px = Math.max(1, w * h) * (scaleMode === 'logical1x' ? 0.5 : 1);
+  /**
+   * Rust `SaveImageOpts::target_size`(`crates/ink-domain/src/output.rs`)와 동일한 출력 해상도 계산.
+   * 4:1을 넘는 긴 띠(스크롤 캡처 등)는 `max1920`에서 짧은 변을 1920px 기준으로 맞춘다.
+   */
+  const computeTargetSize = (w, h, scaleMode, { canScale1x = true, sourceScale = 2 } = {}) => {
+    const iw = Math.max(0, Math.round(w));
+    const ih = Math.max(0, Math.round(h));
+    if (iw === 0 || ih === 0) return { w: iw, h: ih };
+    let factor = 1;
+    if (scaleMode === 'logical1x') {
+      if (canScale1x && Number.isFinite(sourceScale) && sourceScale > 1.01) {
+        factor = 1 / sourceScale;
+      }
+    } else if (scaleMode === 'half') {
+      factor = 0.5;
+    } else if (scaleMode === 'max1920') {
+      const longSide = Math.max(iw, ih);
+      const shortSide = Math.min(iw, ih);
+      const base = longSide > shortSide * 4 ? shortSide : longSide;
+      factor = Math.min(1, 1920 / base);
+    }
+    const clampSide = (side) => Math.max(1, Math.min(side, Math.round(side * factor)));
+    return { w: clampSide(iw), h: clampSide(ih) };
+  };
+  const estimateSavedBytes = (w, h, format, quality) => {
+    const px = Math.max(1, w * h);
     const factor =
       format === 'png'
         ? 0.42
@@ -424,6 +474,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     canDraw = true,
     savedName = null,
     savedPath = null,
+    targetFolderOverride = null,
     savedBytes = null,
     format = undefined,
     quality = undefined,
@@ -435,18 +486,23 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     const fmt = format ?? String(settings['output.format'] || 'png');
     const qual = quality ?? String(settings['output.quality'] || 'balanced');
     const scale = scaleMode ?? String(settings['output.scaleMode'] || 'native');
-    const targetFolder = resolveTargetFolder(source);
+    const targetFolder = targetFolderOverride ?? resolveTargetFolder(source);
+    lastRawToastSize = { w: rect.w, h: rect.h };
+    const outSize =
+      kind === 'copy'
+        ? { w: rect.w, h: rect.h }
+        : computeTargetSize(rect.w, rect.h, scale, { canScale1x, sourceScale: canScale1x ? 2 : 1 });
     const name = savedName ?? (kind !== 'copy' ? `수업_2026-03-04_09050${++saveSeq}.${fmt}` : null);
     if (kind !== 'copy') savedImageCount += 1;
     const fullPath = savedPath ?? (name ? joinFolder(targetFolder, name) : null);
     if (fullPath) lastSavedPath = fullPath;
-    const bytes = kind !== 'copy' ? (savedBytes ?? estimateSavedBytes(rect.w, rect.h, fmt, qual, scale)) : undefined;
+    const bytes = kind !== 'copy' ? (savedBytes ?? estimateSavedBytes(outSize.w, outSize.h, fmt, qual)) : undefined;
     const toast = {
       id: ++toastSeq,
       kind,
       source,
-      width: rect.w,
-      height: rect.h,
+      width: outSize.w,
+      height: outSize.h,
       ...(frameUrl ? { thumbUrl: frameUrl } : {}),
       ...(hex ? { hex } : {}),
       ...(fullPath ? { savedPath: fullPath } : {}),
@@ -792,6 +848,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
         value = tenths / 10;
       }
+      if (path === 'capture.fixedWidth' || path === 'capture.fixedHeight') {
+        const n = Number(value);
+        if (!Number.isInteger(n) || n < 1 || n > 8192) {
+          return { ok: false, error: '1~8192 사이 정수만 가능해요', state: state() };
+        }
+        value = n;
+      }
       if (path === 'pin.mixPool' && (!Array.isArray(value) || value.filter((t) => PIN_THEME_LIST.includes(t)).length === 0)) {
         return { ok: false, error: '최소 1개 이상 선택해야 해요', state: state() };
       }
@@ -907,6 +970,68 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     // 고르기 흉내: 커서 주변에 큰 것 → 작은 것 사슬(화면 › 창 › 표 › 2행)을 만들고 휠로 단계를 바꾼다.
     async captureInput(input) {
       if (mode.mode !== 'capture') return;
+      if (input.type === 'finishCustom') {
+        const modeKind = mode.kind;
+        if (mode.session !== input.session || !['fixed', 'freehand', 'scroll'].includes(modeKind)) return;
+        const isEn = settings['general.lang'] === 'en';
+        // 고정 영역 Enter는 점 없이 온다 — Rust처럼 지금 커서(가짜: 화면 가운데) 기준
+        const rawPoints = input.points.length || modeKind !== 'fixed' ? input.points : [{ x: 960, y: 540 }];
+        if (!rawPoints.length) return;
+        const points = modeKind === 'freehand' ? rawPoints.slice(0, 4096) : rawPoints;
+        const clamped = points.map((p) => ({
+          x: Math.max(0, Math.min(1919, Math.round(p.x))),
+          y: Math.max(0, Math.min(1079, Math.round(p.y))),
+        }));
+        const minX = Math.min(...clamped.map((p) => p.x));
+        const minY = Math.min(...clamped.map((p) => p.y));
+        const maxX = Math.max(...clamped.map((p) => p.x));
+        const maxY = Math.max(...clamped.map((p) => p.y));
+        const rawW = maxX - minX + 1;
+        const rawH = maxY - minY + 1;
+        if (modeKind === 'freehand' && (clamped.length < 3 || rawW <= 2 || rawH <= 2)) {
+          island({ kind: 'info', text: isEn ? 'Draw a slightly larger shape' : '모양을 조금 더 크게 그려 주세요' });
+          return;
+        }
+        const w = modeKind === 'fixed' ? Math.min(1920, settings['capture.fixedWidth']) : rawW;
+        const h = modeKind === 'fixed' ? Math.min(1080, settings['capture.fixedHeight']) : rawH;
+        const x =
+          modeKind === 'fixed'
+            ? Math.max(0, Math.min(1920 - w, clamped[0].x - Math.floor(w / 2)))
+            : minX;
+        const y =
+          modeKind === 'fixed'
+            ? Math.max(0, Math.min(1080 - h, clamped[0].y - Math.floor(h / 2)))
+            : minY;
+        // Rust와 같은 최소 크기(논리 48×160 pt, 가짜 모니터는 배율 1)
+        if (modeKind === 'scroll') {
+          if (w < 48 || h < 160) {
+            island({ kind: 'info', text: isEn ? 'Select a larger scrolling area' : '스크롤할 영역을 조금 더 크게 골라 주세요' });
+            return;
+          }
+          endCaptureQuiet();
+          const resultRect = { x, y, w, h: Math.min(16383, h * 3) };
+          scrollSession = { rect: { x, y, w, h }, resultRect };
+          const cancelKey = combos['c-cancel'] || 'Esc';
+          const finishKey = combos.scroll || '';
+          island({
+            kind: 'mode',
+            mode: 'scroll',
+            variant: 'scroll',
+            text: isEn ? 'Capturing scrolling content' : '스크롤 캡처 중',
+            button: { label: isEn ? 'Finish' : '완료', action: 'capture.scrollFinish', ...(finishKey ? { key: finishKey } : {}) },
+            secondaryButton: { label: isEn ? 'Cancel' : '취소', action: 'capture.scrollCancel' },
+            secondaryButtonKey: cancelKey,
+            hints: [{ key: cancelKey, label: isEn ? 'Cancel' : '취소' }],
+          });
+          return;
+        }
+        endCaptureQuiet();
+        lastRange = { x, y, w, h };
+        rememberCapture(lastRange);
+        changed();
+        emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: modeKind, rect: lastRange, canDraw: true });
+        return;
+      }
       const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
       const chainAt = (p) => [
         { name: '화면', r: { x: 0, y: 0, w: 1920, h: 1080 } },
@@ -1415,7 +1540,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async setCaptureToastFocusable() {},
     async saveLastWith(toastId, opts, saveAs = false) {
       if (toastId != null && lastToast && Number(lastToast.id) !== Number(toastId)) return;
-      const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+      const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
       const source = lastToast?.source ?? 'quickScreen';
       const fmt = opts?.format ?? String(settings['output.format'] || 'png');
       const qual = opts?.quality ?? String(settings['output.quality'] || 'balanced');
@@ -1434,6 +1559,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             canDraw: lastToast?.canDraw ?? Boolean(lastRange),
             savedName,
             savedPath: joinFolder(oneOffFolder, savedName),
+            targetFolderOverride: oneOffFolder,
             format: fmt,
             quality: qual,
             scaleMode: scale,
@@ -1651,10 +1777,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     get keptInk() { return kept; },
     /** 시험용: 잠금 같은 시스템 사건 흉내 — Rust처럼 판서를 먼저 끝낸다(늦은 끝으로 보관) */
     simulateLock() {
+      cancelDelayQuiet();
+      cancelScrollQuiet();
       const hadRecent = recent.length > 0;
       forgetRecent();
       if (lastToast) {
         lastToast = null;
+        lastRawToastSize = null;
         emit({ type: 'captureToast', toast: null });
       }
       if (mode.mode === 'draw') endDraw(true);
@@ -1663,7 +1792,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async run(action, id, opts) {
       if (action === 'island.ready') return;
       if (action === 'captureToast.hidden') {
-        if (id == null || !lastToast || Number(lastToast.id) === Number(id)) lastToast = null;
+        if (id == null || !lastToast || Number(lastToast.id) === Number(id)) {
+          lastToast = null;
+          lastRawToastSize = null;
+        }
         return;
       }
       if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick') return;
@@ -1674,6 +1806,74 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           nextFrameUrl = entry.drawUrl;
           return this.run('draw');
         }
+        return;
+      }
+      if (action === 'capture.scrollFinish') {
+        if (!scrollSession) return;
+        const finished = scrollSession;
+        scrollSession = null;
+        island({ kind: 'end', text: '' });
+        lastRange = finished.resultRect;
+        rememberCapture(lastRange);
+        changed();
+        emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: 'scroll', rect: lastRange, canDraw: false });
+        return;
+      }
+      if (action === 'capture.scrollCancel') {
+        cancelScrollQuiet();
+        return;
+      }
+      if (action === 'capture.desktop' || action === 'capture.repeat' || action === 'capture.delay') {
+        if (action === 'capture.delay') {
+          const isEn = settings['general.lang'] === 'en';
+          if (delayTimer !== null) {
+            cancelDelayQuiet();
+            island({ kind: 'info', text: isEn ? 'Delayed capture cancelled' : '지연 캡처를 취소했어요' });
+            return;
+          }
+          cancelScrollQuiet();
+          if (mode.mode === 'draw') endDraw(true);
+          endZoom();
+          endCaptureQuiet();
+          let left = Math.max(1, Math.min(60, Number(settings['capture.delay'] ?? 3) || 3));
+          const cancelKey = combos['c-cancel'] || 'Esc';
+          const emitDelay = (sec) => {
+            island({
+              kind: 'mode',
+              mode: 'delay',
+              variant: 'delay',
+              countdown: sec,
+              text: isEn ? 's · Area capture' : '초 뒤 범위 캡처',
+              hints: [{ key: cancelKey, label: isEn ? 'Cancel' : '취소' }],
+            });
+          };
+          emitDelay(left);
+          delayTimer = setInterval(() => {
+            left -= 1;
+            if (left <= 0) {
+              cancelDelayQuiet();
+              void this.run('capture.region');
+              return;
+            }
+            emitDelay(left);
+          }, 1000);
+          delayTimer.unref?.();
+          return;
+        }
+        cancelDelayQuiet();
+        cancelScrollQuiet();
+        const rect = action === 'capture.desktop' ? { x: 0, y: 0, w: 1920, h: 1080 } : lastRange;
+        if (!rect) {
+          island({ kind: 'info', text: '이전 범위가 없어요' });
+          return;
+        }
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        endCaptureQuiet();
+        lastRange = rect;
+        rememberCapture(rect);
+        changed();
+        emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: action === 'capture.desktop' ? 'desktop' : 'lastRange', rect });
         return;
       }
       if (action === 'capture.active') {
@@ -1942,6 +2142,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (CAPTURE_ACTION[action]) {
+        cancelDelayQuiet();
+        cancelScrollQuiet();
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
         lastRange = null;
@@ -1966,14 +2168,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             kind,
             cursor: { x: 760, y: 420 },
             nativeFrame: false,
-            singleSurface: Boolean(settings['capture.singleSurface']),
+            // 사용자 지정 선택은 Rust처럼 단일 표면 강제 · 첫 강조 없음
+            singleSurface: ['fixed', 'freehand', 'scroll'].includes(kind) || Boolean(settings['capture.singleSurface']),
             epoch: captureEpoch,
-            highlight: { x: 480, y: 220, w: 960, h: 560 },
+            ...(['fixed', 'freehand', 'scroll'].includes(kind) ? {} : { highlight: { x: 480, y: 220, w: 960, h: 560 } }),
+            ...(kind === 'fixed' ? { fixedSize: [settings['capture.fixedWidth'], settings['capture.fixedHeight']] } : {}),
             monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
           },
         });
         changed();
-        island({ kind: 'mode', mode: kind, ...CAPTURE_ISLAND[kind] });
+        island({
+          kind: 'mode', mode: kind,
+          ...(CAPTURE_ISLAND[kind] ?? { variant: 'region', text: {
+            fixed: '고정 영역을 클릭하세요', freehand: '캡처할 모양을 그리세요', scroll: '스크롤할 내용만 드래그하세요',
+          }[kind] }),
+        });
         return;
       }
       if (action === 'capture.restore') {
@@ -2066,7 +2275,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'capture.saveLast') {
-        const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+        const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
         const source = lastToast?.source ?? 'quickScreen';
         emitCaptureToast({
           kind: 'save',
@@ -2082,48 +2291,33 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (action === 'capture.saveLastAs') {
         emit({ type: 'captureToastDialog', open: true });
         try {
-          const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+          const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
           const source = lastToast?.source ?? 'quickScreen';
           const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
           const fmt = String(settings['output.format'] || 'png');
-          const qual = String(settings['output.quality'] || 'balanced');
-          const scale = String(settings['output.scaleMode'] || 'native');
           const savedName = `직접지정_090507.${fmt}`;
-          const savedPath = joinFolder(oneOffFolder, savedName);
-          lastSavedPath = savedPath;
-          if (settings['capture.toastDuration'] !== 'off') {
-            lastToast = {
-              id: ++toastSeq,
-              kind: 'save',
-              source,
-              width: rect.w,
-              height: rect.h,
-              ...(frameUrl ? { thumbUrl: frameUrl } : {}),
-              ...(lastToast?.hex ? { hex: lastToast.hex } : {}),
-              savedPath,
-              savedName,
-              savedBytes: estimateSavedBytes(rect.w, rect.h, fmt, qual, scale),
-              format: fmt,
-              quality: qual,
-              scaleMode: scale,
-              canScale1x: lastToast?.canScale1x ?? true,
-              targetFolder: oneOffFolder,
-              fellBackPictures: false,
-              occludedIncluded: false,
-              morphed: true,
-              canDraw: lastToast?.canDraw ?? Boolean(lastRange),
-              ...(lastToast?.drawKey ? { drawKey: lastToast.drawKey } : {}),
-              duration: settings['capture.toastDuration'] || '5s',
-            };
-            emit({ type: 'captureToast', toast: lastToast });
-          }
+          emitCaptureToast({
+            kind: 'save',
+            source,
+            rect,
+            hex: lastToast?.hex ?? null,
+            morphed: true,
+            canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+            savedName,
+            savedPath: joinFolder(oneOffFolder, savedName),
+            targetFolderOverride: oneOffFolder,
+            format: fmt,
+            quality: String(settings['output.quality'] || 'balanced'),
+            scaleMode: String(settings['output.scaleMode'] || 'native'),
+            canScale1x: lastToast?.canScale1x ?? true,
+          });
         } finally {
           emit({ type: 'captureToastDialog', open: false });
         }
         return;
       }
       if (action === 'capture.copyLast') {
-        const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+        const rect = lastRawToastSize ?? { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
         const source = lastToast?.source ?? 'quickScreen';
         emitCaptureToast({
           kind: 'both',

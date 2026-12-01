@@ -2,6 +2,11 @@
 //! UI의 `InkClient` 명령 하나 = `InkService` 메서드 하나.
 
 pub mod capture;
+mod capture_extra;
+pub use capture_extra::{
+    ScrollFrameOutcome, ScrollStitcher, MAX_SCROLL_HEIGHT, MAX_SCROLL_PIXELS, MAX_SCROLL_SKIPS, MAX_SCROLL_STEPS, MIN_SCROLL_H_PT, MIN_SCROLL_W_PT,
+    SCROLL_CURSOR_SLOP, SCROLL_SETTLE_MS,
+};
 pub mod case;
 pub mod draw;
 pub mod live_zoom;
@@ -22,7 +27,7 @@ pub use ports::{BorderStyle, PinError, WindowPinner};
 pub use ports::{
     AutostartControl, Clipboard, ClipboardPinRead, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart, NoopUpdater,
     Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, ReadyUpdate, SavedFile, ScreenSource, SettingsStore, StoreError, StoreLocation, SystemEvent,
-    SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_SCREEN_PERMISSION,
+    SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_ACCESSIBILITY_PERMISSION, NO_SCREEN_PERMISSION,
 };
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;

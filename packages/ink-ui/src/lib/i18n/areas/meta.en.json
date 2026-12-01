@@ -160,7 +160,7 @@
   "meta.setting.output.folder": "Save folder",
   "meta.setting.output.format": "Image file format",
   "meta.setting.output.quality": "Image save quality",
-  "meta.setting.output.scaleMode": "HiDPI save size",
+  "meta.setting.output.scaleMode": "Export resolution",
   "meta.setting.output.template": "File name",
   "meta.setting.pin.imageFrame": "Pasted image frame",
   "meta.setting.pin.kindThemes": "Per-kind card themes",
@@ -206,5 +206,7 @@
   "meta.storage.portable": "Portable",
   "meta.value.countItems": "{n}",
   "meta.value.zoomFollow.instantFull": "Instant",
-  "meta.value.zoomFollow.smoothFull": "Smooth center"
+  "meta.value.zoomFollow.smoothFull": "Smooth center",
+  "meta.setting.capture.fixedWidth": "Fixed region width",
+  "meta.setting.capture.fixedHeight": "Fixed region height"
 }
