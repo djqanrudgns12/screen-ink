@@ -83,6 +83,8 @@ pub enum TapEvent {
     Unlock { session: u64, cursor: PhysPoint },
     /// 보조 키 없는 Esc
     Escape { session: u64 },
+    /// 전환 안전망(5s) 만료 통지(A-02)
+    TransitionTimedOut { session: u64 },
 }
 
 /// 트랙패드 연속 스크롤에서 한 칸으로 볼 포인트(판서 휠 문턱과 같음).
@@ -137,8 +139,8 @@ extern "C" {
     fn CFRelease(cf: CFTypeRef);
 }
 
-/// `Transitioning` 최후 안전 워치독 상한(DZ-02: 콜드 판서 진입 중 500ms 맹목 롤백 금지).
-pub const TRANSITION_TIMEOUT_MS: u64 = 2000;
+/// `Transitioning` 최후 안전 워치독 상한(A-02: 느린 웹뷰 표시 허용 + 시스템 입력 잠금 최후 안전망 5 s).
+pub const TRANSITION_TIMEOUT_MS: u64 = 5000;
 pub const RIGHT_DEBOUNCE_MS: u64 = 220;
 const START_WAIT_MS: u64 = 300;
 const DRAIN_WAIT_MS: u64 = 100;
@@ -249,18 +251,26 @@ impl TapMachine {
         self.cancel_transition();
     }
 
-    fn effective_mode(&mut self, now_ms: u64) -> HookMode {
+    fn effective_mode(&mut self, now_ms: u64) -> (HookMode, bool) {
+        let mut timed_out = false;
         if self.mode == HookMode::Transitioning {
             if let Some(since) = self.transition_since_ms {
                 if self.epoch == self.transition_epoch && now_ms.saturating_sub(since) >= TRANSITION_TIMEOUT_MS {
-                    // DZ-02: 최후 안전망 — 동일 에폭 2000ms 경과 시에만 Active(LiveZoom)로 복구.
+                    // A-02: 최후 안전망 — 동일 에폭 5000ms 경과 시 Active 복구 + swallow 정리.
                     self.mode = HookMode::Active;
                     self.transition_since_ms = None;
+                    self.swallow_left_up = false;
+                    self.swallow_right_up = false;
                     self.epoch = self.epoch.wrapping_add(1);
+                    timed_out = true;
                 }
             }
         }
-        self.mode
+        (self.mode, timed_out)
+    }
+
+    pub fn poll_transition_timeout(&mut self, now_ms: u64, session: u64) -> Option<TapEvent> {
+        self.effective_mode(now_ms).1.then_some(TapEvent::TransitionTimedOut { session })
     }
 
     fn eat_right_down(&mut self) -> (bool, Option<TapEvent>) {
@@ -278,7 +288,8 @@ impl TapMachine {
     }
 
     pub fn should_intercept_key(&mut self, draining: bool, now_ms: u64) -> bool {
-        !draining && self.effective_mode(now_ms) == HookMode::Active
+        let (mode, timed_out) = self.effective_mode(now_ms);
+        !draining && !timed_out && mode == HookMode::Active
     }
 
     /// 반환: `(이벤트를 삼킬지, 휠 이벤트를 발행할지)`.
@@ -286,7 +297,11 @@ impl TapMachine {
         if draining || shift || !self.monitor.contains(cursor) {
             return (false, false);
         }
-        match self.effective_mode(now_ms) {
+        let (mode, timed_out) = self.effective_mode(now_ms);
+        if timed_out {
+            return (false, false);
+        }
+        match mode {
             HookMode::Active => (true, true),
             HookMode::Transitioning => (true, false),
             HookMode::Paused => (false, false),
@@ -306,7 +321,12 @@ impl TapMachine {
             };
         }
 
-        match self.effective_mode(now_ms) {
+        let (mode, timed_out) = self.effective_mode(now_ms);
+        if timed_out {
+            return (false, Some(TapEvent::TransitionTimedOut { session }));
+        }
+
+        match mode {
             HookMode::Transitioning => match kind {
                 LEFT_MOUSE_DOWN => {
                     if self.monitor.contains(cursor) {
@@ -328,7 +348,16 @@ impl TapMachine {
                 _ => (false, None),
             },
             HookMode::Paused => match kind {
+                LEFT_MOUSE_DOWN => {
+                    // A-02: Paused에서 새 좌클릭 Down이 들어오면 잔류 swallow_left_up 해제.
+                    self.swallow_left_up = false;
+                    (false, None)
+                }
                 LEFT_MOUSE_UP => (std::mem::take(&mut self.swallow_left_up), None),
+                RIGHT_MOUSE_DOWN => {
+                    self.swallow_right_up = false;
+                    (false, None)
+                }
                 RIGHT_MOUSE_UP => (self.take_right_up(), None),
                 _ => (false, None),
             },
@@ -482,6 +511,14 @@ extern "C" fn tap_cb(_proxy: CFTypeRef, kind: u32, event: CFTypeRef, user: *mut 
         let now_ms = monotonic_ms();
         ctx.sync_host_state();
         let draining = ctx.draining.load(Ordering::SeqCst);
+        let session = ctx.session.load(Ordering::SeqCst);
+        if !draining {
+            if let Some(ev) = ctx.machine.poll_transition_timeout(now_ms, session) {
+                ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
+                (ctx.cb)(ev);
+                return event;
+            }
+        }
         if kind == KEY_DOWN {
             if !ctx.machine.should_intercept_key(draining, now_ms) {
                 return event;
@@ -489,7 +526,6 @@ extern "C" fn tap_cb(_proxy: CFTypeRef, kind: u32, event: CFTypeRef, user: *mut 
             // SAFETY: 살아 있는 사건의 값 읽기.
             let (code, flags) = unsafe { (CGEventGetIntegerValueField(event, FIELD_KEYCODE), CGEventGetFlags(event)) };
             if code == KEY_ESCAPE && flags & FLAG_MODIFIERS == 0 {
-                let session = ctx.session.load(Ordering::SeqCst);
                 (ctx.cb)(TapEvent::Escape { session });
                 return std::ptr::null();
             }
@@ -499,7 +535,6 @@ extern "C" fn tap_cb(_proxy: CFTypeRef, kind: u32, event: CFTypeRef, user: *mut 
             // SAFETY: 살아 있는 사건의 위치 읽기.
             let at = unsafe { CGEventGetLocation(event) };
             let cursor = ctx.space.to_phys(at.x, at.y);
-            let session = ctx.session.load(Ordering::SeqCst);
             let (eat, maybe_ev) = ctx.machine.on_button_at(kind, cursor, session, draining, now_ms);
             ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
             if let Some(ev) = maybe_ev {
@@ -802,26 +837,30 @@ mod tests {
         assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, out, 5, false, 1060), (true, None));
         assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, out, 5, false, 1130), (false, None));
 
-        // DZ-02: 600ms 콜드 판서 진입 중 확대 훅 부활 0건, 2000ms+에폭 워치독으로 Active 복구
+        // DZ-02 / A-02: 2500ms 콜드 판서 진입 중에도 Transitioning 유지, 5000ms+에폭 워치독으로 Active 복구 + TransitionTimedOut 통지
         assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 2000).0);
         assert_eq!(m.mode(), HookMode::Transitioning);
-        assert_eq!(m.should_intercept_scroll(p, false, false, 2600), (true, false));
+        assert_eq!(m.should_intercept_scroll(p, false, false, 4500), (true, false));
         assert_eq!(m.mode(), HookMode::Transitioning);
-        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 2600), (true, None));
-        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 6, false, 2610), (true, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 4500), (true, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 6, false, 4510), (true, None));
         assert_eq!(m.mode(), HookMode::Transitioning);
-        // 2000ms 경과 시 Active(LiveZoom)로 최후 안전 복구
-        assert!(!m.on_button_at(RIGHT_MOUSE_UP, p, 6, false, 4000).0);
+        // 5000ms 경과 시 Active(LiveZoom)로 최후 안전 복구 + TransitionTimedOut 발행
+        assert_eq!(
+            m.on_button_at(RIGHT_MOUSE_UP, p, 6, false, 7000),
+            (false, Some(TapEvent::TransitionTimedOut { session: 6 }))
+        );
         assert_eq!(m.mode(), HookMode::Active);
+        assert_eq!(m.pending_ups_mask(), 0);
 
         // draining 중 짝 LeftUp·RightUp 흡수
-        m.arm_return_from_draw(5000);
-        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 7, false, 5010).0);
-        assert!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 7, false, 5012).0);
+        m.arm_return_from_draw(8000);
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 7, false, 8010).0);
+        assert!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 7, false, 8012).0);
         assert_eq!(m.on_button(RIGHT_MOUSE_UP, out, 7, true), (true, None));
         assert_eq!(m.on_button(LEFT_MOUSE_UP, out, 7, true), (true, None));
         assert_eq!(m.pending_ups_mask(), 0);
-        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, out, 7, false, 5100), (false, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, out, 7, false, 8100), (false, None));
         let (rd, ru) = m.swallowed_right_counts();
         assert_eq!(rd, ru, "우클릭 Down/Up 짝 불변식");
     }
@@ -904,5 +943,25 @@ mod tests {
             unsafe { stop_and_release_run_loop(rl, &stop_flag) };
             handle.join().expect("run loop thread joined without deadlock");
         }
+    }
+
+    #[test]
+    fn mac_tap_paused_new_click_never_swallows_up_and_timeout_is_5s() {
+        assert_eq!(TRANSITION_TIMEOUT_MS, 5000);
+        let mut m = TapMachine::new(PhysRect::new(0, 0, 1920, 1080));
+        let p = PhysPoint { x: 400, y: 300 };
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 1, false, 100).0);
+        m.mark_draw_visible();
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 1, false, 200), (false, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 1, false, 250), (false, None));
+
+        // 5s 안전망은 TransitionTimedOut을 발행하고 입력을 통과시킨다
+        m.arm_return_from_draw(300);
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 2, false, 1000).0);
+        assert_eq!(m.poll_transition_timeout(3500, 2), None);
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        assert_eq!(m.poll_transition_timeout(6000, 2), Some(TapEvent::TransitionTimedOut { session: 2 }));
+        assert_eq!(m.mode(), HookMode::Active);
+        assert_eq!(m.pending_ups_mask(), 0);
     }
 }

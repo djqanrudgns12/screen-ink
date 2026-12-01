@@ -2721,6 +2721,13 @@ impl Magnifier for WinZoomMagnifier {
 
     fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
         self.session.store(frame.session, Ordering::SeqCst);
+        if let Some(h) = self.hook.as_mut() {
+            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            // SAFETY: 커서 위치 읽기만(B-11에서 tick 커서와 1회 통합).
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
+                h.check_health(PhysPoint { x: pt.x, y: pt.y });
+            }
+        }
         match self.active {
             WinZoomBackend::Wgc => {
                 if let Err(e) = self.wgc.update_vp(frame.viewport, frame.crisp_text) {

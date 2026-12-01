@@ -65,6 +65,11 @@ pub enum ZoomInput {
         #[serde(default)]
         session: Option<u64>,
     },
+    /// 훅 전환 안전망(5s) 만료 시 훅과 메인 서비스 상태를 함께 정리한다(A-02).
+    TransitionTimedOut {
+        #[serde(default)]
+        session: Option<u64>,
+    },
 }
 
 /// 5.3 `Alt+1` 이어받기에 넘길 값: 모니터·원본 사각형·배율과 판서 초기 변환(A 시안 `DrawViewTransform`).
@@ -696,6 +701,27 @@ impl InkService {
 
     /// HUD·가짜 클라이언트·어댑터 훅 입력.
     pub fn zoom_input(&mut self, input: ZoomInput) {
+        if let ZoomInput::TransitionTimedOut { session } = input {
+            match self.mode {
+                Mode::Draw { zoom_linked: true, .. } => {
+                    if self.zoom.suspended.as_ref().is_some_and(|s| session.is_none() || session == Some(s.zoom_session)) {
+                        self.zoom.magnifier.mark_draw_visible();
+                    }
+                }
+                Mode::LiveZoom { session: active_session, .. } => {
+                    if session.is_none() || session == Some(active_session) {
+                        self.zoom.magnifier.cancel_transition();
+                        self.emit_zoom();
+                    }
+                }
+                _ => {
+                    if self.zoom.suspended.is_none() {
+                        self.zoom.magnifier.stop();
+                    }
+                }
+            }
+            return;
+        }
         let Mode::LiveZoom { session: active_session, .. } = self.mode else {
             return;
         };
@@ -758,6 +784,7 @@ impl InkService {
                     self.begin_exit_zoom();
                 }
             }
+            ZoomInput::TransitionTimedOut { .. } => {}
         }
     }
 

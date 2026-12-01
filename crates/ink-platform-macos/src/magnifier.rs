@@ -832,6 +832,7 @@ pub fn to_input(ev: crate::wheel::TapEvent) -> ink_app::ZoomInput {
             cursor: Some(cursor),
         },
         crate::wheel::TapEvent::Escape { session } => ink_app::ZoomInput::Exit { session: Some(session) },
+        crate::wheel::TapEvent::TransitionTimedOut { session } => ink_app::ZoomInput::TransitionTimedOut { session: Some(session) },
     }
 }
 

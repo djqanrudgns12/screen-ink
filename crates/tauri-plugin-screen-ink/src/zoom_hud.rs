@@ -158,6 +158,9 @@ mod win {
                         session: Some(session),
                         cursor: Some(cursor),
                     },
+                    ZoomHookEvent::TransitionTimedOut { session } => ZoomInput::TransitionTimedOut {
+                        session: Some(session),
+                    },
                 };
                 let h2 = h.clone();
                 let _ = h.run_on_main_thread(move || {
