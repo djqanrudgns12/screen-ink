@@ -13,6 +13,7 @@ default = []
 store-build = ["ink-platform-windows/store-build"]
 exe-updater = ["ink-platform-windows/exe-updater"]
 require-authenticode = ["exe-updater", "ink-platform-windows/require-authenticode"]
+telemetry = ["dep:reqwest", "dep:getrandom"]
 
 [dependencies]
 ink-app.workspace = true
@@ -21,6 +22,8 @@ ink-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "system-proxy"], optional = true }
+getrandom = { version = "0.4", optional = true }
 tauri = { version = "2.10", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"

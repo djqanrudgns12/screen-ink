@@ -1,8 +1,9 @@
 {
   "updateUi.autoLabel": "자동으로 새 판 확인",
-  "updateUi.autoSub": "자동 확인은 실행 시와 약 1시간마다 합니다. 꺼도 '지금 확인'을 누르면 한 번 연결합니다.",
+  "updateUi.autoSub": "자동 확인은 실행 시와 약 15분마다 합니다. 꺼도 '지금 확인'을 누르면 한 번 연결합니다.",
   "updateUi.checkBtn": "지금 확인",
   "updateUi.checkingBtn": "확인 중...",
+  "updateUi.openBtn": "업데이트 열기",
   "updateUi.checkResult.active": "이미 업데이트를 준비하고 있어요.",
   "updateUi.checkResult.deferred": "지금은 발표·작업 중이라 끝난 뒤 다시 안내할게요.",
   "updateUi.checkResult.failed": "지금은 새 판을 확인하지 못했어요 · 잠시 후 다시 눌러 주세요.",

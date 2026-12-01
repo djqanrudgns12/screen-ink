@@ -280,7 +280,7 @@ pub fn order_front(ns_window: *mut c_void) {
     }
 }
 
-/// 앱 활성화나 키 포커스를 빼앗지 않고 일반 창을 표시한다(메인 스레드 전용).
+/// 앱 활성화나 키 포커스를 빼앗지 않고 일반 창을 현재 Space에 표시한다(메인 스레드 전용).
 pub fn show_non_activating(ns_window: *mut c_void) -> bool {
     if MainThreadMarker::new().is_none() {
         return false;
@@ -288,8 +288,11 @@ pub fn show_non_activating(ns_window: *mut c_void) -> bool {
     let Some(w) = window(ns_window) else {
         return false;
     };
-    // SAFETY: NSWindow 공개 메서드(메인 스레드). orderFrontRegardless는 앱 활성화·키 창 변경 없이 창만 표시한다.
+    const NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+    // SAFETY: NSWindow 공개 메서드(메인 스레드). 현재 활성 Space로 이동 후 orderFrontRegardless로 비활성 표시한다.
     unsafe {
+        let cur: usize = msg_send![w, collectionBehavior];
+        let _: () = msg_send![w, setCollectionBehavior: cur | NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE];
         let _: () = msg_send![w, orderFrontRegardless];
     }
     true

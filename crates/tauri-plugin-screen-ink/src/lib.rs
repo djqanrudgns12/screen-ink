@@ -21,6 +21,7 @@ mod timer;
 mod tray_art;
 mod zoom_hud;
 mod update;
+mod telemetry;
 
 use ink_app::{
     HotkeyError, HotkeyOutcome, HotkeyRegistry, ImportPreview, InkService, InkState, IslandEvent, IslandKind, MonitorProbe, Notifier, Ports, PreviewResult, ScreenSource,
@@ -2413,6 +2414,17 @@ fn get_state(ink: State<'_, Ink>) -> InkState {
     ink.lock().state()
 }
 
+fn sync_runtime_toggles<R: Runtime>(app: &AppHandle<R>, old_auto: bool, new_auto: bool, old_tel: bool, new_tel: bool) {
+    if old_auto != new_auto {
+        update::set_auto_enabled(app, new_auto);
+    }
+    if old_tel != new_tel {
+        if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
+            t.set_enabled(new_tel);
+        }
+    }
+}
+
 #[tauri::command]
 fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String, value: Value) -> UpdateResult {
     if ink_domain::settings::is_internal_runtime_key(&path) {
@@ -2422,19 +2434,21 @@ fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: Stri
             state: ink.lock().state(),
         };
     }
-    let (old_auto, mut r, new_auto) = {
+    let (old_auto, old_tel, mut r, new_auto, new_tel) = {
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
+        let old_tel = s.settings().bool("telemetry.enabled");
         let r = s.update_setting(&path, &value);
         let new_auto = s.settings().bool("update.auto");
-        (old_auto, r, new_auto)
+        let new_tel = s.settings().bool("telemetry.enabled");
+        (old_auto, old_tel, r, new_auto, new_tel)
     };
     if r.ok && path == "general.autostart" {
         sync_autostart(&app, value.as_bool().unwrap_or(false));
         r.state = ink.lock().state();
     }
-    if r.ok && old_auto != new_auto {
-        update::set_auto_enabled(&app, new_auto);
+    if r.ok {
+        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     }
     r
 }
@@ -2456,15 +2470,17 @@ fn reset_shortcut_group(ink: State<'_, Ink>, group: String) -> InkState {
 
 #[tauri::command]
 fn undo<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> UpdateResult {
-    let (old_auto, r, new_auto) = {
+    let (old_auto, old_tel, r, new_auto, new_tel) = {
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
+        let old_tel = s.settings().bool("telemetry.enabled");
         let r = s.undo();
         let new_auto = s.settings().bool("update.auto");
-        (old_auto, r, new_auto)
+        let new_tel = s.settings().bool("telemetry.enabled");
+        (old_auto, old_tel, r, new_auto, new_tel)
     };
-    if r.ok && old_auto != new_auto {
-        update::set_auto_enabled(&app, new_auto);
+    if r.ok {
+        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     }
     r
 }
@@ -2519,16 +2535,16 @@ fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, active: 
 
 #[tauri::command]
 fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState {
-    let (old_auto, state, new_auto) = {
+    let (old_auto, old_tel, state, new_auto, new_tel) = {
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
+        let old_tel = s.settings().bool("telemetry.enabled");
         let state = s.reset_all();
         let new_auto = s.settings().bool("update.auto");
-        (old_auto, state, new_auto)
+        let new_tel = s.settings().bool("telemetry.enabled");
+        (old_auto, old_tel, state, new_auto, new_tel)
     };
-    if old_auto != new_auto {
-        update::set_auto_enabled(&app, new_auto);
-    }
+    sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     state
 }
 
@@ -3040,6 +3056,10 @@ async fn export_diagnostics<R: Runtime>(app: AppHandle<R>, include_shortcuts: Op
                     .button(&tr_for(l, "island.action.openFolder"), ACTION_DIAG_OPEN_FOLDER, None);
                 s.island(ev);
             });
+            telemetry::record_app(
+                &app,
+                ink_app::TelemetryEvent::activity("settings_action", Some("system_ui")).prop("action", "diag_zip"),
+            );
             DiagExportResult { ok: true, name: Some(name), error: None }
         }
         Err(e) => {
@@ -3096,6 +3116,7 @@ async fn save_pdf<R: Runtime>(app: AppHandle<R>, bytes: Vec<u8>, name: String) -
     let ok = std::fs::write(&path, &bytes).is_ok();
     if ok {
         *LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+        telemetry::record_app(&app, ink_app::TelemetryEvent::activity("shortcut_pdf_exported", Some("system_ui")));
     }
     let (saved, failed, open) = (tr(&app, "file.pdf.saved"), tr(&app, "file.pdf.failed"), tr(&app, "file.open"));
     let h = app.clone();
@@ -3146,8 +3167,8 @@ fn draw_ready(ink: State<'_, Ink>, session: u64, paint_ms: Option<f64>, load_ms:
 
 /// 판서 끝(Esc·우클릭 1×) 또는 Rust가 먼저 끝낸 세션의 늦은 끝 — 항목이 있으면 보관.
 #[tauri::command]
-fn draw_finish(ink: State<'_, Ink>, payload: ink_app::DrawFinish) {
-    ink.lock().draw_finish(payload);
+fn draw_finish(ink: State<'_, Ink>, payload: ink_app::DrawFinish, summary: Option<Value>) {
+    ink.lock().draw_finish_with_summary(payload, summary);
 }
 
 /// Ctrl+Shift+R · Alt+Shift+1 복원 판정(모니터·배율 규칙).
@@ -3450,15 +3471,17 @@ fn apply_import<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String
     let lang = ink.lock().lang();
     match read_json_file(std::path::Path::new(&path), lang) {
         Ok(file) => {
-            let (old_auto, r, new_auto) = {
+            let (old_auto, old_tel, r, new_auto, new_tel) = {
                 let mut s = ink.lock();
                 let old_auto = s.settings().bool("update.auto");
+                let old_tel = s.settings().bool("telemetry.enabled");
                 let r = s.apply_import(&file);
                 let new_auto = s.settings().bool("update.auto");
-                (old_auto, r, new_auto)
+                let new_tel = s.settings().bool("telemetry.enabled");
+                (old_auto, old_tel, r, new_auto, new_tel)
             };
-            if r.ok && old_auto != new_auto {
-                update::set_auto_enabled(&app, new_auto);
+            if r.ok {
+                sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
             }
             r
         }
@@ -3922,15 +3945,17 @@ async fn run<R: Runtime>(
             let h = app.clone();
             app.run_on_main_thread(move || {
                 let ink = h.state::<Ink>();
-                let (old_auto, r, new_auto) = {
+                let (old_auto, old_tel, r, new_auto, new_tel) = {
                     let mut s = ink.lock();
                     let old_auto = s.settings().bool("update.auto");
+                    let old_tel = s.settings().bool("telemetry.enabled");
                     let r = s.undo();
                     let new_auto = s.settings().bool("update.auto");
-                    (old_auto, r, new_auto)
+                    let new_tel = s.settings().bool("telemetry.enabled");
+                    (old_auto, old_tel, r, new_auto, new_tel)
                 };
-                if r.ok && old_auto != new_auto {
-                    update::set_auto_enabled(&h, new_auto);
+                if r.ok {
+                    sync_runtime_toggles(&h, old_auto, new_auto, old_tel, new_tel);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -4244,6 +4269,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     let pkg_runtime = package_runtime();
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
+    let telemetry_dir = dir.clone();
     let (screen, windows, monitors) = screen_ports();
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
@@ -4325,6 +4351,19 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     let failed = service.start();
     let first_run = service.is_first_run();
     let autostart = service.settings().bool("general.autostart");
+    let telemetry_enabled = service.settings().bool("telemetry.enabled");
+    let telemetry = telemetry::NativeTelemetry::start(
+        telemetry_dir,
+        telemetry::channel_wire_label(channel, portable).to_string(),
+        app.package_info().version.to_string(),
+        telemetry_enabled,
+    );
+    ink_app::TelemetrySink::record(
+        &*telemetry,
+        ink_app::TelemetryEvent::passive("app_started", None).prop("autostart", autostart),
+    );
+    service.set_telemetry(telemetry.clone());
+    app.manage(telemetry);
     let initial = service.state();
     log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
     app.manage(overlay::CaptureChannels::default());
@@ -4614,13 +4653,20 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             timer::timer_other_rects,
             timer::timer_claim_audio,
             save_last_with,
-            set_capture_toast_focusable
+            set_capture_toast_focusable,
+            telemetry::analytics_track,
+            telemetry::get_telemetry_preview
         ])
         .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
         .setup(|app, _api| setup(app))
         .on_event(|_app, event| {
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. }) {
                 update::begin_shutdown(_app);
+            }
+            if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
+                if let Some(t) = _app.try_state::<Arc<telemetry::NativeTelemetry>>() {
+                    t.flush_shutdown();
+                }
             }
             if matches!(event, RunEvent::Exit) {
                 update::flush_shutdown(_app);

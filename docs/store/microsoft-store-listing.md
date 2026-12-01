@@ -47,7 +47,7 @@
 | 가격 | 무료 (`Free`) |
 | 시장 | 모든 시장 (대한민국 포함) |
 | 범주 / 보조 범주 | 생산성 (`Productivity`) · 보조 범주 교육 (`Education`) *(하위 범주는 제출 화면에서 선택)* |
-| 개인정보 처리방침 (개인정보 접근 여부) | **개인정보 수집 없음**, 단 `runFullTrust` 앱 요건에 따라 공개 정책 URL 제출 |
+| 개인정보 처리방침 (개인정보 접근 여부) | **개인정보 수집 없음** (`runFullTrust` 앱 요건 및 선택적 익명 기능 통계 안내를 포함한 공개 정책 URL 제출) |
 | 개인정보 처리방침 URL (한국어) | `https://ink.ssamuniverse.com/privacy/` |
 | 개인정보 처리방침 URL (영어) | `https://ink.ssamuniverse.com/privacy/#en` |
 | 웹사이트 (`Website`) | `https://github.com/djqanrudgns12/screen-ink` |
@@ -74,10 +74,10 @@
 
 ## 2. 한국어 스토어 등록 정보 (`ko-KR`)
 
-### 2.0 짧은 설명 (`Short description`, 98자 / 권장 270자 · 최대 1,000자)
+### 2.0 짧은 설명 (`Short description`, 94자 / 권장 270자 · 최대 1,000자)
 
 ```text
-단축키 한 번으로 화면을 똑똑하게 캡처하고, 크게 확대하고, 그 위에 바로 그리는 발표·수업용 도구입니다. 계정이나 인터넷 연결 없이 동작하며 어떤 개인정보도 모으지 않습니다.
+단축키 한 번으로 화면을 똑똑하게 캡처하고, 크게 확대하고, 그 위에 바로 그리는 발표·수업용 도구입니다. 계정 없이 동작하며 어떤 개인정보도 모으지 않습니다.
 ```
 
 ### 2.1 설명 (`Description`, 1,147자 / 최대 10,000자 · URL/HTML 없음)
@@ -98,7 +98,7 @@ F2를 누르면 다른 창에 일부 가려진 창도 그 창만 깨끗하게 �
 설정창에서 캡처 파일 형식(PNG·JPG·WebP)·화질·HiDPI 1× 저장과 녹화 화질·해상도(원본·1080p·720p)를 자유롭게 정할 수 있습니다. 전역 단축키와 모드 안 단축키를 모두 원하는 키로 바꿀 수 있고, 다른 프로그램과 키가 겹치면 미리 알려 주며 단축키 안내표 PDF 저장과 실사진 사용 설명서 9종도 제공합니다. 한국어와 영어를 재시작 없이 바로 전환할 수 있으며, 배율이 서로 다른 듀얼 모니터에서도 정확하게 동작합니다.
 
 ■ 개인정보를 모으지 않는 무료 오픈소스
-계정 로그인, 광고, 사용 통계 수집이 전혀 없습니다. 캡처한 그림과 녹화 영상은 사용자의 컴퓨터와 클립보드에만 남으며, 진단 기록 파일에도 다른 앱의 창 제목이나 개인 파일 이름을 남기지 않습니다. MIT 라이선스로 공개된 무료 오픈소스 프로그램입니다.
+계정 로그인이나 광고가 전혀 없습니다. 캡처한 그림과 녹화 영상은 사용자의 컴퓨터와 클립보드에만 남으며, 진단 기록 파일에도 다른 앱의 창 제목이나 개인 파일 이름을 남기지 않습니다. 품질 개선을 위한 익명 도구 사용 횟수 통계는 설정에서 언제든 끄거나 최근 전송 내역 20건을 직접 확인할 수 있습니다. MIT 라이선스로 공개된 무료 오픈소스 프로그램입니다.
 ```
 
 ### 2.2 제품 기능 (`Product features`, 18개 / 최대 20개 · 항목당 200자 이내 · 글머리 기호 없음)
@@ -121,7 +121,7 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 전역·모드 안 단축키 맞춤 설정, 겹침 경고 및 단축키 요약 PDF 저장
 배율이 서로 다른 듀얼 모니터(예: 4K 200% + FHD 100%) 정확 지원
 한국어·영어 즉시 전환 및 밝게·어둡게·기기 설정 테마 자동 반영
-로그인·광고·통계 수집 없이 오프라인 동작(Store판 외부 통신 0건)
+계정·광고·개인정보 수집 없음(익명 사용 통계는 설정에서 언제든 끄기 및 전송 내역 확인 가능)
 ```
 
 ### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.5.0.0 업데이트 시 붙여 넣기용)
@@ -144,10 +144,10 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 
 ## 3. English Store Listing (`en-US`)
 
-### 3.0 Short description (160 chars / recommended ≤ 270 · max 1,000)
+### 3.0 Short description (156 chars / recommended ≤ 270 · max 1,000)
 
 ```text
-Smart screen capture, live magnification, and on-screen drawing built for teachers and presenters. Works offline with no accounts and collects no personal data.
+Smart screen capture, live magnification, and on-screen drawing built for teachers and presenters. Core features work offline with no accounts and no personal data collected.
 ```
 
 ### 3.1 Description (2,123 chars / max 10,000 · plain text, no URLs/HTML)
@@ -167,8 +167,8 @@ Press Alt+1 during any presentation to freeze the monitor, draw with pens, highl
 ■ Built for Classrooms, Custom Quality & Multi-Monitor Setups
 Choose capture formats (PNG, JPG, WebP), compression quality, 1x HiDPI scale, and recording resolution/FPS directly in Settings. Customize all global and in-mode shortcuts with conflict detection, export a printable PDF cheat sheet, switch between Korean and English instantly, use the large-text UI toggle and 9 illustrated guides, and work accurately across mixed-DPI dual monitors.
 
-■ Private, Offline, and Open Source
-ShookShok has no accounts, no ads, and no telemetry. Captures and recordings stay on your clipboard or local folder, diagnostic logs never record window titles or personal file names, and the project is free open-source software under the MIT License.
+■ Private, Offline-First, and Open Source
+ShookShok has no accounts and no ads. Captures and recordings stay on your clipboard or local folder, diagnostic logs never record window titles or personal file names, and optional anonymous feature usage counters can be disabled or inspected anytime in Settings. The project is free open-source software under the MIT License.
 ```
 
 ### 3.2 Product features (17 items / max 20 · ≤ 200 chars each · no bullets)
@@ -190,7 +190,7 @@ Launch 4 classroom timer faces with precision lookahead audio and capture exclus
 Press Alt+Shift+D to pin or unpin the active window always on top on Windows
 Explore 11-tab Settings with large text mode, full search, and 9 photo-backed user guides
 Customize shortcuts with conflict warnings and export a reference PDF across mixed-DPI displays
-Works 100% offline with zero telemetry, no accounts, and zero outbound requests in Store builds
+Works offline with no accounts, no ads, and inspectable opt-out anonymous feature counters in Settings
 ```
 
 ### 3.3 What's new in this version (1.5.0.0 submission text)
@@ -250,24 +250,25 @@ What's new in ShookShok 1.5.0:
 
 ---
 
-## 6. 인증 담당자에게 남기는 말 (`Notes for certification`, 영어, 1,551자 / 최대 2,000자)
+## 6. 인증 담당자에게 남기는 말 (`Notes for certification`, 영어, 최대 2,000자)
 
 ```text
-ShookShok is an offline-first Win32 desktop app (Tauri 2 + WebView2) packaged as MSIX for presenters and teachers. It declares runFullTrust, graphicsCaptureWithoutBorder, graphicsCaptureProgrammatic, and windows.startupTask (ShookshokStartup) because it:
+ShookShok is an offline-first Win32 desktop app (Tauri 2 + WebView2) packaged as MSIX for presenters and teachers. It declares internetClient, runFullTrust, graphicsCaptureWithoutBorder, graphicsCaptureProgrammatic, and windows.startupTask (ShookshokStartup) because it:
 1. Registers user-customizable global hotkeys (RegisterHotKey) such as F1/F2/F3 and Alt+1/2/3/Alt+Shift+D;
 2. Captures monitors/windows via Windows.Graphics.Capture and Magnification API and renders topmost overlay windows;
-3. Reads window bounds and UI Automation / MSAA element bounds under the cursor (rectangles and control types only; no text or window titles are stored or logged).
+3. Reads window bounds and UI Automation / MSAA element bounds under the cursor (rectangles and control types only; no text or window titles are stored or logged);
+4. Uses internetClient solely for optional anonymous feature usage statistics.
 
 Privacy & Network Behavior:
-- No user account, no analytics/telemetry, and no runtime HTTP client crates.
-- WebView2 is locked to a local-only CSP with background networking disabled.
-- In the Microsoft Store MSIX build (MsixStore), updates are managed solely by Microsoft Store and the app makes zero outbound network requests.
+- No user accounts, ads, screenshots, text, or window titles collected.
+- Opt-out anonymous feature telemetry posts non-identifying tool counts/buckets to our IP-stripping proxy (https://telemetry.ssamuniverse.com/v1/batch) using a random ID rotated daily at midnight KST. Users can disable it or inspect the exact last 20 payloads in Settings > General.
+- WebView2 remains locked to a local-only CSP with background networking disabled.
+- The Store MSIX build compiles with --features store-build,telemetry (excluding external updater code and making zero external update requests; verified by --check-store-pe and --check-telemetry-binary).
 
 How to test:
-1. Launch ShookShok. It stays in the notification area (tray); an onboarding sheet opens on first run.
-2. Press F1 and hover over any window to highlight UI elements. Scroll the wheel to adjust scope, click to open the annotation toolbar, and press Enter or Copy to copy to the clipboard.
-3. Press F2 to capture a window, Alt+1 to draw on a frozen monitor, Alt+2 for live magnification, and Alt+3 for a blank whiteboard. Press Esc to exit any mode.
-4. Open Settings from the tray icon to customize all 59 shortcuts or switch between Korean and English immediately.
+1. Launch ShookShok (tray icon + first-run onboarding sheet).
+2. Press F1 to capture/annotate, F2 for window capture, Alt+1 to draw, Alt+2 to zoom, Alt+3 for whiteboard. Press Esc to exit.
+3. Open Settings from tray > General to toggle Anonymous usage statistics or click View recently sent items.
 ```
 
 ---

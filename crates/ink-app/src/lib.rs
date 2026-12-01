@@ -40,5 +40,8 @@ pub use state::{
     KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
 };
 pub use live_zoom::{ZoomHandoff, ZoomInput};
-pub use ports::{Magnifier, MagnifierFrame, NoMagnifier, PauseOutcome, ZOOM_UNSUPPORTED};
+pub use ports::{
+    after_ms_bucket, duration_bucket_secs, scale_bucket, strokes_bucket, Magnifier, MagnifierFrame, NoMagnifier, NoopTelemetry, PauseOutcome, TelemetryEvent, TelemetrySink,
+    ZOOM_UNSUPPORTED,
+};
 pub use state::{LiveZoomState, MicStatus};

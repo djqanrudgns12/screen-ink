@@ -18,6 +18,7 @@
   import { BASIC_COLOR_CODES } from '../models/palette.js';
   import { parseAnnotateStyle, serializeAnnotateStyle } from '../models/inkSize.js';
   import { buildDrawIslandPatch, clampDrawSettingWidth } from '../models/drawToolbar.js';
+  import { summarizeBoardSession, summarizeDrawSession } from '../models/telemetryUi.js';
   import {
     DRAW_IDLE_DIM_MS,
     DRAW_MINIMAP_MARGIN_PX,
@@ -99,6 +100,20 @@
   let recentBoards = $state.raw([]);
   /** @type {import('../ink/boardTemplates.js').BoardTemplateId} */
   let defaultBoardId = $state(untrack(() => normalizeBoardTemplateId(session.boardTemplate, DEFAULT_BOARD_ID)));
+  let teleUndoRedoUsed = false;
+  let teleClearUsed = false;
+  let teleStylePanelUsed = false;
+  let teleEyedropperUsed = false;
+  let teleZoomUsed = false;
+  let teleToolbarToggled = false;
+  let teleCheatsheetOpened = false;
+  let teleSuggestAccepted = false;
+  let teleSuggestRejected = false;
+  let teleEraserUsed = false;
+  let telePickerOpened = false;
+  let teleSwitchedTemplates = false;
+  let telePinnedDefault = false;
+  let teleReturnedToScreen = false;
   let localExportSeq = 0;
   let latestCopySeq = 0;
   /** @type {Set<Promise<void>>} */
@@ -246,9 +261,52 @@
   function handlePinDefaultBoard(templateId) {
     const id = normalizeBoardTemplateId(templateId, DEFAULT_BOARD_ID);
     defaultBoardId = id;
+    telePinnedDefault = true;
     if (typeof client?.updateSetting === 'function') {
       Promise.resolve(client.updateSetting('board.defaultTemplate', id)).catch(() => {});
     }
+  }
+
+  /** @param {'stylePanel' | 'eyedropper' | 'toolbarToggle' | 'boardPicker' | 'undo' | 'redo' | 'clear'} kind */
+  function handleCanvasUiEvent(kind) {
+    if (kind === 'stylePanel') teleStylePanelUsed = true;
+    else if (kind === 'eyedropper') teleEyedropperUsed = true;
+    else if (kind === 'toolbarToggle') teleToolbarToggled = true;
+    else if (kind === 'boardPicker') telePickerOpened = true;
+    else if (kind === 'undo' || kind === 'redo') teleUndoRedoUsed = true;
+    else if (kind === 'clear') teleClearUsed = true;
+  }
+
+  function buildFinishSummary() {
+    const doc = engine.exportDocument();
+    if (engine.view.s > 1.001) teleZoomUsed = true;
+    for (const cmd of engine.undoStack) {
+      if (cmd.type === 'clear') teleClearUsed = true;
+      if (cmd.type === 'remove') teleEraserUsed = true;
+    }
+    if (engine.redoStack.length > 0) teleUndoRedoUsed = true;
+    if (session.board) {
+      return summarizeBoardSession(doc, {
+        template: normalizeBoardTemplateId(engine.background === 'frame' ? defaultBoardId : engine.background, defaultBoardId),
+        pickerOpened: telePickerOpened,
+        switchedTemplates: teleSwitchedTemplates,
+        pinnedDefault: telePinnedDefault,
+        returnedToScreen: teleReturnedToScreen || engine.background === 'frame',
+      });
+    }
+    return summarizeDrawSession(doc, {
+      eraserUsed: teleEraserUsed,
+      shapeCorrectedAuto: engine.config.shapeApply === 'auto' && !teleSuggestAccepted && engine.undoStack.some((cmd) => cmd.type === 'correct'),
+      shapeSuggestAccepted: teleSuggestAccepted,
+      shapeSuggestRejected: teleSuggestRejected,
+      eyedropperUsed: teleEyedropperUsed,
+      stylePanelUsed: teleStylePanelUsed,
+      zoomUsed: teleZoomUsed,
+      clearUsed: teleClearUsed,
+      undoRedoUsed: teleUndoRedoUsed,
+      toolbarToggled: teleToolbarToggled,
+      cheatsheetOpened: teleCheatsheetOpened,
+    });
   }
 
   // ───────────── 그리기 섬 ─────────────
@@ -352,6 +410,7 @@
     if (command === 'acceptSuggestion') {
       for (const fx of engine.acceptSuggestion()) handleEffect(fx);
     } else if (command === 'undo') {
+      teleUndoRedoUsed = true;
       if (engine.undo()) engine.notify();
     }
     canvasRef?.redraw?.();
@@ -377,20 +436,31 @@
         break;
       case 'help':
         helpOpen = fx.open;
+        if (fx.open) teleCheatsheetOpened = true;
         break;
       case 'centerCursor':
         // 1× 복귀는 엔진이 했다 — 운영체제 커서는 옮기지 않는다
         break;
       case 'notice':
+        if (fx.action === 'undo') teleClearUsed = true;
         lastPatchKey = '';
         client.drawIsland({ ...patchOf(), notice: fx.text, ...(fx.action === 'undo' ? { noticeAction: 'undo' } : {}) });
         lastPatchKey = JSON.stringify(patchOf());
         break;
       case 'suggest':
+        pushIsland();
+        break;
       case 'suggestEnd':
+        if (fx.accepted) teleSuggestAccepted = true;
+        else teleSuggestRejected = true;
         pushIsland();
         break;
       case 'boardChanged': {
+        if (fx.templateId === 'frame') {
+          teleReturnedToScreen = true;
+        } else if (session.board) {
+          teleSwitchedTemplates = true;
+        }
         const nextRecent = updateRecentBoardTemplates(recentBoards, fx.templateId);
         recentBoards = nextRecent;
         if (typeof client?.updateSetting === 'function') {
@@ -526,13 +596,17 @@
     } catch {
       // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
     }
+    const summary = buildFinishSummary();
     await flushPendingExports(5000);
-    client.drawFinish({
-      session: sessionId,
-      action: 'returnToZoom',
-      keep: false,
-      view: savedView,
-    });
+    client.drawFinish(
+      {
+        session: sessionId,
+        action: 'returnToZoom',
+        keep: false,
+        view: savedView,
+      },
+      summary,
+    );
   }
 
   /** 판서 끝(보관 여부는 Rust가 draw.keep·항목 수로 정한다). 세션당 한 번. */
@@ -550,8 +624,9 @@
       // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
     }
     const doc = engine.hasItems() ? engine.exportDocument() : null;
+    const summary = buildFinishSummary();
     await flushPendingExports(5000);
-    client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined });
+    client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined }, summary);
   }
 
   $effect(() => {
@@ -619,6 +694,7 @@
       onPinDefaultBoard={handlePinDefaultBoard}
       onStyleChange={handleStyleChange}
       onEffect={handleEffect}
+      onUiEvent={handleCanvasUiEvent}
       onPenMetrics={(sample) => client.drawPenMetrics(sample)}
       onFirstPaint={sendReady}
     />

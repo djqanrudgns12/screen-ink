@@ -3,21 +3,21 @@
 - **앱 이름**: 슉쇽 (영문: ShookShok)
 - **패키지 식별자**: `com.ssamuniverse.shookshok`
 - **게시자**: 찰떡쌤
-- **시행일**: 2026-11-29
+- **시행일**: 2026-12-01
 - **저장소·문의처**: `https://github.com/djqanrudgns12/screen-ink/issues`
 
-슉쇽은 발표자와 교사를 위한 오프라인 중심 화면 캡처·그리기·확대·녹화 데스크톱 앱입니다. 본 개인정보 처리방침은 슉쇽이 어떤 정보를 수집하지 않는지, 사용자 컴퓨터 안에서 무엇을 어떻게 처리하는지, 그리고 선택적 업데이트 확인 시 외부와 주고받는 통신이 무엇인지 설명합니다.
+슉쇽은 발표자와 교사를 위한 오프라인 중심 화면 캡처·그리기·확대·녹화 데스크톱 앱입니다. 본 개인정보 처리방침은 슉쇽이 어떤 개인정보를 수집하지 않는지, 사용자 컴퓨터 안에서 무엇을 어떻게 처리하는지, 그리고 선택적인 새 판 확인과 익명 사용 통계(언제든 끌 수 있음)의 동작 방식을 설명합니다.
 
 ---
 
 ## 1. 수집하는 개인정보: 없음
 
-슉쇽은 **어떠한 개인정보도 수집하거나 외부 서버로 전송하지 않습니다.**
+슉쇽은 **개인을 식별할 수 있는 어떠한 정보도 수집하거나 외부 서버로 전송하지 않습니다.**
 
 - 회원 가입, 로그인, 계정이 없습니다.
-- 광고, 사용 통계(텔레메트리), 분석 SDK, 오류 자동 보고 기능이 없습니다.
-- 앱 실행 바이너리에는 외부 통신용 HTTP 클라이언트 라이브러리(`reqwest`, `ureq`, `hyper`, `tauri-plugin-http` 등)를 포함하지 않습니다.
-- 앱 내 UI 웹뷰는 로컬 리소스만 허용하는 콘텐츠 보안 정책(`connect-src 'self' ipc: ... ink:`)으로 제한되며, Windows에서는 WebView2의 백그라운드 네트워킹·구성 요소 업데이트·프록시 자동 탐색·외부 호스트 조회를 비활성화한 상태로 실행합니다.
+- 광고, 개인 추적용 영구 기기 식별자, 화면 캡처·그리기 내용·입력 글자·창 제목·개인 파일 이름 수집이 전혀 없습니다.
+- **선택적 익명 기능 사용 통계 (`telemetry.enabled`, 설정에서 언제든 끌 수 있음)**: 어떤 도구를 얼마나 자주 쓰는지(예: 캡처·판서·확대·칠판·타이머 사용 횟수, 앱 버전, OS/아키텍처, 배포 채널)만 익명 카운트로 집계해 앱 품질 개선에 활용합니다. 사용자는 **설정 › 일반 › 익명 사용 통계**에서 이 기능을 켜거나 끌 수 있으며, 같은 자리의 **`최근 보낸 항목 보기`**에서 실제로 전송된 최근 20건의 전체 페이로드를 그대로 확인할 수 있습니다.
+- 외부 통신은 위 선택적 익명 통계(1차 프록시 `https://telemetry.ssamuniverse.com/v1/batch`) 및 직접 배포판의 업데이트 확인에만 최소 HTTPS 클라이언트로 수행하며, 앱 내 UI 웹뷰는 로컬 리소스만 허용하는 콘텐츠 보안 정책(`connect-src 'self' ipc: ... ink:`)으로 제한됩니다. Windows에서는 WebView2의 백그라운드 네트워킹·구성 요소 업데이트·프록시 자동 탐색·외부 호스트 조회를 비활성화한 상태로 실행합니다.
 
 ---
 
@@ -47,19 +47,21 @@
 
 ---
 
-## 4. 외부 네트워크 통신 (새 판 확인 요청만 해당, 끌 수 있음)
+## 4. 외부 네트워크 통신 (새 판 확인 · 선택적 익명 기능 통계)
 
-슉쇽은 기본 기능이 모두 오프라인으로 동작하며, **유일한 외부 요청은 새 판(업데이트) 확인**입니다. 배포 형태에 따라 다음과 같이 나뉩니다.
+슉쇽의 모든 핵심 기능은 오프라인으로 동작하며, 외부 요청은 **새 판(업데이트) 확인**과 **선택적 익명 기능 사용 통계** 두 가지뿐입니다.
 
-1. **Microsoft Store 판 (Store MSIX, `MsixStore`)**
-   - 업데이트 확인과 설치를 **Microsoft Store가 전담**합니다.
-   - Store 빌드에는 외부 업데이터 코드가 컴파일 단계에서 제외되어 외부 업데이트 요청을 전혀 보내지 않습니다.
-2. **직접 배포판(Windows NSIS 설치본·포터블, macOS)**
-   - **설정 › 일반 › 업데이트 › 자동으로 새 판 확인**(`update.auto`, 기본값 켜짐)이 켜져 있을 때만 실행 시와 약 1시간마다 공개 릴리스 정적 메타데이터만 확인하고, 사용자가 업데이트를 선택할 때 서명 검증된 릴리스 자산을 내려받습니다.
+1. **업데이트 확인**
+   - **Microsoft Store 판 (`MsixStore`)**: 업데이트 확인과 설치를 **Microsoft Store가 전담**합니다. Store 빌드에는 외부 업데이터 코드가 컴파일 단계에서 제외되어 외부 업데이트 요청을 전혀 보내지 않습니다.
+   - **직접 배포판(Windows NSIS 설치본·포터블, macOS)**: **설정 › 일반 › 업데이트 › 자동으로 새 판 확인**(`update.auto`, 기본값 켜짐)이 켜져 있을 때만 실행 시와 약 15분마다 공개 릴리스 정적 메타데이터만 확인하고, 사용자가 업데이트를 선택할 때 서명 검증된 릴리스 자산을 내려받습니다.
      - Windows 직접 배포판(NSIS·포터블): `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win-exe.json` (내장 minisign 공개키·SHA-256 검증)
      - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json` (`/usr/bin/curl`·코드 서명 DR 검증)
-   - 이 요청에는 사용자 이름, 계정, 기기 고유 식별자, 사용 통계 등 어떠한 개인정보도 실려 보내지 않습니다. 다만 HTTPS 접속 특성상 공개 호스팅 서버(GitHub 등)에 일반 웹 접속 기록(IP 주소·요청 시각 등)이 남을 수 있으며, 이는 해당 서비스의 개인정보 처리방침을 따릅니다.
-   - **끄는 방법**: 자동 확인은 실행 시와 약 1시간마다 합니다. 꺼도 `'지금 확인'`을 누르면 한 번 연결하며, 직접 누르지 않으면 백그라운드 외부 통신이 0건으로 중단됩니다.
+     - 이 요청에는 사용자 이름, 계정, 기기 고유 식별자, 사용 통계가 실리지 않으며, 일반 HTTPS 접속 기록은 호스팅 서비스(GitHub)의 정책을 따릅니다. 자동 확인을 끄고 `'지금 확인'`을 누르지 않으면 업데이트 관련 백그라운드 외부 통신은 0건입니다.
+2. **익명 기능 사용 통계 (모든 배포 형태, 설정에서 언제든 끌 수 있음)**
+   - **목적 및 전송 항목**: 기능별 사용 빈도(캡처·판서·칠판·실시간 확대·녹화·핀·교실 타이머·설정)를 파악해 성능과 UX를 개선하기 위해 이벤트 이름, 도구 종류, 버킷화된 개수/시간, 앱 버전, OS/아키텍처, 배포 채널(`win-store` / `win-nsis` / `win-portable` / `mac-app`)만 전송합니다.
+   - **비식별·날짜별 일회성 식별자**: 한국 표준시(KST) 자정마다 바뀌는 무작위 일일 식별자만 사용하므로 날짜가 바뀌면 같은 PC나 사용자를 이어서 추적할 수 없습니다. 화면 캡처, 텍스트 내용, 창 제목, 파일 경로, IP 주소 등 개인정보는 수집하거나 전송하지 않습니다.
+   - **자체 프록시 및 IP 제거**: 데이터는 직접 운영 프록시(`https://telemetry.ssamuniverse.com/v1/batch`, Cloudflare Workers)를 거쳐 클라이언트 IP(`$ip: null`)와 GeoIP, 허용 목록 외 속성을 모두 제거한 뒤 익명 집계 저장소(PostHog, `person_profiles: identified_only`)에 기록됩니다.
+   - **끄는 방법 및 투명성**: **설정 › 일반 › 익명 사용 통계**(`telemetry.enabled`)를 끄면 대기 중인 로컬 큐를 즉시 폐기하고 통계 관련 외부 통신을 즉시 0건으로 중단합니다. **`최근 보낸 항목 보기`**를 통해 최근 전송된 20건의 원문을 직접 확인할 수 있습니다.
 
 ---
 
@@ -96,7 +98,8 @@
 - 웹뷰 CSP·제품 식별자: `apps/screen-ink/src-tauri/tauri.conf.json`
 - Windows WebView2 백그라운드 네트워킹·프록시 차단 인자: `crates/tauri-plugin-screen-ink/src/lib.rs`
 - 로그 파일·순환 설정(`Shookshok.log`, 2 MB, `KeepOne`): `apps/screen-ink/src-tauri/src/lib.rs`
-- 설정 스키마(`update.auto`, `capture.historyMax`, `record.mic`, `annotate.font`): `crates/ink-domain/src/settings.rs`
+- 설정 스키마(`update.auto`, `telemetry.enabled`, `capture.historyMax`, `record.mic`, `annotate.font`): `crates/ink-domain/src/settings.rs`
+- 익명 사용 통계 수집·큐·일일 KST 식별자 및 1차 프록시(IP 제거): `crates/tauri-plugin-screen-ink/src/telemetry/`, `infra/telemetry-worker/`
 - 업데이트 스케줄 및 `update.auto` 꺼짐 시 통신 0 분기: `crates/tauri-plugin-screen-ink/src/update.rs`, `crates/tauri-plugin-screen-ink/src/update/windows.rs`
 - Windows·macOS 업데이터(`latest-win-exe.json`/`latest-mac.json`, 컴파일 타임 `MsixStore` 격리): `crates/ink-platform-windows/src/updater/`, `crates/ink-platform-macos/src/updater.rs`
 - 로컬·포터블·MSIX 저장 경로 정책: `crates/ink-store/src/lib.rs`, `crates/ink-domain/src/package.rs`

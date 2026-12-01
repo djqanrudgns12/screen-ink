@@ -54,6 +54,13 @@ struct Field {
     default: Value,
 }
 
+pub fn default_telemetry_enabled() -> bool {
+    !matches!(
+        option_env!("SHOOKSHOK_STORE_TELEMETRY_DEFAULT").map(str::trim),
+        Some(v) if v.eq_ignore_ascii_case("0") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
+    )
+}
+
 fn fields() -> &'static [Field] {
     static FIELDS: OnceLock<Vec<Field>> = OnceLock::new();
     FIELDS.get_or_init(|| {
@@ -125,6 +132,7 @@ fn fields() -> &'static [Field] {
             f("general.autostart", Bool, json!(true)),
             // 자동 업데이트(R2-UPD·PRD 12 Phase 1.5): 시작(3~8초/15~45초)·약 1시간마다(끄면 자동 통신 0), 스누즈 날짜/마지막 확인/순번/진행 저널/공존 안내(숨은 값)
             f("update.auto", Bool, json!(true)),
+            f("telemetry.enabled", Bool, json!(default_telemetry_enabled())),
             f("update.snooze", Text(10), json!("")),
             f("update.lastCheckAt", Text(32), json!("")),
             f("update.lastReleaseSeq", IntRange(0, 1_000_000_000), json!(0)),

@@ -44,5 +44,5 @@
   "settings.info.connectSection": "연결",
   "settings.info.connectTag": "2차",
   "settings.info.updatesLabel": "통계·자동 업데이트",
-  "settings.info.updatesSub": "네트워크 전송 없이 설정만 로컬에 보관해요"
+  "settings.info.updatesSub": "설정과 캡처는 로컬에 보관하며 통계·업데이트는 일반에서 끌 수 있어요"
 }

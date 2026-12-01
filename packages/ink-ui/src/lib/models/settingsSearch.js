@@ -583,6 +583,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     matchTexts: ['모두 처음으로', 'Reset all settings'],
     keywords: ['초기화', '기본값', '되돌리기', '리셋', 'reset', 'default', 'restore'],
   },
+  {
+    id: 'telemetry.enabled',
+    tab: 'general',
+    tabKey: 'settings.tab.general',
+    titleKo: '익명 사용 통계 보내기',
+    titleEn: 'Send anonymous usage statistics',
+    matchTexts: ['익명 사용 통계 보내기', 'Send anonymous usage statistics', '최근 보낸 항목 보기', 'View recent items'],
+    keywords: ['통계', '텔레메트리', '익명', '개인정보', '전송', '사용 통계', 'telemetry', 'analytics', 'usage', 'privacy', 'anonymous', 'opt-out'],
+  },
 
   // ── 10 사용 설명서 9종 + 문제 해결 ──
   {

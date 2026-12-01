@@ -2,7 +2,10 @@
   import { tick } from 'svelte';
   import { DRAG_START_PX, anchorOf, nextOpacity } from '../models/pin.js';
   import { normalizeImageFrame, normalizePinTheme, resolveEffectiveImageFrame } from '../models/pinThemes.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
+
+  const pinTelemetryThrottle = createKeyThrottle(10_000);
 
   /**
    * 클립보드 붙이기 / 화면 고정 창(이미지 · 색상 카드 · 텍스트 카드 · 7종 맥 감성 테마).
@@ -300,6 +303,9 @@
     if (mod) {
       opacity = nextOpacity(opacity, dy);
       flash(t('pin.view.opacity', { pct: opacity }));
+      if (pinTelemetryThrottle.shouldTrack('opacity')) {
+        trackUi(client, 'pin_action', { action: 'opacity' });
+      }
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
@@ -308,6 +314,9 @@
     if (typeof next === 'number') {
       info = { ...info, zoom: next };
       flash(`${next}%`);
+      if (pinTelemetryThrottle.shouldTrack('zoom')) {
+        trackUi(client, 'pin_action', { action: 'zoom' });
+      }
     }
   }
 

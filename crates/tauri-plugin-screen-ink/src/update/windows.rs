@@ -325,17 +325,23 @@ pub(super) enum PreApplyCheck {
     Valid { release_seq: u64 },
     Withdrawn { release_seq: u64 },
     Superseded { release_seq: u64, offer: Arc<OfferedUpdate> },
+    RateLimited {
+        status: u16,
+        retry_after: Option<String>,
+        date: Option<String>,
+        message: String,
+    },
     Hold(String),
 }
 
-/// Ready 적용 직전 최신 서명 피드를 무조건부 재조회해 철회·상위 교체를 차단한다(P0 #2).
+/// Ready 적용 직전 최신 서명 피드를 조건부 재조회해 철회·상위 교체를 차단한다(P0 #2).
 pub(super) fn verify_ready_before_apply(
     current_version: &str,
     last_seen_seq: u64,
     offered: &OfferedUpdate,
     enabled: &dyn Fn() -> bool,
 ) -> PreApplyCheck {
-    match updater::check_metadata_v2(current_version, last_seen_seq, false, enabled) {
+    match updater::check_metadata_v2(current_version, last_seen_seq, true, enabled) {
         Ok(WinFeedReply::Fresh { validated, .. } | WinFeedReply::NotModified { validated, .. }) => {
             let seq = validated.release_seq;
             match validated.offer {
@@ -347,6 +353,12 @@ pub(super) fn verify_ready_before_apply(
                 Some(_) => PreApplyCheck::Valid { release_seq: seq },
             }
         }
+        Err(ink_platform_windows::updater::WinCheckError::RateLimited { status, retry_after, date }) => PreApplyCheck::RateLimited {
+            status,
+            retry_after,
+            date,
+            message: "서버 혼잡으로 설치 전 확인을 잠시 미뤘어요.".into(),
+        },
         Err(_) => PreApplyCheck::Hold("최신 서명 피드를 확인하지 못해 설치를 잠시 보류했어요.".into()),
     }
 }

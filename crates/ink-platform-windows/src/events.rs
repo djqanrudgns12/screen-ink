@@ -3,13 +3,17 @@
 
 use ink_app::SystemEvent;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
+use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, SetWindowDisplayAffinity, TranslateMessage, MSG, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, SetWindowDisplayAffinity, TranslateMessage,
+    DEVICE_NOTIFY_WINDOW_HANDLE, MSG, WNDCLASSW,
 };
 
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -20,12 +24,27 @@ const WM_POWERBROADCAST: u32 = 0x0218;
 const WTS_SESSION_LOCK: usize = 0x7;
 const WTS_SESSION_UNLOCK: usize = 0x8;
 const PBT_APMSUSPEND: usize = 0x4;
+const PBT_APMRESUMESUSPEND: usize = 0x7;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
+const PBT_POWERSETTINGCHANGE: usize = 0x8013;
 const WDA_NONE: u32 = 0x0;
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 
+const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID {
+    data1: 0x6FE6_9556,
+    data2: 0x704A,
+    data3: 0x47A0,
+    data4: [0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47],
+};
+
+static PREV_DISPLAY_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+
 type Callback = Box<dyn Fn(SystemEvent) + Send + Sync>;
 static CALLBACK: OnceLock<Callback> = OnceLock::new();
+
+fn guid_eq(a: &GUID, b: &GUID) -> bool {
+    a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -53,7 +72,20 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_POWERBROADCAST => {
             match w {
                 PBT_APMSUSPEND => fire(SystemEvent::Suspend),
-                PBT_APMRESUMEAUTOMATIC => fire(SystemEvent::Resume),
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => fire(SystemEvent::Resume),
+                PBT_POWERSETTINGCHANGE if l != 0 => {
+                    // SAFETY: `PBT_POWERSETTINGCHANGE`의 `lParam`은 `POWERBROADCAST_SETTING*`이며, `Data`는 가변 길이 바이트 버퍼다.
+                    let setting_ptr = l as *const POWERBROADCAST_SETTING;
+                    let setting = &*setting_ptr;
+                    if guid_eq(&setting.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE) && setting.DataLength >= 4 {
+                        let next = std::ptr::read_unaligned(std::ptr::addr_of!((*setting_ptr).Data).cast::<u32>());
+                        let prev = PREV_DISPLAY_STATE.swap(next, Ordering::AcqRel);
+                        // 등록 직후 OS가 즉시 보내는 초기 현재 상태(`prev == u32::MAX`)는 무시하고 꺼짐(0/2) -> 켜짐(1) 전환만 발행한다.
+                        if prev != u32::MAX && prev != 1 && next == 1 {
+                            fire(SystemEvent::Resume);
+                        }
+                    }
+                }
                 _ => {}
             }
             return 1;
@@ -92,10 +124,14 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
                     return;
                 }
                 WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+                let power_handle = RegisterPowerSettingNotification(hwnd.cast(), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
                 let mut msg: MSG = std::mem::zeroed();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if power_handle != 0 {
+                    UnregisterPowerSettingNotification(power_handle);
                 }
             }
         })

@@ -18,7 +18,10 @@
   import AboutPage from './AboutPage.svelte';
   import FirstRunSheet from './FirstRunSheet.svelte';
   import { searchSettings } from '../models/settingsSearch.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
+
+  const settingsSurfaceThrottle = createKeyThrottle(60_000);
 
   /**
    * 설정 창(v5 Studio Graphite — 11개 메뉴 3구역 사이드바 · 기본 980×680 · 가변 fluid 지원) + 첫 실행 카드.
@@ -283,6 +286,9 @@
 
   function switchTab(tabId) {
     const target = normalizeTabId(tabId);
+    if (activeTab !== target && settingsSurfaceThrottle.shouldTrack(`settings_tab:${target}`)) {
+      trackUi(client, 'ui_surface_opened', { surface: 'settings_tab', key: target });
+    }
     activeTab = target;
     isRecordingShortcut = false;
     isTestingFkey = false;
@@ -348,6 +354,9 @@
   }
 
   async function openSearchAndFocus() {
+    if (settingsSurfaceThrottle.shouldTrack('settings_search')) {
+      trackUi(client, 'ui_surface_opened', { surface: 'settings_search' });
+    }
     if (isCompactWidth) {
       compactSearchOpen = true;
     } else {
@@ -826,7 +835,7 @@
         }}
       />
     {:else}
-      <AboutPage {client} />
+      <AboutPage {client} onNavigateTab={(tabId) => switchTab(tabId)} />
     {/if}
   </main>
 </div>

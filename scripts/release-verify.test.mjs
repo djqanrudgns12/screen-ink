@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { generateKeyPair } from './lib/minisign.mjs';
-import { checkStorePe, parseZipEntries, verifyLocalStage } from './release-verify.mjs';
+import { checkStorePe, checkTelemetryBinary, parseZipEntries, verifyLocalStage } from './release-verify.mjs';
 import { generateWinExeFeed } from './sign-release-feeds.mjs';
 
 function makeMinimalZip(entries) {
@@ -204,6 +204,46 @@ test('release-verify: ZIP64 MSIX 안의 Store 실행 파일도 격리 검사한�
     const dirty = path.join(tmp, 'dirty_store.msix');
     fs.writeFileSync(dirty, toZip64(makeMinimalZip([['screen-ink.exe', makeFakePe('latest-win-exe.json')]])));
     assert.throws(() => checkStorePe(dirty), /Store 격리 위반/);
+
+    const dirtySecret = path.join(tmp, 'dirty_secret_store.msix');
+    fs.writeFileSync(dirtySecret, toZip64(makeMinimalZip([['screen-ink.exe', makeFakePe('phc_leak_token')]])));
+    assert.throws(() => checkStorePe(dirtySecret), /텔레메트리 비밀값/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('release-verify: 텔레메트리 바이너리 검사는 프록시 엔드포인트를 확인하고 비밀값/직접 도메인을 차단한다', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-tele-bin-'));
+  try {
+    const endpoint = 'https://telemetry.ssamuniverse.com/v1/batch';
+    const cleanExe = path.join(tmp, 'clean.exe');
+    fs.writeFileSync(cleanExe, makeFakePe(endpoint));
+    assert.equal(checkTelemetryBinary(cleanExe).ok, true);
+
+    const cleanMsix = path.join(tmp, 'clean.msix');
+    fs.writeFileSync(cleanMsix, toZip64(makeMinimalZip([['screen-ink.exe', makeFakePe(endpoint)]])));
+    assert.equal(checkTelemetryBinary(cleanMsix).ok, true);
+
+    const appDir = path.join(tmp, 'Shookshok.app');
+    fs.mkdirSync(path.join(appDir, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'Contents', 'MacOS', 'Shookshok'), Buffer.from(`macho ${endpoint}`, 'utf8'));
+    assert.equal(checkTelemetryBinary(appDir).ok, true);
+
+    const secretLeak = path.join(tmp, 'secret.exe');
+    fs.writeFileSync(secretLeak, makeFakePe(`${endpoint} phc_1234567890`));
+    assert.throws(() => checkTelemetryBinary(secretLeak), /텔레메트리 비밀값/);
+
+    const directHostUtf16 = path.join(tmp, 'utf16-direct.exe');
+    fs.writeFileSync(
+      directHostUtf16,
+      Buffer.concat([makeFakePe(endpoint), Buffer.from('eu.i.posthog.com', 'utf16le')]),
+    );
+    assert.throws(() => checkTelemetryBinary(directHostUtf16), /텔레메트리 비밀값/);
+
+    const missingEndpoint = path.join(tmp, 'missing-endpoint.exe');
+    fs.writeFileSync(missingEndpoint, makeFakePe('no endpoint here'));
+    assert.throws(() => checkTelemetryBinary(missingEndpoint), /프록시 엔드포인트 미포함/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

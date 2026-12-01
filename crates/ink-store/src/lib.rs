@@ -51,7 +51,7 @@ pub struct JsonFileStore {
 impl JsonFileStore {
     pub fn new(dir: impl Into<PathBuf>, portable: bool) -> Self {
         let dir = dir.into();
-        let read_only = fs::create_dir_all(&dir).is_err() || !probe_writable(&dir);
+        let read_only = !is_writable_dir(&dir);
         JsonFileStore { dir, portable, read_only, file: json!({ "schemaVersion": 3, "sections": {} }), last_backup: None }
     }
 
@@ -104,6 +104,10 @@ impl JsonFileStore {
         }
         fs::rename(&tmp, self.path())
     }
+}
+
+pub fn is_writable_dir(dir: &Path) -> bool {
+    fs::create_dir_all(dir).is_ok() && probe_writable(dir)
 }
 
 fn probe_writable(dir: &Path) -> bool {

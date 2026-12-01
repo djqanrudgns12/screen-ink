@@ -49,6 +49,8 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-timer-claim-audio`
 - `allow-save-last-with`
 - `allow-set-capture-toast-focusable`
+- `allow-analytics-track`
+- `allow-get-telemetry-preview`
 
 ## Permission Table
 
@@ -58,6 +60,32 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`screen-ink:allow-analytics-track`
+
+</td>
+<td>
+
+Enables the analytics_track command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-analytics-track`
+
+</td>
+<td>
+
+Denies the analytics_track command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -445,6 +473,32 @@ Enables the get_state command without any pre-configured scope.
 <td>
 
 Denies the get_state command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-get-telemetry-preview`
+
+</td>
+<td>
+
+Enables the get_telemetry_preview command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-get-telemetry-preview`
+
+</td>
+<td>
+
+Denies the get_telemetry_preview command without any pre-configured scope.
 
 </td>
 </tr>

@@ -410,11 +410,19 @@ pub(super) fn open_window_with_focus<R: Runtime>(
     if let Err(e) = app.run_on_main_thread(move || {
         // P1 #4: 메인 스레드 진입 직후 티켓·후보·라이브 게이트를 다시 확인해 뒤늦은 자동 팝업/포커스 탈취를 막는다.
         if coordinator::is_stopping() || ACTIVE_SHOW_TICKET.load(Ordering::Acquire) != ticket.0 {
-            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+                ticket,
+                shown: false,
+                blocked_gate: None,
+            });
             return;
         }
         if !current_state().as_ref().is_some_and(|s| s.offer_id == offer_id) {
-            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+                ticket,
+                shown: false,
+                blocked_gate: None,
+            });
             return;
         }
         if !focus {
@@ -422,14 +430,20 @@ pub(super) fn open_window_with_focus<R: Runtime>(
             let locked = coordinator::os_locked_or_secure_now();
             let onboarding = coordinator::is_onboarding_open_now();
             let shortcut_cap = coordinator::is_shortcut_capture_now();
-            if !mode_idle || locked || onboarding || shortcut_cap || probe.probe() != PresentationState::Clear {
-                coordinator::push_msg(coordinator::CoordMsg::GateUpdate {
-                    mode_idle: Some(mode_idle),
-                    locked_or_secure: Some(locked),
-                    onboarding_open: Some(onboarding),
-                    shortcut_capture: Some(shortcut_cap),
+            let pres = probe.probe();
+            if !mode_idle || locked || onboarding || shortcut_cap || pres == PresentationState::Blocked {
+                let blocked_gate = scheduler::GateSnapshot {
+                    mode_idle,
+                    presentation: coordinator::to_gate_presentation(pres),
+                    locked_or_secure: locked,
+                    onboarding_open: onboarding,
+                    shortcut_capture: shortcut_cap,
+                };
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+                    ticket,
+                    shown: false,
+                    blocked_gate: Some(blocked_gate),
                 });
-                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
                 return;
             }
         }
@@ -437,9 +451,14 @@ pub(super) fn open_window_with_focus<R: Runtime>(
         let dark = crate::chrome::is_dark_for_app(&h);
         if let Some(w) = h.get_webview_window(UPDATE) {
             crate::chrome::apply_update_chrome(&w, dark);
-            let shown = show_update_window(&w, focus);
             let _ = w.emit(EVT_UPDATE, current_state_envelope());
-            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown });
+            let _ = w.center();
+            let shown = show_update_window(&w, focus);
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+                ticket,
+                shown,
+                blocked_gate: None,
+            });
             return;
         }
         let mut builder = crate::app_window(&h, UPDATE, WebviewUrl::App("index.html?view=update".into()))
@@ -463,6 +482,15 @@ pub(super) fn open_window_with_focus<R: Runtime>(
         }
         match builder.build() {
             Ok(w) => {
+                if coordinator::is_stopping() || ACTIVE_SHOW_TICKET.load(Ordering::Acquire) != ticket.0 {
+                    let _ = w.destroy();
+                    coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+                        ticket,
+                        shown: false,
+                        blocked_gate: None,
+                    });
+                    return;
+                }
                 crate::chrome::apply_update_chrome(&w, dark);
                 let win_ref = w.clone();
                 w.on_window_event(move |e| {
@@ -473,16 +501,28 @@ pub(super) fn open_window_with_focus<R: Runtime>(
                     }
                 });
                 let shown = show_update_window(&w, focus);
-                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown });
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+                    ticket,
+                    shown,
+                    blocked_gate: None,
+                });
             }
             Err(e) => {
                 log::warn!("event=update_window_build outcome=failed err={}", e.to_string().chars().count());
-                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+                    ticket,
+                    shown: false,
+                    blocked_gate: None,
+                });
             }
         }
     }) {
         log::warn!("event=update_window_dispatch outcome=failed err={}", e.to_string().chars().count());
-        coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+        coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
+            ticket,
+            shown: false,
+            blocked_gate: None,
+        });
     }
 }
 
@@ -492,18 +532,20 @@ fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) -> b
         #[cfg(windows)]
         {
             if let Ok(hwnd) = w.hwnd() {
-                if ink_platform_windows::events::set_window_shown(hwnd.0 as isize, true) {
-                    return true;
-                }
+                return ink_platform_windows::events::set_window_shown(hwnd.0 as isize, true);
             }
+            return false;
         }
         #[cfg(target_os = "macos")]
         {
             if let Ok(ns) = w.ns_window() {
-                if ink_platform_macos::window::show_non_activating(ns) {
-                    return true;
-                }
+                return ink_platform_macos::window::show_non_activating(ns);
             }
+            return false;
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            return false;
         }
     }
     if let Err(e) = w.show() {

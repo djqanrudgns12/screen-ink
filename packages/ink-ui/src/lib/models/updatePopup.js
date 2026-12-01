@@ -239,8 +239,9 @@ export function stripVersionPrefix(v) {
 export function normalizeUpdateState(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const status = VALID_STATUSES.has(src.status) ? src.status : 'available';
+  const rawChannel = src.channel === 'mac' ? 'mac-app' : src.channel;
   const channel =
-    typeof src.channel === 'string' && src.channel in CHANNEL_PROFILES ? src.channel : 'win-exe';
+    typeof rawChannel === 'string' && rawChannel in CHANNEL_PROFILES ? rawChannel : 'win-exe';
   const rawPct = Number(src.progress?.percent ?? (status === 'ready' || status === 'applying' ? 100 : 0));
   const percent = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : 0;
   const totalBytes = Math.max(0, Number(src.progress?.totalBytes ?? src.sizeBytes ?? 0) || 0);

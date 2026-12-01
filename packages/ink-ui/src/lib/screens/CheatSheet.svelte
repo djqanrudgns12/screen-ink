@@ -3,7 +3,10 @@
   import Keycap from '../components/Keycap.svelte';
   import { buildCheatSheetColumns } from '../models/cheatSheet.js';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { exportShortcutSheetPdf } from '../pdf/download.js';
+
+  const cheatSheetThrottle = createKeyThrottle(60_000);
 
   /**
    * S16 단축키 한 장(F17) — state.shortcuts의 현재 값으로 3열 구성.
@@ -28,6 +31,12 @@
 
   let state = $state(null);
   let exportingPdf = $state(false);
+
+  $effect(() => {
+    if (open && cheatSheetThrottle.shouldTrack(`cheatsheet:${mode}`)) {
+      trackUi(client, 'ui_surface_opened', { surface: 'cheatsheet', key: mode });
+    }
+  });
 
   $effect(() => {
     let alive = true;

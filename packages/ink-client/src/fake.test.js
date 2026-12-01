@@ -645,3 +645,23 @@ test('칠판 세션 동기 필드와 선예약 티켓(drawExportReserve→Esc→
   const ok = await c.drawExport('copy', rgba, { w: 1920, h: 1080, session: drawEv.session, ticket: rsv2.ticket });
   assert.equal(ok.ok, true);
 });
+
+test('익명 사용 통계 미리보기 기록 및 옵트아웃 시 즉시 폐기', async () => {
+  const c = createFakeClient({ channel: 'msix-store' });
+  let snap = await c.getTelemetryPreview();
+  assert.equal(snap.enabled, true);
+  assert.equal(snap.channel, 'win-store');
+  assert.equal(snap.items.length, 0);
+
+  await c.analyticsTrack('ui_surface_opened', { surface: 'settings_tab', key: 'general' });
+  await c.analyticsTrack('onboarding_step', { step: '1' });
+  snap = await c.getTelemetryPreview();
+  assert.equal(snap.items.length, 2);
+  assert.equal(snap.items[0].event, 'onboarding_step');
+
+  await c.updateSetting('telemetry.enabled', false);
+  await c.analyticsTrack('ui_surface_opened', { surface: 'help_card', key: 'capture' });
+  snap = await c.getTelemetryPreview();
+  assert.equal(snap.enabled, false);
+  assert.equal(snap.items.length, 0);
+});

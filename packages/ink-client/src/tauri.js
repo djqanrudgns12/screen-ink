@@ -91,7 +91,9 @@ export function createTauriClient() {
     pinReflow: (id, layoutRev, width, height) => cmd('pin_reflow', { id, layoutRev, width, height }),
     drawFrame: (session, signal) => readDrawFrame(session, signal, () => cmd('draw_frame', { session })),
     drawReady: (session, paintMs, loadMs, renderMs) => cmd('draw_ready', { session, paintMs, loadMs, renderMs }),
-    drawFinish: (payload) => cmd('draw_finish', { payload }),
+    drawFinish: (payload, summary) => cmd('draw_finish', summary ? { payload, summary } : { payload }),
+    analyticsTrack: (event, payload) => cmd('analytics_track', payload ? { event, payload } : { event }),
+    getTelemetryPreview: () => cmd('get_telemetry_preview'),
     drawRestore: (session) => cmd('draw_restore', { session }),
     drawExportReserve: (action, w, h, session) => cmd('draw_export_reserve', { action, w, h, session }),
     drawExport: (action, bytes, meta) => {

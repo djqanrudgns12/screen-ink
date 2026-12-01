@@ -21,6 +21,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
     'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
+    'telemetry.enabled': true,
     'onboarding.done': false, 'onboarding.step': 0,
     'keyboard.fkeyVerified': '',
     'topmost.border': 4, 'topmost.sound': false,
@@ -100,6 +101,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let settingsRevision = 1;
   let timerAudioOwner = 'ink-timer-1';
   let lastEndSoundAt = 0;
+  /** @type {import('./index.js').TelemetryPreviewItem[]} */
+  const telemetryItems = [];
   /** @type {import('./index.js').KeyboardState} */
   const defaultKb = isMac
     ? {
@@ -773,6 +776,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       history.push({ kind: 'setting', path, prev: settings[path] });
       settings[path] = value; settingsRevision += 1; changed();
+      if (path === 'telemetry.enabled' && value === false) {
+        telemetryItems.length = 0;
+      }
       if (path.startsWith('pin.')) syncPinStyles();
       if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
         emit({ type: 'zoom', zoom: zoomView() });
@@ -839,6 +845,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
       kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
       history.length = 0;
+      if (settings['telemetry.enabled'] === false) {
+        telemetryItems.length = 0;
+      }
       settingsRevision += 1;
       changed();
       syncPinStyles();
@@ -1381,7 +1390,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async drawReady(session, paintMs) {
       if (mode.mode === 'draw' && mode.session === session) drawLog.push({ type: 'ready', session, paintMs });
     },
-    async drawFinish(payload) {
+    async drawFinish(payload, _summary) {
       const { session, action = 'exit', keep = false, kept: data, view } = payload ?? {};
       if (action === 'returnToZoom') {
         if (mode.mode === 'draw' && mode.session === session && drawSession?.zoomLinked) {
@@ -2006,6 +2015,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async whenUpdateReady() {
       return true;
+    },
+    async analyticsTrack(event, payload = {}) {
+      if (settings['telemetry.enabled'] === false) return;
+      if (telemetryItems.length >= 20) telemetryItems.shift();
+      telemetryItems.push({
+        event: String(event),
+        toolId: null,
+        timestamp: new Date().toISOString(),
+        properties: payload && typeof payload === 'object' ? { ...payload } : {},
+      });
+    },
+    async getTelemetryPreview() {
+      return {
+        enabled: settings['telemetry.enabled'] !== false,
+        channel: channel === 'msix-store' ? 'win-store' : isMac ? 'mac-app' : 'win-nsis',
+        environment: 'test',
+        endpoint: 'https://telemetry.ssamuniverse.com/v1/batch',
+        items: [...telemetryItems].reverse(),
+      };
     },
     /** 시험·미리보기용: 업데이트 팝업 상태를 직접 바꾼다 */
     setUpdateState(patch) {

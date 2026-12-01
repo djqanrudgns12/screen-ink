@@ -442,6 +442,19 @@
  *   | {kind:'color', hex:string, rgb:string, r:number, g:number, b:number, a:number, zoom:number, baseW:number, baseH:number, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}
  *   | {kind:'text', text:string, truncatedLines:number, truncatedChars:boolean, awaitFit:boolean, zoom:number, baseW:number, baseH:number, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}} PinView
  *
+ * @typedef {Object} TelemetryPreviewItem
+ * @property {string} event
+ * @property {string | null} [toolId]
+ * @property {string} timestamp
+ * @property {Record<string, any>} properties
+ *
+ * @typedef {Object} TelemetryPreviewSnapshot
+ * @property {boolean} enabled
+ * @property {string} channel
+ * @property {string} environment
+ * @property {string} endpoint
+ * @property {TelemetryPreviewItem[]} items
+ *
  * @typedef {Object} InkClient
  * @property {() => Promise<InkState>} getState
  * @property {(path: string, value: any) => Promise<{ok: boolean, error?: string, state: InkState}>} updateSetting
@@ -472,7 +485,9 @@
  * @property {(input: CaptureInput) => Promise<void>} captureInput  오버레이 입력 전달(포인터 이동은 rAF로 묶어 프레임당 한 번). 결과는 'capture' 이벤트로
  * @property {(session: number, signal: AbortSignal) => Promise<ImageBitmap | null>} [drawFrame] 윈도우 웹뷰 공유 원본
  * @property {(session: number, paintMs?: number, loadMs?: number, renderMs?: number) => Promise<void>} drawReady  판서 배경을 그린 뒤 — 진입 계측 `mode enter draw [N ms]`(M4)
- * @property {(payload: DrawFinishPayload) => Promise<void>} drawFinish  판서 끝(Esc·우클릭 1×) · Rust가 먼저 끝낸 세션의 늦은 끝
+ * @property {(payload: DrawFinishPayload, summary?: Record<string, any>) => Promise<void>} drawFinish  판서 끝(Esc·우클릭 1×) · Rust가 먼저 끝낸 세션의 늦은 끝
+ * @property {(event: string, payload?: Record<string, any>) => Promise<void>} [analyticsTrack]  웹뷰 전용 익명 도구/UI 사용 통계 송신
+ * @property {() => Promise<TelemetryPreviewSnapshot>} [getTelemetryPreview]  최근 기록된 익명 통계 항목 미리보기 조회
  * @property {(session: number) => Promise<DrawRestoreResult>} drawRestore  Ctrl+Shift+R · restoreOnOpen
  * @property {(action: 'copy'|'save', w: number, h: number, session?: number) => Promise<{ok: boolean, ticket?: number, error?: string}>} [drawExportReserve]  입력 순간 비동기 내보내기 티켓 선예약
  * @property {(action: 'copy'|'save', bytes: ArrayBuffer|ArrayBufferView, meta: DrawExportMeta) => Promise<{ok: boolean, name?: string, error?: string}>} drawExport

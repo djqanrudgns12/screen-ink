@@ -156,6 +156,7 @@
   "meta.setting.general.lang": "Language",
   "meta.setting.general.textScale": "Text size",
   "meta.setting.general.theme": "Theme",
+  "meta.setting.telemetry.enabled": "Send anonymous usage statistics",
   "meta.setting.keyboard.fkeyVerified": "Function key check",
   "meta.setting.output.dateSubfolder": "Organize in date folders",
   "meta.setting.output.folder": "Save folder",

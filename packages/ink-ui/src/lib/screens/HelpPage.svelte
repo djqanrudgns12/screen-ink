@@ -5,7 +5,10 @@
   import Keycap from '../components/Keycap.svelte';
   import Icon from '../icons/Icon.svelte';
   import { HELP_GUIDES, TROUBLESHOOT_ITEMS, resolveGuideId } from '../components/help/guides.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { t } from '../i18n/index.svelte.js';
+
+  const helpSurfaceThrottle = createKeyThrottle(60_000);
 
   /**
    * 사용 설명서 페이지 (v5 — 실사진 9종 3×3 그리드 + 인페이지 마스터-상세 전환, HelpGuideModal 대체).
@@ -74,7 +77,11 @@
   }
 
   function openGuide(id) {
-    activeGuideId = resolveGuideId(id);
+    const resolved = resolveGuideId(id);
+    activeGuideId = resolved;
+    if (resolved && helpSurfaceThrottle.shouldTrack(`help_guide:${resolved}`)) {
+      trackUi(client, 'ui_surface_opened', { surface: 'help_guide', key: resolved });
+    }
   }
 
   function handleWindowKeydown(e) {
