@@ -2,10 +2,10 @@
   import { onMount, untrack } from 'svelte';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
-  import { CaptureOverlay, CaptureToastHost, DrawOverlay, IslandHost, PinView, RecordFrame, SettingsWindow, TimerWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui';
+  import { CaptureOverlay, CaptureToastHost, DrawOverlay, IslandHost, PinToolbarWindow, PinView, RecordFrame, SettingsWindow, TimerWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui';
   import { ZoomHud, computePopoverFit, locale, syncLang, t } from '@screen-ink/ui';
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'capture-toast'|'overlay'|'pin'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, monitorId?: number, pinId?: number, timerId?: number }} */
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, monitorId?: number, pinId?: number, timerId?: number }} */
   let { client, view, firstRun = false, monitorId = 0, pinId = 0, timerId = 1 } = $props();
 
   let pref = $state('system');
@@ -263,6 +263,8 @@
   {/if}
 {:else if view === 'pin'}
   <PinView {client} {pinId} />
+{:else if view === 'pin-toolbar'}
+  <PinToolbarWindow {client} />
 {:else if view === 'zoom-hud'}
   <ZoomHud {client} />
 {:else if view === 'recframe'}
@@ -305,6 +307,8 @@
   :global(html[data-view='recframe'] body),
   :global(html[data-view='capture-toast']),
   :global(html[data-view='capture-toast'] body),
+  :global(html[data-view='pin-toolbar']),
+  :global(html[data-view='pin-toolbar'] body),
   :global(html[data-view='timer']),
   :global(html[data-view='timer'] body) {
     background: transparent;

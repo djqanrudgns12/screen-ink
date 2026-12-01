@@ -377,6 +377,7 @@ pub(crate) struct PinRecord {
     pub content: PinContent,
     pub visible: bool,
     pub deferred_show: bool,
+    pub natural_logical: (f64, f64),
     pub base_logical: (f64, f64),
     pub anchor_cursor: PhysPoint,
     pub target_monitor_id: u32,
@@ -2000,6 +2001,7 @@ impl InkService {
                         content,
                         visible: true,
                         deferred_show: live_zoom,
+                        natural_logical: base_logical,
                         base_logical,
                         anchor_cursor: ticket.cursor,
                         target_monitor_id: monitor.id,
@@ -2201,11 +2203,75 @@ impl InkService {
         let next_stage = if provisional { FitStage::ProvisionalFit } else { FitStage::MeasuredFit };
         log::info!("pin fit #{id} stage={next_stage:?} css={css_w:.0}x{css_h:.0} -> {fit_w:.0}x{fit_h:.0} show={show}");
         if let Some(rec) = self.cap.pins.get_mut(&id) {
+            rec.natural_logical = (fit_w, fit_h);
             rec.base_logical = (fit_w, fit_h);
             rec.fit_stage = next_stage;
             rec.deferred_show = existing.visible && suspended;
         }
         self.ports.pins.apply_fit(id, rect_phys, (fit_w, fit_h), show);
+    }
+
+    /// 8방향 드래그 리사이즈 확정 결과를 서비스 상태 원본에 반영한다(`natural_logical`은 불변 유지).
+    pub fn pin_resize_commit(&mut self, id: u64, base_logical: (f64, f64)) {
+        if let Some(rec) = self.cap.pins.get_mut(&id) {
+            rec.base_logical = base_logical;
+        }
+    }
+
+    /// 핀 크기·배율을 원본 100%(`natural_logical`)로 되돌린다(창 중심 유지·작업 영역 클램핑).
+    pub fn pin_reset_size(&mut self, id: u64) -> Option<(PhysRect, (f64, f64))> {
+        let natural = self.cap.pins.get(&id)?.natural_logical;
+        let layout = self.ports.monitors.layout();
+        let cur_rect = self.ports.pins.current_rect_and_zoom(id).map(|(r, _)| r);
+        let center = cur_rect
+            .map(|r| PhysPoint { x: r.x + r.w / 2, y: r.y + r.h / 2 })
+            .or_else(|| self.cap.pins.get(&id).map(|r| r.anchor_cursor))?;
+        let monitor = layout
+            .monitor_at(center)
+            .or_else(|| layout.nearest(center))
+            .or_else(|| layout.primary())?;
+        let scale = monitor.scale.max(0.5);
+        let (fw, fh) = pin_math::frame_logical_size(natural, 100);
+        let w = ((fw * scale).round() as i32).max(1).min(monitor.work.w.max(1));
+        let h = ((fh * scale).round() as i32).max(1).min(monitor.work.h.max(1));
+        let max_x = (monitor.work.right() - w).max(monitor.work.x);
+        let max_y = (monitor.work.bottom() - h).max(monitor.work.y);
+        let x = (center.x - w / 2).clamp(monitor.work.x, max_x);
+        let y = (center.y - h / 2).clamp(monitor.work.y, max_y);
+        let rect_phys = PhysRect::new(x, y, w, h);
+        if let Some(rec) = self.cap.pins.get_mut(&id) {
+            rec.base_logical = natural;
+        }
+        self.ports.pins.apply_resize(id, rect_phys, natural, 100);
+        Some((rect_phys, natural))
+    }
+
+    /// 텍스트 핀에서 드래그로 선택한 일부분만 OS 클립보드에 복사한다(비어 있으면 전체 원본 fallback).
+    pub fn pin_copy_text_slice(&mut self, id: u64, text: &str) -> Result<(), String> {
+        let Some(rec) = self.cap.pins.get(&id).cloned() else {
+            return Ok(());
+        };
+        let slice = text.replace("\r\n", "\n");
+        let to_copy = if slice.is_empty() {
+            match rec.content {
+                PinContent::Text { full } => full,
+                PinContent::Color(c) => return self.copy_color_text_result(&c.hex),
+                PinContent::Image { .. } => return self.pin_copy(id),
+            }
+        } else {
+            slice
+        };
+        match self.ports.clipboard.set_text(&to_copy) {
+            Ok(()) => {
+                self.island(IslandEvent::new(IslandKind::Result, self.t("island.pin.textCopied")).variant("result"));
+                Ok(())
+            }
+            Err(e) => {
+                log::warn!("clipboard text slice: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                Err(e)
+            }
+        }
     }
 
     /// 테마·프레임 변경 후 텍스트 핀이 새 레이아웃을 재측정해 제자리 크기만 갱신한다(위치·배율 유지).
@@ -2329,6 +2395,7 @@ impl InkService {
                         content: PinContent::Image { capture, has_alpha },
                         visible: true,
                         deferred_show: false,
+                        natural_logical: base_logical,
                         base_logical,
                         anchor_cursor: center,
                         target_monitor_id,
@@ -2515,7 +2582,7 @@ impl InkService {
             return;
         }
         let folder = last.target_folder.clone();
-        let target = self.next_save_target_in(&folder, last.app.clone());
+        let target = self.next_save_target_in_with_ext(&folder, last.app.clone(), opts.format.ext());
         self.cap.save_req_seq += 1;
         let req_seq = self.cap.save_req_seq;
         self.cap.inflight_save = Some((req_seq, last.id, opts_key));
@@ -2707,12 +2774,12 @@ impl InkService {
     pub fn last_save_suggestion(&self) -> Option<(String, String)> {
         let last = self.cap.last.as_ref()?;
         let mut t = self.ports.clock.local();
-        let day = (t.year, t.month, t.day);
-        t.n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
-        t.app = last.app.clone();
         let template = self.settings.str("output.template").to_string();
-        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
         let fmt = ImageFormat::from_str_lossy(self.settings.str("output.format")).unwrap_or_default();
+        let date_dir = self.current_date_dir();
+        t.app = last.app.clone();
+        t.n = self.peek_save_seq(&template, &t, &last.target_folder, date_dir.as_deref(), fmt.ext());
+        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
         Some((last.target_folder.clone(), format!("{stem}.{}", fmt.ext())))
     }
 
@@ -2732,12 +2799,12 @@ impl InkService {
             }
         }
         let mut t = self.ports.clock.local();
-        let day = (t.year, t.month, t.day);
-        t.n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
-        t.app = last.app.clone();
         let template = self.settings.str("output.template").to_string();
-        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
         let opts = self.current_save_opts(&last, ov.as_ref());
+        let date_dir = self.current_date_dir();
+        t.app = last.app.clone();
+        t.n = self.peek_save_seq(&template, &t, &last.target_folder, date_dir.as_deref(), opts.format.ext());
+        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
         let suggested = format!("{stem}.{}", opts.format.ext());
         let folder = last.target_folder.clone();
         self.cap.save_req_seq += 1;
@@ -2817,25 +2884,74 @@ impl InkService {
         self.cap.last.as_ref().and_then(|l| l.saved_path.clone())
     }
 
-    /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다.
-    pub(crate) fn next_save_target_in(&mut self, folder: &str, app: Option<String>) -> crate::draw::DrawSaveTarget {
-        let mut t = self.ports.clock.local();
-        let day = (t.year, t.month, t.day);
+    /// 오늘의 기본 순번 `start_n`부터 시작해 `{n}` 토큰이 있을 때 이미 존재하는 파일명을 건너뛴 첫 순번을 찾는다.
+    pub(crate) fn next_available_seq(
+        &self,
+        template: &str,
+        base: &naming::NameContext,
+        folder: &str,
+        date_dir: Option<&str>,
+        ext: &str,
+        start_n: u32,
+    ) -> u32 {
+        let first = start_n.max(1);
+        if !template.contains("{n}") {
+            return first;
+        }
+        let mut ctx = base.clone();
+        for offset in 0..1_000u32 {
+            let candidate = first.saturating_add(offset);
+            ctx.n = candidate;
+            let Ok(stem) = naming::render(template, &ctx) else {
+                return candidate;
+            };
+            let file_name = format!("{stem}.{ext}");
+            if !self.ports.files.file_exists(folder, date_dir, &file_name) {
+                return candidate;
+            }
+        }
+        first
+    }
+
+    /// 상태를 바꾸지 않고 다음 저장 순번을 계산한다(미리보기·다른 이름으로 저장 제안용).
+    pub(crate) fn peek_save_seq(&self, template: &str, base: &naming::NameContext, folder: &str, date_dir: Option<&str>, ext: &str) -> u32 {
+        let day = (base.year, base.month, base.day);
+        let start_n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
+        self.next_available_seq(template, base, folder, date_dir, ext, start_n)
+    }
+
+    /// 다음 저장 순번을 할당하고 `save_seq`를 갱신한다.
+    pub(crate) fn allocate_save_seq(&mut self, template: &str, base: &naming::NameContext, folder: &str, date_dir: Option<&str>, ext: &str) -> u32 {
+        let day = (base.year, base.month, base.day);
         if self.cap.save_day != day {
             self.cap.save_day = day;
             self.cap.save_seq = 0;
         }
-        self.cap.save_seq += 1;
-        t.n = self.cap.save_seq;
+        let next = self.next_available_seq(template, base, folder, date_dir, ext, self.cap.save_seq + 1);
+        self.cap.save_seq = next;
+        next
+    }
+
+    /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다(확장자 지정).
+    pub(crate) fn next_save_target_in_with_ext(&mut self, folder: &str, app: Option<String>, ext: &str) -> crate::draw::DrawSaveTarget {
+        let mut t = self.ports.clock.local();
         t.app = app;
         let template = self.settings.str("output.template").to_string();
+        let date_dir = self.current_date_dir();
+        t.n = self.allocate_save_seq(&template, &t, folder, date_dir.as_deref(), ext);
         let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
         crate::draw::DrawSaveTarget {
             folder: folder.to_string(),
             stem,
             opts: self.save_opts_for_scale(1.0, false, false, false),
-            date_dir: self.current_date_dir(),
+            date_dir,
         }
+    }
+
+    /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다.
+    pub(crate) fn next_save_target_in(&mut self, folder: &str, app: Option<String>) -> crate::draw::DrawSaveTarget {
+        let opts = self.save_opts_for_scale(1.0, false, false, false);
+        self.next_save_target_in_with_ext(folder, app, opts.format.ext())
     }
 
     /// 저장 파일 이름(설정 템플릿·오늘 순번)과 대상 폴더를 정한다.
@@ -2944,6 +3060,7 @@ impl InkService {
         if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
             let _ = self.ports.store.save_section("history", &v);
         }
+        self.emit_state();
         n
     }
 }

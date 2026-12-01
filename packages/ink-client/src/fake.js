@@ -13,7 +13,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
     'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
-    'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
+    'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': 'Shookshok_{yyyy}-{MM}-{dd}_{n}',
     'output.format': 'png', 'output.quality': 'balanced', 'output.scaleMode': 'native', 'output.dateSubfolder': false,
     'record.fps': 30, 'record.quality': 'standard', 'record.maxResolution': 'original', 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
@@ -191,6 +191,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     }
   };
   const history = [];
+  let historyCount = 3;
+  let savedImageCount = 12;
+  const defaultOutputFolder = isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok';
   const recent = [];
   const recentTtl = 30 * 60 * 1000;
   let recentSeq = 0;
@@ -365,6 +368,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         portable: false,
         readOnly: false,
       },
+      defaultOutputFolder,
+      historyCount,
       channel,
       ...(autostartNotice ? { autostartNotice } : {}),
       notices: [],
@@ -429,6 +434,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     const scale = scaleMode ?? String(settings['output.scaleMode'] || 'native');
     const targetFolder = resolveTargetFolder(source);
     const name = savedName ?? (kind !== 'copy' ? `수업_2026-03-04_09050${++saveSeq}.${fmt}` : null);
+    if (kind !== 'copy') savedImageCount += 1;
     const fullPath = savedPath ?? (name ? joinFolder(targetFolder, name) : null);
     if (fullPath) lastSavedPath = fullPath;
     const bytes = kind !== 'copy' ? (savedBytes ?? estimateSavedBytes(rect.w, rect.h, fmt, qual, scale)) : undefined;
@@ -760,6 +766,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
 
   return {
     async getState() { return state(); },
+    async getStorageStats() {
+      return {
+        folder: String(settings['output.folder'] || defaultOutputFolder),
+        imageCount: savedImageCount,
+        exists: true,
+      };
+    },
     async updateSetting(path, value) {
       if (!(path in settings)) return { ok: false, error: `모르는 설정: ${path}`, state: state() };
       if (path === 'onboarding.step') {
@@ -772,7 +785,12 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return { ok: false, error: '최소 1개 이상 선택해야 해요', state: state() };
       }
       history.push({ kind: 'setting', path, prev: settings[path] });
-      settings[path] = value; settingsRevision += 1; changed();
+      settings[path] = value; settingsRevision += 1;
+      if (path === 'capture.historyMax') {
+        const max = Math.max(0, Number(value) || 0);
+        historyCount = Math.min(historyCount, max);
+      }
+      changed();
       if (path.startsWith('pin.')) syncPinStyles();
       if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
         emit({ type: 'zoom', zoom: zoomView() });
@@ -1189,7 +1207,23 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       const imageFrame = normalizeImageFrame(p.imageFrame ?? settings['pin.imageFrame']);
       const layoutRev = p.layoutRev ?? 1;
       if (p.kind === 'color') {
-        return { kind: 'color', hex: p.hex, rgb: p.rgb, r: p.r, g: p.g, b: p.b, a: p.a ?? 255, zoom: p.zoom ?? 100, baseW: p.baseW ?? 240, baseH: p.baseH ?? 124, themeId, imageFrame, layoutRev };
+        return {
+          kind: 'color',
+          hex: p.hex,
+          rgb: p.rgb,
+          r: p.r,
+          g: p.g,
+          b: p.b,
+          a: p.a ?? 255,
+          zoom: p.zoom ?? 100,
+          baseW: p.baseW ?? 240,
+          baseH: p.baseH ?? 124,
+          naturalW: p.naturalW ?? 240,
+          naturalH: p.naturalH ?? 124,
+          themeId,
+          imageFrame,
+          layoutRev,
+        };
       }
       if (p.kind === 'text') {
         return {
@@ -1201,12 +1235,28 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           zoom: p.zoom ?? 100,
           baseW: p.baseW ?? 280,
           baseH: p.baseH ?? 120,
+          naturalW: p.naturalW ?? p.baseW ?? 280,
+          naturalH: p.naturalH ?? p.baseH ?? 120,
           themeId,
           imageFrame,
           layoutRev,
         };
       }
-      return { kind: 'image', w: p.w, h: p.h, url: frameUrl, zoom: p.zoom ?? 100, baseW: p.baseW ?? p.w, baseH: p.baseH ?? p.h, hasAlpha: Boolean(p.hasAlpha), themeId, imageFrame, layoutRev };
+      return {
+        kind: 'image',
+        w: p.w,
+        h: p.h,
+        url: frameUrl,
+        zoom: p.zoom ?? 100,
+        baseW: p.baseW ?? p.w,
+        baseH: p.baseH ?? p.h,
+        naturalW: p.naturalW ?? p.w,
+        naturalH: p.naturalH ?? p.h,
+        hasAlpha: Boolean(p.hasAlpha),
+        themeId,
+        imageFrame,
+        layoutRev,
+      };
     },
     async pinAction(id, action) {
       const p = pins.get(id) ?? { kind: 'image', w: 718, h: 240 };
@@ -1228,6 +1278,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async pinFit(id, width, height) {
       const p = pins.get(id);
       if (p && p.kind === 'text') {
+        p.naturalW = width;
+        p.naturalH = height;
         p.baseW = width;
         p.baseH = height;
         p.awaitFit = false;
@@ -1240,6 +1292,107 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         p.baseH = height;
       }
     },
+    async pinResizeStart(id, dir) {
+      const p = pins.get(id);
+      if (!p) return false;
+      p.resizeDir = dir;
+      return true;
+    },
+    async pinResizeStep(id, shiftFree) {
+      const p = pins.get(id);
+      if (!p) return null;
+      const natW = p.naturalW ?? p.baseW ?? p.w ?? 280;
+      const natH = p.naturalH ?? p.baseH ?? p.h ?? 160;
+      const w = Math.round((p.baseW ?? natW) + (shiftFree ? 24 : 16));
+      const h = Math.round((p.baseH ?? natH) + (shiftFree ? 8 : 16 * (natH / Math.max(1, natW))));
+      p.baseW = w;
+      p.baseH = h;
+      p.zoom = 100;
+      return { w, h, scalePct: Math.round((w / Math.max(1, natW)) * 100), snapped100: false, aspectFree: Boolean(shiftFree) };
+    },
+    async pinResizeEnd(id) {
+      const p = pins.get(id);
+      if (!p) return null;
+      delete p.resizeDir;
+      return { w: p.baseW ?? p.w ?? 280, h: p.baseH ?? p.h ?? 160, zoom: 100 };
+    },
+    async pinResetSize(id) {
+      const p = pins.get(id);
+      if (!p) return null;
+      p.baseW = p.naturalW ?? p.w ?? 280;
+      p.baseH = p.naturalH ?? p.h ?? 160;
+      p.zoom = 100;
+      return { w: p.baseW, h: p.baseH, zoom: 100 };
+    },
+    async pinCopyText(id, text) {
+      const p = pins.get(id);
+      const copied = text && text.length > 0 ? text : (p?.text ?? '');
+      island({ kind: 'result', variant: 'result', text: `${copied ? '텍스트' : '핀'}를 복사했어요` });
+    },
+    async pinToolbarOpen(pinId, payload) {
+      sessionSeq += 1;
+      const seq = sessionSeq;
+      const mode = payload?.mode === 'card' ? 'card' : 'selection';
+      emit({
+        type: 'pinToolbarOpen',
+        payload: {
+          pinId,
+          sessionSeq: seq,
+          mode,
+          themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
+          format: payload?.format ?? {},
+          canUndo: Boolean(payload?.canUndo),
+          canRedo: Boolean(payload?.canRedo),
+          hasSelection: Boolean(payload?.hasSelection),
+          side: 'below',
+          subDir: 'down',
+          barOffset: { x: 24, y: 24 },
+          subOffset: null,
+          pad: 24,
+        },
+      });
+      emit({ type: 'pinToolbarState', sessionSeq: seq, pinId, open: true, mode, focusBorrowed: false, subOpen: false });
+      return seq;
+    },
+    async pinToolbarSync(pinId, payload) {
+      emit({
+        type: 'pinToolbarSync',
+        payload: {
+          pinId,
+          sessionSeq,
+          mode: payload?.mode ?? 'selection',
+          themeId: payload?.themeId ?? normalizePinTheme(settings['pin.theme']),
+          format: payload?.format ?? {},
+          canUndo: Boolean(payload?.canUndo),
+          canRedo: Boolean(payload?.canRedo),
+          hasSelection: Boolean(payload?.hasSelection),
+          closeSub: Boolean(payload?.closeSub),
+          side: 'below',
+          subDir: 'down',
+          barOffset: { x: 24, y: 24 },
+          subOffset: null,
+          pad: 24,
+        },
+      });
+    },
+    async pinToolbarClose(pinId) {
+      emit({ type: 'pinToolbarHide', sessionSeq });
+      if (pinId != null) {
+        emit({ type: 'pinToolbarState', sessionSeq, pinId, open: false, mode: 'selection', focusBorrowed: false, subOpen: false });
+      }
+    },
+    async pinToolbarCommand(seq, command) {
+      emit({ type: 'pinToolbarCmd', sessionSeq: seq, pinId: [...pins.keys()][0] ?? 0, cmd: command });
+    },
+    async pinToolbarLayout() {},
+    async pinToolbarSetFocusable(seq, focusable) {
+      const pinId = [...pins.keys()][0] ?? 0;
+      emit({ type: 'pinToolbarState', sessionSeq: seq, pinId, open: true, mode: 'selection', focusBorrowed: Boolean(focusable), subOpen: false });
+    },
+    async pinToolbarDragStart() {},
+    async pinToolbarDragStep() {},
+    async pinToolbarDragEnd() {},
+    async reportPinToolbarBounds() {},
     async reportCaptureToastBounds() {},
     async setCaptureToastFocusable() {},
     async saveLastWith(toastId, opts, saveAs = false) {
@@ -1867,7 +2020,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         settings['capture.quickFolder'] = ''; changed(); return;
       }
       if (action === 'settings.export') { island({ kind: 'result', text: '설정을 내보냈어요' }); return; }
-      if (action === 'capture.history.clear') { island({ kind: 'info', text: '지울 기록이 없어요' }); return; }
+      if (action === 'capture.history.clear') {
+        const cleared = historyCount;
+        historyCount = 0;
+        changed();
+        const isEn = settings['general.lang'] === 'en';
+        const text = cleared === 0
+          ? (isEn ? 'No capture history to clear' : '지울 기록이 없어요')
+          : cleared === 1
+            ? (isEn ? 'Cleared 1 capture history entry' : '캡처 기록 1개를 지웠어요')
+            : (isEn ? `Cleared ${cleared} capture history entries` : `캡처 기록 ${cleared}개를 지웠어요`);
+        island({ kind: 'info', text });
+        return;
+      }
       if (action === 'capture.saveLast') {
         const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
         const source = lastToast?.source ?? 'quickScreen';

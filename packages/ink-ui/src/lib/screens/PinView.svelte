@@ -1,12 +1,29 @@
 <script>
   import { tick } from 'svelte';
+  import PinResizeHandles from '../components/PinResizeHandles.svelte';
   import { DRAG_START_PX, anchorOf, nextOpacity } from '../models/pin.js';
+  import {
+    computeCornerFontScale,
+    formatResizeHud,
+    getHandleHintKey,
+    isCornerDir,
+  } from '../models/pinResize.js';
+  import {
+    DEFAULT_CARD_STYLE,
+    applyRunStyle,
+    clampFontSize,
+    createStyleHistory,
+    inspectSelectionFormat,
+    scaleRunsFontSize,
+    sliceSegments,
+    toggleRunFlag,
+  } from '../models/pinRichText.js';
+  import { resolveDomSelectionOffsets } from '../models/pinRichText.js';
   import { normalizeImageFrame, normalizePinTheme, resolveEffectiveImageFrame } from '../models/pinThemes.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
 
   /**
-   * 클립보드 붙이기 / 화면 고정 창(이미지 · 색상 카드 · 텍스트 카드 · 7종 맥 감성 테마).
-   * R-CAP-29 및 전역 `pin`/`pinToggle` 공통 뷰(2계층 DOM: `.ink-pin-stage` + `.ink-pin-chrome`).
+   * 클립보드 붙이기 / 화면 고정 창(이미지 · 색상 카드 · 텍스트 카드 · 8방향 리사이즈 · 외부 서식 팝업 연동).
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   pinId?: number,
@@ -27,10 +44,40 @@
   let lastReflowRev = 0;
   /** @type {{themeId: import('@screen-ink/client').PinThemeId, imageFrame: import('@screen-ink/client').PinImageFrame, layoutRev: number} | null} */
   let pendingStyle = null;
+  let displayUrl = $state('');
+  let activeImageRev = 0;
+
+  // 8방향 리사이즈 상태
+  let resizing = $state(false);
+  let resizeDir = $state('');
+  let resizeHudText = $state('');
+  let resizeSnapped100 = $state(false);
+  let resizeAspectFree = $state(false);
+  let hoverHandleDir = $state(/** @type {string | null} */ (null));
+  let cornerStartFontPx = 13;
+  let cornerStartW = 280;
+  /** @type {Array<Record<string, any>>} */
+  let cornerStartRuns = [];
+
+  // 텍스트 핀 서식 & 외부 툴바 연동 상태
+  let cardStyle = $state(/** @type {Record<string, any>} */ ({ ...DEFAULT_CARD_STYLE }));
+  let runs = $state(/** @type {Array<Record<string, any>>} */ ([]));
+  const styleHistory = createStyleHistory({ cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] }, 50);
+  let historyTick = $state(0);
+  let selectionRange = $state(/** @type {{ start: number, end: number } | null} */ (null));
+  let lastAnchorRect = $state(/** @type {{ x: number, y: number, w: number, h: number } | null} */ (null));
+  let toolbarOpen = $state(false);
+  let toolbarMode = $state(/** @type {'selection'|'card'} */ ('selection'));
+  let toolbarSubOpen = $state(false);
+  let focusBorrowed = $state(false);
+  let bodySelecting = false;
+
   /** @type {HTMLDivElement | null} */
   let measureEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let reflowMeasureEl = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let textBodyEl = $state(null);
   /** @type {number | undefined} */
   let tipTimer;
   /** @type {number | undefined} */
@@ -52,13 +99,37 @@
   let logicalW = $derived(info ? (info.baseW * info.zoom) / 100 : 0);
   let logicalH = $derived(info ? (info.baseH * info.zoom) / 100 : 0);
   let tinyImage = $derived(info?.kind === 'image' && !isFramedImage && (logicalW < 36 || logicalH < 36));
+  let chromeInsets = $derived.by(() => {
+    if (!info || info.kind !== 'image' || !isFramedImage) {
+      return { left: 0, right: 0, top: 0, bottom: 0 };
+    }
+    return showStudioBar
+      ? { left: 6, right: 6, top: 31, bottom: 6 }
+      : { left: 6, right: 6, top: 6, bottom: 6 };
+  });
+
+  let handleHintText = $derived.by(() => {
+    if (!info || !hoverHandleDir || resizing) return '';
+    return t(getHandleHintKey(info.kind, hoverHandleDir));
+  });
+
   let showHint = $derived(
-    hover &&
+    !resizing &&
+      !handleHintText &&
+      !toolbarOpen &&
+      hover &&
       info?.kind === 'image' &&
       !tinyImage &&
       Math.max(logicalW, 0) >= 180 &&
       Math.max(logicalH, 0) >= 72,
   );
+
+  let textSegments = $derived.by(() => {
+    if (info?.kind !== 'text') return [];
+    const borrowed = focusBorrowed && selectionRange ? selectionRange : null;
+    return sliceSegments(info.text, runs, borrowed);
+  });
+
   let ariaLabel = $derived(
     info?.kind === 'color'
       ? t('pin.view.colorAria', { hex: info.hex })
@@ -101,6 +172,9 @@
       imageFrame: ev.imageFrame,
       layoutRev: ev.layoutRev,
     };
+    if (toolbarOpen) {
+      void syncExternalToolbar();
+    }
     if (info.kind === 'text' && !info.awaitFit && prevTheme !== ev.themeId && ev.layoutRev > lastReflowRev) {
       lastReflowRev = ev.layoutRev;
       reflowTargetRev = ev.layoutRev;
@@ -110,9 +184,204 @@
   function clampedTextSize(el) {
     const rect = el.getBoundingClientRect();
     return {
-      w: Math.min(480, Math.max(120, Math.ceil(rect.width))),
-      h: Math.min(420, Math.max(44, Math.ceil(rect.height))),
+      w: Math.min(480, Math.max(180, Math.ceil(rect.width))),
+      h: Math.min(420, Math.max(72, Math.ceil(rect.height))),
     };
+  }
+
+  function buildToolbarFormat(targetMode = toolbarMode) {
+    void historyTick;
+    if (info?.kind !== 'text') return { ...cardStyle };
+    if (targetMode === 'selection' && selectionRange && selectionRange.end > selectionRange.start) {
+      return inspectSelectionFormat(info.text.length, runs, selectionRange.start, selectionRange.end, cardStyle);
+    }
+    return inspectSelectionFormat(info.text.length, runs, 0, info.text.length, cardStyle);
+  }
+
+  function toolbarPayload(targetMode = toolbarMode) {
+    return {
+      mode: targetMode,
+      anchorRect: lastAnchorRect,
+      themeId,
+      format: buildToolbarFormat(targetMode),
+      canUndo: styleHistory.canUndo,
+      canRedo: styleHistory.canRedo,
+      hasSelection: Boolean(selectionRange && selectionRange.end > selectionRange.start),
+    };
+  }
+
+  async function openExternalToolbar(targetMode) {
+    if (!info || info.kind !== 'text') return;
+    toolbarMode = targetMode;
+    await client.pinToolbarOpen?.(pinId, toolbarPayload(targetMode))?.catch(() => {});
+  }
+
+  async function syncExternalToolbar(extra = {}) {
+    if (!toolbarOpen || !info || info.kind !== 'text') return;
+    await client.pinToolbarSync?.(pinId, { ...toolbarPayload(toolbarMode), ...extra })?.catch(() => {});
+  }
+
+  function commitRichStyle(nextCard, nextRuns) {
+    cardStyle = nextCard;
+    runs = nextRuns;
+    styleHistory.push({ cardStyle: { ...nextCard }, runs: structuredClone(nextRuns) });
+    historyTick += 1;
+    if (selectionRange && !focusBorrowed) {
+      void tick().then(() => restoreDomSelection(selectionRange));
+    }
+    void syncExternalToolbar();
+  }
+
+  function applyToolbarCommand(cmd) {
+    if (!info || info.kind !== 'text' || !cmd) return;
+    const textLen = info.text.length;
+    const isSel = toolbarMode === 'selection' && selectionRange && selectionRange.end > selectionRange.start;
+    const s = isSel ? selectionRange.start : 0;
+    const e = isSel ? selectionRange.end : textLen;
+
+    if (cmd.type === 'undo') {
+      const prev = styleHistory.undo();
+      if (prev) {
+        cardStyle = prev.cardStyle;
+        runs = prev.runs;
+        historyTick += 1;
+        if (selectionRange && !focusBorrowed) {
+          void tick().then(() => restoreDomSelection(selectionRange));
+        }
+        void syncExternalToolbar();
+      }
+      return;
+    }
+    if (cmd.type === 'redo') {
+      const next = styleHistory.redo();
+      if (next) {
+        cardStyle = next.cardStyle;
+        runs = next.runs;
+        historyTick += 1;
+        if (selectionRange && !focusBorrowed) {
+          void tick().then(() => restoreDomSelection(selectionRange));
+        }
+        void syncExternalToolbar();
+      }
+      return;
+    }
+    if (cmd.type === 'copySelection') {
+      const slice = selectionRange ? info.text.slice(selectionRange.start, selectionRange.end) : '';
+      void copyTextSlice(slice);
+      return;
+    }
+    if (cmd.type === 'copyAll') {
+      void copyAction('copy', 'studio');
+      return;
+    }
+    if (cmd.type === 'clearFormat') {
+      if (isSel) {
+        commitRichStyle(
+          cardStyle,
+          applyRunStyle(textLen, runs, s, e, {
+            fontSize: null,
+            fontFamily: null,
+            color: null,
+            bg: null,
+            bold: null,
+            italic: null,
+            underline: null,
+            strike: null,
+          }),
+        );
+      } else {
+        commitRichStyle({ ...DEFAULT_CARD_STYLE }, []);
+      }
+      return;
+    }
+    if (cmd.type === 'align') {
+      commitRichStyle({ ...cardStyle, align: cmd.value }, runs);
+      return;
+    }
+    if (cmd.type === 'lineHeight') {
+      const lh = Number(cmd.value) || 1.52;
+      commitRichStyle({ ...cardStyle, lineHeight: lh }, runs);
+      return;
+    }
+    if (cmd.type === 'toggle') {
+      const flag = cmd.flag;
+      if (!['bold', 'italic', 'underline', 'strike'].includes(flag)) return;
+      if (isSel) {
+        commitRichStyle(cardStyle, toggleRunFlag(textLen, runs, s, e, flag, cardStyle));
+      } else {
+        const nextVal = !cardStyle[flag];
+        const cleaned = applyRunStyle(textLen, runs, 0, textLen, { [flag]: null });
+        commitRichStyle({ ...cardStyle, [flag]: nextVal }, cleaned);
+      }
+      return;
+    }
+    if (['fontSize', 'fontFamily', 'color', 'bg'].includes(cmd.type)) {
+      const prop = cmd.type;
+      const val = prop === 'fontSize' ? clampFontSize(cmd.value) : (cmd.value ?? '');
+      if (isSel) {
+        commitRichStyle(cardStyle, applyRunStyle(textLen, runs, s, e, { [prop]: val === '' ? null : val }));
+      } else {
+        const cleaned = applyRunStyle(textLen, runs, 0, textLen, { [prop]: null });
+        commitRichStyle({ ...cardStyle, [prop]: val }, cleaned);
+      }
+    }
+  }
+
+  function handleSelectionCheck() {
+    if (!info || info.kind !== 'text' || !textBodyEl || resizing || focusBorrowed) return;
+    const sel = resolveDomSelectionOffsets(textBodyEl);
+    if (!sel || sel.collapsed) {
+      if (selectionRange) {
+        selectionRange = null;
+        lastAnchorRect = null;
+        if (toolbarOpen && toolbarMode === 'selection') {
+          client.pinToolbarClose?.(pinId)?.catch(() => {});
+        }
+      }
+      return;
+    }
+    selectionRange = { start: sel.start, end: sel.end };
+    const winSel = window.getSelection();
+    if (winSel && winSel.rangeCount > 0) {
+      const rr = winSel.getRangeAt(0).getBoundingClientRect();
+      if (rr.width > 0 || rr.height > 0) {
+        lastAnchorRect = { x: rr.left, y: rr.top, w: Math.max(1, rr.width), h: Math.max(1, rr.height) };
+      }
+    }
+    if (!toolbarOpen) {
+      void openExternalToolbar('selection');
+    } else {
+      toolbarMode = 'selection';
+      void syncExternalToolbar();
+    }
+  }
+
+  function restoreDomSelection(rangeOffsets) {
+    if (!textBodyEl || !rangeOffsets || rangeOffsets.end <= rangeOffsets.start) return;
+    const segs = textBodyEl.querySelectorAll('[data-seg-start]');
+    if (!segs.length) return;
+    const docRange = document.createRange();
+    let startSet = false;
+    let endSet = false;
+    for (const el of segs) {
+      const s = Number(el.getAttribute('data-seg-start'));
+      const e = Number(el.getAttribute('data-seg-end'));
+      const txtNode = el.firstChild;
+      if (!txtNode) continue;
+      if (!startSet && rangeOffsets.start >= s && rangeOffsets.start <= e) {
+        docRange.setStart(txtNode, Math.min(txtNode.textContent?.length ?? 0, rangeOffsets.start - s));
+        startSet = true;
+      }
+      if (!endSet && rangeOffsets.end >= s && rangeOffsets.end <= e) {
+        docRange.setEnd(txtNode, Math.min(txtNode.textContent?.length ?? 0, rangeOffsets.end - s));
+        endSet = true;
+      }
+    }
+    if (startSet && endSet) {
+      const winSel = window.getSelection();
+      winSel?.removeAllRanges();
+      winSel?.addRange(docRange);
+    }
   }
 
   $effect(() => {
@@ -122,14 +391,46 @@
     reflowTargetRev = 0;
     lastReflowRev = 0;
     pendingStyle = null;
+    styleHistory.reset({ cardStyle: { ...DEFAULT_CARD_STYLE }, runs: [] });
+    historyTick += 1;
 
     const unsub = client.subscribe((ev) => {
-      if (!alive || ev?.type !== 'pinStyle' || Number(ev.id) !== Number(pinId)) return;
-      applyStyleEvent({
-        themeId: normalizePinTheme(ev.themeId),
-        imageFrame: normalizeImageFrame(ev.imageFrame),
-        layoutRev: Number(ev.layoutRev ?? 0),
-      });
+      if (!alive) return;
+      if (ev?.type === 'pinStyle' && Number(ev.id) === Number(pinId)) {
+        applyStyleEvent({
+          themeId: normalizePinTheme(ev.themeId),
+          imageFrame: normalizeImageFrame(ev.imageFrame),
+          layoutRev: Number(ev.layoutRev ?? 0),
+        });
+      } else if (ev?.type === 'pinImageReady' && Number(ev.id) === Number(pinId)) {
+        const rev = Number(ev.rev ?? 0);
+        if (rev < activeImageRev) return;
+        activeImageRev = rev;
+        const nextUrl = String(ev.url ?? '');
+        if (!nextUrl) return;
+        if (typeof Image !== 'undefined') {
+          const pre = new Image();
+          pre.onload = () => {
+            if (alive && activeImageRev === rev) {
+              displayUrl = nextUrl;
+            }
+          };
+          pre.src = nextUrl;
+        } else {
+          displayUrl = nextUrl;
+        }
+      } else if (ev?.type === 'pinToolbarCmd' && Number(ev.pinId) === Number(pinId)) {
+        applyToolbarCommand(ev.cmd);
+      } else if (ev?.type === 'pinToolbarState' && Number(ev.pinId) === Number(pinId)) {
+        const wasBorrowed = focusBorrowed;
+        toolbarOpen = Boolean(ev.open);
+        toolbarMode = ev.mode === 'card' ? 'card' : 'selection';
+        toolbarSubOpen = Boolean(ev.subOpen);
+        focusBorrowed = Boolean(ev.focusBorrowed);
+        if (wasBorrowed && !focusBorrowed && selectionRange) {
+          void tick().then(() => restoreDomSelection(selectionRange));
+        }
+      }
     });
 
     client.getState().then((s) => {
@@ -160,6 +461,9 @@
       }
       pendingStyle = null;
       info = initial;
+      if (initial.kind === 'image') {
+        displayUrl = initial.url ?? '';
+      }
       textReady = initial.kind !== 'text' || !initial.awaitFit;
     });
 
@@ -185,7 +489,6 @@
       await tick();
       await Promise.race([fontsReady, new Promise((r) => setTimeout(r, 150))]);
       if (!alive || fitSent || !measureEl) return;
-      // 숨긴 창(WKWebView/WebView2)은 rAF가 정지할 수 있으므로 setTimeout으로 다음 레이아웃 턴에 실측한다.
       fitTimer = setTimeout(() => {
         if (!alive || fitSent || !measureEl) return;
         const { w, h } = clampedTextSize(measureEl);
@@ -213,15 +516,14 @@
                 info = latest;
               }
             } else if (info && info.kind === 'text') {
-              info = { ...info, baseW: w, baseH: h, awaitFit: false };
+              info = { ...info, baseW: w, baseH: h, naturalW: w, naturalH: h, awaitFit: false };
             }
             textReady = true;
           })
-          .catch((err) => {
-            console.error('pinFit failed:', err);
+          .catch(() => {
             if (!alive) return;
             if (info && info.kind === 'text') {
-              info = { ...info, baseW: w, baseH: h, awaitFit: false };
+              info = { ...info, baseW: w, baseH: h, naturalW: w, naturalH: h, awaitFit: false };
             }
             textReady = true;
           });
@@ -233,7 +535,7 @@
     };
   });
 
-  // 설정 변경으로 텍스트 카드 테마가 바뀔 때 기존 화면을 가리지 않고 별도 hidden DOM으로 재측정(`pinReflow`)
+  // 테마 변경 후 텍스트 카드 리플로우
   $effect(() => {
     const rev = reflowTargetRev;
     if (!rev || !info || info.kind !== 'text' || info.awaitFit || !reflowMeasureEl) return;
@@ -253,8 +555,8 @@
         const { w, h } = clampedTextSize(reflowMeasureEl);
         try {
           await client.pinReflow?.(pinId, rev, w, h);
-        } catch (err) {
-          console.error('pinReflow failed:', err);
+        } catch {
+          // ignore
         }
         if (!alive || reflowTargetRev !== rev) return;
         if (info && info.kind === 'text' && (info.layoutRev ?? 0) === rev) {
@@ -268,6 +570,101 @@
       clearTimeout(reflowTimer);
     };
   });
+
+  // 문서 전역 pointerup & selectionchange 감시(본문 블록 선택 완료 감지)
+  $effect(() => {
+    if (!info || info.kind !== 'text') return;
+    const onDocUp = () => {
+      if (bodySelecting) {
+        bodySelecting = false;
+        queueMicrotask(handleSelectionCheck);
+      }
+    };
+    document.addEventListener('pointerup', onDocUp);
+    return () => document.removeEventListener('pointerup', onDocUp);
+  });
+
+  // 8방향 리사이즈 핸들러
+  async function startPinResize(dir, shiftFree) {
+    if (!info) return;
+    resizing = true;
+    resizeDir = dir;
+    resizeAspectFree = shiftFree;
+    resizeSnapped100 = false;
+    cornerStartFontPx = Number(cardStyle.fontSize) || 13;
+    cornerStartW = Math.max(1, logicalW);
+    cornerStartRuns = structuredClone(runs);
+    const ok = await client.pinResizeStart?.(pinId, dir, chromeInsets)?.catch(() => false);
+    if (ok) {
+      await stepPinResize(shiftFree);
+    }
+  }
+
+  async function stepPinResize(shiftFree) {
+    if (!resizing || !info) return;
+    const res = await client.pinResizeStep?.(pinId, shiftFree)?.catch(() => null);
+    if (!res || !resizing) return;
+    info = { ...info, baseW: res.w, baseH: res.h, zoom: 100 };
+    resizeSnapped100 = Boolean(res.snapped100);
+    resizeAspectFree = Boolean(res.aspectFree);
+
+    let activeFontPx = Number(cardStyle.fontSize) || 13;
+    if (info.kind === 'text' && isCornerDir(resizeDir)) {
+      if (!shiftFree) {
+        const nextFont = computeCornerFontScale(cornerStartFontPx, cornerStartW, res.w);
+        const ratio = nextFont / Math.max(1, cornerStartFontPx);
+        cardStyle = { ...cardStyle, fontSize: nextFont };
+        runs = scaleRunsFontSize(cornerStartRuns, ratio);
+        activeFontPx = nextFont;
+      } else {
+        cardStyle = { ...cardStyle, fontSize: cornerStartFontPx };
+        runs = cornerStartRuns;
+      }
+    }
+
+    resizeHudText = formatResizeHud({
+      kind: info.kind,
+      dir: resizeDir,
+      w: res.w,
+      h: res.h,
+      scalePct: res.scalePct,
+      snapped100: res.snapped100,
+      aspectFree: res.aspectFree,
+      fontPx: activeFontPx,
+      t,
+    });
+  }
+
+  async function endPinResize() {
+    if (!resizing) return;
+    const wasTextCorner = info?.kind === 'text' && isCornerDir(resizeDir);
+    const prevFont = Number(cardStyle.fontSize) || 13;
+    resizing = false;
+    resizeDir = '';
+    resizeHudText = '';
+    resizeSnapped100 = false;
+    resizeAspectFree = false;
+    const ended = await client.pinResizeEnd?.(pinId)?.catch(() => null);
+    if (ended && info) {
+      info = { ...info, baseW: ended.w, baseH: ended.h, zoom: ended.zoom ?? 100 };
+    }
+    if (wasTextCorner && prevFont !== cornerStartFontPx) {
+      styleHistory.push({ cardStyle: { ...cardStyle }, runs: structuredClone(runs) });
+      historyTick += 1;
+    }
+  }
+
+  async function resetPinSize() {
+    if (!info) return;
+    const res = await client.pinResetSize?.(pinId)?.catch(() => null);
+    if (res) {
+      info = { ...info, baseW: res.w, baseH: res.h, zoom: 100 };
+    }
+    if (info.kind === 'text' && Number(cardStyle.fontSize) !== DEFAULT_CARD_STYLE.fontSize) {
+      commitRichStyle({ ...cardStyle, fontSize: DEFAULT_CARD_STYLE.fontSize }, runs);
+    }
+    flash(t('pin.resize.reset100'));
+  }
 
   function onPointerDown(e) {
     if (e.button === 0) down = { x: e.clientX, y: e.clientY };
@@ -293,15 +690,31 @@
 
   async function onWheel(e) {
     if (!info) return;
-    e.preventDefault();
     const dy = e.deltaY < 0 ? -1 : e.deltaY > 0 ? 1 : 0;
-    if (!dy) return;
     const mod = isMac ? e.metaKey || e.ctrlKey : e.ctrlKey;
     if (mod) {
+      e.preventDefault();
+      if (!dy) return;
       opacity = nextOpacity(opacity, dy);
       flash(t('pin.view.opacity', { pct: opacity }));
       return;
     }
+    if (info.kind === 'text') {
+      if (e.shiftKey && dy !== 0) {
+        e.preventDefault();
+        const prevPx = Number(cardStyle.fontSize) || 13;
+        const nextPx = clampFontSize(prevPx + (dy < 0 ? 1 : -1));
+        commitRichStyle({ ...cardStyle, fontSize: nextPx }, scaleRunsFontSize(runs, nextPx / prevPx));
+        const z = await client.pinZoom(pinId, dy, 0.5, 0.5);
+        if (typeof z === 'number') {
+          info = { ...info, zoom: z };
+        }
+        flash(`${Math.round(nextPx)}px`);
+      }
+      return;
+    }
+    e.preventDefault();
+    if (!dy) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const { fx, fy } = anchorOf(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
     const next = await client.pinZoom(pinId, dy, fx, fy);
@@ -311,13 +724,40 @@
     }
   }
 
+  async function copyTextSlice(slice) {
+    try {
+      await client.pinCopyText?.(pinId, slice);
+      flashCopied('selection', t('pin.resize.copiedSelection'));
+    } catch {
+      flash(t('pin.view.copyFailed'));
+    }
+  }
+
   async function onKeyDown(e) {
     if (!info) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (info.kind === 'text' && toolbarOpen && toolbarSubOpen) {
+        await client.pinToolbarSync?.(pinId, { closeSub: true })?.catch(() => {});
+        return;
+      }
+      if (info.kind === 'text' && (toolbarOpen || selectionRange)) {
+        selectionRange = null;
+        lastAnchorRect = null;
+        window.getSelection()?.removeAllRanges();
+        await client.pinToolbarClose?.(pinId)?.catch(() => {});
+        return;
+      }
       client.pinAction(pinId, 'close').catch(() => {});
       return;
     }
+
+    if ((e.key === '0' || e.key === '1') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      void resetPinSize();
+      return;
+    }
+
     const mod = isMac ? e.metaKey : e.ctrlKey;
     if (!mod) return;
     if (e.code === 'KeyW') {
@@ -325,12 +765,50 @@
       client.pinAction(pinId, 'close').catch(() => {});
     } else if (e.code === 'KeyC') {
       e.preventDefault();
+      if (info.kind === 'text') {
+        const curSel = textBodyEl ? resolveDomSelectionOffsets(textBodyEl) : null;
+        const activeText = curSel && !curSel.collapsed
+          ? curSel.text
+          : selectionRange
+            ? info.text.slice(selectionRange.start, selectionRange.end)
+            : '';
+        if (activeText) {
+          await copyTextSlice(activeText);
+          return;
+        }
+      }
       try {
         await client.pinAction(pinId, 'copy');
         flashCopied('copy', t('pin.view.copied'));
       } catch {
         flash(t('pin.view.copyFailed'));
       }
+    } else if (e.code === 'KeyA' && info.kind === 'text' && textBodyEl) {
+      e.preventDefault();
+      const range = document.createRange();
+      range.selectNodeContents(textBodyEl);
+      const winSel = window.getSelection();
+      winSel?.removeAllRanges();
+      winSel?.addRange(range);
+      queueMicrotask(handleSelectionCheck);
+    } else if (e.code === 'KeyZ' && info.kind === 'text') {
+      e.preventDefault();
+      applyToolbarCommand({ type: e.shiftKey ? 'redo' : 'undo' });
+    } else if (e.code === 'KeyY' && info.kind === 'text') {
+      e.preventDefault();
+      applyToolbarCommand({ type: 'redo' });
+    } else if (e.code === 'KeyB' && info.kind === 'text') {
+      e.preventDefault();
+      toolbarMode = selectionRange ? 'selection' : 'card';
+      applyToolbarCommand({ type: 'toggle', flag: 'bold' });
+    } else if (e.code === 'KeyI' && info.kind === 'text') {
+      e.preventDefault();
+      toolbarMode = selectionRange ? 'selection' : 'card';
+      applyToolbarCommand({ type: 'toggle', flag: 'italic' });
+    } else if (e.code === 'KeyU' && info.kind === 'text') {
+      e.preventDefault();
+      toolbarMode = selectionRange ? 'selection' : 'card';
+      applyToolbarCommand({ type: 'toggle', flag: 'underline' });
     } else if (e.code === 'KeyS' && info.kind === 'image') {
       e.preventDefault();
       client.pinAction(pinId, 'save').catch(() => {});
@@ -351,12 +829,73 @@
     e?.stopPropagation();
     client.pinAction(pinId, 'close').catch(() => {});
   }
+
+  function toggleCardToolbar(e) {
+    e?.stopPropagation();
+    if (toolbarOpen && toolbarMode === 'card') {
+      client.pinToolbarClose?.(pinId)?.catch(() => {});
+    } else {
+      lastAnchorRect = null;
+      void openExternalToolbar('card');
+    }
+  }
 </script>
 
 <svelte:window onkeydown={onKeyDown} />
 
+{#snippet headerActions()}
+  {#if info?.kind === 'text'}
+    <button
+      type="button"
+      class="ink-pin-studio-btn ink-pin-aa-btn ink-focus"
+      class:ink-pin-aa-active={toolbarOpen && toolbarMode === 'card'}
+      title={t('pin.toolbar.styleBtn')}
+      aria-label={t('pin.toolbar.styleBtn')}
+      onpointerdown={(e) => e.stopPropagation()}
+      ondblclick={(e) => e.stopPropagation()}
+      onclick={toggleCardToolbar}
+    >
+      Aa
+    </button>
+  {/if}
+  <button
+    type="button"
+    class="ink-pin-studio-btn ink-focus"
+    aria-label={t('pin.view.copyAria')}
+    onpointerdown={(e) => e.stopPropagation()}
+    ondblclick={(e) => e.stopPropagation()}
+    onclick={(e) => copyAction('copy', 'studio', e)}
+  >
+    {#if copiedField === 'studio'}
+      ✓
+    {:else}
+      <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="5.5" y="5.5" width="7" height="7" rx="1.4" />
+        <path d="M3.5 10.5v-6a1 1 0 0 1 1-1h6" />
+      </svg>
+    {/if}
+  </button>
+  <button
+    type="button"
+    class="ink-pin-studio-btn ink-pin-studio-close ink-focus"
+    aria-label={t('pin.view.closeAria')}
+    onpointerdown={(e) => e.stopPropagation()}
+    ondblclick={(e) => e.stopPropagation()}
+    onclick={closePin}
+  >
+    <span aria-hidden="true">×</span>
+  </button>
+{/snippet}
+
 {#snippet studioBar()}
-  <div class="ink-pin-studio-bar">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="ink-pin-studio-bar"
+    onpointerdown={onPointerDown}
+    onpointermove={onPointerMove}
+    onpointerup={onPointerUp}
+    ondblclick={closePin}
+  >
     <span class="ink-pin-studio-dots" aria-hidden="true">
       <span class="ink-pin-studio-dot ink-pin-studio-dot-pin"></span>
       <span class="ink-pin-studio-dot"></span>
@@ -364,42 +903,63 @@
     </span>
     <span class="ink-pin-studio-title">{studioKindLabel}</span>
     <span class="ink-pin-studio-actions">
-      <button
-        type="button"
-        class="ink-pin-studio-btn ink-focus"
-        aria-label={t('pin.view.copyAria')}
-        onpointerdown={(e) => e.stopPropagation()}
-        ondblclick={(e) => e.stopPropagation()}
-        onclick={(e) => copyAction('copy', 'studio', e)}
-      >
-        {#if copiedField === 'studio'}
-          ✓
-        {:else}
-          <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="5.5" y="5.5" width="7" height="7" rx="1.4" />
-            <path d="M3.5 10.5v-6a1 1 0 0 1 1-1h6" />
-          </svg>
-        {/if}
-      </button>
-      <button
-        type="button"
-        class="ink-pin-studio-btn ink-pin-studio-close ink-focus"
-        aria-label={t('pin.view.closeAria')}
-        onpointerdown={(e) => e.stopPropagation()}
-        ondblclick={(e) => e.stopPropagation()}
-        onclick={closePin}
-      >
-        <span aria-hidden="true">×</span>
-      </button>
+      {@render headerActions()}
     </span>
   </div>
 {/snippet}
 
-{#snippet textCardContent(textInfo)}
+{#snippet renderedTextBody(textInfo, interactive)}
+  {#if interactive}
+    <div
+      class="ink-pin-text-body ink-pin-text-selectable"
+      role="textbox"
+      aria-readonly="true"
+      aria-multiline="true"
+      tabindex="-1"
+      bind:this={textBodyEl}
+      style:font-size="{cardStyle.fontSize}px"
+      style:font-family={cardStyle.fontFamily || undefined}
+      style:color={cardStyle.color || undefined}
+      style:background-color={cardStyle.bg || undefined}
+      style:text-align={cardStyle.align}
+      style:line-height={cardStyle.lineHeight}
+      style:font-weight={cardStyle.bold ? '700' : undefined}
+      style:font-style={cardStyle.italic ? 'italic' : undefined}
+      onpointerdown={(e) => {
+        e.stopPropagation();
+        bodySelecting = true;
+      }}
+      ondblclick={(e) => {
+        e.stopPropagation();
+        queueMicrotask(handleSelectionCheck);
+      }}
+      onkeyup={(e) => {
+        if (e.shiftKey || e.key.startsWith('Arrow')) handleSelectionCheck();
+      }}
+    >
+      {#each textSegments as seg (`${seg.start}:${seg.end}`)}<span
+        data-seg-start={seg.start}
+        data-seg-end={seg.end}
+        class:ink-pin-seg-borrowed={seg.borrowedSelected}
+        style:font-size={seg.style.fontSize ? `${seg.style.fontSize}px` : undefined}
+        style:font-family={seg.style.fontFamily || undefined}
+        style:color={seg.style.color || undefined}
+        style:background-color={seg.style.bg || undefined}
+        style:font-weight={seg.style.bold != null ? (seg.style.bold ? '700' : '400') : undefined}
+        style:font-style={seg.style.italic != null ? (seg.style.italic ? 'italic' : 'normal') : undefined}
+        style:text-decoration={[(seg.style.underline ?? cardStyle.underline) ? 'underline' : '', (seg.style.strike ?? cardStyle.strike) ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}
+      >{seg.text}</span>{/each}
+    </div>
+  {:else}
+    <div class="ink-pin-text-body">{textInfo.text}</div>
+  {/if}
+{/snippet}
+
+{#snippet textCardContent(textInfo, interactive)}
   {#if showStudioBar}
     {@render studioBar()}
     <div class="ink-pin-text-inner">
-      <div class="ink-pin-text-body">{textInfo.text}</div>
+      {@render renderedTextBody(textInfo, interactive)}
       {#if textInfo.truncatedLines > 0 || textInfo.truncatedChars}
         <div class="ink-pin-text-foot">
           {textInfo.truncatedLines > 0
@@ -409,11 +969,23 @@
       {/if}
     </div>
   {:else}
-    <div class="ink-pin-text-head">
-      <span class="ink-pin-accent-dot"></span>
-      <span class="ink-pin-card-tag">NOTE</span>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="ink-pin-text-head"
+      onpointerdown={onPointerDown}
+      onpointermove={onPointerMove}
+      onpointerup={onPointerUp}
+      ondblclick={closePin}
+    >
+      <span class="ink-pin-head-left">
+        <span class="ink-pin-accent-dot"></span>
+        <span class="ink-pin-card-tag">NOTE</span>
+      </span>
+      <span class="ink-pin-head-actions">
+        {@render headerActions()}
+      </span>
     </div>
-    <div class="ink-pin-text-body">{textInfo.text}</div>
+    {@render renderedTextBody(textInfo, interactive)}
     {#if textInfo.truncatedLines > 0 || textInfo.truncatedChars}
       <div class="ink-pin-text-foot">
         {textInfo.truncatedLines > 0
@@ -432,17 +1004,18 @@
     class:ink-pin-image-auto={info.kind === 'image' && !info.hasAlpha && effectiveImageFrame === 'auto'}
     class:ink-pin-image-none={info.kind === 'image' && effectiveImageFrame === 'none'}
     class:ink-pin-card-kind={info.kind !== 'image' || isFramedImage}
+    class:ink-pin-text-kind={info.kind === 'text'}
     data-pin-theme={themeId}
     data-pin-image-frame={effectiveImageFrame}
     style:opacity={opacity / 100}
     role="region"
     aria-label={ariaLabel}
     onpointerenter={() => { hover = true; }}
-    onpointerleave={() => { hover = false; down = null; }}
-    onpointerdown={onPointerDown}
-    onpointermove={onPointerMove}
-    onpointerup={onPointerUp}
-    ondblclick={() => client.pinAction(pinId, 'close').catch(() => {})}
+    onpointerleave={() => { hover = false; down = null; hoverHandleDir = null; }}
+    onpointerdown={info.kind === 'text' ? undefined : onPointerDown}
+    onpointermove={info.kind === 'text' ? () => { if (!hover) hover = true; } : onPointerMove}
+    onpointerup={info.kind === 'text' ? undefined : onPointerUp}
+    ondblclick={info.kind === 'text' ? undefined : () => client.pinAction(pinId, 'close').catch(() => {})}
     oncontextmenu={onContextMenu}
     onwheel={onWheel}
   >
@@ -453,7 +1026,7 @@
         bind:this={measureEl}
         aria-hidden="true"
       >
-        {@render textCardContent(info)}
+        {@render textCardContent(info, false)}
       </div>
     {:else}
       <div class="ink-pin-stage">
@@ -465,8 +1038,8 @@
               {/if}
               <div class="ink-pin-image-frame-wrap">
                 <div class="ink-pin-image-slot" class:ink-pin-slot-alpha={info.hasAlpha}>
-                  {#if info.url}
-                    <img class="ink-pin-img-contain" src={info.url} alt="" draggable="false" />
+                  {#if displayUrl}
+                    <img class="ink-pin-img-contain" src={displayUrl} alt="" draggable="false" />
                   {:else}
                     <div class="ink-pin-placeholder"></div>
                   {/if}
@@ -475,10 +1048,10 @@
             </div>
           {:else if tinyImage}
             <div class="ink-pin-tiny-wrap">
-              {#if info.url}
+              {#if displayUrl}
                 <img
                   class="ink-pin-tiny-img"
-                  src={info.url}
+                  src={displayUrl}
                   alt=""
                   draggable="false"
                   style:width="{logicalW}px"
@@ -488,67 +1061,53 @@
                 <div class="ink-pin-placeholder ink-pin-tiny-img" style:width="{logicalW}px" style:height="{logicalH}px"></div>
               {/if}
             </div>
-          {:else if info.url}
-            <img class="ink-pin-img" src={info.url} alt="" draggable="false" />
+          {:else if displayUrl}
+            <img class="ink-pin-img" src={displayUrl} alt="" draggable="false" />
           {:else}
             <div class="ink-pin-placeholder"></div>
           {/if}
         {:else if info.kind === 'color'}
-          <div
-            class="ink-pin-scale-wrap"
-            style:width="{info.baseW}px"
-            style:height="{info.baseH}px"
-            style:transform="scale({info.zoom / 100})"
-          >
-            <div class="ink-pin-color-card" class:ink-pin-studio-card={showStudioBar}>
-              {#if showStudioBar}
-                {@render studioBar()}
-              {/if}
-              <div class="ink-pin-swatch-checker">
-                <div class="ink-pin-swatch-fill" style:background-color={info.hex}>
-                  {#if info.a < 255}
-                    <span class="ink-pin-alpha-chip">{Math.round((info.a / 255) * 100)}%</span>
-                  {/if}
-                </div>
+          <div class="ink-pin-color-card" class:ink-pin-studio-card={showStudioBar}>
+            {#if showStudioBar}
+              {@render studioBar()}
+            {/if}
+            <div class="ink-pin-swatch-checker">
+              <div class="ink-pin-swatch-fill" style:background-color={info.hex}>
+                {#if info.a < 255}
+                  <span class="ink-pin-alpha-chip">{Math.round((info.a / 255) * 100)}%</span>
+                {/if}
               </div>
-              <div class="ink-pin-color-meta">
-                <button
-                  type="button"
-                  class="ink-pin-color-btn ink-pin-hex-row"
-                  aria-label={t('pin.view.copyHexAria', { hex: info.hex })}
-                  onpointerdown={(e) => e.stopPropagation()}
-                  ondblclick={(e) => e.stopPropagation()}
-                  onclick={(e) => copyAction('copy', 'hex', e)}
-                >
-                  <span class="ink-pin-hex">{info.hex}</span>
-                  <span class="ink-pin-copy-tag">{copiedField === 'hex' ? '✓' : 'HEX'}</span>
-                </button>
-                <button
-                  type="button"
-                  class="ink-pin-color-btn ink-pin-rgb-row"
-                  aria-label={t('pin.view.copyRgbAria', { rgb: info.rgb })}
-                  onpointerdown={(e) => e.stopPropagation()}
-                  ondblclick={(e) => e.stopPropagation()}
-                  onclick={(e) => copyAction('copyRgb', 'rgb', e)}
-                >
-                  <span class="ink-pin-rgb">{info.rgb}</span>
-                  {#if copiedField === 'rgb'}
-                    <span class="ink-pin-copy-tag">✓</span>
-                  {/if}
-                </button>
-              </div>
+            </div>
+            <div class="ink-pin-color-meta">
+              <button
+                type="button"
+                class="ink-pin-color-btn ink-pin-hex-row"
+                aria-label={t('pin.view.copyHexAria', { hex: info.hex })}
+                onpointerdown={(e) => e.stopPropagation()}
+                ondblclick={(e) => e.stopPropagation()}
+                onclick={(e) => copyAction('copy', 'hex', e)}
+              >
+                <span class="ink-pin-hex">{info.hex}</span>
+                <span class="ink-pin-copy-tag">{copiedField === 'hex' ? '✓' : 'HEX'}</span>
+              </button>
+              <button
+                type="button"
+                class="ink-pin-color-btn ink-pin-rgb-row"
+                aria-label={t('pin.view.copyRgbAria', { rgb: info.rgb })}
+                onpointerdown={(e) => e.stopPropagation()}
+                ondblclick={(e) => e.stopPropagation()}
+                onclick={(e) => copyAction('copyRgb', 'rgb', e)}
+              >
+                <span class="ink-pin-rgb">{info.rgb}</span>
+                {#if copiedField === 'rgb'}
+                  <span class="ink-pin-copy-tag">✓</span>
+                {/if}
+              </button>
             </div>
           </div>
         {:else}
-          <div
-            class="ink-pin-scale-wrap"
-            style:width="{info.baseW}px"
-            style:height="{info.baseH}px"
-            style:transform="scale({info.zoom / 100})"
-          >
-            <div class="ink-pin-text-card" class:ink-pin-studio-card={showStudioBar}>
-              {@render textCardContent(info)}
-            </div>
+          <div class="ink-pin-text-card" class:ink-pin-studio-card={showStudioBar}>
+            {@render textCardContent(info, true)}
           </div>
           {#if reflowTargetRev > 0}
             <div
@@ -557,17 +1116,27 @@
               bind:this={reflowMeasureEl}
               aria-hidden="true"
             >
-              {@render textCardContent(info)}
+              {@render textCardContent(info, false)}
             </div>
           {/if}
         {/if}
       </div>
 
-      <div class="ink-pin-chrome" class:ink-pin-chrome-visible={hover || Boolean(tip)}>
-        {#if tip}
-          <span class="ink-pin-tip">{tip}</span>
-        {/if}
-        {#if !showStudioBar}
+      <PinResizeHandles
+        active={hover}
+        showEdgeCues={hover}
+        onHoverDir={(dir) => { hoverHandleDir = dir; }}
+        onResizeStart={startPinResize}
+        onResizeStep={stepPinResize}
+        onResizeEnd={endPinResize}
+        onResetSize={resetPinSize}
+      />
+
+      {#if !showStudioBar && info.kind !== 'text'}
+        <div class="ink-pin-chrome" class:ink-pin-chrome-visible={hover || Boolean(tip)}>
+          {#if tip}
+            <span class="ink-pin-tip">{tip}</span>
+          {/if}
           <button
             type="button"
             class="ink-pin-close ink-focus"
@@ -578,10 +1147,22 @@
           >
             <span aria-hidden="true">×</span>
           </button>
-        {/if}
-      </div>
+        </div>
+      {:else if tip}
+        <div class="ink-pin-tip-float">{tip}</div>
+      {/if}
 
-      {#if showHint}
+      {#if resizing && resizeHudText}
+        <div
+          class="ink-pin-hint ink-pin-hud"
+          class:ink-pin-hud-snap={resizeSnapped100}
+          class:ink-pin-hud-free={resizeAspectFree}
+        >
+          {resizeHudText}
+        </div>
+      {:else if handleHintText}
+        <div class="ink-pin-hint">{handleHintText}</div>
+      {:else if showHint}
         <div class="ink-pin-hint">{t('pin.view.hint')}</div>
       {/if}
     {/if}
@@ -609,7 +1190,10 @@
     background: transparent;
   }
 
-  /* 불투명 이미지 auto 프레임: 라운드 + 광학 1px 인셋 림 */
+  .ink-pin-text-kind {
+    cursor: default;
+  }
+
   .ink-pin-image-auto {
     border-radius: 8px;
   }
@@ -636,7 +1220,7 @@
     border-color: var(--ink-pt-alpha-hover);
   }
 
-  .ink-pin-root:active {
+  .ink-pin-root:not(.ink-pin-text-kind):active {
     cursor: grabbing;
   }
 
@@ -645,11 +1229,6 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-  }
-
-  .ink-pin-scale-wrap {
-    transform-origin: 0 0;
-    box-sizing: border-box;
   }
 
   .ink-pin-img {
@@ -729,6 +1308,11 @@
     background: var(--ink-pt-studio-bg);
     border-bottom: 1px solid var(--ink-pt-studio-border);
     box-sizing: border-box;
+    cursor: grab;
+  }
+
+  .ink-pin-studio-bar:active {
+    cursor: grabbing;
   }
 
   .ink-pin-studio-dots {
@@ -761,7 +1345,8 @@
     white-space: nowrap;
   }
 
-  .ink-pin-studio-actions {
+  .ink-pin-studio-actions,
+  .ink-pin-head-actions {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -786,9 +1371,15 @@
     transition: background var(--ink-t-fast) var(--ink-ease), color var(--ink-t-fast) var(--ink-ease);
   }
 
-  .ink-pin-studio-btn:hover {
+  .ink-pin-studio-btn:hover,
+  .ink-pin-aa-active {
     background: var(--ink-pt-studio-btn-hover-bg);
     color: var(--ink-pt-studio-btn-hover-fg);
+  }
+
+  .ink-pin-aa-active {
+    background: var(--ink-pt-accent);
+    color: var(--ink-pt-on-accent);
   }
 
   .ink-pin-studio-close {
@@ -802,7 +1393,7 @@
     color: var(--ink-pt-close-hover-fg);
   }
 
-  /* 이미지 테마 프레임 래퍼 (비율 보존 contain) */
+  /* 이미지 테마 프레임 래퍼 */
   .ink-pin-image-frame-wrap {
     flex: 1;
     min-height: 0;
@@ -838,18 +1429,16 @@
 
   .ink-pin-img-contain {
     display: block;
-    max-width: 100%;
-    max-height: 100%;
-    width: auto;
-    height: auto;
-    object-fit: contain;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
   }
 
-  /* 색상 카드 (240×124) */
+  /* 색상 카드(반응형 리사이즈) */
   .ink-pin-swatch-checker {
     position: relative;
-    height: 60px;
-    flex: none;
+    flex: 1;
+    min-height: 36px;
     background-color: var(--ink-pt-checker-bg);
     background-image:
       linear-gradient(45deg, var(--ink-pt-checker-cell) 25%, transparent 25%),
@@ -858,10 +1447,6 @@
       linear-gradient(-45deg, transparent 75%, var(--ink-pt-checker-cell) 75%);
     background-size: 12px 12px;
     background-position: 0 0, 0 6px, 6px -6px, -6px 0;
-  }
-
-  .ink-pin-studio-card .ink-pin-swatch-checker {
-    height: 46px;
   }
 
   .ink-pin-swatch-fill {
@@ -885,8 +1470,7 @@
   }
 
   .ink-pin-color-meta {
-    flex: 1;
-    min-height: 0;
+    flex: none;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -954,7 +1538,7 @@
   /* 텍스트 노트 카드 */
   .ink-pin-text-card {
     gap: 6px;
-    padding: 11px 13px 12px;
+    padding: 8px 13px 11px;
     color: var(--ink-pt-ink);
   }
 
@@ -975,7 +1559,7 @@
     left: 0;
     width: max-content;
     height: auto;
-    min-width: 120px;
+    min-width: 180px;
     max-width: 480px;
     max-height: 420px;
     visibility: hidden;
@@ -989,10 +1573,33 @@
   }
 
   .ink-pin-text-head {
+    height: 22px;
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 6px;
     flex: none;
+    cursor: grab;
+  }
+
+  .ink-pin-text-head:active {
+    cursor: grabbing;
+  }
+
+  .ink-pin-head-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ink-pin-head-actions {
+    opacity: 0;
+    transition: opacity var(--ink-t-fast) var(--ink-ease);
+  }
+
+  .ink-pin-root:hover .ink-pin-head-actions,
+  .ink-pin-root:focus-within .ink-pin-head-actions {
+    opacity: 1;
   }
 
   .ink-pin-accent-dot {
@@ -1019,9 +1626,31 @@
     color: var(--ink-pt-ink);
     white-space: pre-wrap;
     word-break: break-word;
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
     flex: 1;
     min-height: 0;
+    padding-right: 2px;
+  }
+
+  .ink-pin-text-selectable {
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+  }
+
+  .ink-pin-text-body::-webkit-scrollbar {
+    width: 5px;
+  }
+
+  .ink-pin-text-body::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--ink-pt-scroll);
+  }
+
+  .ink-pin-seg-borrowed {
+    background: var(--ink-pt-sel-borrowed) !important;
+    border-radius: 2px;
   }
 
   .ink-pin-text-foot {
@@ -1032,7 +1661,6 @@
     color: var(--ink-pt-ink-muted);
   }
 
-  /* Layer 2: Floating overlay chrome (never scaled/clipped) */
   .ink-pin-chrome {
     position: absolute;
     top: 7px;
@@ -1043,7 +1671,7 @@
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--ink-t-fast) var(--ink-ease);
-    z-index: 4;
+    z-index: 7;
   }
 
   .ink-pin-chrome-visible,
@@ -1077,7 +1705,8 @@
     transform: scale(1.06);
   }
 
-  .ink-pin-tip {
+  .ink-pin-tip,
+  .ink-pin-tip-float {
     padding: 3px 8px;
     border-radius: 999px;
     background: var(--ink-pt-pill-bg);
@@ -1088,6 +1717,13 @@
     font-weight: 500;
     backdrop-filter: blur(8px);
     pointer-events: none;
+  }
+
+  .ink-pin-tip-float {
+    position: absolute;
+    top: 30px;
+    right: 8px;
+    z-index: 8;
   }
 
   .ink-pin-hint {
@@ -1104,6 +1740,20 @@
     white-space: nowrap;
     pointer-events: none;
     backdrop-filter: blur(8px);
-    z-index: 3;
+    z-index: 7;
+  }
+
+  .ink-pin-hud {
+    font-family: var(--ink-font-mono);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .ink-pin-hud-snap {
+    border-color: var(--ink-pt-accent);
+  }
+
+  .ink-pin-hud-free {
+    color: var(--ink-pt-free-aspect);
   }
 </style>

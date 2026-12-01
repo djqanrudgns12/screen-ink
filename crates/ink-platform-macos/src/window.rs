@@ -44,6 +44,8 @@ pub fn island_level() -> isize {
 pub const POPOVER_LEVEL: isize = 101;
 /// 화면 고정 핀 = `NSFloatingWindowLevel`(일반 앱 위, 메뉴 막대·팝오버·오버레이·섬 아래).
 pub const PIN_LEVEL: isize = 3;
+/// 외부 서식 도구막대(`ink-pinbar`) = 핀 창 바로 위 층(메뉴 막대·팝오버·오버레이·섬 아래).
+pub const PIN_TOOLBAR_LEVEL: isize = PIN_LEVEL + 1;
 
 /// 창 역할.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub enum Role {
     RecordFrame,
     /// 클립보드 붙이기 핀(활성화하지 않는 키 패널, 모든 Space·전체 화면 위)
     Pin,
+    /// 외부 서식 도구막대(`ink-pinbar`, 비-키 패널)
+    PinToolbar,
 }
 
 fn window<'a>(ns_window: *mut c_void) -> Option<&'a AnyObject> {
@@ -87,6 +91,7 @@ pub fn configure(ns_window: *mut c_void, role: Role) {
         Role::ZoomHud | Role::Island => island_level(),
         Role::Popover | Role::RecordFrame => POPOVER_LEVEL,
         Role::Pin => PIN_LEVEL,
+        Role::PinToolbar => PIN_TOOLBAR_LEVEL,
     };
     let has_shadow = role == Role::Popover;
     // SAFETY: NSWindow 공개 메서드, 인자 형식은 NSInteger·NSUInteger·BOOL.

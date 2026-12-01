@@ -5,6 +5,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 #### This default permission set includes the following:
 
 - `allow-get-state`
+- `allow-get-storage-stats`
 - `allow-get-update-state`
 - `allow-get-update-check-result`
 - `allow-update-setting`
@@ -30,6 +31,20 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-pin-zoom`
 - `allow-pin-fit`
 - `allow-pin-reflow`
+- `allow-pin-resize-start`
+- `allow-pin-resize-step`
+- `allow-pin-resize-end`
+- `allow-pin-reset-size`
+- `allow-pin-copy-text`
+- `allow-pin-toolbar-open`
+- `allow-pin-toolbar-sync`
+- `allow-pin-toolbar-close`
+- `allow-pin-toolbar-command`
+- `allow-pin-toolbar-layout`
+- `allow-pin-toolbar-set-focusable`
+- `allow-pin-toolbar-drag-start`
+- `allow-pin-toolbar-drag-step`
+- `allow-pin-toolbar-drag-end`
 - `allow-draw-ready`
 - `allow-draw-frame`
 - `allow-draw-finish`
@@ -452,6 +467,32 @@ Denies the get_state command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-get-storage-stats`
+
+</td>
+<td>
+
+Enables the get_storage_stats command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-get-storage-stats`
+
+</td>
+<td>
+
+Denies the get_storage_stats command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-get-update-check-result`
 
 </td>
@@ -556,6 +597,32 @@ Denies the pin_action command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-pin-copy-text`
+
+</td>
+<td>
+
+Enables the pin_copy_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-copy-text`
+
+</td>
+<td>
+
+Denies the pin_copy_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-pin-fit`
 
 </td>
@@ -627,6 +694,344 @@ Enables the pin_reflow command without any pre-configured scope.
 <td>
 
 Denies the pin_reflow command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-reset-size`
+
+</td>
+<td>
+
+Enables the pin_reset_size command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-reset-size`
+
+</td>
+<td>
+
+Denies the pin_reset_size command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-resize-end`
+
+</td>
+<td>
+
+Enables the pin_resize_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-resize-end`
+
+</td>
+<td>
+
+Denies the pin_resize_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-resize-start`
+
+</td>
+<td>
+
+Enables the pin_resize_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-resize-start`
+
+</td>
+<td>
+
+Denies the pin_resize_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-resize-step`
+
+</td>
+<td>
+
+Enables the pin_resize_step command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-resize-step`
+
+</td>
+<td>
+
+Denies the pin_resize_step command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-close`
+
+</td>
+<td>
+
+Enables the pin_toolbar_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-close`
+
+</td>
+<td>
+
+Denies the pin_toolbar_close command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-command`
+
+</td>
+<td>
+
+Enables the pin_toolbar_command command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-command`
+
+</td>
+<td>
+
+Denies the pin_toolbar_command command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-drag-end`
+
+</td>
+<td>
+
+Enables the pin_toolbar_drag_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-drag-end`
+
+</td>
+<td>
+
+Denies the pin_toolbar_drag_end command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-drag-start`
+
+</td>
+<td>
+
+Enables the pin_toolbar_drag_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-drag-start`
+
+</td>
+<td>
+
+Denies the pin_toolbar_drag_start command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-drag-step`
+
+</td>
+<td>
+
+Enables the pin_toolbar_drag_step command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-drag-step`
+
+</td>
+<td>
+
+Denies the pin_toolbar_drag_step command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-layout`
+
+</td>
+<td>
+
+Enables the pin_toolbar_layout command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-layout`
+
+</td>
+<td>
+
+Denies the pin_toolbar_layout command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-open`
+
+</td>
+<td>
+
+Enables the pin_toolbar_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-open`
+
+</td>
+<td>
+
+Denies the pin_toolbar_open command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-set-focusable`
+
+</td>
+<td>
+
+Enables the pin_toolbar_set_focusable command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-set-focusable`
+
+</td>
+<td>
+
+Denies the pin_toolbar_set_focusable command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-pin-toolbar-sync`
+
+</td>
+<td>
+
+Enables the pin_toolbar_sync command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-pin-toolbar-sync`
+
+</td>
+<td>
+
+Denies the pin_toolbar_sync command without any pre-configured scope.
 
 </td>
 </tr>

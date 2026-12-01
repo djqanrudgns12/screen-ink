@@ -30,6 +30,7 @@
   "plugin.window.captureToast": "ShookShok capture preview",
   "plugin.window.overlay": "ShookShok screen",
   "plugin.window.pin": "ShookShok pasted item",
+  "plugin.window.pinToolbar": "ShookShok formatting toolbar",
   "plugin.window.popover": "ShookShok",
   "plugin.window.recFrame": "ShookShok recording area",
   "plugin.window.settings": "ShookShok Settings",

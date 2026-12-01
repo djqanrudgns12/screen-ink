@@ -493,9 +493,27 @@ pub fn serve<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) ->
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
         let Some(store) = ctx.app_handle().try_state::<crate::pins::PinStore>() else { return not_found() };
         let Some(entry) = store.get(id) else { return not_found() };
-        let crate::pins::PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png } = entry.kind else {
+        let crate::pins::PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png, display_cache, .. } = entry.kind else {
             return not_found();
         };
+        if let Some(q) = req.uri().query() {
+            let req_rev = q
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("rev="))
+                .and_then(|s| s.parse::<u64>().ok());
+            if let Some(rev) = req_rev {
+                if let Some(cached) = display_cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    if cached.rev == rev {
+                        return Response::builder()
+                            .header("Content-Type", cached.content_type)
+                            .header("Cache-Control", "no-store")
+                            .header("Access-Control-Allow-Origin", "*")
+                            .body((*cached.bytes).clone())
+                            .unwrap_or_else(|_| not_found());
+                    }
+                }
+            }
+        }
         if has_alpha {
             let Some(arc) = encoded_png
                 .get_or_init(|| crate::adapters::encode_png_preserving_alpha(w, h, &bgra, true).ok().map(std::sync::Arc::new))

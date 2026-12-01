@@ -15,6 +15,7 @@ pub mod package;
 pub mod pin;
 pub mod recog;
 pub mod recording;
+pub mod resample;
 pub mod selection;
 pub mod settings;
 pub mod shortcuts;

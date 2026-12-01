@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Listener, Manager, Runtime, WebviewWindow, WindowEvent};
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 struct Body {
     x: f64,
     y: f64,
@@ -14,22 +14,48 @@ struct Body {
     height: f64,
 }
 
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum HitPayload {
+    Multi(Vec<Body>),
+    Single(Body),
+}
+
+impl HitPayload {
+    fn into_vec(self) -> Vec<Body> {
+        match self {
+            Self::Multi(v) => v.into_iter().filter(|b| b.width > 0.0 && b.height > 0.0).collect(),
+            Self::Single(b) => {
+                if b.width > 0.0 && b.height > 0.0 {
+                    vec![b]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+}
+
 fn accepts_input(mode: Mode) -> bool {
     matches!(mode, Mode::Idle | Mode::Recording { .. })
 }
 
-fn receives(mode: Mode, body: Option<Body>, cursor: Option<(f64, f64)>) -> bool {
-    let (Some(b), Some((x, y))) = (body, cursor) else {
+fn receives(mode: Mode, bodies: &[Body], cursor: Option<(f64, f64)>) -> bool {
+    let Some((x, y)) = cursor else {
         return false;
     };
+    if bodies.is_empty() || !accepts_input(mode) {
+        return false;
+    }
     const MARGIN: f64 = 2.0;
-    accepts_input(mode)
-        && b.width > 0.0
-        && b.height > 0.0
-        && x >= b.x - MARGIN
-        && x <= b.x + b.width + MARGIN
-        && y >= b.y - MARGIN
-        && y <= b.y + b.height + MARGIN
+    bodies.iter().any(|b| {
+        b.width > 0.0
+            && b.height > 0.0
+            && x >= b.x - MARGIN
+            && x <= b.x + b.width + MARGIN
+            && y >= b.y - MARGIN
+            && y <= b.y + b.height + MARGIN
+    })
 }
 
 /// API가 성공한 변경만 기억해, 같은 위치에서 틱마다 창 속성을 다시 쓰지 않는다.
@@ -100,7 +126,7 @@ fn cursor<R: Runtime>(_w: &WebviewWindow<R>, origin: Origin) -> Option<(f64, f64
 }
 
 enum Change {
-    Body(Option<Body>),
+    Body(Vec<Body>),
     Placement(Option<Origin>),
     Mode(Mode),
     Stop,
@@ -184,8 +210,9 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
         .insert(w.label().to_string(), tx.clone());
     let body_tx = tx.clone();
     w.listen(bounds_event, move |event| {
-        if let Ok(body) = serde_json::from_str(event.payload()) {
-            let _ = body_tx.send(Change::Body(body));
+        if let Ok(payload) = serde_json::from_str::<Option<HitPayload>>(event.payload()) {
+            let bodies = payload.map(HitPayload::into_vec).unwrap_or_default();
+            let _ = body_tx.send(Change::Body(bodies));
         }
     });
     let window = w.clone();
@@ -212,11 +239,11 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
     std::thread::Builder::new()
         .name(thread_name)
         .spawn(move || {
-            let mut body = None;
+            let mut bodies: Vec<Body> = Vec::new();
             let mut placement = None;
             let mut receiving = false;
             loop {
-                let polling = accepts_input(mode) && body.is_some() && placement.is_some();
+                let polling = accepts_input(mode) && !bodies.is_empty() && placement.is_some();
                 let change = if polling {
                     match rx.recv_timeout(Duration::from_millis(33)) {
                         Ok(change) => Some(change),
@@ -228,17 +255,17 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
                     Some(change)
                 };
                 match change {
-                    Some(Change::Body(next)) => body = next,
+                    Some(Change::Body(next)) => bodies = next,
                     Some(Change::Placement(next)) => placement = next,
                     Some(Change::Mode(next)) => mode = next,
                     Some(Change::Stop) => break,
                     None => {}
                 }
                 let point = placement
-                    .filter(|_| body.is_some() && accepts_input(mode))
+                    .filter(|_| !bodies.is_empty() && accepts_input(mode))
                     .and_then(|p| cursor(&w, p));
                 if let Err(e) =
-                    apply_change(&mut receiving, receives(mode, body, point), |ignore| {
+                    apply_change(&mut receiving, receives(mode, &bodies, point), |ignore| {
                         set_ignore(&w, ignore)
                     })
                 {
@@ -256,21 +283,21 @@ mod tests {
 
     #[test]
     fn body_margin_and_mode() {
-        let body = Some(Body {
+        let body = [Body {
             x: 152.5,
             y: 14.0,
             width: 319.0,
             height: 66.0,
-        });
+        }];
         for mode in [Mode::Idle, Mode::Recording { started_ms: 1 }] {
             for cursor in [(150.5, 12.0), (300.0, 40.0), (473.5, 82.0)] {
-                assert!(receives(mode, body, Some(cursor)));
+                assert!(receives(mode, &body, Some(cursor)));
             }
             for cursor in [(150.4, 40.0), (300.0, 11.9), (473.6, 40.0), (300.0, 82.1)] {
-                assert!(!receives(mode, body, Some(cursor)), "{cursor:?}");
+                assert!(!receives(mode, &body, Some(cursor)), "{cursor:?}");
             }
-            assert!(!receives(mode, None, Some((300.0, 40.0))));
-            assert!(!receives(mode, body, None));
+            assert!(!receives(mode, &[], Some((300.0, 40.0))));
+            assert!(!receives(mode, &body, None));
         }
         for mode in [
             Mode::Capture {
@@ -298,8 +325,22 @@ mod tests {
                 started_ms: 4,
             },
         ] {
-            assert!(!receives(mode, body, Some((300.0, 40.0))));
+            assert!(!receives(mode, &body, Some((300.0, 40.0))));
         }
+    }
+
+    #[test]
+    fn multi_rect_hit_and_json_compat() {
+        let single: Option<HitPayload> = serde_json::from_str(r#"{"x":10,"y":20,"width":100,"height":40}"#).unwrap();
+        assert_eq!(single.unwrap().into_vec().len(), 1);
+        let null_payload: Option<HitPayload> = serde_json::from_str("null").unwrap();
+        assert!(null_payload.is_none());
+        let multi: Option<HitPayload> = serde_json::from_str(r#"[{"x":24,"y":24,"width":300,"height":38},{"x":40,"y":68,"width":220,"height":180}]"#).unwrap();
+        let rects = multi.unwrap().into_vec();
+        assert_eq!(rects.len(), 2);
+        assert!(receives(Mode::Idle, &rects, Some((100.0, 40.0))));
+        assert!(receives(Mode::Idle, &rects, Some((120.0, 150.0))));
+        assert!(!receives(Mode::Idle, &rects, Some((350.0, 150.0))));
     }
 
     #[test]
