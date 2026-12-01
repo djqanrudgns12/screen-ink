@@ -80,6 +80,7 @@ fn sim2_sim3_고배율_1x_축소와_혼합dpi_원본유지_및_f2_1x_이중축�
     assert_eq!((d.saved[1].2, d.saved[1].3), (200, 100));
     assert!(d.saved_opts[1].spans_mixed_dpi);
     drop(d);
+    assert_eq!(w.last_capture_toast().unwrap().scale_mode.as_deref(), Some("native"));
 
     // 3) B-06: macOS F2 창 캡처가 2x 창을 1x 픽셀(800x600 대신 400x300)로 반환해도 이중 축소(200x150) 금지
     {

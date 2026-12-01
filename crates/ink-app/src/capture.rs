@@ -1555,10 +1555,9 @@ impl InkService {
             .saved_quality
             .map(|q| q.as_str().to_string())
             .or_else(|| Some(self.settings.str("output.quality").to_string()));
-        let scale_mode = last
-            .saved_scale_mode
-            .map(|s| s.as_str().to_string())
-            .or_else(|| Some(self.settings.str("output.scaleMode").to_string()));
+        let can_scale_1x = last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01;
+        let selected = last.saved_scale_mode.map(|mode| mode.as_str()).unwrap_or_else(|| self.settings.str("output.scaleMode"));
+        let scale_mode = if selected == "logical1x" && !can_scale_1x { "native" } else { selected };
         CaptureToastEvent {
             id: 0,
             kind,
@@ -1572,8 +1571,8 @@ impl InkService {
             saved_bytes: last.saved_bytes,
             format,
             quality,
-            scale_mode,
-            can_scale_1x: last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01,
+            scale_mode: Some(scale_mode.to_owned()),
+            can_scale_1x,
             target_folder: last.target_folder.clone(),
             fell_back_pictures,
             occluded_included: last.occluded_included,

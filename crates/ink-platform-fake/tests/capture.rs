@@ -1031,3 +1031,19 @@ fn 스크롤_부분_결과의_복사_실패_안내를_유지한다() {
     run_scroll(&w, &mut s, 8);
     assert_eq!(last_island_text(&w), "복사하지 못했어요");
 }
+
+#[test]
+fn 캡처와_취소_30회_뒤에_오버레이와_틱이_남지_않는다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    for _ in 0..30 {
+        s.on_hotkey("region");
+        s.capture_input(ink_app::CaptureInput::Key {
+            key: "Escape".into(), code: "Escape".into(), ctrl: false, shift: false, alt: false, meta: false,
+        });
+        assert_eq!(s.mode(), Mode::Idle);
+    }
+    assert!(s.snapshot().is_none());
+    assert!(w.overlay.0.lock().unwrap().showing.is_none());
+    assert_eq!(s.next_tick_delay(), None);
+}
