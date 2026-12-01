@@ -328,6 +328,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 update::flush_shutdown(_app);
             }
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
+                // 운영체제 종료·업데이트 재시작처럼 [끝내기] 밖에서 온 종료도 녹화를 마무리한다(C2-12, 한 번만 실행)
+                actions::finish_shutdown(_app, false);
                 capture_and_flush_settings(_app);
                 #[cfg(windows)]
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
