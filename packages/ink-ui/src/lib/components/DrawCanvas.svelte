@@ -345,7 +345,7 @@
       bgEl.height = canvasH;
     }
     if (!bgCtx) {
-      bgCtx = bgEl.getContext('2d', { alpha: false, willReadFrequently: true });
+      bgCtx = bgEl.getContext('2d', { alpha: false });
     }
     return bgCtx;
   }
@@ -380,23 +380,15 @@
     const rawImg = /** @type {any} */ (backgroundImage);
     if (rawImg?.kind === 'raw-bgra') return true;
     try {
-      if (glActive) {
-        const ctx1 = ensureEye1x();
-        if (!ctx1) {
-          canEyedropper = false;
-          return false;
-        }
-        ctx1.clearRect(0, 0, 1, 1);
-        ctx1.drawImage(backgroundImage, 0, 0, 1, 1, 0, 0, 1, 1);
-        ctx1.getImageData(0, 0, 1, 1);
-      } else {
-        const ctx2d = ensureBgCtx();
-        if (!ctx2d) {
-          canEyedropper = false;
-          return false;
-        }
-        ctx2d.getImageData(0, 0, 1, 1);
+      const ctx1 = ensureEye1x();
+      if (!ctx1) {
+        canEyedropper = false;
+        return false;
       }
+      ctx1.clearRect(0, 0, 1, 1);
+      const src = !glActive && bgEl && bgEl.width > 0 && bgEl.height > 0 ? bgEl : backgroundImage;
+      ctx1.drawImage(src, 0, 0, 1, 1, 0, 0, 1, 1);
+      ctx1.getImageData(0, 0, 1, 1);
       return true;
     } catch {
       canEyedropper = false;
@@ -796,13 +788,16 @@
       }
       if (!data) {
         const ctx2d = ensureBgCtx();
-        if (ctx2d) {
+        const ctx1 = ensureEye1x();
+        if (ctx2d && ctx1 && bgEl) {
           const dprX = cssW > 0 ? canvasW / cssW : dpr;
           const dprY = cssH > 0 ? canvasH / cssH : dpr;
           const px = Math.max(0, Math.min(canvasW - 1, Math.round(x * dprX)));
           const py = Math.max(0, Math.min(canvasH - 1, Math.round(y * dprY)));
           drawBackground(ctx2d, { background: 'frame', image: backgroundImage, view: engine.view, dpr, dprX, dprY, docSize: engine.doc.docSize, canvasW, canvasH });
-          data = ctx2d.getImageData(px, py, 1, 1).data;
+          ctx1.clearRect(0, 0, 1, 1);
+          ctx1.drawImage(bgEl, px, py, 1, 1, 0, 0, 1, 1);
+          data = ctx1.getImageData(0, 0, 1, 1).data;
         }
       }
       if (!data) return false;
