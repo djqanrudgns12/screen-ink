@@ -118,7 +118,7 @@ export function shouldBlockCapturePointer(annotTool, view) {
 }
 /** 이보다 작게 끈 모자이크·도형은 만들지 않는다(CSS px). */
 export const MIN_DRAG_PX = 2;
-/** 휠 한 단계로 볼 누적 deltaY(px) — 엔진 WHEEL_STEP_DELTA와 같게(맥 휠 한 칸 = 40 px). */
+/** 휠 한 단계로 볼 누적 deltaY(px) — 판서 엔진의 트랙패드 한 칸(zoomMotion.MAC_POINTS_PER_NOTCH)과 같은 40 px. */
 export const ANNOT_WHEEL_STEP = 40;
 
 /**

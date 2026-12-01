@@ -279,3 +279,70 @@ test('A-01 회귀: 마우스 buttons=0 자동 복구는 다시 들어온 지점�
   expect(engine.items.length).toBe(1);
   expect(strokeMaxX(engine.items[0])).toBeLessThan(400);
 });
+
+/** rAF를 손으로 돌린다(프레임 시각을 시험이 정한다). */
+function manualRaf() {
+  let id = 0;
+  /** @type {Map<number, FrameRequestCallback>} */
+  const pending = new Map();
+  vi.stubGlobal('requestAnimationFrame', (/** @type {FrameRequestCallback} */ cb) => {
+    id += 1;
+    pending.set(id, cb);
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (/** @type {number} */ h) => {
+    pending.delete(h);
+  });
+  return {
+    get size() {
+      return pending.size;
+    },
+    /** @param {number} t */
+    flush(t) {
+      const cbs = [...pending.values()];
+      pending.clear();
+      for (const cb of cbs) cb(t);
+    },
+  };
+}
+
+// 판서 휠 확대(Alt+1) = 실시간 확대(Alt+2)와 같은 움직임: 휠은 목표만, 화면은 프레임마다 감쇠로 다가가고 닿으면 멈춘다.
+test('휠 확대: 사건에서는 목표만 옮기고 rAF마다 부드럽게 다가가 닿으면 프레임을 멈춘다', async () => {
+  const raf = manualRaf();
+  try {
+    const engine = createInkEngine({ viewport: { w: 1280, h: 720 }, platform: 'macos' });
+    const { getByRole } = render(DrawCanvas, { props: { engine, toolbar: false } });
+    await tick();
+    let t = 1000;
+    for (let i = 0; i < 5 && raf.size; i++) raf.flush((t += 16));
+    expect(raf.size).toBe(0);
+
+    const root = getByRole('application');
+    // 맥 마우스 휠을 천천히 한 칸(0.1줄 × 40 px)
+    const ev = new WheelEvent('wheel', { deltaY: -4.000244140625, deltaMode: 0, clientX: 640, clientY: 360, bubbles: true, cancelable: true });
+    root.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(engine.view.s).toBe(1);
+    expect(engine.zoomTarget).toBe(1.1);
+    expect(raf.size).toBe(1);
+
+    /** @type {number[]} */
+    const seen = [];
+    for (let i = 0; i < 60 && raf.size; i++) {
+      raf.flush((t += 1000 / 60));
+      seen.push(engine.view.s);
+    }
+    expect(engine.view.s).toBe(1.1);
+    expect(engine.zoomTarget).toBeNull();
+    expect(raf.size).toBe(0);
+    // 보기 알림이 건 마지막 한 프레임은 그릴 것 없이 끝난다(가장자리 밀기와 같은 흐름)
+    const moving = seen.filter((s, i) => i === 0 || s !== seen[i - 1]);
+    expect(moving.length).toBeGreaterThanOrEqual(8);
+    expect(seen.length - moving.length).toBeLessThanOrEqual(1);
+    expect(seen[0]).toBeGreaterThan(1);
+    expect(seen[0]).toBeLessThan(1.1);
+    for (let i = 1; i < moving.length; i++) expect(moving[i]).toBeGreaterThan(moving[i - 1]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

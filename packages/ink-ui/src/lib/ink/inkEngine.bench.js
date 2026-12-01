@@ -461,6 +461,44 @@ function benchScenario5() {
   };
 }
 
+// ── 시나리오 6: 휠 확대 세 칸(Alt+2와 같은 감쇠 움직임, 프레임마다 그리기) ──
+function benchScenario6() {
+  const { engine, driver } = setupEngineWith500Strokes();
+  /** @type {number[]} */
+  const frameMs = [];
+  let t = 5000;
+  engine.tick(t);
+  const totalT0 = performance.now();
+  // 한 프레임 안에 세 칸(Windows 100 px) — 목표 1.3×에 쌓이고 화면은 프레임마다 다가간다
+  for (let i = 0; i < 3; i++) engine.wheel({ x: DOC_W / 2, y: DOC_H / 2, deltaY: -100 });
+  driver.paint(); // 휠 사건 자체는 보기를 바꾸지 않는다(재굽기 0)
+  const rebakesOnWheel = driver.stats.bakedFullRebakes;
+  let frames = 0;
+  while (engine.needsTick() && frames < 240) {
+    t += 16.67;
+    const f0 = performance.now();
+    engine.tick(t);
+    driver.paint();
+    frameMs.push(performance.now() - f0);
+    frames++;
+  }
+  const totalMs = performance.now() - totalT0;
+  const ft = statsOf(frameMs);
+  return {
+    name: '6. 휠 확대 세 칸(1×→1.3×, 프레임마다)',
+    totalMs,
+    frames,
+    finalScale: engine.view.s,
+    frameP95Ms: ft.p95,
+    rebakesOnWheel,
+    bakedStroke: driver.baked.counts.stroke,
+    bakedClearRect: driver.baked.counts.clearRect,
+    activeStroke: driver.active.counts.stroke,
+    activeClearRect: driver.active.counts.clearRect,
+    bakedFullRebakes: driver.stats.bakedFullRebakes,
+  };
+}
+
 function fmt(n, digits = 2) {
   return Number(n).toFixed(digits);
 }
@@ -474,6 +512,7 @@ function main() {
   const r3 = benchScenario3();
   const r4 = benchScenario4();
   const r5 = benchScenario5();
+  const r6 = benchScenario6();
 
   console.log('\n=== P0-1 판서 soak 벤치 (현재 기준선, 500획×150점 문서 바탕) ===\n');
   console.table([
@@ -527,6 +566,16 @@ function main() {
       '2층clearRect': 0,
       '1층전체재굽기': 0,
     },
+    {
+      시나리오: r6.name,
+      '총시간(ms)': fmt(r6.totalMs),
+      '프레임p95(ms)': fmt(r6.frameP95Ms),
+      '1층stroke': r6.bakedStroke,
+      '1층clearRect': r6.bakedClearRect,
+      '2층stroke': r6.activeStroke,
+      '2층clearRect': r6.activeClearRect,
+      '1층전체재굽기': r6.bakedFullRebakes,
+    },
   ]);
 
   console.log('--- 게이트 지표 (현재 기준선, 리팩터링 전/후 비교용) ---');
@@ -552,7 +601,11 @@ function main() {
   );
   console.log(
     `[보조 5] exportDocument: 중앙값=${fmt(r5.medianMs)}ms (min=${fmt(r5.minMs)}, max=${fmt(r5.maxMs)}), ` +
-      `크기=${(r5.bytes / 1024).toFixed(1)} KiB (${r5.itemCnt}획, ${r5.pointCnt}점)\n`,
+      `크기=${(r5.bytes / 1024).toFixed(1)} KiB (${r5.itemCnt}획, ${r5.pointCnt}점)`,
+  );
+  console.log(
+    `[보조 6] 휠 확대 세 칸: 휠 사건 재굽기=${r6.rebakesOnWheel}회, 움직임 프레임=${r6.frames}개, ` +
+      `1층 전체 재굽기=${r6.bakedFullRebakes}회(rAF당 1회), 최종 배율=${r6.finalScale}\n`,
   );
 }
 
