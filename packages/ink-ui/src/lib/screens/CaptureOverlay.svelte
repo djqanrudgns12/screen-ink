@@ -35,7 +35,6 @@
     clampMosaicBlock,
     exportAnnotationAsync,
     matchCaptureAnnotKey,
-    mosaicSourcePlan,
     normalizeAnnotTool,
     shouldBlockCapturePointer,
     syncAnnotToolFromView,
@@ -88,7 +87,6 @@
     toCaptureKeyInput,
     toCapturePointerInput,
     createWheelAccumulator,
-    toggleColorFormat,
     windowCornerRadius,
   } from '../models/captureOverlay.js';
 
@@ -149,8 +147,6 @@
 
   /** @type {'hex' | 'rgb'} */
   let colorFormat = $state('hex');
-  /** 단독 Shift 탭(누르기→떼기 사이 다른 키·포인터·휠 입력 없음) 판별 플래그 */
-  let pureShiftTap = false;
   const wheelAccum = createWheelAccumulator({ notchPx: 36, idleResetMs: 180 });
   /** @type {{ x: number, y: number } | null} */
   let cursorCss = $state.raw(null);
@@ -275,12 +271,6 @@
   let annotEyedropperUsed = false;
   let annotSessionTracked = false;
   let annotWheel = 0;
-  /** 모자이크 미리보기 원본(정지 이미지를 문서 원점에서 시작하게 옮긴 캔버스) */
-  /** @type {HTMLCanvasElement | null} */
-  let mosaicSource = $state.raw(null);
-  let mosaicSourceKey = '';
-  /** 오프스크린(확대경) 이미지가 준비될 때마다 올린다 */
-  let frameRev = $state(0);
   let optsW = $state(284);
   let optsH = $state(216);
   let overOpts = $state(false);
@@ -411,7 +401,6 @@
     rgb = [255, 255, 255];
     magnifierReady = false;
     colorFormat = 'hex';
-    pureShiftTap = false;
     wheelAccum.reset();
     readyScheduledSession = null;
     deferredLoadedSession = null;
@@ -517,7 +506,6 @@
     }
     if (drawn) {
       hasOffscreenPixels = true;
-      frameRev += 1; // 모자이크 미리보기 원본을 다시 만들 수 있다
     }
     if (requirePixels && !drawn) {
       magnifierReady = false;
@@ -638,15 +626,6 @@
     c.width = w;
     c.height = h;
     return c;
-  }
-
-  function releaseMosaicSource() {
-    if (mosaicSource) {
-      mosaicSource.width = 0;
-      mosaicSource.height = 0;
-    }
-    mosaicSource = null;
-    mosaicSourceKey = '';
   }
 
   /**
@@ -867,7 +846,6 @@
     saveMenuOpen = false;
     eyedropperActive = false;
     overOpts = false;
-    releaseMosaicSource();
   }
 
   /** 입력 중인 글자를 확정(결과·도구 바꾸기 전에) */
@@ -929,7 +907,7 @@
     if (el?.closest('.ink-cw-panel, .ink-save-popover, [role="toolbar"]')) return;
     panelOpen = false;
     saveMenuOpen = false;
-    eyedropperActive = false;
+    setEyedropperActive(false);
   }
 
   function toggleStylePanel() {
@@ -941,13 +919,13 @@
       return;
     }
     panelOpen = !panelOpen;
-    if (!panelOpen) eyedropperActive = false;
+    if (!panelOpen) setEyedropperActive(false);
   }
 
   function toggleSaveMenu() {
     if (!saveMenuOpen) {
       panelOpen = false;
-      eyedropperActive = false;
+      setEyedropperActive(false);
     }
     saveMenuOpen = !saveMenuOpen;
   }
@@ -1016,9 +994,19 @@
     });
   }
 
+  /** @param {boolean} next */
+  function setEyedropperActive(next) {
+    const target = Boolean(next) && hasOffscreenPixels;
+    if (eyedropperActive === target) return;
+    eyedropperActive = target;
+    if (sessionMonitors.length > 1) {
+      sendCaptureInput({ type: 'command', name: target ? 'eyedropper-on' : 'eyedropper-off' });
+    }
+  }
+
   function toggleEyedropper() {
     if (!hasOffscreenPixels) return;
-    eyedropperActive = !eyedropperActive;
+    setEyedropperActive(!eyedropperActive);
   }
 
   /** @param {'undo' | 'redo'} dir */
@@ -1065,74 +1053,71 @@
    */
   async function handleCommitRequest(req) {
     flushAnnotStyleSave();
-    const a = annot;
-    if (!a || !monitor || activeSession === null || req.session !== activeSession || a.session !== req.session) return;
+    const mon = monitor;
+    if (!mon || activeSession === null || req.session !== activeSession) return;
     if (typeof client.captureCommitAnnotated !== 'function') return;
+    const sendFailed = () => {
+      client.captureCommitAnnotated(
+        { session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: 0, h: 0, mosaics: [], failed: true },
+        new Uint8Array(0),
+      );
+    };
+    const a = annot;
+    if (!a || a.session !== req.session) {
+      sendFailed();
+      return;
+    }
     flushAnnotText();
     const items = a.engine.items;
     if (!items.length) {
-      if (annotReported > 0) {
-        annotReported = 0;
-        if (typeof client.captureAnnotations === 'function') {
-          client.captureAnnotations(a.session, monitor.id, 0);
-        }
+      annotReported = 0;
+      if (typeof client.captureAnnotations === 'function') {
+        client.captureAnnotations(a.session, mon.id, 0);
       }
       return; // 개수 0 알림이 먼저 갔다 — Rust가 주석 없이 낸다
     }
-    const scale = monitor.scale > 0 ? monitor.scale : 1;
-    const out = await exportAnnotationAsync(items, {
-      anchor: a.anchor,
-      rect: req.rect,
-      scale,
-      createCanvas,
-    });
-    if (activeSession !== req.session || annot !== a) return;
-    if (out.fontFallback) {
-      showFontFallbackNotice();
-    }
-    if (!annotSessionTracked && items.length > 0) {
-      annotSessionTracked = true;
-      trackUi(
-        client,
-        'capture_annot_used',
-        summarizeCaptureAnnotations(items, {
-          undoCount: annotUndoCount,
-          styleChanged: annotStyleChanged,
-          eyedropperUsed: annotEyedropperUsed,
-        }),
-      );
-    }
-    client.captureCommitAnnotated({ session: req.session, seq: req.seq, action: req.action, monitorId: monitor.id, w: out.w, h: out.h, mosaics: out.mosaics }, out.rgba);
-  }
-
-  // 모자이크를 쓰면(도구를 골랐거나 이미 있음) 미리보기 원본을 한 번 만든다(정지 이미지가 준비된 뒤)
-  $effect(() => {
-    const a = annot;
-    const mon = monitor;
-    const needed = Boolean(a) && (annotTool === 'mosaic' || annotHasMosaic);
-    const rev = frameRev;
-    // 만든 결과(mosaicSource)에는 기대지 않는다
-    untrack(() => {
-      if (!a || !mon || !needed || !offscreenCanvas) return;
-      const key = `${a.session}|${a.anchor.x}|${a.anchor.y}|${rev}`;
-      if (key === mosaicSourceKey && mosaicSource) return;
-      const plan = mosaicSourcePlan(a.anchor, mon);
-      if (!plan) return;
-      const c = createCanvas(plan.w, plan.h);
-      const ctx = c.getContext('2d');
-      if (!ctx) return;
-      try {
-        ctx.drawImage(offscreenCanvas, plan.dx, plan.dy, plan.dw, plan.dh);
-      } catch {
-        c.width = 0;
-        c.height = 0;
-        return;
+    try {
+      const scale = mon.scale > 0 ? mon.scale : 1;
+      const clipRect = sessionMonitors.length > 1
+        ? (() => {
+            const mb = mon.bounds;
+            const x0 = Math.max(req.rect.x, mb.x);
+            const y0 = Math.max(req.rect.y, mb.y);
+            const x1 = Math.min(req.rect.x + req.rect.w, mb.x + mb.w);
+            const y1 = Math.min(req.rect.y + req.rect.h, mb.y + mb.h);
+            return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+          })()
+        : null;
+      const out = await exportAnnotationAsync(items, {
+        anchor: a.anchor,
+        rect: req.rect,
+        scale,
+        clipRect,
+        createCanvas,
+      });
+      if (activeSession !== req.session || annot !== a) return;
+      if (out.fontFallback) {
+        showFontFallbackNotice();
       }
-      releaseMosaicSource();
-      mosaicSource = c;
-      mosaicSourceKey = key;
-    });
-  });
+      if (!annotSessionTracked && items.length > 0) {
+        annotSessionTracked = true;
+        trackUi(
+          client,
+          'capture_annot_used',
+          summarizeCaptureAnnotations(items, {
+            undoCount: annotUndoCount,
+            styleChanged: annotStyleChanged,
+            eyedropperUsed: annotEyedropperUsed,
+          }),
+        );
+      }
+      client.captureCommitAnnotated({ session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: out.w, h: out.h, mosaics: out.mosaics }, out.rgba);
+    } catch {
+      if (activeSession === req.session && monitor?.id === mon.id) {
+        sendFailed();
+      }
+    }
+  }
 
   // ─────────────── 주황 잔상(R-CAP-26) ───────────────
 
@@ -1377,11 +1362,24 @@
         if (e.view) {
           onIncomingCaptureView(e.view);
         }
+      } else if (e.type === 'captureGesture') {
+        if (e.gesture && activeSession !== null && e.gesture.session === activeSession) {
+          syncCtrl.onServerGesture(e.gesture);
+          syncActiveMoveGrip();
+          if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+        }
       } else if (e.type === 'captureCommand') {
         if (activeSession !== null && e.session === activeSession && monitor && e.monitorId === monitor.id) {
           const command = String(e.command);
           if (command === 'magnifier-rgb' || command === 'magnifier-hex') {
             colorFormat = command === 'magnifier-rgb' ? 'rgb' : 'hex';
+          } else if (command === 'eyedropper-on' || command === 'eyedropper-off') {
+            eyedropperActive = command === 'eyedropper-on' && hasOffscreenPixels;
+          } else if (annot?.session === activeSession && command === 'clear-redo') {
+            annot.engine.redoStack = [];
+            annotCanRedo = false;
+            annotReportedRedoDepth = 0;
+            annot.engine.notify();
           } else if (annot?.session === activeSession && (command === 'redo' || command === 'undo')) {
             if (command === 'undo') annotUndoCount += 1;
             annot.engine.runAction(command === 'redo' ? 'd-redo' : 'd-undo');
@@ -1693,32 +1691,37 @@
   /** @param {PointerEvent} e */
   function handlePointerDown(e) {
     if (activeSession === null || !monitor) return;
-    pureShiftTap = false;
     if (eyedropperActive) {
       e.preventDefault();
       e.stopPropagation();
       if (e.button === 2) {
-        eyedropperActive = false;
+        setEyedropperActive(false);
         return;
       }
       if (e.button === 0) {
+        if (!hasOffscreenPixels || !offscreenCtx) {
+          setEyedropperActive(false);
+          return;
+        }
         const rect = cachedRootRect ?? measureRootRect();
         const localX = rect ? e.clientX - rect.left : e.clientX;
         const localY = rect ? e.clientY - rect.top : e.clientY;
         cursorCss = { x: localX, y: localY };
         cursorPhys = clientToPhysical(localX, localY, monitor);
-        if (hasOffscreenPixels && offscreenCtx) sampleAtCursor();
+        sampleAtCursor();
         const hex = rgbToHex(rgb);
         setAnnotColor(hex, { recordRecent: true });
         annotEyedropperUsed = true;
-        eyedropperActive = false;
+        setEyedropperActive(false);
         panelOpen = true;
       }
       return;
     }
     if (shouldBlockCapturePointer(annotTool, effectiveView)) {
-      // 도구를 고른 동안 범위 밖 클릭은 범위를 바꾸지 않는다. 우클릭 = 도구 해제(범위 조정으로)
-      if (e.button === 2 && annotTool) {
+      if (e.button === 0 && annotEditing) {
+        flushAnnotText();
+      } else if (e.button === 2 && annotTool) {
+        // 도구를 고른 동안 범위 밖 클릭은 범위를 바꾸지 않는다. 우클릭 = 도구 해제(범위 조정으로)
         e.preventDefault();
         selectTool(annotTool);
       }
@@ -1844,7 +1847,6 @@
       return;
     }
     const input = wheelAccum.push(e);
-    pureShiftTap = false;
     if (!input) {
       e.preventDefault();
       return;
@@ -1963,7 +1965,7 @@
         return;
       }
       if (annotKey.type === 'cancelEyedropper') {
-        eyedropperActive = false;
+        setEyedropperActive(false);
       } else if (annotKey.type === 'closePanel') {
         panelOpen = false;
       } else if (annotKey.type === 'style') {
@@ -1996,13 +1998,11 @@
       }
       if (route === 'undo' || route === 'redo') {
         const canAnnotUndo = sessionMonitors.length > 1 ? sessionAnnotCanUndo : annotCanUndo;
-        const canAnnotRedo = sessionMonitors.length > 1 ? sessionAnnotCanRedo : annotCanRedo;
         if (
           route === 'undo' &&
           !annotTool &&
           !annotEditing &&
           !canAnnotUndo &&
-          !canAnnotRedo &&
           effectiveView?.phase === 'confirmed'
         ) {
           // 주석 도구가 비활성이며 주석 되돌리기가 없을 때는 확정 영역(Ctrl+Z) 되돌리기로 전달한다.
@@ -2020,12 +2020,9 @@
     const gestureBusy = syncCtrl.activeGestureId > 0 || effectiveView?.phase === 'drag';
     if (e.key === 'Shift') {
       if (e.repeat) return;
-      pureShiftTap = !gestureBusy && !e.ctrlKey && !e.altKey && !e.metaKey;
       syncCtrl.onShiftChange(true);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
       if (gestureBusy) return;
-    } else {
-      pureShiftTap = false;
     }
     if (e.key === 'Alt') {
       if (e.repeat) return;
@@ -2059,10 +2056,6 @@
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
     }
     if (e.key === 'Shift') {
-      if (pureShiftTap && syncCtrl.activeGestureId === 0 && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        colorFormat = toggleColorFormat(colorFormat);
-      }
-      pureShiftTap = false;
       syncCtrl.onShiftChange(false);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
     }
@@ -2070,7 +2063,6 @@
 
   function handleWindowBlur() {
     if (activeSession === null) return;
-    pureShiftTap = false;
     wheelAccum.reset();
     if (annot?.engine) {
       const modChanged = annot.engine.updateModsFromKey(
@@ -2316,14 +2308,23 @@
     Boolean(annot && annot.session === activeSession && monitor && activeFrame && (effectiveView?.phase === 'confirmed' || effectiveView?.phase === 'drag')),
   );
   let annotAnchorCss = $derived(annot && monitor ? anchorToCss(annot.anchor, monitor) : { x: 0, y: 0 });
+  let mosaicOriginDoc = $derived.by(() => {
+    if (!annot || !monitor) return { x: 0, y: 0 };
+    const scale = monitor.scale > 0 ? monitor.scale : 1;
+    return {
+      x: (monitor.bounds.x - annot.anchor.x) / scale,
+      y: (monitor.bounds.y - annot.anchor.y) / scale,
+    };
+  });
 
   $effect(() => {
     const sess = activeSession;
     const mon = monitor;
     const isSingle = singleSurface;
     const hasFrame = Boolean(activeFrame);
+    const hasView = Boolean(captureView);
     const seq = effectiveView?.seq ?? 0;
-    if (!isSingle || sess === null || !mon || !hasFrame || firstHighlightReportedSession === sess) return;
+    if (!isSingle || sess === null || !mon || !hasFrame || !hasView || firstHighlightReportedSession === sess) return;
     firstHighlightReportedSession = sess;
     const sendApplied = () => {
       firstHighlightRaf = 0;
@@ -2441,6 +2442,8 @@
         globalHeight={displayFrame.a1?.globalHeight}
         midX={displayFrame.a1?.midX}
         midY={displayFrame.a1?.midY}
+        viewportWidth={viewportW}
+        viewportHeight={viewportH}
       />
     {:else if showScrim}
       <div class="ink-overlay-scrim" aria-hidden="true"></div>
@@ -2455,7 +2458,9 @@
         scale={monitor.scale > 0 ? monitor.scale : 1}
         {platform}
         mosaicBlock={annotBlock}
-        mosaicImage={mosaicSource}
+        mosaicImage={offscreenCanvas}
+        mosaicOriginX={mosaicOriginDoc.x}
+        mosaicOriginY={mosaicOriginDoc.y}
         fontFamily={effectiveFont}
         fontWeight={effectiveFontWeight}
         liveClip={effectiveView?.phase === 'drag'}

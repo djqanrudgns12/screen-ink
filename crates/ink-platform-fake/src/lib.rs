@@ -1181,6 +1181,18 @@ impl ink_app::Recorder for FakeRecorder {
         Ok(ink_app::SavedFile { name: format!("{stem}.mp4"), path: format!("{folder}/{stem}.mp4"), fell_back: folder.is_empty(), bytes: 0 })
     }
 
+    fn keep_file_in(&mut self, temp: &std::path::Path, folder: &str, date_dir: Option<&str>, stem: &str) -> Result<ink_app::SavedFile, String> {
+        let mut target = folder.trim().to_string();
+        if let Some(d) = date_dir.filter(|s| !s.is_empty()) {
+            if target.is_empty() {
+                target = d.to_string();
+            } else {
+                target = format!("{}/{}", target.trim_end_matches(['/', '\\']), d);
+            }
+        }
+        self.keep_file(temp, &target, stem)
+    }
+
     fn delete_file(&mut self, temp: &std::path::Path) -> Result<(), String> {
         let mut b = self.0.lock().unwrap();
         let t = temp.to_string_lossy().into_owned();

@@ -149,7 +149,16 @@ pub fn shoot(window: u64, bounds: PhysRect) -> Result<WindowShot, String> {
         Some(w) => w,
         None => find(id)?,
     };
-    let (w, h) = (bounds.w.max(1) as u32, bounds.h.max(1) as u32);
+    // CAP-13: 화면 밖으로 일부 밀려난 창도 실제 비클립 크기(SCWindow::frame × scale)로 요청해 비율 왜곡(찌그러짐)을 막는다
+    // SAFETY: 살아 있는 SCWindow의 frame(CG 전역 포인트) 읽기.
+    let raw_f = unsafe { sc.frame() };
+    let rf = crate::coords::RectF::new(raw_f.origin.x, raw_f.origin.y, raw_f.size.width, raw_f.size.height);
+    let (w, h) = if rf.w > 0.0 && rf.h > 0.0 {
+        let scale = crate::space().scale_for_rect(rf);
+        ((rf.w * scale).round().max(1.0) as u32, (rf.h * scale).round().max(1.0) as u32)
+    } else {
+        (bounds.w.max(1) as u32, bounds.h.max(1) as u32)
+    };
     let rx = request(&sc, w, h);
     let left = SHOT_WAIT.saturating_sub(t.elapsed()).max(Duration::from_millis(50));
     let raw = rx.recv_timeout(left).map_err(|_| "window capture timed out".to_string())??;

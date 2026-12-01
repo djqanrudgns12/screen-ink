@@ -116,11 +116,34 @@ pub struct WinRecorder {
     default_folder: PathBuf,
     live: Option<Live>,
     shared: Arc<Shared>,
+    /// 시작 타임아웃(`start` 실패)으로 분리된 백그라운드 녹화 스레드·임시 파일 회수 풀(`CAP-15`).
+    draining: Vec<(std::thread::JoinHandle<Result<RecStats, String>>, PathBuf)>,
 }
 
 impl WinRecorder {
     pub fn new(temp_dir: PathBuf, default_folder: PathBuf) -> Self {
-        WinRecorder { temp_dir, default_folder, live: None, shared: Arc::new(Shared::default()) }
+        WinRecorder { temp_dir, default_folder, live: None, shared: Arc::new(Shared::default()), draining: Vec::new() }
+    }
+
+    fn drain_timed_out(&mut self, wait_briefly: bool) {
+        if self.draining.is_empty() {
+            return;
+        }
+        if wait_briefly {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while self.draining.iter().any(|(t, _)| !t.is_finished()) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let pool = std::mem::take(&mut self.draining);
+        for (handle, temp) in pool {
+            if handle.is_finished() || !wait_briefly {
+                let _ = handle.join();
+                let _ = std::fs::remove_file(&temp);
+            } else {
+                self.draining.push((handle, temp));
+            }
+        }
     }
 
     /// 녹화 스레드가 다음 장면에서 영상·마이크를 함께 정지하거나 재개한다.
@@ -210,6 +233,7 @@ impl Recorder for WinRecorder {
         if self.live.is_some() {
             return Err("already recording".into());
         }
+        self.drain_timed_out(true);
         if let Some(dir) = opts.temp_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("temp dir: {e}"))?;
         }
@@ -236,6 +260,8 @@ impl Recorder for WinRecorder {
             }
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
+                self.draining.push((thread, temp));
+                self.drain_timed_out(true);
                 Err("capture did not start in time".into())
             }
         }
@@ -287,6 +313,10 @@ impl Recorder for WinRecorder {
         keep_file(temp, folder, stem, &self.default_folder)
     }
 
+    fn keep_file_in(&mut self, temp: &Path, folder: &str, date_dir: Option<&str>, stem: &str) -> Result<SavedFile, String> {
+        keep_file_with_date(temp, folder, date_dir, stem, &self.default_folder)
+    }
+
     fn delete_file(&mut self, temp: &Path) -> Result<(), String> {
         std::fs::remove_file(temp).map_err(|e| e.to_string())
     }
@@ -296,6 +326,7 @@ impl Drop for WinRecorder {
     fn drop(&mut self) {
         // 앱이 끝날 때 녹화 중이면 정상 마무리(임시 파일은 다음 시작 때 복구 제안)
         let _ = self.halt();
+        self.drain_timed_out(false);
     }
 }
 
@@ -1102,14 +1133,23 @@ fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
 
 /// 저장 폴더로(빈 값·쓸 수 없는 폴더면 기본 폴더 + `fell_back`). 오류 문구에 경로를 넣지 않는다.
 pub fn keep_file(temp: &Path, folder: &str, stem: &str, default_folder: &Path) -> Result<SavedFile, String> {
-    let wanted = (!folder.trim().is_empty()).then(|| PathBuf::from(folder.trim()));
+    keep_file_with_date(temp, folder, None, stem, default_folder)
+}
+
+pub fn keep_file_with_date(temp: &Path, folder: &str, date_dir: Option<&str>, stem: &str, default_folder: &Path) -> Result<SavedFile, String> {
+    let sub = |base: PathBuf| match date_dir.filter(|s| !s.is_empty()) {
+        Some(d) => base.join(d),
+        None => base,
+    };
+    let wanted = (!folder.trim().is_empty()).then(|| sub(PathBuf::from(folder.trim())));
+    let fallback_dir = sub(default_folder.to_path_buf());
     let (path, fell_back) = match wanted.map(|d| move_into(temp, &d, stem)) {
         Some(Ok(p)) => (p, false),
         Some(Err(e)) => {
             log::warn!("record folder unusable ({e}), using the default folder");
-            (move_into(temp, default_folder, stem).map_err(|e| e.to_string())?, true)
+            (move_into(temp, &fallback_dir, stem).map_err(|e| e.to_string())?, true)
         }
-        None => (move_into(temp, default_folder, stem).map_err(|e| e.to_string())?, true),
+        None => (move_into(temp, &fallback_dir, stem).map_err(|e| e.to_string())?, true),
     };
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

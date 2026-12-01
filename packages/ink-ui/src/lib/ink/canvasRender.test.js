@@ -442,3 +442,49 @@ test('raw-bgra 지연 캔버스 변환 · zoomLinked bgFailed 투명 처리 · v
   assert.equal(drawnCount, 1);
   assert.equal(cullRec.calls('stroke').length, 1);
 });
+
+test('drawMosaic은 imageOriginX/Y 오프셋으로 음수 문서 좌표와 모니터 경계 클리핑을 처리한다', () => {
+  const mkSmall = () => {
+    const sub = recorder();
+    return () => ({ getContext: () => sub.ctx, _rec: sub });
+  };
+  const img = { width: 200, height: 100 };
+
+  // 1) anchor가 모니터 안쪽(x=50, y=20 CSS)에 있어 음수 문서 좌표(-30, -10)에 그리는 경우
+  const r1 = recorder();
+  const small1 = mkSmall();
+  drawItem(
+    r1.ctx,
+    withBBox({ id: 'm1', kind: 'mosaic', x: -30, y: -10, w: 40, h: 20, blockSize: 10 }),
+    { background: 'frame', image: img, imageScale: 2, imageOriginX: -50, imageOriginY: -20, createCanvas: small1 },
+  );
+  const dst1 = r1.calls('drawImage');
+  assert.equal(dst1.length, 1);
+  assert.deepEqual(dst1[0].slice(6, 10), [-30, -10, 40, 20]);
+
+  // 2) 왼쪽 모니터 경계를 넘는 모자이크(x=-60, w=30, originX=-50)는 유효 소스 [0..40]만 샘플링
+  const r2 = recorder();
+  const slogs = [];
+  const createCanvas2 = (/** @type {number} */ w, /** @type {number} */ h) => {
+    const sub = recorder();
+    slogs.push([w, h, sub]);
+    return { getContext: () => sub.ctx };
+  };
+  drawItem(
+    r2.ctx,
+    withBBox({ id: 'm2', kind: 'mosaic', x: -60, y: 0, w: 30, h: 10, blockSize: 10 }),
+    { background: 'frame', image: img, imageScale: 2, imageOriginX: -50, imageOriginY: -20, createCanvas: createCanvas2 },
+  );
+  assert.equal(slogs.length, 1);
+  assert.deepEqual(slogs[0][2].calls('drawImage')[0].slice(2, 6), [0, 40, 40, 20]);
+  assert.deepEqual(r2.calls('drawImage')[0].slice(6, 10), [-50, 0, 20, 10]);
+
+  // 3) 이미지 영역을 완전히 벗어나면 그리지 않는다
+  const r3 = recorder();
+  drawItem(
+    r3.ctx,
+    withBBox({ id: 'm3', kind: 'mosaic', x: -120, y: 0, w: 20, h: 10, blockSize: 10 }),
+    { background: 'frame', image: img, imageScale: 2, imageOriginX: -50, imageOriginY: -20, createCanvas: mkSmall() },
+  );
+  assert.equal(r3.calls('drawImage').length, 0);
+});

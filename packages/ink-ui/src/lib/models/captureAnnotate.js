@@ -402,15 +402,55 @@ export async function ensureAnnotationFontsLoaded(items, opts = {}) {
 }
 
 /**
+ * 물리 클립 영역을 출력 rect 로컬 좌표([cx0, cy0, cx1, cy1])로 바꾼다.
+ * @param {PhysRect | null | undefined} clipRect
+ * @param {PhysRect} rect
+ * @returns {{ cx0: number, cy0: number, cx1: number, cy1: number } | null}
+ */
+function localClipBounds(clipRect, rect) {
+  if (!clipRect) return null;
+  const w = Math.max(0, Math.round(rect.w));
+  const h = Math.max(0, Math.round(rect.h));
+  const cx0 = Math.max(0, Math.round(clipRect.x - rect.x));
+  const cy0 = Math.max(0, Math.round(clipRect.y - rect.y));
+  const cx1 = Math.min(w, Math.round(clipRect.x + clipRect.w - rect.x));
+  const cy1 = Math.min(h, Math.round(clipRect.y + clipRect.h - rect.y));
+  return { cx0, cy0, cx1, cy1 };
+}
+
+/**
+ * @param {MosaicRect} m
+ * @param {{ cx0: number, cy0: number, cx1: number, cy1: number } | null} clip
+ * @returns {MosaicRect | null}
+ */
+function clipMosaicRect(m, clip) {
+  if (!clip) return m;
+  const mx0 = Math.max(clip.cx0, m.x);
+  const my0 = Math.max(clip.cy0, m.y);
+  const mx1 = Math.min(clip.cx1, m.x + m.w);
+  const my1 = Math.min(clip.cy1, m.y + m.h);
+  if (mx1 <= mx0 || my1 <= my0) return null;
+  return { x: mx0, y: my0, w: mx1 - mx0, h: my1 - my0, block: m.block };
+}
+
+/**
  * 주석 층 그리기(투명 캔버스 ctx, 범위 물리 크기). 항목 순서대로 그리되 모자이크는 **그 자리를 비운다** —
  * 먼저 그린 획 위에 모자이크를 덮으면 결과에서도 획이 모자이크 아래로 사라지게(Rust: 원본 모자이크 → 이 층 합성).
  * 화면 미리보기(canvasRender)와 같은 source-over·같은 알파(밝은 바탕 multiply 없음).
  * @param {import('../ink/canvasRender.js').Ctx2D} ctx
  * @param {ReadonlyArray<import('../ink/inkEngine.js').Item>} items
- * @param {{ anchor: Point, rect: PhysRect, scale: number, defaultFontFamily?: string }} o
+ * @param {{ anchor: Point, rect: PhysRect, scale: number, clipRect?: PhysRect | null, defaultFontFamily?: string }} o
  * @returns {{ mosaics: MosaicRect[], painted: number }}
  */
 export function renderAnnotationLayer(ctx, items, o) {
+  const w = Math.max(0, Math.round(o.rect.w));
+  const h = Math.max(0, Math.round(o.rect.h));
+  const clip = localClipBounds(o.clipRect, o.rect);
+  if (clip && (clip.cx1 <= clip.cx0 || clip.cy1 <= clip.cy0)) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, o.rect.w, o.rect.h);
+    return { mosaics: [], painted: 0 };
+  }
   const [a, b, c, d, e, f] = exportTransform(o.anchor, o.rect, o.scale);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, o.rect.w, o.rect.h);
@@ -421,7 +461,8 @@ export function renderAnnotationLayer(ctx, items, o) {
   const fallback = o.defaultFontFamily || DEFAULT_FONT_FAMILY;
   for (const it of items) {
     if (it.kind === 'mosaic') {
-      mosaics.push(mosaicToPhys(it, o.anchor, o.rect, o.scale));
+      const clipped = clipMosaicRect(mosaicToPhys(it, o.anchor, o.rect, o.scale), clip);
+      if (clipped) mosaics.push(clipped);
       ctx.clearRect(it.x, it.y, it.w, it.h);
       continue;
     }
@@ -432,21 +473,39 @@ export function renderAnnotationLayer(ctx, items, o) {
     }
     painted++;
   }
+  if (clip) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (clip.cy0 > 0) ctx.clearRect(0, 0, w, clip.cy0);
+    if (clip.cy1 < h) ctx.clearRect(0, clip.cy1, w, h - clip.cy1);
+    if (clip.cx0 > 0) ctx.clearRect(0, clip.cy0, clip.cx0, clip.cy1 - clip.cy0);
+    if (clip.cx1 < w) ctx.clearRect(clip.cx1, clip.cy0, w - clip.cx1, clip.cy1 - clip.cy0);
+  }
   return { mosaics, painted };
 }
 
 /**
  * 결과로 보낼 주석: 모자이크 목록 + (획·도형·글자가 있으면) 투명 RGBA 층.
  * @param {ReadonlyArray<import('../ink/inkEngine.js').Item>} items
- * @param {{ anchor: Point, rect: PhysRect, scale: number, defaultFontFamily?: string, createCanvas: (w: number, h: number) => any }} o
+ * @param {{ anchor: Point, rect: PhysRect, scale: number, clipRect?: PhysRect | null, defaultFontFamily?: string, createCanvas: (w: number, h: number) => any }} o
  * @returns {{ w: number, h: number, rgba: Uint8ClampedArray | null, mosaics: MosaicRect[] }}
  */
 export function exportAnnotation(items, o) {
   const w = Math.max(0, Math.round(o.rect.w));
   const h = Math.max(0, Math.round(o.rect.h));
+  const clip = localClipBounds(o.clipRect, o.rect);
+  if (clip && (clip.cx1 <= clip.cx0 || clip.cy1 <= clip.cy0)) {
+    return { w: 0, h: 0, rgba: null, mosaics: [] };
+  }
   const hasPaint = items.some((it) => it.kind !== 'mosaic');
   if (!hasPaint || w === 0 || h === 0) {
-    return { w: 0, h: 0, rgba: null, mosaics: items.filter((it) => it.kind === 'mosaic').map((it) => mosaicToPhys(/** @type {any} */ (it), o.anchor, o.rect, o.scale)) };
+    /** @type {MosaicRect[]} */
+    const mosaics = [];
+    for (const it of items) {
+      if (it.kind !== 'mosaic') continue;
+      const clipped = clipMosaicRect(mosaicToPhys(/** @type {any} */ (it), o.anchor, o.rect, o.scale), clip);
+      if (clipped) mosaics.push(clipped);
+    }
+    return { w: 0, h: 0, rgba: null, mosaics };
   }
   const canvas = o.createCanvas(w, h);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -465,6 +524,7 @@ export function exportAnnotation(items, o) {
  *   anchor: Point,
  *   rect: PhysRect,
  *   scale: number,
+ *   clipRect?: PhysRect | null,
  *   defaultFontFamily?: string,
  *   createCanvas: (w: number, h: number) => any,
  *   fonts?: { load?: (font: string, text?: string) => Promise<unknown>, ready?: Promise<unknown> } | null,

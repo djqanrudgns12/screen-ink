@@ -822,3 +822,17 @@ fn f2_창_고르기는_단일_표면_배치_move_batch와_gesture_입력을_누�
     assert_eq!(s.mode(), Mode::Idle);
     assert_eq!(w.screen.0.lock().unwrap().window_captures, vec![1]);
 }
+
+#[test]
+fn 녹화_저장_시_날짜_하위폴더_설정이_keep_file_in에_반영된다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.update_setting("output.folder", &serde_json::json!("/rec")).ok);
+    assert!(s.update_setting("output.dateSubfolder", &serde_json::json!(true)).ok);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    s.stop_recording();
+    let b = w.recorder.0.lock().unwrap();
+    assert_eq!(b.kept.len(), 1);
+    assert_eq!(b.kept[0].1, "/rec/2026-03-04", "날짜 하위 폴더 포함");
+}

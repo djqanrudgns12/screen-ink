@@ -444,3 +444,63 @@ test('magnetEnabled=false이면 드래그·조정 중 자동 맞춤과 가이드
   assert.deepEqual(ctrl.currentView.guides, []);
   assert.equal(ctrl.currentView.rect.x + ctrl.currentView.rect.w, 497);
 });
+
+test('viewSeq 역전 방어(0 호환) 및 onServerGesture의 active.mode 동기화', () => {
+  const sent = [];
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, work: { x: 0, y: 0, w: 1920, h: 1040 }, scale: 1 };
+  const ctrl = createCaptureSyncController({
+    sendInput(input) {
+      sent.push(input);
+    },
+  });
+  const baseView = {
+    session: 41,
+    seq: 1,
+    phase: 'confirmed',
+    rect: { x: 100, y: 100, w: 300, h: 200 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    snapState: { x: null, y: null },
+  };
+  ctrl.resetSession({ session: 41, monitors: [mon], ownerMonitor: mon });
+  assert.equal(ctrl.onServerView({ ...baseView, viewSeq: 0 }).applied, true);
+  assert.equal(ctrl.onServerView({ ...baseView, viewSeq: 0 }).applied, true);
+  assert.equal(ctrl.onServerView({ ...baseView, viewSeq: 10 }).applied, true);
+  assert.equal(ctrl.onServerView({ ...baseView, viewSeq: 9 }).applied, false);
+  assert.equal(ctrl.onServerView({ ...baseView, viewSeq: 11 }).applied, true);
+
+  // onServerGesture else 분기에서 unackedSamples=0이어도 active.mode가 armed -> drag로 동기화되어야 미소 이동·Alt 토글 시 로컬 예측이 동작한다
+  ctrl.onPointerDown({ x: 200, y: 200 }, 0, false, false); // downSeq = 2
+  ctrl.onServerGesture({
+    session: 41,
+    gestureId: 5,
+    baseSeq: 2,
+    mode: 'armed',
+    down: { x: 200, y: 200 },
+    anchor: { x: 200, y: 200 },
+    edges: { xs: [204], ys: [], rects: [] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+  });
+  // unackedSamples=0 상태에서 mode:'drag' 제스처 컨텍스트 수신
+  ctrl.onServerGesture({
+    session: 41,
+    gestureId: 5,
+    baseSeq: 2,
+    mode: 'drag',
+    down: { x: 200, y: 200 },
+    anchor: { x: 200, y: 200 },
+    edges: { xs: [204], ys: [], rects: [] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+  });
+  ctrl.onPointerMoveSamples([{ x: 201, y: 200 }], false, false); // DRAG_SLOP 이내 이동도 이미 drag 모드라 즉시 자석 흡착(204) 예측
+  assert.equal(ctrl.currentView.phase, 'drag');
+  const wSnapped = ctrl.currentView.rect.w;
+  ctrl.onAltChange(true);
+  assert.notEqual(ctrl.currentView.rect.w, wSnapped, 'mode가 drag로 동기화되어 Alt 자석 해제가 즉시 반영되어야 함');
+});

@@ -143,9 +143,16 @@ pub fn foreground_window(space: &Space) -> Option<u64> {
 
 /// [`foreground_window`]의 고르기(순수 함수). `list`는 앞 → 뒤 순서.
 pub(crate) fn pick_foreground(list: &[RawWindow], front_pid: Option<u32>, own_pid: u32) -> Option<u64> {
-    let normal = |w: &&RawWindow| !w.topmost && w.rect.w > 0 && w.rect.h > 0 && w.pid != own_pid;
+    let valid = |w: &&RawWindow| w.rect.w > 0 && w.rect.h > 0 && w.pid != own_pid;
+    let normal = |w: &&RawWindow| valid(w) && !w.topmost;
     match front_pid {
-        Some(pid) if pid != own_pid => list.iter().filter(normal).find(|w| w.pid == pid).map(|w| w.handle),
+        // 최전면 앱이 일반 창이 아닌 floating 창만 띠운 경우까지 포함하되 일반 창을 우선(CAP-21)
+        Some(pid) if pid != own_pid => list
+            .iter()
+            .filter(normal)
+            .find(|w| w.pid == pid)
+            .or_else(|| list.iter().filter(valid).find(|w| w.pid == pid))
+            .map(|w| w.handle),
         _ => list.iter().find(normal).map(|w| w.handle),
     }
 }

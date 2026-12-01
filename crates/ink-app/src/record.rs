@@ -468,9 +468,10 @@ impl InkService {
         };
         let (stats, temp) = stats;
         let app = self.rec.app.take();
+        let date_dir = self.current_date_dir();
         let stem = self.recording_stem(app);
         let folder = self.settings.str("output.folder").to_string();
-        match self.rec.recorder.keep_file(&temp, &folder, &stem) {
+        match self.rec.recorder.keep_file_in(&temp, &folder, date_dir.as_deref(), &stem) {
             Ok(f) => {
                 log::info!("recording saved: {} ms, {} bytes, {} frames", stats.elapsed_ms, stats.bytes, stats.frames);
                 self.track(
@@ -578,6 +579,7 @@ impl InkService {
         self.tick_topmost();
         self.expire_recent(now);
         self.expire_discarded_capture();
+        self.tick_annot_commit(now);
         self.tick_delay(now);
         if self.rec.leftovers_pending && self.rec.phase == RecPhase::Idle && self.mode == Mode::Idle {
             self.rec.leftovers_pending = false;
@@ -636,12 +638,13 @@ impl InkService {
             return;
         }
         let folder = self.settings.str("output.folder").to_string();
+        let date_dir = self.current_date_dir();
         let (mut done, mut failed) = (0usize, 0usize);
         for l in &list {
             let path = PathBuf::from(&l.path);
             let r = if keep {
                 let stem = self.recording_stem(None);
-                self.rec.recorder.keep_file(&path, &folder, &stem).map(|_| ())
+                self.rec.recorder.keep_file_in(&path, &folder, date_dir.as_deref(), &stem).map(|_| ())
             } else {
                 self.rec.recorder.delete_file(&path)
             };

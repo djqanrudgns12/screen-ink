@@ -76,7 +76,7 @@ const MOSAIC: MosaicRect = MosaicRect { x: 100, y: 0, w: 20, h: 20, block: 10 };
 
 fn answer(req: &CommitRequest) -> AnnotatedCommit {
     AnnotatedCommit {
-        meta: CommitMeta { session: req.session, seq: req.seq, action: req.action, monitor_id: None, w: RANGE.w as u32, h: RANGE.h as u32, mosaics: vec![MOSAIC] },
+        meta: CommitMeta { session: req.session, seq: req.seq, action: req.action, monitor_id: None, w: RANGE.w as u32, h: RANGE.h as u32, mosaics: vec![MOSAIC], failed: false },
         overlay: layer(),
     }
 }
@@ -415,6 +415,7 @@ fn 두_모니터_각각_그린_주석을_모두_합성한다() {
             w: 600,
             h: 400,
             mosaics: vec![MosaicRect { x: 400, y: 20, w: 20, h: 20, block: 10 }],
+            failed: false,
         },
         overlay: layer1.clone(),
     });
@@ -422,7 +423,7 @@ fn 두_모니터_각각_그린_주석을_모두_합성한다() {
 
     // 모니터 1 중복 답은 무시
     s.capture_commit_annotated(AnnotatedCommit {
-        meta: CommitMeta { session, seq: req.seq, action: CommitAction::Save, monitor_id: Some(1), w: 600, h: 400, mosaics: vec![] },
+        meta: CommitMeta { session, seq: req.seq, action: CommitAction::Save, monitor_id: Some(1), w: 600, h: 400, mosaics: vec![], failed: false },
         overlay: layer1,
     });
     assert!(matches!(s.mode(), Mode::Capture { .. }));
@@ -440,6 +441,7 @@ fn 두_모니터_각각_그린_주석을_모두_합성한다() {
             w: 600,
             h: 400,
             mosaics: vec![MosaicRect { x: 20, y: 20, w: 20, h: 20, block: 10 }],
+            failed: false,
         },
         overlay: layer0,
     });
@@ -532,4 +534,68 @@ fn f1_ctrl_v_고정은_확정_후에만_핀을_띄우고_중복_핀과_f2_f3은_
     s3.capture_input(cmd("pin"));
     assert!(matches!(s3.mode(), Mode::Capture { .. }), "F3는 Pin으로 녹화 시작하지 않음");
     assert_eq!(s3.pin_count(), 0);
+}
+
+#[test]
+fn hover_복귀_타임아웃_실패응답_및_clear_redo_동기화() {
+    // 1) Hover 복귀 시 이전 주석 카운트/스냅숏 초기화(CAP-02)
+    let w = world();
+    let mut s = service(&w);
+    let session = open(&mut s);
+    s.capture_input(CaptureInput::Down { x: 420, y: 320, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 420, y: 320, button: 0 });
+    s.capture_annotations(session, 0, 2);
+    assert!(s.capture_annotated());
+    // 우클릭으로 Hover 복귀 → 주석 상태 초기화
+    s.capture_input(CaptureInput::Down { x: 420, y: 320, button: 2 });
+    s.capture_input(CaptureInput::Up { x: 420, y: 320, button: 2 });
+    assert!(!s.capture_annotated());
+
+    // 2) failed: true 응답은 펜딩을 해제해 재시도를 허용하고 오류 섬을 띄운다(CAP-02)
+    s.capture_input(CaptureInput::Down { x: 420, y: 320, button: 0 });
+    s.capture_input(CaptureInput::Up { x: 420, y: 320, button: 0 });
+    s.capture_annotations(session, 0, 1);
+    s.capture_input(cmd("pin"));
+    let req0 = w.overlay.0.lock().unwrap().commit_requests[0];
+    s.capture_commit_annotated(AnnotatedCommit {
+        meta: CommitMeta { session: req0.session, seq: req0.seq, action: req0.action, monitor_id: Some(0), w: 0, h: 0, mosaics: vec![], failed: true },
+        overlay: Vec::new(),
+    });
+    assert!(matches!(s.mode(), Mode::Capture { .. }));
+    assert_eq!(w.last_island().unwrap().kind, ink_app::IslandKind::Problem);
+
+    // 3) PendingOp 5초 타임아웃 만료 시 펜딩 해제 후 재시도 가능(CAP-02/NEW-05)
+    s.capture_input(cmd("pin"));
+    let req1 = w.overlay.0.lock().unwrap().commit_requests[1];
+    assert_ne!(req1.seq, req0.seq);
+    s.tick_at(s.clock_ms() + 6_000);
+    assert_eq!(w.last_island().unwrap().kind, ink_app::IslandKind::Problem);
+    // 만료된 req1 늦은 응답 무시
+    s.capture_commit_annotated(answer(&req1));
+    assert_eq!(s.pin_count(), 0);
+    // 재시도 가능
+    s.capture_input(cmd("pin"));
+    let req2 = w.overlay.0.lock().unwrap().commit_requests[2];
+    s.capture_commit_annotated(answer(&req2));
+    assert_eq!(s.pin_count(), 1);
+
+    // 4) 멀티모니터 한쪽 새 획 시 다른 모니터 redo 스택 비우기 브로드캐스트(CAP-16)
+    let w2 = dual_monitor_world();
+    let mut s2 = service(&w2);
+    s2.on_hotkey("region");
+    let sess2 = match s2.mode() {
+        Mode::Capture { session, .. } => session,
+        _ => panic!("캡처가 열려야 함"),
+    };
+    s2.capture_input(CaptureInput::Down { x: 3500, y: 320, button: 0 });
+    s2.capture_input(CaptureInput::Move { x: 4099, y: 719 });
+    s2.capture_input(CaptureInput::Up { x: 4099, y: 719, button: 0 });
+    s2.capture_input(CaptureInput::AnnotHistorySync { monitor_id: 1, undo_depth: 1, redo_depth: 0 });
+    s2.capture_input(CaptureInput::AnnotHistorySync { monitor_id: 0, undo_depth: 1, redo_depth: 0 });
+    s2.capture_input(CaptureInput::AnnotHistory { dir: "undo".into() });
+    s2.capture_input(CaptureInput::AnnotHistorySync { monitor_id: 0, undo_depth: 0, redo_depth: 1 });
+    // 모니터 1에서 새 획 → 모니터 0에 clear-redo 전송
+    s2.capture_input(CaptureInput::AnnotHistorySync { monitor_id: 1, undo_depth: 2, redo_depth: 0 });
+    let cmds = w2.notifier.0.lock().unwrap().capture_commands.clone();
+    assert!(cmds.contains(&(sess2, 0, "clear-redo".to_string())), "commands={cmds:?}");
 }

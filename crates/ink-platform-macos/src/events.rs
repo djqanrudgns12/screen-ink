@@ -35,6 +35,7 @@ extern "C" fn on_display(_display: u32, flags: u32, _user: *mut c_void) {
         return;
     }
     crate::capture::invalidate();
+    let _ = crate::refresh_space();
     if let Some(cb) = CALLBACK.get() {
         cb(SystemEvent::DisplayChange);
     }

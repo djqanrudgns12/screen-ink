@@ -887,6 +887,17 @@ pub trait Recorder: Send {
     fn keep_file(&mut self, _temp: &std::path::Path, _folder: &str, _stem: &str) -> Result<SavedFile, String> {
         Err(REC_UNSUPPORTED.into())
     }
+    /// 날짜 하위 폴더(`output.dateSubfolder`)를 포함해 임시 파일을 저장 폴더(또는 기본 폴더 폴백)로 옮긴다(`CAP-10`).
+    fn keep_file_in(&mut self, temp: &std::path::Path, folder: &str, date_dir: Option<&str>, stem: &str) -> Result<SavedFile, String> {
+        if let Some(d) = date_dir.filter(|s| !s.is_empty()) {
+            let trimmed = folder.trim();
+            if !trimmed.is_empty() {
+                let sub = std::path::Path::new(trimmed).join(d);
+                return self.keep_file(temp, &sub.to_string_lossy(), stem);
+            }
+        }
+        self.keep_file(temp, folder, stem)
+    }
     /// 남은 녹화 지우기(복구 섬 [지우기]).
     fn delete_file(&mut self, _temp: &std::path::Path) -> Result<(), String> {
         Err(REC_UNSUPPORTED.into())

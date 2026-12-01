@@ -112,6 +112,7 @@ const EVT_ISLAND_GEN: &str = "screen-ink://island-gen";
 const EVT_CAPTURE_TOAST: &str = "screen-ink://capture-toast";
 const EVT_CAPTURE_TOAST_DIALOG: &str = "screen-ink://capture-toast-dialog";
 const EVT_CAPTURE: &str = "screen-ink://capture";
+const EVT_CAPTURE_GESTURE: &str = "screen-ink://capture-gesture";
 const EVT_CAPTURE_COMMAND: &str = "screen-ink://capture-command";
 const EVT_DRAW: &str = "screen-ink://draw";
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
@@ -589,12 +590,27 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 
     fn capture_gesture(&self, monitor_id: Option<u32>, gesture: &ink_app::state::CaptureGestureContext) {
-        let Some(ch) = self.app.try_state::<overlay::CaptureChannels>() else { return };
+        let ch = self.app.try_state::<overlay::CaptureChannels>();
+        let emit_fallback = |id: u32| {
+            let _ = self.app.emit_to(overlay::label(id), EVT_CAPTURE_GESTURE, gesture);
+        };
         if let Some(id) = monitor_id {
-            let _ = ch.send_gesture(id, gesture);
+            if !ch.as_ref().is_some_and(|c| c.send_gesture(id, gesture)) {
+                emit_fallback(id);
+            }
         } else {
-            for id in ch.monitor_ids() {
-                let _ = ch.send_gesture(id, gesture);
+            let mut ids: Vec<u32> = ch.as_ref().map(|c| c.monitor_ids()).unwrap_or_default();
+            for (l, _) in self.app.webview_windows() {
+                if let Some(id) = overlay::monitor_of(&l) {
+                    ids.push(id);
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            for id in ids {
+                if !ch.as_ref().is_some_and(|c| c.send_gesture(id, gesture)) {
+                    emit_fallback(id);
+                }
             }
         }
     }
@@ -2111,6 +2127,8 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
             if need_reconcile {
                 reconcile_settings_window_on_display_change(app_h);
             }
+            #[cfg(target_os = "macos")]
+            crate::surfaces::sync_macos_app_surfaces(app_h);
         };
         #[cfg(target_os = "macos")]
         {
@@ -2233,6 +2251,8 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         if clear_onboarding {
                             update::set_onboarding_open(&h, false);
                         }
+                        #[cfg(target_os = "macos")]
+                        crate::surfaces::sync_macos_app_surfaces(&h);
                     }
                     WindowEvent::Destroyed => {
                         let (reopen, clear_onboarding) = if let Some(tracker) = h.try_state::<SettingsTracker>() {
@@ -2255,6 +2275,8 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         if let Some(sls) = h.try_state::<surfaces::SelfLayoutStore>() {
                             sls.remove_label(SETTINGS);
                         }
+                        #[cfg(target_os = "macos")]
+                        crate::surfaces::sync_macos_app_surfaces(&h);
                         if let Some(fr) = reopen {
                             let h_reopen = h.clone();
                             let _ = h.run_on_main_thread(move || open_settings_with(&h_reopen, fr));
@@ -2269,6 +2291,7 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
             #[cfg(target_os = "macos")]
             {
                 let w2 = w.clone();
+                let app2 = app.clone();
                 let outer_rect = placement.outer_rect_phys;
                 let centered = placement.centered_fallback;
                 let maximized = placement.maximized;
@@ -2282,6 +2305,7 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                     if maximized {
                         let _ = w2.maximize();
                     }
+                    crate::surfaces::sync_macos_app_surfaces(&app2);
                 });
             }
             #[cfg(not(target_os = "macos"))]

@@ -23,6 +23,8 @@
    *   platform?: 'windows' | 'macos',
    *   mosaicBlock?: number,
    *   mosaicImage?: CanvasImageSource | null,
+   *   mosaicOriginX?: number,
+   *   mosaicOriginY?: number,
    *   fontFamily?: string,
    *   fontWeight?: number,
    *   liveClip?: boolean,
@@ -40,6 +42,8 @@
     platform = 'windows',
     mosaicBlock = 10,
     mosaicImage = null,
+    mosaicOriginX = 0,
+    mosaicOriginY = 0,
     fontFamily = '',
     fontWeight = DEFAULT_FONT_WEIGHT,
     liveClip = false,
@@ -93,6 +97,7 @@
 
   $effect.pre(() => {
     const f = frame;
+    if (rootEl) rootRect = rootEl.getBoundingClientRect();
     if (liveClip) {
       if (!wasLiveClip) {
         wasLiveClip = true;
@@ -113,7 +118,7 @@
 
   let view = $derived(layerView(anchorCss, frame));
   let bakeView = $derived(layerView(anchorCss, bakedRect));
-  let layoutKey = $derived(`${bakedRect.x}|${bakedRect.y}|${bakedRect.width}|${bakedRect.height}|${anchorCss.x}|${anchorCss.y}|${scale}`);
+  let layoutKey = $derived(`${bakedRect.x}|${bakedRect.y}|${bakedRect.width}|${bakedRect.height}|${anchorCss.x}|${anchorCss.y}|${scale}|${mosaicOriginX}|${mosaicOriginY}`);
   let liveClipInset = $derived(liveClip ? computeLiveClipInset(bakedRect, frame) : undefined);
   let stageTransform = $derived(
     liveClip || (bakedRect.x === frame.x && bakedRect.y === frame.y)
@@ -178,6 +183,8 @@
       background: /** @type {'frame'} */ ('frame'),
       image: mosaicImage,
       imageScale: scale,
+      imageOriginX: mosaicOriginX,
+      imageOriginY: mosaicOriginY,
       createCanvas: createMosaicScratch,
     };
     const layoutChanged = drawn.layout !== layoutKey;
@@ -500,7 +507,11 @@
   onpointerup={handlePointerUp}
   onpointercancel={handlePointerCancel}
   onpointerleave={handlePointerLeave}
-  onpointerenter={() => (ringVisible = true)}
+  onpointerenter={(ev) => {
+    if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    ringVisible = true;
+    moveRing(ev);
+  }}
   ondblclick={handleDblClick}
   oncontextmenu={handleContextMenu}
 >
@@ -535,7 +546,11 @@
         if (import.meta.env?.DEV) console.error(`[ime] keydown code=${ev.code} composing=${ev.isComposing}`);
         handleTextKey(ev);
       }}
-      onkeyup={(ev) => ev.stopPropagation()}
+      onkeyup={(ev) => {
+        if (ev.key !== 'Alt' && ev.key !== 'Shift' && ev.key !== 'Control' && ev.key !== 'Meta') {
+          ev.stopPropagation();
+        }
+      }}
       onpointerdown={(ev) => ev.stopPropagation()}
       oncompositionstart={() => {
         if (import.meta.env?.DEV) console.error('[ime] compositionstart');

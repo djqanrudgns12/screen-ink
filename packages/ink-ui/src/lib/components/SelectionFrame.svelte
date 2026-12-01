@@ -25,6 +25,8 @@
    *   globalHeight?: number,
    *   midX?: number | null,
    *   midY?: number | null,
+   *   viewportWidth?: number,
+   *   viewportHeight?: number,
    *   label?: string,
    *   class?: string,
    * }}
@@ -46,6 +48,8 @@
     globalHeight = undefined,
     midX = undefined,
     midY = undefined,
+    viewportWidth = undefined,
+    viewportHeight = undefined,
     label = undefined,
     class: className = '',
   } = $props();
@@ -74,16 +78,28 @@
 
   // 4-quad 비겹침 스크림 좌표(물리 픽셀 경계로 맞춰 분수 DPR 1px 이음새 방지)
   let dpr = $state(typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1);
+  let vpW = $state(typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0);
+  let vpH = $state(typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 0);
   $effect(() => {
     if (typeof window === 'undefined') return;
     const syncDpr = () => {
       const next = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
       if (next !== dpr) dpr = next;
+      const w = window.innerWidth > 0 ? window.innerWidth : 0;
+      const h = window.innerHeight > 0 ? window.innerHeight : 0;
+      if (w !== vpW) vpW = w;
+      if (h !== vpH) vpH = h;
     };
     syncDpr();
     window.addEventListener('resize', syncDpr);
     return () => window.removeEventListener('resize', syncDpr);
   });
+  let effVw = $derived(typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : vpW);
+  let effVh = $derived(typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : vpH);
+  let offL = $derived(aligned ? 0 : Math.min(offset, Math.max(0, x)));
+  let offT = $derived(aligned ? 0 : Math.min(offset, Math.max(0, y)));
+  let offR = $derived(aligned ? 0 : (effVw > 0 ? Math.min(offset, Math.max(0, effVw - (x + safeW))) : offset));
+  let offB = $derived(aligned ? 0 : (effVh > 0 ? Math.min(offset, Math.max(0, effVh - (y + safeH))) : offset));
   const snapPx = (/** @type {number} */ v) => Math.round(v * dpr) / dpr;
   let qL = $derived(snapPx(Math.max(0, x)));
   let qT = $derived(snapPx(Math.max(0, y)));
@@ -236,7 +252,7 @@
       width="20"
       height="20"
       viewBox="-2 -2 20 20"
-      style:transform={`translate3d(${-offset - 2}px, ${-offset - 2}px, 0)`}
+      style:transform={`translate3d(${-offL - 2}px, ${-offT - 2}px, 0)`}
       style:visibility={arm > 0 && corners.tl ? undefined : 'hidden'}
     >
       <path d={`M0 ${arm}V0H${arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -247,7 +263,7 @@
       width="20"
       height="20"
       viewBox="-16 -2 20 20"
-      style:transform={`translate3d(${safeW + offset - 16}px, ${-offset - 2}px, 0)`}
+      style:transform={`translate3d(${safeW + offR - 16}px, ${-offT - 2}px, 0)`}
       style:visibility={arm > 0 && corners.tr ? undefined : 'hidden'}
     >
       <path d={`M${-arm} 0H0V${arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -258,7 +274,7 @@
       width="20"
       height="20"
       viewBox="-16 -16 20 20"
-      style:transform={`translate3d(${safeW + offset - 16}px, ${safeH + offset - 16}px, 0)`}
+      style:transform={`translate3d(${safeW + offR - 16}px, ${safeH + offB - 16}px, 0)`}
       style:visibility={arm > 0 && corners.br ? undefined : 'hidden'}
     >
       <path d={`M0 ${-arm}V0H${-arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -269,7 +285,7 @@
       width="20"
       height="20"
       viewBox="-2 -16 20 20"
-      style:transform={`translate3d(${-offset - 2}px, ${safeH + offset - 16}px, 0)`}
+      style:transform={`translate3d(${-offL - 2}px, ${safeH + offB - 16}px, 0)`}
       style:visibility={arm > 0 && corners.bl ? undefined : 'hidden'}
     >
       <path d={`M${arm} 0H0V${-arm}`} fill="none" stroke={bracketStroke} stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />

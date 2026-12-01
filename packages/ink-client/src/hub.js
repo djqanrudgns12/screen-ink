@@ -16,6 +16,7 @@ export const EVENT_MAP = Object.freeze([
   ['screen-ink://capture-toast-dialog', (p) => ({ type: 'captureToastDialog', open: Boolean(p?.open) })],
   ['screen-ink://overlay', (p) => ({ type: 'overlay', overlay: p })],
   ['screen-ink://capture', (p) => ({ type: 'capture', view: p })],
+  ['screen-ink://capture-gesture', (p) => ({ type: 'captureGesture', gesture: p })],
   ['screen-ink://capture-command', (p) => ({ type: 'captureCommand', ...p })],
   ['screen-ink://draw', (p) => ({ type: 'draw', draw: p })],
   ['screen-ink://draw-command', (p) => ({ type: 'drawCommand', ...p })],

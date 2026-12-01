@@ -402,3 +402,41 @@ test('AnnotateLayer liveClip 백버퍼 고정 사각형과 clip-path inset 계�
   assert.equal(computeLiveClipInset(initial, { x: 600, y: 100, width: 100, height: 100 }), 'inset(100%)');
   assert.equal(computeLiveClipInset(initial, { x: 220, y: 120, width: 0, height: 100 }), 'inset(100%)');
 });
+
+test('clipRect가 주어지면 출력 크기는 유지하되 모니터 경계 밖 주석/모자이크는 잘라낸다', () => {
+  const mosaic = withBBox({ id: 'm', kind: 'mosaic', x: 10, y: 0, w: 20, h: 10, blockSize: 5 });
+  const text = withBBox({ id: 't', kind: 'text', color: 'B', fontFamily: 'IBM Plex Sans KR', fontSize: 16, x: 2, y: 2, w: 12, h: 16, text: 'A' });
+  const logs = [];
+  const createCanvas = (/** @type {number} */ w, /** @type {number} */ h) => {
+    const r = recorder();
+    logs.push(r);
+    return { width: w, height: h, getContext: () => r.ctx };
+  };
+
+  // 부분 교차: 전체 40x20 출력은 유지하면서 우측 [20..40]은 clearRect, 모자이크는 [10..20]으로 클립
+  const partial = exportAnnotation(/** @type {any} */ ([text, mosaic]), {
+    anchor: { x: 0, y: 0 },
+    rect: { x: 0, y: 0, w: 40, h: 20 },
+    scale: 1,
+    clipRect: { x: 0, y: 0, w: 20, h: 20 },
+    createCanvas,
+  });
+  assert.equal(partial.w, 40);
+  assert.equal(partial.h, 20);
+  assert.deepEqual(partial.mosaics, [{ x: 10, y: 0, w: 10, h: 10, block: 5 }]);
+  const clears = logs[0].log.filter((e) => e[0] === 'clearRect').map((e) => e.slice(1, 5));
+  assert.deepEqual(clears.at(-1), [20, 0, 20, 20]);
+
+  // 교차 없음: 캔버스 할당 없이 빈 결과 반환
+  const empty = exportAnnotation(/** @type {any} */ ([text, mosaic]), {
+    anchor: { x: 0, y: 0 },
+    rect: { x: 0, y: 0, w: 40, h: 20 },
+    scale: 1,
+    clipRect: { x: 100, y: 0, w: 20, h: 20 },
+    createCanvas,
+  });
+  assert.equal(empty.w, 0);
+  assert.equal(empty.rgba, null);
+  assert.deepEqual(empty.mosaics, []);
+  assert.equal(logs.length, 1);
+});

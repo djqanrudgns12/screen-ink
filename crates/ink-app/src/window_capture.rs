@@ -106,10 +106,12 @@ impl InkService {
             .unwrap_or_else(|| self.t("island.window.pathWindow"));
         self.ports.overlay.highlight(session, rect);
         let view = SelectionView { phase: Phase::Hover, rect, path: vec![name], level: 0, guides: Vec::new(), magnet: true, cursor_included: false, help: false, evidence: Vec::new() };
+        let view_seq = self.next_capture_view_seq();
         self.ports.notifier.capture(&CaptureView {
             island_monitor,
             target_monitors,
             session,
+            view_seq,
             selection: view,
             annot_tool: None,
             annot_can_undo: false,
@@ -146,6 +148,7 @@ impl InkService {
         self.end_zoom_settled();
         self.end_capture();
         self.end_draw_for_switch();
+        self.ports.overlay.cancel_afterimage();
         self.prepare_overlays();
         let layout = self.ports.monitors.layout();
         let raw = self.ports.windows.windows();

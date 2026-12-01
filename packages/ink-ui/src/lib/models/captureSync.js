@@ -493,6 +493,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   let gestureSeq = 0;
   let nextSeq = 0;
   let lastAckedSeq = 0;
+  let lastViewSeq = 0;
   let altDown = false;
   let shiftDown = false;
   let extrapolatingPaused = false;
@@ -690,6 +691,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       gestureSeq = 0;
       nextSeq = 0;
       lastAckedSeq = 0;
+      lastViewSeq = 0;
       altDown = false;
       shiftDown = false;
       extrapolatingPaused = false;
@@ -943,6 +945,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       } else {
         const promoted = ctx.gestureId > active.gestureId;
         active.gestureId = ctx.gestureId;
+        active.mode = ctx.mode === 'armed' ? 'armed' : ctx.mode;
         active.edges = ctx.edges ?? active.edges;
         if (ctx.grip !== undefined) active.grip = ctx.grip;
         if (ctx.anchor) active.anchor = ctx.anchor;
@@ -983,6 +986,14 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
 
       const prevSig = visualSignatureOf(currentActiveView());
       const vSeq = typeof view.seq === 'number' ? view.seq : null;
+      const viewSeq = typeof view.viewSeq === 'number' ? view.viewSeq : null;
+      if (viewSeq !== null && viewSeq > 0) {
+        if (viewSeq <= lastViewSeq) {
+          metrics.incStale();
+          return { applied: false, visualChanged: false };
+        }
+        lastViewSeq = viewSeq;
+      }
       const vGid = typeof view.gestureId === 'number' ? view.gestureId : null;
       if (typeof view.gestureSeq === 'number') {
         gestureSeq = Math.max(gestureSeq, view.gestureSeq);

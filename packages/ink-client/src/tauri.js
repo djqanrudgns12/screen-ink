@@ -34,6 +34,7 @@ const VIEW_EVENTS = Object.freeze({
     'screen-ink://state',
     'screen-ink://overlay',
     'screen-ink://capture',
+    'screen-ink://capture-gesture',
     'screen-ink://capture-command',
     'screen-ink://draw',
     'screen-ink://draw-command',

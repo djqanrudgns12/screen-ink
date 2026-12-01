@@ -3,6 +3,7 @@
 //! 근거는 정지 순간 스냅숏(W) + 자식 창(H, 창마다 한 번) + UIA 색인(A, 일꾼 스레드 — 기다리지 않음) +
 //! 이미지(V, 배경 전처리)에서 모아 `recog::build_chain`으로 합친다. 커서가 움직일 때 다른 앱에 묻지 않는다.
 
+use crate::pending::PendingOp;
 use crate::ports::{ClipboardPinRead, ElementSource, Frame, MonitorProbe, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, VisionSource, WindowCatalog};
 use crate::service::InkService;
 use crate::state::{
@@ -423,6 +424,7 @@ pub struct CaptureState {
     pub(crate) last_session: u64,
     pub(crate) gesture_seq: u64,
     pub(crate) last_input_seq: u64,
+    pub(crate) view_seq: u64,
     pub(crate) prev_broadcast_rect: Option<PhysRect>,
     pub(crate) prev_view_sig: Option<(Phase, Option<String>, bool, bool, bool, bool)>,
     pub(crate) pending_gesture_ctx: Option<CaptureGestureContext>,
@@ -811,11 +813,17 @@ impl InkService {
         self.ports.monitors.cursor()
     }
 
+    pub(crate) fn next_capture_view_seq(&mut self) -> u64 {
+        self.cap.view_seq = self.cap.view_seq.saturating_add(1);
+        self.cap.view_seq
+    }
+
     pub(crate) fn emit_capture(&mut self) {
         // F2 섬의 경로와 강조는 hover_window가 함께 보낸다.
         if self.window_picking() {
             return;
         }
+        let view_seq = self.next_capture_view_seq();
         let (Some(session), Some(sel)) = (self.session(), self.cap.selector.as_ref()) else { return };
         let selection = sel.view();
         let snap_state = sel.snap_state();
@@ -849,6 +857,7 @@ impl InkService {
             island_monitor,
             target_monitors,
             session,
+            view_seq,
             selection,
             annot_tool,
             annot_can_undo,
@@ -954,6 +963,14 @@ impl InkService {
                 self.on_annot_history_sync(monitor_id, undo_depth, redo_depth);
                 return;
             }
+            CaptureInput::Command { name } if name == "eyedropper-on" || name == "eyedropper-off" => {
+                if let (Some(session), Some(snap)) = (self.session(), &self.snapshot) {
+                    for mon in &snap.layout.monitors {
+                        self.ports.notifier.capture_command(session, mon.id, &name);
+                    }
+                }
+                return;
+            }
             _ => {}
         }
         if self.active_annot_tool().is_some() {
@@ -1034,13 +1051,8 @@ impl InkService {
                     self.cap.probe.first_move = Some((t, Instant::now()));
                 }
                 let after_phase = sel.view().phase;
-                if after_phase != Phase::Confirmed {
-                    self.cap.annot.tool = None;
-                    if after_phase == Phase::Hover {
-                        self.cap.annot.depths.clear();
-                        self.cap.annot.undo_stack.clear();
-                        self.cap.annot.redo_stack.clear();
-                    }
+                if !matches!(effect, Effect::Cancel) {
+                    self.clear_annot_on_non_confirmed(&before_phase, &after_phase);
                 }
                 if before_phase != Phase::Drag && after_phase == Phase::Drag {
                     if let Some(gs) = sel.gesture_snapshot(snap.layout.virtual_bounds()) {
@@ -1065,6 +1077,7 @@ impl InkService {
                 }
                 let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
                 let before = (sel.mode_name(), sel.rect());
+                let before_phase = sel.view().phase;
                 let window = sel.highlighted_window();
                 let btn = if button == 2 { Button::Right } else { Button::Left };
                 let effect = {
@@ -1078,13 +1091,8 @@ impl InkService {
                     sel.handle(Input::UpWithMods { point: PhysPoint { x, y }, button: btn, alt, shift }, &mut ctx)
                 };
                 let phase = sel.view().phase;
-                if phase != Phase::Confirmed {
-                    self.cap.annot.tool = None;
-                    if phase == Phase::Hover {
-                        self.cap.annot.depths.clear();
-                        self.cap.annot.undo_stack.clear();
-                        self.cap.annot.redo_stack.clear();
-                    }
+                if !matches!(effect, Effect::Cancel) {
+                    self.clear_annot_on_non_confirmed(&before_phase, &phase);
                 }
                 self.cap.pending_gesture_ctx = None;
                 self.cap.selector = Some(sel);
@@ -1156,6 +1164,7 @@ impl InkService {
         let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
         // F3: 확정 직전 고르기 방식(창 단계였는지)으로 녹화 대상을 정한다
         let before = (sel.mode_name(), sel.rect());
+        let before_phase = sel.view().phase;
         let window = sel.highlighted_window();
         let t = Instant::now();
         let (effect, armed_ctx) = {
@@ -1185,13 +1194,8 @@ impl InkService {
             self.cap.probe.first_move = Some((t, Instant::now()));
         }
         let phase = sel.view().phase;
-        if phase != Phase::Confirmed {
-            self.cap.annot.tool = None;
-            if phase == Phase::Hover {
-                self.cap.annot.depths.clear();
-                self.cap.annot.undo_stack.clear();
-                self.cap.annot.redo_stack.clear();
-            }
+        if !matches!(effect, Effect::Cancel) {
+            self.clear_annot_on_non_confirmed(&before_phase, &phase);
         }
         self.cap.selector = Some(sel);
         self.snapshot = Some(snap);
@@ -3274,6 +3278,9 @@ pub struct CommitMeta {
     /// 결과 그림 기준 물리 px(왼쪽 위 = 범위 왼쪽 위)
     #[serde(default)]
     pub mosaics: Vec<image::MosaicRect>,
+    /// 프런트엔드 커밋 준비 실패/무효 응답 표시(`CAP-02`/`NEW-05` — 즉시 pending 해제용).
+    #[serde(default)]
+    pub failed: bool,
 }
 
 /// 원본 바이트 IPC 본문을 푼 것.
@@ -3348,6 +3355,7 @@ fn parent_folder_of(path: &str) -> Option<String> {
 
 #[derive(Debug)]
 struct PendingCommit {
+    op: crate::pending::PendingOp<()>,
     request: CommitRequest,
     save_opts: Option<SaveImageOverride>,
     expected: BTreeSet<u32>,
@@ -3385,6 +3393,22 @@ impl InkService {
         a
     }
 
+    fn clear_annot_on_non_confirmed(&mut self, before_phase: &Phase, after_phase: &Phase) {
+        if *after_phase != Phase::Confirmed {
+            self.cap.annot.tool = None;
+            if *before_phase != Phase::Hover && *after_phase == Phase::Hover {
+                self.cap.annot.items.clear();
+                self.cap.annot.snapshots.clear();
+                self.cap.annot.order.clear();
+                self.cap.annot.order_seq = 0;
+                self.cap.annot.pending = None;
+                self.cap.annot.depths.clear();
+                self.cap.annot.undo_stack.clear();
+                self.cap.annot.redo_stack.clear();
+            }
+        }
+    }
+
     fn active_annot_tool(&self) -> Option<String> {
         let session = self.session()?;
         if self.cap.annot.session != session {
@@ -3417,10 +3441,12 @@ impl InkService {
         let Some(session) = self.session() else { return };
         let a = self.ensure_annot_session(session);
         let prev = a.depths.get(&monitor_id).copied().unwrap_or((0, 0));
-        if prev == (undo_depth, redo_depth) {
+        let at_undo_cap = undo_depth >= MAX_ANNOT_UNDO as u32 && redo_depth == 0;
+        if prev == (undo_depth, redo_depth) && !at_undo_cap {
             return;
         }
         a.depths.insert(monitor_id, (undo_depth, redo_depth));
+        let mut pushed_new_stroke = false;
         if undo_depth > prev.0 {
             for _ in 0..(undo_depth - prev.0).min(MAX_ANNOT_UNDO as u32) {
                 if a.undo_stack.len() >= MAX_ANNOT_UNDO {
@@ -3428,14 +3454,31 @@ impl InkService {
                 }
                 a.undo_stack.push(monitor_id);
             }
-            if redo_depth == 0 {
-                a.redo_stack.clear();
+            pushed_new_stroke = redo_depth == 0;
+        } else if at_undo_cap && a.undo_stack.last().copied() != Some(monitor_id) {
+            if a.undo_stack.len() >= MAX_ANNOT_UNDO {
+                a.undo_stack.remove(0);
             }
+            a.undo_stack.push(monitor_id);
+            pushed_new_stroke = true;
         } else if undo_depth == 0 && prev.0 > 0 {
             a.undo_stack.retain(|&m| m != monitor_id);
             if redo_depth == 0 {
                 a.redo_stack.retain(|&m| m != monitor_id);
             }
+        }
+        let mut cleared_monitors = Vec::new();
+        if pushed_new_stroke {
+            a.redo_stack.clear();
+            for (&other_mid, entry) in a.depths.iter_mut() {
+                if other_mid != monitor_id && entry.1 > 0 {
+                    entry.1 = 0;
+                    cleared_monitors.push(other_mid);
+                }
+            }
+        }
+        for other_mid in cleared_monitors {
+            self.ports.notifier.capture_command(session, other_mid, "clear-redo");
         }
         self.emit_capture();
     }
@@ -3709,6 +3752,8 @@ impl InkService {
             self.commit_plain_with_opts(action, rect, save_opts);
             return;
         }
+        let now = self.clock_ms();
+        self.tick_annot_commit(now);
         // 주석 있는 핀 커밋이 이미 진행 중이면 중복 핀 생성 방지
         if action == CommitAction::Pin && self.cap.annot.pending.as_ref().is_some_and(|p| p.request.session == session && p.request.action == CommitAction::Pin) {
             return;
@@ -3717,7 +3762,14 @@ impl InkService {
         self.cap.annot.seq += 1;
         let req = CommitRequest { session, seq: self.cap.annot.seq, action, rect };
         if self.ports.overlay.request_commit(&req) {
-            self.cap.annot.pending = Some(PendingCommit { request: req, save_opts, expected, received: BTreeSet::new(), parts: Vec::new() });
+            self.cap.annot.pending = Some(PendingCommit {
+                op: PendingOp::new(session, req.seq, now.saturating_add(5_000), ()),
+                request: req,
+                save_opts,
+                expected,
+                received: BTreeSet::new(),
+                parts: Vec::new(),
+            });
         } else {
             // 실패 안전: 주석/모자이크가 빠진 원본 이미지를 내보내지 않고 오류를 알린 뒤 캡처를 유지한다.
             self.cap.annot.pending = None;
@@ -3756,11 +3808,32 @@ impl InkService {
     /// 층 크기가 범위와 다르면 해당 층은 건너뛴다(잘못 겹치지 않게).
     pub fn capture_commit_annotated(&mut self, commit: AnnotatedCommit) {
         let Some(session) = self.session() else { return };
+        let now = self.clock_ms();
         let AnnotatedCommit { meta, overlay } = commit;
-        let Some(pending) = self.cap.annot.pending.as_mut().filter(|p| p.request.session == session && meta.session == session && p.request.seq == meta.seq) else {
+        let Some(pending_expired) = self
+            .cap
+            .annot
+            .pending
+            .as_ref()
+            .filter(|p| p.op.matches_response(meta.session, meta.seq) && p.request.session == session)
+            .map(|p| p.op.is_expired(now))
+        else {
             log::debug!("annotation answer ignored (session {} seq {})", meta.session, meta.seq);
             return;
         };
+        if pending_expired {
+            self.cap.annot.pending = None;
+            log::warn!("annotation answer arrived after expiration (session {} seq {})", meta.session, meta.seq);
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.annotCommitError")));
+            return;
+        }
+        if meta.failed {
+            self.cap.annot.pending = None;
+            log::warn!("annotation commit failed on overlay (session {} seq {})", meta.session, meta.seq);
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.annotCommitError")));
+            return;
+        }
+        let Some(pending) = self.cap.annot.pending.as_mut() else { return };
         let mid = match meta.monitor_id {
             Some(id) => {
                 if !pending.expected.contains(&id) || !pending.received.insert(id) {
@@ -3792,6 +3865,14 @@ impl InkService {
         pending.parts.push(CommitPart { order: order_key, monitor_id: Some(mid), mosaics: meta.mosaics, overlay });
         if pending.expected.is_subset(&pending.received) {
             self.finish_pending_commit();
+        }
+    }
+
+    pub(crate) fn tick_annot_commit(&mut self, now: u64) {
+        if self.cap.annot.pending.as_ref().is_some_and(|p| p.op.is_expired(now)) {
+            self.cap.annot.pending = None;
+            log::warn!("annotation commit timed out waiting for overlay layers; aborting commit");
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.annotCommitError")));
         }
     }
 }

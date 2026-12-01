@@ -258,6 +258,9 @@ pub struct CaptureView {
     #[serde(skip)]
     pub target_monitors: Option<Vec<u32>>,
     pub session: u64,
+    /// `Channel`과 `EVT_CAPTURE` 혼용 시 동일 `seq` 뷰 역전 방지용 단조 증가 순번(`CAP-18`).
+    #[serde(default)]
+    pub view_seq: u64,
     #[serde(flatten)]
     pub selection: ink_domain::selection::SelectionView,
     /// 지금 고른 주석 도구(세션 단위 — 모든 오버레이 창이 같은 도구를 쓴다).

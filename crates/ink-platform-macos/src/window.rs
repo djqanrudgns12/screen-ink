@@ -49,7 +49,6 @@ impl SpacePolicy {
     }
 }
 
-pub(crate) const ALL_SPACES: usize = SpacePolicy::AllSpaces.behavior_bits();
 extern "C" {
     fn CGShieldingWindowLevel() -> i32;
 }

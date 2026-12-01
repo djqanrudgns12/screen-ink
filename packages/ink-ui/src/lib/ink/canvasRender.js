@@ -60,6 +60,8 @@ import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
  * @property {number} [imageScale]   배경 이미지 px / 문서 px
  * @property {number} [imageScaleX]  배경 이미지 X px / 문서 px
  * @property {number} [imageScaleY]  배경 이미지 Y px / 문서 px
+ * @property {number} [imageOriginX] 배경 이미지 왼쪽 위의 문서 X 좌표(px, 기본 0)
+ * @property {number} [imageOriginY] 배경 이미지 왼쪽 위의 문서 Y 좌표(px, 기본 0)
  * @property {(w: number, h: number) => any} [createCanvas]  모자이크/RawBgra 지연 변환 버퍼
  * @property {boolean} [minimalSafeOnly]  자동 고대비 보정 끔(흑/백 최소 안전 치환만)
  * @property {boolean} [cachePath]  확정 획 Path2D 캐시 사용 여부
@@ -421,14 +423,41 @@ export function drawMosaic(ctx, item, o) {
   if (drawable && o.createCanvas) {
     const kx = o.imageScaleX ?? o.imageScale ?? 1;
     const ky = o.imageScaleY ?? o.imageScale ?? kx;
-    const cw = Math.max(1, Math.ceil(item.w / block));
-    const ch = Math.max(1, Math.ceil(item.h / block));
+    const ox = o.imageOriginX ?? 0;
+    const oy = o.imageOriginY ?? 0;
+    const dw = Number(drawable.width ?? drawable.naturalWidth ?? 0);
+    const dh = Number(drawable.height ?? drawable.naturalHeight ?? 0);
+    let sx = (item.x - ox) * kx;
+    let sy = (item.y - oy) * ky;
+    let sw = item.w * kx;
+    let sh = item.h * ky;
+    let dx = item.x;
+    let dy = item.y;
+    let dW = item.w;
+    let dH = item.h;
+    if (dw > 0 && dh > 0) {
+      const cx0 = Math.max(0, sx);
+      const cy0 = Math.max(0, sy);
+      const cx1 = Math.min(dw, sx + sw);
+      const cy1 = Math.min(dh, sy + sh);
+      if (cx1 <= cx0 || cy1 <= cy0) return;
+      sx = cx0;
+      sy = cy0;
+      sw = cx1 - cx0;
+      sh = cy1 - cy0;
+      dx = ox + sx / kx;
+      dy = oy + sy / ky;
+      dW = sw / kx;
+      dH = sh / ky;
+    }
+    const cw = Math.max(1, Math.ceil(dW / block));
+    const ch = Math.max(1, Math.ceil(dH / block));
     const small = o.createCanvas(cw, ch);
     const sctx = small.getContext('2d');
     sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(drawable, item.x * kx, item.y * ky, item.w * kx, item.h * ky, 0, 0, cw, ch);
+    sctx.drawImage(drawable, sx, sy, sw, sh, 0, 0, cw, ch);
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(small, 0, 0, cw, ch, item.x, item.y, item.w, item.h);
+    ctx.drawImage(small, 0, 0, cw, ch, dx, dy, dW, dH);
     ctx.imageSmoothingEnabled = true;
     return;
   }

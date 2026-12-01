@@ -146,6 +146,40 @@ impl SyncTimeline {
             self.paused_offset_ns = self.paused_offset_ns.saturating_add(at_ns.saturating_sub(p0));
         }
     }
+
+    pub fn paused_offset_at(&self, at_ns: i64) -> i64 {
+        let open = self.pause_started_ns.map_or(0, |p0| at_ns.saturating_sub(p0));
+        self.paused_offset_ns.saturating_add(open)
+    }
+
+    pub fn adjusted_at(&self, at_ns: i64) -> Option<i64> {
+        at_ns.checked_sub(self.paused_offset_at(at_ns))
+    }
+
+    pub fn active_elapsed_ms(&self, at_ns: i64) -> Option<u64> {
+        let start = self.start_ns?;
+        let end = self.adjusted_at(at_ns)?;
+        Some((end.saturating_sub(start).max(0) / 1_000_000) as u64)
+    }
+}
+
+/// 일시정지 오프셋만큼 표본 `presentationTimeStamp`를 뒤로 미뤄 영상/오디오의 빈 갭을 없앤다(`CAP-11`).
+unsafe fn retime_sample(buf: &CMSampleBuffer, pts_ns: i64) -> Option<CFRetained<CMSampleBuffer>> {
+    const NS: i32 = 1_000_000_000;
+    // SAFETY: 살아 있는 표본의 길이 읽기.
+    let duration = unsafe { buf.duration() };
+    let timing = CMSampleTimingInfo {
+        duration,
+        presentationTimeStamp: CMTime::new(pts_ns, NS),
+        decodeTimeStamp: kCMTimeInvalid,
+    };
+    let mut out: *mut CMSampleBuffer = std::ptr::null_mut();
+    // SAFETY: 유효한 입력 표본으로 새 타이밍 사본 생성.
+    let status = unsafe { CMSampleBuffer::create_copy_with_new_timing(None, buf, 1, &timing, NonNull::from(&mut out)) };
+    match (status, NonNull::new(out)) {
+        (0, Some(ptr)) => Some(unsafe { CFRetained::from_raw(ptr) }),
+        _ => None,
+    }
 }
 
 /// SCK·AV 객체를 스레드 사이로 넘기는 껍데기. 작성기는 SCK 표본 큐(직렬) 하나와, 스트림을 멈춘 뒤 마무리하는 스레드만 쓴다.
@@ -241,20 +275,23 @@ impl Sink {
             let Some(raw_ns) = pts_to_ns(pts.value, pts.timescale, (pts.flags.0 & 1) != 0) else {
                 return;
             };
-            let start_session = {
+            let (adj_ns, start_session) = {
                 let mut tl = self.sync.lock().unwrap_or_else(|e| e.into_inner());
-                let Some((_, start_session)) = tl.accept_video(raw_ns) else {
+                let Some(pair) = tl.accept_video(raw_ns) else {
                     return;
                 };
-                start_session
+                pair
             };
+            let retimed = if adj_ns != raw_ns { retime_sample(buf, adj_ns) } else { None };
+            let sample: &CMSampleBuffer = retimed.as_deref().unwrap_or(buf);
             let writer = &self.writer.0;
             if start_session {
                 if !writer.startWriting() {
                     self.fail(format!("writer start failed: {}", writer.error().map(|e| e.code()).unwrap_or(0)));
                     return;
                 }
-                writer.startSessionAtSourceTime(pts);
+                let start_pt = if adj_ns != raw_ns { CMTime::new(adj_ns, 1_000_000_000) } else { pts };
+                writer.startSessionAtSourceTime(start_pt);
                 self.started.store(true, Ordering::SeqCst);
                 *self.t0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             }
@@ -262,10 +299,10 @@ impl Sink {
                 return;
             }
             let input = &self.input.0;
-            if input.isReadyForMoreMediaData() && input.appendSampleBuffer(buf) {
+            if input.isReadyForMoreMediaData() && input.appendSampleBuffer(sample) {
                 self.frames.fetch_add(1, Ordering::Relaxed);
                 // 화면 하나(IOSurface)만 붙잡는다 — 큐 깊이 6이라 SCK가 모자라지 않는다
-                *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hold(CFRetained::retain(NonNull::from(buf))));
+                *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hold(CFRetained::retain(NonNull::from(sample))));
             }
         }
     }
@@ -291,19 +328,21 @@ impl Sink {
             let Some(raw_ns) = pts_to_ns(pts.value, pts.timescale, (pts.flags.0 & 1) != 0) else {
                 return;
             };
-            {
+            let Some(adj_ns) = ({
                 let mut tl = self.sync.lock().unwrap_or_else(|e| e.into_inner());
-                if tl.accept_audio(raw_ns).is_none() {
-                    return;
-                }
-            }
+                tl.accept_audio(raw_ns)
+            }) else {
+                return;
+            };
+            let retimed = if adj_ns != raw_ns { retime_sample(buf, adj_ns) } else { None };
+            let sample: &CMSampleBuffer = retimed.as_deref().unwrap_or(buf);
             let writer = &self.writer.0;
             if writer.status() != AVAssetWriterStatus::Writing {
                 return;
             }
             let input = &audio_input.0;
             if input.isReadyForMoreMediaData() {
-                let _ = input.appendSampleBuffer(buf);
+                let _ = input.appendSampleBuffer(sample);
             }
         }
     }
@@ -333,10 +372,12 @@ unsafe fn hold_last_frame_to_end(sink: &Sink) {
         if writer.status() != AVAssetWriterStatus::Writing {
             return;
         }
-        let end = CMClock::host_time_clock().time();
-        let Some(end_ns) = pts_to_ns(end.value, end.timescale, (end.flags.0 & 1) != 0) else {
+        let raw_end = CMClock::host_time_clock().time();
+        let Some(raw_end_ns) = pts_to_ns(raw_end.value, raw_end.timescale, (raw_end.flags.0 & 1) != 0) else {
             return;
         };
+        let end_ns = sink.sync.lock().unwrap_or_else(|e| e.into_inner()).adjusted_at(raw_end_ns).unwrap_or(raw_end_ns);
+        let end = CMTime::new(end_ns, NS);
         if let Some(Hold(last)) = last {
             let lp = last.presentation_time_stamp();
             let dup_ns = end_ns - sink.frame_ns;
@@ -544,9 +585,17 @@ fn filter_for(target: &RecTarget, space: &Space) -> Result<(Retained<SCContentFi
         }
         RecTarget::Window { handle, rect } => {
             let w = crate::window_shot::find(handle as u32)?;
-            // SAFETY: 위와 같음.
+            // SAFETY: 위와 같음 + SCWindow 실제 비클립 크기 읽기(CAP-13).
+            let raw_f = unsafe { w.frame() };
+            let rf = crate::coords::RectF::new(raw_f.origin.x, raw_f.origin.y, raw_f.size.width, raw_f.size.height);
+            let (fw, fh) = if rf.w > 0.0 && rf.h > 0.0 {
+                let scale = space.scale_for_rect(rf);
+                (even((rf.w * scale).round() as i32), even((rf.h * scale).round() as i32))
+            } else {
+                (even(rect.w), even(rect.h))
+            };
             let filter = unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &w) };
-            Ok((filter, None, even(rect.w), even(rect.h)))
+            Ok((filter, None, fw, fh))
         }
     }
 }
@@ -658,7 +707,11 @@ fn open_stream(spec: &StreamSpec<'_>, output: &RecOutput) -> Result<Retained<SCS
         stream
     };
     // SAFETY: 살아 있는 스트림.
-    wait_done(|b| unsafe { stream.startCaptureWithCompletionHandler(Some(b)) }, START_WAIT).map_err(|e| format!("capture did not start: {e}"))?;
+    if let Err(e) = wait_done(|b| unsafe { stream.startCaptureWithCompletionHandler(Some(b)) }, START_WAIT) {
+        // 시작 타임아웃/오류 시 생성된 스트림 중지 요청 후 반환(CAP-19)
+        unsafe { stream.stopCaptureWithCompletionHandler(None) };
+        return Err(format!("capture did not start: {e}"));
+    }
     Ok(stream)
 }
 
@@ -680,7 +733,10 @@ impl MacRecorder {
         sink.stopped.store(true, Ordering::Release);
         let wl = sink.writer_lock.lock().unwrap_or_else(|e| e.into_inner());
         let frames = sink.frames.load(Ordering::SeqCst);
-        let elapsed_ms = sink.t0.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
+        let host_now = unsafe { CMClock::host_time_clock().time() };
+        let synced_ms = pts_to_ns(host_now.value, host_now.timescale, (host_now.flags.0 & 1) != 0)
+            .and_then(|ns| sink.sync.lock().unwrap_or_else(|e| e.into_inner()).active_elapsed_ms(ns));
+        let elapsed_ms = synced_ms.unwrap_or_else(|| sink.t0.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed().as_millis() as u64).unwrap_or(0));
         let writer = &sink.writer.0;
         if !finish {
             if unsafe { writer.status() } == AVAssetWriterStatus::Writing {
@@ -702,8 +758,10 @@ impl MacRecorder {
         let done = RcBlock::new(move || {
             let _ = tx.send(());
         });
-        // SAFETY: stopped=true 및 writer_lock 보유 중이므로 이 스레드만 작성기를 만진다.
-        unsafe { hold_last_frame_to_end(sink) };
+        if stopped.is_ok() {
+            // SAFETY: stopCapture 완료 및 writer_lock 보유 중이므로 이 스레드만 작성기를 만진다(CAP-03).
+            unsafe { hold_last_frame_to_end(sink) };
+        }
         // SAFETY: 입력을 닫고 마무리(moov) — 완료 처리기는 AV 큐에서 돈다.
         unsafe {
             sink.input.0.markAsFinished();
@@ -815,8 +873,17 @@ impl Recorder for MacRecorder {
         let stream = match open_stream(&spec, &output) {
             Ok(s) => s,
             Err(e) if mic_active => {
-                // 마이크 장치 시작 실패 시(권한·장치 분리 등) 임시 파일을 비우고 영상 전용으로 계속한다.
+                // 마이크 장치 시작 실패 시(권한·장치 분리 등) 기존 작성기 취소·드롭 후 임시 파일을 비우고 영상 전용으로 계속한다(CAP-19).
                 log::warn!("recorder mic failed ({e}), continuing video only");
+                sink.stopped.store(true, Ordering::Release);
+                {
+                    let _wl = sink.writer_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let writer = &sink.writer.0;
+                    if unsafe { writer.status() } == AVAssetWriterStatus::Writing {
+                        unsafe { writer.cancelWriting() };
+                    }
+                }
+                drop((sink, output));
                 let _ = std::fs::remove_file(&opts.temp_path);
                 mic_active = false;
                 let pair = make_sink(false)?;
@@ -925,6 +992,10 @@ impl Recorder for MacRecorder {
         keep_file(temp, folder, stem, &self.default_folder)
     }
 
+    fn keep_file_in(&mut self, temp: &Path, folder: &str, date_dir: Option<&str>, stem: &str) -> Result<SavedFile, String> {
+        keep_file_with_date(temp, folder, date_dir, stem, &self.default_folder)
+    }
+
     fn delete_file(&mut self, temp: &Path) -> Result<(), String> {
         std::fs::remove_file(temp).map_err(|e| e.to_string())
     }
@@ -1002,14 +1073,23 @@ fn move_into(temp: &Path, dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
 
 /// 저장 폴더로(빈 값·쓸 수 없는 폴더면 기본 폴더 + `fell_back`). 오류 문구에 경로를 넣지 않는다.
 pub fn keep_file(temp: &Path, folder: &str, stem: &str, default_folder: &Path) -> Result<SavedFile, String> {
-    let wanted = (!folder.trim().is_empty()).then(|| PathBuf::from(folder.trim()));
+    keep_file_with_date(temp, folder, None, stem, default_folder)
+}
+
+pub fn keep_file_with_date(temp: &Path, folder: &str, date_dir: Option<&str>, stem: &str, default_folder: &Path) -> Result<SavedFile, String> {
+    let sub = |base: PathBuf| match date_dir.filter(|s| !s.is_empty()) {
+        Some(d) => base.join(d),
+        None => base,
+    };
+    let wanted = (!folder.trim().is_empty()).then(|| sub(PathBuf::from(folder.trim())));
+    let fallback_dir = sub(default_folder.to_path_buf());
     let (path, fell_back) = match wanted.map(|d| move_into(temp, &d, stem)) {
         Some(Ok(p)) => (p, false),
         Some(Err(e)) => {
             log::warn!("record folder unusable ({e}), using the default folder");
-            (move_into(temp, default_folder, stem).map_err(|e| e.to_string())?, true)
+            (move_into(temp, &fallback_dir, stem).map_err(|e| e.to_string())?, true)
         }
-        None => (move_into(temp, default_folder, stem).map_err(|e| e.to_string())?, true),
+        None => (move_into(temp, &fallback_dir, stem).map_err(|e| e.to_string())?, true),
     };
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1081,6 +1161,15 @@ mod tests {
         // paused_offset_ns = 1_000 → 2_133 - 1_000 = 1_133 (> 1_033)
         assert_eq!(tl.accept_video(2_133), Some((1_133, false)));
         assert_eq!(tl.accept_audio(2_135), Some(1_135));
+
+        // 나노초 단위 active_elapsed_ms / paused_offset_at / adjusted_at 검증(CAP-11)
+        let mut ns_tl = SyncTimeline::default();
+        assert_eq!(ns_tl.accept_video(1_000_000_000), Some((1_000_000_000, true)));
+        ns_tl.pause(2_500_000_000);
+        assert_eq!(ns_tl.paused_offset_at(5_500_000_000), 3_000_000_000);
+        ns_tl.resume(5_500_000_000);
+        assert_eq!(ns_tl.adjusted_at(6_500_000_000), Some(3_500_000_000));
+        assert_eq!(ns_tl.active_elapsed_ms(6_500_000_000), Some(2_500));
     }
 
     /// mp4 첫 트랙(영상 — 작성기에 영상 입력을 먼저 붙인다)의 `mdhd` 길이(초).
