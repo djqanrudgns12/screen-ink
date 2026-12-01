@@ -3,6 +3,115 @@ import { hasGlobalFKeys } from './fkeyVerify.js';
 
 export const ONBOARDING_STEP_COUNT = 5;
 
+export const WIZARD_STEP_COUNT = 6;
+
+/** @type {readonly string[]} */
+export const WIZARD_STEPS = Object.freeze(['welcome', 'capture', 'teach', 'tools', 'shortcuts', 'ready']);
+
+/** @type {readonly string[]} */
+export const WIZARD_KEY_SLOTS = Object.freeze(['region', 'window', 'record', 'draw', 'zoom', 'board', 'pin', 'timer']);
+
+/** @type {readonly string[]} */
+export const WIZARD_BOARD_IDS = Object.freeze(['white-dot', 'green-chalk', 'black-slate', 'paper-grid', 'blue-dot']);
+
+/** @type {readonly string[]} */
+export const WIZARD_PIN_THEMES = Object.freeze([
+  'frosted-tahoe',
+  'obsidian-glass',
+  'butter-note',
+  'studio-window',
+  'sage-botanical',
+  'lavender-mist',
+]);
+
+/** @type {readonly string[]} */
+export const WIZARD_TIMER_FACES = Object.freeze(['aperture', 'flip', 'vernier', 'swiss']);
+
+/**
+ * 시작 마법사(6장)를 열 때 처음 보여 줄 카드 번호(0~5)를 정한다.
+ * - `initialStep` 인자(URL `?step=`)가 0~5면 우선 사용
+ * - 다시 열기(`replay`) 모드면 0부터 시작
+ * - 그 외(예: macOS 권한 재시작 1회 복귀)는 저장된 `onboarding.step`을 0~5로 안전하게 잘라 쓴다.
+ * @param {any} state
+ * @param {{ initialStep?: number | null, replay?: boolean }} [opts]
+ * @returns {number}
+ */
+export function resolveWizardInitialStep(state, opts = {}) {
+  const explicit = Number(opts?.initialStep);
+  if (opts?.initialStep != null && Number.isFinite(explicit)) {
+    return Math.max(0, Math.min(WIZARD_STEP_COUNT - 1, Math.trunc(explicit)));
+  }
+  if (opts?.replay) return 0;
+  const raw = Number(state?.settings?.['onboarding.step'] ?? 0);
+  if (!Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.min(WIZARD_STEP_COUNT - 1, Math.trunc(raw)));
+}
+
+/**
+ * 카드 6("준비 완료") 오른쪽에 띄울 내 설정 요약 목록(클릭 시 해당 카드로 점프).
+ * @param {any} state
+ * @returns {Array<{ id: string, stepIndex: number, ok: boolean, valueType: string, meta?: any }>}
+ */
+export function buildWizardRecap(state) {
+  const s = state?.settings ?? {};
+  const platform = state?.platform ?? 'windows';
+  const perms = state?.permissions;
+  const conflicts = Number(state?.conflicts?.count ?? 0);
+  const permsOk = platform !== 'macos' || Boolean(perms?.screen && perms?.accessibility);
+  return [
+    {
+      id: 'welcome',
+      stepIndex: 0,
+      ok: true,
+      valueType: 'welcome',
+      meta: {
+        lang: s['general.lang'] ?? 'ko',
+        theme: s['general.theme'] ?? 'system',
+        autostart: Boolean(s['general.autostart']),
+      },
+    },
+    {
+      id: 'capture',
+      stepIndex: 1,
+      ok: true,
+      valueType: 'capture',
+      meta: {
+        result: s['capture.result'] ?? 'copy',
+        element: Boolean(s['capture.element']),
+        recQuality: s['record.quality'] ?? 'standard',
+      },
+    },
+    {
+      id: 'teach',
+      stepIndex: 2,
+      ok: permsOk,
+      valueType: 'teach',
+      meta: {
+        board: s['board.defaultTemplate'] ?? 'white-dot',
+        crispText: Boolean(s['zoom.crispText']),
+      },
+    },
+    {
+      id: 'tools',
+      stepIndex: 3,
+      ok: true,
+      valueType: 'tools',
+      meta: {
+        pinTheme: s['pin.theme'] ?? 'frosted-tahoe',
+        timerFace: s['timer.defaultFace'] ?? 'aperture',
+        timerDuration: Number(s['timer.defaultDurationSec'] ?? 300),
+      },
+    },
+    {
+      id: 'shortcuts',
+      stepIndex: 4,
+      ok: conflicts === 0,
+      valueType: 'shortcuts',
+      meta: { conflicts },
+    },
+  ];
+}
+
 /** @type {readonly string[]} */
 export const MAC_STEPS = ['welcome', 'permScreen', 'permAx', 'keys', 'ready'];
 

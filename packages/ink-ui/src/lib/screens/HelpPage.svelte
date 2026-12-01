@@ -252,9 +252,10 @@
       <button
         type="button"
         class="ink-btn ink-focus"
-        onclick={() => (onOpenFirstRun ? onOpenFirstRun() : client.run('firstRun.open'))}
+        data-setting-id="general.firstRun"
+        onclick={() => (onOpenFirstRun ? onOpenFirstRun() : client.run('wizard.open'))}
       >
-        <span>{t('general.startup.reviewBtn')}</span>
+        <span>{t('help.wizardBtn')}</span>
       </button>
     </header>
 

@@ -21,14 +21,12 @@
    *   client: import('@screen-ink/client').InkClient,
    *   onTestingChange?: (testing: boolean) => void,
    *   onNavigateTab?: (tab: 'shortcuts' | 'capture' | 'draw' | 'general' | 'help' | 'info') => void,
-   *   onOpenFirstRun?: () => void,
    * }}
    */
   let {
     client,
     onTestingChange = undefined,
     onNavigateTab = undefined,
-    onOpenFirstRun = undefined,
   } = $props();
 
   let state = $state(null);
@@ -299,14 +297,6 @@
 
   function handleImportCancel() {
     importPreview = null;
-  }
-
-  function handleFirstRunClick() {
-    if (onOpenFirstRun) {
-      onOpenFirstRun();
-    } else {
-      client.run('firstRun.open');
-    }
   }
 </script>
 
@@ -594,17 +584,6 @@
               label={t('general.startup.autostart')}
               onCheckedChange={(v) => setSetting('general.autostart', v)}
             />
-          </Row>
-        </div>
-        <div data-setting-id="general.firstRun">
-          <Row label={t('general.startup.firstRun')}>
-            <button
-              type="button"
-              class="ink-sec-btn ink-focus"
-              onclick={handleFirstRunClick}
-            >
-              {t('general.startup.reviewBtn')}
-            </button>
           </Row>
         </div>
       </Group>

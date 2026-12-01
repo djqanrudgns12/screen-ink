@@ -36,5 +36,6 @@
   "plugin.window.settings": "슉쇽 설정",
   "plugin.window.timer": "슉쇽 타이머",
   "plugin.window.update": "슉쇽 업데이트",
+  "plugin.window.wizard": "슉쇽 시작 마법사",
   "plugin.window.zoomHud": "슉쇽 확대"
 }

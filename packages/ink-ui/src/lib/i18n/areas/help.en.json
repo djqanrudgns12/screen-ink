@@ -25,6 +25,7 @@
   "help.capture.t1~win": "Hold Alt while dragging to pause snap to edges for fine control",
   "help.capture.t2": "In Window capture, press the same shortcut again to grab the current window",
   "help.backToList": "All guides",
+  "help.wizardBtn": "Reopen Setup Wizard",
   "help.category.core": "Capture & Record",
   "help.category.teach": "Draw & Present",
   "help.category.tools": "Utilities & Keys",

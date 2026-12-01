@@ -36,5 +36,6 @@
   "plugin.window.settings": "ShookShok Settings",
   "plugin.window.timer": "ShookShok Timer",
   "plugin.window.update": "ShookShok Update",
+  "plugin.window.wizard": "ShookShok Setup Wizard",
   "plugin.window.zoomHud": "ShookShok zoom"
 }

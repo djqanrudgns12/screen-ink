@@ -717,3 +717,87 @@ fn 가져오기와_되돌리기와_초기화_뒤에도_업데이트_순번과_�
     assert_eq!(s.settings().str("update.snooze"), "2026-12-01");
     assert!(s.settings().bool("update.coexistenceNotified"));
 }
+
+#[test]
+fn 시작_마법사는_최초_설치만_자동_실행되고_업데이트_손상_읽기전용에서는_열리지_않는다() {
+    use ink_app::StartupWizardTrigger;
+
+    // 1) 진짜 최초 설치 (file 없음 + 쓰기 가능) -> FreshInstall, commit 후 재시작 시 Silent
+    let w1 = FakeWorld::new();
+    let mut s1 = service(&w1);
+    assert_eq!(s1.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+    assert!(s1.is_first_run());
+    s1.commit_wizard_opened();
+    assert!(!s1.is_first_run());
+    assert!(s1.settings().bool("onboarding.done"));
+    s1.complete_wizard();
+    assert_eq!(s1.settings().str("onboarding.completedAtVersion"), "0.1.0-test");
+    assert_eq!(s1.settings().get("onboarding.step"), Some(&json!(5)));
+    let s1_restarted = service(&w1);
+    assert_eq!(s1_restarted.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert!(!s1_restarted.is_first_run());
+
+    // 2) 업데이트(버전 상향, 기존 파일 존재) -> Silent
+    let s1_upgraded = InkService::new(w1.ports(), Platform::Win, "1.6.0");
+    assert_eq!(s1_upgraded.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert!(!s1_upgraded.is_first_run());
+
+    // 3) 구버전 파일에 onboarding.done: false 또는 키 누락 잔존 -> Silent + 디스크 치유
+    let w_legacy = FakeWorld::new();
+    w_legacy.store.0.lock().unwrap().file = Some(json!({
+        "schemaVersion": 3,
+        "app": "shookshok",
+        "settings": { "values": { "general.lang": "ko", "onboarding.done": false } }
+    }));
+    let s_legacy = service(&w_legacy);
+    assert_eq!(s_legacy.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert!(s_legacy.settings().bool("onboarding.done"));
+    let healed = &w_legacy.saved().unwrap()["sections"]["settings"]["data"]["values"];
+    assert_eq!(healed["onboarding.done"], json!(true));
+
+    // 4) 손상/미해석 파일 LoadFailedReset (파일은 있으나 형식 불량) -> Silent
+    let w_corrupt = FakeWorld::new();
+    w_corrupt.store.0.lock().unwrap().file = Some(json!({ "unexpected": "corrupt" }));
+    let s_corrupt = service(&w_corrupt);
+    assert_eq!(s_corrupt.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert!(!s_corrupt.is_first_run());
+    assert!(s_corrupt.settings().bool("onboarding.done"));
+
+    // 5) 읽기 전용(readonly = true, file = None) -> Silent
+    let w_ro = FakeWorld::new();
+    w_ro.store.0.lock().unwrap().read_only = true;
+    let s_ro = service(&w_ro);
+    assert_eq!(s_ro.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert!(!s_ro.is_first_run());
+    assert!(s_ro.settings().bool("onboarding.done"));
+
+    // 6) 설정 가져오기 · 되돌리기 · 초기화 뒤에도 완료 상태와 버전 보존
+    let w_imp = FakeWorld::new();
+    let mut s_imp = service(&w_imp);
+    s_imp.complete_wizard();
+    let exported = s_imp.export_file();
+    assert!(exported["settings"]["values"].get("onboarding.done").is_none());
+    let imp_doc = json!({
+        "schemaVersion": 3,
+        "app": "shookshok",
+        "settings": { "values": { "draw.width": 9, "onboarding.done": false } }
+    });
+    assert!(s_imp.apply_import(&imp_doc).ok);
+    assert!(s_imp.settings().bool("onboarding.done"));
+    assert_eq!(s_imp.settings().str("onboarding.completedAtVersion"), "0.1.0-test");
+    assert!(s_imp.undo().ok);
+    assert!(s_imp.settings().bool("onboarding.done"));
+    s_imp.reset_all();
+    assert!(s_imp.settings().bool("onboarding.done"));
+    assert_eq!(s_imp.settings().str("onboarding.completedAtVersion"), "0.1.0-test");
+
+    // 7) macOS 권한 재시작 resumeOnceStep -> 다음 1회만 ResumeOnce(5), 소비 후 Silent
+    let w_resume = FakeWorld::new();
+    let mut s_res = InkService::new(w_resume.ports(), Platform::Mac, "1.6.0");
+    s_res.mark_wizard_resume_once(5);
+    let s_res_after = InkService::new(w_resume.ports(), Platform::Mac, "1.6.0");
+    assert_eq!(s_res_after.startup_wizard_trigger(), StartupWizardTrigger::ResumeOnce(5));
+    assert_eq!(s_res_after.settings().get("onboarding.resumeOnceStep"), Some(&json!(-1)));
+    let s_res_third = InkService::new(w_resume.ports(), Platform::Mac, "1.6.0");
+    assert_eq!(s_res_third.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+}

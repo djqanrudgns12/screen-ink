@@ -531,12 +531,12 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: 'general.firstRun',
-    tab: 'general',
-    tabKey: 'settings.tab.general',
-    titleKo: '첫 실행 안내',
-    titleEn: 'First-run guide',
-    matchTexts: ['첫 실행 안내', 'First-run guide'],
-    keywords: ['처음', '카드', '온보딩', '다시 보기', 'onboarding', 'first run', 'welcome'],
+    tab: 'help',
+    tabKey: 'settings.tab.help',
+    titleKo: '시작 마법사 다시 열기',
+    titleEn: 'Reopen Setup Wizard',
+    matchTexts: ['시작 마법사 다시 열기', 'Reopen Setup Wizard', '첫 실행 안내', 'First-run guide'],
+    keywords: ['시작 마법사', '처음', '카드', '온보딩', '초기 설정', '다시 보기', '다시 열기', 'wizard', 'onboarding', 'first run', 'setup', 'welcome'],
   },
   {
     id: 'update.auto',

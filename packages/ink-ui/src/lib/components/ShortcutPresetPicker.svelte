@@ -28,7 +28,7 @@
 
   /**
    * 단축키 추천 묶음 선택기(R2-KEY-6):
-   * [발표용 기본] · [Snipaste 습관] · [한 손으로(왼손)] 선택 → 바뀔 키 미리보기(겹침 표시) → [적용] → [되돌리기].
+   * [발표용 기본] · [캡처 중심] · [한 손으로(왼손)] 선택 → 바뀔 키 미리보기(겹침 표시) → [적용] → [되돌리기].
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   shortcuts: ReadonlyArray<{ id: string, label?: string, combo: string }>,

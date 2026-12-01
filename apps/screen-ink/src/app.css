@@ -24,14 +24,23 @@ html[data-view='recframe'] body {
   overflow: hidden;
 }
 
-/* 설정 창(Class A): OS 네이티브 라운드·그림자·1px 테두리에 맞추고 내장 라운드/그림자 제거 */
+/* 설정 창·시작 마법사 창(Class A): OS 네이티브 라운드·그림자·1px 테두리에 맞추고 내장 라운드/그림자 제거 */
 html[data-view='settings'],
 html[data-view='settings'] body,
-html[data-view='settings'] #app {
+html[data-view='settings'] #app,
+html[data-view='wizard'],
+html[data-view='wizard'] body,
+html[data-view='wizard'] #app {
   width: 100%;
   height: 100%;
   background: var(--ink-window-bg);
   overflow: hidden;
+}
+
+html[data-view='wizard'],
+html[data-view='wizard'] body,
+html[data-view='wizard'] #app {
+  background: var(--ink-wiz-bg);
 }
 
 html[data-view='settings'] .ink-settings-win {
