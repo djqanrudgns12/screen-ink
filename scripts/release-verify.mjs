@@ -19,10 +19,16 @@ import { extractRustPubkeys } from './sign-release-feeds.mjs';
 
 const REPO_URL = 'https://github.com/djqanrudgns12/screen-ink';
 const DEFAULT_TELEMETRY_ENDPOINT = 'https://telemetry.ssamuniverse.com/v1/batch';
+const FORBIDDEN_DEV_TRACE_STRINGS = [
+  'SCREEN_INK_QA_ADDR',
+  'SCREEN_INK_QA_TOKEN',
+  'perf: lock',
+];
 const FORBIDDEN_STORE_STRINGS = [
   'latest-win-exe.json',
   'Shookshok-Updater',
   'releases/latest/download/latest-win-exe',
+  ...FORBIDDEN_DEV_TRACE_STRINGS,
 ];
 const FORBIDDEN_TELEMETRY_SECRET_STRINGS = [
   'phc_',
@@ -184,6 +190,23 @@ export function checkStorePe(targetPath) {
   return { ok: true, sizeBytes: peBytes.length };
 }
 
+function assertNoDevTraceStrings(bytes, label) {
+  const hits = findMatchingBytes(bytes, FORBIDDEN_DEV_TRACE_STRINGS);
+  if (hits.length > 0) {
+    throw new Error(`운영 바이너리 금지 계측/QA 문자열 발견: ${label} -> ${hits.join(', ')}`);
+  }
+}
+
+/**
+ * 일반 릴리스 바이너리에 개발 계측(`perf-trace`) 및 `qa-harness` 문자열이 없는지 검사한다.
+ * @param {string} targetPath
+ */
+export function checkReleaseBinary(targetPath) {
+  const bytes = readExecutableBytes(targetPath);
+  assertNoDevTraceStrings(bytes, targetPath);
+  return { ok: true, sizeBytes: bytes.length };
+}
+
 /**
  * 텔레메트리 비밀값·PostHog 직접 도메인 비포함 및 프록시 엔드포인트 포함 여부를 검사한다.
  * @param {string} targetPath
@@ -197,6 +220,7 @@ export function checkTelemetryBinary(targetPath, opts = {}) {
   if (secretHits.length > 0) {
     throw new Error(`텔레메트리 비밀값/직접 도메인 유출: ${targetPath} -> ${secretHits.join(', ')}`);
   }
+  assertNoDevTraceStrings(bytes, targetPath);
   if (
     requireEndpoint &&
     !bytes.includes(Buffer.from(expectedEndpoint, 'utf8')) &&
@@ -339,12 +363,21 @@ export function verifyLocalStage({
     verifiedPaths[target] = { buf, sha256: actualSha, path: assetFilePath };
   }
 
-  // 7. 포터블 ZIP 내부 구성 3종 검사
-  const portZipEntries = parseZipEntries(verifiedPaths['portable-x64'].buf).map((e) => e.name);
+  // 7. 포터블 ZIP 내부 구성 3종 및 금지 계측/QA 문자열 검사
+  const portRawEntries = parseZipEntries(verifiedPaths['portable-x64'].buf);
+  const portZipEntries = portRawEntries.map((e) => e.name);
   for (const req of REQUIRED_PORTABLE_ENTRIES) {
     if (!portZipEntries.includes(req)) {
       throw new Error(`포터블 ZIP 안에 필수 파일(${req})이 없습니다.`);
     }
+  }
+  assertNoDevTraceStrings(verifiedPaths['nsis-x64'].buf, expectedTargets['nsis-x64']);
+  const portExeEntry = portRawEntries.find((e) => e.name === 'Shookshok.exe');
+  if (portExeEntry) {
+    assertNoDevTraceStrings(
+      extractZipEntryBuffer(verifiedPaths['portable-x64'].buf, portExeEntry),
+      `${expectedTargets['portable-x64']}/Shookshok.exe`,
+    );
   }
 
   // SHA256SUMS.txt 검사(모든 기재 파일 실존·해시 일치 및 필수 4종 포함 검증)
@@ -540,6 +573,11 @@ if (isMain) {
       console.log(`[release:verify] Store 격리 검사 통과 (${flags['check-store-pe']}, ${r.sizeBytes} bytes)`);
       return;
     }
+    if (flags['check-release-binary']) {
+      const r = checkReleaseBinary(flags['check-release-binary']);
+      console.log(`[release:verify] 릴리스 바이너리 계측/QA 금지 문자열 검사 통과 (${flags['check-release-binary']}, ${r.sizeBytes} bytes)`);
+      return;
+    }
     if (flags['check-telemetry-binary']) {
       const r = checkTelemetryBinary(flags['check-telemetry-binary'], {
         expectedEndpoint: flags['telemetry-endpoint'] || DEFAULT_TELEMETRY_ENDPOINT,
@@ -566,7 +604,7 @@ if (isMain) {
       return;
     }
     console.error(
-      '사용법: --check-store-pe <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
+      '사용법: --check-store-pe <path> | --check-release-binary <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
     );
     process.exit(1);
   })().catch((err) => {

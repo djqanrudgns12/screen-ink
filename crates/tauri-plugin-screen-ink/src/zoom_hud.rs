@@ -16,7 +16,25 @@ pub const EVT_ZOOM: &str = "screen-ink://zoom";
 
 /// HUD 상태를 HUD 창에만(60 Hz라 모든 창에 뿌리지 않는다). `None` = 확대 끝.
 pub fn emit<R: Runtime>(app: &AppHandle<R>, state: Option<&LiveZoomState>) {
-    let _ = app.emit_to(LABEL, EVT_ZOOM, state);
+    #[cfg(feature = "perf-trace")]
+    {
+        match state {
+            Some(st) => {
+                let payload = crate::perf::zoom::wrap_and_record(st);
+                perf_emit!(EVT_ZOOM, LABEL, json: &payload);
+                let _ = app.emit_to(LABEL, EVT_ZOOM, &payload);
+            }
+            None => {
+                crate::perf::zoom::record_end();
+                perf_emit!(EVT_ZOOM, LABEL, 4usize);
+                let _ = app.emit_to(LABEL, EVT_ZOOM, Option::<&LiveZoomState>::None);
+            }
+        }
+    }
+    #[cfg(not(feature = "perf-trace"))]
+    {
+        let _ = app.emit_to(LABEL, EVT_ZOOM, state);
+    }
 }
 
 /// HUD 창을 미리 만든다(이벤트 루프 대기열에서 — 플러그인 초기화·명령 안에서 창을 만들면 교착).

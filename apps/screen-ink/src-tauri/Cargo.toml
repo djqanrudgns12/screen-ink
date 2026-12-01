@@ -13,6 +13,8 @@ store-build = ["tauri-plugin-screen-ink/store-build"]
 exe-updater = ["tauri-plugin-screen-ink/exe-updater"]
 require-authenticode = ["exe-updater", "tauri-plugin-screen-ink/require-authenticode"]
 telemetry = ["tauri-plugin-screen-ink/telemetry"]
+perf-trace = ["tauri-plugin-screen-ink/perf-trace"]
+qa-harness = ["tauri-plugin-screen-ink/qa-harness"]
 
 [lib]
 name = "screen_ink_lib"

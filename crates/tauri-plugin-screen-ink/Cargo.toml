@@ -14,6 +14,8 @@ store-build = ["ink-platform-windows/store-build"]
 exe-updater = ["ink-platform-windows/exe-updater"]
 require-authenticode = ["exe-updater", "ink-platform-windows/require-authenticode"]
 telemetry = ["dep:reqwest", "dep:getrandom"]
+perf-trace = []
+qa-harness = ["perf-trace"]
 
 [dependencies]
 ink-app.workspace = true

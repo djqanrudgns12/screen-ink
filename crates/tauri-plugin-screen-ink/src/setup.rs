@@ -544,6 +544,10 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigge
     exclude_from_capture(app, rec_frame::REC_FRAME);
     listen_system_events(app);
     start_ticker(app);
+    #[cfg(feature = "perf-trace")]
+    crate::perf::start(app);
+    #[cfg(feature = "qa-harness")]
+    crate::qa::start_from_env(app);
     let mode = if initial.hotkeys_enabled { TrayMode::Ready } else { TrayMode::Off };
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_image(mode, light_taskbar()))
