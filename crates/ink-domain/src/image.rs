@@ -305,7 +305,7 @@ pub fn vertical_scroll_match_with_hint(w: u32, h: u32, previous: &[u8], next: &[
 
     // 바닥 도달 선검사: 커서 깜빡임·재샘플링 잡음이 있어도 본문이 제자리면 정지(offset 0)로 본다.
     let (c0, b0, tex0) = eval_scroll_offset(&prev_blk, &next_blk, mid_h, 0, 128);
-    if (tex0 && c0 >= 970 && b0 >= 970) || (!tex0 && b0 >= 970) {
+    if (c0 >= 970 || !tex0) && b0 >= 970 {
         return Some(ScrollMatch { offset: 0, top_trim: 0, bottom_trim: 0 });
     }
 
@@ -466,7 +466,7 @@ mod custom_capture_tests {
         let next_blk = build_block_luma_strip(next, w, &xs, top_trim, bottom_trim, h);
 
         let (c0, b0, tex0) = eval_scroll_offset(&prev_blk, &next_blk, mid_h, 0, 128);
-        if (tex0 && c0 >= 970 && b0 >= 970) || (!tex0 && b0 >= 970) {
+        if (c0 >= 970 || !tex0) && b0 >= 970 {
             return Some(ScrollMatch { offset: 0, top_trim: 0, bottom_trim: 0 });
         }
 
