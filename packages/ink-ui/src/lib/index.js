@@ -41,6 +41,7 @@ export { default as StoragePage } from './screens/StoragePage.svelte';
 export { default as GeneralPage } from './screens/GeneralPage.svelte';
 export { default as AboutPage } from './screens/AboutPage.svelte';
 export { default as FirstRunSheet } from './screens/FirstRunSheet.svelte';
+export { default as OnboardingWizard } from './screens/OnboardingWizard.svelte';
 export { default as CheatSheet } from './screens/CheatSheet.svelte';
 export { default as IslandHost } from './screens/IslandHost.svelte';
 export { default as CaptureToastHost } from './screens/CaptureToastHost.svelte';

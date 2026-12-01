@@ -36,6 +36,7 @@ const sidebarOverflowFailures = [];
 const toneViolations = [];
 const fontRecords = new Set();
 const amberCounts = [];
+const regressionFailures = [];
 
 page.on('console', (msg) => {
   if (msg.type() === 'error') consoleErrors.push(msg.text());
@@ -78,6 +79,12 @@ for (const shot of SHOTS) {
       '.ink-nav[data-active="true"], .ink-board-tile.is-selected, .ink-cursor-tile.is-selected, .ink-pin-theme-card.is-selected, .ink-face-card.is-selected, .ink-status-dot.attn'
     ).length;
 
+    const resetBtnCount = document.querySelectorAll('.ink-group-reset-btn').length;
+    const titleDotCount = document.querySelectorAll('.ink-row-title-line .ink-status-dot').length;
+    const monoKoLeak = Array.from(document.querySelectorAll('.ink-row-sub.ink-mono')).some((el) =>
+      /저장 예시/.test(el.textContent || '')
+    );
+
     return {
       fonts: Array.from(new Set(fonts)),
       navOverflow,
@@ -86,6 +93,9 @@ for (const shot of SHOTS) {
       brokenImgs: imgs.filter((i) => !i.ok),
       pageText,
       accentCount,
+      resetBtnCount,
+      titleDotCount,
+      monoKoLeak,
     };
   });
 
@@ -97,6 +107,19 @@ for (const shot of SHOTS) {
   if (metrics.brokenImgs.length > 0) brokenImages.push(`${shot.out}: ${JSON.stringify(metrics.brokenImgs)}`);
   amberCounts.push(`${shot.out}:${metrics.accentCount}`);
 
+  if (shot.out === '04-zoom.png' && !metrics.pageText.includes('텍스트 선명도 보정')) {
+    regressionFailures.push('04-zoom: missing 텍스트 선명도 보정');
+  }
+  if (shot.out === '08-shortcuts.png' && metrics.resetBtnCount < 3) {
+    regressionFailures.push(`08-shortcuts: expected >=3 .ink-group-reset-btn, got ${metrics.resetBtnCount}`);
+  }
+  if ((shot.out === '09-general.png' || shot.out === 'dark-09-general.png') && metrics.titleDotCount > 0) {
+    regressionFailures.push(`${shot.out}: duplicate title status dots found (${metrics.titleDotCount})`);
+  }
+  if (shot.out === '07-storage.png' && metrics.monoKoLeak) {
+    regressionFailures.push('07-storage: Korean prefix leaked into .ink-row-sub.ink-mono');
+  }
+
   const matches = metrics.pageText.match(FORBIDDEN_TONE_RE);
   if (matches && matches.length > 0) {
     toneViolations.push(`${shot.out}: ${matches.join(', ')}`);
@@ -105,14 +128,15 @@ for (const shot of SHOTS) {
   await page.screenshot({ path: path.join(PNG_DIR, shot.out) });
 }
 
-// 4개 뷰포트 반응형 가로 오버플로 점검
+// 5개 뷰포트 반응형 가로 오버플로 점검
 const VIEWPORTS = [
   { width: 980, height: 680 },
   { width: 900, height: 600 },
   { width: 1060, height: 700 },
+  { width: 720, height: 520 },
   { width: 560, height: 440 },
 ];
-const RESP_TARGETS = ['01-capture.html', '03-draw-board.html', '06-timer.html', '09-general.html'];
+const RESP_TARGETS = ['01-capture.html', '03-draw-board.html', '04-zoom.html', '06-timer.html', '08-shortcuts.html', '09-general.html'];
 for (const file of RESP_TARGETS) {
   for (const vp of VIEWPORTS) {
     await page.setViewportSize(vp);
@@ -156,7 +180,7 @@ const sheetHtml = `<!DOCTYPE html>
   .card img { width: 100%; display: block; border-radius: 8px; border: 1px solid rgba(15,23,42,0.08); }
   .cap { margin-top: 8px; font-size: 13px; font-weight: 600; color: #2A2A2E; }
 </style></head><body>
-  <h1>슉쇽(ShookShok) 설정창 v6 · Studio Craft — 9개 탭 전체 계획 시안</h1>
+  <h1>슉쇽(ShookShok) 설정창 v6.1 · Studio Craft — 9개 탭 전체 계획 시안</h1>
   <div class="grid">
     ${sheetCards
       .map((c) => {
@@ -174,14 +198,15 @@ await page.screenshot({ path: path.join(PNG_DIR, 'contact-sheet-v6.png'), fullPa
 
 await browser.close();
 
-console.log('=== v6 Mockup Verification Report ===');
+console.log('=== v6.1 Mockup Verification Report ===');
 console.log('Loaded Fonts:', Array.from(fontRecords).sort().join(', '));
 console.log('Console Errors:', consoleErrors.length, consoleErrors);
 console.log('Page Errors:', pageErrors.length, pageErrors);
 console.log('Broken Images:', brokenImages.length, brokenImages);
 console.log('Sidebar Overflow Issues:', sidebarOverflowFailures.length, sidebarOverflowFailures);
-console.log('Viewport Overflow Issues:', overflowFailures.length, overflowFailures);
+console.log('Viewport Overflow Issues (5 viewports × 6 tabs):', overflowFailures.length, overflowFailures);
 console.log('Tone Violations (요/합니다/세요):', toneViolations.length, toneViolations);
+console.log('v6.1 Regression Assertions:', regressionFailures.length, regressionFailures);
 console.log('Accent Counts:', amberCounts.join(' | '));
 
 if (
@@ -190,7 +215,8 @@ if (
   brokenImages.length > 0 ||
   sidebarOverflowFailures.length > 0 ||
   overflowFailures.length > 0 ||
-  toneViolations.length > 0
+  toneViolations.length > 0 ||
+  regressionFailures.length > 0
 ) {
   process.exitCode = 1;
 }

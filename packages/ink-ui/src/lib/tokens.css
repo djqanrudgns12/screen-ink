@@ -13,7 +13,13 @@
   --ink-fs-sm: calc(13px + var(--ink-font-bump));
   --ink-fs-base: calc(14px + var(--ink-font-bump));
   --ink-fs-md: calc(15px + var(--ink-font-bump));
+  --ink-fs-section: calc(13px + var(--ink-font-bump));
   --ink-fs-lg: calc(22px + var(--ink-font-bump));
+
+  /* 전환 애니메이션 · 복구 토큰 */
+  --ink-t-fast: 120ms;
+  --ink-t-base: 180ms;
+  --ink-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* 핵심 색 토큰 */
   --ink-bg: #EFEFEC;
@@ -49,13 +55,33 @@
   --ink-card-border: rgba(15, 23, 42, 0.09);
   --ink-card-border-hover: rgba(15, 23, 42, 0.16);
   --ink-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
-  --ink-card-sheen: none;
+  --ink-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   --ink-group-ring: none;
   --ink-hover: rgba(18, 18, 18, 0.045);
   --ink-press: rgba(18, 18, 18, 0.08);
   --ink-muted: #727276;
+  --ink-line-2: #CECEC6;
   --ink-line-strong: #CECEC6;
   --ink-line-soft: #E4E4E0;
+  --ink-tile-bg: linear-gradient(180deg, #FFFFFF 0%, #F3F3EE 100%);
+  --ink-tile-solid: #F9F9F7;
+  --ink-tile-border: rgba(15, 23, 42, 0.10);
+  --ink-tile-shadow: inset 0 1px 0 #FFFFFF, 0 1px 3px rgba(15, 23, 42, 0.06);
+  --ink-header-hair: rgba(15, 23, 42, 0.07);
+  --ink-header-scroll-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+  --ink-row-divider: rgba(15, 23, 42, 0.065);
+  --ink-seg-sep: rgba(15, 23, 42, 0.12);
+  --ink-btn-bg: linear-gradient(180deg, #FFFFFF 0%, #F8F8F5 100%);
+  --ink-btn-shadow: 0 1px 1.5px rgba(15, 23, 42, 0.045), inset 0 1px 0 #FFFFFF;
+  --ink-btn-danger-border: rgba(217, 56, 62, 0.28);
+  --ink-inline-kbd-bg: #F4F4EF;
+  --ink-inline-kbd-border: #D4D4CC;
+  --ink-banner-conflict-border: rgba(199, 100, 0, 0.26);
+  --ink-banner-problem-border: rgba(217, 56, 62, 0.30);
+  --ink-preset-current-border: rgba(31, 132, 86, 0.35);
+  --ink-range-track: #D5D5CE;
+  --ink-range-thumb-bg: #FFFFFF;
+  --ink-range-thumb-shadow: 0 1px 3px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.7);
   --ink-rec-bg: #FFF8EC;
   --ink-key-bg: #F4F4EF;
   --ink-key-border: #D4D4CC;
@@ -188,6 +214,7 @@
   --ink-r-key: 6px;
   --ink-r-row: 8px;
   --ink-r-group: 12px;
+  --ink-r-card: 12px;
   --ink-r-ctrl: 8px;
   --ink-r-popover: 12px;
   --ink-r-window: 14px;
@@ -496,6 +523,28 @@
   --ink-pt-shot-dot: rgba(255, 255, 255, 0.25);
   --ink-pt-shot-pill: rgba(56, 189, 248, 0.55);
   --ink-pt-shot-block: rgba(255, 255, 255, 0.10);
+
+  /* 시작 마법사(Studio Craft Editorial v2) 토큰 */
+  --ink-wiz-bg: #F8F7F4;
+  --ink-wiz-surface: #FFFFFF;
+  --ink-wiz-surface-sub: #F1EFEA;
+  --ink-wiz-line: rgba(20, 20, 22, 0.085);
+  --ink-wiz-line-strong: rgba(20, 20, 22, 0.14);
+  --ink-wiz-tile-bg: #F1EFEA;
+  --ink-wiz-tile-ring: rgba(20, 20, 22, 0.09);
+  --ink-wiz-stage-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 10px 26px rgba(15, 23, 42, 0.06);
+  --ink-wiz-accent-soft: rgba(217, 119, 6, 0.10);
+  --ink-wiz-accent-ring: rgba(217, 119, 6, 0.36);
+  --ink-wiz-ok-soft: rgba(22, 134, 83, 0.10);
+  --ink-wiz-ok-ring: rgba(22, 134, 83, 0.30);
+  --ink-wiz-danger-soft: rgba(204, 48, 56, 0.10);
+  --ink-wiz-photo-scrim: linear-gradient(to top, rgba(16, 16, 18, 0.52) 0%, rgba(16, 16, 18, 0) 42%);
+  --ink-wiz-caption-bg: rgba(255, 255, 255, 0.90);
+  --ink-wiz-caption-fg: #18181B;
+  --ink-wiz-kbd-bg: #FFFFFF;
+  --ink-wiz-kbd-shadow: 0 1px 0 rgba(20, 20, 22, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ink-wiz-check-bg: #121214;
+  --ink-wiz-check-fg: #FFFFFF;
 }
 
 [data-theme='dark'] {
@@ -532,13 +581,34 @@
   --ink-card-border: rgba(255, 255, 255, 0.085);
   --ink-card-border-hover: rgba(255, 255, 255, 0.16);
   --ink-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
-  --ink-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ink-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --ink-group-ring: none;
   --ink-hover: rgba(255, 255, 255, 0.055);
   --ink-press: rgba(255, 255, 255, 0.09);
   --ink-muted: #7B818E;
+  --ink-line-2: #424552;
   --ink-line-strong: #424552;
   --ink-line-soft: #32343D;
+  --ink-tile-bg: linear-gradient(180deg, #2E3039 0%, #24262D 100%);
+  --ink-tile-solid: #292B33;
+  --ink-tile-border: rgba(255, 255, 255, 0.11);
+  --ink-tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 2px 6px rgba(0, 0, 0, 0.32);
+  --ink-header-hair: rgba(255, 255, 255, 0.075);
+  --ink-header-scroll-shadow: 0 6px 16px -4px rgba(0, 0, 0, 0.38);
+  --ink-row-divider: rgba(255, 255, 255, 0.07);
+  --ink-seg-sep: rgba(255, 255, 255, 0.12);
+  --ink-btn-bg: linear-gradient(180deg, #30323B 0%, #292B33 100%);
+  --ink-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --ink-btn-danger-border: rgba(255, 90, 95, 0.34);
+  --ink-inline-kbd-bg: #2E3037;
+  --ink-inline-kbd-border: #40434F;
+  --ink-banner-conflict-border: rgba(255, 159, 10, 0.26);
+  --ink-banner-problem-border: rgba(255, 90, 95, 0.32);
+  --ink-preset-current-border: rgba(61, 214, 140, 0.36);
+  --ink-range-track: #3A3D47;
+  --ink-range-thumb-bg: #F5F6F8;
+  --ink-range-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --ink-r-card: 12px;
   --ink-rec-bg: rgba(255, 159, 10, 0.14);
   --ink-key-bg: #2E3037;
   --ink-key-border: #3F424D;
@@ -720,6 +790,28 @@
   --ink-pt-stage-bg: radial-gradient(circle at 18% 20%, rgba(10, 132, 255, 0.22), transparent 48%), radial-gradient(circle at 82% 24%, rgba(255, 159, 10, 0.18), transparent 48%), radial-gradient(circle at 52% 88%, rgba(124, 92, 255, 0.20), transparent 52%), linear-gradient(145deg, #1E222B 0%, #151820 100%);
   --ink-pt-stage-foot-bg: rgba(0, 0, 0, 0.24);
   --ink-pt-stage-foot-border: rgba(255, 255, 255, 0.08);
+
+  /* 시작 마법사(Studio Craft Editorial v2 · 다크) */
+  --ink-wiz-bg: #161618;
+  --ink-wiz-surface: #1E1E21;
+  --ink-wiz-surface-sub: #26262A;
+  --ink-wiz-line: rgba(255, 255, 255, 0.095);
+  --ink-wiz-line-strong: rgba(255, 255, 255, 0.16);
+  --ink-wiz-tile-bg: #26262A;
+  --ink-wiz-tile-ring: rgba(255, 255, 255, 0.10);
+  --ink-wiz-stage-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 28px rgba(0, 0, 0, 0.36);
+  --ink-wiz-accent-soft: rgba(255, 159, 10, 0.14);
+  --ink-wiz-accent-ring: rgba(255, 159, 10, 0.42);
+  --ink-wiz-ok-soft: rgba(52, 211, 153, 0.14);
+  --ink-wiz-ok-ring: rgba(52, 211, 153, 0.34);
+  --ink-wiz-danger-soft: rgba(248, 113, 113, 0.14);
+  --ink-wiz-photo-scrim: linear-gradient(to top, rgba(16, 16, 18, 0.52) 0%, rgba(16, 16, 18, 0) 42%);
+  --ink-wiz-caption-bg: rgba(24, 24, 27, 0.88);
+  --ink-wiz-caption-fg: #F4F4F5;
+  --ink-wiz-kbd-bg: #2A2A2F;
+  --ink-wiz-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ink-wiz-check-bg: #F7F8FA;
+  --ink-wiz-check-fg: #111315;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -757,13 +849,34 @@
     --ink-card-border: rgba(255, 255, 255, 0.085);
     --ink-card-border-hover: rgba(255, 255, 255, 0.16);
     --ink-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
-    --ink-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --ink-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.045);
     --ink-group-ring: none;
     --ink-hover: rgba(255, 255, 255, 0.055);
     --ink-press: rgba(255, 255, 255, 0.09);
     --ink-muted: #7B818E;
+    --ink-line-2: #424552;
     --ink-line-strong: #424552;
     --ink-line-soft: #32343D;
+    --ink-tile-bg: linear-gradient(180deg, #2E3039 0%, #24262D 100%);
+    --ink-tile-solid: #292B33;
+    --ink-tile-border: rgba(255, 255, 255, 0.11);
+    --ink-tile-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 2px 6px rgba(0, 0, 0, 0.32);
+    --ink-header-hair: rgba(255, 255, 255, 0.075);
+    --ink-header-scroll-shadow: 0 6px 16px -4px rgba(0, 0, 0, 0.38);
+    --ink-row-divider: rgba(255, 255, 255, 0.07);
+    --ink-seg-sep: rgba(255, 255, 255, 0.12);
+    --ink-btn-bg: linear-gradient(180deg, #30323B 0%, #292B33 100%);
+    --ink-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --ink-btn-danger-border: rgba(255, 90, 95, 0.34);
+    --ink-inline-kbd-bg: #2E3037;
+    --ink-inline-kbd-border: #40434F;
+    --ink-banner-conflict-border: rgba(255, 159, 10, 0.26);
+    --ink-banner-problem-border: rgba(255, 90, 95, 0.32);
+    --ink-preset-current-border: rgba(61, 214, 140, 0.36);
+    --ink-range-track: #3A3D47;
+    --ink-range-thumb-bg: #F5F6F8;
+    --ink-range-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+    --ink-r-card: 12px;
     --ink-rec-bg: rgba(255, 159, 10, 0.14);
     --ink-key-bg: #2E3037;
     --ink-key-border: #3F424D;
@@ -945,6 +1058,28 @@
     --ink-pt-stage-bg: radial-gradient(circle at 18% 20%, rgba(10, 132, 255, 0.22), transparent 48%), radial-gradient(circle at 82% 24%, rgba(255, 159, 10, 0.18), transparent 48%), radial-gradient(circle at 52% 88%, rgba(124, 92, 255, 0.20), transparent 52%), linear-gradient(145deg, #1E222B 0%, #151820 100%);
     --ink-pt-stage-foot-bg: rgba(0, 0, 0, 0.24);
     --ink-pt-stage-foot-border: rgba(255, 255, 255, 0.08);
+
+    /* 시작 마법사(Studio Craft Editorial v2 · 시스템 다크) */
+    --ink-wiz-bg: #161618;
+    --ink-wiz-surface: #1E1E21;
+    --ink-wiz-surface-sub: #26262A;
+    --ink-wiz-line: rgba(255, 255, 255, 0.095);
+    --ink-wiz-line-strong: rgba(255, 255, 255, 0.16);
+    --ink-wiz-tile-bg: #26262A;
+    --ink-wiz-tile-ring: rgba(255, 255, 255, 0.10);
+    --ink-wiz-stage-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 28px rgba(0, 0, 0, 0.36);
+    --ink-wiz-accent-soft: rgba(255, 159, 10, 0.14);
+    --ink-wiz-accent-ring: rgba(255, 159, 10, 0.42);
+    --ink-wiz-ok-soft: rgba(52, 211, 153, 0.14);
+    --ink-wiz-ok-ring: rgba(52, 211, 153, 0.34);
+    --ink-wiz-danger-soft: rgba(248, 113, 113, 0.14);
+    --ink-wiz-photo-scrim: linear-gradient(to top, rgba(16, 16, 18, 0.52) 0%, rgba(16, 16, 18, 0) 42%);
+    --ink-wiz-caption-bg: rgba(24, 24, 27, 0.88);
+    --ink-wiz-caption-fg: #F4F4F5;
+    --ink-wiz-kbd-bg: #2A2A2F;
+    --ink-wiz-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --ink-wiz-check-bg: #F7F8FA;
+    --ink-wiz-check-fg: #111315;
   }
 }
 
@@ -1000,6 +1135,205 @@ body {
 .ink-mono {
   font-family: var(--ink-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Studio Craft v6.1 공용 컨트롤 (버튼 5변형 · 슬라이더 · 셀렉트 · 인라인 키캡 · 상태 알약) ── */
+.ink-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--ink-r-btn);
+  border: 1px solid var(--ink-btn-border);
+  background: var(--ink-btn-bg);
+  box-shadow: var(--ink-btn-shadow);
+  color: var(--ink-text);
+  font-family: inherit;
+  font-size: var(--ink-fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  transition:
+    background var(--ink-t-fast) var(--ink-ease),
+    border-color var(--ink-t-fast) var(--ink-ease),
+    color var(--ink-t-fast) var(--ink-ease),
+    opacity var(--ink-t-fast) var(--ink-ease);
+}
+
+.ink-btn:hover:not(:disabled) {
+  border-color: var(--ink-card-border-hover);
+  filter: brightness(0.985);
+}
+
+.ink-btn:active:not(:disabled) {
+  opacity: 0.85;
+}
+
+.ink-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ink-btn.is-sm {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.ink-btn.is-primary {
+  background: var(--ink-invert);
+  color: var(--ink-on-invert);
+  border-color: var(--ink-invert);
+  box-shadow: none;
+}
+
+.ink-btn.is-primary:hover:not(:disabled) {
+  filter: none;
+  opacity: 0.9;
+}
+
+.ink-btn.is-danger {
+  color: var(--ink-danger-text);
+  border-color: var(--ink-btn-danger-border);
+  background: var(--ink-danger-soft);
+  box-shadow: none;
+}
+
+.ink-btn.is-danger:hover:not(:disabled) {
+  filter: none;
+  background: var(--ink-danger);
+  border-color: var(--ink-danger);
+  color: var(--ink-island-text);
+}
+
+.ink-btn.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-sub);
+}
+
+.ink-btn.is-ghost:hover:not(:disabled) {
+  filter: none;
+  background: var(--ink-hover);
+  color: var(--ink-text);
+}
+
+.ink-inline-kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  background: var(--ink-inline-kbd-bg);
+  border: 1px solid var(--ink-inline-kbd-border);
+  box-shadow: 0 1px 0 var(--ink-inline-kbd-border);
+  font-family: var(--ink-font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-text-2);
+  line-height: 1;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+.ink-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--ink-ok-soft);
+  color: var(--ink-ok);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+
+.ink-status-pill[data-tone='attn'] {
+  background: var(--ink-attn-bg);
+  color: var(--ink-attn);
+}
+
+.ink-status-pill[data-tone='danger'] {
+  background: var(--ink-danger-soft);
+  color: var(--ink-danger-text);
+}
+
+.ink-status-pill-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.ink-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 128px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ink-range-track);
+  outline: none;
+  cursor: pointer;
+}
+
+.ink-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ink-range-thumb-bg);
+  border: 1px solid var(--ink-btn-border);
+  box-shadow: var(--ink-range-thumb-shadow);
+  cursor: pointer;
+}
+
+.ink-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ink-range-thumb-bg);
+  border: 1px solid var(--ink-btn-border);
+  box-shadow: var(--ink-range-thumb-shadow);
+  cursor: pointer;
+}
+
+.ink-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ink-select-wrap > .ink-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 28px;
+  padding: 0 26px 0 9px;
+  border-radius: var(--ink-r-btn);
+  border: 1px solid var(--ink-btn-border);
+  background: var(--ink-input-bg);
+  color: var(--ink-text);
+  font-family: inherit;
+  font-size: var(--ink-fs-xs);
+  cursor: pointer;
+}
+
+.ink-select-chevron {
+  position: absolute;
+  right: 8px;
+  pointer-events: none;
+  display: inline-flex;
+  color: var(--ink-sub);
 }
 
 .ink-focus:focus-visible {

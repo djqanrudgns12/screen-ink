@@ -21,7 +21,8 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
     'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
-    'onboarding.done': false, 'onboarding.step': 0,
+    'telemetry.enabled': true,
+    'onboarding.done': false, 'onboarding.step': 0, 'onboarding.completedAtVersion': '', 'onboarding.resumeOnceStep': -1,
     'keyboard.fkeyVerified': '',
     'topmost.border': 4, 'topmost.sound': false,
     'pin.themeMode': 'single',
@@ -100,6 +101,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let settingsRevision = 1;
   let timerAudioOwner = 'ink-timer-1';
   let lastEndSoundAt = 0;
+  /** @type {import('./index.js').TelemetryPreviewItem[]} */
+  const telemetryItems = [];
   /** @type {import('./index.js').KeyboardState} */
   const defaultKb = isMac
     ? {
@@ -360,7 +363,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.6.0',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.7.0',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -472,25 +475,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.6.0:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.7.0:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.6.0',
-    nextVersion: '1.6.0',
+    currentVersion: '1.7.0',
+    nextVersion: '1.7.0',
     releaseDate: '2026-12-01',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.6.0',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.7.0',
     notes: {
       highlights: [
-        '클립보드 핀을 8방향 드래그로 자유롭게 확대·축소할 수 있어요',
-        '텍스트 핀 밖으로 뜨는 플로팅 서식 도구막대가 생겼어요',
+        'F1 스마트 캡처가 좌우 분할 패널·카드·행·버튼을 96.9%로 정확히 찾아요',
+        'Shift+클릭으로 여러 영역을 이어 잡고 Ctrl+Z로 바로 되돌려요',
       ],
       changes: [
-        '이미지 축소 시 Lanczos3 리샘플링과 원본 화질 복사를 지켜요',
-        '드래그 중 Shift 자유 비율·100% 자석 스냅·더블클릭 복원을 지원해요',
-        '파일명 템플릿·저장 공간 통계 등 설정 화면 완성도를 높였어요',
+        '슉쇽 자체 창을 찍을 때 UIA 호출 없이 비식별 DOM 구조로 정밀 인식해요',
+        '약한 테두리·구분선·혼합 DPI 창·겹친 창 가림 영역 인식을 크게 높였어요',
+        '캡처 경로 배지를 영어 UI에서도 자연스럽게 표시하고 휠 깊이를 유지해요',
       ],
     },
     progress: {
@@ -790,6 +793,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const max = Math.max(0, Number(value) || 0);
         historyCount = Math.min(historyCount, max);
       }
+      if (path === 'telemetry.enabled' && value === false) {
+        telemetryItems.length = 0;
+      }
       changed();
       if (path.startsWith('pin.')) syncPinStyles();
       if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
@@ -857,6 +863,9 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
       kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
       history.length = 0;
+      if (settings['telemetry.enabled'] === false) {
+        telemetryItems.length = 0;
+      }
       settingsRevision += 1;
       changed();
       syncPinStyles();
@@ -1535,7 +1544,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async drawReady(session, paintMs) {
       if (mode.mode === 'draw' && mode.session === session) drawLog.push({ type: 'ready', session, paintMs });
     },
-    async drawFinish(payload) {
+    async drawFinish(payload, _summary) {
       const { session, action = 'exit', keep = false, kept: data, view } = payload ?? {};
       if (action === 'returnToZoom') {
         if (mode.mode === 'draw' && mode.session === session && drawSession?.zoomLinked) {
@@ -1680,7 +1689,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed') return;
+      if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'wizard.step') {
+        if (id != null && Number.isFinite(Number(id))) {
+          settings['onboarding.step'] = Math.max(0, Math.min(5, Math.trunc(Number(id))));
+          changed();
+        }
+        return;
+      }
+      if (action === 'wizard.complete') {
+        settings['onboarding.done'] = true;
+        settings['onboarding.step'] = 5;
+        settings['onboarding.resumeOnceStep'] = -1;
+        changed();
+        return;
+      }
       if (action === 'update.check') {
         const requestId = opts?.requestId;
         const outcome =
@@ -2172,6 +2195,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async whenUpdateReady() {
       return true;
+    },
+    async analyticsTrack(event, payload = {}) {
+      if (settings['telemetry.enabled'] === false) return;
+      if (telemetryItems.length >= 20) telemetryItems.shift();
+      telemetryItems.push({
+        event: String(event),
+        toolId: null,
+        timestamp: new Date().toISOString(),
+        properties: payload && typeof payload === 'object' ? { ...payload } : {},
+      });
+    },
+    async getTelemetryPreview() {
+      return {
+        enabled: settings['telemetry.enabled'] !== false,
+        channel: channel === 'msix-store' ? 'win-store' : isMac ? 'mac-app' : 'win-nsis',
+        environment: 'test',
+        endpoint: 'https://telemetry.ssamuniverse.com/v1/batch',
+        items: [...telemetryItems].reverse(),
+      };
     },
     /** 시험·미리보기용: 업데이트 팝업 상태를 직접 바꾼다 */
     setUpdateState(patch) {

@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Segmented from '../components/Segmented.svelte';
@@ -7,6 +8,7 @@
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
+  import { parseInlineKbd } from '../models/inlineKbd.js';
 
   /**
    * 화면 확대 설정 페이지 (v5 — 시작 배율·커서 따라가기·5종 커서 타일·원클릭 판서 요약·Windows 공유 호환).
@@ -21,6 +23,7 @@
   let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
   let platform = $state('windows');
   let readonly = $state(false);
+  let scrolled = $state(false);
 
   $effect(() => {
     const c = client;
@@ -61,16 +64,21 @@
   let shareCompat = $derived(Boolean(settings['zoom.shareCompat'] ?? false));
   let rawZoomKey = $derived(shortcuts.find((s) => s.id === 'zoom')?.combo || '');
   let zoomKey = $derived(rawZoomKey ? formatComboReadable(rawZoomKey, platform) : '');
+  let calloutSubParts = $derived(parseInlineKbd(t('page.zoom.calloutSub')));
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('page.zoom.title')}</h1>
-  </header>
+  <PageHeader
+    icon="zoom"
+    title={t('page.zoom.title')}
+    subtitle={t('page.zoom.subtitle')}
+    keys={zoomKey ? [zoomKey] : []}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
-  <SectionLabel title={t('page.zoom.section.behavior')} />
+  <SectionLabel icon="zoom-in" title={t('page.zoom.section.behavior')} />
   <Group>
     <Row
       settingId="zoom.startScale"
@@ -118,7 +126,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.zoom.section.cursor')} />
+  <SectionLabel icon="mouse-pointer-2" title={t('page.zoom.section.cursor')} />
   <Group>
     <Row settingId="zoom.cursorStyle" label={t('page.draw.zoomCursorStyle')} stackOnNarrow={true}>
       <span class="ink-cursor-active-name">{t(`page.draw.zoomCursorStyle.${cursorStyle}`)}</span>
@@ -193,12 +201,20 @@
   </Group>
 
   <div class="ink-zoom-callout">
-    <div class="ink-zoom-callout-icon">
-      <Icon name="zoom" size={16} />
+    <div class="ink-zoom-callout-icon" aria-hidden="true">
+      <Icon name="compass" size={16} />
     </div>
     <div class="ink-zoom-callout-body">
       <div class="ink-zoom-callout-title">{t('page.zoom.calloutTitle')}</div>
-      <div class="ink-zoom-callout-sub">{t('page.zoom.calloutSub')}</div>
+      <div class="ink-zoom-callout-sub">
+        {#each calloutSubParts as part, idx (idx)}
+          {#if part.kind === 'kbd'}
+            <kbd class="ink-inline-kbd">{part.text}</kbd>
+          {:else}
+            {part.text}
+          {/if}
+        {/each}
+      </div>
     </div>
   </div>
     </div>
@@ -213,11 +229,22 @@
   }
 
   .ink-zoom-cursor-grid {
+    position: relative;
     padding: 8px 16px 14px;
-    border-bottom: 1px solid var(--ink-line);
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  .ink-zoom-cursor-grid::after {
+    content: '';
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 0;
+    height: 1px;
+    background: var(--ink-row-divider);
+    pointer-events: none;
   }
 
   .ink-cursor-tile {
@@ -275,7 +302,7 @@
   }
 
   .ink-zoom-callout {
-    margin-top: 16px;
+    margin-top: 8px;
     display: flex;
     align-items: flex-start;
     gap: 12px;
@@ -283,15 +310,18 @@
     border-radius: var(--ink-r-card);
     border: 1px solid var(--ink-card-border);
     background: var(--ink-surface);
+    box-shadow: var(--ink-group-ring);
   }
 
   .ink-zoom-callout-icon {
     flex: none;
-    width: 30px;
-    height: 30px;
-    border-radius: 8px;
-    background: var(--ink-accent-soft);
-    color: var(--ink-accent-icon);
+    width: 32px;
+    height: 32px;
+    border-radius: var(--ink-r-tile);
+    background: var(--ink-tile-bg);
+    border: 1px solid var(--ink-tile-border);
+    box-shadow: var(--ink-tile-shadow);
+    color: var(--ink-tile-ink);
     display: grid;
     place-items: center;
   }

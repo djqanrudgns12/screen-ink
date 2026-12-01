@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import MakerCredit from '../components/MakerCredit.svelte';
@@ -8,16 +9,18 @@
   import { t } from '../i18n/index.svelte.js';
 
   /**
-   * 앱 정보 페이지 (v5 전용 화면 — 버전·업데이트·로컬 우선 개인정보·오픈소스 고지).
-   * @type {{ client: any }}
+   * 앱 정보 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·Display 폰트 통일·개인정보 상태·Lucide 고지).
+   * @type {{ client: any, onNavigateTab?: (tab: string) => void }}
    */
-  let { client } = $props();
+  let { client, onNavigateTab = undefined } = $props();
 
-  let version = $state('1.6.0');
+  let version = $state('1.7.0');
   let appChannel = $state('');
+  let telemetryEnabled = $state(true);
   let updateState = $state(/** @type {Record<string, any> | null} */ (null));
   let checkingUpdate = $state(false);
   let checkNotice = $state('');
+  let scrolled = $state(false);
   let checkSeq = 0;
   let pendingCheckRequestId = '';
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -95,7 +98,7 @@
         checkingUpdate = false;
         checkNotice = t('updateUi.checkResult.timeout');
       }
-    }, 20_000);
+    }, 40_000);
 
     try {
       await client?.whenUpdateReady?.();
@@ -115,16 +118,24 @@
     let alive = true;
     c.getState().then((s) => {
       if (!alive) return;
-      version = s.version ?? '1.6.0';
+      version = s.version ?? '1.7.0';
       appChannel = s.channel ?? '';
-      updateState = s.update ?? null;
+      telemetryEnabled = s.settings?.['telemetry.enabled'] ?? true;
     });
+    if (typeof c.getUpdateState === 'function') {
+      Promise.resolve(c.whenUpdateReady?.())
+        .then(() => c.getUpdateState?.())
+        .then((env) => {
+          if (alive) updateState = extractUpdateEnvelope(env).snapshot;
+        })
+        .catch(() => {});
+    }
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
         version = e.state.version ?? version;
         appChannel = e.state.channel ?? appChannel;
-        updateState = e.state.update ?? updateState;
+        telemetryEnabled = e.state.settings?.['telemetry.enabled'] ?? telemetryEnabled;
       } else if (e.type === 'update') {
         updateState = extractUpdateEnvelope(e.update).snapshot;
       } else if (e.type === 'updateCheckFinished' && e.result && e.result.requestId === pendingCheckRequestId) {
@@ -140,11 +151,14 @@
 
   let isStoreManaged = $derived(appChannel === 'msix-store');
   let updateStatus = $derived(updateState?.status ?? 'idle');
+  let hasPendingUpdate = $derived(
+    Boolean(updateState && ['available', 'downloading', 'verifying', 'ready', 'applying'].includes(updateStatus)),
+  );
   let updateAvailableVersion = $derived(updateState?.nextVersion ?? updateState?.availableVersion ?? '');
   let updateSub = $derived.by(() => {
     if (isStoreManaged) return t('update.storeManaged');
     if (checkingUpdate || updateStatus === 'checking') return t('updateUi.checkingBtn');
-    if (updateStatus === 'available' || updateStatus === 'ready') {
+    if (hasPendingUpdate) {
       return t('update.available', { v: updateAvailableVersion || version });
     }
     if (checkNotice) return checkNotice;
@@ -154,11 +168,14 @@
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('settings.info.title')}</h1>
-  </header>
+  <PageHeader
+    icon="info"
+    title={t('settings.info.title')}
+    subtitle={t('about.subtitle')}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner" data-setting-id="info.about">
       <div class="ink-about-hero">
         <span class="ink-about-icon">
@@ -173,7 +190,7 @@
     </div>
   </div>
 
-  <SectionLabel title={t('settings.info.appSection')} />
+  <SectionLabel icon="info" title={t('settings.info.appSection')} />
   <Group>
     <Row label={t('settings.info.version')}>
       <span class="ink-info-val ink-mono">{version}</span>
@@ -185,26 +202,54 @@
       <Row label={t('updateUi.checkBtn')} sub={t('update.storeManaged')} stackOnNarrow={true} />
     {:else}
       <Row label={t('updateUi.checkBtn')} sub={updateSub} stackOnNarrow={true}>
-        <button
-          type="button"
-          class="ink-btn ink-focus"
-          disabled={checkingUpdate || updateStatus === 'checking'}
-          onclick={handleCheckUpdate}
-        >
-          {checkingUpdate || updateStatus === 'checking' ? t('updateUi.checkingBtn') : t('updateUi.checkBtn')}
-        </button>
+        <div class="ink-update-actions">
+          {#if hasPendingUpdate}
+            <button
+              type="button"
+              class="ink-btn ink-focus"
+              onclick={() => void client?.run?.('update.open')}
+            >
+              {t('updateUi.openBtn')}
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="ink-btn ink-focus"
+            disabled={checkingUpdate || updateStatus === 'checking'}
+            onclick={handleCheckUpdate}
+          >
+            {checkingUpdate || updateStatus === 'checking' ? t('updateUi.checkingBtn') : t('updateUi.checkBtn')}
+          </button>
+        </div>
       </Row>
     {/if}
   </Group>
 
-  <SectionLabel title={t('about.privacy.section')} />
+  <SectionLabel icon="lock" title={t('about.privacy.section')} />
   <Group>
-    <Row label={t('about.privacy.label')} sub={t('about.privacy.sub')}>
-      <span class="ink-privacy-badge">{t('settings.info.connectTag')}</span>
+    <Row
+      label={t('about.privacy.label')}
+      sub={telemetryEnabled ? t('about.privacy.subTelemetryOn') : t('about.privacy.subTelemetryOff')}
+      stackOnNarrow={true}
+    >
+      <div class="ink-privacy-actions">
+        <span class="ink-privacy-badge" data-off={telemetryEnabled ? undefined : 'true'}>
+          {telemetryEnabled ? t('about.privacy.badgeOn') : t('about.privacy.badgeOff')}
+        </span>
+        {#if onNavigateTab}
+          <button
+            type="button"
+            class="ink-btn is-sm ink-focus"
+            onclick={() => onNavigateTab('general')}
+          >
+            {t('about.privacy.manageBtn')}
+          </button>
+        {/if}
+      </div>
     </Row>
   </Group>
 
-  <SectionLabel title={t('about.ossHeading')} />
+  <SectionLabel icon="file-text" title={t('about.ossHeading')} />
   <Group>
     <Row label={t('settings.info.opensource')} sub={t('about.ossSub')} stackOnNarrow={true}>
       <div class="ink-oss-list">
@@ -248,9 +293,9 @@
   }
 
   .ink-about-name {
-    font-family: var(--ink-font-heading, inherit);
+    font-family: var(--ink-font-display);
     font-size: var(--ink-fs-md);
-    font-weight: 600;
+    font-weight: 700;
     color: var(--ink-text);
   }
 
@@ -274,6 +319,14 @@
     color: var(--ink-text-2);
   }
 
+  .ink-privacy-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
   .ink-privacy-badge {
     padding: 2px 8px;
     border-radius: 999px;
@@ -281,6 +334,12 @@
     color: var(--ink-ok);
     font-size: 11px;
     font-weight: 600;
+  }
+
+  .ink-privacy-badge[data-off='true'] {
+    background: var(--ink-chip-bg);
+    color: var(--ink-text-2);
+    border: 1px solid var(--ink-line);
   }
 
   .ink-oss-list {
@@ -294,5 +353,12 @@
   .ink-oss-line {
     font-size: 11px;
     color: var(--ink-muted);
+  }
+
+  .ink-update-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 </style>

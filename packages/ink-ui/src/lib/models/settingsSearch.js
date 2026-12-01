@@ -531,12 +531,12 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: 'general.firstRun',
-    tab: 'general',
-    tabKey: 'settings.tab.general',
-    titleKo: '첫 실행 안내',
-    titleEn: 'First-run guide',
-    matchTexts: ['첫 실행 안내', 'First-run guide'],
-    keywords: ['처음', '카드', '온보딩', '다시 보기', 'onboarding', 'first run', 'welcome'],
+    tab: 'help',
+    tabKey: 'settings.tab.help',
+    titleKo: '시작 마법사 다시 열기',
+    titleEn: 'Reopen Setup Wizard',
+    matchTexts: ['시작 마법사 다시 열기', 'Reopen Setup Wizard', '첫 실행 안내', 'First-run guide'],
+    keywords: ['시작 마법사', '처음', '카드', '온보딩', '초기 설정', '다시 보기', '다시 열기', 'wizard', 'onboarding', 'first run', 'setup', 'welcome'],
   },
   {
     id: 'update.auto',
@@ -591,6 +591,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleEn: 'Reset all settings',
     matchTexts: ['모두 처음으로', 'Reset all settings'],
     keywords: ['초기화', '기본값', '되돌리기', '리셋', 'reset', 'default', 'restore'],
+  },
+  {
+    id: 'telemetry.enabled',
+    tab: 'general',
+    tabKey: 'settings.tab.general',
+    titleKo: '익명 사용 통계 보내기',
+    titleEn: 'Send anonymous usage statistics',
+    matchTexts: ['익명 사용 통계 보내기', 'Send anonymous usage statistics', '최근 보낸 항목 보기', 'View recent items'],
+    keywords: ['통계', '텔레메트리', '익명', '개인정보', '전송', '사용 통계', 'telemetry', 'analytics', 'usage', 'privacy', 'anonymous', 'opt-out'],
   },
 
   // ── 10 사용 설명서 9종 + 문제 해결 ──
@@ -692,7 +701,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     tabKey: 'settings.tab.info',
     titleKo: '정보 · 버전 · 오픈소스 고지',
     titleEn: 'About · Version · Open-source',
-    matchTexts: ['버전', 'Version', '오픈소스', 'Open-source notices', '글꼴', 'Fonts'],
+    matchTexts: ['버전', 'Version', '오픈소스', 'Open-source notices', '글꼴', 'Fonts', 'Lucide', 'Lucide Icons'],
     keywords: ['정보', '버전', '만든 이', '찰떡쌤', '라이선스', '오픈소스', '글꼴', '아이콘', 'pdf-lib', 'freesentation', 'paperlogy', 'sil ofl', '개인정보', '외부 전송', 'about', 'version', 'license', 'credits', 'opensource', 'fonts'],
   },
 ];

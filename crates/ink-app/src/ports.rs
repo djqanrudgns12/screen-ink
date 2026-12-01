@@ -924,3 +924,99 @@ pub trait WindowPinner: Send {
 #[derive(Default)]
 pub struct UnsupportedWindowPinner;
 impl WindowPinner for UnsupportedWindowPinner {}
+
+/// 익명 사용 통계 이벤트(네이티브 SSOT + WebView 브리지 공용).
+#[derive(Clone, Debug)]
+pub struct TelemetryEvent {
+    pub name: &'static str,
+    pub tool_id: Option<&'static str>,
+    pub counts_as_activity: bool,
+    pub props: serde_json::Map<String, Value>,
+}
+
+impl TelemetryEvent {
+    pub fn activity(name: &'static str, tool_id: Option<&'static str>) -> Self {
+        Self {
+            name,
+            tool_id,
+            counts_as_activity: true,
+            props: serde_json::Map::new(),
+        }
+    }
+
+    pub fn passive(name: &'static str, tool_id: Option<&'static str>) -> Self {
+        Self {
+            name,
+            tool_id,
+            counts_as_activity: false,
+            props: serde_json::Map::new(),
+        }
+    }
+
+    pub fn prop(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.props.insert(key.to_string(), value.into());
+        self
+    }
+
+    pub fn prop_opt(mut self, key: &str, value: Option<Value>) -> Self {
+        if let Some(v) = value {
+            self.props.insert(key.to_string(), v);
+        }
+        self
+    }
+}
+
+/// 핫패스 무지연 통계 싱크 포트(`try_send`만 수행해 캡처 진입 시간 `M1`을 막지 않는다).
+pub trait TelemetrySink: Send + Sync {
+    fn record(&self, event: TelemetryEvent);
+}
+
+#[derive(Default)]
+pub struct NoopTelemetry;
+
+impl TelemetrySink for NoopTelemetry {
+    fn record(&self, _event: TelemetryEvent) {}
+}
+
+pub fn duration_bucket_secs(secs: u64) -> &'static str {
+    if secs < 60 {
+        "<1m"
+    } else if secs < 300 {
+        "1_5m"
+    } else if secs < 900 {
+        "5_15m"
+    } else {
+        "15m+"
+    }
+}
+
+pub fn after_ms_bucket(ms: u64) -> &'static str {
+    if ms < 1_000 {
+        "<1s"
+    } else if ms < 5_000 {
+        "1_5s"
+    } else {
+        "5s+"
+    }
+}
+
+pub fn strokes_bucket(count: usize) -> &'static str {
+    match count {
+        0 => "0",
+        1..=5 => "1_5",
+        6..=20 => "6_20",
+        _ => "21+",
+    }
+}
+
+pub fn scale_bucket(scale: f64) -> &'static str {
+    if scale < 2.0 {
+        "1_2x"
+    } else if scale < 3.0 {
+        "2_3x"
+    } else if scale < 5.0 {
+        "3_5x"
+    } else {
+        "5x+"
+    }
+}

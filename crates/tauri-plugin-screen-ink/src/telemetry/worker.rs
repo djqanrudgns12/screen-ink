@@ -1,0 +1,1052 @@
+use super::schema::{
+    current_arch, current_os, sanitize_event_props, TelemetryPreviewItem, MAX_PREVIEW_ITEMS, TELEMETRY_MARKER_EVENT,
+    TELEMETRY_SCHEMA_VERSION,
+};
+use super::store::{
+    delete_state_file, generate_ephemeral_id, generate_session_id, kst_date_from_unix, load_state, save_state_atomic,
+    utc_iso_from_unix, utc_minute_bucket, QueuedEvent, TelemetryDiskState, MAX_QUEUE_LEN, STATE_FILE_NAME,
+};
+use super::transport::{SendOutcome, TelemetryTransport};
+use ink_app::TelemetryEvent;
+use serde_json::{Map, Value};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const BATCH_TRIGGER_COUNT: usize = 20;
+pub const INITIAL_ACTIVE_FLUSH_SECS: u64 = 30;
+pub const PERIODIC_FLUSH_SECS: u64 = 120;
+pub const SESSION_IDLE_SECS: u64 = 1_800;
+pub const DISK_DEBOUNCE_SECS: u64 = 5;
+pub const MAX_BATCH_BYTES: usize = 28 * 1024;
+pub const MAX_BACKOFF_SECS: u64 = 900;
+pub const SHUTDOWN_WAIT_MS: u64 = 250;
+
+pub enum TelemetryCmd {
+    Event(TelemetryEvent),
+    SetEnabled(bool),
+    FlushAndStop(Arc<(Mutex<bool>, Condvar)>),
+}
+
+pub struct WorkerConfig {
+    pub data_dir: PathBuf,
+    pub writable: bool,
+    pub initial_enabled: bool,
+    pub app_version: String,
+    pub channel: String,
+    pub environment: String,
+    pub endpoint: String,
+}
+
+pub struct TelemetryWorkerCore {
+    state_path: PathBuf,
+    writable: bool,
+    enabled: bool,
+    generation: u64,
+    app_version: String,
+    channel: String,
+    environment: String,
+    endpoint: String,
+    state: TelemetryDiskState,
+    session_id: Option<String>,
+    last_activity_unix: Option<u64>,
+    active_minutes_sent: HashSet<u64>,
+    tool_minutes_sent: HashSet<(String, u64)>,
+    first_activity_seen: bool,
+    last_flush_unix: Option<u64>,
+    started_at_unix: u64,
+    backoff_until_unix: Option<u64>,
+    backoff_streak: u32,
+    dirty_since_unix: Option<u64>,
+    preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
+    enabled_flag: Arc<AtomicBool>,
+}
+
+impl TelemetryWorkerCore {
+    pub fn new(cfg: WorkerConfig, preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>, enabled_flag: Arc<AtomicBool>, now_unix: u64) -> Self {
+        let state_path = cfg.data_dir.join(STATE_FILE_NAME);
+        let kst_today = kst_date_from_unix(now_unix);
+        let mut state = if cfg.enabled_state_load_allowed() && cfg.writable {
+            load_state(&state_path)
+        } else {
+            TelemetryDiskState {
+                schema_version: TELEMETRY_SCHEMA_VERSION,
+                ..Default::default()
+            }
+        };
+        if cfg.initial_enabled {
+            if state.ephemeral_date_kst != kst_today || state.ephemeral_id.is_empty() {
+                state.ephemeral_date_kst = kst_today;
+                state.ephemeral_id = generate_ephemeral_id(&state.ephemeral_date_kst);
+                state.last_active_date_kst.clear();
+            }
+        } else {
+            state.queue.clear();
+            state.ephemeral_id.clear();
+            state.ephemeral_date_kst.clear();
+            state.last_active_date_kst.clear();
+            if cfg.writable {
+                delete_state_file(&state_path);
+            }
+        }
+        enabled_flag.store(cfg.initial_enabled, Ordering::Release);
+
+        Self {
+            state_path,
+            writable: cfg.writable,
+            enabled: cfg.initial_enabled,
+            generation: 1,
+            app_version: cfg.app_version,
+            channel: cfg.channel,
+            environment: cfg.environment,
+            endpoint: cfg.endpoint,
+            state,
+            session_id: None,
+            last_activity_unix: None,
+            active_minutes_sent: HashSet::new(),
+            tool_minutes_sent: HashSet::new(),
+            first_activity_seen: false,
+            last_flush_unix: None,
+            started_at_unix: now_unix,
+            backoff_until_unix: None,
+            backoff_streak: 0,
+            dirty_since_unix: None,
+            preview_ring,
+            enabled_flag,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[cfg(test)]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[cfg(test)]
+    pub fn queue_len(&self) -> usize {
+        self.state.queue.len()
+    }
+
+    #[cfg(test)]
+    pub fn ephemeral_id(&self) -> &str {
+        &self.state.ephemeral_id
+    }
+
+    #[cfg(test)]
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    fn ensure_kst_rotation(&mut self, now_unix: u64) {
+        let today = kst_date_from_unix(now_unix);
+        if self.state.ephemeral_date_kst != today || self.state.ephemeral_id.is_empty() {
+            self.state.ephemeral_date_kst = today.clone();
+            self.state.ephemeral_id = generate_ephemeral_id(&today);
+            self.state.last_active_date_kst.clear();
+            // KST 자정 교차 시 $session_id 동시 회전 + 분당 중복 방지 셋 초기화(전날 세션 분리)
+            self.session_id = None;
+            self.last_activity_unix = None;
+            self.active_minutes_sent.clear();
+            self.tool_minutes_sent.clear();
+            self.dirty_since_unix.get_or_insert(now_unix);
+        }
+    }
+
+    fn base_props(&self) -> Map<String, Value> {
+        let mut props = Map::new();
+        props.insert("schema_version".into(), Value::from(TELEMETRY_SCHEMA_VERSION));
+        props.insert("app_version".into(), Value::from(self.app_version.clone()));
+        props.insert("os".into(), Value::from(current_os()));
+        props.insert("arch".into(), Value::from(current_arch()));
+        props.insert("channel".into(), Value::from(self.channel.clone()));
+        props.insert("environment".into(), Value::from(self.environment.clone()));
+        props.insert("$process_person_profile".into(), Value::Bool(false));
+        props.insert("$geoip_disable".into(), Value::Bool(true));
+        props.insert("$ip".into(), Value::from("0.0.0.0"));
+        if let Some(sid) = &self.session_id {
+            props.insert("$session_id".into(), Value::from(sid.clone()));
+        }
+        props
+    }
+
+    fn push_event(&mut self, name: &str, tool_id: Option<&str>, event_props: Map<String, Value>, now_unix: u64) {
+        let mut props = self.base_props();
+        for (k, v) in event_props {
+            props.insert(k, v);
+        }
+        let timestamp = utc_iso_from_unix(now_unix);
+        let item = QueuedEvent {
+            event: name.to_string(),
+            distinct_id: self.state.ephemeral_id.clone(),
+            timestamp: timestamp.clone(),
+            properties: props.clone(),
+        };
+        if self.state.queue.len() >= MAX_QUEUE_LEN {
+            self.state.queue.pop_front();
+        }
+        self.state.queue.push_back(item);
+        self.dirty_since_unix.get_or_insert(now_unix);
+
+        if let Ok(mut ring) = self.preview_ring.lock() {
+            if ring.len() >= MAX_PREVIEW_ITEMS {
+                ring.pop_front();
+            }
+            ring.push_back(TelemetryPreviewItem {
+                event: name.to_string(),
+                tool_id: tool_id.map(str::to_string),
+                timestamp,
+                properties: props,
+            });
+        }
+    }
+
+    pub fn maybe_emit_app_version_seen(&mut self, now_unix: u64) {
+        if !self.enabled {
+            return;
+        }
+        self.ensure_kst_rotation(now_unix);
+        if self.state.last_seen_version == self.app_version {
+            return;
+        }
+        let mut extra = Map::new();
+        if !self.state.last_seen_version.is_empty() {
+            extra.insert("prev_version".into(), Value::from(self.state.last_seen_version.clone()));
+        }
+        self.state.last_seen_version = self.app_version.clone();
+        self.push_event("app_version_seen", None, extra, now_unix);
+    }
+
+    pub fn handle_event(&mut self, ev: TelemetryEvent, now_unix: u64) {
+        if !self.enabled {
+            return;
+        }
+        let Some(clean_props) = sanitize_event_props(ev.name, &ev.props) else {
+            return;
+        };
+        self.ensure_kst_rotation(now_unix);
+
+        if ev.counts_as_activity {
+            let need_new_session = match self.last_activity_unix {
+                None => true,
+                Some(prev) => now_unix.saturating_sub(prev) >= SESSION_IDLE_SECS,
+            };
+            if need_new_session || self.session_id.is_none() {
+                self.session_id = Some(generate_session_id());
+                self.push_event("session_started", None, Map::new(), now_unix);
+            }
+            self.last_activity_unix = Some(now_unix);
+
+            if !self.first_activity_seen {
+                self.first_activity_seen = true;
+                let target_base = now_unix.saturating_sub(PERIODIC_FLUSH_SECS - INITIAL_ACTIVE_FLUSH_SECS);
+                if self.last_flush_unix.is_none() || self.last_flush_unix.is_some_and(|b| b > target_base) {
+                    // 첫 활동 후 30초 경과 시 1차 플러시되도록 기준점을 맞춘다.
+                    self.last_flush_unix = Some(target_base);
+                }
+            }
+
+            let kst_today = self.state.ephemeral_date_kst.clone();
+            if self.state.last_active_date_kst != kst_today {
+                self.state.last_active_date_kst = kst_today;
+                self.push_event("app_active", None, Map::new(), now_unix);
+            }
+
+            let minute_bucket = utc_minute_bucket(now_unix);
+            if self.active_minutes_sent.insert(minute_bucket) {
+                let mut mprops = Map::new();
+                if let Some(tid) = ev.tool_id {
+                    mprops.insert("tool_id".into(), Value::from(tid));
+                }
+                self.push_event("active_minute", ev.tool_id, mprops, now_unix);
+            }
+            if let Some(tid) = ev.tool_id {
+                if self.tool_minutes_sent.insert((tid.to_string(), minute_bucket)) {
+                    let mut tprops = Map::new();
+                    tprops.insert("tool_id".into(), Value::from(tid));
+                    self.push_event(TELEMETRY_MARKER_EVENT, Some(tid), tprops, now_unix);
+                }
+            }
+        }
+
+        self.push_event(ev.name, ev.tool_id, clean_props, now_unix);
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool, now_unix: u64) {
+        if self.enabled == enabled {
+            return;
+        }
+        self.enabled = enabled;
+        self.enabled_flag.store(enabled, Ordering::Release);
+        self.generation = self.generation.saturating_add(1);
+        if !enabled {
+            self.state.queue.clear();
+            self.state.ephemeral_id.clear();
+            self.state.ephemeral_date_kst.clear();
+            self.state.last_active_date_kst.clear();
+            self.session_id = None;
+            self.last_activity_unix = None;
+            self.active_minutes_sent.clear();
+            self.tool_minutes_sent.clear();
+            self.first_activity_seen = false;
+            self.backoff_until_unix = None;
+            self.backoff_streak = 0;
+            self.dirty_since_unix = None;
+            if let Ok(mut ring) = self.preview_ring.lock() {
+                ring.clear();
+            }
+            if self.writable {
+                delete_state_file(&self.state_path);
+            }
+        } else {
+            let today = kst_date_from_unix(now_unix);
+            self.state.ephemeral_date_kst = today.clone();
+            self.state.ephemeral_id = generate_ephemeral_id(&today);
+            self.state.last_active_date_kst.clear();
+            self.dirty_since_unix = Some(now_unix);
+            save_state_atomic(&self.state_path, &self.state, self.writable);
+            self.dirty_since_unix = None;
+        }
+    }
+
+    pub fn should_flush(&self, now_unix: u64, force: bool) -> bool {
+        if !self.enabled || self.state.queue.is_empty() {
+            return false;
+        }
+        if let Some(until) = self.backoff_until_unix {
+            if now_unix < until {
+                return false;
+            }
+        }
+        if force || self.state.queue.len() >= BATCH_TRIGGER_COUNT {
+            return true;
+        }
+        let base = self.last_flush_unix.unwrap_or(self.started_at_unix);
+        now_unix.saturating_sub(base) >= PERIODIC_FLUSH_SECS
+    }
+
+    fn take_byte_bounded_chunk(&self, max_bytes: usize) -> Vec<QueuedEvent> {
+        let mut out = Vec::new();
+        let mut total_bytes = 24usize;
+        for item in self.state.queue.iter().take(50) {
+            let item_size = serde_json::to_vec(item).map(|v| v.len()).unwrap_or(512);
+            if !out.is_empty() && total_bytes.saturating_add(item_size + 1) > max_bytes {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(item_size + 1);
+            out.push(item.clone());
+        }
+        out
+    }
+
+    fn send_with_halving_split(&mut self, transport: &mut dyn TelemetryTransport, chunk: Vec<QueuedEvent>, now_unix: u64) -> Result<usize, ()> {
+        let gen_at_start = self.generation;
+        match transport.send_batch(&self.endpoint, &chunk) {
+            SendOutcome::Accepted => {
+                if self.generation != gen_at_start {
+                    return Ok(0);
+                }
+                self.backoff_until_unix = None;
+                self.backoff_streak = 0;
+                Ok(chunk.len())
+            }
+            SendOutcome::BadRequestOrTooLarge(_) => {
+                if self.generation != gen_at_start {
+                    return Ok(0);
+                }
+                if chunk.len() <= 1 {
+                    // 단건 불량 항목 폐기 (Head-of-Line 블로킹 차단)
+                    return Ok(chunk.len());
+                }
+                let mid = chunk.len() / 2;
+                let left = chunk[..mid].to_vec();
+                let right = chunk[mid..].to_vec();
+                let mut popped = 0usize;
+                match transport.send_batch(&self.endpoint, &left) {
+                    SendOutcome::Accepted => {
+                        self.backoff_until_unix = None;
+                        self.backoff_streak = 0;
+                        popped += left.len();
+                    }
+                    SendOutcome::BadRequestOrTooLarge(_) => {
+                        // 분할 후에도 400/413이면 불량 조각 폐기
+                        popped += left.len();
+                    }
+                    SendOutcome::Retryable { retry_after_secs, .. } => {
+                        transport.reset_client();
+                        self.apply_backoff(now_unix, retry_after_secs);
+                        return Err(());
+                    }
+                }
+                match transport.send_batch(&self.endpoint, &right) {
+                    SendOutcome::Accepted => {
+                        self.backoff_until_unix = None;
+                        self.backoff_streak = 0;
+                        popped += right.len();
+                    }
+                    SendOutcome::BadRequestOrTooLarge(_) => {
+                        popped += right.len();
+                    }
+                    SendOutcome::Retryable { retry_after_secs, .. } => {
+                        transport.reset_client();
+                        self.apply_backoff(now_unix, retry_after_secs);
+                        if popped > 0 {
+                            for _ in 0..popped {
+                                self.state.queue.pop_front();
+                            }
+                            self.dirty_since_unix.get_or_insert(now_unix);
+                        }
+                        return Err(());
+                    }
+                }
+                Ok(popped)
+            }
+            SendOutcome::Retryable { retry_after_secs, .. } => {
+                if self.generation != gen_at_start {
+                    return Ok(0);
+                }
+                transport.reset_client();
+                self.apply_backoff(now_unix, retry_after_secs);
+                Err(())
+            }
+        }
+    }
+
+    fn apply_backoff(&mut self, now_unix: u64, retry_after_secs: Option<u64>) {
+        let wait = if let Some(explicit) = retry_after_secs {
+            self.backoff_streak = 0;
+            explicit.clamp(1, 86_400)
+        } else {
+            let base = 30u64.saturating_mul(1u64 << self.backoff_streak.min(5)).min(MAX_BACKOFF_SECS);
+            self.backoff_streak = self.backoff_streak.saturating_add(1).min(5);
+            base
+        };
+        self.backoff_until_unix = Some(now_unix.saturating_add(wait));
+    }
+
+    pub fn flush_once(&mut self, transport: &mut dyn TelemetryTransport, now_unix: u64, force: bool) {
+        if !self.should_flush(now_unix, force) {
+            return;
+        }
+        save_state_atomic(&self.state_path, &self.state, self.writable);
+        self.dirty_since_unix = None;
+
+        while !self.state.queue.is_empty() {
+            if !self.enabled || !self.enabled_flag.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(until) = self.backoff_until_unix {
+                if now_unix < until {
+                    break;
+                }
+            }
+            let chunk = self.take_byte_bounded_chunk(MAX_BATCH_BYTES);
+            if chunk.is_empty() {
+                break;
+            }
+            match self.send_with_halving_split(transport, chunk, now_unix) {
+                Ok(0) => break,
+                Ok(popped) => {
+                    if !self.enabled || !self.enabled_flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    for _ in 0..popped {
+                        self.state.queue.pop_front();
+                    }
+                    self.last_flush_unix = Some(now_unix);
+                    self.dirty_since_unix = Some(now_unix);
+                }
+                Err(()) => {
+                    if !self.enabled || !self.enabled_flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    self.last_flush_unix = Some(now_unix);
+                    break;
+                }
+            }
+        }
+        if self.enabled && self.enabled_flag.load(Ordering::Acquire) {
+            save_state_atomic(&self.state_path, &self.state, self.writable);
+            self.dirty_since_unix = None;
+        }
+    }
+
+    pub fn maybe_debounce_save(&mut self, now_unix: u64) {
+        if !self.enabled {
+            return;
+        }
+        if let Some(dirty_at) = self.dirty_since_unix {
+            if now_unix.saturating_sub(dirty_at) >= DISK_DEBOUNCE_SECS {
+                save_state_atomic(&self.state_path, &self.state, self.writable);
+                self.dirty_since_unix = None;
+            }
+        }
+    }
+
+    pub fn flush_and_stop(&mut self, transport: &mut dyn TelemetryTransport, now_unix: u64) {
+        if self.enabled {
+            self.flush_once(transport, now_unix, true);
+            save_state_atomic(&self.state_path, &self.state, self.writable);
+            self.dirty_since_unix = None;
+        }
+    }
+}
+
+trait WorkerConfigExt {
+    fn enabled_state_load_allowed(&self) -> bool;
+}
+
+impl WorkerConfigExt for WorkerConfig {
+    fn enabled_state_load_allowed(&self) -> bool {
+        self.initial_enabled
+    }
+}
+
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub fn run_worker_loop(
+    cfg: WorkerConfig,
+    rx: std::sync::mpsc::Receiver<TelemetryCmd>,
+    preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
+    enabled_flag: Arc<AtomicBool>,
+    mut transport: Box<dyn TelemetryTransport>,
+) {
+    let mut core = TelemetryWorkerCore::new(cfg, preview_ring, enabled_flag, unix_now_secs());
+    core.maybe_emit_app_version_seen(unix_now_secs());
+
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(TelemetryCmd::Event(ev)) => {
+                core.handle_event(ev, unix_now_secs());
+                while let Ok(more) = rx.try_recv() {
+                    match more {
+                        TelemetryCmd::Event(ev2) => core.handle_event(ev2, unix_now_secs()),
+                        TelemetryCmd::SetEnabled(v) => core.set_enabled(v, unix_now_secs()),
+                        TelemetryCmd::FlushAndStop(latch) => {
+                            core.flush_and_stop(&mut *transport, unix_now_secs());
+                            let (lock, cv) = &*latch;
+                            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                            cv.notify_all();
+                            return;
+                        }
+                    }
+                }
+            }
+            Ok(TelemetryCmd::SetEnabled(v)) => {
+                core.set_enabled(v, unix_now_secs());
+            }
+            Ok(TelemetryCmd::FlushAndStop(latch)) => {
+                core.flush_and_stop(&mut *transport, unix_now_secs());
+                let (lock, cv) = &*latch;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cv.notify_all();
+                return;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                core.flush_and_stop(&mut *transport, unix_now_secs());
+                return;
+            }
+        }
+        let now = unix_now_secs();
+        core.flush_once(&mut *transport, now, false);
+        core.maybe_debounce_save(now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::mpsc;
+
+    struct FakeTransport {
+        outcomes: VecDeque<SendOutcome>,
+        sent_batches: Vec<Vec<QueuedEvent>>,
+        reset_count: usize,
+        default_outcome: SendOutcome,
+    }
+
+    impl FakeTransport {
+        fn new(outcomes: impl IntoIterator<Item = SendOutcome>) -> Self {
+            Self {
+                outcomes: outcomes.into_iter().collect(),
+                sent_batches: Vec::new(),
+                reset_count: 0,
+                default_outcome: SendOutcome::Accepted,
+            }
+        }
+    }
+
+    impl TelemetryTransport for FakeTransport {
+        fn send_batch(&mut self, _endpoint: &str, batch: &[QueuedEvent]) -> SendOutcome {
+            self.sent_batches.push(batch.to_vec());
+            self.outcomes.pop_front().unwrap_or(self.default_outcome)
+        }
+
+        fn reset_client(&mut self) {
+            self.reset_count += 1;
+        }
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("shookshok-tel-{tag}-{}", crate::telemetry::store::generate_session_id()));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn mk_core(dir: &Path, initial_enabled: bool, writable: bool, now_unix: u64) -> TelemetryWorkerCore {
+        let ring = Arc::new(Mutex::new(VecDeque::new()));
+        let flag = Arc::new(AtomicBool::new(initial_enabled));
+        TelemetryWorkerCore::new(
+            WorkerConfig {
+                data_dir: dir.to_path_buf(),
+                writable,
+                initial_enabled,
+                app_version: "1.7.0".into(),
+                channel: "win-store".into(),
+                environment: "test".into(),
+                endpoint: "https://telemetry.ssamuniverse.com/v1/batch".into(),
+            },
+            ring,
+            flag,
+            now_unix,
+        )
+    }
+
+    #[test]
+    fn t01_kst_자정_회전시_ephemeral_id와_session_id를_동시_회전한다() {
+        let dir = tmp_dir("t01");
+        // 2026-12-01 14:59:59 UTC == 2026-12-01 23:59:59 KST
+        let before_mid = 1_796_137_199;
+        let after_mid = before_mid + 10;
+        let mut core = mk_core(&dir, true, true, before_mid);
+        let id1 = core.ephemeral_id().to_string();
+        core.handle_event(TelemetryEvent::activity("capture_completed", Some("capture_region")), before_mid);
+        let sid1 = core.session_id().unwrap().to_string();
+
+        core.handle_event(TelemetryEvent::activity("capture_completed", Some("capture_region")), after_mid);
+        let id2 = core.ephemeral_id().to_string();
+        let sid2 = core.session_id().unwrap().to_string();
+
+        assert_ne!(id1, id2);
+        assert!(id2.starts_with("eph-2026-12-02-"));
+        assert_ne!(sid1, sid2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t02_오프라인_큐_항목은_자정_후에도_생성시점_distinct_id와_timestamp를_유지한다() {
+        let dir = tmp_dir("t02");
+        let before_mid = 1_796_137_190;
+        let after_mid = before_mid + 60;
+        let mut core = mk_core(&dir, true, true, before_mid);
+        let old_id = core.ephemeral_id().to_string();
+        core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", false), before_mid);
+        core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", true), after_mid);
+        let new_id = core.ephemeral_id().to_string();
+
+        let mut tr = FakeTransport::new([]);
+        core.flush_once(&mut tr, after_mid, true);
+        assert_eq!(tr.sent_batches[0][0].distinct_id, old_id);
+        assert_eq!(tr.sent_batches[0][1].distinct_id, new_id);
+        assert_ne!(tr.sent_batches[0][0].timestamp, tr.sent_batches[0][1].timestamp);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t03_30분_무활동후_세션_분할_및_session_started_재발행() {
+        let dir = tmp_dir("t03");
+        let t0 = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, t0);
+        core.handle_event(TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "copy"), t0);
+        let sid1 = core.session_id().unwrap().to_string();
+        core.handle_event(TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "save"), t0 + 1799);
+        assert_eq!(core.session_id(), Some(sid1.as_str()));
+
+        core.handle_event(TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "close"), t0 + 1799 + 1800);
+        let sid2 = core.session_id().unwrap().to_string();
+        assert_ne!(sid1, sid2);
+
+        let session_starts = core.state.queue.iter().filter(|e| e.event == "session_started").count();
+        assert_eq!(session_starts, 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t04_app_version_seen은_버전당_1회만_발행한다() {
+        let dir = tmp_dir("t04");
+        let now = 1_796_100_000;
+        let mut c1 = mk_core(&dir, true, true, now);
+        c1.maybe_emit_app_version_seen(now);
+        assert_eq!(c1.state.queue.iter().filter(|e| e.event == "app_version_seen").count(), 1);
+        save_state_atomic(&dir.join(STATE_FILE_NAME), &c1.state, true);
+
+        let mut c2 = mk_core(&dir, true, true, now + 10);
+        c2.maybe_emit_app_version_seen(now + 10);
+        assert_eq!(c2.state.queue.iter().filter(|e| e.event == "app_version_seen").count(), 1);
+
+        // 버전 업그레이드 시 prev_version 포함해 1회 추가
+        c2.app_version = "1.8.0".into();
+        c2.maybe_emit_app_version_seen(now + 20);
+        let last = c2.state.queue.back().unwrap();
+        assert_eq!(last.event, "app_version_seen");
+        assert_eq!(last.properties.get("prev_version").and_then(Value::as_str), Some("1.7.0"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t05_비활동_이벤트는_active_minute과_session을_생성하지_않는다() {
+        let dir = tmp_dir("t05");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", true), now);
+        core.handle_event(TelemetryEvent::passive("app_error", None).prop("area", "capture").prop("code", "timeout"), now + 1);
+        core.handle_event(TelemetryEvent::passive("update_action", Some("system_ui")).prop("action", "popup_shown"), now + 2);
+        core.handle_event(TelemetryEvent::passive("timer_run_action", Some("timer")).prop("action", "completed"), now + 3);
+
+        assert_eq!(core.session_id(), None);
+        assert!(core.state.queue.iter().all(|e| !matches!(e.event.as_str(), "session_started" | "app_active" | "active_minute" | "tool_active_minute")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t06_active_minute은_utc_분당_1회만_중복_없이_발행한다() {
+        let dir = tmp_dir("t06");
+        let now = 1_796_100_020; // exact minute + 20s
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::activity("draw_exported", Some("draw")).prop("action", "copy"), now);
+        core.handle_event(TelemetryEvent::activity("draw_exported", Some("draw")).prop("action", "save"), now + 10);
+        core.handle_event(TelemetryEvent::activity("draw_exported", Some("draw")).prop("action", "copy"), now + 60);
+
+        assert_eq!(core.state.queue.iter().filter(|e| e.event == "active_minute").count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t07_tool_active_minute은_tool_id와_utc_분_조합당_1회씩_발행한다() {
+        let dir = tmp_dir("t07");
+        let now = 1_796_100_020;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::activity("draw_exported", Some("draw")).prop("action", "copy"), now);
+        core.handle_event(TelemetryEvent::activity("draw_exported", Some("draw")).prop("action", "save"), now + 5);
+        core.handle_event(TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "copy"), now + 6);
+
+        let tool_mins: Vec<&str> = core
+            .state
+            .queue
+            .iter()
+            .filter(|e| e.event == "tool_active_minute")
+            .filter_map(|e| e.properties.get("tool_id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(tool_mins, vec!["draw", "pin"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t08_비활성_옵트아웃_시_큐와_세션과_디스크를_즉시_삭제하고_세대를_올린다() {
+        let dir = tmp_dir("t08");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::activity("capture_restored", Some("capture_region")), now);
+        save_state_atomic(&dir.join(STATE_FILE_NAME), &core.state, true);
+        assert!(dir.join(STATE_FILE_NAME).is_file());
+        let old_gen = core.generation();
+
+        core.set_enabled(false, now + 1);
+        assert!(!core.is_enabled());
+        assert_eq!(core.generation(), old_gen + 1);
+        assert_eq!(core.queue_len(), 0);
+        assert_eq!(core.session_id(), None);
+        assert_eq!(core.preview_ring.lock().unwrap().len(), 0);
+        assert!(!dir.join(STATE_FILE_NAME).exists());
+
+        core.handle_event(TelemetryEvent::activity("capture_restored", Some("capture_region")), now + 2);
+        assert_eq!(core.queue_len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t09_옵트아웃_후_재활성_시_새_ephemeral_id를_발급한다() {
+        let dir = tmp_dir("t09");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        let id1 = core.ephemeral_id().to_string();
+        core.set_enabled(false, now + 1);
+        core.set_enabled(true, now + 2);
+        let id2 = core.ephemeral_id().to_string();
+        assert_ne!(id1, id2);
+        assert!(!id2.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t10_화이트리스트_외_이벤트와_금지속성_과대문자열은_차단된다() {
+        let dir = tmp_dir("t10");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::passive("unknown_evil_event", None), now);
+        assert_eq!(core.queue_len(), 0);
+
+        let long = "x".repeat(80);
+        core.handle_event(
+            TelemetryEvent::passive("app_error", None)
+                .prop("area", "capture")
+                .prop("code", "wgc_fail")
+                .prop("window_title", "Secret.xlsx")
+                .prop("file_path", long)
+                .prop("user_email", "a@b.com"),
+            now + 1,
+        );
+        let q = core.state.queue.back().unwrap();
+        assert_eq!(q.properties.get("area").and_then(Value::as_str), Some("capture"));
+        assert!(!q.properties.contains_key("window_title"));
+        assert!(!q.properties.contains_key("file_path"));
+        assert!(!q.properties.contains_key("user_email"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t11_400_413_응답시_배치를_절반_분할_재시도후_불량_조각을_폐기한다() {
+        let dir = tmp_dir("t11");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        for i in 0..4 {
+            core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", i % 2 == 0), now + i);
+        }
+        assert_eq!(core.queue_len(), 4);
+
+        // 1차(4건) 400 -> 분할 left(2건) 400(폐기), right(2건) 202
+        let mut tr = FakeTransport::new([
+            SendOutcome::BadRequestOrTooLarge(400),
+            SendOutcome::BadRequestOrTooLarge(400),
+            SendOutcome::Accepted,
+        ]);
+        core.flush_once(&mut tr, now + 10, true);
+        assert_eq!(core.queue_len(), 0);
+        assert_eq!(tr.sent_batches.len(), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t12_429_retry_after와_5xx_오류시_클라이언트_리셋_및_지수백오프를_적용한다() {
+        let dir = tmp_dir("t12");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", false), now);
+
+        let mut tr = FakeTransport::new([
+            SendOutcome::Retryable {
+                status: Some(429),
+                retry_after_secs: Some(45),
+            },
+            SendOutcome::Retryable {
+                status: Some(503),
+                retry_after_secs: None,
+            },
+            SendOutcome::Accepted,
+        ]);
+        core.flush_once(&mut tr, now + 10, true);
+        assert_eq!(tr.reset_count, 1);
+        assert_eq!(core.backoff_until_unix, Some(now + 10 + 45));
+        assert!(!core.should_flush(now + 54, true));
+
+        // 503 무헤더 -> 30초 지수 백오프
+        core.flush_once(&mut tr, now + 55, true);
+        assert_eq!(tr.reset_count, 2);
+        assert_eq!(core.backoff_until_unix, Some(now + 55 + 30));
+
+        core.flush_once(&mut tr, now + 85, true);
+        assert_eq!(core.queue_len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t13_20건_첫30초_120초_배치_전송_트리거가_정확하다() {
+        let dir = tmp_dir("t13");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::activity("capture_restored", Some("capture_region")), now);
+        assert!(!core.should_flush(now + 29, false));
+        assert!(core.should_flush(now + 30, false));
+
+        let mut tr = FakeTransport::new([]);
+        core.flush_once(&mut tr, now + 30, false);
+        assert_eq!(core.queue_len(), 0);
+
+        core.handle_event(TelemetryEvent::passive("app_error", None).prop("area", "update").prop("code", "net"), now + 35);
+        assert!(!core.should_flush(now + 149, false));
+        assert!(core.should_flush(now + 150, false));
+
+        for i in 0..19 {
+            core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", false), now + 155 + i);
+        }
+        assert!(core.queue_len() >= BATCH_TRIGGER_COUNT);
+        assert!(core.should_flush(now + 155, false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t14_5초_디바운스_저장_및_재기동_복원_왕복이_동작한다() {
+        let dir = tmp_dir("t14");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.maybe_emit_app_version_seen(now);
+        core.maybe_debounce_save(now + 4);
+        assert!(!dir.join(STATE_FILE_NAME).exists());
+        core.maybe_debounce_save(now + 5);
+        assert!(dir.join(STATE_FILE_NAME).is_file());
+
+        let restored = mk_core(&dir, true, true, now + 10);
+        assert_eq!(restored.state.last_seen_version, "1.7.0");
+        assert_eq!(restored.ephemeral_id(), core.ephemeral_id());
+        assert_eq!(restored.queue_len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t15_오프라인_큐_500건_fifo_상한을_지킨다() {
+        let dir = tmp_dir("t15");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        for i in 0..520u64 {
+            core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", i == 519), now + i);
+        }
+        assert_eq!(core.queue_len(), MAX_QUEUE_LEN);
+        assert_eq!(core.state.queue.back().unwrap().properties.get("autostart").and_then(Value::as_bool), Some(true));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t16_단일_배치_28kib_초과시_자동_분할_전송한다() {
+        let dir = tmp_dir("t16");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        let long_tools: Vec<String> = (0..12).map(|i| format!("long_tool_identifier_name_{i:04}")).collect();
+        for i in 0..45u64 {
+            core.handle_event(
+                TelemetryEvent::passive("draw_session_finished", Some("draw"))
+                    .prop("tools_used", long_tools.clone())
+                    .prop("shapes_used", long_tools.clone())
+                    .prop("duration_bucket", "5_15m"),
+                now + i,
+            );
+        }
+        let mut tr = FakeTransport::new([]);
+        core.flush_once(&mut tr, now + 50, true);
+        assert!(tr.sent_batches.len() >= 2);
+        for batch in &tr.sent_batches {
+            let sz = serde_json::to_vec(batch).unwrap().len();
+            assert!(sz <= MAX_BATCH_BYTES + 1024);
+        }
+        assert_eq!(core.queue_len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t17_최근_보낸_항목_미리보기는_최대_20건_상한을_지킨다() {
+        let dir = tmp_dir("t17");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        for i in 0..25u64 {
+            core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", false), now + i);
+        }
+        let ring = core.preview_ring.lock().unwrap();
+        assert_eq!(ring.len(), MAX_PREVIEW_ITEMS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t18_읽기전용_폴더에서는_디스크_저장없이_메모리_전용으로_동작한다() {
+        let dir = tmp_dir("t18");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, false, now);
+        core.handle_event(TelemetryEvent::activity("capture_restored", Some("capture_region")), now);
+        core.maybe_debounce_save(now + 10);
+        assert!(!dir.join(STATE_FILE_NAME).exists());
+
+        let mut tr = FakeTransport::new([]);
+        core.flush_once(&mut tr, now + 10, true);
+        assert_eq!(core.queue_len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t19_종료_flush는_250ms_제한내에_저장후_신호를_완료한다() {
+        let dir = tmp_dir("t19");
+        let (tx, rx) = mpsc::sync_channel::<TelemetryCmd>(32);
+        let ring = Arc::new(Mutex::new(VecDeque::new()));
+        let flag = Arc::new(AtomicBool::new(true));
+        let tr = Box::new(FakeTransport::new([]));
+        let cfg = WorkerConfig {
+            data_dir: dir.clone(),
+            writable: true,
+            initial_enabled: true,
+            app_version: "1.7.0".into(),
+            channel: "win-exe".into(),
+            environment: "test".into(),
+            endpoint: "https://telemetry.ssamuniverse.com/v1/batch".into(),
+        };
+        let handle = std::thread::spawn(move || run_worker_loop(cfg, rx, ring, flag, tr));
+        let _ = tx.try_send(TelemetryCmd::Event(TelemetryEvent::activity("capture_restored", Some("capture_region"))));
+
+        let latch = Arc::new((Mutex::new(false), Condvar::new()));
+        let started = std::time::Instant::now();
+        let _ = tx.send(TelemetryCmd::FlushAndStop(latch.clone()));
+        let (lock, cv) = &*latch;
+        let g = lock.lock().unwrap();
+        let (g, _) = cv.wait_timeout_while(g, Duration::from_millis(SHUTDOWN_WAIT_MS), |done| !*done).unwrap();
+        assert!(*g);
+        assert!(started.elapsed() < Duration::from_millis(250));
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t20_webview_이벤트_수신_규칙과_비활동_제외가_정확하다() {
+        let dir = tmp_dir("t20");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        // timer_run_action completed -> non-activity; started -> activity
+        let mut completed_props = Map::new();
+        completed_props.insert("action".into(), Value::from("completed"));
+        completed_props.insert("mode".into(), Value::from("countdown"));
+        let ev_comp = crate::telemetry::webview_event("timer_run_action", completed_props).unwrap();
+        assert!(!ev_comp.counts_as_activity);
+        core.handle_event(ev_comp, now);
+        assert_eq!(core.session_id(), None);
+
+        let mut start_props = Map::new();
+        start_props.insert("action".into(), Value::from("started"));
+        start_props.insert("mode".into(), Value::from("countdown"));
+        let ev_start = crate::telemetry::webview_event("timer_run_action", start_props).unwrap();
+        assert!(ev_start.counts_as_activity);
+        core.handle_event(ev_start, now + 1);
+        assert!(core.session_id().is_some());
+        assert!(crate::telemetry::webview_event("evil_custom_event", Map::new()).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn t21_비활동_이벤트만_있어도_120초_후_전송된다() {
+        let dir = tmp_dir("t21");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::passive("app_started", None).prop("autostart", false), now);
+        assert!(!core.should_flush(now + 119, false));
+        assert!(core.should_flush(now + 120, false));
+
+        let mut tr = FakeTransport::new([]);
+        core.flush_once(&mut tr, now + 120, false);
+        assert_eq!(core.queue_len(), 0);
+        assert_eq!(tr.sent_batches.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

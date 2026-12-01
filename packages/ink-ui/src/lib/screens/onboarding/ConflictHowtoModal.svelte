@@ -60,11 +60,11 @@
 
       <div class="ink-howto-footer">
         {#if onOpenShortcuts}
-          <button type="button" class="ink-howto-btn ink-howto-sec ink-focus" onclick={handleOpenShortcuts}>
+          <button type="button" class="ink-btn ink-focus" onclick={handleOpenShortcuts}>
             {t('onboarding.howto.openShortcuts')}
           </button>
         {/if}
-        <Dialog.Close class="ink-howto-btn ink-howto-pri ink-focus">
+        <Dialog.Close class="ink-btn is-primary ink-focus">
           {t('onboarding.howto.close')}
         </Dialog.Close>
       </div>
@@ -83,10 +83,10 @@
   :global(.ink-howto-dialog) {
     container-type: inline-size;
     position: fixed;
-    left: 50%;
-    top: 50%;
+    inset: 14px;
+    margin: auto;
+    height: fit-content;
     z-index: 81;
-    transform: translate(-50%, -50%);
     width: min(440px, calc(100vw - 28px));
     width: min(440px, calc(100dvw - 28px));
     max-height: calc(100vh - 28px);
@@ -94,6 +94,7 @@
     box-sizing: border-box;
     padding: 22px 24px 18px;
     border-radius: var(--ink-r-modal);
+    border: 1px solid var(--ink-card-border);
     background: var(--ink-surface);
     color: var(--ink-text);
     box-shadow: var(--ink-shadow-modal);
@@ -128,8 +129,10 @@
 
   :global(.ink-howto-title) {
     margin: 0;
+    font-family: var(--ink-font-display);
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 700;
+    letter-spacing: -0.02em;
     line-height: 1.3;
     color: var(--ink-text);
   }
@@ -150,8 +153,8 @@
     padding: 12px 14px;
     list-style: none;
     border-radius: var(--ink-r-group);
+    border: 1px solid var(--ink-card-border);
     background: var(--ink-group-bg);
-    box-shadow: var(--ink-group-ring);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -191,36 +194,5 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
-  }
-
-  :global(.ink-howto-btn) {
-    height: 30px;
-    padding: 0 14px;
-    border: 0;
-    border-radius: var(--ink-r-btn);
-    font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  :global(.ink-howto-sec) {
-    background: var(--ink-btn-sec-bg);
-    color: var(--ink-text);
-    box-shadow: var(--ink-btn-sec-shadow);
-  }
-
-  :global(.ink-howto-sec:hover) {
-    background: var(--ink-hover);
-  }
-
-  :global(.ink-howto-pri) {
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-  }
-
-  :global(.ink-howto-btn:active) {
-    opacity: 0.85;
   }
 </style>

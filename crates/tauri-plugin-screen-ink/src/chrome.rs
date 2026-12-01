@@ -135,7 +135,7 @@ pub fn apply_timer_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
 
 /// 테마가 바뀌었을 때 열린/숨은 Class A 창(`ink-settings`, `ink-popover`)과 `ink-update`의 네이티브 프레임·배경을 맞춘다.
 pub fn sync_class_a_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
-    for (label, is_popover) in [(crate::SETTINGS, false), (crate::POPOVER, true)] {
+    for (label, is_popover) in [(crate::SETTINGS, false), (crate::WIZARD, false), (crate::POPOVER, true)] {
         let Some(w) = app.get_webview_window(label) else { continue };
         #[cfg(windows)]
         {

@@ -1,16 +1,16 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Segmented from '../components/Segmented.svelte';
   import Switch from '../components/Switch.svelte';
-  import Keycap from '../components/Keycap.svelte';
   import PinStyleSection from '../components/PinStyleSection.svelte';
-  import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
+  import { formatComboReadable } from '../models/shortcutDisplay.js';
 
   /**
-   * 클립보드 붙이기 설정 페이지 (v5 — 7종 테마·미리보기 + Windows 전용 창 항상 위 통합).
+   * 클립보드 붙이기 설정 페이지 (v6 — Studio Craft 헤더·중복 콜아웃 제거·Windows 창 항상 위 통합).
    * @type {{ client: any }}
    */
   let { client } = $props();
@@ -20,6 +20,7 @@
   let platform = $state('windows');
   let pinnedCount = $state(0);
   let readonly = $state(false);
+  let scrolled = $state(false);
 
   $effect(() => {
     const c = client;
@@ -54,41 +55,29 @@
     client.updateSetting(path, value);
   }
 
-  let pinKey = $derived(shortcuts.find((s) => s.id === 'pin')?.combo || '');
-  let pinToggleKey = $derived(shortcuts.find((s) => s.id === 'pinToggle')?.combo || '');
+  let pinKey = $derived(formatComboReadable(shortcuts.find((s) => s.id === 'pin')?.combo || '', platform));
+  let pinToggleKey = $derived(formatComboReadable(shortcuts.find((s) => s.id === 'pinToggle')?.combo || '', platform));
   let topmostBorder = $derived(Number(settings['topmost.border'] ?? 4));
   let topmostSound = $derived(Boolean(settings['topmost.sound'] ?? true));
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('page.pin.title')}</h1>
-  </header>
+  <PageHeader
+    icon="pin"
+    title={t('page.pin.title')}
+    subtitle={t('page.pin.subtitle')}
+    keys={[pinKey, pinToggleKey].filter(Boolean)}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
-  <div class="ink-pin-callout">
-    <div class="ink-pin-callout-icon">
-      <Icon name="pin" size={16} />
-    </div>
-    <div class="ink-pin-callout-text">
-      <div class="ink-pin-callout-title">{t('page.pin.calloutTitle')}</div>
-      <div class="ink-pin-callout-sub">{t('page.pin.calloutSub')}</div>
-    </div>
-    {#if pinKey || pinToggleKey}
-      <div class="ink-pin-callout-keys">
-        {#if pinKey}<Keycap combo={pinKey} {platform} size="sm" />{/if}
-        {#if pinToggleKey}<Keycap combo={pinToggleKey} {platform} size="sm" />{/if}
-      </div>
-    {/if}
-  </div>
-
   <div data-setting-id="general.pin">
     <PinStyleSection {settings} {setSetting} {platform} />
   </div>
 
   {#if platform === 'windows'}
-    <SectionLabel title={t('general.topmost.title')} tag={t('general.topmost.tag')} />
+    <SectionLabel icon="sliders-horizontal" title={t('general.topmost.title')} tag={t('general.topmost.tag')} />
     <Group>
       <Row
         settingId="general.topmost"
@@ -136,51 +125,3 @@
     </div>
   </div>
 </div>
-
-<style>
-  .ink-pin-callout {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border-radius: var(--ink-r-card);
-    border: 1px solid var(--ink-card-border);
-    background: var(--ink-surface);
-    margin-bottom: 10px;
-  }
-
-  .ink-pin-callout-icon {
-    flex: none;
-    width: 30px;
-    height: 30px;
-    border-radius: 8px;
-    background: var(--ink-accent-soft);
-    color: var(--ink-accent-icon);
-    display: grid;
-    place-items: center;
-  }
-
-  .ink-pin-callout-text {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  .ink-pin-callout-title {
-    font-size: var(--ink-fs-sm);
-    font-weight: 600;
-    color: var(--ink-text);
-  }
-
-  .ink-pin-callout-sub {
-    margin-top: 2px;
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-sub);
-  }
-
-  .ink-pin-callout-keys {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-</style>

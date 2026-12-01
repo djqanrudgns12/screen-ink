@@ -156,6 +156,17 @@ pub enum WindowLayoutSave {
     Failed,
 }
 
+/// 시작 시 초기 설정 마법사(`ink-wizard`)를 자동으로 띄울지 여부.
+/// - `FreshInstall`: 설정 파일이 전혀 없는 진짜 최초 설치(읽기 전용 제외)
+/// - `ResumeOnce(step)`: macOS 권한 재시작으로 딱 1회 특정 카드부터 이어 열기
+/// - `Silent`: 기존 설치 · 업데이트 · 손상 복구 · 읽기 전용 등 자동 열기 금지
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupWizardTrigger {
+    FreshInstall,
+    ResumeOnce(u8),
+    Silent,
+}
+
 pub struct InkService {
     pub(crate) ports: Ports,
     pub(crate) platform: Platform,
@@ -209,6 +220,8 @@ pub struct InkService {
     // ── 기능 키(F1~F12) 환경 및 검증 상태 ──
     pub(crate) keyboard_env: KeyboardEnv,
     pub(crate) keyboard_state: KeyboardState,
+    pub(crate) telemetry: std::sync::Arc<dyn crate::ports::TelemetrySink>,
+    pub(crate) startup_wizard: StartupWizardTrigger,
 }
 
 /// 권한 단추 동작(M10) — 플러그인이 받아 요청 + 설정 칸 열기를 한다.
@@ -305,16 +318,27 @@ impl InkService {
         let mut readonly = ports.store.location().read_only;
         let mut first_run = false;
         let mut migrated_pin_shortcut = false;
+        let mut save_onboarding_heal = false;
+        let startup_wizard: StartupWizardTrigger;
         let settings = match loaded.file {
             None => {
-                first_run = true;
-                Settings::defaults(platform)
+                let mut s = Settings::defaults(platform);
+                if readonly {
+                    // 읽기 전용 저장소(쓰기 불가)에서는 매번 재실행될 때마다 마법사가 뜨지 않게 메모리에서 완료 처리
+                    let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, Lang::Ko);
+                    let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, Lang::Ko);
+                    startup_wizard = StartupWizardTrigger::Silent;
+                } else {
+                    first_run = true;
+                    startup_wizard = StartupWizardTrigger::FreshInstall;
+                }
+                s
             }
             Some(file) => {
                 let init_lang = peek_lang(&file);
                 match settings::migrate(&file) {
                     Ok(data) => {
-                        let (s, warnings) = Settings::from_data_for(&data, platform, init_lang);
+                        let (mut s, warnings) = Settings::from_data_for(&data, platform, init_lang);
                         if let Some(sc) = data.get("shortcuts").and_then(Value::as_object) {
                             migrated_pin_shortcut = ["pin", "pinToggle"].into_iter().any(|id| {
                                 sc.get(id)
@@ -323,17 +347,48 @@ impl InkService {
                             });
                         }
                         notices.extend(warnings.into_iter().map(StartupNotice::Text));
+                        let resume_step = s
+                            .get("onboarding.resumeOnceStep")
+                            .and_then(Value::as_i64)
+                            .filter(|&n| (0..=5).contains(&n));
+                        if !readonly {
+                            if let Some(step) = resume_step {
+                                let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                                let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                                startup_wizard = StartupWizardTrigger::ResumeOnce(step as u8);
+                                save_onboarding_heal = true;
+                            } else {
+                                let prev_resume = s.get("onboarding.resumeOnceStep").and_then(Value::as_i64).unwrap_or(-1);
+                                let need_heal = !s.bool("onboarding.done") || prev_resume != -1;
+                                let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                                let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                                save_onboarding_heal = need_heal;
+                                startup_wizard = StartupWizardTrigger::Silent;
+                            }
+                        } else {
+                            let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                            let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                            startup_wizard = StartupWizardTrigger::Silent;
+                        }
                         s
                     }
                     Err(LoadError::NewerSchema(v)) => {
                         readonly = true;
                         notices.push(StartupNotice::NewerSchema(v));
                         let data = file.pointer("/sections/settings/data").cloned().unwrap_or(Value::Null);
-                        Settings::from_data_for(&data, platform, init_lang).0
+                        let mut s = Settings::from_data_for(&data, platform, init_lang).0;
+                        let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                        let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                        startup_wizard = StartupWizardTrigger::Silent;
+                        s
                     }
                     Err(e) => {
                         notices.push(StartupNotice::LoadFailedReset(e));
-                        Settings::defaults(platform)
+                        let mut s = Settings::defaults(platform);
+                        let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                        let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                        startup_wizard = StartupWizardTrigger::Silent;
+                        s
                     }
                 }
             }
@@ -379,10 +434,12 @@ impl InkService {
             persisted_window_layout,
             keyboard_env: KeyboardEnv::default(),
             keyboard_state: KeyboardState::default(),
+            telemetry: std::sync::Arc::new(crate::ports::NoopTelemetry),
+            startup_wizard,
         };
         svc.refresh_environment();
         svc.prepare_overlays();
-        if (first_run || migrated_pin_shortcut) && !svc.readonly {
+        if (first_run || migrated_pin_shortcut || save_onboarding_heal) && !svc.readonly {
             if let Err(e) = svc.save() {
                 log::warn!("first/migrated save failed: {e:?}");
             }
@@ -394,6 +451,22 @@ impl InkService {
 
     pub fn platform(&self) -> Platform {
         self.platform
+    }
+
+    pub fn set_telemetry(&mut self, sink: std::sync::Arc<dyn crate::ports::TelemetrySink>) {
+        self.telemetry = sink;
+    }
+
+    pub(crate) fn track(&self, event: crate::ports::TelemetryEvent) {
+        self.telemetry.record(event);
+    }
+
+    pub(crate) fn track_error(&self, area: &'static str, code: &'static str) {
+        self.telemetry.record(
+            crate::ports::TelemetryEvent::passive("app_error", None)
+                .prop("area", area)
+                .prop("code", code),
+        );
     }
 
     pub fn settings(&self) -> &Settings {
@@ -438,8 +511,68 @@ impl InkService {
         }
     }
 
+    pub fn startup_wizard_trigger(&self) -> StartupWizardTrigger {
+        self.startup_wizard
+    }
+
     pub fn is_first_run(&self) -> bool {
-        !self.settings.bool("onboarding.done")
+        self.startup_wizard == StartupWizardTrigger::FreshInstall && !self.settings.bool("onboarding.done")
+    }
+
+    /// Commit-on-Open: 마법사를 실제로 여는 순간 완료 플래그를 즉시 디스크에 기록한다(Undo 대상 아님).
+    pub fn commit_wizard_opened(&mut self) {
+        let lang = self.lang();
+        let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
+        let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), self.platform, lang);
+        if !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("wizard commit_on_open save failed: {e:?}");
+            }
+        }
+        self.emit_state();
+    }
+
+    /// 현재 마법사 카드 위치(0~5)를 저장한다(Undo 대상 아님).
+    pub fn set_wizard_step(&mut self, step: u8) {
+        let lang = self.lang();
+        let clamped = i64::from(step.min(5));
+        let _ = self.settings.set_for("onboarding.step", &serde_json::json!(clamped), self.platform, lang);
+        if !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("wizard set_step save failed: {e:?}");
+            }
+        }
+        self.emit_state();
+    }
+
+    /// 마법사 최종 완료 기록(`completedAtVersion` 포함, Undo 대상 아님).
+    pub fn complete_wizard(&mut self) {
+        let lang = self.lang();
+        let ver = self.version.clone();
+        let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
+        let _ = self.settings.set_for("onboarding.step", &serde_json::json!(5), self.platform, lang);
+        let _ = self.settings.set_for("onboarding.completedAtVersion", &Value::String(ver), self.platform, lang);
+        let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), self.platform, lang);
+        if !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("wizard complete save failed: {e:?}");
+            }
+        }
+        self.emit_state();
+    }
+
+    /// macOS 권한 반영 재시작 직전에 다음 실행 딱 1회만 이어 열기 카드 번호를 기록한다.
+    pub fn mark_wizard_resume_once(&mut self, step: u8) {
+        let lang = self.lang();
+        let clamped = i64::from(step.min(5));
+        let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
+        let _ = self.settings.set_for("onboarding.step", &serde_json::json!(clamped), self.platform, lang);
+        let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(clamped), self.platform, lang);
+        if !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("wizard mark_resume_once save failed: {e:?}");
+            }
+        }
     }
 
     pub fn state(&self) -> InkState {
@@ -650,6 +783,10 @@ impl InkService {
             }
         }
         self.sync_keyboard_from_env(kenv);
+        self.track(
+            crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                .prop("kind", "fkey_verify"),
+        );
         self.emit_state();
         self.state()
     }
@@ -898,6 +1035,10 @@ impl InkService {
                     IslandEvent::new(IslandKind::Result, self.tf("island.settings.shortcutChanged", &[("combo", &key_name)])).undo_button_for(lang)
                 };
                 self.island(ev);
+                self.track(
+                    crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                        .prop("kind", "single"),
+                );
                 self.emit_state();
                 let reason = if status == RowStatus::Warn { self.analyze(slot, &combo).reason_for(lang) } else { None };
                 SetShortcutResult { ok: true, status, reason, owner: None, suggestions: vec![] }
@@ -1001,6 +1142,10 @@ impl InkService {
                 self.tp("island.settings.shortcutsRestoredPartial", failed as u64)
             };
             self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(lang));
+            self.track(
+                crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                    .prop("kind", "reset_group"),
+            );
         } else if failed > 0 {
             self.island(IslandEvent::new(IslandKind::Problem, self.tp("island.settings.shortcutsRestoredPartial", failed as u64)));
         }
@@ -1065,6 +1210,10 @@ impl InkService {
             }
             self.island(ev);
         }
+        self.track(
+            crate::ports::TelemetryEvent::activity("hotkeys_paused_toggled", Some("system_ui"))
+                .prop("enabled", enabled),
+        );
         self.emit_state();
         self.state()
     }
@@ -1150,12 +1299,12 @@ impl InkService {
         }
         match mode::on_hotkey(&self.mode, slot, self.now_ms()) {
             ModeCommand::Start(kind) => {
-                self.begin_capture(kind, pressed, false);
+                self.begin_capture_with_detail(kind, pressed, "hotkey", false);
                 HotkeyOutcome::Captured
             }
             ModeCommand::Switch(kind) => {
                 self.end_capture_quiet();
-                self.begin_capture(kind, pressed, false);
+                self.begin_capture_with_detail(kind, pressed, "hotkey", false);
                 HotkeyOutcome::Captured
             }
             ModeCommand::End => {
@@ -1222,27 +1371,31 @@ impl InkService {
         self.end_draw_for_switch();
         match self.settings.str("capture.quickMode") {
             "active" => self.capture_active_window_with(fallback_window, true),
-            "pick" => self.begin_capture(CaptureKind::Window, Instant::now(), false),
+            "pick" => self.begin_capture_with_detail(CaptureKind::Window, Instant::now(), "tray", false),
             _ => self.capture_quick_screen(),
         }
     }
 
     /// 트레이 메뉴·명령에서 시작(단축키가 꺼져 있어도). 이미 캡처 중이면 새로 시작.
     pub fn start_capture(&mut self, kind: CaptureKind) {
-        self.start_capture_with(kind, false);
+        self.start_capture_with_detail(kind, "tray", false);
     }
 
     /// 지연 촬영(`allow_transient=true`) 등 옵션과 함께 캡처를 시작한다.
     pub fn start_capture_with(&mut self, kind: CaptureKind, allow_transient: bool) {
+        self.start_capture_with_detail(kind, "tray", allow_transient);
+    }
+
+    pub(crate) fn start_capture_with_detail(&mut self, kind: CaptureKind, source: &'static str, allow_transient: bool) {
         // 확대·판서 중이면 정리한 뒤 찍는다(확대 화면이 찍히거나 판서 오버레이가 남지 않게)
         self.end_zoom_settled();
         self.end_capture_quiet();
         self.end_draw_for_switch();
-        self.begin_capture(kind, Instant::now(), allow_transient);
+        self.begin_capture_with_detail(kind, Instant::now(), source, allow_transient);
     }
 
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
-    fn begin_capture(&mut self, kind: CaptureKind, pressed: Instant, allow_transient: bool) {
+    fn begin_capture_with_detail(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str, allow_transient: bool) {
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
                 self.secure_notified = true;
@@ -1380,7 +1533,17 @@ impl InkService {
             all_ready_ms: None,
         });
         self.snapshot = Some(snapshot);
+        self.cap.delay_capture = telemetry_source == "delay";
         self.mode = Mode::Capture { session, kind, started_ms: self.now_ms() };
+        if kind == CaptureKind::Region || telemetry_source == "delay" {
+            let cap_kind = if telemetry_source == "delay" { "delay" } else { "region" };
+            let src = if telemetry_source == "delay" { "hotkey" } else { telemetry_source };
+            self.track(
+                crate::ports::TelemetryEvent::activity("capture_started", Some("capture_region"))
+                    .prop("kind", cap_kind)
+                    .prop("source", src),
+            );
+        }
         let mut ev = self.capture_island(kind);
         // 맥: 손쉬운 사용이 없으면 요소(A)를 못 잡는다 — 이번 실행 첫 캡처의 모드 섬에 칩 하나(M10, 거절해도 W·V로 캡처)
         if self.permissions.is_some_and(|p| !p.accessibility) && !self.ax_chip_shown {
@@ -1491,6 +1654,7 @@ impl InkService {
         self.ports.overlay.hide(session);
         // 녹화 중이면 녹화 상태로 돌아간다(녹화는 캡처와 겹칠 수 있음)
         self.mode = self.rest_mode();
+        self.cap.delay_capture = false;
         self.snapshot = None;
         self.end_selection();
         self.after_capture_end();
@@ -1568,7 +1732,9 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
             return UpdateResult { ok: false, error: Some(f.reason), state: self.state() };
         }
-        self.history.push(Undo::Setting { path: path.to_string(), prev });
+        if !path.starts_with("onboarding.") {
+            self.history.push(Undo::Setting { path: path.to_string(), prev });
+        }
         if path == "topmost.border" {
             self.update_border_style();
         }
@@ -1617,6 +1783,11 @@ impl InkService {
                 Mode::Idle => {}
             }
         }
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "updated")
+                .prop("setting_key", path),
+        );
         self.emit_state();
         UpdateResult { ok: true, error: None, state: self.state() }
     }
@@ -1644,6 +1815,11 @@ impl InkService {
         if saved.is_err() {
             self.revert(Undo::Whole(Box::new(current)));
             self.history.push(entry);
+        } else {
+            self.track(
+                crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                    .prop("action", "undo"),
+            );
         }
         self.emit_state();
         UpdateResult { ok: saved.is_ok(), error: saved.err().map(|f| f.reason), state: self.state() }
@@ -1757,6 +1933,10 @@ impl InkService {
             self.tp("island.settings.importedWithConflicts", bad as u64)
         };
         self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(self.lang()));
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "import"),
+        );
         self.emit_state();
         UpdateResult { ok: true, error: None, state: self.state() }
     }
@@ -1767,9 +1947,13 @@ impl InkService {
         let mut next = Settings::defaults(self.platform);
         next.preserve_internal_runtime_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
-        if let Some(v) = onboarding {
-            let _ = self.settings.set_for("onboarding.done", &v, self.platform, self.lang());
-        }
+        let onboarding_val = match onboarding {
+            Some(Value::Bool(true)) => Value::Bool(true),
+            _ if !self.is_first_run() => Value::Bool(true),
+            Some(v) => v,
+            None => Value::Bool(false),
+        };
+        let _ = self.settings.set_for("onboarding.done", &onboarding_val, self.platform, self.lang());
         if self.save().is_err() {
             self.settings = prev;
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
@@ -1781,6 +1965,10 @@ impl InkService {
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "reset_all"),
+        );
         self.emit_state();
         self.state()
     }

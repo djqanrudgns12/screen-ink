@@ -72,6 +72,7 @@
   }
 
   :global(.ink-seg-item) {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -79,7 +80,6 @@
     min-height: var(--ink-seg-item-h);
     padding: 4px 11px;
     border: 0;
-    border-left: var(--ink-seg-item-border);
     border-radius: var(--ink-r-seg-item);
     background: transparent;
     color: var(--ink-sub);
@@ -90,13 +90,27 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color 150ms cubic-bezier(0.25, 0.9, 0.35, 1),
-      color 150ms cubic-bezier(0.25, 0.9, 0.35, 1),
-      box-shadow 150ms cubic-bezier(0.25, 0.9, 0.35, 1);
+      background-color var(--ink-t-fast) var(--ink-ease),
+      color var(--ink-t-fast) var(--ink-ease),
+      box-shadow var(--ink-t-fast) var(--ink-ease);
   }
 
-  :global(.ink-seg-item:first-child) {
-    border-left: 0;
+  :global(.ink-seg-item + .ink-seg-item::before) {
+    content: '';
+    position: absolute;
+    left: -1px;
+    top: 50%;
+    width: 1px;
+    height: 12px;
+    transform: translateY(-50%);
+    background: var(--ink-seg-sep);
+    pointer-events: none;
+    transition: opacity var(--ink-t-fast) var(--ink-ease);
+  }
+
+  :global(.ink-seg-item[data-state='checked']::before),
+  :global(.ink-seg-item[data-state='checked'] + .ink-seg-item::before) {
+    opacity: 0;
   }
 
   :global(.ink-seg-item:hover:not([data-state='checked'])) {

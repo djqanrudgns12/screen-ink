@@ -106,9 +106,9 @@ fn 권한_감시는_바뀔_때만_상태를_보낸다() {
 fn 첫_실행_카드_위치는_숨은_설정으로_남는다() {
     let w = FakeWorld::new();
     let mut s = service(&w);
-    assert!(s.update_setting("onboarding.step", &serde_json::json!(2)).ok);
-    assert_eq!(s.state().settings["onboarding.step"], 2);
-    assert!(!s.update_setting("onboarding.step", &serde_json::json!(9)).ok, "0~4만");
+    assert!(s.update_setting("onboarding.step", &serde_json::json!(5)).ok);
+    assert_eq!(s.state().settings["onboarding.step"], 5);
+    assert!(!s.update_setting("onboarding.step", &serde_json::json!(9)).ok, "0~5만");
 }
 
 /// 권한 점검의 마이크 줄: 두 OS 모두 상태에 싣고, 아직 안 물었으면 [허용 요청]이 OS 허용 창을 띄운다.

@@ -23,6 +23,7 @@ mod timer;
 mod tray_art;
 mod zoom_hud;
 mod update;
+mod telemetry;
 
 use ink_app::{
     HotkeyError, HotkeyOutcome, HotkeyRegistry, ImportPreview, InkService, InkState, IslandEvent, IslandKind, MonitorProbe, Notifier, Ports, PreviewResult, ScreenSource,
@@ -73,6 +74,7 @@ fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String>, url: Web
 
 pub const POPOVER: &str = "ink-popover";
 pub const SETTINGS: &str = "ink-settings";
+pub const WIZARD: &str = "ink-wizard";
 pub const ISLAND: &str = "ink-island";
 pub const CAPTURE_TOAST: &str = "ink-capture-toast";
 pub const UPDATE: &str = "ink-update";
@@ -119,8 +121,8 @@ const ACTION_RELAUNCH: &str = "app.relaunch";
 #[cfg(target_os = "macos")]
 const PERMISSION_WAIT: Duration = Duration::from_secs(120);
 const EVT_DRAW_COMMAND: &str = "screen-ink://draw-command";
-/// 설정 창에 첫 실행 시트(S06)를 다시 띄우라는 신호(앱 셸이 듣는다)
-const EVT_FIRST_RUN: &str = "screen-ink://first-run";
+/// 이미 열린 시작 마법사 창(`ink-wizard`)으로 단계·다시 보기 상태를 전달한다
+const EVT_WIZARD_REPLAY: &str = "screen-ink://wizard-replay";
 /// 섬 창을 UI가 닫아 주지 않을 때의 안전 시간
 const ISLAND_FALLBACK: Duration = Duration::from_secs(8);
 
@@ -1910,7 +1912,155 @@ pub fn handle_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
     }
     #[cfg(not(windows))]
     let _ = argv;
+    if let Some(w) = app.get_webview_window(WIZARD) {
+        let dark = chrome::is_dark_for_app(app);
+        #[cfg(target_os = "macos")]
+        {
+            let w2 = w.clone();
+            let _ = app.run_on_main_thread(move || {
+                chrome::apply_class_a(&w2, false, dark);
+                let _ = w2.unminimize();
+                let _ = w2.show();
+                let _ = w2.set_focus();
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            chrome::apply_class_a(&w, false, dark);
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        return;
+    }
     open_settings(app);
+}
+
+fn wizard_window_size<R: Runtime>(app: &AppHandle<R>) -> (f64, f64, f64, f64) {
+    let layout = monitors_for_settings(app, true);
+    if let Some(m) = layout.primary() {
+        let scale = m.scale.max(1.0);
+        let avail_w = (f64::from(m.work.w) / scale).max(640.0);
+        let avail_h = (f64::from(m.work.h) / scale).max(480.0);
+        let w = 1000.0_f64.min(avail_w * 0.92).max(820.0_f64.min(avail_w)).round();
+        let h = 640.0_f64.min(avail_h * 0.92).max(560.0_f64.min(avail_h)).round();
+        let min_w = 820.0_f64.min(w);
+        let min_h = 560.0_f64.min(h);
+        (w, h, min_w, min_h)
+    } else {
+        (1000.0, 640.0, 820.0, 560.0)
+    }
+}
+
+/// 독립 시작 마법사 창(`ink-wizard`, 1000×640 · 작은 화면 92% 클램프)을 열거나 앞으로 가져온다.
+fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8, replay: bool) {
+    if let Some(p) = app.get_webview_window(POPOVER) {
+        let _ = p.hide();
+    }
+    let step = start_step.min(5);
+    let dark = chrome::is_dark_for_app(app);
+    if let Some(w) = app.get_webview_window(WIZARD) {
+        update::set_onboarding_open(app, true);
+        let _ = app.emit_to(WIZARD, EVT_WIZARD_REPLAY, serde_json::json!({ "step": step, "replay": replay }));
+        #[cfg(target_os = "macos")]
+        {
+            let w2 = w.clone();
+            let _ = app.run_on_main_thread(move || {
+                chrome::apply_class_a(&w2, false, dark);
+                let _ = w2.unminimize();
+                let _ = w2.show();
+                let _ = w2.set_focus();
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            chrome::apply_class_a(&w, false, dark);
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        return;
+    }
+
+    let (w_logical, h_logical, min_w, min_h) = wizard_window_size(app);
+    let url = format!("index.html?view=wizard&step={step}&replay={}", if replay { 1 } else { 0 });
+    let mut builder = app_window(app, WIZARD, WebviewUrl::App(url.into()))
+        .title(tr(app, "plugin.window.wizard"))
+        .inner_size(w_logical, h_logical)
+        .min_inner_size(min_w, min_h)
+        .resizable(true)
+        .minimizable(true)
+        .maximizable(false)
+        .decorations(false)
+        .shadow(true)
+        .visible(false)
+        .center();
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.transparent(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(false);
+    }
+
+    match builder.build() {
+        Ok(win) => {
+            update::set_onboarding_open(app, true);
+            let h = app.clone();
+            win.on_window_event(move |e| {
+                if matches!(e, WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
+                    let h2 = h.clone();
+                    let _ = h.run_on_main_thread(move || {
+                        if let Some(ink) = h2.try_state::<Ink>() {
+                            ink.lock().end_shortcut_capture();
+                        }
+                        update::set_shortcut_capture(&h2, false);
+                    });
+                }
+                match e {
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                        #[cfg(target_os = "macos")]
+                        if let Some(w_cur) = h.get_webview_window(WIZARD) {
+                            chrome::invalidate_macos_shadow(&w_cur);
+                        }
+                    }
+                    WindowEvent::CloseRequested { .. } => {
+                        update::set_onboarding_open(&h, false);
+                    }
+                    WindowEvent::Destroyed => {
+                        update::set_onboarding_open(&h, false);
+                        if let Some(sls) = h.try_state::<surfaces::SelfLayoutStore>() {
+                            sls.remove_label(WIZARD);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+
+            #[cfg(target_os = "macos")]
+            {
+                let w2 = win.clone();
+                let _ = app.run_on_main_thread(move || {
+                    chrome::apply_class_a(&w2, false, dark);
+                    let _ = w2.show();
+                    let _ = w2.set_focus();
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                chrome::apply_class_a(&win, false, dark);
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || handle.state::<Ink>().lock().refresh_environment());
+        }
+        Err(e) => {
+            update::set_onboarding_open(app, false);
+            log::error!("wizard window: {e}");
+        }
+    }
 }
 
 /// `first_run`이면 첫 실행 시트(S06)를 위에 띄운다.
@@ -2558,6 +2708,17 @@ fn get_state(ink: State<'_, Ink>) -> InkState {
     ink.lock().state()
 }
 
+fn sync_runtime_toggles<R: Runtime>(app: &AppHandle<R>, old_auto: bool, new_auto: bool, old_tel: bool, new_tel: bool) {
+    if old_auto != new_auto {
+        update::set_auto_enabled(app, new_auto);
+    }
+    if old_tel != new_tel {
+        if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
+            t.set_enabled(new_tel);
+        }
+    }
+}
+
 #[tauri::command]
 async fn get_storage_stats<R: Runtime>(app: AppHandle<R>) -> adapters::StorageStats {
     let dir = output_folder(&app).unwrap_or_else(|| adapters::pictures_dir(&app));
@@ -2575,19 +2736,21 @@ fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: Stri
             state: ink.lock().state(),
         };
     }
-    let (old_auto, mut r, new_auto) = {
+    let (old_auto, old_tel, mut r, new_auto, new_tel) = {
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
+        let old_tel = s.settings().bool("telemetry.enabled");
         let r = s.update_setting(&path, &value);
         let new_auto = s.settings().bool("update.auto");
-        (old_auto, r, new_auto)
+        let new_tel = s.settings().bool("telemetry.enabled");
+        (old_auto, old_tel, r, new_auto, new_tel)
     };
     if r.ok && path == "general.autostart" {
         sync_autostart(&app, value.as_bool().unwrap_or(false));
         r.state = ink.lock().state();
     }
-    if r.ok && old_auto != new_auto {
-        update::set_auto_enabled(&app, new_auto);
+    if r.ok {
+        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     }
     r
 }
@@ -2609,15 +2772,17 @@ fn reset_shortcut_group(ink: State<'_, Ink>, group: String) -> InkState {
 
 #[tauri::command]
 fn undo<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> UpdateResult {
-    let (old_auto, r, new_auto) = {
+    let (old_auto, old_tel, r, new_auto, new_tel) = {
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
+        let old_tel = s.settings().bool("telemetry.enabled");
         let r = s.undo();
         let new_auto = s.settings().bool("update.auto");
-        (old_auto, r, new_auto)
+        let new_tel = s.settings().bool("telemetry.enabled");
+        (old_auto, old_tel, r, new_auto, new_tel)
     };
-    if r.ok && old_auto != new_auto {
-        update::set_auto_enabled(&app, new_auto);
+    if r.ok {
+        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     }
     r
 }
@@ -2672,16 +2837,16 @@ fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, active: 
 
 #[tauri::command]
 fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState {
-    let (old_auto, state, new_auto) = {
+    let (old_auto, old_tel, state, new_auto, new_tel) = {
         let mut s = ink.lock();
         let old_auto = s.settings().bool("update.auto");
+        let old_tel = s.settings().bool("telemetry.enabled");
         let state = s.reset_all();
         let new_auto = s.settings().bool("update.auto");
-        (old_auto, state, new_auto)
+        let new_tel = s.settings().bool("telemetry.enabled");
+        (old_auto, old_tel, state, new_auto, new_tel)
     };
-    if old_auto != new_auto {
-        update::set_auto_enabled(&app, new_auto);
-    }
+    sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     state
 }
 
@@ -3193,6 +3358,10 @@ async fn export_diagnostics<R: Runtime>(app: AppHandle<R>, include_shortcuts: Op
                     .button(&tr_for(l, "island.action.openFolder"), ACTION_DIAG_OPEN_FOLDER, None);
                 s.island(ev);
             });
+            telemetry::record_app(
+                &app,
+                ink_app::TelemetryEvent::activity("settings_action", Some("system_ui")).prop("action", "diag_zip"),
+            );
             DiagExportResult { ok: true, name: Some(name), error: None }
         }
         Err(e) => {
@@ -3249,6 +3418,7 @@ async fn save_pdf<R: Runtime>(app: AppHandle<R>, bytes: Vec<u8>, name: String) -
     let ok = std::fs::write(&path, &bytes).is_ok();
     if ok {
         *LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+        telemetry::record_app(&app, ink_app::TelemetryEvent::activity("shortcut_pdf_exported", Some("system_ui")));
     }
     let (saved, failed, open) = (tr(&app, "file.pdf.saved"), tr(&app, "file.pdf.failed"), tr(&app, "file.open"));
     let h = app.clone();
@@ -3299,8 +3469,8 @@ fn draw_ready(ink: State<'_, Ink>, session: u64, paint_ms: Option<f64>, load_ms:
 
 /// 판서 끝(Esc·우클릭 1×) 또는 Rust가 먼저 끝낸 세션의 늦은 끝 — 항목이 있으면 보관.
 #[tauri::command]
-fn draw_finish(ink: State<'_, Ink>, payload: ink_app::DrawFinish) {
-    ink.lock().draw_finish(payload);
+fn draw_finish(ink: State<'_, Ink>, payload: ink_app::DrawFinish, summary: Option<Value>) {
+    ink.lock().draw_finish_with_summary(payload, summary);
 }
 
 /// Ctrl+Shift+R · Alt+Shift+1 복원 판정(모니터·배율 규칙).
@@ -3747,15 +3917,17 @@ fn apply_import<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String
     let lang = ink.lock().lang();
     match read_json_file(std::path::Path::new(&path), lang) {
         Ok(file) => {
-            let (old_auto, r, new_auto) = {
+            let (old_auto, old_tel, r, new_auto, new_tel) = {
                 let mut s = ink.lock();
                 let old_auto = s.settings().bool("update.auto");
+                let old_tel = s.settings().bool("telemetry.enabled");
                 let r = s.apply_import(&file);
                 let new_auto = s.settings().bool("update.auto");
-                (old_auto, r, new_auto)
+                let new_tel = s.settings().bool("telemetry.enabled");
+                (old_auto, old_tel, r, new_auto, new_tel)
             };
-            if r.ok && old_auto != new_auto {
-                update::set_auto_enabled(&app, new_auto);
+            if r.ok {
+                sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
             }
             r
         }
@@ -3986,28 +4158,74 @@ async fn run<R: Runtime>(
     };
     match action.as_str() {
         "settings.open" | "snipaste.howto" => open_settings(&app),
-        "firstRun.open" => {
-            // 일반 > 첫 실행 안내 [다시 보기]: 열린 설정 창이면 그 창 세대에 귀속시키고, 닫히는 중이면 새 창 생성 성공 뒤 켠다.
-            let is_closing = app
-                .try_state::<SettingsTracker>()
-                .is_some_and(|t| t.inner.lock().unwrap_or_else(|e| e.into_inner()).closing);
-            if app.get_webview_window(SETTINGS).is_some() && !is_closing {
-                if let Some(tracker) = app.try_state::<SettingsTracker>() {
-                    let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    st.onboarding_gen = Some(st.generation);
-                }
-                update::set_onboarding_open(&app, true);
-                open_settings(&app);
-                let _ = app.emit_to(SETTINGS, EVT_FIRST_RUN, ());
-            } else {
-                open_settings_with(&app, true);
+        "wizard.open" | "firstRun.open" => open_wizard_window(&app, id.unwrap_or(0).min(5) as u8, true),
+        "wizard.step" => {
+            if let Some(step) = id {
+                let handle = app.clone();
+                app.run_on_main_thread(move || {
+                    if let Some(ink) = handle.try_state::<Ink>() {
+                        ink.lock().set_wizard_step(step.min(5) as u8);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
             }
         }
-        "firstRun.closed" => {
+        "wizard.complete" => {
+            let handle = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    let mut svc = ink.lock();
+                    svc.end_shortcut_capture();
+                    svc.complete_wizard();
+                }
+                update::set_shortcut_capture(&handle, false);
+                update::set_onboarding_open(&handle, false);
+                if let Some(w) = handle.get_webview_window(WIZARD) {
+                    let _ = w.close();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "wizard.close" | "firstRun.closed" => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
                 tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).onboarding_gen = None;
             }
-            update::set_onboarding_open(&app, false);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    ink.lock().end_shortcut_capture();
+                }
+                update::set_shortcut_capture(&handle, false);
+                update::set_onboarding_open(&handle, false);
+                if let Some(w) = handle.get_webview_window(WIZARD) {
+                    let _ = w.close();
+                }
+            });
+        }
+        "wizard.openSettings" => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    ink.lock().end_shortcut_capture();
+                }
+                update::set_shortcut_capture(&handle, false);
+                update::set_onboarding_open(&handle, false);
+                if let Some(w) = handle.get_webview_window(WIZARD) {
+                    let _ = w.close();
+                }
+                open_settings(&handle);
+            });
+        }
+        "wizard.relaunchForPerm" => {
+            let step = id.unwrap_or(5).min(5) as u8;
+            let handle = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    ink.lock().mark_wizard_resume_once(step);
+                }
+                handle.restart();
+            })
+            .map_err(|e| e.to_string())?;
         }
         "settings.close" => {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
@@ -4219,15 +4437,17 @@ async fn run<R: Runtime>(
             let h = app.clone();
             app.run_on_main_thread(move || {
                 let ink = h.state::<Ink>();
-                let (old_auto, r, new_auto) = {
+                let (old_auto, old_tel, r, new_auto, new_tel) = {
                     let mut s = ink.lock();
                     let old_auto = s.settings().bool("update.auto");
+                    let old_tel = s.settings().bool("telemetry.enabled");
                     let r = s.undo();
                     let new_auto = s.settings().bool("update.auto");
-                    (old_auto, r, new_auto)
+                    let new_tel = s.settings().bool("telemetry.enabled");
+                    (old_auto, old_tel, r, new_auto, new_tel)
                 };
-                if r.ok && old_auto != new_auto {
-                    update::set_auto_enabled(&h, new_auto);
+                if r.ok {
+                    sync_runtime_toggles(&h, old_auto, new_auto, old_tel, new_tel);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -4543,6 +4763,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     let pkg_runtime = package_runtime();
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
+    let telemetry_dir = dir.clone();
     let (screen, raw_windows, monitors) = screen_ports();
     let self_layout = surfaces::SelfLayoutStore::default();
     app.manage(self_layout.clone());
@@ -4625,8 +4846,21 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
         service.set_case_dir(Some(dir));
     }
     let failed = service.start();
-    let first_run = service.is_first_run();
+    let wizard_trigger = service.startup_wizard_trigger();
     let autostart = service.settings().bool("general.autostart");
+    let telemetry_enabled = service.settings().bool("telemetry.enabled");
+    let telemetry = telemetry::NativeTelemetry::start(
+        telemetry_dir,
+        telemetry::channel_wire_label(channel, portable).to_string(),
+        app.package_info().version.to_string(),
+        telemetry_enabled,
+    );
+    ink_app::TelemetrySink::record(
+        &*telemetry,
+        ink_app::TelemetryEvent::passive("app_started", None).prop("autostart", autostart),
+    );
+    service.set_telemetry(telemetry.clone());
+    app.manage(telemetry);
     let initial = service.state();
     log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
     app.manage(overlay::CaptureChannels::default());
@@ -4640,7 +4874,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     std::thread::spawn(move || {
         let h = handle.clone();
         if let Err(e) = handle.run_on_main_thread(move || {
-            if let Err(e) = finish_setup(&h, initial, first_run, autostart, started) {
+            if let Err(e) = finish_setup(&h, initial, wizard_trigger, autostart, started) {
                 log::error!("ShookShok setup failed: {e}");
             }
         }) {
@@ -4665,7 +4899,7 @@ fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe>
     }
 }
 
-fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bool, autostart: bool, started: Instant) -> tauri::Result<()> {
+fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigger: ink_app::StartupWizardTrigger, autostart: bool, started: Instant) -> tauri::Result<()> {
     build_static_windows(app)?;
     // 업데이트·재서명 뒤 화면 기록 권한이 풀렸는지(M10) — 섬 화면이 준비된 뒤에 알린다
     let h = app.clone();
@@ -4677,8 +4911,8 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
     if let Err(e) = zoom_hud::build(app) {
         log::error!("zoom hud window: {e}");
     }
-    // B-20: first_run 시 온보딩 플래그를 스케줄러 시작 전에 먼저 세워 초기 팝업 경합을 막는다.
-    if first_run {
+    // B-20: 시작 마법사 예정 시 온보딩 플래그를 스케줄러 시작 전에 먼저 세워 초기 팝업 경합을 막는다.
+    if wizard_trigger != ink_app::StartupWizardTrigger::Silent {
         update::set_onboarding_open(app, true);
     }
     // 자동 업데이트: 실행 시(적응형 지연)와 약 1시간마다(설정에서 끄면 자동 통신 0)
@@ -4809,9 +5043,15 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
     sync_autostart(app, autostart);
     // 계측 줄(05 §9): 창 제목·파일 이름 없이 시간만
     log::info!("launch time {} ms", started.elapsed().as_millis());
-    if first_run {
-        app.state::<Ink>().lock().update_setting("onboarding.done", &Value::Bool(true));
-        open_settings_with(app, true);
+    match wizard_trigger {
+        ink_app::StartupWizardTrigger::FreshInstall => {
+            app.state::<Ink>().lock().commit_wizard_opened();
+            open_wizard_window(app, 0, false);
+        }
+        ink_app::StartupWizardTrigger::ResumeOnce(step) => {
+            open_wizard_window(app, step, false);
+        }
+        ink_app::StartupWizardTrigger::Silent => {}
     }
     Ok(())
 }
@@ -5028,13 +5268,20 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             timer::timer_claim_audio,
             save_last_with,
             set_capture_toast_focusable,
-            report_self_layout
+            report_self_layout,
+            telemetry::analytics_track,
+            telemetry::get_telemetry_preview
         ])
         .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
         .setup(|app, _api| setup(app))
         .on_event(|_app, event| {
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. }) {
                 update::begin_shutdown(_app);
+            }
+            if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
+                if let Some(t) = _app.try_state::<Arc<telemetry::NativeTelemetry>>() {
+                    t.flush_shutdown();
+                }
             }
             if matches!(event, RunEvent::Exit) {
                 update::flush_shutdown(_app);
@@ -5131,6 +5378,7 @@ mod tests {
             "plugin.window.popover",
             "plugin.window.recFrame",
             "plugin.window.settings",
+            "plugin.window.wizard",
             "plugin.window.zoomHud",
         ];
         for key in keys {

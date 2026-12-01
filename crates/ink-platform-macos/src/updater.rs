@@ -13,7 +13,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// GitHub 릴리스의 최신 판 목록(공개 저장소 — 로그인 없이 받는다). `releases/latest`는 초안·미리보기 판을 뺀다.
 pub const FEED_URL: &str = "https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json";
@@ -254,6 +255,9 @@ struct ParsedHeaders {
     location: Option<String>,
     retry_after: Option<String>,
     date: Option<String>,
+    etag: Option<String>,
+    content_type: Option<String>,
+    rate_limit_remaining: Option<String>,
 }
 
 /// `-D`로 기록된 헤더 덤프에서 `CONNECT` 및 `1xx` 응답 블록을 버리고 최종 HTTP 응답 블록만 파싱한다.
@@ -300,6 +304,12 @@ fn parse_final_http_headers(raw: &str) -> ParsedHeaders {
                 out.retry_after = Some(val.to_string());
             } else if k.eq_ignore_ascii_case("date") {
                 out.date = Some(val.to_string());
+            } else if k.eq_ignore_ascii_case("etag") && !val.is_empty() {
+                out.etag = Some(val.to_string());
+            } else if k.eq_ignore_ascii_case("content-type") && !val.is_empty() {
+                out.content_type = Some(val.to_string());
+            } else if k.eq_ignore_ascii_case("x-ratelimit-remaining") && !val.is_empty() {
+                out.rate_limit_remaining = Some(val.to_string());
             }
         }
     }
@@ -344,7 +354,130 @@ pub fn parse_feed_with_local(json: &str, allow_local: bool) -> Result<Feed, Stri
     Ok(f)
 }
 
-fn curl_fetch_once(url: &str, allow_local: bool, cancel: &dyn Fn() -> bool) -> Result<(ParsedHeaders, Vec<u8>), MacCheckError> {
+fn looks_like_captive_html(content_type: Option<&str>, body: &[u8]) -> bool {
+    if content_type.is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html")) {
+        return true;
+    }
+    let sample = &body[..body.len().min(256)];
+    if let Ok(text) = std::str::from_utf8(sample) {
+        let lower = text.trim_start().to_ascii_lowercase();
+        return lower.starts_with("<!doctype") || lower.starts_with("<html");
+    }
+    false
+}
+
+fn extract_github_release_tag(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?.split(['?', '#']).next()?;
+    let mut segs = rest.split('/');
+    let host = segs.next()?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let _owner = segs.next()?;
+    let _repo = segs.next()?;
+    if segs.next()? != "releases" {
+        return None;
+    }
+    let kind = segs.next()?;
+    if kind == "download" || kind == "tag" {
+        let tag = segs.next()?.trim();
+        if !tag.is_empty() && !tag.contains("..") {
+            return Some(tag.to_string());
+        }
+    }
+    None
+}
+
+const MAC_FEED_CACHE_TTL_SECS: u64 = 6 * 3600;
+
+#[derive(Clone, Debug)]
+struct MacCachedFeed {
+    feed_url: String,
+    resolved_tag: Option<String>,
+    etag: String,
+    fetched_unix: u64,
+    feed: Feed,
+}
+
+#[derive(Default)]
+pub struct MacFeedCache {
+    entry: Mutex<Option<MacCachedFeed>>,
+}
+
+impl MacFeedCache {
+    pub const fn new() -> Self {
+        Self { entry: Mutex::new(None) }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut g) = self.entry.lock() {
+            *g = None;
+        }
+    }
+
+    fn candidate_etag(&self, feed_url: &str, now_unix: u64) -> Option<String> {
+        let g = self.entry.lock().ok()?;
+        let e = g.as_ref()?;
+        if e.feed_url == feed_url && now_unix >= e.fetched_unix && now_unix - e.fetched_unix <= MAC_FEED_CACHE_TTL_SECS {
+            Some(e.etag.clone())
+        } else {
+            None
+        }
+    }
+
+    fn match_not_modified(
+        &self,
+        feed_url: &str,
+        sent_etag: Option<&str>,
+        resp_etag: Option<&str>,
+        resolved_tag: Option<&str>,
+        now_unix: u64,
+    ) -> Option<Feed> {
+        let g = self.entry.lock().ok()?;
+        let e = g.as_ref()?;
+        let sent = sent_etag?;
+        if e.feed_url != feed_url || e.etag != sent {
+            return None;
+        }
+        if let Some(got) = resp_etag {
+            if e.etag != got {
+                return None;
+            }
+        }
+        if e.resolved_tag.as_deref() != resolved_tag {
+            return None;
+        }
+        if now_unix < e.fetched_unix || now_unix - e.fetched_unix > MAC_FEED_CACHE_TTL_SECS {
+            return None;
+        }
+        Some(e.feed.clone())
+    }
+
+    fn store(&self, entry: MacCachedFeed) {
+        if let Ok(mut g) = self.entry.lock() {
+            *g = Some(entry);
+        }
+    }
+}
+
+static MAC_FEED_CACHE: MacFeedCache = MacFeedCache::new();
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MacFeedReply {
+    NotModified { offer: Option<Feed>, http_status: u16 },
+    Fresh { offer: Option<Feed>, http_status: u16 },
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn curl_fetch_once(
+    url: &str,
+    allow_local: bool,
+    if_none_match: Option<&str>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(ParsedHeaders, Vec<u8>), MacCheckError> {
     if !cancel() {
         return Err(MacCheckError::Cancelled);
     }
@@ -366,31 +499,29 @@ fn curl_fetch_once(url: &str, allow_local: bool, cancel: &dyn Fn() -> bool) -> R
     let hdr_path = next_temp_path("shookshok-mac-hdr", ".txt");
     let _hdr_guard = TempPathGuard(hdr_path.clone());
     let proto = if allow_local { "=https,http" } else { "=https" };
-    let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "--disable",
-            "-sS",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "15",
-            "--max-filesize",
-            "262144",
-            "--proto",
-            proto,
-            "-H",
-            "Cache-Control: no-cache",
-            "-D",
-        ])
-        .arg(&hdr_path)
-        .arg(url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| MacCheckError::Transport {
-            status: None,
-            message: "curl spawn failed".into(),
-        })?;
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args([
+        "--disable",
+        "-sS",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        "15",
+        "--max-filesize",
+        "262144",
+        "--proto",
+        proto,
+        "-H",
+        "Cache-Control: no-cache",
+    ]);
+    if let Some(etag) = if_none_match {
+        cmd.arg("-H").arg(format!("If-None-Match: {etag}"));
+    }
+    cmd.arg("-D").arg(&hdr_path).arg(url).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|_| MacCheckError::Transport {
+        status: None,
+        message: "curl spawn failed".into(),
+    })?;
 
     let mut body = Vec::new();
     if let Some(mut stdout) = child.stdout.take() {
@@ -437,12 +568,18 @@ fn curl_fetch_once(url: &str, allow_local: bool, cancel: &dyn Fn() -> bool) -> R
             message: format!("missing http status (exit={})", status.code().unwrap_or(-1)),
         });
     };
-    if matches!(code, 429 | 502 | 503 | 504) || ((500..=599).contains(&code) && headers.retry_after.is_some()) {
+    if matches!(code, 429 | 503)
+        || (code == 403 && (headers.retry_after.is_some() || headers.rate_limit_remaining.as_deref() == Some("0")))
+        || ((500..=599).contains(&code) && headers.retry_after.is_some())
+    {
         return Err(MacCheckError::RateLimited {
             status: code,
             retry_after: headers.retry_after,
             date: headers.date,
         });
+    }
+    if code == 304 {
+        return Ok((headers, Vec::new()));
     }
     if matches!(code, 301 | 302 | 303 | 307 | 308) {
         if !status.success() {
@@ -459,14 +596,30 @@ fn curl_fetch_once(url: &str, allow_local: bool, cancel: &dyn Fn() -> bool) -> R
             message: format!("http status {code}"),
         });
     }
+    if looks_like_captive_html(headers.content_type.as_deref(), &body) {
+        return Err(MacCheckError::Transport {
+            status: None,
+            message: "captive portal html response".into(),
+        });
+    }
     Ok((headers, body))
 }
 
-/// Phase 1.5 macOS 피드 수신(매 확인 시 전체 GET · 수동 5홉 리디렉션 + 호스트 검사 · `Retry-After` 판독).
-pub fn fetch_feed_v2(url: &str, allow_local: bool, cancel: &dyn Fn() -> bool) -> Result<Feed, MacCheckError> {
+type FeedHopOutcome = (Option<String>, Option<String>, Option<Feed>, u16);
+
+fn fetch_feed_hops(
+    url: &str,
+    allow_local: bool,
+    if_none_match: Option<&str>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<FeedHopOutcome, MacCheckError> {
     let mut current = url.to_string();
+    let mut resolved_tag = extract_github_release_tag(&current);
     for hop in 0..=MAX_REDIRECTS {
-        let (headers, body) = curl_fetch_once(&current, allow_local, cancel)?;
+        let (headers, body) = curl_fetch_once(&current, allow_local, if_none_match, cancel)?;
+        if headers.status == Some(304) {
+            return Ok((resolved_tag, headers.etag, None, 304));
+        }
         if let Some(code) = headers.status.filter(|c| matches!(c, 301 | 302 | 303 | 307 | 308)) {
             if hop >= MAX_REDIRECTS {
                 return Err(MacCheckError::Transport {
@@ -482,16 +635,31 @@ pub fn fetch_feed_v2(url: &str, allow_local: bool, cancel: &dyn Fn() -> bool) ->
             if !is_allowed_http_url(&next, allow_local) {
                 return Err(MacCheckError::InvalidFeed("disallowed redirect host".into()));
             }
+            if let Some(tag) = extract_github_release_tag(&next) {
+                resolved_tag = Some(tag);
+            }
             current = next;
             continue;
         }
         let text = String::from_utf8(body).map_err(|_| MacCheckError::InvalidFeed("feed is not utf-8".into()))?;
-        return parse_feed_with_local(&text, allow_local).map_err(MacCheckError::InvalidFeed);
+        let feed = parse_feed_with_local(&text, allow_local).map_err(MacCheckError::InvalidFeed)?;
+        return Ok((resolved_tag, headers.etag, Some(feed), 200));
     }
     Err(MacCheckError::Transport {
         status: None,
         message: "too many redirects".into(),
     })
+}
+
+/// Phase 1.5 macOS 피드 수신(무조건부 전체 GET · 수동 5홉 리디렉션 + 호스트 검사 · `Retry-After` 판독).
+pub fn fetch_feed_v2(url: &str, allow_local: bool, cancel: &dyn Fn() -> bool) -> Result<Feed, MacCheckError> {
+    match fetch_feed_hops(url, allow_local, None, cancel)? {
+        (_, _, Some(feed), _) => Ok(feed),
+        (_, _, None, status) => Err(MacCheckError::Transport {
+            status: Some(status),
+            message: "unexpected 304 on unconditional request".into(),
+        }),
+    }
 }
 
 /// 목록 받기(하드닝된 단발 GET 래퍼).
@@ -500,7 +668,78 @@ pub fn fetch_feed(url: &str) -> Result<Feed, String> {
     fetch_feed_v2(url, allow_local, &|| true).map_err(|e| e.to_string())
 }
 
-/// 구조화 오류를 포함한 메타데이터 확인(Phase 1.5 코디네이터용).
+/// 조건부 ETag/304 지원 메타데이터 확인(Phase 1.5 vNext 코디네이터용).
+pub fn check_metadata_v2_conditional(
+    feed_url: &str,
+    current_version: &str,
+    allow_local: bool,
+    conditional: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<MacFeedReply, MacCheckError> {
+    check_metadata_v2_with_cache(feed_url, current_version, allow_local, conditional, &MAC_FEED_CACHE, &unix_now_secs, cancel)
+}
+
+pub fn check_metadata_v2_with_cache(
+    feed_url: &str,
+    current_version: &str,
+    allow_local: bool,
+    conditional: bool,
+    cache: &MacFeedCache,
+    now_fn: &dyn Fn() -> u64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<MacFeedReply, MacCheckError> {
+    let sent_etag = if conditional {
+        cache.candidate_etag(feed_url, now_fn())
+    } else {
+        None
+    };
+    let (resolved_tag, resp_etag, maybe_feed, status) = fetch_feed_hops(feed_url, allow_local, sent_etag.as_deref(), cancel)?;
+    if status == 304 {
+        let now_u = now_fn();
+        if let Some(cached) = cache.match_not_modified(feed_url, sent_etag.as_deref(), resp_etag.as_deref(), resolved_tag.as_deref(), now_u) {
+            let offer = is_newer(&cached.version, current_version).then_some(cached);
+            return Ok(MacFeedReply::NotModified { offer, http_status: 304 });
+        }
+        cache.clear();
+        let (tag2, etag2, feed2_opt, status2) = fetch_feed_hops(feed_url, allow_local, None, cancel)?;
+        let Some(feed2) = feed2_opt else {
+            return Err(MacCheckError::Transport {
+                status: Some(status2),
+                message: "unexpected 304 on unconditional retry".into(),
+            });
+        };
+        if let Some(etag_val) = etag2 {
+            cache.store(MacCachedFeed {
+                feed_url: feed_url.to_string(),
+                resolved_tag: tag2,
+                etag: etag_val,
+                fetched_unix: now_fn(),
+                feed: feed2.clone(),
+            });
+        }
+        let offer = is_newer(&feed2.version, current_version).then_some(feed2);
+        return Ok(MacFeedReply::Fresh { offer, http_status: status2 });
+    }
+    let Some(feed) = maybe_feed else {
+        return Err(MacCheckError::Transport {
+            status: Some(status),
+            message: "missing feed body".into(),
+        });
+    };
+    if let Some(etag_val) = resp_etag {
+        cache.store(MacCachedFeed {
+            feed_url: feed_url.to_string(),
+            resolved_tag,
+            etag: etag_val,
+            fetched_unix: now_fn(),
+            feed: feed.clone(),
+        });
+    }
+    let offer = is_newer(&feed.version, current_version).then_some(feed);
+    Ok(MacFeedReply::Fresh { offer, http_status: status })
+}
+
+/// 구조화 오류를 포함한 메타데이터 확인(기존 호환 래퍼).
 pub fn check_metadata_v2(feed_url: &str, current_version: &str, allow_local: bool, cancel: &dyn Fn() -> bool) -> Result<Option<Feed>, MacCheckError> {
     let feed = fetch_feed_v2(feed_url, allow_local, cancel)?;
     if !is_newer(&feed.version, current_version) {
@@ -1082,6 +1321,60 @@ mod tests {
         let err_c = download_with_progress(&format!("http://{addr}/ok"), &zip_out, None, true, &|| !cancel.load(AtOrd::SeqCst), &mut |_| {});
         let _ = fs::remove_dir_all(&root_cancel);
         assert!(err_c.is_err());
+
+        let _ = server.join();
+    }
+
+    #[test]
+    fn mac_조건부_304_ttl_만료_및_무헤더_502_캡티브_html을_검증한다() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ok_json = format!(
+            r#"{{"version":"1.3.0","url":"http://{addr}/app.zip","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}"#
+        );
+        let server = std::thread::spawn(move || {
+            for idx in 0..5 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut req = [0u8; 2048];
+                let n = stream.read(&mut req).unwrap_or(0);
+                let first = String::from_utf8_lossy(&req[..n]).lines().next().unwrap_or("").to_string();
+                let (status, hdr, body): (&str, &str, Vec<u8>) = if first.contains("/502") {
+                    ("502 Bad Gateway", "", b"bad gateway".to_vec())
+                } else if first.contains("/portal") {
+                    ("200 OK", "Content-Type: text/html\r\n", b"<html>login</html>".to_vec())
+                } else if idx == 1 {
+                    ("304 Not Modified", "ETag: \"mac-e1\"\r\n", Vec::new())
+                } else {
+                    ("200 OK", "ETag: \"mac-e1\"\r\n", ok_json.as_bytes().to_vec())
+                };
+                let resp = format!("HTTP/1.1 {status}\r\n{hdr}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(resp.as_bytes());
+                if !body.is_empty() {
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+
+        let cache = MacFeedCache::new();
+        let url = format!("http://{addr}/latest-mac.json");
+        let r1 = check_metadata_v2_with_cache(&url, "1.0.0", true, true, &cache, &|| 1_000, &|| true).unwrap();
+        assert!(matches!(r1, MacFeedReply::Fresh { offer: Some(ref f), http_status: 200 } if f.version == "1.3.0"));
+
+        let r2 = check_metadata_v2_with_cache(&url, "1.0.0", true, true, &cache, &|| 1_100, &|| true).unwrap();
+        assert!(matches!(r2, MacFeedReply::NotModified { offer: Some(ref f), http_status: 304 } if f.version == "1.3.0"));
+
+        // TTL 만료 후에는 200 Fresh로 복구한다.
+        let r3 = check_metadata_v2_with_cache(&url, "1.0.0", true, true, &cache, &|| 1_000 + MAC_FEED_CACHE_TTL_SECS + 10, &|| true).unwrap();
+        assert!(matches!(r3, MacFeedReply::Fresh { offer: Some(_), http_status: 200 }));
+
+        let err_502 = check_metadata_v2_with_cache(&format!("http://{addr}/502"), "1.0.0", true, false, &cache, &|| 2_000, &|| true).unwrap_err();
+        assert!(matches!(err_502, MacCheckError::Transport { status: Some(502), .. }));
+
+        let err_html = check_metadata_v2_with_cache(&format!("http://{addr}/portal"), "1.0.0", true, false, &cache, &|| 2_000, &|| true).unwrap_err();
+        assert!(matches!(err_html, MacCheckError::Transport { status: None, .. }));
 
         let _ = server.join();
     }

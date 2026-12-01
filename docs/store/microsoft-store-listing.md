@@ -1,7 +1,7 @@
 # Microsoft Store 등록 자료 (`D4`)
 
 - **작성·최신화**: 2026-12-01 (초안 2026-11-26)
-- **대상 버전**: `1.6.0.0` (Windows Store MSIX, `MsixStore`)
+- **대상 버전**: `1.7.0.0` (Windows Store MSIX, `MsixStore`)
 - **제출 형태**: Microsoft Partner Center 각 언어(`한국어`, `English`) 칸에 그대로 복사·붙여 넣기
 - **스토어 식별자 (`D1` 예약 완료)**: StoreID `9P6TXTXNCL95` · Identity `C9149C5D.ShookShok` · Publisher `CN=74815938-7ED7-44A4-A603-141D018D38FA` · 개인정보 URL `https://ink.ssamuniverse.com/privacy/`
 
@@ -47,7 +47,7 @@
 | 가격 | 무료 (`Free`) |
 | 시장 | 모든 시장 (대한민국 포함) |
 | 범주 / 보조 범주 | 생산성 (`Productivity`) · 보조 범주 교육 (`Education`) *(하위 범주는 제출 화면에서 선택)* |
-| 개인정보 처리방침 (개인정보 접근 여부) | **개인정보 수집 없음**, 단 `runFullTrust` 앱 요건에 따라 공개 정책 URL 제출 |
+| 개인정보 처리방침 (개인정보 접근 여부) | **개인정보 수집 없음** (`runFullTrust` 앱 요건 및 선택적 익명 기능 통계 안내를 포함한 공개 정책 URL 제출) |
 | 개인정보 처리방침 URL (한국어) | `https://ink.ssamuniverse.com/privacy/` |
 | 개인정보 처리방침 URL (영어) | `https://ink.ssamuniverse.com/privacy/#en` |
 | 웹사이트 (`Website`) | `https://github.com/djqanrudgns12/screen-ink` |
@@ -74,10 +74,10 @@
 
 ## 2. 한국어 스토어 등록 정보 (`ko-KR`)
 
-### 2.0 짧은 설명 (`Short description`, 98자 / 권장 270자 · 최대 1,000자)
+### 2.0 짧은 설명 (`Short description`, 94자 / 권장 270자 · 최대 1,000자)
 
 ```text
-단축키 한 번으로 화면을 똑똑하게 캡처하고, 크게 확대하고, 그 위에 바로 그리는 발표·수업용 도구입니다. 계정이나 인터넷 연결 없이 동작하며 어떤 개인정보도 모으지 않습니다.
+단축키 한 번으로 화면을 똑똑하게 캡처하고, 크게 확대하고, 그 위에 바로 그리는 발표·수업용 도구입니다. 계정 없이 동작하며 어떤 개인정보도 모으지 않습니다.
 ```
 
 ### 2.1 설명 (`Description`, 1,147자 / 최대 10,000자 · URL/HTML 없음)
@@ -98,7 +98,7 @@ F2를 누르면 다른 창에 일부 가려진 창도 그 창만 깨끗하게 �
 설정창에서 캡처 파일 형식(PNG·JPG·WebP)·화질·HiDPI 1× 저장과 녹화 화질·해상도(원본·1080p·720p)를 자유롭게 정할 수 있습니다. 전역 단축키와 모드 안 단축키를 모두 원하는 키로 바꿀 수 있고, 다른 프로그램과 키가 겹치면 미리 알려 주며 단축키 안내표 PDF 저장과 실사진 사용 설명서 9종도 제공합니다. 한국어와 영어를 재시작 없이 바로 전환할 수 있으며, 배율이 서로 다른 듀얼 모니터에서도 정확하게 동작합니다.
 
 ■ 개인정보를 모으지 않는 무료 오픈소스
-계정 로그인, 광고, 사용 통계 수집이 전혀 없습니다. 캡처한 그림과 녹화 영상은 사용자의 컴퓨터와 클립보드에만 남으며, 진단 기록 파일에도 다른 앱의 창 제목이나 개인 파일 이름을 남기지 않습니다. MIT 라이선스로 공개된 무료 오픈소스 프로그램입니다.
+계정 로그인이나 광고가 전혀 없습니다. 캡처한 그림과 녹화 영상은 사용자의 컴퓨터와 클립보드에만 남으며, 진단 기록 파일에도 다른 앱의 창 제목이나 개인 파일 이름을 남기지 않습니다. 품질 개선을 위한 익명 도구 사용 횟수 통계는 설정에서 언제든 끄거나 최근 전송 내역 20건을 직접 확인할 수 있습니다. MIT 라이선스로 공개된 무료 오픈소스 프로그램입니다.
 ```
 
 ### 2.2 제품 기능 (`Product features`, 18개 / 최대 20개 · 항목당 200자 이내 · 글머리 기호 없음)
@@ -121,19 +121,19 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 전역·모드 안 단축키 맞춤 설정, 겹침 경고 및 단축키 요약 PDF 저장
 배율이 서로 다른 듀얼 모니터(예: 4K 200% + FHD 100%) 정확 지원
 한국어·영어 즉시 전환 및 밝게·어둡게·기기 설정 테마 자동 반영
-로그인·광고·통계 수집 없이 오프라인 동작(Store판 외부 통신 0건)
+계정·광고·개인정보 수집 없음(익명 사용 통계는 설정에서 언제든 끄기 및 전송 내역 확인 가능)
 ```
 
-### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.6.0.0 업데이트 시 붙여 넣기용)
+### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.7.0.0 업데이트 시 붙여 넣기용)
 
 ```text
-1.6.0 주요 업데이트 내용입니다.
+1.7.0 주요 업데이트 내용입니다.
 
-- 클립보드 핀 8방향 자유 리사이즈: Alt+5로 띄운 이미지·텍스트·색상 핀의 네 변과 모서리를 끌어 크기를 자유롭게 조절할 수 있습니다. 기본 비율 고정에 더해 드래그 중 Shift 키로 자유 비율 늘리기, 100% 자석 스냅, 테두리 더블클릭 또는 0/1 키 복원을 지원합니다.
-- 원본 이미지 화질 보존 파이프라인: 축소 표시에는 Lanczos3 고품질 리샘플링을 적용하면서도 원본 무손실 버퍼를 그대로 보존해 복사·저장 시 화질 저하를 막습니다.
-- 텍스트 핀 외부 플로팅 서식 팝업: 텍스트 블록을 선택하거나 [Aa] 버튼을 누르면 노트 본문을 가리지 않고 카드 바깥쪽으로 독립 서식 팝업이 열려 글꼴·글자 크기(10~96px)·굵게·기울임·밑줄·취소선·글자색·형광펜·정렬·줄간격을 50단계 실행 취소와 함께 편집할 수 있습니다.
-- 모서리 연동 벡터 글자 크기: 텍스트 핀 모서리를 드래그하면 카드 크기와 함께 글자 크기도 선명하게 비례 조절됩니다.
-- 저장소·파일명 템플릿 및 Shader v3 품질 유지: 저장 공간 통계 조회, 캡처 파일명 템플릿 개선과 함께 1.5.1의 Shader v3 선명 확대도 그대로 이어집니다.
+- F1 스마트 캡처 v3 정밀 인식 대폭 강화: 저대비 좌우 분할 패널과 1~3px 얇은 구분선, 1~6px 외곽 테두리 컨트롤, 다른 창에 가려진 뒷창 영역까지 훨씬 정확하게 찾아냅니다. 벤치마크 기준 Top-1 96.9%, 경계 오차 0.57px 수준으로 정밀도와 응답 속도를 함께 높였습니다.
+- Shift+클릭 다중 영역 합치기와 Ctrl+Z 되돌리기: 영역을 한 번 클릭해 확정한 뒤 Shift를 누른 채 다른 패널이나 단추를 클릭하면 두 영역을 하나로 이어 잡으며, 주석 도구를 켜지 않은 상태에서 Ctrl+Z로 직전 영역으로 되돌릴 수 있습니다.
+- 슉쇽 자체 창 스마트 인식: 설정 창·시작 마법사·클립보드 핀·교실 타이머를 캡처할 때 창 외곽, 헤더, 사이드바, 본문, 카드, 행, 버튼을 커서 위치에 맞춰 자연스럽게 통째 또는 세부 단위로 선택합니다.
+- 휠 깊이 기억 V2 및 영어 경로 배지 지원: 마우스 휠로 맞춘 탐색 깊이를 창 안의 다른 요소나 분할 영역으로 옮겨도 일관되게 유지하며, 영어 UI에서도 상단 캡처 경로 배지를 영어로 표시합니다.
+- 지연 촬영(Alt+F1) 및 1.6.0 주요 기능 통합: Alt+F1 지연 촬영 중 트레이 팝오버까지 함께 캡처할 수 있으며, 8방향 클립보드 핀 크기 조절·텍스트 핀 플로팅 서식 도구막대·6단계 시작 마법사 2.0·설정창 v6.1·Shader v3 선명 확대를 모두 포함합니다.
 ```
 
 ### 2.4 검색어 (`Keywords`, 7개 / 각 40자 이내 / 전체 고유 단어 8개 ≤ 21개)
@@ -144,10 +144,10 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 
 ## 3. English Store Listing (`en-US`)
 
-### 3.0 Short description (160 chars / recommended ≤ 270 · max 1,000)
+### 3.0 Short description (156 chars / recommended ≤ 270 · max 1,000)
 
 ```text
-Smart screen capture, live magnification, and on-screen drawing built for teachers and presenters. Works offline with no accounts and collects no personal data.
+Smart screen capture, live magnification, and on-screen drawing built for teachers and presenters. Core features work offline with no accounts and no personal data collected.
 ```
 
 ### 3.1 Description (2,123 chars / max 10,000 · plain text, no URLs/HTML)
@@ -167,8 +167,8 @@ Press Alt+1 during any presentation to freeze the monitor, draw with pens, highl
 ■ Built for Classrooms, Custom Quality & Multi-Monitor Setups
 Choose capture formats (PNG, JPG, WebP), compression quality, 1x HiDPI scale, and recording resolution/FPS directly in Settings. Customize all global and in-mode shortcuts with conflict detection, export a printable PDF cheat sheet, switch between Korean and English instantly, use the large-text UI toggle and 9 illustrated guides, and work accurately across mixed-DPI dual monitors.
 
-■ Private, Offline, and Open Source
-ShookShok has no accounts, no ads, and no telemetry. Captures and recordings stay on your clipboard or local folder, diagnostic logs never record window titles or personal file names, and the project is free open-source software under the MIT License.
+■ Private, Offline-First, and Open Source
+ShookShok has no accounts and no ads. Captures and recordings stay on your clipboard or local folder, diagnostic logs never record window titles or personal file names, and optional anonymous feature usage counters can be disabled or inspected anytime in Settings. The project is free open-source software under the MIT License.
 ```
 
 ### 3.2 Product features (17 items / max 20 · ≤ 200 chars each · no bullets)
@@ -190,19 +190,19 @@ Launch 4 classroom timer faces with precision lookahead audio and capture exclus
 Press Alt+Shift+D to pin or unpin the active window always on top on Windows
 Explore 11-tab Settings with large text mode, full search, and 9 photo-backed user guides
 Customize shortcuts with conflict warnings and export a reference PDF across mixed-DPI displays
-Works 100% offline with zero telemetry, no accounts, and zero outbound requests in Store builds
+Works offline with no accounts, no ads, and inspectable opt-out anonymous feature counters in Settings
 ```
 
-### 3.3 What's new in this version (1.6.0.0 submission text)
+### 3.3 What's new in this version (1.7.0.0 submission text)
 
 ```text
-What's new in ShookShok 1.6.0:
+What's new in ShookShok 1.7.0:
 
-- 8-direction resize for clipboard pins (Alt+5): Resize pinned images, text notes, and color swatches from any edge or corner with default aspect-ratio lock, live Shift free-aspect stretching, 100% magnetic snapping, and double-click or 0/1 key reset.
-- Lossless image quality preservation: Applies Lanczos3 downsampling for crisp scaled previews while keeping the original lossless image buffer untouched for copy and save actions.
-- External floating formatting toolbar for text pins: Select any text range or click [Aa] to open a companion formatting popup outside the note card without covering your text—adjust font family, size (10-96px), bold, italic, underline, strikethrough, colors, highlight, alignment, and line height with 50-step Undo/Redo.
-- Corner vector font scaling: Dragging a text note corner smoothly scales text size along with the card while keeping characters sharp.
-- Storage and Shader v3 enhancements: Adds storage usage stats and filename template refinements alongside 1.5.1's Shader v3 crisp magnification.
+- Smart Capture v3 precision engine (F1): Accurately detects low-contrast split panels, thin 1-3px hairlines, outlined controls, and partially occluded windows under overlapping apps—achieving 96.9% Top-1 benchmark accuracy with sub-pixel edge precision.
+- Shift+Click multi-region merge and Ctrl+Z undo: After confirming a capture box, hold Shift and click additional panels, cards, or buttons to combine them into one bounding selection, or press Ctrl+Z to step back to the previous selection rectangle.
+- Smarter ShookShok self-window capture: Settings, Setup Wizard, pins, timers, and dialogs are cleanly recognized across window rims, headers, sidebars, cards, rows, and buttons without accessibility overhead or collecting text.
+- Cross-source depth memory v2 & English path breadcrumbs: Wheel-chosen container or leaf depth persists smoothly across panels, controls, and vision regions with boundary anti-jitter hysteresis and full English breadcrumb labels.
+- Delayed capture & 1.6.0 highlights included: Alt+F1 delayed capture preserves transient tray popovers when desired, alongside 8-direction clipboard pin resizing, external text formatting popup, the 6-step Setup Wizard 2.0, Settings v6.1, and Shader v3 crisp magnification.
 ```
 
 ### 3.4 Keywords (7 terms / max 40 chars each / 9 unique words ≤ 21)
@@ -250,24 +250,25 @@ What's new in ShookShok 1.6.0:
 
 ---
 
-## 6. 인증 담당자에게 남기는 말 (`Notes for certification`, 영어, 1,551자 / 최대 2,000자)
+## 6. 인증 담당자에게 남기는 말 (`Notes for certification`, 영어, 최대 2,000자)
 
 ```text
-ShookShok is an offline-first Win32 desktop app (Tauri 2 + WebView2) packaged as MSIX for presenters and teachers. It declares runFullTrust, graphicsCaptureWithoutBorder, graphicsCaptureProgrammatic, and windows.startupTask (ShookshokStartup) because it:
+ShookShok is an offline-first Win32 desktop app (Tauri 2 + WebView2) packaged as MSIX for presenters and teachers. It declares internetClient, runFullTrust, graphicsCaptureWithoutBorder, graphicsCaptureProgrammatic, and windows.startupTask (ShookshokStartup) because it:
 1. Registers user-customizable global hotkeys (RegisterHotKey) such as F1/F2/F3 and Alt+1/2/3/Alt+Shift+D;
 2. Captures monitors/windows via Windows.Graphics.Capture and Magnification API and renders topmost overlay windows;
-3. Reads window bounds and UI Automation / MSAA element bounds under the cursor (rectangles and control types only; no text or window titles are stored or logged).
+3. Reads window bounds and UI Automation / MSAA element bounds under the cursor (rectangles and control types only; no text or window titles are stored or logged);
+4. Uses internetClient solely for optional anonymous feature usage statistics.
 
 Privacy & Network Behavior:
-- No user account, no analytics/telemetry, and no runtime HTTP client crates.
-- WebView2 is locked to a local-only CSP with background networking disabled.
-- In the Microsoft Store MSIX build (MsixStore), updates are managed solely by Microsoft Store and the app makes zero outbound network requests.
+- No user accounts, ads, screenshots, text, or window titles collected.
+- Opt-out anonymous feature telemetry posts non-identifying tool counts/buckets to our IP-stripping proxy (https://telemetry.ssamuniverse.com/v1/batch) using a random ID rotated daily at midnight KST. Users can disable it or inspect the exact last 20 payloads in Settings > General.
+- WebView2 remains locked to a local-only CSP with background networking disabled.
+- The Store MSIX build compiles with --features store-build,telemetry (excluding external updater code and making zero external update requests; verified by --check-store-pe and --check-telemetry-binary).
 
 How to test:
-1. Launch ShookShok. It stays in the notification area (tray); an onboarding sheet opens on first run.
-2. Press F1 and hover over any window to highlight UI elements. Scroll the wheel to adjust scope, click to open the annotation toolbar, and press Enter or Copy to copy to the clipboard.
-3. Press F2 to capture a window, Alt+1 to draw on a frozen monitor, Alt+2 for live magnification, and Alt+3 for a blank whiteboard. Press Esc to exit any mode.
-4. Open Settings from the tray icon to customize all 59 shortcuts or switch between Korean and English immediately.
+1. Launch ShookShok (tray icon + first-run onboarding sheet).
+2. Press F1 to capture/annotate, F2 for window capture, Alt+1 to draw, Alt+2 to zoom, Alt+3 for whiteboard. Press Esc to exit.
+3. Open Settings from tray > General to toggle Anonymous usage statistics or click View recently sent items.
 ```
 
 ---

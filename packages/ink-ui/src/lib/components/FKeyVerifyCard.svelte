@@ -241,7 +241,7 @@
       </span>
       <p class="ink-fkey-msg">{t('fkey.presetApplied')}</p>
       {#if dismissible && onDismiss}
-        <button type="button" class="ink-fkey-btn ink-fkey-btn-sec ink-focus" onclick={onDismiss}>
+        <button type="button" class="ink-btn is-sm ink-focus" onclick={onDismiss}>
           {t('fkey.action.dismiss')}
         </button>
       {/if}
@@ -256,7 +256,7 @@
         <p class="ink-fkey-sub">{t('fkey.passed.desc')}</p>
       </div>
       {#if dismissible && onDismiss}
-        <button type="button" class="ink-fkey-btn ink-fkey-btn-sec ink-focus" onclick={onDismiss}>
+        <button type="button" class="ink-btn is-sm ink-focus" onclick={onDismiss}>
           {t('fkey.action.dismiss')}
         </button>
       {/if}
@@ -273,10 +273,10 @@
       </div>
       <Keycap label={guidance.targetKey} variant="waiting" />
       <div class="ink-fkey-actions">
-        <button type="button" class="ink-fkey-btn ink-fkey-btn-sec ink-focus" onclick={handleDidOther}>
+        <button type="button" class="ink-btn is-sm ink-focus" onclick={handleDidOther}>
           {t('fkey.action.didOther')}
         </button>
-        <button type="button" class="ink-fkey-btn ink-fkey-btn-ghost ink-focus" onclick={() => stopTest('idle')}>
+        <button type="button" class="ink-btn is-ghost is-sm ink-focus" onclick={() => stopTest('idle')}>
           {t('fkey.action.cancel')}
         </button>
       </div>
@@ -294,7 +294,7 @@
               : t('fkey.failed.timeoutTitle', { key: guidance.targetKey })}
           </p>
         </div>
-        <button type="button" class="ink-fkey-btn ink-fkey-btn-pri ink-focus" onclick={startTest}>
+        <button type="button" class="ink-btn is-primary is-sm ink-focus" onclick={startTest}>
           {t('fkey.action.retest')}
         </button>
       </div>
@@ -308,7 +308,7 @@
       <div class="ink-fkey-footer-actions">
         <button
           type="button"
-          class="ink-fkey-btn ink-fkey-btn-pri ink-focus"
+          class="ink-btn is-primary is-sm ink-focus"
           disabled={applyingPreset}
           onclick={handleSwitchPreset}
         >
@@ -317,7 +317,7 @@
         {#if guidance.canOpenLogiApp}
           <button
             type="button"
-            class="ink-fkey-btn ink-fkey-btn-sec ink-focus"
+            class="ink-btn is-sm ink-focus"
             onclick={() => client.run('fkey.openLogi')}
           >
             {t('fkey.action.openLogi')}
@@ -326,14 +326,14 @@
         {#if guidance.canOpenMacSettings}
           <button
             type="button"
-            class="ink-fkey-btn ink-fkey-btn-sec ink-focus"
+            class="ink-btn is-sm ink-focus"
             onclick={() => client.run('fkey.openSettings')}
           >
             {t('fkey.action.openSettings')}
           </button>
         {/if}
         {#if dismissible && onDismiss}
-          <button type="button" class="ink-fkey-btn ink-fkey-btn-ghost ink-focus" onclick={onDismiss}>
+          <button type="button" class="ink-btn is-ghost is-sm ink-focus" onclick={onDismiss}>
             {t('fkey.action.dismiss')}
           </button>
         {/if}
@@ -346,13 +346,13 @@
       </span>
       <p class="ink-fkey-msg">{bannerMessage}</p>
       <div class="ink-fkey-actions">
-        <button type="button" class="ink-fkey-btn ink-fkey-btn-pri ink-focus" onclick={startTest}>
+        <button type="button" class="ink-btn is-primary is-sm ink-focus" onclick={startTest}>
           {t('fkey.action.test', { key: guidance.targetKey })}
         </button>
         {#if guidance.canOpenLogiApp && !compact}
           <button
             type="button"
-            class="ink-fkey-btn ink-fkey-btn-sec ink-focus"
+            class="ink-btn is-sm ink-focus"
             onclick={() => client.run('fkey.openLogi')}
           >
             {t('fkey.action.openLogi')}
@@ -360,7 +360,7 @@
         {:else if guidance.canOpenMacSettings && guidance.status === 'macMediaDefault' && !compact}
           <button
             type="button"
-            class="ink-fkey-btn ink-fkey-btn-sec ink-focus"
+            class="ink-btn is-sm ink-focus"
             onclick={() => client.run('fkey.openSettings')}
           >
             {t('fkey.action.openSettings')}
@@ -369,7 +369,7 @@
         {#if dismissible && onDismiss}
           <button
             type="button"
-            class="ink-fkey-btn ink-fkey-btn-ghost ink-focus"
+            class="ink-btn is-ghost is-sm ink-focus"
             aria-label={t('fkey.action.dismiss')}
             onclick={onDismiss}
           >
@@ -480,51 +480,5 @@
 
   .ink-fkey-footer-actions {
     padding-left: 24px;
-  }
-
-  .ink-fkey-btn {
-    border: 0;
-    height: 26px;
-    padding: 0 10px;
-    border-radius: var(--ink-r-btn);
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .ink-fkey-btn:disabled {
-    opacity: 0.6;
-    cursor: wait;
-  }
-
-  .ink-fkey-btn-pri {
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-  }
-
-  .ink-fkey-btn-sec {
-    background: var(--ink-btn-sec-bg);
-    box-shadow: var(--ink-btn-sec-shadow);
-    color: var(--ink-text);
-  }
-
-  .ink-fkey-btn-sec:hover:not(:disabled) {
-    background: var(--ink-hover);
-  }
-
-  .ink-fkey-btn-ghost {
-    background: transparent;
-    color: var(--ink-sub);
-    padding: 0 7px;
-  }
-
-  .ink-fkey-btn-ghost:hover {
-    background: var(--ink-hover);
-    color: var(--ink-text);
   }
 </style>

@@ -33,6 +33,8 @@ test('formats setting values into short Korean and English labels', () => {
   assert.equal(formatSettingValue('topmost.border', 4), '4px');
   assert.equal(formatSettingValue('capture.cursor', true), '켬');
   assert.equal(formatSettingValue('capture.cursor', false, 'en'), 'Off');
+  assert.equal(formatSettingValue('telemetry.enabled', true), '켬');
+  assert.equal(formatSettingValue('telemetry.enabled', false, 'en'), 'Off');
 });
 
 test('describes setting and shortcut import changes', () => {
@@ -102,19 +104,19 @@ test('formats first-run conflict notice for Snipaste, PowerToys, and generic con
   assert.equal(formatFirstRunConflict({ count: 0, combos: [] }), null);
   assert.deepEqual(
     formatFirstRunConflict({ count: 4, app: 'Snipaste', combos: ['F1', 'F3', 'Shift+F1', 'Ctrl+F1'] }),
-    { prefix: '', app: 'Snipaste', suffix: '에서 F1·F3 등 4개를 쓰고 있어요', canHowto: true },
+    { prefix: '', app: 'Snipaste', suffix: '에서 F1·F3 등 4개 사용 중', canHowto: true },
   );
   assert.deepEqual(
     formatFirstRunConflict({ count: 1, app: 'PowerToys 항상 위', combos: ['Alt+Shift+D'] }, 'windows'),
-    { prefix: '', app: 'PowerToys 항상 위', suffix: '에서 Alt Shift D 키를 쓰고 있어요', canHowto: true },
+    { prefix: '', app: 'PowerToys 항상 위', suffix: '에서 Alt Shift D 키 사용 중', canHowto: true },
   );
   assert.deepEqual(
     formatFirstRunConflict({ count: 2, combos: ['F1', 'F2'] }),
-    { prefix: '', app: '', suffix: '단축키 2개가 겹치고 있어요', canHowto: false },
+    { prefix: '', app: '', suffix: '단축키 2개가 겹침', canHowto: false },
   );
   assert.deepEqual(
     formatFirstRunConflict({ count: 1, app: '카카오톡', combos: ['Alt+1'] }, 'windows'),
-    { prefix: '', app: '카카오톡', suffix: '에서 Alt 1 키를 쓰고 있어요', canHowto: true },
+    { prefix: '', app: '카카오톡', suffix: '에서 Alt 1 키 사용 중', canHowto: true },
   );
   assert.deepEqual(
     formatFirstRunConflict({ count: 1, app: 'Slack', combos: ['Option+1'] }, 'macos', 'en'),
@@ -123,7 +125,7 @@ test('formats first-run conflict notice for Snipaste, PowerToys, and generic con
 });
 
 test('formats shapeOnHold subtitle according to draw.shapeApply mode and OS', () => {
-  assert.equal(formatShapeOnHoldSub('suggest', 'windows', 'ko'), '0.5초 멈추면 바꿀지 물어봐요');
+  assert.equal(formatShapeOnHoldSub('suggest', 'windows', 'ko'), '0.5초 멈추면 도형 변환 여부를 물어봄');
   assert.equal(formatShapeOnHoldSub(undefined, 'macos', 'en'), 'Hold 0.5s to ask first');
   assert.equal(formatShapeOnHoldSub('auto', 'windows', 'ko'), '0.5초 · Ctrl Z로 원래 선');
   assert.equal(formatShapeOnHoldSub('auto', 'macos', 'ko'), '0.5초 · ⌘Z로 원래 선');

@@ -66,6 +66,34 @@ export const ICON_NAMES = [
   'timer',
   'play',
   'chevron-left',
+  'image',
+  'zap',
+  'scan-search',
+  'film',
+  'pen-tool',
+  'sliders-horizontal',
+  'presentation',
+  'zoom-in',
+  'mouse-pointer-2',
+  'compass',
+  'palette',
+  'clock',
+  'type',
+  'volume-2',
+  'folder-open',
+  'file-image',
+  'history',
+  'layout-grid',
+  'camera',
+  'crop',
+  'pencil',
+  'sun-moon',
+  'power',
+  'database',
+  'refresh-cw',
+  'chevron-down',
+  'book-open',
+  'file-text',
 ];
 
 /** "지금 고른 도구"용 채움 변형 9종 */
@@ -635,6 +663,235 @@ export const ICONS = {
     labelKey: 'icon.chevronLeft',
     shapes: [
       { tag: 'path', attrs: { d: 'M14.5 6l-6 6 6 6' } },
+    ],
+  },
+  image: {
+    label: '이미지',
+    labelKey: 'icon.image',
+    shapes: [
+      { tag: 'rect', attrs: { x: 3, y: 3, width: 18, height: 18, rx: 2 } },
+      { tag: 'circle', attrs: { cx: 9, cy: 9, r: 2 } },
+      { tag: 'path', attrs: { d: 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21' } },
+    ],
+  },
+  zap: {
+    label: '번개',
+    labelKey: 'icon.zap',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z' } },
+    ],
+  },
+  'scan-search': {
+    label: '영역 스캔',
+    labelKey: 'icon.scanSearch',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2' } },
+      { tag: 'circle', attrs: { cx: 12, cy: 12, r: 3 } },
+      { tag: 'path', attrs: { d: 'm16 16-1.9-1.9' } },
+    ],
+  },
+  film: {
+    label: '영상 필름',
+    labelKey: 'icon.film',
+    shapes: [
+      { tag: 'rect', attrs: { x: 2, y: 2, width: 20, height: 20, rx: 2.18 } },
+      { tag: 'path', attrs: { d: 'M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5' } },
+    ],
+  },
+  'pen-tool': {
+    label: '펜 도구',
+    labelKey: 'icon.penTool',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z' } },
+      { tag: 'path', attrs: { d: 'm18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18' } },
+      { tag: 'path', attrs: { d: 'm2.3 2.3 7.286 7.286' } },
+      { tag: 'circle', attrs: { cx: 11, cy: 11, r: 2 } },
+    ],
+  },
+  'sliders-horizontal': {
+    label: '조절 슬라이더',
+    labelKey: 'icon.slidersHorizontal',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4' } },
+    ],
+  },
+  presentation: {
+    label: '칠판 보드',
+    labelKey: 'icon.presentation',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M2 3h20M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3M7 21l5-5 5 5' } },
+    ],
+  },
+  'zoom-in': {
+    label: '확대',
+    labelKey: 'icon.zoomIn',
+    shapes: [
+      { tag: 'circle', attrs: { cx: 11, cy: 11, r: 8 } },
+      { tag: 'path', attrs: { d: 'm21 21-4.35-4.35M11 8v6M8 11h6' } },
+    ],
+  },
+  'mouse-pointer-2': {
+    label: '마우스 커서',
+    labelKey: 'icon.mousePointer2',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z' } },
+    ],
+  },
+  compass: {
+    label: '나침반',
+    labelKey: 'icon.compass',
+    shapes: [
+      { tag: 'circle', attrs: { cx: 12, cy: 12, r: 10 } },
+      { tag: 'path', attrs: { d: 'm16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z' } },
+    ],
+  },
+  palette: {
+    label: '팔레트',
+    labelKey: 'icon.palette',
+    shapes: [
+      { tag: 'circle', attrs: { cx: 13.5, cy: 6.5, r: 0.7 }, role: 'fill' },
+      { tag: 'circle', attrs: { cx: 17.5, cy: 10.5, r: 0.7 }, role: 'fill' },
+      { tag: 'circle', attrs: { cx: 8.5, cy: 7.5, r: 0.7 }, role: 'fill' },
+      { tag: 'circle', attrs: { cx: 6.5, cy: 12.5, r: 0.7 }, role: 'fill' },
+      { tag: 'path', attrs: { d: 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z' } },
+    ],
+  },
+  clock: {
+    label: '시계',
+    labelKey: 'icon.clock',
+    shapes: [
+      { tag: 'circle', attrs: { cx: 12, cy: 12, r: 10 } },
+      { tag: 'path', attrs: { d: 'M12 6v6l4 2' } },
+    ],
+  },
+  type: {
+    label: '글꼴 크기',
+    labelKey: 'icon.type',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M4 7V4h16v3M9 20h6M12 4v16' } },
+    ],
+  },
+  'volume-2': {
+    label: '소리',
+    labelKey: 'icon.volume2',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z' } },
+      { tag: 'path', attrs: { d: 'M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14' } },
+    ],
+  },
+  'folder-open': {
+    label: '열린 폴더',
+    labelKey: 'icon.folderOpen',
+    shapes: [
+      { tag: 'path', attrs: { d: 'm6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2' } },
+    ],
+  },
+  'file-image': {
+    label: '이미지 파일',
+    labelKey: 'icon.fileImage',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' } },
+      { tag: 'path', attrs: { d: 'M14 2v4a2 2 0 0 0 2 2h4' } },
+      { tag: 'circle', attrs: { cx: 10, cy: 12, r: 2 } },
+      { tag: 'path', attrs: { d: 'm20 17-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22' } },
+    ],
+  },
+  history: {
+    label: '보관 기록',
+    labelKey: 'icon.history',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' } },
+      { tag: 'path', attrs: { d: 'M3 3v5h5M12 7v5l4 2' } },
+    ],
+  },
+  'layout-grid': {
+    label: '프리셋 묶음',
+    labelKey: 'icon.layoutGrid',
+    shapes: [
+      { tag: 'rect', attrs: { x: 3, y: 3, width: 7, height: 7, rx: 1 } },
+      { tag: 'rect', attrs: { x: 14, y: 3, width: 7, height: 7, rx: 1 } },
+      { tag: 'rect', attrs: { x: 14, y: 14, width: 7, height: 7, rx: 1 } },
+      { tag: 'rect', attrs: { x: 3, y: 14, width: 7, height: 7, rx: 1 } },
+    ],
+  },
+  camera: {
+    label: '카메라',
+    labelKey: 'icon.camera',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z' } },
+      { tag: 'circle', attrs: { cx: 12, cy: 13, r: 3 } },
+    ],
+  },
+  crop: {
+    label: '화면 비율',
+    labelKey: 'icon.crop',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2' } },
+    ],
+  },
+  pencil: {
+    label: '그리기 도구',
+    labelKey: 'icon.pencil',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z' } },
+      { tag: 'path', attrs: { d: 'm15 5 4 4' } },
+    ],
+  },
+  'sun-moon': {
+    label: '테마',
+    labelKey: 'icon.sunMoon',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4' } },
+      { tag: 'path', attrs: { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4' } },
+    ],
+  },
+  power: {
+    label: '실행',
+    labelKey: 'icon.power',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04' } },
+    ],
+  },
+  database: {
+    label: '저장 데이터',
+    labelKey: 'icon.database',
+    shapes: [
+      { tag: 'ellipse', attrs: { cx: 12, cy: 5, rx: 9, ry: 3 } },
+      { tag: 'path', attrs: { d: 'M3 5v14a9 3 0 0 0 18 0V5' } },
+      { tag: 'path', attrs: { d: 'M3 12a9 3 0 0 0 18 0' } },
+    ],
+  },
+  'refresh-cw': {
+    label: '업데이트 확인',
+    labelKey: 'icon.refreshCw',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8' } },
+      { tag: 'path', attrs: { d: 'M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16' } },
+      { tag: 'path', attrs: { d: 'M8 16H3v5' } },
+    ],
+  },
+  'chevron-down': {
+    label: '펼치기',
+    labelKey: 'icon.chevronDown',
+    shapes: [
+      { tag: 'path', attrs: { d: 'm6 9 6 6 6-6' } },
+    ],
+  },
+  'book-open': {
+    label: '사용 안내서',
+    labelKey: 'icon.bookOpen',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M12 7v14' } },
+      { tag: 'path', attrs: { d: 'M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z' } },
+    ],
+  },
+  'file-text': {
+    label: '문서 및 약관',
+    labelKey: 'icon.fileText',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' } },
+      { tag: 'path', attrs: { d: 'M14 2v4a2 2 0 0 0 2 2h4' } },
+      { tag: 'path', attrs: { d: 'M10 9H8M16 13H8M16 17H8' } },
     ],
   },
 };

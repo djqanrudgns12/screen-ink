@@ -7,8 +7,8 @@
 
 use ink_app::ports::{AutostartControl, PackageRuntime, PresentationProbe, PresentationState};
 use ink_domain::package::{
-    autostart_backend, classify_channel, evaluate_startup_task, is_fullscreen_notification_state, AutostartBackend, AutostartNotice, InstallChannel,
-    PackageSignature, StartupTaskState, STARTUP_TASK_ID,
+    autostart_backend, classify_channel, evaluate_startup_task, AutostartBackend, AutostartNotice, InstallChannel, PackageSignature,
+    StartupTaskState, STARTUP_TASK_ID,
 };
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -243,13 +243,13 @@ pub fn detect_opposite_channel_installed(current_channel: InstallChannel) -> boo
     }
 }
 
-/// 발표·전체 화면 앱이 앞에 있는지 3상태로 판정한다(`SHQueryUserNotificationState` + 전경 모니터 덮음).
+/// 발표·전체 화면 앱이 앞에 있는지 3상태로 판정한다(Option A Fail-Open: 명백한 `Blocked`만 보류).
 pub fn presentation_state() -> PresentationState {
     let Some(shell32) = LoadedModule::load("shell32.dll") else {
-        return PresentationState::Unknown;
+        return PresentationState::Clear;
     };
     let Some(proc) = shell32.proc(b"SHQueryUserNotificationState\0") else {
-        return PresentationState::Unknown;
+        return PresentationState::Clear;
     };
     type QueryFn = unsafe extern "system" fn(*mut i32) -> i32;
     // SAFETY: `SHQueryUserNotificationState(QUERY_USER_NOTIFICATION_STATE*) -> HRESULT`.
@@ -258,18 +258,15 @@ pub fn presentation_state() -> PresentationState {
     // SAFETY: 출력 정수 포인터 하나만 넘긴다.
     let hr = unsafe { func(&mut state) };
     if hr != S_OK {
-        return PresentationState::Unknown;
+        return PresentationState::Clear;
     }
-    if state == 1 || is_fullscreen_notification_state(state) {
+    if matches!(state, 1 | 3 | 4) {
         return PresentationState::Blocked;
     }
-    if !(1..=7).contains(&state) {
-        return PresentationState::Unknown;
-    }
+    // `QUNS_BUSY(2)`는 교실 복제 화면 등 오탐이 잦으므로 전경 모니터 덮음과 교차 판정한다.
     match foreground_covers_monitor_state() {
         Some(true) => PresentationState::Blocked,
-        Some(false) => PresentationState::Clear,
-        None => PresentationState::Unknown,
+        Some(false) | None => PresentationState::Clear,
     }
 }
 
@@ -283,27 +280,41 @@ fn foreground_covers_monitor_state() -> Option<bool> {
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
-        UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetShellWindow},
+        UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowThreadProcessId, IsZoomed, GWL_STYLE, WS_CAPTION},
     };
-    // 전경 창의 내용 영역만 읽는다. 제목 표시줄이 있는 최대화 창과 바탕 화면은 제외한다.
+    // 전경 창의 내용 영역만 읽는다. 자체 창·작업 표시줄·제목 표시줄이 있는 일반 최대화 창·바탕 화면·NULL 전경은 제외한다.
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
-            return None;
+            return Some(false);
         }
-        if hwnd == GetShellWindow() || matches!(crate::screen::class_name(hwnd).as_str(), "Progman" | "WorkerW") {
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == std::process::id() {
+            return Some(false);
+        }
+        if hwnd == GetShellWindow()
+            || matches!(
+                crate::screen::class_name(hwnd).as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            )
+        {
+            return Some(false);
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if IsZoomed(hwnd) != 0 && (style & WS_CAPTION) == WS_CAPTION {
             return Some(false);
         }
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
         if monitor.is_null() {
-            return None;
+            return Some(false);
         }
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         let mut client: RECT = std::mem::zeroed();
         let mut origin = POINT { x: 0, y: 0 };
         if GetMonitorInfoW(monitor, &mut info) == 0 || GetClientRect(hwnd, &mut client) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
-            return None;
+            return Some(false);
         }
         let screen = info.rcMonitor;
         Some(origin.x <= screen.left && origin.y <= screen.top && origin.x + client.right >= screen.right && origin.y + client.bottom >= screen.bottom)

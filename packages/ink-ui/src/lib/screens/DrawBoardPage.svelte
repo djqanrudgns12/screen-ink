@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Segmented from '../components/Segmented.svelte';
@@ -24,6 +25,7 @@
   let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
   let platform = $state('windows');
   let readonly = $state(false);
+  let scrolled = $state(false);
 
   $effect(() => {
     const c = client;
@@ -73,6 +75,8 @@
   let defaultTemplate = $derived(String(settings['board.defaultTemplate'] ?? 'white-dot'));
   let autoInkColor = $derived(Boolean(settings['board.autoInkColor'] ?? true));
 
+  let drawKey = $derived(formatComboReadable(shortcutFor('draw'), platform));
+  let boardKey = $derived(formatComboReadable(shortcutFor('board'), platform));
   let undoKey = $derived(formatComboReadable(shortcutFor('d-undo') || 'Z', platform) || 'Z');
   let rawRestoreKey = $derived(shortcutFor('restore'));
   let restoreKey = $derived(rawRestoreKey ? formatComboReadable(rawRestoreKey, platform) : '');
@@ -90,13 +94,17 @@
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('page.draw.boardTitle')}</h1>
-  </header>
+  <PageHeader
+    icon="draw"
+    title={t('page.draw.boardTitle')}
+    subtitle={t('page.draw.boardSubtitle')}
+    keys={[drawKey, boardKey].filter(Boolean)}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
-  <SectionLabel title={t('page.draw.section.pen')} />
+  <SectionLabel icon="pen-tool" title={t('page.draw.section.pen')} />
   <Group>
     <Row settingId="draw.color" label={t('page.draw.color')} stackOnNarrow={true}>
       <div class="ink-color-group" role="radiogroup" aria-label={t('page.draw.colorAria')}>
@@ -154,7 +162,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.draw.section.draw')} />
+  <SectionLabel icon="sliders-horizontal" title={t('page.draw.section.draw')} />
   <Group>
     <Row settingId="draw.smoothing" label={t('page.draw.smoothing')}>
       <Segmented
@@ -253,7 +261,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.draw.boardSection')} />
+  <SectionLabel icon="presentation" title={t('page.draw.boardSection')} />
   <Group>
     <Row
       settingId="board.defaultTemplate"

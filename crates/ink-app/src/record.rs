@@ -45,6 +45,16 @@ impl StopReason {
             Self::Stalled => "island.record.reason.stalled",
         }
     }
+
+    fn telemetry_reason(self) -> &'static str {
+        match self {
+            Self::Lock => "lock",
+            Self::Suspend => "suspend",
+            Self::DisplayChanged => "display",
+            Self::WindowClosed => "window_closed",
+            Self::Stalled => "stalled",
+        }
+    }
 }
 
 /// 녹화·바로 캡처·F2 고르기의 서비스 쪽 상태(단계 6). 녹화기는 어댑터가 `set_recorder`로 끼운다.
@@ -242,6 +252,7 @@ impl InkService {
         let (w, h) = match recording::fit_max_resolution(src_w, src_h, rec_max_res) {
             Ok(sz) => sz,
             Err(_) => {
+                self.track_error("record", "bad_size");
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
                 return;
             }
@@ -249,6 +260,7 @@ impl InkService {
         let folder = self.settings.str("output.folder").to_string();
         let warn = recording::space_warning_for(self.rec.recorder.free_bytes(&folder), w, h, fps, rec_quality);
         let Some(dir) = self.rec.recorder.temp_dir() else {
+            self.track_error("record", "unsupported");
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.unsupported")));
             return;
         };
@@ -276,10 +288,13 @@ impl InkService {
             capture_cursor: self.settings.bool("record.cursor"),
         };
         self.rec.phase = RecPhase::Starting;
+        let capture_cursor = opts.capture_cursor;
         if let Err(e) = self.rec.recorder.start(opts) {
             log::warn!("recording start failed: {e}");
             self.rec.phase = RecPhase::Idle;
             self.rec.app = None;
+            let err_code = if e.starts_with(REC_UNSUPPORTED) { "unsupported" } else { "start_failed" };
+            self.track_error("record", err_code);
             let text = if e.starts_with(REC_UNSUPPORTED) { self.t("island.record.unsupported") } else { self.t("island.record.startError") };
             self.island(IslandEvent::new(IslandKind::Problem, text));
             return;
@@ -302,6 +317,25 @@ impl InkService {
         if self.mode == Mode::Idle {
             self.mode = Mode::Recording { started_ms: now };
         }
+        let quality_str = match rec_quality {
+            ink_domain::output::RecordQuality::High => "high",
+            ink_domain::output::RecordQuality::Standard => "standard",
+            ink_domain::output::RecordQuality::Compact => "compact",
+        };
+        let max_res_str = match rec_max_res {
+            ink_domain::output::RecordMaxResolution::Original => "original",
+            ink_domain::output::RecordMaxResolution::P1080 => "1080p",
+            ink_domain::output::RecordMaxResolution::P720 => "720p",
+        };
+        self.track(
+            crate::ports::TelemetryEvent::activity("record_started", Some("record"))
+                .prop("target", target.kind_name())
+                .prop("fps", fps)
+                .prop("quality", quality_str)
+                .prop("max_res", max_res_str)
+                .prop("mic", actual_mic)
+                .prop("cursor", capture_cursor),
+        );
         // 계측 줄: 종류·크기만(창 제목·파일 이름 없음, R-LOG-1)
         log::info!("recording started: {} {w}x{h} {fps}fps", target.kind_name());
         self.emit_state();
@@ -426,6 +460,7 @@ impl InkService {
                 if let Err(e) = r {
                     log::warn!("recording finalize failed: {e}");
                 }
+                self.track_error("record", "finalize_failed");
                 emit_stop(self, IslandEvent::new(IslandKind::Problem, self.t("island.record.finalizeError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
                 return;
             }
@@ -437,6 +472,11 @@ impl InkService {
         match self.rec.recorder.keep_file(&temp, &folder, &stem) {
             Ok(f) => {
                 log::info!("recording saved: {} ms, {} bytes, {} frames", stats.elapsed_ms, stats.bytes, stats.frames);
+                self.track(
+                    crate::ports::TelemetryEvent::activity("record_finished", Some("record"))
+                        .prop("duration_bucket", crate::duration_bucket_secs(stats.elapsed_ms / 1000))
+                        .prop("stop_reason", why.map_or("user", StopReason::telemetry_reason)),
+                );
                 let title = self.t(if f.fell_back { "island.record.savedPictures" } else { "island.record.saved" });
                 let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
                 ev.value = Some(format!("{} · {}", recording::clock_label(stats.elapsed_ms), recording::size_label(stats.bytes)));
@@ -445,6 +485,7 @@ impl InkService {
             }
             Err(e) => {
                 log::warn!("recording move failed: {e}");
+                self.track_error("record", "move_failed");
                 emit_stop(self, IslandEvent::new(IslandKind::Problem, self.t("island.record.moveError")).detail(with_why(self.t("island.record.retryNextLaunch"))));
             }
         }
@@ -459,6 +500,7 @@ impl InkService {
         self.rec.temp = None;
         self.rec.app = None;
         self.reset_recording();
+        self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
         self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
     }
 
@@ -609,6 +651,12 @@ impl InkService {
                     log::warn!("leftover recording {}: {e}", if keep { "keep" } else { "delete" });
                 }
             }
+        }
+        if done > 0 {
+            self.track(
+                crate::ports::TelemetryEvent::activity("record_recovered", Some("record"))
+                    .prop("action", if keep { "save" } else { "delete" }),
+            );
         }
         let ev = match (keep, failed) {
             (_, f) if f > 0 && done == 0 => IslandEvent::new(IslandKind::Problem, self.t(if keep { "island.record.moveError" } else { "island.record.deleteError" })),

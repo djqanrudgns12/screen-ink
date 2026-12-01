@@ -8,6 +8,7 @@
   import SelectionFrame from '../components/SelectionFrame.svelte';
   import { setLang, syncLang, t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
+  import { summarizeCaptureAnnotations, trackUi } from '../models/telemetryUi.js';
   import {
     TOOLBAR_ACTIONS,
     TOOLBAR_ANNOTATE_TOOLS,
@@ -269,6 +270,10 @@
   let annotReportedDocRev = -1;
   let annotReportedUndoDepth = 0;
   let annotReportedRedoDepth = 0;
+  let annotUndoCount = 0;
+  let annotStyleChanged = false;
+  let annotEyedropperUsed = false;
+  let annotSessionTracked = false;
   let annotWheel = 0;
   /** 모자이크 미리보기 원본(정지 이미지를 문서 원점에서 시작하게 옮긴 캔버스) */
   /** @type {HTMLCanvasElement | null} */
@@ -697,6 +702,7 @@
   /** @param {any} next */
   function persistAnnotStyle(next) {
     annotStyle = next;
+    annotStyleChanged = true;
     const raw = serializeAnnotateStyle(next);
     lastSyncedStyleRaw = raw;
     if (typeof client?.updateSetting === 'function') {
@@ -796,6 +802,10 @@
     annotReportedDocRev = -1;
     annotReportedUndoDepth = 0;
     annotReportedRedoDepth = 0;
+    annotUndoCount = 0;
+    annotStyleChanged = false;
+    annotEyedropperUsed = false;
+    annotSessionTracked = false;
     annotWheel = 0;
     annotFontPreview = null;
     panelOpen = false;
@@ -962,6 +972,7 @@
       sendCaptureInput({ type: 'annotHistory', dir });
       return;
     }
+    if (dir === 'undo') annotUndoCount += 1;
     const a = annot;
     if (!a) return;
     a.engine.runAction(dir === 'undo' ? 'd-undo' : 'd-redo');
@@ -1023,6 +1034,18 @@
       showFontFallbackNotice();
     }
     if (activeSession !== req.session || annot !== a) return;
+    if (!annotSessionTracked && items.length > 0) {
+      annotSessionTracked = true;
+      trackUi(
+        client,
+        'capture_annot_used',
+        summarizeCaptureAnnotations(items, {
+          undoCount: annotUndoCount,
+          styleChanged: annotStyleChanged,
+          eyedropperUsed: annotEyedropperUsed,
+        }),
+      );
+    }
     client.captureCommitAnnotated({ session: req.session, seq: req.seq, action: req.action, monitorId: monitor.id, w: out.w, h: out.h, mosaics: out.mosaics }, out.rgba);
   }
 
@@ -1304,6 +1327,7 @@
           if (command === 'magnifier-rgb' || command === 'magnifier-hex') {
             colorFormat = command === 'magnifier-rgb' ? 'rgb' : 'hex';
           } else if (annot?.session === activeSession && (command === 'redo' || command === 'undo')) {
+            if (command === 'undo') annotUndoCount += 1;
             annot.engine.runAction(command === 'redo' ? 'd-redo' : 'd-undo');
             annot.engine.notify();
           }
@@ -1604,6 +1628,7 @@
         if (hasOffscreenPixels && offscreenCtx) sampleAtCursor();
         const hex = rgbToHex(rgb);
         setAnnotColor(hex, { recordRecent: true });
+        annotEyedropperUsed = true;
         eyedropperActive = false;
         panelOpen = true;
       }

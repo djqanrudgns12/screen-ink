@@ -28,7 +28,7 @@
 
   /**
    * 단축키 추천 묶음 선택기(R2-KEY-6):
-   * [발표용 기본] · [Snipaste 습관] · [한 손으로(왼손)] 선택 → 바뀔 키 미리보기(겹침 표시) → [적용] → [되돌리기].
+   * [발표용 기본] · [캡처 중심] · [한 손으로(왼손)] 선택 → 바뀔 키 미리보기(겹침 표시) → [적용] → [되돌리기].
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   shortcuts: ReadonlyArray<{ id: string, label?: string, combo: string }>,
@@ -121,6 +121,9 @@
 <section class="ink-presets" class:is-compact={compact} aria-label={t('page.shortcuts.preset.aria')}>
   <div class="ink-presets-head">
     <div class="ink-presets-titles">
+      <span class="ink-presets-icon" aria-hidden="true">
+        <Icon name="layout-grid" size={14} />
+      </span>
       <span class="ink-presets-title">{t('page.shortcuts.preset.title')}</span>
       {#if !compact}
         <span class="ink-presets-sub">{t('page.shortcuts.preset.sub')}</span>
@@ -203,7 +206,9 @@
                 {:else}
                   <span class="ink-preset-empty">{t('page.shortcuts.preset.emptyKey')}</span>
                 {/if}
-                <span class="ink-preset-arrow" aria-hidden="true">→</span>
+                <span class="ink-preset-arrow" aria-hidden="true">
+                  <Icon name="arrow-right" size={12} />
+                </span>
                 <Keycap combo={item.after} {platform} />
               </span>
             </li>
@@ -226,7 +231,7 @@
       <div class="ink-preset-actions">
         <button
           type="button"
-          class="ink-preset-btn ink-preset-btn-sec ink-focus"
+          class="ink-btn is-sm ink-focus"
           disabled={applying}
           onclick={closePreview}
         >
@@ -235,7 +240,7 @@
         {#if previewData.changes.length > 0}
           <button
             type="button"
-            class="ink-preset-btn ink-preset-btn-pri ink-focus"
+            class="ink-btn is-primary is-sm ink-focus"
             disabled={applying}
             onclick={handleApply}
           >
@@ -259,7 +264,7 @@
       {#if lastApplied.undoSteps > 0}
         <button
           type="button"
-          class="ink-preset-btn ink-preset-btn-sec ink-focus"
+          class="ink-btn is-sm ink-focus"
           disabled={applying}
           onclick={handleUndo}
         >
@@ -287,9 +292,15 @@
 
   .ink-presets-titles {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
+    align-items: center;
+    gap: 7px;
     flex-wrap: wrap;
+  }
+
+  .ink-presets-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-sub);
   }
 
   .ink-presets-title {
@@ -332,6 +343,10 @@
 
   .ink-preset-card:hover {
     background: var(--ink-hover);
+  }
+
+  .ink-preset-card[data-current='true'] {
+    box-shadow: inset 0 0 0 1px var(--ink-preset-current-border), var(--ink-group-ring);
   }
 
   .ink-preset-card[data-selected='true'] {
@@ -548,39 +563,6 @@
 
   .ink-preset-applied-text :global(svg) {
     color: var(--ink-ok);
-  }
-
-  .ink-preset-btn {
-    height: 26px;
-    padding: 0 11px;
-    border: 0;
-    border-radius: var(--ink-r-btn);
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .ink-preset-btn-sec {
-    background: var(--ink-btn-sec-bg);
-    box-shadow: var(--ink-btn-sec-shadow);
-    color: var(--ink-text);
-  }
-
-  .ink-preset-btn-sec:hover:not(:disabled) {
-    background: var(--ink-hover);
-  }
-
-  .ink-preset-btn-pri {
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-    font-weight: 600;
-  }
-
-  .ink-preset-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
   }
 
   @container ink-presets (max-width: 560px) {

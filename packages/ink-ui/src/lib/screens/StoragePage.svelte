@@ -1,9 +1,11 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Segmented from '../components/Segmented.svelte';
   import Switch from '../components/Switch.svelte';
+  import Icon from '../icons/Icon.svelte';
   import { t, locale } from '../i18n/index.svelte.js';
   import {
     DEFAULT_FILENAME_PREFIX,
@@ -28,6 +30,7 @@
   let recentSig = $state('');
   let storageStats = $state(/** @type {{ folder: string, imageCount: number, exists: boolean } | null} */ (null));
   let readonly = $state(false);
+  let scrolled = $state(false);
   let draftTemplate = $state(DEFAULT_FILENAME_TEMPLATE);
   let draftPrefix = $state(DEFAULT_FILENAME_PREFIX);
   let customOpen = $state(false);
@@ -193,13 +196,16 @@
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('page.storage.title')}</h1>
-  </header>
+  <PageHeader
+    icon="folder"
+    title={t('page.storage.title')}
+    subtitle={t('page.storage.subtitle')}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
-  <SectionLabel title={t('page.storage.section.folder')} />
+  <SectionLabel icon="folder-open" title={t('page.storage.section.folder')} />
   <Group>
     <Row
       settingId="output.folder"
@@ -246,8 +252,9 @@
     <Row
       settingId="output.template"
       label={t('page.capture.template')}
-      sub={parsedTemplate.preset === 'custom' ? t('page.storage.nameCustomActive') : `${t('page.storage.namePreviewLabel')}: ${previewName}`}
-      subMono={parsedTemplate.preset !== 'custom' && !prefixError && !templateError}
+      sub={parsedTemplate.preset === 'custom' ? t('page.storage.nameCustomActive') : undefined}
+      subLead={parsedTemplate.preset === 'custom' ? '' : t('page.storage.templateLead')}
+      subCode={parsedTemplate.preset === 'custom' ? '' : previewName}
       stackOnNarrow={true}
     >
       <div class="ink-tpl-col">
@@ -296,7 +303,10 @@
           aria-expanded={customOpen}
           onclick={() => (customOpen = !customOpen)}
         >
-          {t('page.storage.nameCustomToggle')} {customOpen ? '▴' : '▾'}
+          <span>{t('page.storage.nameCustomToggle')}</span>
+          <span class="ink-custom-chevron" class:is-open={customOpen} aria-hidden="true">
+            <Icon name="chevron-down" size={13} />
+          </span>
         </button>
 
         {#if customOpen}
@@ -332,14 +342,17 @@
           {#if templateError}
             <p class="ink-tpl-err">{templateError}</p>
           {:else}
-            <p class="ink-tpl-preview">→ {previewName}</p>
+            <p class="ink-tpl-preview">
+              <Icon name="arrow-right" size={12} />
+              <span class="ink-mono">{previewName}</span>
+            </p>
           {/if}
         {/if}
       </div>
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.storage.section.format')} />
+  <SectionLabel icon="file-image" title={t('page.storage.section.format')} />
   <Group>
     <Row
       settingId="output.format"
@@ -397,7 +410,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.storage.section.history')} />
+  <SectionLabel icon="history" title={t('page.storage.section.history')} />
   <Group>
     <Row
       settingId="capture.historyMax"
@@ -469,6 +482,9 @@
   }
 
   .ink-custom-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     border: 0;
     background: transparent;
     padding: 2px 4px;
@@ -476,6 +492,16 @@
     color: var(--ink-sub);
     cursor: pointer;
     border-radius: 4px;
+  }
+
+  .ink-custom-chevron {
+    display: inline-flex;
+    align-items: center;
+    transition: transform var(--ink-t-fast) var(--ink-ease);
+  }
+
+  .ink-custom-chevron.is-open {
+    transform: rotate(180deg);
   }
 
   .ink-custom-toggle:hover {

@@ -68,6 +68,7 @@
    *   onPinDefaultBoard?: (id: import('../ink/boardTemplates.js').BoardTemplateId) => void,
    *   onStyleChange?: (next: import('../models/inkSize.js').AnnotateStyleState, meta: { kind: 'color' | 'size', toolId: string, color?: string, size?: number }) => void,
    *   onEffect?: (effect: import('../ink/inkEngine.js').InkEffect) => void,
+   *   onUiEvent?: (kind: 'stylePanel' | 'eyedropper' | 'toolbarToggle' | 'boardPicker' | 'undo' | 'redo' | 'clear') => void,
    *   onPenMetrics?: (summary: import('../ink/penMetrics.js').PenLatencySummary | import('../ink/penMetrics.js').PenLatencyDetail) => void,
    *   onFirstPaint?: (at: number, renderMs: number, info?: { usedGl: boolean, bgFailed: boolean }) => void,
    *   disabled?: boolean,
@@ -92,6 +93,7 @@
     onPinDefaultBoard = undefined,
     onStyleChange,
     onEffect,
+    onUiEvent = undefined,
     onPenMetrics,
     onFirstPaint,
     disabled = false,
@@ -587,6 +589,7 @@
       const hex = rgbToHex([data[0], data[1], data[2]]);
       handlePanelColor(hex, { recordRecent: true });
       eyedropperActive = false;
+      onUiEvent?.('eyedropper');
       return true;
     } catch {
       canEyedropper = false;
@@ -768,6 +771,7 @@
 
   function toggleToolbarHidden() {
     toolbarHidden = !toolbarHidden;
+    onUiEvent?.('toolbarToggle');
     if (toolbarHidden) {
       panelOpen = false;
       boardPickerOpen = false;
@@ -923,6 +927,7 @@
   function handleStyleToggle() {
     panelOpen = !panelOpen;
     if (panelOpen) {
+      onUiEvent?.('stylePanel');
       boardPickerOpen = false;
       overBoardPicker = false;
       barTick += 1;
@@ -943,6 +948,7 @@
     panelOpen = false;
     overPanel = false;
     boardPickerOpen = true;
+    onUiEvent?.('boardPicker');
     barTick += 1;
     resetToolbarIdle();
   }
@@ -1040,6 +1046,7 @@
   }
 
   function handleToolbarUndo() {
+    onUiEvent?.('undo');
     emit(engine.runAction('d-undo'));
     engine.notify();
     schedule();
@@ -1047,6 +1054,7 @@
   }
 
   function handleToolbarRedo() {
+    onUiEvent?.('redo');
     emit(engine.runAction('d-redo'));
     engine.notify();
     schedule();
@@ -1054,6 +1062,7 @@
   }
 
   function handleToolbarClear() {
+    onUiEvent?.('clear');
     emit(engine.runAction('d-clear'));
     engine.notify();
     schedule();

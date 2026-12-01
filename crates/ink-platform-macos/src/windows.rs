@@ -154,13 +154,12 @@ pub struct ProbeWindow {
     pub bounds: RectF,
 }
 
-/// 모든 활성 디스플레이와 화면상 창으로 발표/전체 화면 점유 여부를 3상태로 판정한다(순수 함수).
-/// 창 제목은 참조하지 않으며, Finder 일반/훑어보기 창은 포함하고 시스템 크롬·자체 앱·배경·반투명은 제외한다.
+/// 모든 활성 디스플레이와 화면상 창으로 발표/전체 화면 점유 여부를 판정한다(Option A Fail-Open).
+/// 메뉴바·노치 아래 일반 최대화 창(`layer == 0`)은 `Clear`로 두고, 메뉴바까지 덮는 전체 화면 또는 전용 발표 레이어(`layer > 0`)만 `Blocked`로 판정한다.
 pub fn classify_presentation(displays: &[RectF], windows: &[ProbeWindow], own_pid: i32) -> PresentationState {
     if displays.is_empty() {
         return PresentationState::Unknown;
     }
-    let mut saw_ambiguous = false;
     for w in windows {
         if w.pid == own_pid || w.layer < 0 || w.alpha < 0.9 {
             continue;
@@ -181,16 +180,9 @@ pub fn classify_presentation(displays: &[RectF], windows: &[ProbeWindow], own_pi
             if full_height || (w.layer > 0 && notched_or_menubar) {
                 return PresentationState::Blocked;
             }
-            if w.layer == 0 && notched_or_menubar {
-                saw_ambiguous = true;
-            }
         }
     }
-    if saw_ambiguous {
-        PresentationState::Unknown
-    } else {
-        PresentationState::Clear
-    }
+    PresentationState::Clear
 }
 
 /// 백그라운드 스레드에서도 안전하게 발표/전체 화면 여부를 조회한다(`NSScreen`/`capture::warm()` 미호출).
@@ -302,11 +294,11 @@ mod foreground_tests {
     }
 
     #[test]
-    fn 모호한_최대화는_미정으로_보류하고_자체창_배경_반투명은_무시한다() {
+    fn 일반_최대화와_자체창_배경_반투명은_clear로_허용한다() {
         let displays = [RectF::new(0.0, 0.0, 1512.0, 982.0)];
-        // layer=0이고 메뉴바/노치 높이만큼 빠진 창은 Unknown으로 보수 보류
-        let ambiguous = [pw(400, 0, 1.0, "Safari", RectF::new(0.0, 25.0, 1512.0, 957.0))];
-        assert_eq!(classify_presentation(&displays, &ambiguous, 999), PresentationState::Unknown);
+        // layer=0이고 메뉴바/노치 아래 일반 최대화 창은 Clear (Option A Fail-Open)
+        let maximized = [pw(400, 0, 1.0, "Safari", RectF::new(0.0, 25.0, 1512.0, 957.0))];
+        assert_eq!(classify_presentation(&displays, &maximized, 999), PresentationState::Clear);
 
         // 자체 앱 전체 창·배경(layer < 0)·반투명(alpha < 0.9)·Window Server는 무시 -> Clear
         let ignorable = [

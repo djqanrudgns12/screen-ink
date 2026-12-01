@@ -19,7 +19,10 @@
   import FirstRunSheet from './FirstRunSheet.svelte';
   import { searchSettings } from '../models/settingsSearch.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
+
+  const settingsSurfaceThrottle = createKeyThrottle(60_000);
 
   /**
    * 설정 창(v5 Studio Graphite — 11개 메뉴 3구역 사이드바 · 기본 980×680 · 가변 fluid 지원) + 첫 실행 카드.
@@ -286,6 +289,9 @@
 
   function switchTab(tabId) {
     const target = normalizeTabId(tabId);
+    if (activeTab !== target && settingsSurfaceThrottle.shouldTrack(`settings_tab:${target}`)) {
+      trackUi(client, 'ui_surface_opened', { surface: 'settings_tab', key: target });
+    }
     activeTab = target;
     isRecordingShortcut = false;
     isTestingFkey = false;
@@ -351,6 +357,9 @@
   }
 
   async function openSearchAndFocus() {
+    if (settingsSurfaceThrottle.shouldTrack('settings_search')) {
+      trackUi(client, 'ui_surface_opened', { surface: 'settings_search' });
+    }
     if (isCompactWidth) {
       compactSearchOpen = true;
     } else {
@@ -554,7 +563,7 @@
       </span>
       <div class="ink-brand-meta" data-tauri-drag-region="deep">
         <p class="ink-brand-name" data-tauri-drag-region="deep">{t('settings.brand')}</p>
-        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.6.0'}</p>
+        <p class="ink-brand-ver ink-mono" data-tauri-drag-region="deep">{state?.version ?? '1.7.0'}</p>
       </div>
     </div>
 
@@ -806,10 +815,6 @@
         {client}
         onTestingChange={(v) => (isTestingFkey = v)}
         onNavigateTab={(tabId) => switchTab(tabId)}
-        onOpenFirstRun={() => {
-          firstRunOpen = true;
-          void client.run('firstRun.open');
-        }}
       />
     {:else if activeTab === 'help'}
       <HelpPage
@@ -824,12 +829,11 @@
           jumpToSetting('general', target === 'reset' ? 'general.reset' : 'general.checkup')
         }
         onOpenFirstRun={() => {
-          firstRunOpen = true;
-          void client.run('firstRun.open');
+          void client.run('wizard.open');
         }}
       />
     {:else}
-      <AboutPage {client} />
+      <AboutPage {client} onNavigateTab={(tabId) => switchTab(tabId)} />
     {/if}
   </main>
 </div>
@@ -925,8 +929,15 @@
   }
 
   .ink-brand-ver {
-    margin: 0;
-    font-size: 10.5px;
+    display: inline-block;
+    margin: 2px 0 0;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--ink-chip-bg);
+    font-family: var(--ink-font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.4;
     color: var(--ink-sub);
   }
 
@@ -1146,6 +1157,9 @@
     width: 100%;
     box-sizing: border-box;
     flex: none;
+    transition:
+      background-color var(--ink-t-fast) var(--ink-ease),
+      color var(--ink-t-fast) var(--ink-ease);
   }
 
   .ink-nav:hover:not([data-active='true']) {
@@ -1156,7 +1170,7 @@
   .ink-nav[data-active='true'] {
     background: var(--ink-nav-on-bg);
     color: var(--ink-nav-on-text);
-    font-weight: 500;
+    font-weight: 600;
   }
 
   .ink-nav-label {
@@ -1235,14 +1249,15 @@
     max-width: calc(660px + 56px);
     margin: 0 auto;
     box-sizing: border-box;
-    padding: 40px 24px 14px 32px;
+    padding: 36px 24px 16px 32px;
   }
 
   :global(.ink-page-title) {
     margin: 0;
     font-family: var(--ink-font-display);
     font-size: var(--ink-fs-lg);
-    font-weight: 600;
+    font-weight: 700;
+    letter-spacing: -0.025em;
     color: var(--ink-text);
     white-space: nowrap;
     user-select: none;
@@ -1264,34 +1279,6 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-  }
-
-  :global(.ink-btn) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 11px;
-    border-radius: var(--ink-r-btn);
-    border: 1px solid var(--ink-btn-border);
-    background: var(--ink-surface);
-    color: var(--ink-text);
-    font-family: inherit;
-    font-size: var(--ink-fs-xs);
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background var(--ink-t-fast) var(--ink-ease), border-color var(--ink-t-fast) var(--ink-ease);
-  }
-
-  :global(.ink-btn:hover:not(:disabled)) {
-    background: var(--ink-hover);
-  }
-
-  :global(.ink-btn:disabled) {
-    opacity: 0.45;
-    cursor: not-allowed;
   }
 
   :global(.ink-input) {

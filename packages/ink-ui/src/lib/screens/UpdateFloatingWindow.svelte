@@ -376,6 +376,8 @@
   }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <article
   bind:this={panelEl}
@@ -383,7 +385,6 @@
   data-platform={platform}
   data-status={ui.status}
   aria-label={t('plugin.window.update')}
-  onkeydown={handleKeydown}
 >
   <!-- 상단 드래그 크롬(그립 막대 없음) -->
   <header class="ink-upd-chrome" data-tauri-drag-region>

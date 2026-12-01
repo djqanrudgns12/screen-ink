@@ -57,6 +57,7 @@ export const SETTING_LABEL_KEYS = {
   'general.textScale': 'meta.setting.general.textScale',
   'general.lang': 'meta.setting.general.lang',
   'general.autostart': 'meta.setting.general.autostart',
+  'telemetry.enabled': 'meta.setting.telemetry.enabled',
   'pin.themeMode': 'meta.setting.pin.themeMode',
   'pin.theme': 'meta.setting.pin.theme',
   'pin.mixPool': 'meta.setting.pin.mixPool',

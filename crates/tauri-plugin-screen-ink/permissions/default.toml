@@ -64,4 +64,6 @@ permissions = [
   "allow-save-last-with",
   "allow-set-capture-toast-focusable",
   "allow-report-self-layout",
+  "allow-analytics-track",
+  "allow-get-telemetry-preview",
 ]

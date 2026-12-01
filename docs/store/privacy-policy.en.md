@@ -3,21 +3,21 @@
 - **App Name**: ShookShok (Korean: 슉쇽)
 - **Package ID**: `com.ssamuniverse.shookshok`
 - **Publisher**: 찰떡쌤 (ChaltteokSsam)
-- **Effective Date**: 2026-11-29
+- **Effective Date**: 2026-12-01
 - **Support / Contact**: `https://github.com/djqanrudgns12/screen-ink/issues`
 
-ShookShok is an offline-first desktop screen capture, screen drawing, live magnifier, and screen recording tool built for presenters and teachers. This Privacy Policy explains what information ShookShok does not collect, how data is processed locally on your device, and what limited network request occurs only when update checks are enabled.
+ShookShok is an offline-first desktop screen capture, screen drawing, live magnifier, and screen recording tool built for presenters and teachers. This Privacy Policy explains what personal data ShookShok does not collect, how captures and drawings are processed locally on your device, and how optional update checks and opt-out anonymous feature statistics operate.
 
 ---
 
 ## 1. Personal Information Collected: None
 
-ShookShok **does not collect, store on external servers, or transmit any personal information.**
+ShookShok **does not collect, store on external servers, or transmit any personally identifiable information.**
 
-- No user accounts, sign-in, or authentication.
-- No advertisements, telemetry, usage analytics SDKs, or automatic crash reporting.
-- The application binary contains no runtime HTTP client crates (`reqwest`, `ureq`, `hyper`, `tauri-plugin-http`, etc.).
-- The embedded WebView is restricted by a local-only Content Security Policy (`connect-src 'self' ipc: ... ink:`). On Windows, WebView2 runs with background networking, component updates, proxy auto-detection, and external host resolution disabled.
+- No user accounts, sign-in, advertisements, or persistent cross-day device identifiers.
+- No screenshots, drawn/typed text, window titles, personal file paths, or IP addresses are collected or transmitted.
+- **Optional anonymous feature usage statistics (`telemetry.enabled`, opt-out anytime)**: Records anonymous feature counters (tool usage counts, bucketed stroke/duration ranges, app version, OS/architecture, and distribution channel) to improve app quality. You can disable this anytime in **Settings > General > Anonymous usage statistics** and inspect the exact last 20 sent payloads via **View recently sent items**.
+- External networking uses a minimal HTTPS client strictly for opt-out anonymous statistics (via our first-party proxy `https://telemetry.ssamuniverse.com/v1/batch`) and optional release metadata checks on direct editions. The embedded WebView remains restricted by a local-only Content Security Policy (`connect-src 'self' ipc: ... ink:`), and WebView2 background networking and proxy auto-detection remain disabled on Windows.
 
 ---
 
@@ -47,19 +47,21 @@ To help troubleshoot issues, ShookShok writes a local diagnostic log file (`Shoo
 
 ---
 
-## 4. Network Requests (Optional Update Checks Only)
+## 4. Network Requests (Update Checks & Opt-Out Anonymous Feature Statistics)
 
-All core features work completely offline. The **only external network request** ShookShok can make is checking for a newer app release, depending on the distribution channel:
+All core features work offline. The only outbound HTTPS requests ShookShok can perform are **release update checks** and **opt-out anonymous feature statistics**:
 
-1. **Microsoft Store edition (Store MSIX, `MsixStore`)**
-   - Updates are managed entirely by **Microsoft Store**.
-   - External updater code is excluded at compile time from Store builds, so the app initiates zero external update requests.
-2. **Direct-distribution editions (Windows NSIS / Portable, and macOS)**
-   - Only when **Settings > General > Updates > Check for updates automatically** (`update.auto`, enabled by default) is turned on, the app automatically checks public static release metadata on launch and about every hour, and downloads signature-verified release assets when the user confirms an update:
+1. **Update checks**
+   - **Microsoft Store edition (`MsixStore`)**: Updates are managed solely by **Microsoft Store**. External updater code is excluded at compile time from Store builds, so the app initiates zero external update requests.
+   - **Direct-distribution editions (Windows NSIS / Portable, and macOS)**: Only when **Settings > General > Updates > Check for updates automatically** (`update.auto`, enabled by default) is turned on does the app check public static release metadata on launch and about every 15 minutes, and download signature-verified release assets when the user confirms an update:
      - Windows direct editions (NSIS / Portable): `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-win-exe.json` (verified with embedded minisign public keys + SHA-256)
      - macOS: `https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json` (`/usr/bin/curl` + codesign DR verification)
-   - No user ID, device ID, or usage data is sent with this request. Standard HTTPS server access logs (such as IP address and request timestamp) are governed by the hosting provider's privacy policy (e.g., GitHub).
-   - **How to disable**: Automatically checks on launch and about every hour. Clicking `Check now` connects once even when off; otherwise, all automatic outbound update requests stay at zero.
+     - No user ID, device ID, or usage data is sent with update checks. With automatic checks off and no manual `Check now` click, background updater traffic stays at zero.
+2. **Anonymous feature usage statistics (all editions, opt-out anytime)**
+   - **What is sent**: Strictly non-identifying usage events (event name, tool category, bucketed counts/durations, app version, OS/arch, and distribution channel `win-store` / `win-nsis` / `win-portable` / `mac-app`).
+   - **Daily ephemeral ID (no cross-day tracking)**: Uses a random ID rotated daily at midnight KST so devices or users cannot be linked across days. Screenshots, text content, window titles, file names, and IP addresses are never sent or stored.
+   - **First-party IP-stripping proxy**: Events are posted to `https://telemetry.ssamuniverse.com/v1/batch` (Cloudflare Worker), which strips client IP (`$ip: null`), GeoIP metadata, and any non-whitelisted properties before forwarding strictly anonymous counts to PostHog (`person_profiles: identified_only`).
+   - **How to disable & inspect**: Turning off **Settings > General > Anonymous usage statistics** (`telemetry.enabled`) immediately purges any queued local events and reduces telemetry network requests to zero. You can inspect the exact last 20 transmitted payloads anytime via **View recently sent items**.
 
 ---
 
@@ -96,7 +98,8 @@ This policy directly reflects the current codebase and verification records:
 - WebView CSP & app identifier: `apps/screen-ink/src-tauri/tauri.conf.json`
 - Windows WebView2 background networking & proxy suppression flags: `crates/tauri-plugin-screen-ink/src/lib.rs`
 - Local log rotation (`Shookshok.log`, 2 MB, `KeepOne`): `apps/screen-ink/src-tauri/src/lib.rs`
-- Settings schema (`update.auto`, `capture.historyMax`, `record.mic`, `annotate.font`): `crates/ink-domain/src/settings.rs`
+- Settings schema (`update.auto`, `telemetry.enabled`, `capture.historyMax`, `record.mic`, `annotate.font`): `crates/ink-domain/src/settings.rs`
+- Anonymous feature telemetry client queue, daily KST ID, and IP-stripping proxy: `crates/tauri-plugin-screen-ink/src/telemetry/`, `infra/telemetry-worker/`
 - Update scheduler & zero-network guard when `update.auto` is disabled: `crates/tauri-plugin-screen-ink/src/update.rs`, `crates/tauri-plugin-screen-ink/src/update/windows.rs`
 - Windows & macOS updaters (`latest-win-exe.json`/`latest-mac.json`, compile-time `MsixStore` isolation): `crates/ink-platform-windows/src/updater/`, `crates/ink-platform-macos/src/updater.rs`
 - Local, portable, and MSIX storage path resolution: `crates/ink-store/src/lib.rs`, `crates/ink-domain/src/package.rs`

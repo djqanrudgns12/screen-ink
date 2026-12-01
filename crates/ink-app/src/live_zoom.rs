@@ -112,6 +112,10 @@ pub struct ZoomState {
     pub(crate) last_sent: Option<LiveZoomState>,
     pub(crate) entered: Option<Instant>,
     pub(crate) ticks: u64,
+    pub(crate) start_scale: f64,
+    pub(crate) max_scale: f64,
+    pub(crate) zoom_draw_used: bool,
+    pub(crate) lock_used: bool,
 }
 
 impl Default for ZoomState {
@@ -130,6 +134,10 @@ impl Default for ZoomState {
             last_sent: None,
             entered: None,
             ticks: 0,
+            start_scale: 1.0,
+            max_scale: 1.0,
+            zoom_draw_used: false,
+            lock_used: false,
         }
     }
 }
@@ -210,6 +218,8 @@ impl InkService {
         if let Some(c) = cursor {
             self.zoom.cursor = c;
         }
+        self.zoom.zoom_draw_used = true;
+        self.zoom.lock_used = true;
         zoom::lock_view(&mut view);
         let (s, tx, ty) = zoom::to_draw_transform(&view, self.zoom.monitor_scale);
         let t = Instant::now();
@@ -458,6 +468,10 @@ impl InkService {
         self.zoom.last_sent = None;
         self.zoom.entered = Some(pressed);
         self.zoom.ticks = 0;
+        self.zoom.start_scale = view.scale;
+        self.zoom.max_scale = view.scale;
+        self.zoom.zoom_draw_used = false;
+        self.zoom.lock_used = false;
         self.register_zoom_keys();
         self.island(self.zoom_island(view.scale));
         self.emit_state();
@@ -490,6 +504,16 @@ impl InkService {
         self.mode = self.rest_mode();
         if let Some(at) = self.zoom.entered.take() {
             log::info!("mode exit zoom ({} ticks, {:.1} s)", self.zoom.ticks, at.elapsed().as_secs_f64());
+            self.track(
+                crate::ports::TelemetryEvent::activity("live_zoom_finished", Some("live_zoom"))
+                    .prop("duration_bucket", crate::duration_bucket_secs(at.elapsed().as_secs()))
+                    .prop("start_scale_bucket", crate::scale_bucket(self.zoom.start_scale))
+                    .prop("max_scale_bucket", crate::scale_bucket(self.zoom.max_scale))
+                    .prop("zoom_draw_used", self.zoom.zoom_draw_used)
+                    .prop("lock_used", self.zoom.lock_used)
+                    .prop("cursor_style", self.settings.str("zoom.cursorStyle").to_string())
+                    .prop("minimap_on", self.settings.bool("zoom.minimap")),
+            );
         }
         self.zoom.view = None;
         self.zoom.pending_cursor = None;
@@ -625,6 +649,7 @@ impl InkService {
         }
         let before = zoom::format_live_scale(view.target);
         view.target = next;
+        self.zoom.max_scale = self.zoom.max_scale.max(view.target);
         self.zoom.view = Some(view);
         if zoom::format_live_scale(next) != before {
             self.island(self.zoom_island(next));

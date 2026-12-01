@@ -78,7 +78,7 @@ impl InkService {
 
     pub fn toggle_topmost(&mut self) {
         let candidate = self.topmost.port.foreground();
-        self.toggle_candidate(candidate);
+        self.toggle_candidate(candidate, "hotkey");
     }
 
     pub fn foreground_for_tray(&self) -> Option<(u64, u32)> {
@@ -96,15 +96,16 @@ impl InkService {
 
     pub fn toggle_tray_target(&mut self, target: Option<(u64, u32)>) {
         let candidate = target.and_then(|(h, pid)| self.topmost.port.candidate(h).filter(|w| w.pid == pid));
-        self.toggle_candidate(candidate);
+        self.toggle_candidate(candidate, "tray");
     }
 
-    fn toggle_candidate(&mut self, win: Option<CandidateWindow>) {
+    fn toggle_candidate(&mut self, win: Option<CandidateWindow>, source: &'static str) {
         let Some(win) = win else {
             self.pin_notice(self.t(UNAVAILABLE));
             return;
         };
         let h = win.handle;
+        let mut tracked_action: Option<&'static str> = None;
         let result = match decide_for(&win, std::process::id(), self.lang()) {
             TopmostDecision::IgnoreSilent => return,
             TopmostDecision::Skip(reason) => {
@@ -112,6 +113,7 @@ impl InkService {
                 return;
             }
             TopmostDecision::Pin => self.topmost.port.pin(h, self.border_style()).map(|()| {
+                tracked_action = Some("pin");
                 self.topmost.pinned.insert(
                     h,
                     PinnedRecord {
@@ -138,12 +140,22 @@ impl InkService {
                 }
             }),
             TopmostDecision::Unpin => self.topmost.port.unpin(h).map(|()| {
+                tracked_action = Some("unpin");
                 self.topmost.pinned.remove(&h);
                 self.pin_notice(self.t("topmost.released"));
             }),
         };
         match result {
-            Ok(()) => self.emit_state(),
+            Ok(()) => {
+                if let Some(action) = tracked_action {
+                    self.track(
+                        crate::ports::TelemetryEvent::activity("topmost_action", Some("topmost"))
+                            .prop("action", action)
+                            .prop("source", source),
+                    );
+                }
+                self.emit_state();
+            }
             Err(PinError::Gone) => self.on_window_destroyed(h),
             Err(PinError::AccessDenied) => self.pin_notice(self.t("topmost.denied")),
             Err(_) => self.pin_notice(self.t(UNAVAILABLE)),
@@ -164,6 +176,11 @@ impl InkService {
             }
         }
         if released > 0 {
+            self.track(
+                crate::ports::TelemetryEvent::activity("topmost_action", Some("topmost"))
+                    .prop("action", "unpin_all")
+                    .prop("source", if announce { "tray" } else { "settings" }),
+            );
             self.emit_state();
         }
     }

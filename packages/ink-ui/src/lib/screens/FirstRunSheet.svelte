@@ -20,7 +20,10 @@
     resolveInitialStep,
     stepPracticeTracker,
   } from '../models/onboarding.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
+
+  const onboardingThrottle = createKeyThrottle(60_000);
 
   /**
    * S06 첫 실행 카드 5장(R2-ONB-1~5, 7, 9 · R2-FIX-2, 3).
@@ -77,6 +80,10 @@
             ? Math.max(0, Math.min(ONBOARDING_STEP_COUNT - 1, Math.trunc(initialStep)))
             : resolveInitialStep(s);
         stepInitialized = true;
+        const initStepId = String(getOnboardingSteps(s.platform === 'macos' ? 'macos' : 'windows')[step] ?? step);
+        if (onboardingThrottle.shouldTrack(`step:${initStepId}`)) {
+          trackUi(client, 'onboarding_step', { step: initStepId });
+        }
       }
 
       const perms = s.permissions;
@@ -188,6 +195,10 @@
     fkeyTesting = false;
     fkeyCardSession = false;
     step = clamped;
+    const nextStepId = String(steps[clamped] ?? clamped);
+    if (onboardingThrottle.shouldTrack(`step:${nextStepId}`)) {
+      trackUi(client, 'onboarding_step', { step: nextStepId });
+    }
     void client.updateSetting('onboarding.step', clamped);
   }
 
@@ -205,6 +216,10 @@
   }
 
   function completeAndClose(triggerCapture = false) {
+    if (triggerCapture) {
+      trackUi(client, 'onboarding_step', { step: 'practice_capture' });
+    }
+    trackUi(client, 'onboarding_step', { step: 'completed' });
     void client.updateSetting('onboarding.done', true);
     void client.updateSetting('onboarding.step', 0);
     open = false;

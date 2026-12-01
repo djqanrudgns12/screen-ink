@@ -1,30 +1,37 @@
 <script>
   /**
-   * @type {{
-   *   title: string,
-   *   tag?: string,
-   *   actionLabel?: string,
-   *   onAction?: () => void,
-   *   class?: string,
-   * }}
+   * 그룹 위 섹션 제목. 아이콘 · 제목 · 모노 태그 · 우측 보조 슬롯을 일관되게 정렬한다.
    */
+  import Icon from '../icons/Icon.svelte';
+
   let {
     title,
+    icon = '',
     tag = '',
     actionLabel = '',
     onAction = undefined,
+    right = undefined,
     class: className = '',
   } = $props();
 </script>
 
 <div class="ink-section-label {className}">
   <span class="ink-section-title">
-    {title}
+    {#if icon}
+      <span class="ink-section-icon" aria-hidden="true">
+        <Icon name={icon} size={14} />
+      </span>
+    {/if}
+    <span>{title}</span>
     {#if tag}
       <span class="ink-section-tag ink-mono">{tag}</span>
     {/if}
   </span>
-  {#if actionLabel && onAction}
+  {#if right}
+    <div class="ink-section-right">
+      {@render right()}
+    </div>
+  {:else if actionLabel && onAction}
     <button type="button" class="ink-section-action ink-focus" onclick={onAction}>
       {actionLabel}
     </button>
@@ -34,21 +41,34 @@
 <style>
   .ink-section-label {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
-    margin: 0 2px 8px;
-    gap: 8px;
+    gap: 10px;
+    margin: 12px 2px -4px;
+  }
+
+  .ink-section-label:first-child {
+    margin-top: 2px;
   }
 
   .ink-section-title {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: var(--ink-fs-md);
+    min-width: 0;
+    font-size: var(--ink-fs-section);
     font-weight: 600;
     letter-spacing: -0.01em;
     color: var(--ink-text-2);
     white-space: nowrap;
+  }
+
+  .ink-section-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-sub);
+    flex: none;
   }
 
   .ink-section-tag {
@@ -62,6 +82,13 @@
     font-size: var(--ink-fs-xs);
     font-weight: 500;
     color: var(--ink-sub);
+  }
+
+  .ink-section-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
   }
 
   .ink-section-action {

@@ -1,248 +1,278 @@
-# 17. 시작 마법사(First-Run Setup Wizard) 고도화 PRD
+# 17. 시작 마법사(First-Run Setup Wizard) 고도화 PRD (v2 · Studio Craft Editorial)
 
-- **문서 상태**: **v1.0 제안서** (`초기 실행 1회 전용 · 960×620 스플릿 위자드 · 실사진 6장 카드 슬라이드`)
-- **작성일**: `2026-12-01`
-- **연관 문서**: [10-design-system.md](10-design-system.md) · [12-update-and-release.md](12-update-and-release.md) · [13-function-keys.md](13-function-keys.md) · [14-settings-and-guide-renewal.md](14-settings-and-guide-renewal.md)
-- **연동 시안**: [onboarding-wizard-v1/index.html](../mockups/onboarding-wizard-v1/index.html)
+- **문서 상태**: **v2.0 마스터 설계서** (`1000×640` 독립 스플릿 위자드 · `settings-v6` Studio Craft 통합 · 실사용 사진 기반 · GPU 감성 모션 · 초기 1회 절대 보장)
+- **작성일**: `2026-12-01` (v1 초안 기반 5대 심미·논리·가독성 전면 고도화)
+- **연관 문서**: [10-design-system.md](10-design-system.md) · [12-update-and-release.md](12-update-and-release.md) · [13-function-keys.md](13-function-keys.md) · [14-settings-and-guide-renewal.md](14-settings-and-guide-renewal.md) · [17-settings-polish-v6.md](17-settings-polish-v6.md)
+- **연동 시안**: [onboarding-wizard-v2/index.html](../mockups/onboarding-wizard-v2/index.html) *(v1 비교 참조: [onboarding-wizard-v1/index.html](../mockups/onboarding-wizard-v1/index.html))*
 
 ---
 
-## 1. 배경 · 현행 문제 진단 · 목표(`G1`~`G5`) · 비목표
+## 1. 배경 · v1 시안 진단 · 목표(`G1`~`G6`) · 비목표
 
-### 1.1 현행 `FirstRunSheet` 구조적 한계 진단
-현행 첫 실행 화면([FirstRunSheet.svelte](../../packages/ink-ui/src/lib/screens/FirstRunSheet.svelte))은 초기 MVP 시점의 5장 소형 다이얼로그(`welcome · perm/conflicts · permAx/autostart · keys · ready`)로 설계되어, 이후 확장된 슉쇽의 핵심 기능(화면 녹화, 10종 칠판, 실시간 확대 원클릭 판서, 4종 교실 타이머, 7종 클립보드 붙이기, 단축키 프리셋·충돌 추천)과 사용자 체감 기준을 충분히 담지 못한다.
+### 1.1 현행(`FirstRunSheet.svelte`) 및 v1 초안 자기 비판
+현행 앱의 첫 실행 시트([FirstRunSheet.svelte](../../packages/ink-ui/src/lib/screens/FirstRunSheet.svelte))는 `540px` 소형 다이얼로그에 `11.5~13px` 소형 글자, 아이콘 3개 나열, 읽기 전용 단축키 3개만 담아 **전체 기능 포괄성과 첫인상 완성도가 낮았다**. 이에 v1 시안(`960×620`)을 거쳐 5가지 구조적 개선점을 도출해 v2(`1000×640`)에서 근본적으로 해결한다.
 
-| 비교 항목 | 현행 (`FirstRunSheet.svelte` · `onboarding.js`) | 목표 (`ink-wizard` v1 스플릿 위자드) |
-|---|---|---|
-| **창/모달 크기** | `SettingsWindow` 위에 겹쳐 뜨는 `min(540px, calc(100vw - 28px))` 소형 모달 (`FirstRunSheet.svelte:839`) | **독립 전용 창 `ink-wizard` `960 × 620 px`** (최소 `820 × 560 px`, 면적 약 **2.6배 확대**) |
-| **타이포그래피** | 제목 `20px` · 부제 `13px` · 카드 본문 `11.5px` · 주석 `11px` (`FirstRunSheet.svelte:877, 958, 966, 1022`) | **히어로 `28px` · 카드 제목 `24px` · 리드 `15px` · 라벨 `14.5px` · 보조 팁 `13.5px` · 최소 캡션 `12.5px` · 키캡 `13px`(높이 `30px`)** (+`general.textScale='large'` 시 `+2px` 즉시 반영) |
-| **시각 자료** | 단색 작은 아이콘 3개(`20px`)와 텍스트 나열 | **좌측 54% 실사진·실물 에셋 스테이지** (`guide-01`~`09.webp`, 칠판 `*-thumb.webp`, 타이머 실물 베젤 `.webp` 100% 재활용) |
-| **기능 포괄성** | 찍기·그리기·확대 3줄 소개 + 읽기 전용 단축키 3개 | **전 기능 정독 기반 6장 큐레이션** (캡처·녹화 · 그리기·칠판·확대 · 타이머·붙이기 · 인라인 단축키 설정 · 라이브 체험) |
-| **단축키 설정** | 추천 묶음 3종만 있고 개별 키 변경 시 설정창으로 강제 이탈 | **위자드 내 인라인 키 녹화** (키캡 클릭 → 즉시 입력, 충돌 감지 시 주황 경고 + 추천 3개 원클릭 적용) |
-| **1회성 보장** | 열자마자 `onboarding.done=true` 저장(`lib.rs:4647`), 구버전 누락/`LoadFailedReset`/`readonly` 방어 미흡 | **7대 시나리오 진리표 기반 100% 1회성 보장** (`loaded.file.is_some()` 시 무조건 비재노출 + `INTERNAL_RUNTIME_KEYS` 편입) |
-| **재열람 경로** | `GeneralPage.svelte`와 `HelpPage.svelte` 두 곳에 중복 버튼 노출 | **`설정 › 사용 설명서` 상단 `[시작 마법사 다시 열기]`로 일원화** + `⌘K` 통합 검색 색인 연동 |
+| 개선 축 | 현행 (`FirstRunSheet.svelte`) | v1 초안 (`960×620`) | **v2 확정안 (`1000×640` Studio Craft Editorial)** |
+|---|---|---|---|
+| **시선 분산 (박스 수)** | 모달 위 카드+박스 혼재 | 카드당 박스 **8~9개** (상단 6필 + 설명카드 + 팁박스 + 3타일) | **박스 2개 원칙**: 좌측 갤러리 뷰포트 + 우측 단일 `Inset Divider` 설정 그룹 |
+| **시각 위계 · 아이콘** | 단색 아이콘 3개 | 주황 영어 대문자 Eyebrow + 아이콘 부재 | **`settings-v6` 3단계 위계** (`36×36` 스퀘어클 타일 + `Paperlogy 700` 제목 + 1줄 부제) |
+| **타이포그래피** | `20 / 13 / 11.5px` | `Paperlogy 600` (Bold 미포함) · 어미 혼용 | **`Paperlogy 700 Bold` + `Freesentation` + `IBM Plex Mono`** · 최소 `12px` · 어미 통일 |
+| **실사진 현실감** | 실사진 0장 | 도식형 가이드 카드(`guide-*.webp`) 위주 | **실제 앱 실행 캡처(`raw/1.0.0/ko/*.png`) 전면 적용** + 16:9 풀블리드 무잘림 프레임 |
+| **감성 모션** | 220ms scale 1종 | 정적 전환 위주 (`260ms` 단순 slide) | **방향성 공간 패럴랙스 + 우측 스태거 + 사진 렌즈 안착 + 브리딩 링 + SVG 체크 드로우** |
+| **초기 1회 보장** | 구버전 누락·파일 복구·`readonly` 허점 | 도메인 키 설계 초안 | **3계층 Rust 상태 머신(`StartupWizardTrigger`) + `Commit-on-Open` + `INTERNAL_RUNTIME_KEYS`** |
 
-### 1.2 목표 (`G1`~`G5`)
-- **`G1` (1분 스튜디오 셋업 콘셉트)**: 단순 설명서 나열이 아니라 *"실사진을 보며 내 수업·업무 환경에 딱 맞는 핵심 설정과 단축키를 1분 안에 맞추는 사용 마법사"* 경험을 제공한다.
-- **`G2` (초기 실행 1회 절대 보장 & 업데이트 비재노출)**: 앱을 최초 설치해 처음 켠 1회만 자동으로 열린다. 이후 버전 업데이트(NSIS 인앱·Store MSIX·Portable·macOS 교체), 설정 가져오기, 전체 초기화, 읽기 전용 환경에서는 **절대 자동 재오픈하지 않는다**.
-- **`G3` (재열람 경로 일원화)**: 사용자가 원할 때 다시 보고 싶으면 `설정 › 사용 설명서` 상단 전용 배너/버튼에서 언제든 **재열람 모드(`replayMode`)**로 열어 현재 설정과 단축키를 그대로 점검할 수 있다.
-- **`G4` (피로도 제로 · 고효율 큐레이션)**: 100여 개의 전체 설정 중 첫날 체감 편의성이 가장 큰 설정만 **카드당 2~3개**로 엄선한다. 모든 항목에 합리적 기본값이 적용되어 있어 `Enter` 연타만으로 10초 내 통과할 수도, 원하는 카드만 눌러 설정할 수도 있다.
-- **`G5` (Studio Editorial Split-Deck 심미성)**: Pinterest·Raycast·CleanShot X·Apple Setup Assistant의 에디토리얼 스플릿 카드 감성을 슉쇽 `Studio Graphite v5` 토큰(`Paperlogy`·`Freesentation`·`IBM Plex Mono`, 주황 잉크 화면당 ≤ 3곳)과 실사진으로 결합한다.
+### 1.2 목표 (`G1`~`G6`)
+- **`G1` (시선 분산 0 · 스튜디오 수준의 정갈함)**: 한 카드에 불필요한 테두리 박스와 장식 배지를 걷어내고, **좌측 실사용 사진 뷰포트**와 **우측 단일 설정 그룹 + 프레임리스 키 레일**로 시선 흐름을 `좌(체감) → 우(선택) → 하단(다음)`으로 단일화한다.
+- **`G2` (초기 실행 1회 절대 보장 & 업데이트 영구 비재노출)**: 최초 설치 실행(무파일·쓰기 가능) 1회만 자동 실행되며, 업데이트·재실행·설정 가져오기·전체 초기화·손상 복구·읽기 전용 환경에서는 **절대 자동 재오픈하지 않는다**.
+- **`G3` (`settings-v6`와 100% 일관된 폰트 · 아이콘 · 은은한 색상)**: `Paperlogy 700/600` + `Freesentation 400/500/600` + `IBM Plex Mono 400/500/600` 폰트 스택과 `36×36` 무채색 스퀘어클 타일, `AI Slop 0%` 은은한 웜 스톤/포슬린 표면 계층을 공유한다.
+- **`G4` (세련된 감성 모션 코레오그래피)**: 카드 전환, 실사진 교차, 키캡 입력, 첫 캡처 완료 순간마다 GPU 가속 기반의 절제된 물리 모션을 적용해 손에 감기는 완성도를 만든다.
+- **`G5` (실사용 사진 고도화 & OS 적응형 에셋)**: 실제 수업·발표 화면 위에서 동작하는 슉쇽 캡처·판서·칠판·확대 실사진을 사용하고, 녹화·타이머·붙이기 실사 촬영 자동화 파이프라인을 포함한다.
+- **`G6` (피로도 없는 핵심 편의 설정 + 인라인 단축키 + 사용 설명서 재열람 일원화)**: 카드당 핵심 설정 2~3개만 배치하고, 재열람은 `설정 › 사용 설명서` 상단 `[시작 마법사 다시 열기]`로 단일화한다.
 
 ### 1.3 비목표 (의도적 제외 목록)
-피로도 증가와 인지 과부하를 막기 위해 아래 항목은 시작 마법사에서 의도적으로 제외하고 `SettingsWindow` 11뷰에 위임한다.
-
-| 제외 영역 | 위자드 미포함 항목 | 위임 대상 메뉴 |
+| 제외 영역 | 위자드 미포함 세부 항목 | 위임 메뉴 (`SettingsWindow`) |
 |---|---|---|
-| 화면 녹화 세부 | 비트레이트 계수, `1080p/720p` 상한, `30/60fps`, 마이크 장치 드롭다운 | `02 화면 녹화` |
-| 파일 이름·저장 규칙 | 파일명 템플릿(`{yyyy}-{MM}-{dd}_{n}`), 날짜 하위 폴더, 1× 배율, 최근 기록 상한 | `07 파일·저장` |
-| 그리기·확대 고급 | 떨림 보정 강도, 8색 세부 슬라이더, 커서 강조 5종 타일, 공유 호환 모드 | `03 그리기·칠판`, `04 화면 확대` |
-| 타이머 19키 세부 | 제목/설명 배율, 정렬, 틱 9종·예고 5종·종료 5종 음원 드롭다운 | `06 타이머` |
-| 클립보드 붙이기 고급 | 종류별 테마 매핑, 혼합 풀 다중 체크, 이미지 프레임, Windows 창 항상 위 테두리 | `05 클립보드 붙이기` |
-| 단축키 전체 67종 | 모드 안 단축키 52종, 개별 `last`/`active`/`delay`/`restore` 슬롯 | `08 단축키` |
+| 화면 녹화 세부 | 비트레이트 계수, `1080p/720p` 상한, `30/60fps`, 마이크 장치 선택 | `02 화면 녹화` |
+| 파일·저장 고급 | 파일명 패턴 토큰(`{yyyy}-{MM}-{dd}_{n}`), 날짜 하위 폴더, `1×` 배율, 기록 상한 | `07 파일·저장` |
+| 판서·확대 고급 | 손떨림 강도, 8색 세부 굵기 슬라이더, 커서 강조 5종 타일, 공유 호환 모드 | `03 그리기·칠판`, `04 화면 확대` |
+| 타이머 19키 세부 | 제목·설명 배율/정렬, 틱 9·예고 5·종료 5 음원 드롭다운 | `06 타이머` |
+| 클립보드 붙이기 고급 | 종류별 테마 배정, 혼합 풀 다중 선택, 이미지 프레임, Windows 창 항상 위 | `05 클립보드 붙이기` |
+| 전체 67개 단축키 | 모드 내 52개 단축키, 보조 슬롯(`last`/`active`/`delay`/`restore`) | `08 단축키` |
 
 ---
 
-## 2. 초기 실행 1회 트리거 & 업데이트 영구 비재노출 아키텍처
+## 2. 초기 실행 1회 트리거 & 업데이트 영구 비재노출 아키텍처 (로직 극대화)
 
-### 2.1 현행 백엔드 트리거 허점 분석 (`settings.rs` · `service.rs` · `lib.rs`)
-1. **구버전 파일/부분 설정 로드 시 재팝업 위험**: `InkService::new`([service.rs:308-340](../../crates/ink-app/src/service.rs#L308-L340))는 `loaded.file`이 `Some`일 때 `onboarding.done` 키가 파일에 없으면 기본값 `false`를 유지한다. 구버전이나 수동 편집 파일에서 업데이트 직후 위자드가 다시 뜰 위험이 있다.
-2. **파일 손상 복구 시 재팝업 위험**: `LoadError` 분기([service.rs:334-337](../../crates/ink-app/src/service.rs#L334-L337))가 `Settings::defaults(platform)`로 복구하면서 `onboarding.done = false`가 되어 기존 사용자의 업데이트/재실행 시 첫 실행 마법사가 다시 뜰 수 있다.
-3. **`INTERNAL_RUNTIME_KEYS` 누락**: `settings.rs:313-319`의 `INTERNAL_RUNTIME_KEYS`에 `onboarding.*` 키가 빠져 있어 `export_file` 시 기기 종속 온보딩 이력이 설정 JSON에 섞여 나간다. (현재는 `reset_all`에만 `onboarding.done` 수동 보존 코드가 존재함: `service.rs:1750-1756`).
-4. **macOS 권한 재시작 충돌**: `lib.rs:4646-4648`이 창을 띄우자마자 `onboarding.done = true`를 기록하므로, macOS에서 화면 기록 권한을 켠 뒤 `[다시 시작해서 확인]`(`app.relaunch`)을 눌렀을 때 위자드 마지막 단계로 자동 복귀할 일회성 플래그가 없다.
-5. **읽기 전용(`readonly`) 반복 팝업 위험**: 저장 폴더에 쓸 수 없는 환경에서는 `onboarding.done = true` 저장이 실패해 매번 `is_first_run() == true`가 될 수 있다.
+### 2.1 현행 코드 허점 감사 결과
+1. **`service.rs:308-340` 구버전 누락/손상 복구 허점**: `loaded.file`이 `Some`일 때 구버전 설정 파일에 `onboarding.done` 키가 없거나 `LoadError`로 기본값 복구되면 `onboarding.done`이 `false`로 남아 업데이트/복구 후 위자드가 재팝업될 수 있다.
+2. **`settings.rs:313-319` `INTERNAL_RUNTIME_KEYS` 누락**: `onboarding.*` 키가 내보내기/가져오기 제외 목록에 없어 기기 간 설정 JSON 공유 시 온보딩 상태가 오염될 수 있다.
+3. **`lib.rs:4646-4649` macOS 권한 재시작 충돌**: 창을 열자마자 `onboarding.done = true`를 저장해 버려 macOS에서 화면 기록 권한을 켠 뒤 `[다시 시작해서 확인]`(`app.relaunch`)을 눌렀을 때 카드 6으로 자동 복귀할 근거가 사라진다.
+4. **`readonly` 무한 팝업 위험**: 학교 공용 PC의 읽기 전용 폴더에서는 `onboarding.done = true` 저장이 실패하므로 매 실행마다 첫 실행으로 오판할 위험이 있다.
 
-### 2.2 도메인 스키마 계약 (`crates/ink-domain/src/settings.rs`)
+### 2.2 3계층 Rust 상태 머신 계약
 
-| 키 경로 | 타입 / 규칙 | 기본값 | 용도 및 불변식 |
+#### ① 도메인 스키마 (`crates/ink-domain/src/settings.rs`)
+| 키 경로 | 규칙 (`Rule`) | 기본값 | 역할 및 불변식 |
 |---|---|---|---|
-| `onboarding.done` | `Rule::Bool` | `false` | 최초 실행 1회 자동 오픈 완료 플래그. **오픈 즉시 `true` 저장(`Commit-on-Open`)**. |
-| `onboarding.step` | `Rule::IntRange(0, 5)` | `0` | 현재 카드 인덱스(0~5). 기존 `IntSet(&[0..4])`에서 6장 체계로 확장. |
-| `onboarding.completedAtVersion` | `Rule::Text(32)` | `""` | 최초 완료 당시 앱 버전 문자열(진단·지원 참고 전용). **절대 버전 비교로 위자드를 재오픈하지 않는다.** |
-| `onboarding.resumeOnceStep` | `Rule::IntRange(-1, 5)` | `-1` | macOS 화면 기록 권한 부여 후 `[다시 시작해서 확인]` 클릭 시에만 `5` 기록 → 다음 기동 시 1회 읽고 즉시 `-1`로 초기화. |
+| `onboarding.done` | `Rule::Bool` | `false` | 최초 1회 자동 실행 완료 여부. **창 생성 직전 `true` 원자 저장(`Commit-on-Open`)**. |
+| `onboarding.step` | `Rule::IntRange(0, 5)` | `0` | 마지막 탐색 카드 인덱스(0~5). 기존 `IntSet(&[0..4])` 확장. |
+| `onboarding.completedAtVersion` | `Rule::Text(32)` | `""` | 최초 실행 완료 버전(진단 참고용). **업데이트 재오픈 비교 조건으로 절대 사용 금지.** |
+| `onboarding.resumeOnceStep` | `Rule::IntRange(-1, 5)` | `-1` | macOS 화면 기록 권한 허용 후 `[다시 시작]` 시에만 `5` 기록 → 다음 1회 기동에서 읽고 즉시 `-1` 소거. |
 
-- **`INTERNAL_RUNTIME_KEYS` 편입 필수**: 위 4개 키(`onboarding.done`, `onboarding.step`, `onboarding.completedAtVersion`, `onboarding.resumeOnceStep`)를 모두 `INTERNAL_RUNTIME_KEYS`에 포함한다.
-  - **효과 1**: `settings.export` 내보내기 JSON에서 기기 종속 온보딩 상태가 제외된다.
-  - **효과 2**: `settings.import` 가져오기 및 `reset_all()` 실행 시 `preserve_internal_runtime_from`에 의해 현재 PC의 `onboarding.done = true`가 자동 보존된다.
+- **`INTERNAL_RUNTIME_KEYS` 4종 편입**:
+  `["onboarding.done", "onboarding.step", "onboarding.completedAtVersion", "onboarding.resumeOnceStep"]`를 `INTERNAL_RUNTIME_KEYS`에 추가한다.
+  - `export_file()` 시 자동 제외되어 타 PC 설정 이식 오염을 차단한다.
+  - `applyImport()` 및 `reset_all()` 시 `preserve_internal_runtime_from()`으로 현재 기기의 `onboarding.done = true`가 자동 보존된다.
 
-### 2.3 7대 실행 시나리오 진리표 & 상태 흐름
+#### ② 서비스 판정 열거형 (`crates/ink-app/src/service.rs`)
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupWizardTrigger {
+    /// 신규 무파일 설치 & 쓰기 가능(최초 1회)
+    FreshInstall,
+    /// macOS 화면 기록 권한 후 1회 한정 재시작 복귀
+    ResumeOnce(u8),
+    /// 일반 재실행 · 업데이트 · 손상 복구 · 읽기 전용 -> 조용히 트레이 대기
+    Silent,
+}
+```
+- **판정 우선순위 (`InkService::new` 내 단 한 번 결정)**:
+  1. `loaded.file.is_none()`인 경우:
+     - `readonly == true` → `Silent` (무한 재팝업 차단)
+     - `readonly == false` → **`FreshInstall`**. 즉시 `onboarding.done = true`, `onboarding.completedAtVersion = version`을 디스크에 저장한 뒤 위자드 오픈.
+  2. `loaded.file.is_some()`인 경우 (정상 로드 · 구버전 마이그레이션 · `LoadFailedReset` 모두 포함):
+     - `onboarding.done`이 `false`이면 **강제 `true`로 보정**하고 `!readonly`일 때 저장한다. (**업데이트 후 100% 비재노출 보증**)
+     - `resume_step = onboarding.resumeOnceStep`가 `0..=5`이고 `!readonly`이면 즉시 `-1`로 초기화 저장한 뒤 `ResumeOnce(resume_step as u8)` 반환.
+     - 그 외 모든 경우 → **`Silent`**.
+
+#### ③ Tauri 창 생명주기 (`crates/tauri-plugin-screen-ink/src/lib.rs`)
+- **독립 창 라벨**: `pub const WIZARD: &str = "ink-wizard";`
+- **URL 분기**:
+  - `FreshInstall`: `index.html?view=wizard&step=0`
+  - `ResumeOnce(s)`: `index.html?view=wizard&step={s}&resume=1`
+  - `HelpPage` 재열람(`wizard.open`): `index.html?view=wizard&replay=1` (초기화 없음, 기존 `ink-wizard`가 열려 있으면 포커스만 이동)
+- **`SingleInstance` 연동**: 위자드가 떠 있는 동안 앱 중복 실행 시 트레이 대신 `ink-wizard`를 최상단 포커스한다.
+- **안전 훅 정리**: `ink-wizard` 창이 `CloseRequested` 또는 `Destroyed`될 때 `service.set_capturing_keys(false)`를 무조건 호출해 단축키 녹화 중 강제 종료 시 전역 핫키가 잠긴 채 남지 않게 보장한다.
+
+### 2.3 7대 시나리오 & 4대 배포 채널 검증 매트릭스
 
 ```mermaid
 flowchart TD
-    A["앱 시작 (InkService::new)"] --> B{"설정 파일 존재?\n(loaded.file.is_some())"}
-    B -- "아니오 (신규 설치)" --> C{"읽기 전용?\n(readonly == true)"}
-    C -- "예" --> Z["트레이 조용히 실행\n(무한 재팝업 차단)"]
-    C -- "아니오" --> D["first_run = true\nonboarding.done = true\ncompletedAtVersion = version\n디스크 즉시 저장"]
-    D --> E["독립 창 ink-wizard 자동 오픈\n(카드 1 ~ 6)"]
-    B -- "예 (기존 설치 / 업데이트 / 복구)" --> F["onboarding.done 강제 true 보정\n(누락·손상 복구 포함)"]
-    F --> G{"onboarding.resumeOnceStep >= 0 ?"}
-    G -- "예 (macOS 권한 재시작 1회)" --> H["resumeOnceStep = -1 즉시 저장\nink-wizard 카드 6으로 1회 복귀"]
-    G -- "아니오" --> Z2["트레이 조용히 실행\n(업데이트·재실행 재오픈 0건)"]
-    U["사용 설명서 › [시작 마법사 다시 열기]"] --> R["ink-wizard 재열람 모드(replay=1)\n현재 설정·단축키 그대로 카드 1부터 탐색"]
+    S["앱 시작 (InkService::new)"] --> F{"loaded.file 존재?"}
+    F -- "아니오 (신규)" --> RO{"readonly?"}
+    RO -- "예" --> SIL["Silent (트레이 대기)"]
+    RO -- "아니오" --> FR["Commit-on-Open:\ndone=true, completedAtVersion 저장\n→ ink-wizard(카드 1) 오픈"]
+    F -- "예 (기존/업데이트/손상복구)" --> FIX["onboarding.done = true 강제 보정"]
+    FIX --> RS{"resumeOnceStep >= 0?"}
+    RS -- "예 (macOS 권한 재시작 1회)" --> RST["resumeOnceStep = -1 즉시 소거\n→ ink-wizard(카드 6) 1회 복귀"]
+    RS -- "아니오" --> SIL
+    H["설정 › 사용 설명서\n[시작 마법사 다시 열기]"] --> RP["ink-wizard?replay=1\n(현재 설정·단축키 유지)"]
 ```
 
-| # | 시나리오 | `loaded.file` | 기동 시 동작 | 디스크 기록 | 비고 |
+| 배포 채널 / 상황 | 설정 유지 경로 | 기동 시 `loaded.file` | 결과 |
+|---|---|---|---|
+| **Windows Store (MSIX)** 신규 설치 | `%LOCALAPPDATA%\Packages\...\settings.json` | `None` | **1회 자동 오픈** |
+| **Windows Store (MSIX)** 업데이트 | 동일 가상 패키지 경로 보존 | `Some` | **미표시 (`Silent`)** |
+| **Windows NSIS `.exe`** 인앱 업데이트 | `%APPDATA%\Shookshok\settings.json` | `Some` | **미표시 (`Silent`)** |
+| **Windows Portable ZIP** 덮어쓰기 | 실행 폴더 `data\settings.json` | `Some` | **미표시 (`Silent`)** |
+| **macOS `.app.zip` / `.dmg`** 교체 | `~/Library/Application Support/...` | `Some` | **미표시 (`Silent`)** |
+| **macOS 화면 기록 권한 후 재시작** | `resumeOnceStep = 5` → `-1` | `Some` | **카드 6으로 1회 복귀** |
+| **사용 설명서에서 다시 열기** | `wizard.open` (`replay=1`) | 무관 | **재열람 모드 오픈** |
+
+---
+
+## 3. 일관된 감성 타이포그래피 & 폰트 선정 상세 계획
+
+### 3.1 폰트 패밀리 선정 근거 (`settings-v6` 정본 완전 일치)
+전체 앱(`SettingsWindow v6`, `TrayPopover`, `TimerWindow`)과 이질감 없이 고급스러운 에디토리얼 인상을 주기 위해 아래 3종 로컬 번들 폰트를 확정한다.
+
+| 역할 | 폰트 | 웨이트 | 크기 (`normal` / `large`) | 자간 / 줄높이 | 선정 및 가독성 근거 |
 |---|---|---|---|---|---|
-| **1** | **신규 설치 최초 실행** | `None` (`!readonly`) | **`ink-wizard` 자동 오픈 (카드 1)** | 창 열기 직전 `onboarding.done=true`, `completedAtVersion=version` 저장 | 중간 `X` 종료·강제 종료해도 다음 실행 시 재오픈 0 |
-| **2** | **일반 재실행 / 자동 시작** | `Some` (`done=true`) | 트레이만 조용히 시작 | 없음 | — |
-| **3** | **앱 업데이트 (전 채널)** *(NSIS · Store MSIX · Portable `data\` · macOS)* | `Some` (`done` 유무 무관) | **위자드 미표시** (트레이만 시작) | 파일에 `done=true`가 없으면 `true` 보정 저장 | **버전 비교 재팝업 로직 완전 금지** |
-| **4** | **macOS 권한 후 재시작 (`app.relaunch`)** | `Some` (`resumeOnceStep=5`) | **`ink-wizard` 카드 6(1회 복귀)** | 부팅 즉시 `resumeOnceStep=-1` 초기화 저장 | 권한 카드에서 `[다시 시작해서 확인]` 누른 경우에만 1회 동작 |
-| **5** | **설정 파일 손상 복구 (`LoadFailedReset`)** | `Some` (파싱 실패) | 위자드 미표시 + 기존 복구 배너만 표시 | 기본값 복구 시에도 `done=true` 강제 유지 | 기존 사용자에게 마법사 재노출 방지 |
-| **6** | **읽기 전용 저장소 (`readonly`)** | `None` 또는 `Some` | 자동 오픈 억제 (트레이 팝오버만) | 쓰기 불가 | 학교 잠금 폴더·읽기 전용 USB 무한 루프 차단 |
-| **7** | **사용 설명서에서 재열람** | 무관 | **`ink-wizard?replay=1` 오픈** | 설정값은 변경 시에만 실시간 반영 (`done` 유지) | `HelpPage` 상단 전용 버튼에서만 진입 |
+| **카드 1 히어로 제목** | `Paperlogy` | **700 Bold** | `26px` / `28px` | `-0.025em` / `1.20` | 단정한 기하학적 자소와 안정적인 받침 구조로 첫인상 헤드라인의 힘 확보 (`Paperlogy-7Bold.woff2` 165KB 번들 편입) |
+| **카드 2~6 제목 · 브랜드** | `Paperlogy` | **700 Bold** / 600 | `22px` / `24px` · `14px` | `-0.022em` / `1.22` | 우측 `36×36` 아이콘 타일과 시각적 무게 균형 (`settings-v6` `PageHeader`와 1:1 통일) |
+| **라벨 · 세그먼트 · 버튼** | `Freesentation` | **500 Medium** / 600 | `14px` / `16px` | `-0.004em` / `1.36` | 네모틀 바탕의 높은 속공간 비율로 Windows ClearType 및 macOS Retina 모두에서 소형/중형 가독성이 최상급 |
+| **부제 · 설명 · 캡션** | `Freesentation` | **400 Regular** | `13px` / `15px` *(최소 `12px`)* | `-0.003em` / `1.45` | 긴 한글 문장에서도 눈의 피로가 적은 중립적 산세리프 |
+| **키캡 · 숫자 · 단축키** | `IBM Plex Mono` | 400 · **500** · 600 | `12.5px` / `14px` | `tabular-nums` | `F1`, `Alt+1`, `3분` 등 수치·키 조합의 고정폭 정렬 및 `⌥⌘⇧` 시스템 폴백 안정성 |
+
+- **광학 메트릭 보정 (`fonts.css` 동일 적용)**:
+  - `Freesentation`: `size-adjust: 105.15%; ascent-override: 92.43%; descent-override: 21.69%; line-gap-override: 0%;`
+  - `Paperlogy` (500·600·**700**): `size-adjust: 97.2%; ascent-override: 100.89%; descent-override: 22.57%; line-gap-override: 0%;`
+- **문구 톤 & 길이 규약 (`17-settings-polish-v6.md §3.1` 계승)**:
+  - 카드 부제·행 설명은 **1줄 26자 이내**의 간결·정제된 문구로 작성하며, 한 화면에 중점(`·`)이 과도하게 겹치지 않게 절제한다.
+  - v1의 장식용 영어 대문자 Eyebrow(`• STEP 01 · STUDIO SETUP`)는 시선 분산 요인이므로 **완전 제거**한다.
 
 ---
 
-## 3. 창 아키텍처 · 크기 규격 · 타이포그래피 스케일
+## 4. 시선 분산 소거 · 은은한 색상 표면 · 정밀 아이콘 (`AI Slop 0%`)
 
-### 3.1 독립 창(`ink-wizard`) vs 내부 모달 비교 및 결정
-- **결정: 최초 실행 및 재열람 모두 독립 전용 창 `ink-wizard` (`index.html?view=wizard`)를 기본 채택**한다.
-  - **장점 1 (속도·집중)**: 앱 첫 기동 시 11개 탭 전체를 품은 무거운 `ink-settings` 창을 뒤에 깔지 않고, `960×620` 전용 창만 띄워 초기 체감 속도와 스튜디오 몰입도를 높인다.
-  - **장점 2 (종료 흐름 자연스러움)**: 마법사를 닫거나 완료하면 설정창이 남지 않고 바로 트레이/메뉴 막대로 안착해 *"단축키를 누르면 나타나는 도구"* 콘셉트를 직관적으로 체감시킨다.
-  - **컴포넌트 공유**: UI 구현체는 `@screen-ink/ui`의 `<OnboardingWizard />` 단일 컴포넌트로 두고, Tauri 창 규격은 `960 × 620 px`(작업 영역의 92% 상한 클램프, 최소 `820 × 560 px`, 다중 모니터·125%/150% DPI 대응)로 고정한다.
+### 4.1 은은한 표면 계층 토큰 (Porcelain & Linen Light / Deep Matte Dark)
+| 토큰 | 라이트 (Studio Craft) | 다크 (Obsidian Matte) | 용도 |
+|---|---|---|---|
+| `--ink-stage-bg` | `#E6E5DF` | `#0B0C0E` | 창 밖 스튜디오 배경 |
+| `--ink-gallery-bg` | `#F3F2ED` *(웜 리넨 스톤)* | `#141519` *(딥 시네마 매트)* | 좌측 실사진 갤러리 면 |
+| `--ink-panel-bg` | `#FAFAF8` *(포슬린 화이트)* | `#1B1C21` *(소프트 슬레이트)* | 우측 제어 패널 바탕 |
+| `--ink-group-bg` | `#FFFFFF` | `#23242B` | 단일 설정 그룹 표면 |
+| `--ink-raised` | `#F5F5F1` | `#2A2C34` | 호버·보조 타일 면 |
+| `--ink-text` / `--ink-sub` | `#141416` / `#5E5E63` | `#F7F8FA` / `#9AA0AB` | 주 텍스트 / 보조 텍스트 (4.5:1 이상) |
+| `--ink-divider` | `rgba(15, 23, 42, 0.065)` | `rgba(255, 255, 255, 0.075)` | **Inset Divider (`left: 16px; right: 16px`)** |
+| `--ink-accent` / `--ink-accent-icon` | `#FF9F0A` / `#C46B00` | `#FF9F0A` / `#FF9F0A` | **화면당 ≤ 2곳** (선택 테두리·스위치·충돌) |
 
-### 3.2 레이아웃 골격 (`960 × 620 px`)
-- **상단 크롬 (`54px`)**: 좌측 공식 앱 아이콘(`24px`) + `슉쇽 시작 마법사` 타이틀 + 중앙 6단계 스텝 필(`1 시작` · `2 캡처·녹화` · `3 판서·확대` · `4 타이머·붙이기` · `5 단축키` · `6 준비 끝`, 완료 단계 체크 표시 및 클릭 이동) + 우측 `[나중에 설정창에서]`(재열람 시 숨김) + `✕` 닫기.
-- **본문 스플릿 스테이지 (`502px`)**:
-  - **좌측 실사진 스테이지 (`516px`, `53.75%`)**: `padding: 20px` 내부에 실사진 16:9 쇼케이스 + 라이브 프리뷰 배지 + 실전 1줄 팁을 담는다. 카드 배경은 설정 패널보다 한 톤 차분한 `--ink-stage-inset` (`#F0EFEA` / `#15161A`)을 사용해 시선 대비를 만든다.
-  - **우측 설정·가이드 패널 (`444px`, `46.25%`)**: `padding: 22px 26px`, 카드 제목 + 1줄 설명 + 엄선된 핵심 설정 2~3개 + 인라인 단축키 칩을 배치한다. 모든 카드가 `502px` 안에 스크롤 없이 들어오는 것을 기본 목표로 하되, `general.textScale='large'`(`+2px`)를 위해 안전한 내부 스크롤(`overflow-y: auto`)을 허용한다.
-- **하단 액션 독 (`64px`)**: 좌측 키보드 힌트(`← → 이동 · Enter 다음 · Esc 닫기`), 우측 `[이전]` + `[다음 →]` (카드 6: `[완료하고 트레이로]` + `[지금 첫 캡처 해 보기]`).
+### 4.2 시선 분산 소거 5대 규칙
+1. **상단 진행 레일**: 6개의 텍스트 알약 대신 **6개 얇은 세그먼트 바**(`4px` 높이, 현재 카드만 `36px` 먹색 확장 + 호버 툴팁 + 좌측 `"1 / 6 · 반가워요"` 단일 레이블)로 시각 잡음을 80% 줄인다.
+2. **좌측 단일 뷰포트**: 탭 + 실사진 + 설명박스 + 팁박스 **4중 박스 적층을 폐지**하고, `[슬림 세그먼트] → [16:9 실사용 사진 프레임] → [프레임리스 1줄 캡션]`만 남긴다.
+3. **우측 단일 그룹**: `36×36` 스퀘어클 헤더 타일(`--ink-tile-bg`, `--ink-tile-shadow`) + `Paperlogy 700 22px` 제목 + 1줄 부제 아래, **단 하나의 `Inset Divider` 설정 그룹**만 둔다.
+4. **프레임리스 인라인 키 레일**: 카드 2~4 하단 단축키 3종은 별도 카드/상자 없이 **얇은 상단 구분선 위의 투명 3열 키 레일**로 배치해 박스 중첩을 0건으로 유지한다.
+5. **AI Slop 0% 정밀 아이콘 매핑**:
+   - 카드 1: 공식 `AppIcon` (`24px`) · 카드 2: `region` (커스텀) · 카드 3: `draw` (커스텀) · 카드 4: `timer` (커스텀) · 카드 5: `shortcuts` (커스텀) · 카드 6: `shield-check` (Lucide 24px 1.65px).
+   - 원색 무지개 아이콘 타일·이모지·스파클·장식용 그라데이션 배너를 전면 금지한다.
 
-### 3.3 타이포그래피 & 대비 규격 (`Studio Graphite v5` 확장)
-| 역할 | 글꼴 | 보통 (`normal`) | 크게 (`large`, `+2px`) | 행간 · 비고 |
+---
+
+## 5. 감성 모션 & 마이크로 인터랙션 세부 스펙 (Motion Choreography)
+
+모든 애니메이션은 GPU 합성 속성(`transform`, `opacity`, `stroke-dashoffset`)만 사용하고, `prefers-reduced-motion: reduce`에서는 즉시 상태 전환 또는 `120ms` 투명도 페이드로 안전 대체한다.
+
+| # | 모션 장면 | 타이밍 · 커브 (`svelte/motion` / CSS) | 동작 세부 사양 | 줄임 모드 |
 |---|---|---|---|---|
-| 카드 1 히어로 제목 | `Paperlogy` 600 | `28px` | `30px` | `-0.02em`, `line-height: 1.2` |
-| 카드 2~6 제목 | `Paperlogy` 600 | `23px` | `25px` | `-0.015em`, `line-height: 1.25` |
-| 리드 설명문 | `Freesentation` 400 | `14.5px` | `16.5px` | `line-height: 1.48`, `--ink-sub` |
-| 설정 라벨 · 세그먼트 | `Freesentation` 600 | `14px` | `16px` | `word-break: keep-all` |
-| 실전 팁 · 보조 설명 | `Freesentation` 400 | `13px` | `15px` | 최소 본문 `13px` 이상 보장 |
-| 스텝 필 · 작은 배지 | `Freesentation` / `IBM Plex Mono` | `12px` | `14px` | 최소 텍스트 `12px` 하한 |
-| 인라인 단축키 키캡 | `IBM Plex Mono` 500 | `12.5px` (높이 `28~30px`) | `14px` (높이 `32px`) | 클릭 시 녹화 대기 주황 링 |
+| **M1** | **카드 공간 패럴랙스 전환** | `360ms cubic-bezier(0.22, 1, 0.36, 1)` | 좌측 갤러리는 `translateX(±20px)` + 미세 투명도, 우측 패널은 `translateX(±32px)`로 미세한 시차(parallax)를 두고 미끄러짐 | `120ms` 페이드만 |
+| **M2** | **우측 콘텐츠 순차 안착 (Stagger)** | 헤더 `0ms` · 그룹 `+40ms` · 키 레일 `+80ms` (`260ms ease-out`) | 카드 전환 시 우측 3요소가 `translateY(6px → 0)`으로 물 흐르듯 안착해 눈이 자연스럽게 위→아래로 흐름 | 스태거 없음 |
+| **M3** | **실사용 사진 크로스페이드 & 렌즈 안착** | `300ms cubic-bezier(0.2, 0.8, 0.2, 1)` | 좌측 서브탭 전환 시 새 사진이 `opacity 0→1`, `scale(1.022 → 1)`로 카메라 렌즈 초점이 맞듯 선명하게 안착 | 즉시 교체 |
+| **M4** | **진행 레일 & 세그먼트 슬라이딩** | `220ms cubic-bezier(0.25, 0.9, 0.35, 1)` | 상단 6칸 진행 바 폭(`16px ↔ 36px`)과 세그먼트 활성 알약이 부드럽게 신축·이동 | 즉시 전환 |
+| **M5** | **물리 키캡 인터랙션** | 누름 `60ms` · 대기 `1.6s` 브리딩 · 오류 `180ms` 흔들림 | 클릭 시 `translateY(1px)` 눌림, 녹화 대기 시 주황 포커스 링 호흡(`opacity 1↔0.45`), 충돌 시 `±3px` 좌우 진동 | 고정 테두리 + 문구 |
+| **M6** | **테마 · 글자 크기 실시간 전환** | `220ms ease` (`background-color`, `color`, `border-color`) | 카드 1에서 라이트/다크·글자 크기 클릭 시 창 전체 표면이 부드럽게 전환 | 즉시 전환 |
+| **M7** | **첫 캡처 완료 SVG 체크 드로우** | `420ms cubic-bezier(0.16, 1, 0.3, 1)` | 카드 6 연습 완료 시 원형 배지 + 체크 패스(`stroke-dashoffset`)가 그려지며 축하 카드 등장 | 즉시 체크 표시 |
 
 ---
 
-## 4. 6장 카드 슬라이드 위자드 상세 명세 (전 기능 정독 기반)
+## 6. 실사용 사진 고도화 & OS 적응형 에셋 파이프라인
 
-### 4.1 전체 기능 선별 매트릭스 (핵심만 담고 피로도 차단)
+### 6.1 카드별 실사용 사진 매핑 (16:9 풀블리드 무잘림)
+실제 슉쇽 v1.0.0 이상 동작 화면([docs/store/raw/1.0.0/ko/](../store/raw/1.0.0/ko/))을 중심으로, 16:9 프레임 안에 **상단 다크 섬·모자이크·돋보기·하단 플로팅 툴바가 1px도 잘리지 않도록** 배치한다.
 
-| 카드 | Step ID | 다루는 슉쇽 기능 | 위자드 내 직접 설정 항목 (연결 키) | 인라인 단축키 설정 |
-|---|---|---|---|---|
-| **1** | `welcome` | 슉쇽 전체 정체성(캡처·녹화·판서·확대·타이머·붙이기) | `general.lang` · `general.theme` · `general.textScale` · `general.autostart` | — |
-| **2** | `capture-record` | 찍기 3종(`F1`/`F2`), 주석·모자이크·캡처 붙이기, 화면 녹화(`F3`) | `capture.result` · `capture.quickMode` · `output.format` (`png`/`jpg`) · `capture.toastDuration` (`5s`/`off`) | `region` · `window` · `record` |
-| **3** | `teach-stage` | 화면 정지 판서(`Alt+1`/`⌥1`), 10종 칠판(`Alt+3`/`⌥3`), 실시간 확대(`Alt+2`/`⌥2`) | `board.defaultTemplate` (대표 5종 실물 피커 + 자동 펜 색 안내) · `draw.shapeApply` · `draw.color` | `draw` · `zoom` · `board` |
-| **4** | `studio-tools` | 교실 타이머 4종(`Alt+4`/`⌥4`), 클립보드 붙이기 7종(`Alt+5`/`⌥5`·`Alt+6`/`⌥6`) | `timer.defaultFace` (실물 베젤 4종) · `timer.defaultDurationSec` · `pin.theme` / `pin.themeMode` | `timer` · `pin` · `pinToggle` |
-| **5** | `shortcuts` | 전역 단축키 충돌 감지, 3대 추천 프리셋, macOS Fn 키 점검, `?` 한 장 요약 | 추천 프리셋(`presentation`/`snipaste`/`lefthand`), macOS `F1~F3` 점검 | **핵심 8종 전역 단축키 인라인 녹화** |
-| **6** | `ready` | macOS 권한 2종(조건부), 5초 라이브 첫 캡처 체험, 내 설정 요약 | macOS `perm.screen` · `perm.accessibility` (`resumeOnceStep=5`) | 요약 리캡 내 6종 키 확인 |
+| 카드 | 탭 / 슬롯 | 사용 에셋 (v2 시안) | 포컬 포인트 · 보여 주는 실제 가치 |
+|---|---|---|---|
+| **1** | 비대칭 3컷 갤러리 | `01-smart-capture.png` (상단 와이드) + `02-screen-draw.png` + `03-live-zoom.png` | 스마트 영역 인식 돋보기 + 수학 그래프 실시간 판서 + 실시간 확대 `×2.5` 다크 섬을 한눈에 전달 |
+| **2** | 탭 1: 스마트 캡처 | `01-smart-capture.png` | 표 행 자동 인식 + 주황 코너 꺾쇠 + 픽셀 돋보기 + `#FFFFFF` 색상 복사 힌트 |
+| **2** | 탭 2: 표시 · 붙이기 | `04-quick-capture-card.png` | 모자이크 개인정보 가림 + 빨간 화살표 + 하단 캡처 주석 플로팅 툴바 |
+| **2** | 탭 3: 화면 녹화 | `guide-03-record.webp` *(실사 촬영 교체 대상 #1)* | 빨간 점선 녹화 영역 + 상단 다크 경과/중지 섬 + 분당 예상 용량 |
+| **3** | 탭 1: 화면 위 판서 | `02-screen-draw.png` | 화면 멈춤 위 수식·형광펜·화살표 판서 + 하단 투명 유리 툴바 + 우측 하단 미니맵 |
+| **3** | 탭 2: 10종 칠판 | `05-whiteboard.png` | 깨끗한 칠판 + 상단 다크 섬(`W·K 바탕`) + 하단 판서 툴바 |
+| **3** | 탭 3: 실시간 확대 | `03-live-zoom.png` | 움직이는 표를 `×2.5`로 확대한 상태 + `Alt+1` 멈추고 그리기 다크 섬 + 우측 하단 위치 지도 |
+| **4** | 탭 1: 교실 타이머 | `guide-08-timer.webp` *(실사 촬영 교체 대상 #2)* | 어퍼처·플립·버니어·스위스 4종 실물 시계 페이스 |
+| **4** | 탭 2: 클립보드 붙이기 | `guide-07-pin.webp` *(실사 촬영 교체 대상 #3)* | 타호·옵시디언·버터·스튜디오 등 7종 노트 디자인 |
 
-### 4.2 카드별 상세 설계
-
-#### 카드 1 (`welcome`) · 반가워요, 슉쇽이에요
-- **콘셉트**: 첫인상을 결정하는 *Studio Bento Showcase*.
-- **좌측 스테이지**: Pinterest 스타일 2×2 실사진 벤토 콜라주(`guide-01-capture.webp`, `guide-04-draw.webp`, `guide-06-zoom.webp`, `guide-08-timer.webp`) 상단에 공식 앱 아이콘(`Shookshok-icon-256.png`)과 `"만든 이: 찰떡쌤 · 계정 없음 · 개인정보 수집 0"` 신뢰 배지를 배치. 각 타일은 마우스를 올리면 해당 기능의 한 줄 요약이 강조된다.
-- **우측 설정·가이드**:
-  1. **언어 (`general.lang`)**: `한국어` | `English` (누르는 즉시 마법사 전체 언어 전환)
-  2. **화면 스타일 (`general.theme`)**: `시스템 따라` | `라이트` | `다크` (누르는 즉시 마법사 전체 테마 전환)
-  3. **글자 크기 (`general.textScale`)**: `보통 (14px)` | `크게 (16px)` (누르는 즉시 `+2px` 실시간 확대 확인)
-  4. **컴퓨터 켤 때 자동 준비 (`general.autostart`)**: 스위치 1개 (작업 표시줄/메뉴 막대 상주 설명 포함)
-
-#### 카드 2 (`capture-record`) · 스마트 캡처 & 화면 녹화
-- **좌측 스테이지**: 상단 3단 비주얼 탭(`[1. 범위 캡처]` `guide-01-capture.webp` · `[2. 표시·붙이기]` `guide-02-annotate.webp` · `[3. 화면 녹화]` `guide-03-record.webp`) 전환 + 하단 실전 팁 배너(*"커서 아래 표·버튼 자동 인식 · 휠로 범위 넓히기 · Alt/⌥로 미세 맞춤 · 녹화 중에도 판서·확대 겹쳐 설명 가능"*).
-- **우측 설정·가이드**:
-  1. **범위 확정 후 기본 동작 (`capture.result`)**: `클립보드 복사` | `파일 저장` | `복사 + 저장`
-  2. **F2 빠른 캡처 대상 (`capture.quickMode`)**: `전체 화면` | `지금 쓰는 창` | `직접 창 고르기`
-  3. **저장 파일 형식 & 완료 프리뷰**: `PNG 무손실` / `JPG 가볍게` (`output.format`) + `완료 프리뷰 카드` 토글 (`capture.toastDuration`: `5s` ↔ `off`)
-  4. **인라인 단축키 설정(3종)**: `범위 캡처(F1)` · `빠른 캡처(F2)` · `화면 녹화(F3)` — 키캡을 클릭하면 바로 원하는 키로 녹화 변경.
-
-#### 카드 3 (`teach-stage`) · 그리기 · 10종 칠판 · 실시간 확대
-- **좌측 스테이지**: 3단 비주얼 탭(`[1. 화면 위 판서]` `guide-04-draw.webp` · `[2. 10종 칠판]` `guide-05-board.webp` · `[3. 실시간 확대]` `guide-06-zoom.webp`) + 좌측 하단 **라이브 칠판·펜 미리보기 바**(우측에서 선택한 칠판 썸네일과 펜 색상이 즉시 반영됨) + 실전 팁(*"확대 중 좌클릭 → 바로 그리기 · 우클릭 → 확대 복귀 · 칠판에서 W(흰)/K(어두운) 즉시 전환"*).
-- **우측 설정·가이드**:
-  1. **기본 칠판 대표 5선 (`board.defaultTemplate`)**: 실물 `.webp` 썸네일 5종(`white-dot` 도트 화이트 · `paper-grid` 모눈 노트 · `green-wood` 원목 칠판 · `black-slate` 블랙 슬레이트 · `blue-dot` 네이비 도트). 어두운 칠판 선택 시 `board.autoInkColor` 자동 고대비 펜 색 추천 안내 표시. *(나머지 5종은 설정 › 그리기·칠판에서 선택)*
-  2. **0.5초 멈춤 도형 보정 (`draw.shapeApply`)**: `물어보고 바꾸기` | `바로 도형으로`
-  3. **처음 펜 색 (`draw.color`)**: 6색 퀵 스워치(`R`, `Y`, `G`, `O`, `B`, `K`)
-  4. **인라인 단축키 설정(3종)**: `화면에 그리기` · `실시간 확대` · `칠판 열기`
-
-#### 카드 4 (`studio-tools`) · 교실 타이머 & 클립보드 붙이기
-- **좌측 스테이지**: 2단 비주얼 탭(`[1. 교실 타이머 4종]` `guide-08-timer.webp` · `[2. 클립보드 붙이기 7종]` `guide-07-pin.webp`) + 하단 **선택 스타일 라이브 프리뷰 스트립**(선택한 타이머 실물 베젤 또는 노트 테마 색상 카드를 미리 표시) + 실전 팁(*"참고 이미지·문장·색상코드를 복사한 뒤 붙이기 키를 누르면 다른 창 위에 스티커처럼 떠 있어요"*).
-- **우측 설정·가이드**:
-  1. **기본 타이머 시계 (`timer.defaultFace`) + 기본 시간 (`timer.defaultDurationSec`)**: 실물 베젤 `.webp` 4종(`aperture` 어퍼처 · `flip` 스플릿 플립 · `vernier` 버니어 · `swiss` 스위스) 2×2 타일 + 기본 시간 칩(`3분` · `5분` · `10분`)
-  2. **클립보드 붙이기 디자인 (`pin.theme` / `pin.themeMode`)**: 대표 4칩(`01 프로스티드 타호` · `02 옵시디언` · `03 버터 노트` · `파스텔 4종 순차 혼합`) — 혼합 모드 선택 시 `pin.themeMode='mix-sequential'` + `pin.mixPool=pastel4` 자동 적용
-  3. **인라인 단축키 설정(3종)**: `타이머` · `클립보드 붙이기` · `붙인 항목 숨기기·보이기`
-
-#### 카드 5 (`shortcuts`) · 내 손에 맞는 단축키 설정
-- **좌측 스테이지**:
-  1. **실시간 키 충돌 진단 배너**: 겹침이 0건이면 초록 상태 카드(`모든 단축키를 바로 쓸 수 있어요`), 다른 앱(예: Snipaste, PowerToys, 바탕화면 앱)과 겹치면 주황 경고 카드(앱명·겹친 키 목록·`[끄는 법]` 안내).
-  2. **추천 단축키 묶음 3종 (`presets.json` 기반)**: `발표용 기본 (추천)` · `Snipaste 습관 (F3=붙이기)` · `한 손으로 왼손 (Alt+Q/W/E)` — 클릭 시 바뀔 키 목록 diff를 미리 보여 주고 `[적용]` / `[되돌리기]` 지원.
-  3. **(macOS 전용) `F1~F3` 표준 기능 키 1초 점검 카드** + **모드 안 `?` 단축키 한 장 안내**.
-- **우측 설정·가이드**:
-  - **핵심 전역 단축키 8종 인라인 편집기**: `범위 캡처`, `빠른 캡처`, `화면 녹화`, `화면에 그리기`, `실시간 확대`, `칠판 열기`, `타이머`, `클립보드 붙이기`.
-  - 아무 행의 키캡을 누르면 즉시 녹화 대기(`키를 누르세요 · Esc 취소 · Backspace 비우기`) 상태가 되며, 겹침 발생 시 흔들림 피드백 + 추천 키 3개를 원클릭 버튼으로 제시한다.
-
-#### 카드 6 (`ready`) · 준비 끝! 바로 첫 캡처를 해 볼까요?
-- **좌측 스테이지**:
-  - **(macOS 권한 미허용 시 상단 우선 배치)** `화면 기록` + `손쉬운 사용` 2-in-1 권한 점검 카드(1초 주기 자동 감시, `[켜러 가기]` + `[다시 시작해서 확인]` — 클릭 시 `onboarding.resumeOnceStep = 5` 저장 후 재실행).
-  - **(공통)** **5초 라이브 첫 캡처 체험 카드**(`createPracticeTracker` 계승): 코너 꺾쇠가 들어간 샘플 타겟 박스를 `F1` 또는 `[바로 찍어 보기]`로 캡처하면 즉시 초록 축하 카드로 전환되고, 다음 써 볼 키(`그리기`, `확대`, `칠판`)를 띄워 준다.
-- **우측 설정·가이드**:
-  - **내 스튜디오 설정 요약 리캡 카드**: 1~5단계에서 설정한 핵심 값(테마·글자·자동실행 / 캡처 동작·형식 / 기본 칠판·타이머·노트 / 확정된 핵심 단축키 6개)을 한눈에 요약(클릭 시 해당 카드로 바로 점프 수정 가능).
-  - **재열람 안내 배지**: *"이 마법사는 처음 한 번만 열려요. 다시 보려면 **설정 › 사용 설명서**에서 언제든 열 수 있어요."*
-  - 하단 주 CTA: **`[ 지금 첫 캡처 해 보기 ]`** (창 닫고 즉시 `capture.region` 실행) & 보조 CTA **`[ 완료하고 트레이로 ]`**.
+### 6.2 실사 촬영 자동화 파이프라인 세부 계획 (`scripts/capture-wizard-photos.mjs`)
+Phase 2 구현 전에 `guide-03/07/08` 및 영문(`en`)·macOS(`mac`) 변형까지 실제 앱 창 캡처로 통일한다.
+1. **촬영 대상 8종 × OS 2종 × 언어 2종**:
+   - `raw/1.0.0/{ko,en}/01~05`의 5종은 기존 실제 실행 스크린샷을 `1280×720` WebP(`cwebp -q 86 -m 6`)로 경량 리사이즈해 번들(`packages/ink-ui/src/lib/assets/wizard/`).
+   - 미보유 3종(**화면 녹화 중 Red Frame + Island**, **타이머 어퍼처/플립 실제 데스크톱 위젯**, **클립보드 붙이기 버터 노트 + 스튜디오 창 실제 떠 있는 화면**)은 `docs/store/capture` 데모 HTML 위에 실제 Tauri/Playwright 컴포넌트를 띄워 동일 규격(`1280×720`, 개인정보 0%)으로 촬영한다.
+2. **번들 용량 & 성능 예산**:
+   - WebP `q=86` 기준 장당 `35~55 KB`, 8장 합계 `≤ 420 KB` (모바일/데스크톱 인스톨러 증가 `0.4 MB` 미만).
+   - `<OnboardingWizard>` 마운트 시 8장의 URL을 `new Image().decode()`로 백그라운드 프리로드해 탭/카드 전환 지연 `0ms` 달성 (`loading="lazy"` 절대 금지).
 
 ---
 
-## 5. 인라인 단축키 녹화 & 충돌 해결 계약
-- **IPC 재활용**: 기존 `SettingsPage`/`ShortcutsPage`에서 검증된 3대 API를 그대로 재사용한다.
-  1. `client.shortcutCapture(true | false)`: 키 녹화 대기 중 전역 핫키 훅이 내 입력을 가로채지 않도록 일시 일시정지.
-  2. `client.previewShortcut(id, combo)`: 변경 전 OS·다른 앱·내부 슬롯 간 충돌 여부를 사전 점검.
-  3. `client.setShortcut(id, combo)`: 실제 핫키 재등록 및 저장. 실패 시 사유(`reason`)와 추천 대체 키 최대 3개(`suggestions`) 반환.
-- **추천 묶음 적용**: `packages/ink-ui/src/lib/shortcuts/presets.js`의 `planPresetApplyOrder()`와 `applyPreset()`을 그대로 호출해 순환 자리바꿈(`F3↔F4` 등) 시에도 임시 충돌 없이 안전하게 일괄 변경한다.
+## 7. 6장 카드 상세 명세 & 인터랙티브 로직 (1000 × 640 px)
+
+### 7.1 창 골격 및 비율 (`1000 × 640 px`)
+- **상단 크롬 (`52px`)**: 공식 아이콘(`20px`) + `슉쇽` + `1 / 6 · 반가워요` 현재 위치 레이블 | 중앙 **6칸 아키텍처 진행 레일** | 우측 `[건너뛰기]`(재열람 시 숨김) + `✕`.
+- **본문 스플릿 (`526px`)**:
+  - **좌측 갤러리 (`532px`, `padding: 20px 22px`)**: 16:9 실사용 사진(`488×274px`) 중심의 여유로운 여백.
+  - **우측 Studio Craft 패널 (`468px`, `padding: 20px 26px 16px`)**: `36×36` 스퀘어클 타일 헤더 + 단일 `Inset Divider` 그룹 + 하단 프레임리스 키 레일.
+- **하단 독 (`62px`)**: 좌측 키보드 내비 힌트(`← → 이동 · Enter 다음 · Esc 닫기`) · 우측 `[← 이전]` + `[다음 →]`.
+
+### 7.2 카드별 기능·설정·가이드 요약
+1. **카드 1 · 반가워요, 슉쇽이에요 (`welcome`)**:
+   - 좌측: 비대칭 3컷 실사용 사진 갤러리(스마트 캡처 · 화면 판서 · 실시간 확대) + 하단 1줄(`"만든 이 찰떡쌤 · 계정 없음 · 인터넷 없이 내 PC에서만 동작"`).
+   - 우측: 단일 그룹 4행 — `언어(한국어/English)`, `화면 테마(시스템/라이트/다크)`, `글자 크기(보통 14px/크게 16px)`, `컴퓨터 켤 때 자동 준비(토글)`. 클릭 즉시 창 전체 반영.
+2. **카드 2 · 스마트 캡처 & 화면 녹화 (`capture-record`)**:
+   - 좌측: 3탭(`범위 캡처` · `표시·붙이기` · `화면 녹화`) 16:9 실사진 + 선택 설정 연동 1줄 캡션.
+   - 우측: 단일 그룹 3행 — `확정 시 기본 동작(복사/저장/둘 다)`, `F2 빠른 캡처 대상(전체/지금 창/창 고르기)`, `저장 형식·완료 프리뷰(PNG/JPG + 토글)` + 하단 프레임리스 키 레일(`범위 캡처`, `빠른 캡처`, `화면 녹화`).
+3. **카드 3 · 그리기 · 칠판 · 실시간 확대 (`teach-stage`)**:
+   - 좌측: 3탭(`화면 위 판서` · `10종 칠판` · `실시간 확대`) 16:9 실사진 + 선택 칠판·펜 색 라이브 인디케이터 1줄.
+   - 우측: 단일 그룹 3행 — `기본 칠판 대표 5선(도트 화이트·모눈·원목·슬레이트·네이비 도트, 자동 고대비 펜 포함)`, `0.5초 정지 도형 보정(묻고/바로)`, `기본 펜 색(6색)` + 하단 프레임리스 키 레일(`그리기`, `실시간 확대`, `칠판`).
+4. **카드 4 · 타이머 & 클립보드 붙이기 (`studio-tools`)**:
+   - 좌측: 2탭(`교실 타이머 4종` · `클립보드 붙이기 7종`) 16:9 실사진 + 선택 시계·노트 프리뷰 칩 1줄.
+   - 우측: 단일 그룹 2행 — `기본 타이머 시계(4종 베젤) & 기본 시간(3·5·10분)`, `붙이기 노트 스타일(타호·옵시디언·버터·파스텔 4종 혼합)` + 하단 프레임리스 키 레일(`타이머`, `붙이기`, `숨기기`).
+5. **카드 5 · 내 손에 맞는 단축키 (`shortcuts`)**:
+   - 좌측: 실시간 충돌 상태 배너(0겹침 초록 / 충돌 시 앱명·겹친 키·`[겹침 피하기]`) + 단일 그룹 **추천 묶음 3종(`발표용 기본` · `캡처 중심` · `한 손으로(왼손)`)** + (macOS) `F1~F3` 안내 / `?` 한 장 요약.
+   - 우측: **핵심 전역 단축키 8종 인라인 녹화 그룹** (클릭 시 브리딩 링 대기, `Esc` 취소, `Backspace` 비우기, 충돌 시 180ms 흔들림 + 추천 키 3개 원클릭).
+6. **카드 6 · 준비 끝! 첫 캡처 체험 (`ready`)**:
+   - 좌측: (macOS 권한 미허용 시 상단 2-in-1 권한 점검 카드 + `[다시 시작]`) + **5초 첫 캡처 체험 카드**(완료 시 SVG 체크 패스 드로우 애니메이션 + 다음 써 볼 키 칩).
+   - 우측: **클릭 점프 가능한 내 설정 요약 그룹**(각 행 클릭 시 해당 카드로 바로 되돌아가 수정 가능) + 프레임리스 1회성/사용 설명서 재열람 안내 + 최종 CTA(`[완료하고 트레이로]`, `[지금 첫 캡처 해 보기]`).
+
+### 7.3 인터랙티브 안전 로직 강화
+- **인라인 키 녹화 훅 생명주기**: 카드 2~5에서 키캡을 눌러 녹화 대기에 진입하면 `client.shortcutCapture(true)`를 호출하고, ① 키 확정, ② `Esc` 취소, ③ 다른 카드로 이동, ④ 창 포커스 상실(`blur`), ⑤ 창 닫기 중 어느 하나라도 발생하면 **즉시 `client.shortcutCapture(false)`를 복구**한다.
+- **재열람 경로 일원화**: `HelpPage.svelte` 상단 우측 `[시작 마법사 다시 열기]`를 유일한 공식 진입점으로 두고(`GeneralPage` 중복 버튼 제거), `settingsSearch.js`의 `⌘K` 검색 결과도 `help` 탭 상단 버튼으로 안내한다.
+- **소형 화면·고배율 클램프**: `1366×768 @ 125%` 등 가용 작업 영역(`availWidth`, `availHeight`)이 `1000×640`보다 좁으면 작업 영역의 **92% 이내**로 창 크기를 자동 축소하고(`min 820×560`), 우측 패널은 안전 스크롤을 허용한다.
 
 ---
 
-## 6. 사용 설명서(`HelpPage`) 재열람 일원화 & `GeneralPage` 정리
-- **진입점 일원화**:
-  - `HelpPage.svelte` 헤더 우측의 `[시작 마법사 다시 열기]`(기존 `general.startup.reviewBtn`)를 공식 재열람 경로로 유지·강조한다.
-  - `GeneralPage.svelte`의 `general.startup.firstRun` 중복 행은 제거(또는 `사용 설명서로 이동` 딥링크로 단순화)하여 *"다시 열람은 사용 설명서에서"* 원칙을 코드와 UI 모두에서 일치시킨다.
-  - `settingsSearch.js`의 `⌘K` 검색 색인에서 `'시작 마법사'`, `'초기 설정'`, `'온보딩'` 검색 시 `help` 탭 상단의 재열람 버튼으로 정확히 이동하도록 갱신한다.
-- **재열람 모드(`replay = true`) 동작 차이**:
-  - 카드 1~6 제한 없이 상단 스텝 필로 자유 이동 가능.
-  - `onboarding.done` 상태는 이미 `true`이며 변경하지 않는다.
-  - 상단에 `"재열람 모드 · 바꾼 설정은 바로 저장돼요"` 안내 칩을 표시하고, 카드 6 우측 상단에 `[닫기]`를 명확히 제공한다.
+## 8. 단계별 상세 구현 계획 (Phase 0~4)
+
+| Phase | 작업 목표 | 수정/생성 파일 | 완료 기준 (Definition of Done) |
+|---|---|---|---|
+| **Phase 0** | **1회성 보장 & 백엔드 상태 머신** | `crates/ink-domain/src/settings.rs`, `crates/ink-app/src/service.rs`, `crates/tauri-plugin-screen-ink/src/lib.rs` | `StartupWizardTrigger` 단위 테스트(신규/업데이트/손상복구/macOS 재시작/`readonly`/`export`·`import`·`reset_all` 7케이스) 100% 통과 |
+| **Phase 1** | **폰트 · 디자인 토큰 · 독립 창 셸** | `packages/ink-ui/src/lib/fonts/Paperlogy-7Bold.woff2`, `fonts.css`, `tokens.css`, `apps/screen-ink/src/App.svelte`, `onboarding.js` | `view === 'wizard'` 독립 창(`1000×640`, 작업영역 92% 클램프) 기동 및 테마/글자크기 즉시 반영 |
+| **Phase 2** | **실사진 번들링 & 6장 위자드 구현** | `scripts/capture-wizard-photos.mjs`, `packages/ink-ui/src/lib/assets/wizard/*`, `OnboardingWizard.svelte`, `onboarding.{ko,en}.json` | 6장 카드·감성 모션·인라인 단축키 8종·프리셋 스왑·`shortcutCapture` 안전 복구·macOS 권한 폴링 완동작 |
+| **Phase 3** | **사용 설명서 재열람 일원화 & 검색** | `HelpPage.svelte`, `GeneralPage.svelte`, `settingsSearch.js` | `HelpPage`에서만 재열람 진입, `⌘K` 검색 연결, 기존 `FirstRunSheet.svelte` 제거 및 `npm run i18n:check` 통과 |
+| **Phase 4** | **전 채널·양 OS 통합 검증** | `cargo test --workspace -- --test-threads=1`, `cargo clippy`, `npm test`, `npm run check`, `npm run build` | Windows(100%/125%/150% DPI) + macOS(권한 재시작 포함) 실기기 스크린샷 및 업데이트 비재노출 시나리오 통과 |
 
 ---
 
-## 7. 에셋 재활용 & 번들 용량 예산
-- 본 마법사는 신규 대형 이미지를 추가하지 않고 기존 앱 번들 자산을 100% 재활용한다:
-  - 실사진 9종: `packages/ink-ui/src/lib/assets/guides/guide-01`~`09.webp` (이미 번들 내장, 기기 추가 용량 **0 KB**)
-  - 칠판 썸네일 5종: `packages/ink-ui/src/lib/assets/boards/*-thumb.webp` (이미 번들 내장, 추가 **0 KB**)
-  - 타이머 베젤 4종: `packages/ink-ui/src/lib/assets/timer/*.webp` (이미 번들 내장, 추가 **0 KB**)
-  - 공식 앱 아이콘: `Shookshok-icon-256.png` (이미 번들 내장, 추가 **0 KB**)
-- 모든 `<img>`에 `loading="lazy"`를 사용하지 않는다(`14-settings-and-guide-renewal.md §4.3 D-P2-8` 계승).
-
----
-
-## 8. 구현 로드맵 (Phase 0~3)
-
-| 단계 | 작업 내용 | 주요 대상 파일 |
-|---|---|---|
-| **Phase 0 (백엔드 1회성 보장)** | `settings.rs`에 `completedAtVersion`·`resumeOnceStep` 추가 및 `INTERNAL_RUNTIME_KEYS` 4종 편입, `service.rs` 구버전·손상복구 시 `done=true` 강제 보정, `lib.rs` `ink-wizard` 창 생성 및 `readonly` 억제 | `crates/ink-domain/src/settings.rs`, `crates/ink-app/src/service.rs`, `crates/tauri-plugin-screen-ink/src/lib.rs` |
-| **Phase 1 (창 셸 & 상태 모델)** | `onboarding.js` 6장 스텝 모델 및 `resumeOnceStep` 처리, `apps/screen-ink/src/App.svelte`에 `view === 'wizard'` 분기 추가, `960×620` 창 레이아웃·테마·글자크기 즉시 연동 | `packages/ink-ui/src/lib/models/onboarding.js`, `apps/screen-ink/src/App.svelte` |
-| **Phase 2 (6장 카드 UI & 단축키)** | `OnboardingWizard.svelte` 6장 스플릿 UI, 카드 1~4 핵심 설정 바인딩, 카드 5 프리셋·인라인 단축키 녹화기 연동, 카드 6 라이브 체험 & 설정 리캡, `onboarding.{ko,en}.json` 문구 완성 | `packages/ink-ui/src/lib/screens/OnboardingWizard.svelte`, `packages/ink-ui/src/lib/i18n/areas/onboarding.{ko,en}.json` |
-| **Phase 3 (재열람 일원화 & QA)** | `HelpPage.svelte` 재열람 버튼 일원화, `GeneralPage.svelte` 중복 정리, `settingsSearch.js` 갱신, Windows(100%/125%/150% DPI) + macOS(권한 재시작 포함) 실기기·Playwright 검증 | `HelpPage.svelte`, `GeneralPage.svelte`, `settingsSearch.js` |
-
----
-
-## 9. 인터랙티브 시안 & 시각 검증 결과
+## 9. v2 인터랙티브 시안 & Playwright 정량·시각 검증 결과
 
 ### 9.1 시안 산출물 및 2× Retina 렌더링 목록
-- **인터랙티브 프로토타입**: [docs/mockups/onboarding-wizard-v1/index.html](../mockups/onboarding-wizard-v1/index.html)
-- **Playwright 렌더·검증 스크립트**: [docs/mockups/onboarding-wizard-v1/render-pngs.mjs](../mockups/onboarding-wizard-v1/render-pngs.mjs)
-- **한눈에 보기 시트 (8컷 2× Retina)**: [contact-sheet.png](../mockups/onboarding-wizard-v1/png/contact-sheet.png)
-- **카드별 정식 PNG (11종)**:
-  - `01-welcome.png` · `02-capture-record.png` · `03-teach-stage.png` · `04-studio-tools.png` · `05-shortcuts.png` · `06-ready.png`
-  - 변형 검수: `dark-01-welcome.png` · `dark-04-studio-tools.png` · `dark-05-shortcuts.png` · `mac-06-ready.png` · `large-02-capture.png`
+- **v2 인터랙티브 프로토타입**: [docs/mockups/onboarding-wizard-v2/index.html](../mockups/onboarding-wizard-v2/index.html) *(v1 비교본: [onboarding-wizard-v1/index.html](../mockups/onboarding-wizard-v1/index.html))*
+- **v2 렌더·검증 스크립트**: [docs/mockups/onboarding-wizard-v2/render-pngs.mjs](../mockups/onboarding-wizard-v2/render-pngs.mjs)
+- **한눈에 보기 시트 (8컷 2× Retina)**: [contact-sheet.png](../mockups/onboarding-wizard-v2/png/contact-sheet.png)
+- **개별 검증 PNG (12종)**:
+  - 라이트/기본: `01-welcome.png`, `02-capture-record.png`, `03-teach-stage.png`, `04-studio-tools.png`, `05-shortcuts.png`, `06-ready.png`, `06-ready-done.png`
+  - 다크/macOS/큰 글씨: `dark-01-welcome.png`, `dark-02-capture.png`, `dark-04-studio-tools.png`, `mac-06-ready.png`, `large-02-capture.png`
 
-### 9.2 자동·시각 검증 통과 결과 (`node docs/mockups/onboarding-wizard-v1/render-pngs.mjs`)
-- **번들 폰트 3종 로드 완료**: `Freesentation`, `Paperlogy`, `IBM Plex Mono`
+### 9.2 자동·시각 검증 통과 결과 (`node docs/mockups/onboarding-wizard-v2/render-pngs.mjs`)
+- **번들 폰트 전 웨이트 로드 완료**: `Freesentation:400/500/600`, `Paperlogy:600/700`, `IBM Plex Mono:500`
 - **콘솔/페이지 에러**: `0`건 · **깨진 이미지**: `0`건
-- **가로 오버플로**: `0`건 (`960×620` 위자드 프레임 및 `1040×700` 뷰포트 전수)
-- **일반 배율 세로 클리핑**: `0`건 (6장 전 카드 스크롤 없이 한 화면 완주, `large +2px` 모드 정상 대응)
-- **시각 육안 검수**: 라이트/다크 스튜디오 대비, 실사진 9종·칠판 5종·타이머 베젤 4종 무결점 확인 완료.
+- **가로 오버플로**: `0`건 (`1000×640` 위자드 프레임 및 `1080×720` 뷰포트 전수)
+- **일반 배율 세로 클리핑**: `0`건 (`.wiz-panel > * { flex: none; }` 강제 상태로 6장 전 카드 스크롤·잘림 0)
+- **시각 육안 검수**: 라이트(`#F3F2ED` / `#FAFAF8`) · 다크(`#141519` / `#1B1C21`) 은은한 대비, 16:9 실사용 사진(`raw/1.0.0/ko/*.png`) 무잘림 풀블리드, 프레임리스 키 레일 세퍼레이터, 카드 6 완료 상태 균형 확인 완료.

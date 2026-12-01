@@ -666,6 +666,8 @@ pub(crate) struct Ended {
     session: DrawSession,
     /// 보관했어요 섬을 띄우지 않음(다른 모드로 넘어감·잠금·화면 변경)
     quiet: bool,
+    started_ms: u64,
+    telemetry_source: &'static str,
 }
 
 /// 진입 계측(M4): 단축키 순간과 단계별 시간 — UI가 그렸다고 알리면 한 줄.
@@ -713,6 +715,8 @@ pub struct DrawState {
     pub(crate) latest_copy_seq: u64,
     /// 입력 시점 미리 예약한 비동기 내보내기 티켓 목록(Esc 직후에도 예약된 내보내기 완료 허용)
     pub(crate) reserved_exports: Vec<DrawExportTicket>,
+    pub(crate) active_started_ms: u64,
+    pub(crate) active_source: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -857,6 +861,10 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.noCapture")));
             return;
         };
+        self.track(
+            crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
+                .prop("action", "to_draw"),
+        );
         let layout = self.ports.monitors.layout();
         let same_layout = layout.fingerprint() == h.layout_fingerprint;
         let young = pressed.saturating_duration_since(h.at) < CAPTURE_FRAME_TTL;
@@ -890,6 +898,10 @@ impl InkService {
         if self.cap.recent.get(id, self.clock_ms()).is_none() {
             return;
         }
+        self.track(
+            crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
+                .prop("action", "reopen"),
+        );
         self.end_for_switch();
         self.begin_draw_with(DrawKind::Draw, Instant::now(), DrawStart { source: DrawSource::Recent { id }, ..Default::default() });
     }
@@ -949,6 +961,22 @@ impl InkService {
             DrawKind::Draw => false,
             DrawKind::Restore => self.draw.kept.as_ref().is_some_and(|k| k.board),
         };
+        let telemetry_source = if board {
+            "board"
+        } else {
+            match source {
+                DrawSource::Capture { .. } => "capture",
+                DrawSource::Recent { .. } => "recent",
+                DrawSource::Zoom { .. } => "zoom",
+                DrawSource::Key => {
+                    if kind == DrawKind::Restore {
+                        "restore"
+                    } else {
+                        "hotkey"
+                    }
+                }
+            }
+        };
 
         // 넘겨받은 모니터와 물리 해상도가 지금도 같아야 원본을 쓸 수 있다.
         let reuse = frame.take().filter(|f| f.monitor_id == mon.id && f.width == mon.bounds.w as u32 && f.height == mon.bounds.h as u32);
@@ -995,6 +1023,7 @@ impl InkService {
                 },
                 Err(e) if e.starts_with(NO_SCREEN_PERMISSION) => {
                     log::warn!("draw capture failed: {e}");
+                    self.track_error("draw", "no_permission");
                     if zoom_linked {
                         self.end_suspended_zoom(false);
                         self.mode = self.rest_mode();
@@ -1006,6 +1035,7 @@ impl InkService {
                 }
                 Err(e) => {
                     log::warn!("draw capture failed: {e}");
+                    self.track_error("draw", "screen_failed");
                     if zoom_linked {
                         self.end_suspended_zoom(false);
                         self.mode = self.rest_mode();
@@ -1054,6 +1084,7 @@ impl InkService {
             Ok(url) => ds.monitor.frame_url = url,
             Err(e) => {
                 log::warn!("draw overlay show failed: {e}");
+                self.track_error("draw", "open_failed");
                 self.ports.overlay.hide(session);
                 if zoom_linked {
                     self.end_suspended_zoom(false);
@@ -1075,7 +1106,13 @@ impl InkService {
         self.draw.look = Look::from_settings(&self.settings, board);
         // 섬의 배율도 처음부터 이어받은 값(UI는 첫 모양을 다시 보내지 않는다)
         self.draw.look.zoom = initial_view.s.clamp(ink_domain::zoom::DRAW_MIN_ZOOM, ink_domain::zoom::DRAW_MAX_ZOOM);
-        self.mode = Mode::Draw { session, board, monitor_id: ds.monitor.id, started_ms: self.epoch.elapsed().as_millis() as u64, zoom_linked };
+        let started_ms = self.now_ms();
+        self.draw.active_started_ms = started_ms;
+        self.draw.active_source = telemetry_source;
+        self.mode = Mode::Draw { session, board, monitor_id: ds.monitor.id, started_ms, zoom_linked };
+        if kind == DrawKind::Restore && self.draw.kept.is_some() {
+            self.track(crate::ports::TelemetryEvent::activity("draw_restored", Some("draw")).prop("kind", "hotkey"));
+        }
         // 세션 먼저, 상태 나중 — 오버레이가 세션을 쥔 채 판서 화면으로 바뀐다
         self.ports.notifier.draw(&ds);
         self.draw.session = Some(ds);
@@ -1128,8 +1165,10 @@ impl InkService {
 
     /// Rust가 먼저 끝냄(같은 키·다른 모드·잠금·화면 변경). 문서는 웹뷰에 있어 늦은 `drawFinish`를 기다린다.
     fn end_draw(&mut self, why: EndWhy) {
+        let started_ms = self.draw.active_started_ms;
+        let telemetry_source = self.draw.active_source;
         let Some(ds) = self.close_draw_with(why == EndWhy::Switch) else { return };
-        self.draw.ended = Some(Ended { session: ds, quiet: why != EndWhy::Hotkey });
+        self.draw.ended = Some(Ended { session: ds, quiet: why != EndWhy::Hotkey, started_ms, telemetry_source });
         if why == EndWhy::Display {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
         }
@@ -1138,21 +1177,74 @@ impl InkService {
         }
     }
 
+    fn emit_draw_or_board_finished(
+        &mut self,
+        ds: &DrawSession,
+        started_ms: u64,
+        source_label: &'static str,
+        kept: bool,
+        return_to_zoom: bool,
+        summary: Option<&serde_json::Value>,
+    ) {
+        let map = summary.and_then(serde_json::Value::as_object);
+        if ds.board {
+            let mut ev = crate::ports::TelemetryEvent::activity("board_session_finished", Some("board"));
+            if let Some(m) = map {
+                for key in ["template", "picker_opened", "switched_templates", "pages_count", "pinned_default", "returned_to_screen"] {
+                    if let Some(v) = m.get(key) {
+                        ev.props.insert(key.to_string(), v.clone());
+                    }
+                }
+            }
+            if !ev.props.contains_key("template") {
+                ev.props.insert("template".into(), serde_json::Value::from(ds.board_template.clone()));
+            }
+            self.track(ev);
+        } else {
+            let elapsed_secs = self.now_ms().saturating_sub(started_ms) / 1000;
+            let mut ev = crate::ports::TelemetryEvent::activity("draw_session_finished", Some("draw"));
+            if let Some(m) = map {
+                for (k, v) in m {
+                    if matches!(k.as_str(), "source" | "duration_bucket" | "kept" | "return_to_zoom") {
+                        continue;
+                    }
+                    ev.props.insert(k.clone(), v.clone());
+                }
+            }
+            ev = ev
+                .prop("source", source_label)
+                .prop("duration_bucket", crate::duration_bucket_secs(elapsed_secs))
+                .prop("kept", kept)
+                .prop("return_to_zoom", return_to_zoom);
+            self.track(ev);
+        }
+    }
+
     /// 판서 끝(Esc·우클릭 1×) · `ZoomDraw` 우클릭 복귀(`ReturnToZoom`) 또는 Rust가 먼저 끝낸 세션의 늦은 끝.
     /// `Exit`에서 `keep && 항목 ≥ 1 && draw.keep`이면 보관. `ReturnToZoom`은 보관하지 않는다.
     pub fn draw_finish(&mut self, f: DrawFinish) {
+        self.draw_finish_with_summary(f, None);
+    }
+
+    pub fn draw_finish_with_summary(&mut self, f: DrawFinish, summary: Option<serde_json::Value>) {
         if f.action == DrawFinishAction::ReturnToZoom {
-            if let Some(ds) = self.active_draw(f.session) {
+            if let Some(ds) = self.active_draw(f.session).cloned() {
                 if ds.zoom_linked {
+                    let started_ms = self.draw.active_started_ms;
+                    let telemetry_source = self.draw.active_source;
+                    self.emit_draw_or_board_finished(&ds, started_ms, telemetry_source, false, true, summary.as_ref());
                     self.resume_zoom_from_draw(f.session, f.view);
                 }
             }
             return;
         }
         if let Some(ds) = self.active_draw(f.session).cloned() {
+            let started_ms = self.draw.active_started_ms;
+            let telemetry_source = self.draw.active_source;
             let kept = self.keep_ink(&ds, f.keep, f.kept);
             self.close_draw_with(false);
             self.flush_deferred_pins();
+            self.emit_draw_or_board_finished(&ds, started_ms, telemetry_source, kept, false, summary.as_ref());
             if kept {
                 self.island(self.kept_island());
             }
@@ -1161,7 +1253,9 @@ impl InkService {
         // 기다리던 세션일 때만 꺼낸다 — 모르는 세션의 끝이 기다리던 것을 지우지 않게
         if self.draw.ended.as_ref().is_some_and(|e| e.session.session == f.session) {
             if let Some(e) = self.draw.ended.take() {
-                if self.keep_ink(&e.session, f.keep, f.kept) && !e.quiet {
+                let kept = self.keep_ink(&e.session, f.keep, f.kept);
+                self.emit_draw_or_board_finished(&e.session, e.started_ms, e.telemetry_source, kept, false, summary.as_ref());
+                if kept && !e.quiet {
                     self.island(self.kept_island());
                 }
             }
@@ -1241,6 +1335,7 @@ impl InkService {
         }
         if kept.is_some() {
             self.draw.restored = true;
+            self.track(crate::ports::TelemetryEvent::activity("draw_restored", Some("draw")).prop("kind", "in_session"));
             // 섬의 "이전 판서" 안내를 거둔다
             self.emit_draw_island();
         }
@@ -1363,6 +1458,10 @@ impl InkService {
         let thumb_url = self.ports.overlay.thumbnail(thumb.0, thumb.1, thumb.2);
         match result {
             Ok(()) => {
+                self.track(
+                    crate::ports::TelemetryEvent::activity("draw_exported", Some("draw"))
+                        .prop("action", "copy"),
+                );
                 let mut ev = IslandEvent::new(IslandKind::Result, self.t("island.capture.copied"))
                     .variant("result")
                     .detail(self.t("island.capture.pasteHint"));
@@ -1373,6 +1472,7 @@ impl InkService {
             }
             Err(e) => {
                 log::warn!("clipboard: {e}");
+                self.track_error("draw", "copy_failed");
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
                 DrawExported::fail("clipboard")
             }
@@ -1390,6 +1490,12 @@ impl InkService {
         let name = if ok { ev.detail.clone() } else { None };
         if ok {
             ev.thumb_url = thumb_url;
+            self.track(
+                crate::ports::TelemetryEvent::activity("draw_exported", Some("draw"))
+                    .prop("action", "save"),
+            );
+        } else {
+            self.track_error("draw", "save_failed");
         }
         self.island(ev);
         DrawExported { ok, name, error: (!ok).then(|| "save failed".to_string()) }

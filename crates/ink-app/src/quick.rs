@@ -111,6 +111,17 @@ impl InkService {
         self.snapshot = Some(Snapshot { id: self.session_seq, kind: CaptureKind::Region, layout, windows, cursor });
         self.cap.frames = frames;
         self.finish_with(rect, false, quick_policy, source);
+        let quick_mode = match source {
+            CaptureToastSource::QuickScreen => "screen",
+            CaptureToastSource::LastRange => "last_range",
+            _ => "screen",
+        };
+        self.track(
+            crate::ports::TelemetryEvent::activity("capture_quick_completed", Some("capture_quick"))
+                .prop("mode", quick_mode)
+                .prop("fallback", "none")
+                .prop("blocked", false),
+        );
         // 고르기 모드가 아니라 `end_capture`가 비우지 않는다
         self.snapshot = None;
         self.cap.frames.clear();
@@ -184,7 +195,7 @@ impl InkService {
             self.release_delay_esc();
             self.island(IslandEvent::new(IslandKind::End, ""));
             // 지연 촬영 만료(Alt+F1) 시에는 열려 있는 TransientMenu(ink-popover 등)도 함께 캡처 허용
-            self.start_capture_with(CaptureKind::Region, true);
+            self.start_capture_with_detail(CaptureKind::Region, "delay", true);
             return;
         }
         let left = (d.due_ms - now).div_ceil(1000) as u32;

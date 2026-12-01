@@ -182,7 +182,7 @@ impl SelfLayoutStore {
 }
 
 pub fn classify_label(label: &str) -> SurfaceRole {
-    if label == crate::SETTINGS {
+    if label == crate::SETTINGS || label == crate::WIZARD {
         SurfaceRole::UserSettings
     } else if label == crate::UPDATE {
         SurfaceRole::UserUpdater

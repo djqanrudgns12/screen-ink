@@ -187,6 +187,7 @@ test('전역 초점 테두리(:focus-visible) 안전망과 주요 컴포넌트 �
     'components/CaptureToolbar.svelte',
     'components/DrawToolbar.svelte',
     'screens/FirstRunSheet.svelte',
+    'screens/OnboardingWizard.svelte',
     'screens/ShortcutsPage.svelte',
   ];
 

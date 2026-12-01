@@ -47,9 +47,25 @@ const view = params.get('view') ?? 'settings';
 document.documentElement.dataset.view = view;
 
 const isTauri = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
+const previewPlatform = params.get('platform') === 'macos' ? 'macos' : params.get('platform') === 'windows' ? 'windows' : navigator.platform?.toLowerCase().includes('mac') ? 'macos' : 'windows';
+const previewLang = params.get('lang') === 'en' ? 'en' : 'ko';
 const client = isTauri
   ? createTauriClient()
-  : createFakeClient({ platform: navigator.platform?.toLowerCase().includes('mac') ? 'macos' : 'windows' });
+  : createFakeClient({ platform: previewPlatform, lang: previewLang });
+
+if (!isTauri) {
+  const themeQ = params.get('theme');
+  const scaleQ = params.get('textScale');
+  if (themeQ === 'light' || themeQ === 'dark' || themeQ === 'system') {
+    void client.updateSetting('general.theme', themeQ);
+  }
+  if (scaleQ === 'large' || scaleQ === 'normal') {
+    void client.updateSetting('general.textScale', scaleQ);
+  }
+}
+
+const rawStep = params.get('step');
+const parsedStep = rawStep !== null && rawStep !== '' && Number.isFinite(Number(rawStep)) ? Number(rawStep) : null;
 
 mount(App, {
   target: document.getElementById('app'),
@@ -57,6 +73,8 @@ mount(App, {
     client,
     view,
     firstRun: params.get('first') === '1',
+    wizardStep: parsedStep,
+    wizardReplay: params.get('replay') === '1',
     monitorId: Number(params.get('monitor') ?? 0),
     pinId: Number(params.get('pin') ?? 0),
     timerId: Number(params.get('id') ?? 1),

@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount, untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
+  import { trackUi } from '../models/telemetryUi.js';
   import {
     CLOCK_FACES,
     TIMER_MODES,
@@ -86,11 +87,33 @@
   let moveLockTimer = null;
   let snapDebounceTimer = null;
   let completionClaiming = false;
+  let completedTrackedForRun = false;
   let boundaryError = $state(null);
   /** @type {HTMLElement | null} */
   let shellEl = $state(null);
 
   $effect(() => attachSelfLayoutReporter(shellEl, client, windowLabel));
+
+  function currentTimerLayout() {
+    if (fullscreen) return 'fullscreen';
+    if (widgetMode || surface.snugWidget) return 'widget';
+    return 'window';
+  }
+
+  /**
+   * @param {'start' | 'resume' | 'pause' | 'reset' | 'lap' | 'completed'} action
+   * @param {any} [snapOverride]
+   */
+  function trackTimerRunAction(action, snapOverride = snap) {
+    trackUi(client, 'timer_run_action', {
+      action,
+      mode: snapOverride?.mode === TIMER_MODES.STOPWATCH ? 'stopwatch' : 'countdown',
+      face: String(snapOverride?.face || 'aperture'),
+      layout: currentTimerLayout(),
+      always_on_top: Boolean(alwaysOnTop),
+      sound_on: !prefs.muted && Number(prefs.volume) > 0,
+    });
+  }
 
   const audio = createTimerAudioScheduler({
     onError: (reason) => {
@@ -241,25 +264,35 @@
       audio.cancelPending(true);
       flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
       flipSlots = flipQueue.snapshot();
+      trackTimerRunAction('pause');
     } else {
       completionClaiming = false;
+      completedTrackedForRun = false;
+      const resumed =
+        snap.mode === TIMER_MODES.STOPWATCH
+          ? (snap.baseElapsedMs ?? 0) > 0
+          : snap.baseRemainingMs > 0 && snap.baseRemainingMs < snap.totalMs;
       audio.resetDedupeKeys();
       await syncAudioOwnershipOnStart();
       snap = startTimer(snap, t);
+      trackTimerRunAction(resumed ? 'resume' : 'start');
     }
   }
 
   function handleReset() {
     audio.cancelPending(true);
     completionClaiming = false;
+    completedTrackedForRun = false;
     snap = resetTimer(snap);
     const ev = evaluateTimer(snap, performance.now());
     flipQueue.cancelAll(ev.parts.digits);
     flipSlots = flipQueue.snapshot();
+    trackTimerRunAction('reset');
   }
 
   function handleLap() {
     snap = recordLap(snap, performance.now());
+    trackTimerRunAction('lap');
   }
 
   function handleSelectFace(face) {
@@ -457,6 +490,10 @@
       const rec = resolveResumeRecovery(overdueMs);
       audio.cancelPending(true);
       snap = completeTimer(snap, tNow);
+      if (!completedTrackedForRun) {
+        completedTrackedForRun = true;
+        trackTimerRunAction('completed');
+      }
       flipQueue.cancelAll(evaluateTimer(snap, tNow).parts.digits);
       flipSlots = flipQueue.snapshot();
       if (rec.playEndSoundOnce && prefs.endEnabled) {
@@ -603,6 +640,10 @@
         completionClaiming = true;
         audio.cancelPending(true);
         snap = completeTimer(snap, tNow);
+        if (!completedTrackedForRun) {
+          completedTrackedForRun = true;
+          trackTimerRunAction('completed');
+        }
         flipQueue.cancelAll(['0', '0', '0', '0']);
         flipSlots = flipQueue.snapshot();
         if (prefs.endEnabled) {

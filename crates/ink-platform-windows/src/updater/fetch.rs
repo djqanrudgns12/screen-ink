@@ -3,7 +3,7 @@
 //! 재시도 대기는 호출자(스케줄러)가 `Retry-After`와 단조 마감을 기준으로 제어하며, 여기서는 절대 `sleep`하지 않는다.
 use super::feed::{DownloadProgress, MAX_ASSET_BYTES, MAX_FEED_BYTES};
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderValue, CACHE_CONTROL, DATE, ETAG, IF_NONE_MATCH, RETRY_AFTER};
+use reqwest::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE, DATE, ETAG, IF_NONE_MATCH, RETRY_AFTER};
 use reqwest::{redirect::Policy, StatusCode, Url};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -121,13 +121,25 @@ pub fn build_client(allow_local: bool, timeout: Duration, tag_slot: Option<Arc<M
         attempt.follow()
     });
     Client::builder()
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(8))
         .timeout(timeout)
         .tcp_keepalive(Some(Duration::from_secs(15)))
         .redirect(policy)
         .user_agent("Shookshok-Updater")
         .build()
         .map_err(|e| FetchError::Transport(format!("초기화 실패: {e}")))
+}
+
+fn looks_like_captive_html(content_type: Option<&str>, body: &[u8]) -> bool {
+    if content_type.is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html")) {
+        return true;
+    }
+    let sample_len = body.len().min(256);
+    if let Ok(text) = std::str::from_utf8(&body[..sample_len]) {
+        let lower = text.trim_start().to_ascii_lowercase();
+        return lower.starts_with("<!doctype") || lower.starts_with("<html");
+    }
+    false
 }
 
 /// 공유 클라이언트와 선택적 `If-None-Match`로 작은 메타데이터(최대 256 KiB)를 요청한다.
@@ -170,10 +182,15 @@ pub fn fetch_small_with_client(
     }
     let retry_after = resp.headers().get(RETRY_AFTER).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let date = resp.headers().get(DATE).and_then(|v| v.to_str().ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if matches!(
-        status,
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE | StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
-    ) || (status.is_server_error() && retry_after.is_some())
+    let rate_limit_remaining_zero = resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.trim() == "0");
+    let content_type = resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    if matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE)
+        || (status == StatusCode::FORBIDDEN && (retry_after.is_some() || rate_limit_remaining_zero))
+        || (status.is_server_error() && retry_after.is_some())
     {
         return Err(FetchError::RateLimited {
             status: status.as_u16(),
@@ -195,6 +212,9 @@ pub fn fetch_small_with_client(
     limited.read_to_end(&mut buf).map_err(|e| FetchError::Transport(e.to_string()))?;
     if buf.len() > MAX_FEED_BYTES {
         return Err(FetchError::TooLarge);
+    }
+    if looks_like_captive_html(content_type.as_deref(), &buf) {
+        return Err(FetchError::Transport("captive portal html response".into()));
     }
     Ok(FetchSmallOutcome::Modified {
         body: buf,

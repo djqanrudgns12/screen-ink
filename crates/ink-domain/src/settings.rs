@@ -54,6 +54,13 @@ struct Field {
     default: Value,
 }
 
+pub fn default_telemetry_enabled() -> bool {
+    !matches!(
+        option_env!("SHOOKSHOK_STORE_TELEMETRY_DEFAULT").map(str::trim),
+        Some(v) if v.eq_ignore_ascii_case("0") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
+    )
+}
+
 fn fields() -> &'static [Field] {
     static FIELDS: OnceLock<Vec<Field>> = OnceLock::new();
     FIELDS.get_or_init(|| {
@@ -126,6 +133,7 @@ fn fields() -> &'static [Field] {
             f("general.autostart", Bool, json!(true)),
             // 자동 업데이트(R2-UPD·PRD 12 Phase 1.5): 시작(3~8초/15~45초)·약 1시간마다(끄면 자동 통신 0), 스누즈 날짜/마지막 확인/순번/진행 저널/공존 안내(숨은 값)
             f("update.auto", Bool, json!(true)),
+            f("telemetry.enabled", Bool, json!(default_telemetry_enabled())),
             f("update.snooze", Text(10), json!("")),
             f("update.lastCheckAt", Text(32), json!("")),
             f("update.lastReleaseSeq", IntRange(0, 1_000_000_000), json!(0)),
@@ -134,8 +142,12 @@ fn fields() -> &'static [Field] {
             f("topmost.border", IntSet(&[0, 2, 4, 6]), json!(4)),
             f("topmost.sound", Bool, json!(false)),
             f("onboarding.done", Bool, json!(false)),
-            // 첫 실행 카드 몇 번째 장까지 왔나(R2-ONB-3 — 화면 기록 켠 뒤 다시 시작하면 그 장부터, 숨은 값)
-            f("onboarding.step", IntSet(&[0, 1, 2, 3, 4]), json!(0)),
+            // 첫 실행 마법사 카드 몇 번째 장까지 왔나(0~5, 숨은 값)
+            f("onboarding.step", IntRange(0, 5), json!(0)),
+            // 마법사를 완료한 앱 버전(예: "1.6.0", 숨은 값)
+            f("onboarding.completedAtVersion", Text(32), json!("")),
+            // macOS 권한 재시작 후 딱 1회 이어 열기 카드 번호(-1 = 없음, 0~5 = 재개할 카드)
+            f("onboarding.resumeOnceStep", IntRange(-1, 5), json!(-1)),
             // 맥 권한이 전에 있었는지(M10 — 업데이트 뒤 권한 풀림 감지, 숨은 값)
             f("mac.hadScreenPerm", Bool, json!(false)),
             f("mac.hadAxPerm", Bool, json!(false)),
@@ -317,6 +329,10 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "update.lastReleaseSeq",
     "update.inflight",
     "update.coexistenceNotified",
+    "onboarding.done",
+    "onboarding.step",
+    "onboarding.completedAtVersion",
+    "onboarding.resumeOnceStep",
 ];
 
 pub fn is_internal_runtime_key(path: &str) -> bool {
@@ -1141,5 +1157,37 @@ mod tests {
         assert!(s.bool("zoom.crispText"));
         assert_eq!(validate("zoom.crispText", &json!(false)).unwrap(), json!(false));
         assert!(validate("zoom.crispText", &json!("crisp")).is_err());
+    }
+
+    #[test]
+    fn 온보딩_내부_키는_내보내기_diff_가져오기에서_격리되고_보존된다() {
+        let mut cur = Settings::defaults(Platform::Win);
+        cur.set("onboarding.done", &json!(true)).unwrap();
+        cur.set("onboarding.step", &json!(5)).unwrap();
+        cur.set("onboarding.completedAtVersion", &json!("1.6.0")).unwrap();
+        cur.set("onboarding.resumeOnceStep", &json!(3)).unwrap();
+
+        let exported = export_file(&cur);
+        let vals = exported["settings"]["values"].as_object().unwrap();
+        for key in ["onboarding.done", "onboarding.step", "onboarding.completedAtVersion", "onboarding.resumeOnceStep"] {
+            assert!(!vals.contains_key(key), "온보딩 키 {key}가 내보내기에 포함됨");
+        }
+
+        let imported = Settings::defaults(Platform::Win);
+        let diff = cur.diff_user_settings(&imported);
+        assert!(diff.iter().all(|c| !c.path.starts_with("onboarding.")));
+
+        let mut next = imported.clone();
+        next.preserve_internal_runtime_from(&cur);
+        assert!(next.bool("onboarding.done"));
+        assert_eq!(next.get("onboarding.step"), Some(&json!(5)));
+        assert_eq!(next.str("onboarding.completedAtVersion"), "1.6.0");
+        assert_eq!(next.get("onboarding.resumeOnceStep"), Some(&json!(3)));
+
+        assert!(validate("onboarding.step", &json!(5)).is_ok());
+        assert!(validate("onboarding.step", &json!(6)).is_err());
+        assert!(validate("onboarding.resumeOnceStep", &json!(-1)).is_ok());
+        assert!(validate("onboarding.resumeOnceStep", &json!(5)).is_ok());
+        assert!(validate("onboarding.resumeOnceStep", &json!(-2)).is_err());
     }
 }

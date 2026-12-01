@@ -19,13 +19,13 @@
   "settings.minimize": "최소화",
   "settings.maximize": "창 크게",
   "settings.restore": "원래 크기로",
-  "settings.readonly": "다른 버전이 만든 설정이라 바꿔도 저장하지 않아요",
+  "settings.readonly": "새 버전에서 만든 설정이라 변경 사항을 저장하지 않음",
   "settings.search.open": "설정 찾기 열기",
   "settings.search.placeholder": "설정 찾기…",
   "settings.search.aria": "설정 찾기",
   "settings.search.clear": "검색어 지우기",
-  "settings.search.empty": "맞는 설정이 없어요",
-  "settings.search.emptyHint": "기능 이름, 단축키, 파일 형식 등으로 검색해 보세요",
+  "settings.search.empty": "일치하는 설정 없음",
+  "settings.search.emptyHint": "기능 이름, 단축키, 파일 형식 등으로 검색",
   "settings.search.footer": "↑↓ 이동 · Enter 열기 · Esc 닫기",
   "settings.search.settingsGroup": "설정 · 설명서",
   "settings.search.shortcutsGroup": "단축키",
@@ -40,9 +40,9 @@
   "settings.info.makerName": "찰떡쌤",
   "settings.info.license": "라이선스",
   "settings.info.opensource": "오픈소스 고지",
-  "settings.info.opensourceList": "Freesentation · Paperlogy · IBM Plex Mono · Pretendard · Svelte · bits-ui · Tauri",
+  "settings.info.opensourceList": "Freesentation · Paperlogy · IBM Plex Mono · Pretendard · Lucide Icons (ISC) · Svelte · bits-ui · Tauri",
   "settings.info.connectSection": "연결",
   "settings.info.connectTag": "2차",
   "settings.info.updatesLabel": "통계·자동 업데이트",
-  "settings.info.updatesSub": "네트워크 전송 없이 설정만 로컬에 보관해요"
+  "settings.info.updatesSub": "설정과 캡처는 로컬에만 보관하며 통계·업데이트는 일반에서 전환 가능"
 }

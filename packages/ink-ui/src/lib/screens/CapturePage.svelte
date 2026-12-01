@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Segmented from '../components/Segmented.svelte';
@@ -11,7 +12,7 @@
   import { formatComboReadable } from '../models/shortcutDisplay.js';
 
   /**
-   * 화면 캡처 설정 페이지 (v5 — 3섹션 슬림화 + 지연 촬영 승격 + 찰칵음 미리듣기).
+   * 화면 캡처 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·인라인 키캡·공유 버튼).
    * @type {{ client: any }}
    */
   let { client } = $props();
@@ -22,6 +23,7 @@
   let readonly = $state(false);
   let addingApp = $state(false);
   let appInput = $state('');
+  let scrolled = $state(false);
 
   $effect(() => {
     const c = client;
@@ -72,6 +74,8 @@
   let magnet = $derived(Boolean(settings['capture.magnet'] ?? true));
   let excluded = $derived(Array.isArray(settings['capture.excluded']) ? settings['capture.excluded'] : []);
 
+  let regionKey = $derived(formatComboReadable(shortcutFor('region'), platform));
+  let quickKey = $derived(formatComboReadable(shortcutFor('window'), platform));
   let cursorKey = $derived(formatComboReadable(shortcutFor('c-cursor') || 'C', platform) || 'C');
   let rawDelayKey = $derived(shortcutFor('delay'));
   let delayKey = $derived(rawDelayKey ? formatComboReadable(rawDelayKey, platform) : '');
@@ -100,13 +104,17 @@
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('page.capture.title')}</h1>
-  </header>
+  <PageHeader
+    icon="region"
+    title={t('page.capture.title')}
+    subtitle={t('page.capture.subtitle')}
+    keys={[regionKey, quickKey].filter(Boolean)}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
-  <SectionLabel title={t('page.capture.section.result')} />
+  <SectionLabel icon="image" title={t('page.capture.section.result')} />
   <Group>
     <Row settingId="capture.result" label={t('page.capture.result')} stackOnNarrow={true}>
       <Segmented
@@ -190,7 +198,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.capture.section.quick')} />
+  <SectionLabel icon="zap" title={t('page.capture.section.quick')} tag={quickKey || undefined} />
   <Group>
     <Row
       settingId="capture.quickMode"
@@ -261,7 +269,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.capture.section.smart')} />
+  <SectionLabel icon="scan-search" title={t('page.capture.section.smart')} />
   <Group>
     <Row settingId="capture.element" label={t('page.capture.element')} sub={t('page.capture.elementSub')}>
       <Switch

@@ -21,7 +21,10 @@
   import { resolveDomSelectionOffsets } from '../models/pinRichText.js';
   import { normalizeImageFrame, normalizePinTheme, resolveEffectiveImageFrame } from '../models/pinThemes.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
+
+  const pinTelemetryThrottle = createKeyThrottle(10_000);
 
   /**
    * 클립보드 붙이기 / 화면 고정 창(이미지 · 색상 카드 · 텍스트 카드 · 8방향 리사이즈 · 외부 서식 팝업 연동).
@@ -702,6 +705,9 @@
       if (!dy) return;
       opacity = nextOpacity(opacity, dy);
       flash(t('pin.view.opacity', { pct: opacity }));
+      if (pinTelemetryThrottle.shouldTrack('opacity')) {
+        trackUi(client, 'pin_action', { action: 'opacity' });
+      }
       return;
     }
     if (info.kind === 'text') {
@@ -726,6 +732,9 @@
     if (typeof next === 'number') {
       info = { ...info, zoom: next };
       flash(`${next}%`);
+      if (pinTelemetryThrottle.shouldTrack('zoom')) {
+        trackUi(client, 'pin_action', { action: 'zoom' });
+      }
     }
   }
 

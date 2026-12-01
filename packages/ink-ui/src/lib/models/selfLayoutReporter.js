@@ -21,21 +21,21 @@ const MAX_BOXES = 512;
  */
 const ROLE_SPECS = [
   {
-    selector: '.ink-brand, .ts-topbar, .ink-wizard-header, .ink-upd-chrome, [data-self-role="titleHeader"]',
+    selector: '.ink-brand, .ts-topbar, .ink-wizard-header, .wiz-header, .wiz-brand, .ink-upd-chrome, [data-self-role="titleHeader"]',
     role: 'titleHeader',
     interactive: false,
     splitAxis: null,
     depth: 1,
   },
   {
-    selector: '.ink-sidebar, .ink-wizard-rail, [data-self-role="sidebarPanel"]',
+    selector: '.ink-sidebar, .ink-wizard-rail, .wiz-sidebar, [data-self-role="sidebarPanel"]',
     role: 'sidebarPanel',
     interactive: false,
     splitAxis: 1,
     depth: 1,
   },
   {
-    selector: '.ink-main, .ink-wizard-body, [data-self-role="mainPanel"]',
+    selector: '.ink-main, .ink-wizard-body, .wiz-stage, .wiz-body, [data-self-role="mainPanel"]',
     role: 'mainPanel',
     interactive: false,
     splitAxis: 1,
@@ -80,7 +80,7 @@ const ROLE_SPECS = [
 ];
 
 const CARD_ROOT_SELECTOR =
-  '.ink-pin-framed-card, .ink-pin-text-card, .ink-pin-color-card, .ink-pin-tiny-wrap, .ink-pin-img, .timer-shell, .ink-update-panel, .ink-settings-win, .ink-wizard-win';
+  '.ink-pin-framed-card, .ink-pin-text-card, .ink-pin-color-card, .ink-pin-tiny-wrap, .ink-pin-img, .timer-shell, .ink-update-panel, .ink-settings-win, .ink-wizard-win, .wiz-shell';
 
 /**
  * 요소가 화면에 실제로 그려져 있는지 확인한다.

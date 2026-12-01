@@ -198,6 +198,12 @@ export const CONTRAST_PAIRS = Object.freeze([
   { fg: '--ink-accent', bg: '--ink-island', min: 3.0, kind: 'ui' },
   { fg: '--ink-switch-on-thumb', bg: '--ink-switch-on-bg', min: 3.0, kind: 'ui' },
 
+  // v6.1 Studio Craft 헤더 타일 · 인라인 키캡 · 상태 알약
+  { fg: '--ink-text', bg: '--ink-tile-solid', min: 4.5, kind: 'text' },
+  { fg: '--ink-accent-icon', bg: '--ink-tile-solid', min: 3.0, kind: 'ui' },
+  { fg: '--ink-text-2', bg: '--ink-inline-kbd-bg', min: 4.5, kind: 'text' },
+  { fg: '--ink-ok', bg: '--ink-ok-soft', under: '--ink-group-bg', min: 3.0, kind: 'ui' },
+
   // 이동형 업데이트 팝업(글자 4.5:1 · UI 3.0:1)
   ...['--ink-upd-text', '--ink-upd-text-2', '--ink-upd-sub', '--ink-upd-muted', '--ink-upd-amber-text', '--ink-upd-blue-text', '--ink-upd-ok-text', '--ink-upd-err-text'].map(
     (fg) => ({ fg, bg: '--ink-upd-bg-solid', min: 4.5, kind: /** @type {const} */ ('text') }),

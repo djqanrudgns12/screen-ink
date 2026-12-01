@@ -18,10 +18,16 @@ import { verifySignature } from './lib/minisign.mjs';
 import { extractRustPubkeys } from './sign-release-feeds.mjs';
 
 const REPO_URL = 'https://github.com/djqanrudgns12/screen-ink';
+const DEFAULT_TELEMETRY_ENDPOINT = 'https://telemetry.ssamuniverse.com/v1/batch';
 const FORBIDDEN_STORE_STRINGS = [
   'latest-win-exe.json',
   'Shookshok-Updater',
   'releases/latest/download/latest-win-exe',
+];
+const FORBIDDEN_TELEMETRY_SECRET_STRINGS = [
+  'phc_',
+  'us.i.posthog.com',
+  'eu.i.posthog.com',
 ];
 const FORBIDDEN_PUBLIC_ASSET_PATTERNS = [
   /^latest-win\.json$/i,
@@ -112,36 +118,93 @@ export function extractZipEntryBuffer(zipBuf, entry) {
   throw new Error(`지원하지 않는 ZIP 압축 방식(${entry.method}): ${entry.name}`);
 }
 
+function findMatchingBytes(bytes, needles) {
+  const hits = [];
+  for (const needle of needles) {
+    if (bytes.includes(Buffer.from(needle, 'utf8')) || bytes.includes(Buffer.from(needle, 'utf16le'))) {
+      hits.push(needle);
+    }
+  }
+  return hits;
+}
+
+function readExecutableBytes(targetPath) {
+  if (!fs.existsSync(targetPath)) {
+    throw new Error(`바이너리를 찾을 수 없습니다: ${targetPath}`);
+  }
+  const st = fs.statSync(targetPath);
+  if (st.isDirectory()) {
+    const macOsDir = path.join(targetPath, 'Contents', 'MacOS');
+    if (!fs.existsSync(macOsDir) || !fs.statSync(macOsDir).isDirectory()) {
+      throw new Error(`실행 바이너리(.app/Contents/MacOS)를 찾지 못했습니다: ${targetPath}`);
+    }
+    const entries = fs
+      .readdirSync(macOsDir, { withFileTypes: true })
+      .filter((d) => d.isFile())
+      .map((d) => d.name);
+    const chosen = entries.find((n) => /^(?:screen-ink|shookshok)$/i.test(n)) || entries[0];
+    if (!chosen) {
+      throw new Error(`.app/Contents/MacOS 안에 실행 파일이 없습니다: ${targetPath}`);
+    }
+    return fs.readFileSync(path.join(macOsDir, chosen));
+  }
+  const raw = fs.readFileSync(targetPath);
+  const lower = targetPath.toLowerCase();
+  if (lower.endsWith('.msix') || lower.endsWith('.zip')) {
+    const entries = parseZipEntries(raw);
+    const exeEntry = entries.find((e) => /(?:^|\/)(?:screen-ink|shookshok)\.exe$/i.test(e.name));
+    if (!exeEntry) {
+      throw new Error(`MSIX/ZIP 안에서 앱 실행 파일(.exe)을 찾지 못했습니다: ${targetPath}`);
+    }
+    return extractZipEntryBuffer(raw, exeEntry);
+  }
+  return raw;
+}
+
 /**
- * Store EXE 또는 Store MSIX 내부 `screen-ink.exe`/`Shookshok.exe`에 외부 업데이터 문자열이 없는지 검사한다.
+ * Store EXE 또는 Store MSIX 내부 `screen-ink.exe`/`Shookshok.exe`에 외부 업데이터 문자열 및 텔레메트리 비밀값이 없는지 검사한다.
  * @param {string} targetPath
  */
 export function checkStorePe(targetPath) {
   if (!fs.existsSync(targetPath)) {
     throw new Error(`Store 바이너리를 찾을 수 없습니다: ${targetPath}`);
   }
-  let peBytes = fs.readFileSync(targetPath);
-  if (targetPath.toLowerCase().endsWith('.msix') || targetPath.toLowerCase().endsWith('.zip')) {
-    const entries = parseZipEntries(peBytes);
-    const exeEntry = entries.find((e) => /(?:^|\/)(?:screen-ink|shookshok)\.exe$/i.test(e.name));
-    if (!exeEntry) {
-      throw new Error(`MSIX/ZIP 안에서 앱 실행 파일(.exe)을 찾지 못했습니다: ${targetPath}`);
-    }
-    peBytes = extractZipEntryBuffer(peBytes, exeEntry);
-  }
+  const peBytes = readExecutableBytes(targetPath);
   if (peBytes.length < 2 || peBytes.readUInt16LE(0) !== 0x5a4d) {
     throw new Error(`유효한 Windows PE 파일(MZ 헤더)이 아닙니다: ${targetPath}`);
   }
-  const hits = [];
-  for (const needle of FORBIDDEN_STORE_STRINGS) {
-    if (peBytes.includes(Buffer.from(needle, 'utf8')) || peBytes.includes(Buffer.from(needle, 'utf16le'))) {
-      hits.push(needle);
-    }
-  }
+  const hits = findMatchingBytes(peBytes, FORBIDDEN_STORE_STRINGS);
   if (hits.length > 0) {
     throw new Error(`Store 격리 위반: ${targetPath} 안에 외부 업데이터 문자열 발견 -> ${hits.join(', ')}`);
   }
+  const secretHits = findMatchingBytes(peBytes, FORBIDDEN_TELEMETRY_SECRET_STRINGS);
+  if (secretHits.length > 0) {
+    throw new Error(`Store 격리 위반 (텔레메트리 비밀값/직접 도메인): ${targetPath} -> ${secretHits.join(', ')}`);
+  }
   return { ok: true, sizeBytes: peBytes.length };
+}
+
+/**
+ * 텔레메트리 비밀값·PostHog 직접 도메인 비포함 및 프록시 엔드포인트 포함 여부를 검사한다.
+ * @param {string} targetPath
+ * @param {{ expectedEndpoint?: string, requireEndpoint?: boolean }} [opts]
+ */
+export function checkTelemetryBinary(targetPath, opts = {}) {
+  const expectedEndpoint = opts.expectedEndpoint || DEFAULT_TELEMETRY_ENDPOINT;
+  const requireEndpoint = opts.requireEndpoint !== false;
+  const bytes = readExecutableBytes(targetPath);
+  const secretHits = findMatchingBytes(bytes, FORBIDDEN_TELEMETRY_SECRET_STRINGS);
+  if (secretHits.length > 0) {
+    throw new Error(`텔레메트리 비밀값/직접 도메인 유출: ${targetPath} -> ${secretHits.join(', ')}`);
+  }
+  if (
+    requireEndpoint &&
+    !bytes.includes(Buffer.from(expectedEndpoint, 'utf8')) &&
+    !bytes.includes(Buffer.from(expectedEndpoint, 'utf16le'))
+  ) {
+    throw new Error(`텔레메트리 프록시 엔드포인트 미포함: ${expectedEndpoint} (${targetPath})`);
+  }
+  return { ok: true, sizeBytes: bytes.length, endpoint: expectedEndpoint };
 }
 
 function sha256Hex(buf) {
@@ -443,6 +506,15 @@ if (isMain) {
       console.log(`[release:verify] Store 격리 검사 통과 (${flags['check-store-pe']}, ${r.sizeBytes} bytes)`);
       return;
     }
+    if (flags['check-telemetry-binary']) {
+      const r = checkTelemetryBinary(flags['check-telemetry-binary'], {
+        expectedEndpoint: flags['telemetry-endpoint'] || DEFAULT_TELEMETRY_ENDPOINT,
+      });
+      console.log(
+        `[release:verify] 텔레메트리 바이너리 검사 통과 (${flags['check-telemetry-binary']}, ${r.sizeBytes} bytes, endpoint=${r.endpoint})`,
+      );
+      return;
+    }
     if (flags.local) {
       const tauriConf = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'screen-ink', 'src-tauri', 'tauri.conf.json');
       const r = verifyLocalStage({ dir: flags.local, tag: flags.tag, tauriConfPath: tauriConf, ...opts });
@@ -459,7 +531,9 @@ if (isMain) {
       console.log(`[release:verify] --live v${r.version} (mac=${r.macVersion}) 전체 통과`);
       return;
     }
-    console.error('사용법: --check-store-pe <path> | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z');
+    console.error(
+      '사용법: --check-store-pe <path> | --check-telemetry-binary <path> [--telemetry-endpoint <url>] | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z',
+    );
     process.exit(1);
   })().catch((err) => {
     console.error(`[release:verify] 실패: ${err.message}`);
