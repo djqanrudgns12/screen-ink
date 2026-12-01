@@ -57,6 +57,8 @@
     background: var(--ink-minimap-bg);
     box-shadow: var(--ink-minimap-ring);
     overflow: hidden;
+    /* 고정 크기 상자: 시야 사각형 갱신의 레이아웃·페인트를 미니맵 안에 가둔다(B-01). 픽셀은 그대로 */
+    contain: strict;
   }
 
   .ink-minimap[data-size='sm'] {

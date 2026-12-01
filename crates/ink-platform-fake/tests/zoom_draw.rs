@@ -396,3 +396,27 @@ fn dz10_일반판서에서_확대_전환시_조용히_보관하고_다중_종료
     s.on_system_event(SystemEvent::Resume);
     assert_eq!(w.magnifier.0.lock().unwrap().display_profile_refreshes, before_ref + 1);
 }
+
+#[test]
+fn a02_transition_timed_out_통지시_메인_상태와_훅_상태를_정합한다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+
+    // 1) ZoomDraw 진입 후 늦게 TransitionTimedOut 도착 시 mark_draw_visible 재호출로 Paused 정합
+    s.on_hotkey("zoom");
+    let Mode::LiveZoom { session: zs, .. } = s.mode() else { panic!() };
+    s.zoom_input(ZoomInput::Lock { session: Some(zs), cursor: Some(PhysPoint { x: 960, y: 540 }) });
+    assert!(matches!(s.mode(), Mode::Draw { zoom_linked: true, .. }));
+    w.timeline.clear();
+    s.zoom_input(ZoomInput::TransitionTimedOut { session: Some(zs) });
+    assert_eq!(w.timeline.events(), ["magnifier.mark_draw_visible"]);
+
+    // 2) LiveZoom 유지 중 TransitionTimedOut 도착 시 cancel_transition 호출
+    let Mode::Draw { session: ds, .. } = s.mode() else { panic!() };
+    return_to_zoom(&mut s, ds, None);
+    let Mode::LiveZoom { session: zs2, .. } = s.mode() else { panic!() };
+    w.timeline.clear();
+    s.zoom_input(ZoomInput::TransitionTimedOut { session: Some(zs2) });
+    assert_eq!(w.timeline.events(), ["magnifier.cancel_transition"]);
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+}

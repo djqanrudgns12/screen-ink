@@ -747,10 +747,19 @@ impl CursorState {
             self.shape = cursor_shape();
         }
         self.ticks = self.ticks.wrapping_add(1);
-        let (x, y) = crate::display::cursor_pt();
-        // 실수 물리 px(그 화면 기준) — 정수로 자르지 않아 확대 커서가 화소 단위로 튀지 않는다
-        let c = (placed.phys.x as f64 + (x - placed.pt.x) * placed.scale, placed.phys.y as f64 + (y - placed.pt.y) * placed.scale);
-        let inside = x >= placed.pt.x && x < placed.pt.right() && y >= placed.pt.y && y < placed.pt.bottom();
+        let (x, y, c, inside) = if let Some(pt) = ink_app::live_zoom::current_tick_cursor() {
+            let x = placed.pt.x + (pt.x as f64 - placed.phys.x as f64) / placed.scale;
+            let y = placed.pt.y + (pt.y as f64 - placed.phys.y as f64) / placed.scale;
+            let inside = placed.phys.contains(pt);
+            (x, y, (pt.x as f64, pt.y as f64), inside)
+        } else {
+            let (x, y) = crate::display::cursor_pt();
+            // 실수 물리 px(그 화면 기준) — 정수로 자르지 않아 확대 커서가 화소 단위로 튀지 않는다
+            let c = (placed.phys.x as f64 + (x - placed.pt.x) * placed.scale, placed.phys.y as f64 + (y - placed.pt.y) * placed.scale);
+            let inside = x >= placed.pt.x && x < placed.pt.right() && y >= placed.pt.y && y < placed.pt.bottom();
+            (x, y, c, inside)
+        };
+        let _ = (x, y);
         let want_hidden = resolve_want_cursor_hidden(self.allowed, locked, follow, inside, self.shape.is_some());
         self.lease.sync_with(want_hidden, system_set_cursor_hidden);
         let (qx, qy) = magnified_point_f(monitor, vp, c);
@@ -832,6 +841,7 @@ pub fn to_input(ev: crate::wheel::TapEvent) -> ink_app::ZoomInput {
             cursor: Some(cursor),
         },
         crate::wheel::TapEvent::Escape { session } => ink_app::ZoomInput::Exit { session: Some(session) },
+        crate::wheel::TapEvent::TransitionTimedOut { session } => ink_app::ZoomInput::TransitionTimedOut { session: Some(session) },
     }
 }
 

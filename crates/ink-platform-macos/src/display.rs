@@ -66,6 +66,20 @@ pub fn space() -> Space {
     Space::new(&screens())
 }
 
+/// Cocoa 글로벌 포인트(주 화면 왼쪽 아래 원점) → CG 전역 포인트(주 화면 왼쪽 위 원점).
+pub fn cocoa_point_to_cg(x: f64, y: f64, primary_height: f64) -> (f64, f64) {
+    (x, primary_height - y)
+}
+
+/// 커서(CG 전역 포인트). `primary_height > 0`이고 메인 스레드이면 `NSEvent::mouseLocation()`으로 0-할당 조회한다(B-11).
+pub fn cursor_pt_with_primary_height(primary_height: f64) -> (f64, f64) {
+    if primary_height > 0.0 && MainThreadMarker::new().is_some() {
+        let pt = objc2_app_kit::NSEvent::mouseLocation();
+        return cocoa_point_to_cg(pt.x, pt.y, primary_height);
+    }
+    cursor_pt()
+}
+
 /// 커서(CG 전역 포인트).
 pub fn cursor_pt() -> (f64, f64) {
     let e = CGEvent::new(None);
@@ -74,7 +88,7 @@ pub fn cursor_pt() -> (f64, f64) {
 }
 
 pub fn cursor(space: &Space) -> PhysPoint {
-    let (x, y) = cursor_pt();
+    let (x, y) = cursor_pt_with_primary_height(space.primary_height);
     space.to_phys(x, y)
 }
 
@@ -111,5 +125,18 @@ pub fn refresh_hz(display: u32) -> f64 {
         hz.clamp(30.0, 240.0)
     } else {
         60.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cocoa_포인트에서_cg_전역_좌표_변환이_정확하다() {
+        assert_eq!(cocoa_point_to_cg(100.0, 1080.0, 1080.0), (100.0, 0.0));
+        assert_eq!(cocoa_point_to_cg(100.0, 0.0, 1080.0), (100.0, 1080.0));
+        assert_eq!(cocoa_point_to_cg(640.0, 360.0, 1080.0), (640.0, 720.0));
+        assert_eq!(cocoa_point_to_cg(-200.0, 150.0, 900.0), (-200.0, 750.0));
     }
 }

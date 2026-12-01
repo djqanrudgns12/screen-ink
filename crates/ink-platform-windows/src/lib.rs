@@ -5,6 +5,9 @@
 #[cfg(all(feature = "store-build", feature = "exe-updater"))]
 compile_error!("store-build and exe-updater cannot be enabled together");
 
+#[macro_use]
+pub(crate) mod ffi_guard;
+
 pub mod powertoys;
 pub mod keyboard;
 pub mod shell;
@@ -33,7 +36,6 @@ pub mod screen;
 pub mod sound;
 #[cfg(windows)]
 pub mod dxgi_duplication;
-#[cfg(windows)]
 pub mod magnifier;
 #[cfg(windows)]
 pub mod wgc_magnifier;

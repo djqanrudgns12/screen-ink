@@ -15,50 +15,81 @@
 //!   정지 캡처를 하는 5.3(Alt+1 판서 이어받기)·확대 중 캡처 키에서 확대 화면이 찍히지 않게. 그래서
 //!   `Magnifier::wait_hidden`은 기본(할 일 없음) 그대로 둔다(HUD 묶음 `zoom_hud::HudMagnifier`도 그대로 맞다).
 
-use ink_app::MagnifierFrame;
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::zoom::FollowMode;
+use std::sync::OnceLock;
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
+
+#[cfg(windows)]
+use ink_app::MagnifierFrame;
+#[cfg(windows)]
 use std::cell::RefCell;
+#[cfg(windows)]
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
+#[cfg(windows)]
+use std::sync::{mpsc, Arc, Mutex};
+#[cfg(windows)]
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows_sys::core::{w, PCWSTR};
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+#[cfg(windows)]
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+#[cfg(windows)]
 use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+#[cfg(windows)]
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+#[cfg(windows)]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
+#[cfg(windows)]
 use windows_sys::Win32::UI::Magnification::{
     MagInitialize, MagSetWindowFilterList, MagSetWindowSource, MagSetWindowTransform, MagShowSystemCursor, MagUninitialize, MAGTRANSFORM,
     MW_FILTERMODE_EXCLUDE, WC_MAGNIFIER,
 };
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, PeekMessageW, PostMessageW,
-    PostThreadMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-    HC_ACTION, HWND_TOPMOST, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNOACTIVATE, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, PeekMessageW, PostMessageW,
+    PostThreadMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, HC_ACTION, HWND_TOPMOST, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
 /// 프레임 하나의 목표(≈60 Hz) — `MagSetWindowSource`가 막지 않는 환경에서만 이만큼 쉰다.
+#[cfg(windows)]
 const FRAME: Duration = Duration::from_millis(16);
 /// 이보다 빨리 돌아오면 "막지 않았다"로 본다.
+#[cfg(windows)]
 const NO_BLOCK: Duration = Duration::from_millis(2);
 /// 서비스가 이만큼 갱신하지 않으면 스스로 숨긴다.
+#[cfg(windows)]
 const WATCHDOG: Duration = Duration::from_secs(3);
 /// 첫 진입이 미리 만들기보다 빠르면 기다리는 한도(첫 `WC_MAGNIFIER` ≈ 0.9 s).
+#[cfg(windows)]
 const INIT_TIMEOUT: Duration = Duration::from_secs(3);
+#[cfg(windows)]
 const CMD_TIMEOUT: Duration = Duration::from_secs(1);
-/// 돋보기 스레드 깨우기(명령이 대기열에 있음) · 끝내기.
+/// 돋보기 스레드 깨우기(명령이 대기열에 있음) · 끝내기 · 훅 재설치.
+#[cfg(windows)]
 const WM_WAKE: u32 = WM_APP + 0x51;
+#[cfg(windows)]
 const WM_EXIT: u32 = WM_APP + 0x52;
+#[cfg(windows)]
+const WM_REINSTALL_HOOK: u32 = WM_APP + 0x53;
 /// 커서가 확대 모니터 안이면 시스템 커서를 숨기고 돋보기 안 확대 커서만 보인다(커서 둘 방지).
 /// [확인 필요] 실기에서 확대 커서가 같이 사라지면 false로.
+#[cfg(windows)]
 const HIDE_SYSTEM_CURSOR: bool = true;
+#[cfg(windows)]
 const CLASS: PCWSTR = w!("ScreenInkMagnifierHost");
 /// 휠 한 칸(`WHEEL_DELTA`).
 pub const WHEEL_NOTCH: i32 = 120;
@@ -102,16 +133,18 @@ pub fn filter_list(host: isize, exclude: &[isize]) -> Vec<isize> {
     out
 }
 
+#[cfg(windows)]
 pub fn rect(r: PhysRect) -> RECT {
     RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }
 }
 
-/// 마우스 훅이 메인 스레드로 넘기는 사건(휠 배율 · 좌클릭 고정 · 우클릭 해제).
+/// 마우스 훅이 메인 스레드로 넘기는 사건(휠 배율 · 좌클릭 고정 · 우클릭 해제 · 전환 시간 초과).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomHookEvent {
     Wheel { dy: i32, session: u64, cursor: PhysPoint },
     Lock { session: u64, cursor: PhysPoint },
     Unlock { session: u64, cursor: PhysPoint },
+    TransitionTimedOut { session: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,12 +156,19 @@ pub enum MouseHookInput {
     RightUp,
 }
 
-/// 훅 전환 안전 타임아웃(DZ-02: 콜드 판서 진입 중 500ms 맹목 롤백 금지, 최후 안전망 2000ms).
-pub const TRANSITION_TIMEOUT_MS: u64 = 2000;
+/// 훅 전환 안전 타임아웃(A-02: 느린 웹뷰 표시 허용 + 시스템 입력 잠금 최후 안전망 5 s).
+pub const TRANSITION_TIMEOUT_MS: u64 = 5000;
+/// 커서가 연속 이동하는 동안 이 시간(ms) 이상 훅 이벤트가 없으면 무음 언훅으로 판정한다.
+pub const HOOK_STALE_MS: u64 = 1500;
+/// 훅 재설치 최소 재시도 간격(ms).
+pub const HOOK_REINSTALL_COOLDOWN_MS: u64 = 3000;
+/// 커서 정지 후 간헐 이동 오탐을 막기 위해 첫 이동에서는 기준 시각만 찍고 이후 재이동까지 훅 미갱신 시 재설치한다.
+#[cfg(windows)]
 const DRAIN_WAIT_MS: u64 = 100;
 /// `ZoomDraw → LiveZoom` 복귀 직후 지연 도착하는 우클릭·더블 우클릭 흡수 시간(P0-1).
 pub const RIGHT_DEBOUNCE_MS: u64 = 220;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn monotonic_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -143,6 +183,7 @@ pub enum HookMode {
 }
 
 impl HookMode {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::Transitioning,
@@ -218,10 +259,30 @@ impl MouseHookMachine {
     }
 
     pub fn mark_draw_visible(&mut self) {
-        // 주의: `swallow_left_up`은 그대로 유지한다(500 ms 길게 누른 채 진입한 LeftUp 1회 흡수용).
+        self.mark_draw_visible_with_buttons(true, true);
+    }
+
+    /// `ZoomDraw` 진입 시 물리 버튼 상태를 반영해 이미 떼어진 버튼의 잔류 swallow를 정리한다(A-02).
+    pub fn mark_draw_visible_with_buttons(&mut self, left_down: bool, right_down: bool) {
+        if !left_down {
+            self.swallow_left_up = false;
+        }
+        if !right_down {
+            self.swallow_right_up = false;
+        }
+        // 주의: 물리 버튼이 눌려 있으면 `swallow_left_up`을 유지한다(길게 누른 채 진입한 LeftUp 1회 흡수용).
         self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Paused;
         self.transition_since_ms = None;
+    }
+
+    /// 훅 재설치/복구 시 과도한 버튼·전환 상태를 초기화한다(macOS `TapMachine::reset_transient` 대칭).
+    pub fn reset_transient(&mut self) {
+        self.swallow_left_up = false;
+        self.swallow_right_up = false;
+        self.right_debounce_until_ms = 0;
+        self.acc = 0;
+        self.cancel_transition();
     }
 
     pub fn arm_return_from_draw(&mut self, now_ms: u64) {
@@ -236,20 +297,24 @@ impl MouseHookMachine {
         self.right_debounce_until_ms = until_ms;
     }
 
-    fn effective_mode(&mut self, now_ms: u64) -> HookMode {
+    fn effective_mode(&mut self, now_ms: u64) -> (HookMode, bool) {
+        let mut timed_out = false;
         if self.mode == HookMode::Transitioning {
             if let Some(since) = self.transition_since_ms {
                 if self.epoch == self.transition_epoch && now_ms.saturating_sub(since) >= TRANSITION_TIMEOUT_MS {
                     self.mode = HookMode::Active;
                     self.transition_since_ms = None;
+                    self.swallow_left_up = false;
+                    self.swallow_right_up = false;
                     self.epoch = self.epoch.wrapping_add(1);
+                    timed_out = true;
                 }
             }
         }
-        self.mode
+        (self.mode, timed_out)
     }
 
-    fn eat_right_down(&mut self) -> (bool, Option<(ZoomHookEvent, usize)>) {
+    fn eat_right_down(&mut self) -> (bool, Option<ZoomHookEvent>) {
         self.swallow_right_up = true;
         self.swallowed_right_down_count = self.swallowed_right_down_count.wrapping_add(1);
         (true, None)
@@ -263,12 +328,12 @@ impl MouseHookMachine {
         ate
     }
 
-    pub fn step(&mut self, input: MouseHookInput, session: u64, draining: bool) -> (bool, Option<(ZoomHookEvent, usize)>) {
+    pub fn step(&mut self, input: MouseHookInput, session: u64, draining: bool) -> (bool, Option<ZoomHookEvent>) {
         self.step_at(input, session, draining, 0)
     }
 
-    /// 반환: `(이 사건을 먹을지, 보낼 (ZoomHookEvent, 반복 수))`.
-    pub fn step_at(&mut self, input: MouseHookInput, session: u64, draining: bool, now_ms: u64) -> (bool, Option<(ZoomHookEvent, usize)>) {
+    /// 반환: `(이 사건을 먹을지, 보낼 단일 ZoomHookEvent)`.
+    pub fn step_at(&mut self, input: MouseHookInput, session: u64, draining: bool, now_ms: u64) -> (bool, Option<ZoomHookEvent>) {
         if draining {
             return match input {
                 MouseHookInput::LeftUp if std::mem::take(&mut self.swallow_left_up) => (true, None),
@@ -281,7 +346,13 @@ impl MouseHookMachine {
             };
         }
 
-        match self.effective_mode(now_ms) {
+        let (mode, timed_out) = self.effective_mode(now_ms);
+        if timed_out {
+            // A-02: 5s 안전망 만료 시 입력은 즉시 통과시키고 메인에 양쪽 상태 정리를 요청한다.
+            return (false, Some(ZoomHookEvent::TransitionTimedOut { session }));
+        }
+
+        match mode {
             HookMode::Transitioning => match input {
                 MouseHookInput::Wheel { cursor, shift, .. } => {
                     self.acc = 0;
@@ -306,13 +377,21 @@ impl MouseHookMachine {
                 MouseHookInput::RightUp => (self.take_right_up(), None),
             },
             HookMode::Paused => match input {
+                MouseHookInput::LeftDown { .. } => {
+                    // A-02: Paused에서 새 좌클릭 Down이 들어오면 이전 진입 잔류 swallow를 반드시 해제한다.
+                    self.swallow_left_up = false;
+                    (false, None)
+                }
                 MouseHookInput::LeftUp => (std::mem::take(&mut self.swallow_left_up), None),
+                MouseHookInput::RightDown { .. } => {
+                    self.swallow_right_up = false;
+                    (false, None)
+                }
                 MouseHookInput::RightUp => (self.take_right_up(), None),
                 MouseHookInput::Wheel { .. } => {
                     self.acc = 0;
                     (false, None)
                 }
-                _ => (false, None),
             },
             HookMode::Active => match input {
                 MouseHookInput::Wheel { cursor, delta, shift } => {
@@ -323,7 +402,7 @@ impl MouseHookMachine {
                     let (acc, dy) = wheel_steps(self.acc, delta);
                     self.acc = acc;
                     if dy != 0 {
-                        (true, Some((ZoomHookEvent::Wheel { dy: dy.signum(), session, cursor }, dy.unsigned_abs() as usize)))
+                        (true, Some(ZoomHookEvent::Wheel { dy, session, cursor }))
                     } else {
                         (true, None)
                     }
@@ -337,7 +416,7 @@ impl MouseHookMachine {
                     self.mode = HookMode::Transitioning;
                     self.transition_since_ms = Some(now_ms);
                     self.transition_epoch = self.epoch;
-                    (true, Some((ZoomHookEvent::Lock { session, cursor }, 1)))
+                    (true, Some(ZoomHookEvent::Lock { session, cursor }))
                 }
                 MouseHookInput::LeftUp => (std::mem::take(&mut self.swallow_left_up), None),
                 MouseHookInput::RightDown { cursor } => {
@@ -362,7 +441,60 @@ impl MouseHookMachine {
     }
 }
 
+/// Windows `LowLevelHooksTimeout` 무음 언훅 감지기(커서 이동 중 훅 무응답 감지).
+#[derive(Default)]
+pub struct HookHealthWatchdog {
+    last_cursor: Option<PhysPoint>,
+    stale_since_ms: Option<u64>,
+    last_reinstall_ms: Option<u64>,
+}
+
+impl HookHealthWatchdog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.stale_since_ms = None;
+    }
+
+    /// 커서 이동과 마지막 훅 이벤트 시각을 비교해 훅 재설치가 필요하면 `true`를 반환한다.
+    pub fn observe(&mut self, cursor: PhysPoint, now_ms: u64, last_hook_ms: u64) -> bool {
+        let moved = self.last_cursor.is_some_and(|prev| prev != cursor);
+        self.last_cursor = Some(cursor);
+        if !moved {
+            return false;
+        }
+        if last_hook_ms >= self.stale_since_ms.unwrap_or(u64::MAX)
+            || now_ms.saturating_sub(last_hook_ms) < HOOK_STALE_MS
+        {
+            self.stale_since_ms = None;
+            return false;
+        }
+        let Some(since) = self.stale_since_ms else {
+            // 첫 이동 1틱에서는 기준 시각만 찍고 오탐을 방지한다.
+            self.stale_since_ms = Some(now_ms);
+            return false;
+        };
+        if now_ms.saturating_sub(since) < HOOK_STALE_MS {
+            return false;
+        }
+        if let Some(last_reinstall) = self.last_reinstall_ms {
+            if now_ms.saturating_sub(last_reinstall) < HOOK_REINSTALL_COOLDOWN_MS {
+                return false;
+            }
+        }
+        self.last_reinstall_ms = Some(now_ms);
+        self.stale_since_ms = None;
+        true
+    }
+}
+
 // ───────────── 어댑터 ─────────────
+
+#[cfg(windows)]
+mod win_impl {
+    use super::*;
 
 #[derive(Clone, Copy)]
 struct Latest {
@@ -370,6 +502,7 @@ struct Latest {
     scale: f64,
     locked: bool,
     follow: FollowMode,
+    cursor: Option<PhysPoint>,
     heartbeat: Instant,
 }
 
@@ -387,6 +520,10 @@ struct Shared {
     dead: AtomicBool,
     /// `Drop`에서 취소 요청(창 핸들이 생기기 전에도 스레드를 종료한다)
     cancel: AtomicBool,
+    /// 타임아웃/`Drop` 시 메시지 루프를 깨우기 위한 호스트 스레드 ID
+    thread_id: AtomicU32,
+    /// 타임아웃/`Drop` 시 `WM_EXIT`를 보내기 위한 호스트 창 핸들
+    hwnd: AtomicIsize,
 }
 
 impl Shared {
@@ -395,11 +532,16 @@ impl Shared {
     }
 
     fn set_latest(&self, source: PhysRect, scale: f64, locked: bool, follow: FollowMode) {
+        self.set_latest_at(source, scale, locked, follow, None);
+    }
+
+    fn set_latest_at(&self, source: PhysRect, scale: f64, locked: bool, follow: FollowMode, cursor: Option<PhysPoint>) {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Latest {
             source,
             scale,
             locked,
             follow,
+            cursor,
             heartbeat: Instant::now(),
         };
     }
@@ -418,6 +560,46 @@ struct Host {
     join: Option<JoinHandle<()>>,
 }
 
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.shared.cancel.store(true, Ordering::SeqCst);
+        let h = self.hwnd.take().unwrap_or_else(|| self.shared.hwnd.load(Ordering::SeqCst));
+        if h != 0 {
+            // SAFETY: 창 핸들 하나에 종료 메시지만 넣는다.
+            unsafe { PostMessageW(h as HWND, WM_EXIT, 0, 0) };
+        }
+        let tid = self.shared.thread_id.load(Ordering::SeqCst);
+        if tid != 0 {
+            // SAFETY: 메시지 루프가 `GetMessageW`에 걸려 있어도 깨어나 `cancel`을 보도록 한다.
+            unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
+        }
+        drop(self.init.take());
+        if let Some(j) = self.join.take() {
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while !self.shared.dead.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if self.shared.dead.load(Ordering::SeqCst) {
+                let _ = j.join();
+            } else {
+                // 초기화 블로킹 중인 스레드도 백그라운드에서 정리 완료까지 수거한다.
+                let shared = self.shared.clone();
+                let _ = std::thread::Builder::new().name("ink-mag-reap".into()).spawn(move || {
+                    let h2 = shared.hwnd.load(Ordering::SeqCst);
+                    if h2 != 0 {
+                        unsafe { PostMessageW(h2 as HWND, WM_EXIT, 0, 0) };
+                    }
+                    let tid2 = shared.thread_id.load(Ordering::SeqCst);
+                    if tid2 != 0 {
+                        unsafe { PostThreadMessageW(tid2, WM_QUIT, 0, 0) };
+                    }
+                    let _ = j.join();
+                });
+            }
+        }
+    }
+}
+
 pub(crate) type HookFn = Arc<dyn Fn(ZoomHookEvent) + Send + Sync>;
 
 /// 확대 중에만 도는 마우스 훅 스레드(휠 + 좌/우클릭).
@@ -431,6 +613,9 @@ pub(crate) struct MouseHook {
     transition_at: Arc<AtomicU64>,
     arm_right_up: Arc<AtomicBool>,
     right_debounce_until: Arc<AtomicU64>,
+    buttons_at_pause: Arc<AtomicU8>,
+    last_hook_ms: Arc<AtomicU64>,
+    watchdog: HookHealthWatchdog,
     join: Option<JoinHandle<()>>,
 }
 
@@ -449,6 +634,15 @@ impl MouseHook {
     }
 
     pub(crate) fn mark_draw_visible(&self) {
+        // SAFETY: 물리 좌/우 버튼 상태 비트만 읽는다(A-02).
+        let (left_down, right_down) = unsafe {
+            (
+                GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000 != 0,
+                GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000 != 0,
+            )
+        };
+        let mask = u8::from(left_down) | (u8::from(right_down) << 1);
+        self.buttons_at_pause.store(mask, Ordering::Release);
         self.mode.store(HookMode::Paused as u8, Ordering::SeqCst);
         self.host_epoch.fetch_add(1, Ordering::Release);
     }
@@ -461,7 +655,20 @@ impl MouseHook {
         self.host_epoch.fetch_add(1, Ordering::Release);
     }
 
-    pub(crate) fn stop(mut self) {
+    /// `LowLevelHooksTimeout` 무음 해제를 감지하면 훅 스레드에 재설치를 요청한다.
+    pub(crate) fn check_health(&mut self, cursor: PhysPoint) {
+        if self.thread_id == 0 || self.aborted.load(Ordering::Acquire) {
+            return;
+        }
+        let now_ms = monotonic_ms();
+        let last_ms = self.last_hook_ms.load(Ordering::Acquire);
+        if self.watchdog.observe(cursor, now_ms, last_ms) {
+            // SAFETY: 살아 있는 훅 스레드 메시지 대기열에 재설치 메시지를 보낸다.
+            unsafe { PostThreadMessageW(self.thread_id, WM_REINSTALL_HOOK, 0, 0) };
+        }
+    }
+
+    fn shutdown(&mut self) {
         self.draining.store(true, Ordering::SeqCst);
         let tid = self.thread_id;
         let Some(j) = self.join.take() else { return };
@@ -476,7 +683,9 @@ impl MouseHook {
         }
         // 버튼을 누른 채 확대를 종료한 경우: 새 입력/휠은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 훅을 내린다(DZ-04: 100ms 상한).
         let (aborted, pending_ups) = (self.aborted.clone(), self.pending_ups.clone());
-        let _ = std::thread::Builder::new().name("ink-hook-drain".into()).spawn(move || {
+        let join_slot = Arc::new(Mutex::new(Some(j)));
+        let join_bg = join_slot.clone();
+        match std::thread::Builder::new().name("ink-hook-drain".into()).spawn(move || {
             let deadline = Instant::now() + Duration::from_millis(DRAIN_WAIT_MS);
             while pending_ups.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
@@ -485,8 +694,34 @@ impl MouseHook {
             if tid != 0 {
                 unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
             }
-            let _ = j.join();
-        });
+            if let Some(handle) = join_bg.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = handle.join();
+            }
+        }) {
+            Ok(_) => {}
+            Err(e) => {
+                // 드레인 스레드 생성 실패 시에도 훅이 남지 않도록 즉시 동기 언훅한다(B-16).
+                log::warn!("mouse hook drain spawn failed ({e}) — unhooking synchronously");
+                self.aborted.store(true, Ordering::SeqCst);
+                if tid != 0 {
+                    // SAFETY: 위와 같음.
+                    unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
+                }
+                if let Some(handle) = join_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn stop(mut self) {
+        self.shutdown();
+    }
+}
+
+impl Drop for MouseHook {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -554,12 +789,15 @@ impl WinMagnifier {
                 scale: 1.0,
                 locked: false,
                 follow: FollowMode::Pointer,
+                cursor: None,
                 heartbeat: Instant::now(),
             }),
             cmds: Mutex::new(VecDeque::new()),
             lost: AtomicBool::new(false),
             dead: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
+            thread_id: AtomicU32::new(0),
+            hwnd: AtomicIsize::new(0),
         });
         let (init_tx, init_rx) = mpsc::channel();
         let s = shared.clone();
@@ -617,22 +855,8 @@ impl WinMagnifier {
 impl Drop for WinMagnifier {
     fn drop(&mut self) {
         ink_app::Magnifier::stop(self);
-        if let Some(mut host) = self.host.take() {
-            host.shared.cancel.store(true, Ordering::SeqCst);
-            if let Some(h) = host.hwnd {
-                // SAFETY: 창 핸들 하나에 종료 메시지만 넣는다.
-                unsafe { PostMessageW(h as HWND, WM_EXIT, 0, 0) };
-            } else {
-                // prewarm 중 아직 hwnd 수신 전이면 잠시만 확인해 종료 신호 전달
-                if let Some(rx) = host.init.take() {
-                    if let Ok(Ok(h)) = rx.recv_timeout(Duration::from_millis(200)) {
-                        // SAFETY: 위와 같음.
-                        unsafe { PostMessageW(h as HWND, WM_EXIT, 0, 0) };
-                    }
-                }
-            }
-            drop(host.join.take());
-        }
+        // `Host::drop`이 cancel · WM_EXIT · WM_QUIT · bounded join / 배경 수거를 담당한다.
+        drop(self.host.take());
     }
 }
 
@@ -707,7 +931,19 @@ impl ink_app::Magnifier for WinMagnifier {
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.follow = frame.follow;
-        host.shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
+        let tick_cursor = ink_app::live_zoom::current_tick_cursor();
+        host.shared.set_latest_at(frame.source, frame.viewport.scale, frame.locked, frame.follow, tick_cursor);
+        if let Some(h) = self.hook.as_mut() {
+            if let Some(pt) = tick_cursor {
+                h.check_health(pt);
+            } else {
+                let mut pt = POINT { x: 0, y: 0 };
+                // SAFETY: 틱 문맥 밖 호출 시에만 커서 위치를 읽는다.
+                if unsafe { GetCursorPos(&mut pt) } != 0 {
+                    h.check_health(PhysPoint { x: pt.x, y: pt.y });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -719,10 +955,11 @@ impl ink_app::Magnifier for WinMagnifier {
         if let Some(h) = &self.hook {
             h.set_transitioning();
         }
-        if std::mem::take(&mut self.showing) {
+        if self.showing {
             if let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) {
                 let (tx, rx) = mpsc::channel();
                 if !Self::send(&shared, hwnd, Cmd::Hide { reply: tx }) {
+                    self.showing = false;
                     return Err("magnifier thread gone".into());
                 }
                 if rx.recv_timeout(CMD_TIMEOUT).is_err() {
@@ -730,6 +967,7 @@ impl ink_app::Magnifier for WinMagnifier {
                 }
                 wait_composed();
             }
+            self.showing = false;
         }
         self.paused = true;
         Ok(ink_app::PauseOutcome::HiddenWarm)
@@ -847,8 +1085,11 @@ struct HookCtx {
     transition_at: Arc<AtomicU64>,
     arm_right_up: Arc<AtomicBool>,
     right_debounce_until: Arc<AtomicU64>,
+    buttons_at_pause: Arc<AtomicU8>,
     cb: HookFn,
 }
+
+static LAST_HOOK_MS: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static HOOK: RefCell<Option<HookCtx>> = const { RefCell::new(None) };
@@ -856,69 +1097,77 @@ thread_local! {
 
 /// 확대 모니터 안 세로 휠(Shift 없이)·좌우 클릭을 상태 기계 규약대로 처리한다.
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && lparam != 0 {
-        // SAFETY: WH_MOUSE_LL의 lParam은 MSLLHOOKSTRUCT를 가리킨다(이 호출 동안 유효).
-        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-        let pt = PhysPoint { x: info.pt.x, y: info.pt.y };
-        let msg = wparam as u32;
-        let input = match msg {
-            WM_MOUSEWHEEL => {
-                let delta = (info.mouseData >> 16) as u16 as i16 as i32;
-                // SAFETY: 키 상태 읽기만.
-                let shift = unsafe { GetAsyncKeyState(VK_SHIFT as i32) } as u16 & 0x8000 != 0;
-                Some(MouseHookInput::Wheel { cursor: pt, delta, shift })
-            }
-            WM_LBUTTONDOWN => Some(MouseHookInput::LeftDown { cursor: pt }),
-            WM_LBUTTONUP => Some(MouseHookInput::LeftUp),
-            WM_RBUTTONDOWN => Some(MouseHookInput::RightDown { cursor: pt }),
-            WM_RBUTTONUP => Some(MouseHookInput::RightUp),
-            _ => None,
-        };
-        if let Some(input) = input {
+    ffi_guard!("mouse_hook", unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }, {
+        if code == HC_ACTION as i32 && lparam != 0 {
             let now_ms = monotonic_ms();
-            let eaten = HOOK.with(|h| {
-                let mut h = h.borrow_mut();
-                let Some(ctx) = h.as_mut() else { return false };
-                let epoch = ctx.host_epoch.load(Ordering::Acquire);
-                if epoch != ctx.last_epoch {
-                    ctx.last_epoch = epoch;
-                    if ctx.arm_right_up.swap(false, Ordering::SeqCst) {
-                        ctx.machine.arm_return_from_draw_until(ctx.right_debounce_until.load(Ordering::SeqCst));
-                    }
-                    match HookMode::from_u8(ctx.mode.load(Ordering::Acquire)) {
-                        HookMode::Active => {
-                            if ctx.machine.mode() == HookMode::Transitioning {
-                                ctx.machine.cancel_transition();
-                            } else if ctx.machine.mode() != HookMode::Active {
-                                ctx.machine.set_active();
+            // WM_MOUSEMOVE 포함 모든 저수준 마우스 이벤트에서 1 ns 원자 기록만 수행해 감시견 오탐을 막는다.
+            LAST_HOOK_MS.store(now_ms, Ordering::Release);
+            // SAFETY: WH_MOUSE_LL의 lParam은 MSLLHOOKSTRUCT를 가리킨다(이 호출 동안 유효).
+            let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+            let pt = PhysPoint { x: info.pt.x, y: info.pt.y };
+            let msg = wparam as u32;
+            let input = match msg {
+                WM_MOUSEWHEEL => {
+                    let delta = (info.mouseData >> 16) as u16 as i16 as i32;
+                    // SAFETY: 키 상태 읽기만.
+                    let shift = unsafe { GetAsyncKeyState(VK_SHIFT as i32) } as u16 & 0x8000 != 0;
+                    Some(MouseHookInput::Wheel { cursor: pt, delta, shift })
+                }
+                WM_LBUTTONDOWN => Some(MouseHookInput::LeftDown { cursor: pt }),
+                WM_LBUTTONUP => Some(MouseHookInput::LeftUp),
+                WM_RBUTTONDOWN => Some(MouseHookInput::RightDown { cursor: pt }),
+                WM_RBUTTONUP => Some(MouseHookInput::RightUp),
+                _ => None,
+            };
+            if let Some(input) = input {
+                let (eaten, emit) = HOOK.with(|h| {
+                    // 재진입 시 borrow_mut 패닉 대신 통과 처리한다(C2-24).
+                    let Ok(mut h) = h.try_borrow_mut() else { return (false, None) };
+                    let Some(ctx) = h.as_mut() else { return (false, None) };
+                    let epoch = ctx.host_epoch.load(Ordering::Acquire);
+                    if epoch != ctx.last_epoch {
+                        ctx.last_epoch = epoch;
+                        if ctx.arm_right_up.swap(false, Ordering::SeqCst) {
+                            ctx.machine.arm_return_from_draw_until(ctx.right_debounce_until.load(Ordering::SeqCst));
+                        }
+                        match HookMode::from_u8(ctx.mode.load(Ordering::Acquire)) {
+                            HookMode::Active => {
+                                if ctx.machine.mode() == HookMode::Transitioning {
+                                    ctx.machine.cancel_transition();
+                                } else if ctx.machine.mode() != HookMode::Active {
+                                    ctx.machine.set_active();
+                                }
+                            }
+                            HookMode::Transitioning => {
+                                if ctx.machine.mode() == HookMode::Active {
+                                    ctx.machine.set_transitioning(ctx.transition_at.load(Ordering::SeqCst));
+                                }
+                            }
+                            HookMode::Paused => {
+                                let mask = ctx.buttons_at_pause.load(Ordering::Acquire);
+                                ctx.machine.mark_draw_visible_with_buttons(mask & 1 != 0, mask & 2 != 0);
                             }
                         }
-                        HookMode::Transitioning => {
-                            if ctx.machine.mode() == HookMode::Active {
-                                ctx.machine.set_transitioning(ctx.transition_at.load(Ordering::SeqCst));
-                            }
-                        }
-                        HookMode::Paused => ctx.machine.mark_draw_visible(),
                     }
+                    let session = ctx.session.load(Ordering::SeqCst);
+                    let draining = ctx.draining.load(Ordering::SeqCst);
+                    let (eat, maybe_ev) = ctx.machine.step_at(input, session, draining, now_ms);
+                    ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
+                    let emit = maybe_ev.map(|ev| (ev, ctx.cb.clone()));
+                    (eat, emit)
+                });
+                // RefCell 가드를 푼 뒤 콜백을 호출해 재진입 패닉을 막는다(휠도 단일 병합 이벤트 1회).
+                if let Some((ev, cb)) = emit {
+                    cb(ev);
                 }
-                let session = ctx.session.load(Ordering::SeqCst);
-                let draining = ctx.draining.load(Ordering::SeqCst);
-                let (eat, maybe_ev) = ctx.machine.step_at(input, session, draining, now_ms);
-                ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
-                if let Some((ev, count)) = maybe_ev {
-                    for _ in 0..count {
-                        (ctx.cb)(ev);
-                    }
+                if eaten {
+                    return 1;
                 }
-                eat
-            });
-            if eaten {
-                return 1;
             }
         }
-    }
-    // SAFETY: 훅 사슬 다음으로 그대로 넘긴다.
-    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+        // SAFETY: 훅 사슬 다음으로 그대로 넘긴다.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+    })
 }
 
 /// 마우스 훅만 도는 스레드(메시지를 곧바로 돌려 마우스가 늦지 않게). 훅을 못 걸면 `None`.
@@ -940,8 +1189,12 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
     let arm_bg = arm_right_up.clone();
     let right_debounce_until = Arc::new(AtomicU64::new(0));
     let debounce_bg = right_debounce_until.clone();
+    let buttons_at_pause = Arc::new(AtomicU8::new(0));
+    let buttons_bg = buttons_at_pause.clone();
     let tid_cell = Arc::new(AtomicU32::new(0));
     let tid_bg = tid_cell.clone();
+    let last_hook_ms = Arc::new(AtomicU64::new(monotonic_ms()));
+    let last_hook_bg = last_hook_ms.clone();
     let join = std::thread::Builder::new()
         .name("ink-zoom-wheel".into())
         .spawn(move || {
@@ -959,34 +1212,67 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
                         machine: MouseHookMachine::new(monitor),
                         session,
                         draining: draining_bg,
-                        pending_ups: pending_bg,
+                        pending_ups: pending_bg.clone(),
                         mode: mode_bg,
                         host_epoch: epoch_bg,
                         last_epoch: 0,
                         transition_at: transition_bg,
                         arm_right_up: arm_bg,
                         right_debounce_until: debounce_bg,
+                        buttons_at_pause: buttons_bg,
                         cb,
                     });
                 });
-                let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), GetModuleHandleW(std::ptr::null()), 0);
+                let inst = GetModuleHandleW(std::ptr::null());
+                let mut hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), inst, 0);
                 if hook.is_null() {
                     log::warn!("SetWindowsHookExW(WH_MOUSE_LL) failed ({})", GetLastError());
                     HOOK.with(|h| *h.borrow_mut() = None);
                     let _ = tx.send(None);
                     return;
                 }
-                if aborted_bg.load(Ordering::SeqCst) {
+                LAST_HOOK_MS.store(monotonic_ms(), Ordering::Release);
+                if aborted_bg.load(Ordering::SeqCst) || tx.send(Some(tid)).is_err() {
                     UnhookWindowsHookEx(hook);
                     HOOK.with(|h| *h.borrow_mut() = None);
                     return;
                 }
-                let _ = tx.send(Some(tid));
+                let mut reinstall_count: u32 = 0;
+                // WM_QUIT가 GetMessageW 진입 전 누락돼도 최대 50ms마다 aborted_bg와 훅 시각을 동기화한다.
+                let timer_id = SetTimer(std::ptr::null_mut(), 0, 50, None);
                 while !aborted_bg.load(Ordering::SeqCst) && GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                    last_hook_bg.store(LAST_HOOK_MS.load(Ordering::Acquire), Ordering::Release);
+                    if msg.message == WM_REINSTALL_HOOK {
+                        UnhookWindowsHookEx(hook);
+                        HOOK.with(|h| {
+                            if let Ok(mut g) = h.try_borrow_mut() {
+                                if let Some(ctx) = g.as_mut() {
+                                    ctx.machine.reset_transient();
+                                    ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
+                                }
+                            }
+                        });
+                        hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), inst, 0);
+                        reinstall_count = reinstall_count.wrapping_add(1);
+                        let now_ms = monotonic_ms();
+                        LAST_HOOK_MS.store(now_ms, Ordering::Release);
+                        last_hook_bg.store(now_ms, Ordering::Release);
+                        if hook.is_null() {
+                            log::warn!("WH_MOUSE_LL silent unhook detected — reinstall failed ({}, count={})", GetLastError(), reinstall_count);
+                            break;
+                        }
+                        log::warn!("WH_MOUSE_LL silent unhook detected — reinstalled (count={})", reinstall_count);
+                        continue;
+                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-                UnhookWindowsHookEx(hook);
+                if timer_id != 0 {
+                    KillTimer(std::ptr::null_mut(), timer_id);
+                }
+                if !hook.is_null() {
+                    UnhookWindowsHookEx(hook);
+                }
                 HOOK.with(|h| *h.borrow_mut() = None);
             }
         })
@@ -1002,19 +1288,30 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
             transition_at,
             arm_right_up,
             right_debounce_until,
+            buttons_at_pause,
+            last_hook_ms,
+            watchdog: HookHealthWatchdog::new(),
             join: Some(join),
         }),
-        Ok(None) => {
+        Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => {
             let _ = join.join();
             None
         }
-        Err(_) => {
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             aborted.store(true, Ordering::SeqCst);
-            let tid = tid_cell.load(Ordering::SeqCst);
-            if tid != 0 {
+            let got_tid = rx.try_recv().ok().flatten().unwrap_or_else(|| tid_cell.load(Ordering::SeqCst));
+            drop(rx);
+            if got_tid != 0 {
                 // SAFETY: 타임아웃 시 대기 중인 스레드 루프를 깨워 메인 스레드 멈춤을 방지한다.
-                unsafe { PostThreadMessageW(tid, WM_QUIT, 0, 0) };
+                unsafe { PostThreadMessageW(got_tid, WM_QUIT, 0, 0) };
             }
+            let _ = std::thread::Builder::new().name("ink-hook-reap".into()).spawn(move || {
+                let t = tid_cell.load(Ordering::SeqCst);
+                if t != 0 {
+                    unsafe { PostThreadMessageW(t, WM_QUIT, 0, 0) };
+                }
+                let _ = join.join();
+            });
             None
         }
     }
@@ -1024,7 +1321,9 @@ pub(crate) fn spawn_mouse_hook(monitor: PhysRect, session: Arc<AtomicU64>, cb: H
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: 기본 창 처리.
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    ffi_guard!("host_proc", unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }, {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    })
 }
 
 /// 시스템 커서 숨김 상태(바뀔 때만 부른다 — 숨길 때 반드시 되돌린다).
@@ -1034,15 +1333,25 @@ struct CursorState {
 }
 
 impl CursorState {
-    unsafe fn sync(&mut self, monitor: PhysRect) {
-        let mut p = POINT { x: 0, y: 0 };
-        // SAFETY: 출력 점 하나.
-        let inside = unsafe { GetCursorPos(&mut p) } != 0 && monitor.contains(PhysPoint { x: p.x, y: p.y });
+    unsafe fn sync_at(&mut self, monitor: PhysRect, cursor: Option<PhysPoint>) {
+        let inside = if let Some(pt) = cursor {
+            monitor.contains(pt)
+        } else {
+            let mut p = POINT { x: 0, y: 0 };
+            // SAFETY: 출력 점 하나.
+            let ok = unsafe { GetCursorPos(&mut p) };
+            ok != 0 && monitor.contains(PhysPoint { x: p.x, y: p.y })
+        };
         if inside != self.hidden {
             // SAFETY: 이 프로세스의 확대 런타임 안에서 커서 표시만 바꾼다.
             unsafe { MagShowSystemCursor(if inside { 0 } else { 1 }) };
             self.hidden = inside;
         }
+    }
+
+    unsafe fn sync(&mut self, monitor: PhysRect) {
+        // SAFETY: 커서 위치 미지정 시 직접 질의한다.
+        unsafe { self.sync_at(monitor, None) };
     }
 
     unsafe fn restore(&mut self) {
@@ -1115,6 +1424,9 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
     // SAFETY: 이 스레드가 만든 창만 다루고, 끝나기 전에 없앤다. 포인터는 모두 지역 변수.
     unsafe {
         let t0 = Instant::now();
+        let mut msg: MSG = std::mem::zeroed();
+        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        shared.thread_id.store(GetCurrentThreadId(), Ordering::SeqCst);
         // 물리 px로 놓고 원본도 물리 px(혼합 배율). 프로세스가 이미 PMv2여도 해가 없다.
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if shared.cancel.load(Ordering::SeqCst) {
@@ -1147,6 +1459,7 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             let _ = init.send(Err(format!("magnifier host window failed ({e})")));
             return;
         }
+        shared.hwnd.store(host as isize, Ordering::SeqCst);
         SetLayeredWindowAttributes(host, 0, 255, LWA_ALPHA);
         let mag = CreateWindowExW(
             0,
@@ -1164,16 +1477,21 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
         );
         if mag.is_null() {
             let e = GetLastError();
+            shared.hwnd.store(0, Ordering::SeqCst);
             DestroyWindow(host);
             MagUninitialize();
             let _ = init.send(Err(format!("WC_MAGNIFIER failed ({e})")));
             return;
         }
+        if shared.cancel.load(Ordering::SeqCst) || init.send(Ok(host as isize)).is_err() {
+            shared.hwnd.store(0, Ordering::SeqCst);
+            DestroyWindow(host);
+            MagUninitialize();
+            return;
+        }
         log::info!("magnifier prewarmed in {} ms", t0.elapsed().as_millis());
-        let _ = init.send(Ok(host as isize));
 
         let mut showing: Option<Showing> = None;
-        let mut msg: MSG = std::mem::zeroed();
         'run: loop {
             if shared.cancel.load(Ordering::SeqCst) {
                 break 'run;
@@ -1211,7 +1529,7 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                 }
             }
             if HIDE_SYSTEM_CURSOR && should_hide_system_cursor(l.locked, l.follow) {
-                s.cursor.sync(s.monitor);
+                s.cursor.sync_at(s.monitor, l.cursor);
             } else {
                 s.cursor.restore();
             }
@@ -1239,6 +1557,7 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
         }
 
         hide(host, &mut showing);
+        shared.hwnd.store(0, Ordering::SeqCst);
         DestroyWindow(host);
         MagUninitialize();
     }
@@ -1326,6 +1645,12 @@ unsafe fn hide(host: HWND, showing: &mut Option<Showing>) {
     }
     log::info!("{}", s.stats.line());
 }
+} // mod win_impl
+
+#[cfg(windows)]
+pub(crate) use win_impl::{spawn_mouse_hook, HookFn, MouseHook};
+#[cfg(windows)]
+pub use win_impl::WinMagnifier;
 
 #[cfg(test)]
 mod tests {
@@ -1358,8 +1683,11 @@ mod tests {
     #[test]
     fn 확대_행렬과_원본_사각형() {
         assert_eq!(transform(2.5), [2.5, 0.0, 0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 1.0]);
-        let r = rect(PhysRect::new(-1920, -200, 640, 360));
-        assert_eq!((r.left, r.top, r.right, r.bottom), (-1920, -200, -1280, 160));
+        #[cfg(windows)]
+        {
+            let r = rect(PhysRect::new(-1920, -200, 640, 360));
+            assert_eq!((r.left, r.top, r.right, r.bottom), (-1920, -200, -1280, 160));
+        }
     }
 
     #[test]
@@ -1386,13 +1714,13 @@ mod tests {
         // 3) 휠 → 소비 및 세션 스탬프 전달
         assert_eq!(
             m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: false }, 1, false, 40),
-            (true, Some((ZoomHookEvent::Wheel { dy: -1, session: 1, cursor: inside }, 1)))
+            (true, Some(ZoomHookEvent::Wheel { dy: -1, session: 1, cursor: inside }))
         );
 
         // 4) 좌클릭 → Lock 발행 후 즉시 Transitioning 전이, 50 ms 고속 더블 좌클릭(S06)은 훅이 흡수
         assert_eq!(
             m.step_at(MouseHookInput::LeftDown { cursor: inside }, 1, false, 100),
-            (true, Some((ZoomHookEvent::Lock { session: 1, cursor: inside }, 1)))
+            (true, Some(ZoomHookEvent::Lock { session: 1, cursor: inside }))
         );
         assert_eq!(m.mode(), HookMode::Transitioning);
         assert_eq!(m.step_at(MouseHookInput::LeftUp, 1, false, 120), (true, None));
@@ -1401,7 +1729,7 @@ mod tests {
 
         // 5) Paused 상태에서 짝 없는 입력은 모두 통과, 짝 LeftUp 1회(S05)는 Paused에서도 흡수
         m.arm_return_from_draw(200);
-        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 2, false, 300), (true, Some((ZoomHookEvent::Lock { session: 2, cursor: inside }, 1))));
+        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 2, false, 300), (true, Some(ZoomHookEvent::Lock { session: 2, cursor: inside })));
         m.mark_draw_visible();
         assert_eq!(m.mode(), HookMode::Paused);
         // S05: 500ms 홀드 뒤 Paused에서 LeftUp이 도착해도 1회 깔끔히 삼킴
@@ -1418,21 +1746,29 @@ mod tests {
         assert_eq!(m.step_at(MouseHookInput::RightUp, 3, false, 1060), (true, None));
         assert_eq!(m.step_at(MouseHookInput::RightDown { cursor: outside }, 3, false, 1130), (false, None));
 
-        // 7) DZ-02: 600ms 콜드 판서 진입 중 확대 훅 부활 0건, 2000ms+에폭 워치독으로 Active 복구
+        // 7) A-02: 2500ms 느린 판서 진입 중에도 Transitioning 유지, 5000ms+에폭 워치독으로 Active 복구 + TransitionTimedOut 통지
         assert!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 2000).0);
         assert_eq!(m.mode(), HookMode::Transitioning);
-        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: false }, 4, false, 2600), (true, None));
+        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: false }, 4, false, 4500), (true, None));
         assert_eq!(m.mode(), HookMode::Transitioning);
-        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 4000), (true, Some((ZoomHookEvent::Lock { session: 4, cursor: inside }, 1))));
+        assert_eq!(
+            m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 7000),
+            (false, Some(ZoomHookEvent::TransitionTimedOut { session: 4 }))
+        );
+        assert_eq!(m.mode(), HookMode::Active);
+        assert_eq!(
+            m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 7010),
+            (true, Some(ZoomHookEvent::Lock { session: 4, cursor: inside }))
+        );
         assert_eq!(m.mode(), HookMode::Transitioning);
         m.cancel_transition();
         assert_eq!(m.mode(), HookMode::Active);
-        assert_eq!(m.step_at(MouseHookInput::LeftUp, 4, false, 4020), (true, None));
+        assert_eq!(m.step_at(MouseHookInput::LeftUp, 4, false, 7020), (true, None));
 
         // 8) draining 중에는 실제 down과 짝을 이룬 LeftUp·RightUp만 마저 삼키고 새 입력은 통과
-        m.arm_return_from_draw(5000);
-        assert!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 5, false, 5010).0);
-        assert!(m.step_at(MouseHookInput::RightDown { cursor: inside }, 5, false, 5012).0);
+        m.arm_return_from_draw(8000);
+        assert!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 5, false, 8010).0);
+        assert!(m.step_at(MouseHookInput::RightDown { cursor: inside }, 5, false, 8012).0);
         assert_eq!(m.step(MouseHookInput::LeftDown { cursor: inside }, 5, true), (false, None));
         assert_eq!(m.step(MouseHookInput::RightUp, 5, true), (true, None));
         assert_eq!(m.step(MouseHookInput::LeftUp, 5, true), (true, None));
@@ -1441,8 +1777,8 @@ mod tests {
         assert_eq!(rd, ru, "우클릭 Down/Up 짝 불변식");
 
         // 9) 모니터 밖 클릭·Shift+휠 → 통과
-        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: outside }, 6, false, 6000), (false, None));
-        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: true }, 6, false, 6000), (false, None));
+        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: outside }, 6, false, 9000), (false, None));
+        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: true }, 6, false, 9000), (false, None));
     }
 
     #[test]
@@ -1453,5 +1789,114 @@ mod tests {
         assert!(!should_hide_system_cursor(true, FollowMode::Smooth));
         assert!(should_hide_system_cursor(false, FollowMode::Instant));
         assert!(!should_hide_system_cursor(true, FollowMode::Instant));
+    }
+
+    #[test]
+    fn win_hook_paused_new_click_never_swallows_up() {
+        let mon = PhysRect::new(0, 0, 1920, 1080);
+        let p = PhysPoint { x: 400, y: 300 };
+        let mut m = MouseHookMachine::new(mon);
+
+        // 진입 LeftDown 뒤 LeftUp이 유실된 상태로 Paused(ZoomDraw) 진입
+        assert!(m.step_at(MouseHookInput::LeftDown { cursor: p }, 1, false, 100).0);
+        m.mark_draw_visible();
+        assert_eq!(m.mode(), HookMode::Paused);
+
+        // 판서 창에서 새 좌클릭 획을 시작(LeftDown)하면 이전 잔류 swallow_left_up이 해제되어 첫 획 Up이 절대 삼켜지지 않는다.
+        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: p }, 1, false, 200), (false, None));
+        assert_eq!(
+            m.step_at(MouseHookInput::LeftUp, 1, false, 260),
+            (false, None),
+            "Paused에서 새 LeftDown 뒤 첫 획 LeftUp은 삼키면 안 된다"
+        );
+
+        // 우클릭 잔류 swallow도 Paused에서 새 RightDown으로 해제된다.
+        m.arm_return_from_draw(290);
+        assert!(m.step_at(MouseHookInput::LeftDown { cursor: p }, 2, false, 300).0);
+        assert!(m.step_at(MouseHookInput::RightDown { cursor: p }, 2, false, 310).0);
+        m.mark_draw_visible();
+        assert_eq!(m.step_at(MouseHookInput::RightDown { cursor: p }, 2, false, 320), (false, None));
+        assert_eq!(m.step_at(MouseHookInput::RightUp, 2, false, 340), (false, None));
+
+        // 정상 500ms 홀드(Paused에서 새 LeftDown 없이 바로 LeftUp 도착)는 여전히 1회 흡수한다.
+        m.arm_return_from_draw(400);
+        assert!(m.step_at(MouseHookInput::LeftDown { cursor: p }, 3, false, 500).0);
+        m.mark_draw_visible();
+        assert_eq!(m.step_at(MouseHookInput::LeftUp, 3, false, 1000), (true, None));
+        assert_eq!(m.step_at(MouseHookInput::LeftUp, 3, false, 1020), (false, None));
+    }
+
+    #[test]
+    fn win_hook_mark_draw_visible_reconciles_physical_buttons() {
+        let mon = PhysRect::new(0, 0, 1920, 1080);
+        let p = PhysPoint { x: 400, y: 300 };
+        let mut m = MouseHookMachine::new(mon);
+        assert!(m.step_at(MouseHookInput::LeftDown { cursor: p }, 1, false, 100).0);
+        assert!(m.step_at(MouseHookInput::RightDown { cursor: p }, 1, false, 110).0);
+        assert_eq!(m.pending_ups_mask(), 0b11);
+        m.mark_draw_visible_with_buttons(false, false);
+        assert_eq!(m.mode(), HookMode::Paused);
+        assert_eq!(m.pending_ups_mask(), 0);
+        assert_eq!(m.step_at(MouseHookInput::LeftUp, 1, false, 200), (false, None));
+        assert_eq!(m.step_at(MouseHookInput::RightUp, 1, false, 210), (false, None));
+    }
+
+    #[test]
+    fn win_hook_transition_timeout_5s_notifies_and_recovers_input() {
+        assert_eq!(TRANSITION_TIMEOUT_MS, 5000);
+        let mon = PhysRect::new(0, 0, 1920, 1080);
+        let p = PhysPoint { x: 400, y: 300 };
+        let mut m = MouseHookMachine::new(mon);
+        assert_eq!(
+            m.step_at(MouseHookInput::LeftDown { cursor: p }, 9, false, 1000),
+            (true, Some(ZoomHookEvent::Lock { session: 9, cursor: p }))
+        );
+        // 2.5초 경과 시 아직 Transitioning 유지(느린 웹뷰 표시 허용)
+        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: p, delta: 120, shift: false }, 9, false, 3500), (true, None));
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        // 5초 만료 시 Active 복귀 + TransitionTimedOut 통지 + 입력 통과
+        assert_eq!(
+            m.step_at(MouseHookInput::LeftUp, 9, false, 6000),
+            (false, Some(ZoomHookEvent::TransitionTimedOut { session: 9 }))
+        );
+        assert_eq!(m.mode(), HookMode::Active);
+        assert_eq!(m.pending_ups_mask(), 0);
+    }
+
+    #[test]
+    fn win_hook_wheel_10_notches_coalesced_into_single_event() {
+        let mon = PhysRect::new(0, 0, 1920, 1080);
+        let p = PhysPoint { x: 400, y: 300 };
+        let mut m = MouseHookMachine::new(mon);
+        assert_eq!(
+            m.step_at(MouseHookInput::Wheel { cursor: p, delta: 1200, shift: false }, 3, false, 10),
+            (true, Some(ZoomHookEvent::Wheel { dy: -10, session: 3, cursor: p }))
+        );
+    }
+
+    #[test]
+    fn win_hook_watchdog_detects_silent_unhook_without_false_positive() {
+        let mut wd = HookHealthWatchdog::new();
+        // 정지 상태에서는 훅 이벤트가 없어도 미발동
+        assert!(!wd.observe(PhysPoint { x: 100, y: 100 }, 0, 0));
+        assert!(!wd.observe(PhysPoint { x: 100, y: 100 }, 5000, 0));
+
+        // 오랜 정지 뒤 첫 이동 1틱에서는 기준만 잡고 오탐 없음
+        assert!(!wd.observe(PhysPoint { x: 110, y: 100 }, 6000, 0));
+        // 훅이 정상이면(최근 갱신) 리셋
+        assert!(!wd.observe(PhysPoint { x: 120, y: 100 }, 6020, 6015));
+
+        // 훅 무응답 상태에서 연속 이동 시작(t=10_000) -> 1500ms 미만 미발동, >=1500ms 시 재설치 발동
+        assert!(!wd.observe(PhysPoint { x: 130, y: 100 }, 10_000, 6015));
+        assert!(!wd.observe(PhysPoint { x: 140, y: 100 }, 10_400, 6015));
+        assert!(!wd.observe(PhysPoint { x: 150, y: 100 }, 11_400, 6015));
+        assert!(wd.observe(PhysPoint { x: 160, y: 100 }, 11_500, 6015));
+
+        // 쿨다운(3000ms) 동안은 재발동 금지
+        assert!(!wd.observe(PhysPoint { x: 170, y: 100 }, 11_700, 6015));
+        assert!(!wd.observe(PhysPoint { x: 180, y: 100 }, 13_300, 6015));
+        // 쿨다운 이후 다시 1500ms 무응답 시 재발동
+        assert!(!wd.observe(PhysPoint { x: 190, y: 100 }, 13_600, 6015));
+        assert!(wd.observe(PhysPoint { x: 200, y: 100 }, 15_100, 6015));
     }
 }
