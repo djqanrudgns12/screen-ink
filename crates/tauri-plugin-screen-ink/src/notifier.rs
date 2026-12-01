@@ -8,8 +8,9 @@ use crate::tray::{light_taskbar, refresh_window_titles, set_tray_icon, tooltip};
 use crate::tray_art::TrayMode;
 use crate::{
     adapters, chrome, island_hit, overlay, pin_toolbar, rec_frame, state_lang, timer, update,
-    zoom_hud, Ink, EVT_CAPTURE, EVT_CAPTURE_COMMAND, EVT_CAPTURE_GESTURE, EVT_CAPTURE_TOAST,
-    EVT_DRAW, EVT_DRAW_COMMAND, EVT_ISLAND, EVT_ISLAND_GEN, EVT_STATE, ISLAND, TRAY_ID,
+    zoom_hud, Ink, CAPTURE_TOAST, EVT_CAPTURE, EVT_CAPTURE_COMMAND, EVT_CAPTURE_GESTURE,
+    EVT_CAPTURE_TOAST, EVT_DRAW, EVT_DRAW_COMMAND, EVT_ISLAND, EVT_ISLAND_GEN, EVT_STATE, ISLAND,
+    TRAY_ID, WIZARD,
 };
 use ink_app::{InkState, IslandEvent, IslandKind, Notifier};
 use ink_domain::geometry::PhysRect;
@@ -19,6 +20,86 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ModeIslandKey {
+    pub(crate) variant: String,
+    pub(crate) monitor_id: Option<u32>,
+    pub(crate) avoid_rect: Option<PhysRect>,
+}
+
+fn can_skip_island_reposition(
+    was_mode_active: bool,
+    prev: Option<&ModeIslandKey>,
+    event: &IslandEvent,
+) -> bool {
+    if !was_mode_active || event.kind != IslandKind::Mode {
+        return false;
+    }
+    let Some(variant) = event.variant.as_deref() else {
+        return false;
+    };
+    if !matches!(variant, "zoom" | "draw" | "board") {
+        return false;
+    }
+    prev.is_some_and(|p| {
+        p.variant == variant && p.monitor_id == event.monitor_id && p.avoid_rect == event.avoid_rect
+    })
+}
+
+fn island_event_targets(
+    kind: IslandKind,
+    wizard_open: bool,
+    capture_toast_present: bool,
+) -> Vec<&'static str> {
+    let mut targets = vec![ISLAND];
+    if kind == IslandKind::Problem && capture_toast_present {
+        targets.push(CAPTURE_TOAST);
+    }
+    if kind == IslandKind::Result && wizard_open {
+        targets.push(WIZARD);
+    }
+    targets
+}
+
+fn dispatch_island_placement<T>(
+    mode_island_active: &AtomicBool,
+    last_mode_variant: &Mutex<Option<ModeIslandKey>>,
+    event: &IslandEvent,
+    place_fn: impl FnOnce() -> T,
+    show_fn: impl FnOnce(T, bool),
+) {
+    if event.kind == IslandKind::End {
+        mode_island_active.store(false, Ordering::SeqCst);
+        *last_mode_variant.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+    let was_mode_active = if event.kind == IslandKind::Mode {
+        mode_island_active.swap(true, Ordering::SeqCst)
+    } else {
+        mode_island_active.load(Ordering::SeqCst)
+    };
+    let prev_key = if event.kind == IslandKind::Mode {
+        let next_key = event.variant.as_ref().map(|variant| ModeIslandKey {
+            variant: variant.clone(),
+            monitor_id: event.monitor_id,
+            avoid_rect: event.avoid_rect,
+        });
+        let mut guard = last_mode_variant.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = guard.clone();
+        *guard = next_key;
+        prev
+    } else {
+        *last_mode_variant.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        None
+    };
+    if !can_skip_island_reposition(was_mode_active, prev_key.as_ref(), event) {
+        let mode_active = mode_island_active.load(Ordering::SeqCst);
+        let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
+        let placed = place_fn();
+        show_fn(placed, keep_open);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IslandCaptureKey {
@@ -49,8 +130,8 @@ pub(crate) struct TauriNotifier<R: Runtime> {
     pub(crate) last_dark: Mutex<Option<bool>>,
     /// 모드 섬(판서·칠판·확대·녹화·캡처)이 떠 있는 동안 8초 안전 숨김을 걸지 않는다.
     pub(crate) mode_island_active: AtomicBool,
-    /// 직전 모드 섬의 variant("zoom" 등) — 같은 모드 섬 갱신 중 불필요한 모니터 탐색·SetWindowPos 생략.
-    pub(crate) last_mode_variant: Mutex<Option<String>>,
+    /// 직전 모드 섬의 배치 키(variant·모니터·회피 사각형) — 같은 상태 갱신 중 불필요한 모니터 탐색·SetWindowPos 생략.
+    pub(crate) last_mode_variant: Mutex<Option<ModeIslandKey>>,
 }
 
 impl<R: Runtime> Notifier for TauriNotifier<R> {
@@ -147,35 +228,21 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 let _ = self.app.emit_to(ISLAND, EVT_ISLAND_GEN, g);
             }
         } else {
-            let was_mode_active = if event.kind == IslandKind::Mode {
-                self.mode_island_active.swap(true, Ordering::SeqCst)
-            } else {
-                self.mode_island_active.load(Ordering::SeqCst)
-            };
-            let prev_variant = if event.kind == IslandKind::Mode {
-                let mut guard = self.last_mode_variant.lock().unwrap_or_else(|e| e.into_inner());
-                let prev = guard.clone();
-                *guard = event.variant.clone();
-                prev
-            } else {
-                None
-            };
-            let same_zoom_island = was_mode_active
-                && event.kind == IslandKind::Mode
-                && event.variant.as_deref() == Some("zoom")
-                && prev_variant.as_deref() == Some("zoom");
-            if !same_zoom_island {
-                let mode_active = self.mode_island_active.load(Ordering::SeqCst);
-                let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
-                let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
-                let placement = monitor_island_placement(&self.app, event.monitor_id, event.avoid_rect);
-                if let Some((_, dock)) = placement {
-                    set_island_dock(&self.app, dock);
-                }
-                let target = placement.map(|(r, _)| r);
-                *self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()) = target.filter(|_| capture_mode);
-                show_island(&self.app, target, keep_open);
-            }
+            let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
+            dispatch_island_placement(
+                &self.mode_island_active,
+                &self.last_mode_variant,
+                event,
+                || monitor_island_placement(&self.app, event.monitor_id, event.avoid_rect),
+                |placement, keep_open| {
+                    if let Some((_, dock)) = placement {
+                        set_island_dock(&self.app, dock);
+                    }
+                    let target = placement.map(|(r, _)| r);
+                    *self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()) = target.filter(|_| capture_mode);
+                    show_island(&self.app, target, keep_open);
+                },
+            );
         }
         if event.secondary_button.as_ref().is_some_and(|b| b.action == ACTION_TO_DRAW) {
             release_capture_frame_later(&self.app);
@@ -183,8 +250,15 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         if event.button.as_ref().is_some_and(|b| b.action == ink_app::capture::ACTION_CAPTURE_RESTORE) {
             release_discarded_capture_later(&self.app);
         }
-        perf_emit!(EVT_ISLAND, "*", json: event);
-        let _ = self.app.emit(EVT_ISLAND, event);
+        let targets = island_event_targets(
+            event.kind,
+            self.app.get_webview_window(WIZARD).is_some(),
+            self.app.get_webview_window(CAPTURE_TOAST).is_some(),
+        );
+        for target in targets {
+            perf_emit!(EVT_ISLAND, target, json: event);
+            let _ = self.app.emit_to(target, EVT_ISLAND, event);
+        }
     }
 
     fn capture(&self, view: &ink_app::CaptureView) {
@@ -366,5 +440,123 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             });
         });
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode_event(variant: &str, monitor_id: Option<u32>, avoid_rect: Option<PhysRect>) -> IslandEvent {
+        let mut ev = IslandEvent::new(IslandKind::Mode, "test").variant(variant);
+        ev.monitor_id = monitor_id;
+        ev.avoid_rect = avoid_rect;
+        ev
+    }
+
+    #[test]
+    fn draw_and_board_same_placement_skips_reposition_and_counts_zero() {
+        use std::sync::atomic::AtomicUsize;
+
+        let active = AtomicBool::new(false);
+        let last = Mutex::new(None);
+        let place_count = AtomicUsize::new(0);
+        let show_count = AtomicUsize::new(0);
+        let send = |ev: &IslandEvent| {
+            dispatch_island_placement(
+                &active,
+                &last,
+                ev,
+                || {
+                    place_count.fetch_add(1, Ordering::SeqCst);
+                    ev.monitor_id
+                },
+                |_placed, _keep_open| {
+                    show_count.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+        };
+        let counts = || {
+            (
+                place_count.load(Ordering::SeqCst),
+                show_count.load(Ordering::SeqCst),
+            )
+        };
+
+        // 1. 첫 draw 진입 시 1회 배치
+        send(&mode_event("draw", Some(1), None));
+        assert_eq!(counts(), (1, 1));
+
+        // 2. 같은 모니터·같은 avoid_rect의 draw 패치 20회 → 모니터 열거·SetWindowPos 0회
+        for _ in 0..20 {
+            let mut patch = mode_event("draw", Some(1), None);
+            patch.avoid = Some(true);
+            patch.idle_dim = Some(false);
+            send(&patch);
+        }
+        assert_eq!(counts(), (1, 1));
+
+        // 3. board 전환 시 1회 배치, 이후 동일 board 패치 10회는 0회
+        send(&mode_event("board", Some(1), None));
+        assert_eq!(counts(), (2, 2));
+        for _ in 0..10 {
+            send(&mode_event("board", Some(1), None));
+        }
+        assert_eq!(counts(), (2, 2));
+
+        // 4. 모니터 변경 또는 avoid_rect 변경 시 재배치
+        send(&mode_event("board", Some(2), None));
+        assert_eq!(counts(), (3, 3));
+        send(&mode_event("board", Some(2), Some(PhysRect::new(0, 0, 100, 50))));
+        assert_eq!(counts(), (4, 4));
+
+        // 5. zoom도 동일 배치만 생략, 모니터 변경 시 재배치
+        send(&mode_event("zoom", Some(2), None));
+        assert_eq!(counts(), (5, 5));
+        send(&mode_event("zoom", Some(2), None));
+        assert_eq!(counts(), (5, 5));
+        send(&mode_event("zoom", Some(1), None));
+        assert_eq!(counts(), (6, 6));
+
+        // 6. 판서 중 Info 알림(모두 지우기 [되돌리기]) 수신 시 mode_island_active 유지 + last_mode_variant 초기화
+        let info = IslandEvent::new(IslandKind::Info, "판서를 모두 지웠어요").button("되돌리기", "draw.undo", None);
+        send(&info);
+        assert_eq!(counts(), (7, 7));
+        assert!(active.load(Ordering::SeqCst));
+        assert!(last.lock().unwrap().is_none());
+
+        // 다음 Mode 이벤트는 다시 1회 배치
+        send(&mode_event("draw", Some(1), None));
+        assert_eq!(counts(), (8, 8));
+
+        // 7. End 수신 시 상태 초기화 및 추가 배치 없음
+        send(&IslandEvent::new(IslandKind::End, ""));
+        assert!(!active.load(Ordering::SeqCst));
+        assert!(last.lock().unwrap().is_none());
+        assert_eq!(counts(), (8, 8));
+    }
+
+    #[test]
+    fn island_event_targets_limits_broadcast_to_subscribers() {
+        assert_eq!(island_event_targets(IslandKind::Mode, true, true), vec![ISLAND]);
+        assert_eq!(island_event_targets(IslandKind::Info, true, true), vec![ISLAND]);
+        assert_eq!(island_event_targets(IslandKind::End, true, true), vec![ISLAND]);
+        assert_eq!(island_event_targets(IslandKind::Off, true, true), vec![ISLAND]);
+        assert_eq!(
+            island_event_targets(IslandKind::Problem, false, false),
+            vec![ISLAND]
+        );
+        assert_eq!(
+            island_event_targets(IslandKind::Problem, true, true),
+            vec![ISLAND, CAPTURE_TOAST]
+        );
+        assert_eq!(
+            island_event_targets(IslandKind::Result, false, true),
+            vec![ISLAND]
+        );
+        assert_eq!(
+            island_event_targets(IslandKind::Result, true, true),
+            vec![ISLAND, WIZARD]
+        );
     }
 }
