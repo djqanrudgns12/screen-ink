@@ -1,0 +1,703 @@
+use crate::commands::diagnostics::{ACTION_DIAG_OPEN_FOLDER, LAST_DIAG_ZIP};
+use crate::commands::draw::{ACTION_PDF_OPEN, LAST_PDF};
+use crate::commands::settings::sync_runtime_toggles;
+use crate::export::{
+    export_settings, on_main_thread, open_file, open_folder, output_folder, pick_output_folder,
+    pick_quick_folder, quick_output_folder, reveal_path, save_last_as,
+};
+use crate::island::{
+    hide_capture_toast_at, hide_island_at, resolve_island_hidden_cas, CaptureToastState, IslandGen,
+};
+use crate::settings_window::{
+    capture_and_flush_settings, open_settings, open_settings_with, open_wizard_window,
+    SettingsTracker,
+};
+#[cfg(windows)]
+use crate::tray::TrayPinTarget;
+use crate::{adapters, timer, tr_for, trf_for, update, Ink, POPOVER, SETTINGS, WIZARD};
+#[cfg(target_os = "macos")]
+use crate::EVT_STATE;
+use ink_app::{HotkeyOutcome, IslandEvent, IslandKind};
+use ink_domain::shortcuts::catalog;
+use ink_domain::snapshot::CaptureKind;
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+#[cfg(windows)]
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+/// 다시 시작(화면 기록 권한 반영, M10)
+pub(crate) const ACTION_RELAUNCH: &str = "app.relaunch";
+/// 권한을 켜러 간 사용자를 기다리는 시간(손쉬운 사용 1초 확인·안내 섬)
+#[cfg(target_os = "macos")]
+pub(crate) const PERMISSION_WAIT: Duration = Duration::from_secs(120);
+
+/// 결과 섬 [판서로](3e-handoff) 동작 이름 — `InkClient.run('capture.toDraw')`.
+pub(crate) const ACTION_TO_DRAW: &str = "capture.toDraw";
+
+/// [판서로]가 쥔 정지 프레임(모니터 한 장, 4K ≈ 33 MB)을 30초 뒤에 놓는다(B §5, M3 대기 메모리).
+/// 서비스 잠금을 쥔 채 불린다 — 여기서는 비동기 태스크만 예약하고, 놓기는 그 뒤 메인 스레드에서(새 결과면 서비스가 나이로 거른다).
+pub(crate) fn release_capture_frame_later<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ink_app::capture::CAPTURE_FRAME_TTL + Duration::from_millis(200)).await;
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(ink) = h.try_state::<Ink>() {
+                if ink.lock().expire_capture_frame() {
+                    log::debug!("capture frame released (to-draw idle)");
+                }
+            }
+        });
+    });
+}
+
+/// 주석을 버린 뒤 띄운 5초 [되살리기] 대기가 끝나면 정지 프레임을 놓는다(R2-UNDO-1).
+pub(crate) fn release_discarded_capture_later<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ink_app::capture::CAPTURE_UNDO_TTL + Duration::from_millis(100)).await;
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(ink) = h.try_state::<Ink>() {
+                if ink.lock().expire_discarded_capture() {
+                    log::debug!("discarded capture frames released (undo ttl expired)");
+                }
+            }
+        });
+    });
+}
+
+/// 아직 만들지 않은 모드(단계 2 이후) — 눌린 것은 알려 준다.
+pub(crate) fn not_ready<R: Runtime>(app: &AppHandle<R>, slot_or_action: &str) {
+    let ink = app.state::<Ink>();
+    let s = ink.lock();
+    let lang = s.lang();
+    let label = catalog().slot_label(slot_or_action, lang).unwrap_or_else(|| slot_or_action.to_string());
+    s.island(IslandEvent::new(IslandKind::Info, tr_for(lang, "plugin.notReady")).detail(label));
+}
+
+pub(crate) fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Instant) {
+    log::debug!("hotkey {slot}");
+    let outcome = app.state::<Ink>().lock().on_hotkey_at(slot, pressed);
+    match outcome {
+        HotkeyOutcome::Start(slot) => not_ready(app, &slot),
+        HotkeyOutcome::Timer => timer::open_or_focus(app),
+        HotkeyOutcome::PinFromClipboard(ticket) => app.state::<adapters::ClipboardWorker>().enqueue(ticket),
+        HotkeyOutcome::Captured | HotkeyOutcome::Zoom | HotkeyOutcome::Topmost | HotkeyOutcome::Pin | HotkeyOutcome::Toggled(_) | HotkeyOutcome::Ignored | HotkeyOutcome::Draw => {}
+    }
+}
+
+/// 트레이·명령에서 캡처 시작(단축키가 꺼져 있어도).
+pub(crate) fn start_capture<R: Runtime>(app: &AppHandle<R>, kind: CaptureKind) {
+    if let Some(p) = app.get_webview_window(POPOVER) {
+        let _ = p.hide();
+    }
+    app.state::<Ink>().lock().start_capture(kind);
+}
+
+/// 트레이·명령에서 판서·칠판·직전 판서 열기(단축키가 꺼져 있어도).
+pub(crate) fn start_draw<R: Runtime>(app: &AppHandle<R>, kind: ink_app::DrawKind) {
+    if let Some(p) = app.get_webview_window(POPOVER) {
+        let _ = p.hide();
+    }
+    app.state::<Ink>().lock().start_draw(kind);
+}
+
+fn take_tray_fallback_window<R: Runtime>(_app: &AppHandle<R>) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        _app.state::<Mutex<TrayPinTarget>>()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .opened
+            .take()
+            .map(|(hwnd, _)| hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// 화면 동작(`InkAction`). 창을 만들 수 있어 비동기, 서비스 일은 메인 스레드로.
+#[tauri::command]
+pub async fn run<R: Runtime>(
+    app: AppHandle<R>,
+    action: String,
+    id: Option<u64>,
+    offer_id: Option<String>,
+    request_id: Option<String>,
+) -> Result<(), String> {
+    let hide = |label: &str| {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.hide();
+        }
+    };
+    match action.as_str() {
+        "settings.open" | "snipaste.howto" => open_settings(&app),
+        "wizard.open" | "firstRun.open" => {
+            let step = id.unwrap_or(0).min(5) as u8;
+            let h = app.clone();
+            app.run_on_main_thread(move || open_wizard_window(&h, step, true))
+                .map_err(|e| e.to_string())?;
+        }
+        "wizard.step" => {
+            if let Some(step) = id {
+                let handle = app.clone();
+                app.run_on_main_thread(move || {
+                    if let Some(ink) = handle.try_state::<Ink>() {
+                        ink.lock().set_wizard_step(step.min(5) as u8);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        "wizard.complete" => {
+            let handle = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    let mut svc = ink.lock();
+                    svc.end_shortcut_capture();
+                    svc.complete_wizard();
+                }
+                update::set_shortcut_capture(&handle, false);
+                update::set_onboarding_open(&handle, false);
+                if let Some(w) = handle.get_webview_window(WIZARD) {
+                    let _ = w.close();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "wizard.close" | "firstRun.closed" => {
+            if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).onboarding_gen = None;
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    ink.lock().end_shortcut_capture();
+                }
+                update::set_shortcut_capture(&handle, false);
+                update::set_onboarding_open(&handle, false);
+                if let Some(w) = handle.get_webview_window(WIZARD) {
+                    let _ = w.close();
+                }
+            });
+        }
+        "wizard.openSettings" => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    ink.lock().end_shortcut_capture();
+                }
+                update::set_shortcut_capture(&handle, false);
+                update::set_onboarding_open(&handle, false);
+                if let Some(w) = handle.get_webview_window(WIZARD) {
+                    let _ = w.close();
+                }
+                open_settings(&handle);
+            });
+        }
+        "wizard.relaunchForPerm" => {
+            let step = id.unwrap_or(5).min(5) as u8;
+            let handle = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(ink) = handle.try_state::<Ink>() {
+                    ink.lock().mark_wizard_resume_once(step);
+                }
+                handle.restart();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "settings.close" => {
+            if let Some(tracker) = app.try_state::<SettingsTracker>() {
+                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).closing = true;
+            }
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                capture_and_flush_settings(&h);
+                if let Some(w) = h.get_webview_window(SETTINGS) {
+                    let _ = w.close();
+                } else if let Some(tracker) = h.try_state::<SettingsTracker>() {
+                    let reopen = {
+                        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        st.closing = false;
+                        st.reopen_on_destroy.take()
+                    };
+                    if let Some(fr) = reopen {
+                        open_settings_with(&h, fr);
+                    }
+                }
+            });
+        }
+        "popover.close" => hide(POPOVER),
+        #[cfg(windows)]
+        "island.ready" => {
+            let handle = app.clone();
+            app.run_on_main_thread(move || handle.state::<Ink>().lock().announce_topmost_cleanup()).map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        "pin.toggle" | "pin.releaseAll" => {
+            let handle = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(w) = handle.get_webview_window(POPOVER) { let _ = w.hide(); }
+                let ink = handle.state::<Ink>();
+                let mut service = ink.lock();
+                if action == "pin.releaseAll" {
+                    service.unpin_all(true);
+                } else {
+                    let target = handle.state::<Mutex<TrayPinTarget>>().lock().unwrap_or_else(|e| e.into_inner()).opened.take();
+                    service.toggle_tray_target(target);
+                }
+            }).map_err(|e| e.to_string())?;
+        }
+        "island.hidden" => {
+            if let Some(next_gen) = resolve_island_hidden_cas(&app.state::<IslandGen>().0, id) {
+                log::debug!("island hidden by ui (gen -> {next_gen})");
+                hide_island_at(&app, next_gen);
+            }
+        }
+        "captureToast.hidden" => {
+            if let Some(st) = app.try_state::<CaptureToastState>() {
+                if let Some(cid) = id {
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().clear_capture_toast(Some(cid));
+                        }
+                    });
+                    if st.active_id.compare_exchange(cid, 0, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                        return Ok(());
+                    }
+                    let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    st.paused.store(false, Ordering::SeqCst);
+                    hide_capture_toast_at(&app, generation, Some(cid));
+                } else {
+                    st.active_id.store(0, Ordering::SeqCst);
+                    let generation = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    st.paused.store(false, Ordering::SeqCst);
+                    hide_capture_toast_at(&app, generation, None);
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().clear_capture_toast(None);
+                        }
+                    });
+                }
+            }
+        }
+        "captureToast.pause" => {
+            if let Some(st) = app.try_state::<CaptureToastState>() {
+                if id.map_or(true, |cid| st.active_id.load(Ordering::SeqCst) == cid) {
+                    st.paused.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        "captureToast.resume" => {
+            if let Some(st) = app.try_state::<CaptureToastState>() {
+                if id.map_or(true, |cid| st.active_id.load(Ordering::SeqCst) == cid) {
+                    st.paused.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+        "folder.open" => {
+            hide(POPOVER);
+            if let Some(p) = output_folder(&app) {
+                open_folder(&p);
+            }
+        }
+        "folder.openQuick" => {
+            hide(POPOVER);
+            if let Some(p) = quick_output_folder(&app) {
+                open_folder(&p);
+            }
+        }
+        "folder.pickQuick" => pick_quick_folder(&app).await?,
+        "folder.resetQuick" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().update_setting("capture.quickFolder", &Value::String(String::new()));
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        // 자동 업데이트(R2-UPD): 모든 확인·전송·적용·창 제어는 코디네이터/스텁을 통해 처리
+        update::ACTION_CHECK => update::check_with_request(&app, true, request_id),
+        update::ACTION_OPEN => update::open_window(&app),
+        update::ACTION_INSTALL | update::ACTION_RETRY => update::install(&app, offer_id),
+        update::ACTION_RELAUNCH => update::relaunch(&app, offer_id),
+        update::ACTION_CANCEL => update::cancel_transfer(&app),
+        update::ACTION_SNOOZE => update::snooze(&app),
+        update::ACTION_HIDE => update::hide_window(&app),
+        update::ACTION_OPEN_NOTES => update::open_release_notes(&app),
+        ACTION_PDF_OPEN => {
+            if let Some(p) = LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                open_file(&p);
+            }
+        }
+        ACTION_DIAG_OPEN_FOLDER => {
+            let last = LAST_DIAG_ZIP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(p) = last {
+                reveal_path(&p);
+            } else if let Ok(dir) = app.path().download_dir() {
+                open_folder(&dir);
+            }
+        }
+        ink_app::capture::ACTION_CAPTURE_RESTORE => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().restore_discarded_capture();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        // 설정 › 일반 › 설정 위치 [열기](R2-FIX-1): 저장 폴더가 아니라 설정 파일이 있는 곳을 그 파일을 고른 채로
+        "settings.reveal" => {
+            let path = app.state::<Ink>().lock().store_path();
+            reveal_path(std::path::Path::new(&path));
+        }
+        "folder.pick" => pick_output_folder(&app).await?,
+        "settings.export" => export_settings(&app).await?,
+        "logs.open" => {
+            if let Ok(dir) = app.path().app_log_dir() {
+                open_folder(&dir);
+            }
+        }
+        "capture.history.clear" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                let lang = s.lang();
+                let n = s.clear_ranges();
+                let text = match n {
+                    0 => tr_for(lang, "plugin.history.empty"),
+                    1 => tr_for(lang, "plugin.history.cleared.one"),
+                    _ => trf_for(lang, "plugin.history.cleared.other", &[("n", &n)]),
+                };
+                s.island(IslandEvent::new(IslandKind::Info, text));
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "capture.reopen" => {
+            let id = id.ok_or("캡처 번호가 필요합니다")?;
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().reopen_capture(id)).map_err(|e| e.to_string())?;
+        }
+        "capture.saveLast" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().save_last_for(id, None)).map_err(|e| e.to_string())?;
+        }
+        "capture.copyLast" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().copy_last()).map_err(|e| e.to_string())?;
+        }
+        "capture.saveLastAs" => save_last_as(&app, id, None).await?,
+        "capture.openLastSaved" => {
+            let saved_path = on_main_thread(&app, |h| h.state::<Ink>().lock().last_saved_path()).await?;
+            if let Some(path) = saved_path {
+                reveal_path(std::path::Path::new(&path));
+            } else if let Some(dir) = output_folder(&app) {
+                open_folder(&dir);
+            }
+        }
+        "capture.copyHex" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().copy_last_hex()).map_err(|e| e.to_string())?;
+        }
+        // 결과 섬 [판서로]: 방금 고른 범위를 확대한 채 그 모니터 판서로(정지 프레임 재사용, ≤ 150 ms)
+        ACTION_TO_DRAW => {
+            hide(POPOVER);
+            let pressed = Instant::now();
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().capture_to_draw_at(pressed)).map_err(|e| e.to_string())?;
+        }
+        "app.quit" => {
+            let _ = app.global_shortcut().unregister_all();
+            app.exit(0);
+        }
+        "undo" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let ink = h.state::<Ink>();
+                let (old_auto, old_tel, r, new_auto, new_tel) = {
+                    let mut s = ink.lock();
+                    let old_auto = s.settings().bool("update.auto");
+                    let old_tel = s.settings().bool("telemetry.enabled");
+                    let r = s.undo();
+                    let new_auto = s.settings().bool("update.auto");
+                    let new_tel = s.settings().bool("telemetry.enabled");
+                    (old_auto, old_tel, r, new_auto, new_tel)
+                };
+                if r.ok {
+                    sync_runtime_toggles(&h, old_auto, new_auto, old_tel, new_tel);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "capture.region" | "capture.fixed" | "capture.freehand" | "capture.scroll" => {
+            let kind = CaptureKind::from_slot(&action["capture.".len()..]).expect("capture selection action");
+            let h = app.clone();
+            app.run_on_main_thread(move || start_capture(&h, kind)).map_err(|e| e.to_string())?;
+        }
+        "capture.repeat" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(w) = h.get_webview_window(POPOVER) {
+                    let _ = w.hide();
+                }
+                let fallback = take_tray_fallback_window(&h);
+                h.state::<Ink>().lock().repeat_capture(fallback);
+            }).map_err(|e| e.to_string())?;
+        }
+        "capture.desktop" | "capture.pickWindow" | "capture.last" | "capture.delay" => {
+            let slot = action["capture.".len()..].to_owned();
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(w) = h.get_webview_window(POPOVER) {
+                    let _ = w.hide();
+                }
+                h.state::<Ink>().lock().start_quick(&slot);
+            }).map_err(|e| e.to_string())?;
+        }
+        "capture.scrollFinish" | "capture.scrollCancel" => {
+            let finish = action == "capture.scrollFinish";
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let ink = h.state::<Ink>();
+                let mut service = ink.lock();
+                if finish {
+                    service.finish_scroll_capture();
+                } else {
+                    service.cancel_scroll_capture();
+                }
+            }).map_err(|e| e.to_string())?;
+        }
+        "capture.window" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(w) = h.get_webview_window(POPOVER) {
+                    let _ = w.hide();
+                }
+                let fallback = take_tray_fallback_window(&h);
+                h.state::<Ink>().lock().trigger_quick_capture(fallback);
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "capture.active" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                if let Some(w) = h.get_webview_window(POPOVER) {
+                    let _ = w.hide();
+                }
+                let fallback = take_tray_fallback_window(&h);
+                h.state::<Ink>().lock().capture_active_window_with(fallback, false);
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "draw" | "board" | "draw.restore" => {
+            let kind = match action.as_str() {
+                "draw" => ink_app::DrawKind::Draw,
+                "board" => ink_app::DrawKind::Board,
+                _ => ink_app::DrawKind::Restore,
+            };
+            let h = app.clone();
+            app.run_on_main_thread(move || start_draw(&h, kind)).map_err(|e| e.to_string())?;
+        }
+        // 섬 단추 → 판서 엔진(멈춤 도형 [바꾸기] · 모두 지우기 [되돌리기])
+        "draw.acceptSuggestion" | "draw.undo" => {
+            let command = action.trim_start_matches("draw.").to_string();
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().draw_command(&command);
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        // 녹화(단계 6.3·6.5): 트레이 시작·중지 · 녹화 섬 [중지]·[버리기] · 복구 섬 [저장 시도]·[지우기]
+        "record.toggle" | "record.stop" | "record.discard" | "record.recoverSave" | "record.recoverDelete" => {
+            hide(POPOVER);
+            let h = app.clone();
+            let action = action.clone();
+            app.run_on_main_thread(move || {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                match action.as_str() {
+                    "record.toggle" => s.toggle_record(),
+                    "record.stop" => s.stop_recording(),
+                    "record.discard" => s.discard_recording(),
+                    "record.recoverSave" => s.recover_leftovers(true),
+                    _ => s.recover_leftovers(false),
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "pins.closeAll" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().pin_close_all();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "pins.toggleVisibility" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().toggle_pins_visibility();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "pins.fromClipboard" => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let outcome = h.state::<Ink>().lock().request_clipboard_pin(Instant::now());
+                if let HotkeyOutcome::PinFromClipboard(ticket) = outcome {
+                    h.state::<adapters::ClipboardWorker>().enqueue(ticket);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        "capture.cancel" => {
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().end_capture()).map_err(|e| e.to_string())?;
+        }
+        "zoom" => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().start_zoom()).map_err(|e| e.to_string())?;
+        }
+        "timer.open" => {
+            hide(POPOVER);
+            timer::open_or_focus(&app);
+        }
+        "timer.new" => {
+            hide(POPOVER);
+            timer::open_new(&app);
+        }
+        "timer.closeAll" => {
+            hide(POPOVER);
+            timer::close_all(&app);
+        }
+        // 첫 실행 카드·설정 점검이 1초마다(R2-ONB-2): 권한을 다시 읽고 바뀌었을 때만 상태를 보낸다(두 OS — Windows는 아무 일도 없음)
+        ink_app::ACTION_PERM_REFRESH => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().poll_permissions();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        // 맥 권한(M10): 단추 하나로 요청 + 정확한 설정 칸 열기. 켜는 것은 사용자가 한다
+        #[cfg(target_os = "macos")]
+        ink_app::ACTION_PERM_SCREEN => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                let lang = s.lang();
+                s.end_capture();
+                ink_platform_macos::permissions::request_screen();
+                // 켠 뒤에는 다시 시작해야 반영된다(그 순간 macOS도 "종료 후 다시 열기"를 묻는다)
+                s.island(
+                    IslandEvent::new(IslandKind::Info, tr_for(lang, "plugin.perm.screenGuide"))
+                        .detail(tr_for(lang, "plugin.perm.relaunchDetail"))
+                        .button(&tr_for(lang, "plugin.perm.relaunchBtn"), ACTION_RELAUNCH, None)
+                        .duration_ms(PERMISSION_WAIT.as_millis() as u32),
+                );
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        #[cfg(target_os = "macos")]
+        ink_app::ACTION_PERM_AX => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let ink = h.state::<Ink>();
+                let mut s = ink.lock();
+                let lang = s.lang();
+                s.end_capture();
+                ink_platform_macos::permissions::request_accessibility();
+                s.island(
+                    IslandEvent::new(IslandKind::Info, tr_for(lang, "plugin.perm.axGuide"))
+                        .detail(tr_for(lang, "plugin.perm.axDetail"))
+                        .duration_ms(PERMISSION_WAIT.as_millis() as u32),
+                );
+            })
+            .map_err(|e| e.to_string())?;
+            // 손쉬운 사용은 켜자마자 반영된다 → 1초마다 보고 켜지면 알린다(다시 시작 필요 없음)
+            let h = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let until = Instant::now() + PERMISSION_WAIT;
+                while Instant::now() < until {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if ink_platform_macos::permissions::accessibility() {
+                        let app = h.clone();
+                        let _ = h.run_on_main_thread(move || {
+                            let ink = app.state::<Ink>();
+                            let mut s = ink.lock();
+                            let lang = s.lang();
+                            s.refresh_permissions();
+                            s.island(IslandEvent::new(IslandKind::Result, tr_for(lang, "plugin.perm.axGranted")));
+                            let _ = app.emit(EVT_STATE, &s.state());
+                        });
+                        return;
+                    }
+                }
+            });
+        }
+        #[cfg(target_os = "macos")]
+        ink_app::ACTION_PERM_MIC => {
+            hide(POPOVER);
+            // 아직 묻지 않았으면 macOS 허용 창, 이미 정해졌으면(꺼짐) 시스템 설정 › 마이크 칸
+            let asked = app.state::<Ink>().lock().request_microphone_if_undetermined();
+            if !asked {
+                ink_platform_macos::permissions::open_microphone_settings();
+            }
+        }
+        #[cfg(windows)]
+        ink_app::ACTION_PERM_MIC => {
+            hide(POPOVER);
+            ink_platform_windows::microphone::open_settings()?;
+        }
+        ink_app::ACTION_FKEY_VERIFY => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().mark_fkey_verified();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        ink_app::ACTION_FKEY_RESET => {
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                h.state::<Ink>().lock().clear_fkey_verified();
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        ink_app::ACTION_FKEY_OPEN_SETTINGS => {
+            #[cfg(target_os = "macos")]
+            ink_platform_macos::keyboard::open_keyboard_settings();
+        }
+        ink_app::ACTION_FKEY_OPEN_LOGI => {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = ink_platform_macos::keyboard::open_logi_options();
+            }
+            #[cfg(windows)]
+            {
+                let _ = ink_platform_windows::keyboard::open_logi_options();
+            }
+        }
+        ACTION_RELAUNCH => app.restart(),
+        other => {
+            hide(POPOVER);
+            let h = app.clone();
+            let other = other.to_string();
+            app.run_on_main_thread(move || not_ready(&h, &other)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
