@@ -59,8 +59,15 @@ export function createEventHub(listen, allowedEvents = null) {
   /** @param {any} ev */
   const dispatch = (ev) => {
     if (ev.type === 'overlay') lastOverlay = ev;
+    else if (ev.type === 'draw') lastOverlay = null;
     else if (ev.type === 'state' && ev.state?.mode && ev.state.mode.mode !== 'capture') lastOverlay = null;
-    for (const h of [...subs]) h(ev);
+    for (const h of [...subs]) {
+      try {
+        h(ev);
+      } catch (err) {
+        console.error('[ink-client] event subscriber error:', err);
+      }
+    }
   };
   let islandReady = Promise.resolve(false);
   /** @type {Promise<boolean>[]} */
@@ -83,7 +90,12 @@ export function createEventHub(listen, allowedEvents = null) {
       const replay = lastOverlay;
       if (replay) {
         queueMicrotask(() => {
-          if (subs.has(handler) && lastOverlay === replay) handler(replay);
+          if (!subs.has(handler) || lastOverlay !== replay) return;
+          try {
+            handler(replay);
+          } catch (err) {
+            console.error('[ink-client] event replay subscriber error:', err);
+          }
         });
       }
       return () => {

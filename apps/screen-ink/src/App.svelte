@@ -120,14 +120,13 @@
 
   $effect(() => {
     // 언어·OS는 모든 창(8개)이 여기서 맞춘다(R2-I18N-2 — 바꾸면 다시 시작 없이 바로)
-    client.getState().then((s) => {
-      pref = s.theme;
-      textScale = s.settings?.['general.textScale'] ?? 'normal';
-      syncLang(s);
-      if (s.mode) mode = s.mode;
-    });
+    let alive = true;
+    let stateReceived = false;
+    let modeReceived = false;
     const off = client.subscribe((e) => {
       if (e.type === 'state') {
+        stateReceived = true;
+        modeReceived = true;
         pref = e.state.theme;
         textScale = e.state.settings?.['general.textScale'] ?? 'normal';
         syncLang(e.state);
@@ -136,6 +135,7 @@
         // 세션이 상태보다 먼저 온다 — 오버레이 창은 무거운 전체 state 브로드캐스트를 기다리지 않고 즉시 판서 화면으로 전환한다
         drawSession = e.draw;
         if (view === 'overlay' && e.draw) {
+          modeReceived = true;
           mode = {
             mode: 'draw',
             session: e.draw.session,
@@ -147,8 +147,21 @@
         }
       }
     });
+    client
+      .getState()
+      .then((s) => {
+        if (!alive || !s) return;
+        if (!stateReceived) {
+          pref = s.theme;
+          textScale = s.settings?.['general.textScale'] ?? 'normal';
+          syncLang(s);
+        }
+        if (!modeReceived && s.mode) mode = s.mode;
+      })
+      .catch(() => {});
     const unwatch = watchSystemTheme((dark) => (systemDark = dark));
     return () => {
+      alive = false;
       off();
       unwatch();
     };

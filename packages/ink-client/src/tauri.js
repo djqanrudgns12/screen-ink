@@ -5,8 +5,6 @@ import { encodeAnnotatedCommit } from './index.js';
 import { primeDrawFrameListener, readDrawFrame } from './drawFrame.js';
 import { createEventHub } from './hub.js';
 
-const cmd = (name, args, options) => invoke(`plugin:screen-ink|${name}`, args, options);
-
 /**
  * 판서 내보내기: 원본 바이트를 그대로 본문으로(base64 없음), 크기·동작은 머리글로(draw_export).
  * Uint8ClampedArray(getImageData)도 복사 없이 Uint8Array로 본다.
@@ -50,10 +48,14 @@ const VIEW_EVENTS = Object.freeze({
 });
 
 /**
- * @param {{ view?: string }} [opts]
+ * @param {{ view?: string, _invoke?: typeof invoke, _listen?: typeof listen, _emitTo?: typeof emitTo }} [opts]
  * @returns {import('./index.js').InkClient}
  */
 export function createTauriClient(opts = {}) {
+  const invokeFn = opts._invoke ?? invoke;
+  const listenFn = opts._listen ?? listen;
+  const emitToFn = opts._emitTo ?? emitTo;
+  const callCmd = (name, args, options) => invokeFn(`plugin:screen-ink|${name}`, args, options);
   /** @type {ReturnType<typeof createEventHub> | null} */
   let hub = null;
   const allowedEvents = opts?.view && VIEW_EVENTS[opts.view] ? new Set(VIEW_EVENTS[opts.view]) : null;
@@ -70,7 +72,7 @@ export function createTauriClient(opts = {}) {
   let pinToolbarBoundsDelivery = Promise.resolve();
 
   function ensureHub() {
-    hub ??= createEventHub(listen, allowedEvents);
+    hub ??= createEventHub(listenFn, allowedEvents);
     return hub;
   }
 
@@ -81,7 +83,11 @@ export function createTauriClient(opts = {}) {
       while (hasPendingIslandBounds) {
         hasPendingIslandBounds = false;
         const next = pendingIslandBounds;
-        await emitTo('ink-island', 'screen-ink://island-bounds', next);
+        try {
+          await emitToFn('ink-island', 'screen-ink://island-bounds', next);
+        } catch {
+          // 전송 실패 시에도 대기 중이던 최신 bounds가 있으면 계속 전달
+        }
       }
     } finally {
       islandBoundsInFlight = false;
@@ -91,26 +97,26 @@ export function createTauriClient(opts = {}) {
   return {
     getState: () => {
       if (!inflightState) {
-        inflightState = cmd('get_state').finally(() => {
+        inflightState = callCmd('get_state').finally(() => {
           inflightState = null;
         });
       }
       return inflightState;
     },
-    getStorageStats: () => cmd('get_storage_stats'),
-    updateSetting: (path, value) => cmd('update_setting', { path, value }),
-    previewShortcut: (id, combo) => cmd('preview_shortcut', { id, combo }),
-    setShortcut: (id, combo) => cmd('set_shortcut', { id, combo }),
-    resetShortcutGroup: (group) => cmd('reset_shortcut_group', { group }),
-    undo: () => cmd('undo'),
-    setHotkeysEnabled: (enabled) => cmd('set_hotkeys_enabled', { enabled }),
-    shortcutCapture: (active) => cmd('shortcut_capture', { active }),
-    savePdf: (bytes, name) => cmd('save_pdf', { bytes: Array.from(bytes), name }),
-    systemFonts: () => cmd('system_fonts'),
-    audioInputs: () => cmd('audio_inputs'),
+    getStorageStats: () => callCmd('get_storage_stats'),
+    updateSetting: (path, value) => callCmd('update_setting', { path, value }),
+    previewShortcut: (id, combo) => callCmd('preview_shortcut', { id, combo }),
+    setShortcut: (id, combo) => callCmd('set_shortcut', { id, combo }),
+    resetShortcutGroup: (group) => callCmd('reset_shortcut_group', { group }),
+    undo: () => callCmd('undo'),
+    setHotkeysEnabled: (enabled) => callCmd('set_hotkeys_enabled', { enabled }),
+    shortcutCapture: (active) => callCmd('shortcut_capture', { active }),
+    savePdf: (bytes, name) => callCmd('save_pdf', { bytes: Array.from(bytes), name }),
+    systemFonts: () => callCmd('system_fonts'),
+    audioInputs: () => callCmd('audio_inputs'),
     async run(action, id, opts) {
-      if (action === 'island.ready' && !(await hub?.islandReady)) return;
-      return cmd('run', {
+      if (action === 'island.ready' && !(await ensureHub().islandReady)) return;
+      return callCmd('run', {
         action,
         id,
         offerId: opts?.offerId ?? null,
@@ -118,8 +124,8 @@ export function createTauriClient(opts = {}) {
       });
     },
     saveLastWith: (toastId, opts, saveAs = false) =>
-      cmd('save_last_with', { toastId: toastId ?? null, opts: opts ?? null, saveAs: Boolean(saveAs) }),
-    setCaptureToastFocusable: (focusable) => cmd('set_capture_toast_focusable', { focusable: Boolean(focusable) }),
+      callCmd('save_last_with', { toastId: toastId ?? null, opts: opts ?? null, saveAs: Boolean(saveAs) }),
+    setCaptureToastFocusable: (focusable) => callCmd('set_capture_toast_focusable', { focusable: Boolean(focusable) }),
     reportIslandBounds(bounds) {
       // 스프링이 넓어지는 중에 숨더라도 중간 프레임은 건너뛰고 최신 본체 좌표(또는 숨김 null)만 직렬 전송한다.
       pendingIslandBounds = bounds;
@@ -127,82 +133,88 @@ export function createTauriClient(opts = {}) {
       return flushIslandBounds();
     },
     reportCaptureToastBounds(bounds) {
-      const sent = toastBoundsDelivery.then(() => emitTo('ink-capture-toast', 'screen-ink://capture-toast-bounds', bounds));
+      const sent = toastBoundsDelivery.then(() => emitToFn('ink-capture-toast', 'screen-ink://capture-toast-bounds', bounds));
       toastBoundsDelivery = sent.catch(() => {});
       return sent;
     },
     reportPinToolbarBounds(rects) {
-      const sent = pinToolbarBoundsDelivery.then(() => emitTo('ink-pinbar', 'screen-ink://pin-toolbar-bounds', rects));
+      const sent = pinToolbarBoundsDelivery.then(() => emitToFn('ink-pinbar', 'screen-ink://pin-toolbar-bounds', rects));
       pinToolbarBoundsDelivery = sent.catch(() => {});
       return sent;
     },
-    previewImport: () => cmd('preview_import'),
-    applyImport: (path) => cmd('apply_import', { path }),
-    resetAll: () => cmd('reset_all'),
-    overlayReady: (session, ui) => cmd('overlay_ready', {
+    previewImport: () => callCmd('preview_import'),
+    applyImport: (path) => callCmd('apply_import', { path }),
+    resetAll: () => callCmd('reset_all'),
+    overlayReady: (session, ui) => callCmd('overlay_ready', {
       session,
       monitorId: ui?.monitorId,
       epoch: ui?.epoch,
       loadMs: ui?.loadMs,
       paintMs: ui?.paintMs,
     }),
-    captureInput: (input) => cmd('capture_input', { input }),
+    captureInput: (input) => callCmd('capture_input', { input }),
     async subscribeCaptureChannel(monitorId, handler) {
       const channel = new Channel();
-      channel.onmessage = (ev) => handler(ev);
-      await cmd('capture_channel', { monitorId, onEvent: channel });
+      channel.onmessage = (ev) => {
+        try {
+          handler(ev);
+        } catch (err) {
+          console.error('[ink-client] capture channel handler error:', err);
+        }
+      };
+      await callCmd('capture_channel', { monitorId, onEvent: channel });
       return () => {
         channel.onmessage = () => {};
       };
     },
-    pinInfo: (id) => cmd('pin_info', { id }),
-    pinAction: (id, action) => cmd('pin_action', { id, action }),
-    pinZoom: (id, dy, fx, fy) => cmd('pin_zoom', { id, dy, fx, fy }),
-    pinFit: (id, width, height) => cmd('pin_fit', { id, width, height }),
-    pinReflow: (id, layoutRev, width, height) => cmd('pin_reflow', { id, layoutRev, width, height }),
-    pinResizeStart: (id, dir, insets) => cmd('pin_resize_start', { id, dir, insets: insets ?? null }),
-    pinResizeStep: (id, shiftFree) => cmd('pin_resize_step', { id, shiftFree: Boolean(shiftFree) }),
-    pinResizeEnd: (id) => cmd('pin_resize_end', { id }),
-    pinResetSize: (id) => cmd('pin_reset_size', { id }),
-    pinCopyText: (id, text) => cmd('pin_copy_text', { id, text }),
-    pinToolbarOpen: (pinId, payload) => cmd('pin_toolbar_open', { pinId, payload }),
-    pinToolbarSync: (pinId, payload) => cmd('pin_toolbar_sync', { pinId, payload }),
-    pinToolbarClose: (pinId) => cmd('pin_toolbar_close', { pinId: pinId ?? null }),
-    pinToolbarCommand: (sessionSeq, command) => cmd('pin_toolbar_command', { sessionSeq, cmd: command }),
+    pinInfo: (id) => callCmd('pin_info', { id }),
+    pinAction: (id, action) => callCmd('pin_action', { id, action }),
+    pinZoom: (id, dy, fx, fy) => callCmd('pin_zoom', { id, dy, fx, fy }),
+    pinFit: (id, width, height) => callCmd('pin_fit', { id, width, height }),
+    pinReflow: (id, layoutRev, width, height) => callCmd('pin_reflow', { id, layoutRev, width, height }),
+    pinResizeStart: (id, dir, insets) => callCmd('pin_resize_start', { id, dir, insets: insets ?? null }),
+    pinResizeStep: (id, shiftFree) => callCmd('pin_resize_step', { id, shiftFree: Boolean(shiftFree) }),
+    pinResizeEnd: (id) => callCmd('pin_resize_end', { id }),
+    pinResetSize: (id) => callCmd('pin_reset_size', { id }),
+    pinCopyText: (id, text) => callCmd('pin_copy_text', { id, text }),
+    pinToolbarOpen: (pinId, payload) => callCmd('pin_toolbar_open', { pinId, payload }),
+    pinToolbarSync: (pinId, payload) => callCmd('pin_toolbar_sync', { pinId, payload }),
+    pinToolbarClose: (pinId) => callCmd('pin_toolbar_close', { pinId: pinId ?? null }),
+    pinToolbarCommand: (sessionSeq, command) => callCmd('pin_toolbar_command', { sessionSeq, cmd: command }),
     pinToolbarLayout: (sessionSeq, barW, barH, subOpen, subW, subH) =>
-      cmd('pin_toolbar_layout', { sessionSeq, barW, barH, subOpen: Boolean(subOpen), subW: subW ?? null, subH: subH ?? null }),
-    pinToolbarSetFocusable: (sessionSeq, focusable) => cmd('pin_toolbar_set_focusable', { sessionSeq, focusable: Boolean(focusable) }),
-    pinToolbarDragStart: (sessionSeq, resetToAuto = false) => cmd('pin_toolbar_drag_start', { sessionSeq, resetToAuto: Boolean(resetToAuto) }),
-    pinToolbarDragStep: (sessionSeq) => cmd('pin_toolbar_drag_step', { sessionSeq }),
-    pinToolbarDragEnd: (sessionSeq) => cmd('pin_toolbar_drag_end', { sessionSeq }),
-    drawFrame: (session, signal) => readDrawFrame(session, signal, () => cmd('draw_frame', { session })),
-    drawReady: (session, paintMs, loadMs, renderMs) => cmd('draw_ready', { session, paintMs, loadMs, renderMs }),
-    drawFinish: (payload, summary) => cmd('draw_finish', summary ? { payload, summary } : { payload }),
-    analyticsTrack: (event, payload) => cmd('analytics_track', payload ? { event, payload } : { event }),
-    getTelemetryPreview: () => cmd('get_telemetry_preview'),
-    drawRestore: (session) => cmd('draw_restore', { session }),
-    drawExportReserve: (action, w, h, session) => cmd('draw_export_reserve', { action, w, h, session }),
+      callCmd('pin_toolbar_layout', { sessionSeq, barW, barH, subOpen: Boolean(subOpen), subW: subW ?? null, subH: subH ?? null }),
+    pinToolbarSetFocusable: (sessionSeq, focusable) => callCmd('pin_toolbar_set_focusable', { sessionSeq, focusable: Boolean(focusable) }),
+    pinToolbarDragStart: (sessionSeq, resetToAuto = false) => callCmd('pin_toolbar_drag_start', { sessionSeq, resetToAuto: Boolean(resetToAuto) }),
+    pinToolbarDragStep: (sessionSeq) => callCmd('pin_toolbar_drag_step', { sessionSeq }),
+    pinToolbarDragEnd: (sessionSeq) => callCmd('pin_toolbar_drag_end', { sessionSeq }),
+    drawFrame: (session, signal) => readDrawFrame(session, signal, () => callCmd('draw_frame', { session })),
+    drawReady: (session, paintMs, loadMs, renderMs) => callCmd('draw_ready', { session, paintMs, loadMs, renderMs }),
+    drawFinish: (payload, summary) => callCmd('draw_finish', summary ? { payload, summary } : { payload }),
+    analyticsTrack: (event, payload) => callCmd('analytics_track', payload ? { event, payload } : { event }),
+    getTelemetryPreview: () => callCmd('get_telemetry_preview'),
+    drawRestore: (session) => callCmd('draw_restore', { session }),
+    drawExportReserve: (action, w, h, session) => callCmd('draw_export_reserve', { action, w, h, session }),
     drawExport: (action, bytes, meta) => {
       const { body, headers } = exportRequest(action, bytes, meta);
-      return cmd('draw_export', body, { headers });
+      return callCmd('draw_export', body, { headers });
     },
-    drawIsland: (patch) => cmd('draw_island', { patch }),
-    drawPenMetrics: (sample) => cmd('draw_pen_metrics', { sample }),
-    zoomInput: (input) => cmd('zoom_input', { input }),
-    captureAnnotations: (session, monitorId, items, data) => cmd('capture_annotations', data !== undefined ? { session, monitorId, items, data } : { session, monitorId, items }),
+    drawIsland: (patch) => callCmd('draw_island', { patch }),
+    drawPenMetrics: (sample) => callCmd('draw_pen_metrics', { sample }),
+    zoomInput: (input) => callCmd('zoom_input', { input }),
+    captureAnnotations: (session, monitorId, items, data) => callCmd('capture_annotations', data !== undefined ? { session, monitorId, items, data } : { session, monitorId, items }),
     // 원본 바이트 IPC(tauri::ipc::Request body) — base64 없음
-    captureCommitAnnotated: (meta, rgba) => invoke('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba)),
-    exportDiagnostics: (opts) => cmd('export_diagnostics', { includeShortcuts: opts?.includeShortcuts ?? true }),
-    getUpdateState: () => cmd('get_update_state'),
-    timerReady: () => cmd('timer_ready'),
-    timerSetCaptureExclude: (exclude) => cmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
-    timerOtherRects: () => cmd('timer_other_rects'),
-    timerClaimAudio: (kind) => cmd('timer_claim_audio', { kind }),
-    timerSetActive: (active) => cmd('timer_set_active', { active: Boolean(active) }),
-    timerForceCloseAll: () => cmd('timer_force_close_all'),
-    reportSelfLayout: (payload) => cmd('report_self_layout', payload),
-    getUpdateCheckResult: (requestId) => cmd('get_update_check_result', { requestId }),
-    uiLog: (level, message) => cmd('ui_log', { level, message: String(message ?? '').slice(0, 400) }).catch(() => {}),
+    captureCommitAnnotated: (meta, rgba) => invokeFn('plugin:screen-ink|capture_commit_annotated', encodeAnnotatedCommit(meta, rgba)),
+    exportDiagnostics: (opts) => callCmd('export_diagnostics', { includeShortcuts: opts?.includeShortcuts ?? true }),
+    getUpdateState: () => callCmd('get_update_state'),
+    timerReady: () => callCmd('timer_ready'),
+    timerSetCaptureExclude: (exclude) => callCmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
+    timerOtherRects: () => callCmd('timer_other_rects'),
+    timerClaimAudio: (kind) => callCmd('timer_claim_audio', { kind }),
+    timerSetActive: (active) => callCmd('timer_set_active', { active: Boolean(active) }),
+    timerForceCloseAll: () => callCmd('timer_force_close_all'),
+    reportSelfLayout: (payload) => callCmd('report_self_layout', payload),
+    getUpdateCheckResult: (requestId) => callCmd('get_update_check_result', { requestId }),
+    uiLog: (level, message) => callCmd('ui_log', { level, message: String(message ?? '').slice(0, 400) }).catch(() => {}),
     whenUpdateReady() {
       return ensureHub().updateReady;
     },
