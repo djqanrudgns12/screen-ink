@@ -1098,10 +1098,14 @@
         y: ev.clientY - rootRect.top,
         deltaY: ev.deltaY,
         deltaMode: ev.deltaMode,
+        // 비표준 wheelDeltaY(Windows 한 칸 = 120): 마우스 휠 칸과 터치패드를 가른다(zoomMotion.wheelNotches)
+        wheelDeltaY: /** @type {any} */ (ev).wheelDeltaY,
+        t: normalizeEventTimestamp(ev.timeStamp),
         ctrlKey: ev.ctrlKey,
         metaKey: ev.metaKey,
       }),
     );
+    // 확대는 목표 배율만 정해 두고 rAF(tick)가 부드럽게 따라간다 — needsTick이 닿을 때까지 프레임을 잇는다
     schedule();
   }
 

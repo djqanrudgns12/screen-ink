@@ -54,6 +54,7 @@ import {
   matchDrawKey,
   normalizeCombo,
 } from './drawKeys.js';
+import { advanceScale, createWheelReader, wheelTargetScale } from './zoomMotion.js';
 
 import { INK_COLORS, INK_COLOR_CODES } from '../models/palette.js';
 import { translate } from '../i18n/core.js';
@@ -226,14 +227,6 @@ export const ERASER_WIDTH_MUL = 1.5;
 /** 고르기 판정 여유·핸들 반경(CSS px). */
 export const SELECT_TOLERANCE_PX = 6;
 export const HANDLE_RADIUS_PX = 8;
-/**
- * 휠 한 단계로 볼 누적 deltaY(px).
- * Windows WebView2 마우스 휠 한 칸 = 100 px(고해상도/프리시전은 누적 후 나머지 유지),
- * macOS WebKit 마우스 휠 한 칸 = 40 px(Alt+1 휠 정밀도 보강).
- */
-export const WHEEL_STEP_DELTA_WIN = 100;
-export const WHEEL_STEP_DELTA_MAC = 40;
-export const WHEEL_STEP_DELTA = WHEEL_STEP_DELTA_MAC;
 /** 휠 확대/축소 및 손 모드 복귀 직후 가장자리 자동 밀기를 잠시 막는 보호 시간(ms). */
 export const EDGE_PUSH_SUPPRESS_MS = 250;
 /** 화살표 머리 길이 = 굵기 × 3.5(최소 6). */
@@ -828,8 +821,14 @@ export class InkEngine {
     this.syncActiveInkColor('frame');
     /** @type {{ kind: 'append', page: number, item: Item } | { kind: 'full' }} */
     this.lastChange = { kind: 'full' };
-    this.zoomWheelAcc = 0;
+    /** 휠 사건 → 칸(마우스 휠 칸 / 트랙패드 소수 칸, Alt+2와 같은 단위). */
+    this.wheelReader = createWheelReader(this.platform);
+    /** Ctrl(맥 Cmd)+휠 굵기: 트랙패드처럼 칸의 소수배로 오는 휠의 누적 칸 수(방향이 바뀌면 버림). */
     this.widthWheelAcc = 0;
+    /** 휠이 정한 목표 배율 — 화면 배율이 다가가는 동안만 숫자(Alt+2 `LiveZoomView.target`), 닿으면 null. @type {number | null} */
+    this.zoomTarget = null;
+    /** 마지막 휠 자리(화면 CSS) — 커서를 모를 때(창 밖) 확대 고정점. @type {{ x: number, y: number } | null} */
+    this.zoomAnchor = null;
     this.edgePushCooldownMs = this.config.zoomLinked ? EDGE_PUSH_SUPPRESS_MS : 0;
     /** @type {number | null} */
     this.cooldownLastTick = null;
@@ -997,7 +996,8 @@ export class InkEngine {
       }),
       tool: this.tool,
       widthPx: this.widthPx,
-      zoom: this.view.s,
+      // 휠 확대가 움직이는 동안 섬은 목표 배율을 바로 보인다(Alt+2와 같음 — 프레임마다 글자·IPC가 바뀌지 않게)
+      zoom: this.zoomTarget ?? this.view.s,
       background: this.background,
       board: this.doc.mode === 'board',
       pageIndex: this.doc.activePage,
@@ -1247,11 +1247,13 @@ export class InkEngine {
 
   /** 보관·내보내기용 문서 JSON(보기 포함). */
   exportDocument() {
-    return cloneInkDocument(this.doc, this.view);
+    // 구조 복사(Phase 3) + 휠 확대가 움직이는 중이면 목표 배율로 저장(⌥1 휠 확대)
+    return cloneInkDocument(this.doc, this.settledView());
   }
 
-  /** rAF로 tick을 계속 불러야 하는지(멈춤 판정·가장자리 밀기). */
+  /** rAF로 tick을 계속 불러야 하는지(휠 확대 움직임·멈춤 판정·가장자리 밀기). */
   needsTick() {
+    if (this.zoomTarget != null) return true;
     const g = this.gesture;
     if (g?.kind === 'draw' && !g.held && this.freehandHoldEligible(g)) return true;
     if (this.suggestion) return true; // 4초 뒤 저절로 버림
@@ -1504,15 +1506,60 @@ export class InkEngine {
   }
 
   /**
-   * 확대 단계 한 칸(커서 고정점).
+   * 확대 단계 한 칸(커서 고정점, 키 입력 — 바로 바뀐다). 휠 확대가 움직이는 중이면 그 목표에서 한 칸.
    * @param {1 | -1} dir
    * @param {{ x: number, y: number } | null} [at]
    */
   zoomStep(dir, at) {
-    const next = nextZoomStep(this.view.s, dir, this.config.startZoom);
+    const base = this.zoomTarget ?? this.view.s;
+    this.cancelZoomMotion();
+    const next = nextZoomStep(base, dir, this.config.startZoom);
     if (Math.abs(next - this.view.s) < EPS) return false;
     const c = at ?? this.cursor ?? { x: this.viewport.w / 2, y: this.viewport.h / 2 };
     return this.setView(zoomAt(this.view, next, c, this.viewport, this.doc.docSize));
+  }
+
+  /**
+   * 휠 확대 고정점: 마지막 휠 자리 → 커서 → 화면 가운데. 움직이는 동안 커서를 옮겨도 휠을 굴린 자리 아래 점이 제자리에 남는다
+   * (Alt+2는 따라가기가 화면을 커서에 붙여 두므로 지금 커서가 곧 휠 자리 — 판서에는 따라가기가 없어 휠 자리를 쓴다).
+   */
+  zoomPivot() {
+    return this.zoomAnchor ?? this.cursor ?? { x: this.viewport.w / 2, y: this.viewport.h / 2 };
+  }
+
+  /** 휠 확대 움직임을 그 자리에서 멈춘다(목표를 버린다). */
+  cancelZoomMotion() {
+    this.zoomTarget = null;
+    this.zoomAnchor = null;
+  }
+
+  /** 휠 확대 움직임이 닿을 보기(움직이는 중이 아니면 지금 보기). 상태는 바꾸지 않는다. */
+  settledView() {
+    if (this.zoomTarget == null) return this.view;
+    return zoomAt(this.view, this.zoomTarget, this.zoomPivot(), this.viewport, this.doc.docSize);
+  }
+
+  /** 휠 확대 움직임을 목표 배율로 바로 끝낸다(Alt+2 복귀처럼 보기를 넘겨주기 전). */
+  finishZoomMotion() {
+    if (this.zoomTarget == null) return false;
+    const v = this.settledView();
+    this.cancelZoomMotion();
+    return this.setView(v);
+  }
+
+  /**
+   * 휠 확대 한 프레임(Alt+2 `step_view`의 배율 부분): 목표 배율로 로그 공간 지수 감쇠 + 커서 고정점.
+   * @param {number} dtSec
+   * @returns {boolean} 보기가 바뀌었는지
+   */
+  stepZoomMotion(dtSec) {
+    const target = this.zoomTarget;
+    if (target == null) return false;
+    const next = advanceScale(this.view.s, target, dtSec);
+    const changed =
+      Math.abs(next - this.view.s) >= EPS && this.setView(zoomAt(this.view, next, this.zoomPivot(), this.viewport, this.doc.docSize));
+    if (next === target) this.cancelZoomMotion();
+    return changed;
   }
 
   /** @param {number} dir */
@@ -1551,7 +1598,8 @@ export class InkEngine {
   }
 
   edgePushActive() {
-    return this.edgePushCooldownMs <= 0 && this.edgePushInZone();
+    // 휠 확대가 움직이는 동안은 밀지 않는다(커서 고정점과 다투지 않게).
+    return this.zoomTarget == null && this.edgePushCooldownMs <= 0 && this.edgePushInZone();
   }
 
   /**
@@ -2300,6 +2348,8 @@ export class InkEngine {
         }
         this.revs.active++;
       }
+      // 휠 확대가 움직이는 중이면 목표 배율로 끝내고 넘긴다(Alt+2가 마지막 휠 배율에서 이어받게).
+      this.finishZoomMotion();
       return [{ type: 'returnToZoom', view: { ...this.view } }];
     }
     if (this.editing) this.commitText();
@@ -2874,52 +2924,68 @@ export class InkEngine {
   // ── 휠 · tick ──
 
   /**
-   * 휠: 그냥 = 확대 단계(0.1× 격자, 커서 고정점), Ctrl(맥 Cmd)+휠 = 굵기 1~30(고른 항목이 있으면 그 굵기).
-   * @param {{ x: number, y: number, deltaY: number, deltaMode?: number, ctrlKey?: boolean, metaKey?: boolean }} e
+   * 휠: 그냥 = 확대(Alt+2와 같은 움직임), Ctrl(맥 Cmd)+휠 = 굵기 1~30(고른 항목이 있으면 그 굵기).
+   * 확대는 목표 배율만 바로 옮기고(마우스 휠 칸 = 0.1× 격자, 트랙패드 = 칸의 소수배로 연속),
+   * 화면은 tick이 목표로 부드럽게 다가간다(`stepZoomMotion`, 커서 고정점).
+   * @param {{ x: number, y: number, deltaY: number, deltaMode?: number, wheelDeltaY?: number, t?: number, ctrlKey?: boolean, metaKey?: boolean }} e
    * @returns {InkEffect[]}
    */
   wheel(e) {
     this.cursor = { x: e.x, y: e.y };
-    const stepDelta = this.platform === 'macos' ? WHEEL_STEP_DELTA_MAC : WHEEL_STEP_DELTA_WIN;
-    const mode = e.deltaMode ?? 0;
-    const raw = mode === 1 ? e.deltaY * (stepDelta / 3) : mode === 2 ? e.deltaY * stepDelta : e.deltaY;
-    if (!Number.isFinite(raw) || raw === 0) return [];
+    const w = this.wheelReader.read(e, e.t);
+    if (!w) return [];
     const widthMode = this.platform === 'macos' ? Boolean(e.metaKey) : Boolean(e.ctrlKey);
-    const key = widthMode ? 'widthWheelAcc' : 'zoomWheelAcc';
-    if (this[key] !== 0 && Math.sign(this[key]) !== Math.sign(raw)) this[key] = 0;
-    this[key] += raw;
-    const steps = Math.trunc(this[key] / stepDelta);
-    if (steps === 0) return [];
-    this[key] -= steps * stepDelta;
-    const dir = steps < 0 ? 1 : -1;
-    const count = Math.abs(steps);
-    let changed = false;
-    for (let i = 0; i < count; i++) {
-      const stepChanged = widthMode ? this.changeWidth(dir) : this.zoomStep(dir, { x: e.x, y: e.y });
-      if (!stepChanged) {
-        this[key] = 0;
-        break;
-      }
-      changed = true;
-    }
-    if (changed) {
-      if (!widthMode) {
-        this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
-        this.cooldownLastTick = null;
-      }
-      this.notify();
-    }
+    if (widthMode) return this.wheelWidth(w);
+    const base = this.zoomTarget ?? this.view.s;
+    const next = wheelTargetScale(base, w.notches, w.discrete);
+    if (Math.abs(next - base) < EPS) return this.takeEffects();
+    this.zoomTarget = next;
+    this.zoomAnchor = { x: e.x, y: e.y };
+    this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
+    this.cooldownLastTick = null;
     return this.takeEffects();
   }
 
   /**
-   * 화면 프레임마다(rAF): 0.5초 멈춤 판정 + 가장자리 밀기(02 §3.4).
+   * Ctrl(맥 Cmd)+휠 굵기: 마우스 휠 칸은 사건마다 적어도 한 단계, 트랙패드는 칸을 모아 한 단계.
+   * @param {{ notches: number, discrete: boolean }} w
+   * @returns {InkEffect[]}
+   */
+  wheelWidth(w) {
+    let steps;
+    if (w.discrete) {
+      this.widthWheelAcc = 0;
+      steps = Math.sign(w.notches) * Math.max(1, Math.round(Math.abs(w.notches)));
+    } else {
+      if (this.widthWheelAcc !== 0 && Math.sign(this.widthWheelAcc) !== Math.sign(w.notches)) this.widthWheelAcc = 0;
+      this.widthWheelAcc += w.notches;
+      // 0.1 열 번 = 0.9999…도 한 단계로(부동소수 오차)
+      steps = Math.trunc(this.widthWheelAcc + Math.sign(this.widthWheelAcc) * 1e-9);
+      this.widthWheelAcc -= steps;
+    }
+    if (steps === 0) return [];
+    const dir = steps < 0 ? 1 : -1;
+    let changed = false;
+    for (let i = 0; i < Math.abs(steps); i++) {
+      if (!this.changeWidth(dir)) {
+        this.widthWheelAcc = 0;
+        break;
+      }
+      changed = true;
+    }
+    if (changed) this.notify();
+    return this.takeEffects();
+  }
+
+  /**
+   * 화면 프레임마다(rAF): 휠 확대 움직임 + 0.5초 멈춤 판정 + 가장자리 밀기(02 §3.4).
    * @param {number} t  performance.now()
    * @returns {InkEffect[]}
    */
   tick(t) {
     // 첫 프레임은 시각만 기록, 쉬었다 다시 돌면(> 100 ms) 한 프레임으로 본다(순간 이동 방지).
-    const gap = this.lastTick == null ? 0 : t - this.lastTick;
+    const firstTick = this.lastTick == null;
+    const gap = firstTick ? 0 : t - this.lastTick;
     const dt = gap > 100 ? 1000 / 60 : gap;
     this.lastTick = t;
     if (this.edgePushCooldownMs > 0) {
@@ -2936,6 +3002,8 @@ export class InkEngine {
     const g = this.gesture;
     if (g?.kind === 'draw') changed = this.checkHold(t) || changed;
     if (this.suggestion && t >= this.suggestion.expiresAt) changed = this.dropSuggestion() || changed;
+    // 휠 확대는 첫 프레임부터 움직인다(쉬다 온 첫 휠도 한 프레임만큼 바로 반응 — Alt+2 틱과 같은 느낌).
+    if (this.zoomTarget != null) changed = this.stepZoomMotion((firstTick ? 1000 / 60 : dt) / 1000) || changed;
     if (this.edgePushActive() && this.cursor) {
       const push = edgePushDelta(this.cursor, this.viewport, dt);
       if (this.setView(panBy(this.view, push.dx, push.dy, this.viewport, this.doc.docSize))) {
@@ -3128,6 +3196,7 @@ export class InkEngine {
         return [{ type: 'restore' }];
       case 'd-center':
         // 커서 가운데 + 1× 복귀(A §2.6). 실제 커서 옮기기는 바깥(centerCursor)이 맡는다.
+        this.cancelZoomMotion();
         this.setView(IDENTITY_VIEW);
         return [{ type: 'centerCursor' }];
       case 'd-zin':
@@ -3182,7 +3251,8 @@ export class InkEngine {
       this.exitPanMode({ swallow: false });
       return [];
     }
-    if (!this.config.zoomLinked && this.view.s > 1 + EPS) {
+    if (!this.config.zoomLinked && (this.view.s > 1 + EPS || this.zoomTarget != null)) {
+      this.cancelZoomMotion();
       this.setView(IDENTITY_VIEW);
       return [];
     }
