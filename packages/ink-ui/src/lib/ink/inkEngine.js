@@ -298,6 +298,15 @@ export function createInkDocument(opts = {}) {
   const defaultBg = mode === 'board' ? DEFAULT_BOARD_ID : 'frame';
   const background = normalizeBackgroundId(opts.background ?? defaultBg, DEFAULT_BOARD_ID);
   const resolvedRootBg = mode === 'board' && background === 'frame' ? DEFAULT_BOARD_ID : background;
+  const rawPages = Array.isArray(opts.pages) && opts.pages.length > 0 ? opts.pages : null;
+  const pages = rawPages
+    ? rawPages.map((p, idx) => ({
+        ...p,
+        id: typeof p?.id === 'string' && p.id ? p.id : `page-${idx + 1}`,
+        background: normalizeBackgroundId(p?.background, DEFAULT_BOARD_ID),
+        items: Array.isArray(p?.items) ? p.items.slice() : [],
+      }))
+    : [{ id: 'page-1', background: resolvedRootBg, items: [] }];
   return {
     schemaVersion: INK_SCHEMA_VERSION,
     id: opts.id ?? `${mode}-0`,
@@ -309,14 +318,8 @@ export function createInkDocument(opts = {}) {
     scale,
     frameId: opts.frameId ?? null,
     background: resolvedRootBg,
-    pages: opts.pages
-      ? opts.pages.map((p) => ({
-          ...p,
-          background: normalizeBackgroundId(p.background, DEFAULT_BOARD_ID),
-          items: p.items.slice(),
-        }))
-      : [{ id: 'page-1', background: resolvedRootBg, items: [] }],
-    activePage: opts.activePage ?? 0,
+    pages,
+    activePage: clamp(opts.activePage ?? 0, 0, pages.length - 1),
     view: { ...(opts.view ?? IDENTITY_VIEW) },
   };
 }

@@ -6,6 +6,7 @@
 
 /** 화살표 머리 날개 각도(도). */
 export const ARROW_HEAD_DEG = 28;
+const ARROW_HEAD_DEFAULT_MUL = 3.5;
 /** 펜 필압 최대 배수(0.6 + 0.8 × 1). */
 const MAX_PRESSURE_MUL = 1.4;
 
@@ -170,7 +171,9 @@ export function itemBBox(item) {
         { x: item.x1, y: item.y1 },
         { x: item.x2, y: item.y2 },
       ];
-      if (item.shape === 'arrow') pts.push(...arrowHeadPoints(item.x1, item.y1, item.x2, item.y2, item.headLen ?? 0));
+      if (item.shape === 'arrow') {
+        pts.push(...arrowHeadPoints(item.x1, item.y1, item.x2, item.y2, item.headLen ?? item.width * ARROW_HEAD_DEFAULT_MUL));
+      }
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
@@ -181,7 +184,8 @@ export function itemBBox(item) {
         if (p.x > maxX) maxX = p.x;
         if (p.y > maxY) maxY = p.y;
       }
-      return inflateRect({ x: minX, y: minY, w: maxX - minX, h: maxY - minY }, half);
+      const pad = item.shape === 'rect' ? half * Math.SQRT2 : half;
+      return inflateRect({ x: minX, y: minY, w: maxX - minX, h: maxY - minY }, pad);
     }
     case 'text':
     case 'mosaic':
@@ -212,7 +216,7 @@ function outlines(item) {
   const { x1, y1, x2, y2 } = item;
   if (item.shape === 'line') return [[{ x: x1, y: y1 }, { x: x2, y: y2 }]];
   if (item.shape === 'arrow') {
-    const [l, r] = arrowHeadPoints(x1, y1, x2, y2, item.headLen ?? 0);
+    const [l, r] = arrowHeadPoints(x1, y1, x2, y2, item.headLen ?? item.width * ARROW_HEAD_DEFAULT_MUL);
     return [
       [{ x: x1, y: y1 }, { x: x2, y: y2 }],
       [l, { x: x2, y: y2 }, r],

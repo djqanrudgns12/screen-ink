@@ -51,3 +51,20 @@ test('W45: discardPending과 50ms 초과 스파이크 진단(detail)을 정확�
   m.reset();
   assert.deepEqual(m.detail(), { n: 0, p50: 0, p95: 0, max: 0, over50: 0 });
 });
+
+test('A-13: 링 버퍼 덮어쓰기 후에도 detail의 max·over50·maxIndex·maxKind가 현재 창과 일치한다', () => {
+  const m = createPenLatencyMeter({ maxSamples: 3 });
+  m.record(200, 'down'); // 1: 스파이크지만 이후 링 버퍼에서 밀려남
+  m.record(10, 'move'); // 2
+  m.record(30, 'down'); // 3
+  m.record(20, 'move'); // 4
+  assert.deepEqual(m.detail(), {
+    n: 3,
+    p50: 20,
+    p95: 30,
+    max: 30,
+    over50: 0,
+    maxIndex: 3,
+    maxKind: 'down',
+  });
+});

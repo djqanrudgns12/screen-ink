@@ -99,3 +99,43 @@ test('화살표_bbox는_머리를_포함한다', () => {
   assert.equal(bb.x + bb.w, 202);
   assert.equal(hitItemAtPoint(a, 190, 96, 1), true, '날개 위');
 });
+
+test('A-13: headLen 생략 화살표 머리와 굵은 사각형 miter 모서리가 bbox에 포함된다', () => {
+  const arrowNoHead = withBBox({
+    id: 'a-default',
+    kind: 'shape',
+    shape: 'arrow',
+    color: 'O',
+    width: 10,
+    opacity: 1,
+    dashed: false,
+    x1: 0,
+    y1: 100,
+    x2: 200,
+    y2: 100,
+  });
+  const headLen = 10 * 3.5;
+  const wingDy = headLen * Math.sin((28 * Math.PI) / 180) + 5;
+  assert.ok(arrowNoHead.bbox.y <= 100 - wingDy + 0.01);
+  assert.ok(arrowNoHead.bbox.y + arrowNoHead.bbox.h >= 100 + wingDy - 0.01);
+  assert.equal(hitItemAtPoint(arrowNoHead, 175, 100 - headLen * Math.sin((28 * Math.PI) / 180) * 0.7, 1), true);
+
+  const thickRect = withBBox({
+    id: 'r-thick',
+    kind: 'shape',
+    shape: 'rect',
+    color: 'B',
+    width: 60,
+    opacity: 1,
+    dashed: false,
+    x1: 100,
+    y1: 100,
+    x2: 200,
+    y2: 180,
+  });
+  const pad = 30 * Math.SQRT2;
+  assert.ok(Math.abs(thickRect.bbox.x - (100 - pad)) < 1e-6);
+  assert.ok(Math.abs(thickRect.bbox.y - (100 - pad)) < 1e-6);
+  assert.ok(Math.abs(thickRect.bbox.w - (100 + pad * 2)) < 1e-6);
+  assert.ok(Math.abs(thickRect.bbox.h - (80 + pad * 2)) < 1e-6);
+});

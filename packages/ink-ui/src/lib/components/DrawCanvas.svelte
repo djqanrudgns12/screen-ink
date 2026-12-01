@@ -1,6 +1,6 @@
 <script>
   import { onMount, untrack } from 'svelte';
-  import { viewToDoc } from '../ink/coords.js';
+  import { normalizeEventTimestamp, viewToDoc } from '../ink/coords.js';
   import { acquirePooledWebglBg, releasePooledWebglBg } from '../ink/webglBg.js';
   import {
     bakeItem,
@@ -492,6 +492,7 @@
           requestBoardAssets(bg, {
             physW: canvasW,
             physH: canvasH,
+            scope: surfaceCache,
             onReady: () => {
               if (!bakedCtx) return;
               surfaceCache.clear();
@@ -732,7 +733,7 @@
     return {
       x: ev.clientX - rootRect.left,
       y: ev.clientY - rootRect.top,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
       button: parent.button,
       pressure: ev.pressure,
       pointerType: parent.pointerType,
@@ -856,8 +857,9 @@
       return;
     }
     pressing = ev.button === 0;
-    emit(engine.pointerDown(sampleOf(ev)));
-    if (engine.gesture?.kind === 'draw') meter.mark(ev.timeStamp, 'down');
+    const sample = sampleOf(ev);
+    emit(engine.pointerDown(sample));
+    if (engine.gesture?.kind === 'draw') meter.mark(sample.t, 'down');
     ringVisible = true;
     moveRing(ev);
     schedule();
@@ -876,11 +878,12 @@
     const batch = [];
     for (let i = 0; i < rawSamples.length; i++) batch.push(sampleOf(rawSamples[i], ev));
     emit(engine.pointerMoveBatch(batch));
+    const lastTs = batch[batch.length - 1].t;
     if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
-      uiPerf.markInput(ev.timeStamp);
+      uiPerf.markInput(lastTs);
     }
     if (engine.gesture?.kind === 'draw') {
-      meter.mark(ev.timeStamp, 'move');
+      meter.mark(lastTs, 'move');
       schedule();
     }
     moveRing(ev);
@@ -947,7 +950,7 @@
       engine.doubleClick({
         x: ev.clientX - rootRect.left,
         y: ev.clientY - rootRect.top,
-        t: ev.timeStamp,
+        t: normalizeEventTimestamp(ev.timeStamp),
         button: 0,
       }),
     );
@@ -991,7 +994,7 @@
       isComposing: ev.isComposing,
       keyCode: ev.keyCode,
       repeat: ev.repeat,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
     };
   }
 

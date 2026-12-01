@@ -1,6 +1,7 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
+  import { normalizeEventTimestamp } from '../ink/coords.js';
   import { bakeItem, createCanvasTextMeasurer, renderActive, renderItems, resolveInkColor } from '../ink/canvasRender.js';
   import { annotTarget, computeContentBakedRect, computeLiveClipInset, layerView, mosaicItem } from '../models/captureAnnotate.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
@@ -270,7 +271,7 @@
     return {
       x: ev.clientX - rootRect.left - v.tx,
       y: ev.clientY - rootRect.top - v.ty,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
       button: parent.button,
       pressure: ev.pressure,
       pointerType: parent.pointerType,
@@ -397,7 +398,7 @@
     engine.doubleClick({
       x: ev.clientX - rootRect.left - v.tx,
       y: ev.clientY - rootRect.top - v.ty,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
       button: 0,
     });
     schedule();

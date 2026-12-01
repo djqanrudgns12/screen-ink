@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   IDENTITY_VIEW,
   centerOn,
+  clamp,
   clampView,
   docRectToPhys,
   docSizeOf,
@@ -11,6 +12,7 @@ import {
   docToView,
   edgePushDelta,
   nextZoomStep,
+  normalizeEventTimestamp,
   panBy,
   physToDoc,
   screenWidthToDoc,
@@ -113,4 +115,17 @@ test('가운데로_옮기기와_미니맵_보이는_비율', () => {
   const frac = visibleDocFraction({ s: 2, tx: -960, ty: -540 }, VP, DOC);
   assert.deepEqual(frac, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
   assert.deepEqual(clampView({ s: 12, tx: 99, ty: 99 }, VP, DOC), { s: 8, tx: 0, ty: 0 });
+});
+
+test('A-13: clamp은 NaN·역전 범위(hi < lo)를 안전하게 가두고, 이벤트 시계 정규화가 혼용을 막는다', () => {
+  assert.equal(clamp(0, 0, -1), 0);
+  assert.equal(clamp(NaN, 5, 10), 5);
+  assert.equal(clamp(Infinity, 0, 10), 10);
+  assert.equal(clamp(-Infinity, 0, 10), 0);
+  assert.equal(clamp(3, 0, Number.POSITIVE_INFINITY), 3);
+
+  assert.equal(normalizeEventTimestamp(992, 1000), 992);
+  assert.equal(normalizeEventTimestamp(Date.now(), 1000), 1000);
+  assert.equal(normalizeEventTimestamp(0, 1000), 1000);
+  assert.equal(normalizeEventTimestamp(Number.NaN, 1000), 1000);
 });

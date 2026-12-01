@@ -30,15 +30,14 @@ export function createPenLatencyMeter(opts = {}) {
   const cap = opts.maxSamples ?? PEN_METRICS_MAX_SAMPLES;
   /** @type {number[]} */
   let samples = [];
+  /** @type {('down' | 'move')[]} */
+  let kinds = [];
+  /** @type {number[]} */
+  let seqIndices = [];
   let head = 0;
   /** @type {Array<{ t: number, kind: 'down' | 'move' }>} */
   let pending = [];
   let totalSeen = 0;
-  let over50Count = 0;
-  let maxVal = -1;
-  let maxIndex = 0;
-  /** @type {'down' | 'move' | undefined} */
-  let maxKind = undefined;
 
   /**
    * @param {number} ms
@@ -48,15 +47,14 @@ export function createPenLatencyMeter(opts = {}) {
     if (!(ms >= 0) || !Number.isFinite(ms)) return;
     const normKind = kind === 'down' ? 'down' : 'move';
     totalSeen += 1;
-    if (ms > PEN_LATENCY_SPIKE_MS) over50Count += 1;
-    if (ms > maxVal) {
-      maxVal = ms;
-      maxIndex = totalSeen;
-      maxKind = normKind;
-    }
-    if (samples.length < cap) samples.push(ms);
-    else {
+    if (samples.length < cap) {
+      samples.push(ms);
+      kinds.push(normKind);
+      seqIndices.push(totalSeen);
+    } else {
       samples[head] = ms;
+      kinds[head] = normKind;
+      seqIndices[head] = totalSeen;
       head = (head + 1) % cap;
     }
   };
@@ -94,6 +92,22 @@ export function createPenLatencyMeter(opts = {}) {
     /** @returns {PenLatencyDetail} */
     detail() {
       const base = summarizeLatency(samples);
+      const len = samples.length;
+      let over50Count = 0;
+      let maxVal = -1;
+      let maxIndex = 0;
+      /** @type {'down' | 'move' | undefined} */
+      let maxKind = undefined;
+      for (let i = 0; i < len; i++) {
+        const idx = len < cap ? i : (head + i) % cap;
+        const val = samples[idx];
+        if (val > PEN_LATENCY_SPIKE_MS) over50Count += 1;
+        if (val > maxVal) {
+          maxVal = val;
+          maxIndex = seqIndices[idx];
+          maxKind = kinds[idx];
+        }
+      }
       return {
         ...base,
         over50: over50Count,
@@ -102,13 +116,11 @@ export function createPenLatencyMeter(opts = {}) {
     },
     reset() {
       samples = [];
+      kinds = [];
+      seqIndices = [];
       pending = [];
       head = 0;
       totalSeen = 0;
-      over50Count = 0;
-      maxVal = -1;
-      maxIndex = 0;
-      maxKind = undefined;
     },
   };
 }

@@ -1,7 +1,7 @@
 <script>
   import { untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
-  import { docToView } from '../ink/coords.js';
+  import { docToView, normalizeEventTimestamp } from '../ink/coords.js';
   import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
   import { resolveInkColor } from '../ink/canvasRender.js';
   import {
@@ -366,7 +366,7 @@
       onkeydown={handleTextKeyDown}
       onkeyup={handleTextKeyUp}
       oncompositionstart={() => engine.compositionStart()}
-      oncompositionend={(ev) => engine.compositionEnd(ev.timeStamp)}
+      oncompositionend={(ev) => engine.compositionEnd(normalizeEventTimestamp(ev.timeStamp))}
     ></textarea>
   </div>
 {/if}

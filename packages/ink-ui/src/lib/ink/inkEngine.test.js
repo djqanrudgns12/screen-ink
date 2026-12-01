@@ -1431,3 +1431,21 @@ test('글자_편집중이동_정렬_배지스타일_글꼴_크기_및_키보드�
   assert.equal(cap.editing?.id, cap.items[0].id);
 });
 
+test('A-13: 손상 문서(pages: []·비배열 items) 복원 시 예외 없이 빈 페이지를 보정한다', () => {
+  const emptyDoc = createInkDocument({ pages: [], activePage: 0 });
+  assert.equal(emptyDoc.pages.length, 1);
+  assert.equal(emptyDoc.activePage, 0);
+
+  const e = engine();
+  const fx = e.restoreKept(/** @type {any} */ ({ document: { pages: [], activePage: 0 } }), 'same');
+  assert.ok(Array.isArray(fx));
+  assert.equal(e.doc.pages.length, 1);
+  assert.equal(e.doc.activePage, 0);
+  assert.ok(e.page && Array.isArray(e.items));
+
+  const malformed = createInkDocument(/** @type {any} */ ({ pages: [{ id: 'p0', items: null }], activePage: 99 }));
+  assert.equal(malformed.pages.length, 1);
+  assert.deepEqual(malformed.pages[0].items, []);
+  assert.equal(malformed.activePage, 0);
+});
+
