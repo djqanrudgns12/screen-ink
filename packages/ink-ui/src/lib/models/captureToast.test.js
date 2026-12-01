@@ -127,3 +127,14 @@ test('포맷 분할·실측 파일 크기·옵션 기본값 계산', () => {
   assert.equal(saveView.savedSizeLabel, '142.0 KB');
   assert.equal(saveView.savedFormatTag, 'JPG');
 });
+
+test('저장 해상도 기본값은 아는 값만 넘기고 모르는 값은 원본으로', () => {
+  for (const scaleMode of ['logical1x', 'half', 'max1920']) {
+    const view = buildCaptureToastView(baseEvent({ scaleMode }), { lang: 'ko', os: 'windows' });
+    assert.equal(view.defaultOpts.scaleMode, scaleMode);
+  }
+  for (const scaleMode of [undefined, 'bogus', 2]) {
+    const view = buildCaptureToastView(baseEvent({ scaleMode }), { lang: 'ko', os: 'windows' });
+    assert.equal(view.defaultOpts.scaleMode, 'native', String(scaleMode));
+  }
+});

@@ -753,6 +753,12 @@
   }
 
 
+  .ink-toast-options {
+    --ink-size-select-bg: var(--ink-toast-cta-ghost-bg);
+    --ink-size-select-fg: var(--ink-toast-cta-ghost-text);
+    --ink-size-select-border: var(--ink-toast-cta-ghost-border);
+  }
+
   .ink-toast-opt-note {
     font-size: 11px;
     color: var(--ink-toast-text-meta);

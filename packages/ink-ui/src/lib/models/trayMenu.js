@@ -29,14 +29,15 @@ export function resolveTrayTiles(quickMode = 'screen') {
   ];
 }
 
+/** 트레이 [캡처 더 보기] 펼침 목록 — id = 전역 단축키 칸 = `capture.<id>` 액션. */
 export const EXTRA_CAPTURE_ACTIONS = [
   { id: 'desktop', icon: 'monitor' },
   { id: 'pickWindow', icon: 'window' },
-  { id: 'fixed', icon: 'region' },
-  { id: 'freehand', icon: 'region' },
-  { id: 'scroll', icon: 'region' },
-  { id: 'repeat', icon: 'restore' },
-  { id: 'delay', icon: 'timer' },
+  { id: 'fixed', icon: 'crop' },
+  { id: 'freehand', icon: 'pen-tool' },
+  { id: 'scroll', icon: 'chevron-down' },
+  { id: 'repeat', icon: 'refresh-cw' },
+  { id: 'delay', icon: 'delay' },
 ];
 
 export const TRAY_TILES = resolveTrayTiles('screen');

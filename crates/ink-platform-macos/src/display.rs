@@ -92,6 +92,14 @@ pub fn alt_down() -> bool {
     CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(CGEventFlags::MaskAlternate)
 }
 
+/// ⌘·⌃·⌥·⇧ 중 하나라도 누르고 있는지(스크롤 캡처가 휠을 보내면 확대·가로 스크롤이 되는 조합).
+pub fn any_modifier_down() -> bool {
+    let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+    [CGEventFlags::MaskCommand, CGEventFlags::MaskControl, CGEventFlags::MaskAlternate, CGEventFlags::MaskShift]
+        .into_iter()
+        .any(|m| flags.contains(m))
+}
+
 /// 대상 디스플레이의 현재 주사율(Hz). 조회 불가 또는 0 이하(가상/VRR 미보고)면 60.0을 반환한다.
 pub fn refresh_hz(display: u32) -> f64 {
     let mode = CGDisplayCopyDisplayMode(display);

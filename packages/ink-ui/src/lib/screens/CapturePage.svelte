@@ -283,7 +283,7 @@
   <Group>
     {#each [['Width', 640], ['Height', 480]] as [axis, initial] (axis)}
       {@const id = `capture.fixed${axis}`}
-      <Row settingId={id} label={t(`page.capture.fixed${axis}`)}>
+      <Row settingId={id} label={t(`page.capture.fixed${axis}`)} sub={axis === 'Height' ? t('page.capture.fixedSub') : undefined}>
         <input
           class="ink-fixed-input ink-focus"
           name={id}
@@ -384,7 +384,7 @@
     border: 1px solid var(--ink-line);
     border-radius: 6px;
     background: var(--ink-bg);
-    color: var(--ink-fg);
+    color: var(--ink-text);
     font-variant-numeric: tabular-nums;
   }
 

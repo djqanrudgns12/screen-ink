@@ -102,5 +102,6 @@
   "capture.tool.pen": "펜",
   "capture.tool.rect": "사각형",
   "capture.tool.text": "글자",
-  "capture.toolbar.label": "캡처 작업 모음"
+  "capture.toolbar.label": "캡처 작업 모음",
+  "page.capture.fixedSub": "저장되는 이미지의 실제 픽셀 크기예요. 고해상도 화면에서는 화면에 더 작게 보여요."
 }

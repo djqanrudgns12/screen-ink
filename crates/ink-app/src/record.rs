@@ -614,7 +614,8 @@ impl InkService {
         if now.saturating_sub(self.rec.last_status_ms) >= STATUS_EVERY_MS {
             self.rec.last_status_ms = now;
             // 다른 모드(F1·판서)가 섬을 쓰는 중이거나 안내가 보이는 중이면 덮지 않는다
-            if now >= self.rec.quiet_until && matches!(self.mode, Mode::Recording { .. }) {
+            // 녹화 위에서 스크롤 캡처 중이면 그 섬([완료]·[취소])을 덮지 않는다
+            if now >= self.rec.quiet_until && matches!(self.mode, Mode::Recording { .. }) && self.cap.scroll.is_none() {
                 self.island(self.record_island(now.saturating_sub(self.rec.started_ms)));
             }
         }

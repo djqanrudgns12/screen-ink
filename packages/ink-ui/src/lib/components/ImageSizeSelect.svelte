@@ -15,16 +15,23 @@
 </select>
 
 <style>
+  /* 놓이는 표면이 색을 정한다: 결과 카드(어두운 유리)는 --ink-size-select-* 를 넘기고, 나머지는 팝오버·설정 토큰. */
   .ink-image-size {
     min-width: 0;
     max-width: 100%;
     height: 26px;
     padding-inline: 6px;
-    border: 1px solid var(--sp-border, var(--ink-line));
+    border: 1px solid var(--ink-size-select-border, var(--sp-border, var(--ink-line)));
     border-radius: 6px;
-    color: var(--sp-fg, var(--ink-fg));
-    background: var(--ink-bg);
+    color: var(--ink-size-select-fg, var(--sp-fg, var(--ink-text)));
+    background: var(--ink-size-select-bg, var(--ink-bg));
     font: inherit;
     font-size: 11px;
+    cursor: pointer;
+  }
+
+  .ink-image-size option {
+    color: var(--ink-text);
+    background: var(--ink-bg);
   }
 </style>

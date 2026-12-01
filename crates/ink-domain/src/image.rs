@@ -119,18 +119,13 @@ pub fn vertical_scroll_offset(w: u32, h: u32, previous: &[u8], next: &[u8]) -> O
     if stationary >= 985 {
         return Some(0);
     }
-    let mut best = (stationary, 0);
-    let mut runner_up = 0;
-    for offset in 1..=h - (h / 4).max(28) {
-        let candidate = score(offset);
-        if candidate > best.0 {
-            runner_up = best.0;
-            best = (candidate, offset);
-        } else {
-            runner_up = runner_up.max(candidate);
-        }
-    }
-    (best.1 > 0 && best.0 >= 890 && best.0 >= runner_up + 25).then_some(best.1 as u32)
+    // 오프셋마다 점수를 매긴 뒤 1등을 고른다. 2등은 1등 둘레(±반경) 밖에서만 찾는다 — 큰 글씨·흐린 경계·HiDPI 안티앨리어싱은
+    // 바로 옆 오프셋(±1~2 px)도 거의 같은 점수라, 이웃을 2등으로 세면 정상 스크롤을 "애매함"으로 거부하게 된다(비최대 억제).
+    let scores: Vec<usize> = (0..=h - (h / 4).max(28)).map(|offset| if offset == 0 { stationary } else { score(offset) }).collect();
+    let (best_offset, best) = scores.iter().copied().enumerate().fold((0, stationary), |acc, (o, v)| if v > acc.1 { (o, v) } else { acc });
+    let radius = (h / 64).max(4);
+    let runner_up = scores.iter().copied().enumerate().filter(|&(o, _)| o.abs_diff(best_offset) > radius).map(|(_, v)| v).max().unwrap_or(0);
+    (best_offset > 0 && best >= 890 && best >= runner_up + 25).then_some(best_offset as u32)
 }
 
 #[cfg(test)]
@@ -167,6 +162,22 @@ mod custom_capture_tests {
         assert_eq!(vertical_scroll_offset(w, h, &first, &frame(51, 0)), Some(51));
         assert_eq!(vertical_scroll_offset(w, h, &first, &frame(110, 0)), None);
         assert_eq!(vertical_scroll_offset(w, h, &first, &frame(0, 1000)), None);
+    }
+
+    #[test]
+    fn vertical_scroll_ignores_neighbouring_offsets_as_runner_up() {
+        // 행 두 줄씩 같은 무늬(큰 글씨·2× 화면처럼 이웃 오프셋이 거의 같은 점수) — 이웃을 2등으로 세면 거부된다
+        let (w, h) = (72, 240);
+        let frame = |start: u32| -> Vec<u8> {
+            (start..start + h)
+                .flat_map(|y| (0..w).flat_map(move |x| {
+                    let row = (y / 2).wrapping_mul(2_654_435_761);
+                    let value = (row.rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
+                    [value[0], value[1], value[2], 255]
+                }))
+                .collect()
+        };
+        assert_eq!(vertical_scroll_offset(w, h, &frame(0), &frame(64)), Some(64));
     }
 }
 

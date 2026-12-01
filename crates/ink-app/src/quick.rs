@@ -18,7 +18,8 @@ pub struct Delay {
 }
 
 impl InkService {
-    /// 트레이·명령에서 바로 캡처(단축키가 꺼져 있거나 비워 두어도): `quick`·`active`·`last`·`delay`.
+    /// 트레이·명령에서 바로 캡처(단축키가 꺼져 있거나 비워 두어도):
+    /// `quick`·`active`·`last`·`delay`·`desktop`(모든 모니터)·`repeat`(직전 캡처 반복)·`pickWindow`(창 고르기).
     pub fn start_quick(&mut self, slot: &str) {
         self.quick_hotkey(slot);
     }
@@ -127,17 +128,20 @@ impl InkService {
         self.snapshot = Some(Snapshot { id: self.session_seq, kind: CaptureKind::Region, layout, windows, cursor });
         self.cap.frames = frames;
         self.finish_shape(rect, false, quick_policy, source, polygon);
+        // 빠른 캡처 통계는 F2 화면·Shift+F1 직전 범위만 — 모든 모니터·반복 캡처를 "screen"으로 잘못 세지 않는다
         let quick_mode = match source {
-            CaptureToastSource::QuickScreen => "screen",
-            CaptureToastSource::LastRange => "last_range",
-            _ => "screen",
+            CaptureToastSource::QuickScreen => Some("screen"),
+            CaptureToastSource::LastRange => Some("last_range"),
+            _ => None,
         };
-        self.track(
-            crate::ports::TelemetryEvent::activity("capture_quick_completed", Some("capture_quick"))
-                .prop("mode", quick_mode)
-                .prop("fallback", "none")
-                .prop("blocked", false),
-        );
+        if let Some(quick_mode) = quick_mode {
+            self.track(
+                crate::ports::TelemetryEvent::activity("capture_quick_completed", Some("capture_quick"))
+                    .prop("mode", quick_mode)
+                    .prop("fallback", "none")
+                    .prop("blocked", false),
+            );
+        }
         // 고르기 모드가 아니라 `end_capture`가 비우지 않는다
         self.snapshot = None;
         self.cap.frames.clear();
@@ -160,11 +164,13 @@ impl InkService {
         self.clear_discarded_capture();
         let secs = self.settings.get("capture.delay").and_then(|v| v.as_u64()).unwrap_or(3).clamp(1, 60) as u32;
         self.rec.delay = Some(Delay { due_ms: self.clock_ms() + secs as u64 * 1000, shown: secs });
-        self.hold_delay_esc();
+        self.hold_cancel_esc();
         self.island(self.delay_island(secs));
     }
 
+    /// 대기 중인 캡처 흐름(지연 카운트다운·스크롤 캡처)을 조용히 끝낸다. 다른 모드 시작·잠금·단축키 정지·단축키 녹화가 부른다.
     pub(crate) fn cancel_delay_quiet(&mut self) {
+        self.cancel_scroll_capture();
         let had_delay = self.rec.delay.take().is_some();
         self.release_delay_esc();
         if had_delay {
@@ -181,9 +187,12 @@ impl InkService {
         }
     }
 
-    /// 사용자 결정: 카운트다운 동안만 Esc를 전용 임시 칸으로 전역 점유한다(게이트 이전 처리).
-    /// 이미 사용자가 바인딩한 전역 키와 겹치면 중복 등록하지 않고 기존 칸 경로로 처리한다.
-    fn hold_delay_esc(&mut self) {
+    /// 사용자 결정: 지연 카운트다운·스크롤 캡처 동안만 Esc를 전용 임시 칸으로 전역 점유한다(게이트 이전 처리).
+    /// 이미 사용자가 바인딩한 전역 키와 겹치면 중복 등록하지 않고 기존 칸 경로로 처리한다. 두 흐름은 동시에 돌지 않는다.
+    pub(crate) fn hold_cancel_esc(&mut self) {
+        if self.rec.delay_esc.is_some() {
+            return;
+        }
         let combo = self.settings.shortcut("c-cancel").to_string();
         let combo = if combo.is_empty() { "Esc".to_string() } else { combo };
         let Some(accel) = to_accelerator(&combo, self.platform) else { return };

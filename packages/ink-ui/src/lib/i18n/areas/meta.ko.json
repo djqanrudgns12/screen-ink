@@ -160,7 +160,7 @@
   "meta.setting.output.folder": "저장 폴더",
   "meta.setting.output.format": "이미지 파일 형식",
   "meta.setting.output.quality": "이미지 저장 화질",
-  "meta.setting.output.scaleMode": "고해상도 화면 저장 크기",
+  "meta.setting.output.scaleMode": "저장 해상도",
   "meta.setting.output.template": "파일 이름",
   "meta.setting.pin.imageFrame": "붙이기 이미지 프레임",
   "meta.setting.pin.kindThemes": "붙이기 종류별 디자인",
@@ -206,5 +206,7 @@
   "meta.storage.portable": "무설치판",
   "meta.value.countItems": "{n}개",
   "meta.value.zoomFollow.instantFull": "바로 이동",
-  "meta.value.zoomFollow.smoothFull": "가운데로 부드럽게"
+  "meta.value.zoomFollow.smoothFull": "가운데로 부드럽게",
+  "meta.setting.capture.fixedWidth": "고정 영역 너비",
+  "meta.setting.capture.fixedHeight": "고정 영역 높이"
 }

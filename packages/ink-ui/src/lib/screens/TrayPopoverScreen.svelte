@@ -164,7 +164,9 @@
     onclick={() => (captureExpanded = !captureExpanded)}
   >
     {#snippet trailing()}
-      <span aria-hidden="true">{captureExpanded ? '▾' : '▸'}</span>
+      <span class="ink-extra-chevron" data-open={captureExpanded ? 'true' : undefined} aria-hidden="true">
+        <Icon name="chevron-down" size={14} accent={false} />
+      </span>
     {/snippet}
   </MenuRow>
   {#if captureExpanded}
@@ -331,6 +333,23 @@
 </TrayPopover>
 
 <style>
+  .ink-extra-chevron {
+    display: inline-flex;
+    color: var(--ink-muted);
+    transform: rotate(-90deg);
+    transition: transform 120ms ease;
+  }
+
+  .ink-extra-chevron[data-open='true'] {
+    transform: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ink-extra-chevron {
+      transition: none;
+    }
+  }
+
   .ink-extra-capture {
     margin-inline-start: 14px;
     padding-inline-start: 4px;

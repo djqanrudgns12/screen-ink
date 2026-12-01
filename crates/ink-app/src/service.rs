@@ -23,7 +23,7 @@ const TIMING_KEEP: usize = 500;
 
 /// 단축키를 잠시 꺼도 남겨 두는 칸(`` Alt+` ``).
 pub const PAUSE_SLOT: &str = "pause";
-/// 지연 촬영 카운트다운 동안에만 임시 임대하는 취소 키(Esc) 전용 칸.
+/// 지연 촬영 카운트다운·스크롤 캡처 동안에만 임시 임대하는 취소 키(Esc) 전용 칸.
 pub const DELAY_CANCEL_SLOT: &str = "__delay_cancel__";
 const PROBE_SLOT: &str = "__probe";
 
@@ -285,14 +285,24 @@ impl InkService {
                     ],
                 )
             }
-            CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll => (
-                self.t(match kind {
-                    CaptureKind::Fixed => "island.capture.fixedTitle",
-                    CaptureKind::Freehand => "island.capture.freehandTitle",
-                    _ => "island.capture.scrollTitle",
-                }),
+            CaptureKind::Fixed => (
+                self.t("island.capture.fixedTitle"),
                 "region",
-                vec![("Esc".into(), self.t("island.hint.cancel"))],
+                vec![
+                    (self.t("island.hint.key.click"), self.t("island.hint.shoot")),
+                    ("Enter".into(), self.t("island.hint.shoot")),
+                    ("Esc".into(), self.t("island.hint.cancel")),
+                ],
+            ),
+            CaptureKind::Freehand => (
+                self.t("island.capture.freehandTitle"),
+                "region",
+                vec![(self.t("island.hint.key.drag"), self.t("island.hint.draw")), ("Esc".into(), self.t("island.hint.cancel"))],
+            ),
+            CaptureKind::Scroll => (
+                self.t("island.capture.scrollTitle"),
+                "region",
+                vec![(self.t("island.hint.key.drag"), self.t("island.hint.area")), ("Esc".into(), self.t("island.hint.cancel"))],
             ),
             CaptureKind::Record => (
                 self.t("island.capture.recordTitle"),
@@ -1266,7 +1276,11 @@ impl InkService {
     pub fn on_hotkey_at(&mut self, slot: &str, pressed: Instant) -> HotkeyOutcome {
         // 지연 취소(Esc) 전용 임시 칸은 게이트(단축키 정지·녹화·미등록)보다 먼저 처리해 전역 Esc 잠김을 막는다(CAP-01/NEW-04).
         if slot == DELAY_CANCEL_SLOT {
-            self.cancel_delay_with_notice();
+            if self.cap.scroll.is_some() {
+                self.cancel_scroll_capture();
+            } else {
+                self.cancel_delay_with_notice();
+            }
             return HotkeyOutcome::Captured;
         }
         // 녹화 중에는 운영체제가 키를 못 풀었더라도 아무것도 실행하지 않는다(R2-KEY-REC-4 이중 안전)
@@ -1412,14 +1426,15 @@ impl InkService {
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
     fn begin_capture_with_detail(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str, allow_transient: bool) {
         self.cancel_delay_quiet();
-        if self.cap.scroll.is_some() {
-            self.end_capture_quiet();
-        }
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
                 self.secure_notified = true;
                 self.island(IslandEvent::new(IslandKind::Off, self.t("island.security")).variant("security"));
             }
+            return;
+        }
+        // 맥 스크롤 캡처는 휠 사건을 보내야 한다 — 영역을 고르게 한 뒤에 막지 않고 들어가기 전에 알린다
+        if kind == CaptureKind::Scroll && self.scroll_needs_permission() {
             return;
         }
         // 새 캡처가 지난 프리뷰 카드·[판서로]·버린 주석 되살리기를 덮는다 — 쥐어 둔 프레임을 놓는다
@@ -1476,6 +1491,7 @@ impl InkService {
         let session = self.session_seq;
         self.overlay_epoch += 1;
         let overlay_epoch = self.overlay_epoch;
+        // 고정·자유형·스크롤은 WebView가 모양대로 스크림을 그린다 — 네이티브 창은 원본 정지 프레임만(레거시 강제보다 앞선다)
         let single_surface = kind.uses_custom_selection() || crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
         let magnet_enabled = self.settings.bool("capture.magnet");
         let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &self.excluded_apps(), &surfaces, allow_transient);
@@ -1730,7 +1746,9 @@ impl InkService {
             }
             SystemEvent::DisplayChange => {
                 self.overlay_epoch += 1;
-                if matches!(self.mode, Mode::Capture { .. }) || self.cap.scroll.is_some() {
+                // 스크롤 캡처는 이어 붙인 부분까지 결과로 낸다(배치가 바뀌어도 이미 찍은 픽셀은 맞다)
+                self.interrupt_scroll_capture();
+                if matches!(self.mode, Mode::Capture { .. }) {
                     self.end_capture();
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
                 }
@@ -1926,7 +1944,8 @@ impl InkService {
     }
 
     pub fn has_active_session_or_recording(&self) -> bool {
-        self.mode != Mode::Idle || self.recording_active()
+        // 스크롤 캡처는 모드가 Idle인 채 커서·휠을 쥐고 있다 — 업데이트 재시작이 끼어들면 안 된다
+        self.mode != Mode::Idle || self.recording_active() || self.cap.scroll.is_some()
     }
 
     /// 업데이트 적용 직전 실행 실패 시 해제했던 전역 단축키와 훅 상태를 복원한다(`B-18`).

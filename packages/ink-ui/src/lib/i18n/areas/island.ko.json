@@ -5,8 +5,8 @@
   "island.capture.scrolling": "스크롤 캡처 중",
   "island.capture.scrollFinish": "완료",
   "island.capture.scrollCancel": "취소",
-  "island.capture.scrollBounds": "너비 32px, 높이 96px 이상을 선택해 주세요",
-  "island.capture.scrollNoMovement": "이어 붙일 화면을 찾지 못했어요. 활성 창에서 스크롤할 영역을 골라 주세요.",
+  "island.capture.scrollBounds": "스크롤할 영역을 조금 더 크게 골라 주세요",
+  "island.capture.scrollNoMovement": "스크롤되지 않았어요. 세로로 스크롤되는 내용을 골라 주세요.",
   "island.capture.scrollPartial": "이어 붙인 부분까지 캡처했어요",
   "board.group.blackboard": "검정 보드",
   "board.group.blueprint": "블루프린트",
@@ -224,5 +224,10 @@
   "captureToast.title.both": "복사하고 저장했어요",
   "captureToast.title.copied": "클립보드에 복사했어요",
   "captureToast.title.saved": "파일로 저장했어요",
-  "captureToast.title.savedPictures": "사진 폴더에 저장했어요"
+  "captureToast.title.savedPictures": "사진 폴더에 저장했어요",
+  "island.capture.scrollNoTarget": "스크롤할 창을 찾지 못했어요. 창 안의 내용을 골라 주세요.",
+  "island.capture.scrollNeedsAx": "스크롤 캡처에는 손쉬운 사용 권한이 필요해요",
+  "island.capture.freehandTooSmall": "모양을 조금 더 크게 그려 주세요",
+  "island.perm.openAxBtn": "권한 켜기",
+  "island.hint.draw": "그리기"
 }

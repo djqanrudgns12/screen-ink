@@ -14,19 +14,31 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 type CFTypeRef = *const c_void;
-pub(crate) fn scroll_down() -> Result<(), String> {
+/// 스크롤 캡처 준비: 입력 보내기 권한(손쉬운 사용)이 없으면 서비스가 권한 안내를 띄우도록 약속된 오류를 돌려준다.
+pub(crate) fn prepare_scroll_target() -> Result<(), String> {
+    if !objc2_core_graphics::CGPreflightPostEventAccess() {
+        return Err(format!("{}: posting scroll events needs accessibility", ink_app::NO_ACCESSIBILITY_PERMISSION));
+    }
+    Ok(())
+}
+
+/// 커서 위치에 아래로 72 pt 스크롤 사건을 보낸다. 보조 키를 누르는 중이면 이번 단계는 건너뛴다(`Ok(false)`).
+pub(crate) fn scroll_down() -> Result<bool, String> {
     use objc2_core_foundation::CGPoint;
     use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGPreflightPostEventAccess, CGScrollEventUnit};
 
     if !CGPreflightPostEventAccess() {
-        return Err("accessibility permission is required to post scroll events".into());
+        return Err(format!("{}: posting scroll events needs accessibility", ink_app::NO_ACCESSIBILITY_PERMISSION));
+    }
+    if crate::display::any_modifier_down() {
+        return Ok(false);
     }
     let (x, y) = crate::display::cursor_pt();
     let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -72, 0, 0)
         .ok_or_else(|| "could not create scroll event".to_string())?;
     CGEvent::set_location(Some(&event), CGPoint { x, y });
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
-    Ok(())
+    Ok(true)
 }
 
 type Callback = Arc<dyn Fn(TapEvent) + Send + Sync>;

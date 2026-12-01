@@ -8,8 +8,8 @@ import { normalizeOs, translate } from '../i18n/core.js';
 export const SETTING_LABEL_KEYS = {
   'capture.result': 'meta.setting.capture.result',
   'capture.quickMode': 'meta.setting.capture.quickMode',
-  'capture.fixedWidth': 'page.capture.fixedWidth',
-  'capture.fixedHeight': 'page.capture.fixedHeight',
+  'capture.fixedWidth': 'meta.setting.capture.fixedWidth',
+  'capture.fixedHeight': 'meta.setting.capture.fixedHeight',
   'capture.quickResult': 'meta.setting.capture.quickResult',
   'capture.quickFolder': 'meta.setting.capture.quickFolder',
   'capture.toastDuration': 'meta.setting.capture.toastDuration',

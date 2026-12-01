@@ -1,15 +1,36 @@
 //! 전체 데스크톱, 고정·자유형 영역, 스크롤 및 직전 캡처 반복.
+//!
+//! 스크롤 캡처 상태 전이(서비스 틱 250 ms가 몬다):
+//! `start_scroll_capture`(오버레이를 닫고 커서를 영역 가운데로) → 준비(`prepare_scroll_target`: 대상 창을 앞으로·권한 확인)
+//! → 단계마다 [화면 찍기 → 이전 프레임과 겹침 찾기 → 이어 붙이기 → 휠 한 칸] → 끝(바닥 도달·완료 키·섬 [완료]·상한)
+//! 또는 취소(Esc·섬 [취소]·다른 모드 시작·잠금). 환경이 바뀌어 끊기면(보안 화면·모니터 배치·대상 창 바뀜) 이어 붙인 부분까지 결과로 낸다.
 
-use crate::service::InkService;
-use crate::state::{CaptureToastSource, IslandEvent, IslandKind};
+use crate::ports::NO_ACCESSIBILITY_PERMISSION;
+use crate::service::{InkService, ACTION_PERM_AX};
+use crate::state::{CaptureToastSource, IslandEvent, IslandHint, IslandKind};
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::image::{self, FrameRef};
-use ink_domain::snapshot::{filter_windows, CaptureKind};
+use ink_domain::settings::ExcludedApp;
+use ink_domain::snapshot::{filter_windows_with_surfaces, CaptureKind, WindowInfo};
 
+/// 한 장 캡처(모든 모니터·자유형)의 픽셀 상한 — BGRA 256 MB.
 const MAX_CAPTURE_PIXELS: i64 = 64_000_000;
+/// 스크롤 결과의 픽셀 상한 — BGRA 128 MB(이어 붙이는 동안 이전·현재 프레임 사본이 더 든다).
+const MAX_SCROLL_PIXELS: i64 = 32_000_000;
+/// 스크롤 결과 높이 상한(WebP 한계 16383 px과 같다 — 저장 형식과 상관없이 같은 결과).
 const MAX_SCROLL_HEIGHT: u32 = 16_383;
 const MAX_SCROLL_STEPS: u32 = 80;
+/// 휠 한 칸 뒤 부드러운 스크롤이 멈추기를 기다리는 시간(틱이 250 ms라 실제로는 약 500 ms 간격).
 const SCROLL_SETTLE_MS: u64 = 350;
+/// 사용자가 마우스를 움직이면 잠시 멈추고, 이만큼 지나도 돌아오지 않으면 이어 붙인 부분으로 끝낸다.
+const SCROLL_PAUSE_FINISH_MS: u64 = 2_000;
+/// 보조 키를 누르고 있어 휠을 건너뛴 단계가 이만큼 이어지면 완료로 본다(완료 단축키를 길게 누르는 경우 등).
+const MAX_SCROLL_SKIPS: u8 = 8;
+/// 스크롤 영역 최소 크기(논리 pt). 휠 한 칸(최대 약 120 pt)보다 겹침이 넉넉해야 이어 붙일 수 있다.
+const MIN_SCROLL_W_PT: f64 = 48.0;
+const MIN_SCROLL_H_PT: f64 = 160.0;
+/// 커서가 이만큼(물리 px) 넘게 움직이면 사용자가 손을 댄 것으로 본다.
+const SCROLL_CURSOR_SLOP: u32 = 3;
 
 #[derive(Clone)]
 pub(crate) enum RepeatTarget {
@@ -21,6 +42,7 @@ pub(crate) enum RepeatTarget {
     Window {
         handle: u64,
         pid: u32,
+        quick_policy: bool,
     },
     Region {
         rect: PhysRect,
@@ -44,8 +66,13 @@ pub(crate) struct ScrollSession {
     foreground: Option<u64>,
     app: Option<String>,
     due_ms: u64,
+    /// 대상 창 준비(`prepare_scroll_target`)를 마쳤는지 — 오버레이가 완전히 사라진 다음 틱에 한다.
+    armed: bool,
     steps: u32,
     unchanged: u8,
+    /// 직전 단계에서 휠을 건너뛰었는지(그 다음 프레임이 같아도 "바닥 도달"로 세지 않는다).
+    skipped: bool,
+    skips: u8,
     paused_since: Option<u64>,
     previous: Vec<u8>,
     image: Vec<u8>,
@@ -53,17 +80,8 @@ pub(crate) struct ScrollSession {
 
 impl InkService {
     pub(crate) fn fixed_capture_size(&self) -> (i32, i32) {
-        let size = |path, default| {
-            self.settings
-                .get(path)
-                .and_then(|v| v.as_i64())
-                .unwrap_or(default)
-                .clamp(1, 8192) as i32
-        };
-        (
-            size("capture.fixedWidth", 640),
-            size("capture.fixedHeight", 480),
-        )
+        let size = |path, default| self.settings.get(path).and_then(|v| v.as_i64()).unwrap_or(default).clamp(1, 8192) as i32;
+        (size("capture.fixedWidth", 640), size("capture.fixedHeight", 480))
     }
 
     pub(crate) fn capture_desktop(&mut self) {
@@ -76,21 +94,16 @@ impl InkService {
         let layout = self.ports.monitors.layout();
         let rect = layout.virtual_bounds();
         if rect.is_empty() || rect.area() > MAX_CAPTURE_PIXELS {
-            self.island(IslandEvent::new(
-                IslandKind::Problem,
-                self.t("island.capture.screenError"),
-            ));
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.screenError")));
             return;
         }
         self.capture_rect_now(rect, layout, false, CaptureToastSource::Desktop);
     }
 
+    /// 마지막 캡처를 같은 방식으로 다시 찍는다. 이번 실행에서 찍은 것이 없으면 저장된 직전 범위(Shift+F1과 같음)로.
     pub fn repeat_capture(&mut self, fallback_handle: Option<u64>) {
         let Some(target) = self.cap.repeat.clone() else {
-            self.island(IslandEvent::new(
-                IslandKind::Info,
-                self.t("island.capture.noRecent"),
-            ));
+            self.capture_last_range();
             return;
         };
         if self.secure_blocked() {
@@ -99,45 +112,22 @@ impl InkService {
         match target {
             RepeatTarget::Desktop => self.capture_desktop(),
             RepeatTarget::QuickScreen => self.capture_quick_screen(),
-            RepeatTarget::ActiveWindow { quick_policy } => {
-                self.capture_active_window_with(fallback_handle, quick_policy)
-            }
-            RepeatTarget::Window { handle, pid } => {
+            RepeatTarget::ActiveWindow { quick_policy } => self.capture_active_window_with(fallback_handle, quick_policy),
+            RepeatTarget::Window { handle, pid, quick_policy } => {
                 self.end_zoom_settled();
                 self.end_capture();
                 self.end_draw_for_switch();
                 let layout = self.ports.monitors.layout();
-                let windows = filter_windows(
-                    &self.ports.windows.windows(),
-                    &layout,
-                    std::process::id(),
-                    &self.excluded_apps(),
-                );
-                if let Some(window) = windows
-                    .into_iter()
-                    .find(|w| w.handle == handle && w.pid == pid)
-                {
-                    self.shoot_window_with(window, false, true, CaptureToastSource::WindowPick);
+                if let Some(window) = self.current_windows(&layout).into_iter().find(|w| w.handle == handle && w.pid == pid) {
+                    self.shoot_window_with(window, false, quick_policy, CaptureToastSource::WindowPick);
                 } else {
-                    self.island(IslandEvent::new(
-                        IslandKind::Info,
-                        self.t("island.window.none"),
-                    ));
+                    self.island(IslandEvent::new(IslandKind::Info, self.t("island.window.none")));
                 }
             }
-            RepeatTarget::Region {
-                rect,
-                layout,
-                source,
-                quick_policy,
-                polygon,
-            } => {
+            RepeatTarget::Region { rect, layout, source, quick_policy, polygon } => {
                 let current = self.ports.monitors.layout();
                 if layout != current.fingerprint() {
-                    self.island(IslandEvent::new(
-                        IslandKind::Info,
-                        self.t("island.capture.displayChanged"),
-                    ));
+                    self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
                     return;
                 }
                 self.end_zoom_settled();
@@ -148,30 +138,53 @@ impl InkService {
             RepeatTarget::Scroll { rect, layout } => {
                 let current = self.ports.monitors.layout();
                 if layout != current.fingerprint() {
-                    self.island(IslandEvent::new(
-                        IslandKind::Info,
-                        self.t("island.capture.displayChanged"),
-                    ));
+                    self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
                     return;
                 }
                 self.end_zoom_settled();
                 self.end_capture();
                 self.end_draw_for_switch();
-                self.start_scroll_capture(rect, current);
+                if !self.scroll_needs_permission() {
+                    self.start_scroll_capture(rect, current);
+                }
             }
         }
     }
 
-    pub(crate) fn finish_custom_selection(&mut self, id: u64, points: Vec<PhysPoint>) {
-        let Some(snap) = self
-            .snapshot
-            .as_ref()
-            .filter(|s| s.id == id && s.kind.uses_custom_selection())
-        else {
+    /// main의 v3 창 목록 규약(CORE-05/NEW-02): `surfaces()`를 먼저 불러 우리 앱 창 역할을 갱신한 뒤 거른다.
+    fn current_windows(&self, layout: &MonitorLayout) -> Vec<WindowInfo> {
+        let surfaces = self.ports.windows.surfaces();
+        let raw = self.ports.windows.windows();
+        let excluded: Vec<ExcludedApp> = self.excluded_apps();
+        filter_windows_with_surfaces(&raw, layout, std::process::id(), &excluded, &surfaces, false)
+    }
+
+    /// 맥: 스크롤 캡처는 휠 사건을 보내야 해서 손쉬운 사용이 필요하다. 없으면 권한 안내를 띄우고 true.
+    pub(crate) fn scroll_needs_permission(&mut self) -> bool {
+        let Some(p) = self.refresh_permissions() else { return false };
+        if p.accessibility {
+            return false;
+        }
+        self.island(self.scroll_permission_island());
+        true
+    }
+
+    fn scroll_permission_island(&self) -> IslandEvent {
+        IslandEvent::new(IslandKind::Problem, self.t("island.capture.scrollNeedsAx"))
+            .detail(self.t("island.perm.screenDetail"))
+            .button(&self.t("island.perm.openAxBtn"), ACTION_PERM_AX, None)
+    }
+
+    pub(crate) fn finish_custom_selection(&mut self, id: u64, mut points: Vec<PhysPoint>) {
+        let Some(snap) = self.snapshot.as_ref().filter(|s| s.id == id && s.kind.uses_custom_selection()) else {
             return;
         };
         if self.session() != Some(id) {
             return;
+        }
+        // 고정 영역 Enter: 키를 받은 창(포커스)과 커서가 있는 모니터가 다를 수 있다 — 점 없이 오면 지금 OS 커서 기준
+        if points.is_empty() && snap.kind == CaptureKind::Fixed {
+            points.push(self.ports.monitors.cursor());
         }
         let Some(start) = points.first().copied() else {
             return;
@@ -179,45 +192,34 @@ impl InkService {
         let Some(mon) = snap.layout.monitor_at(start) else {
             return;
         };
-        let bounds = mon.bounds;
-        match snap.kind {
+        let (bounds, scale, kind) = (mon.bounds, mon.scale, snap.kind);
+        match kind {
             CaptureKind::Fixed if points.len() == 1 => {
                 let (w, h) = self.fixed_capture_size();
                 let (w, h) = (w.min(bounds.w), h.min(bounds.h));
                 let x = (start.x - w / 2).clamp(bounds.x, bounds.right() - w);
                 let y = (start.y - h / 2).clamp(bounds.y, bounds.bottom() - h);
-                self.finish_shape(
-                    PhysRect::new(x, y, w, h),
-                    false,
-                    false,
-                    CaptureToastSource::Fixed,
-                    None,
-                );
+                self.finish_shape(PhysRect::new(x, y, w, h), false, false, CaptureToastSource::Fixed, None);
             }
-            CaptureKind::Freehand if (3..=4096).contains(&points.len()) => {
-                let points: Vec<_> = points.into_iter().map(|p| clamp_point(bounds, p)).collect();
-                let rect = points.iter().fold(PhysRect::default(), |r, &p| {
-                    r.union(&PhysRect::new(p.x, p.y, 1, 1))
-                });
-                if rect.w > 1 && rect.h > 1 && rect.area() <= MAX_CAPTURE_PIXELS {
-                    self.finish_shape(
-                        rect,
-                        false,
-                        false,
-                        CaptureToastSource::Freehand,
-                        Some(points),
-                    );
+            CaptureKind::Freehand => {
+                let points: Vec<_> = points.into_iter().take(4096).map(|p| clamp_point(bounds, p)).collect();
+                let rect = points.iter().fold(PhysRect::default(), |r, &p| r.union(&PhysRect::new(p.x, p.y, 1, 1)));
+                if points.len() >= 3 && rect.w > 2 && rect.h > 2 && rect.area() <= MAX_CAPTURE_PIXELS {
+                    // 마스크 결과가 전부 투명하면(선만 그은 경우) `finish_rect`가 같은 안내를 띄우고 고르기를 이어 간다
+                    self.finish_shape(rect, false, false, CaptureToastSource::Freehand, Some(points));
+                } else {
+                    self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.freehandTooSmall")));
                 }
             }
             CaptureKind::Scroll if points.len() == 2 => {
-                let rect = PhysRect::spanning(start, clamp_point(bounds, points[1]));
-                if rect.w >= 32 && rect.h >= 96 && rect.area() <= MAX_CAPTURE_PIXELS {
-                    self.start_scroll_capture(rect, snap.layout.clone());
+                let rect = PhysRect::spanning(clamp_point(bounds, start), clamp_point(bounds, points[1]));
+                let min_w = (MIN_SCROLL_W_PT * scale).round() as i32;
+                let min_h = (MIN_SCROLL_H_PT * scale).round() as i32;
+                if rect.w >= min_w && rect.h >= min_h && rect.area() <= MAX_SCROLL_PIXELS {
+                    let layout = snap.layout.clone();
+                    self.start_scroll_capture(rect, layout);
                 } else {
-                    self.island(IslandEvent::new(
-                        IslandKind::Info,
-                        self.t("island.capture.scrollBounds"),
-                    ));
+                    self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollBounds")));
                 }
             }
             _ => {}
@@ -225,26 +227,13 @@ impl InkService {
     }
 
     fn start_scroll_capture(&mut self, rect: PhysRect, layout: MonitorLayout) {
-        let center = PhysPoint {
-            x: rect.x + rect.w / 2,
-            y: rect.y + rect.h / 2,
-        };
-        let Some(monitor) = layout
-            .monitor_at(center)
-            .filter(|m| m.bounds.intersect(&rect) == Some(rect))
-            .cloned()
-        else {
+        let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+        let Some(monitor) = layout.monitor_at(center).filter(|m| m.bounds.intersect(&rect) == Some(rect)).cloned() else {
+            self.end_capture();
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollBounds")));
             return;
         };
-        let app = filter_windows(
-            &self.ports.windows.windows(),
-            &layout,
-            std::process::id(),
-            &[],
-        )
-        .into_iter()
-        .find(|w| w.rect.contains(center))
-        .map(|w| w.exe.trim_end_matches(".exe").to_owned());
+        let app = self.current_windows(&layout).into_iter().find(|w| w.rect.contains(center)).map(|w| w.exe.trim_end_matches(".exe").to_owned());
         self.end_capture_quiet();
         self.dismiss_capture_toast();
         self.ports.overlay.cancel_afterimage();
@@ -252,10 +241,8 @@ impl InkService {
         self.ports.monitors.set_cursor(center);
         let cursor = self.ports.monitors.cursor();
         if !rect.contains(cursor) {
-            self.island(IslandEvent::new(
-                IslandKind::Info,
-                self.t("island.capture.scrollNoMovement"),
-            ));
+            self.ports.monitors.set_cursor(original_cursor);
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoMovement")));
             return;
         }
         self.cap.scroll = Some(ScrollSession {
@@ -267,27 +254,35 @@ impl InkService {
             cursor,
             foreground: None,
             due_ms: self.clock_ms() + SCROLL_SETTLE_MS,
+            armed: false,
             steps: 0,
             unchanged: 0,
+            skipped: false,
+            skips: 0,
             paused_since: None,
             previous: Vec::new(),
             image: Vec::new(),
         });
-        let key = self.key_text("scroll");
-        self.island(
-            IslandEvent::new(IslandKind::Mode, self.t("island.capture.scrolling"))
-                .variant("scroll")
-                .button(
-                    &self.t("island.capture.scrollFinish"),
-                    "capture.scrollFinish",
-                    key.as_deref(),
-                )
-                .secondary(
-                    &self.t("island.capture.scrollCancel"),
-                    "capture.scrollCancel",
-                    None,
-                ),
-        );
+        // 스크롤하는 동안에는 고르기 화면이 없어 Esc가 오지 않는다 — 지연 캡처처럼 전역으로 잠시 빌린다
+        self.hold_cancel_esc();
+        self.island(self.scroll_island());
+    }
+
+    fn scroll_island(&self) -> IslandEvent {
+        let finish_key = self.key_text("scroll");
+        let cancel_key = self.rec.delay_esc.as_ref().map(|_| {
+            let combo = self.settings.shortcut("c-cancel");
+            if combo.is_empty() { "Esc".to_string() } else { combo.to_string() }
+        });
+        let mut ev = IslandEvent::new(IslandKind::Mode, self.t("island.capture.scrolling"))
+            .variant("scroll")
+            .button(&self.t("island.capture.scrollFinish"), "capture.scrollFinish", finish_key.as_deref())
+            .secondary(&self.t("island.capture.scrollCancel"), "capture.scrollCancel", cancel_key.as_deref());
+        ev.mode = Some("scroll".into());
+        if let Some(key) = cancel_key {
+            ev.hints = vec![IslandHint { key, label: self.t("island.hint.cancel") }];
+        }
+        ev
     }
 
     pub(crate) fn tick_scroll_capture(&mut self, now: u64) {
@@ -297,19 +292,17 @@ impl InkService {
         let Some(mut session) = self.cap.scroll.take() else {
             return;
         };
-        let cursor = self.ports.monitors.cursor();
-        let foreground = self.ports.probe.foreground_window();
-        if self.ports.probe.secure_desktop()
-            || self.ports.monitors.layout().fingerprint() != session.layout
-        {
-            self.island(IslandEvent::new(IslandKind::End, ""));
+        // 환경이 바뀌면 더 찍을 수 없다 — 이어 붙인 부분까지는 맞으니 결과로 낸다
+        if self.ports.probe.secure_desktop() || self.ports.monitors.layout().fingerprint() != session.layout {
+            self.deliver_scroll(session, true);
             return;
         }
-        let moved =
-            cursor.x.abs_diff(session.cursor.x) > 3 || cursor.y.abs_diff(session.cursor.y) > 3;
+        let cursor = self.ports.monitors.cursor();
+        let foreground = self.ports.probe.foreground_window();
+        let moved = cursor.x.abs_diff(session.cursor.x) > SCROLL_CURSOR_SLOP || cursor.y.abs_diff(session.cursor.y) > SCROLL_CURSOR_SLOP;
         if moved || (session.steps > 0 && session.foreground != foreground) {
             let since = *session.paused_since.get_or_insert(now);
-            if now.saturating_sub(since) >= 2000 {
+            if now.saturating_sub(since) >= SCROLL_PAUSE_FINISH_MS {
                 self.deliver_scroll(session, false);
             } else {
                 self.cap.scroll = Some(session);
@@ -317,36 +310,43 @@ impl InkService {
             return;
         }
         session.paused_since = None;
-        session.foreground = foreground;
-        let frames = self
-            .ports
-            .screen
-            .capture(&MonitorLayout::new(vec![session.monitor.clone()]));
+        if !session.armed {
+            match self.ports.monitors.prepare_scroll_target() {
+                Ok(()) => {
+                    session.armed = true;
+                    session.foreground = self.ports.probe.foreground_window();
+                    session.due_ms = self.clock_ms() + SCROLL_SETTLE_MS;
+                    self.cap.scroll = Some(session);
+                }
+                Err(e) => {
+                    log::info!("scroll capture target: {e}");
+                    self.close_scroll(&session);
+                    let ev = if e.starts_with(NO_ACCESSIBILITY_PERMISSION) {
+                        self.scroll_permission_island()
+                    } else {
+                        IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoTarget"))
+                    };
+                    self.island(ev);
+                }
+            }
+            return;
+        }
+        let frames = self.ports.screen.capture(&MonitorLayout::new(vec![session.monitor.clone()]));
         self.ports.screen.clear_cached_frames();
-        let Some(frame) = frames.ok().and_then(|frames| {
-            frames
-                .into_iter()
-                .find(|f| f.monitor_id == session.monitor.id)
-        }) else {
+        let Some(frame) = frames.ok().and_then(|frames| frames.into_iter().find(|f| f.monitor_id == session.monitor.id)) else {
             self.deliver_scroll(session, true);
             return;
         };
-        let bounds = session.monitor.bounds;
-        let (_, _, pixels) = image::crop(
-            &[FrameRef {
-                bounds,
-                w: frame.width,
-                h: frame.height,
-                bgra: &frame.bgra,
-            }],
-            session.rect,
-        );
+        let (_, _, pixels) = image::crop(&[FrameRef { bounds: session.monitor.bounds, w: frame.width, h: frame.height, bgra: &frame.bgra }], session.rect);
+        drop(frame);
         let (w, h) = (session.rect.w as u32, session.rect.h as u32);
         let stride = w as usize * 4;
         if session.previous.is_empty() {
             session.image = pixels.clone();
         } else {
             match image::vertical_scroll_offset(w, h, &session.previous, &pixels) {
+                // 휠을 건너뛴 다음 단계는 안 움직이는 게 당연하다 — 바닥 도달로 세지 않는다
+                Some(0) if session.skipped => {}
                 Some(0) => {
                     session.unchanged += 1;
                     if session.unchanged >= 2 {
@@ -356,9 +356,7 @@ impl InkService {
                 }
                 Some(offset) => {
                     let output_height = session.image.len() / stride + offset as usize;
-                    if output_height > MAX_SCROLL_HEIGHT as usize
-                        || output_height as i64 * w as i64 > MAX_CAPTURE_PIXELS
-                    {
+                    if output_height > MAX_SCROLL_HEIGHT as usize || output_height as i64 * w as i64 > MAX_SCROLL_PIXELS {
                         self.deliver_scroll(session, true);
                         return;
                     }
@@ -366,9 +364,7 @@ impl InkService {
                     // 겹친 부분 가운데에서 이어 붙이면 이전 프레임 아래·다음 프레임 위의 고정 요소가 덜 남는다.
                     let overlap = (h - offset) as usize;
                     let seam = overlap / 2;
-                    session
-                        .image
-                        .truncate(session.image.len() - (overlap - seam) * stride);
+                    session.image.truncate(session.image.len() - (overlap - seam) * stride);
                     session.image.extend_from_slice(&pixels[seam * stride..]);
                 }
                 None => {
@@ -378,71 +374,84 @@ impl InkService {
             }
         }
         session.previous = pixels;
-        if session.steps >= MAX_SCROLL_STEPS || self.ports.monitors.scroll_down().is_err() {
+        if session.steps >= MAX_SCROLL_STEPS {
             self.deliver_scroll(session, true);
             return;
         }
-        session.steps += 1;
+        match self.ports.monitors.scroll_down() {
+            Ok(true) => {
+                session.steps += 1;
+                session.skipped = false;
+                session.skips = 0;
+            }
+            Ok(false) => {
+                session.skipped = true;
+                session.skips += 1;
+                if session.skips >= MAX_SCROLL_SKIPS {
+                    self.deliver_scroll(session, false);
+                    return;
+                }
+            }
+            Err(e) => {
+                log::info!("scroll capture stopped: {e}");
+                self.deliver_scroll(session, true);
+                return;
+            }
+        }
+        // 휠을 보낸 뒤의 전경 창을 기준으로 삼는다(준비 단계에서 대상 창을 앞으로 가져온 것까지 반영)
+        session.foreground = self.ports.probe.foreground_window();
         session.due_ms = self.clock_ms() + SCROLL_SETTLE_MS;
         self.cap.scroll = Some(session);
     }
 
+    /// 스크롤 캡처를 버린다(Esc·섬 [취소]·다른 모드 시작·잠금). 없으면 아무 일도 없다.
     pub fn cancel_scroll_capture(&mut self) {
         if let Some(session) = self.cap.scroll.take() {
-            self.restore_scroll_cursor(&session);
-            self.island(IslandEvent::new(IslandKind::End, ""));
+            self.close_scroll(&session);
         }
     }
 
+    /// 지금까지 이어 붙인 부분으로 끝낸다(완료 단축키·섬 [완료]).
     pub fn finish_scroll_capture(&mut self) {
         if let Some(session) = self.cap.scroll.take() {
             self.deliver_scroll(session, false);
         }
     }
 
-    fn deliver_scroll(&mut self, session: ScrollSession, incomplete: bool) {
-        self.island(IslandEvent::new(IslandKind::End, ""));
-        self.restore_scroll_cursor(&session);
-        let w = session.rect.w as u32;
-        let h = (session.image.len() / (w as usize * 4)) as u32;
-        if h <= session.rect.h as u32 {
-            self.island(IslandEvent::new(
-                IslandKind::Info,
-                self.t("island.capture.scrollNoMovement"),
-            ));
-            return;
-        }
-        self.cap.repeat = Some(RepeatTarget::Scroll {
-            rect: session.rect,
-            layout: session.layout,
-        });
-        self.deliver_rect(
-            session.rect,
-            (w, h, session.image, session.app),
-            false,
-            false,
-            CaptureToastSource::Scroll,
-            None,
-        );
-        if incomplete {
-            self.island(IslandEvent::new(
-                IslandKind::Info,
-                self.t("island.capture.scrollPartial"),
-            ));
+    /// 모니터 배치가 바뀌는 등 중간에 끊겼다 — 이어 붙인 부분까지 결과로 낸다.
+    pub(crate) fn interrupt_scroll_capture(&mut self) {
+        if let Some(session) = self.cap.scroll.take() {
+            self.deliver_scroll(session, true);
         }
     }
 
-    fn restore_scroll_cursor(&self, session: &ScrollSession) {
+    /// 스크롤 세션의 흔적을 모두 거둔다: 임시 Esc · 커서 · 섬.
+    fn close_scroll(&mut self, session: &ScrollSession) {
+        self.release_delay_esc();
         let p = self.ports.monitors.cursor();
-        if p.x.abs_diff(session.cursor.x) <= 3 && p.y.abs_diff(session.cursor.y) <= 3 {
+        if p.x.abs_diff(session.cursor.x) <= SCROLL_CURSOR_SLOP && p.y.abs_diff(session.cursor.y) <= SCROLL_CURSOR_SLOP {
             self.ports.monitors.set_cursor(session.original_cursor);
+        }
+        self.island(IslandEvent::new(IslandKind::End, ""));
+    }
+
+    fn deliver_scroll(&mut self, session: ScrollSession, incomplete: bool) {
+        self.close_scroll(&session);
+        let w = session.rect.w as u32;
+        let h = (session.image.len() / (w as usize * 4)) as u32;
+        if h <= session.rect.h as u32 {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoMovement")));
+            return;
+        }
+        self.cap.repeat = Some(RepeatTarget::Scroll { rect: session.rect, layout: session.layout });
+        // 결과 높이는 영역보다 크다. rect는 배율·모니터 판정용(영역 위치)으로만 쓴다 — 판서로 넘기기는 없다.
+        self.deliver_rect(session.rect, (w, h, session.image, session.app), false, false, CaptureToastSource::Scroll, None);
+        if incomplete {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollPartial")));
         }
     }
 }
 
 fn clamp_point(bounds: PhysRect, point: PhysPoint) -> PhysPoint {
-    PhysPoint {
-        x: point.x.clamp(bounds.x, bounds.right() - 1),
-        y: point.y.clamp(bounds.y, bounds.bottom() - 1),
-    }
+    PhysPoint { x: point.x.clamp(bounds.x, bounds.right() - 1), y: point.y.clamp(bounds.y, bounds.bottom() - 1) }
 }

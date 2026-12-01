@@ -1604,8 +1604,14 @@ impl InkService {
         if let Some(points) = polygon.as_ref() {
             image::mask_polygon(&mut px, rect, points);
             if px.chunks_exact(4).all(|p| p[3] == 0) {
+                // 선만 그은 자유형 — 결과 없이 고르기를 이어 간다(다시 그리면 된다)
+                self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.freehandTooSmall")));
                 return;
             }
+        }
+        // 자유형의 바깥 사각형은 "직전 범위"(Shift+F1)로 남기지 않는다 — 모양 없이 사각형으로 다시 찍혀 놀라게 된다
+        if polygon.is_none() {
+            self.remember_range(rect);
         }
         if let Some(snap) = self.snapshot.as_ref() {
             use crate::capture_extra::RepeatTarget;
@@ -1615,7 +1621,6 @@ impl InkService {
                 _ => RepeatTarget::Region { rect, layout: snap.layout.fingerprint(), source, quick_policy, polygon },
             });
         }
-        self.remember_range(rect);
         self.deliver_rect(rect, (w, h, px, app), save, quick_policy, source, save_opts);
     }
 

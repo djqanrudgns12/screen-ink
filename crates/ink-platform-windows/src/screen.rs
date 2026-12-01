@@ -409,6 +409,32 @@ pub fn local_time() -> ink_domain::naming::NameContext {
     ink_domain::naming::NameContext { year: t.wYear, month: t.wMonth as u8, day: t.wDay as u8, hour: t.wHour as u8, minute: t.wMinute as u8, second: t.wSecond as u8, app: None, n: 0 }
 }
 
+/// 스크롤 캡처 대상: 포인터 아래 최상위 창. 우리 앱 창(섬·핀 등)과 셸(작업 표시줄·바탕 화면)은 굴리지 않는다.
+fn scroll_target_root(p: PhysPoint) -> Result<HWND, String> {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+
+    // SAFETY: 좌표로 창 핸들을 조회하고 그 창의 프로세스 id만 읽는다.
+    let (root, pid) = unsafe {
+        let hit = WindowFromPoint(POINT { x: p.x, y: p.y });
+        if hit.is_null() {
+            return Err("no window under the pointer".into());
+        }
+        let root = GetAncestor(hit, GA_ROOT);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(root, &mut pid);
+        (root, pid)
+    };
+    // SAFETY: 현재 프로세스 id 조회.
+    if root.is_null() || pid == unsafe { GetCurrentProcessId() } {
+        return Err("scroll target is our own window".into());
+    }
+    if matches!(class_name(root).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW") {
+        return Err("scroll target is the shell".into());
+    }
+    Ok(root)
+}
+
 /// `ScreenSource` + `WindowCatalog` + `MonitorProbe` 한 몸.
 #[derive(Default)]
 pub struct WindowsScreen;
@@ -458,21 +484,34 @@ impl MonitorProbe for WindowsScreen {
         set_cursor(p)
     }
 
-    fn scroll_down(&self) -> Result<(), String> {
+    fn prepare_scroll_target(&self) -> Result<(), String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+        let root = scroll_target_root(cursor_pos())?;
+        // 캡처 오버레이가 전경을 가져갔다 숨은 뒤라(트레이에서 시작하면 작업 표시줄) 대상 창을 직접 앞으로 가져온다.
+        // SAFETY: 전경 창 핸들 조회만 한다.
+        if unsafe { GetForegroundWindow() } != root && !crate::events::focus_window(root as isize) {
+            return Err("could not activate the scroll target".into());
+        }
+        Ok(())
+    }
+
+    fn scroll_down(&self) -> Result<bool, String> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
             GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, WindowFromPoint, GA_ROOT, WHEEL_DELTA};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WHEEL_DELTA};
 
-        let point = cursor_pos();
-        // SAFETY: Win32 핸들은 조회만 하고 입력 구조체는 호출이 끝날 때까지 살아 있다.
+        let root = scroll_target_root(cursor_pos())?;
+        // SAFETY: Win32 핸들·키 상태는 조회만 하고 입력 구조체는 호출이 끝날 때까지 살아 있다.
         unsafe {
-            let hit = WindowFromPoint(windows_sys::Win32::Foundation::POINT { x: point.x, y: point.y });
-            if hit.is_null() || GetAncestor(hit, GA_ROOT) != GetForegroundWindow() {
-                return Err("scrolling capture requires a foreground target".into());
+            // 사용자가 다른 창을 눌렀거나 Alt+Tab으로 넘어갔으면 엉뚱한 창을 굴리지 않는다.
+            if GetForegroundWindow() != root {
+                return Err("scroll target lost focus".into());
             }
+            // 보조 키를 누른 채 휠을 보내면 확대·가로 스크롤이 된다 — 이번 단계만 건너뛴다(완료 단축키를 누르는 중일 수 있음).
             if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&key| GetAsyncKeyState(i32::from(key)) < 0) {
-                return Err("scrolling capture interrupted by modifier".into());
+                return Ok(false);
             }
             let mut input: INPUT = std::mem::zeroed();
             input.r#type = INPUT_MOUSE;
@@ -482,7 +521,7 @@ impl MonitorProbe for WindowsScreen {
                 return Err("scroll input was rejected".into());
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn alt_down(&self) -> bool {

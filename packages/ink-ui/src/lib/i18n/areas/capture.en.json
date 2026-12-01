@@ -102,5 +102,6 @@
   "capture.tool.pen": "Pen",
   "capture.tool.rect": "Rectangle",
   "capture.tool.text": "Text",
-  "capture.toolbar.label": "Capture toolbar"
+  "capture.toolbar.label": "Capture toolbar",
+  "page.capture.fixedSub": "The actual pixel size of the saved image. It looks smaller on high-density displays."
 }

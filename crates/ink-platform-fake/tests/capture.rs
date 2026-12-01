@@ -352,41 +352,159 @@ fn custom_modes_clip_to_monitor_and_repeat_the_last_shape() {
     assert_eq!((last().source, last().width, last().height), (CaptureToastSource::Desktop, bounds.w as u32, bounds.h as u32));
 }
 
-#[test]
-fn scrolling_stitches_frames_until_stable_and_restores_the_pointer() {
-    use ink_app::{CaptureInput, CaptureToastSource, Frame};
+/// 스크롤 시험용 세계: 96×400 모니터 한 장, 행마다 다른 무늬(겹침이 한 곳에서만 맞는다).
+fn scroll_world() -> (FakeWorld, InkService, ink_domain::geometry::PhysPoint) {
     use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint};
-    use std::sync::Arc;
-
     let world = FakeWorld::new();
-    let bounds = PhysRect::new(0, 0, 80, 120);
-    let frame = |start: u32| Frame {
-        monitor_id: 0,
-        width: 80,
-        height: 120,
-        bgra: Arc::new((start..start + 120u32).flat_map(|y| (0..80u32).flat_map(move |x| {
-            let channels = (y.wrapping_mul(2_654_435_761).rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
-            [channels[0], channels[1], channels[2], 255]
-        })).collect()),
-    };
+    let bounds = PhysRect::new(0, 0, 96, 400);
     let original = PhysPoint { x: 4, y: 4 };
     {
         let mut screen = world.screen.0.lock().unwrap();
         screen.cursor = original;
         screen.layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: 1.0, primary: true }]);
-        screen.frames = Some(vec![frame(0)]);
-        screen.scrolled_frames.extend([vec![frame(32)], vec![frame(64)]]);
+        screen.frames = Some(vec![scroll_frame(0)]);
+        screen.scrolled_frames.extend([vec![scroll_frame(32)], vec![scroll_frame(64)]]);
     }
-    let mut app = service(&world);
+    let app = service(&world);
+    (world, app, original)
+}
+
+fn scroll_frame(start: u32) -> ink_app::Frame {
+    ink_app::Frame {
+        monitor_id: 0,
+        width: 96,
+        height: 400,
+        bgra: std::sync::Arc::new(
+            (start..start + 400u32)
+                .flat_map(|y| {
+                    (0..96u32).flat_map(move |x| {
+                        let channels = (y.wrapping_mul(2_654_435_761).rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
+                        [channels[0], channels[1], channels[2], 255]
+                    })
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// 스크롤 영역을 고르고(4,4)–(91,395) 틱을 `n`번(500 ms 간격) 돌린다.
+fn run_scroll(world: &FakeWorld, app: &mut InkService, ticks: u64) {
+    use ink_app::CaptureInput;
+    use ink_domain::geometry::PhysPoint;
     app.start_capture(CaptureKind::Scroll);
     let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
-    app.capture_input(CaptureInput::FinishCustom { session, points: vec![original, PhysPoint { x: 75, y: 115 }] });
+    app.capture_input(CaptureInput::FinishCustom { session, points: vec![PhysPoint { x: 4, y: 4 }, PhysPoint { x: 91, y: 395 }] });
     let start = app.clock_ms();
-    for step in 1..=5 {
+    for step in 1..=ticks {
         app.tick_at(start + step * 500);
     }
+}
+
+fn last_island_text(world: &FakeWorld) -> String {
+    world.notifier.0.lock().unwrap().islands.iter().rev().find(|e| e.kind != IslandKind::End).map(|e| e.text.clone()).unwrap_or_default()
+}
+
+#[test]
+fn scrolling_stitches_frames_until_stable_and_restores_the_pointer() {
+    use ink_app::CaptureToastSource;
+    let (world, mut app, original) = scroll_world();
+    run_scroll(&world, &mut app, 10);
     let notifier = world.notifier.0.lock().unwrap();
-    let result = notifier.capture_toasts.iter().flatten().last().unwrap();
-    assert_eq!((result.source, result.width, result.height, result.can_draw), (CaptureToastSource::Scroll, 72, 176, false));
+    let result = notifier.capture_toasts.iter().flatten().last().expect("스크롤 결과 카드");
+    // 영역 88×392 + 두 번 32 px씩 내려간 만큼
+    assert_eq!((result.source, result.width, result.height, result.can_draw), (CaptureToastSource::Scroll, 88, 456, false));
+    drop(notifier);
+    assert_eq!(world.screen.0.lock().unwrap().cursor, original, "커서를 원래 자리로");
+    assert!(!world.is_registered("Escape") && !world.is_registered("Esc"), "임시 Esc를 돌려준다");
+}
+
+#[test]
+fn 스크롤_중_esc는_임시로_빌린_칸으로_취소하고_흔적을_남기지_않는다() {
+    let (world, mut app, original) = scroll_world();
+    run_scroll(&world, &mut app, 1);
+    assert!(world.is_registered("Escape") || world.is_registered("Esc"), "스크롤하는 동안만 Esc를 빌린다");
+    assert_eq!(app.on_hotkey(ink_app::DELAY_CANCEL_SLOT), HotkeyOutcome::Captured);
+    for step in 2..=8 {
+        app.tick_at(app.clock_ms() + step * 500);
+    }
+    assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().next().is_none(), "취소는 결과를 내지 않는다");
+    assert!(!world.is_registered("Escape") && !world.is_registered("Esc"));
     assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+}
+
+#[test]
+fn 스크롤_대상_창을_준비하지_못하면_찍지_않고_알린다() {
+    let (world, mut app, original) = scroll_world();
+    world.screen.0.lock().unwrap().scroll_target_error = Some("scroll target is the shell".into());
+    run_scroll(&world, &mut app, 6);
+    assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().next().is_none());
+    assert_eq!(world.screen.0.lock().unwrap().scrolls, 0, "엉뚱한 창에 휠을 보내지 않는다");
+    assert_eq!(last_island_text(&world), "스크롤할 창을 찾지 못했어요. 창 안의 내용을 골라 주세요.");
+    assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+    assert!(!world.is_registered("Escape") && !world.is_registered("Esc"));
+}
+
+#[test]
+fn 보조_키로_건너뛴_단계는_바닥_도달로_세지_않는다() {
+    use ink_app::CaptureToastSource;
+    let (world, mut app, _) = scroll_world();
+    world.screen.0.lock().unwrap().scroll_skips = 3;
+    run_scroll(&world, &mut app, 14);
+    let notifier = world.notifier.0.lock().unwrap();
+    let result = notifier.capture_toasts.iter().flatten().last().expect("스크롤 결과 카드");
+    assert_eq!((result.source, result.height), (CaptureToastSource::Scroll, 456), "건너뛴 뒤에도 끝까지 이어 붙인다");
+}
+
+#[test]
+fn 너무_작은_스크롤_영역과_자유형은_고르기를_이어_가며_알린다() {
+    use ink_app::CaptureInput;
+    use ink_domain::geometry::PhysPoint;
+    let (world, mut app, _) = scroll_world();
+    app.start_capture(CaptureKind::Scroll);
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    app.capture_input(CaptureInput::FinishCustom { session, points: vec![PhysPoint { x: 4, y: 4 }, PhysPoint { x: 91, y: 120 }] });
+    assert_eq!(last_island_text(&world), "스크롤할 영역을 조금 더 크게 골라 주세요");
+    assert!(matches!(app.mode(), Mode::Capture { .. }), "다시 고를 수 있다");
+
+    app.start_capture(CaptureKind::Freehand);
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    // 한 줄로만 그은 경로(넓이 0)
+    app.capture_input(CaptureInput::FinishCustom {
+        session,
+        points: vec![PhysPoint { x: 10, y: 10 }, PhysPoint { x: 40, y: 40 }, PhysPoint { x: 70, y: 70 }],
+    });
+    assert_eq!(last_island_text(&world), "모양을 조금 더 크게 그려 주세요");
+    assert!(matches!(app.mode(), Mode::Capture { kind: CaptureKind::Freehand, .. }));
+    assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().next().is_none());
+}
+
+#[test]
+fn 반복할_캡처가_없으면_저장된_직전_범위로_찍는다() {
+    use ink_app::CaptureToastSource;
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    app.start_capture(CaptureKind::Freehand);
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    app.capture_input(ink_app::CaptureInput::FinishCustom {
+        session,
+        points: vec![
+            ink_domain::geometry::PhysPoint { x: 100, y: 100 },
+            ink_domain::geometry::PhysPoint { x: 160, y: 100 },
+            ink_domain::geometry::PhysPoint { x: 100, y: 150 },
+        ],
+    });
+    // 자유형의 바깥 사각형은 직전 범위로 남지 않는다
+    app.start_quick("last");
+    assert_eq!(last_island_text(&world), "이전 범위가 없어요");
+
+    // 새로 띄운 서비스(이번 실행 기록 없음) — 저장된 직전 범위가 있으면 그것으로
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    app.start_quick("desktop");
+    drop(app);
+    let bounds = world.screen.0.lock().unwrap().layout.virtual_bounds();
+    let mut fresh = service(&world);
+    fresh.start_quick("repeat");
+    let last = world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().unwrap().clone();
+    assert_eq!((last.source, last.width, last.height), (CaptureToastSource::LastRange, bounds.w as u32, bounds.h as u32));
 }

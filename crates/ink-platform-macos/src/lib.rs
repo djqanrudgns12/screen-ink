@@ -128,7 +128,11 @@ mod mac {
             display::set_cursor(&space(), p)
         }
 
-        fn scroll_down(&self) -> Result<(), String> {
+        fn prepare_scroll_target(&self) -> Result<(), String> {
+            crate::wheel::prepare_scroll_target()
+        }
+
+        fn scroll_down(&self) -> Result<bool, String> {
             crate::wheel::scroll_down()
         }
 

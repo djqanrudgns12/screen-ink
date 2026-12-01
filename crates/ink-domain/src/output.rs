@@ -190,6 +190,8 @@ impl SaveImageOpts {
         let factor = match self.scale_mode {
             ScaleMode::Logical1x if self.should_downscale() => 1.0 / self.source_scale,
             ScaleMode::Half => 0.5,
+            // 긴 변 1920px. 단 4:1을 넘는 긴 띠(스크롤 캡처 등)는 짧은 변 기준 — 1200×12000이 192×1920으로 뭉개지지 않게
+            ScaleMode::Max1920 if w.max(h) > w.min(h).saturating_mul(4) => (1920.0 / f64::from(w.min(h))).min(1.0),
             ScaleMode::Max1920 => (1920.0 / f64::from(w.max(h))).min(1.0),
             _ => 1.0,
         };
@@ -289,6 +291,19 @@ impl RecordMaxResolution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 절반과_긴변_1920_해상도는_비율을_지키고_긴_띠는_뭉개지_않는다() {
+        let opts = |scale_mode| SaveImageOpts { scale_mode, ..SaveImageOpts::default() };
+        assert_eq!(opts(ScaleMode::Half).target_size(1, 1), (1, 1), "1 px 아래로 줄지 않는다");
+        assert_eq!(opts(ScaleMode::Half).target_size(3, 5), (2, 3));
+        assert_eq!(opts(ScaleMode::Max1920).target_size(1280, 720), (1280, 720), "이미 작으면 그대로");
+        assert_eq!(opts(ScaleMode::Max1920).target_size(3840, 2160), (1920, 1080));
+        assert_eq!(opts(ScaleMode::Max1920).target_size(2160, 3840), (1080, 1920));
+        // 스크롤 캡처 같은 4:1 넘는 긴 띠: 짧은 변 기준
+        assert_eq!(opts(ScaleMode::Max1920).target_size(1200, 12000), (1200, 12000));
+        assert_eq!(opts(ScaleMode::Max1920).target_size(2560, 16000), (1920, 12000));
+    }
 
     #[test]
     fn 포맷_화질_배율_계약과_오버라이드() {

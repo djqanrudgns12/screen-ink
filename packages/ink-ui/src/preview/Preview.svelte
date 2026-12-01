@@ -574,6 +574,11 @@
           >
             {t('shortcuts.slot.record')} (F3)
           </button>
+          {#each ['fixed', 'freehand', 'scroll'] as kind (kind)}
+            <button type="button" class="pv-pill ink-focus" onclick={() => client.run(`capture.${kind}`)}>
+              {t(`tray.capture.${kind}`)}
+            </button>
+          {/each}
         </div>
         {#if overlayLastTiming}
           <p class="pv-overlay-sub ink-mono">

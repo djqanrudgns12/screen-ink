@@ -854,7 +854,6 @@ impl InkService {
 
     /// 다른 모드로 넘어가기 전 지금 모드 끝. 확대는 돋보기가 화면에서 사라질 때까지 기다린다(곧 찍을 수 있다).
     fn end_for_switch(&mut self) {
-        self.cancel_scroll_capture();
         match self.mode {
             Mode::Capture { .. } => self.end_capture_quiet(),
             Mode::Draw { .. } => self.end_draw(EndWhy::Switch),

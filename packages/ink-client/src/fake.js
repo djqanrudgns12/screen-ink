@@ -920,13 +920,22 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       if (input.type === 'finishCustom') {
         const modeKind = mode.kind;
         if (mode.session !== input.session || !['fixed', 'freehand', 'scroll'].includes(modeKind)) return;
-        const points = input.points;
-        if (!points.length || (modeKind === 'freehand' && points.length < 3)) return;
+        // 고정 영역 Enter는 점 없이 온다 — Rust처럼 지금 커서(가짜: 화면 가운데) 기준
+        const points = input.points.length || modeKind !== 'fixed' ? input.points : [{ x: 960, y: 540 }];
+        if (!points.length) return;
+        if (modeKind === 'freehand' && points.length < 3) {
+          island({ kind: 'info', text: '모양을 조금 더 크게 그려 주세요' });
+          return;
+        }
         const x = Math.min(...points.map((p) => p.x));
         const y = Math.min(...points.map((p) => p.y));
         const w = modeKind === 'fixed' ? Math.min(1920, settings['capture.fixedWidth']) : Math.max(...points.map((p) => p.x)) - x + 1;
         const h = modeKind === 'fixed' ? Math.min(1080, settings['capture.fixedHeight']) : Math.max(...points.map((p) => p.y)) - y + 1;
-        if (modeKind === 'scroll' && (w < 32 || h < 96)) return;
+        // Rust와 같은 최소 크기(논리 48×160 pt, 가짜 모니터는 배율 1)
+        if (modeKind === 'scroll' && (w < 48 || h < 160)) {
+          island({ kind: 'info', text: '스크롤할 영역을 조금 더 크게 골라 주세요' });
+          return;
+        }
         endCaptureQuiet();
         lastRange = { x, y, w, h: modeKind === 'scroll' ? h * 3 : h };
         rememberCapture(lastRange);
@@ -1709,7 +1718,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           return;
         }
         const rect = action === 'capture.desktop' ? { x: 0, y: 0, w: 1920, h: 1080 } : lastRange;
-        if (!rect) return;
+        if (!rect) {
+          island({ kind: 'info', text: '이전 범위가 없어요' });
+          return;
+        }
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
         endCaptureQuiet();
@@ -2009,9 +2021,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             kind,
             cursor: { x: 760, y: 420 },
             nativeFrame: false,
-            singleSurface: Boolean(settings['capture.singleSurface']),
+            // 사용자 지정 선택은 Rust처럼 단일 표면 강제 · 첫 강조 없음
+            singleSurface: ['fixed', 'freehand', 'scroll'].includes(kind) || Boolean(settings['capture.singleSurface']),
             epoch: captureEpoch,
-            highlight: { x: 480, y: 220, w: 960, h: 560 },
+            ...(['fixed', 'freehand', 'scroll'].includes(kind) ? {} : { highlight: { x: 480, y: 220, w: 960, h: 560 } }),
             ...(kind === 'fixed' ? { fixedSize: [settings['capture.fixedWidth'], settings['capture.fixedHeight']] } : {}),
             monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
           },
