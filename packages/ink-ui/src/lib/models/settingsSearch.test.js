@@ -117,6 +117,14 @@ test('신규 승격·분리 메뉴(타이머·녹화·저장·글자 크기·지
 
   const hiddenFont = searchSettings('annotate.font', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(hiddenFont.some((r) => r.id === 'annotate.font'), false);
+
+  const telKo = searchSettings('텔레메트리', { lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(telKo[0]?.id, 'telemetry.enabled');
+  assert.equal(telKo[0]?.tab, 'general');
+
+  const telEn = searchSettings('telemetry', { lang: 'en', translate: (k) => TR_EN[k] });
+  assert.equal(telEn[0]?.id, 'telemetry.enabled');
+  assert.equal(telEn[0]?.tabLabel, 'General');
 });
 
 test('사용 설명서 9종 및 문제 해결 검색 지원', () => {

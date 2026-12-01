@@ -155,6 +155,7 @@
   "meta.setting.general.lang": "언어",
   "meta.setting.general.textScale": "글자 크기",
   "meta.setting.general.theme": "테마",
+  "meta.setting.telemetry.enabled": "익명 사용 통계 보내기",
   "meta.setting.keyboard.fkeyVerified": "기능 키 확인 상태",
   "meta.setting.output.dateSubfolder": "날짜별 폴더에 정리",
   "meta.setting.output.folder": "저장 폴더",

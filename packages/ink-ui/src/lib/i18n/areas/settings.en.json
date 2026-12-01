@@ -44,5 +44,5 @@
   "settings.info.connectSection": "Connection",
   "settings.info.connectTag": "v2",
   "settings.info.updatesLabel": "Telemetry & updates",
-  "settings.info.updatesSub": "All settings stay local with no background telemetry"
+  "settings.info.updatesSub": "Captures stay local; anonymous stats and update checks can be toggled in General"
 }

@@ -8,14 +8,17 @@
 
 use std::cmp::Ordering;
 
-pub const MIN_RELAUNCH_COOLDOWN_SECS: u64 = 180;
+pub const MIN_RELAUNCH_COOLDOWN_SECS: u64 = 60;
 pub const COLD_BOOT_UPTIME_THRESHOLD_SECS: u64 = 180;
-pub const RESUME_MIN_GUARD_SECS: u64 = 900;
-pub const SERVER_BACKOFF_FALLBACK_CAP_SECS: u64 = 300;
+pub const RESUME_MIN_GUARD_SECS: u64 = 300;
+pub const SERVER_BACKOFF_FALLBACK_CAP_SECS: u64 = 120;
 pub const MAX_PERSISTED_BACKOFF_SECS: u64 = 86_400 + 60;
 pub const CLOCK_BACKWARD_TOLERANCE_SECS: u64 = 60;
 pub const DELAY_OVERRIDE_MAX_SECS: u64 = 3600;
-pub const BOOT_RETRY_DELAYS_SECS: [u64; 3] = [30, 120, 600];
+pub const CHECKING_WATCHDOG_MS: u64 = 95_000;
+pub const SHOW_RETRY_DELAY_MS: u64 = 15_000;
+pub const MAX_SHOW_RETRY_ATTEMPTS: u8 = 3;
+pub const BOOT_RETRY_DELAYS_SECS: [u64; 3] = [15, 60, 240];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CheckId(pub u64);
@@ -40,6 +43,7 @@ pub enum CheckTrigger {
     Startup,
     RelaunchCooldown,
     Periodic,
+    PeriodicRetry,
     Resume,
     Unlock,
     AutoEnabled,
@@ -53,6 +57,7 @@ impl CheckTrigger {
             Self::Startup => "startup",
             Self::RelaunchCooldown => "relaunch_cooldown",
             Self::Periodic => "periodic",
+            Self::PeriodicRetry => "periodic_retry",
             Self::Resume => "resume",
             Self::Unlock => "unlock",
             Self::AutoEnabled => "auto_enabled",
@@ -61,14 +66,16 @@ impl CheckTrigger {
         }
     }
 
-    pub fn is_boot_chain(self) -> bool {
-        matches!(self, Self::Startup | Self::RelaunchCooldown | Self::BootRetry(_))
+    pub fn is_retry_chain(self) -> bool {
+        matches!(
+            self,
+            Self::Startup | Self::RelaunchCooldown | Self::Resume | Self::Unlock | Self::AutoEnabled | Self::BootRetry(_)
+        )
     }
 
     pub fn boot_attempt(self) -> u8 {
         match self {
             Self::BootRetry(n) => n,
-            Self::Startup | Self::RelaunchCooldown => 0,
             _ => 0,
         }
     }
@@ -233,18 +240,18 @@ pub struct GateReasons {
 
 impl GateReasons {
     pub fn any(&self) -> bool {
+        // Option A Fail-Open: `presentation_unknown`은 자동 팝업을 막지 않는다.
         self.busy_mode
             || self.presentation_blocked
-            || self.presentation_unknown
             || self.locked_or_secure
             || self.onboarding_open
             || self.shortcut_capture
     }
 
-    /// 외부 전체화면/발표 해제 감시 타이머(15~30초)가 필요한 유일 조건:
-    /// 내부 이벤트로 해제되지 않는 외부 화면 점유가 포함돼 있고, 잠금/모드/온보딩/키테스트가 동시에 막고 있지 않을 때만 켠다.
+    /// 외부 전체화면/발표 해제 감시 타이머(10~15초)가 필요한 유일 조건:
+    /// 명백한 외부 화면 점유가 포함돼 있고, 잠금/모드/온보딩/키테스트가 동시에 막고 있지 않을 때만 켠다.
     pub fn needs_external_probe_timer(&self) -> bool {
-        (self.presentation_blocked || self.presentation_unknown)
+        self.presentation_blocked
             && !self.busy_mode
             && !self.locked_or_secure
             && !self.onboarding_open
@@ -315,6 +322,7 @@ pub struct SuppressionPolicy {
 pub struct Deadlines {
     pub external_probe_at_mono_ms: Option<u64>,
     pub midnight_at_mono_ms: Option<u64>,
+    pub show_retry_at_mono_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,6 +338,7 @@ pub struct SchedulerConfig {
 
 #[derive(Clone, Debug)]
 pub struct SchedulerCore {
+    #[allow(dead_code)]
     pub platform: PlatformKind,
     #[allow(dead_code)]
     pub current_version: String,
@@ -347,6 +356,8 @@ pub struct SchedulerCore {
     pub last_release_seq: u64,
     pub delay_override_secs: Option<u64>,
     pub gate: GateSnapshot,
+    pub show_retry_count: u8,
+    pub rate_limit_streak: u8,
     next_check_id: u64,
     next_job_id: u64,
     next_ticket_id: u64,
@@ -372,6 +383,8 @@ impl SchedulerCore {
             last_release_seq: cfg.last_release_seq,
             delay_override_secs: cfg.delay_override_secs.map(|d| d.min(DELAY_OVERRIDE_MAX_SECS)),
             gate,
+            show_retry_count: 0,
+            rate_limit_streak: 0,
             next_check_id: 1,
             next_job_id: 1,
             next_ticket_id: 1,
@@ -398,7 +411,7 @@ impl SchedulerCore {
     }
 
     /// 결정적 SplitMix64 난수 `[lo, hi]` 포함 범위 반환.
-    fn rand_range_inclusive(&mut self, lo: u64, hi: u64) -> u64 {
+    pub(super) fn rand_range_inclusive(&mut self, lo: u64, hi: u64) -> u64 {
         if lo >= hi {
             return lo;
         }
@@ -417,8 +430,8 @@ impl SchedulerCore {
     }
 
     fn periodic_interval_ms(&mut self) -> u64 {
-        // 54분(3240초) ~ 66분(3960초)
-        self.rand_range_inclusive(3240, 3960) * 1000
+        // 13.5분(810초) ~ 16.5분(990초) (15분 ±10% 지터)
+        self.rand_range_inclusive(810, 990) * 1000
     }
 
     fn startup_delay_and_trigger(&mut self, os_uptime_secs: Option<u64>, unix_secs: u64) -> (u64, CheckTrigger) {
@@ -426,9 +439,9 @@ impl SchedulerCore {
             return (secs.min(DELAY_OVERRIDE_MAX_SECS) * 1000, CheckTrigger::Startup);
         }
         let base_ms = match os_uptime_secs {
-            None => self.rand_range_inclusive(15_000, 45_000),
-            Some(up) if up < COLD_BOOT_UPTIME_THRESHOLD_SECS => self.rand_range_inclusive(15_000, 45_000),
-            Some(_) => self.rand_range_inclusive(3_000, 8_000),
+            None => self.rand_range_inclusive(15_000, 60_000),
+            Some(up) if up < COLD_BOOT_UPTIME_THRESHOLD_SECS => self.rand_range_inclusive(15_000, 60_000),
+            Some(_) => self.rand_range_inclusive(2_000, 5_000),
         };
         if self.last_success_unix > 0 {
             if self.last_success_unix > unix_secs.saturating_add(CLOCK_BACKWARD_TOLERANCE_SECS) {
@@ -439,7 +452,9 @@ impl SchedulerCore {
                 let elapsed = unix_secs - self.last_success_unix;
                 if elapsed < MIN_RELAUNCH_COOLDOWN_SECS {
                     let rem_ms = (MIN_RELAUNCH_COOLDOWN_SECS - elapsed) * 1000;
-                    return (base_ms.max(rem_ms), CheckTrigger::RelaunchCooldown);
+                    // 공통 쿨다운 만료에 여러 PC가 다시 모이지 않도록 독립 지터를 더한다.
+                    let spread_ms = self.rand_range_inclusive(2_000, 10_000);
+                    return (rem_ms.saturating_add(spread_ms), CheckTrigger::RelaunchCooldown);
                 }
             }
         }
@@ -447,15 +462,22 @@ impl SchedulerCore {
     }
 
     fn server_backoff_remaining_secs(&mut self, clock: ClockSample) -> Option<u64> {
+        // macOS 등 절전 중 mono_ms가 멈춰도 실제 서버 UTC 마감이 지나면 즉시 백오프를 해제한다.
+        if self.retry_not_before_unix > clock.unix_secs.saturating_add(MAX_PERSISTED_BACKOFF_SECS) {
+            self.retry_not_before_unix = 0;
+            self.server_backoff_until_mono_ms = None;
+            return None;
+        }
+        if self.retry_not_before_unix > 0 && clock.unix_secs >= self.retry_not_before_unix {
+            self.retry_not_before_unix = 0;
+            self.server_backoff_until_mono_ms = None;
+            return None;
+        }
         if let Some(until_ms) = self.server_backoff_until_mono_ms {
             if clock.mono_ms < until_ms {
                 return Some((until_ms - clock.mono_ms).div_ceil(1000).max(1));
             }
             self.server_backoff_until_mono_ms = None;
-            self.retry_not_before_unix = 0;
-            return None;
-        }
-        if self.retry_not_before_unix > clock.unix_secs.saturating_add(MAX_PERSISTED_BACKOFF_SECS) {
             self.retry_not_before_unix = 0;
             return None;
         }
@@ -507,6 +529,7 @@ impl ManualFinishReason {
 pub enum CheckOutcome {
     NotModified {
         release_seq: u64,
+        offer: Option<Offer>,
         http_status: u16,
     },
     Fresh {
@@ -579,6 +602,7 @@ pub enum Event {
     ShowWindowResult {
         ticket: ShowTicket,
         shown: bool,
+        blocked_gate: Option<GateSnapshot>,
     },
     RequestTransfer {
         expected_offer_id: OfferId,
@@ -608,6 +632,9 @@ pub enum Effect {
         check_id: CheckId,
         mode: FetchMode,
         trigger: CheckTrigger,
+    },
+    CancelCheck {
+        check_id: CheckId,
     },
     ShowWindow {
         offer_id: OfferId,
@@ -808,7 +835,7 @@ fn schedule_external_probe_if_needed(core: &mut SchedulerCore, now_mono_ms: u64)
     if let PopupState::Deferred { reasons, .. } = &core.popup {
         if reasons.needs_external_probe_timer() {
             if core.deadlines.external_probe_at_mono_ms.is_none() {
-                let delay = core.rand_range_inclusive(15_000, 30_000);
+                let delay = core.rand_range_inclusive(10_000, 15_000);
                 core.deadlines.external_probe_at_mono_ms = Some(now_mono_ms + delay);
             }
             return;
@@ -823,11 +850,10 @@ fn apply_popup_evaluation(core: &mut SchedulerCore, now: &ClockAndDate, focus_if
     }
     match (&core.popup, &core.offer) {
         (PopupState::HiddenDuringTransfer(_), _) if !allow_resurface_hidden => return,
-        (PopupState::Open { offer: open_id }, OfferLifecycle::Available(cur) | OfferLifecycle::Ready { offer: cur, .. } | OfferLifecycle::Error { offer: cur, .. })
-            if open_id == &cur.id =>
+        (PopupState::Open { .. }, OfferLifecycle::Available(cur) | OfferLifecycle::Ready { offer: cur, .. } | OfferLifecycle::Error { offer: cur, .. }) =>
         {
+            let offer_id = cur.id.clone();
             if focus_if_show {
-                let offer_id = cur.id.clone();
                 let ticket = core.alloc_ticket();
                 core.popup = PopupState::Opening {
                     offer: offer_id.clone(),
@@ -839,6 +865,9 @@ fn apply_popup_evaluation(core: &mut SchedulerCore, now: &ClockAndDate, focus_if
                     ticket,
                     focus: true,
                 });
+            } else {
+                // `Open` 상태에서는 상위 버전이 도착해도 창을 닫거나 `Deferred`로 역행하지 않고 ID만 갱신한다.
+                core.popup = PopupState::Open { offer: offer_id };
             }
             schedule_external_probe_if_needed(core, now.clock.mono_ms);
             return;
@@ -997,16 +1026,163 @@ pub fn next_deadline(core: &SchedulerCore, now: ClockSample) -> Option<u64> {
     }
     let poll_at = match &core.poll {
         PollState::Waiting(d) | PollState::Backoff { until: d, .. } => Some(d.at_mono_ms),
-        PollState::Disabled | PollState::Checking { .. } | PollState::Stopping => None,
+        PollState::Checking { started_mono_ms, .. } => Some(started_mono_ms.saturating_add(CHECKING_WATCHDOG_MS)),
+        PollState::Disabled | PollState::Stopping => None,
     };
     let mut earliest = poll_at;
-    for candidate in [core.deadlines.external_probe_at_mono_ms, core.deadlines.midnight_at_mono_ms]
-        .into_iter()
-        .flatten()
+    for candidate in [
+        core.deadlines.external_probe_at_mono_ms,
+        core.deadlines.midnight_at_mono_ms,
+        core.deadlines.show_retry_at_mono_ms,
+    ]
+    .into_iter()
+    .flatten()
     {
         earliest = Some(earliest.map_or(candidate, |cur| cur.min(candidate)));
     }
     earliest.map(|t| t.max(now.mono_ms))
+}
+
+fn schedule_error_retry_or_next_poll(core: &mut SchedulerCore, trigger: CheckTrigger, now: ClockSample) {
+    let next_attempt = trigger.boot_attempt();
+    if core.auto_enabled && trigger.is_retry_chain() && (next_attempt as usize) < BOOT_RETRY_DELAYS_SECS.len() {
+        let base_ms = BOOT_RETRY_DELAYS_SECS[next_attempt as usize] * 1000;
+        let delay_ms = core.jitter_plus_minus_20(base_ms);
+        core.poll = PollState::Backoff {
+            until: Deadline {
+                at_mono_ms: now.mono_ms + delay_ms,
+                trigger: CheckTrigger::BootRetry(next_attempt + 1),
+            },
+            cause: RetryCause::BootOffline(next_attempt + 1),
+        };
+    } else if core.auto_enabled && trigger == CheckTrigger::Periodic {
+        let delay_ms = core.jitter_plus_minus_20(60_000);
+        core.poll = PollState::Backoff {
+            until: Deadline {
+                at_mono_ms: now.mono_ms + delay_ms,
+                trigger: CheckTrigger::PeriodicRetry,
+            },
+            cause: RetryCause::BootOffline(1),
+        };
+    } else {
+        schedule_next_auto_poll(core, now);
+    }
+}
+
+fn apply_verified_offer(
+    core: &mut SchedulerCore,
+    maybe_offer: Option<Offer>,
+    manual_requested: bool,
+    http_status: u16,
+    now: &ClockAndDate,
+    effects: &mut Vec<Effect>,
+) {
+    if core.offer.is_transfer_active() {
+        effects.push(Effect::LogEvent {
+            event: "check_finished",
+            outcome: "kept_active_transfer",
+            check_id: None,
+            job_id: core.offer.active_transfer_job().map(|j| j.0),
+            http: Some(http_status),
+        });
+        if manual_requested {
+            apply_popup_evaluation(core, now, true, true, effects);
+            drain_manual_waiters(core, ManualFinishReason::Active, effects);
+        }
+        return;
+    }
+
+    match maybe_offer {
+        Some(new_offer) => {
+            if let OfferLifecycle::Ready { offer: cur, .. } = &core.offer {
+                if cur.id == new_offer.id {
+                    effects.push(Effect::LogEvent {
+                        event: "check_finished",
+                        outcome: "kept_active_transfer",
+                        check_id: None,
+                        job_id: None,
+                        http: Some(http_status),
+                    });
+                    if manual_requested {
+                        apply_popup_evaluation(core, now, true, true, effects);
+                        drain_manual_waiters(core, ManualFinishReason::Active, effects);
+                    } else {
+                        apply_popup_evaluation(core, now, false, false, effects);
+                    }
+                    return;
+                }
+            }
+
+            let same_offer = match &core.offer {
+                OfferLifecycle::Available(cur) | OfferLifecycle::Error { offer: cur, .. } => cur.id == new_offer.id,
+                OfferLifecycle::Completed(done_id) => done_id == &new_offer.id,
+                _ => false,
+            };
+
+            if same_offer && !manual_requested {
+                if matches!(core.offer, OfferLifecycle::Available(_)) {
+                    apply_popup_evaluation(core, now, false, false, effects);
+                }
+                effects.push(Effect::LogEvent {
+                    event: "check_finished",
+                    outcome: "same_offer",
+                    check_id: None,
+                    job_id: None,
+                    http: Some(http_status),
+                });
+            } else {
+                if !same_offer || (manual_requested && matches!(core.offer, OfferLifecycle::Completed(_))) {
+                    if core.suppression.inflight_blocked_version.as_deref() != Some(new_offer.version.as_str()) {
+                        core.suppression.inflight_blocked_version = None;
+                    }
+                    core.offer = OfferLifecycle::Available(new_offer);
+                    core.show_retry_count = 0;
+                    core.deadlines.show_retry_at_mono_ms = None;
+                    core.revision += 1;
+                    effects.push(Effect::PublishSnapshot);
+                }
+                apply_popup_evaluation(core, now, manual_requested, false, effects);
+                effects.push(Effect::LogEvent {
+                    event: "check_finished",
+                    outcome: "available",
+                    check_id: None,
+                    job_id: None,
+                    http: Some(http_status),
+                });
+            }
+            let reason = if matches!(core.popup, PopupState::Deferred { .. }) && !manual_requested {
+                ManualFinishReason::Deferred
+            } else {
+                ManualFinishReason::Available
+            };
+            drain_manual_waiters(core, reason, effects);
+        }
+        None => {
+            // 서명·검증된 최신/철회 응답 -> 기존 유휴 및 Ready 후보·버튼 즉시 무효화(B-15)
+            let changed = !matches!(core.offer, OfferLifecycle::Empty);
+            core.offer = OfferLifecycle::Empty;
+            core.show_retry_count = 0;
+            core.deadlines.show_retry_at_mono_ms = None;
+            core.deadlines.external_probe_at_mono_ms = None;
+            if matches!(core.popup, PopupState::Open { .. } | PopupState::Opening { .. }) {
+                effects.push(Effect::HideWindow);
+            }
+            core.popup = PopupState::Hidden;
+            sync_midnight_deadline(core, now);
+            if changed {
+                core.revision += 1;
+                effects.push(Effect::PublishSnapshot);
+            }
+            effects.push(Effect::LogEvent {
+                event: "check_finished",
+                outcome: "latest",
+                check_id: None,
+                job_id: None,
+                http: Some(http_status),
+            });
+            drain_manual_waiters(core, ManualFinishReason::Latest, effects);
+        }
+    }
 }
 
 fn start_check(core: &mut SchedulerCore, mode: FetchMode, trigger: CheckTrigger, now_mono_ms: u64, effects: &mut Vec<Effect>) {
@@ -1074,29 +1250,56 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
         }
 
         Event::Tick => {
-            let due_trigger = match &core.poll {
-                PollState::Waiting(d) | PollState::Backoff { until: d, .. } if now.clock.mono_ms >= d.at_mono_ms => Some(d.trigger),
-                _ => None,
-            };
-            if let Some(trigger) = due_trigger {
-                if !core.auto_enabled {
-                    core.poll = PollState::Disabled;
-                } else if core.offer.is_transfer_active() {
-                    schedule_next_auto_poll(core, now.clock);
-                } else if let Some(rem) = core.server_backoff_remaining_secs(now.clock) {
-                    core.poll = PollState::Backoff {
-                        until: Deadline {
-                            at_mono_ms: now.clock.mono_ms + rem * 1000,
-                            trigger,
-                        },
-                        cause: RetryCause::ServerRateLimit,
-                    };
-                } else {
-                    let mode = match core.platform {
-                        PlatformKind::Windows => FetchMode::Conditional,
-                        PlatformKind::MacOs => FetchMode::Full,
-                    };
-                    start_check(core, mode, trigger, now.clock.mono_ms, &mut effects);
+            if let PollState::Checking {
+                id,
+                trigger,
+                started_mono_ms,
+                ..
+            } = core.poll
+            {
+                if now.clock.mono_ms >= started_mono_ms.saturating_add(CHECKING_WATCHDOG_MS) {
+                    effects.push(Effect::CancelCheck { check_id: id });
+                    effects.push(Effect::LogEvent {
+                        event: "check_finished",
+                        outcome: "watchdog_timeout",
+                        check_id: Some(id.0),
+                        job_id: None,
+                        http: None,
+                    });
+                    schedule_error_retry_or_next_poll(core, trigger, now.clock);
+                    drain_manual_waiters(core, ManualFinishReason::Failed, &mut effects);
+                }
+            } else {
+                let due_trigger = match &core.poll {
+                    PollState::Waiting(d) | PollState::Backoff { until: d, .. } if now.clock.mono_ms >= d.at_mono_ms => Some(d.trigger),
+                    _ => None,
+                };
+                if let Some(trigger) = due_trigger {
+                    if !core.auto_enabled {
+                        core.poll = PollState::Disabled;
+                    } else if core.offer.is_transfer_active() {
+                        schedule_next_auto_poll(core, now.clock);
+                    } else if let Some(rem) = core.server_backoff_remaining_secs(now.clock) {
+                        core.poll = PollState::Backoff {
+                            until: Deadline {
+                                at_mono_ms: now.clock.mono_ms + rem * 1000,
+                                trigger,
+                            },
+                            cause: RetryCause::ServerRateLimit,
+                        };
+                    } else {
+                        start_check(core, FetchMode::Conditional, trigger, now.clock.mono_ms, &mut effects);
+                    }
+                }
+            }
+
+            if core.deadlines.show_retry_at_mono_ms.is_some_and(|t| now.clock.mono_ms >= t) {
+                core.deadlines.show_retry_at_mono_ms = None;
+                if core.auto_enabled
+                    && core.offer.offer().is_some()
+                    && !matches!(core.popup, PopupState::Open { .. } | PopupState::Opening { .. } | PopupState::HiddenDuringTransfer(_))
+                {
+                    apply_popup_evaluation(core, &now, false, false, &mut effects);
                 }
             }
         }
@@ -1119,7 +1322,9 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
             } else if core.offer.offer().is_some() {
                 let is_open_or_opening = matches!(core.popup, PopupState::Open { .. } | PopupState::Opening { .. });
                 let reasons = current_gate_reasons(gate);
-                if is_open_or_opening && (reasons.locked_or_secure || reasons.busy_mode) {
+                if is_open_or_opening
+                    && (reasons.locked_or_secure || reasons.busy_mode || reasons.onboarding_open || reasons.shortcut_capture)
+                {
                     effects.push(Effect::HideWindow);
                     if let Some(offer_id) = core.offer.offer().map(|o| o.id.clone()) {
                         core.popup = PopupState::Deferred { offer: offer_id, reasons };
@@ -1168,20 +1373,30 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
             if core.server_backoff_remaining_secs(now.clock).is_some() {
                 return effects;
             }
-            let delay_ms = core.rand_range_inclusive(10_000, 20_000);
+            let delay_ms = core.rand_range_inclusive(10_000, 25_000);
             let target_ms = now.clock.mono_ms + delay_ms;
             let trigger = if is_unlock { CheckTrigger::Unlock } else { CheckTrigger::Resume };
-            if let PollState::Waiting(existing) = &mut core.poll {
-                // 이미 10~20초 이내에 대기 중인 경우(연속 이벤트 병합) 앞선 예약을 유지한다.
-                if existing.at_mono_ms > target_ms {
-                    existing.at_mono_ms = target_ms;
-                    existing.trigger = trigger;
+            match &mut core.poll {
+                PollState::Waiting(existing) => {
+                    // 이미 지났거나 10~25초보다 먼 대기 마감은 복귀 지연 시점으로 재조정하고, 정상 범위 내 선행 예약은 유지한다.
+                    if existing.at_mono_ms > target_ms || existing.at_mono_ms <= now.clock.mono_ms {
+                        existing.at_mono_ms = target_ms;
+                        existing.trigger = trigger;
+                    }
                 }
-            } else if matches!(core.poll, PollState::Disabled) {
-                core.poll = PollState::Waiting(Deadline {
-                    at_mono_ms: target_ms,
-                    trigger,
-                });
+                PollState::Backoff { cause: RetryCause::BootOffline(_), .. } | PollState::Disabled => {
+                    core.poll = PollState::Waiting(Deadline {
+                        at_mono_ms: target_ms,
+                        trigger,
+                    });
+                }
+                PollState::Backoff { until, cause: RetryCause::ServerRateLimit } if until.at_mono_ms <= now.clock.mono_ms => {
+                    core.poll = PollState::Waiting(Deadline {
+                        at_mono_ms: target_ms,
+                        trigger,
+                    });
+                }
+                _ => {}
             }
         }
 
@@ -1194,6 +1409,8 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     core.poll = PollState::Disabled;
                     drain_manual_waiters(core, ManualFinishReason::Cancelled, &mut effects);
                 }
+                core.deadlines.show_retry_at_mono_ms = None;
+                core.show_retry_count = 0;
                 if !core.offer.is_busy_with_transfer() {
                     core.deadlines.external_probe_at_mono_ms = None;
                 }
@@ -1207,19 +1424,21 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                 }
                 sync_midnight_deadline(core, &now);
             } else if !was_enabled {
-                if let Some(rem) = core.server_backoff_remaining_secs(now.clock) {
-                    core.poll = PollState::Backoff {
-                        until: Deadline {
-                            at_mono_ms: now.clock.mono_ms + rem * 1000,
+                if !matches!(core.poll, PollState::Checking { .. }) {
+                    if let Some(rem) = core.server_backoff_remaining_secs(now.clock) {
+                        core.poll = PollState::Backoff {
+                            until: Deadline {
+                                at_mono_ms: now.clock.mono_ms + rem * 1000,
+                                trigger: CheckTrigger::AutoEnabled,
+                            },
+                            cause: RetryCause::ServerRateLimit,
+                        };
+                    } else {
+                        core.poll = PollState::Waiting(Deadline {
+                            at_mono_ms: now.clock.mono_ms + 3_000,
                             trigger: CheckTrigger::AutoEnabled,
-                        },
-                        cause: RetryCause::ServerRateLimit,
-                    };
-                } else {
-                    core.poll = PollState::Waiting(Deadline {
-                        at_mono_ms: now.clock.mono_ms + 3_000,
-                        trigger: CheckTrigger::AutoEnabled,
-                    });
+                        });
+                    }
                 }
                 if matches!(core.popup, PopupState::Suppressed { reason: Suppression::AutoDisabled, .. }) {
                     apply_popup_evaluation(core, &now, false, false, &mut effects);
@@ -1300,10 +1519,11 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
 
             let had_manual_waiters = !core.manual_waiters.is_empty();
             match outcome {
-                CheckOutcome::NotModified { release_seq, http_status } => {
+                CheckOutcome::NotModified { release_seq, offer, http_status } => {
                     core.last_success_unix = now.clock.unix_secs;
                     core.server_backoff_until_mono_ms = None;
                     core.retry_not_before_unix = 0;
+                    core.rate_limit_streak = 0;
                     if release_seq > core.last_release_seq {
                         core.last_release_seq = release_seq;
                         effects.push(Effect::SaveReleaseSeq(release_seq));
@@ -1323,6 +1543,13 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     // B-12: 조건부 확인이 304로 끝났는데 대기 중인 Manual 요청이 합류해 있다면,
                     // 대기자 전원을 Manual 무조건부 전체 확인 1회로 승격해 서명 검증까지 마친다.
                     if promote_on_304 && !core.manual_waiters.is_empty() {
+                        if let Some(cached_offer) = offer {
+                            if !core.offer.is_transfer_active() && matches!(core.offer, OfferLifecycle::Empty) {
+                                core.offer = OfferLifecycle::Available(cached_offer);
+                                core.revision += 1;
+                                effects.push(Effect::PublishSnapshot);
+                            }
+                        }
                         if core.offer.offer().is_some() {
                             apply_popup_evaluation(core, &now, false, false, &mut effects);
                         }
@@ -1331,11 +1558,15 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     }
 
                     schedule_next_auto_poll(core, now.clock);
-                    if core.offer.offer().is_some() {
-                        apply_popup_evaluation(core, &now, had_manual_waiters, false, &mut effects);
+                    if let Some(cached_offer) = offer {
+                        apply_verified_offer(core, Some(cached_offer), had_manual_waiters, http_status, &now, &mut effects);
+                    } else {
+                        if core.offer.offer().is_some() {
+                            apply_popup_evaluation(core, &now, had_manual_waiters, false, &mut effects);
+                        }
+                        let reason = manual_reason_for_current_state(core);
+                        drain_manual_waiters(core, reason, &mut effects);
                     }
-                    let reason = manual_reason_for_current_state(core);
-                    drain_manual_waiters(core, reason, &mut effects);
                 }
 
                 CheckOutcome::Fresh {
@@ -1346,6 +1577,7 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                     core.last_success_unix = now.clock.unix_secs;
                     core.server_backoff_until_mono_ms = None;
                     core.retry_not_before_unix = 0;
+                    core.rate_limit_streak = 0;
                     if release_seq > core.last_release_seq {
                         core.last_release_seq = release_seq;
                         effects.push(Effect::SaveReleaseSeq(release_seq));
@@ -1355,115 +1587,21 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                         retry_not_before_unix: core.retry_not_before_unix,
                     });
                     schedule_next_auto_poll(core, now.clock);
-
-                    let manual_requested = had_manual_waiters;
-                    if core.offer.is_transfer_active() {
-                        effects.push(Effect::LogEvent {
-                            event: "check_finished",
-                            outcome: "kept_active_transfer",
-                            check_id: Some(check_id.0),
-                            job_id: core.offer.active_transfer_job().map(|j| j.0),
-                            http: Some(http_status),
-                        });
-                        if manual_requested {
-                            apply_popup_evaluation(core, &now, true, true, &mut effects);
-                            drain_manual_waiters(core, ManualFinishReason::Active, &mut effects);
-                        }
-                        return effects;
-                    }
-
-                    match maybe_offer {
-                        Some(new_offer) => {
-                            if let OfferLifecycle::Ready { offer: cur, .. } = &core.offer {
-                                if cur.id == new_offer.id {
-                                    effects.push(Effect::LogEvent {
-                                        event: "check_finished",
-                                        outcome: "kept_active_transfer",
-                                        check_id: Some(check_id.0),
-                                        job_id: None,
-                                        http: Some(http_status),
-                                    });
-                                    if manual_requested {
-                                        apply_popup_evaluation(core, &now, true, true, &mut effects);
-                                        drain_manual_waiters(core, ManualFinishReason::Active, &mut effects);
-                                    } else {
-                                        apply_popup_evaluation(core, &now, false, false, &mut effects);
-                                    }
-                                    return effects;
-                                }
-                            }
-
-                            let same_offer = match &core.offer {
-                                OfferLifecycle::Available(cur) | OfferLifecycle::Error { offer: cur, .. } => cur.id == new_offer.id,
-                                OfferLifecycle::Completed(done_id) => done_id == &new_offer.id,
-                                _ => false,
-                            };
-
-                            if same_offer && !manual_requested {
-                                if matches!(core.offer, OfferLifecycle::Available(_)) {
-                                    apply_popup_evaluation(core, &now, false, false, &mut effects);
-                                }
-                                effects.push(Effect::LogEvent {
-                                    event: "check_finished",
-                                    outcome: "same_offer",
-                                    check_id: Some(check_id.0),
-                                    job_id: None,
-                                    http: Some(http_status),
-                                });
-                            } else {
-                                if !same_offer || (manual_requested && matches!(core.offer, OfferLifecycle::Completed(_))) {
-                                    if core.suppression.inflight_blocked_version.as_deref() != Some(new_offer.version.as_str()) {
-                                        core.suppression.inflight_blocked_version = None;
-                                    }
-                                    core.offer = OfferLifecycle::Available(new_offer);
-                                    core.revision += 1;
-                                    effects.push(Effect::PublishSnapshot);
-                                }
-                                apply_popup_evaluation(core, &now, manual_requested, false, &mut effects);
-                                effects.push(Effect::LogEvent {
-                                    event: "check_finished",
-                                    outcome: "available",
-                                    check_id: Some(check_id.0),
-                                    job_id: None,
-                                    http: Some(http_status),
-                                });
-                            }
-                            let reason = if matches!(core.popup, PopupState::Deferred { .. }) && !manual_requested {
-                                ManualFinishReason::Deferred
-                            } else {
-                                ManualFinishReason::Available
-                            };
-                            drain_manual_waiters(core, reason, &mut effects);
-                        }
-                        None => {
-                            // 서명·검증된 최신/철회 응답 -> 기존 유휴 및 Ready 후보·버튼 즉시 무효화(B-15)
-                            let changed = !matches!(core.offer, OfferLifecycle::Empty);
-                            core.offer = OfferLifecycle::Empty;
-                            core.deadlines.external_probe_at_mono_ms = None;
-                            if matches!(core.popup, PopupState::Open { .. } | PopupState::Opening { .. }) {
-                                effects.push(Effect::HideWindow);
-                            }
-                            core.popup = PopupState::Hidden;
-                            sync_midnight_deadline(core, &now);
-                            if changed {
-                                core.revision += 1;
-                                effects.push(Effect::PublishSnapshot);
-                            }
-                            effects.push(Effect::LogEvent {
-                                event: "check_finished",
-                                outcome: "latest",
-                                check_id: Some(check_id.0),
-                                job_id: None,
-                                http: Some(http_status),
-                            });
-                            drain_manual_waiters(core, ManualFinishReason::Latest, &mut effects);
-                        }
-                    }
+                    apply_verified_offer(core, maybe_offer, had_manual_waiters, http_status, &now, &mut effects);
                 }
 
                 CheckOutcome::RateLimited { status, retry_after_secs } => {
-                    let base = retry_after_secs.unwrap_or(SERVER_BACKOFF_FALLBACK_CAP_SECS).clamp(1, 86_400);
-                    let jitter = core.rand_range_inclusive(1, 5);
+                    let base = if let Some(explicit) = retry_after_secs {
+                        core.rate_limit_streak = 0;
+                        explicit.clamp(1, 86_400)
+                    } else {
+                        let exp = SERVER_BACKOFF_FALLBACK_CAP_SECS
+                            .saturating_mul(1u64 << core.rate_limit_streak.min(3))
+                            .min(900);
+                        core.rate_limit_streak = core.rate_limit_streak.saturating_add(1).min(4);
+                        exp
+                    };
+                    let jitter = core.rand_range_inclusive(10, 60);
                     let wait_secs = base.saturating_add(jitter);
                     core.server_backoff_until_mono_ms = Some(now.clock.mono_ms.saturating_add(wait_secs.saturating_mul(1000)));
                     core.retry_not_before_unix = now.clock.unix_secs.saturating_add(wait_secs);
@@ -1495,17 +1633,8 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                 }
 
                 CheckOutcome::Error { http_status, retryable } => {
-                    let next_attempt = trigger.boot_attempt();
-                    if core.auto_enabled && retryable && trigger.is_boot_chain() && (next_attempt as usize) < BOOT_RETRY_DELAYS_SECS.len() {
-                        let base_ms = BOOT_RETRY_DELAYS_SECS[next_attempt as usize] * 1000;
-                        let delay_ms = core.jitter_plus_minus_20(base_ms);
-                        core.poll = PollState::Backoff {
-                            until: Deadline {
-                                at_mono_ms: now.clock.mono_ms + delay_ms,
-                                trigger: CheckTrigger::BootRetry(next_attempt + 1),
-                            },
-                            cause: RetryCause::BootOffline(next_attempt + 1),
-                        };
+                    if retryable {
+                        schedule_error_retry_or_next_poll(core, trigger, now.clock);
                     } else {
                         schedule_next_auto_poll(core, now.clock);
                     }
@@ -1533,11 +1662,13 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
             }
         }
 
-        Event::ShowWindowResult { ticket, shown } => {
-            if let PopupState::Opening { offer, ticket: cur_ticket, .. } = &core.popup {
-                if *cur_ticket == ticket {
+        Event::ShowWindowResult { ticket, shown, blocked_gate } => {
+            if let PopupState::Opening { offer, ticket: cur_ticket, focus } = core.popup.clone() {
+                if cur_ticket == ticket {
                     if shown {
-                        core.popup = PopupState::Open { offer: offer.clone() };
+                        core.show_retry_count = 0;
+                        core.deadlines.show_retry_at_mono_ms = None;
+                        core.popup = PopupState::Open { offer };
                         effects.push(Effect::LogEvent {
                             event: "popup_shown",
                             outcome: "ok",
@@ -1545,8 +1676,17 @@ pub fn reduce(core: &mut SchedulerCore, event: Event, now: ClockAndDate) -> Vec<
                             job_id: None,
                             http: None,
                         });
+                    } else if let Some(gate) = blocked_gate {
+                        core.gate = gate;
+                        let reasons = current_gate_reasons(gate);
+                        core.popup = PopupState::Deferred { offer, reasons };
+                        schedule_external_probe_if_needed(core, now.clock.mono_ms);
                     } else {
                         core.popup = PopupState::Hidden;
+                        if !focus && core.auto_enabled && core.show_retry_count < MAX_SHOW_RETRY_ATTEMPTS {
+                            core.show_retry_count += 1;
+                            core.deadlines.show_retry_at_mono_ms = Some(now.clock.mono_ms + SHOW_RETRY_DELAY_MS);
+                        }
                     }
                 }
             }
@@ -1966,35 +2106,35 @@ mod tests {
     }
 
     #[test]
-    fn t01_콜드_부팅_시작은_15에서_45초_사이로_예약한다() {
+    fn t01_콜드_부팅_시작은_15에서_60초_사이로_예약한다() {
         let mut core = mk_core(true, 0, 0);
         reduce(&mut core, Event::Startup { os_uptime_secs: Some(30) }, mk_clock(1000, 1_760_000_000, "2026-12-01"));
-        assert!(matches!(core.poll, PollState::Waiting(d) if (16_000..=46_000).contains(&d.at_mono_ms) && d.trigger == CheckTrigger::Startup));
+        assert!(matches!(core.poll, PollState::Waiting(d) if (16_000..=61_000).contains(&d.at_mono_ms) && d.trigger == CheckTrigger::Startup));
     }
 
     #[test]
-    fn t02_일반_재실행은_3에서_8초_사이로_예약한다() {
+    fn t02_일반_재실행은_2에서_5초_사이로_예약한다() {
         let mut core = mk_core(true, 0, 0);
         reduce(&mut core, Event::Startup { os_uptime_secs: Some(600) }, mk_clock(1000, 1_760_000_000, "2026-12-01"));
-        assert!(matches!(core.poll, PollState::Waiting(d) if (4_000..=9_000).contains(&d.at_mono_ms) && d.trigger == CheckTrigger::Startup));
+        assert!(matches!(core.poll, PollState::Waiting(d) if (3_000..=6_000).contains(&d.at_mono_ms) && d.trigger == CheckTrigger::Startup));
     }
 
     #[test]
-    fn t03_uptime_조회_실패는_보수적으로_콜드_부팅_15에서_45초를_쓴다() {
+    fn t03_uptime_조회_실패는_보수적으로_콜드_부팅_15에서_60초를_쓴다() {
         let mut core = mk_core(true, 0, 0);
         reduce(&mut core, Event::Startup { os_uptime_secs: None }, mk_clock(0, 1_760_000_000, "2026-12-01"));
-        assert!(matches!(core.poll, PollState::Waiting(d) if (15_000..=45_000).contains(&d.at_mono_ms)));
+        assert!(matches!(core.poll, PollState::Waiting(d) if (15_000..=60_000).contains(&d.at_mono_ms)));
     }
 
     #[test]
-    fn t04_3분_쿨다운_미경과_재실행은_남은_쿨다운_만료_시점에_1회_예약한다() {
+    fn t04_60초_쿨다운_미경과_재실행은_남은_쿨다운과_독립_지터_시점에_1회_예약한다() {
         let now_u = 1_760_000_100;
         let mut core = mk_core(true, now_u - 50, 0);
         reduce(&mut core, Event::Startup { os_uptime_secs: Some(500) }, mk_clock(0, now_u, "2026-12-01"));
-        // 남은 130초 -> 다음 1시간이 아니라 130초 시점에 예약
+        // 남은 10초 + 독립 지터 2~10초 -> 12_000..=20_000
         assert!(matches!(
             core.poll,
-            PollState::Waiting(d) if d.at_mono_ms == 130_000 && d.trigger == CheckTrigger::RelaunchCooldown
+            PollState::Waiting(d) if (12_000..=20_000).contains(&d.at_mono_ms) && d.trigger == CheckTrigger::RelaunchCooldown
         ));
     }
 
@@ -2004,7 +2144,7 @@ mod tests {
         let mut core = mk_core(true, now_u + 5000, 0);
         reduce(&mut core, Event::Startup { os_uptime_secs: Some(500) }, mk_clock(0, now_u, "2026-12-01"));
         assert_eq!(core.last_success_unix, 0);
-        assert!(matches!(core.poll, PollState::Waiting(d) if d.at_mono_ms <= 8_000 && d.trigger == CheckTrigger::Startup));
+        assert!(matches!(core.poll, PollState::Waiting(d) if d.at_mono_ms <= 5_000 && d.trigger == CheckTrigger::Startup));
     }
 
     #[test]
@@ -2034,7 +2174,7 @@ mod tests {
     }
 
     #[test]
-    fn t07_부팅_오프라인_백오프_3회_후_정규_1시간_주기로_합류한다() {
+    fn t07_부팅_오프라인_백오프_3회_후_정규_15분_주기로_합류한다() {
         let mut core = mk_core(true, 0, 0);
         core.delay_override_secs = Some(0);
         reduce(&mut core, Event::Startup { os_uptime_secs: Some(500) }, mk_clock(0, 1000, "2026-12-01"));
@@ -2064,9 +2204,9 @@ mod tests {
             }
         }
         assert_eq!(delays.len(), 3);
-        assert!((24_000..=36_000).contains(&delays[0]));
-        assert!((96_000..=144_000).contains(&delays[1]));
-        assert!((480_000..=720_000).contains(&delays[2]));
+        assert!((12_000..=18_000).contains(&delays[0]));
+        assert!((48_000..=72_000).contains(&delays[1]));
+        assert!((192_000..=288_000).contains(&delays[2]));
         assert!(matches!(core.poll, PollState::Waiting(d) if d.trigger == CheckTrigger::Periodic));
     }
 
@@ -2103,21 +2243,21 @@ mod tests {
     }
 
     #[test]
-    fn t11_resume_15분_가드와_연속_이벤트_병합을_지킨다() {
+    fn t11_resume_5분_가드와_연속_이벤트_병합을_지킨다() {
         let now_u = 1_760_002_000;
         let mut core = mk_core(true, now_u - 100, 0);
-        core.poll = PollState::Waiting(Deadline { at_mono_ms: 3_600_000, trigger: CheckTrigger::Periodic });
+        core.poll = PollState::Waiting(Deadline { at_mono_ms: 900_000, trigger: CheckTrigger::Periodic });
         reduce(&mut core, Event::ResumeOrUnlock { is_unlock: false }, mk_clock(0, now_u, "2026-12-01"));
-        // 100초 < 900초이므로 앞당기지 않는다
-        assert!(matches!(core.poll, PollState::Waiting(d) if d.at_mono_ms == 3_600_000));
+        // 100초 < 300초이므로 앞당기지 않는다
+        assert!(matches!(core.poll, PollState::Waiting(d) if d.at_mono_ms == 900_000));
 
-        // 1000초 >= 900초이면 10~20초 뒤로 앞당기고, 두 번째 연속 이벤트는 앞 예약을 덮어쓰지 않는다.
-        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: false }, mk_clock(0, now_u + 1000, "2026-12-01"));
+        // 400초 >= 300초이면 10~25초 뒤로 앞당기고, 두 번째 연속 이벤트는 앞 예약을 덮어쓰지 않는다.
+        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: false }, mk_clock(0, now_u + 400, "2026-12-01"));
         let first_at = match core.poll { PollState::Waiting(d) => d.at_mono_ms, _ => panic!() };
-        assert!((10_000..=20_000).contains(&first_at));
-        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: true }, mk_clock(500, now_u + 1001, "2026-12-01"));
+        assert!((10_000..=25_000).contains(&first_at));
+        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: true }, mk_clock(500, now_u + 401, "2026-12-01"));
         let second_at = match core.poll { PollState::Waiting(d) => d.at_mono_ms, _ => panic!() };
-        assert!(second_at <= 20_500);
+        assert!(second_at <= 25_500);
     }
 
     #[test]
@@ -2137,7 +2277,7 @@ mod tests {
         let eff_m = reduce(&mut core, Event::ManualCheck { request_id: "req-1".into() }, mk_clock(20, 1000, "2026-12-01"));
         assert!(eff_m.is_empty());
 
-        let eff_304 = reduce(&mut core, Event::CheckFinished { check_id: cid, outcome: CheckOutcome::NotModified { release_seq: 1, http_status: 304 } }, mk_clock(30, 1001, "2026-12-01"));
+        let eff_304 = reduce(&mut core, Event::CheckFinished { check_id: cid, outcome: CheckOutcome::NotModified { release_seq: 1, offer: None, http_status: 304 } }, mk_clock(30, 1001, "2026-12-01"));
         assert!(eff_304.iter().any(|e| matches!(e, Effect::RunCheck { mode: FetchMode::Full, trigger: CheckTrigger::Manual, .. })));
         assert!(!eff_304.iter().any(|e| matches!(e, Effect::FinishManualChecks { .. })));
     }
@@ -2185,9 +2325,9 @@ mod tests {
     }
 
     #[test]
-    fn t16_발표_차단_및_unknown은_보류하고_자동_표시는_focus_false로_연다() {
+    fn t16_발표_차단은_보류하고_unknown은_fail_open으로_즉시_표시한다() {
         let mut core = mk_core(true, 0, 0);
-        core.gate.presentation = GatePresentation::Unknown;
+        core.gate.presentation = GatePresentation::Blocked;
         core.offer = OfferLifecycle::Available(mk_offer("1.0.1", 10));
         let gate = core.gate;
         let eff_def = reduce(&mut core, Event::GateChanged { gate }, mk_clock(10, 1000, "2026-12-01"));
@@ -2195,9 +2335,9 @@ mod tests {
         assert!(matches!(core.popup, PopupState::Deferred { .. }));
         assert!(core.deadlines.external_probe_at_mono_ms.is_some());
 
-        // Clear로 전환 -> 자동 표시 focus=false
-        let clear_gate = GateSnapshot { presentation: GatePresentation::Clear, ..core.gate };
-        let eff_show = reduce(&mut core, Event::GateChanged { gate: clear_gate }, mk_clock(20, 1001, "2026-12-01"));
+        // Unknown(Fail-Open) 또는 Clear로 전환 -> 자동 표시 focus=false
+        let unknown_gate = GateSnapshot { presentation: GatePresentation::Unknown, ..core.gate };
+        let eff_show = reduce(&mut core, Event::GateChanged { gate: unknown_gate }, mk_clock(20, 1001, "2026-12-01"));
         assert!(eff_show.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
         assert_eq!(core.deadlines.external_probe_at_mono_ms, None);
     }
@@ -2257,7 +2397,7 @@ mod tests {
         assert_eq!(core.poll, PollState::Stopping);
         assert!(eff_shut.iter().any(|e| matches!(e, Effect::SaveStateFile { .. })));
 
-        let eff_late = reduce(&mut core, Event::CheckFinished { check_id: CheckId(1), outcome: CheckOutcome::NotModified { release_seq: 99, http_status: 304 } }, mk_clock(30, 1002, "2026-12-01"));
+        let eff_late = reduce(&mut core, Event::CheckFinished { check_id: CheckId(1), outcome: CheckOutcome::NotModified { release_seq: 99, offer: None, http_status: 304 } }, mk_clock(30, 1002, "2026-12-01"));
         assert!(eff_late.iter().any(|e| matches!(e, Effect::LogEvent { event: "stale_result_dropped", .. })));
     }
 
@@ -2321,7 +2461,7 @@ mod tests {
         core.poll = PollState::Waiting(Deadline { at_mono_ms: 3_600_000, trigger: CheckTrigger::Periodic });
         let eff_tick = reduce(&mut core, Event::Tick, mk_clock(3_600_000, 90_000, "2026-12-02"));
         let cid = eff_tick.into_iter().find_map(|e| match e { Effect::RunCheck { check_id, .. } => Some(check_id), _ => None }).unwrap();
-        let eff_304 = reduce(&mut core, Event::CheckFinished { check_id: cid, outcome: CheckOutcome::NotModified { release_seq: 10, http_status: 304 } }, mk_clock(3_600_100, 90_001, "2026-12-02"));
+        let eff_304 = reduce(&mut core, Event::CheckFinished { check_id: cid, outcome: CheckOutcome::NotModified { release_seq: 10, offer: None, http_status: 304 } }, mk_clock(3_600_100, 90_001, "2026-12-02"));
         assert!(eff_304.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
     }
 
@@ -2462,5 +2602,231 @@ mod tests {
             mk_clock(130, 1004, "2026-12-01"),
         );
         assert!(matches!(core.offer, OfferLifecycle::Error { retry: RetryAction::Redownload, .. }));
+    }
+
+    #[test]
+    fn t30_opening_presentation_block_defers_with_probe() {
+        let mut core = mk_core(true, 0, 0);
+        let offer = mk_offer("1.0.1", 10);
+        core.offer = OfferLifecycle::Available(offer.clone());
+        let eff_show = reduce(&mut core, Event::GateChanged { gate: GateSnapshot::default() }, mk_clock(10, 1000, "2026-12-01"));
+        let ticket = eff_show.into_iter().find_map(|e| match e { Effect::ShowWindow { ticket, .. } => Some(ticket), _ => None }).unwrap();
+
+        let blocked = GateSnapshot { presentation: GatePresentation::Blocked, ..GateSnapshot::default() };
+        reduce(
+            &mut core,
+            Event::ShowWindowResult { ticket, shown: false, blocked_gate: Some(blocked) },
+            mk_clock(20, 1000, "2026-12-01"),
+        );
+        assert!(matches!(core.popup, PopupState::Deferred { .. }));
+        assert!(core.deadlines.external_probe_at_mono_ms.is_some());
+
+        // 단순 창 표시 실패(blocked_gate=None)는 15초 유한 재시도(최대 3회)
+        core.gate = GateSnapshot::default();
+        core.popup = PopupState::Hidden;
+        let eff2 = reduce(&mut core, Event::GateChanged { gate: GateSnapshot::default() }, mk_clock(30, 1001, "2026-12-01"));
+        let ticket2 = eff2.into_iter().find_map(|e| match e { Effect::ShowWindow { ticket, .. } => Some(ticket), _ => None }).unwrap();
+        reduce(&mut core, Event::ShowWindowResult { ticket: ticket2, shown: false, blocked_gate: None }, mk_clock(40, 1001, "2026-12-01"));
+        assert_eq!(core.show_retry_count, 1);
+        assert_eq!(core.deadlines.show_retry_at_mono_ms, Some(40 + SHOW_RETRY_DELAY_MS));
+    }
+
+    #[test]
+    fn t31_resume_arriving_after_sleep_beats_expired_tick() {
+        let mut core = mk_core(true, 100, 0);
+        core.poll = PollState::Waiting(Deadline { at_mono_ms: 500_000, trigger: CheckTrigger::Periodic });
+        // 절전 복귀(T=1_000_000ms) 시 이미 지난 마감이라도 ResumeOrUnlock을 먼저 처리하면 10~25초 뒤로 재예약되어 즉시 발사되지 않는다.
+        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: false }, mk_clock(1_000_000, 1_000, "2026-12-01"));
+        let target = match core.poll { PollState::Waiting(d) => d.at_mono_ms, _ => panic!() };
+        assert!((1_010_000..=1_025_000).contains(&target));
+
+        let eff_tick = reduce(&mut core, Event::Tick, mk_clock(1_000_000, 1_000, "2026-12-01"));
+        assert!(!eff_tick.iter().any(|e| matches!(e, Effect::RunCheck { .. })));
+    }
+
+    #[test]
+    fn t32_not_modified_304_recovers_offer_after_seq_save_failure() {
+        let mut core = mk_core(true, 0, 0);
+        core.poll = PollState::Checking {
+            id: CheckId(1),
+            mode: FetchMode::Conditional,
+            trigger: CheckTrigger::Periodic,
+            started_mono_ms: 0,
+            promote_on_304: false,
+        };
+        let cached_offer = mk_offer("1.0.2", 12);
+        let eff = reduce(
+            &mut core,
+            Event::CheckFinished {
+                check_id: CheckId(1),
+                outcome: CheckOutcome::NotModified {
+                    release_seq: 12,
+                    offer: Some(cached_offer.clone()),
+                    http_status: 304,
+                },
+            },
+            mk_clock(50, 1000, "2026-12-01"),
+        );
+        assert!(matches!(&core.offer, OfferLifecycle::Available(o) if o.id == cached_offer.id));
+        assert!(eff.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
+    }
+
+    #[test]
+    fn t33_checking_watchdog_recovers_stuck_worker() {
+        let mut core = mk_core(true, 0, 0);
+        reduce(&mut core, Event::ManualCheck { request_id: "m1".into() }, mk_clock(100, 1000, "2026-12-01"));
+        let cid = match core.poll { PollState::Checking { id, .. } => id, _ => panic!() };
+        assert_eq!(next_deadline(&core, ClockSample { mono_ms: 100, unix_secs: 1000 }), Some(100 + CHECKING_WATCHDOG_MS));
+
+        let eff = reduce(&mut core, Event::Tick, mk_clock(100 + CHECKING_WATCHDOG_MS, 1095, "2026-12-01"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::CancelCheck { check_id } if *check_id == cid)));
+        assert!(eff.iter().any(|e| matches!(e, Effect::FinishManualChecks { reason: ManualFinishReason::Failed, .. })));
+        assert!(!matches!(core.poll, PollState::Checking { .. }));
+    }
+
+    #[test]
+    fn t34_set_auto_enabled_preserves_inflight_manual_check() {
+        let mut core = mk_core(false, 0, 0);
+        reduce(&mut core, Event::ManualCheck { request_id: "m1".into() }, mk_clock(10, 1000, "2026-12-01"));
+        let cid = match core.poll { PollState::Checking { id, .. } => id, _ => panic!() };
+        reduce(&mut core, Event::SetAutoEnabled { enabled: true }, mk_clock(20, 1000, "2026-12-01"));
+        assert!(matches!(core.poll, PollState::Checking { id, .. } if id == cid));
+    }
+
+    #[test]
+    fn t35_open_popup_updates_to_newer_version_without_deferring() {
+        let mut core = mk_core(true, 0, 0);
+        let o1 = mk_offer("1.0.1", 10);
+        let o2 = mk_offer("1.0.2", 11);
+        core.offer = OfferLifecycle::Available(o1.clone());
+        core.popup = PopupState::Open { offer: o1.id };
+        core.poll = PollState::Checking {
+            id: CheckId(2),
+            mode: FetchMode::Conditional,
+            trigger: CheckTrigger::Periodic,
+            started_mono_ms: 0,
+            promote_on_304: false,
+        };
+        let eff = reduce(
+            &mut core,
+            Event::CheckFinished {
+                check_id: CheckId(2),
+                outcome: CheckOutcome::Fresh { release_seq: 11, offer: Some(o2.clone()), http_status: 200 },
+            },
+            mk_clock(30, 1005, "2026-12-01"),
+        );
+        assert!(matches!(&core.popup, PopupState::Open { offer } if offer == &o2.id));
+        assert!(eff.iter().any(|e| matches!(e, Effect::PublishSnapshot)));
+        assert!(!eff.iter().any(|e| matches!(e, Effect::ShowWindow { .. })));
+    }
+
+    #[test]
+    fn t36_captive_portal_html_triggers_boot_retry() {
+        let mut core = mk_core(true, 0, 0);
+        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: false }, mk_clock(0, 1000, "2026-12-01"));
+        let at = match core.poll { PollState::Waiting(d) => d.at_mono_ms, _ => panic!() };
+        let eff = reduce(&mut core, Event::Tick, mk_clock(at, 1020, "2026-12-01"));
+        let cid = eff.into_iter().find_map(|e| match e { Effect::RunCheck { check_id, .. } => Some(check_id), _ => None }).unwrap();
+
+        reduce(
+            &mut core,
+            Event::CheckFinished { check_id: cid, outcome: CheckOutcome::Error { http_status: Some(200), retryable: true } },
+            mk_clock(at + 100, 1021, "2026-12-01"),
+        );
+        assert!(matches!(core.poll, PollState::Backoff { cause: RetryCause::BootOffline(1), until } if (12_000..=18_000).contains(&(until.at_mono_ms - (at + 100)))));
+    }
+
+    #[test]
+    fn t37_502_without_retry_after_does_not_block_manual_check() {
+        let mut core = mk_core(true, 0, 0);
+        core.poll = PollState::Checking {
+            id: CheckId(1),
+            mode: FetchMode::Conditional,
+            trigger: CheckTrigger::Periodic,
+            started_mono_ms: 0,
+            promote_on_304: false,
+        };
+        reduce(
+            &mut core,
+            Event::CheckFinished { check_id: CheckId(1), outcome: CheckOutcome::Error { http_status: Some(502), retryable: true } },
+            mk_clock(50, 1000, "2026-12-01"),
+        );
+        assert_eq!(core.server_backoff_until_mono_ms, None);
+        let eff_m = reduce(&mut core, Event::ManualCheck { request_id: "m-502".into() }, mk_clock(60, 1001, "2026-12-01"));
+        assert!(eff_m.iter().any(|e| matches!(e, Effect::RunCheck { trigger: CheckTrigger::Manual, .. })));
+    }
+
+    #[test]
+    fn t38_relaunch_cooldown_adds_independent_jitter() {
+        let now_u = 1_760_000_100;
+        let mut c1 = mk_core(true, now_u - 40, 0);
+        let mut c2 = mk_core(true, now_u - 40, 0);
+        c2.rng_state = 987_654_321;
+        reduce(&mut c1, Event::Startup { os_uptime_secs: Some(500) }, mk_clock(0, now_u, "2026-12-01"));
+        reduce(&mut c2, Event::Startup { os_uptime_secs: Some(500) }, mk_clock(0, now_u, "2026-12-01"));
+        let d1 = match c1.poll { PollState::Waiting(d) => d.at_mono_ms, _ => panic!() };
+        let d2 = match c2.poll { PollState::Waiting(d) => d.at_mono_ms, _ => panic!() };
+        assert!((22_000..=30_000).contains(&d1));
+        assert!((22_000..=30_000).contains(&d2));
+    }
+
+    #[test]
+    fn t39_mac_sleep_expires_server_backoff_by_unix_clock() {
+        let mut core = SchedulerCore::new(
+            SchedulerConfig {
+                platform: PlatformKind::MacOs,
+                current_version: "1.0.0".into(),
+                auto_enabled: true,
+                last_success_unix: 0,
+                retry_not_before_unix: 2_000,
+                last_release_seq: 1,
+                delay_override_secs: None,
+            },
+            SuppressionPolicy::default(),
+            GateSnapshot::default(),
+            42,
+        );
+        core.server_backoff_until_mono_ms = Some(500_000);
+        // unix_secs < retry_not_before_unix -> 여전히 남은 시간 존재
+        assert!(core.server_backoff_remaining_secs(ClockSample { mono_ms: 10_000, unix_secs: 1_900 }).is_some());
+        // Mac 절전 후 mono_ms는 적게 올랐지만 unix_secs >= retry_not_before_unix -> 백오프 즉시 만료
+        assert_eq!(core.server_backoff_remaining_secs(ClockSample { mono_ms: 12_000, unix_secs: 2_050 }), None);
+    }
+
+    #[test]
+    fn t40_resume_reschedules_boot_offline_backoff() {
+        let mut core = mk_core(true, 100, 0);
+        core.poll = PollState::Backoff {
+            until: Deadline { at_mono_ms: 900_000, trigger: CheckTrigger::BootRetry(2) },
+            cause: RetryCause::BootOffline(2),
+        };
+        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: false }, mk_clock(100, 1_000, "2026-12-01"));
+        assert!(matches!(core.poll, PollState::Waiting(d) if (10_100..=25_100).contains(&d.at_mono_ms) && d.trigger == CheckTrigger::Resume));
+    }
+
+    #[test]
+    fn t41_unlock_open_input_desktop_race_recovers() {
+        let mut core = mk_core(true, 100, 0);
+        core.offer = OfferLifecycle::Available(mk_offer("1.0.1", 10));
+        let locked = GateSnapshot { locked_or_secure: true, ..GateSnapshot::default() };
+        reduce(&mut core, Event::GateChanged { gate: locked }, mk_clock(10, 1_000, "2026-12-01"));
+        assert!(matches!(core.popup, PopupState::Deferred { .. }));
+
+        let eff = reduce(&mut core, Event::GateChanged { gate: GateSnapshot::default() }, mk_clock(500, 1_001, "2026-12-01"));
+        assert!(eff.iter().any(|e| matches!(e, Effect::ShowWindow { focus: false, .. })));
+    }
+
+    #[test]
+    fn t42_periodic_15m_bounds_and_resume_300s_guard() {
+        let mut core = mk_core(true, 1_000, 0);
+        schedule_next_auto_poll(&mut core, ClockSample { mono_ms: 0, unix_secs: 1_000 });
+        let delay = match core.poll { PollState::Waiting(d) => d.at_mono_ms, _ => panic!() };
+        assert!((810_000..=990_000).contains(&delay));
+
+        // 299초 경과 시 무시, 300초 경과 시 앞당김
+        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: true }, mk_clock(10, 1_299, "2026-12-01"));
+        assert!(matches!(core.poll, PollState::Waiting(d) if d.at_mono_ms == delay));
+        reduce(&mut core, Event::ResumeOrUnlock { is_unlock: true }, mk_clock(20, 1_300, "2026-12-01"));
+        assert!(matches!(core.poll, PollState::Waiting(d) if (10_020..=25_020).contains(&d.at_mono_ms)));
     }
 }

@@ -35,7 +35,10 @@
     getWizardPhotos,
     getWizardTimerThumbs,
   } from '../models/wizardAssets.js';
+  import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
+
+  const wizardTelemetryThrottle = createKeyThrottle(60_000);
 
   /**
    * 슉쇽 시작 마법사(Studio Craft Editorial v2 · 6장 카드 · 1000×640 독립 창).
@@ -167,6 +170,10 @@
         step = resolveWizardInitialStep(s, { initialStep, replay });
         externalStepSynced = initialStep;
         stepInitialized = true;
+        const initStepId = String(WIZARD_STEPS[step] ?? step);
+        if (wizardTelemetryThrottle.shouldTrack(`wizard:${initStepId}`)) {
+          trackUi(client, 'onboarding_step', { step: initStepId });
+        }
       }
     };
 
@@ -264,6 +271,10 @@
     cancelRecording();
     slideDir = clamped > step ? 'next' : 'prev';
     step = clamped;
+    const stepId = String(WIZARD_STEPS[clamped] ?? clamped);
+    if (wizardTelemetryThrottle.shouldTrack(`wizard:${stepId}`)) {
+      trackUi(client, 'onboarding_step', { step: stepId });
+    }
     void client.run('wizard.step', clamped);
   }
 
@@ -281,6 +292,9 @@
 
   function handleFinish() {
     cancelRecording();
+    if (!replay) {
+      trackUi(client, 'onboarding_step', { step: 'completed' });
+    }
     if (replay) {
       void client.run('wizard.close');
     } else {

@@ -303,7 +303,7 @@ fn focus_existing<R: Runtime>(app: &AppHandle<R>, w: &WebviewWindow<R>, store: &
     }
 }
 
-fn open_new_on_main<R: Runtime>(app: &AppHandle<R>) {
+fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
     let Some(store) = app.try_state::<TimerStore>() else { return };
     let store = store.inner().clone();
     let anchor = store
@@ -355,6 +355,10 @@ fn open_new_on_main<R: Runtime>(app: &AppHandle<R>) {
             });
             sync_platform_capture_lists(&store);
             emit_to_all_timers(app, EVT_AUDIO_OWNER, serde_json::json!({ "owner": &label }));
+            crate::telemetry::record_app(
+                app,
+                ink_app::TelemetryEvent::activity("timer_window_action", Some("timer")).prop("action", action),
+            );
 
             let app_ev = app.clone();
             let store_ev = store.clone();
@@ -386,17 +390,21 @@ pub fn open_or_focus<R: Runtime>(app: &AppHandle<R>) {
         if let Some(lbl) = store.ordered_labels().into_iter().find(|l| h.get_webview_window(l).is_some()) {
             if let Some(w) = h.get_webview_window(&lbl) {
                 focus_existing(&h, &w, &store);
+                crate::telemetry::record_app(
+                    &h,
+                    ink_app::TelemetryEvent::activity("timer_window_action", Some("timer")).prop("action", "open"),
+                );
                 return;
             }
         }
-        open_new_on_main(&h);
+        open_new_on_main(&h, "open");
     });
 }
 
 /// 기존 창과 겹치지 않는 계단식 위치에 새 독립 타이머 창을 연다.
 pub fn open_new<R: Runtime>(app: &AppHandle<R>) {
     let h = app.clone();
-    let _ = app.run_on_main_thread(move || open_new_on_main(&h));
+    let _ = app.run_on_main_thread(move || open_new_on_main(&h, "new"));
 }
 
 /// 열린 모든 타이머 창에 일괄 닫기 요청 이벤트를 보낸다(프런트가 실행 중 세션 확인 후 정리·종료).
@@ -406,6 +414,12 @@ pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
         let prompt_owner = h
             .try_state::<TimerStore>()
             .and_then(|s| s.most_recent_label());
+        if prompt_owner.is_some() {
+            crate::telemetry::record_app(
+                &h,
+                ink_app::TelemetryEvent::activity("timer_window_action", Some("timer")).prop("action", "close_all"),
+            );
+        }
         emit_to_all_timers(&h, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": prompt_owner }));
     });
 }
@@ -500,6 +514,11 @@ pub async fn timer_set_capture_exclude<R: Runtime>(
             }
         }
         sync_platform_capture_lists(&store_c);
+        crate::telemetry::record_app(
+            h,
+            ink_app::TelemetryEvent::activity("timer_window_action", Some("timer"))
+                .prop("action", if exclude { "capture_exclude_on" } else { "capture_exclude_off" }),
+        );
         Ok(CaptureExcludeResult {
             requested: exclude,
             effective,

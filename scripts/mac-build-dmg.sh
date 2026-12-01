@@ -41,13 +41,18 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 command -v cargo >/dev/null 2>&1 || { echo "cargo를 찾지 못했어요(rustup 설치 확인: brew install rustup)"; exit 2; }
 
-npm run app:build -- --bundles app,dmg
+export TELEMETRY_REQUIRE_CONFIG="${TELEMETRY_REQUIRE_CONFIG:-1}"
+export SHOOKSHOK_TELEMETRY_ENV="${SHOOKSHOK_TELEMETRY_ENV:-production}"
+export TELEMETRY_ENDPOINT="${TELEMETRY_ENDPOINT:-https://telemetry.ssamuniverse.com/v1/batch}"
+
+npm run app:build -- --bundles app,dmg --features telemetry
 
 APP=$(ls -d target/release/bundle/macos/*.app 2>/dev/null | head -1)
 DMG=$(ls target/release/bundle/dmg/*.dmg 2>/dev/null | head -1)
 [ -n "$APP" ] || { echo "빌드한 .app을 찾지 못했어요(target/release/bundle/macos)"; exit 1; }
 
 codesign --verify --deep --strict "$APP"
+node scripts/release-verify.mjs --check-telemetry-binary "$APP" --telemetry-endpoint "$TELEMETRY_ENDPOINT"
 DR=$(codesign -dr - "$APP" 2>&1 | sed -n 's/^designated => //p')
 echo "앱: $APP"
 [ -n "$DMG" ] && echo "dmg: $DMG"

@@ -67,17 +67,27 @@ jobs:
           npm run i18n:check
           npm test
           npm run check
+          node --test infra/telemetry-worker/test/worker.test.mjs
 
       # 1. Microsoft Store 전용 격리 빌드 (exe-updater 미포함, 별도 CARGO_TARGET_DIR)
-      - name: Store 전용 바이너리 빌드 (--no-bundle --features store-build)
+      - name: Store 전용 바이너리 빌드 (--no-bundle --features store-build,telemetry)
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' || inputs.channel == 'direct' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}\target-store
-        run: npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features store-build
+          TELEMETRY_REQUIRE_CONFIG: '1'
+          SHOOKSHOK_TELEMETRY_ENV: production
+          TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
+          SHOOKSHOK_STORE_TELEMETRY_DEFAULT: ${{ vars.SHOOKSHOK_STORE_TELEMETRY_DEFAULT || 'true' }}
+        run: npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features store-build,telemetry
 
-      - name: Store PE 격리 검사 (외부 업데이터 문자열 0건 확인)
+      - name: Store PE 격리 및 텔레메트리 바이너리 검사
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' || inputs.channel == 'direct' }}
-        run: node scripts/release-verify.mjs --check-store-pe target-store/release/screen-ink.exe
+        shell: pwsh
+        env:
+          TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
+        run: |
+          node scripts/release-verify.mjs --check-store-pe target-store/release/screen-ink.exe
+          node scripts/release-verify.mjs --check-telemetry-binary target-store/release/screen-ink.exe --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
       - name: Microsoft Store용 무서명 MSIX 포장 및 검증
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' }}
@@ -104,10 +114,13 @@ jobs:
       - name: 스토어용 MSIX 내부 PE 격리 확인
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' }}
         shell: pwsh
+        env:
+          TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
         run: |
           $msix = Get-ChildItem -Path dist/msix/store -Filter '*.msix' -File | Select-Object -First 1
           if (-not $msix) { throw 'Store MSIX 산출물이 없습니다.' }
           node scripts/release-verify.mjs --check-store-pe $msix.FullName
+          node scripts/release-verify.mjs --check-telemetry-binary $msix.FullName --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
       - name: 스토어용 MSIX 아티팩트 업로드
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' }}
@@ -168,16 +181,20 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: 'dist/msix/direct-signed'
 
-      # 3. Direct NSIS & Portable 빌드 (--features exe-updater)
-      - name: Windows EXE 바이너리 빌드 (--no-bundle --features exe-updater)
+      # 3. Direct NSIS & Portable 빌드 (--features exe-updater,telemetry)
+      - name: Windows EXE 바이너리 빌드 (--no-bundle --features exe-updater,telemetry)
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
         shell: pwsh
         env:
           SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+          TELEMETRY_REQUIRE_CONFIG: '1'
+          SHOOKSHOK_TELEMETRY_ENV: production
+          TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
         run: |
-          $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode' } else { 'exe-updater' }
+          $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode,telemetry' } else { 'exe-updater,telemetry' }
           npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features $features
           if ($LASTEXITCODE -ne 0) { throw "exe-updater 빌드 실패 ($LASTEXITCODE)" }
+          node scripts/release-verify.mjs --check-telemetry-binary target/release/screen-ink.exe --telemetry-endpoint "$env:TELEMETRY_ENDPOINT"
 
       - name: Portable ZIP 포장 (NSIS 패치 전 순수 PE)
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
@@ -193,13 +210,16 @@ jobs:
           path: dist/portable/*.zip
           if-no-files-found: error
 
-      - name: Windows NSIS 설치본 빌드 (--bundles nsis --features exe-updater)
+      - name: Windows NSIS 설치본 빌드 (--bundles nsis --features exe-updater,telemetry)
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
         shell: pwsh
         env:
           SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+          TELEMETRY_REQUIRE_CONFIG: '1'
+          SHOOKSHOK_TELEMETRY_ENV: production
+          TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
         run: |
-          $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode' } else { 'exe-updater' }
+          $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode,telemetry' } else { 'exe-updater,telemetry' }
           npm.cmd run tauri -w @screen-ink/app -- build --bundles nsis --features $features
           if ($LASTEXITCODE -ne 0) { throw "NSIS 번들 빌드 실패 ($LASTEXITCODE)" }
 

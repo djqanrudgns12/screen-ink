@@ -58,9 +58,40 @@ const COMMANDS: &[&str] = &[
     "timer_claim_audio",
     "save_last_with",
     "set_capture_toast_focusable",
+    "analytics_track",
+    "get_telemetry_preview",
 ];
 
+fn validate_telemetry_build_config() {
+    for key in [
+        "TELEMETRY_ENDPOINT",
+        "TELEMETRY_REQUIRE_CONFIG",
+        "SHOOKSHOK_STORE_TELEMETRY_DEFAULT",
+        "SHOOKSHOK_TELEMETRY_ENV",
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let telemetry_enabled = std::env::var_os("CARGO_FEATURE_TELEMETRY").is_some();
+    let require_cfg = std::env::var("TELEMETRY_REQUIRE_CONFIG").ok().as_deref() == Some("1");
+    if !(telemetry_enabled && require_cfg) {
+        return;
+    }
+    let endpoint = std::env::var("TELEMETRY_ENDPOINT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://telemetry.ssamuniverse.com/v1/batch".to_string());
+    if !endpoint.starts_with("https://")
+        || !endpoint.ends_with("/v1/batch")
+        || endpoint.contains("posthog.com")
+        || endpoint.contains("phc_")
+    {
+        panic!("Invalid TELEMETRY_ENDPOINT for release telemetry build: '{endpoint}'");
+    }
+}
+
 fn main() {
+    validate_telemetry_build_config();
     tauri_plugin::Builder::new(COMMANDS).build();
     // 플러그인의 모의 Tauri 런타임 시험 EXE도 TaskDialogIndirect를 가져온다.
     // 앱 설치본과 달리 이 크레이트의 시험 바이너리에는 기본 매니페스트가 없다.

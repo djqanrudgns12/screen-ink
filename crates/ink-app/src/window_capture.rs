@@ -161,12 +161,20 @@ impl InkService {
             }
             Err(GrabError::NoScreenPermission) => {
                 log::warn!("window shot failed: screen recording permission missing");
+                self.track_error("capture", "no_permission");
                 self.end_capture();
                 self.dismiss_capture_toast();
                 self.island(self.no_screen_permission_island());
             }
             Err(GrabError::ProtectedOrBlank) => {
                 log::info!("window shot refused: protected or blank");
+                let quick_mode = if source == CaptureToastSource::ActiveWindow { "active" } else { "pick" };
+                self.track(
+                    crate::ports::TelemetryEvent::activity("capture_quick_completed", Some("capture_quick"))
+                        .prop("mode", quick_mode)
+                        .prop("fallback", "none")
+                        .prop("blocked", true),
+                );
                 self.end_capture();
                 self.dismiss_capture_toast();
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.window.protected")).detail(self.t("island.window.protectedDetail")));
@@ -334,6 +342,19 @@ impl InkService {
         self.maybe_play_shutter_sound();
         let can_draw = handoff.is_some();
         self.cap.handoff = handoff;
+        let quick_mode = if source == CaptureToastSource::ActiveWindow { "active" } else { "pick" };
+        let quick_fallback = match method {
+            "wgc" | "wgc_win" => "wgc",
+            "printwindow" | "print_window" => "printwindow",
+            "bitblt" | "gdi" => "bitblt",
+            _ => "none",
+        };
+        self.track(
+            crate::ports::TelemetryEvent::activity("capture_quick_completed", Some("capture_quick"))
+                .prop("mode", quick_mode)
+                .prop("fallback", quick_fallback)
+                .prop("blocked", false),
+        );
 
         let result = self.resolve_capture_result(quick_policy);
         let do_copy = !save && result != "save";

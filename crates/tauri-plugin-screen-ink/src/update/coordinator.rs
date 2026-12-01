@@ -106,6 +106,11 @@ pub(super) enum CoordMsg {
     ShowWindowResult {
         ticket: ShowTicket,
         shown: bool,
+        blocked_gate: Option<GateSnapshot>,
+    },
+    ServerRateLimitHint {
+        status: u16,
+        retry_after_secs: Option<u64>,
     },
     RequestTransfer {
         expected_offer_id: Option<String>,
@@ -325,7 +330,7 @@ fn os_locked_or_secure() -> bool {
     }
 }
 
-fn to_gate_presentation(state: PresentationState) -> GatePresentation {
+pub(super) fn to_gate_presentation(state: PresentationState) -> GatePresentation {
     match state {
         PresentationState::Clear => GatePresentation::Clear,
         PresentationState::Blocked => GatePresentation::Blocked,
@@ -430,7 +435,10 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
         PlatformKind::Windows
     };
 
-    let rng_seed = init_now.clock.unix_secs ^ ((std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let rng_seed = {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new().build_hasher().finish()
+    };
     let mut core = SchedulerCore::new(
         SchedulerConfig {
             platform,
@@ -473,7 +481,9 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
     execute_effects(&app, &probe, &mut core, &mut ctx, startup_effects, &init_now);
 
     let mut prev_unix = init_now.clock.unix_secs;
+    let mut prev_mono_ms = init_now.clock.mono_ms;
     let mut prev_date = init_now.local_date;
+    let mut prev_secs_until_midnight = init_now.secs_until_local_midnight;
 
     loop {
         let msgs: Vec<CoordMsg> = {
@@ -494,7 +504,7 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
                         if target_ms <= sample.mono_ms {
                             break Vec::new();
                         }
-                        let wait_ms = target_ms - sample.mono_ms;
+                        let wait_ms = (target_ms - sample.mono_ms).min(60_000);
                         let (ng, _) = ib.1.wait_timeout(g, Duration::from_millis(wait_ms)).unwrap_or_else(|e| e.into_inner());
                         g = ng;
                         if !g.queue.is_empty() {
@@ -510,17 +520,42 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
         };
 
         let now = clock_now();
-        if now.local_date != prev_date || prev_unix > now.clock.unix_secs.saturating_add(60) {
+        let mono_delta = now.clock.mono_ms.saturating_sub(prev_mono_ms);
+        let wall_delta_ms = now.clock.unix_secs.saturating_sub(prev_unix).saturating_mul(1000);
+
+        // 수신 메시지(특히 ResumeOrUnlock)를 만료 Tick보다 먼저 반영해 절전 복귀 T+0ms 선행 발사를 막는다(UPD-P0-2).
+        let has_explicit_resume = msgs.iter().any(|m| matches!(m, CoordMsg::ResumeOrUnlock { .. }));
+        for msg in msgs {
+            handle_msg(&app, &probe, &mut core, &mut ctx, msg, &now);
+        }
+
+        // macOS mach_absolute_time 절전 정지 등을 감지해 벽시계 점프 > 30초 시 합성 복귀를 발행한다(UPD-P1-3).
+        if !has_explicit_resume && wall_delta_ms > mono_delta.saturating_add(30_000) {
+            handle_msg(&app, &probe, &mut core, &mut ctx, CoordMsg::ResumeOrUnlock { is_unlock: false }, &now);
+        }
+
+        let tz_jumped = now.secs_until_local_midnight > prev_secs_until_midnight.saturating_add(120)
+            && prev_secs_until_midnight > 120;
+        if now.local_date != prev_date
+            || prev_unix > now.clock.unix_secs.saturating_add(60)
+            || tz_jumped
+            || core.deadlines.midnight_at_mono_ms.is_some_and(|t| now.clock.mono_ms >= t)
+        {
             prev_date = now.local_date.clone();
-            let eff = reduce(&mut core, Event::MidnightOrTimeJump, now.clone());
-            execute_effects(&app, &probe, &mut core, &mut ctx, eff, &now);
-        } else if core.deadlines.midnight_at_mono_ms.is_some_and(|t| now.clock.mono_ms >= t) {
+            if core.offer.offer().is_some() {
+                core.gate.locked_or_secure = os_locked_or_secure();
+                if should_probe_external_presentation(&core, core.gate, &now) {
+                    core.gate.presentation = to_gate_presentation(probe.probe());
+                }
+            }
             let eff = reduce(&mut core, Event::MidnightOrTimeJump, now.clone());
             execute_effects(&app, &probe, &mut core, &mut ctx, eff, &now);
         }
         prev_unix = now.clock.unix_secs;
+        prev_mono_ms = now.clock.mono_ms;
+        prev_secs_until_midnight = now.secs_until_local_midnight;
 
-        // 마감 시각 도달 시 Tick / ExternalProbeTick 발행
+        // 마감 시각 도달 시 ExternalProbeTick / Tick 발행
         if let Some(target) = super::scheduler::next_deadline(&core, now.clock) {
             if now.clock.mono_ms >= target {
                 if core.deadlines.external_probe_at_mono_ms.is_some_and(|t| now.clock.mono_ms >= t) {
@@ -530,10 +565,6 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
                 let eff = reduce(&mut core, Event::Tick, now.clone());
                 execute_effects(&app, &probe, &mut core, &mut ctx, eff, &now);
             }
-        }
-
-        for msg in msgs {
-            handle_msg(&app, &probe, &mut core, &mut ctx, msg, &now);
         }
 
         if matches!(core.poll, PollState::Stopping) {
@@ -619,8 +650,8 @@ fn handle_msg<R: Runtime>(
             execute_effects(app, probe, core, ctx, eff, now);
         }
         CoordMsg::ResumeOrUnlock { is_unlock } => {
+            core.gate.locked_or_secure = if is_unlock { false } else { os_locked_or_secure() };
             if should_probe_external_presentation(core, core.gate, now) {
-                core.gate.locked_or_secure = os_locked_or_secure();
                 core.gate.presentation = to_gate_presentation(probe.probe());
             }
             let eff = reduce(core, Event::ResumeOrUnlock { is_unlock }, now.clone());
@@ -629,6 +660,20 @@ fn handle_msg<R: Runtime>(
         CoordMsg::AutoEnabled(enabled) => {
             if !enabled && core.manual_waiters.is_empty() {
                 ctx.check_cancel.store(true, Ordering::Release);
+            }
+            if enabled
+                && matches!(
+                    core.popup,
+                    super::scheduler::PopupState::Suppressed {
+                        reason: super::scheduler::Suppression::AutoDisabled,
+                        ..
+                    }
+                )
+            {
+                core.gate.locked_or_secure = os_locked_or_secure();
+                if core.gate.mode_idle && !core.gate.locked_or_secure && !core.gate.onboarding_open && !core.gate.shortcut_capture {
+                    core.gate.presentation = to_gate_presentation(probe.probe());
+                }
             }
             let eff = reduce(core, Event::SetAutoEnabled { enabled }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
@@ -709,11 +754,26 @@ fn handle_msg<R: Runtime>(
             let eff = reduce(core, Event::CheckFinished { check_id, outcome }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
-        CoordMsg::ShowWindowResult { ticket, shown } => {
-            let eff = reduce(core, Event::ShowWindowResult { ticket, shown }, now.clone());
+        CoordMsg::ShowWindowResult { ticket, shown, blocked_gate } => {
+            if shown {
+                record_update_action(app, "popup_shown", false, update_telemetry_channel(core, ctx), None);
+            }
+            let eff = reduce(core, Event::ShowWindowResult { ticket, shown, blocked_gate }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
+        CoordMsg::ServerRateLimitHint { status, retry_after_secs } => {
+            let base = retry_after_secs.unwrap_or(120).clamp(1, 86_400);
+            let jitter = core.rand_range_inclusive(10, 60);
+            let wait_secs = base.saturating_add(jitter);
+            core.server_backoff_until_mono_ms = Some(now.clock.mono_ms.saturating_add(wait_secs.saturating_mul(1000)));
+            core.retry_not_before_unix = now.clock.unix_secs.saturating_add(wait_secs);
+            log::warn!("event=preapply_rate_limited status={status} wait_secs={wait_secs}");
+            ctx.last_check_state.last_success_utc = core.last_success_unix;
+            ctx.last_check_state.retry_not_before_utc = core.retry_not_before_unix;
+            let _ = state_file::save_atomic(&ctx.state_file_path, &ctx.last_check_state, ctx.readonly);
+        }
         CoordMsg::RequestTransfer { expected_offer_id } => {
+            record_update_action(app, "install_started", true, update_telemetry_channel(core, ctx), None);
             let target_id = expected_offer_id.unwrap_or_default();
             let eff = reduce(core, Event::RequestTransfer { expected_offer_id: target_id }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
@@ -775,6 +835,20 @@ fn handle_msg<R: Runtime>(
                 core.gate.locked_or_secure = os_locked_or_secure();
                 core.gate.presentation = to_gate_presentation(probe.probe());
             }
+            match &outcome {
+                TransferOutcome::PortableCompleted => {
+                    record_update_action(app, "install_succeeded", false, update_telemetry_channel(core, ctx), None);
+                }
+                TransferOutcome::Error { step, .. } => {
+                    let code = match step {
+                        Step::Download => "download",
+                        Step::Verify => "verify",
+                        Step::Apply => "apply",
+                    };
+                    record_update_action(app, "install_failed", false, update_telemetry_channel(core, ctx), Some(code));
+                }
+                _ => {}
+            }
             let eff = reduce(core, Event::TransferFinished { job_id, outcome }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
@@ -789,6 +863,16 @@ fn handle_msg<R: Runtime>(
             superseded_payload,
             persisted_release_seq,
         } => {
+            let ch = update_telemetry_channel(core, ctx);
+            match &outcome {
+                ApplyOutcome::LaunchedExit | ApplyOutcome::PortableCompleted => {
+                    record_update_action(app, "install_succeeded", false, ch, None);
+                }
+                ApplyOutcome::Failed { .. } => {
+                    record_update_action(app, "install_failed", false, ch, Some("apply"));
+                }
+                _ => {}
+            }
             if let Some(seq) = persisted_release_seq {
                 ctx.persisted_release_seq = ctx.persisted_release_seq.max(seq);
             }
@@ -819,6 +903,7 @@ fn handle_msg<R: Runtime>(
             execute_effects(app, probe, core, ctx, eff, now);
         }
         CoordMsg::SnoozeToday => {
+            record_update_action(app, "snoozed", true, update_telemetry_channel(core, ctx), None);
             let eff = reduce(core, Event::SnoozeToday, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
@@ -828,6 +913,7 @@ fn handle_msg<R: Runtime>(
         }
         CoordMsg::OpenReleaseNotes => {
             if let Some(payload) = &ctx.current_offer {
+                record_update_action(app, "release_notes", true, update_telemetry_channel(core, ctx), None);
                 if let Err(e) = open_external_url(payload.release_url()) {
                     log::warn!("event=open_release_notes outcome=failed err={}", e.chars().count());
                 }
@@ -842,6 +928,43 @@ fn handle_msg<R: Runtime>(
             execute_effects(app, probe, core, ctx, eff, now);
         }
     }
+}
+
+fn update_telemetry_channel(core: &SchedulerCore, ctx: &RuntimeContext) -> &'static str {
+    match core.platform {
+        PlatformKind::MacOs => "mac-app",
+        PlatformKind::Windows => {
+            if ctx
+                .current_offer
+                .as_ref()
+                .is_some_and(|p| p.to_scheduler_offer().action_kind == super::scheduler::OfferActionKind::DownloadPortable)
+            {
+                "win-portable"
+            } else {
+                "win-exe"
+            }
+        }
+    }
+}
+
+fn record_update_action<R: Runtime>(
+    app: &AppHandle<R>,
+    action: &'static str,
+    counts_as_activity: bool,
+    channel: &'static str,
+    error_code: Option<&'static str>,
+) {
+    let mut ev = if counts_as_activity {
+        ink_app::TelemetryEvent::activity("update_action", Some("system_ui"))
+    } else {
+        ink_app::TelemetryEvent::passive("update_action", Some("system_ui"))
+    }
+    .prop("action", action)
+    .prop("channel", channel);
+    if let Some(code) = error_code {
+        ev = ev.prop("error_code", code);
+    }
+    crate::telemetry::record_app(app, ev);
 }
 
 fn build_current_snapshot<R: Runtime>(app: &AppHandle<R>, core: &SchedulerCore, ctx: &RuntimeContext) -> Option<UpdateSnapshot> {
@@ -926,12 +1049,43 @@ fn execute_effects<R: Runtime>(
                 let current_ver = ctx.current_version.clone();
                 let last_seq = core.last_release_seq;
                 let auto_flag = trigger == CheckTrigger::Manual || core.auto_enabled;
-                std::thread::Builder::new()
+                if let Err(err) = std::thread::Builder::new()
                     .name(format!("ink-upd-chk-{}", check_id.0))
                     .spawn(move || {
+                        struct CheckPanicGuard {
+                            check_id: CheckId,
+                        }
+                        impl Drop for CheckPanicGuard {
+                            fn drop(&mut self) {
+                                if std::thread::panicking() {
+                                    push_msg(CoordMsg::CheckFinished {
+                                        check_id: self.check_id,
+                                        outcome: CheckOutcome::Error {
+                                            http_status: None,
+                                            retryable: true,
+                                        },
+                                        offer_payload: None,
+                                    });
+                                }
+                            }
+                        }
+                        let _guard = CheckPanicGuard { check_id };
                         run_check_worker(&app_h, check_id, mode, auto_flag, &current_ver, last_seq, cancel);
                     })
-                    .ok();
+                {
+                    log::warn!("event=check_spawn outcome=failed err={}", err.to_string().chars().count());
+                    push_msg(CoordMsg::CheckFinished {
+                        check_id,
+                        outcome: CheckOutcome::Error {
+                            http_status: None,
+                            retryable: true,
+                        },
+                        offer_payload: None,
+                    });
+                }
+            }
+            Effect::CancelCheck { .. } => {
+                ctx.check_cancel.store(true, Ordering::Release);
             }
             Effect::ShowWindow { offer_id, ticket, focus } => {
                 if let Some(snap) = build_current_snapshot(app, core, ctx) {
@@ -947,12 +1101,42 @@ fn execute_effects<R: Runtime>(
                 let cancel = Arc::new(AtomicBool::new(false));
                 ctx.transfer_cancel = Some((job_id, cancel.clone()));
                 let app_h = app.clone();
-                std::thread::Builder::new()
+                if let Err(err) = std::thread::Builder::new()
                     .name(format!("ink-upd-dl-{}", job_id.0))
                     .spawn(move || {
+                        struct TransferPanicGuard {
+                            job_id: JobId,
+                        }
+                        impl Drop for TransferPanicGuard {
+                            fn drop(&mut self) {
+                                if std::thread::panicking() {
+                                    push_msg(CoordMsg::TransferFinished {
+                                        job_id: self.job_id,
+                                        outcome: TransferOutcome::Error {
+                                            step: Step::Download,
+                                            retry: super::scheduler::RetryAction::Redownload,
+                                            message: "업데이트 다운로드가 예기치 않게 중단되었어요.".into(),
+                                        },
+                                        artifact: None,
+                                    });
+                                }
+                            }
+                        }
+                        let _guard = TransferPanicGuard { job_id };
                         run_transfer_worker(&app_h, job_id, payload, cancel);
                     })
-                    .ok();
+                {
+                    log::warn!("event=transfer_spawn outcome=failed err={}", err.to_string().chars().count());
+                    push_msg(CoordMsg::TransferFinished {
+                        job_id,
+                        outcome: TransferOutcome::Error {
+                            step: Step::Download,
+                            retry: super::scheduler::RetryAction::Redownload,
+                            message: "다운로드 작업 스레드를 시작하지 못했어요.".into(),
+                        },
+                        artifact: None,
+                    });
+                }
             }
             Effect::CancelTransfer { job_id } => {
                 if let Some((cur, tok)) = &ctx.transfer_cancel {
@@ -1071,13 +1255,18 @@ fn run_check_worker<R: Runtime>(
         use ink_platform_windows::{time, updater::{self, WinCheckError, WinFeedReply}};
         let now_u = time::unix_now();
         let (outcome, payload) = match updater::check_metadata_v2(current_ver, last_seq, mode == FetchMode::Conditional, enabled_fn) {
-            Ok(WinFeedReply::NotModified { validated, http_status }) => (
-                CheckOutcome::NotModified {
-                    release_seq: validated.release_seq,
-                    http_status,
-                },
-                validated.offer.map(|o| PlatformOffer::Windows(Arc::new(o))),
-            ),
+            Ok(WinFeedReply::NotModified { validated, http_status }) => {
+                let payload = validated.offer.map(|o| PlatformOffer::Windows(Arc::new(o)));
+                let offer = payload.as_ref().map(PlatformOffer::to_scheduler_offer);
+                (
+                    CheckOutcome::NotModified {
+                        release_seq: validated.release_seq,
+                        offer,
+                        http_status,
+                    },
+                    payload,
+                )
+            }
             Ok(WinFeedReply::Fresh { validated, http_status }) => {
                 let payload = validated.offer.map(|o| PlatformOffer::Windows(Arc::new(o)));
                 let offer = payload.as_ref().map(PlatformOffer::to_scheduler_offer);
@@ -1119,8 +1308,8 @@ fn run_check_worker<R: Runtime>(
 
     #[cfg(target_os = "macos")]
     {
-        use ink_platform_macos::updater::{self, MacCheckError};
-        let _ = (last_seq, mode);
+        use ink_platform_macos::updater::{self, MacCheckError, MacFeedReply};
+        let _ = last_seq;
         let now_u = unix_now();
         let (feed_url, allow_local) = match updater::resolve_feed_url() {
             Ok(v) => v,
@@ -1136,24 +1325,42 @@ fn run_check_worker<R: Runtime>(
                 return;
             }
         };
-        let (outcome, payload) = match updater::check_metadata_v2(&feed_url, current_ver, allow_local, &enabled_fn) {
-            Ok(Some(feed)) => {
+        let (outcome, payload) = match updater::check_metadata_v2_conditional(
+            &feed_url,
+            current_ver,
+            allow_local,
+            mode == FetchMode::Conditional,
+            &enabled_fn,
+        ) {
+            Ok(MacFeedReply::NotModified { offer: maybe_feed, http_status }) => {
+                let payload = maybe_feed.map(|f| PlatformOffer::Mac(Arc::new(f)));
+                let offer = payload.as_ref().map(PlatformOffer::to_scheduler_offer);
+                (
+                    CheckOutcome::NotModified {
+                        release_seq: 0,
+                        offer,
+                        http_status,
+                    },
+                    payload,
+                )
+            }
+            Ok(MacFeedReply::Fresh { offer: Some(feed), http_status }) => {
                 let payload = PlatformOffer::Mac(Arc::new(feed));
                 let offer = payload.to_scheduler_offer();
                 (
                     CheckOutcome::Fresh {
                         release_seq: 0,
                         offer: Some(offer),
-                        http_status: 200,
+                        http_status,
                     },
                     Some(payload),
                 )
             }
-            Ok(None) => (
+            Ok(MacFeedReply::Fresh { offer: None, http_status }) => (
                 CheckOutcome::Fresh {
                     release_seq: 0,
                     offer: None,
-                    http_status: 200,
+                    http_status,
                 },
                 None,
             ),
@@ -1488,6 +1695,27 @@ fn run_apply_worker<R: Runtime>(
                                 persisted_release_seq: saved_seq,
                             });
                         }
+                        super::windows::PreApplyCheck::RateLimited {
+                            status,
+                            retry_after,
+                            date,
+                            message,
+                        } => {
+                            let secs = parse_retry_after(retry_after.as_deref(), date.as_deref(), unix_now());
+                            push_msg(CoordMsg::ServerRateLimitHint {
+                                status,
+                                retry_after_secs: secs,
+                            });
+                            push_msg(CoordMsg::ApplyFinished {
+                                job_id,
+                                outcome: ApplyOutcome::Failed {
+                                    message,
+                                    retry: super::scheduler::RetryAction::Reapply,
+                                },
+                                superseded_payload: None,
+                                persisted_release_seq: None,
+                            });
+                        }
                         super::windows::PreApplyCheck::Hold(message) => {
                             push_msg(CoordMsg::ApplyFinished {
                                 job_id,
@@ -1547,7 +1775,7 @@ fn make_mac_snapshot(
         offer_id: feed.offer_id(),
         action_kind: "install".into(),
         status: status.into(),
-        channel: "mac".into(),
+        channel: "mac-app".into(),
         current_version: current_version.trim_start_matches(['v', 'V']).into(),
         next_version: clean_ver.into(),
         release_date: feed.release_date.clone(),

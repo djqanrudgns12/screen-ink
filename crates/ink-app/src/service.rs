@@ -220,6 +220,7 @@ pub struct InkService {
     // ── 기능 키(F1~F12) 환경 및 검증 상태 ──
     pub(crate) keyboard_env: KeyboardEnv,
     pub(crate) keyboard_state: KeyboardState,
+    pub(crate) telemetry: std::sync::Arc<dyn crate::ports::TelemetrySink>,
     pub(crate) startup_wizard: StartupWizardTrigger,
 }
 
@@ -433,6 +434,7 @@ impl InkService {
             persisted_window_layout,
             keyboard_env: KeyboardEnv::default(),
             keyboard_state: KeyboardState::default(),
+            telemetry: std::sync::Arc::new(crate::ports::NoopTelemetry),
             startup_wizard,
         };
         svc.refresh_environment();
@@ -449,6 +451,22 @@ impl InkService {
 
     pub fn platform(&self) -> Platform {
         self.platform
+    }
+
+    pub fn set_telemetry(&mut self, sink: std::sync::Arc<dyn crate::ports::TelemetrySink>) {
+        self.telemetry = sink;
+    }
+
+    pub(crate) fn track(&self, event: crate::ports::TelemetryEvent) {
+        self.telemetry.record(event);
+    }
+
+    pub(crate) fn track_error(&self, area: &'static str, code: &'static str) {
+        self.telemetry.record(
+            crate::ports::TelemetryEvent::passive("app_error", None)
+                .prop("area", area)
+                .prop("code", code),
+        );
     }
 
     pub fn settings(&self) -> &Settings {
@@ -765,6 +783,10 @@ impl InkService {
             }
         }
         self.sync_keyboard_from_env(kenv);
+        self.track(
+            crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                .prop("kind", "fkey_verify"),
+        );
         self.emit_state();
         self.state()
     }
@@ -1013,6 +1035,10 @@ impl InkService {
                     IslandEvent::new(IslandKind::Result, self.tf("island.settings.shortcutChanged", &[("combo", &key_name)])).undo_button_for(lang)
                 };
                 self.island(ev);
+                self.track(
+                    crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                        .prop("kind", "single"),
+                );
                 self.emit_state();
                 let reason = if status == RowStatus::Warn { self.analyze(slot, &combo).reason_for(lang) } else { None };
                 SetShortcutResult { ok: true, status, reason, owner: None, suggestions: vec![] }
@@ -1116,6 +1142,10 @@ impl InkService {
                 self.tp("island.settings.shortcutsRestoredPartial", failed as u64)
             };
             self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(lang));
+            self.track(
+                crate::ports::TelemetryEvent::activity("shortcut_changed", Some("system_ui"))
+                    .prop("kind", "reset_group"),
+            );
         } else if failed > 0 {
             self.island(IslandEvent::new(IslandKind::Problem, self.tp("island.settings.shortcutsRestoredPartial", failed as u64)));
         }
@@ -1180,6 +1210,10 @@ impl InkService {
             }
             self.island(ev);
         }
+        self.track(
+            crate::ports::TelemetryEvent::activity("hotkeys_paused_toggled", Some("system_ui"))
+                .prop("enabled", enabled),
+        );
         self.emit_state();
         self.state()
     }
@@ -1265,12 +1299,12 @@ impl InkService {
         }
         match mode::on_hotkey(&self.mode, slot, self.now_ms()) {
             ModeCommand::Start(kind) => {
-                self.begin_capture(kind, pressed);
+                self.begin_capture_with_source(kind, pressed, "hotkey");
                 HotkeyOutcome::Captured
             }
             ModeCommand::Switch(kind) => {
                 self.end_capture_quiet();
-                self.begin_capture(kind, pressed);
+                self.begin_capture_with_source(kind, pressed, "hotkey");
                 HotkeyOutcome::Captured
             }
             ModeCommand::End => {
@@ -1344,15 +1378,23 @@ impl InkService {
 
     /// 트레이 메뉴·명령에서 시작(단축키가 꺼져 있어도). 이미 캡처 중이면 새로 시작.
     pub fn start_capture(&mut self, kind: CaptureKind) {
+        self.start_capture_with_source(kind, "tray");
+    }
+
+    pub(crate) fn start_capture_with_source(&mut self, kind: CaptureKind, source: &'static str) {
         // 확대·판서 중이면 정리한 뒤 찍는다(확대 화면이 찍히거나 판서 오버레이가 남지 않게)
         self.end_zoom_settled();
         self.end_capture_quiet();
         self.end_draw_for_switch();
-        self.begin_capture(kind, Instant::now());
+        self.begin_capture_with_source(kind, Instant::now(), source);
     }
 
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
     fn begin_capture(&mut self, kind: CaptureKind, pressed: Instant) {
+        self.begin_capture_with_source(kind, pressed, "tray");
+    }
+
+    fn begin_capture_with_source(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str) {
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
                 self.secure_notified = true;
@@ -1479,7 +1521,17 @@ impl InkService {
             all_ready_ms: None,
         });
         self.snapshot = Some(snapshot);
+        self.cap.delay_capture = telemetry_source == "delay";
         self.mode = Mode::Capture { session, kind, started_ms: self.now_ms() };
+        if kind == CaptureKind::Region || telemetry_source == "delay" {
+            let cap_kind = if telemetry_source == "delay" { "delay" } else { "region" };
+            let src = if telemetry_source == "delay" { "hotkey" } else { telemetry_source };
+            self.track(
+                crate::ports::TelemetryEvent::activity("capture_started", Some("capture_region"))
+                    .prop("kind", cap_kind)
+                    .prop("source", src),
+            );
+        }
         let mut ev = self.capture_island(kind);
         // 맥: 손쉬운 사용이 없으면 요소(A)를 못 잡는다 — 이번 실행 첫 캡처의 모드 섬에 칩 하나(M10, 거절해도 W·V로 캡처)
         if self.permissions.is_some_and(|p| !p.accessibility) && !self.ax_chip_shown {
@@ -1590,6 +1642,7 @@ impl InkService {
         self.ports.overlay.hide(session);
         // 녹화 중이면 녹화 상태로 돌아간다(녹화는 캡처와 겹칠 수 있음)
         self.mode = self.rest_mode();
+        self.cap.delay_capture = false;
         self.snapshot = None;
         self.end_selection();
         self.after_capture_end();
@@ -1718,6 +1771,11 @@ impl InkService {
                 Mode::Idle => {}
             }
         }
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "updated")
+                .prop("setting_key", path),
+        );
         self.emit_state();
         UpdateResult { ok: true, error: None, state: self.state() }
     }
@@ -1745,6 +1803,11 @@ impl InkService {
         if saved.is_err() {
             self.revert(Undo::Whole(Box::new(current)));
             self.history.push(entry);
+        } else {
+            self.track(
+                crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                    .prop("action", "undo"),
+            );
         }
         self.emit_state();
         UpdateResult { ok: saved.is_ok(), error: saved.err().map(|f| f.reason), state: self.state() }
@@ -1858,6 +1921,10 @@ impl InkService {
             self.tp("island.settings.importedWithConflicts", bad as u64)
         };
         self.island(IslandEvent::new(IslandKind::Result, text).undo_button_for(self.lang()));
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "import"),
+        );
         self.emit_state();
         UpdateResult { ok: true, error: None, state: self.state() }
     }
@@ -1886,6 +1953,10 @@ impl InkService {
         self.sync_keyboard_from_env(kenv);
         self.reregister_all();
         self.island(IslandEvent::new(IslandKind::Result, self.t("island.settings.reset")));
+        self.track(
+            crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
+                .prop("action", "reset_all"),
+        );
         self.emit_state();
         self.state()
     }

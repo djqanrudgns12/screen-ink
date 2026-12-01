@@ -70,6 +70,7 @@ test('채널 프로파일과 4단계 파이프라인 상태를 정확히 판정�
   assert.equal(resolveChannelProfile('win-exe').verifyKey, 'updateUi.popup.verify.winExe');
   assert.equal(resolveChannelProfile('win-portable').applyStepKey, 'updateUi.popup.stepApplyReveal');
   assert.equal(resolveChannelProfile('mac-app').relaunchKey, 'updateUi.popup.relaunch.macApp');
+  assert.equal(normalizeUpdateState({ channel: 'mac' }).channel, 'mac-app');
   assert.equal(resolveChannelProfile('win-unpackaged').applyStepKey, 'updateUi.popup.stepApplyReveal');
   assert.equal(resolveChannelProfile('unknown').verifyKey, 'updateUi.popup.verify.generic');
 

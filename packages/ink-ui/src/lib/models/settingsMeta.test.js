@@ -33,6 +33,8 @@ test('formats setting values into short Korean and English labels', () => {
   assert.equal(formatSettingValue('topmost.border', 4), '4px');
   assert.equal(formatSettingValue('capture.cursor', true), '켬');
   assert.equal(formatSettingValue('capture.cursor', false, 'en'), 'Off');
+  assert.equal(formatSettingValue('telemetry.enabled', true), '켬');
+  assert.equal(formatSettingValue('telemetry.enabled', false, 'en'), 'Off');
 });
 
 test('describes setting and shortcut import changes', () => {

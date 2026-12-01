@@ -18,11 +18,12 @@
   - `npm run check`
   - `npm run build`
   - `node scripts/check-board-assets.mjs && node scripts/check-timer-assets.mjs && node scripts/progress.mjs --check`
+  - `node --test infra/telemetry-worker/test/worker.test.mjs`
   - `cargo test --workspace -- --test-threads=1` (`ink-platform-macos` `phys_footprint` 테스트 플래키 방지를 위해 반드시 `--test-threads=1` 사용)
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo clippy --locked -p ink-platform-windows --target x86_64-pc-windows-msvc --all-targets -- -D warnings` (macOS 로컬 크로스 검증; `tauri-plugin-screen-ink`의 `libwebp-sys` C 컴파일은 Windows MSVC CRT 헤더가 필요하므로 전체 Windows 검증은 `ci.yml` 또는 Windows PC에서 수행)
   - `cargo clippy --locked -p ink-platform-windows --features exe-updater --target x86_64-pc-windows-msvc --all-targets -- -D warnings` (`ink-platform-windows/src/updater/*`는 `--features exe-updater`에서만 컴파일됨)
-  - Windows PC / GitHub Actions(`ci.yml` `windows` 잡): `cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings`, `cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater --all-targets -- -D warnings`, `cargo run -p ink-platform-fake --bin recog-replay -- --no-csv`
+  - Windows PC / GitHub Actions(`ci.yml` `windows` 잡): `cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings`, `cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater,telemetry --all-targets -- -D warnings`, `cargo clippy -p tauri-plugin-screen-ink --features store-build,telemetry --all-targets -- -D warnings`, `cargo run -p ink-platform-fake --bin recog-replay -- --no-csv`
 
 ---
 
@@ -32,15 +33,15 @@
 
 | 채널 | 빌드 feature | 배포 산출물 | 업데이트 방식 |
 |---|---|---|---|
-| **Microsoft Store (1순위)** | `store-build` (**`exe-updater` 미포함**) | Actions `screen-ink-msix-store` (`shookshok_<v>.0_x64_store.msix`) → Partner Center 제출 | Microsoft Store 자동 관리(앱 내 외부 통신 0건) |
-| **Windows NSIS `.exe` (1순위 대체)** | `exe-updater` | `Shookshok_<v>_x64-setup.exe` + `latest-win-exe.json` + `.minisig` | 인앱 `win-exe` 자동 업데이트(`minisign` + SHA-256) |
-| **Windows Portable ZIP (예외)** | `exe-updater` | `Shookshok_<v>_x64-portable.zip` (`Shookshok.exe`·`Shookshok.portable`·`LICENSE`) | 인앱 알림·검증 ZIP 다운로드 + `data\` 보존 안내 |
-| **macOS Apple Silicon** | 기본(OS 도구 사용) | 로컬 **`Shookshok Self Sign`** 서명 `.app.zip` · `.dmg` + `latest-mac.json` | 인앱 `mac-app` 업데이트(SHA-256 + **동일 DR** 검증) |
+| **Microsoft Store (1순위)** | `store-build,telemetry` (**`exe-updater` 미포함**) | Actions `screen-ink-msix-store` (`shookshok_<v>.0_x64_store.msix`) → Partner Center 제출 | Microsoft Store 자동 관리(외부 업데이터 통신 0건 · opt-out 익명 통계만 프록시 전송) |
+| **Windows NSIS `.exe` (1순위 대체)** | `exe-updater,telemetry` | `Shookshok_<v>_x64-setup.exe` + `latest-win-exe.json` + `.minisig` | 인앱 `win-exe` 자동 업데이트(`minisign` + SHA-256) |
+| **Windows Portable ZIP (예외)** | `exe-updater,telemetry` | `Shookshok_<v>_x64-portable.zip` (`Shookshok.exe`·`Shookshok.portable`·`LICENSE`) | 인앱 알림·검증 ZIP 다운로드 + `data\` 보존 안내 |
+| **macOS Apple Silicon** | `telemetry`(OS 도구 사용) | 로컬 **`Shookshok Self Sign`** 서명 `.app.zip` · `.dmg` + `latest-mac.json` | 인앱 `mac-app` 업데이트(SHA-256 + **동일 DR** 검증) |
 
 ### 절대 금지 사항
 1. **공개 GitHub Release / Draft 영구 금지 자산**: `latest-win.json`, `*.msix`, `*.appinstaller`, GitHub Actions macOS 러너의 `ad-hoc(-)` 빌드는 공개 릴리스에 **절대 첨부하지 않는다**.
 2. **Mac DR 불일치 강행 금지**: `scripts/mac-build-dmg.sh`가 직전 `target/mac-dr.txt`와 다른 지정 요구 사항(DR)을 감지해 실패하면 원인 보고 없이 `ALLOW_DR_CHANGE=1`을 쓰지 않는다(DR이 바뀌면 기존 사용자의 화면 기록·손쉬운 사용 권한이 풀림).
-3. **Store PE 격리 위반 금지**: Store MSIX에 `exe-updater` 코드나 URL 문자열이 섞이지 않도록 반드시 `--features store-build` + 별도 `target-store`로 빌드하고 `release-verify.mjs --check-store-pe`를 통과시킨다.
+3. **Store PE · 텔레메트리 비밀값 격리 위반 금지**: Store MSIX에 `exe-updater` 코드나 URL 문자열·PostHog 직접 도메인(`us.i.posthog.com`)·프로젝트 토큰(`phc_`)이 섞이지 않도록 반드시 `--features store-build,telemetry` + `TELEMETRY_REQUIRE_CONFIG=1` + 별도 `target-store`로 빌드하고 `release-verify.mjs --check-store-pe` 및 `--check-telemetry-binary`를 통과시킨다.
 4. **Partner Center 진행 중 인증 임의 취소 금지**: `https://partner.microsoft.com/en-us/dashboard/products/9P6TXTXNCL95/overview`에서 기존 제출이 `In certification` / `Publishing` 중이면 **사용자 명시 승인 없이 절대 취소(`Cancel certification`)하지 않는다**.
 5. **Force push / `--no-verify` / 태그 덮어쓰기 금지**: 이미 공개된 버전 태그는 삭제하거나 다시 쓰지 않는다. 문제 발견 시 항상 상위 패치 버전과 더 큰 `release_seq`로 롤포워드하고, 필요하면 직전 정상 릴리스로 `latest` 포인터만 복구한다.
 
@@ -90,14 +91,14 @@
 ### Step 5. 태그 푸시 및 GitHub Actions Windows/CI 릴리스 파이프라인 완주
 1. `git tag -a v<v> -m "판 <v>" && git push origin v<v>`
 2. `.github/workflows/release-msix.yml` 실행을 끝까지 추적(`gh run watch <run-id> --exit-status`):
-   - **Store 격리 빌드**: `--features store-build`, PE 격리 검사(`--check-store-pe`), `screen-ink-msix-store` 아티팩트 생성(Draft 미첨부)
-   - **Windows NSIS `.exe` + Portable `.zip`**: `--features exe-updater` 빌드
+   - **Store 격리 빌드**: `--features store-build,telemetry` (`TELEMETRY_REQUIRE_CONFIG=1`), PE·텔레메트리 바이너리 격리 검사(`--check-store-pe` · `--check-telemetry-binary`), `screen-ink-msix-store` 아티팩트 생성(Draft 미첨부)
+   - **Windows NSIS `.exe` + Portable `.zip`**: `--features exe-updater,telemetry` (`TELEMETRY_REQUIRE_CONFIG=1`) 빌드 + `--check-telemetry-binary` 통과
    - **`sign-feeds`**: `release-signing` Environment의 `SHOOKSHOK_UPDATER_PRIVATE_KEY`(`K1`)로 `latest-win-exe.json` + `.minisig` + `SHA256SUMS.txt` 서명·생성(`docs/release/notes-<v>.md` §1 반영)
    - **Draft 릴리스 생성**: 허용된 Windows 5종 자산만 `v<v>` Draft에 첨부(금지 자산 0건 검증)
 
 ### Step 6. Store MSIX 로컬 확보 및 PE 격리 검증
 - `gh run download <run-id> -n screen-ink-msix-store -D output/release-<v>`
-- `npm run release:verify -- --check-store-pe output/release-<v>/shookshok_<v>.0_x64_store.msix` 실행·통과 및 SHA-256 기록.
+- `npm run release:verify -- --check-store-pe output/release-<v>/shookshok_<v>.0_x64_store.msix` 및 `--check-telemetry-binary` 실행·통과 및 SHA-256 기록.
 
 ### Step 7. 로컬 Apple Silicon Mac 고정 서명 빌드 및 `v<v>` Draft 합류
 - `security find-identity -v -p codesigning`으로 `"Shookshok Self Sign"` 유효성을 확인하고 `target/mac-dr.txt` 존재를 확인한다.

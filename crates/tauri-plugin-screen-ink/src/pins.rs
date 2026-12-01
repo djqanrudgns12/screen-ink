@@ -346,8 +346,12 @@ fn place_window_phys<R: Runtime>(win: &tauri::WebviewWindow<R>, rect: PhysRect) 
     #[cfg(target_os = "macos")]
     {
         let space = ink_platform_macos::space();
-        if let Ok(ns) = win.ns_window() {
-            let _ = ink_platform_macos::window::place_rect(ns, &space, rect);
+        if !win
+            .ns_window()
+            .is_ok_and(|ns| ink_platform_macos::window::place_rect(ns, &space, rect))
+        {
+            let _ = win.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
+            let _ = win.set_size(tauri::PhysicalSize::new(rect.w.max(1) as u32, rect.h.max(1) as u32));
         }
     }
     #[cfg(windows)]

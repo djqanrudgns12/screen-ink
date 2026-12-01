@@ -249,7 +249,7 @@ pub fn check_metadata_with_clock(
     let require_auth_cfg = cfg!(feature = "require-authenticode");
     let parsed_feed = Url::parse(feed_url).map_err(|e| WinCheckError::InvalidFeed(e.to_string()))?;
     let tag_slot = Arc::new(Mutex::new(None));
-    let client = fetch::build_client(allow_local, Duration::from_secs(30), Some(tag_slot.clone())).map_err(WinCheckError::from_fetch)?;
+    let client = fetch::build_client(allow_local, Duration::from_secs(15), Some(tag_slot.clone())).map_err(WinCheckError::from_fetch)?;
 
     let req_now = now_fn();
     let sent_etag = if conditional {
@@ -910,6 +910,46 @@ mod tests {
         let _ = std::net::TcpStream::connect(addr);
         let _ = server.join();
         assert_eq!(*seen_if_none_match.lock().unwrap(), vec![false, true, true, false, false, false, false]);
+    }
+
+    #[test]
+    fn 무헤더_502_제한_403_캡티브포털_html을_정확히_분류한다() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut req = [0u8; 2048];
+                let n = stream.read(&mut req).unwrap_or(0);
+                let first = String::from_utf8_lossy(&req[..n]).lines().next().unwrap_or("").to_string();
+                let (status, hdr, body): (&str, &str, &[u8]) = if first.contains("/502") {
+                    ("502 Bad Gateway", "", b"bad gateway")
+                } else if first.contains("/403-rl") {
+                    ("403 Forbidden", "Retry-After: 75\r\n", b"rate limit")
+                } else {
+                    ("200 OK", "Content-Type: text/html; charset=utf-8\r\n", b"<!doctype html><html><body>Login</body></html>")
+                };
+                let resp = format!("HTTP/1.1 {status}\r\n{hdr}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+
+        let keys = keys::TrustedKeySet::from_base64(&[T1_PUB], &[]).unwrap();
+        let now = feed::parse_utc_timestamp("2026-12-10T00:00:00Z").unwrap();
+        let sig_url = format!("http://{addr}/latest-win-exe.json.minisig");
+        let cache = VerifiedFeedCache::new();
+
+        let err_502 = check_metadata_with(&format!("http://{addr}/502"), &sig_url, true, "1.0.0", 1, now, UpdateBackend::NsisInstaller, &keys, false, &cache, &|| true).unwrap_err();
+        assert!(matches!(err_502, WinCheckError::Transport { status: Some(502), .. }));
+
+        let err_403 = check_metadata_with(&format!("http://{addr}/403-rl"), &sig_url, true, "1.0.0", 1, now, UpdateBackend::NsisInstaller, &keys, false, &cache, &|| true).unwrap_err();
+        assert!(matches!(err_403, WinCheckError::RateLimited { status: 403, retry_after: Some(ref r), .. } if r == "75"));
+
+        let err_html = check_metadata_with(&format!("http://{addr}/portal"), &sig_url, true, "1.0.0", 1, now, UpdateBackend::NsisInstaller, &keys, false, &cache, &|| true).unwrap_err();
+        assert!(matches!(err_html, WinCheckError::Transport { status: None, .. }));
+
+        let _ = server.join();
     }
 
     #[test]
