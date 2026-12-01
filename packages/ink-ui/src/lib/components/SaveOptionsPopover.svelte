@@ -1,4 +1,5 @@
 <script>
+  import ImageSizeSelect from './ImageSizeSelect.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
 
@@ -7,7 +8,7 @@
    * @type {{
    *   format?: 'png'|'jpg'|'webp',
    *   quality?: 'sharp'|'balanced'|'compact',
-   *   scaleMode?: 'native'|'logical1x',
+   *   scaleMode?: import('@screen-ink/client').ImageScaleMode,
    *   canScale1x?: boolean,
    *   x?: number,
    *   y?: number,
@@ -40,6 +41,7 @@
 
   let draftFormat = $state('png');
   let draftQuality = $state('balanced');
+  /** @type {import('@screen-ink/client').ImageScaleMode} */
   let draftScaleMode = $state('native');
   let syncedOnce = false;
 
@@ -61,7 +63,7 @@
     onSaveWith({
       format: /** @type {'png'|'jpg'|'webp'} */ (draftFormat),
       quality: /** @type {'sharp'|'balanced'|'compact'} */ (draftQuality),
-      scaleMode: /** @type {'native'|'logical1x'} */ (draftScaleMode),
+      scaleMode: draftScaleMode,
     });
   }
 </script>
@@ -141,18 +143,7 @@
     </div>
   </div>
 
-  {#if canScale1x}
-    <button
-      type="button"
-      class="ink-save-scale-toggle ink-focus"
-      class:active={draftScaleMode === 'logical1x'}
-      aria-pressed={draftScaleMode === 'logical1x'}
-      onclick={() => (draftScaleMode = draftScaleMode === 'logical1x' ? 'native' : 'logical1x')}
-    >
-      <span>{t('captureToast.options.scale1x')}</span>
-      <span class="ink-save-check" aria-hidden="true">{draftScaleMode === 'logical1x' ? '✓' : ''}</span>
-    </button>
-  {/if}
+  <ImageSizeSelect bind:value={draftScaleMode} {canScale1x} />
 
   <button type="button" class="ink-save-submit ink-focus" onclick={submit}>
     {t('captureToast.options.save')}
@@ -298,31 +289,6 @@
 
   .ink-save-seg-btn:disabled {
     cursor: default;
-  }
-
-  .ink-save-scale-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 28px;
-    padding: 0 10px;
-    border: 1px solid var(--sp-border);
-    border-radius: 8px;
-    background: transparent;
-    color: var(--sp-fg);
-    font-size: 11.5px;
-    cursor: pointer;
-  }
-
-  .ink-save-scale-toggle.active {
-    border-color: var(--ink-accent);
-    background: color-mix(in srgb, var(--ink-accent) 14%, transparent);
-  }
-
-  .ink-save-check {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--ink-accent);
   }
 
   .ink-save-submit {

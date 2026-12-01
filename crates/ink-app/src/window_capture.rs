@@ -343,6 +343,11 @@ impl InkService {
             scale_known,
             spans_mixed_dpi,
         };
+        self.cap.repeat = Some(if source == CaptureToastSource::ActiveWindow {
+            crate::capture_extra::RepeatTarget::ActiveWindow { quick_policy }
+        } else {
+            crate::capture_extra::RepeatTarget::Window { handle: w.handle, pid: w.pid }
+        });
         let recent_thumb = self.remember_capture(&capture);
         let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
         capture.thumb_url = Some(thumb_url);

@@ -291,3 +291,32 @@ fn sim7_f3_녹화_화질과_최대해상도_적용() {
     assert_eq!(s.state().recording.width, 1920);
     assert_eq!(s.state().recording.height, 1080);
 }
+
+#[test]
+fn capture_can_save_jpg_and_webp_with_resolution_presets() {
+    let world = FakeWorld::new();
+    let mut app = InkService::new(world.ports(), Platform::Win, "test");
+    app.start();
+    assert!(app.update_setting("capture.result", &json!("save")).ok);
+    assert!(app.update_setting("output.format", &json!("webp")).ok);
+    assert!(app.update_setting("output.quality", &json!("sharp")).ok);
+    assert!(app.update_setting("output.scaleMode", &json!("max1920")).ok);
+    app.start_quick("desktop");
+
+    let bounds = world.screen.0.lock().unwrap().layout.virtual_bounds();
+    let factor = (1920.0 / f64::from(bounds.w.max(bounds.h))).min(1.0);
+    let desk = world.desk.0.lock().unwrap();
+    assert_eq!(desk.saved_opts[0].format, ImageFormat::Webp);
+    assert_eq!(desk.saved_opts[0].quality, ImageQuality::Sharp);
+    assert_eq!((desk.saved[0].2, desk.saved[0].3), ((f64::from(bounds.w) * factor).round() as u32, (f64::from(bounds.h) * factor).round() as u32));
+    drop(desk);
+
+    app.save_last_for(None, Some(SaveImageOverride {
+        format: Some(ImageFormat::Jpg),
+        quality: Some(ImageQuality::Compact),
+        scale_mode: Some(ScaleMode::Half),
+    }));
+    let desk = world.desk.0.lock().unwrap();
+    assert_eq!(desk.saved_opts[1].format, ImageFormat::Jpg);
+    assert_eq!((desk.saved[1].2, desk.saved[1].3), ((bounds.w as u32).div_ceil(2), (bounds.h as u32).div_ceil(2)));
+}

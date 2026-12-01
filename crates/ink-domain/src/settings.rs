@@ -71,6 +71,8 @@ fn fields() -> &'static [Field] {
         vec![
             f("capture.result", Choice(&["copy", "save", "both"]), json!("copy")),
             f("capture.quickMode", Choice(&["screen", "active", "pick"]), json!("screen")),
+            f("capture.fixedWidth", IntRange(1, 8192), json!(640)),
+            f("capture.fixedHeight", IntRange(1, 8192), json!(480)),
             f("capture.quickResult", Choice(&["copy", "save", "both"]), json!("copy")),
             f("capture.quickFolder", Folder, json!("")),
             f("capture.toastDuration", Choice(&["off", "3s", "5s", "10s", "15s", "stay"]), json!("5s")),
@@ -91,7 +93,7 @@ fn fields() -> &'static [Field] {
             f("output.template", Template, json!("Shookshok_{yyyy}-{MM}-{dd}_{n}")),
             f("output.format", Choice(&["png", "jpg", "webp"]), json!("png")),
             f("output.quality", Choice(&["sharp", "balanced", "compact"]), json!("balanced")),
-            f("output.scaleMode", Choice(&["native", "logical1x"]), json!("native")),
+            f("output.scaleMode", Choice(&["native", "logical1x", "half", "max1920"]), json!("native")),
             f("output.dateSubfolder", Bool, json!(false)),
             f("record.fps", IntSet(&[30, 60]), json!(30)),
             f("record.quality", Choice(&["high", "standard", "compact"]), json!("standard")),
@@ -726,8 +728,8 @@ mod tests {
             assert_eq!(validate(f.path, &f.default).as_ref(), Ok(&f.default), "{}", f.path);
         }
         let s = Settings::defaults(Platform::Win);
-        assert_eq!(s.shortcuts.len(), 67);
-        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 66);
+        assert_eq!(s.shortcuts.len(), 73);
+        assert_eq!(Settings::defaults(Platform::Mac).shortcuts.len(), 72);
     }
 
     #[test]

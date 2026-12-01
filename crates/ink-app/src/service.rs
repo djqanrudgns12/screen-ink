@@ -285,6 +285,15 @@ impl InkService {
                     ],
                 )
             }
+            CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll => (
+                self.t(match kind {
+                    CaptureKind::Fixed => "island.capture.fixedTitle",
+                    CaptureKind::Freehand => "island.capture.freehandTitle",
+                    _ => "island.capture.scrollTitle",
+                }),
+                "region",
+                vec![("Esc".into(), self.t("island.hint.cancel"))],
+            ),
             CaptureKind::Record => (
                 self.t("island.capture.recordTitle"),
                 "region",
@@ -1366,7 +1375,7 @@ impl InkService {
         true
     }
 
-    fn excluded_apps(&self) -> Vec<ExcludedApp> {
+    pub(crate) fn excluded_apps(&self) -> Vec<ExcludedApp> {
         self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
     }
 
@@ -1403,6 +1412,9 @@ impl InkService {
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
     fn begin_capture_with_detail(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str, allow_transient: bool) {
         self.cancel_delay_quiet();
+        if self.cap.scroll.is_some() {
+            self.end_capture_quiet();
+        }
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
                 self.secure_notified = true;
@@ -1464,7 +1476,7 @@ impl InkService {
         let session = self.session_seq;
         self.overlay_epoch += 1;
         let overlay_epoch = self.overlay_epoch;
-        let single_surface = crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
+        let single_surface = kind.uses_custom_selection() || crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
         let magnet_enabled = self.settings.bool("capture.magnet");
         let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &self.excluded_apps(), &surfaces, allow_transient);
         self.cap.self_surfaces = surfaces.clone();
@@ -1497,6 +1509,7 @@ impl InkService {
                 .iter()
                 .map(|m| OverlayMonitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary, frame_url: None })
                 .collect(),
+            fixed_size: (kind == CaptureKind::Fixed).then(|| self.fixed_capture_size()),
             restored_annotations: None,
         };
         self.cap.single_surface = single_surface;
@@ -1508,7 +1521,9 @@ impl InkService {
         // 근거 준비는 화면을 띄우기 전에 배경에서 시작한다 — 커서 아래 창 UIA 색인(미리 깨우기, D9)과
         // V 전처리가 정지 화면 그리기와 겹친다(08 §4.7 "캡처와 겹쳐서 0 ms 추가"). 메인 스레드는 기다리지 않는다.
         self.cap.probe = crate::capture::EntryProbe { pressed: Some(pressed), window: snapshot.window_at(cursor, true).map(|w| w.handle), ..Default::default() };
-        self.warm_evidence(&snapshot, &kept, cursor);
+        if !kind.uses_custom_selection() {
+            self.warm_evidence(&snapshot, &kept, cursor);
+        }
 
         let t = Instant::now();
         let painted_at = match self.ports.overlay.show(&overlay, frames) {
@@ -1566,7 +1581,11 @@ impl InkService {
         self.island(ev);
         self.emit_state();
         // 고르기 시작: 상태 기계(근거는 위에서 이미 준비 중)
-        self.start_selection(kept, cursor);
+        if kind.uses_custom_selection() {
+            self.cap.frames = kept;
+        } else {
+            self.start_selection(kept, cursor);
+        }
         // 단계 6: F2 = 커서 아래 창 강조 + 창 캡처 준비, F3 = 녹화기 미리 준비
         self.after_entry(kind, cursor);
     }
@@ -1663,6 +1682,7 @@ impl InkService {
     }
 
     fn end_capture_internal(&mut self, flush_pins: bool) {
+        self.cancel_scroll_capture();
         let Mode::Capture { session, .. } = self.mode else { return };
         self.ports.overlay.hide(session);
         // 녹화 중이면 녹화 상태로 돌아간다(녹화는 캡처와 겹칠 수 있음)
@@ -1710,7 +1730,7 @@ impl InkService {
             }
             SystemEvent::DisplayChange => {
                 self.overlay_epoch += 1;
-                if matches!(self.mode, Mode::Capture { .. }) {
+                if matches!(self.mode, Mode::Capture { .. }) || self.cap.scroll.is_some() {
                     self.end_capture();
                     self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
                 }

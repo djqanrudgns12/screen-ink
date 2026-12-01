@@ -458,6 +458,33 @@ impl MonitorProbe for WindowsScreen {
         set_cursor(p)
     }
 
+    fn scroll_down(&self) -> Result<(), String> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, WindowFromPoint, GA_ROOT, WHEEL_DELTA};
+
+        let point = cursor_pos();
+        // SAFETY: Win32 핸들은 조회만 하고 입력 구조체는 호출이 끝날 때까지 살아 있다.
+        unsafe {
+            let hit = WindowFromPoint(windows_sys::Win32::Foundation::POINT { x: point.x, y: point.y });
+            if hit.is_null() || GetAncestor(hit, GA_ROOT) != GetForegroundWindow() {
+                return Err("scrolling capture requires a foreground target".into());
+            }
+            if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&key| GetAsyncKeyState(i32::from(key)) < 0) {
+                return Err("scrolling capture interrupted by modifier".into());
+            }
+            let mut input: INPUT = std::mem::zeroed();
+            input.r#type = INPUT_MOUSE;
+            input.Anonymous.mi.dwFlags = MOUSEEVENTF_WHEEL;
+            input.Anonymous.mi.mouseData = (-(WHEEL_DELTA as i32)) as u32;
+            if SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) != 1 {
+                return Err("scroll input was rejected".into());
+            }
+        }
+        Ok(())
+    }
+
     fn alt_down(&self) -> bool {
         alt_down()
     }

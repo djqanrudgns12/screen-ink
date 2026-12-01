@@ -4606,9 +4606,37 @@ async fn run<R: Runtime>(
             })
             .map_err(|e| e.to_string())?;
         }
-        "capture.region" => {
+        "capture.region" | "capture.fixed" | "capture.freehand" | "capture.scroll" => {
+            let kind = CaptureKind::from_slot(&action["capture.".len()..]).expect("capture selection action");
             let h = app.clone();
-            app.run_on_main_thread(move || start_capture(&h, CaptureKind::Region)).map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || start_capture(&h, kind)).map_err(|e| e.to_string())?;
+        }
+        "capture.repeat" => {
+            hide(POPOVER);
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let fallback = take_tray_fallback_window(&h);
+                h.state::<Ink>().lock().repeat_capture(fallback);
+            }).map_err(|e| e.to_string())?;
+        }
+        "capture.desktop" | "capture.pickWindow" | "capture.last" | "capture.delay" => {
+            hide(POPOVER);
+            let slot = action["capture.".len()..].to_owned();
+            let h = app.clone();
+            app.run_on_main_thread(move || h.state::<Ink>().lock().start_quick(&slot)).map_err(|e| e.to_string())?;
+        }
+        "capture.scrollFinish" | "capture.scrollCancel" => {
+            let finish = action == "capture.scrollFinish";
+            let h = app.clone();
+            app.run_on_main_thread(move || {
+                let ink = h.state::<Ink>();
+                let mut service = ink.lock();
+                if finish {
+                    service.finish_scroll_capture();
+                } else {
+                    service.cancel_scroll_capture();
+                }
+            }).map_err(|e| e.to_string())?;
         }
         "capture.window" => {
             hide(POPOVER);

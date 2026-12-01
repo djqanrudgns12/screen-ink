@@ -1,7 +1,7 @@
 //! 정지 이미지 다루기: 모니터를 넘는 범위 자르기 · 섬 썸네일 · 단색 판정(02 §1.6 추천 칩).
 //! 입력·출력 모두 BGRA(위→아래). 결과의 알파는 255(R-OUT-3: 투명 픽셀이 없으면 알파를 빼서 저장).
 
-use crate::geometry::PhysRect;
+use crate::geometry::{PhysPoint, PhysRect};
 
 /// 모니터 한 장(가상 화면 물리 px 경계 + 픽셀).
 #[derive(Clone, Copy)]
@@ -48,6 +48,126 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
         }
     }
     (w as u32, h as u32, out)
+}
+
+/// 자유형 경로를 홀짝 채우기 규칙으로 닫아 바깥 픽셀을 투명하게 만든다.
+pub fn mask_polygon(pixels: &mut [u8], rect: PhysRect, points: &[PhysPoint]) {
+    let mut crossings = Vec::with_capacity(points.len());
+    for (row, output) in pixels.chunks_exact_mut(rect.w as usize * 4).enumerate() {
+        let y = rect.y as f64 + row as f64 + 0.5;
+        crossings.clear();
+        for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            if (a.y as f64 > y) != (b.y as f64 > y) {
+                let x = a.x as f64 + (y - a.y as f64) * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+                crossings.push(x - rect.x as f64);
+            }
+        }
+        crossings.sort_unstable_by(f64::total_cmp);
+        let mut kept = 0;
+        for pair in crossings.chunks_exact(2) {
+            let left = (pair[0] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
+            let right = (pair[1] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
+            output[kept..left].fill(0);
+            kept = right;
+        }
+        output[kept..].fill(0);
+    }
+}
+
+/// 연속 BGRA 프레임의 세로 이동량. 겹침이 충분하고 다른 후보보다 뚜렷할 때만 연결한다.
+pub fn vertical_scroll_offset(w: u32, h: u32, previous: &[u8], next: &[u8]) -> Option<u32> {
+    let (w, h) = (w as usize, h as usize);
+    if w < 8 || h < 32 || previous.len() != w * h * 4 || previous.len() != next.len() {
+        return None;
+    }
+    if previous == next {
+        return Some(0);
+    }
+    let sample = |pixels: &[u8], x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let score = |offset: usize| {
+        let overlap = h - offset;
+        let mut informative = 0;
+        let mut identical = 0;
+        for row in 0..40 {
+            let y = (2 * row + 1) * overlap / 80;
+            let upper = y.saturating_sub(2);
+            let mut matches = 0;
+            let mut texture = false;
+            for column in 0..24 {
+                let x = (2 * column + 1) * (w - w / 8) / 48;
+                let base = sample(previous, x, y + offset);
+                let curr = sample(next, x, y);
+                if base.iter().zip(curr).all(|(a, b)| a.abs_diff(b) <= 5) {
+                    matches += 1;
+                }
+                texture |= base != sample(previous, x, upper + offset) || curr != sample(next, x, upper);
+            }
+            if texture {
+                informative += 1;
+                identical += matches;
+            }
+        }
+        if informative < 4 {
+            return 0;
+        }
+        identical * 1000 / (informative * 24)
+    };
+    let stationary = score(0);
+    if stationary >= 985 {
+        return Some(0);
+    }
+    let mut best = (stationary, 0);
+    let mut runner_up = 0;
+    for offset in 1..=h - (h / 4).max(28) {
+        let candidate = score(offset);
+        if candidate > best.0 {
+            runner_up = best.0;
+            best = (candidate, offset);
+        } else {
+            runner_up = runner_up.max(candidate);
+        }
+    }
+    (best.1 > 0 && best.0 >= 890 && best.0 >= runner_up + 25).then_some(best.1 as u32)
+}
+
+#[cfg(test)]
+mod custom_capture_tests {
+    use super::*;
+
+    #[test]
+    fn polygon_clears_bgra_outside_the_path() {
+        let rect = PhysRect::new(-12, 40, 5, 5);
+        let mut pixels = vec![255; 5 * 5 * 4];
+        mask_polygon(
+            &mut pixels,
+            rect,
+            &[PhysPoint { x: -12, y: 40 }, PhysPoint { x: -8, y: 40 }, PhysPoint { x: -12, y: 44 }],
+        );
+        assert_eq!(&pixels[..4], &[255; 4]);
+        assert_eq!(&pixels[(2 * 5 + 3) * 4..(2 * 5 + 4) * 4], &[0; 4]);
+    }
+
+    #[test]
+    fn vertical_scroll_finds_unique_overlap_and_rejects_unrelated_frames() {
+        let (w, h) = (72, 120);
+        let frame = |start: u32, salt: u32| -> Vec<u8> {
+            (start..start + h)
+                .flat_map(|y| (0..w).flat_map(move |x| {
+                    let row = y.wrapping_add(salt).wrapping_mul(2_654_435_761);
+                    let value = (row.rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
+                    [value[0], value[1], value[2], 255]
+                }))
+                .collect()
+        };
+        let first = frame(0, 0);
+        assert_eq!(vertical_scroll_offset(w, h, &first, &first), Some(0));
+        assert_eq!(vertical_scroll_offset(w, h, &first, &frame(51, 0)), Some(51));
+        assert_eq!(vertical_scroll_offset(w, h, &first, &frame(110, 0)), None);
+        assert_eq!(vertical_scroll_offset(w, h, &first, &frame(0, 1000)), None);
+    }
 }
 
 /// 캡처 순간의 커서 모양(곧은 알파 BGRA)과 화면 위치(왼쪽 위, 물리 px).

@@ -129,6 +129,10 @@ pub trait MonitorProbe: Send {
     fn cursor(&self) -> PhysPoint;
     /// WASD 1 px 이동(S07).
     fn set_cursor(&self, _p: PhysPoint) {}
+    /// 현재 포인터 아래 콘텐츠를 한 단계 아래로 스크롤한다.
+    fn scroll_down(&self) -> Result<(), String> {
+        Err("scrolling capture not supported".into())
+    }
     /// Alt를 누르고 있는지(드래그 자석 끔).
     fn alt_down(&self) -> bool {
         false

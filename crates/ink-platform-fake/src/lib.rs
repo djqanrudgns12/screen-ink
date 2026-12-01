@@ -8,7 +8,7 @@ use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::shortcuts::{KeyboardEnv, LiveBinding};
 use ink_domain::snapshot::{RawWindow, SelfDomNode, SurfaceSnapshot};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 pub mod replay;
@@ -97,6 +97,7 @@ pub struct Screen {
     pub captures: usize,
     /// 진짜 이미지(재생 시험). 없으면 검은 작은 이미지.
     pub frames: Option<Vec<Frame>>,
+    pub scrolled_frames: VecDeque<Vec<Frame>>,
     /// 창 → H 자식 창
     pub children: HashMap<u64, Vec<PhysRect>>,
     /// v3: 우리 앱 창 스냅숏
@@ -134,6 +135,7 @@ impl Default for Screen {
             fail_reason: None,
             captures: 0,
             frames: None,
+            scrolled_frames: VecDeque::new(),
             children: HashMap::new(),
             self_surfaces: SurfaceSnapshot::default(),
             self_dom: HashMap::new(),
@@ -205,6 +207,18 @@ impl MonitorProbe for FakeScreen {
 
     fn cursor(&self) -> PhysPoint {
         self.0.lock().unwrap().cursor
+    }
+
+    fn set_cursor(&self, point: PhysPoint) {
+        self.0.lock().unwrap().cursor = point;
+    }
+
+    fn scroll_down(&self) -> Result<(), String> {
+        let mut screen = self.0.lock().unwrap();
+        if let Some(frames) = screen.scrolled_frames.pop_front() {
+            screen.frames = Some(frames);
+        }
+        Ok(())
     }
 }
 

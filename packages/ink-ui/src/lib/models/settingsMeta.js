@@ -8,6 +8,8 @@ import { normalizeOs, translate } from '../i18n/core.js';
 export const SETTING_LABEL_KEYS = {
   'capture.result': 'meta.setting.capture.result',
   'capture.quickMode': 'meta.setting.capture.quickMode',
+  'capture.fixedWidth': 'page.capture.fixedWidth',
+  'capture.fixedHeight': 'page.capture.fixedHeight',
   'capture.quickResult': 'meta.setting.capture.quickResult',
   'capture.quickFolder': 'meta.setting.capture.quickFolder',
   'capture.toastDuration': 'meta.setting.capture.toastDuration',
@@ -225,6 +227,8 @@ const VALUE_KEY_MAPS = {
   'output.scaleMode': {
     native: 'page.capture.scaleMode.native',
     logical1x: 'page.capture.scaleMode.logical1x',
+    half: 'capture.saveOpts.scale.half',
+    max1920: 'capture.saveOpts.scale.max1920',
   },
   'record.quality': {
     high: 'page.capture.recordQuality.high',

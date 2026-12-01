@@ -60,6 +60,16 @@
     return shortcuts.find((s) => s.id === id)?.combo || '';
   }
 
+  /** @param {Event & {currentTarget: HTMLInputElement}} event */
+  function setFixedSize(event) {
+    const input = event.currentTarget;
+    if (input.checkValidity()) {
+      setSetting(input.name, input.valueAsNumber);
+    } else {
+      input.value = String(settings[input.name] ?? (input.name.endsWith('Width') ? 640 : 480));
+    }
+  }
+
   let result = $derived(String(settings['capture.result'] ?? 'copy'));
   let toastDuration = $derived(String(settings['capture.toastDuration'] ?? '5s'));
   let captureCursor = $derived(Boolean(settings['capture.cursor'] ?? false));
@@ -269,6 +279,27 @@
     </Row>
   </Group>
 
+  <SectionLabel icon="crop" title={t('page.capture.fixedTitle')} />
+  <Group>
+    {#each [['Width', 640], ['Height', 480]] as [axis, initial] (axis)}
+      {@const id = `capture.fixed${axis}`}
+      <Row settingId={id} label={t(`page.capture.fixed${axis}`)}>
+        <input
+          class="ink-fixed-input ink-focus"
+          name={id}
+          aria-label={t(`page.capture.fixed${axis}`)}
+          type="number"
+          min="1"
+          max="8192"
+          required
+          value={Number(settings[id] ?? initial)}
+          disabled={readonly}
+          onchange={setFixedSize}
+        />
+      </Row>
+    {/each}
+  </Group>
+
   <SectionLabel icon="scan-search" title={t('page.capture.section.smart')} />
   <Group>
     <Row settingId="capture.element" label={t('page.capture.element')} sub={t('page.capture.elementSub')}>
@@ -347,6 +378,16 @@
 </div>
 
 <style>
+  .ink-fixed-input {
+    width: 88px;
+    padding: 4px 7px;
+    border: 1px solid var(--ink-line);
+    border-radius: 6px;
+    background: var(--ink-bg);
+    color: var(--ink-fg);
+    font-variant-numeric: tabular-nums;
+  }
+
   .ink-row-inline {
     display: inline-flex;
     align-items: center;

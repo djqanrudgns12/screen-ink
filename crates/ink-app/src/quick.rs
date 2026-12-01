@@ -26,6 +26,9 @@ impl InkService {
     pub(crate) fn quick_hotkey(&mut self, slot: &str) {
         match slot {
             "last" => self.capture_last_range(),
+            "desktop" => self.capture_desktop(),
+            "repeat" => self.repeat_capture(None),
+            "pickWindow" => self.start_capture(CaptureKind::Window),
             "quick" | "window" => self.trigger_quick_capture(None),
             "active" => {
                 self.end_capture();
@@ -82,7 +85,18 @@ impl InkService {
     }
 
     /// 지금 화면을 찍어 F1 확정과 같은 길(`finish_with`)로 — 잠깐 스냅숏을 쥐었다가 버린다.
-    fn capture_rect_now(&mut self, rect: PhysRect, layout: MonitorLayout, quick_policy: bool, source: CaptureToastSource) {
+    pub(crate) fn capture_rect_now(&mut self, rect: PhysRect, layout: MonitorLayout, quick_policy: bool, source: CaptureToastSource) {
+        self.capture_shape_now(rect, layout, quick_policy, source, None);
+    }
+
+    pub(crate) fn capture_shape_now(
+        &mut self,
+        rect: PhysRect,
+        layout: MonitorLayout,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        polygon: Option<Vec<ink_domain::geometry::PhysPoint>>,
+    ) {
         self.cancel_delay_quiet();
         self.clear_discarded_capture();
         self.prepare_overlays();
@@ -112,7 +126,7 @@ impl InkService {
         self.session_seq += 1;
         self.snapshot = Some(Snapshot { id: self.session_seq, kind: CaptureKind::Region, layout, windows, cursor });
         self.cap.frames = frames;
-        self.finish_with(rect, false, quick_policy, source);
+        self.finish_shape(rect, false, quick_policy, source, polygon);
         let quick_mode = match source {
             CaptureToastSource::QuickScreen => "screen",
             CaptureToastSource::LastRange => "last_range",

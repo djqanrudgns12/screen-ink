@@ -29,6 +29,16 @@ export function resolveTrayTiles(quickMode = 'screen') {
   ];
 }
 
+export const EXTRA_CAPTURE_ACTIONS = [
+  { id: 'desktop', icon: 'monitor' },
+  { id: 'pickWindow', icon: 'window' },
+  { id: 'fixed', icon: 'region' },
+  { id: 'freehand', icon: 'region' },
+  { id: 'scroll', icon: 'region' },
+  { id: 'repeat', icon: 'restore' },
+  { id: 'delay', icon: 'timer' },
+];
+
 export const TRAY_TILES = resolveTrayTiles('screen');
 
 /**

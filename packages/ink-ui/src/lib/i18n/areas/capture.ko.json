@@ -1,4 +1,11 @@
 {
+  "capture.saveOpts.scaleLabel": "저장 해상도",
+  "capture.saveOpts.scale.native": "원본 크기",
+  "capture.saveOpts.scale.half": "50%",
+  "capture.saveOpts.scale.max1920": "긴 변 1920px",
+  "page.capture.fixedTitle": "고정 영역",
+  "page.capture.fixedWidth": "너비 (px)",
+  "page.capture.fixedHeight": "높이 (px)",
   "capture.action.cancel": "취소",
   "capture.action.copy": "복사",
   "capture.action.pin": "캡처 붙이기",

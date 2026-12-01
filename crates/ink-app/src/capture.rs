@@ -105,6 +105,7 @@ const SLOW_INDEX_MS: f64 = 500.0;
 pub enum CaptureInput {
     MagnifierReady { session: u64, #[serde(rename = "monitorId")] monitor_id: u32, ready: bool },
     Move { x: i32, y: i32 },
+    FinishCustom { session: u64, points: Vec<PhysPoint> },
     /// 순서 보존 포인터 이동 묶음(coalesced 표본 전체).
     MoveBatch {
         #[serde(default)]
@@ -241,7 +242,8 @@ impl From<CaptureInput> for Input {
                 "cancel" => Input::Command(Command::Cancel),
                 _ => Input::Key(Key::default()),
             },
-            CaptureInput::MagnifierReady { .. }
+            CaptureInput::FinishCustom { .. }
+            | CaptureInput::MagnifierReady { .. }
             | CaptureInput::CancelGesture { .. }
             | CaptureInput::SceneApplied { .. }
             | CaptureInput::SyncMetrics { .. }
@@ -431,6 +433,8 @@ pub struct CaptureState {
     magnifier_monitors: BTreeSet<u32>,
     magnifier_rgb: bool,
     pub(crate) selector: Option<Selector>,
+    pub(crate) repeat: Option<crate::capture_extra::RepeatTarget>,
+    pub(crate) scroll: Option<crate::capture_extra::ScrollSession>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) children: HashMap<u64, Vec<PhysRect>>,
     pub(crate) self_surfaces: SurfaceSnapshot,
@@ -946,6 +950,16 @@ impl InkService {
         if !matches!(input, CaptureInput::Move { .. } | CaptureInput::MoveBatch { .. }) {
             self.cap.native_move_pending = false;
         }
+        if let CaptureInput::FinishCustom { session, points } = input {
+            self.finish_custom_selection(session, points);
+            return;
+        }
+        if matches!(self.mode, Mode::Capture { kind, .. } if kind.uses_custom_selection()) {
+            if matches!(&input, CaptureInput::Command { name } if name == "cancel") {
+                self.end_capture();
+            }
+            return;
+        }
         // F2는 창 하나만 고른다(요소 사슬 없음, 02 §2) — 단계 6 창 캡처
         if self.window_picking() {
             return self.window_input(input);
@@ -996,6 +1010,7 @@ impl InkService {
                     }
                 }
                 CaptureInput::Command { .. }
+                | CaptureInput::FinishCustom { .. }
                 | CaptureInput::SaveWith { .. }
                 | CaptureInput::MagnifierReady { .. }
                 | CaptureInput::SceneApplied { .. }
@@ -1559,11 +1574,61 @@ impl InkService {
         source: CaptureToastSource,
         save_opts: Option<SaveImageOverride>,
     ) {
+        self.finish_rect(rect, save, quick_policy, source, save_opts, None);
+    }
+
+    pub(crate) fn finish_shape(
+        &mut self,
+        rect: PhysRect,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        polygon: Option<Vec<PhysPoint>>,
+    ) {
+        self.finish_rect(rect, save, quick_policy, source, None, polygon);
+    }
+
+    fn finish_rect(
+        &mut self,
+        rect: PhysRect,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        save_opts: Option<SaveImageOverride>,
+        polygon: Option<Vec<PhysPoint>>,
+    ) {
         if self.cap.case_dir.is_some() {
             self.write_case(rect);
         }
-        let Some((w, h, px, app)) = self.render_rect(rect) else { return };
+        let Some((w, h, mut px, app)) = self.render_rect(rect) else { return };
+        if let Some(points) = polygon.as_ref() {
+            image::mask_polygon(&mut px, rect, points);
+            if px.chunks_exact(4).all(|p| p[3] == 0) {
+                return;
+            }
+        }
+        if let Some(snap) = self.snapshot.as_ref() {
+            use crate::capture_extra::RepeatTarget;
+            self.cap.repeat = Some(match source {
+                CaptureToastSource::Desktop => RepeatTarget::Desktop,
+                CaptureToastSource::QuickScreen => RepeatTarget::QuickScreen,
+                _ => RepeatTarget::Region { rect, layout: snap.layout.fingerprint(), source, quick_policy, polygon },
+            });
+        }
         self.remember_range(rect);
+        self.deliver_rect(rect, (w, h, px, app), save, quick_policy, source, save_opts);
+    }
+
+    pub(crate) fn deliver_rect(
+        &mut self,
+        rect: PhysRect,
+        rendered: (u32, u32, Vec<u8>, Option<String>),
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        save_opts: Option<SaveImageOverride>,
+    ) {
+        let (w, h, px, app) = rendered;
         let hex = image::uniform_color(w, h, &px).map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
 
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
@@ -1576,7 +1641,9 @@ impl InkService {
         let use_shutter_flash = !is_overlay_capture || matches!(source, CaptureToastSource::QuickScreen | CaptureToastSource::ActiveWindow | CaptureToastSource::LastRange);
         let target_folder = self.resolve_capture_folder(quick_policy);
         let handoff = self.handoff_of(rect);
-        let monitor_id = handoff.as_ref().map(|h| h.monitor_id);
+        let monitor_id = handoff.as_ref().map(|h| h.monitor_id).or_else(|| {
+            feedback_layout.nearest(PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 }).map(|m| m.id)
+        });
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &feedback_layout);
         let has_alpha = image::has_any_transparency(&px);
         let bgra = Arc::new(px);
@@ -1651,8 +1718,8 @@ impl InkService {
         }
         if do_save {
             let Some(last) = self.cap.last.clone() else { return };
-            let target = self.next_save_target_in(&last.target_folder, last.app.clone());
             let opts = self.current_save_opts(&last, save_opts.as_ref());
+            let target = self.next_save_target_in_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
             if is_region_capture {
                 self.emit_capture_completed(
                     is_delay_capture,
@@ -2878,7 +2945,8 @@ impl InkService {
                 let Some(snapshot) = self.cap.last.clone() else { return };
                 let kind = if ticket.copied || snapshot.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
                 let can_draw = if ticket.is_toast_trigger { self.cap.handoff.is_some() } else { ticket.can_draw };
-                let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
+                let mut ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
+                (ev.width, ev.height) = ticket.opts.target_size(ticket.w, ticket.h);
                 self.emit_capture_toast(ev);
             }
             Err(e) => {
@@ -3656,6 +3724,7 @@ impl InkService {
                 .iter()
                 .map(|m| OverlayMonitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary, frame_url: None })
                 .collect(),
+            fixed_size: None,
             restored_annotations,
         };
         self.cap.single_surface = single_surface;
