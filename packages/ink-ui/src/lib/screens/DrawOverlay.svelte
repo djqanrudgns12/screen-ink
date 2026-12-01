@@ -448,8 +448,9 @@
     else if (kind === 'clear') teleClearUsed = true;
   }
 
-  function buildFinishSummary() {
-    const doc = engine.exportDocument();
+  /** @param {any} [preDoc] */
+  function buildFinishSummary(preDoc = engine.doc) {
+    const doc = preDoc ?? engine.doc;
     if (engine.view.s > 1.001) teleZoomUsed = true;
     for (const cmd of engine.undoStack) {
       if (cmd.type === 'clear') teleClearUsed = true;
@@ -876,7 +877,7 @@
       // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
     }
     const doc = engine.hasItems() ? engine.exportDocument() : null;
-    const summary = buildFinishSummary();
+    const summary = buildFinishSummary(doc ?? engine.doc);
     await flushPendingExports(5000);
     const closingImg = bgImage;
     bgImage = null;

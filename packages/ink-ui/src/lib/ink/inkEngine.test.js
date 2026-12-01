@@ -1650,3 +1650,29 @@ test('A-03: pendingAppends 큐가 스냅 직선(add+correct)을 1회 굽기로 �
   assert.ok(drawPv?.bbox && drawPv.bbox.w > 0);
   assert.equal(typeof drawPv.gestureSeq, 'number');
 });
+
+test('A-10: cloneInkDocument는 JSON 왕복 없이 깊은 복사하고 startDraw/addDrawSample은 rawLen을 증분 누적한다', () => {
+  const e = engine();
+  e.setTool('pen');
+  e.pointerDown({ x: 50, y: 50, t: 0, button: 0 });
+  for (let i = 1; i <= 50; i++) {
+    e.pointerMove({ x: 50 + i * 2, y: 50, t: i * 8 });
+  }
+  const g = /** @type {any} */ (e.gesture);
+  assert.equal(typeof g.rawLen, 'number');
+  assert.ok(Math.abs(g.rawLen - 100) < 1e-6, `증분 rawLen=${g.rawLen}`);
+
+  // 0.5초 정지로 hold 도형 인식 작동 확인 (hold.t = 400ms 이므로 1000ms에서 HOLD_MS 경과)
+  assert.equal(e.checkHold(1000), true);
+  e.pointerUp({ x: 150, y: 50, t: 1020, button: 0 });
+
+  const exported = e.exportDocument();
+  assert.notEqual(exported, e.doc);
+  assert.notEqual(exported.view, e.view);
+  assert.notEqual(exported.pages, e.doc.pages);
+  assert.notEqual(exported.pages[0], e.doc.pages[0]);
+  assert.notEqual(exported.pages[0].items[0], e.doc.pages[0].items[0]);
+  // exported 수정이 내부 doc에 영향을 주지 않는다
+  exported.pages[0].items[0].color = 'B';
+  assert.notEqual(e.doc.pages[0].items[0].color, 'B');
+});

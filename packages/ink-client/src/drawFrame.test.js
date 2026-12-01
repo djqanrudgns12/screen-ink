@@ -162,3 +162,56 @@ test('primeDrawFrameListener는 선행 푸시된 bgra8 프레임을 즉시 복�
   // 활성 세션(44) 수신 중 prime 리스너가 중복 releaseBuffer하지 않았는지 확인
   assert.equal(released.filter((b) => b === freshBuf).length, 1);
 });
+
+test('A-10: swapBgraToRgba32와 createRawBgraImage.toRegionCanvas는 지정 영역만 변환·클램프한다', async () => {
+  const mod = await import('./drawFrame.js');
+  assert.equal(typeof mod.swapBgraToRgba32, 'function');
+
+  // 3×2 BGRA 입력 (마지막 픽셀 alpha=0이어도 출력 alpha=255 고정)
+  const w = 3;
+  const h = 2;
+  const bgra = new Uint8Array([
+    10, 20, 30, 0,
+    40, 50, 60, 128,
+    70, 80, 90, 255,
+    11, 22, 33, 0,
+    44, 55, 66, 99,
+    77, 88, 99, 255,
+  ]);
+  const dst = new Uint8ClampedArray(w * h * 4);
+  mod.swapBgraToRgba32(bgra, dst, w * h);
+  assert.deepEqual(Array.from(dst.slice(0, 12)), [30, 20, 10, 255, 60, 50, 40, 255, 90, 80, 70, 255]);
+  assert.deepEqual(Array.from(dst.slice(12, 24)), [33, 22, 11, 255, 66, 55, 44, 255, 99, 88, 77, 255]);
+
+  // 비정렬 오프셋 뷰에서도 정상 변환
+  const unalignedParent = new ArrayBuffer(12);
+  const unalignedSrc = new Uint8Array(unalignedParent, 1, 8);
+  unalignedSrc.set([5, 6, 7, 1, 8, 9, 10, 2]);
+  const unalignedDst = new Uint8ClampedArray(8);
+  mod.swapBgraToRgba32(unalignedSrc, unalignedDst, 2);
+  assert.deepEqual(Array.from(unalignedDst), [7, 6, 5, 255, 10, 9, 8, 255]);
+
+  // toRegionCanvas: (1, 1)에서 2×1 영역만 변환하고 전체 toCanvasSource는 호출하지 않음
+  const rawImg = /** @type {any} */ (mod.createRawBgraImage(bgra, w, h));
+  assert.equal(typeof rawImg.toRegionCanvas, 'function');
+  /** @type {Array<[number, number]>} */
+  const createdSizes = [];
+  /** @type {Uint8ClampedArray | null} */
+  let regionPixels = null;
+  const reg = rawImg.toRegionCanvas(1, 1, 5, 3, (cw, ch) => {
+    createdSizes.push([cw, ch]);
+    return {
+      width: cw,
+      height: ch,
+      getContext: () => ({
+        createImageData: (iw, ih) => ({ data: new Uint8ClampedArray(iw * ih * 4) }),
+        putImageData: (imgData) => {
+          regionPixels = new Uint8ClampedArray(imgData.data);
+        },
+      }),
+    };
+  });
+  assert.ok(reg && reg.x === 1 && reg.y === 1 && reg.w === 2 && reg.h === 1);
+  assert.deepEqual(createdSizes, [[2, 1]]);
+  assert.deepEqual(Array.from(regionPixels ?? []), [66, 55, 44, 255, 99, 88, 77, 255]);
+});

@@ -1,3 +1,40 @@
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+/**
+ * BGRA8 바이트 버퍼를 RGBA8(alpha=255 고정)로 고속 변환한다.
+ * 4바이트 정렬·little-endian 환경에서는 `Uint32Array` 비트 스왑으로 1픽셀당 1연산 처리한다.
+ * @param {Uint8Array} src
+ * @param {Uint8Array | Uint8ClampedArray} dst
+ * @param {number} pixelCount
+ * @param {number} [srcByteOffset]
+ * @param {number} [dstByteOffset]
+ */
+export function swapBgraToRgba32(src, dst, pixelCount, srcByteOffset = 0, dstByteOffset = 0) {
+  if (pixelCount <= 0) return;
+  const srcAbs = src.byteOffset + srcByteOffset;
+  const dstAbs = dst.byteOffset + dstByteOffset;
+  if (IS_LITTLE_ENDIAN && (srcAbs & 3) === 0 && (dstAbs & 3) === 0) {
+    const s32 = new Uint32Array(src.buffer, srcAbs, pixelCount);
+    const d32 = new Uint32Array(dst.buffer, dstAbs, pixelCount);
+    for (let i = 0; i < pixelCount; i++) {
+      const v = s32[i];
+      // BGRA 메모리 [B, G, R, A] -> LE u32 0xAABBGGRR? No: [b0, b1, b2, b3] => v = B | (G<<8) | (R<<16) | (A<<24)
+      // RGBA 메모리 [R, G, B, 255] => R | (G<<8) | (B<<16) | (0xff<<24)
+      d32[i] = ((v & 0xff) << 16) | (v & 0x0000ff00) | ((v >>> 16) & 0xff) | 0xff000000;
+    }
+    return;
+  }
+  const n = pixelCount * 4;
+  for (let i = 0; i < n; i += 4) {
+    const si = srcByteOffset + i;
+    const di = dstByteOffset + i;
+    dst[di] = src[si + 2];
+    dst[di + 1] = src[si + 1];
+    dst[di + 2] = src[si];
+    dst[di + 3] = 255;
+  }
+}
+
 /**
  * `bgra8` SharedBuffer 사본을 WebGL2 직행 업로드 및 지연 2D 폴백/내보내기 겸용 객체로 감싼다.
  * @param {Uint8Array} data
@@ -9,6 +46,11 @@ export function createRawBgraImage(data, width, height) {
   let rawData = data;
   /** @type {any} */
   let canvasCache = null;
+  const defaultCreateCanvas = (/** @type {number} */ w, /** @type {number} */ h) => {
+    if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(w, h);
+    if (typeof document !== 'undefined') return Object.assign(document.createElement('canvas'), { width: w, height: h });
+    return null;
+  };
   return {
     kind: /** @type {const} */ ('raw-bgra'),
     width,
@@ -25,23 +67,12 @@ export function createRawBgraImage(data, width, height) {
       if (!rawData || !Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) return null;
       const n = width * height * 4;
       if (!Number.isSafeInteger(n) || rawData.byteLength < n) return null;
-      const factory =
-        createCanvas ??
-        ((w, h) => {
-          if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(w, h);
-          if (typeof document !== 'undefined') return Object.assign(document.createElement('canvas'), { width: w, height: h });
-          return null;
-        });
+      const factory = createCanvas ?? defaultCreateCanvas;
       const canvas = factory(width, height);
       const ctx = canvas?.getContext?.('2d');
       if (!canvas || !ctx) return null;
       const rgba = new Uint8ClampedArray(n);
-      for (let i = 0; i < n; i += 4) {
-        rgba[i] = rawData[i + 2];
-        rgba[i + 1] = rawData[i + 1];
-        rgba[i + 2] = rawData[i];
-        rgba[i + 3] = 255;
-      }
+      swapBgraToRgba32(rawData, rgba, width * height);
       if (typeof ImageData === 'function') {
         ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
       } else if (typeof ctx.createImageData === 'function') {
@@ -53,6 +84,46 @@ export function createRawBgraImage(data, width, height) {
       }
       canvasCache = canvas;
       return canvas;
+    },
+    /**
+     * 전체 4K 캔버스를 변환하지 않고 지정 물리 사각 영역만 BGRA -> RGBA로 변환한 소형 캔버스를 만든다.
+     * @param {number} sx
+     * @param {number} sy
+     * @param {number} sw
+     * @param {number} sh
+     * @param {(w: number, h: number) => any} [createCanvas]
+     */
+    toRegionCanvas(sx, sy, sw, sh, createCanvas) {
+      if (!rawData || !Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) return null;
+      const n = width * height * 4;
+      if (!Number.isSafeInteger(n) || rawData.byteLength < n) return null;
+      const x0 = Math.max(0, Math.floor(sx));
+      const y0 = Math.max(0, Math.floor(sy));
+      const x1 = Math.min(width, Math.ceil(sx + sw));
+      const y1 = Math.min(height, Math.ceil(sy + sh));
+      const rw = x1 - x0;
+      const rh = y1 - y0;
+      if (rw <= 0 || rh <= 0) return null;
+      const factory = createCanvas ?? defaultCreateCanvas;
+      const canvas = factory(rw, rh);
+      const ctx = canvas?.getContext?.('2d');
+      if (!canvas || !ctx) return null;
+      const rgba = new Uint8ClampedArray(rw * rh * 4);
+      const stride = width * 4;
+      const rowBytes = rw * 4;
+      for (let r = 0; r < rh; r++) {
+        swapBgraToRgba32(rawData, rgba, rw, (y0 + r) * stride + x0 * 4, r * rowBytes);
+      }
+      if (typeof ImageData === 'function') {
+        ctx.putImageData(new ImageData(rgba, rw, rh), 0, 0);
+      } else if (typeof ctx.createImageData === 'function') {
+        const imgData = ctx.createImageData(rw, rh);
+        imgData.data.set(rgba);
+        ctx.putImageData(imgData, 0, 0);
+      } else {
+        return null;
+      }
+      return { canvas, x: x0, y: y0, w: rw, h: rh };
     },
     close() {
       if (canvasCache) {

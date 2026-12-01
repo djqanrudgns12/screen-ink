@@ -414,14 +414,16 @@ export function drawMosaic(ctx, item, o) {
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
   const block = Math.max(1, item.blockSize);
-  const drawable = resolveDrawableImage(o.image, o.createCanvas);
-  if (drawable && o.createCanvas) {
+  const imgObj = /** @type {any} */ (o.image);
+  const isRaw = imgObj?.kind === 'raw-bgra' && typeof imgObj.toRegionCanvas === 'function';
+  const drawable = !isRaw ? resolveDrawableImage(o.image, o.createCanvas) : null;
+  if ((isRaw || drawable) && o.createCanvas) {
     const kx = o.imageScaleX ?? o.imageScale ?? 1;
     const ky = o.imageScaleY ?? o.imageScale ?? kx;
     const ox = o.imageOriginX ?? 0;
     const oy = o.imageOriginY ?? 0;
-    const dw = Number(drawable.width ?? drawable.naturalWidth ?? 0);
-    const dh = Number(drawable.height ?? drawable.naturalHeight ?? 0);
+    const dw = Number((isRaw ? imgObj.width : drawable.width ?? drawable.naturalWidth) ?? 0);
+    const dh = Number((isRaw ? imgObj.height : drawable.height ?? drawable.naturalHeight) ?? 0);
     let sx = (item.x - ox) * kx;
     let sy = (item.y - oy) * ky;
     let sw = item.w * kx;
@@ -445,16 +447,35 @@ export function drawMosaic(ctx, item, o) {
       dW = sw / kx;
       dH = sh / ky;
     }
-    const cw = Math.max(1, Math.ceil(dW / block));
-    const ch = Math.max(1, Math.ceil(dH / block));
-    const small = o.createCanvas(cw, ch);
-    const sctx = small.getContext('2d');
-    sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(drawable, sx, sy, sw, sh, 0, 0, cw, ch);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(small, 0, 0, cw, ch, dx, dy, dW, dH);
-    ctx.imageSmoothingEnabled = true;
-    return;
+    let srcCanvas = drawable;
+    let srcX = sx;
+    let srcY = sy;
+    if (isRaw) {
+      const rx0 = Math.max(0, Math.floor(sx) - 1);
+      const ry0 = Math.max(0, Math.floor(sy) - 1);
+      const rx1 = dw > 0 ? Math.min(dw, Math.ceil(sx + sw) + 1) : Math.ceil(sx + sw) + 1;
+      const ry1 = dh > 0 ? Math.min(dh, Math.ceil(sy + sh) + 1) : Math.ceil(sy + sh) + 1;
+      const reg = imgObj.toRegionCanvas(rx0, ry0, rx1 - rx0, ry1 - ry0, o.createCanvas);
+      if (!reg?.canvas) {
+        srcCanvas = resolveDrawableImage(o.image, o.createCanvas);
+      } else {
+        srcCanvas = reg.canvas;
+        srcX = sx - reg.x;
+        srcY = sy - reg.y;
+      }
+    }
+    if (srcCanvas) {
+      const cw = Math.max(1, Math.ceil(dW / block));
+      const ch = Math.max(1, Math.ceil(dH / block));
+      const small = o.createCanvas(cw, ch);
+      const sctx = small.getContext('2d');
+      sctx.imageSmoothingEnabled = true;
+      sctx.drawImage(srcCanvas, srcX, srcY, sw, sh, 0, 0, cw, ch);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(small, 0, 0, cw, ch, dx, dy, dW, dH);
+      ctx.imageSmoothingEnabled = true;
+      return;
+    }
   }
   ctx.fillStyle = '#8A8F98';
   ctx.fillRect(item.x, item.y, item.w, item.h);

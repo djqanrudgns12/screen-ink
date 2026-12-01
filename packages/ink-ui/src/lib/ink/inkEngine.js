@@ -371,6 +371,42 @@ export function itemGeomRect(item) {
 }
 
 /**
+ * `InkDocument`를 `JSON.parse(JSON.stringify)` 없이 구조적으로 깊은 복사한다.
+ * @param {Item} item
+ * @returns {Item}
+ */
+function cloneItemDeep(item) {
+  const bbox = item.bbox ? { ...item.bbox } : undefined;
+  if (item.kind === 'stroke') {
+    const out = { ...item, points: item.points.map((p) => ({ ...p })) };
+    if (bbox) out.bbox = bbox;
+    return out;
+  }
+  const out = { ...item };
+  if (bbox) out.bbox = bbox;
+  return out;
+}
+
+/**
+ * `InkDocument` + 현재 `view` 스냅샷 깊은 복사.
+ * @param {InkDocument} doc
+ * @param {ViewTransform} view
+ * @returns {InkDocument}
+ */
+export function cloneInkDocument(doc, view) {
+  return {
+    ...doc,
+    docSize: { ...doc.docSize },
+    physSize: { ...doc.physSize },
+    pages: doc.pages.map((p) => ({
+      ...p,
+      items: p.items.map(cloneItemDeep),
+    })),
+    view: { ...view },
+  };
+}
+
+/**
  * 항목 평행 이동.
  * @template {Item} T
  * @param {T} item
@@ -1131,7 +1167,7 @@ export class InkEngine {
 
   /** 보관·내보내기용 문서 JSON(보기 포함). */
   exportDocument() {
-    return /** @type {InkDocument} */ (JSON.parse(JSON.stringify({ ...this.doc, view: this.view })));
+    return cloneInkDocument(this.doc, this.view);
   }
 
   /** rAF로 tick을 계속 불러야 하는지(멈춤 판정·가장자리 밀기). */
@@ -2368,6 +2404,7 @@ export class InkEngine {
       minY: sm.y,
       maxX: sm.x,
       maxY: sm.y,
+      rawLen: 0,
       raw: [pt],
       smooth: [{ ...sm, t: 0 }],
       smoother,
@@ -2393,7 +2430,9 @@ export class InkEngine {
     const g = this.gesture;
     const last = g.raw[g.raw.length - 1];
     g.end = { x: d.x, y: d.y };
-    if (Math.hypot(d.x - last.x, d.y - last.y) > 1e-6) {
+    const segLen = Math.hypot(d.x - last.x, d.y - last.y);
+    if (segLen > 1e-6) {
+      g.rawLen += segLen;
       const pt = { x: d.x, y: d.y, p: this.pressureOf(e), t: Math.max(0, e.t - g.t0) };
       g.raw.push(pt);
       const sm = g.smoother.push({ ...pt, t: e.t });
@@ -2416,7 +2455,7 @@ export class InkEngine {
   checkHold(t) {
     const g = this.gesture;
     if (g?.kind !== 'draw' || g.held || !this.freehandHoldEligible(g)) return false;
-    if (t - g.hold.t < HOLD_MS || pathLength(g.raw) < HOLD_MIN_PATH) return false;
+    if (t - g.hold.t < HOLD_MS || g.rawLen < HOLD_MIN_PATH) return false;
     const fitted = fitShape(g.smooth, { straighten: this.config.straighten });
     if (!fitted) {
       g.hold = { ...g.hold, t }; // 실패하면 다음 0.5초 멈춤까지 다시 보지 않는다
@@ -2527,7 +2566,7 @@ export class InkEngine {
       }
       return fx;
     }
-    const short = pathLength(g.raw) < SHORT_STROKE_LEN;
+    const short = g.rawLen < SHORT_STROKE_LEN;
     const effZoom = Math.max(1, (this.view?.s || 1) * (this.doc?.scale || 1));
     const effEps = Math.max(0.05, Math.min(0.22, 0.45 / effZoom));
     /** @type {StrokePoint[]} */

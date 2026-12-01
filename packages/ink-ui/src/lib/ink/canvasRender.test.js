@@ -618,3 +618,42 @@ test('A-03: renderActiveIncremental은 불투명 펜만 상수 stroke()로 증�
   );
   assert.equal(markerRes.incState, null);
 });
+
+test('A-10: drawMosaic은 raw-bgra 이미지에서 전체 toCanvasSource 대신 toRegionCanvas만 사용한다', () => {
+  let fullCalled = 0;
+  let regionCalled = 0;
+  const regionSub = recorder();
+  const regCanvas = { width: 42, height: 22, getContext: () => regionSub.ctx };
+  const rawImg = {
+    kind: 'raw-bgra',
+    width: 1920,
+    height: 1080,
+    toCanvasSource() {
+      fullCalled++;
+      throw new Error('should not decode full 4K canvas for mosaic');
+    },
+    toRegionCanvas(sx, sy, sw, sh) {
+      regionCalled++;
+      return { canvas: regCanvas, x: Math.floor(sx), y: Math.floor(sy), w: Math.ceil(sw), h: Math.ceil(sh) };
+    },
+  };
+  const smallRec = recorder();
+  const outRec = recorder();
+  drawItem(
+    outRec.ctx,
+    withBBox({ id: 'm-raw', kind: 'mosaic', x: 100, y: 200, w: 40, h: 20, blockSize: 10 }),
+    {
+      background: 'frame',
+      image: /** @type {any} */ (rawImg),
+      imageScale: 1,
+      imageOriginX: 0,
+      imageOriginY: 0,
+      createCanvas: () => ({ getContext: () => smallRec.ctx }),
+    },
+  );
+  assert.equal(fullCalled, 0);
+  assert.equal(regionCalled, 1);
+  assert.equal(smallRec.calls('drawImage').length, 1);
+  assert.equal(smallRec.calls('drawImage')[0][1], regCanvas);
+  assert.equal(outRec.calls('drawImage').length, 1);
+});
