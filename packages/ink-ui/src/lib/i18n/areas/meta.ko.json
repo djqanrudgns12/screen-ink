@@ -152,7 +152,7 @@
   "meta.setting.draw.startZoom": "처음 확대 크기",
   "meta.setting.draw.straighten": "거의 곧은 선은 곧게",
   "meta.setting.draw.width": "굵기",
-  "meta.setting.general.autostart": "로그인하면 실행",
+  "meta.setting.general.autostart": "시작 프로그램에 등록",
   "meta.setting.general.lang": "언어",
   "meta.setting.general.textScale": "글자 크기",
   "meta.setting.general.theme": "테마",

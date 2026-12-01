@@ -6,48 +6,91 @@
   import Switch from '../components/Switch.svelte';
   import { t, locale } from '../i18n/index.svelte.js';
   import {
+    DEFAULT_FILENAME_PREFIX,
+    DEFAULT_FILENAME_TEMPLATE,
+    buildFilenameTemplate,
+    parseFilenameTemplate,
     renderFilenamePreview,
     shortenPath,
+    validateFilenamePrefix,
     validateFilenameTemplate,
   } from '../models/template.js';
 
   /**
-   * 파일·저장 설정 페이지 (v5 — 저장 폴더·토큰 칩·화질/포맷·최근 기록 보관 개수 승격).
+   * 파일·저장 설정 페이지 (저장 폴더·단순화 파일명·화질/포맷·캡처 영역 기록).
    * @type {{ client: any }}
    */
   let { client } = $props();
 
-  const TEMPLATE_TOKENS = ['{yyyy}', '{MM}', '{dd}', '{HH}', '{mm}', '{ss}', '{n}'];
-
   let settings = $state(/** @type {Record<string, any>} */ ({}));
+  let defaultOutputFolder = $state('');
   let historyCount = $state(0);
+  let recentSig = $state('');
+  let storageStats = $state(/** @type {{ folder: string, imageCount: number, exists: boolean } | null} */ (null));
   let readonly = $state(false);
-  let draftTemplate = $state('');
+  let draftTemplate = $state(DEFAULT_FILENAME_TEMPLATE);
+  let draftPrefix = $state(DEFAULT_FILENAME_PREFIX);
+  let customOpen = $state(false);
   let templateSynced = $state(false);
+  let statsReqSeq = 0;
+
+  function applyRemoteTemplate(raw, initialize = false) {
+    const tpl = String(raw || DEFAULT_FILENAME_TEMPLATE);
+    draftTemplate = tpl;
+    const parsed = parseFilenameTemplate(tpl);
+    if (parsed.preset !== 'custom') {
+      draftPrefix = parsed.prefix;
+    }
+    if (initialize) {
+      customOpen = parsed.preset === 'custom';
+      templateSynced = true;
+    }
+  }
+
+  function applyStateSnapshot(s, initialize = false) {
+    settings = s.settings ?? settings;
+    defaultOutputFolder = String(s.defaultOutputFolder ?? defaultOutputFolder);
+    historyCount = Number(s.historyCount ?? 0);
+    readonly = Boolean(s.readonly);
+    const rec = Array.isArray(s.recentCaptures) ? s.recentCaptures : [];
+    recentSig = `${rec.length}:${rec[0]?.id ?? 0}`;
+    const remote = s.settings?.['output.template'];
+    if (initialize && !templateSynced) {
+      applyRemoteTemplate(remote, true);
+    } else if (
+      typeof remote === 'string' &&
+      remote !== draftTemplate &&
+      document.activeElement?.getAttribute('data-template-input') !== 'true' &&
+      document.activeElement?.getAttribute('data-prefix-input') !== 'true'
+    ) {
+      applyRemoteTemplate(remote, false);
+    }
+  }
+
+  async function refreshStorageStats() {
+    if (typeof client.getStorageStats !== 'function') return;
+    const seq = ++statsReqSeq;
+    try {
+      const stats = await client.getStorageStats();
+      if (seq === statsReqSeq && stats) {
+        storageStats = stats;
+      }
+    } catch {
+      // ignore transient errors in preview/mock
+    }
+  }
 
   $effect(() => {
     const c = client;
     let alive = true;
     c.getState().then((s) => {
       if (!alive) return;
-      settings = s.settings ?? {};
-      historyCount = Number(s.historyCount ?? 0);
-      readonly = Boolean(s.readonly);
-      if (!templateSynced) {
-        draftTemplate = String(settings['output.template'] ?? 'Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}');
-        templateSynced = true;
-      }
+      applyStateSnapshot(s, true);
     });
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
-        settings = e.state.settings ?? settings;
-        historyCount = Number(e.state.historyCount ?? historyCount);
-        readonly = Boolean(e.state.readonly);
-        const remote = e.state.settings?.['output.template'];
-        if (typeof remote === 'string' && remote !== draftTemplate && document.activeElement?.getAttribute('data-template-input') !== 'true') {
-          draftTemplate = remote;
-        }
+        applyStateSnapshot(e.state, !templateSynced);
       }
     });
     return () => {
@@ -63,18 +106,77 @@
   }
 
   let folder = $derived(String(settings['output.folder'] ?? ''));
+  let effectiveFolder = $derived(folder || defaultOutputFolder);
   let dateSubfolder = $derived(Boolean(settings['output.dateSubfolder'] ?? false));
   let format = $derived(String(settings['output.format'] ?? 'png'));
   let quality = $derived(String(settings['output.quality'] ?? 'balanced'));
   let scaleMode = $derived(String(settings['output.scaleMode'] ?? 'native'));
   let historyMax = $derived(Number(settings['capture.historyMax'] ?? 20));
 
+  $effect(() => {
+    // 저장 폴더·날짜 하위폴더 설정이나 최근 캡처가 바뀔 때마다 저장된 사진 수를 갱신한다.
+    void effectiveFolder;
+    void dateSubfolder;
+    void recentSig;
+    refreshStorageStats();
+  });
+
+  $effect(() => {
+    const onFocus = () => refreshStorageStats();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  });
+
+  let parsedTemplate = $derived(parseFilenameTemplate(draftTemplate));
+  let prefixError = $derived(validateFilenamePrefix(draftPrefix, locale.lang));
   let templateError = $derived(validateFilenameTemplate(draftTemplate, locale.lang));
   let previewName = $derived(renderFilenamePreview(draftTemplate, undefined, 1, format));
   let isPng = $derived(format === 'png');
 
+  let tokenChips = $derived([
+    { token: '{yyyy}', label: t('page.storage.token.yyyy') },
+    { token: '{MM}', label: t('page.storage.token.MM') },
+    { token: '{dd}', label: t('page.storage.token.dd') },
+    { token: '{HH}', label: t('page.storage.token.HH') },
+    { token: '{mm}', label: t('page.storage.token.mm') },
+    { token: '{ss}', label: t('page.storage.token.ss') },
+    { token: '{n}', label: t('page.storage.token.n') },
+    { token: locale.lang === 'en' ? '{app}' : '{앱}', label: t('page.storage.token.app') },
+  ]);
+
+  function selectPreset(preset) {
+    if (readonly) return;
+    const prefix = parsedTemplate.preset === 'custom' && !draftPrefix ? DEFAULT_FILENAME_PREFIX : draftPrefix;
+    if (validateFilenamePrefix(prefix, locale.lang)) return;
+    const nextTpl = buildFilenameTemplate(preset, prefix);
+    draftPrefix = prefix;
+    draftTemplate = nextTpl;
+    customOpen = false;
+    setSetting('output.template', nextTpl);
+  }
+
+  function onPrefixInput() {
+    if (readonly || parsedTemplate.preset === 'custom') return;
+    if (validateFilenamePrefix(draftPrefix, locale.lang)) return;
+    draftTemplate = buildFilenameTemplate(parsedTemplate.preset, draftPrefix);
+  }
+
+  function commitPrefix() {
+    if (readonly || parsedTemplate.preset === 'custom') return;
+    if (validateFilenamePrefix(draftPrefix, locale.lang)) return;
+    const nextTpl = buildFilenameTemplate(parsedTemplate.preset, draftPrefix);
+    draftTemplate = nextTpl;
+    if (nextTpl !== settings['output.template']) {
+      setSetting('output.template', nextTpl);
+    }
+  }
+
   function commitTemplate() {
     if (readonly || templateError) return;
+    const parsed = parseFilenameTemplate(draftTemplate);
+    if (parsed.preset !== 'custom') {
+      draftPrefix = parsed.prefix;
+    }
     if (draftTemplate !== settings['output.template']) {
       setSetting('output.template', draftTemplate);
     }
@@ -102,8 +204,10 @@
     <Row
       settingId="output.folder"
       label={t('page.capture.folder')}
-      sub={shortenPath(folder)}
+      sub={effectiveFolder ? shortenPath(effectiveFolder, 34) : ''}
+      subTitle={effectiveFolder}
       subMono={true}
+      badge={storageStats ? (storageStats.imageCount > 0 ? t('page.storage.savedCount', { n: storageStats.imageCount }) : t('page.storage.savedCountEmpty')) : ''}
       stackOnNarrow={true}
     >
       <div class="ink-row-inline">
@@ -142,42 +246,94 @@
     <Row
       settingId="output.template"
       label={t('page.capture.template')}
-      sub={t('page.storage.tokensQuickAdd')}
+      sub={parsedTemplate.preset === 'custom' ? t('page.storage.nameCustomActive') : `${t('page.storage.namePreviewLabel')}: ${previewName}`}
+      subMono={parsedTemplate.preset !== 'custom' && !prefixError && !templateError}
       stackOnNarrow={true}
     >
       <div class="ink-tpl-col">
-        <input
-          type="text"
-          class="ink-input ink-tpl-input ink-focus"
-          data-template-input="true"
-          aria-label={t('page.capture.templateAria')}
-          aria-invalid={Boolean(templateError)}
+        <Segmented
+          label={t('page.storage.nameStyleAria')}
+          value={parsedTemplate.preset === 'custom' ? '' : parsedTemplate.preset}
           disabled={readonly}
-          bind:value={draftTemplate}
-          onblur={commitTemplate}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              commitTemplate();
-            }
-          }}
+          options={[
+            { value: 'date-seq', label: t('page.storage.namePreset.dateSeq') },
+            { value: 'seq', label: t('page.storage.namePreset.seq') },
+            { value: 'date-time', label: t('page.storage.namePreset.dateTime') },
+          ]}
+          onChange={(v) => selectPreset(String(v))}
         />
-        <div class="ink-token-row">
-          {#each TEMPLATE_TOKENS as tok (tok)}
-            <button
-              type="button"
-              class="ink-token-chip ink-focus"
+
+        {#if parsedTemplate.preset !== 'custom' && !customOpen}
+          <div class="ink-prefix-row">
+            <span class="ink-prefix-label">{t('page.storage.namePrefix')}</span>
+            <input
+              type="text"
+              class="ink-input ink-prefix-input ink-focus"
+              data-prefix-input="true"
+              aria-label={t('page.storage.namePrefixAria')}
+              aria-invalid={Boolean(prefixError)}
+              placeholder={t('page.storage.namePrefixPlaceholder')}
               disabled={readonly}
-              onclick={() => appendToken(tok)}
-            >
-              {tok}
-            </button>
-          {/each}
-        </div>
-        {#if templateError}
-          <p class="ink-tpl-err">{templateError}</p>
-        {:else}
-          <p class="ink-tpl-preview">→ {previewName}</p>
+              bind:value={draftPrefix}
+              oninput={onPrefixInput}
+              onblur={commitPrefix}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitPrefix();
+                }
+              }}
+            />
+          </div>
+          {#if prefixError}
+            <p class="ink-tpl-err">{prefixError}</p>
+          {/if}
+        {/if}
+
+        <button
+          type="button"
+          class="ink-custom-toggle ink-focus"
+          aria-expanded={customOpen}
+          onclick={() => (customOpen = !customOpen)}
+        >
+          {t('page.storage.nameCustomToggle')} {customOpen ? '▴' : '▾'}
+        </button>
+
+        {#if customOpen}
+          <input
+            type="text"
+            class="ink-input ink-tpl-input ink-focus"
+            data-template-input="true"
+            aria-label={t('page.capture.templateAria')}
+            aria-invalid={Boolean(templateError)}
+            disabled={readonly}
+            bind:value={draftTemplate}
+            onblur={commitTemplate}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitTemplate();
+              }
+            }}
+          />
+          <div class="ink-token-row">
+            {#each tokenChips as chip (chip.token)}
+              <button
+                type="button"
+                class="ink-token-chip ink-focus"
+                title={chip.token}
+                disabled={readonly}
+                onclick={() => appendToken(chip.token)}
+              >
+                {chip.label}
+              </button>
+            {/each}
+          </div>
+          {#if templateError}
+            <p class="ink-tpl-err">{templateError}</p>
+          {:else}
+            <p class="ink-tpl-preview">→ {previewName}</p>
+          {/if}
         {/if}
       </div>
     </Row>
@@ -246,8 +402,8 @@
     <Row
       settingId="capture.historyMax"
       label={t('page.storage.historyMax')}
-      sub={historyMax === 0 ? t('page.storage.historySubZero') : t('page.capture.historySub', { n: historyMax })}
-      subMono={historyMax > 0}
+      sub={historyMax === 0 ? t('page.storage.historySubZero') : t('page.storage.historySubActive', { count: historyCount, max: historyMax })}
+      badge={historyMax > 0 ? `${historyCount}/${historyMax}` : ''}
       stackOnNarrow={true}
     >
       <div class="ink-row-inline">
@@ -265,7 +421,7 @@
         <button
           type="button"
           class="ink-btn ink-focus"
-          disabled={readonly || (historyMax === 0 && historyCount === 0)}
+          disabled={readonly || historyCount === 0}
           onclick={() => client.run('capture.history.clear')}
         >
           {t('page.capture.historyClear')}
@@ -294,6 +450,38 @@
     max-width: 100%;
   }
 
+  .ink-prefix-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+  }
+
+  .ink-prefix-label {
+    font-size: var(--ink-fs-xs);
+    color: var(--ink-sub);
+    white-space: nowrap;
+  }
+
+  .ink-prefix-input {
+    width: min(210px, 100%);
+    font-size: var(--ink-fs-sm);
+  }
+
+  .ink-custom-toggle {
+    border: 0;
+    background: transparent;
+    padding: 2px 4px;
+    font-size: var(--ink-fs-xs);
+    color: var(--ink-sub);
+    cursor: pointer;
+    border-radius: 4px;
+  }
+
+  .ink-custom-toggle:hover {
+    color: var(--ink-text);
+  }
+
   .ink-tpl-input {
     width: min(308px, 100%);
     font-family: var(--ink-font-mono);
@@ -314,7 +502,6 @@
     background: var(--ink-surface);
     color: var(--ink-text-2);
     padding: 2px 7px;
-    font-family: var(--ink-font-mono);
     font-size: 11px;
     cursor: pointer;
     transition: background var(--ink-t-fast) var(--ink-ease), border-color var(--ink-t-fast) var(--ink-ease);

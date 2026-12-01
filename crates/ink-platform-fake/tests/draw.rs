@@ -284,9 +284,9 @@ fn 내보내기_복사와_저장은_원본_바이트를_포트로() {
 
     // 저장: 캡처 저장과 같은 이름 규칙(설정 템플릿·오늘 순번)
     let r = s.draw_export(export(ExportAction::Save, 4, 2, None), px(4, 2));
-    // 이름 = 설정 템플릿(기본값은 브랜드 이름 접두) + 고정 시계 2026-03-04 09:05:07
+    // 이름 = 설정 템플릿(기본값은 브랜드 이름 접두) + 고정 시계 2026-03-04 + 순번 1
     let template = ink_domain::settings::Settings::defaults(Platform::Win).str("output.template").to_string();
-    let stem = template.replace("{yyyy}{MM}{dd}_{HH}{mm}{ss}", "20260304_090507");
+    let stem = template.replace("{yyyy}-{MM}-{dd}_{n}", "2026-03-04_1");
     assert!(!stem.contains('{'), "기본 템플릿 모양이 바뀌면 이 시험도 고친다: {template}");
     assert_eq!((r.ok, r.name.clone()), (true, Some(format!("{stem}.png"))));
     assert_eq!(w.desk.0.lock().unwrap().saved, vec![(String::new(), stem.clone(), 4, 2)]);

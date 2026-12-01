@@ -320,7 +320,7 @@ fn 녹화_섬은_1초마다_경과를_보이고_중지하면_이름_규칙으로
     assert_eq!(ev.button.as_ref().map(|b| b.action.as_str()), Some("folder.open"));
     let b = w.recorder.0.lock().unwrap();
     assert_eq!(b.kept.len(), 1);
-    assert_eq!(b.kept[0].2, "Shookshok_20260304_090507", "캡처와 같은 이름 규칙");
+    assert_eq!(b.kept[0].2, "Shookshok_2026-03-04_1", "캡처와 같은 이름 규칙");
     assert!(b.temp_files.is_empty(), "임시 파일은 옮겨짐");
 }
 

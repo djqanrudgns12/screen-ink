@@ -489,15 +489,12 @@ impl InkService {
     /// 녹화 파일 이름(캡처와 같은 규칙·같은 오늘 순번).
     fn recording_stem(&mut self, app: Option<String>) -> String {
         let mut t = self.ports.clock.local();
-        let day = (t.year, t.month, t.day);
-        if self.cap.save_day != day {
-            self.cap.save_day = day;
-            self.cap.save_seq = 0;
-        }
-        self.cap.save_seq += 1;
-        t.n = self.cap.save_seq;
         t.app = app;
-        naming::render(self.settings.str("output.template"), &t).unwrap_or_else(|_| "shookshok".into())
+        let template = self.settings.str("output.template").to_string();
+        let folder = self.settings.str("output.folder").to_string();
+        let date_dir = self.current_date_dir();
+        t.n = self.allocate_save_seq(&template, &t, &folder, date_dir.as_deref(), "mp4");
+        naming::render(&template, &t).unwrap_or_else(|_| "shookshok".into())
     }
 
     /// 잠금·절전·녹화하던 모니터가 사라짐 → 자동 중지·저장(05 §8, 02 §7).

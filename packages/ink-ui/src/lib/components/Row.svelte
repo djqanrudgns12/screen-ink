@@ -7,6 +7,7 @@
    * @type {{
    *   label: string,
    *   sub?: string,
+   *   subTitle?: string,
    *   hoverSub?: string,
    *   subMono?: boolean,
    *   status?: '' | 'ok' | 'attn' | 'danger',
@@ -30,6 +31,7 @@
   let {
     label,
     sub = '',
+    subTitle = '',
     hoverSub = '',
     subMono = false,
     status = '',
@@ -93,7 +95,7 @@
       {#if sub}
         <span
           class="ink-row-sub {subMono ? 'ink-mono' : ''}"
-          title={subMono ? sub : undefined}
+          title={subTitle || (subMono ? sub : undefined)}
           data-recording={recording ? 'true' : undefined}
         >
           {sub}
@@ -123,7 +125,7 @@
       {#if sub}
         <span
           class="ink-row-sub {subMono ? 'ink-mono' : ''}"
-          title={subMono ? sub : undefined}
+          title={subTitle || (subMono ? sub : undefined)}
           data-recording={recording ? 'true' : undefined}
         >
           {sub}
