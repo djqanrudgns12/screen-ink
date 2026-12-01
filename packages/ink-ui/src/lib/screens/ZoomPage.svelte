@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import NumberStepper from '../components/NumberStepper.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
@@ -16,7 +17,6 @@
    */
   let { client } = $props();
 
-  const ZOOM_SCALES = [1.2, 1.5, 1.8, 2, 2.5, 3];
   const CURSOR_STYLES = ['brackets', 'ring', 'drop', 'pill', 'pulse'];
 
   let settings = $state(/** @type {Record<string, any>} */ ({}));
@@ -86,11 +86,17 @@
       sub={zoomKey ? t('page.zoom.startScaleSub', { key: zoomKey }) : undefined}
       stackOnNarrow={true}
     >
-      <Segmented
+      <NumberStepper
         label={t('page.zoom.startScaleAria')}
+        decLabel={t('page.zoom.startScaleDec')}
+        incLabel={t('page.zoom.startScaleInc')}
         value={startScale}
-        options={ZOOM_SCALES.map((z) => ({ value: z, label: `${z}×` }))}
-        onChange={(v) => setSetting('zoom.startScale', Number(v))}
+        min={1.1}
+        max={3.0}
+        step={0.1}
+        suffix="×"
+        disabled={readonly}
+        onChange={(v) => setSetting('zoom.startScale', v)}
       />
     </Row>
 

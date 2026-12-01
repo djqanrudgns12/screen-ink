@@ -2,7 +2,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { encodeAnnotatedCommit } from './index.js';
-import { readDrawFrame } from './drawFrame.js';
+import { primeDrawFrameListener, readDrawFrame } from './drawFrame.js';
 import { createEventHub } from './hub.js';
 
 const cmd = (name, args, options) => invoke(`plugin:screen-ink|${name}`, args, options);
@@ -57,6 +57,9 @@ export function createTauriClient(opts = {}) {
   /** @type {ReturnType<typeof createEventHub> | null} */
   let hub = null;
   const allowedEvents = opts?.view && VIEW_EVENTS[opts.view] ? new Set(VIEW_EVENTS[opts.view]) : null;
+  if (opts?.view === 'overlay') {
+    primeDrawFrameListener();
+  }
   /** @type {Promise<import('./index.js').InkState> | null} */
   let inflightState = null;
   let islandBoundsInFlight = false;

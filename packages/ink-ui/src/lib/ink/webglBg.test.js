@@ -4,11 +4,15 @@ import {
   FLAG_CRISP_TEXT,
   FLAG_FILTER_STANDARD_CUBIC,
   FLAG_SWIZZLE_BGRA,
+  acquirePooledWebglBg,
   computeBgShaderParams,
   computeV3LumaGain,
   cpuReferenceRenderRgba8,
   createWebglBg,
+  disposePooledWebglBg,
   isAxisGridAligned,
+  prewarmWebglBg,
+  releasePooledWebglBg,
 } from './webglBg.js';
 
 test('webgl_배경_파라미터_1배율_패스스루_및_배율변경_좌표매핑', () => {
@@ -360,4 +364,134 @@ test('webgl_v3_백위상_1점2배_선명도_및_raw_bgra_직행업로드_검증'
   assert.notEqual(setFlags & FLAG_FILTER_STANDARD_CUBIC, 0);
   assert.equal(setCas, 0);
   bg.destroy();
+});
+
+test('webgl_배경_풀은_셰이더_1회_예열후_세션간_재사용하고_종료시_1x1로_VRAM만_비운다', (t) => {
+  t.after(() => disposePooledWebglBg());
+  disposePooledWebglBg();
+
+  let getContextCount = 0;
+  let compileCount = 0;
+  let loseCalls = 0;
+  /** @type {any[]} */
+  const texUploads = [];
+  /** @type {Map<string, Function>} */
+  const listeners = new Map();
+
+  const fakeGl = {
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    TEXTURE_2D: 5,
+    TEXTURE0: 13,
+    TRIANGLES: 14,
+    RGBA: 15,
+    UNSIGNED_BYTE: 16,
+    MAX_TEXTURE_SIZE: 17,
+    MAX_VIEWPORT_DIMS: 18,
+    NO_ERROR: 0,
+    UNPACK_FLIP_Y_WEBGL: 6,
+    TEXTURE_MIN_FILTER: 7,
+    TEXTURE_MAG_FILTER: 8,
+    TEXTURE_WRAP_S: 9,
+    TEXTURE_WRAP_T: 10,
+    NEAREST: 11,
+    CLAMP_TO_EDGE: 12,
+    drawingBufferWidth: 1920,
+    drawingBufferHeight: 1080,
+    isContextLost: () => false,
+    getParameter: (p) => (p === 17 ? 16384 : p === 18 ? [16384, 16384] : 0),
+    getError: () => 0,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {
+      compileCount += 1;
+    },
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    createVertexArray: () => ({}),
+    deleteVertexArray: () => {},
+    bindVertexArray: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    getUniformLocation: (_p, name) => name,
+    bindTexture: () => {},
+    activeTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: (...args) => texUploads.push(args),
+    viewport: () => {},
+    useProgram: () => {},
+    uniform1i: () => {},
+    uniform1f: () => {},
+    uniform2f: () => {},
+    uniform2i: () => {},
+    uniform3f: () => {},
+    drawArrays: () => {},
+    getExtension: (name) =>
+      name === 'WEBGL_lose_context'
+        ? {
+            loseContext: () => {
+              loseCalls += 1;
+            },
+          }
+        : null,
+  };
+
+  let removedCount = 0;
+  const makeCanvas = () =>
+    /** @type {any} */ ({
+      width: 1,
+      height: 1,
+      remove: () => {
+        removedCount += 1;
+      },
+      getContext: (kind) => {
+        if (kind !== 'webgl2') return null;
+        getContextCount += 1;
+        return fakeGl;
+      },
+      addEventListener: (ev, fn) => listeners.set(ev, fn),
+      removeEventListener: (ev) => listeners.delete(ev),
+    });
+
+  assert.equal(prewarmWebglBg(makeCanvas), true);
+  assert.equal(getContextCount, 1);
+  assert.equal(compileCount, 2);
+
+  let lost1 = 0;
+  const entry1 = acquirePooledWebglBg({ onContextLost: () => (lost1 += 1) }, makeCanvas);
+  assert.ok(entry1);
+  assert.equal(getContextCount, 1, '예열된 컨텍스트 재사용');
+  assert.equal(compileCount, 2, '셰이더 재컴파일 없음');
+
+  entry1.canvas.width = 1920;
+  entry1.canvas.height = 1080;
+  releasePooledWebglBg(entry1);
+  assert.equal(removedCount, 1);
+  assert.equal(loseCalls, 0, '풀 반납 시 컨텍스트 유지');
+  assert.equal(entry1.canvas.width, 1);
+  assert.equal(entry1.canvas.height, 1);
+  assert.equal(texUploads.at(-1)?.[3], 1);
+  assert.equal(texUploads.at(-1)?.[4], 1);
+
+  let lost2 = 0;
+  const entry2 = acquirePooledWebglBg({ onContextLost: () => (lost2 += 1) }, makeCanvas);
+  assert.equal(entry2, entry1);
+  assert.equal(getContextCount, 1);
+  listeners.get('webglcontextlost')?.({ preventDefault: () => {} });
+  assert.equal(lost1, 0, '이전 세션 훅은 해제됨');
+  assert.equal(lost2, 1, '새 세션 훅만 호출됨');
+
+  releasePooledWebglBg(entry2);
+  // 컨텍스트 손실된 엔트리는 풀로 돌아가지 않고 즉시 destroy
+  assert.equal(loseCalls, 1);
+  assert.equal(entry2.canvas.width, 0);
+  assert.equal(entry2.canvas.height, 0);
 });

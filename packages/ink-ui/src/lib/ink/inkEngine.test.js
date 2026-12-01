@@ -1248,3 +1248,186 @@ test('비오염_자동색상_상태기계_원자적Undo_형광펜복구_텍스�
   assert.equal(greenAuto.color, 'W', '첫 setSettings에서도 green-chalk 추천 펜 W 유지');
   assert.equal(greenAuto.islandPatch.penHex, '#FFFFFF');
 });
+
+test('글자도구_직접선택_이동_Alt복제_모서리리사이즈_더블클릭편집_호버', () => {
+  const e = engine();
+  // 텍스트 생성
+  e.setTool('text');
+  click(e, 200, 200);
+  e.textInput('핵심 포인트');
+  key(e, 'Escape');
+  assert.equal(e.items.length, 1);
+  assert.deepEqual(e.selection, [], 'Esc 확정 직후에는 선택을 비워 다음 Esc 동작을 보존');
+  const t0 = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]);
+  const cx = t0.x + t0.w / 2;
+  const cy = t0.y + t0.h / 2;
+
+  // 위에 겹치는 펜 획을 하나 더 그려도 글자 도구에서는 텍스트를 우선 잡는다
+  e.setTool('pen');
+  drag(e, line(t0.x - 10, cy, t0.x + t0.w + 10, cy, 5));
+  e.setTool('text');
+
+  // 호버: 텍스트 위 → hoverBox + move 커서, 빈 공간 → 해제
+  e.pointerMove({ x: cx, y: cy, t: 10 });
+  assert.ok(e.hoverBox(), '텍스트 위 호버 박스 표시');
+  assert.equal(e.hoverCursor(), 'move');
+  e.pointerLeave();
+  assert.equal(e.hoverBox(), null);
+  assert.equal(e.hoverCursor(), null);
+
+  // 글자 도구에서 기존 텍스트 클릭 → 새 상자 생성 대신 선택
+  click(e, cx, cy);
+  assert.equal(e.editing, null, '기존 텍스트 클릭은 새 텍스트 상자를 열지 않음');
+  assert.deepEqual(e.selection, [t0.id]);
+  assert.equal(e.hoverBox(), null, '이미 선택된 텍스트는 중복 호버 박스를 그리지 않음');
+
+  // 빈 공간 클릭: 선택 해제(새 텍스트 상자 바로 열지 않음) → 한 번 더 클릭하면 새 상자 열림
+  click(e, 700, 700);
+  assert.deepEqual(e.selection, []);
+  assert.equal(e.editing, null);
+  click(e, 700, 700);
+  assert.ok(e.editing, '비선택 상태에서 빈 공간 클릭 시 새 텍스트 생성');
+  key(e, 'Escape'); // 빈 텍스트라 추가되지 않음
+  assert.equal(e.items.length, 2);
+
+  // 글자 도구에서 드래그로 직접 이동 + Undo/Redo
+  const origX = t0.x;
+  const origY = t0.y;
+  e.pointerDown({ x: cx, y: cy, button: 0, t: 20 });
+  e.pointerMove({ x: cx + 60, y: cy + 40, t: 30 });
+  e.pointerUp({ x: cx + 60, y: cy + 40, button: 0, t: 40 });
+  const moved = /** @type {import('./inkEngine.js').TextItem} */ (e.items.find((i) => i.id === t0.id));
+  assert.ok(Math.abs(moved.x - (origX + 60)) < 1e-6 && Math.abs(moved.y - (origY + 40)) < 1e-6);
+  e.undo();
+  const undone = /** @type {import('./inkEngine.js').TextItem} */ (e.items.find((i) => i.id === t0.id));
+  assert.ok(Math.abs(undone.x - origX) < 1e-6 && Math.abs(undone.y - origY) < 1e-6);
+  e.redo();
+
+  // 모서리 핸들 호버 및 드래그로 비례 크기 조절 + Undo
+  const box = e.selectionBox();
+  assert.ok(box);
+  const seX = box.x + box.w;
+  const seY = box.y + box.h;
+  e.pointerMove({ x: seX, y: seY, t: 50 });
+  assert.equal(e.hoverCursor(), 'nwse-resize');
+  e.pointerDown({ x: seX, y: seY, button: 0, t: 55 });
+  e.pointerMove({ x: box.x + box.w * 1.5, y: box.y + box.h * 1.5, t: 65 });
+  assert.equal(e.getState().resizingFontPx, 36);
+  e.pointerUp({ x: box.x + box.w * 1.5, y: box.y + box.h * 1.5, button: 0, t: 70 });
+  const resized = /** @type {import('./inkEngine.js').TextItem} */ (e.items.find((i) => i.id === t0.id));
+  assert.ok(Math.abs(resized.fontSize - 36) < 0.5, '대각선 1.5배 리사이즈로 글자 크기 비례 확대');
+  e.undo();
+  assert.equal(/** @type {import('./inkEngine.js').TextItem} */ (e.items.find((i) => i.id === t0.id)).fontSize, 24);
+
+  // Alt+드래그 복제: 원본 유지 + 복제본 생성 및 선택
+  const b2 = e.selectionBox();
+  assert.ok(b2);
+  const m2x = b2.x + b2.w / 2;
+  const m2y = b2.y + b2.h / 2;
+  e.pointerDown({ x: m2x, y: m2y, button: 0, altKey: true, t: 80 });
+  e.pointerMove({ x: m2x + 80, y: m2y + 20, altKey: true, t: 90 });
+  assert.equal(e.hidden.size, 0, 'Alt+드래그 복제 중에는 원본을 숨기지 않음');
+  e.pointerUp({ x: m2x + 80, y: m2y + 20, button: 0, altKey: true, t: 100 });
+  assert.equal(e.items.filter((i) => i.kind === 'text').length, 2, 'Alt+드래그로 복제 텍스트 생성');
+  assert.notEqual(e.selection[0], t0.id, '복제 직후 새 텍스트가 선택됨');
+
+  // 글자 도구에서 더블클릭으로 다시 편집(겹친 획 무시)
+  const clone = /** @type {import('./inkEngine.js').TextItem} */ (e.items.find((i) => i.id === e.selection[0]));
+  e.doubleClick({ x: clone.x + clone.w / 2, y: clone.y + clone.h / 2, t: 110 });
+  assert.equal(e.editing?.id, clone.id);
+  e.textInput('복제 수정');
+  // Ctrl+Enter 확정 (일반 Enter는 줄바꿈용으로 통과)
+  assert.equal(key(e, 'Enter').handled, false);
+  assert.equal(key(e, 'Enter', { ctrlKey: true }).handled, true);
+  assert.equal(e.editing, null);
+  assert.equal(/** @type {import('./inkEngine.js').TextItem} */ (e.items.find((i) => i.id === clone.id)).text, '복제 수정');
+});
+
+test('글자_편집중이동_정렬_배지스타일_글꼴_크기_및_키보드단축키', () => {
+  const e = engine();
+  e.setTool('text');
+  click(e, 300, 300);
+  e.textInput('제목\n부제목');
+  e.setTextAlign('center');
+  e.setTextBgStyle('badge');
+  e.moveEditing(25, -15);
+  assert.equal(e.commitText(), true);
+  const created = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]);
+  assert.equal(created.align, 'center');
+  assert.equal(created.bgStyle, 'badge');
+
+  // 새 텍스트 열면 마지막 정렬/배경 스타일을 기억
+  click(e, 500, 500);
+  assert.equal(e.editing?.align, 'center');
+  assert.equal(e.editing?.bgStyle, 'badge');
+  key(e, 'Escape');
+
+  // 선택 후 스타일·정렬·글꼴·크기 변경(Undo 가능)
+  e.selection = [created.id];
+  const beforeX = created.x;
+  assert.equal(e.setTextBgStyle('outline'), true);
+  const outlined = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]);
+  assert.equal(outlined.bgStyle, 'outline');
+  assert.ok(outlined.x > beforeX, '배지→외곽선 전환 시 패딩 보정으로 본문 위치 유지');
+
+  assert.equal(e.setTextFont('Freesentation', 700), true);
+  assert.equal(/** @type {any} */ (e.items[0]).fontFamily, 'Freesentation');
+  assert.equal(/** @type {any} */ (e.items[0]).fontWeight, 700);
+
+  assert.equal(e.setWidth(6), true);
+  assert.equal(/** @type {import('./inkEngine.js').TextItem} */ (e.items[0]).fontSize, 36);
+
+  // 편집 중 위치 이동 + 텍스트 변경이 단일 setAttr Undo로 묶임
+  e.editTextItem(created.id);
+  const prevX = e.editing.x;
+  const prevY = e.editing.y;
+  e.setEditingPosition(prevX + 40, prevY + 30);
+  e.textInput('이동된 제목');
+  assert.equal(e.commitText(), true);
+  const afterEdit = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]);
+  assert.equal(afterEdit.text, '이동된 제목');
+  assert.ok(Math.abs(afterEdit.x - (prevX + 40)) < 1e-6 && Math.abs(afterEdit.y - (prevY + 30)) < 1e-6);
+  e.undo();
+  const reverted = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]);
+  assert.equal(reverted.text, '제목\n부제목');
+  assert.ok(Math.abs(reverted.x - prevX) < 1e-6 && Math.abs(reverted.y - prevY) < 1e-6);
+
+  // 선택 키보드 단축키: 방향키 1px / Shift+방향키 10px, Ctrl+D 복제, Enter/F2 편집, Delete 삭제
+  e.selection = [created.id];
+  const nx0 = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]).x;
+  const ny0 = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]).y;
+  assert.equal(key(e, 'ArrowRight').handled, true);
+  assert.equal(key(e, 'ArrowDown', { shiftKey: true }).handled, true);
+  const nudged = /** @type {import('./inkEngine.js').TextItem} */ (e.items[0]);
+  assert.ok(Math.abs(nudged.x - (nx0 + 1)) < 1e-6 && Math.abs(nudged.y - (ny0 + 10)) < 1e-6);
+
+  // Enter → 편집 진입 (capture 모드에서는 Enter를 가로채지 않고 F2만 편집)
+  assert.equal(key(e, 'Enter').handled, true);
+  assert.equal(e.editing?.id, created.id);
+  key(e, 'Escape');
+  e.selection = [created.id];
+  assert.equal(key(e, 'KeyD', { ctrlKey: true }).handled, true);
+  assert.equal(e.items.length, 2, 'Ctrl+D 복제');
+  assert.equal(key(e, 'Delete').handled, true);
+  assert.equal(e.items.length, 1, 'Delete로 선택된 복제본 삭제');
+  e.undo();
+  assert.equal(e.items.length, 2, 'Delete 실행 취소 복구');
+
+  // 비선택 상태에서는 ArrowUp이 기존대로 확대 동작
+  e.selection = [];
+  const zoomBefore = e.view.s;
+  assert.equal(key(e, 'ArrowUp').handled, true);
+  assert.ok(e.view.s > zoomBefore, '비선택 상태 ArrowUp은 기존 확대 유지');
+
+  // capture 모드에서는 선택 상태에서 Enter를 가로채지 않고(F2는 편집 진입)
+  const cap = engine({ docOptions: { mode: 'capture' } });
+  cap.setTool('text');
+  click(cap, 100, 100);
+  cap.textInput('캡처 메모');
+  cap.commitText();
+  cap.selection = [cap.items[0].id];
+  assert.equal(key(cap, 'Enter').handled, false, 'capture 모드 Enter는 복사 등 상위 동작을 보존');
+  assert.equal(key(cap, 'F2').handled, true);
+  assert.equal(cap.editing?.id, cap.items[0].id);
+});
+

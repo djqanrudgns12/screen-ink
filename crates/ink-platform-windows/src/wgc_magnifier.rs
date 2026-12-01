@@ -10,7 +10,9 @@
 //! - **`Smooth`/`Instant` GPU 유지**: GPU 백엔드에서 `Smooth`/`Instant` 추적 중에도 `WinMagnifier`로 강제 강등하지 않고,
 //!   비고정 상태에서만 `WinCursorHider`로 시스템 커서를 숨겨 HUD가 1× 벡터 커서를 그린다.
 
-use crate::dxgi_duplication::{create_device_for_monitor, CachedSurface, DxgiAcquire, DxgiDuplicator};
+use crate::dxgi_duplication::{
+    adapter_luid_for_monitor, adapter_luid_of_device, create_device_for_monitor, CachedSurface, DxgiAcquire, DxgiDuplicator,
+};
 use crate::magnifier::{should_hide_system_cursor, spawn_mouse_hook, HookFn, MouseHook, WinMagnifier, ZoomHookEvent};
 use crate::zoom_policy::{
     self, build_win_shader_uniforms_v3, compute_wgc_resume_floor, needs_hud_pointer_for, qpc_to_100ns, select_win_backend, update_pending_present,
@@ -21,7 +23,7 @@ use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::zoom::{FollowMode, ViewportF};
 use ink_domain::zoom_filter::ZoomShaderUniforms;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,7 +35,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Security::Authorization::AppCapabilityAccess::AppCapability;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11Texture2D, ID3D11VertexShader,
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_MAP_READ,
@@ -48,7 +50,9 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{SetEvent, WaitForSingleObjectEx};
@@ -58,8 +62,8 @@ use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTIT
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassExW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    ShowWindowAsync, TranslateMessage, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
-    WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    ShowWindowAsync, TranslateMessage, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const FIRST_FRAME_WAIT: Duration = Duration::from_millis(800);
@@ -158,48 +162,64 @@ float4 cr_weights(float f) {
     );
 }
 
-float3 sample_patch(float3 p[16], float qx, float qy) {
+float3 sample_tex_bilinear(int2 base_i, float qx, float qy, int2 max_p) {
     float sx = clamp(qx, 0.0, 2.9999);
     float sy = clamp(qy, 0.0, 2.9999);
     int ix0 = int(floor(sx));
     int iy0 = int(floor(sy));
     float fxp = sx - float(ix0);
     float fyp = sy - float(iy0);
-    int r0 = iy0 * 4 + ix0;
-    int r1 = (iy0 + 1) * 4 + ix0;
-    float3 top = lerp(p[r0], p[r0 + 1], fxp);
-    float3 bot = lerp(p[r1], p[r1 + 1], fxp);
-    return lerp(top, bot, fyp);
+    int2 o = base_i + int2(ix0 - 1, iy0 - 1);
+    float3 c00 = load_px(o, max_p);
+    float3 c10 = load_px(o + int2(1, 0), max_p);
+    float3 c01 = load_px(o + int2(0, 1), max_p);
+    float3 c11 = load_px(o + int2(1, 1), max_p);
+    return lerp(lerp(c00, c10, fxp), lerp(c01, c11, fxp), fyp);
 }
 
 float3 upscale_v3(int2 base_i, float2 f, float2 d, int2 max_p) {
-    float3 p[16];
-    float y[16];
-    [unroll]
-    for (int r = 0; r < 4; r++) {
-        [unroll]
-        for (int c = 0; c < 4; c++) {
-            int idx = r * 4 + c;
-            float3 rgb = load_px(base_i + int2(c - 1, r - 1), max_p);
-            p[idx] = rgb;
-            y[idx] = luma709(rgb);
-        }
+    // 중심 2x2 4텍셀을 먼저 읽어 균일 영역(데스크톱 ~80%)은 0-LSB 동일값으로 즉시 반환한다.
+    float3 p5  = load_px(base_i, max_p);
+    float3 p6  = load_px(base_i + int2(1, 0), max_p);
+    float3 p9  = load_px(base_i + int2(0, 1), max_p);
+    float3 p10 = load_px(base_i + int2(1, 1), max_p);
+    float3 lo = min(min(p5, p6), min(p9, p10));
+    float3 hi = max(max(p5, p6), max(p9, p10));
+    float3 span = hi - lo;
+    if (max(span.r, max(span.g, span.b)) <= 1e-6) {
+        return p5;
     }
-    float3 lo = min(min(p[5], p[6]), min(p[9], p[10]));
-    float3 hi = max(max(p[5], p[6]), max(p[9], p[10]));
+
+    float3 p0  = load_px(base_i + int2(-1, -1), max_p);
+    float3 p1  = load_px(base_i + int2( 0, -1), max_p);
+    float3 p2  = load_px(base_i + int2( 1, -1), max_p);
+    float3 p3  = load_px(base_i + int2( 2, -1), max_p);
+    float3 p4  = load_px(base_i + int2(-1,  0), max_p);
+    float3 p7  = load_px(base_i + int2( 2,  0), max_p);
+    float3 p8  = load_px(base_i + int2(-1,  1), max_p);
+    float3 p11 = load_px(base_i + int2( 2,  1), max_p);
+    float3 p12 = load_px(base_i + int2(-1,  2), max_p);
+    float3 p13 = load_px(base_i + int2( 0,  2), max_p);
+    float3 p14 = load_px(base_i + int2( 1,  2), max_p);
+    float3 p15 = load_px(base_i + int2( 2,  2), max_p);
+
     float4 rx = cr_weights(f.x);
     float4 ry = cr_weights(f.y);
-    float3 row0 = p[0] * rx.x + p[1] * rx.y + p[2] * rx.z + p[3] * rx.w;
-    float3 row1 = p[4] * rx.x + p[5] * rx.y + p[6] * rx.z + p[7] * rx.w;
-    float3 row2 = p[8] * rx.x + p[9] * rx.y + p[10] * rx.z + p[11] * rx.w;
-    float3 row3 = p[12] * rx.x + p[13] * rx.y + p[14] * rx.z + p[15] * rx.w;
+    float3 row0 = p0 * rx.x + p1 * rx.y + p2 * rx.z + p3 * rx.w;
+    float3 row1 = p4 * rx.x + p5 * rx.y + p6 * rx.z + p7 * rx.w;
+    float3 row2 = p8 * rx.x + p9 * rx.y + p10 * rx.z + p11 * rx.w;
+    float3 row3 = p12 * rx.x + p13 * rx.y + p14 * rx.z + p15 * rx.w;
     float3 b_cubic = clamp(row0 * ry.x + row1 * ry.y + row2 * ry.z + row3 * ry.w, lo, hi);
     if ((flags & 16u) == 0u) {
         return b_cubic;
     }
 
-    float y_lo = min(min(y[5], y[6]), min(y[9], y[10]));
-    float y_hi = max(max(y[5], y[6]), max(y[9], y[10]));
+    float y5  = luma709(p5);
+    float y6  = luma709(p6);
+    float y9  = luma709(p9);
+    float y10 = luma709(p10);
+    float y_lo = min(min(y5, y6), min(y9, y10));
+    float y_hi = max(max(y5, y6), max(y9, y10));
     float contrast = y_hi - y_lo;
     float edge_w = smoothstep01((contrast - 0.08) / 0.27);
     float photo_w = smoothstep01((contrast - 0.05) / 0.25);
@@ -210,48 +230,75 @@ float3 upscale_v3(int2 base_i, float2 f, float2 d, int2 max_p) {
     float uy0 = clamp((f.y - 0.5) / wy + 0.5, 0.0, 1.0);
     float ux = lerp(ux0, smoothstep01(ux0), edge_w);
     float uy = lerp(uy0, smoothstep01(uy0), edge_w);
-    float3 b_sharp = lerp(lerp(p[5], p[6], ux), lerp(p[9], p[10], ux), uy);
+    float3 b_sharp = lerp(lerp(p5, p6, ux), lerp(p9, p10, ux), uy);
     float3 b_axis = lerp(b_cubic, b_sharp, photo_w);
 
-    float gx11 = 0.5 * (y[6] - y[4]);
-    float gy11 = 0.5 * (y[9] - y[1]);
-    float gx12 = 0.5 * (y[7] - y[5]);
-    float gy12 = 0.5 * (y[10] - y[2]);
-    float gx21 = 0.5 * (y[10] - y[8]);
-    float gy21 = 0.5 * (y[13] - y[5]);
-    float gx22 = 0.5 * (y[11] - y[9]);
-    float gy22 = 0.5 * (y[14] - y[6]);
+    float3 base_rgb = clamp(b_axis, lo, hi);
+    float y1 = 0.0, y2 = 0.0, y4 = 0.0, y7 = 0.0, y8 = 0.0, y11 = 0.0, y13 = 0.0, y14 = 0.0;
+    bool ring_loaded = false;
+    if (edge_w > 0.0) {
+        y1  = luma709(p1);
+        y2  = luma709(p2);
+        y4  = luma709(p4);
+        y7  = luma709(p7);
+        y8  = luma709(p8);
+        y11 = luma709(p11);
+        y13 = luma709(p13);
+        y14 = luma709(p14);
+        ring_loaded = true;
 
-    float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
-    float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
-    float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
-    float gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
-    float gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
-    float g2 = gx * gx + gy * gy;
-    float len_g = sqrt(g2 + 1e-8);
-    float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy) / (jxx + jyy + 1e-5);
-    float denom_diag = g2 + 1e-5;
-    float diag_sin2 = (4.0 * gx * gx * gy * gy) / (denom_diag * denom_diag);
-    float saddle = clamp(1.0 - 1.5 * min(abs(y[5] - y[10]), abs(y[6] - y[9])) / (contrast + 1e-4), 0.0, 1.0);
-    float grad_gate = smoothstep01((len_g - 0.02) / 0.10);
-    float w_diag = clamp(coh * diag_sin2 * saddle * edge_w * grad_gate, 0.0, 0.85);
+        float gx11 = 0.5 * (y6 - y4);
+        float gy11 = 0.5 * (y9 - y1);
+        float gx12 = 0.5 * (y7 - y5);
+        float gy12 = 0.5 * (y10 - y2);
+        float gx21 = 0.5 * (y10 - y8);
+        float gy21 = 0.5 * (y13 - y5);
+        float gx22 = 0.5 * (y11 - y9);
+        float gy22 = 0.5 * (y14 - y6);
 
-    float tx = -gy / len_g;
-    float ty = gx / len_g;
-    float qx0 = 1.0 + f.x;
-    float qy0 = 1.0 + f.y;
-    float3 pc = sample_patch(p, qx0, qy0);
-    float3 pp = sample_patch(p, qx0 + 0.45 * tx, qy0 + 0.45 * ty);
-    float3 pm = sample_patch(p, qx0 - 0.45 * tx, qy0 - 0.45 * ty);
-    float3 b_tan = 0.5 * pc + 0.25 * pp + 0.25 * pm;
-    float3 b_diag = clamp(lerp(b_cubic, b_tan, 0.65), lo, hi);
-    float3 base_rgb = clamp(lerp(b_axis, b_diag, w_diag), lo, hi);
+        float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
+        float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
+        float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
+        float gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
+        float gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
+        float g2 = gx * gx + gy * gy;
+        float len_g = sqrt(g2 + 1e-8);
+        float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy) / (jxx + jyy + 1e-5);
+        float denom_diag = g2 + 1e-5;
+        float diag_sin2 = (4.0 * gx * gx * gy * gy) / (denom_diag * denom_diag);
+        float saddle = clamp(1.0 - 1.5 * min(abs(y5 - y10), abs(y6 - y9)) / (contrast + 1e-4), 0.0, 1.0);
+        float grad_gate = smoothstep01((len_g - 0.02) / 0.10);
+        float w_diag = clamp(coh * diag_sin2 * saddle * edge_w * grad_gate, 0.0, 0.85);
+
+        if (w_diag > 1e-5) {
+            float tx = -gy / len_g;
+            float ty = gx / len_g;
+            float qx0 = 1.0 + f.x;
+            float qy0 = 1.0 + f.y;
+            float3 pc = lerp(lerp(p5, p6, f.x), lerp(p9, p10, f.x), f.y);
+            float3 pp = sample_tex_bilinear(base_i, qx0 + 0.45 * tx, qy0 + 0.45 * ty, max_p);
+            float3 pm = sample_tex_bilinear(base_i, qx0 - 0.45 * tx, qy0 - 0.45 * ty, max_p);
+            float3 b_tan = 0.5 * pc + 0.25 * pp + 0.25 * pm;
+            float3 b_diag = clamp(lerp(b_cubic, b_tan, 0.65), lo, hi);
+            base_rgb = clamp(lerp(b_axis, b_diag, w_diag), lo, hi);
+        }
+    }
 
     if (cas_strength <= 0.0) {
         return base_rgb;
     }
+    if (!ring_loaded) {
+        y1  = luma709(p1);
+        y2  = luma709(p2);
+        y4  = luma709(p4);
+        y7  = luma709(p7);
+        y8  = luma709(p8);
+        y11 = luma709(p11);
+        y13 = luma709(p13);
+        y14 = luma709(p14);
+    }
     float y_b = luma709(base_rgb);
-    float y_ring = 0.125 * (y[1] + y[2] + y[4] + y[7] + y[8] + y[11] + y[13] + y[14]);
+    float y_ring = 0.125 * (y1 + y2 + y4 + y7 + y8 + y11 + y13 + y14);
     float y_mid = 0.5 * (y_lo + y_hi);
     float y_extr = y_b < y_mid ? y_lo : y_hi;
     float y_hp = clamp(y_b + (y_b - y_ring), y_lo, y_hi);
@@ -519,11 +566,31 @@ fn qpc_now() -> i64 {
     c
 }
 
+static WGC_SUPPORTED_CACHE: OnceLock<bool> = OnceLock::new();
+/// `0 = 미조회`, `1 = 거부됨`, `2 = 허용됨`(허용은 프로세스 수명 동안 캐시해 매 진입 WinRT IPC 제거).
+static BORDERLESS_CACHE: AtomicU8 = AtomicU8::new(0);
+
+fn wgc_supported() -> bool {
+    *WGC_SUPPORTED_CACHE.get_or_init(|| GraphicsCaptureSession::IsSupported().unwrap_or(false))
+}
+
 fn borderless_allowed() -> bool {
-    match AppCapability::Create(&HSTRING::from("graphicsCaptureWithoutBorder")).and_then(|c| c.CheckAccess()) {
+    if BORDERLESS_CACHE.load(Ordering::Acquire) == 2 {
+        return true;
+    }
+    let allowed = match AppCapability::Create(&HSTRING::from("graphicsCaptureWithoutBorder")).and_then(|c| c.CheckAccess()) {
         Ok(s) => s.0 == 4,
         Err(_) => false,
-    }
+    };
+    BORDERLESS_CACHE.store(if allowed { 2 } else { 1 }, Ordering::Release);
+    allowed
+}
+
+fn find_primary_hmonitor() -> Option<HMONITOR> {
+    let pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: 기본 모니터 핸들 질의.
+    let h = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
+    (!h.is_invalid()).then_some(h)
 }
 
 fn find_hmonitor(target: PhysRect) -> Option<HMONITOR> {
@@ -629,14 +696,16 @@ struct StagingSurface {
     tex: ID3D11Texture2D,
 }
 
-/// WGC·DXGI 백엔드가 공용으로 쓰는 D3D11 Flip-Model 렌더·프레젠트 표면 + Shader v2 파이프라인.
+/// WGC·DXGI 백엔드가 공용으로 쓰는 D3D11 Flip-Model 렌더·프레젠트 표면 + Shader v3 파이프라인.
 struct GpuPresenter {
     monitor: PhysRect,
+    adapter_luid: Option<i64>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    winrt_device: Option<IDirect3DDevice>,
     swapchain: IDXGISwapChain2,
     waitable: HANDLE,
-    rtv: ID3D11RenderTargetView,
+    rtv: Option<ID3D11RenderTargetView>,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     cb: ID3D11Buffer,
@@ -682,6 +751,7 @@ impl GpuPresenter {
         // 무한 거울 방지: 창을 보이기 전에 반드시 WDA_EXCLUDEFROMCAPTURE 검증
         unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.map_err(hr("WDA_EXCLUDEFROMCAPTURE failed"))?;
 
+        let adapter_luid = adapter_luid_of_device(&device);
         let dxgi_dev: IDXGIDevice = device.cast().map_err(hr("IDXGIDevice"))?;
         let adapter: IDXGIAdapter = unsafe { dxgi_dev.GetAdapter() }.map_err(hr("GetAdapter"))?;
         let factory: IDXGIFactory2 = unsafe { adapter.GetParent() }.map_err(hr("GetParent"))?;
@@ -742,11 +812,13 @@ impl GpuPresenter {
 
         Ok(Self {
             monitor,
+            adapter_luid,
             device,
             context,
+            winrt_device: None,
             swapchain,
             waitable,
-            rtv,
+            rtv: Some(rtv),
             vs,
             ps,
             cb,
@@ -756,6 +828,63 @@ impl GpuPresenter {
         })
     }
 
+    fn winrt_device(&mut self) -> Result<IDirect3DDevice, String> {
+        if let Some(ref d) = self.winrt_device {
+            return Ok(d.clone());
+        }
+        let dxgi_dev: IDXGIDevice = self.device.cast().map_err(hr("IDXGIDevice"))?;
+        let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev) }
+            .map_err(hr("CreateDirect3D11DeviceFromDXGIDevice"))?
+            .cast()
+            .map_err(hr("IDirect3DDevice"))?;
+        self.winrt_device = Some(winrt.clone());
+        Ok(winrt)
+    }
+
+    /// 같은 GPU 어댑터의 다른 모니터(또는 1×1 프리워밍 표면)에 맞춰 창 위치·스왑체인 크기만 재조정한다.
+    fn reconfigure(&mut self, monitor: PhysRect) -> Result<(), String> {
+        if self.monitor == monitor {
+            return Ok(());
+        }
+        let mw = monitor.w.max(1) as u32;
+        let mh = monitor.h.max(1) as u32;
+        let prev_w = self.monitor.w.max(1) as u32;
+        let prev_h = self.monitor.h.max(1) as u32;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                monitor.x,
+                monitor.y,
+                monitor.w.max(1),
+                monitor.h.max(1),
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .map_err(hr("SetWindowPos(reconfigure)"))?;
+        }
+        if mw != prev_w || mh != prev_h {
+            unsafe {
+                self.context.OMSetRenderTargets(None, None);
+            }
+            self.rtv = None;
+            unsafe {
+                self.context.Flush();
+                self.swapchain
+                    .ResizeBuffers(2, mw, mh, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+                    .map_err(hr("ResizeBuffers"))?;
+                let backbuf: ID3D11Texture2D = self.swapchain.GetBuffer(0).map_err(hr("GetBuffer(resize)"))?;
+                let mut rtv = None;
+                self.device
+                    .CreateRenderTargetView(&backbuf, None, Some(&mut rtv))
+                    .map_err(hr("CreateRenderTargetView(resize)"))?;
+                self.rtv = Some(rtv.ok_or("RTV missing after resize")?);
+            }
+        }
+        self.monitor = monitor;
+        Ok(())
+    }
+
     fn wait_swapchain(&self, timeout_ms: u32) -> bool {
         if self.waitable.is_invalid() {
             return true;
@@ -763,8 +892,8 @@ impl GpuPresenter {
         unsafe { WaitForSingleObjectEx(self.waitable, timeout_ms, false) == WAIT_OBJECT_0 }
     }
 
-    fn render(&self, vp: ViewportF, out_w: u32, out_h: u32, crisp_text: bool) -> Result<(), windows::core::Error> {
-        let Some(ref surf) = self.cached else {
+    fn render(&self, vp: ViewportF, out_w: u32, out_h: u32, crisp_text: bool, sync_interval: u32) -> Result<(), windows::core::Error> {
+        let (Some(ref surf), Some(ref rtv)) = (&self.cached, &self.rtv) else {
             return Ok(());
         };
         let mw = self.monitor.w.max(1) as u32;
@@ -784,7 +913,7 @@ impl GpuPresenter {
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
-            let rtvs = [Some(self.rtv.clone())];
+            let rtvs = [Some(rtv.clone())];
             let srvs = [Some(surf.srv.clone())];
             let cbs = [Some(self.cb.clone())];
             self.context.OMSetRenderTargets(Some(&rtvs), None);
@@ -795,7 +924,7 @@ impl GpuPresenter {
             self.context.PSSetShaderResources(0, Some(&srvs));
             self.context.PSSetConstantBuffers(0, Some(&cbs));
             self.context.Draw(3, 0);
-            self.swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
+            self.swapchain.Present(sync_interval, DXGI_PRESENT(0)).ok()?;
         }
         Ok(())
     }
@@ -898,6 +1027,11 @@ impl GpuPresenter {
     fn cleanup(&mut self) {
         self.cached = None;
         self.staging = None;
+        self.winrt_device = None;
+        unsafe {
+            self.context.OMSetRenderTargets(None, None);
+        }
+        self.rtv = None;
         unsafe {
             if !self.waitable.is_invalid() {
                 let _ = CloseHandle(self.waitable);
@@ -962,19 +1096,14 @@ impl Drop for WgcSessionGuard {
 }
 
 impl WgcCaptureSession {
-    fn open(monitor: PhysRect, device: &ID3D11Device, wake: Arc<WakeEvent>) -> Result<Self, String> {
-        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+    fn open(monitor: PhysRect, winrt: IDirect3DDevice, wake: Arc<WakeEvent>) -> Result<Self, String> {
+        if !wgc_supported() {
             return Err("wgc capture unsupported".into());
         }
         if !borderless_allowed() {
             return Err("wgc borderless denied".into());
         }
         let hmon = find_hmonitor(monitor).ok_or("hmonitor not found")?;
-        let dxgi_dev: IDXGIDevice = device.cast().map_err(hr("IDXGIDevice"))?;
-        let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev) }
-            .map_err(hr("CreateDirect3D11DeviceFromDXGIDevice"))?
-            .cast()
-            .map_err(hr("IDirect3DDevice"))?;
 
         let mut guard = WgcSessionGuard {
             item: None,
@@ -1172,7 +1301,7 @@ fn compile_shader(entry: &str, target: &str) -> Result<windows::Win32::Graphics:
             None,
             PCSTR(entry_c.as_ptr() as *const u8),
             PCSTR(target_c.as_ptr() as *const u8),
-            0,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,
             0,
             &mut blob,
             Some(&mut errs),
@@ -1349,6 +1478,7 @@ impl GpuWorkerLive {
 }
 
 enum WgcHostCmd {
+    Prewarm,
     Start {
         monitor: PhysRect,
         vp: ViewportF,
@@ -1412,7 +1542,7 @@ struct WgcActiveHandle {
     done_rx: mpsc::Receiver<()>,
 }
 
-/// WGC + D3D11 Shader v3 돋보기(동일 모니터 Warm `GpuPresenter` 재사용, 세션 종료 시 WGC 캡처 즉시 해제).
+/// WGC + D3D11 Shader v3 돋보기(동일 어댑터 Warm `GpuPresenter` 재사용, 세션 종료 시 WGC 캡처 즉시 해제).
 pub struct WgcMagnifier {
     host: Option<WgcWarmHost>,
     live: Option<WgcActiveHandle>,
@@ -1435,6 +1565,26 @@ impl WgcMagnifier {
 
     pub fn is_lost(&self) -> bool {
         self.live.as_ref().is_some_and(|l| l.shared.lost.load(Ordering::SeqCst))
+    }
+
+    /// 앱 시작 직후 비차단으로 WGC 영속 워커·D3D11 장치·1×1 숨김 스왑체인·WinRT 장치를 예열한다.
+    pub fn prewarm(&mut self) {
+        if self.live.is_some() {
+            return;
+        }
+        if self.host.is_none() {
+            match WgcWarmHost::spawn() {
+                Ok(h) => self.host = Some(h),
+                Err(e) => {
+                    log::debug!("wgc prewarm host spawn skipped: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(host) = self.host.as_ref() {
+            let _ = host.host_tx.send(WgcHostCmd::Prewarm);
+            host.host_wake.signal();
+        }
     }
 
     pub fn release_warm(&mut self) {
@@ -1720,6 +1870,29 @@ fn run_wgc_host_loop(host_rx: mpsc::Receiver<WgcHostCmd>, host_wake: Arc<WakeEve
     let mut warm_presenter: Option<(PhysRect, GpuPresenter)> = None;
     loop {
         match host_rx.try_recv() {
+            Ok(WgcHostCmd::Prewarm) => {
+                if warm_presenter.is_none() {
+                    let t_pw = Instant::now();
+                    let supported = wgc_supported();
+                    let borderless = borderless_allowed();
+                    if supported && borderless {
+                        if let Some(hmon) = find_primary_hmonitor() {
+                            if let Ok(mon_dev) = create_device_for_monitor(hmon) {
+                                let stub = PhysRect::new(0, 0, 1, 1);
+                                if let Ok(mut p) = GpuPresenter::create(stub, mon_dev.device, mon_dev.context) {
+                                    let _ = p.winrt_device();
+                                    log::debug!(
+                                        "wgc presenter prewarmed ({:.1}ms, luid={:?})",
+                                        t_pw.elapsed().as_secs_f64() * 1000.0,
+                                        p.adapter_luid
+                                    );
+                                    warm_presenter = Some((stub, p));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Ok(WgcHostCmd::Start {
                 monitor,
                 vp,
@@ -1756,55 +1929,87 @@ fn run_wgc_session(
     let mut presenter_ms = 0.0f64;
     let mut shader_ms = 0.0f64;
 
-    let mut presenter = match warm_slot.take() {
+    let target_hmon = find_hmonitor(monitor);
+    let target_luid = target_hmon.and_then(adapter_luid_for_monitor);
+    let reused = match warm_slot.take() {
         Some((prev_mon, mut p)) if prev_mon == monitor => {
-            warm_reused = true;
             p.clear_session_surfaces();
-            p
+            Some(p)
+        }
+        Some((_, mut p)) if target_luid.is_some() && p.adapter_luid == target_luid => {
+            let t_pr = Instant::now();
+            match p.reconfigure(monitor) {
+                Ok(()) => {
+                    presenter_ms = t_pr.elapsed().as_secs_f64() * 1000.0;
+                    p.clear_session_surfaces();
+                    Some(p)
+                }
+                Err(e) => {
+                    log::debug!("wgc warm presenter reconfigure failed, recreating: {e}");
+                    p.close();
+                    None
+                }
+            }
         }
         other => {
             drop(other);
-            let t_ad = Instant::now();
-            let hmon = match find_hmonitor(monitor) {
-                Some(h) => h,
-                None => {
-                    let _ = init_tx.send(Err("hmonitor not found".into()));
-                    let _ = hide_tx.send(());
-                    let _ = done_tx.send(());
-                    return;
-                }
-            };
-            let mon_dev = match create_device_for_monitor(hmon) {
-                Ok(d) => d,
-                Err(e) => {
-                    let _ = init_tx.send(Err(e));
-                    let _ = hide_tx.send(());
-                    let _ = done_tx.send(());
-                    return;
-                }
-            };
-            adapter_ms = t_ad.elapsed().as_secs_f64() * 1000.0;
-            let t_sh = Instant::now();
-            if cached_shader_blobs_timed().is_ok() {
-                shader_ms = t_sh.elapsed().as_secs_f64() * 1000.0;
-            }
-            let t_pr = Instant::now();
-            let p = match GpuPresenter::create(monitor, mon_dev.device, mon_dev.context) {
-                Ok(p) => p,
-                Err(e) => {
-                    let _ = init_tx.send(Err(e));
-                    let _ = hide_tx.send(());
-                    let _ = done_tx.send(());
-                    return;
-                }
-            };
-            presenter_ms = t_pr.elapsed().as_secs_f64() * 1000.0;
-            p
+            None
         }
+    };
+    let mut presenter = if let Some(p) = reused {
+        warm_reused = true;
+        p
+    } else {
+        let t_ad = Instant::now();
+        let hmon = match target_hmon {
+            Some(h) => h,
+            None => {
+                let _ = init_tx.send(Err("hmonitor not found".into()));
+                let _ = hide_tx.send(());
+                let _ = done_tx.send(());
+                return;
+            }
+        };
+        let mon_dev = match create_device_for_monitor(hmon) {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                let _ = hide_tx.send(());
+                let _ = done_tx.send(());
+                return;
+            }
+        };
+        adapter_ms = t_ad.elapsed().as_secs_f64() * 1000.0;
+        let t_sh = Instant::now();
+        if cached_shader_blobs_timed().is_ok() {
+            shader_ms = t_sh.elapsed().as_secs_f64() * 1000.0;
+        }
+        let t_pr = Instant::now();
+        let p = match GpuPresenter::create(monitor, mon_dev.device, mon_dev.context) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = init_tx.send(Err(e));
+                let _ = hide_tx.send(());
+                let _ = done_tx.send(());
+                return;
+            }
+        };
+        presenter_ms = t_pr.elapsed().as_secs_f64() * 1000.0;
+        p
     };
 
     let t_cap = Instant::now();
-    let mut cap = match WgcCaptureSession::open(monitor, &presenter.device, shared.wake.clone()) {
+    let winrt = match presenter.winrt_device() {
+        Ok(d) => d,
+        Err(e) => {
+            presenter.close();
+            let _ = init_tx.send(Err(e));
+            let _ = hide_tx.send(());
+            let _ = done_tx.send(());
+            return;
+        }
+    };
+    let mut cap = match WgcCaptureSession::open(monitor, winrt, shared.wake.clone()) {
         Ok(c) => c,
         Err(e) => {
             presenter.close();
@@ -1863,7 +2068,7 @@ fn run_wgc_session(
         return;
     }
     let init_crisp = shared.crisp_text();
-    if let Err(e) = presenter.render(initial_vp, out_w, out_h, init_crisp) {
+    if let Err(e) = presenter.render(initial_vp, out_w, out_h, init_crisp, 0) {
         presenter.hide();
         cap.close();
         presenter.close();
@@ -1916,7 +2121,7 @@ fn run_wgc_session(
                     shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
                     let _ = presenter.wait_swapchain(32);
-                    let res = match presenter.render(vp, out_w, out_h, crisp_text) {
+                    let res = match presenter.render(vp, out_w, out_h, crisp_text, 0) {
                         Ok(()) => {
                             rendered_vp = Some(vp);
                             rendered_crisp = crisp_text;
@@ -1997,7 +2202,28 @@ fn run_wgc_session(
             if !presenter.wait_swapchain(32) {
                 continue;
             }
-            match presenter.render(vp, out_w, out_h, crisp) {
+            let min_ts_post = match resume_floor {
+                Some((floor, dl)) if Instant::now() < dl => floor,
+                Some(_) => {
+                    resume_floor = None;
+                    0
+                }
+                None => 0,
+            };
+            match cap.drain_latest_frame(&mut presenter, min_ts_post, qpf, &mut last_frame_ts) {
+                Ok(true) => {
+                    resume_floor = None;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    log::warn!("wgc magnifier frame error: {e}");
+                    shared.lost.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+            let (vp, _) = shared.latest();
+            let crisp = shared.crisp_text();
+            match presenter.render(vp, out_w, out_h, crisp, 1) {
                 Ok(()) => {
                     rendered_vp = Some(vp);
                     rendered_crisp = crisp;
@@ -2093,7 +2319,7 @@ fn run_dxgi_worker(
         return;
     }
     let init_crisp = shared.crisp_text();
-    if let Err(e) = pipe.presenter.render(initial_vp, out_w, out_h, init_crisp) {
+    if let Err(e) = pipe.presenter.render(initial_vp, out_w, out_h, init_crisp, 0) {
         pipe.hide_and_close();
         let _ = init_tx.send(Err(format!("dxgi initial render failed: {:#010x}", e.code().0)));
         let _ = hide_tx.send(());
@@ -2135,7 +2361,7 @@ fn run_dxgi_worker(
                     shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
                     let _ = pipe.presenter.wait_swapchain(32);
-                    let res = match pipe.presenter.render(vp, out_w, out_h, crisp_text) {
+                    let res = match pipe.presenter.render(vp, out_w, out_h, crisp_text, 0) {
                         Ok(()) => {
                             rendered_vp = Some(vp);
                             rendered_crisp = crisp_text;
@@ -2189,7 +2415,9 @@ fn run_dxgi_worker(
             }
             None => 0,
         };
-        let new_tex = match pipe.dupl.acquire_into(8, min_qpc, &mut pipe.presenter.cached) {
+        let vp_changed = vp_differs(rendered_vp, vp) || crisp != rendered_crisp;
+        let acquire_timeout = if (vp_changed || pending_present) && min_qpc == 0 { 0 } else { 8 };
+        let new_tex = match pipe.dupl.acquire_into(acquire_timeout, min_qpc, &mut pipe.presenter.cached) {
             Ok(DxgiAcquire::Updated { .. }) => {
                 resume_floor = None;
                 true
@@ -2209,14 +2437,15 @@ fn run_dxgi_worker(
                 break;
             }
         };
-        let vp_changed = vp_differs(rendered_vp, vp) || crisp != rendered_crisp;
         pending_present = update_pending_present(pending_present, new_tex, vp_changed, false);
 
         if pending_present {
             if !pipe.presenter.wait_swapchain(32) {
                 continue;
             }
-            match pipe.presenter.render(vp, out_w, out_h, crisp) {
+            let (vp, _) = shared.latest();
+            let crisp = shared.crisp_text();
+            match pipe.presenter.render(vp, out_w, out_h, crisp, 1) {
                 Ok(()) => {
                     rendered_vp = Some(vp);
                     rendered_crisp = crisp;
@@ -2345,6 +2574,14 @@ impl WinZoomMagnifier {
         self.win.prewarm();
     }
 
+    /// 앱 시작 시 셰이더 바이트코드와 WGC 영속 워커·D3D11 장치를 비차단 예열한다.
+    pub fn prewarm_gpu(&mut self) {
+        prewarm_shader_blobs();
+        if !self.share_compat {
+            self.wgc.prewarm();
+        }
+    }
+
     pub fn set_exclude(&mut self, hwnds: Vec<isize>) {
         self.exclude = hwnds.clone();
         self.win.set_exclude(hwnds);
@@ -2433,12 +2670,7 @@ impl Magnifier for WinZoomMagnifier {
         self.last_monitor = monitor;
         self.session.store(frame.session, Ordering::SeqCst);
 
-        let choice = select_win_backend(
-            self.share_compat,
-            borderless_allowed(),
-            GraphicsCaptureSession::IsSupported().unwrap_or(false),
-            true,
-        );
+        let choice = select_win_backend(self.share_compat, borderless_allowed(), wgc_supported(), true);
         if choice == PrimaryGpuChoice::Wgc {
             match self.wgc.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {

@@ -7,6 +7,7 @@ use ink_domain::geometry::PhysRect;
 
 pub const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
 pub const DWMWA_EXTENDED_FRAME_BOUNDS_ATTR: u32 = 9;
+pub const DWMWA_CLOAK: u32 = 13;
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 pub const DWMWA_BORDER_COLOR: u32 = 34;
@@ -256,10 +257,20 @@ mod win {
             set_dwm_bool(h, DWMWA_TRANSITIONS_FORCEDISABLED, true);
         }
     }
+
+    /// DWM 클로킹 전환: 숨겨진 네이티브 덮개 창을 보이기 직전 클로킹한 채 동기 페인트 후 해제해
+    /// 이전 세션 잔상·미초기화 프레임이 1프레임도 노출되지 않게 한다.
+    pub fn set_window_cloaked(hwnd: isize, cloaked: bool) {
+        let h = hwnd as HWND;
+        if h.is_null() {
+            return;
+        }
+        set_dwm_bool(h, DWMWA_CLOAK, cloaked);
+    }
 }
 
 #[cfg(windows)]
-pub use win::{apply_native_chrome, apply_transparent_canvas, apps_use_light_theme, frame_metrics, is_win11, resolve_dark, sync_native_chrome_theme};
+pub use win::{apply_native_chrome, apply_transparent_canvas, apps_use_light_theme, frame_metrics, is_win11, resolve_dark, set_window_cloaked, sync_native_chrome_theme};
 
 #[cfg(test)]
 mod tests {

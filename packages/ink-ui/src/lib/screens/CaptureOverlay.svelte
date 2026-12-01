@@ -802,9 +802,7 @@
       Promise.resolve(client.updateSetting('annotate.font', raw)).catch(() => {});
     }
     const a = annot;
-    if (a?.engine.editing) {
-      a.engine.editing = /** @type {any} */ ({ ...a.engine.editing, fontFamily: family, fontWeight: normW });
-      a.engine.revs.active++;
+    if (a?.engine.setTextFont(family, normW)) {
       a.engine.notify();
     }
   }
@@ -848,13 +846,22 @@
     overOpts = false;
   }
 
-  /** 입력 중인 글자를 확정(결과·도구 바꾸기 전에) */
+  /** 입력 중인 글자를 확정하고 선택·호버를 정리(결과·도구 바꾸기 전에) */
   function flushAnnotText() {
     const a = annot;
-    if (a?.engine.editing) {
+    if (!a) return;
+    let changed = false;
+    if (a.engine.editing) {
       a.engine.commitText();
-      a.engine.notify();
+      changed = true;
     }
+    if (a.engine.selection.length) {
+      a.engine.selection = [];
+      a.engine.revs.active++;
+      changed = true;
+    }
+    if (a.engine.clearHover()) changed = true;
+    if (changed) a.engine.notify();
   }
 
   /**
@@ -871,7 +878,14 @@
       const target = annotTarget(norm);
       if (target.shape) a.engine.setShapeTool(target.shape);
       else if (target.engineTool) a.engine.setTool(target.engineTool);
-      else if (a.engine.editing) a.engine.commitText();
+      else {
+        if (a.engine.editing) a.engine.commitText();
+        if (a.engine.selection.length) {
+          a.engine.selection = [];
+          a.engine.revs.active++;
+        }
+        a.engine.clearHover();
+      }
       applyToolStyleToEngine(norm, a.engine, annotStyle);
       a.engine.notify();
       // 도구를 고를 때 색·굵기 패널을 저절로 열지 않는다 — 패널이 범위(그릴 자리)를 가린다(2026-11-27 실기).
@@ -974,16 +988,14 @@
       const a = ensureAnnot();
       if (a) {
         if (key === 'text') {
-          a.engine.widthPx = clamped / TEXT_SIZE_MUL;
-          if (a.engine.editing) {
-            a.engine.editing = { ...a.engine.editing, fontSize: clamped / a.engine.view.s };
-          }
+          a.engine.setWidth(clamped / TEXT_SIZE_MUL);
         } else if (key === 'eraser') {
           a.engine.widthPx = clamped / 3;
+          a.engine.revs.active++;
         } else {
           a.engine.widthPx = clamped;
+          a.engine.revs.active++;
         }
-        a.engine.revs.active++;
         a.engine.notify();
       }
     }
@@ -1991,10 +2003,45 @@
       const route = annotKeyRoute(e, { editing: annotEditing, toolActive: Boolean(annotTool), keymap: drawKeymap, platform });
       if (route === 'text') return;
       if (route === 'release') {
-        // 도구를 고른 상태의 첫 Esc = 도구만 해제(주석 유지). 도구가 없을 때 Esc = 캡처 취소(Rust)
+        // 선택된 텍스트가 있으면 첫 Esc = 선택 해제, 다음 Esc = 도구 해제(주석 유지), 도구가 없을 때 Esc = 캡처 취소(Rust)
         e.preventDefault();
-        if (!e.repeat && annotTool) selectTool(annotTool);
+        if (!e.repeat) {
+          if (annot.engine.selection.length > 0) {
+            annot.engine.selection = [];
+            annot.engine.clearHover();
+            annot.engine.revs.active++;
+            annot.engine.notify();
+          } else if (annotTool) {
+            selectTool(annotTool);
+          }
+        }
         return;
+      }
+      if (!annotEditing && !annot.engine.gesture && annot.engine.selection.length > 0) {
+        const primary = platform === 'macos' ? e.metaKey : e.ctrlKey;
+        const otherMod = platform === 'macos' ? e.ctrlKey : e.metaKey;
+        const isSelectionAction =
+          (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.code === 'Delete' || e.code === 'Backspace' || e.code === 'F2')) ||
+          (primary && !otherMod && !e.altKey && !e.shiftKey && e.code === 'KeyD') ||
+          (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown'));
+        if (isSelectionAction) {
+          const res = annot.engine.keyDown({
+            code: e.code,
+            key: e.key,
+            ctrlKey: e.ctrlKey,
+            altKey: e.altKey,
+            shiftKey: e.shiftKey,
+            metaKey: e.metaKey,
+            isComposing: e.isComposing,
+            keyCode: e.keyCode,
+            repeat: e.repeat,
+            t: e.timeStamp,
+          });
+          if (res.handled) {
+            e.preventDefault();
+            return;
+          }
+        }
       }
       if (route === 'undo' || route === 'redo') {
         const canAnnotUndo = sessionMonitors.length > 1 ? sessionAnnotCanUndo : annotCanUndo;

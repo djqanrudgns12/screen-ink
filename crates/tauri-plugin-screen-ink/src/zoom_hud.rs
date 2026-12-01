@@ -118,13 +118,14 @@ mod win {
         /// 틱 세대 — 바뀌면 이전 틱 스레드는 스스로 끝난다
         gen: Arc<AtomicU64>,
         last_monitor: Option<PhysRect>,
+        hud_monitor: Option<PhysRect>,
     }
 
     impl<R: Runtime> HudMagnifier<R> {
         pub fn new(app: &AppHandle<R>) -> Self {
             let h = app.clone();
             // 훅 스레드: 잠금 없이 메인 스레드 대기열로만 넘긴다(돋보기를 멈출 때 그 스레드를 기다리므로)
-            let inner = WinZoomMagnifier::new(move |ev| {
+            let mut inner = WinZoomMagnifier::new(move |ev| {
                 let input = match ev {
                     ZoomHookEvent::Wheel { dy, session, cursor } => ZoomInput::Wheel {
                         dy,
@@ -147,9 +148,15 @@ mod win {
                     }
                 });
             });
-            // 첫 WC_MAGNIFIER 창 상주 대신 Shader v3/v2 FXC 바이트코드만 비차단 워밍업한다.
-            ink_platform_windows::wgc_magnifier::prewarm_shader_blobs();
-            HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
+            // 앱 시작 직후 셰이더 바이트코드와 WGC 영속 워커·D3D11 장치를 비차단 예열해 첫 `Alt+2` 지연을 없앤다.
+            inner.prewarm_gpu();
+            HudMagnifier {
+                app: app.clone(),
+                inner,
+                gen: Arc::new(AtomicU64::new(0)),
+                last_monitor: None,
+                hud_monitor: None,
+            }
         }
 
         fn hwnd(&self, label: &str) -> Option<isize> {
@@ -166,17 +173,18 @@ mod win {
                     Duration::from_nanos((1_000_000_000u64 / u64::from(hz)).max(1))
                 })
                 .unwrap_or(TICK);
+            let first_lead = (tick / 3).max(Duration::from_millis(2));
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
-                let mut next = Instant::now();
+                let mut next = Instant::now() + first_lead;
                 loop {
-                    next += tick;
                     let now = Instant::now();
                     if next > now {
                         std::thread::sleep(next - now);
                     } else {
                         next = now;
                     }
+                    next += tick;
                     if g.load(Ordering::SeqCst) != gen {
                         break;
                     }
@@ -205,12 +213,15 @@ mod win {
             }
         }
 
-        fn show_hud(&self, monitor: PhysRect) {
+        fn show_hud(&mut self, monitor: PhysRect) {
             let Some(w) = self.app.get_webview_window(LABEL) else { return };
-            crate::chrome::apply_class_b(&w, true);
-            // 위치 먼저(그 모니터 배율을 받게) → 크기
-            let _ = w.set_position(PhysicalPosition::new(monitor.x, monitor.y));
-            let _ = w.set_size(PhysicalSize::new(monitor.w.max(1) as u32, monitor.h.max(1) as u32));
+            if self.hud_monitor != Some(monitor) {
+                crate::chrome::apply_class_b(&w, true);
+                // 위치 먼저(그 모니터 배율을 받게) → 크기
+                let _ = w.set_position(PhysicalPosition::new(monitor.x, monitor.y));
+                let _ = w.set_size(PhysicalSize::new(monitor.w.max(1) as u32, monitor.h.max(1) as u32));
+                self.hud_monitor = Some(monitor);
+            }
             if let Ok(h) = w.hwnd() {
                 // 맨 위 무리의 맨 앞 = 돋보기 호스트 위
                 set_window_shown(h.0 as isize, true);
@@ -353,6 +364,7 @@ mod win {
         }
 
         fn refresh_display_profile(&mut self) {
+            self.hud_monitor = None;
             self.inner.refresh_display_profile();
         }
 
@@ -430,17 +442,18 @@ mod mac {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             let (g, app) = (self.gen.clone(), self.app.clone());
             let tick = tick_interval(self.last_monitor);
+            let first_lead = (tick / 3).max(Duration::from_millis(2));
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
-                let mut next = Instant::now();
+                let mut next = Instant::now() + first_lead;
                 loop {
-                    next += tick;
                     let now = Instant::now();
                     if next > now {
                         std::thread::sleep(next - now);
                     } else {
                         next = now;
                     }
+                    next += tick;
                     if g.load(Ordering::SeqCst) != gen {
                         break;
                     }

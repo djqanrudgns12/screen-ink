@@ -69,6 +69,64 @@ export function createRawBgraImage(data, width, height) {
   };
 }
 
+/** @type {{ session: number, image: ReturnType<typeof createRawBgraImage>, timer: ReturnType<typeof setTimeout> } | null} */
+let stashedEarlyFrame = null;
+/** @type {Set<number>} */
+const activeFrameSessions = new Set();
+const EARLY_FRAME_TTL_MS = 2500;
+
+function clearStashedEarlyFrame() {
+  if (!stashedEarlyFrame) return;
+  clearTimeout(stashedEarlyFrame.timer);
+  stashedEarlyFrame.image.close();
+  stashedEarlyFrame = null;
+}
+
+/**
+ * Rust `show_draw`가 마운트 이전에 선제 푸시한 `bgra8` SharedBuffer를 받아 즉시 복사·해제한 뒤
+ * 해당 세션의 `readDrawFrame`이 호출될 때 0-IPC 왕복으로 꺼내 쓸 수 있게 임시 보관한다.
+ * 반환된 함수를 호출하면 리스너와 미소비 버퍼를 정리한다.
+ * @returns {() => void}
+ */
+export function primeDrawFrameListener() {
+  const webview = /** @type {any} */ (globalThis).chrome?.webview;
+  if (!webview?.addEventListener || !webview?.releaseBuffer) return () => {};
+  /** @param {any} event */
+  const onEarlyBuffer = (event) => {
+    const meta = event.additionalData;
+    const session = meta?.session;
+    if (typeof session !== 'number' || activeFrameSessions.has(session)) return;
+    if (meta?.format !== 'bgra8') return;
+    const buffer = event.getBuffer();
+    try {
+      const w = meta.width;
+      const h = meta.height;
+      const byteLen = Number.isSafeInteger(w) && w > 0 && Number.isSafeInteger(h) && h > 0 ? w * h * 4 : 0;
+      if (byteLen > 0 && Number.isSafeInteger(byteLen) && buffer?.byteLength >= byteLen) {
+        if (stashedEarlyFrame && stashedEarlyFrame.session > session) return;
+        clearStashedEarlyFrame();
+        const copy = new Uint8Array(buffer, 0, byteLen).slice();
+        const image = createRawBgraImage(copy, w, h);
+        const timer = setTimeout(() => {
+          if (stashedEarlyFrame?.session === session) {
+            clearStashedEarlyFrame();
+          }
+        }, EARLY_FRAME_TTL_MS);
+        stashedEarlyFrame = { session, image, timer };
+      }
+    } catch {
+      // 잘못된 버퍼는 무시하고 아래 finally에서 해제
+    } finally {
+      webview.releaseBuffer(buffer);
+    }
+  };
+  webview.addEventListener('sharedbufferreceived', onEarlyBuffer);
+  return () => {
+    webview.removeEventListener('sharedbufferreceived', onEarlyBuffer);
+    clearStashedEarlyFrame();
+  };
+}
+
 /**
  * 웹뷰가 보낸 읽기 전용 원본을 가져온 뒤 공유 메모리를 즉시 놓는다.
  * - `format === 'bgra8'`: Packed BGRA8 바이트만 복사하고 WebGL2 `FLAG_SWIZZLE_BGRA` 직행 업로드용 객체를 반환(0-디코드).
@@ -81,8 +139,20 @@ export function createRawBgraImage(data, width, height) {
 export function readDrawFrame(session, signal, request) {
   const webview = /** @type {any} */ (globalThis).chrome?.webview;
   if (!webview?.releaseBuffer || signal.aborted) return Promise.resolve(null);
+  if (stashedEarlyFrame) {
+    if (stashedEarlyFrame.session === session) {
+      const { image, timer } = stashedEarlyFrame;
+      clearTimeout(timer);
+      stashedEarlyFrame = null;
+      return Promise.resolve(image);
+    }
+    if (stashedEarlyFrame.session < session) {
+      clearStashedEarlyFrame();
+    }
+  }
   return new Promise((resolve) => {
     let settled = false;
+    activeFrameSessions.add(session);
     /** @param {any} [image] */
     function finish(image = null) {
       if (settled) {
@@ -90,6 +160,7 @@ export function readDrawFrame(session, signal, request) {
         return;
       }
       settled = true;
+      activeFrameSessions.delete(session);
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
       webview.removeEventListener('sharedbufferreceived', receive);

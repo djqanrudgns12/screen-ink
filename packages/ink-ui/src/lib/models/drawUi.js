@@ -521,17 +521,34 @@ export function buildAllBoardPreviewSamples({ penColor = 'R', penWidth = 4, lang
 }
 
 /**
+ * 일반 1× 화면 판서(칠판·확대연동·복원·부분확대 제외)는 네이티브 정지 덮개가 이미 1:1 화면을 표시하므로
+ * 배경 이미지가 웹뷰에 도착하기 전에도 투명 오버레이 위에서 즉시 판서를 시작할 수 있는지 판정한다.
+ * @param {{ board?: boolean, zoomLinked?: boolean, restoreOnOpen?: boolean, initialView?: { s?: number, tx?: number, ty?: number } | null } | null | undefined} session
+ */
+export function hasNativeDrawCover(session) {
+  if (!session || session.board || session.zoomLinked || session.restoreOnOpen) return false;
+  const v = session.initialView;
+  if (!v) return true;
+  const s = Number.isFinite(v.s) ? /** @type {number} */ (v.s) : 1;
+  const tx = Number.isFinite(v.tx) ? /** @type {number} */ (v.tx) : 0;
+  const ty = Number.isFinite(v.ty) ? /** @type {number} */ (v.ty) : 0;
+  return Math.abs(s - 1) < 1e-4 && Math.abs(tx) < 1e-3 && Math.abs(ty) < 1e-3;
+}
+
+/**
  * 판서/칠판 오버레이 캔버스 노출 준비 여부.
  * Alt+Shift+1 복원 시작(`restorePending`) 중에는 배경 이미지가 로드되었더라도 복원이 끝날 때까지 숨김 유지.
- * @param {{ frameUrl?: string, bgFailed?: boolean, hasBgImage?: boolean, restorePending?: boolean }} [opts]
+ * 일반 1× 화면 판서(`nativeCoverReady`)에서는 네이티브 정지 덮개가 이미 1× 화면을 보여 주므로 즉시 노출·입력을 허용한다.
+ * @param {{ frameUrl?: string, bgFailed?: boolean, hasBgImage?: boolean, restorePending?: boolean, nativeCoverReady?: boolean }} [opts]
  */
 export function isDrawCanvasReady({
   frameUrl = '',
   bgFailed = false,
   hasBgImage = false,
   restorePending = false,
+  nativeCoverReady = false,
 } = {}) {
-  return Boolean((!frameUrl || bgFailed || hasBgImage) && !restorePending);
+  return Boolean((!frameUrl || bgFailed || hasBgImage || nativeCoverReady) && !restorePending);
 }
 
 /**

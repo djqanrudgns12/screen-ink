@@ -124,6 +124,9 @@ fn 진입_계측에_출처_zoom과_배율이_남는다() {
     let w = world();
     let mut s = service(&w);
     s.on_hotkey("zoom");
+    for _ in 0..30 {
+        s.tick_zoom_with(DT);
+    }
     s.on_hotkey("draw");
     let line = s.draw_entry_line(Some(4.0)).expect("그리기 전");
     assert!(line.starts_with("mode enter draw ["), "{line}");
@@ -146,6 +149,9 @@ fn 오른쪽_150퍼센트_모니터_확대는_커서가_옮겨가도_그_모니�
     cursor(&w, 1920 + 1440, 900);
     let mut s = service(&w);
     s.on_hotkey("zoom");
+    for _ in 0..30 {
+        s.tick_zoom_with(DT);
+    }
     let h = s.zoom_handoff().unwrap();
     assert_eq!(h.monitor_id, 1);
     // 확대 중 커서가 왼쪽 모니터로 — 확대는 그 모니터에 머문다

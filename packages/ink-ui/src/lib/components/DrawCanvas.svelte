@@ -1,22 +1,19 @@
 <script>
   import { onMount, untrack } from 'svelte';
-  import { docToView, viewToDoc } from '../ink/coords.js';
-  import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
-  import { createWebglBg } from '../ink/webglBg.js';
+  import { viewToDoc } from '../ink/coords.js';
+  import { acquirePooledWebglBg, releasePooledWebglBg } from '../ink/webglBg.js';
   import {
     bakeItem,
     createCanvasTextMeasurer,
     drawBackground,
     renderActive,
     renderItems,
-    resolveInkColor,
   } from '../ink/canvasRender.js';
   import { BoardSurfaceCache, requestBoardAssets } from '../ink/boardSurface.js';
   import { DEFAULT_BOARD_ID, isLightBoard } from '../ink/boardTemplates.js';
   import {
     DEFAULT_FONT_FAMILY,
     DEFAULT_FONT_WEIGHT,
-    buildFontFamilyStack,
     normalizeFontWeight,
   } from '../models/fontPicker.js';
   import {
@@ -50,6 +47,7 @@
   import BoardPickerPanel from './BoardPickerPanel.svelte';
   import ColorWidthPanel from './ColorWidthPanel.svelte';
   import DrawToolbar from './DrawToolbar.svelte';
+  import TextOverlayControl from './TextOverlayControl.svelte';
 
   /**
    * 그리기·칠판 캔버스(A §3.1·§3.5, 4.2 · R2-DRAW-TB · R2-ANN-5):
@@ -60,6 +58,7 @@
    *   backgroundImage?: any,
    *   bgFailed?: boolean,
    *   readyToPaint?: boolean,
+   *   nativeCoverActive?: boolean,
    *   desynchronized?: boolean,
    *   keyboard?: boolean,
    *   cursorRing?: boolean,
@@ -93,6 +92,7 @@
     backgroundImage = null,
     bgFailed = false,
     readyToPaint = true,
+    nativeCoverActive = false,
     desynchronized = true,
     keyboard = true,
     cursorRing = true,
@@ -125,8 +125,8 @@
   let rootEl = $state(null);
   /** @type {HTMLCanvasElement | null} */
   let bgEl = $state(null);
-  /** @type {HTMLCanvasElement | null} */
-  let bgGlEl = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let bgGlHostEl = $state(null);
   let glActive = $state(false);
   /** @type {HTMLCanvasElement | null} */
   let bakedEl = $state(null);
@@ -134,14 +134,23 @@
   let activeEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let ringEl = $state(null);
-  /** @type {HTMLTextAreaElement | null} */
-  let taEl = $state(null);
   /** @type {any} */
   let toolbarRef = $state(null);
 
   // DOM 층이 쓰는 엔진 상태(바뀔 때만 다시 넣는다)
   /** @type {import('../ink/inkEngine.js').InkEngine['editing']} */
   let editing = $state.raw(null);
+  /** @type {import('../ink/inkEngine.js').TextItem | null} */
+  let selectedText = $state.raw(null);
+  /** @type {import('../ink/inkEngine.js').Rect | null} */
+  let selectionBox = $state.raw(null);
+  /** @type {'nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null} */
+  let hoverCursor = $state(null);
+  /** @type {string | null} */
+  let gestureKind = $state(null);
+  /** @type {number | null} */
+  let resizingFontPx = $state(null);
+  let overTextBar = $state(false);
   let viewState = $state.raw({ s: 1, tx: 0, ty: 0 });
   /** @type {import('../ink/inkEngine.js').InkTool} */
   let toolState = $state('pen');
@@ -199,7 +208,11 @@
   // 그리기 상태(반응형 아님 — rAF 안에서만)
   /** @type {CanvasRenderingContext2D | null} */
   let bgCtx = null;
-  /** @type {ReturnType<typeof createWebglBg>} */
+  /** @type {ReturnType<typeof acquirePooledWebglBg>} */
+  let glEntry = null;
+  /** @type {HTMLCanvasElement | null} */
+  let bgGlEl = null;
+  /** @type {NonNullable<ReturnType<typeof acquirePooledWebglBg>>['renderer'] | null} */
   let glBg = null;
   let glLost = false;
   /** @type {{ w: number, h: number } | null} */
@@ -225,16 +238,15 @@
   let sizeDirty = true;
   const surfaceCache = new BoardSurfaceCache();
   let bgReadyVersion = 0;
-  /** @type {{ view: number, doc: number, hidden: number, active: number, bg: string, bgReady: number, autoInk: boolean, image: any }} */
-  let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '', bgReady: 0, autoInk: true, image: undefined };
+  let glUnavailable = false;
+  /** @type {{ view: number, doc: number, hidden: number, active: number, bg: string, bgReady: number, autoInk: boolean, image: any, bgFailed: boolean }} */
+  let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '', bgReady: 0, autoInk: true, image: undefined, bgFailed: false };
   /** @type {{ x: number, y: number, w: number, h: number } | null} */
   let activeDirty = null;
   let raf = 0;
   let firstPainted = false;
   /** @type {DOMRect | { left: number, top: number }} */
   let rootRect = { left: 0, top: 0 };
-  /** @type {string | null} */
-  let openedKey = null;
   let hasRingPos = false;
   let ringX = 0;
   let ringY = 0;
@@ -279,6 +291,45 @@
   }
 
   let drawnGl = false;
+
+  function isAwaitingNativeCoverFrame() {
+    return nativeCoverActive && engine.background === 'frame' && !backgroundImage && !bgFailed;
+  }
+
+  function ensureGlBg() {
+    if (glLost || glUnavailable) return null;
+    if (glBg) return glBg;
+    if (!bgGlHostEl) return null;
+    const entry = acquirePooledWebglBg({
+      onContextLost: () => {
+        glLost = true;
+        glActive = false;
+        if (bgGlHostEl) bgGlHostEl.dataset.active = 'false';
+        sizeDirty = true;
+        // DZ-14-B: 컨텍스트 손실 즉시 2D 배경으로 동기 재도장해 1프레임 검정 번쩍임을 막는다
+        paint();
+      },
+      onContextRestored: () => {
+        glLost = false;
+        sizeDirty = true;
+        schedule();
+      },
+    });
+    if (!entry) {
+      glUnavailable = true;
+      return null;
+    }
+    glEntry = entry;
+    bgGlEl = entry.canvas;
+    glBg = entry.renderer;
+    bgGlEl.style.width = '100%';
+    bgGlEl.style.height = '100%';
+    bgGlEl.style.display = 'block';
+    if (bgGlEl.parentNode !== bgGlHostEl) {
+      bgGlHostEl.appendChild(bgGlEl);
+    }
+    return glBg;
+  }
 
   function ensureBgCtx() {
     if (!bgEl) return null;
@@ -356,6 +407,8 @@
     const viewChanged = sizeDirty || e.revs.view !== drawn.view;
     const bgChanged = bg !== drawn.bg;
     const bgReadyChanged = bgReadyVersion !== drawn.bgReady;
+    const bgFailedChanged = bgFailed !== drawn.bgFailed;
+    const imageChanged = image !== drawn.image;
     const autoInkChanged = e.config.autoInkColor !== drawn.autoInk;
     const dprX = cssW > 0 ? canvasW / cssW : dpr;
     const dprY = cssH > 0 ? canvasH / cssH : dpr;
@@ -376,20 +429,37 @@
       imageScaleY: typeof imageH === 'number' && imageH > 0 ? imageH / e.doc.docSize.h : 1,
       createCanvas: createMosaicScratch,
     };
-    if (viewChanged || bgChanged || bgReadyChanged || image !== drawn.image) {
-      const usedGl =
-        bg === 'frame' &&
-        Boolean(image) &&
-        Boolean(glBg) &&
-        !glLost &&
-        glBg.render({ image, view: e.view, docSize: e.doc.docSize, dpr, dprX, dprY, canvasW, canvasH, crispText: e.config.crispText });
+    if (viewChanged || bgChanged || bgReadyChanged || bgFailedChanged || imageChanged) {
+      let usedGl = false;
+      if (bg === 'frame' && Boolean(image) && !glLost) {
+        const activeGl = ensureGlBg();
+        if (activeGl && bgGlEl) {
+          if (bgGlEl.width !== canvasW) bgGlEl.width = canvasW;
+          if (bgGlEl.height !== canvasH) bgGlEl.height = canvasH;
+          usedGl = activeGl.render({
+            image,
+            view: e.view,
+            docSize: e.doc.docSize,
+            dpr,
+            dprX,
+            dprY,
+            canvasW,
+            canvasH,
+            crispText: e.config.crispText,
+          });
+        }
+      }
       glActive = usedGl;
-      if (usedGl && bgCtx && bgEl) {
+      if (bgGlHostEl) bgGlHostEl.dataset.active = usedGl ? 'true' : 'false';
+      // 배경 프레임이 도착하기 전(또는 확대 연동 실패)에는 2D 불투명 회색을 깔지 않고 투명을 유지해
+      // 아래의 네이티브 정지 덮개가 그대로 보이게 한다(깜빡임·불필요한 2D 풀스크린 버퍼 할당 차단).
+      const transparentFrameBg = bg === 'frame' && ((!image && !bgFailed) || (zoomLinked && bgFailed));
+      if ((usedGl || transparentFrameBg) && bgEl && (bgCtx || bgEl.width > 0 || bgEl.height > 0)) {
         bgEl.width = 0;
         bgEl.height = 0;
         bgCtx = null;
       }
-      if (!usedGl) {
+      if (!usedGl && !transparentFrameBg) {
         const ctx2d = ensureBgCtx();
         if (ctx2d) {
           drawBackground(ctx2d, {
@@ -399,6 +469,7 @@
             skipFrameImage: false,
             zoomLinked,
             bgFailed,
+            transparentWhenLoading: true,
             view: e.view,
             dpr,
             dprX,
@@ -422,16 +493,23 @@
           });
         }
       }
-      if (bgChanged || image !== drawn.image || usedGl !== drawnGl) {
+      if (bgChanged || imageChanged || usedGl !== drawnGl) {
         refreshEyedropperCapability();
       }
       drawnGl = usedGl;
     }
     const docChanged = e.revs.doc !== drawn.doc;
     const hiddenChanged = e.revs.hidden !== drawn.hidden;
-    if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged) {
+    const mosaicNeedsRebake = imageChanged && Boolean(image) && e.items.some((it) => it.kind === 'mosaic');
+    if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged || mosaicNeedsRebake) {
       const appendOnly =
-        !viewChanged && !bgChanged && !autoInkChanged && !hiddenChanged && e.revs.doc === drawn.doc + 1 && e.lastChange.kind === 'append';
+        !viewChanged &&
+        !bgChanged &&
+        !autoInkChanged &&
+        !hiddenChanged &&
+        !mosaicNeedsRebake &&
+        e.revs.doc === drawn.doc + 1 &&
+        e.lastChange.kind === 'append';
       if (appendOnly && e.lastChange.kind === 'append') bakeItem(bakedCtx, e.lastChange.item, base);
       else {
         const tl = viewToDoc(0, 0, e.view);
@@ -445,16 +523,41 @@
         renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden, viewBounds });
       }
     }
-    if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged || e.revs.active !== drawn.active) {
+    if (
+      viewChanged ||
+      bgChanged ||
+      autoInkChanged ||
+      docChanged ||
+      hiddenChanged ||
+      mosaicNeedsRebake ||
+      (imageChanged && Boolean(image) && e.tool === 'mosaic') ||
+      e.revs.active !== drawn.active
+    ) {
       const pv = e.getPreview();
       activeDirty = renderActive(
         activeCtx,
-        { items: pv.items, marquee: pv.marquee, selectionBox: e.selectionBox(), handles: e.selection.length === 1 },
+        {
+          items: pv.items,
+          marquee: pv.marquee,
+          selectionBox: e.selectionBox(),
+          hoverBox: e.hoverBox(),
+          handles: e.selection.length === 1,
+        },
         base,
         activeDirty,
       );
     }
-    drawn = { view: e.revs.view, doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, bg, bgReady: bgReadyVersion, autoInk: e.config.autoInkColor, image };
+    drawn = {
+      view: e.revs.view,
+      doc: e.revs.doc,
+      hidden: e.revs.hidden,
+      active: e.revs.active,
+      bg,
+      bgReady: bgReadyVersion,
+      autoInk: e.config.autoInkColor,
+      image,
+      bgFailed,
+    };
     sizeDirty = false;
     if (shouldEmitDrawFirstPaint({ firstPainted, readyToPaint, background: bg, hasImage: Boolean(image), bgFailed })) {
       firstPainted = true;
@@ -465,11 +568,31 @@
 
   function syncDom() {
     const e = engine;
+    const nextSelText = e.selectedTextItem();
+    const nextSelBox = nextSelText ? e.selectionBox() : null;
+    const nextHoverCursor = e.hoverCursor();
+    const nextGestureKind = e.gesture?.kind ?? null;
+    const nextResizingFontPx =
+      e.gesture?.kind === 'resize' && e.gesture.fontAfter != null
+        ? Math.max(1, Math.round(e.gesture.fontAfter * e.view.s))
+        : null;
+    const selBoxSame =
+      nextSelBox === selectionBox ||
+      (Boolean(nextSelBox && selectionBox) &&
+        nextSelBox.x === selectionBox.x &&
+        nextSelBox.y === selectionBox.y &&
+        nextSelBox.w === selectionBox.w &&
+        nextSelBox.h === selectionBox.h);
     if (
       e.revs.doc === lastDomDocRev &&
       e.revs.view === lastDomViewRev &&
       e.revs.hidden === lastDomHiddenRev &&
       e.editing === editing &&
+      nextSelText === selectedText &&
+      selBoxSame &&
+      nextHoverCursor === hoverCursor &&
+      nextGestureKind === gestureKind &&
+      nextResizingFontPx === resizingFontPx &&
       e.tool === toolState &&
       e.shapeTool === shapeToolState &&
       e.widthPx === widthPx &&
@@ -485,6 +608,11 @@
     lastDomViewRev = e.revs.view;
     lastDomHiddenRev = e.revs.hidden;
     if (e.editing !== editing) editing = e.editing;
+    if (nextSelText !== selectedText) selectedText = nextSelText;
+    if (!selBoxSame) selectionBox = nextSelBox;
+    if (nextHoverCursor !== hoverCursor) hoverCursor = nextHoverCursor;
+    if (nextGestureKind !== gestureKind) gestureKind = nextGestureKind;
+    if (nextResizingFontPx !== resizingFontPx) resizingFontPx = nextResizingFontPx;
     if (e.view !== viewState) viewState = e.view;
     toolState = e.tool;
     shapeToolState = e.shapeTool;
@@ -532,7 +660,11 @@
     barTick += 1;
     canvasW = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.w)) : Math.max(1, Math.round(cssW * dpr));
     canvasH = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.h)) : Math.max(1, Math.round(cssH * dpr));
-    const needBg = Boolean(bgCtx) || !glBg || glLost || engine.background !== 'frame';
+    const needBg =
+      Boolean(bgCtx) ||
+      engine.background !== 'frame' ||
+      (Boolean(backgroundImage) && (!glBg || glLost)) ||
+      (bgFailed && !zoomLinked);
     for (const c of [needBg ? bgEl : null, bgGlEl, bakedEl, activeEl]) {
       if (!c) continue;
       if (c.width !== canvasW) c.width = canvasW;
@@ -677,7 +809,7 @@
   /** @param {PointerEvent} ev */
   function handlePointerDown(ev) {
     if (disabled) return;
-    if (ev.target === taEl || isUiTarget(ev.target)) return;
+    if (isUiTarget(ev.target)) return;
     toolbarRef?.clearToolbarTip?.();
     if (boardPickerOpen) {
       boardPickerOpen = false;
@@ -702,6 +834,9 @@
       }
     }
     ev.preventDefault();
+    if ((engine.tool === 'pan' || ev.button === 1) && isAwaitingNativeCoverFrame()) {
+      return;
+    }
     if (ev.button === 2 && zoomLinked && deferRightClickUp && !engine.gesture) {
       pendingDeferredRightClick = true;
       ringVisible = true;
@@ -725,7 +860,6 @@
       ringVisible = false;
       return;
     }
-    if (ev.target === taEl && !engine.gesture) return;
     const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
     const rawSamples = list.length ? list : [ev];
     const batch = [];
@@ -736,7 +870,7 @@
       schedule();
     }
     moveRing(ev);
-    if (!overToolbar && !overPanel && !overBoardPicker && !eyedropperActive) ringVisible = true;
+    if (!overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) ringVisible = true;
     if (engine.needsTick()) schedule();
   }
 
@@ -752,7 +886,7 @@
       } catch {
         // 캡처가 이미 풀림
       }
-      if (!isUiTarget(ev.target) && ev.target !== taEl) {
+      if (!isUiTarget(ev.target)) {
         emit(engine.rightClick());
         engine.notify();
       }
@@ -760,7 +894,6 @@
       return;
     }
     if (isUiTarget(ev.target) && !engine.gesture) return;
-    if (ev.target === taEl && !engine.gesture) return;
     emit(engine.pointerUp(sampleOf(ev)));
     try {
       rootEl?.releasePointerCapture(ev.pointerId);
@@ -795,7 +928,7 @@
 
   /** @param {MouseEvent} ev */
   function handleDblClick(ev) {
-    if (ev.target === taEl || isUiTarget(ev.target)) return;
+    if (isUiTarget(ev.target)) return;
     emit(
       engine.doubleClick({
         x: ev.clientX - rootRect.left,
@@ -817,6 +950,7 @@
     if (disabled) return;
     if (isUiTarget(ev.target)) return;
     ev.preventDefault();
+    if (isAwaitingNativeCoverFrame()) return;
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     emit(
       engine.wheel({
@@ -985,11 +1119,6 @@
     }
     if (changed) engine.notify();
     schedule();
-  }
-
-  /** @param {Event} ev */
-  function handleTextInput(ev) {
-    engine.textInput(/** @type {HTMLTextAreaElement} */ (ev.currentTarget).value);
   }
 
   // ── 도구 막대 · 색·굵기 패널 동작 ──
@@ -1196,22 +1325,6 @@
   onMount(() => {
     if (!bakedEl || !activeEl || !rootEl) return;
     const layers = [bgEl, bakedEl, activeEl].filter(Boolean);
-    glBg = bgGlEl
-      ? createWebglBg(bgGlEl, {
-          onContextLost: () => {
-            glLost = true;
-            glActive = false;
-            sizeDirty = true;
-            // DZ-14-B: 컨텍스트 손실 즉시 2D 배경으로 동기 재도장해 1프레임 검정 번쩍임을 막는다
-            paint();
-          },
-          onContextRestored: () => {
-            glLost = false;
-            sizeDirty = true;
-            schedule();
-          },
-        })
-      : null;
     bakedCtx = bakedEl.getContext('2d', { alpha: true });
     activeCtx = activeEl.getContext('2d', { alpha: true, desynchronized });
     const measureCtx = createCanvas(1, 1).getContext('2d');
@@ -1264,9 +1377,16 @@
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       flushPenMetrics();
-      glBg?.destroy();
+      if (glEntry) {
+        releasePooledWebglBg(glEntry);
+        glEntry = null;
+      } else {
+        glBg?.destroy();
+      }
       glBg = null;
+      bgGlEl = null;
       glActive = false;
+      if (bgGlHostEl) bgGlHostEl.dataset.active = 'false';
       for (const layer of layers) {
         if (!layer) continue;
         layer.width = 0;
@@ -1297,8 +1417,19 @@
   });
 
   $effect(() => {
-    void backgroundImage;
-    schedule();
+    const img = backgroundImage;
+    untrack(() => {
+      if (img && bakedCtx && activeCtx && canvasW > 0) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        paint();
+        if (engine.needsTick()) schedule();
+        return;
+      }
+      schedule();
+    });
   });
 
   $effect(() => {
@@ -1321,28 +1452,6 @@
     }
   });
 
-  // 글자 입력 상자가 열리면 값을 넣고 포커스(고치기면 원래 글자, 커서는 끝으로)
-  $effect(() => {
-    const ed = editing;
-    const ta = taEl;
-    if (!ed) {
-      openedKey = null;
-      return;
-    }
-    const key = `${ed.id ?? 'new'}|${ed.x}|${ed.y}`;
-    if (!ta || openedKey === key) return;
-    openedKey = key;
-    if (!ed.id && (ed.fontFamily !== activeFont || /** @type {any} */ (ed).fontWeight !== activeWeight)) {
-      engine.editing = { ...ed, fontFamily: activeFont, fontWeight: activeWeight };
-      engine.revs.active++;
-    }
-    ta.value = ed.text;
-    ta.focus();
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-    // R2-TXT-0: 맥 웹뷰 입력 문맥 바로잡기(캡처 뒤 [판서로] 글자도 같은 버그였다)
-    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ink-text-focus', { detail: 'draw-text' }));
-  });
-
   $effect(() => {
     const fam = activeFont;
     const w = activeWeight;
@@ -1350,31 +1459,11 @@
       const cur = engine.editing;
       if (!cur) return;
       if (cur.fontFamily !== fam || /** @type {any} */ (cur).fontWeight !== w) {
-        engine.editing = { ...cur, fontFamily: fam, fontWeight: w };
+        engine.editing = /** @type {any} */ ({ ...cur, fontFamily: fam, fontWeight: w });
         engine.revs.active++;
         engine.notify();
       }
     });
-  });
-
-  let textBox = $derived.by(() => {
-    if (!editing) return null;
-    const p = docToView(editing.x, editing.y, viewState);
-    const fs = editing.fontSize * viewState.s;
-    const fam = editing.fontFamily || activeFont;
-    const weight = normalizeFontWeight(/** @type {any} */ (editing).fontWeight ?? activeWeight);
-    const m = engine.measureText(editing.text || ' ', editing.fontSize, fam, weight);
-    return {
-      left: p.vx,
-      top: p.vy,
-      fontSize: fs,
-      width: Math.max(m.w * viewState.s + fs * 1.5, taEl?.scrollWidth ?? 0),
-      height: Math.max(m.h, editing.fontSize * TEXT_LINE_HEIGHT) * viewState.s,
-      color: resolveInkColor(editing.color, bgState, { tool: 'text', minimalSafeOnly: !autoInkColorState }),
-      family: fam,
-      familyStack: buildFontFamilyStack(fam),
-      weight,
-    };
   });
 
   // 진입 순간 커서 자리 및 도구 전환 후 고리 재마운트 때 (0,0) 번쩍임 방지
@@ -1419,6 +1508,28 @@
   let panelToolId = $derived(panelToolIdForDraw(activeUiTool));
   let panelSpec = $derived(getToolSizeSpec(panelToolId));
   let activeToolSize = $derived(engineWidthToDrawToolSize(panelToolId, widthPx));
+  let toolbarColor = $derived(editing ? editing.color : selectedText ? selectedText.color : colorCode);
+  let toolbarSize = $derived(
+    panelToolId === 'text' && (editing || selectedText)
+      ? Math.max(8, Math.round((editing ? editing.fontSize : selectedText.fontSize) * viewState.s))
+      : activeToolSize,
+  );
+  let displayFont = $derived(
+    editing?.fontFamily || selectedText?.fontFamily || activeFont,
+  );
+  let displayWeight = $derived(
+    normalizeFontWeight(
+      /** @type {any} */ (editing)?.fontWeight ?? /** @type {any} */ (selectedText)?.fontWeight ?? activeWeight,
+    ),
+  );
+  let textBarAvoidRects = $derived.by(() => {
+    void barTick;
+    void toolbarHidden;
+    if (!toolbar || toolbarHidden) return [];
+    const rect = toolbarRef?.getBarRect?.();
+    if (!rect || rect.width <= 0) return [];
+    return [{ left: rect.left - rootRect.left, top: rect.top - rootRect.top, width: rect.width, height: rect.height }];
+  });
   let toolbarDrawing = $derived(
     pressing && (toolState === 'pen' || toolState === 'marker' || toolState === 'eraser'),
   );
@@ -1427,7 +1538,7 @@
       hidden: toolbarHidden,
       drawing: toolbarDrawing,
       idleDim: toolbarIdleDim,
-      hovering: overToolbar || overPanel || overBoardPicker,
+      hovering: overToolbar || overPanel || overBoardPicker || overTextBar,
       panelOpen: panelOpen || boardPickerOpen,
       nearToolbar,
     }),
@@ -1495,8 +1606,9 @@
   data-board-tone={bgState === 'frame' ? 'frame' : isLightBoard(bgState) ? 'light' : 'dark'}
   data-tool={toolState}
   data-shape={shapeToolState ?? undefined}
+  data-hover-cursor={hoverCursor ?? undefined}
   data-eyedropper={eyedropperActive ? 'true' : undefined}
-  data-ring={cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !eyedropperActive ? 'true' : undefined}
+  data-ring={cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive ? 'true' : undefined}
   data-pressing={pressing ? 'true' : undefined}
   role="application"
   aria-label={t('draw.canvas.label')}
@@ -1510,33 +1622,36 @@
   oncontextmenu={handleContextMenu}
 >
   <canvas bind:this={bgEl} class="ink-draw-layer ink-draw-bg"></canvas>
-  <canvas bind:this={bgGlEl} class="ink-draw-layer ink-draw-bg-gl" data-active={glActive ? 'true' : 'false'} aria-hidden="true"></canvas>
+  <div bind:this={bgGlHostEl} class="ink-draw-layer ink-draw-bg-gl" data-active={glActive ? 'true' : 'false'} aria-hidden="true"></div>
   <canvas bind:this={bakedEl} class="ink-draw-layer ink-draw-baked"></canvas>
   <canvas bind:this={activeEl} class="ink-draw-layer ink-draw-active"></canvas>
 
-  {#if textBox}
-    <textarea
-      bind:this={taEl}
-      class="ink-draw-text"
-      aria-label={t('draw.canvas.textLabel')}
-      spellcheck="false"
-      autocomplete="off"
-      rows="1"
-      style:left={`${textBox.left}px`}
-      style:top={`${textBox.top}px`}
-      style:width={`${textBox.width}px`}
-      style:height={`${textBox.height}px`}
-      style:font-size={`${textBox.fontSize}px`}
-      style:font-family={textBox.familyStack}
-      style:font-weight={textBox.weight}
-      style:color={textBox.color}
-      oninput={handleTextInput}
-      oncompositionstart={() => engine.compositionStart()}
-      oncompositionend={(ev) => engine.compositionEnd(ev.timeStamp)}
-    ></textarea>
-  {/if}
+  <TextOverlayControl
+    {engine}
+    {editing}
+    {selectedText}
+    {selectionBox}
+    view={viewState}
+    viewport={{ w: viewportW, h: viewportH }}
+    background={bgState}
+    autoInkColor={autoInkColorState}
+    {activeFont}
+    {activeWeight}
+    platform={platformState}
+    {gestureKind}
+    {resizingFontPx}
+    hideBar={eyedropperActive || boardPickerOpen}
+    focusDetail="draw-text"
+    ariaLabel={t('draw.canvas.textLabel')}
+    avoidRects={textBarAvoidRects}
+    onInteracting={(v) => {
+      overTextBar = v;
+      if (v) ringVisible = false;
+      resetToolbarIdle();
+    }}
+  />
 
-  {#if cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !eyedropperActive}
+  {#if cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive}
     <div
       bind:this={ringEl}
       use:initRingPos
@@ -1568,8 +1683,8 @@
       <DrawToolbar
         bind:this={toolbarRef}
         activeTool={activeUiTool}
-        color={colorCode}
-        sizeValue={activeToolSize}
+        color={toolbarColor}
+        sizeValue={toolbarSize}
         sizeUnit={panelSpec.unit}
         background={bgState}
         autoInkColor={autoInkColorState}
@@ -1613,11 +1728,11 @@
         >
           <ColorWidthPanel
             toolId={panelToolId}
-            color={colorCode}
-            size={activeToolSize}
+            color={toolbarColor}
+            size={toolbarSize}
             recentColors={localStyle.recentColors}
-            font={activeFont}
-            fontWeight={activeWeight}
+            font={displayFont}
+            fontWeight={displayWeight}
             {recentFonts}
             {systemFonts}
             {eyedropperActive}
@@ -1751,6 +1866,22 @@
     cursor: grabbing;
   }
 
+  .ink-draw[data-hover-cursor='move'] {
+    cursor: move;
+  }
+
+  .ink-draw[data-hover-cursor='grabbing'] {
+    cursor: grabbing;
+  }
+
+  .ink-draw[data-hover-cursor='nwse-resize'] {
+    cursor: nwse-resize;
+  }
+
+  .ink-draw[data-hover-cursor='nesw-resize'] {
+    cursor: nesw-resize;
+  }
+
   .ink-draw-layer {
     position: absolute;
     inset: 0;
@@ -1767,32 +1898,22 @@
     opacity: 1;
   }
 
+  .ink-draw-bg-gl > :global(canvas) {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
   .ink-draw:focus {
     outline: none;
   }
 
-  .ink-draw-text {
-    position: absolute;
-    margin: 0;
-    padding: 0;
-    border: none;
-    outline: 1px dashed var(--ink-annot-outline);
-    outline-offset: 2px;
-    background: transparent;
-    resize: none;
-    overflow: hidden;
-    white-space: pre;
-    line-height: 1.3;
-    caret-color: currentColor;
-    pointer-events: auto;
+  .ink-draw[data-board-tone='light'] :global(.ink-text-editor-wrap) {
+    outline-color: var(--ink-board-outline-light);
   }
 
-  .ink-draw[data-board-tone='light'] .ink-draw-text {
-    outline: 1px dashed var(--ink-board-outline-light);
-  }
-
-  .ink-draw[data-board-tone='dark'] .ink-draw-text {
-    outline: 1px dashed var(--ink-board-outline-dark);
+  .ink-draw[data-board-tone='dark'] :global(.ink-text-editor-wrap) {
+    outline-color: var(--ink-board-outline-dark);
   }
 
   .ink-draw-ring {

@@ -27,9 +27,17 @@ import {
   pointInRect,
   rectFromPoints,
   topItemAt,
+  topTextItemAt,
   unionRect,
   withBBox,
 } from './hitTest.js';
+import {
+  TEXT_MAX_FONT_SIZE,
+  TEXT_MIN_FONT_SIZE,
+  normalizeTextAlign,
+  normalizeTextBgStyle,
+  textBoxMetrics,
+} from './textStyle.js';
 import {
   DRAW_COLOR_KEYS,
   DRAW_SHAPE_KEYS,
@@ -98,12 +106,15 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
  * @property {'text'} kind
  * @property {InkColor} color
  * @property {string} fontFamily
+ * @property {number} [fontWeight]
  * @property {number} fontSize  문서 px(= 화면 굵기 × 6 / 배율)
  * @property {number} x
  * @property {number} y
  * @property {number} w
  * @property {number} h
  * @property {string} text
+ * @property {'left' | 'center' | 'right'} [align]
+ * @property {'none' | 'outline' | 'badge'} [bgStyle]
  * @property {Rect} [bbox]
  *
  * @typedef {Object} MosaicItem  묶음 B(캡처 주석) 전용 — 타입만 예약
@@ -674,8 +685,16 @@ export class InkEngine {
     this.redoStack = [];
     /** @type {string[]} */
     this.selection = [];
-    /** @type {{ id: string | null, x: number, y: number, text: string, color: InkColor, fontSize: number, fontFamily: string } | null} */
+    /** @type {{ id: string | null, x: number, y: number, text: string, color: InkColor, fontSize: number, fontFamily: string, fontWeight?: number, align?: 'left' | 'center' | 'right', bgStyle?: 'none' | 'outline' | 'badge' } | null} */
     this.editing = null;
+    /** @type {'left' | 'center' | 'right'} */
+    this.textAlign = 'left';
+    /** @type {'none' | 'outline' | 'badge'} */
+    this.textBgStyle = 'none';
+    /** @type {string | null} */
+    this.hoveredTextId = null;
+    /** @type {import('./hitTest.js').Handle | null} */
+    this.hoveredHandle = null;
     this.helpOpen = false;
     /** @type {{ x: number, y: number } | null} */
     this.cursor = null;
@@ -873,6 +892,16 @@ export class InkEngine {
       helpOpen: this.helpOpen,
       selection: this.selection.slice(),
       selectionBox: this.selectionBox(),
+      selectedText: this.selectedTextItem(),
+      hoverBox: this.hoverBox(),
+      hoverCursor: this.hoverCursor(),
+      textAlign: this.textAlign,
+      textBgStyle: this.textBgStyle,
+      gestureKind: this.gesture?.kind ?? null,
+      resizingFontPx:
+        this.gesture?.kind === 'resize' && this.gesture.fontAfter != null
+          ? Math.max(1, Math.round(this.gesture.fontAfter * this.view.s))
+          : null,
       editing: this.editing ? { ...this.editing } : null,
       panning: this.tool === 'pan',
       canUndo: this.canUndo,
@@ -930,6 +959,100 @@ export class InkEngine {
       else boxes.push(it.bbox ?? null);
     }
     return unionRect(boxes);
+  }
+
+  /**
+   * 단일 선택된 TextItem(없거나 복수 선택/다른 종류면 null).
+   * @returns {TextItem | null}
+   */
+  selectedTextItem() {
+    if (this.selection.length !== 1) return null;
+    const it = this.items.find((i) => i.id === this.selection[0]);
+    return it && it.kind === 'text' ? it : null;
+  }
+
+  /**
+   * 글자 도구 호버 외곽선 사각형(선택 중·편집 중·드래그 중에는 숨김).
+   * @returns {Rect | null}
+   */
+  hoverBox() {
+    if (this.editing || this.gesture || this.tool !== 'text' || !this.hoveredTextId) return null;
+    if (this.selection.includes(this.hoveredTextId)) return null;
+    const it = this.items.find((i) => i.id === this.hoveredTextId);
+    if (!it || it.kind !== 'text') return null;
+    return it.bbox ?? { x: it.x, y: it.y, w: it.w, h: it.h };
+  }
+
+  /**
+   * 글자·고르기 도구에서의 문맥 커서('nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null).
+   * @returns {'nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null}
+   */
+  hoverCursor() {
+    if (this.editing) return null;
+    const g = this.gesture;
+    if (g?.kind === 'move') return 'grabbing';
+    if (g?.kind === 'resize') return g.handle === 'nw' || g.handle === 'se' ? 'nwse-resize' : 'nesw-resize';
+    if (this.tool !== 'text' && this.tool !== 'select') return null;
+    if (this.hoveredHandle) {
+      return this.hoveredHandle === 'nw' || this.hoveredHandle === 'se' ? 'nwse-resize' : 'nesw-resize';
+    }
+    if (this.hoveredTextId) return 'move';
+    return null;
+  }
+
+  /**
+   * 글자 본문 측정 + 배경 스타일(badge 패딩 등) 반영 최종 상자 치수.
+   * @param {string} text
+   * @param {number} fontSize
+   * @param {string} fontFamily
+   * @param {number | undefined} [fontWeight]
+   * @param {'none' | 'outline' | 'badge'} [bgStyle='none']
+   */
+  measureTextBox(text, fontSize, fontFamily, fontWeight = undefined, bgStyle = 'none') {
+    const raw = this.measureText(text, fontSize, fontFamily, fontWeight);
+    const m = textBoxMetrics(raw.w, raw.h, fontSize, bgStyle);
+    return { w: m.w, h: m.h, padX: m.padX, padY: m.padY, radius: m.radius };
+  }
+
+  /**
+   * 커서 아래 텍스트/핸들 호버 상태 갱신. 바뀔 때만 active rev를 올린다.
+   * @param {{ x: number, y: number }} d
+   */
+  updateTextHover(d) {
+    let nextId = null;
+    /** @type {import('./hitTest.js').Handle | null} */
+    let nextHandle = null;
+    if (!this.editing && !this.gesture && (this.tool === 'text' || this.tool === 'select')) {
+      const s = this.view.s;
+      const box = this.selectionBox();
+      if (box && this.selection.length === 1) {
+        nextHandle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s);
+      }
+      if (!nextHandle) {
+        const idx =
+          this.tool === 'text'
+            ? topTextItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s)
+            : topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+        if (idx >= 0) nextId = this.items[idx].id;
+      }
+    }
+    if (nextId !== this.hoveredTextId || nextHandle !== this.hoveredHandle) {
+      this.hoveredTextId = nextId;
+      this.hoveredHandle = nextHandle;
+      this.revs.active++;
+      return true;
+    }
+    return false;
+  }
+
+  clearHover() {
+    if (this.hoveredTextId !== null || this.hoveredHandle !== null) {
+      this.hoveredTextId = null;
+      this.hoveredHandle = null;
+      this.revs.active++;
+      return true;
+    }
+    return false;
   }
 
   /** 문서가 비었는지(보관 판단). */
@@ -1165,7 +1288,7 @@ export class InkEngine {
         if (it.kind === 'text') {
           const fontSize = Math.max(4 * k, it.fontSize + dir * TEXT_SIZE_MUL * k);
           if (Math.abs(fontSize - it.fontSize) < EPS) return null;
-          const sz = this.measureText(it.text, fontSize, it.fontFamily, /** @type {any} */ (it).fontWeight);
+          const sz = this.measureTextBox(it.text, fontSize, it.fontFamily, /** @type {any} */ (it).fontWeight, it.bgStyle);
           return { fontSize, w: sz.w, h: sz.h };
         }
         return null;
@@ -1211,6 +1334,7 @@ export class InkEngine {
     }
     if (this.editing) this.commitText();
     if (tool !== 'select' && tool !== 'pan' && this.selection.length) this.selection = [];
+    this.clearHover();
     if (tool === 'pan') {
       if (this.tool !== 'pan') this.prevTool = this.tool;
     } else {
@@ -1247,11 +1371,23 @@ export class InkEngine {
   setWidth(px) {
     if (!Number.isFinite(px)) return false;
     const w = clamp(px, MIN_WIDTH_PX, MAX_WIDTH_PX);
-    if (Math.abs(w - this.widthPx) < EPS) return false;
+    const nextFontSize = (w * TEXT_SIZE_MUL) / this.view.s;
+    let changed = Math.abs(w - this.widthPx) >= EPS;
     this.widthPx = w;
     if (this.editing) {
-      this.editing = { ...this.editing, fontSize: (w * TEXT_SIZE_MUL) / this.view.s };
+      if (Math.abs(this.editing.fontSize - nextFontSize) >= EPS) {
+        this.editing = { ...this.editing, fontSize: nextFontSize };
+        changed = true;
+      }
+    } else if (this.tool === 'text' && this.selection.length) {
+      const updated = this.setAttrSelected((it) => {
+        if (it.kind !== 'text' || Math.abs(it.fontSize - nextFontSize) < EPS) return null;
+        const sz = this.measureTextBox(it.text, nextFontSize, it.fontFamily, /** @type {any} */ (it).fontWeight, it.bgStyle);
+        return { fontSize: nextFontSize, w: sz.w, h: sz.h };
+      });
+      if (updated) changed = true;
     }
+    if (!changed) return false;
     this.revs.active++;
     return true;
   }
@@ -1420,6 +1556,7 @@ export class InkEngine {
    * @param {number} dy
    */
   openText(dx, dy) {
+    this.clearHover();
     this.editing = {
       id: null,
       x: dx,
@@ -1428,18 +1565,23 @@ export class InkEngine {
       color: this.color,
       fontSize: (this.widthPx * TEXT_SIZE_MUL) / this.view.s,
       fontFamily: DEFAULT_FONT_FAMILY,
+      align: this.textAlign,
+      bgStyle: this.textBgStyle,
     };
     this.revs.active++;
   }
 
   /**
-   * 고르기 뒤 더블클릭 — 글자 다시 고치기.
+   * 글자 다시 고치기(고르기·글자 도구 더블클릭 / Enter / 편집 버튼).
    * @param {string} id
    */
   editTextItem(id) {
     const it = this.items.find((i) => i.id === id);
     if (!it || it.kind !== 'text') return false;
+    this.clearHover();
     const fontWeight = /** @type {any} */ (it).fontWeight;
+    const align = normalizeTextAlign(it.align);
+    const bgStyle = normalizeTextBgStyle(it.bgStyle);
     this.editing = {
       id,
       x: it.x,
@@ -1449,6 +1591,8 @@ export class InkEngine {
       fontSize: it.fontSize,
       fontFamily: it.fontFamily,
       ...(fontWeight != null ? { fontWeight } : {}),
+      align,
+      bgStyle,
     };
     this.hidden = new Set([id]);
     this.revs.hidden++;
@@ -1464,7 +1608,195 @@ export class InkEngine {
     this.notify();
   }
 
-  /** 글자 입력 끝(Esc·바깥 클릭). 빈 글자는 만들지 않는다. */
+  /**
+   * 편집 중인 글상자 위치 이동(문서 좌표 Δ). 입력·IME 조합을 깨지 않는다.
+   * @param {number} dx
+   * @param {number} dy
+   */
+  moveEditing(dx, dy) {
+    if (!this.editing || (!Number.isFinite(dx) && !Number.isFinite(dy))) return false;
+    const nx = this.editing.x + (Number.isFinite(dx) ? dx : 0);
+    const ny = this.editing.y + (Number.isFinite(dy) ? dy : 0);
+    if (Math.abs(nx - this.editing.x) < EPS && Math.abs(ny - this.editing.y) < EPS) return false;
+    this.editing = { ...this.editing, x: nx, y: ny };
+    this.revs.active++;
+    return true;
+  }
+
+  /**
+   * 편집 중인 글상자 좌표를 직접 지정(문서 좌표).
+   * @param {number} x
+   * @param {number} y
+   */
+  setEditingPosition(x, y) {
+    if (!this.editing || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (Math.abs(x - this.editing.x) < EPS && Math.abs(y - this.editing.y) < EPS) return false;
+    this.editing = { ...this.editing, x, y };
+    this.revs.active++;
+    return true;
+  }
+
+  /**
+   * 글자 정렬 변경 — 편집 중이면 editing에, 선택 중이면 선택된 텍스트 항목에(Undo 가능) 반영하고 기본값으로 기억한다.
+   * @param {'left' | 'center' | 'right'} align
+   */
+  setTextAlign(align) {
+    const next = normalizeTextAlign(align);
+    this.textAlign = next;
+    if (this.editing) {
+      if (normalizeTextAlign(this.editing.align) === next) return false;
+      this.editing = { ...this.editing, align: next };
+      this.revs.active++;
+      return true;
+    }
+    if (this.selection.length) {
+      const updated = this.setAttrSelected((it) => {
+        if (it.kind !== 'text' || normalizeTextAlign(it.align) === next) return null;
+        return { align: next };
+      });
+      if (updated) this.revs.active++;
+      return updated;
+    }
+    return false;
+  }
+
+  /**
+   * 글자 배경 스타일('none' | 'outline' | 'badge') 변경 — 배지 토글 시 패딩 차이만큼 좌표를 보정해 글자 본문이 튀지 않게 한다.
+   * @param {'none' | 'outline' | 'badge'} bgStyle
+   */
+  setTextBgStyle(bgStyle) {
+    const next = normalizeTextBgStyle(bgStyle);
+    this.textBgStyle = next;
+    if (this.editing) {
+      const prev = normalizeTextBgStyle(this.editing.bgStyle);
+      if (prev === next) return false;
+      const fs = this.editing.fontSize;
+      const prevPad = textBoxMetrics(fs, fs * TEXT_LINE_HEIGHT, fs, prev);
+      const nextPad = textBoxMetrics(fs, fs * TEXT_LINE_HEIGHT, fs, next);
+      this.editing = {
+        ...this.editing,
+        bgStyle: next,
+        x: this.editing.x + (prevPad.padX - nextPad.padX),
+        y: this.editing.y + (prevPad.padY - nextPad.padY),
+      };
+      this.revs.active++;
+      return true;
+    }
+    if (this.selection.length) {
+      const updated = this.setAttrSelected((it) => {
+        if (it.kind !== 'text') return null;
+        const prev = normalizeTextBgStyle(it.bgStyle);
+        if (prev === next) return null;
+        const prevSz = this.measureTextBox(it.text, it.fontSize, it.fontFamily, /** @type {any} */ (it).fontWeight, prev);
+        const nextSz = this.measureTextBox(it.text, it.fontSize, it.fontFamily, /** @type {any} */ (it).fontWeight, next);
+        return {
+          bgStyle: next,
+          x: it.x + (prevSz.padX - nextSz.padX),
+          y: it.y + (prevSz.padY - nextSz.padY),
+          w: nextSz.w,
+          h: nextSz.h,
+        };
+      });
+      if (updated) this.revs.active++;
+      return updated;
+    }
+    return false;
+  }
+
+  /**
+   * 글꼴·굵기 변경 — 편집 중이면 editing에, 선택 중이면 선택된 텍스트 항목에(Undo 가능) 반영한다.
+   * @param {string} fontFamily
+   * @param {number} [fontWeight]
+   */
+  setTextFont(fontFamily, fontWeight = undefined) {
+    if (!fontFamily) return false;
+    if (this.editing) {
+      const curW = /** @type {any} */ (this.editing).fontWeight;
+      const nextW = fontWeight !== undefined ? fontWeight : curW;
+      if (this.editing.fontFamily === fontFamily && curW === nextW) return false;
+      this.editing = {
+        ...this.editing,
+        fontFamily,
+        ...(nextW !== undefined ? { fontWeight: nextW } : {}),
+      };
+      this.revs.active++;
+      return true;
+    }
+    if (this.selection.length) {
+      const updated = this.setAttrSelected((it) => {
+        if (it.kind !== 'text') return null;
+        const prevW = /** @type {any} */ (it).fontWeight;
+        const nextW = fontWeight !== undefined ? fontWeight : prevW;
+        if (it.fontFamily === fontFamily && prevW === nextW) return null;
+        const sz = this.measureTextBox(it.text, it.fontSize, fontFamily, nextW, it.bgStyle);
+        /** @type {Record<string, any>} */
+        const patch = { fontFamily, w: sz.w, h: sz.h };
+        if (nextW !== undefined) patch.fontWeight = nextW;
+        return patch;
+      });
+      if (updated) this.revs.active++;
+      return updated;
+    }
+    return false;
+  }
+
+  /** 선택된 항목 삭제(Undo 가능한 단일 remove 명령). */
+  deleteSelected() {
+    if (!this.selection.length) return false;
+    const ids = new Set(this.selection);
+    const entries = this.items.map((item, index) => ({ index, item })).filter((e) => ids.has(e.item.id));
+    if (!entries.length) {
+      this.selection = [];
+      this.revs.active++;
+      return false;
+    }
+    this.selection = [];
+    this.clearHover();
+    this.push({ type: 'remove', page: this.doc.activePage, entries });
+    this.revs.active++;
+    return true;
+  }
+
+  /**
+   * 선택된 항목 복제(살짝 비켜서 배치하고 복제본을 선택).
+   * @param {number} [offsetCssX=20]
+   * @param {number} [offsetCssY=20]
+   */
+  duplicateSelected(offsetCssX = 20, offsetCssY = 20) {
+    if (!this.selection.length) return false;
+    const ids = new Set(this.selection);
+    const dx = offsetCssX / this.view.s;
+    const dy = offsetCssY / this.view.s;
+    const page = this.doc.activePage;
+    /** @type {string[]} */
+    const nextSel = [];
+    for (const it of this.items) {
+      if (!ids.has(it.id)) continue;
+      const cloned = translateItem({ ...it, id: this.nextId() }, dx, dy);
+      this.push({ type: 'add', page, item: cloned });
+      nextSel.push(cloned.id);
+    }
+    if (!nextSel.length) return false;
+    this.selection = nextSel;
+    this.clearHover();
+    this.revs.active++;
+    return true;
+  }
+
+  /**
+   * 선택된 항목 미세 이동(문서 좌표 Δ, Undo 가능한 move 명령).
+   * @param {number} dx
+   * @param {number} dy
+   */
+  nudgeSelected(dx, dy) {
+    if (!this.selection.length || (Math.abs(dx) < EPS && Math.abs(dy) < EPS)) return false;
+    const ids = this.selection.slice();
+    this.push({ type: 'move', page: this.doc.activePage, ids, dx, dy });
+    this.revs.active++;
+    return true;
+  }
+
+  /** 글자 입력 끝(Esc·Ctrl+Enter·바깥 클릭). 빈 글자는 만들지 않는다. */
   commitText() {
     const e = this.editing;
     if (!e) return false;
@@ -1481,6 +1813,7 @@ export class InkEngine {
       const it = this.items[index];
       if (!it || it.kind !== 'text') return false;
       if (blank) {
+        this.selection = this.selection.filter((id) => id !== it.id);
         this.push({ type: 'remove', page, entries: [{ index, item: it }] });
         return true;
       }
@@ -1491,17 +1824,41 @@ export class InkEngine {
       const prevWeight = /** @type {any} */ (it).fontWeight;
       const rawNextWeight = /** @type {any} */ (e).fontWeight;
       const nextWeight = rawNextWeight !== undefined ? rawNextWeight : prevWeight;
-      if (it.text === e.text && it.color === e.color && prevFamily === nextFamily && prevSize === nextSize && prevWeight === nextWeight) {
+      const prevAlign = normalizeTextAlign(it.align);
+      const nextAlign = e.align !== undefined ? normalizeTextAlign(e.align) : prevAlign;
+      const prevBgStyle = normalizeTextBgStyle(it.bgStyle);
+      const nextBgStyle = e.bgStyle !== undefined ? normalizeTextBgStyle(e.bgStyle) : prevBgStyle;
+      const nextX = Number.isFinite(e.x) ? e.x : it.x;
+      const nextY = Number.isFinite(e.y) ? e.y : it.y;
+      if (
+        it.text === e.text &&
+        it.color === e.color &&
+        prevFamily === nextFamily &&
+        prevSize === nextSize &&
+        prevWeight === nextWeight &&
+        prevAlign === nextAlign &&
+        prevBgStyle === nextBgStyle &&
+        Math.abs(it.x - nextX) < EPS &&
+        Math.abs(it.y - nextY) < EPS
+      ) {
         return false;
       }
-      const sz = this.measureText(e.text, nextSize, nextFamily, nextWeight);
+      const sz = this.measureTextBox(e.text, nextSize, nextFamily, nextWeight, nextBgStyle);
       /** @type {Record<string, any>} */
-      const patch = { text: e.text, color: e.color, fontFamily: nextFamily, fontSize: nextSize, w: sz.w, h: sz.h };
+      const patch = { text: e.text, color: e.color, fontFamily: nextFamily, fontSize: nextSize, x: nextX, y: nextY, w: sz.w, h: sz.h };
       /** @type {Record<string, any>} */
-      const prev = { text: it.text, color: it.color, fontFamily: prevFamily, fontSize: prevSize, w: it.w, h: it.h };
+      const prev = { text: it.text, color: it.color, fontFamily: prevFamily, fontSize: prevSize, x: it.x, y: it.y, w: it.w, h: it.h };
       if (nextWeight !== undefined || prevWeight !== undefined) {
         patch.fontWeight = nextWeight;
         prev.fontWeight = prevWeight;
+      }
+      if (nextAlign !== prevAlign || it.align !== undefined) {
+        patch.align = nextAlign;
+        prev.align = it.align;
+      }
+      if (nextBgStyle !== prevBgStyle || it.bgStyle !== undefined) {
+        patch.bgStyle = nextBgStyle;
+        prev.bgStyle = it.bgStyle;
       }
       this.push({
         type: 'setAttr',
@@ -1514,7 +1871,9 @@ export class InkEngine {
     }
     if (blank) return false;
     const fontWeight = /** @type {any} */ (e).fontWeight;
-    const sz = this.measureText(e.text, e.fontSize, e.fontFamily, fontWeight);
+    const align = normalizeTextAlign(e.align);
+    const bgStyle = normalizeTextBgStyle(e.bgStyle);
+    const sz = this.measureTextBox(e.text, e.fontSize, e.fontFamily, fontWeight, bgStyle);
     /** @type {TextItem} */
     const item = withBBox({
       id: this.nextId(),
@@ -1522,6 +1881,8 @@ export class InkEngine {
       color: e.color,
       fontFamily: e.fontFamily,
       ...(fontWeight != null ? { fontWeight } : {}),
+      ...(align !== 'left' ? { align } : {}),
+      ...(bgStyle !== 'none' ? { bgStyle } : {}),
       fontSize: e.fontSize,
       x: e.x,
       y: e.y,
@@ -1617,12 +1978,53 @@ export class InkEngine {
     if (this.tool === 'pen' || this.tool === 'marker') this.startDraw(e, d);
     else if (this.tool === 'eraser') this.startErase(d);
     else if (this.tool === 'select') this.startSelect(e, d);
-    else if (this.tool === 'text') {
-      this.openText(d.x, d.y);
-      this.gesture = { kind: 'swallow' };
-    }
+    else if (this.tool === 'text') this.startTextToolPointerDown(e, d);
     this.notify();
     return [...fx, ...this.takeEffects()];
+  }
+
+  /**
+   * 글자 도구 포인터 다운 — 모서리 핸들 리사이즈 · 기존 글자 선택/이동(Alt=복제) · 빈 공간 해제/새 글자.
+   * @param {PointerSample} e
+   * @param {{ x: number, y: number }} d
+   */
+  startTextToolPointerDown(e, d) {
+    const s = this.view.s;
+    const box = this.selectionBox();
+    if (box && this.selection.length === 1) {
+      const handle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s);
+      const it = this.items.find((i) => i.id === this.selection[0]);
+      if (handle && it?.kind === 'text') {
+        const before = itemGeomRect(it);
+        const fixed = {
+          x: handle === 'nw' || handle === 'sw' ? before.x + before.w : before.x,
+          y: handle === 'nw' || handle === 'ne' ? before.y + before.h : before.y,
+        };
+        this.hoveredHandle = handle;
+        this.gesture = { kind: 'resize', id: it.id, handle, before, fixed, after: null, fontBefore: it.fontSize };
+        this.revs.active++;
+        return;
+      }
+    }
+    const idx = topTextItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+    if (idx >= 0) {
+      const it = this.items[idx];
+      this.selection = [it.id];
+      this.hoveredTextId = it.id;
+      this.hoveredHandle = null;
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: [it.id], moved: false, duplicate: Boolean(e.altKey) };
+      this.revs.active++;
+      return;
+    }
+    if (this.selection.length > 0) {
+      this.selection = [];
+      this.clearHover();
+      this.gesture = { kind: 'swallow' };
+      this.revs.active++;
+      return;
+    }
+    this.openText(d.x, d.y);
+    this.gesture = { kind: 'swallow' };
   }
 
   /** @returns {InkEffect[]} */
@@ -1657,7 +2059,10 @@ export class InkEngine {
       return [];
     }
     const g = this.gesture;
-    if (!g) return [];
+    if (!g) {
+      if (this.updateTextHover(this.docPoint(e)) && emitNotify) this.notify();
+      return [];
+    }
     const d = this.docPoint(e);
     if (g.kind === 'draw') this.addDrawSample(e, d);
     else if (g.kind === 'erase') this.eraseTo(d);
@@ -1666,8 +2071,10 @@ export class InkEngine {
       g.dy = d.y - g.start.y;
       if (!g.moved && Math.hypot(g.dx, g.dy) * this.view.s >= 1) {
         g.moved = true;
-        this.hidden = new Set(g.ids);
-        this.revs.hidden++;
+        if (!g.duplicate) {
+          this.hidden = new Set(g.ids);
+          this.revs.hidden++;
+        }
       }
       this.revs.active++;
     } else if (g.kind === 'resize') this.updateResize(d);
@@ -1718,9 +2125,10 @@ export class InkEngine {
     return [...this.takeEffects(), ...fx];
   }
 
-  /** 포인터가 창을 떠남 — 가장자리 밀기 멈춤. */
+  /** 포인터가 창을 떠남 — 가장자리 밀기 멈춤 · 호버 해제. */
   pointerLeave() {
     this.cursor = null;
+    if (this.clearHover()) this.notify();
   }
 
   /** 포인터 취소 — 그리던 것을 버린다. */
@@ -1731,13 +2139,14 @@ export class InkEngine {
   }
 
   /**
-   * 더블클릭: 고르기 도구에서 글자 위면 다시 고치기.
+   * 더블클릭: 고르기·글자 도구에서 글자 위면 다시 고치기.
    * @param {PointerSample} e
    */
   doubleClick(e) {
-    if (this.tool !== 'select' || this.editing) return [];
+    if ((this.tool !== 'select' && this.tool !== 'text') || this.editing) return [];
     const d = this.docPoint(e);
-    const idx = topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / this.view.s);
+    const tol = SELECT_TOLERANCE_PX / this.view.s;
+    const idx = this.tool === 'text' ? topTextItemAt(this.items, d.x, d.y, tol) : topItemAt(this.items, d.x, d.y, tol);
     const it = idx >= 0 ? this.items[idx] : null;
     if (it?.kind === 'text') {
       this.selection = [it.id];
@@ -2039,9 +2448,9 @@ export class InkEngine {
       if (e.shiftKey) {
         if (!this.selection.includes(id)) this.selection = [...this.selection, id];
       } else if (!this.selection.includes(id)) this.selection = [id];
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false };
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
     } else if (box && pointInRect(box, d.x, d.y)) {
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false };
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
     } else {
       this.selection = [];
       this.gesture = { kind: 'marquee', start: d, end: d };
@@ -2057,16 +2466,25 @@ export class InkEngine {
     if (!it) return;
     let after = rectFromPoints(g.fixed.x, g.fixed.y, d.x, d.y);
     if (it.kind === 'text' && g.before.h > EPS) {
-      const k = Math.max(min / g.before.h, after.h / g.before.h);
-      const w = g.before.w * k;
-      const h = g.before.h * k;
+      const baseFont = g.fontBefore ?? it.fontSize;
+      const minFont = Math.min(baseFont, TEXT_MIN_FONT_SIZE / this.view.s);
+      const maxFont = Math.max(baseFont, TEXT_MAX_FONT_SIZE / this.view.s);
+      const minK = Math.max(min / g.before.h, baseFont > EPS ? minFont / baseFont : 0);
+      const maxK = baseFont > EPS ? maxFont / baseFont : Number.POSITIVE_INFINITY;
+      const bw = g.before.w;
+      const bh = g.before.h;
+      const denom = bw * bw + bh * bh;
+      const rawK = denom > EPS ? (after.w * bw + after.h * bh) / denom : after.h / bh;
+      const k = clamp(rawK, minK, maxK);
+      const w = bw * k;
+      const h = bh * k;
       after = {
         x: d.x < g.fixed.x ? g.fixed.x - w : g.fixed.x,
         y: d.y < g.fixed.y ? g.fixed.y - h : g.fixed.y,
         w,
         h,
       };
-      g.fontAfter = (g.fontBefore ?? it.fontSize) * k;
+      g.fontAfter = baseFont * k;
     } else {
       if (g.before.w > EPS) after.w = Math.max(min, after.w);
       else after = { ...after, x: g.before.x, w: 0 };
@@ -2083,13 +2501,27 @@ export class InkEngine {
 
   finishMove() {
     const g = this.gesture;
-    if (g.moved) {
+    if (!g.moved) return;
+    if (this.hidden.size) {
       this.hidden = new Set();
       this.revs.hidden++;
-      if (Math.abs(g.dx) > EPS || Math.abs(g.dy) > EPS) {
-        this.push({ type: 'move', page: this.doc.activePage, ids: g.ids, dx: g.dx, dy: g.dy });
-      }
     }
+    if (Math.abs(g.dx) <= EPS && Math.abs(g.dy) <= EPS) return;
+    if (g.duplicate) {
+      const ids = new Set(g.ids);
+      const page = this.doc.activePage;
+      /** @type {string[]} */
+      const nextSel = [];
+      for (const it of this.items) {
+        if (!ids.has(it.id)) continue;
+        const cloned = translateItem({ ...it, id: this.nextId() }, g.dx, g.dy);
+        this.push({ type: 'add', page, item: cloned });
+        nextSel.push(cloned.id);
+      }
+      if (nextSel.length) this.selection = nextSel;
+      return;
+    }
+    this.push({ type: 'move', page: this.doc.activePage, ids: g.ids, dx: g.dx, dy: g.dy });
   }
 
   finishResize() {
@@ -2223,9 +2655,16 @@ export class InkEngine {
       this.notify();
     }
     if (this.ime.blocks(e, t)) return { handled: false, effects };
+    const primary = this.platform === 'macos' ? Boolean(e.metaKey) : Boolean(e.ctrlKey);
+    const otherMod = this.platform === 'macos' ? Boolean(e.ctrlKey) : Boolean(e.metaKey);
     if (this.editing) {
       if (e.code === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         effects.push(...this.escape());
+        this.notify();
+        return { handled: true, effects: [...effects, ...this.takeEffects()] };
+      }
+      if (primary && !otherMod && !e.altKey && !e.shiftKey && (e.code === 'Enter' || e.code === 'NumpadEnter')) {
+        this.commitText();
         this.notify();
         return { handled: true, effects: [...effects, ...this.takeEffects()] };
       }
@@ -2234,6 +2673,40 @@ export class InkEngine {
     const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
     if (this.suggestion && !this.gesture && plain && (e.code === 'Enter' || e.code === 'NumpadEnter')) {
       return { handled: true, effects: [...effects, ...this.acceptSuggestion()] };
+    }
+    if (!this.gesture && this.selection.length > 0) {
+      if (plain && (e.code === 'Delete' || e.code === 'Backspace')) {
+        if (this.deleteSelected()) this.notify();
+        return { handled: true, effects: [...effects, ...this.takeEffects()] };
+      }
+      if (
+        plain &&
+        !this.suggestion &&
+        (e.code === 'F2' || (this.doc.mode !== 'capture' && (e.code === 'Enter' || e.code === 'NumpadEnter')))
+      ) {
+        const selText = this.selectedTextItem();
+        if (selText) {
+          this.editTextItem(selText.id);
+          this.notify();
+          return { handled: true, effects: [...effects, ...this.takeEffects()] };
+        }
+      }
+      if (primary && !otherMod && !e.altKey && !e.shiftKey && e.code === 'KeyD') {
+        if (!e.repeat && this.duplicateSelected()) this.notify();
+        return { handled: true, effects: [...effects, ...this.takeEffects()] };
+      }
+      if (
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown')
+      ) {
+        const step = (e.shiftKey ? 10 : 1) / this.view.s;
+        const dx = e.code === 'ArrowLeft' ? -step : e.code === 'ArrowRight' ? step : 0;
+        const dy = e.code === 'ArrowUp' ? -step : e.code === 'ArrowDown' ? step : 0;
+        if (this.nudgeSelected(dx, dy)) this.notify();
+        return { handled: true, effects: [...effects, ...this.takeEffects()] };
+      }
     }
     if (e.code === 'Tab') return { handled: true, effects };
     if (e.code && MOD_CODES.has(e.code)) return { handled: e.code.startsWith('Alt'), effects };
@@ -2402,6 +2875,7 @@ export class InkEngine {
     this.undoStack = [];
     this.redoStack = [];
     this.selection = [];
+    this.clearHover();
     this.editing = null;
     this.gesture = null;
     this.hidden = new Set();
@@ -2442,6 +2916,7 @@ export class InkEngine {
     if (this.editing) this.commitText();
     this.cancelGesture();
     this.selection = [];
+    this.clearHover();
     if (this.hidden.size) {
       this.hidden = new Set();
       this.revs.hidden++;

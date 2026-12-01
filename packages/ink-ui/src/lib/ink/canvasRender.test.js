@@ -488,3 +488,36 @@ test('drawMosaic은 imageOriginX/Y 오프셋으로 음수 문서 좌표와 모�
   );
   assert.equal(r3.calls('drawImage').length, 0);
 });
+
+test('drawBackground transparentWhenLoading=true는 로딩 중 투명 유지, bgFailed 시 플레이스홀더 표시', () => {
+  const loadingRec = recorder();
+  drawBackground(loadingRec.ctx, {
+    background: 'frame',
+    image: null,
+    bgFailed: false,
+    transparentWhenLoading: true,
+    view: { s: 1, tx: 0, ty: 0 },
+    dpr: 1,
+    docSize: { w: 100, h: 100 },
+    canvasW: 100,
+    canvasH: 100,
+  });
+  assert.equal(loadingRec.calls('fillRect').length, 0);
+  assert.deepEqual(loadingRec.calls('clearRect')[0], ['clearRect', 0, 0, 100, 100]);
+
+  const failedRec = recorder();
+  drawBackground(failedRec.ctx, {
+    background: 'frame',
+    image: null,
+    bgFailed: true,
+    zoomLinked: false,
+    transparentWhenLoading: true,
+    view: { s: 1, tx: 0, ty: 0 },
+    dpr: 1,
+    docSize: { w: 100, h: 100 },
+    canvasW: 100,
+    canvasH: 100,
+  });
+  assert.equal(failedRec.calls('fillRect').length, 1);
+  assert.equal(failedRec.calls('clearRect').length, 0);
+});

@@ -4,6 +4,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui/models/theme.js';
   import { prewarmBoardAssets } from '@screen-ink/ui/ink/boardSurface.js';
+  import { prewarmWebglBg } from '@screen-ink/ui/ink/webglBg.js';
   import { DEFAULT_DARK_BOARD_ID, DEFAULT_LIGHT_BOARD_ID } from '@screen-ink/ui/ink/boardTemplates.js';
   import { computePopoverFit } from '@screen-ink/ui/models/popoverFit.js';
   import { locale, syncLang, t } from '@screen-ink/ui/i18n/index.svelte.js';
@@ -73,6 +74,7 @@
           const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
           prewarmBoardAssets(DEFAULT_LIGHT_BOARD_ID, { physW, physH });
           prewarmBoardAssets(DEFAULT_DARK_BOARD_ID, { physW, physH });
+          prewarmWebglBg();
           if (DrawOverlayComp) return;
           void loadDrawOverlay().then((m) => {
             if (alive) DrawOverlayComp = m.default;
@@ -131,8 +133,18 @@
         syncLang(e.state);
         if (e.state.mode) mode = e.state.mode;
       } else if (e.type === 'draw') {
-        // 세션이 상태보다 먼저 온다 — 상태가 draw로 바뀌는 순간 이미 쥐고 있다
+        // 세션이 상태보다 먼저 온다 — 오버레이 창은 무거운 전체 state 브로드캐스트를 기다리지 않고 즉시 판서 화면으로 전환한다
         drawSession = e.draw;
+        if (view === 'overlay' && e.draw) {
+          mode = {
+            mode: 'draw',
+            session: e.draw.session,
+            board: Boolean(e.draw.board),
+            monitorId: e.draw.monitor?.id ?? 0,
+            startedMs: 0,
+            zoomLinked: Boolean(e.draw.zoomLinked),
+          };
+        }
       }
     });
     const unwatch = watchSystemTheme((dark) => (systemDark = dark));

@@ -18,7 +18,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassW, SetWindowPos, ShowWindow, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SW_HIDE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -120,6 +120,23 @@ fn invalidate(hwnd: isize, r: PhysRect) {
     unsafe { InvalidateRect(hwnd as HWND, &rc, 0) };
 }
 
+fn show_and_paint(hwnd: isize, bounds: PhysRect) -> bool {
+    // SAFETY: 우리 창 하나의 위치·표시·동기 페인트. 숨겨진 상태에서 처음 보일 때는 DWM 클로킹 상태로
+    // SetDIBitsToDevice를 끝낸 뒤 해제해 이전 세션 잔상이나 미초기화 프레임 번쩍임을 막는다.
+    unsafe {
+        let was_hidden = IsWindowVisible(hwnd as HWND) == 0;
+        if was_hidden {
+            crate::chrome::set_window_cloaked(hwnd, true);
+        }
+        SetWindowPos(hwnd as HWND, HWND_TOPMOST, bounds.x, bounds.y, bounds.w, bounds.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let ok = RedrawWindow(hwnd as HWND, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW) != 0;
+        if was_hidden {
+            crate::chrome::set_window_cloaked(hwnd, false);
+        }
+        ok
+    }
+}
+
 /// 모니터 id → 정지 화면 창. 메인 스레드 전용(HWND는 정수로만 들고 다닌다).
 #[derive(Default)]
 pub struct Freeze {
@@ -152,6 +169,8 @@ impl Freeze {
         if h.is_null() {
             return None;
         }
+        // Windows 11 DWM 창 열기/닫기 전환 애니메이션과 둥근 모서리·테두리를 꺼서 표시·숨김 시 깜빡임을 막는다.
+        crate::chrome::apply_transparent_canvas(h as isize, true);
         self.windows.insert(monitor, h as isize);
         Some(h as isize)
     }
@@ -164,11 +183,7 @@ impl Freeze {
         }
         let full = Some(PhysRect::new(0, 0, w as i32, h as i32));
         frames().lock().unwrap_or_else(|e| e.into_inner()).insert(hwnd, Painted { bright: bgra, dim: Vec::new(), w: w as i32, h: h as i32, highlight: full });
-        // SAFETY: 우리 창 하나의 위치·표시·다시 그리기.
-        unsafe {
-            SetWindowPos(hwnd as HWND, HWND_TOPMOST, bounds.x, bounds.y, bounds.w, bounds.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            RedrawWindow(hwnd as HWND, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW) != 0
-        }
+        show_and_paint(hwnd, bounds)
     }
 
     /// 50% 어둡게 한 정지 화면(+ 처음 강조만 밝게)을 그 모니터 위에 즉시(동기 그리기) 보인다. 성공하면 true.
@@ -180,11 +195,7 @@ impl Freeze {
         }
         let dim = dim_half(&bgra);
         frames().lock().unwrap_or_else(|e| e.into_inner()).insert(hwnd, Painted { bright: bgra, dim, w: w as i32, h: h as i32, highlight });
-        // SAFETY: 우리 창 하나의 위치·표시·다시 그리기.
-        unsafe {
-            SetWindowPos(hwnd as HWND, HWND_TOPMOST, bounds.x, bounds.y, bounds.w, bounds.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            RedrawWindow(hwnd as HWND, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW) != 0
-        }
+        show_and_paint(hwnd, bounds)
     }
 
     /// 강조(밝게 뚫기)를 옮긴다 — 바뀐 두 사각형만 다시 그린다. `rect`는 모니터 기준 물리 px.

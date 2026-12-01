@@ -14,6 +14,7 @@ export { default as Row } from './components/Row.svelte';
 export { default as Keycap } from './components/Keycap.svelte';
 export { default as Switch } from './components/Switch.svelte';
 export { default as Segmented } from './components/Segmented.svelte';
+export { default as NumberStepper } from './components/NumberStepper.svelte';
 export { default as Banner } from './components/Banner.svelte';
 export { default as Sheet } from './components/Sheet.svelte';
 export { default as Island } from './components/Island.svelte';

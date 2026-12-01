@@ -1,11 +1,10 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
-  import { docToView } from '../ink/coords.js';
-  import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
   import { bakeItem, createCanvasTextMeasurer, renderActive, renderItems, resolveInkColor } from '../ink/canvasRender.js';
   import { annotTarget, computeContentBakedRect, computeLiveClipInset, layerView, mosaicItem } from '../models/captureAnnotate.js';
-  import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, buildFontFamilyStack, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
+  import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
+  import TextOverlayControl from './TextOverlayControl.svelte';
 
   /**
    * 캡처 주석 층(4.9, R-CAP-28) — 판서 엔진(InkEngine)·렌더러(canvasRender)를 그대로 쓰는 얇은 부품.
@@ -13,7 +12,7 @@
    * - 문서 원점 = 주석을 시작한 범위 왼쪽 위(anchorCss), s = 1. 범위를 옮겨도 주석은 화면 같은 자리
    * - 도형 도구 = 엔진 손그림(pen) + 고정 도형(shapeTool), 모자이크 = 이 층이 끌어서 mosaic 항목을 add 명령으로
    * - 포인터 사건은 오버레이(범위 조정·Rust)로 보내지 않는다. 도구가 없으면 pointer-events: none
-   * - 글자: 엔진 editing을 textarea로(Esc = 확정, 한글 조합 보호). 키는 상자 밖으로 새지 않게 막는다
+   * - 글자: TextOverlayControl이 인라인 편집기(Esc·Ctrl/Cmd+Enter 확정, 한글 조합 보호)와 플로팅 도구를 렌더링한다
    * @type {{
    *   engine: import('../ink/inkEngine.js').InkEngine,
    *   tool?: string | null,
@@ -60,11 +59,19 @@
   let activeEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let ringEl = $state(null);
-  /** @type {HTMLTextAreaElement | null} */
-  let taEl = $state(null);
 
   /** @type {import('../ink/inkEngine.js').InkEngine['editing']} */
   let editing = $state.raw(null);
+  /** @type {import('../ink/inkEngine.js').TextItem | null} */
+  let selectedText = $state.raw(null);
+  /** @type {import('../ink/inkEngine.js').Rect | null} */
+  let selectionBox = $state.raw(null);
+  /** @type {'nwse-resize' | 'nesw-resize' | 'move' | 'grabbing' | null} */
+  let hoverCursor = $state(null);
+  /** @type {string | null} */
+  let gestureKind = $state(null);
+  /** @type {number | null} */
+  let resizingFontPx = $state(null);
   let colorCode = $state('R');
   let widthPx = $state(4);
   let eraserCss = $state(16);
@@ -88,8 +95,6 @@
   /** @type {{ start: { x: number, y: number }, end: { x: number, y: number } } | null} */
   let mosaicDrag = null;
   let mosaicRev = 0;
-  /** @type {string | null} */
-  let openedKey = null;
 
   /** @type {{ x: number, y: number, width: number, height: number }} */
   let bakedRect = $state.raw(untrack(() => ({ x: frame.x, y: frame.y, width: frame.width, height: frame.height })));
@@ -206,7 +211,18 @@
       const items = pv.items.slice();
       const m = mosaicDrag ? mosaicItem(mosaicDrag.start, mosaicDrag.end, mosaicBlock, 'preview') : null;
       if (m) items.push(m);
-      activeDirty = renderActive(activeCtx, { items, marquee: null, selectionBox: null }, base, activeDirty);
+      activeDirty = renderActive(
+        activeCtx,
+        {
+          items,
+          marquee: null,
+          selectionBox: e.selectionBox(),
+          hoverBox: e.hoverBox(),
+          handles: e.selection.length === 1,
+        },
+        base,
+        activeDirty,
+      );
     }
     drawn = { doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, layout: layoutKey, image: mosaicImage, mosaic: mosaicRev };
   }
@@ -214,9 +230,34 @@
   function syncDom() {
     const e = engine;
     if (e.editing !== editing) editing = e.editing;
+    const nextSelText = e.selectedTextItem();
+    const nextSelBox = nextSelText ? e.selectionBox() : null;
+    const nextHoverCursor = e.hoverCursor();
+    const nextGestureKind = e.gesture?.kind ?? null;
+    const nextResizingFontPx =
+      e.gesture?.kind === 'resize' && e.gesture.fontAfter != null
+        ? Math.max(1, Math.round(e.gesture.fontAfter * e.view.s))
+        : null;
+    if (nextSelText !== selectedText) selectedText = nextSelText;
+    const selBoxSame =
+      nextSelBox === selectionBox ||
+      (Boolean(nextSelBox && selectionBox) &&
+        nextSelBox.x === selectionBox.x &&
+        nextSelBox.y === selectionBox.y &&
+        nextSelBox.w === selectionBox.w &&
+        nextSelBox.h === selectionBox.h);
+    if (!selBoxSame) selectionBox = nextSelBox;
+    if (nextHoverCursor !== hoverCursor) hoverCursor = nextHoverCursor;
+    if (nextGestureKind !== gestureKind) gestureKind = nextGestureKind;
+    if (nextResizingFontPx !== resizingFontPx) resizingFontPx = nextResizingFontPx;
     colorCode = e.color;
     widthPx = e.widthPx;
     eraserCss = e.eraserRadius * 2;
+  }
+
+  /** @param {EventTarget | null} target */
+  function isTextUiTarget(target) {
+    return typeof Element === 'function' && target instanceof Element && Boolean(target.closest('.ink-text-overlay'));
   }
 
   /**
@@ -248,7 +289,7 @@
 
   /** @param {PointerEvent} ev */
   function handlePointerDown(ev) {
-    if (!tool || ev.target === taEl) return;
+    if (!tool || isTextUiTarget(ev.target)) return;
     ev.stopPropagation();
     ev.preventDefault();
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
@@ -281,7 +322,7 @@
     }
     engine.pointerDown(s);
     if (tool === 'text' && engine.editing && !engine.editing.id) {
-      engine.editing = { ...engine.editing, fontFamily: activeFont, fontWeight: activeWeight };
+      engine.editing = /** @type {any} */ ({ ...engine.editing, fontFamily: activeFont, fontWeight: activeWeight });
       engine.notify();
     }
     schedule();
@@ -299,7 +340,7 @@
       schedule();
       return;
     }
-    if (ev.target === taEl && !engine.gesture) return;
+    if (isTextUiTarget(ev.target) && !engine.gesture) return;
     const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
     const batch = [];
     for (const c of list.length ? list : [ev]) batch.push(sampleOf(c, ev));
@@ -328,7 +369,7 @@
       schedule();
       return;
     }
-    if (ev.target === taEl && !engine.gesture) return;
+    if (isTextUiTarget(ev.target) && !engine.gesture) return;
     engine.pointerUp(sampleOf(ev));
     schedule();
   }
@@ -347,30 +388,25 @@
 
   /** @param {MouseEvent} ev */
   function handleDblClick(ev) {
-    // 도구를 고른 동안 더블클릭은 복사가 아니다(범위 안 그리기)
-    if (tool) ev.stopPropagation();
+    // 도구를 고른 동안 더블클릭은 복사가 아니다(범위 안 그리기 · 텍스트 재편집)
+    if (!tool) return;
+    ev.stopPropagation();
+    if (isTextUiTarget(ev.target)) return;
+    if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    const v = view;
+    engine.doubleClick({
+      x: ev.clientX - rootRect.left - v.tx,
+      y: ev.clientY - rootRect.top - v.ty,
+      t: ev.timeStamp,
+      button: 0,
+    });
+    schedule();
   }
 
   /** @param {MouseEvent} ev */
   function handleContextMenu(ev) {
     ev.preventDefault();
     ev.stopPropagation();
-  }
-
-  /** @param {KeyboardEvent} ev */
-  function handleTextKey(ev) {
-    // 글자 상자 안 키는 캡처 키(Enter 복사·Esc 취소)로 새지 않는다
-    ev.stopPropagation();
-    if ((ev.key === 'Escape' || ev.code === 'Escape') && !ev.isComposing) {
-      ev.preventDefault();
-      engine.commitText();
-      engine.notify();
-    }
-  }
-
-  /** @param {Event} ev */
-  function handleTextInput(ev) {
-    engine.textInput(/** @type {HTMLTextAreaElement} */ (ev.currentTarget).value);
   }
 
   onMount(() => {
@@ -441,44 +477,6 @@
     };
   });
 
-  // 글자 입력 상자가 열리면 포커스(커서는 끝으로)
-  $effect(() => {
-    const ed = editing;
-    const ta = taEl;
-    if (!ed) {
-      openedKey = null;
-      return;
-    }
-    const key = `${ed.id ?? 'new'}|${ed.x}|${ed.y}`;
-    if (!ta || openedKey === key) return;
-    openedKey = key;
-    ta.value = ed.text;
-    ta.focus();
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-    // R2-TXT-0: 앱(맥)이 이 창 웹뷰의 입력 문맥을 지금 입력 문맥으로 바로잡는다 — 한글 조합 글이 이 상자로 오게
-    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ink-text-focus', { detail: 'annot-text' }));
-  });
-
-  let textBox = $derived.by(() => {
-    if (!editing) return null;
-    const p = docToView(editing.x, editing.y, view);
-    const fs = editing.fontSize;
-    const fam = editing.fontFamily || activeFont;
-    const weight = normalizeFontWeight(/** @type {any} */ (editing).fontWeight ?? activeWeight);
-    const m = engine.measureText(editing.text || ' ', editing.fontSize, fam, weight);
-    return {
-      left: p.vx,
-      top: p.vy,
-      fontSize: fs,
-      width: m.w + fs,
-      height: Math.max(m.h, editing.fontSize * TEXT_LINE_HEIGHT),
-      color: resolveInkColor(editing.color, 'frame'),
-      family: fam,
-      familyStack: buildFontFamilyStack(fam),
-      weight,
-    };
-  });
-
   let ring = $derived.by(() => {
     if (tool === 'eraser') return { d: Math.max(10, eraserCss), dot: 0, color: 'var(--ink-pen-W)' };
     if (tool === 'pen' || tool === 'marker') {
@@ -492,6 +490,7 @@
   bind:this={rootEl}
   class="ink-annot {className}"
   data-tool={tool ?? undefined}
+  data-hover-cursor={hoverCursor ?? undefined}
   data-ring={ring ? 'true' : undefined}
   data-live-clip={liveClip ? 'true' : undefined}
   role="application"
@@ -525,40 +524,25 @@
     <canvas bind:this={activeEl} class="ink-annot-layer"></canvas>
   </div>
 
-  {#if textBox}
-    <textarea
-      bind:this={taEl}
-      class="ink-annot-text"
-      aria-label={t('capture.layer.textLabel')}
-      spellcheck="false"
-      autocomplete="off"
-      rows="1"
-      style:left={`${textBox.left}px`}
-      style:top={`${textBox.top}px`}
-      style:width={`${textBox.width}px`}
-      style:height={`${textBox.height}px`}
-      style:font-size={`${textBox.fontSize}px`}
-      style:font-family={textBox.familyStack}
-      style:font-weight={textBox.weight}
-      style:color={textBox.color}
-      oninput={handleTextInput}
-      onkeydown={(ev) => {
-        if (import.meta.env?.DEV) console.error(`[ime] keydown code=${ev.code} composing=${ev.isComposing}`);
-        handleTextKey(ev);
-      }}
-      onkeyup={(ev) => {
-        if (ev.key !== 'Alt' && ev.key !== 'Shift' && ev.key !== 'Control' && ev.key !== 'Meta') {
-          ev.stopPropagation();
-        }
-      }}
-      onpointerdown={(ev) => ev.stopPropagation()}
-      oncompositionstart={() => {
-        if (import.meta.env?.DEV) console.error('[ime] compositionstart');
-        engine.compositionStart();
-      }}
-      oncompositionend={(ev) => engine.compositionEnd(ev.timeStamp)}
-    ></textarea>
-  {/if}
+  <TextOverlayControl
+    {engine}
+    {editing}
+    {selectedText}
+    {selectionBox}
+    {view}
+    viewport={{ w: Math.max(1, frame.width), h: Math.max(1, frame.height) }}
+    background="frame"
+    autoInkColor={true}
+    {activeFont}
+    {activeWeight}
+    {platform}
+    {gestureKind}
+    {resizingFontPx}
+    hideBar={liveClip || !tool}
+    focusDetail="annot-text"
+    stopKeyPropagation={true}
+    ariaLabel={t('capture.layer.textLabel')}
+  />
 
   {#if ring}
     <div
@@ -602,6 +586,22 @@
     cursor: text;
   }
 
+  .ink-annot[data-hover-cursor='move'] {
+    cursor: move;
+  }
+
+  .ink-annot[data-hover-cursor='grabbing'] {
+    cursor: grabbing;
+  }
+
+  .ink-annot[data-hover-cursor='nwse-resize'] {
+    cursor: nwse-resize;
+  }
+
+  .ink-annot[data-hover-cursor='nesw-resize'] {
+    cursor: nesw-resize;
+  }
+
   .ink-annot-stage {
     position: absolute;
     left: 0;
@@ -615,22 +615,6 @@
     width: 100%;
     height: 100%;
     pointer-events: none;
-  }
-
-  .ink-annot-text {
-    position: absolute;
-    margin: 0;
-    padding: 0;
-    border: none;
-    outline: 1px dashed var(--ink-annot-outline);
-    outline-offset: 2px;
-    background: transparent;
-    resize: none;
-    overflow: hidden;
-    white-space: pre;
-    line-height: 1.3;
-    caret-color: currentColor;
-    pointer-events: auto;
   }
 
   .ink-annot-ring {

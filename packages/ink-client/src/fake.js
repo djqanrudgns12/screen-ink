@@ -784,6 +784,14 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           return { ok: false, error: '0~4만 가능해요', state: state() };
         }
       }
+      if (path === 'zoom.startScale') {
+        const n = Number(value);
+        const tenths = Math.round(n * 10);
+        if (!Number.isFinite(n) || Math.abs(n * 10 - tenths) > 1e-6 || tenths < 11 || tenths > 30) {
+          return { ok: false, error: '1.1~3.0 사이로 정해 주세요', state: state() };
+        }
+        value = tenths / 10;
+      }
       if (path === 'pin.mixPool' && (!Array.isArray(value) || value.filter((t) => PIN_THEME_LIST.includes(t)).length === 0)) {
         return { ok: false, error: '최소 1개 이상 선택해야 해요', state: state() };
       }

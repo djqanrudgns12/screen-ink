@@ -832,7 +832,7 @@ impl InkService {
             self.restore_in_place();
             return;
         }
-        if kind == DrawKind::Draw && matches!(self.mode, Mode::LiveZoom { .. }) {
+        if kind == DrawKind::Draw && matches!(self.mode, Mode::LiveZoom { .. }) && !self.zoom.exiting {
             self.zoom_to_draw(Instant::now());
             return;
         }

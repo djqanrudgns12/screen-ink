@@ -41,7 +41,7 @@ function recorder() {
   const log = [];
   /** @type {Record<string, any>} */
   const t = { measureText: (/** @type {string} */ s) => ({ width: s.length * 10 }) };
-  for (const m of ['setTransform', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'ellipse', 'setLineDash', 'drawImage', 'save', 'restore', 'stroke', 'fill', 'fillRect', 'fillText']) {
+  for (const m of ['setTransform', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'ellipse', 'setLineDash', 'drawImage', 'save', 'restore', 'stroke', 'fill', 'fillRect', 'fillText', 'strokeText']) {
     t[m] = (/** @type {any[]} */ ...a) => log.push([m, ...a, { alpha: t.globalAlpha, op: t.globalCompositeOperation }]);
   }
   t.getImageData = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ w, /** @type {number} */ h) => ({ data: new Uint8ClampedArray(w * h * 4) });
@@ -440,3 +440,59 @@ test('clipRect가 주어지면 출력 크기는 유지하되 모니터 경계 �
   assert.deepEqual(empty.mosaics, []);
   assert.equal(logs.length, 1);
 });
+
+test('캡처 내보내기에서도 배지·외곽선·정렬 텍스트 스타일이 동일하게 합성된다', () => {
+  const badgeText = withBBox({
+    id: 'tb',
+    kind: 'text',
+    color: 'R',
+    fontFamily: 'Freesentation',
+    fontWeight: 700,
+    fontSize: 20,
+    align: 'center',
+    bgStyle: 'badge',
+    x: 10,
+    y: 10,
+    w: 80,
+    h: 40,
+    text: '강조',
+  });
+  const outlineText = withBBox({
+    id: 'to',
+    kind: 'text',
+    color: 'W',
+    fontFamily: 'Freesentation',
+    fontWeight: 600,
+    fontSize: 20,
+    align: 'right',
+    bgStyle: 'outline',
+    x: 10,
+    y: 60,
+    w: 80,
+    h: 26,
+    text: '윤곽',
+  });
+  const logs = [];
+  const createCanvas = (/** @type {number} */ w, /** @type {number} */ h) => {
+    const r = recorder();
+    logs.push(r);
+    return { width: w, height: h, getContext: () => r.ctx };
+  };
+  const out = exportAnnotation(/** @type {any} */ ([badgeText, outlineText]), {
+    anchor: { x: 0, y: 0 },
+    rect: { x: 0, y: 0, w: 120, h: 120 },
+    scale: 1,
+    createCanvas,
+  });
+  assert.ok(out.rgba);
+  const names = logs[0].names();
+  assert.ok(names.includes('fill'), '배지 배경 패스 채우기');
+  assert.ok(names.includes('strokeText'), '외곽선 텍스트 halo 그리기');
+  const fills = logs[0].log.filter((e) => e[0] === 'fillText');
+  assert.equal(fills.length, 2);
+  assert.equal(fills[0][1], '강조');
+  assert.equal(fills[0][2], 50, '가운데 정렬 기준 x = 10 + 80 / 2');
+  assert.equal(fills[1][1], '윤곽');
+  assert.equal(fills[1][2], 90, '오른쪽 정렬 기준 x = 10 + 80');
+});
+
