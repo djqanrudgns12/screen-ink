@@ -12,6 +12,7 @@
     resolveTextEditorAppearance,
   } from '../ink/textStyle.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, buildFontFamilyStack, normalizeFontWeight } from '../models/fontPicker.js';
+  import { formatComboReadable, primaryShortcut } from '../models/shortcutDisplay.js';
 
   /**
    * 판서(DrawCanvas)·캡처 주석(AnnotateLayer)이 공용으로 쓰는 인라인 텍스트 편집기 + 플로팅 빠른 도구 막대.
@@ -75,7 +76,8 @@
   /** @type {{ pointerId: number, startClientX: number, startClientY: number, startDocX: number, startDocY: number } | null} */
   let editDrag = null;
 
-  let modPrefix = $derived(platform === 'macos' ? '⌘' : 'Ctrl+');
+  let doneShortcut = $derived(`${formatComboReadable(primaryShortcut('Enter', platform), platform)} · Esc`);
+  let duplicateShortcut = $derived(formatComboReadable(primaryShortcut('D', platform), platform));
   let placeholderText = $derived(t('draw.text.placeholder'));
 
   // 편집 세션이 새로 열리거나 다른 텍스트 항목으로 전환될 때만 값 초기화·포커스(이동·스타일 변경 시 커서 점프 방지)
@@ -503,7 +505,7 @@
       <button
         type="button"
         class="ink-tb-btn ink-tb-done"
-        title={`${t('draw.text.done')} (${modPrefix}Enter · Esc)`}
+        title={`${t('draw.text.done')} (${doneShortcut})`}
         aria-label={t('draw.text.done')}
         onpointerdown={keepFocusDown}
         onclick={finishEdit}
@@ -516,7 +518,7 @@
       <button
         type="button"
         class="ink-tb-btn"
-        title={`${t('draw.text.duplicate')} (${modPrefix}D)`}
+        title={`${t('draw.text.duplicate')} (${duplicateShortcut})`}
         aria-label={t('draw.text.duplicate')}
         onpointerdown={keepFocusDown}
         onclick={duplicateItem}
@@ -559,7 +561,7 @@
   .ink-text-editor-wrap {
     position: absolute;
     box-sizing: border-box;
-    outline: 1.5px dashed var(--ink-annot-outline, #f59e0b);
+    outline: 1.5px dashed var(--ink-annot-outline);
     outline-offset: 3px;
     pointer-events: auto;
     z-index: 16;
@@ -599,10 +601,10 @@
     padding: 0 5px;
     box-sizing: border-box;
     border-radius: 999px;
-    background: var(--ink-dtb-bg, rgba(252, 249, 244, 0.92));
-    color: var(--ink-tb-fg, #1f2328);
-    border: 1px solid var(--ink-tb-border, rgba(15, 23, 42, 0.12));
-    box-shadow: var(--ink-tb-shadow, 0 8px 24px rgba(15, 23, 42, 0.16));
+    background: var(--ink-dtb-bg);
+    color: var(--ink-tb-fg);
+    border: 1px solid var(--ink-tb-border);
+    box-shadow: var(--ink-tb-shadow);
     backdrop-filter: blur(18px) saturate(1.35);
     -webkit-backdrop-filter: blur(18px) saturate(1.35);
     pointer-events: auto;
@@ -626,7 +628,7 @@
 
   @media (prefers-reduced-transparency: reduce) {
     .ink-text-bar {
-      background: var(--ink-glass-solid, #fcf9f4);
+      background: var(--ink-glass-solid);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
     }
@@ -642,7 +644,7 @@
     width: 1px;
     height: 16px;
     margin: 0 2px;
-    background: var(--ink-tb-divider, rgba(15, 23, 42, 0.12));
+    background: var(--ink-tb-divider);
     flex: none;
   }
 
@@ -665,17 +667,17 @@
   }
 
   .ink-tb-btn:hover {
-    background: var(--ink-tb-hover, rgba(15, 23, 42, 0.08));
+    background: var(--ink-tb-hover);
   }
 
   .ink-tb-btn:focus-visible {
-    outline: 2px solid var(--ink-accent, #f59e0b);
+    outline: 2px solid var(--ink-accent);
     outline-offset: 1px;
   }
 
   .ink-tb-btn.active {
-    background: var(--ink-tb-active-bg, rgba(245, 158, 11, 0.16));
-    color: var(--ink-accent, #d97706);
+    background: var(--ink-tb-active-bg);
+    color: var(--ink-accent);
   }
 
   .ink-tb-grip {
@@ -689,21 +691,21 @@
 
   .ink-tb-grip.grabbing {
     cursor: grabbing;
-    background: var(--ink-tb-hover, rgba(15, 23, 42, 0.08));
+    background: var(--ink-tb-hover);
     opacity: 1;
   }
 
   .ink-tb-done {
-    color: var(--ink-accent, #d97706);
+    color: var(--ink-accent);
   }
 
   .ink-tb-done:hover {
-    background: var(--ink-tb-active-bg, rgba(245, 158, 11, 0.16));
+    background: var(--ink-tb-active-bg);
   }
 
   .ink-tb-danger:hover {
-    background: rgba(239, 68, 68, 0.14);
-    color: #dc2626;
+    background: var(--ink-danger-soft);
+    color: var(--ink-danger-text);
   }
 
   .ink-tb-glyph-plain,
@@ -737,7 +739,7 @@
   .ink-tb-glyph-badge::after {
     content: 'A';
     position: absolute;
-    color: var(--ink-glass-solid, #ffffff);
+    color: var(--ink-glass-solid);
     font-size: 11px;
     font-weight: 700;
     line-height: 1;
@@ -751,9 +753,9 @@
     font-size: 11px;
     font-weight: 600;
     line-height: 1.4;
-    background: var(--ink-tip-bg, rgba(17, 24, 39, 0.88));
-    color: var(--ink-tip-fg, #ffffff);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    background: var(--ink-tip-bg);
+    color: var(--ink-tip-fg);
+    box-shadow: var(--ink-tip-shadow);
     pointer-events: none;
     white-space: nowrap;
     z-index: 22;
