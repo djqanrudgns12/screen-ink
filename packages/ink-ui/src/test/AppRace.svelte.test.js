@@ -27,6 +27,25 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: async () => () => {},
 }));
 
+const prewarmBoardSpy = vi.fn(async () => {});
+const prewarmWebglSpy = vi.fn(() => true);
+
+vi.mock('@screen-ink/ui/ink/boardSurface.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    .../** @type {any} */ (actual),
+    prewarmBoardAssets: (...args) => prewarmBoardSpy(...args),
+  };
+});
+
+vi.mock('@screen-ink/ui/ink/webglBg.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    .../** @type {any} */ (actual),
+    prewarmWebglBg: (...args) => prewarmWebglSpy(...args),
+  };
+});
+
 import App from '../../../../apps/screen-ink/src/App.svelte';
 
 test('C2-22: 느린 초기 getState() 응답이 먼저 도착한 subscribe draw 모드를 idle로 덮어쓰지 않는다', async () => {
@@ -125,3 +144,54 @@ test('Phase 0 추가: Tauri 밖(window.__TAURI_INTERNALS__ 없음)에서 view=se
     }
   }
 }, 20000); // CI 러너에서 App·설정 화면 동적 로드가 5초 기본 제한을 넘는다(단언은 그대로)
+
+test('C1-03·A-11: 예열은 주 모니터 오버레이에서만 유휴 5초 뒤에 실행되고 보조 모니터와 작은 창에서는 실행되지 않는다', async () => {
+  prewarmBoardSpy.mockClear();
+  prewarmWebglSpy.mockClear();
+  vi.useFakeTimers();
+  const origRic = globalThis.requestIdleCallback;
+  const origCancelRic = globalThis.cancelIdleCallback;
+  globalThis.requestIdleCallback = (cb) => setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 0);
+  globalThis.cancelIdleCallback = (id) => clearTimeout(id);
+
+  try {
+    const client = createFakeClient();
+
+    // 1) 작은 창 (recframe)에서는 6초가 지나도 예열 실행 0
+    const recRes = render(App, {
+      props: { client: /** @type {any} */ (client), view: 'recframe' },
+    });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(prewarmBoardSpy).toHaveBeenCalledTimes(0);
+    expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
+    recRes.unmount();
+
+    // 2) 보조 모니터 오버레이(monitorId = 1, primary = false)에서는 6초 뒤에도 예열 0
+    const auxRes = render(App, {
+      props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 1, primary: false },
+    });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(prewarmBoardSpy).toHaveBeenCalledTimes(0);
+    expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
+    auxRes.unmount();
+
+    // 3) 주 모니터 오버레이(monitorId = 0): 1초 시점에는 0회, 5초 유휴 뒤에만 1회(보드 2종 + WebGL) 실행
+    const priRes = render(App, {
+      props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 0, primary: true },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(prewarmBoardSpy).toHaveBeenCalledTimes(0);
+    expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
+
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(prewarmBoardSpy).toHaveBeenCalledTimes(2);
+    expect(prewarmWebglSpy).toHaveBeenCalledTimes(1);
+    priRes.unmount();
+  } finally {
+    vi.useRealTimers();
+    if (origRic) globalThis.requestIdleCallback = origRic;
+    else delete /** @type {any} */ (globalThis).requestIdleCallback;
+    if (origCancelRic) globalThis.cancelIdleCallback = origCancelRic;
+    else delete /** @type {any} */ (globalThis).cancelIdleCallback;
+  }
+});

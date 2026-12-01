@@ -21,8 +21,12 @@ import { createPointSmoother } from './oneEuro.js';
 import { pathLength, simplifyStroke, SHORT_STROKE_LEN } from './rdp.js';
 import { fitShape, pointsBounds, shapeFromDrag, HOLD_MIN_PATH, HOLD_MOVE_PX, HOLD_MS } from './shapeFit.js';
 import {
+  SPATIAL_GRID_THRESHOLD,
+  createSpatialGrid,
   hitHandle,
   hitItemBySegment,
+  inflateRect,
+  itemBBox,
   itemsInRect,
   pointInRect,
   rectFromPoints,
@@ -202,6 +206,7 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
 
 export const INK_SCHEMA_VERSION = 1;
 export const MAX_UNDO = 200;
+export const MAX_UNDO_BYTES = 64 * 1024 * 1024;
 
 /** 판서 펜 색(10 §2 · R2-ANN-1) — palette.js에서 공용 색 표를 읽는다. */
 export { INK_COLORS, INK_COLOR_CODES };
@@ -364,6 +369,42 @@ export function itemGeomRect(item) {
   if (item.kind === 'stroke') return pointsBounds(item.points);
   if (item.kind === 'shape') return rectFromPoints(item.x1, item.y1, item.x2, item.y2);
   return { x: item.x, y: item.y, w: item.w, h: item.h };
+}
+
+/**
+ * `InkDocument`를 `JSON.parse(JSON.stringify)` 없이 구조적으로 깊은 복사한다.
+ * @param {Item} item
+ * @returns {Item}
+ */
+function cloneItemDeep(item) {
+  const bbox = item.bbox ? { ...item.bbox } : undefined;
+  if (item.kind === 'stroke') {
+    const out = { ...item, points: item.points.map((p) => ({ ...p })) };
+    if (bbox) out.bbox = bbox;
+    return out;
+  }
+  const out = { ...item };
+  if (bbox) out.bbox = bbox;
+  return out;
+}
+
+/**
+ * `InkDocument` + 현재 `view` 스냅샷 깊은 복사.
+ * @param {InkDocument} doc
+ * @param {ViewTransform} view
+ * @returns {InkDocument}
+ */
+export function cloneInkDocument(doc, view) {
+  return {
+    ...doc,
+    docSize: { ...doc.docSize },
+    physSize: { ...doc.physSize },
+    pages: doc.pages.map((p) => ({
+      ...p,
+      items: p.items.map(cloneItemDeep),
+    })),
+    view: { ...view },
+  };
 }
 
 /**
@@ -604,6 +645,61 @@ function ghostOf(shaped) {
 }
 
 /**
+ * Z-06: 항목·명령 메모리 점유 바이트 추정(V8 객체·점 배열·텍스트 기준 보수적 추산).
+ * @param {Item | null | undefined} item
+ * @returns {number}
+ */
+function estimateItemBytes(item) {
+  if (!item) return 0;
+  if (item.kind === 'stroke') return 160 + (item.points?.length ?? 0) * 40;
+  if (item.kind === 'text') return 160 + (item.text?.length ?? 0) * 2;
+  return 128;
+}
+
+/**
+ * @param {InkCommand} cmd
+ * @returns {number}
+ */
+export function estimateCommandBytes(cmd) {
+  if (!cmd) return 64;
+  switch (cmd.type) {
+    case 'add':
+      return 64 + estimateItemBytes(cmd.item);
+    case 'remove': {
+      let sum = 64;
+      for (const e of cmd.entries) sum += 32 + estimateItemBytes(e.item);
+      return sum;
+    }
+    case 'correct':
+      return 64 + estimateItemBytes(cmd.before) + estimateItemBytes(cmd.after);
+    case 'clear': {
+      let sum = 64;
+      for (const it of cmd.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    case 'move':
+      return 96 + cmd.ids.length * 16;
+    case 'resize':
+      return 192;
+    case 'setAttr':
+      return 128 + cmd.ids.length * 48;
+    case 'addPage': {
+      let sum = 96;
+      for (const it of cmd.page.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    case 'replaceDoc': {
+      let sum = 128;
+      for (const p of cmd.before.pages) for (const it of p.items) sum += estimateItemBytes(it);
+      for (const p of cmd.after.pages) for (const it of p.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    default:
+      return 64;
+  }
+}
+
+/**
  * id 'it-17' → 17.
  * @param {string} id
  */
@@ -624,6 +720,7 @@ function idNumber(id) {
  * @property {boolean} [zoomLinked]
  * @property {ReadonlyArray<{ id: string, combo: string }>} [shortcuts]  state.shortcuts
  * @property {EngineSettings | Record<string, any>} [settings]  state.settings
+ * @property {number} [maxUndoBytes]  실행 취소 기록 바이트 예산(기본 64 MiB)
  * @property {(text: string, fontSize: number, fontFamily: string) => { w: number, h: number }} [measureText]
  */
 
@@ -687,6 +784,15 @@ export class InkEngine {
     this.undoStack = [];
     /** @type {InkCommand[]} */
     this.redoStack = [];
+    /** @type {number} */
+    this.maxUndoBytes =
+      typeof opts.maxUndoBytes === 'number' && opts.maxUndoBytes > 0 ? opts.maxUndoBytes : MAX_UNDO_BYTES;
+    /** @type {number[]} */
+    this._undoSizes = [];
+    /** @type {number[]} */
+    this._redoSizes = [];
+    /** @type {number} */
+    this._undoBytes = 0;
     /** @type {string[]} */
     this.selection = [];
     /** @type {{ id: string | null, x: number, y: number, text: string, color: InkColor, fontSize: number, fontFamily: string, fontWeight?: number, align?: 'left' | 'center' | 'right', bgStyle?: 'none' | 'outline' | 'badge' } | null} */
@@ -732,8 +838,30 @@ export class InkEngine {
     this.seq = 0;
     this.pageSeq = this.doc.pages.length;
     this.syncIdCounters();
+    this._gestureSeq = 0;
+    /** @type {Array<{ addedRev: number, rev: number, item: Item }>} */
+    this._appendQueue = [];
+    this._appendQueueBaseRev = 0;
+    /** @type {{ docRev: number, dirtyRect: Rect | null, ids: Set<string> } | null} */
+    this.lastErase = null;
+    /** @type {{ page: number, docRev: number, grid: ReturnType<typeof createSpatialGrid> } | null} */
+    this._spatialGridCache = null;
     /** @type {Set<(engine: InkEngine) => void>} */
     this.listeners = new Set();
+  }
+
+  /** Z-06: 현재 undoStack이 차지하는 추정 바이트 수. */
+  get undoBytes() {
+    return this._undoBytes;
+  }
+
+  /** 개수 상한(`MAX_UNDO`)과 바이트 예산(`maxUndoBytes`)을 넘으면 오래된 명령부터 버린다(최신 1건 유지). */
+  trimUndoStack() {
+    while (this.undoStack.length > MAX_UNDO || (this.undoStack.length > 1 && this._undoBytes > this.maxUndoBytes)) {
+      this.undoStack.shift();
+      const dropped = this._undoSizes.shift() ?? 0;
+      this._undoBytes = Math.max(0, this._undoBytes - dropped);
+    }
   }
 
   // ── 설정 · 구독 ──
@@ -919,17 +1047,37 @@ export class InkEngine {
     };
   }
 
+  /** @returns {ReturnType<typeof createSpatialGrid> | null} */
+  _getSpatialGrid() {
+    const items = this.items;
+    if (items.length < SPATIAL_GRID_THRESHOLD) return null;
+    const page = this.doc.activePage;
+    const docRev = this.revs.doc;
+    if (this._spatialGridCache && this._spatialGridCache.page === page && this._spatialGridCache.docRev === docRev) {
+      return this._spatialGridCache.grid;
+    }
+    const grid = createSpatialGrid(items);
+    this._spatialGridCache = { page, docRev, grid };
+    return grid;
+  }
+
   /**
    * 지금 그리는 중인 것(2층): 미리보기 항목들 + 끌어 고르기 사각형 + 제안 도형 윤곽(점선·옅게). 문서 좌표.
    * ghosts는 items 안에도 들어 있다(그리기 순서 = items).
+   * @param {{ zeroCopyMove?: boolean }} [opts]
    */
-  getPreview() {
+  getPreview(opts = {}) {
     /** @type {Item[]} */
     const items = [];
+    /** @type {Item[]} */
+    const movedItems = [];
+    /** @type {{ dx: number, dy: number } | null} */
+    let moveOffset = null;
     /** @type {Item[]} */
     const ghosts = [];
     /** @type {Rect | null} */
     let marquee = null;
+    const zeroCopyMove = Boolean(opts?.zeroCopyMove);
     const g = this.gesture;
     if (g?.kind === 'draw') {
       const it = this.previewDrawItem();
@@ -938,29 +1086,57 @@ export class InkEngine {
         ghosts.push(ghostOf(this.makeShape(g, g.held, 'ghost', this.mods.alt)));
       }
     } else if (g?.kind === 'move' && g.moved) {
-      for (const it of this.items) if (g.ids.includes(it.id)) items.push(translateItem(it, g.dx, g.dy));
+      const idSet = g.idSet ?? (g.idSet = new Set(g.ids));
+      if (zeroCopyMove) {
+        for (const it of this.items) {
+          if (!idSet.has(it.id)) continue;
+          if (it.kind === 'mosaic') items.push(translateItem(it, g.dx, g.dy));
+          else movedItems.push(it);
+        }
+        if (movedItems.length) moveOffset = { dx: g.dx, dy: g.dy };
+      } else {
+        for (const it of this.items) if (idSet.has(it.id)) items.push(translateItem(it, g.dx, g.dy));
+      }
     } else if (g?.kind === 'resize' && g.after) {
-      const it = this.items.find((i) => i.id === g.id);
-      if (it) items.push(resizeItem(it, g.before, g.after, g.fontAfter));
+      let res = g._resizedRev === this.revs.active ? g._resizedItem : null;
+      if (!res) {
+        const it = this.items.find((i) => i.id === g.id);
+        res = it ? resizeItem(it, g.before, g.after, g.fontAfter) : null;
+        g._resizedItem = res;
+        g._resizedRev = this.revs.active;
+      }
+      if (res) items.push(res);
     } else if (g?.kind === 'marquee') {
       marquee = rectFromPoints(g.start.x, g.start.y, g.end.x, g.end.y);
     }
     if (this.suggestion && this.suggestion.page === this.doc.activePage) ghosts.push(ghostOf(this.suggestion.shaped));
     items.push(...ghosts);
-    return { items, ghosts, marquee };
+    return { items, movedItems, moveOffset, ghosts, marquee };
   }
 
   /** 고른 항목을 감싸는 상자(문서 px, 끌어 옮기는 중이면 옮긴 자리). */
   selectionBox() {
     if (!this.selection.length) return null;
     const g = this.gesture;
+    const selSet = new Set(this.selection);
     /** @type {Array<Rect | null>} */
     const boxes = [];
     for (const it of this.items) {
-      if (!this.selection.includes(it.id)) continue;
-      if (g?.kind === 'move' && g.moved) boxes.push(translateItem(it, g.dx, g.dy).bbox ?? null);
-      else if (g?.kind === 'resize' && g.after && g.id === it.id) boxes.push(resizeItem(it, g.before, g.after, g.fontAfter).bbox ?? null);
-      else boxes.push(it.bbox ?? null);
+      if (!selSet.has(it.id)) continue;
+      if (g?.kind === 'move' && g.moved) {
+        const bb = it.bbox ?? itemBBox(it);
+        boxes.push({ x: bb.x + g.dx, y: bb.y + g.dy, w: bb.w, h: bb.h });
+      } else if (g?.kind === 'resize' && g.after && g.id === it.id) {
+        let res = g._resizedRev === this.revs.active ? g._resizedItem : null;
+        if (!res) {
+          res = resizeItem(it, g.before, g.after, g.fontAfter);
+          g._resizedItem = res;
+          g._resizedRev = this.revs.active;
+        }
+        boxes.push(res.bbox ?? null);
+      } else {
+        boxes.push(it.bbox ?? itemBBox(it));
+      }
     }
     return unionRect(boxes);
   }
@@ -1033,10 +1209,15 @@ export class InkEngine {
         nextHandle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s);
       }
       if (!nextHandle) {
-        const idx =
-          this.tool === 'text'
-            ? topTextItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s)
-            : topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+        const grid = this._getSpatialGrid();
+        const tol = SELECT_TOLERANCE_PX / s;
+        const idx = grid
+          ? this.tool === 'text'
+            ? grid.topTextItemAt(this.items, d.x, d.y, tol)
+            : grid.topItemAt(this.items, d.x, d.y, tol)
+          : this.tool === 'text'
+            ? topTextItemAt(this.items, d.x, d.y, tol)
+            : topItemAt(this.items, d.x, d.y, tol);
         if (idx >= 0) nextId = this.items[idx].id;
       }
     }
@@ -1066,7 +1247,7 @@ export class InkEngine {
 
   /** 보관·내보내기용 문서 JSON(보기 포함). */
   exportDocument() {
-    return /** @type {InkDocument} */ (JSON.parse(JSON.stringify({ ...this.doc, view: this.view })));
+    return cloneInkDocument(this.doc, this.view);
   }
 
   /** rAF로 tick을 계속 불러야 하는지(멈춤 판정·가장자리 밀기). */
@@ -1146,11 +1327,36 @@ export class InkEngine {
     this.dropSuggestion();
     const before = this.doc;
     this.doc = applyCommand(this.doc, cmd);
+    const bytes = estimateCommandBytes(cmd);
     this.undoStack.push(cmd);
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    this._undoSizes.push(bytes);
+    this._undoBytes += bytes;
+    this.trimUndoStack();
     this.redoStack = [];
+    this._redoSizes = [];
     const appended = cmd.type === 'add' && cmd.page === before.activePage && (cmd.index == null || cmd.index >= before.pages[cmd.page].items.length);
-    this.markDoc(appended ? { kind: 'append', page: cmd.page, item: cmd.item } : { kind: 'full' });
+    const prevQueued = this._appendQueue.length > 0 ? this._appendQueue[this._appendQueue.length - 1] : null;
+    const correctedLast =
+      cmd.type === 'correct' &&
+      cmd.page === before.activePage &&
+      prevQueued !== null &&
+      prevQueued.item.id === cmd.before.id;
+    if (appended) {
+      if (this._appendQueue.length === 0) this._appendQueueBaseRev = this.revs.doc;
+      const nextRev = this.revs.doc + 1;
+      this._appendQueue.push({ addedRev: nextRev, rev: nextRev, item: cmd.item });
+      this.markDoc({ kind: 'append', page: cmd.page, item: cmd.item });
+    } else if (correctedLast && prevQueued) {
+      const nextRev = this.revs.doc + 1;
+      this._appendQueue[this._appendQueue.length - 1] = {
+        addedRev: prevQueued.addedRev,
+        rev: nextRev,
+        item: cmd.after,
+      };
+      this.markDoc({ kind: 'append', page: cmd.page, item: cmd.after });
+    } else {
+      this.markDoc({ kind: 'full' });
+    }
   }
 
   /**
@@ -1159,6 +1365,28 @@ export class InkEngine {
   markDoc(change) {
     this.revs.doc++;
     this.lastChange = change;
+    if (change.kind !== 'append') {
+      this._appendQueue = [];
+      this._appendQueueBaseRev = this.revs.doc;
+    }
+  }
+
+  /**
+   * 직전 그린 `drawnDocRev` 이후 연속 append(및 미도장 상태 스냅 보정) 항목 목록을 돌려준다.
+   * 중간에 `full` 변경이나 이미 도장된 항목 교체가 있으면 `null`(전체 재그리기 필요).
+   * @param {number} drawnDocRev
+   * @returns {Item[] | null}
+   */
+  getPendingAppendsSince(drawnDocRev) {
+    if (drawnDocRev < this._appendQueueBaseRev) return null;
+    /** @type {Item[]} */
+    const out = [];
+    for (const entry of this._appendQueue) {
+      if (entry.rev <= drawnDocRev) continue;
+      if (entry.addedRev <= drawnDocRev) return null;
+      out.push(entry.item);
+    }
+    return out;
   }
 
   undo() {
@@ -1167,9 +1395,12 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
     if (!cmd) return false;
+    const bytes = this._undoSizes.pop() ?? estimateCommandBytes(cmd);
+    this._undoBytes = Math.max(0, this._undoBytes - bytes);
     const prevBg = this.background;
     this.doc = invertCommand(this.doc, cmd);
     this.redoStack.push(cmd);
+    this._redoSizes.push(bytes);
     this.afterHistory(cmd, prevBg);
     return true;
   }
@@ -1180,10 +1411,13 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.redoStack.pop();
     if (!cmd) return false;
+    const bytes = this._redoSizes.pop() ?? estimateCommandBytes(cmd);
     const prevBg = this.background;
     this.doc = applyCommand(this.doc, cmd);
     this.undoStack.push(cmd);
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    this._undoSizes.push(bytes);
+    this._undoBytes += bytes;
+    this.trimUndoStack();
     this.afterHistory(cmd, prevBg);
     return true;
   }
@@ -1213,8 +1447,9 @@ export class InkEngine {
     const next = {};
     /** @type {string[]} */
     const ids = [];
+    const selSet = new Set(this.selection);
     for (const it of this.items) {
-      if (!this.selection.includes(it.id)) continue;
+      if (!selSet.has(it.id)) continue;
       const patch = fn(it);
       if (!patch) continue;
       /** @type {Record<string, any>} */
@@ -2128,8 +2363,12 @@ export class InkEngine {
     const prevActiveRev = this.revs.active;
     const prevDocRev = this.revs.doc;
     const prevHiddenRev = this.revs.hidden;
-    for (let i = 0; i < samples.length; i++) {
-      this.pointerMove(samples[i], false);
+    if (!this.gesture && this.tool !== 'pan') {
+      this.pointerMove(samples[samples.length - 1], false);
+    } else {
+      for (let i = 0; i < samples.length; i++) {
+        this.pointerMove(samples[i], false);
+      }
     }
     if (
       this.gesture ||
@@ -2182,7 +2421,14 @@ export class InkEngine {
     if ((this.tool !== 'select' && this.tool !== 'text') || this.editing) return [];
     const d = this.docPoint(e);
     const tol = SELECT_TOLERANCE_PX / this.view.s;
-    const idx = this.tool === 'text' ? topTextItemAt(this.items, d.x, d.y, tol) : topItemAt(this.items, d.x, d.y, tol);
+    const grid = this._getSpatialGrid();
+    const idx = grid
+      ? this.tool === 'text'
+        ? grid.topTextItemAt(this.items, d.x, d.y, tol)
+        : grid.topItemAt(this.items, d.x, d.y, tol)
+      : this.tool === 'text'
+        ? topTextItemAt(this.items, d.x, d.y, tol)
+        : topItemAt(this.items, d.x, d.y, tol);
     const it = idx >= 0 ? this.items[idx] : null;
     if (it?.kind === 'text') {
       this.selection = [it.id];
@@ -2238,12 +2484,18 @@ export class InkEngine {
     const sm = smoother.push({ ...pt, t: e.t });
     this.gesture = {
       kind: 'draw',
+      seq: ++this._gestureSeq,
       tool: this.tool,
       color: this.color,
       width: this.docWidth,
       t0: e.t,
       start: { x: d.x, y: d.y },
       end: { x: d.x, y: d.y },
+      minX: sm.x,
+      minY: sm.y,
+      maxX: sm.x,
+      maxY: sm.y,
+      rawLen: 0,
       raw: [pt],
       smooth: [{ ...sm, t: 0 }],
       smoother,
@@ -2269,11 +2521,17 @@ export class InkEngine {
     const g = this.gesture;
     const last = g.raw[g.raw.length - 1];
     g.end = { x: d.x, y: d.y };
-    if (Math.hypot(d.x - last.x, d.y - last.y) > 1e-6) {
+    const segLen = Math.hypot(d.x - last.x, d.y - last.y);
+    if (segLen > 1e-6) {
+      g.rawLen += segLen;
       const pt = { x: d.x, y: d.y, p: this.pressureOf(e), t: Math.max(0, e.t - g.t0) };
       g.raw.push(pt);
       const sm = g.smoother.push({ ...pt, t: e.t });
       g.smooth.push({ ...sm, t: pt.t });
+      if (sm.x < g.minX) g.minX = sm.x;
+      if (sm.y < g.minY) g.minY = sm.y;
+      if (sm.x > g.maxX) g.maxX = sm.x;
+      if (sm.y > g.maxY) g.maxY = sm.y;
     }
     if (Math.hypot(e.x - g.hold.x, e.y - g.hold.y) > HOLD_MOVE_PX) {
       g.hold = { x: e.x, y: e.y, t: e.t };
@@ -2288,7 +2546,7 @@ export class InkEngine {
   checkHold(t) {
     const g = this.gesture;
     if (g?.kind !== 'draw' || g.held || !this.freehandHoldEligible(g)) return false;
-    if (t - g.hold.t < HOLD_MS || pathLength(g.raw) < HOLD_MIN_PATH) return false;
+    if (t - g.hold.t < HOLD_MS || g.rawLen < HOLD_MIN_PATH) return false;
     const fitted = fitShape(g.smooth, { straighten: this.config.straighten });
     if (!fitted) {
       g.hold = { ...g.hold, t }; // 실패하면 다음 0.5초 멈춤까지 다시 보지 않는다
@@ -2354,8 +2612,10 @@ export class InkEngine {
       return this.makeShape(g, snapped ?? raw, 'preview', dashed);
     }
     if (g.held && this.config.shapeApply === 'auto') return this.makeShape(g, g.held, 'preview', dashed);
-    return /** @type {StrokeItem} */ ({
+    const pad = (g.width * (g.tool === 'pen' ? 1.4 : 1)) / 2;
+    return /** @type {StrokeItem & { gestureSeq?: number }} */ ({
       id: 'preview',
+      gestureSeq: g.seq,
       kind: 'stroke',
       tool: g.tool,
       color: g.color,
@@ -2363,6 +2623,12 @@ export class InkEngine {
       opacity: g.tool === 'marker' ? MARKER_OPACITY : 1,
       dashed,
       points: g.smooth,
+      bbox: {
+        x: g.minX - pad,
+        y: g.minY - pad,
+        w: g.maxX - g.minX + pad * 2,
+        h: g.maxY - g.minY + pad * 2,
+      },
     });
   }
 
@@ -2391,7 +2657,7 @@ export class InkEngine {
       }
       return fx;
     }
-    const short = pathLength(g.raw) < SHORT_STROKE_LEN;
+    const short = g.rawLen < SHORT_STROKE_LEN;
     const effZoom = Math.max(1, (this.view?.s || 1) * (this.doc?.scale || 1));
     const effEps = Math.max(0.05, Math.min(0.22, 0.45 / effZoom));
     /** @type {StrokePoint[]} */
@@ -2432,11 +2698,26 @@ export class InkEngine {
   eraseTo(d) {
     const g = this.gesture;
     let hit = false;
-    for (const it of this.items) {
-      if (g.hits.has(it.id)) continue;
-      if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
-        g.hits.add(it.id);
-        hit = true;
+    const grid = this._getSpatialGrid();
+    if (grid) {
+      const sweep = inflateRect(rectFromPoints(g.last.x, g.last.y, d.x, d.y), g.radius);
+      const candidates = grid.queryRect(sweep);
+      const items = this.items;
+      for (let k = 0; k < candidates.length; k++) {
+        const it = items[candidates[k]];
+        if (g.hits.has(it.id)) continue;
+        if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
+          g.hits.add(it.id);
+          hit = true;
+        }
+      }
+    } else {
+      for (const it of this.items) {
+        if (g.hits.has(it.id)) continue;
+        if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
+          g.hits.add(it.id);
+          hit = true;
+        }
       }
     }
     g.last = d;
@@ -2456,8 +2737,10 @@ export class InkEngine {
     }
     if (!g.hits.size) return;
     const entries = this.items.map((item, index) => ({ index, item })).filter((e) => g.hits.has(e.item.id));
+    const dirtyRect = unionRect(entries.map((e) => e.item.bbox ?? itemBBox(e.item)));
     this.selection = this.selection.filter((id) => !g.hits.has(id));
     this.push({ type: 'remove', page: this.doc.activePage, entries });
+    this.lastErase = { docRev: this.revs.doc, dirtyRect, ids: new Set(g.hits) };
   }
 
   // ── 고르기 ──
@@ -2482,15 +2765,19 @@ export class InkEngine {
         return;
       }
     }
-    const idx = topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+    const grid = this._getSpatialGrid();
+    const tol = SELECT_TOLERANCE_PX / s;
+    const idx = grid ? grid.topItemAt(this.items, d.x, d.y, tol) : topItemAt(this.items, d.x, d.y, tol);
     if (idx >= 0) {
       const id = this.items[idx].id;
       if (e.shiftKey) {
         if (!this.selection.includes(id)) this.selection = [...this.selection, id];
       } else if (!this.selection.includes(id)) this.selection = [id];
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
+      const ids = this.selection.slice();
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids, idSet: new Set(ids), moved: false, duplicate: Boolean(e.altKey) };
     } else if (box && pointInRect(box, d.x, d.y)) {
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
+      const ids = this.selection.slice();
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids, idSet: new Set(ids), moved: false, duplicate: Boolean(e.altKey) };
     } else {
       this.selection = [];
       this.gesture = { kind: 'marquee', start: d, end: d };
@@ -2914,6 +3201,9 @@ export class InkEngine {
     this.doc = createInkDocument(doc);
     this.undoStack = [];
     this.redoStack = [];
+    this._undoSizes = [];
+    this._redoSizes = [];
+    this._undoBytes = 0;
     this.selection = [];
     this.clearHover();
     this.editing = null;

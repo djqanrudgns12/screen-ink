@@ -30,6 +30,8 @@ export function createCountingCtx2D() {
     save: 0,
     restore: 0,
     setTransform: 0,
+    translate: 0,
+    rect: 0,
     clip: 0,
     createPattern: 0,
   };
@@ -120,6 +122,12 @@ export function createCountingCtx2D() {
     },
     setTransform() {
       counts.setTransform++;
+    },
+    translate() {
+      counts.translate++;
+    },
+    rect() {
+      counts.rect++;
     },
     clip() {
       counts.clip++;

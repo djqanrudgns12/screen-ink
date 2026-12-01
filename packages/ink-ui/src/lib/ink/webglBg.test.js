@@ -1,19 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import * as webglBgMod from './webglBg.js';
+import { cpuReferenceRenderRgba8 } from './webglBgRef.js';
+
+const {
   FLAG_CRISP_TEXT,
   FLAG_FILTER_STANDARD_CUBIC,
   FLAG_SWIZZLE_BGRA,
   acquirePooledWebglBg,
   computeBgShaderParams,
   computeV3LumaGain,
-  cpuReferenceRenderRgba8,
   createWebglBg,
   disposePooledWebglBg,
   isAxisGridAligned,
   prewarmWebglBg,
   releasePooledWebglBg,
-} from './webglBg.js';
+} = webglBgMod;
 
 test('webgl_배경_파라미터_1배율_패스스루_및_배율변경_좌표매핑', () => {
   const doc = { w: 1920, h: 1080 };
@@ -494,4 +496,97 @@ test('webgl_배경_풀은_셰이더_1회_예열후_세션간_재사용하고_종
   assert.equal(loseCalls, 1);
   assert.equal(entry2.canvas.width, 0);
   assert.equal(entry2.canvas.height, 0);
+});
+
+test('C1-03·A-11: CPU 참조 렌더러는 webglBgRef로 분리되고 운영 경로 텍스처 업로드는 gl.getError()를 호출하지 않는다', () => {
+  assert.equal(/** @type {any} */ (webglBgMod).cpuReferenceRenderRgba8, undefined, 'cpuReferenceRenderRgba8는 운영 webglBg.js에서 분리되어야 한다');
+
+  let getErrorCalls = 0;
+  let forceGlError = 0;
+  let failOnUpload = false;
+  const gl = {
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    TEXTURE_2D: 5,
+    TEXTURE0: 6,
+    RGBA: 7,
+    UNSIGNED_BYTE: 8,
+    TEXTURE_MIN_FILTER: 9,
+    TEXTURE_MAG_FILTER: 10,
+    NEAREST: 11,
+    TEXTURE_WRAP_S: 12,
+    TEXTURE_WRAP_T: 13,
+    CLAMP_TO_EDGE: 14,
+    TRIANGLE_STRIP: 15,
+    NO_ERROR: 0,
+    UNPACK_FLIP_Y_WEBGL: 16,
+    MAX_TEXTURE_SIZE: 17,
+    drawingBufferWidth: 1920,
+    drawingBufferHeight: 1080,
+    isContextLost: () => false,
+    getParameter: (p) => (p === 17 ? 16384 : 0),
+    getError: () => {
+      getErrorCalls += 1;
+      const e = forceGlError;
+      forceGlError = 0;
+      return e;
+    },
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    createVertexArray: () => ({}),
+    deleteVertexArray: () => {},
+    bindVertexArray: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    getUniformLocation: (_p, name) => name,
+    bindTexture: () => {},
+    activeTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {
+      if (failOnUpload) forceGlError = 1285;
+    },
+    viewport: () => {},
+    useProgram: () => {},
+    uniform1i: () => {},
+    uniform1f: () => {},
+    uniform2f: () => {},
+    uniform2i: () => {},
+    uniform3f: () => {},
+    drawArrays: () => {},
+    getExtension: () => null,
+  };
+  const canvas = {
+    width: 1920,
+    height: 1080,
+    getContext: () => gl,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const bg = createWebglBg(/** @type {any} */ (canvas));
+  assert.ok(bg);
+
+  // 운영 경로 텍스처 업로드에서는 gl.getError() 동기 정지 없음
+  const rawImg = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
+  assert.equal(bg.render({ image: rawImg, view: { s: 1, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080 }), true);
+  assert.equal(getErrorCalls, 0);
+
+  // debugCheckError: true일 때만 gl.getError() 검사
+  failOnUpload = true;
+  const rawImg2 = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
+  assert.equal(
+    bg.render({ image: rawImg2, view: { s: 1, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080, debugCheckError: true }),
+    false,
+  );
+  assert.ok(getErrorCalls >= 1);
 });

@@ -69,6 +69,7 @@
   import { gripCursor } from '../models/selectionGrip.js';
   import { createCaptureSyncController, visualSignatureOf } from '../models/captureSync.js';
   import {
+    MAGNIFIER_LENS,
     magnifierImagePixel,
     overlayGripCursor,
     clientToPhysical,
@@ -190,6 +191,12 @@
   let offscreenCtx = null;
   let offscreenW = 0;
   let offscreenH = 0;
+  /** @type {any} */
+  let rawBgraSource = $state.raw(null);
+  /** @type {{ width: number, height: number, data: Uint8ClampedArray } | null} */
+  let magPatch = $state.raw(null);
+  /** @type {Uint8ClampedArray | null} */
+  let magPatchBuf = null;
 
   /** @type {number | null} */
   let readyScheduledSession = null;
@@ -371,6 +378,15 @@
     }
     offscreenCanvas = null;
     offscreenCtx = null;
+    if (rawBgraSource) {
+      try {
+        rawBgraSource.close?.();
+      } catch {
+        // 무시
+      }
+      rawBgraSource = null;
+    }
+    magPatch = null;
     offscreenW = 0;
     offscreenH = 0;
     hasOffscreenPixels = false;
@@ -428,7 +444,7 @@
   }
 
   function sampleAtCursor() {
-    if (!monitor || !cursorPhys || !offscreenCtx) {
+    if (!monitor || !cursorPhys || (!rawBgraSource && !offscreenCtx)) {
       magSampleRect = null;
       sampleOk = false;
       return;
@@ -446,10 +462,31 @@
       sampleOk = false;
       return;
     }
+    if (rawBgraSource && typeof rawBgraSource.samplePatch === 'function') {
+      const needLen = MAGNIFIER_LENS.cols * MAGNIFIER_LENS.rows * 4;
+      if (!magPatchBuf || magPatchBuf.length !== needLen) {
+        magPatchBuf = new Uint8ClampedArray(needLen);
+      }
+      const sampled = rawBgraSource.samplePatch(px, py, rect, MAGNIFIER_LENS.cols, MAGNIFIER_LENS.rows, magPatchBuf);
+      if (sampled) {
+        rgb = sampled.rgb;
+        magPatch = sampled.patch;
+        magSampleRect = rect;
+        magSampleRev += 1;
+        sampleOk = true;
+        return;
+      }
+    }
+    if (!offscreenCtx) {
+      magSampleRect = null;
+      sampleOk = false;
+      return;
+    }
     try {
       // 1×1 중심 픽셀만 읽고, 확대 패치는 Magnifier에서 offscreenCanvas → lensCanvas CPU 직접 blit한다.
       const pxData = offscreenCtx.getImageData(px, py, 1, 1).data;
       rgb = [pxData[0], pxData[1], pxData[2]];
+      magPatch = null;
       magSampleRect = rect;
       magSampleRev += 1;
       sampleOk = true;
@@ -463,8 +500,9 @@
 
   /**
    * 첫 그림이 끝난 뒤에만 오프스크린 캔버스를 한 번 만든다.
+   * `raw-bgra`는 N-01에 따라 4K 전체 RGBA 변환을 하지 않고 원시 버퍼를 유지한 채 확대경 13×11만 직접 샘플링한다.
    * @param {number} session
-   * @param {HTMLImageElement | ImageBitmap | { kind: 'raw-bgra', width: number, height: number, data: Uint8Array | null, toCanvasSource?: () => any } | null} sourceImg
+   * @param {HTMLImageElement | ImageBitmap | { kind: 'raw-bgra', width: number, height: number, data: Uint8Array | null, toCanvasSource?: () => any, samplePatch?: (...args: any[]) => any, close?: () => void } | null} sourceImg
    * @param {boolean} requirePixels  true면 픽셀을 읽을 수 있을 때만 확대경을 연다(nativeFrame 늦은 읽기)
    */
   function initOffscreenCanvas(session, sourceImg, requirePixels = false) {
@@ -472,7 +510,22 @@
     let drawn = false;
     const width = sourceImg && ('naturalWidth' in sourceImg ? sourceImg.naturalWidth : sourceImg.width);
     const height = sourceImg && ('naturalHeight' in sourceImg ? sourceImg.naturalHeight : sourceImg.height);
-    if (sourceImg && width && height && typeof document !== 'undefined') {
+    if (
+      sourceImg &&
+      width &&
+      height &&
+      'kind' in sourceImg &&
+      sourceImg.kind === 'raw-bgra' &&
+      sourceImg.data instanceof Uint8Array &&
+      sourceImg.data.byteLength >= width * height * 4 &&
+      typeof sourceImg.samplePatch === 'function'
+    ) {
+      releaseOffscreen();
+      rawBgraSource = sourceImg;
+      offscreenW = width;
+      offscreenH = height;
+      drawn = true;
+    } else if (sourceImg && width && height && typeof document !== 'undefined') {
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
@@ -480,30 +533,10 @@
       if (ctx) {
         try {
           if ('kind' in sourceImg && sourceImg.kind === 'raw-bgra') {
-            const srcData = sourceImg.data;
-            if (srcData instanceof Uint8Array) {
-              const n = width * height * 4;
-              const rgba = new Uint8ClampedArray(n);
-              for (let i = 0; i < n; i += 4) {
-                rgba[i] = srcData[i + 2];
-                rgba[i + 1] = srcData[i + 1];
-                rgba[i + 2] = srcData[i];
-                rgba[i + 3] = 255;
-              }
-              if (typeof ImageData === 'function') {
-                ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
-              } else {
-                const imgData = ctx.createImageData(width, height);
-                imgData.data.set(rgba);
-                ctx.putImageData(imgData, 0, 0);
-              }
+            const fallbackCanvas = sourceImg.toCanvasSource?.();
+            if (fallbackCanvas) {
+              ctx.drawImage(fallbackCanvas, 0, 0);
               drawn = true;
-            } else {
-              const fallbackCanvas = sourceImg.toCanvasSource?.();
-              if (fallbackCanvas) {
-                ctx.drawImage(fallbackCanvas, 0, 0);
-                drawn = true;
-              }
             }
           } else {
             ctx.drawImage(/** @type {CanvasImageSource} */ (sourceImg), 0, 0);
@@ -549,7 +582,7 @@
           if (hasOffscreenPixels) return;
         }
       } finally {
-        bitmap?.close();
+        if (bitmap && bitmap !== rawBgraSource) bitmap.close?.();
         if (frameRequest === request) frameRequest = null;
       }
     }
@@ -1642,12 +1675,12 @@
     cursorPhys = clientToPhysical(localX, localY, monitor);
 
     if (eyedropperActive) {
-      if (magnifierReady && offscreenCtx) sampleAtCursor();
+      if (magnifierReady && (rawBgraSource || offscreenCtx)) sampleAtCursor();
       return;
     }
 
     const isMovingBox = syncCtrl.activeGestureId > 0 && syncCtrl.activeGrip?.kind === 'move';
-    if (magnifierReady && offscreenCtx && !(isMovingBox && !eyedropperActive)) {
+    if (magnifierReady && (rawBgraSource || offscreenCtx) && !(isMovingBox && !eyedropperActive)) {
       sampleAtCursor();
     }
 
@@ -1868,7 +1901,7 @@
         return;
       }
       if (e.button === 0) {
-        if (!hasOffscreenPixels || !offscreenCtx) {
+        if (!hasOffscreenPixels || (!rawBgraSource && !offscreenCtx)) {
           setEyedropperActive(false);
           return;
         }
@@ -1920,7 +1953,7 @@
     predictOffsetCss = null;
     cursorCss = { x: localX, y: localY };
     cursorPhys = { x: input.x, y: input.y };
-    if (magnifierReady && offscreenCtx) {
+    if (magnifierReady && (rawBgraSource || offscreenCtx)) {
       sampleAtCursor();
     }
     syncCtrl.onPointerDown({ x: input.x, y: input.y }, input.button, Boolean(e.altKey), Boolean(e.shiftKey));
@@ -1988,7 +2021,7 @@
     } else {
       gripCss = '';
     }
-    if (magnifierReady && offscreenCtx) {
+    if (magnifierReady && (rawBgraSource || offscreenCtx)) {
       sampleAtCursor();
     }
   }
@@ -2793,7 +2826,7 @@
         scale={monitor.scale > 0 ? monitor.scale : 1}
         {platform}
         mosaicBlock={annotBlock}
-        mosaicImage={offscreenCanvas}
+        mosaicImage={rawBgraSource ?? offscreenCanvas}
         mosaicOriginX={mosaicOriginDoc.x}
         mosaicOriginY={mosaicOriginDoc.y}
         fontFamily={effectiveFont}
@@ -2958,7 +2991,8 @@
             : ''}
           flipX={magPos.flipX}
           flipY={magPos.flipY}
-          sourceCanvas={offscreenCanvas}
+          sourceCanvas={rawBgraSource ? null : offscreenCanvas}
+          patch={rawBgraSource ? magPatch : null}
           sampleRect={magSampleRect}
           sampleRev={magSampleRev}
         />

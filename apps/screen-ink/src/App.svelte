@@ -3,11 +3,10 @@
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
   import { applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui/models/theme.js';
-  import { prewarmBoardAssets } from '@screen-ink/ui/ink/boardSurface.js';
-  import { prewarmWebglBg } from '@screen-ink/ui/ink/webglBg.js';
-  import { DEFAULT_DARK_BOARD_ID, DEFAULT_LIGHT_BOARD_ID } from '@screen-ink/ui/ink/boardTemplates.js';
-  import { computePopoverFit } from '@screen-ink/ui/models/popoverFit.js';
   import { locale, syncLang, t } from '@screen-ink/ui/i18n/index.svelte.js';
+
+  /** @type {((o: any) => any) | null} */
+  let computePopoverFitFn = null;
 
   const VIEW_LOADERS = {
     popover: () => import('@screen-ink/ui/screens/TrayPopoverScreen.svelte'),
@@ -25,8 +24,8 @@
   const loadCaptureOverlay = () => import('@screen-ink/ui/screens/CaptureOverlay.svelte');
   const loadDrawOverlay = () => import('@screen-ink/ui/screens/DrawOverlay.svelte');
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, pinId?: number, timerId?: number }} */
-  let { client, view, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, pinId = 0, timerId = 1 } = $props();
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
+  let { client, view, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, primary = undefined, pinId = 0, timerId = 1 } = $props();
 
   let pref = $state('system');
   let textScale = $state('normal');
@@ -56,6 +55,16 @@
   /** @type {any} */
   let DrawOverlayComp = $state.raw(null);
 
+  function isPrimaryOverlayMonitor() {
+    if (typeof primary === 'boolean') return primary;
+    if (typeof window !== 'undefined') {
+      const q = new URLSearchParams(window.location.search).get('primary');
+      if (q === '1' || q === 'true') return true;
+      if (q === '0' || q === 'false') return false;
+    }
+    return monitorId === 0;
+  }
+
   $effect(() => {
     const v = view;
     let alive = true;
@@ -66,35 +75,59 @@
           if (alive) CaptureOverlayComp = m.default;
         });
       }
+      /** @type {Array<() => void>} */
+      const cleanups = [];
       if (!DrawOverlayComp) {
         const prefetchDraw = () => {
-          if (!alive) return;
-          const screenDpr = Math.max(1, window.devicePixelRatio || 1);
-          const physW = Math.max(1, Math.round((window.screen?.width || 1920) * screenDpr));
-          const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
-          prewarmBoardAssets(DEFAULT_LIGHT_BOARD_ID, { physW, physH });
-          prewarmBoardAssets(DEFAULT_DARK_BOARD_ID, { physW, physH });
-          prewarmWebglBg();
-          if (DrawOverlayComp) return;
+          if (!alive || DrawOverlayComp) return;
           void loadDrawOverlay().then((m) => {
             if (alive) DrawOverlayComp = m.default;
           });
         };
         if (typeof requestIdleCallback === 'function') {
           const id = requestIdleCallback(prefetchDraw, { timeout: 400 });
-          return () => {
-            alive = false;
-            cancelIdleCallback(id);
-          };
+          cleanups.push(() => cancelIdleCallback(id));
+        } else {
+          const tId = setTimeout(prefetchDraw, 120);
+          cleanups.push(() => clearTimeout(tId));
         }
-        const tId = setTimeout(prefetchDraw, 120);
-        return () => {
-          alive = false;
-          clearTimeout(tId);
+      }
+      // C1-03·A-11: 칠판 비트맵 2종과 WebGL2 컨텍스트 예열은 주 모니터에서만 유휴 5초 뒤에 동적 실행한다.
+      if (isPrimaryOverlayMonitor()) {
+        let idlePrewarmId = 0;
+        const prewarmPrimary = () => {
+          if (!alive) return;
+          const runPrewarm = () => {
+            if (!alive) return;
+            void Promise.all([
+              import('@screen-ink/ui/ink/boardSurface.js'),
+              import('@screen-ink/ui/ink/webglBg.js'),
+              import('@screen-ink/ui/ink/boardTemplates.js'),
+            ]).then(([boardMod, webglMod, tplMod]) => {
+              if (!alive) return;
+              const screenDpr = Math.max(1, window.devicePixelRatio || 1);
+              const physW = Math.max(1, Math.round((window.screen?.width || 1920) * screenDpr));
+              const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
+              boardMod.prewarmBoardAssets(tplMod.DEFAULT_LIGHT_BOARD_ID, { physW, physH });
+              boardMod.prewarmBoardAssets(tplMod.DEFAULT_DARK_BOARD_ID, { physW, physH });
+              webglMod.prewarmWebglBg();
+            });
+          };
+          if (typeof requestIdleCallback === 'function') {
+            idlePrewarmId = requestIdleCallback(runPrewarm, { timeout: 1000 });
+          } else {
+            runPrewarm();
+          }
         };
+        const prewarmTimer = setTimeout(prewarmPrimary, 5000);
+        cleanups.push(() => {
+          clearTimeout(prewarmTimer);
+          if (idlePrewarmId && typeof cancelIdleCallback === 'function') cancelIdleCallback(idlePrewarmId);
+        });
       }
       return () => {
         alive = false;
+        for (const fn of cleanups) fn();
       };
     }
     const loader = VIEW_LOADERS[/** @type {keyof typeof VIEW_LOADERS} */ (v)] ?? VIEW_LOADERS.settings;
@@ -272,7 +305,11 @@
       const body = /** @type {HTMLElement | null} */ (card.querySelector('.ink-popover-body'));
       const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
       const wasCapped = shell.dataset.capped === 'true';
-      const next = computePopoverFit({
+      if (!computePopoverFitFn) {
+        computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
+      }
+      if (!alive || !shell) return;
+      const next = computePopoverFitFn({
         cardWidth: card.offsetWidth,
         cardHeight: card.offsetHeight,
         bodyScrollHeight: body?.scrollHeight ?? 0,

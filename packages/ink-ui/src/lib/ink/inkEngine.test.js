@@ -1590,3 +1590,131 @@ test('pointerUp_appendLast_false는_떼는_지점을_획에_더하지_않는다'
   const xs = (strokes[0].points ?? []).map((p) => (Array.isArray(p) ? p[0] : p.x));
   assert.ok(xs.length > 0 && Math.max(...xs) < 400, '떼는 지점(900)까지 선을 잇지 않는다');
 });
+
+test('A-06·A-07: zeroCopyMove 미리보기·selectionBox 0-복사 및 pointerMoveBatch 배치 말단 1회 hover', () => {
+  const e = engine();
+  drag(e, line(100, 100, 260, 140, 8));
+  const origStroke = /** @type {any} */ (e.items[0]);
+  const origPtsRef = origStroke.points;
+  const origPt0Ref = origPtsRef[0];
+
+  key(e, 'KeyS');
+  e.pointerDown({ x: 150, y: 110, t: 0, button: 0 });
+  e.pointerMove({ x: 210, y: 165, t: 16 });
+
+  const pv = /** @type {any} */ (e.getPreview({ zeroCopyMove: true }));
+  assert.equal(pv.items.length, 0, '일반 items에는 복제된 stroke가 없어야 한다');
+  assert.equal(pv.movedItems?.length, 1);
+  assert.equal(pv.movedItems[0], origStroke, '원본 항목 참조 그대로');
+  assert.equal(pv.movedItems[0].points, origPtsRef, '점 배열 복제 0');
+  assert.equal(pv.movedItems[0].points[0], origPt0Ref, '점 객체 복제 0');
+  assert.deepEqual(pv.moveOffset, { dx: 60, dy: 55 });
+
+  const box = e.selectionBox();
+  assert.ok(box && Math.abs(box.x - (origStroke.bbox.x + 60)) < 1e-6);
+  assert.ok(box && Math.abs(box.y - (origStroke.bbox.y + 55)) < 1e-6);
+  e.pointerUp({ x: 210, y: 165, t: 32, button: 0 });
+
+  // 배치 말단 1회 hover: 중간 샘플이 텍스트 위를 스쳐도 마지막 샘플이 빈 곳이면 hoveredTextId는 null이고 active rev 증가 0
+  e.setTool('text');
+  e.pointerDown({ x: 500, y: 400, t: 40, button: 0 });
+  e.commitText('HoverTarget');
+  e.setTool('text');
+  e.selection = [];
+  e.clearHover();
+  const revBefore = e.revs.active;
+  let notifyCount = 0;
+  const off = e.subscribe(() => {
+    notifyCount++;
+  });
+  e.pointerMoveBatch([
+    { x: 520, y: 410, t: 50 },
+    { x: 525, y: 412, t: 52 },
+    { x: 900, y: 650, t: 54 },
+  ]);
+  off();
+  assert.equal(e.hoveredTextId, null);
+  assert.equal(e.revs.active, revBefore);
+  assert.equal(notifyCount, 0);
+});
+
+test('A-03: pendingAppends 큐가 스냅 직선(add+correct)을 1회 굽기로 병합하고 previewDrawItem에 bbox/gestureSeq를 포함한다', () => {
+  const e = engine({ settings: { 'draw.straighten': true } });
+  const rev0 = e.revs.doc;
+  e.setShapeTool('line');
+  e.pointerDown({ x: 100, y: 100, t: 0, button: 0 });
+  e.pointerMove({ x: 300, y: 103, t: 16 });
+  const pv = /** @type {any} */ (e.previewDrawItem());
+  assert.ok(pv?.bbox && Number.isFinite(pv.bbox.x));
+
+  e.pointerUp({ x: 300, y: 103, t: 32, button: 0 });
+  assert.equal(e.undoStack.length, 2, 'Undo 스택은 add+correct 2명령 유지');
+  assert.equal(typeof /** @type {any} */ (e).getPendingAppendsSince, 'function');
+  const pending = /** @type {any} */ (e).getPendingAppendsSince(rev0);
+  assert.ok(Array.isArray(pending) && pending.length === 1, '스냅 직선은 최종 1개 항목만 굽기');
+  assert.equal(pending[0].id, e.items[0].id);
+  assert.equal(pending[0].y2, 100);
+
+  // 진행 중 자유 펜 previewDrawItem은 bbox와 gestureSeq를 포함한다
+  e.setShapeTool(null);
+  e.pointerDown({ x: 50, y: 50, t: 40, button: 0 });
+  e.pointerMove({ x: 120, y: 70, t: 48 });
+  const drawPv = /** @type {any} */ (e.previewDrawItem());
+  assert.ok(drawPv?.bbox && drawPv.bbox.w > 0);
+  assert.equal(typeof drawPv.gestureSeq, 'number');
+});
+
+test('A-10: cloneInkDocument는 JSON 왕복 없이 깊은 복사하고 startDraw/addDrawSample은 rawLen을 증분 누적한다', () => {
+  const e = engine();
+  e.setTool('pen');
+  e.pointerDown({ x: 50, y: 50, t: 0, button: 0 });
+  for (let i = 1; i <= 50; i++) {
+    e.pointerMove({ x: 50 + i * 2, y: 50, t: i * 8 });
+  }
+  const g = /** @type {any} */ (e.gesture);
+  assert.equal(typeof g.rawLen, 'number');
+  assert.ok(Math.abs(g.rawLen - 100) < 1e-6, `증분 rawLen=${g.rawLen}`);
+
+  // 0.5초 정지로 hold 도형 인식 작동 확인 (hold.t = 400ms 이므로 1000ms에서 HOLD_MS 경과)
+  assert.equal(e.checkHold(1000), true);
+  e.pointerUp({ x: 150, y: 50, t: 1020, button: 0 });
+
+  const exported = e.exportDocument();
+  assert.notEqual(exported, e.doc);
+  assert.notEqual(exported.view, e.view);
+  assert.notEqual(exported.pages, e.doc.pages);
+  assert.notEqual(exported.pages[0], e.doc.pages[0]);
+  assert.notEqual(exported.pages[0].items[0], e.doc.pages[0].items[0]);
+  // exported 수정이 내부 doc에 영향을 주지 않는다
+  exported.pages[0].items[0].color = 'B';
+  assert.notEqual(e.doc.pages[0].items[0].color, 'B');
+});
+
+test('Z-06: 실행 취소 기록이 바이트 예산을 초과하면 오래된 명령부터 버리고 최신 1건은 유지한다', () => {
+  const e = /** @type {any} */ (engine({ maxUndoBytes: 4096 }));
+  assert.equal(typeof e.undoBytes, 'number');
+
+  // 지그재그 80점 스트로크(단순화 뒤에도 많은 점 유지) 여러 번 추가
+  for (let s = 0; s < 5; s++) {
+    const baseY = 100 + s * 80;
+    e.pointerDown({ x: 20, y: baseY, t: s * 1000, button: 0 });
+    for (let i = 1; i <= 80; i++) {
+      e.pointerMove({ x: 20 + i * 6, y: baseY + ((i % 2 === 0) ? 20 : -20), t: s * 1000 + i * 4 });
+    }
+    e.pointerUp({ x: 506, y: baseY, t: s * 1000 + 350, button: 0 });
+  }
+
+  assert.ok(e.undoStack.length >= 1 && e.undoStack.length < 5, `예산 초과 명령 퇴출: len=${e.undoStack.length}`);
+  assert.ok(e.undoBytes <= 4096, `undoBytes=${e.undoBytes} <= 4096`);
+
+  const beforeUndoBytes = e.undoBytes;
+  assert.equal(e.undo(), true);
+  assert.ok(e.undoBytes < beforeUndoBytes);
+  assert.equal(e.redo(), true);
+  assert.equal(e.undoBytes, beforeUndoBytes);
+
+  // loadDocument로 초기화 시 undoBytes도 0으로 리셋
+  e.loadDocument(e.doc);
+  assert.equal(e.undoBytes, 0);
+  assert.equal(e.undoStack.length, 0);
+});
