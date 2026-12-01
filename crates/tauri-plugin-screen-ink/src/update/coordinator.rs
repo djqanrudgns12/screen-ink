@@ -108,7 +108,7 @@ pub(super) enum CoordMsg {
         shown: bool,
         blocked_gate: Option<GateSnapshot>,
     },
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg(all(windows, feature = "exe-updater"))]
     ServerRateLimitHint {
         status: u16,
         retry_after_secs: Option<u64>,
@@ -762,6 +762,7 @@ fn handle_msg<R: Runtime>(
             let eff = reduce(core, Event::ShowWindowResult { ticket, shown, blocked_gate }, now.clone());
             execute_effects(app, probe, core, ctx, eff, now);
         }
+        #[cfg(all(windows, feature = "exe-updater"))]
         CoordMsg::ServerRateLimitHint { status, retry_after_secs } => {
             let base = retry_after_secs.unwrap_or(120).clamp(1, 86_400);
             let jitter = core.rand_range_inclusive(10, 60);
