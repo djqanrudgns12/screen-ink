@@ -190,6 +190,7 @@ pub struct InkService {
     pub(crate) notices: Vec<StartupNotice>,
     pub(crate) topmost: crate::topmost::TopmostState,
     // ── 모드·캡처(단계 2) ──
+    shutting_down: bool,
     tick_wake: Option<std::sync::mpsc::SyncSender<()>>,
     pub(crate) epoch: Instant,
     pub(crate) mode: Mode,
@@ -435,6 +436,7 @@ impl InkService {
             readonly,
             notices,
             topmost: Default::default(),
+            shutting_down: false,
             tick_wake: None,
             epoch: Instant::now(),
             mode: Mode::Idle,
@@ -2104,6 +2106,22 @@ impl InkService {
             .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })?;
         self.settings_revision += 1;
         Ok(())
+    }
+
+    /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.
+    pub fn shutdown(&mut self) {
+        if self.shutting_down { return; }
+        self.shutting_down = true;
+        self.stop_recording();
+        self.end_zoom();
+        self.end_draw_for_switch();
+        self.end_capture_quiet();
+        self.cancel_delay_quiet();
+        self.clear_discarded_capture();
+        self.unpin_all(false);
+        for accel in std::mem::take(&mut self.registered).into_values() {
+            self.ports.hotkeys.unregister(&accel);
+        }
     }
 
     pub fn set_tick_waker(&mut self, wake: std::sync::mpsc::SyncSender<()>) {

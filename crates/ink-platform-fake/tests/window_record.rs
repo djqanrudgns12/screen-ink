@@ -836,3 +836,17 @@ fn 녹화_저장_시_날짜_하위폴더_설정이_keep_file_in에_반영된다(
     assert_eq!(b.kept.len(), 1);
     assert_eq!(b.kept[0].1, "/rec/2026-03-04", "날짜 하위 폴더 포함");
 }
+
+#[test]
+fn 종료는_녹화를_한_번_저장하고_단축키를_거둔다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert!(s.recording_active());
+    s.shutdown();
+    s.shutdown();
+    assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+    assert_eq!(w.registered_count(), 0);
+    assert_eq!(s.mode(), Mode::Idle);
+}
