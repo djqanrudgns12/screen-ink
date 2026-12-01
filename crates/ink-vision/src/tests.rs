@@ -841,3 +841,17 @@ fn border_ring_snap_out_of_roi_and_tiny_no_panic() {
         let _ = crate::flat::solid_box(&p.data, next_i32(-10, 140), next_i32(-10, 140), &[]);
     }
 }
+
+#[test]
+fn 극단_좌표_사각형의_snap은_패닉_없이_그대로_돌려준다() {
+    let mut c = Canvas::new(64, 48, [250, 250, 250]);
+    c.fill_rect(PhysRect::new(8, 8, 20, 10), [60, 120, 180]);
+    let p = prepare(&c.bgra, c.w, c.h);
+    for r in [
+        PhysRect::new(i32::MAX - 5, 10, 100, 10),
+        PhysRect::new(10, i32::MAX - 5, 10, 100),
+        PhysRect::new(i32::MIN, 0, 10, 10),
+    ] {
+        assert_eq!(p.snap_with_occluders(r, 3, &[PhysRect::new(i32::MAX - 1, 0, 10, 10)]), r);
+    }
+}

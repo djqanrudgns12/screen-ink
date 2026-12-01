@@ -287,12 +287,22 @@ impl Prepared {
         if self.data.is_empty() || r.w <= 0 || r.h <= 0 || tol <= 0 {
             return r;
         }
-        let local = self.to_local_rect(r);
-        let local_occ: Vec<PhysRect> = occluders.iter().map(|&o| self.to_local_rect(o)).collect();
+        // 극단 좌표(i32 경계 근처)는 맞춤 없이 그대로 돌려준다(덧셈 오버플로 패닉 방지, C2-04 후속)
+        let (Some(lx), Some(ly)) = (r.x.checked_sub(self.data.ox), r.y.checked_sub(self.data.oy)) else { return r };
+        let (Some(lx1), Some(ly1)) = (lx.checked_add(r.w), ly.checked_add(r.h)) else { return r };
+        let local = PhysRect::new(lx, ly, r.w, r.h);
+        let local_occ: Vec<PhysRect> = occluders
+            .iter()
+            .filter(|o| o.x.checked_sub(self.data.ox).and_then(|x| x.checked_add(o.w)).is_some()
+                && o.y.checked_sub(self.data.oy).and_then(|y| y.checked_add(o.h)).is_some())
+            .map(|&o| self.to_local_rect(o))
+            .collect();
         let lx0 = local.x;
-        let lx1 = local.right();
         let ly0 = local.y;
-        let ly1 = local.bottom();
+        // 이미지와 겹치지 않는 사각형은 붙일 경계가 없다
+        if lx1 <= 0 || ly1 <= 0 || lx0 >= self.data.rw as i32 || ly0 >= self.data.rh as i32 {
+            return r;
+        }
 
         let snap_axis = |orig: i32, span0: i32, span1: i32, horizontal: bool, is_min_edge: bool| -> i32 {
             let span = (span1 - span0).max(0);
@@ -304,8 +314,8 @@ impl Prepared {
             let mut best_sup = -1.0f32;
             let mut best_dist = i32::MAX;
             let search_range = |t: i32, include_weak: bool, best: &mut i32, best_sup: &mut f32, best_dist: &mut i32| {
-                let lo = (orig - t).max(0);
-                let hi = (orig + t).min(max_coord);
+                let lo = orig.saturating_sub(t).max(0);
+                let hi = orig.saturating_add(t).min(max_coord);
                 for c in lo..=hi {
                     let touches_occ = !local_occ.is_empty()
                         && if horizontal {
