@@ -944,7 +944,7 @@ enum Tracks {
 
 // CODECAPI 값(codecapi.h): 속도 조절 방식 = 최대 제한 VBR(평균 = 목표, 최대 = 2배).
 const RATE_CONTROL_PEAK_CONSTRAINED_VBR: u32 = 1;
-/// H.264 Main 프로필(eAVEncH264VProfile_Main = 77) — 학교 PC 기본 재생기 호환.
+/// H.264 Main 프로필(eAVEncH264VProfile_Main = 77) — 일반 PC 기본 재생기 호환.
 const H264_PROFILE_MAIN: u32 = 77;
 
 fn video_type(subtype: &GUID, w: u32, h: u32, fps: u32) -> windows::core::Result<IMFMediaType> {

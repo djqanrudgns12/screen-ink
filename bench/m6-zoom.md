@@ -1,7 +1,7 @@
 # M6 실시간 확대 측정 절차 · 판단 기준 (관문 G6 · 계획 5.1 / 5.4)
 
-> 일꾼은 실행하지 않는다(화면 전체를 덮는 돋보기가 뜬다). 메인 세션이 사용자에게 미리 묻고 한 번에 잰다.
-> 스크립트: [`m6-zoom.ps1`](m6-zoom.ps1) · 결과: `bench/results/<날짜>-m6-zoom-<라벨>.md`
+> 화면 전체를 덮는 돋보기가 뜨므로 사용자에게 미리 확인한 뒤 수동 실행한다.
+> 스크립트: [`m6-zoom.ps1`](m6-zoom.ps1) · 결과: `output/bench/<날짜>-m6-zoom-<라벨>.md`
 
 ## 1. 무엇을 재나
 
@@ -16,7 +16,7 @@
 1. 릴리스 빌드(`npm run app:build`)를 켠다. 기본 단축키(`Alt+2`) 그대로. 로그: `%LOCALAPPDATA%\kr.screenink.desktop\logs\screen-ink.log`.
 2. [PresentMon](https://github.com/GameTechDev/PresentMon) 콘솔판(2.x 권장, 1.x면 `-LegacyFlags`). 관리자 권한 PowerShell이 필요할 수 있다.
 3. 영상: 1080p 30/60 fps 로컬 파일(인터넷 없이) 또는 유튜브 1080p, **커서 모니터 전체 화면**으로 재생.
-4. 4K: 학교 PC는 1080p 두 대라 4K가 없다 → 4K 모니터 PC, 또는 그래픽 드라이버 가상 고해상도(NVIDIA DSR · AMD VSR)로 3840×2160. 어느 쪽이었는지 결과에 적는다.
+4. 4K: 1080p 환경에서 4K 측정이 필요할 때는 4K 모니터 PC 또는 그래픽 드라이버 가상 고해상도(NVIDIA DSR · AMD VSR)로 3840×2160을 구성해 측정한다. 어느 쪽이었는지 결과에 적는다.
 
 ## 3. 절차
 

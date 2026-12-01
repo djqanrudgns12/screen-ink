@@ -80,7 +80,7 @@ impl PackageSignature {
 /// 1. 패키지가 아니면 항상 `Unpackaged`.
 /// 2. `GetAppInstallerInfo()`가 있으면 `.appinstaller`로 설치된 `MsixDirect`.
 /// 3. 서명 종류가 `Store`면 `MsixStore`.
-/// 4. 서명 종류가 `Developer`·`Enterprise`(자체 서명·SignPath·학교 정책 배포)면 `MsixDirect`.
+/// 4. 서명 종류가 `Developer`·`Enterprise`(자체 서명·SignPath·조직 정책 배포)면 `MsixDirect`.
 /// 5. 그 밖(WinRT 조회 불가 등)은 `MsixStore`로 본다.
 pub fn classify_channel(is_packaged: bool, has_app_installer: bool, signature: PackageSignature) -> InstallChannel {
     if !is_packaged {

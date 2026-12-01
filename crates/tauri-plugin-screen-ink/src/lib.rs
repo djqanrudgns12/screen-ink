@@ -5987,12 +5987,12 @@ mod tests {
     fn windows_explorer_경로_구분자를_정규화한다() {
         use std::path::Path;
         assert_eq!(
-            normalize_win_explorer_path(Path::new("C:/Users/bodyking/exports/shot.png")),
-            "C:\\Users\\bodyking\\exports\\shot.png"
+            normalize_win_explorer_path(Path::new("C:/Users/alice/exports/shot.png")),
+            "C:\\Users\\alice\\exports\\shot.png"
         );
         assert_eq!(
-            normalize_win_explorer_path(Path::new(r"C:\Users\bodyking\exports\shot.png")),
-            r"C:\Users\bodyking\exports\shot.png"
+            normalize_win_explorer_path(Path::new(r"C:\Users\alice\exports\shot.png")),
+            r"C:\Users\alice\exports\shot.png"
         );
         assert_eq!(
             normalize_win_explorer_path(Path::new("//server/share/exports/shot.png")),

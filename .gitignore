@@ -10,3 +10,8 @@ output/
 target/
 apps/screen-ink/src-tauri/gen/
 packages/*/dist/
+.claude/
+.codex/
+.gemini/
+*.local.md
+.local/

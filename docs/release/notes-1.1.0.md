@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v1.0.0` → `feat/settings-v5` (2026-12-01)
 - **상태**: Draft 준비용. Windows `release-msix.yml` 빌드·피드 서명과 맥 서명 번들 합류, `release:verify --draft v1.1.0 --require-mac` 통과 뒤 공개한다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [docs/prd/14-settings-and-guide-renewal.md](../prd/14-settings-and-guide-renewal.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.0.0.md](notes-1.0.0.md)
 
 ---
 

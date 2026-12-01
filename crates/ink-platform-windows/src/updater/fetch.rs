@@ -1,5 +1,5 @@
 //! 인프로세스 HTTPS 스트리밍 다운로드(`reqwest` + `native-tls` + `system-proxy`).
-//! 학교망의 GPO 루트 인증서 및 시스템 프록시를 따르고, 리디렉션·크기 상한·취소를 직접 통제한다.
+//! 조직망의 GPO 루트 인증서 및 시스템 프록시를 따르고, 리디렉션·크기 상한·취소를 직접 통제한다.
 //! 재시도 대기는 호출자(스케줄러)가 `Retry-After`와 단조 마감을 기준으로 제어하며, 여기서는 절대 `sleep`하지 않는다.
 use super::feed::{DownloadProgress, MAX_ASSET_BYTES, MAX_FEED_BYTES};
 use reqwest::blocking::Client;

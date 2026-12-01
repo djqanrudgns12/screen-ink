@@ -1,7 +1,6 @@
-# 인식 마무리 — 메인이 실제 화면에서 돌릴 것 (C 묶음, 흐름 win-recog)
+# 인식 실화면 점검 실행 순서 (Windows)
 
-일꾼은 화면을 쓰지 않았다. 아래는 **메인 세션이 사용자에게 미리 묻고** 학교 PC(또는 배율 125%·150% PC)에서 돌리는 순서다.
-모든 명령은 저장소 뿌리에서, PowerShell 기준.
+실제 화면에서 직접 돌리는 검증 절차다(배율 100%·125%·150% 환경). 모든 명령은 저장소 루트에서 PowerShell 기준.
 
 ## 0. 공통 준비 (5분)
 
@@ -51,7 +50,7 @@ cargo test -p ink-platform-windows --test rb15_16 real:: -- --ignored --test-thr
 
 ## 3. `3f-frozen` RB-20 멈춘 앱 (모드마다 2분, 합 8분)
 
-2026-11-27 실제 창 측정은 [Windows 인식 기준선](../../docs/benchmark/2026-11-27-windows-recog.md)에 있다.
+2026-11-27 실제 창 측정 기준선은 `bench/recog/cases/baseline.json`에 기록되어 있다.
 UIA에서 MSAA로 이어지는 경로를 재현하려면 시험 앱에 `--empty-uia`를 추가한다.
 Snipaste가 F1을 쓰는 노드에서는 시험용 슉쇽 설정에 빈 키를 지정한다. F13이면 감시 스크립트에
 `-HotkeyVk 124 -ExitWithHotkey`를 준다. 같은 단축키로 캡처를 끝내면 포커스와 관계없이 종료 때 이동 통계를 읽을 수 있다.

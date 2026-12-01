@@ -1,4 +1,4 @@
-// 순수 타이머 · 스톱워치 상태 머신 및 단조 시계 포맷터 (PRD §5, Tidy Task engine 계승·고도화)
+// 순수 타이머 · 스톱워치 상태 머신 및 단조 시계 포맷터
 
 export const TIMER_MODES = Object.freeze({
   COUNTDOWN: 'countdown',

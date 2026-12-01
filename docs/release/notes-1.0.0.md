@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v0.4.0` (`18db228`) → `origin/feat/foundation` (2026-11-30)
 - **상태**: Draft 준비용. Windows 인앱 업데이트 리허설과 맥 서명 번들 합류, `release:verify --draft v1.0.0 --require-mac` 통과 뒤 공개한다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [docs/prd/12-update-and-release.md](../prd/12-update-and-release.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md)
 
 ---
 

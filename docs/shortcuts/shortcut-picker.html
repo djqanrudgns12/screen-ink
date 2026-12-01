@@ -1,5 +1,5 @@
 <title>screen-ink 단축키표</title>
-<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap">
 <style>
@@ -774,7 +774,7 @@ $('copy-out').addEventListener('click', async () => {
   const t = exportText();
   const box = $('export'); box.hidden = false;
   const ta = $('export-text'); ta.value = t;
-  try { await navigator.clipboard.writeText(t); $('export-note').textContent = '복사했어요. 대화창에 붙여 넣어도 되고, 저장된 값은 Claude가 바로 읽을 수 있어요.'; }
+  try { await navigator.clipboard.writeText(t); $('export-note').textContent = '복사했어요. 텍스트 또는 JSON으로 내보낼 수 있습니다.'; }
   catch { ta.focus(); ta.select(); $('export-note').textContent = '자동 복사가 막혀 있어 글을 골라 두었어요. Ctrl+C로 복사하세요.'; }
 });
 
@@ -805,19 +805,7 @@ function loadLocal() {
   try { const raw = localStorage.getItem(STORE_KEY); if (raw) { const v = JSON.parse(raw); if (v && v.slots) state = { ...state, ...v, keep: { ...DEFAULT_KEEP, ...(v.keep || {}) } }; } } catch { /* 비어 있음 */ }
 }
 async function connect() {
-  let api = null;
-  try { api = window.claude && typeof window.claude.use === 'function' ? await window.claude.use('db') : null; } catch { api = null; }
-  if (!api) { loadLocal(); buildIndex(); render(); setSave('idle', '이 브라우저에만 저장돼요'); return; }
-  db = api; docRef = db.doc('shortcuts/choices');
-  const timer = setTimeout(() => { if (!dbReady) setSave('error', '저장소에 아직 닿지 않았어요 — 바꾼 값은 연결되면 저장돼요'); }, 10000);
-  docRef.onSnapshot((snap) => {
-    if (!snap.metadata.fromCache) { dbReady = true; clearTimeout(timer); }
-    if (snap.exists && !saving && !saveTimer) {
-      const v = snap.data();
-      if (v && v.slots) { state = { version: 1, keep: { ...DEFAULT_KEEP, ...(v.keep || {}) }, slots: JSON.parse(JSON.stringify(v.slots)), updatedAt: v.updatedAt || null }; buildIndex(); render(); }
-    }
-    if (dbReady && !saving) setSave(snap.exists ? 'saved' : 'idle', snap.exists ? '저장된 값을 불러왔어요' : '아직 저장한 값이 없어요');
-  }, () => { clearTimeout(timer); setSave('error', '저장소를 쓸 수 없어요 — 결과 복사를 쓰세요'); });
+  loadLocal(); buildIndex(); render(); setSave('idle', '이 브라우저에만 저장돼요');
 }
 buildIndex();
 render();

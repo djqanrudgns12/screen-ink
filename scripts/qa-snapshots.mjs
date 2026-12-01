@@ -5,11 +5,10 @@
  * - 가짜 클라이언트(FakeInkClient) 기반 `@screen-ink/ui` Vite 미리보기만 사용한다(실제 OS 화면 캡처 없음).
  * - 기존 맥 캐시 브라우저(chromium-1248 / webkit-2370)를 그대로 사용하며 새 브라우저를 내려받지 않는다.
  * - 단일 작업자(순차)로 실행하며, 종료 시 자체 띄운 Vite 서버와 브라우저를 반드시 정리한다.
- * - PNG 그림은 `.gitignore`된 `output/qa/<날짜>/`에 저장하고, 커밋 대상은 `docs/qa/<날짜>/`의 요약·보고 문서다.
+ * - PNG 그림과 요약 보고서는 `.gitignore`된 `output/qa/<날짜>/`에 저장한다.
  *
  * 사용 예:
- *   /Users/bodyking/.local/bin/resource-guard run --profile test --wait-seconds 900 -- \
- *     bash -c 'timeout 900 node scripts/qa-snapshots.mjs'
+ *   node scripts/qa-snapshots.mjs
  *   node scripts/qa-snapshots.mjs --only=snapshots
  *   node scripts/qa-snapshots.mjs --only=perf
  */

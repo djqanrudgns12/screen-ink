@@ -155,7 +155,7 @@ fn 색인이_두_번_느린_앱은_창_단위로_강등() {
 
 #[test]
 fn 보통_속도_색인은_강등하지_않는다() {
-    // 학교 PC 실측 Chrome·Claude 80~210 ms — 몇 번이어도 창 단위로 떨어지지 않는다
+    // Windows 실기 실측 Chrome·Electron 앱 80~210 ms — 몇 번이어도 창 단위로 떨어지지 않는다
     let w = world();
     let mut s = service(&w);
     for took in [210.0, 190.0, 160.0] {

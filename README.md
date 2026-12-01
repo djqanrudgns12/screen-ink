@@ -1,97 +1,68 @@
 # 슉쇽 (ShookShok)
 
-발표·수업 화면을 단축키로 캡처하고, 화면 위에 바로 필기하거나 원하는 부분을 실시간으로 확대할 수 있는 데스크톱 앱입니다.
-Windows 먼저, 이어서 macOS. 한국어 우선 + English. 무료(이후 MS Store).
-만든 이: 찰떡쌤 · MIT License. 저장소·크레이트·패키지 이름은 옛 이름 `screen-ink`를 그대로 쓴다([docs/brand/](docs/brand/README.md)).
+수업·발표 화면을 단축키 한 번으로 스마트하게 캡처하고, 실시간으로 확대하거나 화면 위에 바로 판서할 수 있는 데스크톱 도구입니다.  
+Windows 10/11 · macOS (Apple Silicon) · 한국어 / English · 무료 오픈소스 (MIT License).
 
-> 상태: **PRD v3.0 최종**(단축키 확정 · 스마트 캡처 v2 · 디자인 확정: 그래파이트 + 다크 아일랜드 · 마스터플랜 약 27일), 코드 없음 (2026-11-25) → [docs/PRD.md](docs/PRD.md)
-> 원본 문서(구글 독스): https://docs.google.com/document/d/1Uuzck1KYOipR9-J85CR14jo1mxsjXSucKD38nU61EB8/edit
+> 공식 안내 사이트: <https://ink.ssamuniverse.com/> · 다운로드: [GitHub Releases](https://github.com/djqanrudgns12/screen-ink/releases)
 
-## 1차 프로토타입 — 핵심만
+## 주요 기능
 
-| 단축키 | 기능 |
+| 단축키 (Win / macOS) | 기능 |
 |---|---|
-| **F1** | 범위 캡처 — 창·UI 요소 자동 인식, 드래그로 직접 지정, 복사·저장 |
-| **F2** | 창 캡처 — 가려진 부분까지 그 창만 |
-| **F3** | 화면 녹화 — 범위·모니터 선택, 다시 F3이면 MP4 저장 |
-| **Alt+1** | 판서 모드 — 화면을 고정하고 필기, 휠로 확대·축소 |
-| **Alt+2** | 화면 확대 모드 — 움직이는 화면 그대로 실시간 확대, 휠로 배율 |
-| **Alt+3** | 칠판 — 흰색(W)·검정(K) 빈 칠판 |
-| Shift+F1 · Ctrl+F1 · Shift+F2 · Alt+F1 | 직전 범위 · 모니터 전체 · 활성 창 바로 캡처 · 지연 캡처 |
-| Alt+Shift+1 · `` Alt+` `` · Alt+Shift+D | 직전 판서 다시 열기 · 단축키 켜기·끄기 · 창 항상 위 고정(Windows) |
+| **F1** | **스마트 범위 캡처** — 커서 아래 UI 요소·창 자동 인식(UIA/MSAA/AX + 비전 융합), 휠 범위 조절, 주석·모자이크·HEX 복사·핀 고정 |
+| **F2** | **가려진 창 캡처** — 다른 창에 가려진 단일 창도 투명 모서리 PNG로 깔끔하게 캡처 |
+| **F3** | **화면 녹화** — 지정 범위 또는 모니터 전체를 MP4(H.264)로 녹화 (앱 오버레이 UI 자동 제외) |
+| **Alt+1** / **⌥1** | **화면 위 판서** — 화면 고정, 휠 확대, 펜·형광펜·도형·글자·지우개, 직전 판서 복원(`Alt+Shift+1`) |
+| **Alt+2** / **⌥2** | **실시간 확대** — 커서를 따라 1×~8× 선명 확대(WGC Shader v3 / Metal), 좌클릭 원클릭 판서 진입 · 우클릭 복귀 |
+| **Alt+3** / **⌥3** | **10종 칠판 & 타이머** — 화이트보드·노트·칠판·청사진 템플릿, 배경 대비 자동 펜 색, 4종 교실 타이머 |
+| **Alt+5 · 6** / **⌥5 · 6** | **클립보드 붙이기(핀)** — 8방향 리사이즈(`Shift` 자유 비율), Lanczos3 원본 보존, 외부 서식 팝업, 전역 숨기기/보이기 |
+| **Alt+Shift+D** | **활성 창 항상 위 고정** (Windows) |
 
-단축키는 [확정본 v1](docs/shortcuts/README.md)이 처음 값이고, 전부 설정 > 단축키에서 바꿀 수 있다.
+모든 전역·모드 내 단축키는 **설정 › 단축키**에서 자유롭게 변경할 수 있으며, 타 앱 충돌 감지 및 PDF 안내표 내보내기를 지원합니다. ([단축키 기본값 명세](docs/shortcuts/README.md))
 
-- **그리기 단축키**: 펜 P · 형광펜 M · 텍스트 T · 선택 S · 지우개 D · 전체 삭제 E · 원 Tab · 사각형 Ctrl · 직선 Shift · 화살표 Ctrl+Shift(+Alt = 점선) · 색 R/Y/G/O/B/L · Ctrl+휠 = 굵기.
-- **듀얼 모니터**: 커서가 있는 모니터에서 작동, 배율이 섞여도 정확하게.
-- **툴바 없음**: 실행하면 트레이에만 상주. 트레이 아이콘 → 설정 창(단축키 재지정·그리기·캡처/녹화·일반).
-- **없는 것**: DB·로그인·서버·통계. 전부 오프라인.
-- **디자인**(확정): 라이트는 그래파이트(무채색 + 주황 한 점), 다크는 아일랜드(검은 유리). 화면 위 안내는 검은 알약 "섬" 하나, 아이콘마다 주황 잉크 한 방울 → [디자인 시스템](docs/prd/10-design-system.md)
+## 프라이버시 및 배포 채널
 
-## 기술
+- **오프라인 우선·개인정보 미수집**: 계정·로그인·광고가 없으며, 캡처·녹화·설정·창 제목은 기기 밖으로 전송되지 않습니다.
+- **선택적 익명 기능 통계 (Opt-out)**: 일별 회전 비식별 ID(`daily_ephemeral`)와 IP 제거 프록시(`infra/telemetry-worker`)를 사용하며, **설정 › 일반**에서 언제든 끄거나 최근 전송 내역을 직접 열람할 수 있습니다.
+- **배포 채널**:
+  - **Microsoft Store** (`store-build,telemetry` — 외부 업데이터 제외, Store 자동 업데이트)
+  - **직접 배포** (Windows NSIS `.exe` · Portable `.zip` `minisign` 무결성 검증 / macOS `.dmg` · `.app.zip`)
 
-Tauri 2 + Svelte 5 + Tailwind 4(Tidy-Task-Local과 같은 구성). 캡처·영역 인식·확대·녹화는 Rust에서 OS 네이티브 API로 처리한다.
-Windows: UI Automation · Windows.Graphics.Capture · Magnification API · Media Foundation / macOS: ScreenCaptureKit · 손쉬운 사용(AX) · AVFoundation.
+## 개발 및 검증
 
-- 난이도 **중상**, 약 15~18작업일 [추정]. 어려운 곳: F3 녹화, 맥 실시간 확대, 배율 섞인 듀얼 모니터.
-- 개발 순서: **Windows 먼저**(학교 PC) → macOS(맥미니 4K+FHD 듀얼).
+Tauri 2 + Rust + Svelte 5 + Tailwind CSS v4 모노레포입니다. 구조 상세는 [docs/architecture.md](docs/architecture.md)를 참고하세요.
 
-## 개발
+```sh
+# 의존성 설치
+npm install
 
+# 프런트엔드·i18n·에셋 검증 및 빌드
+npm run i18n:check
+npm test
+npm run check
+npm run build
+
+# UI 단독 미리보기 (가짜 클라이언트 기반)
+npm run ui:dev
+
+# 데스크톱 앱 개발 실행
+npm run app:dev
+
+# Rust 테스트 및 정적 검사
+cargo test --workspace -- --test-threads=1
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run -p ink-platform-fake --bin recog-replay -- --no-csv
 ```
-crates/ink-domain            순수 규칙(단축키 판정·설정 v3·이름 규칙·좌표·스냅숏·모드·계측) — 시험 41
-crates/ink-app               유스케이스(InkService: 바로 반영·단축키 등록 트랜잭션·되돌리기) — 포트만 앎
-crates/ink-store             설정 파일(원자적 쓰기·백업 교대·손상 복구·포터블)
-crates/ink-platform-windows  모니터·창 목록·GDI 정지 캡처·네이티브 정지 화면 창·시스템 사건·PowerToys 설정 키
-crates/ink-platform-fake     가짜 어댑터 + 유스케이스 흐름 시험 18 + 캡처 진입 11
-crates/tauri-plugin-screen-ink  명령·이벤트·트레이·팝오버/설정/섬 창 — install(builder) 한 줄로 붙임
-packages/ink-client          InkClient 계약(Tauri·가짜) — UI가 만나는 유일한 문
-packages/ink-ui              디자인 시스템(토큰·아이콘·부품)·화면(S01~S06·S16·S17)·미리보기
-apps/screen-ink              단독 앱 셸
-```
-
-| 할 일 | 명령 |
-|---|---|
-| 의존성 | `npm install` |
-| 시험 | `cargo test --workspace --exclude screen-ink --exclude tauri-plugin-screen-ink` · `npm test` · `npm run check` |
-| 화면 미리보기(가짜 클라이언트) | `npm run ui:dev` → http://localhost:5180/?screen=tray · settings · island · board · first · cheat · overlay(`&evidence=1` 인식 근거 보기) |
-| 앱 실행 | `npm run tauri dev` (또는 `npm run app:dev`, 트레이 상주 · 첫 실행은 설정 창 + 안내 시트) |
-| 단축키 자료 다시 만들기 | `npm run shortcuts:data` (입력표 → `docs/shortcuts/catalog-v1.json`) |
-| 진입 시간(M1) 재기 | 앱을 띄운 채 `powershell -ExecutionPolicy Bypass -File bench\m1-overlay.ps1 -Count 100 -Save` |
-| 인식 재생 시험(08 §5.2) | `cargo test -p ink-platform-fake --test replay` · 보고서 `cargo run -p ink-platform-fake --bin recog-replay` · 사례 뜨기는 [bench/recog/README.md](bench/recog/README.md) |
-
-- C 드라이브가 좁으면 Rust 빌드 폴더를 옮긴다: `$env:CARGO_TARGET_DIR='D:\dev-cache\screen-ink\target'`
-- 학교망에서 crates.io 인증서 폐기 확인이 실패하면 그 창에서만 `$env:CARGO_HTTP_CHECK_REVOKE='false'`
-- 진단 로그: `$env:SCREEN_INK_LOG='debug'`로 띄우면 강조가 바뀔 때마다 사슬(종류 이름만)과 V 전처리 시간을 남긴다.
-- 개발 빌드는 로그인 자동 실행을 건드리지 않는다(릴리스 빌드만 `general.autostart`를 따름).
-- 맥은 다른 환경에서 시험·조정한다(현재 맥 어댑터는 빈 탐지기).
-
-## 후속(1차에서 뺀 것)
-
-스크롤 캡처 · OCR·QR · 라이브 판서(클릭 통과) · 판서 보존·스크롤 따라가기 · 타이머·교실 위젯 · 명령 팔레트 · 시스템 소리 녹음 · GIF · MS Store·공증 배포.
 
 ## 문서
 
-- [docs/progress/README.md](docs/progress/README.md) — **진척도(%)·남은 일**(원본 `progress.json`, `npm run progress`) · [docs/prd/11-distribution.md](docs/prd/11-distribution.md) — **배포 채널·서명**(Microsoft Store MSIX 기본)
-- [docs/handoff/2026-11-25-mac-windows.md](docs/handoff/2026-11-25-mac-windows.md) — **인수인계**: 단계 3 이후 맥에서 할 일 / Windows(학교 PC)에서 할 일 / 공통 규칙
-- [docs/PRD.md](docs/PRD.md) — **1차 프로토타입 PRD v2.0**: 요구사항 ID·합격 기준·측정 목표·기술 근거·벤치마크 대조표 + 부속 문서 [docs/prd/](docs/prd/)(기능 목록 · 스마트 로직 · 구조 · **최종 화면 명세** · CRUD · 원격 · **마스터플랜** · **스마트 캡처 v2** · 디자인 방향 · **디자인 시스템**)
-- [docs/shortcuts/README.md](docs/shortcuts/README.md) — **단축키 확정본 v1**(전역 16 · 모드 안 43) + 기계용 `defaults-v1.json`
-- [docs/mockups/](docs/mockups/screen-ink-mockups.html) — **조작 가능한 화면 시안**(Tidy 디자인 15장, S02 = 단축키 59칸 편집) · `render.ps1`(이미지) · `qa.ps1`(자동 조작 시험 56개)
-- [docs/mockups/v3/](docs/mockups/v3/png/contact.png) — **최종 시안 18장**(그래파이트 + 다크 아일랜드: 아이콘·토큰·트레이·설정 4·첫 실행·F1·F2·F3·판서·확대·칠판·창 고정·단축키 한 장·섬 12상태)
-- [docs/prd/09-design-directions.md](docs/prd/09-design-directions.md) — 디자인 방향 고르기 기록(시안 5방향 [v2](docs/mockups/v2/png/contact.png) → E + B 확정)
-- [docs/shortcuts/shortcut-picker.html](docs/shortcuts/shortcut-picker.html) — **단축키 입력표**(전역 16칸·모드 안 43칸 — 창 항상 위 고정 포함, Windows·macOS·Snipaste·아이캔 줌잇·ZoomIt·PowerToys·앱 단축키 겹침 바로 확인). 게시본: claude.ai 아티팩트(저장값을 Claude가 읽어 PRD에 반영)
-- [docs/benchmark/](docs/benchmark/README.md) — 벤치마킹 방법(클린룸·지표·시나리오 카드)과 대상별 분석: [Snipaste 2.11.3](docs/benchmark/snipaste-2.11.3.md) · [아이캔 줌잇 0.7.2.2](docs/benchmark/icanzoomit-0.7.2.2.md) · [ZoomIt 0.94.1](docs/benchmark/zoomit-powertoys-0.94.1.md)
-- [bench/](bench/) — 측정 스크립트(`snipaste-log-stats.ps1` · `sample-process.ps1` · `uia-probe.ps1` 앱별 UI 요소 노출)와 결과
-- [docs/WINDOWS-SETUP.md](docs/WINDOWS-SETUP.md) — Windows PC 개발 환경 준비
-- [docs/아이디어-고도화-1차.md](docs/아이디어-고도화-1차.md) — 벤치마크·기회·기능 아이디어·플랫폼·배포·13절 프로토타입 목표 v0.1(구글 독스 사본)
-- [docs/research/](docs/research/) — 조사 원문(Antigravity 딥서칭 · Codex 아이디어 · Claude 사실 확인 · 오픈소스 조사)
+- [docs/architecture.md](docs/architecture.md) — 크레이트·패키지 구조 및 IPC 경계
+- [docs/shortcuts/README.md](docs/shortcuts/README.md) — 기본 단축키 및 충돌 판정 규칙
+- [docs/release/RELEASE-RULES.md](docs/release/RELEASE-RULES.md) — 배포 채널 분리 및 서명 규칙
+- [docs/store/msix-packaging.md](docs/store/msix-packaging.md) — Windows MSIX 패키징 안내
+- [docs/store/privacy-policy.ko.md](docs/store/privacy-policy.ko.md) · [English](docs/store/privacy-policy.en.md) — 개인정보 처리방침
 
-## 라이선스
+## 라이선스 및 코드 서명
 
-[MIT](LICENSE) © 2026 djqanrudgns12
-
-## Code Signing Policy
-
-- **Current Status (2026-11-30)**: Windows direct-distribution builds (NSIS `.exe`, Portable `.zip`) are currently **unsigned for Authenticode** (in-app update integrity is verified via `minisign` + SHA-256). Official signed Windows distribution will launch first via **Microsoft Store (MSIX, signed by Microsoft)**. The initial SignPath Foundation OSS application was declined due to early-stage public visibility; we plan to reapply once community adoption grows.
-- **Maintainer / Authors / Reviewers / Approvers**: **찰떡쌤** ([djqanrudgns12](https://github.com/djqanrudgns12))
-- **Full Policy**: [docs/release/signpath/policy.md](docs/release/signpath/policy.md) · [https://ink.ssamuniverse.com/code-signing/](https://ink.ssamuniverse.com/code-signing/) · [Privacy Policy](https://ink.ssamuniverse.com/privacy/)
+- [MIT License](LICENSE) © 2026 찰떡쌤 (`djqanrudgns12`)
+- **Code Signing Policy**: [docs/release/signpath/policy.md](docs/release/signpath/policy.md) · <https://ink.ssamuniverse.com/code-signing/>

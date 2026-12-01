@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 슉쇽 타이머 WAV 빌드 파이프라인
- * - Tidy-Task-Local 검증 음원 중 큐레이션 + 자작 CC0 기계식 플립 음원(`flip-clack.wav`) 생성
+ * - 원본 WAV 큐레이션 + 자작 CC0 기계식 플립 음원(`flip-clack.wav`) 생성
  * - tick 역할 긴 파일(예: 11.694초 `tick-t01.wav`)은 첫 유효 타격(180ms)만 1타격 원샷 WAV로 추출
  * - 모든 WAV의 실제 피크 어택 오프셋(`attackOffsetMs`)과 길이(`durationMs`)를 계측해 soundManifest.json 저장
  */
@@ -10,7 +10,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TIDY_AUDIO = '/Users/bodyking/Desktop/Architecture/Tidy-Task-Local/public/audio/toolkit';
+const srcArg = process.argv.find((a) => a.startsWith('--src='))?.slice(6);
+const TIDY_AUDIO = srcArg || process.env.TIMER_SOUNDS_SRC || '';
+if (!TIDY_AUDIO || !fs.existsSync(TIDY_AUDIO)) {
+  console.error('원본 타이머 음원 폴더가 필요합니다: TIMER_SOUNDS_SRC=<dir> 또는 --src=<dir>');
+  process.exit(2);
+}
 const OUT_AUDIO = path.join(ROOT, 'apps/screen-ink/public/audio/timer');
 const MANIFEST_OUT = path.join(ROOT, 'packages/ink-ui/src/lib/models/timer/soundManifest.json');
 

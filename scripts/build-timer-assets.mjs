@@ -1,11 +1,17 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SRC = path.join(ROOT, 'docs/mockups/timer-v2/assets');
+const srcArg = process.argv.find((a) => a.startsWith('--src='))?.slice(6);
+const SRC = srcArg || process.env.TIMER_ASSETS_SRC || '';
+if (!SRC || !fs.existsSync(SRC)) {
+  console.error('원본 타이머 자산 폴더가 필요합니다: TIMER_ASSETS_SRC=<dir> 또는 --src=<dir>');
+  process.exit(2);
+}
 const OUT = path.join(ROOT, 'packages/ink-ui/src/lib/assets/timer');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -14,7 +20,7 @@ function magick(args) {
 }
 
 // 정원 페더 알파 마스크 생성 (r = 403, 바깥 반경 404.5에서 알파 0)
-const maskPath = '/tmp/shookshok-circle-mask-840.png';
+const maskPath = path.join(os.tmpdir(), 'shookshok-circle-mask-840.png');
 magick([
   '-size', '840x840', 'xc:black',
   '-fill', 'white',

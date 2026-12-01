@@ -1,7 +1,5 @@
 # Windows MSIX 포장 · 패키지 모드 대응 안내 (`D2` · `D3`)
 
-기준 결정: [docs/prd/11-distribution.md](../prd/11-distribution.md) · 구현 시안: [docs/plans/2026-11-26/H-distribution.md](../plans/2026-11-26/H-distribution.md).
-
 ## 1. 포장 파일 구성 (`D2`)
 
 - 템플릿·설정: `apps/screen-ink/src-tauri/packaging/msix/`
@@ -57,7 +55,7 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 
 ## 3. 릴리스 CI & SignPath Foundation 준비 (`D11`)
 
-> **상태 갱신 (2026-11-30)**: SignPath Foundation 1차 신청이 대외 인지도 부족으로 미승인되어 `SIGNPATH_ENABLED`는 당분간 비활성(`false`)을 유지하며, 직접 배포용 Direct MSIX(`.appinstaller`) 신규 공개는 [PRD 12](../prd/12-update-and-release.md)에서 동결했습니다. 공식 Windows 서명 배포는 **Microsoft Store MSIX(1순위)** 로 진행하고, 직접 배포는 **NSIS `.exe` + `minisign` 인앱 업데이터**로 운영한 뒤 인지도가 쌓이면 SignPath에 재신청합니다.
+> **상태 갱신 (2026-11-30)**: SignPath Foundation 1차 신청이 대외 인지도 부족으로 미승인되어 `SIGNPATH_ENABLED`는 당분간 비활성(`false`)을 유지하며, 직접 배포용 Direct MSIX(`.appinstaller`) 신규 공개는 동결했습니다. 공식 Windows 서명 배포는 **Microsoft Store MSIX(1순위)** 로 진행하고, 직접 배포는 **NSIS `.exe` + `minisign` 인앱 업데이터**로 운영한 뒤 인지도가 쌓이면 SignPath에 재신청합니다.
 
 `.github/workflows/release-msix.yml`은 태그(`v*`) 푸시 또는 수동 실행 시 `windows-latest`에서 스토어용·직접 배포용 `.msix`와 `shookshok.appinstaller`를 생성·검증한다.
 
@@ -65,7 +63,7 @@ Remove-Item Env:MSIX_TEST_CERT_PW
 - 필요한 GitHub Secrets / Variables:
   - Secret: `SIGNPATH_API_TOKEN`
   - Variables: `SIGNPATH_ENABLED`, `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`, `SIGNPATH_PUBLISHER`, `STORE_PACKAGE_NAME`, `STORE_PUBLISHER`
-- [재단 신청 자료](../release/signpath/README.md)에 기입 문구와 연결 절차가 있다. [서명 정책 초안](../release/signpath/policy.md)의 역할별 담당자를 확정한 뒤 홈페이지와 다운로드 페이지에 연결한다.
+- [서명 정책](../release/signpath/policy.md)의 역할별 담당자 규정에 따라 홈페이지와 다운로드 페이지에 연결한다.
 
 ## 4. 패키지 모드 런타임 동작 차이 (`D3`)
 

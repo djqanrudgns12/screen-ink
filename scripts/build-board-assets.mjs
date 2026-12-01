@@ -6,8 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = path.join(ROOT, 'packages/ink-ui/src/lib/assets/boards');
-const DEFAULT_SRC_DIR = '/Users/bodyking/.gemini/antigravity/brain/169afa37-e319-46f7-be4e-a91f393e5613/board-proposals';
-const SRC_DIR = process.env.BOARD_SRC_DIR || DEFAULT_SRC_DIR;
+const srcArg = process.argv.find((a) => a.startsWith('--src='))?.slice(6);
+const SRC_DIR = srcArg || process.env.BOARD_SRC_DIR || '';
+if (!SRC_DIR || !fs.existsSync(SRC_DIR)) {
+  console.error('원본 칠판 시안 폴더가 필요합니다: BOARD_SRC_DIR=<dir> 또는 --src=<dir>');
+  process.exit(2);
+}
 const TMP_DIR = path.join(ROOT, '.tmp-board-assets');
 
 const BOARDS = [

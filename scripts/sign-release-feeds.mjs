@@ -8,7 +8,7 @@
  *     --portable dist/Shookshok_1.0.0_x64-portable.zip \
  *     --out-dir dist/feeds \
  *     [--notes-file docs/release/notes-1.0.0.md] \
- *     [--key-file C:/Users/User/.tauri/shookshok-updater-k1.key] \
+ *     [--key-file ~/.tauri/shookshok-updater-k1.key] \
  *     [--authenticode-policy optional|required]
  */
 import { createHash } from 'node:crypto';

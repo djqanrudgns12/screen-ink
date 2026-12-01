@@ -3,12 +3,12 @@
  * 슉쇽(ShookShok) Microsoft Store 제출용 로고 PNG 생성 스크립트.
  *
  * 원본 아이콘(`apps/screen-ink/src-tauri/icons/app-icon.png`, 1024×1024 RGBA)을
- * 읽기 전용으로만 참조하여 공식 Store 가이드에 맞는 PNG 자산을 `docs/store/assets/`에 만든다.
+ * 읽기 전용으로만 참조하여 공식 Store 가이드에 맞는 PNG 자산을 `output/store-assets/`에 만든다.
  * MSIX 패키지용 타일(`StoreLogo.png`, `Square44x44Logo.png`, `Square71x71Logo.png`,
  * `Square150x150Logo.png` 등)은 `apps/screen-ink/src-tauri/icons/`에 이미 있으므로 만들지 않는다.
  *
  * 사용법:
- *   node scripts/store-assets.mjs
+ *   node scripts/store-assets.mjs [--out=output/store-assets]
  *   node scripts/store-assets.mjs --include-optional
  */
 
@@ -22,7 +22,8 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
 const SRC_ICON = path.join(ROOT, 'apps/screen-ink/src-tauri/icons/app-icon.png');
-const OUT_DIR = path.join(ROOT, 'docs/store/assets');
+const outArg = process.argv.find((a) => a.startsWith('--out='))?.slice(6);
+const OUT_DIR = outArg ? path.resolve(ROOT, outArg) : path.join(ROOT, 'output/store-assets');
 const MAX_STORE_BYTES = 50 * 1024 * 1024; // 50 MB 미만 (Microsoft Store 공식 상한)
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 

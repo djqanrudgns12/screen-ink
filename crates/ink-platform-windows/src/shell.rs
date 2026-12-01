@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn 대소문자와_끝_구분자를_무시하고_경로를_비교한다() {
-        assert!(paths_equal_ci("C:/Users/BodyKing/Exports/", r"c:\users\bodyking\exports"));
+        assert!(paths_equal_ci("C:/Users/Alice/Exports/", r"c:\users\alice\exports"));
         assert!(paths_equal_ci(r"\\?\C:\Exports\Shot.PNG", "c:/exports/shot.png"));
         assert!(paths_equal_ci(r"C:\", "C:/"));
         assert!(!paths_equal_ci(r"C:\Exports\a.png", r"C:\Exports\b.png"));

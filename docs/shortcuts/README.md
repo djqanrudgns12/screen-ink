@@ -1,6 +1,6 @@
 # 단축키 확정본 v1
 
-2026-11-25 확정 · 사용자가 [단축키 입력표](shortcut-picker.html)에서 정한 값 + 비워 둔 전역 10칸은 Claude가 채우고 사용자가 확정. 기계가 읽는 기본값은 [defaults-v1.json](defaults-v1.json)(앱의 `ink-domain::shortcuts::DEFAULTS`가 이 파일에서 만들어진다).
+2026-11-25 확정 · [단축키 입력표](shortcut-picker.html) 기준으로 확정한 기본값 명세. 기계가 읽는 기본값은 [defaults-v1.json](defaults-v1.json)(앱의 `ink-domain::shortcuts::DEFAULTS`가 이 파일에서 만들어진다).
 
 - 이 표는 **처음 값**이다. 모든 칸은 **설정 > 단축키**에서 바꾸고, 비우고, 기본값으로 되돌릴 수 있다(PRD R-KEY-3·R-KEY-5).
 - 겹침 판정은 입력표와 같은 규칙을 앱 안에서 그대로 쓴다: 운영체제 예약·한/영 키 = 막힘, 다른 앱 기능 = 주의, Snipaste·아이캔 줌잇·ZoomIt = 대체(그 앱을 계속 쓰면 막힘), 같은 화면 안 중복 = 막힘.

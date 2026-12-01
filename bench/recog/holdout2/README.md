@@ -15,4 +15,4 @@ cargo run -p ink-platform-fake --bin recog-replay -- --holdout-dir bench/recog/h
 cargo run -p ink-platform-fake --bin recog-replay -- --holdout-dir bench/recog/holdout2 --min-top1 80
 ```
 
-시험 문서는 [pages](../pages)에 있다. 수집 방법, 좌표, 개인정보 확인과 판정은 [Windows 인식 홀드아웃 2차 보고서](../../../docs/benchmark/2026-11-29-holdout2.md)에 기록했다.
+시험 문서는 [pages](../pages)에 있으며, 수집 좌표와 기준 데이터는 이 디렉터리의 JSON/PNG 사례에 기록되어 있다.

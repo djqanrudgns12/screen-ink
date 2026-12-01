@@ -1,6 +1,6 @@
 ﻿# 이 PC에 떠 있는 일부 앱 창에서, 점마다 UIA·MSAA가 어떤 요소를 돌려주는지 잰다(읽기 전용).
 # 창 제목·요소 이름·값은 읽지 않는다. 프로세스 이름·클래스 이름·컨트롤 종류·사각형 크기·시간만 남긴다.
-param([string[]]$Apps = @('chrome', 'explorer', 'ApplicationFrameHost', 'claude', 'tidy_task'), [int]$Cols = 6, [int]$Rows = 5)
+param([string[]]$Apps = @('chrome', 'explorer', 'ApplicationFrameHost', 'msedge', 'notepad'), [int]$Cols = 6, [int]$Rows = 5)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, Accessibility, WindowsBase
 Add-Type -Namespace P -Name W -ReferencedAssemblies Accessibility -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }

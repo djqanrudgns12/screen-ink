@@ -19,9 +19,9 @@ PostHog 프로젝트 쓰기 토큰(`POSTHOG_PROJECT_TOKEN`)을 클라이언트 �
 
 - **Workers Logs / Logpush 비활성화**: `wrangler.toml`의 `[observability] enabled = false`를 유지하고, 대시보드에서 요청 본문/헤더 로깅이나 Logpush를 켜지 않습니다.
 - **Custom Domain & 격리**: `workers_dev = false`, `preview_urls = false` 상태로 `telemetry.ssamuniverse.com` 커스텀 도메인에만 연결합니다.
-- **WAF Custom Rule + 학교 NAT 친화 Rate Limit**:
+- **WAF Custom Rule + 기관 NAT 친화 Rate Limit**:
   - `uri.path ne "/v1/batch"` 또는 `http.request.method ne "POST"` 요청 선차단
-  - 학교 공용 NAT(한 IP 뒤 PC 150대)를 고려하여 **IP당 10분 600회** 수준으로 Rate Limiting 임계치를 설정합니다.
+  - 기관 공용 NAT(한 IP 뒤 다수 PC 공유)를 고려하여 **IP당 10분 600회** 수준으로 Rate Limiting 임계치를 설정합니다.
 
 ## 스테이징 무-IP/무-UA 실측 검증 절차 (Phase 2 DoD)
 

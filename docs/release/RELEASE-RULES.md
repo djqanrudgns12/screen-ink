@@ -1,17 +1,15 @@
 # 슉쇽 (ShookShok) 배포 및 자동 업데이트 운영 규칙
 
-> 기준 문서: [`docs/prd/12-update-and-release.md`](../prd/12-update-and-release.md)
-
 ## 1. 채널 구성 및 사용자 설치 원칙
 
 | 채널 | 대상 환경 | 빌드 feature | 배포 형태 | 업데이트 방식 |
 |---|---|---|---|---|
-| **Microsoft Store (1순위)** | 일반 사용자, Store 허용 학교 PC | `store-build,telemetry` (**`exe-updater` 미포함**) | Store 단일 `.msix` 제출 | OS Store 자동 업데이트(외부 업데이터 통신 0건 · opt-out 익명 통계만 프록시 전송) |
-| **NSIS `.exe` (1순위 대체)** | Store 차단 학교 PC, 관리자 권한 없음(`currentUser`) | `exe-updater,telemetry` (`require-authenticode`는 추후 SignPath 재신청 승인 등 공인 CA 확보 시 활성화) | 단일 `Shookshok_<v>_x64-setup.exe` | 인앱 `win-exe` 자동 업데이트 (`latest-win-exe.json`) |
-| **Portable ZIP (예외)** | C: 초기화(복원) PC, USB 운용 | `exe-updater,telemetry` | `Shookshok_<v>_x64-portable.zip` (`Shookshok.portable` 포함) | 인앱 알림·검증 ZIP 다운로드 + `data\` 보존 안내 |
+| **Microsoft Store (1순위)** | 일반 사용자, Store 허용 조직 PC | `store-build,telemetry` (**`exe-updater` 미포함**) | Store 단일 `.msix` 제출 | OS Store 자동 업데이트(외부 업데이터 통신 0건 · opt-out 익명 통계만 프록시 전송) |
+| **NSIS `.exe` (1순위 대체)** | Store 차단 조직 PC, 관리자 권한 없음(`currentUser`) | `exe-updater,telemetry` (`require-authenticode`는 추후 공인 CA/SignPath 서명 활성 시 활성화) | 단일 `Shookshok_<v>_x64-setup.exe` | 인앱 `win-exe` 자동 업데이트 (`latest-win-exe.json`) |
+| **Portable ZIP (예외)** | 초기화(복원) 환경, USB 운용 | `exe-updater,telemetry` | `Shookshok_<v>_x64-portable.zip` (`Shookshok.portable` 포함) | 인앱 알림·검증 ZIP 다운로드 + `data\` 보존 안내 |
 | **macOS** | Apple Silicon Mac | `telemetry`(OS 도구 사용) | 로컬 `Shookshok Self Sign` `.dmg` / `.app.zip` | `latest-mac.json` + 동일 DR 서명 검증 교체 |
 
-- Direct MSIX (`.appinstaller`)는 신규 공개를 **영구 동결**한다(2026-11-30 SignPath 1차 미승인에 따라 심사 증거 유지 목적도 종료; 공개 Draft 미첨부).
+- Direct MSIX (`.appinstaller`)는 신규 공개를 **영구 동결**한다(공개 Draft 미첨부).
 
 ---
 

@@ -5,7 +5,7 @@
 #
 # 준비(사람이 한 번):
 #   - screen-ink가 기본 F1 키로 실행 중(npm run app:dev)이고 화면 기록 권한이 켜져 있다
-#   - 이 스크립트를 돌리는 앱(터미널 또는 Claude Code)에 "손쉬운 사용" 권한(CGEvent로 키를 보내기 때문)
+#   - 이 스크립트를 돌리는 터미널 앱에 "손쉬운 사용" 권한(CGEvent로 키를 보내기 때문)
 #   - F1은 전역 단축키라 운영체제가 screen-ink에만 보낸다. Esc는 키 창인 오버레이가 받는다
 #
 #   sh bench/m1-overlay-mac.sh            # 100번

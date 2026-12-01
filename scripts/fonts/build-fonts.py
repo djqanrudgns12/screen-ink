@@ -36,9 +36,7 @@ FONT_SPECS = [
 ]
 
 PDF_SYMBOLS = "⌥⌘⇧⌃⌫⏎↩⇥⎋←↑→↓↔↕↖↗↘↙·×÷–—‘’“”•…‹›−∞✓●○▾▸+-.,:/0123456789"
-DEFAULT_SYMBOLS_FONT = pathlib.Path(
-    "/Users/bodyking/Desktop/Architecture/writeessay/node_modules/pretendard/dist/public/static/alternative/Pretendard-SemiBold.ttf"
-)
+DEFAULT_SYMBOLS_FONT = os.environ.get("PRETENDARD_FONT_PATH")
 
 
 def get_ksx1001_hangul() -> set[str]:
@@ -189,18 +187,21 @@ def subset_font(
 def main() -> int:
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="슉쇽 UI 글꼴 부분 집합(woff2) 생성")
-    parser.add_argument("--fonts-dir", type=pathlib.Path, default=pathlib.Path.home() / "Desktop" / "Architecture" / "fonts")
+    parser.add_argument("--fonts-dir", type=pathlib.Path, default=pathlib.Path(os.environ["SHOOKSHOK_FONTS_DIR"]) if os.environ.get("SHOOKSHOK_FONTS_DIR") else None)
     parser.add_argument("--ko-json", type=pathlib.Path, default=repo_root / "packages" / "ink-ui" / "src" / "lib" / "i18n" / "ko.json")
     parser.add_argument("--en-json", type=pathlib.Path, default=repo_root / "packages" / "ink-ui" / "src" / "lib" / "i18n" / "en.json")
-    parser.add_argument("--i18n-csv", type=pathlib.Path, default=repo_root / "docs" / "plans" / "2026-11-27" / "research" / "i18n-strings.csv")
+    parser.add_argument("--i18n-csv", type=pathlib.Path, default=None)
     parser.add_argument("--out-dir", type=pathlib.Path, default=repo_root / "packages" / "ink-ui" / "src" / "lib" / "fonts")
     parser.add_argument("--app-name", type=str, default=DEFAULT_APP_NAME)
-    parser.add_argument("--symbols-font", type=pathlib.Path, default=DEFAULT_SYMBOLS_FONT)
+    parser.add_argument("--symbols-font", type=pathlib.Path, default=pathlib.Path(DEFAULT_SYMBOLS_FONT) if DEFAULT_SYMBOLS_FONT else None)
     parser.add_argument("--skip-pdf", action="store_true", help="PDF용 TTF 부분 집합 생성을 건너뛴다")
     parser.add_argument("--pdf-only", action="store_true", help="UI woff2/manifest를 건드리지 않고 PDF용 TTF만 생성한다")
     args = parser.parse_args()
 
-    fonts_dir = args.fonts_dir.expanduser().resolve()
+    if not args.pdf_only and args.fonts_dir is None:
+        print("오류: --fonts-dir 또는 SHOOKSHOK_FONTS_DIR 환경변수를 지정하세요.", file=sys.stderr)
+        return 2
+    fonts_dir = args.fonts_dir.expanduser().resolve() if args.fonts_dir else repo_root / "packages" / "ink-ui" / "src" / "lib" / "fonts"
     out_dir = args.out_dir.expanduser().resolve()
     target_cps = collect_target_codepoints(
         args.ko_json.expanduser().resolve(),
@@ -260,6 +261,9 @@ def main() -> int:
             print(f"[{fam}] nameMeta:", json.dumps(meta, ensure_ascii=False))
 
     if not args.skip_pdf:
+        if args.symbols_font is None:
+            print("오류: --symbols-font 또는 PRETENDARD_FONT_PATH 환경변수를 지정하세요.", file=sys.stderr)
+            return 2
         pdf_out_dir = out_dir / "pdf"
         mono_src = repo_root / "node_modules" / "@fontsource" / "ibm-plex-mono" / "files" / "ibm-plex-mono-latin-500-normal.woff2"
         sym_src = args.symbols_font.expanduser().resolve()

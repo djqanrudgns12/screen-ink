@@ -90,5 +90,3 @@ jobs:
       - run: npm run check
       - name: 텔레메트리 워커 시험
         run: node --test infra/telemetry-worker/test/worker.test.mjs
-      - name: 진척도 보고서가 원본과 같은지
-        run: node scripts/progress.mjs --check

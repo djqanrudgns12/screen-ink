@@ -2,7 +2,7 @@
   import { t } from '../i18n/index.svelte.js';
 
   /**
-   * 개발자 표기(docs/brand/README.md 2장) — Tidy Task·롤린썬더와 같은 찰떡쌤 마스코트 + 이름.
+   * 개발자 표기(docs/brand/README.md 2장) — 마스코트 + 이름.
    * `copyright` = `© 2026 [마스코트] 찰떡쌤. MIT License.` / `maker` = `[마스코트] Made by. 찰떡쌤`
    * @type {{ variant?: 'copyright' | 'maker', class?: string }}
    */

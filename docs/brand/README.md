@@ -20,7 +20,7 @@
 - **형태:** 원형. **원 바깥은 투명**(둥근 사각 타일 없음). 1024 캔버스에 지름 880px, 원 아래 옅은 그림자는 캔버스 안에서 끝난다.
 - **색:** 먹색·흑연 명암 + 흰 펜촉 + 주황(`#FF6A1A` 근처) 한 점. 이 밖의 색을 더하지 않는다.
 - **원본:** [`official/Shookshok-icon-1024.png`](official/Shookshok-icon-1024.png) (1024×1024 RGBA). 모든 규격은 이 파일 하나에서 만든다. 고치지 말고, 바꿀 때는 새 원본으로 통째로 갈아 끼운다.
-- **만든 과정:** 제미나이(antigravity `gemini-pro-orchestrator-neon`) 이미지 생성. 1차 01~10 → 2차 11~20(08·09 계열) → 최종 21~23(15번을 흑백·원형으로) 중 22번. 시안과 프롬프트는 [`icon-drafts/`](icon-drafts/)(최종은 [`icon-drafts/final/README.md`](icon-drafts/final/README.md)).
+- **선정 기준:** 6날 조리개 + 음각 펜촉 실루엣 + 주황 숨구멍 점(`#FF6A1A` 계열) 단일 원형 심볼 채택.
 
 ### 1.1 규격별 파일
 
@@ -73,18 +73,12 @@
 | 실제 Windows 작업 표시줄·트레이에 띄워 보기 | **안 함** — 다음 실제 앱 실행 때 |
 | 16px 트레이 3상태 사람 눈 구분 검사(07 `0.4c`) | **안 함** |
 
-## 2. 개발자 표기 — 참조한 방식
+## 2. 개발자 표기 규칙
 
-참조: Tidy Task(`Tidy-Task-Local`), 롤린썬더(`rollinthunder`). 두 앱 모두 같은 찰떡쌤 마스코트 그림을 쓴다(`icon-drafts/ref/chaltteok-mascot.webp`, 두 앱 파일이 바이트까지 같음).
-
-| 자리 | Tidy Task | 롤린썬더 | 슉쇽에 쓸 표기 |
-|---|---|---|---|
-| 저작권 줄 | `© 2026 [마스코트] 찰떡쌤. All rights reserved.` (설정 아래, 업데이트 안내) | `© 2026.[마스코트]찰떡쌤. All rights reserved.` (대기실 아래) | **`© 2026 [마스코트] 찰떡쌤. MIT License.`** (4장) |
-| 앱 이름+버전 | `Tidy Task · v{version}` 아래 줄에 저작권 | — | `슉쇽 · v{version}` 아래 줄에 저작권 |
-| 첫 화면 | `[마스코트 32px] Made by. 찰떡쌤` (WelcomeWindow) | — | 첫 실행 안내에 `[마스코트] Made by. 찰떡쌤` |
-| 개발자 칸 | 스토어 `개발자: 찰떡쌤`, `© 2026 찰떡쌤` | 푸터 `개발자: 찰떡쌤 · 문의: …` | 스토어 `개발자: 찰떡쌤`, `저작권: © 2026 찰떡쌤. MIT License.` |
-
-마스코트 크기: 줄 안에서는 14~20px(롤린썬더 14px, 글쓰기 길잡이 20px 1x/2x webp). 첫 화면은 32px. 큰 원본(98KB) 대신 작은 1x/2x webp를 만들어 쓴다(`writingguidance/apps/web/src/ui/art/chaltteok@1x.webp`, `@2x.webp`가 이미 있음).
+- **저작권 줄**: **`© 2026 [마스코트] 찰떡쌤. MIT License.`** (스토어 저작권 칸: `© 2026 찰떡쌤. MIT License.`)
+- **앱 이름+버전**: `슉쇽 · v{version}` 아래 줄에 저작권 표기
+- **첫 화면 / 안내**: `[마스코트] Made by. 찰떡쌤`
+- **마스코트 규격**: 줄 안에서는 14~20px(`packages/ink-ui/src/lib/icons/chaltteok@1x.webp`, `@2x.webp`), 첫 화면에서는 32px 사용.
 
 ## 3. 앱 이름 — 바꾼 자리(2026-11-26)
 
@@ -120,9 +114,8 @@ ID를 바꾸면서 달라지는 것: Tauri가 ID로 정하는 폴더(로그 `%LO
 
 ## 4. 라이선스 — MIT 유지
 
-- MIT를 고른 이유는 SignPath 무료 서명(공개 저장소 + 공인 오픈소스 라이선스가 조건)이다(`docs/prd/11-distribution.md` §1.1·§10). 스토어 등록은 라이선스와 관계없다.
-- 그래서 Tidy Task·롤린썬더의 `All rights reserved.` 대신 **`© 2026 [마스코트] 찰떡쌤. MIT License.`** 로 쓴다. 스토어 저작권 칸도 `© 2026 찰떡쌤. MIT License.`
-- `LICENSE`의 저작권자도 `찰떡쌤`으로 맞췄다.
+- 공개 오픈소스 저장소 및 코드 서명 정책과의 호환을 위해 MIT 라이선스를 유지한다.
+- 저작권 표기는 **`© 2026 [마스코트] 찰떡쌤. MIT License.`** 형식으로 통일한다(`LICENSE` 및 스토어 메타데이터 포함).
 
 ## 5. 남은 일
 

@@ -759,7 +759,7 @@ impl ink_app::Magnifier for WinMagnifier {
 }
 
 /// 숨긴 돋보기가 빠진 화면이 한 번 합성될 때까지(다음 DWM present) 기다린다 — 그 뒤의 GDI 캡처에는 돋보기가 없다.
-/// 60 Hz에서 0~16.7 ms. [실기 확인 필요] 학교 PC에서 Alt+2 → Alt+1 판서 배경에 확대 화면이 겹쳐 찍히지 않는지.
+/// 60 Hz에서 0~16.7 ms. [실기 확인 필요] Windows 실기에서 Alt+2 → Alt+1 판서 배경에 확대 화면이 겹쳐 찍히지 않는지.
 fn wait_composed() {
     let t = Instant::now();
     // SAFETY: 인자 없는 동기 호출. 실패(합성 꺼짐 등)는 기다리지 않은 것과 같다.
