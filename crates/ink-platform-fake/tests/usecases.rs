@@ -373,6 +373,7 @@ fn 더_새_스키마_파일은_읽기만_하고_저장하지_않는다() {
     let mut s = service(&w);
     assert!(s.state().readonly);
     assert_eq!(s.settings().get("draw.width"), Some(&json!(7)));
+    s.clear_ranges();
     s.update_setting("draw.width", &json!(8));
     assert_eq!(w.saved().unwrap(), newer);
 }

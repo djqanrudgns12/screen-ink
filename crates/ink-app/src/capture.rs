@@ -3331,6 +3331,9 @@ impl InkService {
 
     /// 범위 기록 모두 지우기(트레이·설정 [기록 지우기]).
     pub fn clear_ranges(&mut self) -> usize {
+        if self.readonly {
+            return 0;
+        }
         let n = self.cap.ranges.entries.len();
         self.cap.ranges.entries.clear();
         if let Ok(v) = serde_json::to_value(&self.cap.ranges) {

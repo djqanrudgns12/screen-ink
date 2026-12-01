@@ -414,7 +414,7 @@ impl InkService {
                 }
             }
         };
-        if readonly && ports.store.location().read_only {
+        if ports.store.location().read_only && !notices.iter().any(|n| matches!(n, StartupNotice::NewerSchema(_))) {
             notices.push(StartupNotice::ReadOnlyDir);
         }
         let persisted_window_layout = if readonly { None } else { window_layout.settings.clone() };
