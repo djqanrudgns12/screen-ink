@@ -21,7 +21,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
     'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
     'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
-    'onboarding.done': false, 'onboarding.step': 0,
+    'onboarding.done': false, 'onboarding.step': 0, 'onboarding.completedAtVersion': '', 'onboarding.resumeOnceStep': -1,
     'keyboard.fkeyVerified': '',
     'topmost.border': 4, 'topmost.sound': false,
     'pin.themeMode': 'single',
@@ -1679,7 +1679,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed') return;
+      if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'wizard.step') {
+        if (id != null && Number.isFinite(Number(id))) {
+          settings['onboarding.step'] = Math.max(0, Math.min(5, Math.trunc(Number(id))));
+          changed();
+        }
+        return;
+      }
+      if (action === 'wizard.complete') {
+        settings['onboarding.done'] = true;
+        settings['onboarding.step'] = 5;
+        settings['onboarding.resumeOnceStep'] = -1;
+        changed();
+        return;
+      }
       if (action === 'update.check') {
         const requestId = opts?.requestId;
         const outcome =

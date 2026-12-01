@@ -803,10 +803,6 @@
         {client}
         onTestingChange={(v) => (isTestingFkey = v)}
         onNavigateTab={(tabId) => switchTab(tabId)}
-        onOpenFirstRun={() => {
-          firstRunOpen = true;
-          void client.run('firstRun.open');
-        }}
       />
     {:else if activeTab === 'help'}
       <HelpPage
@@ -821,8 +817,7 @@
           jumpToSetting('general', target === 'reset' ? 'general.reset' : 'general.checkup')
         }
         onOpenFirstRun={() => {
-          firstRunOpen = true;
-          void client.run('firstRun.open');
+          void client.run('wizard.open');
         }}
       />
     {:else}

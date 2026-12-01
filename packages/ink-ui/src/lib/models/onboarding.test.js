@@ -2,11 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ONBOARDING_STEP_COUNT,
+  WIZARD_BOARD_IDS,
+  WIZARD_KEY_SLOTS,
+  WIZARD_PIN_THEMES,
+  WIZARD_STEP_COUNT,
+  WIZARD_STEPS,
+  WIZARD_TIMER_FACES,
+  buildWizardRecap,
   canAdvanceStep,
   canJumpToStep,
   createPracticeTracker,
   getOnboardingSteps,
   resolveInitialStep,
+  resolveWizardInitialStep,
   stepPracticeTracker,
   summarizeCheckup,
 } from './onboarding.js';
@@ -203,4 +211,41 @@ test('기능 키 점검 요약은 전역 F키와 키보드 상태에 따라 표�
   assert.equal(winUnknown.fkey.visible, true);
   assert.equal(winUnknown.fkey.status, 'unknown');
   assert.equal(winUnknown.issueCount, 0);
+});
+
+test('시작 마법사 6장 구성·초기 단계 해석·내 설정 요약 모델이 정확하다', () => {
+  assert.equal(WIZARD_STEP_COUNT, 6);
+  assert.deepEqual([...WIZARD_STEPS], ['welcome', 'capture', 'teach', 'tools', 'shortcuts', 'ready']);
+  assert.equal(WIZARD_KEY_SLOTS.length, 8);
+  assert.equal(WIZARD_BOARD_IDS.length, 5);
+  assert.equal(WIZARD_PIN_THEMES.length, 6);
+  assert.equal(WIZARD_TIMER_FACES.length, 4);
+
+  assert.equal(resolveWizardInitialStep({ settings: { 'onboarding.step': 4 } }, { initialStep: 2 }), 2);
+  assert.equal(resolveWizardInitialStep({ settings: { 'onboarding.step': 4 } }, { replay: true }), 0);
+  assert.equal(resolveWizardInitialStep({ settings: { 'onboarding.step': 4 } }), 4);
+  assert.equal(resolveWizardInitialStep({ settings: { 'onboarding.step': 99 } }), 5);
+  assert.equal(resolveWizardInitialStep({ settings: { 'onboarding.step': -5 } }), 0);
+
+  const recap = buildWizardRecap({
+    platform: 'windows',
+    conflicts: { count: 1 },
+    settings: {
+      'general.lang': 'ko',
+      'general.theme': 'dark',
+      'general.autostart': true,
+      'capture.result': 'save',
+      'capture.element': true,
+      'record.quality': 'high',
+      'board.defaultTemplate': 'black-slate',
+      'zoom.crispText': true,
+      'pin.theme': 'butter-note',
+      'timer.defaultFace': 'flip',
+      'timer.defaultDurationSec': 180,
+    },
+  });
+  assert.equal(recap.length, 5);
+  assert.equal(recap[0].stepIndex, 0);
+  assert.equal(recap[4].ok, false);
+  assert.equal(recap[4].meta.conflicts, 1);
 });

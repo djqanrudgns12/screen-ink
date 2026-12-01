@@ -2,11 +2,11 @@
   import { onMount, untrack } from 'svelte';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
-  import { CaptureOverlay, CaptureToastHost, DrawOverlay, IslandHost, PinToolbarWindow, PinView, RecordFrame, SettingsWindow, TimerWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui';
+  import { CaptureOverlay, CaptureToastHost, DrawOverlay, IslandHost, OnboardingWizard, PinToolbarWindow, PinView, RecordFrame, SettingsWindow, TimerWindow, TrayPopoverScreen, UpdateFloatingWindow, applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui';
   import { ZoomHud, computePopoverFit, locale, syncLang, t } from '@screen-ink/ui';
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, monitorId?: number, pinId?: number, timerId?: number }} */
-  let { client, view, firstRun = false, monitorId = 0, pinId = 0, timerId = 1 } = $props();
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, pinId?: number, timerId?: number }} */
+  let { client, view, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, pinId = 0, timerId = 1 } = $props();
 
   let pref = $state('system');
   let textScale = $state('normal');
@@ -15,6 +15,8 @@
   // 첫 실행 시트: 창을 열 때 ?first=1, 이미 열린 창이면 이벤트로 다시(일반 > [다시 보기])
   let showFirstRun = $state(untrack(() => firstRun));
   let firstRunKey = $state(0);
+  let activeWizardStep = $state(untrack(() => wizardStep));
+  let activeWizardReplay = $state(untrack(() => wizardReplay));
   let settingsMaximized = $state(false);
   // 오버레이 창: 지금 모드와 마지막 판서 세션 — 판서면 그 모니터 창만 DrawOverlay, 아니면 CaptureOverlay(창 재사용, A §2.5)
   /** @type {import('@screen-ink/client').Mode} */
@@ -58,7 +60,7 @@
   });
 
   $effect(() => {
-    if (view === 'settings') {
+    if (view === 'settings' || view === 'wizard') {
       applyTextScale(document.documentElement, textScale);
     } else {
       applyTextScale(document.documentElement, 'normal');
@@ -71,12 +73,27 @@
       document.title =
         view === 'settings'
           ? t('settings.title')
-          : view === 'update'
-            ? t('plugin.window.update')
-            : view === 'timer'
-              ? t('plugin.window.timer')
-              : t('common.appTitle');
+          : view === 'wizard'
+            ? t('plugin.window.wizard')
+            : view === 'update'
+              ? t('plugin.window.update')
+              : view === 'timer'
+                ? t('plugin.window.timer')
+                : t('common.appTitle');
     }
+  });
+
+  onMount(() => {
+    if (view !== 'wizard') return;
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
+    const un = listen('screen-ink://wizard-replay', (e) => {
+      const p = /** @type {{ step?: number, replay?: boolean } | null} */ (e.payload);
+      if (p && typeof p.step === 'number') activeWizardStep = p.step;
+      if (p && typeof p.replay === 'boolean') activeWizardReplay = p.replay;
+    });
+    return () => {
+      void un.then((f) => f());
+    };
   });
 
   onMount(() => {
@@ -273,6 +290,14 @@
   {/if}
 {:else if view === 'update'}
   <UpdateFloatingWindow {client} onClose={() => client.run('update.hide')} />
+{:else if view === 'wizard'}
+  <OnboardingWizard
+    {client}
+    initialStep={activeWizardStep}
+    replay={activeWizardReplay}
+    onClose={() => client.run('wizard.close')}
+    onOpenSettings={() => client.run('wizard.openSettings')}
+  />
 {:else if view === 'timer'}
   <svelte:boundary>
     <TimerWindow {client} {timerId} />

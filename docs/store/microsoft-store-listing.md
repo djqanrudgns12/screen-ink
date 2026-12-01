@@ -133,6 +133,7 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 - 원본 이미지 화질 보존 파이프라인: 축소 표시에는 Lanczos3 고품질 리샘플링을 적용하면서도 원본 무손실 버퍼를 그대로 보존해 복사·저장 시 화질 저하를 막습니다.
 - 텍스트 핀 외부 플로팅 서식 팝업: 텍스트 블록을 선택하거나 [Aa] 버튼을 누르면 노트 본문을 가리지 않고 카드 바깥쪽으로 독립 서식 팝업이 열려 글꼴·글자 크기(10~96px)·굵게·기울임·밑줄·취소선·글자색·형광펜·정렬·줄간격을 50단계 실행 취소와 함께 편집할 수 있습니다.
 - 모서리 연동 벡터 글자 크기: 텍스트 핀 모서리를 드래그하면 카드 크기와 함께 글자 크기도 선명하게 비례 조절됩니다.
+- 6단계 시작 마법사 2.0: 처음 설치 시 1회만 열리는 시작 마법사 창에서 실사진을 보며 언어·테마·캡처·판서/칠판/확대·붙이기/타이머 기본값과 단축키 묶음·8개 핵심 키를 바로 맞추고 5초 첫 캡처 체험까지 완료할 수 있습니다(설정 › 사용 설명서에서 언제든 다시 열기 지원, 업데이트 시 자동 재표시 없음).
 - 저장소·파일명 템플릿 및 Shader v3 품질 유지: 저장 공간 통계 조회, 캡처 파일명 템플릿 개선과 함께 1.5.1의 Shader v3 선명 확대도 그대로 이어집니다.
 ```
 
@@ -202,6 +203,7 @@ What's new in ShookShok 1.6.0:
 - Lossless image quality preservation: Applies Lanczos3 downsampling for crisp scaled previews while keeping the original lossless image buffer untouched for copy and save actions.
 - External floating formatting toolbar for text pins: Select any text range or click [Aa] to open a companion formatting popup outside the note card without covering your text—adjust font family, size (10-96px), bold, italic, underline, strikethrough, colors, highlight, alignment, and line height with 50-step Undo/Redo.
 - Corner vector font scaling: Dragging a text note corner smoothly scales text size along with the card while keeping characters sharp.
+- 6-step First-Run Setup Wizard: Configure language, theme, capture/recording, drawing/whiteboard/zoom, pins/timers, preset layouts, and inline 8-key shortcuts with a 5-second capture demo on first install (reopen anytime in Settings › User Guide without popping back up on updates).
 - Storage and Shader v3 enhancements: Adds storage usage stats and filename template refinements alongside 1.5.1's Shader v3 crisp magnification.
 ```
 

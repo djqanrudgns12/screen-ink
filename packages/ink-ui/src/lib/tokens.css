@@ -496,6 +496,28 @@
   --ink-pt-shot-dot: rgba(255, 255, 255, 0.25);
   --ink-pt-shot-pill: rgba(56, 189, 248, 0.55);
   --ink-pt-shot-block: rgba(255, 255, 255, 0.10);
+
+  /* 시작 마법사(Studio Craft Editorial v2) 토큰 */
+  --ink-wiz-bg: #F8F7F4;
+  --ink-wiz-surface: #FFFFFF;
+  --ink-wiz-surface-sub: #F1EFEA;
+  --ink-wiz-line: rgba(20, 20, 22, 0.085);
+  --ink-wiz-line-strong: rgba(20, 20, 22, 0.14);
+  --ink-wiz-tile-bg: #F1EFEA;
+  --ink-wiz-tile-ring: rgba(20, 20, 22, 0.09);
+  --ink-wiz-stage-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 10px 26px rgba(15, 23, 42, 0.06);
+  --ink-wiz-accent-soft: rgba(217, 119, 6, 0.10);
+  --ink-wiz-accent-ring: rgba(217, 119, 6, 0.36);
+  --ink-wiz-ok-soft: rgba(22, 134, 83, 0.10);
+  --ink-wiz-ok-ring: rgba(22, 134, 83, 0.30);
+  --ink-wiz-danger-soft: rgba(204, 48, 56, 0.10);
+  --ink-wiz-photo-scrim: linear-gradient(to top, rgba(16, 16, 18, 0.52) 0%, rgba(16, 16, 18, 0) 42%);
+  --ink-wiz-caption-bg: rgba(255, 255, 255, 0.90);
+  --ink-wiz-caption-fg: #18181B;
+  --ink-wiz-kbd-bg: #FFFFFF;
+  --ink-wiz-kbd-shadow: 0 1px 0 rgba(20, 20, 22, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ink-wiz-check-bg: #121214;
+  --ink-wiz-check-fg: #FFFFFF;
 }
 
 [data-theme='dark'] {
@@ -720,6 +742,28 @@
   --ink-pt-stage-bg: radial-gradient(circle at 18% 20%, rgba(10, 132, 255, 0.22), transparent 48%), radial-gradient(circle at 82% 24%, rgba(255, 159, 10, 0.18), transparent 48%), radial-gradient(circle at 52% 88%, rgba(124, 92, 255, 0.20), transparent 52%), linear-gradient(145deg, #1E222B 0%, #151820 100%);
   --ink-pt-stage-foot-bg: rgba(0, 0, 0, 0.24);
   --ink-pt-stage-foot-border: rgba(255, 255, 255, 0.08);
+
+  /* 시작 마법사(Studio Craft Editorial v2 · 다크) */
+  --ink-wiz-bg: #161618;
+  --ink-wiz-surface: #1E1E21;
+  --ink-wiz-surface-sub: #26262A;
+  --ink-wiz-line: rgba(255, 255, 255, 0.095);
+  --ink-wiz-line-strong: rgba(255, 255, 255, 0.16);
+  --ink-wiz-tile-bg: #26262A;
+  --ink-wiz-tile-ring: rgba(255, 255, 255, 0.10);
+  --ink-wiz-stage-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 28px rgba(0, 0, 0, 0.36);
+  --ink-wiz-accent-soft: rgba(255, 159, 10, 0.14);
+  --ink-wiz-accent-ring: rgba(255, 159, 10, 0.42);
+  --ink-wiz-ok-soft: rgba(52, 211, 153, 0.14);
+  --ink-wiz-ok-ring: rgba(52, 211, 153, 0.34);
+  --ink-wiz-danger-soft: rgba(248, 113, 113, 0.14);
+  --ink-wiz-photo-scrim: linear-gradient(to top, rgba(16, 16, 18, 0.52) 0%, rgba(16, 16, 18, 0) 42%);
+  --ink-wiz-caption-bg: rgba(24, 24, 27, 0.88);
+  --ink-wiz-caption-fg: #F4F4F5;
+  --ink-wiz-kbd-bg: #2A2A2F;
+  --ink-wiz-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ink-wiz-check-bg: #F7F8FA;
+  --ink-wiz-check-fg: #111315;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -945,6 +989,28 @@
     --ink-pt-stage-bg: radial-gradient(circle at 18% 20%, rgba(10, 132, 255, 0.22), transparent 48%), radial-gradient(circle at 82% 24%, rgba(255, 159, 10, 0.18), transparent 48%), radial-gradient(circle at 52% 88%, rgba(124, 92, 255, 0.20), transparent 52%), linear-gradient(145deg, #1E222B 0%, #151820 100%);
     --ink-pt-stage-foot-bg: rgba(0, 0, 0, 0.24);
     --ink-pt-stage-foot-border: rgba(255, 255, 255, 0.08);
+
+    /* 시작 마법사(Studio Craft Editorial v2 · 시스템 다크) */
+    --ink-wiz-bg: #161618;
+    --ink-wiz-surface: #1E1E21;
+    --ink-wiz-surface-sub: #26262A;
+    --ink-wiz-line: rgba(255, 255, 255, 0.095);
+    --ink-wiz-line-strong: rgba(255, 255, 255, 0.16);
+    --ink-wiz-tile-bg: #26262A;
+    --ink-wiz-tile-ring: rgba(255, 255, 255, 0.10);
+    --ink-wiz-stage-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 28px rgba(0, 0, 0, 0.36);
+    --ink-wiz-accent-soft: rgba(255, 159, 10, 0.14);
+    --ink-wiz-accent-ring: rgba(255, 159, 10, 0.42);
+    --ink-wiz-ok-soft: rgba(52, 211, 153, 0.14);
+    --ink-wiz-ok-ring: rgba(52, 211, 153, 0.34);
+    --ink-wiz-danger-soft: rgba(248, 113, 113, 0.14);
+    --ink-wiz-photo-scrim: linear-gradient(to top, rgba(16, 16, 18, 0.52) 0%, rgba(16, 16, 18, 0) 42%);
+    --ink-wiz-caption-bg: rgba(24, 24, 27, 0.88);
+    --ink-wiz-caption-fg: #F4F4F5;
+    --ink-wiz-kbd-bg: #2A2A2F;
+    --ink-wiz-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --ink-wiz-check-bg: #F7F8FA;
+    --ink-wiz-check-fg: #111315;
   }
 }
 
