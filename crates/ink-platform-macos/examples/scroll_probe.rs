@@ -26,6 +26,7 @@
 //! - `--max-steps N`      : 최대 휠 단계 수(기본 `MAX_SCROLL_STEPS` = 80)
 //! - `--settle-ms ms`     : 휠 뒤 대기 시간 ms(기본 `SCROLL_SETTLE_MS` = 350)
 //! - `--delay-ms ms`      : 시작 전 대기 시간 ms(기본 0 — 창 전환 여유용)
+//! - `--dump-dir <폴더>`  : 지정 시 단계마다 원본 프레임을 `frame-<k>-<w>x<h>.bgra`로 저장(선택)
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -62,6 +63,7 @@ mod mac {
         max_steps: u32,
         settle_ms: u64,
         delay_ms: u64,
+        dump_dir: Option<PathBuf>,
     }
 
     fn parse_rect(raw: &str) -> Result<PhysRect, String> {
@@ -84,6 +86,7 @@ mod mac {
         let mut max_steps = MAX_SCROLL_STEPS;
         let mut settle_ms = SCROLL_SETTLE_MS;
         let mut delay_ms = 0u64;
+        let mut dump_dir: Option<PathBuf> = None;
 
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -94,6 +97,7 @@ mod mac {
                 "--max-steps" => max_steps = val.parse().map_err(|_| format!("잘못된 --max-steps: {val}"))?,
                 "--settle-ms" => settle_ms = val.parse().map_err(|_| format!("잘못된 --settle-ms: {val}"))?,
                 "--delay-ms" => delay_ms = val.parse().map_err(|_| format!("잘못된 --delay-ms: {val}"))?,
+                "--dump-dir" => dump_dir = Some(PathBuf::from(val)),
                 other => return Err(format!("알 수 없는 인자: {other}")),
             }
         }
@@ -103,6 +107,7 @@ mod mac {
             max_steps,
             settle_ms,
             delay_ms,
+            dump_dir,
         })
     }
 
@@ -217,8 +222,12 @@ mod mac {
 
         let w = args.rect.w as u32;
         let h = args.rect.h as u32;
+        if let Some(dir) = &args.dump_dir {
+            std::fs::create_dir_all(dir).map_err(|e| format!("덤프 폴더 생성 실패: {e}"))?;
+        }
         let step_hint = screen.scroll_step_px(&monitor);
         let mut stitcher = ScrollStitcher::with_step_hint(w, h, step_hint);
+        let mut frame_idx = 0u32;
         let mut steps = 0u32;
         let mut skipped = false;
         let mut skips = 0u8;
@@ -237,6 +246,11 @@ mod mac {
                     break r;
                 }
             };
+            if let Some(dir) = &args.dump_dir {
+                let path = dir.join(format!("frame-{frame_idx}-{w}x{h}.bgra"));
+                std::fs::write(&path, &pixels).map_err(|e| format!("덤프 저장 실패: {e}"))?;
+                frame_idx += 1;
+            }
             match stitcher.push_frame(pixels, skipped) {
                 ScrollFrameOutcome::Initial { height } => {
                     println!("step={steps} offset=0 top_trim=0 bottom_trim=0 height={height} skipped=false reason=initial");

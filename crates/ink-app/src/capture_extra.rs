@@ -373,7 +373,7 @@ impl InkService {
         }
         // 사용자가 마우스를 잡으면 잠시 멈추고, 돌아오지 않으면 이어 붙인 부분으로 끝낸다.
         // 전경 창 비교는 하지 않는다 — 맥은 오버레이가 닫히고 섬이 바뀌는 사이 앞쪽 창 값이 늦게 흔들려(실기 2026-12-02:
-        // 한 단계 뒤 멈춤) 오판한다. 대상이 바뀌는 경우는 Windows `scroll_down`(전경 확인 → Err)과 겹침 실패(NoMatch)가 이미 막는다.
+        // 한 단계 뒤 멈춤) 오판한다. 대상이 바뀌는 경우는 Windows `scroll_down`(커서 아래 대상 창 일치 확인 → Err)과 겹침 실패(NoMatch)가 이미 막는다.
         let cursor = self.ports.monitors.cursor();
         let moved = cursor.x.abs_diff(session.cursor.x) > SCROLL_CURSOR_SLOP || cursor.y.abs_diff(session.cursor.y) > SCROLL_CURSOR_SLOP;
         if moved {

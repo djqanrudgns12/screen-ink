@@ -8,6 +8,7 @@ use ink_domain::snapshot::RawWindow;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -476,6 +477,19 @@ fn scroll_target_root(p: PhysPoint) -> Result<HWND, String> {
     Ok(root)
 }
 
+/// `prepare_scroll_target` 시점에 확정한 커서 아래 최상위 창 핸들(0이면 미준비).
+static SCROLL_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+
+fn verify_scroll_target(expected: isize, current: isize) -> Result<(), String> {
+    if expected == 0 {
+        return Err("scroll target was not prepared".into());
+    }
+    if current != expected {
+        return Err("scroll target changed".into());
+    }
+    Ok(())
+}
+
 /// `ScreenSource` + `WindowCatalog` + `MonitorProbe` 한 몸.
 #[derive(Default)]
 pub struct WindowsScreen;
@@ -538,16 +552,14 @@ impl MonitorProbe for WindowsScreen {
     fn prepare_scroll_target(&self) -> Result<(), String> {
         use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+        SCROLL_TARGET_HWND.store(0, Ordering::Release);
         let root = scroll_target_root(cursor_pos())?;
-        // 캡처 오버레이가 전경을 가져갔다 숨은 뒤라(트레이에서 시작하면 작업 표시줄) 대상 창을 직접 앞으로 가져온다.
-        // UAC·전체 화면·전경 잠금 등으로 작업 표시줄 깜빡임만 일어나고 전경이 바뀌지 않으면 실패로 보고한다.
+        // 활성화는 시도하되 전경 잠금 등으로 거절되어도 실패로 끝내지 않는다 — Windows 10/11 기본값은 비활성 창도 커서 아래면 휠을 받는다.
         // SAFETY: 전경 창 핸들 조회만 한다.
         if unsafe { GetForegroundWindow() } != root {
             let _ = crate::events::focus_window(root as isize);
-            if unsafe { GetForegroundWindow() } != root {
-                return Err("could not activate the scroll target".into());
-            }
         }
+        SCROLL_TARGET_HWND.store(root as isize, Ordering::Release);
         Ok(())
     }
 
@@ -555,15 +567,13 @@ impl MonitorProbe for WindowsScreen {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
             GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_WHEEL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WHEEL_DELTA};
+        use windows_sys::Win32::UI::WindowsAndMessaging::WHEEL_DELTA;
 
+        let expected = SCROLL_TARGET_HWND.load(Ordering::Acquire);
         let root = scroll_target_root(cursor_pos())?;
-        // SAFETY: Win32 핸들·키 상태는 조회만 하고 입력 구조체는 호출이 끝날 때까지 살아 있다.
+        verify_scroll_target(expected, root as isize)?;
+        // SAFETY: Win32 키 상태는 조회만 하고 입력 구조체는 호출이 끝날 때까지 살아 있다.
         unsafe {
-            // 사용자가 다른 창을 눌렀거나 Alt+Tab으로 넘어갔으면 엉뚱한 창을 굴리지 않는다.
-            if GetForegroundWindow() != root {
-                return Err("scroll target lost focus".into());
-            }
             // 보조 키를 누른 채 휠을 보내면 확대·가로 스크롤이 된다 — 이번 단계만 건너뛴다(완료 단축키를 누르는 중일 수 있음).
             if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&key| GetAsyncKeyState(i32::from(key)) < 0) {
                 return Ok(false);
@@ -614,5 +624,12 @@ mod tests {
         let bgra = capture_monitor(m.bounds).expect("GDI 캡처");
         eprintln!("capture {}x{} in {:?}", m.bounds.w, m.bounds.h, t.elapsed());
         assert_eq!(bgra.len(), (m.bounds.w * m.bounds.h * 4) as usize);
+    }
+
+    #[test]
+    fn 스크롤_대상_창_핸들_검증은_준비_여부와_대상_변경을_구분한다() {
+        assert!(verify_scroll_target(0, 100).is_err());
+        assert!(verify_scroll_target(100, 200).is_err());
+        assert_eq!(verify_scroll_target(100, 100), Ok(()));
     }
 }
