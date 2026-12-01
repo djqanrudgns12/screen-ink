@@ -11,9 +11,9 @@ const I18N_DIR = join(HERE, '..', 'i18n');
 // macOS 키 기호 등은 --ink-font-mono 또는 시스템 글꼴 폴백으로 그린다(font-metrics.md §3-2)
 const SYSTEM_FALLBACK_CHARS = new Set(['⌥', '⌘', '⇧', '⌃', '⌫', '⏎', '⇥', '⎋', 'ª', 'º']);
 
-test('번들 woff2 파일 5종이 manifest.json과 일치하고 1 MiB 이하이다', () => {
+test('번들 woff2 파일 6종이 manifest.json과 일치하고 1 MiB 이하이다', () => {
   const manifest = JSON.parse(readFileSync(join(HERE, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.files.length, 5);
+  assert.equal(manifest.files.length, 6);
   assert.ok(manifest.totalBytes <= 1024 * 1024, `총 글꼴 크기가 1 MiB 초과: ${manifest.totalBytes}`);
 
   let sum = 0;

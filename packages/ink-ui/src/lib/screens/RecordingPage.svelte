@@ -1,24 +1,29 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Segmented from '../components/Segmented.svelte';
   import Switch from '../components/Switch.svelte';
   import Sheet from '../components/Sheet.svelte';
   import { t } from '../i18n/index.svelte.js';
+  import { formatComboReadable } from '../models/shortcutDisplay.js';
 
   /**
-   * 화면 녹화 설정 페이지 (v5 — 녹화 화질·해상도·실시간 용량·커서 녹화·마이크 전용 뷰).
+   * 화면 녹화 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·공유 버튼).
    * @type {{ client: any }}
    */
   let { client } = $props();
 
   let settings = $state(/** @type {Record<string, any>} */ ({}));
+  let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
   let perms = $state(/** @type {{ microphone?: boolean | null } | null} */ (null));
+  let platform = $state('windows');
   let readonly = $state(false);
   let micSheetOpen = $state(false);
   let selectedMic = $state('');
   let rawMicDevices = $state(/** @type {Array<{ id: string, label: string }>} */ ([]));
+  let scrolled = $state(false);
 
   async function loadAudioInputs() {
     try {
@@ -35,7 +40,9 @@
     c.getState().then((s) => {
       if (!alive) return;
       settings = s.settings ?? {};
+      shortcuts = s.shortcuts ?? [];
       perms = s.perms ?? null;
+      platform = s.platform ?? 'windows';
       readonly = Boolean(s.readonly);
     });
     loadAudioInputs();
@@ -43,7 +50,9 @@
       if (!alive) return;
       if (e.type === 'state' && e.state) {
         settings = e.state.settings ?? settings;
+        shortcuts = e.state.shortcuts ?? shortcuts;
         perms = e.state.perms ?? perms;
+        platform = e.state.platform ?? platform;
         readonly = Boolean(e.state.readonly);
       }
     });
@@ -65,6 +74,7 @@
   let recordCursor = $derived(Boolean(settings['record.cursor'] ?? true));
   let recordMic = $derived(Boolean(settings['record.mic'] ?? false));
   let micDeviceId = $derived(String(settings['record.micDevice'] ?? ''));
+  let recordKey = $derived(formatComboReadable(shortcuts.find((s) => s.id === 'record')?.combo || '', platform));
 
   let estimatedMbPerMin = $derived.by(() => {
     const pixels = recordMaxRes === '720p' ? 1280 * 720 : recordMaxRes === '1080p' ? 1920 * 1080 : 2560 * 1440;
@@ -108,13 +118,17 @@
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('page.recording.title')}</h1>
-  </header>
+  <PageHeader
+    icon="record"
+    title={t('page.recording.title')}
+    subtitle={t('page.recording.subtitle')}
+    keys={recordKey ? [recordKey] : []}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
-  <SectionLabel title={t('page.recording.section.video')} />
+  <SectionLabel icon="film" title={t('page.recording.section.video')} />
   <Group>
     <Row
       settingId="record.quality"
@@ -178,7 +192,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.recording.section.audio')} />
+  <SectionLabel icon="mic" title={t('page.recording.section.audio')} />
   <Group>
     <Row settingId="record.mic" label={t('page.capture.mic')} sub={activeMicLabel} stackOnNarrow={true}>
       <div class="ink-row-inline">

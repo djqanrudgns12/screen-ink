@@ -183,6 +183,7 @@
     'win-min': [{ tag: 'path', d: 'M5 12h14' }],
     'win-max': [{ tag: 'rect', x: 5, y: 5, width: 14, height: 14, rx: 2 }],
     'win-close': [{ tag: 'path', d: 'M6 6l12 12M18 6L6 18' }],
+    'chevron-down': [{ tag: 'path', d: 'm6 9 6 6 6-6' }],
   };
 
   function svgIcon(name, size = 16, opts = {}) {
@@ -264,21 +265,39 @@
 
   function row(label, sub, controlHtml, opts = {}) {
     const badgeHtml = opts.badge ? `<span class="ink-row-badge ink-mono">${opts.badge}</span>` : '';
-    const dotHtml = opts.status ? `<span class="ink-status-dot ${opts.status}"></span>` : '';
+    let subHtml = '';
+    if (opts.subLead || opts.subCode) {
+      const lead = opts.subLead ? `<span>${opts.subLead}</span>` : '';
+      const code = opts.subCode ? `<span class="ink-sub-code">${opts.subCode}</span>` : '';
+      subHtml = `<span class="ink-row-sub">${lead}${code}</span>`;
+    } else if (sub) {
+      subHtml = `<span class="ink-row-sub ${opts.subMono ? 'ink-mono' : ''}">${sub}</span>`;
+    }
     return `
-      <div class="ink-row-wrap ${opts.off ? 'is-off' : ''} ${opts.subItem ? 'is-sub-item' : ''}">
+      <div class="ink-row-wrap ${opts.off ? 'is-off' : ''} ${opts.subItem ? 'is-sub-item' : ''} ${opts.compact ? 'is-compact' : ''}">
         <div class="ink-row">
           <div class="ink-row-body">
             <div class="ink-row-title-line">
               <span class="ink-row-label ${opts.danger ? 'is-danger' : ''}">${label}</span>
               ${badgeHtml}
-              ${dotHtml}
             </div>
-            ${sub ? `<span class="ink-row-sub ${opts.subMono ? 'ink-mono' : ''}">${sub}</span>` : ''}
+            ${subHtml}
           </div>
           <div class="ink-row-control">${controlHtml}</div>
         </div>
       </div>`;
+  }
+
+  function ikbd(text) {
+    return `<kbd class="ink-inline-kbd">${text}</kbd>`;
+  }
+
+  function statusPill(label, kind = 'ok') {
+    return `<span class="ink-status-pill is-${kind}"><span class="ink-status-dot ${kind}"></span><span>${label}</span></span>`;
+  }
+
+  function selectBox(label) {
+    return `<div class="ink-select-wrap"><select class="ink-select"><option>${label}</option></select><span class="ink-select-chevron">${svgIcon('chevron-down', 13, { accent: false })}</span></div>`;
   }
 
   function seg(options, activeIdx = 0) {
@@ -319,9 +338,9 @@
         group(
           row('확정 시 기본 동작', '영역 확정 후 Enter·더블클릭 시 실행할 동작', seg(['복사', '저장', '둘 다'], 0)) +
           row('완료 프리뷰 카드', '우측 하단에 미리보기 표시 · 커서를 올리면 유지됨', seg(['끔', '3초', '5초', '10초', '15초', '직접 닫기'], 2)) +
-          row('마우스 커서 포함', '캡처 화면에 커서 포함 · 촬영 중 ` 키로 전환함', sw(false)) +
+          row('마우스 커서 포함', `캡처 화면에 커서 포함 · 촬영 중 ${ikbd('`')} 키로 전환함`, sw(false)) +
           row('셔터 효과음', '복사·저장 시 짧은 찰칵음 재생함', btn('미리듣기', '', svgIcon('play', 11, { accent: false })) + sw(true)) +
-          row('지연 촬영 대기', `지연 촬영(${kDelay}) 실행 후 지정 시간 뒤 캡처함`, seg(['3초', '5초', '10초'], 0))
+          row('지연 촬영 대기', `지연 촬영(${ikbd(kDelay)}) 실행 후 지정 시간 뒤 캡처함`, seg(['3초', '5초', '10초'], 0))
         ) +
         sectionLabel('zap', '빠른 캡처', { tag: 'F2' }) +
         group(
@@ -332,7 +351,7 @@
         sectionLabel('scan-search', '자동 영역 인식') +
         group(
           row('세부 요소 인식', '창 내부 버튼·영역까지 인식 · 끄면 창 전체만 찾음', sw(true)) +
-          row('경계 자동 맞춤', `화면·창 경계에 자동 흡착 · ${kAlt} 누르는 동안 해제함`, sw(true)) +
+          row('경계 자동 맞춤', `화면·창 경계에 자동 흡착 · ${ikbd(kAlt)} 누르는 동안 해제함`, sw(true)) +
           row(
             '인식 제외 앱',
             '반응이 느린 앱은 자동으로 창 단위만 인식함',
@@ -411,7 +430,7 @@
           ) +
           row(
             '기본 굵기',
-            `판서 중 ${kMod}+휠로 실시간 조절함`,
+            `판서 중 ${ikbd(`${kMod}+휠`)}로 실시간 조절함`,
             `<div class="ink-range-wrap"><input type="range" class="ink-range" min="1" max="30" value="4" /><span class="ink-range-val">4px</span></div>`
           )
         ) +
@@ -422,13 +441,13 @@
           row('정지 시 도형 변환', '선을 그린 뒤 0.5초 멈추면 도형 변환 제안함', sw(true)) +
           row('변환 방식', '', seg(['묻고 변환', '바로 변환'], 0), { subItem: true }) +
           row('판서 시작 배율', '그리기 중 휠을 올릴 때 처음 적용되는 배율', seg(['1.25×', '1.5×', '1.75×', '2×', '3×', '4×'], 2)) +
-          row('종료 시 필기 유지', `마지막 필기를 보관하고 ${kRestore}로 다시 불러옴`, sw(true)) +
+          row('종료 시 필기 유지', `마지막 필기를 보관하고 ${ikbd(kRestore)}로 다시 불러옴`, sw(true)) +
           row('Esc 키 동작', '열린 패널부터 닫거나 그리기 모드를 즉시 종료함', seg(['단계별 닫기', '바로 종료'], 0)) +
           row('확대 중 우클릭 이동', '우클릭 드래그로 화면 이동 · 재클릭 시 판서 복귀함', sw(true))
         ) +
         sectionLabel('presentation', '칠판 템플릿') +
         group(
-          row('기본 칠판', '칠판 시작 바탕 지정 · 화면에서 B로 즉시 전환함', `<span class="ink-row-badge">화이트 도트</span>`) +
+          row('기본 칠판', `칠판 시작 바탕 지정 · 화면에서 ${ikbd('B')}로 즉시 전환함`, `<span class="ink-row-badge">화이트 도트</span>`) +
           `<div class="ink-board-picker-wrap">
             <div class="ink-board-group-head">밝은 칠판 5종 (W)</div>
             <div class="ink-board-grid">${lightBoards.map((b, i) => renderBoardTile(b, i === 0)).join('')}</div>
@@ -455,8 +474,9 @@
         `<div class="ink-page-body"><div class="ink-page-inner">` +
         sectionLabel('zoom-in', '확대 배율 · 이동', { first: true }) +
         group(
-          row('시작 확대 배율', `실시간 확대(${kZoom}) 시작 시 적용되는 초기 배율`, seg(['1.2×', '1.5×', '1.8×', '2×', '2.5×', '3×'], 1)) +
-          row('화면 추적 방식', '커서 이동 방향을 따라 화면을 자연스럽게 이동함', seg(['마우스 따라', '중앙 추적', '즉시 이동'], 0))
+          row('시작 확대 배율', `실시간 확대(${ikbd(kZoom)}) 시작 시 적용되는 초기 배율`, seg(['1.2×', '1.5×', '1.8×', '2×', '2.5×', '3×'], 1)) +
+          row('화면 추적 방식', '커서 이동 방향을 따라 화면을 자연스럽게 이동함', seg(['마우스 따라', '중앙 추적', '즉시 이동'], 0)) +
+          row('텍스트 선명도 보정', '선명 · 작은 글자와 대각선 획까지 또렷하게 보정함', sw(true))
         ) +
         sectionLabel('mouse-pointer-2', '커서 강조 · 표시') +
         group(
@@ -482,7 +502,7 @@
           <div class="ink-callout-icon">${svgIcon('compass', 16, { accent: false })}</div>
           <div>
             <div class="ink-callout-title">확대 중 원클릭 판서 · 복귀</div>
-            <div class="ink-callout-sub">좌클릭으로 화면을 고정해 바로 판서하고, 우클릭으로 지운 뒤 확대 화면으로 복귀함 · Shift+휠로 아래 창 스크롤 가능함</div>
+            <div class="ink-callout-sub">좌클릭으로 화면을 고정해 바로 판서하고, 우클릭으로 지운 뒤 확대 화면으로 복귀함 · ${ikbd('Shift+휠')}로 아래 창 스크롤 가능함</div>
           </div>
         </div>` +
         `</div></div>`
@@ -598,7 +618,7 @@
           row('알림 음량', '타이머 효과음의 재생 볼륨 조절함', `<div class="ink-range-wrap"><input type="range" class="ink-range" value="80" /><span class="ink-range-val">80%</span></div>`) +
           row('초당 틱 소리', '타이머 진행 중 매초 틱 효과음 재생함', sw(false)) +
           row('종료 예고 알림', '종료 전 지정 시점에 예고 알림음 재생함', sw(true)) +
-          row('예고 음원', '', `<select class="ink-select"><option>두 번 알림</option></select>${btn('미리듣기', '', svgIcon('play', 11, { accent: false }))}`, { subItem: true }) +
+          row('예고 음원', '', `${selectBox('두 번 알림')}${btn('미리듣기', '', svgIcon('play', 11, { accent: false }))}`, { subItem: true }) +
           row('종료 알림', '제한 시간 완료 시 종료 알림음 재생함', sw(true))
         ) +
         `</div></div>`
@@ -615,9 +635,9 @@
           row('날짜별 폴더 정리', '오늘 날짜(YYYY-MM-DD) 하위 폴더에 자동 분류함', sw(false)) +
           row(
             '파일 이름 규칙',
-            '저장 예시: Shookshok_20261201_001.png',
-            `<div class="ink-tpl-col">${seg(['날짜 + 번호', '간단 번호', '날짜 + 시간'], 0)}<div class="ink-prefix-row"><span class="ink-prefix-label">앞말</span><input type="text" class="ink-input" value="Shookshok" style="width:160px"/></div></div>`,
-            { subMono: true }
+            '',
+            `<div class="ink-tpl-col">${seg(['날짜 + 번호', '간단 번호', '날짜 + 시간'], 0)}<div class="ink-prefix-row"><span class="ink-prefix-label">앞말</span><input type="text" class="ink-input" value="Shookshok" style="width:160px"/></div><button type="button" class="ink-custom-toggle">직접 규칙 쓰기 ${svgIcon('chevron-down', 12, { accent: false })}</button></div>`,
+            { subLead: '저장 예시: ', subCode: 'Shookshok_20261201_001.png' }
           )
         ) +
         sectionLabel('file-image', '이미지 형식 · 화질') +
@@ -637,6 +657,16 @@
     shortcuts(os) {
       const mod = os === 'mac' ? '⌥' : 'Alt ';
       const scopeTabs = `<div class="ink-seg"><button type="button" class="ink-seg-item is-active">어디서나 <span class="ink-mono" style="color:var(--ink-accent-text);font-size:11px">15</span></button><button type="button" class="ink-seg-item">화면 안 <span class="ink-mono" style="font-size:11px">52</span></button></div>`;
+      const scGroupHead = (iconName, title, count) => `
+        <div class="ink-shortcut-group-head">
+          <button type="button" class="ink-group-collapse-btn">
+            <span class="ink-group-chevron">${svgIcon('chevron-down', 13, { accent: false })}</span>
+            <span class="ink-section-icon">${svgIcon(iconName, 14, { accent: false })}</span>
+            <span>${title}</span>
+            <span class="ink-group-count">${count}</span>
+          </button>
+          <button type="button" class="ink-group-reset-btn">기본값</button>
+        </div>`;
       return (
         pageHeader('shortcuts', '단축키', '전역 단축키와 모드별 화면 안 조작 키를 확인·변경함', btn('PDF로 받기', '', svgIcon('save', 12, { accent: false })) + scopeTabs) +
         `<div class="ink-page-body"><div class="ink-page-inner">` +
@@ -658,25 +688,25 @@
             <span class="ink-preset-desc">오른손은 마우스에 둔 채 왼손만으로 조작함</span>
           </div>
         </div>` +
-        sectionLabel('camera', '찍기·녹화', { rightHtml: `<span class="ink-group-count">3</span>` }) +
+        scGroupHead('camera', '찍기·녹화', 3) +
         group(
-          row('영역 찍기', '', keycap('F1')) +
-          row('빠른 찍기', '', keycap('F2')) +
-          row('화면 녹화', '', keycap('F3'))
+          row('영역 찍기', '', keycap('F1'), { compact: true }) +
+          row('빠른 찍기', '', keycap('F2'), { compact: true }) +
+          row('화면 녹화', '', keycap('F3'), { compact: true })
         ) +
-        sectionLabel('pen-tool', '화면 도구', { rightHtml: `<span class="ink-group-count">6</span>` }) +
+        scGroupHead('pen-tool', '화면 도구', 6) +
         group(
-          row('그리기', '', keycap(`${mod}1`)) +
-          row('확대', '', keycap(`${mod}2`)) +
-          row('칠판', '', keycap(`${mod}3`)) +
-          row('타이머', '', keycap(`${mod}4`)) +
-          row('클립보드 붙이기', '', keycap(`${mod}5`)) +
-          row('붙인 항목 숨기기·보이기', '', keycap(`${mod}6`))
+          row('그리기', '', keycap(`${mod}1`), { compact: true }) +
+          row('확대', '', keycap(`${mod}2`), { compact: true }) +
+          row('칠판', '', keycap(`${mod}3`), { compact: true }) +
+          row('타이머', '', keycap(`${mod}4`), { compact: true }) +
+          row('클립보드 붙이기', '', keycap(`${mod}5`), { compact: true }) +
+          row('붙인 항목 숨기기·보이기', '', keycap(`${mod}6`), { compact: true })
         ) +
-        sectionLabel('zap', '빠른 동작', { rightHtml: `<span class="ink-group-count">6</span>` }) +
+        scGroupHead('zap', '빠른 동작', 6) +
         group(
-          row('방금 범위 바로 찍기', '', keycap(os === 'mac' ? '⌥F1' : 'Alt Shift A')) +
-          row('지금 창 바로 찍기', '', keycap(os === 'mac' ? '⌥⇧F1' : 'Alt F2'))
+          row('방금 범위 바로 찍기', '', keycap(os === 'mac' ? '⌥F1' : 'Alt Shift A'), { compact: true }) +
+          row('지금 창 바로 찍기', '', keycap(os === 'mac' ? '⌥⇧F1' : 'Alt F2'), { compact: true })
         ) +
         `</div></div>`
       );
@@ -685,14 +715,15 @@
     general(os) {
       const checkOk = `<span class="ink-checkup-summary">${svgIcon('check-circle', 12, { accent: false })}<span>모든 항목 준비됨</span></span>`;
       const autoSub = os === 'mac' ? '로그인 시 메뉴 막대에서 조용히 시작함' : '로그인 시 작업 표시줄 트레이에서 조용히 시작함';
+      const locCode = os === 'mac' ? '~/Library/Application Support/com.shookshok.app' : 'C:\\Users\\User\\AppData\\Roaming\\shookshok';
       const checkRows =
         os === 'mac'
-          ? row('화면 기록', '허용됨 · 화면과 창 캡처 가능함', `<span class="ink-status-pill">준비됨</span>` + btn('열기'), { status: 'ok' }) +
-            row('손쉬운 사용', '허용됨 · 창 인식과 전역 단축키 동작함', `<span class="ink-status-pill">준비됨</span>` + btn('열기'), { status: 'ok' }) +
-            row('마이크', '허용됨 · 녹화에 목소리 포함 가능함', `<span class="ink-status-pill">준비됨</span>` + btn('열기'), { status: 'ok' })
-          : row('단축키 충돌', '충돌 없음 · 모든 단축키 사용 가능함', btn('단축키 보기'), { status: 'ok' }) +
-            row('로그인 시 자동 실행', '켜짐 · 로그인 시 백그라운드 자동 시작함', `<span class="ink-status-pill">활성됨</span>`, { status: 'ok' }) +
-            row('마이크', '허용됨 · 녹화에 목소리 포함 가능함', btn('열기'), { status: 'ok' });
+          ? row('화면 기록', '허용됨 · 화면과 창 캡처 가능함', statusPill('준비됨', 'ok') + btn('열기')) +
+            row('손쉬운 사용', '허용됨 · 창 인식과 전역 단축키 동작함', statusPill('준비됨', 'ok') + btn('열기')) +
+            row('마이크', '허용됨 · 녹화에 목소리 포함 가능함', statusPill('준비됨', 'ok') + btn('열기'))
+          : row('단축키 충돌', '충돌 없음 · 모든 단축키 사용 가능함', statusPill('정상', 'ok') + btn('단축키 보기')) +
+            row('로그인 시 자동 실행', '켜짐 · 로그인 시 백그라운드 자동 시작함', statusPill('활성됨', 'ok')) +
+            row('마이크', '허용됨 · 녹화에 목소리 포함 가능함', statusPill('준비됨', 'ok') + btn('열기'));
 
       return (
         pageHeader('settings', '일반', '권한 점검·화면 모양·자동 실행·데이터 및 업데이트를 관리함') +
@@ -712,16 +743,16 @@
         ) +
         sectionLabel('database', '데이터 · 기록') +
         group(
-          row('설정 위치', '설치 · C:\\Users\\User\\AppData\\Roaming\\shookshok', btn('열기'), { subMono: true }) +
+          row('설정 위치', '', btn('열기'), { subLead: '설치 · ', subCode: locCode }) +
           row('설정 백업 · 복원', '현재 설정과 단축키를 JSON 파일로 내보내거나 불러옴', btn('내보내기') + btn('가져오기')) +
           row('실행 로그', '최근 7일 보관 · 창 제목과 개인정보는 기록하지 않음', btn('폴더 열기')) +
-          row('진단 기록 묶기', '로그·환경·설정을 ZIP으로 묶음 · 화면 이미지 미포함', btn('기록 묶기')) +
+          row('진단 기록 묶기', '로그·환경·설정을 ZIP으로 묶음 · 화면 이미지 미포함', `<label class="ink-diag-check"><input type="checkbox" class="ink-diag-checkbox" checked /><span>단축키 포함</span></label>` + btn('기록 묶기')) +
           row('모든 설정 초기화', '변경한 단축키와 설정을 기본값으로 되돌림', btn('모두 처음으로', 'is-danger'), { danger: true })
         ) +
         sectionLabel('refresh-cw', '업데이트') +
         group(
           row('자동 업데이트 확인', '실행 시와 1시간마다 확인함 · 꺼도 수동 확인 가능함', sw(true)) +
-          row('현재 버전', 'v1.5.0 · 최신 버전 사용 중임', btn('지금 확인'))
+          row('현재 버전', '', btn('지금 확인'), { subLead: '최신 버전 사용 중임 · ', subCode: 'v1.5.0' })
         ) +
         `</div></div>`
       );
@@ -770,7 +801,7 @@
     const barHtml = capture
       ? ''
       : `<div class="mockup-bar">
-          <span class="mockup-bar-title">슉쇽 설정창 v6 · Studio Craft 계획 시안</span>
+          <span class="mockup-bar-title">슉쇽 설정창 v6.1 · Studio Craft 계획 시안</span>
           <div class="mockup-bar-controls">
             <button type="button" class="ink-btn" data-toggle-theme>${theme === 'dark' ? '라이트 모드' : '다크 모드'}</button>
             <button type="button" class="ink-btn" data-toggle-os>${os === 'mac' ? 'Windows 프레임' : 'macOS 프레임'}</button>

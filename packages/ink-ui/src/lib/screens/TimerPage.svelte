@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Segmented from '../components/Segmented.svelte';
@@ -119,24 +120,31 @@
     customSeconds = clamped;
     setSetting('timer.defaultDurationSec', clamped);
   }
+  let scrolled = $state(false);
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head ink-page-head-row" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('page.timer.title')}</h1>
-    <button
-      type="button"
-      class="ink-btn ink-btn-primary ink-focus"
-      onclick={() => client.run('timer.open')}
-    >
-      <Icon name="timer" size={14} />
-      <span>{t('page.timer.openPreviewBtn')}</span>
-    </button>
-  </header>
+  <PageHeader
+    icon="timer"
+    title={t('page.timer.title')}
+    subtitle={t('page.timer.subtitle')}
+    {scrolled}
+  >
+    {#snippet actions()}
+      <button
+        type="button"
+        class="ink-btn is-primary ink-focus"
+        onclick={() => client.run('timer.open')}
+      >
+        <Icon name="timer" size={14} />
+        <span>{t('page.timer.openPreviewBtn')}</span>
+      </button>
+    {/snippet}
+  </PageHeader>
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
-  <SectionLabel title={t('page.timer.section.face')} />
+  <SectionLabel icon="clock" title={t('page.timer.section.face')} />
   <Group>
     <Row
       settingId="timer.defaultFace"
@@ -241,7 +249,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.timer.section.typography')} />
+  <SectionLabel icon="type" title={t('page.timer.section.typography')} />
   <Group>
     <Row settingId="timer.fontId" label={t('timer.settings.font')} stackOnNarrow={true}>
       <Segmented
@@ -313,7 +321,7 @@
     </Row>
   </Group>
 
-  <SectionLabel title={t('page.timer.section.sound')} />
+  <SectionLabel icon="volume-2" title={t('page.timer.section.sound')} />
   <Group>
     <Row settingId="timer.muted" label={t('timer.settings.muted')}>
       <Switch
@@ -353,17 +361,22 @@
     {#if tickEnabled}
       <Row settingId="timer.tickSound" label={t('timer.settings.tickSound')} subItem={true} off={muted}>
         <div class="ink-sound-picker">
-          <select
-            class="ink-select ink-focus"
-            aria-label={t('page.timer.tickSoundAria')}
-            disabled={readonly || muted}
-            value={tickSound}
-            onchange={(e) => setSetting('timer.tickSound', e.currentTarget.value)}
-          >
-            {#each TICK_SOUNDS as s (s.id)}
-              <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
-            {/each}
-          </select>
+          <div class="ink-select-wrap">
+            <select
+              class="ink-select ink-focus"
+              aria-label={t('page.timer.tickSoundAria')}
+              disabled={readonly || muted}
+              value={tickSound}
+              onchange={(e) => setSetting('timer.tickSound', e.currentTarget.value)}
+            >
+              {#each TICK_SOUNDS as s (s.id)}
+                <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron" aria-hidden="true">
+              <Icon name="chevron-down" size={13} />
+            </span>
+          </div>
           <button
             type="button"
             class="ink-btn ink-sound-preview ink-focus"
@@ -389,17 +402,22 @@
     {#if warningEnabled}
       <Row settingId="timer.warningSound" label={t('timer.settings.warningSound')} subItem={true} off={muted}>
         <div class="ink-sound-picker">
-          <select
-            class="ink-select ink-focus"
-            aria-label={t('page.timer.warningSoundAria')}
-            disabled={readonly || muted}
-            value={warningSound}
-            onchange={(e) => setSetting('timer.warningSound', e.currentTarget.value)}
-          >
-            {#each WARNING_SOUNDS as s (s.id)}
-              <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
-            {/each}
-          </select>
+          <div class="ink-select-wrap">
+            <select
+              class="ink-select ink-focus"
+              aria-label={t('page.timer.warningSoundAria')}
+              disabled={readonly || muted}
+              value={warningSound}
+              onchange={(e) => setSetting('timer.warningSound', e.currentTarget.value)}
+            >
+              {#each WARNING_SOUNDS as s (s.id)}
+                <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron" aria-hidden="true">
+              <Icon name="chevron-down" size={13} />
+            </span>
+          </div>
           <button
             type="button"
             class="ink-btn ink-sound-preview ink-focus"
@@ -448,17 +466,22 @@
     {#if endEnabled}
       <Row settingId="timer.endSound" label={t('timer.settings.endSound')} subItem={true} off={muted}>
         <div class="ink-sound-picker">
-          <select
-            class="ink-select ink-focus"
-            aria-label={t('page.timer.endSoundAria')}
-            disabled={readonly || muted}
-            value={endSound}
-            onchange={(e) => setSetting('timer.endSound', e.currentTarget.value)}
-          >
-            {#each END_SOUNDS as s (s.id)}
-              <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
-            {/each}
-          </select>
+          <div class="ink-select-wrap">
+            <select
+              class="ink-select ink-focus"
+              aria-label={t('page.timer.endSoundAria')}
+              disabled={readonly || muted}
+              value={endSound}
+              onchange={(e) => setSetting('timer.endSound', e.currentTarget.value)}
+            >
+              {#each END_SOUNDS as s (s.id)}
+                <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
+              {/each}
+            </select>
+            <span class="ink-select-chevron" aria-hidden="true">
+              <Icon name="chevron-down" size={13} />
+            </span>
+          </div>
           <button
             type="button"
             class="ink-btn ink-sound-preview ink-focus"
@@ -477,25 +500,6 @@
 </div>
 
 <style>
-  .ink-page-head-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .ink-btn-primary {
-    gap: 6px;
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-    border-color: var(--ink-invert);
-    font-weight: 500;
-  }
-
-  .ink-btn-primary:hover:not(:disabled) {
-    opacity: 0.9;
-  }
-
   .ink-timer-face-pill {
     padding: 3px 9px;
     border-radius: 999px;
@@ -507,11 +511,22 @@
   }
 
   .ink-timer-face-grid {
+    position: relative;
     padding: 6px 16px 14px;
-    border-bottom: 1px solid var(--ink-line);
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+  }
+
+  .ink-timer-face-grid::after {
+    content: '';
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 0;
+    height: 1px;
+    background: var(--ink-row-divider);
+    pointer-events: none;
   }
 
   .ink-face-card {
@@ -625,12 +640,6 @@
     gap: 10px;
   }
 
-  .ink-range {
-    width: 128px;
-    accent-color: var(--ink-invert);
-    cursor: pointer;
-  }
-
   .ink-range-val {
     min-width: 44px;
     text-align: right;
@@ -644,18 +653,6 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-  }
-
-  .ink-select {
-    height: 28px;
-    padding: 0 8px;
-    border-radius: var(--ink-r-btn);
-    border: 1px solid var(--ink-btn-border);
-    background: var(--ink-surface);
-    color: var(--ink-text);
-    font-family: inherit;
-    font-size: var(--ink-fs-xs);
-    cursor: pointer;
   }
 
   .ink-sound-preview {

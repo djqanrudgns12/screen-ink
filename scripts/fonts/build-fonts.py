@@ -32,6 +32,7 @@ FONT_SPECS = [
     {"file": "Freesentation-6SemiBold.woff2", "family": "Freesentation", "weight": 600, "drop_empty": False},
     {"file": "Paperlogy-5Medium.woff2", "family": "Paperlogy", "weight": 500, "drop_empty": True},
     {"file": "Paperlogy-6SemiBold.woff2", "family": "Paperlogy", "weight": 600, "drop_empty": True},
+    {"file": "Paperlogy-7Bold.woff2", "family": "Paperlogy", "weight": 700, "drop_empty": True},
 ]
 
 PDF_SYMBOLS = "⌥⌘⇧⌃⌫⏎↩⇥⎋←↑→↓↔↕↖↗↘↙·×÷–—‘’“”•…‹›−∞✓●○▾▸+-.,:/0123456789"

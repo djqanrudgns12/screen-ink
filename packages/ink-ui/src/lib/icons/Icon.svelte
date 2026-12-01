@@ -22,7 +22,7 @@
   } = $props();
 
   let def = $derived(ICONS[name] ?? null);
-  let strokeWidth = $derived(size <= 16 ? 1.75 : size < 20 ? 1.65 : 1.6);
+  let strokeWidth = $derived(size <= 14 ? 1.85 : size <= 16 ? 1.75 : size < 20 ? 1.65 : 1.6);
   let accentFill = $derived(inverted ? 'var(--ink-accent)' : 'var(--ink-accent-icon)');
 </script>
 

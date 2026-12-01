@@ -147,7 +147,7 @@
   });
 </script>
 
-<SectionLabel title={t('general.pin.title')} />
+<SectionLabel icon="palette" title={t('general.pin.title')} />
 
 <Group>
   <div class="ink-pin-stage-wrap">
@@ -264,7 +264,7 @@
         {#if isMixMode && mixPool.length > 1}
           <button
             type="button"
-            class="ink-sec-btn ink-focus"
+            class="ink-btn is-sm ink-focus"
             data-testid="pin-preview-next"
             onclick={nextMixSample}
           >

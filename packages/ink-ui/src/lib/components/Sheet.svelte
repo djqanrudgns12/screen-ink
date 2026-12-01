@@ -82,15 +82,15 @@
         </div>
       {/if}
       <div class="ink-sheet-footer">
-        <Dialog.Close class="ink-sheet-btn ink-sheet-cancel ink-focus">
+        <Dialog.Close class="ink-btn ink-focus">
           {resolvedCancelLabel}
         </Dialog.Close>
         {#if resolvedConfirmLabel}
           <button
             type="button"
-            class="ink-sheet-btn ink-focus"
-            class:ink-sheet-danger={danger}
-            class:ink-sheet-primary={!danger}
+            class="ink-btn ink-focus"
+            class:is-danger={danger}
+            class:is-primary={!danger}
             disabled={confirmDisabled || (danger && remaining > 0)}
             onclick={handleConfirm}
           >
@@ -113,17 +113,18 @@
   :global(.ink-sheet-content) {
     container-type: inline-size;
     position: fixed;
-    left: 50%;
-    top: 50%;
+    inset: 14px;
+    margin: auto;
+    height: fit-content;
     z-index: 61;
     width: min(380px, calc(100vw - 28px));
     width: min(380px, calc(100dvw - 28px));
     max-height: calc(100vh - 28px);
     max-height: calc(100dvh - 28px);
-    transform: translate(-50%, -50%);
     box-sizing: border-box;
     padding: 20px 22px 18px;
     border-radius: var(--ink-r-window);
+    border: 1px solid var(--ink-card-border);
     background: var(--ink-surface);
     color: var(--ink-text);
     box-shadow: var(--ink-shadow-window);
@@ -141,8 +142,10 @@
   :global(.ink-sheet-title) {
     flex: none;
     margin: 0;
+    font-family: var(--ink-font-display);
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 700;
+    letter-spacing: -0.02em;
     color: var(--ink-text);
   }
 
@@ -169,42 +172,5 @@
     justify-content: flex-end;
     flex-wrap: wrap;
     gap: 8px;
-  }
-
-  :global(.ink-sheet-btn) {
-    height: 30px;
-    padding: 0 14px;
-    border: 0;
-    border-radius: var(--ink-r-btn);
-    font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  :global(.ink-sheet-cancel) {
-    background: var(--ink-btn-sec-bg);
-    color: var(--ink-text);
-    box-shadow: var(--ink-btn-sec-shadow);
-  }
-
-  .ink-sheet-primary {
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-  }
-
-  .ink-sheet-danger {
-    background: var(--ink-danger);
-    color: var(--ink-island-text);
-  }
-
-  :global(.ink-sheet-btn:disabled) {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  :global(.ink-sheet-btn:active:not(:disabled)) {
-    opacity: 0.85;
   }
 </style>

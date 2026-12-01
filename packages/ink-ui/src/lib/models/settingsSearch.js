@@ -692,7 +692,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     tabKey: 'settings.tab.info',
     titleKo: '정보 · 버전 · 오픈소스 고지',
     titleEn: 'About · Version · Open-source',
-    matchTexts: ['버전', 'Version', '오픈소스', 'Open-source notices', '글꼴', 'Fonts'],
+    matchTexts: ['버전', 'Version', '오픈소스', 'Open-source notices', '글꼴', 'Fonts', 'Lucide', 'Lucide Icons'],
     keywords: ['정보', '버전', '만든 이', '찰떡쌤', '라이선스', '오픈소스', '글꼴', '아이콘', 'pdf-lib', 'freesentation', 'paperlogy', 'sil ofl', '개인정보', '외부 전송', 'about', 'version', 'license', 'credits', 'opensource', 'fonts'],
   },
 ];

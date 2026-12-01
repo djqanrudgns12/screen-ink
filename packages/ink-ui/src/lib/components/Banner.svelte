@@ -60,10 +60,19 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 7px 8px 7px 12px;
+    padding: 8px 10px 8px 12px;
     border-radius: var(--ink-r-group);
+    border: 1px solid var(--ink-banner-warn-border);
     background: var(--ink-group-bg);
     box-shadow: var(--ink-group-ring);
+  }
+
+  .ink-banner[data-tone='danger'] {
+    border-color: var(--ink-banner-danger-border);
+  }
+
+  .ink-banner[data-tone='info'] {
+    border-color: var(--ink-banner-info-border);
   }
 
   .ink-banner-icon {

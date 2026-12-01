@@ -125,7 +125,6 @@
   "meta.preview.updateError": "Error recovery",
   "meta.preview.updateReady": "Verified",
   "meta.preview.updateVerifying": "Verifying",
-
   "meta.setting.board.autoInkColor": "Auto-pick readable ink color",
   "meta.setting.board.defaultTemplate": "Default board",
   "meta.setting.board.lastDarkTemplate": "Last dark board",
@@ -200,13 +199,11 @@
   "meta.setting.zoom.minimap": "Show minimap",
   "meta.setting.zoom.shareCompat": "Screen-share compatibility",
   "meta.setting.zoom.startScale": "Initial zoom scale",
-
   "meta.storage.installed": "Installed",
   "meta.storage.installed~mac": "App bundle",
   "meta.storage.installed~win": "Installed",
   "meta.storage.msix": "Store app",
   "meta.storage.portable": "Portable",
-
   "meta.value.countItems": "{n}",
   "meta.value.zoomFollow.instantFull": "Instant",
   "meta.value.zoomFollow.smoothFull": "Smooth center"

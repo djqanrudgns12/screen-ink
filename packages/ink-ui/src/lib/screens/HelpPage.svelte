@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Keycap from '../components/Keycap.svelte';
@@ -29,6 +30,12 @@
 
   let state = $state(/** @type {any} */ (null));
   let activeGuideId = $state(/** @type {string | null} */ (null));
+  let scrolled = $state(false);
+
+  $effect(() => {
+    void activeGuideId;
+    scrolled = false;
+  });
 
   $effect(() => {
     const resolved = resolveGuideId(initialGuideId);
@@ -104,7 +111,11 @@
 
 <div class="ink-page">
   {#if activeGuide}
-    <header class="ink-page-head ink-page-head-row" data-tauri-drag-region>
+    <header
+      class="ink-page-head ink-page-head-row ink-help-detail-head"
+      class:is-scrolled={scrolled}
+      data-tauri-drag-region
+    >
       <div class="ink-help-detail-nav">
         <button
           type="button"
@@ -121,7 +132,7 @@
       {/if}
     </header>
 
-    <div class="ink-page-body ink-scroll">
+    <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
       <div class="ink-page-inner">
         <div class="ink-guide-hero">
           <img
@@ -147,7 +158,7 @@
           {/each}
         </div>
 
-        <SectionLabel title={t('help.stepsTitle')} />
+        <SectionLabel icon="book-open" title={t('help.stepsTitle')} />
         <Group>
           <ol class="ink-guide-steps">
             {#each activeGuide.stepKeys as sKey, idx (sKey)}
@@ -159,7 +170,7 @@
           </ol>
         </Group>
 
-        <SectionLabel title={t('help.tipsTitle')} />
+        <SectionLabel icon="zap" title={t('help.tipsTitle')} />
         <Group>
           <ul class="ink-guide-tips">
             {#each activeGuide.tipKeys as tKey (tKey)}
@@ -175,7 +186,7 @@
           {#if activeGuide.tryAction}
             <button
               type="button"
-              class="ink-btn ink-btn-primary ink-focus"
+              class="ink-btn is-primary ink-focus"
               onclick={() => handleTry(activeGuide)}
             >
               <Icon name="play" size={13} />
@@ -195,7 +206,7 @@
         </div>
 
         {#if activeGuide.id === 'shortcuts'}
-          <SectionLabel title={t('help.troubleshoot.title')} />
+          <SectionLabel icon="shield-check" title={t('help.troubleshoot.title')} />
           <Group>
             {#each TROUBLESHOOT_ITEMS as item (item.id)}
               <Row
@@ -237,22 +248,25 @@
       </div>
     </div>
   {:else}
-    <header class="ink-page-head ink-page-head-row" data-tauri-drag-region>
-      <div class="ink-help-head-copy">
-        <h1 class="ink-page-title" data-tauri-drag-region>{t('help.title')}</h1>
-        <p class="ink-help-sub">{t('help.subtitle')}</p>
-      </div>
-      <button
-        type="button"
-        class="ink-btn ink-focus"
-        data-setting-id="general.firstRun"
-        onclick={() => (onOpenFirstRun ? onOpenFirstRun() : client.run('wizard.open'))}
-      >
-        <span>{t('help.wizardBtn')}</span>
-      </button>
-    </header>
+    <PageHeader
+      icon="help-circle"
+      title={t('help.title')}
+      subtitle={t('help.subtitle')}
+      {scrolled}
+    >
+      {#snippet actions()}
+        <button
+          type="button"
+          class="ink-btn ink-focus"
+          data-setting-id="general.firstRun"
+          onclick={() => (onOpenFirstRun ? onOpenFirstRun() : client.run('wizard.open'))}
+        >
+          <span>{t('help.wizardBtn')}</span>
+        </button>
+      {/snippet}
+    </PageHeader>
 
-    <div class="ink-page-body ink-scroll">
+    <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
       <div class="ink-page-inner">
         <div class="ink-guide-grid">
           {#each HELP_GUIDES as guide (guide.id)}
@@ -286,7 +300,7 @@
           {/each}
         </div>
 
-        <SectionLabel title={t('help.troubleshoot.title')} />
+        <SectionLabel icon="shield-check" title={t('help.troubleshoot.title')} />
         <Group>
           {#each TROUBLESHOOT_ITEMS as item (item.id)}
             <Row
@@ -305,25 +319,21 @@
 </div>
 
 <style>
-  .ink-page-head-row {
+  .ink-help-detail-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px 12px;
+    border-bottom: 1px solid transparent;
+    transition:
+      border-color var(--ink-t-fast) var(--ink-ease),
+      box-shadow var(--ink-t-fast) var(--ink-ease);
   }
 
-  .ink-help-head-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-  }
-
-  .ink-help-sub {
-    margin: 0;
-    font-size: var(--ink-fs-xs);
-    color: var(--ink-sub);
+  .ink-help-detail-head.is-scrolled {
+    border-bottom-color: var(--ink-header-scroll-line);
+    box-shadow: var(--ink-header-scroll-shadow);
   }
 
   .ink-help-detail-nav {
@@ -539,14 +549,6 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-  }
-
-  .ink-btn-primary {
-    gap: 6px;
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-    border-color: var(--ink-invert);
-    font-weight: 500;
   }
 
   .ink-guide-pager {

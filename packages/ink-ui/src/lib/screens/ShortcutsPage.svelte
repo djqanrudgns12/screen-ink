@@ -4,6 +4,7 @@
   import { SHORTCUT_GROUPS } from '@screen-ink/client';
   import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import Keycap from '../components/Keycap.svelte';
   import ShortcutPresetPicker from '../components/ShortcutPresetPicker.svelte';
@@ -22,6 +23,15 @@
     'capture-mode': 'shortcuts.group.captureMode',
     'draw-mode': 'shortcuts.group.drawMode',
     'zoom-mode': 'shortcuts.group.zoomMode',
+  };
+
+  const GROUP_ICONS = {
+    capture: 'camera',
+    tools: 'pencil',
+    quick: 'zap',
+    'capture-mode': 'crop',
+    'draw-mode': 'pen-tool',
+    'zoom-mode': 'zoom-in',
   };
 
 
@@ -47,6 +57,7 @@
   let shakingId = $state(null);
   let feedbackById = $state({});
   let exportingPdf = $state(false);
+  let scrolled = $state(false);
 
   $effect(() => {
     let alive = true;
@@ -235,39 +246,47 @@
 />
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('shortcuts.title')}</h1>
-    <button
-      type="button"
-      class="ink-pdf-btn ink-focus"
-      disabled={exportingPdf}
-      onclick={handleExportPdf}
+  <Tabs.Root
+    value={scopeTab}
+    class="ink-shortcuts-tabs-root"
+    onValueChange={(v) => {
+      scopeTab = v;
+      recordingId = null;
+      fkeyCancelNonce += 1;
+    }}
+  >
+    <PageHeader
+      icon="shortcuts"
+      title={t('shortcuts.title')}
+      subtitle={t('shortcuts.subtitle')}
+      {scrolled}
     >
-      <Icon name="save" size={14} />
-      <span>{exportingPdf ? t('pdf.action.generating') : t('pdf.action.download')}</span>
-    </button>
-    <Tabs.Root
-      value={scopeTab}
-      onValueChange={(v) => {
-        scopeTab = v;
-        recordingId = null;
-        fkeyCancelNonce += 1;
-      }}
-    >
-      <Tabs.List aria-label={t('shortcuts.scope.aria')} class="ink-scope-tabs">
-        <Tabs.Trigger value="global" class="ink-scope-tab ink-focus">
-          <span>{t('shortcuts.scope.global')}</span>
-          <span class="ink-scope-count ink-mono">{globalRows.length}</span>
-        </Tabs.Trigger>
-        <Tabs.Trigger value="inapp" class="ink-scope-tab ink-focus">
-          <span>{t('shortcuts.scope.inapp')}</span>
-          <span class="ink-scope-count ink-mono">{inAppRows.length}</span>
-        </Tabs.Trigger>
-      </Tabs.List>
-    </Tabs.Root>
-  </header>
+      {#snippet actions()}
+        <button
+          type="button"
+          class="ink-btn ink-focus"
+          disabled={exportingPdf}
+          onclick={handleExportPdf}
+        >
+          <Icon name="save" size={14} />
+          <span>{exportingPdf ? t('pdf.action.generating') : t('pdf.action.download')}</span>
+        </button>
+      {/snippet}
+      {#snippet footer()}
+        <Tabs.List aria-label={t('shortcuts.scope.aria')} class="ink-scope-tabs">
+          <Tabs.Trigger value="global" class="ink-scope-tab ink-focus">
+            <span>{t('shortcuts.scope.global')}</span>
+            <span class="ink-scope-count ink-mono">{globalRows.length}</span>
+          </Tabs.Trigger>
+          <Tabs.Trigger value="inapp" class="ink-scope-tab ink-focus">
+            <span>{t('shortcuts.scope.inapp')}</span>
+            <span class="ink-scope-count ink-mono">{inAppRows.length}</span>
+          </Tabs.Trigger>
+        </Tabs.List>
+      {/snippet}
+    </PageHeader>
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
     {#if scopeTab === 'global' && conflictHeadline}
       <Banner
@@ -324,7 +343,12 @@
               aria-label={t('page.shortcuts.collapseGroupAria', { name: groupTitle(group) })}
               onclick={() => toggleGroup(group.id)}
             >
-              <span class="ink-group-chevron" class:is-collapsed={collapsed} aria-hidden="true">▾</span>
+              <span class="ink-group-chevron" class:is-collapsed={collapsed} aria-hidden="true">
+                <Icon name="chevron-down" size={14} />
+              </span>
+              <span class="ink-group-icon" aria-hidden="true">
+                <Icon name={GROUP_ICONS[group.id] ?? 'sliders-horizontal'} size={14} />
+              </span>
               <span class="ink-group-name">{groupTitle(group)}</span>
               <span class="ink-group-count ink-mono">{items.length}</span>
             </button>
@@ -348,6 +372,7 @@
                 <Row
                   settingId={`shortcut:${row.id}`}
                   label={rowLabel(row)}
+                  compact={true}
                   later={Boolean(row.later)}
                   recording={isRec}
                   shaking={shakingId === row.id}
@@ -380,18 +405,16 @@
     {/each}
     </div>
   </div>
+  </Tabs.Root>
 </div>
 
 <style>
-  .ink-page-head {
+  :global(.ink-shortcuts-tabs-root) {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 10px;
-  }
-
-  .ink-page-title {
-    flex: 1 0 auto;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
   }
 
   .ink-shortcut-group-head {
@@ -421,10 +444,16 @@
   }
 
   .ink-group-chevron {
-    display: inline-block;
-    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
     color: var(--ink-muted);
     transition: transform var(--ink-t-fast) var(--ink-ease);
+  }
+
+  .ink-group-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-sub);
   }
 
   .ink-group-chevron.is-collapsed {
@@ -432,7 +461,7 @@
   }
 
   .ink-group-name {
-    font-size: var(--ink-fs-md);
+    font-size: var(--ink-fs-section);
     font-weight: 600;
   }
 
@@ -457,37 +486,9 @@
     background: var(--ink-accent-soft);
   }
 
-  .ink-pdf-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 28px;
-    padding: 0 11px;
-    border: 0;
-    border-radius: var(--ink-r-btn);
-    background: var(--ink-btn-sec-bg);
-    box-shadow: var(--ink-btn-sec-shadow);
-    color: var(--ink-text);
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    flex: none;
-  }
-
-  .ink-pdf-btn:hover:not(:disabled) {
-    background: var(--ink-hover);
-  }
-
-  .ink-pdf-btn:disabled {
-    opacity: 0.6;
-    cursor: wait;
-  }
-
   :global(.ink-scope-tabs) {
     display: inline-flex;
-    padding: var(--ink-seg-pad);
+    padding: 2px;
     gap: var(--ink-seg-gap);
     border-radius: var(--ink-r-seg);
     background: var(--ink-seg-bg);
@@ -504,18 +505,27 @@
     border: 0;
     border-radius: var(--ink-r-seg-item);
     background: transparent;
-    color: var(--ink-text-2);
+    color: var(--ink-sub);
     font-family: inherit;
     font-size: 12px;
-    font-weight: 400;
+    font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
+    transition:
+      background-color var(--ink-t-fast) var(--ink-ease),
+      color var(--ink-t-fast) var(--ink-ease),
+      box-shadow var(--ink-t-fast) var(--ink-ease);
+  }
+
+  :global(.ink-scope-tab:hover:not([data-state='active'])) {
+    color: var(--ink-text);
   }
 
   :global(.ink-scope-tab[data-state='active']) {
-    background: var(--ink-invert);
-    color: var(--ink-on-invert);
-    font-weight: 500;
+    background: var(--ink-seg-active-bg);
+    color: var(--ink-seg-active-text);
+    box-shadow: var(--ink-seg-active-shadow);
+    font-weight: 600;
   }
 
   .ink-scope-count {
@@ -524,7 +534,7 @@
   }
 
   :global(.ink-scope-tab[data-state='active']) .ink-scope-count {
-    color: var(--ink-key-on-invert-text);
+    color: var(--ink-accent-text);
   }
 
   .ink-section {

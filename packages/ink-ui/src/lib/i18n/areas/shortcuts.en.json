@@ -17,7 +17,6 @@
   "shortcuts.state.empty": "Empty",
   "shortcuts.error.cannotRegister": "Can’t register this key",
   "shortcuts.recording.hint": "Press a new key · Esc cancel · ⌫ clear",
-
   "shortcuts.cheat.title": "Shortcut cheat sheet",
   "shortcuts.cheat.aria": "Shortcut cheat sheet",
   "shortcuts.cheat.hint": "Press any key to close",
@@ -30,7 +29,6 @@
   "shortcuts.cheat.col.dragDraw": "Drag to draw",
   "shortcuts.cheat.col.fineCapture": "Fine-tune area",
   "shortcuts.cheat.col.zoomControls": "Zoom controls",
-
   "shortcuts.sharedF1Draw": "Shared in F1 & Draw",
   "shortcuts.cheat.row.toolsBasic": "Pen · Marker · Text",
   "shortcuts.cheat.row.toolsEdit": "Select · Eraser",
@@ -49,7 +47,6 @@
   "shortcuts.cheat.row.zoomClickLock": "Left-click lock & draw",
   "shortcuts.cheat.row.zoomRightReturn": "Right-click clear & move",
   "shortcuts.cheat.row.exit": "Exit",
-
   "shortcuts.cheat.gesture.straightLine": "Line",
   "shortcuts.cheat.gesture.rectangle": "Rectangle",
   "shortcuts.cheat.gesture.arrow": "Arrow",
@@ -69,7 +66,6 @@
   "shortcuts.cheat.gesture.scrollBelow": "Scroll app below",
   "shortcuts.cheat.gesture.followCursor": "Follow cursor",
   "shortcuts.cheat.gesture.arrowsClick": "Arrows & click",
-
   "shortcuts.cheat.key.wheel": "Scroll",
   "shortcuts.cheat.key.arrows": "Arrows",
   "shortcuts.cheat.key.click": "Click",
@@ -79,7 +75,6 @@
   "shortcuts.cheat.note.rightClick": "Right-click",
   "shortcuts.cheat.note.cursorMove": "Move cursor",
   "shortcuts.cheat.note.passThrough": "Pass through",
-
   "shortcuts.slot.region": "Capture region",
   "shortcuts.slot.window": "Quick capture",
   "shortcuts.slot.record": "Screen recording",
@@ -147,7 +142,6 @@
   "shortcuts.slot.dCheck": "Check stamp",
   "shortcuts.slot.dNumber": "Number stamp (1, 2, 3…)",
   "shortcuts.slot.zExit": "Exit zoom",
-
   "fkey.banner.macMedia": "Standard function keys are off, so F keys may need holding fn",
   "fkey.banner.macMedia~mac": "Standard function keys are off · turn it on in System Settings or test without fn",
   "fkey.banner.macLogitech": "Logitech keyboards may need Fn+Esc or Logi Options+ settings separately from OS settings",
@@ -177,5 +171,6 @@
   "fkey.guide.macSettings": "Under Keyboard Shortcuts › Function Keys, turn on ‘Use F1, F2, etc. keys as standard function keys’",
   "fkey.guide.macSettings~mac": "Go to System Settings › Keyboard › Keyboard Shortcuts › Function Keys and turn on ‘Use F1, F2, etc. keys as standard function keys’",
   "fkey.guide.winFnLock": "Try toggling Fn Lock on your laptop or keyboard with Fn + Esc (or Fn + Caps Lock on some models)",
-  "fkey.guide.presetHint": "If you can't change keyboard settings, switch to shortcuts that don't need fn below"
+  "fkey.guide.presetHint": "If you can't change keyboard settings, switch to shortcuts that don't need fn below",
+  "shortcuts.subtitle": "Customize global and in-screen shortcuts or apply presets"
 }

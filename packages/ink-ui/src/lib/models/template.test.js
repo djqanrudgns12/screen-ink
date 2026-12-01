@@ -13,13 +13,13 @@ import {
 test('validates forbidden filename characters and token syntax in Korean and English', () => {
   assert.equal(validateFilenameTemplate(DEFAULT_FILENAME_TEMPLATE), null);
   assert.equal(validateFilenameTemplate('수업_{yyyy}{MM}{dd}_{n}'), null);
-  assert.equal(validateFilenameTemplate('수업:1'), '\\ / : * ? " < > | 는 쓸 수 없어요');
-  assert.equal(validateFilenameTemplate('a/b'), '\\ / : * ? " < > | 는 쓸 수 없어요');
-  assert.equal(validateFilenameTemplate(''), '파일 이름을 써 주세요');
+  assert.equal(validateFilenameTemplate('수업:1'), '\\ / : * ? " < > | 는 쓸 수 없음');
+  assert.equal(validateFilenameTemplate('a/b'), '\\ / : * ? " < > | 는 쓸 수 없음');
+  assert.equal(validateFilenameTemplate(''), '파일 이름 입력 필요');
   assert.equal(validateFilenameTemplate('', 'en'), 'Enter a file name');
   assert.equal(validateFilenameTemplate('a/b', 'en'), 'Can\'t use \\ / : * ? " < > |');
-  assert.equal(validateFilenameTemplate('{yyyy'), '중괄호 \'}\'를 닫아 주세요');
-  assert.equal(validateFilenameTemplate('{year}'), '지원하지 않는 항목이에요: {year}');
+  assert.equal(validateFilenameTemplate('{yyyy'), '중괄호 \'}\' 닫기 필요');
+  assert.equal(validateFilenameTemplate('{year}'), '지원하지 않는 항목: {year}');
   assert.equal(validateFilenameTemplate('{year}', 'en'), 'Unsupported token: {year}');
 });
 

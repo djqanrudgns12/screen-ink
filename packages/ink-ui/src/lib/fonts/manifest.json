@@ -2,14 +2,14 @@
   "schema": "screen-ink.fonts.manifest",
   "version": 1,
   "targetCodepointCount": 2493,
-  "totalBytes": 642152,
+  "totalBytes": 754264,
   "files": [
     {
       "file": "Freesentation-4Regular.woff2",
       "family": "Freesentation",
       "weight": 400,
-      "bytes": 138008,
-      "sha256": "9a2182b34ff24531d624f930b852823357874bdf33d0d4c99a048e9d95cb7ef8",
+      "bytes": 138112,
+      "sha256": "69c8caa2635185f5958d380f364792456948c58b301623fa87026fefe4958be1",
       "glyphCount": 2485,
       "codepointCount": 2484,
       "emptyHangulCount": 0
@@ -18,8 +18,8 @@
       "file": "Freesentation-5Medium.woff2",
       "family": "Freesentation",
       "weight": 500,
-      "bytes": 139000,
-      "sha256": "196ae5a69ae53c04494cfd2f3d636a02cd34ebf33c5c947b4bd8f67cba914298",
+      "bytes": 139048,
+      "sha256": "b33b466ed831d42fcd7613835396a098b6d16f3958309d080b9053624b483b02",
       "glyphCount": 2485,
       "codepointCount": 2484,
       "emptyHangulCount": 0
@@ -28,8 +28,8 @@
       "file": "Freesentation-6SemiBold.woff2",
       "family": "Freesentation",
       "weight": 600,
-      "bytes": 141524,
-      "sha256": "204c2ff164eb636058f8ada5eb24b1832fa4547b501c9da227a9850fbbbb0e81",
+      "bytes": 141500,
+      "sha256": "f6548b393f4a0dacc43770d95c67803ea0ffaa9fd41af1159c3d956554349bf7",
       "glyphCount": 2485,
       "codepointCount": 2484,
       "emptyHangulCount": 0
@@ -38,8 +38,8 @@
       "file": "Paperlogy-5Medium.woff2",
       "family": "Paperlogy",
       "weight": 500,
-      "bytes": 111552,
-      "sha256": "13d78eefcf412ab503618d499d4d017e1c4adf0803776a574fa056c3f7150f5c",
+      "bytes": 111776,
+      "sha256": "8266ff073c9ecb1656ac59aa599a643f366bf1e1e0f5ca21bb7302de0eee0cb7",
       "glyphCount": 2480,
       "codepointCount": 2480,
       "emptyHangulCount": 0
@@ -48,8 +48,18 @@
       "file": "Paperlogy-6SemiBold.woff2",
       "family": "Paperlogy",
       "weight": 600,
-      "bytes": 112068,
-      "sha256": "2c3959f577bff35fd0a0a13da64578e8775eb2d5eeef6e62ececdf1ece435d2f",
+      "bytes": 112072,
+      "sha256": "464726cd0e43124c0526fe234ea6981538490143ab1ced28469e8d6e0a04c0fc",
+      "glyphCount": 2480,
+      "codepointCount": 2480,
+      "emptyHangulCount": 0
+    },
+    {
+      "file": "Paperlogy-7Bold.woff2",
+      "family": "Paperlogy",
+      "weight": 700,
+      "bytes": 111756,
+      "sha256": "5062885965219427b7e5822abe06ac0285aeaef4b20cc4bcdb14dd5f03d3610b",
       "glyphCount": 2480,
       "codepointCount": 2480,
       "emptyHangulCount": 0

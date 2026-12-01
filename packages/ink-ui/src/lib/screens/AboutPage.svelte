@@ -1,5 +1,6 @@
 <script>
   import Group from '../components/Group.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import MakerCredit from '../components/MakerCredit.svelte';
@@ -8,7 +9,7 @@
   import { t } from '../i18n/index.svelte.js';
 
   /**
-   * 앱 정보 페이지 (v5 전용 화면 — 버전·업데이트·로컬 우선 개인정보·오픈소스 고지).
+   * 앱 정보 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·Display 폰트 통일·Lucide 고지).
    * @type {{ client: any }}
    */
   let { client } = $props();
@@ -18,6 +19,7 @@
   let updateState = $state(/** @type {Record<string, any> | null} */ (null));
   let checkingUpdate = $state(false);
   let checkNotice = $state('');
+  let scrolled = $state(false);
   let checkSeq = 0;
   let pendingCheckRequestId = '';
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -154,11 +156,14 @@
 </script>
 
 <div class="ink-page">
-  <header class="ink-page-head" data-tauri-drag-region>
-    <h1 class="ink-page-title" data-tauri-drag-region>{t('settings.info.title')}</h1>
-  </header>
+  <PageHeader
+    icon="info"
+    title={t('settings.info.title')}
+    subtitle={t('about.subtitle')}
+    {scrolled}
+  />
 
-  <div class="ink-page-body ink-scroll">
+  <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner" data-setting-id="info.about">
       <div class="ink-about-hero">
         <span class="ink-about-icon">
@@ -173,7 +178,7 @@
     </div>
   </div>
 
-  <SectionLabel title={t('settings.info.appSection')} />
+  <SectionLabel icon="info" title={t('settings.info.appSection')} />
   <Group>
     <Row label={t('settings.info.version')}>
       <span class="ink-info-val ink-mono">{version}</span>
@@ -197,14 +202,14 @@
     {/if}
   </Group>
 
-  <SectionLabel title={t('about.privacy.section')} />
+  <SectionLabel icon="lock" title={t('about.privacy.section')} />
   <Group>
     <Row label={t('about.privacy.label')} sub={t('about.privacy.sub')}>
       <span class="ink-privacy-badge">{t('settings.info.connectTag')}</span>
     </Row>
   </Group>
 
-  <SectionLabel title={t('about.ossHeading')} />
+  <SectionLabel icon="file-text" title={t('about.ossHeading')} />
   <Group>
     <Row label={t('settings.info.opensource')} sub={t('about.ossSub')} stackOnNarrow={true}>
       <div class="ink-oss-list">
@@ -248,9 +253,9 @@
   }
 
   .ink-about-name {
-    font-family: var(--ink-font-heading, inherit);
+    font-family: var(--ink-font-display);
     font-size: var(--ink-fs-md);
-    font-weight: 600;
+    font-weight: 700;
     color: var(--ink-text);
   }
 

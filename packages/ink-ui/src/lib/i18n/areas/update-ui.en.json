@@ -72,5 +72,6 @@
   "updateUi.popup.verifyMeta.trusted": "Trusted",
   "updateUi.sectionTitle": "Updates",
   "updateUi.snoozeBtn": "Not today",
-  "updateUi.versionLabel": "Current version"
+  "updateUi.versionLabel": "Current version",
+  "updateUi.checkSub": "Installed version"
 }

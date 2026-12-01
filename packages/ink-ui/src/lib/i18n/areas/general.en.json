@@ -134,9 +134,9 @@
   "general.checkup.micLabel": "Microphone",
   "general.checkup.micOk": "On · recordings can include your voice",
   "general.checkup.micAsk": "Not allowed yet · allow it to record your voice",
-  "general.checkup.micOff": "Off · turn it on in settings to record your voice",
-  "general.checkup.micOff~mac": "Off · turn on Shookshok in System Settings › Microphone",
-  "general.checkup.micOff~win": "Off · turn it on in Windows Settings › Privacy › Microphone",
+  "general.checkup.micOff": "Off · turn it on in privacy settings to record your voice",
+  "general.checkup.micOff~mac": "Off · enable ShookShok in System Settings › Microphone",
+  "general.checkup.micOff~win": "Off · enable access in Windows Settings › Privacy › Microphone",
   "general.checkup.micRequestBtn": "Allow",
   "general.checkup.fkeyLabel": "Function keys (F1–F3)",
   "general.checkup.fkeyOk": "Verified · works directly without fn",
@@ -144,5 +144,12 @@
   "general.checkup.fkeyThirdParty": "External keyboard detected · test if F1 works without fn",
   "general.checkup.fkeyLogitech": "Logitech keyboard detected · test if F1 works without fn",
   "general.checkup.fkeyUnknown": "Not tested yet · press to verify",
-  "general.checkup.fkeyTestBtn": "Test"
+  "general.checkup.fkeyTestBtn": "Test",
+  "general.subtitle": "Check permissions and manage theme, backups, and updates",
+  "general.checkup.badgeOk": "OK",
+  "general.checkup.badgeAttn": "Check",
+  "general.appearance.themeSub": "Choose light, dark, or system color mode",
+  "general.appearance.langSub": "Switch interface display language",
+  "general.data.locationLead": "Settings folder",
+  "general.data.transferSub": "Export or import settings and shortcuts as JSON"
 }

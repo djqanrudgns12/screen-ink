@@ -40,7 +40,7 @@
   line-gap-override: 0%;
 }
 
-/* 트레이·제목: Paperlogy (500 · 600, 빈 한글 글리프 8,392개 제거본) */
+/* 트레이·제목: Paperlogy (500 · 600 · 700, 빈 한글 글리프 8,392개 제거본) */
 @font-face {
   font-family: 'Paperlogy';
   font-style: normal;
@@ -59,6 +59,18 @@
   font-weight: 600;
   font-display: block;
   src: url('./fonts/Paperlogy-6SemiBold.woff2') format('woff2');
+  size-adjust: 97.2%;
+  ascent-override: 100.89%;
+  descent-override: 22.57%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: 'Paperlogy';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('./fonts/Paperlogy-7Bold.woff2') format('woff2');
   size-adjust: 97.2%;
   ascent-override: 100.89%;
   descent-override: 22.57%;

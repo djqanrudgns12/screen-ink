@@ -58,7 +58,7 @@ test('formats conflict banner for F-key sets, PowerToys single/multiple combos, 
       { count: 4, app: 'Snipaste', combos: ['F1', 'F3', 'Shift+F1', 'Ctrl+F1'] },
       'windows',
     ),
-    { lead: 'Snipaste', message: '에서 F1·F3 등 4개를 쓰고 있어요' },
+    { lead: 'Snipaste', message: '에서 F1·F3 등 4개 사용 중' },
   );
 
   // Single F-key
@@ -73,7 +73,7 @@ test('formats conflict banner for F-key sets, PowerToys single/multiple combos, 
       { count: 1, app: 'PowerToys 항상 위', combos: ['Alt+Shift+D'] },
       'windows',
     ),
-    { lead: 'PowerToys 항상 위', message: '에서 Alt Shift D 키를 쓰고 있어요' },
+    { lead: 'PowerToys 항상 위', message: '에서 Alt Shift D 키 사용 중' },
   );
 
   // Non-F-key multiple combos (up to 2 + 외 n개) on Windows and macOS
@@ -82,14 +82,14 @@ test('formats conflict banner for F-key sets, PowerToys single/multiple combos, 
       { count: 3, app: '카카오톡', combos: ['Alt+Shift+D', 'Alt+1', 'Alt+2'] },
       'windows',
     ),
-    { lead: '카카오톡', message: '에서 Alt Shift D · Alt 1 외 1개를 쓰고 있어요' },
+    { lead: '카카오톡', message: '에서 Alt Shift D · Alt 1 외 1개 사용 중' },
   );
   assert.deepEqual(
     formatConflictBanner(
       { count: 3, app: '카카오톡', combos: ['Option+Shift+D', 'Option+1', 'Option+2'] },
       'macos',
     ),
-    { lead: '카카오톡', message: '에서 ⌥⇧D · ⌥1 외 1개를 쓰고 있어요' },
+    { lead: '카카오톡', message: '에서 ⌥⇧D · ⌥1 외 1개 사용 중' },
   );
 
   // Two non-F-key combos
@@ -98,7 +98,7 @@ test('formats conflict banner for F-key sets, PowerToys single/multiple combos, 
       { count: 2, app: 'PowerToys 항상 위', combos: ['Alt+Shift+D', 'F1'] },
       'windows',
     ),
-    { lead: 'PowerToys 항상 위', message: '에서 Alt Shift D · F1 키를 쓰고 있어요' },
+    { lead: 'PowerToys 항상 위', message: '에서 Alt Shift D · F1 키 사용 중' },
   );
 
   // Unknown/multiple apps
@@ -125,7 +125,7 @@ test('computes calm row display for warn vs conflict vs recording rows', () => {
   // Recording warn row: recording prompt in sub (includes ⌫ clear hint), reason in note
   assert.deepEqual(getShortcutRowDisplay(warnRow, { isRecording: true, bannerApp: 'Snipaste' }), {
     dotStatus: '',
-    sub: '새 키를 눌러요 · Esc 취소 · ⌫ 비우기',
+    sub: '새 키 입력 · Esc 취소 · ⌫ 비우기',
     hoverSub: '',
     note: '도움말(거의 모든 앱)',
     error: '',
@@ -169,7 +169,7 @@ test('computes calm row display for warn vs conflict vs recording rows', () => {
     }),
     {
       dotStatus: '',
-      sub: '새 키를 눌러요 · Esc 취소 · ⌫ 비우기',
+      sub: '새 키 입력 · Esc 취소 · ⌫ 비우기',
       hoverSub: '',
       note: '',
       error: '이미 쓰고 있어요',
