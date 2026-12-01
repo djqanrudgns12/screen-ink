@@ -124,12 +124,14 @@ extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     static kCFRunLoopCommonModes: CFTypeRef;
+    static kCFRunLoopDefaultMode: CFTypeRef;
     fn CFMachPortCreateRunLoopSource(alloc: CFTypeRef, port: CFTypeRef, order: isize) -> CFTypeRef;
     fn CFMachPortInvalidate(port: CFTypeRef);
     fn CFRunLoopGetCurrent() -> CFTypeRef;
     fn CFRunLoopAddSource(rl: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
-    fn CFRunLoopRun();
+    fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source_handled: u8) -> i32;
     fn CFRunLoopStop(rl: CFTypeRef);
+    fn CFRunLoopWakeUp(rl: CFTypeRef);
     fn CFRunLoopSourceInvalidate(source: CFTypeRef);
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFRelease(cf: CFTypeRef);
@@ -414,6 +416,7 @@ impl Ctx {
 /// 쥐고 있는 동안 탭이 돈다. 놓으면(Drop) 실행 고리를 멈추고 스레드가 끝난다.
 pub struct WheelTap {
     run_loop: usize,
+    stop_flag: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
     draining: Arc<AtomicBool>,
     pending_ups: Arc<AtomicU8>,
@@ -458,74 +461,79 @@ impl WheelTap {
 }
 
 extern "C" fn tap_cb(_proxy: CFTypeRef, kind: u32, event: CFTypeRef, user: *mut c_void) -> CFTypeRef {
-    // SAFETY: user는 이 탭의 스레드가 쥔 Ctx(탭이 사는 동안 유효), 이 콜백은 그 스레드에서만 불린다.
-    let ctx = unsafe { &mut *(user as *mut Ctx) };
-    if kind == TAP_DISABLED_BY_TIMEOUT || kind == TAP_DISABLED_BY_USER {
-        // NEW-17 + DZ-16: 탭 재활성화 직전 과도 버튼/전환 상태를 지우고 실제 활성 여부를 기록한다.
-        ctx.machine.reset_transient();
-        ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
-        // SAFETY: 살아 있는 탭을 다시 켜고 실제 활성 상태를 읽는다.
-        let alive = unsafe {
-            CGEventTapEnable(ctx.tap, true);
-            CGEventTapIsEnabled(ctx.tap)
-        };
-        ctx.enabled.store(alive, Ordering::SeqCst);
-        return event;
-    }
-    let now_ms = monotonic_ms();
-    ctx.sync_host_state();
-    let draining = ctx.draining.load(Ordering::SeqCst);
-    if kind == KEY_DOWN {
-        if !ctx.machine.should_intercept_key(draining, now_ms) {
+    ffi_guard!("wheel_tap_cb", event, {
+        if user.is_null() {
+            return event;
+        }
+        // SAFETY: user는 이 탭의 스레드가 쥔 Ctx(탭이 사는 동안 유효), 이 콜백은 그 스레드에서만 불린다.
+        let ctx = unsafe { &mut *(user as *mut Ctx) };
+        if kind == TAP_DISABLED_BY_TIMEOUT || kind == TAP_DISABLED_BY_USER {
+            // NEW-17 + DZ-16: 탭 재활성화 직전 과도 버튼/전환 상태를 지우고 실제 활성 여부를 기록한다.
+            ctx.machine.reset_transient();
+            ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
+            // SAFETY: 살아 있는 탭을 다시 켜고 실제 활성 상태를 읽는다.
+            let alive = unsafe {
+                CGEventTapEnable(ctx.tap, true);
+                CGEventTapIsEnabled(ctx.tap)
+            };
+            ctx.enabled.store(alive, Ordering::SeqCst);
+            return event;
+        }
+        let now_ms = monotonic_ms();
+        ctx.sync_host_state();
+        let draining = ctx.draining.load(Ordering::SeqCst);
+        if kind == KEY_DOWN {
+            if !ctx.machine.should_intercept_key(draining, now_ms) {
+                return event;
+            }
+            // SAFETY: 살아 있는 사건의 값 읽기.
+            let (code, flags) = unsafe { (CGEventGetIntegerValueField(event, FIELD_KEYCODE), CGEventGetFlags(event)) };
+            if code == KEY_ESCAPE && flags & FLAG_MODIFIERS == 0 {
+                let session = ctx.session.load(Ordering::SeqCst);
+                (ctx.cb)(TapEvent::Escape { session });
+                return std::ptr::null();
+            }
+            return event;
+        }
+        if matches!(kind, LEFT_MOUSE_DOWN | LEFT_MOUSE_UP | RIGHT_MOUSE_DOWN | RIGHT_MOUSE_UP) {
+            // SAFETY: 살아 있는 사건의 위치 읽기.
+            let at = unsafe { CGEventGetLocation(event) };
+            let cursor = ctx.space.to_phys(at.x, at.y);
+            let session = ctx.session.load(Ordering::SeqCst);
+            let (eat, maybe_ev) = ctx.machine.on_button_at(kind, cursor, session, draining, now_ms);
+            ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
+            if let Some(ev) = maybe_ev {
+                (ctx.cb)(ev);
+            }
+            return if eat { std::ptr::null() } else { event };
+        }
+        if kind != SCROLL_WHEEL {
             return event;
         }
         // SAFETY: 살아 있는 사건의 값 읽기.
-        let (code, flags) = unsafe { (CGEventGetIntegerValueField(event, FIELD_KEYCODE), CGEventGetFlags(event)) };
-        if code == KEY_ESCAPE && flags & FLAG_MODIFIERS == 0 {
-            let session = ctx.session.load(Ordering::SeqCst);
-            (ctx.cb)(TapEvent::Escape { session });
-            return std::ptr::null();
-        }
-        return event;
-    }
-    if matches!(kind, LEFT_MOUSE_DOWN | LEFT_MOUSE_UP | RIGHT_MOUSE_DOWN | RIGHT_MOUSE_UP) {
-        // SAFETY: 살아 있는 사건의 위치 읽기.
-        let at = unsafe { CGEventGetLocation(event) };
+        let (shift, at, continuous, lines, points) = unsafe {
+            (
+                CGEventGetFlags(event) & FLAG_SHIFT != 0,
+                CGEventGetLocation(event),
+                CGEventGetIntegerValueField(event, FIELD_IS_CONTINUOUS) != 0,
+                CGEventGetIntegerValueField(event, FIELD_DELTA_AXIS1),
+                CGEventGetIntegerValueField(event, FIELD_POINT_DELTA_AXIS1),
+            )
+        };
         let cursor = ctx.space.to_phys(at.x, at.y);
-        let session = ctx.session.load(Ordering::SeqCst);
-        let (eat, maybe_ev) = ctx.machine.on_button_at(kind, cursor, session, draining, now_ms);
-        ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
-        if let Some(ev) = maybe_ev {
-            (ctx.cb)(ev);
+        let (eat, emit_ev) = ctx.machine.should_intercept_scroll(cursor, shift, draining, now_ms);
+        if !eat {
+            return event;
         }
-        return if eat { std::ptr::null() } else { event };
-    }
-    if kind != SCROLL_WHEEL {
-        return event;
-    }
-    // SAFETY: 살아 있는 사건의 값 읽기.
-    let (shift, at, continuous, lines, points) = unsafe {
-        (
-            CGEventGetFlags(event) & FLAG_SHIFT != 0,
-            CGEventGetLocation(event),
-            CGEventGetIntegerValueField(event, FIELD_IS_CONTINUOUS) != 0,
-            CGEventGetIntegerValueField(event, FIELD_DELTA_AXIS1),
-            CGEventGetIntegerValueField(event, FIELD_POINT_DELTA_AXIS1),
-        )
-    };
-    let cursor = ctx.space.to_phys(at.x, at.y);
-    let (eat, emit_ev) = ctx.machine.should_intercept_scroll(cursor, shift, draining, now_ms);
-    if !eat {
-        return event;
-    }
-    if emit_ev {
-        let session = ctx.session.load(Ordering::SeqCst);
-        if let Some(ev) = to_event(continuous, lines, points, session, cursor) {
-            (ctx.cb)(ev);
+        if emit_ev {
+            let session = ctx.session.load(Ordering::SeqCst);
+            if let Some(ev) = to_event(continuous, lines, points, session, cursor) {
+                (ctx.cb)(ev);
+            }
         }
-    }
-    // 먹는다 — 아래 앱은 이 휠을 받지 않는다(0 값 사건 = 관성 끝 등도 함께)
-    std::ptr::null()
+        // 먹는다 — 아래 앱은 이 휠을 받지 않는다(0 값 사건 = 관성 끝 등도 함께)
+        std::ptr::null()
+    })
 }
 
 /// 스크롤 사건 값 → 서비스 입력(위 = 음수). 움직임이 없으면 None.
@@ -545,10 +553,33 @@ pub fn to_event(continuous: bool, lines: i64, points: i64, session: u64, cursor:
     }
 }
 
+/// 현재 스레드의 `CFRunLoop`을 `stop_flag`가 켜질 때까지 50 ms 단위로 돌린다(C2-03: stop-before-run 교착 방지).
+unsafe fn run_loop_until_stopped(stop_flag: &AtomicBool) {
+    while !stop_flag.load(Ordering::Acquire) {
+        // SAFETY: `kCFRunLoopDefaultMode`는 정적 상수이며, 현재 스레드 런루프만 실행한다.
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+    }
+}
+
+/// 보유한 `CFRunLoopRef`를 멈추고 깨운 뒤 참조를 해제한다.
+unsafe fn stop_and_release_run_loop(rl: usize, stop_flag: &AtomicBool) {
+    stop_flag.store(true, Ordering::Release);
+    if rl != 0 {
+        // SAFETY: start에서 CFRetain으로 소유권을 확보한 CFRunLoopRef.
+        unsafe {
+            CFRunLoopStop(rl as CFTypeRef);
+            CFRunLoopWakeUp(rl as CFTypeRef);
+            CFRelease(rl as CFTypeRef);
+        }
+    }
+}
+
 /// 확대 모니터 `monitor`(물리 px)에서 휠·좌우 클릭·Esc를 가로챈다. 권한이 없으면 None.
 pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) + Send + Sync + 'static) -> Option<WheelTap> {
     let (tx, rx) = mpsc::channel::<Option<usize>>();
     let cb: Callback = Arc::new(cb);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop_flag.clone();
     let enabled = Arc::new(AtomicBool::new(true));
     let enabled_bg = enabled.clone();
     let draining = Arc::new(AtomicBool::new(false));
@@ -623,10 +654,10 @@ pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) +
                 CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
                 CGEventTapEnable(tap, true);
                 let rl_retained = CFRetain(rl);
-                if tx.send(Some(rl_retained as usize)).is_err() {
+                if stop_bg.load(Ordering::Acquire) || tx.send(Some(rl_retained as usize)).is_err() {
                     CFRelease(rl_retained);
                 } else {
-                    CFRunLoopRun();
+                    run_loop_until_stopped(&stop_bg);
                 }
                 CGEventTapEnable(tap, false);
                 CFRunLoopSourceInvalidate(src);
@@ -640,6 +671,7 @@ pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) +
     match rx.recv_timeout(Duration::from_millis(START_WAIT_MS)) {
         Ok(Some(rl)) => Some(WheelTap {
             run_loop: rl,
+            stop_flag,
             enabled,
             draining,
             pending_ups,
@@ -655,7 +687,15 @@ pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) +
             None
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            log::warn!("zoom wheel tap start timed out ({START_WAIT_MS}ms); continuing without tap");
+            log::warn!("zoom wheel tap start timed out ({START_WAIT_MS}ms); reclaiming thread and continuing without tap");
+            stop_flag.store(true, Ordering::Release);
+            let got = rx.try_recv().ok().flatten();
+            drop(rx);
+            if let Some(rl) = got {
+                // SAFETY: 막 도착한 rl 소유권을 여기서 회수해 정지·해제한다.
+                unsafe { stop_and_release_run_loop(rl, &stop_flag) };
+            }
+            let _ = thread.join();
             None
         }
     }
@@ -665,36 +705,44 @@ impl Drop for WheelTap {
     fn drop(&mut self) {
         self.draining.store(true, Ordering::SeqCst);
         let rl = self.run_loop;
+        self.run_loop = 0;
         let Some(t) = self.thread.take() else {
-            if rl != 0 {
-                // SAFETY: start에서 CFRetain으로 소유권을 확보한 CFRunLoopRef.
-                unsafe { CFRelease(rl as CFTypeRef) };
-            }
+            // SAFETY: thread가 없으면 소유 중인 rl만 정리한다.
+            unsafe { stop_and_release_run_loop(rl, &self.stop_flag) };
             return;
         };
         if self.pending_ups.load(Ordering::SeqCst) == 0 {
-            // SAFETY: start에서 CFRetain으로 보유한 실행 고리를 멈춘 뒤 참조를 해제한다.
-            unsafe {
-                CFRunLoopStop(rl as CFTypeRef);
-                CFRelease(rl as CFTypeRef);
-            }
+            // SAFETY: stop_flag 설정 + CFRunLoopStop + CFRunLoopWakeUp + CFRelease 후 join.
+            unsafe { stop_and_release_run_loop(rl, &self.stop_flag) };
             let _ = t.join();
             return;
         }
         // 누른 채 종료 시 새 입력은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 실행 고리를 멈춘다(DZ-04: 100ms 상한).
-        let pending = self.pending_ups.clone();
-        let _ = std::thread::Builder::new().name("ink-tap-drain".into()).spawn(move || {
+        let (pending, stop_flag) = (self.pending_ups.clone(), self.stop_flag.clone());
+        let thread_slot = Arc::new(std::sync::Mutex::new(Some(t)));
+        let thread_bg = thread_slot.clone();
+        match std::thread::Builder::new().name("ink-tap-drain".into()).spawn(move || {
             let deadline = Instant::now() + Duration::from_millis(DRAIN_WAIT_MS);
             while pending.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
             // SAFETY: start에서 CFRetain으로 보유해 두었으므로 스레드 종료 여부와 무관하게 UAF가 나지 않는다.
-            unsafe {
-                CFRunLoopStop(rl as CFTypeRef);
-                CFRelease(rl as CFTypeRef);
+            unsafe { stop_and_release_run_loop(rl, &stop_flag) };
+            if let Some(handle) = thread_bg.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = handle.join();
             }
-            let _ = t.join();
-        });
+        }) {
+            Ok(_) => {}
+            Err(e) => {
+                // 드레인 스레드 생성 실패 시에도 이벤트 탭·스레드가 남지 않도록 즉시 동기 정지한다(C2-03).
+                log::warn!("wheel tap drain spawn failed ({e}) — stopping synchronously");
+                // SAFETY: 위와 같음.
+                unsafe { stop_and_release_run_loop(rl, &self.stop_flag) };
+                if let Some(handle) = thread_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = handle.join();
+                }
+            }
+        }
     }
 }
 
@@ -831,5 +879,30 @@ mod tests {
         assert_eq!(scroll_step_px(&mon), None);
         mon.scale = f64::NAN;
         assert_eq!(scroll_step_px(&mon), None);
+    }
+
+    #[test]
+    fn c2_03_런루프_정지_플래그는_stop_before_run_경합에서도_교착하지_않는다() {
+        for _ in 0..200 {
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let stop_bg = stop_flag.clone();
+            let (tx, rx) = mpsc::channel::<usize>();
+            let handle = std::thread::spawn(move || {
+                // SAFETY: 현재 스레드 런루프 참조를 보유·해제하고 정지 플래그로 루프를 제어한다.
+                unsafe {
+                    let rl = CFRunLoopGetCurrent();
+                    let retained = CFRetain(rl) as usize;
+                    if stop_bg.load(Ordering::Acquire) || tx.send(retained).is_err() {
+                        CFRelease(retained as CFTypeRef);
+                        return;
+                    }
+                    run_loop_until_stopped(&stop_bg);
+                }
+            });
+            let rl = rx.recv_timeout(Duration::from_secs(1)).expect("run loop handle");
+            // SAFETY: 보유한 런루프 참조를 정지·해제한다.
+            unsafe { stop_and_release_run_loop(rl, &stop_flag) };
+            handle.join().expect("run loop thread joined without deadlock");
+        }
     }
 }

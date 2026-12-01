@@ -599,17 +599,19 @@ fn find_hmonitor(target: PhysRect) -> Option<HMONITOR> {
         found: Option<HMONITOR>,
     }
     unsafe extern "system" fn cb(h: HMONITOR, _dc: HDC, _r: *mut RECT, data: LPARAM) -> BOOL {
-        let state = &mut *(data.0 as *mut Probe);
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(h, &mut info).as_bool() {
-            let r = info.rcMonitor;
-            if r.left == state.target.x && r.top == state.target.y && (r.right - r.left) == state.target.w && (r.bottom - r.top) == state.target.h {
-                state.found = Some(h);
-                return BOOL(0);
+        ffi_guard!("find_hmonitor_cb", BOOL(0), {
+            let state = &mut *(data.0 as *mut Probe);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(h, &mut info).as_bool() {
+                let r = info.rcMonitor;
+                if r.left == state.target.x && r.top == state.target.y && (r.right - r.left) == state.target.w && (r.bottom - r.top) == state.target.h {
+                    state.found = Some(h);
+                    return BOOL(0);
+                }
             }
-        }
-        BOOL(1)
+            BOOL(1)
+        })
     }
     let mut probe = Probe { target, found: None };
     // SAFETY: 이 호출 동안만 `probe`를 사용한다.
@@ -655,7 +657,9 @@ pub fn monitor_refresh_hz(monitor: PhysRect) -> u32 {
 
 unsafe extern "system" fn wgc_host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: 기본 창 절차.
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    ffi_guard!("wgc_host_proc", unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }, {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    })
 }
 
 struct RoGuard(bool);

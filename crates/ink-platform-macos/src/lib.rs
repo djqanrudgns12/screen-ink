@@ -1,6 +1,9 @@
 //! macOS 어댑터. 판정은 하지 않고 사실만 읽는다(창 제목은 읽지 않는다, 05 개인정보).
 //! 좌표는 모두 [`coords`]를 거쳐 계약 좌표(가상 화면 물리 px, 왼쪽 위 원점)로 바꾼다.
 
+#[macro_use]
+pub(crate) mod ffi_guard;
+
 pub mod coords;
 
 #[cfg(target_os = "macos")]

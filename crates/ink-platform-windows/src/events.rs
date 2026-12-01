@@ -57,42 +57,44 @@ fn fire(ev: SystemEvent) {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_DISPLAYCHANGE | WM_DPICHANGED => fire(SystemEvent::DisplayChange),
-        WM_SETTINGCHANGE => {
-            // lParam = 바뀐 영역 이름. 테마면 트레이 색만, 그 밖은 배치 확인(지문이 같으면 서비스가 아무것도 안 함)
-            let area = if l != 0 { read_wide(l as *const u16) } else { String::new() };
-            fire(if area == "ImmersiveColorSet" { SystemEvent::ThemeChange } else { SystemEvent::DisplayChange });
-        }
-        WM_WTSSESSION_CHANGE => match w {
-            WTS_SESSION_LOCK => fire(SystemEvent::Lock),
-            WTS_SESSION_UNLOCK => fire(SystemEvent::Unlock),
-            _ => {}
-        },
-        WM_POWERBROADCAST => {
-            match w {
-                PBT_APMSUSPEND => fire(SystemEvent::Suspend),
-                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => fire(SystemEvent::Resume),
-                PBT_POWERSETTINGCHANGE if l != 0 => {
-                    // SAFETY: `PBT_POWERSETTINGCHANGE`의 `lParam`은 `POWERBROADCAST_SETTING*`이며, `Data`는 가변 길이 바이트 버퍼다.
-                    let setting_ptr = l as *const POWERBROADCAST_SETTING;
-                    let setting = &*setting_ptr;
-                    if guid_eq(&setting.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE) && setting.DataLength >= 4 {
-                        let next = std::ptr::read_unaligned(std::ptr::addr_of!((*setting_ptr).Data).cast::<u32>());
-                        let prev = PREV_DISPLAY_STATE.swap(next, Ordering::AcqRel);
-                        // 등록 직후 OS가 즉시 보내는 초기 현재 상태(`prev == u32::MAX`)는 무시하고 꺼짐(0/2) -> 켜짐(1) 전환만 발행한다.
-                        if prev != u32::MAX && prev != 1 && next == 1 {
-                            fire(SystemEvent::Resume);
+    ffi_guard!("events_wndproc", unsafe { DefWindowProcW(h, msg, w, l) }, {
+        match msg {
+            WM_DISPLAYCHANGE | WM_DPICHANGED => fire(SystemEvent::DisplayChange),
+            WM_SETTINGCHANGE => {
+                // lParam = 바뀐 영역 이름. 테마면 트레이 색만, 그 밖은 배치 확인(지문이 같으면 서비스가 아무것도 안 함)
+                let area = if l != 0 { read_wide(l as *const u16) } else { String::new() };
+                fire(if area == "ImmersiveColorSet" { SystemEvent::ThemeChange } else { SystemEvent::DisplayChange });
+            }
+            WM_WTSSESSION_CHANGE => match w {
+                WTS_SESSION_LOCK => fire(SystemEvent::Lock),
+                WTS_SESSION_UNLOCK => fire(SystemEvent::Unlock),
+                _ => {}
+            },
+            WM_POWERBROADCAST => {
+                match w {
+                    PBT_APMSUSPEND => fire(SystemEvent::Suspend),
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => fire(SystemEvent::Resume),
+                    PBT_POWERSETTINGCHANGE if l != 0 => {
+                        // SAFETY: `PBT_POWERSETTINGCHANGE`의 `lParam`은 `POWERBROADCAST_SETTING*`이며, `Data`는 가변 길이 바이트 버퍼다.
+                        let setting_ptr = l as *const POWERBROADCAST_SETTING;
+                        let setting = &*setting_ptr;
+                        if guid_eq(&setting.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE) && setting.DataLength >= 4 {
+                            let next = std::ptr::read_unaligned(std::ptr::addr_of!((*setting_ptr).Data).cast::<u32>());
+                            let prev = PREV_DISPLAY_STATE.swap(next, Ordering::AcqRel);
+                            // 등록 직후 OS가 즉시 보내는 초기 현재 상태(`prev == u32::MAX`)는 무시하고 꺼짐(0/2) -> 켜짐(1) 전환만 발행한다.
+                            if prev != u32::MAX && prev != 1 && next == 1 {
+                                fire(SystemEvent::Resume);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
+                return 1;
             }
-            return 1;
+            _ => {}
         }
-        _ => {}
-    }
-    DefWindowProcW(h, msg, w, l)
+        DefWindowProcW(h, msg, w, l)
+    })
 }
 
 unsafe fn read_wide(p: *const u16) -> String {
@@ -298,14 +300,16 @@ unsafe extern "system" fn pin_toolbar_subclass_proc(
     use windows_sys::Win32::UI::WindowsAndMessaging::{MA_NOACTIVATE, WM_MOUSEACTIVATE};
     const WM_NCDESTROY: u32 = 0x0082;
 
-    if msg == WM_MOUSEACTIVATE && PIN_TOOLBAR_NOACTIVATE.load(Ordering::SeqCst) {
-        return MA_NOACTIVATE as LRESULT;
-    }
-    if msg == WM_NCDESTROY {
-        let _ = RemoveWindowSubclass(h, Some(pin_toolbar_subclass_proc), uid_subclass);
-        let _ = PIN_TOOLBAR_HWND.compare_exchange(h as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
-    }
-    DefSubclassProc(h, msg, w, l)
+    ffi_guard!("pin_toolbar_subclass_proc", unsafe { DefSubclassProc(h, msg, w, l) }, {
+        if msg == WM_MOUSEACTIVATE && PIN_TOOLBAR_NOACTIVATE.load(Ordering::SeqCst) {
+            return MA_NOACTIVATE as LRESULT;
+        }
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(h, Some(pin_toolbar_subclass_proc), uid_subclass);
+            let _ = PIN_TOOLBAR_HWND.compare_exchange(h as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        DefSubclassProc(h, msg, w, l)
+    })
 }
 
 /// 외부 서식 팝업(`ink-pinbar`)을 비활성화 도구 창(`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`)으로 만들고
