@@ -128,7 +128,7 @@ export async function runSelfTest() {
             distinct_id: VALID_ID,
             timestamp: '2026-12-01T09:00:00Z',
             properties: {
-              app_version: '1.8.0',
+              app_version: '1.8.1',
               os: 'macos',
               channel: 'mac-app',
               environment: 'staging',
@@ -306,7 +306,7 @@ export async function runRemoteSmoke(targetUrl, { sendTestBatch = false } = {}) 
             properties: {
               environment: 'test',
               channel: 'win-nsis',
-              app_version: '1.8.0',
+              app_version: '1.8.1',
             },
           },
         ],
