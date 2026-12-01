@@ -893,3 +893,102 @@ fn 모든_캡처_경로에서_repeat가_정확히_기록된다() {
     app.repeat_capture(None);
     assert_eq!(last_toast().source, CaptureToastSource::Fixed);
 }
+
+#[test]
+fn 스크롤_예상_이동량_힌트가_주기_문서의_오접합을_막고_이어_붙인다() {
+    use ink_app::{CaptureInput, CaptureToastSource};
+    use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
+
+    // 400×520 뷰포트, 28px 주기 줄 반복 + 왼쪽 줄 번호만 다른 문서(실제 이동 144px)
+    let (w, view_h, total_h, pitch) = (400u32, 520u32, 900u32, 28u32);
+    let mut doc = vec![248u8; (w * total_h * 4) as usize];
+    for i in (3..doc.len()).step_by(4) {
+        doc[i] = 255;
+    }
+    for line in 0..total_h / pitch {
+        let y0 = line * pitch + 5;
+        if y0 + 16 >= total_h {
+            break;
+        }
+        for x in 12..w - 40 {
+            let is_num = x < 40;
+            if !is_num && x < 48 {
+                continue;
+            }
+            let hv = (line.wrapping_add(100).wrapping_mul(2_654_435_761) ^ (x / 2).wrapping_mul(2_246_822_519)) & 0xFF;
+            let on = if is_num { hv < 105 } else { (x / 6) % 2 == 0 };
+            if on {
+                let shade = (28 + (hv % 40)) as u8;
+                for dy in 0..16 {
+                    let idx = (((y0 + dy) * w + x) * 4) as usize;
+                    doc[idx] = shade;
+                    doc[idx + 1] = shade;
+                    doc[idx + 2] = shade;
+                }
+            }
+        }
+    }
+    let slice_frame = |y0: u32| -> ink_app::Frame {
+        let stride = w as usize * 4;
+        ink_app::Frame {
+            monitor_id: 0,
+            width: w,
+            height: view_h,
+            bgra: std::sync::Arc::new(doc[y0 as usize * stride..(y0 + view_h) as usize * stride].to_vec()),
+        }
+    };
+
+    let make_periodic_world = |hint: Option<u32>| {
+        let world = FakeWorld::new();
+        {
+            let mut scr = world.screen.0.lock().unwrap();
+            scr.layout = MonitorLayout::new(vec![Monitor {
+                id: 0,
+                bounds: PhysRect::new(0, 0, w as i32, view_h as i32),
+                work: PhysRect::new(0, 0, w as i32, view_h as i32),
+                scale: 2.0,
+                primary: true,
+            }]);
+            scr.cursor = PhysPoint { x: 200, y: 260 };
+            scr.scroll_step_px = hint;
+            scr.frames = Some(vec![slice_frame(0)]);
+            scr.scrolled_frames = vec![vec![slice_frame(144)], vec![slice_frame(288)], vec![slice_frame(288)]].into();
+        }
+        let app = service(&world);
+        (world, app)
+    };
+
+    // 1) 힌트가 없으면 주기 문서가 모호해 첫 이동에서 NoMatch로 멈춤
+    {
+        let (world, mut app) = make_periodic_world(None);
+        app.start_capture(CaptureKind::Scroll);
+        let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+        app.capture_input(CaptureInput::FinishCustom {
+            session,
+            points: vec![PhysPoint { x: 0, y: 0 }, PhysPoint { x: (w - 1) as i32, y: (view_h - 1) as i32 }],
+        });
+        let base = app.clock_ms();
+        for step in 1..=6 {
+            app.tick_at(base + step * 500);
+        }
+        assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().next().is_none());
+    }
+
+    // 2) scroll_step_px = Some(144) 힌트가 전달되면 두 번(288px) 정확히 이어 붙여 520 + 288 = 808px 완료
+    {
+        let (world, mut app) = make_periodic_world(Some(144));
+        app.start_capture(CaptureKind::Scroll);
+        let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+        app.capture_input(CaptureInput::FinishCustom {
+            session,
+            points: vec![PhysPoint { x: 0, y: 0 }, PhysPoint { x: (w - 1) as i32, y: (view_h - 1) as i32 }],
+        });
+        let base = app.clock_ms();
+        for step in 1..=10 {
+            app.tick_at(base + step * 500);
+        }
+        let toast = world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().expect("스크롤 결과 카드").clone();
+        assert_eq!((toast.source, toast.width, toast.height), (CaptureToastSource::Scroll, w, view_h + 288));
+        assert_ne!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
+    }
+}

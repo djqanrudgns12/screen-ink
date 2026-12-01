@@ -48,6 +48,7 @@ pub enum ScrollFrameOutcome {
 pub struct ScrollStitcher {
     w: u32,
     h: u32,
+    step_hint: Option<u32>,
     unchanged: u8,
     previous: Vec<u8>,
     image: Vec<u8>,
@@ -55,7 +56,11 @@ pub struct ScrollStitcher {
 
 impl ScrollStitcher {
     pub fn new(w: u32, h: u32) -> Self {
-        Self { w, h, unchanged: 0, previous: Vec::new(), image: Vec::new() }
+        Self::with_step_hint(w, h, None)
+    }
+
+    pub fn with_step_hint(w: u32, h: u32, step_hint: Option<u32>) -> Self {
+        Self { w, h, step_hint, unchanged: 0, previous: Vec::new(), image: Vec::new() }
     }
 
     pub fn height(&self) -> u32 {
@@ -73,7 +78,7 @@ impl ScrollStitcher {
             self.previous = pixels;
             return ScrollFrameOutcome::Initial { height: self.height() };
         }
-        let Some(matched) = image::vertical_scroll_match(self.w, self.h, &self.previous, &pixels) else {
+        let Some(matched) = image::vertical_scroll_match_with_hint(self.w, self.h, &self.previous, &pixels, self.step_hint) else {
             return ScrollFrameOutcome::NoMatch;
         };
         if matched.offset == 0 {
@@ -307,6 +312,7 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoMovement")));
             return;
         }
+        let step_hint = self.ports.monitors.scroll_step_px(&monitor);
         self.cap.scroll = Some(ScrollSession {
             rect,
             monitor,
@@ -320,7 +326,7 @@ impl InkService {
             skipped: false,
             skips: 0,
             paused_since: None,
-            stitcher: ScrollStitcher::new(rect.w as u32, rect.h as u32),
+            stitcher: ScrollStitcher::with_step_hint(rect.w as u32, rect.h as u32, step_hint),
         });
         // 스크롤하는 동안에는 고르기 화면이 없어 Esc가 오지 않는다 — 지연 캡처처럼 전역으로 잠시 빌린다
         self.hold_cancel_esc();

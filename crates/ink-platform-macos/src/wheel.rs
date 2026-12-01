@@ -39,6 +39,14 @@ pub(crate) fn prepare_scroll_target() -> Result<(), String> {
     }
 }
 
+/// 맥 스크롤 캡처 휠 한 칸 크기(포인트).
+pub(crate) const SCROLL_STEP_PT: i32 = 72;
+
+/// 대상 모니터 배율에 따른 예상 스크롤 이동량(물리 px).
+pub(crate) fn scroll_step_px(monitor: &ink_domain::geometry::Monitor) -> Option<u32> {
+    (monitor.scale.is_finite() && monitor.scale > 0.0).then(|| (f64::from(SCROLL_STEP_PT) * monitor.scale).round() as u32)
+}
+
 /// 커서 위치에 아래로 72 pt 스크롤 사건을 보낸다. 보조 키를 누르는 중이면 이번 단계는 건너뛴다(`Ok(false)`).
 pub(crate) fn scroll_down() -> Result<bool, String> {
     use objc2_core_foundation::CGPoint;
@@ -51,7 +59,7 @@ pub(crate) fn scroll_down() -> Result<bool, String> {
         return Ok(false);
     }
     let (x, y) = crate::display::cursor_pt();
-    let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -72, 0, 0)
+    let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -SCROLL_STEP_PT, 0, 0)
         .ok_or_else(|| "could not create scroll event".to_string())?;
     // CapsLock 등 잔여 플래그가 섞여 줌/가로 스크롤로 오인되지 않도록 플래그를 비운다.
     CGEvent::set_flags(Some(&event), CGEventFlags(0));
@@ -803,5 +811,25 @@ mod tests {
         m.reset_transient();
         assert_eq!(m.mode(), HookMode::Active);
         assert_eq!(m.pending_ups_mask(), 0);
+    }
+
+    #[test]
+    fn 스크롤_예상_이동량_힌트는_72pt에_모니터_배율을_곱한다() {
+        let mut mon = ink_domain::geometry::Monitor {
+            id: 0,
+            bounds: PhysRect::new(0, 0, 2880, 1800),
+            work: PhysRect::new(0, 0, 2880, 1800),
+            scale: 2.0,
+            primary: true,
+        };
+        assert_eq!(scroll_step_px(&mon), Some(144));
+        mon.scale = 1.0;
+        assert_eq!(scroll_step_px(&mon), Some(72));
+        mon.scale = 1.5;
+        assert_eq!(scroll_step_px(&mon), Some(108));
+        mon.scale = 0.0;
+        assert_eq!(scroll_step_px(&mon), None);
+        mon.scale = f64::NAN;
+        assert_eq!(scroll_step_px(&mon), None);
     }
 }

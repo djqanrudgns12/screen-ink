@@ -217,7 +217,8 @@ mod mac {
 
         let w = args.rect.w as u32;
         let h = args.rect.h as u32;
-        let mut stitcher = ScrollStitcher::new(w, h);
+        let step_hint = screen.scroll_step_px(&monitor);
+        let mut stitcher = ScrollStitcher::with_step_hint(w, h, step_hint);
         let mut steps = 0u32;
         let mut skipped = false;
         let mut skips = 0u8;

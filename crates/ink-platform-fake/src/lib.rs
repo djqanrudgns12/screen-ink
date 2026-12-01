@@ -107,6 +107,8 @@ pub struct Screen {
     pub scroll_skips: u32,
     /// 스크롤 캡처: 실제로 보낸 휠 단계 수
     pub scrolls: u32,
+    /// 스크롤 캡처: 예상 세로 이동량 힌트(물리 px)
+    pub scroll_step_px: Option<u32>,
     /// 창 → H 자식 창
     pub children: HashMap<u64, Vec<PhysRect>>,
     /// v3: 우리 앱 창 스냅숏
@@ -149,6 +151,7 @@ impl Default for Screen {
             scroll_down_error: None,
             scroll_skips: 0,
             scrolls: 0,
+            scroll_step_px: None,
             children: HashMap::new(),
             self_surfaces: SurfaceSnapshot::default(),
             self_dom: HashMap::new(),
@@ -244,6 +247,10 @@ impl MonitorProbe for FakeScreen {
             screen.frames = Some(frames);
         }
         Ok(true)
+    }
+
+    fn scroll_step_px(&self, _monitor: &Monitor) -> Option<u32> {
+        self.0.lock().unwrap().scroll_step_px
     }
 }
 

@@ -279,6 +279,61 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
     Ok(out)
 }
 
+/// 정수 포인트 경계로 바깥 정렬한 SCK 영역 캡처 명세.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AlignedRegionCapture {
+    /// 디스플레이 로컬 포인트 좌표(정수 경계).
+    pub source_pt: crate::coords::RectF,
+    /// 1:1 출력 픽셀 크기(`source_pt * scale`).
+    pub capture_w: u32,
+    pub capture_h: u32,
+    /// 캡처 결과 버퍼가 덮는 가상 화면 물리 사각형.
+    pub captured_bounds: ink_domain::geometry::PhysRect,
+}
+
+/// 소수점 `sourceRect`로 인한 SCK 재샘플링을 피하기 위해 물리 사각형을 정수 포인트 경계로 바깥 정렬한다.
+/// 정수 배율이 아니거나 모니터 논리 크기가 정수로 떨어지지 않으면 `None`(전체 캡처 후 자르기 폴백).
+pub(crate) fn align_region_capture(
+    monitor_bounds: ink_domain::geometry::PhysRect,
+    scale: f64,
+    rect: ink_domain::geometry::PhysRect,
+) -> Option<AlignedRegionCapture> {
+    if monitor_bounds.intersect(&rect) != Some(rect) || rect.is_empty() {
+        return None;
+    }
+    if !scale.is_finite() || scale < 1.0 || (scale - scale.round()).abs() > 1e-6 {
+        return None;
+    }
+    let scale_i = scale.round() as i32;
+    if scale_i <= 0 || monitor_bounds.w % scale_i != 0 || monitor_bounds.h % scale_i != 0 {
+        return None;
+    }
+    let rel_x0 = rect.x - monitor_bounds.x;
+    let rel_y0 = rect.y - monitor_bounds.y;
+    let rel_x1 = rel_x0 + rect.w;
+    let rel_y1 = rel_y0 + rect.h;
+    let pt_x0 = rel_x0 / scale_i;
+    let pt_y0 = rel_y0 / scale_i;
+    let pt_x1 = (rel_x1 + scale_i - 1) / scale_i;
+    let pt_y1 = (rel_y1 + scale_i - 1) / scale_i;
+    let pt_w = pt_x1 - pt_x0;
+    let pt_h = pt_y1 - pt_y0;
+    let capture_w = u32::try_from(pt_w * scale_i).ok()?;
+    let capture_h = u32::try_from(pt_h * scale_i).ok()?;
+    let captured_bounds = ink_domain::geometry::PhysRect::new(
+        monitor_bounds.x + pt_x0 * scale_i,
+        monitor_bounds.y + pt_y0 * scale_i,
+        capture_w as i32,
+        capture_h as i32,
+    );
+    Some(AlignedRegionCapture {
+        source_pt: crate::coords::RectF::new(pt_x0 as f64, pt_y0 as f64, pt_w as f64, pt_h as f64),
+        capture_w,
+        capture_h,
+        captured_bounds,
+    })
+}
+
 /// 지정한 모니터 안의 물리 사각형만 `sourceRect`로 찍는다(스크롤 캡처용 — `IMAGES` 캐시를 건드리지 않는다).
 pub fn capture_region(
     monitor: &ink_domain::geometry::Monitor,
@@ -324,14 +379,25 @@ pub fn capture_region(
         }
     };
 
-    let p = space.rect_to_points(rect);
-    let src = CGRect::new(CGPoint::new(p.x - s.pt.x, p.y - s.pt.y), CGSize::new(p.w, p.h));
-    let rx = capture_one(&d, me.as_ref(), &except_pins, rect.w as u32, rect.h as u32, Some(src));
-    let shot = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
-    if (shot.w, shot.h) == (rect.w as u32, rect.h as u32) {
-        return Ok(shot.bgra);
+    if let Some(aligned) = align_region_capture(monitor.bounds, s.scale, rect) {
+        let src = CGRect::new(
+            CGPoint::new(aligned.source_pt.x, aligned.source_pt.y),
+            CGSize::new(aligned.source_pt.w, aligned.source_pt.h),
+        );
+        let rx = capture_one(&d, me.as_ref(), &except_pins, aligned.capture_w, aligned.capture_h, Some(src));
+        let shot = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+        if (shot.w, shot.h) == (aligned.capture_w, aligned.capture_h) {
+            if aligned.captured_bounds == rect {
+                return Ok(shot.bgra);
+            }
+            let (_, _, cropped) = ink_domain::image::crop(
+                &[ink_domain::image::FrameRef { bounds: aligned.captured_bounds, w: shot.w, h: shot.h, bgra: &shot.bgra }],
+                rect,
+            );
+            return Ok(cropped);
+        }
     }
-    // 비정수 배율 등으로 sourceRect 반올림 크기가 어긋나면 전체 모니터 캡처 후 자르기로 안전하게 폴백한다.
+    // 비정수 배율 등으로 정수 포인트 정렬이 안 되거나 SCK 결과 크기가 다르면 전체 모니터 캡처 후 자르기로 폴백한다.
     let frames = capture(&MonitorLayout::new(vec![monitor.clone()]), space)?;
     clear_images();
     let frame = frames.into_iter().find(|f| f.monitor_id == monitor.id).ok_or("monitor frame missing")?;
@@ -505,4 +571,84 @@ pub(crate) fn windows_for_ids(ids: &[u32]) -> Result<Vec<Retained<SCWindow>>, St
         .filter(|(wid, _)| ids.contains(wid))
         .map(|(_, w)| w.clone())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coords::RectF;
+    use ink_domain::geometry::PhysRect;
+
+    #[test]
+    fn 정수_포인트_바깥_정렬이_소수_영역과_경계와_비정수_배율을_처리한다() {
+        let primary = PhysRect::new(0, 0, 3024, 1964);
+
+        // 1) 2x 짝수 rect -> 패딩 없이 1:1
+        let even = align_region_capture(primary, 2.0, PhysRect::new(100, 200, 400, 600)).unwrap();
+        assert_eq!(even.source_pt, RectF::new(50.0, 100.0, 200.0, 300.0));
+        assert_eq!((even.capture_w, even.capture_h), (400, 600));
+        assert_eq!(even.captured_bounds, PhysRect::new(100, 200, 400, 600));
+
+        // 2) 2x 홀수 크기 rect(실기 재현 사각형 424,270,1527,1711) -> 바깥 정수 pt 정렬
+        let odd_size = align_region_capture(PhysRect::new(0, 0, 3840, 2160), 2.0, PhysRect::new(424, 270, 1527, 1711)).unwrap();
+        assert_eq!(odd_size.source_pt, RectF::new(212.0, 135.0, 764.0, 856.0));
+        assert_eq!((odd_size.capture_w, odd_size.capture_h), (1528, 1712));
+        assert_eq!(odd_size.captured_bounds, PhysRect::new(424, 270, 1528, 1712));
+
+        // 3) 2x 홀수 원점 + 홀수 크기 -> 왼쪽/위도 내림, 오른쪽/아래도 올림 (425+101=526 -> 263pt, 271+201=472 -> 236pt)
+        let odd_origin = align_region_capture(primary, 2.0, PhysRect::new(425, 271, 101, 201)).unwrap();
+        assert_eq!(odd_origin.source_pt, RectF::new(212.0, 135.0, 51.0, 101.0));
+        assert_eq!((odd_origin.capture_w, odd_origin.capture_h), (102, 202));
+        assert_eq!(odd_origin.captured_bounds, PhysRect::new(424, 270, 102, 202));
+
+        // 4) 1x 배율 -> 그대로
+        let one_x = align_region_capture(PhysRect::new(3024, 0, 1920, 1080), 1.0, PhysRect::new(3100, 50, 333, 445)).unwrap();
+        assert_eq!(one_x.source_pt, RectF::new(76.0, 50.0, 333.0, 445.0));
+        assert_eq!((one_x.capture_w, one_x.capture_h), (333, 445));
+        assert_eq!(one_x.captured_bounds, PhysRect::new(3100, 50, 333, 445));
+
+        // 5) 보조 모니터(음수 원점 포함) 우하단 경계 -> 모니터 밖으로 넘치지 않는다
+        let left_2x = PhysRect::new(-3840, 0, 3840, 2160);
+        let edge = align_region_capture(left_2x, 2.0, PhysRect::new(-101, 2059, 101, 101)).unwrap();
+        assert_eq!(edge.source_pt, RectF::new(1869.0, 1029.0, 51.0, 51.0));
+        assert_eq!(left_2x.intersect(&edge.captured_bounds), Some(edge.captured_bounds));
+        assert_eq!(edge.captured_bounds.intersect(&PhysRect::new(-101, 2059, 101, 101)), Some(PhysRect::new(-101, 2059, 101, 101)));
+
+        // 6) 비정수 배율 또는 모니터 밖/빈 사각형 -> None(폴백)
+        assert_eq!(align_region_capture(PhysRect::new(0, 0, 1500, 900), 1.5, PhysRect::new(10, 10, 100, 100)), None);
+        assert_eq!(align_region_capture(primary, 2.0, PhysRect::new(-1, 0, 100, 100)), None);
+        assert_eq!(align_region_capture(primary, 2.0, PhysRect::new(10, 10, 0, 100)), None);
+    }
+
+    #[test]
+    fn 정렬된_영역에서_자른_결과가_원본_사각형과_바이트_단위로_같다() {
+        let monitor = PhysRect::new(0, 0, 400, 300);
+        let rect = PhysRect::new(21, 17, 73, 55);
+        let aligned = align_region_capture(monitor, 2.0, rect).unwrap();
+        assert_eq!(aligned.captured_bounds, PhysRect::new(20, 16, 74, 56));
+
+        let full: Vec<u8> = (0..monitor.h)
+            .flat_map(|y| {
+                (0..monitor.w).flat_map(move |x| [((x * 7 + y) & 0xFF) as u8, ((y * 13) & 0xFF) as u8, ((x ^ y) & 0xFF) as u8, 255])
+            })
+            .collect();
+        let (_, _, direct_crop) = ink_domain::image::crop(
+            &[ink_domain::image::FrameRef { bounds: monitor, w: monitor.w as u32, h: monitor.h as u32, bgra: &full }],
+            rect,
+        );
+        let (_, _, aligned_buf) = ink_domain::image::crop(
+            &[ink_domain::image::FrameRef { bounds: monitor, w: monitor.w as u32, h: monitor.h as u32, bgra: &full }],
+            aligned.captured_bounds,
+        );
+        let (_, _, from_aligned) = ink_domain::image::crop(
+            &[ink_domain::image::FrameRef {
+                bounds: aligned.captured_bounds,
+                w: aligned.capture_w,
+                h: aligned.capture_h,
+                bgra: &aligned_buf,
+            }],
+            rect,
+        );
+        assert_eq!(from_aligned, direct_crop);
+    }
 }

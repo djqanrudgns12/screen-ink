@@ -154,6 +154,11 @@ pub trait MonitorProbe: Send {
     fn scroll_down(&self) -> Result<bool, String> {
         Err("scrolling capture not supported".into())
     }
+    /// 휠 한 칸(`scroll_down`)의 예상 세로 이동량(물리 px).
+    /// 고정 픽셀 델타를 보내는 플랫폼(macOS: 72 pt × 배율)만 힌트를 제공하고, 그 밖은 `None`(전수 탐색).
+    fn scroll_step_px(&self, _monitor: &ink_domain::geometry::Monitor) -> Option<u32> {
+        None
+    }
     /// Alt를 누르고 있는지(드래그 자석 끔).
     fn alt_down(&self) -> bool {
         false

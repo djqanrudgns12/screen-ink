@@ -140,6 +140,10 @@ mod mac {
             crate::wheel::scroll_down()
         }
 
+        fn scroll_step_px(&self, monitor: &ink_domain::geometry::Monitor) -> Option<u32> {
+            crate::wheel::scroll_step_px(monitor)
+        }
+
         fn alt_down(&self) -> bool {
             display::alt_down()
         }
