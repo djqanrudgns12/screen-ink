@@ -68,26 +68,47 @@ export function toolbarOwner(rect, monitors) {
  * @param {{ x: number, y: number, width: number, height: number }} sel  이 모니터 CSS 좌표의 범위(잘리지 않은 값이어도 됨)
  * @param {{ w: number, h: number }} viewport  오버레이 창 CSS 크기
  * @param {{ w: number, h: number }} size  툴바 CSS 크기
+ * @param {{ avoidRects?: ReadonlyArray<import('./popoverPlacement.js').RectLike | null | undefined> }} [opts]
  * @returns {{ x: number, y: number, side: 'below' | 'above' | 'inside' }}
  */
-export function placeToolbar(sel, viewport, size) {
+export function placeToolbar(sel, viewport, size, opts = {}) {
   const vw = Math.max(0, viewport.w);
   const vh = Math.max(0, viewport.h);
   const top = Math.max(0, sel.y);
   const right = Math.min(vw, sel.x + sel.width);
   const bottom = Math.min(vh, sel.y + sel.height);
   const maxX = Math.max(TOOLBAR_EDGE, vw - TOOLBAR_EDGE - size.w);
-  const x = Math.min(maxX, Math.max(TOOLBAR_EDGE, right - size.w));
+  const clampX = (/** @type {number} */ v) => Math.max(0, Math.min(maxX, Math.max(TOOLBAR_EDGE, v)));
+  const x = clampX(right - size.w);
+  const obstacles = Array.isArray(opts.avoidRects)
+    ? opts.avoidRects.map((r) => normalizeRect(r)).filter((r) => r !== null)
+    : [];
+  const collides = (/** @type {number} */ tx, /** @type {number} */ ty) =>
+    obstacles.some((obs) => rectsOverlap({ x: tx, y: ty, w: size.w, h: size.h }, obs, 4));
+  const nonOverlappingX = (/** @type {number} */ ty) => {
+    if (!collides(x, ty)) return x;
+    const overlapping = obstacles.filter((obs) => rectsOverlap({ x, y: ty, w: size.w, h: size.h }, obs, 4));
+    const minLeft = Math.min(...overlapping.map((o) => o.left));
+    const maxRight = Math.max(...overlapping.map((o) => o.right));
+    const candidates = [clampX(minLeft - TOOLBAR_GAP - size.w), clampX(maxRight + TOOLBAR_GAP)];
+    for (const cx of candidates) {
+      if (!collides(cx, ty)) return cx;
+    }
+    return null;
+  };
+
   const below = bottom + TOOLBAR_GAP;
   if (below + size.h <= vh - TOOLBAR_EDGE) {
-    return { x, y: below, side: 'below' };
+    const bx = nonOverlappingX(below);
+    if (bx !== null) return { x: bx, y: below, side: 'below' };
   }
   const above = top - TOOLBAR_GAP - size.h;
   if (above >= TOOLBAR_EDGE) {
-    return { x, y: above, side: 'above' };
+    const ax = nonOverlappingX(above);
+    if (ax !== null) return { x: ax, y: above, side: 'above' };
   }
   const inside = Math.max(TOOLBAR_EDGE, Math.min(vh - TOOLBAR_EDGE - size.h, bottom - TOOLBAR_GAP - size.h));
-  return { x, y: inside, side: 'inside' };
+  return { x: nonOverlappingX(inside) ?? x, y: Math.max(0, inside), side: 'inside' };
 }
 
 /**
@@ -112,24 +133,35 @@ export function placeSizeBadge(sel, viewport, badgeSize, opts = {}) {
   const clampX = (/** @type {number} */ v) => Math.min(maxX, Math.max(TOOLBAR_EDGE, v));
   const clampY = (/** @type {number} */ v) => Math.min(maxY, Math.max(TOOLBAR_EDGE, v));
 
-  if (opts.corner === 'top-right') {
-    const visRight = Math.min(vw, sel.x + sel.width);
-    const visTop = Math.max(0, sel.y);
-    return {
-      x: Math.round(clampX(visRight - TOOLBAR_GAP - badgeSize.w)),
-      y: Math.round(clampY(visTop + TOOLBAR_GAP)),
-      inside: true,
-    };
-  }
-
-  const left = Math.max(0, sel.x);
-  const top = Math.max(0, sel.y);
-  const bottom = Math.min(vh, sel.y + sel.height);
   const obstacles = Array.isArray(opts.avoidRects)
     ? opts.avoidRects.map((r) => normalizeRect(r)).filter((r) => r !== null)
     : [];
   const collides = (/** @type {number} */ x, /** @type {number} */ y) =>
     obstacles.some((obs) => rectsOverlap({ x, y, w: badgeSize.w, h: badgeSize.h }, obs, 4));
+
+  if (opts.corner === 'top-right') {
+    const visRight = Math.min(vw, sel.x + sel.width);
+    const visTop = Math.max(0, sel.y);
+    const rx = Math.round(clampX(visRight - TOOLBAR_GAP - badgeSize.w));
+    const ry = Math.round(clampY(visTop + TOOLBAR_GAP));
+    if (!collides(rx, ry)) {
+      return { x: rx, y: ry, inside: true };
+    }
+    const overlapping = obstacles.filter((obs) => rectsOverlap({ x: rx, y: ry, w: badgeSize.w, h: badgeSize.h }, obs, 4));
+    const leftObs = Math.round(clampX(Math.min(...overlapping.map((o) => o.left)) - TOOLBAR_GAP - badgeSize.w));
+    if (!collides(leftObs, ry)) {
+      return { x: leftObs, y: ry, inside: true };
+    }
+    const belowObs = Math.round(clampY(Math.max(...overlapping.map((o) => o.bottom)) + TOOLBAR_GAP));
+    if (!collides(rx, belowObs)) {
+      return { x: rx, y: belowObs, inside: true };
+    }
+    return { x: rx, y: ry, inside: true };
+  }
+
+  const left = Math.max(0, sel.x);
+  const top = Math.max(0, sel.y);
+  const bottom = Math.min(vh, sel.y + sel.height);
 
   const x1 = clampX(left);
   const above = top - TOOLBAR_GAP - badgeSize.h;

@@ -87,6 +87,7 @@
     drawPaletteExpanded = false;
     autoIdleDim = false;
     localAvoid = false;
+    islandHover = false;
   }
 
   function bumpDrawActivity() {

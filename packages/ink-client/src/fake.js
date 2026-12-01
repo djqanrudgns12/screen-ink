@@ -2139,7 +2139,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'timer.closeAll') {
-        emit({ type: 'timerCloseAll', promptOwner: timerAudioOwner });
+        emit({ type: 'timerCloseAll', promptOwner: timerAudioOwner, force: false });
         return;
       }
       island({ kind: 'info', text: `미리보기: ${action}` });
@@ -2159,6 +2159,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     async timerOtherRects() {
       return [];
+    },
+    async timerSetActive() {},
+    async timerForceCloseAll() {
+      emit({ type: 'timerCloseAll', promptOwner: null, force: true });
     },
     async timerClaimAudio(kind) {
       const myLabel = 'ink-timer-1';

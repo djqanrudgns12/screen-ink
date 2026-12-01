@@ -759,8 +759,8 @@ export function toggleColorFormat(format) {
  * @param {boolean} eyedropper
  * @param {string} cursor
  */
-export function overlayGripCursor(state, tool, eyedropper, cursor) {
-  return state === 'confirmed' && !tool && !eyedropper && cursor ? cursor : undefined;
+export function overlayGripCursor(state, tool, eyedropper, cursor, draggingGrip = false) {
+  return (state === 'confirmed' || draggingGrip) && !tool && !eyedropper && cursor ? cursor : undefined;
 }
 
 /**

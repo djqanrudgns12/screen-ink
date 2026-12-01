@@ -302,6 +302,7 @@ export function adjustCountdownSeconds(snap, deltaSec, nowMs) {
       startedAtMs: nowMs,
       completed: false,
       completedAtMs: null,
+      warningFired: deltaSec > 0 ? false : snap.warningFired,
     };
   }
   const baseSec = ev.idle || snap.completed ? Math.round(snap.totalMs / 1000) : Math.ceil(ev.remainingMs / 1000);

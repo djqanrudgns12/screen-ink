@@ -216,6 +216,8 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
             let _ = body_tx.send(Change::Body(bodies));
         }
     });
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped_on_event = stopped.clone();
     let window = w.clone();
     let app_for_destroy = w.app_handle().clone();
     let label_for_destroy = w.label().to_string();
@@ -226,6 +228,7 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
             shown(&window)
         }
         WindowEvent::Destroyed => {
+            stopped_on_event.store(true, std::sync::atomic::Ordering::SeqCst);
             if let Some(reg) = app_for_destroy.try_state::<HitRegistry>() {
                 reg.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&label_for_destroy);
             }
@@ -244,6 +247,9 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
             let mut placement = None;
             let mut receiving = false;
             loop {
+                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 let polling = accepts_input(mode) && !bodies.is_empty() && placement.is_some();
                 let change = if polling {
                     match rx.recv_timeout(Duration::from_millis(33)) {
@@ -262,11 +268,17 @@ pub fn install_for<R: Runtime>(w: &WebviewWindow<R>, bounds_event: &'static str)
                     Some(Change::Stop) => break,
                     None => {}
                 }
+                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 let point = placement
                     .filter(|_| !bodies.is_empty() && accepts_input(mode))
                     .and_then(|p| cursor(&w, p));
                 if let Err(e) =
                     apply_change(&mut receiving, receives(mode, &bodies, point), |ignore| {
+                        if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                            return Ok(());
+                        }
                         set_ignore(&w, ignore)
                     })
                 {

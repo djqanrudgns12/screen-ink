@@ -300,6 +300,7 @@
           <button
             type="button"
             class="ink-bp-page-btn"
+            disabled={pageIndex >= pageCount - 1}
             aria-label={t('draw.boardPicker.nextPage')}
             onclick={onNextPage}
           >

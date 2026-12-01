@@ -113,6 +113,16 @@ pub struct PinStore {
     resizes: Arc<Mutex<HashMap<u64, ActiveResize>>>,
 }
 
+static TEXT_FIT_WARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn text_fit_timeout_ms() -> u64 {
+    if TEXT_FIT_WARMED.load(std::sync::atomic::Ordering::Relaxed) {
+        800
+    } else {
+        2000
+    }
+}
+
 impl PinStore {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, PinEntry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
@@ -169,6 +179,7 @@ impl PinStore {
                 *provisional_fit = provisional;
                 if !provisional {
                     *await_fit = false;
+                    TEXT_FIT_WARMED.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
@@ -620,8 +631,9 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                         );
                         if await_fit {
                             let store_wd = store_main.clone();
+                            let timeout_ms = text_fit_timeout_ms();
                             std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(800));
+                                std::thread::sleep(std::time::Duration::from_millis(timeout_ms));
                                 if matches!(
                                     store_wd.get(id),
                                     Some(PinEntry {

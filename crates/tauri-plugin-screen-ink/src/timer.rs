@@ -25,6 +25,7 @@ pub struct TimerEntry {
     pub effective_exclude: bool,
     pub native_wid: Option<u32>,
     pub last_focus_seq: u64,
+    pub has_active_session: bool,
 }
 
 #[derive(Default)]
@@ -97,6 +98,21 @@ impl TimerStore {
             .map(|e| e.label.clone())
     }
 
+    fn most_recent_active_label(&self) -> Option<String> {
+        let g = self.lock();
+        g.entries
+            .values()
+            .filter(|e| e.has_active_session)
+            .max_by_key(|e| e.last_focus_seq)
+            .map(|e| e.label.clone())
+    }
+
+    fn set_active(&self, label: &str, active: bool) {
+        if let Some(e) = self.lock().entries.get_mut(label) {
+            e.has_active_session = active;
+        }
+    }
+
     fn ordered_labels(&self) -> Vec<String> {
         let g = self.lock();
         let mut list: Vec<&TimerEntry> = g.entries.values().collect();
@@ -149,7 +165,7 @@ impl TimerStore {
         let mut exclude = Vec::new();
         for e in g.entries.values() {
             if let Some(wid) = e.native_wid {
-                if e.exclude_from_capture {
+                if e.effective_exclude {
                     exclude.push(wid);
                 } else {
                     include.push(wid);
@@ -185,6 +201,10 @@ pub struct TimerRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    pub phys_x: f64,
+    pub phys_y: f64,
+    pub phys_w: f64,
+    pub phys_h: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -239,6 +259,41 @@ fn apply_window_capture_exclude<R: Runtime>(win: &WebviewWindow<R>, exclude: boo
     (effective, wid)
 }
 
+fn apply_capture_exclude_all_on_main<R: Runtime>(app: &AppHandle<R>, store: &TimerStore, exclude: bool) -> (bool, usize) {
+    let mut effective_any = true;
+    let mut count = 0usize;
+    let mut g = store.lock();
+    for (lbl, w) in app.webview_windows() {
+        if !lbl.starts_with(PREFIX) {
+            continue;
+        }
+        let (eff, wid) = apply_window_capture_exclude(&w, exclude);
+        count += 1;
+        effective_any &= eff;
+        if let Some(e) = g.entries.get_mut(&lbl) {
+            e.exclude_from_capture = exclude;
+            e.effective_exclude = eff;
+            e.native_wid = wid;
+        }
+    }
+    drop(g);
+    sync_platform_capture_lists(store);
+    if count == 0 {
+        effective_any = !crate::qa_capturable();
+    }
+    (effective_any, count)
+}
+
+/// 설정 변경(`timer.excludeFromCapture`) 등 창 밖에서 호출될 때 열린 모든 타이머 창에 캡처 제외를 일괄 적용한다.
+pub fn apply_capture_exclude_all<R: Runtime>(app: &AppHandle<R>, exclude: bool) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(store) = h.try_state::<TimerStore>() {
+            let _ = apply_capture_exclude_all_on_main(&h, &store, exclude);
+        }
+    });
+}
+
 fn sync_platform_capture_lists(store: &TimerStore) {
     #[cfg(target_os = "macos")]
     {
@@ -258,6 +313,7 @@ fn default_exclude_setting<R: Runtime>(app: &AppHandle<R>) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(not(windows))]
 fn cascade_origin_logical<R: Runtime>(app: &AppHandle<R>, anchor_label: Option<&str>) -> Option<(f64, f64)> {
     let anchor = anchor_label.and_then(|l| app.get_webview_window(l))?;
     let scale = anchor.scale_factor().ok()?.max(0.5);
@@ -278,17 +334,46 @@ fn cascade_origin_logical<R: Runtime>(app: &AppHandle<R>, anchor_label: Option<&
     Some(clamp_cascade((cur_x, cur_y), (DEFAULT_W, DEFAULT_H), (wa_x, wa_y, wa_w, wa_h)))
 }
 
+#[cfg(windows)]
+fn cascade_origin_physical<R: Runtime>(app: &AppHandle<R>, anchor_label: Option<&str>) -> Option<(i32, i32)> {
+    let anchor = anchor_label.and_then(|l| app.get_webview_window(l))?;
+    let pos = anchor.outer_position().ok()?;
+    let mon = anchor
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let mscale = mon.scale_factor().max(0.5);
+    let wa = mon.work_area();
+    let step = CASCADE_STEP * mscale;
+    let win_w = DEFAULT_W * mscale;
+    let win_h = DEFAULT_H * mscale;
+    let (nx, ny) = clamp_cascade_step(
+        (pos.x as f64, pos.y as f64),
+        (win_w, win_h),
+        (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64),
+        step,
+        48.0 * mscale,
+    );
+    Some((nx.round() as i32, ny.round() as i32))
+}
+
+#[cfg(any(not(windows), test))]
 fn clamp_cascade(cur: (f64, f64), win: (f64, f64), work: (f64, f64, f64, f64)) -> (f64, f64) {
+    clamp_cascade_step(cur, win, work, CASCADE_STEP, 48.0)
+}
+
+fn clamp_cascade_step(cur: (f64, f64), win: (f64, f64), work: (f64, f64, f64, f64), step: f64, wrap_pad: f64) -> (f64, f64) {
     let (cur_x, cur_y) = cur;
     let (win_w, win_h) = win;
     let (wa_x, wa_y, wa_w, wa_h) = work;
     let max_x = (wa_x + wa_w - win_w).max(wa_x);
     let max_y = (wa_y + wa_h - win_h).max(wa_y);
-    let mut nx = cur_x + CASCADE_STEP;
-    let mut ny = cur_y + CASCADE_STEP;
+    let mut nx = cur_x + step;
+    let mut ny = cur_y + step;
     if nx > max_x || ny > max_y {
-        nx = wa_x + 48.0;
-        ny = wa_y + 48.0;
+        nx = wa_x + wrap_pad;
+        ny = wa_y + wrap_pad;
     }
     (nx.clamp(wa_x, max_x), ny.clamp(wa_y, max_y))
 }
@@ -298,10 +383,6 @@ fn focus_existing<R: Runtime>(app: &AppHandle<R>, w: &WebviewWindow<R>, store: &
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
-    #[cfg(target_os = "macos")]
-    if let Ok(ns) = w.ns_window() {
-        ink_platform_macos::window::order_front(ns);
-    }
     if let Some(owner) = store.focus(w.label()) {
         emit_to_all_timers(app, EVT_AUDIO_OWNER, serde_json::json!({ "owner": owner }));
     }
@@ -340,14 +421,27 @@ fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
         builder = builder.transparent(false);
     }
 
-    if let Some((cx, cy)) = cascade_origin_logical(app, anchor.as_deref()) {
-        builder = builder.position(cx, cy);
-    } else {
+    #[cfg(not(windows))]
+    {
+        if let Some((cx, cy)) = cascade_origin_logical(app, anchor.as_deref()) {
+            builder = builder.position(cx, cy);
+        } else {
+            builder = builder.center();
+        }
+    }
+    #[cfg(windows)]
+    let phys_origin = cascade_origin_physical(app, anchor.as_deref());
+    #[cfg(windows)]
+    if phys_origin.is_none() {
         builder = builder.center();
     }
 
     match builder.build() {
         Ok(w) => {
+            #[cfg(windows)]
+            if let Some((px, py)) = phys_origin {
+                let _ = w.set_position(tauri::PhysicalPosition::new(px, py));
+            }
             crate::chrome::apply_timer_chrome(&w, dark);
             let (effective, native_wid) = apply_window_capture_exclude(&w, exclude_default);
             store.register(TimerEntry {
@@ -356,6 +450,7 @@ fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
                 effective_exclude: effective,
                 native_wid,
                 last_focus_seq: 0,
+                has_active_session: false,
             });
             sync_platform_capture_lists(&store);
             emit_to_all_timers(app, EVT_AUDIO_OWNER, serde_json::json!({ "owner": &label }));
@@ -414,20 +509,31 @@ pub fn open_new<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.run_on_main_thread(move || open_new_on_main(&h, "new"));
 }
 
-/// 열린 모든 타이머 창에 일괄 닫기 요청 이벤트를 보낸다(프런트가 실행 중 세션 확인 후 정리·종료).
+/// 열린 모든 타이머 창에 일괄 닫기 요청 이벤트를 보낸다(활성 창이 있으면 확인 후 일괄 종료, 없으면 즉시 종료).
 pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let prompt_owner = h
-            .try_state::<TimerStore>()
-            .and_then(|s| s.most_recent_label());
-        if prompt_owner.is_some() {
+        let Some(store) = h.try_state::<TimerStore>() else { return };
+        let any_label = store.most_recent_label();
+        if any_label.is_some() {
             crate::telemetry::record_app(
                 &h,
                 ink_app::TelemetryEvent::activity("timer_window_action", Some("timer")).prop("action", "close_all"),
             );
         }
-        emit_to_all_timers(&h, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": prompt_owner }));
+        if let Some(active_lbl) = store
+            .most_recent_active_label()
+            .filter(|lbl| h.get_webview_window(lbl).is_some())
+        {
+            if let Some(w) = h.get_webview_window(&active_lbl) {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            let _ = h.emit_to(&active_lbl, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": active_lbl, "force": false }));
+        } else {
+            emit_to_all_timers(&h, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": serde_json::Value::Null, "force": true }));
+        }
     });
 }
 
@@ -504,23 +610,10 @@ pub async fn timer_set_capture_exclude<R: Runtime>(
     store: State<'_, TimerStore>,
     exclude: bool,
 ) -> Result<CaptureExcludeResult, String> {
-    let label = ensure_timer_label(&window)?;
+    let _ = ensure_timer_label(&window)?;
     let store_c = store.inner().clone();
-    let lbl_c = label.clone();
     crate::on_main_thread(&app, move |h| {
-        let Some(w) = h.get_webview_window(&lbl_c) else {
-            return Err("timer window gone".to_string());
-        };
-        let (effective, wid) = apply_window_capture_exclude(&w, exclude);
-        {
-            let mut g = store_c.lock();
-            if let Some(e) = g.entries.get_mut(&lbl_c) {
-                e.exclude_from_capture = exclude;
-                e.effective_exclude = effective;
-                e.native_wid = wid;
-            }
-        }
-        sync_platform_capture_lists(&store_c);
+        let (effective, _) = apply_capture_exclude_all_on_main(h, &store_c, exclude);
         crate::telemetry::record_app(
             h,
             ink_app::TelemetryEvent::activity("timer_window_action", Some("timer"))
@@ -555,6 +648,10 @@ pub async fn timer_other_rects<R: Runtime>(
                 y: pos.y as f64 / scale,
                 width: size.width as f64 / scale,
                 height: size.height as f64 / scale,
+                phys_x: pos.x as f64,
+                phys_y: pos.y as f64,
+                phys_w: size.width as f64,
+                phys_h: size.height as f64,
             });
         }
         out
@@ -579,6 +676,25 @@ pub fn timer_claim_audio<R: Runtime>(
     Ok(res)
 }
 
+#[tauri::command]
+pub fn timer_set_active<R: Runtime>(
+    window: WebviewWindow<R>,
+    store: State<'_, TimerStore>,
+    active: bool,
+) -> Result<(), String> {
+    let label = ensure_timer_label(&window)?;
+    store.set_active(&label, active);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn timer_force_close_all<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    crate::on_main_thread(&app, |h| {
+        emit_to_all_timers(h, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": serde_json::Value::Null, "force": true }));
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,6 +706,7 @@ mod tests {
             effective_exclude: exclude,
             native_wid: Some(wid),
             last_focus_seq: 0,
+            has_active_session: false,
         }
     }
 
@@ -612,6 +729,29 @@ mod tests {
 
         let next = store.remove("ink-timer-1");
         assert_eq!(next.as_deref(), Some("ink-timer-2"));
+    }
+
+    #[test]
+    fn 캡처_제외_목록은_effective_exclude를_기준으로_분류하고_활성_확인_창을_고른다() {
+        let store = TimerStore::default();
+        store.register(TimerEntry {
+            label: "ink-timer-1".into(),
+            exclude_from_capture: true,
+            effective_exclude: false,
+            native_wid: Some(201),
+            last_focus_seq: 0,
+            has_active_session: false,
+        });
+        store.register(entry("ink-timer-2", 202, true));
+        let (inc, exc) = store.macos_capture_lists();
+        assert_eq!(inc, vec![201]);
+        assert_eq!(exc, vec![202]);
+
+        assert!(store.most_recent_active_label().is_none());
+        store.set_active("ink-timer-1", true);
+        assert_eq!(store.most_recent_active_label().as_deref(), Some("ink-timer-1"));
+        store.set_active("ink-timer-2", true);
+        assert_eq!(store.most_recent_active_label().as_deref(), Some("ink-timer-2"));
     }
 
     #[test]

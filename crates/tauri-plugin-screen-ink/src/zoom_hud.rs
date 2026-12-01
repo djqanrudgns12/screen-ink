@@ -50,6 +50,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let w = tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::App("index.html?view=zoom-hud".into()))
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
             .title(crate::tr(app, "plugin.window.zoomHud"))
             .decorations(false)
             .transparent(true)
@@ -225,6 +226,7 @@ mod win {
         }
 
         fn hide_hud(&self) {
+            super::emit(&self.app, None);
             if let Some(h) = self.hwnd(LABEL) {
                 set_window_shown(h, false);
             }
@@ -294,7 +296,7 @@ mod win {
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {
@@ -313,7 +315,7 @@ mod win {
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {
@@ -473,11 +475,13 @@ mod mac {
                 // 혼합 배율에서 Tauri 물리 좌표는 어긋난다 — 그 화면 포인트로 직접 놓고 지금 Space 맨 앞으로
                 ink_platform_macos::window::place(ns, &ink_platform_macos::space(), monitor);
                 ink_platform_macos::window::order_front(ns);
+                return;
             }
             let _ = w.show();
         }
 
         fn hide_hud(&self) {
+            super::emit(&self.app, None);
             if let Some(w) = self.app.get_webview_window(LABEL) {
                 let _ = w.hide();
             }
@@ -535,7 +539,7 @@ mod mac {
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {
@@ -554,7 +558,7 @@ mod mac {
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
                         if let Some(ink) = h.try_state::<Ink>() {

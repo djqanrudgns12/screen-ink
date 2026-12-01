@@ -72,7 +72,21 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
     let dist = NSDistributedNotificationCenter::defaultCenter();
     observe(&dist, &NSString::from_str("com.apple.screenIsLocked"), SystemEvent::Lock);
     observe(&dist, &NSString::from_str("com.apple.screenIsUnlocked"), SystemEvent::Unlock);
-    observe(&dist, &NSString::from_str("AppleInterfaceThemeChangedNotification"), SystemEvent::ThemeChange);
+    LAST_EMITTED_DARK.store(i8::from(system_is_dark()), Ordering::SeqCst);
+    let theme_name = NSString::from_str("AppleInterfaceThemeChangedNotification");
+    let theme_block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+        if !swap_changed(&LAST_EMITTED_DARK, system_is_dark()) {
+            return;
+        }
+        // OS 테마 전환 직후 메뉴바 외관 상태도 함께 동기화해 직후 중복 알림을 억제한다.
+        LAST_EMITTED_LIGHT.store(current_light_flag(), Ordering::SeqCst);
+        if let Some(cb) = CALLBACK.get() {
+            cb(SystemEvent::ThemeChange);
+        }
+    });
+    // SAFETY: 블록은 'static이고 분산 알림 센터가 복사해 보관한다.
+    let theme_token = unsafe { dist.addObserverForName_object_queue_usingBlock(Some(&theme_name), None, None, &theme_block) };
+    std::mem::forget(theme_token);
     true
 }
 
@@ -100,8 +114,14 @@ impl MenuBarAppearance {
 
 static MENU_BAR: MenuBarAppearance = MenuBarAppearance(Mutex::new(None));
 static THEME_SEQ: AtomicU64 = AtomicU64::new(0);
-// -1: 미정, 0: dark, 1: light
+// -1: 미정, 0: false, 1: true
 static LAST_EMITTED_LIGHT: AtomicI8 = AtomicI8::new(-1);
+static LAST_EMITTED_DARK: AtomicI8 = AtomicI8::new(-1);
+
+fn swap_changed(slot: &AtomicI8, next: bool) -> bool {
+    let val = i8::from(next);
+    slot.swap(val, Ordering::SeqCst) != val
+}
 
 fn current_light_flag() -> i8 {
     i8::from(MENU_BAR.is_light())
@@ -116,12 +136,11 @@ fn update_menu_bar(view: &NSView) {
             if THEME_SEQ.load(Ordering::SeqCst) != seq {
                 return;
             }
-            let next = current_light_flag();
-            if LAST_EMITTED_LIGHT.swap(next, Ordering::SeqCst) == next {
+            if !swap_changed(&LAST_EMITTED_LIGHT, MENU_BAR.is_light()) {
                 return;
             }
             if let Some(cb) = CALLBACK.get() {
-                cb(SystemEvent::ThemeChange);
+                cb(SystemEvent::TrayAppearanceChange);
             }
         });
     }
@@ -197,5 +216,18 @@ mod tests {
     fn 지금은_잠겨_있지_않다() {
         // 시험을 돌리는 동안 화면은 켜져 있다
         assert!(!super::screen_locked());
+    }
+
+    #[test]
+    fn 회귀_테마와_트레이_외관_변경_디바운스는_서로_독립이다() {
+        use std::sync::atomic::AtomicI8;
+        let dark = AtomicI8::new(-1);
+        let light = AtomicI8::new(-1);
+        assert!(super::swap_changed(&dark, false));
+        assert!(!super::swap_changed(&dark, false));
+        assert!(super::swap_changed(&light, true));
+        assert!(!super::swap_changed(&light, true));
+        assert!(super::swap_changed(&light, false));
+        assert!(!super::swap_changed(&dark, false));
     }
 }

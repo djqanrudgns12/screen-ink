@@ -556,7 +556,9 @@ pub enum SystemEvent {
     Resume,
     /// 모니터 연결·해제·배치·배율 변경
     DisplayChange,
-    /// 작업 표시줄 밝기 등 테마
+    /// 작업 표시줄/메뉴바 배경 외관(테마 자체가 아닌 메뉴바/트레이 아이콘 명암 변경)
+    TrayAppearanceChange,
+    /// OS 라이트/다크 테마 변경
     ThemeChange,
 }
 

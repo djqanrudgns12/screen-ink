@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from 'svelte';
   import { MAGNIFIER_LENS, formatColor, formatHex } from '../models/captureOverlay.js';
   import { t } from '../i18n/index.svelte.js';
 
@@ -78,7 +79,7 @@
     }
 
     const currentPatch = patch;
-    if (!currentPatch) return;
+    if (!currentPatch || currentPatch.width <= 0 || currentPatch.height <= 0) return;
 
     if (!patchCanvas || patchCanvas.width !== currentPatch.width || patchCanvas.height !== currentPatch.height) {
       patchCanvas = document.createElement('canvas');
@@ -101,6 +102,21 @@
       currentPatch.width * MAGNIFIER_LENS.zoom,
       currentPatch.height * MAGNIFIER_LENS.zoom,
     );
+  });
+
+  onDestroy(() => {
+    if (patchCanvas) {
+      patchCanvas.width = 0;
+      patchCanvas.height = 0;
+      patchCanvas = null;
+    }
+    patchCtx = null;
+    if (lensCanvas) {
+      lensCanvas.width = 0;
+      lensCanvas.height = 0;
+    }
+    lensCtx = null;
+    lensCtxOwner = null;
   });
 </script>
 

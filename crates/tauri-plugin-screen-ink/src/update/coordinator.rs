@@ -240,7 +240,7 @@ pub(super) fn handle_system_event(ev: SystemEvent) {
             onboarding_open: None,
             shortcut_capture: None,
         }),
-        SystemEvent::Suspend | SystemEvent::ThemeChange => {}
+        SystemEvent::Suspend | SystemEvent::TrayAppearanceChange | SystemEvent::ThemeChange => {}
     }
 }
 

@@ -41,7 +41,7 @@ pub const RESULT_ISLAND_TO_DRAW: std::time::Duration = std::time::Duration::from
 /// 섬 단추가 판서 엔진에 보낼 수 있는 명령(`run` 동작 `draw.<명령>`)
 pub const DRAW_COMMANDS: [&str; 2] = ["acceptSuggestion", "undo"];
 
-const INK_COLORS: [&str; 8] = ["R", "Y", "G", "O", "B", "L", "W", "K"];
+const INK_COLORS: [&str; 16] = ["R", "Y", "B", "G", "W", "K", "O", "L", "NV", "PU", "PK", "TL", "BR", "GR", "LY", "SB"];
 const TOOLS: [&str; 6] = ["pen", "marker", "text", "select", "eraser", "pan"];
 
 fn normalize_board_bg(raw: &str) -> Option<&'static str> {
@@ -97,9 +97,16 @@ fn fallback_board_pen_hex(code: &str, bg: &str) -> &'static str {
             "G" => "#15803D",
             "O" => "#C2410C",
             "B" => "#2563EB",
-            "L" => "#15803D",
-            "W" => "#1A1A1A",
-            "K" => "#1A1A1A",
+            "L" => "#4D7C0F",
+            "W" | "K" => "#1A1A1A",
+            "NV" => "#1E3A8A",
+            "PU" => "#8B5CF6",
+            "PK" => "#EC4899",
+            "TL" => "#0E7490",
+            "BR" => "#92400E",
+            "GR" => "#6B7280",
+            "LY" => "#B45309",
+            "SB" => "#0369A1",
             _ => "#1A1A1A",
         }
     } else {
@@ -110,8 +117,15 @@ fn fallback_board_pen_hex(code: &str, bg: &str) -> &'static str {
             "O" => "#FB923C",
             "B" => "#93C5FD",
             "L" => "#86EFAC",
-            "W" => "#FFFFFF",
-            "K" => "#FFFFFF",
+            "W" | "K" => "#FFFFFF",
+            "NV" => "#93C5FD",
+            "PU" => "#C4B5FD",
+            "PK" => "#EC4899",
+            "TL" => "#06B6D4",
+            "BR" => "#FDBA74",
+            "GR" => "#D1D5DB",
+            "LY" => "#FEF08A",
+            "SB" => "#7DD3FC",
             _ => "#FFFFFF",
         }
     }
@@ -1316,7 +1330,7 @@ impl InkService {
         match ev {
             SystemEvent::Lock | SystemEvent::Suspend => self.end_draw(EndWhy::System),
             SystemEvent::DisplayChange => self.end_draw(EndWhy::Display),
-            SystemEvent::Unlock | SystemEvent::Resume | SystemEvent::ThemeChange => {}
+            SystemEvent::Unlock | SystemEvent::Resume | SystemEvent::TrayAppearanceChange | SystemEvent::ThemeChange => {}
         }
     }
 
@@ -1796,5 +1810,17 @@ mod tests {
         assert_eq!((f.session, f.keep, ink_items(&f.kept.unwrap().document)), (2, true, 1));
         let p: DrawIslandPatch = serde_json::from_value(json!({ "color": "G", "penHex": "#6EE7B7", "widthPx": 6, "pageCount": 2 })).unwrap();
         assert_eq!((p.color.as_deref(), p.pen_hex.as_deref(), p.width_px, p.page_count), (Some("G"), Some("#6EE7B7"), Some(6.0), Some(2)));
+    }
+
+    #[test]
+    fn 확장_16색과_라임_칠판_대비색은_프런트_계약과_일치한다() {
+        assert_eq!(INK_COLORS.len(), 16);
+        assert_eq!(fallback_board_pen_hex("L", "white-dot"), "#4D7C0F");
+        assert_eq!(fallback_board_pen_hex("NV", "white-dot"), "#1E3A8A");
+        assert_eq!(fallback_board_pen_hex("NV", "black-slate"), "#93C5FD");
+        assert_eq!(fallback_board_pen_hex("LY", "paper-grid"), "#B45309");
+        assert_eq!(fallback_board_pen_hex("LY", "green-chalk"), "#FEF08A");
+        assert_eq!(fallback_board_pen_hex("SB", "white-frame"), "#0369A1");
+        assert_eq!(fallback_board_pen_hex("SB", "black-dot"), "#7DD3FC");
     }
 }

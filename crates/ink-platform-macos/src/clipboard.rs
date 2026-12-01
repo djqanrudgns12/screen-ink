@@ -11,7 +11,6 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{msg_send, sel, AnyThread};
 use objc2_app_kit::{
     NSBitmapImageRep, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
-    NSWorkspace,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::CGImage;
@@ -190,6 +189,51 @@ fn pasteboard_access_denied(pb: &NSPasteboard) -> bool {
     }
 }
 
+fn is_known_image_extension(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "dib" | "tif" | "tiff" | "heic" | "heif" | "avif" | "ico"
+    )
+}
+
+fn sniff_image_magic(head: &[u8]) -> bool {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n")
+        || head.starts_with(&[0xFF, 0xD8, 0xFF])
+        || head.starts_with(b"GIF87a")
+        || head.starts_with(b"GIF89a")
+        || head.starts_with(b"BM")
+        || head.starts_with(b"II*\x00")
+        || head.starts_with(b"MM\x00*")
+        || head.starts_with(&[0x00, 0x00, 0x01, 0x00])
+    {
+        return true;
+    }
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return true;
+    }
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        return matches!(&head[8..12], b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" | b"avif" | b"avis");
+    }
+    false
+}
+
+fn is_local_image_file(path: &std::path::Path) -> bool {
+    if is_known_image_extension(path) {
+        return true;
+    }
+    if let Ok(mut f) = std::fs::File::open(path) {
+        use std::io::Read;
+        let mut head = [0u8; 16];
+        if let Ok(n) = f.read(&mut head) {
+            return sniff_image_magic(&head[..n]);
+        }
+    }
+    false
+}
+
 fn url_is_local_image(url: &NSURL) -> Result<(std::path::PathBuf, u64), ClipboardPinRead> {
     if !url.isFileURL() {
         return Err(ClipboardPinRead::UnsupportedFile);
@@ -201,29 +245,16 @@ fn url_is_local_image(url: &NSURL) -> Result<(std::path::PathBuf, u64), Clipboar
     };
     let path = std::path::PathBuf::from(path_ns.to_string());
 
-    // 디렉토리·비정규 파일·네트워크 볼륨·iCloud 미다운로드 확인
-    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+    // 디렉토리·비정규 파일·네트워크 볼륨·iCloud 미다운로드 확인 (심볼릭 링크 대상 포함)
+    let Ok(meta) = std::fs::metadata(&path) else {
         return Err(ClipboardPinRead::UnsupportedFile);
     };
     if meta.is_dir() || !meta.file_type().is_file() {
         return Err(ClipboardPinRead::UnsupportedFile);
     }
 
-    // NSWorkspace UTI 판별 (`public.image` 준수 여부)
-    // SAFETY: NSWorkspace/NSURL 공개 메서드.
-    let is_image = unsafe {
-        let ws = NSWorkspace::sharedWorkspace();
-        let mut err: *mut NSError = std::ptr::null_mut();
-        let uti: *mut NSString = msg_send![&*ws, typeOfFile: &*path_ns, error: &mut err];
-        if uti.is_null() {
-            false
-        } else {
-            let public_image = NSString::from_str("public.image");
-            let conforms: Bool = msg_send![&*ws, type: uti, conformsToType: &*public_image];
-            conforms.as_bool()
-        }
-    };
-    if !is_image {
+    // 오프메인스레드 NSWorkspace UTI 조회 대신 확장자·매직 바이트 선검사(스레드 안전)
+    if !is_local_image_file(&path) {
         return Err(ClipboardPinRead::UnsupportedFile);
     }
 
@@ -745,5 +776,30 @@ mod tests {
         let (ow, oh, out, has_alpha) = pixels::srgb_bgra_from_cgimage(&img).unwrap();
         assert_eq!((ow, oh, has_alpha), (8, 8, false));
         assert_eq!(out.len(), (w * h * 4) as usize);
+    }
+
+    #[test]
+    fn 로컬_이미지_판별은_심볼릭_링크와_매직_바이트를_지원하고_텍스트는_거부한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-clip-magic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let png_target = dir.join("target.png");
+        std::fs::write(&png_target, b"\x89PNG\r\n\x1a\npayload").unwrap();
+        let png_link = dir.join("alias.bin");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&png_target, &png_link).unwrap();
+        #[cfg(unix)]
+        {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&png_link.to_string_lossy()));
+            assert!(url_is_local_image(&url).is_ok());
+        }
+
+        let txt = dir.join("note.txt");
+        std::fs::write(&txt, b"plain text").unwrap();
+        let txt_url = NSURL::fileURLWithPath(&NSString::from_str(&txt.to_string_lossy()));
+        assert!(matches!(url_is_local_image(&txt_url), Err(ClipboardPinRead::UnsupportedFile)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

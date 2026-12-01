@@ -67,6 +67,7 @@
   let cardStyle = $state(/** @type {Record<string, any>} */ ({ ...DEFAULT_CARD_STYLE }));
   let runs = $state.raw(/** @type {Array<Record<string, any>>} */ ([]));
   let resizeStepSeq = 0;
+  let resizeSessionSeq = 0;
 
   /** @param {Array<Record<string, any>>} list */
   function cloneRuns(list) {
@@ -475,7 +476,7 @@
       }
       pendingStyle = null;
       info = initial;
-      if (initial.kind === 'image') {
+      if (initial.kind === 'image' && activeImageRev <= 0) {
         displayUrl = initial.url ?? '';
       }
       textReady = initial.kind !== 'text' || !initial.awaitFit;
@@ -489,12 +490,12 @@
     };
   });
 
-  // 초기 텍스트 핀 1회 DOM 실측(`pinFit`)
+  let needInitialFit = $derived(info?.kind === 'text' && Boolean(info?.awaitFit));
+
+  // 초기 텍스트 핀 1회 DOM 실측(`pinFit`) — 원시 플래그에만 의존해 무관한 info 갱신이 실측을 취소하지 않게 한다
   $effect(() => {
-    if (!info || info.kind !== 'text' || !info.awaitFit || fitSent || !measureEl) return;
+    if (!needInitialFit || fitSent || !measureEl) return;
     let alive = true;
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let fitTimer;
     const fontsReady =
       typeof document !== 'undefined' && document.fonts?.ready
         ? document.fonts.ready.catch(() => {})
@@ -503,49 +504,45 @@
       await tick();
       await Promise.race([fontsReady, new Promise((r) => setTimeout(r, 150))]);
       if (!alive || fitSent || !measureEl) return;
-      fitTimer = setTimeout(() => {
-        if (!alive || fitSent || !measureEl) return;
-        const { w, h } = clampedTextSize(measureEl);
-        fitSent = true;
-        Promise.resolve(client.pinFit?.(pinId, w, h))
-          .then(() => client.pinInfo(pinId))
-          .then((fresh) => {
-            if (!alive) return;
-            if (fresh) {
-              const latest = {
-                ...fresh,
-                themeId: normalizePinTheme(fresh.themeId),
-                imageFrame: normalizeImageFrame(fresh.imageFrame),
-                layoutRev: Number(fresh.layoutRev ?? 1),
+      const { w, h } = clampedTextSize(measureEl);
+      fitSent = true;
+      Promise.resolve(client.pinFit?.(pinId, w, h))
+        .then(() => client.pinInfo(pinId))
+        .then((fresh) => {
+          if (!alive) return;
+          if (fresh) {
+            const latest = {
+              ...fresh,
+              themeId: normalizePinTheme(fresh.themeId),
+              imageFrame: normalizeImageFrame(fresh.imageFrame),
+              layoutRev: Number(fresh.layoutRev ?? 1),
+            };
+            const curRev = info?.layoutRev ?? 0;
+            if (latest.layoutRev < curRev && info) {
+              info = {
+                ...latest,
+                themeId: normalizePinTheme(info.themeId),
+                imageFrame: normalizeImageFrame(info.imageFrame),
+                layoutRev: curRev,
               };
-              const curRev = info?.layoutRev ?? 0;
-              if (latest.layoutRev < curRev && info) {
-                info = {
-                  ...latest,
-                  themeId: normalizePinTheme(info.themeId),
-                  imageFrame: normalizeImageFrame(info.imageFrame),
-                  layoutRev: curRev,
-                };
-              } else {
-                info = latest;
-              }
-            } else if (info && info.kind === 'text') {
-              info = { ...info, baseW: w, baseH: h, naturalW: w, naturalH: h, awaitFit: false };
+            } else {
+              info = latest;
             }
-            textReady = true;
-          })
-          .catch(() => {
-            if (!alive) return;
-            if (info && info.kind === 'text') {
-              info = { ...info, baseW: w, baseH: h, naturalW: w, naturalH: h, awaitFit: false };
-            }
-            textReady = true;
-          });
-      }, 0);
+          } else if (info && info.kind === 'text') {
+            info = { ...info, baseW: w, baseH: h, naturalW: w, naturalH: h, awaitFit: false };
+          }
+          textReady = true;
+        })
+        .catch(() => {
+          if (!alive) return;
+          if (info && info.kind === 'text') {
+            info = { ...info, baseW: w, baseH: h, naturalW: w, naturalH: h, awaitFit: false };
+          }
+          textReady = true;
+        });
     })();
     return () => {
       alive = false;
-      clearTimeout(fitTimer);
     };
   });
 
@@ -601,6 +598,7 @@
   // 8방향 리사이즈 핸들러
   async function startPinResize(dir, shiftFree) {
     if (!info) return;
+    const mySessionSeq = ++resizeSessionSeq;
     resizing = true;
     resizeDir = dir;
     resizeAspectFree = shiftFree;
@@ -609,9 +607,12 @@
     cornerStartW = Math.max(1, logicalW);
     cornerStartRuns = cloneRuns(runs);
     const ok = await client.pinResizeStart?.(pinId, dir, chromeInsets)?.catch(() => false);
-    if (ok) {
-      await stepPinResize(shiftFree);
+    if (!ok) return;
+    if (!resizing || mySessionSeq !== resizeSessionSeq) {
+      await client.pinResizeEnd?.(pinId)?.catch(() => {});
+      return;
     }
+    await stepPinResize(shiftFree);
   }
 
   async function stepPinResize(shiftFree) {

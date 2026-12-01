@@ -2174,7 +2174,9 @@
   });
   let toolbarPos = $derived(
     toolbarShown && activeFrame
-      ? placeToolbar(activeFrame, { w: viewportW, h: viewportH }, toolbarSize)
+      ? placeToolbar(activeFrame, { w: viewportW, h: viewportH }, toolbarSize, {
+          avoidRects: topIslandRect && !islandAtBottom ? [topIslandRect] : [],
+        })
       : /** @type {{ x: number, y: number, side: 'below' | 'above' | 'inside' }} */ ({ x: 0, y: 0, side: 'below' }),
   );
   // 색·굵기 패널(R2-FIX-11): 고른 도구 단추 위에 붙는 작은 카드
@@ -2276,7 +2278,12 @@
           { w: viewportW, h: viewportH },
           badgeSize,
           frameVariant === 'window'
-            ? { corner: 'top-right' }
+            ? {
+                corner: 'top-right',
+                avoidRects: toolbarShown
+                  ? [...panelAvoidRects, { x: toolbarPos.x, y: toolbarPos.y, w: toolbarSize.w, h: toolbarSize.h }]
+                  : panelAvoidRects,
+              }
             : {
                 avoidRects: toolbarShown
                   ? [{ x: toolbarPos.x, y: toolbarPos.y, w: toolbarSize.w, h: toolbarSize.h }]
@@ -2384,7 +2391,13 @@
     data-single-surface={singleSurface ? 'true' : undefined}
     data-annot-tool={annotTool ?? undefined}
     data-eyedropper={eyedropperActive ? 'true' : undefined}
-    style:cursor={overlayGripCursor(activeFrame?.state, annotTool, eyedropperActive, gripCss)}
+    style:cursor={overlayGripCursor(
+      activeFrame?.state,
+      annotTool,
+      eyedropperActive,
+      toolbarShown && (overToolbar || overOpts) ? '' : gripCss,
+      effectiveView?.phase === 'drag',
+    )}
     role="application"
     aria-label={t('capture.overlay.label')}
     onpointerdown={handlePointerDown}
@@ -2633,7 +2646,12 @@
 {/if}
 
 {#if fontFallbackNotice}
-  <div class="ink-font-notice" role="status" aria-live="polite">
+  <div
+    class="ink-font-notice"
+    style:top={!islandAtBottom && topIslandRect ? `${Math.round(topIslandRect.y + topIslandRect.h + 8)}px` : undefined}
+    role="status"
+    aria-live="polite"
+  >
     {fontFallbackNotice}
   </div>
 {/if}

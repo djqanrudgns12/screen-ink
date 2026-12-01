@@ -913,10 +913,12 @@
   .ink-brand-icon {
     display: inline-flex;
     flex: none;
+    pointer-events: none;
   }
 
   .ink-brand-meta {
     min-width: 0;
+    pointer-events: none;
   }
 
   .ink-brand-name {

@@ -52,10 +52,16 @@ export function snapWindowPosition(rect, workArea, otherRects = [], threshold = 
     const oy = Number(o.y);
     const ow = Number(o.width);
     const oh = Number(o.height);
-    if (Math.abs(x - (ox + ow)) <= threshold) x = ox + ow;
-    else if (Math.abs(x + width - ox) <= threshold) x = ox - width;
-    if (Math.abs(y - (oy + oh)) <= threshold) y = oy + oh;
-    else if (Math.abs(y + height - oy) <= threshold) y = oy - height;
+    const yNear = y + height >= oy - 32 && y <= oy + oh + 32;
+    const xNear = x + width >= ox - 32 && x <= ox + ow + 32;
+    if (yNear) {
+      if (Math.abs(x - (ox + ow)) <= threshold) x = ox + ow;
+      else if (Math.abs(x + width - ox) <= threshold) x = ox - width;
+    }
+    if (xNear) {
+      if (Math.abs(y - (oy + oh)) <= threshold) y = oy + oh;
+      else if (Math.abs(y + height - oy) <= threshold) y = oy - height;
+    }
   }
   return ensureRectOnScreen({ x, y, width, height }, workArea);
 }

@@ -305,3 +305,16 @@ test('#15 색·굵기 패널: 선택 범위(그릴 자리)를 가리지 않고 �
     false,
   );
 });
+
+test('CAP-27: 상단 섬 avoidRects와 겹치지 않게 툴바 및 F2 크기 배지를 배치한다', () => {
+  const island = computeTopIslandRect(VIEW, { bounds: { x: 0, y: 0, w: 1920, h: 1080 }, work: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 });
+  // 하단이 화면 바닥에 닿아 툴바가 위로 올라갈 때 상단 섬과 겹치면 피해서 배치한다
+  const sel = { x: 760, y: 56, width: 420, height: 1020 };
+  const bar = placeToolbar(sel, VIEW, { w: 320, h: 40 }, { avoidRects: [island] });
+  assert.equal(rectsOverlap({ x: bar.x, y: bar.y, w: 320, h: 40 }, island, 4), false);
+
+  // F2 top-right 배지도 avoidRects(섬·툴바)를 회피한다
+  const winSel = { x: island.x, y: island.y - 8, width: island.w, height: 300 };
+  const badge = placeSizeBadge(winSel, VIEW, { w: 92, h: 24 }, { corner: 'top-right', avoidRects: [island] });
+  assert.equal(rectsOverlap({ x: badge.x, y: badge.y, w: 92, h: 24 }, island, 4), false);
+});

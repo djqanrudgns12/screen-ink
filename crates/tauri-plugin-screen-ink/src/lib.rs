@@ -54,7 +54,8 @@ use tray_art::TrayMode;
 
 // 모든 슉쇽 창이 같은 WebView2 환경을 쓰도록 브라우저 인자를 한 곳에서 정한다.
 fn app_window<R: Runtime>(app: &AppHandle<R>, label: impl Into<String>, url: WebviewUrl) -> WebviewWindowBuilder<'_, R, AppHandle<R>> {
-    let builder = WebviewWindowBuilder::new(app, label, url);
+    let builder = WebviewWindowBuilder::new(app, label, url)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
     #[cfg(windows)]
     let builder = builder.additional_browser_args(concat!(
         // 인자를 직접 주면 Wry 기본값이 교체되므로 메뉴·SmartScreen과 자동 재생 설정을 유지한다.
@@ -919,6 +920,8 @@ fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
         (CAPTURE_TOAST, "plugin.window.captureToast"),
         (pin_toolbar::PIN_TOOLBAR, "plugin.window.pinToolbar"),
         (SETTINGS, "plugin.window.settings"),
+        (WIZARD, "plugin.window.wizard"),
+        (UPDATE, "plugin.window.update"),
         (rec_frame::REC_FRAME, "plugin.window.recFrame"),
         (zoom_hud::LABEL, "plugin.window.zoomHud"),
     ] {
@@ -931,6 +934,8 @@ fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
             let _ = w.set_title(&tr_for(lang, "plugin.window.overlay"));
         } else if label.starts_with(pins::PREFIX) {
             let _ = w.set_title(&tr_for(lang, "plugin.window.pin"));
+        } else if label.starts_with(timer::PREFIX) {
+            let _ = w.set_title(&tr_for(lang, "plugin.window.timer"));
         }
     }
 }
@@ -1280,10 +1285,11 @@ fn place_island<R: Runtime>(w: &tauri::WebviewWindow<R>, target: Option<PhysRect
             let _ = w.set_size(tauri::PhysicalSize::new(r.w as u32, r.h as u32));
         }
     }
-    // 맥: 지금 Space(전체 화면 앱 포함)에 바로 올린다(Tauri show는 나중으로 미룬다)
+    // 맥: 지금 Space(전체 화면 앱 포함)에 바로 올린다(Tauri show는 NSWindow 수준에서 중복 호출하지 않는다)
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
         ink_platform_macos::window::order_front(ns);
+        return;
     }
     let _ = w.show();
 }
@@ -1438,14 +1444,22 @@ fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     {
         *app.state::<PopoverAnchorWin>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray_rect);
     }
-    // 맥: tray-icon 사각형은 "포인트 × 그 화면 배율" → 포인트로 돌려 아이콘 바로 아래에 붙인다(혼합 배율에서도 정확)
+    // 맥: tray-icon 사각형은 OS/Tauri 위치 표현(Logical vs Physical)을 안전하게 포인트로 정규화한다
     #[cfg(target_os = "macos")]
     {
-        let scale = w.scale_factor().unwrap_or(1.0);
-        let p = tray_rect.position.to_physical::<f64>(scale);
-        let z = tray_rect.size.to_physical::<f64>(scale);
-        // 클릭 순간 커서(포인트)로 어느 화면 배율인지 가린다(혼합 배율에서 숫자만으로는 모호)
-        let icon = ink_platform_macos::space().unscale_rect(p.x, p.y, z.width, z.height, Some(ink_platform_macos::display::cursor_pt()));
+        let cursor = ink_platform_macos::display::cursor_pt();
+        let space = ink_platform_macos::space();
+        let icon = match (tray_rect.position, tray_rect.size) {
+            (tauri::Position::Logical(p), tauri::Size::Logical(z)) => {
+                ink_platform_macos::coords::RectF::new(p.x, p.y, z.width, z.height)
+            }
+            _ => {
+                let scale = space.scale_for_rect(ink_platform_macos::coords::RectF::new(cursor.0, cursor.1, 1.0, 1.0));
+                let p = tray_rect.position.to_physical::<f64>(scale);
+                let z = tray_rect.size.to_physical::<f64>(scale);
+                space.unscale_rect(p.x, p.y, z.width, z.height, Some(cursor))
+            }
+        };
         *app.state::<PopoverAnchor>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(icon);
         anchor_popover(app);
     }
@@ -1466,7 +1480,7 @@ fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         s.refresh_environment();
         let st = s.state();
         let dark = chrome::resolve_dark(&st.theme);
-        let _ = app.emit(EVT_STATE, &st);
+        let _ = app.emit_to(POPOVER, EVT_STATE, &st);
         dark
     };
     chrome::apply_class_a(&w, true, dark);
@@ -2195,7 +2209,9 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
             } else {
                 1
             };
-            update::set_onboarding_open(app, first_run);
+            if first_run {
+                update::set_onboarding_open(app, true);
+            }
 
             // 녹화 중 설정 창이 뒤로 가거나 닫히면 전역 키를 바로 되살린다(R2-KEY-REC-2).
             // 창 표시·배치 전에 이벤트 리스너를 먼저 연결해 초기 복원·빠른 조작 이벤트를 빠뜨리지 않는다.
@@ -2239,6 +2255,9 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         capture_and_flush_settings(&h);
                         let clear_onboarding = if let Some(tracker) = h.try_state::<SettingsTracker>() {
                             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if st.generation == gen {
+                                st.closing = true;
+                            }
                             if st.onboarding_gen == Some(gen) {
                                 st.onboarding_gen = None;
                                 true
@@ -2248,7 +2267,7 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         } else {
                             false
                         };
-                        if clear_onboarding {
+                        if clear_onboarding && h.get_webview_window(WIZARD).is_none() {
                             update::set_onboarding_open(&h, false);
                         }
                         #[cfg(target_os = "macos")]
@@ -2280,7 +2299,7 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         if let Some(fr) = reopen {
                             let h_reopen = h.clone();
                             let _ = h.run_on_main_thread(move || open_settings_with(&h_reopen, fr));
-                        } else if clear_onboarding {
+                        } else if clear_onboarding && h.get_webview_window(WIZARD).is_none() {
                             update::set_onboarding_open(&h, false);
                         }
                     }
@@ -2785,6 +2804,11 @@ fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: Stri
     if r.ok && path == "general.autostart" {
         sync_autostart(&app, value.as_bool().unwrap_or(false));
         r.state = ink.lock().state();
+    } else if r.ok && path == "timer.excludeFromCapture" {
+        timer::apply_capture_exclude_all(&app, value.as_bool().unwrap_or(false));
+    } else if r.ok && path == "general.theme" {
+        #[cfg(any(windows, target_os = "macos"))]
+        LAST_THEME_DARK.store(i8::from(chrome::resolve_dark(&r.state.theme)), std::sync::atomic::Ordering::SeqCst);
     }
     if r.ok {
         sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
@@ -4237,6 +4261,12 @@ fn set_capture_toast_focusable<R: Runtime>(app: AppHandle<R>, focusable: bool) -
         if let Some(w) = h.get_webview_window(CAPTURE_TOAST) {
             let _ = w.set_focusable(focusable);
             if focusable {
+                #[cfg(target_os = "macos")]
+                if let Ok(ns) = w.ns_window() {
+                    ink_platform_macos::window::order_front(ns);
+                    ink_platform_macos::window::make_key(ns);
+                    return;
+                }
                 let _ = w.set_focus();
             }
         }
@@ -4276,7 +4306,12 @@ async fn run<R: Runtime>(
     };
     match action.as_str() {
         "settings.open" | "snipaste.howto" => open_settings(&app),
-        "wizard.open" | "firstRun.open" => open_wizard_window(&app, id.unwrap_or(0).min(5) as u8, true),
+        "wizard.open" | "firstRun.open" => {
+            let step = id.unwrap_or(0).min(5) as u8;
+            let h = app.clone();
+            app.run_on_main_thread(move || open_wizard_window(&h, step, true))
+                .map_err(|e| e.to_string())?;
+        }
         "wizard.step" => {
             if let Some(step) = id {
                 let handle = app.clone();
@@ -5194,17 +5229,28 @@ fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+static LAST_THEME_DARK: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+
+#[cfg(any(windows, target_os = "macos"))]
+fn record_last_theme_dark<R: Runtime>(app: &AppHandle<R>) {
+    let pref = app.state::<Ink>().lock().settings().str("general.theme").to_string();
+    LAST_THEME_DARK.store(i8::from(chrome::resolve_dark(&pref)), std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
+    if matches!(ev, SystemEvent::TrayAppearanceChange) {
+        log::debug!("system event {ev:?}");
+        h.state::<Ink>().lock().on_system_event(ev);
+        return;
+    }
     #[cfg(target_os = "macos")]
     if matches!(ev, SystemEvent::ThemeChange) {
-        static LAST_THEME: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
         let pref = h.state::<Ink>().lock().settings().str("general.theme").to_string();
-        let state = (chrome::resolve_dark(&pref), light_taskbar());
-        let mut last = LAST_THEME.lock().unwrap_or_else(|e| e.into_inner());
-        if *last == Some(state) {
+        let next = i8::from(chrome::resolve_dark(&pref));
+        if LAST_THEME_DARK.swap(next, std::sync::atomic::Ordering::SeqCst) == next {
             return;
         }
-        *last = Some(state);
     }
     log::info!("system event {ev:?}");
     let is_display = matches!(ev, SystemEvent::DisplayChange);
@@ -5220,6 +5266,7 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
     match ev {
         SystemEvent::ThemeChange | SystemEvent::Resume | SystemEvent::Unlock | SystemEvent::DisplayChange => {
             let dark = chrome::resolve_dark(&theme_pref);
+            LAST_THEME_DARK.store(i8::from(dark), std::sync::atomic::Ordering::SeqCst);
             chrome::sync_class_a_theme(h, dark);
             chrome::restore_all_transparent_windows(h);
             timer::sync_theme(h, dark);
@@ -5234,6 +5281,8 @@ fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
 
 /// 잠금·절전·디스플레이 변경·테마(R-SYS-3). 사건 스레드 → 메인 스레드로 넘겨 서비스에.
 fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(any(windows, target_os = "macos"))]
+    record_last_theme_dark(app);
     #[cfg(windows)]
     {
         let handle = app.clone();
@@ -5378,6 +5427,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             timer::timer_set_capture_exclude,
             timer::timer_other_rects,
             timer::timer_claim_audio,
+            timer::timer_set_active,
+            timer::timer_force_close_all,
             save_last_with,
             set_capture_toast_focusable,
             report_self_layout,

@@ -266,7 +266,7 @@
     e.stopPropagation();
   }}
 >
-  {#if tip && !dimmed && !panelOpen}
+  {#if tip && !dimmed && !panelOpen && !boardPickerOpen}
     <div
       bind:this={tipEl}
       class="ink-draw-tip"

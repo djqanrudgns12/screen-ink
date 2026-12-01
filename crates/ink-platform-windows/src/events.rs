@@ -281,45 +281,45 @@ pub fn set_window_rect_atomic(hwnd: isize, x: i32, y: i32, w: i32, h: i32, topmo
     unsafe { SetWindowPos(hwnd as HWND, insert_after, x, y, w.max(1), h.max(1), flags) != 0 }
 }
 
+const PIN_TOOLBAR_SUBCLASS_ID: usize = 0x5349_5054;
 static PIN_TOOLBAR_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-static PIN_TOOLBAR_ORIG_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static PIN_TOOLBAR_NOACTIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-unsafe extern "system" fn pin_toolbar_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+unsafe extern "system" fn pin_toolbar_subclass_proc(
+    h: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    uid_subclass: usize,
+    _dw_ref_data: usize,
+) -> LRESULT {
     use std::sync::atomic::Ordering;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, MA_NOACTIVATE, WM_MOUSEACTIVATE};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MA_NOACTIVATE, WM_MOUSEACTIVATE};
     const WM_NCDESTROY: u32 = 0x0082;
 
     if msg == WM_MOUSEACTIVATE && PIN_TOOLBAR_NOACTIVATE.load(Ordering::SeqCst) {
         return MA_NOACTIVATE as LRESULT;
     }
-    let orig = PIN_TOOLBAR_ORIG_WNDPROC.load(Ordering::SeqCst);
     if msg == WM_NCDESTROY {
-        if orig != 0 && PIN_TOOLBAR_HWND.load(Ordering::SeqCst) == h as isize {
-            let _ = SetWindowLongPtrW(h, GWLP_WNDPROC, orig);
-        }
-        PIN_TOOLBAR_HWND.store(0, Ordering::SeqCst);
-        PIN_TOOLBAR_ORIG_WNDPROC.store(0, Ordering::SeqCst);
+        let _ = RemoveWindowSubclass(h, Some(pin_toolbar_subclass_proc), uid_subclass);
+        let _ = PIN_TOOLBAR_HWND.compare_exchange(h as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
-    if orig != 0 {
-        let proc = std::mem::transmute::<isize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(orig);
-        CallWindowProcW(Some(proc), h, msg, w, l)
-    } else {
-        DefWindowProcW(h, msg, w, l)
-    }
+    DefSubclassProc(h, msg, w, l)
 }
 
 /// 외부 서식 팝업(`ink-pinbar`)을 비활성화 도구 창(`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`)으로 만들고
 /// `WM_MOUSEACTIVATE -> MA_NOACTIVATE` 서브클래스를 설치해 일반 클릭 시 노트 포커스·텍스트 선택을 보호한다.
 pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
     use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, GetWindowLongW, SetWindowLongPtrW, SetWindowLongW, GWL_EXSTYLE, GWLP_WNDPROC, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
     if hwnd == 0 {
         return false;
     }
-    // SAFETY: 단일 `ink-pinbar` HWND의 확장 스타일 및 WndProc 서브클래스를 메인 스레드에서 갱신한다.
+    // SAFETY: 단일 `ink-pinbar` HWND의 확장 스타일 및 Shell 서브클래스를 메인 스레드에서 갱신한다.
     unsafe {
         let style = GetWindowLongW(hwnd as HWND, GWL_EXSTYLE);
         if style != 0 {
@@ -329,21 +329,10 @@ pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
             }
         }
         PIN_TOOLBAR_NOACTIVATE.store(true, Ordering::SeqCst);
-        if PIN_TOOLBAR_HWND.load(Ordering::SeqCst) != hwnd {
-            let self_proc = pin_toolbar_wndproc as *const () as isize;
-            let cur = GetWindowLongPtrW(hwnd as HWND, GWLP_WNDPROC);
-            if cur != 0 && cur != self_proc {
-                // 서브클래스 교체 도중 동기 메시지가 들어와도 원 proc가 비어 있지 않도록 먼저 기록한다.
-                PIN_TOOLBAR_HWND.store(hwnd, Ordering::SeqCst);
-                PIN_TOOLBAR_ORIG_WNDPROC.store(cur, Ordering::SeqCst);
-                let prev = SetWindowLongPtrW(hwnd as HWND, GWLP_WNDPROC, self_proc);
-                if prev == 0 {
-                    PIN_TOOLBAR_HWND.store(0, Ordering::SeqCst);
-                    PIN_TOOLBAR_ORIG_WNDPROC.store(0, Ordering::SeqCst);
-                } else if prev != cur {
-                    PIN_TOOLBAR_ORIG_WNDPROC.store(prev, Ordering::SeqCst);
-                }
-            }
+        if PIN_TOOLBAR_HWND.load(Ordering::SeqCst) != hwnd
+            && SetWindowSubclass(hwnd as HWND, Some(pin_toolbar_subclass_proc), PIN_TOOLBAR_SUBCLASS_ID, 0) != 0
+        {
+            PIN_TOOLBAR_HWND.store(hwnd, Ordering::SeqCst);
         }
     }
     true

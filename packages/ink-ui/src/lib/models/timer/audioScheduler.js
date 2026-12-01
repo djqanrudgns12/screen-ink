@@ -120,7 +120,7 @@ export function createTimerAudioScheduler(opts = {}) {
     const c = ensureContext();
     if (!c) return false;
     try {
-      if (c.state === 'suspended') {
+      if (c.state !== 'running') {
         await c.resume();
       }
       setError(null);
@@ -143,9 +143,10 @@ export function createTimerAudioScheduler(opts = {}) {
       if (!c) return null;
       try {
         const res = await fetch(url);
-        if (!res.ok) return null;
+        if (!res.ok || disposed) return null;
         const arr = await res.arrayBuffer();
         const buf = await c.decodeAudioData(arr);
+        if (disposed) return null;
         bufferCache.set(url, buf);
         return buf;
       } catch {
@@ -227,7 +228,7 @@ export function createTimerAudioScheduler(opts = {}) {
     subGain.connect(masterGain);
 
     const myGen = generation;
-    const record = { node: source, gain: subGain, generation: myGen };
+    const record = { node: source, gain: subGain, generation: myGen, role };
     activeNodes.add(record);
     source.onended = () => {
       activeNodes.delete(record);
@@ -273,7 +274,7 @@ export function createTimerAudioScheduler(opts = {}) {
     g.gain.value = isKnob ? 0.32 : 1.0;
     source.connect(g);
     g.connect(masterGain);
-    const record = { node: source, gain: g, generation };
+    const record = { node: source, gain: g, generation, role: isKnob ? 'knob' : role };
     activeNodes.add(record);
     source.onended = () => {
       activeNodes.delete(record);
@@ -295,11 +296,33 @@ export function createTimerAudioScheduler(opts = {}) {
     }
   }
 
+  function cancelTickNodes() {
+    for (const item of [...activeNodes]) {
+      if (item.role !== 'tick') continue;
+      try {
+        item.node.stop(0);
+      } catch {
+        // already stopped
+      }
+      try {
+        item.node.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        item.gain.disconnect();
+      } catch {
+        // ignore
+      }
+      activeNodes.delete(item);
+    }
+  }
+
   function setAudioOwnerAllowed(allowed) {
     audioOwnerAllowed = Boolean(allowed);
     if (!audioOwnerAllowed) {
-      // 소유권을 잃으면 이미 예약된 틱만 취소해도 되므로 현재 세대 초기화
-      cancelPending(false);
+      // 소유권을 잃으면 틱 예약·재생 노드만 정리해 경고음/종료음 재생은 끊지 않는다.
+      cancelTickNodes();
     }
   }
 

@@ -736,6 +736,7 @@
     line-height: 1;
     letter-spacing: 0.14em;
     color: var(--ink-upd-muted);
+    pointer-events: none;
   }
 
   .ink-upd-close {
@@ -781,11 +782,13 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    pointer-events: none;
   }
 
   .ink-upd-hero-copy {
     min-width: 0;
     flex: 1;
+    pointer-events: none;
   }
 
   .ink-upd-title {

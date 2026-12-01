@@ -56,6 +56,8 @@ const COMMANDS: &[&str] = &[
     "timer_set_capture_exclude",
     "timer_other_rects",
     "timer_claim_audio",
+    "timer_set_active",
+    "timer_force_close_all",
     "save_last_with",
     "set_capture_toast_focusable",
     "report_self_layout",

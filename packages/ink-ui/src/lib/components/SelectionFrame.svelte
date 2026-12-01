@@ -466,6 +466,12 @@
     will-change: transform;
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .ink-sel-frame[data-state='afterimage'] {
+      animation: none;
+    }
+  }
+
   @media (forced-colors: active) {
     .ink-sel-quad,
     .ink-sel-edge,

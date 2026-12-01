@@ -613,22 +613,27 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
                     .focused(false);
                 #[cfg(target_os = "macos")]
                 let ov_builder = ov_builder.tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG);
-                match ov_builder.build()
-                {
-                Ok(w) => {
-                    // 프리워밍 show() 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
-                    crate::chrome::apply_class_b(&w, true);
-                    // 웹뷰 표시 상태를 한 번 켜 두고 창만 숨긴다(이후 보이기·숨기기는 Win32로, 렌더러는 깨어 있게).
-                    // 내용이 투명하므로 이 순간에도 화면에는 아무것도 보이지 않는다.
-                    let _ = w.show();
-                    let _ = show_raw(&w, false);
-                    w
+                match ov_builder.build() {
+                    Ok(w) => {
+                        // 맥: 프리웜 show() 전에 Role::Overlay 및 모니터 배치를 적용해 일반 창/타 Space 노출을 막는다.
+                        #[cfg(target_os = "macos")]
+                        if let Ok(ns) = w.ns_window() {
+                            ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Overlay);
+                            let _ = ink_platform_macos::window::place(ns, &space, m.bounds);
+                        }
+                        // 프리워밍 show() 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
+                        crate::chrome::apply_class_b(&w, true);
+                        // 웹뷰 표시 상태를 한 번 켜 두고 창만 숨긴다(이후 보이기·숨기기는 Win32로, 렌더러는 깨어 있게).
+                        // 내용이 투명하므로 이 순간에도 화면에는 아무것도 보이지 않는다.
+                        let _ = w.show();
+                        let _ = show_raw(&w, false);
+                        w
+                    }
+                    Err(e) => {
+                        log::error!("overlay window {l}: {e}");
+                        continue;
+                    }
                 }
-                Err(e) => {
-                    log::error!("overlay window {l}: {e}");
-                    continue;
-                }
-            }
             }
         };
         // 맥: 계약 물리 px → 그 화면 포인트로 직접 놓는다(혼합 배율 배치는 Tauri 물리 좌표와 다르다).
@@ -1147,11 +1152,12 @@ pub(crate) fn show_raw<R: Runtime>(w: &tauri::WebviewWindow<R>, show: bool) -> t
         Ok(())
     }
     // 맥: Tauri show()는 맨 앞으로 올리기를 나중으로 미룬다 → 그 전에 활성화하면 우리 창이 있던 다른 Space로
-    // 넘어간다. 지금 Space에 바로 올린 뒤 Tauri 상태를 맞춘다.
+    // 넘어간다. 지금 Space에 바로 올리고 Tauri show() 중복 호출은 피한다.
     #[cfg(target_os = "macos")]
     if show {
         if let Ok(ns) = w.ns_window() {
             ink_platform_macos::window::order_front(ns);
+            return Ok(());
         }
     }
     #[cfg(not(windows))]

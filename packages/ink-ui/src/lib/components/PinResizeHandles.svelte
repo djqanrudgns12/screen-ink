@@ -139,7 +139,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onWinKey} onkeyup={onWinKey} onblur={finishDrag} />
+<svelte:window onkeydown={onWinKey} onkeyup={onWinKey} onpointermove={handleMove} onpointerup={handleUp} onblur={finishDrag} />
 
 {#if !disabled}
   <div class="ink-pin-handles" class:ink-pin-handles-cues={showEdgeCues || Boolean(draggingDir) || active} aria-hidden="true">

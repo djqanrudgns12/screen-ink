@@ -62,6 +62,8 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-timer-set-capture-exclude`
 - `allow-timer-other-rects`
 - `allow-timer-claim-audio`
+- `allow-timer-set-active`
+- `allow-timer-force-close-all`
 - `allow-save-last-with`
 - `allow-set-capture-toast-focusable`
 - `allow-report-self-layout`
@@ -1510,6 +1512,32 @@ Denies the timer_claim_audio command without any pre-configured scope.
 <tr>
 <td>
 
+`screen-ink:allow-timer-force-close-all`
+
+</td>
+<td>
+
+Enables the timer_force_close_all command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-force-close-all`
+
+</td>
+<td>
+
+Denies the timer_force_close_all command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `screen-ink:allow-timer-other-rects`
 
 </td>
@@ -1555,6 +1583,32 @@ Enables the timer_ready command without any pre-configured scope.
 <td>
 
 Denies the timer_ready command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-timer-set-active`
+
+</td>
+<td>
+
+Enables the timer_set_active command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-timer-set-active`
+
+</td>
+<td>
+
+Denies the timer_set_active command without any pre-configured scope.
 
 </td>
 </tr>

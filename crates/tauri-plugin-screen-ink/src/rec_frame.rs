@@ -201,7 +201,6 @@ fn apply_rect<R: Runtime>(app: &AppHandle<R>, want: Option<PhysRect>) {
                 let _ = app.emit_to(REC_FRAME, EVT_REC_FRAME, place);
                 if need_window_move {
                     ink_platform_macos::window::order_front(ns);
-                    let _ = w.show();
                 }
                 return;
             }

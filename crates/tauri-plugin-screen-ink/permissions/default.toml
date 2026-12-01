@@ -61,6 +61,8 @@ permissions = [
   "allow-timer-set-capture-exclude",
   "allow-timer-other-rects",
   "allow-timer-claim-audio",
+  "allow-timer-set-active",
+  "allow-timer-force-close-all",
   "allow-save-last-with",
   "allow-set-capture-toast-focusable",
   "allow-report-self-layout",

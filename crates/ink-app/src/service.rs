@@ -1725,7 +1725,7 @@ impl InkService {
                 self.prepare_overlays();
                 self.flush_deferred_pins();
             }
-            SystemEvent::ThemeChange => self.emit_state(),
+            SystemEvent::ThemeChange | SystemEvent::TrayAppearanceChange => self.emit_state(),
         }
     }
 

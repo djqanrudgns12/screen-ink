@@ -651,7 +651,7 @@ impl InkService {
                 self.end_zoom();
                 self.island(IslandEvent::new(IslandKind::Info, self.t("island.zoom.displayChanged")));
             }
-            SystemEvent::Unlock | SystemEvent::Resume | SystemEvent::ThemeChange => {}
+            SystemEvent::Unlock | SystemEvent::Resume | SystemEvent::TrayAppearanceChange | SystemEvent::ThemeChange => {}
         }
     }
 

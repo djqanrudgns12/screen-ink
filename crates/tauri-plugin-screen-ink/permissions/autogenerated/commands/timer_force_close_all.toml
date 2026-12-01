@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-timer-force-close-all"
+description = "Enables the timer_force_close_all command without any pre-configured scope."
+commands.allow = ["timer_force_close_all"]
+
+[[permission]]
+identifier = "deny-timer-force-close-all"
+description = "Denies the timer_force_close_all command without any pre-configured scope."
+commands.deny = ["timer_force_close_all"]

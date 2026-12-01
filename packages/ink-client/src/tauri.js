@@ -195,6 +195,8 @@ export function createTauriClient(opts = {}) {
     timerSetCaptureExclude: (exclude) => cmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
     timerOtherRects: () => cmd('timer_other_rects'),
     timerClaimAudio: (kind) => cmd('timer_claim_audio', { kind }),
+    timerSetActive: (active) => cmd('timer_set_active', { active: Boolean(active) }),
+    timerForceCloseAll: () => cmd('timer_force_close_all'),
     reportSelfLayout: (payload) => cmd('report_self_layout', payload),
     getUpdateCheckResult: (requestId) => cmd('get_update_check_result', { requestId }),
     uiLog: (level, message) => cmd('ui_log', { level, message: String(message ?? '').slice(0, 400) }).catch(() => {}),

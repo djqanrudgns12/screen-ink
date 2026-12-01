@@ -584,4 +584,12 @@
     box-shadow: var(--ink-tip-shadow);
     z-index: 20;
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ink-toolbar-btn,
+    .ink-toolbar-caret,
+    .ink-toolbar-style-dot {
+      transition: none;
+    }
+  }
 </style>

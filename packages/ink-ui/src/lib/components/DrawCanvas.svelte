@@ -547,10 +547,10 @@
   function resetToolbarIdle() {
     if (toolbarIdleTimer !== null) clearTimeout(toolbarIdleTimer);
     toolbarIdleDim = false;
-    if (!toolbar || toolbarHidden || overToolbar || overPanel || panelOpen || nearToolbar) return;
+    if (!toolbar || toolbarHidden || overToolbar || overPanel || overBoardPicker || panelOpen || boardPickerOpen || nearToolbar) return;
     toolbarIdleTimer = setTimeout(() => {
       toolbarIdleTimer = null;
-      if (!overToolbar && !overPanel && !panelOpen && !nearToolbar) {
+      if (!overToolbar && !overPanel && !overBoardPicker && !panelOpen && !boardPickerOpen && !nearToolbar) {
         toolbarIdleDim = true;
       }
     }, DRAW_TOOLBAR_IDLE_MS);
@@ -598,6 +598,13 @@
       altKey: parent.altKey,
       metaKey: parent.metaKey,
     };
+  }
+
+  /** @param {HTMLElement} node */
+  function initRingPos(node) {
+    if (hasRingPos) {
+      node.style.transform = `translate(${ringX}px, ${ringY}px)`;
+    }
   }
 
   /** @param {PointerEvent | MouseEvent} ev */
@@ -729,7 +736,7 @@
       schedule();
     }
     moveRing(ev);
-    if (!overToolbar && !overPanel && !eyedropperActive) ringVisible = true;
+    if (!overToolbar && !overPanel && !overBoardPicker && !eyedropperActive) ringVisible = true;
     if (engine.needsTick()) schedule();
   }
 
@@ -880,7 +887,7 @@
   function handleKeyDown(ev) {
     if (disabled || !keyboard) return;
     if ((ev.isComposing || ev.keyCode === 229) && (ev.code === 'Escape' || ev.key === 'Escape')) return;
-    if (toolbar && !ev.isComposing) {
+    if (toolbar && !ev.isComposing && ev.keyCode !== 229) {
       const esc = ev.code === 'Escape' || ev.key === 'Escape';
       if (boardPickerOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
         ev.preventDefault();
@@ -1361,7 +1368,7 @@
       left: p.vx,
       top: p.vy,
       fontSize: fs,
-      width: m.w * viewState.s + fs,
+      width: Math.max(m.w * viewState.s + fs * 1.5, taEl?.scrollWidth ?? 0),
       height: Math.max(m.h, editing.fontSize * TEXT_LINE_HEIGHT) * viewState.s,
       color: resolveInkColor(editing.color, bgState, { tool: 'text', minimalSafeOnly: !autoInkColorState }),
       family: fam,
@@ -1376,7 +1383,21 @@
       ringX = initialCursor.x;
       ringY = initialCursor.y;
       hasRingPos = true;
-      ringVisible = true;
+      const barRect = toolbar && !toolbarHidden ? toolbarRef?.getBarRect?.() : null;
+      const onBar = Boolean(
+        barRect &&
+          barRect.width > 0 &&
+          initialCursor.x >= barRect.left - rootRect.left &&
+          initialCursor.x <= barRect.right - rootRect.left &&
+          initialCursor.y >= barRect.top - rootRect.top &&
+          initialCursor.y <= barRect.bottom - rootRect.top,
+      );
+      if (onBar) {
+        overToolbar = true;
+        ringVisible = false;
+      } else {
+        ringVisible = true;
+      }
     }
     if (ringEl && hasRingPos) {
       ringEl.style.transform = `translate(${ringX}px, ${ringY}px)`;
@@ -1518,6 +1539,7 @@
   {#if cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !eyedropperActive}
     <div
       bind:this={ringEl}
+      use:initRingPos
       class="ink-draw-ring"
       data-kind={ring.kind}
       data-eraser={ring.kind === 'eraser' ? 'true' : undefined}
@@ -1630,6 +1652,13 @@
         type="button"
         class="ink-draw-restore-chip ink-draw-ui"
         aria-label={toolbarToggleKey ? `${t('draw.toolbar.show')} (${toolbarToggleKey})` : t('draw.toolbar.show')}
+        onpointerenter={() => {
+          overToolbar = true;
+          ringVisible = false;
+        }}
+        onpointerleave={() => {
+          overToolbar = false;
+        }}
         onpointerdown={(e) => e.stopPropagation()}
         onclick={(e) => {
           e.stopPropagation();

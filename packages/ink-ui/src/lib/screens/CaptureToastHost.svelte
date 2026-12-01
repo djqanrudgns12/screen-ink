@@ -237,6 +237,7 @@
     else startFrameLoop();
 
     await tick();
+    if (toastDisposed) return;
     syncCardBounds();
   }
 
@@ -353,6 +354,8 @@
     }
   }
 
+  let toastDisposed = false;
+
   onMount(() => {
     let disposed = false;
     client.getState().then((s) => {
@@ -407,6 +410,7 @@
   });
 
   onDestroy(() => {
+    toastDisposed = true;
     stopFrameLoop();
     clearExitTimer();
     clearSavingState();

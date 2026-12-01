@@ -457,4 +457,9 @@ test('결함 A: 범위 고르기 중에는 중복 하단 안내 알약을 띄우
   // CaptureOverlay.svelte가 고르기 안내('capture.hint.picking')를 직접 띄우지 않고 모델을 쓰는지 검증
   assert.match(CAPTURE_OVERLAY_SVELTE, /resolveCaptureStageHint/);
   assert.doesNotMatch(CAPTURE_OVERLAY_SVELTE, /capture\.hint\.picking/);
+
+  // CAP-26: 확정 영역 핸들 드래그(phase === 'drag') 중에도 리사이즈 커서가 유지된다
+  assert.equal(overlayGripCursor('picking', null, false, 'nwse-resize', true), 'nwse-resize');
+  assert.equal(overlayGripCursor('picking', null, false, 'nwse-resize', false), undefined);
+  assert.equal(overlayGripCursor('confirmed', 'pen', false, 'nwse-resize', true), undefined);
 });

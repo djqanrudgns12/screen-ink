@@ -91,6 +91,8 @@
   let syncActiveLoops = () => {};
   let completionClaiming = false;
   let completedTrackedForRun = false;
+  /** @type {number | null} */
+  let startedAtWallMs = null;
   let boundaryError = $state(null);
   /** @type {HTMLElement | null} */
   let shellEl = $state(null);
@@ -135,6 +137,10 @@
 
   let evalState = $derived(evaluateTimer(snap, nowMs));
   let surface = $derived(classifyTimerSurface(winW, winH));
+
+  $effect(() => {
+    void client.timerSetActive?.(evalState.hasActiveSession)?.catch?.(() => {});
+  });
   let activePlan = $derived(computeAlarmPlan({
     mode: snap.mode,
     totalMs: snap.totalMs,
@@ -182,11 +188,15 @@
   async function applyBoundsTwoPass(rect) {
     if (!tauriWindow || !rect) return;
     armProgrammaticLock();
-    const { LogicalPosition, LogicalSize } = await import('@tauri-apps/api/window');
-    await tauriWindow.setPosition(new LogicalPosition(rect.x, rect.y)).catch(() => {});
-    await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
-    // DPI 다른 모니터 경계 교차 시 OS 스케일 보정용 2-pass 크기 재적용
-    await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
+    try {
+      const { LogicalPosition, LogicalSize } = await import('@tauri-apps/api/window');
+      await tauriWindow.setPosition(new LogicalPosition(rect.x, rect.y)).catch(() => {});
+      await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
+      // DPI 다른 모니터 경계 교차 시 OS 스케일 보정용 2-pass 크기 재적용
+      await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
+    } finally {
+      armProgrammaticLock();
+    }
   }
 
   async function refreshCurrentBounds(isSnugNow = false) {
@@ -254,6 +264,54 @@
               height: mon.workArea.size.height / mon.scaleFactor,
             }
           : { x: 0, y: 0, width: window.screen?.availWidth || 1440, height: window.screen?.availHeight || 900 };
+        if (platform === 'windows') {
+          const { PhysicalPosition } = await import('@tauri-apps/api/window');
+          const currentPhys = {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+          };
+          const waPhys = mon?.workArea
+            ? {
+                x: mon.workArea.position.x,
+                y: mon.workArea.position.y,
+                width: mon.workArea.size.width,
+                height: mon.workArea.size.height,
+              }
+            : {
+                x: Math.round(wa.x * scale),
+                y: Math.round(wa.y * scale),
+                width: Math.round(wa.width * scale),
+                height: Math.round(wa.height * scale),
+              };
+          const otherPhys = (otherRects || []).map((r) => ({
+            label: r.label,
+            x: Number.isFinite(r.physX) ? r.physX : r.x * scale,
+            y: Number.isFinite(r.physY) ? r.physY : r.y * scale,
+            width: Number.isFinite(r.physW) ? r.physW : r.width * scale,
+            height: Number.isFinite(r.physH) ? r.physH : r.height * scale,
+          }));
+          const snappedPhys = snapWindowPosition(currentPhys, waPhys, otherPhys, Math.max(8, Math.round(12 * scale)));
+          if (Math.abs(snappedPhys.x - currentPhys.x) > 1 || Math.abs(snappedPhys.y - currentPhys.y) > 1) {
+            armProgrammaticLock();
+            try {
+              await tauriWindow.setPosition(new PhysicalPosition(snappedPhys.x, snappedPhys.y)).catch(() => {});
+            } finally {
+              armProgrammaticLock();
+            }
+          }
+          modeTracker.recordBounds(
+            {
+              x: snappedPhys.x / scale,
+              y: snappedPhys.y / scale,
+              width: snappedPhys.width / scale,
+              height: snappedPhys.height / scale,
+            },
+            surface.snugWidget || widgetMode,
+          );
+          return;
+        }
         const snapped = snapWindowPosition(current, wa, otherRects);
         if (Math.abs(snapped.x - current.x) > 1 || Math.abs(snapped.y - current.y) > 1) {
           await applyBoundsTwoPass(snapped);
@@ -283,18 +341,18 @@
     if (startPauseInFlight) return;
     startPauseInFlight = true;
     try {
-      const t = performance.now();
-      nowMs = t;
-      await audio.unlock();
-      preloadSelectedAudio();
-
       if (snap.running) {
-        snap = pauseTimer(snap, t);
+        const tPause = performance.now();
+        nowMs = tPause;
+        snap = pauseTimer(snap, tPause);
+        startedAtWallMs = null;
         audio.cancelPending(true);
-        flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
+        flipQueue.cancelAll(evaluateTimer(snap, tPause).parts.digits);
         flipSlots = flipQueue.snapshot();
         trackTimerRunAction('pause');
       } else {
+        await audio.unlock();
+        preloadSelectedAudio();
         completionClaiming = false;
         completedTrackedForRun = false;
         const resumed =
@@ -303,7 +361,10 @@
             : snap.baseRemainingMs > 0 && snap.baseRemainingMs < snap.totalMs;
         audio.resetDedupeKeys();
         await syncAudioOwnershipOnStart();
-        snap = startTimer(snap, t);
+        const tStart = performance.now();
+        nowMs = tStart;
+        startedAtWallMs = Date.now();
+        snap = startTimer(snap, tStart);
         trackTimerRunAction(resumed ? 'resume' : 'start');
       }
       syncActiveLoops();
@@ -318,6 +379,7 @@
     audio.cancelPending(true);
     completionClaiming = false;
     completedTrackedForRun = false;
+    startedAtWallMs = null;
     snap = resetTimer(snap);
     const ev = evaluateTimer(snap, t);
     flipQueue.cancelAll(ev.parts.digits);
@@ -348,6 +410,7 @@
     const t = performance.now();
     nowMs = t;
     audio.cancelPending(true);
+    startedAtWallMs = null;
     snap = switchTimerMode(snap, mode === TIMER_MODES.STOPWATCH ? TIMER_MODES.STOPWATCH : TIMER_MODES.COUNTDOWN, t);
     flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
     flipSlots = flipQueue.snapshot();
@@ -359,6 +422,7 @@
     nowMs = t;
     audio.cancelPending(true);
     completionClaiming = false;
+    startedAtWallMs = null;
     snap = setCountdownDurationSec(snap, sec);
     const ev = evaluateTimer(snap, t);
     flipQueue.cancelAll(ev.parts.digits);
@@ -371,6 +435,10 @@
     nowMs = t;
     const next = adjustCountdownSeconds(snap, deltaSec, t);
     snap = next;
+    if (next.running) {
+      startedAtWallMs = Date.now();
+      audio.cancelPending(true);
+    }
     const ev = evaluateTimer(next, t);
     if (snap.face === 'flip') {
       if (flipQueue.updateDigits(ev.parts.digits, t, { immediate: reducedMotion })) {
@@ -528,16 +596,37 @@
 
   function handleConfirmCloseAll(yes) {
     confirmCloseAllOpen = false;
-    if (yes) void closeSelfCleanly();
+    if (yes) {
+      if (typeof client.timerForceCloseAll === 'function') {
+        void client.timerForceCloseAll().catch(() => {
+          void closeSelfCleanly();
+        });
+      } else {
+        void closeSelfCleanly();
+      }
+    }
   }
 
   async function handleSystemResume(tNow) {
-    if (!snap.running || snap.mode !== TIMER_MODES.COUNTDOWN || snap.startedAtMs == null) return;
+    await audio.unlock();
+    if (!snap.running || snap.startedAtMs == null) return;
+    const monoElapsed = Math.max(0, tNow - snap.startedAtMs);
+    const wallElapsed = startedAtWallMs != null ? Math.max(0, Date.now() - startedAtWallMs) : monoElapsed;
+    const driftMs = wallElapsed - monoElapsed;
+    if (driftMs > 1500) {
+      snap = { ...snap, startedAtMs: snap.startedAtMs - driftMs };
+      nowMs = tNow;
+    }
+    if (snap.mode !== TIMER_MODES.COUNTDOWN) {
+      audio.cancelPending(true);
+      return;
+    }
     const rawRem = snap.baseRemainingMs - (tNow - snap.startedAtMs);
     if (rawRem <= 0) {
       const overdueMs = Math.abs(rawRem);
       const rec = resolveResumeRecovery(overdueMs);
       audio.cancelPending(true);
+      startedAtWallMs = null;
       snap = completeTimer(snap, tNow);
       if (!completedTrackedForRun) {
         completedTrackedForRun = true;
@@ -686,7 +775,9 @@
       } else if (ev.type === 'systemPower' && ev.kind === 'resume') {
         void handleSystemResume(performance.now());
       } else if (ev.type === 'timerCloseAll') {
-        if (evalState.hasActiveSession && (!ev.promptOwner || ev.promptOwner === windowLabel)) {
+        if (ev.force) {
+          void closeSelfCleanly();
+        } else if (evalState.hasActiveSession && (!ev.promptOwner || ev.promptOwner === windowLabel)) {
           confirmCloseAllOpen = true;
         } else if (!evalState.hasActiveSession) {
           void closeSelfCleanly();
@@ -757,6 +848,7 @@
       if (snap.running && snap.mode === TIMER_MODES.COUNTDOWN && curEval.remainingMs <= 0 && !completionClaiming) {
         completionClaiming = true;
         audio.cancelPending(true);
+        startedAtWallMs = null;
         snap = completeTimer(snap, tNow);
         if (!completedTrackedForRun) {
           completedTrackedForRun = true;

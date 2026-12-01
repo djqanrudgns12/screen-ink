@@ -452,7 +452,22 @@ pub(super) fn open_window_with_focus<R: Runtime>(
         if let Some(w) = h.get_webview_window(UPDATE) {
             crate::chrome::apply_update_chrome(&w, dark);
             let _ = w.emit(EVT_UPDATE, current_state_envelope());
-            let _ = w.center();
+            let already_visible_in_work_area = w.is_visible().unwrap_or(false)
+                && match (w.outer_position(), w.outer_size(), w.current_monitor()) {
+                    (Ok(pos), Ok(sz), Ok(Some(mon))) => {
+                        let wa = mon.work_area();
+                        let cx = pos.x + sz.width as i32 / 2;
+                        let cy = pos.y + sz.height as i32 / 2;
+                        cx >= wa.position.x
+                            && cx < wa.position.x + wa.size.width as i32
+                            && cy >= wa.position.y
+                            && cy < wa.position.y + wa.size.height as i32
+                    }
+                    _ => false,
+                };
+            if !already_visible_in_work_area {
+                let _ = w.center();
+            }
             let shown = show_update_window(&w, focus);
             coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult {
                 ticket,

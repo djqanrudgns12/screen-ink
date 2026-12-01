@@ -295,4 +295,19 @@ test('글꼴 실측 · 스마트 타이포 · 한국어 Anti-Orphan · 창 3경�
   const snapped = snapWindowPosition({ x: 5, y: 6, width: 300, height: 200 }, { x: 0, y: 0, width: 1920, height: 1080 });
   assert.equal(snapped.x, 0);
   assert.equal(snapped.y, 0);
+
+  // LC-29: 멀리 떨어진 창에는 자석 스냅하지 않고, 인접 구간만 스냅한다
+  const farOther = [{ x: 400, y: 700, width: 300, height: 200 }];
+  const notSnappedX = snapWindowPosition({ x: 705, y: 100, width: 300, height: 200 }, { x: 0, y: 0, width: 1920, height: 1080 }, farOther);
+  assert.equal(notSnappedX.x, 705);
+  const nearOther = [{ x: 400, y: 120, width: 300, height: 200 }];
+  const snappedX = snapWindowPosition({ x: 706, y: 100, width: 300, height: 200 }, { x: 0, y: 0, width: 1920, height: 1080 }, nearOther);
+  assert.equal(snappedX.x, 700);
+
+  // LC-17: 실행 중 + 시간 조절 시 warningFired가 재무장된다
+  const baseRun = startTimer(createTimerSnapshot({ defaultDurationSec: 30 }), 1000);
+  const fired = { ...baseRun, warningFired: true };
+  const adjustedUp = adjustCountdownSeconds(fired, 15, 2000);
+  assert.equal(adjustedUp.running, true);
+  assert.equal(adjustedUp.warningFired, false);
 });

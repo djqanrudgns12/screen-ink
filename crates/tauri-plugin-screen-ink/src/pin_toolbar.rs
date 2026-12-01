@@ -185,6 +185,11 @@ fn apply_toolbar_focusable<R: Runtime>(app: &AppHandle<R>, focusable: bool) {
     {
         let _ = w.set_focusable(focusable);
         if focusable {
+            if let Ok(ns) = w.ns_window() {
+                ink_platform_macos::window::order_front(ns);
+                ink_platform_macos::window::make_key(ns);
+                return;
+            }
             let _ = w.set_focus();
         }
     }

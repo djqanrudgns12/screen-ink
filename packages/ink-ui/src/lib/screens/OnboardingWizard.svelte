@@ -228,6 +228,7 @@
     if (permissions != null && permissions.screen && permissions.accessibility) return;
     void client.run('perm.refresh');
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void client.run('perm.refresh');
     }, 1000);
     return () => clearInterval(timer);
@@ -1354,6 +1355,7 @@
   .wiz-brand-icon {
     display: inline-flex;
     flex: none;
+    pointer-events: none;
   }
 
   .wiz-brand-name {
@@ -1361,6 +1363,7 @@
     font-weight: 600;
     color: var(--ink-text);
     white-space: nowrap;
+    pointer-events: none;
   }
 
   .wiz-replay-pill {
@@ -1371,6 +1374,7 @@
     font-size: 11px;
     font-weight: 600;
     white-space: nowrap;
+    pointer-events: none;
   }
 
   .wiz-rail {
