@@ -1,0 +1,468 @@
+/**
+ * PRD 12 §7 8대 릴리스 검증 스크립트.
+ *
+ * 모드:
+ *   --check-store-pe <exe-or-msix>       Store PE/MSIX 내 외부 업데이터 문자열 0건 검사
+ *   --local <dir> --tag vX.Y.Z           스테이징된 로컬 산출물 전체 검증
+ *   --draft <tag>                        GitHub Draft 릴리스 다운로드 후 전체 검증
+ *   --live <tag>                         공개된 latest/download/ 피드 비인증 HTTP 검증
+ */
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
+import { verifySignature } from './lib/minisign.mjs';
+import { extractRustPubkeys } from './sign-release-feeds.mjs';
+
+const REPO_URL = 'https://github.com/djqanrudgns12/screen-ink';
+const FORBIDDEN_STORE_STRINGS = [
+  'latest-win-exe.json',
+  'Shookshok-Updater',
+  'releases/latest/download/latest-win-exe',
+];
+const FORBIDDEN_PUBLIC_ASSET_PATTERNS = [
+  /^latest-win\.json$/i,
+  /\.appinstaller$/i,
+  /\.msix$/i,
+];
+const REQUIRED_PORTABLE_ENTRIES = ['Shookshok.exe', 'Shookshok.portable', 'LICENSE'];
+
+/**
+ * 순수 Node.js로 ZIP 중앙 디렉터리와 엔트리 바이트 추출 기능을 제공한다(크로스플랫폼).
+ * @param {Buffer} buf
+ */
+export function parseZipEntries(buf) {
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minOffset; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('올바른 ZIP 파일이 아닙니다(EOCD 누락).');
+  }
+  let totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  // ZIP64(MakeAppx가 만드는 MSIX 포함): EOCD 값이 0xFFFF/0xFFFFFFFF이면 ZIP64 EOCD 로케이터 → ZIP64 EOCD에서 실제 값을 읽는다.
+  const locatorOffset = eocdOffset - 20;
+  if (locatorOffset >= 0 && buf.readUInt32LE(locatorOffset) === 0x07064b50) {
+    const z64Offset = Number(buf.readBigUInt64LE(locatorOffset + 8));
+    if (z64Offset + 56 > buf.length || buf.readUInt32LE(z64Offset) !== 0x06064b50) {
+      throw new Error('ZIP64 끝 레코드가 손상되었습니다.');
+    }
+    totalEntries = Number(buf.readBigUInt64LE(z64Offset + 32));
+    cdOffset = Number(buf.readBigUInt64LE(z64Offset + 48));
+  }
+  const entries = [];
+  let ptr = cdOffset;
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (ptr + 46 > buf.length || buf.readUInt32LE(ptr) !== 0x02014b50) {
+      throw new Error('ZIP 중앙 디렉터리가 손상되었습니다.');
+    }
+    const method = buf.readUInt16LE(ptr + 10);
+    let compressedSize = buf.readUInt32LE(ptr + 20);
+    const uncompressedSize32 = buf.readUInt32LE(ptr + 24);
+    const nameLen = buf.readUInt16LE(ptr + 28);
+    const extraLen = buf.readUInt16LE(ptr + 30);
+    const commentLen = buf.readUInt16LE(ptr + 32);
+    let localHeaderOffset = buf.readUInt32LE(ptr + 42);
+    const name = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+    // ZIP64 확장 필드(0x0001): 0xFFFFFFFF인 값만 원래 크기·압축 크기·로컬 헤더 위치 순서로 들어 있다.
+    let ex = ptr + 46 + nameLen;
+    const exEnd = ex + extraLen;
+    while (ex + 4 <= exEnd) {
+      const id = buf.readUInt16LE(ex);
+      const size = buf.readUInt16LE(ex + 2);
+      if (id === 0x0001) {
+        let p = ex + 4;
+        if (uncompressedSize32 === 0xffffffff) p += 8;
+        if (compressedSize === 0xffffffff) {
+          compressedSize = Number(buf.readBigUInt64LE(p));
+          p += 8;
+        }
+        if (localHeaderOffset === 0xffffffff) {
+          localHeaderOffset = Number(buf.readBigUInt64LE(p));
+        }
+        break;
+      }
+      ex += 4 + size;
+    }
+    entries.push({ name, method, compressedSize, localHeaderOffset });
+    ptr += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+export function extractZipEntryBuffer(zipBuf, entry) {
+  const lh = entry.localHeaderOffset;
+  if (zipBuf.readUInt32LE(lh) !== 0x04034b50) {
+    throw new Error(`ZIP 로컬 헤더 손상: ${entry.name}`);
+  }
+  const nameLen = zipBuf.readUInt16LE(lh + 26);
+  const extraLen = zipBuf.readUInt16LE(lh + 28);
+  const dataStart = lh + 30 + nameLen + extraLen;
+  const compressed = zipBuf.subarray(dataStart, dataStart + entry.compressedSize);
+  if (entry.method === 0) return Buffer.from(compressed);
+  if (entry.method === 8) return inflateRawSync(compressed);
+  throw new Error(`지원하지 않는 ZIP 압축 방식(${entry.method}): ${entry.name}`);
+}
+
+/**
+ * Store EXE 또는 Store MSIX 내부 `screen-ink.exe`/`Shookshok.exe`에 외부 업데이터 문자열이 없는지 검사한다.
+ * @param {string} targetPath
+ */
+export function checkStorePe(targetPath) {
+  if (!fs.existsSync(targetPath)) {
+    throw new Error(`Store 바이너리를 찾을 수 없습니다: ${targetPath}`);
+  }
+  let peBytes = fs.readFileSync(targetPath);
+  if (targetPath.toLowerCase().endsWith('.msix') || targetPath.toLowerCase().endsWith('.zip')) {
+    const entries = parseZipEntries(peBytes);
+    const exeEntry = entries.find((e) => /(?:^|\/)(?:screen-ink|shookshok)\.exe$/i.test(e.name));
+    if (!exeEntry) {
+      throw new Error(`MSIX/ZIP 안에서 앱 실행 파일(.exe)을 찾지 못했습니다: ${targetPath}`);
+    }
+    peBytes = extractZipEntryBuffer(peBytes, exeEntry);
+  }
+  if (peBytes.length < 2 || peBytes.readUInt16LE(0) !== 0x5a4d) {
+    throw new Error(`유효한 Windows PE 파일(MZ 헤더)이 아닙니다: ${targetPath}`);
+  }
+  const hits = [];
+  for (const needle of FORBIDDEN_STORE_STRINGS) {
+    if (peBytes.includes(Buffer.from(needle, 'utf8')) || peBytes.includes(Buffer.from(needle, 'utf16le'))) {
+      hits.push(needle);
+    }
+  }
+  if (hits.length > 0) {
+    throw new Error(`Store 격리 위반: ${targetPath} 안에 외부 업데이터 문자열 발견 -> ${hits.join(', ')}`);
+  }
+  return { ok: true, sizeBytes: peBytes.length };
+}
+
+function sha256Hex(buf) {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+function verifyWithAnyKey(bytes, sigText, pubkeys) {
+  let lastErr;
+  for (const pk of pubkeys) {
+    try {
+      return verifySignature(bytes, sigText, pk.publicKeyBase64);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('일치하는 활성 공개키가 없습니다.');
+}
+
+function checkAuthenticodeStateWindows(filePath) {
+  const escaped = filePath.replace(/'/g, "''");
+  const script = `
+    $sig = Get-AuthenticodeSignature -LiteralPath '${escaped}'
+    [pscustomobject]@{
+      status = [string]$sig.Status
+      hasTimestamp = [bool]$sig.TimeStamperCertificate
+    } | ConvertTo-Json -Compress
+  `;
+  const raw = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return JSON.parse(raw.trim());
+}
+
+/**
+ * 스테이징 폴더(`--local`)에 모인 릴리스 자산을 PRD §7 규칙으로 전수 검사한다.
+ */
+export function verifyLocalStage({
+  dir,
+  tag,
+  storeExe = null,
+  storeMsix = null,
+  requireMac = false,
+  expectSigned = false,
+  expectUnsigned = false,
+  rustKeysPath = null,
+  pubkeys = null,
+  allowLocalUrls = false,
+  now = new Date(),
+  tauriConfPath = null,
+}) {
+  const version = String(tag ?? '').trim().replace(/^[vV]/, '');
+  if (!/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(`버전 태그 형식이 올바르지 않습니다(vX.Y.Z 필요): ${tag}`);
+  }
+  if (tauriConfPath && fs.existsSync(tauriConfPath)) {
+    const conf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
+    if (conf.version !== version) {
+      throw new Error(`tauri.conf.json 버전(${conf.version})과 태그(${version})가 다릅니다.`);
+    }
+  }
+
+  const files = fs.readdirSync(dir);
+  for (const f of files) {
+    if (FORBIDDEN_PUBLIC_ASSET_PATTERNS.some((re) => re.test(f))) {
+      throw new Error(`공개 금지 자산이 포함되어 있습니다: ${f}`);
+    }
+  }
+
+  const activePubkeys = pubkeys ?? (rustKeysPath ? extractRustPubkeys(rustKeysPath).active : extractRustPubkeys().active);
+
+  const feedPath = path.join(dir, 'latest-win-exe.json');
+  const feedSigPath = path.join(dir, 'latest-win-exe.json.minisig');
+  if (!fs.existsSync(feedPath) || !fs.existsSync(feedSigPath)) {
+    throw new Error('필수 피드(latest-win-exe.json / .minisig)가 누락되었습니다.');
+  }
+  const feedBytes = fs.readFileSync(feedPath);
+  const feedSigText = fs.readFileSync(feedSigPath, 'utf8');
+  const verifiedFeed = verifyWithAnyKey(feedBytes, feedSigText, activePubkeys);
+  const feed = JSON.parse(feedBytes.toString('utf8'));
+
+  if (feed.schema !== 1 || feed.product !== 'shookshok' || feed.os !== 'windows') {
+    throw new Error(`latest-win-exe.json 헤더 불일치: schema=${feed.schema}, product=${feed.product}, os=${feed.os}`);
+  }
+  if (feed.version !== version) {
+    throw new Error(`피드 version(${feed.version})과 태그(${version})가 다릅니다.`);
+  }
+  if (!Number.isInteger(feed.release_seq) || feed.release_seq < 1) {
+    throw new Error(`release_seq가 올바르지 않습니다: ${feed.release_seq}`);
+  }
+  if (verifiedFeed.trustedComment !== `shookshok|win|feed|${feed.release_seq}|${version}`) {
+    throw new Error(`피드 trusted comment 불일치: ${verifiedFeed.trustedComment}`);
+  }
+  if (Date.parse(feed.expires_at) <= now.getTime()) {
+    throw new Error(`피드가 이미 만료되었습니다: ${feed.expires_at}`);
+  }
+
+  const expectedTargets = {
+    'nsis-x64': `Shookshok_${version}_x64-setup.exe`,
+    'portable-x64': `Shookshok_${version}_x64-portable.zip`,
+  };
+  const verifiedPaths = {};
+  for (const [target, expectedName] of Object.entries(expectedTargets)) {
+    const asset = feed.assets?.[target];
+    if (!asset) {
+      throw new Error(`피드 assets.${target} 항목이 누락되었습니다.`);
+    }
+    if (asset.filename !== expectedName) {
+      throw new Error(`${target} 파일명 불일치: ${asset.filename} !== ${expectedName}`);
+    }
+    if (!allowLocalUrls && asset.url !== `${REPO_URL}/releases/download/v${version}/${expectedName}`) {
+      throw new Error(`${target} 다운로드 URL 불일치: ${asset.url}`);
+    }
+    const assetFilePath = path.join(dir, expectedName);
+    if (!fs.existsSync(assetFilePath)) {
+      throw new Error(`필수 자산 파일이 없습니다: ${expectedName}`);
+    }
+    const buf = fs.readFileSync(assetFilePath);
+    if (buf.length !== asset.size) {
+      throw new Error(`${expectedName} 크기 불일치(${buf.length} !== ${asset.size})`);
+    }
+    const actualSha = sha256Hex(buf);
+    if (actualSha !== String(asset.sha256).toLowerCase()) {
+      throw new Error(`${expectedName} SHA-256 불일치`);
+    }
+    const verAsset = verifyWithAnyKey(buf, asset.signature, activePubkeys);
+    const expectedComment = `shookshok|win|${target}|${version}|${expectedName}`;
+    if (verAsset.trustedComment !== expectedComment) {
+      throw new Error(`${expectedName} trusted comment 불일치: ${verAsset.trustedComment}`);
+    }
+    verifiedPaths[target] = { buf, sha256: actualSha, path: assetFilePath };
+  }
+
+  // 7. 포터블 ZIP 내부 구성 3종 검사
+  const portZipEntries = parseZipEntries(verifiedPaths['portable-x64'].buf).map((e) => e.name);
+  for (const req of REQUIRED_PORTABLE_ENTRIES) {
+    if (!portZipEntries.includes(req)) {
+      throw new Error(`포터블 ZIP 안에 필수 파일(${req})이 없습니다.`);
+    }
+  }
+
+  // SHA256SUMS.txt 검사(있을 경우 모든 줄 검증)
+  const sumsPath = path.join(dir, 'SHA256SUMS.txt');
+  if (!fs.existsSync(sumsPath)) {
+    throw new Error('SHA256SUMS.txt가 누락되었습니다.');
+  }
+  const sumLines = fs
+    .readFileSync(sumsPath, 'utf8')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (const line of sumLines) {
+    const m = /^([0-9a-fA-F]{64})\s{2}(.+)$/.exec(line);
+    if (!m) throw new Error(`SHA256SUMS.txt 형식 오류: ${line}`);
+    const fpath = path.join(dir, m[2]);
+    if (fs.existsSync(fpath)) {
+      if (sha256Hex(fs.readFileSync(fpath)) !== m[1].toLowerCase()) {
+        throw new Error(`SHA256SUMS.txt 해시 불일치: ${m[2]}`);
+      }
+    }
+  }
+
+  // 3. Mac 피드 하위 호환(v0.4.0 파서 규격) 검사
+  const macFeedPath = path.join(dir, 'latest-mac.json');
+  if (requireMac && !fs.existsSync(macFeedPath)) {
+    throw new Error('latest-mac.json이 누락되었습니다.');
+  }
+  if (fs.existsSync(macFeedPath)) {
+    const mac = JSON.parse(fs.readFileSync(macFeedPath, 'utf8'));
+    if (!String(mac.url || '').startsWith(`${REPO_URL}/releases/download/`) || !String(mac.url || '').endsWith('.zip')) {
+      throw new Error(`latest-mac.json url 규격 오류: ${mac.url}`);
+    }
+    if (!/^[0-9a-fA-F]{64}$/.test(String(mac.sha256 || ''))) {
+      throw new Error('latest-mac.json sha256 형식 오류');
+    }
+    if (!Array.isArray(mac.notes) || !mac.notes.every((n) => typeof n === 'string')) {
+      throw new Error('latest-mac.json notes는 문자열 배열(Vec<String>)이어야 구버전 맥 앱과 호환됩니다.');
+    }
+  }
+
+  // 5. Authenticode 검사 (Windows 호스트에서 요청 시)
+  if ((expectSigned || expectUnsigned) && process.platform === 'win32') {
+    const portTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-auth-'));
+    try {
+      const portEntries = parseZipEntries(verifiedPaths['portable-x64'].buf);
+      const portExe = portEntries.find((e) => e.name === 'Shookshok.exe');
+      const portExePath = path.join(portTmp, 'Shookshok.exe');
+      fs.writeFileSync(portExePath, extractZipEntryBuffer(verifiedPaths['portable-x64'].buf, portExe));
+
+      for (const p of [verifiedPaths['nsis-x64'].path, portExePath]) {
+        const res = checkAuthenticodeStateWindows(p);
+        if (expectSigned && (res.status !== 'Valid' || !res.hasTimestamp)) {
+          throw new Error(`Authenticode 정식 서명 실패(${path.basename(p)}): ${JSON.stringify(res)}`);
+        }
+        if (expectUnsigned && res.status === 'Valid') {
+          throw new Error(`무서명 다리판에 서명 파일이 섞여 있습니다(${path.basename(p)}).`);
+        }
+      }
+    } finally {
+      fs.rmSync(portTmp, { recursive: true, force: true });
+    }
+  }
+
+  // 6. Store PE 격리 검사
+  if (storeExe) checkStorePe(storeExe);
+  if (storeMsix) checkStorePe(storeMsix);
+
+  return { ok: true, version, releaseSeq: feed.release_seq };
+}
+
+function runDraftCheck(tag, opts) {
+  const viewRaw = execFileSync('gh', ['release', 'view', tag, '--json', 'isDraft,assets'], { encoding: 'utf8' });
+  const info = JSON.parse(viewRaw);
+  if (!info.isDraft) {
+    throw new Error(`${tag}는 이미 공개된 릴리스입니다(--draft 대상은 미공개 Draft여야 합니다).`);
+  }
+  const names = (info.assets || []).map((a) => a.name);
+  for (const name of names) {
+    if (FORBIDDEN_PUBLIC_ASSET_PATTERNS.some((re) => re.test(name))) {
+      throw new Error(`Draft(${tag})에 공개 금지 자산이 포함되어 있습니다: ${name}`);
+    }
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-draft-'));
+  try {
+    execFileSync('gh', ['release', 'download', tag, '--dir', tmp], { stdio: 'inherit' });
+    return verifyLocalStage({ dir: tmp, tag, ...opts });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function runLiveCheck(tag, opts) {
+  const version = String(tag ?? '').trim().replace(/^[vV]/, '');
+  const base = `${REPO_URL}/releases/latest/download`;
+  const [feedResp, sigResp, macResp] = await Promise.all([
+    fetch(`${base}/latest-win-exe.json`, { headers: { 'Cache-Control': 'no-cache' } }),
+    fetch(`${base}/latest-win-exe.json.minisig`, { headers: { 'Cache-Control': 'no-cache' } }),
+    fetch(`${base}/latest-mac.json`, { headers: { 'Cache-Control': 'no-cache' } }),
+  ]);
+  for (const [label, resp] of [
+    ['latest-win-exe.json', feedResp],
+    ['latest-win-exe.json.minisig', sigResp],
+    ['latest-mac.json', macResp],
+  ]) {
+    if (!resp.ok) {
+      throw new Error(`라이브 ${label} 응답 실패: HTTP ${resp.status}`);
+    }
+  }
+  const feedBytes = Buffer.from(await feedResp.arrayBuffer());
+  const sigText = await sigResp.text();
+  const activePubkeys = opts.rustKeysPath ? extractRustPubkeys(opts.rustKeysPath).active : extractRustPubkeys().active;
+  const verFeed = verifyWithAnyKey(feedBytes, sigText, activePubkeys);
+  const feed = JSON.parse(feedBytes.toString('utf8'));
+  if (feed.version !== version) {
+    throw new Error(`라이브 Windows 피드 버전(${feed.version}) !== ${version}`);
+  }
+  if (verFeed.trustedComment !== `shookshok|win|feed|${feed.release_seq}|${version}`) {
+    throw new Error(`라이브 피드 trusted comment 불일치: ${verFeed.trustedComment}`);
+  }
+  const mac = await macResp.json();
+  if (!Array.isArray(mac.notes) || !String(mac.url || '').startsWith(`${REPO_URL}/releases/download/`)) {
+    throw new Error('라이브 latest-mac.json 호환 형식 오류');
+  }
+  return { ok: true, version, macVersion: mac.version };
+}
+
+function parseCli(argv) {
+  const flags = {};
+  const bools = new Set(['require-mac', 'expect-signed', 'expect-unsigned', 'allow-local-urls']);
+  for (let i = 0; i < argv.length; i += 1) {
+    const k = argv[i];
+    if (!k.startsWith('--')) continue;
+    const key = k.slice(2);
+    if (bools.has(key)) {
+      flags[key] = true;
+    } else if (i + 1 < argv.length) {
+      flags[key] = argv[++i];
+    }
+  }
+  return flags;
+}
+
+const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const flags = parseCli(process.argv.slice(2));
+  const opts = {
+    storeExe: flags['store-exe'] || null,
+    storeMsix: flags['store-msix'] || null,
+    requireMac: Boolean(flags['require-mac']),
+    expectSigned: Boolean(flags['expect-signed']),
+    expectUnsigned: Boolean(flags['expect-unsigned']),
+    rustKeysPath: flags['pubkeys-from-rust'] || null,
+    allowLocalUrls: Boolean(flags['allow-local-urls']),
+  };
+
+  (async () => {
+    if (flags['check-store-pe']) {
+      const r = checkStorePe(flags['check-store-pe']);
+      console.log(`[release:verify] Store 격리 검사 통과 (${flags['check-store-pe']}, ${r.sizeBytes} bytes)`);
+      return;
+    }
+    if (flags.local) {
+      const tauriConf = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'screen-ink', 'src-tauri', 'tauri.conf.json');
+      const r = verifyLocalStage({ dir: flags.local, tag: flags.tag, tauriConfPath: tauriConf, ...opts });
+      console.log(`[release:verify] --local v${r.version} (seq=${r.releaseSeq}) 전체 통과`);
+      return;
+    }
+    if (flags.draft) {
+      const r = runDraftCheck(flags.draft, opts);
+      console.log(`[release:verify] --draft v${r.version} 전체 통과`);
+      return;
+    }
+    if (flags.live) {
+      const r = await runLiveCheck(flags.live, opts);
+      console.log(`[release:verify] --live v${r.version} (mac=${r.macVersion}) 전체 통과`);
+      return;
+    }
+    console.error('사용법: --check-store-pe <path> | --local <dir> --tag vX.Y.Z | --draft vX.Y.Z | --live vX.Y.Z');
+    process.exit(1);
+  })().catch((err) => {
+    console.error(`[release:verify] 실패: ${err.message}`);
+    process.exit(1);
+  });
+}

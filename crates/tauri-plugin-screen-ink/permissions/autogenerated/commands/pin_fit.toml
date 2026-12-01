@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-pin-fit"
+description = "Enables the pin_fit command without any pre-configured scope."
+commands.allow = ["pin_fit"]
+
+[[permission]]
+identifier = "deny-pin-fit"
+description = "Denies the pin_fit command without any pre-configured scope."
+commands.deny = ["pin_fit"]

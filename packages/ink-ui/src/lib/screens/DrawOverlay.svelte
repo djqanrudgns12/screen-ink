@@ -1,0 +1,673 @@
+<script module>
+  import { recordDrawModeUse } from '../models/drawUi.js';
+
+  /** 세션별 판서/칠판 사용 횟수(2줄→1줄 전환 시 섬 높이 추정용). @type {Map<string, Set<number>>} */
+  const seenDrawModeSessions = new Map();
+</script>
+
+<script>
+  import { untrack } from 'svelte';
+  import CheatSheet from './CheatSheet.svelte';
+  import DrawCanvas from '../components/DrawCanvas.svelte';
+  import MiniMap from '../components/MiniMap.svelte';
+  import { syncLang } from '../i18n/index.svelte.js';
+  import { InkEngine, documentOptionsFromSession } from '../ink/inkEngine.js';
+  import { renderDocument } from '../ink/canvasRender.js';
+  import { ensureBoardAssetsLoaded } from '../ink/boardSurface.js';
+  import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId, updateRecentBoardTemplates } from '../ink/boardTemplates.js';
+  import { BASIC_COLOR_CODES } from '../models/palette.js';
+  import { parseAnnotateStyle, serializeAnnotateStyle } from '../models/inkSize.js';
+  import { buildDrawIslandPatch, clampDrawSettingWidth } from '../models/drawToolbar.js';
+  import {
+    DRAW_IDLE_DIM_MS,
+    DRAW_MINIMAP_MARGIN_PX,
+    ISLAND_AVOID_MARGIN_PX,
+    drawMinimapState,
+    estimateDrawIslandHeight,
+    estimateTopIslandRect,
+    isDrawCanvasReady,
+    sessionCursorToCss,
+    shouldAvoidIsland,
+    shouldClearAvoidOnOverlayLeave,
+  } from '../models/drawUi.js';
+
+  /**
+   * S12 Alt+1 판서 · S14 Alt+3 칠판 — 오버레이 창(모니터 1개) 하나에 판서 한 번(A §2.4·§3.7).
+   * 그리기(포인터·획·확대·Undo·Esc 단계·스마트 우클릭·키 29칸)는 InkEngine + DrawCanvas가,
+   * 이 화면은 그 결과(InkEffect)를 InkClient로 잇는다:
+   *   exit → drawFinish(문서 보관) · copy/save → 모니터 전체 합성 → drawExport(원본 바이트) ·
+   *   restore → drawRestore → engine.restoreKept · help → 단축키 한 장 · notice/suggest → drawIsland ·
+   *   섬 단추(drawCommand) → acceptSuggestion · undo · 첫 그림 → drawReady(M4) · 펜 지연 → drawPenMetrics(M5).
+   * Rust가 먼저 끝내면(같은 키·다른 모드 키·잠금·화면 구성 변경) 상태가 바뀌어 이 화면이 내려가고,
+   * 그때 문서를 늦은 끝(drawFinish)으로 보내 보관한다(문서는 웹뷰에만 있음).
+   * @type {{
+   *   client: import('@screen-ink/client').InkClient,
+   *   session: import('@screen-ink/client').DrawSession,
+   *   monitorId?: number,
+   *   class?: string,
+   * }}
+   */
+  let { client, session, monitorId = 0, class: className = '' } = $props();
+
+  // 세션 하나 = 엔진 하나(App.svelte가 세션마다 이 화면을 새로 만든다 — {#key})
+  const engine = untrack(
+    () =>
+      new InkEngine({
+        docOptions: documentOptionsFromSession(session),
+        view: session.initialView,
+        zoomLinked: Boolean(session.zoomLinked),
+        autoInkColor: session.autoInkColor,
+        initialDrawColor: session.initialDrawColor,
+        viewport: { w: typeof window !== 'undefined' ? window.innerWidth : session.monitor.bounds.w, h: typeof window !== 'undefined' ? window.innerHeight : session.monitor.bounds.h },
+      }),
+  );
+  const sessionId = untrack(() => session.session);
+  const drawModeUseCount = untrack(() =>
+    recordDrawModeUse(seenDrawModeSessions, session.zoomLinked ? 'zoom-draw' : session.board ? 'board' : 'draw', sessionId),
+  );
+
+  let helpOpen = $state(false);
+  /** @type {HTMLImageElement | ImageBitmap | null} */
+  let bgImage = $state.raw(null);
+  let bgFailed = $state(false);
+  /** @type {any} */
+  let canvasRef = $state(null);
+  let minimap = $state.raw(drawMinimapState(engine.view, engine.viewport, engine.doc.docSize));
+  let initialCursor = $derived(sessionCursorToCss(session));
+
+  let frameUrl = $derived(session.board ? '' : session.monitor?.frameUrl || '');
+  // Alt+Shift+1 복원이 끝나기 전에는 빈 캔버스가 먼저 보이지 않게 대기한다(W47-A).
+  let restorePending = $state(untrack(() => Boolean(session.restoreOnOpen)));
+  // 정지 화면이 읽히기 전에는 캔버스를 숨긴다 — 투명 창 너머 바탕이 곧 그 화면이라, 빈 바탕색이 번쩍이지 않게
+  let canvasReady = $derived(
+    isDrawCanvasReady({ frameUrl, bgFailed, hasBgImage: bgImage !== null, restorePending }),
+  );
+
+  let finished = false;
+  let closing = $state(false);
+  let readySent = false;
+  let pendingEarlyRightUp = false;
+  let readyRaf1 = 0;
+  let readyRaf2 = 0;
+  let imageReadyAt = 0;
+  let stateApplied = false;
+  let lastPatchKey = '';
+  let lastSyncedStyleRaw = '';
+  /** @type {import('../models/inkSize.js').AnnotateStyleState | null} */
+  let drawStyle = $state.raw(null);
+  /** @type {import('../ink/boardTemplates.js').BoardTemplateId[]} */
+  let recentBoards = $state.raw([]);
+  /** @type {import('../ink/boardTemplates.js').BoardTemplateId} */
+  let defaultBoardId = $state(untrack(() => normalizeBoardTemplateId(session.boardTemplate, DEFAULT_BOARD_ID)));
+  let localExportSeq = 0;
+  let latestCopySeq = 0;
+  /** @type {Set<Promise<void>>} */
+  const pendingExports = new Set();
+  let idleDim = false;
+  let cursorAvoid = false;
+  let leftOverlay = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let idleTimer = null;
+  const mountedAt = nowMs();
+
+  function nowMs() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+  }
+
+  /** @type {Promise<void> | undefined} */
+  let loadingFrame;
+  $effect(() => {
+    const url = frameUrl;
+    if (!url) return;
+    const abort = new AbortController();
+    /** @type {ImageBitmap | null} */
+    let bitmap = null;
+    /** @type {HTMLImageElement | null} */
+    let fallbackImage = null;
+    loadingFrame = (async () => {
+      if (client.drawFrame && url.startsWith('http://ink.localhost/')) {
+        bitmap = await client.drawFrame(sessionId, abort.signal);
+        if (abort.signal.aborted) {
+          bitmap?.close();
+          return;
+        }
+      }
+      let image = /** @type {HTMLImageElement | ImageBitmap | null} */ (bitmap);
+      if (!image) {
+        const img = new Image();
+        fallbackImage = img;
+        img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
+        img.src = url;
+        await img.decode();
+        image = img;
+      }
+      if (!abort.signal.aborted) {
+        imageReadyAt = nowMs();
+        bgImage = image;
+      }
+    })().catch(() => {
+      if (!abort.signal.aborted) {
+        bgFailed = true;
+        client.uiLog?.('warn', 'draw frame decode failed');
+      }
+    });
+    return () => {
+      abort.abort();
+      bitmap?.close();
+      fallbackImage?.removeAttribute('src');
+      bgImage = null;
+    };
+  });
+
+  /** @param {number} at 첫 그림을 마친 시각 @param {number} [renderMs] 캔버스 그리기 시간 */
+  function sendReady(at, renderMs) {
+    if (readySent) return;
+    readySent = true;
+    const paintMs = at - mountedAt;
+    const loadMs = imageReadyAt ? imageReadyAt - mountedAt : undefined;
+    if (session.zoomLinked && typeof requestAnimationFrame === 'function') {
+      readyRaf1 = requestAnimationFrame(() => {
+        readyRaf1 = 0;
+        readyRaf2 = requestAnimationFrame(() => {
+          readyRaf2 = 0;
+          if (!finished) client.drawReady(sessionId, paintMs, loadMs, renderMs);
+        });
+      });
+      return;
+    }
+    client.drawReady(sessionId, paintMs, loadMs, renderMs);
+  }
+
+  // ───────────── 설정·키(화면 안 키는 설정값에서, R-KEY-6) ─────────────
+
+  /** @param {any} state */
+  function applyState(state) {
+    if (!state) return;
+    syncLang(state);
+    const platform = state.platform === 'macos' ? 'macos' : 'windows';
+    if (engine.platform !== platform) engine.platform = platform;
+    if (Array.isArray(state.shortcuts)) engine.setShortcuts(state.shortcuts);
+    // 처음 한 번은 펜 색·굵기도 설정값으로(그 뒤에는 그리는 중 바꾼 값을 지킨다)
+    if (state.settings) {
+      engine.setSettings(state.settings, { initial: !stateApplied });
+      recentBoards = updateRecentBoardTemplates(state.settings['board.recentTemplates']);
+      defaultBoardId = normalizeBoardTemplateId(state.settings['board.defaultTemplate'], DEFAULT_BOARD_ID);
+      const rawStyle = typeof state.settings['annotate.style'] === 'string' ? state.settings['annotate.style'] : '';
+      if (rawStyle && rawStyle !== lastSyncedStyleRaw) {
+        lastSyncedStyleRaw = rawStyle;
+        drawStyle = parseAnnotateStyle(rawStyle);
+      }
+    }
+    stateApplied = true;
+    pushIsland();
+  }
+
+  /**
+   * 도구 막대·색 굵기 패널 변경을 설정에 저장한다.
+   * - 칠판(`background !== 'frame'`) 위에서는 세션 전용 스타일 상태만 갱신하고 `draw.color`/`draw.width`/`tools[].color`/`lastColor`를 오염시키지 않는다.
+   * @param {import('../models/inkSize.js').AnnotateStyleState} next
+   * @param {{ kind: 'color' | 'size', toolId: string, color?: string, size?: number }} meta
+   */
+  function handleStyleChange(next, meta) {
+    drawStyle = next;
+    const onBoard = engine.background !== 'frame';
+    if (typeof client?.updateSetting !== 'function') return;
+    if (onBoard) {
+      // 칠판에서는 최근 색 팔레트만 기존 annotate.style에 안전 병합(도구별 저장색·lastColor·draw.color 보존)
+      if (lastSyncedStyleRaw && Array.isArray(next?.recentColors)) {
+        const base = parseAnnotateStyle(lastSyncedStyleRaw);
+        const merged = serializeAnnotateStyle({ ...base, recentColors: next.recentColors });
+        if (merged !== lastSyncedStyleRaw) {
+          lastSyncedStyleRaw = merged;
+          Promise.resolve(client.updateSetting('annotate.style', merged)).catch(() => {});
+        }
+      }
+      return;
+    }
+    const raw = serializeAnnotateStyle(next);
+    if (raw !== lastSyncedStyleRaw) {
+      lastSyncedStyleRaw = raw;
+      Promise.resolve(client.updateSetting('annotate.style', raw)).catch(() => {});
+    }
+    if (
+      meta?.kind === 'size' &&
+      typeof meta.size === 'number' &&
+      (meta.toolId === 'pen' || meta.toolId === 'line' || meta.toolId === 'rect' || meta.toolId === 'ellipse')
+    ) {
+      Promise.resolve(client.updateSetting('draw.width', clampDrawSettingWidth(meta.size))).catch(() => {});
+    }
+    if (meta?.kind === 'color' && meta.color && BASIC_COLOR_CODES.includes(meta.color)) {
+      Promise.resolve(client.updateSetting('draw.color', meta.color)).catch(() => {});
+    }
+  }
+
+  /** @param {import('../ink/boardTemplates.js').BoardTemplateId} templateId */
+  function handlePinDefaultBoard(templateId) {
+    const id = normalizeBoardTemplateId(templateId, DEFAULT_BOARD_ID);
+    defaultBoardId = id;
+    if (typeof client?.updateSetting === 'function') {
+      Promise.resolve(client.updateSetting('board.defaultTemplate', id)).catch(() => {});
+    }
+  }
+
+  // ───────────── 그리기 섬 ─────────────
+
+  function patchOf() {
+    return buildDrawIslandPatch(sessionId, engine.islandPatch, { idleDim, avoid: cursorAvoid });
+  }
+
+  function resetIdleTimer() {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    if (idleDim) {
+      idleDim = false;
+      pushIsland();
+    }
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (finished || idleDim) return;
+      idleDim = true;
+      pushIsland();
+    }, DRAW_IDLE_DIM_MS);
+  }
+
+  function islandRectOpts() {
+    return {
+      monitor: session.monitor,
+      height: estimateDrawIslandHeight({ modeUseCount: drawModeUseCount, helpOpen }),
+    };
+  }
+
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerMove(e) {
+    resetIdleTimer();
+    const vw = typeof window !== 'undefined' ? window.innerWidth : engine.viewport.w;
+    const rect = estimateTopIslandRect(vw, islandRectOpts());
+    const nextAvoid =
+      !engine.suggestion && shouldAvoidIsland({ x: e.clientX, y: e.clientY }, rect, ISLAND_AVOID_MARGIN_PX);
+    const returningToClear = leftOverlay && !nextAvoid;
+    leftOverlay = false;
+    if (nextAvoid !== cursorAvoid || returningToClear) {
+      cursorAvoid = nextAvoid;
+      pushIsland(returningToClear);
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerLeave(e) {
+    leftOverlay = true;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : engine.viewport.w;
+    if (cursorAvoid && shouldClearAvoidOnOverlayLeave({ x: e.clientX, y: e.clientY }, vw, islandRectOpts())) {
+      cursorAvoid = false;
+      pushIsland();
+    }
+  }
+
+  function syncMinimap() {
+    minimap = drawMinimapState(engine.view, engine.viewport, engine.doc.docSize);
+  }
+
+  /** 섬 한 줄이 바뀔 때만 drawIsland(포인터 이동마다 IPC를 타지 않게). @param {boolean} [force=false] */
+  function pushIsland(force = false) {
+    const p = patchOf();
+    const key = JSON.stringify(p);
+    if (!force && key === lastPatchKey) return;
+    lastPatchKey = key;
+    client.drawIsland(p);
+  }
+  // Rust가 진입 섬을 설정값으로 이미 띄웠다 — 처음 모양은 보내지 않는다
+  lastPatchKey = JSON.stringify(patchOf());
+
+  $effect(() => {
+    let alive = true;
+    Promise.resolve(client.getState())
+      .then((s) => {
+        if (alive) applyState(s);
+      })
+      .catch(() => {});
+    const off = client.subscribe((e) => {
+      if (e.type === 'state') applyState(e.state);
+      else if (e.type === 'drawCommand' && e.session === sessionId) runCommand(e.command);
+    });
+    const unsubscribe = engine.subscribe(() => {
+      syncMinimap();
+      resetIdleTimer();
+      pushIsland();
+    });
+    syncMinimap();
+    resetIdleTimer();
+    return () => {
+      alive = false;
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      off();
+      unsubscribe();
+    };
+  });
+
+  /** 섬 단추 → 엔진(멈춤 도형 [바꾸기] · 모두 지우기 [되돌리기]). @param {string} command */
+  function runCommand(command) {
+    if (command === 'acceptSuggestion') {
+      for (const fx of engine.acceptSuggestion()) handleEffect(fx);
+    } else if (command === 'undo') {
+      if (engine.undo()) engine.notify();
+    }
+    canvasRef?.redraw?.();
+  }
+
+  // ───────────── 엔진 효과 ─────────────
+
+  /** @param {import('../ink/inkEngine.js').InkEffect} fx */
+  function handleEffect(fx) {
+    switch (fx.type) {
+      case 'exit':
+        finish();
+        break;
+      case 'returnToZoom':
+        returnToZoom(fx.view);
+        break;
+      case 'copy':
+      case 'save':
+        exportImage(fx.type);
+        break;
+      case 'restore':
+        restore();
+        break;
+      case 'help':
+        helpOpen = fx.open;
+        break;
+      case 'centerCursor':
+        // 1× 복귀는 엔진이 했다 — 운영체제 커서는 옮기지 않는다
+        break;
+      case 'notice':
+        lastPatchKey = '';
+        client.drawIsland({ ...patchOf(), notice: fx.text, ...(fx.action === 'undo' ? { noticeAction: 'undo' } : {}) });
+        lastPatchKey = JSON.stringify(patchOf());
+        break;
+      case 'suggest':
+      case 'suggestEnd':
+        pushIsland();
+        break;
+      case 'boardChanged': {
+        const nextRecent = updateRecentBoardTemplates(recentBoards, fx.templateId);
+        recentBoards = nextRecent;
+        if (typeof client?.updateSetting === 'function') {
+          Promise.resolve(client.updateSetting('board.recentTemplates', nextRecent)).catch(() => {});
+          Promise.resolve(
+            client.updateSetting(
+              isLightBoard(fx.templateId) ? 'board.lastLightTemplate' : 'board.lastDarkTemplate',
+              fx.templateId,
+            ),
+          ).catch(() => {});
+        }
+        break;
+      }
+    }
+  }
+
+  /**
+   * Ctrl+C · Ctrl+S: 확대 중이어도 늘 모니터 전체(물리 해상도 그대로, 사용자 결정) — 배경 + 지금 장 합성 → 원본 바이트.
+   * - 입력 즉시 문서를 스냅샷하고 Rust 티켓을 선예약(`drawExportReserve`)해 500ms 디코딩 직후 `Esc` 종료 경합에도 완료를 보장한다.
+   * @param {'copy' | 'save'} action
+   */
+  async function exportImage(action) {
+    const snapDoc = engine.exportDocument();
+    const { w, h } = snapDoc.physSize;
+    if (!(w > 0 && h > 0) || typeof document === 'undefined') return;
+    const seq = ++localExportSeq;
+    if (action === 'copy') latestCopySeq = seq;
+    const activeBg = snapDoc.pages[snapDoc.activePage]?.background ?? 'frame';
+
+    const work = (async () => {
+      const reserved =
+        typeof client.drawExportReserve === 'function'
+          ? await client.drawExportReserve(action, w, h, sessionId)
+          : { ok: true, ticket: undefined };
+      if (reserved && reserved.ok === false) return;
+
+      if (activeBg === 'frame') {
+        if (!bgImage) {
+          await loadingFrame;
+          if (!bgImage) return;
+        }
+      } else {
+        await ensureBoardAssetsLoaded(activeBg, { physW: w, physH: h });
+      }
+      if (action === 'copy' && seq !== latestCopySeq) return;
+
+      /** @type {OffscreenCanvas | HTMLCanvasElement} */
+      const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+      const ctx = /** @type {any} */ (canvas.getContext('2d', { willReadFrequently: true }));
+      if (!ctx) return;
+      let pixels;
+      try {
+        /** @param {number} mw @param {number} mh */
+        const createCanvas = (mw, mh) =>
+          typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
+        renderDocument(ctx, snapDoc, {
+          image: bgImage,
+          createCanvas,
+          minimalSafeOnly: !engine.config.autoInkColor,
+        });
+        pixels = ctx.getImageData(0, 0, w, h).data;
+      } catch {
+        console.warn('판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
+        return;
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (action === 'copy' && seq !== latestCopySeq) return;
+      const exportRes = await client.drawExport(action, pixels, {
+        w,
+        h,
+        session: sessionId,
+        ...(reserved?.ticket != null ? { ticket: reserved.ticket } : {}),
+      });
+      if (exportRes && exportRes.ok === false) {
+        client.uiLog?.('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
+      }
+    })();
+
+    pendingExports.add(work);
+    try {
+      await work;
+    } finally {
+      pendingExports.delete(work);
+    }
+  }
+
+  /** Ctrl+Shift+R · restoreOnOpen — Rust 판정(모니터·배율) → 엔진에 싣기(안내 문구는 엔진이 낸다). */
+  async function restore() {
+    try {
+      const r = await client.drawRestore(sessionId);
+      if (finished) return;
+      for (const fx of engine.restoreKept(r?.kept ?? null, r?.status ?? 'none')) handleEffect(fx);
+    } finally {
+      restorePending = false;
+      canvasRef?.redraw?.();
+    }
+  }
+
+  // Alt+Shift+1: 열자마자 복원. 판서 중 다시 누르면 같은 세션이 restoreOnOpen=true로 한 번 더 온다
+  $effect(() => {
+    if (session.restoreOnOpen) untrack(() => restore());
+  });
+
+  // ───────────── 끝내기 · 늦은 끝 ─────────────
+
+  /** 진행 중인 비동기 내보내기를 최대 timeoutMs까지 기다린다. */
+  async function flushPendingExports(timeoutMs = 5000) {
+    if (pendingExports.size === 0) return;
+    let timer;
+    await Promise.race([
+      Promise.allSettled([...pendingExports]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  }
+
+  /** ZoomDraw → LiveZoom 복귀(그린 내용은 보관하지 않고 현재 확대·이동만 승계). 세션당 한 번. */
+  async function returnToZoom(view) {
+    if (finished) return;
+    finished = true;
+    closing = true;
+    const savedView = view ? { s: view.s, tx: view.tx, ty: view.ty } : { ...engine.view };
+    if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
+    if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
+    readyRaf1 = 0;
+    readyRaf2 = 0;
+    try {
+      canvasRef?.flushPenMetrics?.();
+    } catch {
+      // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
+    }
+    await flushPendingExports(5000);
+    client.drawFinish({
+      session: sessionId,
+      action: 'returnToZoom',
+      keep: false,
+      view: savedView,
+    });
+  }
+
+  /** 판서 끝(보관 여부는 Rust가 draw.keep·항목 수로 정한다). 세션당 한 번. */
+  async function finish() {
+    if (finished) return;
+    finished = true;
+    closing = true;
+    if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
+    if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
+    readyRaf1 = 0;
+    readyRaf2 = 0;
+    try {
+      canvasRef?.flushPenMetrics?.();
+    } catch {
+      // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
+    }
+    const doc = engine.hasItems() ? engine.exportDocument() : null;
+    await flushPendingExports(5000);
+    client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined });
+  }
+
+  $effect(() => {
+    return () => finish();
+  });
+
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerDown(e) {
+    resetIdleTimer();
+    if (!canvasReady && session.zoomLinked && e.button === 2) {
+      e.preventDefault();
+      if (session.deferRightClickUp) {
+        pendingEarlyRightUp = true;
+      } else {
+        returnToZoom(session.initialView);
+      }
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerUp(e) {
+    if (pendingEarlyRightUp && e.button === 2) {
+      e.preventDefault();
+      pendingEarlyRightUp = false;
+      returnToZoom(session.initialView);
+    }
+  }
+
+  /** @param {MouseEvent} e */
+  function handleContextMenu(e) {
+    e.preventDefault();
+  }
+</script>
+
+<svelte:window onkeydown={resetIdleTimer} />
+
+<div
+  class="ink-draw-overlay {className}"
+  data-monitor={monitorId}
+  data-board={session.board ? 'true' : undefined}
+  role="presentation"
+  style:pointer-events={closing ? 'none' : undefined}
+  onpointermove={handleOverlayPointerMove}
+  onpointerdown={handleOverlayPointerDown}
+  onpointerup={handleOverlayPointerUp}
+  onpointerleave={handleOverlayPointerLeave}
+  onwheel={resetIdleTimer}
+  oncontextmenu={handleContextMenu}
+>
+  <div class="ink-draw-canvas-wrap" data-ready={canvasReady ? 'true' : undefined}>
+    <DrawCanvas
+      bind:this={canvasRef}
+      {engine}
+      backgroundImage={bgImage}
+      {bgFailed}
+      readyToPaint={!restorePending}
+      keyboard={!helpOpen && !closing}
+      disabled={closing}
+      zoomLinked={Boolean(session.zoomLinked)}
+      deferRightClickUp={Boolean(session.deferRightClickUp)}
+      {initialCursor}
+      styleState={drawStyle}
+      {recentBoards}
+      {defaultBoardId}
+      onPinDefaultBoard={handlePinDefaultBoard}
+      onStyleChange={handleStyleChange}
+      onEffect={handleEffect}
+      onPenMetrics={(sample) => client.drawPenMetrics(sample)}
+      onFirstPaint={sendReady}
+    />
+  </div>
+
+  {#if minimap.visible}
+    <div
+      class="ink-draw-minimap"
+      aria-hidden="true"
+      style:right={`${DRAW_MINIMAP_MARGIN_PX}px`}
+      style:bottom={`${DRAW_MINIMAP_MARGIN_PX}px`}
+    >
+      <MiniMap size="sm" viewport={minimap.viewport} label="" />
+    </div>
+  {/if}
+
+  {#if helpOpen}
+    <CheatSheet {client} mode="draw" bind:open={helpOpen} onClose={() => (engine.helpOpen = false)} />
+  {/if}
+</div>
+
+<style>
+  .ink-draw-overlay {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    user-select: none;
+    touch-action: none;
+    background: transparent;
+  }
+
+  .ink-draw-canvas-wrap {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+  }
+
+  .ink-draw-canvas-wrap[data-ready='true'] {
+    visibility: visible;
+  }
+
+  .ink-draw-canvas-wrap :global(.ink-draw) {
+    position: absolute;
+    inset: 0;
+  }
+
+  .ink-draw-minimap {
+    position: absolute;
+    pointer-events: none;
+    z-index: 20;
+  }
+</style>

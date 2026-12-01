@@ -1,0 +1,547 @@
+//! 실시간 확대(단계 5, Alt+2): 진입 → 틱(따라가기) → 휠·확대 안 키 → 끝. 캡처와 전환·시스템 사건·실패.
+
+use ink_app::{HotkeyOutcome, InkService, IslandKind, SystemEvent, ZoomInput};
+use ink_domain::geometry::{PhysPoint, PhysRect};
+use ink_domain::mode::Mode;
+use ink_domain::shortcuts::Platform;
+use ink_domain::snapshot::CaptureKind;
+use ink_platform_fake::FakeWorld;
+use serde_json::json;
+
+const DT: f64 = 1.0 / 60.0;
+const FHD: PhysRect = PhysRect::new(0, 0, 1920, 1080);
+/// 확대 중 잡는 전역 키는 Esc(끝) 하나 — 방향키는 아래 앱(PPT 넘기기)으로 가야 한다(사용자 결정)
+const ZOOM_KEYS: [&str; 1] = ["Escape"];
+const ARROWS: [&str; 2] = ["ArrowUp", "ArrowDown"];
+
+fn service(w: &FakeWorld) -> InkService {
+    service_on(w, Platform::Win)
+}
+
+fn service_on(w: &FakeWorld, platform: Platform) -> InkService {
+    let mut s = InkService::new(w.ports(), platform, "test");
+    s.set_magnifier(w.magnifier_port());
+    s.start();
+    s
+}
+
+fn cursor(w: &FakeWorld, x: i32, y: i32) {
+    w.screen.0.lock().unwrap().cursor = PhysPoint { x, y };
+}
+
+fn running(w: &FakeWorld) -> Option<(PhysRect, PhysRect, f64)> {
+    w.magnifier.0.lock().unwrap().running
+}
+
+fn zooming(s: &InkService) -> bool {
+    matches!(s.mode(), Mode::LiveZoom { .. })
+}
+
+#[test]
+fn 쉬다가_alt2는_커서_모니터에_돋보기와_확대_섬을_띄우고_esc만_잠시_잡는다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let globals = w.registered_count();
+    assert!(ZOOM_KEYS.iter().all(|k| !w.is_registered(k)), "쉬는 동안 방향키·Esc는 다른 앱 것");
+
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    assert!(matches!(s.mode(), Mode::LiveZoom { monitor_id: 0, .. }));
+    assert!(matches!(s.state().mode, Mode::LiveZoom { .. }));
+    // 커서 (400, 300), 기본 1.2× → 원본 1600×900. 마우스 위치대로: 원본 왼쪽 ≈ 커서 × (1 − 1/1.2)
+    assert_eq!(running(&w), Some((FHD, PhysRect::new(67, 50, 1600, 900), 1.2)));
+
+    let island = w.last_island().unwrap();
+    assert_eq!((island.kind, island.variant.as_deref(), island.mode.as_deref()), (IslandKind::Mode, Some("zoom"), Some("zoom")));
+    assert_eq!(island.text, "화면 확대");
+    assert_eq!(island.detail.as_deref(), Some("휠 배율 · 좌클릭 판서 · Esc 종료"));
+    assert_eq!(island.value.as_deref(), Some("×1.2"));
+    let keys: Vec<&str> = island.hints.iter().map(|h| h.key.as_str()).collect();
+    assert_eq!(keys, ["휠", "클릭", "Alt 1", "Esc"]);
+
+    assert!(ZOOM_KEYS.iter().all(|k| w.is_registered(k)));
+    assert!(ARROWS.iter().all(|k| !w.is_registered(k)), "방향키는 잡지 않는다");
+    assert_eq!(w.registered_count(), globals + 1);
+
+    let hud = w.last_zoom().flatten().expect("HUD 상태");
+    assert_eq!(
+        (hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.cursor_style.as_str(), hud.render_pointer, hud.show_minimap, hud.locked),
+        ("모니터 1", "×1.2", "brackets", false, true, false)
+    );
+    assert!((hud.viewport.w - 1.0 / 1.2).abs() < 1e-6 && (hud.viewport.h - 1.0 / 1.2).abs() < 1e-6);
+    // 확대 화면의 커서 = 실제 커서 핫스폿 — 클릭 자리가 곧 보이는 자리
+    let c = hud.cursor_css.expect("커서가 확대 화면 안");
+    assert_eq!((c.x, c.y), (400.0, 300.0));
+    // 커서를 옮기면 다음 틱에 그 자리 둘레가 확대된다(모서리 → 모서리)
+    cursor(&w, 1919, 1079);
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(running(&w).unwrap().1, PhysRect::new(320, 180, 1600, 900));
+    let c = w.last_zoom().flatten().unwrap().cursor_css.unwrap();
+    assert_eq!((c.x, c.y), (1919.0, 1079.0));
+}
+
+#[test]
+fn 같은_키나_esc로_끝내면_돋보기와_확대_키를_푼다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let globals = w.registered_count();
+    s.on_hotkey("zoom");
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(running(&w), None);
+    assert_eq!(w.magnifier.0.lock().unwrap().stops, 1);
+    assert_eq!(w.registered_count(), globals);
+    assert!(ZOOM_KEYS.iter().all(|k| !w.is_registered(k)));
+    assert_eq!(w.last_island().unwrap().kind, IslandKind::End);
+    assert_eq!(w.last_zoom(), Some(None), "HUD를 거둔다");
+
+    s.on_hotkey("zoom");
+    assert_eq!(s.on_hotkey("z-exit"), HotkeyOutcome::Zoom);
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(w.magnifier.0.lock().unwrap().stops, 2);
+    // 확대가 끝난 뒤의 Esc는 우리 것이 아니다
+    assert_eq!(s.on_hotkey("z-exit"), HotkeyOutcome::Ignored);
+    assert_eq!(s.zoom_handoff(), None);
+}
+
+/// 배율 전환이 끝날 때까지 틱(1초 넘게 걸리면 실패).
+fn settle(s: &mut InkService) {
+    for _ in 0..60 {
+        if s.zoom_view().is_some_and(|v| v.settled()) {
+            return;
+        }
+        assert!(s.tick_zoom_with(DT));
+    }
+    panic!("배율 전환이 1초 안에 끝나지 않았다: {:?}", s.zoom_view());
+}
+
+#[test]
+fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스폿을_따른다() {
+    for platform in [Platform::Mac, Platform::Win] {
+        check_pointer_halo(platform);
+    }
+}
+
+fn check_pointer_halo(platform: Platform) {
+    use ink_domain::geometry::{Monitor, MonitorLayout};
+
+    for (left, width, height, dpi, x, y) in [(0, 3840, 2160, 2.0, 1550, 850), (3840, 1920, 1080, 1.0, 4550, 490)] {
+        let w = FakeWorld::new();
+        let bounds = PhysRect::new(left, 0, width, height);
+        w.screen.0.lock().unwrap().layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: dpi, primary: true }]);
+        cursor(&w, x, y);
+        let mut s = service_on(&w, platform);
+        s.on_hotkey("zoom");
+        let check = |x, y| {
+            let hud = w.last_zoom().flatten().unwrap();
+            let c = hud.cursor_css.unwrap();
+            let dx = left as f64 + c.x * dpi - x as f64;
+            let dy = c.y * dpi - y as f64;
+            assert!(dx.abs() <= 1.0 && dy.abs() <= 1.0, "{platform:?} {dpi}, {}배 ({x}, {y}) 오차 ({dx}, {dy})", hud.scale);
+        };
+        check(x, y);
+        for _ in 0..70 { s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None }); }
+        settle(&mut s);
+        assert_eq!(s.zoom_view().unwrap().scale, 8.0);
+        check(x, y);
+        cursor(&w, x + 146, y + 88);
+        s.tick_zoom_with(DT);
+        check(x + 146, y + 88);
+    }
+}
+
+#[test]
+fn 맥_가운데로_따라가는_두_방식은_확대된_커서에_후광을_놓는다() {
+    for follow in ["instant", "smooth"] {
+        let w = FakeWorld::new();
+        let mut s = service_on(&w, Platform::Mac);
+        assert!(s.update_setting("zoom.follow", &json!(follow)).ok);
+        cursor(&w, 700, 400);
+        s.on_hotkey("zoom");
+        let check = |x: i32, y: i32| {
+            let vp = w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport;
+            let hotspot_x = (f64::from(x) - vp.ox + 0.5) * vp.scale - 0.5;
+            let hotspot_y = (f64::from(y) - vp.oy + 0.5) * vp.scale - 0.5;
+            let c = w.last_zoom().flatten().unwrap().cursor_css.unwrap();
+            assert!((c.x - hotspot_x).abs() <= 1.0 && (c.y - hotspot_y).abs() <= 1.0, "{follow} {}배 {c:?}", vp.scale);
+        };
+        check(700, 400);
+        s.zoom_input(ZoomInput::Wheel { dy: -68, session: None, cursor: None });
+        settle(&mut s);
+        assert_eq!(running(&w).unwrap().2, 8.0);
+        check(700, 400);
+        cursor(&w, 768, 430);
+        s.tick_zoom_with(DT);
+        check(768, 430);
+    }
+}
+
+#[test]
+fn 휠은_목표_배율을_0점1씩_옮기고_화면은_틱마다_부드럽게_따라가며_1배까지() {
+    let w = FakeWorld::new();
+    cursor(&w, 1100, 600);
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    let at = |w: &FakeWorld| w.last_zoom().flatten().unwrap().cursor_css.unwrap();
+    let before = at(&w);
+
+    // 휠 한 칸: 목표 = 1.2 + 0.1 = 1.3, 섬 글자는 바로·화면은 아직 그대로
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    assert_eq!(s.zoom_view().unwrap().target, 1.3);
+    assert_eq!(w.last_island().unwrap().value.as_deref(), Some("×1.3"));
+    assert_eq!(running(&w).unwrap().2, 1.2, "화면은 틱이 옮긴다");
+    s.tick_zoom_with(DT);
+    let mid = running(&w).unwrap().2;
+    assert!(mid > 1.2 && mid < 1.3, "{mid}");
+    settle(&mut s);
+    assert!((running(&w).unwrap().2 - 1.3).abs() < 1e-9);
+    assert_eq!(w.last_zoom().flatten().unwrap().scale_label, "×1.3");
+    let after = at(&w);
+    assert!((after.x - before.x).abs() <= 1.3 && (after.y - before.y).abs() <= 1.3, "{before:?} → {after:?}");
+
+    // 여러 칸을 빨리 돌려도 목표만 쌓이고 화면은 한 번에 부드럽게 (1.3 + 0.2 - 0.1 = 1.4)
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    s.zoom_input(ZoomInput::Wheel { dy: 1, session: None, cursor: None });
+    settle(&mut s);
+    assert!((running(&w).unwrap().2 - 1.4).abs() < 1e-9);
+    // 없어진 칸(z-in·z-out)과 확대 화면 안 다른 키 이름은 아무 일도 안 한다
+    assert_eq!(s.on_hotkey("z-in"), HotkeyOutcome::Ignored);
+    s.zoom_input(ZoomInput::Key { slot: "z-in".into() });
+    assert!((s.zoom_view().unwrap().target - 1.4).abs() < 1e-9);
+
+    // 1×까지 내려가도 끝내지 않는다 — 원본 = 모니터 전체
+    for _ in 0..10 {
+        s.zoom_input(ZoomInput::Wheel { dy: 1, session: None, cursor: None });
+    }
+    settle(&mut s);
+    assert_eq!(running(&w).unwrap(), (FHD, FHD, 1.0));
+    assert_eq!(w.last_island().unwrap().value.as_deref(), Some("×1.0"));
+    assert!(zooming(&s));
+    for _ in 0..75 {
+        s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    }
+    settle(&mut s);
+    assert_eq!(running(&w).unwrap().2, 8.0);
+    let src = running(&w).unwrap().1;
+    assert!(FHD.intersect(&src) == Some(src), "원본은 모니터 안: {src:?}");
+    // 트랙패드(연속): 칸의 소수배(0.5칸 = 0.05배율)
+    s.zoom_input(ZoomInput::Scroll { notches: 0.5, session: None, cursor: None });
+    settle(&mut s);
+    assert!((running(&w).unwrap().2 - 7.95).abs() < 1e-9);
+
+    s.zoom_input(ZoomInput::Key { slot: "z-exit".into() });
+    assert_eq!(s.mode(), Mode::Idle);
+    // 확대가 아닐 때의 입력은 무시
+    s.zoom_input(ZoomInput::Wheel { dy: -1, session: None, cursor: None });
+    assert_eq!(w.magnifier.0.lock().unwrap().starts, 1);
+}
+
+#[test]
+fn 좌클릭_진입은_zoom_draw로_전환하고_우클릭_복귀와_옛_세션을_가린다() {
+    let w = FakeWorld::new();
+    cursor(&w, 960, 540);
+    let mut s = service(&w);
+    assert!(s.update_setting("zoom.startScale", &json!(1.5)).ok);
+    s.on_hotkey("zoom");
+    let Mode::LiveZoom { session, .. } = s.mode() else { panic!() };
+    assert_eq!(running(&w).unwrap().2, 1.5);
+
+    // 옛 세션 번호 Lock은 무시
+    s.zoom_input(ZoomInput::Lock { session: Some(session - 1), cursor: Some(PhysPoint { x: 960, y: 540 }) });
+    assert!(zooming(&s));
+
+    // 좌클릭 → 곧바로 ZoomDraw 진입
+    s.zoom_input(ZoomInput::Lock { session: Some(session), cursor: Some(PhysPoint { x: 960, y: 540 }) });
+    let Mode::Draw { session: draw_session, zoom_linked: true, .. } = s.mode() else {
+        panic!("ZoomDraw여야: {:?}", s.mode());
+    };
+    assert_eq!(running(&w), None);
+    assert_eq!(w.magnifier.0.lock().unwrap().pauses, 1);
+
+    // 우클릭 복귀(ReturnToZoom) → 1.5× 유지한 채 LiveZoom Following 복귀
+    s.draw_finish(ink_app::DrawFinish {
+        session: draw_session,
+        action: ink_app::DrawFinishAction::ReturnToZoom,
+        keep: false,
+        kept: None,
+        view: None,
+    });
+    assert!(zooming(&s));
+    assert!((s.zoom_view().unwrap().scale - 1.5).abs() < 1e-9);
+    assert_eq!(w.last_island().unwrap().detail.as_deref(), Some("휠 배율 · 좌클릭 판서 · Esc 종료"));
+    for _ in 0..10 {
+        s.tick_zoom_with(DT);
+    }
+    assert!(s.zoom_view().is_some());
+}
+
+#[test]
+fn 가운데로_따라가기는_부드럽고_죽은_영역에서는_멈추고_설정은_바로_반영() {
+    let w = FakeWorld::new();
+    cursor(&w, 960, 540);
+    let mut s = service(&w);
+    s.update_setting("zoom.follow", &json!("smooth"));
+    s.on_hotkey("zoom");
+    assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
+    let sent = || w.notifier.0.lock().unwrap().zooms.len();
+
+    // 죽은 영역(±80) 안 — 원본은 그대로, 틱마다 돋보기에 같은 값을 알린다(멈춤 감시 신호)
+    cursor(&w, 1000, 540);
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
+    assert_eq!(w.magnifier.0.lock().unwrap().updates.len(), 1);
+    let n = sent();
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(sent(), n, "바뀐 것이 없으면 HUD에 다시 보내지 않는다");
+
+    // 바깥 — 죽은 영역을 넘은 만큼(440 − 80)의 0.35
+    cursor(&w, 1400, 540);
+    s.tick_zoom_with(DT);
+    let v = s.zoom_view().unwrap();
+    assert!((v.center_x - (960.0 + 360.0 * 0.35)).abs() < 1e-9, "{}", v.center_x);
+    assert_eq!(running(&w).unwrap().1.x, 286);
+
+    // 바로 따라가기로 바꾸면 다음 틱부터(가장자리 1920−800=1120에 가둔다)
+    s.update_setting("zoom.follow", &json!("instant"));
+    s.tick_zoom_with(DT);
+    assert_eq!(s.zoom_view().unwrap().center_x, 1120.0);
+    assert_eq!(running(&w).unwrap().1.x, 320);
+
+    // 위치 지도 끄기도 다음 틱에 HUD로
+    s.update_setting("zoom.minimap", &json!(false));
+    s.tick_zoom_with(DT);
+    assert!(!w.last_zoom().flatten().unwrap().show_minimap);
+
+    s.on_hotkey("zoom");
+    assert!(!s.tick_zoom_with(DT), "끝났으면 틱을 멈추라고 알린다");
+}
+
+#[test]
+fn 확대_중_커서_스타일_변경과_hud_포인터_전달() {
+    let w = FakeWorld::new();
+    w.magnifier.0.lock().unwrap().hud_pointer_on_follow = true;
+    cursor(&w, 960, 540);
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+
+    // 기본값: brackets, Pointer 모드에서는 render_pointer = false
+    let hud = w.last_zoom().flatten().unwrap();
+    assert_eq!(hud.cursor_style, "brackets");
+    assert!(!hud.render_pointer);
+
+    // 확대 중 커서 스타일 변경 시 즉시 HUD에 반영
+    assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pill");
+
+    // Smooth 추적에서는 HUD 포인터 요청 true, ZoomDraw 중 HUD 포인터 false, 우클릭 복귀 시 true
+    assert!(s.update_setting("zoom.follow", &json!("smooth")).ok);
+    assert!(s.tick_zoom_with(DT));
+    assert!(w.last_zoom().flatten().unwrap().render_pointer);
+
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+    let Mode::Draw { session: ds, .. } = s.mode() else { panic!() };
+    assert_eq!(w.last_zoom(), Some(None));
+
+    s.draw_finish(ink_app::DrawFinish {
+        session: ds,
+        action: ink_app::DrawFinishAction::ReturnToZoom,
+        keep: false,
+        kept: None,
+        view: None,
+    });
+    assert!(w.last_zoom().flatten().unwrap().render_pointer);
+}
+
+#[test]
+fn 이중_진입_트레이로_다시_시작해도_돋보기와_확대_키는_하나() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let globals = w.registered_count();
+    s.start_zoom();
+    let Mode::LiveZoom { session: first, .. } = s.mode() else { panic!("확대 중이어야") };
+    // 가짜 돋보기는 멈추지 않고 다시 띄우면 실패한다 → 서비스가 언제나 먼저 멈추는지 본다
+    s.start_zoom();
+    let Mode::LiveZoom { session: second, .. } = s.mode() else { panic!("다시 시작") };
+    assert!(second > first);
+    let m = w.magnifier.0.lock().unwrap();
+    assert_eq!((m.starts, m.stops, m.running.is_some()), (2, 1, true));
+    drop(m);
+    assert_eq!(w.registered_count(), globals + 1, "확대 키(Esc)는 한 벌만");
+
+    // 단축키로 끄고 켜기 반복
+    for _ in 0..3 {
+        s.on_hotkey("zoom");
+        s.on_hotkey("zoom");
+    }
+    assert!(zooming(&s));
+    assert_eq!(w.registered_count(), globals + 1);
+}
+
+#[test]
+fn 확대_중_캡처_키는_확대를_끝내고_캡처로_캡처_중_alt2는_캡처를_끝내고_확대로() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Region, .. }));
+    assert_eq!(running(&w), None, "캡처 전에 돋보기를 내린다(확대 화면이 찍히지 않게)");
+    assert!(ZOOM_KEYS.iter().all(|k| !w.is_registered(k)));
+    assert!(w.overlay.0.lock().unwrap().showing.is_some());
+
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    assert!(zooming(&s));
+    assert!(w.overlay.0.lock().unwrap().showing.is_none(), "캡처 정지 이미지를 버린다");
+    assert!(running(&w).is_some());
+
+    // 트레이 캡처도 확대를 끝낸다
+    s.start_capture(CaptureKind::Window);
+    assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Window, .. }));
+    assert_eq!(running(&w), None);
+}
+
+#[test]
+fn 잠금_절전_화면_구성_변경이면_확대를_끝낸다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    for ev in [SystemEvent::Lock, SystemEvent::Suspend] {
+        s.on_hotkey("zoom");
+        s.on_system_event(ev);
+        assert_eq!(s.mode(), Mode::Idle, "{ev:?}");
+        assert_eq!(running(&w), None);
+    }
+    s.on_hotkey("zoom");
+    s.on_system_event(SystemEvent::Unlock);
+    s.on_system_event(SystemEvent::ThemeChange);
+    assert!(zooming(&s), "풀림·테마는 확대를 그대로 둔다");
+    s.on_system_event(SystemEvent::DisplayChange);
+    assert_eq!(s.mode(), Mode::Idle);
+    let island = w.last_island().unwrap();
+    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Info, "화면이 바뀌어 확대를 끝냈어요"));
+    assert_eq!(w.magnifier.0.lock().unwrap().stops, 3);
+}
+
+#[test]
+fn 돋보기를_못_띄우면_문제_섬이고_모드와_키는_그대로() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let globals = w.registered_count();
+    w.magnifier.0.lock().unwrap().fail_start = Some("MagInitialize failed".into());
+    s.on_hotkey("zoom");
+    assert_eq!(s.mode(), Mode::Idle);
+    let island = w.last_island().unwrap();
+    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "확대를 시작하지 못했어요"));
+    assert_eq!(w.registered_count(), globals);
+
+    // 돋보기 어댑터가 없는 곳(맥 1차) = 기본 NoMagnifier
+    let w2 = FakeWorld::new();
+    let mut plain = InkService::new(w2.ports(), Platform::Win, "test");
+    plain.start();
+    plain.on_hotkey("zoom");
+    assert_eq!(plain.mode(), Mode::Idle);
+    assert_eq!(w2.last_island().unwrap().text, "화면 확대를 지원하지 않아요");
+
+    // 보안 화면
+    let w3 = FakeWorld::new();
+    let mut sec = service(&w3);
+    w3.probe.0.lock().unwrap().secure_desktop = true;
+    sec.on_hotkey("zoom");
+    assert_eq!(sec.mode(), Mode::Idle);
+    assert_eq!(w3.magnifier.0.lock().unwrap().starts, 0);
+}
+
+#[test]
+fn 돋보기가_스스로_멈추면_틱에서_확대를_끝낸다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    let globals = w.registered_count();
+    s.on_hotkey("zoom");
+    w.magnifier.0.lock().unwrap().fail_update = true;
+    assert!(!s.tick_zoom_with(DT));
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(w.registered_count(), globals);
+    let islands = w.notifier.0.lock().unwrap().islands.clone();
+    let tail: Vec<IslandKind> = islands.iter().rev().take(2).map(|i| i.kind).collect();
+    assert_eq!(tail, [IslandKind::Problem, IslandKind::End]);
+    assert_eq!(islands.last().unwrap().text, "확대를 끝냈어요");
+}
+
+#[test]
+fn 단축키를_잠시_끄면_alt2는_무시하지만_트레이로_연_확대는_esc로_끝난다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.set_hotkeys_enabled(false);
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Ignored);
+    assert_eq!(s.mode(), Mode::Idle);
+    s.start_zoom();
+    assert!(zooming(&s));
+    assert_eq!(s.on_hotkey("z-exit"), HotkeyOutcome::Zoom);
+    assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 확대_중_alt1은_확대를_끝내고_넘기고_핀_키는_확대를_둔다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    s.on_hotkey("pin");
+    assert!(zooming(&s), "핀·타이머 같은 키는 확대를 그대로 둔다");
+    // 5.3: Alt+1은 확대를 끝내고 그 순간 확대 화면 그대로 판서로 이어받는다(값은 tests/handoff.rs)
+    assert_eq!(s.on_hotkey("draw"), HotkeyOutcome::Draw);
+    assert!(!zooming(&s));
+    assert!(matches!(s.mode(), Mode::Draw { board: false, .. }));
+    assert_eq!(running(&w), None);
+}
+
+#[test]
+fn 이어받기_값은_그_모니터_판서_초기_변환과_같다() {
+    let w = FakeWorld::new();
+    // 오른쪽 150% 모니터(1920, 0, 2880×1800) 가운데
+    cursor(&w, 1920 + 1440, 900);
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    let h = s.zoom_handoff().expect("확대 중");
+    assert_eq!((h.monitor_id, h.scale), (1, 1.2));
+    assert_eq!(h.source, PhysRect::new(1920 + 240, 150, 2400, 1500));
+    assert!((h.s - 1.2).abs() < 1e-9 && (h.tx + 240.08333333333334 / 1.5 * 1.2).abs() < 1e-6 && (h.ty + 150.08333333333334 / 1.5 * 1.2).abs() < 1e-6, "{h:?}");
+    let hud = w.last_zoom().flatten().unwrap();
+    assert_eq!(hud.monitor_label, "모니터 2");
+    // 후광 = CSS px(물리 / 1.5)
+    let c = hud.cursor_css.unwrap();
+    assert!((c.x - 1440.0 / 1.5).abs() < 1e-9, "{c:?}");
+}
+
+#[test]
+fn 다른_앱이_esc를_잡고_있어도_확대는_되고_alt2로_끝낸다() {
+    let w = FakeWorld::new();
+    w.taken(&["Escape"]);
+    let mut s = service(&w);
+    let globals = w.registered_count();
+    s.on_hotkey("zoom");
+    assert!(zooming(&s));
+    assert!(!w.is_registered("Escape") && ARROWS.iter().all(|k| !w.is_registered(k)));
+    assert_eq!(w.registered_count(), globals);
+    assert_eq!(s.on_hotkey("z-exit"), HotkeyOutcome::Ignored, "잡지 못한 키는 우리 것이 아니다");
+    assert!(zooming(&s));
+    s.on_hotkey("zoom");
+    assert_eq!(w.registered_count(), globals);
+}
+
+#[test]
+fn 확대_중_커서_스타일_되돌리기와_초기화가_hud에_즉시_반영된다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "brackets");
+
+    assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pill");
+
+    assert!(s.undo().ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "brackets");
+
+    assert!(s.update_setting("zoom.cursorStyle", &json!("pulse")).ok);
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pulse");
+
+    s.reset_all();
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "brackets");
+}

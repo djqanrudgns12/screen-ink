@@ -1,0 +1,1302 @@
+@import 'tailwindcss';
+@import './fonts.css';
+
+/* screen-ink 디자인 토큰 — 10-design-system.md §2 (그래파이트 라이트 + 아일랜드 다크) */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --ink-font-bump: 0px;
+
+  /* v5 스튜디오 5단계 정수 글자 스케일 (보통 12·13·14·15·22 / 크게 +2px) */
+  --ink-fs-xs: calc(12px + var(--ink-font-bump));
+  --ink-fs-sm: calc(13px + var(--ink-font-bump));
+  --ink-fs-base: calc(14px + var(--ink-font-bump));
+  --ink-fs-md: calc(15px + var(--ink-font-bump));
+  --ink-fs-lg: calc(22px + var(--ink-font-bump));
+
+  /* 핵심 색 토큰 */
+  --ink-bg: #EFEFEC;
+  --ink-sidebar: #ECECE8;
+  --ink-surface: #FFFFFF;
+  --ink-raised: #F8F8F6;
+  --ink-line: #E0E0DA;
+  --ink-hair: #EFEFEA;
+  --ink-text: #141416;
+  --ink-text-2: #3A3A3D;
+  --ink-sub: #5E5E62;
+  --ink-invert: #18181B;
+  --ink-on-invert: #FAFAFA;
+  --ink-accent: #FF9F0A;
+  --ink-accent-icon: #C46B00;
+  --ink-accent-text: #9A5B00;
+  --ink-focus-ring: var(--ink-accent-icon);
+  --ink-attn: #C76400;
+  --ink-accent-soft: #FFF5E6;
+  --ink-ok: #1F8456;
+  --ink-ok-soft: #EBF7F1;
+  --ink-danger: #D9383E;
+  --ink-island: #000000;
+  --ink-scrim: rgba(12, 12, 14, 0.5);
+  --ink-scrim-capture: rgba(0, 0, 0, 0.5);
+  --ink-guide: #38BDF8;
+
+  /* 시안(v5 Studio Graphite) 세부 면·내측 경계·상태 토큰 */
+  --ink-window-bg: #F6F6F3;
+  --ink-popover-bg: #FAFAF8;
+  --ink-popover-solid: #FAFAF8;
+  --ink-group-bg: #FFFFFF;
+  --ink-card-border: rgba(15, 23, 42, 0.09);
+  --ink-card-border-hover: rgba(15, 23, 42, 0.16);
+  --ink-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+  --ink-card-sheen: none;
+  --ink-group-ring: none;
+  --ink-hover: rgba(18, 18, 18, 0.045);
+  --ink-press: rgba(18, 18, 18, 0.08);
+  --ink-muted: #727276;
+  --ink-line-strong: #CECEC6;
+  --ink-line-soft: #E4E4E0;
+  --ink-rec-bg: #FFF8EC;
+  --ink-key-bg: #F4F4EF;
+  --ink-key-border: #D4D4CC;
+  --ink-key-shadow: 0 1px 0 #C7C7BE;
+  --ink-key-hover-bg: #FFFFFF;
+  --ink-key-on-invert-bg: #2A2A2A;
+  --ink-key-on-invert-border: #3A3A3A;
+  --ink-key-on-invert-text: #FF9F0A;
+  --ink-switch-off-bg: #D5D5CE;
+  --ink-switch-off-thumb: #FFFFFF;
+  --ink-switch-on-bg: #18181B;
+  --ink-switch-on-thumb: #FFFFFF;
+  --ink-nav-on-bg: #FFFFFF;
+  --ink-nav-on-text: #141416;
+  --ink-nav-on-border: rgba(15, 23, 42, 0.08);
+  --ink-nav-on-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --ink-btn-sec-bg: #FFFFFF;
+  --ink-btn-border: #D4D4CC;
+  --ink-btn-sec-shadow: inset 0 0 0 1px #CECEC6;
+  --ink-input-bg: #FFFFFF;
+  --ink-danger-text: #B9252B;
+  --ink-danger-soft: rgba(217, 56, 62, 0.08);
+  --ink-danger-glow: rgba(217, 56, 62, 0.22);
+  --ink-info-soft: rgba(15, 23, 42, 0.045);
+  --ink-scrim-rec: rgba(12, 12, 14, 0.22);
+  --ink-afterimage: rgba(255, 159, 10, 0.35);
+  --ink-preview-backdrop: #D9D9D5;
+  --ink-sheet-scrim: rgba(12, 12, 14, 0.42);
+  --ink-chip-bg: #EFEFEC;
+  --ink-attn-bg: #FFF5E6;
+  --ink-attn-ring: inset 0 0 0 1px rgba(199, 100, 0, 0.28);
+  --ink-accent-ring: inset 0 0 0 1px rgba(199, 100, 0, 0.35);
+  --ink-play-hover-bg: var(--ink-accent-soft);
+  --ink-callout-bg: rgba(18, 19, 24, 0.86);
+  --ink-callout-fg: #FFFFFF;
+  --ink-callout-border: rgba(255, 255, 255, 0.24);
+  --ink-tile-check-bg: #FFFFFF;
+  --ink-tile-check-fg: #141416;
+  --ink-scroll-thumb: #CECEC6;
+  --ink-scroll-thumb-hover: #A8A8A2;
+
+  /* 섬(항상 어두운 알약) */
+  --ink-island-muted: #1C1D21;
+  --ink-island-text: #F7F8FA;
+  --ink-island-text-2: #C9CCD3;
+  --ink-island-sub: #969BA6;
+  --ink-island-accent-text: #FFB340;
+  --ink-island-key-bg: #2C2E35;
+  --ink-island-btn-bg: #F7F8FA;
+  --ink-island-btn-text: #111315;
+  --ink-island-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --ink-island-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 14px 36px rgba(0, 0, 0, 0.4);
+  --ink-island-ok: #3DD68C;
+  --ink-island-danger: #FF5A5F;
+  --ink-island-danger-glow: rgba(255, 90, 95, 0.22);
+
+  --ink-toast-bg: rgba(16, 17, 20, 0.94);
+  --ink-toast-border: rgba(255, 255, 255, 0.12);
+  --ink-toast-shadow: 0 18px 42px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ink-toast-text: #F7F8FA;
+  --ink-toast-text-sub: rgba(247, 248, 250, 0.72);
+  --ink-toast-text-meta: rgba(247, 248, 250, 0.46);
+  --ink-toast-thumb-bg: #181B20;
+  --ink-toast-thumb-ring: rgba(255, 255, 255, 0.10);
+  --ink-toast-cta-amber-bg: #FF9F0A;
+  --ink-toast-cta-amber-text: #111315;
+  --ink-toast-cta-light-bg: #F7F8FA;
+  --ink-toast-cta-light-text: #111315;
+  --ink-toast-cta-ghost-bg: rgba(255, 255, 255, 0.08);
+  --ink-toast-cta-ghost-border: rgba(255, 255, 255, 0.12);
+  --ink-toast-cta-ghost-text: rgba(247, 248, 250, 0.90);
+  --ink-toast-cta-danger-bg: rgba(255, 90, 95, 0.14);
+  --ink-toast-cta-danger-border: rgba(255, 90, 95, 0.28);
+  --ink-toast-progress-track: rgba(255, 255, 255, 0.06);
+  --ink-toast-progress-fill: rgba(255, 159, 10, 0.65);
+  --ink-toast-progress-paused: rgba(255, 255, 255, 0.38);
+  --ink-toast-pill-bg: rgba(12, 13, 16, 0.78);
+  --ink-toast-hex-bg: rgba(12, 13, 16, 0.8);
+  --ink-toast-hex-hover-bg: rgba(12, 13, 16, 0.94);
+  --ink-toast-hex-swatch-ring: rgba(255, 255, 255, 0.28);
+  --ink-toast-cta-ghost-hover-bg: rgba(255, 255, 255, 0.14);
+  --ink-toast-close-text: #8e939e;
+  --ink-toast-draw-text: #d1d4dc;
+  --ink-toast-ok: #3DD68C;
+  --ink-toast-ok-bg: rgba(61, 214, 140, 0.16);
+
+  /* 화면 고정 핀 카드(Obsidian Glass) */
+  --ink-pin-frame-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.25);
+  --ink-pin-alpha-border: rgba(255, 255, 255, 0.28);
+  --ink-pin-placeholder-bg: linear-gradient(135deg, #2b2c31, #1e1f24);
+  --ink-pin-card-bg: rgba(18, 19, 24, 0.94);
+  --ink-pin-card-grad: linear-gradient(160deg, rgba(30, 31, 38, 0.95), rgba(18, 19, 24, 0.97));
+  --ink-pin-card-border: rgba(255, 255, 255, 0.14);
+  --ink-pin-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ink-pin-checker-bg: #24262d;
+  --ink-pin-checker-cell: rgba(255, 255, 255, 0.10);
+  --ink-pin-swatch-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --ink-pin-meta-border: rgba(255, 255, 255, 0.08);
+  --ink-pin-meta-bg: linear-gradient(180deg, rgba(26, 27, 33, 0.94), rgba(18, 19, 24, 0.98));
+  --ink-pin-hover-bg: rgba(255, 255, 255, 0.08);
+  --ink-pin-text: #f8fafc;
+  --ink-pin-text-body: #f3f4f6;
+  --ink-pin-text-sub: rgba(226, 232, 240, 0.72);
+  --ink-pin-text-muted: rgba(226, 232, 240, 0.58);
+  --ink-pin-chip-bg: rgba(255, 255, 255, 0.08);
+  --ink-pin-chip-fg: rgba(248, 250, 252, 0.78);
+  --ink-pin-accent-dot: #f59e0b;
+  --ink-pin-accent-glow: 0 0 6px rgba(245, 158, 11, 0.45);
+  --ink-pin-pill-bg: rgba(15, 15, 18, 0.78);
+  --ink-pin-pill-border: rgba(255, 255, 255, 0.16);
+  --ink-pin-pill-fg: #ffffff;
+  --ink-pin-close-hover-bg: rgba(220, 38, 38, 0.9);
+
+  /* 확대경·지도 */
+  --ink-minimap-bg: rgba(0, 0, 0, 0.85);
+  --ink-minimap-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --ink-mag-bg: #FFFFFF;
+  --ink-mag-shadow: 0 0 0 1.5px #000000, 0 10px 26px rgba(0, 0, 0, 0.35);
+  --ink-mag-grid: rgba(18, 18, 18, 0.1);
+
+  /* 그림자 */
+  --ink-shadow-popover: 0 0 0 1px #D4D4CF, 0 16px 40px rgba(0, 0, 0, 0.18);
+  --ink-shadow-window: 0 0 0 1px #CFCFC9, 0 22px 56px rgba(0, 0, 0, 0.22);
+  --ink-shadow-modal: 0 0 0 1px #CFCFC9, 0 24px 64px rgba(0, 0, 0, 0.24);
+  --ink-shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --ink-shadow-slider-thumb: 0 0 0 1px #CFCFC9, 0 1px 3px rgba(0, 0, 0, 0.2);
+  --ink-shadow-pin: 0 18px 44px rgba(0, 0, 0, 0.28);
+
+  /* 모서리 (정밀한 애플 감성 반경) */
+  --ink-r-key: 6px;
+  --ink-r-row: 8px;
+  --ink-r-group: 12px;
+  --ink-r-ctrl: 8px;
+  --ink-r-popover: 12px;
+  --ink-r-window: 14px;
+  --ink-r-modal: 16px;
+  --ink-r-btn: 8px;
+  --ink-r-seg: 8px;
+  --ink-r-seg-item: 6px;
+  --ink-r-island: 999px;
+
+  /* 테마별 레이아웃 세부 변수(중첩 data-theme에서도 정확히 상속) */
+  --ink-seg-pad: 3px;
+  --ink-seg-gap: 2px;
+  --ink-seg-bg: #EBEBE5;
+  --ink-seg-ring: none;
+  --ink-seg-active-bg: #FFFFFF;
+  --ink-seg-active-text: #141416;
+  --ink-seg-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.07);
+  --ink-seg-item-h: 26px;
+  --ink-seg-item-border: 0;
+  --ink-popover-pad: 6px;
+  --ink-sidebar-border: rgba(15, 23, 42, 0.08);
+  --ink-close-bg: transparent;
+  --ink-close-r: 6px;
+
+  /* 글꼴 (R2-FONT · PRD §4.1) */
+  --ink-font-body: 'Freesentation', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  --ink-font-display: 'Paperlogy', 'Freesentation', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  --ink-font-mono: 'IBM Plex Mono', -apple-system, BlinkMacSystemFont, 'Segoe UI Symbol', 'Apple Symbols', monospace;
+  --ink-font-sans: var(--ink-font-body);
+
+  /* 글자 크기·줄 높이·자간 표 (11·12·13·15·20) */
+  --ink-text-xs: 11px;
+  --ink-text-sm: 12px;
+  --ink-text-base: 13px;
+  --ink-text-md: 15px;
+  --ink-text-lg: 20px;
+  --ink-leading-xs: 1.36;
+  --ink-leading-sm: 1.40;
+  --ink-leading-base: 1.45;
+  --ink-leading-md: 1.35;
+  --ink-leading-lg: 1.25;
+  --ink-tracking-ko: -0.003em;
+
+  /* 판서 펜 색 (UI 토큰과 분리, 10 §2) */
+  --ink-pen-R: #E5484D;
+  --ink-pen-Y: #F2B705;
+  --ink-pen-G: #2BA36B;
+  --ink-pen-O: #F97316;
+  --ink-pen-B: #2F6FED;
+  --ink-pen-L: #84CC16;
+  --ink-pen-W: #FFFFFF;
+  --ink-pen-K: #1A1A1A;
+  --ink-pen-fg-dark: #121212;
+  --ink-pen-fg-light: #FFFFFF;
+
+  /* 오버레이·유리 도구 막대·패널·HUD 토큰 (라이트/다크 자동 전환 및 공통) */
+  --ink-on-accent: #111315;
+  --ink-glass-solid: #FAFAF8;
+
+  /* 트레이 팝오버 반투명 재질 */
+  --ink-tray-glass-bg: rgba(250, 250, 248, 0.88);
+  --ink-tray-glass-mac: rgba(250, 250, 248, 0.82);
+  --ink-tray-glass-win: rgba(246, 246, 243, 0.9);
+  --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 0 0 1px rgba(18, 18, 18, 0.09), 0 14px 36px rgba(0, 0, 0, 0.16);
+
+  /* 캡처·그리기 도구 막대 */
+  --ink-tb-bg: rgba(250, 250, 248, 0.86);
+  --ink-dtb-bg: rgba(250, 250, 248, 0.88);
+  --ink-tb-fg: #141414;
+  --ink-tb-sub: #474744;
+  --ink-tb-hover: rgba(0, 0, 0, 0.06);
+  --ink-tb-active-bg: rgba(255, 159, 10, 0.16);
+  --ink-tb-divider: rgba(0, 0, 0, 0.12);
+  --ink-tb-border: rgba(0, 0, 0, 0.12);
+  --ink-tb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 12px 32px rgba(0, 0, 0, 0.16);
+  --ink-tb-dot-ring: rgba(0, 0, 0, 0.25);
+  --ink-tip-bg: rgba(24, 25, 28, 0.94);
+  --ink-tip-fg: #F7F8FA;
+  --ink-tip-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+
+  /* 색·굵기 패널 */
+  --ink-cw-bg: rgba(250, 250, 248, 0.92);
+  --ink-cw-fg: #141414;
+  --ink-cw-sub: #5E5E5B;
+  --ink-cw-border: rgba(0, 0, 0, 0.12);
+  --ink-cw-soft: rgba(0, 0, 0, 0.06);
+  --ink-cw-soft-hover: rgba(0, 0, 0, 0.09);
+  --ink-cw-rail: rgba(0, 0, 0, 0.16);
+  --ink-cw-preview-bg: rgba(0, 0, 0, 0.045);
+  --ink-cw-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 16px 40px rgba(0, 0, 0, 0.18);
+  --ink-cw-eye-active-bg: rgba(255, 159, 10, 0.24);
+  --ink-cw-thumb-bg: #FFFFFF;
+  --ink-cw-thumb-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --ink-cw-thumb-tip-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
+  --ink-rainbow-wheel: conic-gradient(#E5484D, #F97316, #F2B705, #2BA36B, #2F6FED, #8B5CF6, #EC4899, #E5484D);
+  --ink-rainbow-ring: inset 0 0 0 1.5px rgba(255, 255, 255, 0.4);
+  --ink-swatch-ring: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  --ink-swatch-ring-light: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  --ink-swatch-ring-dark-on-light: 0 0 0 1px rgba(0, 0, 0, 0.28);
+  --ink-recent-dot-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  --ink-recent-dot-ring-light: inset 0 0 0 1px rgba(0, 0, 0, 0.28);
+
+  /* 글꼴 고르기 팝오버 */
+  --ink-fp-bg: rgba(250, 250, 248, 0.96);
+  --ink-fp-fg: #141414;
+  --ink-fp-muted: #5E5E5B;
+  --ink-fp-border: rgba(0, 0, 0, 0.13);
+  --ink-fp-line: rgba(0, 0, 0, 0.08);
+  --ink-fp-bar: rgba(0, 0, 0, 0.03);
+  --ink-fp-soft: rgba(0, 0, 0, 0.06);
+  --ink-fp-hover: rgba(217, 119, 6, 0.12);
+  --ink-fp-selected: rgba(217, 119, 6, 0.2);
+  --ink-fp-chip-bg: rgba(0, 0, 0, 0.055);
+  --ink-fp-fade: rgba(250, 250, 248, 0.98);
+  --ink-fp-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 18px 42px rgba(0, 0, 0, 0.2);
+  --ink-fp-scroll-thumb: rgba(255, 159, 10, 0.3);
+
+  /* 캡처 오버레이 배지·안내·공통 HUD */
+  --ink-badge-bg: rgba(250, 250, 248, 0.9);
+  --ink-badge-fg: #141414;
+  --ink-badge-border: rgba(0, 0, 0, 0.12);
+  --ink-badge-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+  --ink-stage-bg: rgba(250, 250, 248, 0.88);
+  --ink-stage-fg: #1C1D21;
+  --ink-stage-border: rgba(0, 0, 0, 0.12);
+  --ink-stage-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  --ink-hud-bg: rgba(16, 17, 20, 0.88);
+  --ink-hud-bg-eye: rgba(16, 17, 20, 0.84);
+  --ink-hud-bg-soft: rgba(20, 21, 25, 0.72);
+  --ink-hud-border: rgba(255, 255, 255, 0.14);
+  --ink-hud-key-bg: rgba(255, 255, 255, 0.14);
+  --ink-hud-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+
+  /* 캔버스·커서·섬·미니맵·확대 후광·칠판 미리보기·위험 연한 면 */
+  --ink-annot-outline: rgba(255, 159, 10, 0.7);
+  --ink-annot-ring-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  --ink-draw-ring-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 0 0 2px rgba(0, 0, 0, 0.32), inset 0 0 0 1px rgba(0, 0, 0, 0.22);
+  --ink-draw-dot-ring: 0 0 0 1px rgba(255, 255, 255, 0.45);
+  --ink-draw-style-dot-ring: 0 0 0 1.5px rgba(255, 255, 255, 0.45);
+  --ink-draw-style-dot-ring-light: 0 0 0 1.5px rgba(0, 0, 0, 0.3);
+  --ink-island-dot-ring: 0 0 0 1px rgba(255, 255, 255, 0.5);
+  --ink-island-swatch-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+  --ink-island-pen-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+  --ink-island-chip-border: rgba(255, 255, 255, 0.8);
+  --ink-minimap-view-bg: rgba(255, 159, 10, 0.1);
+  --ink-zoom-ring-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 0 0 2px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+  --ink-zoom-bracket-halo: rgba(255, 255, 255, 0.88);
+  --ink-zoom-brackets-filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.45));
+  --ink-zoom-drop-shadow: 0 0 0 1.5px #FFFFFF, 0 1px 4px rgba(0, 0, 0, 0.35);
+  --ink-zoom-dot-ring: 0 0 0 1px rgba(255, 255, 255, 0.9);
+  --ink-zoom-pill-lock-border: rgba(255, 159, 10, 0.65);
+  --ink-zoom-pointer-fill: #FFFFFF;
+  --ink-zoom-pointer-stroke: #121212;
+  --ink-zoom-pointer-filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
+  --ink-evidence-stroke: rgba(0, 0, 0, 0.75);
+  --ink-shutter-flash-bg: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.30) 52%, rgba(17, 17, 20, 0.18) 100%);
+  --ink-shutter-flash-shadow: inset 0 0 0 3px var(--ink-accent), inset 0 0 28px rgba(17, 17, 20, 0.16);
+  --ink-text-shadow-subtle: 0 0 1px rgba(0, 0, 0, 0.35);
+  --ink-board-white-text: #5E5E5B;
+  --ink-board-black-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  --ink-board-black-text: #C9CCD3;
+  --ink-board-outline-light: rgba(26, 26, 26, 0.44);
+  --ink-board-outline-dark: rgba(255, 255, 255, 0.44);
+  --ink-board-stage-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --ink-bp-card-bg: rgba(0, 0, 0, 0.035);
+  --ink-bp-subtle-bg: rgba(0, 0, 0, 0.04);
+  --ink-bp-pin-bg: rgba(0, 0, 0, 0.45);
+  --ink-bp-pin-fg: rgba(255, 255, 255, 0.72);
+  --ink-bp-pin-bg-active: rgba(0, 0, 0, 0.68);
+  --ink-bp-pin-active: #FBBF24;
+  --ink-danger-soft-bg: rgba(229, 72, 77, 0.12);
+  --ink-danger-soft-border: rgba(229, 72, 77, 0.45);
+
+  /* 이동형 업데이트 팝업(Editorial Glass · 알약 배지 0개) */
+  --ink-upd-bg: rgba(255, 255, 255, 0.88);
+  --ink-upd-bg-solid: #FCFCFB;
+  --ink-upd-specular: rgba(255, 255, 255, 0.94);
+  --ink-upd-hair: rgba(15, 23, 42, 0.08);
+  --ink-upd-hair-soft: rgba(15, 23, 42, 0.055);
+  --ink-upd-shadow: 0 28px 64px rgba(15, 23, 42, 0.16), 0 8px 22px rgba(15, 23, 42, 0.07), 0 0 0 0.5px rgba(15, 23, 42, 0.09);
+  --ink-upd-text: #121214;
+  --ink-upd-text-2: #383A40;
+  --ink-upd-sub: #5E616A;
+  --ink-upd-muted: #6C707A;
+  --ink-upd-hover: rgba(15, 23, 42, 0.055);
+  --ink-upd-track: rgba(15, 23, 42, 0.085);
+  --ink-upd-amber-hero: #C46B00;
+  --ink-upd-amber-text: #A85700;
+  --ink-upd-amber-dot: #FF9F0A;
+  --ink-upd-amber-ring: rgba(255, 159, 10, 0.22);
+  --ink-upd-blue-text: #1D6FD8;
+  --ink-upd-ok-text: #15803D;
+  --ink-upd-ok-btn: #1B8350;
+  --ink-upd-err-text: #C92A30;
+  --ink-upd-err-btn: #C92A30;
+  --ink-upd-btn-primary-bg: #141416;
+  --ink-upd-btn-primary-fg: #FAFAF9;
+  --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --ink-upd-btn-on-status: #FFFFFF;
+  --ink-upd-icon-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+
+  /* 타이머 4종 시계·셸 토큰 */
+  --ink-timer-ok-bg: rgba(39, 143, 95, 0.14);
+  --ink-timer-danger-hover-bg: rgba(229, 72, 77, 0.16);
+  --ink-timer-warn-border: rgba(199, 100, 0, 0.3);
+  --ink-timer-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  --ink-timer-drawer-shadow: -12px 0 28px rgba(0, 0, 0, 0.18);
+  --ink-timer-modal-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+  --ink-timer-popover-scrim: rgba(12, 12, 14, 0.24);
+  --ink-timer-popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+  --ink-timer-dial-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.14));
+  --ink-timer-swiss-bezel-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.2));
+  --ink-timer-swiss-face: #f6f6f3;
+  --ink-timer-swiss-subdial-bg: rgba(0, 0, 0, 0.03);
+  --ink-timer-recess-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+  --ink-timer-rail-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.08);
+  --ink-timer-flap-top: #ffffff;
+  --ink-timer-flap-bot: #f5f5f2;
+  --ink-timer-flap-border: #d7d7d0;
+  --ink-timer-flap-chassis: #e7e7e2;
+  --ink-timer-flap-chassis-line: #d4d4cc;
+  --ink-timer-flap-hinge: #cecec6;
+  --ink-timer-flap-chassis-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 -1px 2px rgba(0, 0, 0, 0.12), 0 8px 24px rgba(0, 0, 0, 0.08);
+  --ink-timer-flap-card-shadow: 0 1px 0 var(--ink-timer-flap-border), 0 4px 10px rgba(0, 0, 0, 0.09);
+  --ink-timer-flap-top-edge: 1px solid rgba(255, 255, 255, 0.4);
+  --ink-timer-flap-bot-edge: 1px solid rgba(0, 0, 0, 0.14);
+  --ink-timer-flap-shade-top: linear-gradient(to bottom, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.35));
+  --ink-timer-flap-shade-bot: linear-gradient(to top, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.32));
+
+  /* 클립보드 붙이기 7종 테마 및 미리보기 스테이지 토큰 */
+  --ink-pt-radius: 13px;
+  --ink-pt-surface: linear-gradient(162deg, rgba(255, 255, 255, 0.86) 0%, rgba(242, 247, 255, 0.78) 100%);
+  --ink-pt-border: rgba(15, 23, 42, 0.14);
+  --ink-pt-inset: inset 0 1.5px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(15, 23, 42, 0.05);
+  --ink-pt-shadow: 0 14px 32px rgba(15, 23, 42, 0.18), 0 3px 10px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --ink-pt-blur: 26px;
+  --ink-pt-ink: #10141C;
+  --ink-pt-ink-sub: rgba(16, 20, 28, 0.68);
+  --ink-pt-ink-muted: rgba(16, 20, 28, 0.48);
+  --ink-pt-hair: rgba(16, 20, 28, 0.09);
+  --ink-pt-accent: #0A84FF;
+  --ink-pt-dot-glow: 0 0 8px rgba(10, 132, 255, 0.45);
+  --ink-pt-chip-bg: rgba(10, 132, 255, 0.10);
+  --ink-pt-chip-fg: #005EC4;
+  --ink-pt-meta-bg: rgba(255, 255, 255, 0.56);
+  --ink-pt-hover-bg: rgba(10, 132, 255, 0.08);
+  --ink-pt-checker-bg: rgba(255, 255, 255, 0.72);
+  --ink-pt-checker-cell: rgba(16, 20, 28, 0.07);
+  --ink-pt-rim: rgba(10, 132, 255, 0.28);
+  --ink-pt-alpha-hover: rgba(10, 132, 255, 0.58);
+  --ink-pt-pill-bg: rgba(255, 255, 255, 0.88);
+  --ink-pt-pill-fg: #10141C;
+  --ink-pt-pill-border: rgba(15, 23, 42, 0.14);
+  --ink-pt-swatch-dot-surface: #F4F8FF;
+  --ink-pt-swatch-dot-ring: #D7E2F0;
+
+  --ink-pt-gold-bar: linear-gradient(90deg, #F59E0B, #FF9F0A, #FBBF24);
+  --ink-pt-studio-bg: linear-gradient(180deg, rgba(244, 245, 248, 0.96), rgba(235, 237, 242, 0.92));
+  --ink-pt-studio-border: rgba(15, 23, 42, 0.09);
+  --ink-pt-studio-title: #5C616E;
+  --ink-pt-studio-dot: rgba(15, 23, 42, 0.16);
+  --ink-pt-studio-dot-pin: #FF9F0A;
+  --ink-pt-studio-dot-glow: 0 0 4px rgba(255, 159, 10, 0.45);
+  --ink-pt-studio-btn-bg: rgba(15, 23, 42, 0.07);
+  --ink-pt-studio-btn-fg: #4B505B;
+  --ink-pt-studio-btn-hover-bg: rgba(15, 23, 42, 0.14);
+  --ink-pt-studio-btn-hover-fg: #141518;
+  --ink-pt-studio-x: #6B7280;
+  --ink-pt-close-hover-bg: rgba(229, 72, 77, 0.92);
+  --ink-pt-close-hover-fg: #FFFFFF;
+  --ink-pt-swatch-inset: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  --ink-pt-alpha-border: rgba(100, 116, 139, 0.56);
+  --ink-pt-borderless-shadow: 0 12px 26px rgba(0, 0, 0, 0.20);
+  --ink-pt-auto-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+  --ink-pt-badge-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+
+  --ink-pt-stage-bg:
+    radial-gradient(circle at 18% 20%, rgba(10, 132, 255, 0.20), transparent 46%),
+    radial-gradient(circle at 82% 24%, rgba(255, 159, 10, 0.18), transparent 48%),
+    radial-gradient(circle at 52% 88%, rgba(124, 92, 255, 0.18), transparent 52%),
+    linear-gradient(145deg, #DDE3EC 0%, #CFD7E3 100%);
+  --ink-pt-stage-badge-bg: rgba(16, 18, 24, 0.68);
+  --ink-pt-stage-badge-fg: #F7F8FA;
+  --ink-pt-stage-tabs-bg: rgba(16, 18, 24, 0.62);
+  --ink-pt-stage-tab-fg: rgba(247, 248, 250, 0.72);
+  --ink-pt-stage-tab-active-bg: #FFFFFF;
+  --ink-pt-stage-tab-active-fg: #121212;
+  --ink-pt-stage-foot-bg: rgba(16, 18, 24, 0.08);
+  --ink-pt-stage-foot-border: rgba(15, 23, 42, 0.08);
+  --ink-pt-sample-swatch: #FF5733;
+  --ink-pt-sticker-a: #FF9F0A;
+  --ink-pt-sticker-b: #FF6B2C;
+  --ink-pt-sticker-ink: #FFFFFF;
+  --ink-pt-sticker-dot: #FFFDF5;
+  --ink-pt-sticker-shadow: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.24));
+  --ink-pt-shot-bg: linear-gradient(150deg, #1E293B 0%, #0F172A 100%);
+  --ink-pt-shot-border: rgba(255, 255, 255, 0.14);
+  --ink-pt-shot-dot: rgba(255, 255, 255, 0.25);
+  --ink-pt-shot-pill: rgba(56, 189, 248, 0.55);
+  --ink-pt-shot-block: rgba(255, 255, 255, 0.10);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --ink-bg: #111214;
+  --ink-sidebar: #16171A;
+  --ink-surface: #1C1D21;
+  --ink-raised: #2A2C32;
+  --ink-line: #32343D;
+  --ink-hair: #272930;
+  --ink-text: #F7F8FA;
+  --ink-text-2: #D0D4DC;
+  --ink-sub: #9AA0AB;
+  --ink-invert: #F7F8FA;
+  --ink-on-invert: #111315;
+  --ink-accent: #FF9F0A;
+  --ink-accent-icon: #FF9F0A;
+  --ink-accent-text: #FFB340;
+  --ink-focus-ring: var(--ink-accent);
+  --ink-attn: #FF9F0A;
+  --ink-accent-soft: rgba(255, 159, 10, 0.14);
+  --ink-ok: #3DD68C;
+  --ink-ok-soft: rgba(61, 214, 140, 0.14);
+  --ink-danger: #FF5A5F;
+  --ink-island: #000000;
+  --ink-scrim: rgba(8, 8, 10, 0.55);
+  --ink-scrim-capture: rgba(0, 0, 0, 0.5);
+
+  --ink-window-bg: #1C1D21;
+  --ink-popover-bg: rgba(22, 23, 26, 0.96);
+  --ink-popover-solid: #16171A;
+  --ink-group-bg: #232429;
+  --ink-card-border: rgba(255, 255, 255, 0.085);
+  --ink-card-border-hover: rgba(255, 255, 255, 0.16);
+  --ink-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  --ink-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ink-group-ring: none;
+  --ink-hover: rgba(255, 255, 255, 0.055);
+  --ink-press: rgba(255, 255, 255, 0.09);
+  --ink-muted: #7B818E;
+  --ink-line-strong: #424552;
+  --ink-line-soft: #32343D;
+  --ink-rec-bg: rgba(255, 159, 10, 0.14);
+  --ink-key-bg: #2E3037;
+  --ink-key-border: #3F424D;
+  --ink-key-shadow: 0 1px 0 #141518;
+  --ink-key-hover-bg: #363943;
+  --ink-key-on-invert-bg: #FFF3E0;
+  --ink-key-on-invert-border: transparent;
+  --ink-key-on-invert-text: #9A5B00;
+  --ink-switch-off-bg: #3A3D47;
+  --ink-switch-off-thumb: #9AA0AB;
+  --ink-switch-on-bg: #F7F8FA;
+  --ink-switch-on-thumb: #111315;
+  --ink-nav-on-bg: #2B2D34;
+  --ink-nav-on-text: #F7F8FA;
+  --ink-nav-on-border: rgba(255, 255, 255, 0.09);
+  --ink-nav-on-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --ink-btn-sec-bg: #2E3037;
+  --ink-btn-border: #3F424D;
+  --ink-btn-sec-shadow: none;
+  --ink-input-bg: #17181C;
+  --ink-danger-text: #FF7A7F;
+  --ink-danger-soft: rgba(255, 90, 95, 0.14);
+  --ink-danger-glow: rgba(255, 90, 95, 0.22);
+  --ink-info-soft: rgba(255, 255, 255, 0.05);
+  --ink-preview-backdrop: #24262B;
+  --ink-sheet-scrim: rgba(0, 0, 0, 0.58);
+  --ink-chip-bg: #2C2E35;
+  --ink-attn-bg: rgba(255, 159, 10, 0.1);
+  --ink-attn-ring: inset 0 0 0 1px rgba(255, 159, 10, 0.25);
+  --ink-accent-ring: inset 0 0 0 1px rgba(255, 159, 10, 0.35);
+  --ink-play-hover-bg: rgba(255, 159, 10, 0.18);
+  --ink-callout-bg: rgba(14, 15, 18, 0.88);
+  --ink-callout-fg: #F7F8FA;
+  --ink-callout-border: rgba(255, 255, 255, 0.20);
+  --ink-tile-check-bg: #F7F8FA;
+  --ink-tile-check-fg: #111315;
+  --ink-scroll-thumb: #34363D;
+  --ink-scroll-thumb-hover: #4A4D57;
+
+  --ink-shadow-popover: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 24px 60px rgba(0, 0, 0, 0.5);
+  --ink-shadow-window: inset 0 0 0 1px rgba(255, 255, 255, 0.06), 0 28px 80px rgba(0, 0, 0, 0.5);
+  --ink-shadow-modal: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 30px 90px rgba(0, 0, 0, 0.55);
+  --ink-shadow-thumb: none;
+  --ink-shadow-slider-thumb: 0 0 0 1px #2C2E35, 0 1px 3px rgba(0, 0, 0, 0.4);
+
+  --ink-r-key: 6px;
+  --ink-r-row: 8px;
+  --ink-r-group: 12px;
+  --ink-r-ctrl: 8px;
+  --ink-r-popover: 18px;
+  --ink-r-window: 14px;
+  --ink-r-modal: 22px;
+  --ink-r-btn: 8px;
+  --ink-r-seg: 8px;
+  --ink-r-seg-item: 6px;
+
+  --ink-seg-pad: 3px;
+  --ink-seg-gap: 2px;
+  --ink-seg-bg: #17181C;
+  --ink-seg-ring: none;
+  --ink-seg-active-bg: #31333C;
+  --ink-seg-active-text: #F7F8FA;
+  --ink-seg-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --ink-seg-item-h: 26px;
+  --ink-seg-item-border: 0;
+  --ink-popover-pad: 8px;
+  --ink-sidebar-border: rgba(255, 255, 255, 0.07);
+  --ink-close-bg: var(--ink-raised);
+  --ink-close-r: 14px;
+
+  --ink-glass-solid: #18191D;
+
+  --ink-tray-glass-bg: rgba(26, 27, 31, 0.86);
+  --ink-tray-glass-mac: rgba(24, 25, 29, 0.8);
+  --ink-tray-glass-win: rgba(30, 31, 36, 0.91);
+  --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.09), 0 20px 48px rgba(0, 0, 0, 0.52);
+
+  --ink-tb-bg: rgba(20, 21, 25, 0.8);
+  --ink-dtb-bg: rgba(20, 21, 25, 0.82);
+  --ink-tb-fg: #F7F8FA;
+  --ink-tb-sub: #C9CCD3;
+  --ink-tb-hover: rgba(255, 255, 255, 0.12);
+  --ink-tb-active-bg: rgba(255, 159, 10, 0.22);
+  --ink-tb-divider: rgba(255, 255, 255, 0.14);
+  --ink-tb-border: rgba(255, 255, 255, 0.14);
+  --ink-tb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 36px rgba(0, 0, 0, 0.42);
+  --ink-tb-dot-ring: rgba(255, 255, 255, 0.45);
+  --ink-tip-bg: rgba(14, 15, 18, 0.94);
+  --ink-bp-card-bg: rgba(255, 255, 255, 0.06);
+  --ink-bp-subtle-bg: rgba(255, 255, 255, 0.04);
+
+  --ink-cw-bg: rgba(20, 21, 25, 0.88);
+  --ink-cw-fg: #F7F8FA;
+  --ink-cw-sub: #A0A6B2;
+  --ink-cw-border: rgba(255, 255, 255, 0.14);
+  --ink-cw-soft: rgba(255, 255, 255, 0.08);
+  --ink-cw-soft-hover: rgba(255, 255, 255, 0.13);
+  --ink-cw-rail: rgba(255, 255, 255, 0.2);
+  --ink-cw-preview-bg: rgba(255, 255, 255, 0.06);
+  --ink-cw-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 18px 44px rgba(0, 0, 0, 0.48);
+
+  --ink-fp-bg: rgba(20, 21, 25, 0.94);
+  --ink-fp-fg: #F7F8FA;
+  --ink-fp-muted: #9CA3AF;
+  --ink-fp-border: rgba(255, 255, 255, 0.14);
+  --ink-fp-line: rgba(255, 255, 255, 0.08);
+  --ink-fp-bar: rgba(255, 255, 255, 0.04);
+  --ink-fp-soft: rgba(255, 255, 255, 0.08);
+  --ink-fp-hover: rgba(255, 159, 10, 0.14);
+  --ink-fp-selected: rgba(255, 159, 10, 0.22);
+  --ink-fp-chip-bg: rgba(255, 255, 255, 0.08);
+  --ink-fp-fade: rgba(20, 21, 25, 0.96);
+  --ink-fp-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 18px 46px rgba(0, 0, 0, 0.52);
+
+  --ink-badge-bg: rgba(16, 17, 20, 0.84);
+  --ink-badge-fg: #F7F8FA;
+  --ink-badge-border: rgba(255, 255, 255, 0.14);
+  --ink-badge-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+  --ink-stage-bg: rgba(16, 17, 20, 0.78);
+  --ink-stage-fg: #E6E8EE;
+  --ink-stage-border: rgba(255, 255, 255, 0.12);
+  --ink-stage-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+
+  --ink-upd-bg: rgba(24, 25, 30, 0.86);
+  --ink-upd-bg-solid: #18191E;
+  --ink-upd-specular: rgba(255, 255, 255, 0.16);
+  --ink-upd-hair: rgba(255, 255, 255, 0.09);
+  --ink-upd-hair-soft: rgba(255, 255, 255, 0.06);
+  --ink-upd-shadow: 0 34px 80px rgba(0, 0, 0, 0.58), 0 8px 22px rgba(0, 0, 0, 0.30), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --ink-upd-text: #F7F8FA;
+  --ink-upd-text-2: #C9CCD3;
+  --ink-upd-sub: #9499A6;
+  --ink-upd-muted: #848A98;
+  --ink-upd-hover: rgba(255, 255, 255, 0.075);
+  --ink-upd-track: rgba(255, 255, 255, 0.10);
+  --ink-upd-amber-hero: #FF9F0A;
+  --ink-upd-amber-text: #FFB340;
+  --ink-upd-amber-dot: #FF9F0A;
+  --ink-upd-amber-ring: rgba(255, 159, 10, 0.24);
+  --ink-upd-blue-text: #60A5FA;
+  --ink-upd-ok-text: #3DD68C;
+  --ink-upd-ok-btn: #1B8451;
+  --ink-upd-err-text: #FF7A7F;
+  --ink-upd-err-btn: #D1343A;
+  --ink-upd-btn-primary-bg: #F7F8FA;
+  --ink-upd-btn-primary-fg: #111315;
+  --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  --ink-upd-btn-on-status: #FFFFFF;
+  --ink-upd-icon-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+
+  /* 타이머 4종 시계·셸 토큰 (다크) */
+  --ink-timer-ok-bg: rgba(61, 214, 140, 0.16);
+  --ink-timer-danger-hover-bg: rgba(229, 72, 77, 0.18);
+  --ink-timer-warn-border: rgba(255, 159, 10, 0.32);
+  --ink-timer-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
+  --ink-timer-drawer-shadow: -12px 0 28px rgba(0, 0, 0, 0.48);
+  --ink-timer-modal-shadow: 0 18px 40px rgba(0, 0, 0, 0.56);
+  --ink-timer-popover-scrim: rgba(8, 8, 10, 0.42);
+  --ink-timer-popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+  --ink-timer-dial-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.42));
+  --ink-timer-swiss-bezel-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.48));
+  --ink-timer-swiss-face: #17181d;
+  --ink-timer-swiss-subdial-bg: rgba(255, 255, 255, 0.03);
+  --ink-timer-recess-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+  --ink-timer-rail-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.36);
+  --ink-timer-flap-top: #222329;
+  --ink-timer-flap-bot: #1a1b20;
+  --ink-timer-flap-border: rgba(255, 255, 255, 0.085);
+  --ink-timer-flap-chassis: #121317;
+  --ink-timer-flap-chassis-line: rgba(255, 255, 255, 0.08);
+  --ink-timer-flap-hinge: #0c0d10;
+  --ink-timer-flap-chassis-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 14px 32px rgba(0, 0, 0, 0.36);
+  --ink-timer-flap-card-shadow: 0 1px 0 var(--ink-timer-flap-border), 0 4px 12px rgba(0, 0, 0, 0.42);
+  --ink-timer-flap-top-edge: 1px solid rgba(255, 255, 255, 0.08);
+  --ink-timer-flap-bot-edge: 1px solid rgba(0, 0, 0, 0.35);
+  --ink-timer-flap-shade-top: linear-gradient(to bottom, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.35));
+  --ink-timer-flap-shade-bot: linear-gradient(to top, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.32));
+
+  --ink-pt-stage-bg: radial-gradient(circle at 18% 20%, rgba(10, 132, 255, 0.22), transparent 48%), radial-gradient(circle at 82% 24%, rgba(255, 159, 10, 0.18), transparent 48%), radial-gradient(circle at 52% 88%, rgba(124, 92, 255, 0.20), transparent 52%), linear-gradient(145deg, #1E222B 0%, #151820 100%);
+  --ink-pt-stage-foot-bg: rgba(0, 0, 0, 0.24);
+  --ink-pt-stage-foot-border: rgba(255, 255, 255, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --ink-bg: #111214;
+    --ink-sidebar: #16171A;
+    --ink-surface: #1C1D21;
+    --ink-raised: #2A2C32;
+    --ink-line: #32343D;
+    --ink-hair: #272930;
+    --ink-text: #F7F8FA;
+    --ink-text-2: #D0D4DC;
+    --ink-sub: #9AA0AB;
+    --ink-invert: #F7F8FA;
+    --ink-on-invert: #111315;
+    --ink-accent: #FF9F0A;
+    --ink-accent-icon: #FF9F0A;
+    --ink-accent-text: #FFB340;
+    --ink-focus-ring: var(--ink-accent);
+    --ink-attn: #FF9F0A;
+    --ink-accent-soft: rgba(255, 159, 10, 0.14);
+    --ink-ok: #3DD68C;
+    --ink-ok-soft: rgba(61, 214, 140, 0.14);
+    --ink-danger: #FF5A5F;
+    --ink-island: #000000;
+    --ink-scrim: rgba(8, 8, 10, 0.55);
+    --ink-scrim-capture: rgba(0, 0, 0, 0.5);
+
+    --ink-window-bg: #1C1D21;
+    --ink-popover-bg: rgba(22, 23, 26, 0.96);
+    --ink-popover-solid: #16171A;
+    --ink-group-bg: #232429;
+    --ink-card-border: rgba(255, 255, 255, 0.085);
+    --ink-card-border-hover: rgba(255, 255, 255, 0.16);
+    --ink-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+    --ink-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --ink-group-ring: none;
+    --ink-hover: rgba(255, 255, 255, 0.055);
+    --ink-press: rgba(255, 255, 255, 0.09);
+    --ink-muted: #7B818E;
+    --ink-line-strong: #424552;
+    --ink-line-soft: #32343D;
+    --ink-rec-bg: rgba(255, 159, 10, 0.14);
+    --ink-key-bg: #2E3037;
+    --ink-key-border: #3F424D;
+    --ink-key-shadow: 0 1px 0 #141518;
+    --ink-key-hover-bg: #363943;
+    --ink-key-on-invert-bg: #FFF3E0;
+    --ink-key-on-invert-border: transparent;
+    --ink-key-on-invert-text: #9A5B00;
+    --ink-switch-off-bg: #3A3D47;
+    --ink-switch-off-thumb: #9AA0AB;
+    --ink-switch-on-bg: #F7F8FA;
+    --ink-switch-on-thumb: #111315;
+    --ink-nav-on-bg: #2B2D34;
+    --ink-nav-on-text: #F7F8FA;
+    --ink-nav-on-border: rgba(255, 255, 255, 0.09);
+    --ink-nav-on-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    --ink-btn-sec-bg: #2E3037;
+    --ink-btn-border: #3F424D;
+    --ink-btn-sec-shadow: none;
+    --ink-input-bg: #17181C;
+    --ink-danger-text: #FF7A7F;
+    --ink-danger-soft: rgba(255, 90, 95, 0.14);
+    --ink-danger-glow: rgba(255, 90, 95, 0.22);
+    --ink-info-soft: rgba(255, 255, 255, 0.05);
+    --ink-preview-backdrop: #24262B;
+    --ink-sheet-scrim: rgba(0, 0, 0, 0.58);
+    --ink-chip-bg: #2C2E35;
+    --ink-attn-bg: rgba(255, 159, 10, 0.1);
+    --ink-attn-ring: inset 0 0 0 1px rgba(255, 159, 10, 0.25);
+    --ink-accent-ring: inset 0 0 0 1px rgba(255, 159, 10, 0.35);
+    --ink-play-hover-bg: rgba(255, 159, 10, 0.18);
+    --ink-callout-bg: rgba(14, 15, 18, 0.88);
+    --ink-callout-fg: #F7F8FA;
+    --ink-callout-border: rgba(255, 255, 255, 0.20);
+    --ink-tile-check-bg: #F7F8FA;
+    --ink-tile-check-fg: #111315;
+    --ink-scroll-thumb: #34363D;
+    --ink-scroll-thumb-hover: #4A4D57;
+
+    --ink-shadow-popover: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 24px 60px rgba(0, 0, 0, 0.5);
+    --ink-shadow-window: inset 0 0 0 1px rgba(255, 255, 255, 0.06), 0 28px 80px rgba(0, 0, 0, 0.5);
+    --ink-shadow-modal: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 30px 90px rgba(0, 0, 0, 0.55);
+    --ink-shadow-thumb: none;
+    --ink-shadow-slider-thumb: 0 0 0 1px #2C2E35, 0 1px 3px rgba(0, 0, 0, 0.4);
+
+    --ink-r-key: 6px;
+    --ink-r-row: 8px;
+    --ink-r-group: 12px;
+    --ink-r-ctrl: 8px;
+    --ink-r-popover: 18px;
+    --ink-r-window: 14px;
+    --ink-r-modal: 22px;
+    --ink-r-btn: 8px;
+    --ink-r-seg: 8px;
+    --ink-r-seg-item: 6px;
+
+    --ink-seg-pad: 3px;
+    --ink-seg-gap: 2px;
+    --ink-seg-bg: #17181C;
+    --ink-seg-ring: none;
+    --ink-seg-active-bg: #31333C;
+    --ink-seg-active-text: #F7F8FA;
+    --ink-seg-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.35);
+    --ink-seg-item-h: 26px;
+    --ink-seg-item-border: 0;
+    --ink-popover-pad: 8px;
+    --ink-sidebar-border: rgba(255, 255, 255, 0.07);
+    --ink-close-bg: var(--ink-raised);
+    --ink-close-r: 14px;
+
+    --ink-glass-solid: #18191D;
+
+    --ink-tray-glass-bg: rgba(26, 27, 31, 0.86);
+    --ink-tray-glass-mac: rgba(24, 25, 29, 0.8);
+    --ink-tray-glass-win: rgba(30, 31, 36, 0.91);
+    --ink-tray-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.09), 0 20px 48px rgba(0, 0, 0, 0.52);
+
+    --ink-tb-bg: rgba(20, 21, 25, 0.8);
+    --ink-dtb-bg: rgba(20, 21, 25, 0.82);
+    --ink-tb-fg: #F7F8FA;
+    --ink-tb-sub: #C9CCD3;
+    --ink-tb-hover: rgba(255, 255, 255, 0.12);
+    --ink-tb-active-bg: rgba(255, 159, 10, 0.22);
+    --ink-tb-divider: rgba(255, 255, 255, 0.14);
+    --ink-tb-border: rgba(255, 255, 255, 0.14);
+    --ink-tb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 14px 36px rgba(0, 0, 0, 0.42);
+    --ink-tb-dot-ring: rgba(255, 255, 255, 0.45);
+    --ink-tip-bg: rgba(14, 15, 18, 0.94);
+    --ink-bp-card-bg: rgba(255, 255, 255, 0.06);
+    --ink-bp-subtle-bg: rgba(255, 255, 255, 0.04);
+
+    --ink-cw-bg: rgba(20, 21, 25, 0.88);
+    --ink-cw-fg: #F7F8FA;
+    --ink-cw-sub: #A0A6B2;
+    --ink-cw-border: rgba(255, 255, 255, 0.14);
+    --ink-cw-soft: rgba(255, 255, 255, 0.08);
+    --ink-cw-soft-hover: rgba(255, 255, 255, 0.13);
+    --ink-cw-rail: rgba(255, 255, 255, 0.2);
+    --ink-cw-preview-bg: rgba(255, 255, 255, 0.06);
+    --ink-cw-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 18px 44px rgba(0, 0, 0, 0.48);
+
+    --ink-fp-bg: rgba(20, 21, 25, 0.94);
+    --ink-fp-fg: #F7F8FA;
+    --ink-fp-muted: #9CA3AF;
+    --ink-fp-border: rgba(255, 255, 255, 0.14);
+    --ink-fp-line: rgba(255, 255, 255, 0.08);
+    --ink-fp-bar: rgba(255, 255, 255, 0.04);
+    --ink-fp-soft: rgba(255, 255, 255, 0.08);
+    --ink-fp-hover: rgba(255, 159, 10, 0.14);
+    --ink-fp-selected: rgba(255, 159, 10, 0.22);
+    --ink-fp-chip-bg: rgba(255, 255, 255, 0.08);
+    --ink-fp-fade: rgba(20, 21, 25, 0.96);
+    --ink-fp-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 18px 46px rgba(0, 0, 0, 0.52);
+
+    --ink-badge-bg: rgba(16, 17, 20, 0.84);
+    --ink-badge-fg: #F7F8FA;
+    --ink-badge-border: rgba(255, 255, 255, 0.14);
+    --ink-badge-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+    --ink-stage-bg: rgba(16, 17, 20, 0.78);
+    --ink-stage-fg: #E6E8EE;
+    --ink-stage-border: rgba(255, 255, 255, 0.12);
+    --ink-stage-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+
+    --ink-upd-bg: rgba(24, 25, 30, 0.86);
+    --ink-upd-bg-solid: #18191E;
+    --ink-upd-specular: rgba(255, 255, 255, 0.16);
+    --ink-upd-hair: rgba(255, 255, 255, 0.09);
+    --ink-upd-hair-soft: rgba(255, 255, 255, 0.06);
+    --ink-upd-shadow: 0 34px 80px rgba(0, 0, 0, 0.58), 0 8px 22px rgba(0, 0, 0, 0.30), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+    --ink-upd-text: #F7F8FA;
+    --ink-upd-text-2: #C9CCD3;
+    --ink-upd-sub: #9499A6;
+    --ink-upd-muted: #848A98;
+    --ink-upd-hover: rgba(255, 255, 255, 0.075);
+    --ink-upd-track: rgba(255, 255, 255, 0.10);
+    --ink-upd-amber-hero: #FF9F0A;
+    --ink-upd-amber-text: #FFB340;
+    --ink-upd-amber-dot: #FF9F0A;
+    --ink-upd-amber-ring: rgba(255, 159, 10, 0.24);
+    --ink-upd-blue-text: #60A5FA;
+    --ink-upd-ok-text: #3DD68C;
+    --ink-upd-ok-btn: #1B8451;
+    --ink-upd-err-text: #FF7A7F;
+    --ink-upd-err-btn: #D1343A;
+    --ink-upd-btn-primary-bg: #F7F8FA;
+    --ink-upd-btn-primary-fg: #111315;
+    --ink-upd-btn-primary-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.70);
+    --ink-upd-btn-on-status: #FFFFFF;
+    --ink-upd-icon-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+
+    /* 타이머 4종 시계·셸 토큰 (시스템 다크) */
+    --ink-timer-ok-bg: rgba(61, 214, 140, 0.16);
+    --ink-timer-danger-hover-bg: rgba(229, 72, 77, 0.18);
+    --ink-timer-warn-border: rgba(255, 159, 10, 0.32);
+    --ink-timer-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
+    --ink-timer-drawer-shadow: -12px 0 28px rgba(0, 0, 0, 0.48);
+    --ink-timer-modal-shadow: 0 18px 40px rgba(0, 0, 0, 0.56);
+    --ink-timer-popover-scrim: rgba(8, 8, 10, 0.42);
+    --ink-timer-popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+    --ink-timer-dial-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.42));
+    --ink-timer-swiss-bezel-shadow: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.48));
+    --ink-timer-swiss-face: #17181d;
+    --ink-timer-swiss-subdial-bg: rgba(255, 255, 255, 0.03);
+    --ink-timer-recess-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+    --ink-timer-rail-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.36);
+    --ink-timer-flap-top: #222329;
+    --ink-timer-flap-bot: #1a1b20;
+    --ink-timer-flap-border: rgba(255, 255, 255, 0.085);
+    --ink-timer-flap-chassis: #121317;
+    --ink-timer-flap-chassis-line: rgba(255, 255, 255, 0.08);
+    --ink-timer-flap-hinge: #0c0d10;
+    --ink-timer-flap-chassis-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 14px 32px rgba(0, 0, 0, 0.36);
+    --ink-timer-flap-card-shadow: 0 1px 0 var(--ink-timer-flap-border), 0 4px 12px rgba(0, 0, 0, 0.42);
+    --ink-timer-flap-top-edge: 1px solid rgba(255, 255, 255, 0.08);
+    --ink-timer-flap-bot-edge: 1px solid rgba(0, 0, 0, 0.35);
+    --ink-timer-flap-shade-top: linear-gradient(to bottom, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.35));
+    --ink-timer-flap-shade-bot: linear-gradient(to top, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.32));
+
+    --ink-pt-stage-bg: radial-gradient(circle at 18% 20%, rgba(10, 132, 255, 0.22), transparent 48%), radial-gradient(circle at 82% 24%, rgba(255, 159, 10, 0.18), transparent 48%), radial-gradient(circle at 52% 88%, rgba(124, 92, 255, 0.20), transparent 52%), linear-gradient(145deg, #1E222B 0%, #151820 100%);
+    --ink-pt-stage-foot-bg: rgba(0, 0, 0, 0.24);
+    --ink-pt-stage-foot-border: rgba(255, 255, 255, 0.08);
+  }
+}
+
+@theme inline {
+  --color-ink-bg: var(--ink-bg);
+  --color-ink-sidebar: var(--ink-sidebar);
+  --color-ink-surface: var(--ink-surface);
+  --color-ink-raised: var(--ink-raised);
+  --color-ink-line: var(--ink-line);
+  --color-ink-hair: var(--ink-hair);
+  --color-ink-text: var(--ink-text);
+  --color-ink-text-2: var(--ink-text-2);
+  --color-ink-sub: var(--ink-sub);
+  --color-ink-invert: var(--ink-invert);
+  --color-ink-on-invert: var(--ink-on-invert);
+  --color-ink-accent: var(--ink-accent);
+  --color-ink-accent-icon: var(--ink-accent-icon);
+  --color-ink-accent-text: var(--ink-accent-text);
+  --color-ink-attn: var(--ink-attn);
+  --color-ink-accent-soft: var(--ink-accent-soft);
+  --color-ink-ok: var(--ink-ok);
+  --color-ink-danger: var(--ink-danger);
+  --color-ink-island: var(--ink-island);
+  --color-ink-guide: var(--ink-guide);
+
+  --radius-ink-key: var(--ink-r-key);
+  --radius-ink-row: var(--ink-r-row);
+  --radius-ink-group: var(--ink-r-group);
+  --radius-ink-popover: var(--ink-r-popover);
+  --radius-ink-window: var(--ink-r-window);
+  --radius-ink-island: var(--ink-r-island);
+
+  --font-sans: var(--ink-font-body);
+  --font-display: var(--ink-font-display);
+  --font-mono: var(--ink-font-mono);
+}
+
+[data-text-scale='large'] {
+  --ink-font-bump: 2px;
+}
+
+/* 기본 타이포그래피·접근성 규칙 */
+html,
+body {
+  margin: 0;
+  font-family: var(--ink-font-body);
+  color: var(--ink-text);
+  background: var(--ink-bg);
+  word-break: keep-all;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ink-mono {
+  font-family: var(--ink-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ink-focus:focus-visible {
+  outline: 2px solid var(--ink-focus-ring);
+  outline-offset: 2px;
+}
+
+:where(button, [role='button'], [role='tab'], [role='switch'], [role='radio'], [role='slider'], [role='option'], a[href]):focus-visible {
+  outline: 2px solid var(--ink-focus-ring);
+  outline-offset: 2px;
+}
+
+.ink-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.ink-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ink-scroll::-webkit-scrollbar-thumb {
+  background: var(--ink-scroll-thumb);
+  border-radius: 999px;
+}
+
+.ink-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-scroll-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .ink-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ink-scroll-thumb) transparent;
+  }
+}
+
+@keyframes ink-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes ink-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-3px);
+  }
+  75% {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes ink-pulse-rec {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes ink-afterimage {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :root,
+  [data-theme='light'],
+  [data-theme='dark'] {
+    --ink-accent: Highlight;
+    --ink-accent-text: Highlight;
+    --ink-danger: Highlight;
+    --ink-surface: Canvas;
+    --ink-guide: Highlight;
+    --ink-scrim-capture: color-mix(in srgb, Canvas 55%, transparent);
+    --ink-line: CanvasText;
+    --ink-line-strong: CanvasText;
+    --ink-hair: GrayText;
+  }
+}
+
+/* ── 클립보드 붙이기 확정 7종 테마(01, 02, 03, 05, 06, 07, 10) ── */
+[data-pin-theme='frosted-tahoe'],
+[data-preview-theme='frosted-tahoe'] {
+  --ink-pt-radius: 13px;
+  --ink-pt-surface: linear-gradient(162deg, rgba(255, 255, 255, 0.86) 0%, rgba(242, 247, 255, 0.78) 100%);
+  --ink-pt-border: rgba(15, 23, 42, 0.14);
+  --ink-pt-inset: inset 0 1.5px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(15, 23, 42, 0.05);
+  --ink-pt-shadow: 0 14px 32px rgba(15, 23, 42, 0.18), 0 3px 10px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --ink-pt-blur: 26px;
+  --ink-pt-ink: #10141C;
+  --ink-pt-ink-sub: rgba(16, 20, 28, 0.68);
+  --ink-pt-ink-muted: rgba(16, 20, 28, 0.48);
+  --ink-pt-hair: rgba(16, 20, 28, 0.09);
+  --ink-pt-accent: #0A84FF;
+  --ink-pt-dot-glow: 0 0 8px rgba(10, 132, 255, 0.45);
+  --ink-pt-chip-bg: rgba(10, 132, 255, 0.10);
+  --ink-pt-chip-fg: #005EC4;
+  --ink-pt-meta-bg: rgba(255, 255, 255, 0.56);
+  --ink-pt-hover-bg: rgba(10, 132, 255, 0.08);
+  --ink-pt-checker-bg: rgba(255, 255, 255, 0.72);
+  --ink-pt-checker-cell: rgba(16, 20, 28, 0.07);
+  --ink-pt-rim: rgba(10, 132, 255, 0.28);
+  --ink-pt-alpha-hover: rgba(10, 132, 255, 0.58);
+  --ink-pt-pill-bg: rgba(255, 255, 255, 0.88);
+  --ink-pt-pill-fg: #10141C;
+  --ink-pt-pill-border: rgba(15, 23, 42, 0.14);
+  --ink-pt-swatch-dot-surface: #F4F8FF;
+  --ink-pt-swatch-dot-ring: #D7E2F0;
+}
+
+[data-pin-theme='obsidian-glass'],
+[data-preview-theme='obsidian-glass'] {
+  --ink-pt-radius: 13px;
+  --ink-pt-surface: linear-gradient(158deg, rgba(32, 34, 42, 0.92) 0%, rgba(16, 17, 22, 0.96) 100%);
+  --ink-pt-border: rgba(255, 255, 255, 0.16);
+  --ink-pt-inset: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(0, 0, 0, 0.40);
+  --ink-pt-shadow: 0 16px 36px rgba(0, 0, 0, 0.42), 0 4px 12px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --ink-pt-blur: 22px;
+  --ink-pt-ink: #F5F7FA;
+  --ink-pt-ink-sub: rgba(229, 233, 240, 0.72);
+  --ink-pt-ink-muted: rgba(229, 233, 240, 0.50);
+  --ink-pt-hair: rgba(255, 255, 255, 0.09);
+  --ink-pt-accent: #FF9F0A;
+  --ink-pt-dot-glow: 0 0 8px rgba(255, 159, 10, 0.65);
+  --ink-pt-chip-bg: rgba(255, 255, 255, 0.08);
+  --ink-pt-chip-fg: rgba(245, 247, 250, 0.78);
+  --ink-pt-meta-bg: rgba(16, 17, 22, 0.72);
+  --ink-pt-hover-bg: rgba(255, 255, 255, 0.08);
+  --ink-pt-checker-bg: #22252D;
+  --ink-pt-checker-cell: rgba(255, 255, 255, 0.09);
+  --ink-pt-rim: rgba(255, 255, 255, 0.22);
+  --ink-pt-alpha-hover: rgba(255, 159, 10, 0.60);
+  --ink-pt-pill-bg: rgba(10, 11, 14, 0.84);
+  --ink-pt-pill-fg: #FFFFFF;
+  --ink-pt-pill-border: rgba(255, 255, 255, 0.22);
+  --ink-pt-swatch-dot-surface: #171920;
+  --ink-pt-swatch-dot-ring: #2D313D;
+}
+
+[data-pin-theme='butter-note'],
+[data-preview-theme='butter-note'] {
+  --ink-pt-radius: 12px;
+  --ink-pt-surface: linear-gradient(170deg, #FFFDF5 0%, #FAF2DC 100%);
+  --ink-pt-border: rgba(168, 120, 32, 0.24);
+  --ink-pt-inset: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --ink-pt-shadow: 0 14px 30px rgba(82, 58, 18, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --ink-pt-blur: 0px;
+  --ink-pt-ink: #2A2216;
+  --ink-pt-ink-sub: rgba(42, 34, 22, 0.68);
+  --ink-pt-ink-muted: rgba(74, 58, 32, 0.56);
+  --ink-pt-hair: rgba(168, 120, 32, 0.14);
+  --ink-pt-accent: #E58900;
+  --ink-pt-dot-glow: none;
+  --ink-pt-chip-bg: rgba(229, 137, 0, 0.12);
+  --ink-pt-chip-fg: #9A5500;
+  --ink-pt-meta-bg: rgba(250, 242, 220, 0.72);
+  --ink-pt-hover-bg: rgba(168, 120, 32, 0.08);
+  --ink-pt-checker-bg: #F6EED9;
+  --ink-pt-checker-cell: rgba(140, 100, 28, 0.09);
+  --ink-pt-rim: rgba(168, 120, 32, 0.34);
+  --ink-pt-alpha-hover: rgba(229, 137, 0, 0.65);
+  --ink-pt-pill-bg: rgba(42, 34, 22, 0.82);
+  --ink-pt-pill-fg: #FFFDF5;
+  --ink-pt-pill-border: rgba(255, 255, 255, 0.20);
+  --ink-pt-swatch-dot-surface: #FDF7E6;
+  --ink-pt-swatch-dot-ring: #E4CE9C;
+}
+
+[data-pin-theme='mist-slate'],
+[data-preview-theme='mist-slate'] {
+  --ink-pt-radius: 12px;
+  --ink-pt-surface: linear-gradient(168deg, #F5F7FA 0%, #E7ECF2 100%);
+  --ink-pt-border: rgba(100, 116, 139, 0.32);
+  --ink-pt-inset: inset 0 1.5px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(71, 85, 105, 0.10);
+  --ink-pt-shadow: 0 14px 30px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --ink-pt-blur: 8px;
+  --ink-pt-ink: #18202C;
+  --ink-pt-ink-sub: #475569;
+  --ink-pt-ink-muted: #64748B;
+  --ink-pt-hair: rgba(71, 85, 105, 0.14);
+  --ink-pt-accent: #475569;
+  --ink-pt-dot-glow: inset 0 1px 1px rgba(255, 255, 255, 0.50);
+  --ink-pt-chip-bg: rgba(71, 85, 105, 0.10);
+  --ink-pt-chip-fg: #334155;
+  --ink-pt-meta-bg: rgba(235, 240, 246, 0.85);
+  --ink-pt-hover-bg: rgba(15, 23, 42, 0.06);
+  --ink-pt-checker-bg: #E2E8F0;
+  --ink-pt-checker-cell: rgba(51, 65, 85, 0.09);
+  --ink-pt-rim: rgba(71, 85, 105, 0.34);
+  --ink-pt-alpha-hover: rgba(71, 85, 105, 0.65);
+  --ink-pt-pill-bg: rgba(24, 32, 44, 0.82);
+  --ink-pt-pill-fg: #F8FAFC;
+  --ink-pt-pill-border: rgba(255, 255, 255, 0.18);
+  --ink-pt-swatch-dot-surface: #ECEFF4;
+  --ink-pt-swatch-dot-ring: #C7D0DC;
+}
+
+[data-pin-theme='studio-window'],
+[data-preview-theme='studio-window'] {
+  --ink-pt-radius: 12px;
+  --ink-pt-surface: rgba(250, 250, 252, 0.96);
+  --ink-pt-border: rgba(15, 23, 42, 0.16);
+  --ink-pt-inset: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --ink-pt-shadow: 0 16px 36px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --ink-pt-blur: 20px;
+  --ink-pt-ink: #141518;
+  --ink-pt-ink-sub: #4B505B;
+  --ink-pt-ink-muted: #767B86;
+  --ink-pt-hair: rgba(15, 23, 42, 0.10);
+  --ink-pt-accent: #FF9F0A;
+  --ink-pt-dot-glow: none;
+  --ink-pt-chip-bg: rgba(15, 23, 42, 0.06);
+  --ink-pt-chip-fg: #4B505B;
+  --ink-pt-meta-bg: rgba(244, 245, 248, 0.92);
+  --ink-pt-hover-bg: rgba(15, 23, 42, 0.055);
+  --ink-pt-checker-bg: #EDEEF2;
+  --ink-pt-checker-cell: rgba(15, 23, 42, 0.07);
+  --ink-pt-rim: rgba(15, 23, 42, 0.22);
+  --ink-pt-alpha-hover: rgba(255, 159, 10, 0.72);
+  --ink-pt-pill-bg: rgba(20, 21, 24, 0.84);
+  --ink-pt-pill-fg: #FFFFFF;
+  --ink-pt-pill-border: rgba(255, 255, 255, 0.20);
+  --ink-pt-swatch-dot-surface: #F7F8FA;
+  --ink-pt-swatch-dot-ring: #D8DCE3;
+}
+
+[data-pin-theme='sage-botanical'],
+[data-preview-theme='sage-botanical'] {
+  --ink-pt-radius: 13px;
+  --ink-pt-surface: linear-gradient(164deg, rgba(245, 249, 246, 0.96) 0%, rgba(232, 240, 234, 0.96) 100%);
+  --ink-pt-border: rgba(43, 108, 74, 0.22);
+  --ink-pt-inset: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --ink-pt-shadow: 0 14px 30px rgba(22, 46, 32, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --ink-pt-blur: 14px;
+  --ink-pt-ink: #18271E;
+  --ink-pt-ink-sub: rgba(24, 39, 30, 0.70);
+  --ink-pt-ink-muted: rgba(40, 68, 52, 0.56);
+  --ink-pt-hair: rgba(43, 108, 74, 0.13);
+  --ink-pt-accent: #2BA36B;
+  --ink-pt-dot-glow: 0 0 6px rgba(43, 163, 107, 0.35);
+  --ink-pt-chip-bg: rgba(43, 163, 107, 0.11);
+  --ink-pt-chip-fg: #1D6E47;
+  --ink-pt-meta-bg: rgba(236, 244, 238, 0.86);
+  --ink-pt-hover-bg: rgba(43, 108, 74, 0.08);
+  --ink-pt-checker-bg: #E2ECE5;
+  --ink-pt-checker-cell: rgba(31, 78, 52, 0.08);
+  --ink-pt-rim: rgba(43, 163, 107, 0.34);
+  --ink-pt-alpha-hover: rgba(43, 163, 107, 0.65);
+  --ink-pt-pill-bg: rgba(24, 39, 30, 0.84);
+  --ink-pt-pill-fg: #F5F9F6;
+  --ink-pt-pill-border: rgba(255, 255, 255, 0.18);
+  --ink-pt-swatch-dot-surface: #ECF4EE;
+  --ink-pt-swatch-dot-ring: #C6DACB;
+}
+
+[data-pin-theme='lavender-mist'],
+[data-preview-theme='lavender-mist'] {
+  --ink-pt-radius: 13px;
+  --ink-pt-surface: linear-gradient(155deg, rgba(249, 246, 255, 0.90) 0%, rgba(235, 232, 254, 0.86) 100%);
+  --ink-pt-border: rgba(109, 74, 255, 0.22);
+  --ink-pt-inset: inset 0 1.5px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(109, 74, 255, 0.08);
+  --ink-pt-shadow: 0 14px 32px rgba(58, 44, 126, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --ink-pt-blur: 24px;
+  --ink-pt-ink: #1B172B;
+  --ink-pt-ink-sub: rgba(34, 28, 64, 0.72);
+  --ink-pt-ink-muted: rgba(68, 56, 122, 0.56);
+  --ink-pt-hair: rgba(109, 74, 255, 0.13);
+  --ink-pt-accent: #7C5CFF;
+  --ink-pt-dot-glow: 0 0 8px rgba(124, 92, 255, 0.45);
+  --ink-pt-chip-bg: rgba(124, 92, 255, 0.12);
+  --ink-pt-chip-fg: #5336C8;
+  --ink-pt-meta-bg: rgba(240, 236, 254, 0.82);
+  --ink-pt-hover-bg: rgba(124, 92, 255, 0.08);
+  --ink-pt-checker-bg: #EAE6FA;
+  --ink-pt-checker-cell: rgba(91, 64, 198, 0.08);
+  --ink-pt-rim: rgba(124, 92, 255, 0.34);
+  --ink-pt-alpha-hover: rgba(124, 92, 255, 0.65);
+  --ink-pt-pill-bg: rgba(27, 23, 43, 0.84);
+  --ink-pt-pill-fg: #F9F6FF;
+  --ink-pt-pill-border: rgba(255, 255, 255, 0.18);
+  --ink-pt-swatch-dot-surface: #F0ECFE;
+  --ink-pt-swatch-dot-ring: #D7CEFC;
+}

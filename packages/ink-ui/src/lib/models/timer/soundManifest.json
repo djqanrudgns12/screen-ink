@@ -1,0 +1,198 @@
+{
+  "tick": [
+    {
+      "id": "clock-closeup",
+      "label": "기계식 시계",
+      "group": "clock",
+      "role": "tick",
+      "url": "/audio/timer/tick/clock-closeup.wav",
+      "sampleRate": 48000,
+      "durationMs": 180,
+      "attackOffsetMs": 22.7
+    },
+    {
+      "id": "flip-clack",
+      "label": "플랩 착지음",
+      "group": "clock",
+      "role": "tick",
+      "url": "/audio/timer/tick/flip-clack.wav",
+      "sampleRate": 48000,
+      "durationMs": 110,
+      "attackOffsetMs": 1.5
+    },
+    {
+      "id": "small-tick",
+      "label": "작은 초침",
+      "group": "clock",
+      "role": "tick",
+      "url": "/audio/timer/tick/small-tick.wav",
+      "sampleRate": 48000,
+      "durationMs": 121,
+      "attackOffsetMs": 40.2
+    },
+    {
+      "id": "wall-clock",
+      "label": "벽시계",
+      "group": "clock",
+      "role": "tick",
+      "url": "/audio/timer/tick/wall-clock.wav",
+      "sampleRate": 48000,
+      "durationMs": 180,
+      "attackOffsetMs": 41
+    },
+    {
+      "id": "woodblock",
+      "label": "우드블록",
+      "group": "rhythm",
+      "role": "tick",
+      "url": "/audio/timer/tick/woodblock.wav",
+      "sampleRate": 48000,
+      "durationMs": 180,
+      "attackOffsetMs": 2.9
+    },
+    {
+      "id": "metronome",
+      "label": "메트로놈",
+      "group": "rhythm",
+      "role": "tick",
+      "url": "/audio/timer/tick/metronome.wav",
+      "sampleRate": 48000,
+      "durationMs": 180,
+      "attackOffsetMs": 6.9
+    },
+    {
+      "id": "soft-tap",
+      "label": "부드러운 톡",
+      "group": "light",
+      "role": "tick",
+      "url": "/audio/timer/tick/soft-tap.wav",
+      "sampleRate": 48000,
+      "durationMs": 180,
+      "attackOffsetMs": 12.1
+    },
+    {
+      "id": "water-drop",
+      "label": "작은 물방울",
+      "group": "light",
+      "role": "tick",
+      "url": "/audio/timer/tick/water-drop.wav",
+      "sampleRate": 48000,
+      "durationMs": 180,
+      "attackOffsetMs": 64.4
+    },
+    {
+      "id": "button-click",
+      "label": "버튼 클릭",
+      "group": "light",
+      "role": "tick",
+      "url": "/audio/timer/tick/button-click.wav",
+      "sampleRate": 48000,
+      "durationMs": 180,
+      "attackOffsetMs": 30.7
+    }
+  ],
+  "warning": [
+    {
+      "id": "double-beep",
+      "label": "이중 비프",
+      "group": "beep",
+      "role": "warning",
+      "url": "/audio/timer/warning/double-beep.wav",
+      "sampleRate": 48000,
+      "durationMs": 1000,
+      "attackOffsetMs": 3.9
+    },
+    {
+      "id": "time-signal",
+      "label": "라디오 시보",
+      "group": "beep",
+      "role": "warning",
+      "url": "/audio/timer/warning/time-signal.wav",
+      "sampleRate": 48000,
+      "durationMs": 998,
+      "attackOffsetMs": 2.1
+    },
+    {
+      "id": "soft-ding",
+      "label": "부드러운 딩",
+      "group": "tone",
+      "role": "warning",
+      "url": "/audio/timer/warning/soft-ding.wav",
+      "sampleRate": 48000,
+      "durationMs": 1000,
+      "attackOffsetMs": 44.2
+    },
+    {
+      "id": "chime-alert",
+      "label": "알림 멜로디",
+      "group": "tone",
+      "role": "warning",
+      "url": "/audio/timer/warning/chime-alert.wav",
+      "sampleRate": 48000,
+      "durationMs": 993,
+      "attackOffsetMs": 115.5
+    },
+    {
+      "id": "pulse-tone",
+      "label": "경고 버저",
+      "group": "tension",
+      "role": "warning",
+      "url": "/audio/timer/warning/pulse-tone.wav",
+      "sampleRate": 48000,
+      "durationMs": 1000,
+      "attackOffsetMs": 3.2
+    }
+  ],
+  "end": [
+    {
+      "id": "winning-chimes",
+      "label": "성공 차임",
+      "group": "bright",
+      "role": "end",
+      "url": "/audio/timer/end/winning-chimes.wav",
+      "sampleRate": 48000,
+      "durationMs": 2643,
+      "attackOffsetMs": 125.3
+    },
+    {
+      "id": "clock-gong",
+      "label": "고전 시계 종",
+      "group": "bell",
+      "role": "end",
+      "url": "/audio/timer/end/clock-gong.wav",
+      "sampleRate": 48000,
+      "durationMs": 7751,
+      "attackOffsetMs": 84.5
+    },
+    {
+      "id": "counter-bell",
+      "label": "호출 벨",
+      "group": "bell",
+      "role": "end",
+      "url": "/audio/timer/end/counter-bell.wav",
+      "sampleRate": 48000,
+      "durationMs": 3598,
+      "attackOffsetMs": 5.3
+    },
+    {
+      "id": "singing-bowl",
+      "label": "싱잉볼",
+      "group": "calm",
+      "role": "end",
+      "url": "/audio/timer/end/singing-bowl.wav",
+      "sampleRate": 48000,
+      "durationMs": 6498,
+      "attackOffsetMs": 2.9
+    },
+    {
+      "id": "triangle",
+      "label": "트라이앵글",
+      "group": "calm",
+      "role": "end",
+      "url": "/audio/timer/end/triangle.wav",
+      "sampleRate": 48000,
+      "durationMs": 4198,
+      "attackOffsetMs": 2.4
+    }
+  ]
+}

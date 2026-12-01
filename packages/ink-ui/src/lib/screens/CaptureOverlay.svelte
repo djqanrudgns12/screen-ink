@@ -1,0 +1,2724 @@
+<script>
+  import { untrack } from 'svelte';
+  import AnnotateLayer from '../components/AnnotateLayer.svelte';
+  import CaptureToolbar from '../components/CaptureToolbar.svelte';
+  import ColorWidthPanel from '../components/ColorWidthPanel.svelte';
+  import SaveOptionsPopover from '../components/SaveOptionsPopover.svelte';
+  import Magnifier from '../components/Magnifier.svelte';
+  import SelectionFrame from '../components/SelectionFrame.svelte';
+  import { setLang, syncLang, t } from '../i18n/index.svelte.js';
+  import { formatComboReadable } from '../models/shortcutDisplay.js';
+  import {
+    TOOLBAR_ACTIONS,
+    TOOLBAR_ANNOTATE_TOOLS,
+    TOOLBAR_HISTORY,
+    TOOLBAR_STYLE_TRIGGER,
+    comboMap,
+    estimateToolbarWidth,
+    formatSizeBadge,
+    placeSizeBadge,
+    placeToolOptions,
+    placeToolbar,
+    toggleAnnotTool,
+    toolbarOwner,
+    toolbarTooltip,
+  } from '../models/captureToolbar.js';
+  import {
+    MOSAIC_BLOCK_DEFAULT,
+    anchorToCss,
+    annotDocOptions,
+    annotEngineSettings,
+    annotKeyRoute,
+    annotTarget,
+    buildCaptureKeymap,
+    clampMosaicBlock,
+    exportAnnotationAsync,
+    matchCaptureAnnotKey,
+    mosaicSourcePlan,
+    normalizeAnnotTool,
+    shouldBlockCapturePointer,
+    syncAnnotToolFromView,
+    wheelStep,
+  } from '../models/captureAnnotate.js';
+  import { buildDrawKeymap } from '../ink/drawKeys.js';
+  import { eventToCombo } from '../models/keyCombo.js';
+  import {
+    normalizeColorValue,
+    pushRecentColor,
+    rgbToHex,
+  } from '../models/palette.js';
+  import {
+    clampToolSize,
+    createDefaultAnnotateStyle,
+    getToolSizeSpec,
+    parseAnnotateStyle,
+    serializeAnnotateStyle,
+    stepSize,
+  } from '../models/inkSize.js';
+  import {
+    DEFAULT_FONT_FAMILY,
+    DEFAULT_FONT_WEIGHT,
+    normalizeFontWeight,
+    parseFontSetting,
+    pushRecentFont,
+    serializeFontSetting,
+  } from '../models/fontPicker.js';
+  import { computeTopIslandRect, rectsOverlap } from '../models/popoverPlacement.js';
+  import { TEXT_SIZE_MUL, createInkEngine, itemCount } from '../ink/inkEngine.js';
+  import { evidenceBoxes } from '../models/evidence.js';
+  import { gripCursor } from '../models/selectionGrip.js';
+  import { createCaptureSyncController, visualSignatureOf } from '../models/captureSync.js';
+  import {
+    magnifierImagePixel,
+    overlayGripCursor,
+    clientToPhysical,
+    computeMagnifierPosition,
+    computeSampleRect,
+    findMonitorForOverlay,
+    isPhysicalPointInMonitor,
+    isPhysicalRectOverlappingMonitor,
+    physicalRectToClient,
+    physicalToClient,
+    resolveCaptureFrame,
+    resolveCaptureStageHint,
+    resolveMonitorGuides,
+    selectionFrameVariant,
+    shouldPreventCaptureKey,
+    toCaptureKeyInput,
+    toCapturePointerInput,
+    toCaptureWheelInput,
+    toggleColorFormat,
+    windowCornerRadius,
+  } from '../models/captureOverlay.js';
+
+  /**
+   * S07 캡처 오버레이 화면(모니터 1개 = 창 1개).
+   * - nativeFrame=true(Windows 네이티브 정지 화면):
+   *   바탕은 완전 투명(`<img>`·`--ink-scrim` 없음), 첫 강조(highlight)가 이 모니터와 겹치면
+   *   SelectionFrame 테두리·꺾쇠만 표시. 세션 알림 뒤 rAF 2회에 overlayReady(session, {loadMs: 0, paintMs})를
+   *   1회 호출하고, 그 뒤에 보이지 않는 `<img crossorigin="anonymous">`로 frameUrl을 늦게 읽어
+   *   오프스크린 캔버스 준비가 끝난 시점부터 확대경을 보여 준다.
+   * - nativeFrame=false(맥 등):
+   *   정지 `<img>` + 50% 어둡게(강조 사각형이 있으면 SelectionFrame으로 밝게 뚫기),
+   *   img load → rAF 2회 뒤 overlayReady(session, {loadMs, paintMs}) 1회 호출 후 오프스크린 캔버스 준비.
+   * @type {{
+   *   client: import('@screen-ink/client').InkClient,
+   *   monitorId?: number,
+   *   selection?: {
+   *     x: number,
+   *     y: number,
+   *     width: number,
+   *     height: number,
+   *     state?: 'picking' | 'confirmed' | 'recording' | 'afterimage',
+   *   } | null,
+   *   class?: string,
+   * }}
+   */
+  let { client, monitorId = 0, selection = null, class: className = '' } = $props();
+
+  /** @type {number | null} */
+  let activeSession = $state(null);
+  /** @type {'region' | 'window' | 'record'} */
+  let sessionKind = $state('region');
+  let nativeFrame = $state(false);
+  let singleSurface = $state(false);
+  let sessionEpoch = $state(0);
+  /** @type {import('@screen-ink/client').PhysRect | null} */
+  let sessionHighlight = $state(null);
+  /** @type {import('@screen-ink/client').CaptureView | null} */
+  let captureView = $state.raw(null);
+  /** @type {import('@screen-ink/client').CaptureView | null} */
+  let optimisticView = $state.raw(null);
+  let effectiveView = $derived(optimisticView ?? captureView);
+  /** @type {import('@screen-ink/client').OverlayMonitor | null} */
+  let monitor = $state(null);
+  let frameUrl = $state('');
+  let deferredLoad = $state(false);
+  /** 이 세션의 모든 모니터(선택 툴바를 어느 모니터에 띄울지) */
+  /** @type {import('@screen-ink/client').OverlayMonitor[]} */
+  let sessionMonitors = $state([]);
+  /** 칸 id → 지금 키(툴팁) */
+  /** @type {Record<string, string>} */
+  let combos = $state({});
+  /** @type {'windows' | 'macos'} */
+  let platform = $state('windows');
+  let toolbarW = $state(0);
+  let toolbarH = $state(0);
+  let overToolbar = $state(false);
+
+  /** @type {'hex' | 'rgb'} */
+  let colorFormat = $state('hex');
+  /** @type {{ x: number, y: number } | null} */
+  let cursorCss = $state.raw(null);
+  /** @type {{ x: number, y: number } | null} */
+  let cursorPhys = $state.raw(null);
+  /** @type {[number, number, number]} */
+  let rgb = $state.raw([255, 255, 255]);
+  /** @type {{ sx: number, sy: number, sw: number, sh: number, dstCol: number, dstRow: number } | null} */
+  let magSampleRect = $state.raw(null);
+  let magSampleRev = $state(0);
+  let sampleOk = $state(false);
+  let magnifierReady = $state(false);
+  let viewportW = $state(typeof window !== 'undefined' ? window.innerWidth : 1920);
+  let viewportH = $state(typeof window !== 'undefined' ? window.innerHeight : 1080);
+
+  /** @type {HTMLImageElement | null} */
+  let imgEl = $state(null);
+  /** @type {HTMLImageElement | null} */
+  let loaderImgEl = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let rootEl = $state(null);
+
+  /** @type {HTMLCanvasElement | null} */
+  let offscreenCanvas = $state.raw(null);
+  /** @type {CanvasRenderingContext2D | null} */
+  let offscreenCtx = null;
+  let offscreenW = 0;
+  let offscreenH = 0;
+
+  /** @type {number | null} */
+  let readyScheduledSession = null;
+  /** @type {number | null} */
+  let readySentSession = null;
+  /** @type {number | null} */
+  let deferredLoadedSession = null;
+  let sessionReceivedAt = 0;
+  let raf1 = 0;
+  let raf2 = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let deferTimer = null;
+  /** @type {AbortController | null} */
+  let frameRequest = null;
+  let moveRaf = 0;
+  let firstHighlightRaf = 0;
+  let pendingInputAt = 0;
+  let pendingEventTs = 0;
+  let lastDragRafAt = 0;
+  let predictPreviewEnabled = $state(false);
+  let activeMoveGrip = $state(false);
+  /** @type {{ dx: number, dy: number } | null} */
+  let predictOffsetCss = $state.raw(null);
+  /** @type {MessageChannel | null} */
+  let renderMeasureChannel = null;
+  /** @type {number | null} */
+  let firstHighlightReportedSession = null;
+  /** @type {number | null} */
+  let metricsReportedSession = null;
+  /** @type {number | null} */
+  let capturedPointerId = null;
+  /** @type {{ left: number, top: number, width: number, height: number } | null} */
+  let cachedRootRect = null;
+  /** @type {Array<{ clientX: number, clientY: number, shiftKey?: boolean }>} */
+  let pendingPointerBatch = [];
+  let pendingPointerAlt = false;
+  let pendingPointerShift = false;
+  /** @type {{ clientX: number, clientY: number } | null} */
+  let pendingPointer = null;
+  let syncCtrl = createCaptureSyncController({
+    sendInput: (input) => sendCaptureInput(input),
+  });
+
+  // ── 캡처 주석(4.9, R-CAP-28): 판서 엔진을 범위 안 문서로. 결과 판정은 Rust, 주석 층은 부탁받으면 보낸다 ──
+  /** @type {string | null} 고른 주석 도구(null = 범위 조정) */
+  let annotTool = $state(null);
+  /**
+   * 이 창의 주석(세션당 하나, 처음 도구를 고를 때 만든다). anchor = 그때 범위 왼쪽 위(물리 px) = 문서 원점.
+   * @type {{ session: number, engine: import('../ink/inkEngine.js').InkEngine, anchor: { x: number, y: number }, off: () => void } | null}
+   */
+  let annot = $state.raw(null);
+  let annotCanUndo = $state(false);
+  let annotCanRedo = $state(false);
+  let sessionAnnotCanUndo = $state(false);
+  let sessionAnnotCanRedo = $state(false);
+  let annotEditing = $state(false);
+  let annotHasMosaic = $state(false);
+  let annotColor = $state('R');
+  let annotWidth = $state(4);
+  let annotBlock = $state(MOSAIC_BLOCK_DEFAULT);
+  let annotStyle = $state(createDefaultAnnotateStyle());
+  let lastSyncedStyleRaw = '';
+  let annotFont = $state(DEFAULT_FONT_FAMILY);
+  let annotFontWeight = $state(DEFAULT_FONT_WEIGHT);
+  /** @type {string[]} */
+  let annotRecentFonts = $state([]);
+  /** @type {{ family: string, weight: number } | null} */
+  let annotFontPreview = $state(null);
+  let lastSyncedFontRaw = '';
+  /** @type {string[]} */
+  let systemFonts = $state([]);
+  let systemFontsLoaded = false;
+  let fontFallbackNotice = $state('');
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let fontFallbackTimer = null;
+  let panelOpen = $state(false);
+  let saveMenuOpen = $state(false);
+  let saveOptsW = $state(248);
+  let saveOptsH = $state(0);
+  let eyedropperActive = $state(false);
+  let hasOffscreenPixels = $state(false);
+  /** @type {number | null} */
+  let toolbarAnchorX = $state(null);
+  /** @type {number | null} */
+  let saveAnchorX = $state(null);
+  let outputDefaults = $state({ format: 'png', quality: 'balanced', scaleMode: 'native' });
+  /** 마지막으로 Rust에 알린 주석 개수·문서 버전·스택 깊이(개수 변화 또는 항목 변경 시 스냅숏 전달) */
+  let annotReported = 0;
+  let annotReportedDocRev = -1;
+  let annotReportedUndoDepth = 0;
+  let annotReportedRedoDepth = 0;
+  let annotWheel = 0;
+  /** 모자이크 미리보기 원본(정지 이미지를 문서 원점에서 시작하게 옮긴 캔버스) */
+  /** @type {HTMLCanvasElement | null} */
+  let mosaicSource = $state.raw(null);
+  let mosaicSourceKey = '';
+  /** 오프스크린(확대경) 이미지가 준비될 때마다 올린다 */
+  let frameRev = $state(0);
+  let optsW = $state(284);
+  let optsH = $state(216);
+  let overOpts = $state(false);
+  /** @type {Record<string, any>} 판서 설정(색·굵기·떨림 보정 — 주석도 같은 값) */
+  let drawSettings = {};
+  /** @type {Array<{ id: string, combo: string }>} */
+  let shortcutRows = $state([]);
+  let drawKeymap = $derived(buildDrawKeymap(shortcutRows, platform));
+  let captureKeymap = $derived(buildCaptureKeymap(shortcutRows, platform));
+
+  // ── 확정 직후 주황 잔상 0.4초(R-CAP-26): Rust가 창마다 screen-ink://afterimage(그 창 CSS 사각형) ──
+  /** @type {{ token: number, x: number, y: number, width: number, height: number } | null} */
+  let afterimage = $state(null);
+  let afterimageSeq = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let afterimageTimer = null;
+  /** 세션이 끝난 뒤에도 잔상 좌표를 바꿀 수 있게(가짜 클라이언트처럼 css가 없는 알림) */
+  /** @type {import('@screen-ink/client').OverlayMonitor | null} */
+  let lastMonitor = null;
+
+  function nowMs() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
+  /** @param {number} ms */
+  function roundMs(ms) {
+    return Math.max(0, Math.round(ms * 10) / 10);
+  }
+
+  function flushSyncMetrics(session = activeSession, mon = monitor) {
+    if (session === null || !mon || metricsReportedSession === session) return;
+    const summary = syncCtrl.metrics.summary();
+    metricsReportedSession = session;
+    if (summary.samples > 0 && typeof client.captureInput === 'function') {
+      client.captureInput({ type: 'syncMetrics', session, monitorId: mon.id, summary });
+    }
+  }
+
+  function cancelPendingWork() {
+    frameRequest?.abort();
+    frameRequest = null;
+    if (raf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf1);
+    if (raf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf2);
+    if (moveRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(moveRaf);
+    if (firstHighlightRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(firstHighlightRaf);
+    if (deferTimer !== null) clearTimeout(deferTimer);
+    raf1 = 0;
+    raf2 = 0;
+    moveRaf = 0;
+    firstHighlightRaf = 0;
+    pendingInputAt = 0;
+    pendingEventTs = 0;
+    lastDragRafAt = 0;
+    predictOffsetCss = null;
+    deferTimer = null;
+    pendingPointer = null;
+    pendingPointerBatch = [];
+  }
+
+  function scheduleRenderTaskMetric(rafStart) {
+    if (syncCtrl.activeGestureId <= 0) return;
+    if (typeof MessageChannel !== 'undefined') {
+      if (!renderMeasureChannel) renderMeasureChannel = new MessageChannel();
+      const ch = renderMeasureChannel;
+      ch.port1.onmessage = () => {
+        syncCtrl.metrics.recordRenderTask(nowMs() - rafStart);
+      };
+      ch.port2.postMessage(null);
+    } else if (typeof setTimeout === 'function') {
+      setTimeout(() => syncCtrl.metrics.recordRenderTask(nowMs() - rafStart), 0);
+    }
+  }
+
+  function releaseOffscreen() {
+    if (offscreenCanvas) {
+      offscreenCanvas.width = 0;
+      offscreenCanvas.height = 0;
+    }
+    offscreenCanvas = null;
+    offscreenCtx = null;
+    offscreenW = 0;
+    offscreenH = 0;
+    hasOffscreenPixels = false;
+    magSampleRect = null;
+    sampleOk = false;
+  }
+
+  function syncActiveMoveGrip() {
+    activeMoveGrip = syncCtrl.activeGrip?.kind === 'move';
+  }
+
+  function clearOverlay() {
+    flushSyncMetrics();
+    // 모드가 끝남 — 주석은 버린다(Rust 쪽 세션도 끝났으니 알리지 않음)
+    dropAnnot(false);
+    cancelPendingWork();
+    releaseOffscreen();
+    if (imgEl) {
+      imgEl.removeAttribute('src');
+    }
+    if (loaderImgEl) {
+      loaderImgEl.removeAttribute('src');
+    }
+    activeSession = null;
+    nativeFrame = false;
+    singleSurface = false;
+    sessionEpoch = 0;
+    firstHighlightReportedSession = null;
+    capturedPointerId = null;
+    cachedRootRect = null;
+    sessionHighlight = null;
+    captureView = null;
+    optimisticView = null;
+    syncCtrl.resetSession({ session: null, monitors: [], ownerMonitor: null });
+    syncActiveMoveGrip();
+    monitor = null;
+    sessionMonitors = [];
+    overToolbar = false;
+    frameUrl = '';
+    deferredLoad = false;
+    cursorCss = null;
+    cursorPhys = null;
+    magSampleRect = null;
+    sampleOk = false;
+    rgb = [255, 255, 255];
+    magnifierReady = false;
+    colorFormat = 'hex';
+    readyScheduledSession = null;
+    deferredLoadedSession = null;
+    sessionAnnotCanUndo = false;
+    sessionAnnotCanRedo = false;
+  }
+
+  function sampleAtCursor() {
+    if (!monitor || !cursorPhys || !offscreenCtx) {
+      magSampleRect = null;
+      sampleOk = false;
+      return;
+    }
+    const pixel = magnifierImagePixel(cursorPhys, monitor);
+    if (!pixel || pixel.x >= offscreenW || pixel.y >= offscreenH) {
+      magSampleRect = null;
+      sampleOk = false;
+      return;
+    }
+    const { x: px, y: py } = pixel;
+    const rect = computeSampleRect(px, py, offscreenW, offscreenH);
+    if (rect.sw <= 0 || rect.sh <= 0) {
+      magSampleRect = null;
+      sampleOk = false;
+      return;
+    }
+    try {
+      // 1×1 중심 픽셀만 읽고, 확대 패치는 Magnifier에서 offscreenCanvas → lensCanvas CPU 직접 blit한다.
+      const pxData = offscreenCtx.getImageData(px, py, 1, 1).data;
+      rgb = [pxData[0], pxData[1], pxData[2]];
+      magSampleRect = rect;
+      magSampleRev += 1;
+      sampleOk = true;
+    } catch {
+      magSampleRect = null;
+      sampleOk = false;
+      // 교차 출처 등으로 픽셀 읽기가 막혀도 좌표·오버레이 동작은 유지한다.
+      releaseOffscreen();
+    }
+  }
+
+  /**
+   * 첫 그림이 끝난 뒤에만 오프스크린 캔버스를 한 번 만든다.
+   * @param {number} session
+   * @param {HTMLImageElement | ImageBitmap | null} sourceImg
+   * @param {boolean} requirePixels  true면 픽셀을 읽을 수 있을 때만 확대경을 연다(nativeFrame 늦은 읽기)
+   */
+  function initOffscreenCanvas(session, sourceImg, requirePixels = false) {
+    if (session !== activeSession) return;
+    let drawn = false;
+    const width = sourceImg && ('naturalWidth' in sourceImg ? sourceImg.naturalWidth : sourceImg.width);
+    const height = sourceImg && ('naturalHeight' in sourceImg ? sourceImg.naturalHeight : sourceImg.height);
+    if (sourceImg && width && height && typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        try {
+          ctx.drawImage(sourceImg, 0, 0);
+          offscreenCanvas = canvas;
+          offscreenCtx = ctx;
+          offscreenW = canvas.width;
+          offscreenH = canvas.height;
+          drawn = true;
+        } catch {
+          releaseOffscreen();
+        }
+      }
+    }
+    if (drawn) {
+      hasOffscreenPixels = true;
+      frameRev += 1; // 모자이크 미리보기 원본을 다시 만들 수 있다
+    }
+    if (requirePixels && !drawn) {
+      magnifierReady = false;
+      return;
+    }
+    magnifierReady = true;
+    if (cursorCss) {
+      sampleAtCursor();
+    }
+  }
+
+  /** 네이티브 정지 창 위의 확대경·모자이크에 쓸 픽셀만 옮긴다. @param {number} session */
+  async function loadNativePixels(session) {
+    if (client.drawFrame && frameUrl.startsWith('http://ink.localhost/')) {
+      const request = new AbortController();
+      frameRequest = request;
+      const bitmap = await client.drawFrame(session, request.signal).catch(() => null);
+      try {
+        if (request.signal.aborted || session !== activeSession) return;
+        if (bitmap) {
+          initOffscreenCanvas(session, bitmap, true);
+          if (hasOffscreenPixels) return;
+        }
+      } finally {
+        bitmap?.close();
+        if (frameRequest === request) frameRequest = null;
+      }
+    }
+    deferredLoad = true;
+  }
+
+  /**
+   * nativeFrame=true에서 늦게 읽은 숨겨진 `<img>`가 끝나면 오프스크린 캔버스에 옮기고 DOM 이미지를 비운다.
+   * @param {number | null} session
+   */
+  function handleDeferredImgLoad(session) {
+    if (session === null || session !== activeSession) return;
+    if (deferredLoadedSession === session) return;
+    deferredLoadedSession = session;
+    const el = loaderImgEl;
+    initOffscreenCanvas(session, el, true);
+    if (el) {
+      el.removeAttribute('src');
+    }
+    deferredLoad = false;
+  }
+
+  /** @param {number | null} session */
+  function handleDeferredImgError(session) {
+    if (session === null || session !== activeSession) return;
+    deferredLoadedSession = session;
+    if (loaderImgEl) {
+      loaderImgEl.removeAttribute('src');
+    }
+    deferredLoad = false;
+    magnifierReady = false;
+  }
+
+  /**
+   * 다음 animation frame 2회를 기다렸다가 overlayReady를 세션당 한 번 호출한다.
+   * @param {number | null} session
+   * @param {{ isNative: boolean, hasImage: boolean, loadMs: number, paintStartAt: number }} opts
+   */
+  function scheduleReady(session, { isNative, hasImage, loadMs, paintStartAt }) {
+    if (session === null || session !== activeSession) return;
+    if (readyScheduledSession === session || readySentSession === session) return;
+    readyScheduledSession = session;
+
+    const done = () => {
+      if (session !== activeSession || readySentSession === session) return;
+      readySentSession = session;
+      const paintMs = roundMs(nowMs() - paintStartAt);
+      client.overlayReady(session, {
+        monitorId: monitor?.id,
+        epoch: sessionEpoch,
+        loadMs: roundMs(loadMs),
+        paintMs,
+      });
+      deferTimer = setTimeout(() => {
+        deferTimer = null;
+        if (session !== activeSession) return;
+        if (isNative) {
+          if (frameUrl) {
+            void loadNativePixels(session);
+          }
+        } else if (hasImage) {
+          initOffscreenCanvas(session, imgEl, false);
+        } else {
+          magnifierReady = true;
+        }
+      }, 0);
+    };
+
+    if (typeof requestAnimationFrame !== 'function') {
+      done();
+      return;
+    }
+
+    raf1 = requestAnimationFrame(() => {
+      raf1 = 0;
+      if (session !== activeSession) return;
+      if (singleSurface && isNative) {
+        done();
+        return;
+      }
+      raf2 = requestAnimationFrame(() => {
+        raf2 = 0;
+        done();
+      });
+    });
+  }
+
+  // ─────────────── 캡처 주석(4.9) ───────────────
+
+  /** @param {number} w @param {number} h */
+  function createCanvas(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+
+  function releaseMosaicSource() {
+    if (mosaicSource) {
+      mosaicSource.width = 0;
+      mosaicSource.height = 0;
+    }
+    mosaicSource = null;
+    mosaicSourceKey = '';
+  }
+
+  /**
+   * 되살리기(R2-UNDO-1)용 주석 스냅숏 직렬화.
+   * @param {{ anchor: { x: number, y: number }, engine: import('../ink/inkEngine.js').InkEngine }} a
+   * @param {import('@screen-ink/client').OverlayMonitor} mon
+   */
+  function serializeAnnotSnapshot(a, mon) {
+    return {
+      monitorId: mon.id,
+      anchor: { x: a.anchor.x, y: a.anchor.y },
+      document: a.engine.exportDocument(),
+    };
+  }
+
+  /**
+   * @param {any} list
+   * @param {number} targetMonitorId
+   */
+  function findRestoredAnnotation(list, targetMonitorId) {
+    if (Array.isArray(list)) {
+      return list.find((item) => item && item.monitorId === targetMonitorId && item.document) ?? null;
+    }
+    if (list && typeof list === 'object' && list.monitorId === targetMonitorId && list.document) {
+      return list;
+    }
+    return null;
+  }
+
+  /**
+   * 엔진이 바뀔 때마다: 단추 상태 + 주석 개수·스냅숏·스택 깊이가 바뀌면 Rust에 알린다(결과 경로 및 되살리기·다중 모니터 동기화).
+   * @param {import('../ink/inkEngine.js').InkEngine} engine
+   */
+  function syncAnnot(engine) {
+    const a = annot;
+    if (!a || a.engine !== engine) return;
+    const n = itemCount(engine.doc);
+    const hasEditingText = Boolean(engine.editing && String(engine.editing.text ?? '').trim().length > 0);
+    const effectiveCount = n + (hasEditingText ? 1 : 0);
+    const docRev = engine.revs.doc;
+    annotCanUndo = engine.canUndo;
+    annotCanRedo = engine.canRedo;
+    annotEditing = Boolean(engine.editing);
+    annotHasMosaic = engine.items.some((it) => it.kind === 'mosaic');
+    annotColor = engine.color;
+    annotWidth = engine.widthPx;
+    if (effectiveCount !== annotReported || (effectiveCount > 0 && docRev !== annotReportedDocRev)) {
+      annotReported = effectiveCount;
+      annotReportedDocRev = docRev;
+      if (monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
+        client.captureAnnotations(a.session, monitor.id, effectiveCount, effectiveCount > 0 ? serializeAnnotSnapshot(a, monitor) : null);
+      }
+    }
+    const undoDepth = engine.undoStack.length;
+    const redoDepth = engine.redoStack.length;
+    if (undoDepth !== annotReportedUndoDepth || redoDepth !== annotReportedRedoDepth) {
+      annotReportedUndoDepth = undoDepth;
+      annotReportedRedoDepth = redoDepth;
+      if (monitor && activeSession === a.session) {
+        sendCaptureInput({ type: 'annotHistorySync', monitorId: monitor.id, undoDepth, redoDepth });
+      }
+    }
+  }
+
+  /** 이 세션의 주석 엔진(없으면 지금 범위로 만든다). */
+  function ensureAnnot() {
+    if (annot && annot.session === activeSession) return annot;
+    const rect = effectiveView?.rect;
+    if (activeSession === null || !monitor || !rect || !(rect.w > 0) || !(rect.h > 0)) return null;
+    const engine = createInkEngine({
+      docOptions: annotDocOptions(activeSession, rect, monitor),
+      platform,
+      shortcuts: shortcutRows.length ? shortcutRows : undefined,
+      settings: annotEngineSettings(drawSettings),
+    });
+    const a = { session: activeSession, engine, anchor: { x: rect.x, y: rect.y }, off: () => {} };
+    annot = a;
+    annotReported = 0;
+    annotReportedDocRev = -1;
+    annotReportedUndoDepth = 0;
+    annotReportedRedoDepth = 0;
+    a.off = engine.subscribe(syncAnnot);
+    syncAnnot(engine);
+    return a;
+  }
+
+  /** @param {any} next */
+  function persistAnnotStyle(next) {
+    annotStyle = next;
+    const raw = serializeAnnotateStyle(next);
+    lastSyncedStyleRaw = raw;
+    if (typeof client?.updateSetting === 'function') {
+      Promise.resolve(client.updateSetting('annotate.style', raw)).catch(() => {});
+    }
+  }
+
+  /**
+   * 도구별 저장된 색·크기를 엔진과 모자이크 상태에 반영한다.
+   * @param {string} toolId
+   * @param {import('../ink/inkEngine.js').InkEngine} engine
+   * @param {import('../models/inkSize.js').AnnotateStyleState} style
+   */
+  function applyToolStyleToEngine(toolId, engine, style) {
+    const spec = getToolSizeSpec(toolId);
+    const entry = style.tools[toolId] ?? { color: style.lastColor, size: spec.defaultVal };
+    const size = clampToolSize(entry.size, spec);
+    if (toolId === 'mosaic') {
+      annotBlock = size;
+      return;
+    }
+    if (toolId === 'eraser') {
+      engine.widthPx = size / 3;
+    } else if (toolId === 'text') {
+      engine.widthPx = size / TEXT_SIZE_MUL;
+    } else {
+      engine.widthPx = size;
+    }
+    if (entry.color) {
+      const norm = normalizeColorValue(entry.color);
+      if (norm) engine.setColor(norm);
+    }
+  }
+
+  function clearFontFallbackNotice() {
+    if (fontFallbackTimer !== null) {
+      clearTimeout(fontFallbackTimer);
+      fontFallbackTimer = null;
+    }
+    fontFallbackNotice = '';
+  }
+
+  function showFontFallbackNotice() {
+    clearFontFallbackNotice();
+    fontFallbackNotice = t('font.fallbackNotice');
+    fontFallbackTimer = setTimeout(() => {
+      fontFallbackTimer = null;
+      fontFallbackNotice = '';
+    }, 3200);
+  }
+
+  /** @param {string} family @param {number} weight */
+  function setAnnotFont(family, weight) {
+    const normW = normalizeFontWeight(weight);
+    const nextRecent = pushRecentFont(annotRecentFonts, family, normW);
+    annotFont = family;
+    annotFontWeight = normW;
+    annotRecentFonts = nextRecent;
+    annotFontPreview = null;
+    const raw = serializeFontSetting({ family, weight: normW, recent: nextRecent });
+    lastSyncedFontRaw = raw;
+    if (typeof client?.updateSetting === 'function') {
+      Promise.resolve(client.updateSetting('annotate.font', raw)).catch(() => {});
+    }
+    const a = annot;
+    if (a?.engine.editing) {
+      a.engine.editing = /** @type {any} */ ({ ...a.engine.editing, fontFamily: family, fontWeight: normW });
+      a.engine.revs.active++;
+      a.engine.notify();
+    }
+  }
+
+  /** @param {{ family: string, weight: number } | null} pv */
+  function handleFontPreview(pv) {
+    annotFontPreview = pv
+      ? { family: pv.family, weight: normalizeFontWeight(pv.weight) }
+      : null;
+  }
+
+  /** @param {boolean} report  지금 세션이 이어지면 Rust에 "0개"를 알린다(범위를 버림) */
+  function dropAnnot(report) {
+    const a = annot;
+    if (!a) return;
+    a.off();
+    if (report && annotReported > 0 && monitor && activeSession === a.session && typeof client.captureAnnotations === 'function') {
+      client.captureAnnotations(a.session, monitor.id, 0);
+    }
+    annot = null;
+    annotTool = null;
+    annotCanUndo = false;
+    annotCanRedo = false;
+    sessionAnnotCanUndo = false;
+    sessionAnnotCanRedo = false;
+    annotEditing = false;
+    annotHasMosaic = false;
+    annotReported = 0;
+    annotReportedDocRev = -1;
+    annotReportedUndoDepth = 0;
+    annotReportedRedoDepth = 0;
+    annotWheel = 0;
+    annotFontPreview = null;
+    panelOpen = false;
+    saveMenuOpen = false;
+    eyedropperActive = false;
+    overOpts = false;
+    releaseMosaicSource();
+  }
+
+  /** 입력 중인 글자를 확정(결과·도구 바꾸기 전에) */
+  function flushAnnotText() {
+    const a = annot;
+    if (a?.engine.editing) {
+      a.engine.commitText();
+      a.engine.notify();
+    }
+  }
+
+  /**
+   * 주석 도구를 이 창에 반영한다(사용자 선택 또는 Rust 동기화 수신).
+   * @param {string | null} next
+   */
+  function applyAnnotTool(next) {
+    const norm = normalizeAnnotTool(next);
+    if (norm === annotTool) return;
+    eyedropperActive = false;
+    if (norm) {
+      const a = ensureAnnot();
+      if (!a) return;
+      const target = annotTarget(norm);
+      if (target.shape) a.engine.setShapeTool(target.shape);
+      else if (target.engineTool) a.engine.setTool(target.engineTool);
+      else if (a.engine.editing) a.engine.commitText();
+      applyToolStyleToEngine(norm, a.engine, annotStyle);
+      a.engine.notify();
+      // 도구를 고를 때 색·굵기 패널을 저절로 열지 않는다 — 패널이 범위(그릴 자리)를 가린다(2026-11-27 실기).
+      // 패널은 색·굵기 단추로만 연다.
+    } else {
+      flushAnnotText();
+      panelOpen = false;
+    }
+    saveMenuOpen = false;
+    annotTool = norm;
+  }
+
+  /**
+   * 툴바·단축키 도구 선택: 같은 도구 = 해제(범위 조정으로). 세션 모든 오버레이 창에 알린다.
+   * @param {string} id
+   */
+  function selectTool(id) {
+    const next = toggleAnnotTool(annotTool, id);
+    if (next === annotTool) return;
+    applyAnnotTool(next);
+    sendCaptureInput({ type: 'annotTool', tool: annotTool });
+  }
+
+  /**
+   * 패널이 열린 채로 패널·툴바 바깥(범위·그림)을 누르면 패널만 닫고, 그 누름은 그대로 도구 동작으로 흘려보낸다.
+   * 잡는 단계(capture)에서 보므로 표시 층이 누름을 먼저 받아도 닫힌다.
+   * @param {PointerEvent} e
+   */
+  function closePanelOnOutsidePress(e) {
+    // 스포이트로 색을 따는 누름은 그대로(따고 나면 패널이 다시 열린다)
+    if ((!panelOpen || eyedropperActive) && !saveMenuOpen) return;
+    const el = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+    if (el?.closest('.ink-cw-panel, .ink-save-popover, [role="toolbar"]')) return;
+    panelOpen = false;
+    saveMenuOpen = false;
+    eyedropperActive = false;
+  }
+
+  function toggleStylePanel() {
+    saveMenuOpen = false;
+    if (!annotTool) {
+      // 색·굵기 단추는 패널을 열라고 누르는 것 — 도구가 없으면 펜을 고르면서 패널도 연다(첫 누름에 안 열리던 것, 2026-11-28 화면 확인)
+      selectTool('pen');
+      panelOpen = true;
+      return;
+    }
+    panelOpen = !panelOpen;
+    if (!panelOpen) eyedropperActive = false;
+  }
+
+  function toggleSaveMenu() {
+    if (!saveMenuOpen) {
+      panelOpen = false;
+      eyedropperActive = false;
+    }
+    saveMenuOpen = !saveMenuOpen;
+  }
+
+  /** @param {import('@screen-ink/client').SaveImageOverride} opts */
+  function handleSaveWith(opts) {
+    saveMenuOpen = false;
+    overOpts = false;
+    flushAnnotText();
+    syncCtrl.onBarrierInput({ type: 'saveWith', opts });
+  }
+
+  /**
+   * @param {string} codeOrHex
+   * @param {{ recordRecent?: boolean }} [opts]
+   */
+  function setAnnotColor(codeOrHex, { recordRecent = false } = {}) {
+    const norm = normalizeColorValue(codeOrHex);
+    if (!norm) return;
+    const a = ensureAnnot();
+    if (a) {
+      a.engine.setColor(/** @type {any} */ (norm));
+      a.engine.notify();
+    }
+    const key = annotTool && annotTool !== 'mosaic' && annotTool !== 'eraser' ? annotTool : 'pen';
+    const spec = getToolSizeSpec(key);
+    const prev = annotStyle.tools[key] ?? { size: spec.defaultVal };
+    const recentColors =
+      recordRecent || norm.startsWith('#') ? pushRecentColor(annotStyle.recentColors, norm) : annotStyle.recentColors;
+    persistAnnotStyle({
+      ...annotStyle,
+      lastColor: norm,
+      recentColors,
+      tools: { ...annotStyle.tools, [key]: { ...prev, color: norm } },
+    });
+  }
+
+  /** @param {number} val */
+  function setAnnotSize(val) {
+    const key = annotTool ?? 'pen';
+    const spec = getToolSizeSpec(key);
+    const clamped = clampToolSize(val, spec);
+    if (key === 'mosaic') {
+      annotBlock = clamped;
+    } else {
+      const a = ensureAnnot();
+      if (a) {
+        if (key === 'text') {
+          a.engine.widthPx = clamped / TEXT_SIZE_MUL;
+          if (a.engine.editing) {
+            a.engine.editing = { ...a.engine.editing, fontSize: clamped / a.engine.view.s };
+          }
+        } else if (key === 'eraser') {
+          a.engine.widthPx = clamped / 3;
+        } else {
+          a.engine.widthPx = clamped;
+        }
+        a.engine.revs.active++;
+        a.engine.notify();
+      }
+    }
+    const prev = annotStyle.tools[key] ?? { size: spec.defaultVal };
+    persistAnnotStyle({
+      ...annotStyle,
+      tools: { ...annotStyle.tools, [key]: { ...prev, size: clamped } },
+    });
+  }
+
+  function toggleEyedropper() {
+    if (!hasOffscreenPixels) return;
+    eyedropperActive = !eyedropperActive;
+  }
+
+  /** @param {'undo' | 'redo'} dir */
+  function annotHistory(dir) {
+    if (sessionMonitors.length > 1) {
+      sendCaptureInput({ type: 'annotHistory', dir });
+      return;
+    }
+    const a = annot;
+    if (!a) return;
+    a.engine.runAction(dir === 'undo' ? 'd-undo' : 'd-redo');
+    a.engine.notify();
+  }
+
+  /** @param {string} name */
+  function handleToolbarCommand(name) {
+    if (name === 'annot.undo') return annotHistory('undo');
+    if (name === 'annot.redo') return annotHistory('redo');
+    // 쓰던 글자를 먼저 확정 → 개수 알림이 결과 단추보다 먼저 Rust에 닿는다
+    flushAnnotText();
+    syncCtrl.onBarrierInput({ type: 'command', name });
+  }
+
+  /**
+   * Ctrl(맥 Cmd)+휠: 현재 도구 크기 한 단계 증감.
+   * @param {WheelEvent} e
+   */
+  function annotWheelStep(e) {
+    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewportH || 800 : 1;
+    const r = wheelStep(annotWheel, e.deltaY * k);
+    annotWheel = r.acc;
+    if (!r.dir) return;
+    const key = annotTool ?? 'pen';
+    const spec = getToolSizeSpec(key);
+    const cur = key === 'mosaic' ? annotBlock : annotStyle.tools[key]?.size ?? spec.defaultVal;
+    setAnnotSize(stepSize(cur, r.dir, spec, { large: e.shiftKey }));
+  }
+
+  /**
+   * Rust의 부탁(주석이 있는 범위의 결과): 투명 주석 층 + 모자이크 사각형을 원본 바이트로 보낸다.
+   * 주석을 쥔 창만 답한다.
+   * @param {import('@screen-ink/client').CaptureCommitRequest} req
+   */
+  async function handleCommitRequest(req) {
+    const a = annot;
+    if (!a || !monitor || activeSession === null || req.session !== activeSession || a.session !== req.session) return;
+    if (typeof client.captureCommitAnnotated !== 'function') return;
+    flushAnnotText();
+    const items = a.engine.items;
+    if (!items.length) {
+      if (annotReported > 0) {
+        annotReported = 0;
+        if (typeof client.captureAnnotations === 'function') {
+          client.captureAnnotations(a.session, monitor.id, 0);
+        }
+      }
+      return; // 개수 0 알림이 먼저 갔다 — Rust가 주석 없이 낸다
+    }
+    const scale = monitor.scale > 0 ? monitor.scale : 1;
+    const out = await exportAnnotationAsync(items, {
+      anchor: a.anchor,
+      rect: req.rect,
+      scale,
+      createCanvas,
+    });
+    if (out.fontFallback) {
+      showFontFallbackNotice();
+    }
+    if (activeSession !== req.session || annot !== a) return;
+    client.captureCommitAnnotated({ session: req.session, seq: req.seq, action: req.action, monitorId: monitor.id, w: out.w, h: out.h, mosaics: out.mosaics }, out.rgba);
+  }
+
+  // 모자이크를 쓰면(도구를 골랐거나 이미 있음) 미리보기 원본을 한 번 만든다(정지 이미지가 준비된 뒤)
+  $effect(() => {
+    const a = annot;
+    const mon = monitor;
+    const needed = Boolean(a) && (annotTool === 'mosaic' || annotHasMosaic);
+    const rev = frameRev;
+    // 만든 결과(mosaicSource)에는 기대지 않는다
+    untrack(() => {
+      if (!a || !mon || !needed || !offscreenCanvas) return;
+      const key = `${a.session}|${a.anchor.x}|${a.anchor.y}|${rev}`;
+      if (key === mosaicSourceKey && mosaicSource) return;
+      const plan = mosaicSourcePlan(a.anchor, mon);
+      if (!plan) return;
+      const c = createCanvas(plan.w, plan.h);
+      const ctx = c.getContext('2d');
+      if (!ctx) return;
+      try {
+        ctx.drawImage(offscreenCanvas, plan.dx, plan.dy, plan.dw, plan.dh);
+      } catch {
+        c.width = 0;
+        c.height = 0;
+        return;
+      }
+      releaseMosaicSource();
+      mosaicSource = c;
+      mosaicSourceKey = key;
+    });
+  });
+
+  // ─────────────── 주황 잔상(R-CAP-26) ───────────────
+
+  function reducedMotion() {
+    try {
+      return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearAfterimage() {
+    if (afterimageTimer !== null) clearTimeout(afterimageTimer);
+    afterimageTimer = null;
+    afterimage = null;
+  }
+
+  /**
+   * 확정 직후 고른 자리에 0.4초. 창은 Rust가 클릭 통과로 띄우고 400 ms 뒤 숨긴다.
+   * prefers-reduced-motion: reduce면 그리지 않는다(10 §6).
+   * @param {import('@screen-ink/client').AfterimageEvent} ev
+   */
+  function showAfterimage(ev) {
+    if (!ev?.rect) return;
+    if (typeof ev.monitorId === 'number' && ev.monitorId !== monitorId) return;
+    // 이미 새 세션이 떠 있으면 지난 잔상은 버린다
+    if (activeSession !== null && ev.session !== activeSession) return;
+    clearAfterimage();
+    if (reducedMotion()) return;
+    const mon = monitor ?? lastMonitor;
+    const css = ev.css
+      ? { x: ev.css.x, y: ev.css.y, width: ev.css.w, height: ev.css.h }
+      : mon && isPhysicalRectOverlappingMonitor(ev.rect, mon)
+        ? physicalRectToClient(ev.rect, mon)
+        : null;
+    if (!css) return;
+    // 고르기 화면(어둡게·툴바)이 아직 남아 있으면 걷고 잔상만
+    if (activeSession !== null) clearOverlay();
+    const token = ++afterimageSeq;
+    const durationMs = Math.max(0, ev.durationMs ?? 400);
+    afterimage = { token, flash: Boolean(ev.flash), durationMs, ...css };
+    afterimageTimer = setTimeout(
+      () => {
+        afterimageTimer = null;
+        if (afterimage?.token === token) afterimage = null;
+      },
+      durationMs + 40,
+    );
+  }
+
+  function handleMainImgLoad() {
+    if (activeSession === null || nativeFrame) return;
+    const loadedAt = nowMs();
+    scheduleReady(activeSession, {
+      isNative: false,
+      hasImage: true,
+      loadMs: loadedAt - sessionReceivedAt,
+      paintStartAt: loadedAt,
+    });
+  }
+
+  function handleMainImgError() {
+    if (activeSession === null || nativeFrame) return;
+    scheduleReady(activeSession, {
+      isNative: false,
+      hasImage: false,
+      loadMs: 0,
+      paintStartAt: sessionReceivedAt,
+    });
+  }
+
+  /** @param {import('@screen-ink/client').CaptureView} view */
+  function onIncomingCaptureView(view) {
+    if (activeSession === null || view?.session !== activeSession) return;
+    const t0 = nowMs();
+    captureView = view;
+    const syncRes = syncCtrl.onServerView(view);
+    syncActiveMoveGrip();
+    const nextView = syncCtrl.currentView ?? view;
+    // 시각 상태 변화 없는 서버 에코는 optimisticView 재대입을 건너뛰어 불필요한 Svelte 재평가를 줄인다.
+    if (!optimisticView || syncRes?.visualChanged || visualSignatureOf(optimisticView) !== visualSignatureOf(nextView)) {
+      optimisticView = nextView;
+    }
+    if (syncCtrl.activeGestureId > 0) {
+      syncCtrl.metrics.recordRemoteApply(nowMs() - t0);
+    }
+    sessionAnnotCanUndo = Boolean(view.annotCanUndo);
+    sessionAnnotCanRedo = Boolean(view.annotCanRedo);
+    // 우클릭으로 범위를 버리면(다시 고르기) 주석도 버린다
+    if (view.phase === 'hover') {
+      if (annot) dropAnnot(true);
+      else if (annotTool) applyAnnotTool(null);
+    } else {
+      const syncedTool = syncAnnotToolFromView(annotTool, view);
+      if (syncedTool !== annotTool) applyAnnotTool(syncedTool);
+    }
+  }
+
+  $effect(() => {
+    const targetMonitorId = monitorId;
+    let disposed = false;
+    /** @type {(() => void) | null} */
+    let channelOff = null;
+
+    if (typeof client.subscribeCaptureChannel === 'function') {
+      Promise.resolve(
+        client.subscribeCaptureChannel(targetMonitorId, (ev) => {
+          if (disposed || !ev) return;
+          if (ev.kind === 'gesture' && ev.gesture) {
+            syncCtrl.onServerGesture(ev.gesture);
+            syncActiveMoveGrip();
+            if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+          } else if (ev.kind === 'view' && ev.view) {
+            onIncomingCaptureView(ev.view);
+          }
+        }),
+      )
+        .then((unsub) => {
+          if (disposed) unsub?.();
+          else channelOff = unsub ?? null;
+        })
+        .catch(() => {});
+    }
+
+    const off = client.subscribe((e) => {
+      if (e.type === 'overlay') {
+        flushSyncMetrics();
+        // 새 세션: 지난 주석·잔상은 버린다
+        dropAnnot(false);
+        clearAfterimage();
+        cancelPendingWork();
+        releaseOffscreen();
+        magSampleRect = null;
+        sampleOk = false;
+        rgb = [255, 255, 255];
+        magnifierReady = false;
+        deferredLoad = false;
+        deferredLoadedSession = null;
+        colorFormat = 'hex';
+        metricsReportedSession = null;
+
+        const mon = findMonitorForOverlay(e.overlay, targetMonitorId);
+        if (!mon) {
+          clearOverlay();
+          return;
+        }
+
+        const isNative = Boolean(e.overlay.nativeFrame);
+        const nextUrl = mon.frameUrl || '';
+        if (imgEl && (isNative || frameUrl !== nextUrl)) {
+          imgEl.removeAttribute('src');
+        }
+        if (loaderImgEl) {
+          loaderImgEl.removeAttribute('src');
+        }
+
+        sessionReceivedAt = nowMs();
+        lastMonitor = mon;
+        activeSession = e.overlay.session;
+        sessionKind = e.overlay.kind;
+        nativeFrame = isNative;
+        singleSurface = Boolean(e.overlay.singleSurface);
+        sessionEpoch = typeof e.overlay.epoch === 'number' ? e.overlay.epoch : 0;
+        firstHighlightReportedSession = null;
+        sessionHighlight = e.overlay.highlight ?? null;
+        captureView = null;
+        optimisticView = null;
+        monitor = mon;
+        sessionMonitors = Array.isArray(e.overlay.monitors) ? e.overlay.monitors : [];
+        overToolbar = false;
+        frameUrl = nextUrl;
+        readyScheduledSession = null;
+        readySentSession = null;
+        capturedPointerId = null;
+        cachedRootRect = rootEl?.getBoundingClientRect() ?? null;
+        syncCtrl.resetSession({
+          session: e.overlay.session,
+          monitors: sessionMonitors,
+          ownerMonitor: mon,
+          allowLocalDrag: e.overlay.kind !== 'window',
+          magnetEnabled: e.overlay.magnetEnabled ?? true,
+        });
+        syncActiveMoveGrip();
+
+        if (e.overlay.cursor && isPhysicalPointInMonitor(e.overlay.cursor.x, e.overlay.cursor.y, mon)) {
+          cursorPhys = { x: Math.round(e.overlay.cursor.x), y: Math.round(e.overlay.cursor.y) };
+          cursorCss = physicalToClient(e.overlay.cursor.x, e.overlay.cursor.y, mon);
+        } else {
+          cursorPhys = null;
+          cursorCss = null;
+        }
+
+        if (isNative) {
+          scheduleReady(e.overlay.session, {
+            isNative: true,
+            hasImage: false,
+            loadMs: 0,
+            paintStartAt: sessionReceivedAt,
+          });
+        } else if (!nextUrl) {
+          scheduleReady(e.overlay.session, {
+            isNative: false,
+            hasImage: false,
+            loadMs: 0,
+            paintStartAt: sessionReceivedAt,
+          });
+        }
+
+        const restored = findRestoredAnnotation(e.overlay.restoredAnnotations, mon.id);
+        if (restored) {
+          const baseRect = e.overlay.highlight ?? mon.bounds;
+          const anchor =
+            restored.anchor && typeof restored.anchor.x === 'number' && typeof restored.anchor.y === 'number'
+              ? { x: restored.anchor.x, y: restored.anchor.y }
+              : { x: baseRect.x, y: baseRect.y };
+          const doc = restored.document;
+          const engine = createInkEngine({
+            docOptions: {
+              ...annotDocOptions(e.overlay.session, baseRect, mon),
+              pages: Array.isArray(doc.pages) ? doc.pages : undefined,
+              activePage: typeof doc.activePage === 'number' ? doc.activePage : 0,
+            },
+            platform,
+            shortcuts: shortcutRows.length ? shortcutRows : undefined,
+            settings: annotEngineSettings(drawSettings),
+          });
+          const a = { session: e.overlay.session, engine, anchor, off: () => {} };
+          annot = a;
+          annotReported = itemCount(engine.doc);
+          annotReportedDocRev = engine.revs.doc;
+          annotReportedUndoDepth = engine.undoStack.length;
+          annotReportedRedoDepth = engine.redoStack.length;
+          annotCanUndo = engine.canUndo;
+          annotCanRedo = engine.canRedo;
+          annotEditing = Boolean(engine.editing);
+          annotHasMosaic = engine.items.some((it) => it.kind === 'mosaic');
+          annotColor = engine.color;
+          annotWidth = engine.widthPx;
+          a.off = engine.subscribe(syncAnnot);
+        }
+      } else if (e.type === 'capture') {
+        if (e.view) {
+          onIncomingCaptureView(e.view);
+        }
+      } else if (e.type === 'captureCommand') {
+        if (activeSession !== null && e.session === activeSession && monitor && e.monitorId === monitor.id) {
+          const command = String(e.command);
+          if (command === 'magnifier-rgb' || command === 'magnifier-hex') {
+            colorFormat = command === 'magnifier-rgb' ? 'rgb' : 'hex';
+          } else if (annot?.session === activeSession && (command === 'redo' || command === 'undo')) {
+            annot.engine.runAction(command === 'redo' ? 'd-redo' : 'd-undo');
+            annot.engine.notify();
+          }
+        }
+      } else if (e.type === 'captureCommit') {
+        handleCommitRequest(e.request);
+      } else if (e.type === 'afterimage') {
+        showAfterimage(e.afterimage);
+      } else if (e.type === 'draw') {
+        // 잔상 0.4초 중에 판서가 열림([판서로]·Alt+1) — 판서 화면 위에 주황 틀을 남기지 않는다
+        clearAfterimage();
+      } else if (e.type === 'state') {
+        applyStateKeys(e.state);
+        const mode = e.state?.mode;
+        if (!mode || mode.mode !== 'capture') {
+          clearOverlay();
+        } else if (activeSession !== null && mode.session !== activeSession) {
+          clearOverlay();
+        }
+      }
+    });
+
+    return () => {
+      disposed = true;
+      channelOff?.();
+      off();
+      clearOverlay();
+      clearAfterimage();
+      clearFontFallbackNotice();
+    };
+  });
+
+  // 이미 브라우저 캐시에 들어 있던 이미지라 onload가 앞서 지나간 경우에도 overlayReady를 보장한다.
+  $effect(() => {
+    const session = activeSession;
+    const isNative = nativeFrame;
+    const url = frameUrl;
+    const el = imgEl;
+    if (
+      !isNative &&
+      session !== null &&
+      url &&
+      el &&
+      el.complete &&
+      el.naturalWidth > 0 &&
+      readyScheduledSession !== session
+    ) {
+      const loadedAt = nowMs();
+      scheduleReady(session, {
+        isNative: false,
+        hasImage: true,
+        loadMs: loadedAt - sessionReceivedAt,
+        paintStartAt: loadedAt,
+      });
+    }
+  });
+
+  // nativeFrame 늦은 읽기 이미지가 이미 캐시에 있어 onload를 놓친 경우를 처리한다.
+  $effect(() => {
+    const session = activeSession;
+    const isNative = nativeFrame;
+    const loading = deferredLoad;
+    const el = loaderImgEl;
+    if (
+      isNative &&
+      loading &&
+      session !== null &&
+      el &&
+      el.complete &&
+      el.naturalWidth > 0 &&
+      deferredLoadedSession !== session
+    ) {
+      handleDeferredImgLoad(session);
+    }
+  });
+
+  /**
+   * 설정 상태에서 툴팁에 쓸 지금 키·플랫폼을 꺼낸다.
+   * @param {any} state
+   */
+  function applyStateKeys(state) {
+    if (!state) return;
+    syncLang(state);
+    if (typeof location !== 'undefined') {
+      const qLang = new URLSearchParams(location.search).get('lang');
+      if (qLang) setLang(qLang);
+    }
+    if (Array.isArray(state.shortcuts)) combos = comboMap(state.shortcuts);
+    if (typeof state.platform === 'string') platform = state.platform === 'macos' || state.platform === 'mac' ? 'macos' : 'windows';
+    // 캡처 주석: 판서 설정(색·굵기)·판서 키(실행 취소·다시 실행) + annotate.style + capture.predictPreview
+    if (state.settings && typeof state.settings === 'object') {
+      drawSettings = state.settings;
+      const fmt = state.settings['output.format'];
+      const qual = state.settings['output.quality'];
+      const scaleMode = state.settings['output.scaleMode'];
+      outputDefaults = {
+        format: fmt === 'jpg' || fmt === 'webp' ? fmt : 'png',
+        quality: qual === 'sharp' || qual === 'compact' ? qual : 'balanced',
+        scaleMode: scaleMode === 'logical1x' ? 'logical1x' : 'native',
+      };
+      predictPreviewEnabled = Boolean(state.settings['capture.predictPreview']);
+      const rawStyle = state.settings['annotate.style'];
+      if (typeof rawStyle === 'string' && rawStyle !== lastSyncedStyleRaw) {
+        lastSyncedStyleRaw = rawStyle;
+        annotStyle = parseAnnotateStyle(rawStyle);
+        if (annotTool === 'mosaic') {
+          annotBlock = annotStyle.tools.mosaic?.size ?? annotBlock;
+        } else if (annotTool && annot) {
+          applyToolStyleToEngine(annotTool, annot.engine, annotStyle);
+          annot.engine.notify();
+        }
+      }
+      const rawFont = state.settings['annotate.font'];
+      if (typeof rawFont === 'string' && rawFont !== lastSyncedFontRaw) {
+        lastSyncedFontRaw = rawFont;
+        const parsedFont = parseFontSetting(rawFont);
+        annotFont = parsedFont.family;
+        annotFontWeight = parsedFont.weight;
+        annotRecentFonts = parsedFont.recent;
+      }
+    }
+    if (Array.isArray(state.shortcuts)) {
+      shortcutRows = state.shortcuts;
+      annot?.engine.setShortcuts(state.shortcuts);
+    }
+  }
+
+  $effect(() => {
+    let alive = true;
+    if (typeof client?.getState === 'function') {
+      Promise.resolve(client.getState())
+        .then((s) => {
+          if (alive) applyStateKeys(s);
+        })
+        .catch(() => {});
+    }
+    if (!systemFontsLoaded && typeof client?.systemFonts === 'function') {
+      systemFontsLoaded = true;
+      Promise.resolve(client.systemFonts())
+        .then((list) => {
+          if (alive && Array.isArray(list)) systemFonts = list;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  });
+
+  /** @param {import('@screen-ink/client').CaptureInput | null} input */
+  function sendCaptureInput(input) {
+    if (!input || activeSession === null || typeof client.captureInput !== 'function') return;
+    client.captureInput(input);
+  }
+
+  function measureRootRect() {
+    if (!rootEl) return cachedRootRect;
+    const rect = rootEl.getBoundingClientRect();
+    cachedRootRect = rect;
+    viewportW = rect.width || viewportW;
+    viewportH = rect.height || viewportH;
+    return rect;
+  }
+
+  function flushPointerMove() {
+    moveRaf = 0;
+    const rafStart = nowMs();
+    const batch = pendingPointerBatch;
+    const pt = pendingPointer;
+    const alt = pendingPointerAlt;
+    const shift = pendingPointerShift;
+    const inputStartAt = pendingInputAt;
+    const eventTs = pendingEventTs;
+    pendingPointerBatch = [];
+    pendingPointer = null;
+    pendingInputAt = 0;
+    pendingEventTs = 0;
+    if (!pt || !monitor || activeSession === null) return;
+
+    const rect = cachedRootRect ?? measureRootRect();
+    const localX = rect ? pt.clientX - rect.left : pt.clientX;
+    const localY = rect ? pt.clientY - rect.top : pt.clientY;
+
+    cursorCss = { x: localX, y: localY };
+    cursorPhys = clientToPhysical(localX, localY, monitor);
+
+    const isMovingBox = syncCtrl.activeGestureId > 0 && syncCtrl.activeGrip?.kind === 'move';
+    if (magnifierReady && offscreenCtx && !(isMovingBox && !eyedropperActive)) {
+      sampleAtCursor();
+    }
+
+    const src = batch.length > 0 ? batch : [pt];
+    const samples = [];
+    for (const item of src) {
+      const inp = toCapturePointerInput('move', item, monitor, rect);
+      if (!inp) continue;
+      samples.push({
+        x: inp.x,
+        y: inp.y,
+        inside: isPhysicalPointInMonitor(inp.x, inp.y, monitor),
+        shift: item.shiftKey !== undefined ? Boolean(item.shiftKey) : shift,
+      });
+    }
+    if (samples.length > 0) {
+      syncCtrl.onPointerMoveSamples(samples, alt, shift);
+      if (syncCtrl.activeGestureId > 0) {
+        const v = syncCtrl.currentView;
+        if (v) optimisticView = v;
+        if (inputStartAt > 0) {
+          syncCtrl.metrics.recordInputToPaint(nowMs() - inputStartAt);
+        }
+        if (eventTs > 0) {
+          syncCtrl.metrics.recordEventToNextRaf(rafStart - eventTs);
+        }
+        if (lastDragRafAt > 0) {
+          syncCtrl.metrics.recordDragFrameDelta(rafStart - lastDragRafAt, 16.67);
+        }
+        lastDragRafAt = rafStart;
+        scheduleRenderTaskMetric(rafStart);
+      }
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handlePointerMove(e) {
+    if (activeSession === null || !monitor) return;
+    const rect = cachedRootRect ?? measureRootRect();
+    if (eyedropperActive) {
+      const localX = rect ? e.clientX - rect.left : e.clientX;
+      const localY = rect ? e.clientY - rect.top : e.clientY;
+      cursorCss = { x: localX, y: localY };
+      cursorPhys = clientToPhysical(localX, localY, monitor);
+      if (magnifierReady && offscreenCtx) sampleAtCursor();
+      return;
+    }
+    // 주석 도구를 고른 동안 범위 밖 움직임은 고르기에 보내지 않는다(범위 안은 주석 층이 받음)
+    if (shouldBlockCapturePointer(annotTool, effectiveView)) return;
+    // 확정한 범위 위: 안 = 옮기기, 변·귀 = 늘리기·줄이기 커서(끄는 동안에는 down 시 잡은 커서를 유지한다)
+    const dragging = effectiveView?.phase === 'drag' || syncCtrl.activeGestureId > 0;
+    if (!dragging) {
+      if (activeFrame?.state === 'confirmed' && !annotTool) {
+        gripCss = gripCursor(
+          activeFrame.unclipped ?? activeFrame,
+          rect ? e.clientX - rect.left : e.clientX,
+          rect ? e.clientY - rect.top : e.clientY,
+        );
+      } else if (gripCss) {
+        gripCss = '';
+      }
+    }
+    if (pendingInputAt === 0) pendingInputAt = nowMs();
+    if (pendingEventTs === 0 && typeof e.timeStamp === 'number' && e.timeStamp > 0) {
+      pendingEventTs = e.timeStamp;
+    }
+    const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    if (coalesced && coalesced.length > 0) {
+      for (const ce of coalesced) {
+        pendingPointerBatch.push({ clientX: ce.clientX, clientY: ce.clientY, shiftKey: ce.shiftKey });
+      }
+    } else {
+      pendingPointerBatch.push({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey });
+    }
+    pendingPointer = { clientX: e.clientX, clientY: e.clientY };
+    pendingPointerAlt = Boolean(e.altKey);
+    pendingPointerShift = Boolean(e.shiftKey);
+    if (predictPreviewEnabled && syncCtrl.activeGestureId > 0 && syncCtrl.activeGrip?.kind === 'move' && typeof e.getPredictedEvents === 'function') {
+      const pred = e.getPredictedEvents();
+      const p0 = pred && pred.length > 0 ? pred[0] : null;
+      if (p0) {
+        const dx = Math.max(-24, Math.min(24, Math.round(p0.clientX - e.clientX)));
+        const dy = Math.max(-24, Math.min(24, Math.round(p0.clientY - e.clientY)));
+        predictOffsetCss = dx === 0 && dy === 0 ? null : { dx, dy };
+      } else {
+        predictOffsetCss = null;
+      }
+    } else if (predictOffsetCss) {
+      predictOffsetCss = null;
+    }
+    if (!moveRaf && typeof requestAnimationFrame === 'function') {
+      moveRaf = requestAnimationFrame(flushPointerMove);
+    } else if (typeof requestAnimationFrame !== 'function') {
+      flushPointerMove();
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handlePointerDown(e) {
+    if (activeSession === null || !monitor) return;
+    if (eyedropperActive) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.button === 2) {
+        eyedropperActive = false;
+        return;
+      }
+      if (e.button === 0) {
+        if (hasOffscreenPixels && offscreenCtx) sampleAtCursor();
+        const hex = rgbToHex(rgb);
+        setAnnotColor(hex, { recordRecent: true });
+        eyedropperActive = false;
+        panelOpen = true;
+      }
+      return;
+    }
+    if (shouldBlockCapturePointer(annotTool, effectiveView)) {
+      // 도구를 고른 동안 범위 밖 클릭은 범위를 바꾸지 않는다. 우클릭 = 도구 해제(범위 조정으로)
+      if (e.button === 2 && annotTool) {
+        e.preventDefault();
+        selectTool(annotTool);
+      }
+      return;
+    }
+    const rect = cachedRootRect ?? measureRootRect();
+    const input = toCapturePointerInput('down', e, monitor, rect);
+    if (!input) return;
+    if (e.button === 2) {
+      e.preventDefault();
+    }
+    // 끌어서 옆 모니터로 나가도 이동·놓기를 이 창이 계속 받는다(모니터를 넘는 범위)
+    if (e.button === 0) {
+      try {
+        rootEl?.setPointerCapture?.(e.pointerId);
+        capturedPointerId = e.pointerId;
+      } catch {
+        // 포인터가 이미 없어짐 — 창 안에서만 끌린다
+      }
+    }
+    const localX = rect ? e.clientX - rect.left : e.clientX;
+    const localY = rect ? e.clientY - rect.top : e.clientY;
+    if (e.button === 0 && activeFrame?.state === 'confirmed' && !annotTool) {
+      gripCss = gripCursor(activeFrame.unclipped ?? activeFrame, localX, localY);
+    }
+    lastDragRafAt = 0;
+    predictOffsetCss = null;
+    cursorCss = { x: localX, y: localY };
+    cursorPhys = { x: input.x, y: input.y };
+    if (magnifierReady && offscreenCtx) {
+      sampleAtCursor();
+    }
+    syncCtrl.onPointerDown({ x: input.x, y: input.y }, input.button, Boolean(e.altKey), Boolean(e.shiftKey));
+    syncActiveMoveGrip();
+    if (syncCtrl.currentView) {
+      optimisticView = syncCtrl.currentView;
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handlePointerUp(e) {
+    if (activeSession === null || !monitor) return;
+    if (capturedPointerId === e.pointerId) {
+      capturedPointerId = null;
+      try {
+        rootEl?.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // 이미 풀림
+      }
+    }
+    predictOffsetCss = null;
+    lastDragRafAt = 0;
+    if (shouldBlockCapturePointer(annotTool, effectiveView)) {
+      gripCss = '';
+      return;
+    }
+    if (pendingPointer) {
+      if (moveRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
+      flushPointerMove();
+    }
+    const rect = cachedRootRect ?? measureRootRect();
+    const input = toCapturePointerInput('up', e, monitor, rect);
+    if (!input) {
+      gripCss = '';
+      return;
+    }
+    syncCtrl.onPointerUp({ x: input.x, y: input.y }, input.button, Boolean(e.altKey), Boolean(e.shiftKey));
+    syncActiveMoveGrip();
+    if (syncCtrl.currentView) {
+      optimisticView = syncCtrl.currentView;
+    }
+    if (activeFrame && !annotTool) {
+      const localX = rect ? e.clientX - rect.left : e.clientX;
+      const localY = rect ? e.clientY - rect.top : e.clientY;
+      gripCss = gripCursor(activeFrame.unclipped ?? activeFrame, localX, localY);
+    } else {
+      gripCss = '';
+    }
+    if (magnifierReady && offscreenCtx) {
+      sampleAtCursor();
+    }
+  }
+
+  /** @param {PointerEvent} [e] */
+  function handlePointerCancelOrLost(e) {
+    if (activeSession === null) return;
+    // 정상 pointerup에서 capturedPointerId를 이미 비운 뒤 발생한 lostpointercapture는 취소로 보지 않는다.
+    if (e?.type === 'lostpointercapture' && capturedPointerId === null) return;
+    capturedPointerId = null;
+    gripCss = '';
+    predictOffsetCss = null;
+    lastDragRafAt = 0;
+    pendingEventTs = 0;
+    pendingPointer = null;
+    pendingPointerBatch = [];
+    if (syncCtrl.activeGestureId > 0) {
+      syncCtrl.onPointerCancelOrLost();
+      syncActiveMoveGrip();
+      optimisticView = captureView;
+    }
+  }
+
+  /** @param {MouseEvent} e */
+  function handleDblClick(e) {
+    if (activeSession === null || !monitor) return;
+    if (shouldBlockCapturePointer(annotTool, effectiveView)) return; // 도구를 고른 동안 더블클릭은 복사가 아니다
+    const rect = cachedRootRect ?? measureRootRect();
+    const input = toCapturePointerInput('dblclick', e, monitor, rect);
+    if (!input) return;
+    syncCtrl.onBarrierInput(input);
+  }
+
+  /** @param {WheelEvent} e */
+  function handleWheel(e) {
+    if (activeSession === null || !monitor) return;
+    if (shouldBlockCapturePointer(annotTool, effectiveView)) {
+      // 주석 중 휠: Ctrl(맥 Cmd)+휠 = 굵기·모자이크 칸, 그냥 휠은 삼킨다(확정 뒤 범위는 휠로 바뀌지 않음)
+      e.preventDefault();
+      if (annotTool && (e.ctrlKey || e.metaKey)) annotWheelStep(e);
+      return;
+    }
+    const input = toCaptureWheelInput(e);
+    if (!input) return;
+    e.preventDefault();
+    syncCtrl.onBarrierInput(input);
+  }
+
+  $effect(() => {
+    const el = rootEl;
+    if (!el) return;
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  });
+
+  function handlePointerLeave() {
+    gripCss = '';
+    if (capturedPointerId === null && syncCtrl.activeGestureId === 0) {
+      if (moveRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
+      pendingPointer = null;
+      pendingPointerBatch = [];
+      pendingInputAt = 0;
+    }
+    cursorCss = null;
+    cursorPhys = null;
+  }
+
+  /** @param {MouseEvent} e */
+  function handleContextMenu(e) {
+    if (activeSession === null) return;
+    e.preventDefault();
+  }
+
+  const CAPTURE_MOD_CODES = new Set([
+    'ShiftLeft',
+    'ShiftRight',
+    'ControlLeft',
+    'ControlRight',
+    'AltLeft',
+    'AltRight',
+    'MetaLeft',
+    'MetaRight',
+  ]);
+  const CAPTURE_NO_REPEAT_IDS = new Set(['c-pin', 'c-copy', 'c-save', 'c-quick', 'c-cancel']);
+
+  /** @param {EventTarget | null} target */
+  function isTextEditingTarget(target) {
+    return (
+      (typeof HTMLTextAreaElement !== 'undefined' && target instanceof HTMLTextAreaElement) ||
+      (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement) ||
+      (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable)
+    );
+  }
+
+  /** @param {KeyboardEvent} e */
+  function handleKeydown(e) {
+    if (activeSession === null) return;
+    // 주석 글자 상자 · 글꼴 검색 · contenteditable 안 키는 그 입력칸이 맡는다(Enter 복사·Esc 취소·Ctrl+V 붙여넣기로 새지 않게)
+    if (isTextEditingTarget(e.target)) {
+      return;
+    }
+    // 저장 옵션 팝오버 내부 포커스일 때는 Tab/Enter/Space가 버튼에 그대로 작동하게 두고 Esc만 팝오버를 닫는다.
+    if (saveMenuOpen && e.target instanceof Element && e.target.closest('.ink-save-popover')) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        saveMenuOpen = false;
+        overOpts = false;
+      }
+      return;
+    }
+    const confirmed = effectiveView?.phase === 'confirmed';
+    if (saveMenuOpen && e.key === 'Escape') {
+      e.preventDefault();
+      saveMenuOpen = false;
+      overOpts = false;
+      return;
+    }
+    // 확정 후 도형 수정 키 드래그(Shift 직선·Ctrl/Cmd 사각형·Tab 타원·Ctrl+Shift 화살표) Alt+1과 동일하게 동기화
+    if (confirmed && annot?.engine) {
+      const modChanged = annot.engine.updateModsFromKey(e, true);
+      if (modChanged && annot.engine.gesture?.kind === 'draw') {
+        annot.engine.revs.active++;
+        annot.engine.notify();
+      }
+      if (e.code === 'Tab' && !annotEditing) {
+        e.preventDefault();
+        return;
+      }
+      if (e.code && CAPTURE_MOD_CODES.has(e.code) && e.key !== 'Shift' && e.key !== 'Alt') {
+        syncCtrl.onBarrierInput(toCaptureKeyInput(e));
+        return;
+      }
+    }
+    const annotKey = matchCaptureAnnotKey(e, {
+      editing: annotEditing,
+      eyedropper: eyedropperActive,
+      confirmed,
+      toolActive: Boolean(annotTool),
+      panelOpen: toolbarShown && panelOpen,
+      keymap: drawKeymap,
+      captureKeymap,
+      platform,
+    });
+    if (annotKey) {
+      if (annotKey.type === 'commitText') {
+        e.preventDefault();
+        flushAnnotText();
+        return;
+      }
+      if (annotKey.type === 'text') return;
+      e.preventDefault();
+      if (e.repeat && (annotKey.type === 'tool' || annotKey.type === 'style' || annotKey.type === 'clear' || annotKey.type === 'closePanel' || annotKey.type === 'cancelEyedropper')) {
+        return;
+      }
+      if (annotKey.type === 'cancelEyedropper') {
+        eyedropperActive = false;
+      } else if (annotKey.type === 'closePanel') {
+        panelOpen = false;
+      } else if (annotKey.type === 'style') {
+        toggleStylePanel();
+      } else if (annotKey.type === 'clear') {
+        if (annot && annot.engine.items.length > 0) {
+          annot.engine.runAction('d-clear');
+          annot.engine.notify();
+        }
+      } else if (annotKey.type === 'tool') {
+        selectTool(annotKey.id);
+      } else if (annotKey.type === 'color') {
+        setAnnotColor(annotKey.code);
+      } else if (annotKey.type === 'size') {
+        const key = annotTool ?? 'pen';
+        const spec = getToolSizeSpec(key);
+        const cur = key === 'mosaic' ? annotBlock : annotStyle.tools[key]?.size ?? spec.defaultVal;
+        setAnnotSize(stepSize(cur, annotKey.dir, spec, { large: annotKey.large }));
+      }
+      return;
+    }
+    if (annot) {
+      const route = annotKeyRoute(e, { editing: annotEditing, toolActive: Boolean(annotTool), keymap: drawKeymap, platform });
+      if (route === 'text') return;
+      if (route === 'release') {
+        // 도구를 고른 상태의 첫 Esc = 도구만 해제(주석 유지). 도구가 없을 때 Esc = 캡처 취소(Rust)
+        e.preventDefault();
+        if (!e.repeat && annotTool) selectTool(annotTool);
+        return;
+      }
+      if (route === 'undo' || route === 'redo') {
+        e.preventDefault();
+        annotHistory(route);
+        return;
+      }
+      if (route === 'swallow') {
+        e.preventDefault();
+        return;
+      }
+    }
+    const gestureBusy = syncCtrl.activeGestureId > 0 || effectiveView?.phase === 'drag';
+    if (e.key === 'Shift') {
+      if (e.repeat) return;
+      if (!gestureBusy && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        colorFormat = toggleColorFormat(colorFormat);
+      }
+      syncCtrl.onShiftChange(true);
+      if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+      if (gestureBusy) return;
+    }
+    if (e.key === 'Alt') {
+      if (e.repeat) return;
+      syncCtrl.onAltChange(true);
+      if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+      if (gestureBusy) return;
+    }
+    if (shouldPreventCaptureKey(e, { combos, platform })) {
+      e.preventDefault();
+    }
+    if (e.repeat) {
+      const combo = eventToCombo(e, platform);
+      const capId = combo ? captureKeymap.get(combo) : null;
+      if (capId && CAPTURE_NO_REPEAT_IDS.has(capId)) return;
+    }
+    syncCtrl.onBarrierInput(toCaptureKeyInput(e));
+  }
+
+  /** @param {KeyboardEvent} e */
+  function handleWindowKeyup(e) {
+    if (activeSession === null) return;
+    if (annot?.engine) {
+      const modChanged = annot.engine.updateModsFromKey(e, false);
+      if (modChanged && annot.engine.gesture?.kind === 'draw') {
+        annot.engine.revs.active++;
+        annot.engine.notify();
+      }
+    }
+    if (e.key === 'Alt') {
+      syncCtrl.onAltChange(false);
+      if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+    }
+    if (e.key === 'Shift') {
+      syncCtrl.onShiftChange(false);
+      if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
+    }
+  }
+
+  function handleWindowBlur() {
+    if (activeSession === null) return;
+    if (annot?.engine) {
+      const modChanged = annot.engine.updateModsFromKey(
+        { code: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false },
+        false,
+      );
+      if (modChanged) annot.engine.notify();
+    }
+    syncCtrl.onAltChange(false);
+    syncCtrl.onShiftChange(false);
+    predictOffsetCss = null;
+    if (syncCtrl.activeGestureId > 0) {
+      syncCtrl.onPointerCancelOrLost();
+      syncActiveMoveGrip();
+      optimisticView = captureView;
+    }
+  }
+
+  function handleResize() {
+    if (typeof window === 'undefined') return;
+    viewportW = window.innerWidth;
+    viewportH = window.innerHeight;
+    if (rootEl) cachedRootRect = rootEl.getBoundingClientRect();
+  }
+
+  /** 확정한 범위 위 커서 모양(selectionGrip.js) */
+  let gripCss = $state('');
+
+  let activeFrame = $derived.by(() => {
+    if (selection) {
+      return {
+        x: selection.x,
+        y: selection.y,
+        width: selection.width,
+        height: selection.height,
+        state: selection.state ?? 'picking',
+        instant: false,
+      };
+    }
+    return resolveCaptureFrame(effectiveView, sessionHighlight, monitor);
+  });
+  let displayFrame = $derived.by(() => {
+    if (!activeFrame) return null;
+    if (!predictPreviewEnabled || !predictOffsetCss || effectiveView?.phase !== 'drag') return activeFrame;
+    let nextX = activeFrame.x + predictOffsetCss.dx;
+    let nextY = activeFrame.y + predictOffsetCss.dy;
+    if (activeFrame.x >= 0 && activeFrame.x + activeFrame.width <= viewportW) {
+      nextX = Math.max(0, Math.min(Math.max(0, viewportW - activeFrame.width), nextX));
+    }
+    if (activeFrame.y >= 0 && activeFrame.y + activeFrame.height <= viewportH) {
+      nextY = Math.max(0, Math.min(Math.max(0, viewportH - activeFrame.height), nextY));
+    }
+    return {
+      ...activeFrame,
+      x: nextX,
+      y: nextY,
+    };
+  });
+
+  let showScrim = $derived(!nativeFrame || singleSurface);
+  let activeGuides = $derived(resolveMonitorGuides(effectiveView?.guides, monitor));
+  // 숨은 "인식 근거 보기"(capture.evidence)
+  let evidence = $derived(evidenceBoxes(effectiveView?.evidence, monitor));
+
+  // 선택 툴바(R-CAP-27): 확정한 범위의 오른쪽 아래 귀가 있는 모니터에만
+  let toolbarOwnerMatch = $derived(
+    Boolean(
+      monitor &&
+        activeFrame &&
+        effectiveView?.rect &&
+        toolbarOwner(effectiveView.rect, sessionMonitors.length ? sessionMonitors : [monitor]) === monitor.id,
+    ),
+  );
+  let toolbarShown = $derived(Boolean(effectiveView?.phase === 'confirmed' && toolbarOwnerMatch));
+  let toolbarMounted = $state(false);
+  $effect.pre(() => {
+    if (toolbarShown) {
+      toolbarMounted = true;
+    } else if (activeSession === null || effectiveView?.phase === 'hover' || !toolbarOwnerMatch) {
+      toolbarMounted = false;
+    }
+    if (!toolbarShown) {
+      overToolbar = false;
+      overOpts = false;
+    }
+  });
+  let toolbarTips = $derived.by(() => {
+    /** @type {Record<string, string>} */
+    const tips = {};
+    const dragWord = t('pdf.key.drag');
+    for (const item of [...TOOLBAR_ACTIONS, ...TOOLBAR_HISTORY]) {
+      tips[item.id] = toolbarTooltip(item, combos, platform, item.labelKey ? t(item.labelKey) : item.label);
+    }
+    for (const tool of TOOLBAR_ANNOTATE_TOOLS) {
+      tips[tool.id] = toolbarTooltip(tool, combos, platform, tool.labelKey ? t(tool.labelKey) : tool.label, { dragWord });
+    }
+    tips[TOOLBAR_STYLE_TRIGGER.id] = toolbarTooltip(
+      TOOLBAR_STYLE_TRIGGER,
+      combos,
+      platform,
+      t(TOOLBAR_STYLE_TRIGGER.labelKey),
+    );
+    return tips;
+  });
+  /** @type {{ w: number, h: number }} */
+  let toolbarSize = $derived({
+    w: toolbarW || estimateToolbarWidth([TOOLBAR_ANNOTATE_TOOLS, [TOOLBAR_STYLE_TRIGGER], TOOLBAR_HISTORY, TOOLBAR_ACTIONS]),
+    h: toolbarH || 40,
+  });
+  let toolbarPos = $derived(
+    toolbarShown && activeFrame
+      ? placeToolbar(activeFrame, { w: viewportW, h: viewportH }, toolbarSize)
+      : /** @type {{ x: number, y: number, side: 'below' | 'above' | 'inside' }} */ ({ x: 0, y: 0, side: 'below' }),
+  );
+  // 색·굵기 패널(R2-FIX-11): 고른 도구 단추 위에 붙는 작은 카드
+  let activeToolSize = $derived.by(() => {
+    const key = annotTool ?? 'pen';
+    const spec = getToolSizeSpec(key);
+    if (key === 'mosaic') return clampToolSize(annotBlock, spec);
+    return clampToolSize(annotStyle.tools[key]?.size ?? spec.defaultVal, spec);
+  });
+  let activeToolColor = $derived.by(() => {
+    const key = annotTool ?? 'pen';
+    if (key === 'mosaic' || key === 'eraser') return annotStyle.lastColor;
+    return annotStyle.tools[key]?.color ?? annotColor ?? annotStyle.lastColor;
+  });
+  let effectiveFont = $derived(annotFontPreview?.family ?? annotFont);
+  let effectiveFontWeight = $derived(annotFontPreview?.weight ?? annotFontWeight);
+  let frameVariant = $derived(selectionFrameVariant(sessionKind));
+  let frameRadius = $derived(
+    frameVariant === 'window' ? windowCornerRadius(platform, activeFrame ?? undefined) : undefined,
+  );
+  let topIslandRect = $derived(computeTopIslandRect({ w: viewportW, h: viewportH }, monitor));
+  let islandBodyRect = $derived(
+    computeTopIslandRect({ w: viewportW, h: viewportH }, monitor, {
+      width: 520,
+      height: 68,
+      topOffset: 14,
+    }),
+  );
+  let islandAtBottom = $derived(Boolean(activeFrame && islandBodyRect && rectsOverlap(activeFrame, islandBodyRect)));
+  let workTopPx = $derived.by(() => {
+    if (!monitor?.bounds || !monitor?.work) return 0;
+    const scale = monitor.scale > 0 ? monitor.scale : 1;
+    return Math.max(0, (monitor.work.y - monitor.bounds.y) / scale);
+  });
+  let panelAvoidRects = $derived(topIslandRect ? [topIslandRect] : []);
+  let optsPos = $derived(
+    toolbarShown && panelOpen && annotTool
+      ? placeToolOptions(
+          toolbarPos,
+          toolbarSize,
+          { w: optsW || 284, h: optsH || 216 },
+          { w: viewportW, h: viewportH },
+          toolbarAnchorX,
+          { avoidRects: panelAvoidRects, selection: activeFrame },
+        )
+      : /** @type {{ x: number, y: number, side: 'above' | 'below', arrowX: number, showArrow: boolean }} */ ({
+          x: 0,
+          y: 0,
+          side: 'below',
+          arrowX: 0,
+          showArrow: false,
+        }),
+  );
+  let saveOptsPos = $derived(
+    toolbarShown && saveMenuOpen
+      ? placeToolOptions(
+          toolbarPos,
+          toolbarSize,
+          { w: saveOptsW || 248, h: saveOptsH || 176 },
+          { w: viewportW, h: viewportH },
+          saveAnchorX,
+          { avoidRects: panelAvoidRects, selection: activeFrame },
+        )
+      : /** @type {{ x: number, y: number, side: 'above' | 'below', arrowX: number, showArrow: boolean }} */ ({
+          x: 0,
+          y: 0,
+          side: 'below',
+          arrowX: 0,
+          showArrow: false,
+        }),
+  );
+  let saveCanScale1x = $derived.by(() => {
+    const r = effectiveView?.rect ?? sessionHighlight;
+    if (!r || !(r.w > 0) || !(r.h > 0) || !monitor || !(monitor.scale > 1.01)) return false;
+    const hit = sessionMonitors.filter((m) => {
+      const b = m?.bounds;
+      return b && r.x < b.x + b.w && r.x + r.w > b.x && r.y < b.y + b.h && r.y + r.h > b.y;
+    });
+    if (hit.length <= 1) return (hit[0]?.scale ?? monitor.scale) > 1.01;
+    const first = hit[0].scale ?? 1;
+    return first > 1.01 && hit.every((m) => Math.abs((m.scale ?? 1) - first) <= 0.01);
+  });
+  let sizeBadgeRect = $derived(effectiveView ? effectiveView.rect : sessionHighlight);
+  let sizeBadgeText = $derived(activeFrame && sizeBadgeRect ? formatSizeBadge(sizeBadgeRect) : '');
+  // 매 프레임 offsetWidth 측정으로 인한 리플로우를 막기 위해 고정폭 글자 길이로 폭을 추산한다.
+  let badgeSize = $derived.by(() => {
+    if (!sizeBadgeText) return { w: 92, h: 24 };
+    let w = 18;
+    for (let i = 0; i < sizeBadgeText.length; i++) {
+      const code = sizeBadgeText.charCodeAt(i);
+      w += code >= 0xac00 && code <= 0xd7af ? 11.2 : 6.6;
+    }
+    return { w: Math.ceil(w), h: 24 };
+  });
+  let sizeBadgePos = $derived(
+    displayFrame
+      ? placeSizeBadge(
+          displayFrame,
+          { w: viewportW, h: viewportH },
+          badgeSize,
+          frameVariant === 'window'
+            ? { corner: 'top-right' }
+            : {
+                avoidRects: toolbarShown
+                  ? [{ x: toolbarPos.x, y: toolbarPos.y, w: toolbarSize.w, h: toolbarSize.h }]
+                  : [],
+              },
+        )
+      : { x: 0, y: 0, inside: false },
+  );
+  let stageHint = $derived(
+    resolveCaptureStageHint({
+      phase: effectiveView?.phase ?? 'hover',
+      annotTool,
+      eyedropperActive,
+      islandAtBottom,
+      toolbarAtBottom: toolbarShown && toolbarPos.y > viewportH - 96,
+      workTopPx,
+    }),
+  );
+  let stageHintText = $derived.by(() => {
+    if (!stageHint) return '';
+    if (stageHint.key === 'capture.hint.confirmed') {
+      const copyKey = formatComboReadable(combos['c-copy'] || 'Enter', platform) || 'Enter';
+      return t('capture.hint.confirmed', { copyKey });
+    }
+    return t(stageHint.key);
+  });
+  // 주석 층: 이 창 주석이 있고 범위가 정해진 동안(다시 끄는 중에도 같은 화면 자리에 남아 지금 범위로 잘린다)
+  let annotVisible = $derived(
+    Boolean(annot && annot.session === activeSession && monitor && activeFrame && (effectiveView?.phase === 'confirmed' || effectiveView?.phase === 'drag')),
+  );
+  let annotAnchorCss = $derived(annot && monitor ? anchorToCss(annot.anchor, monitor) : { x: 0, y: 0 });
+
+  $effect(() => {
+    const sess = activeSession;
+    const mon = monitor;
+    const isSingle = singleSurface;
+    const hasFrame = Boolean(activeFrame);
+    const seq = effectiveView?.seq ?? 0;
+    if (!isSingle || sess === null || !mon || !hasFrame || firstHighlightReportedSession === sess) return;
+    firstHighlightReportedSession = sess;
+    const sendApplied = () => {
+      firstHighlightRaf = 0;
+      if (activeSession !== sess) return;
+      sendCaptureInput({ type: 'sceneApplied', session: sess, monitorId: mon.id, seq, kind: 'firstHighlight' });
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      firstHighlightRaf = requestAnimationFrame(sendApplied);
+    } else {
+      sendApplied();
+    }
+  });
+
+  let movingSelection = $derived(effectiveView?.phase === 'drag' && activeMoveGrip);
+  let magnifierVisible = $derived(
+    Boolean(
+      magnifierReady &&
+        cursorCss &&
+        cursorPhys &&
+        (!annotTool || eyedropperActive) &&
+        !(toolbarShown && (overToolbar || overOpts)) &&
+        (!movingSelection || eyedropperActive),
+    ),
+  );
+  let canSampleColor = $derived(sessionKind === 'region' && magnifierVisible && sampleOk);
+  $effect(() => {
+    if (!canSampleColor || activeSession === null || !monitor) return;
+    const session = activeSession;
+    const monitorId = monitor.id;
+    const captureClient = /** @type {typeof client & {captureInput(input: {type:'magnifierReady', session:number, monitorId:number, ready:boolean}): Promise<void>}} */ (client);
+    /** @param {boolean} ready */
+    const report = (ready) => captureClient.captureInput({ type: 'magnifierReady', session, monitorId, ready });
+    void report(true);
+    return () => { void report(false); };
+  });
+
+  let magBoxW = $derived(colorFormat === 'rgb' ? 214 : 186);
+  let magPos = $derived(
+    cursorCss
+      ? computeMagnifierPosition(cursorCss.x, cursorCss.y, viewportW, viewportH, magBoxW, 111)
+      : { x: 0, y: 0, flipX: false, flipY: false },
+  );
+</script>
+
+<svelte:window onkeydown={handleKeydown} onkeyup={handleWindowKeyup} onblur={handleWindowBlur} onresize={handleResize} />
+
+{#if activeSession !== null && monitor}
+  <div
+    bind:this={rootEl}
+    class="ink-overlay {className}"
+    data-kind={sessionKind}
+    data-session={activeSession}
+    data-phase={effectiveView?.phase ?? 'hover'}
+    data-native-frame={nativeFrame ? 'true' : undefined}
+    data-single-surface={singleSurface ? 'true' : undefined}
+    data-annot-tool={annotTool ?? undefined}
+    data-eyedropper={eyedropperActive ? 'true' : undefined}
+    style:cursor={overlayGripCursor(activeFrame?.state, annotTool, eyedropperActive, gripCss)}
+    role="application"
+    aria-label={t('capture.overlay.label')}
+    onpointerdown={handlePointerDown}
+    onpointerdowncapture={closePanelOnOutsidePress}
+    onpointermove={handlePointerMove}
+    onpointerup={handlePointerUp}
+    onpointercancel={handlePointerCancelOrLost}
+    onlostpointercapture={handlePointerCancelOrLost}
+    onpointerleave={handlePointerLeave}
+    ondblclick={handleDblClick}
+    oncontextmenu={handleContextMenu}
+  >
+    {#if !nativeFrame && frameUrl}
+      <img
+        bind:this={imgEl}
+        class="ink-overlay-img"
+        src={frameUrl}
+        crossorigin="anonymous"
+        alt=""
+        decoding="sync"
+        draggable="false"
+        onload={handleMainImgLoad}
+        onerror={handleMainImgError}
+      />
+    {/if}
+
+    {#if nativeFrame && deferredLoad && frameUrl}
+      <img
+        bind:this={loaderImgEl}
+        class="ink-overlay-loader"
+        src={frameUrl}
+        crossorigin="anonymous"
+        alt=""
+        decoding="async"
+        aria-hidden="true"
+        onload={() => handleDeferredImgLoad(activeSession)}
+        onerror={() => handleDeferredImgError(activeSession)}
+      />
+    {/if}
+
+    {#if displayFrame}
+      <SelectionFrame
+        x={displayFrame.x}
+        y={displayFrame.y}
+        width={displayFrame.width}
+        height={displayFrame.height}
+        state={displayFrame.state}
+        variant={frameVariant}
+        radius={frameRadius}
+        instant={displayFrame.instant}
+        scrim={showScrim}
+        edges={displayFrame.a1?.edges}
+        corners={displayFrame.a1?.corners}
+        globalWidth={displayFrame.a1?.globalWidth}
+        globalHeight={displayFrame.a1?.globalHeight}
+        midX={displayFrame.a1?.midX}
+        midY={displayFrame.a1?.midY}
+      />
+    {:else if showScrim}
+      <div class="ink-overlay-scrim" aria-hidden="true"></div>
+    {/if}
+
+    {#if annotVisible && annot && monitor && displayFrame}
+      <AnnotateLayer
+        engine={annot.engine}
+        tool={eyedropperActive ? null : annotTool}
+        frame={displayFrame}
+        anchorCss={annotAnchorCss}
+        scale={monitor.scale > 0 ? monitor.scale : 1}
+        {platform}
+        mosaicBlock={annotBlock}
+        mosaicImage={mosaicSource}
+        fontFamily={effectiveFont}
+        fontWeight={effectiveFontWeight}
+        liveClip={effectiveView?.phase === 'drag'}
+        onFontFallback={showFontFallbackNotice}
+        onRightClick={() => annotTool && selectTool(annotTool)}
+      />
+    {/if}
+
+    {#if activeGuides.length > 0}
+      <svg class="ink-overlay-guides" aria-hidden="true">
+        {#each activeGuides as g, i (i)}
+          <line
+            x1={g.x1}
+            y1={g.y1}
+            x2={g.x2}
+            y2={g.y2}
+            stroke="var(--ink-guide)"
+            stroke-width="1"
+            shape-rendering="crispEdges"
+          />
+        {/each}
+      </svg>
+    {/if}
+
+    {#if evidence.length > 0}
+      <svg class="ink-overlay-evidence" aria-hidden="true" data-evidence={evidence.length}>
+        {#each evidence as b, i (i)}
+          <rect
+            x={b.x + 0.5}
+            y={b.y + 0.5}
+            width={Math.max(0, b.width - 1)}
+            height={Math.max(0, b.height - 1)}
+            fill="none"
+            stroke={b.color}
+            stroke-width={b.current ? 2 : 1}
+            stroke-dasharray={b.hidden ? '4 3' : undefined}
+          />
+          <text class="ink-overlay-evidence-tag" x={b.x + 4} y={b.y + 13} fill={b.color}>{b.tag}</text>
+        {/each}
+      </svg>
+    {/if}
+
+    {#if sizeBadgeText}
+      <div
+        class="ink-size-badge ink-mono"
+        data-variant={frameVariant}
+        data-inside={sizeBadgePos.inside ? 'true' : undefined}
+        data-dragging={effectiveView?.phase === 'drag' ? 'true' : undefined}
+        style:transform={`translate3d(${sizeBadgePos.x}px, ${sizeBadgePos.y}px, 0)`}
+        aria-hidden="true"
+      >
+        {sizeBadgeText}
+      </div>
+    {/if}
+
+    {#if toolbarMounted}
+      <CaptureToolbar
+        hidden={!toolbarShown}
+        actions={TOOLBAR_ACTIONS}
+        tools={TOOLBAR_ANNOTATE_TOOLS}
+        history={TOOLBAR_HISTORY}
+        activeTool={annotTool}
+        {panelOpen}
+        {saveMenuOpen}
+        activeColor={activeToolColor}
+        activeSize={activeToolSize}
+        activeFont={effectiveFont}
+        activeFontWeight={effectiveFontWeight}
+        isMarker={annotTool === 'marker'}
+        canUndo={sessionMonitors.length > 1 ? sessionAnnotCanUndo : annotCanUndo}
+        canRedo={sessionMonitors.length > 1 ? sessionAnnotCanRedo : annotCanRedo}
+        tooltips={toolbarTips}
+        x={toolbarPos.x}
+        y={toolbarPos.y}
+        bind:width={toolbarW}
+        bind:height={toolbarH}
+        onHover={(v) => (overToolbar = v)}
+        onAnchorChange={(cx) => (toolbarAnchorX = cx)}
+        onSaveAnchorChange={(cx) => (saveAnchorX = cx)}
+        onStyleToggle={toggleStylePanel}
+        onSaveMenuToggle={toggleSaveMenu}
+        onTool={selectTool}
+        onCommand={handleToolbarCommand}
+      />
+      {#if toolbarShown && saveMenuOpen}
+        <SaveOptionsPopover
+          format={/** @type {'png'|'jpg'|'webp'} */ (outputDefaults.format)}
+          quality={/** @type {'sharp'|'balanced'|'compact'} */ (outputDefaults.quality)}
+          scaleMode={/** @type {'native'|'logical1x'} */ (outputDefaults.scaleMode)}
+          canScale1x={saveCanScale1x}
+          x={saveOptsPos.x}
+          y={saveOptsPos.y}
+          side={saveOptsPos.side}
+          arrowX={saveOptsPos.arrowX}
+          showArrow={saveOptsPos.showArrow}
+          bind:boxWidth={saveOptsW}
+          bind:boxHeight={saveOptsH}
+          onSaveWith={handleSaveWith}
+          onClose={() => {
+            saveMenuOpen = false;
+            overOpts = false;
+          }}
+          onHover={(v) => (overOpts = v)}
+        />
+      {/if}
+      {#if toolbarShown && panelOpen && annotTool}
+        <ColorWidthPanel
+          toolId={annotTool}
+          color={activeToolColor}
+          size={activeToolSize}
+          recentColors={annotStyle.recentColors}
+          font={annotFont}
+          fontWeight={annotFontWeight}
+          recentFonts={annotRecentFonts}
+          {systemFonts}
+          {eyedropperActive}
+          showEyedropper={hasOffscreenPixels}
+          displayScale={monitor.scale > 0 ? monitor.scale : 1}
+          zoomScale={1}
+          x={optsPos.x}
+          y={optsPos.y}
+          side={optsPos.side}
+          arrowX={optsPos.arrowX}
+          showArrow={optsPos.showArrow}
+          avoidRects={panelAvoidRects}
+          bind:boxWidth={optsW}
+          bind:boxHeight={optsH}
+          onColor={setAnnotColor}
+          onSize={setAnnotSize}
+          onFont={setAnnotFont}
+          onFontPreview={handleFontPreview}
+          onEyedropper={toggleEyedropper}
+          onHover={(v) => (overOpts = v)}
+        />
+      {/if}
+    {/if}
+
+    {#if stageHint && stageHintText}
+      <div
+        class="ink-stage-hint"
+        data-top={stageHint.placement === 'top' ? 'true' : undefined}
+        style:top={stageHint.placement === 'top' && stageHint.topPx !== null ? `${stageHint.topPx}px` : undefined}
+        aria-live="polite"
+      >
+        {stageHintText}
+      </div>
+    {/if}
+
+    {#if magnifierVisible}
+      <div
+        class="ink-overlay-mag"
+        style:transform={`translate3d(${magPos.x}px, ${magPos.y}px, 0)`}
+      >
+        <Magnifier
+          {rgb}
+          coord={cursorPhys}
+          format={colorFormat}
+          copyKey={canSampleColor && effectiveView?.phase !== 'confirmed'
+            ? formatComboReadable(combos['c-color'] ?? 'C', platform)
+            : ''}
+          flipX={magPos.flipX}
+          flipY={magPos.flipY}
+          sourceCanvas={offscreenCanvas}
+          sampleRect={magSampleRect}
+          sampleRev={magSampleRev}
+        />
+      </div>
+    {/if}
+  </div>
+{/if}
+
+{#if fontFallbackNotice}
+  <div class="ink-font-notice" role="status" aria-live="polite">
+    {fontFallbackNotice}
+  </div>
+{/if}
+
+{#if afterimage}
+  <!-- 확정 직후 고른 자리 주황 잔상 또는 즉시 캡처 셔터 플래시(R-CAP-26). 창은 클릭 통과(Rust), 여기도 포인터를 받지 않는다 -->
+  <div class="ink-afterimage-layer" aria-hidden="true">
+    {#key afterimage.token}
+      {#if afterimage.flash}
+        <div
+          class="ink-shutter-flash"
+          style:left="{afterimage.x}px"
+          style:top="{afterimage.y}px"
+          style:width="{afterimage.width}px"
+          style:height="{afterimage.height}px"
+          style:--shutter-ms="{afterimage.durationMs}ms"
+        ></div>
+      {:else}
+        <SelectionFrame
+          x={afterimage.x}
+          y={afterimage.y}
+          width={afterimage.width}
+          height={afterimage.height}
+          state="afterimage"
+          scrim={false}
+          instant
+          label={t('capture.afterimage.label')}
+        />
+      {/if}
+    {/key}
+  </div>
+{/if}
+
+<style>
+  .ink-overlay {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: transparent;
+    cursor: crosshair;
+    user-select: none;
+    -webkit-user-select: none;
+    z-index: 40;
+  }
+
+  /* 주석 도구를 고른 동안 범위 밖은 고르기 십자가 아니다 */
+  .ink-overlay[data-annot-tool] {
+    cursor: default;
+  }
+
+  .ink-overlay[data-eyedropper='true'] {
+    cursor: crosshair;
+  }
+
+  .ink-size-badge {
+    position: absolute;
+    left: 0;
+    top: 0;
+    contain: layout style paint;
+    will-change: transform;
+    padding: 3px 8px;
+    border-radius: 7px;
+    background: var(--ink-badge-bg);
+    color: var(--ink-badge-fg);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.3;
+    border: 1px solid var(--ink-badge-border);
+    box-shadow: var(--ink-badge-shadow);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 5;
+  }
+
+  .ink-size-badge[data-variant='window'] {
+    background: var(--ink-accent);
+    color: var(--ink-on-accent);
+    border-color: transparent;
+    border-radius: 6px;
+    font-weight: 600;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .ink-size-badge[data-dragging='true'] {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .ink-stage-hint {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--ink-stage-bg);
+    color: var(--ink-stage-fg);
+    font-size: 12px;
+    line-height: 1.3;
+    border: 1px solid var(--ink-stage-border);
+    box-shadow: var(--ink-stage-shadow);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 4;
+  }
+
+  .ink-stage-hint[data-top='true'] {
+    bottom: auto;
+    top: 16px;
+  }
+
+  .ink-afterimage-layer {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    pointer-events: none;
+    background: transparent;
+    z-index: 41;
+  }
+
+  .ink-shutter-flash {
+    position: absolute;
+    box-sizing: border-box;
+    pointer-events: none;
+    border-radius: 2px;
+    background: var(--ink-shutter-flash-bg);
+    box-shadow: var(--ink-shutter-flash-shadow);
+    animation: ink-shutter-flash var(--shutter-ms, 320ms) cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  @keyframes ink-shutter-flash {
+    0% {
+      opacity: 0.96;
+    }
+    24% {
+      opacity: 0.82;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  .ink-overlay-img {
+    position: absolute;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+    object-fit: fill;
+    pointer-events: none;
+  }
+
+  .ink-overlay-loader {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .ink-overlay-scrim {
+    position: absolute;
+    inset: 0;
+    background: var(--ink-scrim-capture, var(--ink-scrim));
+    pointer-events: none;
+  }
+
+  .ink-overlay-guides {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .ink-overlay-evidence {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .ink-overlay-evidence-tag {
+    font-family: var(--ink-font-mono);
+    font-size: 11px;
+    paint-order: stroke;
+    stroke: var(--ink-evidence-stroke);
+    stroke-width: 3px;
+  }
+
+  .ink-overlay-mag {
+    position: absolute;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .ink-font-notice {
+    position: fixed;
+    left: 50%;
+    top: 16px;
+    transform: translateX(-50%);
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--ink-hud-bg);
+    color: var(--ink-island-text);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    border: 1px solid var(--ink-hud-border);
+    box-shadow: var(--ink-hud-shadow);
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 45;
+  }
+</style>

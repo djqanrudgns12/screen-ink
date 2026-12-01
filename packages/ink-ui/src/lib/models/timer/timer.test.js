@@ -1,0 +1,298 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  CLOCK_FACES,
+  PRESET_MINUTES,
+  TIMER_MODES,
+  adjustCountdownSeconds,
+  createTimerSnapshot,
+  evaluateTimer,
+  formatCountdownParts,
+  formatStopwatchParts,
+  pauseTimer,
+  recordLap,
+  startTimer,
+  switchClockFace,
+  switchTimerMode,
+} from './engine.js';
+import {
+  computeAlarmPlan,
+  nextCountdownBoundaryRemainingMs,
+  nextStopwatchBoundaryElapsedMs,
+  normalizeWarningDurationSec,
+  resolveResumeRecovery,
+} from './alarmPlan.js';
+import { END_SOUNDS, TICK_SOUNDS, WARNING_SOUNDS, getSoundEntry, recommendedTickForFace } from './soundLibrary.js';
+import { computeAudioScheduleTime, createTimerAudioScheduler } from './audioScheduler.js';
+import { FLIP_DURATION_MS, createFlipQueue } from './flipQueue.js';
+import { computeNumeralMetrics } from './fontMetrics.js';
+import { computeApertureArc, computeSwissHandAngles, computeVernierTrack } from './geometry.js';
+import {
+  classifyTimerSurface,
+  computeSmartTypography,
+  isCompactControls,
+  isWidgetPopoverFullSheet,
+  resolveNoteAlign,
+  resolveWidgetHeadline,
+  roundDownNoteMaxHeight,
+} from './smartLayout.js';
+import { createDisplaySyncController, fromRustSettings, toRustSettingValue } from './timerDisplayPreferences.js';
+import { createWindowModeTracker, snapWindowPosition } from './windowBounds.js';
+
+test('카운트다운·스톱워치 경계 및 정수초 알람 계산이 한 박자도 누락하지 않는다', () => {
+  // PRD §8 AC: rem=1000.5ms / elapsed=999.5ms -> 다음 경계 0.5ms
+  assert.equal(nextCountdownBoundaryRemainingMs(1000.5), 1000);
+  assert.equal(nextCountdownBoundaryRemainingMs(1000.0), 0);
+  assert.equal(nextCountdownBoundaryRemainingMs(0), null);
+
+  assert.equal(nextStopwatchBoundaryElapsedMs(999.5), 1000);
+  assert.equal(nextStopwatchBoundaryElapsedMs(1000.0), 2000);
+
+  const plan = computeAlarmPlan({
+    mode: 'countdown',
+    totalMs: 60_000,
+    remainingMs: 1000.5,
+    elapsedMs: 58_999.5,
+    warningEnabled: true,
+    warningLeadSec: 10,
+    warningDurationSec: 0,
+    endEnabled: true,
+    warningFired: false,
+  });
+  assert.equal(plan.nextTickRemainingMs, 1000);
+  assert.equal(Math.round(plan.nextTickWaitMs * 10) / 10, 0.5);
+  assert.equal(plan.warningDurationSeconds, null); // 0 -> null
+  assert.equal(plan.warningWindowActive, true);
+  assert.equal(plan.shouldTriggerWarningNow, true);
+
+  assert.equal(formatCountdownParts(1000.5).mainText, '00:02');
+  assert.equal(formatCountdownParts(1000.0).mainText, '00:01');
+  assert.equal(formatCountdownParts(0).mainText, '00:00');
+});
+
+test('절전 복귀 시 30초 이내는 종료음 1회, 30초 초과는 무음 완료하며 지난 틱을 폐기한다', () => {
+  const within = resolveResumeRecovery(15_000);
+  assert.deepEqual(within, { discardMissedTicks: true, playEndSoundOnce: true, silentComplete: false });
+
+  const exact = resolveResumeRecovery(30_000);
+  assert.deepEqual(exact, { discardMissedTicks: true, playEndSoundOnce: true, silentComplete: false });
+
+  const expired = resolveResumeRecovery(30_001);
+  assert.deepEqual(expired, { discardMissedTicks: true, playEndSoundOnce: false, silentComplete: true });
+});
+
+test('오디오 스케줄러 Lookahead 및 attackOffsetMs 선행 보정 정확도 검증', () => {
+  const scheduled = computeAudioScheduleTime({
+    targetBoundaryMs: 10_000,
+    nowMonoMs: 9920,
+    audioCurrentTime: 4.5,
+    outputContextTime: 4.49,
+    outputPerformanceTime: 9910,
+    attackOffsetMs: 22.7,
+  });
+  // 목표까지의 차(90ms = 0.09s) - attackOffset(0.0227s) = 4.49 + 0.09 - 0.0227 = 4.5573
+  assert.ok(Math.abs(scheduled.startAt - 4.5573) < 0.0002, `unexpected startAt: ${scheduled.startAt}`);
+
+  const sched = createTimerAudioScheduler();
+  sched.applyMix(65, false);
+  assert.equal(sched.generation, 0);
+  sched.dispose();
+});
+
+test('음원 카탈로그 역할별 19종 존재와 warningDurationSec=0 -> null 변환을 검증한다', () => {
+  assert.equal(TICK_SOUNDS.length, 9);
+  assert.equal(WARNING_SOUNDS.length, 5);
+  assert.equal(END_SOUNDS.length, 5);
+  assert.equal(getSoundEntry('tick', 'flip-clack').attackOffsetMs, 1.5);
+  assert.equal(recommendedTickForFace('flip'), 'flip-clack');
+  assert.equal(normalizeWarningDurationSec(0), null);
+  assert.equal(normalizeWarningDurationSec(5), 5);
+  assert.equal(toRustSettingValue('warningDurationSeconds', null), 0);
+
+  const prefs = fromRustSettings({
+    'timer.warningDurationSec': 0,
+    'timer.warningLeadSec': 20,
+    'timer.fontId': 'paperlogy',
+  });
+  assert.equal(prefs.warningDurationSeconds, null);
+  assert.equal(prefs.warningLeadSeconds, 20);
+  assert.equal(prefs.fontId, 'paperlogy');
+});
+
+test('플립 큐 4-슬롯 전환, 59->58->59 역전 코얼레싱, 동값 억제, 일시정지 취소 검증', () => {
+  const q = createFlipQueue(['0', '1', '0', '0']);
+  // 동일 값 업데이트는 무시
+  assert.equal(q.updateDigits(['0', '1', '0', '0'], 1000), false);
+
+  // 01:00 -> 00:59 (분 일의 자리 + 초 두 자리 동시 플립)
+  assert.equal(q.updateDigits(['0', '0', '5', '9'], 1000), true);
+  let snap = q.snapshot();
+  assert.equal(snap[0].flipping, false);
+  assert.deepEqual(snap.slice(1).map((s) => [s.prev, s.next, s.flipping]), [
+    ['1', '0', true],
+    ['0', '5', true],
+    ['0', '9', true],
+  ]);
+
+  // 180ms 완료 후 정착
+  assert.equal(q.tick(1000 + FLIP_DURATION_MS), true);
+  snap = q.snapshot();
+  assert.equal(snap[3].flipping, false);
+  assert.equal(snap[3].curr, '9');
+
+  // 59 -> 58 -> 57 -> 59 빠른 노브 역전: 중간 57 버리고 최종 59만 코얼레싱
+  q.updateDigits(['0', '0', '5', '8'], 2000);
+  q.updateDigits(['0', '0', '5', '7'], 2040);
+  q.updateDigits(['0', '0', '5', '9'], 2080);
+  snap = q.snapshot();
+  assert.equal(snap[3].flipping, true);
+  assert.equal(snap[3].next, '8');
+  assert.equal(snap[3].pendingTarget, '9');
+
+  // 1차 플립 종료 -> 대기 중이던 '9' 플립 시작
+  q.tick(2000 + FLIP_DURATION_MS);
+  snap = q.snapshot();
+  assert.equal(snap[3].flipping, true);
+  assert.equal(snap[3].prev, '8');
+  assert.equal(snap[3].next, '9');
+  assert.equal(snap[3].pendingTarget, null);
+
+  // 일시정지/리셋 시 즉시 취소 정착
+  assert.equal(q.cancelAll(['0', '0', '5', '9']), true);
+  snap = q.snapshot();
+  assert.equal(snap[3].flipping, false);
+  assert.equal(snap[3].curr, '9');
+});
+
+test('다중 창 settingsRevision 동기화가 지연 응답의 역전을 차단한다', async () => {
+  /** @type {(res: any) => void} */
+  let resolveSlow;
+  let calls = 0;
+  const states = [];
+  const sync = createDisplaySyncController({
+    initialState: { settingsRevision: 2, readonly: false, settings: { 'timer.titleScale': 100 } },
+    updateSetting: async (path, val) => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((r) => {
+          resolveSlow = r;
+        });
+      }
+      return { ok: true, state: { settingsRevision: 4, readonly: false, settings: { [path]: val } } };
+    },
+    onChange: (snap) => states.push(snap),
+  });
+
+  // 1) 사용자가 120%로 올렸는데 네트워크/디스크 저장이 지연됨
+  const p1 = sync.updatePref('titleScale', 120);
+  // 2) 곧바로 140%로 한번 더 변경
+  const p2 = sync.updatePref('titleScale', 140);
+  assert.equal(sync.snapshot.prefs.titleScale, 140);
+
+  // 오래된 revision=1 이벤트 유입 -> 무시되어야 함
+  sync.applyRemoteState({ settingsRevision: 1, settings: { 'timer.titleScale': 80 } });
+  assert.equal(sync.snapshot.prefs.titleScale, 140);
+
+  // 뒤늦은 첫 번째 응답(rev 3, 120%) 도착 -> localSeq가 2이므로 140% 유지
+  resolveSlow({ ok: true, state: { settingsRevision: 3, readonly: false, settings: { 'timer.titleScale': 120 } } });
+  await Promise.all([p1, p2]);
+  assert.equal(sync.snapshot.prefs.titleScale, 140);
+});
+
+test('타이머 엔진 상태 보존 · 랩 기록 · 시계 탭 전환 검증', () => {
+  assert.deepEqual(CLOCK_FACES, ['aperture', 'flip', 'vernier', 'swiss']);
+  assert.ok(PRESET_MINUTES.includes(25));
+
+  let s = createTimerSnapshot({ defaultDurationSec: 300, face: 'aperture', title: '모둠 토의', note: '1. 원인 찾기' });
+  s = startTimer(s, 10_000);
+  let ev = evaluateTimer(s, 15_000);
+  assert.equal(ev.remainingMs, 295_000);
+
+  // 탭 전환 시 남은 시간·제목·설명 무손실 보존
+  s = switchClockFace(s, 'swiss');
+  assert.equal(s.face, 'swiss');
+  assert.equal(s.title, '모둠 토의');
+  assert.equal(evaluateTimer(s, 15_000).remainingMs, 295_000);
+
+  // 스톱워치 전환·재개·랩·카운트다운 복귀 시 기존 카운트다운 보존
+  s = switchTimerMode(s, TIMER_MODES.STOPWATCH, 15_000);
+  s = startTimer(s, 20_000);
+  s = recordLap(s, 21_250);
+  assert.equal(s.laps.length, 1);
+  assert.equal(s.laps[0].text, '00:01.25');
+  s = pauseTimer(s, 22_000);
+
+  s = switchTimerMode(s, TIMER_MODES.COUNTDOWN, 22_000);
+  assert.equal(evaluateTimer(s, 22_000).remainingMs, 295_000);
+
+  // 시간 조정
+  s = adjustCountdownSeconds(s, 60, 22_000);
+  assert.equal(evaluateTimer(s, 22_000).parts.mainText, '05:55');
+});
+
+test('글꼴 실측 · 스마트 타이포 · 한국어 Anti-Orphan · 창 3경로 복원 검증', () => {
+  const m1 = computeNumeralMetrics('59:59', '.99', 'mono');
+  const m2 = computeNumeralMetrics('1:00:00', '.00', 'mono');
+  const m3 = computeNumeralMetrics('10:00:00', '.00', 'mono');
+  assert.ok(m2.totalRunUnits > m1.totalRunUnits);
+  assert.ok(m3.totalRunUnits > m2.totalRunUnits);
+  assert.equal(formatStopwatchParts(3_600_000).fullText, '1:00:00.00');
+  assert.equal(formatStopwatchParts(36_000_000).fullText, '10:00:00.00');
+
+  const wide = classifyTimerSurface(1120, 700);
+  const snug = classifyTimerSurface(320, 220);
+  assert.equal(wide.snugWidget, false);
+  assert.equal(snug.snugWidget, true);
+  assert.equal(isCompactControls(wide, 660), true);
+  assert.equal(isWidgetPopoverFullSheet(310, 260, 310, 260), true);
+  assert.equal(isWidgetPopoverFullSheet(340, 290, 340, 290), false);
+  assert.equal(resolveWidgetHeadline('', '발표 준비 1분 전'), '발표 준비 1분 전');
+
+  const shortNote = computeSmartTypography({
+    mainW: 840,
+    mainH: 520,
+    title: '수학 모둠 활동',
+    note: '짝과 함께 핵심 개념 정리하기',
+    titleScale: 100,
+    noteScale: 100,
+    noteAlign: 'auto',
+  });
+  assert.equal(shortNote.noteAlign, 'center');
+  assert.equal(shortNote.noteLineCount, 1);
+
+  const listNote = computeSmartTypography({
+    mainW: 840,
+    mainH: 520,
+    title: '과학 실험 단계',
+    note: '1. 비커에 물 50ml 채우기\n2. 시약 두 방울 떨어뜨리기\n3. 색 변화 기록하기',
+    titleScale: 130,
+    noteScale: 140,
+    noteAlign: 'auto',
+  });
+  assert.equal(listNote.noteAlign, 'left');
+  assert.ok(listNote.noteLineCount >= 3);
+  assert.ok(listNote.titlePx > shortNote.titlePx);
+  assert.equal(resolveNoteAlign('center', '1. 줄\n2. 줄', 2), 'center');
+  assert.equal(roundDownNoteMaxHeight(100, 20, 1.54), 92); // floor(100/30.8)=3 -> 3*30.8=92.4 -> floor 92
+
+  // 기하 · 스위스 1초 스텝 vs 부드러운 스윕
+  const smoothSwiss = computeSwissHandAngles({ mode: 'countdown', remainingMs: 12_350, elapsedMs: 0, totalMs: 60_000, stepMode: false });
+  const stepSwiss = computeSwissHandAngles({ mode: 'countdown', remainingMs: 12_350, elapsedMs: 0, totalMs: 60_000, stepMode: true });
+  assert.notEqual(smoothSwiss.secondDeg, stepSwiss.secondDeg);
+  assert.ok(computeApertureArc(100, 0.5).dashOffset > 0);
+  assert.ok(Number.isFinite(computeVernierTrack({ mode: 'countdown', remainingMs: 15_000, elapsedMs: 0 }).railShiftPx));
+
+  // 창 복원 3경로 + 스냅
+  const tracker = createWindowModeTracker();
+  tracker.recordBounds({ x: 100, y: 100, width: 920, height: 620 }, false);
+  tracker.enterFullscreen({ settingsOpen: true, isShrunkSnug: true });
+  tracker.recordBounds({ x: 50, y: 50, width: 320, height: 220 }, true); // fullscreen 중 무시
+  const exit = tracker.exitFullscreen();
+  assert.equal(exit.restoreSettings, true);
+  assert.equal(exit.target.width, 320); // snug 위젯 기본/현재 크기 복원
+
+  const snapped = snapWindowPosition({ x: 5, y: 6, width: 300, height: 200 }, { x: 0, y: 0, width: 1920, height: 1080 });
+  assert.equal(snapped.x, 0);
+  assert.equal(snapped.y, 0);
+});

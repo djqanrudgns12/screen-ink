@@ -1,0 +1,367 @@
+//! 정지 캡처(M2): ScreenCaptureKit `SCScreenshotManager`로 모니터마다 한 장.
+//! - **우리 앱 창은 빼고** 찍는다(`SCContentFilter` 제외 앱).
+//! - 크기 = 계약 모니터 `bounds.w·h`(물리 px), 색 = sRGB, BGRA, 알파 255, 커서 없음.
+//! - 공유 가능한 내용(`SCShareableContent`) 조회가 느려(수십 ms) 한 번 받아 두고, 디스플레이가 바뀌면 다시 받는다.
+//! - 완료 처리기는 SCK 일꾼 큐에서 돈다 → 부른 스레드(메인)는 채널로 기다리기만 한다(교착 없음).
+//! - SCK가 준 그림(`CGImage`)은 정지 화면 창이 그대로 층 내용으로 쓰게 모니터별로 잠시 쥔다([`take_image`]).
+
+use crate::coords::Space;
+use crate::pixels;
+use block2::RcBlock;
+use ink_app::Frame;
+use ink_domain::geometry::MonitorLayout;
+use objc2::rc::Retained;
+use objc2::AnyThread;
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+use objc2_foundation::{NSArray, NSError};
+use objc2_screen_capture_kit::{SCCaptureResolutionType, SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+
+/// 권한이 없을 때 돌려주는 오류(서비스가 권한 안내를 띄운다, M10).
+pub use ink_app::NO_SCREEN_PERMISSION as NO_PERMISSION;
+
+/// 한 장의 결과.
+struct Shot {
+    w: u32,
+    h: u32,
+    bgra: Vec<u8>,
+    image: Shared<CFRetained<CGImage>>,
+    /// 요청 → 그림 도착, 도착 → BGRA
+    sck_ms: f64,
+    convert_ms: f64,
+}
+
+const WAIT: Duration = Duration::from_secs(3);
+
+/// SCK 객체를 스레드 사이로 넘기기 위한 껍데기. SCShareableContent·SCDisplay 등은 불변 값 객체다.
+struct Shared<T>(T);
+// SAFETY: 담는 것은 만든 뒤 바뀌지 않는 SCK 값 객체(내용 목록·디스플레이·앱)뿐이다.
+unsafe impl<T> Send for Shared<T> {}
+
+struct Content {
+    displays: Vec<(u32, Retained<SCDisplay>)>,
+    me: Option<Retained<SCRunningApplication>>,
+    pin_windows: Vec<(u32, Retained<SCWindow>)>,
+}
+
+static CACHE: Mutex<Option<Shared<Content>>> = Mutex::new(None);
+/// 정지 캡처에 예외적으로 포함할(보이는) 우리 핀 창 `CGWindowID` 목록.
+static PIN_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// 정지 캡처에 예외적으로 포함할(보이고 캡처 제외가 꺼진) 타이머 창 `CGWindowID` 목록.
+static TIMER_INCLUDE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// 녹화(`excludingWindows`)에서 뺄(캡처 제외가 켜진) 타이머 창 `CGWindowID` 목록.
+static RECORDER_EXCLUDE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static ASKED: AtomicBool = AtomicBool::new(false);
+static WARMING: AtomicBool = AtomicBool::new(false);
+/// 마지막 캡처의 모니터별 그림(정지 화면 창이 가져간다).
+static IMAGES: Mutex<Vec<(u32, Shared<CFRetained<CGImage>>)>> = Mutex::new(Vec::new());
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// 화면 기록 권한이 있는지(묻지 않음).
+pub fn has_permission() -> bool {
+    CGPreflightScreenCaptureAccess()
+}
+
+/// 권한 요청 창을 한 번만 띄운다(시스템 설정에 앱을 올림). 이미 물었으면 false.
+pub fn request_permission_once() -> bool {
+    if ASKED.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    CGRequestScreenCaptureAccess()
+}
+
+fn fetch_content() -> Result<Content, String> {
+    let (tx, rx) = mpsc::channel::<Result<Shared<Retained<SCShareableContent>>, String>>();
+    let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
+        // SAFETY: SCK가 넘긴 포인터는 이 호출 동안 유효하다. retain으로 붙잡는다.
+        let r = match unsafe { Retained::retain(content) } {
+            Some(c) => Ok(Shared(c)),
+            None => Err(unsafe { err.as_ref() }.map(|e| format!("SCShareableContent: {}", e.code())).unwrap_or_else(|| "SCShareableContent: none".into())),
+        };
+        let _ = tx.send(r);
+    });
+    // SAFETY: 처리기는 'static이고 SCK가 복사해 둔다.
+    unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, &block) };
+    let content = rx.recv_timeout(WAIT).map_err(|_| "SCShareableContent timeout".to_string())??.0;
+    let pid = std::process::id() as i32;
+    // SAFETY: 읽기 전용 속성들.
+    unsafe {
+        let displays = content.displays().iter().map(|d| (d.displayID(), d)).collect();
+        let me = content.applications().iter().find(|a| a.processID() == pid);
+        let pin_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let timer_inc = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let rec_exc = RECORDER_EXCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pin_windows = if pin_ids.is_empty() && timer_inc.is_empty() && rec_exc.is_empty() {
+            Vec::new()
+        } else {
+            content
+                .windows()
+                .iter()
+                .filter_map(|w| {
+                    let wid = w.windowID();
+                    (pin_ids.contains(&wid) || timer_inc.contains(&wid) || rec_exc.contains(&wid)).then_some((wid, w))
+                })
+                .collect()
+        };
+        Ok(Content { displays, me, pin_windows })
+    }
+}
+
+fn capture_one(
+    display: &SCDisplay,
+    me: Option<&Retained<SCRunningApplication>>,
+    except_pins: &[Retained<SCWindow>],
+    w: u32,
+    h: u32,
+) -> mpsc::Receiver<Result<Shot, String>> {
+    let (tx, rx) = mpsc::channel();
+    // SAFETY: 필터·설정은 만든 뒤 SCK에 넘기기만 한다. 처리기는 'static.
+    unsafe {
+        let apps: Retained<NSArray<SCRunningApplication>> = match me {
+            Some(a) => NSArray::from_retained_slice(std::slice::from_ref(a)),
+            None => NSArray::new(),
+        };
+        let wins: Retained<NSArray<SCWindow>> = if except_pins.is_empty() {
+            NSArray::new()
+        } else {
+            NSArray::from_retained_slice(except_pins)
+        };
+        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), display, &apps, &wins);
+        let config = SCStreamConfiguration::new();
+        config.setWidth(w as usize);
+        config.setHeight(h as usize);
+        config.setShowsCursor(false);
+        config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
+        config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
+        config.setCaptureResolution(SCCaptureResolutionType::Best);
+        let asked = Instant::now();
+        let block = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
+            let r = match NonNull::new(img) {
+                Some(img) => {
+                    let sck_ms = ms(asked.elapsed());
+                    let t = Instant::now();
+                    // SAFETY: SCK가 넘긴 그림은 이 호출 동안 유효하다. retain으로 붙잡는다.
+                    let image = CFRetained::retain(img);
+                    pixels::opaque_bgra(&image)
+                        .map(|(w, h, bgra)| Shot { w, h, bgra, image: Shared(image), sck_ms, convert_ms: ms(t.elapsed()) })
+                        .ok_or_else(|| "unreadable CGImage".to_string())
+                }
+                None => Err(err.as_ref().map(|e| format!("SCScreenshotManager: {}", e.code())).unwrap_or_else(|| "SCScreenshotManager: none".into())),
+            };
+            let _ = tx.send(r);
+        });
+        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &config, Some(&block));
+    }
+    rx
+}
+
+/// 녹화(M15)용 공유 가능한 디스플레이 — 받아 둔 내용 목록에서(없으면 새로 받는다).
+pub(crate) fn shareable_display(display: u32) -> Result<Retained<SCDisplay>, String> {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.as_ref().is_some_and(|c| c.0.displays.iter().any(|(id, _)| *id == display)) {
+        *cache = Some(Shared(fetch_content()?));
+    }
+    let content = &cache.as_ref().expect("filled above").0;
+    content.displays.iter().find(|(id, _)| *id == display).map(|(_, d)| d.clone()).ok_or_else(|| "display not shareable".to_string())
+}
+
+/// 실시간 확대(M13)용 우리 앱(필터에서 뺄 것) — 받아 둔 내용 목록에서(없으면 새로 받는다).
+pub(crate) fn shareable_me() -> Option<Retained<SCRunningApplication>> {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.as_ref().map_or(true, |c| c.0.me.is_none()) {
+        *cache = Some(Shared(fetch_content().ok()?));
+    }
+    let me = cache.as_ref().and_then(|c| c.0.me.clone());
+    if me.is_none() {
+        log::debug!("mac shareable_me missing after refresh");
+    }
+    me
+}
+
+/// 모니터마다 정지 이미지. 크기가 어긋나면(배율이 그 사이 바뀜) 실패로 알린다.
+pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, String> {
+    if !has_permission() {
+        request_permission_once();
+        return Err(NO_PERMISSION.into());
+    }
+    let mut include_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    include_ids.extend(TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let need_displays = |c: &Content| layout.monitors.iter().all(|m| space.screen_of(m.bounds).is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display)));
+    let need_pins = |c: &Content| include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
+    if !cache.as_ref().is_some_and(|c| need_displays(&c.0) && need_pins(&c.0)) {
+        *cache = Some(Shared(fetch_content()?));
+    }
+    let content = &cache.as_ref().expect("filled above").0;
+    let except_pins: Vec<Retained<SCWindow>> = content
+        .pin_windows
+        .iter()
+        .filter(|(wid, _)| include_ids.contains(wid))
+        .map(|(_, w)| w.clone())
+        .collect();
+    let jobs: Vec<_> = layout
+        .monitors
+        .iter()
+        .map(|m| {
+            let s = space.screen_of(m.bounds).ok_or("monitor not in space")?;
+            let (_, d) = content.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
+            Ok::<_, String>((m.id, m.bounds, capture_one(d, content.me.as_ref(), &except_pins, m.bounds.w as u32, m.bounds.h as u32)))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::with_capacity(jobs.len());
+    let mut images = Vec::with_capacity(jobs.len());
+    for (id, b, rx) in jobs {
+        let shot = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+        let (w, h) = (shot.w, shot.h);
+        if (w, h) != (b.w as u32, b.h as u32) {
+            // 다음 진입에서 내용 목록을 다시 받게
+            *cache = None;
+            return Err(format!("frame size {w}x{h} != monitor {}x{}", b.w, b.h));
+        }
+        log::debug!("capture monitor {id} {w}x{h}: sck {:.0} ms, convert {:.0} ms", shot.sck_ms, shot.convert_ms);
+        images.push((id, shot.image));
+        out.push(Frame { monitor_id: id, width: w, height: h, bgra: std::sync::Arc::new(shot.bgra) });
+    }
+    *IMAGES.lock().unwrap_or_else(|e| e.into_inner()) = images;
+    Ok(out)
+}
+
+/// 마지막 캡처의 그 모니터 그림(크기가 같을 때만). 한 번 가져가면 비운다.
+pub(crate) fn take_image(monitor: u32, w: u32, h: u32) -> Option<CFRetained<CGImage>> {
+    let mut g = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let i = g.iter().position(|(id, _)| *id == monitor)?;
+    let img = g.swap_remove(i).1 .0;
+    (CGImage::width(Some(&img)) == w as usize && CGImage::height(Some(&img)) == h as usize).then_some(img)
+}
+
+/// 쥐고 있던 그림을 놓는다(모드 끝).
+pub fn clear_images() {
+    IMAGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// 내용 목록을 미리 받아 둔다(첫 진입이 수십 ms 늦지 않게). 권한이 없거나 이미 있거나 받는 중이면 그대로.
+pub fn warm() {
+    if !has_permission() || CACHE.lock().unwrap_or_else(|e| e.into_inner()).is_some() || WARMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let t = Instant::now();
+        match fetch_content() {
+            Ok(c) => {
+                let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if g.is_none() {
+                    *g = Some(Shared(c));
+                }
+                log::debug!("shareable content warmed in {:.0} ms", ms(t.elapsed()));
+            }
+            Err(e) => log::debug!("shareable content warm failed: {e}"),
+        }
+        WARMING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// 디스플레이가 바뀌면 다음 캡처에서 내용 목록을 새로 받는다.
+pub fn invalidate() {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn warm_window_ids(ids: &[u32]) {
+    if ids.is_empty() || !has_permission() {
+        return;
+    }
+    let already_cached = {
+        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref().is_some_and(|c| ids.iter().all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id)))
+    };
+    if already_cached || WARMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Ok(c) = fetch_content() {
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(c));
+        }
+        WARMING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// 현재 화면에 보이는 핀 창 `CGWindowID` 목록을 갱신한다.
+/// 보이는 핀이 생기면 백그라운드에서 `SCShareableContent`를 다시 예열해 F1 진입 지연을 0으로 유지한다.
+pub fn set_visible_pin_windows(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if changed {
+        warm_window_ids(&ids);
+    }
+}
+
+/// 캡처 제외가 꺼진(`excludeFromCapture == false`) 타이머 창 `CGWindowID` 목록을 갱신한다.
+pub fn set_timer_capture_windows(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if changed {
+        warm_window_ids(&ids);
+    }
+}
+
+/// 녹화(`excludingWindows`)에서 뺄 타이머 창 `CGWindowID` 목록을 동기화한다.
+pub(crate) fn set_recorder_exclude_ids(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = RECORDER_EXCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if changed {
+        warm_window_ids(&ids);
+    }
+}
+
+/// 요청한 `CGWindowID` 목록에 해당하는 `SCWindow` 객체들을 캐시 또는 `SCShareableContent`에서 꺼낸다.
+pub(crate) fn windows_for_ids(ids: &[u32]) -> Result<Vec<Retained<SCWindow>>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let has_all = |c: &Content| ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
+    if !cache.as_ref().is_some_and(|c| has_all(&c.0)) {
+        *cache = Some(Shared(fetch_content()?));
+    }
+    let content = &cache.as_ref().expect("filled above").0;
+    Ok(content
+        .pin_windows
+        .iter()
+        .filter(|(wid, _)| ids.contains(wid))
+        .map(|(_, w)| w.clone())
+        .collect())
+}

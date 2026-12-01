@@ -1,0 +1,44 @@
+//! screen-ink 유스케이스 층(03 §3). 운영체제·Tauri는 포트(trait)로만 만난다.
+//! UI의 `InkClient` 명령 하나 = `InkService` 메서드 하나.
+
+pub mod capture;
+pub mod case;
+pub mod draw;
+pub mod live_zoom;
+pub mod package;
+pub mod ports;
+mod quick;
+mod recent;
+pub mod record;
+pub mod service;
+pub mod state;
+pub mod topmost;
+pub mod vision;
+mod window_capture;
+
+pub use ports::{BorderStyle, PinError, WindowPinner};
+pub use ports::{
+    AutostartControl, Clipboard, ClipboardPinRead, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart, NoopUpdater,
+    Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, ReadyUpdate, SavedFile, ScreenSource, SettingsStore, StoreError, StoreLocation, SystemEvent,
+    SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_SCREEN_PERMISSION,
+};
+pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
+pub use quick::Delay;
+pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveTicketKind};
+pub use draw::{
+    prepare_draw_export, DrawExportMeta, DrawExportReservation, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget,
+    ExportAction, KeptInk, KeptPayload, PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
+};
+pub use ink_domain::mode::DrawKind;
+pub use vision::VisionEngine;
+pub use service::{
+    HotkeyOutcome, ImportPreview, InkService, WindowLayoutSave, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET, ACTION_FKEY_VERIFY, ACTION_PERM_AX,
+    ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN, PAUSE_SLOT,
+};
+pub use state::{
+    CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind,
+    KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
+};
+pub use live_zoom::{ZoomHandoff, ZoomInput};
+pub use ports::{Magnifier, MagnifierFrame, NoMagnifier, PauseOutcome, ZOOM_UNSUPPORTED};
+pub use state::{LiveZoomState, MicStatus};

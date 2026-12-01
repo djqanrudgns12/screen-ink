@@ -1,0 +1,89 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computePopoverFit } from './popoverFit.js';
+
+test('computePopoverFit: 기본 카드 크기를 올림 정수로 맞추고 여백을 더하지 않는다', () => {
+  assert.deepEqual(
+    computePopoverFit({
+      cardWidth: 252,
+      cardHeight: 437.4,
+      bodyScrollHeight: 280,
+      bodyClientHeight: 280,
+      availWidth: 1920,
+      availHeight: 1032,
+    }),
+    { width: 252, height: 438, capped: false },
+  );
+});
+
+test('computePopoverFit: 짧은 작업 영역에서는 상한 높이와 스크롤 모드를 켠다', () => {
+  assert.deepEqual(
+    computePopoverFit({
+      cardWidth: 252,
+      cardHeight: 438,
+      bodyScrollHeight: 280,
+      bodyClientHeight: 280,
+      availWidth: 1920,
+      availHeight: 360,
+    }),
+    { width: 252, height: 344, capped: true },
+  );
+});
+
+test('computePopoverFit: 상한 1~6px 초과 경계에서 히스테리시스로 진동하지 않고 항목 감소 시 복구한다', () => {
+  // maxH = 344px. 1~4px 초과(345..348)로 상한에 들어간 뒤 flex/서브픽셀로 naturalH=344까지 줄어도 capped 유지
+  const over1 = computePopoverFit({
+    cardWidth: 252,
+    cardHeight: 344,
+    bodyScrollHeight: 187,
+    bodyClientHeight: 186,
+    availHeight: 360,
+    wasCapped: false,
+  });
+  assert.deepEqual(over1, { width: 252, height: 344, capped: true });
+
+  const borderStay = computePopoverFit({
+    cardWidth: 252,
+    cardHeight: 344,
+    bodyScrollHeight: 186,
+    bodyClientHeight: 186,
+    availHeight: 360,
+    wasCapped: true,
+  });
+  assert.deepEqual(borderStay, { width: 252, height: 344, capped: true });
+
+  // 상한에서 6px 이상 여유 있게 줄어들면(300 <= 344 - 4) capped가 안정적으로 해제된다
+  assert.deepEqual(
+    computePopoverFit({
+      cardWidth: 252,
+      cardHeight: 300,
+      bodyScrollHeight: 142,
+      bodyClientHeight: 142,
+      availHeight: 360,
+      wasCapped: true,
+    }),
+    { width: 252, height: 300, capped: false },
+  );
+});
+
+test('computePopoverFit: 매우 좁은 작업 영역(200x180)에서도 작업 영역을 넘지 않게 제한한다', () => {
+  const fit = computePopoverFit({
+    cardWidth: 252,
+    cardHeight: 438,
+    bodyScrollHeight: 280,
+    bodyClientHeight: 280,
+    availWidth: 200,
+    availHeight: 180,
+  });
+  assert.ok(fit);
+  assert.ok(fit.width <= 200 && fit.width === 184, `width=${fit.width}`);
+  assert.ok(fit.height <= 180 && fit.height === 180, `height=${fit.height}`);
+  assert.equal(fit.capped, true);
+});
+
+test('computePopoverFit: 유효하지 않은 치수는 null을 반환한다', () => {
+  assert.equal(computePopoverFit(null), null);
+  assert.equal(computePopoverFit({ cardWidth: 0, cardHeight: 400 }), null);
+  assert.equal(computePopoverFit({ cardWidth: 252, cardHeight: -1 }), null);
+  assert.equal(computePopoverFit({ cardWidth: NaN, cardHeight: 400 }), null);
+});

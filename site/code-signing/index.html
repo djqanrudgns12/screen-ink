@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>코드 서명 정책 · Code Signing Policy — 슉쇽 ShookShok</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" type="image/png" href="../icon.png">
+</head>
+<body>
+<main>
+  <header class="top"><img class="logo" src="../icon.png" width="24" height="24" alt=""><a href="../">슉쇽</a></header>
+  <h1>코드 서명 정책</h1>
+  <p class="muted">갱신일 2026-11-30</p>
+  <div class="lang"><a href="#ko">한국어</a><a href="#en">English</a></div>
+
+  <section id="ko">
+    <div class="card">
+      <strong>현재 서명 상태 (2026-11-30)</strong><br>
+      Windows 직접 배포 파일(NSIS <code>.exe</code> · 포터블 <code>.zip</code>)은 현재 Authenticode 코드 서명이 없는 무서명 상태이며(첫 다운로드 시 SmartScreen 경고가 뜰 수 있음), 인앱 자동 업데이트 무결성은 전용 <code>minisign</code> 서명과 SHA-256으로 검증합니다. 공식 서명 배포는 <strong>Microsoft Store(MSIX, Microsoft 공식 서명)</strong>를 1순위로 준비 중이며, SignPath Foundation 1차 신청은 초기 대외 인지도 부족으로 보류되어 공개 활동·사용자가 충분히 쌓인 뒤 재신청할 예정입니다.
+    </div>
+
+    <h2>1. 배포 채널별 서명 현황</h2>
+    <ul>
+      <li><strong>Microsoft Store (MSIX, 1순위 예정)</strong>: Microsoft Store가 공식 인증서로 서명하여 SmartScreen 경고 없이 배포됩니다.</li>
+      <li><strong>Windows 직접 배포 (NSIS <code>.exe</code> · 포터블 <code>.zip</code>)</strong>: 현재 Authenticode 무서명 상태입니다. 인앱 업데이트 피드와 자산은 <code>minisign</code> 서명 및 SHA-256 해시로 위변조를 검증하며, 추후 SignPath Foundation 재신청 승인 시 Authenticode 코드 서명을 함께 적용할 예정입니다.</li>
+      <li><strong>macOS</strong>: 로컬 고정 자체 서명 인증서(<code>Shookshok Self Sign</code>)와 지정 요구 사항(DR) 검증을 사용합니다.</li>
+    </ul>
+
+    <h2>2. 공식 개발자 및 역할</h2>
+    <p>본 오픈소스(MIT) 프로젝트는 1인 개발자가 유지보수하며, 모든 작성·검토·릴리스 승인을 저장소 소유자가 직접 수행합니다.</p>
+    <table>
+      <tr><th>역할</th><th>책임</th><th>담당</th></tr>
+      <tr><td>작성자 (Author)</td><td>소스 코드 및 빌드·포장 스크립트 유지보수</td><td>찰떡쌤 (<a href="https://github.com/djqanrudgns12">djqanrudgns12</a>)</td></tr>
+      <tr><td>검토자 (Reviewer)</td><td>코드 변경·외부 PR·릴리스 워크플로 변경 검토</td><td>찰떡쌤 (<a href="https://github.com/djqanrudgns12">djqanrudgns12</a>)</td></tr>
+      <tr><td>릴리스 승인자 (Approver)</td><td>공식 태그·커밋·빌드 출처 확인 및 릴리스·서명 요청 수동 승인</td><td>찰떡쌤 (<a href="https://github.com/djqanrudgns12">djqanrudgns12</a>)</td></tr>
+    </table>
+
+    <h2>3. 빌드 및 서명 거버넌스</h2>
+    <ul>
+      <li>공식 버전 태그(<code>v*</code>)가 붙은 커밋만 GitHub 호스팅 러너(<code>.github/workflows/release-msix.yml</code>)에서 잠금 파일(<code>package-lock.json</code> · <code>Cargo.lock</code>) 기준으로 빌드·검증합니다.</li>
+      <li>승인자는 2단계 인증(2FA)으로 보호된 계정으로 태그·커밋·산출물 해시를 대조한 뒤 릴리스 초안을 검토·게시합니다.</li>
+      <li>SignPath Foundation 외부 코드 서명 연동(<code>SIGNPATH_ENABLED</code>)은 현재 보류 상태이며, 추후 재신청 승인 시 본 정책에 따라 활성화할 예정입니다.</li>
+    </ul>
+
+    <h2>4. 관련 문서</h2>
+    <ul>
+      <li><a href="../privacy/">개인정보 처리방침</a> (개인정보·사용 통계 수집 없음)</li>
+      <li><a href="../support/">지원·문의</a> (GitHub Issues)</li>
+    </ul>
+  </section>
+
+  <hr>
+
+  <section id="en" lang="en">
+    <h1>Code Signing Policy</h1>
+    <p class="muted">Updated 2026-11-30</p>
+    <div class="card">
+      <strong>Current Status (2026-11-30)</strong><br>
+      Windows direct-distribution builds (NSIS <code>.exe</code> and Portable <code>.zip</code>) are currently unsigned for Authenticode (Windows SmartScreen warnings may appear on initial download); in-app update integrity is verified with dedicated <code>minisign</code> signatures and SHA-256 checksums. Official signed Windows distribution will launch first via <strong>Microsoft Store (MSIX, signed by Microsoft)</strong>. Our initial SignPath Foundation OSS application was deferred due to early-stage public visibility, and we plan to reapply once community adoption grows.
+    </div>
+
+    <h2>1. Signing Status by Channel</h2>
+    <ul>
+      <li><strong>Microsoft Store (MSIX, primary target)</strong>: Signed by Microsoft Store upon certification with zero SmartScreen warning.</li>
+      <li><strong>Windows Direct Distribution (NSIS <code>.exe</code> / Portable <code>.zip</code>)</strong>: Currently unsigned for Authenticode; release feeds and assets are verified via <code>minisign</code> + SHA-256. Authenticode signing will be added once a future SignPath Foundation reapplication (or trusted CA) is approved.</li>
+      <li><strong>macOS</strong>: Uses a fixed local self-signing certificate (<code>Shookshok Self Sign</code>) with Designated Requirement (DR) verification.</li>
+    </ul>
+
+    <h2>2. Maintainer &amp; Team Roles</h2>
+    <p>ShookShok is maintained by a single developer, who is solely responsible for authoring, reviewing, and approving all changes and releases.</p>
+    <table>
+      <tr><th>Role</th><th>Responsibility</th><th>Member</th></tr>
+      <tr><td>Author</td><td>Source code, build scripts, and packaging maintenance</td><td>찰떡쌤 (<a href="https://github.com/djqanrudgns12">djqanrudgns12</a>)</td></tr>
+      <tr><td>Reviewer</td><td>Reviews all changes, external PRs, and workflow updates</td><td>찰떡쌤 (<a href="https://github.com/djqanrudgns12">djqanrudgns12</a>)</td></tr>
+      <tr><td>Approver</td><td>Verifies tag/commit provenance and manually approves every release and future signing request</td><td>찰떡쌤 (<a href="https://github.com/djqanrudgns12">djqanrudgns12</a>)</td></tr>
+    </table>
+
+    <h2>3. Build &amp; Approval Governance</h2>
+    <ul>
+      <li>Only tagged releases (<code>v*</code>) built on GitHub-hosted runners via <code>.github/workflows/release-msix.yml</code> with pinned lockfiles are published.</li>
+      <li>Every release draft and future signing request requires manual verification and approval by the designated Approver protected by 2FA.</li>
+      <li>SignPath Foundation integration (<code>SIGNPATH_ENABLED</code>) remains disabled until a future reapplication is approved.</li>
+    </ul>
+
+    <h2>4. Related Links</h2>
+    <ul>
+      <li><a href="../privacy/#en">Privacy Policy</a> (zero personal data, zero telemetry)</li>
+      <li><a href="../support/#en">Support</a> (GitHub Issues)</li>
+    </ul>
+  </section>
+
+  <footer>슉쇽 ShookShok · © 2026 찰떡쌤 · MIT License</footer>
+</main>
+</body>
+</html>

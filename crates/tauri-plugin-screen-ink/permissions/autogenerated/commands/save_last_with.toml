@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-save-last-with"
+description = "Enables the save_last_with command without any pre-configured scope."
+commands.allow = ["save_last_with"]
+
+[[permission]]
+identifier = "deny-save-last-with"
+description = "Denies the save_last_with command without any pre-configured scope."
+commands.deny = ["save_last_with"]

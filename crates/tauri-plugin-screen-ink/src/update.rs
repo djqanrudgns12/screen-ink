@@ -1,0 +1,846 @@
+//! 자동 업데이트 흐름(R2-UPD) 및 이동형 업데이트 플로팅 팝업(`ink-update`) 상태·창 관리.
+//!
+//! - 확인·다운로드·서명 검증은 단일 `Condvar` 조정 스레드(`coordinator`)와 **서비스 잠금 밖** 워커에서 실행하며,
+//!   진행 상태는 `screen-ink://update` (`UpdateSnapshot`) 및 `screen-ink://update-check-finished` 이벤트로 발행한다.
+//! - 맥: `ink_platform_macos::updater` (`/usr/bin/curl` · `shasum` · `codesign` · DR/Info.plist 일치 검증).
+//! - Windows (`exe-updater` feature): `ink_platform_windows::updater` (`latest-win-exe.json` · minisign · SHA-256 · WinVerifyTrust · NSIS).
+//! - Windows Store (`!exe-updater` 기본): 네트워크·스케줄러·외부 업데이터 코드가 전혀 컴파일되지 않는 무통신 스텁.
+
+use crate::{tr, Ink, UPDATE};
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use crate::EVT_UPDATE;
+use ink_app::ports::PresentationProbe;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use ink_app::ports::PresentationState;
+use ink_app::{IslandEvent, SystemEvent};
+use serde::Serialize;
+use std::collections::VecDeque;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+use tauri::{WebviewUrl, WindowEvent};
+
+pub const ACTION_CHECK: &str = "update.check";
+pub const ACTION_OPEN: &str = "update.open";
+pub const ACTION_INSTALL: &str = "update.install";
+pub const ACTION_RELAUNCH: &str = "update.relaunch";
+pub const ACTION_RETRY: &str = "update.retry";
+pub const ACTION_CANCEL: &str = "update.cancel";
+pub const ACTION_SNOOZE: &str = "update.snooze";
+pub const ACTION_HIDE: &str = "update.hide";
+pub const ACTION_OPEN_NOTES: &str = "update.openReleaseNotes";
+pub const EVT_UPDATE_CHECK_FINISHED: &str = "screen-ink://update-check-finished";
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+const UPDATE_WINDOW_W: f64 = 344.0;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+const UPDATE_WINDOW_H: f64 = 516.0;
+const CHECK_RESULTS_CAPACITY: usize = 16;
+
+#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
+const RELEASE_URL_PREFIX: &str = "https://github.com/djqanrudgns12/screen-ink/";
+
+static CURRENT: Mutex<UpdateStateEnvelope> = Mutex::new(UpdateStateEnvelope {
+    revision: 0,
+    snapshot: None,
+});
+static CHECK_RESULTS: Mutex<VecDeque<UpdateCheckFinishedPayload>> = Mutex::new(VecDeque::new());
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+static ACTIVE_SHOW_TICKET: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+pub mod scheduler;
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
+pub mod state_file;
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(crate) mod coordinator;
+
+#[cfg(all(windows, feature = "exe-updater"))]
+mod windows;
+
+#[cfg(all(windows, not(feature = "exe-updater")))]
+mod windows_store_stub;
+
+// 재시작 판정은 OS 호출과 분리해 모든 개발 환경에서 같은 저널을 시험한다.
+#[cfg(any(all(windows, feature = "exe-updater"), test))]
+mod inflight {
+    use super::UpdateNotes;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, Deserialize, Serialize)]
+    pub(super) struct InflightJournal {
+        from: String,
+        to: String,
+        #[serde(default)]
+        target_exe: String,
+        #[serde(default)]
+        notes: Vec<String>,
+        attempts: u32,
+        // 이번 설치가 결과 확인을 기다리는 동안만 참이다. 예전 저널은 시작할 때 이미 횟수를 올렸다.
+        #[serde(default)]
+        awaiting_restart: bool,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Restart {
+        Installed,
+        Failed,
+        OtherInstallation,
+        Unchanged,
+    }
+
+    impl InflightJournal {
+        pub(super) fn begin(from: String, to: &str, target_exe: String, notes: UpdateNotes, previous: Option<&Self>) -> Self {
+            let attempts = previous.map_or(0, |j| j.failures_for(to, &target_exe));
+            Self {
+                from,
+                to: to.into(),
+                target_exe,
+                notes: notes.highlights.into_iter().chain(notes.changes).collect(),
+                attempts,
+                awaiting_restart: true,
+            }
+        }
+
+        // 입력 경로는 NSIS 채널을 확인한 뒤 canonicalize한 절대 경로다.
+        fn matches_exe(&self, exe: &str) -> bool {
+            !self.target_exe.is_empty() && self.target_exe.to_lowercase() == exe.to_lowercase()
+        }
+
+        fn failures_for(&self, to: &str, exe: &str) -> u32 {
+            if self.to == to && (self.target_exe.is_empty() || self.matches_exe(exe)) {
+                self.attempts
+            } else {
+                0
+            }
+        }
+
+        pub(super) fn blocks_offer(&self, to: &str, nsis_exe: &str) -> bool {
+            self.failures_for(to, nsis_exe) >= 2
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn blocks_current(&self, nsis_exe: &str) -> bool {
+            self.blocks_offer(&self.to, nsis_exe)
+        }
+
+        #[allow(dead_code)]
+        pub(super) fn to_version(&self) -> &str {
+            &self.to
+        }
+
+        /// 필수 복구 필드(`from`, `to`, `target_exe`, `attempts`, `awaiting_restart`)를 우선 직렬화한 뒤
+        /// 남는 바이트 예산에 맞춰 `notes`를 절단해 `max_len` 이하를 보장한다(`B-18`).
+        #[allow(dead_code)]
+        pub(super) fn to_compact_json_capped(&self, max_len: usize) -> Result<String, String> {
+            let full = serde_json::to_string(self).map_err(|e| e.to_string())?;
+            if full.len() <= max_len {
+                return Ok(full);
+            }
+            let base = Self {
+                notes: Vec::new(),
+                ..self.clone()
+            };
+            let base_json = serde_json::to_string(&base).map_err(|e| e.to_string())?;
+            if base_json.len() > max_len {
+                return Err(format!("업데이트 진행 저널 필수 필드가 허용 상한({max_len}바이트)을 넘었어요"));
+            }
+            if base_json.len() == max_len {
+                return Ok(base_json);
+            }
+            let mut fitted_notes = Vec::new();
+            for line in &self.notes {
+                let mut candidate = Self {
+                    notes: fitted_notes.clone(),
+                    ..base.clone()
+                };
+                candidate.notes.push(line.clone());
+                let json = serde_json::to_string(&candidate).map_err(|e| e.to_string())?;
+                if json.len() <= max_len {
+                    fitted_notes.push(line.clone());
+                } else {
+                    // 남는 공간에 맞춰 한 줄을 안전하게 UTF-8 경계로 절단한다.
+                    let mut truncated = line.clone();
+                    while !truncated.is_empty() {
+                        truncated.pop();
+                        let mut partial = fitted_notes.clone();
+                        if !truncated.is_empty() {
+                            partial.push(format!("{truncated}…"));
+                        }
+                        let try_cand = Self { notes: partial, ..base.clone() };
+                        if serde_json::to_string(&try_cand).map(|s| s.len() <= max_len).unwrap_or(false) {
+                            if !truncated.is_empty() {
+                                fitted_notes.push(format!("{truncated}…"));
+                            }
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            serde_json::to_string(&Self { notes: fitted_notes, ..base }).map_err(|e| e.to_string())
+        }
+
+        pub(super) fn record_failure(&mut self) {
+            if self.awaiting_restart {
+                self.attempts = self.attempts.saturating_add(1);
+                self.awaiting_restart = false;
+            }
+        }
+
+        pub(super) fn on_restart(&mut self, version: &str, nsis_exe: Option<&str>) -> Restart {
+            if !nsis_exe.is_some_and(|exe| self.matches_exe(exe)) {
+                return Restart::OtherInstallation;
+            }
+            if version == self.to {
+                Restart::Installed
+            } else if version == self.from && self.awaiting_restart {
+                self.record_failure();
+                Restart::Failed
+            } else {
+                Restart::Unchanged
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNotes {
+    pub highlights: Vec<String>,
+    pub changes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub percent: u8,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub eta_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSteps {
+    pub feed: String,
+    pub download: String,
+    pub verify: String,
+    pub apply: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateError {
+    pub step: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSnapshot {
+    pub revision: u64,
+    pub offer_id: String,
+    pub action_kind: String,
+    pub status: String,
+    pub channel: String,
+    pub current_version: String,
+    pub next_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    pub signature_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_url: Option<String>,
+    pub notes: UpdateNotes,
+    pub progress: UpdateProgress,
+    pub steps: UpdateSteps,
+    pub error: Option<UpdateError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStateEnvelope {
+    pub revision: u64,
+    pub snapshot: Option<UpdateSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckFinishedPayload {
+    pub request_id: String,
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+}
+
+impl UpdateSteps {
+    #[cfg(any(not(windows), feature = "exe-updater", test))]
+    pub fn for_status(status: &str, percent: u8) -> Self {
+        match status {
+            "downloading" => Self {
+                feed: "done".into(),
+                download: "active".into(),
+                verify: "wait".into(),
+                apply: "wait".into(),
+            },
+            "verifying" => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "active".into(),
+                apply: "wait".into(),
+            },
+            "ready" => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "done".into(),
+                apply: "wait".into(),
+            },
+            "applying" => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "done".into(),
+                apply: "active".into(),
+            },
+            "error" if percent >= 100 => Self {
+                feed: "done".into(),
+                download: "done".into(),
+                verify: "error".into(),
+                apply: "wait".into(),
+            },
+            "error" => Self {
+                feed: "done".into(),
+                download: "error".into(),
+                verify: "wait".into(),
+                apply: "wait".into(),
+            },
+            _ => Self {
+                feed: "done".into(),
+                download: "wait".into(),
+                verify: "wait".into(),
+                apply: "wait".into(),
+            },
+        }
+    }
+}
+
+pub fn current_state_envelope() -> UpdateStateEnvelope {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub fn current_state() -> Option<UpdateSnapshot> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).snapshot.clone()
+}
+
+pub fn get_update_check_result(request_id: &str) -> Option<UpdateCheckFinishedPayload> {
+    CHECK_RESULTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .rfind(|entry| entry.request_id == request_id)
+        .cloned()
+}
+
+pub(super) fn record_and_emit_check_finished<R: Runtime>(app: &AppHandle<R>, payload: UpdateCheckFinishedPayload) {
+    {
+        let mut guard = CHECK_RESULTS.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= CHECK_RESULTS_CAPACITY {
+            guard.pop_front();
+        }
+        guard.push_back(payload.clone());
+    }
+    if let Err(e) = app.emit(EVT_UPDATE_CHECK_FINISHED, payload) {
+        log::warn!("event=check_finished_emit outcome=failed err={}", e.to_string().chars().count());
+    }
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn publish<R: Runtime>(app: &AppHandle<R>, revision: u64, snap: Option<UpdateSnapshot>) {
+    let envelope = UpdateStateEnvelope {
+        revision,
+        snapshot: snap,
+    };
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = envelope.clone();
+    if let Err(e) = app.emit(EVT_UPDATE, envelope) {
+        log::warn!("event=update_snapshot_emit outcome=failed err={}", e.to_string().chars().count());
+    }
+}
+
+fn island<R: Runtime>(app: &AppHandle<R>, ev: IslandEvent) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || h.state::<Ink>().lock().island(ev));
+}
+
+#[cfg(any(target_os = "macos", feature = "exe-updater", test))]
+pub fn validate_release_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with(RELEASE_URL_PREFIX)
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !trimmed.contains("..")
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn open_external_url(url: &str) -> Result<(), String> {
+    if !validate_release_url(url) {
+        return Err("허용되지 않은 릴리스 노트 주소입니다".into());
+    }
+    #[cfg(windows)]
+    let res = std::process::Command::new("explorer").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    res.map(|_| ()).map_err(|e| format!("브라우저 열기 실패: {e}"))
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn open_window_with_focus<R: Runtime>(
+    app: &AppHandle<R>,
+    offer_id: String,
+    ticket: scheduler::ShowTicket,
+    focus: bool,
+    probe: Arc<dyn PresentationProbe>,
+) {
+    ACTIVE_SHOW_TICKET.store(ticket.0, Ordering::Release);
+    let h = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || {
+        // P1 #4: 메인 스레드 진입 직후 티켓·후보·라이브 게이트를 다시 확인해 뒤늦은 자동 팝업/포커스 탈취를 막는다.
+        if coordinator::is_stopping() || ACTIVE_SHOW_TICKET.load(Ordering::Acquire) != ticket.0 {
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            return;
+        }
+        if !current_state().as_ref().is_some_and(|s| s.offer_id == offer_id) {
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            return;
+        }
+        if !focus {
+            let mode_idle = h.state::<Ink>().lock().mode() == ink_domain::mode::Mode::Idle;
+            let locked = coordinator::os_locked_or_secure_now();
+            let onboarding = coordinator::is_onboarding_open_now();
+            let shortcut_cap = coordinator::is_shortcut_capture_now();
+            if !mode_idle || locked || onboarding || shortcut_cap || probe.probe() != PresentationState::Clear {
+                coordinator::push_msg(coordinator::CoordMsg::GateUpdate {
+                    mode_idle: Some(mode_idle),
+                    locked_or_secure: Some(locked),
+                    onboarding_open: Some(onboarding),
+                    shortcut_capture: Some(shortcut_cap),
+                });
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+                return;
+            }
+        }
+
+        let dark = crate::chrome::is_dark_for_app(&h);
+        if let Some(w) = h.get_webview_window(UPDATE) {
+            crate::chrome::apply_update_chrome(&w, dark);
+            let shown = show_update_window(&w, focus);
+            let _ = w.emit(EVT_UPDATE, current_state_envelope());
+            coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown });
+            return;
+        }
+        let mut builder = crate::app_window(&h, UPDATE, WebviewUrl::App("index.html?view=update".into()))
+            .title(tr(&h, "plugin.window.update"))
+            .inner_size(UPDATE_WINDOW_W, UPDATE_WINDOW_H)
+            .resizable(false)
+            .minimizable(false)
+            .maximizable(false)
+            .decorations(false)
+            .shadow(true)
+            .always_on_top(true)
+            .visible(false)
+            .center();
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.transparent(true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            builder = builder.transparent(false);
+        }
+        match builder.build() {
+            Ok(w) => {
+                crate::chrome::apply_update_chrome(&w, dark);
+                let win_ref = w.clone();
+                w.on_window_event(move |e| {
+                    if let WindowEvent::CloseRequested { api, .. } = e {
+                        // 다운로드 중 닫기(X/Esc) 시에도 백그라운드 작업이 끊기지 않도록 숨김 처리하고 스케줄러에 알린다.
+                        api.prevent_close();
+                        hide_window(win_ref.app_handle());
+                    }
+                });
+                let shown = show_update_window(&w, focus);
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown });
+            }
+            Err(e) => {
+                log::warn!("event=update_window_build outcome=failed err={}", e.to_string().chars().count());
+                coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+            }
+        }
+    }) {
+        log::warn!("event=update_window_dispatch outcome=failed err={}", e.to_string().chars().count());
+        coordinator::push_msg(coordinator::CoordMsg::ShowWindowResult { ticket, shown: false });
+    }
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) -> bool {
+    if !focus {
+        #[cfg(windows)]
+        {
+            if let Ok(hwnd) = w.hwnd() {
+                if ink_platform_windows::events::set_window_shown(hwnd.0 as isize, true) {
+                    return true;
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(ns) = w.ns_window() {
+                if ink_platform_macos::window::show_non_activating(ns) {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Err(e) = w.show() {
+        log::warn!("event=popup_show outcome=failed err={}", e.to_string().chars().count());
+        return false;
+    }
+    if focus {
+        if let Err(e) = w.set_focus() {
+            log::warn!("event=focus_requested outcome=failed err={}", e.to_string().chars().count());
+        } else {
+            log::info!("event=focus_requested outcome=ok");
+        }
+    }
+    true
+}
+
+#[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+pub(super) fn hide_window_only<R: Runtime>(app: &AppHandle<R>) {
+    ACTIVE_SHOW_TICKET.store(0, Ordering::Release);
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = h.get_webview_window(UPDATE) {
+            let _ = w.hide();
+        }
+    });
+}
+
+/// 수동으로 업데이트 창을 연다. Store 판이거나 활성 후보가 없으면 빈 창을 열지 않는다(`B-22`).
+pub fn open_window<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    {
+        if current_state().is_some() {
+            coordinator::push_msg(coordinator::CoordMsg::OpenManualWindow);
+        }
+    }
+}
+
+pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    ACTIVE_SHOW_TICKET.store(0, Ordering::Release);
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = h.get_webview_window(UPDATE) {
+            let _ = w.hide();
+        }
+    });
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::HidePopup);
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn prune_installed_updates<R: Runtime>(app: &AppHandle<R>) {
+    use ink_platform_macos::updater;
+    let (Some(bundle), Ok(cache)) = (updater::current_bundle(), app.path().app_cache_dir()) else { return };
+    if bundle.starts_with(&cache) {
+        return;
+    }
+    if let Err(e) = updater::prune_installed_updates(&cache, &app.package_info().version.to_string()) {
+        log::warn!("event=prune_updates outcome=failed err={}", e.to_string().chars().count());
+    }
+}
+
+/// 앱 시작 시 채널·기능 플래그에 따라 자동 업데이트 스케줄러(또는 Store 무통신 하우스키핑)를 시작한다.
+pub fn schedule<R: Runtime>(app: &AppHandle<R>, probe: Arc<dyn PresentationProbe>) {
+    #[cfg(all(windows, not(feature = "exe-updater")))]
+    {
+        let _ = probe;
+        let app = app.clone();
+        std::thread::Builder::new()
+            .name("ink-store-housekeep".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                windows_store_stub::startup_housekeeping(&app);
+            })
+            .ok();
+    }
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    {
+        coordinator::start(app.clone(), probe);
+    }
+}
+
+#[allow(dead_code)]
+pub fn check<R: Runtime>(app: &AppHandle<R>, manual: bool) {
+    check_with_request(app, manual, None);
+}
+
+pub fn check_with_request<R: Runtime>(app: &AppHandle<R>, manual: bool, request_id: Option<String>) {
+    #[cfg(all(windows, not(feature = "exe-updater")))]
+    windows_store_stub::check(app, manual, request_id);
+
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    {
+        let _ = app;
+        if manual {
+            coordinator::push_msg(coordinator::CoordMsg::ManualCheck(request_id));
+        }
+    }
+}
+
+pub fn install<R: Runtime>(_app: &AppHandle<R>, expected_offer_id: Option<String>) {
+    let _ = &expected_offer_id;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::RequestTransfer { expected_offer_id });
+}
+
+pub fn relaunch<R: Runtime>(_app: &AppHandle<R>, expected_offer_id: Option<String>) {
+    let _ = &expected_offer_id;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::RequestRelaunch { expected_offer_id });
+}
+
+pub fn cancel_transfer<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::CancelTransfer);
+}
+
+pub fn snooze<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::SnoozeToday);
+}
+
+pub fn open_release_notes<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::OpenReleaseNotes);
+}
+
+pub fn set_auto_enabled<R: Runtime>(_app: &AppHandle<R>, enabled: bool) {
+    let _ = enabled;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::push_msg(coordinator::CoordMsg::AutoEnabled(enabled));
+}
+
+pub fn set_onboarding_open<R: Runtime>(_app: &AppHandle<R>, open: bool) {
+    let _ = open;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::set_onboarding_open_flag(open);
+}
+
+pub fn set_shortcut_capture<R: Runtime>(_app: &AppHandle<R>, active: bool) {
+    let _ = active;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::set_shortcut_capture_flag(active);
+}
+
+pub fn on_mode_idle<R: Runtime>(_app: &AppHandle<R>, idle: bool) {
+    let _ = idle;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::set_mode_idle_flag(idle);
+}
+
+pub fn on_system_event<R: Runtime>(_app: &AppHandle<R>, ev: SystemEvent) {
+    let _ = ev;
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::handle_system_event(ev);
+}
+
+pub fn begin_shutdown<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::begin_shutdown();
+}
+
+pub fn flush_shutdown<R: Runtime>(_app: &AppHandle<R>) {
+    #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
+    coordinator::flush_shutdown();
+}
+
+#[cfg(all(windows, test))]
+use ink_platform_windows::time::local_date as local_today;
+
+#[cfg(all(target_os = "macos", test))]
+fn local_today() -> String {
+    let now = ink_platform_macos::local_time();
+    format!("{:04}-{:02}-{:02}", now.year, now.month, now.day)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+use crate::today as local_today;
+
+#[cfg(test)]
+fn allow_auto_popup(snooze: &str, today: &str) -> bool {
+    snooze != today
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 지역_날짜는_연월일_형식이다() {
+        let date = local_today();
+        assert_eq!(date.len(), 10);
+        for (i, byte) in date.bytes().enumerate() {
+            if matches!(i, 4 | 7) {
+                assert_eq!(byte, b'-');
+            } else {
+                assert!(byte.is_ascii_digit());
+            }
+        }
+        assert!((1..=12).contains(&date[5..7].parse::<u8>().unwrap()));
+        assert!((1..=31).contains(&date[8..].parse::<u8>().unwrap()));
+    }
+
+    #[test]
+    fn 지역_자정이_지나면_자동_팝업을_다시_허용한다() {
+        assert!(!allow_auto_popup("2026-11-30", "2026-11-30"));
+        assert!(allow_auto_popup("2026-11-30", "2026-12-01"));
+        assert!(allow_auto_popup("", "2026-11-30"));
+    }
+
+    const EXE: &str = r"C:\Apps\Shookshok.exe";
+
+    fn begin_install(to: &str, previous: Option<&inflight::InflightJournal>) -> inflight::InflightJournal {
+        inflight::InflightJournal::begin(
+            "1.0.0".into(),
+            to,
+            EXE.into(),
+            UpdateNotes {
+                highlights: vec!["새 기능".into()],
+                changes: vec!["오류 수정".into()],
+            },
+            previous,
+        )
+    }
+
+    #[test]
+    fn 옛_저널은_읽되_경로_확인_없이_완료하지_않는다() {
+        let mut legacy: inflight::InflightJournal = serde_json::from_str(r#"{"from":"1.0.0","to":"1.1.0","attempts":2}"#).unwrap();
+        assert_eq!(legacy.on_restart("1.1.0", Some(EXE)), inflight::Restart::OtherInstallation);
+        assert!(legacy.blocks_offer("1.1.0", EXE));
+        assert!(!legacy.blocks_offer("1.2.0", EXE));
+    }
+
+    #[test]
+    fn 저널에_실행_경로와_노트를_저장하고_같은_설치만_완료한다() {
+        let journal = begin_install("1.1.0", None);
+        let raw = serde_json::to_value(journal).unwrap();
+        assert_eq!(raw["target_exe"], EXE);
+        assert_eq!(raw["notes"], serde_json::json!(["새 기능", "오류 수정"]));
+        assert_eq!(raw["attempts"], 0);
+
+        let mut restored: inflight::InflightJournal = serde_json::from_value(raw).unwrap();
+        assert_eq!(restored.on_restart("1.1.0", None), inflight::Restart::OtherInstallation);
+        assert_eq!(restored.on_restart("1.0.0", Some(r"D:\Other\Shookshok.exe")), inflight::Restart::OtherInstallation);
+        assert_eq!(restored.on_restart("1.1.0", Some(r"D:\Other\Shookshok.exe")), inflight::Restart::OtherInstallation);
+        assert_eq!(restored.on_restart("1.1.0", Some(r"c:\apps\SHOOKSHOK.exe")), inflight::Restart::Installed);
+    }
+
+    #[test]
+    fn 같은_설치에서_같은_판이_두_번_실패해야_자동_제안을_멈춘다() {
+        use inflight::Restart;
+        let mut first = begin_install("1.1.0", None);
+        assert_eq!(first.on_restart("1.0.0", Some(EXE)), Restart::Failed);
+        let raw = serde_json::to_value(&first).unwrap();
+        assert_eq!(raw["attempts"], 1);
+        let mut first: inflight::InflightJournal = serde_json::from_value(raw).unwrap();
+        assert_eq!(first.on_restart("1.0.0", Some(EXE)), Restart::Unchanged);
+        assert!(!first.blocks_offer("1.1.0", EXE));
+
+        let mut retry = begin_install("1.1.0", Some(&first));
+        assert_eq!(retry.on_restart("1.0.0", Some(EXE)), Restart::Failed);
+        assert!(retry.blocks_offer("1.1.0", EXE));
+        assert!(!retry.blocks_offer("1.1.0", r"D:\Other\Shookshok.exe"));
+        assert!(!retry.blocks_offer("1.2.0", EXE));
+        assert_eq!(serde_json::to_value(begin_install("1.2.0", Some(&retry))).unwrap()["attempts"], 0);
+    }
+
+    #[test]
+    fn inflight_저널은_필수_필드_우선_직렬화로_2000바이트를_넘지_않는다() {
+        let huge = inflight::InflightJournal::begin(
+            "1.0.0".into(),
+            "1.1.0",
+            EXE.into(),
+            UpdateNotes {
+                highlights: vec!["a".repeat(1500), "b".repeat(1500)],
+                changes: vec!["c".repeat(1500)],
+            },
+            None,
+        );
+        let compact = huge.to_compact_json_capped(2000).unwrap();
+        assert!(compact.len() <= 2000, "compact json len={}", compact.len());
+        let parsed: inflight::InflightJournal = serde_json::from_str(&compact).unwrap();
+        assert_eq!(parsed.to_version(), "1.1.0");
+
+        let oversized_path = inflight::InflightJournal::begin("1.0.0".into(), "1.1.0", "X".repeat(2100), UpdateNotes { highlights: vec![], changes: vec![] }, None);
+        assert!(oversized_path.to_compact_json_capped(2000).is_err());
+    }
+
+    #[test]
+    fn 릴리스_노트_외부_주소는_공식_저장소_https만_허용한다() {
+        assert!(validate_release_url("https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.1.0"));
+        assert!(!validate_release_url("https://evil.example.com/screen-ink"));
+        assert!(!validate_release_url("http://github.com/djqanrudgns12/screen-ink/releases"));
+        assert!(!validate_release_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!validate_release_url("https://github.com/djqanrudgns12/screen-ink/releases/../evil"));
+        assert!(!validate_release_url("https://github.com/djqanrudgns12/screen-ink/releases\nfoo"));
+    }
+
+    #[test]
+    fn 업데이트_스냅숏_직렬화가_ui_계약과_일치한다() {
+        let snap = UpdateSnapshot {
+            revision: 3,
+            offer_id: "win:10:1.1.0:nsis:abc".into(),
+            action_kind: "install".into(),
+            status: "downloading".into(),
+            channel: "win-exe".into(),
+            current_version: "1.0.0".into(),
+            next_version: "1.1.0".into(),
+            release_date: Some("2026-12-05".into()),
+            size_bytes: Some(7759462),
+            signature_state: "trusted".into(),
+            release_url: Some("https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.1.0".into()),
+            notes: UpdateNotes {
+                highlights: vec!["기능 1".into()],
+                changes: vec!["수정 1".into()],
+            },
+            progress: UpdateProgress {
+                percent: 66,
+                downloaded_bytes: 5121245,
+                total_bytes: 7759462,
+                speed_bytes_per_sec: 3565158,
+                eta_seconds: Some(1),
+            },
+            steps: UpdateSteps::for_status("downloading", 66),
+            error: None,
+        };
+        let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(v["revision"], 3);
+        assert_eq!(v["offerId"], "win:10:1.1.0:nsis:abc");
+        assert_eq!(v["actionKind"], "install");
+        assert_eq!(v["currentVersion"], "1.0.0");
+        assert_eq!(v["nextVersion"], "1.1.0");
+        assert_eq!(v["releaseDate"], "2026-12-05");
+        assert_eq!(v["sizeBytes"], 7759462);
+        assert_eq!(v["signatureState"], "trusted");
+        assert_eq!(v["progress"]["downloadedBytes"], 5121245);
+        assert_eq!(v["steps"]["download"], "active");
+        assert_eq!(v["steps"]["verify"], "wait");
+    }
+}

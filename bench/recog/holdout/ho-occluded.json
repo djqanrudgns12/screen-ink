@@ -1,0 +1,446 @@
+{
+  "schema": 1,
+  "id": "ho-occluded",
+  "note": "R2-CAP #12 둥근 그림 오른쪽 15% 가림",
+  "monitors": [
+    {
+      "id": 0,
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "w": 3840,
+        "h": 2160
+      },
+      "work": {
+        "x": 0,
+        "y": 0,
+        "w": 3840,
+        "h": 2064
+      },
+      "scale": 2.0,
+      "primary": true,
+      "frame": "ho-occluded.m0.png"
+    },
+    {
+      "id": 1,
+      "bounds": {
+        "x": 3840,
+        "y": 0,
+        "w": 1920,
+        "h": 1080
+      },
+      "work": {
+        "x": 3840,
+        "y": 0,
+        "w": 1920,
+        "h": 1032
+      },
+      "scale": 1.0,
+      "primary": false,
+      "frame": "ho-occluded.m1.png"
+    }
+  ],
+  "cursor": {
+    "x": 4203,
+    "y": 437
+  },
+  "windows": [
+    {
+      "handle": 1,
+      "pid": 4294967295,
+      "exe": "pwsh.exe",
+      "class": "WindowsForms10.Window.8.app.0.3ca78c4_r3_ad1",
+      "rect": {
+        "x": 4550,
+        "y": 273,
+        "w": 384,
+        "h": 356
+      },
+      "visible": true,
+      "minimized": false,
+      "maximized": false,
+      "cloaked": false,
+      "hung": false,
+      "clickThrough": false,
+      "layeredAlpha": null,
+      "topmost": true,
+      "tool": false
+    },
+    {
+      "handle": 2,
+      "pid": 4294967294,
+      "exe": "chrome.exe",
+      "class": "Chrome_WidgetWin_1",
+      "rect": {
+        "x": 4059,
+        "y": 168,
+        "w": 852,
+        "h": 673
+      },
+      "visible": true,
+      "minimized": false,
+      "maximized": false,
+      "cloaked": false,
+      "hung": false,
+      "clickThrough": false,
+      "layeredAlpha": null,
+      "topmost": false,
+      "tool": false
+    }
+  ],
+  "elements": {
+    "1": [
+      {
+        "rect": {
+          "x": 4574,
+          "y": 300,
+          "w": 240,
+          "h": 34
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 4574,
+          "y": 350,
+          "w": 124,
+          "h": 40
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4574,
+          "y": 417,
+          "w": 280,
+          "h": 27
+        },
+        "control": "edit"
+      },
+      {
+        "rect": {
+          "x": 4728,
+          "y": 516,
+          "w": 124,
+          "h": 40
+        },
+        "control": "button"
+      }
+    ],
+    "2": [
+      {
+        "rect": {
+          "x": 4060,
+          "y": 168,
+          "w": 850,
+          "h": 672
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4060,
+          "y": 168,
+          "w": 850,
+          "h": 672
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4060,
+          "y": 168,
+          "w": 850,
+          "h": 672
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4060,
+          "y": 168,
+          "w": 850,
+          "h": 672
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4064,
+          "y": 175,
+          "w": 16,
+          "h": 16
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4085,
+          "y": 175,
+          "w": 688,
+          "h": 16
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 4773,
+          "y": 169,
+          "w": 137,
+          "h": 31
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4773,
+          "y": 169,
+          "w": 45,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4818,
+          "y": 169,
+          "w": 46,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4864,
+          "y": 169,
+          "w": 46,
+          "h": 31
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4060,
+          "y": 199,
+          "w": 850,
+          "h": 641
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4060,
+          "y": 199,
+          "w": 850,
+          "h": 641
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4060,
+          "y": 199,
+          "w": 850,
+          "h": 641
+        },
+        "control": "pane"
+      },
+      {
+        "rect": {
+          "x": 4280,
+          "y": 398,
+          "w": 850,
+          "h": 641
+        },
+        "control": "document"
+      },
+      {
+        "rect": {
+          "x": 4280,
+          "y": 398,
+          "w": 800,
+          "h": 550
+        },
+        "control": "group"
+      },
+      {
+        "rect": {
+          "x": 4328,
+          "y": 510,
+          "w": 520,
+          "h": 280
+        },
+        "control": "image"
+      },
+      {
+        "rect": {
+          "x": 4328,
+          "y": 454,
+          "w": 280,
+          "h": 42
+        },
+        "control": "text"
+      },
+      {
+        "rect": {
+          "x": 4328,
+          "y": 814,
+          "w": 137,
+          "h": 39
+        },
+        "control": "button"
+      },
+      {
+        "rect": {
+          "x": 4482,
+          "y": 814,
+          "w": 137,
+          "h": 39
+        },
+        "control": "button"
+      }
+    ]
+  },
+  "children": {
+    "1": [
+      {
+        "x": 4574,
+        "y": 300,
+        "w": 240,
+        "h": 34
+      },
+      {
+        "x": 4574,
+        "y": 350,
+        "w": 124,
+        "h": 40
+      },
+      {
+        "x": 4574,
+        "y": 417,
+        "w": 280,
+        "h": 27
+      },
+      {
+        "x": 4728,
+        "y": 516,
+        "w": 124,
+        "h": 40
+      }
+    ],
+    "2": [
+      {
+        "x": 4060,
+        "y": 168,
+        "w": 850,
+        "h": 672
+      }
+    ]
+  },
+  "points": [
+    {
+      "at": {
+        "x": 4203,
+        "y": 437
+      },
+      "truth": {
+        "x": 4108,
+        "y": 311,
+        "w": 442,
+        "h": 280
+      },
+      "label": "holdout-occluded · 능선 그림 왼쪽"
+    },
+    {
+      "at": {
+        "x": 4353,
+        "y": 471
+      },
+      "truth": {
+        "x": 4108,
+        "y": 311,
+        "w": 442,
+        "h": 280
+      },
+      "label": "holdout-occluded · 능선 그림 가운데"
+    },
+    {
+      "at": {
+        "x": 4511,
+        "y": 500
+      },
+      "truth": {
+        "x": 4108,
+        "y": 311,
+        "w": 442,
+        "h": 280
+      },
+      "label": "holdout-occluded · 능선 그림 오른쪽"
+    },
+    {
+      "at": {
+        "x": 4176,
+        "y": 634
+      },
+      "truth": {
+        "x": 4108,
+        "y": 615,
+        "w": 137,
+        "h": 39
+      },
+      "label": "holdout-occluded · 설명 열기"
+    },
+    {
+      "at": {
+        "x": 4330,
+        "y": 634
+      },
+      "truth": {
+        "x": 4262,
+        "y": 615,
+        "w": 137,
+        "h": 39
+      },
+      "label": "holdout-occluded · 다음 그림"
+    },
+    {
+      "truth": {
+        "y": 350,
+        "x": 4574,
+        "h": 40,
+        "w": 124
+      },
+      "at": {
+        "y": 370,
+        "x": 4636
+      },
+      "label": "앞 창 확인"
+    },
+    {
+      "truth": {
+        "y": 417,
+        "x": 4574,
+        "h": 27,
+        "w": 280
+      },
+      "at": {
+        "y": 430,
+        "x": 4714
+      },
+      "label": "앞 창 시험 입력"
+    },
+    {
+      "truth": {
+        "y": 516,
+        "x": 4728,
+        "h": 40,
+        "w": 124
+      },
+      "at": {
+        "y": 536,
+        "x": 4790
+      },
+      "label": "앞 창 닫기"
+    }
+  ]
+}

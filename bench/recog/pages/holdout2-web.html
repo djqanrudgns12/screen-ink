@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>보관소 현황 시험</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #eae6e0; color: #231e34; font: 14px "맑은 고딕", sans-serif; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 24px; }
+  h2 { font-size: 15px; }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
+  .marker { position: absolute; left: 12px; top: 12px; width: 16px; height: 16px; display: grid; grid-template-columns: 1fr 1fr; }
+  .marker i:nth-child(1) { background: #f0f; }
+  .marker i:nth-child(2) { background: #0ff; }
+  .marker i:nth-child(3) { background: #ff0; }
+  .marker i:nth-child(4) { background: #000; }
+  .sidebar { position: absolute; left: 24px; top: 48px; width: 168px; height: 526px; padding: 16px; background: #26243e; color: #f9f6ff; border-radius: 6px; }
+  .sidebar button { display: block; width: 136px; height: 34px; margin-top: 8px; border: 0; border-radius: 6px; color: #f9f6ff; background: #37334e; text-align: left; padding-left: 10px; }
+  .sidebar h2 + button { margin-top: 14px; }
+  .sidebar button[aria-current] { background: #7052b1; }
+  .sidebar .filter { margin-top: 22px; background: #494363; }
+  main { position: absolute; left: 212px; top: 36px; width: 682px; }
+  .tiles { display: grid; grid-template-columns: 334px 334px; gap: 14px; margin-top: 10px; }
+  .tile { height: 132px; padding: 14px 16px; background: #faf7f3; border-radius: 12px; }
+  .queue { background: #d9d0eb; border-radius: 8px; }
+  .notice { background: #e9d9cd; border-radius: 14px; }
+  .recent { background: #f7f2ec; border-radius: 10px; }
+  .badge, .banner, .meter { display: block; margin-top: 10px; }
+  .badge { width: 96px; height: 26px; padding: 4px 8px; background: #d8d4f1; border-radius: 13px; color: #3d286c; }
+  .meter { width: 172px; height: 34px; border: 1px solid #6e539e; border-radius: 5px; background: #f5edff; color: #35265a; }
+  .banner { width: 302px; height: 38px; padding: 9px 10px; background: #fdf2db; border-left: 4px solid #ab7443; }
+  .recent ul { list-style: none; margin: 10px 0 0; padding: 0; }
+  .recent li { height: 30px; padding: 4px 8px; background: #ede6f3; }
+  .recent li + li { margin-top: 4px; background: #e4ded8; }
+  .summary { margin-top: 14px; padding: 10px 12px; height: 106px; background: #d9d2ca; border-radius: 9px; }
+  table { table-layout: fixed; border-spacing: 0; width: 658px; margin-top: 4px; }
+  th, td { height: 30px; padding: 0 10px; text-align: left; border-right: 1px solid #c1b5c5; }
+  th { background: #4c3d66; color: white; font-weight: normal; }
+  td { background: #faf5fc; }
+  form { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; margin-top: 14px; }
+  fieldset { margin: 0; border: 0; padding: 8px 12px; border-radius: 9px; background: #faf7f3; }
+  fieldset h2 { margin-bottom: 6px; }
+  fieldset input, fieldset select, fieldset button { height: 34px; padding: 0 8px; border: 1px solid #8d789c; border-radius: 5px; vertical-align: top; background: white; color: #231e34; }
+  fieldset input, fieldset select { width: 206px; }
+  fieldset button { width: 84px; margin-left: 6px; background: #523c82; color: white; }
+  h1 { line-height: 28px; }
+  h2 { line-height: 20px; }
+  .fields { display: flex; }
+</style>
+</head>
+<body>
+<div class="marker" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+<nav class="sidebar" aria-label="보관소 메뉴">
+  <h2>기록 보관소</h2>
+  <button aria-current="page">현황</button>
+  <button>수집 목록</button>
+  <button>분류 기록</button>
+  <button class="filter">필터 열기</button>
+</nav>
+<main>
+  <h1>보관소 현황</h1>
+  <div class="tiles">
+    <article class="tile">
+      <h2>보관 상태</h2>
+      <span class="badge">검수 완료</span>
+    </article>
+    <article class="tile queue">
+      <h2>검수 대기</h2>
+      <button class="meter">남은 기록 12건</button>
+    </article>
+    <article class="tile notice">
+      <h2>일정 알림</h2>
+      <p class="banner">금요일에 묶음 번호를 확인합니다.</p>
+    </article>
+    <article class="tile recent">
+      <h2>최근 이력</h2>
+      <ul aria-label="최근 이력"><li>표본 묶음 이동</li><li>보존 기간 수정</li></ul>
+    </article>
+  </div>
+  <section class="summary">
+    <h2 id="summary">보관 요약</h2>
+    <table aria-labelledby="summary">
+      <colgroup><col style="width: 260px"><col style="width: 156px"><col style="width: 242px"></colgroup>
+      <thead><tr><th scope="col">묶음</th><th scope="col">수량</th><th scope="col">보관함</th></tr></thead>
+      <tbody><tr><td>시험 표본</td><td>12건</td><td>보라색 선반</td></tr></tbody>
+    </table>
+  </section>
+  <form>
+    <fieldset aria-labelledby="lookup">
+      <h2 id="lookup">기록 찾기</h2>
+      <div class="fields"><input aria-label="묶음 번호" placeholder="묶음 번호"><button type="button">검색</button></div>
+    </fieldset>
+    <fieldset aria-labelledby="confirm">
+      <h2 id="confirm">보관함 확인</h2>
+      <div class="fields"><select aria-label="보관함 선택"><option>보라색 선반</option><option>회색 선반</option></select><button type="button">확인</button></div>
+    </fieldset>
+  </form>
+</main>
+<script type="application/json" id="layout">
+{
+  "page": "holdout2-web",
+  "marker": { "x": 12, "y": 12, "size": 16 },
+  "elements": [
+    { "label": "세로 메뉴", "rect": [24, 48, 168, 526], "at": [104, 365], "selector": ".sidebar" },
+    { "label": "현황 선택 항목", "rect": [40, 98, 136, 34], "selector": ".sidebar button:nth-of-type(1)" },
+    { "label": "수집 목록 단추", "rect": [40, 140, 136, 34], "selector": ".sidebar button:nth-of-type(2)" },
+    { "label": "분류 기록 단추", "rect": [40, 182, 136, 34], "selector": ".sidebar button:nth-of-type(3)" },
+    { "label": "필터 단추", "rect": [40, 238, 136, 34], "selector": ".filter" },
+    { "label": "보관 상태 타일", "rect": [212, 74, 334, 132], "at": [492, 169], "selector": ".tile:nth-child(1)" },
+    { "label": "검수 완료 배지", "rect": [228, 118, 96, 26], "selector": ".badge" },
+    { "label": "검수 대기 타일", "rect": [560, 74, 334, 132], "at": [840, 169], "selector": ".queue" },
+    { "label": "남은 기록 단추", "rect": [576, 118, 172, 34], "selector": ".meter" },
+    { "label": "일정 알림 타일", "rect": [212, 220, 334, 132], "at": [416, 331], "selector": ".notice" },
+    { "label": "알림 배너", "rect": [228, 264, 302, 38], "selector": ".banner" },
+    { "label": "최근 이력 타일", "rect": [560, 220, 334, 132], "at": [815, 240], "selector": ".recent" },
+    { "label": "수직 목록 첫 행", "rect": [576, 264, 302, 30], "selector": ".recent li:first-child" },
+    { "label": "수직 목록 둘째 행", "rect": [576, 298, 302, 30], "selector": ".recent li:last-child" },
+    { "label": "보관 요약 영역", "rect": [212, 366, 682, 106], "at": [826, 380], "selector": ".summary" },
+    { "label": "묶음 열 머리글", "rect": [224, 400, 260, 30], "selector": "th:nth-child(1)" },
+    { "label": "수량 열 머리글", "rect": [484, 400, 156, 30], "selector": "th:nth-child(2)" },
+    { "label": "보관함 열 머리글", "rect": [640, 400, 242, 30], "selector": "th:nth-child(3)" },
+    { "label": "시험 표본 칸", "rect": [224, 430, 260, 30], "selector": "td:nth-child(1)" },
+    { "label": "수량 칸", "rect": [484, 430, 156, 30], "selector": "td:nth-child(2)" },
+    { "label": "선반 칸", "rect": [640, 430, 242, 30], "selector": "td:nth-child(3)" },
+    { "label": "묶음 번호 입력", "rect": [224, 520, 206, 34], "selector": "input" },
+    { "label": "검색 단추", "rect": [436, 520, 84, 34], "selector": "#lookup + .fields button" },
+    { "label": "보관함 선택", "rect": [572, 520, 206, 34], "selector": "select" },
+    { "label": "확인 단추", "rect": [784, 520, 84, 34], "selector": "#confirm + .fields button" }
+  ]
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,992 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>시안 05 · 스튜디오 포커스 덱 (Tidy Task 완전 승계 × 슉쇽 그래파이트 v4) — 슉쇽 타이머</title>
+  <link rel="stylesheet" href="./fonts.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--ink-bg);
+    }
+    .dk-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 20px 36px;
+    }
+    .dk-window {
+      width: 1120px;
+      max-width: 100%;
+      height: 690px;
+      border-radius: var(--ink-r-win);
+      background: var(--ink-window-bg);
+      box-shadow: var(--ink-shadow-window);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: width 220ms ease, height 220ms ease;
+    }
+    .dk-window.is-widget { width: 356px; height: 296px; }
+    .dk-window.is-warning { box-shadow: 0 0 0 1.5px var(--ink-accent), var(--ink-shadow-window); }
+    .dk-window.is-complete { box-shadow: 0 0 0 1.5px var(--ink-ok), var(--ink-shadow-window); }
+
+    /* 타이틀바 */
+    .dk-titlebar {
+      height: 46px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--ink-line);
+      background: var(--ink-sidebar);
+      flex: none;
+    }
+    .dk-lights-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .dk-lights { display: inline-flex; gap: 7px; }
+    .dk-light { width: 11px; height: 11px; border-radius: 50%; background: var(--ink-line-strong); }
+    .dk-app-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-sub);
+      white-space: nowrap;
+    }
+    .dk-app-name img { width: 16px; height: 16px; border-radius: 50%; }
+
+    .dk-mode-seg {
+      display: inline-flex;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--ink-bg);
+      border: 1px solid var(--ink-line);
+    }
+    .dk-mode-btn {
+      height: 26px;
+      padding: 0 11px;
+      border-radius: 7px;
+      border: 0;
+      background: transparent;
+      color: var(--ink-sub);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .dk-mode-btn.active {
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+    .dk-window.is-widget .dk-mode-seg { display: none; }
+
+    .dk-win-tools { display: inline-flex; align-items: center; gap: 6px; }
+    .dk-tool-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-sub);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .dk-tool-btn svg { width: 14px; height: 14px; }
+    .dk-tool-btn:hover { background: var(--ink-hover); color: var(--ink-text); }
+    .dk-tool-btn.active { background: var(--ink-accent-soft); color: var(--ink-accent-text); }
+
+    /* 레이아웃 */
+    .dk-layout {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+    .dk-main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 28px 22px;
+      min-width: 0;
+      position: relative;
+    }
+    .dk-window.is-widget .dk-main { padding: 14px 16px 16px; }
+
+    /* 제목 + 설명 (Tidy Task 스마트 타이포 계승) */
+    .dk-header {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+    .dk-title-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .dk-title-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      font-family: var(--ink-font-display);
+      font-size: var(--dk-title-px, 24px);
+      font-weight: 600;
+      color: var(--ink-text);
+      text-align: center;
+      outline: none;
+      padding: 4px 8px;
+      border-radius: 8px;
+    }
+    .dk-window.is-widget .dk-title-input { font-size: 14px; text-align: left; }
+    .dk-title-input:focus { background: var(--ink-hover); }
+
+    .dk-note-input {
+      width: 100%;
+      max-width: 560px;
+      border: 0;
+      background: transparent;
+      color: var(--ink-sub);
+      font-size: var(--dk-note-px, 14px);
+      text-align: var(--dk-note-align, center);
+      outline: none;
+      padding: 4px 10px;
+      border-radius: 7px;
+      resize: none;
+    }
+    .dk-note-input:hover, .dk-note-input:focus { background: var(--ink-hover); color: var(--ink-text); }
+    .dk-window.is-widget .dk-note-input { font-size: 12px; }
+
+    /* 중앙 스테이지 */
+    .dk-stage {
+      flex: 1;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+    }
+
+    /* 1. 슉쇽 전광판 (무채색 그래파이트 + 리벳 4개 + 주황 프로그레스) */
+    .dk-board {
+      position: relative;
+      width: min(100%, 540px);
+      padding: 26px 34px 24px;
+      border-radius: 18px;
+      background: var(--ink-surface);
+      border: 1px solid var(--ink-line-strong);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.08);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .dk-window.is-widget .dk-board { padding: 14px 18px; border-radius: 12px; gap: 8px; }
+    .dk-rivet {
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ink-line-strong);
+    }
+    .dk-rivet.tl { top: 11px; left: 11px; }
+    .dk-rivet.tr { top: 11px; right: 11px; }
+    .dk-rivet.bl { bottom: 11px; left: 11px; }
+    .dk-rivet.br { bottom: 11px; right: 11px; }
+    .dk-window.is-widget .dk-rivet { display: none; }
+
+    .dk-board-cap {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-sub);
+    }
+    .dk-board-cap-left { display: inline-flex; align-items: center; gap: 6px; }
+    .dk-board-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-muted); }
+    .is-running .dk-board-dot { background: var(--ink-accent); }
+    .is-complete .dk-board-dot { background: var(--ink-ok); }
+
+    .dk-board-time {
+      font-size: 96px;
+      font-weight: 600;
+      line-height: 1;
+      color: var(--ink-text);
+      letter-spacing: -0.02em;
+    }
+    .dk-window.is-widget .dk-board-time { font-size: 52px; }
+    .is-warning .dk-board-time { color: var(--ink-accent-icon); }
+    [data-theme='dark'] .is-warning .dk-board-time { color: var(--ink-accent); }
+    .is-complete .dk-board-time { color: var(--ink-ok); }
+
+    .dk-progress {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--ink-hair);
+      overflow: hidden;
+    }
+    .dk-progress span {
+      display: block;
+      height: 100%;
+      background: var(--ink-accent);
+      border-radius: 999px;
+    }
+    .is-complete .dk-progress span { background: var(--ink-ok); }
+
+    /* 2. 아날로그 세라믹 */
+    .dk-analog-wrap {
+      position: relative;
+      width: 280px;
+      height: 280px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dk-window.is-widget .dk-analog-wrap { width: 132px; height: 132px; }
+    .dk-analog-wrap img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    .dk-analog-wrap svg { position: relative; z-index: 2; width: 100%; height: 100%; }
+    .dk-analog-wrap .dial-sector { fill: rgba(255, 159, 10, 0.24); }
+    .dk-analog-wrap .tick-major { stroke: rgba(18, 18, 18, 0.62); stroke-width: 2.2; }
+    .dk-analog-wrap .tick-minor { stroke: rgba(18, 18, 18, 0.2); stroke-width: 1.1; }
+    .dk-analog-wrap .dial-num { fill: #262624; font-family: var(--ink-font-mono); font-size: 13px; font-weight: 600; }
+    .dk-analog-wrap .dial-hand { stroke: #C46B00; stroke-width: 3.4; }
+    .dk-analog-wrap .dial-hub-outer { fill: #FF9F0A; }
+    .dk-analog-wrap .dial-hub-inner { fill: #FFFFFF; }
+    .dk-analog-wrap .dial-tip { fill: #FFFFFF; stroke: #C46B00; stroke-width: 2.2; }
+
+    /* 3. 모래시계 */
+    .dk-hg-wrap {
+      position: relative;
+      width: 164px;
+      height: 284px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dk-window.is-widget .dk-hg-wrap { width: 78px; height: 136px; }
+    .dk-hg-wrap img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; pointer-events: none; }
+    .dk-hg-wrap svg { position: relative; z-index: 2; width: 100%; height: 100%; }
+
+    /* 4. 스톱워치 크로노그래프 (리마스터 에셋) */
+    .dk-sw-wrap {
+      position: relative;
+      width: 440px;
+      max-width: 100%;
+      aspect-ratio: 903 / 708;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dk-window.is-widget .dk-sw-wrap { width: 210px; }
+    .dk-sw-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.14));
+    }
+    .dk-sw-readout {
+      position: relative;
+      z-index: 2;
+      margin-top: 12%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      color: #141414;
+    }
+    .dk-sw-digits {
+      font-size: 54px;
+      font-weight: 600;
+      line-height: 1;
+    }
+    .dk-window.is-widget .dk-sw-digits { font-size: 23px; }
+    .dk-sw-digits small { font-size: 0.42em; color: #C46B00; margin-left: 3px; }
+
+    /* 하단 5단계 증감 독 (Tidy Task 계승) */
+    .dk-dock {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .dk-primary-row { display: flex; gap: 8px; }
+    .dk-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 38px;
+      padding: 0 18px;
+      border-radius: 10px;
+      border: 1px solid var(--ink-line-strong);
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .dk-btn svg { width: 14px; height: 14px; }
+    .dk-btn.primary {
+      background: var(--ink-invert);
+      color: var(--ink-on-invert);
+      border-color: transparent;
+      min-width: 118px;
+      font-weight: 600;
+    }
+    .dk-btn.primary.running { background: var(--ink-accent); color: #111315; }
+
+    .dk-step-bar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .dk-window.is-widget .dk-step-bar { display: none; }
+    .dk-step-group {
+      display: inline-flex;
+      align-items: center;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-surface);
+      overflow: hidden;
+    }
+    .dk-step-group button {
+      width: 26px;
+      height: 100%;
+      border: 0;
+      background: transparent;
+      color: var(--ink-sub);
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .dk-step-group button:hover:not(:disabled) { background: var(--ink-hover); color: var(--ink-text); }
+    .dk-step-group span {
+      padding: 0 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-text);
+      border-inline: 1px solid var(--ink-hair);
+      line-height: 30px;
+    }
+
+    /* 우측 패널: 스톱워치 랩타임 + 그래파이트 v4 설정 */
+    .dk-side {
+      width: 344px;
+      border-left: 1px solid var(--ink-line);
+      background: var(--ink-sidebar);
+      padding: 16px 18px 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .dk-window.is-widget .dk-side, .dk-side.hidden { display: none; }
+    .dk-sec-head {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-text);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .dk-sec-head small { font-weight: 400; color: var(--ink-sub); font-size: 12px; }
+
+    .dk-group {
+      background: var(--ink-surface);
+      border: 1px solid var(--ink-line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .dk-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--ink-hair);
+    }
+    .dk-row:last-child { border-bottom: 0; }
+    .dk-row-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .dk-row-copy strong { font-size: 13px; font-weight: 500; color: var(--ink-text); }
+    .dk-row-copy span { font-size: 11.5px; color: var(--ink-sub); }
+    .dk-row-sub {
+      padding: 8px 12px 10px 26px;
+      background: var(--ink-raised);
+      border-bottom: 1px solid var(--ink-hair);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--ink-sub);
+    }
+
+    .dk-time-form {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--ink-hair);
+    }
+    .dk-num-in {
+      width: 58px;
+      height: 32px;
+      border-radius: 7px;
+      border: 1px solid var(--ink-line-strong);
+      background: var(--ink-bg);
+      color: var(--ink-text);
+      text-align: center;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .dk-apply-btn {
+      flex: 1;
+      height: 32px;
+      border-radius: 7px;
+      border: 0;
+      background: var(--ink-invert);
+      color: var(--ink-on-invert);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .dk-preset-grid {
+      padding: 10px 12px;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 5px;
+    }
+    .dk-preset {
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-raised);
+      color: var(--ink-text);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .dk-preset.selected {
+      border-color: var(--ink-accent);
+      background: var(--ink-accent-soft);
+      color: var(--ink-accent-text);
+      font-weight: 600;
+    }
+
+    .dk-switch {
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      border: 0;
+      padding: 2px;
+      background: var(--ink-line-strong);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      flex: none;
+    }
+    .dk-switch i { width: 18px; height: 18px; border-radius: 50%; background: #FFFFFF; transition: transform 140ms ease; }
+    .dk-switch.on { background: var(--ink-invert); }
+    .dk-switch.on i { transform: translateX(16px); background: var(--ink-accent); }
+    [data-theme='dark'] .dk-switch.on { background: var(--ink-accent); }
+    [data-theme='dark'] .dk-switch.on i { background: #111315; }
+    .dk-select {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--ink-line-strong);
+      background: var(--ink-surface);
+      color: var(--ink-text);
+      font-size: 12px;
+    }
+    .dk-mini-btn {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--ink-line);
+      background: var(--ink-raised);
+      color: var(--ink-text-2);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .dk-laps-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 200px;
+      overflow-y: auto;
+      padding: 10px 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-dock">
+    <div class="proto-dock-left">
+      <span class="proto-brand"><i class="proto-dot"></i>슉쇽 타이머 시안</span>
+      <nav class="proto-nav">
+        <a href="./index.html">비교</a>
+        <a href="./01-aperture-dial.html">01 어퍼처</a>
+        <a href="./02-island-morph.html">02 아일랜드</a>
+        <a href="./03-editorial-glass.html">03 글래스</a>
+        <a href="./04-tactile-flap.html">04 플립</a>
+        <a href="./05-minimal-deck.html" class="active">05 덱</a>
+      </nav>
+    </div>
+    <div class="proto-dock-center">
+      <button type="button" class="proto-btn" id="dockThemeBtn">테마: 라이트</button>
+      <button type="button" class="proto-btn" id="dockWidgetBtn">미니 위젯</button>
+      <span class="proto-sep"></span>
+      <button type="button" class="proto-btn warn" id="dockWarnBtn">경고(4초)</button>
+      <button type="button" class="proto-btn done" id="dockDoneBtn">종료</button>
+    </div>
+    <div class="proto-dock-right">
+      <span style="color:#969BA6">Tidy Task 완전 승계 × 슉쇽 그래파이트 v4</span>
+    </div>
+  </div>
+
+  <main class="dk-wrap">
+    <section class="dk-window" id="win">
+      <header class="dk-titlebar">
+        <div class="dk-lights-brand">
+          <div class="dk-lights" aria-hidden="true"><span class="dk-light"></span><span class="dk-light"></span><span class="dk-light"></span></div>
+          <span class="dk-app-name"><img src="../../../docs/brand/official/Shookshok-icon-256.png" alt="" /><span>슉쇽 타이머</span></span>
+        </div>
+
+        <div class="dk-mode-seg" role="tablist">
+          <button class="dk-mode-btn active" data-kind="digital">전광판</button>
+          <button class="dk-mode-btn" data-kind="analog">아날로그</button>
+          <button class="dk-mode-btn" data-kind="hourglass">모래시계</button>
+          <button class="dk-mode-btn" data-kind="stopwatch">스톱워치</button>
+        </div>
+
+        <div class="dk-win-tools">
+          <button type="button" class="dk-tool-btn" id="btnPin" title="항상 위"><span class="ico" data-ico="pin"></span></button>
+          <button type="button" class="dk-tool-btn" id="btnWidget" title="위젯 모드"><span class="ico" data-ico="pip"></span><span>위젯</span></button>
+          <button type="button" class="dk-tool-btn active" id="btnSide" title="설정 열기/접기"><span class="ico" data-ico="sliders"></span><span>설정</span></button>
+        </div>
+      </header>
+
+      <div class="dk-layout">
+        <div class="dk-main">
+          <div class="dk-header">
+            <div class="dk-title-row">
+              <input class="dk-title-input" id="dkTitle" value="모둠 활동 및 발표 정리" aria-label="활동 제목" />
+            </div>
+            <textarea class="dk-note-input" id="dkNote" rows="1" aria-label="활동 설명">1) 핵심 문장 2줄 요약하기  2) 짝과 서로의 근거 비교하기</textarea>
+          </div>
+
+          <div class="dk-stage">
+            <!-- 전광판 -->
+            <div class="dk-board" id="dkDigital">
+              <i class="dk-rivet tl"></i><i class="dk-rivet tr"></i><i class="dk-rivet bl"></i><i class="dk-rivet br"></i>
+              <div class="dk-board-cap">
+                <span class="dk-board-cap-left"><i class="dk-board-dot"></i><span id="dkPhaseText">남은 시간</span></span>
+                <span>분 : 초</span>
+              </div>
+              <div class="dk-board-time mono-nums" id="dkTime">05:00</div>
+              <div class="dk-progress"><span id="dkBar" style="width:100%"></span></div>
+            </div>
+
+            <!-- 아날로그 -->
+            <div id="dkAnalog" style="display:none;flex-direction:column;align-items:center;gap:8px;">
+              <div class="dk-analog-wrap">
+                <img src="./assets/05-deck-dial-ceramic.png" alt="세라믹 아날로그 다이얼" />
+                <svg id="dkAnalogSvg" viewBox="0 0 300 300"></svg>
+              </div>
+              <span class="mono-nums" id="dkAnalogText" style="font-size:20px;font-weight:600;">05:00</span>
+            </div>
+
+            <!-- 모래시계 -->
+            <div id="dkHourglass" style="display:none;flex-direction:column;align-items:center;gap:8px;">
+              <div class="dk-hg-wrap">
+                <img src="./assets/03-glass-vessel-clear.png" alt="유리 모래시계" />
+                <svg viewBox="0 0 200 350">
+                  <defs>
+                    <clipPath id="dkTopClip"><path d="M40 54 H160 Q158 112 104 170 H96 Q42 112 40 54 Z" /></clipPath>
+                    <clipPath id="dkBotClip"><path d="M96 180 H104 Q158 238 160 296 H40 Q42 238 96 180 Z" /></clipPath>
+                  </defs>
+                  <rect id="dkHgUp" x="36" y="54" width="128" height="116" fill="#FF9F0A" opacity="0.82" clip-path="url(#dkTopClip)" />
+                  <rect id="dkHgDn" x="36" y="296" width="128" height="0" fill="#FF9F0A" opacity="0.82" clip-path="url(#dkBotClip)" />
+                  <line id="dkHgStream" x1="100" y1="172" x2="100" y2="296" stroke="#D97706" stroke-width="2" stroke-dasharray="2 5" style="display:none;" />
+                </svg>
+              </div>
+              <span class="mono-nums" id="dkHgText" style="font-size:20px;font-weight:600;">05:00</span>
+            </div>
+
+            <!-- 스톱워치 크로노그래프 -->
+            <div id="dkStopwatch" style="display:none;width:100%;flex-direction:column;align-items:center;">
+              <div class="dk-sw-wrap">
+                <img src="./assets/05-deck-stopwatch-graphite.png" alt="스페이스 그레이 스톱워치" />
+                <div class="dk-sw-readout">
+                  <span style="font-size:11px;font-weight:600;color:#5E5E5B;">경과 시간</span>
+                  <div class="dk-sw-digits mono-nums" id="dkSwText">00:00<small>.00</small></div>
+                  <span style="font-size:11px;color:#5E5E5B;">분 · 초 · 1/100초</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dk-dock">
+            <div class="dk-primary-row">
+              <button type="button" class="dk-btn" id="dkReset"><span class="ico" data-ico="reset"></span><span id="dkResetLbl">다시 설정</span></button>
+              <button type="button" class="dk-btn primary" id="dkPrimary"><span class="ico" data-ico="play"></span><span id="dkPrimaryLbl">시작</span></button>
+              <button type="button" class="dk-btn" id="dkLap" hidden><span class="ico" data-ico="flag"></span><span>기록</span></button>
+            </div>
+            <div class="dk-step-bar" id="dkStepBar"></div>
+          </div>
+        </div>
+
+        <aside class="dk-side" id="dkSide">
+          <div id="dkTimeSec">
+            <div class="dk-sec-head"><span>시간 설정</span><small>최대 60분</small></div>
+            <div class="dk-group">
+              <form class="dk-time-form" id="dkTimeForm">
+                <input class="dk-num-in mono-nums" id="inMin" type="number" min="0" max="60" value="5" aria-label="분" />
+                <span>:</span>
+                <input class="dk-num-in mono-nums" id="inSec" type="number" min="0" max="59" value="0" aria-label="초" />
+                <button class="dk-apply-btn" type="submit">적용</button>
+              </form>
+              <div class="dk-preset-grid" id="dkPresets"></div>
+            </div>
+          </div>
+
+          <div id="dkLapsSec" hidden>
+            <div class="dk-sec-head"><span>구간 기록</span><small id="dkLapTotal" class="mono-nums">0건</small></div>
+            <div class="dk-group"><div class="dk-laps-box" id="dkLapsList"></div></div>
+          </div>
+
+          <div>
+            <div class="dk-sec-head"><span>글자와 화면</span><small>공통 취향</small></div>
+            <div class="dk-group">
+              <div class="dk-row">
+                <div class="dk-row-copy"><strong>제목 크기</strong><span>현재 <span id="lblTitlePct">100%</span></span></div>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" class="dk-mini-btn" id="titleDown">작게</button>
+                  <button type="button" class="dk-mini-btn" id="titleUp">크게</button>
+                </div>
+              </div>
+              <div class="dk-row">
+                <div class="dk-row-copy"><strong>설명 정렬</strong><span>시계 축 맞춤</span></div>
+                <select class="dk-select" id="noteAlignSel">
+                  <option value="center">가운데</option>
+                  <option value="left">왼쪽</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="dk-sec-head"><span>소리</span><small>네트워크 0 로컬 재생</small></div>
+            <div class="dk-group">
+              <div class="dk-row">
+                <div class="dk-row-copy">
+                  <strong>시계음 <button type="button" class="dk-mini-btn" id="prevTick">듣기</button></strong>
+                  <span>초의 흐름을 알려줘요</span>
+                </div>
+                <button type="button" class="dk-switch on" id="swTick"><i></i></button>
+              </div>
+              <div class="dk-row-sub" id="optTick">
+                <span>소리</span>
+                <select class="dk-select" id="selTick">
+                  <option value="clock-closeup">기계식 시계</option>
+                  <option value="woodblock">우드블록</option>
+                  <option value="soft-tap">소프트 틱</option>
+                </select>
+              </div>
+              <div class="dk-row" id="rowWarn">
+                <div class="dk-row-copy">
+                  <strong>종료 경고음 <button type="button" class="dk-mini-btn" id="prevWarn">듣기</button></strong>
+                  <span>5초 전 미리 알려줘요</span>
+                </div>
+                <button type="button" class="dk-switch on" id="swWarn"><i></i></button>
+              </div>
+              <div class="dk-row" id="rowEnd">
+                <div class="dk-row-copy">
+                  <strong>종료음 <button type="button" class="dk-mini-btn" id="prevEnd">듣기</button></strong>
+                  <span>시간이 끝나는 순간 울려요</span>
+                </div>
+                <button type="button" class="dk-switch on" id="swEnd"><i></i></button>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import {
+      createTimer, sampleTimer, transitionTimer, formatTime, sandFraction,
+      sandHeights, PRESETS, buildAnalogDialSvg, createStudioSound, INK_ICONS
+    } from './timer-core.js';
+
+    document.querySelectorAll('.ico').forEach((el) => {
+      if (INK_ICONS[el.dataset.ico]) el.innerHTML = INK_ICONS[el.dataset.ico];
+    });
+
+    const sound = createStudioSound();
+    let timer = createTimer('digital', 300000);
+    let titlePx = 24;
+    let tickOn = true, warnOn = true, endOn = true;
+    let lastSec = -1, endPlayed = false;
+
+    const win = document.getElementById('win');
+    const dkPrimary = document.getElementById('dkPrimary');
+    const dkPrimaryLbl = document.getElementById('dkPrimaryLbl');
+    const dkLap = document.getElementById('dkLap');
+
+    const analogCtrl = buildAnalogDialSvg(document.getElementById('dkAnalogSvg'), {
+      range: 60,
+      sectorRadius: 96,
+      tickOuter: 99,
+      tickMajorInner: 90,
+      tickMinorInner: 94,
+      numRadius: 78,
+      handRadius: 68,
+      onSetMs: (ms, preview) => {
+        timer = transitionTimer(timer, { type: 'set', ms });
+        if (!preview) updateUi();
+        else document.getElementById('dkAnalogText').textContent = formatTime(ms, false);
+      },
+    });
+
+    // 5단계 ±10초~±10분 증감 독
+    const stepDefs = [
+      { label: '10초', ms: 10000 },
+      { label: '30초', ms: 30000 },
+      { label: '1분', ms: 60000 },
+      { label: '5분', ms: 300000 },
+      { label: '10분', ms: 600000 },
+    ];
+    const stepBar = document.getElementById('dkStepBar');
+    stepDefs.forEach((s) => {
+      const g = document.createElement('div');
+      g.className = 'dk-step-group';
+      g.innerHTML = `<button type="button" data-d="${-s.ms}" title="${s.label} 줄이기">−</button><span>${s.label}</span><button type="button" data-d="${s.ms}" title="${s.label} 늘리기">+</button>`;
+      stepBar.appendChild(g);
+    });
+    stepBar.querySelectorAll('button').forEach((b) => {
+      b.onclick = () => { endPlayed = false; timer = transitionTimer(timer, { type: 'adjust', ms: Number(b.dataset.d) }); updateUi(); };
+    });
+
+    // 10종 프리셋
+    const presetGrid = document.getElementById('dkPresets');
+    PRESETS.forEach((m) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'dk-preset';
+      b.dataset.ms = String(m * 60000);
+      b.textContent = m < 1 ? `${m * 60}초` : `${m}분`;
+      b.onclick = () => {
+        if (timer.phase === 'running') return;
+        endPlayed = false;
+        timer = transitionTimer(timer, { type: 'set', ms: m * 60000 });
+        updateUi();
+      };
+      presetGrid.appendChild(b);
+    });
+
+    function switchMode(kind) {
+      timer = transitionTimer(timer, { type: 'switchKind', kind });
+      document.querySelectorAll('.dk-mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.kind === kind));
+      document.getElementById('dkDigital').style.display = kind === 'digital' ? 'flex' : 'none';
+      document.getElementById('dkAnalog').style.display = kind === 'analog' ? 'flex' : 'none';
+      document.getElementById('dkHourglass').style.display = kind === 'hourglass' ? 'flex' : 'none';
+      document.getElementById('dkStopwatch').style.display = kind === 'stopwatch' ? 'flex' : 'none';
+      document.getElementById('dkTimeSec').hidden = kind === 'stopwatch';
+      document.getElementById('dkLapsSec').hidden = kind !== 'stopwatch';
+      document.getElementById('rowWarn').style.display = kind === 'stopwatch' ? 'none' : 'flex';
+      document.getElementById('rowEnd').style.display = kind === 'stopwatch' ? 'none' : 'flex';
+      stepBar.style.display = kind === 'stopwatch' ? 'none' : 'flex';
+      dkLap.hidden = kind !== 'stopwatch';
+      document.getElementById('dkResetLbl').textContent = kind === 'stopwatch' ? '초기화' : '다시 설정';
+      endPlayed = false;
+      updateUi();
+    }
+
+    function updateUi() {
+      const view = sampleTimer(timer);
+      if (timer.phase === 'running' && view.phase === 'completed') {
+        timer = transitionTimer(timer, { type: 'sample' });
+      }
+      const isSw = timer.kind === 'stopwatch';
+      const warn = !isSw && view.phase === 'running' && view.remainingMs > 0 && view.remainingMs <= 5000;
+      const done = view.phase === 'completed';
+
+      win.classList.toggle('is-running', view.phase === 'running');
+      win.classList.toggle('is-warning', warn);
+      win.classList.toggle('is-complete', done);
+
+      const txt = formatTime(isSw ? view.elapsedMs : view.remainingMs, isSw);
+      document.getElementById('dkTime').textContent = txt;
+      document.getElementById('dkAnalogText').textContent = txt;
+      document.getElementById('dkHgText').textContent = txt;
+      document.getElementById('dkPhaseText').textContent = done ? '시간이 끝났어요' : warn ? '곧 끝나요' : '남은 시간';
+
+      if (isSw) {
+        const [m, c] = txt.split('.');
+        document.getElementById('dkSwText').innerHTML = `${m}<small>.${c}</small>`;
+        document.getElementById('dkLapTotal').textContent = `${timer.laps.length}건`;
+        document.getElementById('dkLapsList').innerHTML = [...timer.laps].reverse().map((l) =>
+          `<div style="display:flex;justify-content:space-between;font-size:12px;" class="mono-nums"><span>기록 ${String(l.sequence).padStart(2,'0')}</span><strong>${formatTime(l.elapsedMs,true)}</strong><span style="color:var(--ink-accent-text)">+${formatTime(l.splitMs,true)}</span></div>`
+        ).join('') || '<span style="font-size:12px;color:var(--ink-sub);">실행 중 [기록] 버튼을 눌러 주세요.</span>';
+      } else {
+        const secTotal = Math.ceil(view.remainingMs / 1000);
+        if (view.phase !== 'running') {
+          document.getElementById('inMin').value = String(Math.floor(secTotal / 60));
+          document.getElementById('inSec').value = String(secTotal % 60);
+        }
+      }
+
+      document.getElementById('dkBar').style.width = `${sandFraction(view) * 100}%`;
+      const running = view.phase === 'running';
+      dkPrimary.classList.toggle('running', running);
+      dkPrimaryLbl.textContent = running ? '일시정지' : done ? '다시 시작' : view.phase === 'paused' ? '계속하기' : '시작';
+      dkPrimary.querySelector('.ico').innerHTML = running ? INK_ICONS.pause : INK_ICONS.play;
+      dkLap.disabled = !running;
+
+      analogCtrl.render(view.remainingMs, !running, 60);
+      const h = sandHeights(sandFraction(view), 116);
+      document.getElementById('dkHgUp').setAttribute('y', String(170 - h.upper));
+      document.getElementById('dkHgUp').setAttribute('height', String(h.upper));
+      document.getElementById('dkHgDn').setAttribute('y', String(296 - h.lower));
+      document.getElementById('dkHgDn').setAttribute('height', String(h.lower));
+      document.getElementById('dkHgStream').style.display = running && view.remainingMs > 0 ? '' : 'none';
+
+      presetGrid.querySelectorAll('.dk-preset').forEach((b) => {
+        b.classList.toggle('selected', Number(b.dataset.ms) === view.remainingMs);
+      });
+
+      if (running) {
+        const s = isSw ? Math.floor(view.elapsedMs / 1000) : Math.ceil(view.remainingMs / 1000);
+        if (s !== lastSec) {
+          lastSec = s;
+          if (tickOn) sound.tick(document.getElementById('selTick').value);
+          if (!isSw && warnOn && s <= 5 && s > 0) sound.warning('double-beep');
+        }
+      } else lastSec = -1;
+      if (done && !endPlayed) { endPlayed = true; if (endOn) sound.end('winning-chimes'); }
+    }
+
+    function loop() {
+      if (timer.phase === 'running') updateUi();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    dkPrimary.onclick = () => {
+      endPlayed = false;
+      timer = transitionTimer(timer, { type: timer.phase === 'running' ? 'pause' : timer.phase === 'completed' ? 'restart' : 'start' });
+      updateUi();
+    };
+    document.getElementById('dkReset').onclick = () => { endPlayed = false; timer = transitionTimer(timer, { type: 'reset' }); updateUi(); };
+    dkLap.onclick = () => { timer = transitionTimer(timer, { type: 'record' }); updateUi(); };
+    document.querySelectorAll('.dk-mode-btn').forEach((b) => { b.onclick = () => switchMode(b.dataset.kind); });
+
+    document.getElementById('dkTimeForm').onsubmit = (e) => {
+      e.preventDefault();
+      if (timer.phase === 'running') return;
+      const m = Math.max(0, Math.min(60, Number(document.getElementById('inMin').value) || 0));
+      const s = Math.max(0, Math.min(59, Number(document.getElementById('inSec').value) || 0));
+      const ms = Math.min(3600000, (m * 60 + s) * 1000);
+      timer = transitionTimer(timer, { type: 'set', ms });
+      updateUi();
+    };
+
+    const bindSw = (id, fn) => {
+      const el = document.getElementById(id);
+      el.onclick = () => {
+        const on = !el.classList.contains('on');
+        el.classList.toggle('on', on);
+        fn(on);
+      };
+    };
+    bindSw('swTick', (v) => { tickOn = v; document.getElementById('optTick').style.display = v ? 'flex' : 'none'; });
+    bindSw('swWarn', (v) => (warnOn = v));
+    bindSw('swEnd', (v) => (endOn = v));
+
+    document.getElementById('prevTick').onclick = () => sound.tick(document.getElementById('selTick').value);
+    document.getElementById('prevWarn').onclick = () => sound.warning('double-beep');
+    document.getElementById('prevEnd').onclick = () => sound.end('winning-chimes');
+
+    document.getElementById('titleDown').onclick = () => {
+      titlePx = Math.max(18, titlePx - 2);
+      win.style.setProperty('--dk-title-px', `${titlePx}px`);
+      document.getElementById('lblTitlePct').textContent = `${Math.round((titlePx / 24) * 100)}%`;
+    };
+    document.getElementById('titleUp').onclick = () => {
+      titlePx = Math.min(34, titlePx + 2);
+      win.style.setProperty('--dk-title-px', `${titlePx}px`);
+      document.getElementById('lblTitlePct').textContent = `${Math.round((titlePx / 24) * 100)}%`;
+    };
+    document.getElementById('noteAlignSel').onchange = (e) => {
+      win.style.setProperty('--dk-note-align', e.target.value);
+    };
+
+    document.getElementById('btnPin').onclick = (e) => e.currentTarget.classList.toggle('active');
+    document.getElementById('btnSide').onclick = (e) => {
+      e.currentTarget.classList.toggle('active');
+      document.getElementById('dkSide').classList.toggle('hidden');
+    };
+    const toggleWidget = () => {
+      const next = !win.classList.contains('is-widget');
+      win.classList.toggle('is-widget', next);
+      document.getElementById('btnWidget').classList.toggle('active', next);
+      document.getElementById('dockWidgetBtn').classList.toggle('active', next);
+    };
+    document.getElementById('btnWidget').onclick = toggleWidget;
+    document.getElementById('dockWidgetBtn').onclick = toggleWidget;
+
+    document.getElementById('dockThemeBtn').onclick = (e) => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      e.currentTarget.textContent = `테마: ${next === 'dark' ? '다크' : '라이트'}`;
+    };
+    document.getElementById('dockWarnBtn').onclick = () => {
+      if (timer.kind === 'stopwatch') switchMode('digital');
+      endPlayed = false;
+      timer = transitionTimer(createTimer(timer.kind, 4000), { type: 'start' });
+      updateUi();
+    };
+    document.getElementById('dockDoneBtn').onclick = () => {
+      if (timer.kind === 'stopwatch') switchMode('digital');
+      timer = { ...createTimer(timer.kind, 300000), remainingMs: 0, elapsedMs: 300000, phase: 'completed' };
+      updateUi();
+    };
+
+    updateUi();
+  </script>
+</body>
+</html>

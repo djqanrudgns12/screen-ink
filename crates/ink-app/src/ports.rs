@@ -1,0 +1,892 @@
+//! 포트 — 어댑터(Windows·맥·가짜·Tauri)가 채운다. 판정은 하지 않고 사실만 돌려준다.
+
+use crate::state::{InkState, IslandEvent, OverlaySession};
+use ink_domain::geometry::{MonitorLayout, PhysPoint};
+use ink_domain::i18n::{tr, Lang};
+use ink_domain::shortcuts::LiveBinding;
+use ink_domain::snapshot::RawWindow;
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HotkeyError {
+    /// 운영체제가 거절 — 다른 앱이 먼저 등록함
+    Taken,
+    Unsupported,
+    Other(String),
+}
+
+impl HotkeyError {
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::Taken => tr(lang, "error.hotkey.taken"),
+            Self::Unsupported => tr(lang, "error.hotkey.unsupported"),
+            Self::Other(s) => s.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for HotkeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::Ko))
+    }
+}
+
+impl std::error::Error for HotkeyError {}
+
+/// 전역 단축키(03 §3 `HotkeyRegistry`). 눌림은 어댑터가 `InkService::on_hotkey(slot)`로 넘긴다.
+pub trait HotkeyRegistry: Send {
+    /// `accelerator` = `shortcuts::to_accelerator` 결과. `slot`은 눌렸을 때 돌려줄 칸 ID.
+    fn register(&mut self, slot: &str, accelerator: &str) -> Result<(), HotkeyError>;
+    fn unregister(&mut self, accelerator: &str);
+}
+
+/// 이 PC 사정(03 §3 `ProcessProbe` + PowerToys 설정 읽기). 창 제목은 보지 않는다.
+pub trait SystemProbe: Send {
+    /// 실행 중인 프로세스의 실행 파일 이름(소문자).
+    fn running_apps(&self) -> Vec<String>;
+    /// 다른 앱 설정 파일에서 읽은, 지금 잡혀 있는 전역 키(저수준 훅이라 등록 시험으로 안 보이는 것).
+    /// 그 앱이 실행 중이 아니면 `Some(빈 목록)`, 읽을 수 없으면 `None`.
+    fn live_bindings(&self) -> Option<Vec<LiveBinding>>;
+    /// UAC·잠금 화면 같은 보안 데스크톱이 앞에 있음(R-SYS-3: 단축키를 조용히 무시).
+    fn secure_desktop(&self) -> bool {
+        false
+    }
+    /// 지금 활성(전경) 창 핸들 — `Shift+F2`·F2 두 번(R-WIN-2).
+    fn foreground_window(&self) -> Option<u64> {
+        None
+    }
+    /// 맥 권한 `(화면 기록, 손쉬운 사용)`(M10, 묻지 않고 확인만). 권한 개념이 없는 플랫폼은 None.
+    fn permissions(&self) -> Option<(bool, bool)> {
+        None
+    }
+    /// 연결된 키보드와 macOS 표준 기능 키 설정(읽기 전용, 추가 권한 없음).
+    fn keyboard_env(&self) -> ink_domain::shortcuts::KeyboardEnv {
+        ink_domain::shortcuts::KeyboardEnv::default()
+    }
+}
+
+/// 모니터별 정지 이미지 한 장. `bgra` = 헤더 없는 BGRA(위→아래, 물리 px). 여러 곳(정지 화면 창·
+/// `ink://frame/…`·자르기)이 복사 없이 함께 쓰도록 `Arc`. base64로 바꾸지 않는다(03 §4 프레임 전송).
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub monitor_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: std::sync::Arc<Vec<u8>>,
+}
+
+/// `ScreenSource::capture` 오류가 이 말로 시작하면 운영체제 권한이 없다는 뜻(맥 화면 기록, M10).
+/// 서비스는 "화면을 가져오지 못했어요" 대신 권한 안내를 띄운다.
+pub const NO_SCREEN_PERMISSION: &str = "permission:screen-recording";
+
+/// 정지 캡처(03 §3 `ScreenSource`).
+pub trait ScreenSource: Send {
+    fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String>;
+    /// 같은 순간의 커서 모양(` 키·"커서도 찍기"로 결과에 합성).
+    fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
+        None
+    }
+    /// 비오버레이 즉시 캡처 뒤 OS 정지 프레임 캐시(macOS CGImage 등)를 비운다.
+    fn clear_cached_frames(&mut self) {}
+    /// F2 고르기 중 커서 아래 창이 정해졌다 — 창 캡처 준비(item·pool·session)를 미리 해 둔다. `None` = 준비한 것 버리기.
+    fn prepare_window(&mut self, _window: Option<u64>) {}
+    /// F2 창 단독 캡처(가려진 부분 포함). 첫 프레임 시간 제한·보호 화면 판정(`windowshot::after_primary`)은 어댑터가 한다.
+    /// 보호 화면이면 `WINDOW_PROTECTED`로 시작하는 오류. 그 밖의 실패·검정은 서비스가 정지 스냅숏 자르기로 대체한다.
+    fn capture_window(&mut self, _window: u64, _bounds: ink_domain::geometry::PhysRect) -> Result<WindowShot, String> {
+        Err("window capture not supported".into())
+    }
+}
+
+/// Z 순서 창 목록(03 §3 `WindowCatalog`). 창 제목은 읽지 않는다. 캡처와 나란히 찍도록 `Sync`.
+pub trait WindowCatalog: Send + Sync {
+    fn windows(&self) -> Vec<RawWindow>;
+    /// H 근거: 그 창의 보이는 자식 창 사각형(깊이 4, 물리 px). 다른 앱에 메시지를 보내지 않는 질의만.
+    fn children(&self, _window: u64) -> Vec<ink_domain::geometry::PhysRect> {
+        Vec::new()
+    }
+}
+
+/// 모니터 배치·배율·커서(03 §3 `MonitorProbe`).
+pub trait MonitorProbe: Send {
+    fn layout(&self) -> MonitorLayout;
+    fn cursor(&self) -> PhysPoint;
+    /// WASD 1 px 이동(S07).
+    fn set_cursor(&self, _p: PhysPoint) {}
+    /// Alt를 누르고 있는지(드래그 자석 끔).
+    fn alt_down(&self) -> bool {
+        false
+    }
+}
+
+/// A 근거(UIA): 창 하나의 하위 트리를 일꾼 스레드에서 색인해 두고, 커서 질의는 메모리에서만(08 §4.1-3, D17·D18).
+pub trait ElementSource: Send {
+    /// 색인을 부탁(이미 있거나 진행 중이면 무시). 끝나면 어댑터가 서비스의 `on_elements_ready`를 부른다.
+    fn request(&self, window: u64, exe: &str);
+    /// 색인에서 그 점을 담는 요소(없으면 빈 목록 — 아직 색인 중이어도 기다리지 않는다).
+    fn elements_at(&self, window: u64, p: PhysPoint) -> Vec<ink_domain::recog::ElementCand>;
+    /// 그 창 색인의 모든 사각형(드래그 자석 후보).
+    fn rects(&self, window: u64) -> Vec<ink_domain::geometry::PhysRect> {
+        self.elements(window).into_iter().map(|e| e.rect).collect()
+    }
+    /// 그 창 색인 전부(시험 사례 뜨기). 색인 전이면 빈 목록.
+    fn elements(&self, _window: u64) -> Vec<ink_domain::recog::ElementCand> {
+        Vec::new()
+    }
+    /// 모드가 끝나면 색인을 버린다(창이 바뀌었을 수 있음).
+    fn clear(&self);
+}
+
+/// V 근거(정지 이미지에서 사각형 찾기). 좌표는 가상 화면 물리 px.
+pub trait VisionSource: Send {
+    /// 모니터 이미지 전처리를 시작(배경). 커서 모니터부터.
+    fn prepare(&mut self, frames: &[Frame], layout: &MonitorLayout, cursor: PhysPoint);
+    fn query(&self, _p: PhysPoint) -> Vec<ink_domain::recog::VisionCand> {
+        Vec::new()
+    }
+    /// 경계 지지율(전처리 전이면 None).
+    fn support(&self, _r: ink_domain::geometry::PhysRect) -> Option<f32> {
+        None
+    }
+    /// ±3 px 경계 맞춤.
+    fn snap(&self, r: ink_domain::geometry::PhysRect) -> ink_domain::geometry::PhysRect {
+        r
+    }
+    /// 드래그 자석용 근처 곧은 경계(세로 x들, 가로 y들).
+    fn edges_near(&self, _p: PhysPoint) -> (Vec<i32>, Vec<i32>) {
+        (Vec::new(), Vec::new())
+    }
+    /// 가림 인지판(R2-CAP-2): 앞 창(`occluders`) 경계 ±2 px에 붙은 V 후보는 뺀다. 기본 = 가림 모름.
+    fn query_occluded(&self, p: PhysPoint, _occluders: &[ink_domain::geometry::PhysRect]) -> Vec<ink_domain::recog::VisionCand> {
+        self.query(p)
+    }
+    /// 가림 인지판 지지율 — 앞 창 경계에 붙은 변은 지지로 치지 않는다.
+    fn support_occluded(&self, r: ink_domain::geometry::PhysRect, _occluders: &[ink_domain::geometry::PhysRect]) -> Option<f32> {
+        self.support(r)
+    }
+    /// 가림 인지판 경계 맞춤 — 앞 창 경계로 끌려가지 않는다.
+    fn snap_occluded(&self, r: ink_domain::geometry::PhysRect, _occluders: &[ink_domain::geometry::PhysRect]) -> ink_domain::geometry::PhysRect {
+        self.snap(r)
+    }
+    /// 그림 요소의 실제 가장자리 다시 재기(R2-CAP-3: 여백·그림자·둥근 모서리). 기본 = 그대로.
+    fn refine_image(&self, r: ink_domain::geometry::PhysRect) -> ink_domain::geometry::PhysRect {
+        r
+    }
+    fn clear(&mut self);
+}
+
+/// 비어 있는 V — 엔진이 없거나 끈 경우.
+pub struct NoVision;
+
+impl VisionSource for NoVision {
+    fn prepare(&mut self, _frames: &[Frame], _layout: &MonitorLayout, _cursor: PhysPoint) {}
+    fn clear(&mut self) {}
+}
+
+/// 캡처 핀(R-CAP-29) 및 전역 화면 고정 콘텐츠 종류.
+#[derive(Clone, Debug)]
+pub enum PinOpenKind {
+    Image {
+        w: u32,
+        h: u32,
+        bgra: std::sync::Arc<Vec<u8>>,
+        has_alpha: bool,
+        /// 워커 스레드가 미리 인코딩한 PNG(투명 이미지 전용 — UI 스레드 `serve` 블로킹 0)
+        encoded_png: Option<std::sync::Arc<Vec<u8>>>,
+    },
+    Color {
+        color: ink_domain::pin::ParsedColor,
+    },
+    Text {
+        display: String,
+        truncated_lines: u32,
+        truncated_chars: bool,
+        await_fit: bool,
+    },
+}
+
+/// 핀 창 생성 명세(`InkService` → `PinHost`).
+#[derive(Clone, Debug)]
+pub struct PinOpenSpec {
+    pub kind: PinOpenKind,
+    pub rect: ink_domain::geometry::PhysRect,
+    pub base_logical: (f64, f64),
+    pub zoom: u32,
+    pub show_immediately: bool,
+    pub target_monitor_id: u32,
+    pub target_scale: f64,
+    pub anchor_cursor: ink_domain::geometry::PhysPoint,
+    pub theme_id: String,
+    pub image_frame: String,
+    pub layout_rev: u64,
+}
+
+/// 전역 `pin` 단축키(메인 스레드) → 비동기 클립보드 읽기 워커 티켓.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinReadTicket {
+    pub seq: u64,
+    pub epoch: u64,
+    pub cursor: ink_domain::geometry::PhysPoint,
+    pub target_monitor_id: u32,
+    pub target_scale_milli: u32,
+    pub pressed: std::time::Instant,
+}
+
+/// 클립보드 워커가 읽어 메인 스레드로 돌려주는 분류 결과.
+#[derive(Clone, Debug)]
+pub enum ClipboardPinRead {
+    Image {
+        w: u32,
+        h: u32,
+        bgra: std::sync::Arc<Vec<u8>>,
+        has_alpha: bool,
+        encoded_png: Option<std::sync::Arc<Vec<u8>>>,
+    },
+    Color(ink_domain::pin::ParsedColor),
+    Text {
+        full: String,
+        display: String,
+        truncated_lines: u32,
+        truncated_chars: bool,
+    },
+    Empty,
+    UnsupportedFile,
+    RemoteFile,
+    Concealed,
+    AccessDenied,
+    TooLarge,
+    TimedOut,
+    Error(String),
+}
+
+/// 캡처 핀(R-CAP-29) · 전역 화면 고정(pin/pinToggle): 창·확대·끌기·투명도는 어댑터,
+/// 상태 원본(`visible`·목록·그림)은 서비스가 쥔다. 그림은 Arc라 복사 없이 함께 쓴다.
+pub trait PinHost: Send {
+    /// `spec.rect`(가상 화면 물리 px)에 핀 창을 만든다.
+    fn open(&mut self, id: u64, spec: PinOpenSpec) -> Result<(), String>;
+    fn close(&mut self, id: u64);
+    /// 지정 핀들의 표시 상태(`visible`)를 일괄 전환한다(포커스 비탈취).
+    fn set_visible(&mut self, ids: &[u64], visible: bool);
+    /// 현재 화면에 보이는 핀들의 실제 창 원점(물리 px) — 캐스케이드 겹침 회피용.
+    fn visible_origins(&self) -> Vec<ink_domain::geometry::PhysPoint> {
+        Vec::new()
+    }
+    /// 모니터 분리/숨김 해제 뒤 화면 밖으로 나간 핀을 가장 가까운 모니터 work 안으로 구조한다.
+    fn rescue(&mut self, _layout: &MonitorLayout) {}
+    /// 텍스트 핀 실측 크기 반영 후 배치·표시한다(보류 중이면 배치만).
+    fn apply_fit(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _show: bool) {}
+    /// 테마·프레임 변경 후 현재 위치·배율을 유지한 채 새 논리 크기로 제자리 리플로우한다.
+    fn apply_reflow(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _layout_rev: u64) {}
+    /// 설정 변경으로 배정 테마/이미지 프레임이 바뀐 열린 핀 창에 실시간 스타일을 반영한다.
+    fn update_style(&mut self, _updates: &[(u64, String, String, u64)]) {}
+    /// 비-블로킹 저장소 스냅숏에서 핀의 현재 물리 사각형·배율(%)을 읽는다(윈도우 동기 호출 금지).
+    fn current_rect_and_zoom(&self, _id: u64) -> Option<(ink_domain::geometry::PhysRect, u32)> {
+        None
+    }
+}
+
+/// 핀 창을 못 만드는 곳(시험·미지원).
+pub struct NoPins;
+
+impl PinHost for NoPins {
+    fn open(&mut self, _id: u64, _spec: PinOpenSpec) -> Result<(), String> {
+        Err("pins not supported".into())
+    }
+    fn close(&mut self, _id: u64) {}
+    fn set_visible(&mut self, _ids: &[u64], _visible: bool) {}
+}
+
+/// 클립보드(03 §3): 이미지는 CF_DIB + PNG, 글은 유니코드. 잠겨 있으면 어댑터가 3번 다시 해 본다(50 ms).
+pub trait Clipboard: Send {
+    fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String>;
+    /// 반투명 핀처럼 전체 픽셀 알파를 보존해야 하는 이미지를 클립보드에 넣는다.
+    fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        self.set_image(w, h, bgra)
+    }
+    fn set_text(&mut self, text: &str) -> Result<(), String>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFile {
+    /// 화면에 보일 파일 이름(경로 없이)
+    pub name: String,
+    pub path: String,
+    /// 설정 폴더가 없어 사진 폴더로 바꿔 저장함(R-OUT-2)
+    pub fell_back: bool,
+    /// 실제 디스크에 기록한 파일 크기(바이트)
+    pub bytes: u64,
+}
+
+/// 저장 폴더(03 §3 `FileSink`): 폴더가 없으면 사진 폴더로, 같은 이름이면 ` (2)`, 포맷·화질·배율 옵션 적용.
+pub trait FileSink: Send {
+    fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String>;
+    /// 투명 이미지 핀 저장처럼 전체 반투명 알파까지 보존해야 할 때 사용한다.
+    fn save_png_preserving_alpha(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8], _has_alpha: bool) -> Result<SavedFile, String> {
+        self.save_png(folder, stem, w, h, bgra)
+    }
+    /// 설정된 포맷·화질·고해상도 배율·날짜 하위 폴더 옵션으로 이미지를 저장한다.
+    #[allow(clippy::too_many_arguments)]
+    fn save_image(
+        &mut self,
+        folder: &str,
+        stem: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        _opts: &ink_domain::output::SaveImageOpts,
+        _date_dir: Option<&str>,
+    ) -> Result<SavedFile, String> {
+        self.save_png(folder, stem, w, h, bgra)
+    }
+    /// 일회성 다른 이름으로 저장: 설정 폴더를 바꾸지 않고 지정한 경로에 그대로 쓴다.
+    fn save_png_to_path(&mut self, _path: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+        Err("save_png_to_path not supported".into())
+    }
+    /// 일회성 다른 이름으로 저장(확장자 기반 포맷 감지 + 화질/배율 옵션 적용).
+    fn save_image_to_path(
+        &mut self,
+        path: &str,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+        _opts: &ink_domain::output::SaveImageOpts,
+    ) -> Result<SavedFile, String> {
+        self.save_png_to_path(path, w, h, bgra)
+    }
+    /// 인식 시험 사례 쓰기(개발용, `case::Case`): `dir/<id>.json` + 모니터별 PNG(`case.monitors[].frame`). 쓴 JSON 경로.
+    fn write_case(&mut self, _dir: &str, _case: &crate::case::Case, _frames: &[Frame]) -> Result<String, String> {
+        Err("unsupported".into())
+    }
+}
+
+/// 시계: 이름 규칙용 지역 시각과 기록용 유닉스 초.
+pub trait Clock: Send {
+    fn local(&self) -> ink_domain::naming::NameContext;
+    fn unix(&self) -> u64;
+}
+
+/// 모니터별 오버레이 창(03 §3 `OverlayHost`). 미리 만들어 숨겨 두고, 보일 때마다 투명도를 다시 지정한다(R-SYS-6).
+pub trait OverlayHost: Send {
+    /// 트레이의 작은 그림 주소. 웹뷰 어댑터는 운영체제에 맞는 프로토콜을 쓴다.
+    fn recent_thumbnail_url(&self, id: u64) -> String {
+        format!("ink://localhost/recent/{id}")
+    }
+
+    /// 배치가 바뀌었거나 깨어났을 때 창을 모니터에 다시 맞춘다.
+    fn prepare(&mut self, layout: &MonitorLayout);
+    /// 정지 이미지를 넘겨받아 오버레이를 보인다. 이미지는 어댑터가 쥐고 모드가 끝나면 버린다.
+    /// 정지 화면이 네이티브 창에 그려졌으면 그 순간을 돌려준다(진입 시간의 끝점). 웹뷰만이면 `None`.
+    fn show(&mut self, session: &OverlaySession, frames: Vec<Frame>) -> Result<Option<std::time::Instant>, String>;
+    /// 강조(어둡게 한 바탕에서 밝게 뚫을 사각형, 가상 화면 물리 px)를 옮긴다.
+    fn highlight(&mut self, session: u64, rect: Option<ink_domain::geometry::PhysRect>);
+    fn hide(&mut self, session: u64);
+    /// 버린 캡처 되살리기(R2-UNDO-1): 오버레이 창은 숨기되 이 세션의 정지 프레임은 5초간 더 붙들어 둔다.
+    fn hide_keep_frames(&mut self, session: u64) {
+        self.hide(session);
+    }
+    /// 붙들어 둔 정지 프레임을 즉시 놓는다(5초 만료·다른 모드 시작·시스템 사건).
+    fn drop_held_frames(&mut self, _session: u64) {}
+    /// 결과 섬 썸네일을 쥐고 주소를 돌려준다(작은 BGRA).
+    fn thumbnail(&mut self, _w: u32, _h: u32, _bgra: Vec<u8>) -> Option<String> {
+        None
+    }
+    /// 판서·칠판(A §2.5): `session.monitor`의 오버레이 창 하나를 보이고 키를 받게 한다. 판서는 확대·이동과 같은
+    /// 변환으로 배경을 움직여야 해서 네이티브 정지 창을 쓰지 않고, 웹뷰가 돌려준 주소의 이미지를 직접 그린다.
+    /// `frame`이 없으면(칠판) 주소도 없음. 끝은 `hide(session)`. 못 하는 곳은 실패로 알린다(조용히 빈 모드가 되지 않게).
+    fn show_draw(&mut self, _session: &crate::state::DrawSession, _frame: Option<Frame>) -> Result<Option<String>, String> {
+        Err("draw overlay not supported".into())
+    }
+    /// 확정 직후 고른 자리에 주황 잔상 0.4초(R-CAP-26). 클릭 통과·비포커스로 띄우고 400 ms 뒤 숨긴다.
+    /// 기본 구현은 no-op(가짜·미지원 어댑터 호환).
+    fn flash_afterimage(&mut self, _session: u64, _rect: ink_domain::geometry::PhysRect, _layout: &MonitorLayout) {}
+    /// 즉시 캡처(F2·Shift+F1·Shift+F2) 셔터 깜빡임 + 테두리 피드백(클릭 통과·포커스 비침탈).
+    fn flash_shutter(&mut self, session: u64, rect: ink_domain::geometry::PhysRect, layout: &MonitorLayout) {
+        self.flash_afterimage(session, rect, layout);
+    }
+    /// 진행 중인 잔상·셔터 플래시 창을 즉시 숨긴다(연속 캡처 시 직전 플래시가 찍히지 않게).
+    fn cancel_afterimage(&mut self) {}
+    /// 캡처 주석(4.9): 주석이 있는 범위의 결과를 내기 전에 오버레이에 주석 층을 부탁한다
+    /// (`screen-ink://capture-commit`). 오버레이는 `InkService::capture_commit_annotated`로 답한다.
+    /// 부탁을 보낼 수 없으면(기본 구현) `false` → 서비스는 주석 없이 지금 경로로 끝낸다.
+    fn request_commit(&mut self, _request: &crate::capture::CommitRequest) -> bool {
+        false
+    }
+    /// `monitor_id`에 대응하는 오버레이 창 핸들(Windows HWND) — 돋보기 재개 Z-순서 배치용.
+    fn overlay_window_handle(&self, _monitor_id: u32) -> Option<isize> {
+        None
+    }
+    /// 실시간 확대↔판서 왕복 중 오버레이 숨김 시 WebView2 메모리 강등(LOW)을 유예할지.
+    fn set_keep_warm(&mut self, _warm: bool) {}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreError {
+    Io(String),
+}
+
+impl StoreError {
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::Io(_) => tr(lang, "error.store.saveFailed"),
+        }
+    }
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::Ko))
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+#[derive(Clone, Debug, Default)]
+pub struct Loaded {
+    /// 파일 전체(`{schemaVersion, sections}`). 첫 실행이면 `None`.
+    pub file: Option<Value>,
+    /// 손상 복구 등 한 번 알려 줄 문구
+    pub notice: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreLocation {
+    pub path: String,
+    pub portable: bool,
+    /// 폴더에 쓸 수 없음(CD·잠긴 USB) — 메모리로만 실행
+    pub read_only: bool,
+}
+
+/// 설정 파일(05 공통 규칙: 원자적 쓰기·백업 교대·손상 복구).
+pub trait SettingsStore: Send {
+    fn load(&mut self) -> Loaded;
+    fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError>;
+    fn location(&self) -> StoreLocation;
+}
+
+/// UI로 알리기(Tauri 이벤트 `screen-ink://state`·`screen-ink://island`).
+pub trait Notifier: Send + Sync {
+    fn state(&self, state: &InkState);
+    fn island(&self, event: &IslandEvent);
+    /// 녹화하던 창이 움직이거나 숨겨짐(`rect` = 새 위치·크기, `None` = 최소화·다른 Space로 숨김).
+    fn record_frame(&self, _rect: Option<ink_domain::geometry::PhysRect>) {}
+    /// 고르기 상태(`screen-ink://capture` 또는 모니터 Channel) — 대상 오버레이·섬이 같은 것을 그린다.
+    fn capture(&self, _view: &crate::state::CaptureView) {}
+    /// 드래그·조정 제스처 문맥(소유 모니터 Channel로 1회 전달).
+    fn capture_gesture(&self, _monitor_id: Option<u32>, _gesture: &crate::state::CaptureGestureContext) {}
+    /// 캡처 주석 실행 취소·다시 실행 명령(`screen-ink://capture-command`)을 대상 모니터 창에 전달.
+    fn capture_command(&self, _session: u64, _monitor_id: u32, _command: &str) {}
+    /// 판서 세션(`screen-ink://draw`) — 상태(`mode: draw`)보다 먼저 보내 오버레이가 세션을 쥔 채 화면을 바꾼다.
+    fn draw(&self, _session: &crate::state::DrawSession) {}
+    /// 섬 단추 → 판서 엔진(`screen-ink://draw-command`): `acceptSuggestion` · `undo`. 섬 창과 오버레이 창이 달라 서비스가 이어 준다.
+    fn draw_command(&self, _session: u64, _command: &str) {}
+    /// 실시간 확대 상태(`screen-ink://zoom`) — 확대 HUD(후광·위치 지도)가 그린다. 확대가 끝나면 `None`.
+    fn zoom(&self, _state: Option<&crate::state::LiveZoomState>) {}
+    /// 우측 하단 캡처 완료 프리뷰 카드(`screen-ink://capture-toast`, 숨길 때는 `None`).
+    fn capture_toast(&self, _event: Option<&crate::state::CaptureToastEvent>) {}
+    /// 캡처 완료 찰칵 소리(설정이 켜졌을 때만 서비스가 부른다).
+    fn play_shutter_sound(&self) {}
+    /// 백그라운드 스레드에서 이미지 인코딩·저장을 비동기로 실행할 수 있으면 `true`를 반환한다.
+    fn spawn_image_save(&self, _ticket: crate::capture::ImageSaveTicket) -> bool {
+        false
+    }
+}
+
+pub struct Ports {
+    pub hotkeys: Box<dyn HotkeyRegistry>,
+    pub probe: Box<dyn SystemProbe>,
+    pub store: Box<dyn SettingsStore>,
+    pub notifier: Box<dyn Notifier>,
+    pub screen: Box<dyn ScreenSource>,
+    pub windows: Box<dyn WindowCatalog>,
+    pub monitors: Box<dyn MonitorProbe>,
+    pub overlay: Box<dyn OverlayHost>,
+    pub elements: Box<dyn ElementSource>,
+    pub vision: Box<dyn VisionSource>,
+    pub clipboard: Box<dyn Clipboard>,
+    pub files: Box<dyn FileSink>,
+    pub pins: Box<dyn PinHost>,
+    pub clock: Box<dyn Clock>,
+}
+
+/// 시스템 사건(03 §3 `SystemEvents`, 02 §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemEvent {
+    Lock,
+    Unlock,
+    Suspend,
+    Resume,
+    /// 모니터 연결·해제·배치·배율 변경
+    DisplayChange,
+    /// 작업 표시줄 밝기 등 테마
+    ThemeChange,
+}
+
+/// `Magnifier::start` 오류가 이 말로 시작하면 이 운영체제·빌드에는 실시간 확대가 없다는 뜻(맥 1차·가짜 기본).
+pub const ZOOM_UNSUPPORTED: &str = "unsupported:live-zoom";
+
+/// 실시간 확대(03 §3 `Magnifier`, R-ZOOM-1·4): 모니터를 덮는 돋보기 창을 띄우고 원본 사각형·배율만 바꾼다.
+/// 연속 좌표 `ViewportF`와 고정 상태 `locked`를 함께 넘겨 실수 서브픽셀 렌더와 고정 모드를 지원한다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MagnifierFrame {
+    pub session: u64,
+    pub monitor_id: u32,
+    pub source: ink_domain::geometry::PhysRect,
+    pub viewport: ink_domain::zoom::ViewportF,
+    pub locked: bool,
+    pub follow: ink_domain::zoom::FollowMode,
+}
+
+/// `Magnifier::pause` 결과 — 일시 정지 직후 배경 창이 화면에 남아 있는지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseOutcome {
+    /// 돋보기 창을 화면에 동결 유지(Zero-Flicker 2단계 숨김 대기).
+    FrozenBackdrop,
+    /// `WinMagnifier` 폴백 등: `pause()` 단계에서 이미 숨김 완료(스레드는 Warm 유지).
+    HiddenWarm,
+    /// Warm pause 미지원: 기존 `stop` 폴백.
+    StoppedFallback,
+}
+
+/// 판단(따라가기·고정·단계·끝내기)은 서비스가 한다. 자기 창(섬·HUD·팝오버)을 돋보기 원본에서 빼는 일은 어댑터가 안다.
+pub trait Magnifier: Send {
+    /// `monitor`(가상 화면 물리 px) 전체를 덮어 `source`를 `scale`배로 비춘다. 첫 그림이 나올 때까지 기다린다.
+    fn start(&mut self, monitor: ink_domain::geometry::PhysRect, source: ink_domain::geometry::PhysRect, scale: f64) -> Result<(), String>;
+    /// 연속 좌표·세션·고정 상태까지 전달하는 시작 메서드(기본 구현은 `start` 위임).
+    fn start_frame(&mut self, monitor: ink_domain::geometry::PhysRect, frame: MagnifierFrame) -> Result<(), String> {
+        self.start(monitor, frame.source, frame.viewport.scale)
+    }
+    /// 틱마다 원본·배율(같은 값이어도 부른다 — 어댑터의 멈춤 감시 신호). 돋보기가 스스로 멈췄으면 `Err`.
+    fn update(&mut self, source: ink_domain::geometry::PhysRect, scale: f64) -> Result<(), String>;
+    /// 연속 좌표·세션·고정 상태까지 전달하는 갱신 메서드(기본 구현은 `update` 위임).
+    fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+        self.update(frame.source, frame.viewport.scale)
+    }
+    /// 원격 화면 공유 호환 모드 여부(Windows: WGC `WDA_EXCLUDEFROMCAPTURE` 대신 `WinMagnifier` 사용).
+    fn set_share_compat(&mut self, _compat: bool) {}
+    /// 돋보기가 어긋난 실제 OS 커서를 숨기고 `ZoomHud`에 1× 벡터 포인터를 그려 달라고 요청하는지.
+    fn needs_hud_pointer(&self, _locked: bool, _follow: ink_domain::zoom::FollowMode) -> bool {
+        false
+    }
+    fn stop(&mut self);
+    /// `stop` 뒤 곧바로 정지 캡처를 할 때(5.3 판서 이어받기·확대 중 캡처 키) 숨긴 돋보기가 화면에서 실제로
+    /// 사라질 때까지(화면 갱신 한 번) 기다린다 — 확대 화면이 캡처에 찍히지 않게.
+    /// 기본 = 기다리지 않음(가짜·미지원, 또는 `stop`이 이미 기다리는 어댑터 — Windows `WinMagnifier`는 숨긴 뒤 `DwmFlush`).
+    fn wait_hidden(&mut self) {}
+    /// 지금 돋보기에 표시한 마지막 완전한 원본. 앱 창·커서를 제외한 모니터 전체를 물리 해상도로 돌려준다.
+    fn original_frame(&self) -> Option<Frame> {
+        None
+    }
+    /// `ZoomDraw` 진입을 위해 파이프라인·훅 스레드는 웜 유지한 채 일시 정지한다.
+    fn pause(&mut self) -> Result<PauseOutcome, String> {
+        self.stop();
+        Ok(PauseOutcome::StoppedFallback)
+    }
+    /// `DrawOverlay` 첫 페인트 커밋(`draw_ready`) 직후 동결 유지하던 배경 창을 숨긴다.
+    fn hide_paused(&mut self) {}
+    /// 일시 정지된 돋보기를 지정된 뷰포트로 재개한다(`overlay_hint`는 Z-순서 배치용).
+    fn resume_frame(&mut self, _frame: MagnifierFrame, _overlay_hint: Option<isize>) -> Result<(), String> {
+        Err("resume not supported".into())
+    }
+    /// `overlay.hide()` 직후 호출 — WGC FramePool 드레인·커서 동기화·훅 재활성화 마무리.
+    fn finish_resume(&mut self, _frame: MagnifierFrame) {}
+    /// `show_draw()` 완료 직후 훅 상태를 `Transitioning → Paused`로 전환한다.
+    fn mark_draw_visible(&mut self) {}
+    /// 좌클릭 가로채기 훅이 실제로 활성인지(macOS 손쉬운 사용 권한 미허용 시 false).
+    fn supports_click_draw(&self) -> bool {
+        true
+    }
+}
+
+/// 실시간 확대가 없는 곳(맥 1차·시험 기본값). 서비스는 "아직 쓸 수 없어요" 섬을 띄운다.
+pub struct NoMagnifier;
+
+impl Magnifier for NoMagnifier {
+    fn start(&mut self, _monitor: ink_domain::geometry::PhysRect, _source: ink_domain::geometry::PhysRect, _scale: f64) -> Result<(), String> {
+        Err(ZOOM_UNSUPPORTED.into())
+    }
+
+    fn update(&mut self, _source: ink_domain::geometry::PhysRect, _scale: f64) -> Result<(), String> {
+        Err(ZOOM_UNSUPPORTED.into())
+    }
+
+    fn stop(&mut self) {}
+}
+
+/// 패키지 모드(MSIX) 런타임 사실 읽기(D3 · 11-distribution §5).
+/// 어댑터는 OS 사실만 돌려주고, 정책 판정은 `ink_domain::package`가 한다.
+pub trait PackageRuntime: Send + Sync {
+    fn channel(&self) -> ink_domain::package::InstallChannel {
+        ink_domain::package::InstallChannel::Unpackaged
+    }
+
+    /// 패키지 모드일 때만 `Some(PackageFullName)`.
+    fn package_full_name(&self) -> Option<String> {
+        None
+    }
+
+    /// `.appinstaller`로 설치된 직접 배포판일 때만 `Some(uri)`.
+    fn app_installer_uri(&self) -> Option<String> {
+        None
+    }
+
+    /// 발표·전체 화면 앱이 앞에 있는지(`SHQueryUserNotificationState`).
+    fn fullscreen_app_active(&self) -> bool {
+        false
+    }
+
+    /// 업데이트 적용 직후 자동 재시작 등록(`RegisterApplicationRestart`).
+    fn register_restart(&self, _args: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 비패키지(NSIS·포터블)·맥·시험용 기본 패키지 런타임.
+pub struct UnpackagedRuntime;
+
+impl PackageRuntime for UnpackagedRuntime {}
+
+/// 업데이터 자동 팝업 방해 금지(`G2`) 판정 결과(PRD 12 §9.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationState {
+    /// 전경 전체화면 발표·영상·미확정 차단 요소가 없음(자동 팝업 허용).
+    Clear,
+    /// 전경 전체화면/발표 모드 활성.
+    Blocked,
+    /// 판정 불가 또는 일반 최대화/Stage Manager 등과 구분 불가(안전 보류).
+    Unknown,
+}
+
+/// 업데이터용 전경 전체화면·발표 감지 포트(양 OS 명시 주입, 추가 TCC 권한 불필요).
+pub trait PresentationProbe: Send + Sync {
+    fn probe(&self) -> PresentationState;
+}
+
+/// 미지원·시험용 기본 발표 감지 어댑터(`Clear`).
+pub struct NoopPresentationProbe;
+
+impl PresentationProbe for NoopPresentationProbe {
+    fn probe(&self) -> PresentationState {
+        PresentationState::Clear
+    }
+}
+
+/// 로그인 자동 실행 제어 포트(D3: 비패키지 Run 키 / MSIX StartupTask 분기).
+pub trait AutostartControl: Send {
+    fn backend(&self) -> ink_domain::package::AutostartBackend {
+        ink_domain::package::AutostartBackend::RegistryRun
+    }
+
+    fn is_enabled(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn set_enabled(&mut self, enabled: bool) -> Result<ink_domain::package::AutostartNotice, String> {
+        Ok(ink_domain::package::AutostartNotice {
+            effective_enabled: enabled,
+            blocked_by_user: false,
+            blocked_by_policy: false,
+            guidance_ko: None,
+        })
+    }
+}
+
+/// 개발 빌드·미지원 환경·시험용 기본 자동 실행 제어.
+pub struct NoopAutostart;
+
+impl AutostartControl for NoopAutostart {}
+
+/// 사전 다운로드까지 끝난 업데이트 정보(D10 · H-distribution §2.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadyUpdate {
+    pub version: String,
+    /// `"store"` | `"direct"`
+    pub channel: &'static str,
+}
+
+/// 운영체제 API 기반 업데이터 포트(D3·D10: 앱 프로세스 네트워크 0 원칙 유지).
+pub trait Updater: Send {
+    /// OS API로 업데이트 확인 + 백그라운드 사전 다운로드 완료 여부 확인.
+    /// 이미 준비 완료된 새 버전이 있으면 `Some(ReadyUpdate)`. 실패 시 `Err`(무시, 앱 동작 영향 0).
+    fn check_and_stage(&mut self) -> Result<Option<ReadyUpdate>, String> {
+        Ok(None)
+    }
+
+    /// 클릭 한 번 설치 + `RegisterApplicationRestart` 자동 재시작.
+    fn install_and_restart(&mut self) -> Result<(), String> {
+        Err("updater not available".into())
+    }
+}
+
+/// 1차 비패키지 빌드(NSIS·포터블)·맥·시험용 기본 업데이터.
+pub struct NoopUpdater;
+
+impl Updater for NoopUpdater {}
+// ───────────── F2 창 캡처 · F3 녹화(단계 6) ─────────────
+
+/// `ScreenSource::capture_window` 오류가 이 말로 시작하면 보호 화면(표시 선호도·DRM) — "이 창은 가져올 수 없어요".
+pub const WINDOW_PROTECTED: &str = "window:protected";
+
+/// 창 한 장(BGRA, 위→아래, 물리 px).
+#[derive(Clone, Debug)]
+pub struct WindowShot {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    /// 디버그 로그용 방식 이름("wgc" …) — 창 제목은 담지 않는다
+    pub method: &'static str,
+    /// Win11 둥근 모서리 반지름(물리 px, 0 = 각짐) — 서비스가 알파로 깎는다
+    pub corner_radius: u32,
+    /// OS 창 캡처가 실제 반환한 픽셀의 유효 배율(모니터 배율과 다를 때 이중 축소 방지, `B-06`)
+    pub effective_scale: Option<f64>,
+}
+
+/// `Recorder::start` 오류가 이 말로 시작하면 이 플랫폼에는 아직 녹화가 없다.
+pub const REC_UNSUPPORTED: &str = "recording not supported";
+/// 녹화하던 창이 닫혀 스스로 멈춤(`Recorder::take_failure`).
+pub const REC_WINDOW_CLOSED: &str = "rec:window-closed";
+/// 인코더를 만들지 못해 녹화가 시작되지 못함(`Recorder::take_failure`) — 저장할 것이 없다.
+pub const REC_ENCODER_FAILED: &str = "rec:encoder";
+
+#[derive(Clone, Debug)]
+pub struct RecStartOpts {
+    pub target: ink_domain::recording::RecTarget,
+    /// `%TEMP%\shookshok\rec-<id>.mp4` — 마무리가 끝나야 저장 폴더로 옮긴다
+    pub temp_path: std::path::PathBuf,
+    /// 확정 인코딩 비디오 크기(짝수, `maxResolution` 적용 후)
+    pub video_size: (u32, u32),
+    /// 30 | 60
+    pub fps: u32,
+    /// 목표 비트레이트(bps, `recording::bitrate_for`)
+    pub bitrate: u32,
+    /// `None` = 마이크 끔, `Some("")` = 기본 장치
+    pub mic_device: Option<String>,
+    pub capture_cursor: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecStats {
+    pub elapsed_ms: u64,
+    pub bytes: u64,
+    pub frames: u64,
+    /// 영상 크기(짝수). 시작 전이면 0
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 마이크 권한 상태(단계 6.5). 권한 개념이 없는 플랫폼은 기본 `Granted`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicAccess {
+    Granted,
+    NotDetermined,
+    Denied,
+}
+
+/// 화면 녹화(03 §3 `Recorder`, 05 §8). 파일 옮기기·남은 녹화 찾기도 여기 — 임시 폴더는 어댑터가 안다.
+pub trait Recorder: Send {
+    /// F3 고르기에 들어갈 때 — 시간이 드는 준비(MF 시작·장치)를 녹화 시작 전에 끝낸다.
+    fn prepare(&mut self) {}
+    fn start(&mut self, opts: RecStartOpts) -> Result<(), String>;
+    fn stats(&self) -> RecStats;
+    /// 정상 마무리(인코더 비우기 + moov). 시작 1초 안이어도 최소 1프레임을 넣어 손상 0(R-REC-1).
+    /// 실패하면 임시 파일은 남겨 둔다(다음 시작 때 복구 제안).
+    fn stop(&mut self) -> Result<RecStats, String>;
+    /// 버리기 — 인코더를 멈추고 임시 파일을 지운다.
+    fn abort(&mut self);
+    /// 녹화가 스스로 멈춘 이유(창 닫힘 `REC_WINDOW_CLOSED`·장치 오류). 한 번만 돌려준다.
+    fn take_failure(&mut self) -> Option<String> {
+        None
+    }
+    /// 마이크를 함께 녹음할 수 있는지(R-REC-3). 아니면 서비스가 마이크를 끄고 한 번 알린다.
+    fn mic_supported(&self) -> bool {
+        false
+    }
+    /// 마이크 권한 상태(단계 6.5).
+    fn mic_access(&self) -> MicAccess {
+        MicAccess::Granted
+    }
+    /// 마이크 권한을 요청한다(비동기 — 첫 녹화 등).
+    fn request_mic_access(&mut self) {}
+    /// 시작 직후 실제로 마이크 트랙이 붙었는지(없거나 장치 분리로 영상만 녹화하면 `Some(false)`).
+    fn mic_active(&self) -> Option<bool> {
+        None
+    }
+    /// 마이크 장치 목록 `[(id, 이름)]`(설정 창).
+    fn audio_inputs(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// 창 추적 녹화 중 대상 창 자리 변화(`Some(Some(rect))` = 표시/이동, `Some(None)` = 최소화·다른 Space 숨김, `None` = 변화 없음 또는 미지원).
+    fn take_window_rect(&mut self) -> Option<Option<ink_domain::geometry::PhysRect>> {
+        None
+    }
+    /// 임시 녹화 폴더(`%TEMP%\shookshok`). 없으면 녹화를 시작하지 않는다.
+    fn temp_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// 끝나지 않은 녹화(임시 폴더의 `rec-*.mp4`, 지금 녹화 중인 것 빼고).
+    fn leftovers(&self) -> Vec<ink_domain::recording::Leftover> {
+        Vec::new()
+    }
+    /// 저장 폴더(빈 값 = 기본 폴더)의 남은 바이트.
+    fn free_bytes(&self, _folder: &str) -> Option<u64> {
+        None
+    }
+    /// 임시 파일을 저장 폴더로(이름 규칙 `stem` + `.mp4`, 같은 이름이면 ` (2)`, 다른 드라이브면 복사 → 확인 → 지움).
+    fn keep_file(&mut self, _temp: &std::path::Path, _folder: &str, _stem: &str) -> Result<SavedFile, String> {
+        Err(REC_UNSUPPORTED.into())
+    }
+    /// 남은 녹화 지우기(복구 섬 [지우기]).
+    fn delete_file(&mut self, _temp: &std::path::Path) -> Result<(), String> {
+        Err(REC_UNSUPPORTED.into())
+    }
+}
+
+/// 녹화가 없는 곳(맥 1차·시험 기본).
+pub struct NoRecorder;
+
+impl Recorder for NoRecorder {
+    fn start(&mut self, _opts: RecStartOpts) -> Result<(), String> {
+        Err(REC_UNSUPPORTED.into())
+    }
+    fn stats(&self) -> RecStats {
+        RecStats::default()
+    }
+    fn stop(&mut self) -> Result<RecStats, String> {
+        Err(REC_UNSUPPORTED.into())
+    }
+    fn abort(&mut self) {}
+}
+/// 창 고정 중 운영체제가 알려 준 결과.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinError {
+    AccessDenied,
+    Gone,
+    Unsupported,
+    Other(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BorderStyle {
+    pub thickness_px: u32,
+    pub color_rgb: u32,
+}
+
+pub trait WindowPinner: Send {
+    fn candidate(&self, _hwnd: u64) -> Option<ink_domain::topmost::CandidateWindow> { None }
+    fn forget_destroyed(&mut self, _hwnd: u64) {}
+    fn foreground(&self) -> Option<ink_domain::topmost::CandidateWindow> { None }
+    fn pin(&mut self, _hwnd: u64, _border: BorderStyle) -> Result<(), PinError> { Err(PinError::Unsupported) }
+    fn unpin(&mut self, _hwnd: u64) -> Result<(), PinError> { Err(PinError::Unsupported) }
+    fn update_border_style(&mut self, _border: BorderStyle) {}
+    fn cleanup_orphans(&mut self) -> usize { 0 }
+    fn unpin_all(&mut self) {}
+    /// 창이 살아 있고 아직 우리 고정 표시를 가졌는지 확인한다.
+    fn is_alive(&self, _hwnd: u64) -> bool { false }
+    fn play_pin_sound(&self) {}
+}
+
+#[derive(Default)]
+pub struct UnsupportedWindowPinner;
+impl WindowPinner for UnsupportedWindowPinner {}

@@ -1,0 +1,87 @@
+# 푸시마다: 순수 크레이트·인식 재생(ubuntu) + Windows·맥 어댑터 빌드·clippy + UI 시험·진척도 보고서 검사.
+# 공개 저장소라 러너 시간은 무료. OS 화면이 필요한 시험(실제 앱·M1 진입 시간)은 각 개발 PC에서 따로 잰다.
+name: ci
+on:
+  push:
+    branches: [feat/foundation, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: 시험(도메인·유스케이스·V·저장소·가짜·재생)
+        run: cargo test -p ink-domain -p ink-app -p ink-vision -p ink-store -p ink-platform-fake
+      - name: clippy
+        run: cargo clippy -p ink-domain -p ink-app -p ink-vision -p ink-store -p ink-platform-fake --all-targets -- -D warnings
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # 실제 화면(UIA·모니터)이 필요한 ink-platform-windows 시험은 돌리지 않고 빌드·clippy만
+      - name: 시험(플러그인 포함)
+        run: cargo test --workspace --exclude screen-ink --exclude ink-platform-windows
+      - name: 크롬·웹뷰2의 V 단독 첫 강조 적중률 80% 검사
+        run: cargo run -p ink-platform-fake --bin recog-replay -- --vision-only --filter "RB-01,RB-03" --min-top1 80
+      - name: 새 장면 인식 Top-1 80% 검사
+        run: |
+          cargo run -p ink-platform-fake --bin recog-replay -- --holdout --min-top1 80
+          cargo run -p ink-platform-fake --bin recog-replay -- --holdout-dir bench/recog/holdout2 --min-top1 80
+      - name: clippy(Windows 어댑터·플러그인 포함)
+        run: |
+          cargo clippy --workspace --exclude screen-ink --all-targets -- -D warnings
+          cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater --all-targets -- -D warnings
+      # ink-platform-windows 중 화면을 쓰지 않는 순수 판정만(DPI 보정·MSAA 걸음·확대경·패키지·업데이터)
+      - name: 시험(Windows 어댑터 순수 판정 · Store 및 exe-updater 양쪽)
+        run: |
+          cargo test -p ink-platform-windows --lib -- dpi:: msaa:: magnifier:: package:: time::
+          cargo test -p ink-platform-windows --features exe-updater --lib -- dpi:: msaa:: magnifier:: package:: time:: updater::
+          cargo test -p ink-platform-windows --test rb15_16
+      # 저장소 작업 공간 밖 시험 도구(RB-04·RB-20 시험 앱, Snipaste 판독)
+      - name: clippy(시험 도구)
+        run: |
+          cargo clippy --manifest-path bench/recog/tools/rb04-win32/Cargo.toml -- -D warnings
+          cargo clippy --manifest-path bench/recog/tools/rb20-frozen/Cargo.toml -- -D warnings
+          cargo clippy --manifest-path bench/recog/tools/snipaste-diff/Cargo.toml -- -D warnings
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # Windows에서 고친 공통 코드가 맥 빌드를 깨지 않는지
+      - name: clippy(맥 어댑터·플러그인 포함)
+        run: cargo clippy --workspace --exclude screen-ink --exclude ink-platform-windows --all-targets -- -D warnings
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run i18n:check
+      - run: npm test
+      - run: npm run check
+      - name: 진척도 보고서가 원본과 같은지
+        run: node scripts/progress.mjs --check

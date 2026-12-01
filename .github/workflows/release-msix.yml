@@ -1,0 +1,385 @@
+# Windows Store(MSIX, exe-updater 제외) · NSIS(.exe) · Portable(.zip) · SignPath + minisign 릴리스 파이프라인 (PRD 12).
+#
+# 서명 순서 (P0 불변):
+#   1. Store 무서명 MSIX (target-store, --features store-build, 외부 업데이터 문자열 0건 검증)
+#   2. Direct MSIX 심사 증거 아티팩트 (target-store, 수동 실행 전용 · 태그 빌드 제외 · 공개 Draft 미첨부)
+#   3. Windows EXE/Portable (--features exe-updater) → SignPath Authenticode (활성 시) → minisign 피드 서명
+#
+# 필수 Variables / Secrets:
+#   - Vars: SIGNPATH_ENABLED, SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG,
+#           SIGNPATH_SIGNING_POLICY_SLUG, SIGNPATH_PUBLISHER, STORE_PACKAGE_NAME, STORE_PUBLISHER
+#   - Secrets: SIGNPATH_API_TOKEN (SignPath 활성 시)
+#   - Environment `release-signing` Secret: SHOOKSHOK_UPDATER_PRIVATE_KEY (minisign K1 개인키)
+name: release-msix
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: '포장할 채널 (store | direct | both)'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - store
+          - direct
+      release_tag:
+        description: 'Direct MSIX(.appinstaller) 심사 아티팩트용 릴리스 태그 (비우면 앱 버전 사용)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-msix-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-mac:
+    uses: ./.github/workflows/release-mac.yml
+
+  package-msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 프런트엔드 의존성 설치
+        run: npm ci
+      - name: 프런트엔드 시험·타입·i18n 검사
+        run: |
+          npm run i18n:check
+          npm test
+          npm run check
+
+      # 1. Microsoft Store 전용 격리 빌드 (exe-updater 미포함, 별도 CARGO_TARGET_DIR)
+      - name: Store 전용 바이너리 빌드 (--no-bundle --features store-build)
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' || inputs.channel == 'direct' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target-store
+        run: npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features store-build
+
+      - name: Store PE 격리 검사 (외부 업데이터 문자열 0건 확인)
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' || inputs.channel == 'direct' }}
+        run: node scripts/release-verify.mjs --check-store-pe target-store/release/screen-ink.exe
+
+      - name: Microsoft Store용 무서명 MSIX 포장 및 검증
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' }}
+        shell: pwsh
+        env:
+          STORE_PACKAGE_NAME: ${{ vars.STORE_PACKAGE_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+        run: |
+          $options = @{
+            Channel = 'store'
+            SkipBuild = $true
+            ExePath = Join-Path $env:GITHUB_WORKSPACE 'target-store/release/screen-ink.exe'
+            OutDir = Join-Path $env:GITHUB_WORKSPACE 'dist/msix/store'
+            Verify = $true
+          }
+          if ($env:STORE_PACKAGE_NAME) {
+            $options.PackageName = $env:STORE_PACKAGE_NAME
+          }
+          if ($env:STORE_PUBLISHER) {
+            $options.Publisher = $env:STORE_PUBLISHER
+          }
+          & .\scripts\package-msix.ps1 @options
+
+      - name: 스토어용 MSIX 내부 PE 격리 확인
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' }}
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem -Path dist/msix/store -Filter '*.msix' -File | Select-Object -First 1
+          if (-not $msix) { throw 'Store MSIX 산출물이 없습니다.' }
+          node scripts/release-verify.mjs --check-store-pe $msix.FullName
+
+      - name: 스토어용 MSIX 아티팩트 업로드
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'store' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-msix-store
+          path: dist/msix/store/*.msix
+          if-no-files-found: error
+
+      # 2. Direct MSIX 심사 증거 아티팩트 — 수동 실행(workflow_dispatch) 전용. 태그 빌드에서는 돌지 않는다.
+      - name: Direct MSIX 포장 및 검증 (SignPath 심사 증거용)
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.channel == 'both' || inputs.channel == 'direct') }}
+        shell: pwsh
+        env:
+          SIGNPATH_PUBLISHER: ${{ vars.SIGNPATH_PUBLISHER }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          $options = @{
+            Channel = 'direct'
+            SkipBuild = $true
+            ExePath = Join-Path $env:GITHUB_WORKSPACE 'target-store/release/screen-ink.exe'
+            OutDir = Join-Path $env:GITHUB_WORKSPACE 'dist/msix/direct'
+            EmitAppInstaller = $true
+            Verify = $true
+          }
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $options.ReleaseTag = $env:GITHUB_REF_NAME
+          } elseif ($env:INPUT_TAG) {
+            $options.ReleaseTag = $env:INPUT_TAG
+          }
+          if ($env:SIGNPATH_PUBLISHER) {
+            $options.Publisher = $env:SIGNPATH_PUBLISHER
+          }
+          & .\scripts\package-msix.ps1 @options
+
+      - name: Direct 무서명 MSIX 아티팩트 업로드 (CI 증거)
+        id: upload-direct-unsigned
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.channel == 'both' || inputs.channel == 'direct') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-msix-direct-unsigned
+          path: |
+            dist/msix/direct/*.msix
+            dist/msix/direct/shookshok.appinstaller
+          if-no-files-found: error
+
+      - name: SignPath Foundation 코드 서명 요청 (MSIX 증거)
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && github.event_name == 'workflow_dispatch' && (inputs.channel == 'both' || inputs.channel == 'direct') }}
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}'
+          artifact-configuration-slug: 'msix'
+          github-artifact-id: '${{ steps.upload-direct-unsigned.outputs.artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: 'dist/msix/direct-signed'
+
+      # 3. Direct NSIS & Portable 빌드 (--features exe-updater)
+      - name: Windows EXE 바이너리 빌드 (--no-bundle --features exe-updater)
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        shell: pwsh
+        env:
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+        run: |
+          $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode' } else { 'exe-updater' }
+          npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features $features
+          if ($LASTEXITCODE -ne 0) { throw "exe-updater 빌드 실패 ($LASTEXITCODE)" }
+
+      - name: Portable ZIP 포장 (NSIS 패치 전 순수 PE)
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        shell: pwsh
+        run: |
+          & .\scripts\package-portable.ps1 -ExePath 'target/release/screen-ink.exe' -OutDir 'dist/portable'
+
+      - name: Portable ZIP 아티팩트 업로드
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-portable-unsigned
+          path: dist/portable/*.zip
+          if-no-files-found: error
+
+      - name: Windows NSIS 설치본 빌드 (--bundles nsis --features exe-updater)
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        shell: pwsh
+        env:
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+        run: |
+          $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode' } else { 'exe-updater' }
+          npm.cmd run tauri -w @screen-ink/app -- build --bundles nsis --features $features
+          if ($LASTEXITCODE -ne 0) { throw "NSIS 번들 빌드 실패 ($LASTEXITCODE)" }
+
+      - name: 직접 배포용 무서명 NSIS 설치본 아티팩트 업로드
+        id: upload-nsis-unsigned
+        if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-nsis-unsigned
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+      - name: SignPath Foundation 코드 서명 요청 (NSIS)
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && github.event_name == 'push' }}
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}'
+          artifact-configuration-slug: 'nsis'
+          github-artifact-id: '${{ steps.upload-nsis-unsigned.outputs.artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: 'dist/nsis-signed'
+
+      - name: SignPath 서명 완료 NSIS 설치본 아티팩트 업로드
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && github.event_name == 'push' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-nsis-signed
+          path: dist/nsis-signed/*.exe
+          if-no-files-found: error
+
+      - name: SignPath 미설정 안내 (건너뜀)
+        if: ${{ vars.SIGNPATH_ENABLED != 'true' }}
+        shell: pwsh
+        run: |
+          Write-Host "SignPath 서명이 비활성 상태입니다(vars.SIGNPATH_ENABLED != 'true') — 다리판/무서명 흐름으로 진행합니다."
+
+  sign-feeds:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [package-msix]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: screen-ink-*
+          path: artifacts
+
+      - name: latest-win-exe.json · minisign 서명 · SHA256SUMS.txt 생성 및 검증
+        shell: bash
+        env:
+          SHOOKSHOK_UPDATER_PRIVATE_KEY: ${{ secrets.SHOOKSHOK_UPDATER_PRIVATE_KEY }}
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+          GITHUB_RUN_NUM: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SHOOKSHOK_UPDATER_PRIVATE_KEY:-}" ]]; then
+            echo "::warning::SHOOKSHOK_UPDATER_PRIVATE_KEY 시크릿이 설정되지 않아 피드 서명(latest-win-exe.json)을 건너뛰었습니다."
+            exit 0
+          fi
+
+          version="${GITHUB_REF_NAME#v}"
+          nsis_dir="artifacts/screen-ink-nsis-unsigned"
+          auth_policy="optional"
+          if [[ "${SIGNPATH_ENABLED:-}" == "true" ]]; then
+            nsis_dir="artifacts/screen-ink-nsis-signed"
+            auth_policy="required"
+          fi
+          nsis_file=$(find "$nsis_dir" -maxdepth 1 -name '*.exe' | head -n 1)
+          portable_file=$(find artifacts/screen-ink-portable-unsigned -maxdepth 1 -name '*.zip' | head -n 1)
+          test -s "$nsis_file"
+          test -s "$portable_file"
+
+          prev_raw=$(curl -fsSL --max-time 10 "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest-win-exe.json" 2>/dev/null || true)
+          prev_seq=$(printf '%s' "$prev_raw" | jq -r '.release_seq // 0' 2>/dev/null || echo 0)
+          prev_seq=${prev_seq:-0}
+          seq=$(( GITHUB_RUN_NUM > prev_seq ? GITHUB_RUN_NUM : prev_seq + 1 ))
+          notes_file="docs/release/notes-${version}.md"
+          extra_args=()
+          if [[ -f "$notes_file" ]]; then
+            extra_args+=(--notes-file "$notes_file")
+          fi
+
+          mkdir -p out-stage
+          cp "$nsis_file" out-stage/
+          cp "$portable_file" out-stage/
+
+          node scripts/sign-release-feeds.mjs \
+            --version "$version" \
+            --release-seq "$seq" \
+            --nsis "$nsis_file" \
+            --portable "$portable_file" \
+            --authenticode-policy "$auth_policy" \
+            --out-dir out-stage \
+            "${extra_args[@]}"
+
+          store_msix=$(find artifacts/screen-ink-msix-store -maxdepth 1 -name '*.msix' | head -n 1 || true)
+          verify_args=(--local out-stage --tag "$GITHUB_REF_NAME")
+          if [[ -n "$store_msix" && -f "$store_msix" ]]; then
+            verify_args+=(--store-msix "$store_msix")
+          fi
+          node scripts/release-verify.mjs "${verify_args[@]}"
+
+          mkdir -p dist-feeds
+          cp out-stage/latest-win-exe.json out-stage/latest-win-exe.json.minisig out-stage/SHA256SUMS.txt dist-feeds/
+
+      - name: 서명된 피드 아티팩트 업로드
+        if: ${{ hashFiles('dist-feeds/latest-win-exe.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-win-feeds
+          path: dist-feeds/*
+          if-no-files-found: error
+
+  attach-draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [package-msix, sign-feeds, package-mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: screen-ink-*
+          path: packages
+
+      - name: 공개 허용 Windows 자산만 해당 태그의 릴리스 초안에 첨부 (금지 목록 제외)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+        run: |
+          set -euo pipefail
+          nsis_dir="packages/screen-ink-nsis-unsigned"
+          if [[ "${SIGNPATH_ENABLED:-}" == "true" ]]; then
+            nsis_dir="packages/screen-ink-nsis-signed"
+          fi
+
+          files=()
+          while IFS= read -r -d '' f; do files+=("$f"); done < <(find "$nsis_dir" -maxdepth 1 -name '*.exe' -print0)
+          while IFS= read -r -d '' f; do files+=("$f"); done < <(find packages/screen-ink-portable-unsigned -maxdepth 1 -name '*.zip' -print0)
+          if [[ -d packages/screen-ink-win-feeds ]]; then
+            while IFS= read -r -d '' f; do files+=("$f"); done < <(find packages/screen-ink-win-feeds -maxdepth 1 -type f -print0)
+          fi
+
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "첨부할 Windows 산출물이 없습니다."
+            exit 1
+          fi
+          for file in "${files[@]}"; do
+            test -s "$file"
+            base=$(basename "$file")
+            if [[ "$base" == "latest-win.json" || "$base" == *.msix || "$base" == *.appinstaller ]]; then
+              echo "금지된 자산이 Draft 첨부 대상에 포함됨: $base"
+              exit 1
+            fi
+          done
+
+          if gh release view "$GITHUB_REF_NAME" --json isDraft,assets > release.json; then
+            jq -e '.isDraft' release.json >/dev/null || { echo "::notice::이미 공개된 릴리스라 첨부하지 않습니다(산출물은 이 실행에 남음)."; exit 0; }
+            for file in "${files[@]}"; do
+              name=$(basename "$file")
+              if jq -e --arg name "$name" '.assets[] | select(.name == $name)' release.json >/dev/null; then
+                digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+                jq -e --arg name "$name" --arg digest "$digest" '.assets[] | select(.name == $name and .digest == $digest)' release.json >/dev/null || { echo "기존 초안의 $name 내용이 다릅니다."; exit 1; }
+              else
+                gh release upload "$GITHUB_REF_NAME" "$file"
+              fi
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes "Windows NSIS · Portable · 서명 피드 산출물입니다. release:verify --draft 검증 및 Mac 서명 번들 합류 후 수동으로 공개하세요." "${files[@]}"
+          fi

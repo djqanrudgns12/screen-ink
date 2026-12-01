@@ -1,0 +1,2019 @@
+// FakeInkClient — 브라우저 미리보기·UI 시험용. 확정본 v1과 단축키 카탈로그를 그대로 쓰고,
+// "이 PC에 Snipaste가 켜져 있다"는 장면(F04 시안)을 흉내 낸다. 판정은 단순화본(진짜는 Rust ink-domain).
+import defaults from '../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
+import catalog from '../../../docs/shortcuts/catalog-v1.json' with { type: 'json' };
+
+const SNIPASTE = new Set(['F1', 'F3', 'Shift+F1']);
+const SUGGEST_WIN = ['Ctrl+Alt+1', 'Ctrl+Alt+2', 'Ctrl+Alt+3', 'Alt+Shift+2', 'Alt+Shift+3', 'Ctrl+Shift+F1', 'Alt+Shift+F1', 'Ctrl+Alt+Q'];
+const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shift+2', 'Option+Shift+3', 'Cmd+Shift+F1', 'Option+Shift+F1', 'Cmd+Option+Q'];
+
+function defaultSettingsFor(platform, lang = 'ko') {
+  const isMac = platform === 'macos';
+  return {
+    'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
+    'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
+    'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
+    'output.folder': isMac ? '~/Pictures/Shookshok' : 'C:\\Users\\…\\Pictures\\Shookshok', 'output.template': '수업_{yyyy}{MM}{dd}_{n}',
+    'output.format': 'png', 'output.quality': 'balanced', 'output.scaleMode': 'native', 'output.dateSubfolder': false,
+    'record.fps': 30, 'record.quality': 'standard', 'record.maxResolution': 'original', 'record.mic': false, 'record.micDevice': '', 'record.cursor': true, 'record.firstHintDone': false, 'capture.delay': 3,
+    'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
+    'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
+    'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
+    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
+    'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
+    'onboarding.done': false, 'onboarding.step': 0,
+    'keyboard.fkeyVerified': '',
+    'topmost.border': 4, 'topmost.sound': false,
+    'pin.themeMode': 'single',
+    'pin.theme': 'frosted-tahoe',
+    'pin.mixPool': ['frosted-tahoe', 'butter-note', 'sage-botanical', 'lavender-mist'],
+    'pin.kindThemes': { text: 'butter-note', image: 'studio-window', color: 'frosted-tahoe' },
+    'pin.imageFrame': 'auto',
+    'timer.defaultFace': 'aperture',
+    'timer.defaultDurationSec': 300,
+    'timer.fontId': 'mono',
+    'timer.titleScale': 100,
+    'timer.noteScale': 100,
+    'timer.noteAlign': 'auto',
+    'timer.layoutFocus': 'balanced',
+    'timer.volume': 80,
+    'timer.muted': false,
+    'timer.tickEnabled': false,
+    'timer.tickSound': 'clock-closeup',
+    'timer.warningEnabled': true,
+    'timer.warningSound': 'double-beep',
+    'timer.warningLeadSec': 10,
+    'timer.warningDurationSec': 5,
+    'timer.endEnabled': true,
+    'timer.endSound': 'winning-chimes',
+    'timer.swissStepMode': false,
+    'timer.excludeFromCapture': false,
+  };
+}
+
+const CAPTURE_ISLAND = {
+  region: { text: '범위 캡처', variant: 'region', hints: [{ key: '휠', label: '넓히기·좁히기' }, { key: 'Tab', label: '창' }, { key: 'Enter', label: '복사' }, { key: 'Esc', label: '취소' }] },
+  window: { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: 'F2', label: '활성 창' }, { key: 'Esc', label: '취소' }] },
+  record: { text: '녹화 범위', variant: 'region', hints: [{ key: '드래그', label: '범위' }, { key: '클릭', label: '모니터' }, { key: 'Esc', label: '취소' }] },
+};
+const CAPTURE_ACTION = { 'capture.region': 'region', 'capture.window': 'window', 'record.toggle': 'record' };
+const DRAW_ACTION = { draw: 'draw', board: 'board', 'draw.restore': 'restore' };
+const DRAW_TOOLS = { pen: '펜', marker: '형광펜', text: '글자', select: '고르기', eraser: '지우개', pan: '손' };
+const BOARD_SHORT_KO = {
+  'white-dot': '도트 화이트', 'white-frame': '실버 화이트', 'paper-dot': '아이보리 도트', 'paper-grid': '모눈 노트', 'paper-ruled': '줄 노트',
+  'green-chalk': '초록 칠판', 'green-wood': '원목 칠판', 'black-slate': '블랙 슬레이트', 'black-dot': '다크 도트', 'blue-dot': '네이비 도트',
+};
+const BOARD_SHORT_EN = {
+  'white-dot': 'Dot White', 'white-frame': 'Silver White', 'paper-dot': 'Ivory Dot', 'paper-grid': 'Grid Paper', 'paper-ruled': 'Ruled Paper',
+  'green-chalk': 'Green Chalk', 'green-wood': 'Wood Chalk', 'black-slate': 'Black Slate', 'black-dot': 'Dark Dot', 'blue-dot': 'Navy Dot',
+};
+const LIGHT_BOARDS = new Set(['white-dot', 'white-frame', 'paper-dot', 'paper-grid', 'paper-ruled']);
+const normalizeBoardBg = (bg) => {
+  if (bg === 'white') return 'white-dot';
+  if (bg === 'black') return 'black-slate';
+  if (bg === 'frame' || bg in BOARD_SHORT_KO) return bg;
+  return 'white-dot';
+};
+const fallbackBoardPenHex = (code, bg) => {
+  if (LIGHT_BOARDS.has(bg)) {
+    return ({ R: '#E5484D', Y: '#B45309', G: '#15803D', O: '#C2410C', B: '#2563EB', L: '#15803D', W: '#1A1A1A', K: '#1A1A1A' })[code] || '#1A1A1A';
+  }
+  return ({ R: '#FCA5A5', Y: '#FDE047', G: '#6EE7B7', O: '#FB923C', B: '#93C5FD', L: '#86EFAC', W: '#FFFFFF', K: '#FFFFFF' })[code] || '#FFFFFF';
+};
+const RESTORE_TEXT = { same: '이전 판서를 불러왔어요', rescaled: '배율이 바뀌어 크기를 맞췄어요', differentMonitor: '다른 모니터라 불러올 수 없어요', none: '불러올 판서가 없어요' };
+
+/** InkDocument 항목 수(쪽마다 items) — Rust ink_items와 같은 규칙. */
+const inkItems = (doc) => {
+  const count = (v) => (Array.isArray(v?.items) ? v.items.length : 0);
+  return Array.isArray(doc?.pages) ? doc.pages.reduce((n, p) => n + count(p), 0) : count(doc);
+};
+
+/**
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean}} [opts]
+ *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
+ */
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false } = {}) {
+  const isMac = platform === 'macos';
+  const suggestPool = isMac ? SUGGEST_MAC : SUGGEST_WIN;
+  const combos = Object.fromEntries(Object.entries(defaults.slots).map(([id, v]) => [id, (isMac ? v.mac : v.win) || '']));
+  const settings = defaultSettingsFor(platform, lang);
+  let settingsRevision = 1;
+  let timerAudioOwner = 'ink-timer-1';
+  let lastEndSoundAt = 0;
+  /** @type {import('./index.js').KeyboardState} */
+  const defaultKb = isMac
+    ? {
+        fkeyStatus: 'macMediaDefault',
+        macFnState: false,
+        hasApple: true,
+        hasThirdParty: false,
+        logiOptionsRunning: false,
+        logiOptionsInstalled: false,
+        karabinerRunning: false,
+        verified: false,
+        fingerprint: 'mac|fn=0|dev=builtin',
+      }
+    : {
+        fkeyStatus: 'unknown',
+        hasApple: false,
+        hasThirdParty: false,
+        logiOptionsRunning: false,
+        logiOptionsInstalled: false,
+        karabinerRunning: false,
+        verified: false,
+        fingerprint: 'win|fn=u|dev=builtin',
+      };
+  let kb = { ...defaultKb, ...(keyboard ?? {}) };
+  const initialFkeyStatus = kb.fkeyStatus;
+  /** @type {{ screen: boolean, accessibility: boolean, screenRevoked: boolean, accessibilityRevoked: boolean } | undefined} */
+  let perms = permissions
+    ? {
+        screen: Boolean(permissions.screen),
+        accessibility: Boolean(permissions.accessibility),
+        screenRevoked: Boolean(permissions.screenRevoked),
+        accessibilityRevoked: Boolean(permissions.accessibilityRevoked),
+      }
+    : platform === 'macos'
+      ? { screen: true, accessibility: true, screenRevoked: false, accessibilityRevoked: false }
+      : undefined;
+  const pendingPerms = { screen: false, accessibility: false };
+  /** 캡처 핀 흉내: id → {kind, w, h, zoom, themeId, imageFrame, layoutRev, ...} */
+  const pins = new Map();
+  let pinSeq = 0;
+  let pinMixCursor = 0;
+  const PIN_THEME_LIST = ['frosted-tahoe', 'obsidian-glass', 'butter-note', 'mist-slate', 'studio-window', 'sage-botanical', 'lavender-mist'];
+  const normalizePinTheme = (id) => (PIN_THEME_LIST.includes(id) ? id : 'frosted-tahoe');
+  const normalizeImageFrame = (f) => (['auto', 'theme', 'none'].includes(f) ? f : 'auto');
+  const effectiveMixPool = () => {
+    const raw = Array.isArray(settings['pin.mixPool']) ? settings['pin.mixPool'].filter((t) => PIN_THEME_LIST.includes(t)) : [];
+    return raw.length > 0 ? raw : [normalizePinTheme(settings['pin.theme'])];
+  };
+  const themeForKind = (kind) => {
+    const kt = settings['pin.kindThemes'] ?? {};
+    if (kind === 'text') return normalizePinTheme(kt.text);
+    if (kind === 'color') return normalizePinTheme(kt.color);
+    return normalizePinTheme(kt.image);
+  };
+  const pickThemeForNewPin = (kind) => {
+    const mode = settings['pin.themeMode'];
+    if (mode === 'mix-sequential') {
+      const pool = effectiveMixPool();
+      const picked = pool[pinMixCursor % pool.length];
+      pinMixCursor += 1;
+      return picked;
+    }
+    if (mode === 'mix-random') {
+      const pool = effectiveMixPool();
+      return pool[Math.floor(Math.random() * pool.length)];
+    }
+    if (mode === 'by-kind') return themeForKind(kind);
+    return normalizePinTheme(settings['pin.theme']);
+  };
+  const reconcilePinTheme = (curTheme, kind) => {
+    const mode = settings['pin.themeMode'];
+    if (mode === 'mix-sequential' || mode === 'mix-random') {
+      const pool = effectiveMixPool();
+      return pool.includes(curTheme) ? curTheme : pool[0];
+    }
+    if (mode === 'by-kind') return themeForKind(kind);
+    return normalizePinTheme(settings['pin.theme']);
+  };
+  const syncPinStyles = () => {
+    const frame = normalizeImageFrame(settings['pin.imageFrame']);
+    for (const [id, p] of pins) {
+      const nextTheme = reconcilePinTheme(p.themeId, p.kind);
+      if (nextTheme !== p.themeId || frame !== p.imageFrame) {
+        p.themeId = nextTheme;
+        p.imageFrame = frame;
+        p.layoutRev = (p.layoutRev ?? 1) + 1;
+        emit({ type: 'pinStyle', id, themeId: p.themeId, imageFrame: p.imageFrame, layoutRev: p.layoutRev });
+      }
+    }
+  };
+  const history = [];
+  const recent = [];
+  const recentTtl = 30 * 60 * 1000;
+  let recentSeq = 0;
+
+  function forgetRecent() {
+    for (const entry of recent) clearTimeout(entry.timer);
+    recent.length = 0;
+  }
+
+  function rememberCapture(rect) {
+    const id = ++recentSeq;
+    const at = Date.now();
+    const thumb = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${rect.x} ${rect.y} ${rect.w} ${rect.h}"><rect width="1920" height="1080" fill="#dedad4"/><rect x="240" y="120" width="1440" height="820" fill="#faf8f4"/><path d="M350 380h680m-680 50h480" stroke="#aaa49b" stroke-width="12"/></svg>`;
+    const thumbUrl = `data:image/svg+xml,${encodeURIComponent(thumb)}`;
+    const centered = { ...rect, x: (1920 - rect.w) / 2, y: (1080 - rect.h) / 2 };
+    const placed = thumb.replace('<svg ', `<svg x="${centered.x}" y="${centered.y}" width="${rect.w}" height="${rect.h}" `);
+    const canvas = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080"><rect width="1920" height="1080"/>${placed}</svg>`;
+    const drawUrl = `data:image/svg+xml,${encodeURIComponent(canvas)}`;
+    const timer = setTimeout(() => {
+      const index = recent.findIndex((entry) => entry.id === id);
+      if (index >= 0) {
+        recent.splice(index, 1);
+        changed();
+      }
+    }, recentTtl);
+    timer.unref?.();
+    recent.unshift({ id, at, rect: centered, thumbUrl, drawUrl, timer });
+    if (recent.length > 5) clearTimeout(recent.pop().timer);
+  }
+
+  const subs = new Set();
+  const channelSubs = new Map();
+  let captureEpoch = 0;
+  let hotkeysEnabled = true;
+  /** 단축키 녹화 중(전역 키를 풀어 둔 흉내) — 시험이 `isShortcutCapturing()`으로 본다 */
+  let shortcutCapturing = false;
+  let mode = { mode: 'idle' };
+  let sessionSeq = 0;
+  /** @type {any} 가짜 고르기 상태(세션마다 새로) */
+  let capture = null;
+  /** @type {string | null} 마지막 단색 HEX 결과(칩 클릭 흉내) */
+  let lastHex = null;
+  const readyLog = [];
+  // 판서 흉내: 지금 세션·보관 한 장·먼저 끝낸 세션(늦은 끝 대기)·섬 값·명령 기록
+  /** @type {any} */
+  let drawSession = null;
+  /** @type {any} */
+  let kept = null;
+  /** @type {{session: number, board: boolean, quiet: boolean} | null} */
+  let ended = null;
+  /** @type {{color: string, penHex?: string | null, tool: string, widthPx: number, zoom: number, pageIndex: number, pageCount: number, background: string, idleDim?: boolean, avoid?: boolean, suggestion?: string | null}} */
+  let look = { color: 'R', penHex: null, tool: 'pen', widthPx: 4, zoom: 1, pageIndex: 0, pageCount: 1, background: 'frame', idleDim: undefined, avoid: undefined, suggestion: null };
+  /** @type {any[]} */
+  const drawLog = [];
+  let exportSeq = 0;
+  let latestCopySeq = 0;
+  const reservedExports = new Map();
+  let saveSeq = 0;
+  /** 실시간 확대 흉내(Alt+2): 배율만 쥐고 1920×1080 가운데를 비춘다 */
+  let zoomScale = 0;
+  let zoomLocked = false;
+  let suspendedZoomScale = 0;
+  /** 이어받기 흉내(3e-handoff): 결과 섬 [판서로]가 쓸 방금 고른 범위(다음 모드 진입이면 버림) */
+  let lastRange = null;
+  /** 다음 판서 진입의 시작 보기(확대 → 판서 · [판서로]) */
+  let nextView = null;
+  let nextFrameUrl = null;
+  /**
+   * 캡처 주석(4.9 · R2-UNDO-1) 흉내: 창(모니터) → 주석 개수·스냅숏, 부탁 순번·기다리는 부탁, 받은 답(시험용).
+   * @type {{ session: number, tool: string | null, items: Map<number, number>, snapshots: Map<number, any>, depths: Map<number, { u: number, r: number }>, undoStack: number[], redoStack: number[], seq: number, pending: { request: any, expected: Set<number>, received: Set<number> } | null, answers: any[], bypass: boolean }}
+   */
+  const annot = { session: 0, tool: null, items: new Map(), snapshots: new Map(), depths: new Map(), undoStack: [], redoStack: [], seq: 0, pending: null, answers: [], bypass: false };
+  /** @type {{ kind: 'region'|'window'|'record', rect: any, items: Map<number, number>, snapshots: Map<number, any>, at: number } | null} */
+  let discarded = null;
+  /** @type {any[]} */
+  const diagLog = [];
+  const annotated = () => mode.mode === 'capture' && annot.session === mode.session && [...annot.items.values()].some((n) => n > 0);
+  /** 주석 없이(또는 답을 받은 뒤) 그 결과를 지금 경로로 */
+  const runPlain = async (self, action) => {
+    annot.bypass = true;
+    try {
+      await self.captureInput({ type: 'command', name: action });
+    } finally {
+      annot.bypass = false;
+    }
+  };
+
+  const ACT_CAPTURE_HOVER = 1;
+  const ACT_CAPTURE_CONFIRMED = 2;
+  const ACT_CAPTURE_ANNOT = 4;
+  const ACT_DRAW = 8;
+  const ACT_ZOOM = 16;
+  const ACT_GLOBAL = 31;
+  const CAPTURE_RANGE_IDS = new Set(['c-last', 'c-prev', 'c-next']);
+  const F1_CONFIRMED_ANNOT_DRAW = new Set([
+    'd-line', 'd-rect', 'd-ellipse', 'd-arrow', 'd-mosaic',
+    'd-pen', 'd-marker', 'd-text', 'd-eraser', 'd-style', 'd-undo', 'd-redo', 'd-clear',
+  ]);
+  const F1_ANNOT_ONLY_DRAW = new Set([
+    'd-red', 'd-yellow', 'd-green', 'd-orange', 'd-blue', 'd-lime',
+    'd-color-white', 'd-color-black', 'd-wup', 'd-wdown',
+  ]);
+  const slotMask = (slot) => {
+    if (slot.scope === 'capture') {
+      if (slot.id === 'c-detect' || slot.id === 'c-color') return ACT_CAPTURE_HOVER;
+      if (CAPTURE_RANGE_IDS.has(slot.id)) return ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED;
+      if (slot.id === 'c-pin') return ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT;
+      return ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT;
+    }
+    if (slot.scope === 'draw') {
+      if (F1_CONFIRMED_ANNOT_DRAW.has(slot.id)) return ACT_DRAW | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT;
+      if (F1_ANNOT_ONLY_DRAW.has(slot.id)) return ACT_DRAW | ACT_CAPTURE_ANNOT;
+      return ACT_DRAW;
+    }
+    if (slot.scope === 'zoom') return ACT_ZOOM;
+    return ACT_GLOBAL;
+  };
+  const primaryCopy = isMac ? 'Cmd+C' : 'Ctrl+C';
+  const judge = (slot, combo) => {
+    if (!combo) return { status: 'off' };
+    const m = slotMask(slot);
+    const dup = catalog.slots.find((o) => o.id !== slot.id && combos[o.id] === combo && (m & slotMask(o)) !== 0);
+    if (dup) return { status: 'conflict', reason: `‘${dup.label}’과 겹쳐요`, owner: '슉쇽' };
+    if (slot.scope !== 'global') {
+      if (combo === primaryCopy && slot.id !== 'c-copy' && (m & (ACT_CAPTURE_HOVER | ACT_CAPTURE_CONFIRMED | ACT_CAPTURE_ANNOT)) !== 0) {
+        return { status: 'conflict', reason: `${primaryCopy}는 늘 복사예요`, owner: '슉쇽' };
+      }
+      if (combo === 'Esc' && slot.id !== 'c-cancel' && slot.id !== 'd-exit' && slot.id !== 'z-exit') {
+        return { status: 'conflict', reason: 'Esc는 늘 닫기·끝내기예요', owner: '슉쇽' };
+      }
+      if (combo === 'Tab' && slot.id !== 'c-detect' && (m & (ACT_CAPTURE_ANNOT | ACT_DRAW)) !== 0) {
+        return { status: 'conflict', reason: 'Tab은 창·원 전환에 쓰여요', owner: '슉쇽' };
+      }
+    }
+    if (slot.scope === 'global' && snipasteRunning && SNIPASTE.has(combo)) {
+      const english = settings['general.lang'] === 'en';
+      return {
+        status: 'conflict',
+        reason: english ? 'Another capture app is using this shortcut' : '다른 캡처 앱이 먼저 쓰고 있어요',
+        owner: english ? 'Another capture app' : '다른 캡처 앱',
+      };
+    }
+    if (slot.scope === 'global' && /^[A-Z0-9]$/.test(combo)) return { status: 'conflict', reason: '글자 하나는 전역 키로 쓸 수 없어요' };
+    if (isMac && slot.scope === 'global' && /^F([1-9]|1[0-9]|2[0-4])$/i.test(combo.split('+').at(-1) || '') && kb.fkeyStatus !== 'standardConfirmed') {
+      const english = settings['general.lang'] === 'en';
+      return {
+        status: 'warn',
+        reason: kb.fkeyStatus === 'macThirdPartyUnverified' && kb.vendorHint === 'logitech'
+          ? (english ? 'Logitech keyboards may need Fn+Esc or Logi Options+' : '로지텍 키보드는 Fn+Esc 또는 Logi Options+ 설정이 필요할 수 있어요')
+          : (english ? 'On Mac, press fn with F keys' : '맥 키보드는 F키에 fn을 함께 눌러야 해요'),
+      };
+    }
+    return { status: 'ok' };
+  };
+  const rows = () => catalog.slots
+    .filter((s) => !(platform === 'macos' && s.windowsOnly))
+    .map((s) => ({ id: s.id, scope: s.scope, group: s.group, label: s.label, combo: combos[s.id], later: s.later, windowsOnly: s.windowsOnly, ...judge(s, combos[s.id]) }));
+  const state = () => {
+    const r = rows();
+    const bad = r.filter((x) => x.status === 'conflict' && x.scope === 'global');
+    const owners = [...new Set(bad.map((x) => x.owner))];
+    const hiddenPins = [...pins.values()].filter((p) => p.visible === false).length;
+    return {
+      platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
+      recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
+        .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.1.0',
+      conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
+      readonly: false,
+      location: {
+        path: platform === 'macos' ? '~/Library/Application Support/Shookshok/settings.json' : 'C:\\Users\\…\\AppData\\Roaming\\Shookshok\\settings.json',
+        portable: false,
+        readOnly: false,
+      },
+      channel,
+      ...(autostartNotice ? { autostartNotice } : {}),
+      notices: [],
+      mode,
+      // 맥 권한(M10·R2-ONB) — 미리보기 ?perm=screen-off 등으로 넘긴다
+      ...(perms ? { permissions: { ...perms } } : {}),
+      // 녹화 마이크 권한(두 OS) — 미리보기 기본은 허용됨
+      microphone: 'granted',
+      keyboard: { ...kb },
+    };
+  };
+  // 가져오기 장면: 다른 PC/Mac에서 내보낸 파일(3개가 다름)
+  const IMPORT_FILE = {
+    'draw.width': 8,
+    'general.theme': 'dark',
+    'shortcuts.active': isMac ? 'Cmd+Option+F2' : 'Ctrl+Alt+F2',
+  };
+  const valueOf = (path) => (path.startsWith('shortcuts.') ? combos[path.slice(10)] : settings[path]);
+  const emit = (e) => subs.forEach((h) => h(e));
+  const island = (island) => emit({ type: 'island', island });
+  const changed = () => emit({ type: 'state', state: state() });
+  let toastSeq = 0;
+  /** @type {any} */
+  let lastToast = null;
+  /** @type {string | null} */
+  let lastSavedPath = null;
+  const resolveTargetFolder = (source) => {
+    const isQuick = source === 'quickScreen' || source === 'activeWindow' || source === 'windowPick';
+    if (isQuick && settings['capture.quickFolder']) return settings['capture.quickFolder'];
+    return settings['output.folder'];
+  };
+  const joinFolder = (folder, name) => (folder.endsWith('/') || folder.endsWith('\\') ? `${folder}${name}` : `${folder}${isMac ? '/' : '\\'}${name}`);
+  const estimateSavedBytes = (w, h, format, quality, scaleMode) => {
+    const px = Math.max(1, w * h) * (scaleMode === 'logical1x' ? 0.5 : 1);
+    const factor =
+      format === 'png'
+        ? 0.42
+        : format === 'webp'
+          ? quality === 'sharp' ? 0.14 : quality === 'compact' ? 0.05 : 0.08
+          : quality === 'sharp' ? 0.18 : quality === 'compact' ? 0.06 : 0.11;
+    return Math.max(512, Math.round(px * factor));
+  };
+  const emitCaptureToast = ({
+    kind,
+    source,
+    rect,
+    hex = null,
+    morphed = false,
+    canDraw = true,
+    savedName = null,
+    savedPath = null,
+    savedBytes = null,
+    format = undefined,
+    quality = undefined,
+    scaleMode = undefined,
+    canScale1x = true,
+  }) => {
+    const duration = settings['capture.toastDuration'] || '5s';
+    if (duration === 'off') return;
+    const fmt = format ?? String(settings['output.format'] || 'png');
+    const qual = quality ?? String(settings['output.quality'] || 'balanced');
+    const scale = scaleMode ?? String(settings['output.scaleMode'] || 'native');
+    const targetFolder = resolveTargetFolder(source);
+    const name = savedName ?? (kind !== 'copy' ? `수업_2026-03-04_09050${++saveSeq}.${fmt}` : null);
+    const fullPath = savedPath ?? (name ? joinFolder(targetFolder, name) : null);
+    if (fullPath) lastSavedPath = fullPath;
+    const bytes = kind !== 'copy' ? (savedBytes ?? estimateSavedBytes(rect.w, rect.h, fmt, qual, scale)) : undefined;
+    const toast = {
+      id: ++toastSeq,
+      kind,
+      source,
+      width: rect.w,
+      height: rect.h,
+      ...(frameUrl ? { thumbUrl: frameUrl } : {}),
+      ...(hex ? { hex } : {}),
+      ...(fullPath ? { savedPath: fullPath } : {}),
+      ...(name ? { savedName: name } : {}),
+      ...(bytes !== undefined ? { savedBytes: bytes } : {}),
+      format: fmt,
+      quality: qual,
+      scaleMode: scale,
+      canScale1x,
+      targetFolder,
+      fellBackPictures: false,
+      occludedIncluded: false,
+      morphed,
+      canDraw,
+      ...(canDraw && combos.draw ? { drawKey: combos.draw } : {}),
+      duration,
+    };
+    lastToast = toast;
+    emit({ type: 'captureToast', toast });
+  };
+
+  // ── 이동형 업데이트 팝업 시뮬레이션 ──
+  const defaultUpdateChannel =
+    platform === 'macos' ? 'mac-app' : channel === 'msix-direct' ? 'win-msix' : 'win-exe';
+  const defaultTotalBytes = platform === 'macos' ? 9017754 : 7759462;
+  /** @type {import('./index.js').UpdateState} */
+  let updateState = {
+    revision: 1,
+    offerId: `fake:1:1.1.0:${defaultUpdateChannel}`,
+    actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
+    status: 'available',
+    channel: defaultUpdateChannel,
+    currentVersion: '1.1.0',
+    nextVersion: '1.1.0',
+    releaseDate: '2026-12-05',
+    sizeBytes: defaultTotalBytes,
+    signatureState: 'trusted',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.1.0',
+    notes: {
+      highlights: [
+        '이동형 업데이트 팝업과 실시간 진행 보고 추가',
+        '고배율 모니터 F1 스마트 캡처 경계 인식 정밀화',
+      ],
+      changes: [
+        'Alt+2 실시간 확대 0.1× 미세 배율 전환 통일',
+        '4K 판서 내보내기 직후 Esc 종료 시 유실 방지',
+        '트레이 메뉴 한글 조합 중 키 이동 안정화',
+      ],
+    },
+    progress: {
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: defaultTotalBytes,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+    },
+    steps: {
+      feed: 'done',
+      download: 'wait',
+      verify: 'wait',
+      apply: 'wait',
+    },
+    error: null,
+  };
+  const checkResults = new Map();
+  /** @type {ReturnType<typeof setTimeout>[]} */
+  const updateTimers = [];
+  const clearUpdateTimers = () => {
+    while (updateTimers.length > 0) {
+      const id = updateTimers.pop();
+      if (id !== undefined) clearTimeout(id);
+    }
+  };
+  const emitUpdate = (bumpRevision = true) => {
+    if (bumpRevision) {
+      updateState = { ...updateState, revision: (updateState.revision ?? 0) + 1 };
+    }
+    emit({ type: 'update', update: structuredClone(updateState) });
+  };
+  const startFakeUpdateSequence = () => {
+    clearUpdateTimers();
+    const total = Number(updateState.sizeBytes) || defaultTotalBytes;
+    updateState = {
+      ...updateState,
+      status: 'downloading',
+      signatureState: 'trusted',
+      error: null,
+      progress: {
+        percent: 12,
+        downloadedBytes: Math.round(total * 0.12),
+        totalBytes: total,
+        speedBytesPerSec: 3250585,
+        etaSeconds: 2,
+      },
+      steps: { feed: 'done', download: 'active', verify: 'wait', apply: 'wait' },
+    };
+    emitUpdate();
+
+    const stages = [
+      { delay: 220, percent: 48, speed: 3565158, eta: 1, status: 'downloading' },
+      { delay: 440, percent: 84, speed: 3774873, eta: 1, status: 'downloading' },
+      { delay: 660, percent: 100, speed: 0, eta: null, status: 'verifying' },
+      { delay: 900, percent: 100, speed: 0, eta: null, status: 'ready' },
+    ];
+    for (const st of stages) {
+      updateTimers.push(
+        setTimeout(() => {
+          if (st.status === 'downloading') {
+            updateState = {
+              ...updateState,
+              status: 'downloading',
+              progress: {
+                percent: st.percent,
+                downloadedBytes: Math.round((total * st.percent) / 100),
+                totalBytes: total,
+                speedBytesPerSec: st.speed,
+                etaSeconds: st.eta,
+              },
+              steps: { feed: 'done', download: 'active', verify: 'wait', apply: 'wait' },
+            };
+          } else if (st.status === 'verifying') {
+            updateState = {
+              ...updateState,
+              status: 'verifying',
+              progress: { percent: 100, downloadedBytes: total, totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+              steps: { feed: 'done', download: 'done', verify: 'active', apply: 'wait' },
+            };
+          } else {
+            updateState = {
+              ...updateState,
+              status: 'ready',
+              signatureState: 'verified',
+              progress: { percent: 100, downloadedBytes: total, totalBytes: total, speedBytesPerSec: 0, etaSeconds: null },
+              steps: { feed: 'done', download: 'done', verify: 'done', apply: 'wait' },
+            };
+          }
+          emitUpdate();
+        }, st.delay),
+      );
+    }
+  };
+
+  const zoomText = (z) => (Math.round(z * 100) % 10 === 0 ? z.toFixed(1) : z.toFixed(2));
+  const drawIslandEvent = () => {
+    const zoomLinked = Boolean(drawSession?.zoomLinked);
+    const base = {
+      kind: 'mode',
+      mode: zoomLinked ? 'zoom-draw' : drawSession?.board ? 'board' : 'draw',
+      monitorId: 0,
+      ...(typeof look.idleDim === 'boolean' ? { idleDim: look.idleDim } : {}),
+      ...(typeof look.avoid === 'boolean' ? { avoid: look.avoid } : {}),
+    };
+    if (drawSession?.board || look.background !== 'frame') {
+      const bgId = normalizeBoardBg(look.background);
+      const isEn = settings['general.lang'] === 'en';
+      const label = (isEn ? BOARD_SHORT_EN[bgId] : BOARD_SHORT_KO[bgId]) ?? (isEn ? 'Dot White' : '도트 화이트');
+      return {
+        ...base, variant: 'board', penColor: look.color,
+        ...(look.penHex ? { penHex: look.penHex } : {}),
+        text: isEn ? `Board · ${label}` : `칠판 · ${label}`, value: `${look.pageIndex + 1} / ${look.pageCount}`,
+        ...(zoomLinked ? { detail: '우클릭 지우고 이동 · 휠 배율 · Esc 종료' } : {}),
+        hints: zoomLinked
+          ? [{ key: '우클릭', label: '지우고 이동' }, { key: 'Esc', label: '종료' }, { key: '?', label: '단축키' }]
+          : [{ key: 'W·K', label: '바탕' }, { key: 'Esc', label: '보관' }, { key: '?', label: '단축키' }],
+      };
+    }
+    if (look.suggestion) {
+      return { ...base, variant: 'draw', text: look.suggestion, penColor: look.color, ...(look.penHex ? { penHex: look.penHex } : {}), penWidth: `${Math.round(look.widthPx)}px`, button: { label: '바꾸기', action: 'draw.acceptSuggestion' } };
+    }
+    const restoreKey = combos['d-restore'];
+    const hint = zoomLinked
+      ? '우클릭 지우고 이동 · 휠 배율 · Esc 종료'
+      : drawSession?.hasKept && !drawSession.restoreOnOpen && restoreKey
+        ? `${restoreKey} 이전 판서`
+        : undefined;
+    return {
+      ...base, variant: 'draw', text: `판서 · ${DRAW_TOOLS[look.tool] ?? '펜'}`, penColor: look.color, ...(look.penHex ? { penHex: look.penHex } : {}), penWidth: `${Math.round(look.widthPx)}px`,
+      ...(look.zoom > 1 ? { value: `×${zoomText(look.zoom)}` } : {}),
+      ...(hint ? { detail: hint } : {}),
+      hints: zoomLinked
+        ? [{ key: '우클릭', label: '지우고 이동' }, { key: 'Esc', label: '종료' }, { key: '?', label: '단축키' }]
+        : [{ key: 'Esc', label: '보관' }, { key: '?', label: '단축키' }],
+    };
+  };
+  const keptIsland = () => ({ kind: 'result', text: combos.restore ? `판서를 보관했어요 · ${combos.restore}` : '판서를 보관했어요' });
+  /** 보관 규칙: keep && 설정 draw.keep && 항목 ≥ 1. 설정이 꺼져 있으면 있던 것도 지운다. */
+  const keepInk = (session, keep, payload) => {
+    if (!settings['draw.keep']) { kept = null; return false; }
+    if (!keep || inkItems(payload?.document) < 1) return false;
+    kept = { monitorId: 0, layoutFingerprint: '0,0,1920,1080@100', physW: 1920, physH: 1080, scale: 1, board: Boolean(session?.board), document: payload.document };
+    return true;
+  };
+  /** Rust가 먼저 끝냄(같은 키·다른 모드·잠금) — 늦은 drawFinish 한 번을 받는다. */
+  const endDraw = (quiet) => {
+    if (mode.mode !== 'draw') return;
+    ended = { session: mode.session, board: mode.board, quiet };
+    mode = { mode: 'idle' };
+    drawSession = null;
+    changed();
+    island({ kind: 'end', text: '' });
+  };
+  // ── 실시간 확대 흉내(진짜 계산은 Rust ink-domain::zoom) ──
+  // 한 칸 = 0.1× 격자(1.0×~8.0×) — Rust `wheel_target`. 미리보기는 부드러운 전환 없이 목표로 바로 간다
+  const scaleLabel = (s) => `×${(Math.round(s * 10) / 10).toFixed(1)}`;
+  const zoomView = () => ({
+    session: mode.session, monitorId: 0, monitorLabel: '모니터 1', scale: zoomScale, scaleLabel: scaleLabel(zoomScale),
+    viewport: { x: (1 - 1 / zoomScale) / 2, y: (1 - 1 / zoomScale) / 2, w: 1 / zoomScale, h: 1 / zoomScale },
+    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'), renderPointer: false,
+    showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
+  });
+  const zoomIsland = () => {
+    const noTap = isMac && perms?.accessibility === false;
+    return island({
+      kind: 'mode', mode: 'zoom', variant: 'zoom', text: '실시간 확대', monitorId: 0,
+      detail: noTap ? `휠 배율 · ⌥1 판서 · Esc 종료` : '마우스 휠 배율 · 좌클릭 판서 · Esc 종료',
+      value: scaleLabel(zoomScale),
+      hints: [
+        { key: '휠', label: '배율' },
+        noTap ? { key: '⌥1', label: '판서' } : { key: '좌클릭', label: '즉시 판서' },
+        { key: 'Esc', label: '종료' },
+      ],
+    });
+  };
+  const endZoom = () => {
+    suspendedZoomScale = 0;
+    if (mode.mode !== 'liveZoom') return;
+    mode = { mode: 'idle' };
+    zoomScale = 0;
+    zoomLocked = false;
+    emit({ type: 'zoom', zoom: null });
+    island({ kind: 'end', text: '' });
+    changed();
+  };
+  const openZoomDraw = () => {
+    if (mode.mode !== 'liveZoom') return;
+    suspendedZoomScale = zoomScale;
+    const view = zoomHandoffView();
+    const drawFrameUrl = nextFrameUrl ?? frameUrl;
+    nextFrameUrl = null;
+    nextView = null;
+    lastRange = null;
+    discarded = null;
+    zoomScale = 0;
+    zoomLocked = false;
+    emit({ type: 'zoom', zoom: null });
+    if (!settings['draw.keep']) kept = null;
+    sessionSeq += 1;
+    const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+    drawSession = {
+      session: sessionSeq, board: false,
+      monitor: { id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, ...(drawFrameUrl ? { frameUrl: drawFrameUrl } : {}) },
+      layoutFingerprint: '0,0,1920,1080@100', initialView: view,
+      restoreOnOpen: false, hasKept: Boolean(kept), keptCompatible: kept ? 'same' : 'none', cursor: { x: 960, y: 540 },
+      zoomLinked: true,
+      deferRightClickUp: platform === 'macos' && perms?.accessibility === false,
+      boardTemplate: normalizeBoardBg(settings['board.defaultTemplate'] || 'white-dot'),
+      autoInkColor: Boolean(settings['board.autoInkColor'] ?? true),
+      initialDrawColor: settings['draw.color'] || 'R',
+    };
+    look = { color: settings['draw.color'], penHex: null, tool: 'pen', widthPx: settings['draw.width'], zoom: view.s, pageIndex: 0, pageCount: 1, background: 'frame' };
+    mode = { mode: 'draw', session: sessionSeq, board: false, zoomLinked: true, monitorId: 0, startedMs: Date.now() };
+    emit({ type: 'draw', draw: drawSession });
+    changed();
+    island(drawIslandEvent());
+  };
+  const endCaptureQuiet = () => {
+    if (mode.mode !== 'capture') return;
+    mode = { mode: 'idle' };
+    capture = null;
+    annot.tool = null;
+    annot.pending = null;
+    annot.depths.clear();
+    annot.undoStack = [];
+    annot.redoStack = [];
+    changed();
+    island({ kind: 'end', text: '' });
+  };
+  const startZoom = () => {
+    endZoom();
+    discarded = null;
+    if (mode.mode === 'capture') endCaptureQuiet();
+    sessionSeq += 1;
+    mode = { mode: 'liveZoom', session: sessionSeq, monitorId: 0, startedMs: Date.now() };
+    zoomScale = Number(settings['zoom.startScale'] ?? 1.2);
+    zoomLocked = false;
+    changed();
+    zoomIsland();
+    emit({ type: 'zoom', zoom: zoomView() });
+  };
+  const stepZoom = (notches, snap) => {
+    if (!Number.isFinite(notches) || notches === 0) return;
+    let next;
+    if (snap) {
+      const tenths = zoomScale * 10;
+      const n = Math.max(1, Math.round(Math.abs(notches)));
+      const nextT = notches < 0 ? Math.floor(tenths + 1e-6) + n : Math.ceil(tenths - 1e-6) - n;
+      next = Math.min(80, Math.max(10, Math.round(nextT))) / 10;
+    } else {
+      next = Math.min(8, Math.max(1, zoomScale - notches * 0.1));
+    }
+    if (Math.abs(next - zoomScale) < 1e-9) return;
+    zoomScale = next;
+    zoomIsland();
+    emit({ type: 'zoom', zoom: zoomView() });
+  };
+  // ── 이어받기 흉내(진짜 계산은 Rust ink-domain::zoom::to_draw_transform · fit_rect_view) ──
+  /** 확대 중 판서(5.3): 가운데를 비추던 확대 그대로 */
+  const zoomHandoffView = () => ({ s: zoomScale, tx: -960 * (zoomScale - 1), ty: -540 * (zoomScale - 1) });
+  /** [판서로]: 고른 범위가 1920×1080 화면 88%에 꽉 차게(0.01 내림, 1~8), 가운데로 옮긴 뒤 문서 안에 가둠 */
+  const fitRectView = (r, vw = 1920, vh = 1080) => {
+    const fit = Math.min((0.88 * vw) / r.w, (0.88 * vh) / r.h);
+    const s = Math.min(8, Math.max(1, Math.floor(fit * 100 + 1e-9) / 100));
+    const clampAxis = (t, view, content) => {
+      const free = view - content;
+      return free <= 0 ? Math.min(0, Math.max(free, t)) : Math.min(free, Math.max(0, t));
+    };
+    return { s, tx: clampAxis(vw / 2 - (r.x + r.w / 2) * s, vw, vw * s), ty: clampAxis(vh / 2 - (r.y + r.h / 2) * s, vh, vh * s) };
+  };
+  const toDrawButton = () => ({ secondaryButton: { label: '판서로', action: 'capture.toDraw' }, ...(combos.draw ? { secondaryButtonKey: combos.draw } : {}) });
+
+  return {
+    async getState() { return state(); },
+    async updateSetting(path, value) {
+      if (!(path in settings)) return { ok: false, error: `모르는 설정: ${path}`, state: state() };
+      if (path === 'onboarding.step') {
+        const step = Number(value);
+        if (!Number.isInteger(step) || step < 0 || step > 4) {
+          return { ok: false, error: '0~4만 가능해요', state: state() };
+        }
+      }
+      if (path === 'pin.mixPool' && (!Array.isArray(value) || value.filter((t) => PIN_THEME_LIST.includes(t)).length === 0)) {
+        return { ok: false, error: '최소 1개 이상 선택해야 해요', state: state() };
+      }
+      history.push({ kind: 'setting', path, prev: settings[path] });
+      settings[path] = value; settingsRevision += 1; changed();
+      if (path.startsWith('pin.')) syncPinStyles();
+      if (mode.mode === 'liveZoom' && (path === 'zoom.cursorStyle' || path === 'zoom.minimap')) {
+        emit({ type: 'zoom', zoom: zoomView() });
+      }
+      return { ok: true, state: state() };
+    },
+    async previewShortcut(id, combo) { const s = catalog.slots.find((x) => x.id === id); return judge(s, combo); },
+    async setShortcut(id, combo) {
+      const slot = catalog.slots.find((x) => x.id === id);
+      const prev = combos[id];
+      combos[id] = combo;
+      const j = judge(slot, combo);
+      if (j.status === 'conflict') {
+        combos[id] = prev;
+        const used = new Set(Object.values(combos));
+        return { ok: false, status: 'conflict', reason: j.reason, suggestions: suggestPool.filter((c) => !used.has(c) && !SNIPASTE.has(c)).slice(0, 3) };
+      }
+      history.push({ kind: 'shortcut', id, prev });
+      changed();
+      island({ kind: 'result', text: combo ? `${combo.replaceAll('+', ' ')}로 바꿨어요` : '비웠어요 · 트레이 메뉴로 시작할 수 있어요', button: { label: '되돌리기', action: 'undo' } });
+      return { ok: true, status: j.status };
+    },
+    async resetShortcutGroup(group) {
+      for (const s of catalog.slots.filter((x) => x.group === group)) combos[s.id] = (platform === 'macos' ? defaults.slots[s.id].mac : defaults.slots[s.id].win) || '';
+      changed(); return state();
+    },
+    async undo() {
+      const h = history.pop();
+      if (!h) return { ok: false, state: state() };
+      if (h.kind === 'setting') settings[h.path] = h.prev;
+      else if (h.kind === 'whole') { Object.assign(settings, h.settings); Object.assign(combos, h.combos); }
+      else combos[h.id] = h.prev;
+      settingsRevision += 1;
+      changed();
+      syncPinStyles();
+      if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
+      return { ok: true, state: state() };
+    },
+    async previewImport() {
+      const changes = Object.entries(IMPORT_FILE)
+        .filter(([path, after]) => valueOf(path) !== after)
+        .map(([path, after]) => ({ path, before: valueOf(path), after }));
+      return {
+        cancelled: false,
+        path: isMac ? '~/Desktop/Shookshok-settings-2026-11-25.json' : 'C:\\Users\\…\\Desktop\\Shookshok-settings-2026-11-25.json',
+        ok: true,
+        changes,
+        warnings: [],
+      };
+    },
+    async applyImport() {
+      history.push({ kind: 'whole', settings: { ...settings }, combos: { ...combos } });
+      for (const [path, after] of Object.entries(IMPORT_FILE)) {
+        if (path.startsWith('shortcuts.')) combos[path.slice(10)] = after; else settings[path] = after;
+      }
+      settingsRevision += 1;
+      changed();
+      if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
+      island({ kind: 'result', text: '설정을 가져왔어요', button: { label: '되돌리기', action: 'undo' } });
+      return { ok: true, state: state() };
+    },
+    async resetAll() {
+      Object.assign(settings, defaultSettingsFor(platform, 'ko'));
+      for (const id of Object.keys(combos)) combos[id] = (isMac ? defaults.slots[id].mac : defaults.slots[id].win) || '';
+      kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
+      history.length = 0;
+      settingsRevision += 1;
+      changed();
+      syncPinStyles();
+      if (mode.mode === 'liveZoom') emit({ type: 'zoom', zoom: zoomView() });
+      island({ kind: 'result', text: '처음 상태로 되돌렸어요' });
+      return state();
+    },
+    async systemFonts() {
+      return isMac
+        ? ['Apple SD Gothic Neo', 'Nanum Gothic', 'Nanum Myeongjo', 'Pretendard', 'JetBrains Mono']
+        : ['Malgun Gothic', 'NanumGothic', 'Batang', 'Pretendard', 'D2Coding'];
+    },
+    async audioInputs() {
+      return isMac
+        ? [
+            { id: 'built-in', label: 'MacBook Pro 마이크' },
+            { id: 'usb', label: 'USB 마이크' },
+          ]
+        : [];
+    },
+    async shortcutCapture(active) {
+      shortcutCapturing = Boolean(active);
+    },
+    /** 시험용: 단축키 녹화 중인지 */
+    isShortcutCapturing() { return shortcutCapturing; },
+    async setHotkeysEnabled(enabled) {
+      hotkeysEnabled = enabled; changed();
+      island(enabled ? { kind: 'info', text: '단축키를 다시 켰어요' } : { kind: 'off', text: '단축키를 잠시 껐어요', detail: isMac ? '⌥`' : 'Alt+`' });
+      return state();
+    },
+    // 고르기 흉내: 커서 주변에 큰 것 → 작은 것 사슬(화면 › 창 › 표 › 2행)을 만들고 휠로 단계를 바꾼다.
+    async captureInput(input) {
+      if (mode.mode !== 'capture') return;
+      const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
+      const chainAt = (p) => [
+        { name: '화면', r: { x: 0, y: 0, w: 1920, h: 1080 } },
+        { name: '창', r: { x: 240, y: 120, w: 1440, h: 820 } },
+        { name: '표', r: { x: Math.max(240, p.x - 360), y: Math.max(120, p.y - 120), w: 720, h: 240 } },
+        { name: '2행', r: { x: Math.max(240, p.x - 360), y: p.y - 20, w: 720, h: 40 } },
+      ];
+      const pushChannel = (streamEv) => {
+        for (const fn of channelSubs.values()) fn(streamEv);
+      };
+      const emitView = (alt = s.alt) => {
+        const chain = chainAt(s.p);
+        const rect = s.phase === 'hover' ? chain[s.level].r : s.rect;
+        const activeTool = s.phase === 'confirmed' && annot.session === mode.session ? annot.tool : null;
+        const hasSession = annot.session === mode.session;
+        const view = {
+          session: mode.session,
+          phase: s.phase,
+          rect,
+          path: chain.map((c) => c.name),
+          level: s.phase === 'hover' ? s.level : -1,
+          guides: [],
+          magnet: !alt,
+          cursorIncluded: false,
+          help: s.help,
+          seq: s.seq,
+          gestureId: s.phase === 'drag' ? s.gestureId : undefined,
+          snapState: { x: null, y: null },
+          cursor: { ...s.p },
+          annotTool: activeTool,
+          annotCanUndo: hasSession && annot.undoStack.length > 0,
+          annotCanRedo: hasSession && annot.redoStack.length > 0,
+          // 숨은 설정 capture.evidence: 작은 것 → 큰 것
+          ...(settings['capture.evidence'] && s.phase === 'hover'
+            ? { evidence: [...chain].reverse().map((c, i) => ({ rect: c.r, label: c.name, score: [0.86, 0.74, 0.61, 0.3][i], sources: ['W·A·V', 'W·V', 'W', 'W'][i], current: chain.length - 1 - i === s.level, hidden: false })) }
+            : {}),
+        };
+        if (channelSubs.size > 0) pushChannel({ kind: 'view', view });
+        emit({ type: 'capture', view });
+      };
+      if (input.type === 'sceneApplied' || input.type === 'syncMetrics' || input.type === 'magnifierReady') {
+        return;
+      }
+      if (annot.session !== mode.session) {
+        annot.session = mode.session;
+        annot.tool = null;
+        annot.depths.clear();
+        annot.undoStack = [];
+        annot.redoStack = [];
+      }
+      if (input.type === 'annotTool') {
+        annot.tool = s.phase === 'confirmed' ? (input.tool ?? null) : null;
+        emitView();
+        return;
+      }
+      if (input.type === 'annotHistorySync') {
+        const mid = input.monitorId;
+        const u = Number(input.undoDepth) || 0;
+        const r = Number(input.redoDepth) || 0;
+        const prev = annot.depths.get(mid) ?? { u: 0, r: 0 };
+        if (prev.u === u && prev.r === r) return;
+        annot.depths.set(mid, { u, r });
+        if (u > prev.u) {
+          for (let i = 0; i < Math.min(200, u - prev.u); i++) {
+            if (annot.undoStack.length >= 200) annot.undoStack.shift();
+            annot.undoStack.push(mid);
+          }
+          if (r === 0) annot.redoStack = [];
+        } else if (u === 0 && prev.u > 0) {
+          annot.undoStack = annot.undoStack.filter((m) => m !== mid);
+          if (r === 0) annot.redoStack = annot.redoStack.filter((m) => m !== mid);
+        }
+        emitView();
+        return;
+      }
+      if (input.type === 'annotHistory') {
+        if (input.dir === 'undo') {
+          const mid = annot.undoStack.pop();
+          if (mid == null) return;
+          annot.redoStack.push(mid);
+          const d = annot.depths.get(mid) ?? { u: 1, r: 0 };
+          annot.depths.set(mid, { u: Math.max(0, d.u - 1), r: d.r + 1 });
+          emit({ type: 'captureCommand', session: mode.session, monitorId: mid, command: 'undo' });
+          emitView();
+        } else if (input.dir === 'redo') {
+          const mid = annot.redoStack.pop();
+          if (mid == null) return;
+          annot.undoStack.push(mid);
+          const d = annot.depths.get(mid) ?? { u: 0, r: 1 };
+          annot.depths.set(mid, { u: d.u + 1, r: Math.max(0, d.r - 1) });
+          emit({ type: 'captureCommand', session: mode.session, monitorId: mid, command: 'redo' });
+          emitView();
+        }
+        return;
+      }
+      if (s.phase === 'confirmed' && annot.tool) {
+        if (
+          input.type === 'move' ||
+          input.type === 'moveBatch' ||
+          input.type === 'down' ||
+          input.type === 'gestureDown' ||
+          input.type === 'up' ||
+          input.type === 'gestureUp' ||
+          input.type === 'alt' ||
+          input.type === 'cancelGesture' ||
+          input.type === 'dblclick' ||
+          input.type === 'wheel'
+        ) {
+          return;
+        }
+        if (input.type === 'key' && (input.code === 'Escape' || input.key === 'Escape') && !input.ctrl && !input.shift && !input.alt && !input.meta) {
+          annot.tool = null;
+          emitView();
+          return;
+        }
+        if (input.type === 'key' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(input.code)) {
+          return;
+        }
+      }
+      const matchCombo = (ev, raw) => {
+        if (!ev || ev.type !== 'key' || !raw) return false;
+        const parts = String(raw).split('+').map((p) => p.trim()).filter(Boolean);
+        const keyPart = parts.pop() || '';
+        const needCtrl = parts.some((p) => /^(ctrl|control)$/i.test(p));
+        const needAlt = parts.some((p) => /^(alt|option|opt)$/i.test(p));
+        const needShift = parts.some((p) => /^shift$/i.test(p));
+        const needMeta = parts.some((p) => /^(cmd|command|win|meta|super)$/i.test(p));
+        if (Boolean(ev.ctrl) !== needCtrl || Boolean(ev.alt) !== needAlt || Boolean(ev.shift) !== needShift || Boolean(ev.meta) !== needMeta) return false;
+        const code = ev.code || '';
+        const k = ev.key || '';
+        if (/^[A-Z]$/i.test(keyPart)) return code === `Key${keyPart.toUpperCase()}` || k.toUpperCase() === keyPart.toUpperCase();
+        if (/^[0-9]$/.test(keyPart)) return code === `Digit${keyPart}` || k === keyPart;
+        return code === keyPart || k.toLowerCase() === keyPart.toLowerCase();
+      };
+      const isPinShortcut = s.phase === 'confirmed' && mode.kind === 'region' && matchCombo(input, combos['c-pin']);
+      // 캡처 주석(4.9): 주석이 있으면 결과 전에 주석 층을 부탁한다(진짜는 Rust commit → screen-ink://capture-commit)
+      const commitAction =
+        (input.type === 'command' && ['copy', 'save', 'quickSave', 'pin'].includes(input.name)) || isPinShortcut
+          ? (isPinShortcut ? 'pin' : input.name)
+          : (input.type === 'key' && input.key === 'Enter') || input.type === 'dblclick'
+            ? 'copy'
+            : null;
+      if (commitAction && !annot.bypass && annotated()) {
+        annot.seq += 1;
+        const request = { session: mode.session, seq: annot.seq, action: commitAction, rect: s.rect ?? chainAt(s.p)[s.level].r };
+        const expected = new Set([...annot.items.entries()].filter(([, n]) => n > 0).map(([m]) => m));
+        annot.pending = { request, expected, received: new Set() };
+        emit({ type: 'captureCommit', request: { ...request } });
+        return;
+      }
+      if (input.type === 'move') {
+        s.p = { x: input.x, y: input.y };
+        if (s.down) {
+          s.phase = 'drag';
+          s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
+        }
+      } else if (input.type === 'moveBatch') {
+        for (const smp of input.samples ?? []) {
+          if (typeof smp.seq === 'number') s.seq = Math.max(s.seq, smp.seq);
+          if (typeof smp.alt === 'boolean') s.alt = smp.alt;
+          s.p = { x: smp.x, y: smp.y };
+          if (s.down) {
+            s.phase = 'drag';
+            s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
+          }
+        }
+      } else if (input.type === 'alt') {
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
+        s.alt = Boolean(input.down);
+      } else if (input.type === 'shift') {
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
+      } else if (input.type === 'cancelGesture') {
+        s.down = null;
+        if (s.phase === 'drag') {
+          s.phase = 'hover';
+          s.rect = null;
+        }
+      } else if (input.type === 'wheel' && s.phase === 'hover') {
+        s.level = Math.max(0, Math.min(3, s.level + input.dy));
+      } else if ((input.type === 'down' || input.type === 'gestureDown') && input.button === 0) {
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
+        if (typeof input.alt === 'boolean') s.alt = input.alt;
+        s.gestureId = typeof input.gestureId === 'number' ? input.gestureId : s.gestureId + 1;
+        s.down = { x: input.x, y: input.y };
+        pushChannel({
+          kind: 'gesture',
+          gesture: {
+            session: mode.session,
+            gestureId: s.gestureId,
+            baseSeq: s.seq,
+            mode: 'armed',
+            down: { ...s.down },
+            anchor: { ...s.down },
+            edges: { xs: [0, 1920], ys: [0, 1080] },
+            snapState: { x: null, y: null },
+            virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+            layoutVersion: captureEpoch,
+          },
+        });
+      } else if ((input.type === 'up' || input.type === 'gestureUp') && input.button === 0) {
+        for (const tm of input.tailMoves ?? []) {
+          if (typeof tm.seq === 'number') s.seq = Math.max(s.seq, tm.seq);
+          if (typeof tm.alt === 'boolean') s.alt = tm.alt;
+          s.p = { x: tm.x, y: tm.y };
+          if (s.down) {
+            s.phase = 'drag';
+            s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
+          }
+        }
+        if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
+        if (typeof input.alt === 'boolean') s.alt = input.alt;
+        if (input.type === 'gestureUp' && s.down && s.phase === 'drag') {
+          s.rect = { x: Math.min(s.down.x, input.x), y: Math.min(s.down.y, input.y), w: Math.abs(input.x - s.down.x) + 1, h: Math.abs(input.y - s.down.y) + 1 };
+        } else if (s.phase === 'hover') {
+          s.rect = chainAt(s.p)[s.level].r;
+        }
+        s.phase = 'confirmed';
+        s.down = null;
+      } else if ((input.type === 'down' || input.type === 'gestureDown') && input.button === 2) {
+        if (s.phase === 'hover') return this.run('capture.cancel');
+        s.phase = 'hover'; s.rect = null; s.down = null;
+        annot.tool = null;
+        annot.depths.clear();
+        annot.undoStack = [];
+        annot.redoStack = [];
+      } else if ((input.type === 'key' && input.key === 'Escape') || (input.type === 'command' && input.name === 'cancel')) {
+        return this.run('capture.cancel');
+      } else if (input.type === 'key' && input.key === '?') {
+        s.help = !s.help;
+      }
+      if ((input.type === 'command' && input.name === 'pin') || (s.phase === 'confirmed' && mode.kind === 'region' && matchCombo(input, combos['c-pin']))) {
+        const r = s.rect ?? chainAt(s.p)[s.level].r;
+        discarded = null;
+        rememberCapture(r);
+        endCaptureQuiet();
+        pinSeq += 1;
+        pins.set(pinSeq, {
+          kind: 'image',
+          w: r.w,
+          h: r.h,
+          baseW: r.w,
+          baseH: r.h,
+          hasAlpha: false,
+          zoom: 100,
+          visible: true,
+          themeId: pickThemeForNewPin('image'),
+          imageFrame: normalizeImageFrame(settings['pin.imageFrame']),
+          layoutRev: 1,
+        });
+        changed();
+        return;
+      }
+      if ((input.type === 'command' && (input.name === 'save' || input.name === 'quickSave')) || input.type === 'saveWith') {
+        const r = s.rect ?? chainAt(s.p)[s.level].r;
+        const finishedSession = mode.session;
+        const source = mode.kind === 'window' ? 'windowPick' : 'region';
+        const ov = input.type === 'saveWith' ? (input.opts ?? {}) : {};
+        const fmt = ov.format ?? String(settings['output.format'] || 'png');
+        const qual = ov.quality ?? String(settings['output.quality'] || 'balanced');
+        const scale = ov.scaleMode ?? String(settings['output.scaleMode'] || 'native');
+        discarded = null;
+        rememberCapture(r);
+        endCaptureQuiet();
+        emit({ type: 'afterimage', afterimage: { session: finishedSession, rect: r, durationMs: 400 } });
+        lastRange = r;
+        emitCaptureToast({
+          kind: 'save',
+          source,
+          rect: r,
+          format: fmt,
+          quality: qual,
+          scaleMode: scale,
+        });
+        return;
+      }
+      if ((input.type === 'key' && input.key === 'Enter') || input.type === 'dblclick' || (input.type === 'command' && input.name === 'copy')) {
+        const r = s.rect ?? chainAt(s.p)[s.level].r;
+        const finishedSession = mode.session;
+        const source = mode.kind === 'window' ? 'windowPick' : 'region';
+        const kind = input.type === 'command' && input.name === 'copy' ? 'copy' : (settings['capture.result'] || 'copy');
+        lastHex = '#FFFFFF';
+        discarded = null;
+        rememberCapture(r);
+        endCaptureQuiet();
+        emit({ type: 'afterimage', afterimage: { session: finishedSession, rect: r, durationMs: 400 } });
+        lastRange = r;
+        emitCaptureToast({
+          kind,
+          source,
+          rect: r,
+          hex: lastHex,
+        });
+        return;
+      }
+      emitView(input.alt);
+    },
+    async pinInfo(id) {
+      const p = pins.get(id) ?? (id === 0
+        ? {
+            kind: 'image',
+            w: 718,
+            h: 240,
+            baseW: 718,
+            baseH: 240,
+            hasAlpha: false,
+            zoom: 100,
+            visible: true,
+            themeId: normalizePinTheme(settings['pin.theme']),
+            imageFrame: normalizeImageFrame(settings['pin.imageFrame']),
+            layoutRev: 1,
+          }
+        : null);
+      if (!p) return null;
+      const themeId = normalizePinTheme(p.themeId ?? settings['pin.theme']);
+      const imageFrame = normalizeImageFrame(p.imageFrame ?? settings['pin.imageFrame']);
+      const layoutRev = p.layoutRev ?? 1;
+      if (p.kind === 'color') {
+        return { kind: 'color', hex: p.hex, rgb: p.rgb, r: p.r, g: p.g, b: p.b, a: p.a ?? 255, zoom: p.zoom ?? 100, baseW: p.baseW ?? 240, baseH: p.baseH ?? 124, themeId, imageFrame, layoutRev };
+      }
+      if (p.kind === 'text') {
+        return {
+          kind: 'text',
+          text: p.text,
+          truncatedLines: p.truncatedLines ?? 0,
+          truncatedChars: Boolean(p.truncatedChars),
+          awaitFit: Boolean(p.awaitFit),
+          zoom: p.zoom ?? 100,
+          baseW: p.baseW ?? 280,
+          baseH: p.baseH ?? 120,
+          themeId,
+          imageFrame,
+          layoutRev,
+        };
+      }
+      return { kind: 'image', w: p.w, h: p.h, url: frameUrl, zoom: p.zoom ?? 100, baseW: p.baseW ?? p.w, baseH: p.baseH ?? p.h, hasAlpha: Boolean(p.hasAlpha), themeId, imageFrame, layoutRev };
+    },
+    async pinAction(id, action) {
+      const p = pins.get(id) ?? { kind: 'image', w: 718, h: 240 };
+      if (action === 'close') pins.delete(id);
+      else if (action === 'closeAll') pins.clear();
+      else if (action === 'hideAll') {
+        for (const item of pins.values()) item.visible = false;
+      } else if (action === 'copy') {
+        if (p.kind === 'color') island({ kind: 'result', variant: 'result', text: `${p.hex} 복사했어요` });
+        else if (p.kind === 'text') island({ kind: 'result', variant: 'result', text: '텍스트를 복사했어요' });
+        else emitCaptureToast({ kind: 'copy', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
+      } else if (action === 'copyRgb') {
+        if (p.kind === 'color') island({ kind: 'result', variant: 'result', text: `${p.rgb} 복사했어요` });
+      } else if (action === 'save') {
+        emitCaptureToast({ kind: 'save', source: 'pin', rect: { w: p.w, h: p.h }, canDraw: false });
+      }
+      changed();
+    },
+    async pinFit(id, width, height) {
+      const p = pins.get(id);
+      if (p && p.kind === 'text') {
+        p.baseW = width;
+        p.baseH = height;
+        p.awaitFit = false;
+      }
+    },
+    async pinReflow(id, layoutRev, width, height) {
+      const p = pins.get(id);
+      if (p && p.kind === 'text' && (p.layoutRev ?? 1) === layoutRev) {
+        p.baseW = width;
+        p.baseH = height;
+      }
+    },
+    async reportCaptureToastBounds() {},
+    async setCaptureToastFocusable() {},
+    async saveLastWith(toastId, opts, saveAs = false) {
+      if (toastId != null && lastToast && Number(lastToast.id) !== Number(toastId)) return;
+      const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+      const source = lastToast?.source ?? 'quickScreen';
+      const fmt = opts?.format ?? String(settings['output.format'] || 'png');
+      const qual = opts?.quality ?? String(settings['output.quality'] || 'balanced');
+      const scale = opts?.scaleMode ?? String(settings['output.scaleMode'] || 'native');
+      if (saveAs) {
+        emit({ type: 'captureToastDialog', open: true });
+        try {
+          const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
+          const savedName = `직접지정_090507.${fmt}`;
+          emitCaptureToast({
+            kind: 'save',
+            source,
+            rect,
+            hex: lastToast?.hex ?? null,
+            morphed: true,
+            canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+            savedName,
+            savedPath: joinFolder(oneOffFolder, savedName),
+            format: fmt,
+            quality: qual,
+            scaleMode: scale,
+            canScale1x: lastToast?.canScale1x ?? true,
+          });
+        } finally {
+          emit({ type: 'captureToastDialog', open: false });
+        }
+        return;
+      }
+      emitCaptureToast({
+        kind: 'save',
+        source,
+        rect,
+        hex: lastToast?.hex ?? null,
+        morphed: true,
+        canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+        format: fmt,
+        quality: qual,
+        scaleMode: scale,
+        canScale1x: lastToast?.canScale1x ?? true,
+      });
+    },
+    async pinZoom(id, dy) {
+      const p = pins.get(id) ?? { zoom: 100 };
+      const levels = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400];
+      const i = levels.indexOf(p.zoom);
+      p.zoom = levels[Math.max(0, Math.min(levels.length - 1, i - Math.sign(dy)))];
+      return p.zoom;
+    },
+    async zoomInput(input) {
+      if (mode.mode !== 'liveZoom' || !input) return;
+      if (input.session != null && input.session !== mode.session) return;
+      if (input.type === 'wheel') stepZoom(input.dy, true);
+      else if (input.type === 'scroll') stepZoom(input.notches, false);
+      else if (input.type === 'lock') {
+        openZoomDraw();
+      } else if (input.type === 'unlock') {
+        // LiveZoom에서 우클릭(unlock)은 배경 앱 컨텍스트 메뉴만 차단하는 no-op
+      } else if ((input.type === 'key' && input.slot === 'z-exit') || input.type === 'exit') endZoom();
+    },
+    async overlayReady(session, ui) {
+      if (mode.mode === 'capture' && mode.session === session) readyLog.push(ui?.monitorId ?? session);
+    },
+    async subscribeCaptureChannel(monitorId, handler) {
+      channelSubs.set(monitorId, handler);
+      return () => {
+        if (channelSubs.get(monitorId) === handler) channelSubs.delete(monitorId);
+      };
+    },
+    async captureAnnotations(session, monitorId, items, data) {
+      if (mode.mode !== 'capture' || mode.session !== session) return;
+      if (annot.session !== session) {
+        annot.session = session;
+        annot.tool = null;
+        annot.items = new Map();
+        annot.snapshots = new Map();
+        annot.depths = new Map();
+        annot.undoStack = [];
+        annot.redoStack = [];
+        annot.pending = null;
+      }
+      if (items > 0) {
+        annot.items.set(monitorId, items);
+        if (data !== undefined && data !== null) annot.snapshots.set(monitorId, data);
+      } else {
+        annot.items.delete(monitorId);
+        annot.snapshots.delete(monitorId);
+        annot.pending?.expected?.delete(monitorId);
+      }
+      if (!annotated() && annot.pending) {
+        const p = annot.pending;
+        annot.pending = null;
+        await runPlain(this, p.request.action);
+        return;
+      }
+      if (annot.pending && [...annot.pending.expected].every((m) => annot.pending.received.has(m))) {
+        const p = annot.pending;
+        annot.pending = null;
+        await runPlain(this, p.request.action);
+      }
+    },
+    async exportDiagnostics(opts) {
+      const includeShortcuts = opts?.includeShortcuts ?? true;
+      const date = new Date().toISOString().slice(0, 10);
+      const isEn = settings['general.lang'] === 'en';
+      const name = isEn ? `Shookshok-logs-${date}.zip` : `Shookshok-기록-${date}.zip`;
+      diagLog.push({ name, includeShortcuts });
+      island({
+        kind: 'result',
+        variant: 'result',
+        text: isEn ? 'Saved to Downloads' : '다운로드 폴더에 저장했어요',
+        detail: name,
+        button: { label: isEn ? (isMac ? 'Show in Finder' : 'Open in Explorer') : (isMac ? 'Finder에서 보기' : '탐색기에서 열기'), action: 'diag.openFolder' },
+      });
+      return { ok: true, name };
+    },
+    /** 시험용: 진단 기록 묶기 내보내기 기록 */
+    get diagLog() { return diagLog.map((d) => ({ ...d })); },
+    async captureCommitAnnotated(meta, rgba) {
+      const p = annot.pending;
+      if (!p || mode.mode !== 'capture' || meta.session !== p.request.session || meta.seq !== p.request.seq) return;
+      const mid = meta.monitorId != null ? meta.monitorId : [...p.expected].find((m) => !p.received.has(m));
+      if (mid == null || !p.expected.has(mid) || p.received.has(mid)) return;
+      p.received.add(mid);
+      annot.answers.push({ meta, bytes: rgba ? rgba.length : 0 });
+      if ([...p.expected].every((m) => p.received.has(m))) {
+        annot.pending = null;
+        await runPlain(this, p.request.action);
+      }
+    },
+    /** 시험용: 받은 주석 층 답(머리·바이트 수) */
+    get annotatedLog() { return annot.answers.map((a) => ({ ...a })); },
+    /** 시험용: overlayReady가 받아들인 세션들 */
+    get readyLog() { return [...readyLog]; },
+    async drawReady(session, paintMs) {
+      if (mode.mode === 'draw' && mode.session === session) drawLog.push({ type: 'ready', session, paintMs });
+    },
+    async drawFinish(payload) {
+      const { session, action = 'exit', keep = false, kept: data, view } = payload ?? {};
+      if (action === 'returnToZoom') {
+        if (mode.mode === 'draw' && mode.session === session && drawSession?.zoomLinked) {
+          const nextScale = Number.isFinite(view?.s) ? Math.min(8, Math.max(1, Number(view.s))) : (suspendedZoomScale || 1.2);
+          suspendedZoomScale = 0;
+          drawSession = null;
+          zoomScale = nextScale;
+          zoomLocked = false;
+          sessionSeq += 1;
+          mode = { mode: 'liveZoom', session: sessionSeq, monitorId: 0, startedMs: Date.now() };
+          changed();
+          zoomIsland();
+          emit({ type: 'zoom', zoom: zoomView() });
+        }
+        return;
+      }
+      if (mode.mode === 'draw' && mode.session === session) {
+        const stored = keepInk(drawSession, keep, data);
+        suspendedZoomScale = 0;
+        mode = { mode: 'idle' };
+        drawSession = null;
+        changed();
+        island({ kind: 'end', text: '' });
+        if (stored) island(keptIsland());
+        return;
+      }
+      if (ended && ended.session === session) {
+        const e = ended;
+        ended = null;
+        if (keepInk(e, keep, data) && !e.quiet) island(keptIsland());
+      }
+    },
+    async drawRestore(session) {
+      if (mode.mode !== 'draw' || mode.session !== session) return { status: 'none' };
+      if (!settings['draw.keep']) kept = null;
+      const status = kept ? 'same' : 'none';
+      drawSession = { ...drawSession, restoreOnOpen: false };
+      // 불러옴·배율·다른 모니터 문구는 엔진(restoreKept)이 drawIsland 안내로 낸다 — Rust처럼 "없음"만
+      if (status === 'none') island({ kind: 'info', text: RESTORE_TEXT.none });
+      return status === 'same' ? { status, kept: { ...kept } } : { status };
+    },
+    async drawExportReserve(action, w, h, session) {
+      if (mode.mode !== 'draw' || (session != null && session !== mode.session)) return { ok: false, error: 'not drawing' };
+      const b = drawSession?.monitor?.bounds;
+      if (!b || w !== b.w || h !== b.h) return { ok: false, error: 'not monitor size' };
+      exportSeq += 1;
+      const ticket = exportSeq;
+      if (action === 'copy') latestCopySeq = ticket;
+      reservedExports.set(ticket, { session: mode.session, action, w, h, seq: ticket });
+      return { ok: true, ticket };
+    },
+    async drawExport(action, bytes, meta) {
+      if (meta?.ticket != null) {
+        const rec = reservedExports.get(meta.ticket);
+        if (!rec) return { ok: false, error: 'stale ticket' };
+        reservedExports.delete(meta.ticket);
+        if (rec.action !== action || rec.w !== meta.w || rec.h !== meta.h) return { ok: false, error: 'ticket mismatch' };
+        if (meta.session != null && meta.session !== rec.session) return { ok: false, error: 'stale session' };
+        if (action === 'copy' && rec.seq < latestCopySeq) return { ok: false, error: 'superseded' };
+        if (bytes?.byteLength !== meta.w * meta.h * 4) return { ok: false, error: 'size mismatch' };
+      } else {
+        if (mode.mode !== 'draw' || (meta?.session != null && meta.session !== mode.session)) return { ok: false, error: 'not drawing' };
+        if (!meta || bytes?.byteLength !== meta.w * meta.h * 4) return { ok: false, error: 'size mismatch' };
+        // 확대 중이어도 늘 모니터 전체(물리 해상도 그대로) — 사용자 결정 2026-11-26
+        const b = drawSession?.monitor?.bounds;
+        if (!b || meta.w !== b.w || meta.h !== b.h) return { ok: false, error: 'not monitor size' };
+        exportSeq += 1;
+        if (action === 'copy') latestCopySeq = exportSeq;
+      }
+      drawLog.push({ type: 'export', action, w: meta.w, h: meta.h, bytes: bytes.byteLength });
+      if (action === 'copy') {
+        island({ kind: 'result', variant: 'result', text: '복사했어요', value: `${meta.w}×${meta.h}`, detail: isMac ? '한글·PPT에 ⌘V' : '한글·PPT에 Ctrl+V' });
+        return { ok: true };
+      }
+      saveSeq += 1;
+      const name = `수업_20260304_${saveSeq}.png`;
+      island({ kind: 'result', variant: 'result', text: '저장했어요', detail: name, button: { label: '폴더 열기', action: 'folder.open' } });
+      return { ok: true, name };
+    },
+    async drawIsland(patch) {
+      const p = patch ?? {};
+      if (mode.mode !== 'draw' || (p.session != null && p.session !== mode.session)) return;
+      for (const k of ['color', 'tool', 'widthPx', 'zoom', 'pageIndex', 'pageCount', 'background', 'idleDim', 'avoid']) if (p[k] != null) look[k] = p[k];
+      if (typeof p.penHex === 'string' && /^#[0-9A-Fa-f]{6}$/.test(p.penHex)) look.penHex = p.penHex.toUpperCase();
+      else if (p.background != null || p.color != null) look.penHex = look.background === 'frame' ? null : fallbackBoardPenHex(look.color, normalizeBoardBg(look.background));
+      look.suggestion = p.suggestion || null;
+      island(drawIslandEvent());
+      if (p.notice) island({ kind: 'info', text: p.notice, ...(p.noticeAction === 'undo' ? { button: { label: '되돌리기', action: 'draw.undo' } } : {}) });
+    },
+    async drawPenMetrics(sample) {
+      if (sample?.n > 0) drawLog.push({ type: 'pen', line: `pen latency n=${sample.n} p50=${sample.p50.toFixed(1)} p95=${sample.p95.toFixed(1)} max=${sample.max.toFixed(1)} ms` });
+    },
+    /** 시험용: 판서 명령 기록(ready·export·pen) */
+    get drawLog() { return [...drawLog]; },
+    /** 시험용: 지금 보관 판서 */
+    get keptInk() { return kept; },
+    /** 시험용: 잠금 같은 시스템 사건 흉내 — Rust처럼 판서를 먼저 끝낸다(늦은 끝으로 보관) */
+    simulateLock() {
+      const hadRecent = recent.length > 0;
+      forgetRecent();
+      if (lastToast) {
+        lastToast = null;
+        emit({ type: 'captureToast', toast: null });
+      }
+      if (mode.mode === 'draw') endDraw(true);
+      else if (hadRecent) changed();
+    },
+    async run(action, id, opts) {
+      if (action === 'island.ready') return;
+      if (action === 'captureToast.hidden') {
+        if (id == null || !lastToast || Number(lastToast.id) === Number(id)) lastToast = null;
+        return;
+      }
+      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick') return;
+      if (action === 'capture.reopen') {
+        const entry = recent.find((e) => e.id === id && Date.now() - e.at < recentTtl);
+        if (entry) {
+          nextView = fitRectView(entry.rect);
+          nextFrameUrl = entry.drawUrl;
+          return this.run('draw');
+        }
+        return;
+      }
+      if (action === 'capture.active') {
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        const r = { x: 240, y: 120, w: 1440, h: 820 };
+        lastRange = r;
+        rememberCapture(r);
+        changed();
+        emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'activeWindow', rect: r });
+        return;
+      }
+      if (action === 'capture.window' && settings['capture.quickMode'] !== 'pick') {
+        if (settings['capture.quickMode'] === 'active') return this.run('capture.active');
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        const r = { x: 0, y: 0, w: 1920, h: 1080 };
+        lastRange = r;
+        rememberCapture(r);
+        changed();
+        emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
+        return;
+      }
+      if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed') return;
+      if (action === 'update.check') {
+        const requestId = opts?.requestId;
+        const outcome =
+          updateState.status === 'downloading' || updateState.status === 'verifying' || updateState.status === 'ready' || updateState.status === 'applying'
+            ? 'active'
+            : updateState.status === 'available' || updateState.status === 'error'
+              ? 'available'
+              : 'latest';
+        if (requestId) {
+          const res = { requestId, outcome };
+          checkResults.set(requestId, res);
+          emit({ type: 'updateCheckFinished', result: res });
+        }
+        if (outcome === 'available' || outcome === 'active') {
+          emitUpdate(false);
+        }
+        return;
+      }
+      if (action === 'update.open') {
+        emitUpdate(false);
+        return;
+      }
+      if (action === 'update.install' || action === 'update.retry') {
+        if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
+        startFakeUpdateSequence();
+        return;
+      }
+      if (action === 'update.relaunch') {
+        if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
+        clearUpdateTimers();
+        updateState = {
+          ...updateState,
+          status: 'applying',
+          steps: { feed: 'done', download: 'done', verify: 'done', apply: 'active' },
+        };
+        emitUpdate();
+        island({ kind: 'info', text: '업데이트 중이에요 · 곧 다시 켜져요' });
+        return;
+      }
+      if (action === 'update.cancel') {
+        if (opts?.offerId && updateState.offerId && opts.offerId !== updateState.offerId) return;
+        clearUpdateTimers();
+        updateState = {
+          ...updateState,
+          status: 'available',
+          progress: { percent: 0, downloadedBytes: 0, totalBytes: updateState.sizeBytes ?? 0, speedBytesPerSec: 0, etaSeconds: null },
+          steps: { feed: 'done', download: 'wait', verify: 'wait', apply: 'wait' },
+          error: null,
+        };
+        emitUpdate();
+        return;
+      }
+      if (action === 'update.snooze') {
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        settings['update.snooze'] = `${yyyy}-${mm}-${dd}`;
+        changed();
+        return;
+      }
+      if (action === 'update.hide' || action === 'update.openReleaseNotes') {
+        return;
+      }
+      if (action === 'fkey.verify') {
+        kb = { ...kb, fkeyStatus: 'standardConfirmed', verified: true };
+        settings['keyboard.fkeyVerified'] = kb.fingerprint;
+        changed();
+        return;
+      }
+      if (action === 'fkey.reset') {
+        kb = { ...kb, fkeyStatus: initialFkeyStatus, verified: false };
+        settings['keyboard.fkeyVerified'] = '';
+        changed();
+        return;
+      }
+      if (action === 'fkey.openSettings' || action === 'fkey.openLogi') {
+        return;
+      }
+      if (action === 'perm.screen') {
+        if (perms && !screenNeedsRelaunch) pendingPerms.screen = true;
+        return;
+      }
+      if (action === 'perm.accessibility') {
+        if (perms) pendingPerms.accessibility = true;
+        return;
+      }
+      if (action === 'perm.refresh') {
+        if (!perms) return;
+        let dirty = false;
+        if (pendingPerms.screen && !perms.screen) {
+          perms.screen = true;
+          perms.screenRevoked = false;
+          pendingPerms.screen = false;
+          dirty = true;
+        }
+        if (pendingPerms.accessibility && !perms.accessibility) {
+          perms.accessibility = true;
+          perms.accessibilityRevoked = false;
+          pendingPerms.accessibility = false;
+          dirty = true;
+        }
+        if (dirty) changed();
+        return;
+      }
+      if (action === 'app.relaunch') {
+        if (perms && (!perms.screen || pendingPerms.screen)) {
+          perms.screen = true;
+          perms.screenRevoked = false;
+          pendingPerms.screen = false;
+          changed();
+        }
+        return;
+      }
+      if (action === 'pins.closeAll') { pins.clear(); changed(); return; }
+      if (action === 'pins.toggleVisibility') {
+        if (pins.size === 0) {
+          island({ kind: 'info', variant: 'pin', text: '화면에 붙인 항목이 없어요' });
+          return;
+        }
+        const anyVisible = [...pins.values()].some((p) => p.visible !== false);
+        for (const p of pins.values()) p.visible = !anyVisible;
+        changed();
+        island({
+          kind: 'info',
+          variant: 'pin',
+          text: anyVisible ? `붙인 항목 ${pins.size}개를 숨겼어요` : `붙인 항목 ${pins.size}개를 다시 보여요`,
+        });
+        return;
+      }
+      if (action === 'pins.fromClipboard') {
+        pinSeq += 1;
+        pins.set(pinSeq, {
+          kind: 'color',
+          hex: '#FF5733',
+          rgb: 'rgb(255, 87, 51)',
+          r: 255,
+          g: 87,
+          b: 51,
+          a: 255,
+          zoom: 100,
+          baseW: 240,
+          baseH: 124,
+          visible: true,
+          themeId: pickThemeForNewPin('color'),
+          imageFrame: normalizeImageFrame(settings['pin.imageFrame']),
+          layoutRev: 1,
+        });
+        changed();
+        return;
+      }
+      if (action === 'draw.acceptSuggestion' || action === 'draw.undo') {
+        if (mode.mode === 'draw') emit({ type: 'drawCommand', session: mode.session, command: action.slice('draw.'.length) });
+        return;
+      }
+      if (action === 'zoom') {
+        if (mode.mode === 'draw') {
+          const wasZoomLinked = Boolean(drawSession?.zoomLinked);
+          endDraw(true);
+          if (wasZoomLinked) {
+            suspendedZoomScale = 0;
+            return;
+          }
+        }
+        lastRange = null;
+        startZoom();
+        return;
+      }
+      if (action === 'capture.toDraw') {
+        if (!lastRange) { island({ kind: 'info', text: '판서로 넘길 캡처가 없어요' }); return; }
+        nextView = fitRectView(lastRange);
+        return this.run('draw');
+      }
+      if (DRAW_ACTION[action]) {
+        const kind = DRAW_ACTION[action];
+        // 판서 중 직전 판서 열기 = 같은 세션을 복원 표시로 한 번 더
+        if (kind === 'restore' && mode.mode === 'draw' && !mode.board) {
+          drawSession = { ...drawSession, restoreOnOpen: true };
+          emit({ type: 'draw', draw: drawSession });
+          return;
+        }
+        if (kind === 'draw' && mode.mode === 'liveZoom' && !nextView) {
+          openZoomDraw();
+          return;
+        }
+        // 이어받기: [판서로]가 정한 보기, 확대 중 판서는 그 확대 그대로(칠판·직전 판서는 1×)
+        const view = kind === 'draw' ? nextView ?? (mode.mode === 'liveZoom' ? zoomHandoffView() : null) : null;
+        const drawFrameUrl = nextFrameUrl ?? frameUrl;
+        nextFrameUrl = null;
+        nextView = null;
+        lastRange = null;
+        discarded = null;
+        if (mode.mode === 'capture') endCaptureQuiet();
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        if (!settings['draw.keep']) kept = null;
+        const board = kind === 'board' || (kind === 'restore' && Boolean(kept?.board));
+        const boardTpl = normalizeBoardBg(settings['board.defaultTemplate'] || 'white-dot');
+        const autoInk = Boolean(settings['board.autoInkColor'] ?? true);
+        const initColor = settings['draw.color'] || 'R';
+        sessionSeq += 1;
+        const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+        drawSession = {
+          session: sessionSeq, board,
+          monitor: { id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, ...(board || !drawFrameUrl ? {} : { frameUrl: drawFrameUrl }) },
+          layoutFingerprint: '0,0,1920,1080@100', initialView: view ?? { s: 1, tx: 0, ty: 0 },
+          restoreOnOpen: kind === 'restore', hasKept: Boolean(kept), keptCompatible: kept ? 'same' : 'none', cursor: { x: 760, y: 420 },
+          boardTemplate: boardTpl,
+          autoInkColor: autoInk,
+          initialDrawColor: initColor,
+        };
+        const boardColor = board && autoInk ? (LIGHT_BOARDS.has(boardTpl) ? 'K' : 'W') : initColor;
+        look = {
+          color: boardColor,
+          penHex: board ? fallbackBoardPenHex(boardColor, boardTpl) : null,
+          tool: 'pen',
+          widthPx: settings['draw.width'],
+          zoom: view?.s ?? 1,
+          pageIndex: 0,
+          pageCount: 1,
+          background: board ? boardTpl : 'frame',
+        };
+        mode = { mode: 'draw', session: sessionSeq, board, monitorId: 0, startedMs: Date.now() };
+        // 세션 먼저, 상태 나중(Rust와 같은 순서)
+        emit({ type: 'draw', draw: drawSession });
+        changed();
+        island(drawIslandEvent());
+        return;
+      }
+      if (CAPTURE_ACTION[action]) {
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        lastRange = null;
+        discarded = null;
+        const kind = CAPTURE_ACTION[action];
+        sessionSeq += 1;
+        annot.session = sessionSeq;
+        annot.tool = null;
+        annot.items = new Map();
+        annot.snapshots = new Map();
+        annot.depths = new Map();
+        annot.undoStack = [];
+        annot.redoStack = [];
+        annot.pending = null;
+        mode = { mode: 'capture', session: sessionSeq, kind, startedMs: Date.now() };
+        captureEpoch += 1;
+        const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+        emit({
+          type: 'overlay',
+          overlay: {
+            session: sessionSeq,
+            kind,
+            cursor: { x: 760, y: 420 },
+            nativeFrame: false,
+            singleSurface: Boolean(settings['capture.singleSurface']),
+            epoch: captureEpoch,
+            highlight: { x: 480, y: 220, w: 960, h: 560 },
+            monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
+          },
+        });
+        changed();
+        island({ kind: 'mode', mode: kind, ...CAPTURE_ISLAND[kind] });
+        return;
+      }
+      if (action === 'capture.restore') {
+        const d = discarded;
+        discarded = null;
+        if (!d || Date.now() - d.at >= 5000) return;
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        lastRange = null;
+        sessionSeq += 1;
+        mode = { mode: 'capture', session: sessionSeq, kind: d.kind, startedMs: Date.now() };
+        capture = { phase: 'confirmed', level: 3, p: { x: 760, y: 420 }, rect: d.rect, down: null, help: false };
+        annot.session = sessionSeq;
+        annot.tool = null;
+        annot.items = new Map(d.items);
+        annot.snapshots = new Map(d.snapshots);
+        annot.depths = new Map();
+        annot.undoStack = [];
+        annot.redoStack = [];
+        annot.pending = null;
+        const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
+        captureEpoch += 1;
+        emit({
+          type: 'overlay',
+          overlay: {
+            session: sessionSeq,
+            kind: d.kind,
+            cursor: { x: 760, y: 420 },
+            nativeFrame: false,
+            singleSurface: Boolean(settings['capture.singleSurface']),
+            epoch: captureEpoch,
+            highlight: d.rect,
+            monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
+            restoredAnnotations: [...d.snapshots.values()],
+          },
+        });
+        changed();
+        island({ kind: 'mode', mode: d.kind, ...CAPTURE_ISLAND[d.kind] });
+        emit({
+          type: 'capture',
+          view: { session: sessionSeq, phase: 'confirmed', rect: d.rect, path: [], level: -1, guides: [], magnet: true, cursorIncluded: false, help: false },
+        });
+        return;
+      }
+      if (action === 'capture.cancel') {
+        if (mode.mode !== 'capture') return;
+        const hasAnnot = annotated();
+        const rect = capture?.rect ?? { x: 480, y: 220, w: 960, h: 560 };
+        const snap = hasAnnot
+          ? { kind: mode.kind, rect, items: new Map(annot.items), snapshots: new Map(annot.snapshots), at: Date.now() }
+          : null;
+        endCaptureQuiet();
+        if (snap) {
+          discarded = snap;
+          const isEn = settings['general.lang'] === 'en';
+          island({
+            kind: 'info',
+            text: isEn ? 'Markup discarded' : '주석을 지웠어요',
+            button: { label: isEn ? 'Restore' : '되살리기', action: 'capture.restore' },
+            durationMs: 5000,
+          });
+        }
+        return;
+      }
+      if (action === 'diag.openFolder') return;
+      if (action === 'folder.pick') {
+        history.push({ kind: 'setting', path: 'output.folder', prev: settings['output.folder'] });
+        settings['output.folder'] = isMac ? '~/Desktop/수업자료/캡처' : 'D:\\수업자료\\캡처'; changed(); return;
+      }
+      if (action === 'folder.pickQuick') {
+        history.push({ kind: 'setting', path: 'capture.quickFolder', prev: settings['capture.quickFolder'] });
+        settings['capture.quickFolder'] = isMac ? '~/Desktop/빠른캡처' : 'D:\\빠른캡처'; changed(); return;
+      }
+      if (action === 'folder.resetQuick') {
+        history.push({ kind: 'setting', path: 'capture.quickFolder', prev: settings['capture.quickFolder'] });
+        settings['capture.quickFolder'] = ''; changed(); return;
+      }
+      if (action === 'settings.export') { island({ kind: 'result', text: '설정을 내보냈어요' }); return; }
+      if (action === 'capture.history.clear') { island({ kind: 'info', text: '지울 기록이 없어요' }); return; }
+      if (action === 'capture.saveLast') {
+        const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+        const source = lastToast?.source ?? 'quickScreen';
+        emitCaptureToast({
+          kind: 'save',
+          source,
+          rect,
+          hex: lastToast?.hex ?? null,
+          morphed: true,
+          canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+          canScale1x: lastToast?.canScale1x ?? true,
+        });
+        return;
+      }
+      if (action === 'capture.saveLastAs') {
+        emit({ type: 'captureToastDialog', open: true });
+        try {
+          const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+          const source = lastToast?.source ?? 'quickScreen';
+          const oneOffFolder = isMac ? '~/Desktop' : 'D:\\Temp';
+          const fmt = String(settings['output.format'] || 'png');
+          const qual = String(settings['output.quality'] || 'balanced');
+          const scale = String(settings['output.scaleMode'] || 'native');
+          const savedName = `직접지정_090507.${fmt}`;
+          const savedPath = joinFolder(oneOffFolder, savedName);
+          lastSavedPath = savedPath;
+          if (settings['capture.toastDuration'] !== 'off') {
+            lastToast = {
+              id: ++toastSeq,
+              kind: 'save',
+              source,
+              width: rect.w,
+              height: rect.h,
+              ...(frameUrl ? { thumbUrl: frameUrl } : {}),
+              ...(lastToast?.hex ? { hex: lastToast.hex } : {}),
+              savedPath,
+              savedName,
+              savedBytes: estimateSavedBytes(rect.w, rect.h, fmt, qual, scale),
+              format: fmt,
+              quality: qual,
+              scaleMode: scale,
+              canScale1x: lastToast?.canScale1x ?? true,
+              targetFolder: oneOffFolder,
+              fellBackPictures: false,
+              occludedIncluded: false,
+              morphed: true,
+              canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+              ...(lastToast?.drawKey ? { drawKey: lastToast.drawKey } : {}),
+              duration: settings['capture.toastDuration'] || '5s',
+            };
+            emit({ type: 'captureToast', toast: lastToast });
+          }
+        } finally {
+          emit({ type: 'captureToastDialog', open: false });
+        }
+        return;
+      }
+      if (action === 'capture.copyLast') {
+        const rect = { w: lastToast?.width ?? 1920, h: lastToast?.height ?? 1080 };
+        const source = lastToast?.source ?? 'quickScreen';
+        emitCaptureToast({
+          kind: 'both',
+          source,
+          rect,
+          hex: lastToast?.hex ?? null,
+          morphed: true,
+          canDraw: lastToast?.canDraw ?? Boolean(lastRange),
+          savedName: lastToast?.savedName ?? null,
+          savedPath: lastToast?.savedPath ?? lastSavedPath,
+        });
+        return;
+      }
+      if (action === 'capture.copyHex') {
+        const hex = lastHex ?? '#FF9F0A';
+        island({ kind: 'result', variant: 'result', text: `${hex} 복사했어요` });
+        return;
+      }
+      if (action === 'timer.open' || action === 'timer.new') {
+        island({ kind: 'info', text: action === 'timer.new' ? '새 타이머 창을 열었어요' : '타이머를 열었어요' });
+        return;
+      }
+      if (action === 'timer.closeAll') {
+        emit({ type: 'timerCloseAll', promptOwner: timerAudioOwner });
+        return;
+      }
+      island({ kind: 'info', text: `미리보기: ${action}` });
+    },
+    async timerReady() {
+      const requested = Boolean(settings['timer.excludeFromCapture']);
+      return {
+        windowLabel: timerAudioOwner,
+        excludeRequested: requested,
+        excludeEffective: true,
+        audioOwner: timerAudioOwner,
+        platform,
+      };
+    },
+    async timerSetCaptureExclude(exclude) {
+      return { requested: Boolean(exclude), effective: true };
+    },
+    async timerOtherRects() {
+      return [];
+    },
+    async timerClaimAudio(kind) {
+      const myLabel = 'ink-timer-1';
+      if (kind === 'tick') {
+        timerAudioOwner = myLabel;
+        emit({ type: 'timerAudioOwner', owner: timerAudioOwner });
+        return { allowed: true, owner: timerAudioOwner };
+      }
+      if (kind === 'tick_check') {
+        return { allowed: timerAudioOwner === myLabel, owner: timerAudioOwner };
+      }
+      if (kind === 'end') {
+        const now = Date.now();
+        if (now - lastEndSoundAt < 500) {
+          return { allowed: false, owner: timerAudioOwner };
+        }
+        lastEndSoundAt = now;
+        return { allowed: true, owner: timerAudioOwner };
+      }
+      return { allowed: false, owner: timerAudioOwner };
+    },
+    /** 시험용: 권한 상태를 직접 바꾼다 */
+    setPermissions(patch) {
+      if (!perms) return state();
+      Object.assign(perms, patch);
+      changed();
+      return state();
+    },
+    async getUpdateState() {
+      return structuredClone(updateState);
+    },
+    async getUpdateCheckResult(requestId) {
+      return checkResults.get(requestId) ?? null;
+    },
+    async whenUpdateReady() {
+      return true;
+    },
+    /** 시험·미리보기용: 업데이트 팝업 상태를 직접 바꾼다 */
+    setUpdateState(patch) {
+      clearUpdateTimers();
+      updateState = { ...updateState, ...patch };
+      emitUpdate();
+      return structuredClone(updateState);
+    },
+    subscribe(handler) { subs.add(handler); return () => subs.delete(handler); },
+  };
+}

@@ -1,0 +1,372 @@
+// 이동형 업데이트 팝업 순수 뷰모델 — 정규화·릴리스 노트 정리·단위 포맷·단계/탭 상태 판정.
+
+const MAX_HIGHLIGHTS = 2;
+const MAX_CHANGES = 3;
+const MAX_TOTAL_NOTES = 5;
+
+const VALID_STATUSES = new Set(['available', 'downloading', 'verifying', 'ready', 'applying', 'error']);
+const VALID_STEP_STATES = new Set(['done', 'active', 'wait', 'error']);
+
+const CHANNEL_PROFILES = Object.freeze({
+  'win-exe': {
+    channel: 'win-exe',
+    verifyKey: 'updateUi.popup.verify.winExe',
+    verifyMetaKey: 'updateUi.popup.verifyMeta.match',
+    relaunchKey: 'updateUi.popup.relaunch.winExe',
+    applyStepKey: 'updateUi.popup.stepApply',
+  },
+  'win-portable': {
+    channel: 'win-portable',
+    verifyKey: 'updateUi.popup.verify.winExe',
+    verifyMetaKey: 'updateUi.popup.verifyMeta.match',
+    relaunchKey: 'updateUi.popup.relaunch.winUnpackaged',
+    applyStepKey: 'updateUi.popup.stepApplyReveal',
+  },
+  'win-msix': {
+    channel: 'win-msix',
+    verifyKey: 'updateUi.popup.verify.winMsix',
+    verifyMetaKey: 'updateUi.popup.verifyMeta.trusted',
+    relaunchKey: 'updateUi.popup.relaunch.winMsix',
+    applyStepKey: 'updateUi.popup.stepApply',
+  },
+  'win-unpackaged': {
+    channel: 'win-unpackaged',
+    verifyKey: 'updateUi.popup.verify.winUnpackaged',
+    verifyMetaKey: 'updateUi.popup.verifyMeta.trusted',
+    relaunchKey: 'updateUi.popup.relaunch.winUnpackaged',
+    applyStepKey: 'updateUi.popup.stepApplyReveal',
+  },
+  'mac-app': {
+    channel: 'mac-app',
+    verifyKey: 'updateUi.popup.verify.macApp',
+    verifyMetaKey: 'updateUi.popup.verifyMeta.keepPerm',
+    relaunchKey: 'updateUi.popup.relaunch.macApp',
+    applyStepKey: 'updateUi.popup.stepApply',
+  },
+});
+
+const GENERIC_PROFILE = Object.freeze({
+  channel: 'generic',
+  verifyKey: 'updateUi.popup.verify.generic',
+  verifyMetaKey: 'updateUi.popup.verifyMeta.trusted',
+  relaunchKey: 'updateUi.popup.relaunch.generic',
+  applyStepKey: 'updateUi.popup.stepApply',
+});
+
+/**
+ * 2자리 0-패딩 번호('01'..'05').
+ * @param {number} n
+ * @returns {string}
+ */
+function padTwo(n) {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * 문자열 배열 또는 `{ highlights, changes }` 구조체 릴리스 노트를 번호가 붙은 1줄 요약 최대 5건으로 정리한다.
+ * - `{ highlights, changes }`: `highlights` 최대 2개, `changes` 최대 3개(한쪽이 비면 남는 슬롯 최대 5개까지 충당 가능).
+ * - `string[]`: `"!"` 또는 `"[!]"` 접두사가 붙은 항목은 `highlights`로, 나머지는 순서대로(접두사 항목이 전혀 없으면 처음 최대 2개 또는 5개 중 앞 2개 규칙) 정리한다.
+ * @param {unknown} raw
+ * @returns {{ highlights: Array<{ num: string, text: string }>, changes: Array<{ num: string, text: string }>, total: number }}
+ */
+export function normalizeReleaseNotes(raw) {
+  /** @type {string[]} */
+  let hi = [];
+  /** @type {string[]} */
+  let ch = [];
+
+  if (Array.isArray(raw)) {
+    const clean = raw.map((item) => String(item ?? '').trim()).filter(Boolean);
+    const hasExplicitMarker = clean.some((s) => s.startsWith('!') || s.startsWith('[!]'));
+    if (hasExplicitMarker) {
+      for (const s of clean) {
+        if (s.startsWith('[!]')) hi.push(s.slice(3).trim());
+        else if (s.startsWith('!')) hi.push(s.slice(1).trim());
+        else ch.push(s);
+      }
+      hi = hi.filter(Boolean);
+      ch = ch.filter(Boolean);
+    } else if (clean.length <= 2) {
+      hi = clean;
+    } else {
+      hi = clean.slice(0, MAX_HIGHLIGHTS);
+      ch = clean.slice(MAX_HIGHLIGHTS);
+    }
+  } else if (raw && typeof raw === 'object') {
+    const obj = /** @type {{ highlights?: unknown, changes?: unknown }} */ (raw);
+    hi = Array.isArray(obj.highlights)
+      ? obj.highlights.map((item) => String(item ?? '').trim()).filter(Boolean)
+      : [];
+    ch = Array.isArray(obj.changes)
+      ? obj.changes.map((item) => String(item ?? '').trim()).filter(Boolean)
+      : [];
+  }
+
+  const hiCapped = hi.slice(0, MAX_HIGHLIGHTS);
+  const remaining = Math.max(0, MAX_TOTAL_NOTES - hiCapped.length);
+  const chCapped = ch.slice(0, Math.min(MAX_CHANGES, remaining));
+
+  let seq = 1;
+  const highlights = hiCapped.map((text) => ({ num: padTwo(seq++), text }));
+  const changes = chCapped.map((text) => ({ num: padTwo(seq++), text }));
+  return { highlights, changes, total: highlights.length + changes.length };
+}
+
+/**
+ * ISO/점 표기 날짜 문자열을 `'YYYY.MM.DD'` 표기로 맞춘다.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function formatReleaseDate(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const m = trimmed.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+  if (!m) return '';
+  return `${m[1]}.${m[2].padStart(2, '0')}.${m[3].padStart(2, '0')}`;
+}
+
+/**
+ * 바이트 크기를 UI 표시용 문자열(`7.4 MB`, `512 KB`)로 바꾼다. 0 이하/비유효 값은 빈 문자열.
+ * @param {unknown} bytes
+ * @returns {string}
+ */
+export function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return `${Math.round(n)} B`;
+  const kb = n / 1024;
+  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+/**
+ * 초당 바이트 속도를 `3.4 MB/s` 형태로 바꾼다.
+ * @param {unknown} bytesPerSec
+ * @returns {string}
+ */
+export function formatSpeed(bytesPerSec) {
+  const formatted = formatBytes(bytesPerSec);
+  return formatted ? `${formatted}/s` : '';
+}
+
+/**
+ * 남은 시간(초)을 번역 문자열로 바꾼다.
+ * @param {unknown} etaSeconds
+ * @param {(key: string, vars?: Record<string, any>) => string} tr
+ * @returns {string}
+ */
+export function formatEta(etaSeconds, tr) {
+  const sec = Number(etaSeconds);
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return tr('updateUi.popup.etaSeconds', { s: Math.max(1, Math.round(sec)) });
+  return tr('updateUi.popup.etaMinutes', { m: Math.max(1, Math.round(sec / 60)) });
+}
+
+/**
+ * 배포 채널별 문구 키 묶음을 돌려준다.
+ * @param {unknown} channel
+ */
+export function resolveChannelProfile(channel) {
+  if (typeof channel === 'string' && channel in CHANNEL_PROFILES) {
+    return CHANNEL_PROFILES[/** @type {keyof typeof CHANNEL_PROFILES} */ (channel)];
+  }
+  return GENERIC_PROFILE;
+}
+
+/**
+ * 업데이트 상태와 서버 steps를 바탕으로 4단계 파이프라인 상태를 결정한다.
+ * @param {{ status?: string, steps?: Record<string, any> | null, progress?: { percent?: number } | null }} state
+ * @returns {{ feed: 'done'|'active'|'wait'|'error', download: 'done'|'active'|'wait'|'error', verify: 'done'|'active'|'wait'|'error', apply: 'done'|'active'|'wait'|'error' }}
+ */
+export function resolveStepStates(state) {
+  const rawSteps = state?.steps;
+  if (
+    rawSteps &&
+    typeof rawSteps === 'object' &&
+    VALID_STEP_STATES.has(rawSteps.feed) &&
+    VALID_STEP_STATES.has(rawSteps.download) &&
+    VALID_STEP_STATES.has(rawSteps.verify) &&
+    VALID_STEP_STATES.has(rawSteps.apply)
+  ) {
+    return {
+      feed: rawSteps.feed,
+      download: rawSteps.download,
+      verify: rawSteps.verify,
+      apply: rawSteps.apply,
+    };
+  }
+
+  switch (state?.status) {
+    case 'downloading':
+      return { feed: 'done', download: 'active', verify: 'wait', apply: 'wait' };
+    case 'verifying':
+      return { feed: 'done', download: 'done', verify: 'active', apply: 'wait' };
+    case 'ready':
+      return { feed: 'done', download: 'done', verify: 'done', apply: 'wait' };
+    case 'applying':
+      return { feed: 'done', download: 'done', verify: 'done', apply: 'active' };
+    case 'error': {
+      const pct = Number(state?.progress?.percent ?? 0);
+      if (pct >= 100) {
+        return { feed: 'done', download: 'done', verify: 'error', apply: 'wait' };
+      }
+      return { feed: 'done', download: 'error', verify: 'wait', apply: 'wait' };
+    }
+    case 'available':
+    default:
+      return { feed: 'done', download: 'wait', verify: 'wait', apply: 'wait' };
+  }
+}
+
+/**
+ * 버전 문자열 앞의 불필요한 `v`/`V`를 제거한다.
+ * @param {unknown} v
+ * @returns {string}
+ */
+export function stripVersionPrefix(v) {
+  if (typeof v !== 'string') return '';
+  return v.trim().replace(/^[vV]/, '');
+}
+
+/**
+ * 외부(IPC / fake)에서 받은 UpdateState를 안전하게 정규화한다.
+ * @param {any} raw
+ */
+export function normalizeUpdateState(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const status = VALID_STATUSES.has(src.status) ? src.status : 'available';
+  const channel =
+    typeof src.channel === 'string' && src.channel in CHANNEL_PROFILES ? src.channel : 'win-exe';
+  const rawPct = Number(src.progress?.percent ?? (status === 'ready' || status === 'applying' ? 100 : 0));
+  const percent = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : 0;
+  const totalBytes = Math.max(0, Number(src.progress?.totalBytes ?? src.sizeBytes ?? 0) || 0);
+  const downloadedBytes = Math.max(0, Number(src.progress?.downloadedBytes ?? 0) || 0);
+  const speedBytesPerSec = Math.max(0, Number(src.progress?.speedBytesPerSec ?? 0) || 0);
+  const etaSecondsRaw = src.progress?.etaSeconds;
+  const etaSeconds =
+    etaSecondsRaw != null && Number.isFinite(Number(etaSecondsRaw)) && Number(etaSecondsRaw) > 0
+      ? Math.round(Number(etaSecondsRaw))
+      : null;
+
+  const sizeBytes = Math.max(0, Number(src.sizeBytes ?? totalBytes) || 0);
+  const signatureState =
+    src.signatureState === 'verified' || src.signatureState === 'failed' || src.signatureState === 'trusted'
+      ? src.signatureState
+      : status === 'error'
+        ? 'failed'
+        : status === 'ready' || status === 'applying'
+          ? 'verified'
+          : 'trusted';
+
+  const progress = {
+    percent,
+    downloadedBytes,
+    totalBytes,
+    speedBytesPerSec,
+    etaSeconds,
+  };
+
+  const revisionRaw = Number(src.revision ?? 0);
+  const revision = Number.isFinite(revisionRaw) && revisionRaw > 0 ? Math.floor(revisionRaw) : 0;
+  const offerId = typeof src.offerId === 'string' ? src.offerId : '';
+  const actionKind =
+    src.actionKind === 'openRelease' || src.actionKind === 'downloadPortable' || src.actionKind === 'install'
+      ? src.actionKind
+      : channel === 'win-portable'
+        ? 'downloadPortable'
+        : 'install';
+
+  return {
+    revision,
+    offerId,
+    actionKind,
+    status,
+    channel,
+    currentVersion: stripVersionPrefix(src.currentVersion) || '1.1.0',
+    nextVersion: stripVersionPrefix(src.nextVersion) || '1.1.0',
+    releaseDate: formatReleaseDate(src.releaseDate),
+    sizeBytes,
+    signatureState,
+    releaseUrl: typeof src.releaseUrl === 'string' ? src.releaseUrl.trim() : '',
+    notes: normalizeReleaseNotes(src.notes),
+    progress,
+    steps: resolveStepStates({ status, steps: src.steps, progress }),
+    error:
+      src.error && typeof src.error === 'object'
+        ? {
+            step: typeof src.error.step === 'string' ? src.error.step : 'download',
+            message: typeof src.error.message === 'string' ? src.error.message : '',
+          }
+        : null,
+  };
+}
+
+/**
+ * 상태가 대기(`available`)에서 진행·완료·오류로 넘어갈 때만 진행 상태 탭으로 자동 전환한다.
+ * 다운로드 진행 중 사용자가 직접 `릴리스 노트` 탭을 클릭했을 때는 강제로 되돌리지 않는다.
+ * @param {string | null | undefined} prevStatus
+ * @param {string} nextStatus
+ * @returns {boolean}
+ */
+export function shouldAutoSwitchToStatus(prevStatus, nextStatus) {
+  const isActive =
+    nextStatus === 'downloading' ||
+    nextStatus === 'verifying' ||
+    nextStatus === 'ready' ||
+    nextStatus === 'applying' ||
+    nextStatus === 'error';
+  if (!isActive) return false;
+  return !prevStatus || prevStatus === 'available';
+}
+
+/**
+ * 스냅숏 또는 `{ revision, snapshot }` 봉투에서 리비전과 실제 스냅숏을 꺼낸다 (`B-15`).
+ * @param {any} raw
+ * @returns {{ revision: number, snapshot: any | null }}
+ */
+export function extractUpdateEnvelope(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { revision: 0, snapshot: null };
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'snapshot')) {
+    const revRaw = Number(raw.revision ?? 0);
+    const revision = Number.isFinite(revRaw) && revRaw > 0 ? Math.floor(revRaw) : 0;
+    const snapshot = raw.snapshot && typeof raw.snapshot === 'object' ? raw.snapshot : null;
+    return { revision, snapshot };
+  }
+  const revRaw = Number(raw.revision ?? 0);
+  const revision = Number.isFinite(revRaw) && revRaw > 0 ? Math.floor(revRaw) : 0;
+  return { revision, snapshot: raw };
+}
+
+/**
+ * 직전까지 수락한 최대 리비전(`lastRevision`)을 기준으로 봉투/스냅숏 수락 여부를 판정한다 (`B-15`, `P1 #12`).
+ * 철회(`{ revision: 7, snapshot: null }`) 뒤에 도착한 구 리비전 초기 조회(`{ revision: 5, snapshot: {...} }`)를 차단한다.
+ * @param {number} lastRevision
+ * @param {any} incomingRaw
+ * @returns {{ accept: boolean, revision: number, snapshot: any | null }}
+ */
+export function resolveIncomingUpdate(lastRevision, incomingRaw) {
+  const { revision, snapshot } = extractUpdateEnvelope(incomingRaw);
+  const curRev = Number.isFinite(Number(lastRevision)) && Number(lastRevision) > 0 ? Math.floor(Number(lastRevision)) : 0;
+  if (curRev > 0 && revision > 0 && revision < curRev) {
+    return { accept: false, revision: curRev, snapshot };
+  }
+  const nextRevision = revision > 0 ? Math.max(curRev, revision) : curRev;
+  return { accept: true, revision: nextRevision, snapshot };
+}
+
+/**
+ * 스냅숏 `revision` 단조 증가 역전 방지 검사 (`B-15`).
+ * @param {any} current
+ * @param {any} incoming
+ * @returns {boolean}
+ */
+export function shouldAcceptSnapshot(current, incoming) {
+  const curRev = typeof current === 'number' ? current : Number(current?.revision ?? 0);
+  return resolveIncomingUpdate(curRev, incoming).accept;
+}

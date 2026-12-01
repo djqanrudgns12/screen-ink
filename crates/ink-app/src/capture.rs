@@ -1,0 +1,4196 @@
+//! F1 고르기·결과(단계 3): 오버레이 입력 → 고르기 상태 기계 → 강조(네이티브)·보기(UI) → 복사·저장·기록.
+//!
+//! 근거는 정지 순간 스냅숏(W) + 자식 창(H, 창마다 한 번) + UIA 색인(A, 일꾼 스레드 — 기다리지 않음) +
+//! 이미지(V, 배경 전처리)에서 모아 `recog::build_chain`으로 합친다. 커서가 움직일 때 다른 앱에 묻지 않는다.
+
+use crate::ports::{ClipboardPinRead, ElementSource, Frame, MonitorProbe, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, VisionSource, WindowCatalog};
+use crate::service::InkService;
+use crate::state::{
+    CaptureGestureContext, CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, IslandEvent, IslandKind, OverlayMonitor, OverlaySession,
+};
+use ink_domain::geometry::{LogicalPoint, LogicalRect, Monitor, PhysPoint, PhysRect};
+use ink_domain::history::{History, HistoryEntry};
+use ink_domain::image::{self, FrameRef};
+use ink_domain::magnet::Edges;
+use ink_domain::mode::Mode;
+use ink_domain::naming;
+use ink_domain::pin as pin_math;
+use ink_domain::output::{ImageFormat, ImageQuality, SaveImageOpts, SaveImageOverride, ScaleMode};
+use ink_domain::recog::{build_chain_with, metrics_of, Evidence, Node, RecogMetrics};
+use ink_domain::modekeys::CaptureKeys;
+use ink_domain::selection::{Button, Command, Context, Effect, Input, Key, Phase, Selector};
+use ink_domain::settings::ExcludedApp;
+use ink_domain::snapshot::{CaptureKind, RawWindow, Snapshot};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// 단일 표면(A-1) 활성화 여부를 설정(`capture.singleSurface`)과 환경 변수로 결정한다.
+/// `SCREEN_INK_LEGACY_FREEZE=1` 또는 `SCREEN_INK_CAPTURE_RENDERER=legacy`면 즉시 레거시 경로로 롤백한다.
+pub fn resolve_single_surface(setting: bool) -> bool {
+    if std::env::var("SCREEN_INK_LEGACY_FREEZE").is_ok_and(|v| v == "1") {
+        return false;
+    }
+    match std::env::var("SCREEN_INK_CAPTURE_RENDERER").as_deref() {
+        Ok("legacy") => false,
+        Ok("single") => true,
+        _ => setting,
+    }
+}
+
+/// 이동 배치 안의 단일 포인터 표본(coalesced 포함).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveSample {
+    pub x: i32,
+    pub y: i32,
+    #[serde(default)]
+    pub alt: Option<bool>,
+    #[serde(default)]
+    pub shift: Option<bool>,
+    #[serde(default)]
+    pub seq: Option<u64>,
+}
+
+/// `M-CAP-SYNC` 개인정보 0 구간 히스토그램 요약(좌표·창 제목·이미지 없음).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSyncMetrics {
+    #[serde(default)]
+    pub samples: usize,
+    #[serde(default)]
+    pub p50_ms: f64,
+    #[serde(default)]
+    pub p95_ms: f64,
+    #[serde(default)]
+    pub max_ms: f64,
+    #[serde(default)]
+    pub rtt_p50_ms: f64,
+    #[serde(default)]
+    pub rtt_p95_ms: f64,
+    #[serde(default)]
+    pub remote_p50_ms: f64,
+    #[serde(default)]
+    pub remote_p95_ms: f64,
+    #[serde(default)]
+    pub coalesced_samples: u64,
+    #[serde(default)]
+    pub batches_sent: u64,
+    #[serde(default)]
+    pub stale_seq_discarded: u64,
+    #[serde(default)]
+    pub reconcile_count: u64,
+    #[serde(default)]
+    pub channel_events: u64,
+    #[serde(default)]
+    pub event_to_next_raf_p50_ms: f64,
+    #[serde(default)]
+    pub event_to_next_raf_p95_ms: f64,
+    #[serde(default)]
+    pub jank_ratio: f64,
+    #[serde(default)]
+    pub render_task_p95_ms: f64,
+}
+
+/// 느린 앱 문턱(R-CAP-15): 하위 트리 색인이 이 시간을 2번 넘으면 그 앱은 창 단위로만.
+/// 색인은 일꾼 스레드라 화면은 기다리지 않는다 — 문턱은 "강조가 늦게 바뀌어 튀어 보이는" 앱을 거른다.
+/// 학교 PC 릴리스 실측(2026-11-26): Chrome·Claude 80~210 ms → 2.4배 여유.
+const SLOW_INDEX_MS: f64 = 500.0;
+
+/// 오버레이가 넘기는 입력(packages/ink-client CaptureInput).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CaptureInput {
+    MagnifierReady { session: u64, #[serde(rename = "monitorId")] monitor_id: u32, ready: bool },
+    Move { x: i32, y: i32 },
+    /// 순서 보존 포인터 이동 묶음(coalesced 표본 전체).
+    MoveBatch {
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+        #[serde(default)]
+        samples: Vec<MoveSample>,
+    },
+    Wheel { dy: i32 },
+    Down { x: i32, y: i32, #[serde(default)] button: u8 },
+    /// 제스처 순서·Alt 스냅숏을 포함한 누름 장벽.
+    GestureDown {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        button: u8,
+        #[serde(default)]
+        alt: Option<bool>,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
+    Up { x: i32, y: i32, #[serde(default)] button: u8 },
+    /// 대기 이동 꼬리를 원자적으로 소비하는 놓기 장벽.
+    GestureUp {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        button: u8,
+        #[serde(default)]
+        alt: Option<bool>,
+        #[serde(default)]
+        shift: Option<bool>,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+        #[serde(default, rename = "tailMoves")]
+        tail_moves: Vec<MoveSample>,
+    },
+    /// 드래그·조정 중 Alt 수식키 전환 장벽.
+    Alt {
+        down: bool,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
+    /// 드래그·조정 중 Shift 수식키 전환 장벽(코너 비율 고정).
+    Shift {
+        down: bool,
+        #[serde(default)]
+        seq: Option<u64>,
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
+    /// 포인터 취소·캡처 상실 시 제스처 안전 정리.
+    CancelGesture {
+        #[serde(default, rename = "gestureId")]
+        gesture_id: Option<u64>,
+    },
+    /// 단일 표면 WebView 실제 rAF 적용 완료 시각 보고(진짜 W20 끝점).
+    SceneApplied {
+        session: u64,
+        #[serde(rename = "monitorId")]
+        monitor_id: u32,
+        seq: u64,
+        kind: String,
+    },
+    /// `M-CAP-SYNC` 개인정보 0 구간 히스토그램 요약.
+    SyncMetrics {
+        session: u64,
+        #[serde(rename = "monitorId")]
+        monitor_id: u32,
+        summary: CaptureSyncMetrics,
+    },
+    Dblclick { x: i32, y: i32 },
+    Key { key: String, code: String, #[serde(default)] ctrl: bool, #[serde(default)] shift: bool, #[serde(default)] alt: bool, #[serde(default)] meta: bool },
+    /// 선택 툴바 단추(R-CAP-27): "copy" | "save" | "quickSave" | "cancel"
+    Command { name: String },
+    /// 선택 툴바 `[저장 ▾]` 일회성 포맷·화질·배율 지정 저장(`R-OUT-7`, `B-07`).
+    SaveWith { opts: SaveImageOverride },
+    /// 세션 단위 주석 도구 선택/해제(모든 오버레이 창 동기화).
+    AnnotTool { tool: Option<String> },
+    /// 세션 단위 주석 실행 취소·다시 실행 요청("undo" | "redo").
+    AnnotHistory { dir: String },
+    /// 모니터 창 주석 스택 깊이 동기화.
+    AnnotHistorySync {
+        #[serde(rename = "monitorId")]
+        monitor_id: u32,
+        #[serde(rename = "undoDepth")]
+        undo_depth: u32,
+        #[serde(rename = "redoDepth")]
+        redo_depth: u32,
+    },
+}
+
+fn normalize_annot_tool(tool: Option<String>) -> Option<String> {
+    match tool.as_deref() {
+        Some("line" | "rect" | "ellipse" | "arrow" | "pen" | "marker" | "mosaic" | "text" | "eraser") => tool,
+        _ => None,
+    }
+}
+
+impl From<CaptureInput> for Input {
+    fn from(i: CaptureInput) -> Input {
+        let btn = |b: u8| if b == 2 { Button::Right } else { Button::Left };
+        match i {
+            CaptureInput::Move { x, y } => Input::Move(PhysPoint { x, y }),
+            CaptureInput::MoveBatch { samples, .. } => {
+                samples.last().map_or(Input::Key(Key::default()), |s| Input::MoveWithMods { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt, shift: s.shift })
+            }
+            CaptureInput::Wheel { dy } => Input::Wheel(dy.signum()),
+            CaptureInput::Down { x, y, button } => Input::Down(PhysPoint { x, y }, btn(button)),
+            CaptureInput::GestureDown { x, y, button, alt, .. } => Input::DownWithAlt { point: PhysPoint { x, y }, button: btn(button), alt },
+            CaptureInput::Up { x, y, button } => Input::Up(PhysPoint { x, y }, btn(button)),
+            CaptureInput::GestureUp { x, y, button, alt, shift, .. } => Input::UpWithMods { point: PhysPoint { x, y }, button: btn(button), alt, shift },
+            CaptureInput::Alt { down, .. } => Input::Alt(down),
+            CaptureInput::Shift { down, .. } => Input::Shift(down),
+            CaptureInput::Dblclick { x, y } => Input::DoubleClick(PhysPoint { x, y }),
+            CaptureInput::Key { key, code, ctrl, shift, alt, meta } => Input::Key(Key { key, code, ctrl, shift, alt, meta }),
+            CaptureInput::Command { name } => match name.as_str() {
+                "copy" => Input::Command(Command::Copy),
+                "pin" => Input::Command(Command::Pin),
+                "save" => Input::Command(Command::Save),
+                "quickSave" => Input::Command(Command::QuickSave),
+                // 모르는 단추는 취소로 바꾸지 않는다 — 아무 일도 없게(빈 키)
+                "cancel" => Input::Command(Command::Cancel),
+                _ => Input::Key(Key::default()),
+            },
+            CaptureInput::MagnifierReady { .. }
+            | CaptureInput::CancelGesture { .. }
+            | CaptureInput::SceneApplied { .. }
+            | CaptureInput::SyncMetrics { .. }
+            | CaptureInput::SaveWith { .. }
+            | CaptureInput::AnnotTool { .. }
+            | CaptureInput::AnnotHistory { .. }
+            | CaptureInput::AnnotHistorySync { .. } => Input::Key(Key::default()),
+        }
+    }
+}
+
+/// 다른 위치 저장 대화상자가 열린 동안 후속 캡처가 와도 원래 선택한 화면을 저장하도록 보관하는 스냅샷.
+#[derive(Clone)]
+pub struct PendingSaveAs {
+    pub folder: String,
+    pub file_name: String,
+    pub(crate) capture: LastCapture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveTicketKind {
+    InitialCapture,
+    ToastSave,
+    SaveAs,
+    Pin,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImageSaveTicket {
+    pub req_seq: u64,
+    pub capture_id: u64,
+    pub pin_id: Option<u64>,
+    pub kind: SaveTicketKind,
+    pub folder: String,
+    pub stem: String,
+    pub date_dir: Option<String>,
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Arc<Vec<u8>>,
+    pub app: Option<String>,
+    pub hex: Option<String>,
+    pub thumb_url: Option<String>,
+    pub occluded_included: bool,
+    pub monitor_id: Option<u32>,
+    pub opts: SaveImageOpts,
+    pub source: CaptureToastSource,
+    pub target_folder: String,
+    pub can_draw: bool,
+    pub copied: bool,
+    pub is_toast_trigger: bool,
+    pub expected_toast_id: Option<u64>,
+}
+
+/// 마지막 결과(프리뷰 카드 [저장]·[다른 위치…]·[복사]·[HEX 복사]가 모드 밖에서 쓴다).
+#[derive(Clone)]
+pub(crate) struct LastCapture {
+    pub id: u64,
+    pub w: u32,
+    pub h: u32,
+    pub bgra: Arc<Vec<u8>>,
+    pub app: Option<String>,
+    pub hex: Option<String>,
+    pub source: CaptureToastSource,
+    pub target_folder: String,
+    pub saved_path: Option<String>,
+    pub saved_name: Option<String>,
+    pub saved_bytes: Option<u64>,
+    pub saved_format: Option<ImageFormat>,
+    pub thumb_url: Option<String>,
+    pub copied: bool,
+    pub occluded_included: bool,
+    pub monitor_id: Option<u32>,
+    pub has_alpha: bool,
+    pub source_scale: f64,
+    pub scale_known: bool,
+    pub spans_mixed_dpi: bool,
+}
+
+/// 결과 섬 [판서로]가 정지 프레임을 쥐고 있는 시간(B §2.3·§5 — M3 대기 메모리). 지나면 프레임만 놓고,
+/// 그 뒤 [판서로]는 지금 화면을 새로 찍어 같은 배율 공식으로 연다.
+pub const CAPTURE_FRAME_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 주석이 있는 캡처를 닫기·Esc로 버린 뒤 섬 [되살리기]로 복원할 수 있는 시간(R2-UNDO-1).
+pub const CAPTURE_UNDO_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+pub const ACTION_CAPTURE_RESTORE: &str = "capture.restore";
+
+/// 주석이 있던 캡처를 버릴 때 5초간만 붙들어 두는 상태(R2-UNDO-1).
+/// 5초가 지나거나 다른 모드가 시작되거나 시스템 사건이 오면 즉시 비워 메모리를 0으로 돌려준다.
+#[derive(Clone)]
+pub(crate) struct DiscardedCapture {
+    pub old_session: u64,
+    pub kind: CaptureKind,
+    pub snapshot: Snapshot,
+    pub frames: Vec<Frame>,
+    pub cursor_sprite: Option<image::CursorSprite>,
+    pub rect: PhysRect,
+    pub annot_items: BTreeMap<u32, u32>,
+    pub annot_snapshots: BTreeMap<u32, serde_json::Value>,
+    pub at: Instant,
+}
+
+/// 결과 섬 [판서로](3e-handoff): 방금 고른 범위와 그 모니터 전체 정지 프레임(Arc — 복사 없음, 4K ≈ 33 MB 한 장).
+/// 다음 모드 진입·잠금·화면 구성 변경이면 통째로 버리고, 30초가 지나면 프레임만 놓는다.
+#[derive(Clone)]
+pub(crate) struct CaptureHandoff {
+    /// 고른 범위(가상 화면 물리 px)
+    pub rect: PhysRect,
+    /// 범위 가운데가 속한 모니터
+    pub monitor_id: u32,
+    pub layout_fingerprint: String,
+    pub frame: Option<Frame>,
+    pub at: Instant,
+}
+
+/// 열린 핀 하나의 서비스 측 원본 레코드(SSOT).
+#[derive(Clone)]
+pub(crate) enum PinContent {
+    Image {
+        capture: LastCapture,
+        has_alpha: bool,
+    },
+    Color(pin_math::ParsedColor),
+    Text {
+        full: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FitStage {
+    Unmeasured,
+    ProvisionalFit,
+    MeasuredFit,
+    Fixed,
+}
+
+#[derive(Clone)]
+pub(crate) struct PinRecord {
+    pub content: PinContent,
+    pub visible: bool,
+    pub deferred_show: bool,
+    pub base_logical: (f64, f64),
+    pub anchor_cursor: PhysPoint,
+    pub target_monitor_id: u32,
+    pub fit_stage: FitStage,
+    pub theme_id: String,
+    pub image_frame: String,
+    pub layout_rev: u64,
+}
+
+impl PinRecord {
+    fn pixel_count(&self) -> u64 {
+        match &self.content {
+            PinContent::Image { capture, .. } => u64::from(capture.w) * u64::from(capture.h),
+            PinContent::Color(_) | PinContent::Text { .. } => 0,
+        }
+    }
+
+    fn content_kind(&self) -> pin_math::PinContentKind {
+        match &self.content {
+            PinContent::Image { .. } => pin_math::PinContentKind::Image,
+            PinContent::Color(_) => pin_math::PinContentKind::Color,
+            PinContent::Text { .. } => pin_math::PinContentKind::Text,
+        }
+    }
+
+    fn fit_ready(&self) -> bool {
+        self.fit_stage != FitStage::Unmeasured
+    }
+}
+
+#[derive(Default)]
+pub struct CaptureState {
+    /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
+    #[cfg(windows)]
+    native_move_pending: bool,
+    pub(crate) single_surface: bool,
+    pub(crate) layout_version: u64,
+    pub(crate) last_session: u64,
+    pub(crate) gesture_seq: u64,
+    pub(crate) last_input_seq: u64,
+    pub(crate) prev_broadcast_rect: Option<PhysRect>,
+    pub(crate) prev_view_sig: Option<(Phase, Option<String>, bool, bool, bool, bool)>,
+    pub(crate) pending_gesture_ctx: Option<CaptureGestureContext>,
+    magnifier_monitors: BTreeSet<u32>,
+    magnifier_rgb: bool,
+    pub(crate) selector: Option<Selector>,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) children: HashMap<u64, Vec<PhysRect>>,
+    pub(crate) ranges: History,
+    pub(crate) last: Option<LastCapture>,
+    pub(crate) recent: crate::recent::RecentCaptures,
+    /// 결과 섬 [판서로]가 쓸 범위·정지 프레임(3e-handoff)
+    pub(crate) handoff: Option<CaptureHandoff>,
+    /// 오늘 저장한 순번({n})
+    pub(crate) save_seq: u32,
+    pub(crate) save_day: (u16, u8, u8),
+    /// 실행 파일 → 색인이 느렸던 횟수
+    pub(crate) slow: HashMap<String, u32>,
+    /// 진입 순간의 커서 모양
+    pub(crate) cursor: Option<image::CursorSprite>,
+    /// 마지막으로 그린 강조(바뀔 때만 진단 로그)
+    pub(crate) drawn: Option<PhysRect>,
+    /// 개발용: 확정할 때마다 인식 시험 사례를 쓸 폴더(`SCREEN_INK_CASE_DIR`)
+    pub(crate) case_dir: Option<String>,
+    /// 사례용 거르기 전 창 목록(우리 창 뺌) — 사례를 쓸 때만 채운다
+    pub(crate) raw: Vec<RawWindow>,
+    /// 진입 계측(08 §4.7): 첫 근거 도착·커서 이동 질의 시간 — 모드가 끝날 때 한 줄
+    pub(crate) probe: EntryProbe,
+    /// 캡처 핀(R-CAP-29) 및 전역 화면 고정(pin/pinToggle): id → 상태 원본(앱을 끄면 사라진다).
+    pub(crate) pins: std::collections::BTreeMap<u64, PinRecord>,
+    pub(crate) pin_seq: u64,
+    pub(crate) pin_epoch: u64,
+    pub(crate) pin_read_seq: u64,
+    pub(crate) pin_read_inflight: Option<u64>,
+    pub(crate) pin_theme_picker: pin_math::PinThemePicker,
+    /// 캡처 주석(4.9): 오버레이가 알린 주석 개수·결과 부탁·지금 합칠 층
+    pub(crate) annot: AnnotState,
+    /// 주석이 있던 캡처를 버린 직후 5초간 되살리기용으로 붙들어 둔 상태(R2-UNDO-1)
+    pub(crate) discarded: Option<DiscardedCapture>,
+    /// 마지막 사슬의 판정 계측 숫자(R2-CAP-6) — 확정 때 한 줄
+    pub(crate) metrics: Option<Vec<RecogMetrics>>,
+    /// 우측 하단 완료 프리뷰 카드 순번·마지막 상태
+    pub(crate) toast_seq: u64,
+    pub(crate) last_toast: Option<CaptureToastEvent>,
+    /// 현재 `last_toast`가 가리키는 캡처 ID(`B-08`: 새 캡처 시작 뒤 이전 토스트 클릭 차단).
+    pub(crate) last_toast_capture_id: Option<u64>,
+    /// 비동기 저장·스냅숏 경합 가드 (`B-08`, `B-15`)
+    pub(crate) capture_seq: u64,
+    pub(crate) save_req_seq: u64,
+    pub(crate) inflight_save: Option<(u64, u64, String)>,
+    pub(crate) dismissed_toast_ids: VecDeque<u64>,
+}
+
+/// 한 번의 고르기 동안 잰 것(08 §4.7 "첫 강조 ≤ 진입 + 30 ms", "커서 이동 질의 ≤ 5 ms").
+#[derive(Default)]
+pub(crate) struct EntryProbe {
+    /// 단축키를 받은 순간
+    pub(crate) pressed: Option<Instant>,
+    /// 윈도우에서 첫 후보 사슬의 강조를 네이티브 창에 반영한 시각.
+    #[cfg(windows)]
+    pub(crate) first_highlight_ms: Option<f64>,
+    /// 첫 후보를 만든 이동의 처리 시작·계산 완료 시각.
+    #[cfg(windows)]
+    pub(crate) first_move: Option<(Instant, Instant)>,
+    /// 진입 순간 커서 아래 창
+    pub(crate) window: Option<u64>,
+    /// 커서 자리 V 전처리가 처음 준비된 시각: (배경에서 끝난 때, 메인 스레드가 받은 때) 단축키부터 ms
+    pub(crate) v_ms: Option<(f64, f64)>,
+    /// 커서 아래 창 UIA 색인: (배경에서 끝난 때, 메인 스레드가 받은 때, 색인에 걸린 시간) ms
+    pub(crate) a_ms: Option<(f64, f64, f64)>,
+    /// 커서 이동 한 번의 질의(고르기 상태 기계 + 사슬 만들기) ms
+    pub(crate) moves: Vec<f64>,
+}
+
+const MAX_PROBE_MOVES: usize = 20_000;
+
+fn ms_since(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+impl EntryProbe {
+    /// `selection probe` 한 줄(종류·시간만, 창 제목 없음).
+    pub(crate) fn line(&self) -> Option<String> {
+        self.pressed?;
+        let moves = ink_domain::timing::stats(&self.moves)
+            .map_or("moves 0".to_string(), |s| format!("moves {} p50 {:.2} p95 {:.2} max {:.2} ms", s.n, s.p50, s.p95, s.max));
+        let v = self.v_ms.map_or("-".to_string(), |(bg, main)| format!("{bg:.1} (main {main:.1})"));
+        let a = self.a_ms.map_or("-".to_string(), |(bg, main, took)| format!("{bg:.1} (main {main:.1}, index {took:.0})"));
+        Some(format!("selection probe: V first {v} ms, A first {a} ms, {moves}"))
+    }
+}
+
+impl CaptureState {
+    pub fn with_ranges(ranges: History) -> Self {
+        CaptureState { ranges, ..Default::default() }
+    }
+}
+
+/// 고르기 상태 기계에 주는 바깥 사정.
+struct Ctx<'a> {
+    snap: &'a Snapshot,
+    windows: &'a dyn WindowCatalog,
+    elements: &'a dyn ElementSource,
+    vision: &'a dyn VisionSource,
+    monitors: &'a dyn MonitorProbe,
+    children: &'a mut HashMap<u64, Vec<PhysRect>>,
+    history: Vec<PhysRect>,
+    /// 마지막 사슬의 계측 숫자(R2-CAP-6)
+    metrics: &'a mut Option<Vec<RecogMetrics>>,
+}
+
+impl Context for Ctx<'_> {
+    fn chain_at(&mut self, p: PhysPoint, elements_on: bool) -> (Vec<Node>, Option<u64>) {
+        let w = self.snap.window_at(p, true);
+        let monitor = self.snap.layout.nearest(p).map(|m| m.bounds).unwrap_or_default();
+        let virt = self.snap.layout.virtual_bounds();
+        let (els, kids) = match w {
+            Some(w) if elements_on && !w.window_only => {
+                self.elements.request(w.handle, &w.exe);
+                let windows = self.windows;
+                let kids = self.children.entry(w.handle).or_insert_with(|| windows.children(w.handle)).clone();
+                (self.elements.elements_at(w.handle, p), kids)
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
+        // 그 창보다 앞에 있는 창들(가림 인지 R2-CAP-1) — V 후보·지지율·경계 맞춤도 앞 창 경계를 쓰지 않는다(R2-CAP-2)
+        let occ = w.map(|w| ink_domain::recog::occluders_of(&self.snap.windows, w.handle)).unwrap_or_default();
+        let vis = if elements_on { self.vision.query_occluded(p, &occ) } else { Vec::new() };
+        let vision = self.vision;
+        let v_ready = vision.support(monitor).is_some();
+        let sup = |r: PhysRect| vision.support_occluded(r, &occ).unwrap_or(0.5);
+        let snap = |r: PhysRect| vision.snap_occluded(r, &occ);
+        // 그림 요소의 실제 가장자리(R2-CAP-3: 여백·그림자·둥근 모서리)
+        let refine = |r: PhysRect| vision.refine_image(r);
+        let ev = Evidence {
+            point: p,
+            window: w.map(|w| w.rect),
+            children: &kids,
+            elements: &els,
+            vision: &vis,
+            monitor,
+            virtual_bounds: virt,
+            occluders: &occ,
+            support: if v_ready { Some(&sup) } else { None },
+            snap: if v_ready { Some(&snap) } else { None },
+        };
+        let opts = ink_domain::recog::RecogOptions { refine_image: if v_ready { Some(&refine) } else { None } };
+        let chain = build_chain_with(&ev, &opts);
+        // 계측(R2-CAP-6, 숫자만): 확정 때 고른 단계와 함께 한 줄로 남긴다
+        let metrics = self.metrics.get_or_insert_with(Vec::new);
+        metrics.clear();
+        metrics.extend((0..chain.len()).map(|level| metrics_of(&ev, &chain, level)));
+        (chain, w.map(|w| w.handle))
+    }
+
+    fn edges(&mut self, around: PhysPoint) -> Edges {
+        let mut e = Edges::default();
+        let (xs, ys) = self.vision.edges_near(around);
+        e.extend(
+            self.snap.layout.monitors.iter().flat_map(|m| [m.bounds.x, m.bounds.right(), m.work.x, m.work.right()]).chain(xs),
+            self.snap.layout.monitors.iter().flat_map(|m| [m.bounds.y, m.bounds.bottom(), m.work.y, m.work.bottom()]).chain(ys),
+        );
+        let mut spatial: Vec<PhysRect> = self.snap.windows.iter().map(|w| w.rect).collect();
+        if let Some(w) = self.snap.window_at(around, true) {
+            spatial.extend(self.elements.rects(w.handle));
+            if let Some(kids) = self.children.get(&w.handle) {
+                spatial.extend(kids.iter().copied());
+            }
+        }
+        e.set_rects(spatial);
+        e
+    }
+
+    fn monitor_at(&self, p: PhysPoint) -> PhysRect {
+        self.snap.layout.nearest(p).map(|m| m.bounds).unwrap_or_default()
+    }
+
+    fn virtual_bounds(&self) -> PhysRect {
+        self.snap.layout.virtual_bounds()
+    }
+
+    fn scale_at(&self, p: PhysPoint) -> f64 {
+        self.snap.layout.nearest(p).map(|m| m.scale).unwrap_or(1.0)
+    }
+
+    fn history(&self) -> Vec<PhysRect> {
+        self.history.clone()
+    }
+
+    fn alt_down(&self) -> bool {
+        self.monitors.alt_down()
+    }
+}
+
+/// 서비스 필드에서 Ctx를 만든다(필드별로 빌려 상태 기계와 함께 쓸 수 있게).
+macro_rules! ctx {
+    ($s:expr, $snap:expr) => {{
+        let Ports { windows, elements, vision, monitors, .. } = &$s.ports;
+        Ctx {
+            snap: $snap,
+            windows: windows.as_ref(),
+            elements: elements.as_ref(),
+            vision: vision.as_ref(),
+            monitors: monitors.as_ref(),
+            children: &mut $s.cap.children,
+            history: $s.cap.ranges.for_layout(&$snap.layout.fingerprint()),
+            metrics: &mut $s.cap.metrics,
+        }
+    }};
+}
+
+impl InkService {
+    /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인 부탁 + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
+    pub(crate) fn warm_evidence(&mut self, snap: &Snapshot, frames: &[Frame], cursor: PhysPoint) {
+        if self.settings.bool("capture.element") {
+            if let Some(w) = snap.window_at(cursor, true) {
+                if !w.window_only {
+                    self.ports.elements.request(w.handle, &w.exe);
+                }
+            }
+        }
+        self.ports.vision.prepare(frames, &snap.layout, cursor);
+    }
+
+    /// 진입 직후: 고르기 상태 기계를 만들고 첫 보기를 내보낸다(근거는 `warm_evidence`가 이미 준비 중).
+    pub(crate) fn start_selection(&mut self, frames: Vec<Frame>, cursor: PhysPoint) {
+        let Some(snap) = self.snapshot.take() else { return };
+        self.cap.frames = frames;
+        // 화면 안 키는 지금 설정값(R-KEY-6) — 설정을 바꾸면 다음 진입부터
+        let keys = CaptureKeys::from_lookup(|id| self.settings.shortcut(id).to_string());
+        let evidence = self.settings.bool("capture.evidence");
+        let elements = self.settings.bool("capture.element");
+        let magnet = self.settings.bool("capture.magnet");
+        let sel = {
+            let ctx = ctx!(self, &snap);
+            Selector::new(cursor, &ctx)
+                .with_keys(keys)
+                .with_evidence(evidence)
+                .with_elements(elements)
+                .with_magnet(magnet)
+        };
+        self.cap.selector = Some(sel);
+        self.snapshot = Some(snap);
+        #[cfg(windows)]
+        {
+            self.cap.native_move_pending = matches!(self.mode, Mode::Capture { kind: CaptureKind::Region, .. });
+            if self.first_native_move() {
+                return;
+            }
+        }
+        self.emit_capture();
+    }
+
+    /// 창을 여는 동안 실제로 이동한 커서를 먼저 처리한다. 제자리면 모니터 전체 강조를 유지한다.
+    #[cfg(windows)]
+    fn first_native_move(&mut self) -> bool {
+        if !self.cap.native_move_pending || self.cap.metrics.is_some() {
+            return false;
+        }
+        let Some(origin) = self.cap.selector.as_ref().and_then(Selector::hover_point) else { return false };
+        let cursor = self.ports.monitors.cursor();
+        if cursor == origin {
+            return false;
+        }
+        self.capture_input(CaptureInput::Move { x: cursor.x, y: cursor.y });
+        self.cap.metrics.is_some()
+    }
+
+    /// 되살리기 진입(R2-UNDO-1): 확정 범위 그대로 고르기 상태 기계를 열고 강조를 맞춘다.
+    pub(crate) fn start_selection_confirmed(&mut self, frames: Vec<Frame>, cursor: PhysPoint, rect: PhysRect) {
+        let Some(snap) = self.snapshot.take() else { return };
+        self.cap.frames = frames;
+        let keys = CaptureKeys::from_lookup(|id| self.settings.shortcut(id).to_string());
+        let evidence = self.settings.bool("capture.evidence");
+        let elements = self.settings.bool("capture.element");
+        let magnet = self.settings.bool("capture.magnet");
+        let sel = {
+            let ctx = ctx!(self, &snap);
+            Selector::new(cursor, &ctx)
+                .with_keys(keys)
+                .with_evidence(evidence)
+                .with_elements(elements)
+                .with_magnet(magnet)
+                .with_confirmed(rect)
+        };
+        self.cap.selector = Some(sel);
+        self.snapshot = Some(snap);
+        self.cap.drawn = Some(rect);
+        if let Some(session) = self.session() {
+            self.ports.overlay.highlight(session, Some(rect));
+        }
+        self.emit_capture();
+    }
+
+    /// 모드 끝: 색인·전처리·이미지를 버린다.
+    pub(crate) fn end_selection(&mut self) {
+        if let Some(line) = self.cap.probe.line() {
+            log::info!("{line}");
+        }
+        #[cfg(windows)]
+        {
+            self.cap.native_move_pending = false;
+        }
+        self.cap.magnifier_monitors.clear();
+        self.cap.magnifier_rgb = false;
+        self.cap.gesture_seq = 0;
+        self.cap.last_input_seq = 0;
+        self.cap.prev_broadcast_rect = None;
+        self.cap.prev_view_sig = None;
+        self.cap.pending_gesture_ctx = None;
+        self.cap.probe = EntryProbe::default();
+        self.cap.selector = None;
+        self.cap.metrics = None;
+        self.cap.frames.clear();
+        self.cap.children.clear();
+        self.cap.cursor = None;
+        self.cap.drawn = None;
+        self.cap.raw.clear();
+        self.cap.annot.tool = None;
+        self.cap.annot.pending = None;
+        self.cap.annot.depths.clear();
+        self.cap.annot.undo_stack.clear();
+        self.cap.annot.redo_stack.clear();
+        self.ports.elements.clear();
+        self.ports.vision.clear();
+    }
+
+    pub(crate) fn session(&self) -> Option<u64> {
+        match self.mode {
+            Mode::Capture { session, .. } => Some(session),
+            _ => None,
+        }
+    }
+
+    /// `oldRect ∪ newRect ∪ cursor`와 교차하는 모니터 합집합을 계산한다(방금 벗어난 모니터의 잔여 선도 즉시 지우기 위함).
+    pub(crate) fn affected_monitor_ids(&self, prev: Option<PhysRect>, next: Option<PhysRect>, cursor: PhysPoint) -> Option<Vec<u32>> {
+        let snap = self.snapshot.as_ref()?;
+        let mut ids = Vec::new();
+        for m in &snap.layout.monitors {
+            let hit_prev = prev.is_some_and(|r| !r.is_empty() && r.intersect(&m.bounds).is_some());
+            let hit_next = next.is_some_and(|r| !r.is_empty() && r.intersect(&m.bounds).is_some());
+            let hit_cursor = m.bounds.contains(cursor);
+            if hit_prev || hit_next || hit_cursor {
+                ids.push(m.id);
+            }
+        }
+        Some(ids)
+    }
+
+    pub fn capture_monitor_bounds(&self, monitor_id: u32) -> Option<PhysRect> {
+        self.snapshot.as_ref()?.layout.monitors.iter().find(|m| m.id == monitor_id).map(|m| m.bounds)
+    }
+
+    pub fn current_cursor(&self) -> PhysPoint {
+        self.ports.monitors.cursor()
+    }
+
+    pub(crate) fn emit_capture(&mut self) {
+        // F2 섬의 경로와 강조는 hover_window가 함께 보낸다.
+        if self.window_picking() {
+            return;
+        }
+        let (Some(session), Some(sel)) = (self.session(), self.cap.selector.as_ref()) else { return };
+        let selection = sel.view();
+        let snap_state = sel.snap_state();
+        let cursor = sel.cursor();
+        let annot_tool = if matches!(selection.phase, Phase::Confirmed) {
+            self.active_annot_tool()
+        } else {
+            None
+        };
+        let (annot_can_undo, annot_can_redo) = self.annot_history_flags(session);
+        let island_monitor = self.snapshot.as_ref().and_then(|snap| snap.island_monitor(selection.rect, cursor)).cloned();
+        let view_sig = (
+            selection.phase.clone(),
+            annot_tool.clone(),
+            annot_can_undo,
+            annot_can_redo,
+            selection.help,
+            selection.cursor_included,
+        );
+        let broadcast_all = self.cap.prev_view_sig.as_ref() != Some(&view_sig) || selection.phase == Phase::Confirmed;
+        let target_monitors = if broadcast_all {
+            None
+        } else {
+            self.affected_monitor_ids(self.cap.prev_broadcast_rect, selection.rect, cursor)
+        };
+        self.cap.prev_view_sig = Some(view_sig);
+        self.cap.prev_broadcast_rect = selection.rect;
+        let gesture = self.cap.pending_gesture_ctx.take();
+        let gesture_id = (self.cap.gesture_seq > 0 && selection.phase == Phase::Drag).then_some(self.cap.gesture_seq);
+        self.ports.notifier.capture(&CaptureView {
+            island_monitor,
+            target_monitors,
+            session,
+            selection,
+            annot_tool,
+            annot_can_undo,
+            annot_can_redo,
+            seq: Some(self.cap.last_input_seq),
+            gesture_id,
+            gesture_seq: (self.cap.gesture_seq > 0).then_some(self.cap.gesture_seq),
+            snap_state: Some(snap_state),
+            cursor: Some(cursor),
+            gesture,
+        });
+    }
+
+    fn make_gesture_ctx(&self, g: ink_domain::selection::GestureSnapshot) -> CaptureGestureContext {
+        let Some(session) = self.session() else {
+            unreachable!("session required for gesture context");
+        };
+        CaptureGestureContext {
+            session,
+            gesture_id: self.cap.gesture_seq,
+            base_seq: self.cap.last_input_seq,
+            mode: g.mode,
+            grip: g.grip,
+            down: g.down,
+            anchor: g.anchor,
+            base: g.base,
+            from: g.from,
+            edges: g.edges,
+            snap_state: g.snap_state,
+            virtual_bounds: g.virtual_bounds,
+            layout_version: self.cap.layout_version,
+        }
+    }
+
+    /// 오버레이 입력 한 건.
+    pub fn capture_input(&mut self, input: CaptureInput) {
+        if let CaptureInput::MagnifierReady { session, monitor_id, ready } = input {
+            if self.session() == Some(session) {
+                if ready {
+                    self.cap.magnifier_monitors.insert(monitor_id);
+                } else {
+                    self.cap.magnifier_monitors.remove(&monitor_id);
+                }
+            }
+            return;
+        }
+        if let CaptureInput::SceneApplied { session, monitor_id, seq: _, kind } = input {
+            if self.session() == Some(session) && kind == "firstHighlight" {
+                #[cfg(windows)]
+                if self.cap.probe.first_highlight_ms.is_none() && self.cap.metrics.is_some() {
+                    if let Some(pressed) = self.cap.probe.pressed {
+                        let elapsed = ms_since(pressed);
+                        self.cap.probe.first_highlight_ms = Some(elapsed);
+                        log::info!("highlight first [{elapsed:.1} ms] (webview mon {monitor_id})");
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = monitor_id;
+            }
+            return;
+        }
+        if let CaptureInput::SyncMetrics { session, monitor_id, summary } = input {
+            if (self.session() == Some(session) || self.cap.last_session == session) && summary.samples > 0 {
+                log::info!(
+                    "M-CAP-SYNC mon={monitor_id} n={} p50={:.2} p95={:.2} max={:.2} rtt_p95={:.2} rem_p95={:.2} raf_p50={:.2} raf_p95={:.2} jank={:.3} task_p95={:.2} ms coalesced={} batches={} stale={} reconcile={} ch={}",
+                    summary.samples,
+                    summary.p50_ms,
+                    summary.p95_ms,
+                    summary.max_ms,
+                    summary.rtt_p95_ms,
+                    summary.remote_p95_ms,
+                    summary.event_to_next_raf_p50_ms,
+                    summary.event_to_next_raf_p95_ms,
+                    summary.jank_ratio,
+                    summary.render_task_p95_ms,
+                    summary.coalesced_samples,
+                    summary.batches_sent,
+                    summary.stale_seq_discarded,
+                    summary.reconcile_count,
+                    summary.channel_events
+                );
+            }
+            return;
+        }
+        #[cfg(windows)]
+        if !matches!(input, CaptureInput::Move { .. } | CaptureInput::MoveBatch { .. }) {
+            self.cap.native_move_pending = false;
+        }
+        // F2는 창 하나만 고른다(요소 사슬 없음, 02 §2) — 단계 6 창 캡처
+        if self.window_picking() {
+            return self.window_input(input);
+        }
+        match input {
+            CaptureInput::AnnotTool { tool } => {
+                self.set_annot_tool(tool);
+                return;
+            }
+            CaptureInput::AnnotHistory { dir } => {
+                self.on_annot_history(&dir);
+                return;
+            }
+            CaptureInput::AnnotHistorySync { monitor_id, undo_depth, redo_depth } => {
+                self.on_annot_history_sync(monitor_id, undo_depth, redo_depth);
+                return;
+            }
+            _ => {}
+        }
+        if self.active_annot_tool().is_some() {
+            match &input {
+                CaptureInput::Move { .. }
+                | CaptureInput::MoveBatch { .. }
+                | CaptureInput::Down { .. }
+                | CaptureInput::GestureDown { .. }
+                | CaptureInput::Up { .. }
+                | CaptureInput::GestureUp { .. }
+                | CaptureInput::Alt { .. }
+                | CaptureInput::Shift { .. }
+                | CaptureInput::CancelGesture { .. }
+                | CaptureInput::Dblclick { .. }
+                | CaptureInput::Wheel { .. } => return,
+                CaptureInput::Key { key, code, ctrl, shift, alt, meta } => {
+                    if (code == "Escape" || key == "Escape") && !*ctrl && !*shift && !*alt && !*meta {
+                        self.set_annot_tool(None);
+                        return;
+                    }
+                    if matches!(code.as_str(), "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") {
+                        return;
+                    }
+                }
+                CaptureInput::Command { .. }
+                | CaptureInput::SaveWith { .. }
+                | CaptureInput::MagnifierReady { .. }
+                | CaptureInput::SceneApplied { .. }
+                | CaptureInput::SyncMetrics { .. }
+                | CaptureInput::AnnotTool { .. }
+                | CaptureInput::AnnotHistory { .. }
+                | CaptureInput::AnnotHistorySync { .. } => {}
+            }
+        }
+        match input {
+            CaptureInput::MoveBatch { session, gesture_id, samples } => {
+                if session.is_some_and(|s| Some(s) != self.session()) || samples.is_empty() {
+                    return;
+                }
+                if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) {
+                    return;
+                }
+                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+                let before = (sel.mode_name(), sel.rect());
+                let before_phase = sel.view().phase;
+                let window = sel.highlighted_window();
+                let t = Instant::now();
+                let mut effect = Effect::None;
+                let n = samples.len();
+                {
+                    let mut ctx = ctx!(self, &snap);
+                    if sel.is_settled_hover() {
+                        for s in &samples {
+                            if let Some(seq) = s.seq {
+                                self.cap.last_input_seq = self.cap.last_input_seq.max(seq);
+                            }
+                        }
+                        if let Some(s) = samples.last() {
+                            effect = sel.handle(Input::MoveWithMods { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt, shift: s.shift }, &mut ctx);
+                        }
+                    } else {
+                        for s in samples {
+                            if let Some(seq) = s.seq {
+                                self.cap.last_input_seq = self.cap.last_input_seq.max(seq);
+                            }
+                            let e = sel.handle(Input::MoveWithMods { point: PhysPoint { x: s.x, y: s.y }, alt: s.alt, shift: s.shift }, &mut ctx);
+                            if !matches!(e, Effect::None) {
+                                effect = e;
+                            }
+                        }
+                    }
+                }
+                if self.cap.probe.moves.len() < MAX_PROBE_MOVES {
+                    self.cap.probe.moves.push(ms_since(t));
+                }
+                #[cfg(windows)]
+                if self.cap.probe.first_move.is_none() && self.cap.metrics.is_some() {
+                    self.cap.probe.first_move = Some((t, Instant::now()));
+                }
+                let after_phase = sel.view().phase;
+                if after_phase != Phase::Confirmed {
+                    self.cap.annot.tool = None;
+                    if after_phase == Phase::Hover {
+                        self.cap.annot.depths.clear();
+                        self.cap.annot.undo_stack.clear();
+                        self.cap.annot.redo_stack.clear();
+                    }
+                }
+                if before_phase != Phase::Drag && after_phase == Phase::Drag {
+                    if let Some(gs) = sel.gesture_snapshot(snap.layout.virtual_bounds()) {
+                        self.cap.pending_gesture_ctx = Some(self.make_gesture_ctx(gs));
+                    }
+                }
+                let _ = n;
+                self.cap.selector = Some(sel);
+                self.snapshot = Some(snap);
+                if self.record_picking() && self.record_effect(&effect, before, window) {
+                    return;
+                }
+                self.apply(effect);
+                return;
+            }
+            CaptureInput::GestureUp { x, y, button, alt, shift, seq, gesture_id, tail_moves } => {
+                if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) {
+                    return;
+                }
+                if let Some(s) = seq {
+                    self.cap.last_input_seq = self.cap.last_input_seq.max(s);
+                }
+                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+                let before = (sel.mode_name(), sel.rect());
+                let window = sel.highlighted_window();
+                let btn = if button == 2 { Button::Right } else { Button::Left };
+                let effect = {
+                    let mut ctx = ctx!(self, &snap);
+                    for tm in tail_moves {
+                        if let Some(ts) = tm.seq {
+                            self.cap.last_input_seq = self.cap.last_input_seq.max(ts);
+                        }
+                        sel.handle(Input::MoveWithMods { point: PhysPoint { x: tm.x, y: tm.y }, alt: tm.alt, shift: tm.shift }, &mut ctx);
+                    }
+                    sel.handle(Input::UpWithMods { point: PhysPoint { x, y }, button: btn, alt, shift }, &mut ctx)
+                };
+                let phase = sel.view().phase;
+                if phase != Phase::Confirmed {
+                    self.cap.annot.tool = None;
+                    if phase == Phase::Hover {
+                        self.cap.annot.depths.clear();
+                        self.cap.annot.undo_stack.clear();
+                        self.cap.annot.redo_stack.clear();
+                    }
+                }
+                self.cap.pending_gesture_ctx = None;
+                self.cap.selector = Some(sel);
+                self.snapshot = Some(snap);
+                if self.record_picking() && self.record_effect(&effect, before, window) {
+                    return;
+                }
+                self.apply(effect);
+                return;
+            }
+            CaptureInput::CancelGesture { gesture_id } => {
+                if gesture_id.is_some_and(|gid| gid < self.cap.gesture_seq) {
+                    return;
+                }
+                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+                let effect = {
+                    let mut ctx = ctx!(self, &snap);
+                    sel.cancel_gesture(&mut ctx)
+                };
+                self.cap.pending_gesture_ctx = None;
+                self.cap.selector = Some(sel);
+                self.snapshot = Some(snap);
+                self.apply(effect);
+                return;
+            }
+            CaptureInput::SaveWith { opts } => {
+                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+                let before = (sel.mode_name(), sel.rect());
+                let window = sel.highlighted_window();
+                let effect = {
+                    let mut ctx = ctx!(self, &snap);
+                    sel.handle(Input::Command(Command::Save), &mut ctx)
+                };
+                self.cap.selector = Some(sel);
+                self.snapshot = Some(snap);
+                if self.record_picking() && self.record_effect(&effect, before, window) {
+                    return;
+                }
+                match effect {
+                    Effect::Save { rect, quick } => {
+                        let action = if quick { CommitAction::QuickSave } else { CommitAction::Save };
+                        self.commit_with_opts(action, rect, Some(opts));
+                    }
+                    other => self.apply(other),
+                }
+                return;
+            }
+            _ => {}
+        }
+        let is_move = matches!(input, CaptureInput::Move { .. });
+        let is_left_down = matches!(input, CaptureInput::Down { button: 0, .. } | CaptureInput::GestureDown { button: 0, .. });
+        let down_gesture_id = match &input {
+            CaptureInput::GestureDown { gesture_id, .. } => *gesture_id,
+            _ => None,
+        };
+        let input_seq = match &input {
+            CaptureInput::GestureDown { seq, .. } | CaptureInput::Alt { seq, .. } | CaptureInput::Shift { seq, .. } => *seq,
+            _ => None,
+        };
+        if let Some(s) = input_seq {
+            self.cap.last_input_seq = self.cap.last_input_seq.max(s);
+        }
+        let input = Input::from(input);
+        if let Input::Key(k) = &input {
+            if self.magnifier_key(k) {
+                return;
+            }
+        }
+        let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+        // F3: 확정 직전 고르기 방식(창 단계였는지)으로 녹화 대상을 정한다
+        let before = (sel.mode_name(), sel.rect());
+        let window = sel.highlighted_window();
+        let t = Instant::now();
+        let (effect, armed_ctx) = {
+            let mut ctx = ctx!(self, &snap);
+            let eff = sel.handle(input, &mut ctx);
+            let armed = if is_left_down { sel.armed_gesture(&mut ctx) } else { None };
+            (eff, armed)
+        };
+        if let Some(g) = armed_ctx {
+            self.cap.gesture_seq = self.cap.gesture_seq.saturating_add(1).max(down_gesture_id.unwrap_or(0));
+            let owner_id = snap.layout.nearest(g.down).map(|m| m.id);
+            let gctx = self.make_gesture_ctx(g);
+            self.cap.selector = Some(sel);
+            self.snapshot = Some(snap);
+            self.ports.notifier.capture_gesture(owner_id, &gctx);
+            if self.record_picking() && self.record_effect(&effect, before, window) {
+                return;
+            }
+            self.apply(effect);
+            return;
+        }
+        if is_move && self.cap.probe.moves.len() < MAX_PROBE_MOVES {
+            self.cap.probe.moves.push(ms_since(t));
+        }
+        #[cfg(windows)]
+        if is_move && self.cap.probe.first_move.is_none() && self.cap.metrics.is_some() {
+            self.cap.probe.first_move = Some((t, Instant::now()));
+        }
+        let phase = sel.view().phase;
+        if phase != Phase::Confirmed {
+            self.cap.annot.tool = None;
+            if phase == Phase::Hover {
+                self.cap.annot.depths.clear();
+                self.cap.annot.undo_stack.clear();
+                self.cap.annot.redo_stack.clear();
+            }
+        }
+        self.cap.selector = Some(sel);
+        self.snapshot = Some(snap);
+        if self.record_picking() && self.record_effect(&effect, before, window) {
+            return;
+        }
+        self.apply(effect);
+    }
+
+    /// UIA 색인이 끝났다(어댑터 일꾼 → 메인 스레드). 느린 앱은 창 단위로 강등(R-CAP-15).
+    pub fn on_elements_ready(&mut self, window: u64, exe: &str, took_ms: f64) {
+        self.on_elements_ready_at(window, exe, took_ms, Instant::now());
+    }
+
+    /// `at` = 일꾼 스레드에서 색인이 끝난 순간(메인 스레드로 넘어오는 지연과 나눠 잼).
+    pub fn on_elements_ready_at(&mut self, window: u64, exe: &str, took_ms: f64, at: Instant) {
+        if let (Some(p), None) = (self.cap.probe.pressed, self.cap.probe.a_ms) {
+            if self.cap.probe.window == Some(window) {
+                let bg = at.saturating_duration_since(p).as_secs_f64() * 1000.0;
+                self.cap.probe.a_ms = Some((bg, ms_since(p), took_ms));
+            }
+        }
+        if took_ms > SLOW_INDEX_MS && !exe.is_empty() {
+            let n = self.cap.slow.entry(exe.to_string()).or_default();
+            *n += 1;
+            if *n == 2 {
+                self.demote_slow_app(exe);
+            }
+        }
+        let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+        let related = snap.windows.iter().any(|w| w.handle == window);
+        let effect = if related {
+            let mut ctx = ctx!(self, &snap);
+            sel.refresh(&mut ctx)
+        } else {
+            Effect::None
+        };
+        self.cap.selector = Some(sel);
+        self.snapshot = Some(snap);
+        self.apply(effect);
+    }
+
+    /// V 전처리가 끝났다 — 강조 사슬을 다시 만든다.
+    pub fn on_vision_ready(&mut self) {
+        self.on_vision_ready_at(Instant::now());
+    }
+
+    /// `at` = 배경 스레드에서 전처리가 끝난 순간.
+    pub fn on_vision_ready_at(&mut self, at: Instant) {
+        if let (Some(p), None, Some(snap)) = (self.cap.probe.pressed, self.cap.probe.v_ms, self.snapshot.as_ref()) {
+            // 커서 자리가 준비됐을 때만(다른 모니터 전처리가 먼저 끝난 것은 세지 않음)
+            if self.ports.vision.support(PhysRect::new(snap.cursor.x, snap.cursor.y, 1, 1)).is_some() {
+                let bg = at.saturating_duration_since(p).as_secs_f64() * 1000.0;
+                self.cap.probe.v_ms = Some((bg, ms_since(p)));
+            }
+        }
+        #[cfg(windows)]
+        if self.first_native_move() {
+            return;
+        }
+        let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+        let effect = {
+            let mut ctx = ctx!(self, &snap);
+            sel.refresh(&mut ctx)
+        };
+        self.cap.selector = Some(sel);
+        self.snapshot = Some(snap);
+        self.apply(effect);
+    }
+
+    fn demote_slow_app(&mut self, exe: &str) {
+        let mut list: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        if list.iter().any(|e| e.exe.eq_ignore_ascii_case(exe)) {
+            return;
+        }
+        list.push(ExcludedApp { exe: exe.to_string(), mode: "windowOnly".into(), auto: true });
+        if self.update_setting("capture.excluded", &serde_json::to_value(list).unwrap_or_default()).ok {
+            self.island(IslandEvent::new(IslandKind::Info, self.tf("island.capture.excludedAuto", &[("app", &exe)])).undo_button_for(self.lang()));
+        }
+    }
+
+    fn apply(&mut self, effect: Effect) {
+        match effect {
+            Effect::None => {}
+            Effect::Redraw => self.redraw(),
+            Effect::SetCursor(p) => {
+                self.ports.monitors.set_cursor(p);
+                self.redraw();
+            }
+            Effect::Notice(key) => self.island(IslandEvent::new(IslandKind::Info, self.t(key))),
+            Effect::Cancel => self.cancel_capture(),
+            // 주석이 없으면 commit = 지금 경로 그대로(finish·pin_rect), 있으면 오버레이에 주석 층을 부탁
+            Effect::Copy(rect) => self.commit(CommitAction::Copy, rect),
+            Effect::Save { rect, quick } => self.commit(if quick { CommitAction::QuickSave } else { CommitAction::Save }, rect),
+            Effect::Pin(rect) => {
+                if !self.record_picking() {
+                    self.commit(CommitAction::Pin, rect);
+                }
+            }
+        }
+    }
+
+    fn redraw(&mut self) {
+        let (Some(session), Some(sel)) = (self.session(), self.cap.selector.as_ref()) else { return };
+        let rect = sel.rect();
+        if rect != self.cap.drawn && log::log_enabled!(log::Level::Debug) {
+            // 진단: 종류 이름만(창 제목·파일 이름 없음, 05 §9)
+            let v = sel.view();
+            log::debug!("highlight {:?} level {} path {}", rect, v.level, v.path.join(" > "));
+        }
+        self.cap.drawn = rect;
+        #[cfg(windows)]
+        let paint = (self.cap.probe.first_highlight_ms.is_none() && self.cap.probe.first_move.is_some()).then(Instant::now);
+        self.ports.overlay.highlight(session, rect);
+        // 단일 표면(A-1) 모드에서는 WebView가 rAF 적용 뒤 SceneApplied(firstHighlight)를 보낼 때만 W20을 기록한다(스텁 금지).
+        #[cfg(windows)]
+        if !self.cap.single_surface && self.cap.probe.first_highlight_ms.is_none() && self.cap.metrics.is_some() && rect.is_some() && sel.hover_point().is_some() {
+            if let Some(pressed) = self.cap.probe.pressed {
+                let elapsed = ms_since(pressed);
+                self.cap.probe.first_highlight_ms = Some(elapsed);
+                log::info!("highlight first [{elapsed:.1} ms]");
+                if let (Some((received, computed)), Some(paint)) = (self.cap.probe.first_move, paint) {
+                    let since_press = |at: Instant| at.duration_since(pressed).as_secs_f64() * 1000.0;
+                    log::debug!("첫 강조 구간 이동 {:.2} 후보 {:.2} 그리기 시작 {:.2} ms", since_press(received), since_press(computed), since_press(paint));
+                }
+            }
+        }
+        self.emit_capture();
+    }
+
+    /// 개발용 사례 폴더(사람 정답 도구). `None`이면 끈다.
+    pub fn set_case_dir(&mut self, dir: Option<String>) {
+        self.cap.case_dir = dir.filter(|d| !d.trim().is_empty());
+    }
+
+    pub(crate) fn case_dir_on(&self) -> bool {
+        self.cap.case_dir.is_some()
+    }
+
+    /// 확정한 범위를 정답으로 진입 순간을 사례로 쓴다(08 §5.2). 점 = 강조를 고른 커서 자리(드래그면 가운데).
+    fn write_case(&mut self, truth: PhysRect) {
+        let (Some(dir), Some(snap)) = (self.cap.case_dir.clone(), self.snapshot.as_ref()) else { return };
+        let t = self.ports.clock.local();
+        let id = format!("case-{:04}{:02}{:02}-{:02}{:02}{:02}-{}", t.year, t.month, t.day, t.hour, t.minute, t.second, snap.id);
+        let at = self.cap.selector.as_ref().and_then(|s| s.hover_point()).unwrap_or(PhysPoint { x: truth.x + truth.w / 2, y: truth.y + truth.h / 2 });
+        let label = self.cap.selector.as_ref().map(|s| s.view().path.last().cloned().unwrap_or_default()).unwrap_or_default();
+        let mut elements = std::collections::BTreeMap::new();
+        for w in &self.cap.raw {
+            let els = self.ports.elements.elements(w.handle);
+            if !els.is_empty() {
+                elements.insert(w.handle, els);
+            }
+        }
+        let case = crate::case::Case {
+            schema: crate::case::CASE_SCHEMA,
+            id: id.clone(),
+            note: String::new(),
+            monitors: snap
+                .layout
+                .monitors
+                .iter()
+                .filter(|m| self.cap.frames.iter().any(|f| f.monitor_id == m.id))
+                .map(|m| crate::case::CaseMonitor { monitor: m.clone(), frame: crate::case::Case::frame_name(&id, m.id) })
+                .collect(),
+            cursor: snap.cursor,
+            windows: self.cap.raw.clone(),
+            elements,
+            children: self.cap.children.iter().map(|(k, v)| (*k, v.clone())).collect(),
+            points: vec![crate::case::CasePoint { at, truth, label }],
+        };
+        match self.ports.files.write_case(&dir, &case, &self.cap.frames) {
+            Ok(path) => log::info!("case written {path}"),
+            Err(e) => log::warn!("case not written: {e}"),
+        }
+    }
+
+    pub(crate) fn resolve_capture_folder(&self, quick_policy: bool) -> String {
+        if quick_policy {
+            let quick = self.settings.str("capture.quickFolder").trim();
+            if !quick.is_empty() {
+                return quick.to_string();
+            }
+        }
+        self.settings.str("output.folder").to_string()
+    }
+
+    pub(crate) fn resolve_capture_result(&self, quick_policy: bool) -> String {
+        self.settings.str(if quick_policy { "capture.quickResult" } else { "capture.result" }).to_string()
+    }
+
+    pub(crate) fn preview_thumbnail(&mut self, w: u32, h: u32, bgra: &[u8], fallback: String) -> String {
+        let (tw, th, px) = image::thumbnail(w, h, bgra, 560, 360);
+        self.ports.overlay.thumbnail(tw, th, px).unwrap_or(fallback)
+    }
+
+    pub(crate) fn save_opts_for_scale(&self, source_scale: f64, scale_known: bool, spans_mixed_dpi: bool, has_alpha: bool) -> SaveImageOpts {
+        SaveImageOpts {
+            format: ImageFormat::from_str_lossy(self.settings.str("output.format")).unwrap_or_default(),
+            quality: ImageQuality::from_str_lossy(self.settings.str("output.quality")).unwrap_or_default(),
+            scale_mode: ScaleMode::from_str_lossy(self.settings.str("output.scaleMode")).unwrap_or_default(),
+            date_subfolder: self.settings.bool("output.dateSubfolder"),
+            source_scale,
+            scale_known,
+            spans_mixed_dpi,
+            has_alpha,
+        }
+    }
+
+    pub(crate) fn current_date_dir(&self) -> Option<String> {
+        self.settings
+            .bool("output.dateSubfolder")
+            .then(|| naming::date_folder_name(&self.ports.clock.local()))
+    }
+
+    pub(crate) fn current_save_opts(&self, last: &LastCapture, ov: Option<&SaveImageOverride>) -> SaveImageOpts {
+        let base = self.save_opts_for_scale(last.source_scale, last.scale_known, last.spans_mixed_dpi, last.has_alpha);
+        match ov {
+            Some(o) => base.with_override(o),
+            None => base,
+        }
+    }
+
+    pub(crate) fn capture_scale_for_rect(rect: PhysRect, layout: &ink_domain::geometry::MonitorLayout) -> (f64, bool, bool) {
+        let mut scale: Option<f64> = None;
+        for m in &layout.monitors {
+            if m.bounds.intersect(&rect).is_some() {
+                let s = if m.scale.is_finite() && m.scale > 0.0 { m.scale } else { 1.0 };
+                match scale {
+                    None => scale = Some(s),
+                    Some(prev) if (prev - s).abs() > 0.01 => return (1.0, true, true),
+                    Some(_) => {}
+                }
+            }
+        }
+        match scale {
+            Some(s) => (s, true, false),
+            None => (1.0, false, false),
+        }
+    }
+
+    pub(crate) fn is_toast_dismissed(&self, id: u64) -> bool {
+        self.cap.dismissed_toast_ids.contains(&id)
+    }
+
+    pub(crate) fn make_toast_event(
+        &self,
+        kind: CaptureToastKind,
+        last: &LastCapture,
+        fell_back_pictures: bool,
+        morphed: bool,
+        can_draw: bool,
+    ) -> CaptureToastEvent {
+        let draw_key = can_draw.then(|| self.settings.shortcut("draw").trim().to_string()).filter(|k| !k.is_empty());
+        let format = last
+            .saved_format
+            .map(|f| f.as_str().to_string())
+            .or_else(|| Some(self.settings.str("output.format").to_string()));
+        CaptureToastEvent {
+            id: 0,
+            kind,
+            source: last.source,
+            width: last.w,
+            height: last.h,
+            thumb_url: last.thumb_url.clone(),
+            hex: last.hex.clone(),
+            saved_path: last.saved_path.clone(),
+            saved_name: last.saved_name.clone(),
+            saved_bytes: last.saved_bytes,
+            format,
+            quality: Some(self.settings.str("output.quality").to_string()),
+            scale_mode: Some(self.settings.str("output.scaleMode").to_string()),
+            can_scale_1x: last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01,
+            target_folder: last.target_folder.clone(),
+            fell_back_pictures,
+            occluded_included: last.occluded_included,
+            morphed,
+            can_draw,
+            draw_key,
+            duration: self.settings.str("capture.toastDuration").to_string(),
+            monitor_id: last.monitor_id,
+        }
+    }
+
+    pub(crate) fn emit_capture_toast(&mut self, mut event: CaptureToastEvent) {
+        let duration = self.settings.str("capture.toastDuration").to_string();
+        if duration == "off" && (!event.morphed || self.cap.last_toast.is_none()) {
+            return;
+        }
+        self.cap.toast_seq += 1;
+        event.id = self.cap.toast_seq;
+        event.duration = duration;
+        self.cap.last_toast = Some(event.clone());
+        self.cap.last_toast_capture_id = self.cap.last.as_ref().map(|l| l.id);
+        self.ports.notifier.capture_toast(Some(&event));
+    }
+
+    /// 현재 떠 있는 완료 프리뷰 카드를 즉시 닫는다.
+    pub fn dismiss_capture_toast(&mut self) {
+        if let Some(old) = self.cap.last_toast.take() {
+            self.cap.last_toast_capture_id = None;
+            self.record_dismissed_toast(old.id);
+            self.ports.notifier.capture_toast(None);
+        }
+    }
+
+    fn record_dismissed_toast(&mut self, id: u64) {
+        if !self.cap.dismissed_toast_ids.contains(&id) {
+            if self.cap.dismissed_toast_ids.len() >= 32 {
+                self.cap.dismissed_toast_ids.pop_front();
+            }
+            self.cap.dismissed_toast_ids.push_back(id);
+        }
+    }
+
+    /// UI·타이머가 이미 카드를 숨긴 뒤 서비스의 마지막 토스트 상태만 정리한다(`notifier.capture_toast(None)` 미재전송).
+    pub fn clear_capture_toast(&mut self, id: Option<u64>) {
+        if let Some(cid) = id {
+            self.record_dismissed_toast(cid);
+        }
+        let should_clear = match (self.cap.last_toast.as_ref(), id) {
+            (Some(last), Some(cid)) => last.id == cid,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if should_clear {
+            self.cap.last_toast = None;
+            self.cap.last_toast_capture_id = None;
+        }
+    }
+
+    pub(crate) fn maybe_play_shutter_sound(&self) {
+        if self.settings.bool("capture.sound") {
+            self.ports.notifier.play_shutter_sound();
+        }
+    }
+
+    /// 범위 확정 → 자르기 → (복사 | 저장) → 기록 → 모드 끝 → 완료 프리뷰 카드.
+    pub(crate) fn finish(&mut self, rect: PhysRect, save: bool, _quick: bool) {
+        self.finish_with(rect, save, false, CaptureToastSource::Region);
+    }
+
+    /// 범위·출처(F1/F2/Shift+F1) 정책에 맞춰 결과를 내보내고 우측 하단 프리뷰 카드를 알린다.
+    pub(crate) fn finish_with(&mut self, rect: PhysRect, save: bool, quick_policy: bool, source: CaptureToastSource) {
+        self.finish_with_opts(rect, save, quick_policy, source, None);
+    }
+
+    pub(crate) fn finish_with_opts(
+        &mut self,
+        rect: PhysRect,
+        save: bool,
+        quick_policy: bool,
+        source: CaptureToastSource,
+        save_opts: Option<SaveImageOverride>,
+    ) {
+        if self.cap.case_dir.is_some() {
+            self.write_case(rect);
+        }
+        let Some((w, h, px, app)) = self.render_rect(rect) else { return };
+        self.remember_range(rect);
+        let hex = image::uniform_color(w, h, &px).map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+
+        let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
+        let feedback_layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
+        let feedback_session = self.session().or_else(|| self.snapshot.as_ref().map(|s| s.id)).unwrap_or(self.session_seq);
+        let use_shutter_flash = !is_overlay_capture || matches!(source, CaptureToastSource::QuickScreen | CaptureToastSource::ActiveWindow | CaptureToastSource::LastRange);
+        let target_folder = self.resolve_capture_folder(quick_policy);
+        let handoff = self.handoff_of(rect);
+        let monitor_id = handoff.as_ref().map(|h| h.monitor_id);
+        let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &feedback_layout);
+        let has_alpha = image::has_any_transparency(&px);
+        let bgra = Arc::new(px);
+        self.cap.capture_seq += 1;
+        let cap_id = self.cap.capture_seq;
+        let mut capture = LastCapture {
+            id: cap_id,
+            w,
+            h,
+            bgra,
+            app,
+            hex,
+            source,
+            target_folder,
+            saved_path: None,
+            saved_name: None,
+            saved_bytes: None,
+            saved_format: None,
+            thumb_url: None,
+            copied: false,
+            occluded_included: false,
+            monitor_id,
+            has_alpha,
+            source_scale,
+            scale_known,
+            spans_mixed_dpi,
+        };
+        let recent_thumb = self.remember_capture(&capture);
+        let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
+        capture.thumb_url = Some(thumb_url);
+        self.cap.last = Some(capture);
+        // 화면을 먼저 돌려준다(클립보드·파일은 그 뒤)
+        if is_overlay_capture {
+            self.end_capture();
+        } else {
+            self.emit_state();
+        }
+        if use_shutter_flash {
+            self.ports.overlay.flash_shutter(feedback_session, rect, &feedback_layout);
+        } else {
+            self.ports.overlay.flash_afterimage(feedback_session, rect, &feedback_layout);
+        }
+        self.maybe_play_shutter_sound();
+        let to_draw = handoff.is_some();
+        self.cap.handoff = handoff;
+
+        let result = self.resolve_capture_result(quick_policy);
+        let do_copy = !save && result != "save";
+        let do_save = save || result == "save" || result == "both";
+        let mut copied = false;
+        if do_copy {
+            let Some(last) = self.cap.last.clone() else { return };
+            let copy_res = if last.has_alpha {
+                self.ports.clipboard.set_image_preserving_alpha(last.w, last.h, &last.bgra)
+            } else {
+                self.ports.clipboard.set_image(last.w, last.h, &last.bgra)
+            };
+            match copy_res {
+                Ok(()) => {
+                    copied = true;
+                    if let Some(cur) = self.cap.last.as_mut() {
+                        cur.copied = true;
+                    }
+                }
+                Err(e) => {
+                    log::warn!("clipboard: {e}");
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                    return;
+                }
+            }
+        }
+        if do_save {
+            let Some(last) = self.cap.last.clone() else { return };
+            let target = self.next_save_target_in(&last.target_folder, last.app.clone());
+            let opts = self.current_save_opts(&last, save_opts.as_ref());
+            self.cap.save_req_seq += 1;
+            let req_seq = self.cap.save_req_seq;
+            let ticket = ImageSaveTicket {
+                req_seq,
+                capture_id: last.id,
+                pin_id: None,
+                kind: SaveTicketKind::InitialCapture,
+                folder: target.folder,
+                stem: target.stem,
+                date_dir: target.date_dir,
+                w: last.w,
+                h: last.h,
+                bgra: last.bgra.clone(),
+                app: last.app.clone(),
+                hex: last.hex.clone(),
+                thumb_url: last.thumb_url.clone(),
+                occluded_included: last.occluded_included,
+                monitor_id: last.monitor_id,
+                opts,
+                source: last.source,
+                target_folder: last.target_folder.clone(),
+                can_draw: to_draw,
+                copied,
+                is_toast_trigger: false,
+                expected_toast_id: None,
+            };
+            self.dispatch_image_save(ticket);
+            return;
+        }
+        let Some(last) = self.cap.last.clone() else { return };
+        let ev = self.make_toast_event(CaptureToastKind::Copy, &last, false, false, to_draw);
+        self.emit_capture_toast(ev);
+    }
+
+    /// [판서로]에 넘길 것: 범위 가운데가 속한 모니터(없으면 가까운 모니터)와 그 모니터 정지 프레임(Arc 복제 — 픽셀 복사 없음).
+    fn handoff_of(&self, rect: PhysRect) -> Option<CaptureHandoff> {
+        let snap = self.snapshot.as_ref()?;
+        let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+        let mon = snap.layout.monitor_at(center).or_else(|| snap.layout.nearest(center))?;
+        let frame = self.cap.frames.iter().find(|f| f.monitor_id == mon.id).cloned();
+        Some(CaptureHandoff { rect, monitor_id: mon.id, layout_fingerprint: snap.layout.fingerprint(), frame, at: Instant::now() })
+    }
+
+    /// [판서로] 프레임을 30초 넘게 쥐고 있으면 놓는다(어댑터가 결과 섬을 띄운 뒤 그만큼 지나 부른다). 놓았으면 true.
+    /// 범위는 남겨 둔다 — 그 뒤 [판서로]는 지금 화면을 새로 찍는다.
+    pub fn expire_capture_frame(&mut self) -> bool {
+        self.expire_capture_frame_at(Instant::now())
+    }
+
+    /// `now` = 지금 시각(시험은 30초 뒤를 준다).
+    pub fn expire_capture_frame_at(&mut self, now: Instant) -> bool {
+        match self.cap.handoff.as_mut() {
+            Some(h) if h.frame.is_some() && now.saturating_duration_since(h.at) >= CAPTURE_FRAME_TTL => {
+                h.frame = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// [판서로]가 정지 프레임을 쥐고 있는지(시험·진단).
+    pub fn capture_frame_held(&self) -> bool {
+        self.cap.handoff.as_ref().is_some_and(|h| h.frame.is_some())
+    }
+
+    /// 확정한 범위의 결과 그림(정지 이미지 자르기 + 커서 합성)과 그 자리 앱 이름(파일 이름 {app}).
+    fn render_rect(&self, rect: PhysRect) -> Option<(u32, u32, Vec<u8>, Option<String>)> {
+        let snap = self.snapshot.as_ref()?;
+        let refs: Vec<FrameRef> = self
+            .cap
+            .frames
+            .iter()
+            .filter_map(|f| snap.layout.monitors.iter().find(|m| m.id == f.monitor_id).map(|m| FrameRef { bounds: m.bounds, w: f.width, h: f.height, bgra: &f.bgra }))
+            .collect();
+        let (w, h, mut px) = image::crop(&refs, rect);
+        // 커서 포함 = 설정("커서도 찍기") XOR 이번에 ` 키
+        let toggled = self.cap.selector.as_ref().is_some_and(|s| s.cursor_included());
+        if self.settings.bool("capture.cursor") != toggled {
+            if let Some(c) = self.cap.cursor.as_ref() {
+                image::composite_cursor(&mut px, w, h, (rect.x, rect.y), c);
+            }
+        }
+        // 캡처 주석(4.9): 모자이크(원본 화소) → 주석 층 알파 합성. 결과·핀·저장 모두 이 그림을 쓴다
+        if let Some(layer) = self.cap.annot.layer.as_ref() {
+            layer.apply(&mut px, w, h);
+        }
+        let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+        let app = snap.window_at(center, true).map(|w| w.exe.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty());
+        Some((w, h, px, app))
+    }
+
+    /// 범위 기록(사각형만 — R·쉼표·마침표로 다시 고르기).
+    pub(crate) fn remember_range(&mut self, rect: PhysRect) {
+        let Some(snap) = self.snapshot.as_ref() else { return };
+        let mode_name = self.cap.selector.as_ref().map(|s| s.mode_name()).unwrap_or("drag");
+        let layout = snap.layout.fingerprint();
+        let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+        self.cap.ranges.push(HistoryEntry { rect, layout, mode: mode_name.into(), at: self.ports.clock.unix() }, max);
+        if !self.readonly {
+            if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+                let _ = self.ports.store.save_section("history", &v);
+            }
+        }
+    }
+
+    pub(crate) fn total_pin_pixels(&self) -> u64 {
+        self.cap.pins.values().map(PinRecord::pixel_count).sum()
+    }
+
+    fn pin_monitor_for(&self, layout: &ink_domain::geometry::MonitorLayout, cursor: PhysPoint) -> Option<Monitor> {
+        layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).or_else(|| layout.primary()).cloned()
+    }
+
+    fn emit_pin_limit_island(&self, text: String) {
+        let btn = self.t("tray.action.closeAll");
+        self.island(IslandEvent::new(IslandKind::Problem, text).button(&btn, "pins.closeAll", None));
+    }
+
+    fn visible_pin_logical_origins(&self, monitor: &Monitor) -> Vec<LogicalPoint> {
+        self.ports
+            .pins
+            .visible_origins()
+            .into_iter()
+            .map(|p| monitor.to_local_logical(p))
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_pin_capture(
+        &mut self,
+        w: u32,
+        h: u32,
+        bgra: Arc<Vec<u8>>,
+        app: Option<String>,
+        monitor_id: Option<u32>,
+        has_alpha: bool,
+        source_scale: f64,
+        scale_known: bool,
+        spans_mixed_dpi: bool,
+    ) -> LastCapture {
+        self.cap.capture_seq += 1;
+        LastCapture {
+            id: self.cap.capture_seq,
+            w,
+            h,
+            bgra,
+            app,
+            hex: None,
+            source: CaptureToastSource::Pin,
+            target_folder: self.resolve_capture_folder(false),
+            saved_path: None,
+            saved_name: None,
+            saved_bytes: None,
+            saved_format: None,
+            thumb_url: None,
+            copied: false,
+            occluded_included: false,
+            monitor_id,
+            has_alpha,
+            source_scale,
+            scale_known,
+            spans_mixed_dpi,
+        }
+    }
+
+    /// 전역 `pin` 단축키/트레이 요청: 잠금 안에서 상태·상한·중복만 빠르게 판정하고 티켓을 발급한다.
+    pub fn request_clipboard_pin(&mut self, pressed: Instant) -> crate::service::HotkeyOutcome {
+        if self.ports.probe.secure_desktop() {
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            log::debug!("pin ignored during capture/draw mode");
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        if self.cap.pins.len() >= pin_math::MAX_PINS {
+            self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
+            return crate::service::HotkeyOutcome::Pin;
+        }
+        if self.cap.pin_read_inflight.is_some() {
+            return crate::service::HotkeyOutcome::Pin;
+        }
+
+        let layout = self.ports.monitors.layout();
+        let cursor = self.ports.monitors.cursor();
+        let (target_monitor_id, target_scale_milli) = self
+            .pin_monitor_for(&layout, cursor)
+            .map(|m| (m.id, (m.scale * 1000.0).round() as u32))
+            .unwrap_or((0, 1000));
+
+        self.cap.pin_read_seq += 1;
+        let seq = self.cap.pin_read_seq;
+        self.cap.pin_read_inflight = Some(seq);
+        crate::service::HotkeyOutcome::PinFromClipboard(PinReadTicket {
+            seq,
+            epoch: self.cap.pin_epoch,
+            cursor,
+            target_monitor_id,
+            target_scale_milli,
+            pressed,
+        })
+    }
+
+    /// 비동기 클립보드 워커가 읽은 결과를 메인 스레드에서 검증 후 핀 창으로 생성한다.
+    pub fn commit_clipboard_pin(&mut self, ticket: PinReadTicket, result: ClipboardPinRead) -> bool {
+        if self.cap.pin_read_inflight != Some(ticket.seq) {
+            return false;
+        }
+        self.cap.pin_read_inflight = None;
+
+        if self.cap.pin_epoch != ticket.epoch {
+            return false;
+        }
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            return false;
+        }
+
+        let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        let notify_info = |svc: &Self, key: &str| {
+            if !live_zoom {
+                svc.island(IslandEvent::new(IslandKind::Info, svc.t(key)).variant("pin"));
+            }
+        };
+        let notify_problem = |svc: &Self, key: &str| {
+            if !live_zoom {
+                svc.island(IslandEvent::new(IslandKind::Problem, svc.t(key)));
+            }
+        };
+
+        match result {
+            ClipboardPinRead::Empty => {
+                log::info!("pin skipped: clipboard empty");
+                notify_info(self, "island.pin.clipboardEmpty");
+                return false;
+            }
+            ClipboardPinRead::UnsupportedFile => {
+                log::info!("pin skipped: unsupported file");
+                notify_info(self, "island.pin.clipboardUnsupportedFile");
+                return false;
+            }
+            ClipboardPinRead::RemoteFile => {
+                log::info!("pin skipped: remote or icloud file");
+                notify_info(self, "island.pin.clipboardRemoteFile");
+                return false;
+            }
+            ClipboardPinRead::Concealed => {
+                log::info!("pin skipped: concealed clipboard");
+                notify_info(self, "island.pin.clipboardConcealed");
+                return false;
+            }
+            ClipboardPinRead::AccessDenied => {
+                log::info!("pin skipped: clipboard access denied");
+                notify_problem(self, "island.pin.clipboardAccessDenied");
+                return false;
+            }
+            ClipboardPinRead::TooLarge => {
+                log::info!("pin skipped: clipboard too large");
+                notify_problem(self, "island.pin.clipboardTooLarge");
+                return false;
+            }
+            ClipboardPinRead::TimedOut => {
+                log::info!("pin skipped: clipboard read timed out");
+                notify_problem(self, "island.pin.clipboardTimeout");
+                return false;
+            }
+            ClipboardPinRead::Error(e) => {
+                log::warn!("clipboard pin read failed: {e}");
+                notify_problem(self, "island.capture.pinError");
+                return false;
+            }
+            _ => {}
+        }
+
+        if self.cap.pins.len() >= pin_math::MAX_PINS {
+            if !live_zoom {
+                self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
+            }
+            return false;
+        }
+
+        let layout = self.ports.monitors.layout();
+        let Some(monitor) = layout
+            .monitors
+            .iter()
+            .find(|m| m.id == ticket.target_monitor_id)
+            .cloned()
+            .or_else(|| self.pin_monitor_for(&layout, ticket.cursor))
+        else {
+            notify_problem(self, "island.capture.pinError");
+            return false;
+        };
+
+        let work_logical = LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            w: monitor.work.w as f64 / monitor.scale,
+            h: monitor.work.h as f64 / monitor.scale,
+        };
+        let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
+        let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_logical.w, h: work_logical.h };
+        let cursor_local = monitor.to_local_logical(ticket.cursor);
+        let existing_origins = self.visible_pin_logical_origins(&monitor);
+
+        let content_kind = match &result {
+            ClipboardPinRead::Image { .. } => pin_math::PinContentKind::Image,
+            ClipboardPinRead::Color(_) => pin_math::PinContentKind::Color,
+            ClipboardPinRead::Text { .. } => pin_math::PinContentKind::Text,
+            _ => return false,
+        };
+        let prefs = self.pin_style_prefs();
+        let theme_id = self.cap.pin_theme_picker.pick(&prefs, content_kind);
+        let image_frame = prefs.image_frame.clone();
+        let layout_rev: u64 = 1;
+
+        let (kind_tag, content, base_logical, zoom, show_immediately, fit_stage, open_kind) = match result {
+            ClipboardPinRead::Image { w, h, bgra, has_alpha, encoded_png } => {
+                let px_count = u64::from(w) * u64::from(h);
+                if w == 0 || h == 0 || w > pin_math::MAX_PIN_DIM || h > pin_math::MAX_PIN_DIM || px_count > pin_math::MAX_PIN_PIXELS {
+                    notify_problem(self, "island.pin.clipboardTooLarge");
+                    return false;
+                }
+                if self.total_pin_pixels().saturating_add(px_count) > pin_math::MAX_TOTAL_PIN_PIXELS {
+                    if !live_zoom {
+                        self.emit_pin_limit_island(self.t("island.pin.memoryLimit"));
+                    }
+                    return false;
+                }
+                let (base_logical, zoom) = pin_math::normalize_clipboard_image_base(w, h, monitor.scale, (work_local.w, work_local.h));
+                let capture = self.make_pin_capture(
+                    w,
+                    h,
+                    bgra.clone(),
+                    None,
+                    Some(monitor.id),
+                    has_alpha,
+                    monitor.scale,
+                    true,
+                    false,
+                );
+                (
+                    "image",
+                    PinContent::Image { capture, has_alpha },
+                    base_logical,
+                    zoom,
+                    !live_zoom,
+                    FitStage::Fixed,
+                    PinOpenKind::Image { w, h, bgra, has_alpha, encoded_png },
+                )
+            }
+            ClipboardPinRead::Color(color) => (
+                "color",
+                PinContent::Color(color.clone()),
+                pin_math::COLOR_CARD_LOGICAL,
+                100,
+                !live_zoom,
+                FitStage::Fixed,
+                PinOpenKind::Color { color },
+            ),
+            ClipboardPinRead::Text { full, display, truncated_lines, truncated_chars } => (
+                "text",
+                PinContent::Text { full },
+                pin_math::TEXT_CARD_MAX_LOGICAL,
+                100,
+                false, // WebView DOM 측정 후 `pin_fit`에서 최종 배치·표시
+                FitStage::Unmeasured,
+                PinOpenKind::Text { display, truncated_lines, truncated_chars, await_fit: true },
+            ),
+            _ => return false,
+        };
+
+        let frame_logical = pin_math::frame_logical_size(base_logical, zoom);
+        let placed_local = pin_math::place_pin_logical(cursor_local, frame_logical, work_local, &existing_origins);
+        let rect_phys = monitor.rect_to_physical(&placed_local);
+
+        self.cap.pin_seq += 1;
+        let id = self.cap.pin_seq;
+        let spec = PinOpenSpec {
+            kind: open_kind,
+            rect: rect_phys,
+            base_logical,
+            zoom,
+            show_immediately,
+            target_monitor_id: monitor.id,
+            target_scale: monitor.scale,
+            anchor_cursor: ticket.cursor,
+            theme_id: theme_id.clone(),
+            image_frame: image_frame.clone(),
+            layout_rev,
+        };
+
+        match self.ports.pins.open(id, spec) {
+            Ok(()) => {
+                log::info!(
+                    "pin open #{id} kind={kind_tag} theme={theme_id} logical={:.0}x{:.0} zoom={zoom} immediate={show_immediately}",
+                    base_logical.0,
+                    base_logical.1
+                );
+                self.cap.pins.insert(
+                    id,
+                    PinRecord {
+                        content,
+                        visible: true,
+                        deferred_show: live_zoom,
+                        base_logical,
+                        anchor_cursor: ticket.cursor,
+                        target_monitor_id: monitor.id,
+                        fit_stage,
+                        theme_id,
+                        image_frame,
+                        layout_rev,
+                    },
+                );
+                self.emit_state();
+                true
+            }
+            Err(e) => {
+                log::warn!("clipboard pin open failed: {e}");
+                notify_problem(self, "island.capture.pinError");
+                false
+            }
+        }
+    }
+
+    fn pin_style_prefs(&self) -> pin_math::PinStylePrefs {
+        pin_math::PinStylePrefs::from_get(|p| self.settings.get(p))
+    }
+
+    /// 설정 변경 시 열려 있는(숨김 포함) 모든 핀의 테마/프레임을 규칙에 맞게 다시 맞추고 실시간 브로드캐스트한다.
+    pub(crate) fn on_pin_style_settings_changed(&mut self) {
+        if self.cap.pins.is_empty() {
+            return;
+        }
+        let prefs = self.pin_style_prefs();
+        let mut updates = Vec::new();
+        for (&id, rec) in &mut self.cap.pins {
+            let kind = rec.content_kind();
+            let next_theme = self.cap.pin_theme_picker.reconcile_open(&rec.theme_id, &prefs, kind);
+            let next_frame = prefs.image_frame.clone();
+            if next_theme != rec.theme_id || next_frame != rec.image_frame {
+                rec.theme_id = next_theme.clone();
+                rec.image_frame = next_frame.clone();
+                rec.layout_rev += 1;
+                updates.push((id, next_theme, next_frame, rec.layout_rev));
+            }
+        }
+        if !updates.is_empty() {
+            self.ports.pins.update_style(&updates);
+        }
+    }
+
+    /// 비동기 창 생성 실패 시 예약된 핀 레코드·개수·픽셀 예산을 즉시 롤백한다.
+    pub fn on_pin_open_failed(&mut self, id: u64) {
+        if self.cap.pins.remove(&id).is_some() {
+            self.emit_state();
+            if !matches!(self.mode, Mode::LiveZoom { .. }) {
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.pin.openFailed")));
+            }
+        }
+    }
+
+    /// 우클릭 메뉴 [모두 숨기기]: 멱등하게 보이는 핀만 전부 숨긴다(이미 모두 숨겨져 있으면 아무 일도 안 함).
+    pub fn hide_all_pins(&mut self) -> usize {
+        if self.ports.probe.secure_desktop() {
+            return 0;
+        }
+        let ids: Vec<u64> = self
+            .cap
+            .pins
+            .iter()
+            .filter_map(|(&id, rec)| rec.visible.then_some(id))
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        let total = self.cap.pins.len() as u64;
+        for id in &ids {
+            if let Some(rec) = self.cap.pins.get_mut(id) {
+                rec.visible = false;
+                rec.deferred_show = false;
+            }
+        }
+        self.ports.pins.set_visible(&ids, false);
+        self.emit_state();
+        if !matches!(self.mode, Mode::LiveZoom { .. }) {
+            let mut ev = IslandEvent::new(IslandKind::Info, self.tp("island.pin.hidden", total)).variant("pin");
+            if let Some(k) = self.key_text("pinToggle") {
+                ev = ev.hints(&[(&k, &self.t("shortcuts.slot.pinToggle"))]);
+            }
+            self.island(ev);
+        }
+        ids.len()
+    }
+
+    /// 전역 `pinToggle` / 트레이 줄 클릭: 보이는 핀이 하나라도 있으면 전부 숨기고, 전부 숨김 상태면 다시 보인다.
+    pub fn toggle_pins_visibility(&mut self) -> crate::service::HotkeyOutcome {
+        if self.ports.probe.secure_desktop() {
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        if matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. }) {
+            log::debug!("pinToggle ignored during capture/draw mode");
+            return crate::service::HotkeyOutcome::Ignored;
+        }
+        let live_zoom = matches!(self.mode, Mode::LiveZoom { .. });
+        if self.cap.pins.is_empty() {
+            if !live_zoom {
+                self.island(IslandEvent::new(IslandKind::Info, self.t("island.pin.none")).variant("pin"));
+            }
+            return crate::service::HotkeyOutcome::Pin;
+        }
+
+        let any_visible = self.cap.pins.values().any(|p| p.visible);
+        let ids: Vec<u64> = self.cap.pins.keys().copied().collect();
+        let count = ids.len() as u64;
+        log::info!("pin toggle: {} {} pin(s)", if any_visible { "hide" } else { "show" }, count);
+        if any_visible {
+            for rec in self.cap.pins.values_mut() {
+                rec.visible = false;
+                rec.deferred_show = false;
+            }
+            self.ports.pins.set_visible(&ids, false);
+            self.emit_state();
+            if !live_zoom {
+                let mut ev = IslandEvent::new(IslandKind::Info, self.tp("island.pin.hidden", count)).variant("pin");
+                if let Some(k) = self.key_text("pinToggle") {
+                    ev = ev.hints(&[(&k, &self.t("shortcuts.slot.pinToggle"))]);
+                }
+                self.island(ev);
+            }
+        } else {
+            let mut show_ids = Vec::with_capacity(ids.len());
+            for (&id, rec) in &mut self.cap.pins {
+                rec.visible = true;
+                rec.deferred_show = live_zoom;
+                if !live_zoom && (rec.fit_ready() || !matches!(rec.content, PinContent::Text { .. })) {
+                    show_ids.push(id);
+                }
+            }
+            if !live_zoom {
+                let layout = self.ports.monitors.layout();
+                self.ports.pins.rescue(&layout);
+                if !show_ids.is_empty() {
+                    self.ports.pins.set_visible(&show_ids, true);
+                }
+                self.island(IslandEvent::new(IslandKind::Info, self.tp("island.pin.shown", count)).variant("pin"));
+            }
+            self.emit_state();
+        }
+        crate::service::HotkeyOutcome::Pin
+    }
+
+    /// 텍스트 핀이 WebView DOM으로 실측한 CSS 크기를 받아 배치·표시한다.
+    /// `provisional = true`(800ms 워치독)가 먼저 와도, 이후 실제 DOM 실측(`provisional = false`)은 1회 추가 정밀 보정한다.
+    pub fn pin_fit(&mut self, id: u64, css_w: f64, css_h: f64) {
+        self.pin_fit_with_stage(id, css_w, css_h, false);
+    }
+
+    pub fn pin_fit_provisional(&mut self, id: u64, css_w: f64, css_h: f64) {
+        self.pin_fit_with_stage(id, css_w, css_h, true);
+    }
+
+    fn pin_fit_with_stage(&mut self, id: u64, css_w: f64, css_h: f64, provisional: bool) {
+        let Some(existing) = self.cap.pins.get(&id).cloned() else { return };
+        match existing.fit_stage {
+            FitStage::MeasuredFit | FitStage::Fixed => return,
+            FitStage::ProvisionalFit if provisional => return,
+            FitStage::ProvisionalFit | FitStage::Unmeasured => {}
+        }
+        let layout = self.ports.monitors.layout();
+        let Some(monitor) = layout
+            .monitors
+            .iter()
+            .find(|m| m.id == existing.target_monitor_id && m.bounds.contains(existing.anchor_cursor))
+            .cloned()
+            .or_else(|| self.pin_monitor_for(&layout, existing.anchor_cursor))
+        else {
+            return;
+        };
+        let work_w = monitor.work.w as f64 / monitor.scale;
+        let work_h = monitor.work.h as f64 / monitor.scale;
+        let Some((fit_w, fit_h)) = pin_math::clamp_text_fit(css_w, css_h, (work_w, work_h)) else { return };
+
+        let rect_phys = if existing.fit_stage == FitStage::ProvisionalFit {
+            let (cur_pos, cur_zoom) = self
+                .ports
+                .pins
+                .current_rect_and_zoom(id)
+                .map(|(r, z)| (PhysPoint { x: r.x, y: r.y }, z))
+                .unwrap_or((existing.anchor_cursor, 100));
+            let Some(r) = pin_math::clamp_pin_resize_at(cur_pos, (fit_w, fit_h), cur_zoom, &layout) else { return };
+            r
+        } else {
+            let work_origin = monitor.to_local_logical(PhysPoint { x: monitor.work.x, y: monitor.work.y });
+            let work_local = LogicalRect { x: work_origin.x, y: work_origin.y, w: work_w, h: work_h };
+            let cursor_local = monitor.to_local_logical(existing.anchor_cursor);
+            let existing_origins = self.visible_pin_logical_origins(&monitor);
+            let placed_local = pin_math::place_pin_logical(cursor_local, (fit_w, fit_h), work_local, &existing_origins);
+            monitor.rect_to_physical(&placed_local)
+        };
+
+        let suspended = matches!(self.mode, Mode::Capture { .. } | Mode::Draw { .. } | Mode::LiveZoom { .. });
+        let show = existing.visible && !suspended;
+        let next_stage = if provisional { FitStage::ProvisionalFit } else { FitStage::MeasuredFit };
+        log::info!("pin fit #{id} stage={next_stage:?} css={css_w:.0}x{css_h:.0} -> {fit_w:.0}x{fit_h:.0} show={show}");
+        if let Some(rec) = self.cap.pins.get_mut(&id) {
+            rec.base_logical = (fit_w, fit_h);
+            rec.fit_stage = next_stage;
+            rec.deferred_show = existing.visible && suspended;
+        }
+        self.ports.pins.apply_fit(id, rect_phys, (fit_w, fit_h), show);
+    }
+
+    /// 테마·프레임 변경 후 텍스트 핀이 새 레이아웃을 재측정해 제자리 크기만 갱신한다(위치·배율 유지).
+    pub fn pin_reflow(&mut self, id: u64, layout_rev: u64, css_w: f64, css_h: f64) {
+        let Some(existing) = self.cap.pins.get(&id).cloned() else { return };
+        if existing.layout_rev != layout_rev || !existing.fit_ready() {
+            return;
+        }
+        if !matches!(existing.content, PinContent::Text { .. }) {
+            return;
+        }
+        let layout = self.ports.monitors.layout();
+        let (cur_pos, cur_zoom) = self
+            .ports
+            .pins
+            .current_rect_and_zoom(id)
+            .map(|(r, z)| (PhysPoint { x: r.x, y: r.y }, z))
+            .unwrap_or((existing.anchor_cursor, 100));
+        let Some(monitor) = layout
+            .monitor_at(cur_pos)
+            .or_else(|| layout.nearest(cur_pos))
+            .or_else(|| layout.primary())
+        else {
+            return;
+        };
+        let work_w = monitor.work.w as f64 / monitor.scale;
+        let work_h = monitor.work.h as f64 / monitor.scale;
+        let Some((fit_w, fit_h)) = pin_math::clamp_text_fit(css_w, css_h, (work_w, work_h)) else { return };
+        let Some(rect_phys) = pin_math::clamp_pin_resize_at(cur_pos, (fit_w, fit_h), cur_zoom, &layout) else { return };
+        if let Some(rec) = self.cap.pins.get_mut(&id) {
+            rec.base_logical = (fit_w, fit_h);
+            rec.fit_stage = FitStage::MeasuredFit;
+        }
+        self.ports.pins.apply_reflow(id, rect_phys, (fit_w, fit_h), layout_rev);
+    }
+
+    /// LiveZoom/Capture/Draw 종료 후 Idle/Recording으로 돌아왔을 때 보류해 둔 핀을 일괄 표시한다.
+    pub(crate) fn flush_deferred_pins(&mut self) {
+        if !matches!(self.mode, Mode::Idle | Mode::Recording { .. }) {
+            return;
+        }
+        let mut ids = Vec::new();
+        for (id, rec) in &mut self.cap.pins {
+            if rec.visible && rec.deferred_show {
+                rec.deferred_show = false;
+                if rec.fit_ready() || !matches!(rec.content, PinContent::Text { .. }) {
+                    ids.push(*id);
+                }
+            }
+        }
+        if !ids.is_empty() {
+            let layout = self.ports.monitors.layout();
+            self.ports.pins.rescue(&layout);
+            self.ports.pins.set_visible(&ids, true);
+        }
+    }
+
+    /// 툴바 [고정](R-CAP-29): 고른 범위를 원래 자리에 떠 있는 그림 창으로. 모드는 끝난다.
+    fn pin_rect(&mut self, rect: PhysRect) {
+        let Some((w, h, px, app)) = self.render_rect(rect) else { return };
+        let pin_layout = self.snapshot.as_ref().map(|s| s.layout.clone()).unwrap_or_else(|| self.ports.monitors.layout());
+        let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &pin_layout);
+        let has_alpha = image::has_any_transparency(&px);
+        self.remember_range(rect);
+        self.end_capture();
+
+        if self.cap.pins.len() >= pin_math::MAX_PINS {
+            self.emit_pin_limit_island(self.tf("island.pin.limitReached", &[("max", &pin_math::MAX_PINS)]));
+            return;
+        }
+        let px_count = u64::from(w) * u64::from(h);
+        if self.total_pin_pixels().saturating_add(px_count) > pin_math::MAX_TOTAL_PIN_PIXELS {
+            self.emit_pin_limit_island(self.t("island.pin.memoryLimit"));
+            return;
+        }
+
+        let layout = self.ports.monitors.layout();
+        let center = PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+        let origin_monitor = self.pin_monitor_for(&layout, center);
+        let origin_scale = origin_monitor.as_ref().map_or(1.0, |m| m.scale).max(0.5);
+        let target_monitor_id = origin_monitor.as_ref().map_or(0, |m| m.id);
+        let base_logical = (w as f64 / origin_scale, h as f64 / origin_scale);
+        let prefs = self.pin_style_prefs();
+        let theme_id = self.cap.pin_theme_picker.pick(&prefs, pin_math::PinContentKind::Image);
+        let image_frame = prefs.image_frame.clone();
+        let layout_rev: u64 = 1;
+
+        self.cap.pin_seq += 1;
+        let id = self.cap.pin_seq;
+        let bgra = Arc::new(px);
+        let spec = PinOpenSpec {
+            kind: PinOpenKind::Image { w, h, bgra: bgra.clone(), has_alpha, encoded_png: None },
+            rect,
+            base_logical,
+            zoom: 100,
+            show_immediately: true,
+            target_monitor_id,
+            target_scale: origin_scale,
+            anchor_cursor: center,
+            theme_id: theme_id.clone(),
+            image_frame: image_frame.clone(),
+            layout_rev,
+        };
+        match self.ports.pins.open(id, spec) {
+            Ok(()) => {
+                let capture = self.make_pin_capture(
+                    w,
+                    h,
+                    bgra,
+                    app,
+                    Some(target_monitor_id),
+                    has_alpha,
+                    source_scale,
+                    scale_known,
+                    spans_mixed_dpi,
+                );
+                self.remember_capture(&capture);
+                self.cap.pins.insert(
+                    id,
+                    PinRecord {
+                        content: PinContent::Image { capture, has_alpha },
+                        visible: true,
+                        deferred_show: false,
+                        base_logical,
+                        anchor_cursor: center,
+                        target_monitor_id,
+                        fit_stage: FitStage::Fixed,
+                        theme_id,
+                        image_frame,
+                        layout_rev,
+                    },
+                );
+                self.maybe_play_shutter_sound();
+                self.emit_state();
+            }
+            Err(e) => {
+                log::warn!("pin open failed: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.pinError")));
+            }
+        }
+    }
+
+    /// 핀 닫기(더블클릭·Esc·메뉴). 좀비 창을 남기지 않기 위해 목록 유무와 무관하게 창 닫기를 요청한다.
+    pub fn pin_close(&mut self, id: u64) {
+        let removed = self.cap.pins.remove(&id).is_some();
+        self.ports.pins.close(id);
+        if removed {
+            self.emit_state();
+        }
+    }
+
+    /// OS 창이 서비스 밖(⌘W·Alt+F4 등)에서 먼저 닫혔을 때 서비스 상태를 동기화한다.
+    pub fn on_pin_window_destroyed(&mut self, id: u64) {
+        if self.cap.pins.remove(&id).is_some() {
+            self.emit_state();
+        }
+    }
+
+    /// 핀 모두 닫기(메뉴·트레이). 닫은 개수.
+    pub fn pin_close_all(&mut self) -> usize {
+        self.cap.pin_epoch += 1;
+        self.cap.pin_read_inflight = None;
+        let ids: Vec<u64> = self.cap.pins.keys().copied().collect();
+        for id in &ids {
+            self.ports.pins.close(*id);
+        }
+        self.cap.pins.clear();
+        if !ids.is_empty() {
+            self.emit_state();
+        }
+        ids.len()
+    }
+
+    /// 핀 메뉴 [복사] / 단축키 ⌘C (성공 여부를 반환해 UI가 거짓 체크를 띄우지 않게 한다).
+    pub fn pin_copy(&mut self, id: u64) -> Result<(), String> {
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return Ok(()) };
+        match rec.content {
+            PinContent::Image { capture: mut p, has_alpha } => {
+                let res = if has_alpha || p.has_alpha || image::has_any_transparency(&p.bgra) {
+                    self.ports.clipboard.set_image_preserving_alpha(p.w, p.h, &p.bgra)
+                } else {
+                    self.ports.clipboard.set_image(p.w, p.h, &p.bgra)
+                };
+                match res {
+                    Ok(()) => {
+                        let fallback = self.ports.overlay.recent_thumbnail_url(id);
+                        let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
+                        self.cap.capture_seq += 1;
+                        p.id = self.cap.capture_seq;
+                        p.thumb_url = Some(thumb);
+                        p.copied = true;
+                        p.saved_path = None;
+                        p.saved_name = None;
+                        p.saved_bytes = None;
+                        p.saved_format = None;
+                        p.target_folder = self.resolve_capture_folder(false);
+                        self.cap.handoff = None;
+                        self.cap.last = Some(p.clone());
+                        let ev = self.make_toast_event(CaptureToastKind::Copy, &p, false, false, false);
+                        self.emit_capture_toast(ev);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        log::warn!("clipboard: {e}");
+                        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                        Err(e)
+                    }
+                }
+            }
+            PinContent::Color(c) => self.copy_color_text_result(&c.hex),
+            PinContent::Text { full, .. } => match self.ports.clipboard.set_text(&full) {
+                Ok(()) => {
+                    self.island(IslandEvent::new(IslandKind::Result, self.t("island.pin.textCopied")).variant("result"));
+                    Ok(())
+                }
+                Err(e) => {
+                    log::warn!("clipboard text: {e}");
+                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                    Err(e)
+                }
+            },
+        }
+    }
+
+    /// 색상 핀 메뉴 [RGB 복사].
+    pub fn pin_copy_rgb(&mut self, id: u64) -> Result<(), String> {
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return Ok(()) };
+        if let PinContent::Color(c) = rec.content {
+            return self.copy_color_text_result(&c.rgb);
+        }
+        Ok(())
+    }
+
+    /// 핀 메뉴·웹뷰 [저장] / 단축키 ⌘S — 백그라운드 워커 비동기 저장 및 늦은 핀 저장의 최신 캡처 덮어쓰기 차단(`B-08`).
+    pub fn pin_save(&mut self, id: u64) {
+        let Some(rec) = self.cap.pins.get(&id).cloned() else { return };
+        let PinContent::Image { capture: mut p, has_alpha } = rec.content else { return };
+        let folder = self.resolve_capture_folder(false);
+        p.target_folder = folder.clone();
+        let fallback = self.ports.overlay.recent_thumbnail_url(id);
+        let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
+        self.cap.capture_seq += 1;
+        let cap_id = self.cap.capture_seq;
+        let target = self.next_save_target_in(&folder, p.app.clone());
+        let mut opts = self.current_save_opts(&p, None);
+        opts.has_alpha = opts.has_alpha || has_alpha;
+        self.cap.save_req_seq += 1;
+        let ticket = ImageSaveTicket {
+            req_seq: self.cap.save_req_seq,
+            capture_id: cap_id,
+            pin_id: Some(id),
+            kind: SaveTicketKind::Pin,
+            folder: target.folder,
+            stem: target.stem,
+            date_dir: target.date_dir,
+            w: p.w,
+            h: p.h,
+            bgra: p.bgra.clone(),
+            app: p.app.clone(),
+            hex: p.hex.clone(),
+            thumb_url: Some(thumb),
+            occluded_included: false,
+            monitor_id: p.monitor_id,
+            opts,
+            source: CaptureToastSource::Pin,
+            target_folder: folder,
+            can_draw: false,
+            copied: false,
+            is_toast_trigger: false,
+            expected_toast_id: None,
+        };
+        self.dispatch_image_save(ticket);
+    }
+
+    pub fn pin_count(&self) -> usize {
+        self.cap.pins.len()
+    }
+
+    pub fn hidden_pin_count(&self) -> usize {
+        self.cap.pins.values().filter(|p| !p.visible).count()
+    }
+
+    /// 프리뷰 카드 [파일로 저장] — 마지막 결과를 대상 폴더에 저장하고 제자리 변형.
+    pub fn save_last(&mut self) {
+        self.save_last_for(None, None);
+    }
+
+    /// 프리뷰 카드 [파일로 저장] · 인플레이스 저장 옵션 뷰 확정(`B-08`, `SIM-10`).
+    pub fn save_last_for(&mut self, toast_id: Option<u64>, ov: Option<SaveImageOverride>) {
+        let Some(last) = self.cap.last.clone() else {
+            if toast_id.is_none() {
+                self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
+            }
+            return;
+        };
+        if let Some(tid) = toast_id {
+            if self.is_toast_dismissed(tid)
+                || self.cap.last_toast.as_ref().map_or(true, |t| t.id != tid)
+                || self.cap.last_toast_capture_id != Some(last.id)
+            {
+                return;
+            }
+        }
+        let opts = self.current_save_opts(&last, ov.as_ref());
+        let opts_key = opts.opts_key();
+        if self.cap.inflight_save.as_ref().is_some_and(|(_, cid, k)| *cid == last.id && k == &opts_key) {
+            return;
+        }
+        let folder = last.target_folder.clone();
+        let target = self.next_save_target_in(&folder, last.app.clone());
+        self.cap.save_req_seq += 1;
+        let req_seq = self.cap.save_req_seq;
+        self.cap.inflight_save = Some((req_seq, last.id, opts_key));
+        let can_draw = self.cap.handoff.is_some();
+        let expected_toast_id = toast_id.or_else(|| self.cap.last_toast.as_ref().map(|t| t.id));
+        let ticket = ImageSaveTicket {
+            req_seq,
+            capture_id: last.id,
+            pin_id: None,
+            kind: SaveTicketKind::ToastSave,
+            folder: target.folder,
+            stem: target.stem,
+            date_dir: target.date_dir,
+            w: last.w,
+            h: last.h,
+            bgra: last.bgra.clone(),
+            app: last.app.clone(),
+            hex: last.hex.clone(),
+            thumb_url: last.thumb_url.clone(),
+            occluded_included: last.occluded_included,
+            monitor_id: last.monitor_id,
+            opts,
+            source: last.source,
+            target_folder: folder,
+            can_draw,
+            copied: last.copied,
+            is_toast_trigger: true,
+            expected_toast_id,
+        };
+        self.dispatch_image_save(ticket);
+    }
+
+    pub(crate) fn dispatch_image_save(&mut self, ticket: ImageSaveTicket) {
+        if self.ports.notifier.spawn_image_save(ticket.clone()) {
+            return;
+        }
+        let res = self.ports.files.save_image(
+            &ticket.folder,
+            &ticket.stem,
+            ticket.w,
+            ticket.h,
+            &ticket.bgra,
+            &ticket.opts,
+            ticket.date_dir.as_deref(),
+        );
+        self.complete_image_save(ticket, res);
+    }
+
+    /// 비동기 저장 워커 완료 반영(메인 스레드, `B-08`, `B-15`, `SIM-6`, `SIM-10`).
+    pub fn complete_image_save(&mut self, ticket: ImageSaveTicket, result: Result<crate::ports::SavedFile, String>) {
+        if self.cap.inflight_save.as_ref().is_some_and(|(seq, _, _)| *seq == ticket.req_seq) {
+            self.cap.inflight_save = None;
+        }
+        match result {
+            Ok(saved) => {
+                if ticket.kind == SaveTicketKind::Pin {
+                    let superseded_by_newer = self.cap.last.as_ref().is_some_and(|l| l.id > ticket.capture_id);
+                    if superseded_by_newer {
+                        self.island(self.save_result_island(Ok(saved)));
+                        return;
+                    }
+                    let pin_fmt = std::path::Path::new(&saved.path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .and_then(ImageFormat::from_extension)
+                        .unwrap_or(ticket.opts.format);
+                    let pin_last = LastCapture {
+                        id: ticket.capture_id,
+                        w: ticket.w,
+                        h: ticket.h,
+                        bgra: ticket.bgra,
+                        app: ticket.app,
+                        hex: ticket.hex,
+                        source: CaptureToastSource::Pin,
+                        target_folder: ticket.target_folder,
+                        saved_path: Some(saved.path),
+                        saved_name: Some(saved.name),
+                        saved_bytes: Some(saved.bytes),
+                        saved_format: Some(pin_fmt),
+                        thumb_url: ticket.thumb_url,
+                        copied: false,
+                        occluded_included: false,
+                        monitor_id: ticket.monitor_id,
+                        has_alpha: ticket.opts.has_alpha,
+                        source_scale: ticket.opts.source_scale,
+                        scale_known: ticket.opts.scale_known,
+                        spans_mixed_dpi: ticket.opts.spans_mixed_dpi,
+                    };
+                    self.cap.handoff = None;
+                    self.cap.last = Some(pin_last.clone());
+                    let ev = self.make_toast_event(CaptureToastKind::Save, &pin_last, saved.fell_back, false, false);
+                    self.emit_capture_toast(ev);
+                    return;
+                }
+
+                if ticket.kind == SaveTicketKind::SaveAs {
+                    let t = self.ports.clock.local();
+                    let day = (t.year, t.month, t.day);
+                    if self.cap.save_day != day {
+                        self.cap.save_day = day;
+                        self.cap.save_seq = 0;
+                    }
+                    self.cap.save_seq += 1;
+                }
+
+                let detected_fmt = std::path::Path::new(&saved.path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .and_then(ImageFormat::from_extension)
+                    .unwrap_or(ticket.opts.format);
+
+                let is_latest_capture = self.cap.last.as_ref().is_some_and(|l| l.id == ticket.capture_id);
+                if is_latest_capture {
+                    if let Some(cur) = self.cap.last.as_mut() {
+                        if ticket.kind == SaveTicketKind::SaveAs {
+                            if let Some(parent) = parent_folder_of(&saved.path) {
+                                cur.target_folder = parent;
+                            }
+                        }
+                        cur.saved_path = Some(saved.path.clone());
+                        cur.saved_name = Some(saved.name.clone());
+                        cur.saved_bytes = Some(saved.bytes);
+                        cur.saved_format = Some(detected_fmt);
+                    }
+                } else {
+                    // 이미 더 새로운 캡처로 교체된 경우 토스트/최신 상태를 덮어쓰지 않고 조용히 끝낸다(`SIM-6`).
+                    return;
+                }
+
+                // 닫기(`dismiss`) 시작된 토스트는 절대 부활시키지 않는다(`B-08`, `SIM-10`).
+                if ticket.is_toast_trigger {
+                    let toast_matches = self.cap.last_toast.as_ref().is_some_and(|t| {
+                        !self.is_toast_dismissed(t.id)
+                            && ticket.expected_toast_id.map_or(true, |exp| exp == t.id)
+                    });
+                    if !toast_matches {
+                        return;
+                    }
+                }
+
+                let Some(snapshot) = self.cap.last.clone() else { return };
+                let kind = if ticket.copied || snapshot.copied { CaptureToastKind::Both } else { CaptureToastKind::Save };
+                let can_draw = if ticket.is_toast_trigger { self.cap.handoff.is_some() } else { ticket.can_draw };
+                let ev = self.make_toast_event(kind, &snapshot, saved.fell_back, ticket.is_toast_trigger, can_draw);
+                self.emit_capture_toast(ev);
+            }
+            Err(e) => {
+                log::warn!("save failed: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            }
+        }
+    }
+
+    /// 프리뷰 카드 [클립보드에 복사] — 마지막 결과를 클립보드에 넣고 제자리 변형.
+    pub fn copy_last(&mut self) {
+        let Some(mut last) = self.cap.last.clone() else {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
+            return;
+        };
+        let copy_res = if last.has_alpha {
+            self.ports.clipboard.set_image_preserving_alpha(last.w, last.h, &last.bgra)
+        } else {
+            self.ports.clipboard.set_image(last.w, last.h, &last.bgra)
+        };
+        match copy_res {
+            Ok(()) => {
+                last.copied = true;
+                let kind = if last.saved_path.is_some() { CaptureToastKind::Both } else { CaptureToastKind::Copy };
+                let can_draw = self.cap.handoff.is_some();
+                self.cap.last = Some(last.clone());
+                let ev = self.make_toast_event(kind, &last, false, true, can_draw);
+                self.emit_capture_toast(ev);
+            }
+            Err(e) => {
+                log::warn!("clipboard: {e}");
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+            }
+        }
+    }
+
+    /// 일회성 [다른 위치…] 저장 대화상자용 기본 폴더·파일 이름과 현재 캡처 스냅샷을 함께 반환한다.
+    pub fn prepare_save_last_as(&self) -> Option<PendingSaveAs> {
+        let capture = self.cap.last.clone()?;
+        let (folder, file_name) = self.last_save_suggestion()?;
+        Some(PendingSaveAs { folder, file_name, capture })
+    }
+
+    /// 일회성 [다른 위치…] 저장 대화상자의 기본 폴더·파일 이름 제안(순번 상태를 바꾸지 않고 읽기만).
+    pub fn last_save_suggestion(&self) -> Option<(String, String)> {
+        let last = self.cap.last.as_ref()?;
+        let mut t = self.ports.clock.local();
+        let day = (t.year, t.month, t.day);
+        t.n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
+        t.app = last.app.clone();
+        let template = self.settings.str("output.template").to_string();
+        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
+        let fmt = ImageFormat::from_str_lossy(self.settings.str("output.format")).unwrap_or_default();
+        Some((last.target_folder.clone(), format!("{stem}.{}", fmt.ext())))
+    }
+
+    /// `[다른 위치…]` 저장 대화상자를 열기 직전 대상 이미지·옵션을 티켓에 스냅숏 고정한다(`B-15`).
+    pub fn begin_save_last_as(
+        &mut self,
+        toast_id: Option<u64>,
+        ov: Option<SaveImageOverride>,
+    ) -> Option<(ImageSaveTicket, String, String)> {
+        let last = self.cap.last.clone()?;
+        if let Some(tid) = toast_id {
+            if self.is_toast_dismissed(tid)
+                || self.cap.last_toast.as_ref().map_or(true, |t| t.id != tid)
+                || self.cap.last_toast_capture_id != Some(last.id)
+            {
+                return None;
+            }
+        }
+        let mut t = self.ports.clock.local();
+        let day = (t.year, t.month, t.day);
+        t.n = if self.cap.save_day == day { self.cap.save_seq + 1 } else { 1 };
+        t.app = last.app.clone();
+        let template = self.settings.str("output.template").to_string();
+        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
+        let opts = self.current_save_opts(&last, ov.as_ref());
+        let suggested = format!("{stem}.{}", opts.format.ext());
+        let folder = last.target_folder.clone();
+        self.cap.save_req_seq += 1;
+        let expected_toast_id = toast_id.or_else(|| self.cap.last_toast.as_ref().map(|t| t.id));
+        let ticket = ImageSaveTicket {
+            req_seq: self.cap.save_req_seq,
+            capture_id: last.id,
+            pin_id: None,
+            kind: SaveTicketKind::SaveAs,
+            folder: folder.clone(),
+            stem,
+            date_dir: None,
+            w: last.w,
+            h: last.h,
+            bgra: last.bgra.clone(),
+            app: last.app.clone(),
+            hex: last.hex.clone(),
+            thumb_url: last.thumb_url.clone(),
+            occluded_included: last.occluded_included,
+            monitor_id: last.monitor_id,
+            opts,
+            source: last.source,
+            target_folder: folder.clone(),
+            can_draw: self.cap.handoff.is_some(),
+            copied: last.copied,
+            is_toast_trigger: true,
+            expected_toast_id,
+        };
+        Some((ticket, folder, suggested))
+    }
+
+    /// 대화상자를 열기 직전에 잡아 둔 스냅샷을 지정 경로에 저장한다(대화상자 중 새 캡처 경합 방지).
+    pub fn save_snapshot_to_path(&mut self, pending: PendingSaveAs, path: &str) {
+        let last = pending.capture;
+        let opts = self.current_save_opts(&last, None);
+        self.cap.save_req_seq += 1;
+        let ticket = ImageSaveTicket {
+            req_seq: self.cap.save_req_seq,
+            capture_id: last.id,
+            pin_id: None,
+            kind: SaveTicketKind::SaveAs,
+            folder: pending.folder.clone(),
+            stem: pending.file_name,
+            date_dir: None,
+            w: last.w,
+            h: last.h,
+            bgra: last.bgra.clone(),
+            app: last.app.clone(),
+            hex: last.hex.clone(),
+            thumb_url: last.thumb_url.clone(),
+            occluded_included: last.occluded_included,
+            monitor_id: last.monitor_id,
+            opts: opts.clone(),
+            source: last.source,
+            target_folder: last.target_folder,
+            can_draw: self.cap.handoff.is_some(),
+            copied: last.copied,
+            is_toast_trigger: true,
+            expected_toast_id: self.cap.last_toast.as_ref().map(|t| t.id),
+        };
+        let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &opts);
+        self.complete_image_save(ticket, res);
+    }
+
+    /// 일회성 [다른 위치…] 저장(동기/시험 호환 경로) — 티켓 스냅숏 후 지정 경로에 저장한다.
+    pub fn save_last_to_path(&mut self, path: &str) {
+        let Some((ticket, _, _)) = self.begin_save_last_as(None, None) else {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
+            return;
+        };
+        let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &ticket.opts);
+        self.complete_image_save(ticket, res);
+    }
+
+    /// 마지막으로 저장한 파일 전체 경로(프리뷰 카드 [탐색기에서 열기]용).
+    pub fn last_saved_path(&self) -> Option<String> {
+        self.cap.last.as_ref().and_then(|l| l.saved_path.clone())
+    }
+
+    /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다.
+    pub(crate) fn next_save_target_in(&mut self, folder: &str, app: Option<String>) -> crate::draw::DrawSaveTarget {
+        let mut t = self.ports.clock.local();
+        let day = (t.year, t.month, t.day);
+        if self.cap.save_day != day {
+            self.cap.save_day = day;
+            self.cap.save_seq = 0;
+        }
+        self.cap.save_seq += 1;
+        t.n = self.cap.save_seq;
+        t.app = app;
+        let template = self.settings.str("output.template").to_string();
+        let stem = naming::render(&template, &t).unwrap_or_else(|_| "Shookshok".into());
+        crate::draw::DrawSaveTarget {
+            folder: folder.to_string(),
+            stem,
+            opts: self.save_opts_for_scale(1.0, false, false, false),
+            date_dir: self.current_date_dir(),
+        }
+    }
+
+    /// 저장 파일 이름(설정 템플릿·오늘 순번)과 대상 폴더를 정한다.
+    pub(crate) fn next_save_target(&mut self, app: Option<String>) -> crate::draw::DrawSaveTarget {
+        let folder = self.settings.str("output.folder").to_string();
+        self.next_save_target_in(&folder, app)
+    }
+
+    /// 저장 결과를 결과/문제 섬 알림으로 바꾼다(판서 내보내기용).
+    pub(crate) fn save_result_island(&self, result: Result<crate::ports::SavedFile, String>) -> IslandEvent {
+        match result {
+            Ok(f) => {
+                let title = self.t(if f.fell_back { "island.capture.savedPictures" } else { "island.capture.saved" });
+                let mut ev = IslandEvent::new(IslandKind::Result, title).variant("result").button(&self.t("island.action.openFolder"), "folder.open", None);
+                ev.detail = Some(f.name);
+                ev
+            }
+            Err(e) => {
+                log::warn!("save failed: {e}");
+                IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError"))
+            }
+        }
+    }
+
+    pub(crate) fn save_image_to_folder(&mut self, last: &LastCapture, folder: &str) -> Result<crate::ports::SavedFile, String> {
+        let target = self.next_save_target_in(folder, last.app.clone());
+        let opts = self.current_save_opts(last, None);
+        self.ports.files.save_image(&target.folder, &target.stem, last.w, last.h, &last.bgra, &opts, target.date_dir.as_deref())
+    }
+
+    /// 그림 하나를 저장 폴더에(이름 규칙·오늘 순번) → 결과 섬(호환용).
+    #[allow(dead_code)]
+    pub(crate) fn save_image(&mut self, last: &LastCapture) -> IslandEvent {
+        let folder = last.target_folder.clone();
+        let res = self.save_image_to_folder(last, &folder);
+        self.save_result_island(res)
+    }
+
+    /// 키 초점이 다른 모니터에 있어도 커서 모니터의 정지 원본과 같은 표기를 쓴다.
+    fn magnifier_key(&mut self, k: &Key) -> bool {
+        if !matches!(self.mode, Mode::Capture { kind: CaptureKind::Region, .. }) {
+            return false;
+        }
+        if k.key == "Shift" && !k.ctrl && !k.alt && !k.meta {
+            // 드래그·범위 조정 중에는 Shift를 코너 비율 고정에 쓰므로 HEX/RGB 전환을 막는다.
+            if self.cap.selector.as_ref().is_some_and(Selector::is_gesture_active) {
+                return false;
+            }
+            self.cap.magnifier_rgb = !self.cap.magnifier_rgb;
+            let command = if self.cap.magnifier_rgb { "magnifier-rgb" } else { "magnifier-hex" };
+            if let (Some(session), Some(snap)) = (self.session(), &self.snapshot) {
+                for mon in &snap.layout.monitors {
+                    self.ports.notifier.capture_command(session, mon.id, command);
+                }
+            }
+            return true;
+        }
+        let Some(sel) = self.cap.selector.as_ref().filter(|s| s.picking_color()) else { return false };
+        if !ink_domain::modekeys::matches(self.settings.shortcut("c-color"), k) {
+            return false;
+        }
+        let p = sel.cursor();
+        let Some(mon) = self.snapshot.as_ref().and_then(|s| s.layout.monitor_at(p)) else { return true };
+        if !self.cap.magnifier_monitors.contains(&mon.id) {
+            return true;
+        }
+        let Some(f) = self.cap.frames.iter().find(|f| f.monitor_id == mon.id) else { return true };
+        let (x, y) = ((p.x - mon.bounds.x) as u32, (p.y - mon.bounds.y) as u32);
+        if x < f.width && y < f.height {
+            let offset = (y as usize * f.width as usize + x as usize) * 4;
+            if let Some([b, g, r, _]) = f.bgra.get(offset..offset + 4) {
+                let value = if self.cap.magnifier_rgb { format!("{r}, {g}, {b}") } else { format!("#{r:02X}{g:02X}{b:02X}") };
+                self.copy_color_text(&value);
+            }
+        }
+        true
+    }
+
+    /// 섬 칩 [#RRGGBB 복사].
+    pub fn copy_last_hex(&mut self) {
+        let Some(hex) = self.cap.last.as_ref().and_then(|l| l.hex.clone()) else { return };
+        self.copy_color_text(&hex);
+    }
+
+    fn copy_color_text(&mut self, value: &str) {
+        let _ = self.copy_color_text_result(value);
+    }
+
+    fn copy_color_text_result(&mut self, value: &str) -> Result<(), String> {
+        match self.ports.clipboard.set_text(value) {
+            Ok(()) => {
+                self.island(IslandEvent::new(IslandKind::Result, self.tf("island.capture.copiedHex", &[("hex", &value)])).variant("result"));
+                Ok(())
+            }
+            Err(e) => {
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+                Err(e)
+            }
+        }
+    }
+
+    /// 범위 기록 모두 지우기(트레이·설정 [기록 지우기]).
+    pub fn clear_ranges(&mut self) -> usize {
+        let n = self.cap.ranges.entries.len();
+        self.cap.ranges.entries.clear();
+        if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+            let _ = self.ports.store.save_section("history", &v);
+        }
+        n
+    }
+}
+
+// ─────────────── 캡처 주석 결과(4.9, R-CAP-28 · B §2.1 "합성 결과 전달 계약") ───────────────
+//
+// 주석이 0개 = 지금 경로 그대로(`finish`·`pin_rect`). 1개 이상이면:
+//   ① 오버레이가 개수를 알린다(`capture_annotations`, 0 ↔ n이 바뀔 때)
+//   ② 고르기 상태 기계가 복사·저장·핀을 내면(키·단추·더블클릭 — 판정은 늘 Rust, R-KEY-6)
+//      서비스가 오버레이에 주석 층을 부탁한다(`OverlayHost::request_commit` → `screen-ink://capture-commit`)
+//   ③ 오버레이가 투명 주석 층 RGBA + 모자이크 사각형을 원본 바이트로 보낸다(`capture_commit_annotated`)
+//   ④ `render_rect`가 자른 원본에 모자이크(원본 화소) → 주석 층 알파 합성 → 복사·저장·핀(R-CAP-29)
+
+/// 주석 결과로 낼 동작.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommitAction {
+    Copy,
+    Save,
+    QuickSave,
+    Pin,
+}
+
+/// 서비스 → 오버레이: "이 범위(물리 px)의 주석 층을 보내 줘". `seq`가 같은 답만 받는다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRequest {
+    pub session: u64,
+    pub seq: u64,
+    pub action: CommitAction,
+    pub rect: PhysRect,
+}
+
+/// 오버레이 → 서비스 머리 JSON. `w`·`h` = 주석 층 크기(= 범위 물리 크기), 층이 없으면 0.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitMeta {
+    pub session: u64,
+    pub seq: u64,
+    pub action: CommitAction,
+    #[serde(default)]
+    pub monitor_id: Option<u32>,
+    #[serde(default)]
+    pub w: u32,
+    #[serde(default)]
+    pub h: u32,
+    /// 결과 그림 기준 물리 px(왼쪽 위 = 범위 왼쪽 위)
+    #[serde(default)]
+    pub mosaics: Vec<image::MosaicRect>,
+}
+
+/// 원본 바이트 IPC 본문을 푼 것.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotatedCommit {
+    pub meta: CommitMeta,
+    /// 곧은 알파 RGBA(`getImageData` 그대로) w×h×4, 또는 빈 것(모자이크만)
+    pub overlay: Vec<u8>,
+}
+
+/// 머리 JSON 한도(모자이크 4096개도 넉넉) · 모자이크 개수 한도.
+pub const MAX_COMMIT_META: usize = 1 << 20;
+pub const MAX_COMMIT_MOSAICS: usize = 4096;
+const MAX_ANNOT_UNDO: usize = 200;
+
+impl AnnotatedCommit {
+    /// 본문 = `[머리 길이 u32 LE][머리 JSON(UTF-8)][주석 층 RGBA]` (packages/ink-client `encodeAnnotatedCommit`과 1:1).
+    pub fn decode(body: &[u8]) -> Result<Self, String> {
+        let len: [u8; 4] = body.get(..4).and_then(|b| b.try_into().ok()).ok_or("annotation body too short")?;
+        let n = u32::from_le_bytes(len) as usize;
+        if n > MAX_COMMIT_META {
+            return Err("annotation meta too large".into());
+        }
+        let head = body.get(4..4 + n).ok_or("annotation meta cut short")?;
+        let meta: CommitMeta = serde_json::from_slice(head).map_err(|e| format!("annotation meta: {e}"))?;
+        Ok(Self { meta, overlay: body[4 + n..].to_vec() })
+    }
+}
+
+/// 지금 결과에 합칠 주석(서비스가 `render_rect` 동안만 쥔다).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AnnotLayer {
+    mosaics: Vec<image::MosaicRect>,
+    overlays: Vec<Vec<u8>>,
+}
+
+impl AnnotLayer {
+    fn apply(&self, px: &mut [u8], w: u32, h: u32) {
+        image::apply_mosaic(px, w, h, &self.mosaics);
+        for overlay in &self.overlays {
+            if !overlay.is_empty() {
+                image::composite_rgba_over_bgra(px, overlay, w, h);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CommitPart {
+    order: u64,
+    monitor_id: Option<u32>,
+    mosaics: Vec<image::MosaicRect>,
+    overlay: Vec<u8>,
+}
+
+fn parent_folder_of(path: &str) -> Option<String> {
+    let native = std::path::Path::new(path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty());
+    if native.is_some() {
+        return native;
+    }
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let (dir, _) = trimmed.rsplit_once(['/', '\\'])?;
+    if dir.is_empty() {
+        trimmed.starts_with('/').then(|| "/".to_string())
+    } else {
+        Some(dir.to_string())
+    }
+}
+
+#[derive(Debug)]
+struct PendingCommit {
+    request: CommitRequest,
+    save_opts: Option<SaveImageOverride>,
+    expected: BTreeSet<u32>,
+    received: BTreeSet<u32>,
+    parts: Vec<CommitPart>,
+}
+
+/// 세션 하나의 주석 사정. 다른 세션 값은 쓰지 않는다(모드가 끝나도 지울 필요 없음).
+#[derive(Debug, Default)]
+pub(crate) struct AnnotState {
+    session: u64,
+    tool: Option<String>,
+    /// 모니터(오버레이 창) → 그 창 주석 개수
+    items: BTreeMap<u32, u32>,
+    /// 모니터(오버레이 창) → 처음 주석을 그린 순서(합성 순서)
+    order: BTreeMap<u32, u64>,
+    order_seq: u64,
+    /// 모니터(오버레이 창) → 되살리기용 직렬화 주석(anchor · InkDocument JSON)
+    snapshots: BTreeMap<u32, serde_json::Value>,
+    /// 모니터별 실행 취소·다시 실행 깊이 및 세션 통합 스택
+    depths: BTreeMap<u32, (u32, u32)>,
+    undo_stack: Vec<u32>,
+    redo_stack: Vec<u32>,
+    seq: u64,
+    pending: Option<PendingCommit>,
+    layer: Option<AnnotLayer>,
+}
+
+impl InkService {
+    fn ensure_annot_session(&mut self, session: u64) -> &mut AnnotState {
+        let a = &mut self.cap.annot;
+        if a.session != session {
+            *a = AnnotState { session, ..Default::default() };
+        }
+        a
+    }
+
+    fn active_annot_tool(&self) -> Option<String> {
+        let session = self.session()?;
+        if self.cap.annot.session != session {
+            return None;
+        }
+        let sel = self.cap.selector.as_ref()?;
+        if sel.view().phase != ink_domain::selection::Phase::Confirmed {
+            return None;
+        }
+        self.cap.annot.tool.clone()
+    }
+
+    fn annot_history_flags(&self, session: u64) -> (bool, bool) {
+        if self.cap.annot.session != session {
+            return (false, false);
+        }
+        (!self.cap.annot.undo_stack.is_empty(), !self.cap.annot.redo_stack.is_empty())
+    }
+
+    fn set_annot_tool(&mut self, tool: Option<String>) {
+        let Some(session) = self.session() else { return };
+        let confirmed = self.cap.selector.as_ref().is_some_and(|s| s.view().phase == ink_domain::selection::Phase::Confirmed);
+        let next = if confirmed { normalize_annot_tool(tool) } else { None };
+        let a = self.ensure_annot_session(session);
+        a.tool = next;
+        self.emit_capture();
+    }
+
+    fn on_annot_history_sync(&mut self, monitor_id: u32, undo_depth: u32, redo_depth: u32) {
+        let Some(session) = self.session() else { return };
+        let a = self.ensure_annot_session(session);
+        let prev = a.depths.get(&monitor_id).copied().unwrap_or((0, 0));
+        if prev == (undo_depth, redo_depth) {
+            return;
+        }
+        a.depths.insert(monitor_id, (undo_depth, redo_depth));
+        if undo_depth > prev.0 {
+            for _ in 0..(undo_depth - prev.0).min(MAX_ANNOT_UNDO as u32) {
+                if a.undo_stack.len() >= MAX_ANNOT_UNDO {
+                    a.undo_stack.remove(0);
+                }
+                a.undo_stack.push(monitor_id);
+            }
+            if redo_depth == 0 {
+                a.redo_stack.clear();
+            }
+        } else if undo_depth == 0 && prev.0 > 0 {
+            a.undo_stack.retain(|&m| m != monitor_id);
+            if redo_depth == 0 {
+                a.redo_stack.retain(|&m| m != monitor_id);
+            }
+        }
+        self.emit_capture();
+    }
+
+    fn on_annot_history(&mut self, dir: &str) {
+        let Some(session) = self.session() else { return };
+        let a = self.ensure_annot_session(session);
+        let cmd = match dir {
+            "undo" => {
+                let Some(mid) = a.undo_stack.pop() else { return };
+                a.redo_stack.push(mid);
+                if let Some(entry) = a.depths.get_mut(&mid) {
+                    entry.0 = entry.0.saturating_sub(1);
+                    entry.1 = entry.1.saturating_add(1);
+                }
+                "undo"
+            }
+            "redo" => {
+                let Some(mid) = a.redo_stack.pop() else { return };
+                if a.undo_stack.len() >= MAX_ANNOT_UNDO {
+                    a.undo_stack.remove(0);
+                }
+                a.undo_stack.push(mid);
+                if let Some(entry) = a.depths.get_mut(&mid) {
+                    entry.0 = entry.0.saturating_add(1);
+                    entry.1 = entry.1.saturating_sub(1);
+                }
+                "redo"
+            }
+            _ => return,
+        };
+        let target_monitor = match cmd {
+            "undo" => *a.redo_stack.last().unwrap(),
+            _ => *a.undo_stack.last().unwrap(),
+        };
+        self.ports.notifier.capture_command(session, target_monitor, cmd);
+        self.emit_capture();
+    }
+
+    /// 오버레이가 주석 개수를 알린다(0 ↔ n이 바뀔 때). 지금 세션이 아니면 무시.
+    /// 부탁해 둔 결과가 있는데 주석이 모두 사라졌으면(창이 주석을 버림) 기다리지 않고 지금 경로로 끝낸다.
+    pub fn capture_annotations(&mut self, session: u64, monitor: u32, items: u32) {
+        self.capture_annotations_with_data(session, monitor, items, None);
+    }
+
+    /// 오버레이가 주석 개수와 되살리기용 주석 직렬화 데이터를 함께 알린다(R2-UNDO-1).
+    pub fn capture_annotations_with_data(&mut self, session: u64, monitor: u32, items: u32, data: Option<serde_json::Value>) {
+        if self.session() != Some(session) {
+            return;
+        }
+        let a = self.ensure_annot_session(session);
+        if items == 0 {
+            a.items.remove(&monitor);
+            a.snapshots.remove(&monitor);
+            a.order.remove(&monitor);
+            if let Some(p) = a.pending.as_mut() {
+                p.expected.remove(&monitor);
+            }
+        } else {
+            a.items.insert(monitor, items);
+            if !a.order.contains_key(&monitor) {
+                a.order_seq += 1;
+                a.order.insert(monitor, a.order_seq);
+            }
+            if let Some(d) = data {
+                a.snapshots.insert(monitor, d);
+            }
+        }
+        if !self.annotated() {
+            if let Some(p) = self.cap.annot.pending.take() {
+                self.commit_plain_with_opts(p.request.action, p.request.rect, p.save_opts);
+            }
+            return;
+        }
+        if self.cap.annot.pending.as_ref().is_some_and(|p| p.expected.is_subset(&p.received)) {
+            self.finish_pending_commit();
+        }
+    }
+
+    /// [닫기]·Esc로 캡처를 버릴 때: 주석이 하나라도 있으면 5초간 프레임·범위·주석을 붙들고 [되살리기] 섬을 띄운다(R2-UNDO-1).
+    pub(crate) fn cancel_capture(&mut self) {
+        let Mode::Capture { session, kind, .. } = self.mode else { return };
+        let rect = self.cap.selector.as_ref().and_then(|s| s.rect());
+        if !self.annotated() || self.snapshot.is_none() || self.cap.frames.is_empty() || rect.is_none() {
+            self.end_capture();
+            return;
+        }
+        let rect = rect.unwrap();
+        self.clear_discarded_capture();
+        let snapshot = self.snapshot.take().expect("checked above");
+        let frames = std::mem::take(&mut self.cap.frames);
+        let cursor_sprite = self.cap.cursor.take();
+        let annot_items = self.cap.annot.items.clone();
+        let annot_snapshots = self.cap.annot.snapshots.clone();
+        self.ports.overlay.hide_keep_frames(session);
+        self.mode = self.rest_mode();
+        self.end_selection();
+        self.after_capture_end();
+        if let Some(p) = self.pending.take() {
+            let mut timing = p.timing;
+            if timing.ready_ms.is_none() {
+                timing.ready_ms = p.cursor_ready_ms.or(p.all_ready_ms);
+            }
+            if timing.frame_ms.is_some() || timing.ready_ms.is_some() {
+                self.record_timing(&timing);
+            }
+        }
+        self.cap.discarded = Some(DiscardedCapture {
+            old_session: session,
+            kind,
+            snapshot,
+            frames,
+            cursor_sprite,
+            rect,
+            annot_items,
+            annot_snapshots,
+            at: Instant::now(),
+        });
+        self.island(IslandEvent::new(IslandKind::End, ""));
+        let ev = IslandEvent::new(IslandKind::Info, self.t("island.capture.annotDiscarded"))
+            .button(&self.t("island.capture.annotRestoreBtn"), ACTION_CAPTURE_RESTORE, None)
+            .duration_ms(CAPTURE_UNDO_TTL.as_millis() as u32);
+        self.island(ev);
+        self.emit_state();
+    }
+
+    /// 버린 주석 캡처를 같은 정지 화면·같은 범위·같은 주석으로 다시 연다(R2-UNDO-1).
+    pub fn restore_discarded_capture(&mut self) -> bool {
+        self.restore_discarded_capture_at(Instant::now())
+    }
+
+    /// `now` = 지금 시각(5초 만료 판정용, 시험은 나중 시각을 넘긴다).
+    pub fn restore_discarded_capture_at(&mut self, now: Instant) -> bool {
+        let Some(d) = self.cap.discarded.take() else { return false };
+        if now.saturating_duration_since(d.at) >= CAPTURE_UNDO_TTL || self.ports.probe.secure_desktop() {
+            self.ports.overlay.drop_held_frames(d.old_session);
+            return false;
+        }
+        self.prepare_overlays();
+        let layout = self.prepared.clone().unwrap_or_default();
+        if layout.fingerprint() != d.snapshot.layout.fingerprint() {
+            self.ports.overlay.drop_held_frames(d.old_session);
+            return false;
+        }
+        self.end_zoom_settled();
+        self.end_capture();
+        self.end_draw_for_switch();
+
+        self.session_seq += 1;
+        let session = self.session_seq;
+        self.overlay_epoch += 1;
+        let overlay_epoch = self.overlay_epoch;
+        let single_surface = resolve_single_surface(self.settings.bool("capture.singleSurface"));
+        let magnet_enabled = self.settings.bool("capture.magnet");
+        let restored_annotations = (!d.annot_snapshots.is_empty()).then(|| serde_json::Value::Array(d.annot_snapshots.values().cloned().collect()));
+        let overlay = OverlaySession {
+            session,
+            kind: d.kind,
+            cursor: d.snapshot.cursor,
+            native_frame: false,
+            single_surface,
+            magnet_enabled,
+            epoch: overlay_epoch,
+            highlight: Some(d.rect),
+            monitors: layout
+                .monitors
+                .iter()
+                .map(|m| OverlayMonitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary, frame_url: None })
+                .collect(),
+            restored_annotations,
+        };
+        self.cap.single_surface = single_surface;
+        self.cap.layout_version = overlay_epoch;
+        self.cap.last_session = session;
+        let kept = d.frames.clone();
+        self.warm_evidence(&d.snapshot, &kept, d.snapshot.cursor);
+        if let Err(e) = self.ports.overlay.show(&overlay, d.frames) {
+            log::warn!("capture restore overlay show failed: {e}");
+            self.ports.overlay.drop_held_frames(d.old_session);
+            self.ports.overlay.hide(session);
+            self.end_selection();
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.openError")));
+            return false;
+        }
+        let mut snap = d.snapshot;
+        snap.id = session;
+        let cursor = snap.cursor;
+        self.snapshot = Some(snap);
+        self.cap.cursor = d.cursor_sprite;
+        self.mode = Mode::Capture { session, kind: d.kind, started_ms: self.now_ms() };
+        let order: BTreeMap<u32, u64> = d.annot_items.keys().enumerate().map(|(i, &m)| (m, (i + 1) as u64)).collect();
+        let order_seq = order.len() as u64;
+        self.cap.annot = AnnotState { session, items: d.annot_items, order, order_seq, snapshots: d.annot_snapshots, ..Default::default() };
+        let mut event = self.capture_island(d.kind);
+        event.avoid_rect = Some(d.rect);
+        self.island(event);
+        self.emit_state();
+        self.start_selection_confirmed(kept, cursor, d.rect);
+        self.after_entry(d.kind, cursor);
+        true
+    }
+
+    /// 5초가 지난 되살리기 대기를 비우고 정지 프레임을 놓는다. 놓았으면 true.
+    pub fn expire_discarded_capture(&mut self) -> bool {
+        self.expire_discarded_capture_at(Instant::now())
+    }
+
+    pub fn expire_discarded_capture_at(&mut self, now: Instant) -> bool {
+        let Some(d) = self.cap.discarded.as_ref() else { return false };
+        if now.saturating_duration_since(d.at) < CAPTURE_UNDO_TTL {
+            return false;
+        }
+        self.clear_discarded_capture()
+    }
+
+    /// 다른 모드가 시작되거나 시스템 사건이 오면 붙들어 둔 정지 프레임을 즉시 놓는다(메모리 남김 0).
+    pub fn clear_discarded_capture(&mut self) -> bool {
+        let Some(d) = self.cap.discarded.take() else { return false };
+        self.ports.overlay.drop_held_frames(d.old_session);
+        true
+    }
+
+    /// 버린 주석 캡처의 프레임을 아직 붙들고 있는지(시험·진단).
+    pub fn discarded_capture_held(&self) -> bool {
+        self.cap.discarded.is_some()
+    }
+
+    /// 지금 세션에 주석이 하나라도 있는지.
+    pub fn capture_annotated(&self) -> bool {
+        self.annotated()
+    }
+
+    fn annotated(&self) -> bool {
+        self.session().is_some_and(|s| self.cap.annot.session == s && self.cap.annot.items.values().any(|&n| n > 0))
+    }
+
+    fn picked_metrics(&self) -> Option<&RecogMetrics> {
+        let level = self.cap.selector.as_ref()?.picked_level()?;
+        self.cap.metrics.as_ref()?.get(level)
+    }
+
+    /// 고르기 상태 기계가 낸 결과. 주석이 없으면 지금 경로, 있으면 오버레이에 주석 층을 부탁한다.
+    fn commit(&mut self, action: CommitAction, rect: PhysRect) {
+        self.commit_with_opts(action, rect, None);
+    }
+
+    fn commit_with_opts(&mut self, action: CommitAction, rect: PhysRect, save_opts: Option<SaveImageOverride>) {
+        let Some(session) = self.session() else { return };
+        // 판정 계측(R2-CAP-6): 숫자만 — 근거 종류 비트·가림 비율·고른 단계/사슬 길이(창 제목 없음)
+        if let Some(m) = self.picked_metrics() {
+            log::info!(
+                "capture pick: level {} of {}, sources {:#05b}, occluded {:.0}%",
+                m.picked_level,
+                m.chain_len,
+                m.sources,
+                m.occluded_ratio * 100.0
+            );
+        } else {
+            log::info!("capture pick: manual");
+        }
+        if !self.annotated() {
+            self.commit_plain_with_opts(action, rect, save_opts);
+            return;
+        }
+        // 주석 있는 핀 커밋이 이미 진행 중이면 중복 핀 생성 방지
+        if action == CommitAction::Pin && self.cap.annot.pending.as_ref().is_some_and(|p| p.request.session == session && p.request.action == CommitAction::Pin) {
+            return;
+        }
+        let expected: BTreeSet<u32> = self.cap.annot.items.iter().filter(|(_, &n)| n > 0).map(|(&m, _)| m).collect();
+        self.cap.annot.seq += 1;
+        let req = CommitRequest { session, seq: self.cap.annot.seq, action, rect };
+        if self.ports.overlay.request_commit(&req) {
+            self.cap.annot.pending = Some(PendingCommit { request: req, save_opts, expected, received: BTreeSet::new(), parts: Vec::new() });
+        } else {
+            // 실패 안전: 주석/모자이크가 빠진 원본 이미지를 내보내지 않고 오류를 알린 뒤 캡처를 유지한다.
+            self.cap.annot.pending = None;
+            log::warn!("annotation request not delivered; aborting commit without leaking plain capture");
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.annotCommitError")));
+        }
+    }
+
+    fn finish_pending_commit(&mut self) {
+        let Some(mut p) = self.cap.annot.pending.take() else { return };
+        p.parts.sort_by_key(|part| (part.order, part.monitor_id.unwrap_or(u32::MAX)));
+        let mut mosaics = Vec::new();
+        let mut overlays = Vec::new();
+        for part in p.parts {
+            mosaics.extend(part.mosaics);
+            if !part.overlay.is_empty() {
+                overlays.push(part.overlay);
+            }
+        }
+        mosaics.truncate(MAX_COMMIT_MOSAICS);
+        self.cap.annot.layer = Some(AnnotLayer { mosaics, overlays });
+        self.commit_plain_with_opts(p.request.action, p.request.rect, p.save_opts);
+        self.cap.annot.layer = None;
+    }
+
+    #[allow(dead_code)]
+    fn commit_plain(&mut self, action: CommitAction, rect: PhysRect) {
+        self.commit_plain_with_opts(action, rect, None);
+    }
+
+    fn commit_plain_with_opts(&mut self, action: CommitAction, rect: PhysRect, save_opts: Option<SaveImageOverride>) {
+        match action {
+            CommitAction::Copy => self.finish(rect, false, false),
+            CommitAction::Save => self.finish_with_opts(rect, true, false, CaptureToastSource::Region, save_opts),
+            CommitAction::QuickSave => self.finish_with_opts(rect, true, true, CaptureToastSource::Region, save_opts),
+            CommitAction::Pin => self.pin_rect(rect),
+        }
+    }
+
+    /// 오버레이가 보낸 주석 층으로 부탁해 둔 결과를 낸다. 세션·순번이 다르면(늦은 답·두 번 답) 무시.
+    /// 층 크기가 범위와 다르면 해당 층은 건너뛴다(잘못 겹치지 않게).
+    pub fn capture_commit_annotated(&mut self, commit: AnnotatedCommit) {
+        let Some(session) = self.session() else { return };
+        let AnnotatedCommit { meta, overlay } = commit;
+        let Some(pending) = self.cap.annot.pending.as_mut().filter(|p| p.request.session == session && meta.session == session && p.request.seq == meta.seq) else {
+            log::debug!("annotation answer ignored (session {} seq {})", meta.session, meta.seq);
+            return;
+        };
+        let mid = match meta.monitor_id {
+            Some(id) => {
+                if !pending.expected.contains(&id) || !pending.received.insert(id) {
+                    log::debug!("annotation answer ignored (monitor {id} session {} seq {})", meta.session, meta.seq);
+                    return;
+                }
+                id
+            }
+            None => {
+                let Some(next) = pending.expected.difference(&pending.received).next().copied() else {
+                    log::debug!("annotation answer ignored (no expected monitor left)");
+                    return;
+                };
+                pending.received.insert(next);
+                next
+            }
+        };
+        let req = pending.request;
+        let (w, h) = (req.rect.w.max(0) as u32, req.rect.h.max(0) as u32);
+        let sized = overlay.is_empty() || (meta.w == w && meta.h == h && overlay.len() as u64 == u64::from(w) * u64::from(h) * 4);
+        if !sized {
+            // 실패 안전: 층 크기가 어긋나면 모자이크/주석이 빠진 평면 이미지를 내보내지 않고 오류만 알린다.
+            log::warn!("annotation layer {}x{} ({} bytes) does not match range {w}x{h}", meta.w, meta.h, overlay.len());
+            self.cap.annot.pending = None;
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.annotCommitError")));
+            return;
+        }
+        let order_key = self.cap.annot.order.get(&mid).copied().unwrap_or(u64::MAX);
+        pending.parts.push(CommitPart { order: order_key, monitor_id: Some(mid), mosaics: meta.mosaics, overlay });
+        if pending.expected.is_subset(&pending.received) {
+            self.finish_pending_commit();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 진입_계측은_진입했을_때만_한_줄() {
+        assert_eq!(EntryProbe::default().line(), None, "진입 안 했으면 없음");
+        let p = EntryProbe {
+            pressed: Some(Instant::now()),
+            window: Some(1),
+            v_ms: Some((12.34, 40.0)),
+            a_ms: Some((95.0, 120.0, 80.4)),
+            moves: vec![0.5, 1.0, 2.0],
+            #[cfg(windows)]
+            first_highlight_ms: None,
+            #[cfg(windows)]
+            first_move: None,
+        };
+        let line = p.line().unwrap();
+        assert!(line.contains("V first 12.3 (main 40.0) ms"), "{line}");
+        assert!(line.contains("A first 95.0 (main 120.0, index 80) ms"), "{line}");
+        assert!(line.contains("moves 3 p50 1.00 p95 2.00 max 2.00 ms"), "{line}");
+        let none = EntryProbe { pressed: Some(Instant::now()), ..Default::default() }.line().unwrap();
+        assert!(none.contains("V first - ms, A first - ms, moves 0"), "{none}");
+    }
+
+    #[test]
+    fn 확정시_잔상_호출되고_취소시_호출안됨() {
+        use crate::ports::*;
+        use crate::state::{InkState, OverlaySession};
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<String>>>);
+        impl OverlayHost for Log {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> {
+                Ok(None)
+            }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, session: u64) {
+                self.0.lock().unwrap().push(format!("hide:{session}"));
+            }
+            fn flash_afterimage(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
+                self.0.lock().unwrap().push(format!("flash:{session}:{}x{}:{}", rect.w, rect.h, layout.monitors.len()));
+            }
+        }
+
+        struct Stub;
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl Notifier for Stub {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+        }
+        impl ScreenSource for Stub {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                Ok(layout.monitors.iter().map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![0; (m.bounds.w * m.bounds.h * 4) as usize]) }).collect())
+            }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> { vec![] }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 64, 48), work: PhysRect::new(0, 0, 64, 48), scale: 1.0, primary: true }])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 10, y: 10 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clipboard for Stub {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+            fn set_text(&mut self, _t: &str) -> Result<(), String> { Ok(()) }
+        }
+        impl FileSink for Stub {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+            }
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 11, day: 26, hour: 10, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let log = Log::default();
+        let ports = Ports {
+            hotkeys: Box::new(Stub),
+            probe: Box::new(Stub),
+            store: Box::new(Stub),
+            notifier: Box::new(Stub),
+            screen: Box::new(Stub),
+            windows: Box::new(Stub),
+            monitors: Box::new(Stub),
+            overlay: Box::new(log.clone()),
+            elements: Box::new(Stub),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(Stub),
+            files: Box::new(Stub),
+            pins: Box::new(NoPins),
+            clock: Box::new(Stub),
+        };
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Command { name: "copy".into() });
+        assert_eq!(log.0.lock().unwrap().as_slice(), ["hide:1", "flash:1:64x48:1"]);
+
+        log.0.lock().unwrap().clear();
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Command { name: "cancel".into() });
+        assert_eq!(log.0.lock().unwrap().as_slice(), ["hide:2"]);
+    }
+
+    /// `[머리 길이 u32 LE][머리 JSON][RGBA]` 본문 만들기(ink-client encodeAnnotatedCommit과 같은 모양).
+    fn body(meta: &str, rgba: &[u8]) -> Vec<u8> {
+        let mut b = (meta.len() as u32).to_le_bytes().to_vec();
+        b.extend_from_slice(meta.as_bytes());
+        b.extend_from_slice(rgba);
+        b
+    }
+
+    #[test]
+    fn 주석_본문은_머리_길이_json_rgba로_푼다() {
+        let c = AnnotatedCommit::decode(&body(
+            r#"{"session":3,"seq":2,"action":"quickSave","w":1,"h":1,"mosaics":[{"x":0,"y":0,"w":4,"h":4,"block":2}]}"#,
+            &[255, 0, 0, 255],
+        ))
+        .unwrap();
+        assert_eq!(c.meta.session, 3);
+        assert_eq!(c.meta.seq, 2);
+        assert_eq!(c.meta.action, CommitAction::QuickSave);
+        assert_eq!(c.meta.mosaics, vec![image::MosaicRect { x: 0, y: 0, w: 4, h: 4, block: 2 }]);
+        assert_eq!(c.overlay, vec![255, 0, 0, 255]);
+        // 층 없이 모자이크만·w/h 생략
+        let only = AnnotatedCommit::decode(&body(r#"{"session":1,"seq":1,"action":"pin"}"#, &[])).unwrap();
+        assert!(only.overlay.is_empty() && only.meta.mosaics.is_empty() && only.meta.w == 0);
+        // 망가진 본문
+        assert!(AnnotatedCommit::decode(&[1, 0]).is_err(), "길이 4바이트도 없음");
+        assert!(AnnotatedCommit::decode(&body("{", &[])).is_err(), "JSON 아님");
+        let mut cut = body(r#"{"session":1,"seq":1,"action":"copy"}"#, &[]);
+        cut.truncate(10);
+        assert!(AnnotatedCommit::decode(&cut).is_err(), "머리가 잘림");
+        assert!(AnnotatedCommit::decode(&body(r#"{"session":1,"seq":1,"action":"print"}"#, &[])).is_err(), "모르는 동작");
+        let huge = ((MAX_COMMIT_META + 1) as u32).to_le_bytes();
+        assert!(AnnotatedCommit::decode(&huge).is_err(), "머리 한도");
+    }
+
+    #[test]
+    fn 주석_버릴때만_5초_되살리기_섬과_복원_및_만료_해제() {
+        use crate::ports::*;
+        use crate::state::{InkState, OverlaySession};
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct Rec {
+            events: Vec<String>,
+            shown: Vec<OverlaySession>,
+            islands: Vec<IslandEvent>,
+            captures: usize,
+        }
+
+        #[derive(Clone, Default)]
+        struct Fake(Arc<Mutex<Rec>>);
+
+        impl OverlayHost for Fake {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> {
+                let mut g = self.0.lock().unwrap();
+                g.events.push(format!("show:{}", session.session));
+                g.shown.push(session.clone());
+                Ok(None)
+            }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, session: u64) {
+                self.0.lock().unwrap().events.push(format!("hide:{session}"));
+            }
+            fn hide_keep_frames(&mut self, session: u64) {
+                self.0.lock().unwrap().events.push(format!("hide_keep:{session}"));
+            }
+            fn drop_held_frames(&mut self, session: u64) {
+                self.0.lock().unwrap().events.push(format!("drop_held:{session}"));
+            }
+        }
+        impl Notifier for Fake {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, e: &IslandEvent) {
+                self.0.lock().unwrap().islands.push(e.clone());
+            }
+        }
+        impl ScreenSource for Fake {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                self.0.lock().unwrap().captures += 1;
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![7; (m.bounds.w * m.bounds.h * 4) as usize]) })
+                    .collect())
+            }
+        }
+        struct Stub;
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn foreground_window(&self) -> Option<u64> { Some(7) }
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> {
+                vec![RawWindow { handle: 7, rect: PhysRect::new(0, 0, 80, 64), visible: true, ..Default::default() }]
+            }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 128, 96), work: PhysRect::new(0, 0, 128, 96), scale: 1.0, primary: true }])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 20, y: 20 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clipboard for Stub {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+            fn set_text(&mut self, _t: &str) -> Result<(), String> { Ok(()) }
+        }
+        impl FileSink for Stub {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+            }
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 11, day: 27, hour: 15, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let make_svc = |rec: &Fake| {
+            let ports = Ports {
+                hotkeys: Box::new(Stub),
+                probe: Box::new(Stub),
+                store: Box::new(Stub),
+                notifier: Box::new(rec.clone()),
+                screen: Box::new(rec.clone()),
+                windows: Box::new(Stub),
+                monitors: Box::new(Stub),
+                overlay: Box::new(rec.clone()),
+                elements: Box::new(Stub),
+                vision: Box::new(NoVision),
+                clipboard: Box::new(Stub),
+                files: Box::new(Stub),
+                pins: Box::new(NoPins),
+                clock: Box::new(Stub),
+            };
+            InkService::new(ports, Platform::Mac, "test")
+        };
+
+        // 1) 주석이 없으면 지금처럼 그냥 닫힌다
+        let rec = Fake::default();
+        let mut svc = make_svc(&rec);
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Command { name: "cancel".into() });
+        assert_eq!(svc.mode(), Mode::Idle);
+        assert!(!svc.discarded_capture_held());
+        {
+            let g = rec.0.lock().unwrap();
+            assert!(g.events.contains(&"hide:1".to_string()));
+            assert!(!g.events.iter().any(|e| e.starts_with("hide_keep:")));
+            assert!(!g.islands.iter().any(|i| i.button.as_ref().is_some_and(|b| b.action == ACTION_CAPTURE_RESTORE)));
+        }
+
+        // 2) 주석이 있을 때 Esc/닫기 → 5초 되살리기 섬 + 프레임 유지 → 되살리기(화면 재찍기 0회)
+        let rec = Fake::default();
+        let mut svc = make_svc(&rec);
+        svc.start_capture(CaptureKind::Region);
+        // 드래그로 범위 확정
+        svc.capture_input(CaptureInput::Down { x: 10, y: 12, button: 0 });
+        svc.capture_input(CaptureInput::Move { x: 70, y: 52 });
+        svc.capture_input(CaptureInput::Up { x: 70, y: 52, button: 0 });
+        let want_rect = svc.cap.selector.as_ref().unwrap().rect().unwrap();
+        let snap_json = serde_json::json!({ "monitorId": 0, "anchor": { "x": want_rect.x, "y": want_rect.y }, "document": { "pages": [{ "id": "page-1", "items": [{ "id": "s1" }] }] } });
+        svc.capture_annotations_with_data(1, 0, 1, Some(snap_json.clone()));
+        let captures_before_cancel = rec.0.lock().unwrap().captures;
+
+        svc.capture_input(CaptureInput::Command { name: "cancel".into() });
+        assert_eq!(svc.mode(), Mode::Idle);
+        assert!(svc.discarded_capture_held());
+        {
+            let g = rec.0.lock().unwrap();
+            assert!(g.events.contains(&"hide_keep:1".to_string()));
+            let isl = g.islands.last().unwrap();
+            assert_eq!(isl.text, "주석을 지웠어요");
+            assert_eq!(isl.duration_ms, Some(5000));
+            let btn = isl.button.as_ref().unwrap();
+            assert_eq!(btn.label, "되살리기");
+            assert_eq!(btn.action, ACTION_CAPTURE_RESTORE);
+        }
+
+        assert!(svc.restore_discarded_capture());
+        assert!(!svc.discarded_capture_held());
+        assert!(matches!(svc.mode(), Mode::Capture { session: 2, .. }));
+        assert!(svc.capture_annotated());
+        assert_eq!(svc.cap.selector.as_ref().unwrap().rect(), Some(want_rect));
+        assert_eq!(svc.cap.selector.as_ref().unwrap().view().phase, ink_domain::selection::Phase::Confirmed);
+        {
+            let g = rec.0.lock().unwrap();
+            assert_eq!(g.captures, captures_before_cancel, "정지 프레임을 재사용해 새로 찍지 않음");
+            let shown = g.shown.last().unwrap();
+            assert_eq!(shown.session, 2);
+            assert_eq!(shown.highlight, Some(want_rect));
+            assert_eq!(shown.restored_annotations, Some(serde_json::json!([snap_json])));
+        }
+
+        // 3) 5초 만료되면 프레임을 놓고 되살리기 불가
+        svc.capture_input(CaptureInput::Command { name: "cancel".into() });
+        assert!(svc.discarded_capture_held());
+        let future = svc.cap.discarded.as_ref().unwrap().at + CAPTURE_UNDO_TTL;
+        assert!(svc.expire_discarded_capture_at(future));
+        assert!(!svc.discarded_capture_held());
+        assert!(!svc.restore_discarded_capture_at(future));
+        assert!(rec.0.lock().unwrap().events.contains(&"drop_held:2".to_string()));
+
+        // 4) 다른 모드가 시작되거나 시스템 잠금이면 즉시 놓음
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_annotations_with_data(3, 0, 1, Some(snap_json));
+        svc.capture_input(CaptureInput::Command { name: "cancel".into() });
+        assert!(svc.discarded_capture_held());
+        svc.start_capture(CaptureKind::Region);
+        assert!(!svc.discarded_capture_held());
+        assert!(rec.0.lock().unwrap().events.contains(&"drop_held:3".to_string()));
+
+        // 사슬을 한 단계 넓혀 클릭하고, 취소 뒤 다음 세션에 계측이 남는지 본다.
+        svc.capture_input(CaptureInput::Move { x: 30, y: 30 });
+        svc.capture_input(CaptureInput::Wheel { dy: -1 });
+        assert_eq!(svc.picked_metrics().unwrap().picked_level, 1);
+        svc.capture_input(CaptureInput::Down { x: 30, y: 30, button: 0 });
+        svc.capture_input(CaptureInput::Up { x: 30, y: 30, button: 0 });
+        let picked = svc.picked_metrics().unwrap();
+        assert_eq!((picked.picked_level, picked.chain_len, picked.sources), (1, 2, 0));
+        svc.capture_input(CaptureInput::Command { name: "cancel".into() });
+        assert!(svc.cap.metrics.is_none());
+
+        // 다른 바로 캡처가 시작되는 순간 이전 주석과 정지 프레임을 함께 놓는다.
+        for slot in ["active", "delay"] {
+            let rec = Fake::default();
+            let mut svc = make_svc(&rec);
+            svc.start_capture(CaptureKind::Region);
+            svc.capture_annotations_with_data(1, 0, 1, None);
+            svc.capture_input(CaptureInput::Command { name: "cancel".into() });
+            assert!(svc.discarded_capture_held());
+            svc.start_quick(slot);
+            assert!(!svc.discarded_capture_held(), "{slot}");
+            assert!(rec.0.lock().unwrap().events.contains(&"drop_held:1".to_string()), "{slot}");
+        }
+    }
+
+    #[test]
+    fn 다중모니터_gesture_seq와_호버배치_및_shift_활성제스처_방지() {
+        use crate::ports::*;
+        use crate::state::{InkState, OverlaySession};
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::Mutex;
+
+        #[derive(Clone, Default)]
+        struct CapRec(Arc<Mutex<CapRecInner>>);
+        #[derive(Default)]
+        struct CapRecInner {
+            views: Vec<CaptureView>,
+            commands: Vec<String>,
+            copied_texts: Vec<String>,
+        }
+        impl OverlayHost for CapRec {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> {
+                Ok(None)
+            }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, _session: u64) {}
+        }
+
+        struct Stub(CapRec);
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl Notifier for Stub {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+            fn capture(&self, view: &CaptureView) {
+                self.0 .0.lock().unwrap().views.push(view.clone());
+            }
+            fn capture_command(&self, _session: u64, _monitor_id: u32, command: &str) {
+                self.0 .0.lock().unwrap().commands.push(command.to_string());
+            }
+        }
+        impl ScreenSource for Stub {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame {
+                        monitor_id: m.id,
+                        width: m.bounds.w as u32,
+                        height: m.bounds.h as u32,
+                        bgra: Arc::new(vec![0xAA; (m.bounds.w * m.bounds.h * 4) as usize]),
+                    })
+                    .collect())
+            }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> { vec![] }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![
+                    Monitor { id: 0, bounds: PhysRect::new(0, 0, 1920, 1080), work: PhysRect::new(0, 0, 1920, 1080), scale: 1.0, primary: true },
+                    Monitor { id: 1, bounds: PhysRect::new(1920, 0, 1920, 1080), work: PhysRect::new(1920, 0, 1920, 1080), scale: 1.0, primary: false },
+                ])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 200, y: 200 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clipboard for Stub {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+            fn set_text(&mut self, t: &str) -> Result<(), String> {
+                self.0 .0.lock().unwrap().copied_texts.push(t.to_string());
+                Ok(())
+            }
+        }
+        impl FileSink for Stub {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+            }
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 11, day: 30, hour: 10, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let rec = CapRec::default();
+        let ports = Ports {
+            hotkeys: Box::new(Stub(rec.clone())),
+            probe: Box::new(Stub(rec.clone())),
+            store: Box::new(Stub(rec.clone())),
+            notifier: Box::new(Stub(rec.clone())),
+            screen: Box::new(Stub(rec.clone())),
+            windows: Box::new(Stub(rec.clone())),
+            monitors: Box::new(Stub(rec.clone())),
+            overlay: Box::new(rec.clone()),
+            elements: Box::new(Stub(rec.clone())),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(Stub(rec.clone())),
+            files: Box::new(Stub(rec.clone())),
+            pins: Box::new(NoPins),
+            clock: Box::new(Stub(rec.clone())),
+        };
+
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+        svc.start_capture(CaptureKind::Region);
+
+        // 1) idle hover 중 Shift는 RGB/HEX 토글을 보낸다
+        svc.capture_input(CaptureInput::Key { key: "Shift".into(), code: "ShiftLeft".into(), ctrl: false, shift: true, alt: false, meta: false });
+        assert_eq!(rec.0.lock().unwrap().commands, vec!["magnifier-rgb".to_string(), "magnifier-rgb".to_string()]);
+
+        // 2) MagnifierReady(true) 보고 + C 키 색 복사 동작 확인
+        svc.capture_input(CaptureInput::MagnifierReady { session: 1, monitor_id: 0, ready: true });
+        svc.capture_input(CaptureInput::Key { key: "c".into(), code: "KeyC".into(), ctrl: false, shift: false, alt: false, meta: false });
+        assert_eq!(rec.0.lock().unwrap().copied_texts, vec!["170, 170, 170".to_string()]);
+
+        // 3) settled hover MoveBatch(16표본 coalesced): last_input_seq = max(seq) 반영
+        svc.capture_input(CaptureInput::Move { x: 240, y: 240 });
+        let samples: Vec<MoveSample> = (1..=16).map(|i| MoveSample { x: 240 + i, y: 240, alt: Some(false), shift: Some(false), seq: Some(100 + i as u64) }).collect();
+        svc.capture_input(CaptureInput::MoveBatch { session: Some(1), gesture_id: None, samples });
+        assert_eq!(svc.cap.last_input_seq, 116);
+
+        // 4) 첫 제스처(gestureId=1) 진행 중 Shift 키는 magnifier-hex 토글을 막는다
+        rec.0.lock().unwrap().commands.clear();
+        svc.capture_input(CaptureInput::GestureDown { x: 200, y: 200, button: 0, alt: Some(false), seq: Some(117), gesture_id: Some(1) });
+        svc.capture_input(CaptureInput::MoveBatch {
+            session: Some(1),
+            gesture_id: Some(1),
+            samples: vec![MoveSample { x: 500, y: 400, alt: Some(false), shift: Some(false), seq: Some(118) }],
+        });
+        svc.capture_input(CaptureInput::Key { key: "Shift".into(), code: "ShiftLeft".into(), ctrl: false, shift: true, alt: false, meta: false });
+        assert!(rec.0.lock().unwrap().commands.is_empty(), "활성 제스처 중 Shift는 RGB/HEX 전환을 억제한다");
+
+        svc.capture_input(CaptureInput::GestureUp { x: 500, y: 400, button: 0, alt: Some(false), shift: Some(false), seq: Some(119), gesture_id: Some(1), tail_moves: vec![] });
+        // 우클릭 → hover 복귀 후 gesture_id=None 이동도 버려지지 않는다
+        svc.capture_input(CaptureInput::Down { x: 500, y: 400, button: 2 });
+        svc.capture_input(CaptureInput::Up { x: 500, y: 400, button: 2 });
+        svc.capture_input(CaptureInput::MoveBatch {
+            session: Some(1),
+            gesture_id: None,
+            samples: vec![MoveSample { x: 2100, y: 300, alt: Some(false), shift: Some(false), seq: Some(120) }],
+        });
+        assert_eq!(svc.cap.last_input_seq, 120);
+        // 두 번째 제스처는 gesture_seq=2로 단조 증가한다 (slop 돌파 후 MoveBatch 시 emit_capture 발동)
+        svc.capture_input(CaptureInput::GestureDown { x: 2100, y: 300, button: 0, alt: Some(false), seq: Some(121), gesture_id: Some(2) });
+        assert_eq!(svc.cap.gesture_seq, 2);
+        svc.capture_input(CaptureInput::MoveBatch {
+            session: Some(1),
+            gesture_id: Some(2),
+            samples: vec![MoveSample { x: 2300, y: 450, alt: Some(false), shift: Some(false), seq: Some(122) }],
+        });
+        let last_view = rec.0.lock().unwrap().views.last().unwrap().clone();
+        assert_eq!(last_view.gesture_seq, Some(2));
+    }
+
+    #[test]
+    fn 다른위치_저장_대화상자_중_후속_캡처가_와도_원래_스냅샷을_저장한다() {
+        use crate::*;
+        use ink_domain::geometry::{Monitor, MonitorLayout};
+        use ink_domain::naming::NameContext;
+        use ink_domain::shortcuts::Platform;
+        use ink_domain::snapshot::CaptureKind;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct StateSpy {
+            pixel_fill: u8,
+            saved: Vec<(String, u32, u32, Vec<u8>)>,
+        }
+        #[derive(Clone, Default)]
+        struct Spy(Arc<Mutex<StateSpy>>);
+        impl OverlayHost for Spy {
+            fn prepare(&mut self, _layout: &MonitorLayout) {}
+            fn show(&mut self, _session: &OverlaySession, _frames: Vec<Frame>) -> Result<Option<Instant>, String> { Ok(None) }
+            fn highlight(&mut self, _session: u64, _rect: Option<PhysRect>) {}
+            fn hide(&mut self, _session: u64) {}
+        }
+        impl Notifier for Spy {
+            fn state(&self, _s: &InkState) {}
+            fn island(&self, _e: &IslandEvent) {}
+        }
+        impl ScreenSource for Spy {
+            fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<Frame>, String> {
+                let fill = self.0.lock().unwrap().pixel_fill;
+                Ok(layout
+                    .monitors
+                    .iter()
+                    .map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![fill; (m.bounds.w * m.bounds.h * 4) as usize]) })
+                    .collect())
+            }
+        }
+        impl FileSink for Spy {
+            fn save_png(&mut self, _f: &str, stem: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
+                Ok(SavedFile { name: format!("{stem}.png"), path: format!("{stem}.png"), fell_back: false, bytes: 0 })
+            }
+            fn save_png_to_path(&mut self, path: &str, w: u32, h: u32, bgra: &[u8]) -> Result<SavedFile, String> {
+                self.0.lock().unwrap().saved.push((path.to_string(), w, h, bgra.to_vec()));
+                let name = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("saved.png").to_string();
+                Ok(SavedFile { name, path: path.to_string(), fell_back: false, bytes: 0 })
+            }
+        }
+        struct Stub;
+        impl HotkeyRegistry for Stub {
+            fn register(&mut self, _s: &str, _a: &str) -> Result<(), HotkeyError> { Ok(()) }
+            fn unregister(&mut self, _a: &str) {}
+        }
+        impl SystemProbe for Stub {
+            fn foreground_window(&self) -> Option<u64> { Some(7) }
+            fn running_apps(&self) -> Vec<String> { vec![] }
+            fn live_bindings(&self) -> Option<Vec<ink_domain::shortcuts::LiveBinding>> { Some(vec![]) }
+        }
+        impl SettingsStore for Stub {
+            fn load(&mut self) -> Loaded { Loaded::default() }
+            fn save_section(&mut self, _n: &str, _d: &serde_json::Value) -> Result<(), StoreError> { Ok(()) }
+            fn location(&self) -> StoreLocation { StoreLocation::default() }
+        }
+        impl WindowCatalog for Stub {
+            fn windows(&self) -> Vec<RawWindow> { vec![] }
+        }
+        impl MonitorProbe for Stub {
+            fn layout(&self) -> MonitorLayout {
+                MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(0, 0, 128, 96), work: PhysRect::new(0, 0, 128, 96), scale: 1.0, primary: true }])
+            }
+            fn cursor(&self) -> PhysPoint { PhysPoint { x: 20, y: 20 } }
+        }
+        impl ElementSource for Stub {
+            fn request(&self, _w: u64, _e: &str) {}
+            fn elements_at(&self, _w: u64, _p: PhysPoint) -> Vec<ink_domain::recog::ElementCand> { vec![] }
+            fn clear(&self) {}
+        }
+        impl Clipboard for Stub {
+            fn set_image(&mut self, _w: u32, _h: u32, _bgra: &[u8]) -> Result<(), String> { Ok(()) }
+            fn set_text(&mut self, _t: &str) -> Result<(), String> { Ok(()) }
+        }
+        impl Clock for Stub {
+            fn local(&self) -> NameContext { NameContext { year: 2026, month: 12, day: 1, hour: 4, minute: 0, second: 0, app: None, n: 0 } }
+            fn unix(&self) -> u64 { 0 }
+        }
+
+        let spy = Spy(Arc::new(Mutex::new(StateSpy { pixel_fill: 17, saved: vec![] })));
+        let ports = Ports {
+            hotkeys: Box::new(Stub),
+            probe: Box::new(Stub),
+            store: Box::new(Stub),
+            notifier: Box::new(spy.clone()),
+            screen: Box::new(spy.clone()),
+            windows: Box::new(Stub),
+            monitors: Box::new(Stub),
+            overlay: Box::new(spy.clone()),
+            elements: Box::new(Stub),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(Stub),
+            files: Box::new(spy.clone()),
+            pins: Box::new(NoPins),
+            clock: Box::new(Stub),
+        };
+        let mut svc = InkService::new(ports, Platform::Win, "test");
+
+        // 1) 첫 번째 캡처 (60x40, pixel_fill = 17)
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Down { x: 10, y: 12, button: 0 });
+        svc.capture_input(CaptureInput::Move { x: 70, y: 52 });
+        svc.capture_input(CaptureInput::Up { x: 70, y: 52, button: 0 });
+        svc.capture_input(CaptureInput::Command { name: "copy".into() });
+        let pending = svc.prepare_save_last_as().expect("first capture snapshot exists");
+
+        // 2) 저장 대화상자 열린 동안 두 번째 캡처 (30x20, pixel_fill = 99)
+        spy.0.lock().unwrap().pixel_fill = 99;
+        svc.start_capture(CaptureKind::Region);
+        svc.capture_input(CaptureInput::Down { x: 0, y: 0, button: 0 });
+        svc.capture_input(CaptureInput::Move { x: 30, y: 20 });
+        svc.capture_input(CaptureInput::Up { x: 30, y: 20, button: 0 });
+        svc.capture_input(CaptureInput::Command { name: "copy".into() });
+        assert_eq!(svc.cap.last.as_ref().unwrap().w, 30);
+
+        // 3) 원래 대화상자 완료 시 스냅샷(60x40, 17)이 파일로 저장되고 cap.last(30x20)는 유지된다
+        svc.save_snapshot_to_path(pending, "/tmp/qa-save-as-race.png");
+        let saved = spy.0.lock().unwrap().saved.clone();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, "/tmp/qa-save-as-race.png");
+        assert_eq!((saved[0].1, saved[0].2), (60, 40));
+        assert!(saved[0].3.chunks_exact(4).all(|px| px[0] == 17 && px[1] == 17 && px[2] == 17 && px[3] == 255));
+        assert_eq!(svc.cap.last.as_ref().unwrap().w, 30);
+    }
+}

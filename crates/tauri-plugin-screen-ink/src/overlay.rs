@@ -1,0 +1,1218 @@
+//! 모니터별 오버레이 창(`ink-overlay-<id>`)과 정지 이미지 프로토콜(`ink://frame/<세션>/<모니터>`).
+//!
+//! - 창은 미리 만들어 숨겨 둔다(R-CAP-1). 만들기는 언제나 이벤트 루프 대기열로 미룬다 — 플러그인
+//!   초기화·동기 명령 안에서 창을 만들면 교착된다.
+//! - 정지 이미지는 base64로 보내지 않는다. 메모리의 BMP를 프로토콜이 바로 내주고, 모드가 끝나면 버린다(03 §4).
+//! - 보일 때마다 웹뷰 배경 투명을 다시 지정한다(R-SYS-6).
+
+use ink_app::state::CaptureGestureContext;
+use ink_app::{CaptureView, Frame, OverlayHost, OverlaySession};
+use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::http::{Request, Response};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, UriSchemeContext, WebviewUrl};
+
+pub const SCHEME: &str = "ink";
+pub const EVT_OVERLAY: &str = "screen-ink://overlay";
+pub const EVT_AFTERIMAGE: &str = "screen-ink://afterimage";
+/// 캡처 주석(4.9): 주석 층을 보내 달라는 부탁(오버레이 → `capture_commit_annotated`로 답).
+pub const EVT_CAPTURE_COMMIT: &str = "screen-ink://capture-commit";
+/// 확정 직후 고른 자리 주황 잔상 지속 시간(R-CAP-26 · 10 §6).
+pub const AFTERIMAGE_DURATION_MS: u64 = 400;
+/// 즉시 캡처(F2·Shift+F1·Shift+F2) 셔터 플래시 지속 시간.
+pub const SHUTTER_FLASH_DURATION_MS: u64 = 320;
+const PREFIX: &str = "ink-overlay-";
+
+/// 잔상 알림 — 창마다 그 창 CSS 사각형을 담아 `emit_to`로 보낸다. 오버레이 화면(`CaptureOverlay.svelte`)이
+/// `SelectionFrame state="afterimage"`(또는 `flash == true`일 때 셔터 플래시)로 그리고, `prefers-reduced-motion: reduce`면 화면 쪽에서 건너뛴다.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AfterimagePayload {
+    pub session: u64,
+    pub rect: PhysRect,
+    pub duration_ms: u64,
+    /// 이 알림을 받는 오버레이 창의 모니터
+    pub monitor_id: u32,
+    /// 그 창 기준 CSS 사각형
+    pub css: CssRect,
+    /// 세대(늦게 끝난 타이머가 새 잔상을 지우지 않게)
+    pub token: u64,
+    /// 즉시 캡처 셔터 깜빡임 여부(`false`면 JSON 생략)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flash: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct CssRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// 확정 사각형(물리 px)이 겹치는 모니터마다 오버레이 창 안 CSS 좌표를 구한다.
+pub fn afterimage_targets(rect: PhysRect, layout: &MonitorLayout) -> Vec<(u32, CssRect)> {
+    if rect.w <= 0 || rect.h <= 0 {
+        return Vec::new();
+    }
+    layout
+        .monitors
+        .iter()
+        .filter_map(|m| {
+            rect.intersect(&m.bounds)?;
+            let scale = if m.scale.is_finite() && m.scale > 0.0 { m.scale } else { 1.0 };
+            Some((
+                m.id,
+                CssRect {
+                    x: f64::from(rect.x - m.bounds.x) / scale,
+                    y: f64::from(rect.y - m.bounds.y) / scale,
+                    w: f64::from(rect.w) / scale,
+                    h: f64::from(rect.h) / scale,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// 잔상/셔터 플래시 대상 창마다 보낼 알림(창 이름, 알림). 순수 함수 — 시험은 모든 OS에서 돈다.
+pub fn afterimage_payloads_with(session: u64, rect: PhysRect, layout: &MonitorLayout, token: u64, flash: bool, duration_ms: u64) -> Vec<(String, AfterimagePayload)> {
+    afterimage_targets(rect, layout)
+        .into_iter()
+        .map(|(monitor_id, css)| (label(monitor_id), AfterimagePayload { session, rect, duration_ms, monitor_id, css, token, flash }))
+        .collect()
+}
+
+/// 잔상 대상 창마다 보낼 알림(창 이름, 알림). 순수 함수 — 시험은 모든 OS에서 돈다.
+#[allow(dead_code)]
+pub fn afterimage_payloads(session: u64, rect: PhysRect, layout: &MonitorLayout, token: u64) -> Vec<(String, AfterimagePayload)> {
+    afterimage_payloads_with(session, rect, layout, token, false, AFTERIMAGE_DURATION_MS)
+}
+
+pub fn label(monitor: u32) -> String {
+    format!("{PREFIX}{monitor}")
+}
+
+pub(crate) fn is_overlay_label(label: &str) -> bool {
+    label.starts_with(PREFIX)
+}
+
+/// 오버레이 창 이름 → 모니터 id(`label`의 반대). 오버레이 창이 아니면 None.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn monitor_of(label: &str) -> Option<u32> {
+    label.strip_prefix(PREFIX)?.parse().ok()
+}
+
+/// Tauri Channel로 오버레이 창에 전달하는 고빈도 캡처 이벤트.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CaptureStreamEvent {
+    View { view: Box<CaptureView> },
+    Gesture { gesture: CaptureGestureContext },
+}
+
+/// 모니터별 오버레이 WebView Channel 저장소.
+/// 전역 broadcast 대신 대상 모니터(oldRect ∪ newRect ∪ cursor) 채널로만 직송한다.
+#[derive(Default, Clone)]
+pub struct CaptureChannels(Arc<Mutex<HashMap<u32, Channel<CaptureStreamEvent>>>>);
+
+impl CaptureChannels {
+    pub fn register(&self, monitor_id: u32, channel: Channel<CaptureStreamEvent>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(monitor_id, channel);
+    }
+
+    pub fn retain(&self, ids: &[u32]) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|id, _| ids.contains(id));
+    }
+
+    pub fn monitor_ids(&self) -> Vec<u32> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    }
+
+    pub fn send_view(&self, monitor_id: u32, view: &CaptureView) -> bool {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ch) = map.get(&monitor_id) else {
+            return false;
+        };
+        if ch.send(CaptureStreamEvent::View { view: Box::new(view.clone()) }).is_err() {
+            map.remove(&monitor_id);
+            return false;
+        }
+        true
+    }
+
+    pub fn send_gesture(&self, monitor_id: u32, gesture: &CaptureGestureContext) -> bool {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ch) = map.get(&monitor_id) else {
+            return false;
+        };
+        if ch.send(CaptureStreamEvent::Gesture { gesture: gesture.clone() }).is_err() {
+            map.remove(&monitor_id);
+            return false;
+        }
+        true
+    }
+}
+
+/// 소유 모니터 밖에서 관측된 마지막 실제 OS 커서 위치(모니터별).
+/// IPC 지연으로 놓기(`Up`/`GestureUp`) 직전 소유 모니터로 되돌아온 경우 스냅백을 방지한다.
+#[derive(Default, Clone)]
+pub struct LastOutsideCursor(pub Arc<Mutex<HashMap<u32, PhysPoint>>>);
+
+/// 오버레이가 보낸 포인터 점이 자기 모니터 밖이면 `actual_cursor()`로 교정한다.
+/// - `Move` / `MoveBatch` / `GestureDown` / `GestureUp` / `Down` / `Up` / `Dblclick` 모두 처리한다.
+/// - Windows/macOS 양쪽에서 호출되는 OS 독립 순수 함수.
+pub fn resolve_cross_monitor_input(
+    input: ink_app::CaptureInput,
+    owner_bounds: PhysRect,
+    last_outside: &mut Option<PhysPoint>,
+    mut actual_cursor: impl FnMut() -> PhysPoint,
+) -> ink_app::CaptureInput {
+    use ink_app::CaptureInput as I;
+    let mut cached_cursor: Option<PhysPoint> = None;
+    let resolve_pt = |x: i32,
+                      y: i32,
+                      cache: &mut Option<PhysPoint>,
+                      last_out: &mut Option<PhysPoint>,
+                      cursor_fn: &mut dyn FnMut() -> PhysPoint|
+     -> (i32, i32, bool) {
+        let p = PhysPoint { x, y };
+        if owner_bounds.contains(p) {
+            (x, y, true)
+        } else {
+            let cur = *cache.get_or_insert_with(cursor_fn);
+            *last_out = Some(cur);
+            (cur.x, cur.y, false)
+        }
+    };
+
+    let resolve_tail = |tail: Vec<ink_app::capture::MoveSample>,
+                        cache: &mut Option<PhysPoint>,
+                        last_out: &mut Option<PhysPoint>,
+                        cursor_fn: &mut dyn FnMut() -> PhysPoint| {
+        let mut res = Vec::with_capacity(tail.len());
+        for mut s in tail {
+            if !owner_bounds.contains(PhysPoint { x: s.x, y: s.y }) {
+                let cur = *cache.get_or_insert_with(&mut *cursor_fn);
+                *last_out = Some(cur);
+                s.x = cur.x;
+                s.y = cur.y;
+            } else {
+                *last_out = None;
+            }
+            res.push(s);
+        }
+        res
+    };
+
+    let resolve_up_pt = |x: i32,
+                         y: i32,
+                         cache: &mut Option<PhysPoint>,
+                         last_out: &mut Option<PhysPoint>,
+                         cursor_fn: &mut dyn FnMut() -> PhysPoint|
+     -> (i32, i32) {
+        if owner_bounds.contains(PhysPoint { x, y }) {
+            (x, y)
+        } else {
+            let cur = *cache.get_or_insert_with(cursor_fn);
+            if owner_bounds.contains(cur) {
+                if let Some(prev) = *last_out { (prev.x, prev.y) } else { (cur.x, cur.y) }
+            } else {
+                (cur.x, cur.y)
+            }
+        }
+    };
+
+    match input {
+        I::Move { x, y } => {
+            let (rx, ry, inside) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            if inside {
+                *last_outside = None;
+            }
+            I::Move { x: rx, y: ry }
+        }
+        I::MoveBatch { session, gesture_id, samples } => {
+            let resolved = resolve_tail(samples, &mut cached_cursor, last_outside, &mut actual_cursor);
+            I::MoveBatch { session, gesture_id, samples: resolved }
+        }
+        I::Down { x, y, button } => {
+            let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::Down { x: rx, y: ry, button }
+        }
+        I::GestureDown { x, y, button, alt, seq, gesture_id } => {
+            let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::GestureDown { x: rx, y: ry, button, alt, seq, gesture_id }
+        }
+        I::Up { x, y, button } => {
+            let (rx, ry) = resolve_up_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::Up { x: rx, y: ry, button }
+        }
+        I::GestureUp { x, y, button, alt, shift, seq, gesture_id, tail_moves } => {
+            let tail_moves = resolve_tail(tail_moves, &mut cached_cursor, last_outside, &mut actual_cursor);
+            let (rx, ry) = resolve_up_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::GestureUp { x: rx, y: ry, button, alt, shift, seq, gesture_id, tail_moves }
+        }
+        I::Dblclick { x, y } => {
+            let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
+            *last_outside = None;
+            I::Dblclick { x: rx, y: ry }
+        }
+        I::CancelGesture { gesture_id } => {
+            *last_outside = None;
+            I::CancelGesture { gesture_id }
+        }
+        other => other,
+    }
+}
+
+/// 오버레이가 보낸 포인터 점이 자기 모니터 밖이면 `outside()`(실제 커서 등)로 바꾼다.
+/// 맥은 누른 모니터의 웹뷰가 창 밖 이동까지 받고 자기 배율로 환산하므로, 배율이 다른 옆 모니터에서는 점이 어긋난다.
+#[cfg(test)]
+pub fn pointer_inside(input: ink_app::CaptureInput, monitor: PhysRect, outside: impl FnMut() -> PhysPoint) -> ink_app::CaptureInput {
+    let mut last = None;
+    resolve_cross_monitor_input(input, monitor, &mut last, outside)
+}
+
+/// 웹뷰에서 쓸 이미지 주소(Windows WebView2는 `http://<scheme>.localhost/`로 사용자 프로토콜을 연다).
+pub fn frame_url(session: u64, monitor: u32) -> String {
+    if cfg!(windows) || cfg!(target_os = "android") {
+        format!("http://{SCHEME}.localhost/frame/{session}/{monitor}")
+    } else {
+        format!("{SCHEME}://localhost/frame/{session}/{monitor}")
+    }
+}
+
+type FrameMap = HashMap<(u64, u32), Frame>;
+
+/// (세션, 모니터) → 정지 이미지(BGRA). 지금 세션 것만 둔다. 픽셀은 `Arc`라 복사 없이 함께 쓴다.
+#[derive(Default, Clone)]
+pub struct FrameStore(Arc<Mutex<FrameMap>>);
+
+impl FrameStore {
+    fn put(&self, session: u64, frames: &[Frame]) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.clear();
+        for f in frames {
+            m.insert((session, f.monitor_id), f.clone());
+        }
+    }
+
+    fn drop_session(&self, session: u64) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|(s, _), _| *s != session);
+    }
+
+    pub fn get(&self, session: u64, monitor: u32) -> Option<Frame> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&(session, monitor)).cloned()
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use windows_webview::{post_draw_frame, track_webview_memory};
+
+#[cfg(windows)]
+mod windows_webview {
+    use super::{Frame, FrameStore, PREFIX};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Environment12, ICoreWebView2SharedBuffer, ICoreWebView2_17, ICoreWebView2_19,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+    };
+    use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Memory::{MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE};
+    use windows::Win32::UI::Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGED};
+    use windows_core::{Interface, HSTRING};
+
+    // 네이티브 오버레이·확대 창은 Tauri를 거치지 않고도 표시가 바뀐다.
+    // 실제 최상위 창의 표시 전환을 받아 숨긴 창의 스크립트와 이벤트 수신은 계속 살려 둔다.
+    pub(crate) fn track_webview_memory<R: Runtime>(window: &WebviewWindow<R>) {
+        let host = window.clone();
+        let _ = window.with_webview(move |view| unsafe {
+            let Ok(hwnd) = host.hwnd() else { return };
+            if GetWindowSubclass(hwnd, Some(visibility_changed), 1, None).as_bool() {
+                return;
+            }
+            let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
+            if SetWindowSubclass(hwnd, Some(visibility_changed), 1, web.as_raw() as usize).as_bool() {
+                // 창 소멸 때 콜백이 이 참조를 한 번 반환한다.
+                let _ = web.clone().into_raw();
+                set_memory_level(&web, hwnd);
+            }
+        });
+    }
+
+    static KEEP_WARM: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn set_keep_warm<R: Runtime>(app: &AppHandle<R>, warm: bool) {
+        let prev = KEEP_WARM.swap(warm, Ordering::SeqCst);
+        if !warm && prev {
+            for (l, w) in app.webview_windows() {
+                if !l.starts_with(PREFIX) {
+                    continue;
+                }
+                let host = w.clone();
+                let _ = w.with_webview(move |view| unsafe {
+                    let Ok(hwnd) = host.hwnd() else { return };
+                    let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
+                    set_memory_level(&web, hwnd);
+                });
+            }
+        }
+    }
+
+    fn set_memory_level(web: &ICoreWebView2_19, hwnd: HWND) {
+        unsafe {
+            let visible = IsWindowVisible(hwnd).as_bool();
+            if !visible && KEEP_WARM.load(Ordering::SeqCst) {
+                return;
+            }
+            let level = if visible { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
+            if let Err(e) = web.SetMemoryUsageTargetLevel(level) {
+                log::debug!("웹뷰 메모리 목표 변경 실패: {e}");
+            }
+        }
+    }
+
+    unsafe extern "system" fn visibility_changed(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, data: usize) -> LRESULT {
+        if msg == WM_WINDOWPOSCHANGED {
+            let flags = (*(lp.0 as *const WINDOWPOS)).flags;
+            if flags.contains(SWP_SHOWWINDOW) || flags.contains(SWP_HIDEWINDOW) {
+                // COM 호출이 창 절차에 재진입하더라도 지역 참조가 살아 있게 한다.
+                let ptr = data as *mut _;
+                let web = ICoreWebView2_19::from_raw_borrowed(&ptr).unwrap().clone();
+                set_memory_level(&web, hwnd);
+            }
+        } else if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(visibility_changed), id);
+            drop(ICoreWebView2_19::from_raw(data as *mut _));
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+
+    // COM 참조는 생성한 UI 스레드에서만 사용·해제한다. 버퍼마다 동시에 살아 있는 주소가 고유하다.
+    thread_local! {
+        static TRANSFERS: RefCell<HashMap<usize, (ICoreWebView2_17, ICoreWebView2SharedBuffer)>> = RefCell::default();
+    }
+
+    fn allocate(view: tauri::webview::PlatformWebview, size: usize) -> windows_core::Result<(usize, OwnedHandle)> {
+        unsafe {
+            let env: ICoreWebView2Environment12 = view.environment().cast()?;
+            let web = view.controller().CoreWebView2()?.cast::<ICoreWebView2_17>()?;
+            let buffer = env.CreateSharedBuffer(size as u64)?;
+            let mut mapping = HANDLE::default();
+            buffer.FileMappingHandle(&mut mapping)?;
+            let owned = BorrowedHandle::borrow_raw(mapping.0).try_clone_to_owned()?;
+            let key = buffer.as_raw() as usize;
+            TRANSFERS.with_borrow_mut(|pending| pending.insert(key, (web, buffer)));
+            Ok((key, owned))
+        }
+    }
+
+    fn write_pixels(mapping: OwnedHandle, bgra: &[u8]) -> windows_core::Result<()> {
+        unsafe {
+            let view = MapViewOfFile(HANDLE(mapping.as_raw_handle()), FILE_MAP_WRITE, 0, 0, bgra.len());
+            if view.Value.is_null() {
+                return Err(windows_core::Error::from_thread());
+            }
+            // 이 일꾼이 유일한 작성자다. 매핑을 닫은 뒤에만 웹뷰에 읽기 권한으로 게시한다.
+            let rgba = std::slice::from_raw_parts_mut(view.Value.cast::<u8>(), bgra.len());
+            for (dst, src) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+                dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+            }
+            UnmapViewOfFile(view)
+        }
+    }
+
+    pub(crate) async fn post_draw_frame<R: Runtime>(window: WebviewWindow<R>, session: u64, frame: Frame) -> Result<(), String> {
+        let app = window.app_handle().clone();
+        let store = window.state::<FrameStore>().inner().clone();
+        let (tx, mut rx) = tauri::async_runtime::channel(1);
+        window.with_webview(move |view| {
+            let size = frame.bgra.len();
+            let (key, mapping) = match allocate(view, size) {
+                Ok(transfer) => transfer,
+                Err(e) => {
+                    let _ = tx.try_send(Err(e.to_string()));
+                    return;
+                }
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                let started = std::time::Instant::now();
+                let written = write_pixels(mapping, &frame.bgra);
+                let write_ms = started.elapsed().as_secs_f64() * 1000.0;
+                let monitor = frame.monitor_id;
+                let metadata = HSTRING::from(format!(r#"{{"session":{session},"width":{},"height":{}}}"#, frame.width, frame.height));
+                drop(frame);
+                let _ = app.run_on_main_thread(move || {
+                    let (web, buffer) = TRANSFERS.with_borrow_mut(|pending| pending.remove(&key)).expect("공유 버퍼는 한 번만 게시한다");
+                    let result = if store.get(session, monitor).is_none() {
+                        Err("종료된 판서입니다".into())
+                    } else {
+                        written.and_then(|()| unsafe { web.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &metadata) }).map_err(|e| e.to_string())
+                    };
+                    if result.is_ok() {
+                        log::debug!("판서 공유 {session}: 원본 {size}바이트, 일꾼 변환·쓰기 {write_ms:.1} ms, 웹뷰 게시 완료");
+                    }
+                    let _ = tx.try_send(result);
+                });
+            });
+        }).map_err(|e| e.to_string())?;
+        rx.recv().await.ok_or("판서 창이 닫혔습니다")?
+    }
+}
+
+/// `ink://` 프로토콜 처리기.
+pub fn serve<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let not_found = || Response::builder().status(404).body(Vec::new()).unwrap();
+    let path = req.uri().path().trim_start_matches('/');
+    let mut parts = path.split('/');
+    let first = parts.next();
+    if matches!(first, Some("thumb" | "recent")) {
+        let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
+        let bmp = if first == Some("recent") {
+            ctx.app_handle().try_state::<crate::Ink>().and_then(|s| s.lock().recent_thumbnail(id))
+        } else {
+            ctx.app_handle().try_state::<crate::adapters::ThumbStore>().and_then(|t| t.bmp(id))
+        };
+        let Some(bmp) = bmp else { return not_found() };
+        return Response::builder().header("Content-Type", "image/bmp").header("Cache-Control", "no-store").header("Access-Control-Allow-Origin", "*").body(bmp).unwrap_or_else(|_| not_found());
+    }
+    if first == Some("pin") {
+        let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
+        let Some(store) = ctx.app_handle().try_state::<crate::pins::PinStore>() else { return not_found() };
+        let Some(entry) = store.get(id) else { return not_found() };
+        let crate::pins::PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png } = entry.kind else {
+            return not_found();
+        };
+        if has_alpha {
+            let Some(arc) = encoded_png
+                .get_or_init(|| crate::adapters::encode_png_preserving_alpha(w, h, &bgra, true).ok().map(std::sync::Arc::new))
+                .as_ref()
+            else {
+                return not_found();
+            };
+            return Response::builder()
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "no-store")
+                .header("Access-Control-Allow-Origin", "*")
+                .body((**arc).clone())
+                .unwrap_or_else(|_| not_found());
+        }
+        return Response::builder()
+            .header("Content-Type", "image/bmp")
+            .header("Cache-Control", "no-store")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(ink_domain::bmp::encode(w, h, &bgra))
+            .unwrap_or_else(|_| not_found());
+    }
+    let (Some("frame"), Some(s), Some(m)) = (first, parts.next(), parts.next()) else { return not_found() };
+    let (Ok(session), Ok(monitor)) = (s.parse::<u64>(), m.parse::<u32>()) else { return not_found() };
+    let Some(store) = ctx.app_handle().try_state::<FrameStore>() else { return not_found() };
+    let Some(f) = store.get(session, monitor) else { return not_found() };
+    #[cfg(target_os = "macos")]
+    let body = if req.uri().query() == Some("rgb=24") {
+        ink_platform_macos::freeze::draw_bmp(&f).unwrap_or_else(|| ink_domain::bmp::encode(f.width, f.height, &f.bgra))
+    } else {
+        ink_domain::bmp::encode(f.width, f.height, &f.bgra)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let body = ink_domain::bmp::encode(f.width, f.height, &f.bgra);
+    Response::builder()
+        .header("Content-Type", "image/bmp")
+        .header("Cache-Control", "no-store")
+        // 확대경이 캔버스로 픽셀을 읽을 수 있게(crossorigin="anonymous")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(body)
+        .unwrap_or_else(|_| not_found())
+}
+
+/// 배치에 맞춰 오버레이 창을 만들고(없으면)·옮기고·남는 창을 닫는다. 메인 스레드 대기열에서만 부른다.
+pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
+    #[cfg(target_os = "macos")]
+    let space = ink_platform_macos::space();
+    for m in &layout.monitors {
+        let l = label(m.id);
+        let w = match app.get_webview_window(&l) {
+            Some(w) => w,
+            None => {
+                let ov_builder = crate::app_window(app, &l, WebviewUrl::App(format!("index.html?view=overlay&monitor={}", m.id).into()))
+                    .title(crate::tr(app, "plugin.window.overlay"))
+                    .decorations(false)
+                    .transparent(true)
+                    .shadow(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .visible(false)
+                    .focused(false);
+                #[cfg(target_os = "macos")]
+                let ov_builder = ov_builder.tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG);
+                match ov_builder.build()
+                {
+                Ok(w) => {
+                    // 프리워밍 show() 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
+                    crate::chrome::apply_class_b(&w, true);
+                    // 웹뷰 표시 상태를 한 번 켜 두고 창만 숨긴다(이후 보이기·숨기기는 Win32로, 렌더러는 깨어 있게).
+                    // 내용이 투명하므로 이 순간에도 화면에는 아무것도 보이지 않는다.
+                    let _ = w.show();
+                    let _ = show_raw(&w, false);
+                    w
+                }
+                Err(e) => {
+                    log::error!("overlay window {l}: {e}");
+                    continue;
+                }
+            }
+            }
+        };
+        // 맥: 계약 물리 px → 그 화면 포인트로 직접 놓는다(혼합 배율 배치는 Tauri 물리 좌표와 다르다).
+        // 메뉴 막대·Dock 위 층, 모든 Space·전체 화면 앱 위
+        #[cfg(target_os = "macos")]
+        let placed = w.ns_window().is_ok_and(|ns| {
+            ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Overlay);
+            ink_platform_macos::window::place(ns, &space, m.bounds)
+        });
+        #[cfg(not(target_os = "macos"))]
+        let placed = false;
+        if !placed {
+            // 위치 먼저(그 모니터 배율을 받게) → 크기
+            let _ = w.set_position(PhysicalPosition::new(m.bounds.x, m.bounds.y));
+            let _ = w.set_size(PhysicalSize::new(m.bounds.w as u32, m.bounds.h as u32));
+        }
+        crate::chrome::apply_class_b(&w, true);
+    }
+    #[cfg(target_os = "macos")]
+    ink_platform_macos::freeze::prepare(&layout.monitors.iter().map(|m| m.id).collect::<Vec<_>>());
+    let keep: Vec<String> = layout.monitors.iter().map(|m| label(m.id)).collect();
+    for (l, w) in app.webview_windows() {
+        if l.starts_with(PREFIX) && !keep.contains(&l) {
+            #[cfg(target_os = "macos")]
+            if let Ok(ns) = w.ns_window() {
+                ink_platform_macos::window::order_out(ns);
+            }
+            let _ = w.destroy();
+        }
+    }
+    if let Some(ch) = app.try_state::<CaptureChannels>() {
+        ch.retain(&layout.monitors.iter().map(|m| m.id).collect::<Vec<_>>());
+    }
+}
+
+/// 다른 스레드에서 메인 스레드 대기열로(즉시 실행이 아니라 이벤트 루프가 돈 뒤에).
+pub fn defer<R: Runtime>(app: &AppHandle<R>, f: impl FnOnce(&AppHandle<R>) + Send + 'static) {
+    let h = app.clone();
+    std::thread::spawn(move || {
+        let inner = h.clone();
+        if let Err(e) = h.run_on_main_thread(move || f(&inner)) {
+            log::error!("defer to main thread failed: {e}");
+        }
+    });
+}
+
+pub struct TauriOverlayHost<R: Runtime> {
+    pub app: AppHandle<R>,
+    pub frames: FrameStore,
+    #[cfg(windows)]
+    pub freeze: ink_platform_windows::freeze::Freeze,
+    #[cfg(windows)]
+    window_capture_origin: Option<ink_platform_windows::events::ForegroundWindow>,
+    /// 지금 세션의 모니터 배치(강조를 모니터별로 나눌 때)
+    layout: Option<MonitorLayout>,
+    /// 지금 세션의 단일 표면(A-1) 모드 여부 — true면 네이티브 창은 순수 원본만 표시
+    single_surface: bool,
+    thumbs: crate::adapters::ThumbStore,
+    /// 잔상 400 ms 타이머 세대 — 새 세션 시작·숨기기가 오면 이전 타이머는 무시
+    afterimage_gen: Arc<AtomicU64>,
+    /// 현재 잔상/셔터 플래시로 오버레이 창이 떠 있는지 여부
+    afterimage_active: Arc<AtomicBool>,
+}
+
+/// 썸네일 주소(`frame_url`과 같은 규칙).
+fn thumbnail_url(kind: &str, id: u64) -> String {
+    if cfg!(windows) || cfg!(target_os = "android") {
+        format!("http://{SCHEME}.localhost/{kind}/{id}")
+    } else {
+        format!("{SCHEME}://localhost/{kind}/{id}")
+    }
+}
+
+impl<R: Runtime> TauriOverlayHost<R> {
+    pub fn new(app: AppHandle<R>, frames: FrameStore, thumbs: crate::adapters::ThumbStore) -> Self {
+        Self {
+            app,
+            frames,
+            #[cfg(windows)]
+            freeze: Default::default(),
+            #[cfg(windows)]
+            window_capture_origin: None,
+            layout: None,
+            single_surface: false,
+            thumbs,
+            afterimage_gen: Arc::new(AtomicU64::new(0)),
+            afterimage_active: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn bump_afterimage_gen(&self) -> u64 {
+        self.afterimage_active.store(false, Ordering::SeqCst);
+        self.afterimage_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn flash_feedback(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout, flash: bool, duration_ms: u64) {
+        if afterimage_targets(rect, layout).is_empty() {
+            return;
+        }
+        let token = self.bump_afterimage_gen();
+        let targets = afterimage_payloads_with(session, rect, layout, token, flash, duration_ms);
+        let mut shown_labels = Vec::with_capacity(targets.len());
+        for (l, payload) in targets {
+            let Some(w) = self.app.get_webview_window(&l) else { continue };
+            let _ = w.set_ignore_cursor_events(true);
+            crate::chrome::apply_class_b(&w, true);
+            // 그 창 기준 CSS 사각형을 그 창에만 — 화면(CaptureOverlay)이 SelectionFrame/셔터 플래시로 그린다
+            let _ = self.app.emit_to(l.as_str(), EVT_AFTERIMAGE, &payload);
+            if show_raw(&w, true).is_ok() {
+                shown_labels.push(l);
+            } else {
+                let _ = w.set_ignore_cursor_events(false);
+            }
+        }
+        if shown_labels.is_empty() {
+            return;
+        }
+        self.afterimage_active.store(true, Ordering::SeqCst);
+        let app = self.app.clone();
+        let gen = self.afterimage_gen.clone();
+        let active = self.afterimage_active.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(duration_ms));
+            if gen.load(Ordering::SeqCst) != token {
+                return;
+            }
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if gen.load(Ordering::SeqCst) != token {
+                    return;
+                }
+                active.store(false, Ordering::SeqCst);
+                for l in &shown_labels {
+                    if let Some(w) = h.get_webview_window(l) {
+                        #[cfg(not(windows))]
+                        let _ = show_raw(&w, false);
+                        let _ = w.set_ignore_cursor_events(false);
+                        crate::chrome::apply_class_b(&w, true);
+                        // 클릭 통과 해제가 창 스타일을 다시 적용한다. 잔상 창은 그 뒤에 숨겨야 입력이 돌아간다.
+                        #[cfg(windows)]
+                        let _ = show_raw(&w, false);
+                    }
+                }
+            });
+        });
+    }
+
+    /// 정지 화면을 네이티브 창에 바로 그린다(Windows GDI·맥 CALayer). 모든 모니터에 그렸으면 true.
+    /// `session.single_surface`가 true면 순수 원본 정지 프레임만 그려 WebView 단일 표면이 스크림과 틀을 전담한다.
+    fn paint_native(&mut self, session: &OverlaySession, frames: &[Frame]) -> bool {
+        #[cfg(windows)]
+        {
+            let mut all = !frames.is_empty();
+            for f in frames {
+                let Some(m) = session.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
+                if session.single_surface {
+                    all &= self.freeze.show_bright(m.id, m.bounds, f.bgra.clone(), f.width, f.height);
+                } else {
+                    let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
+                    all &= self.freeze.show(m.id, m.bounds, f.bgra.clone(), f.width, f.height, local);
+                }
+            }
+            if !all {
+                self.freeze.hide_all();
+            }
+            all
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use ink_platform_macos::freeze;
+            let space = ink_platform_macos::space();
+            let mut all = !frames.is_empty();
+            for f in frames {
+                let Some(m) = session.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
+                if session.single_surface {
+                    all &= freeze::show_bright(m.id, &space, m.bounds, f.width, f.height, &f.bgra);
+                } else {
+                    let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
+                    all &= freeze::show(m.id, &space, m.bounds, f.width, f.height, &f.bgra, local);
+                }
+            }
+            if !all {
+                freeze::hide_all();
+            }
+            all
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            let _ = (session, frames);
+            false
+        }
+    }
+
+    fn hide_windows(&mut self) {
+        self.bump_afterimage_gen();
+        #[cfg(windows)]
+        {
+            // F2를 두 번 누르면 숨기기가 끝난 직후 전경 창을 읽는다. 그 전에 캡처 창이 가져간 포커스를 돌려준다.
+            if let Some(origin) = self.window_capture_origin.take() {
+                origin.restore_from(
+                    self.app
+                        .webview_windows()
+                        .into_iter()
+                        .filter(|(label, _)| label.starts_with(PREFIX) || label == crate::ISLAND)
+                        .filter_map(|(_, window)| window.hwnd().ok().map(|hwnd| hwnd.0 as isize)),
+                );
+            }
+            self.freeze.hide_all();
+        }
+        // 맥: 창을 숨기기 전에 커서를 화살표로(판서 `cursor: none`·캡처 십자가 숨긴 뒤에도 남지 않게).
+        // on_main은 아래 Tauri hide()보다 먼저 메인 대기열에 들어간다.
+        #[cfg(target_os = "macos")]
+        on_main(&self.app, || {
+            ink_platform_macos::window::reset_cursor();
+            ink_platform_macos::freeze::hide_all();
+        });
+        for (l, w) in self.app.webview_windows() {
+            if l.starts_with(PREFIX) {
+                let _ = show_raw(&w, false);
+                let _ = w.set_ignore_cursor_events(false);
+                // R-SYS-6: 투명 배경·Class B 속성 다시 지정은 숨긴 뒤에(다음 진입의 시간을 쓰지 않게)
+                crate::chrome::apply_class_b(&w, true);
+            }
+        }
+        // 맥: 설정 창을 쓰는 중이 아니면 포커스를 원래 앱으로(전체 화면 앱에서 키가 계속 먹게)
+        #[cfg(target_os = "macos")]
+        if !self.app.get_webview_window(crate::SETTINGS).is_some_and(|w| w.is_visible().unwrap_or(false)) {
+            ink_platform_macos::window::deactivate();
+        }
+    }
+}
+
+/// 맥: 정지 화면 창은 메인 스레드에서만 만진다 — 다른 스레드면 메인 대기열로 넘긴다.
+#[cfg(target_os = "macos")]
+fn on_main<R: Runtime>(app: &AppHandle<R>, f: impl FnOnce() + Send + 'static) {
+    if ink_platform_macos::freeze::on_main_thread() {
+        f();
+    } else if let Err(e) = app.run_on_main_thread(f) {
+        log::error!("freeze to main thread failed: {e}");
+    }
+}
+
+impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
+    fn prepare(&mut self, layout: &MonitorLayout) {
+        #[cfg(windows)]
+        self.freeze.retain(&layout.monitors.iter().map(|m| m.id).collect::<Vec<_>>());
+        let layout = layout.clone();
+        defer(&self.app, move |app| ensure_overlays(app, &layout));
+    }
+
+    fn recent_thumbnail_url(&self, id: u64) -> String {
+        thumbnail_url("recent", id)
+    }
+
+    fn thumbnail(&mut self, w: u32, h: u32, bgra: Vec<u8>) -> Option<String> {
+        (w > 0 && h > 0).then(|| thumbnail_url("thumb", self.thumbs.put(w, h, bgra)))
+    }
+
+    fn highlight(&mut self, session: u64, rect: Option<PhysRect>) {
+        let _ = session;
+        if self.single_surface {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(layout) = self.layout.clone() {
+            for m in &layout.monitors {
+                let local = rect.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
+                self.freeze.set_highlight(m.id, local);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(layout) = self.layout.clone() {
+            on_main(&self.app, move || {
+                for m in &layout.monitors {
+                    let local = rect.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
+                    ink_platform_macos::freeze::set_highlight(m.id, local);
+                }
+            });
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = rect;
+    }
+
+    fn show(&mut self, session: &OverlaySession, frames: Vec<Frame>) -> Result<Option<std::time::Instant>, String> {
+        // 진행 중인 0.4초 잔상 타이머를 즉시 취소하고 클릭 통과를 푼다
+        self.bump_afterimage_gen();
+        let windows: Vec<_> = session.monitors.iter().map(|m| (m, self.app.get_webview_window(&label(m.id)))).collect();
+        if windows.iter().any(|(_, w)| w.is_none()) {
+            // 아직 창을 만드는 중(시작 직후·모니터를 막 꽂음) — 다음 진입부터 된다
+            self.prepare(&MonitorLayout::new(session.monitors.iter().map(|m| ink_domain::geometry::Monitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary }).collect()));
+            return Err("overlay windows not ready".into());
+        }
+        #[cfg(windows)]
+        if session.kind == ink_domain::snapshot::CaptureKind::Window {
+            self.window_capture_origin = ink_platform_windows::events::ForegroundWindow::current_external();
+        }
+        // 화면 쪽 잔상은 새 `overlay` 알림을 받으면 스스로 걷는다
+        for (l, w) in self.app.webview_windows() {
+            if l.starts_with(PREFIX) {
+                let _ = w.set_ignore_cursor_events(false);
+            }
+        }
+        self.frames.put(session.session, &frames);
+        self.layout = Some(MonitorLayout::new(
+            session.monitors.iter().map(|m| ink_domain::geometry::Monitor { id: m.id, bounds: m.bounds, work: m.work, scale: m.scale, primary: m.primary }).collect(),
+        ));
+        self.single_surface = session.single_surface;
+        // 1) 정지 화면(어둡게 + 강조만 밝게)을 네이티브 창에 바로 그린다 — 눈에 보이는 첫 변화(진입 시간의 끝점)
+        let native = self.paint_native(session, &frames);
+        let painted_at = native.then(std::time::Instant::now);
+        let mut payload = session.clone();
+        payload.native_frame = native;
+        for m in &mut payload.monitors {
+            m.frame_url = Some(frame_url(session.session, m.id));
+        }
+        // 2) 웹뷰 오버레이(투명: 어둡게·선택·확대경)를 그 위에. 위치·크기·투명 배경은 prepare·hide에서 미리 맞춰 둠
+        self.app.emit(EVT_OVERLAY, &payload).map_err(|e| e.to_string())?;
+        let cursor = session.cursor;
+        for (_, w) in &windows {
+            show_raw(w.as_ref().expect("checked above"), true).map_err(|e| e.to_string())?;
+        }
+        // 키(Esc·Enter)는 커서가 있는 모니터 창이 받는다
+        let focus = session.monitors.iter().find(|m| m.bounds.contains(cursor)).or(session.monitors.first());
+        if let Some(m) = focus {
+            if let Some(w) = self.app.get_webview_window(&label(m.id)) {
+                focus_raw(&w);
+            }
+        }
+        Ok(painted_at)
+    }
+
+    fn show_draw(&mut self, session: &ink_app::DrawSession, frame: Option<Frame>) -> Result<Option<String>, String> {
+        let m = &session.monitor;
+        // 창은 prepare(배치가 바뀌면 다시 맞춤)가 미리 만들어 둔다 — 아직이면 다음 진입부터
+        let w = self.app.get_webview_window(&label(m.id)).ok_or("overlay window not ready")?;
+        // 확정 직후 0.4초 잔상 중에 판서가 열릴 수 있다([판서로]·Alt+1을 바로 누름) — 잔상 타이머가 이 창을 숨기지 않게
+        // 취소하고 클릭 통과를 푼다. 잔상 그림은 화면(CaptureOverlay)이 `screen-ink://draw` 알림을 받으면 스스로 걷는다.
+        // 다른 모니터의 잔상 창은 여기서 바로 숨긴다.
+        self.bump_afterimage_gen();
+        let target = label(m.id);
+        for (l, other) in self.app.webview_windows() {
+            if !l.starts_with(PREFIX) {
+                continue;
+            }
+            let _ = other.set_ignore_cursor_events(false);
+            if l != target {
+                let _ = show_raw(&other, false);
+            }
+        }
+        // 판서는 네이티브 정지 창·강조를 쓰지 않는다(배경도 확대·이동과 같은 변환으로 웹뷰가 그림, A §2.5)
+        self.layout = None;
+        let url = match &frame {
+            Some(f) => {
+                self.frames.put(session.session, std::slice::from_ref(f));
+                let url = frame_url(session.session, m.id);
+                #[cfg(target_os = "macos")]
+                let url = format!("{url}?rgb=24");
+                Some(url)
+            }
+            None => {
+                self.frames.put(session.session, &[]);
+                None
+            }
+        };
+        // 투명 창을 먼저 보여도 화면은 그대로다(배경 = 방금 찍은 그 화면). 세션 알림은 서비스가 곧 보낸다.
+        show_raw(&w, true).map_err(|e| e.to_string())?;
+        focus_raw(&w);
+        Ok(url)
+    }
+
+    fn hide(&mut self, session: u64) {
+        self.hide_windows();
+        self.frames.drop_session(session);
+    }
+
+    fn hide_keep_frames(&mut self, _session: u64) {
+        self.hide_windows();
+    }
+
+    fn drop_held_frames(&mut self, session: u64) {
+        self.frames.drop_session(session);
+    }
+
+    fn flash_afterimage(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
+        self.flash_feedback(session, rect, layout, false, AFTERIMAGE_DURATION_MS);
+    }
+
+    fn flash_shutter(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout) {
+        self.flash_feedback(session, rect, layout, true, SHUTTER_FLASH_DURATION_MS);
+    }
+
+    fn cancel_afterimage(&mut self) {
+        if !self.afterimage_active.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.bump_afterimage_gen();
+        for (l, w) in self.app.webview_windows() {
+            if l.starts_with(PREFIX) {
+                #[cfg(not(windows))]
+                let _ = show_raw(&w, false);
+                let _ = w.set_ignore_cursor_events(false);
+                crate::chrome::apply_class_b(&w, true);
+                #[cfg(windows)]
+                let _ = show_raw(&w, false);
+            }
+        }
+    }
+
+    fn request_commit(&mut self, request: &ink_app::capture::CommitRequest) -> bool {
+        // 이 세션의 오버레이 창마다(주석을 쥔 창만 답한다)
+        let labels: Vec<String> = match &self.layout {
+            Some(layout) => layout.monitors.iter().map(|m| label(m.id)).collect(),
+            None => return false,
+        };
+        let mut sent = false;
+        for l in labels {
+            if self.app.get_webview_window(&l).is_some() {
+                sent |= self.app.emit_to(l.as_str(), EVT_CAPTURE_COMMIT, request).is_ok();
+            }
+        }
+        sent
+    }
+
+    fn overlay_window_handle(&self, monitor_id: u32) -> Option<isize> {
+        #[cfg(windows)]
+        {
+            self.app.get_webview_window(&label(monitor_id)).and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = monitor_id;
+            None
+        }
+    }
+
+    fn set_keep_warm(&mut self, warm: bool) {
+        #[cfg(windows)]
+        windows_webview::set_keep_warm(&self.app, warm);
+        #[cfg(not(windows))]
+        let _ = warm;
+    }
+}
+
+/// Windows: 창만 보이기·숨기기(웹뷰 렌더러는 깨어 있게). 다른 곳: Tauri 기본.
+pub(crate) fn show_raw<R: Runtime>(w: &tauri::WebviewWindow<R>, show: bool) -> tauri::Result<()> {
+    #[cfg(windows)]
+    {
+        let h = w.hwnd()?;
+        ink_platform_windows::events::set_window_shown(h.0 as isize, show);
+        Ok(())
+    }
+    // 맥: Tauri show()는 맨 앞으로 올리기를 나중으로 미룬다 → 그 전에 활성화하면 우리 창이 있던 다른 Space로
+    // 넘어간다. 지금 Space에 바로 올린 뒤 Tauri 상태를 맞춘다.
+    #[cfg(target_os = "macos")]
+    if show {
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::order_front(ns);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if show {
+            w.show()
+        } else {
+            w.hide()
+        }
+    }
+}
+
+pub(crate) fn focus_raw<R: Runtime>(w: &tauri::WebviewWindow<R>) {
+    #[cfg(windows)]
+    {
+        let mut focused = false;
+        if let Ok(h) = w.hwnd() {
+            focused = ink_platform_windows::events::focus_window(h.0 as isize);
+        }
+        if !focused {
+            let _ = w.set_focus();
+        }
+        // Alt+2 → Alt+1 전환 직후에도 WebView2 컨트롤러가 즉시 키 입력(Ctrl+드래그 도형·단축키)을 받게 한다.
+        let _ = w.with_webview(|view| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+            if let Err(e) = view.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) {
+                log::debug!("webview MoveFocus skipped: {e}");
+            }
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::make_key(ns);
+            return;
+        }
+        let _ = w.set_focus();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = w.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 자기_모니터_밖_점만_실제_커서로() {
+        use ink_app::CaptureInput as I;
+        use ink_domain::geometry::PhysPoint;
+        let mon = PhysRect::new(0, 0, 3840, 2160);
+        let cursor = || PhysPoint { x: 3940, y: 300 };
+        // 모니터 안: 그대로(커서를 읽지 않는다)
+        let kept = pointer_inside(I::Down { x: 3000, y: 1000, button: 0 }, mon, || panic!("안쪽 점은 커서를 읽지 않는다"));
+        assert!(matches!(kept, I::Down { x: 3000, y: 1000, button: 0 }));
+        // 4K(2배) 웹뷰가 옆 FHD(1배) 점을 자기 배율로 환산한 값 → 실제 커서
+        assert!(matches!(pointer_inside(I::Move { x: 4040, y: 600 }, mon, cursor), I::Move { x: 3940, y: 300 }));
+        assert!(matches!(pointer_inside(I::Up { x: 4040, y: 600, button: 0 }, mon, cursor), I::Up { x: 3940, y: 300, button: 0 }));
+        // 점이 없는 입력은 그대로
+        assert!(matches!(pointer_inside(I::Wheel { dy: 1 }, mon, || panic!("점 없음")), I::Wheel { dy: 1 }));
+        assert_eq!(monitor_of(&label(1)), Some(1));
+        assert_eq!(monitor_of("ink-island"), None);
+    }
+
+    #[test]
+    fn 이미지_주소와_창_이름() {
+        assert_eq!(label(1), "ink-overlay-1");
+        let u = frame_url(7, 1);
+        assert!(u.ends_with("/frame/7/1"));
+        if cfg!(windows) {
+            assert_eq!(u, "http://ink.localhost/frame/7/1");
+        }
+    }
+
+    #[test]
+    fn 프레임은_지금_세션만_쥔다() {
+        let s = FrameStore::default();
+        s.put(1, &[Frame { monitor_id: 0, width: 1, height: 1, bgra: Arc::new(vec![1]) }]);
+        s.put(2, &[Frame { monitor_id: 0, width: 1, height: 1, bgra: Arc::new(vec![2]) }]);
+        assert!(s.get(1, 0).is_none());
+        assert_eq!(s.get(2, 0).unwrap().bgra.as_slice(), &[2]);
+        // 되살리기 대기 중 다른 세션으로 drop_session을 불러도 지금 세션(2)은 남고, 자기 세션(2)이나 새 put으로 비워진다
+        s.drop_session(1);
+        assert_eq!(s.get(2, 0).unwrap().bgra.as_slice(), &[2]);
+        s.drop_session(2);
+        assert!(s.get(2, 0).is_none());
+    }
+
+    #[test]
+    fn 잔상_대상_모니터와_혼합_배율_좌표() {
+        use ink_domain::geometry::Monitor;
+        let layout = MonitorLayout::new(vec![
+            Monitor { id: 0, bounds: PhysRect::new(0, 0, 1920, 1080), work: PhysRect::new(0, 0, 1920, 1040), scale: 1.0, primary: true },
+            Monitor { id: 1, bounds: PhysRect::new(1920, 0, 2880, 1800), work: PhysRect::new(1920, 0, 2880, 1728), scale: 1.5, primary: false },
+        ]);
+        // 두 모니터에 걸친 사각형
+        let targets = afterimage_targets(PhysRect::new(1820, 300, 400, 150), &layout);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0], (0, CssRect { x: 1820.0, y: 300.0, w: 400.0, h: 150.0 }));
+        assert_eq!(targets[1].0, 1);
+        assert!((targets[1].1.x - (-100.0 / 1.5)).abs() < 1e-6);
+        assert!((targets[1].1.y - 200.0).abs() < 1e-6);
+        assert!((targets[1].1.w - (400.0 / 1.5)).abs() < 1e-6);
+        assert!((targets[1].1.h - 100.0).abs() < 1e-6);
+        // 빈 사각형은 대상 없음
+        assert!(afterimage_targets(PhysRect::new(0, 0, 0, 10), &layout).is_empty());
+        // 창마다 그 창 CSS 사각형을 담은 알림(eval 스크립트 없음 — 화면이 SelectionFrame으로 그림)
+        let sent = afterimage_payloads(4, PhysRect::new(1820, 300, 400, 150), &layout, 9);
+        assert_eq!(sent.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["ink-overlay-0", "ink-overlay-1"]);
+        assert_eq!(sent[1].1.monitor_id, 1);
+        assert_eq!(sent[1].1.css, targets[1].1);
+        let json = serde_json::to_value(&sent[0].1).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "session": 4, "rect": { "x": 1820, "y": 300, "w": 400, "h": 150 }, "durationMs": 400, "monitorId": 0, "css": { "x": 1820.0, "y": 300.0, "w": 400.0, "h": 150.0 }, "token": 9 })
+        );
+        assert!(afterimage_payloads(4, PhysRect::new(0, 0, 0, 10), &layout, 9).is_empty());
+
+        let shutter = afterimage_payloads_with(5, PhysRect::new(0, 0, 1920, 1080), &layout, 12, true, SHUTTER_FLASH_DURATION_MS);
+        assert_eq!(shutter.len(), 1);
+        assert_eq!(shutter[0].0, "ink-overlay-0");
+        assert!(shutter[0].1.flash);
+        assert_eq!(shutter[0].1.duration_ms, SHUTTER_FLASH_DURATION_MS);
+        let shutter_json = serde_json::to_value(&shutter[0].1).unwrap();
+        assert_eq!(shutter_json["flash"], true);
+        assert_eq!(shutter_json["durationMs"], SHUTTER_FLASH_DURATION_MS);
+    }
+
+    #[test]
+    fn 크로스_모니터_배치와_늦은_놓기_스냅백_방지() {
+        use ink_app::capture::MoveSample;
+        use ink_app::CaptureInput as I;
+        use ink_domain::geometry::PhysPoint;
+
+        let owner = PhysRect::new(0, 0, 3840, 2160);
+        let mut last_outside = None;
+
+        // 1) 음수 좌표 보조 모니터에서 이동 묶음: 안쪽 표본은 유지, 바깥 표본은 실제 커서(-420, 300)로 교정
+        let mut step = 0;
+        let resolved = resolve_cross_monitor_input(
+            I::MoveBatch {
+                session: Some(1),
+                gesture_id: Some(1),
+                samples: vec![
+                    MoveSample { x: 100, y: 100, alt: Some(false), shift: Some(false), seq: Some(1) },
+                    MoveSample { x: -800, y: 600, alt: Some(false), shift: Some(false), seq: Some(2) },
+                ],
+            },
+            owner,
+            &mut last_outside,
+            || {
+                step += 1;
+                PhysPoint { x: -420, y: 300 }
+            },
+        );
+        assert_eq!(step, 1);
+        assert_eq!(last_outside, Some(PhysPoint { x: -420, y: 300 }));
+        let I::MoveBatch { samples, .. } = resolved else { panic!("expected MoveBatch") };
+        assert_eq!(samples[0].x, 100);
+        assert_eq!(samples[1].x, -420);
+        assert_eq!(samples[1].y, 300);
+
+        // 2) 놓기 시점이 늦어 커서가 owner로 돌아온 상태여도 webview 좌표가 밖이면 last_outside 유지(스냅백 방지)
+        let up_resolved = resolve_cross_monitor_input(
+            I::GestureUp {
+                x: -810,
+                y: 610,
+                button: 0,
+                alt: Some(false),
+                shift: Some(false),
+                seq: Some(3),
+                gesture_id: Some(1),
+                tail_moves: vec![],
+            },
+            owner,
+            &mut last_outside,
+            || PhysPoint { x: 50, y: 50 },
+        );
+        let I::GestureUp { x, y, .. } = up_resolved else { panic!("expected GestureUp") };
+        assert_eq!((x, y), (-420, 300));
+        assert_eq!(last_outside, None);
+    }
+}

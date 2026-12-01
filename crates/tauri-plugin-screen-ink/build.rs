@@ -1,0 +1,58 @@
+const COMMANDS: &[&str] = &[
+    "get_state",
+    "get_update_state",
+    "get_update_check_result",
+    "update_setting",
+    "preview_shortcut",
+    "set_shortcut",
+    "reset_shortcut_group",
+    "undo",
+    "set_hotkeys_enabled",
+    "shortcut_capture",
+    "save_pdf",
+    "system_fonts",
+    "audio_inputs",
+    "text_focus",
+    "run",
+    "preview_import",
+    "apply_import",
+    "reset_all",
+    "overlay_ready",
+    "capture_channel",
+    "capture_input",
+    "pin_info",
+    "pin_action",
+    "pin_zoom",
+    "pin_fit",
+    "pin_reflow",
+    "draw_ready",
+    "draw_finish",
+    "draw_restore",
+    "draw_export",
+    "draw_export_reserve",
+    "draw_island",
+    "draw_pen_metrics",
+    "zoom_input",
+    "capture_annotations",
+    "capture_commit_annotated",
+    "export_diagnostics",
+    "ui_log",
+    "timer_ready",
+    "timer_set_capture_exclude",
+    "timer_other_rects",
+    "timer_claim_audio",
+    "save_last_with",
+    "set_capture_toast_focusable",
+];
+
+fn main() {
+    tauri_plugin::Builder::new(COMMANDS).build();
+    // 플러그인의 모의 Tauri 런타임 시험 EXE도 TaskDialogIndirect를 가져온다.
+    // 앱 설치본과 달리 이 크레이트의 시험 바이너리에는 기본 매니페스트가 없다.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
+    }
+}

@@ -1,0 +1,607 @@
+//! 다중 독립 타이머 창(`ink-timer-*`), 계단식 배치, 캡처·녹화 제외 및 틱/종료음 조정(PRD §7.1~7.2).
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindow, WindowEvent};
+
+pub const PREFIX: &str = "ink-timer-";
+pub const EVT_POWER: &str = "screen-ink://system-power";
+pub const EVT_AUDIO_OWNER: &str = "screen-ink://timer-audio-owner";
+pub const EVT_CLOSE_ALL: &str = "screen-ink://timer-close-all";
+
+const DEFAULT_W: f64 = 920.0;
+const DEFAULT_H: f64 = 620.0;
+const MIN_W: f64 = 220.0;
+const MIN_H: f64 = 140.0;
+const CASCADE_STEP: f64 = 32.0;
+const END_SOUND_DEDUP_MS: u64 = 500;
+
+#[derive(Clone, Debug)]
+pub struct TimerEntry {
+    pub label: String,
+    pub exclude_from_capture: bool,
+    pub effective_exclude: bool,
+    pub native_wid: Option<u32>,
+    pub last_focus_seq: u64,
+}
+
+#[derive(Default)]
+struct TimerStoreInner {
+    next_id: u64,
+    focus_seq: u64,
+    audio_owner: Option<String>,
+    last_end_sound_at: Option<Instant>,
+    entries: HashMap<String, TimerEntry>,
+}
+
+/// 열린 타이머 창 상태 및 오디오 소유권 저장소.
+#[derive(Clone, Default)]
+pub struct TimerStore(Arc<Mutex<TimerStoreInner>>);
+
+impl TimerStore {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TimerStoreInner> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn alloc_id(&self) -> u64 {
+        let mut g = self.lock();
+        g.next_id += 1;
+        g.next_id
+    }
+
+    fn register(&self, entry: TimerEntry) -> u64 {
+        let mut g = self.lock();
+        g.focus_seq += 1;
+        let seq = g.focus_seq;
+        let mut item = entry;
+        item.last_focus_seq = seq;
+        let lbl = item.label.clone();
+        g.audio_owner = Some(lbl.clone());
+        g.entries.insert(lbl, item);
+        seq
+    }
+
+    fn focus(&self, label: &str) -> Option<String> {
+        let mut g = self.lock();
+        g.focus_seq += 1;
+        let seq = g.focus_seq;
+        g.entries.get_mut(label)?.last_focus_seq = seq;
+        g.audio_owner = Some(label.to_string());
+        g.audio_owner.clone()
+    }
+
+    fn remove(&self, label: &str) -> Option<String> {
+        let mut g = self.lock();
+        g.entries.remove(label);
+        if g.audio_owner.as_deref() == Some(label) {
+            g.audio_owner = g
+                .entries
+                .values()
+                .max_by_key(|e| e.last_focus_seq)
+                .map(|e| e.label.clone());
+        }
+        g.audio_owner.clone()
+    }
+
+    fn most_recent_label(&self) -> Option<String> {
+        let g = self.lock();
+        g.entries
+            .values()
+            .max_by_key(|e| e.last_focus_seq)
+            .map(|e| e.label.clone())
+    }
+
+    fn ordered_labels(&self) -> Vec<String> {
+        let g = self.lock();
+        let mut list: Vec<&TimerEntry> = g.entries.values().collect();
+        list.sort_by_key(|e| std::cmp::Reverse(e.last_focus_seq));
+        list.into_iter().map(|e| e.label.clone()).collect()
+    }
+
+    fn claim_audio(&self, label: &str, kind: &str, now: Instant) -> AudioClaimResult {
+        let mut g = self.lock();
+        match kind {
+            "tick" => {
+                g.audio_owner = Some(label.to_string());
+                AudioClaimResult {
+                    allowed: true,
+                    owner: g.audio_owner.clone(),
+                }
+            }
+            "tick_check" => {
+                if g.audio_owner.is_none() && g.entries.contains_key(label) {
+                    g.audio_owner = Some(label.to_string());
+                }
+                AudioClaimResult {
+                    allowed: g.audio_owner.as_deref() == Some(label),
+                    owner: g.audio_owner.clone(),
+                }
+            }
+            "end" => {
+                let blocked = g
+                    .last_end_sound_at
+                    .is_some_and(|prev| now.saturating_duration_since(prev) < Duration::from_millis(END_SOUND_DEDUP_MS));
+                if !blocked {
+                    g.last_end_sound_at = Some(now);
+                }
+                AudioClaimResult {
+                    allowed: !blocked,
+                    owner: g.audio_owner.clone(),
+                }
+            }
+            _ => AudioClaimResult {
+                allowed: false,
+                owner: g.audio_owner.clone(),
+            },
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn macos_capture_lists(&self) -> (Vec<u32>, Vec<u32>) {
+        let g = self.lock();
+        let mut include = Vec::new();
+        let mut exclude = Vec::new();
+        for e in g.entries.values() {
+            if let Some(wid) = e.native_wid {
+                if e.exclude_from_capture {
+                    exclude.push(wid);
+                } else {
+                    include.push(wid);
+                }
+            }
+        }
+        (include, exclude)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerReadyInfo {
+    pub window_label: String,
+    pub exclude_requested: bool,
+    pub exclude_effective: bool,
+    pub audio_owner: Option<String>,
+    pub platform: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureExcludeResult {
+    pub requested: bool,
+    pub effective: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerRect {
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioClaimResult {
+    pub allowed: bool,
+    pub owner: Option<String>,
+}
+
+fn platform_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "other"
+    }
+}
+
+fn emit_to_all_timers<R: Runtime, S: Serialize + Clone>(app: &AppHandle<R>, event: &str, payload: S) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with(PREFIX) {
+            let _ = w.emit(event, payload.clone());
+        }
+    }
+}
+
+fn apply_window_capture_exclude<R: Runtime>(win: &WebviewWindow<R>, exclude: bool) -> (bool, Option<u32>) {
+    #[cfg(target_os = "macos")]
+    let wid = win
+        .ns_window()
+        .ok()
+        .and_then(ink_platform_macos::window::window_number);
+    #[cfg(not(target_os = "macos"))]
+    let wid = None;
+
+    if crate::qa_capturable() {
+        return (false, wid);
+    }
+
+    #[cfg(target_os = "macos")]
+    let effective = win
+        .ns_window()
+        .is_ok_and(|ns| ink_platform_macos::window::set_capture_excluded(ns, exclude));
+    #[cfg(windows)]
+    let effective = win
+        .hwnd()
+        .is_ok_and(|h| ink_platform_windows::events::exclude_from_capture(h.0 as isize, exclude));
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    let effective = false;
+
+    (effective, wid)
+}
+
+fn sync_platform_capture_lists(store: &TimerStore) {
+    #[cfg(target_os = "macos")]
+    {
+        let (include_wids, exclude_wids) = store.macos_capture_lists();
+        ink_platform_macos::capture::set_timer_capture_windows(include_wids);
+        ink_platform_macos::recorder::set_timer_recorder_exclude_windows(exclude_wids);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = store;
+    }
+}
+
+fn default_exclude_setting<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<crate::Ink>()
+        .and_then(|ink| ink.lock().state().settings.get("timer.excludeFromCapture").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
+
+fn cascade_origin_logical<R: Runtime>(app: &AppHandle<R>, anchor_label: Option<&str>) -> Option<(f64, f64)> {
+    let anchor = anchor_label.and_then(|l| app.get_webview_window(l))?;
+    let scale = anchor.scale_factor().ok()?.max(0.5);
+    let pos = anchor.outer_position().ok()?;
+    let cur_x = pos.x as f64 / scale;
+    let cur_y = pos.y as f64 / scale;
+    let mon = anchor
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let mscale = mon.scale_factor().max(0.5);
+    let wa = mon.work_area();
+    let wa_x = wa.position.x as f64 / mscale;
+    let wa_y = wa.position.y as f64 / mscale;
+    let wa_w = wa.size.width as f64 / mscale;
+    let wa_h = wa.size.height as f64 / mscale;
+    Some(clamp_cascade((cur_x, cur_y), (DEFAULT_W, DEFAULT_H), (wa_x, wa_y, wa_w, wa_h)))
+}
+
+fn clamp_cascade(cur: (f64, f64), win: (f64, f64), work: (f64, f64, f64, f64)) -> (f64, f64) {
+    let (cur_x, cur_y) = cur;
+    let (win_w, win_h) = win;
+    let (wa_x, wa_y, wa_w, wa_h) = work;
+    let max_x = (wa_x + wa_w - win_w).max(wa_x);
+    let max_y = (wa_y + wa_h - win_h).max(wa_y);
+    let mut nx = cur_x + CASCADE_STEP;
+    let mut ny = cur_y + CASCADE_STEP;
+    if nx > max_x || ny > max_y {
+        nx = wa_x + 48.0;
+        ny = wa_y + 48.0;
+    }
+    (nx.clamp(wa_x, max_x), ny.clamp(wa_y, max_y))
+}
+
+fn focus_existing<R: Runtime>(app: &AppHandle<R>, w: &WebviewWindow<R>, store: &TimerStore) {
+    crate::chrome::apply_timer_chrome(w, crate::chrome::is_dark_for_app(app));
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_focus();
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = w.ns_window() {
+        ink_platform_macos::window::order_front(ns);
+    }
+    if let Some(owner) = store.focus(w.label()) {
+        emit_to_all_timers(app, EVT_AUDIO_OWNER, serde_json::json!({ "owner": owner }));
+    }
+}
+
+fn open_new_on_main<R: Runtime>(app: &AppHandle<R>) {
+    let Some(store) = app.try_state::<TimerStore>() else { return };
+    let store = store.inner().clone();
+    let anchor = store
+        .ordered_labels()
+        .into_iter()
+        .find(|lbl| app.get_webview_window(lbl).is_some());
+    let id = store.alloc_id();
+    let label = format!("{PREFIX}{id}");
+    let url = format!("index.html?view=timer&id={id}");
+    let dark = crate::chrome::is_dark_for_app(app);
+    let exclude_default = default_exclude_setting(app);
+
+    let mut builder = crate::app_window(app, &label, WebviewUrl::App(url.into()))
+        .title(crate::tr(app, "plugin.window.timer"))
+        .inner_size(DEFAULT_W, DEFAULT_H)
+        .min_inner_size(MIN_W, MIN_H)
+        .resizable(true)
+        .minimizable(true)
+        .maximizable(true)
+        .decorations(false)
+        .shadow(true)
+        .visible(false);
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.transparent(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(false);
+    }
+
+    if let Some((cx, cy)) = cascade_origin_logical(app, anchor.as_deref()) {
+        builder = builder.position(cx, cy);
+    } else {
+        builder = builder.center();
+    }
+
+    match builder.build() {
+        Ok(w) => {
+            crate::chrome::apply_timer_chrome(&w, dark);
+            let (effective, native_wid) = apply_window_capture_exclude(&w, exclude_default);
+            store.register(TimerEntry {
+                label: label.clone(),
+                exclude_from_capture: exclude_default,
+                effective_exclude: effective,
+                native_wid,
+                last_focus_seq: 0,
+            });
+            sync_platform_capture_lists(&store);
+            emit_to_all_timers(app, EVT_AUDIO_OWNER, serde_json::json!({ "owner": &label }));
+
+            let app_ev = app.clone();
+            let store_ev = store.clone();
+            let lbl_ev = label.clone();
+            w.on_window_event(move |e| match e {
+                WindowEvent::Focused(true) => {
+                    if let Some(owner) = store_ev.focus(&lbl_ev) {
+                        emit_to_all_timers(&app_ev, EVT_AUDIO_OWNER, serde_json::json!({ "owner": owner }));
+                    }
+                }
+                WindowEvent::Destroyed => {
+                    let next_owner = store_ev.remove(&lbl_ev);
+                    sync_platform_capture_lists(&store_ev);
+                    emit_to_all_timers(&app_ev, EVT_AUDIO_OWNER, serde_json::json!({ "owner": next_owner }));
+                }
+                _ => {}
+            });
+        }
+        Err(e) => log::warn!("timer window open failed: {e}"),
+    }
+}
+
+/// 이미 열린 타이머가 있으면 가장 최근 창을 복원·포커스하고, 없으면 새로 연다(`⌥4`·트레이 공통).
+pub fn open_or_focus<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(store) = h.try_state::<TimerStore>() else { return };
+        let store = store.inner().clone();
+        if let Some(lbl) = store.ordered_labels().into_iter().find(|l| h.get_webview_window(l).is_some()) {
+            if let Some(w) = h.get_webview_window(&lbl) {
+                focus_existing(&h, &w, &store);
+                return;
+            }
+        }
+        open_new_on_main(&h);
+    });
+}
+
+/// 기존 창과 겹치지 않는 계단식 위치에 새 독립 타이머 창을 연다.
+pub fn open_new<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || open_new_on_main(&h));
+}
+
+/// 열린 모든 타이머 창에 일괄 닫기 요청 이벤트를 보낸다(프런트가 실행 중 세션 확인 후 정리·종료).
+pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let prompt_owner = h
+            .try_state::<TimerStore>()
+            .and_then(|s| s.most_recent_label());
+        emit_to_all_timers(&h, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": prompt_owner }));
+    });
+}
+
+/// 절전 복귀 시 모든 타이머 창에 monotonic 시계 오차 보정·알람 복구 이벤트를 보낸다.
+pub fn on_system_resume<R: Runtime>(app: &AppHandle<R>) {
+    emit_to_all_timers(app, EVT_POWER, serde_json::json!({ "kind": "resume" }));
+}
+
+/// 테마·시스템 이벤트 복구 뒤 열린 타이머 창의 네이티브 크롬을 동기화한다.
+pub fn sync_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with(PREFIX) {
+            crate::chrome::apply_timer_chrome(&w, dark);
+        }
+    }
+}
+
+fn ensure_timer_label(window: &WebviewWindow<impl Runtime>) -> Result<String, String> {
+    let lbl = window.label().to_string();
+    if !lbl.starts_with(PREFIX) {
+        return Err("timer command called from non-timer window".into());
+    }
+    Ok(lbl)
+}
+
+#[tauri::command]
+pub async fn timer_ready<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    store: State<'_, TimerStore>,
+) -> Result<TimerReadyInfo, String> {
+    let label = ensure_timer_label(&window)?;
+    let store_c = store.inner().clone();
+    let lbl_c = label.clone();
+    let default_exclude = default_exclude_setting(&app);
+    crate::on_main_thread(&app, move |h| {
+        let Some(w) = h.get_webview_window(&lbl_c) else {
+            return Err("timer window gone".to_string());
+        };
+        let requested = {
+            let g = store_c.lock();
+            g.entries.get(&lbl_c).map(|e| e.exclude_from_capture).unwrap_or(default_exclude)
+        };
+        let (effective, wid) = apply_window_capture_exclude(&w, requested);
+        let owner = {
+            let mut g = store_c.lock();
+            if let Some(e) = g.entries.get_mut(&lbl_c) {
+                e.effective_exclude = effective;
+                e.native_wid = wid;
+            }
+            if g.audio_owner.is_none() {
+                g.audio_owner = Some(lbl_c.clone());
+            }
+            g.audio_owner.clone()
+        };
+        sync_platform_capture_lists(&store_c);
+        let _ = w.show();
+        let _ = w.set_focus();
+        Ok(TimerReadyInfo {
+            window_label: lbl_c,
+            exclude_requested: requested,
+            exclude_effective: effective,
+            audio_owner: owner,
+            platform: platform_name(),
+        })
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn timer_set_capture_exclude<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    store: State<'_, TimerStore>,
+    exclude: bool,
+) -> Result<CaptureExcludeResult, String> {
+    let label = ensure_timer_label(&window)?;
+    let store_c = store.inner().clone();
+    let lbl_c = label.clone();
+    crate::on_main_thread(&app, move |h| {
+        let Some(w) = h.get_webview_window(&lbl_c) else {
+            return Err("timer window gone".to_string());
+        };
+        let (effective, wid) = apply_window_capture_exclude(&w, exclude);
+        {
+            let mut g = store_c.lock();
+            if let Some(e) = g.entries.get_mut(&lbl_c) {
+                e.exclude_from_capture = exclude;
+                e.effective_exclude = effective;
+                e.native_wid = wid;
+            }
+        }
+        sync_platform_capture_lists(&store_c);
+        Ok(CaptureExcludeResult {
+            requested: exclude,
+            effective,
+        })
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn timer_other_rects<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+) -> Result<Vec<TimerRect>, String> {
+    let me = ensure_timer_label(&window)?;
+    crate::on_main_thread(&app, move |h| {
+        let mut out = Vec::new();
+        for (lbl, w) in h.webview_windows() {
+            if !lbl.starts_with(PREFIX) || lbl == me {
+                continue;
+            }
+            let Ok(scale) = w.scale_factor() else { continue };
+            let scale = scale.max(0.5);
+            let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) else { continue };
+            out.push(TimerRect {
+                label: lbl,
+                x: pos.x as f64 / scale,
+                y: pos.y as f64 / scale,
+                width: size.width as f64 / scale,
+                height: size.height as f64 / scale,
+            });
+        }
+        out
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn timer_claim_audio<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    store: State<'_, TimerStore>,
+    kind: String,
+) -> Result<AudioClaimResult, String> {
+    let label = ensure_timer_label(&window)?;
+    let res = store.claim_audio(&label, &kind, Instant::now());
+    if kind == "tick" {
+        if let Some(ref owner) = res.owner {
+            emit_to_all_timers(&app, EVT_AUDIO_OWNER, serde_json::json!({ "owner": owner }));
+        }
+    }
+    Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(lbl: &str, wid: u32, exclude: bool) -> TimerEntry {
+        TimerEntry {
+            label: lbl.into(),
+            exclude_from_capture: exclude,
+            effective_exclude: exclude,
+            native_wid: Some(wid),
+            last_focus_seq: 0,
+        }
+    }
+
+    #[test]
+    fn 타이머_저장소_포커스_삭제_오디오_소유권_전환() {
+        let store = TimerStore::default();
+        store.register(entry("ink-timer-1", 101, false));
+        store.register(entry("ink-timer-2", 102, true));
+        assert_eq!(store.most_recent_label().as_deref(), Some("ink-timer-2"));
+        assert!(store.claim_audio("ink-timer-2", "tick_check", Instant::now()).allowed);
+        assert!(!store.claim_audio("ink-timer-1", "tick_check", Instant::now()).allowed);
+
+        assert!(store.claim_audio("ink-timer-1", "tick", Instant::now()).allowed);
+        assert!(store.claim_audio("ink-timer-1", "tick_check", Instant::now()).allowed);
+        assert!(!store.claim_audio("ink-timer-2", "tick_check", Instant::now()).allowed);
+
+        let (inc, exc) = store.macos_capture_lists();
+        assert_eq!(inc, vec![101]);
+        assert_eq!(exc, vec![102]);
+
+        let next = store.remove("ink-timer-1");
+        assert_eq!(next.as_deref(), Some("ink-timer-2"));
+    }
+
+    #[test]
+    fn 동시_종료음은_500ms_이내_1회만_허용한다() {
+        let store = TimerStore::default();
+        store.register(entry("ink-timer-1", 101, false));
+        store.register(entry("ink-timer-2", 102, false));
+        let t0 = Instant::now();
+        assert!(store.claim_audio("ink-timer-1", "end", t0).allowed);
+        assert!(!store.claim_audio("ink-timer-2", "end", t0 + Duration::from_millis(200)).allowed);
+        assert!(store.claim_audio("ink-timer-2", "end", t0 + Duration::from_millis(550)).allowed);
+    }
+
+    #[test]
+    fn 계단식_좌표는_작업영역_밖으로_넘치지_않는다() {
+        let (x, y) = clamp_cascade((1050.0, 480.0), (920.0, 620.0), (0.0, 0.0, 1920.0, 1080.0));
+        assert!(x <= 1000.0 && y <= 460.0);
+    }
+}

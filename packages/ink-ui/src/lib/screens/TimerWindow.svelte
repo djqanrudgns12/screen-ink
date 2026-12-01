@@ -1,0 +1,784 @@
+<script>
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import { t } from '../i18n/index.svelte.js';
+  import {
+    CLOCK_FACES,
+    TIMER_MODES,
+    adjustCountdownSeconds,
+    completeTimer,
+    createTimerSnapshot,
+    evaluateTimer,
+    pauseTimer,
+    recordLap,
+    resetTimer,
+    setCountdownDurationSec,
+    startTimer,
+    switchClockFace,
+    switchTimerMode,
+  } from '../models/timer/engine.js';
+  import { computeAlarmPlan, resolveResumeRecovery } from '../models/timer/alarmPlan.js';
+  import { END_SOUNDS, TICK_SOUNDS, WARNING_SOUNDS } from '../models/timer/soundLibrary.js';
+  import { LOOKAHEAD_MS, POLL_INTERVAL_MS, createTimerAudioScheduler } from '../models/timer/audioScheduler.js';
+  import { createFlipQueue } from '../models/timer/flipQueue.js';
+  import { createDisplaySyncController, fromRustSettings } from '../models/timer/timerDisplayPreferences.js';
+  import { classifyTimerSurface } from '../models/timer/smartLayout.js';
+  import {
+    DEFAULT_NORMAL_BOUNDS,
+    PROGRAMMATIC_MOVE_LOCK_MS,
+    SNAP_DEBOUNCE_MS,
+    WIDGET_FORM_PRESETS,
+    createWindowModeTracker,
+    snapWindowPosition,
+  } from '../models/timer/windowBounds.js';
+  import TimerShell from '../components/timer/TimerShell.svelte';
+
+  /**
+   * @type {{
+   *   client: import('@screen-ink/client').InkClient,
+   *   timerId?: number,
+   *   initialFace?: 'aperture'|'flip'|'vernier'|'swiss',
+   * }}
+   */
+  let { client, timerId = 1, initialFace = undefined } = $props();
+
+  const initialQueryFace = (() => {
+    if (initialFace && CLOCK_FACES.includes(initialFace)) return initialFace;
+    if (typeof location !== 'undefined') {
+      const f = new URLSearchParams(location.search).get('face');
+      if (f && CLOCK_FACES.includes(f)) return f;
+    }
+    return undefined;
+  })();
+
+  let windowLabel = $state(untrack(() => `ink-timer-${timerId || 1}`));
+  let platform = $state('macos');
+  let isDark = $state(false);
+
+  let winW = $state(typeof window !== 'undefined' ? window.innerWidth || 920 : 920);
+  let winH = $state(typeof window !== 'undefined' ? window.innerHeight || 620 : 620);
+
+  let settingsOpen = $state(false);
+  let widgetPreset = $state('compact');
+  let widgetMode = $state(false);
+  let fullscreen = $state(false);
+  let alwaysOnTop = $state(false);
+
+  let audioError = $state(null);
+  let readonlyNotice = $state(null);
+  let excludeNotice = $state(null);
+  let audioMutedByOther = $state(false);
+  let confirmCloseAllOpen = $state(false);
+
+  let nowMs = $state(typeof performance !== 'undefined' ? performance.now() : Date.now());
+  let snap = $state(createTimerSnapshot({
+    face: initialQueryFace ?? 'aperture',
+    defaultDurationSec: 300,
+  }));
+  let prefs = $state(fromRustSettings(null));
+
+  let flipQueue = createFlipQueue(['0', '5', '0', '0']);
+  let flipSlots = $state(flipQueue.snapshot());
+
+  let modeTracker = createWindowModeTracker();
+  let tauriWindow = null;
+  let programmaticMoveLock = false;
+  let moveLockTimer = null;
+  let snapDebounceTimer = null;
+  let completionClaiming = false;
+  let boundaryError = $state(null);
+
+  const audio = createTimerAudioScheduler({
+    onError: (reason) => {
+      audioError = reason;
+    },
+  });
+
+  const syncCtrl = createDisplaySyncController({
+    updateSetting: (path, val) => client.updateSetting(path, val),
+    onChange: (stateSnap) => {
+      prefs = stateSnap.prefs;
+      readonlyNotice = stateSnap.readonly ? (stateSnap.saveError ?? 'readonly') : stateSnap.saveError;
+      audio.applyMix(prefs.volume, prefs.muted);
+    },
+  });
+
+  let evalState = $derived(evaluateTimer(snap, nowMs));
+  let surface = $derived(classifyTimerSurface(winW, winH));
+  let activePlan = $derived(computeAlarmPlan({
+    mode: snap.mode,
+    totalMs: snap.totalMs,
+    remainingMs: evalState.remainingMs,
+    elapsedMs: evalState.elapsedMs,
+    warningEnabled: prefs.warningEnabled,
+    warningLeadSec: prefs.warningLeadSeconds,
+    warningDurationSec: prefs.warningDurationSeconds,
+    endEnabled: prefs.endEnabled,
+    warningFired: snap.warningFired,
+  }));
+
+  // R-LOG-1: 제목·설명·남은 시간·랩·좌표가 console.error / ui_log를 통해 진단 ZIP으로 나가지 않도록 마스킹 토큰 등록
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    window.__INK_REDACT_STRINGS__ = window.__INK_REDACT_STRINGS__ ?? new Map();
+    const tokens = [];
+    if (snap.title && snap.title.trim().length >= 2) tokens.push(snap.title.trim());
+    if (snap.note && snap.note.trim().length >= 2) {
+      tokens.push(snap.note.trim());
+      for (const line of snap.note.split(/\r?\n/)) {
+        const clean = line.trim();
+        if (clean.length >= 2) tokens.push(clean);
+      }
+    }
+    window.__INK_REDACT_STRINGS__.set(windowLabel, tokens);
+  });
+
+  function readDarkThemeFromDom() {
+    if (typeof document === 'undefined') return false;
+    const explicit = document.documentElement.dataset.theme;
+    if (explicit === 'dark') return true;
+    if (explicit === 'light') return false;
+    return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  }
+
+  function armProgrammaticLock() {
+    programmaticMoveLock = true;
+    if (moveLockTimer) clearTimeout(moveLockTimer);
+    moveLockTimer = setTimeout(() => {
+      programmaticMoveLock = false;
+    }, PROGRAMMATIC_MOVE_LOCK_MS);
+  }
+
+  async function applyBoundsTwoPass(rect) {
+    if (!tauriWindow || !rect) return;
+    armProgrammaticLock();
+    const { LogicalPosition, LogicalSize } = await import('@tauri-apps/api/window');
+    await tauriWindow.setPosition(new LogicalPosition(rect.x, rect.y)).catch(() => {});
+    await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
+    // DPI 다른 모니터 경계 교차 시 OS 스케일 보정용 2-pass 크기 재적용
+    await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
+  }
+
+  async function refreshCurrentBounds(isSnugNow = false) {
+    if (!tauriWindow) return;
+    try {
+      const scale = Math.max(0.5, await tauriWindow.scaleFactor());
+      const pos = await tauriWindow.outerPosition();
+      const size = await tauriWindow.outerSize();
+      modeTracker.recordBounds({
+        x: pos.x / scale,
+        y: pos.y / scale,
+        width: size.width / scale,
+        height: size.height / scale,
+      }, isSnugNow);
+    } catch {
+      // ignore in fake/non-tauri
+    }
+  }
+
+  function scheduleSnapAfterMove() {
+    if (!tauriWindow || programmaticMoveLock || modeTracker.state.fullscreen) return;
+    if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
+    snapDebounceTimer = setTimeout(async () => {
+      if (!tauriWindow || programmaticMoveLock || modeTracker.state.fullscreen) return;
+      try {
+        const [{ currentMonitor }, otherRects] = await Promise.all([
+          import('@tauri-apps/api/window'),
+          client.timerOtherRects?.() ?? [],
+        ]);
+        const mon = await currentMonitor().catch(() => null);
+        const scale = Math.max(0.5, await tauriWindow.scaleFactor());
+        const pos = await tauriWindow.outerPosition();
+        const size = await tauriWindow.outerSize();
+        const current = {
+          x: pos.x / scale,
+          y: pos.y / scale,
+          width: size.width / scale,
+          height: size.height / scale,
+        };
+        const wa = mon?.workArea
+          ? {
+              x: mon.workArea.position.x / mon.scaleFactor,
+              y: mon.workArea.position.y / mon.scaleFactor,
+              width: mon.workArea.size.width / mon.scaleFactor,
+              height: mon.workArea.size.height / mon.scaleFactor,
+            }
+          : { x: 0, y: 0, width: window.screen?.availWidth || 1440, height: window.screen?.availHeight || 900 };
+        const snapped = snapWindowPosition(current, wa, otherRects);
+        if (Math.abs(snapped.x - current.x) > 1 || Math.abs(snapped.y - current.y) > 1) {
+          await applyBoundsTwoPass(snapped);
+        }
+        modeTracker.recordBounds(snapped, surface.snugWidget || widgetMode);
+      } catch {
+        // ignore
+      }
+    }, SNAP_DEBOUNCE_MS);
+  }
+
+  async function syncAudioOwnershipOnStart() {
+    if (!client.timerClaimAudio) return;
+    try {
+      const res = await client.timerClaimAudio('tick');
+      const allowed = Boolean(res?.allowed);
+      audioMutedByOther = !allowed;
+      audio.setAudioOwnerAllowed(allowed);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleStartPause() {
+    const t = performance.now();
+    await audio.unlock();
+    audio.preloadEntries([...TICK_SOUNDS, ...WARNING_SOUNDS, ...END_SOUNDS]);
+
+    if (snap.running) {
+      snap = pauseTimer(snap, t);
+      audio.cancelPending(true);
+      flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
+      flipSlots = flipQueue.snapshot();
+    } else {
+      completionClaiming = false;
+      audio.resetDedupeKeys();
+      await syncAudioOwnershipOnStart();
+      snap = startTimer(snap, t);
+    }
+  }
+
+  function handleReset() {
+    audio.cancelPending(true);
+    completionClaiming = false;
+    snap = resetTimer(snap);
+    const ev = evaluateTimer(snap, performance.now());
+    flipQueue.cancelAll(ev.parts.digits);
+    flipSlots = flipQueue.snapshot();
+  }
+
+  function handleLap() {
+    snap = recordLap(snap, performance.now());
+  }
+
+  function handleSelectFace(face) {
+    if (!CLOCK_FACES.includes(face) || snap.face === face) return;
+    const t = performance.now();
+    snap = switchClockFace(snap, face);
+    flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
+    flipSlots = flipQueue.snapshot();
+  }
+
+  function handleSwitchMode(mode) {
+    if (snap.mode === mode) return;
+    const t = performance.now();
+    audio.cancelPending(true);
+    snap = switchTimerMode(snap, mode === TIMER_MODES.STOPWATCH ? TIMER_MODES.STOPWATCH : TIMER_MODES.COUNTDOWN, t);
+    flipQueue.cancelAll(evaluateTimer(snap, t).parts.digits);
+    flipSlots = flipQueue.snapshot();
+  }
+
+  function handleSelectDurationSec(sec) {
+    audio.cancelPending(true);
+    completionClaiming = false;
+    snap = setCountdownDurationSec(snap, sec);
+    const ev = evaluateTimer(snap, performance.now());
+    flipQueue.cancelAll(ev.parts.digits);
+    flipSlots = flipQueue.snapshot();
+  }
+
+  function handleAdjustSeconds(deltaSec) {
+    const t = performance.now();
+    const next = adjustCountdownSeconds(snap, deltaSec, t);
+    snap = next;
+    const ev = evaluateTimer(next, t);
+    if (snap.face === 'flip') {
+      const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (flipQueue.updateDigits(ev.parts.digits, t, { immediate: reducedMotion })) {
+        flipSlots = flipQueue.snapshot();
+      }
+    }
+  }
+
+  async function handleUpdatePref(key, value) {
+    if (key === 'excludeFromCapture') {
+      try {
+        const res = await client.timerSetCaptureExclude?.(Boolean(value));
+        if (res && !res.effective && value) {
+          excludeNotice = t('timer.status.excludeFailed');
+        } else {
+          excludeNotice = null;
+        }
+      } catch {
+        excludeNotice = t('timer.status.excludeFailed');
+      }
+    }
+    if (key === 'tickSound' || key === 'warningSound' || key === 'endSound' || key === 'tickEnabled') {
+      audio.cancelPending(true);
+    }
+    await syncCtrl.updatePref(key, value);
+  }
+
+  function handlePreviewSound(role, id) {
+    void audio.playPreview(role, id, false);
+  }
+
+  function handleKnobFeedback() {
+    if (prefs.tickEnabled && !prefs.muted && prefs.volume > 0) {
+      void audio.playPreview('tick', prefs.tickSound, true);
+    }
+  }
+
+  async function handleTogglePinTop() {
+    const next = !alwaysOnTop;
+    alwaysOnTop = next;
+    modeTracker.setAlwaysOnTop(next);
+    if (tauriWindow) {
+      await tauriWindow.setAlwaysOnTop(next).catch(() => {});
+    }
+  }
+
+  async function handleToggleWidget(presetId = undefined) {
+    if (!presetId && widgetMode) {
+      const exit = modeTracker.exitWidget();
+      widgetMode = false;
+      alwaysOnTop = exit?.setAlwaysOnTop ?? false;
+      if (tauriWindow && exit) {
+        await tauriWindow.setAlwaysOnTop(alwaysOnTop).catch(() => {});
+        await applyBoundsTwoPass(exit.target);
+      } else {
+        winW = DEFAULT_NORMAL_BOUNDS.width;
+        winH = DEFAULT_NORMAL_BOUNDS.height;
+      }
+      return;
+    }
+
+    await refreshCurrentBounds(surface.snugWidget || widgetMode);
+    if (widgetMode && presetId) {
+      // 이미 위젯 모드에서 다른 프리셋 선택
+      const dim = WIDGET_FORM_PRESETS[presetId] ?? WIDGET_FORM_PRESETS.compact;
+      widgetPreset = dim.id;
+      const target = { ...modeTracker.state.widgetBounds, width: dim.width, height: dim.height };
+      modeTracker.recordBounds(target, true);
+      if (tauriWindow) await applyBoundsTwoPass(target);
+      else { winW = dim.width; winH = dim.height; }
+      return;
+    }
+
+    const enter = modeTracker.enterWidget(presetId ?? widgetPreset);
+    if (!enter) return;
+    widgetMode = true;
+    widgetPreset = modeTracker.state.widgetPreset;
+    settingsOpen = false;
+    alwaysOnTop = true;
+    if (tauriWindow) {
+      await tauriWindow.setAlwaysOnTop(true).catch(() => {});
+      await applyBoundsTwoPass(enter.target);
+    } else {
+      winW = enter.target.width;
+      winH = enter.target.height;
+    }
+  }
+
+  async function handleToggleFullscreen() {
+    if (!fullscreen) {
+      await refreshCurrentBounds(surface.snugWidget || widgetMode);
+      modeTracker.enterFullscreen({ settingsOpen, isShrunkSnug: !widgetMode && surface.snugWidget });
+      fullscreen = true;
+      if (tauriWindow) {
+        await tauriWindow.setFullscreen(true).catch(() => {});
+      }
+    } else {
+      const exit = modeTracker.exitFullscreen();
+      fullscreen = false;
+      if (tauriWindow) {
+        await tauriWindow.setFullscreen(false).catch(() => {});
+      }
+      if (exit) {
+        settingsOpen = exit.restoreSettings;
+        widgetMode = modeTracker.state.widgetMode;
+        alwaysOnTop = exit.restoreAlwaysOnTop;
+        if (tauriWindow) {
+          await tauriWindow.setAlwaysOnTop(alwaysOnTop).catch(() => {});
+          await applyBoundsTwoPass(exit.target);
+        }
+      }
+    }
+  }
+
+  async function handleDoubleTapRestore() {
+    if (fullscreen) {
+      await handleToggleFullscreen();
+      return;
+    }
+    if (widgetMode) {
+      await handleToggleWidget();
+      return;
+    }
+    if (tauriWindow) {
+      const target = {
+        ...modeTracker.state.normalBounds,
+        width: DEFAULT_NORMAL_BOUNDS.width,
+        height: DEFAULT_NORMAL_BOUNDS.height,
+      };
+      await applyBoundsTwoPass(target);
+    }
+  }
+
+  async function handleResizeStart(dir) {
+    if (!tauriWindow || fullscreen) return;
+    try {
+      await tauriWindow.startResizeDragging(dir);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleMinimize() {
+    if (tauriWindow) await tauriWindow.minimize().catch(() => {});
+  }
+
+  async function closeSelfCleanly() {
+    audio.dispose();
+    if (tauriWindow) await tauriWindow.close().catch(() => {});
+  }
+
+  function handleConfirmCloseAll(yes) {
+    confirmCloseAllOpen = false;
+    if (yes) void closeSelfCleanly();
+  }
+
+  async function handleSystemResume(tNow) {
+    if (!snap.running || snap.mode !== TIMER_MODES.COUNTDOWN || snap.startedAtMs == null) return;
+    const rawRem = snap.baseRemainingMs - (tNow - snap.startedAtMs);
+    if (rawRem <= 0) {
+      const overdueMs = Math.abs(rawRem);
+      const rec = resolveResumeRecovery(overdueMs);
+      audio.cancelPending(true);
+      snap = completeTimer(snap, tNow);
+      flipQueue.cancelAll(evaluateTimer(snap, tNow).parts.digits);
+      flipSlots = flipQueue.snapshot();
+      if (rec.playEndSoundOnce && prefs.endEnabled) {
+        const claim = client.timerClaimAudio ? await client.timerClaimAudio('end').catch(() => ({ allowed: true })) : { allowed: true };
+        if (claim?.allowed) {
+          void audio.playPreview('end', prefs.endSound, false);
+        }
+      }
+    } else {
+      // 진행 중 복귀 시 지나간 틱 예약만 비우고 새 경계부터 다시 스케줄
+      audio.cancelPending(true);
+    }
+  }
+
+  onMount(() => {
+    isDark = readDarkThemeFromDom();
+    const domObs = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => {
+          isDark = readDarkThemeFromDom();
+        })
+      : null;
+    domObs?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+    const media = typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+    const onMedia = () => { isDark = readDarkThemeFromDom(); };
+    media?.addEventListener?.('change', onMedia);
+
+    const onResizeWin = () => {
+      winW = window.innerWidth || 920;
+      winH = window.innerHeight || 620;
+      void refreshCurrentBounds(surface.snugWidget || widgetMode);
+    };
+    window.addEventListener('resize', onResizeWin);
+
+    const onKeyGlobal = (e) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      const tag = e.target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        void handleStartPause();
+      } else if (e.key === 'Escape' && fullscreen) {
+        e.preventDefault();
+        void handleToggleFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyGlobal);
+
+    const onBeforeUnload = () => {
+      audio.dispose();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+
+    let unsubResize = null;
+    let unsubMove = null;
+    if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) {
+      void (async () => {
+        try {
+          const { getCurrentWindow } = await import('@tauri-apps/api/window');
+          tauriWindow = getCurrentWindow();
+          windowLabel = tauriWindow.label;
+          unsubResize = await tauriWindow.onResized(async () => {
+            if (!programmaticMoveLock) await refreshCurrentBounds(surface.snugWidget || widgetMode);
+          });
+          unsubMove = await tauriWindow.onMoved(() => {
+            scheduleSnapAfterMove();
+          });
+          const ready = await client.timerReady?.();
+          if (ready) {
+            windowLabel = ready.windowLabel || windowLabel;
+            platform = ready.platform || platform;
+            if (ready.audioOwner && ready.audioOwner !== windowLabel) {
+              audioMutedByOther = true;
+              audio.setAudioOwnerAllowed(false);
+            }
+            if (ready.excludeRequested && !ready.excludeEffective) {
+              excludeNotice = t('timer.status.excludeFailed');
+            }
+          }
+        } catch {
+          // ignore
+        }
+      })();
+    }
+
+    let initializedFaceFromSettings = Boolean(initialQueryFace);
+    void client.getState().then((s) => {
+      if (!s) return;
+      platform = s.platform || platform;
+      syncCtrl.applyRemoteState(s);
+      const nextPrefs = fromRustSettings(s.settings);
+      if (!initializedFaceFromSettings && CLOCK_FACES.includes(nextPrefs.defaultFace)) {
+        initializedFaceFromSettings = true;
+        snap = {
+          ...createTimerSnapshot({
+            face: nextPrefs.defaultFace,
+            defaultDurationSec: nextPrefs.defaultDurationSec,
+          }),
+          title: snap.title,
+          note: snap.note,
+        };
+        const ev = evaluateTimer(snap, performance.now());
+        flipQueue.cancelAll(ev.parts.digits);
+        flipSlots = flipQueue.snapshot();
+      }
+    });
+
+    const unsubClient = client.subscribe((ev) => {
+      if (ev.type === 'state') {
+        platform = ev.state.platform || platform;
+        syncCtrl.applyRemoteState(ev.state);
+      } else if (ev.type === 'timerAudioOwner') {
+        const isOwner = !ev.owner || ev.owner === windowLabel;
+        audioMutedByOther = !isOwner;
+        audio.setAudioOwnerAllowed(isOwner);
+      } else if (ev.type === 'systemPower' && ev.kind === 'resume') {
+        void handleSystemResume(performance.now());
+      } else if (ev.type === 'timerCloseAll') {
+        if (evalState.hasActiveSession && (!ev.promptOwner || ev.promptOwner === windowLabel)) {
+          confirmCloseAllOpen = true;
+        } else if (!evalState.hasActiveSession) {
+          void closeSelfCleanly();
+        }
+      }
+    });
+
+    // 60fps UI & 플립 애니메이션 프레임 루프
+    let rafId = 0;
+    const stepFrame = () => {
+      const tNow = performance.now();
+      nowMs = tNow;
+      const curEval = evaluateTimer(snap, tNow);
+      if (snap.face === 'flip') {
+        const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+        const changed = flipQueue.updateDigits(curEval.parts.digits, tNow, { immediate: reduced });
+        const settled = flipQueue.tick(tNow);
+        if (changed || settled) {
+          flipSlots = flipQueue.snapshot();
+        }
+      }
+      if (snap.running && snap.mode === TIMER_MODES.COUNTDOWN && curEval.remainingMs <= 0 && !completionClaiming) {
+        completionClaiming = true;
+        audio.cancelPending(true);
+        snap = completeTimer(snap, tNow);
+        flipQueue.cancelAll(['0', '0', '0', '0']);
+        flipSlots = flipQueue.snapshot();
+        if (prefs.endEnabled) {
+          void (async () => {
+            const claim = client.timerClaimAudio ? await client.timerClaimAudio('end').catch(() => ({ allowed: true })) : { allowed: true };
+            if (claim?.allowed) {
+              void audio.playPreview('end', prefs.endSound, false);
+            }
+          })();
+        }
+      }
+      rafId = requestAnimationFrame(stepFrame);
+    };
+    rafId = requestAnimationFrame(stepFrame);
+
+    // 25ms Single Master Clock Lookahead 오디오 스케줄러 루프
+    const audioTimer = setInterval(() => {
+      const tNow = performance.now();
+      const curEval = evaluateTimer(snap, tNow);
+      if (!curEval.running) return;
+      const plan = computeAlarmPlan({
+        mode: snap.mode,
+        totalMs: snap.totalMs,
+        remainingMs: curEval.remainingMs,
+        elapsedMs: curEval.elapsedMs,
+        warningEnabled: prefs.warningEnabled,
+        warningLeadSec: prefs.warningLeadSeconds,
+        warningDurationSec: prefs.warningDurationSeconds,
+        endEnabled: prefs.endEnabled,
+        warningFired: snap.warningFired,
+      });
+
+      if (plan.shouldTriggerWarningNow && !snap.warningFired) {
+        snap = { ...snap, warningFired: true };
+        audio.scheduleEntryAtMono(
+          'warning',
+          prefs.warningSound,
+          tNow,
+          tNow,
+          `warn-${snap.startedAtMs}`,
+          plan.warningDurationSeconds,
+        );
+      }
+
+      if (prefs.tickEnabled && plan.nextTickWaitMs != null && plan.nextTickWaitMs <= LOOKAHEAD_MS) {
+        const targetBoundaryMs = tNow + plan.nextTickWaitMs;
+        const boundaryId = snap.mode === 'countdown'
+          ? `tick-cd-${plan.nextTickRemainingMs}`
+          : `tick-sw-${plan.nextTickElapsedMs}`;
+        // 카운트다운 종료 0ms 경계에는 틱 대신 종료 알림음만 출력
+        if (snap.mode !== 'countdown' || plan.nextTickRemainingMs > 0) {
+          audio.scheduleEntryAtMono('tick', prefs.tickSound, targetBoundaryMs, tNow, boundaryId);
+        }
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearInterval(audioTimer);
+      if (moveLockTimer) clearTimeout(moveLockTimer);
+      if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
+      domObs?.disconnect();
+      media?.removeEventListener?.('change', onMedia);
+      window.removeEventListener('resize', onResizeWin);
+      window.removeEventListener('keydown', onKeyGlobal);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      unsubClient?.();
+      unsubResize?.();
+      unsubMove?.();
+      if (typeof window !== 'undefined' && window.__INK_REDACT_STRINGS__ instanceof Map) {
+        window.__INK_REDACT_STRINGS__.delete(windowLabel);
+      }
+      audio.dispose();
+    };
+  });
+
+  onDestroy(() => {
+    audio.dispose();
+  });
+</script>
+
+<svelte:boundary
+  onerror={(err) => {
+    boundaryError = err instanceof Error ? 'render-error' : 'unknown-error';
+  }}
+>
+  <TimerShell
+    {snap}
+    {evalState}
+    {prefs}
+    {flipSlots}
+    {surface}
+    {winW}
+    {winH}
+    {isDark}
+    {platform}
+    {settingsOpen}
+    {widgetMode}
+    {widgetPreset}
+    {fullscreen}
+    {alwaysOnTop}
+    warningActive={activePlan.warningWindowActive}
+    {audioError}
+    {readonlyNotice}
+    {excludeNotice}
+    {audioMutedByOther}
+    {confirmCloseAllOpen}
+    onSelectFace={handleSelectFace}
+    onSwitchMode={handleSwitchMode}
+    onStartPause={handleStartPause}
+    onReset={handleReset}
+    onLap={handleLap}
+    onSelectDurationSec={handleSelectDurationSec}
+    onAdjustSeconds={handleAdjustSeconds}
+    onUpdateTitle={(title) => { snap = { ...snap, title }; }}
+    onUpdateNote={(note) => { snap = { ...snap, note }; }}
+    onUpdatePref={handleUpdatePref}
+    onPreviewSound={handlePreviewSound}
+    onKnobFeedback={handleKnobFeedback}
+    onNewWindow={() => client.run('timer.new')}
+    onTogglePinTop={handleTogglePinTop}
+    onToggleWidget={handleToggleWidget}
+    onToggleFullscreen={handleToggleFullscreen}
+    onToggleSettings={() => { settingsOpen = !settingsOpen; }}
+    onMinimize={handleMinimize}
+    onCloseWindow={() => { void closeSelfCleanly(); }}
+    onResizeStart={handleResizeStart}
+    onDoubleTapRestore={() => { void handleDoubleTapRestore(); }}
+    onConfirmCloseAll={handleConfirmCloseAll}
+  />
+
+  {#snippet failed(_error, reset)}
+    <div class="boundary-fallback" role="alert">
+      <div class="boundary-card">
+        <h3>{t('timer.boundary.title')}</h3>
+        <p>{t('timer.boundary.desc')}{#if boundaryError} ({boundaryError}){/if}</p>
+        <button type="button" onclick={reset}>{t('timer.boundary.retry')}</button>
+      </div>
+    </div>
+  {/snippet}
+</svelte:boundary>
+
+<style>
+  .boundary-fallback {
+    width: 100vw;
+    height: 100vh;
+    display: grid;
+    place-items: center;
+    background: var(--ink-surface);
+    color: var(--ink-text);
+    border-radius: 16px;
+    border: 1px solid var(--ink-line);
+    padding: 20px;
+  }
+
+  .boundary-card {
+    max-width: 320px;
+    text-align: center;
+  }
+
+  .boundary-card h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .boundary-card p {
+    margin: 0 0 14px;
+    font-size: 12.5px;
+    color: var(--ink-sub);
+    line-height: 1.5;
+  }
+
+  .boundary-card button {
+    border: none;
+    background: var(--ink-invert);
+    color: var(--ink-on-invert);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 18px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+</style>

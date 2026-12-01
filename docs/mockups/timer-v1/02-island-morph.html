@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>시안 02 · 아일랜드 모프 (Dynamic Island Morph) — 슉쇽 타이머</title>
+  <link rel="stylesheet" href="./fonts.css" />
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--ink-bg);
+    }
+
+    /* 가상의 macOS 수업 데스크톱 무대 */
+    .mac-desktop {
+      flex: 1;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 0 24px 36px;
+      overflow: hidden;
+      background: var(--ink-bg);
+    }
+    .mac-menubar {
+      width: 100%;
+      max-width: 1220px;
+      height: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      font-size: 12px;
+      color: var(--ink-sub);
+      position: relative;
+      margin-top: 8px;
+    }
+    .mac-notch {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      transform: translateX(-50%);
+      width: 152px;
+      height: 26px;
+      background: #000000;
+      border-radius: 0 0 12px 12px;
+      z-index: 5;
+    }
+
+    /* 뒤쪽 수업 문서 캔버스 (화면 가림이 없음을 체감하기 위한 무채색 배경 문서) */
+    .slide-backdrop {
+      width: 100%;
+      max-width: 1040px;
+      flex: 1;
+      margin-top: 24px;
+      border-radius: 16px;
+      background: var(--ink-surface);
+      border: 1px solid var(--ink-line);
+      padding: 40px 48px;
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 32px;
+      opacity: 0.72;
+      transition: opacity 260ms ease, filter 260ms ease;
+    }
+    .mac-desktop.stage-full .slide-backdrop {
+      opacity: 0.14;
+      filter: blur(8px);
+    }
+    .slide-mock-h {
+      font-family: var(--ink-font-display);
+      font-size: 26px;
+      font-weight: 600;
+      color: var(--ink-text);
+      margin: 0 0 14px;
+    }
+    .slide-mock-p {
+      font-size: 14px;
+      line-height: 1.7;
+      color: var(--ink-sub);
+      margin: 0 0 12px;
+    }
+    .slide-mock-box {
+      border-radius: 12px;
+      background: var(--ink-raised);
+      border: 1px solid var(--ink-hair);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .slide-bar {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--ink-line);
+    }
+
+    /* 노치에서 내려오는 아일랜드 머신 */
+    .island-anchor {
+      position: absolute;
+      top: 38px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      transition: top 360ms cubic-bezier(.22,1,.36,1);
+    }
+    .mac-desktop.stage-full .island-anchor {
+      top: 96px;
+    }
+
+    .island-shell {
+      background: #000000;
+      color: #F7F8FA;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11), 0 20px 54px rgba(0, 0, 0, 0.45);
+      transition: width 360ms cubic-bezier(.22,1.15,.36,1), height 360ms cubic-bezier(.22,1.15,.36,1), border-radius 300ms ease, padding 260ms ease;
+      overflow: hidden;
+    }
+    .island-shell.is-warning {
+      box-shadow: inset 0 0 0 1.5px #FF9F0A, 0 20px 54px rgba(0, 0, 0, 0.52);
+    }
+    .island-shell.is-complete {
+      box-shadow: inset 0 0 0 1.5px #3DD68C, 0 20px 54px rgba(0, 0, 0, 0.52);
+    }
+
+    /* Stage 1: 미니 알약 섬 */
+    .island-shell.mode-pill {
+      width: 244px;
+      height: 40px;
+      border-radius: 999px;
+      padding: 0 10px 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .pill-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill-ring { width: 18px; height: 18px; }
+    .pill-label { font-size: 12px; color: #969BA6; white-space: nowrap; }
+    .pill-time { font-size: 15px; font-weight: 600; color: #F7F8FA; }
+    .pill-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .pill-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 0;
+      background: rgba(255, 255, 255, 0.12);
+      color: #F7F8FA;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .pill-btn svg { width: 11px; height: 11px; }
+    .pill-btn.accent { background: #FF9F0A; color: #111315; }
+
+    /* Stage 2: 확장 플로팅 카드 */
+    .island-shell.mode-card {
+      width: 440px;
+      border-radius: 26px;
+      padding: 18px 20px 20px;
+    }
+
+    /* Stage 3: 발표 풀스테이지 */
+    .island-shell.mode-full {
+      width: 680px;
+      border-radius: 32px;
+      padding: 26px 32px 28px;
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .island-tabs {
+      display: inline-flex;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 999px;
+      background: #18191E;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .island-tab {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 0;
+      background: transparent;
+      color: #969BA6;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .island-tab.active {
+      background: #F7F8FA;
+      color: #111315;
+      font-weight: 600;
+    }
+    .card-tools {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .isl-icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      border: 0;
+      background: #1C1D22;
+      color: #C9CCD3;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .isl-icon-btn svg { width: 13px; height: 13px; }
+    .isl-icon-btn:hover { background: #2C2E35; color: #FFFFFF; }
+    .isl-icon-btn.active { background: rgba(255, 159, 10, 0.2); color: #FF9F0A; }
+
+    /* 중앙 스테이지 */
+    .card-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 0 16px;
+      gap: 10px;
+    }
+    .isl-title-input {
+      background: transparent;
+      border: 0;
+      color: #C9CCD3;
+      font-family: var(--ink-font-display);
+      font-size: 14px;
+      font-weight: 500;
+      text-align: center;
+      outline: none;
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .mode-full .isl-title-input { font-size: 18px; }
+    .isl-title-input:focus { background: #1C1D22; color: #FFFFFF; }
+
+    .isl-big-time {
+      font-size: 72px;
+      font-weight: 600;
+      line-height: 1;
+      color: #F7F8FA;
+      cursor: pointer;
+    }
+    .mode-full .isl-big-time { font-size: 108px; }
+    .is-warning .isl-big-time { color: #FF9F0A; }
+    .is-complete .isl-big-time { color: #3DD68C; }
+
+    .isl-progress-track {
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.10);
+      overflow: hidden;
+    }
+    .isl-progress-fill {
+      height: 100%;
+      background: #FF9F0A;
+      border-radius: 999px;
+      transition: width 100ms linear;
+    }
+    .is-complete .isl-progress-fill { background: #3DD68C; }
+
+    /* 아날로그 옵시디언 링 */
+    .isl-analog-wrap {
+      position: relative;
+      width: 224px;
+      height: 224px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mode-full .isl-analog-wrap { width: 280px; height: 280px; }
+    .isl-analog-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+    .isl-analog-wrap svg {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+    }
+    .isl-analog-wrap .dial-sector { fill: rgba(255, 159, 10, 0.25); }
+    .isl-analog-wrap .tick-major { stroke: rgba(255,255,255,0.72); stroke-width: 2; }
+    .isl-analog-wrap .tick-minor { stroke: rgba(255,255,255,0.22); stroke-width: 1; }
+    .isl-analog-wrap .dial-num { fill: #969BA6; font-family: var(--ink-font-mono); font-size: 13px; }
+    .isl-analog-wrap .dial-hand { stroke: #FF9F0A; stroke-width: 3.4; }
+    .isl-analog-wrap .dial-hub-outer { fill: #FF9F0A; }
+    .isl-analog-wrap .dial-hub-inner { fill: #0A0A0C; }
+    .isl-analog-wrap .dial-tip { fill: #0A0A0C; stroke: #FF9F0A; stroke-width: 2.2; }
+
+    /* 모래시계 캡슐 */
+    .isl-hg-wrap {
+      position: relative;
+      width: 120px;
+      height: 230px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mode-full .isl-hg-wrap { width: 150px; height: 286px; }
+    .isl-hg-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      mix-blend-mode: screen;
+      z-index: 2;
+    }
+    .isl-hg-wrap svg {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 스톱워치 랩 */
+    .isl-sw-time { font-size: 64px; font-weight: 600; line-height: 1; }
+    .mode-full .isl-sw-time { font-size: 96px; }
+    .isl-sw-time small { font-size: 0.42em; color: #FF9F0A; margin-left: 3px; }
+    .isl-lap-strip {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: center;
+      max-width: 100%;
+    }
+    .isl-lap-pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #1C1D22;
+      font-size: 11.5px;
+      color: #C9CCD3;
+    }
+
+    /* 하단 프리셋 + 액션 */
+    .card-footer {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .isl-presets {
+      display: flex;
+      justify-content: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .isl-chip {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.1);
+      background: #18191E;
+      color: #C9CCD3;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .isl-chip:hover { background: #26272C; color: #FFFFFF; }
+    .isl-chip.selected {
+      background: rgba(255, 159, 10, 0.18);
+      border-color: #FF9F0A;
+      color: #FFB340;
+    }
+    .isl-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .isl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 16px;
+      border-radius: 999px;
+      border: 0;
+      background: #24252A;
+      color: #F7F8FA;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .isl-btn svg { width: 14px; height: 14px; }
+    .isl-btn:hover:not(:disabled) { background: #2F3138; }
+    .isl-btn:disabled { opacity: 0.4; cursor: default; }
+    .isl-btn.primary {
+      background: #F7F8FA;
+      color: #111315;
+      font-weight: 600;
+      min-width: 112px;
+    }
+    .isl-btn.primary.running { background: #FF9F0A; color: #111315; }
+  </style>
+</head>
+<body>
+  <div class="proto-dock">
+    <div class="proto-dock-left">
+      <span class="proto-brand"><i class="proto-dot"></i>슉쇽 타이머 시안</span>
+      <nav class="proto-nav">
+        <a href="./index.html">비교</a>
+        <a href="./01-aperture-dial.html">01 어퍼처</a>
+        <a href="./02-island-morph.html" class="active">02 아일랜드</a>
+        <a href="./03-editorial-glass.html">03 글래스</a>
+        <a href="./04-tactile-flap.html">04 플립</a>
+        <a href="./05-minimal-deck.html">05 덱</a>
+      </nav>
+    </div>
+    <div class="proto-dock-center">
+      <button type="button" class="proto-btn" id="dockThemeBtn">바탕: 다크</button>
+      <span class="proto-sep"></span>
+      <button type="button" class="proto-btn" data-stage="pill">1. 노치 미니 섬</button>
+      <button type="button" class="proto-btn active" data-stage="card">2. 확장 카드</button>
+      <button type="button" class="proto-btn" data-stage="full">3. 발표 풀스테이지</button>
+      <span class="proto-sep"></span>
+      <button type="button" class="proto-btn warn" id="dockWarnBtn">경고(4초)</button>
+      <button type="button" class="proto-btn done" id="dockDoneBtn">종료</button>
+    </div>
+    <div class="proto-dock-right">
+      <span style="color:#969BA6">Alcove · NotchNook · 슉쇽 Island 확장</span>
+    </div>
+  </div>
+
+  <div class="mac-desktop" id="desktop">
+    <div class="mac-menubar">
+      <span><strong>슉쇽 ShookShok</strong> · 발표 화면</span>
+      <div class="mac-notch" aria-hidden="true"></div>
+      <span class="mono-nums">⌥4 타이머</span>
+    </div>
+
+    <div class="island-anchor">
+      <div class="island-shell mode-card" id="island">
+        <!-- Stage 1: 미니 알약 -->
+        <div id="viewPill" style="display:none;width:100%;align-items:center;justify-content:space-between;">
+          <div class="pill-left">
+            <svg class="pill-ring" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2.6" />
+              <circle id="pillArc" cx="12" cy="12" r="9" fill="none" stroke="#FF9F0A" stroke-width="2.6"
+                stroke-linecap="round" transform="rotate(-90 12 12)" stroke-dasharray="56.55" stroke-dashoffset="0" />
+            </svg>
+            <span class="pill-label">집중</span>
+            <span class="pill-time mono-nums" id="pillTime">05:00</span>
+          </div>
+          <div class="pill-actions">
+            <button type="button" class="pill-btn accent" id="pillToggle" title="시작/일시정지"><span class="ico" data-ico="play"></span></button>
+            <button type="button" class="pill-btn" id="pillExpand" title="카드로 펼치기"><span class="ico" data-ico="expand"></span></button>
+          </div>
+        </div>
+
+        <!-- Stage 2 & 3: 카드 / 풀스테이지 -->
+        <div id="viewCard">
+          <div class="card-top">
+            <div class="island-tabs" role="tablist">
+              <button class="island-tab active" data-kind="digital">디지털</button>
+              <button class="island-tab" data-kind="analog">아날로그</button>
+              <button class="island-tab" data-kind="hourglass">모래시계</button>
+              <button class="island-tab" data-kind="stopwatch">스톱워치</button>
+            </div>
+            <div class="card-tools">
+              <button type="button" class="isl-icon-btn active" id="btnSound" title="효과음"><span class="ico" data-ico="volume"></span></button>
+              <button type="button" class="isl-icon-btn" id="btnStageShrink" title="미니 섬으로 접기"><span class="ico" data-ico="pip"></span></button>
+              <button type="button" class="isl-icon-btn" id="btnStageFull" title="풀스테이지"><span class="ico" data-ico="expand"></span></button>
+            </div>
+          </div>
+
+          <div class="card-stage">
+            <input class="isl-title-input" value="모둠 토의 시간" aria-label="활동 제목" />
+
+            <!-- 디지털 -->
+            <div id="islDigital" style="width:100%;display:flex;flex-direction:column;align-items:center;gap:12px;">
+              <div class="isl-big-time mono-nums" id="islTimeBtn" title="클릭해서 시간 입력">05:00</div>
+              <input id="islQuickInput" class="mono-nums" hidden style="width:140px;height:40px;border-radius:10px;border:1.5px solid #FF9F0A;background:#18191E;color:#fff;text-align:center;font-size:22px;outline:none;" placeholder="5m / 90s" />
+              <div class="isl-progress-track"><div class="isl-progress-fill" id="islBar" style="width:100%"></div></div>
+            </div>
+
+            <!-- 아날로그 -->
+            <div id="islAnalog" style="display:none;flex-direction:column;align-items:center;gap:8px;">
+              <div class="isl-analog-wrap">
+                <img src="./assets/02-island-ring-obsidian.png" alt="옵시디언 아날로그 링" />
+                <svg id="islAnalogSvg" viewBox="0 0 300 300"></svg>
+              </div>
+              <div class="mono-nums" id="islAnalogText" style="font-size:20px;font-weight:600;">05:00</div>
+            </div>
+
+            <!-- 모래시계 -->
+            <div id="islHourglass" style="display:none;flex-direction:column;align-items:center;gap:8px;">
+              <div class="isl-hg-wrap">
+                <svg viewBox="0 0 200 380">
+                  <defs>
+                    <clipPath id="islTopClip"><path d="M40 72 H160 Q158 128 104 185 H96 Q42 128 40 72 Z" /></clipPath>
+                    <clipPath id="islBotClip"><path d="M96 195 H104 Q158 252 160 308 H40 Q42 252 96 195 Z" /></clipPath>
+                  </defs>
+                  <rect id="islHgUp" x="36" y="72" width="128" height="113" fill="#FF9F0A" opacity="0.9" clip-path="url(#islTopClip)" />
+                  <rect id="islHgDn" x="36" y="308" width="128" height="0" fill="#FF9F0A" opacity="0.9" clip-path="url(#islBotClip)" />
+                  <line id="islHgStream" x1="100" y1="187" x2="100" y2="308" stroke="#FFB340" stroke-width="2" stroke-dasharray="2 5" style="display:none;" />
+                </svg>
+                <img src="./assets/02-island-capsule-glass.png" alt="사파이어 캡슐 모래시계" />
+              </div>
+              <div class="mono-nums" id="islHgText" style="font-size:20px;font-weight:600;">05:00</div>
+            </div>
+
+            <!-- 스톱워치 -->
+            <div id="islStopwatch" style="display:none;flex-direction:column;align-items:center;gap:10px;">
+              <div class="isl-sw-time mono-nums" id="islSwText">00:00<small>.00</small></div>
+              <div class="isl-lap-strip" id="islLaps"></div>
+            </div>
+          </div>
+
+          <div class="card-footer">
+            <div class="isl-presets" id="islPresets">
+              <button class="isl-chip" data-ms="60000">1분</button>
+              <button class="isl-chip" data-ms="180000">3분</button>
+              <button class="isl-chip selected" data-ms="300000">5분</button>
+              <button class="isl-chip" data-ms="600000">10분</button>
+              <button class="isl-chip" data-ms="900000">15분</button>
+              <button class="isl-chip" data-adj="-60000">−1분</button>
+              <button class="isl-chip" data-adj="60000">+1분</button>
+            </div>
+            <div class="isl-actions">
+              <button type="button" class="isl-btn" id="islReset"><span class="ico" data-ico="reset"></span><span id="islResetLbl">재설정</span></button>
+              <button type="button" class="isl-btn primary" id="islPrimary"><span class="ico" data-ico="play"></span><span id="islPrimaryLbl">시작</span></button>
+              <button type="button" class="isl-btn" id="islLapBtn" hidden><span class="ico" data-ico="flag"></span><span>기록</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 뒤쪽 작업 화면 시뮬레이션 -->
+    <div class="slide-backdrop">
+      <div>
+        <h2 class="slide-mock-h">3단원 · 개념 탐구 활동</h2>
+        <p class="slide-mock-p">노치에서 내려오는 슉쇽 아일랜드 타이머는 평소 244×40px 미니 섬으로 머물며 수업 슬라이드·판서 화면을 가리지 않고, 클릭 한 번으로 컨트롤 카드로 부드럽게 펼쳐집니다.</p>
+        <p class="slide-mock-p">상단 프리뷰 도크에서 <strong>1. 노치 미니 섬 ↔ 2. 확장 카드 ↔ 3. 발표 풀스테이지</strong> 전환을 바로 체험해 보세요.</p>
+      </div>
+      <div class="slide-mock-box">
+        <div class="slide-bar" style="width:60%"></div>
+        <div class="slide-bar" style="width:90%"></div>
+        <div class="slide-bar" style="width:76%"></div>
+        <div class="slide-bar" style="width:84%"></div>
+        <div class="slide-bar" style="width:45%"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      createTimer, sampleTimer, transitionTimer, formatTime, sandFraction,
+      sandHeights, parseQuickDuration, buildAnalogDialSvg, createStudioSound, INK_ICONS
+    } from './timer-core.js';
+
+    document.querySelectorAll('.ico').forEach((el) => {
+      if (INK_ICONS[el.dataset.ico]) el.innerHTML = INK_ICONS[el.dataset.ico];
+    });
+
+    const sound = createStudioSound();
+    let timer = createTimer('digital', 300000);
+    let stage = 'card';
+    let soundOn = true;
+    let lastSec = -1, endPlayed = false;
+
+    const desktop = document.getElementById('desktop');
+    const island = document.getElementById('island');
+    const viewPill = document.getElementById('viewPill');
+    const viewCard = document.getElementById('viewCard');
+    const pillTime = document.getElementById('pillTime');
+    const pillArc = document.getElementById('pillArc');
+    const pillToggle = document.getElementById('pillToggle');
+    const islTimeBtn = document.getElementById('islTimeBtn');
+    const islQuickInput = document.getElementById('islQuickInput');
+    const islBar = document.getElementById('islBar');
+    const islAnalogText = document.getElementById('islAnalogText');
+    const islHgText = document.getElementById('islHgText');
+    const islSwText = document.getElementById('islSwText');
+    const islPrimary = document.getElementById('islPrimary');
+    const islPrimaryLbl = document.getElementById('islPrimaryLbl');
+    const islResetLbl = document.getElementById('islResetLbl');
+    const islLapBtn = document.getElementById('islLapBtn');
+
+    const analogCtrl = buildAnalogDialSvg(document.getElementById('islAnalogSvg'), {
+      range: 60,
+      sectorRadius: 102,
+      tickOuter: 106,
+      tickMajorInner: 96,
+      tickMinorInner: 101,
+      numRadius: 82,
+      handRadius: 72,
+      onSetMs: (ms, preview) => {
+        timer = transitionTimer(timer, { type: 'set', ms });
+        if (!preview) updateUi();
+        else islAnalogText.textContent = formatTime(ms, false);
+      },
+    });
+
+    function setStage(next) {
+      stage = next;
+      island.classList.remove('mode-pill', 'mode-card', 'mode-full');
+      island.classList.add(`mode-${next}`);
+      desktop.classList.toggle('stage-full', next === 'full');
+      viewPill.style.display = next === 'pill' ? 'flex' : 'none';
+      viewCard.style.display = next === 'pill' ? 'none' : 'block';
+      document.querySelectorAll('[data-stage]').forEach((b) => b.classList.toggle('active', b.dataset.stage === next));
+      document.getElementById('btnStageFull').classList.toggle('active', next === 'full');
+    }
+
+    function switchMode(kind) {
+      timer = transitionTimer(timer, { type: 'switchKind', kind });
+      document.querySelectorAll('.island-tab').forEach((t) => t.classList.toggle('active', t.dataset.kind === kind));
+      document.getElementById('islDigital').style.display = kind === 'digital' ? 'flex' : 'none';
+      document.getElementById('islAnalog').style.display = kind === 'analog' ? 'flex' : 'none';
+      document.getElementById('islHourglass').style.display = kind === 'hourglass' ? 'flex' : 'none';
+      document.getElementById('islStopwatch').style.display = kind === 'stopwatch' ? 'flex' : 'none';
+      document.getElementById('islPresets').style.display = kind === 'stopwatch' ? 'none' : 'flex';
+      islLapBtn.hidden = kind !== 'stopwatch';
+      islResetLbl.textContent = kind === 'stopwatch' ? '초기화' : '재설정';
+      endPlayed = false;
+      updateUi();
+    }
+
+    function updateUi() {
+      const view = sampleTimer(timer);
+      if (timer.phase === 'running' && view.phase === 'completed') {
+        timer = transitionTimer(timer, { type: 'sample' });
+      }
+      const isSw = timer.kind === 'stopwatch';
+      const warn = !isSw && view.phase === 'running' && view.remainingMs > 0 && view.remainingMs <= 5000;
+      const done = view.phase === 'completed';
+
+      island.classList.toggle('is-warning', warn);
+      island.classList.toggle('is-complete', done);
+
+      const txt = formatTime(isSw ? view.elapsedMs : view.remainingMs, isSw);
+      pillTime.textContent = isSw ? txt.split('.')[0] : txt;
+      islTimeBtn.textContent = txt;
+      islAnalogText.textContent = txt;
+      islHgText.textContent = txt;
+
+      if (isSw) {
+        const [m, c] = txt.split('.');
+        islSwText.innerHTML = `${m}<small>.${c}</small>`;
+        document.getElementById('islLaps').innerHTML = [...timer.laps].reverse().slice(0, 4).map((l) =>
+          `<span class="isl-lap-pill mono-nums">#${l.sequence} ${formatTime(l.elapsedMs, true)}</span>`
+        ).join('');
+      }
+
+      const frac = isSw ? ((view.elapsedMs % 60000) / 60000) : sandFraction(view);
+      islBar.style.width = `${frac * 100}%`;
+      pillArc.style.strokeDashoffset = String(56.55 * (1 - frac));
+      pillArc.style.stroke = done ? '#3DD68C' : '#FF9F0A';
+
+      const running = view.phase === 'running';
+      islPrimary.classList.toggle('running', running);
+      islPrimaryLbl.textContent = running ? '일시정지' : done ? '다시 시작' : view.phase === 'paused' ? '계속' : '시작';
+      islPrimary.querySelector('.ico').innerHTML = running ? INK_ICONS.pause : INK_ICONS.play;
+      pillToggle.querySelector('.ico').innerHTML = running ? INK_ICONS.pause : INK_ICONS.play;
+      islLapBtn.disabled = !running;
+
+      analogCtrl.render(view.remainingMs, !running, 60);
+      const h = sandHeights(sandFraction(view), 113);
+      document.getElementById('islHgUp').setAttribute('y', String(185 - h.upper));
+      document.getElementById('islHgUp').setAttribute('height', String(h.upper));
+      document.getElementById('islHgDn').setAttribute('y', String(308 - h.lower));
+      document.getElementById('islHgDn').setAttribute('height', String(h.lower));
+      document.getElementById('islHgStream').style.display = running && view.remainingMs > 0 ? '' : 'none';
+
+      document.querySelectorAll('.isl-chip[data-ms]').forEach((c) => {
+        c.classList.toggle('selected', Number(c.dataset.ms) === view.remainingMs);
+      });
+
+      if (running) {
+        const s = isSw ? Math.floor(view.elapsedMs / 1000) : Math.ceil(view.remainingMs / 1000);
+        if (s !== lastSec) {
+          lastSec = s;
+          if (soundOn) sound.tick('soft-tap');
+          if (!isSw && soundOn && s <= 5 && s > 0) sound.warning('soft-ding');
+        }
+      } else lastSec = -1;
+      if (done && !endPlayed) {
+        endPlayed = true;
+        if (soundOn) sound.end('singing-bowl');
+      }
+    }
+
+    function tickLoop() {
+      if (timer.phase === 'running') updateUi();
+      requestAnimationFrame(tickLoop);
+    }
+    requestAnimationFrame(tickLoop);
+
+    const togglePlay = () => {
+      endPlayed = false;
+      timer = transitionTimer(timer, { type: timer.phase === 'running' ? 'pause' : timer.phase === 'completed' ? 'restart' : 'start' });
+      updateUi();
+    };
+    islPrimary.onclick = togglePlay;
+    pillToggle.onclick = (e) => { e.stopPropagation(); togglePlay(); };
+    document.getElementById('pillExpand').onclick = (e) => { e.stopPropagation(); setStage('card'); };
+    viewPill.onclick = () => setStage('card');
+    document.getElementById('btnStageShrink').onclick = () => setStage('pill');
+    document.getElementById('btnStageFull').onclick = () => setStage(stage === 'full' ? 'card' : 'full');
+    document.getElementById('islReset').onclick = () => { endPlayed = false; timer = transitionTimer(timer, { type: 'reset' }); updateUi(); };
+    islLapBtn.onclick = () => { timer = transitionTimer(timer, { type: 'record' }); updateUi(); };
+
+    document.querySelectorAll('.island-tab').forEach((t) => { t.onclick = () => switchMode(t.dataset.kind); });
+    document.querySelectorAll('.isl-chip[data-ms]').forEach((c) => {
+      c.onclick = () => {
+        if (timer.phase === 'running') return;
+        endPlayed = false;
+        timer = transitionTimer(timer, { type: 'set', ms: Number(c.dataset.ms) });
+        updateUi();
+      };
+    });
+    document.querySelectorAll('.isl-chip[data-adj]').forEach((c) => {
+      c.onclick = () => {
+        endPlayed = false;
+        timer = transitionTimer(timer, { type: 'adjust', ms: Number(c.dataset.adj) });
+        updateUi();
+      };
+    });
+
+    islTimeBtn.onclick = () => {
+      if (timer.phase === 'running') return;
+      islTimeBtn.hidden = true;
+      islQuickInput.hidden = false;
+      islQuickInput.value = '';
+      islQuickInput.focus();
+    };
+    const commitQuick = () => {
+      const p = parseQuickDuration(islQuickInput.value);
+      islQuickInput.hidden = true;
+      islTimeBtn.hidden = false;
+      if (p.ok) { timer = transitionTimer(timer, { type: 'set', ms: p.ms }); updateUi(); }
+    };
+    islQuickInput.onkeydown = (e) => { if (e.key === 'Enter') commitQuick(); if (e.key === 'Escape') { islQuickInput.value = ''; commitQuick(); } };
+    islQuickInput.onblur = commitQuick;
+
+    document.getElementById('btnSound').onclick = (e) => {
+      soundOn = !soundOn;
+      e.currentTarget.classList.toggle('active', soundOn);
+      e.currentTarget.querySelector('.ico').innerHTML = soundOn ? INK_ICONS.volume : INK_ICONS.volumeOff;
+    };
+    document.querySelectorAll('[data-stage]').forEach((b) => { b.onclick = () => setStage(b.dataset.stage); });
+    document.getElementById('dockThemeBtn').onclick = (e) => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      e.currentTarget.textContent = `바탕: ${next === 'dark' ? '다크' : '라이트'}`;
+    };
+    document.getElementById('dockWarnBtn').onclick = () => {
+      if (timer.kind === 'stopwatch') switchMode('digital');
+      endPlayed = false;
+      timer = transitionTimer(createTimer(timer.kind, 4000), { type: 'start' });
+      updateUi();
+    };
+    document.getElementById('dockDoneBtn').onclick = () => {
+      if (timer.kind === 'stopwatch') switchMode('digital');
+      timer = { ...createTimer(timer.kind, 300000), remainingMs: 0, elapsedMs: 300000, phase: 'completed' };
+      updateUi();
+    };
+
+    updateUi();
+  </script>
+</body>
+</html>

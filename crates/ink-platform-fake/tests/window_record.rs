@@ -1,0 +1,791 @@
+//! 단계 6 통합 시험(가짜 세계): F2 창 캡처·대체 사슬 · 바로 캡처 키 4종 · F3 녹화 범위·자동 중지·복구·겹침.
+
+use ink_app::{CaptureInput, CaptureToastKind, CaptureToastSource, Frame, HotkeyOutcome, InkService, IslandKind, MicAccess, SystemEvent, WindowShot, ACTION_PERM_MIC, NO_SCREEN_PERMISSION, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
+use ink_domain::geometry::{Monitor, MonitorLayout, PhysRect};
+use ink_domain::mode::Mode;
+use ink_domain::recording::{Leftover, RecTarget};
+use ink_domain::shortcuts::Platform;
+use ink_domain::snapshot::CaptureKind;
+use ink_platform_fake::FakeWorld;
+use std::sync::Arc;
+
+const WIN: PhysRect = PhysRect::new(100, 100, 1200, 800);
+
+fn service(w: &FakeWorld) -> InkService {
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    w.install_recorder(&mut s);
+    s
+}
+
+fn shot(w: u32, h: u32, v: u8) -> Result<WindowShot, String> {
+    Ok(WindowShot { width: w, height: h, bgra: (0..w * h).flat_map(|_| [v, v, v, 255]).collect(), method: "wgc", corner_radius: 0, effective_scale: None })
+}
+
+fn click(s: &mut InkService, x: i32, y: i32) {
+    s.capture_input(CaptureInput::Down { x, y, button: 0 });
+    s.capture_input(CaptureInput::Up { x, y, button: 0 });
+}
+
+/// 첫 모니터에 색이 있는 정지 이미지(대체 경로가 "내용"으로 판정하게).
+fn colored_frames(w: &FakeWorld) {
+    let m = PhysRect::new(0, 0, 1920, 1080);
+    let px: Vec<u8> = (0..m.w * m.h).flat_map(|_| [40u8, 80, 120, 255]).collect();
+    w.screen.0.lock().unwrap().frames = Some(vec![Frame { monitor_id: 0, width: 1920, height: 1080, bgra: Arc::new(px) }]);
+}
+
+// ───────────── 6.1 F2 ─────────────
+
+#[test]
+fn f2_창_클릭은_그_창만_wgc로_찍고_고르는_동안_미리_준비한다() {
+    let w = FakeWorld::new();
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(120, 80, 200));
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    // 진입 순간 커서 아래 창을 강조하고 캡처를 미리 준비
+    assert_eq!(w.screen.0.lock().unwrap().prepared_windows, vec![Some(1)]);
+    assert_eq!(w.overlay.0.lock().unwrap().highlights.last().copied().flatten(), Some(WIN));
+    // 창 밖(바탕 화면)으로 → 준비 버림, 다시 창으로 → 다시 준비
+    s.capture_input(CaptureInput::Move { x: 1500, y: 950 });
+    s.capture_input(CaptureInput::Move { x: 400, y: 300 });
+    s.capture_input(CaptureInput::Move { x: 401, y: 301 });
+    assert_eq!(w.screen.0.lock().unwrap().prepared_windows, vec![Some(1), None, Some(1)], "같은 창 안 이동은 다시 준비하지 않음");
+    click(&mut s, 400, 300);
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(w.screen.0.lock().unwrap().window_captures, vec![1]);
+    assert_eq!(w.desk.0.lock().unwrap().images, vec![(120, 80)], "창 내용 크기 그대로(가려진 부분 포함)");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!((toast.kind, toast.source, toast.width, toast.height), (CaptureToastKind::Copy, CaptureToastSource::WindowPick, 120, 80));
+    assert!(toast.occluded_included);
+    assert_eq!(w.screen.0.lock().unwrap().prepared_windows.last(), Some(&None), "모드가 끝나면 준비를 버린다");
+}
+
+#[test]
+fn f2_wgc가_안되면_스냅숏을_자르고_보호화면은_복사하지_않는다() {
+    // 1) WGC 시간 초과 → 정지 스냅숏에서 창 사각형
+    let w = FakeWorld::new();
+    w.screen.0.lock().unwrap().window_shots.insert(1, Err("first frame timeout".into()));
+    colored_frames(&w);
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
+    s.on_hotkey("window");
+    s.capture_input(CaptureInput::Key { key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false });
+    assert_eq!(w.desk.0.lock().unwrap().images, vec![(1200, 800)]);
+    assert!(!w.last_capture_toast().unwrap().occluded_included, "자른 그림은 가린 창도 찍혀서 '가려진 부분까지'라 하지 않음");
+
+    // 2) 표시 선호도가 걸린 창(어댑터가 WINDOW_PROTECTED) → 대체 없이 안내, 클립보드 그대로
+    w.screen.0.lock().unwrap().window_shots.insert(1, Err(format!("{WINDOW_PROTECTED}: display affinity")));
+    s.on_hotkey("window");
+    click(&mut s, 400, 300);
+    let island = w.last_island().unwrap();
+    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "이 창은 가져올 수 없어요"));
+    assert_eq!(w.desk.0.lock().unwrap().images.len(), 1, "빈 이미지를 넣지 않는다");
+    assert_eq!(s.mode(), Mode::Idle);
+
+    // 3) WGC가 (0,0,0,255) + 스냅숏도 검정 → 보호 화면
+    let w = FakeWorld::new();
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(64, 48, 0));
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
+    s.on_hotkey("window");
+    click(&mut s, 400, 300);
+    assert_eq!(w.last_island().unwrap().text, "이 창은 가져올 수 없어요");
+    assert!(w.desk.0.lock().unwrap().images.is_empty());
+}
+
+#[test]
+fn f2_창_없는_자리_클릭과_esc_우클릭() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
+    s.on_hotkey("window");
+    s.capture_input(CaptureInput::Move { x: 1500, y: 950 });
+    click(&mut s, 1500, 950);
+    assert_eq!(w.last_island().unwrap().text, "찍을 창이 없어요");
+    assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Window, .. }), "모드는 그대로");
+    s.capture_input(CaptureInput::Key { key: "Escape".into(), code: "Escape".into(), ctrl: false, shift: false, alt: false, meta: false });
+    assert_eq!(s.mode(), Mode::Idle);
+    s.on_hotkey("window");
+    s.capture_input(CaptureInput::Down { x: 400, y: 300, button: 2 });
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(w.screen.0.lock().unwrap().window_captures.is_empty());
+}
+
+// ───────────── 6.2 바로 캡처 키 ─────────────
+
+#[test]
+fn f2_400ms_두번_활성창_및_바로캡처_4종() {
+    let w = FakeWorld::new();
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(120, 80, 9));
+    let mut s = service(&w);
+
+    // Shift+F1: 기록이 없으면 안내
+    assert_eq!(s.on_hotkey("last"), HotkeyOutcome::Captured);
+    assert_eq!(w.last_island().unwrap().text, "이전 범위가 없어요");
+
+    // F2 기본(quickMode = "screen"): 고르기 화면 없이 작업표시줄 포함 커서 모니터 전체 바로 캡처·복사
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    assert_eq!(w.desk.0.lock().unwrap().images.last(), Some(&(1920, 1080)));
+    assert_eq!(s.mode(), Mode::Idle, "고르기 화면 없이");
+    assert!(w.overlay.0.lock().unwrap().showing.is_none());
+    let quick_toast = w.last_capture_toast().unwrap();
+    assert_eq!((quick_toast.kind, quick_toast.source, quick_toast.width, quick_toast.height), (CaptureToastKind::Copy, CaptureToastSource::QuickScreen, 1920, 1080));
+
+    // Shift+F1: 방금 범위(모니터 전체)를 다시
+    s.on_hotkey("last");
+    assert_eq!(w.desk.0.lock().unwrap().images.last(), Some(&(1920, 1080)));
+
+    // Shift+F2: 지금 창이 없으면 안내 → 있으면 그 창
+    s.on_hotkey("active");
+    assert_eq!(w.last_island().unwrap().text, "지금 창이 없어요");
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    s.on_hotkey("active");
+    assert_eq!(w.desk.0.lock().unwrap().images.last(), Some(&(120, 80)));
+
+    // quickMode = "pick"일 때 F2 두 번(400 ms 안) = 활성 창(강조 없이 바로)
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
+    let before = w.desk.0.lock().unwrap().images.len();
+    s.on_hotkey("window");
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(w.desk.0.lock().unwrap().images.len(), before + 1);
+    assert_eq!(w.screen.0.lock().unwrap().window_captures, vec![1, 1]);
+
+    // F2(pick)로 창을 찍으면 Shift+F1의 "직전 범위"는 그 창 자리
+    s.on_hotkey("window");
+    click(&mut s, 400, 300);
+    s.on_hotkey("last");
+    assert_eq!(w.desk.0.lock().unwrap().images.last(), Some(&(1200, 800)));
+
+    // Alt+F1: 3초 카운트다운 → 0이면 F1
+    let t0 = s.clock_ms();
+    s.on_hotkey("delay");
+    let island = w.last_island().unwrap();
+    assert_eq!((island.variant.as_deref(), island.countdown, island.text.as_str()), (Some("delay"), Some(3), "초 뒤 범위 캡처"));
+    assert_eq!(island.hints[0].key, "Esc", "카운트다운 동안만 Esc로 취소");
+    let esc = ink_domain::shortcuts::to_accelerator("Esc", Platform::Win).unwrap();
+    assert!(w.is_registered(&esc), "Esc 임시 전역 등록");
+    s.tick_at(t0 + 1_100);
+    assert_eq!(w.last_island().unwrap().countdown, Some(2));
+    let n = w.islands().len();
+    s.tick_at(t0 + 1_200);
+    assert_eq!(w.islands().len(), n, "초가 바뀔 때만 다시 그림");
+    s.tick_at(t0 + 3_500);
+    assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Region, .. }));
+    assert!(s.delay_pending().is_none());
+    assert!(!w.is_registered(&esc), "끝나면 Esc를 놓는다");
+    s.end_capture();
+
+    // 카운트다운 중 Esc(어댑터가 칸 delay로 넘김)·같은 키 = 취소
+    s.on_hotkey("delay");
+    assert_eq!(w.hotkeys.0.lock().unwrap().registered.get(&esc).map(String::as_str), Some("delay"));
+    s.on_hotkey("delay");
+    assert_eq!(w.last_island().unwrap().text, "지연 캡처를 취소했어요");
+    assert!(!w.is_registered(&esc));
+    s.tick_at(s.clock_ms() + 10_000);
+    assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 지연_초는_설정을_따르고_보안_화면에서는_시작하지_않는다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.delay", &serde_json::json!(5)).ok);
+    assert!(!s.update_setting("capture.delay", &serde_json::json!(4)).ok, "3·5·10만");
+    s.on_hotkey("delay");
+    assert_eq!(w.last_island().unwrap().countdown, Some(5));
+    s.on_hotkey("delay");
+    w.probe.0.lock().unwrap().secure_desktop = true;
+    s.on_hotkey("window");
+    assert_eq!(w.last_island().unwrap().variant.as_deref(), Some("security"));
+    assert!(w.desk.0.lock().unwrap().images.is_empty());
+}
+
+// ───────────── 6.3 F3 녹화 ─────────────
+
+fn last_target(w: &FakeWorld) -> RecTarget {
+    w.recorder.0.lock().unwrap().started.last().expect("녹화 시작").target.clone()
+}
+
+#[test]
+fn f3_200퍼센트에서_중앙이_가려진_창을_tab으로_고르면_그_창을_추적한다() {
+    let bounds = PhysRect::new(0, 0, 3840, 2160);
+    let rect = PhysRect::new(430, 270, 745, 460);
+    let key = |code: &str| CaptureInput::Key { key: code.into(), code: code.into(), ctrl: false, shift: false, alt: false, meta: false };
+    for platform in [Platform::Win, Platform::Mac] {
+        for enter in [false, true] {
+            let w = FakeWorld::new();
+            {
+                let mut screen = w.screen.0.lock().unwrap();
+                screen.layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: 2.0, primary: true }]);
+                screen.windows[0].rect = rect;
+                // 포인터는 뒤 창 위, 뒤 창의 중앙은 앞 창 위에 있다.
+                let mut front = screen.windows[0].clone();
+                front.handle = 2;
+                front.rect = PhysRect::new(790, 470, 90, 80);
+                screen.windows.insert(0, front);
+            }
+            let mut s = InkService::new(w.ports(), platform, "test");
+            s.start();
+            w.install_recorder(&mut s);
+            s.on_hotkey("record");
+            s.capture_input(CaptureInput::Move { x: 771, y: 523 });
+            s.capture_input(key("Tab"));
+            {
+                let events = w.notifier.0.lock().unwrap();
+                let selected = &events.captures.last().unwrap().selection;
+                assert_eq!(selected.path[selected.level as usize], "창");
+                assert_eq!(selected.rect, Some(rect));
+            }
+            if enter { s.capture_input(key("Enter")); } else { click(&mut s, 771, 523); }
+            assert_eq!(last_target(&w), RecTarget::Window { handle: 1, rect }, "{platform:?}, Enter={enter}");
+        }
+    }
+}
+
+#[test]
+fn f3_모니터_클릭은_모니터_창_클릭은_창_추적_드래그는_짝수_범위() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+
+    // 모니터 한 번 클릭(진입 그대로) → 모니터 전체
+    s.on_hotkey("record");
+    assert_eq!(w.recorder.0.lock().unwrap().prepared, 1, "고르기 진입 때 녹화기를 미리 준비");
+    click(&mut s, 400, 300);
+    assert_eq!(last_target(&w), RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) });
+    assert!(matches!(s.mode(), Mode::Recording { .. }));
+    assert!(w.overlay.0.lock().unwrap().showing.is_none(), "고르기 화면을 먼저 숨긴다");
+    let st = s.state();
+    assert!(st.recording.active);
+    assert_eq!((st.recording.width, st.recording.height, st.recording.fps, st.recording.target), (1920, 1080, 30, Some("monitor")));
+    let opts = w.recorder.0.lock().unwrap().started[0].clone();
+    assert!(opts.temp_path.to_string_lossy().starts_with(ink_platform_fake::FAKE_TEMP_DIR));
+    assert!(opts.temp_path.to_string_lossy().ends_with(".mp4"));
+    assert_eq!((opts.fps, opts.mic_device, opts.capture_cursor), (30, None, true));
+    s.on_hotkey("record");
+    assert_eq!(s.mode(), Mode::Idle);
+    assert!(!s.state().recording.active);
+
+    // 창 위에서 클릭 → 창 추적(사용자 결정 #6)
+    s.on_hotkey("record");
+    s.capture_input(CaptureInput::Move { x: 420, y: 320 });
+    click(&mut s, 420, 320);
+    assert_eq!(last_target(&w), RecTarget::Window { handle: 1, rect: WIN });
+    s.stop_recording();
+
+    // 드래그 → 한 모니터 안 짝수 범위
+    s.on_hotkey("record");
+    s.capture_input(CaptureInput::Down { x: 30, y: 30, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 200, y: 150 });
+    s.capture_input(CaptureInput::Move { x: 331, y: 232 });
+    s.capture_input(CaptureInput::Up { x: 331, y: 232, button: 0 });
+    match last_target(&w) {
+        RecTarget::Region { monitor_id: 0, rect } => assert!(rect.w % 2 == 0 && rect.h % 2 == 0 && rect.w >= 290 && rect.h >= 190, "{rect:?}"),
+        t => panic!("범위여야 함: {t:?}"),
+    }
+    s.stop_recording();
+    assert_eq!(w.recorder.0.lock().unwrap().stopped, 3);
+}
+
+#[test]
+fn 녹화_섬은_1초마다_경과를_보이고_중지하면_이름_규칙으로_저장() {
+    let w = FakeWorld::new();
+    w.recorder.0.lock().unwrap().bytes = 18 * 1_048_576;
+    w.recorder.0.lock().unwrap().elapsed_ms = 42_300;
+    let mut s = service(&w);
+    // 첫 녹화: 안내 한 줄 → 기록(설정 되돌리기에는 안 남김)
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    let first = w.last_island().unwrap();
+    assert_eq!((first.variant.as_deref(), first.text.as_str()), (Some("record"), "그리기도 녹화 · 안내는 제외"));
+    assert_eq!(first.button.as_ref().map(|b| b.action.as_str()), Some("record.stop"));
+    assert_eq!(first.button_key.as_deref(), Some("F3"));
+    assert!(first.mic_off);
+    assert!(s.settings().bool("record.firstHintDone"));
+    assert!(!s.can_undo());
+    let t0 = s.clock_ms();
+    let n = w.islands().len();
+    s.tick_at(t0 + 1_500);
+    assert_eq!(w.islands().len(), n, "첫 안내 2초 동안은 덮지 않음");
+    s.tick_at(t0 + 2_600);
+    let ev = w.last_island().unwrap();
+    assert_eq!(ev.text, "녹화 중");
+    assert!(ev.value.as_deref().unwrap().starts_with("00:02 · 1920×1080 · 30fps"), "{:?}", ev.value);
+    s.stop_recording();
+    let ev = w.last_island().unwrap();
+    assert_eq!((ev.kind, ev.value.as_deref()), (IslandKind::Result, Some("00:42 · 18 MB")));
+    // 저장 폴더를 비워 두면(기본) 사진 폴더 — 그 자리를 알린다
+    assert_eq!(ev.text, "사진 폴더에 저장했어요");
+    assert_eq!(ev.button.as_ref().map(|b| b.action.as_str()), Some("folder.open"));
+    let b = w.recorder.0.lock().unwrap();
+    assert_eq!(b.kept.len(), 1);
+    assert_eq!(b.kept[0].2, "Shookshok_20260304_090507", "캡처와 같은 이름 규칙");
+    assert!(b.temp_files.is_empty(), "임시 파일은 옮겨짐");
+}
+
+#[test]
+fn 작은_녹화_저장_결과는_한국어와_영어에서_kb를_표시한다() {
+    for (lang, title) in [("ko", "사진 폴더에 저장했어요"), ("en", "Saved to Pictures")] {
+        let w = FakeWorld::new();
+        w.recorder.0.lock().unwrap().bytes = 3816;
+        let mut s = service(&w);
+        assert!(s.update_setting("general.lang", &serde_json::json!(lang)).ok);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        s.stop_recording();
+        let ev = w.last_island().unwrap();
+        assert_eq!(ev.text, title);
+        assert!(ev.value.unwrap().ends_with(" · 3.7 KB"));
+    }
+}
+
+#[test]
+fn 녹화중_잠금_절전_모니터해제_자동중지_저장() {
+    for (ev, reason) in [(SystemEvent::Lock, "화면 잠김"), (SystemEvent::Suspend, "절전 전환")] {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        s.on_system_event(ev);
+        assert!(!s.recording_active(), "{ev:?}");
+        assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1, "{ev:?}: 임시 파일을 저장 폴더로");
+        let island = w.last_island().unwrap();
+        assert_eq!(island.kind, IslandKind::Result);
+        assert_eq!(island.text, "사진 폴더에 저장했어요");
+        assert!(island.detail.as_deref().is_some_and(|d| d.starts_with(reason)), "{:?}", island.detail);
+    }
+
+    // 배치 변경: 녹화하던 모니터가 그대로면(설정 바뀜 알림 등) 계속, 사라지면 저장
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    let n = w.islands().len();
+    s.on_system_event(SystemEvent::DisplayChange);
+    assert!(s.recording_active(), "같은 배치 → 계속");
+    assert_eq!(w.islands().len(), n, "'캡처를 닫았어요'를 띄우지 않음");
+    w.screen.0.lock().unwrap().layout = MonitorLayout::new(vec![Monitor { id: 0, bounds: PhysRect::new(1920, 0, 2880, 1800), work: PhysRect::new(1920, 0, 2880, 1728), scale: 1.5, primary: true }]);
+    s.on_system_event(SystemEvent::DisplayChange);
+    assert!(!s.recording_active());
+    let island = w.last_island().unwrap();
+    assert_eq!(island.text, "사진 폴더에 저장했어요");
+    assert!(island.detail.as_deref().is_some_and(|d| d.starts_with("화면이 바뀜")), "{:?}", island.detail);
+}
+
+#[test]
+fn 녹화중_f1_캡처_겹침_허용_및_임시파일_복구제안() {
+    let w = FakeWorld::new();
+    w.recorder.0.lock().unwrap().leftovers = vec![
+        Leftover { path: format!("{}/rec-1.mp4", ink_platform_fake::FAKE_TEMP_DIR), bytes: 10, playable: true },
+        Leftover { path: format!("{}/rec-2.mp4", ink_platform_fake::FAKE_TEMP_DIR), bytes: 10, playable: false },
+    ];
+    let mut s = service(&w);
+    assert_eq!(s.leftover_recordings().len(), 2);
+    // 첫 틱에 복구 제안(창이 다 만들어진 뒤)
+    s.tick_at(s.clock_ms());
+    let ev = w.last_island().unwrap();
+    assert_eq!(ev.text, "저장 못 한 녹화가 2개예요");
+    assert_eq!(ev.button.as_ref().map(|b| b.action.as_str()), Some("record.recoverSave"));
+    assert_eq!(ev.chip.as_ref().map(|b| b.action.as_str()), Some("record.recoverDelete"));
+    assert_eq!(ev.detail.as_deref(), Some("재생되지 않을 수도 있어요"));
+    let n = w.islands().len();
+    s.tick_at(s.clock_ms());
+    assert_eq!(w.islands().len(), n, "한 번만");
+    s.recover_leftovers(true);
+    assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 2);
+    assert_eq!(w.last_island().unwrap().text, "녹화 2개를 저장했어요");
+    assert!(s.leftover_recordings().is_empty());
+
+    // 녹화 중 F1 → 캡처 정상(녹화 계속), 끝나면 녹화 상태로
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    assert!(matches!(s.mode(), Mode::Capture { kind: CaptureKind::Region, .. }));
+    assert!(s.recording_active());
+    s.capture_input(CaptureInput::Command { name: "copy".into() });
+    assert!(matches!(s.mode(), Mode::Recording { .. }), "캡처가 끝나면 녹화로 돌아옴");
+    assert!(s.recording_active());
+    assert_eq!(w.recorder.0.lock().unwrap().stopped, 0);
+    // 다른 모드가 섬을 쓰는 중에는 녹화 섬으로 덮지 않음 → 돌아오면 다시
+    let t = s.clock_ms() + 5_000;
+    s.tick_at(t);
+    assert_eq!(w.last_island().unwrap().text, "녹화 중");
+    // 녹화 중 F3 고르기를 띄우지 않고 중지
+    assert_eq!(s.on_hotkey("record"), HotkeyOutcome::Captured);
+    assert!(!s.recording_active());
+    assert_eq!(s.mode(), Mode::Idle);
+}
+
+#[test]
+fn 시작_실패_스스로_멈춤_버리기_마이크_공간_안내() {
+    let w = FakeWorld::new();
+    w.recorder.0.lock().unwrap().fail_start = Some("MF_E_TOPO_CODEC_NOT_FOUND".into());
+    let mut s = service(&w);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(w.last_island().unwrap().text, "녹화를 시작하지 못했어요");
+    assert!(!s.state().recording.active);
+    assert_eq!(s.mode(), Mode::Idle);
+
+    // 창이 닫혀 녹화기가 스스로 멈춤 → 저장
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    w.recorder.0.lock().unwrap().failure = Some(REC_WINDOW_CLOSED.into());
+    s.tick();
+    assert!(!s.recording_active());
+    let island = w.last_island().unwrap();
+    assert_eq!(island.text, "사진 폴더에 저장했어요");
+    assert!(island.detail.as_deref().is_some_and(|d| d.starts_with("창 닫힘")), "{:?}", island.detail);
+
+    // 버리기 → 임시 파일 지움
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    s.discard_recording();
+    assert_eq!(w.last_island().unwrap().text, "녹화를 버렸어요");
+    assert_eq!(w.recorder.0.lock().unwrap().aborted, 1);
+
+    // 마무리 실패 → 임시 파일 보존 안내
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    w.recorder.0.lock().unwrap().fail_stop = Some("finalize".into());
+    s.stop_recording();
+    assert_eq!(w.last_island().unwrap().text, "녹화를 마무리하지 못했어요");
+    assert!(!w.recorder.0.lock().unwrap().temp_files.is_empty(), "다음 시작 때 복구");
+
+    // 마이크를 켰지만 녹화기가 못 하면 끄고 한 번 알림 · 남은 공간이 10분을 못 채우면 알리고 그대로 시작
+    assert!(s.update_setting("record.mic", &serde_json::json!(true)).ok);
+    w.recorder.0.lock().unwrap().free = Some(100_000_000);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    let texts: Vec<String> = w.islands().iter().rev().take(3).map(|e| e.text.clone()).collect();
+    assert!(texts.contains(&"마이크 녹음은 준비 중이에요".to_string()), "{texts:?}");
+    assert!(texts.contains(&"남은 공간이 2분 정도예요".to_string()), "{texts:?}");
+    assert!(s.recording_active());
+    assert_eq!(w.recorder.0.lock().unwrap().started.last().unwrap().mic_device, None);
+    s.stop_recording();
+}
+
+#[test]
+fn 녹화기가_없는_곳은_안내만() {
+    let w = FakeWorld::new();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(w.last_island().unwrap().text, "화면 녹화를 지원하지 않아요");
+    assert!(!s.recording_active());
+}
+
+#[test]
+fn 녹화중_alt1_판서_겹침_허용_끝나면_녹화로() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert!(matches!(s.mode(), Mode::Recording { .. }));
+    // Alt+1 = 녹화를 끊지 않고 그 위에서 판서
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Draw { .. }), "{:?}", s.mode());
+    assert!(s.recording_active());
+    // 판서를 끝내면 녹화 상태로 돌아온다
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Recording { .. }), "{:?}", s.mode());
+    assert!(s.recording_active());
+    assert_eq!(w.recorder.0.lock().unwrap().stopped, 0);
+    s.on_hotkey("record");
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(w.recorder.0.lock().unwrap().stopped, 1);
+}
+
+#[test]
+fn 마이크_켬_권한없음_장치없음_흐름() {
+    // 1) 마이크 지원 + 권한 허용 + 장치 지정 → mic_on=true, mic_supported=true, 녹화 섬 mic_off=false
+    let w = FakeWorld::new();
+    {
+        let mut r = w.recorder.0.lock().unwrap();
+        r.mic = true;
+        r.mic_access = MicAccess::Granted;
+        r.audio_inputs = vec![("usb-1".into(), "USB 마이크".into())];
+    }
+    let mut s = InkService::new(w.ports(), Platform::Mac, "test");
+    s.start();
+    w.install_recorder(&mut s);
+    assert_eq!(s.audio_inputs(), vec![("usb-1".into(), "USB 마이크".into())]);
+    assert!(s.state().recording.mic_supported);
+    assert!(s.update_setting("record.mic", &serde_json::json!(true)).ok);
+    assert!(s.update_setting("record.micDevice", &serde_json::json!("usb-1")).ok);
+
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(w.recorder.0.lock().unwrap().started.last().unwrap().mic_device.as_deref(), Some("usb-1"));
+    assert!(s.state().recording.mic_on);
+    let mode_island = w.islands().into_iter().rev().find(|e| e.variant.as_deref() == Some("record")).unwrap();
+    assert!(!mode_island.mic_off);
+    s.stop_recording();
+
+    // 2) 미결정(NotDetermined) → 권한 요청 한 번 + 영상만 녹화 계속 + 안내 섬
+    w.recorder.0.lock().unwrap().mic_access = MicAccess::NotDetermined;
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(w.recorder.0.lock().unwrap().mic_requests, 1);
+    assert_eq!(w.recorder.0.lock().unwrap().started.last().unwrap().mic_device, None);
+    assert!(!s.state().recording.mic_on);
+    assert!(s.recording_active());
+    let notice = w.last_island().unwrap();
+    assert_eq!(notice.text, "마이크 권한이 필요해요");
+    assert_eq!(notice.detail.as_deref(), Some("영상만 녹화해요"));
+    assert_eq!(notice.button.as_ref().map(|b| b.action.as_str()), Some(ACTION_PERM_MIC));
+    s.stop_recording();
+
+    // 3) 거부(Denied) → 요청 없이 바로 안내 섬 + 영상만 녹화 계속
+    w.recorder.0.lock().unwrap().mic_access = MicAccess::Denied;
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(w.recorder.0.lock().unwrap().mic_requests, 1, "거부 상태에서는 다시 요청하지 않음");
+    assert!(!s.state().recording.mic_on);
+    assert!(s.recording_active());
+    assert_eq!(w.last_island().unwrap().text, "마이크 권한이 필요해요");
+    s.stop_recording();
+
+    // 4) 허용되었지만 장치 연결 해제·시작 실패로 어댑터가 mic_active=Some(false) 반환 → 안내 섬 + 영상만 녹화 계속
+    {
+        let mut r = w.recorder.0.lock().unwrap();
+        r.mic_access = MicAccess::Granted;
+        r.mic_active_override = Some(false);
+    }
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert!(!s.state().recording.mic_on);
+    assert!(s.recording_active());
+    let unavailable = w.last_island().unwrap();
+    assert_eq!(unavailable.text, "마이크를 찾지 못했어요");
+    assert_eq!(unavailable.detail.as_deref(), Some("영상만 녹화해요"));
+    s.stop_recording();
+}
+
+#[test]
+fn 창_추적_녹화_꺾쇠_이동_숨김_및_미지원_어댑터() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+
+    // 어댑터에서 위치가 아직 오지 않은 동안에는 꺾쇠를 표시하지 않는다.
+    s.on_hotkey("record");
+    s.capture_input(CaptureInput::Move { x: 420, y: 320 });
+    click(&mut s, 420, 320);
+    s.tick();
+    assert!(w.notifier.0.lock().unwrap().record_frames.is_empty());
+
+    // 창 위치가 오면 꺾쇠 표시 → 중복은 무시 → 이동/크기 변경 → 최소화(None) → 복원
+    let r1 = PhysRect::new(100, 100, 1200, 800);
+    let r2 = PhysRect::new(240, 180, 900, 600);
+    w.recorder.0.lock().unwrap().window_rect = Some(Some(r1));
+    s.tick();
+    w.recorder.0.lock().unwrap().window_rect = Some(Some(r1));
+    s.tick();
+    w.recorder.0.lock().unwrap().window_rect = Some(Some(r2));
+    s.tick();
+    w.recorder.0.lock().unwrap().window_rect = Some(None);
+    s.tick();
+    w.recorder.0.lock().unwrap().window_rect = Some(None);
+    s.tick();
+    w.recorder.0.lock().unwrap().window_rect = Some(Some(r1));
+    s.tick();
+    assert_eq!(w.notifier.0.lock().unwrap().record_frames, vec![Some(r1), Some(r2), None, Some(r1)]);
+
+    // 중지 뒤에는 무시
+    s.stop_recording();
+    s.on_tracked_window_rect(Some(r2));
+    assert_eq!(w.notifier.0.lock().unwrap().record_frames.len(), 4);
+}
+
+#[test]
+fn 잠금_절전_자동중지_사유_섬은_풀림_재개때_다시_표시한다() {
+    for (ev, resume_ev, reason) in [
+        (SystemEvent::Lock, SystemEvent::Unlock, "화면 잠김"),
+        (SystemEvent::Suspend, SystemEvent::Resume, "절전 전환"),
+    ] {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        s.on_system_event(ev);
+        assert!(!s.recording_active(), "{ev:?}");
+        let immediate = w.last_island().unwrap();
+        assert_eq!(immediate.kind, IslandKind::Result);
+        assert!(immediate.detail.as_deref().is_some_and(|d| d.starts_with(reason)), "{:?}", immediate.detail);
+
+        // 잠금 해제·절전 복귀 시 같은 사유 섬을 4초 동안 다시 띄운다.
+        s.on_system_event(resume_ev);
+        let resumed = w.last_island().unwrap();
+        assert_eq!(resumed.kind, IslandKind::Result);
+        assert_eq!(resumed.duration_ms, Some(4000));
+        assert!(resumed.detail.as_deref().is_some_and(|d| d.starts_with(reason)), "{:?}", resumed.detail);
+
+        // 두 번째 복귀 이벤트에서는 중복으로 띄우지 않는다.
+        let count_before = w.islands().len();
+        s.on_system_event(resume_ev);
+        assert_eq!(w.islands().len(), count_before);
+    }
+}
+
+#[test]
+fn f2_모드별_결과_전용폴더_제자리변형_다른이름저장_꺼짐설정을_검증한다() {
+    use serde_json::json;
+
+    // 1) F2 quickMode = "screen" + quickResult = "save" + quickFolder 상속 vs 전용 경로
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.update_setting("output.folder", &json!("D:\\Cap\\Default")).ok);
+    assert!(s.update_setting("capture.quickResult", &json!("save")).ok);
+    // quickFolder 비움 → output.folder 상속
+    s.on_hotkey("window");
+    assert!(w.desk.0.lock().unwrap().images.is_empty());
+    assert_eq!(w.desk.0.lock().unwrap().saved.len(), 1);
+    assert_eq!(w.desk.0.lock().unwrap().saved[0].0, "D:\\Cap\\Default");
+    let toast = w.last_capture_toast().unwrap();
+    assert_eq!(toast.kind, CaptureToastKind::Save);
+    assert_eq!(toast.source, CaptureToastSource::QuickScreen);
+    assert_eq!(toast.target_folder, "D:\\Cap\\Default");
+    assert!(!toast.morphed);
+
+    // 카드 내 [클립보드에 복사] → 제자리 변형(Both, morphed: true)
+    s.copy_last();
+    assert_eq!(w.desk.0.lock().unwrap().images.len(), 1);
+    let morphed_copy = w.last_capture_toast().unwrap();
+    assert_eq!(morphed_copy.kind, CaptureToastKind::Both);
+    assert!(morphed_copy.morphed);
+
+    // quickFolder 별도 지정 + quickMode = "active" + fallback handle 지원
+    assert!(s.update_setting("capture.quickFolder", &json!("D:\\Cap\\Quick")).ok);
+    assert!(s.update_setting("capture.quickMode", &json!("active")).ok);
+    assert!(s.update_setting("capture.quickResult", &json!("copy")).ok);
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(320, 200, 180));
+    s.trigger_quick_capture(Some(1));
+    let active_toast = w.last_capture_toast().unwrap();
+    assert_eq!((active_toast.kind, active_toast.source, active_toast.width, active_toast.height), (CaptureToastKind::Copy, CaptureToastSource::ActiveWindow, 320, 200));
+    assert_eq!(active_toast.target_folder, "D:\\Cap\\Quick");
+
+    // 카드 내 [파일로 저장] → quickFolder로 저장 후 제자리 변형
+    s.save_last();
+    assert_eq!(w.desk.0.lock().unwrap().saved.last().map(|v| v.0.as_str()), Some("D:\\Cap\\Quick"));
+    let morphed_save = w.last_capture_toast().unwrap();
+    assert_eq!(morphed_save.kind, CaptureToastKind::Both);
+    assert!(morphed_save.morphed);
+
+    // 2) 일회성 [다른 위치…] 저장은 설정 폴더를 건드리지 않는다
+    assert!(s.update_setting("capture.quickMode", &json!("screen")).ok);
+    s.on_hotkey("window");
+    let suggestion = s.last_save_suggestion().unwrap();
+    assert_eq!(suggestion.0, "D:\\Cap\\Quick");
+    assert!(suggestion.1.ends_with(".png"));
+    s.save_last_to_path("E:\\OneOff\\custom_shot.png");
+    assert_eq!(s.settings().str("output.folder"), "D:\\Cap\\Default");
+    assert_eq!(s.settings().str("capture.quickFolder"), "D:\\Cap\\Quick");
+    assert_eq!(s.last_saved_path().as_deref(), Some("E:\\OneOff\\custom_shot.png"));
+    let oneoff_toast = w.last_capture_toast().unwrap();
+    assert_eq!(oneoff_toast.kind, CaptureToastKind::Both);
+    assert!(oneoff_toast.morphed);
+    assert_eq!(oneoff_toast.target_folder, "E:\\OneOff");
+    assert_eq!(oneoff_toast.saved_name.as_deref(), Some("custom_shot.png"));
+
+    // 3) 시스템 사건·새 모드 진입 시 프리뷰 카드 닫힘
+    s.on_system_event(SystemEvent::Lock);
+    assert_eq!(w.capture_toast_events().last().unwrap(), &None);
+
+    // 4) toastDuration = "off"면 성공 프리뷰는 억제하지만, 오류는 상단 섬으로 반드시 알린다
+    assert!(s.update_setting("capture.toastDuration", &json!("off")).ok);
+    let toasts_before = w.capture_toast_events().len();
+    s.on_hotkey("window");
+    assert_eq!(w.capture_toast_events().len(), toasts_before, "off일 때는 성공 토스트 없음");
+    w.desk.0.lock().unwrap().clipboard_locked = true;
+    s.on_hotkey("window");
+    assert_eq!((w.last_island().unwrap().kind, w.last_island().unwrap().text.as_str()), (IslandKind::Problem, "복사하지 못했어요"));
+}
+
+#[test]
+fn f2_연속_캡처는_토스트를_제자리에서_갱신하고_셔터플래시와_찰칵소리를_실행한다() {
+    use serde_json::json;
+
+    let w = FakeWorld::new();
+    colored_frames(&w);
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(300, 200, 150));
+    let mut s = service(&w);
+
+    // 1) F1 영역 캡처 완료: 잔상(flash=false) + 토스트, sound=false → 0회
+    s.on_hotkey("region");
+    click(&mut s, 400, 300);
+    s.capture_input(CaptureInput::Command { name: "copy".into() });
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 0);
+    assert_eq!(w.overlay.0.lock().unwrap().afterimages.len(), 1);
+    assert!(!w.overlay.0.lock().unwrap().afterimages[0].2, "F1은 일반 잔상");
+    let first_toast = w.last_capture_toast().unwrap();
+
+    // 2) F1 뒤 F2(screen) 즉시 실행: 중간에 None(닫힘) 없이 새 토스트 + 셔터 플래시 + 캐시 해제 + sound 켜면 재생
+    assert!(s.update_setting("capture.sound", &json!(true)).ok);
+    let cancels_before = w.overlay.0.lock().unwrap().afterimage_cancels;
+    s.on_hotkey("window");
+    let toasts = w.capture_toast_events();
+    assert!(!toasts.iter().any(|t| t.is_none()), "F2 직전 불필요한 None 토스트가 없어야 함: {toasts:?}");
+    let second_toast = w.last_capture_toast().unwrap();
+    assert!(second_toast.id > first_toast.id);
+    assert_eq!(second_toast.source, CaptureToastSource::QuickScreen);
+    assert_eq!(w.overlay.0.lock().unwrap().afterimage_cancels, cancels_before + 1);
+    assert_eq!(w.overlay.0.lock().unwrap().afterimages.len(), 2);
+    assert!(w.overlay.0.lock().unwrap().afterimages[1].2, "F2 screen은 셔터 플래시");
+    assert_eq!(w.screen.0.lock().unwrap().cached_clears, 1);
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 1);
+
+    // 3) 구 id로 clear_capture_toast를 불러도 최신 토스트를 지우지 않는다
+    s.clear_capture_toast(Some(first_toast.id));
+    assert!(s.last_save_suggestion().is_some());
+    s.save_last();
+    let morphed_toast = w.last_capture_toast().unwrap();
+    assert!(morphed_toast.morphed, "모핑에서는 찰칵 소리 추가 안 함");
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 1);
+
+    // 4) F2(active) 및 Shift+F1도 셔터 플래시 + 찰칵 소리
+    s.capture_active_window();
+    assert!(w.overlay.0.lock().unwrap().afterimages.last().unwrap().2);
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 2);
+
+    s.capture_last_range();
+    assert!(w.overlay.0.lock().unwrap().afterimages.last().unwrap().2);
+    assert_eq!(w.screen.0.lock().unwrap().cached_clears, 2);
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 3);
+
+    // 5) 핀 고정 성공 시에도 찰칵 소리 1회
+    s.on_hotkey("region");
+    click(&mut s, 400, 300);
+    s.capture_input(CaptureInput::Command { name: "pin".into() });
+    assert_eq!(w.notifier.0.lock().unwrap().shutter_sounds, 4);
+
+    // 6) 판서(Draw) 중 Shift+F1 / F2 active 호출 시 판서 모드를 끝내고 즉시 캡처한다
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Draw { .. }));
+    s.capture_last_range();
+    assert_eq!(s.mode(), Mode::Idle);
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Draw { .. }));
+    s.capture_active_window();
+    assert_eq!(s.mode(), Mode::Idle);
+
+    // 7) 최신 id로 clear_capture_toast 호출 뒤에는 dismiss_capture_toast가 None을 추가 발행하지 않는다
+    let current_id = w.last_capture_toast().unwrap().id;
+    let count_before = w.capture_toast_events().len();
+    s.clear_capture_toast(Some(current_id));
+    s.dismiss_capture_toast();
+    assert_eq!(w.capture_toast_events().len(), count_before);
+}
+
+#[test]
+fn 활성_창_캡처에서_화면_기록_권한_없음은_권한_안내를_띄운다() {
+    let w = FakeWorld::new();
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    w.screen.0.lock().unwrap().window_shots.insert(1, Err(format!("{NO_SCREEN_PERMISSION}: denied")));
+    let mut s = service(&w);
+    s.capture_active_window();
+    let island = w.last_island().unwrap();
+    assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면 기록 권한이 필요해요"));
+}

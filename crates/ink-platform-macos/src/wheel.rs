@@ -1,0 +1,605 @@
+//! 실시간 확대 중 휠·Esc 가로채기(M13, R-ZOOM-2): `CGEventTap`(손쉬운 사용 필요).
+//! 확대 모니터 안에서 Shift 없이 굴리면 먹고 배율로 넘긴다. Shift+휠·모니터 밖은 아래 앱으로 그대로.
+//! 마우스 휠(줄 단위)은 한 줄 = 한 칸(격자), 트랙패드(연속)는 40 pt = 한 칸의 소수배(연속 배율).
+//! 부호는 서비스 규약(`ZoomInput::Wheel`): 위로 굴림(사건 값 +) = 음수 = 더 확대.
+//! 보조 키 없는 Esc도 먹고 끝내기로 넘긴다 — 전역 단축키(Esc)가 다른 앱과 겹쳐 등록되지 않았을 때의 대비.
+//! 탭은 전용 스레드의 실행 고리에서 돈다(메인 스레드가 바빠도 휠이 늦지 않게). 권한이 없으면 만들지 못하고 None.
+
+use crate::coords::Space;
+use ink_domain::geometry::{PhysPoint, PhysRect};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+type CFTypeRef = *const c_void;
+type Callback = Arc<dyn Fn(TapEvent) + Send + Sync>;
+
+/// 탭이 넘기는 것.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TapEvent {
+    /// 마우스 휠 칸(음수 = 위 = 더 확대)
+    Notches { dy: i32, session: u64, cursor: PhysPoint },
+    /// 트랙패드 연속 스크롤(칸의 소수배, 부호 같음)
+    Scroll { notches: f64, session: u64, cursor: PhysPoint },
+    /// 좌클릭 고정
+    Lock { session: u64, cursor: PhysPoint },
+    /// 우클릭 해제
+    Unlock { session: u64, cursor: PhysPoint },
+    /// 보조 키 없는 Esc
+    Escape { session: u64 },
+}
+
+/// 트랙패드 연속 스크롤에서 한 칸으로 볼 포인트(판서 휠 문턱과 같음).
+const POINTS_PER_NOTCH: f64 = 40.0;
+const LEFT_MOUSE_DOWN: u32 = 1;
+const LEFT_MOUSE_UP: u32 = 2;
+const RIGHT_MOUSE_DOWN: u32 = 3;
+const RIGHT_MOUSE_UP: u32 = 4;
+const KEY_DOWN: u32 = 10;
+const SCROLL_WHEEL: u32 = 22;
+const FIELD_KEYCODE: u32 = 9;
+const KEY_ESCAPE: i64 = 53;
+/// Shift·Control·Option·Command
+const FLAG_MODIFIERS: u64 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000 | 0x0010_0000;
+const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+const TAP_DISABLED_BY_USER: u32 = 0xFFFF_FFFF;
+const FIELD_DELTA_AXIS1: u32 = 11;
+const FIELD_POINT_DELTA_AXIS1: u32 = 96;
+const FIELD_IS_CONTINUOUS: u32 = 88;
+const FLAG_SHIFT: u64 = 0x0002_0000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, callback: extern "C" fn(CFTypeRef, u32, CFTypeRef, *mut c_void) -> CFTypeRef, user: *mut c_void) -> CFTypeRef;
+    fn CGEventTapEnable(tap: CFTypeRef, enable: bool);
+    fn CGEventGetIntegerValueField(event: CFTypeRef, field: u32) -> i64;
+    fn CGEventGetFlags(event: CFTypeRef) -> u64;
+    fn CGEventGetLocation(event: CFTypeRef) -> CGPoint;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFRunLoopCommonModes: CFTypeRef;
+    fn CFMachPortCreateRunLoopSource(alloc: CFTypeRef, port: CFTypeRef, order: isize) -> CFTypeRef;
+    fn CFRunLoopGetCurrent() -> CFTypeRef;
+    fn CFRunLoopAddSource(rl: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
+    fn CFRunLoopRun();
+    fn CFRunLoopStop(rl: CFTypeRef);
+    fn CFRelease(cf: CFTypeRef);
+}
+
+pub const TRANSITION_TIMEOUT_MS: u64 = 500;
+pub const RIGHT_DEBOUNCE_MS: u64 = 220;
+
+fn monotonic_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookMode {
+    Active = 0,
+    Transitioning = 1,
+    Paused = 2,
+}
+
+impl HookMode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Transitioning,
+            2 => Self::Paused,
+            _ => Self::Active,
+        }
+    }
+}
+
+/// 맥 클릭/휠/Esc 결정 상태 기계(3-State `Active` / `Transitioning` / `Paused`).
+pub struct TapMachine {
+    monitor: PhysRect,
+    mode: HookMode,
+    swallow_left_up: bool,
+    swallow_right_up: bool,
+    transition_since_ms: Option<u64>,
+    right_debounce_until_ms: u64,
+}
+
+impl TapMachine {
+    pub fn new(monitor: PhysRect) -> Self {
+        Self {
+            monitor,
+            mode: HookMode::Active,
+            swallow_left_up: false,
+            swallow_right_up: false,
+            transition_since_ms: None,
+            right_debounce_until_ms: 0,
+        }
+    }
+
+    pub fn mode(&self) -> HookMode {
+        self.mode
+    }
+
+    pub fn set_transitioning(&mut self, now_ms: u64) {
+        self.mode = HookMode::Transitioning;
+        self.transition_since_ms = Some(now_ms);
+    }
+
+    pub fn set_active(&mut self) {
+        self.mode = HookMode::Active;
+        self.transition_since_ms = None;
+    }
+
+    pub fn mark_draw_visible(&mut self) {
+        // `swallow_left_up` 유지(500 ms 홀드 LeftUp 흡수용).
+        self.mode = HookMode::Paused;
+        self.transition_since_ms = None;
+    }
+
+    pub fn arm_return_from_draw(&mut self, now_ms: u64) {
+        self.mode = HookMode::Active;
+        self.transition_since_ms = None;
+        self.swallow_right_up = true;
+        self.right_debounce_until_ms = now_ms.saturating_add(RIGHT_DEBOUNCE_MS);
+    }
+
+    pub fn arm_return_from_draw_until(&mut self, until_ms: u64) {
+        self.mode = HookMode::Active;
+        self.transition_since_ms = None;
+        self.swallow_right_up = true;
+        self.right_debounce_until_ms = until_ms;
+    }
+
+    fn effective_mode(&mut self, now_ms: u64) -> HookMode {
+        if self.mode == HookMode::Transitioning {
+            if let Some(since) = self.transition_since_ms {
+                if now_ms.saturating_sub(since) >= TRANSITION_TIMEOUT_MS {
+                    self.mode = HookMode::Paused;
+                    self.transition_since_ms = None;
+                }
+            }
+        }
+        self.mode
+    }
+
+    pub fn should_intercept_key(&mut self, draining: bool, now_ms: u64) -> bool {
+        !draining && self.effective_mode(now_ms) == HookMode::Active
+    }
+
+    /// 반환: `(이벤트를 삼킬지, 휠 이벤트를 발행할지)`.
+    pub fn should_intercept_scroll(&mut self, cursor: PhysPoint, shift: bool, draining: bool, now_ms: u64) -> (bool, bool) {
+        if draining || shift || !self.monitor.contains(cursor) {
+            return (false, false);
+        }
+        match self.effective_mode(now_ms) {
+            HookMode::Active => (true, true),
+            HookMode::Transitioning => (true, false),
+            HookMode::Paused => (false, false),
+        }
+    }
+
+    pub fn on_button(&mut self, kind: u32, cursor: PhysPoint, session: u64, draining: bool) -> (bool, Option<TapEvent>) {
+        self.on_button_at(kind, cursor, session, draining, 0)
+    }
+
+    pub fn on_button_at(&mut self, kind: u32, cursor: PhysPoint, session: u64, draining: bool, now_ms: u64) -> (bool, Option<TapEvent>) {
+        if draining {
+            return match kind {
+                LEFT_MOUSE_UP if std::mem::take(&mut self.swallow_left_up) => (true, None),
+                RIGHT_MOUSE_UP if std::mem::take(&mut self.swallow_right_up) => (true, None),
+                _ => (false, None),
+            };
+        }
+
+        match self.effective_mode(now_ms) {
+            HookMode::Transitioning => match kind {
+                LEFT_MOUSE_DOWN => {
+                    if self.monitor.contains(cursor) {
+                        self.swallow_left_up = true;
+                        (true, None)
+                    } else {
+                        (false, None)
+                    }
+                }
+                LEFT_MOUSE_UP => (std::mem::take(&mut self.swallow_left_up), None),
+                RIGHT_MOUSE_DOWN => {
+                    if self.monitor.contains(cursor) {
+                        self.swallow_right_up = true;
+                        (true, None)
+                    } else {
+                        (false, None)
+                    }
+                }
+                RIGHT_MOUSE_UP => (std::mem::take(&mut self.swallow_right_up), None),
+                _ => (false, None),
+            },
+            HookMode::Paused => match kind {
+                LEFT_MOUSE_UP => (std::mem::take(&mut self.swallow_left_up), None),
+                RIGHT_MOUSE_UP => (std::mem::take(&mut self.swallow_right_up), None),
+                _ => (false, None),
+            },
+            HookMode::Active => match kind {
+                LEFT_MOUSE_DOWN => {
+                    if !self.monitor.contains(cursor) {
+                        return (false, None);
+                    }
+                    self.swallow_left_up = true;
+                    self.mode = HookMode::Transitioning;
+                    self.transition_since_ms = Some(now_ms);
+                    (true, Some(TapEvent::Lock { session, cursor }))
+                }
+                LEFT_MOUSE_UP => (std::mem::take(&mut self.swallow_left_up), None),
+                RIGHT_MOUSE_DOWN => {
+                    if !self.monitor.contains(cursor) && now_ms >= self.right_debounce_until_ms {
+                        return (false, None);
+                    }
+                    self.swallow_right_up = true;
+                    // LiveZoom에서는 우클릭 시 배경 앱 컨텍스트 메뉴만 차단한다(Unlock 미발행).
+                    (true, None)
+                }
+                RIGHT_MOUSE_UP => (std::mem::take(&mut self.swallow_right_up), None),
+                _ => (false, None),
+            },
+        }
+    }
+
+    pub fn pending_ups_mask(&self) -> u8 {
+        u8::from(self.swallow_left_up) | (u8::from(self.swallow_right_up) << 1)
+    }
+}
+
+struct Ctx {
+    cb: Callback,
+    machine: TapMachine,
+    space: Space,
+    session: Arc<AtomicU64>,
+    draining: Arc<AtomicBool>,
+    pending_ups: Arc<AtomicU8>,
+    mode: Arc<AtomicU8>,
+    host_epoch: Arc<AtomicU64>,
+    last_epoch: u64,
+    transition_at: Arc<AtomicU64>,
+    arm_right_up: Arc<AtomicBool>,
+    right_debounce_until: Arc<AtomicU64>,
+    tap: CFTypeRef,
+}
+
+impl Ctx {
+    fn sync_host_state(&mut self) {
+        let epoch = self.host_epoch.load(Ordering::Acquire);
+        if epoch == self.last_epoch {
+            return;
+        }
+        self.last_epoch = epoch;
+        if self.arm_right_up.swap(false, Ordering::SeqCst) {
+            self.machine.arm_return_from_draw_until(self.right_debounce_until.load(Ordering::SeqCst));
+        }
+        match HookMode::from_u8(self.mode.load(Ordering::Acquire)) {
+            HookMode::Active => {
+                if self.machine.mode() != HookMode::Active {
+                    self.machine.set_active();
+                }
+            }
+            HookMode::Transitioning => {
+                if self.machine.mode() == HookMode::Active {
+                    self.machine.set_transitioning(self.transition_at.load(Ordering::SeqCst));
+                }
+            }
+            HookMode::Paused => self.machine.mark_draw_visible(),
+        }
+    }
+}
+
+/// 쥐고 있는 동안 탭이 돈다. 놓으면(Drop) 실행 고리를 멈추고 스레드가 끝난다.
+pub struct WheelTap {
+    run_loop: usize,
+    draining: Arc<AtomicBool>,
+    pending_ups: Arc<AtomicU8>,
+    mode: Arc<AtomicU8>,
+    host_epoch: Arc<AtomicU64>,
+    transition_at: Arc<AtomicU64>,
+    arm_right_up: Arc<AtomicBool>,
+    right_debounce_until: Arc<AtomicU64>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WheelTap {
+    pub fn set_transitioning(&self) {
+        self.transition_at.store(monotonic_ms(), Ordering::SeqCst);
+        self.mode.store(HookMode::Transitioning as u8, Ordering::SeqCst);
+        self.host_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn mark_draw_visible(&self) {
+        self.mode.store(HookMode::Paused as u8, Ordering::SeqCst);
+        self.host_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn arm_return_from_draw(&self) {
+        let until = monotonic_ms().saturating_add(RIGHT_DEBOUNCE_MS);
+        self.right_debounce_until.store(until, Ordering::SeqCst);
+        self.arm_right_up.store(true, Ordering::SeqCst);
+        self.mode.store(HookMode::Active as u8, Ordering::SeqCst);
+        self.host_epoch.fetch_add(1, Ordering::Release);
+    }
+}
+
+extern "C" fn tap_cb(_proxy: CFTypeRef, kind: u32, event: CFTypeRef, user: *mut c_void) -> CFTypeRef {
+    // SAFETY: user는 이 탭의 스레드가 쥔 Ctx(탭이 사는 동안 유효), 이 콜백은 그 스레드에서만 불린다.
+    let ctx = unsafe { &mut *(user as *mut Ctx) };
+    if kind == TAP_DISABLED_BY_TIMEOUT || kind == TAP_DISABLED_BY_USER {
+        // SAFETY: 살아 있는 탭을 다시 켠다.
+        unsafe { CGEventTapEnable(ctx.tap, true) };
+        return event;
+    }
+    let now_ms = monotonic_ms();
+    ctx.sync_host_state();
+    let draining = ctx.draining.load(Ordering::SeqCst);
+    if kind == KEY_DOWN {
+        if !ctx.machine.should_intercept_key(draining, now_ms) {
+            return event;
+        }
+        // SAFETY: 살아 있는 사건의 값 읽기.
+        let (code, flags) = unsafe { (CGEventGetIntegerValueField(event, FIELD_KEYCODE), CGEventGetFlags(event)) };
+        if code == KEY_ESCAPE && flags & FLAG_MODIFIERS == 0 {
+            let session = ctx.session.load(Ordering::SeqCst);
+            (ctx.cb)(TapEvent::Escape { session });
+            return std::ptr::null();
+        }
+        return event;
+    }
+    if matches!(kind, LEFT_MOUSE_DOWN | LEFT_MOUSE_UP | RIGHT_MOUSE_DOWN | RIGHT_MOUSE_UP) {
+        // SAFETY: 살아 있는 사건의 위치 읽기.
+        let at = unsafe { CGEventGetLocation(event) };
+        let cursor = ctx.space.to_phys(at.x, at.y);
+        let session = ctx.session.load(Ordering::SeqCst);
+        let (eat, maybe_ev) = ctx.machine.on_button_at(kind, cursor, session, draining, now_ms);
+        ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
+        if let Some(ev) = maybe_ev {
+            (ctx.cb)(ev);
+        }
+        return if eat { std::ptr::null() } else { event };
+    }
+    if kind != SCROLL_WHEEL {
+        return event;
+    }
+    // SAFETY: 살아 있는 사건의 값 읽기.
+    let (shift, at, continuous, lines, points) = unsafe {
+        (
+            CGEventGetFlags(event) & FLAG_SHIFT != 0,
+            CGEventGetLocation(event),
+            CGEventGetIntegerValueField(event, FIELD_IS_CONTINUOUS) != 0,
+            CGEventGetIntegerValueField(event, FIELD_DELTA_AXIS1),
+            CGEventGetIntegerValueField(event, FIELD_POINT_DELTA_AXIS1),
+        )
+    };
+    let cursor = ctx.space.to_phys(at.x, at.y);
+    let (eat, emit_ev) = ctx.machine.should_intercept_scroll(cursor, shift, draining, now_ms);
+    if !eat {
+        return event;
+    }
+    if emit_ev {
+        let session = ctx.session.load(Ordering::SeqCst);
+        if let Some(ev) = to_event(continuous, lines, points, session, cursor) {
+            (ctx.cb)(ev);
+        }
+    }
+    // 먹는다 — 아래 앱은 이 휠을 받지 않는다(0 값 사건 = 관성 끝 등도 함께)
+    std::ptr::null()
+}
+
+/// 스크롤 사건 값 → 서비스 입력(위 = 음수). 움직임이 없으면 None.
+pub fn to_event(continuous: bool, lines: i64, points: i64, session: u64, cursor: PhysPoint) -> Option<TapEvent> {
+    if continuous {
+        (points != 0).then(|| TapEvent::Scroll {
+            notches: -(points as f64) / POINTS_PER_NOTCH,
+            session,
+            cursor,
+        })
+    } else {
+        (lines != 0).then(|| TapEvent::Notches {
+            dy: -(lines.clamp(-100, 100) as i32),
+            session,
+            cursor,
+        })
+    }
+}
+
+/// 확대 모니터 `monitor`(물리 px)에서 휠·좌우 클릭·Esc를 가로챈다. 권한이 없으면 None.
+pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) + Send + Sync + 'static) -> Option<WheelTap> {
+    let (tx, rx) = mpsc::channel::<Option<usize>>();
+    let cb: Callback = Arc::new(cb);
+    let draining = Arc::new(AtomicBool::new(false));
+    let draining_bg = draining.clone();
+    let pending_ups = Arc::new(AtomicU8::new(0));
+    let pending_bg = pending_ups.clone();
+    let mode = Arc::new(AtomicU8::new(HookMode::Active as u8));
+    let mode_bg = mode.clone();
+    let host_epoch = Arc::new(AtomicU64::new(0));
+    let epoch_bg = host_epoch.clone();
+    let transition_at = Arc::new(AtomicU64::new(0));
+    let transition_bg = transition_at.clone();
+    let arm_right_up = Arc::new(AtomicBool::new(false));
+    let arm_bg = arm_right_up.clone();
+    let right_debounce_until = Arc::new(AtomicU64::new(0));
+    let debounce_bg = right_debounce_until.clone();
+    let space = crate::space();
+    let thread = std::thread::Builder::new()
+        .name("ink-zoom-wheel".into())
+        .spawn(move || {
+            let ctx = Box::into_raw(Box::new(Ctx {
+                cb,
+                machine: TapMachine::new(monitor),
+                space,
+                session,
+                draining: draining_bg,
+                pending_ups: pending_bg,
+                mode: mode_bg,
+                host_epoch: epoch_bg,
+                last_epoch: 0,
+                transition_at: transition_bg,
+                arm_right_up: arm_bg,
+                right_debounce_until: debounce_bg,
+                tap: std::ptr::null(),
+            }));
+            let mouse_mask = (1u64 << SCROLL_WHEEL)
+                | (1u64 << LEFT_MOUSE_DOWN)
+                | (1u64 << LEFT_MOUSE_UP)
+                | (1u64 << RIGHT_MOUSE_DOWN)
+                | (1u64 << RIGHT_MOUSE_UP);
+            // SAFETY: 세션 탭(1)·머리(0)·기본(0 = 고칠 수 있음). 콜백은 이 스레드 실행 고리에서 돈다.
+            // 키 사건을 못 받게 막혀 있으면(입력 모니터링) 스크롤·클릭만이라도.
+            let tap = unsafe {
+                let both = CGEventTapCreate(1, 0, 0, mouse_mask | (1u64 << KEY_DOWN), tap_cb, ctx as *mut c_void);
+                if both.is_null() {
+                    CGEventTapCreate(1, 0, 0, mouse_mask, tap_cb, ctx as *mut c_void)
+                } else {
+                    both
+                }
+            };
+            if tap.is_null() {
+                log::info!("zoom wheel tap unavailable (accessibility not granted?)");
+                // SAFETY: 위에서 만든 Box를 되돌려 놓는다.
+                drop(unsafe { Box::from_raw(ctx) });
+                let _ = tx.send(None);
+                return;
+            }
+            // SAFETY: 살아 있는 탭·실행 고리. 소스는 실행 고리가 쥔다.
+            unsafe {
+                (*ctx).tap = tap;
+                let src = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+                let rl = CFRunLoopGetCurrent();
+                CFRunLoopAddSource(rl, src, kCFRunLoopCommonModes);
+                CGEventTapEnable(tap, true);
+                let _ = tx.send(Some(rl as usize));
+                CFRunLoopRun();
+                CGEventTapEnable(tap, false);
+                CFRelease(src);
+                CFRelease(tap);
+                drop(Box::from_raw(ctx));
+            }
+        })
+        .ok()?;
+    match rx.recv() {
+        Ok(Some(rl)) => Some(WheelTap {
+            run_loop: rl,
+            draining,
+            pending_ups,
+            mode,
+            host_epoch,
+            transition_at,
+            arm_right_up,
+            right_debounce_until,
+            thread: Some(thread),
+        }),
+        _ => {
+            let _ = thread.join();
+            None
+        }
+    }
+}
+
+impl Drop for WheelTap {
+    fn drop(&mut self) {
+        self.draining.store(true, Ordering::SeqCst);
+        let rl = self.run_loop;
+        let Some(t) = self.thread.take() else { return };
+        if self.pending_ups.load(Ordering::SeqCst) == 0 {
+            // SAFETY: 그 스레드의 실행 고리를 멈춘다(다른 스레드에서 불러도 된다).
+            unsafe { CFRunLoopStop(rl as CFTypeRef) };
+            let _ = t.join();
+            return;
+        }
+        // 누른 채 종료 시 새 입력은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 실행 고리를 멈춘다.
+        let pending = self.pending_ups.clone();
+        let _ = std::thread::Builder::new().name("ink-tap-drain".into()).spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while pending.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            unsafe { CFRunLoopStop(rl as CFTypeRef) };
+            let _ = t.join();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 위로_굴리면_음수_더_확대이고_트랙패드는_40포인트가_한_칸() {
+        let p = PhysPoint { x: 100, y: 200 };
+        assert_eq!(to_event(false, 1, 0, 7, p), Some(TapEvent::Notches { dy: -1, session: 7, cursor: p }));
+        assert_eq!(to_event(false, -3, 0, 7, p), Some(TapEvent::Notches { dy: 3, session: 7, cursor: p }));
+        assert_eq!(to_event(true, 0, 20, 7, p), Some(TapEvent::Scroll { notches: -0.5, session: 7, cursor: p }));
+        assert_eq!(to_event(true, 0, -80, 7, p), Some(TapEvent::Scroll { notches: 2.0, session: 7, cursor: p }));
+        assert_eq!(to_event(true, 0, 0, 7, p), None);
+        assert_eq!(to_event(false, 0, 7, 7, p), None);
+    }
+
+    #[test]
+    fn 맥_마우스_탭_3상태_전환_및_esc_통과() {
+        let mut m = TapMachine::new(PhysRect::new(0, 0, 1920, 1080));
+        let p = PhysPoint { x: 400, y: 300 };
+        let out = PhysPoint { x: -100, y: 300 };
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 3, false, 10), (false, None));
+        assert!(m.should_intercept_key(false, 10));
+        assert_eq!(m.should_intercept_scroll(p, false, false, 10), (true, true));
+
+        // Active 우클릭은 컨텍스트 메뉴 방지를 위해 흡수(Unlock 미발행)
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 3, false, 20), (true, None));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, p, 3, false, 30), (true, None));
+
+        // Active 좌클릭 -> Lock + Transitioning, 고속 더블 좌클릭 흡수
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 3, false, 100), (true, Some(TapEvent::Lock { session: 3, cursor: p })));
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        assert!(!m.should_intercept_key(false, 120));
+        assert_eq!(m.should_intercept_scroll(p, false, false, 120), (true, false));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 3, false, 150), (true, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, out, 3, false, 160), (true, None));
+
+        // Paused(ZoomDraw 중): S05(500 ms 홀드 LeftUp) 1회 흡수, 나머지 마우스·휠·Esc는 DrawOverlay로 통과
+        m.arm_return_from_draw(200);
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 4, false, 300), (true, Some(TapEvent::Lock { session: 4, cursor: p })));
+        m.mark_draw_visible();
+        assert_eq!(m.mode(), HookMode::Paused);
+        assert!(!m.should_intercept_key(false, 800), "ZoomDraw 중에는 Esc를 DrawOverlay로 통과");
+        assert_eq!(m.should_intercept_scroll(p, false, false, 800), (false, false));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 4, false, 800), (true, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 4, false, 810), (false, None));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 4, false, 820), (false, None));
+
+        // S08 복귀 무장 -> RightUp 및 220ms 디바운스 내 RightDown 흡수
+        m.arm_return_from_draw(900);
+        assert_eq!(m.mode(), HookMode::Active);
+        assert!(m.should_intercept_key(false, 950));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, p, 5, false, 950), (true, None));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, out, 5, false, 1050), (true, None));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, out, 5, false, 1060), (true, None));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, out, 5, false, 1130), (false, None));
+
+        // Transitioning 500 ms 타임아웃 자가 복구
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 2000).0);
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 2500), (false, None));
+        assert_eq!(m.mode(), HookMode::Paused);
+
+        // draining 중 짝 LeftUp·RightUp 흡수
+        m.arm_return_from_draw(3000);
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 7, false, 3010).0);
+        assert_eq!(m.on_button(RIGHT_MOUSE_UP, out, 7, true), (true, None));
+        assert_eq!(m.on_button(LEFT_MOUSE_UP, out, 7, true), (true, None));
+        assert_eq!(m.pending_ups_mask(), 0);
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, out, 7, false, 3100), (false, None));
+    }
+}

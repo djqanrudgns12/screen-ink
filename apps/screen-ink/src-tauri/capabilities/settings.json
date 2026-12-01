@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "설정 창(ink-settings) 전용 최대화·복원 권한",
+  "windows": ["ink-settings"],
+  "permissions": [
+    "core:window:allow-toggle-maximize"
+  ]
+}

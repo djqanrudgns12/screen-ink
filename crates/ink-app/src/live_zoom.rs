@@ -1,0 +1,749 @@
+//! 실시간 확대(Alt+2, 단계 5): 진입 → 60 Hz 틱(배율 전환 + 커서 따라가기) → 휠 = 목표 배율 → 끝.
+//! 휠은 목표 배율만 바꾸고 화면은 틱마다 그쪽으로 부드럽게 간다(커서 아래 점 고정). 1×까지 내려가도 끝내지 않는다.
+//!
+//! 판단은 `ink_domain::zoom`(순수), 창은 `Magnifier` 포트. 틱은 어댑터가 메인 스레드에서 부른다(`tick_zoom`).
+//! 배율은 휠로만 바꾼다(어댑터 훅 — Shift+휠은 아래 앱으로). 확대 중 잠시 잡는 전역 키는 끝내기(`z-exit`, Esc) 하나뿐이고
+//! 끝나면 바로 푼다(R-KEY-6). 방향키는 잡지 않는다 — 아래 앱(PPT 넘기기 등)이 받아야 한다(2026-11-26 사용자 결정).
+//! 5.3 확대 중 판서는 원본 프레임과 확대 변환을 이어받는다. 원본이 없으면 돋보기를 숨기고 새로 찍는다.
+
+use crate::draw::{DrawSource, DrawStart};
+use crate::ports::{Magnifier, MagnifierFrame, NoMagnifier, PauseOutcome, SystemEvent, ZOOM_UNSUPPORTED};
+use crate::service::{HotkeyOutcome, InkService};
+use crate::state::DrawViewTransform;
+use crate::state::{IslandEvent, IslandKind, LiveZoomState};
+use ink_domain::geometry::{LogicalPoint, PhysPoint, PhysRect};
+use ink_domain::mode::{DrawKind, Mode};
+use ink_domain::shortcuts::{spoken_for, to_accelerator};
+use ink_domain::zoom::{self, FollowMode, LiveZoomView, PanState, ZoomCommand, LIVE_ZOOM_START, ZOOM_KEYS};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+/// 틱 간격을 모를 때(첫 틱) 쓰는 값.
+const FRAME_SEC: f64 = 1.0 / 60.0;
+
+/// 확대 HUD·가짜 클라이언트·어댑터 훅이 넘기는 입력(packages/ink-client `ZoomInput`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ZoomInput {
+    /// 마우스 휠 칸: 음수 위(더 확대) / 양수 아래(덜 확대). 한 칸 = 0.1배율
+    Wheel {
+        dy: i32,
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default)]
+        cursor: Option<PhysPoint>,
+    },
+    /// 트랙패드 같은 연속 스크롤: 칸의 소수배(부호는 `Wheel`과 같음), 연속
+    Scroll {
+        notches: f64,
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default)]
+        cursor: Option<PhysPoint>,
+    },
+    /// 좌클릭으로 화면 고정(움직임 멈춤, 휠 조정만 가능)
+    Lock {
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default)]
+        cursor: Option<PhysPoint>,
+    },
+    /// 우클릭으로 고정 해제(다시 커서 따라 움직임)
+    Unlock {
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default)]
+        cursor: Option<PhysPoint>,
+    },
+    /// 확대 화면 안 키 칸: "z-exit"(끝). 다른 칸은 무시
+    Key { slot: String },
+    Exit {
+        #[serde(default)]
+        session: Option<u64>,
+    },
+}
+
+/// 5.3 `Alt+1` 이어받기에 넘길 값: 모니터·원본 사각형·배율과 판서 초기 변환(A 시안 `DrawViewTransform`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoomHandoff {
+    pub monitor_id: u32,
+    /// 돋보기가 비추던 원본(가상 화면 물리 px)
+    pub source: PhysRect,
+    pub scale: f64,
+    /// 판서 `view = { s, tx, ty }`(CSS px, 문서 = 그 모니터 논리 px)
+    pub s: f64,
+    pub tx: f64,
+    pub ty: f64,
+}
+
+/// `ZoomDraw` 진입 동안 일시 정지된 `LiveZoom` 문맥(우클릭 복귀 시 그대로 재개).
+#[derive(Clone, Debug)]
+pub(crate) struct SuspendedZoom {
+    pub zoom_session: u64,
+    pub monitor_id: u32,
+    pub monitor_scale: f64,
+    pub monitor_index: usize,
+    pub view: LiveZoomView,
+    pub layout_fingerprint: String,
+    pub share_compat: bool,
+    pub backdrop_visible: bool,
+    pub warm_paused: bool,
+    pub paused_at: Instant,
+}
+
+pub struct ZoomState {
+    pub(crate) magnifier: Box<dyn Magnifier>,
+    pub(crate) view: Option<LiveZoomView>,
+    /// `ZoomDraw` 동안 일시 정지해 둔 확대 상태
+    pub(crate) suspended: Option<SuspendedZoom>,
+    /// 그 모니터 배율(CSS px 환산)
+    pub(crate) monitor_scale: f64,
+    pub(crate) monitor_index: usize,
+    pub(crate) monitor_label: String,
+    /// 마지막 틱의 커서(후광 자리)
+    pub(crate) cursor: PhysPoint,
+    /// 휠 훅이 찍은 커서 좌표(다음 틱 1회 보간 피벗에 우선 사용)
+    pub(crate) pending_cursor: Option<PhysPoint>,
+    /// 확대 중에만 잡은 키: 칸 → 가속기
+    pub(crate) keys: BTreeMap<String, String>,
+    pub(crate) last_tick: Option<Instant>,
+    /// 마지막으로 보낸 HUD 상태(같으면 다시 보내지 않는다)
+    pub(crate) last_sent: Option<LiveZoomState>,
+    pub(crate) entered: Option<Instant>,
+    pub(crate) ticks: u64,
+}
+
+impl Default for ZoomState {
+    fn default() -> Self {
+        ZoomState {
+            magnifier: Box::new(NoMagnifier),
+            view: None,
+            suspended: None,
+            monitor_scale: 1.0,
+            monitor_index: 0,
+            monitor_label: String::new(),
+            cursor: PhysPoint::default(),
+            pending_cursor: None,
+            keys: BTreeMap::new(),
+            last_tick: None,
+            last_sent: None,
+            entered: None,
+            ticks: 0,
+        }
+    }
+}
+
+fn ms(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+impl InkService {
+    /// 돋보기 어댑터를 꽂는다(기본 = `NoMagnifier`). `Ports`를 바꾸지 않으려고 따로 받는다.
+    pub fn set_magnifier(&mut self, magnifier: Box<dyn Magnifier>) {
+        self.end_zoom();
+        self.end_suspended_zoom(false);
+        self.zoom.magnifier = magnifier;
+    }
+
+    pub fn zoom_view(&self) -> Option<LiveZoomView> {
+        self.zoom.view.filter(|_| self.zooming())
+    }
+
+    /// 5.3에 넘길 값(확대 중일 때만).
+    pub fn zoom_handoff(&self) -> Option<ZoomHandoff> {
+        let v = self.zoom_view()?;
+        let (s, tx, ty) = zoom::to_draw_transform(&v, self.zoom.monitor_scale);
+        Some(ZoomHandoff { monitor_id: v.monitor_id, source: v.source, scale: v.scale, s, tx, ty })
+    }
+
+    fn zooming(&self) -> bool {
+        matches!(self.mode, Mode::LiveZoom { .. })
+    }
+
+    /// 트레이·명령에서 시작(단축키가 꺼져 있어도). 확대 중이면 새로 시작한다(캡처 메뉴와 같은 규칙).
+    pub fn start_zoom(&mut self) {
+        self.end_zoom_internal(false);
+        self.end_capture_quiet();
+        // 판서 중이면 판서를 끝내고(보관은 늦은 끝으로) 확대로 — 판서 중 Alt+2와 같다(이어받기 일꾼이 찾은 버그)
+        self.end_draw_for_switch();
+        self.begin_zoom(Instant::now());
+    }
+
+    /// `on_hotkey_at`이 먼저 묻는다. `None` = 확대와 무관하거나 확대를 끝낸 뒤 원래 처리로 넘김.
+    pub(crate) fn zoom_hotkey(&mut self, slot: &str, pressed: Instant) -> Option<HotkeyOutcome> {
+        let cmd = zoom::on_hotkey(&self.mode, slot)?;
+        // 전역 칸은 서비스가 등록한 것만(단축키를 잠시 껐으면 무시), 확대 안 키는 확대 중 잡은 것만
+        let allowed = if ZOOM_KEYS.contains(&slot) { self.zoom.keys.contains_key(slot) } else { self.hotkeys_enabled && self.registered.contains_key(slot) };
+        if !allowed {
+            return None;
+        }
+        match cmd {
+            ZoomCommand::Start => self.begin_zoom(pressed),
+            ZoomCommand::SwitchFromCapture => {
+                self.end_capture_quiet();
+                self.begin_zoom(pressed);
+            }
+            ZoomCommand::End => self.end_zoom(),
+            ZoomCommand::EndThenPass => {
+                // 다음 모드가 곧 화면을 찍는다(F1·F2·F3·직전 판서 열기) — 돋보기가 사라진 뒤에 넘긴다
+                self.end_zoom_settled();
+                return None;
+            }
+            ZoomCommand::ToDraw => {
+                self.zoom_to_draw(pressed);
+                return Some(HotkeyOutcome::Draw);
+            }
+        }
+        Some(HotkeyOutcome::Zoom)
+    }
+
+    /// 확대 중 판서는 돋보기를 웜 유지(`pause`)한 채 그 모니터와 배율·원본을 이어받아 `ZoomDraw`로 진입한다.
+    pub(crate) fn zoom_to_draw(&mut self, pressed: Instant) {
+        self.pause_zoom_for_draw(pressed, None);
+    }
+
+    /// `LiveZoom` 좌클릭 또는 `Alt+1`: 돋보기 파이프라인을 웜 일시 정지하고 `ZoomDraw`(`zoom_linked = true`)로 진입한다.
+    pub(crate) fn pause_zoom_for_draw(&mut self, pressed: Instant, cursor: Option<PhysPoint>) {
+        let Mode::LiveZoom { session: zoom_session, .. } = self.mode else { return };
+        let Some(mut view) = self.zoom.view.take() else { return };
+        if let Some(c) = cursor {
+            self.zoom.cursor = c;
+        }
+        zoom::lock_view(&mut view);
+        let (s, tx, ty) = zoom::to_draw_transform(&view, self.zoom.monitor_scale);
+        let frame = self.zoom.magnifier.original_frame();
+        let t = Instant::now();
+        let pause_res = self.zoom.magnifier.pause();
+        let hide_ms = ms(t.elapsed());
+        let (warm_paused, backdrop_visible) = match pause_res {
+            Ok(PauseOutcome::FrozenBackdrop) => (true, true),
+            Ok(PauseOutcome::HiddenWarm) => (true, false),
+            Ok(PauseOutcome::StoppedFallback) | Err(_) => (false, false),
+        };
+        self.unregister_zoom_keys();
+        let layout_fingerprint = self.ports.monitors.layout().fingerprint();
+        let share_compat = self.settings.bool("zoom.shareCompat");
+        self.zoom.suspended = Some(SuspendedZoom {
+            zoom_session,
+            monitor_id: view.monitor_id,
+            monitor_scale: self.zoom.monitor_scale,
+            monitor_index: self.zoom.monitor_index,
+            view,
+            layout_fingerprint,
+            share_compat,
+            backdrop_visible,
+            warm_paused,
+            paused_at: Instant::now(),
+        });
+        self.zoom.pending_cursor = None;
+        self.zoom.last_tick = None;
+        self.zoom.last_sent = None;
+        self.ports.notifier.zoom(None);
+        // `LiveZoom → ZoomDraw` 전환에서는 `IslandKind::End`를 발행하지 않아 섬이 스프링 모핑으로 이어진다.
+        self.ports.overlay.set_keep_warm(true);
+        let start = DrawStart {
+            monitor_id: Some(view.monitor_id),
+            frame,
+            view: DrawViewTransform { s, tx, ty },
+            source: DrawSource::Zoom { hide_ms, reused: false },
+            zoom_linked: true,
+        };
+        self.begin_draw_with(DrawKind::Draw, pressed, start);
+    }
+
+    /// `ZoomDraw` 우클릭 복귀: 판서 중 바뀐 확대·팬을 역변환해 일시 정지 중이던 `LiveZoom`으로 즉시 복귀한다.
+    pub(crate) fn resume_zoom_from_draw(&mut self, draw_session: u64, view_override: Option<DrawViewTransform>) {
+        let t0 = Instant::now();
+        let Some(mut sus) = self.zoom.suspended.take() else {
+            self.close_draw_with(false);
+            return;
+        };
+        let layout = self.ports.monitors.layout();
+        let cursor = self.ports.monitors.cursor();
+        let same_layout = layout.fingerprint() == sus.layout_fingerprint;
+        let mon = same_layout.then(|| layout.monitors.iter().find(|m| m.id == sus.monitor_id)).flatten().cloned();
+        let Some(mon) = mon else {
+            log::warn!("zoom_draw return: monitor/layout changed — ending");
+            self.ports.overlay.hide(draw_session);
+            self.ports.overlay.set_keep_warm(false);
+            self.zoom.magnifier.stop();
+            self.mode = self.rest_mode();
+            self.draw.entry = None;
+            self.draw.session = None;
+            self.island(IslandEvent::new(IslandKind::End, ""));
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
+            self.emit_state();
+            return;
+        };
+
+        if let Some(v) = view_override {
+            zoom::apply_draw_transform_and_resume(&mut sus.view, sus.monitor_scale, v.s, v.tx, v.ty);
+        } else {
+            zoom::unlock_view(&mut sus.view);
+        }
+
+        let next_session = self.session_seq + 1;
+        let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+        let share_compat = self.settings.bool("zoom.shareCompat");
+        let frame = MagnifierFrame {
+            session: next_session,
+            monitor_id: mon.id,
+            source: sus.view.source,
+            viewport: sus.view.viewport,
+            locked: false,
+            follow,
+        };
+        let need_cold = !sus.warm_paused || share_compat != sus.share_compat;
+        let mut resumed_warm = false;
+        let mut ok = false;
+        if !need_cold {
+            let overlay_hint = self.ports.overlay.overlay_window_handle(mon.id);
+            match self.zoom.magnifier.resume_frame(frame, overlay_hint) {
+                Ok(()) => {
+                    self.ports.overlay.hide(draw_session);
+                    self.draw.entry = None;
+                    self.draw.session = None;
+                    self.zoom.magnifier.finish_resume(frame);
+                    ok = true;
+                    resumed_warm = true;
+                }
+                Err(e) => {
+                    log::warn!("zoom_draw warm resume failed ({e}) — retrying cold start");
+                    self.zoom.magnifier.stop();
+                }
+            }
+        } else {
+            self.zoom.magnifier.stop();
+        }
+        if !ok {
+            self.ports.overlay.hide(draw_session);
+            self.draw.entry = None;
+            self.draw.session = None;
+            self.zoom.magnifier.set_share_compat(share_compat);
+            if let Err(e) = self.zoom.magnifier.start_frame(mon.bounds, frame) {
+                log::warn!("zoom_draw cold resume failed: {e}");
+                self.ports.overlay.set_keep_warm(false);
+                self.mode = self.rest_mode();
+                self.island(IslandEvent::new(IslandKind::End, ""));
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.stopped")).detail(self.t("island.zoom.stoppedDetail")));
+                self.emit_state();
+                return;
+            }
+        }
+
+        self.session_seq = next_session;
+        self.mode = Mode::LiveZoom {
+            session: next_session,
+            monitor_id: mon.id,
+            started_ms: self.epoch.elapsed().as_millis() as u64,
+        };
+        self.zoom.view = Some(sus.view);
+        self.zoom.monitor_scale = mon.scale;
+        self.zoom.monitor_index = layout.monitors.iter().position(|m| m.id == mon.id).unwrap_or(sus.monitor_index);
+        self.zoom.monitor_label = zoom::monitor_label_for(self.zoom.monitor_index, self.lang());
+        self.zoom.cursor = cursor;
+        self.zoom.pending_cursor = None;
+        self.zoom.last_tick = Some(Instant::now());
+        self.zoom.last_sent = None;
+        self.zoom.entered = Some(Instant::now());
+        self.register_zoom_keys();
+        self.island(self.zoom_island(sus.view.scale));
+        self.emit_state();
+        self.emit_zoom();
+        log::info!(
+            "zoom_draw return: total={:.1}ms from_session={} warm={} scale={:.2}",
+            ms(t0.elapsed()),
+            sus.zoom_session,
+            resumed_warm,
+            sus.view.scale
+        );
+    }
+
+    /// `ZoomDraw` 종료/전환 시 일시 정지 중이던 확대 자원을 정리한다.
+    pub(crate) fn end_suspended_zoom(&mut self, settle_hidden: bool) {
+        self.ports.overlay.set_keep_warm(false);
+        let Some(sus) = self.zoom.suspended.take() else { return };
+        self.zoom.magnifier.stop();
+        if settle_hidden && sus.backdrop_visible {
+            self.zoom.magnifier.wait_hidden();
+        }
+    }
+
+    /// UI `draw_ready`가 400 ms 안에 오지 않을 때 동결 배경 창 고착을 막는 안전 타임아웃.
+    pub fn hide_paused_zoom_if_stale(&mut self) {
+        let Some(sus) = self.zoom.suspended.as_mut() else { return };
+        if sus.backdrop_visible && sus.paused_at.elapsed() >= std::time::Duration::from_millis(400) {
+            sus.backdrop_visible = false;
+            self.zoom.magnifier.hide_paused();
+        }
+    }
+
+    /// 확대를 끝내고 돋보기가 화면에서 사라질 때까지 기다린다(곧 정지 캡처를 할 때). 걸린 ms(확대 중이 아니었으면 0).
+    pub(crate) fn end_zoom_settled(&mut self) -> f64 {
+        if !self.zooming() {
+            if self.zoom.suspended.is_some() {
+                let t = Instant::now();
+                self.end_suspended_zoom(true);
+                return ms(t.elapsed());
+            }
+            return 0.0;
+        }
+        let t = Instant::now();
+        self.end_zoom_internal(false);
+        self.zoom.magnifier.wait_hidden();
+        ms(t.elapsed())
+    }
+
+    /// 커서 모니터에 돋보기를 띄운다. 실패하면 모드는 그대로(쉬는 중).
+    fn begin_zoom(&mut self, pressed: Instant) {
+        if self.ports.probe.secure_desktop() {
+            if !self.secure_notified {
+                self.secure_notified = true;
+                self.island(IslandEvent::new(IslandKind::Off, self.t("island.security")).variant("security"));
+            }
+            return;
+        }
+        self.dismiss_capture_toast();
+        let t = Instant::now();
+        let layout = self.ports.monitors.layout();
+        let cursor = self.ports.monitors.cursor();
+        let Some(monitor) = layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).cloned() else {
+            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.noScreen")));
+            return;
+        };
+        let index = layout.monitors.iter().position(|m| m.id == monitor.id).unwrap_or(0);
+        let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+        let start_scale = self.settings.get("zoom.startScale").and_then(|v| v.as_f64()).unwrap_or(LIVE_ZOOM_START);
+        let view = LiveZoomView::start(monitor.id, monitor.bounds, start_scale, cursor, follow);
+        let probe_ms = ms(t.elapsed());
+
+        let next_session = self.session_seq + 1;
+        let share_compat = self.settings.bool("zoom.shareCompat");
+        self.zoom.magnifier.set_share_compat(share_compat);
+        let frame = MagnifierFrame {
+            session: next_session,
+            monitor_id: monitor.id,
+            source: view.source,
+            viewport: view.viewport,
+            locked: view.pan_state == PanState::Locked,
+            follow,
+        };
+        let t = Instant::now();
+        if let Err(e) = self.zoom.magnifier.start_frame(monitor.bounds, frame) {
+            log::warn!("live zoom start failed: {e}");
+            let text = if e.starts_with(ZOOM_UNSUPPORTED) { self.t("island.zoom.unsupported") } else { self.t("island.zoom.startError") };
+            self.island(IslandEvent::new(IslandKind::Problem, text));
+            return;
+        }
+        let start_ms = ms(t.elapsed());
+
+        // 확대 섬이 결과 섬을 덮는다 — [판서로]·되살리기로 쥐어 둔 프레임을 놓는다
+        self.cap.handoff = None;
+        self.clear_discarded_capture();
+        self.session_seq = next_session;
+        let session = self.session_seq;
+        self.mode = Mode::LiveZoom { session, monitor_id: monitor.id, started_ms: self.epoch.elapsed().as_millis() as u64 };
+        self.zoom.view = Some(view);
+        self.zoom.monitor_scale = monitor.scale;
+        self.zoom.monitor_index = index;
+        self.zoom.monitor_label = zoom::monitor_label_for(index, self.lang());
+        self.zoom.cursor = cursor;
+        self.zoom.pending_cursor = None;
+        self.zoom.last_tick = Some(Instant::now());
+        self.zoom.last_sent = None;
+        self.zoom.entered = Some(pressed);
+        self.zoom.ticks = 0;
+        self.register_zoom_keys();
+        self.island(self.zoom_island(view.scale));
+        self.emit_state();
+        self.emit_zoom();
+        // 계측 줄(05 §9): 숫자만. 진입 = 단축키 → 돋보기 첫 그림
+        log::info!(
+            "mode enter zoom [{} ms] (probe {}, magnifier {}, scale {}, monitors {})",
+            ms(pressed.elapsed()).round() as i64,
+            probe_ms.round() as i64,
+            start_ms.round() as i64,
+            view.scale,
+            layout.monitors.len()
+        );
+    }
+
+    /// 확대 끝(Alt+2·Esc·잠금·다른 모드 키). 확대 중이 아니면 잔여 일시 정지 상태만 정리한다.
+    pub fn end_zoom(&mut self) {
+        self.end_zoom_internal(true);
+    }
+
+    fn end_zoom_internal(&mut self, flush_pins: bool) {
+        if !self.zooming() {
+            self.end_suspended_zoom(false);
+            return;
+        }
+        self.zoom.magnifier.stop();
+        self.unregister_zoom_keys();
+        // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
+        self.mode = self.rest_mode();
+        if let Some(at) = self.zoom.entered.take() {
+            log::info!("mode exit zoom ({} ticks, {:.1} s)", self.zoom.ticks, at.elapsed().as_secs_f64());
+        }
+        self.zoom.view = None;
+        self.zoom.pending_cursor = None;
+        self.zoom.last_tick = None;
+        self.zoom.last_sent = None;
+        self.ports.notifier.zoom(None);
+        self.island(IslandEvent::new(IslandKind::End, ""));
+        if flush_pins {
+            self.flush_deferred_pins();
+        }
+        self.emit_state();
+    }
+
+    /// 어댑터가 60 Hz로 부른다(메인 스레드). 확대 중이 아니면 `false` — 틱을 멈추면 된다.
+    pub fn tick_zoom(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = self.zoom.last_tick.map_or(FRAME_SEC, |t| now.saturating_duration_since(t).as_secs_f64());
+        self.zoom.last_tick = Some(now);
+        self.tick_zoom_with(dt)
+    }
+
+    /// 틱 하나(시험은 `dt_sec`를 직접 준다): 커서 읽기 → 따라가기/고정·배율 → 돋보기 갱신 → HUD(바뀐 때만).
+    pub fn tick_zoom_with(&mut self, dt_sec: f64) -> bool {
+        let Mode::LiveZoom { session, .. } = self.mode else {
+            return false;
+        };
+        let Some(mut view) = self.zoom.view else { return false };
+        let cursor = self.ports.monitors.cursor();
+        // 설정을 바꾸면 바로(R-SET-0)
+        let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+        let eff_cursor = if view.pan_state == PanState::Locked {
+            self.zoom.pending_cursor.unwrap_or(cursor)
+        } else {
+            self.zoom.pending_cursor = None;
+            cursor
+        };
+        zoom::step_view(&mut view, eff_cursor, follow, dt_sec);
+        if view.settled() {
+            self.zoom.pending_cursor = None;
+        }
+        self.zoom.view = Some(view);
+        self.zoom.cursor = cursor;
+        self.zoom.ticks += 1;
+        if !self.push_view(session, view, follow) {
+            return false;
+        }
+        self.emit_zoom();
+        true
+    }
+
+    /// HUD·가짜 클라이언트·어댑터 훅 입력.
+    pub fn zoom_input(&mut self, input: ZoomInput) {
+        let Mode::LiveZoom { session: active_session, .. } = self.mode else {
+            return;
+        };
+        let valid_session = |s: Option<u64>| s.is_none() || s == Some(active_session);
+        match input {
+            ZoomInput::Wheel { dy, session, cursor } => {
+                if valid_session(session) {
+                    self.zoom_step(dy as f64, true, cursor);
+                }
+            }
+            ZoomInput::Scroll { notches, session, cursor } => {
+                if valid_session(session) {
+                    self.zoom_step(notches, false, cursor);
+                }
+            }
+            ZoomInput::Lock { session, cursor } => {
+                if !valid_session(session) {
+                    return;
+                }
+                self.pause_zoom_for_draw(Instant::now(), cursor);
+            }
+            ZoomInput::Unlock { session, cursor } => {
+                if !valid_session(session) {
+                    return;
+                }
+                if let Some(c) = cursor {
+                    self.zoom.cursor = c;
+                }
+                let Some(mut view) = self.zoom_view() else { return };
+                if view.pan_state == PanState::Locked {
+                    zoom::unlock_view(&mut view);
+                    self.zoom.view = Some(view);
+                    self.zoom.pending_cursor = None;
+                    let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+                    let target = view.target;
+                    if !self.push_view(active_session, view, follow) {
+                        return;
+                    }
+                    self.island(self.zoom_island(target));
+                    self.emit_zoom();
+                }
+            }
+            ZoomInput::Key { slot } => {
+                if slot == zoom::ZOOM_EXIT_SLOT {
+                    self.end_zoom();
+                }
+            }
+            ZoomInput::Exit { session } => {
+                if valid_session(session) {
+                    self.end_zoom();
+                }
+            }
+        }
+    }
+
+    /// 잠금·절전·화면 구성 변경이면 확대를 끝낸다(02 §7). `on_system_event`가 먼저 부른다.
+    pub(crate) fn zoom_system_event(&mut self, ev: SystemEvent) {
+        if !self.zooming() {
+            return;
+        }
+        match ev {
+            SystemEvent::Lock | SystemEvent::Suspend => self.end_zoom_internal(false),
+            SystemEvent::DisplayChange => {
+                self.end_zoom();
+                self.island(IslandEvent::new(IslandKind::Info, self.t("island.zoom.displayChanged")));
+            }
+            SystemEvent::Unlock | SystemEvent::Resume | SystemEvent::ThemeChange => {}
+        }
+    }
+
+    /// 목표 배율을 휠 칸만큼 옮긴다(화면은 틱이 부드럽게 따라간다). 1×·8×에서 멈춘다(끝내지 않음).
+    /// 섬은 목표 배율을 바로 보인다 — 같은 글자면 다시 띄우지 않는다(트랙패드는 한 칸 안에서도 자주 온다).
+    fn zoom_step(&mut self, notches: f64, snap: bool, cursor: Option<PhysPoint>) {
+        let Some(mut view) = self.zoom_view() else { return };
+        if let Some(c) = cursor {
+            self.zoom.pending_cursor = Some(c);
+        }
+        let next = zoom::wheel_target(view.target, notches, snap);
+        if (next - view.target).abs() < 1e-9 {
+            return;
+        }
+        let before = zoom::format_live_scale(view.target);
+        view.target = next;
+        self.zoom.view = Some(view);
+        if zoom::format_live_scale(next) != before {
+            self.island(self.zoom_island(next));
+        }
+    }
+
+    /// 돋보기에 지금 원본·배율·연속 좌표·고정 상태. 돋보기가 스스로 멈췄으면 확대를 끝내고 `false`.
+    fn push_view(&mut self, session: u64, view: LiveZoomView, follow: FollowMode) -> bool {
+        let frame = MagnifierFrame {
+            session,
+            monitor_id: view.monitor_id,
+            source: view.source,
+            viewport: view.viewport,
+            locked: view.pan_state == PanState::Locked,
+            follow,
+        };
+        match self.zoom.magnifier.update_frame(frame) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("live zoom update failed: {e}");
+                self.end_zoom();
+                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.stopped")).detail(self.t("island.zoom.stoppedDetail")));
+                false
+            }
+        }
+    }
+
+    /// 확대 섬(04 S13): 1줄 `detail`에 휠 배율·좌클릭 판서(또는 무권한 시 단축키)·종료 안내를 상시 표시하고, 2줄 `hints`에 보조 키 안내.
+    pub(crate) fn zoom_island(&self, scale: f64) -> IslandEvent {
+        let lang = self.lang();
+        let locked = self.zoom.view.is_some_and(|v| v.pan_state == PanState::Locked);
+        let click_draw = self.zoom.magnifier.supports_click_draw();
+        let draw = self.settings.shortcut("draw");
+        let exit = self.settings.shortcut(zoom::ZOOM_EXIT_SLOT);
+        let mut hints: Vec<(String, String)> = vec![(self.t("island.hint.key.wheel"), self.t("island.zoom.hint.scale"))];
+        if locked {
+            hints.push((self.t("island.hint.key.rightClick"), self.t("island.zoom.hint.unlock")));
+        } else if click_draw {
+            hints.push((self.t("island.hint.key.click"), self.t("island.zoom.hint.draw")));
+        }
+        if !draw.is_empty() {
+            hints.push((spoken_for(draw, self.platform, lang), self.t("island.zoom.hint.freezeDraw")));
+        }
+        if !exit.is_empty() {
+            hints.push((spoken_for(exit, self.platform, lang), self.t("island.zoom.hint.exit")));
+        }
+        let pairs: Vec<(&str, &str)> = hints.iter().map(|(k, l)| (k.as_str(), l.as_str())).collect();
+        let detail = if locked {
+            self.t("island.zoom.detailLocked")
+        } else if !click_draw {
+            let draw_key = self.key_text("draw").unwrap_or_else(|| "Alt+1".into());
+            self.tf("island.zoom.detailNoTap", &[("drawKey", &draw_key)])
+        } else {
+            self.t("island.zoom.detailFollowing")
+        };
+        let mut ev = IslandEvent::new(IslandKind::Mode, self.t("island.zoom.title")).variant("zoom").detail(detail).hints(&pairs);
+        ev.mode = Some(zoom::ZOOM_SLOT.into());
+        ev.value = Some(zoom::format_live_scale(scale));
+        if let Some(v) = self.zoom.view {
+            ev.monitor_id = Some(v.monitor_id);
+        }
+        ev
+    }
+
+    /// HUD 상태(바뀐 때만 보낸다).
+    pub(crate) fn emit_zoom(&mut self) {
+        let (Mode::LiveZoom { session, .. }, Some(view)) = (self.mode, self.zoom.view) else { return };
+        let label = zoom::monitor_label_for(self.zoom.monitor_index, self.lang());
+        self.zoom.monitor_label = label.clone();
+        let cursor = self.zoom.cursor;
+        let dpi = self.zoom.monitor_scale;
+        let locked = view.pan_state == PanState::Locked;
+        let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+        let cursor_css = if locked || follow == FollowMode::Pointer {
+            // 마우스 위치대로 확대하거나 고정 상태에서는 실제 화면 커서가 놓인 자리 = 핫스폿이다.
+            let m = view.monitor_bounds;
+            m.contains(cursor).then(|| LogicalPoint { x: (cursor.x - m.x) as f64 / dpi, y: (cursor.y - m.y) as f64 / dpi })
+        } else {
+            zoom::cursor_css(&view, cursor, dpi)
+        };
+        let render_pointer = cursor_css.is_some() && self.zoom.magnifier.needs_hud_pointer(locked, follow);
+        let state = LiveZoomState {
+            session,
+            monitor_id: view.monitor_id,
+            monitor_label: label,
+            scale: view.scale,
+            scale_label: zoom::format_live_scale(view.scale),
+            viewport: zoom::viewport(&view),
+            cursor_css,
+            cursor_style: zoom::normalize_cursor_style(self.settings.str("zoom.cursorStyle")).to_string(),
+            render_pointer,
+            show_minimap: self.settings.bool("zoom.minimap"),
+            locked,
+        };
+        if self.zoom.last_sent.as_ref() == Some(&state) {
+            return;
+        }
+        self.ports.notifier.zoom(Some(&state));
+        self.zoom.last_sent = Some(state);
+    }
+
+    /// 확대 안 키(Esc 하나)를 잠시 잡는다. 비운 칸·전역 칸과 같은 키·운영체제가 거절한 키는 건너뛴다(로그만).
+    fn register_zoom_keys(&mut self) {
+        for id in ZOOM_KEYS {
+            let combo = self.settings.shortcut(id).to_string();
+            if combo.is_empty() {
+                continue;
+            }
+            let Some(accel) = to_accelerator(&combo, self.platform) else { continue };
+            if self.registered.values().any(|a| *a == accel) {
+                continue;
+            }
+            match self.ports.hotkeys.register(id, &accel) {
+                Ok(()) => {
+                    self.zoom.keys.insert(id.to_string(), accel);
+                }
+                Err(e) => log::info!("zoom key {id} not registered: {e}"),
+            }
+        }
+    }
+
+    fn unregister_zoom_keys(&mut self) {
+        for (_, accel) in std::mem::take(&mut self.zoom.keys) {
+            self.ports.hotkeys.unregister(&accel);
+        }
+    }
+}

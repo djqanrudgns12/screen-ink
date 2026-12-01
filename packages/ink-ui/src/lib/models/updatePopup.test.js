@@ -1,0 +1,158 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  formatBytes,
+  formatEta,
+  formatReleaseDate,
+  formatSpeed,
+  normalizeReleaseNotes,
+  normalizeUpdateState,
+  resolveChannelProfile,
+  resolveIncomingUpdate,
+  resolveStepStates,
+  shouldAcceptSnapshot,
+  shouldAutoSwitchToStatus,
+} from './updatePopup.js';
+
+test('normalizeReleaseNotes: 구조체와 레거시 배열 노트를 최대 5건 01~05 번호로 정리한다', () => {
+  const structured = normalizeReleaseNotes({
+    highlights: ['  첫째 주요 변경  ', '둘째 주요 변경', '셋째 초과분'],
+    changes: ['첫 수정', '', '둘 수정', '셋 수정', '넷 수정'],
+  });
+  assert.equal(structured.highlights.length, 2);
+  assert.equal(structured.changes.length, 3);
+  assert.equal(structured.total, 5);
+  assert.deepEqual(
+    structured.highlights.map((x) => x.num),
+    ['01', '02'],
+  );
+  assert.deepEqual(
+    structured.changes.map((x) => x.num),
+    ['03', '04', '05'],
+  );
+
+  const flat = normalizeReleaseNotes(['A', 'B', 'C', 'D']);
+  assert.equal(flat.highlights.length, 2);
+  assert.equal(flat.changes.length, 2);
+  assert.equal(flat.changes[1].num, '04');
+
+  const marked = normalizeReleaseNotes(['일반 1', '!중요 기능', '[!] 핵심 보안']);
+  assert.deepEqual(marked.highlights, [
+    { num: '01', text: '중요 기능' },
+    { num: '02', text: '핵심 보안' },
+  ]);
+  assert.deepEqual(marked.changes, [{ num: '03', text: '일반 1' }]);
+
+  const empty = normalizeReleaseNotes(null);
+  assert.equal(empty.total, 0);
+});
+
+test('날짜·용량·속도·남은 시간 포맷을 일관되게 만든다', () => {
+  assert.equal(formatReleaseDate('2026-12-05'), '2026.12.05');
+  assert.equal(formatReleaseDate('2026.12.05'), '2026.12.05');
+  assert.equal(formatReleaseDate(''), '');
+  assert.equal(formatReleaseDate('invalid'), '');
+
+  assert.equal(formatBytes(0), '');
+  assert.equal(formatBytes(-10), '');
+  assert.equal(formatBytes(7759462), '7.4 MB');
+  assert.equal(formatBytes(512 * 1024), '512 KB');
+  assert.equal(formatSpeed(3565158), '3.4 MB/s');
+  assert.equal(formatSpeed(0), '');
+
+  const tr = (k, vars) => `${k}:${vars?.s ?? vars?.m ?? ''}`;
+  assert.equal(formatEta(0, tr), '');
+  assert.equal(formatEta(14, tr), 'updateUi.popup.etaSeconds:14');
+  assert.equal(formatEta(125, tr), 'updateUi.popup.etaMinutes:2');
+});
+
+test('채널 프로파일과 4단계 파이프라인 상태를 정확히 판정한다', () => {
+  assert.equal(resolveChannelProfile('win-exe').verifyKey, 'updateUi.popup.verify.winExe');
+  assert.equal(resolveChannelProfile('win-portable').applyStepKey, 'updateUi.popup.stepApplyReveal');
+  assert.equal(resolveChannelProfile('mac-app').relaunchKey, 'updateUi.popup.relaunch.macApp');
+  assert.equal(resolveChannelProfile('win-unpackaged').applyStepKey, 'updateUi.popup.stepApplyReveal');
+  assert.equal(resolveChannelProfile('unknown').verifyKey, 'updateUi.popup.verify.generic');
+
+  assert.deepEqual(resolveStepStates({ status: 'available' }), {
+    feed: 'done',
+    download: 'wait',
+    verify: 'wait',
+    apply: 'wait',
+  });
+  assert.deepEqual(resolveStepStates({ status: 'downloading' }), {
+    feed: 'done',
+    download: 'active',
+    verify: 'wait',
+    apply: 'wait',
+  });
+  assert.deepEqual(resolveStepStates({ status: 'verifying' }), {
+    feed: 'done',
+    download: 'done',
+    verify: 'active',
+    apply: 'wait',
+  });
+  assert.deepEqual(resolveStepStates({ status: 'ready' }), {
+    feed: 'done',
+    download: 'done',
+    verify: 'done',
+    apply: 'wait',
+  });
+  assert.deepEqual(resolveStepStates({ status: 'error', progress: { percent: 100 } }), {
+    feed: 'done',
+    download: 'done',
+    verify: 'error',
+    apply: 'wait',
+  });
+});
+
+test('normalizeUpdateState와 자동 탭 전환 조건을 검증한다', () => {
+  const norm = normalizeUpdateState({
+    status: 'ready',
+    channel: 'mac-app',
+    currentVersion: 'v1.0.0',
+    nextVersion: 'v1.1.0',
+    releaseDate: '2026-12-05',
+    sizeBytes: 9017754,
+    notes: ['성능 개선'],
+    progress: { percent: 150, downloadedBytes: -5 },
+  });
+  assert.equal(norm.currentVersion, '1.0.0');
+  assert.equal(norm.nextVersion, '1.1.0');
+  assert.equal(norm.progress.percent, 100);
+  assert.equal(norm.progress.downloadedBytes, 0);
+  assert.equal(norm.signatureState, 'verified');
+
+  assert.equal(shouldAutoSwitchToStatus('available', 'downloading'), true);
+  assert.equal(shouldAutoSwitchToStatus(null, 'downloading'), true);
+  assert.equal(shouldAutoSwitchToStatus('downloading', 'downloading'), false);
+  assert.equal(shouldAutoSwitchToStatus('downloading', 'verifying'), false);
+  assert.equal(shouldAutoSwitchToStatus('verifying', 'ready'), false);
+  assert.equal(shouldAutoSwitchToStatus('available', 'available'), false);
+
+  assert.equal(norm.actionKind, 'install');
+  const openRel = normalizeUpdateState({
+    revision: 5,
+    offerId: 'win:12:1.2.0:notice',
+    actionKind: 'openRelease',
+    status: 'available',
+    channel: 'win-exe',
+  });
+  assert.equal(openRel.revision, 5);
+  assert.equal(openRel.offerId, 'win:12:1.2.0:notice');
+  assert.equal(openRel.actionKind, 'openRelease');
+
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, { revision: 4 }), false);
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, { revision: 5 }), true);
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, { revision: 6 }), true);
+  assert.equal(shouldAcceptSnapshot({ revision: 5 }, null), true);
+
+  // P1 #12: 리비전 봉투 기반 철회(null) 이후 구 리비전 스냅숏이 되살아나지 않아야 한다.
+  const withdrawn = resolveIncomingUpdate(5, { revision: 7, snapshot: null });
+  assert.deepEqual(withdrawn, { accept: true, revision: 7, snapshot: null });
+  const stalePoll = resolveIncomingUpdate(withdrawn.revision, {
+    revision: 5,
+    snapshot: { status: 'available', offerId: 'win:5:1.0.1:nsis' },
+  });
+  assert.equal(stalePoll.accept, false);
+  assert.equal(stalePoll.revision, 7);
+});

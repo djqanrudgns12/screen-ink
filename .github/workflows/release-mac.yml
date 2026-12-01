@@ -1,0 +1,49 @@
+name: release-mac
+
+# 태그 푸시와 양쪽 운영체제 수동 검사는 release-msix에서 이 작업을 호출한다.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+
+      - name: 애드혹 서명으로 앱과 디스크 이미지 빌드
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npm run app:build -- --bundles app,dmg
+
+      - name: 서명과 디스크 이미지 검증 및 앱 묶기
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=target/release/bundle/macos/Shookshok.app
+          codesign --verify --deep --strict "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -Fx 'Signature=adhoc'
+          images=(target/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          hdiutil verify "${images[0]}"
+          mkdir -p dist/mac
+          ditto -c -k --keepParent "$app" dist/mac/Shookshok.app.zip
+          cp "${images[0]}" dist/mac/
+
+      - name: 애드혹 앱과 디스크 이미지 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-ink-macos-adhoc
+          path: dist/mac/
+          compression-level: 0
+          if-no-files-found: error

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>홀드아웃 웹 시험</title>
+<style>
+  html, body { margin: 0; background: #eaf0ee; color: #24352f; font: 14px "Malgun Gothic", sans-serif; }
+  #page { position: relative; width: 1000px; height: 620px; }
+  .el { position: absolute; box-sizing: border-box; margin: 0; }
+  .marker { display: grid; grid-template: 1fr 1fr / 1fr 1fr; }
+  nav, article, form, .table { background: #fff; border: 1px solid #a6b6ad; border-radius: 10px; }
+  nav { background: #163d33; border-color: #163d33; }
+  h1, h2 { font-size: 18px; }
+  .brand { color: #fff; }
+  button, input, select { font: inherit; color: inherit; }
+  button { border: 1px solid #678c7d; border-radius: 7px; background: #eff7f2; }
+  .nav-button { background: #2b584b; color: #fff; }
+  .primary { background: #28644f; color: #fff; }
+  input, select { border: 1px solid #7b8d84; border-radius: 4px; background: #fff; padding: 0 10px; }
+  .swatch { border-radius: 7px; background: #d9e9da; }
+  .status { padding: 9px 14px; background: #f5e9cb; border-radius: 5px; }
+  table { border-collapse: collapse; table-layout: fixed; }
+  th, td { box-sizing: border-box; padding: 0 10px; text-align: left; height: 38px; box-shadow: inset -1px -1px #a6b6ad; }
+  th { background: #dce8e1; }
+  td { background: #f7faf8; }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<script type="application/json" id="layout">
+{
+  "page": "holdout-web",
+  "marker": { "x": 8, "y": 8, "size": 16 },
+  "elements": [
+    { "label": "윗 탐색 막대", "tag": "nav", "rect": [32, 32, 936, 62], "at": [402, 62] },
+    { "label": "별빛 작업실", "tag": "h1", "class": "brand", "rect": [53, 51, 240, 26], "truth": false },
+    { "label": "작업 목록", "tag": "button", "class": "nav-button", "rect": [664, 45, 132, 36] },
+    { "label": "새 작업", "tag": "button", "class": "nav-button", "rect": [810, 45, 132, 36] },
+    { "label": "관찰 카드", "tag": "article", "rect": [32, 116, 288, 158], "at": [282, 143] },
+    { "label": "관찰 기록", "tag": "h2", "rect": [52, 132, 154, 28], "truth": false },
+    { "label": "관찰 견본 색", "class": "swatch", "rect": [52, 169, 248, 33] },
+    { "label": "기록 열기", "tag": "button", "rect": [52, 218, 116, 36] },
+    { "label": "정리 카드", "tag": "article", "rect": [340, 116, 316, 158], "at": [624, 143] },
+    { "label": "도구 정리", "tag": "h2", "rect": [360, 132, 164, 28], "truth": false },
+    { "label": "도구 확인", "tag": "button", "rect": [360, 218, 120, 36] },
+    { "label": "안내 카드", "tag": "article", "rect": [676, 116, 292, 158], "at": [931, 240] },
+    { "label": "작업 안내", "tag": "h2", "rect": [696, 132, 180, 28], "truth": false },
+    { "label": "견본 준비 완료", "class": "status", "rect": [696, 169, 252, 38] },
+    { "label": "작업 입력 폼", "tag": "form", "rect": [32, 300, 350, 266], "at": [351, 532] },
+    { "label": "작업 등록", "tag": "h2", "rect": [52, 319, 160, 28], "truth": false },
+    { "label": "작업 이름", "tag": "input", "rect": [52, 366, 310, 39] },
+    { "label": "작업 종류", "tag": "select", "rect": [52, 420, 310, 39] },
+    { "label": "등록", "tag": "button", "class": "primary", "rect": [52, 484, 104, 38] },
+    { "label": "일정 표 카드", "class": "table", "rect": [402, 300, 566, 266], "at": [934, 539] },
+    { "label": "실습 일정", "tag": "h2", "rect": [422, 319, 180, 28], "truth": false },
+    { "label": "머리글 실습", "cell": [0, 0], "text": "실습", "rect": [422, 366, 210, 38] },
+    { "label": "머리글 순서", "cell": [0, 1], "text": "순서", "rect": [632, 366, 132, 38] },
+    { "label": "머리글 상태", "cell": [0, 2], "text": "상태", "rect": [764, 366, 184, 38] },
+    { "label": "실습 첫째 칸", "cell": [1, 0], "text": "모양 관찰", "rect": [422, 404, 210, 38] },
+    { "label": "순서 첫째 칸", "cell": [1, 1], "text": "첫째", "rect": [632, 404, 132, 38] },
+    { "label": "상태 첫째 칸", "cell": [1, 2], "text": "준비", "rect": [764, 404, 184, 38] },
+    { "label": "실습 둘째 칸", "cell": [2, 0], "text": "색 비교", "rect": [422, 442, 210, 38] },
+    { "label": "순서 둘째 칸", "cell": [2, 1], "text": "둘째", "rect": [632, 442, 132, 38] },
+    { "label": "상태 둘째 칸", "cell": [2, 2], "text": "대기", "rect": [764, 442, 184, 38] }
+  ]
+}
+</script>
+<script>
+  const layout = JSON.parse(document.getElementById('layout').textContent);
+  const page = document.getElementById('page');
+  function place(el, [x, y, w, h]) {
+    el.classList.add('el');
+    Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    page.append(el);
+  }
+
+  const { x, y, size } = layout.marker;
+  const marker = document.createElement('div');
+  marker.className = 'marker';
+  marker.setAttribute('aria-hidden', 'true');
+  for (const color of ['#f0f', '#0ff', '#ff0', '#000']) {
+    const square = document.createElement('i');
+    square.style.background = color;
+    marker.append(square);
+  }
+  place(marker, [x, y, size, size]);
+
+  for (const item of layout.elements.filter(item => !item.cell)) {
+    const el = document.createElement(item.tag ?? 'div');
+    if (item.class) el.className = item.class;
+    if (item.tag === 'input') {
+      el.placeholder = item.label;
+      el.setAttribute('aria-label', item.label);
+    } else if (item.tag === 'select') {
+      el.setAttribute('aria-label', item.label);
+      for (const text of ['관찰', '정리']) el.add(new Option(text));
+    } else if (['button', 'h1', 'h2'].includes(item.tag) || item.class === 'status') {
+      el.textContent = item.label;
+    } else if (item.tag) {
+      el.setAttribute('aria-label', item.label);
+    }
+    place(el, item.rect);
+  }
+
+  const cells = layout.elements.filter(item => item.cell);
+  const table = document.createElement('table');
+  table.setAttribute('aria-label', '실습 일정');
+  const columns = table.createTHead().insertRow();
+  const body = table.createTBody();
+  for (const { cell: [row, column], rect, text } of cells) {
+    if (row === 0) {
+      const heading = document.createElement('th');
+      heading.scope = 'col';
+      heading.style.width = `${rect[2]}px`;
+      heading.textContent = text;
+      columns.append(heading);
+    } else {
+      if (column === 0) body.insertRow();
+      body.rows[row - 1].insertCell().textContent = text;
+    }
+  }
+  const [left, tableTop] = cells[0].rect;
+  const [lastX, lastY, lastW, lastH] = cells.at(-1).rect;
+  place(table, [left, tableTop, lastX + lastW - left, lastY + lastH - tableTop]);
+</script>
+</body>
+</html>

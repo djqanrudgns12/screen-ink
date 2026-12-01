@@ -1,0 +1,618 @@
+//! macOS 실시간 확대(`Alt+2`) Metal 제로카피 렌더러 (`CAMetalLayer` + `CVMetalTextureCache` + Shader v2).
+//!
+//! - 외부 `objc2-metal` 크레이트를 추가하지 않고 Apple `Metal` + `CoreVideo` + `QuartzCore` 런타임으로 직접 구동한다.
+//! - GPU 명령이 실행되는 동안 `CVMetalTexture`와 원본 `CVPixelBuffer`를 `CFRetain`하고,
+//!   `MTLCommandBuffer.addCompletedHandler:`에서 `CFRelease`해 SCK 풀 재사용 경쟁 조건을 차단한다.
+//! - 셰이더는 `ink_domain::zoom_filter::ZoomShaderUniforms`(80B)와 1:1 동일 규격이다.
+
+use block2::RcBlock;
+use ink_domain::geometry::PhysRect;
+use ink_domain::zoom::ViewportF;
+use ink_domain::zoom_filter::{compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_quartz_core::CALayer;
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+type CFTypeRef = *const c_void;
+
+const MTL_PIXEL_FORMAT_BGRA8_UNORM: usize = 80;
+const MTL_LOAD_ACTION_DONT_CARE: usize = 0;
+const MTL_STORE_ACTION_STORE: usize = 1;
+const MTL_PRIMITIVE_TYPE_TRIANGLE: usize = 3;
+const MAX_IN_FLIGHT: usize = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MTLOrigin {
+    x: usize,
+    y: usize,
+    z: usize,
+}
+
+unsafe impl objc2::Encode for MTLOrigin {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct("?", &[usize::ENCODING, usize::ENCODING, usize::ENCODING]);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MTLSize {
+    width: usize,
+    height: usize,
+    depth: usize,
+}
+
+unsafe impl objc2::Encode for MTLSize {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct("?", &[usize::ENCODING, usize::ENCODING, usize::ENCODING]);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MTLRegion {
+    origin: MTLOrigin,
+    size: MTLSize,
+}
+
+unsafe impl objc2::Encode for MTLRegion {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct("?", &[MTLOrigin::ENCODING, MTLSize::ENCODING]);
+}
+
+#[link(name = "Metal", kind = "framework")]
+extern "C" {
+    fn MTLCreateSystemDefaultDevice() -> *mut AnyObject;
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+extern "C" {
+    fn CVPixelBufferGetWidth(pb: CFTypeRef) -> usize;
+    fn CVPixelBufferGetHeight(pb: CFTypeRef) -> usize;
+    fn CVMetalTextureCacheCreate(
+        allocator: CFTypeRef,
+        cache_attributes: CFTypeRef,
+        metal_device: *mut AnyObject,
+        texture_attributes: CFTypeRef,
+        cache_out: *mut CFTypeRef,
+    ) -> i32;
+    fn CVMetalTextureCacheCreateTextureFromImage(
+        allocator: CFTypeRef,
+        texture_cache: CFTypeRef,
+        source_image: CFTypeRef,
+        texture_attributes: CFTypeRef,
+        pixel_format: usize,
+        width: usize,
+        height: usize,
+        plane_index: usize,
+        texture_out: *mut CFTypeRef,
+    ) -> i32;
+    fn CVMetalTextureGetTexture(image: CFTypeRef) -> *mut AnyObject;
+    fn CVMetalTextureCacheFlush(texture_cache: CFTypeRef, options: u64);
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
+    fn CFRelease(cf: CFTypeRef);
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    static kCGColorSpaceSRGB: *const objc2_core_foundation::CFString;
+}
+
+const MSL_SHADER: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+struct Params {
+    float2 origin;
+    float2 step;
+    float2 tex_size;
+    float2 out_size;
+    float2 valid_max;
+    int2 passthrough_k;
+    uint flags;
+    float cas_strength;
+    float _pad0;
+    float _pad1;
+    packed_float3 placeholder_rgb;
+    float _pad2;
+};
+
+vertex float4 vs_main(uint vid [[vertex_id]]) {
+    float2 p = float2(float((vid << 1u) & 2u), float(vid & 2u));
+    return float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+}
+
+inline float3 load_px(texture2d<float, access::read> tex, int2 p, int2 max_p, uint flags) {
+    int2 cp = clamp(p, int2(0), max_p);
+    float3 c = tex.read(uint2(cp)).rgb;
+    return (flags & 2u) != 0u ? c.bgr : c;
+}
+
+inline float srgb_to_lin(float c) {
+    float x = clamp(c, 0.0f, 1.0f);
+    return x <= 0.04045f ? x / 12.92f : pow((x + 0.055f) / 1.055f, 2.4f);
+}
+
+inline float3 srgb_to_lin3(float3 c) {
+    return float3(srgb_to_lin(c.r), srgb_to_lin(c.g), srgb_to_lin(c.b));
+}
+
+inline float lin_to_srgb(float c) {
+    float x = clamp(c, 0.0f, 1.0f);
+    return x <= 0.0031308f ? x * 12.92f : 1.055f * pow(x, 1.0f / 2.4f) - 0.055f;
+}
+
+inline float3 lin_to_srgb3(float3 c) {
+    return float3(lin_to_srgb(c.r), lin_to_srgb(c.g), lin_to_srgb(c.b));
+}
+
+inline void axis_taps(float origin, float d, float j, thread int& i0, thread int& count, thread float w[16]) {
+    for (int k = 0; k < 16; k++) w[k] = 0.0f;
+    if (d <= 1.0f) {
+        float t = origin + (j + 0.5f) * d - 0.5f;
+        i0 = int(floor(t));
+        float f = t - float(i0);
+        float u = clamp((f - 0.5f) / max(d, 1e-6f) + 0.5f, 0.0f, 1.0f);
+        count = 2;
+        w[0] = 1.0f - u;
+        w[1] = u;
+    } else {
+        float a = origin + j * d;
+        float b = origin + (j + 1.0f) * d;
+        i0 = int(floor(a));
+        int i1 = max(i0, int(ceil(b)) - 1);
+        count = min(16, i1 - i0 + 1);
+        float sum = 0.0f;
+        for (int k = 0; k < 16; k++) {
+            if (k >= count) break;
+            float fi = float(i0 + k);
+            float ov = max(0.0f, min(b, fi + 1.0f) - max(a, fi));
+            w[k] = ov;
+            sum += ov;
+        }
+        if (sum > 0.0f) {
+            for (int k = 0; k < 16; k++) {
+                if (k >= count) break;
+                w[k] /= sum;
+            }
+        } else {
+            count = 1;
+            w[0] = 1.0f;
+        }
+    }
+}
+
+fragment float4 ps_main(
+    float4 pos [[position]],
+    texture2d<float, access::read> srcTex [[texture(0)]],
+    constant Params& p [[buffer(0)]]
+) {
+    int2 max_p = int2(p.valid_max);
+    int2 out_px = int2(floor(pos.xy));
+    if ((p.flags & 1u) != 0u) {
+        return float4(load_px(srcTex, out_px + p.passthrough_k, max_p, p.flags), 1.0f);
+    }
+    float2 out_f = float2(out_px);
+    float2 sx0 = p.origin + out_f * p.step;
+    float2 sx1 = sx0 + p.step;
+    if (sx1.x < 0.0f || sx1.y < 0.0f || sx0.x > p.valid_max.x + 1.0f || sx0.y > p.valid_max.y + 1.0f) {
+        return float4(float3(p.placeholder_rgb), 1.0f);
+    }
+    if (p.step.x <= 1.0f && p.step.y <= 1.0f) {
+        float2 t = p.origin + (out_f + 0.5f) * p.step - 0.5f;
+        int2 base = int2(floor(t));
+        float2 f = t - float2(base);
+        float2 u = clamp((f - 0.5f) / max(p.step, float2(1e-6f)) + 0.5f, 0.0f, 1.0f);
+        float3 c00 = load_px(srcTex, base, max_p, p.flags);
+        float3 c10 = load_px(srcTex, base + int2(1, 0), max_p, p.flags);
+        float3 c01 = load_px(srcTex, base + int2(0, 1), max_p, p.flags);
+        float3 c11 = load_px(srcTex, base + int2(1, 1), max_p, p.flags);
+        float3 rgb = mix(mix(c00, c10, u.x), mix(c01, c11, u.x), u.y);
+        return float4(rgb, 1.0f);
+    }
+
+    int ix0, nx, iy0, ny;
+    float wx[16];
+    float wy[16];
+    axis_taps(p.origin.x, p.step.x, out_f.x, ix0, nx, wx);
+    axis_taps(p.origin.y, p.step.y, out_f.y, iy0, ny, wy);
+    float d_max = max(p.step.x, p.step.y);
+    float lin_blend = clamp((d_max - 1.0f) / 0.25f, 0.0f, 1.0f);
+    float3 srgb_acc = float3(0.0f);
+    float3 lin_acc = float3(0.0f);
+    for (int dy = 0; dy < 16; dy++) {
+        if (dy >= ny) break;
+        float wvy = wy[dy];
+        if (wvy <= 0.0f) continue;
+        for (int dx = 0; dx < 16; dx++) {
+            if (dx >= nx) break;
+            float wv = wx[dx] * wvy;
+            if (wv <= 0.0f) continue;
+            float3 c = load_px(srcTex, int2(ix0 + dx, iy0 + dy), max_p, p.flags);
+            srgb_acc += c * wv;
+            lin_acc += srgb_to_lin3(c) * wv;
+        }
+    }
+    return float4(mix(srgb_acc, lin_to_srgb3(lin_acc), lin_blend), 1.0f);
+}
+"#;
+
+/// ObjC completion block에 얹어 GPU 실행 완료까지 `CVPixelBuffer`와 `CVMetalTexture` 수명을 유지한다.
+struct InFlightHold {
+    pb: CFTypeRef,
+    cv_tex: CFTypeRef,
+    counter: Arc<AtomicUsize>,
+}
+unsafe impl Send for InFlightHold {}
+impl Drop for InFlightHold {
+    fn drop(&mut self) {
+        // SAFETY: 제출 시 retain한 참조들을 GPU 완료 또는 실패 시 1:1 해제한다.
+        unsafe {
+            if !self.cv_tex.is_null() {
+                CFRelease(self.cv_tex);
+            }
+            if !self.pb.is_null() {
+                CFRelease(self.pb);
+            }
+        }
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub struct MetalRenderer {
+    _device: Retained<AnyObject>,
+    queue: Retained<AnyObject>,
+    pipeline: Retained<AnyObject>,
+    layer: Retained<CALayer>,
+    tex_cache: CFTypeRef,
+    in_flight: Arc<AtomicUsize>,
+    drawable_size: (u32, u32),
+}
+
+impl MetalRenderer {
+    /// 기본 Metal 장치 + CVMetalTextureCache + Shader v2 파이프라인 + `CAMetalLayer`를 만든다.
+    pub fn new() -> Result<Self, String> {
+        // SAFETY: Metal/CoreVideo/Foundation 공식 ObjC·C API. 실패 시 모두 정리하고 Err.
+        unsafe {
+            let dev_ptr = MTLCreateSystemDefaultDevice();
+            let device = Retained::from_raw(dev_ptr).ok_or_else(|| "MTLCreateSystemDefaultDevice returned nil".to_string())?;
+            let queue_ptr: *mut AnyObject = msg_send![&*device, newCommandQueue];
+            let queue = Retained::from_raw(queue_ptr).ok_or_else(|| "newCommandQueue failed".to_string())?;
+
+            let ns_src = objc2_foundation::NSString::from_str(MSL_SHADER);
+            let mut err: *mut objc2_foundation::NSError = ptr::null_mut();
+            let lib_ptr: *mut AnyObject = msg_send![&*device, newLibraryWithSource: &*ns_src, options: ptr::null::<AnyObject>(), error: &mut err];
+            let library = match Retained::from_raw(lib_ptr) {
+                Some(l) => l,
+                None => {
+                    let msg = err.as_ref().map(|e| format!("{:?}", e)).unwrap_or_else(|| "unknown".into());
+                    return Err(format!("metal compile failed: {msg}"));
+                }
+            };
+
+            let vs_name = objc2_foundation::NSString::from_str("vs_main");
+            let ps_name = objc2_foundation::NSString::from_str("ps_main");
+            let vs_ptr: *mut AnyObject = msg_send![&*library, newFunctionWithName: &*vs_name];
+            let ps_ptr: *mut AnyObject = msg_send![&*library, newFunctionWithName: &*ps_name];
+            let vs = Retained::from_raw(vs_ptr).ok_or("vs_main missing")?;
+            let ps = Retained::from_raw(ps_ptr).ok_or("ps_main missing")?;
+
+            let desc_cls = class!(MTLRenderPipelineDescriptor);
+            let desc_alloc: *mut AnyObject = msg_send![desc_cls, alloc];
+            let desc_ptr: *mut AnyObject = msg_send![desc_alloc, init];
+            let desc = Retained::from_raw(desc_ptr).ok_or("MTLRenderPipelineDescriptor init failed")?;
+            let _: () = msg_send![&*desc, setVertexFunction: &*vs];
+            let _: () = msg_send![&*desc, setFragmentFunction: &*ps];
+            let attachments: *mut AnyObject = msg_send![&*desc, colorAttachments];
+            let att0: *mut AnyObject = msg_send![attachments, objectAtIndexedSubscript: 0usize];
+            let _: () = msg_send![att0, setPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM];
+
+            let mut p_err: *mut objc2_foundation::NSError = ptr::null_mut();
+            let pipe_ptr: *mut AnyObject = msg_send![&*device, newRenderPipelineStateWithDescriptor: &*desc, error: &mut p_err];
+            let pipeline = match Retained::from_raw(pipe_ptr) {
+                Some(p) => p,
+                None => {
+                    let msg = p_err.as_ref().map(|e| format!("{:?}", e)).unwrap_or_else(|| "unknown".into());
+                    return Err(format!("metal pipeline failed: {msg}"));
+                }
+            };
+
+            let mut tex_cache: CFTypeRef = ptr::null();
+            let cv_ret = CVMetalTextureCacheCreate(ptr::null(), ptr::null(), &*device as *const AnyObject as *mut AnyObject, ptr::null(), &mut tex_cache);
+            if cv_ret != 0 || tex_cache.is_null() {
+                return Err(format!("CVMetalTextureCacheCreate failed: {cv_ret}"));
+            }
+
+            let layer_cls = class!(CAMetalLayer);
+            let raw_alloc: *mut AnyObject = msg_send![layer_cls, alloc];
+            let raw_layer: *mut AnyObject = msg_send![raw_alloc, init];
+            let Some(layer) = Retained::from_raw(raw_layer as *mut CALayer) else {
+                CFRelease(tex_cache);
+                return Err("CAMetalLayer::init failed".into());
+            };
+            let lobj = (&*layer as *const CALayer as *const AnyObject) as *mut AnyObject;
+            let _: () = msg_send![lobj, setDevice: &*device];
+            let _: () = msg_send![lobj, setPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM];
+            let _: () = msg_send![lobj, setFramebufferOnly: true];
+            let _: () = msg_send![lobj, setPresentsWithTransaction: false];
+            if let Some(cs_name) = kCGColorSpaceSRGB.as_ref() {
+                if let Some(cs) = objc2_core_graphics::CGColorSpace::with_name(Some(cs_name)) {
+                    let cs_ptr: *const objc2_core_graphics::CGColorSpace = &*cs;
+                    let _: () = msg_send![lobj, setColorspace: cs_ptr];
+                }
+            }
+
+            Ok(Self {
+                _device: device,
+                queue,
+                pipeline,
+                layer,
+                tex_cache,
+                in_flight: Arc::new(AtomicUsize::new(0)),
+                drawable_size: (1, 1),
+            })
+        }
+    }
+
+    pub fn layer(&self) -> &CALayer {
+        &self.layer
+    }
+
+    pub fn drawable_size(&self) -> (u32, u32) {
+        self.drawable_size
+    }
+
+    /// 레이어 프레임(포인트), backing scale, 물리 픽셀 drawableSize를 맞춘다.
+    pub fn configure(&mut self, pt_w: f64, pt_h: f64, scale: f64, phys_w: u32, phys_h: u32) {
+        let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let (pw, ph) = (phys_w.max(1), phys_h.max(1));
+        self.drawable_size = (pw, ph);
+        self.layer.setFrame(CGRect {
+            origin: CGPoint { x: 0.0, y: 0.0 },
+            size: CGSize { width: pt_w, height: pt_h },
+        });
+        self.layer.setContentsScale(s);
+        // SAFETY: CAMetalLayer.setDrawableSize 공개 속성.
+        unsafe {
+            let lobj = (&*self.layer as *const CALayer as *const AnyObject) as *mut AnyObject;
+            let _: () = msg_send![lobj, setDrawableSize: CGSize { width: pw as f64, height: ph as f64 }];
+        }
+    }
+
+    /// `CVPixelBuffer`(IOSurface)를 제로카피 `MTLTexture`로 바인딩해 현재 `CAMetalLayer`에 렌더·프레젠트한다.
+    ///
+    /// # Safety
+    /// `pb`는 null이거나 유효한 retain된 `CVPixelBufferRef`여야 한다.
+    pub(crate) unsafe fn render_pixel_buffer(&self, pb: CFTypeRef, vp: ViewportF, monitor: PhysRect) -> bool {
+        if pb.is_null() {
+            return false;
+        }
+        // GPU 큐 적체 상한(2프레임) 초과 시 최신 상태만 기다린다.
+        if self.in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
+            return false;
+        }
+        // SAFETY: CoreVideo + Metal API. `InFlightHold`가 완료 핸들러 실행까지 `pb`/`cv_tex`를 보유하며,
+        // `autoreleasepool`이 프레임마다 `CAMetalDrawable`·임시 인코더를 즉시 반환한다.
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let cap_w = CVPixelBufferGetWidth(pb) as u32;
+            let cap_h = CVPixelBufferGetHeight(pb) as u32;
+            if cap_w == 0 || cap_h == 0 {
+                return false;
+            }
+            let mut cv_tex: CFTypeRef = ptr::null();
+            let cv_ret = CVMetalTextureCacheCreateTextureFromImage(
+                ptr::null(),
+                self.tex_cache,
+                pb,
+                ptr::null(),
+                MTL_PIXEL_FORMAT_BGRA8_UNORM,
+                cap_w as usize,
+                cap_h as usize,
+                0,
+                &mut cv_tex,
+            );
+            if cv_ret != 0 || cv_tex.is_null() {
+                return false;
+            }
+            let src_tex = CVMetalTextureGetTexture(cv_tex);
+            if src_tex.is_null() {
+                CFRelease(cv_tex);
+                return false;
+            }
+
+            let lobj = (&*self.layer as *const CALayer as *const AnyObject) as *mut AnyObject;
+            let drawable: *mut AnyObject = msg_send![lobj, nextDrawable];
+            if drawable.is_null() {
+                CFRelease(cv_tex);
+                return false;
+            }
+            let dst_tex: *mut AnyObject = msg_send![drawable, texture];
+            if dst_tex.is_null() {
+                CFRelease(cv_tex);
+                return false;
+            }
+
+            let cmd_buf: *mut AnyObject = msg_send![&*self.queue, commandBuffer];
+            if cmd_buf.is_null() {
+                CFRelease(cv_tex);
+                return false;
+            }
+
+            let uniforms = compute_zoom_shader_uniforms(
+                vp,
+                (cap_w, cap_h),
+                (cap_w, cap_h),
+                self.drawable_size,
+                (monitor.w.max(1) as u32, monitor.h.max(1) as u32),
+                FilterMode::SharpBilinear,
+                0.0,
+                false,
+                false,
+            );
+            if !self.encode_pass(cmd_buf, dst_tex, src_tex, &uniforms) {
+                CFRelease(cv_tex);
+                return false;
+            }
+
+            CFRetain(pb);
+            self.in_flight.fetch_add(1, Ordering::SeqCst);
+            let hold = std::sync::Mutex::new(Some(InFlightHold {
+                pb,
+                cv_tex,
+                counter: self.in_flight.clone(),
+            }));
+            let block = RcBlock::new(move |_buf: *mut AnyObject| {
+                if let Ok(mut g) = hold.lock() {
+                    drop(g.take());
+                }
+            });
+            let _: () = msg_send![cmd_buf, addCompletedHandler: &*block];
+            let _: () = msg_send![cmd_buf, presentDrawable: drawable];
+            let _: () = msg_send![cmd_buf, commit];
+            CVMetalTextureCacheFlush(self.tex_cache, 0);
+            true
+        })
+    }
+
+    unsafe fn encode_pass(&self, cmd_buf: *mut AnyObject, dst_tex: *mut AnyObject, src_tex: *mut AnyObject, uniforms: &ZoomShaderUniforms) -> bool {
+        let pass_cls = class!(MTLRenderPassDescriptor);
+        let rp: *mut AnyObject = msg_send![pass_cls, renderPassDescriptor];
+        if rp.is_null() {
+            return false;
+        }
+        let attachments: *mut AnyObject = msg_send![rp, colorAttachments];
+        let att0: *mut AnyObject = msg_send![attachments, objectAtIndexedSubscript: 0usize];
+        let _: () = msg_send![att0, setTexture: dst_tex];
+        let _: () = msg_send![att0, setLoadAction: MTL_LOAD_ACTION_DONT_CARE];
+        let _: () = msg_send![att0, setStoreAction: MTL_STORE_ACTION_STORE];
+
+        let enc: *mut AnyObject = msg_send![cmd_buf, renderCommandEncoderWithDescriptor: rp];
+        if enc.is_null() {
+            return false;
+        }
+        let _: () = msg_send![enc, setRenderPipelineState: &*self.pipeline];
+        let _: () = msg_send![enc, setFragmentTexture: src_tex, atIndex: 0usize];
+        let _: () = msg_send![
+            enc,
+            setFragmentBytes: (uniforms as *const ZoomShaderUniforms) as *const c_void,
+            length: std::mem::size_of::<ZoomShaderUniforms>(),
+            atIndex: 0usize
+        ];
+        let _: () = msg_send![enc, drawPrimitives: MTL_PRIMITIVE_TYPE_TRIANGLE, vertexStart: 0usize, vertexCount: 3usize];
+        let _: () = msg_send![enc, endEncoding];
+        true
+    }
+
+    /// 오프스크린 `MTLTexture`에 Shader v2를 실행하고 RGBA8 bytes로 readback한다(Metal GPU 테스트 전용).
+    #[doc(hidden)]
+    pub fn render_offscreen_for_test(&self, src_bgra: &[u8], tex_w: u32, tex_h: u32, out_w: u32, out_h: u32, vp: ViewportF) -> Result<Vec<u8>, String> {
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let td_cls = class!(MTLTextureDescriptor);
+            let src_desc: *mut AnyObject = msg_send![
+                td_cls,
+                texture2DDescriptorWithPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM,
+                width: tex_w as usize,
+                height: tex_h as usize,
+                mipmapped: false
+            ];
+            let src_tex_ptr: *mut AnyObject = msg_send![&*self._device, newTextureWithDescriptor: src_desc];
+            let src_tex = Retained::from_raw(src_tex_ptr).ok_or("src texture failed")?;
+            let src_region = MTLRegion {
+                origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                size: MTLSize {
+                    width: tex_w as usize,
+                    height: tex_h as usize,
+                    depth: 1,
+                },
+            };
+            let _: () = msg_send![
+                &*src_tex,
+                replaceRegion: src_region,
+                mipmapLevel: 0usize,
+                withBytes: src_bgra.as_ptr() as *const c_void,
+                bytesPerRow: (tex_w as usize) * 4
+            ];
+
+            let dst_desc: *mut AnyObject = msg_send![
+                td_cls,
+                texture2DDescriptorWithPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM,
+                width: out_w as usize,
+                height: out_h as usize,
+                mipmapped: false
+            ];
+            // shaderRead(1) | renderTarget(4) = 5, storageModeShared = 0
+            let _: () = msg_send![dst_desc, setUsage: 5usize];
+            let _: () = msg_send![dst_desc, setStorageMode: 0usize];
+            let dst_tex_ptr: *mut AnyObject = msg_send![&*self._device, newTextureWithDescriptor: dst_desc];
+            let dst_tex = Retained::from_raw(dst_tex_ptr).ok_or("dst texture failed")?;
+
+            let cmd_buf: *mut AnyObject = msg_send![&*self.queue, commandBuffer];
+            if cmd_buf.is_null() {
+                return Err("commandBuffer nil".into());
+            }
+            let uniforms = compute_zoom_shader_uniforms(
+                vp,
+                (tex_w, tex_h),
+                (tex_w, tex_h),
+                (out_w, out_h),
+                (tex_w, tex_h),
+                FilterMode::SharpBilinear,
+                0.0,
+                false,
+                false,
+            );
+            if !self.encode_pass(
+                cmd_buf,
+                (&*dst_tex as *const AnyObject) as *mut AnyObject,
+                (&*src_tex as *const AnyObject) as *mut AnyObject,
+                &uniforms,
+            ) {
+                return Err("encode_pass failed".into());
+            }
+            let _: () = msg_send![cmd_buf, commit];
+            let _: () = msg_send![cmd_buf, waitUntilCompleted];
+
+            let mut out_bgra = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+            let dst_region = MTLRegion {
+                origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                size: MTLSize {
+                    width: out_w as usize,
+                    height: out_h as usize,
+                    depth: 1,
+                },
+            };
+            let _: () = msg_send![
+                &*dst_tex,
+                getBytes: out_bgra.as_mut_ptr() as *mut c_void,
+                bytesPerRow: (out_w as usize) * 4,
+                fromRegion: dst_region,
+                mipmapLevel: 0usize
+            ];
+            // BGRA8 -> RGBA8 변환해 cpu_reference_render_rgba8(swizzle_bgra=true) 출력과 직접 비교
+            let mut out_rgba = vec![0u8; out_bgra.len()];
+            for (s, d) in out_bgra.chunks_exact(4).zip(out_rgba.chunks_exact_mut(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = 255;
+            }
+            Ok(out_rgba)
+        })
+    }
+}
+
+impl Drop for MetalRenderer {
+    fn drop(&mut self) {
+        if !self.tex_cache.is_null() {
+            // SAFETY: new()에서 소유한 CVMetalTextureCacheRef를 1회 해제한다.
+            unsafe { CFRelease(self.tex_cache) };
+            self.tex_cache = ptr::null();
+        }
+    }
+}

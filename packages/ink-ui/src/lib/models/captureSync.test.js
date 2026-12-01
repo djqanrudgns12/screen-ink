@@ -1,0 +1,446 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  DRAG_SLOP,
+  GRAB_LOGICAL,
+  RELEASE_LOGICAL,
+  GRIP_LOGICAL,
+  SPAN_PAD_LOGICAL,
+  FAST_STEP_LOGICAL,
+  snapPoint,
+  snapPointSpatial,
+  rectBetweenClamped,
+  gripAt,
+  adjustRect,
+  adjustRectExt,
+  visualSignatureOf,
+  createCaptureSyncController,
+  createSyncMetricsCollector,
+} from './captureSync.js';
+
+const THIS_DIR = dirname(fileURLToPath(import.meta.url));
+const GOLDEN_PATH = resolve(THIS_DIR, '../../../../../crates/ink-domain/tests/fixtures/capture_sync_golden.json');
+
+test('JS 순수 자석·클램프·조정 모델이 Rust 공유 Golden Fixture와 100% 일치한다', () => {
+  const golden = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
+
+  assert.equal(DRAG_SLOP, golden.constants.DRAG_SLOP);
+  assert.equal(GRAB_LOGICAL, golden.constants.GRAB_LOGICAL);
+  assert.equal(RELEASE_LOGICAL, golden.constants.RELEASE_LOGICAL);
+  assert.equal(GRIP_LOGICAL, golden.constants.GRIP_LOGICAL);
+  assert.equal(SPAN_PAD_LOGICAL, golden.constants.SPAN_PAD_LOGICAL);
+  assert.equal(FAST_STEP_LOGICAL, golden.constants.FAST_STEP_LOGICAL);
+
+  for (const seq of golden.snapSequences) {
+    const state = { x: null, y: null };
+    for (let i = 0; i < seq.steps.length; i += 1) {
+      const step = seq.steps[i];
+      const out = snapPoint(step.p, seq.edges, step.scale, state);
+      assert.deepEqual(out, step.out, `${seq.name} step ${i} out`);
+      assert.deepEqual(state, step.snap, `${seq.name} step ${i} snap`);
+    }
+  }
+
+  for (let i = 0; i < golden.rectBetweenClamped.length; i += 1) {
+    const c = golden.rectBetweenClamped[i];
+    assert.deepEqual(rectBetweenClamped(c.a, c.b, c.bounds), c.expected, `rectBetweenClamped #${i}`);
+  }
+
+  for (let i = 0; i < golden.gripAt.length; i += 1) {
+    const c = golden.gripAt[i];
+    assert.deepEqual(gripAt(c.rect, c.p, c.tol), c.expected, `gripAt #${i}`);
+  }
+
+  for (let i = 0; i < golden.adjustRect.length; i += 1) {
+    const c = golden.adjustRect[i];
+    assert.deepEqual(adjustRect(c.base, c.grip, c.from, c.to, c.bounds), c.expected, `adjustRect #${i}`);
+  }
+
+  for (const seq of golden.spatialSnapSequences) {
+    const state = { x: null, y: null };
+    for (let i = 0; i < seq.steps.length; i += 1) {
+      const step = seq.steps[i];
+      const out = snapPointSpatial(step.p, step.spanX, step.spanY, seq.edges, step.scale, step.allowNewGrab, state);
+      assert.deepEqual(out, step.out, `${seq.name} step ${i} out`);
+      assert.deepEqual(state, step.snap, `${seq.name} step ${i} snap`);
+    }
+  }
+
+  for (let i = 0; i < golden.adjustRectShift.length; i += 1) {
+    const c = golden.adjustRectShift[i];
+    assert.deepEqual(adjustRectExt(c.base, c.grip, c.from, c.to, c.bounds, true), c.expected, `adjustRectShift #${i}`);
+  }
+});
+
+test('고속 coalesced 드래그·역방향 축소·모서리 반전·Alt 전환·구 seq 폐기 시뮬레이션', async () => {
+  const sent = [];
+  let resolveSlow = null;
+  let fakeNow = 100;
+  const monitors = [
+    { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 },
+    { id: 1, bounds: { x: 1920, y: 0, w: 2560, h: 1440 }, scale: 1.5 },
+  ];
+  const ctrl = createCaptureSyncController({
+    nowMs: () => fakeNow,
+    sendInput(input) {
+      sent.push(input);
+      if (input.type === 'moveBatch' && sent.filter((x) => x.type === 'moveBatch').length === 1) {
+        return new Promise((r) => {
+          resolveSlow = r;
+        });
+      }
+      return Promise.resolve();
+    },
+  });
+
+  ctrl.resetSession({ session: 7, monitors, ownerMonitor: monitors[0] });
+  ctrl.onPointerDown({ x: 200, y: 200 }, 0, false);
+
+  // 제스처 문맥 도착(창 경계 x=100, x=500)
+  ctrl.onServerGesture({
+    session: 7,
+    gestureId: 1,
+    baseSeq: 1,
+    mode: 'armed',
+    down: { x: 200, y: 200 },
+    anchor: { x: 200, y: 200 },
+    edges: { xs: [0, 100, 500, 1920], ys: [0, 100, 400, 1080] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 4480, h: 1440 },
+  });
+
+  // coalesced 표본에 이탈(513) → 재진입(510: 미흡착) → 재흡착(508) → 모서리 반전(120, 120)을 순서 보존 전송
+  ctrl.onPointerMoveSamples(
+    [
+      { x: 506, y: 396 },
+      { x: 513, y: 400 },
+      { x: 510, y: 400 },
+    ],
+    false,
+  );
+  // in-flight 중에 추가 이동(대기 묶음에 순서대로 누적)
+  ctrl.onPointerMoveSamples([{ x: 120, y: 120 }], false);
+
+  // 반전 후 사각형이 (120, 120, 80, 80)으로 즉시 낙관적 반영(70ms 지연 0)
+  assert.deepEqual(ctrl.currentView.rect, { x: 120, y: 120, w: 80, h: 80 });
+
+  // Alt 누름 시 자석 해제 즉시 반영
+  ctrl.onAltChange(true);
+  assert.equal(ctrl.currentView.magnet, false);
+  ctrl.onAltChange(false);
+
+  // 다른 세션·구 seq 응답은 폐기되어야 한다
+  ctrl.onServerView({ session: 6, seq: 99, phase: 'drag', rect: { x: 0, y: 0, w: 10, h: 10 } });
+  ctrl.onServerView({
+    session: 7,
+    gestureId: 1,
+    seq: 3,
+    phase: 'drag',
+    rect: { x: 200, y: 200, w: 300, h: 200 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    snapState: { x: null, y: null },
+  });
+  ctrl.onServerView({
+    session: 7,
+    gestureId: 1,
+    seq: 2, // 구 seq!
+    phase: 'drag',
+    rect: { x: 200, y: 200, w: 999, h: 999 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+  });
+  assert.equal(ctrl.currentView.rect.w, 80, '구 seq 회귀 없이 최신 tail replay가 유지된다');
+  assert.equal(ctrl.metrics.summary().staleSeqDiscarded, 1);
+
+  // 소유 모니터 밖으로 나가면 소유 창 DPI 외삽 중단
+  ctrl.onPointerMoveSamples([{ x: 2100, y: 500, inside: false }], false);
+  assert.equal(ctrl.currentView.session, 7);
+
+  // 첫 in-flight 배치가 끝나면 대기 중이던 배치도 순서대로 플러시
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(resolveSlow, 'first batch must be in-flight');
+  resolveSlow();
+  await new Promise((r) => setTimeout(r, 0));
+
+  ctrl.onPointerUp({ x: 1920, y: 500 }, 0, false);
+  await ctrl.flush();
+  assert.ok(sent.find((i) => i.type === 'gestureDown'));
+  const upInput = sent.find((i) => i.type === 'gestureUp');
+  assert.ok(upInput);
+  assert.equal(ctrl.metrics.summary().batchesSent >= 1, true);
+  // M-CAP-SYNC 메트릭에는 좌표/제목/이미지가 전혀 없다
+  const jsonStr = JSON.stringify(ctrl.metrics.summary());
+  assert.equal(jsonStr.includes('bounds'), false);
+  assert.equal(jsonStr.includes('title'), false);
+});
+
+test('in-flight hover CaptureView(seq < downSeq)가 활성 낙관적 드래그를 지우지 않는다', async () => {
+  const sent = [];
+  const ctrl = createCaptureSyncController({
+    sendInput: (x) => sent.push(x),
+  });
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 };
+  ctrl.resetSession({ session: 9, monitors: [mon], ownerMonitor: mon });
+  ctrl.onPointerMoveSamples([{ x: 150, y: 150 }], false); // seq 1 (hover)
+  ctrl.onPointerDown({ x: 200, y: 200 }, 0, false); // downSeq 2
+  ctrl.onPointerMoveSamples([{ x: 320, y: 340 }], false); // seq 3 (drag)
+  assert.equal(ctrl.currentView.phase, 'drag');
+  assert.deepEqual(ctrl.currentView.rect, { x: 200, y: 200, w: 120, h: 140 });
+
+  // 늦게 도착한 누름 이전 hover 응답(seq 1)
+  ctrl.onServerView({
+    session: 9,
+    seq: 1,
+    phase: 'hover',
+    rect: { x: 0, y: 0, w: 1920, h: 1080 },
+    guides: [],
+    magnet: true,
+    path: ['Screen'],
+    level: 0,
+    cursorIncluded: false,
+    help: false,
+  });
+
+  // 활성 드래그와 미응답 꼬리가 그대로 살아있어야 한다
+  assert.equal(ctrl.activeGestureId, 1);
+  assert.equal(ctrl.currentView.phase, 'drag');
+  assert.deepEqual(ctrl.currentView.rect, { x: 200, y: 200, w: 120, h: 140 });
+});
+
+test('pointercancel/lostpointercapture 시 제스처가 안전히 닫히고 취소 장벽이 나간다', async () => {
+  const sent = [];
+  const ctrl = createCaptureSyncController({
+    sendInput: (x) => sent.push(x),
+  });
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 };
+  ctrl.resetSession({ session: 3, monitors: [mon], ownerMonitor: mon });
+  ctrl.onPointerDown({ x: 100, y: 100 }, 0, false);
+  ctrl.onPointerMoveSamples([{ x: 300, y: 300 }], false);
+  assert.equal(ctrl.activeGestureId, 1);
+  ctrl.onPointerCancelOrLost();
+  assert.equal(ctrl.activeGestureId, 0);
+  await ctrl.flush();
+  assert.deepEqual(sent[sent.length - 1], { type: 'cancelGesture', gestureId: 1 });
+});
+
+test('듀얼 모니터 gestureSeq 동기화·승격 재전송·정상 pointerup 후 lostpointercapture 무시를 검증한다', async () => {
+  const sentA = [];
+  const sentB = [];
+  const monA = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 };
+  const monB = { id: 1, bounds: { x: 1920, y: 0, w: 1920, h: 1080 }, scale: 1 };
+  const monitors = [monA, monB];
+
+  const ctrlA = createCaptureSyncController({ sendInput: (x) => sentA.push(x) });
+  const ctrlB = createCaptureSyncController({ sendInput: (x) => sentB.push(x) });
+  ctrlA.resetSession({ session: 12, monitors, ownerMonitor: monA });
+  ctrlB.resetSession({ session: 12, monitors, ownerMonitor: monB });
+
+  // A에서 제스처 3회 완료 → 서버가 gestureSeq: 3 방송
+  for (let g = 1; g <= 3; g++) {
+    ctrlA.onPointerDown({ x: 100, y: 100 }, 0, false);
+    ctrlA.onPointerUp({ x: 300, y: 300 }, 0, false);
+  }
+  const viewFromServer = {
+    session: 12,
+    seq: 6,
+    gestureSeq: 3,
+    phase: 'hover',
+    rect: { x: 1920, y: 0, w: 1920, h: 1080 },
+    guides: [],
+    magnet: true,
+    path: ['Screen'],
+    level: 0,
+    cursorIncluded: false,
+    help: false,
+  };
+  ctrlB.onServerView(viewFromServer);
+
+  // B에서 비제스처 hover moveBatch는 gestureId 필드를 생략한다
+  ctrlB.onPointerMoveSamples([{ x: 2100, y: 200 }], false);
+  await ctrlB.flush();
+  const hoverBatch = sentB.find((m) => m.type === 'moveBatch');
+  assert.equal('gestureId' in hoverBatch, false);
+
+  // B에서 pointerdown 시 gestureSeq=3 이후이므로 gestureId=4를 발급한다
+  ctrlB.onPointerDown({ x: 2100, y: 200 }, 0, false);
+  assert.equal(ctrlB.activeGestureId, 4);
+
+  // 정상 pointerup 이후 active=null 상태에서 onPointerCancelOrLost가 와도 cancelGesture를 보내지 않는다
+  ctrlB.onPointerMoveSamples([{ x: 2400, y: 400 }], false);
+  ctrlB.onPointerUp({ x: 2400, y: 400 }, 0, false);
+  ctrlB.onServerView({ ...viewFromServer, seq: 9, gestureId: 4, gestureSeq: 4, phase: 'confirmed', rect: { x: 2100, y: 200, w: 300, h: 200 } });
+  await ctrlB.flush();
+  const beforeLostCount = sentB.length;
+  ctrlB.onPointerCancelOrLost();
+  await ctrlB.flush();
+  assert.equal(sentB.length, beforeLostCount, '정상 pointerup 뒤 lostpointercapture는 cancelGesture 0건');
+
+  // 레이스 시나리오: stale gestureId=1로 누르고 이동한 상태에서 서버가 gestureId=5 승격 + baseSeq=1 전달
+  const sentRace = [];
+  let blockMove = true;
+  let releaseMove = null;
+  const ctrlRace = createCaptureSyncController({
+    sendInput(input) {
+      sentRace.push(input);
+      if (input.type === 'moveBatch' && blockMove) {
+        return new Promise((r) => {
+          releaseMove = r;
+        });
+      }
+      return Promise.resolve();
+    },
+  });
+  ctrlRace.resetSession({ session: 13, monitors, ownerMonitor: monB });
+  ctrlRace.onPointerDown({ x: 2000, y: 200 }, 0, false); // seq=1, gid=1
+  ctrlRace.onPointerMoveSamples([{ x: 2200, y: 350 }], false); // seq=2 (queued/acked)
+  ctrlRace.onPointerMoveSamples([{ x: 2300, y: 450 }], false); // seq=3 (in-flight tail)
+  ctrlRace.onServerGesture({
+    session: 13,
+    gestureId: 5,
+    baseSeq: 2,
+    mode: 'drag',
+    down: { x: 2000, y: 200 },
+    anchor: { x: 2000, y: 200 },
+    edges: { xs: [1920, 3840], ys: [0, 1080], rects: [] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 3840, h: 1080 },
+  });
+  blockMove = false;
+  releaseMove?.();
+  await new Promise((r) => setTimeout(r, 0));
+  await ctrlRace.flush();
+  assert.equal(ctrlRace.activeGestureId, 5);
+  const reFlushed = sentRace.filter((m) => m.type === 'moveBatch' && m.gestureId === 5);
+  assert.ok(reFlushed.length >= 1, '승격 후 미응답 꼬리(seq > baseSeq=2)가 새 gestureId로 재전송된다');
+  assert.equal(reFlushed.every((b) => b.samples.every((s) => s.seq > 2)), true, '이미 서버가 처리한 seq<=2 표본은 재전송하지 않는다');
+});
+
+test('무효 에코 스킵 · Shift 코너 비율 고정 · 배치 경계 fastStreak 일관성 · M-CAP-SYNC v2 지표', () => {
+  const sent = [];
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 };
+  const ctrl = createCaptureSyncController({ sendInput: (x) => sent.push(x) });
+  ctrl.resetSession({ session: 21, monitors: [mon], ownerMonitor: mon });
+
+  const baseView = {
+    session: 21,
+    seq: 1,
+    phase: 'confirmed',
+    rect: { x: 200, y: 100, w: 400, h: 200 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    annotTool: null,
+    evidence: [],
+  };
+  assert.equal(ctrl.onServerView(baseView).visualChanged, true);
+  assert.equal(ctrl.onServerView({ ...baseView, seq: 2 }).visualChanged, false, '동일 시각 상태 에코는 visualChanged=false');
+  assert.notEqual(
+    visualSignatureOf({ ...baseView, rect: { x: 201, y: 100, w: 400, h: 200 } }),
+    visualSignatureOf(baseView),
+  );
+
+  // Confirmed 남동(BR) 모서리 잡고 Shift 비율 고정 드래그
+  ctrl.onPointerDown({ x: 600, y: 300 }, 0, false, false);
+  ctrl.onPointerMoveSamples([{ x: 800, y: 360 }], false, true);
+  assert.deepEqual(ctrl.currentView.rect, { x: 200, y: 100, w: 600, h: 300 });
+  ctrl.onShiftChange(false);
+  assert.deepEqual(ctrl.currentView.rect, { x: 200, y: 100, w: 600, h: 260 });
+  ctrl.onShiftChange(true);
+  assert.deepEqual(ctrl.currentView.rect, { x: 200, y: 100, w: 600, h: 300 });
+
+  // 빠른 이동 배치 경계 reconcile 시 fastStreak 유지 확인
+  ctrl.onPointerUp({ x: 800, y: 400 }, 0, false, true);
+  ctrl.onServerView({ ...baseView, seq: 5, phase: 'hover', rect: { x: 0, y: 0, w: 1920, h: 1080 } });
+  ctrl.onPointerDown({ x: 100, y: 100 }, 0, false, false); // downSeq = 6
+  ctrl.onServerGesture({
+    session: 21,
+    gestureId: 2,
+    baseSeq: 6,
+    mode: 'armed',
+    down: { x: 100, y: 100 },
+    anchor: { x: 100, y: 100 },
+    edges: { xs: [0, 500, 1920], ys: [0, 1080], rects: [] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+  });
+  // seq 7 (진입, w=100), seq 8 (fast=1, w=300), seq 9 (fast=2 → x=504 미흡착, w=404)
+  ctrl.onPointerMoveSamples([{ x: 200, y: 200 }, { x: 400, y: 200 }], false, false);
+  ctrl.onPointerMoveSamples([{ x: 504, y: 200 }], false, false);
+  assert.equal(ctrl.currentView.rect.w, 404);
+  // 서버가 seq=8까지 확인한 drag view를 내려보내도 serverFastStreak=1이 이어져 tail seq=9가 여전히 스냅 억제(404)를 유지한다
+  ctrl.onServerView({
+    session: 21,
+    gestureId: 2,
+    seq: 8,
+    phase: 'drag',
+    rect: { x: 100, y: 100, w: 300, h: 100 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    snapState: { x: null, y: null },
+  });
+  assert.equal(ctrl.currentView.rect.w, 404);
+
+  // M-CAP-SYNC v2 지표 + PII 0 검증
+  const m = createSyncMetricsCollector();
+  m.recordInputToPaint(2.0);
+  m.recordEventToNextRaf(4.0);
+  m.recordEventToNextRaf(8.0);
+  m.recordDragFrameDelta(16.0);
+  m.recordDragFrameDelta(30.0);
+  m.recordRenderTask(1.5);
+  const sum = m.summary();
+  assert.equal(sum.eventToNextRafP50Ms, 4.0);
+  assert.equal(sum.eventToNextRafP95Ms, 8.0);
+  assert.equal(sum.jankRatio, 0.5);
+  assert.equal(sum.renderTaskP95Ms, 1.5);
+  const dump = JSON.stringify(sum);
+  for (const forbidden of ['bounds', 'title', 'window', 'exe', 'path']) {
+    assert.equal(dump.includes(forbidden), false);
+  }
+});
+
+test('magnetEnabled=false이면 드래그·조정 중 자동 맞춤과 가이드가 꺼진다', () => {
+  const sent = [];
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, work: { x: 0, y: 0, w: 1920, h: 1040 }, scale: 1 };
+  const ctrl = createCaptureSyncController({
+    sendInput(input) {
+      sent.push(input);
+    },
+  });
+  ctrl.resetSession({ session: 31, monitors: [mon], ownerMonitor: mon, magnetEnabled: false });
+  ctrl.onPointerDown({ x: 200, y: 200 }, 0, false, false);
+  ctrl.onServerGesture({
+    session: 31,
+    gestureId: 1,
+    baseSeq: 1,
+    mode: 'armed',
+    down: { x: 200, y: 200 },
+    edges: { xs: [500], ys: [400], rects: [{ x: 500, y: 100, w: 200, h: 300 }] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+    layoutVersion: 1,
+  });
+  ctrl.onPointerMoveSamples([{ x: 497, y: 397 }], false, false);
+  assert.equal(ctrl.currentView.magnet, false);
+  assert.deepEqual(ctrl.currentView.guides, []);
+  assert.equal(ctrl.currentView.rect.x + ctrl.currentView.rect.w, 497);
+});

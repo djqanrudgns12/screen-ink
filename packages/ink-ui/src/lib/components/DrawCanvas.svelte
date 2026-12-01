@@ -1,0 +1,1703 @@
+<script>
+  import { onMount, untrack } from 'svelte';
+  import { docToView, viewToDoc } from '../ink/coords.js';
+  import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
+  import { createWebglBg } from '../ink/webglBg.js';
+  import {
+    bakeItem,
+    createCanvasTextMeasurer,
+    drawBackground,
+    FRAME_PLACEHOLDER,
+    renderActive,
+    renderItems,
+    resolveInkColor,
+  } from '../ink/canvasRender.js';
+  import { BoardSurfaceCache, releaseDecodedBoardAssets, requestBoardAssets } from '../ink/boardSurface.js';
+  import { DEFAULT_BOARD_ID, isLightBoard } from '../ink/boardTemplates.js';
+  import {
+    isDrawToolbarToggleKey,
+    matchDrawSizeBracketKey,
+    resolveDrawToolbarToggleLabel,
+  } from '../ink/drawKeys.js';
+  import { createPenLatencyMeter } from '../ink/penMetrics.js';
+  import { setLang, setOs, t } from '../i18n/index.svelte.js';
+  import { comboMap } from '../models/captureToolbar.js';
+  import { computeCursorRing, shouldEmitDrawFirstPaint } from '../models/drawUi.js';
+  import {
+    DRAW_TOOLBAR_IDLE_MS,
+    DRAW_TOOLBAR_PROXIMITY_PX,
+    activeDrawToolId,
+    drawToolSizeToEngineWidth,
+    engineWidthToDrawToolSize,
+    isNearRect,
+    panelToolIdForDraw,
+    placeDrawColorPanel,
+    placeBoardPickerPanel,
+    resolveDrawToolbarVisibility,
+  } from '../models/drawToolbar.js';
+  import { normalizeColorValue, pushRecentColor, rgbToHex } from '../models/palette.js';
+  import {
+    clampToolSize,
+    createDefaultAnnotateStyle,
+    getToolSizeSpec,
+    stepSize,
+  } from '../models/inkSize.js';
+  import BoardPickerPanel from './BoardPickerPanel.svelte';
+  import ColorWidthPanel from './ColorWidthPanel.svelte';
+  import DrawToolbar from './DrawToolbar.svelte';
+
+  /**
+   * 그리기·칠판 캔버스(A §3.1·§3.5, 4.2 · R2-DRAW-TB · R2-ANN-5):
+   * - 3층 canvas(0 배경 · 1 굳힌 그리기 · 2 지금 획) + DOM 층(글자 입력 상자 · 펜 고리)
+   * - 아래 가운데 유리 알약 도구 막대(DrawToolbar) + 색·굵기 패널(ColorWidthPanel) + 화면 색 따기(스포이트)
+   * @type {{
+   *   engine: import('../ink/inkEngine.js').InkEngine,
+   *   backgroundImage?: CanvasImageSource | null,
+   *   bgFailed?: boolean,
+   *   readyToPaint?: boolean,
+   *   desynchronized?: boolean,
+   *   keyboard?: boolean,
+   *   cursorRing?: boolean,
+   *   toolbar?: boolean,
+   *   zoomLinked?: boolean,
+   *   deferRightClickUp?: boolean,
+   *   initialCursor?: { x: number, y: number } | null,
+   *   styleState?: import('../models/inkSize.js').AnnotateStyleState | null,
+   *   recentBoards?: ReadonlyArray<string>,
+   *   defaultBoardId?: string,
+   *   onPinDefaultBoard?: (id: import('../ink/boardTemplates.js').BoardTemplateId) => void,
+   *   onStyleChange?: (next: import('../models/inkSize.js').AnnotateStyleState, meta: { kind: 'color' | 'size', toolId: string, color?: string, size?: number }) => void,
+   *   onEffect?: (effect: import('../ink/inkEngine.js').InkEffect) => void,
+   *   onPenMetrics?: (summary: import('../ink/penMetrics.js').PenLatencySummary | import('../ink/penMetrics.js').PenLatencyDetail) => void,
+   *   onFirstPaint?: (at: number, renderMs: number) => void,
+   *   disabled?: boolean,
+   *   class?: string,
+   * }}
+   */
+  let {
+    engine,
+    backgroundImage = null,
+    bgFailed = false,
+    readyToPaint = true,
+    desynchronized = true,
+    keyboard = true,
+    cursorRing = true,
+    toolbar = true,
+    zoomLinked = false,
+    deferRightClickUp = false,
+    initialCursor = null,
+    styleState = null,
+    recentBoards = [],
+    defaultBoardId = DEFAULT_BOARD_ID,
+    onPinDefaultBoard = undefined,
+    onStyleChange,
+    onEffect,
+    onPenMetrics,
+    onFirstPaint,
+    disabled = false,
+    class: className = '',
+  } = $props();
+
+  /** @type {HTMLDivElement | null} */
+  let rootEl = $state(null);
+  /** @type {HTMLCanvasElement | null} */
+  let bgEl = $state(null);
+  /** @type {HTMLCanvasElement | null} */
+  let bgGlEl = $state(null);
+  let glActive = $state(false);
+  /** @type {HTMLDivElement | null} */
+  let frameLayer = $state(null);
+  /** @type {HTMLCanvasElement | null} */
+  let bakedEl = $state(null);
+  /** @type {HTMLCanvasElement | null} */
+  let activeEl = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let ringEl = $state(null);
+  /** @type {HTMLTextAreaElement | null} */
+  let taEl = $state(null);
+  /** @type {any} */
+  let toolbarRef = $state(null);
+
+  // DOM 층이 쓰는 엔진 상태(바뀔 때만 다시 넣는다)
+  /** @type {import('../ink/inkEngine.js').InkEngine['editing']} */
+  let editing = $state.raw(null);
+  let viewState = $state.raw({ s: 1, tx: 0, ty: 0 });
+  /** @type {import('../ink/inkEngine.js').InkTool} */
+  let toolState = $state('pen');
+  /** @type {string | null} */
+  let shapeToolState = $state(null);
+  let widthPx = $state(4);
+  let colorCode = $state('R');
+  /** @type {import('../ink/inkEngine.js').InkBackground} */
+  let bgState = $state('frame');
+  let autoInkColorState = $state(true);
+  let eraserCss = $state(16);
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+  let hasItems = $state(false);
+  let platformState = $state(/** @type {'windows' | 'macos'} */ ('windows'));
+  /** @type {Record<string, string>} */
+  let shortcutsMap = $state.raw({});
+  let toolbarToggleKey = $derived(resolveDrawToolbarToggleLabel(shortcutsMap, platformState));
+  let ringVisible = $state(false);
+  let pressing = $state(false);
+  let pendingDeferredRightClick = false;
+
+  // 도구 막대 · 색·굵기 패널 상태(R2-DRAW-TB · R2-ANN-5)
+  let toolbarHidden = $state(false);
+  let toolbarIdleDim = $state(false);
+  let overToolbar = $state(false);
+  let overPanel = $state(false);
+  let nearToolbar = $state(false);
+  let panelOpen = $state(false);
+  let boardPickerOpen = $state(false);
+  let overBoardPicker = $state(false);
+  let eyedropperActive = $state(false);
+  let canEyedropper = $state(false);
+  /** @type {number | null} */
+  let styleAnchorX = $state(null);
+  /** @type {number | null} */
+  let boardAnchorX = $state(null);
+  let pageIndex = $state(0);
+  let pageCount = $state(1);
+  let panelW = $state(284);
+  let panelH = $state(216);
+  let boardPickerW = $state(468);
+  let boardPickerH = $state(320);
+  let viewportW = $state(1280);
+  let viewportH = $state(720);
+  let barTick = $state(0);
+  let localStyle = $state(createDefaultAnnotateStyle());
+  /** @type {import('../models/inkSize.js').AnnotateStyleState | null} */
+  let appliedExternalStyle = null;
+  /** @type {unknown} */
+  let lastShortcutsRef = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let toolbarIdleTimer = null;
+
+  // 그리기 상태(반응형 아님 — rAF 안에서만)
+  /** @type {CanvasRenderingContext2D | null} */
+  let bgCtx = null;
+  /** @type {ReturnType<typeof createWebglBg>} */
+  let glBg = null;
+  let glLost = false;
+  /** @type {{ w: number, h: number } | null} */
+  let devicePixelBox = null;
+  /** @type {HTMLCanvasElement | null} */
+  let eye1xCanvas = null;
+  /** @type {CanvasRenderingContext2D | null} */
+  let eye1xCtx = null;
+  /** @type {CanvasRenderingContext2D | null} */
+  let bakedCtx = null;
+  /** @type {CanvasRenderingContext2D | null} */
+  let activeCtx = null;
+  let dpr = 1;
+  let cssW = 0;
+  let cssH = 0;
+  let canvasW = 0;
+  let canvasH = 0;
+  let sizeDirty = true;
+  const surfaceCache = new BoardSurfaceCache();
+  let bgReadyVersion = 0;
+  /** @type {{ view: number, doc: number, hidden: number, active: number, bg: string, bgReady: number, autoInk: boolean, image: CanvasImageSource | null | undefined }} */
+  let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '', bgReady: 0, autoInk: true, image: undefined };
+  /** @type {{ x: number, y: number, w: number, h: number } | null} */
+  let activeDirty = null;
+  let raf = 0;
+  let firstPainted = false;
+  /** @type {DOMRect | { left: number, top: number }} */
+  let rootRect = { left: 0, top: 0 };
+  /** @type {string | null} */
+  let openedKey = null;
+  let hasRingPos = false;
+  let ringX = 0;
+  let ringY = 0;
+  const meter = createPenLatencyMeter();
+
+  /** @param {number} w @param {number} h */
+  function createCanvas(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+
+  function schedule() {
+    if (!raf && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(frame);
+  }
+
+  /** @param {number} now */
+  function frame(now) {
+    raf = 0;
+    // tick이 내는 효과(제안 4초 만료 → suggestEnd, 멈춤 판정 등)를 버리지 않는다
+    emit(engine.tick(now));
+    paint();
+    if (meter.pendingCount) meter.painted(performance.now());
+    if (engine.needsTick()) schedule();
+  }
+
+  function ensureEye1x() {
+    if (!eye1xCanvas && typeof document !== 'undefined') {
+      eye1xCanvas = createCanvas(1, 1);
+      eye1xCtx = eye1xCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    return eye1xCtx;
+  }
+
+  let drawnGl = false;
+
+  function ensureBgCtx() {
+    if (!bgEl) return null;
+    if (bgEl.width !== canvasW || bgEl.height !== canvasH) {
+      bgEl.width = canvasW;
+      bgEl.height = canvasH;
+    }
+    if (!bgCtx) {
+      bgCtx = bgEl.getContext('2d', { alpha: false, willReadFrequently: true });
+    }
+    return bgCtx;
+  }
+
+  function refreshEyedropperCapability() {
+    if (engine.background !== 'frame' || !backgroundImage || canvasW <= 0 || canvasH <= 0) {
+      canEyedropper = false;
+      if (eyedropperActive) eyedropperActive = false;
+      return;
+    }
+    try {
+      if (glActive) {
+        const ctx1 = ensureEye1x();
+        if (!ctx1) {
+          canEyedropper = false;
+          return;
+        }
+        ctx1.clearRect(0, 0, 1, 1);
+        ctx1.drawImage(backgroundImage, 0, 0, 1, 1, 0, 0, 1, 1);
+        ctx1.getImageData(0, 0, 1, 1);
+      } else {
+        const ctx2d = ensureBgCtx();
+        if (!ctx2d) {
+          canEyedropper = false;
+          return;
+        }
+        ctx2d.getImageData(0, 0, 1, 1);
+      }
+      canEyedropper = true;
+    } catch {
+      canEyedropper = false;
+      if (eyedropperActive) eyedropperActive = false;
+    }
+  }
+
+  function paint() {
+    if (!bakedCtx || !activeCtx || canvasW === 0) return;
+    const paintStart = firstPainted ? 0 : performance.now();
+    const e = engine;
+    const bg = e.background;
+    const image = backgroundImage;
+    const viewChanged = sizeDirty || e.revs.view !== drawn.view;
+    const bgChanged = bg !== drawn.bg;
+    const bgReadyChanged = bgReadyVersion !== drawn.bgReady;
+    const autoInkChanged = e.config.autoInkColor !== drawn.autoInk;
+    const dprX = cssW > 0 ? canvasW / cssW : dpr;
+    const dprY = cssH > 0 ? canvasH / cssH : dpr;
+    const imageW = image instanceof HTMLImageElement ? image.naturalWidth : /** @type {any} */ (image)?.width;
+    const imageH = image instanceof HTMLImageElement ? image.naturalHeight : /** @type {any} */ (image)?.height;
+    const base = {
+      view: e.view,
+      dpr,
+      dprX,
+      dprY,
+      canvasW,
+      canvasH,
+      background: bg,
+      minimalSafeOnly: !e.config.autoInkColor,
+      image,
+      imageScale: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
+      imageScaleX: typeof imageW === 'number' && imageW > 0 ? imageW / e.doc.docSize.w : 1,
+      imageScaleY: typeof imageH === 'number' && imageH > 0 ? imageH / e.doc.docSize.h : 1,
+      createCanvas,
+    };
+    if (viewChanged || bgChanged || bgReadyChanged || image !== drawn.image) {
+      if (frameLayer?.firstChild) frameLayer.replaceChildren();
+      const usedGl =
+        bg === 'frame' &&
+        Boolean(image) &&
+        Boolean(glBg) &&
+        !glLost &&
+        glBg.render({ image, view: e.view, docSize: e.doc.docSize, dpr, dprX, dprY, canvasW, canvasH });
+      glActive = usedGl;
+      if (usedGl && bgCtx && bgEl) {
+        bgEl.width = 0;
+        bgEl.height = 0;
+        bgCtx = null;
+      }
+      if (!usedGl) {
+        const ctx2d = ensureBgCtx();
+        if (ctx2d) {
+          drawBackground(ctx2d, {
+            background: bg,
+            image,
+            skipFrameImage: false,
+            view: e.view,
+            dpr,
+            dprX,
+            dprY,
+            docSize: e.doc.docSize,
+            canvasW,
+            canvasH,
+            surfaceCache,
+          });
+        }
+        if (bg !== 'frame') {
+          requestBoardAssets(bg, {
+            physW: canvasW,
+            physH: canvasH,
+            onReady: () => {
+              if (!bakedCtx) return;
+              surfaceCache.clear();
+              bgReadyVersion += 1;
+              schedule();
+            },
+          });
+        }
+      }
+      if (bgChanged || image !== drawn.image || usedGl !== drawnGl) {
+        refreshEyedropperCapability();
+      }
+      drawnGl = usedGl;
+    }
+    const docChanged = e.revs.doc !== drawn.doc;
+    const hiddenChanged = e.revs.hidden !== drawn.hidden;
+    if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged) {
+      const appendOnly =
+        !viewChanged && !bgChanged && !autoInkChanged && !hiddenChanged && e.revs.doc === drawn.doc + 1 && e.lastChange.kind === 'append';
+      if (appendOnly && e.lastChange.kind === 'append') bakeItem(bakedCtx, e.lastChange.item, base);
+      else renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden });
+    }
+    if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged || e.revs.active !== drawn.active) {
+      const pv = e.getPreview();
+      activeDirty = renderActive(
+        activeCtx,
+        { items: pv.items, marquee: pv.marquee, selectionBox: e.selectionBox(), handles: e.selection.length === 1 },
+        base,
+        activeDirty,
+      );
+    }
+    drawn = { view: e.revs.view, doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, bg, bgReady: bgReadyVersion, autoInk: e.config.autoInkColor, image };
+    sizeDirty = false;
+    if (shouldEmitDrawFirstPaint({ firstPainted, readyToPaint, background: bg, hasImage: Boolean(image), bgFailed })) {
+      firstPainted = true;
+      const at = performance.now();
+      onFirstPaint?.(at, at - paintStart);
+    }
+  }
+
+  function syncDom() {
+    const e = engine;
+    if (e.editing !== editing) editing = e.editing;
+    if (e.view !== viewState) viewState = e.view;
+    toolState = e.tool;
+    shapeToolState = e.shapeTool;
+    widthPx = e.widthPx;
+    colorCode = e.color;
+    bgState = e.background;
+    autoInkColorState = e.config.autoInkColor;
+    pageIndex = e.doc.activePage;
+    pageCount = e.doc.pages.length;
+    eraserCss = e.eraserRadius * e.view.s * 2;
+    canUndo = e.canUndo;
+    canRedo = e.canRedo;
+    hasItems = e.items.length > 0;
+    platformState = e.platform;
+    if (e.shortcuts !== lastShortcutsRef) {
+      lastShortcutsRef = e.shortcuts;
+      shortcutsMap = comboMap(e.shortcuts);
+    }
+    setOs(e.platform);
+    if (e.lang) setLang(e.lang);
+
+    const uiId = activeDrawToolId(e.tool, e.shapeTool);
+    const pId = panelToolIdForDraw(uiId);
+    const syncedSize = engineWidthToDrawToolSize(pId, e.widthPx);
+    if (e.background === 'frame' && localStyle.tools[pId]?.size !== syncedSize) {
+      untrack(() => {
+        const prevEntry = localStyle.tools[pId] ?? { size: syncedSize };
+        localStyle = {
+          ...localStyle,
+          tools: { ...localStyle.tools, [pId]: { ...prevEntry, size: syncedSize } },
+        };
+      });
+    }
+  }
+
+  function resize() {
+    if (!rootEl || !bakedEl || !activeEl) return;
+    const r = rootEl.getBoundingClientRect();
+    rootRect = r;
+    dpr = window.devicePixelRatio || 1;
+    cssW = r.width;
+    cssH = r.height;
+    viewportW = cssW;
+    viewportH = cssH;
+    barTick += 1;
+    canvasW = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.w)) : Math.max(1, Math.round(cssW * dpr));
+    canvasH = devicePixelBox ? Math.max(1, Math.round(devicePixelBox.h)) : Math.max(1, Math.round(cssH * dpr));
+    const needBg = Boolean(bgCtx) || !glBg || glLost || engine.background !== 'frame';
+    for (const c of [needBg ? bgEl : null, bgGlEl, bakedEl, activeEl]) {
+      if (!c) continue;
+      c.width = canvasW;
+      c.height = canvasH;
+    }
+    activeDirty = null;
+    sizeDirty = true;
+    if (cssW > 0 && cssH > 0) engine.setViewport({ w: cssW, h: cssH });
+    schedule();
+  }
+
+  function resetToolbarIdle() {
+    if (toolbarIdleTimer !== null) clearTimeout(toolbarIdleTimer);
+    toolbarIdleDim = false;
+    if (!toolbar || toolbarHidden || overToolbar || overPanel || panelOpen || nearToolbar) return;
+    toolbarIdleTimer = setTimeout(() => {
+      toolbarIdleTimer = null;
+      if (!overToolbar && !overPanel && !panelOpen && !nearToolbar) {
+        toolbarIdleDim = true;
+      }
+    }, DRAW_TOOLBAR_IDLE_MS);
+  }
+
+  /** @param {number} clientX @param {number} clientY */
+  function updateToolbarProximity(clientX, clientY) {
+    if (!toolbar || toolbarHidden) {
+      nearToolbar = false;
+      return;
+    }
+    const rect = toolbarRef?.getBarRect?.() ?? null;
+    const next = isNearRect({ x: clientX, y: clientY }, rect, DRAW_TOOLBAR_PROXIMITY_PX);
+    if (next !== nearToolbar) {
+      nearToolbar = next;
+      resetToolbarIdle();
+    }
+  }
+
+  /** @param {EventTarget | null} target */
+  function isUiTarget(target) {
+    return typeof Element === 'function' && target instanceof Element && Boolean(target.closest('.ink-draw-ui'));
+  }
+
+  /** @param {ReadonlyArray<import('../ink/inkEngine.js').InkEffect>} effects */
+  function emit(effects) {
+    for (const fx of effects) onEffect?.(fx);
+  }
+
+  /**
+   * @param {PointerEvent} ev
+   * @param {PointerEvent} [parent]
+   * @returns {import('../ink/inkEngine.js').PointerSample}
+   */
+  function sampleOf(ev, parent = ev) {
+    return {
+      x: ev.clientX - rootRect.left,
+      y: ev.clientY - rootRect.top,
+      t: ev.timeStamp,
+      button: parent.button,
+      pressure: ev.pressure,
+      pointerType: parent.pointerType,
+      shiftKey: parent.shiftKey,
+      ctrlKey: parent.ctrlKey,
+      altKey: parent.altKey,
+      metaKey: parent.metaKey,
+    };
+  }
+
+  /** @param {PointerEvent | MouseEvent} ev */
+  function moveRing(ev) {
+    ringX = ev.clientX - rootRect.left;
+    ringY = ev.clientY - rootRect.top;
+    hasRingPos = true;
+    if (!ringEl) return;
+    ringEl.style.transform = `translate(${ringX}px, ${ringY}px)`;
+  }
+
+  /** @param {number} clientX @param {number} clientY */
+  function pickEyedropperAt(clientX, clientY) {
+    if (!canEyedropper || canvasW <= 0 || canvasH <= 0) return false;
+    const x = clientX - rootRect.left;
+    const y = clientY - rootRect.top;
+    try {
+      /** @type {Uint8ClampedArray | null} */
+      let data = null;
+      if (engine.background === 'frame' && backgroundImage) {
+        const imgW = /** @type {any} */ (backgroundImage).naturalWidth || /** @type {any} */ (backgroundImage).width || 0;
+        const imgH = /** @type {any} */ (backgroundImage).naturalHeight || /** @type {any} */ (backgroundImage).height || 0;
+        const ctx1 = imgW > 0 && imgH > 0 ? ensureEye1x() : null;
+        if (ctx1) {
+          const docPt = viewToDoc(x, y, engine.view);
+          const sx = Math.max(0, Math.min(imgW - 1, Math.floor((docPt.dx / Math.max(1, engine.doc.docSize.w)) * imgW)));
+          const sy = Math.max(0, Math.min(imgH - 1, Math.floor((docPt.dy / Math.max(1, engine.doc.docSize.h)) * imgH)));
+          ctx1.clearRect(0, 0, 1, 1);
+          ctx1.drawImage(backgroundImage, sx, sy, 1, 1, 0, 0, 1, 1);
+          data = ctx1.getImageData(0, 0, 1, 1).data;
+        }
+      }
+      if (!data) {
+        const ctx2d = ensureBgCtx();
+        if (ctx2d) {
+          const dprX = cssW > 0 ? canvasW / cssW : dpr;
+          const dprY = cssH > 0 ? canvasH / cssH : dpr;
+          const px = Math.max(0, Math.min(canvasW - 1, Math.round(x * dprX)));
+          const py = Math.max(0, Math.min(canvasH - 1, Math.round(y * dprY)));
+          drawBackground(ctx2d, { background: 'frame', image: backgroundImage, view: engine.view, dpr, dprX, dprY, docSize: engine.doc.docSize, canvasW, canvasH });
+          data = ctx2d.getImageData(px, py, 1, 1).data;
+        }
+      }
+      if (!data) return false;
+      const hex = rgbToHex([data[0], data[1], data[2]]);
+      handlePanelColor(hex, { recordRecent: true });
+      eyedropperActive = false;
+      return true;
+    } catch {
+      canEyedropper = false;
+      eyedropperActive = false;
+      return false;
+    }
+  }
+
+  /** @param {PointerEvent} ev */
+  function handlePointerDown(ev) {
+    if (disabled) return;
+    if (ev.target === taEl || isUiTarget(ev.target)) return;
+    toolbarRef?.clearToolbarTip?.();
+    if (boardPickerOpen) {
+      boardPickerOpen = false;
+      overBoardPicker = false;
+    }
+    if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    if (eyedropperActive) {
+      ev.preventDefault();
+      if (ev.button === 2) {
+        eyedropperActive = false;
+      } else if (ev.button === 0) {
+        pickEyedropperAt(ev.clientX, ev.clientY);
+      }
+      resetToolbarIdle();
+      return;
+    }
+    if (ev.button === 0 || ev.button === 2) {
+      try {
+        rootEl?.setPointerCapture(ev.pointerId);
+      } catch {
+        // 포인터가 이미 사라짐
+      }
+    }
+    ev.preventDefault();
+    if (ev.button === 2 && zoomLinked && deferRightClickUp && !engine.gesture) {
+      pendingDeferredRightClick = true;
+      ringVisible = true;
+      moveRing(ev);
+      schedule();
+      return;
+    }
+    pressing = ev.button === 0;
+    emit(engine.pointerDown(sampleOf(ev)));
+    if (engine.gesture?.kind === 'draw') meter.mark(ev.timeStamp, 'down');
+    ringVisible = true;
+    moveRing(ev);
+    schedule();
+  }
+
+  /** @param {PointerEvent} ev */
+  function handlePointerMove(ev) {
+    if (disabled) return;
+    updateToolbarProximity(ev.clientX, ev.clientY);
+    if (isUiTarget(ev.target) && !engine.gesture) {
+      ringVisible = false;
+      return;
+    }
+    if (ev.target === taEl && !engine.gesture) return;
+    const list = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
+    const samples = list.length ? list : [ev];
+    for (const s of samples) emit(engine.pointerMove(sampleOf(s, ev)));
+    if (engine.gesture?.kind === 'draw') {
+      meter.mark(ev.timeStamp, 'move');
+      schedule();
+    }
+    moveRing(ev);
+    if (!overToolbar && !overPanel && !eyedropperActive) ringVisible = true;
+    if (engine.needsTick()) schedule();
+  }
+
+  /** @param {PointerEvent} ev */
+  function handlePointerUp(ev) {
+    pressing = false;
+    if (disabled) return;
+    resetToolbarIdle();
+    if (pendingDeferredRightClick && ev.button === 2) {
+      pendingDeferredRightClick = false;
+      try {
+        rootEl?.releasePointerCapture(ev.pointerId);
+      } catch {
+        // 캡처가 이미 풀림
+      }
+      if (!isUiTarget(ev.target) && ev.target !== taEl) {
+        emit(engine.rightClick());
+        engine.notify();
+      }
+      schedule();
+      return;
+    }
+    if (isUiTarget(ev.target) && !engine.gesture) return;
+    if (ev.target === taEl && !engine.gesture) return;
+    emit(engine.pointerUp(sampleOf(ev)));
+    try {
+      rootEl?.releasePointerCapture(ev.pointerId);
+    } catch {
+      // 캡처가 이미 풀림
+    }
+    schedule();
+  }
+
+  function handlePointerCancel() {
+    pressing = false;
+    pendingDeferredRightClick = false;
+    engine.pointerCancel();
+    resetToolbarIdle();
+    schedule();
+  }
+
+  function handlePointerLeave() {
+    engine.pointerLeave();
+    nearToolbar = false;
+    ringVisible = false;
+    resetToolbarIdle();
+  }
+
+  /** @param {PointerEvent} ev */
+  function handlePointerEnter(ev) {
+    if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    updateToolbarProximity(ev.clientX, ev.clientY);
+    moveRing(ev);
+    if (!isUiTarget(ev.target) && !eyedropperActive) ringVisible = true;
+  }
+
+  /** @param {MouseEvent} ev */
+  function handleDblClick(ev) {
+    if (ev.target === taEl || isUiTarget(ev.target)) return;
+    emit(
+      engine.doubleClick({
+        x: ev.clientX - rootRect.left,
+        y: ev.clientY - rootRect.top,
+        t: ev.timeStamp,
+        button: 0,
+      }),
+    );
+    schedule();
+  }
+
+  /** @param {MouseEvent} ev */
+  function handleContextMenu(ev) {
+    ev.preventDefault();
+  }
+
+  /** @param {WheelEvent} ev */
+  function handleWheel(ev) {
+    if (disabled) return;
+    if (isUiTarget(ev.target)) return;
+    ev.preventDefault();
+    if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    emit(
+      engine.wheel({
+        x: ev.clientX - rootRect.left,
+        y: ev.clientY - rootRect.top,
+        deltaY: ev.deltaY,
+        deltaMode: ev.deltaMode,
+        ctrlKey: ev.ctrlKey,
+        metaKey: ev.metaKey,
+      }),
+    );
+    schedule();
+  }
+
+  /** @param {KeyboardEvent} ev */
+  function keyInput(ev) {
+    return {
+      code: ev.code,
+      key: ev.key,
+      ctrlKey: ev.ctrlKey,
+      altKey: ev.altKey,
+      shiftKey: ev.shiftKey,
+      metaKey: ev.metaKey,
+      isComposing: ev.isComposing,
+      keyCode: ev.keyCode,
+      repeat: ev.repeat,
+      t: ev.timeStamp,
+    };
+  }
+
+  function toggleToolbarHidden() {
+    toolbarHidden = !toolbarHidden;
+    if (toolbarHidden) {
+      panelOpen = false;
+      boardPickerOpen = false;
+      eyedropperActive = false;
+      overToolbar = false;
+      overPanel = false;
+      overBoardPicker = false;
+      rootEl?.focus?.();
+      emit([
+        {
+          type: 'notice',
+          text: toolbarToggleKey
+            ? t('draw.notice.toolbarHidden', { key: toolbarToggleKey })
+            : t('draw.notice.toolbarHiddenNoKey'),
+        },
+      ]);
+    } else {
+      barTick += 1;
+      resetToolbarIdle();
+    }
+  }
+
+  function closeBoardPicker({ restoreFocus = true } = {}) {
+    if (!boardPickerOpen) return;
+    boardPickerOpen = false;
+    overBoardPicker = false;
+    if (restoreFocus) {
+      if (toolbarHidden) rootEl?.focus?.();
+      else toolbarRef?.focusBoardButton?.();
+    }
+    resetToolbarIdle();
+  }
+
+  /** @param {KeyboardEvent} ev */
+  function handleKeyDown(ev) {
+    if (disabled || !keyboard) return;
+    if ((ev.isComposing || ev.keyCode === 229) && (ev.code === 'Escape' || ev.key === 'Escape')) return;
+    if (toolbar && !ev.isComposing) {
+      const esc = ev.code === 'Escape' || ev.key === 'Escape';
+      if (boardPickerOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        closeBoardPicker({ restoreFocus: true });
+        return;
+      }
+      if (boardPickerOpen && ev.code === 'Tab') {
+        return;
+      }
+      if (eyedropperActive && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        eyedropperActive = false;
+        resetToolbarIdle();
+        return;
+      }
+      if (panelOpen && esc && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        panelOpen = false;
+        overPanel = false;
+        resetToolbarIdle();
+        return;
+      }
+      if (!engine.editing && !engine.gesture && isDrawToolbarToggleKey(ev, engine.keymap, engine.platform)) {
+        ev.preventDefault();
+        toggleToolbarHidden();
+        return;
+      }
+      if (!engine.editing && !engine.gesture && !boardPickerOpen) {
+        const bracket = matchDrawSizeBracketKey(ev, engine.keymap, engine.platform);
+        if (bracket) {
+          ev.preventDefault();
+          const pId = panelToolIdForDraw(activeDrawToolId(engine.tool, engine.shapeTool));
+          const spec = getToolSizeSpec(pId);
+          const cur =
+            engine.background !== 'frame'
+              ? engineWidthToDrawToolSize(pId, engine.widthPx)
+              : (localStyle.tools[pId]?.size ?? engineWidthToDrawToolSize(pId, engine.widthPx));
+          handlePanelSize(stepSize(cur, bracket.dir, spec, { large: bracket.large }));
+          resetToolbarIdle();
+          return;
+        }
+      }
+    }
+    const r = engine.keyDown(keyInput(ev));
+    if (r.handled || ev.code === 'Tab') ev.preventDefault();
+    /** @type {import('../ink/inkEngine.js').InkEffect[]} */
+    const forward = [];
+    for (const fx of r.effects) {
+      if (fx.type === 'toggleStyle') {
+        if (toolbar) handleStyleToggle();
+      } else if (fx.type === 'toggleBoardPicker') {
+        if (toolbar) handleBoardPickerToggle();
+      } else if (fx.type === 'toggleToolbar') {
+        if (toolbar) toggleToolbarHidden();
+      } else if (fx.type === 'toolChanged') {
+        const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
+        const pId = panelToolIdForDraw(uiId);
+        const savedSize = localStyle.tools[pId]?.size;
+        if (typeof savedSize === 'number') {
+          engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
+          engine.notify();
+        }
+      } else {
+        forward.push(fx);
+      }
+    }
+    emit(forward);
+    resetToolbarIdle();
+    schedule();
+  }
+
+  /** @param {KeyboardEvent} ev */
+  function handleKeyUp(ev) {
+    if (!keyboard) return;
+    const r = engine.keyUp(keyInput(ev));
+    if (r.handled) ev.preventDefault();
+    schedule();
+  }
+
+  function handleBlur() {
+    // 창을 떠나면 누르고 있던 Tab·수정 키를 놓은 것으로
+    engine.keyUp({ code: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+  }
+
+  /** @param {Event} ev */
+  function handleTextInput(ev) {
+    engine.textInput(/** @type {HTMLTextAreaElement} */ (ev.currentTarget).value);
+  }
+
+  // ── 도구 막대 · 색·굵기 패널 동작 ──
+
+  /** @param {any} toolItem */
+  function handleToolbarTool(toolItem) {
+    eyedropperActive = false;
+    if (toolItem.kind === 'shape' && toolItem.shape) {
+      if (engine.tool === 'pen' && engine.shapeTool === toolItem.shape) {
+        engine.setShapeTool(null);
+      } else {
+        engine.setShapeTool(toolItem.shape);
+      }
+    } else if (toolItem.tool) {
+      engine.setTool(toolItem.tool);
+    }
+    const nextUiId = activeDrawToolId(engine.tool, engine.shapeTool);
+    const pId = panelToolIdForDraw(nextUiId);
+    const savedSize = localStyle.tools[pId]?.size;
+    if (typeof savedSize === 'number') {
+      engine.setWidth(drawToolSizeToEngineWidth(pId, savedSize));
+    }
+    engine.notify();
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleStyleToggle() {
+    panelOpen = !panelOpen;
+    if (panelOpen) {
+      boardPickerOpen = false;
+      overBoardPicker = false;
+      barTick += 1;
+    } else {
+      eyedropperActive = false;
+      overPanel = false;
+    }
+    resetToolbarIdle();
+  }
+
+  function handleBoardPickerToggle() {
+    if (boardPickerOpen) {
+      closeBoardPicker({ restoreFocus: true });
+      return;
+    }
+    // 상호 배타 매트릭스: 스포이트·색패널을 닫고 피커를 연다(툴바 숨김 상태에서도 단독 오픈).
+    eyedropperActive = false;
+    panelOpen = false;
+    overPanel = false;
+    boardPickerOpen = true;
+    barTick += 1;
+    resetToolbarIdle();
+  }
+
+  /**
+   * @param {string} codeOrHex
+   * @param {{ recordRecent?: boolean }} [opts]
+   */
+  function handlePanelColor(codeOrHex, { recordRecent = false } = {}) {
+    const norm = normalizeColorValue(codeOrHex);
+    if (!norm) return;
+    engine.setColor(norm);
+    engine.notify();
+    const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
+    const pId = panelToolIdForDraw(uiId);
+    const key = pId === 'eraser' ? 'pen' : pId;
+    const prev = localStyle.tools[key] ?? { size: getToolSizeSpec(key).defaultVal };
+    const recentColors =
+      recordRecent || norm.startsWith('#') ? pushRecentColor(localStyle.recentColors, norm) : localStyle.recentColors;
+    // 칠판 위에서 고른 색은 화면 주석 저장색(tools[].color / lastColor)을 덮어쓰지 않고 세션 상태만 갱신한다.
+    const onBoard = engine.background !== 'frame';
+    const nextStyle = onBoard
+      ? { ...localStyle, recentColors }
+      : {
+          ...localStyle,
+          lastColor: norm,
+          recentColors,
+          tools: { ...localStyle.tools, [key]: { ...prev, color: norm } },
+        };
+    localStyle = nextStyle;
+    onStyleChange?.(nextStyle, { kind: 'color', toolId: uiId, color: norm });
+    schedule();
+    resetToolbarIdle();
+  }
+
+  /** @param {number} val */
+  function handlePanelSize(val) {
+    const uiId = activeDrawToolId(engine.tool, engine.shapeTool);
+    const pId = panelToolIdForDraw(uiId);
+    const spec = getToolSizeSpec(pId);
+    const clamped = clampToolSize(val, spec);
+    engine.setWidth(drawToolSizeToEngineWidth(pId, clamped));
+    engine.notify();
+    const prev = localStyle.tools[pId] ?? { size: spec.defaultVal };
+    const onBoard = engine.background !== 'frame';
+    const nextStyle = onBoard
+      ? localStyle
+      : {
+          ...localStyle,
+          tools: { ...localStyle.tools, [pId]: { ...prev, size: clamped } },
+        };
+    if (!onBoard) localStyle = nextStyle;
+    onStyleChange?.(nextStyle, { kind: 'size', toolId: uiId, size: clamped });
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleEyedropperToggle() {
+    if (!canEyedropper) return;
+    eyedropperActive = !eyedropperActive;
+    resetToolbarIdle();
+  }
+
+  /** @param {string} nextBg @param {boolean} [viaKeyboard] */
+  function handleBoardToggle(nextBg, viaKeyboard = false) {
+    eyedropperActive = false;
+    closeBoardPicker({ restoreFocus: viaKeyboard });
+    engine.setBackground(nextBg);
+    emit(engine.takeEffects());
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleBoardPrevPage() {
+    if (engine.prevBoardPage()) {
+      engine.notify();
+      schedule();
+    }
+    resetToolbarIdle();
+  }
+
+  function handleBoardNextPage() {
+    if (engine.doc.activePage < engine.doc.pages.length - 1 && engine.gotoPage(engine.doc.activePage + 1)) {
+      engine.notify();
+      schedule();
+    }
+    resetToolbarIdle();
+  }
+
+  function handleBoardNewPage() {
+    engine.addPage();
+    engine.notify();
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleToolbarUndo() {
+    emit(engine.runAction('d-undo'));
+    engine.notify();
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleToolbarRedo() {
+    emit(engine.runAction('d-redo'));
+    engine.notify();
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleToolbarClear() {
+    emit(engine.runAction('d-clear'));
+    engine.notify();
+    schedule();
+    resetToolbarIdle();
+  }
+
+  function handleToolbarClose() {
+    panelOpen = false;
+    overPanel = false;
+    eyedropperActive = false;
+    emit([{ type: 'exit', reason: 'esc' }]);
+  }
+
+  /**
+   * M5 펜 지연 요약을 내보내고 비운다(그리기를 끝내기 직전 DrawOverlay가 부른다 → drawPenMetrics).
+   * @returns {import('../ink/penMetrics.js').PenLatencyDetail}
+   */
+  export function flushPenMetrics() {
+    meter.discardPending();
+    const s = meter.detail();
+    meter.reset();
+    if (s.n) onPenMetrics?.(s);
+    return s;
+  }
+
+  /** 지금까지의 펜 지연 요약(비우지 않음). */
+  export function getPenMetrics() {
+    return meter.summary();
+  }
+
+  /** 세 층을 모두 다시 그린다. */
+  export function redraw() {
+    sizeDirty = true;
+    schedule();
+  }
+
+  onMount(() => {
+    if (!bakedEl || !activeEl || !rootEl) return;
+    const layers = [bgEl, bakedEl, activeEl].filter(Boolean);
+    glBg = bgGlEl
+      ? createWebglBg(bgGlEl, {
+          onContextLost: () => {
+            glLost = true;
+            glActive = false;
+            sizeDirty = true;
+            schedule();
+          },
+          onContextRestored: () => {
+            glLost = false;
+            sizeDirty = true;
+            schedule();
+          },
+        })
+      : null;
+    bakedCtx = bakedEl.getContext('2d', { alpha: true });
+    activeCtx = activeEl.getContext('2d', { alpha: true, desynchronized });
+    const measureCtx = createCanvas(1, 1).getContext('2d');
+    if (measureCtx) engine.measureText = createCanvasTextMeasurer(measureCtx);
+    const unsubscribe = engine.subscribe(() => {
+      syncDom();
+      schedule();
+    });
+    syncDom();
+    const root = rootEl;
+    root.addEventListener('wheel', handleWheel, { passive: false });
+    const ro =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver((entries) => {
+            const dp = entries[0]?.devicePixelContentBoxSize?.[0];
+            devicePixelBox = dp && dp.inlineSize > 0 && dp.blockSize > 0 ? { w: dp.inlineSize, h: dp.blockSize } : null;
+            resize();
+          })
+        : null;
+    if (ro) {
+      try {
+        ro.observe(root, { box: 'device-pixel-content-box' });
+      } catch {
+        ro.observe(root);
+      }
+    }
+    /** @type {MediaQueryList | null} */
+    let dprQuery = null;
+    const onDpr = () => {
+      resize();
+      watchDpr();
+    };
+    const watchDpr = () => {
+      dprQuery?.removeEventListener('change', onDpr);
+      dprQuery = typeof matchMedia === 'function' ? matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`) : null;
+      dprQuery?.addEventListener('change', onDpr);
+    };
+    watchDpr();
+    resize();
+    resetToolbarIdle();
+    return () => {
+      unsubscribe();
+      root.removeEventListener('wheel', handleWheel);
+      ro?.disconnect();
+      dprQuery?.removeEventListener('change', onDpr);
+      if (toolbarIdleTimer !== null) {
+        clearTimeout(toolbarIdleTimer);
+        toolbarIdleTimer = null;
+      }
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      flushPenMetrics();
+      glBg?.destroy();
+      glBg = null;
+      glActive = false;
+      for (const layer of layers) {
+        if (!layer) continue;
+        layer.width = 0;
+        layer.height = 0;
+      }
+      if (eye1xCanvas) {
+        eye1xCanvas.width = 0;
+        eye1xCanvas.height = 0;
+        eye1xCanvas = null;
+        eye1xCtx = null;
+      }
+      drawn.image = null;
+      bgCtx = bakedCtx = activeCtx = null;
+      surfaceCache.dispose();
+      releaseDecodedBoardAssets();
+    };
+  });
+
+  $effect(() => {
+    if (disabled) {
+      pressing = false;
+      ringVisible = false;
+    }
+  });
+
+  $effect(() => {
+    void backgroundImage;
+    schedule();
+  });
+
+  $effect(() => {
+    if (readyToPaint || bgFailed) schedule();
+  });
+
+  $effect(() => {
+    if (styleState && styleState !== appliedExternalStyle) {
+      appliedExternalStyle = styleState;
+      localStyle = styleState;
+    }
+  });
+
+  // 글자 입력 상자가 열리면 값을 넣고 포커스(고치기면 원래 글자, 커서는 끝으로)
+  $effect(() => {
+    const ed = editing;
+    const ta = taEl;
+    if (!ed) {
+      openedKey = null;
+      return;
+    }
+    const key = `${ed.id ?? 'new'}|${ed.x}|${ed.y}`;
+    if (!ta || openedKey === key) return;
+    openedKey = key;
+    ta.value = ed.text;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    // R2-TXT-0: 맥 웹뷰 입력 문맥 바로잡기(캡처 뒤 [판서로] 글자도 같은 버그였다)
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ink-text-focus', { detail: 'draw-text' }));
+  });
+
+  let textBox = $derived.by(() => {
+    if (!editing) return null;
+    const p = docToView(editing.x, editing.y, viewState);
+    const fs = editing.fontSize * viewState.s;
+    const m = engine.measureText(editing.text || ' ', editing.fontSize, editing.fontFamily);
+    return {
+      left: p.vx,
+      top: p.vy,
+      fontSize: fs,
+      width: m.w * viewState.s + fs,
+      height: Math.max(m.h, editing.fontSize * TEXT_LINE_HEIGHT) * viewState.s,
+      color: resolveInkColor(editing.color, bgState, { tool: 'text', minimalSafeOnly: !autoInkColorState }),
+      family: editing.fontFamily,
+    };
+  });
+
+  // 진입 순간 커서 자리 및 도구 전환 후 고리 재마운트 때 (0,0) 번쩍임 방지
+  $effect(() => {
+    if (initialCursor && !hasRingPos) {
+      ringX = initialCursor.x;
+      ringY = initialCursor.y;
+      hasRingPos = true;
+      ringVisible = true;
+    }
+    if (ringEl && hasRingPos) {
+      ringEl.style.transform = `translate(${ringX}px, ${ringY}px)`;
+    }
+  });
+
+  let ring = $derived(
+    computeCursorRing({
+      tool: toolState,
+      color: colorCode,
+      widthPx,
+      background: bgState,
+      eraserCss,
+      minimalSafeOnly: !autoInkColorState,
+    }),
+  );
+
+  let activeUiTool = $derived(activeDrawToolId(toolState, shapeToolState));
+  let panelToolId = $derived(panelToolIdForDraw(activeUiTool));
+  let panelSpec = $derived(getToolSizeSpec(panelToolId));
+  let activeToolSize = $derived(engineWidthToDrawToolSize(panelToolId, widthPx));
+  let toolbarDrawing = $derived(
+    pressing && (toolState === 'pen' || toolState === 'marker' || toolState === 'eraser'),
+  );
+  let toolbarVis = $derived(
+    resolveDrawToolbarVisibility({
+      hidden: toolbarHidden,
+      drawing: toolbarDrawing,
+      idleDim: toolbarIdleDim,
+      hovering: overToolbar || overPanel || overBoardPicker,
+      panelOpen: panelOpen || boardPickerOpen,
+      nearToolbar,
+    }),
+  );
+  let boardPickerMaxH = $derived.by(() => {
+    void barTick;
+    void boardPickerOpen;
+    const vh = viewportH || 720;
+    const topReserve = vh < 620 ? 58 : 72;
+    const rect = toolbarHidden ? null : toolbarRef?.getBarRect?.();
+    const bottomEdge = rect && rect.width > 0 ? rect.top - rootRect.top - 10 : vh - 24;
+    return Math.min(560, Math.max(180, Math.floor(bottomEdge - topReserve)));
+  });
+  let boardPickerPos = $derived.by(() => {
+    void barTick;
+    void boardPickerOpen;
+    const vw = viewportW || 1280;
+    const vh = viewportH || 720;
+    const rect = toolbarHidden ? null : toolbarRef?.getBarRect?.();
+    const barRect =
+      rect && rect.width > 0
+        ? { left: rect.left - rootRect.left, top: rect.top - rootRect.top, width: rect.width, height: rect.height }
+        : null;
+    const anchor = typeof boardAnchorX === 'number' ? boardAnchorX - rootRect.left : null;
+    const topReserve = vh < 620 ? 58 : 72;
+    const pw = Math.min(boardPickerW || 468, Math.max(240, vw - 16));
+    const ph = Math.min(boardPickerH || 320, boardPickerMaxH);
+    return placeBoardPickerPanel(
+      barRect,
+      { w: pw, h: ph },
+      { w: vw, h: vh },
+      anchor,
+      {
+        toolbarHidden,
+        avoidRects: [{ left: 0, top: 0, width: vw, height: topReserve }],
+      },
+    );
+  });
+  let panelPos = $derived.by(() => {
+    void barTick;
+    void panelOpen;
+    const vw = viewportW || 1280;
+    const vh = viewportH || 720;
+    const rect = toolbarRef?.getBarRect?.();
+    const barRect = rect && rect.width > 0
+      ? { left: rect.left - rootRect.left, top: rect.top - rootRect.top, width: rect.width, height: rect.height }
+      : { left: Math.max(8, (vw - 440) / 2), top: Math.max(8, vh - 60), width: 440, height: 42 };
+    const anchor = typeof styleAnchorX === 'number' ? styleAnchorX - rootRect.left : null;
+    return placeDrawColorPanel(
+      barRect,
+      { w: panelW || 284, h: panelH || 216 },
+      { w: vw, h: vh },
+      anchor,
+    );
+  });
+</script>
+
+<svelte:window onkeydown={handleKeyDown} onkeyup={handleKeyUp} onblur={handleBlur} />
+
+<div
+  bind:this={rootEl}
+  class="ink-draw {className}"
+  tabindex="-1"
+  data-board-tone={bgState === 'frame' ? 'frame' : isLightBoard(bgState) ? 'light' : 'dark'}
+  data-tool={toolState}
+  data-shape={shapeToolState ?? undefined}
+  data-eyedropper={eyedropperActive ? 'true' : undefined}
+  data-ring={cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !eyedropperActive ? 'true' : undefined}
+  data-pressing={pressing ? 'true' : undefined}
+  role="application"
+  aria-label={t('draw.canvas.label')}
+  onpointerdown={handlePointerDown}
+  onpointermove={handlePointerMove}
+  onpointerup={handlePointerUp}
+  onpointercancel={handlePointerCancel}
+  onpointerleave={handlePointerLeave}
+  onpointerenter={handlePointerEnter}
+  ondblclick={handleDblClick}
+  oncontextmenu={handleContextMenu}
+>
+  <canvas bind:this={bgEl} class="ink-draw-layer ink-draw-bg"></canvas>
+  <canvas bind:this={bgGlEl} class="ink-draw-layer ink-draw-bg-gl" data-active={glActive ? 'true' : 'false'} aria-hidden="true"></canvas>
+  <div bind:this={frameLayer} class="ink-draw-layer ink-frame-image" style:background={FRAME_PLACEHOLDER}></div>
+  <canvas bind:this={bakedEl} class="ink-draw-layer ink-draw-baked"></canvas>
+  <canvas bind:this={activeEl} class="ink-draw-layer ink-draw-active"></canvas>
+
+  {#if textBox}
+    <textarea
+      bind:this={taEl}
+      class="ink-draw-text"
+      aria-label={t('draw.canvas.textLabel')}
+      spellcheck="false"
+      autocomplete="off"
+      rows="1"
+      style:left={`${textBox.left}px`}
+      style:top={`${textBox.top}px`}
+      style:width={`${textBox.width}px`}
+      style:height={`${textBox.height}px`}
+      style:font-size={`${textBox.fontSize}px`}
+      style:font-family={`"${textBox.family}", sans-serif`}
+      style:color={textBox.color}
+      oninput={handleTextInput}
+      oncompositionstart={() => engine.compositionStart()}
+      oncompositionend={(ev) => engine.compositionEnd(ev.timeStamp)}
+    ></textarea>
+  {/if}
+
+  {#if cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !eyedropperActive}
+    <div
+      bind:this={ringEl}
+      class="ink-draw-ring"
+      data-kind={ring.kind}
+      data-eraser={ring.kind === 'eraser' ? 'true' : undefined}
+      data-dashed={ring.dashed ? 'true' : undefined}
+      data-visible={ringVisible ? 'true' : undefined}
+      style:width={`${ring.diameter}px`}
+      style:height={`${ring.diameter}px`}
+      style:margin-left={`${-ring.diameter / 2}px`}
+      style:margin-top={`${-ring.diameter / 2}px`}
+      style:border-color={ring.color}
+    >
+      {#if ring.dot > 0}
+        <span
+          class="ink-draw-ring-dot"
+          style:width={`${ring.dot}px`}
+          style:height={`${ring.dot}px`}
+          style:background={ring.color}
+          style:opacity={ring.dotOpacity}
+        ></span>
+      {/if}
+    </div>
+  {/if}
+
+  {#if toolbar}
+    {#if toolbarVis.visible}
+      <DrawToolbar
+        bind:this={toolbarRef}
+        activeTool={activeUiTool}
+        color={colorCode}
+        sizeValue={activeToolSize}
+        sizeUnit={panelSpec.unit}
+        background={bgState}
+        autoInkColor={autoInkColorState}
+        mode={engine.doc.mode}
+        {zoomLinked}
+        {canUndo}
+        {canRedo}
+        {hasItems}
+        {panelOpen}
+        {boardPickerOpen}
+        dimmed={toolbarVis.dimmed}
+        interactive={toolbarVis.interactive}
+        platform={platformState}
+        combos={shortcutsMap}
+        onTool={handleToolbarTool}
+        onStyleToggle={handleStyleToggle}
+        onUndo={handleToolbarUndo}
+        onRedo={handleToolbarRedo}
+        onBoardToggle={handleBoardToggle}
+        onBoardPickerToggle={handleBoardPickerToggle}
+        onClear={handleToolbarClear}
+        onClose={handleToolbarClose}
+        onHover={(v) => {
+          overToolbar = v;
+          if (v) ringVisible = false;
+          resetToolbarIdle();
+        }}
+        onStyleAnchorChange={(cx) => (styleAnchorX = cx)}
+        onBoardAnchorChange={(cx) => (boardAnchorX = cx)}
+      />
+
+      {#if panelOpen}
+        <div
+          class="ink-draw-panel-wrap ink-draw-ui"
+          role="presentation"
+          onpointerdown={(e) => e.stopPropagation()}
+          onpointermove={(e) => e.stopPropagation()}
+          onpointerup={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
+          onwheel={(e) => e.stopPropagation()}
+        >
+          <ColorWidthPanel
+            toolId={panelToolId}
+            color={colorCode}
+            size={activeToolSize}
+            recentColors={localStyle.recentColors}
+            {eyedropperActive}
+            showEyedropper={canEyedropper}
+            displayScale={engine.doc.scale || 1}
+            zoomScale={viewState.s}
+            x={panelPos.x}
+            y={panelPos.y}
+            side={panelPos.side}
+            arrowX={panelPos.arrowX}
+            bind:boxWidth={panelW}
+            bind:boxHeight={panelH}
+            onColor={handlePanelColor}
+            onSize={handlePanelSize}
+            onEyedropper={handleEyedropperToggle}
+            onHover={(v) => {
+              overPanel = v;
+              if (v) ringVisible = false;
+              resetToolbarIdle();
+            }}
+          />
+        </div>
+      {/if}
+    {:else}
+      <button
+        type="button"
+        class="ink-draw-restore-chip ink-draw-ui"
+        aria-label={toolbarToggleKey ? `${t('draw.toolbar.show')} (${toolbarToggleKey})` : t('draw.toolbar.show')}
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={(e) => {
+          e.stopPropagation();
+          toggleToolbarHidden();
+        }}
+      >
+        <span>{t('draw.toolbar.show')}</span>
+        {#if toolbarToggleKey}
+          <span class="ink-draw-restore-key ink-mono">{toolbarToggleKey}</span>
+        {/if}
+      </button>
+    {/if}
+
+    {#if boardPickerOpen}
+      <BoardPickerPanel
+        open={boardPickerOpen}
+        currentId={bgState}
+        defaultId={defaultBoardId}
+        recentIds={recentBoards}
+        mode={engine.doc.mode}
+        {pageIndex}
+        {pageCount}
+        platform={platformState}
+        combos={shortcutsMap}
+        pos={boardPickerPos}
+        maxHeight={boardPickerMaxH}
+        bind:boxWidth={boardPickerW}
+        bind:boxHeight={boardPickerH}
+        onSelect={(id, viaKeyboard) => handleBoardToggle(id, Boolean(viaKeyboard))}
+        onPinDefault={(id) => onPinDefaultBoard?.(id)}
+        onBackToScreen={() => handleBoardToggle('frame')}
+        onPrevPage={handleBoardPrevPage}
+        onNextPage={handleBoardNextPage}
+        onNewPage={handleBoardNewPage}
+        onClose={() => closeBoardPicker({ restoreFocus: true })}
+        onHover={(v) => {
+          overBoardPicker = v;
+          if (v) ringVisible = false;
+          resetToolbarIdle();
+        }}
+      />
+    {/if}
+
+    {#if eyedropperActive}
+      <div class="ink-draw-eye-hint ink-draw-ui" aria-live="polite">
+        {t('draw.eyedropper.hint')}
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .ink-draw {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: crosshair;
+    background: var(--ink-island);
+  }
+
+  .ink-draw[data-ring='true'] {
+    cursor: none;
+  }
+
+  .ink-draw[data-eyedropper='true'] {
+    cursor: crosshair;
+  }
+
+  .ink-draw[data-tool='text'] {
+    cursor: text;
+  }
+
+  .ink-draw[data-tool='select'] {
+    cursor: default;
+  }
+
+  .ink-draw[data-tool='pan'] {
+    cursor: grab;
+  }
+
+  .ink-draw[data-tool='pan'][data-pressing='true'] {
+    cursor: grabbing;
+  }
+
+  .ink-draw-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .ink-draw-bg-gl {
+    opacity: 0;
+  }
+
+  .ink-draw-bg-gl[data-active='true'] {
+    opacity: 1;
+  }
+
+  .ink-frame-image:empty {
+    display: none;
+  }
+
+  .ink-frame-image :global(img) {
+    display: block;
+    max-width: none;
+    max-height: none;
+    transform-origin: top left;
+  }
+
+  .ink-draw:focus {
+    outline: none;
+  }
+
+  .ink-draw-text {
+    position: absolute;
+    margin: 0;
+    padding: 0;
+    border: none;
+    outline: 1px dashed var(--ink-annot-outline);
+    outline-offset: 2px;
+    background: transparent;
+    resize: none;
+    overflow: hidden;
+    white-space: pre;
+    line-height: 1.3;
+    caret-color: currentColor;
+    pointer-events: auto;
+  }
+
+  .ink-draw[data-board-tone='light'] .ink-draw-text {
+    outline: 1px dashed var(--ink-board-outline-light);
+  }
+
+  .ink-draw[data-board-tone='dark'] .ink-draw-text {
+    outline: 1px dashed var(--ink-board-outline-dark);
+  }
+
+  .ink-draw-ring {
+    position: absolute;
+    left: 0;
+    top: 0;
+    box-sizing: border-box;
+    border: 1.5px solid;
+    border-radius: 50%;
+    box-shadow: var(--ink-draw-ring-shadow);
+    pointer-events: none;
+    display: none;
+    will-change: transform;
+  }
+
+  .ink-draw-ring[data-visible='true'] {
+    display: block;
+  }
+
+  .ink-draw-ring[data-dashed='true'] {
+    border-style: dashed;
+  }
+
+  .ink-draw-ring[data-eraser='true'] {
+    border-width: 1.5px;
+  }
+
+  .ink-draw-ring-dot {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    border-radius: 50%;
+    box-shadow: var(--ink-draw-dot-ring);
+    transform: translate(-50%, -50%);
+  }
+
+  .ink-draw-panel-wrap {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 24;
+  }
+
+  .ink-draw-panel-wrap :global(.ink-cw-panel) {
+    z-index: 25;
+  }
+
+  .ink-draw-restore-chip {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--ink-hud-border);
+    background: var(--ink-hud-bg-soft);
+    color: var(--ink-island-text);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    opacity: 0.48;
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    transition: opacity 150ms ease-out;
+    z-index: 22;
+  }
+
+  .ink-draw-restore-chip:hover,
+  .ink-draw-restore-chip:focus-visible {
+    opacity: 1;
+  }
+
+  .ink-draw-restore-chip:focus-visible {
+    outline: 2px solid var(--ink-accent);
+    outline-offset: 2px;
+  }
+
+  .ink-draw-restore-key {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--ink-hud-key-bg);
+    font-size: 10.5px;
+  }
+
+  .ink-draw-eye-hint {
+    position: absolute;
+    left: 50%;
+    bottom: 70px;
+    transform: translateX(-50%);
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--ink-hud-bg-eye);
+    color: var(--ink-island-text);
+    border: 1px solid var(--ink-hud-border);
+    font-size: 12px;
+    line-height: 1.3;
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 26;
+  }
+</style>

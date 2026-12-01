@@ -1,0 +1,893 @@
+//! 캡처 핀(R-CAP-29) · 클립보드 붙이기(`pin` / `pinToggle`) 창 어댑터:
+//! Tauri 창 `ink-pin-<id>` + 그림 주소 `ink://localhost/pin/<id>`.
+//!
+//! - 상태 원본(`visible`·목록·그림·텍스트·배정 테마)은 `InkService`가 쥐고, 잠금 순서는 `Ink → PinStore`만 허용한다.
+//! - macOS에서는 `TaoPanel`(`Role::Pin`, `PIN_LEVEL = 3`, `ALL_SPACES`)을 생성 시점부터 할당해 `object_setClass` KVO
+//!   손상 없이 `orderFrontRegardless` / `orderOut` / `make_key`로 Space 점프·앱 활성화 없이 띄우고 숨긴다.
+//! - Windows에서는 `WS_EX_TOOLWINDOW` + `SetIsVisible(true)` + `SW_SHOWNOACTIVATE` / `SW_HIDE`로 제어한다.
+
+use ink_app::{PinOpenKind, PinOpenSpec};
+use ink_domain::geometry::{LogicalRect, MonitorLayout, PhysPoint, PhysRect};
+use ink_domain::pin::{next_zoom, rescue_pin_to_layout, zoom_rect_logical, ParsedColor};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(not(windows))]
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, WindowEvent};
+
+pub const PREFIX: &str = "ink-pin-";
+/// 메뉴 항목 id 앞머리: `pin:<동작>:<핀 id>`
+pub const MENU_PREFIX: &str = "pin:";
+
+pub fn label(id: u64) -> String {
+    format!("{PREFIX}{id}")
+}
+
+/// 그림 주소(핀 화면의 `<img>`).
+pub fn pin_url(id: u64) -> String {
+    if cfg!(windows) || cfg!(target_os = "android") {
+        format!("http://{}.localhost/pin/{id}", crate::overlay::SCHEME)
+    } else {
+        format!("{}://localhost/pin/{id}", crate::overlay::SCHEME)
+    }
+}
+
+pub const EVT_PIN_STYLE: &str = "screen-ink://pin-style";
+
+type SharedPngCache = Arc<OnceLock<Option<Arc<Vec<u8>>>>>;
+type BgPngEncodeTask = (u32, u32, Arc<Vec<u8>>, SharedPngCache);
+
+#[derive(Clone)]
+pub enum PinEntryKind {
+    Image {
+        w: u32,
+        h: u32,
+        bgra: Arc<Vec<u8>>,
+        has_alpha: bool,
+        encoded_png: SharedPngCache,
+    },
+    Color {
+        color: ParsedColor,
+    },
+    Text {
+        display: String,
+        truncated_lines: u32,
+        truncated_chars: bool,
+        await_fit: bool,
+    },
+}
+
+#[derive(Clone)]
+pub struct PinEntry {
+    pub kind: PinEntryKind,
+    pub rect: PhysRect,
+    pub base_logical: (f64, f64),
+    /// 지금 배율(%)
+    pub zoom: u32,
+    pub visible: bool,
+    pub window_ready: bool,
+    pub theme_id: String,
+    pub image_frame: String,
+    pub layout_rev: u64,
+}
+
+/// 핀 콘텐츠와 배율·표시 상태 저장소(잠금 순서: `Ink → PinStore`만 허용).
+#[derive(Clone, Default)]
+pub struct PinStore(Arc<Mutex<HashMap<u64, PinEntry>>>);
+
+impl PinStore {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, PinEntry>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn put(&self, id: u64, e: PinEntry) {
+        self.lock().insert(id, e);
+    }
+
+    pub fn get(&self, id: u64) -> Option<PinEntry> {
+        self.lock().get(&id).cloned()
+    }
+
+    pub fn remove_if_present(&self, id: u64) -> bool {
+        self.lock().remove(&id).is_some()
+    }
+
+    fn set_zoom(&self, id: u64, zoom: u32) {
+        if let Some(e) = self.lock().get_mut(&id) {
+            e.zoom = zoom;
+        }
+    }
+
+    fn set_rect(&self, id: u64, rect: PhysRect) {
+        if let Some(e) = self.lock().get_mut(&id) {
+            e.rect = rect;
+        }
+    }
+
+    fn set_visible(&self, id: u64, visible: bool) {
+        if let Some(e) = self.lock().get_mut(&id) {
+            e.visible = visible;
+        }
+    }
+
+    fn set_window_ready(&self, id: u64, ready: bool) {
+        if let Some(e) = self.lock().get_mut(&id) {
+            e.window_ready = ready;
+        }
+    }
+
+    fn finish_fit(&self, id: u64, base_logical: (f64, f64), rect: PhysRect) {
+        if let Some(e) = self.lock().get_mut(&id) {
+            e.base_logical = base_logical;
+            e.rect = rect;
+            if let PinEntryKind::Text { await_fit, .. } = &mut e.kind {
+                *await_fit = false;
+            }
+        }
+    }
+
+    fn finish_reflow(&self, id: u64, base_logical: (f64, f64), rect: PhysRect, layout_rev: u64) -> bool {
+        if let Some(e) = self.lock().get_mut(&id) {
+            if e.layout_rev == layout_rev {
+                e.base_logical = base_logical;
+                e.rect = rect;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn apply_style_updates(&self, updates: &[(u64, String, String, u64)]) {
+        let mut g = self.lock();
+        for (id, theme_id, image_frame, layout_rev) in updates {
+            if let Some(e) = g.get_mut(id) {
+                if *layout_rev >= e.layout_rev {
+                    e.theme_id = theme_id.clone();
+                    e.image_frame = image_frame.clone();
+                    e.layout_rev = *layout_rev;
+                }
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn visible_ids(&self) -> Vec<u64> {
+        self.lock()
+            .iter()
+            .filter_map(|(&id, e)| {
+                let waiting = matches!(e.kind, PinEntryKind::Text { await_fit: true, .. });
+                (e.window_ready && e.visible && !waiting).then_some(id)
+            })
+            .collect()
+    }
+
+    fn visible_snapshot_origins(&self) -> Vec<PhysPoint> {
+        self.lock()
+            .values()
+            .filter_map(|e| {
+                let waiting = matches!(e.kind, PinEntryKind::Text { await_fit: true, .. });
+                (e.visible && !waiting).then_some(PhysPoint { x: e.rect.x, y: e.rect.y })
+            })
+            .collect()
+    }
+}
+
+/// 핀 화면이 처음 묻는 것.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PinView {
+    #[serde(rename_all = "camelCase")]
+    Image {
+        w: u32,
+        h: u32,
+        url: String,
+        zoom: u32,
+        base_w: f64,
+        base_h: f64,
+        has_alpha: bool,
+        theme_id: String,
+        image_frame: String,
+        layout_rev: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Color {
+        hex: String,
+        rgb: String,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+        zoom: u32,
+        base_w: f64,
+        base_h: f64,
+        theme_id: String,
+        image_frame: String,
+        layout_rev: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Text {
+        text: String,
+        truncated_lines: u32,
+        truncated_chars: bool,
+        await_fit: bool,
+        zoom: u32,
+        base_w: f64,
+        base_h: f64,
+        theme_id: String,
+        image_frame: String,
+        layout_rev: u64,
+    },
+}
+
+pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
+    let e = store.get(id)?;
+    let (base_w, base_h) = e.base_logical;
+    Some(match e.kind {
+        PinEntryKind::Image { w, h, has_alpha, .. } => PinView::Image {
+            w,
+            h,
+            url: pin_url(id),
+            zoom: e.zoom,
+            base_w,
+            base_h,
+            has_alpha,
+            theme_id: e.theme_id,
+            image_frame: e.image_frame,
+            layout_rev: e.layout_rev,
+        },
+        PinEntryKind::Color { color } => PinView::Color {
+            hex: color.hex,
+            rgb: color.rgb,
+            r: color.r,
+            g: color.g,
+            b: color.b,
+            a: color.a,
+            zoom: e.zoom,
+            base_w,
+            base_h,
+            theme_id: e.theme_id,
+            image_frame: e.image_frame,
+            layout_rev: e.layout_rev,
+        },
+        PinEntryKind::Text {
+            display,
+            truncated_lines,
+            truncated_chars,
+            await_fit,
+        } => PinView::Text {
+            text: display,
+            truncated_lines,
+            truncated_chars,
+            await_fit,
+            zoom: e.zoom,
+            base_w,
+            base_h,
+            theme_id: e.theme_id,
+            image_frame: e.image_frame,
+            layout_rev: e.layout_rev,
+        },
+    })
+}
+
+fn current_window_rect<R: Runtime>(win: &tauri::WebviewWindow<R>) -> Option<PhysRect> {
+    #[cfg(target_os = "macos")]
+    {
+        let space = ink_platform_macos::space();
+        if let Some(r) = win.ns_window().ok().and_then(|ns| ink_platform_macos::window::frame_phys(ns, &space)) {
+            return Some(r);
+        }
+    }
+    let pos = win.outer_position().ok()?;
+    let size = win.outer_size().ok()?;
+    Some(PhysRect::new(pos.x, pos.y, size.width as i32, size.height as i32))
+}
+
+fn place_window_phys<R: Runtime>(win: &tauri::WebviewWindow<R>, rect: PhysRect) {
+    #[cfg(target_os = "macos")]
+    {
+        let space = ink_platform_macos::space();
+        if win
+            .ns_window()
+            .is_ok_and(|ns| ink_platform_macos::window::place_rect(ns, &space, rect))
+        {
+            return;
+        }
+    }
+    let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
+    let _ = win.set_size(PhysicalSize::new(rect.w.max(1) as u32, rect.h.max(1) as u32));
+}
+
+#[cfg(target_os = "macos")]
+fn sync_visible_pin_windows<R: Runtime>(store: &PinStore, app: &AppHandle<R>) {
+    let mut wids = Vec::new();
+    for id in store.visible_ids() {
+        let Some(w) = app.get_webview_window(&label(id)) else { continue };
+        if let Ok(ns) = w.ns_window() {
+            if let Some(wid) = ink_platform_macos::window::window_number(ns) {
+                wids.push(wid);
+            }
+        }
+    }
+    ink_platform_macos::capture::set_visible_pin_windows(wids);
+}
+
+/// 단일 가시성 조정기(메인 스레드 전용): `window_ready && visible && !await_fit`가 모두 참일 때만 표시한다.
+fn reconcile_pin_window<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) {
+    let Some(w) = app.get_webview_window(&label(id)) else { return };
+    let show_this = store.get(id).is_some_and(|e| {
+        e.window_ready && e.visible && !matches!(e.kind, PinEntryKind::Text { await_fit: true, .. })
+    });
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = w.ns_window() {
+        if show_this {
+            ink_platform_macos::window::order_front(ns);
+        } else {
+            ink_platform_macos::window::order_out(ns);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(windows)]
+        if show_this {
+            let _ = w.with_webview(move |view| unsafe {
+                if let Err(e) = view.controller().SetIsVisible(true) {
+                    log::debug!("pin {id} webview SetIsVisible(true) failed: {e}");
+                }
+            });
+        }
+        if let Err(e) = crate::overlay::show_raw(&w, show_this) {
+            log::debug!("pin {id} show_raw({show_this}) failed: {e}");
+        }
+    }
+}
+
+pub struct TauriPinHost<R: Runtime> {
+    app: AppHandle<R>,
+    store: PinStore,
+}
+
+impl<R: Runtime> TauriPinHost<R> {
+    pub fn new(app: AppHandle<R>, store: PinStore) -> Self {
+        Self { app, store }
+    }
+}
+
+impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
+    fn open(&mut self, id: u64, spec: PinOpenSpec) -> Result<(), String> {
+        let mut bg_encode: Option<BgPngEncodeTask> = None;
+        let kind = match spec.kind {
+            PinOpenKind::Image { w, h, bgra, has_alpha, encoded_png } => {
+                let cell = Arc::new(OnceLock::new());
+                if let Some(pre) = encoded_png {
+                    let _ = cell.set(Some(pre));
+                } else if has_alpha {
+                    bg_encode = Some((w, h, bgra.clone(), cell.clone()));
+                }
+                PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png: cell }
+            }
+            PinOpenKind::Color { color } => PinEntryKind::Color { color },
+            PinOpenKind::Text {
+                display,
+                truncated_lines,
+                truncated_chars,
+                await_fit,
+            } => PinEntryKind::Text {
+                display,
+                truncated_lines,
+                truncated_chars,
+                await_fit,
+            },
+        };
+
+        // store.put 이후에 PNG 인코딩 워커를 띄워 저장소 미등록 경합·이중 인코딩을 원천 차단한다.
+        self.store.put(
+            id,
+            PinEntry {
+                kind,
+                rect: spec.rect,
+                base_logical: spec.base_logical,
+                zoom: spec.zoom,
+                visible: spec.show_immediately,
+                window_ready: false,
+                theme_id: spec.theme_id,
+                image_frame: spec.image_frame,
+                layout_rev: spec.layout_rev,
+            },
+        );
+        if let Some((w, h, bgra_bg, cell_bg)) = bg_encode {
+            std::thread::spawn(move || {
+                cell_bg.get_or_init(|| {
+                    crate::adapters::encode_png_preserving_alpha(w, h, &bgra_bg, true)
+                        .ok()
+                        .map(Arc::new)
+                });
+            });
+        }
+
+        let scale = spec.target_scale.max(0.5);
+        let init_w = (spec.rect.w as f64 / scale).max(1.0);
+        let init_h = (spec.rect.h as f64 / scale).max(1.0);
+        let app = self.app.clone();
+        let store = self.store.clone();
+
+        // 창 만들기는 메인 스레드 밖에서 호출해 Windows WebView2 교착을 피한다.
+        std::thread::spawn(move || {
+            let builder = crate::app_window(&app, label(id), WebviewUrl::App(format!("index.html?view=pin&pin={id}").into()))
+                .title(crate::tr(&app, "plugin.window.pin"))
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .visible(false)
+                .focused(false)
+                .inner_size(init_w, init_h);
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG)
+                .accept_first_mouse(true);
+
+            match builder.build() {
+                Ok(win) => {
+                    if store.get(id).is_none() {
+                        let app_drop = app.clone();
+                        let _ = app_drop.run_on_main_thread(move || {
+                            let _ = win.destroy();
+                        });
+                        return;
+                    }
+                    let ev_app = app.clone();
+                    let ev_store = store.clone();
+                    win.on_window_event(move |event| match event {
+                        // 단일 닫힘 게이트: OS 닫기(⌘W·Alt+F4)도 즉시 파괴하지 않고 서비스 close 경로로 일원화한다.
+                        WindowEvent::CloseRequested { api, .. } => {
+                            api.prevent_close();
+                            crate::overlay::defer(&ev_app, move |app| {
+                                app.state::<crate::Ink>().lock().pin_close(id);
+                            });
+                        }
+                        WindowEvent::Moved(_) => {
+                            if ev_store.get(id).is_some() {
+                                if let Some(w) = ev_app.get_webview_window(&label(id)) {
+                                    if let Some(r) = current_window_rect(&w) {
+                                        ev_store.set_rect(id, r);
+                                    }
+                                }
+                            }
+                        }
+                        // 잠금 순서(`Ink → PinStore`) 준수: Destroyed에서는 PinStore만 잠그고 Ink는 defer로 알린다.
+                        WindowEvent::Destroyed if ev_store.remove_if_present(id) => {
+                            #[cfg(target_os = "macos")]
+                            sync_visible_pin_windows(&ev_store, &ev_app);
+                            crate::overlay::defer(&ev_app, move |app| {
+                                app.state::<crate::Ink>().lock().on_pin_window_destroyed(id);
+                            });
+                        }
+                        _ => {}
+                    });
+
+                    let app_main = app.clone();
+                    let app_wd = app.clone();
+                    let store_main = store.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let Some(entry) = store_main.get(id) else {
+                            let _ = win.destroy();
+                            return;
+                        };
+                        crate::chrome::apply_class_b(&win, true);
+                        #[cfg(target_os = "macos")]
+                        if let Ok(ns) = win.ns_window() {
+                            ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Pin);
+                        }
+                        #[cfg(windows)]
+                        {
+                            let _ = win.with_webview(move |view| unsafe {
+                                if let Err(e) = view.controller().SetIsVisible(true) {
+                                    log::warn!("pin {id} webview SetIsVisible failed: {e}");
+                                }
+                            });
+                            if let Ok(h) = win.hwnd() {
+                                ink_platform_windows::events::apply_pin_toolwindow(h.0 as isize);
+                            }
+                        }
+                        let _ = win.set_ignore_cursor_events(false);
+                        place_window_phys(&win, entry.rect);
+                        store_main.set_window_ready(id, true);
+                        reconcile_pin_window(&app_main, &store_main, id);
+                        #[cfg(target_os = "macos")]
+                        sync_visible_pin_windows(&store_main, &app_main);
+
+                        let await_fit = matches!(entry.kind, PinEntryKind::Text { await_fit: true, .. });
+                        if await_fit {
+                            let store_wd = store_main.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(800));
+                                if matches!(store_wd.get(id), Some(PinEntry { kind: PinEntryKind::Text { await_fit: true, .. }, .. })) {
+                                    log::warn!("pin {id} fit timed out; applying provisional fallback");
+                                    crate::overlay::defer(&app_wd, move |app| {
+                                        app.state::<crate::Ink>().lock().pin_fit_provisional(id, 320.0, 140.0);
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+                Err(e) => {
+                    log::warn!("pin window {id} build failed: {e}");
+                    if store.remove_if_present(id) {
+                        crate::overlay::defer(&app, move |app| {
+                            app.state::<crate::Ink>().lock().on_pin_open_failed(id);
+                        });
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn close(&mut self, id: u64) {
+        self.store.remove_if_present(id);
+        let store = self.store.clone();
+        // 이벤트 핸들러/메뉴 트래킹 중 재진입 파괴를 막기 위해 다음 런루프 턴에서 메뉴 중단 → order_out → destroy 순으로 닫는다.
+        crate::overlay::defer(&self.app, move |app| {
+            #[cfg(target_os = "macos")]
+            ink_platform_macos::window::cancel_active_menus();
+            if let Some(w) = app.get_webview_window(&label(id)) {
+                #[cfg(target_os = "macos")]
+                if let Ok(ns) = w.ns_window() {
+                    ink_platform_macos::window::order_out(ns);
+                }
+                let _ = w.destroy();
+            }
+            #[cfg(target_os = "macos")]
+            sync_visible_pin_windows(&store, app);
+            #[cfg(not(target_os = "macos"))]
+            let _ = &store;
+        });
+    }
+
+    fn set_visible(&mut self, ids: &[u64], visible: bool) {
+        for &id in ids {
+            self.store.set_visible(id, visible);
+        }
+        let ids_vec = ids.to_vec();
+        let store = self.store.clone();
+        crate::overlay::defer(&self.app, move |app| {
+            for id in ids_vec {
+                reconcile_pin_window(app, &store, id);
+            }
+            #[cfg(target_os = "macos")]
+            sync_visible_pin_windows(&store, app);
+        });
+    }
+
+    fn visible_origins(&self) -> Vec<PhysPoint> {
+        self.store.visible_snapshot_origins()
+    }
+
+    fn current_rect_and_zoom(&self, id: u64) -> Option<(PhysRect, u32)> {
+        self.store.get(id).map(|e| (e.rect, e.zoom))
+    }
+
+    fn rescue(&mut self, layout: &MonitorLayout) {
+        let mut updates = Vec::new();
+        for (id, entry) in self.store.lock().iter() {
+            if let Some(fixed) = rescue_pin_to_layout(entry.rect, entry.base_logical, entry.zoom, layout) {
+                updates.push((*id, fixed));
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        for (id, fixed) in &updates {
+            self.store.set_rect(*id, *fixed);
+        }
+        crate::overlay::defer(&self.app, move |app| {
+            for (id, fixed) in updates {
+                if let Some(w) = app.get_webview_window(&label(id)) {
+                    place_window_phys(&w, fixed);
+                }
+            }
+        });
+    }
+
+    fn apply_fit(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), show: bool) {
+        self.store.finish_fit(id, base_logical, rect);
+        if show {
+            self.store.set_visible(id, true);
+        }
+        let store = self.store.clone();
+        crate::overlay::defer(&self.app, move |app| {
+            if let Some(w) = app.get_webview_window(&label(id)) {
+                place_window_phys(&w, rect);
+                reconcile_pin_window(app, &store, id);
+                #[cfg(target_os = "macos")]
+                sync_visible_pin_windows(&store, app);
+            }
+        });
+    }
+
+    fn apply_reflow(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), layout_rev: u64) {
+        if !self.store.finish_reflow(id, base_logical, rect, layout_rev) {
+            return;
+        }
+        crate::overlay::defer(&self.app, move |app| {
+            if let Some(w) = app.get_webview_window(&label(id)) {
+                place_window_phys(&w, rect);
+            }
+        });
+    }
+
+    fn update_style(&mut self, updates: &[(u64, String, String, u64)]) {
+        if updates.is_empty() {
+            return;
+        }
+        self.store.apply_style_updates(updates);
+        let list = updates.to_vec();
+        crate::overlay::defer(&self.app, move |app| {
+            for (id, theme_id, image_frame, layout_rev) in list {
+                if let Some(w) = app.get_webview_window(&label(id)) {
+                    let _ = w.emit(
+                        EVT_PIN_STYLE,
+                        serde_json::json!({
+                            "id": id,
+                            "themeId": theme_id,
+                            "imageFrame": image_frame,
+                            "layoutRev": layout_rev,
+                        }),
+                    );
+                }
+            }
+        });
+    }
+}
+
+/// 휠 한 칸 확대·축소: `base_logical`(100% 기준 논리 크기)과 커서 비율(`fx`·`fy`)을 유지하며 창 크기·자리를 바꾼다.
+pub fn zoom<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64, dy: i32, fx: f64, fy: f64) -> Option<u32> {
+    if win.label() != label(id) {
+        return None;
+    }
+    let e = store.get(id)?;
+    let next = next_zoom(e.zoom, dy);
+    if next == e.zoom {
+        return Some(next);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ns = win.ns_window().ok()?;
+        let cur = ink_platform_macos::window::frame_logical(ns)?;
+        let cur_l = LogicalRect { x: cur.x, y: cur.y, w: cur.w, h: cur.h };
+        let next_l = zoom_rect_logical(cur_l, e.base_logical, next, (fx, fy));
+        let target = ink_platform_macos::coords::RectF::new(next_l.x, next_l.y, next_l.w, next_l.h);
+        if !ink_platform_macos::window::place_rect_logical(ns, target) {
+            return None;
+        }
+        if let Some(phys) = ink_platform_macos::window::frame_phys(ns, &ink_platform_macos::space()) {
+            store.set_rect(id, phys);
+        }
+        store.set_zoom(id, next);
+        Some(next)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+        let pos = win.outer_position().ok()?;
+        let size = win.outer_size().ok()?;
+        let cur_l = LogicalRect {
+            x: pos.x as f64 / scale,
+            y: pos.y as f64 / scale,
+            w: size.width as f64 / scale,
+            h: size.height as f64 / scale,
+        };
+        let next_l = zoom_rect_logical(cur_l, e.base_logical, next, (fx, fy));
+        let next_phys = PhysRect::new(
+            (next_l.x * scale).round() as i32,
+            (next_l.y * scale).round() as i32,
+            (next_l.w * scale).round().max(1.0) as i32,
+            (next_l.h * scale).round().max(1.0) as i32,
+        );
+        let _ = win.set_size(PhysicalSize::new(next_phys.w as u32, next_phys.h as u32));
+        let _ = win.set_position(PhysicalPosition::new(next_phys.x, next_phys.y));
+        store.set_rect(id, next_phys);
+        store.set_zoom(id, next);
+        Some(next)
+    }
+}
+
+/// 오른쪽 클릭 메뉴(이미지/색상/텍스트 핀별 동작 구분) — 고르면 `pin:<동작>:<id>` 메뉴 사건.
+#[cfg(not(windows))]
+pub fn popup_menu<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64) -> tauri::Result<()> {
+    let app = win.app_handle();
+    let lang = crate::lang_of(app);
+    let item = |action: &str, key: &str| MenuItem::with_id(app, format!("{MENU_PREFIX}{action}:{id}"), crate::tr_for(lang, key), true, None::<&str>);
+    let kind = store.get(id).map(|e| e.kind);
+    let sep = PredefinedMenuItem::separator(app)?;
+    let hide_all = item("hideAll", "plugin.pinMenu.hideAll")?;
+    let close = item("close", "plugin.pinMenu.close")?;
+    let close_all = item("closeAll", "plugin.pinMenu.closeAll")?;
+
+    match kind {
+        Some(PinEntryKind::Color { .. }) => {
+            let copy_hex = item("copy", "plugin.pinMenu.copyHex")?;
+            let copy_rgb = item("copyRgb", "plugin.pinMenu.copyRgb")?;
+            let items: [&dyn IsMenuItem<R>; 6] = [&copy_hex, &copy_rgb, &sep, &hide_all, &close, &close_all];
+            let menu = Menu::with_items(app, &items)?;
+            win.popup_menu(&menu)
+        }
+        Some(PinEntryKind::Text { .. }) => {
+            let copy_text = item("copy", "plugin.pinMenu.copyText")?;
+            let items: [&dyn IsMenuItem<R>; 5] = [&copy_text, &sep, &hide_all, &close, &close_all];
+            let menu = Menu::with_items(app, &items)?;
+            win.popup_menu(&menu)
+        }
+        _ => {
+            let copy = item("copy", "plugin.pinMenu.copy")?;
+            let save = item("save", "plugin.pinMenu.save")?;
+            let items: [&dyn IsMenuItem<R>; 6] = [&copy, &save, &sep, &hide_all, &close, &close_all];
+            let menu = Menu::with_items(app, &items)?;
+            win.popup_menu(&menu)
+        }
+    }
+}
+
+/// Windows 오른쪽 클릭 메뉴(비-WebView2 전용 호스트 HWND로 `MoveFocus` 경합을 피한다).
+#[cfg(windows)]
+pub fn popup_menu_windows<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64) -> Result<(Option<&'static str>, bool), String> {
+    use ink_platform_windows::events::{show_popup_menu, PopupMenuEntry};
+
+    let app = win.app_handle();
+    let lang = crate::lang_of(app);
+    let kind = store.get(id).map(|e| e.kind);
+    let specs: &[(&'static str, &'static str)] = match kind {
+        Some(PinEntryKind::Color { .. }) => &[
+            ("copy", "plugin.pinMenu.copyHex"),
+            ("copyRgb", "plugin.pinMenu.copyRgb"),
+            ("", ""),
+            ("hideAll", "plugin.pinMenu.hideAll"),
+            ("close", "plugin.pinMenu.close"),
+            ("closeAll", "plugin.pinMenu.closeAll"),
+        ],
+        Some(PinEntryKind::Text { .. }) => &[
+            ("copy", "plugin.pinMenu.copyText"),
+            ("", ""),
+            ("hideAll", "plugin.pinMenu.hideAll"),
+            ("close", "plugin.pinMenu.close"),
+            ("closeAll", "plugin.pinMenu.closeAll"),
+        ],
+        _ => &[
+            ("copy", "plugin.pinMenu.copy"),
+            ("save", "plugin.pinMenu.save"),
+            ("", ""),
+            ("hideAll", "plugin.pinMenu.hideAll"),
+            ("close", "plugin.pinMenu.close"),
+            ("closeAll", "plugin.pinMenu.closeAll"),
+        ],
+    };
+
+    let mut actions: Vec<&'static str> = Vec::with_capacity(specs.len());
+    let mut rows: Vec<Option<(u32, String)>> = Vec::with_capacity(specs.len());
+    for &(action, key) in specs {
+        if action.is_empty() {
+            rows.push(None);
+        } else {
+            actions.push(action);
+            rows.push(Some((actions.len() as u32, crate::tr_for(lang, key))));
+        }
+    }
+    let entries: Vec<PopupMenuEntry<'_>> = rows
+        .iter()
+        .map(|row| match row {
+            None => PopupMenuEntry::Separator,
+            Some((item_id, label)) => PopupMenuEntry::Item {
+                id: *item_id,
+                label: label.as_str(),
+            },
+        })
+        .collect();
+
+    let outcome = show_popup_menu(&entries)?;
+    let selected = outcome
+        .selected
+        .and_then(|cmd| usize::try_from(cmd).ok()?.checked_sub(1))
+        .and_then(|idx| actions.get(idx).copied());
+    Ok((selected, outcome.host_still_foreground))
+}
+
+/// 메뉴 항목 id → (동작, 핀 id).
+pub fn parse_menu_id(id: &str) -> Option<(&str, u64)> {
+    let rest = id.strip_prefix(MENU_PREFIX)?;
+    let (action, n) = rest.rsplit_once(':')?;
+    match action {
+        "copy" | "copyRgb" | "save" | "hideAll" | "close" | "closeAll" => Some((action, n.parse().ok()?)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 핀_이름과_메뉴_id() {
+        assert_eq!(label(3), "ink-pin-3");
+        assert!(pin_url(3).ends_with("/pin/3"));
+        assert_eq!(parse_menu_id("pin:closeAll:12"), Some(("closeAll", 12)));
+        assert_eq!(parse_menu_id("pin:copyRgb:7"), Some(("copyRgb", 7)));
+        assert_eq!(parse_menu_id("pin:hideAll:7"), Some(("hideAll", 7)));
+        assert_eq!(parse_menu_id("pin:unknown:7"), None);
+        assert_eq!(parse_menu_id("pin:copy:x"), None);
+        assert_eq!(parse_menu_id("tray:quit"), None);
+    }
+
+    #[test]
+    fn 저장소는_배율_가시성_텍스트_fit_상태를_관리한다() {
+        let s = PinStore::default();
+        s.put(
+            1,
+            PinEntry {
+                kind: PinEntryKind::Image {
+                    w: 4,
+                    h: 2,
+                    bgra: Arc::new(vec![0; 32]),
+                    has_alpha: false,
+                    encoded_png: Arc::new(OnceLock::new()),
+                },
+                rect: PhysRect::new(0, 0, 4, 2),
+                base_logical: (4.0, 2.0),
+                zoom: 100,
+                visible: true,
+                window_ready: true,
+                theme_id: "frosted-tahoe".into(),
+                image_frame: "auto".into(),
+                layout_rev: 1,
+            },
+        );
+        s.set_zoom(1, 150);
+        let v = view(&s, 1).unwrap();
+        assert_eq!(
+            v,
+            PinView::Image {
+                w: 4,
+                h: 2,
+                url: pin_url(1),
+                zoom: 150,
+                base_w: 4.0,
+                base_h: 2.0,
+                has_alpha: false,
+                theme_id: "frosted-tahoe".into(),
+                image_frame: "auto".into(),
+                layout_rev: 1,
+            }
+        );
+
+        s.put(
+            2,
+            PinEntry {
+                kind: PinEntryKind::Text {
+                    display: "hello".into(),
+                    truncated_lines: 0,
+                    truncated_chars: false,
+                    await_fit: true,
+                },
+                rect: PhysRect::new(0, 0, 200, 100),
+                base_logical: (200.0, 100.0),
+                zoom: 100,
+                visible: false,
+                window_ready: true,
+                theme_id: "butter-note".into(),
+                image_frame: "auto".into(),
+                layout_rev: 1,
+            },
+        );
+        assert_eq!(s.visible_ids(), vec![1]);
+        s.finish_fit(2, (240.0, 64.0), PhysRect::new(10, 20, 240, 64));
+        s.set_visible(2, true);
+        let mut vis = s.visible_ids();
+        vis.sort();
+        assert_eq!(vis, vec![1, 2]);
+        assert!(s.remove_if_present(1));
+        assert!(!s.remove_if_present(1));
+        assert!(view(&s, 1).is_none());
+    }
+}

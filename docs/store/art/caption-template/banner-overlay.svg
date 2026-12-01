@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bannerBg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#111214" />
+      <stop offset="55%" stop-color="#16171A" />
+      <stop offset="100%" stop-color="#111214" />
+    </linearGradient>
+    <radialGradient id="orangeGlow" cx="0.14" cy="0.5" r="0.35">
+      <stop offset="0%" stop-color="#FF9F0A" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#FF9F0A" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- 상단 문구 띠 (Y = 0 ~ 168px, 상단 2/3 안전 영역 내부) -->
+  <rect x="0" y="0" width="1920" height="168" fill="url(#bannerBg)" />
+  <rect x="0" y="0" width="1920" height="168" fill="url(#orangeGlow)" />
+  <line x1="0" y1="167.5" x2="1920" y2="167.5" stroke="#2C2E35" stroke-width="1" />
+
+  <!-- 왼쪽 검은 알약 '섬' 단축키 배지 -->
+  <rect x="72" y="44" width="152" height="80" rx="40" fill="#000000" stroke="#FF9F0A" stroke-opacity="0.5" stroke-width="1.5" />
+  <circle cx="104" cy="84" r="7" fill="#FF9F0A" />
+  <text x="124" y="95" fill="#F7F8FA" font-family="'IBM Plex Mono', 'IBM Plex Sans KR', monospace" font-size="30" font-weight="600">F1</text>
+
+  <!-- 주 제목 & 보조 문구 -->
+  <text x="256" y="78" fill="#F7F8FA" font-family="'IBM Plex Sans KR', 'Pretendard', sans-serif" font-size="44" font-weight="700" letter-spacing="-0.5">표와 버튼을 알아서 캡처</text>
+  <text x="256" y="122" fill="#C9CCD3" font-family="'IBM Plex Sans KR', 'Pretendard', sans-serif" font-size="22" font-weight="400">F1 누르고 올리면 경계를 자동 인식 · 휠로 범위 조절</text>
+
+  <!-- 오른쪽 브랜드 태그 (무채색 + 주황 한 방울) -->
+  <rect x="1672" y="56" width="176" height="56" rx="28" fill="#1C1D21" stroke="#2C2E35" stroke-width="1" />
+  <circle cx="1706" cy="84" r="6" fill="#FF9F0A" />
+  <text x="1724" y="92" fill="#F7F8FA" font-family="'IBM Plex Sans KR', sans-serif" font-size="22" font-weight="600">슉쇽</text>
+  <text x="1774" y="92" fill="#8E939E" font-family="'IBM Plex Mono', monospace" font-size="16" font-weight="500">v1.0</text>
+</svg>
