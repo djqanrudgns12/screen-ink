@@ -1,8 +1,9 @@
 # Microsoft Store 등록 자료 (`D4`)
 
-- **작성·최신화**: 2026-11-29 (초안 2026-11-26)
-- **대상 버전**: `0.4.0.0` (Windows Store MSIX, `MsixStore`)
+- **작성·최신화**: 2026-12-01 (초안 2026-11-26)
+- **대상 버전**: `1.5.0.0` (Windows Store MSIX, `MsixStore`)
 - **제출 형태**: Microsoft Partner Center 각 언어(`한국어`, `English`) 칸에 그대로 복사·붙여 넣기
+- **스토어 식별자 (`D1` 예약 완료)**: StoreID `9P6TXTXNCL95` · Identity `C9149C5D.ShookShok` · Publisher `CN=74815938-7ED7-44A4-A603-141D018D38FA` · 개인정보 URL `https://ink.ssamuniverse.com/privacy/`
 
 ---
 
@@ -42,13 +43,13 @@
 |---|---|
 | 게시자 표시 이름 | **`찰떡쌤`** (계정 등록 시 입력) |
 | 앱 이름 (예약) | 한국어: **`슉쇽`** · 영어: **`ShookShok`** |
-| 패키지 식별자 | `com.ssamuniverse.shookshok` (Partner Center 예약값으로 덮어쓰기 가능) |
+| 패키지 식별자 | `C9149C5D.ShookShok` (StoreID `9P6TXTXNCL95`) |
 | 가격 | 무료 (`Free`) |
 | 시장 | 모든 시장 (대한민국 포함) |
 | 범주 / 보조 범주 | 생산성 (`Productivity`) · 보조 범주 교육 (`Education`) *(하위 범주는 제출 화면에서 선택)* |
-| 개인정보 처리방침 (개인정보 접근 여부) | **개인정보 수집 없음**, 단 `runFullTrust` 앱 요건에 따라 공개 저장소 정책 파일 URL 제출 |
-| 개인정보 처리방침 URL (한국어) | `https://github.com/djqanrudgns12/screen-ink/blob/main/docs/store/privacy-policy.ko.md` |
-| 개인정보 처리방침 URL (영어) | `https://github.com/djqanrudgns12/screen-ink/blob/main/docs/store/privacy-policy.en.md` |
+| 개인정보 처리방침 (개인정보 접근 여부) | **개인정보 수집 없음**, 단 `runFullTrust` 앱 요건에 따라 공개 정책 URL 제출 |
+| 개인정보 처리방침 URL (한국어) | `https://ink.ssamuniverse.com/privacy/` |
+| 개인정보 처리방침 URL (영어) | `https://ink.ssamuniverse.com/privacy/#en` |
 | 웹사이트 (`Website`) | `https://github.com/djqanrudgns12/screen-ink` |
 | 지원 연락처 (`Support contact info`) | `https://github.com/djqanrudgns12/screen-ink/issues` |
 | 저작권·상표 (`Copyright and trademark info`) | `© 2026 찰떡쌤. MIT License.` (26자) |
@@ -90,41 +91,50 @@ F1을 누르고 마우스를 올리면 커서 아래의 표, 그림, 단추, 창
 ■ 가려진 창 캡처와 화면 녹화 (F2 · F3)
 F2를 누르면 다른 창에 일부 가려진 창도 그 창만 깨끗하게 캡처합니다. F3을 누르면 고른 범위나 모니터 전체를 MP4 영상으로 녹화하며, 녹화 중 안내 막대와 테두리 표시는 결과 영상에 찍히지 않습니다.
 
-■ 화면 위 그리기 · 실시간 확대 · 칠판 (Alt+1 · Alt+2 · Alt+3)
-프레젠테이션 중에도 Alt+1로 화면을 멈추고 펜·형광펜·도형·글자로 바로 설명할 수 있으며, 마우스 휠로 원하는 곳을 확대할 수 있습니다. Alt+2는 움직이는 화면과 영상을 커서에 맞춰 실시간으로 확대하고, Alt+3은 흰색·검은색 여러 쪽 빈 칠판을 엽니다. Windows에서는 Alt+Shift+D로 중요한 창을 다른 창 맨 위에 고정할 수도 있습니다.
+■ 화면 위 그리기 · 실시간 확대 · 10종 칠판 · 교실 타이머 (Alt+1 · Alt+2 · Alt+3)
+프레젠테이션 중에도 Alt+1로 화면을 멈추고 펜·형광펜·도형·글자로 바로 설명할 수 있으며, 마우스 휠로 원하는 곳을 선명하게 확대할 수 있습니다. Alt+2는 움직이는 화면과 영상을 커서에 맞춰 실시간으로 확대하고 클릭 한 번으로 바로 판서로 이어갑니다. Alt+3은 화이트보드·바둑판·줄노트·녹색/검정 칠판·청사진 등 10종 칠판을 열어 배경 명도에 맞는 펜 색을 자동으로 골라 주며, 4종 디자인 교실 타이머와 7종 클립보드 붙이기 테마(Alt+5·6), 창 항상 위 고정(Alt+Shift+D)도 함께 지원합니다.
 
-■ 학교·교실 컴퓨터에 맞춘 설계
-전역 단축키와 모드 안 단축키 59개를 모두 원하는 키로 바꿀 수 있고, 다른 프로그램과 키가 겹치면 미리 알려 줍니다. 단축키 안내표는 한 번에 PDF로 저장할 수 있습니다. 한국어와 영어를 재시작 없이 바로 전환할 수 있으며, 배율이 서로 다른 듀얼 모니터에서도 정확하게 동작합니다.
+■ 학교·교실 컴퓨터와 맞춤 화질에 맞춘 설계
+설정창에서 캡처 파일 형식(PNG·JPG·WebP)·화질·HiDPI 1× 저장과 녹화 화질·해상도(원본·1080p·720p)를 자유롭게 정할 수 있습니다. 전역 단축키와 모드 안 단축키를 모두 원하는 키로 바꿀 수 있고, 다른 프로그램과 키가 겹치면 미리 알려 주며 단축키 안내표 PDF 저장과 실사진 사용 설명서 9종도 제공합니다. 한국어와 영어를 재시작 없이 바로 전환할 수 있으며, 배율이 서로 다른 듀얼 모니터에서도 정확하게 동작합니다.
 
 ■ 개인정보를 모으지 않는 무료 오픈소스
 계정 로그인, 광고, 사용 통계 수집이 전혀 없습니다. 캡처한 그림과 녹화 영상은 사용자의 컴퓨터와 클립보드에만 남으며, 진단 기록 파일에도 다른 앱의 창 제목이나 개인 파일 이름을 남기지 않습니다. MIT 라이선스로 공개된 무료 오픈소스 프로그램입니다.
 ```
 
-### 2.2 제품 기능 (`Product features`, 15개 / 최대 20개 · 항목당 200자 이내 · 글머리 기호 없음)
+### 2.2 제품 기능 (`Product features`, 18개 / 최대 20개 · 항목당 200자 이내 · 글머리 기호 없음)
 
 ```text
 F1 한 번으로 커서 아래 표·그림·단추·창을 자동 인식하고 휠로 범위 크기 조절
 직접 드래그 시 창과 화면 경계에 자동 맞춤 및 방향키 1px 미세 조정
 캡처 확정 뒤 사각형·타원·화살표·펜·형광펜·모자이크·글자 주석과 화면에 고정(핀)
+7종 클립보드 붙이기 테마와 전역 핀 숨기기·보이기(Alt+5·Alt+6) 지원
+캡처 형식(PNG·JPG·WebP)·화질·1× 배율 및 녹화 화질·해상도(1080p/720p)·프레임률 설정
 단색 영역을 캡처하면 결과 안내에서 HEX 색 코드 원클릭 복사
-F1 안에서 R 키로 직전 범위, 쉼표·마침표 키로 최근 캡처 범위 다시 불러오기
-F2로 다른 창에 가려진 창까지 그 창만 투명 모서리 PNG로 캡처
+F2로 가려진 창까지 투명 모서리 PNG로 캡처하고 결과 카드에서 즉시 재저장·복사
 F3으로 지정 범위 또는 모니터 전체를 MP4(H.264)로 녹화(안내 UI 미노출)
 Alt+1 화면 위 그리기 모드에서 마우스 휠 확대와 직전 그리기 다시 열기(Alt+Shift+1)
-Alt+2 움직이는 화면과 영상을 커서를 따라 실시간 1배~8배 확대
-Alt+3 흰색·검은색 전환과 여러 쪽 넘기기를 지원하는 빈 칠판 모드
+Alt+2 움직이는 화면·영상을 커서를 따라 실시간 선명 확대(최대 8배) 및 클릭 판서 전환
+Alt+3 10종 실물 질감 칠판(화이트보드·노트·칠판·청사진)과 자동 고대비 펜 색상 추천
+4종 디자인 교실 타이머(어퍼처·플립·버니어·스위스)와 정밀 알림음·다중 창 지원
 Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
-전역·모드 안 단축키 59개 맞춤 설정, 다른 앱과 키 겹침 알림 및 단축키 PDF 저장
+11개 탭 설정창과 큰 글자 모드(+2px)·50개 이상 설정 검색·실사진 사용 설명서 9종
+전역·모드 안 단축키 맞춤 설정, 겹침 경고 및 단축키 요약 PDF 저장
 배율이 서로 다른 듀얼 모니터(예: 4K 200% + FHD 100%) 정확 지원
 한국어·영어 즉시 전환 및 밝게·어둡게·기기 설정 테마 자동 반영
-로그인·광고·통계 수집 없이 오프라인 동작, 로그에 창 제목 비기록
+로그인·광고·통계 수집 없이 오프라인 동작(Store판 외부 통신 0건)
 ```
 
-### 2.3 이번 버전의 새 기능 (`What's new in this version`)
+### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.5.0.0 업데이트 시 붙여 넣기용)
 
-- **첫 제출 시 비워 둡니다** (Microsoft Learn 공식 가이드: 첫 제출에서는 공란 유지).
-- *향후 업데이트(0.4.1 이상) 제출 시 참고 문구*:
-  > 첫 스토어 출시 이후 안정화 및 사용성 개선 내용을 반영했습니다.
+```text
+1.5.0 주요 업데이트 내용입니다.
+
+- 10종 칠판 템플릿과 스마트 고대비 엔진: 화이트보드·종이 노트·녹색·검정 칠판·청사진 10종과 배경 명도에 맞는 자동 펜 색상 추천을 추가했습니다.
+- 교실 타이머 4종 시계: 어퍼처·스플릿 플립·버니어·스위스 디자인과 정밀 알림음, 다중 창 및 캡처 제외 기능을 제공합니다.
+- 클립보드 붙이기 7종 테마: 텍스트·이미지·HEX 색 유형별 테마와 전역 토글(Alt+5·6), 안정화된 크기 맞춤을 적용했습니다.
+- 설정창 전면 리뉴얼과 실사진 사용 설명서 9종: 11개 탭 구성, 큰 글자(+2px) 모드, 설정 검색 및 실제 화면 가이드를 추가했습니다.
+- 캡처·녹화 화질 설정 및 확대 선명도 개선: PNG·JPG·WebP 저장과 화질·해상도 옵션, Alt+1/2 선명 확대 및 원클릭 판서 연동을 지원합니다.
+```
 
 ### 2.4 검색어 (`Keywords`, 7개 / 각 40자 이내 / 전체 고유 단어 8개 ≤ 21개)
 
@@ -151,39 +161,49 @@ Press F1 and hover over any window to highlight tables, images, buttons, or pane
 ■ Window Capture and Screen Recording (F2 · F3)
 Press F2 to capture a single window cleanly—even parts covered by other windows—with transparent rounded corners. Press F3 to record a selected area or an entire monitor as an MP4 video while keeping ShookShok's own recording frame and status pill excluded from the video.
 
-■ Screen Drawing, Live Magnifier, and Whiteboard (Alt+1 · Alt+2 · Alt+3)
-Press Alt+1 during any presentation to freeze the monitor, draw with pens, highlighters, shapes, and text, and zoom in with the mouse wheel. Press Alt+2 to magnify moving screens and videos live around your cursor from 1x to 8x. Press Alt+3 to open a multi-page white or dark whiteboard, or press Alt+Shift+D to keep any target window pinned on top.
+■ Screen Drawing, Live Magnifier, 10-Style Whiteboard & Classroom Timer (Alt+1 · Alt+2 · Alt+3)
+Press Alt+1 during any presentation to freeze the monitor, draw with pens, highlighters, shapes, and text, and zoom in crisply with the mouse wheel. Press Alt+2 to magnify moving screens and videos live around your cursor and transition straight into screen drawing in one click. Press Alt+3 to open 10 realistic whiteboard, grid/ruled paper, green/black chalkboard, and blueprint surfaces with smart auto-contrast ink suggestions, alongside 4 classroom timer faces, 7 clipboard pin themes (Alt+5/6), and always-on-top pinning (Alt+Shift+D).
 
-■ Built for Classrooms and Multi-Monitor Setups
-Customize all 59 global and in-mode shortcuts with conflict detection, export a printable shortcut cheat-sheet PDF, switch between Korean and English instantly without restarting, and work accurately across mixed-DPI dual monitors.
+■ Built for Classrooms, Custom Quality & Multi-Monitor Setups
+Choose capture formats (PNG, JPG, WebP), compression quality, 1x HiDPI scale, and recording resolution/FPS directly in Settings. Customize all global and in-mode shortcuts with conflict detection, export a printable PDF cheat sheet, switch between Korean and English instantly, use the large-text UI toggle and 9 illustrated guides, and work accurately across mixed-DPI dual monitors.
 
 ■ Private, Offline, and Open Source
 ShookShok has no accounts, no ads, and no telemetry. Captures and recordings stay on your clipboard or local folder, diagnostic logs never record window titles or personal file names, and the project is free open-source software under the MIT License.
 ```
 
-### 3.2 Product features (15 items / max 20 · ≤ 200 chars each · no bullets)
+### 3.2 Product features (17 items / max 20 · ≤ 200 chars each · no bullets)
 
 ```text
 Press F1 to automatically detect tables, images, buttons, and windows under the cursor
 Scroll the mouse wheel to widen or narrow the detected capture area
 Snap manually dragged selections to window edges and nudge by 1px with arrow keys
 Annotate captures with rectangles, ellipses, arrows, pen, highlighter, mosaic, and text
-Pin captured regions on top of other windows with zoom and opacity controls
-Copy single-color regions as HEX codes in one click from the result pill
-Press R inside F1 to reuse the last region or step through recent capture bounds
+Pin captured regions on top with 7 customizable themes and global show/hide (Alt+5/6)
+Customize capture format (PNG/JPG/WebP), quality, HiDPI 1x scale, and MP4 resolution/FPS
+Copy single-color regions as HEX codes in one click from the preview toast
 Press F2 to capture a clean window PNG including occluded areas and rounded corners
 Press F3 to record a region or monitor as MP4 (H.264) without recording ShookShok UI
-Press Alt+1 to draw on the frozen screen with wheel zoom and restore the last drawing
-Press Alt+2 for smooth 1x to 8x live screen magnification following your cursor
-Press Alt+3 for a multi-page white or dark whiteboard with shape and text tools
+Press Alt+1 to draw on the frozen screen with crisp zoom and restore the last drawing
+Press Alt+2 for sharp 1x to 8x live magnification following your cursor with click-to-draw
+Press Alt+3 for 10 realistic board templates with smart auto-contrast ink color selection
+Launch 4 classroom timer faces with precision lookahead audio and capture exclusion
 Press Alt+Shift+D to pin or unpin the active window always on top on Windows
-Customize all 59 shortcuts with conflict warnings and export a shortcut reference PDF
-Works offline with zero telemetry, no accounts, and zero window-title logging
+Explore 11-tab Settings with large text mode, full search, and 9 photo-backed user guides
+Customize shortcuts with conflict warnings and export a reference PDF across mixed-DPI displays
+Works 100% offline with zero telemetry, no accounts, and zero outbound requests in Store builds
 ```
 
-### 3.3 What's new in this version
+### 3.3 What's new in this version (1.5.0.0 submission text)
 
-- **Leave blank on first submission.**
+```text
+What's new in ShookShok 1.5.0:
+
+- 10-template whiteboard with smart auto-contrast ink: Choose from porcelain whiteboards, ruled/grid papers, green/black chalkboards, and blueprint surfaces scaled cleanly for your display.
+- 4-face classroom timer: Aperture, Split-Flip, Vernier, and Swiss timers with lookahead audio alerts, multiple windows, and capture exclusion.
+- 7-theme clipboard pinning: Live theme previews, per-content styling, global visibility toggle (Alt+5/6), and crash-free sizing.
+- Settings v5 redesign & 9 photo guides: 11 organized tabs, Large (+2px) text scale, instant settings search, and illustrated tutorials.
+- Quality & zoom upgrades: PNG/JPG/WebP export presets, 1080p/720p recording options, sharper Shader v2 / WGC-DXGI zoom, and one-click zoom-to-draw handoff.
+```
 
 ### 3.4 Keywords (7 terms / max 40 chars each / 9 unique words ≤ 21)
 

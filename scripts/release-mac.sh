@@ -2,8 +2,9 @@
 # 맥 릴리스 초안 만들기(R2-UPD-5): 서명 빌드 → .app.zip + SHA-256 → latest-mac.json → GitHub 릴리스 **초안**.
 # 게시(초안 → 공개)는 사람이 GitHub에서 확인한 뒤 한다 — 공개하는 순간 모든 사용자의 앱이 하루 안에 받는다.
 #
-# 사용:  APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh "바뀐 점 1" "바뀐 점 2" "바뀐 점 3"
+# 사용:  APPLE_SIGNING_IDENTITY="Shookshok Self Sign" sh scripts/release-mac.sh "노트1" "노트2" "노트3" "노트4" "노트5"
 #   판 번호는 apps/screen-ink/src-tauri/tauri.conf.json의 version을 먼저 올려 둔다(앱이 이 번호와 목록을 견준다).
+#   notes는 구버전 맥 앱 호환을 위해 문자열 배열(string[], 최대 5줄)을 유지한다.
 #
 # 받는 쪽(앱)은 ink-platform-macos/src/updater.rs:
 #   https://github.com/djqanrudgns12/screen-ink/releases/latest/download/latest-mac.json 을 받아
@@ -25,13 +26,18 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 ZIP="$OUT/Shookshok_${VERSION}_aarch64.app.zip"
 /usr/bin/ditto -c -k --keepParent "$APP" "$ZIP"
 SHA=$(/usr/bin/shasum -a 256 "$ZIP" | awk '{print $1}')
+SIZE=$(/usr/bin/stat -f %z "$ZIP")
+RELEASE_DATE=$(/bin/date -u +%Y-%m-%d)
 cp "$DMG" "$OUT/"
 
-# 바뀐 점(인자 최대 3개) → JSON 배열
-NOTES=$(node -e 'console.log(JSON.stringify(process.argv.slice(1, 4)))' "$@")
+# 바뀐 점(인자 최대 5개) → JSON 배열 (v0.4.0 Vec<String> 하위 호환 + v1.0.0+ 5줄 팝업)
+NOTES=$(node -e 'console.log(JSON.stringify(process.argv.slice(1, 6)))' "$@")
 cat > "$OUT/latest-mac.json" <<EOF
 {
   "version": "$VERSION",
+  "releaseDate": "$RELEASE_DATE",
+  "sizeBytes": $SIZE,
+  "releaseUrl": "https://github.com/$REPO/releases/tag/$TAG",
   "notes": $NOTES,
   "url": "https://github.com/$REPO/releases/download/$TAG/$(basename "$ZIP")",
   "sha256": "$SHA"
