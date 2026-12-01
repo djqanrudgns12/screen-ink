@@ -5,7 +5,12 @@
    * 오른쪽 아래 위치 지도(MiniMap 112×70 + 모니터 이름)를 그린다.
    * 이 창은 돋보기 원본·캡처에서 빠진다(Rust가 필터 목록·WDA_EXCLUDEFROMCAPTURE로). 섬은 섬 창이 그린다.
    * 좌표는 Rust가 정한다(`screen-ink://zoom` → 'zoom' 이벤트, 끝 = null).
+   *
+   * 커서 자리·위치 지도 사각형은 Svelte 반응성을 거치지 않는다: 표본(Rust가 커서를 읽은 시각 `sampleT` 포함)을
+   * 받아 두었다가 rAF에서 '이 프레임이 화면에 보일 순간'까지 외삽한 자리로 `style.transform`을 직접 쓴다
+   * (지연 보상 — models/zoomMotion.js). 모양·잠금·배율 글자·스타일·보임처럼 구조가 바뀔 때만 Svelte 상태를 바꾼다.
    */
+  import { untrack } from 'svelte';
   import MiniMap from '../components/MiniMap.svelte';
   import {
     MINIMAP_MARGIN,
@@ -15,22 +20,159 @@
     normalizeCursorStyle,
     shouldTriggerZoomPulse,
     showMinimap,
+    zoomHudStructureEqual,
   } from '../models/zoomHud.js';
+  import {
+    DEFAULT_FRAME_MS,
+    PRESENT_LEAD_FRAMES,
+    clampPredicted,
+    createCursorMotion,
+    cursorMotionActive,
+    nextFrameMs,
+    predictCursor,
+    predictLeadFrames,
+    pushCursorSample,
+    resetCursorMotion,
+    sameViewport,
+  } from '../models/zoomMotion.js';
 
   /** @type {{ client: import('@screen-ink/client').InkClient, class?: string }} */
   let { client, class: className = '' } = $props();
 
-  /** @type {import('@screen-ink/client').LiveZoomState | null} */
+  /**
+   * 구조 상태(그리는 요소·모양·글자). 커서·위치 지도만 움직인 표본에서는 바꾸지 않는다.
+   * @type {import('@screen-ink/client').LiveZoomState | null}
+   */
   let zoom = $state.raw(null);
+  /** 위치 지도 사각형 — rAF에서만 바꾼다(첫 표시·구조 변경 순간은 그 자리에서). */
+  /** @type {import('@screen-ink/client').LiveZoomState['viewport'] | null} */
+  let mapViewport = $state.raw(null);
+  /** 배지 뒤집기 — 그린 자리에서 잰다(바뀔 때만 상태를 바꾼다). */
+  let flip = $state.raw({ flipX: false, flipY: false });
   let pulseSeq = $state(0);
   let pulseActive = $state(false);
   let vw = $state(typeof window !== 'undefined' ? window.innerWidth : 1920);
   let vh = $state(typeof window !== 'undefined' ? window.innerHeight : 1080);
+  let anchorOn = $derived(Boolean(zoom && cursorAnchor(zoom.cursorCss)));
+  let cursorStyle = $derived(normalizeCursorStyle(zoom?.cursorStyle));
+  let mapOn = $derived(showMinimap(zoom));
+
+  // ── 움직임(반응성 밖) ──
+  const motion = createCursorMotion();
+  /** @type {HTMLElement | null} */
+  let cursorEl = null;
+  let rafId = 0;
+  let lastFrameTs = 0;
+  let frameMs = DEFAULT_FRAME_MS;
+  let leadFrames = PRESENT_LEAD_FRAMES;
+  let drawnX = NaN;
+  let drawnY = NaN;
+  /** @type {import('@screen-ink/client').LiveZoomState['viewport'] | null} */
+  let pendingViewport = null;
+  /**
+   * 직전 이벤트가 정한 원본 상태(펄스 판정·세션 비교용).
+   * @type {import('@screen-ink/client').LiveZoomState | null}
+   */
+  let lastRaw = null;
+
+  const nowMono = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+  /**
+   * 커서 표시기를 `ts`(rAF 시각) 기준 외삽 자리로 옮긴다. 다음 프레임에도 그릴 것이 있으면 true.
+   * @param {number} ts
+   */
+  function drawCursor(ts) {
+    const el = cursorEl;
+    if (!el) return false;
+    const p = predictCursor(motion, ts, leadFrames * frameMs);
+    if (!p) return false;
+    const q = clampPredicted(p, motion, vw, vh);
+    if (q.x !== drawnX || q.y !== drawnY) {
+      drawnX = q.x;
+      drawnY = q.y;
+      el.style.transform = `translate3d(${q.x}px, ${q.y}px, 0)`;
+      const f = cursorBadgeFlip(q, { width: vw, height: vh }, cursorStyle, Boolean(zoom?.locked));
+      if (f.flipX !== flip.flipX || f.flipY !== flip.flipY) flip = f;
+    }
+    return cursorMotionActive(motion, ts);
+  }
+
+  /** @param {number} ts */
+  function onFrame(ts) {
+    rafId = 0;
+    if (lastFrameTs > 0) frameMs = nextFrameMs(frameMs, ts - lastFrameTs);
+    if (pendingViewport) {
+      if (!sameViewport(mapViewport, pendingViewport)) mapViewport = pendingViewport;
+      pendingViewport = null;
+    }
+    if (drawCursor(ts)) {
+      lastFrameTs = ts;
+      rafId = requestAnimationFrame(onFrame);
+    } else {
+      lastFrameTs = 0;
+    }
+  }
+
+  function scheduleFrame() {
+    if (!rafId && typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(onFrame);
+  }
+
+  /**
+   * 표시기가 붙는 순간 그 자리에 바로 놓는다(첫 칠에서 (0,0)이 보이지 않게) — 이후는 rAF가 옮긴다.
+   * @param {HTMLElement} el
+   */
+  function attachCursor(el) {
+    cursorEl = el;
+    drawnX = NaN;
+    drawnY = NaN;
+    untrack(() => drawCursor(nowMono()));
+    scheduleFrame();
+    return () => {
+      if (cursorEl === el) cursorEl = null;
+    };
+  }
+
+  /**
+   * 이벤트 하나가 정한 다음 상태를 받는다.
+   * @param {import('@screen-ink/client').LiveZoomState | null} prev
+   * @param {import('@screen-ink/client').LiveZoomState | null} next
+   */
+  function acceptZoom(prev, next) {
+    if (!next) {
+      resetCursorMotion(motion);
+      pendingViewport = null;
+      mapViewport = null;
+      zoom = null;
+      return;
+    }
+    if (prev && prev.session !== next.session) resetCursorMotion(motion);
+    const anchor = cursorAnchor(next.cursorCss);
+    if (anchor) {
+      pushCursorSample(motion, anchor.x, anchor.y, next.sampleT, nowMono(), Date.now());
+    } else {
+      resetCursorMotion(motion);
+    }
+    leadFrames = predictLeadFrames(next);
+    if (!zoomHudStructureEqual(zoom, next)) {
+      // 구조가 바뀌는 순간(첫 표시 포함)은 위치 지도·배지 뒤집기도 같은 차례에 맞춘다(스타일·잠금이 바뀌면 뒤집기 폭이 다르다)
+      zoom = next;
+      mapViewport = next.viewport ?? null;
+      pendingViewport = null;
+      drawnX = NaN;
+      drawnY = NaN;
+      drawCursor(nowMono());
+    } else if (!sameViewport(mapViewport, next.viewport)) {
+      pendingViewport = next.viewport ?? null;
+    }
+    scheduleFrame();
+  }
 
   $effect(() => {
     const syncViewport = () => {
       vw = window.innerWidth;
       vh = window.innerHeight;
+      drawnX = NaN;
+      scheduleFrame();
     };
     syncViewport();
     window.addEventListener('resize', syncViewport);
@@ -74,36 +216,36 @@
       }
     };
 
-    const off = client.subscribe((e) => {
-      const next = applyZoomEvent(zoom, e);
+    // 처리 중 읽는 상태가 이 효과의 의존성이 되지 않게(구독을 다시 걸지 않게) untrack으로 받는다
+    const off = client.subscribe((e) => untrack(() => onEvent(e)));
+    /** @param {any} e */
+    function onEvent(e) {
+      const next = applyZoomEvent(lastRaw, e);
       if (e.type === 'zoom' && e.zoom) {
         recordZoomPerf(/** @type {any} */ (e.zoom).perfT);
       }
+      if (next === lastRaw) return;
       if (!next || normalizeCursorStyle(next.cursorStyle) !== 'pulse') {
         pulseActive = false;
-      } else if (shouldTriggerZoomPulse(zoom, next)) {
+      } else if (shouldTriggerZoomPulse(lastRaw, next)) {
         pulseSeq += 1;
         pulseActive = true;
       }
-      zoom = next;
-    });
+      const prev = lastRaw;
+      lastRaw = next;
+      acceptZoom(prev, next);
+    }
     return () => {
       window.removeEventListener('resize', syncViewport);
       if (perfRafId) cancelAnimationFrame(perfRafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
       if (perfTimer) clearInterval(perfTimer);
       flushZoomPerf();
       off();
     };
   });
 
-  let anchor = $derived(zoom ? cursorAnchor(zoom.cursorCss) : null);
-  let cursorStyle = $derived(normalizeCursorStyle(zoom?.cursorStyle));
-  let flip = $derived(
-    anchor
-      ? cursorBadgeFlip(anchor, { width: vw, height: vh }, cursorStyle, Boolean(zoom?.locked))
-      : { flipX: false, flipY: false },
-  );
-  let mapOn = $derived(showMinimap(zoom));
 </script>
 
 {#if zoom}
@@ -115,13 +257,13 @@
     data-cursor-style={cursorStyle}
     data-render-pointer={zoom.renderPointer ? 'true' : 'false'}
   >
-    {#if anchor}
+    {#if anchorOn}
       <div
         class="ink-zoom-cursor"
         data-locked={zoom.locked ? 'true' : 'false'}
         data-flip-x={flip.flipX ? 'true' : 'false'}
         data-flip-y={flip.flipY ? 'true' : 'false'}
-        style:transform={`translate3d(${anchor.x}px, ${anchor.y}px, 0)`}
+        {@attach attachCursor}
       >
         {#if cursorStyle === 'brackets'}
           <svg class="ink-zoom-brackets" viewBox="0 0 20 20" fill="none">
@@ -188,7 +330,7 @@
 
     {#if mapOn}
       <div class="ink-zoom-map" style:right={`${MINIMAP_MARGIN}px`} style:bottom={`${MINIMAP_MARGIN}px`}>
-        <MiniMap size="md" viewport={zoom.viewport} label={zoom.monitorLabel} />
+        <MiniMap size="md" viewport={mapViewport ?? zoom.viewport} label={zoom.monitorLabel} />
       </div>
     {/if}
   </div>

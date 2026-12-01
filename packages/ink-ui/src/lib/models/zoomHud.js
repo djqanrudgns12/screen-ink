@@ -124,6 +124,30 @@ export function cursorBadgeFlip(anchor, viewport, style, locked = false) {
 }
 
 /**
+ * HUD 구조(그리는 요소·모양·글자)가 같은지. 커서 자리·위치 지도 사각형·배율 실수·표본 시각처럼 틱마다
+ * 바뀌는 값은 보지 않는다 — 그런 값만 바뀐 표본은 Svelte 반응성을 거치지 않고 rAF에서 바로 그린다.
+ * 커서가 확대 화면 안/밖을 오가는 것(표시기 보임)은 구조다.
+ * @param {LiveZoomState | null | undefined} a
+ * @param {LiveZoomState | null | undefined} b
+ */
+export function zoomHudStructureEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.session === b.session &&
+    a.monitorId === b.monitorId &&
+    a.monitorLabel === b.monitorLabel &&
+    a.scaleLabel === b.scaleLabel &&
+    normalizeCursorStyle(a.cursorStyle) === normalizeCursorStyle(b.cursorStyle) &&
+    Boolean(a.renderPointer) === Boolean(b.renderPointer) &&
+    Boolean(a.showMinimap) === Boolean(b.showMinimap) &&
+    Boolean(a.locked) === Boolean(b.locked) &&
+    (a.follow ?? null) === (b.follow ?? null) &&
+    Boolean(cursorAnchor(a.cursorCss)) === Boolean(cursorAnchor(b.cursorCss))
+  );
+}
+
+/**
  * 위치 지도를 그릴지(설정 `zoom.minimap`).
  * @param {LiveZoomState | null | undefined} zoom
  */
