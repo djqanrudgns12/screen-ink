@@ -616,7 +616,8 @@ impl Settings {
                 };
                 match canonicalize(c, p) {
                     Some(norm) => {
-                        if !norm.is_empty()
+                        if slot.is_global()
+                            && !norm.is_empty()
                             && catalog()
                                 .analyze_for(slot, p, &norm, &s.shortcuts, &env, lang)
                                 .hard_block()
