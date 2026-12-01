@@ -206,6 +206,7 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
 
 export const INK_SCHEMA_VERSION = 1;
 export const MAX_UNDO = 200;
+export const MAX_UNDO_BYTES = 64 * 1024 * 1024;
 
 /** 판서 펜 색(10 §2 · R2-ANN-1) — palette.js에서 공용 색 표를 읽는다. */
 export { INK_COLORS, INK_COLOR_CODES };
@@ -644,6 +645,61 @@ function ghostOf(shaped) {
 }
 
 /**
+ * Z-06: 항목·명령 메모리 점유 바이트 추정(V8 객체·점 배열·텍스트 기준 보수적 추산).
+ * @param {Item | null | undefined} item
+ * @returns {number}
+ */
+function estimateItemBytes(item) {
+  if (!item) return 0;
+  if (item.kind === 'stroke') return 160 + (item.points?.length ?? 0) * 40;
+  if (item.kind === 'text') return 160 + (item.text?.length ?? 0) * 2;
+  return 128;
+}
+
+/**
+ * @param {InkCommand} cmd
+ * @returns {number}
+ */
+export function estimateCommandBytes(cmd) {
+  if (!cmd) return 64;
+  switch (cmd.type) {
+    case 'add':
+      return 64 + estimateItemBytes(cmd.item);
+    case 'remove': {
+      let sum = 64;
+      for (const e of cmd.entries) sum += 32 + estimateItemBytes(e.item);
+      return sum;
+    }
+    case 'correct':
+      return 64 + estimateItemBytes(cmd.before) + estimateItemBytes(cmd.after);
+    case 'clear': {
+      let sum = 64;
+      for (const it of cmd.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    case 'move':
+      return 96 + cmd.ids.length * 16;
+    case 'resize':
+      return 192;
+    case 'setAttr':
+      return 128 + cmd.ids.length * 48;
+    case 'addPage': {
+      let sum = 96;
+      for (const it of cmd.page.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    case 'replaceDoc': {
+      let sum = 128;
+      for (const p of cmd.before.pages) for (const it of p.items) sum += estimateItemBytes(it);
+      for (const p of cmd.after.pages) for (const it of p.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    default:
+      return 64;
+  }
+}
+
+/**
  * id 'it-17' → 17.
  * @param {string} id
  */
@@ -664,6 +720,7 @@ function idNumber(id) {
  * @property {boolean} [zoomLinked]
  * @property {ReadonlyArray<{ id: string, combo: string }>} [shortcuts]  state.shortcuts
  * @property {EngineSettings | Record<string, any>} [settings]  state.settings
+ * @property {number} [maxUndoBytes]  실행 취소 기록 바이트 예산(기본 64 MiB)
  * @property {(text: string, fontSize: number, fontFamily: string) => { w: number, h: number }} [measureText]
  */
 
@@ -727,6 +784,15 @@ export class InkEngine {
     this.undoStack = [];
     /** @type {InkCommand[]} */
     this.redoStack = [];
+    /** @type {number} */
+    this.maxUndoBytes =
+      typeof opts.maxUndoBytes === 'number' && opts.maxUndoBytes > 0 ? opts.maxUndoBytes : MAX_UNDO_BYTES;
+    /** @type {number[]} */
+    this._undoSizes = [];
+    /** @type {number[]} */
+    this._redoSizes = [];
+    /** @type {number} */
+    this._undoBytes = 0;
     /** @type {string[]} */
     this.selection = [];
     /** @type {{ id: string | null, x: number, y: number, text: string, color: InkColor, fontSize: number, fontFamily: string, fontWeight?: number, align?: 'left' | 'center' | 'right', bgStyle?: 'none' | 'outline' | 'badge' } | null} */
@@ -782,6 +848,20 @@ export class InkEngine {
     this._spatialGridCache = null;
     /** @type {Set<(engine: InkEngine) => void>} */
     this.listeners = new Set();
+  }
+
+  /** Z-06: 현재 undoStack이 차지하는 추정 바이트 수. */
+  get undoBytes() {
+    return this._undoBytes;
+  }
+
+  /** 개수 상한(`MAX_UNDO`)과 바이트 예산(`maxUndoBytes`)을 넘으면 오래된 명령부터 버린다(최신 1건 유지). */
+  trimUndoStack() {
+    while (this.undoStack.length > MAX_UNDO || (this.undoStack.length > 1 && this._undoBytes > this.maxUndoBytes)) {
+      this.undoStack.shift();
+      const dropped = this._undoSizes.shift() ?? 0;
+      this._undoBytes = Math.max(0, this._undoBytes - dropped);
+    }
   }
 
   // ── 설정 · 구독 ──
@@ -1247,9 +1327,13 @@ export class InkEngine {
     this.dropSuggestion();
     const before = this.doc;
     this.doc = applyCommand(this.doc, cmd);
+    const bytes = estimateCommandBytes(cmd);
     this.undoStack.push(cmd);
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    this._undoSizes.push(bytes);
+    this._undoBytes += bytes;
+    this.trimUndoStack();
     this.redoStack = [];
+    this._redoSizes = [];
     const appended = cmd.type === 'add' && cmd.page === before.activePage && (cmd.index == null || cmd.index >= before.pages[cmd.page].items.length);
     const prevQueued = this._appendQueue.length > 0 ? this._appendQueue[this._appendQueue.length - 1] : null;
     const correctedLast =
@@ -1311,9 +1395,12 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
     if (!cmd) return false;
+    const bytes = this._undoSizes.pop() ?? estimateCommandBytes(cmd);
+    this._undoBytes = Math.max(0, this._undoBytes - bytes);
     const prevBg = this.background;
     this.doc = invertCommand(this.doc, cmd);
     this.redoStack.push(cmd);
+    this._redoSizes.push(bytes);
     this.afterHistory(cmd, prevBg);
     return true;
   }
@@ -1324,10 +1411,13 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.redoStack.pop();
     if (!cmd) return false;
+    const bytes = this._redoSizes.pop() ?? estimateCommandBytes(cmd);
     const prevBg = this.background;
     this.doc = applyCommand(this.doc, cmd);
     this.undoStack.push(cmd);
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    this._undoSizes.push(bytes);
+    this._undoBytes += bytes;
+    this.trimUndoStack();
     this.afterHistory(cmd, prevBg);
     return true;
   }
@@ -3110,6 +3200,9 @@ export class InkEngine {
     this.doc = createInkDocument(doc);
     this.undoStack = [];
     this.redoStack = [];
+    this._undoSizes = [];
+    this._redoSizes = [];
+    this._undoBytes = 0;
     this.selection = [];
     this.clearHover();
     this.editing = null;

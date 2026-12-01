@@ -6,7 +6,7 @@
 //   4. 프레임/입력 시각 → performance.now() 기반 결정적 가상 타임스탬프 (8ms/16.67ms 스텝)
 // 실행: npm run bench -w @screen-ink/ui
 
-import { InkEngine, createInkDocument } from './inkEngine.js';
+import { InkEngine, MAX_UNDO, createInkDocument } from './inkEngine.js';
 import {
   bakeItem,
   createCanvasTextMeasurer,
@@ -594,6 +594,31 @@ function main() {
   console.log(
     `[보조 5] exportDocument: 중앙값=${fmt(r5.medianMs)}ms (min=${fmt(r5.minMs)}, max=${fmt(r5.maxMs)}), ` +
       `크기=${(r5.bytes / 1024).toFixed(1)} KiB (${r5.itemCnt}획, ${r5.pointCnt}점)\n`,
+  );
+
+  // 시나리오 6: Z-06 큰 스트로크 연속 push 시 바이트 예산 추적
+  const e6 = new InkEngine({ docOptions: { docSize: { w: DOC_W, h: DOC_H }, physSize: { w: DOC_W, h: DOC_H }, scale: 1 } });
+  const bigPts = Array.from({ length: 1200 }, (_, i) => ({ x: 40 + i, y: 200 + Math.sin(i * 0.2) * 30, p: 0.5, t: i }));
+  for (let i = 0; i < 300; i++) {
+    e6.push({
+      type: 'add',
+      page: 0,
+      item: withBBox({
+        id: `big-${i}`,
+        kind: 'stroke',
+        tool: 'pen',
+        color: 'R',
+        width: 4,
+        opacity: 1,
+        dashed: false,
+        points: bigPts.map((pt) => ({ ...pt, y: pt.y + (i % 10) })),
+      }),
+    });
+  }
+  const memMb = process.memoryUsage().heapUsed / (1024 * 1024);
+  console.log(
+    `[보조 6] Z-06 300획 push: undoStack=${e6.undoStack.length}/${MAX_UNDO}, ` +
+      `undoBytes=${(e6.undoBytes / (1024 * 1024)).toFixed(2)} MiB, heapUsed=${memMb.toFixed(1)} MiB\n`,
   );
 }
 

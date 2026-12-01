@@ -1676,3 +1676,32 @@ test('A-10: cloneInkDocument는 JSON 왕복 없이 깊은 복사하고 startDraw
   exported.pages[0].items[0].color = 'B';
   assert.notEqual(e.doc.pages[0].items[0].color, 'B');
 });
+
+test('Z-06: 실행 취소 기록이 바이트 예산을 초과하면 오래된 명령부터 버리고 최신 1건은 유지한다', () => {
+  const e = /** @type {any} */ (engine({ maxUndoBytes: 4096 }));
+  assert.equal(typeof e.undoBytes, 'number');
+
+  // 지그재그 80점 스트로크(단순화 뒤에도 많은 점 유지) 여러 번 추가
+  for (let s = 0; s < 5; s++) {
+    const baseY = 100 + s * 80;
+    e.pointerDown({ x: 20, y: baseY, t: s * 1000, button: 0 });
+    for (let i = 1; i <= 80; i++) {
+      e.pointerMove({ x: 20 + i * 6, y: baseY + ((i % 2 === 0) ? 20 : -20), t: s * 1000 + i * 4 });
+    }
+    e.pointerUp({ x: 506, y: baseY, t: s * 1000 + 350, button: 0 });
+  }
+
+  assert.ok(e.undoStack.length >= 1 && e.undoStack.length < 5, `예산 초과 명령 퇴출: len=${e.undoStack.length}`);
+  assert.ok(e.undoBytes <= 4096, `undoBytes=${e.undoBytes} <= 4096`);
+
+  const beforeUndoBytes = e.undoBytes;
+  assert.equal(e.undo(), true);
+  assert.ok(e.undoBytes < beforeUndoBytes);
+  assert.equal(e.redo(), true);
+  assert.equal(e.undoBytes, beforeUndoBytes);
+
+  // loadDocument로 초기화 시 undoBytes도 0으로 리셋
+  e.loadDocument(e.doc);
+  assert.equal(e.undoBytes, 0);
+  assert.equal(e.undoStack.length, 0);
+});
