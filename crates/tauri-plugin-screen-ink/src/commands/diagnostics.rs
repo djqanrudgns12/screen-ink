@@ -370,9 +370,10 @@ pub async fn export_diagnostics<R: Runtime>(app: AppHandle<R>, include_shortcuts
 #[tauri::command]
 pub fn ui_log<R: Runtime>(window: tauri::WebviewWindow<R>, level: String, message: String) {
     let msg: String = message.chars().take(400).collect();
-    if level == "error" {
-        log::error!("ui {}: {msg}", window.label());
-    } else {
-        log::warn!("ui {}: {msg}", window.label());
+    match level.as_str() {
+        "error" => log::error!("ui {}: {msg}", window.label()),
+        // 계측 요약(`perf:` 접두어) 같은 정보성 줄은 경고로 남기지 않는다
+        "info" => log::info!("ui {}: {msg}", window.label()),
+        _ => log::warn!("ui {}: {msg}", window.label()),
     }
 }
