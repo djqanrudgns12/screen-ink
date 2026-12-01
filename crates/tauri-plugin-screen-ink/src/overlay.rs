@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::http::{Request, Response};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, UriSchemeContext, WebviewUrl};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl};
 
 pub const SCHEME: &str = "ink";
 pub const EVT_OVERLAY: &str = "screen-ink://overlay";
@@ -509,8 +509,8 @@ mod windows_webview {
     }
 }
 
-/// `ink://` 프로토콜 처리기.
-pub fn serve<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// `ink://` 프로토콜 비동기 처리기(`spawn_blocking` 워커에서 호출해 UI 메인 스레드를 막지 않는다).
+pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let not_found = || Response::builder().status(404).body(Vec::new()).unwrap();
     let path = req.uri().path().trim_start_matches('/');
     let mut parts = path.split('/');
@@ -518,16 +518,16 @@ pub fn serve<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) ->
     if matches!(first, Some("thumb" | "recent")) {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
         let bmp = if first == Some("recent") {
-            ctx.app_handle().try_state::<crate::Ink>().and_then(|s| s.lock().recent_thumbnail(id))
+            app.try_state::<crate::Ink>().and_then(|s| s.lock().recent_thumbnail(id))
         } else {
-            ctx.app_handle().try_state::<crate::adapters::ThumbStore>().and_then(|t| t.bmp(id))
+            app.try_state::<crate::adapters::ThumbStore>().and_then(|t| t.bmp(id))
         };
         let Some(bmp) = bmp else { return not_found() };
         return Response::builder().header("Content-Type", "image/bmp").header("Cache-Control", "no-store").header("Access-Control-Allow-Origin", "*").body(bmp).unwrap_or_else(|_| not_found());
     }
     if first == Some("pin") {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
-        let Some(store) = ctx.app_handle().try_state::<crate::pins::PinStore>() else { return not_found() };
+        let Some(store) = app.try_state::<crate::pins::PinStore>() else { return not_found() };
         let Some(entry) = store.get(id) else { return not_found() };
         let crate::pins::PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png, display_cache, .. } = entry.kind else {
             return not_found();
@@ -573,7 +573,7 @@ pub fn serve<R: Runtime>(ctx: UriSchemeContext<'_, R>, req: Request<Vec<u8>>) ->
     }
     let (Some("frame"), Some(s), Some(m)) = (first, parts.next(), parts.next()) else { return not_found() };
     let (Ok(session), Ok(monitor)) = (s.parse::<u64>(), m.parse::<u32>()) else { return not_found() };
-    let Some(store) = ctx.app_handle().try_state::<FrameStore>() else { return not_found() };
+    let Some(store) = app.try_state::<FrameStore>() else { return not_found() };
     let Some(f) = store.get(session, monitor) else { return not_found() };
     #[cfg(target_os = "macos")]
     let body = if req.uri().query() == Some("rgb=24") {
@@ -691,6 +691,8 @@ pub struct TauriOverlayHost<R: Runtime> {
     afterimage_gen: Arc<AtomicU64>,
     /// 현재 잔상/셔터 플래시로 오버레이 창이 떠 있는지 여부
     afterimage_active: Arc<AtomicBool>,
+    /// 판서 진입 네이티브 덮개 세대 — `draw_ready`·숨김·새 세션이 오면 이전 1.5s 워치독/지연 표시를 무효화
+    draw_cover_gen: Arc<AtomicU64>,
 }
 
 /// 썸네일 주소(`frame_url`과 같은 규칙).
@@ -716,12 +718,17 @@ impl<R: Runtime> TauriOverlayHost<R> {
             thumbs,
             afterimage_gen: Arc::new(AtomicU64::new(0)),
             afterimage_active: Arc::new(AtomicBool::new(false)),
+            draw_cover_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
     fn bump_afterimage_gen(&self) -> u64 {
         self.afterimage_active.store(false, Ordering::SeqCst);
         self.afterimage_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn bump_draw_cover_gen(&self) -> u64 {
+        self.draw_cover_gen.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     fn flash_feedback(&mut self, session: u64, rect: PhysRect, layout: &MonitorLayout, flash: bool, duration_ms: u64) {
@@ -824,6 +831,7 @@ impl<R: Runtime> TauriOverlayHost<R> {
 
     fn hide_windows(&mut self) {
         self.bump_afterimage_gen();
+        self.bump_draw_cover_gen();
         #[cfg(windows)]
         {
             // F2를 두 번 누르면 숨기기가 끝난 직후 전경 창을 읽는다. 그 전에 캡처 창이 가져간 포커스를 돌려준다.
@@ -993,10 +1001,68 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                 None
             }
         };
+        // 확대 연계 판서(`zoom_linked`)는 돋보기 동결 배경(`FrozenBackdrop`)을 쓰고,
+        // 일반 화면 판서(칠판 제외)는 웹뷰 첫 페인트가 뜰 때까지 네이티브 정지 덮개로 검정 번쩍임을 막는다(CORE-02 · NEW-15).
+        let cover_gen = self.bump_draw_cover_gen();
+        let show_cover = !session.zoom_linked;
+        if show_cover {
+            if let Some(f) = &frame {
+                #[cfg(windows)]
+                let _ = self.freeze.show_bright(m.id, m.bounds, f.bgra.clone(), f.width, f.height);
+                #[cfg(target_os = "macos")]
+                {
+                    let gen_ref = self.draw_cover_gen.clone();
+                    let monitor_id = m.id;
+                    let bounds = m.bounds;
+                    let w_px = f.width;
+                    let h_px = f.height;
+                    let bgra = f.bgra.clone();
+                    on_main(&self.app, move || {
+                        if gen_ref.load(Ordering::SeqCst) == cover_gen {
+                            let space = ink_platform_macos::space();
+                            let _ = ink_platform_macos::freeze::show_bright(monitor_id, &space, bounds, w_px, h_px, &bgra);
+                        }
+                    });
+                }
+            }
+        }
         // 투명 창을 먼저 보여도 화면은 그대로다(배경 = 방금 찍은 그 화면). 세션 알림은 서비스가 곧 보낸다.
-        show_raw(&w, true).map_err(|e| e.to_string())?;
+        if let Err(e) = show_raw(&w, true) {
+            if show_cover && frame.is_some() {
+                self.hide_draw_cover();
+            }
+            return Err(e.to_string());
+        }
         focus_raw(&w);
+        if show_cover && frame.is_some() {
+            let app = self.app.clone();
+            let gen_ref = self.draw_cover_gen.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                if gen_ref.load(Ordering::SeqCst) != cover_gen {
+                    return;
+                }
+                #[cfg(target_os = "macos")]
+                on_main(&app, || {
+                    ink_platform_macos::freeze::hide_all();
+                });
+                #[cfg(windows)]
+                let _ = app.run_on_main_thread(|| {
+                    ink_platform_windows::freeze::hide_all_active();
+                });
+            });
+        }
         Ok(url)
+    }
+
+    fn hide_draw_cover(&mut self) {
+        self.bump_draw_cover_gen();
+        #[cfg(windows)]
+        self.freeze.hide_all();
+        #[cfg(target_os = "macos")]
+        on_main(&self.app, || {
+            ink_platform_macos::freeze::hide_all();
+        });
     }
 
     fn hide(&mut self, session: u64) {

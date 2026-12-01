@@ -656,9 +656,15 @@ fn 칠판_기본_템플릿과_선예약_내보내기_티켓은_esc_종료_후에
     assert!(s.begin_draw_export(meta, 32).is_err(), "한 번 소비한 티켓은 재사용 불가");
 
     // Save 1건 예약 후 연속 Copy 20회가 들어와도 앞선 Save 예약은 밀리지 않고 정상 소비됨
+    assert!(s.update_setting("output.dateSubfolder", &serde_json::json!(true)).ok);
     assert_eq!(s.on_hotkey("board"), HotkeyOutcome::Draw);
     let ds2 = w.notifier.0.lock().unwrap().draws.last().cloned().unwrap();
     let save_ticket = s.reserve_draw_export(ExportAction::Save, 4, 2, Some(ds2.session)).unwrap();
+    // DZ-01: 선예약 Save 티켓도 HiDPI 배율 옵션(source_scale/scale_known)과 date_dir를 채운다
+    let target = save_ticket.save_target.as_ref().unwrap();
+    assert_eq!(target.opts.source_scale, ds2.monitor.scale);
+    assert_eq!(target.opts.scale_known, ds2.monitor.scale > 0.0);
+    assert!(target.date_dir.is_some());
     for _ in 0..20 {
         let _ = s.reserve_draw_export(ExportAction::Copy, 4, 2, Some(ds2.session)).unwrap();
     }

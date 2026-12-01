@@ -247,6 +247,15 @@ impl Drop for Freeze {
     }
 }
 
+/// 워치독 타임아웃 등 `Freeze` 핸들이 없는 메인 스레드 콜백에서 활성 정지 창을 모두 숨긴다(`NEW-15`).
+pub fn hide_all_active() {
+    let hwnds: Vec<isize> = frames().lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(h, _)| h).collect();
+    for h in hwnds {
+        // SAFETY: 우리 정지 화면 창 숨기기.
+        unsafe { ShowWindow(h as HWND, SW_HIDE) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

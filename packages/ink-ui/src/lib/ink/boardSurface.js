@@ -260,6 +260,17 @@ export function requestBoardAssets(background, opts = {}) {
   });
 }
 
+/**
+ * 앱 유휴 시 기본 칠판 텍스처를 미리 받아 디코딩한다(활성 `bgLoadSeq`를 건드리지 않아 보드 전환과 경합하지 않는다, CORE-07-B).
+ * @param {string} background
+ * @param {{ physW?: number, physH?: number }} [opts]
+ */
+export function prewarmBoardAssets(background, opts = {}) {
+  const keys = requiredAssetKeysForBoard(background, opts.physW, opts.physH);
+  if (!keys.length || keys.every((k) => decodedAssets.has(k))) return;
+  for (const k of keys) void loadSingleAsset(k);
+}
+
 /** 테스트·정리용: 디코딩된 ImageBitmap을 모두 해제한다. */
 export function releaseDecodedBoardAssets() {
   bgLoadSeq++;

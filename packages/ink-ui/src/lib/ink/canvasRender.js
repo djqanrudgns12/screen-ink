@@ -9,6 +9,7 @@ import { docRectToView } from './coords.js';
 import { BOARD_TEMPLATE_MAP, getBoardTemplate, isDarkBoard } from './boardTemplates.js';
 import { resolveBoardInkColor, selectionColorForBoard } from './boardContrast.js';
 import { drawBoardSurface } from './boardSurface.js';
+import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
 
 /**
  * @typedef {import('./inkEngine.js').Item} Item
@@ -375,11 +376,16 @@ export function drawShape(ctx, item, o) {
 }
 
 /**
- * 글꼴 문자열.
+ * 글꼴 문자열. `fontWeight`가 주어지면 `formatCanvasFont`로 굵기·폴백 스택까지 맞추고,
+ * 생략되면 기존 단순 형식을 유지해 하위 호환성을 지킨다.
  * @param {number} fontSize
  * @param {string} fontFamily
+ * @param {number | null} [fontWeight]
  */
-export function fontOf(fontSize, fontFamily) {
+export function fontOf(fontSize, fontFamily, fontWeight = undefined) {
+  if (fontWeight != null) {
+    return formatCanvasFont(fontSize, fontFamily, normalizeFontWeight(fontWeight));
+  }
   return `${fontSize}px "${fontFamily}", sans-serif`;
 }
 
@@ -393,7 +399,7 @@ export function drawText(ctx, item, o) {
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = resolveInkColor(item.color, o.background, { tool: 'text', minimalSafeOnly: o.minimalSafeOnly });
-  ctx.font = fontOf(item.fontSize, item.fontFamily);
+  ctx.font = fontOf(item.fontSize, item.fontFamily, /** @type {any} */ (item).fontWeight);
   ctx.textBaseline = 'top';
   const lh = item.fontSize * TEXT_LINE_HEIGHT;
   const lead = (lh - item.fontSize) / 2;
@@ -658,11 +664,11 @@ export function renderDocument(ctx, doc, o = {}) {
 /**
  * 캔버스로 글자 상자 크기를 재는 함수(InkEngine.measureText에 넣는다).
  * @param {Ctx2D} ctx
- * @returns {(text: string, fontSize: number, fontFamily: string) => { w: number, h: number }}
+ * @returns {(text: string, fontSize: number, fontFamily: string, fontWeight?: number) => { w: number, h: number }}
  */
 export function createCanvasTextMeasurer(ctx) {
-  return (text, fontSize, fontFamily) => {
-    ctx.font = fontOf(fontSize, fontFamily);
+  return (text, fontSize, fontFamily, fontWeight = undefined) => {
+    ctx.font = fontOf(fontSize, fontFamily, fontWeight);
     const lines = String(text).split('\n');
     let w = 0;
     for (const line of lines) w = Math.max(w, ctx.measureText(line).width);

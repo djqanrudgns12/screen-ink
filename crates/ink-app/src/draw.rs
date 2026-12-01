@@ -1117,6 +1117,8 @@ impl InkService {
         if kind == DrawKind::Restore && self.draw.kept.is_some() {
             self.track(crate::ports::TelemetryEvent::activity("draw_restored", Some("draw")).prop("kind", "hotkey"));
         }
+        // 새 세션 시작 시 이전 세션의 미소비 복사 예약만 정리(직전 닫기 직전의 Save 예약은 보존)
+        self.draw.reserved_exports.retain(|t| t.session == session || t.meta.action == ExportAction::Save);
         // 세션 먼저, 상태 나중 — 오버레이가 세션을 쥔 채 판서 화면으로 바뀐다
         self.ports.notifier.draw(&ds);
         self.draw.session = Some(ds);
@@ -1124,9 +1126,10 @@ impl InkService {
         self.emit_draw_island();
     }
 
-    /// UI가 배경을 그렸다 → 진입 계측(M4) 한 줄 + `ZoomDraw` 동결 배경 숨김. 진입 시간(ms)을 돌려준다.
+    /// UI가 배경을 그렸다 → 진입 계측(M4) 한 줄 + 판서·`ZoomDraw` 동결 배경 숨김. 진입 시간(ms)을 돌려준다.
     pub fn draw_ready(&mut self, session: u64, paint_ms: Option<f64>) -> Option<f64> {
         self.active_draw(session)?;
+        self.ports.overlay.hide_draw_cover();
         if let Some(s) = self.zoom.suspended.as_mut().filter(|s| s.backdrop_visible) {
             s.backdrop_visible = false;
             self.zoom.magnifier.hide_paused();
@@ -1379,7 +1382,7 @@ impl InkService {
             // 복사는 최신 요청만 유효하므로 앞선 미소비 복사 예약을 정리해 저장 예약이 밀리지 않게 한다.
             self.draw.reserved_exports.retain(|t| t.meta.action != ExportAction::Copy);
         }
-        let save_target = (action == ExportAction::Save).then(|| self.next_save_target(None));
+        let save_target = (action == ExportAction::Save).then(|| self.make_draw_save_target());
         let meta = DrawExportMeta { action, w, h, session: Some(session), bgra: false, ticket: Some(seq) };
         let ticket = DrawExportTicket { session, seq, meta, save_target };
         if self.draw.reserved_exports.len() >= 64 {
@@ -1436,14 +1439,16 @@ impl InkService {
         if meta.action == ExportAction::Copy {
             self.draw.latest_copy_seq = seq;
         }
-        let save_target = (meta.action == ExportAction::Save).then(|| {
-            let mut t = self.next_save_target(None);
-            let scale = self.draw.session.as_ref().map(|d| d.monitor.scale).unwrap_or(1.0);
-            t.opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
-            t.date_dir = self.current_date_dir();
-            t
-        });
+        let save_target = (meta.action == ExportAction::Save).then(|| self.make_draw_save_target());
         Ok(DrawExportTicket { session, seq, meta, save_target })
+    }
+
+    fn make_draw_save_target(&mut self) -> DrawSaveTarget {
+        let mut t = self.next_save_target(None);
+        let scale = self.draw.session.as_ref().map(|d| d.monitor.scale).unwrap_or(1.0);
+        t.opts = self.save_opts_for_scale(scale, scale > 0.0, false, false);
+        t.date_dir = self.current_date_dir();
+        t
     }
 
     /// 2단계(메인 스레드): 작업 스레드가 끝났을 때 더 새 복사가 앞서지 않았는지 확인한다.

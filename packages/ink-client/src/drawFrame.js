@@ -22,7 +22,9 @@ export function createRawBgraImage(data, width, height) {
      */
     toCanvasSource(createCanvas) {
       if (canvasCache) return canvasCache;
-      if (!rawData) return null;
+      if (!rawData || !Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) return null;
+      const n = width * height * 4;
+      if (!Number.isSafeInteger(n) || rawData.byteLength < n) return null;
       const factory =
         createCanvas ??
         ((w, h) => {
@@ -33,8 +35,7 @@ export function createRawBgraImage(data, width, height) {
       const canvas = factory(width, height);
       const ctx = canvas?.getContext?.('2d');
       if (!canvas || !ctx) return null;
-      const rgba = new Uint8ClampedArray(width * height * 4);
-      const n = width * height * 4;
+      const rgba = new Uint8ClampedArray(n);
       for (let i = 0; i < n; i += 4) {
         rgba[i] = rawData[i + 2];
         rgba[i + 1] = rawData[i + 1];
@@ -102,10 +103,12 @@ export function readDrawFrame(session, signal, request) {
       const buffer = event.getBuffer();
       try {
         if (meta.format === 'bgra8') {
-          const byteLen = Math.max(0, (meta.width | 0) * (meta.height | 0) * 4);
-          if (byteLen > 0 && buffer?.byteLength >= byteLen) {
+          const w = meta.width;
+          const h = meta.height;
+          const byteLen = Number.isSafeInteger(w) && w > 0 && Number.isSafeInteger(h) && h > 0 ? w * h * 4 : 0;
+          if (byteLen > 0 && Number.isSafeInteger(byteLen) && buffer?.byteLength >= byteLen) {
             const copy = new Uint8Array(buffer, 0, byteLen).slice();
-            finish(createRawBgraImage(copy, meta.width, meta.height));
+            finish(createRawBgraImage(copy, w, h));
           } else {
             cancel();
           }

@@ -7,6 +7,7 @@ import {
   BOARD_PEN_SWATCHES,
   DRAW_IDLE_DIM_MS,
   DRAW_IDLE_OPACITY,
+  DRAW_ISLAND_MAX_WIDTH_PX,
   DRAW_PALETTE_EXPAND_MS,
   DRAW_PEN_SWATCHES,
   ISLAND_AVOID_MARGIN_PX,
@@ -91,7 +92,7 @@ test('커서가 섬 bbox+24px 안에 오면 비켜 가고 바깥이면 그대로
   assert.equal(shouldAvoidIsland({ x: 500, y: 20 }, { left: 0, top: 0, right: 0, bottom: 0 }), false);
 
   const est = estimateTopIslandRect(1280);
-  assert.deepEqual(est, { left: 480, top: 14, right: 800, bottom: 54 });
+  assert.deepEqual(est, { left: 380, top: 14, right: 900, bottom: 54 });
   assert.equal(estimateTopIslandRect(0), null);
 });
 
@@ -287,8 +288,9 @@ test('결함 D: 판서 섬 비켜 감 판정은 맥 메뉴 막대(work.y)와 2�
     monitor: macMonitor,
     height: estimateDrawIslandHeight({ modeUseCount: 1 }),
   });
-  // 본체 top = 31 + 14 = 45pt, height = 66pt → bottom = 111pt. +24pt margin = 21..135pt
-  assert.deepEqual(twoLineRect, { left: 800, top: 45, right: 1120, bottom: 111 });
+  // 본체 최대 폭 SSOT = 520px, top = 31 + 14 = 45pt, height = 66pt → bottom = 111pt. +24pt margin = 21..135pt
+  assert.equal(DRAW_ISLAND_MAX_WIDTH_PX, 520);
+  assert.deepEqual(twoLineRect, { left: 700, top: 45, right: 1220, bottom: 111 });
   assert.equal(shouldAvoidIsland({ x: 960, y: 21 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), true);
   assert.equal(shouldAvoidIsland({ x: 960, y: 95 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), true);
   assert.equal(shouldAvoidIsland({ x: 960, y: 120 }, twoLineRect, ISLAND_AVOID_MARGIN_PX), true);
@@ -300,7 +302,7 @@ test('결함 D: 판서 섬 비켜 감 판정은 맥 메뉴 막대(work.y)와 2�
     monitor: macMonitor,
     height: estimateDrawIslandHeight({ modeUseCount: 4 }),
   });
-  assert.deepEqual(oneLineRect, { left: 800, top: 45, right: 1120, bottom: 85 });
+  assert.deepEqual(oneLineRect, { left: 700, top: 45, right: 1220, bottom: 85 });
   assert.equal(shouldAvoidIsland({ x: 960, y: 109 }, oneLineRect, ISLAND_AVOID_MARGIN_PX), true);
   assert.equal(shouldAvoidIsland({ x: 960, y: 110 }, oneLineRect, ISLAND_AVOID_MARGIN_PX), false);
 
@@ -311,9 +313,9 @@ test('결함 D: 판서 섬 비켜 감 판정은 맥 메뉴 막대(work.y)와 2�
     scale: 2.0,
   };
   assert.deepEqual(estimateTopIslandRect(1920, { monitor: macLeftDock, height: 66 }), {
-    left: 60 + (1860 - 320) / 2,
+    left: 60 + (1860 - 520) / 2,
     top: 45,
-    right: 60 + (1860 + 320) / 2,
+    right: 60 + (1860 + 520) / 2,
     bottom: 111,
   });
 
@@ -401,4 +403,15 @@ test('자동 잉크 색 꺼짐 시 computeCursorRing은 minimalSafeOnly로 최�
   assert.ok(autoYellow?.color && manualYellow?.color);
   assert.notEqual(autoYellow.color, manualYellow.color);
   assert.equal(manualWhite?.color, '#1A1A1A');
+});
+
+test('CORE-02 · NEW-15: DrawOverlay RevealGate는 rAF 후 drawReady를 보내고 워치독 폴백을 갖는다', () => {
+  assert.match(DRAW_OVERLAY_SVELTE, /requestAnimationFrame/);
+  assert.match(DRAW_OVERLAY_SVELTE, /readyWatchdog/);
+  assert.match(DRAW_OVERLAY_SVELTE, /closeFrameSafely\(closingImg\)/);
+  const drawCanvasSrc = readFileSync(resolve(THIS_DIR, '../components/DrawCanvas.svelte'), 'utf8');
+  assert.match(drawCanvasSrc, /\.ink-draw\[data-board='true'\]/);
+  assert.equal(drawCanvasSrc.includes('releaseDecodedBoardAssets'), false);
+  const appSrc = readFileSync(resolve(THIS_DIR, '../../../../../apps/screen-ink/src/App.svelte'), 'utf8');
+  assert.match(appSrc, /\{#key drawHere\.session\}/);
 });

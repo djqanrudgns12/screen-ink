@@ -203,6 +203,19 @@ test('글자는_줄마다_fillText_줄높이_1_3_측정기', () => {
   assert.equal(ft[0][4].font, '20px "IBM Plex Sans KR", sans-serif');
   const measure = createCanvasTextMeasurer(recorder().ctx);
   assert.deepEqual(measure('가나다\n가', 20, 'x'), { w: 30, h: 52 });
+
+  // DZ-06 · CAP-06: fontWeight가 주어지면 그리기와 측정기 모두 굵기를 반영
+  const bold = recorder();
+  drawItem(
+    bold.ctx,
+    withBBox({ id: 'tb', kind: 'text', color: 'R', fontFamily: 'Paperlogy', fontWeight: 700, fontSize: 24, x: 0, y: 0, w: 20, h: 31, text: '굵게' }),
+    { background: 'frame' },
+  );
+  assert.equal(bold.calls('fillText')[0][4].font.startsWith('700 24px "Paperlogy"'), true);
+  const mr = recorder();
+  const measureW = createCanvasTextMeasurer(mr.ctx);
+  measureW('가', 24, 'Paperlogy', 600);
+  assert.equal(mr.calls('set').find((c) => c[1] === 'font')?.[2].startsWith('600 24px "Paperlogy"'), true);
 });
 
 test('내보내기는_물리해상도로_배경과_항목_합성', () => {

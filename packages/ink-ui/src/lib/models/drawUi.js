@@ -6,6 +6,7 @@ import { BOARD_COLORS, resolveInkColor } from '../ink/canvasRender.js';
 import { BOARD_TEMPLATES, getBoardTemplate, isLightBoard, normalizeBoardTemplateId } from '../ink/boardTemplates.js';
 import { clamp, visibleDocFraction } from '../ink/coords.js';
 import { translate } from '../i18n/core.js';
+import { ISLAND_MAX_WIDTH } from './islandQueue.js';
 
 /** 색 키를 누르거나 색 점에 마우스를 올렸을 때 6/8색 팔레트가 펼쳐지는 시간(ms, 04 S12). */
 export const DRAW_PALETTE_EXPAND_MS = 800;
@@ -19,8 +20,9 @@ export const DRAW_IDLE_OPACITY = 0.4;
 /** 커서가 섬 bbox 바깥 몇 px 안에 들어오면 비켜 가는지(A §5). */
 export const ISLAND_AVOID_MARGIN_PX = 24;
 
-/** 상단 섬 본체 위 여백 및 1줄·2줄 기본 높이(논리 CSS px). */
+/** 상단 섬 본체 위 여백 · 최대 폭 SSOT(`ISLAND_MAX_WIDTH`) 및 1줄·2줄 기본 높이(논리 CSS px). */
 export const DRAW_ISLAND_TOP_INSET_PX = 14;
+export const DRAW_ISLAND_MAX_WIDTH_PX = ISLAND_MAX_WIDTH;
 export const DRAW_ISLAND_SINGLE_HEIGHT_PX = 40;
 export const DRAW_ISLAND_TWO_LINE_HEIGHT_PX = 66;
 const DRAW_HINT_MAX_AUTO_SHOW = 3;
@@ -186,7 +188,7 @@ export function recordDrawModeUse(seenByMode, modeKey, sessionId) {
  */
 export function estimateTopIslandRect(
   viewportW,
-  { width = 320, height = DRAW_ISLAND_SINGLE_HEIGHT_PX, top = DRAW_ISLAND_TOP_INSET_PX, monitor = null } = {},
+  { width = DRAW_ISLAND_MAX_WIDTH_PX, height = DRAW_ISLAND_SINGLE_HEIGHT_PX, top = DRAW_ISLAND_TOP_INSET_PX, monitor = null } = {},
 ) {
   if (!Number.isFinite(viewportW) || viewportW <= 0) return null;
   let workLeft = 0;

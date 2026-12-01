@@ -6,7 +6,7 @@
 </script>
 
 <script>
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import CheatSheet from './CheatSheet.svelte';
   import DrawCanvas from '../components/DrawCanvas.svelte';
   import MiniMap from '../components/MiniMap.svelte';
@@ -15,6 +15,14 @@
   import { renderDocument } from '../ink/canvasRender.js';
   import { ensureBoardAssetsLoaded } from '../ink/boardSurface.js';
   import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId, updateRecentBoardTemplates } from '../ink/boardTemplates.js';
+  import {
+    DEFAULT_FONT_FAMILY,
+    DEFAULT_FONT_WEIGHT,
+    normalizeFontWeight,
+    parseFontSetting,
+    pushRecentFont,
+    serializeFontSetting,
+  } from '../models/fontPicker.js';
   import { BASIC_COLOR_CODES } from '../models/palette.js';
   import { parseAnnotateStyle, serializeAnnotateStyle } from '../models/inkSize.js';
   import { buildDrawIslandPatch, clampDrawSettingWidth } from '../models/drawToolbar.js';
@@ -90,12 +98,26 @@
   let pendingEarlyRightUp = false;
   let readyRaf1 = 0;
   let readyRaf2 = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let readyWatchdog = null;
   let imageReadyAt = 0;
   let stateApplied = false;
   let lastPatchKey = '';
   let lastSyncedStyleRaw = '';
+  let lastSyncedFontRaw = '';
   /** @type {import('../models/inkSize.js').AnnotateStyleState | null} */
   let drawStyle = $state.raw(null);
+  let drawFont = $state(DEFAULT_FONT_FAMILY);
+  let drawFontWeight = $state(DEFAULT_FONT_WEIGHT);
+  /** @type {string[]} */
+  let drawRecentFonts = $state.raw([]);
+  /** @type {{ family: string, weight: number } | null} */
+  let drawFontPreview = $state.raw(null);
+  let effectiveDrawFont = $derived(drawFontPreview?.family ?? drawFont);
+  let effectiveDrawFontWeight = $derived(drawFontPreview?.weight ?? drawFontWeight);
+  /** @type {string[]} */
+  let systemFonts = $state.raw([]);
+  let systemFontsLoaded = false;
   /** @type {import('../ink/boardTemplates.js').BoardTemplateId[]} */
   let recentBoards = $state.raw([]);
   /** @type {import('../ink/boardTemplates.js').BoardTemplateId} */
@@ -214,7 +236,25 @@
     };
   });
 
+  function clearReadyWatchdog() {
+    if (readyWatchdog !== null) {
+      clearTimeout(readyWatchdog);
+      readyWatchdog = null;
+    }
+  }
+
+  onMount(() => {
+    readyWatchdog = setTimeout(() => {
+      readyWatchdog = null;
+      if (readySent || finished) return;
+      logUi('warn', 'draw reveal watchdog fallback');
+      sendReady(nowMs(), 0, { usedGl: false, bgFailed });
+    }, 1200);
+    return clearReadyWatchdog;
+  });
+
   /**
+   * RevealGate: `paint() → rAF(합성 커밋) → drawReady(네이티브 덮개 해제)` 순서를 지킨다.
    * @param {number} at 첫 그림을 마친 시각
    * @param {number} [renderMs] 캔버스 그리기 시간
    * @param {{ usedGl: boolean, bgFailed: boolean }} [paintInfo]
@@ -222,6 +262,7 @@
   function sendReady(at, renderMs, paintInfo) {
     if (readySent) return;
     readySent = true;
+    clearReadyWatchdog();
     const paintMs = at - mountedAt;
     const loadMs = imageReadyAt ? imageReadyAt - mountedAt : undefined;
     if (paintInfo) {
@@ -230,13 +271,17 @@
         `draw first-paint renderMs=${(renderMs ?? 0).toFixed(1)} usedGl=${Boolean(paintInfo.usedGl)} bgFailed=${Boolean(paintInfo.bgFailed)}`,
       );
     }
-    if (session.zoomLinked && typeof requestAnimationFrame === 'function') {
+    if (typeof requestAnimationFrame === 'function') {
       readyRaf1 = requestAnimationFrame(() => {
         readyRaf1 = 0;
-        readyRaf2 = requestAnimationFrame(() => {
-          readyRaf2 = 0;
-          if (!finished) client.drawReady(sessionId, paintMs, loadMs, renderMs);
-        });
+        if (session.zoomLinked) {
+          readyRaf2 = requestAnimationFrame(() => {
+            readyRaf2 = 0;
+            if (!finished) client.drawReady(sessionId, paintMs, loadMs, renderMs);
+          });
+          return;
+        }
+        if (!finished) client.drawReady(sessionId, paintMs, loadMs, renderMs);
       });
       return;
     }
@@ -262,9 +307,54 @@
         lastSyncedStyleRaw = rawStyle;
         drawStyle = parseAnnotateStyle(rawStyle);
       }
+      const rawFont = typeof state.settings['annotate.font'] === 'string' ? state.settings['annotate.font'] : '';
+      if (rawFont !== lastSyncedFontRaw) {
+        lastSyncedFontRaw = rawFont;
+        const parsed = parseFontSetting(rawFont);
+        drawFont = parsed.family;
+        drawFontWeight = parsed.weight;
+        drawRecentFonts = parsed.recent;
+      }
     }
     stateApplied = true;
     pushIsland();
+  }
+
+  function ensureSystemFontsLoaded() {
+    if (systemFontsLoaded || typeof client?.systemFonts !== 'function') return;
+    systemFontsLoaded = true;
+    Promise.resolve(client.systemFonts())
+      .then((list) => {
+        if (!finished && Array.isArray(list)) systemFonts = list;
+      })
+      .catch(() => {
+        if (!finished) systemFontsLoaded = false;
+      });
+  }
+
+  /** @param {string} family @param {number} weight */
+  function handleDrawFont(family, weight) {
+    const normW = normalizeFontWeight(weight);
+    const nextRecent = pushRecentFont(drawRecentFonts, family, normW);
+    drawFont = family;
+    drawFontWeight = normW;
+    drawRecentFonts = nextRecent;
+    drawFontPreview = null;
+    const raw = serializeFontSetting({ family, weight: normW, recent: nextRecent });
+    lastSyncedFontRaw = raw;
+    if (typeof client?.updateSetting === 'function') {
+      Promise.resolve(client.updateSetting('annotate.font', raw)).catch(() => {});
+    }
+    if (engine.editing) {
+      engine.editing = /** @type {any} */ ({ ...engine.editing, fontFamily: family, fontWeight: normW });
+      engine.revs.active++;
+      engine.notify();
+    }
+  }
+
+  /** @param {{ family: string, weight: number } | null} pv */
+  function handleDrawFontPreview(pv) {
+    drawFontPreview = pv ? { family: pv.family, weight: normalizeFontWeight(pv.weight) } : null;
   }
 
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -677,6 +767,7 @@
     finished = true;
     closing = true;
     pendingEarlyRightUp = false;
+    clearReadyWatchdog();
     const savedView = view ? { s: view.s, tx: view.tx, ty: view.ty } : { ...engine.view };
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
@@ -689,6 +780,10 @@
     }
     const summary = buildFinishSummary();
     await flushPendingExports(5000);
+    const closingImg = bgImage;
+    bgImage = null;
+    closeFrameSafely(closingImg);
+    flushDeferredFrameCloses();
     client.drawFinish(
       {
         session: sessionId,
@@ -706,6 +801,7 @@
     finished = true;
     closing = true;
     pendingEarlyRightUp = false;
+    clearReadyWatchdog();
     flushStyleSaves();
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
@@ -719,8 +815,10 @@
     const doc = engine.hasItems() ? engine.exportDocument() : null;
     const summary = buildFinishSummary();
     await flushPendingExports(5000);
-    flushDeferredFrameCloses();
+    const closingImg = bgImage;
     bgImage = null;
+    closeFrameSafely(closingImg);
+    flushDeferredFrameCloses();
     client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined }, summary);
   }
 
@@ -816,6 +914,13 @@
       styleState={drawStyle}
       {recentBoards}
       {defaultBoardId}
+      fontFamily={effectiveDrawFont}
+      fontWeight={effectiveDrawFontWeight}
+      recentFonts={drawRecentFonts}
+      {systemFonts}
+      onFont={handleDrawFont}
+      onFontPreview={handleDrawFontPreview}
+      onRequestSystemFonts={ensureSystemFontsLoaded}
       onPinDefaultBoard={handlePinDefaultBoard}
       onStyleChange={handleStyleChange}
       onEffect={handleEffect}

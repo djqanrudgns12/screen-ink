@@ -3,6 +3,8 @@
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
   import { applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui/models/theme.js';
+  import { prewarmBoardAssets } from '@screen-ink/ui/ink/boardSurface.js';
+  import { DEFAULT_DARK_BOARD_ID, DEFAULT_LIGHT_BOARD_ID } from '@screen-ink/ui/ink/boardTemplates.js';
   import { computePopoverFit } from '@screen-ink/ui/models/popoverFit.js';
   import { locale, syncLang, t } from '@screen-ink/ui/i18n/index.svelte.js';
 
@@ -65,7 +67,13 @@
       }
       if (!DrawOverlayComp) {
         const prefetchDraw = () => {
-          if (!alive || DrawOverlayComp) return;
+          if (!alive) return;
+          const screenDpr = Math.max(1, window.devicePixelRatio || 1);
+          const physW = Math.max(1, Math.round((window.screen?.width || 1920) * screenDpr));
+          const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
+          prewarmBoardAssets(DEFAULT_LIGHT_BOARD_ID, { physW, physH });
+          prewarmBoardAssets(DEFAULT_DARK_BOARD_ID, { physW, physH });
+          if (DrawOverlayComp) return;
           void loadDrawOverlay().then((m) => {
             if (alive) DrawOverlayComp = m.default;
           });

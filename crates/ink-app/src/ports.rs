@@ -432,6 +432,8 @@ pub trait OverlayHost: Send {
     fn show_draw(&mut self, _session: &crate::state::DrawSession, _frame: Option<Frame>) -> Result<Option<String>, String> {
         Err("draw overlay not supported".into())
     }
+    /// 판서 진입 직후 첫 페인트 완료(`draw_ready`)·에러·타임아웃 시 네이티브 정지 덮개를 숨긴다.
+    fn hide_draw_cover(&mut self) {}
     /// 확정 직후 고른 자리에 주황 잔상 0.4초(R-CAP-26). 클릭 통과·비포커스로 띄우고 400 ms 뒤 숨긴다.
     /// 기본 구현은 no-op(가짜·미지원 어댑터 호환).
     fn flash_afterimage(&mut self, _session: u64, _rect: ink_domain::geometry::PhysRect, _layout: &MonitorLayout) {}

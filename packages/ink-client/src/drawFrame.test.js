@@ -80,3 +80,33 @@ test('bgra8 공유 버퍼는 createImageBitmap 없이 즉시 복사·해제하�
   img.close();
   assert.equal(fakeCanvas.width, 0);
 });
+
+test('DZ-14-B: bgra8 크기 불일치·오버플로·음수 크기는 거부한다', async (t) => {
+  const webview = new EventTarget();
+  const released = [];
+  webview.releaseBuffer = (buffer) => released.push(buffer);
+  globalThis.chrome = { webview };
+  t.after(() => {
+    delete globalThis.chrome;
+  });
+
+  // 2×2 bgra8는 최소 16바이트 필요 — 8바이트 버퍼는 거부되어야 함
+  const controller = new AbortController();
+  const pending = readDrawFrame(9, controller.signal, async () => {});
+  const smallBuf = new Uint8Array(8).buffer;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 9, width: 2, height: 2, format: 'bgra8' },
+      getBuffer: () => smallBuf,
+    }),
+  );
+  assert.equal(await pending, null);
+  assert.deepEqual(released, [smallBuf]);
+
+  // createRawBgraImage.toCanvasSource도 버퍼 길이 부족 시 null 반환
+  const { createRawBgraImage } = await import('./drawFrame.js');
+  const bad = createRawBgraImage(new Uint8Array(4), 2, 2);
+  assert.equal(bad.toCanvasSource(() => {
+    throw new Error('should not allocate canvas for truncated raw-bgra');
+  }), null);
+});

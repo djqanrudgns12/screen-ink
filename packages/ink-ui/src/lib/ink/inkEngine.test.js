@@ -819,6 +819,20 @@ test('글자_commitText_글꼴과_굵기_저장_및_편집_되돌리기', () => 
   e.redo();
   assert.equal(/** @type {any} */ (e.items[0]).fontFamily, 'Freesentation');
   assert.equal(/** @type {any} */ (e.items[0]).fontWeight, 500);
+
+  // DZ-06 · DZ-07: editTextItem은 기존 fontWeight를 유지하고, 편집 중 fontSize 변경도 commitText에 반영
+  assert.equal(e.editTextItem(created.id), true);
+  assert.equal(/** @type {any} */ (e.editing).fontWeight, 500);
+  e.textInput('제목 추가');
+  assert.equal(e.commitText(), true);
+  assert.equal(/** @type {any} */ (e.items[0]).fontWeight, 500);
+
+  assert.equal(e.editTextItem(created.id), true);
+  e.editing = { ...e.editing, fontSize: 36 };
+  assert.equal(e.commitText(), true);
+  assert.equal(e.items[0].fontSize, 36);
+  e.undo();
+  assert.equal(e.items[0].fontSize, 24);
 });
 
 test('칠판_여러장_자리와_되돌리기', () => {

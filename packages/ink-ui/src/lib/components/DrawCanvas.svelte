@@ -11,8 +11,14 @@
     renderItems,
     resolveInkColor,
   } from '../ink/canvasRender.js';
-  import { BoardSurfaceCache, releaseDecodedBoardAssets, requestBoardAssets } from '../ink/boardSurface.js';
+  import { BoardSurfaceCache, requestBoardAssets } from '../ink/boardSurface.js';
   import { DEFAULT_BOARD_ID, isLightBoard } from '../ink/boardTemplates.js';
+  import {
+    DEFAULT_FONT_FAMILY,
+    DEFAULT_FONT_WEIGHT,
+    buildFontFamilyStack,
+    normalizeFontWeight,
+  } from '../models/fontPicker.js';
   import {
     isDrawToolbarToggleKey,
     matchDrawSizeBracketKey,
@@ -64,6 +70,14 @@
    *   styleState?: import('../models/inkSize.js').AnnotateStyleState | null,
    *   recentBoards?: ReadonlyArray<string>,
    *   defaultBoardId?: string,
+   *   fontFamily?: string,
+   *   fontWeight?: number,
+   *   recentFonts?: ReadonlyArray<string>,
+   *   systemFonts?: ReadonlyArray<string>,
+   *   onFont?: (family: string, weight: number) => void,
+   *   onFontPreview?: (preview: { family: string, weight: number } | null) => void,
+   *   onFontOpenChange?: (open: boolean) => void,
+   *   onRequestSystemFonts?: () => void,
    *   onPinDefaultBoard?: (id: import('../ink/boardTemplates.js').BoardTemplateId) => void,
    *   onStyleChange?: (next: import('../models/inkSize.js').AnnotateStyleState, meta: { kind: 'color' | 'size', toolId: string, color?: string, size?: number }) => void,
    *   onEffect?: (effect: import('../ink/inkEngine.js').InkEffect) => void,
@@ -89,6 +103,14 @@
     styleState = null,
     recentBoards = [],
     defaultBoardId = DEFAULT_BOARD_ID,
+    fontFamily = DEFAULT_FONT_FAMILY,
+    fontWeight = DEFAULT_FONT_WEIGHT,
+    recentFonts = [],
+    systemFonts = [],
+    onFont = undefined,
+    onFontPreview = undefined,
+    onFontOpenChange = undefined,
+    onRequestSystemFonts = undefined,
     onPinDefaultBoard = undefined,
     onStyleChange,
     onEffect,
@@ -278,16 +300,33 @@
     }
     const rawImg = /** @type {any} */ (backgroundImage);
     if (rawImg?.kind === 'raw-bgra') {
-      canEyedropper = rawImg.data instanceof Uint8Array && rawImg.width > 0 && rawImg.height > 0;
+      const n = rawImg.width * rawImg.height * 4;
+      canEyedropper =
+        rawImg.data instanceof Uint8Array &&
+        rawImg.width > 0 &&
+        rawImg.height > 0 &&
+        Number.isSafeInteger(n) &&
+        rawImg.data.byteLength >= n;
       if (!canEyedropper && eyedropperActive) eyedropperActive = false;
       return;
     }
+    canEyedropper = true;
+  }
+
+  /** 스포이트 실제 사용 시에만 1×1 픽셀 읽기 가능 여부(오염 여부)를 확인해 첫 페인트 4K 동기 리드백을 막는다. */
+  function verifyEyedropperReadable() {
+    if (!canEyedropper || engine.background !== 'frame' || !backgroundImage || canvasW <= 0 || canvasH <= 0) {
+      canEyedropper = false;
+      return false;
+    }
+    const rawImg = /** @type {any} */ (backgroundImage);
+    if (rawImg?.kind === 'raw-bgra') return true;
     try {
       if (glActive) {
         const ctx1 = ensureEye1x();
         if (!ctx1) {
           canEyedropper = false;
-          return;
+          return false;
         }
         ctx1.clearRect(0, 0, 1, 1);
         ctx1.drawImage(backgroundImage, 0, 0, 1, 1, 0, 0, 1, 1);
@@ -296,14 +335,15 @@
         const ctx2d = ensureBgCtx();
         if (!ctx2d) {
           canEyedropper = false;
-          return;
+          return false;
         }
         ctx2d.getImageData(0, 0, 1, 1);
       }
-      canEyedropper = true;
+      return true;
     } catch {
       canEyedropper = false;
       if (eyedropperActive) eyedropperActive = false;
+      return false;
     }
   }
 
@@ -921,8 +961,23 @@
   }
 
   function handleBlur() {
-    // 창을 떠나면 누르고 있던 Tab·수정 키를 놓은 것으로
-    engine.keyUp({ code: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+    // 창을 떠나면 누르고 있던 Tab·수정 키와 미완결 드래그/텍스트 편집을 안전하게 정리한다(DZ-17)
+    pressing = false;
+    eyedropperActive = false;
+    pendingDeferredRightClick = false;
+    for (const code of ['Tab', 'ShiftLeft', 'ControlLeft', 'AltLeft', 'MetaLeft', 'Space']) {
+      engine.keyUp({ code, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+    }
+    let changed = false;
+    if (engine.editing) {
+      changed = engine.commitText() || changed;
+    }
+    if (engine.gesture) {
+      engine.pointerCancel();
+      changed = true;
+    }
+    if (changed) engine.notify();
+    schedule();
   }
 
   /** @param {Event} ev */
@@ -1039,6 +1094,7 @@
 
   function handleEyedropperToggle() {
     if (!canEyedropper) return;
+    if (!eyedropperActive && !verifyEyedropperReadable()) return;
     eyedropperActive = !eyedropperActive;
     resetToolbarIdle();
   }
@@ -1139,7 +1195,8 @@
             glLost = true;
             glActive = false;
             sizeDirty = true;
-            schedule();
+            // DZ-14-B: 컨텍스트 손실 즉시 2D 배경으로 동기 재도장해 1프레임 검정 번쩍임을 막는다
+            paint();
           },
           onContextRestored: () => {
             glLost = false;
@@ -1222,7 +1279,6 @@
       drawn.image = null;
       bgCtx = bakedCtx = activeCtx = null;
       surfaceCache.dispose();
-      releaseDecodedBoardAssets();
     };
   });
 
@@ -1249,6 +1305,15 @@
     }
   });
 
+  let activeFont = $derived(typeof fontFamily === 'string' && fontFamily.trim() ? fontFamily : DEFAULT_FONT_FAMILY);
+  let activeWeight = $derived(normalizeFontWeight(fontWeight));
+
+  $effect(() => {
+    if (panelOpen && panelToolId === 'text') {
+      onRequestSystemFonts?.();
+    }
+  });
+
   // 글자 입력 상자가 열리면 값을 넣고 포커스(고치기면 원래 글자, 커서는 끝으로)
   $effect(() => {
     const ed = editing;
@@ -1260,6 +1325,10 @@
     const key = `${ed.id ?? 'new'}|${ed.x}|${ed.y}`;
     if (!ta || openedKey === key) return;
     openedKey = key;
+    if (!ed.id && (ed.fontFamily !== activeFont || /** @type {any} */ (ed).fontWeight !== activeWeight)) {
+      engine.editing = { ...ed, fontFamily: activeFont, fontWeight: activeWeight };
+      engine.revs.active++;
+    }
     ta.value = ed.text;
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
@@ -1267,11 +1336,27 @@
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ink-text-focus', { detail: 'draw-text' }));
   });
 
+  $effect(() => {
+    const fam = activeFont;
+    const w = activeWeight;
+    untrack(() => {
+      const cur = engine.editing;
+      if (!cur) return;
+      if (cur.fontFamily !== fam || /** @type {any} */ (cur).fontWeight !== w) {
+        engine.editing = { ...cur, fontFamily: fam, fontWeight: w };
+        engine.revs.active++;
+        engine.notify();
+      }
+    });
+  });
+
   let textBox = $derived.by(() => {
     if (!editing) return null;
     const p = docToView(editing.x, editing.y, viewState);
     const fs = editing.fontSize * viewState.s;
-    const m = engine.measureText(editing.text || ' ', editing.fontSize, editing.fontFamily);
+    const fam = editing.fontFamily || activeFont;
+    const weight = normalizeFontWeight(/** @type {any} */ (editing).fontWeight ?? activeWeight);
+    const m = engine.measureText(editing.text || ' ', editing.fontSize, fam, weight);
     return {
       left: p.vx,
       top: p.vy,
@@ -1279,7 +1364,9 @@
       width: m.w * viewState.s + fs,
       height: Math.max(m.h, editing.fontSize * TEXT_LINE_HEIGHT) * viewState.s,
       color: resolveInkColor(editing.color, bgState, { tool: 'text', minimalSafeOnly: !autoInkColorState }),
-      family: editing.fontFamily,
+      family: fam,
+      familyStack: buildFontFamilyStack(fam),
+      weight,
     };
   });
 
@@ -1383,6 +1470,7 @@
   bind:this={rootEl}
   class="ink-draw {className}"
   tabindex="-1"
+  data-board={bgState !== 'frame' ? 'true' : undefined}
   data-board-tone={bgState === 'frame' ? 'frame' : isLightBoard(bgState) ? 'light' : 'dark'}
   data-tool={toolState}
   data-shape={shapeToolState ?? undefined}
@@ -1418,7 +1506,8 @@
       style:width={`${textBox.width}px`}
       style:height={`${textBox.height}px`}
       style:font-size={`${textBox.fontSize}px`}
-      style:font-family={`"${textBox.family}", sans-serif`}
+      style:font-family={textBox.familyStack}
+      style:font-weight={textBox.weight}
       style:color={textBox.color}
       oninput={handleTextInput}
       oncompositionstart={() => engine.compositionStart()}
@@ -1505,6 +1594,10 @@
             color={colorCode}
             size={activeToolSize}
             recentColors={localStyle.recentColors}
+            font={activeFont}
+            fontWeight={activeWeight}
+            {recentFonts}
+            {systemFonts}
             {eyedropperActive}
             showEyedropper={canEyedropper}
             displayScale={engine.doc.scale || 1}
@@ -1517,6 +1610,12 @@
             bind:boxHeight={panelH}
             onColor={handlePanelColor}
             onSize={handlePanelSize}
+            {onFont}
+            {onFontPreview}
+            onFontOpenChange={(open) => {
+              onFontOpenChange?.(open);
+              resetToolbarIdle();
+            }}
             onEyedropper={handleEyedropperToggle}
             onHover={(v) => {
               overPanel = v;
@@ -1592,6 +1691,10 @@
     user-select: none;
     -webkit-user-select: none;
     cursor: crosshair;
+    background: transparent;
+  }
+
+  .ink-draw[data-board='true'] {
     background: var(--ink-island);
   }
 

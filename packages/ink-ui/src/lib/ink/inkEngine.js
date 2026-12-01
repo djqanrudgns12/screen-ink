@@ -1165,7 +1165,7 @@ export class InkEngine {
         if (it.kind === 'text') {
           const fontSize = Math.max(4 * k, it.fontSize + dir * TEXT_SIZE_MUL * k);
           if (Math.abs(fontSize - it.fontSize) < EPS) return null;
-          const sz = this.measureText(it.text, fontSize, it.fontFamily);
+          const sz = this.measureText(it.text, fontSize, it.fontFamily, /** @type {any} */ (it).fontWeight);
           return { fontSize, w: sz.w, h: sz.h };
         }
         return null;
@@ -1439,7 +1439,17 @@ export class InkEngine {
   editTextItem(id) {
     const it = this.items.find((i) => i.id === id);
     if (!it || it.kind !== 'text') return false;
-    this.editing = { id, x: it.x, y: it.y, text: it.text, color: it.color, fontSize: it.fontSize, fontFamily: it.fontFamily };
+    const fontWeight = /** @type {any} */ (it).fontWeight;
+    this.editing = {
+      id,
+      x: it.x,
+      y: it.y,
+      text: it.text,
+      color: it.color,
+      fontSize: it.fontSize,
+      fontFamily: it.fontFamily,
+      ...(fontWeight != null ? { fontWeight } : {}),
+    };
     this.hidden = new Set([id]);
     this.revs.hidden++;
     this.revs.active++;
@@ -1476,17 +1486,19 @@ export class InkEngine {
       }
       const prevFamily = it.fontFamily;
       const nextFamily = e.fontFamily || prevFamily;
+      const prevSize = it.fontSize;
+      const nextSize = Number.isFinite(e.fontSize) && e.fontSize > 0 ? e.fontSize : prevSize;
       const prevWeight = /** @type {any} */ (it).fontWeight;
       const rawNextWeight = /** @type {any} */ (e).fontWeight;
       const nextWeight = rawNextWeight !== undefined ? rawNextWeight : prevWeight;
-      if (it.text === e.text && it.color === e.color && prevFamily === nextFamily && prevWeight === nextWeight) {
+      if (it.text === e.text && it.color === e.color && prevFamily === nextFamily && prevSize === nextSize && prevWeight === nextWeight) {
         return false;
       }
-      const sz = this.measureText(e.text, it.fontSize, nextFamily);
+      const sz = this.measureText(e.text, nextSize, nextFamily, nextWeight);
       /** @type {Record<string, any>} */
-      const patch = { text: e.text, color: e.color, fontFamily: nextFamily, w: sz.w, h: sz.h };
+      const patch = { text: e.text, color: e.color, fontFamily: nextFamily, fontSize: nextSize, w: sz.w, h: sz.h };
       /** @type {Record<string, any>} */
-      const prev = { text: it.text, color: it.color, fontFamily: prevFamily, w: it.w, h: it.h };
+      const prev = { text: it.text, color: it.color, fontFamily: prevFamily, fontSize: prevSize, w: it.w, h: it.h };
       if (nextWeight !== undefined || prevWeight !== undefined) {
         patch.fontWeight = nextWeight;
         prev.fontWeight = prevWeight;
@@ -1501,8 +1513,8 @@ export class InkEngine {
       return true;
     }
     if (blank) return false;
-    const sz = this.measureText(e.text, e.fontSize, e.fontFamily);
     const fontWeight = /** @type {any} */ (e).fontWeight;
+    const sz = this.measureText(e.text, e.fontSize, e.fontFamily, fontWeight);
     /** @type {TextItem} */
     const item = withBBox({
       id: this.nextId(),

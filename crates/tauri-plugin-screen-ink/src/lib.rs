@@ -5360,7 +5360,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             telemetry::analytics_track,
             telemetry::get_telemetry_preview
         ])
-        .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
+        .register_asynchronous_uri_scheme_protocol(overlay::SCHEME, |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(overlay::serve_async(&app, &req));
+            });
+        })
         .setup(|app, _api| setup(app))
         .on_event(|_app, event| {
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. }) {

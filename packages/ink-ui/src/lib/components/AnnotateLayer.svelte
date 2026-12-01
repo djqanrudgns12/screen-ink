@@ -458,7 +458,7 @@
     const fs = editing.fontSize;
     const fam = editing.fontFamily || activeFont;
     const weight = normalizeFontWeight(/** @type {any} */ (editing).fontWeight ?? activeWeight);
-    const m = engine.measureText(editing.text || ' ', editing.fontSize, fam);
+    const m = engine.measureText(editing.text || ' ', editing.fontSize, fam, weight);
     return {
       left: p.vx,
       top: p.vy,
