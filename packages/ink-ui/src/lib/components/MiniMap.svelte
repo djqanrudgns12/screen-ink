@@ -28,20 +28,17 @@
   let labelCorner = $derived(chooseMinimapLabelCorner(norm, { size, hasZoomText: Boolean(zoomText) }));
   let vx = $derived(norm.x * 100);
   let vy = $derived(norm.y * 100);
-  let safeW = $derived(Math.max(norm.w, 1e-3));
-  let safeH = $derived(Math.max(norm.h, 1e-3));
-  let viewTransform = $derived(`translate3d(${vx}%, ${vy}%, 0) scale(${norm.w}, ${norm.h})`);
-  let ringPx = $derived(1.5 / Math.sqrt(safeW * safeH));
-  let viewRadius = $derived(`${(3 / safeW).toFixed(3)}px / ${(3 / safeH).toFixed(3)}px`);
-  let viewShadow = $derived(norm.w > 0 && norm.h > 0 ? `0 0 0 ${ringPx.toFixed(3)}px var(--ink-accent)` : 'none');
+  let vw = $derived(norm.w * 100);
+  let vh = $derived(norm.h * 100);
 </script>
 
 <div aria-label={resolvedAriaLabel} class="ink-minimap {className}" data-size={size}>
   <span
     class="ink-minimap-view"
-    style:transform={viewTransform}
-    style:border-radius={viewRadius}
-    style:box-shadow={viewShadow}
+    style:left={`${vx}%`}
+    style:top={`${vy}%`}
+    style:width={`${vw}%`}
+    style:height={`${vh}%`}
   ></span>
   {#if resolvedLabel}
     <span class="ink-minimap-label ink-mono" data-corner={labelCorner}>{resolvedLabel}</span>
@@ -60,6 +57,7 @@
     background: var(--ink-minimap-bg);
     box-shadow: var(--ink-minimap-ring);
     overflow: hidden;
+    /* 고정 크기 상자: 시야 사각형 갱신의 레이아웃·페인트를 미니맵 안에 가둔다(B-01). 픽셀은 그대로 */
     contain: strict;
   }
 
@@ -70,13 +68,9 @@
 
   .ink-minimap-view {
     position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    transform-origin: 0 0;
-    will-change: transform;
+    border-radius: 3px;
     background: var(--ink-minimap-view-bg);
+    box-shadow: 0 0 0 1.5px var(--ink-accent);
     box-sizing: border-box;
   }
 
