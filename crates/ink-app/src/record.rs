@@ -3,18 +3,27 @@
 //! F3 → F1과 같은 범위 고르기(모니터 클릭·창 클릭 = 창 추적·드래그 = 범위) → 확정 즉시 녹화. 녹화는 모드와 겹칠 수 있다:
 //! 녹화 중에도 F1·판서·확대에 들어가고, 그 모드가 끝나면 `Mode::Recording`으로 돌아온다(`rest_mode`).
 //! 잠금·절전·녹화하던 모니터가 사라지면 자동 중지·저장, 마무리하지 못한 임시 파일은 다음 시작 때 복구를 제안한다.
+//!
+//! B-02(Phase 2): `Ink.lock()` 1 ms 규칙을 지키기 위해 인코더 기동(`start`), 정지(`stop`),
+//! 일련번호 탐색(V1-NEW-04), 임시 파일 이동(`keep_file_in`), 복구(`recover_leftovers`)는
+//! 전용 워커 스레드(`shookshok-rec-worker`)로 오프로드하고, 잠금 안에서는 상태 전이와 세대·취소 가드만 수행한다.
 
-use crate::ports::{MicAccess, NoRecorder, RecStartOpts, Recorder, SystemEvent, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED};
+use crate::ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, SystemEvent, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED};
 use crate::service::{HotkeyOutcome, InkService};
 use crate::state::{IslandButton, IslandEvent, IslandKind, Recording};
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::mode::Mode;
 use ink_domain::naming;
+use ink_domain::output::{RecordMaxResolution, RecordQuality};
 use ink_domain::recording::{self, Leftover, RecPhase, RecTarget};
 use ink_domain::selection::{Effect, Phase};
 use ink_domain::shortcuts::Platform;
 use ink_domain::snapshot::CaptureKind;
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// 녹화 섬 경과를 다시 그리는 간격.
 pub const STATUS_EVERY_MS: u64 = 1000;
@@ -57,9 +66,415 @@ impl StopReason {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartCancelKind {
+    Discard,
+    Stop(Option<StopReason>),
+}
+
+#[derive(Clone, Debug)]
+struct RecStemSpec {
+    template: String,
+    base: naming::NameContext,
+    folder: String,
+    default_folder: String,
+    date_dir: Option<String>,
+    start_n: u32,
+}
+
+type SharedRecorder = Arc<Mutex<Box<dyn Recorder>>>;
+
+enum RecJob {
+    Prepare,
+    Start {
+        gen: u64,
+        cancel: Arc<AtomicBool>,
+        opts: RecStartOpts,
+        target: RecTarget,
+        layout_bounds: Option<PhysRect>,
+        folder: String,
+        mic_wanted: bool,
+        mic_supported: bool,
+        rec_quality: RecordQuality,
+        rec_max_res: RecordMaxResolution,
+        w: u32,
+        h: u32,
+        fps: u32,
+    },
+    StopAndKeep {
+        gen: u64,
+        temp: Option<PathBuf>,
+        stem_spec: RecStemSpec,
+        folder: String,
+        date_dir: Option<String>,
+        why: Option<StopReason>,
+    },
+    Abort {
+        gen: u64,
+        temp: Option<PathBuf>,
+    },
+    RecoverLeftovers {
+        items: Vec<(Leftover, RecStemSpec)>,
+        keep: bool,
+        folder: String,
+        date_dir: Option<String>,
+    },
+}
+
+enum RecDone {
+    Prepared,
+    Started {
+        gen: u64,
+        target: RecTarget,
+        temp: PathBuf,
+        layout_bounds: Option<PhysRect>,
+        w: u32,
+        h: u32,
+        fps: u32,
+        rec_quality: RecordQuality,
+        rec_max_res: RecordMaxResolution,
+        capture_cursor: bool,
+        mic_wanted: bool,
+        mic_supported: bool,
+        mic_access: MicAccess,
+        actual_mic: bool,
+        warn: Option<u64>,
+        window_rect: Option<Option<PhysRect>>,
+    },
+    StartCancelled {
+        gen: u64,
+        temp: PathBuf,
+    },
+    StartFailed {
+        gen: u64,
+        temp: PathBuf,
+        error: String,
+    },
+    Finalized {
+        gen: u64,
+        temp: Option<PathBuf>,
+        stop_result: Result<RecStats, String>,
+        keep_result: Option<Result<crate::ports::SavedFile, String>>,
+        used_n: u32,
+        day: (u16, u8, u8),
+        why: Option<StopReason>,
+    },
+    Aborted {
+        gen: u64,
+        temp: Option<PathBuf>,
+    },
+    Recovered {
+        keep: bool,
+        done: usize,
+        failed: usize,
+        max_n: u32,
+        day: (u16, u8, u8),
+    },
+}
+
+/// 진행 중인 녹화 워커 작업이 끝날 때까지 잠금 밖에서 기다리는 핸들.
+#[derive(Clone)]
+pub struct RecordWaiter {
+    target_seq: u64,
+    cond: Arc<(Mutex<u64>, Condvar)>,
+}
+
+impl RecordWaiter {
+    /// 워커 작업이 `timeout` 안에 완료되면 `true`, 시간 초과면 `false`를 돌려준다.
+    pub fn wait_timeout(&self, timeout: Duration) -> bool {
+        let (lock, cv) = &*self.cond;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *seq < self.target_seq {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            if rem.is_zero() {
+                return false;
+            }
+            let (next, res) = cv.wait_timeout(seq, rem).unwrap_or_else(|e| e.into_inner());
+            seq = next;
+            if res.timed_out() && *seq < self.target_seq {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct RecordWorker {
+    job_tx: Option<mpsc::Sender<RecJob>>,
+    done_rx: mpsc::Receiver<RecDone>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RecordWorker {
+    fn start(
+        recorder: SharedRecorder,
+        done_cond: Arc<(Mutex<u64>, Condvar)>,
+        tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
+    ) -> Self {
+        let (job_tx, job_rx) = mpsc::channel::<RecJob>();
+        let (done_tx, done_rx) = mpsc::channel::<RecDone>();
+        let thread = std::thread::Builder::new()
+            .name("shookshok-rec-worker".into())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let done = execute_rec_job(&recorder, job);
+                    let _ = done_tx.send(done);
+                    {
+                        let (lock, cv) = &*done_cond;
+                        let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        *seq = seq.saturating_add(1);
+                        cv.notify_all();
+                    }
+                    if let Some(wake) = tick_wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        let _ = wake.try_send(());
+                    }
+                }
+            })
+            .ok();
+        Self {
+            job_tx: Some(job_tx),
+            done_rx,
+            thread,
+        }
+    }
+}
+
+impl Drop for RecordWorker {
+    fn drop(&mut self) {
+        self.job_tx.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn execute_rec_job(recorder: &SharedRecorder, job: RecJob) -> RecDone {
+    match job {
+        RecJob::Prepare => {
+            recorder.lock().unwrap_or_else(|e| e.into_inner()).prepare();
+            RecDone::Prepared
+        }
+        RecJob::Start {
+            gen,
+            cancel,
+            mut opts,
+            target,
+            layout_bounds,
+            folder,
+            mic_wanted,
+            mic_supported,
+            rec_quality,
+            rec_max_res,
+            w,
+            h,
+            fps,
+        } => {
+            let temp = opts.temp_path.clone();
+            if cancel.load(Ordering::Acquire) {
+                return RecDone::StartCancelled { gen, temp };
+            }
+            let mut rec = recorder.lock().unwrap_or_else(|e| e.into_inner());
+            let warn = recording::space_warning_for(rec.free_bytes(&folder), w, h, fps, rec_quality);
+            let mut mic_access = if mic_wanted && mic_supported {
+                let access = rec.mic_access();
+                if access == MicAccess::NotDetermined {
+                    rec.request_mic_access();
+                }
+                access
+            } else {
+                MicAccess::Granted
+            };
+            let mic_on = mic_wanted && mic_supported && mic_access == MicAccess::Granted;
+            if !mic_on {
+                opts.mic_device = None;
+            }
+            if cancel.load(Ordering::Acquire) {
+                return RecDone::StartCancelled { gen, temp };
+            }
+            let capture_cursor = opts.capture_cursor;
+            if let Err(e) = rec.start(opts) {
+                return RecDone::StartFailed { gen, temp, error: e };
+            }
+            if cancel.load(Ordering::Acquire) {
+                rec.abort();
+                return RecDone::StartCancelled { gen, temp };
+            }
+            let actual_mic = if mic_on { rec.mic_active().unwrap_or(true) } else { false };
+            if mic_on && !actual_mic {
+                mic_access = rec.mic_access();
+            }
+            let window_rect = rec.take_window_rect();
+            RecDone::Started {
+                gen,
+                target,
+                temp,
+                layout_bounds,
+                w,
+                h,
+                fps,
+                rec_quality,
+                rec_max_res,
+                capture_cursor,
+                mic_wanted,
+                mic_supported,
+                mic_access,
+                actual_mic,
+                warn,
+                window_rect,
+            }
+        }
+        RecJob::StopAndKeep {
+            gen,
+            temp,
+            stem_spec,
+            folder,
+            date_dir,
+            why,
+        } => {
+            let day = (stem_spec.base.year, stem_spec.base.month, stem_spec.base.day);
+            let stop_result = recorder.lock().unwrap_or_else(|e| e.into_inner()).stop();
+            let (keep_result, used_n) = match (&stop_result, &temp) {
+                (Ok(_), Some(t)) => {
+                    let (stem, n) = resolve_stem_off_lock(&stem_spec);
+                    let kr = recorder
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .keep_file_in(t, &folder, date_dir.as_deref(), &stem);
+                    (Some(kr), n)
+                }
+                _ => (None, stem_spec.start_n),
+            };
+            RecDone::Finalized {
+                gen,
+                temp,
+                stop_result,
+                keep_result,
+                used_n,
+                day,
+                why,
+            }
+        }
+        RecJob::Abort { gen, temp } => {
+            recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
+            RecDone::Aborted { gen, temp }
+        }
+        RecJob::RecoverLeftovers {
+            items,
+            keep,
+            folder,
+            date_dir,
+        } => {
+            let mut done = 0usize;
+            let mut failed = 0usize;
+            let mut max_n = 0u32;
+            let day = items
+                .first()
+                .map(|(_, s)| (s.base.year, s.base.month, s.base.day))
+                .unwrap_or((0, 0, 0));
+            for (l, spec) in items {
+                let path = PathBuf::from(&l.path);
+                let r = if keep {
+                    let mut adjusted = spec;
+                    if max_n >= adjusted.start_n {
+                        adjusted.start_n = max_n + 1;
+                    }
+                    let (stem, n) = resolve_stem_off_lock(&adjusted);
+                    max_n = max_n.max(n);
+                    recorder
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .keep_file_in(&path, &folder, date_dir.as_deref(), &stem)
+                        .map(|_| ())
+                } else {
+                    recorder.lock().unwrap_or_else(|e| e.into_inner()).delete_file(&path)
+                };
+                match r {
+                    Ok(()) => done += 1,
+                    Err(e) => {
+                        failed += 1;
+                        log::warn!("leftover recording {}: {e}", if keep { "keep" } else { "delete" });
+                    }
+                }
+            }
+            RecDone::Recovered {
+                keep,
+                done,
+                failed,
+                max_n,
+                day,
+            }
+        }
+    }
+}
+
+fn dir_for_seq_check(folder: &str, default_folder: &str, date_dir: Option<&str>) -> Option<PathBuf> {
+    let base = if !folder.trim().is_empty() {
+        PathBuf::from(folder.trim())
+    } else if !default_folder.trim().is_empty() {
+        PathBuf::from(default_folder.trim())
+    } else {
+        return None;
+    };
+    Some(match date_dir.filter(|s| !s.is_empty()) {
+        Some(d) => base.join(d),
+        None => base,
+    })
+}
+
+/// 잠금 밖에서 최대 1,000회 파일 존재 검사를 수행해 오늘의 다음 녹화 파일명(`stem`, 순번)을 정한다(V1-NEW-04).
+fn resolve_stem_off_lock(spec: &RecStemSpec) -> (String, u32) {
+    let first = spec.start_n.max(1);
+    let mut ctx = spec.base.clone();
+    let chosen_n = if !spec.template.contains("{n}") {
+        first
+    } else if let Some(dir) = dir_for_seq_check(&spec.folder, &spec.default_folder, spec.date_dir.as_deref()) {
+        let mut found = first;
+        for offset in 0..1_000u32 {
+            let candidate = first.saturating_add(offset);
+            ctx.n = candidate;
+            let Ok(stem) = naming::render(&spec.template, &ctx) else {
+                found = candidate;
+                break;
+            };
+            let file_name = format!("{stem}.mp4");
+            if !dir.join(file_name).exists() {
+                found = candidate;
+                break;
+            }
+        }
+        found
+    } else {
+        first
+    };
+    ctx.n = chosen_n;
+    let stem = naming::render(&spec.template, &ctx).unwrap_or_else(|_| "shookshok".into());
+    (stem, chosen_n)
+}
+
 /// 녹화·바로 캡처·F2 고르기의 서비스 쪽 상태(단계 6). 녹화기는 어댑터가 `set_recorder`로 끼운다.
 pub struct RecordState {
-    pub(crate) recorder: Box<dyn Recorder>,
+    recorder: SharedRecorder,
+    worker: Option<RecordWorker>,
+    async_mode: bool,
+    tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
+    done_cond: Arc<(Mutex<u64>, Condvar)>,
+    submitted_jobs: u64,
+    consumed_jobs: u64,
+    pending_jobs: usize,
+    generation: u64,
+    active_gen: u64,
+    start_cancel: Option<Arc<AtomicBool>>,
+    pending_start_cancel: Option<StartCancelKind>,
+    screen_locked: bool,
+    in_flight_temps: HashSet<PathBuf>,
+    temp_dir: Option<PathBuf>,
+    cached_mic_supported: bool,
+    cached_mic_access: MicAccess,
+    last_stats: RecStats,
+    recovering_leftovers: bool,
     pub(crate) phase: RecPhase,
     pub(crate) target: Option<RecTarget>,
     pub(crate) temp: Option<PathBuf>,
@@ -94,7 +509,25 @@ pub struct RecordState {
 impl Default for RecordState {
     fn default() -> Self {
         RecordState {
-            recorder: Box::new(NoRecorder),
+            recorder: Arc::new(Mutex::new(Box::new(NoRecorder))),
+            worker: None,
+            async_mode: false,
+            tick_wake: Arc::new(Mutex::new(None)),
+            done_cond: Arc::new((Mutex::new(0), Condvar::new())),
+            submitted_jobs: 0,
+            consumed_jobs: 0,
+            pending_jobs: 0,
+            generation: 0,
+            active_gen: 0,
+            start_cancel: None,
+            pending_start_cancel: None,
+            screen_locked: false,
+            in_flight_temps: HashSet::new(),
+            temp_dir: None,
+            cached_mic_supported: false,
+            cached_mic_access: MicAccess::Granted,
+            last_stats: RecStats::default(),
+            recovering_leftovers: false,
             phase: RecPhase::Idle,
             target: None,
             temp: None,
@@ -119,11 +552,127 @@ impl Default for RecordState {
     }
 }
 
+impl RecordState {
+    pub(crate) fn set_tick_waker(&mut self, wake: mpsc::SyncSender<()>) {
+        *self.tick_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
+        self.async_mode = true;
+    }
+
+    pub(crate) fn recorder_mic_supported(&self) -> bool {
+        if self.phase == RecPhase::Starting || self.phase == RecPhase::Finalizing || self.pending_jobs > 0 {
+            return self.cached_mic_supported;
+        }
+        self.recorder
+            .try_lock()
+            .map(|r| r.mic_supported())
+            .unwrap_or(self.cached_mic_supported)
+    }
+
+    pub(crate) fn recorder_mic_access(&mut self) -> MicAccess {
+        if self.phase == RecPhase::Starting || self.phase == RecPhase::Finalizing || self.pending_jobs > 0 {
+            return self.cached_mic_access;
+        }
+        if let Ok(r) = self.recorder.try_lock() {
+            let a = r.mic_access();
+            self.cached_mic_access = a;
+            a
+        } else {
+            self.cached_mic_access
+        }
+    }
+
+    pub(crate) fn request_recorder_mic_access(&mut self) {
+        if let Ok(mut r) = self.recorder.try_lock() {
+            r.request_mic_access();
+        }
+    }
+
+    fn ensure_worker(&mut self) -> &RecordWorker {
+        if self.worker.is_none() {
+            self.worker = Some(RecordWorker::start(
+                self.recorder.clone(),
+                self.done_cond.clone(),
+                self.tick_wake.clone(),
+            ));
+        }
+        self.worker.as_ref().expect("record worker initialized")
+    }
+
+    fn enqueue(&mut self, job: RecJob) {
+        self.ensure_worker();
+        if let Some(tx) = self.worker.as_ref().and_then(|w| w.job_tx.as_ref()) {
+            if tx.send(job).is_ok() {
+                self.submitted_jobs += 1;
+                self.pending_jobs += 1;
+            }
+        }
+    }
+
+    fn stats_nonblocking(&self) -> RecStats {
+        if self.phase != RecPhase::Recording {
+            return self.last_stats;
+        }
+        self.recorder
+            .try_lock()
+            .map(|r| r.stats())
+            .unwrap_or(self.last_stats)
+    }
+}
+
 impl InkService {
+    /// 녹화 비동기 워커 모드를 켜고 끈다(실제 앱은 `set_tick_waker`에서 자동 활성, 시험은 직접 전환).
+    pub fn set_record_async(&mut self, on: bool) {
+        self.rec.async_mode = on;
+    }
+
+    /// 진행 중인 녹화 워커 작업이 있는지(시험 폴링용).
+    pub fn has_pending_record_work(&self) -> bool {
+        self.rec.pending_jobs > 0
+    }
+
+    /// 완료되어 메인 스레드 커밋을 기다리는 녹화 워커 결과가 있는지(`next_tick_delay` 연동용).
+    pub fn has_ready_record_work(&self) -> bool {
+        let done_seq = *self.rec.done_cond.0.lock().unwrap_or_else(|e| e.into_inner());
+        done_seq > self.rec.consumed_jobs
+    }
+
+    /// 현재 진행 중인 비동기 녹화 작업 완료를 잠금 밖에서 기다릴 핸들을 반환한다.
+    pub fn record_waiter(&self) -> Option<RecordWaiter> {
+        (self.rec.pending_jobs > 0).then(|| RecordWaiter {
+            target_seq: self.rec.submitted_jobs,
+            cond: self.rec.done_cond.clone(),
+        })
+    }
+
+    /// 현재 예약·녹화 중인 임시 파일 경로(시험 검증용).
+    pub fn active_recording_temp_path(&self) -> Option<PathBuf> {
+        self.rec.temp.clone()
+    }
+
+    /// 현재 녹화·마무리 중인 임시 파일을 제외한 남은 녹화 목록만 돌려준다.
+    pub fn filter_leftovers(&self, list: Vec<Leftover>) -> Vec<Leftover> {
+        list.into_iter()
+            .filter(|l| {
+                let p = PathBuf::from(&l.path);
+                !self.rec.in_flight_temps.contains(&p) && self.rec.temp.as_ref() != Some(&p)
+            })
+            .collect()
+    }
+
     /// 녹화 어댑터를 끼운다(Windows = MF + WGC). 끼우는 순간 끝나지 않은 녹화를 찾아 둔다 — 첫 틱에 섬으로 알린다.
     pub fn set_recorder(&mut self, recorder: Box<dyn Recorder>) {
-        self.rec.recorder = recorder;
-        self.rec.leftovers = self.rec.recorder.leftovers();
+        let (leftovers, temp_dir, mic_supported, mic_access) = {
+            let leftovers = recorder.leftovers();
+            let temp_dir = recorder.temp_dir();
+            let mic_supported = recorder.mic_supported();
+            let mic_access = recorder.mic_access();
+            (leftovers, temp_dir, mic_supported, mic_access)
+        };
+        *self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()) = recorder;
+        self.rec.temp_dir = temp_dir;
+        self.rec.cached_mic_supported = mic_supported;
+        self.rec.cached_mic_access = mic_access;
+        self.rec.leftovers = self.filter_leftovers(leftovers);
         self.rec.leftovers_pending = !self.rec.leftovers.is_empty();
         if self.rec.leftovers_pending {
             log::info!("{} unfinished recording(s) found", self.rec.leftovers.len());
@@ -139,6 +688,10 @@ impl InkService {
         matches!(self.rec.phase, RecPhase::Starting | RecPhase::Recording)
     }
 
+    pub(crate) fn recording_busy(&self) -> bool {
+        matches!(self.rec.phase, RecPhase::Starting | RecPhase::Recording | RecPhase::Finalizing)
+    }
+
     /// 끝나지 않은 녹화 목록(시험·설정 화면).
     pub fn leftover_recordings(&self) -> &[Leftover] {
         &self.rec.leftovers
@@ -146,7 +699,7 @@ impl InkService {
 
     /// 마이크 장치 목록(설정 창, R-REC-3).
     pub fn audio_inputs(&self) -> Vec<(String, String)> {
-        self.rec.recorder.audio_inputs()
+        self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).audio_inputs()
     }
 
     /// 모드가 끝났을 때 돌아갈 곳 — 녹화 중이면 녹화.
@@ -161,6 +714,7 @@ impl InkService {
     /// 단계 6 키: 녹화 중 F3 = 중지, 바로 캡처 4종. 처리했으면 `Some`.
     pub(crate) fn stage6_hotkey(&mut self, slot: &str) -> Option<HotkeyOutcome> {
         match slot {
+            "record" if self.rec.phase == RecPhase::Finalizing => Some(HotkeyOutcome::Ignored),
             "record" if self.recording_active() => {
                 self.stop_recording();
                 Some(HotkeyOutcome::Captured)
@@ -184,7 +738,13 @@ impl InkService {
                 self.rec.hovered = None;
                 self.hover_window(cursor, true);
             }
-            CaptureKind::Record => self.rec.recorder.prepare(),
+            CaptureKind::Record => {
+                if self.rec.async_mode {
+                    self.rec.enqueue(RecJob::Prepare);
+                } else {
+                    self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).prepare();
+                }
+            }
             CaptureKind::Region | CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll => {}
         }
     }
@@ -250,66 +810,188 @@ impl InkService {
         self.clear_discarded_capture();
         self.rec.pending_resume_island = None;
         let fps = self.settings.get("record.fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
-        let rec_quality = ink_domain::output::RecordQuality::from_str_lossy(self.settings.str("record.quality")).unwrap_or_default();
-        let rec_max_res = ink_domain::output::RecordMaxResolution::from_str_lossy(self.settings.str("record.maxResolution")).unwrap_or_default();
+        let rec_quality = RecordQuality::from_str_lossy(self.settings.str("record.quality")).unwrap_or_default();
+        let rec_max_res = RecordMaxResolution::from_str_lossy(self.settings.str("record.maxResolution")).unwrap_or_default();
         let r = target.rect();
         let (src_w, src_h) = recording::even_size(r.w.max(0) as u32, r.h.max(0) as u32);
         let (w, h) = match recording::fit_max_resolution(src_w, src_h, rec_max_res) {
             Ok(sz) => sz,
             Err(_) => {
+                self.rec.app = None;
                 self.track_error("record", "bad_size");
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
                 return;
             }
         };
         let folder = self.settings.str("output.folder").to_string();
-        let warn = recording::space_warning_for(self.rec.recorder.free_bytes(&folder), w, h, fps, rec_quality);
-        let Some(dir) = self.rec.recorder.temp_dir() else {
+        let temp_dir = if self.rec.async_mode {
+            self.rec.temp_dir.clone().or_else(|| self.rec.recorder.try_lock().ok().and_then(|r| r.temp_dir()))
+        } else {
+            self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).temp_dir()
+        };
+        let Some(dir) = temp_dir else {
+            self.rec.app = None;
             self.track_error("record", "unsupported");
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.unsupported")));
             return;
         };
-        let id = self.ports.clock.unix() * 1000 + self.clock_ms() % 1000;
+        self.rec.generation += 1;
+        let gen = self.rec.generation;
+        let id = self.ports.clock.unix() * 1000 + self.clock_ms() % 1000 + gen;
         let temp = dir.join(recording::temp_name(id));
         let mic_wanted = self.settings.bool("record.mic");
-        let mic_supported = self.rec.recorder.mic_supported();
-        let mic_access = if mic_wanted && mic_supported {
-            let access = self.rec.recorder.mic_access();
-            if access == MicAccess::NotDetermined {
-                self.rec.recorder.request_mic_access();
-            }
-            access
-        } else {
-            MicAccess::Granted
-        };
-        let mic_on = mic_wanted && mic_supported && mic_access == MicAccess::Granted;
-        let opts = RecStartOpts {
-            target: target.clone(),
-            temp_path: temp.clone(),
-            video_size: (w, h),
-            fps,
-            bitrate: recording::bitrate_for(w, h, fps, rec_quality),
-            mic_device: mic_on.then(|| self.settings.str("record.micDevice").to_string()),
-            capture_cursor: self.settings.bool("record.cursor"),
-        };
-        self.rec.phase = RecPhase::Starting;
-        let capture_cursor = opts.capture_cursor;
-        if let Err(e) = self.rec.recorder.start(opts) {
-            log::warn!("recording start failed: {e}");
-            self.rec.phase = RecPhase::Idle;
-            self.rec.app = None;
-            let err_code = if e.starts_with(REC_UNSUPPORTED) { "unsupported" } else { "start_failed" };
-            self.track_error("record", err_code);
-            let text = if e.starts_with(REC_UNSUPPORTED) { self.t("island.record.unsupported") } else { self.t("island.record.startError") };
-            self.island(IslandEvent::new(IslandKind::Problem, text));
+        let mic_device = mic_wanted.then(|| self.settings.str("record.micDevice").to_string());
+        let capture_cursor = self.settings.bool("record.cursor");
+        let layout_bounds = target.monitor_id().and_then(|id| layout.monitors.iter().find(|m| m.id == id)).map(|m| m.bounds);
+
+        if self.rec.async_mode {
+            let mic_supported = self.rec.cached_mic_supported;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let opts = RecStartOpts {
+                target: target.clone(),
+                temp_path: temp.clone(),
+                video_size: (w, h),
+                fps,
+                bitrate: recording::bitrate_for(w, h, fps, rec_quality),
+                mic_device,
+                capture_cursor,
+            };
+            self.rec.phase = RecPhase::Starting;
+            self.rec.active_gen = gen;
+            self.rec.start_cancel = Some(cancel.clone());
+            self.rec.pending_start_cancel = None;
+            self.rec.monitor_bounds = layout_bounds;
+            self.rec.target = Some(target.clone());
+            self.rec.temp = Some(temp.clone());
+            self.rec.in_flight_temps.insert(temp);
+            self.rec.size = (w, h);
+            self.rec.fps = fps;
+            self.rec.mic_on = false;
+            self.rec.tracked_rect = None;
+            self.rec.last_stats = RecStats::default();
+            self.emit_state();
+            self.rec.enqueue(RecJob::Start {
+                gen,
+                cancel,
+                opts,
+                target,
+                layout_bounds,
+                folder,
+                mic_wanted,
+                mic_supported,
+                rec_quality,
+                rec_max_res,
+                w,
+                h,
+                fps,
+            });
             return;
         }
-        let actual_mic = if mic_on { self.rec.recorder.mic_active().unwrap_or(true) } else { false };
-        #[cfg(windows)]
-        let mic_access = if self.platform == Platform::Win && mic_on && !actual_mic { self.rec.recorder.mic_access() } else { mic_access };
+
+        // 동기 경로(기존 `FakeWorld` 동기 시험 호환)
+        let (warn, mic_supported, mut mic_access, start_res, actual_mic, window_rect) = {
+            let mut rec = self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner());
+            let warn = recording::space_warning_for(rec.free_bytes(&folder), w, h, fps, rec_quality);
+            let mic_supported = rec.mic_supported();
+            let mic_access = if mic_wanted && mic_supported {
+                let access = rec.mic_access();
+                if access == MicAccess::NotDetermined {
+                    rec.request_mic_access();
+                }
+                access
+            } else {
+                MicAccess::Granted
+            };
+            let mic_on = mic_wanted && mic_supported && mic_access == MicAccess::Granted;
+            let opts = RecStartOpts {
+                target: target.clone(),
+                temp_path: temp.clone(),
+                video_size: (w, h),
+                fps,
+                bitrate: recording::bitrate_for(w, h, fps, rec_quality),
+                mic_device: mic_on.then(|| mic_device.unwrap_or_default()),
+                capture_cursor,
+            };
+            self.rec.phase = RecPhase::Starting;
+            self.rec.active_gen = gen;
+            let start_res = rec.start(opts);
+            let actual_mic = if start_res.is_ok() && mic_on { rec.mic_active().unwrap_or(true) } else { false };
+            let mic_access_after = if start_res.is_ok() && mic_on && !actual_mic { rec.mic_access() } else { mic_access };
+            let window_rect = if start_res.is_ok() { rec.take_window_rect() } else { None };
+            (warn, mic_supported, mic_access_after, start_res, actual_mic, window_rect)
+        };
+        self.rec.cached_mic_supported = mic_supported;
+        self.rec.cached_mic_access = mic_access;
+        if let Err(e) = start_res {
+            self.handle_start_error(&e);
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = &mut mic_access;
+        self.rec.in_flight_temps.insert(temp.clone());
+        self.commit_recording_started(
+            gen,
+            target,
+            temp,
+            layout_bounds,
+            w,
+            h,
+            fps,
+            rec_quality,
+            rec_max_res,
+            capture_cursor,
+            mic_wanted,
+            mic_supported,
+            mic_access,
+            actual_mic,
+            warn,
+            window_rect,
+        );
+    }
+
+    fn handle_start_error(&mut self, e: &str) {
+        log::warn!("recording start failed: {e}");
+        self.rec.phase = RecPhase::Idle;
+        self.rec.app = None;
+        self.rec.temp = None;
+        self.rec.start_cancel = None;
+        self.rec.pending_start_cancel = None;
+        let err_code = if e.starts_with(REC_UNSUPPORTED) { "unsupported" } else { "start_failed" };
+        self.track_error("record", err_code);
+        let text = if e.starts_with(REC_UNSUPPORTED) { self.t("island.record.unsupported") } else { self.t("island.record.startError") };
+        self.island(IslandEvent::new(IslandKind::Problem, text));
+        self.emit_state();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_recording_started(
+        &mut self,
+        gen: u64,
+        target: RecTarget,
+        temp: PathBuf,
+        layout_bounds: Option<PhysRect>,
+        w: u32,
+        h: u32,
+        fps: u32,
+        rec_quality: RecordQuality,
+        rec_max_res: RecordMaxResolution,
+        capture_cursor: bool,
+        mic_wanted: bool,
+        mic_supported: bool,
+        mic_access: MicAccess,
+        actual_mic: bool,
+        warn: Option<u64>,
+        window_rect: Option<Option<PhysRect>>,
+    ) {
+        if self.rec.active_gen != gen || self.rec.phase != RecPhase::Starting {
+            self.rec.in_flight_temps.remove(&temp);
+            return;
+        }
         let now = self.clock_ms();
         self.rec.phase = RecPhase::Recording;
-        self.rec.monitor_bounds = target.monitor_id().and_then(|id| layout.monitors.iter().find(|m| m.id == id)).map(|m| m.bounds);
+        self.rec.start_cancel = None;
+        self.rec.pending_start_cancel = None;
+        self.rec.monitor_bounds = layout_bounds;
         self.rec.target = Some(target.clone());
         self.rec.temp = Some(temp);
         self.rec.started_ms = now;
@@ -319,18 +1001,19 @@ impl InkService {
         self.rec.fps = fps;
         self.rec.mic_on = actual_mic;
         self.rec.tracked_rect = None;
+        self.rec.last_stats = RecStats { elapsed_ms: 0, bytes: 0, frames: 0, width: w, height: h };
         if self.mode == Mode::Idle {
             self.mode = Mode::Recording { started_ms: now };
         }
         let quality_str = match rec_quality {
-            ink_domain::output::RecordQuality::High => "high",
-            ink_domain::output::RecordQuality::Standard => "standard",
-            ink_domain::output::RecordQuality::Compact => "compact",
+            RecordQuality::High => "high",
+            RecordQuality::Standard => "standard",
+            RecordQuality::Compact => "compact",
         };
         let max_res_str = match rec_max_res {
-            ink_domain::output::RecordMaxResolution::Original => "original",
-            ink_domain::output::RecordMaxResolution::P1080 => "1080p",
-            ink_domain::output::RecordMaxResolution::P720 => "720p",
+            RecordMaxResolution::Original => "original",
+            RecordMaxResolution::P1080 => "1080p",
+            RecordMaxResolution::P720 => "720p",
         };
         self.track(
             crate::ports::TelemetryEvent::activity("record_started", Some("record"))
@@ -344,7 +1027,7 @@ impl InkService {
         // 계측 줄: 종류·크기만(창 제목·파일 이름 없음, R-LOG-1)
         log::info!("recording started: {} {w}x{h} {fps}fps", target.kind_name());
         self.emit_state();
-        if let Some(update) = self.rec.recorder.take_window_rect() {
+        if let Some(update) = window_rect {
             self.on_tracked_window_rect(update);
         }
 
@@ -353,10 +1036,8 @@ impl InkService {
             ev.text = self.t("island.record.firstHint");
             self.island(ev);
             self.rec.quiet_until = now + FIRST_HINT_MS;
-            if self.update_setting("record.firstHintDone", &serde_json::Value::Bool(true)).ok {
-                // 설정 창 되돌리기 기록에 남기지 않는다(사용자가 바꾼 값이 아님)
-                self.history.pop();
-            }
+            // 사용자 실행 취소 기록(history)을 건드리지 않고 내부 플래그만 저장한다(B-02).
+            self.set_internal_bool_setting("record.firstHintDone", true);
         } else {
             self.island(self.record_island(0));
         }
@@ -387,7 +1068,7 @@ impl InkService {
 
     /// 녹화 섬(04 S11): 빨간 점 · 경과 · 크기 · fps · 마이크 꺼짐 · [■ 중지 F3].
     pub(crate) fn record_island(&self, elapsed_ms: u64) -> IslandEvent {
-        let stats = self.rec.recorder.stats();
+        let stats = self.rec.stats_nonblocking();
         let (w, h) = if stats.width > 0 { (stats.width, stats.height) } else { self.rec.size };
         let key = self.key_text("record");
         let mut ev = IslandEvent::new(IslandKind::Mode, self.t("island.record.recording"))
@@ -402,11 +1083,26 @@ impl InkService {
     /// 상태(트레이 빨간 점·녹화 섬·꺾쇠 창이 읽는다).
     pub(crate) fn recording_view(&self) -> Recording {
         let active = self.recording_active();
-        let mic_supported = self.rec.recorder.mic_supported();
+        let mic_supported = self.rec.recorder_mic_supported();
         if !active {
             return Recording { phase: self.rec.phase, mic_supported, ..Default::default() };
         }
-        let stats = self.rec.recorder.stats();
+        if self.rec.phase == RecPhase::Starting {
+            return Recording {
+                active,
+                elapsed_ms: 0,
+                phase: self.rec.phase,
+                bytes: 0,
+                width: self.rec.size.0,
+                height: self.rec.size.1,
+                fps: self.rec.fps,
+                mic_on: self.rec.mic_on,
+                mic_supported,
+                rect: self.rec.target.as_ref().map(|t| t.rect()),
+                target: self.rec.target.as_ref().map(|t| t.kind_name()),
+            };
+        }
+        let stats = self.rec.stats_nonblocking();
         let (w, h) = if stats.width > 0 { (stats.width, stats.height) } else { self.rec.size };
         Recording {
             active,
@@ -430,6 +1126,9 @@ impl InkService {
 
     /// 트레이 "녹화 시작·중지"(`record.toggle`).
     pub fn toggle_record(&mut self) {
+        if self.rec.phase == RecPhase::Finalizing {
+            return;
+        }
         if self.recording_active() {
             self.stop_recording();
         } else {
@@ -439,15 +1138,81 @@ impl InkService {
 
     /// 마무리 → 이름 규칙으로 저장 폴더에 옮김 → "녹화를 저장했어요 · 길이 · 크기"(05 §8 U→C).
     fn finish_recording(&mut self, why: Option<StopReason>) {
-        if !self.recording_active() {
-            return;
+        match self.rec.phase {
+            RecPhase::Starting => {
+                // 인코더 기동 중 중지 요청: 취소 플래그만 세우고 빈 핸들에 stop()을 부르지 않는다.
+                if let Some(c) = &self.rec.start_cancel {
+                    c.store(true, Ordering::Release);
+                }
+                self.rec.pending_start_cancel = Some(StartCancelKind::Stop(why));
+                self.rec.phase = RecPhase::Finalizing;
+                self.emit_state();
+                return;
+            }
+            RecPhase::Recording => {}
+            RecPhase::Idle | RecPhase::Picking | RecPhase::Finalizing => return,
         }
         self.rec.phase = RecPhase::Finalizing;
-        let result = self.rec.recorder.stop();
+        let gen = self.rec.active_gen;
         let temp = self.rec.temp.take();
+        let app = self.rec.app.take();
+        let folder = self.settings.str("output.folder").to_string();
+        let date_dir = self.current_date_dir();
+
+        if self.rec.async_mode {
+            let stem_spec = self.prepare_recording_stem_spec(app, &folder, date_dir.as_deref());
+            self.reset_recording_keeping_finalizing();
+            self.rec.enqueue(RecJob::StopAndKeep {
+                gen,
+                temp,
+                stem_spec,
+                folder,
+                date_dir,
+                why,
+            });
+            return;
+        }
+
+        // 동기 경로
+        let result = self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).stop();
         self.reset_recording();
-        // 까닭 글은 미리 만들어 둔다(닫힘이 self를 빌린 채로 남지 않게)
-        let defer_on_resume = matches!(why, Some(StopReason::Lock | StopReason::Suspend));
+        let keep_result = match (&result, &temp) {
+            (Ok(_), Some(t)) => {
+                let stem = self.recording_stem(app);
+                Some(self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).keep_file_in(t, &folder, date_dir.as_deref(), &stem))
+            }
+            _ => None,
+        };
+        if let Some(t) = &temp {
+            self.rec.in_flight_temps.remove(t);
+        }
+        self.commit_recording_finalized(gen, temp, result, keep_result, 0, (0, 0, 0), why, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_recording_finalized(
+        &mut self,
+        gen: u64,
+        temp: Option<PathBuf>,
+        result: Result<RecStats, String>,
+        keep_result: Option<Result<crate::ports::SavedFile, String>>,
+        used_n: u32,
+        day: (u16, u8, u8),
+        why: Option<StopReason>,
+        from_worker: bool,
+    ) {
+        if let Some(t) = &temp {
+            self.rec.in_flight_temps.remove(t);
+        }
+        if from_worker && self.rec.active_gen == gen && self.rec.phase == RecPhase::Finalizing {
+            self.rec.phase = RecPhase::Idle;
+            self.emit_state();
+        }
+        if used_n > 0 && self.cap.save_day == day {
+            self.cap.save_seq = self.cap.save_seq.max(used_n);
+        }
+        // 잠금·절전 중 자동 중지이거나 마무리 완료 시점에 화면이 잠겨 있으면 풀림·재개 시 다시 띄운다.
+        let defer_on_resume = matches!(why, Some(StopReason::Lock | StopReason::Suspend)) || self.rec.screen_locked;
         let why_text = why.map(|r| self.t(r.key()));
         let with_why = move |tail: String| match &why_text {
             Some(w) => format!("{w} · {tail}"),
@@ -459,8 +1224,8 @@ impl InkService {
             }
             svc.island(ev);
         };
-        let stats = match (result, temp) {
-            (Ok(stats), Some(temp)) => (stats, temp),
+        let (stats, kr) = match (result, keep_result) {
+            (Ok(stats), Some(kr)) => (stats, kr),
             (r, _) => {
                 if let Err(e) = r {
                     log::warn!("recording finalize failed: {e}");
@@ -470,12 +1235,7 @@ impl InkService {
                 return;
             }
         };
-        let (stats, temp) = stats;
-        let app = self.rec.app.take();
-        let date_dir = self.current_date_dir();
-        let stem = self.recording_stem(app);
-        let folder = self.settings.str("output.folder").to_string();
-        match self.rec.recorder.keep_file_in(&temp, &folder, date_dir.as_deref(), &stem) {
+        match kr {
             Ok(f) => {
                 log::info!("recording saved: {} ms, {} bytes, {} frames", stats.elapsed_ms, stats.bytes, stats.frames);
                 self.track(
@@ -499,12 +1259,32 @@ impl InkService {
 
     /// 녹화 섬 [버리기](05 §8 D).
     pub fn discard_recording(&mut self) {
-        if !self.recording_active() {
+        match self.rec.phase {
+            RecPhase::Starting => {
+                if let Some(c) = &self.rec.start_cancel {
+                    c.store(true, Ordering::Release);
+                }
+                self.rec.pending_start_cancel = Some(StartCancelKind::Discard);
+                self.rec.phase = RecPhase::Finalizing;
+                self.emit_state();
+                return;
+            }
+            RecPhase::Recording => {}
+            RecPhase::Idle | RecPhase::Picking | RecPhase::Finalizing => return,
+        }
+        let gen = self.rec.active_gen;
+        let temp = self.rec.temp.take();
+        self.rec.app = None;
+        if self.rec.async_mode {
+            self.rec.phase = RecPhase::Finalizing;
+            self.reset_recording_keeping_finalizing();
+            self.rec.enqueue(RecJob::Abort { gen, temp });
             return;
         }
-        self.rec.recorder.abort();
-        self.rec.temp = None;
-        self.rec.app = None;
+        self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
+        if let Some(t) = &temp {
+            self.rec.in_flight_temps.remove(t);
+        }
         self.reset_recording();
         self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
         self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
@@ -512,9 +1292,18 @@ impl InkService {
 
     fn reset_recording(&mut self) {
         self.rec.phase = RecPhase::Idle;
+        self.reset_recording_common();
+    }
+
+    fn reset_recording_keeping_finalizing(&mut self) {
+        self.reset_recording_common();
+    }
+
+    fn reset_recording_common(&mut self) {
         self.rec.target = None;
         self.rec.tracked_rect = None;
         self.rec.monitor_bounds = None;
+        self.rec.last_stats = RecStats::default();
         if matches!(self.mode, Mode::Recording { .. }) {
             self.mode = Mode::Idle;
             self.island(IslandEvent::new(IslandKind::End, ""));
@@ -534,7 +1323,29 @@ impl InkService {
         self.ports.notifier.record_frame(rect);
     }
 
-    /// 녹화 파일 이름(캡처와 같은 규칙·같은 오늘 순번).
+    /// 녹화 파일 이름 스냅숏(잠금 안에서 순번 힌트만 예약, 디스크 조회는 워커에서 V1-NEW-04).
+    fn prepare_recording_stem_spec(&mut self, app: Option<String>, folder: &str, date_dir: Option<&str>) -> RecStemSpec {
+        let mut base = self.ports.clock.local();
+        base.app = app;
+        let template = self.settings.str("output.template").to_string();
+        let day = (base.year, base.month, base.day);
+        if self.cap.save_day != day {
+            self.cap.save_day = day;
+            self.cap.save_seq = 0;
+        }
+        self.cap.save_seq = self.cap.save_seq.saturating_add(1);
+        let start_n = self.cap.save_seq;
+        RecStemSpec {
+            template,
+            base,
+            folder: folder.to_string(),
+            default_folder: self.ports.files.default_folder(),
+            date_dir: date_dir.map(str::to_string),
+            start_n,
+        }
+    }
+
+    /// 녹화 파일 이름(동기 경로용).
     fn recording_stem(&mut self, app: Option<String>) -> String {
         let mut t = self.ports.clock.local();
         t.app = app;
@@ -548,12 +1359,16 @@ impl InkService {
     /// 잠금·절전·녹화하던 모니터가 사라짐 → 자동 중지·저장(05 §8, 02 §7).
     pub(crate) fn record_on_system_event(&mut self, ev: SystemEvent) {
         if matches!(ev, SystemEvent::Unlock | SystemEvent::Resume) {
-            if let Some(island) = self.rec.pending_resume_island.take() {
-                if self.mode == Mode::Idle && !self.recording_active() {
+            self.rec.screen_locked = false;
+            if self.mode == Mode::Idle && self.rec.phase == RecPhase::Idle {
+                if let Some(island) = self.rec.pending_resume_island.take() {
                     self.island(island);
                 }
             }
             return;
+        }
+        if matches!(ev, SystemEvent::Lock | SystemEvent::Suspend) {
+            self.rec.screen_locked = true;
         }
         if !self.recording_active() {
             return;
@@ -573,6 +1388,132 @@ impl InkService {
         }
     }
 
+    /// 비동기 녹화 워커에서 완료된 결과를 꺼내 서비스 상태에 반영한다.
+    pub fn poll_record_worker(&mut self) -> bool {
+        let mut drained = Vec::new();
+        if let Some(w) = &self.rec.worker {
+            while let Ok(done) = w.done_rx.try_recv() {
+                drained.push(done);
+            }
+        }
+        if drained.is_empty() {
+            return false;
+        }
+        for done in drained {
+            self.rec.pending_jobs = self.rec.pending_jobs.saturating_sub(1);
+            self.rec.consumed_jobs = self.rec.consumed_jobs.saturating_add(1);
+            match done {
+                RecDone::Prepared => {}
+                RecDone::Started {
+                    gen,
+                    target,
+                    temp,
+                    layout_bounds,
+                    w,
+                    h,
+                    fps,
+                    rec_quality,
+                    rec_max_res,
+                    capture_cursor,
+                    mic_wanted,
+                    mic_supported,
+                    mic_access,
+                    actual_mic,
+                    warn,
+                    window_rect,
+                } => {
+                    self.rec.cached_mic_supported = mic_supported;
+                    self.rec.cached_mic_access = mic_access;
+                    self.commit_recording_started(
+                        gen,
+                        target,
+                        temp,
+                        layout_bounds,
+                        w,
+                        h,
+                        fps,
+                        rec_quality,
+                        rec_max_res,
+                        capture_cursor,
+                        mic_wanted,
+                        mic_supported,
+                        mic_access,
+                        actual_mic,
+                        warn,
+                        window_rect,
+                    );
+                }
+                RecDone::StartCancelled { gen, temp } => {
+                    self.rec.in_flight_temps.remove(&temp);
+                    if self.rec.active_gen == gen {
+                        let kind = self.rec.pending_start_cancel.take();
+                        self.rec.temp = None;
+                        self.rec.app = None;
+                        self.rec.start_cancel = None;
+                        self.reset_recording();
+                        match kind {
+                            Some(StartCancelKind::Discard) => {
+                                self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
+                                self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
+                            }
+                            Some(StartCancelKind::Stop(Some(why))) => {
+                                let msg = self.t(why.key());
+                                let ev = IslandEvent::new(IslandKind::Info, msg);
+                                if matches!(why, StopReason::Lock | StopReason::Suspend) || self.rec.screen_locked {
+                                    self.rec.pending_resume_island = Some(ev.clone().duration_ms(RESUME_REASON_ISLAND_MS));
+                                }
+                                self.island(ev);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                RecDone::StartFailed { gen, temp, error } => {
+                    self.rec.in_flight_temps.remove(&temp);
+                    if self.rec.active_gen == gen {
+                        self.handle_start_error(&error);
+                    }
+                }
+                RecDone::Finalized {
+                    gen,
+                    temp,
+                    stop_result,
+                    keep_result,
+                    used_n,
+                    day,
+                    why,
+                } => {
+                    self.commit_recording_finalized(gen, temp, stop_result, keep_result, used_n, day, why, true);
+                }
+                RecDone::Aborted { gen, temp } => {
+                    if let Some(t) = temp {
+                        self.rec.in_flight_temps.remove(&t);
+                    }
+                    if self.rec.active_gen == gen && self.rec.phase == RecPhase::Finalizing {
+                        self.rec.phase = RecPhase::Idle;
+                        self.emit_state();
+                    }
+                    self.track(crate::ports::TelemetryEvent::activity("record_discarded", Some("record")));
+                    self.island(IslandEvent::new(IslandKind::Info, self.t("island.record.discarded")));
+                }
+                RecDone::Recovered {
+                    keep,
+                    done,
+                    failed,
+                    max_n,
+                    day,
+                } => {
+                    self.rec.recovering_leftovers = false;
+                    if max_n > 0 && self.cap.save_day == day {
+                        self.cap.save_seq = self.cap.save_seq.max(max_n);
+                    }
+                    self.commit_recover_leftovers(keep, done, failed);
+                }
+            }
+        }
+        true
+    }
+
     /// 어댑터가 주기적으로(250 ms) 부른다: 지연 캡처 카운트다운 · 복구 제안 · 녹화 섬 경과 · 녹화기 스스로 멈춤.
     pub fn tick(&mut self) {
         let now = self.clock_ms();
@@ -580,6 +1521,7 @@ impl InkService {
     }
 
     pub fn tick_at(&mut self, now: u64) {
+        self.poll_record_worker();
         self.tick_topmost();
         self.expire_recent(now);
         self.expire_discarded_capture();
@@ -588,18 +1530,42 @@ impl InkService {
         self.tick_scroll_capture(now);
         if self.rec.leftovers_pending && self.rec.phase == RecPhase::Idle && self.mode == Mode::Idle {
             self.rec.leftovers_pending = false;
+            let taken = std::mem::take(&mut self.rec.leftovers);
+            self.rec.leftovers = self.filter_leftovers(taken);
             self.announce_leftovers();
         }
         if self.rec.phase != RecPhase::Recording {
             return;
         }
-        if let Some(f) = self.rec.recorder.take_failure() {
+        let (failure, window_rect, stats_now) = match self.rec.recorder.try_lock() {
+            Ok(mut rec) => {
+                let failure = rec.take_failure();
+                let window_rect = rec.take_window_rect();
+                let stats_now = rec.stats();
+                (failure, window_rect, Some(stats_now))
+            }
+            Err(_) => (None, None, None),
+        };
+        if let Some(st) = stats_now {
+            self.rec.last_stats = st;
+        }
+        if let Some(f) = failure {
             log::warn!("recording stopped by itself: {f}");
             if f.starts_with(REC_ENCODER_FAILED) {
                 // 인코더가 처음부터 서지 못함 — 저장할 것이 없다(임시 파일은 어댑터가 지움)
-                self.rec.recorder.abort();
-                self.rec.temp = None;
+                let temp = self.rec.temp.take();
                 self.rec.app = None;
+                if self.rec.async_mode {
+                    let gen = self.rec.active_gen;
+                    self.rec.phase = RecPhase::Finalizing;
+                    self.reset_recording_keeping_finalizing();
+                    self.rec.enqueue(RecJob::Abort { gen, temp });
+                    return;
+                }
+                self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner()).abort();
+                if let Some(t) = temp {
+                    self.rec.in_flight_temps.remove(&t);
+                }
                 self.reset_recording();
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.record.startError")));
                 return;
@@ -608,7 +1574,7 @@ impl InkService {
             self.finish_recording(Some(why));
             return;
         }
-        if let Some(update) = self.rec.recorder.take_window_rect() {
+        if let Some(update) = window_rect {
             self.on_tracked_window_rect(update);
         }
         if now.saturating_sub(self.rec.last_status_ms) >= STATUS_EVERY_MS {
@@ -638,21 +1604,51 @@ impl InkService {
 
     /// 복구 섬 [저장 시도](`keep` = true) · [지우기](false).
     pub fn recover_leftovers(&mut self, keep: bool) {
-        let list = std::mem::take(&mut self.rec.leftovers);
+        if self.rec.recovering_leftovers {
+            return;
+        }
+        let taken = std::mem::take(&mut self.rec.leftovers);
         self.rec.leftovers_pending = false;
+        let list = self.filter_leftovers(taken);
         if list.is_empty() {
             return;
         }
         let folder = self.settings.str("output.folder").to_string();
         let date_dir = self.current_date_dir();
+
+        if self.rec.async_mode {
+            let mut items = Vec::with_capacity(list.len());
+            for l in list {
+                let spec = self.prepare_recording_stem_spec(None, &folder, date_dir.as_deref());
+                items.push((l, spec));
+            }
+            self.rec.recovering_leftovers = true;
+            self.rec.enqueue(RecJob::RecoverLeftovers {
+                items,
+                keep,
+                folder,
+                date_dir,
+            });
+            return;
+        }
+
         let (mut done, mut failed) = (0usize, 0usize);
         for l in &list {
             let path = PathBuf::from(&l.path);
             let r = if keep {
                 let stem = self.recording_stem(None);
-                self.rec.recorder.keep_file_in(&path, &folder, date_dir.as_deref(), &stem).map(|_| ())
+                self.rec
+                    .recorder
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .keep_file_in(&path, &folder, date_dir.as_deref(), &stem)
+                    .map(|_| ())
             } else {
-                self.rec.recorder.delete_file(&path)
+                self.rec
+                    .recorder
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .delete_file(&path)
             };
             match r {
                 Ok(()) => done += 1,
@@ -662,6 +1658,10 @@ impl InkService {
                 }
             }
         }
+        self.commit_recover_leftovers(keep, done, failed);
+    }
+
+    fn commit_recover_leftovers(&mut self, keep: bool, done: usize, failed: usize) {
         if done > 0 {
             self.track(
                 crate::ports::TelemetryEvent::activity("record_recovered", Some("record"))

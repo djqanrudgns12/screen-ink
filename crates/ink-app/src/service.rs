@@ -723,10 +723,10 @@ impl InkService {
     /// 녹화 마이크 권한을 다시 읽는다(맥·Windows 공통, 권한 점검 마이크 줄).
     pub fn refresh_microphone(&mut self) -> crate::state::MicStatus {
         use crate::state::MicStatus;
-        let status = if !self.rec.recorder.mic_supported() {
+        let status = if !self.rec.recorder_mic_supported() {
             MicStatus::Unsupported
         } else {
-            match self.rec.recorder.mic_access() {
+            match self.rec.recorder_mic_access() {
                 crate::ports::MicAccess::Granted => MicStatus::Granted,
                 crate::ports::MicAccess::NotDetermined => MicStatus::NotDetermined,
                 crate::ports::MicAccess::Denied => MicStatus::Denied,
@@ -748,7 +748,7 @@ impl InkService {
     /// (그때는 어댑터가 시스템 설정의 마이크 칸을 연다 — 거기서만 켤 수 있다).
     pub fn request_microphone_if_undetermined(&mut self) -> bool {
         if self.refresh_microphone() == crate::state::MicStatus::NotDetermined {
-            self.rec.recorder.request_mic_access();
+            self.rec.request_recorder_mic_access();
             return true;
         }
         false
@@ -2018,7 +2018,7 @@ impl InkService {
 
     pub fn has_active_session_or_recording(&self) -> bool {
         // 스크롤 캡처는 모드가 Idle인 채 커서·휠을 쥐고 있다 — 업데이트 재시작이 끼어들면 안 된다
-        self.mode != Mode::Idle || self.recording_active() || self.cap.scroll.is_some()
+        self.mode != Mode::Idle || self.recording_busy() || self.cap.scroll.is_some()
     }
 
     /// 업데이트 적용 직전 실행 실패 시 해제했던 전역 단축키와 훅 상태를 복원한다(`B-18`).
@@ -2116,9 +2116,26 @@ impl InkService {
         Ok(())
     }
 
-    /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.
-    pub fn shutdown(&mut self) {
-        if self.shutting_down { return; }
+    /// 실행 취소 기록(`history`)을 건드리지 않고 내부 불리언 설정만 갱신·저장한다(B-02).
+    pub(crate) fn set_internal_bool_setting(&mut self, path: &str, value: bool) {
+        let val = Value::Bool(value);
+        if self.settings.get(path) == Some(&val) {
+            return;
+        }
+        let lang = self.lang();
+        if self.settings.set_for(path, &val, self.platform, lang).is_ok() {
+            if let Err(f) = self.save() {
+                log::warn!("internal setting save failed ({path}): {}", f.reason);
+            }
+            self.emit_state();
+        }
+    }
+
+    /// 녹화 마무리 예약과 모드·오버레이·핀 정리를 시작한다. 비동기 워커가 돌고 있으면 대기 핸들을 반환한다.
+    pub fn begin_shutdown(&mut self) -> Option<crate::record::RecordWaiter> {
+        if self.shutting_down {
+            return self.record_waiter();
+        }
         self.shutting_down = true;
         self.stop_recording();
         self.end_zoom();
@@ -2127,12 +2144,27 @@ impl InkService {
         self.cancel_delay_quiet();
         self.clear_discarded_capture();
         self.unpin_all(false);
+        self.record_waiter()
+    }
+
+    /// 비동기 녹화 마무리 결과를 반영한 뒤 전역 단축키를 모두 해제한다.
+    pub fn complete_shutdown(&mut self) {
+        self.poll_record_worker();
         for accel in std::mem::take(&mut self.registered).into_values() {
             self.ports.hotkeys.unregister(&accel);
         }
     }
 
+    /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.
+    pub fn shutdown(&mut self) {
+        if let Some(waiter) = self.begin_shutdown() {
+            waiter.wait_timeout(std::time::Duration::from_millis(4500));
+        }
+        self.complete_shutdown();
+    }
+
     pub fn set_tick_waker(&mut self, wake: std::sync::mpsc::SyncSender<()>) {
+        self.rec.set_tick_waker(wake.clone());
         self.tick_wake = Some(wake);
     }
 

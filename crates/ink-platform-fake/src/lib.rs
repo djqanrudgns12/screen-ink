@@ -1075,6 +1075,16 @@ pub struct RecBook {
     pub active: bool,
     pub stopped: usize,
     pub aborted: usize,
+    /// `start` 비동기 지연 및 결정적 게이트(Phase 2 B-02 시험용)
+    pub start_delay: std::time::Duration,
+    pub stop_delay: std::time::Duration,
+    pub keep_delay: std::time::Duration,
+    pub audio_inputs_delay: std::time::Duration,
+    pub start_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub stop_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    /// 비정상 상태 경합 카운터: `!active`에서 `stop()` 호출 / `active`에서 `start()` 호출
+    pub empty_handle_stops: usize,
+    pub duplicate_starts: usize,
     /// 다음 `start`가 이 오류로 실패
     pub fail_start: Option<String>,
     /// 다음 `stop`이 이 오류로 실패(임시 파일은 남김)
@@ -1107,6 +1117,14 @@ impl Default for RecBook {
             active: false,
             stopped: 0,
             aborted: 0,
+            start_delay: std::time::Duration::ZERO,
+            stop_delay: std::time::Duration::ZERO,
+            keep_delay: std::time::Duration::ZERO,
+            audio_inputs_delay: std::time::Duration::ZERO,
+            start_gate: None,
+            stop_gate: None,
+            empty_handle_stops: 0,
+            duplicate_starts: 0,
             fail_start: None,
             fail_stop: None,
             failure: None,
@@ -1127,6 +1145,19 @@ impl Default for RecBook {
     }
 }
 
+fn wait_rec_gate(gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>, delay: std::time::Duration) {
+    if let Some(g) = gate {
+        let (lock, cv) = &*g;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            ready = cv.wait(ready).unwrap();
+        }
+    }
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct FakeRecorder(pub Arc<Mutex<RecBook>>);
 
@@ -1138,7 +1169,20 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn start(&mut self, opts: ink_app::RecStartOpts) -> Result<(), String> {
+        let (gate, delay) = {
+            let mut b = self.0.lock().unwrap();
+            if b.active {
+                b.duplicate_starts += 1;
+                return Err("already recording".into());
+            }
+            (b.start_gate.clone(), b.start_delay)
+        };
+        wait_rec_gate(gate, delay);
         let mut b = self.0.lock().unwrap();
+        if b.active {
+            b.duplicate_starts += 1;
+            return Err("already recording".into());
+        }
         if let Some(e) = b.fail_start.take() {
             return Err(e);
         }
@@ -1155,8 +1199,21 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn stop(&mut self) -> Result<ink_app::RecStats, String> {
+        let (gate, delay) = {
+            let mut b = self.0.lock().unwrap();
+            if !b.active {
+                b.empty_handle_stops += 1;
+                return Err("not recording".into());
+            }
+            (b.stop_gate.clone(), b.stop_delay)
+        };
+        wait_rec_gate(gate, delay);
         let stats = self.stats();
         let mut b = self.0.lock().unwrap();
+        if !b.active {
+            b.empty_handle_stops += 1;
+            return Err("not recording".into());
+        }
         b.active = false;
         b.stopped += 1;
         if let Some(e) = b.fail_stop.take() {
@@ -1201,7 +1258,14 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn audio_inputs(&self) -> Vec<(String, String)> {
-        self.0.lock().unwrap().audio_inputs.clone()
+        let (delay, inputs) = {
+            let b = self.0.lock().unwrap();
+            (b.audio_inputs_delay, b.audio_inputs.clone())
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        inputs
     }
 
     fn take_window_rect(&mut self) -> Option<Option<PhysRect>> {
@@ -1221,6 +1285,10 @@ impl ink_app::Recorder for FakeRecorder {
     }
 
     fn keep_file(&mut self, temp: &std::path::Path, folder: &str, stem: &str) -> Result<ink_app::SavedFile, String> {
+        let delay = self.0.lock().unwrap().keep_delay;
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let mut b = self.0.lock().unwrap();
         let t = temp.to_string_lossy().into_owned();
         if b.temp_files.remove(&t).is_none() && !b.leftovers.iter().any(|l| l.path == t) {

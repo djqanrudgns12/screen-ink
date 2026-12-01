@@ -30,6 +30,21 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+/// 비동기 녹화 워커가 끝나면 메인 스레드에서 결과를 즉시 반영한다(B-02).
+fn spawn_record_poll<R: Runtime>(app: &AppHandle<R>, waiter: Option<ink_app::record::RecordWaiter>) {
+    let Some(waiter) = waiter else { return };
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(move || waiter.wait_timeout(Duration::from_secs(30))).await;
+        let app_main = h.clone();
+        let _ = h.run_on_main_thread(move || {
+            if let Some(ink) = app_main.try_state::<Ink>() {
+                ink.lock().poll_record_worker();
+            }
+        });
+    });
+}
+
 /// 종료·재시작 요청이 겹쳐도 녹화 마무리를 기다리는 시간은 한 번으로 제한한다.
 pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -43,8 +58,12 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
                 std::process::exit(0);
             }
         });
+        let waiter = app.try_state::<Ink>().and_then(|ink| ink.lock().begin_shutdown());
+        if let Some(w) = waiter {
+            w.wait_timeout(Duration::from_millis(4500));
+        }
         if let Some(ink) = app.try_state::<Ink>() {
-            ink.lock().shutdown();
+            ink.lock().complete_shutdown();
         }
         let _ = app.global_shortcut().unregister_all();
         capture_and_flush_settings(app);
@@ -105,7 +124,14 @@ pub(crate) fn not_ready<R: Runtime>(app: &AppHandle<R>, slot_or_action: &str) {
 
 pub(crate) fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Instant) {
     log::debug!("hotkey {slot}");
-    let outcome = app.state::<Ink>().lock().on_hotkey_at(slot, pressed);
+    let (outcome, waiter) = {
+        let ink = app.state::<Ink>();
+        let mut s = ink.lock();
+        let outcome = s.on_hotkey_at(slot, pressed);
+        let waiter = s.record_waiter();
+        (outcome, waiter)
+    };
+    spawn_record_poll(app, waiter);
     match outcome {
         HotkeyOutcome::Start(slot) => not_ready(app, &slot),
         HotkeyOutcome::Timer => timer::open_or_focus(app),
@@ -549,15 +575,19 @@ pub async fn run<R: Runtime>(
             let h = app.clone();
             let action = action.clone();
             app.run_on_main_thread(move || {
-                let ink = h.state::<Ink>();
-                let mut s = ink.lock();
-                match action.as_str() {
-                    "record.toggle" => s.toggle_record(),
-                    "record.stop" => s.stop_recording(),
-                    "record.discard" => s.discard_recording(),
-                    "record.recoverSave" => s.recover_leftovers(true),
-                    _ => s.recover_leftovers(false),
-                }
+                let waiter = {
+                    let ink = h.state::<Ink>();
+                    let mut s = ink.lock();
+                    match action.as_str() {
+                        "record.toggle" => s.toggle_record(),
+                        "record.stop" => s.stop_recording(),
+                        "record.discard" => s.discard_recording(),
+                        "record.recoverSave" => s.recover_leftovers(true),
+                        _ => s.recover_leftovers(false),
+                    }
+                    s.record_waiter()
+                };
+                spawn_record_poll(&h, waiter);
             })
             .map_err(|e| e.to_string())?;
         }

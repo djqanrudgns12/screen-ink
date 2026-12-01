@@ -879,3 +879,272 @@ fn 종료는_녹화를_한_번_저장하고_단축키를_거둔다() {
     assert_eq!(w.registered_count(), 0);
     assert_eq!(s.mode(), Mode::Idle);
 }
+
+#[test]
+fn starting_중_f3_연타_버리기_종료_잠금_동시_주입() {
+    use std::sync::{Condvar, Mutex};
+
+    let release_gate = |g: &Arc<(Mutex<bool>, Condvar)>| {
+        let (lock, cv) = &**g;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    };
+    let wait_done = |s: &mut InkService| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while s.has_pending_record_work() && std::time::Instant::now() < deadline {
+            s.poll_record_worker();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        s.poll_record_worker();
+        assert!(!s.has_pending_record_work(), "워커 작업이 3초 내에 끝나야 한다");
+    };
+
+    // 1) Starting 중 F3 연타 + 버리기 → 중복 시작 0, 빈 핸들 stop 0, 늦은 시작 0
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Starting);
+
+        // F3 연타(toggle/stop), 버리기 주입
+        for _ in 0..5 {
+            s.on_hotkey("record");
+        }
+        s.discard_recording();
+        release_gate(&gate);
+        wait_done(&mut s);
+
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.duplicate_starts, 0, "중복 start가 발생하면 안 된다");
+        assert_eq!(b.empty_handle_stops, 0, "Starting 중 빈 핸들 stop 호출이 없어야 한다");
+        assert!(!b.active, "취소된 세션이 늦게 활성화되면 안 된다");
+        drop(b);
+        assert!(!s.recording_active());
+        assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Idle);
+    }
+
+    // 2) Starting 중 SystemEvent::Lock → 늦은 시작 0, 빈 핸들 0
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        s.on_system_event(SystemEvent::Lock);
+        release_gate(&gate);
+        wait_done(&mut s);
+
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.duplicate_starts, 0);
+        assert_eq!(b.empty_handle_stops, 0);
+        assert!(!b.active);
+        drop(b);
+        assert!(!s.recording_active());
+        assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Idle);
+    }
+
+    // 3) Starting 중 shutdown() → 빈 핸들 0, 늦은 시작 0
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        // 별도 스레드에서 게이트를 열어 shutdown()의 제한 대기 안에 완료되게 한다
+        let gate_rel = gate.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            release_gate(&gate_rel);
+        });
+        s.shutdown();
+        t.join().unwrap();
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.duplicate_starts, 0);
+        assert_eq!(b.empty_handle_stops, 0);
+        assert!(!b.active);
+    }
+}
+
+#[test]
+fn 녹화중_및_finalizing중_종료는_mp4_마무리를_정확히_한번_수행한다() {
+    use std::sync::{Condvar, Mutex};
+
+    let wait_done = |s: &mut InkService| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while s.has_pending_record_work() && std::time::Instant::now() < deadline {
+            s.poll_record_worker();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        s.poll_record_worker();
+        assert!(!s.has_pending_record_work());
+    };
+
+    // 1) Recording 중 shutdown() → MP4 마무리 1회
+    {
+        let w = FakeWorld::new();
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_done(&mut s);
+        assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Recording);
+
+        s.shutdown();
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
+        assert_eq!(b.empty_handle_stops, 0);
+    }
+
+    // 2) Finalizing 중(stop_gate 대기 중) shutdown() → 중복 stop 없이 기존 마무리 완료 대기
+    {
+        let w = FakeWorld::new();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        w.recorder.0.lock().unwrap().stop_gate = Some(gate.clone());
+        let mut s = service(&w);
+        s.set_record_async(true);
+        s.on_hotkey("record");
+        click(&mut s, 400, 300);
+        wait_done(&mut s);
+
+        s.stop_recording();
+        assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Finalizing);
+        let gate_rel = gate.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let (lock, cv) = &*gate_rel;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        });
+        s.shutdown();
+        t.join().unwrap();
+
+        let b = w.recorder.0.lock().unwrap();
+        assert_eq!(b.stopped, 1);
+        assert_eq!(b.kept.len(), 1);
+        assert_eq!(b.empty_handle_stops, 0);
+        drop(b);
+        assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Idle);
+    }
+}
+
+#[test]
+fn finalizing_중_잠금화면_완료시_pending_resume_island_보관() {
+    use std::sync::{Condvar, Mutex};
+
+    let w = FakeWorld::new();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    w.recorder.0.lock().unwrap().stop_gate = Some(gate.clone());
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while s.has_pending_record_work() && std::time::Instant::now() < deadline {
+        s.poll_record_worker();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Recording);
+
+    s.stop_recording();
+    assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Finalizing);
+    // Finalizing 중에 화면이 잠김
+    s.on_system_event(SystemEvent::Lock);
+
+    let (lock, cv) = &*gate;
+    *lock.lock().unwrap() = true;
+    cv.notify_all();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while s.has_pending_record_work() && std::time::Instant::now() < deadline {
+        s.poll_record_worker();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.poll_record_worker();
+    assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Idle);
+
+    // 잠금 해제 시 pending_resume_island가 4초 동안 다시 떠야 한다
+    s.on_system_event(SystemEvent::Unlock);
+    let resumed = w.last_island().unwrap();
+    assert_eq!(resumed.kind, IslandKind::Result);
+    assert_eq!(resumed.duration_ms, Some(4000));
+}
+
+#[test]
+fn first_hint_done은_사용자_undo_이력을_지우지_않는다() {
+    use std::sync::{Condvar, Mutex};
+
+    let w = FakeWorld::new();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+    let mut s = service(&w);
+    s.set_record_async(true);
+    assert!(!s.settings().bool("record.firstHintDone"));
+
+    // 1) 녹화 Starting 개시
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(s.state().recording.phase, ink_domain::recording::RecPhase::Starting);
+
+    // 2) 비동기 Starting 동안 사용자가 설정을 변경해 undo 이력을 쌓는다
+    assert!(s.update_setting("record.fps", &serde_json::json!(60)).ok);
+    assert!(s.can_undo());
+
+    // 3) 녹화 시작 완료(firstHintDone 내부 갱신)가 사용자 undo 이력을 지우면 안 된다
+    let (lock, cv) = &*gate;
+    *lock.lock().unwrap() = true;
+    cv.notify_all();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while s.has_pending_record_work() && std::time::Instant::now() < deadline {
+        s.poll_record_worker();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.poll_record_worker();
+    assert!(s.settings().bool("record.firstHintDone"));
+    assert!(s.can_undo(), "firstHintDone 내부 갱신 뒤에도 사용자 undo 이력이 남아 있어야 한다");
+    assert!(s.undo().ok);
+    assert_eq!(s.settings().get("record.fps").and_then(|v| v.as_u64()), Some(30));
+}
+
+#[test]
+fn 쓰는_중_임시파일은_남은_녹화_복구_제안에_잡히지_않는다() {
+    use ink_domain::recording::Leftover;
+    use std::sync::{Condvar, Mutex};
+
+    let w = FakeWorld::new();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    w.recorder.0.lock().unwrap().start_gate = Some(gate.clone());
+    let mut s = service(&w);
+    s.set_record_async(true);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    let in_flight = s.active_recording_temp_path().expect("Starting 중 임시 파일 경로가 예약되어야 한다");
+
+    // 같은 경로가 leftover 목록으로 보고되더라도 복구 목록에서 제외되어야 한다
+    let stray = "T:/tmp/shookshok/rec-999.mp4".to_string();
+    w.recorder.0.lock().unwrap().leftovers = vec![
+        Leftover { path: in_flight.to_string_lossy().into_owned(), bytes: 1024, playable: false },
+        Leftover { path: stray.clone(), bytes: 2048, playable: true },
+    ];
+    let filtered = s.filter_leftovers(w.recorder.0.lock().unwrap().leftovers.clone());
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].path, stray);
+
+    let (lock, cv) = &*gate;
+    *lock.lock().unwrap() = true;
+    cv.notify_all();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while s.has_pending_record_work() && std::time::Instant::now() < deadline {
+        s.poll_record_worker();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
