@@ -371,3 +371,61 @@ test('칠판_마커_합성규칙_구형마커_고스트_10종템플릿_렌더링
   assert.equal(manualY, INK_COLORS.Y);
   assert.equal(manualW, INK_COLORS.K);
 });
+
+test('raw-bgra 지연 캔버스 변환 · zoomLinked bgFailed 투명 처리 · viewBounds 컬링', () => {
+  // 1) zoomLinked + bgFailed 시 불투명 placeholder 대신 clearRect로 투명 유지
+  const zoomRec = recorder();
+  drawBackground(zoomRec.ctx, {
+    background: 'frame',
+    image: null,
+    zoomLinked: true,
+    bgFailed: true,
+    view: { s: 1, tx: 0, ty: 0 },
+    dpr: 1,
+    docSize: { w: 100, h: 100 },
+    canvasW: 100,
+    canvasH: 100,
+  });
+  assert.equal(zoomRec.calls('fillRect').length, 0);
+  assert.deepEqual(zoomRec.calls('clearRect')[0], ['clearRect', 0, 0, 100, 100]);
+
+  // 2) raw-bgra 이미지는 drawBackground가 toCanvasSource로 변환해 그린다
+  let converted = 0;
+  const fakeCanvas = { width: 10, height: 10, naturalWidth: 10, naturalHeight: 10 };
+  const rawImg = {
+    kind: 'raw-bgra',
+    width: 10,
+    height: 10,
+    toCanvasSource() {
+      converted += 1;
+      return fakeCanvas;
+    },
+  };
+  const bgRec = recorder();
+  drawBackground(bgRec.ctx, {
+    background: 'frame',
+    image: rawImg,
+    view: { s: 1, tx: 0, ty: 0 },
+    dpr: 1,
+    docSize: { w: 10, h: 10 },
+    canvasW: 10,
+    canvasH: 10,
+  });
+  assert.equal(converted, 1);
+  assert.equal(bgRec.calls('drawImage')[0][1], fakeCanvas);
+
+  // 3) renderItems의 viewBounds 컬링은 화면 밖 항목을 건너뛴다
+  const itemIn = withBBox(stroke({ id: 'in', points: [{ x: 10, y: 10, p: 0.5 }, { x: 20, y: 20, p: 0.5 }] }));
+  const itemOut = withBBox(stroke({ id: 'out', points: [{ x: 500, y: 500, p: 0.5 }, { x: 520, y: 520, p: 0.5 }] }));
+  const cullRec = recorder();
+  const drawnCount = renderItems(cullRec.ctx, [itemIn, itemOut], {
+    background: 'frame',
+    view: { s: 1, tx: 0, ty: 0 },
+    dpr: 1,
+    canvasW: 100,
+    canvasH: 100,
+    viewBounds: { x: 0, y: 0, w: 100, h: 100 },
+  });
+  assert.equal(drawnCount, 1);
+  assert.equal(cullRec.calls('stroke').length, 1);
+});

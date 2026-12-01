@@ -536,6 +536,7 @@ pub struct MagnifierFrame {
     pub viewport: ink_domain::zoom::ViewportF,
     pub locked: bool,
     pub follow: ink_domain::zoom::FollowMode,
+    pub crisp_text: bool,
 }
 
 /// `Magnifier::pause` 결과 — 일시 정지 직후 배경 창이 화면에 남아 있는지.
@@ -582,6 +583,12 @@ pub trait Magnifier: Send {
     fn pause(&mut self) -> Result<PauseOutcome, String> {
         self.stop();
         Ok(PauseOutcome::StoppedFallback)
+    }
+    /// `ZoomDraw` 진입용 원자 스냅샷: 원본 프레임 복사와 일시 정지를 한 번에 수행한다.
+    fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
+        let frame = self.original_frame();
+        let outcome = self.pause();
+        (frame, outcome)
     }
     /// `DrawOverlay` 첫 페인트 커밋(`draw_ready`) 직후 동결 유지하던 배경 창을 숨긴다.
     fn hide_paused(&mut self) {}

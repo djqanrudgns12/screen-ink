@@ -212,9 +212,8 @@ impl InkService {
         }
         zoom::lock_view(&mut view);
         let (s, tx, ty) = zoom::to_draw_transform(&view, self.zoom.monitor_scale);
-        let frame = self.zoom.magnifier.original_frame();
         let t = Instant::now();
-        let pause_res = self.zoom.magnifier.pause();
+        let (frame, pause_res) = self.zoom.magnifier.pause_snapshot();
         let hide_ms = ms(t.elapsed());
         let (warm_paused, backdrop_visible) = match pause_res {
             Ok(PauseOutcome::FrozenBackdrop) => (true, true),
@@ -285,6 +284,7 @@ impl InkService {
 
         let next_session = self.session_seq + 1;
         let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+        let crisp_text = self.settings.bool("zoom.crispText");
         let share_compat = self.settings.bool("zoom.shareCompat");
         let frame = MagnifierFrame {
             session: next_session,
@@ -293,6 +293,7 @@ impl InkService {
             viewport: sus.view.viewport,
             locked: false,
             follow,
+            crisp_text,
         };
         let need_cold = !sus.warm_paused || share_compat != sus.share_compat;
         let mut resumed_warm = false;
@@ -347,6 +348,7 @@ impl InkService {
         self.zoom.last_tick = Some(Instant::now());
         self.zoom.last_sent = None;
         self.zoom.entered = Some(Instant::now());
+        self.zoom.ticks = 0;
         self.register_zoom_keys();
         self.island(self.zoom_island(sus.view.scale));
         self.emit_state();
@@ -420,6 +422,7 @@ impl InkService {
 
         let next_session = self.session_seq + 1;
         let share_compat = self.settings.bool("zoom.shareCompat");
+        let crisp_text = self.settings.bool("zoom.crispText");
         self.zoom.magnifier.set_share_compat(share_compat);
         let frame = MagnifierFrame {
             session: next_session,
@@ -428,6 +431,7 @@ impl InkService {
             viewport: view.viewport,
             locked: view.pan_state == PanState::Locked,
             follow,
+            crisp_text,
         };
         let t = Instant::now();
         if let Err(e) = self.zoom.magnifier.start_frame(monitor.bounds, frame) {
@@ -480,6 +484,7 @@ impl InkService {
             return;
         }
         self.zoom.magnifier.stop();
+        self.ports.overlay.set_keep_warm(false);
         self.unregister_zoom_keys();
         // 녹화 중이면 녹화 상태로 돌아간다(단계 6)
         self.mode = self.rest_mode();
@@ -628,6 +633,7 @@ impl InkService {
 
     /// 돋보기에 지금 원본·배율·연속 좌표·고정 상태. 돋보기가 스스로 멈췄으면 확대를 끝내고 `false`.
     fn push_view(&mut self, session: u64, view: LiveZoomView, follow: FollowMode) -> bool {
+        let crisp_text = self.settings.bool("zoom.crispText");
         let frame = MagnifierFrame {
             session,
             monitor_id: view.monitor_id,
@@ -635,6 +641,7 @@ impl InkService {
             viewport: view.viewport,
             locked: view.pan_state == PanState::Locked,
             follow,
+            crisp_text,
         };
         match self.zoom.magnifier.update_frame(frame) {
             Ok(()) => true,

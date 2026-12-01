@@ -259,6 +259,9 @@
   "page.zoom.followSub.pointer": "Smoothly moves toward where your cursor travels",
   "page.zoom.followSub.smooth": "Gently centers the view around your pointer",
   "page.zoom.followSub.instant": "Jumps immediately to cursor without smoothing",
+  "page.zoom.crispText": "Text sharpness boost",
+  "page.zoom.crispTextSub.crisp": "Crisp · Keeps small text and diagonal strokes sharp",
+  "page.zoom.crispTextSub.standard": "Standard · Smooth upscale without extra edge boost",
   "page.zoom.calloutTitle": "One-click draw & return while zoomed",
   "page.zoom.calloutSub": "Left-click while zoomed to draw at the current magnification, right-click to return to live zoom · Hold Shift+scroll to scroll windows underneath",
 

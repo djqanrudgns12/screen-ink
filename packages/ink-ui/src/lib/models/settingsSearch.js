@@ -320,6 +320,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     matchTexts: ['화면 공유 호환 모드', 'Screen-share compatibility'],
     keywords: ['실시간 확대', '화면 공유', '줌', '팀즈', '디스코드', '호환', 'share', 'compat'],
   },
+  {
+    id: 'zoom.crispText',
+    tab: 'zoom',
+    tabKey: 'settings.tab.zoom',
+    titleKo: '텍스트 선명도 보정',
+    titleEn: 'Text sharpness boost',
+    matchTexts: ['텍스트 선명도 보정', 'Text sharpness boost', '선명', '표준'],
+    keywords: ['선명', '화질', '글자', '텍스트', '흐림', '보정', '표준', '샤프닝', 'sharp', 'crisp', 'quality', 'blur', 'text', 'shader'],
+  },
 
   // ── 05 클립보드 붙이기 ──
   {

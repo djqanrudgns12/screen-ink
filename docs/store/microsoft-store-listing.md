@@ -1,7 +1,7 @@
 # Microsoft Store 등록 자료 (`D4`)
 
 - **작성·최신화**: 2026-12-01 (초안 2026-11-26)
-- **대상 버전**: `1.5.0.0` (Windows Store MSIX, `MsixStore`)
+- **대상 버전**: `1.5.1.0` (Windows Store MSIX, `MsixStore`)
 - **제출 형태**: Microsoft Partner Center 각 언어(`한국어`, `English`) 칸에 그대로 복사·붙여 넣기
 - **스토어 식별자 (`D1` 예약 완료)**: StoreID `9P6TXTXNCL95` · Identity `C9149C5D.ShookShok` · Publisher `CN=74815938-7ED7-44A4-A603-141D018D38FA` · 개인정보 URL `https://ink.ssamuniverse.com/privacy/`
 
@@ -124,16 +124,15 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 로그인·광고·통계 수집 없이 오프라인 동작(Store판 외부 통신 0건)
 ```
 
-### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.5.0.0 업데이트 시 붙여 넣기용)
+### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.5.1.0 업데이트 시 붙여 넣기용)
 
 ```text
-1.5.0 주요 업데이트 내용입니다.
+1.5.1 주요 업데이트 내용입니다.
 
-- 10종 칠판 템플릿과 스마트 고대비 엔진: 화이트보드·종이 노트·녹색·검정 칠판·청사진 10종과 배경 명도에 맞는 자동 펜 색상 추천을 추가했습니다.
-- 교실 타이머 4종 시계: 어퍼처·스플릿 플립·버니어·스위스 디자인과 정밀 알림음, 다중 창 및 캡처 제외 기능을 제공합니다.
-- 클립보드 붙이기 7종 테마: 텍스트·이미지·HEX 색 유형별 테마와 전역 토글(Alt+5·6), 안정화된 크기 맞춤을 적용했습니다.
-- 설정창 전면 리뉴얼과 실사진 사용 설명서 9종: 11개 탭 구성, 큰 글자(+2px) 모드, 설정 검색 및 실제 화면 가이드를 추가했습니다.
-- 캡처·녹화 화질 설정 및 확대 선명도 개선: PNG·JPG·WebP 저장과 화질·해상도 옵션, Alt+1/2 선명 확대 및 원클릭 판서 연동을 지원합니다.
+- Shader v3 글자·도표 선명 확대: 실시간 확대(Alt+2)와 판서 후 확대(Alt+1)에서 작은 글자와 가는 선의 계단·흐림 현상을 크게 줄였습니다.
+- 화면 확대 글자 보정 설정 추가: 설정의 화면 확대 화면에서 글자 선명하게 보정(선명 / 표준)을 바로 켜고 끌 수 있습니다.
+- 고배율 판서 획 정밀도와 반응 속도 개선: 확대 상태에서 그린 곡선과 코너를 더 또렷하게 유지하고, 초기 배경 표시 지연을 줄였습니다.
+- CPU·메모리 자원 최적화: 이벤트 기반 GPU 대기, 셰이더 사전 컴파일 캐시, 화면 자원 누수 방지로 장시간 수업에서도 안정적으로 동작합니다.
 ```
 
 ### 2.4 검색어 (`Keywords`, 7개 / 각 40자 이내 / 전체 고유 단어 8개 ≤ 21개)
@@ -193,16 +192,15 @@ Customize shortcuts with conflict warnings and export a reference PDF across mix
 Works 100% offline with zero telemetry, no accounts, and zero outbound requests in Store builds
 ```
 
-### 3.3 What's new in this version (1.5.0.0 submission text)
+### 3.3 What's new in this version (1.5.1.0 submission text)
 
 ```text
-What's new in ShookShok 1.5.0:
+What's new in ShookShok 1.5.1:
 
-- 10-template whiteboard with smart auto-contrast ink: Choose from porcelain whiteboards, ruled/grid papers, green/black chalkboards, and blueprint surfaces scaled cleanly for your display.
-- 4-face classroom timer: Aperture, Split-Flip, Vernier, and Swiss timers with lookahead audio alerts, multiple windows, and capture exclusion.
-- 7-theme clipboard pinning: Live theme previews, per-content styling, global visibility toggle (Alt+5/6), and crash-free sizing.
-- Settings v5 redesign & 9 photo guides: 11 organized tabs, Large (+2px) text scale, instant settings search, and illustrated tutorials.
-- Quality & zoom upgrades: PNG/JPG/WebP export presets, 1080p/720p recording options, sharper Shader v2 / WGC-DXGI zoom, and one-click zoom-to-draw handoff.
+- Shader v3 crisp magnification: Sharper text, thin lines, and diagrams during both live zoom (Alt+2) and frozen screen drawing zoom (Alt+1) across fractional zoom levels.
+- Crisp text sharpening toggle: Easily switch between Crisp and Standard zoom rendering in Settings > Magnification with live updates.
+- High-zoom drawing precision and faster startup: Preserves corners and curves at high magnification while eliminating RGBA CPU conversion delays on screen draw startup.
+- Stability and resource optimizations: Event-driven GPU wakeup, cached shader compilation, and D3D11/buffer leak fixes for smooth long-running classroom sessions.
 ```
 
 ### 3.4 Keywords (7 terms / max 40 chars each / 9 unique words ≤ 21)

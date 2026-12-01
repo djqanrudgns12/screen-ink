@@ -116,6 +116,7 @@ fn fields() -> &'static [Field] {
             f("board.lastDarkTemplate", Choice(&DARK_BOARD_TEMPLATES), json!("black-slate")),
             f("zoom.startScale", NumSet(&[1.2, 1.5, 1.8, 2.0, 2.5, 3.0]), json!(1.2)),
             f("zoom.follow", Choice(&["pointer", "smooth", "instant"]), json!("pointer")),
+            f("zoom.crispText", Bool, json!(true)),
             f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
             f("zoom.minimap", Bool, json!(true)),
             f("zoom.shareCompat", Bool, json!(false)),
@@ -1126,5 +1127,15 @@ mod tests {
         assert!(imported.str("update.inflight").contains("1.0.1"));
         assert!(imported.bool("update.coexistenceNotified"));
         assert!(imported.bool("update.auto"));
+    }
+
+    #[test]
+    fn 확대_텍스트_선명도_보정_기본값과_하위호환_검증() {
+        let old = json!({ "values": { "zoom.startScale": 1.5 }, "shortcuts": {} });
+        let (s, w) = Settings::from_data(&old, Platform::Win);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(s.bool("zoom.crispText"));
+        assert_eq!(validate("zoom.crispText", &json!(false)).unwrap(), json!(false));
+        assert!(validate("zoom.crispText", &json!("crisp")).is_err());
     }
 }

@@ -33,7 +33,7 @@ import { drawBoardSurface } from './boardSurface.js';
  * @property {(x: number, y: number) => void} lineTo
  * @property {(cx: number, cy: number, x: number, y: number) => void} quadraticCurveTo
  * @property {(x: number, y: number, rx: number, ry: number, rot: number, a0: number, a1: number) => void} ellipse
- * @property {() => void} stroke
+ * @property {(path?: any) => void} stroke
  * @property {() => void} fill
  * @property {(text: string, x: number, y: number) => void} fillText
  * @property {(text: string) => { width: number }} measureText
@@ -55,12 +55,13 @@ import { drawBoardSurface } from './boardSurface.js';
  * @typedef {Object} DrawOptions
  * @property {InkBackground} background
  * @property {boolean} [composite]   배경과 같은 캔버스(내보내기) — 밝은 바탕 형광펜 multiply
- * @property {CanvasImageSource | null} [image]  모자이크 원본(배경 정지 이미지)
+ * @property {any} [image]  모자이크 원본(배경 정지 이미지 또는 RawBgraImage)
  * @property {number} [imageScale]   배경 이미지 px / 문서 px
  * @property {number} [imageScaleX]  배경 이미지 X px / 문서 px
  * @property {number} [imageScaleY]  배경 이미지 Y px / 문서 px
- * @property {(w: number, h: number) => any} [createCanvas]  모자이크 축소 버퍼
+ * @property {(w: number, h: number) => any} [createCanvas]  모자이크/RawBgra 지연 변환 버퍼
  * @property {boolean} [minimalSafeOnly]  자동 고대비 보정 끔(흑/백 최소 안전 치환만)
+ * @property {boolean} [cachePath]  확정 획 Path2D 캐시 사용 여부
  */
 
 /** 칠판 바탕 대표 색(하위 호환 white/black 별칭 포함). */
@@ -75,6 +76,31 @@ export const SELECTION_COLOR = '#FF9F0A';
 export const HANDLE_SIZE_PX = 8;
 /** 빈 정지 이미지 자리(이미지가 아직 없을 때). */
 export const FRAME_PLACEHOLDER = '#2A2B2E';
+
+/** 확정 손획 Path2D 캐시 (실제 브라우저 2D 컨텍스트에서만 사용). */
+const strokePathCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+/**
+ * RawBgraImage(`kind === 'raw-bgra'`) 또는 일반 CanvasImageSource를 2D 그리기 가능 소스로 변환한다.
+ * @param {any} img
+ * @param {(w: number, h: number) => any} [createCanvas]
+ */
+export function resolveDrawableImage(img, createCanvas) {
+  if (!img) return null;
+  if (img.kind === 'raw-bgra') {
+    return typeof img.toCanvasSource === 'function' ? img.toCanvasSource(createCanvas) : null;
+  }
+  return img;
+}
+
+/**
+ * 두 사각형이 겹치는지 확인한다.
+ * @param {Rect} a
+ * @param {Rect} b
+ */
+function rectsIntersect(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
 
 /**
  * 표시 색: 보드 톤·배경 대비에 맞춰 비파괴 보정(어두운 보드 K→W, 밝은 보드 W→K, 저대비 리프트/싱크).
@@ -113,7 +139,7 @@ export function clearCanvas(ctx, w, h) {
  * 0층 배경: 정지 화면(frame) 또는 흰·검은 칠판.
  * WebGL2 층이 이미 정지 화면을 그렸으면(`o.skipFrameImage`) 투명하게 비워 아래 WebGL 캔버스가 보이게 한다.
  * @param {Ctx2D} ctx
- * @param {{ background: InkBackground, image?: CanvasImageSource | null, skipFrameImage?: boolean, view: ViewTransform, dpr: number, dprX?: number, dprY?: number, docSize: { w: number, h: number }, canvasW: number, canvasH: number }} o
+ * @param {{ background: InkBackground, image?: any, createCanvas?: (w: number, h: number) => any, skipFrameImage?: boolean, zoomLinked?: boolean, bgFailed?: boolean, view: ViewTransform, dpr: number, dprX?: number, dprY?: number, docSize: { w: number, h: number }, canvasW: number, canvasH: number }} o
  */
 export function drawBackground(ctx, o) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -136,13 +162,23 @@ export function drawBackground(ctx, o) {
     ctx.clearRect(0, 0, o.canvasW, o.canvasH);
     return;
   }
+  const drawable = resolveDrawableImage(o.image, o.createCanvas);
+  if (!drawable) {
+    if (o.zoomLinked && o.bgFailed) {
+      // 확대 연동(Alt+1) 중 배경 디코드 실패 시 아래 얼린 확대 화면을 가리지 않도록 투명 유지
+      ctx.clearRect(0, 0, o.canvasW, o.canvasH);
+      return;
+    }
+    ctx.fillStyle = FRAME_PLACEHOLDER;
+    ctx.fillRect(0, 0, o.canvasW, o.canvasH);
+    return;
+  }
   ctx.fillStyle = FRAME_PLACEHOLDER;
   ctx.fillRect(0, 0, o.canvasW, o.canvasH);
-  if (!o.image) return;
   const effDprX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
   const effDprY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effDprX;
-  const imgW = /** @type {any} */ (o.image).naturalWidth || /** @type {any} */ (o.image).width || 0;
-  const imgH = /** @type {any} */ (o.image).naturalHeight || /** @type {any} */ (o.image).height || 0;
+  const imgW = /** @type {any} */ (drawable).naturalWidth || /** @type {any} */ (drawable).width || 0;
+  const imgH = /** @type {any} */ (drawable).naturalHeight || /** @type {any} */ (drawable).height || 0;
   const docW = Math.max(1, o.docSize.w);
   const docH = Math.max(1, o.docSize.h);
   const stepX1 = Math.abs(imgW / (docW * effDprX) - 1) < 1e-4;
@@ -157,13 +193,13 @@ export function drawBackground(ctx, o) {
     stepY1;
   if (oneToOne) {
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(o.image, 0, 0, o.canvasW, o.canvasH);
+    ctx.drawImage(drawable, 0, 0, o.canvasW, o.canvasH);
     return;
   }
   ctx.setTransform(effDprX * o.view.s, 0, 0, effDprY * o.view.s, effDprX * o.view.tx, effDprY * o.view.ty);
   ctx.imageSmoothingEnabled = true;
   if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(o.image, 0, 0, o.docSize.w, o.docSize.h);
+  ctx.drawImage(drawable, 0, 0, o.docSize.w, o.docSize.h);
 }
 
 /**
@@ -257,6 +293,23 @@ export function drawStroke(ctx, item, o) {
   const varying = !marker && !item.dashed && pts.some((p) => Math.abs((p.p ?? 0.5) - p0) > 0.02);
   if (!varying) {
     ctx.lineWidth = item.width * (marker ? 1 : pressureMul(p0));
+    const canPath2D =
+      o.cachePath === true &&
+      strokePathCache &&
+      typeof Path2D === 'function' &&
+      typeof CanvasRenderingContext2D === 'function' &&
+      ctx instanceof CanvasRenderingContext2D;
+    if (canPath2D) {
+      let cached = strokePathCache.get(item);
+      if (!cached || cached.len !== pts.length) {
+        const p2d = new Path2D();
+        tracePath(/** @type {any} */ (p2d), pts);
+        cached = { len: pts.length, path: p2d };
+        strokePathCache.set(item, cached);
+      }
+      ctx.stroke(cached.path);
+      return;
+    }
     ctx.beginPath();
     tracePath(ctx, pts);
     ctx.stroke();
@@ -358,7 +411,8 @@ export function drawMosaic(ctx, item, o) {
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
   const block = Math.max(1, item.blockSize);
-  if (o.image && o.createCanvas) {
+  const drawable = resolveDrawableImage(o.image, o.createCanvas);
+  if (drawable && o.createCanvas) {
     const kx = o.imageScaleX ?? o.imageScale ?? 1;
     const ky = o.imageScaleY ?? o.imageScale ?? kx;
     const cw = Math.max(1, Math.ceil(item.w / block));
@@ -366,7 +420,7 @@ export function drawMosaic(ctx, item, o) {
     const small = o.createCanvas(cw, ch);
     const sctx = small.getContext('2d');
     sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(o.image, item.x * kx, item.y * ky, item.w * kx, item.h * ky, 0, 0, cw, ch);
+    sctx.drawImage(drawable, item.x * kx, item.y * ky, item.w * kx, item.h * ky, 0, 0, cw, ch);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(small, 0, 0, cw, ch, item.x, item.y, item.w, item.h);
     ctx.imageSmoothingEnabled = true;
@@ -395,17 +449,19 @@ export function drawItem(ctx, item, o) {
  * 1층 전체 다시 그리기(Undo·이동·확대·바탕 바뀜). 숨긴 항목(지우는 중·옮기는 중·고치는 글자)은 뺀다.
  * @param {Ctx2D} ctx
  * @param {ReadonlyArray<Item>} items
- * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, hidden?: ReadonlySet<string> }} o
+ * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, hidden?: ReadonlySet<string>, viewBounds?: Rect }} o
  */
 export function renderItems(ctx, items, o) {
   const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
   const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
   clearCanvas(ctx, o.canvasW, o.canvasH);
   setViewTransform(ctx, o.view, effX, effY);
+  const drawOpts = o.cachePath === false ? o : { ...o, cachePath: true };
   let drawn = 0;
   for (const it of items) {
     if (o.hidden?.has(it.id)) continue;
-    drawItem(ctx, it, o);
+    if (o.viewBounds && !rectsIntersect(it.bbox ?? itemBBox(it), o.viewBounds)) continue;
+    drawItem(ctx, it, drawOpts);
     drawn++;
   }
   return drawn;
@@ -562,10 +618,11 @@ export function renderDocument(ctx, doc, o = {}) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
+  const drawable = resolveDrawableImage(o.image, o.createCanvas);
   if (background === 'frame') {
     ctx.fillStyle = FRAME_PLACEHOLDER;
     ctx.fillRect(0, 0, doc.physSize.w, doc.physSize.h);
-    if (o.image) ctx.drawImage(o.image, 0, 0, doc.physSize.w, doc.physSize.h);
+    if (drawable) ctx.drawImage(drawable, 0, 0, doc.physSize.w, doc.physSize.h);
   } else {
     drawBoardSurface(ctx, {
       background,
@@ -580,15 +637,15 @@ export function renderDocument(ctx, doc, o = {}) {
     });
   }
   ctx.setTransform(kx, 0, 0, ky, 0, 0);
-  const imgW = /** @type {any} */ (o.image)?.naturalWidth || /** @type {any} */ (o.image)?.width || 0;
-  const imgH = /** @type {any} */ (o.image)?.naturalHeight || /** @type {any} */ (o.image)?.height || 0;
+  const imgW = /** @type {any} */ (drawable)?.naturalWidth || /** @type {any} */ (drawable)?.width || 0;
+  const imgH = /** @type {any} */ (drawable)?.naturalHeight || /** @type {any} */ (drawable)?.height || 0;
   const imageScaleX = imgW > 0 ? imgW / doc.docSize.w : kx;
   const imageScaleY = imgH > 0 ? imgH / doc.docSize.h : ky;
   /** @type {DrawOptions} */
   const opts = {
     background,
     composite: true,
-    image: o.image ?? null,
+    image: drawable ?? null,
     imageScale: kx,
     imageScaleX,
     imageScaleY,

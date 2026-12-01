@@ -34,3 +34,49 @@ test('세션이 끝난 뒤 비트맵이 도착해도 공유 버퍼와 비트맵�
   assert.deepEqual(released, [buffer]);
   assert.equal(close.mock.callCount(), 1);
 });
+
+test('bgra8 공유 버퍼는 createImageBitmap 없이 즉시 복사·해제하고 지연 2D RGBA(alpha=255) 변환을 제공한다', async (t) => {
+  const webview = new EventTarget();
+  const released = [];
+  webview.releaseBuffer = (buffer) => released.push(buffer);
+  globalThis.chrome = { webview };
+  t.after(() => {
+    delete globalThis.chrome;
+  });
+
+  const controller = new AbortController();
+  const pending = readDrawFrame(7, controller.signal, async () => {});
+  // BGRA: [B=10, G=20, R=30, A=0] -> GDI BitBlt alpha=0 케이스
+  const buffer = new Uint8Array([10, 20, 30, 0]).buffer;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 7, width: 1, height: 1, format: 'bgra8' },
+      getBuffer: () => buffer,
+    }),
+  );
+
+  const img = /** @type {any} */ (await pending);
+  assert.ok(img && img.kind === 'raw-bgra');
+  assert.equal(img.width, 1);
+  assert.equal(img.height, 1);
+  assert.deepEqual(Array.from(img.data), [10, 20, 30, 0]);
+  assert.deepEqual(released, [buffer]);
+
+  let putData = null;
+  const fakeCtx = {
+    createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    putImageData: (d) => {
+      putData = d.data;
+    },
+  };
+  const fakeCanvas = { width: 1, height: 1, getContext: () => fakeCtx };
+  const c1 = img.toCanvasSource(() => fakeCanvas);
+  const c2 = img.toCanvasSource(() => {
+    throw new Error('should use cache');
+  });
+  assert.equal(c1, fakeCanvas);
+  assert.equal(c2, fakeCanvas);
+  assert.deepEqual(Array.from(putData), [30, 20, 10, 255]);
+  img.close();
+  assert.equal(fakeCanvas.width, 0);
+});

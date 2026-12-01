@@ -194,6 +194,7 @@
   "meta.setting.timer.endSound": "종료 알림음",
   "meta.setting.timer.swissStepMode": "스위스 초침 1초 스텝",
   "meta.setting.timer.excludeFromCapture": "캡처·녹화 제외",
+  "meta.setting.zoom.crispText": "텍스트 선명도 보정",
   "meta.setting.zoom.cursorStyle": "커서 모양",
   "meta.setting.zoom.follow": "커서 따라가기",
   "meta.setting.zoom.minimap": "위치 지도 보이기",

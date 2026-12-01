@@ -13,7 +13,7 @@
    */
   let { client } = $props();
 
-  let version = $state('1.5.0');
+  let version = $state('1.5.1');
   let appChannel = $state('');
   let updateState = $state(/** @type {Record<string, any> | null} */ (null));
   let checkingUpdate = $state(false);
@@ -115,7 +115,7 @@
     let alive = true;
     c.getState().then((s) => {
       if (!alive) return;
-      version = s.version ?? '1.5.0';
+      version = s.version ?? '1.5.1';
       appChannel = s.channel ?? '';
       updateState = s.update ?? null;
     });

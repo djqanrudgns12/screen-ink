@@ -1,8 +1,8 @@
 //! 고화질 실시간 확대(Alt+2) GPU 파이프라인(WGC → DXGI Desktop Duplication → WinMagnifier 3단 폴백).
 //!
-//! - **Shader v2 (`ZoomShaderUniforms` 80B)**:
+//! - **Shader v3 (`ZoomShaderUniforms` 80B)**:
 //!   - 1.0× 픽셀 격자 정렬 구간은 `FLAG_PASSTHROUGH` 0-LSB 패스스루.
-//!   - 확대(`step <= 1.0`)는 1패스 Sharp-Bilinear(링잉 0, ClearType RGB 보존).
+//!   - 확대(`step <= 1.0`)는 `zoom.crispText`에 따라 `CrispV3`(4×4 위상 압축 + 구조 텐서 대각선 이방성 + 1패스 Luma-Only 대비 복원, 링잉 0 · 추가 색차 0) 또는 `StandardCubic`(Clamped Catmull-Rom)을 사용한다.
 //!   - 축소(`step > 1.0`)는 축별 Area/Box 필터 + `d_max ∈ [1.0, 1.25]` sRGB↔Linear 연속 혼합.
 //!   - HDR(`RGBA16F` scRGB) 입력에는 C1-연속 0.85 shoulder 톤매핑(`FLAG_HDR_TONEMAP`)을 적용한다.
 //! - **3단 백엔드**: 일반 모드에서는 `WGC(borderless)` → `DXGI OutputDuplication` → `WinMagnifier` 순으로 시도하고,
@@ -13,7 +13,7 @@
 use crate::dxgi_duplication::{create_device_for_monitor, CachedSurface, DxgiAcquire, DxgiDuplicator};
 use crate::magnifier::{should_hide_system_cursor, spawn_mouse_hook, HookFn, MouseHook, WinMagnifier, ZoomHookEvent};
 use crate::zoom_policy::{
-    self, build_win_shader_uniforms, compute_wgc_resume_floor, needs_hud_pointer_for, qpc_to_100ns, select_win_backend, update_pending_present,
+    self, build_win_shader_uniforms_v3, compute_wgc_resume_floor, needs_hud_pointer_for, qpc_to_100ns, select_win_backend, update_pending_present,
     wgc_frame_is_fresh, PrimaryGpuChoice, WinZoomBackend,
 };
 use ink_app::{Frame, Magnifier, MagnifierFrame, PauseOutcome};
@@ -22,7 +22,7 @@ use ink_domain::zoom::{FollowMode, ViewportF};
 use ink_domain::zoom_filter::ZoomShaderUniforms;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::core::{IInspectable, Interface, BOOL, HSTRING, PCSTR};
@@ -51,7 +51,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Threading::WaitForSingleObjectEx;
+use windows::Win32::System::Threading::{SetEvent, WaitForSingleObjectEx};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
@@ -66,7 +66,8 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_millis(800);
 const CMD_WAIT: Duration = Duration::from_millis(1200);
 const READBACK_WAIT: Duration = Duration::from_millis(250);
 const WATCHDOG: Duration = Duration::from_secs(3);
-const IDLE_SLEEP: Duration = Duration::from_millis(8);
+const IDLE_WAKE_MS: u32 = 250;
+const PAUSED_WAKE_MS: u32 = 500;
 const RESUME_FRESH_DEADLINE: Duration = Duration::from_millis(200);
 const WGC_CLASS: windows::core::PCWSTR = windows::core::w!("ScreenInkWgcMagnifierHost");
 
@@ -137,6 +138,131 @@ float3 load_px(int2 p, int2 max_p) {
     return c;
 }
 
+float luma709(float3 c) {
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+float smoothstep01(float x) {
+    float t = clamp(x, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+float4 cr_weights(float f) {
+    float f2 = f * f;
+    float f3 = f2 * f;
+    return float4(
+        -0.5 * f + f2 - 0.5 * f3,
+        1.0 - 2.5 * f2 + 1.5 * f3,
+        0.5 * f + 2.0 * f2 - 1.5 * f3,
+        -0.5 * f2 + 0.5 * f3
+    );
+}
+
+float3 sample_patch(float3 p[16], float qx, float qy) {
+    float sx = clamp(qx, 0.0, 2.9999);
+    float sy = clamp(qy, 0.0, 2.9999);
+    int ix0 = int(floor(sx));
+    int iy0 = int(floor(sy));
+    float fxp = sx - float(ix0);
+    float fyp = sy - float(iy0);
+    int r0 = iy0 * 4 + ix0;
+    int r1 = (iy0 + 1) * 4 + ix0;
+    float3 top = lerp(p[r0], p[r0 + 1], fxp);
+    float3 bot = lerp(p[r1], p[r1 + 1], fxp);
+    return lerp(top, bot, fyp);
+}
+
+float3 upscale_v3(int2 base_i, float2 f, float2 d, int2 max_p) {
+    float3 p[16];
+    float y[16];
+    [unroll]
+    for (int r = 0; r < 4; r++) {
+        [unroll]
+        for (int c = 0; c < 4; c++) {
+            int idx = r * 4 + c;
+            float3 rgb = load_px(base_i + int2(c - 1, r - 1), max_p);
+            p[idx] = rgb;
+            y[idx] = luma709(rgb);
+        }
+    }
+    float3 lo = min(min(p[5], p[6]), min(p[9], p[10]));
+    float3 hi = max(max(p[5], p[6]), max(p[9], p[10]));
+    float4 rx = cr_weights(f.x);
+    float4 ry = cr_weights(f.y);
+    float3 row0 = p[0] * rx.x + p[1] * rx.y + p[2] * rx.z + p[3] * rx.w;
+    float3 row1 = p[4] * rx.x + p[5] * rx.y + p[6] * rx.z + p[7] * rx.w;
+    float3 row2 = p[8] * rx.x + p[9] * rx.y + p[10] * rx.z + p[11] * rx.w;
+    float3 row3 = p[12] * rx.x + p[13] * rx.y + p[14] * rx.z + p[15] * rx.w;
+    float3 b_cubic = clamp(row0 * ry.x + row1 * ry.y + row2 * ry.z + row3 * ry.w, lo, hi);
+    if ((flags & 16u) == 0u) {
+        return b_cubic;
+    }
+
+    float y_lo = min(min(y[5], y[6]), min(y[9], y[10]));
+    float y_hi = max(max(y[5], y[6]), max(y[9], y[10]));
+    float contrast = y_hi - y_lo;
+    float edge_w = smoothstep01((contrast - 0.08) / 0.27);
+    float photo_w = smoothstep01((contrast - 0.05) / 0.25);
+
+    float wx = max(1e-5, d.x * (1.0 - 0.52 * edge_w));
+    float wy = max(1e-5, d.y * (1.0 - 0.52 * edge_w));
+    float ux0 = clamp((f.x - 0.5) / wx + 0.5, 0.0, 1.0);
+    float uy0 = clamp((f.y - 0.5) / wy + 0.5, 0.0, 1.0);
+    float ux = lerp(ux0, smoothstep01(ux0), edge_w);
+    float uy = lerp(uy0, smoothstep01(uy0), edge_w);
+    float3 b_sharp = lerp(lerp(p[5], p[6], ux), lerp(p[9], p[10], ux), uy);
+    float3 b_axis = lerp(b_cubic, b_sharp, photo_w);
+
+    float gx11 = 0.5 * (y[6] - y[4]);
+    float gy11 = 0.5 * (y[9] - y[1]);
+    float gx12 = 0.5 * (y[7] - y[5]);
+    float gy12 = 0.5 * (y[10] - y[2]);
+    float gx21 = 0.5 * (y[10] - y[8]);
+    float gy21 = 0.5 * (y[13] - y[5]);
+    float gx22 = 0.5 * (y[11] - y[9]);
+    float gy22 = 0.5 * (y[14] - y[6]);
+
+    float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
+    float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
+    float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
+    float gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
+    float gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
+    float g2 = gx * gx + gy * gy;
+    float len_g = sqrt(g2 + 1e-8);
+    float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy) / (jxx + jyy + 1e-5);
+    float denom_diag = g2 + 1e-5;
+    float diag_sin2 = (4.0 * gx * gx * gy * gy) / (denom_diag * denom_diag);
+    float saddle = clamp(1.0 - 1.5 * min(abs(y[5] - y[10]), abs(y[6] - y[9])) / (contrast + 1e-4), 0.0, 1.0);
+    float grad_gate = smoothstep01((len_g - 0.02) / 0.10);
+    float w_diag = clamp(coh * diag_sin2 * saddle * edge_w * grad_gate, 0.0, 0.85);
+
+    float tx = -gy / len_g;
+    float ty = gx / len_g;
+    float qx0 = 1.0 + f.x;
+    float qy0 = 1.0 + f.y;
+    float3 pc = sample_patch(p, qx0, qy0);
+    float3 pp = sample_patch(p, qx0 + 0.45 * tx, qy0 + 0.45 * ty);
+    float3 pm = sample_patch(p, qx0 - 0.45 * tx, qy0 - 0.45 * ty);
+    float3 b_tan = 0.5 * pc + 0.25 * pp + 0.25 * pm;
+    float3 b_diag = clamp(lerp(b_cubic, b_tan, 0.65), lo, hi);
+    float3 base_rgb = clamp(lerp(b_axis, b_diag, w_diag), lo, hi);
+
+    if (cas_strength <= 0.0) {
+        return base_rgb;
+    }
+    float y_b = luma709(base_rgb);
+    float y_ring = 0.125 * (y[1] + y[2] + y[4] + y[7] + y[8] + y[11] + y[13] + y[14]);
+    float y_mid = 0.5 * (y_lo + y_hi);
+    float y_extr = y_b < y_mid ? y_lo : y_hi;
+    float y_hp = clamp(y_b + (y_b - y_ring), y_lo, y_hi);
+    float y_sharp = 0.5 * y_hp + 0.5 * y_extr;
+    float raw_delta = cas_strength * (y_sharp - y_b);
+    float d_min = min(0.0, max(lo.r - base_rgb.r, max(lo.g - base_rgb.g, lo.b - base_rgb.b)));
+    float d_max = max(0.0, min(hi.r - base_rgb.r, min(hi.g - base_rgb.g, hi.b - base_rgb.b)));
+    float delta = clamp(raw_delta, d_min, d_max);
+    return clamp(base_rgb + float3(delta, delta, delta), lo, hi);
+}
+
 void axis_taps(float axis_origin, float d, float j, out int i0, out int count, out float w[16]) {
     for (int k = 0; k < 16; k++) w[k] = 0.0;
     if (d <= 1.0) {
@@ -191,6 +317,9 @@ float4 ps_main(VSOut i) : SV_TARGET {
         float2 t = origin + (out_f + 0.5) * step - 0.5;
         int2 b = int2(floor(t));
         float2 f = t - float2(b);
+        if ((flags & 48u) != 0u) {
+            return float4(upscale_v3(b, f, step, max_p), 1.0);
+        }
         float2 u = clamp((f - 0.5) / max(step, float2(1e-6, 1e-6)) + 0.5, 0.0, 1.0);
         float3 c00 = load_px(b, max_p);
         float3 c10 = load_px(b + int2(1, 0), max_p);
@@ -256,30 +385,106 @@ enum Cmd {
     Stop,
     ReadFrame { reply: mpsc::Sender<Option<Frame>> },
     Pause { reply: mpsc::Sender<Result<(), String>> },
+    PauseSnapshot { monitor_id: u32, reply: mpsc::Sender<Option<Frame>> },
     HidePaused { reply: mpsc::Sender<()> },
-    ResumeVisual { vp: ViewportF, overlay_hwnd: isize, reply: mpsc::Sender<Result<(), String>> },
-    FinishResume { vp: ViewportF, reply: mpsc::Sender<Result<u32, String>> },
+    ResumeVisual { vp: ViewportF, crisp_text: bool, overlay_hwnd: isize, reply: mpsc::Sender<Result<(), String>> },
+    FinishResume { vp: ViewportF, crisp_text: bool, reply: mpsc::Sender<Result<u32, String>> },
+}
+
+struct WakeEvent(HANDLE);
+
+// SAFETY: Win32 Auto-Reset Event 핸들은 스레드 간 SetEvent/WaitForSingleObjectEx 공유가 안전하며,
+// 마지막 `Arc<WakeEvent>` 소유자가 `Drop`될 때 단 1회 `CloseHandle`된다.
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> Self {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateEventW(
+                lp_event_attributes: *const c_void,
+                b_manual_reset: i32,
+                b_initial_state: i32,
+                lp_name: *const u16,
+            ) -> *mut c_void;
+        }
+        let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        Self(HANDLE(h))
+    }
+
+    fn signal(&self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.0);
+            }
+        }
+    }
+
+    fn wait(&self, timeout_ms: u32) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = WaitForSingleObjectEx(self.0, timeout_ms, false);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+        }
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+            self.0 = HANDLE::default();
+        }
+    }
 }
 
 struct SharedState {
     viewport: Mutex<(ViewportF, Instant)>,
     cmds: Mutex<Vec<Cmd>>,
+    crisp_text: AtomicBool,
+    wake: Arc<WakeEvent>,
     lost: AtomicBool,
     stop: AtomicBool,
 }
 
 impl SharedState {
-    fn new(vp: ViewportF) -> Self {
+    fn new(vp: ViewportF, crisp_text: bool) -> Self {
         Self {
             viewport: Mutex::new((vp, Instant::now())),
             cmds: Mutex::new(Vec::new()),
+            crisp_text: AtomicBool::new(crisp_text),
+            wake: Arc::new(WakeEvent::new()),
             lost: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         }
     }
 
     fn set_viewport(&self, vp: ViewportF) {
-        *self.viewport.lock().unwrap_or_else(|e| e.into_inner()) = (vp, Instant::now());
+        let changed = {
+            let mut g = self.viewport.lock().unwrap_or_else(|e| e.into_inner());
+            let c = vp_differs(Some(g.0), vp);
+            *g = (vp, Instant::now());
+            c
+        };
+        if changed {
+            self.wake.signal();
+        }
+    }
+
+    fn set_crisp_text(&self, crisp: bool) {
+        let prev = self.crisp_text.swap(crisp, Ordering::SeqCst);
+        if prev != crisp {
+            self.wake.signal();
+        }
+    }
+
+    fn crisp_text(&self) -> bool {
+        self.crisp_text.load(Ordering::SeqCst)
     }
 
     fn latest(&self) -> (ViewportF, Instant) {
@@ -288,6 +493,7 @@ impl SharedState {
 
     fn push_cmd(&self, c: Cmd) {
         self.cmds.lock().unwrap_or_else(|e| e.into_inner()).push(c);
+        self.wake.signal();
     }
 
     fn drain_cmds(&self) -> Vec<Cmd> {
@@ -353,6 +559,31 @@ fn find_hmonitor(target: PhysRect) -> Option<HMONITOR> {
     // SAFETY: 좌표로 가장 가까운 모니터 핸들을 질의한다.
     let h = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     (!h.is_invalid()).then_some(h)
+}
+
+/// 지정 모니터의 현재 주사율(Hz)을 조회한다. 조회 실패 시 60을 돌려준다.
+pub fn monitor_refresh_hz(monitor: PhysRect) -> u32 {
+    let Some(hm) = find_hmonitor(monitor) else {
+        return 60;
+    };
+    unsafe {
+        let mut info: windows_sys::Win32::Graphics::Gdi::MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFOEXW>() as u32;
+        if windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hm.0 as _, &mut info as *mut _ as *mut _) == 0 {
+            return 60;
+        }
+        let mut dm: windows_sys::Win32::Graphics::Gdi::DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::DEVMODEW>() as u16;
+        if windows_sys::Win32::Graphics::Gdi::EnumDisplaySettingsW(
+            info.szDevice.as_ptr(),
+            windows_sys::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS,
+            &mut dm,
+        ) == 0
+        {
+            return 60;
+        }
+        dm.dmDisplayFrequency.clamp(30, 360)
+    }
 }
 
 unsafe extern "system" fn wgc_host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -479,16 +710,15 @@ impl GpuPresenter {
         unsafe { device.CreateRenderTargetView(&backbuf, None, Some(&mut rtv)) }.map_err(hr("CreateRenderTargetView"))?;
         let rtv = rtv.ok_or("RTV missing")?;
 
-        let vs_blob = compile_shader("vs_main", "vs_5_0")?;
-        let ps_blob = compile_shader("ps_main", "ps_5_0")?;
+        let (vs_bytes, ps_bytes, shader_ms) = cached_shader_blobs_timed()?;
         let mut vs = None;
         let mut ps = None;
         unsafe {
             device
-                .CreateVertexShader(blob_bytes(&vs_blob), None, Some(&mut vs))
+                .CreateVertexShader(vs_bytes, None, Some(&mut vs))
                 .map_err(hr("CreateVertexShader"))?;
             device
-                .CreatePixelShader(blob_bytes(&ps_blob), None, Some(&mut ps))
+                .CreatePixelShader(ps_bytes, None, Some(&mut ps))
                 .map_err(hr("CreatePixelShader"))?;
         }
         let vs = vs.ok_or("vs missing")?;
@@ -508,6 +738,7 @@ impl GpuPresenter {
 
         guard.waitable = None;
         guard.hwnd = None;
+        log::debug!("gpu presenter created (shader={shader_ms:.1}ms)");
 
         Ok(Self {
             monitor,
@@ -532,13 +763,13 @@ impl GpuPresenter {
         unsafe { WaitForSingleObjectEx(self.waitable, timeout_ms, false) == WAIT_OBJECT_0 }
     }
 
-    fn render(&self, vp: ViewportF, out_w: u32, out_h: u32) -> Result<(), windows::core::Error> {
+    fn render(&self, vp: ViewportF, out_w: u32, out_h: u32, crisp_text: bool) -> Result<(), windows::core::Error> {
         let Some(ref surf) = self.cached else {
             return Ok(());
         };
         let mw = self.monitor.w.max(1) as u32;
         let mh = self.monitor.h.max(1) as u32;
-        let uniforms = build_win_shader_uniforms(vp, (mw, mh), (surf.w, surf.h), (out_w, out_h), (mw, mh), surf.is_hdr());
+        let uniforms = build_win_shader_uniforms_v3(vp, (surf.w, surf.h), (surf.w, surf.h), (out_w, out_h), (mw, mh), surf.is_hdr(), crisp_text);
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(&self.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
@@ -664,29 +895,51 @@ impl GpuPresenter {
         }
     }
 
-    fn close(self) {
+    fn cleanup(&mut self) {
+        self.cached = None;
+        self.staging = None;
         unsafe {
             if !self.waitable.is_invalid() {
                 let _ = CloseHandle(self.waitable);
+                self.waitable = HANDLE::default();
             }
-            let _ = DestroyWindow(self.hwnd);
+            if !self.hwnd.is_invalid() && !self.hwnd.0.is_null() {
+                let _ = DestroyWindow(self.hwnd);
+                self.hwnd = HWND::default();
+            }
         }
+    }
+
+    fn clear_session_surfaces(&mut self) {
+        self.cached = None;
+        self.staging = None;
+    }
+
+    fn close(mut self) {
+        self.cleanup();
     }
 }
 
-struct WgcPipeline {
-    presenter: GpuPresenter,
+impl Drop for GpuPresenter {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+struct WgcCaptureSession {
     winrt: IDirect3DDevice,
     item: GraphicsCaptureItem,
     closed_token: i64,
     closed: Arc<AtomicBool>,
     pool: Direct3D11CaptureFramePool,
+    frame_arrived_token: i64,
     pool_size: windows::Graphics::SizeInt32,
     session: GraphicsCaptureSession,
 }
 
 struct WgcSessionGuard {
     item: Option<(GraphicsCaptureItem, i64)>,
+    pool_arrived: Option<(Direct3D11CaptureFramePool, i64)>,
     pool: Option<Direct3D11CaptureFramePool>,
     session: Option<GraphicsCaptureSession>,
 }
@@ -695,6 +948,9 @@ impl Drop for WgcSessionGuard {
     fn drop(&mut self) {
         if let Some((item, tok)) = self.item.take() {
             let _ = item.RemoveClosed(tok);
+        }
+        if let Some((pool, tok)) = self.pool_arrived.take() {
+            let _ = pool.RemoveFrameArrived(tok);
         }
         if let Some(s) = self.session.take() {
             let _ = s.Close();
@@ -705,8 +961,8 @@ impl Drop for WgcSessionGuard {
     }
 }
 
-impl WgcPipeline {
-    fn create(monitor: PhysRect) -> Result<Self, String> {
+impl WgcCaptureSession {
+    fn open(monitor: PhysRect, device: &ID3D11Device, wake: Arc<WakeEvent>) -> Result<Self, String> {
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err("wgc capture unsupported".into());
         }
@@ -714,16 +970,15 @@ impl WgcPipeline {
             return Err("wgc borderless denied".into());
         }
         let hmon = find_hmonitor(monitor).ok_or("hmonitor not found")?;
-        let mon_dev = create_device_for_monitor(hmon)?;
-        let dxgi_dev: IDXGIDevice = mon_dev.device.cast().map_err(hr("IDXGIDevice"))?;
+        let dxgi_dev: IDXGIDevice = device.cast().map_err(hr("IDXGIDevice"))?;
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev) }
             .map_err(hr("CreateDirect3D11DeviceFromDXGIDevice"))?
             .cast()
             .map_err(hr("IDirect3DDevice"))?;
 
-        let presenter = GpuPresenter::create(monitor, mon_dev.device, mon_dev.context)?;
         let mut guard = WgcSessionGuard {
             item: None,
+            pool_arrived: None,
             pool: None,
             session: None,
         };
@@ -732,9 +987,11 @@ impl WgcPipeline {
         let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(hmon) }.map_err(hr("CreateForMonitor"))?;
         let closed = Arc::new(AtomicBool::new(false));
         let closed_flag = closed.clone();
+        let closed_wake = wake.clone();
         let closed_token = item
             .Closed(&TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
                 closed_flag.store(true, Ordering::SeqCst);
+                closed_wake.signal();
                 Ok(())
             }))
             .map_err(hr("GraphicsCaptureItem::Closed"))?;
@@ -742,6 +999,14 @@ impl WgcPipeline {
         let size = item.Size().map_err(hr("Size"))?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).map_err(hr("FramePool"))?;
         guard.pool = Some(pool.clone());
+        let arrived_wake = wake;
+        let frame_arrived_token = pool
+            .FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
+                arrived_wake.signal();
+                Ok(())
+            }))
+            .map_err(hr("FrameArrived"))?;
+        guard.pool_arrived = Some((pool.clone(), frame_arrived_token));
         let session = pool.CreateCaptureSession(&item).map_err(hr("Session"))?;
         guard.session = Some(session.clone());
         session.SetIsBorderRequired(false).map_err(hr("SetIsBorderRequired"))?;
@@ -751,22 +1016,23 @@ impl WgcPipeline {
         session.StartCapture().map_err(hr("StartCapture"))?;
 
         guard.item = None;
+        guard.pool_arrived = None;
         guard.session = None;
         guard.pool = None;
 
         Ok(Self {
-            presenter,
             winrt,
             item,
             closed_token,
             closed,
             pool,
+            frame_arrived_token,
             pool_size: size,
             session,
         })
     }
 
-    fn drain_latest_frame(&mut self, min_ts_100ns: i64, qpf: i64, last_ts: &mut Option<(i64, i64)>) -> Result<bool, String> {
+    fn drain_latest_frame(&mut self, presenter: &mut GpuPresenter, min_ts_100ns: i64, qpf: i64, last_ts: &mut Option<(i64, i64)>) -> Result<bool, String> {
         let mut latest: Option<(Direct3D11CaptureFrame, i64)> = None;
         loop {
             match self.pool.TryGetNextFrame() {
@@ -793,19 +1059,19 @@ impl WgcPipeline {
         let Some((frame, _)) = latest else {
             return Ok(false);
         };
-        let cs_res = self.copy_frame(&frame);
+        let cs_res = Self::copy_frame(presenter, &frame);
         let _ = frame.Close();
-        let cs = cs_res?;
+        let (cs, copied) = cs_res?;
         if cs.Width > 0 && cs.Height > 0 && (cs.Width != self.pool_size.Width || cs.Height != self.pool_size.Height) {
             self.pool
                 .Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, cs)
                 .map_err(hr("FramePool::Recreate"))?;
             self.pool_size = cs;
         }
-        Ok(true)
+        Ok(copied)
     }
 
-    fn copy_frame(&mut self, frame: &Direct3D11CaptureFrame) -> Result<windows::Graphics::SizeInt32, String> {
+    fn copy_frame(presenter: &mut GpuPresenter, frame: &Direct3D11CaptureFrame) -> Result<(windows::Graphics::SizeInt32, bool), String> {
         let cs = frame.ContentSize().map_err(hr("ContentSize"))?;
         let surface = frame.Surface().map_err(hr("Surface"))?;
         let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(hr("cast"))?;
@@ -815,28 +1081,23 @@ impl WgcPipeline {
         let cw = (cs.Width.max(0) as u32).min(desc.Width);
         let ch = (cs.Height.max(0) as u32).min(desc.Height);
         if cw == 0 || ch == 0 {
-            return Ok(cs);
+            return Ok((cs, false));
         }
-        CachedSurface::ensure(&mut self.presenter.cached, &self.presenter.device, cw, ch, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        let Some(ref dst) = self.presenter.cached else { return Ok(cs) };
+        CachedSurface::ensure(&mut presenter.cached, &presenter.device, cw, ch, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        let Some(ref dst) = presenter.cached else { return Ok((cs, false)) };
         let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: cw, bottom: ch, back: 1 };
         unsafe {
-            self.presenter.context.CopySubresourceRegion(&dst.tex, 0, 0, 0, 0, &src, 0, Some(&bx));
+            presenter.context.CopySubresourceRegion(&dst.tex, 0, 0, 0, 0, &src, 0, Some(&bx));
         }
-        Ok(cs)
+        Ok((cs, true))
     }
 
     fn close(self) {
         let _ = self.item.RemoveClosed(self.closed_token);
+        let _ = self.pool.RemoveFrameArrived(self.frame_arrived_token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
-        self.presenter.close();
         drop(self.winrt);
-    }
-
-    fn hide_and_close(self) {
-        self.presenter.hide();
-        self.close();
     }
 }
 
@@ -864,6 +1125,36 @@ impl DxgiPipeline {
         self.presenter.hide();
         self.close();
     }
+}
+
+type ShaderBlobs = Result<(Vec<u8>, Vec<u8>), String>;
+static SHADER_BLOBS: OnceLock<ShaderBlobs> = OnceLock::new();
+
+fn cached_shader_blobs_timed() -> Result<(&'static [u8], &'static [u8], f64), String> {
+    let t = Instant::now();
+    let res = SHADER_BLOBS.get_or_init(|| {
+        let vs_blob = compile_shader("vs_main", "vs_5_0")?;
+        let ps_blob = compile_shader("ps_main", "ps_5_0")?;
+        Ok((blob_bytes(&vs_blob).to_vec(), blob_bytes(&ps_blob).to_vec()))
+    });
+    match res {
+        Ok((vs, ps)) => Ok((vs.as_slice(), ps.as_slice(), t.elapsed().as_secs_f64() * 1000.0)),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+/// 앱 시작 시 백그라운드에서 HLSL SM5 셰이더를 1회 사전 컴파일해 첫 `Alt+2` 진입 지연을 없앤다.
+pub fn prewarm_shader_blobs() {
+    if SHADER_BLOBS.get().is_some() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("ink-shader-prewarm".into()).spawn(|| {
+        let t = Instant::now();
+        match cached_shader_blobs_timed() {
+            Ok((vs, ps, _)) => log::debug!("hlsl shader v3 prewarmed ({:.1}ms, vs={}B, ps={}B)", t.elapsed().as_secs_f64() * 1000.0, vs.len(), ps.len()),
+            Err(e) => log::warn!("hlsl shader prewarm failed: {e}"),
+        }
+    });
 }
 
 fn compile_shader(entry: &str, target: &str) -> Result<windows::Win32::Graphics::Direct3D::ID3DBlob, String> {
@@ -936,9 +1227,10 @@ impl GpuWorkerLive {
         label: &'static str,
         thread_name: &'static str,
         vp: ViewportF,
+        crisp_text: bool,
         spawn: impl FnOnce(Arc<SharedState>, mpsc::Sender<Result<isize, String>>, mpsc::Sender<()>, mpsc::Sender<()>) + Send + 'static,
     ) -> Result<Self, String> {
-        let shared = Arc::new(SharedState::new(vp));
+        let shared = Arc::new(SharedState::new(vp, crisp_text));
         let (init_tx, init_rx) = mpsc::channel::<Result<isize, String>>();
         let (hide_tx, hide_rx) = mpsc::channel::<()>();
         let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -958,6 +1250,7 @@ impl GpuWorkerLive {
             }),
             Ok(Err(e)) => {
                 shared.stop.store(true, Ordering::SeqCst);
+                shared.wake.signal();
                 let _ = join.join();
                 Err(e)
             }
@@ -970,10 +1263,11 @@ impl GpuWorkerLive {
         }
     }
 
-    fn update_vp(&self, vp: ViewportF) -> Result<(), String> {
+    fn update_frame(&self, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         if self.shared.lost.load(Ordering::SeqCst) {
             return Err(format!("{} lost", self.label));
         }
+        self.shared.set_crisp_text(crisp_text);
         self.shared.set_viewport(vp);
         Ok(())
     }
@@ -996,27 +1290,39 @@ impl GpuWorkerLive {
         rx.recv_timeout(CMD_WAIT).map_err(|_| format!("{} pause timed out", self.label))?
     }
 
+    fn pause_snapshot(&self, monitor_id: u32) -> (Option<Frame>, Result<(), String>) {
+        if self.shared.lost.load(Ordering::SeqCst) {
+            return (None, Err(format!("{} lost", self.label)));
+        }
+        let (tx, rx) = mpsc::channel();
+        self.shared.push_cmd(Cmd::PauseSnapshot { monitor_id, reply: tx });
+        match rx.recv_timeout(CMD_WAIT) {
+            Ok(frame) => (frame, Ok(())),
+            Err(_) => (None, Err(format!("{} pause_snapshot timed out", self.label))),
+        }
+    }
+
     fn hide_paused(&self) {
         let (tx, rx) = mpsc::channel();
         self.shared.push_cmd(Cmd::HidePaused { reply: tx });
         let _ = rx.recv_timeout(Duration::from_millis(200));
     }
 
-    fn resume_visual(&self, vp: ViewportF, overlay_hwnd: isize) -> Result<(), String> {
+    fn resume_visual(&self, vp: ViewportF, crisp_text: bool, overlay_hwnd: isize) -> Result<(), String> {
         if self.shared.lost.load(Ordering::SeqCst) {
             return Err(format!("{} lost", self.label));
         }
         let (tx, rx) = mpsc::channel();
-        self.shared.push_cmd(Cmd::ResumeVisual { vp, overlay_hwnd, reply: tx });
+        self.shared.push_cmd(Cmd::ResumeVisual { vp, crisp_text, overlay_hwnd, reply: tx });
         rx.recv_timeout(CMD_WAIT).map_err(|_| format!("{} resume visual timed out", self.label))?
     }
 
-    fn finish_resume(&self, vp: ViewportF) -> Result<u32, String> {
+    fn finish_resume(&self, vp: ViewportF, crisp_text: bool) -> Result<u32, String> {
         if self.shared.lost.load(Ordering::SeqCst) {
             return Err(format!("{} lost", self.label));
         }
         let (tx, rx) = mpsc::channel();
-        self.shared.push_cmd(Cmd::FinishResume { vp, reply: tx });
+        self.shared.push_cmd(Cmd::FinishResume { vp, crisp_text, reply: tx });
         rx.recv_timeout(CMD_WAIT).map_err(|_| format!("{} finish resume timed out", self.label))?
     }
 
@@ -1042,9 +1348,74 @@ impl GpuWorkerLive {
     }
 }
 
-/// WGC + D3D11 Shader v2 돋보기.
+enum WgcHostCmd {
+    Start {
+        monitor: PhysRect,
+        vp: ViewportF,
+        shared: Arc<SharedState>,
+        init_tx: mpsc::Sender<Result<isize, String>>,
+        hide_tx: mpsc::Sender<()>,
+        done_tx: mpsc::Sender<()>,
+    },
+    Shutdown,
+}
+
+struct WgcWarmHost {
+    host_tx: mpsc::Sender<WgcHostCmd>,
+    host_wake: Arc<WakeEvent>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl WgcWarmHost {
+    fn spawn() -> Result<Self, String> {
+        let (host_tx, host_rx) = mpsc::channel::<WgcHostCmd>();
+        let host_wake = Arc::new(WakeEvent::new());
+        let wake_worker = host_wake.clone();
+        let join = std::thread::Builder::new()
+            .name("ink-wgc-magnifier".into())
+            .spawn(move || run_wgc_host_loop(host_rx, wake_worker))
+            .map_err(|e| format!("wgc magnifier thread: {e}"))?;
+        Ok(Self {
+            host_tx,
+            host_wake,
+            join: Some(join),
+        })
+    }
+
+    fn shutdown(mut self) {
+        let _ = self.host_tx.send(WgcHostCmd::Shutdown);
+        self.host_wake.signal();
+        if let Some(j) = self.join.take() {
+            let _ = std::thread::Builder::new().name("ink-wgc-shutdown".into()).spawn(move || {
+                let _ = j.join();
+            });
+        }
+    }
+}
+
+impl Drop for WgcWarmHost {
+    fn drop(&mut self) {
+        let _ = self.host_tx.send(WgcHostCmd::Shutdown);
+        self.host_wake.signal();
+        if let Some(j) = self.join.take() {
+            let _ = std::thread::Builder::new().name("ink-wgc-shutdown".into()).spawn(move || {
+                let _ = j.join();
+            });
+        }
+    }
+}
+
+struct WgcActiveHandle {
+    shared: Arc<SharedState>,
+    hwnd: isize,
+    hide_rx: mpsc::Receiver<()>,
+    done_rx: mpsc::Receiver<()>,
+}
+
+/// WGC + D3D11 Shader v3 돋보기(동일 모니터 Warm `GpuPresenter` 재사용, 세션 종료 시 WGC 캡처 즉시 해제).
 pub struct WgcMagnifier {
-    live: Option<GpuWorkerLive>,
+    host: Option<WgcWarmHost>,
+    live: Option<WgcActiveHandle>,
 }
 
 impl Default for WgcMagnifier {
@@ -1055,7 +1426,7 @@ impl Default for WgcMagnifier {
 
 impl WgcMagnifier {
     pub fn new() -> Self {
-        Self { live: None }
+        Self { host: None, live: None }
     }
 
     pub fn is_active(&self) -> bool {
@@ -1066,65 +1437,180 @@ impl WgcMagnifier {
         self.live.as_ref().is_some_and(|l| l.shared.lost.load(Ordering::SeqCst))
     }
 
-    pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF) -> Result<(), String> {
+    pub fn release_warm(&mut self) {
+        self.stop();
+        if let Some(h) = self.host.take() {
+            h.shutdown();
+        }
+    }
+
+    pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         self.stop();
         if monitor.is_empty() {
             return Err("empty monitor".into());
         }
-        let live = GpuWorkerLive::start("wgc magnifier", "ink-wgc-magnifier", vp, move |s, init_tx, hide_tx, done_tx| {
-            run_wgc_worker(monitor, vp, s, init_tx, hide_tx, done_tx);
-        })?;
-        self.live = Some(live);
-        Ok(())
+        if self.host.is_none() {
+            self.host = Some(WgcWarmHost::spawn()?);
+        }
+        let shared = Arc::new(SharedState::new(vp, crisp_text));
+        let (init_tx, init_rx) = mpsc::channel::<Result<isize, String>>();
+        let (hide_tx, hide_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+
+        let send_ok = if let Some(host) = self.host.as_ref() {
+            let ok = host
+                .host_tx
+                .send(WgcHostCmd::Start {
+                    monitor,
+                    vp,
+                    shared: shared.clone(),
+                    init_tx,
+                    hide_tx,
+                    done_tx,
+                })
+                .is_ok();
+            host.host_wake.signal();
+            ok
+        } else {
+            false
+        };
+        if !send_ok {
+            self.host = Some(WgcWarmHost::spawn()?);
+            return Err("wgc warm worker restarted".into());
+        }
+
+        match init_rx.recv_timeout(FIRST_FRAME_WAIT + CMD_WAIT) {
+            Ok(Ok(hwnd)) => {
+                self.live = Some(WgcActiveHandle {
+                    shared,
+                    hwnd,
+                    hide_rx,
+                    done_rx,
+                });
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                shared.wake.signal();
+                if done_rx.recv_timeout(Duration::from_millis(200)).is_err() {
+                    self.host = None;
+                }
+                Err(e)
+            }
+            Err(_) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                shared.push_cmd(Cmd::Stop);
+                if let Some(h) = self.host.take() {
+                    h.shutdown();
+                }
+                Err("wgc magnifier start timed out".into())
+            }
+        }
     }
 
-    pub fn update_vp(&mut self, vp: ViewportF) -> Result<(), String> {
+    pub fn update_vp(&mut self, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         let Some(live) = &self.live else {
             return Err("wgc magnifier not active".into());
         };
-        if let Err(e) = live.update_vp(vp) {
+        if live.shared.lost.load(Ordering::SeqCst) {
             self.stop();
-            return Err(e);
+            return Err("wgc magnifier lost".into());
         }
+        live.shared.set_crisp_text(crisp_text);
+        live.shared.set_viewport(vp);
         Ok(())
     }
 
     pub fn original_frame(&self) -> Option<Frame> {
-        self.live.as_ref()?.original_frame()
+        let live = self.live.as_ref()?;
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::ReadFrame { reply: tx });
+        rx.recv_timeout(READBACK_WAIT).ok().flatten()
     }
 
     pub fn pause(&mut self) -> Result<(), String> {
-        self.live.as_ref().ok_or("wgc magnifier not active")?.pause()
+        let live = self.live.as_ref().ok_or("wgc magnifier not active")?;
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return Err("wgc magnifier lost".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::Pause { reply: tx });
+        rx.recv_timeout(CMD_WAIT).map_err(|_| "wgc magnifier pause timed out".to_string())?
+    }
+
+    pub fn pause_snapshot(&mut self, monitor_id: u32) -> (Option<Frame>, Result<(), String>) {
+        let Some(live) = self.live.as_ref() else {
+            return (None, Err("wgc magnifier not active".into()));
+        };
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return (None, Err("wgc magnifier lost".into()));
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::PauseSnapshot { monitor_id, reply: tx });
+        match rx.recv_timeout(CMD_WAIT) {
+            Ok(frame) => (frame, Ok(())),
+            Err(_) => (None, Err("wgc magnifier pause_snapshot timed out".into())),
+        }
     }
 
     pub fn hide_paused(&mut self) {
         if let Some(l) = self.live.as_ref() {
-            l.hide_paused();
+            let (tx, rx) = mpsc::channel();
+            l.shared.push_cmd(Cmd::HidePaused { reply: tx });
+            let _ = rx.recv_timeout(Duration::from_millis(200));
         }
     }
 
-    pub fn resume_visual(&mut self, vp: ViewportF, overlay_hwnd: isize) -> Result<(), String> {
-        self.live.as_ref().ok_or("wgc magnifier not active")?.resume_visual(vp, overlay_hwnd)
+    pub fn resume_visual(&mut self, vp: ViewportF, crisp_text: bool, overlay_hwnd: isize) -> Result<(), String> {
+        let live = self.live.as_ref().ok_or("wgc magnifier not active")?;
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return Err("wgc magnifier lost".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::ResumeVisual { vp, crisp_text, overlay_hwnd, reply: tx });
+        rx.recv_timeout(CMD_WAIT).map_err(|_| "wgc magnifier resume visual timed out".to_string())?
     }
 
-    pub fn finish_resume(&mut self, vp: ViewportF) -> Result<u32, String> {
-        self.live.as_ref().ok_or("wgc magnifier not active")?.finish_resume(vp)
+    pub fn finish_resume(&mut self, vp: ViewportF, crisp_text: bool) -> Result<u32, String> {
+        let live = self.live.as_ref().ok_or("wgc magnifier not active")?;
+        if live.shared.lost.load(Ordering::SeqCst) {
+            return Err("wgc magnifier lost".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        live.shared.push_cmd(Cmd::FinishResume { vp, crisp_text, reply: tx });
+        rx.recv_timeout(CMD_WAIT).map_err(|_| "wgc magnifier finish resume timed out".to_string())?
     }
 
     pub fn stop(&mut self) {
         if let Some(live) = self.live.take() {
-            live.stop();
+            live.shared.stop.store(true, Ordering::SeqCst);
+            live.shared.push_cmd(Cmd::Stop);
+            if live.hide_rx.recv_timeout(Duration::from_millis(50)).is_err() && live.hwnd != 0 {
+                // SAFETY: 비동기 숨김은 일꾼 메시지 큐에 의존하지 않아 UI 스레드를 막지 않는다.
+                unsafe {
+                    let _ = ShowWindowAsync(HWND(live.hwnd as *mut c_void), SW_HIDE);
+                }
+            }
+            let _ = unsafe { DwmFlush() };
+            if live.done_rx.recv_timeout(Duration::from_millis(200)).is_err() {
+                if let Some(h) = self.host.take() {
+                    h.shutdown();
+                }
+            }
         }
     }
 }
 
 impl Drop for WgcMagnifier {
     fn drop(&mut self) {
-        self.stop();
+        self.release_warm();
     }
 }
 
-/// DXGI OutputDuplication + D3D11 Shader v2 돋보기(WGC borderless 거부 환경 폴백).
+/// DXGI OutputDuplication + D3D11 Shader v3 돋보기(WGC borderless 거부 환경 폴백).
 pub struct DxgiMagnifier {
     live: Option<GpuWorkerLive>,
 }
@@ -1144,23 +1630,23 @@ impl DxgiMagnifier {
         self.live.as_ref().is_some_and(|l| l.shared.lost.load(Ordering::SeqCst))
     }
 
-    pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF) -> Result<(), String> {
+    pub fn start_with(&mut self, monitor: PhysRect, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         self.stop();
         if monitor.is_empty() {
             return Err("empty monitor".into());
         }
-        let live = GpuWorkerLive::start("dxgi magnifier", "ink-dxgi-magnifier", vp, move |s, init_tx, hide_tx, done_tx| {
+        let live = GpuWorkerLive::start("dxgi magnifier", "ink-dxgi-magnifier", vp, crisp_text, move |s, init_tx, hide_tx, done_tx| {
             run_dxgi_worker(monitor, vp, s, init_tx, hide_tx, done_tx);
         })?;
         self.live = Some(live);
         Ok(())
     }
 
-    pub fn update_vp(&mut self, vp: ViewportF) -> Result<(), String> {
+    pub fn update_vp(&mut self, vp: ViewportF, crisp_text: bool) -> Result<(), String> {
         let Some(live) = &self.live else {
             return Err("dxgi magnifier not active".into());
         };
-        if let Err(e) = live.update_vp(vp) {
+        if let Err(e) = live.update_frame(vp, crisp_text) {
             self.stop();
             return Err(e);
         }
@@ -1175,18 +1661,25 @@ impl DxgiMagnifier {
         self.live.as_ref().ok_or("dxgi magnifier not active")?.pause()
     }
 
+    pub fn pause_snapshot(&mut self, monitor_id: u32) -> (Option<Frame>, Result<(), String>) {
+        let Some(live) = self.live.as_ref() else {
+            return (None, Err("dxgi magnifier not active".into()));
+        };
+        live.pause_snapshot(monitor_id)
+    }
+
     pub fn hide_paused(&mut self) {
         if let Some(l) = self.live.as_ref() {
             l.hide_paused();
         }
     }
 
-    pub fn resume_visual(&mut self, vp: ViewportF, overlay_hwnd: isize) -> Result<(), String> {
-        self.live.as_ref().ok_or("dxgi magnifier not active")?.resume_visual(vp, overlay_hwnd)
+    pub fn resume_visual(&mut self, vp: ViewportF, crisp_text: bool, overlay_hwnd: isize) -> Result<(), String> {
+        self.live.as_ref().ok_or("dxgi magnifier not active")?.resume_visual(vp, crisp_text, overlay_hwnd)
     }
 
-    pub fn finish_resume(&mut self, vp: ViewportF) -> Result<u32, String> {
-        self.live.as_ref().ok_or("dxgi magnifier not active")?.finish_resume(vp)
+    pub fn finish_resume(&mut self, vp: ViewportF, crisp_text: bool) -> Result<u32, String> {
+        self.live.as_ref().ok_or("dxgi magnifier not active")?.finish_resume(vp, crisp_text)
     }
 
     pub fn stop(&mut self) {
@@ -1202,7 +1695,46 @@ impl Drop for DxgiMagnifier {
     }
 }
 
-fn run_wgc_worker(
+fn run_wgc_host_loop(host_rx: mpsc::Receiver<WgcHostCmd>, host_wake: Arc<WakeEvent>) {
+    // SAFETY: 영속 워커 스레드 시작 시 1회 DPI 문맥·WinRT 아파트를 초기화하고,
+    // `cached_presenter`가 모두 drop된 뒤 `_ro`가 drop되어 WinRT 수명을 맞춘다.
+    let _ro = unsafe {
+        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        match RoInitialize(RO_INIT_MULTITHREADED) {
+            Ok(()) => RoGuard(true),
+            Err(e) if e.code() == RPC_E_CHANGED_MODE => RoGuard(false),
+            Err(e) => {
+                log::warn!("wgc warm worker RoInitialize failed: {:#010x}", e.code().0);
+                return;
+            }
+        }
+    };
+    let mut warm_presenter: Option<(PhysRect, GpuPresenter)> = None;
+    loop {
+        match host_rx.try_recv() {
+            Ok(WgcHostCmd::Start {
+                monitor,
+                vp,
+                shared,
+                init_tx,
+                hide_tx,
+                done_tx,
+            }) => {
+                run_wgc_session(&mut warm_presenter, monitor, vp, shared, init_tx, hide_tx, done_tx);
+            }
+            Ok(WgcHostCmd::Shutdown) => break,
+            Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => {
+                pump_thread_messages();
+                host_wake.wait(1000);
+            }
+        }
+    }
+    drop(warm_presenter);
+}
+
+fn run_wgc_session(
+    warm_slot: &mut Option<(PhysRect, GpuPresenter)>,
     monitor: PhysRect,
     initial_vp: ViewportF,
     shared: Arc<SharedState>,
@@ -1210,42 +1742,88 @@ fn run_wgc_worker(
     hide_tx: mpsc::Sender<()>,
     done_tx: mpsc::Sender<()>,
 ) {
-    // SAFETY: 스레드 시작 시 DPI 문맥·WinRT 아파트를 초기화하고, `_ro`가 `pipe`보다 나중에 drop되어 WinRT 짝을 맞춘다.
-    let _ro = unsafe {
-        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        match RoInitialize(RO_INIT_MULTITHREADED) {
-            Ok(()) => RoGuard(true),
-            Err(e) if e.code() == RPC_E_CHANGED_MODE => RoGuard(false),
-            Err(e) => {
-                let _ = init_tx.send(Err(format!("RoInitialize: {:#010x}", e.code().0)));
-                let _ = hide_tx.send(());
-                let _ = done_tx.send(());
-                return;
+    let t_start = Instant::now();
+    let mut warm_reused = false;
+    let mut adapter_ms = 0.0f64;
+    let mut presenter_ms = 0.0f64;
+    let mut shader_ms = 0.0f64;
+
+    let mut presenter = match warm_slot.take() {
+        Some((prev_mon, mut p)) if prev_mon == monitor => {
+            warm_reused = true;
+            p.clear_session_surfaces();
+            p
+        }
+        other => {
+            drop(other);
+            let t_ad = Instant::now();
+            let hmon = match find_hmonitor(monitor) {
+                Some(h) => h,
+                None => {
+                    let _ = init_tx.send(Err("hmonitor not found".into()));
+                    let _ = hide_tx.send(());
+                    let _ = done_tx.send(());
+                    return;
+                }
+            };
+            let mon_dev = match create_device_for_monitor(hmon) {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = init_tx.send(Err(e));
+                    let _ = hide_tx.send(());
+                    let _ = done_tx.send(());
+                    return;
+                }
+            };
+            adapter_ms = t_ad.elapsed().as_secs_f64() * 1000.0;
+            let t_sh = Instant::now();
+            if cached_shader_blobs_timed().is_ok() {
+                shader_ms = t_sh.elapsed().as_secs_f64() * 1000.0;
             }
+            let t_pr = Instant::now();
+            let p = match GpuPresenter::create(monitor, mon_dev.device, mon_dev.context) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = init_tx.send(Err(e));
+                    let _ = hide_tx.send(());
+                    let _ = done_tx.send(());
+                    return;
+                }
+            };
+            presenter_ms = t_pr.elapsed().as_secs_f64() * 1000.0;
+            p
         }
     };
-    let mut pipe = match WgcPipeline::create(monitor) {
-        Ok(p) => p,
+
+    let t_cap = Instant::now();
+    let mut cap = match WgcCaptureSession::open(monitor, &presenter.device, shared.wake.clone()) {
+        Ok(c) => c,
         Err(e) => {
+            presenter.close();
             let _ = init_tx.send(Err(e));
             let _ = hide_tx.send(());
             let _ = done_tx.send(());
             return;
         }
     };
+    let capture_init_ms = t_cap.elapsed().as_secs_f64() * 1000.0;
+
     let qpf = qpc_freq();
     let mut last_frame_ts: Option<(i64, i64)> = None;
-    let deadline = Instant::now() + FIRST_FRAME_WAIT;
+    let t_first = Instant::now();
+    let deadline = t_first + FIRST_FRAME_WAIT;
     let mut got_first = false;
     while Instant::now() < deadline && !shared.stop.load(Ordering::SeqCst) {
-        match pipe.drain_latest_frame(0, qpf, &mut last_frame_ts) {
+        match cap.drain_latest_frame(&mut presenter, 0, qpf, &mut last_frame_ts) {
             Ok(true) => {
                 got_first = true;
                 break;
             }
-            Ok(false) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(false) => shared.wake.wait(4),
             Err(e) => {
-                pipe.hide_and_close();
+                presenter.hide();
+                cap.close();
+                presenter.close();
                 let _ = init_tx.send(Err(e));
                 let _ = hide_tx.send(());
                 let _ = done_tx.send(());
@@ -1253,8 +1831,11 @@ fn run_wgc_worker(
             }
         }
     }
+    let first_frame_ms = t_first.elapsed().as_secs_f64() * 1000.0;
     if !got_first {
-        pipe.hide_and_close();
+        presenter.hide();
+        cap.close();
+        presenter.close();
         let _ = init_tx.send(Err("wgc first frame timed out".into()));
         let _ = hide_tx.send(());
         let _ = done_tx.send(());
@@ -1263,30 +1844,42 @@ fn run_wgc_worker(
 
     let out_w = monitor.w.max(1) as u32;
     let out_h = monitor.h.max(1) as u32;
-    if !pipe.presenter.wait_swapchain(32) {
-        pipe.hide_and_close();
+    let t_present = Instant::now();
+    if !presenter.wait_swapchain(32) {
+        presenter.hide();
+        cap.close();
+        presenter.close();
         let _ = init_tx.send(Err("wgc swapchain wait timed out".into()));
         let _ = hide_tx.send(());
         let _ = done_tx.send(());
         return;
     }
-    if let Err(e) = pipe.presenter.render(initial_vp, out_w, out_h) {
-        pipe.hide_and_close();
+    let init_crisp = shared.crisp_text();
+    if let Err(e) = presenter.render(initial_vp, out_w, out_h, init_crisp) {
+        presenter.hide();
+        cap.close();
+        presenter.close();
         let _ = init_tx.send(Err(format!("wgc initial render failed: {:#010x}", e.code().0)));
         let _ = hide_tx.send(());
         let _ = done_tx.send(());
         return;
     }
-    pipe.presenter.show();
-    let _ = init_tx.send(Ok(pipe.presenter.hwnd.0 as isize));
+    presenter.show();
+    let present_ms = t_present.elapsed().as_secs_f64() * 1000.0;
+    log::info!(
+        "wgc zoom start (warm={warm_reused}, adapter={adapter_ms:.1}ms, shader={shader_ms:.1}ms, presenter={presenter_ms:.1}ms, capture={capture_init_ms:.1}ms, first={first_frame_ms:.1}ms, present={present_ms:.1}ms, total={:.1}ms)",
+        t_start.elapsed().as_secs_f64() * 1000.0
+    );
+    let _ = init_tx.send(Ok(presenter.hwnd.0 as isize));
 
     let mut rendered_vp: Option<ViewportF> = Some(initial_vp);
+    let mut rendered_crisp = init_crisp;
     let mut pending_present = false;
     let mut resume_floor: Option<(i64, Instant)> = None;
     let mut paused = false;
     'worker: loop {
-        if shared.stop.load(Ordering::SeqCst) || pipe.closed.load(Ordering::SeqCst) {
-            if pipe.closed.load(Ordering::SeqCst) && !shared.stop.load(Ordering::SeqCst) {
+        if shared.stop.load(Ordering::SeqCst) || cap.closed.load(Ordering::SeqCst) {
+            if cap.closed.load(Ordering::SeqCst) && !shared.stop.load(Ordering::SeqCst) {
                 log::warn!("wgc magnifier capture item closed");
                 shared.lost.store(true, Ordering::SeqCst);
             }
@@ -1297,24 +1890,30 @@ fn run_wgc_worker(
             match cmd {
                 Cmd::Stop => break 'worker,
                 Cmd::ReadFrame { reply } => {
-                    let _ = reply.send(pipe.presenter.read_original_frame(0));
+                    let _ = reply.send(presenter.read_original_frame(0));
                 }
                 Cmd::Pause { reply } => {
                     paused = true;
                     let _ = reply.send(Ok(()));
                 }
+                Cmd::PauseSnapshot { monitor_id, reply } => {
+                    paused = true;
+                    let _ = reply.send(presenter.read_original_frame(monitor_id));
+                }
                 Cmd::HidePaused { reply } => {
-                    pipe.presenter.hide();
+                    presenter.hide();
                     let _ = reply.send(());
                 }
-                Cmd::ResumeVisual { vp, overlay_hwnd, reply } => {
+                Cmd::ResumeVisual { vp, crisp_text, overlay_hwnd, reply } => {
+                    shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
-                    let _ = pipe.presenter.wait_swapchain(32);
-                    let res = match pipe.presenter.render(vp, out_w, out_h) {
+                    let _ = presenter.wait_swapchain(32);
+                    let res = match presenter.render(vp, out_w, out_h, crisp_text) {
                         Ok(()) => {
                             rendered_vp = Some(vp);
+                            rendered_crisp = crisp_text;
                             pending_present = false;
-                            pipe.presenter.show_behind(overlay_hwnd);
+                            presenter.show_behind(overlay_hwnd);
                             Ok(())
                         }
                         Err(e) => {
@@ -1327,12 +1926,12 @@ fn run_wgc_worker(
                     };
                     let _ = reply.send(res);
                 }
-                Cmd::FinishResume { vp, reply } => {
+                Cmd::FinishResume { vp, crisp_text, reply } => {
                     unsafe {
                         let _ = DwmFlush();
                     }
                     let mut drained = 0u32;
-                    while let Ok(f) = pipe.pool.TryGetNextFrame() {
+                    while let Ok(f) = cap.pool.TryGetNextFrame() {
                         let ts = f.SystemRelativeTime().map(|t| t.Duration).unwrap_or(0);
                         last_frame_ts = Some((ts, qpc_to_100ns(qpc_now(), qpf)));
                         let _ = f.Close();
@@ -1340,8 +1939,9 @@ fn run_wgc_worker(
                     }
                     let floor = compute_wgc_resume_floor(last_frame_ts, qpc_to_100ns(qpc_now(), qpf));
                     resume_floor = Some((floor, Instant::now() + RESUME_FRESH_DEADLINE));
+                    shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
-                    pipe.presenter.show();
+                    presenter.show();
                     paused = false;
                     let _ = reply.send(Ok(drained));
                 }
@@ -1349,11 +1949,12 @@ fn run_wgc_worker(
         }
 
         if paused {
-            std::thread::sleep(IDLE_SLEEP);
+            shared.wake.wait(PAUSED_WAKE_MS);
             continue;
         }
 
         let (vp, heartbeat) = shared.latest();
+        let crisp = shared.crisp_text();
         if heartbeat.elapsed() > WATCHDOG {
             log::warn!("wgc magnifier watchdog: no heartbeat for {} ms", heartbeat.elapsed().as_millis());
             shared.lost.store(true, Ordering::SeqCst);
@@ -1368,7 +1969,7 @@ fn run_wgc_worker(
             }
             None => 0,
         };
-        let new_tex = match pipe.drain_latest_frame(min_ts, qpf, &mut last_frame_ts) {
+        let new_tex = match cap.drain_latest_frame(&mut presenter, min_ts, qpf, &mut last_frame_ts) {
             Ok(changed) => {
                 if changed {
                     resume_floor = None;
@@ -1381,16 +1982,17 @@ fn run_wgc_worker(
                 break;
             }
         };
-        let vp_changed = vp_differs(rendered_vp, vp);
+        let vp_changed = vp_differs(rendered_vp, vp) || crisp != rendered_crisp;
         pending_present = update_pending_present(pending_present, new_tex, vp_changed, false);
 
         if pending_present {
-            if !pipe.presenter.wait_swapchain(32) {
+            if !presenter.wait_swapchain(32) {
                 continue;
             }
-            match pipe.presenter.render(vp, out_w, out_h) {
+            match presenter.render(vp, out_w, out_h, crisp) {
                 Ok(()) => {
                     rendered_vp = Some(vp);
+                    rendered_crisp = crisp;
                     pending_present = update_pending_present(pending_present, false, false, true);
                 }
                 Err(e) if is_device_lost(&e) => {
@@ -1403,13 +2005,19 @@ fn run_wgc_worker(
                 }
             }
         } else {
-            std::thread::sleep(IDLE_SLEEP);
+            shared.wake.wait(IDLE_WAKE_MS);
         }
     }
 
-    pipe.presenter.hide();
+    presenter.hide();
     let _ = hide_tx.send(());
-    pipe.close();
+    cap.close();
+    presenter.clear_session_surfaces();
+    if shared.lost.load(Ordering::SeqCst) {
+        presenter.close();
+    } else {
+        *warm_slot = Some((monitor, presenter));
+    }
     let _ = done_tx.send(());
 }
 
@@ -1476,7 +2084,8 @@ fn run_dxgi_worker(
         let _ = done_tx.send(());
         return;
     }
-    if let Err(e) = pipe.presenter.render(initial_vp, out_w, out_h) {
+    let init_crisp = shared.crisp_text();
+    if let Err(e) = pipe.presenter.render(initial_vp, out_w, out_h, init_crisp) {
         pipe.hide_and_close();
         let _ = init_tx.send(Err(format!("dxgi initial render failed: {:#010x}", e.code().0)));
         let _ = hide_tx.send(());
@@ -1487,6 +2096,7 @@ fn run_dxgi_worker(
     let _ = init_tx.send(Ok(pipe.presenter.hwnd.0 as isize));
 
     let mut rendered_vp: Option<ViewportF> = Some(initial_vp);
+    let mut rendered_crisp = init_crisp;
     let mut pending_present = false;
     let mut resume_floor: Option<(i64, Instant)> = None;
     let mut paused = false;
@@ -1505,16 +2115,22 @@ fn run_dxgi_worker(
                     paused = true;
                     let _ = reply.send(Ok(()));
                 }
+                Cmd::PauseSnapshot { monitor_id, reply } => {
+                    paused = true;
+                    let _ = reply.send(pipe.presenter.read_original_frame(monitor_id));
+                }
                 Cmd::HidePaused { reply } => {
                     pipe.presenter.hide();
                     let _ = reply.send(());
                 }
-                Cmd::ResumeVisual { vp, overlay_hwnd, reply } => {
+                Cmd::ResumeVisual { vp, crisp_text, overlay_hwnd, reply } => {
+                    shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
                     let _ = pipe.presenter.wait_swapchain(32);
-                    let res = match pipe.presenter.render(vp, out_w, out_h) {
+                    let res = match pipe.presenter.render(vp, out_w, out_h, crisp_text) {
                         Ok(()) => {
                             rendered_vp = Some(vp);
+                            rendered_crisp = crisp_text;
                             pending_present = false;
                             pipe.presenter.show_behind(overlay_hwnd);
                             Ok(())
@@ -1529,12 +2145,13 @@ fn run_dxgi_worker(
                     };
                     let _ = reply.send(res);
                 }
-                Cmd::FinishResume { vp, reply } => {
+                Cmd::FinishResume { vp, crisp_text, reply } => {
                     unsafe {
                         let _ = DwmFlush();
                     }
                     pipe.dupl.drain_stale();
                     resume_floor = Some((qpc_now(), Instant::now() + RESUME_FRESH_DEADLINE));
+                    shared.set_crisp_text(crisp_text);
                     shared.set_viewport(vp);
                     pipe.presenter.show();
                     paused = false;
@@ -1544,11 +2161,12 @@ fn run_dxgi_worker(
         }
 
         if paused {
-            std::thread::sleep(IDLE_SLEEP);
+            shared.wake.wait(PAUSED_WAKE_MS);
             continue;
         }
 
         let (vp, heartbeat) = shared.latest();
+        let crisp = shared.crisp_text();
         if heartbeat.elapsed() > WATCHDOG {
             log::warn!("dxgi magnifier watchdog: no heartbeat for {} ms", heartbeat.elapsed().as_millis());
             shared.lost.store(true, Ordering::SeqCst);
@@ -1583,16 +2201,17 @@ fn run_dxgi_worker(
                 break;
             }
         };
-        let vp_changed = vp_differs(rendered_vp, vp);
+        let vp_changed = vp_differs(rendered_vp, vp) || crisp != rendered_crisp;
         pending_present = update_pending_present(pending_present, new_tex, vp_changed, false);
 
         if pending_present {
             if !pipe.presenter.wait_swapchain(32) {
                 continue;
             }
-            match pipe.presenter.render(vp, out_w, out_h) {
+            match pipe.presenter.render(vp, out_w, out_h, crisp) {
                 Ok(()) => {
                     rendered_vp = Some(vp);
+                    rendered_crisp = crisp;
                     pending_present = update_pending_present(pending_present, false, false, true);
                 }
                 Err(e) if is_device_lost(&e) => {
@@ -1605,7 +2224,7 @@ fn run_dxgi_worker(
                 }
             }
         } else {
-            std::thread::sleep(IDLE_SLEEP);
+            shared.wake.wait(4);
         }
     }
 
@@ -1743,7 +2362,7 @@ impl WinZoomMagnifier {
         match self.active {
             WinZoomBackend::Wgc => {
                 self.wgc.stop();
-                if self.dxgi.start_with(self.last_monitor, frame.viewport).is_ok() {
+                if self.dxgi.start_with(self.last_monitor, frame.viewport, frame.crisp_text).is_ok() {
                     self.active = WinZoomBackend::Dxgi;
                     self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
                     self.zorder_dirty = true;
@@ -1763,6 +2382,7 @@ impl WinZoomMagnifier {
 
 impl Drop for WinZoomMagnifier {
     fn drop(&mut self) {
+        self.wgc.release_warm();
         self.stop();
     }
 }
@@ -1770,6 +2390,9 @@ impl Drop for WinZoomMagnifier {
 impl Magnifier for WinZoomMagnifier {
     fn set_share_compat(&mut self, compat: bool) {
         self.share_compat = compat;
+        if compat {
+            self.wgc.release_warm();
+        }
     }
 
     fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
@@ -1791,6 +2414,7 @@ impl Magnifier for WinZoomMagnifier {
             },
             locked: false,
             follow: FollowMode::Pointer,
+            crisp_text: true,
         };
         self.start_frame(monitor, frame)
     }
@@ -1808,24 +2432,25 @@ impl Magnifier for WinZoomMagnifier {
             true,
         );
         if choice == PrimaryGpuChoice::Wgc {
-            match self.wgc.start_with(monitor, frame.viewport) {
+            match self.wgc.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Wgc;
                     self.cursor_hider.sync(monitor, frame.locked, frame.follow);
                     self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
-                    log::info!("live zoom started with WGC Shader v2 backend");
+                    log::info!("live zoom started with WGC Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
                 }
                 Err(e) => log::info!("wgc zoom fallback to DXGI: {e}"),
             }
         }
         if choice != PrimaryGpuChoice::Win {
-            match self.dxgi.start_with(monitor, frame.viewport) {
+            self.wgc.release_warm();
+            match self.dxgi.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Dxgi;
                     self.cursor_hider.sync(monitor, frame.locked, frame.follow);
                     self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
-                    log::info!("live zoom started with DXGI Desktop Duplication Shader v2 backend");
+                    log::info!("live zoom started with DXGI Desktop Duplication Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
                 }
                 Err(e) => log::info!("dxgi zoom fallback to WinMagnifier: {e}"),
@@ -1843,8 +2468,8 @@ impl Magnifier for WinZoomMagnifier {
             scale,
         };
         match self.active {
-            WinZoomBackend::Wgc => self.wgc.update_vp(vp),
-            WinZoomBackend::Dxgi => self.dxgi.update_vp(vp),
+            WinZoomBackend::Wgc => self.wgc.update_vp(vp, true),
+            WinZoomBackend::Dxgi => self.dxgi.update_vp(vp, true),
             WinZoomBackend::Win => self.win.update(source, scale),
             WinZoomBackend::None => Err("magnifier not active".into()),
         }
@@ -1854,14 +2479,14 @@ impl Magnifier for WinZoomMagnifier {
         self.session.store(frame.session, Ordering::SeqCst);
         match self.active {
             WinZoomBackend::Wgc => {
-                if let Err(e) = self.wgc.update_vp(frame.viewport) {
+                if let Err(e) = self.wgc.update_vp(frame.viewport, frame.crisp_text) {
                     return self.fallback_from_gpu(frame, &e);
                 }
                 self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
                 Ok(())
             }
             WinZoomBackend::Dxgi => {
-                if let Err(e) = self.dxgi.update_vp(frame.viewport) {
+                if let Err(e) = self.dxgi.update_vp(frame.viewport, frame.crisp_text) {
                     return self.fallback_from_gpu(frame, &e);
                 }
                 self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
@@ -1918,6 +2543,28 @@ impl Magnifier for WinZoomMagnifier {
         }
     }
 
+    fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
+        self.cursor_hider.restore();
+        if let Some(h) = &self.hook {
+            h.set_transitioning();
+        }
+        match self.active {
+            WinZoomBackend::Wgc => {
+                let (frame, res) = self.wgc.pause_snapshot(self.monitor_id);
+                (frame, res.map(|()| PauseOutcome::FrozenBackdrop))
+            }
+            WinZoomBackend::Dxgi => {
+                let (frame, res) = self.dxgi.pause_snapshot(self.monitor_id);
+                (frame, res.map(|()| PauseOutcome::FrozenBackdrop))
+            }
+            WinZoomBackend::Win => {
+                let frame = self.win.original_frame();
+                (frame, self.win.pause())
+            }
+            WinZoomBackend::None => (None, Err("magnifier not active".into())),
+        }
+    }
+
     fn hide_paused(&mut self) {
         match self.active {
             WinZoomBackend::Wgc => self.wgc.hide_paused(),
@@ -1937,14 +2584,14 @@ impl Magnifier for WinZoomMagnifier {
         let hint = overlay_hint.unwrap_or(0);
         match self.active {
             WinZoomBackend::Wgc => {
-                self.wgc.resume_visual(frame.viewport, hint)?;
+                self.wgc.resume_visual(frame.viewport, frame.crisp_text, hint)?;
                 if let Some(h) = &self.hook {
                     h.arm_return_from_draw();
                 }
                 Ok(())
             }
             WinZoomBackend::Dxgi => {
-                self.dxgi.resume_visual(frame.viewport, hint)?;
+                self.dxgi.resume_visual(frame.viewport, frame.crisp_text, hint)?;
                 if let Some(h) = &self.hook {
                     h.arm_return_from_draw();
                 }
@@ -1964,14 +2611,14 @@ impl Magnifier for WinZoomMagnifier {
     fn finish_resume(&mut self, frame: MagnifierFrame) {
         match self.active {
             WinZoomBackend::Wgc => {
-                match self.wgc.finish_resume(frame.viewport) {
+                match self.wgc.finish_resume(frame.viewport, frame.crisp_text) {
                     Ok(drained) => log::debug!("zoom_draw wgc resume drained={drained}"),
                     Err(e) => log::warn!("wgc finish_resume failed: {e}"),
                 }
                 self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
             }
             WinZoomBackend::Dxgi => {
-                match self.dxgi.finish_resume(frame.viewport) {
+                match self.dxgi.finish_resume(frame.viewport, frame.crisp_text) {
                     Ok(drained) => log::debug!("zoom_draw dxgi resume drained={drained}"),
                     Err(e) => log::warn!("dxgi finish_resume failed: {e}"),
                 }
@@ -2002,7 +2649,35 @@ impl WinZoomMagnifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ink_domain::zoom_filter::{FLAG_HDR_TONEMAP, FLAG_PASSTHROUGH};
+    use crate::zoom_policy::build_win_shader_uniforms;
+    use ink_domain::zoom_filter::{FLAG_CRISP_TEXT, FLAG_FILTER_STANDARD_CUBIC, FLAG_HDR_TONEMAP, FLAG_PASSTHROUGH};
+
+    #[test]
+    fn 상수_버퍼_v3는_crisp_text_설정에_따라_플래그를_전환한다() {
+        let u_crisp = build_win_shader_uniforms_v3(
+            ViewportF { ox: 0.0, oy: 0.0, scale: 1.5 },
+            (1920, 1080),
+            (1920, 1080),
+            (1920, 1080),
+            (1920, 1080),
+            false,
+            true,
+        );
+        assert_ne!(u_crisp.flags & FLAG_CRISP_TEXT, 0);
+        assert_eq!(u_crisp.flags & FLAG_FILTER_STANDARD_CUBIC, 0);
+
+        let u_std = build_win_shader_uniforms_v3(
+            ViewportF { ox: 0.0, oy: 0.0, scale: 1.5 },
+            (1920, 1080),
+            (1920, 1080),
+            (1920, 1080),
+            (1920, 1080),
+            false,
+            false,
+        );
+        assert_eq!(u_std.flags & FLAG_CRISP_TEXT, 0);
+        assert_ne!(u_std.flags & FLAG_FILTER_STANDARD_CUBIC, 0);
+    }
 
     #[test]
     fn 상수_버퍼는_1배율_원점0_동일해상도에서만_패스스루_및_cas0() {

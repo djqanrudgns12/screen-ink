@@ -258,6 +258,9 @@
   "page.zoom.followSub.pointer": "커서가 움직이는 쪽으로 화면이 따라가요",
   "page.zoom.followSub.smooth": "커서를 화면 한가운데 가깝게 부드럽게 맞춰요",
   "page.zoom.followSub.instant": "지연 없이 즉시 커서 위치로 옮겨요",
+  "page.zoom.crispText": "텍스트 선명도 보정",
+  "page.zoom.crispTextSub.crisp": "선명 · 작은 글자와 대각선 획까지 또렷하게 보정해요",
+  "page.zoom.crispTextSub.standard": "표준 · 추가 윤곽 보정 없이 부드럽게 확대해요",
   "page.zoom.calloutTitle": "확대 중에도 한 번에 그리기 · 복귀",
   "page.zoom.calloutSub": "확대 중 좌클릭하면 그 배율 그대로 바로 그리고, 우클릭하면 그린 선을 지우고 확대 화면으로 돌아가요 · Shift+휠은 아래 창을 스크롤합니다",
 

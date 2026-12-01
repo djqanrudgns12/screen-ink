@@ -67,7 +67,7 @@
   );
 
   let helpOpen = $state(false);
-  /** @type {HTMLImageElement | ImageBitmap | null} */
+  /** @type {any} */
   let bgImage = $state.raw(null);
   let bgFailed = $state(false);
   /** @type {any} */
@@ -132,15 +132,23 @@
           return;
         }
       }
-      let image = /** @type {HTMLImageElement | ImageBitmap | null} */ (bitmap);
+      let image = /** @type {any} */ (bitmap);
       if (!image) {
-        const img = new Image();
-        fallbackImage = img;
-        img.crossOrigin = 'anonymous';
-        img.decoding = 'async';
-        img.src = url;
-        await img.decode();
-        image = img;
+        const decodeOnce = async () => {
+          const img = new Image();
+          fallbackImage = img;
+          img.crossOrigin = 'anonymous';
+          img.decoding = 'async';
+          img.src = url;
+          await img.decode();
+          return img;
+        };
+        try {
+          image = await decodeOnce();
+        } catch {
+          if (abort.signal.aborted) return;
+          image = await decodeOnce();
+        }
       }
       if (!abort.signal.aborted) {
         imageReadyAt = nowMs();
@@ -154,18 +162,31 @@
     });
     return () => {
       abort.abort();
-      bitmap?.close();
+      if (bgImage && bgImage !== bitmap && typeof bgImage.close === 'function') {
+        bgImage.close();
+      }
+      bitmap?.close?.();
       fallbackImage?.removeAttribute('src');
       bgImage = null;
     };
   });
 
-  /** @param {number} at 첫 그림을 마친 시각 @param {number} [renderMs] 캔버스 그리기 시간 */
-  function sendReady(at, renderMs) {
+  /**
+   * @param {number} at 첫 그림을 마친 시각
+   * @param {number} [renderMs] 캔버스 그리기 시간
+   * @param {{ usedGl: boolean, bgFailed: boolean }} [paintInfo]
+   */
+  function sendReady(at, renderMs, paintInfo) {
     if (readySent) return;
     readySent = true;
     const paintMs = at - mountedAt;
     const loadMs = imageReadyAt ? imageReadyAt - mountedAt : undefined;
+    if (paintInfo) {
+      client.uiLog?.(
+        'info',
+        `draw first-paint renderMs=${(renderMs ?? 0).toFixed(1)} usedGl=${Boolean(paintInfo.usedGl)} bgFailed=${Boolean(paintInfo.bgFailed)}`,
+      );
+    }
     if (session.zoomLinked && typeof requestAnimationFrame === 'function') {
       readyRaf1 = requestAnimationFrame(() => {
         readyRaf1 = 0;

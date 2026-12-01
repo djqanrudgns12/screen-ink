@@ -425,11 +425,9 @@ mod windows_webview {
             if view.Value.is_null() {
                 return Err(windows_core::Error::from_thread());
             }
-            // 이 일꾼이 유일한 작성자다. 매핑을 닫은 뒤에만 웹뷰에 읽기 권한으로 게시한다.
-            let rgba = std::slice::from_raw_parts_mut(view.Value.cast::<u8>(), bgra.len());
-            for (dst, src) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
-                dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
-            }
+            // Packed BGRA8 원본을 단일 메모리 복사로 기록하고 GPU `FLAG_SWIZZLE_BGRA`에서 0비용 치환한다.
+            let dst = std::slice::from_raw_parts_mut(view.Value.cast::<u8>(), bgra.len());
+            dst.copy_from_slice(bgra);
             UnmapViewOfFile(view)
         }
     }
@@ -452,7 +450,10 @@ mod windows_webview {
                 let written = write_pixels(mapping, &frame.bgra);
                 let write_ms = started.elapsed().as_secs_f64() * 1000.0;
                 let monitor = frame.monitor_id;
-                let metadata = HSTRING::from(format!(r#"{{"session":{session},"width":{},"height":{}}}"#, frame.width, frame.height));
+                let metadata = HSTRING::from(format!(
+                    r#"{{"session":{session},"width":{},"height":{},"format":"bgra8"}}"#,
+                    frame.width, frame.height
+                ));
                 drop(frame);
                 let _ = app.run_on_main_thread(move || {
                     let (web, buffer) = TRANSFERS.with_borrow_mut(|pending| pending.remove(&key)).expect("공유 버퍼는 한 번만 게시한다");

@@ -123,7 +123,7 @@ mod win {
         pub fn new(app: &AppHandle<R>) -> Self {
             let h = app.clone();
             // 훅 스레드: 잠금 없이 메인 스레드 대기열로만 넘긴다(돋보기를 멈출 때 그 스레드를 기다리므로)
-            let mut inner = WinZoomMagnifier::new(move |ev| {
+            let inner = WinZoomMagnifier::new(move |ev| {
                 let input = match ev {
                     ZoomHookEvent::Wheel { dy, session, cursor } => ZoomInput::Wheel {
                         dy,
@@ -146,8 +146,8 @@ mod win {
                     }
                 });
             });
-            // 첫 WC_MAGNIFIER 생성 ≈ 0.9 s(REPORT §3) — 폴백 경로를 위해 숨겨서 미리 만든다
-            inner.prewarm();
+            // 첫 WC_MAGNIFIER 창 상주 대신 Shader v3/v2 FXC 바이트코드만 비차단 워밍업한다.
+            ink_platform_windows::wgc_magnifier::prewarm_shader_blobs();
             HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
         }
 
@@ -158,11 +158,18 @@ mod win {
         fn spawn_ticks(&self) {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             let (g, app) = (self.gen.clone(), self.app.clone());
+            let tick = self
+                .last_monitor
+                .map(|m| {
+                    let hz = ink_platform_windows::wgc_magnifier::monitor_refresh_hz(m).clamp(60, 240);
+                    Duration::from_nanos((1_000_000_000u64 / u64::from(hz)).max(1))
+                })
+                .unwrap_or(TICK);
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
                 let mut next = Instant::now();
                 loop {
-                    next += TICK;
+                    next += tick;
                     let now = Instant::now();
                     if next > now {
                         std::thread::sleep(next - now);
@@ -289,6 +296,25 @@ mod win {
                 });
             }
             Ok(out)
+        }
+
+        fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            self.hide_hud();
+            let (snap, res) = self.inner.pause_snapshot();
+            if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
+                let app = self.app.clone();
+                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().hide_paused_zoom_if_stale();
+                        }
+                    });
+                });
+            }
+            (snap, res)
         }
 
         fn hide_paused(&mut self) {
@@ -491,6 +517,25 @@ mod mac {
                 });
             }
             Ok(out)
+        }
+
+        fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            self.hide_hud();
+            let (snap, res) = self.inner.pause_snapshot();
+            if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
+                let app = self.app.clone();
+                let _ = std::thread::Builder::new().name("ink-zoom-backdrop-guard".into()).spawn(move || {
+                    std::thread::sleep(Duration::from_millis(400));
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(ink) = h.try_state::<Ink>() {
+                            ink.lock().hide_paused_zoom_if_stale();
+                        }
+                    });
+                });
+            }
+            (snap, res)
         }
 
         fn hide_paused(&mut self) {

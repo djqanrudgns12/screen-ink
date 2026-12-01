@@ -3,7 +3,7 @@
 //! `#[cfg(windows)]` 밖에서도 컴파일·테스트할 수 있도록 Win32/DXGI 타입 없이 순수 로직만 둔다.
 
 use ink_domain::zoom::{FollowMode, ViewportF};
-use ink_domain::zoom_filter::{compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
+use ink_domain::zoom_filter::{compute_v3_luma_gain, compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinZoomBackend {
@@ -81,7 +81,7 @@ pub fn is_hdr_color_space(color_space_raw: i32) -> bool {
     matches!(color_space_raw, 1 | 12 | 14)
 }
 
-/// Windows HLSL Shader v2용 80바이트 상수 버퍼(`ZoomShaderUniforms`)를 생성한다.
+/// Windows HLSL Shader v2 호환 80바이트 상수 버퍼(`ZoomShaderUniforms`)를 생성한다.
 pub fn build_win_shader_uniforms(
     vp: ViewportF,
     cap_size: (u32, u32),
@@ -98,6 +98,29 @@ pub fn build_win_shader_uniforms(
         monitor_size,
         FilterMode::SharpBilinear,
         0.0,
+        false,
+        hdr_tonemap,
+    )
+}
+
+/// Windows HLSL Shader v3(`zoom.crispText` 반영)용 80바이트 상수 버퍼를 생성한다.
+pub fn build_win_shader_uniforms_v3(
+    vp: ViewportF,
+    tex_size: (u32, u32),
+    valid_size: (u32, u32),
+    out_size: (u32, u32),
+    monitor_size: (u32, u32),
+    hdr_tonemap: bool,
+    crisp_text: bool,
+) -> ZoomShaderUniforms {
+    compute_zoom_shader_uniforms(
+        vp,
+        tex_size,
+        valid_size,
+        out_size,
+        monitor_size,
+        FilterMode::from_crisp_setting(crisp_text),
+        compute_v3_luma_gain(vp.scale, crisp_text),
         false,
         hdr_tonemap,
     )

@@ -49,6 +49,7 @@ export const SETTING_LABEL_KEYS = {
   'annotate.style': 'integ.setting.annotate.style',
   'zoom.startScale': 'meta.setting.zoom.startScale',
   'zoom.follow': 'meta.setting.zoom.follow',
+  'zoom.crispText': 'meta.setting.zoom.crispText',
   'zoom.cursorStyle': 'meta.setting.zoom.cursorStyle',
   'zoom.minimap': 'meta.setting.zoom.minimap',
   'zoom.shareCompat': 'meta.setting.zoom.shareCompat',

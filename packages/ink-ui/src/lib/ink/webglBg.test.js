@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBgShaderParams, cpuReferenceRenderRgba8, createWebglBg, isAxisGridAligned } from './webglBg.js';
+import {
+  FLAG_CRISP_TEXT,
+  FLAG_FILTER_STANDARD_CUBIC,
+  FLAG_SWIZZLE_BGRA,
+  computeBgShaderParams,
+  computeV3LumaGain,
+  cpuReferenceRenderRgba8,
+  createWebglBg,
+  isAxisGridAligned,
+} from './webglBg.js';
 
 test('webgl_배경_파라미터_1배율_패스스루_및_배율변경_좌표매핑', () => {
   const doc = { w: 1920, h: 1080 };
@@ -222,4 +231,133 @@ test('webgl_배경_destroy는_WEBGL_lose_context와_캔버스_0x0을_해제한�
   }
   assert.equal(loseCalls, 20);
   assert.deepEqual(deleted, { tex: 20, vao: 20, prog: 20 });
+});
+
+test('webgl_v3_백위상_1점2배_선명도_및_raw_bgra_직행업로드_검증', () => {
+  const w = 96;
+  const h = 96;
+  const src = new Uint8Array(w * h * 4);
+  src.fill(255);
+  for (let y = 8; y < 48; y++) {
+    const i = (y * w + 32) * 4;
+    src[i] = src[i + 1] = src[i + 2] = 0;
+  }
+
+  for (const [scale, limit] of [
+    [1.2, 55],
+    [1.5, 20],
+    [1.8, 12],
+    [4.0, 0],
+  ]) {
+    let worstDark = 0;
+    for (let phase = 0; phase < 100; phase++) {
+      const ox = 20 + phase * 0.01;
+      const out = cpuReferenceRenderRgba8(src, w, h, { s: scale, tx: -ox * scale, ty: -12 * scale }, { w, h }, { w, h }, 1);
+      const jy = Math.min(h - 1, Math.floor((24.5 - 12) * scale));
+      let rowMin = 255;
+      for (let jx = 0; jx < w; jx++) {
+        const sx0 = ox + jx / scale;
+        if (sx0 > w) continue;
+        const idx = (jy * w + jx) * 4;
+        assert.equal(out[idx], out[idx + 1]);
+        assert.equal(out[idx + 1], out[idx + 2]);
+        rowMin = Math.min(rowMin, out[idx]);
+      }
+      worstDark = Math.max(worstDark, rowMin);
+    }
+    assert.ok(worstDark <= limit, `WebGL Shader v3 ${scale}x 최악 1px 흑획=${worstDark} > ${limit}`);
+  }
+
+  // ClearType 서브픽셀 RGB 색차 불변(<= 1 LSB) 및 Standard(표준) 모드 정상 동작
+  const stdOut = cpuReferenceRenderRgba8(src, w, h, { s: 1.8, tx: -20 * 1.8, ty: -12 * 1.8 }, { w, h }, { w, h }, 1, 1, {
+    crispText: false,
+  });
+  assert.ok(stdOut.length === w * h * 4);
+  assert.ok(computeV3LumaGain(1.8, true) > 0 && computeV3LumaGain(1.8, false) === 0);
+
+  // raw-bgra 직행 업로드 시 9인자 texImage2D + FLAG_SWIZZLE_BGRA + FLAG_CRISP_TEXT 확인
+  const uploaded = [];
+  let setFlags = 0;
+  let setCas = -1;
+  const fakeGl = {
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    COMPILE_STATUS: 3,
+    LINK_STATUS: 4,
+    TEXTURE_2D: 5,
+    TEXTURE0: 13,
+    TRIANGLES: 14,
+    RGBA: 15,
+    UNSIGNED_BYTE: 16,
+    MAX_TEXTURE_SIZE: 17,
+    MAX_VIEWPORT_DIMS: 18,
+    NO_ERROR: 0,
+    UNPACK_FLIP_Y_WEBGL: 6,
+    TEXTURE_MIN_FILTER: 7,
+    TEXTURE_MAG_FILTER: 8,
+    TEXTURE_WRAP_S: 9,
+    TEXTURE_WRAP_T: 10,
+    NEAREST: 11,
+    CLAMP_TO_EDGE: 12,
+    drawingBufferWidth: 1920,
+    drawingBufferHeight: 1080,
+    isContextLost: () => false,
+    getParameter: (p) => (p === 17 ? 16384 : p === 18 ? [16384, 16384] : 0),
+    getError: () => 0,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    createVertexArray: () => ({}),
+    deleteVertexArray: () => {},
+    bindVertexArray: () => {},
+    createTexture: () => ({}),
+    deleteTexture: () => {},
+    getUniformLocation: (_p, name) => name,
+    bindTexture: () => {},
+    activeTexture: () => {},
+    pixelStorei: () => {},
+    texParameteri: () => {},
+    texImage2D: (...args) => uploaded.push(args),
+    viewport: () => {},
+    useProgram: () => {},
+    uniform1i: (loc, val) => {
+      if (loc === 'uFlags') setFlags = val;
+    },
+    uniform1f: (loc, val) => {
+      if (loc === 'uCasStrength') setCas = val;
+    },
+    uniform2f: () => {},
+    uniform2i: () => {},
+    uniform3f: () => {},
+    drawArrays: () => {},
+    getExtension: () => null,
+  };
+  const fakeCanvas = {
+    width: 1920,
+    height: 1080,
+    getContext: () => fakeGl,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const bg = createWebglBg(/** @type {any} */ (fakeCanvas));
+  assert.ok(bg);
+  const rawImg = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
+  assert.equal(bg.render({ image: rawImg, view: { s: 1.5, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080, crispText: true }), true);
+  assert.equal(uploaded[0].length, 9);
+  assert.equal(uploaded[0][8], rawImg.data);
+  assert.notEqual(setFlags & FLAG_SWIZZLE_BGRA, 0);
+  assert.notEqual(setFlags & FLAG_CRISP_TEXT, 0);
+  assert.ok(setCas > 0);
+
+  assert.equal(bg.render({ image: rawImg, view: { s: 1.5, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080, crispText: false }), true);
+  assert.notEqual(setFlags & FLAG_FILTER_STANDARD_CUBIC, 0);
+  assert.equal(setCas, 0);
+  bg.destroy();
 });
