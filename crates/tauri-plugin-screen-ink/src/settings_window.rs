@@ -2,6 +2,8 @@ use crate::{
     app_window, chrome, surfaces, tr, update, Ink, EVT_WIZARD_REPLAY, POPOVER, SETTINGS, WIZARD,
 };
 use ink_app::WindowLayoutSave;
+#[cfg(windows)]
+use ink_app::{IslandEvent, IslandKind};
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::window_layout::{self, SettingsWindowLayout};
 use std::sync::{Arc, Condvar, Mutex};

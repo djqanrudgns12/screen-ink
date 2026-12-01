@@ -4,6 +4,8 @@ use crate::export::{
     PreparedExportOutput,
 };
 use crate::{adapters, telemetry, tr, Ink};
+#[cfg(windows)]
+use crate::overlay;
 use ink_app::{IslandEvent, IslandKind};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime, State};

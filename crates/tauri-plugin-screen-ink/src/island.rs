@@ -1,4 +1,6 @@
 use crate::{island_hit, Ink, CAPTURE_TOAST, EVT_ISLAND_DOCK, EVT_ISLAND_GEN, ISLAND};
+#[cfg(windows)]
+use crate::{chrome, overlay};
 use ink_app::IslandKind;
 use ink_domain::geometry::PhysRect;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
