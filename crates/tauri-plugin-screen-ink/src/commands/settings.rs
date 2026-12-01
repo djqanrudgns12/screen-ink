@@ -11,7 +11,8 @@ use ink_app::{
 };
 use ink_domain::i18n::Lang;
 use serde_json::Value;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime, State};
 
@@ -20,15 +21,103 @@ pub fn get_state(ink: State<'_, Ink>) -> InkState {
     ink.lock().state()
 }
 
-pub(crate) fn sync_runtime_toggles<R: Runtime>(app: &AppHandle<R>, old_auto: bool, new_auto: bool, old_tel: bool, new_tel: bool) {
-    if old_auto != new_auto {
-        update::set_auto_enabled(app, new_auto);
-    }
-    if old_tel != new_tel {
-        if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
-            t.set_enabled(new_tel);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RuntimeSideEffects {
+    pub(crate) autostart: bool,
+    pub(crate) timer_exclude_from_capture: bool,
+    pub(crate) theme: String,
+    pub(crate) update_auto: bool,
+    pub(crate) telemetry_enabled: bool,
+}
+
+impl RuntimeSideEffects {
+    pub(crate) fn from_service(s: &ink_app::InkService) -> Self {
+        Self {
+            autostart: s.settings().bool("general.autostart"),
+            timer_exclude_from_capture: s.settings().bool("timer.excludeFromCapture"),
+            theme: s.settings().str("general.theme").to_string(),
+            update_auto: s.settings().bool("update.auto"),
+            telemetry_enabled: s.settings().bool("telemetry.enabled"),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SideEffectPlan {
+    pub(crate) autostart: Option<bool>,
+    pub(crate) timer_exclude_from_capture: Option<bool>,
+    pub(crate) theme: Option<String>,
+    pub(crate) update_auto: Option<bool>,
+    pub(crate) telemetry_enabled: Option<bool>,
+}
+
+pub(crate) fn plan_runtime_side_effects(before: &RuntimeSideEffects, after: &RuntimeSideEffects) -> SideEffectPlan {
+    SideEffectPlan {
+        autostart: (before.autostart != after.autostart).then_some(after.autostart),
+        timer_exclude_from_capture: (before.timer_exclude_from_capture != after.timer_exclude_from_capture)
+            .then_some(after.timer_exclude_from_capture),
+        theme: (before.theme != after.theme).then(|| after.theme.clone()),
+        update_auto: (before.update_auto != after.update_auto).then_some(after.update_auto),
+        telemetry_enabled: (before.telemetry_enabled != after.telemetry_enabled).then_some(after.telemetry_enabled),
+    }
+}
+
+pub(crate) async fn sync_all_runtime_side_effects<R: Runtime>(
+    app: &AppHandle<R>,
+    before: &RuntimeSideEffects,
+    after: &RuntimeSideEffects,
+) -> bool {
+    let plan = plan_runtime_side_effects(before, after);
+    if let Some(on) = plan.timer_exclude_from_capture {
+        timer::apply_capture_exclude_all(app, on);
+    }
+    if let Some(ref theme) = plan.theme {
+        #[cfg(any(windows, target_os = "macos"))]
+        LAST_THEME_DARK.store(i8::from(chrome::resolve_dark(theme)), std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = theme;
+    }
+    if let Some(on) = plan.update_auto {
+        update::set_auto_enabled(app, on);
+    }
+    if let Some(on) = plan.telemetry_enabled {
+        if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
+            t.set_enabled(on);
+        }
+    }
+    if let Some(on) = plan.autostart {
+        let h = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || sync_autostart(&h, on)).await;
+        return true;
+    }
+    false
+}
+
+static LAST_PREVIEWED_IMPORT_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn normalize_import_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn record_approved_import_path_in(slot: &Mutex<Option<PathBuf>>, path: &Path) {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(normalize_import_path(path));
+}
+
+pub(crate) fn verify_approved_import_path_in(slot: &Mutex<Option<PathBuf>>, raw_path: &str, lang: Lang) -> Result<PathBuf, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(tr_for(lang, "plugin.settings.readError"));
+    }
+    let req = normalize_import_path(Path::new(trimmed));
+    let approved = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match approved {
+        Some(expected) if expected == req => Ok(req),
+        _ => Err(tr_for(lang, "plugin.settings.readError")),
+    }
+}
+
+fn clear_approved_import_path_in(slot: &Mutex<Option<PathBuf>>) {
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[tauri::command]
@@ -56,29 +145,21 @@ pub(crate) async fn update_setting_async<R: Runtime>(app: &AppHandle<R>, path: S
     }
     let (tx, rx) = tauri::async_runtime::channel(1);
     let path_begin = path.clone();
-    let (old_auto, old_tel, step) = on_main_thread(app, move |h| {
+    let (before, step) = on_main_thread(app, move |h| {
         let ink = h.state::<Ink>();
         let mut s = ink.lock();
-        let old_auto = s.settings().bool("update.auto");
-        let old_tel = s.settings().bool("telemetry.enabled");
+        let before = RuntimeSideEffects::from_service(&s);
         let step = s.begin_update_setting_with_ack(&path_begin, &value, Box::new(move |res| {
             let _ = tx.try_send(res);
         }));
-        (old_auto, old_tel, step)
+        (before, step)
     })
     .await?;
 
-    let (mut r, new_auto, new_tel, autostart_val, timer_excl_val) = match step {
+    let (mut r, after) = match step {
         SettingUpdateStep::Done(r) => {
-            let (new_auto, new_tel) = on_main_thread(app, |h| {
-                let ink = h.state::<Ink>();
-                let s = ink.lock();
-                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
-            })
-            .await?;
-            let autostart_val = r.state.settings.get("general.autostart").and_then(Value::as_bool).unwrap_or(false);
-            let timer_excl_val = r.state.settings.get("timer.excludeFromCapture").and_then(Value::as_bool).unwrap_or(false);
-            (r, new_auto, new_tel, autostart_val, timer_excl_val)
+            let after = on_main_thread(app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
+            (r, after)
         }
         SettingUpdateStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
@@ -86,27 +167,15 @@ pub(crate) async fn update_setting_async<R: Runtime>(app: &AppHandle<R>, path: S
                 let ink = h.state::<Ink>();
                 let mut s = ink.lock();
                 let r = s.finish_update_setting(pending, write_res);
-                let new_auto = s.settings().bool("update.auto");
-                let new_tel = s.settings().bool("telemetry.enabled");
-                let autostart_val = s.settings().bool("general.autostart");
-                let timer_excl_val = s.settings().bool("timer.excludeFromCapture");
-                (r, new_auto, new_tel, autostart_val, timer_excl_val)
+                let after = RuntimeSideEffects::from_service(&s);
+                (r, after)
             })
             .await?
         }
     };
 
-    if r.ok && path == "general.autostart" {
-        sync_autostart(app, autostart_val);
+    if r.ok && sync_all_runtime_side_effects(app, &before, &after).await {
         r.state = on_main_thread(app, |h| h.state::<Ink>().lock().state()).await?;
-    } else if r.ok && path == "timer.excludeFromCapture" {
-        timer::apply_capture_exclude_all(app, timer_excl_val);
-    } else if r.ok && path == "general.theme" {
-        #[cfg(any(windows, target_os = "macos"))]
-        LAST_THEME_DARK.store(i8::from(chrome::resolve_dark(&r.state.theme)), std::sync::atomic::Ordering::SeqCst);
-    }
-    if r.ok {
-        sync_runtime_toggles(app, old_auto, new_auto, old_tel, new_tel);
     }
     Ok(r)
 }
@@ -159,26 +228,20 @@ pub async fn reset_shortcut_group<R: Runtime>(app: AppHandle<R>, group: String) 
 
 pub(crate) async fn undo_async<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateResult, String> {
     let (tx, rx) = tauri::async_runtime::channel(1);
-    let (old_auto, old_tel, step) = on_main_thread(app, move |h| {
+    let (before, step) = on_main_thread(app, move |h| {
         let ink = h.state::<Ink>();
         let mut s = ink.lock();
-        let old_auto = s.settings().bool("update.auto");
-        let old_tel = s.settings().bool("telemetry.enabled");
+        let before = RuntimeSideEffects::from_service(&s);
         let step = s.begin_undo_with_ack(Box::new(move |res| {
             let _ = tx.try_send(res);
         }));
-        (old_auto, old_tel, step)
+        (before, step)
     })
     .await?;
-    let (r, new_auto, new_tel) = match step {
+    let (mut r, after) = match step {
         UndoStep::Done(r) => {
-            let (new_auto, new_tel) = on_main_thread(app, |h| {
-                let ink = h.state::<Ink>();
-                let s = ink.lock();
-                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
-            })
-            .await?;
-            (r, new_auto, new_tel)
+            let after = on_main_thread(app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
+            (r, after)
         }
         UndoStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
@@ -186,15 +249,14 @@ pub(crate) async fn undo_async<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateR
                 let ink = h.state::<Ink>();
                 let mut s = ink.lock();
                 let r = s.finish_undo(pending, write_res);
-                let new_auto = s.settings().bool("update.auto");
-                let new_tel = s.settings().bool("telemetry.enabled");
-                (r, new_auto, new_tel)
+                let after = RuntimeSideEffects::from_service(&s);
+                (r, after)
             })
             .await?
         }
     };
-    if r.ok {
-        sync_runtime_toggles(app, old_auto, new_auto, old_tel, new_tel);
+    if r.ok && sync_all_runtime_side_effects(app, &before, &after).await {
+        r.state = on_main_thread(app, |h| h.state::<Ink>().lock().state()).await?;
     }
     Ok(r)
 }
@@ -255,26 +317,20 @@ pub fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, acti
 #[tauri::command]
 pub async fn reset_all<R: Runtime>(app: AppHandle<R>) -> Result<InkState, String> {
     let (tx, rx) = tauri::async_runtime::channel(1);
-    let (old_auto, old_tel, step) = on_main_thread(&app, move |h| {
+    let (before, step) = on_main_thread(&app, move |h| {
         let ink = h.state::<Ink>();
         let mut s = ink.lock();
-        let old_auto = s.settings().bool("update.auto");
-        let old_tel = s.settings().bool("telemetry.enabled");
+        let before = RuntimeSideEffects::from_service(&s);
         let step = s.begin_reset_all_with_ack(Box::new(move |res| {
             let _ = tx.try_send(res);
         }));
-        (old_auto, old_tel, step)
+        (before, step)
     })
     .await?;
-    let (state, new_auto, new_tel) = match step {
+    let (mut state, after) = match step {
         ResetAllStep::Done(state) => {
-            let (new_auto, new_tel) = on_main_thread(&app, |h| {
-                let ink = h.state::<Ink>();
-                let s = ink.lock();
-                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
-            })
-            .await?;
-            (state, new_auto, new_tel)
+            let after = on_main_thread(&app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
+            (state, after)
         }
         ResetAllStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
@@ -282,14 +338,15 @@ pub async fn reset_all<R: Runtime>(app: AppHandle<R>) -> Result<InkState, String
                 let ink = h.state::<Ink>();
                 let mut s = ink.lock();
                 let state = s.finish_reset_all(pending, write_res);
-                let new_auto = s.settings().bool("update.auto");
-                let new_tel = s.settings().bool("telemetry.enabled");
-                (state, new_auto, new_tel)
+                let after = RuntimeSideEffects::from_service(&s);
+                (state, after)
             })
             .await?
         }
     };
-    sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
+    if sync_all_runtime_side_effects(&app, &before, &after).await {
+        state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
+    }
     Ok(state)
 }
 
@@ -422,8 +479,19 @@ pub async fn preview_import<R: Runtime>(app: AppHandle<R>) -> Result<ImportPick,
         .await
         .map_err(|e| e.to_string())?;
     let preview = match read_res {
-        Ok(file) => app.state::<Ink>().lock().preview_import(&file),
-        Err(e) => ImportPreview { ok: false, error: Some(e), changes: vec![], warnings: vec![] },
+        Ok(file) => {
+            let p = app.state::<Ink>().lock().preview_import(&file);
+            if p.ok {
+                record_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH, &path);
+            } else {
+                clear_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH);
+            }
+            p
+        }
+        Err(e) => {
+            clear_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH);
+            ImportPreview { ok: false, error: Some(e), changes: vec![], warnings: vec![] }
+        }
     };
     Ok(ImportPick { cancelled: false, path: Some(path.to_string_lossy().into_owned()), preview: Some(preview) })
 }
@@ -432,7 +500,13 @@ pub async fn preview_import<R: Runtime>(app: AppHandle<R>) -> Result<ImportPick,
 #[tauri::command]
 pub async fn apply_import<R: Runtime>(app: AppHandle<R>, path: String) -> Result<UpdateResult, String> {
     let lang = on_main_thread(&app, |h| h.state::<Ink>().lock().lang()).await?;
-    let path_buf = std::path::PathBuf::from(path);
+    let path_buf = match verify_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH, &path, lang) {
+        Ok(p) => p,
+        Err(e) => {
+            let state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
+            return Ok(UpdateResult { ok: false, error: Some(e), state });
+        }
+    };
     let read_res = tauri::async_runtime::spawn_blocking(move || read_json_file(&path_buf, lang))
         .await
         .map_err(|e| e.to_string())?;
@@ -444,26 +518,20 @@ pub async fn apply_import<R: Runtime>(app: AppHandle<R>, path: String) -> Result
         }
     };
     let (tx, rx) = tauri::async_runtime::channel(1);
-    let (old_auto, old_tel, step) = on_main_thread(&app, move |h| {
+    let (before, step) = on_main_thread(&app, move |h| {
         let ink = h.state::<Ink>();
         let mut s = ink.lock();
-        let old_auto = s.settings().bool("update.auto");
-        let old_tel = s.settings().bool("telemetry.enabled");
+        let before = RuntimeSideEffects::from_service(&s);
         let step = s.begin_apply_import_with_ack(&file, Box::new(move |res| {
             let _ = tx.try_send(res);
         }));
-        (old_auto, old_tel, step)
+        (before, step)
     })
     .await?;
-    let (r, new_auto, new_tel) = match step {
+    let (mut r, after) = match step {
         ApplyImportStep::Done(r) => {
-            let (new_auto, new_tel) = on_main_thread(&app, |h| {
-                let ink = h.state::<Ink>();
-                let s = ink.lock();
-                (s.settings().bool("update.auto"), s.settings().bool("telemetry.enabled"))
-            })
-            .await?;
-            (r, new_auto, new_tel)
+            let after = on_main_thread(&app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
+            (r, after)
         }
         ApplyImportStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
@@ -471,15 +539,74 @@ pub async fn apply_import<R: Runtime>(app: AppHandle<R>, path: String) -> Result
                 let ink = h.state::<Ink>();
                 let mut s = ink.lock();
                 let r = s.finish_apply_import(pending, write_res);
-                let new_auto = s.settings().bool("update.auto");
-                let new_tel = s.settings().bool("telemetry.enabled");
-                (r, new_auto, new_tel)
+                let after = RuntimeSideEffects::from_service(&s);
+                (r, after)
             })
             .await?
         }
     };
     if r.ok {
-        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
+        clear_approved_import_path_in(&LAST_PREVIEWED_IMPORT_PATH);
+        if sync_all_runtime_side_effects(&app, &before, &after).await {
+            r.state = on_main_thread(&app, |h| h.state::<Ink>().lock().state()).await?;
+        }
     }
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_side_effects_계획은_변경된_5종만_포함한다() {
+        let before = RuntimeSideEffects {
+            autostart: false,
+            timer_exclude_from_capture: false,
+            theme: "system".into(),
+            update_auto: true,
+            telemetry_enabled: false,
+        };
+        let after = RuntimeSideEffects {
+            autostart: true,
+            timer_exclude_from_capture: true,
+            theme: "dark".into(),
+            update_auto: false,
+            telemetry_enabled: true,
+        };
+        let plan = plan_runtime_side_effects(&before, &after);
+        assert_eq!(
+            plan,
+            SideEffectPlan {
+                autostart: Some(true),
+                timer_exclude_from_capture: Some(true),
+                theme: Some("dark".into()),
+                update_auto: Some(false),
+                telemetry_enabled: Some(true),
+            }
+        );
+        assert_eq!(plan_runtime_side_effects(&before, &before), SideEffectPlan::default());
+    }
+
+    #[test]
+    fn 미승인_import_경로는_거부하고_승인된_경로만_허용한다() {
+        let slot: Mutex<Option<PathBuf>> = Mutex::new(None);
+        let dir = std::env::temp_dir();
+        let allowed = dir.join("shookshok-import-allowed.json");
+        let denied = dir.join("shookshok-import-denied.json");
+        let _ = std::fs::write(&allowed, b"{}");
+        let _ = std::fs::write(&denied, b"{}");
+
+        assert!(verify_approved_import_path_in(&slot, &allowed.to_string_lossy(), Lang::Ko).is_err());
+
+        record_approved_import_path_in(&slot, &allowed);
+        assert!(verify_approved_import_path_in(&slot, &denied.to_string_lossy(), Lang::Ko).is_err());
+        assert!(verify_approved_import_path_in(&slot, &allowed.to_string_lossy(), Lang::Ko).is_ok());
+
+        clear_approved_import_path_in(&slot);
+        assert!(verify_approved_import_path_in(&slot, &allowed.to_string_lossy(), Lang::Ko).is_err());
+
+        let _ = std::fs::remove_file(&allowed);
+        let _ = std::fs::remove_file(&denied);
+    }
 }

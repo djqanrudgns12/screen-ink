@@ -1065,22 +1065,36 @@ impl InkService {
         out
     }
 
-    /// 새 키 등록 → 옛 키 해제 → 설정 반영. 실패하면 아무것도 바꾸지 않는다.
+    /// 새 키 등록 → 옛 키 해제 → 설정 반영. 실패하면 OS 등록 상태를 포함한 모든 변경을 되돌린다.
     fn apply_shortcut(&mut self, slot: &SlotDef, combo: &str) -> Result<RowStatus, Failure> {
-        let a = self.analyze(slot, combo);
+        let lang = self.lang();
+        if !self.settings.shortcuts.contains_key(&slot.id) {
+            return Err(Failure {
+                kind: FailureKind::Message(self.t("error.hotkey.unknownSlot")),
+                reason: self.t("error.hotkey.unknownSlot"),
+                owner: None,
+            });
+        }
+        let canonical = canonicalize(combo, self.platform).ok_or_else(|| Failure {
+            kind: FailureKind::Message(self.t("error.hotkey.badCombo")),
+            reason: self.t("error.hotkey.badCombo"),
+            owner: None,
+        })?;
+        let prev_combo = self.settings.shortcut(&slot.id).to_string();
+        let a = self.analyze(slot, &canonical);
         if a.hard_block().is_some() {
-            return Err(failure_of(&a, self.lang()));
+            return Err(failure_of(&a, lang));
         }
         let live = slot.is_global() && (self.hotkeys_enabled || slot.id == PAUSE_SLOT);
         let mut status = Self::status_of(&a);
-        if live && !combo.is_empty() && self.capturing_keys {
+        if live && !canonical.is_empty() && self.capturing_keys {
             // 녹화 중: 다른 앱이 쓰는지 운영체제에 한 번 물어보고(등록 → 바로 해제) 진짜 등록은 녹화가 끝날 때
-            let accel = self.try_register(slot, combo)?;
+            let accel = self.try_register(slot, &canonical)?;
             self.ports.hotkeys.unregister(&accel);
             self.registered.remove(&slot.id);
             status = Self::status_of(&a.confirmed_free());
-        } else if live && !combo.is_empty() {
-            let accel = self.try_register(slot, combo)?;
+        } else if live && !canonical.is_empty() {
+            let accel = self.try_register(slot, &canonical)?;
             if let Some(old) = self.registered.insert(slot.id.clone(), accel.clone()) {
                 if old != accel {
                     self.ports.hotkeys.unregister(&old);
@@ -1090,12 +1104,16 @@ impl InkService {
         } else if let Some(old) = self.registered.remove(&slot.id) {
             self.ports.hotkeys.unregister(&old);
         }
+        if let Err(e) = self.settings.set_shortcut(&slot.id, &canonical, self.platform) {
+            self.restore_shortcut(&slot.id, &prev_combo);
+            return Err(Failure {
+                kind: FailureKind::Message(e.message(lang)),
+                reason: e.message(lang),
+                owner: None,
+            });
+        }
         self.failures.remove(&slot.id);
         self.offered.remove(&slot.id);
-        let lang = self.lang();
-        self.settings
-            .set_shortcut(&slot.id, combo, self.platform)
-            .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })?;
         Ok(status)
     }
 
@@ -1131,10 +1149,12 @@ impl InkService {
         if combo == prev && !self.failures.contains_key(id) {
             let a = self.analyze(slot, &combo);
             let a = if self.registered.contains_key(id) { a.confirmed_free() } else { a };
+            let status = Self::status_of(&a);
+            let reason = if status == RowStatus::Warn { a.reason_for(lang) } else { None };
             return SetShortcutStep::Done(SetShortcutResult {
                 ok: true,
-                status: Self::status_of(&a),
-                reason: a.reason_for(lang),
+                status,
+                reason,
                 owner: None,
                 suggestions: vec![],
             });
@@ -1234,7 +1254,10 @@ impl InkService {
         let prev = self.settings.shortcut(id).to_string();
         if combo == prev && !self.failures.contains_key(id) {
             let a = self.analyze(slot, &combo);
-            return SetShortcutResult { ok: true, status: Self::status_of(&a), reason: a.reason_for(lang), owner: None, suggestions: vec![] };
+            let a = if self.registered.contains_key(id) { a.confirmed_free() } else { a };
+            let status = Self::status_of(&a);
+            let reason = if status == RowStatus::Warn { a.reason_for(lang) } else { None };
+            return SetShortcutResult { ok: true, status, reason, owner: None, suggestions: vec![] };
         }
         match self.apply_shortcut(slot, &combo) {
             Ok(status) => {
