@@ -18,9 +18,11 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('/node_modules/svelte/')) return 'vendor-svelte';
-          if (id.includes('/packages/ink-ui/src/lib/i18n/')) return 'shared-i18n';
-          if (id.includes('/packages/ink-client/') || id.includes('/node_modules/@tauri-apps/')) return 'shared-client';
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/node_modules/svelte/')) return 'vendor-svelte';
+          if (norm.includes('/packages/ink-ui/src/lib/i18n/')) return 'shared-i18n';
+          if (norm.endsWith('/packages/ink-client/src/fake.js')) return undefined;
+          if (norm.includes('/packages/ink-client/') || norm.includes('/node_modules/@tauri-apps/')) return 'shared-client';
         },
       },
     },

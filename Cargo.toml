@@ -33,20 +33,21 @@ ink-platform-macos = { path = "crates/ink-platform-macos" }
 ink-vision = { path = "crates/ink-vision" }
 tauri-plugin-screen-ink = { path = "crates/tauri-plugin-screen-ink" }
 
-# 개발 빌드에서도 픽셀을 만지는 작은 크레이트는 최적화한다(진입 시간 측정이 릴리스와 가깝게).
-[profile.dev.package.ink-platform-windows]
-opt-level = 3
+# 개발 빌드: 디버그 심볼은 줄 번호만 남겨 링크·증분 빌드 속도를 높인다(C1-05).
+[profile.dev]
+debug = "line-tables-only"
 
-[profile.dev.package.ink-platform-macos]
-opt-level = 3
+# 외부 의존성은 개발 빌드에서도 최적화해 런타임·인코딩 성능을 지킨다(자체 크레이트는 dev 기본 0 유지, 단 시험 속도 2배 초과 방지를 위해 아래 두 크레이트만 예외).
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.dev.package.ink-domain]
-opt-level = 3
+opt-level = 1
 
 [profile.dev.package.ink-vision]
-opt-level = 3
+opt-level = 1
 
-# PNG·JPG·WebP 인코딩(저장·클립보드)도 개발 빌드에서 빠르게(`B-13`)
+# PNG·JPG·WebP 인코딩(저장·클립보드)은 개발 빌드에서도 최대 최적화 유지(`B-13`)
 [profile.dev.package.png]
 opt-level = 3
 
@@ -69,6 +70,23 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.libwebp-sys]
+opt-level = 3
+
+# 픽셀 처리·인식·진입 시간 측정 전용 프로필(`cargo build/run/test --profile dev-bench`).
+# 일반 개발(dev)과 달리 자체 픽셀·도메인 크레이트도 opt-level = 3으로 릴리스에 가깝게 잰다.
+[profile.dev-bench]
+inherits = "dev"
+
+[profile.dev-bench.package.ink-platform-windows]
+opt-level = 3
+
+[profile.dev-bench.package.ink-platform-macos]
+opt-level = 3
+
+[profile.dev-bench.package.ink-domain]
+opt-level = 3
+
+[profile.dev-bench.package.ink-vision]
 opt-level = 3
 
 [profile.release]
