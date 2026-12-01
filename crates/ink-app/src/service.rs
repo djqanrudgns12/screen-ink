@@ -736,6 +736,14 @@ impl InkService {
         status
     }
 
+    /// 잠금 밖에서 조회한 마이크 권한 상태를 서비스 상태에 반영한다(B-05 · C2-14).
+    pub fn apply_microphone_status(&mut self, status: crate::state::MicStatus) {
+        if self.microphone != Some(status) {
+            self.microphone = Some(status);
+            self.emit_state();
+        }
+    }
+
     /// 권한 점검의 마이크 [허용 요청]: 아직 묻지 않았으면 OS 허용 창을 띄우고 true. 이미 정해졌으면 false
     /// (그때는 어댑터가 시스템 설정의 마이크 칸을 연다 — 거기서만 켤 수 있다).
     pub fn request_microphone_if_undetermined(&mut self) -> bool {

@@ -73,6 +73,7 @@ struct Shared {
     mic_denied: AtomicBool,
     paused: AtomicBool,
     elapsed_ticks: AtomicU64,
+    bytes: AtomicU64,
     frames: AtomicU64,
     width: AtomicU32,
     height: AtomicU32,
@@ -270,7 +271,7 @@ impl Recorder for WinRecorder {
     fn stats(&self) -> RecStats {
         let s = &self.shared;
         let elapsed_ms = s.elapsed_ticks.load(Ordering::Relaxed) / 10_000;
-        let bytes = self.live.as_ref().and_then(|l| std::fs::metadata(&l.temp).ok()).map(|m| m.len()).unwrap_or(0);
+        let bytes = if self.live.is_some() { s.bytes.load(Ordering::Relaxed) } else { 0 };
         RecStats { elapsed_ms, bytes, frames: s.frames.load(Ordering::Relaxed), width: s.width.load(Ordering::Relaxed), height: s.height.load(Ordering::Relaxed) }
     }
 
@@ -300,8 +301,11 @@ impl Recorder for WinRecorder {
     }
 
     fn leftovers(&self) -> Vec<Leftover> {
-        let active = self.live.as_ref().map(|l| l.temp.clone());
-        scan_leftovers(&self.temp_dir, active.as_deref())
+        let mut excluded: Vec<PathBuf> = self.draining.iter().map(|(_, p)| p.clone()).collect();
+        if let Some(l) = &self.live {
+            excluded.push(l.temp.clone());
+        }
+        scan_leftovers_excluding(&self.temp_dir, &excluded)
     }
 
     fn free_bytes(&self, folder: &str) -> Option<u64> {
@@ -580,6 +584,7 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
     let mut size = src.size;
     let mut slot = 0usize;
     let mut last: Option<(usize, i64, Instant)> = None;
+    let mut last_bytes_poll = Instant::now();
     let mut frames = 0u64;
     let mut next = None;
     let (mut received, mut skipped, mut queued, mut slow_writes) = (0u64, 0u64, 0u64, 0u64);
@@ -665,6 +670,12 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
                 }
             }
         }
+        if last_bytes_poll.elapsed() >= REPEAT_EVERY {
+            last_bytes_poll = Instant::now();
+            if let Ok(m) = std::fs::metadata(&opts.temp_path) {
+                shared.bytes.store(m.len(), Ordering::Relaxed);
+            }
+        }
     }
 
     let end = clock.now()?;
@@ -692,8 +703,10 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         write(s, elapsed, &mut last, &mut frames)?;
     }
     enc.finalize()?;
+    let final_bytes = std::fs::metadata(&opts.temp_path).map(|m| m.len()).unwrap_or(0);
+    shared.bytes.store(final_bytes, Ordering::Relaxed);
     log::debug!("녹화 장면 수신 {received}장, 같은 주기로 제외 {skipped}장, 대기열 추가 수신 {queued}장, 한 주기 이상 인코더 대기 {slow_writes}회");
-    Ok(RecStats { elapsed_ms: elapsed as u64 / 10_000, bytes: 0, frames, width: vw, height: vh })
+    Ok(RecStats { elapsed_ms: elapsed as u64 / 10_000, bytes: final_bytes, frames, width: vw, height: vh })
 }
 
 // ───────────── 텍스처 링 · 맞춤 ─────────────
@@ -1095,12 +1108,18 @@ pub fn mp4_kinds(path: &Path) -> Vec<[u8; 4]> {
 
 /// 임시 폴더의 `rec-*.mp4`(지금 녹화 중인 것 빼고).
 pub fn scan_leftovers(dir: &Path, active: Option<&Path>) -> Vec<Leftover> {
+    let excluded: Vec<PathBuf> = active.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+    scan_leftovers_excluding(dir, &excluded)
+}
+
+/// 임시 폴더의 `rec-*.mp4` 중 `excluded`에 포함된 경로를 빼고 반환한다.
+pub fn scan_leftovers_excluding(dir: &Path, excluded: &[PathBuf]) -> Vec<Leftover> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<Leftover> = entries
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().and_then(recording::parse_temp_name).is_some())
         .map(|e| e.path())
-        .filter(|p| Some(p.as_path()) != active)
+        .filter(|p| !excluded.iter().any(|ex| ex == p))
         .map(|p| {
             let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             let playable = recording::mp4_playable(&mp4_kinds(&p));

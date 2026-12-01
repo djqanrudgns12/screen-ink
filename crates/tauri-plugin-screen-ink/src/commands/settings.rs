@@ -170,22 +170,28 @@ pub fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState
 pub async fn system_fonts<R: Runtime>(app: AppHandle<R>) -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, mut rx) = tauri::async_runtime::channel::<Vec<String>>(1);
         let _ = app.run_on_main_thread(move || {
-            let _ = tx.send(ink_platform_macos::fonts::families());
+            let _ = tx.try_send(ink_platform_macos::fonts::families());
         });
-        let mut v = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
+        let mut v = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         tidy_font_names(&mut v);
         v
     }
     #[cfg(windows)]
     {
         let _ = app;
-        let mut v = tauri::async_runtime::spawn_blocking(windows_font_families)
-            .await
-            .unwrap_or_default();
-        tidy_font_names(&mut v);
-        v
+        tauri::async_runtime::spawn_blocking(|| {
+            let mut v = windows_font_families();
+            tidy_font_names(&mut v);
+            v
+        })
+        .await
+        .unwrap_or_default()
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
@@ -207,19 +213,30 @@ pub struct AudioInput {
     label: String,
 }
 
-/// 이 컴퓨터 마이크 장치 목록(설정 › 녹화). 이름만 화면에 쓰고 로그·기록에 남기지 않는다.
+fn platform_audio_inputs() -> Vec<(String, String)> {
+    #[cfg(windows)]
+    {
+        ink_platform_windows::microphone::inputs().unwrap_or_default()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ink_platform_macos::recorder::audio_inputs()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
+/// 이 컴퓨터 마이크 장치 목록(설정 › 녹화). `Ink.lock()` 없이 OS 장치 열거를 수행한다(B-05 · C2-14).
 #[tauri::command]
-pub async fn audio_inputs<R: Runtime>(app: AppHandle<R>) -> Vec<AudioInput> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Ink>()
-            .lock()
-            .audio_inputs()
-            .into_iter()
-            .map(|(id, label)| AudioInput { id, label })
-            .collect()
-    })
-    .await
-    .unwrap_or_default()
+pub async fn audio_inputs<R: Runtime>(_app: AppHandle<R>) -> Vec<AudioInput> {
+    tauri::async_runtime::spawn_blocking(platform_audio_inputs)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, label)| AudioInput { id, label })
+        .collect()
 }
 
 /// `HKLM\…\Fonts` 값 이름("Malgun Gothic Bold (TrueType)", "Segoe UI & Segoe UI Semilight (TrueType)")에서 집 이름만.

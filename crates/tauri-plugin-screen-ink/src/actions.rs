@@ -677,11 +677,35 @@ pub async fn run<R: Runtime>(
         #[cfg(target_os = "macos")]
         ink_app::ACTION_PERM_MIC => {
             hide(POPOVER);
-            // 아직 묻지 않았으면 macOS 허용 창, 이미 정해졌으면(꺼짐) 시스템 설정 › 마이크 칸
-            let asked = app.state::<Ink>().lock().request_microphone_if_undetermined();
-            if !asked {
-                ink_platform_macos::permissions::open_microphone_settings();
-            }
+            // 아직 묻지 않았으면 macOS 허용 창, 이미 정해졌으면(꺼짐) 시스템 설정 › 마이크 칸(잠금 밖 조회 · B-05)
+            let h = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let status = tauri::async_runtime::spawn_blocking(|| {
+                    if !ink_platform_macos::recorder::mic_supported() {
+                        return ink_app::MicStatus::Unsupported;
+                    }
+                    let access = ink_platform_macos::permissions::microphone();
+                    if access == ink_app::MicAccess::NotDetermined {
+                        ink_platform_macos::permissions::request_microphone();
+                        ink_app::MicStatus::NotDetermined
+                    } else {
+                        ink_platform_macos::permissions::open_microphone_settings();
+                        match access {
+                            ink_app::MicAccess::Granted => ink_app::MicStatus::Granted,
+                            ink_app::MicAccess::NotDetermined => ink_app::MicStatus::NotDetermined,
+                            ink_app::MicAccess::Denied => ink_app::MicStatus::Denied,
+                        }
+                    }
+                })
+                .await
+                .unwrap_or(ink_app::MicStatus::Denied);
+                let app_main = h.clone();
+                let _ = h.run_on_main_thread(move || {
+                    if let Some(ink) = app_main.try_state::<Ink>() {
+                        ink.lock().apply_microphone_status(status);
+                    }
+                });
+            });
         }
         #[cfg(windows)]
         ink_app::ACTION_PERM_MIC => {
