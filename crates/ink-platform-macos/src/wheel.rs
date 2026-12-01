@@ -14,18 +14,35 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 type CFTypeRef = *const c_void;
-/// 스크롤 캡처 준비: 입력 보내기 권한(손쉬운 사용)이 없으면 서비스가 권한 안내를 띄우도록 약속된 오류를 돌려준다.
+/// 스크롤 캡처 준비: 입력 보내기 권한(손쉬운 사용)과 포인터 아래 창이 우리 앱 창이 아닌지 확인한다.
 pub(crate) fn prepare_scroll_target() -> Result<(), String> {
     if !objc2_core_graphics::CGPreflightPostEventAccess() {
         return Err(format!("{}: posting scroll events needs accessibility", ink_app::NO_ACCESSIBILITY_PERMISSION));
     }
-    Ok(())
+    let space = crate::space();
+    let cursor = crate::display::cursor(&space);
+    let own_pid = std::process::id();
+    let hit = crate::windows::top_windows(&space).into_iter().find(|w| {
+        // 우리 앱의 떠 있는 패널(모드 섬 등)이나 완전 투명 창은 건너뛰어 아래 대상 창을 찾는다.
+        if w.pid == own_pid && w.topmost {
+            return false;
+        }
+        if w.layered_alpha == Some(0) {
+            return false;
+        }
+        w.rect.contains(cursor)
+    });
+    match hit {
+        None => Err("no window under the pointer".into()),
+        Some(w) if w.pid == own_pid => Err("scroll target is our own window".into()),
+        Some(_) => Ok(()),
+    }
 }
 
 /// 커서 위치에 아래로 72 pt 스크롤 사건을 보낸다. 보조 키를 누르는 중이면 이번 단계는 건너뛴다(`Ok(false)`).
 pub(crate) fn scroll_down() -> Result<bool, String> {
     use objc2_core_foundation::CGPoint;
-    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGPreflightPostEventAccess, CGScrollEventUnit};
+    use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation, CGPreflightPostEventAccess, CGScrollEventUnit};
 
     if !CGPreflightPostEventAccess() {
         return Err(format!("{}: posting scroll events needs accessibility", ink_app::NO_ACCESSIBILITY_PERMISSION));
@@ -36,6 +53,8 @@ pub(crate) fn scroll_down() -> Result<bool, String> {
     let (x, y) = crate::display::cursor_pt();
     let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -72, 0, 0)
         .ok_or_else(|| "could not create scroll event".to_string())?;
+    // CapsLock 등 잔여 플래그가 섞여 줌/가로 스크롤로 오인되지 않도록 플래그를 비운다.
+    CGEvent::set_flags(Some(&event), CGEventFlags(0));
     CGEvent::set_location(Some(&event), CGPoint { x, y });
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     Ok(true)

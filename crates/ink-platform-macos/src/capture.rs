@@ -12,7 +12,7 @@ use ink_app::Frame;
 use ink_domain::geometry::MonitorLayout;
 use objc2::rc::Retained;
 use objc2::AnyThread;
-use objc2_core_foundation::CFRetained;
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGImage, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{SCCaptureResolutionType, SCContentFilter, SCDisplay, SCRunningApplication, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
@@ -132,6 +132,7 @@ fn capture_one(
     except_pins: &[Retained<SCWindow>],
     w: u32,
     h: u32,
+    source_rect: Option<CGRect>,
 ) -> mpsc::Receiver<Result<Shot, String>> {
     let (tx, rx) = mpsc::channel();
     // SAFETY: 필터·설정은 만든 뒤 SCK에 넘기기만 한다. 처리기는 'static.
@@ -149,6 +150,9 @@ fn capture_one(
         let config = SCStreamConfiguration::new();
         config.setWidth(w as usize);
         config.setHeight(h as usize);
+        if let Some(r) = source_rect {
+            config.setSourceRect(r);
+        }
         config.setShowsCursor(false);
         config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
         config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
@@ -255,7 +259,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
 
     let jobs: Vec<_> = targets
         .into_iter()
-        .map(|(id, b, d)| (id, b, capture_one(&d, me.as_ref(), &except_pins, b.w as u32, b.h as u32)))
+        .map(|(id, b, d)| (id, b, capture_one(&d, me.as_ref(), &except_pins, b.w as u32, b.h as u32, None)))
         .collect();
     let mut out = Vec::with_capacity(jobs.len());
     let mut images = Vec::with_capacity(jobs.len());
@@ -273,6 +277,69 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
     }
     *IMAGES.lock().unwrap_or_else(|e| e.into_inner()) = images;
     Ok(out)
+}
+
+/// 지정한 모니터 안의 물리 사각형만 `sourceRect`로 찍는다(스크롤 캡처용 — `IMAGES` 캐시를 건드리지 않는다).
+pub fn capture_region(
+    monitor: &ink_domain::geometry::Monitor,
+    rect: ink_domain::geometry::PhysRect,
+    space: &Space,
+) -> Result<Vec<u8>, String> {
+    if !has_permission() {
+        request_permission_once();
+        return Err(NO_PERMISSION.into());
+    }
+    if monitor.bounds.intersect(&rect) != Some(rect) || rect.is_empty() {
+        return Err("capture region outside monitor".into());
+    }
+    let mut include_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    include_ids.extend(TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+    include_ids.extend(APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+
+    let s = space.screen_of(monitor.bounds).ok_or("monitor not in space")?;
+    let need_ok = |c: &Content| {
+        c.displays.iter().any(|(id, _)| *id == s.display) && include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id))
+    };
+    let extract = |c: &Content| -> Result<_, String> {
+        let except_pins: Vec<Retained<SCWindow>> = c
+            .pin_windows
+            .iter()
+            .filter(|(wid, _)| include_ids.contains(wid))
+            .map(|(_, w)| w.clone())
+            .collect();
+        let (_, d) = c.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
+        Ok((c.me.clone(), except_pins, d.clone()))
+    };
+    let cached = {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.as_ref().filter(|c| need_ok(&c.0)).map(|c| extract(&c.0))
+    };
+    let (me, except_pins, d) = match cached {
+        Some(res) => res?,
+        None => {
+            let fresh = fetch_content()?;
+            let snap = extract(&fresh)?;
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
+            snap
+        }
+    };
+
+    let p = space.rect_to_points(rect);
+    let src = CGRect::new(CGPoint::new(p.x - s.pt.x, p.y - s.pt.y), CGSize::new(p.w, p.h));
+    let rx = capture_one(&d, me.as_ref(), &except_pins, rect.w as u32, rect.h as u32, Some(src));
+    let shot = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+    if (shot.w, shot.h) == (rect.w as u32, rect.h as u32) {
+        return Ok(shot.bgra);
+    }
+    // 비정수 배율 등으로 sourceRect 반올림 크기가 어긋나면 전체 모니터 캡처 후 자르기로 안전하게 폴백한다.
+    let frames = capture(&MonitorLayout::new(vec![monitor.clone()]), space)?;
+    clear_images();
+    let frame = frames.into_iter().find(|f| f.monitor_id == monitor.id).ok_or("monitor frame missing")?;
+    let (_, _, cropped) = ink_domain::image::crop(
+        &[ink_domain::image::FrameRef { bounds: monitor.bounds, w: frame.width, h: frame.height, bgra: &frame.bgra }],
+        rect,
+    );
+    Ok(cropped)
 }
 
 /// 마지막 캡처의 그 모니터 그림(크기가 같을 때만). 한 번 가져가면 비운다.

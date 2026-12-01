@@ -3,6 +3,10 @@
 
 pub mod capture;
 mod capture_extra;
+pub use capture_extra::{
+    ScrollFrameOutcome, ScrollStitcher, MAX_SCROLL_HEIGHT, MAX_SCROLL_PIXELS, MAX_SCROLL_SKIPS, MAX_SCROLL_STEPS, MIN_SCROLL_H_PT, MIN_SCROLL_W_PT,
+    SCROLL_CURSOR_SLOP, SCROLL_SETTLE_MS,
+};
 pub mod case;
 pub mod draw;
 pub mod live_zoom;

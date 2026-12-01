@@ -215,7 +215,7 @@ impl InkService {
         self.rec.delay
     }
 
-    fn delay_island(&self, left: u32) -> IslandEvent {
+    pub(crate) fn delay_island(&self, left: u32) -> IslandEvent {
         let mut ev = IslandEvent::new(IslandKind::Mode, self.t("island.delay.title")).variant("delay");
         ev.countdown = Some(left);
         ev.mode = Some("delay".into());

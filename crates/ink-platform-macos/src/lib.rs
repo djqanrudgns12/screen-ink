@@ -89,6 +89,10 @@ mod mac {
             capture::capture(layout, &space())
         }
 
+        fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String> {
+            capture::capture_region(monitor, rect, &space())
+        }
+
         fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
             cursor::sprite(&space())
         }

@@ -320,3 +320,79 @@ fn capture_can_save_jpg_and_webp_with_resolution_presets() {
     assert_eq!(desk.saved_opts[1].format, ImageFormat::Jpg);
     assert_eq!((desk.saved[1].2, desk.saved[1].3), ((bounds.w as u32).div_ceil(2), (bounds.h as u32).div_ceil(2)));
 }
+
+#[test]
+fn 일회성_저장_뒤_복사해도_결과_카드의_해상도와_옵션이_원본으로_되돌아가지_않는다() {
+    use ink_app::CaptureToastKind;
+
+    let world = hdpi_world();
+    let mut app = InkService::new(world.ports(), Platform::Mac, "test");
+    app.start();
+
+    // 1) F1 캡처(600×400) 복사 → 결과 카드에서 Half(300×200)·Sharp·Webp로 일회성 저장
+    app.on_hotkey("region");
+    app.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    app.capture_input(CaptureInput::Move { x: 700, y: 500 });
+    app.capture_input(CaptureInput::Up { x: 700, y: 500, button: 0 });
+    app.capture_input(CaptureInput::Command { name: "copy".into() });
+    let toast1 = world.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
+    assert_eq!((toast1.width, toast1.height), (600, 400));
+
+    app.save_last_for(
+        Some(toast1.id),
+        Some(SaveImageOverride {
+            format: Some(ImageFormat::Webp),
+            quality: Some(ImageQuality::Sharp),
+            scale_mode: Some(ScaleMode::Half),
+        }),
+    );
+    let toast_saved = world.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
+    assert_eq!(toast_saved.kind, CaptureToastKind::Both);
+    assert_eq!((toast_saved.width, toast_saved.height), (300, 200));
+    assert_eq!(toast_saved.scale_mode.as_deref(), Some("half"));
+    assert_eq!(toast_saved.quality.as_deref(), Some("sharp"));
+    assert_eq!(toast_saved.format.as_deref(), Some("webp"));
+
+    // 이어서 copy_last()를 다시 호출해도 저장 크기·배율 모드가 원본(600×400·native)으로 되돌아가지 않아야 한다.
+    app.copy_last();
+    let toast_copied_again = world.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
+    assert_eq!(toast_copied_again.kind, CaptureToastKind::Both);
+    assert_eq!((toast_copied_again.width, toast_copied_again.height), (300, 200));
+    assert_eq!(toast_copied_again.scale_mode.as_deref(), Some("half"));
+    assert_eq!(toast_copied_again.quality.as_deref(), Some("sharp"));
+
+    // 2) SaveWith(Max1920)로 처음부터 저장 → 이어서 copy_last() 해도 Max1920 크기 유지
+    app.on_hotkey("region");
+    app.capture_input(CaptureInput::Down { x: 0, y: 0, button: 0 });
+    app.capture_input(CaptureInput::Move { x: 3840, y: 2160 });
+    app.capture_input(CaptureInput::Up { x: 3840, y: 2160, button: 0 });
+    app.capture_input(CaptureInput::SaveWith {
+        opts: SaveImageOverride {
+            format: Some(ImageFormat::Jpg),
+            quality: Some(ImageQuality::Compact),
+            scale_mode: Some(ScaleMode::Max1920),
+        },
+    });
+    let toast_sw = world.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
+    assert_eq!((toast_sw.width, toast_sw.height), (1920, 1080));
+    assert_eq!(toast_sw.scale_mode.as_deref(), Some("max1920"));
+
+    app.copy_last();
+    let toast_sw_copy = world.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
+    assert_eq!(toast_sw_copy.kind, CaptureToastKind::Both);
+    assert_eq!((toast_sw_copy.width, toast_sw_copy.height), (1920, 1080));
+    assert_eq!(toast_sw_copy.scale_mode.as_deref(), Some("max1920"));
+    assert_eq!(toast_sw_copy.quality.as_deref(), Some("compact"));
+
+    // 3) 핀 저장(pin_save)에서도 output.scaleMode = half가 결과 카드 크기에 일치해야 한다
+    assert!(app.update_setting("output.scaleMode", &json!("half")).ok);
+    app.on_hotkey("region");
+    app.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    app.capture_input(CaptureInput::Move { x: 500, y: 300 });
+    app.capture_input(CaptureInput::Up { x: 500, y: 300, button: 0 });
+    app.capture_input(CaptureInput::Command { name: "pin".into() });
+    app.pin_save(1);
+    let toast_pin = world.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
+    assert_eq!((toast_pin.width, toast_pin.height), (200, 100));
+    assert_eq!(toast_pin.scale_mode.as_deref(), Some("half"));
+}

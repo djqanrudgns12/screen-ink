@@ -1049,6 +1049,7 @@ impl InkService {
                     return self.fail_result(None, f);
                 }
                 self.history.push(Undo::Shortcut { id: id.to_string(), prev });
+                self.refresh_cancel_esc_and_island();
                 let ev = if combo.is_empty() {
                     IslandEvent::new(IslandKind::Result, self.t("island.settings.shortcutCleared")).detail(self.t("shortcut.emptyHint")).undo_button_for(lang)
                 } else {
@@ -1156,6 +1157,7 @@ impl InkService {
                 return self.emit_and_return_state();
             }
             self.history.push(Undo::Batch(done));
+            self.refresh_cancel_esc_and_island();
             let text = if failed == 0 {
                 self.t("island.settings.shortcutsRestored")
             } else {
@@ -1170,6 +1172,52 @@ impl InkService {
             self.island(IslandEvent::new(IslandKind::Problem, self.tp("island.settings.shortcutsRestoredPartial", failed as u64)));
         }
         self.emit_and_return_state()
+    }
+
+    /// 현재 떠 있는 모드 섬(스크롤·지연·캡처·판서·확대·녹화)을 지금 언어·단축키 설정으로 다시 보낸다.
+    fn refresh_active_island(&mut self) {
+        if self.cap.scroll.is_some() {
+            self.island(self.scroll_island());
+            return;
+        }
+        if let Some(d) = self.rec.delay {
+            self.island(self.delay_island(d.shown));
+            return;
+        }
+        match self.mode {
+            Mode::Capture { kind, .. } => {
+                self.island(self.capture_island(kind));
+                if kind == CaptureKind::Window {
+                    self.hover_window(self.ports.monitors.cursor(), true);
+                } else {
+                    self.emit_capture();
+                }
+            }
+            Mode::Draw { .. } => self.emit_draw_island(),
+            Mode::LiveZoom { .. } => {
+                if let Some(v) = self.zoom.view {
+                    self.island(self.zoom_island(v.target));
+                }
+            }
+            Mode::Recording { .. } => {
+                let elapsed = self.clock_ms().saturating_sub(self.rec.started_ms);
+                self.island(self.record_island(elapsed));
+            }
+            Mode::Idle => {}
+        }
+    }
+
+    /// 단축키가 바뀐 뒤 진행 중인 스크롤·지연 캡처의 임시 Esc 겹침 여부와 모드 섬 키캡을 갱신한다.
+    fn refresh_cancel_esc_and_island(&mut self) {
+        if self.cap.scroll.is_some() || self.rec.delay.is_some() {
+            self.release_delay_esc();
+            self.hold_cancel_esc();
+        }
+        if self.cap.scroll.is_some() {
+            self.island(self.scroll_island());
+        } else if let Some(d) = self.rec.delay {
+            self.island(self.delay_island(d.shown));
+        }
     }
 
     /// 지금 화면 언어(설정 `general.lang`, R2-I18N).
@@ -1813,27 +1861,7 @@ impl InkService {
         }
         if path == "general.lang" {
             self.emit_zoom();
-            match self.mode {
-                Mode::Capture { kind, .. } => {
-                    self.island(self.capture_island(kind));
-                    if kind == CaptureKind::Window {
-                        self.hover_window(self.ports.monitors.cursor(), true);
-                    } else {
-                        self.emit_capture();
-                    }
-                }
-                Mode::Draw { .. } => self.emit_draw_island(),
-                Mode::LiveZoom { .. } => {
-                    if let Some(v) = self.zoom.view {
-                        self.island(self.zoom_island(v.target));
-                    }
-                }
-                Mode::Recording { .. } => {
-                    let elapsed = self.clock_ms().saturating_sub(self.rec.started_ms);
-                    self.island(self.record_island(elapsed));
-                }
-                Mode::Idle => {}
-            }
+            self.refresh_active_island();
         }
         self.track(
             crate::ports::TelemetryEvent::activity("settings_action", Some("system_ui"))
@@ -1889,9 +1917,15 @@ impl InkService {
                 } else if path == "keyboard.fkeyVerified" {
                     let kenv = self.keyboard_env.clone();
                     self.sync_keyboard_from_env(kenv);
+                } else if path == "general.lang" {
+                    self.emit_zoom();
+                    self.refresh_active_island();
                 }
             }
-            Undo::Shortcut { id, prev } => self.restore_shortcut(&id, &prev),
+            Undo::Shortcut { id, prev } => {
+                self.restore_shortcut(&id, &prev);
+                self.refresh_cancel_esc_and_island();
+            }
             Undo::Batch(list) => {
                 for e in list.into_iter().rev() {
                     self.revert(e);
@@ -2060,6 +2094,7 @@ impl InkService {
 
 impl Drop for InkService {
     fn drop(&mut self) {
+        self.cancel_scroll_capture();
         self.release_delay_esc();
     }
 }

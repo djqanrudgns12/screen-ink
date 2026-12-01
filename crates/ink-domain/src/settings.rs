@@ -1221,4 +1221,48 @@ mod tests {
         assert!(validate("onboarding.resumeOnceStep", &json!(5)).is_ok());
         assert!(validate("onboarding.resumeOnceStep", &json!(-2)).is_err());
     }
+
+    #[test]
+    fn 고정영역과_저장배율_새_설정은_내보내기_가져오기_구버전_호환을_유지한다() {
+        let mut s = Settings::defaults(Platform::Win);
+        assert_eq!(s.get("capture.fixedWidth"), Some(&json!(640)));
+        assert_eq!(s.get("capture.fixedHeight"), Some(&json!(480)));
+        assert_eq!(s.str("output.scaleMode"), "native");
+
+        assert!(s.set("capture.fixedWidth", &json!(1)).is_ok());
+        assert!(s.set("capture.fixedWidth", &json!(8192)).is_ok());
+        assert!(s.set("capture.fixedWidth", &json!(0)).is_err());
+        assert!(s.set("capture.fixedHeight", &json!(8193)).is_err());
+        for mode in ["native", "logical1x", "half", "max1920"] {
+            assert!(s.set("output.scaleMode", &json!(mode)).is_ok(), "{mode}");
+        }
+        assert!(s.set("output.scaleMode", &json!("quarter")).is_err());
+
+        // 내보내기 → 마이그레이션 → 가져오기 왕복 보존
+        s.set("capture.fixedWidth", &json!(1280)).unwrap();
+        s.set("capture.fixedHeight", &json!(720)).unwrap();
+        s.set("output.scaleMode", &json!("max1920")).unwrap();
+        let exported = export_file(&s);
+        let data = migrate(&exported).unwrap();
+        let (reimported, warnings) = Settings::from_data(&data, Platform::Win);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reimported.get("capture.fixedWidth"), Some(&json!(1280)));
+        assert_eq!(reimported.get("capture.fixedHeight"), Some(&json!(720)));
+        assert_eq!(reimported.str("output.scaleMode"), "max1920");
+
+        // 구버전 설정(새 키 없음) → 기본값 유지
+        let legacy = json!({ "schemaVersion": 3, "settings": { "values": { "output.format": "png" }, "shortcuts": {} } });
+        let (from_legacy, warnings) = Settings::from_data(&migrate(&legacy).unwrap(), Platform::Mac);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(from_legacy.get("capture.fixedWidth"), Some(&json!(640)));
+        assert_eq!(from_legacy.get("capture.fixedHeight"), Some(&json!(480)));
+        assert_eq!(from_legacy.str("output.scaleMode"), "native");
+
+        // 잘못된 값 포함 시 경고와 함께 기본값 폴백
+        let broken = json!({ "values": { "capture.fixedWidth": 0, "output.scaleMode": "invalid" } });
+        let (repaired, warnings) = Settings::from_data(&broken, Platform::Win);
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(repaired.get("capture.fixedWidth"), Some(&json!(640)));
+        assert_eq!(repaired.str("output.scaleMode"), "native");
+    }
 }

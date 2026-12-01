@@ -66,6 +66,10 @@ impl ScreenSource for WgcScreen {
         self.base.capture(layout)
     }
 
+    fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        self.base.capture_region(monitor, rect)
+    }
+
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
         self.base.cursor_sprite()
     }

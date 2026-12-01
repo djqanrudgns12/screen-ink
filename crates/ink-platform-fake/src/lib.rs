@@ -101,6 +101,8 @@ pub struct Screen {
     pub scrolled_frames: VecDeque<Vec<Frame>>,
     /// 스크롤 캡처: `prepare_scroll_target`이 돌려줄 오류(없으면 성공)
     pub scroll_target_error: Option<String>,
+    /// 스크롤 캡처: `scroll_down`이 돌려줄 오류(없으면 성공)
+    pub scroll_down_error: Option<String>,
     /// 스크롤 캡처: 앞으로 이만큼은 `scroll_down`이 "건너뜀"(보조 키 누름)을 돌려준다
     pub scroll_skips: u32,
     /// 스크롤 캡처: 실제로 보낸 휠 단계 수
@@ -144,6 +146,7 @@ impl Default for Screen {
             frames: None,
             scrolled_frames: VecDeque::new(),
             scroll_target_error: None,
+            scroll_down_error: None,
             scroll_skips: 0,
             scrolls: 0,
             children: HashMap::new(),
@@ -232,6 +235,9 @@ impl MonitorProbe for FakeScreen {
         if screen.scroll_skips > 0 {
             screen.scroll_skips -= 1;
             return Ok(false);
+        }
+        if let Some(err) = screen.scroll_down_error.clone() {
+            return Err(err);
         }
         screen.scrolls += 1;
         if let Some(frames) = screen.scrolled_frames.pop_front() {

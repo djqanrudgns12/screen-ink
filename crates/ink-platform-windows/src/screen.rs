@@ -409,28 +409,69 @@ pub fn local_time() -> ink_domain::naming::NameContext {
     ink_domain::naming::NameContext { year: t.wYear, month: t.wMonth as u8, day: t.wDay as u8, hour: t.wHour as u8, minute: t.wMinute as u8, second: t.wSecond as u8, app: None, n: 0 }
 }
 
-/// 스크롤 캡처 대상: 포인터 아래 최상위 창. 우리 앱 창(섬·핀 등)과 셸(작업 표시줄·바탕 화면)은 굴리지 않는다.
+/// 스크롤 캡처 대상: 포인터 아래 최상위 창. 투명 오버레이(WS_EX_TRANSPARENT·알파 0)는 건너뛰고,
+/// 우리 앱 창(섬·핀 등)·셸(작업 표시줄·바탕 화면)·최소화·응답 없음 창은 굴리지 않는다.
 fn scroll_target_root(p: PhysPoint) -> Result<HWND, String> {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetTopWindow, GetWindow, WindowFromPoint, GA_ROOT, GW_HWNDNEXT};
 
-    // SAFETY: 좌표로 창 핸들을 조회하고 그 창의 프로세스 id만 읽는다.
-    let (root, pid) = unsafe {
+    // SAFETY: 좌표·Z-순서로 창 핸들을 조회하고 그 창의 스타일·경계·프로세스 id만 읽는다.
+    let (root, pid, minimized, hung) = unsafe {
+        let is_pass_through = |h: HWND| -> bool {
+            if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || cloaked(h) {
+                return true;
+            }
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TRANSPARENT != 0 {
+                return true;
+            }
+            if ex & WS_EX_LAYERED != 0 {
+                let (mut key, mut alpha, mut flags) = (0u32, 255u8, 0u32);
+                if GetLayeredWindowAttributes(h, &mut key, &mut alpha, &mut flags) != 0 && (flags & 2 != 0) && alpha == 0 {
+                    return true;
+                }
+            }
+            false
+        };
+
         let hit = WindowFromPoint(POINT { x: p.x, y: p.y });
-        if hit.is_null() {
+        let initial = if hit.is_null() { null_mut() } else { GetAncestor(hit, GA_ROOT) };
+        let root = if !initial.is_null() && !is_pass_through(initial) {
+            initial
+        } else {
+            let mut cur = if initial.is_null() { GetTopWindow(null_mut()) } else { GetWindow(initial, GW_HWNDNEXT) };
+            let mut found = null_mut();
+            for _ in 0..256 {
+                if cur.is_null() {
+                    break;
+                }
+                if !is_pass_through(cur) && frame_bounds(cur).is_some_and(|r| rect(&r).contains(p)) {
+                    found = cur;
+                    break;
+                }
+                cur = GetWindow(cur, GW_HWNDNEXT);
+            }
+            found
+        };
+        if root.is_null() {
             return Err("no window under the pointer".into());
         }
-        let root = GetAncestor(hit, GA_ROOT);
         let mut pid = 0u32;
         GetWindowThreadProcessId(root, &mut pid);
-        (root, pid)
+        (root, pid, IsIconic(root) != 0, IsHungAppWindow(root) != 0)
     };
     // SAFETY: 현재 프로세스 id 조회.
-    if root.is_null() || pid == unsafe { GetCurrentProcessId() } {
+    if pid == unsafe { GetCurrentProcessId() } {
         return Err("scroll target is our own window".into());
     }
     if matches!(class_name(root).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW") {
         return Err("scroll target is the shell".into());
+    }
+    if minimized {
+        return Err("scroll target is minimized".into());
+    }
+    if hung {
+        return Err("scroll target is unresponsive".into());
     }
     Ok(root)
 }
@@ -454,6 +495,16 @@ impl ScreenSource for WindowsScreen {
             out.push(Frame { monitor_id: id, width: b.w as u32, height: b.h as u32, bgra: std::sync::Arc::new(r?) });
         }
         Ok(out)
+    }
+
+    fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        if monitor.bounds.intersect(&rect) != Some(rect) {
+            return Err("capture region outside monitor".into());
+        }
+        let mut bgra = capture_monitor(rect)?;
+        // GDI BitBlt는 32비트 픽셀의 알파 바이트를 0으로 남길 수 있어 불투명(255)으로 맞춘다.
+        ink_domain::image::make_opaque(&mut bgra);
+        Ok(bgra)
     }
 
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
@@ -489,9 +540,13 @@ impl MonitorProbe for WindowsScreen {
 
         let root = scroll_target_root(cursor_pos())?;
         // 캡처 오버레이가 전경을 가져갔다 숨은 뒤라(트레이에서 시작하면 작업 표시줄) 대상 창을 직접 앞으로 가져온다.
+        // UAC·전체 화면·전경 잠금 등으로 작업 표시줄 깜빡임만 일어나고 전경이 바뀌지 않으면 실패로 보고한다.
         // SAFETY: 전경 창 핸들 조회만 한다.
-        if unsafe { GetForegroundWindow() } != root && !crate::events::focus_window(root as isize) {
-            return Err("could not activate the scroll target".into());
+        if unsafe { GetForegroundWindow() } != root {
+            let _ = crate::events::focus_window(root as isize);
+            if unsafe { GetForegroundWindow() } != root {
+                return Err("could not activate the scroll target".into());
+            }
         }
         Ok(())
     }

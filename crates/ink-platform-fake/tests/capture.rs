@@ -508,3 +508,387 @@ fn 반복할_캡처가_없으면_저장된_직전_범위로_찍는다() {
     let last = world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().unwrap().clone();
     assert_eq!((last.source, last.width, last.height), (CaptureToastSource::LastRange, bounds.w as u32, bounds.h as u32));
 }
+
+fn start_scroll_only(world: &FakeWorld, app: &mut InkService) {
+    use ink_app::CaptureInput;
+    use ink_domain::geometry::PhysPoint;
+    app.start_capture(CaptureKind::Scroll);
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    app.capture_input(CaptureInput::FinishCustom { session, points: vec![PhysPoint { x: 4, y: 4 }, PhysPoint { x: 91, y: 395 }] });
+}
+
+fn end_islands_count(world: &FakeWorld) -> usize {
+    world.notifier.0.lock().unwrap().islands.iter().filter(|e| e.kind == IslandKind::End).count()
+}
+
+fn esc_registered(world: &FakeWorld) -> bool {
+    world.is_registered("Escape") || world.is_registered("Esc")
+}
+
+#[test]
+fn 스크롤_모든_출구에서_esc_해제_커서_복원_및_세션_종료가_정확히_한_번_일어난다() {
+    use ink_app::CaptureToastSource;
+    use ink_domain::geometry::PhysPoint;
+
+    // 1) armed 전 커서 이동 후 2초 경과: 사용자 커서 보존, 결과 없음, End 1회, Esc 해제
+    {
+        let (world, mut app, _) = scroll_world();
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let moved = PhysPoint { x: 20, y: 20 };
+        world.screen.0.lock().unwrap().cursor = moved;
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500);
+        app.tick_at(base + 2600);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, moved, "사용자가 옮긴 커서는 덮어쓰지 않는다");
+        assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().next().is_none());
+        assert_eq!(last_island_text(&world), "스크롤되지 않았어요. 세로로 스크롤되는 내용을 골라 주세요.");
+    }
+
+    // 2) 준비 권한 실패(NO_ACCESSIBILITY_PERMISSION): 권한 안내 섬 + 커서 복원 + Esc 해제
+    {
+        let (world, mut app, original) = scroll_world();
+        world.screen.0.lock().unwrap().scroll_target_error = Some(format!("{}: ax needed", ink_app::NO_ACCESSIBILITY_PERMISSION));
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "스크롤 캡처에는 손쉬운 사용 권한이 필요해요");
+    }
+
+    // 3) 첫 프레임 캡처 실패: 부분 없음 → scrollNoMovement + 커서 복원 + Esc 해제
+    {
+        let (world, mut app, original) = scroll_world();
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500); // prepare
+        world.screen.0.lock().unwrap().capture_fails = true;
+        app.tick_at(base + 1000);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "스크롤되지 않았어요. 세로로 스크롤되는 내용을 골라 주세요.");
+    }
+
+    // 4) 보조 키 건너뜀 상한(MAX_SCROLL_SKIPS) 도달 → 이동 없으면 scrollNoMovement, 있으면 결과
+    {
+        let (world, mut app, original) = scroll_world();
+        world.screen.0.lock().unwrap().scroll_skips = 20;
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        for step in 1..=14 {
+            app.tick_at(base + step * 500);
+        }
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "스크롤되지 않았어요. 세로로 스크롤되는 내용을 골라 주세요.");
+    }
+
+    // 5) 겹침 없음(NoMatch): 한 칸 이어 붙인 뒤 전혀 다른 프레임 → 부분 결과 + scrollPartial
+    {
+        let (world, mut app, original) = scroll_world();
+        let unrelated = ink_app::Frame {
+            monitor_id: 0,
+            width: 96,
+            height: 400,
+            bgra: std::sync::Arc::new(vec![123; 96 * 400 * 4]),
+        };
+        world.screen.0.lock().unwrap().scrolled_frames.push_back(vec![unrelated]);
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        for step in 1..=8 {
+            app.tick_at(base + step * 500);
+        }
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
+        let toast = world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().unwrap().clone();
+        assert_eq!((toast.source, toast.height), (CaptureToastSource::Scroll, 456));
+    }
+
+    // 6) 전경 창 변경 후 2초 경과 → 부분 결과 + scrollPartial + 커서 복원 + Esc 해제
+    {
+        let (world, mut app, original) = scroll_world();
+        world.probe.0.lock().unwrap().foreground = Some(1);
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500);  // prepare (foreground = 1)
+        app.tick_at(base + 1000); // 1st capture(0) + scroll_down(1)
+        app.tick_at(base + 1500); // 2nd capture(32) → 높이 424 + scroll_down(2)
+        world.probe.0.lock().unwrap().foreground = Some(2);
+        app.tick_at(base + 2000); // paused_since
+        app.tick_at(base + 4100); // 2초 경과
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
+    }
+
+    // 7) 완료 단축키 / 섬 [완료] → 정상 결과(scrollPartial 없음), 1회 End, Esc 해제, 커서 복원
+    {
+        let (world, mut app, original) = scroll_world();
+        assert!(app.set_shortcut("scroll", "Ctrl+Shift+F7").ok);
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500);  // prepare
+        app.tick_at(base + 1000); // frame 0 + scroll 1
+        app.tick_at(base + 1500); // frame 32 + scroll 2
+        assert_eq!(app.on_hotkey("scroll"), HotkeyOutcome::Captured);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().is_some());
+        assert_ne!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
+    }
+
+    // 8) 섬 [취소] / 다른 모드 진입 / 잠금 / DisplayChange / 보안 화면 / scroll_down 권한 오류 / Drop
+    {
+        // 다른 모드 진입
+        let (world, mut app, original) = scroll_world();
+        start_scroll_only(&world, &mut app);
+        let ends_before = end_islands_count(&world);
+        app.on_hotkey("region");
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        app.end_capture();
+
+        // 잠금
+        let (world, mut app, original) = scroll_world();
+        start_scroll_only(&world, &mut app);
+        let ends_before = end_islands_count(&world);
+        app.on_system_event(SystemEvent::Lock);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+
+        // DisplayChange (이동 후)
+        let (world, mut app, original) = scroll_world();
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500);
+        app.tick_at(base + 1000);
+        app.tick_at(base + 1500);
+        app.on_system_event(SystemEvent::DisplayChange);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
+
+        // 틱 중 보안 화면 진입
+        let (world, mut app, original) = scroll_world();
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500);
+        app.tick_at(base + 1000);
+        app.tick_at(base + 1500);
+        world.probe.0.lock().unwrap().secure_desktop = true;
+        app.tick_at(base + 2000);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
+
+        // scroll_down 권한 오류(이동 전)
+        let (world, mut app, original) = scroll_world();
+        world.screen.0.lock().unwrap().scroll_down_error = Some(format!("{}: ax lost", ink_app::NO_ACCESSIBILITY_PERMISSION));
+        start_scroll_only(&world, &mut app);
+        let base = app.clock_ms();
+        let ends_before = end_islands_count(&world);
+        app.tick_at(base + 500);
+        app.tick_at(base + 1000);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+        assert_eq!(last_island_text(&world), "스크롤 캡처에는 손쉬운 사용 권한이 필요해요");
+
+        // 서비스 Drop
+        let (world, mut app, original) = scroll_world();
+        start_scroll_only(&world, &mut app);
+        let ends_before = end_islands_count(&world);
+        assert!(esc_registered(&world));
+        drop(app);
+        assert_eq!(end_islands_count(&world) - ends_before, 1);
+        assert!(!esc_registered(&world));
+        assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+    }
+}
+
+#[test]
+fn 스크롤_중_언어_변경과_단축키_변경이_섬_문구와_임시_esc를_갱신한다() {
+    let (world, mut app, _) = scroll_world();
+    assert!(app.set_shortcut("scroll", "Ctrl+Shift+F7").ok);
+    start_scroll_only(&world, &mut app);
+
+    let first_scroll_island = world.last_island().unwrap();
+    assert_eq!(first_scroll_island.text, "스크롤 캡처 중");
+    assert_eq!(first_scroll_island.button.as_ref().unwrap().label, "완료");
+    assert_eq!(first_scroll_island.button_key.as_deref(), Some("Ctrl+Shift+F7"));
+    assert_eq!(first_scroll_island.secondary_button_key.as_deref(), Some("Esc"));
+
+    // 언어 영문 변경 → 모드 섬이 즉시 영어로 재전송
+    assert!(app.update_setting("general.lang", &json!("en")).ok);
+    let en_island = world.last_island().unwrap();
+    assert_eq!(en_island.text, "Capturing scrolling content");
+    assert_eq!(en_island.button.as_ref().unwrap().label, "Finish");
+    assert_eq!(en_island.secondary_button.as_ref().unwrap().label, "Cancel");
+
+    // 단축키 변경(scroll 비우기) → 완료 버튼 키캡 제거, c-cancel이 이미 점유/겹치는 키면 임시 Esc 미등록 및 취소 키캡/힌트 제거
+    assert!(app.set_shortcut("scroll", "").ok);
+    let mode_after_clear = world
+        .notifier
+        .0
+        .lock()
+        .unwrap()
+        .islands
+        .iter()
+        .rev()
+        .find(|e| e.kind == IslandKind::Mode)
+        .unwrap()
+        .clone();
+    assert_eq!(mode_after_clear.button_key, None);
+
+    world.hotkeys.0.lock().unwrap().taken.insert("Control+Shift+F8".into());
+    assert!(app.set_shortcut("c-cancel", "Ctrl+Shift+F8").ok);
+    assert!(!esc_registered(&world), "기존 Esc가 해제되어야 한다");
+    assert!(!world.is_registered("Control+Shift+F8"));
+    let mode_conflict = world
+        .notifier
+        .0
+        .lock()
+        .unwrap()
+        .islands
+        .iter()
+        .rev()
+        .find(|e| e.kind == IslandKind::Mode)
+        .unwrap()
+        .clone();
+    assert_eq!(mode_conflict.secondary_button_key, None);
+    assert!(mode_conflict.hints.is_empty());
+
+    // c-cancel을 다시 Esc로 복원하면 임시 Esc가 다시 잡히고 취소 키캡·힌트가 살아난다
+    assert!(app.set_shortcut("c-cancel", "Esc").ok);
+    assert!(esc_registered(&world));
+
+    // 녹화 위에서 스크롤 중일 때 언어 변경해도 녹화 섬이 아니라 스크롤 섬이 유지된다
+    app.cancel_scroll_capture();
+    assert!(app.update_setting("general.lang", &json!("ko")).ok);
+    world.install_recorder(&mut app);
+    let lay = world.screen.0.lock().unwrap().layout.clone();
+    app.start_recording(
+        ink_domain::recording::RecTarget::Monitor {
+            monitor_id: 0,
+            rect: PhysRect::new(0, 0, 96, 400),
+        },
+        &lay,
+    );
+    start_scroll_only(&world, &mut app);
+    assert!(app.update_setting("general.lang", &json!("en")).ok);
+    let during_rec = world.last_island().unwrap();
+    assert_eq!(during_rec.variant.as_deref(), Some("scroll"));
+    assert_eq!(during_rec.text, "Capturing scrolling content");
+}
+
+#[test]
+fn 모든_캡처_경로에서_repeat가_정확히_기록된다() {
+    use ink_app::{CaptureInput, CaptureToastSource};
+    use ink_domain::geometry::PhysPoint;
+    use ink_domain::output::{ImageFormat, SaveImageOverride};
+
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    let last_toast = || world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().unwrap().clone();
+
+    // 1) F1 드래그 + Enter(Copy)
+    app.on_hotkey("region");
+    app.capture_input(CaptureInput::Down { x: 10, y: 10, button: 0 });
+    app.capture_input(CaptureInput::Move { x: 110, y: 90 });
+    app.capture_input(CaptureInput::Up { x: 110, y: 90, button: 0 });
+    app.capture_input(CaptureInput::Key { key: "Enter".into(), code: "Enter".into(), ctrl: false, shift: false, alt: false, meta: false });
+    let t1 = last_toast();
+    assert_eq!((t1.source, t1.width, t1.height), (CaptureToastSource::Region, 100, 80));
+    app.repeat_capture(None);
+    assert_eq!((last_toast().width, last_toast().height), (100, 80));
+
+    // 2) F1 드래그 + SaveWith
+    app.on_hotkey("region");
+    app.capture_input(CaptureInput::Down { x: 20, y: 20, button: 0 });
+    app.capture_input(CaptureInput::Move { x: 140, y: 110 });
+    app.capture_input(CaptureInput::Up { x: 140, y: 110, button: 0 });
+    app.capture_input(CaptureInput::SaveWith {
+        opts: SaveImageOverride { format: Some(ImageFormat::Jpg), quality: None, scale_mode: None },
+    });
+    assert_eq!((last_toast().width, last_toast().height), (120, 90));
+    app.repeat_capture(None);
+    assert_eq!((last_toast().width, last_toast().height), (120, 90));
+
+    // 3) F1 핀으로 확정(pin_rect)
+    app.on_hotkey("region");
+    app.capture_input(CaptureInput::Down { x: 30, y: 30, button: 0 });
+    app.capture_input(CaptureInput::Move { x: 180, y: 130 });
+    app.capture_input(CaptureInput::Up { x: 180, y: 130, button: 0 });
+    app.capture_input(CaptureInput::Command { name: "pin".into() });
+    let count_before = world.notifier.0.lock().unwrap().capture_toasts.len();
+    app.repeat_capture(None);
+    assert!(world.notifier.0.lock().unwrap().capture_toasts.len() > count_before);
+    assert_eq!((last_toast().source, last_toast().width, last_toast().height), (CaptureToastSource::Region, 150, 100));
+
+    // 4) 지연 캡처(Alt+F1) → F1 확정
+    app.start_quick("delay");
+    let due = app.clock_ms() + 4_000;
+    app.tick_at(due);
+    assert!(matches!(app.mode(), Mode::Capture { kind: CaptureKind::Region, .. }));
+    app.capture_input(CaptureInput::Down { x: 40, y: 40, button: 0 });
+    app.capture_input(CaptureInput::Move { x: 240, y: 180 });
+    app.capture_input(CaptureInput::Up { x: 240, y: 180, button: 0 });
+    app.capture_input(CaptureInput::Dblclick { x: 100, y: 100 });
+    assert_eq!((last_toast().width, last_toast().height), (200, 140));
+    app.repeat_capture(None);
+    assert_eq!((last_toast().width, last_toast().height), (200, 140));
+
+    // 5) F2 창 고르기(WGC 미지원 → 스냅숏 대체 자르기)
+    {
+        let mut scr = world.screen.0.lock().unwrap();
+        scr.frames = Some(vec![ink_app::Frame {
+            monitor_id: 0,
+            width: 1920,
+            height: 1080,
+            bgra: std::sync::Arc::new(vec![77; 1920 * 1080 * 4]),
+        }]);
+        scr.window_shots.clear();
+    }
+    app.start_capture(CaptureKind::Window);
+    app.capture_input(CaptureInput::Down { x: 200, y: 200, button: 0 });
+    app.capture_input(CaptureInput::Up { x: 200, y: 200, button: 0 });
+    assert_eq!((last_toast().source, last_toast().width, last_toast().height), (CaptureToastSource::WindowPick, 1200, 800));
+    app.repeat_capture(None);
+    assert_eq!((last_toast().source, last_toast().width, last_toast().height), (CaptureToastSource::WindowPick, 1200, 800));
+
+    // 6) Shift+F2 활성 창 + 스크롤 + 고정 영역
+    world.probe.0.lock().unwrap().foreground = Some(1);
+    app.capture_active_window_with(None, true);
+    assert_eq!(last_toast().source, CaptureToastSource::ActiveWindow);
+    app.repeat_capture(None);
+    assert_eq!(last_toast().source, CaptureToastSource::ActiveWindow);
+
+    app.start_capture(CaptureKind::Fixed);
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    app.capture_input(CaptureInput::FinishCustom { session, points: vec![PhysPoint { x: 150, y: 150 }] });
+    assert_eq!(last_toast().source, CaptureToastSource::Fixed);
+    app.repeat_capture(None);
+    assert_eq!(last_toast().source, CaptureToastSource::Fixed);
+}

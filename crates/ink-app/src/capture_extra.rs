@@ -9,28 +9,93 @@ use crate::ports::NO_ACCESSIBILITY_PERMISSION;
 use crate::service::{InkService, ACTION_PERM_AX};
 use crate::state::{CaptureToastSource, IslandEvent, IslandHint, IslandKind};
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
-use ink_domain::image::{self, FrameRef};
+use ink_domain::image::{self, ScrollMatch};
 use ink_domain::settings::ExcludedApp;
+use ink_domain::shortcuts::{spoken_for, Platform};
 use ink_domain::snapshot::{filter_windows_with_surfaces, CaptureKind, WindowInfo};
 
 /// 한 장 캡처(모든 모니터·자유형)의 픽셀 상한 — BGRA 256 MB.
 const MAX_CAPTURE_PIXELS: i64 = 64_000_000;
 /// 스크롤 결과의 픽셀 상한 — BGRA 128 MB(이어 붙이는 동안 이전·현재 프레임 사본이 더 든다).
-const MAX_SCROLL_PIXELS: i64 = 32_000_000;
+pub const MAX_SCROLL_PIXELS: i64 = 32_000_000;
 /// 스크롤 결과 높이 상한(WebP 한계 16383 px과 같다 — 저장 형식과 상관없이 같은 결과).
-const MAX_SCROLL_HEIGHT: u32 = 16_383;
-const MAX_SCROLL_STEPS: u32 = 80;
+pub const MAX_SCROLL_HEIGHT: u32 = 16_383;
+pub const MAX_SCROLL_STEPS: u32 = 80;
 /// 휠 한 칸 뒤 부드러운 스크롤이 멈추기를 기다리는 시간(틱이 250 ms라 실제로는 약 500 ms 간격).
-const SCROLL_SETTLE_MS: u64 = 350;
+pub const SCROLL_SETTLE_MS: u64 = 350;
 /// 사용자가 마우스를 움직이면 잠시 멈추고, 이만큼 지나도 돌아오지 않으면 이어 붙인 부분으로 끝낸다.
 const SCROLL_PAUSE_FINISH_MS: u64 = 2_000;
 /// 보조 키를 누르고 있어 휠을 건너뛴 단계가 이만큼 이어지면 완료로 본다(완료 단축키를 길게 누르는 경우 등).
-const MAX_SCROLL_SKIPS: u8 = 8;
+pub const MAX_SCROLL_SKIPS: u8 = 8;
 /// 스크롤 영역 최소 크기(논리 pt). 휠 한 칸(최대 약 120 pt)보다 겹침이 넉넉해야 이어 붙일 수 있다.
-const MIN_SCROLL_W_PT: f64 = 48.0;
-const MIN_SCROLL_H_PT: f64 = 160.0;
+pub const MIN_SCROLL_W_PT: f64 = 48.0;
+pub const MIN_SCROLL_H_PT: f64 = 160.0;
 /// 커서가 이만큼(물리 px) 넘게 움직이면 사용자가 손을 댄 것으로 본다.
-const SCROLL_CURSOR_SLOP: u32 = 3;
+pub const SCROLL_CURSOR_SLOP: u32 = 3;
+
+/// 스크롤 한 프레임을 받아 이어 붙인 결과(서비스·실기 진단 도구가 같은 상태 규칙을 공유한다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollFrameOutcome {
+    Initial { height: u32 },
+    Stitched { matched: ScrollMatch, height: u32 },
+    Unchanged { skipped: bool, unchanged: u8 },
+    ReachedBottom,
+    HitLimit,
+    NoMatch,
+}
+
+/// 프레임 시퀀스를 받아 겹침을 찾고 세로로 이어 붙이는 상태기.
+pub struct ScrollStitcher {
+    w: u32,
+    h: u32,
+    unchanged: u8,
+    previous: Vec<u8>,
+    image: Vec<u8>,
+}
+
+impl ScrollStitcher {
+    pub fn new(w: u32, h: u32) -> Self {
+        Self { w, h, unchanged: 0, previous: Vec::new(), image: Vec::new() }
+    }
+
+    pub fn height(&self) -> u32 {
+        let stride = self.w as usize * 4;
+        self.image.len().checked_div(stride).unwrap_or(0) as u32
+    }
+
+    pub fn into_image(self) -> Vec<u8> {
+        self.image
+    }
+
+    pub fn push_frame(&mut self, pixels: Vec<u8>, after_skip: bool) -> ScrollFrameOutcome {
+        if self.previous.is_empty() {
+            self.image = pixels.clone();
+            self.previous = pixels;
+            return ScrollFrameOutcome::Initial { height: self.height() };
+        }
+        let Some(matched) = image::vertical_scroll_match(self.w, self.h, &self.previous, &pixels) else {
+            return ScrollFrameOutcome::NoMatch;
+        };
+        if matched.offset == 0 {
+            if !after_skip {
+                self.unchanged = self.unchanged.saturating_add(1);
+                if self.unchanged >= 2 {
+                    return ScrollFrameOutcome::ReachedBottom;
+                }
+            }
+            self.previous = pixels;
+            return ScrollFrameOutcome::Unchanged { skipped: after_skip, unchanged: self.unchanged };
+        }
+        let next_height = self.height() as usize + matched.offset as usize;
+        if next_height > MAX_SCROLL_HEIGHT as usize || next_height as i64 * i64::from(self.w) > MAX_SCROLL_PIXELS {
+            return ScrollFrameOutcome::HitLimit;
+        }
+        self.unchanged = 0;
+        let height = image::stitch_vertical_scroll(&mut self.image, self.w, self.h, &pixels, matched);
+        self.previous = pixels;
+        ScrollFrameOutcome::Stitched { matched, height }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum RepeatTarget {
@@ -69,13 +134,11 @@ pub(crate) struct ScrollSession {
     /// 대상 창 준비(`prepare_scroll_target`)를 마쳤는지 — 오버레이가 완전히 사라진 다음 틱에 한다.
     armed: bool,
     steps: u32,
-    unchanged: u8,
     /// 직전 단계에서 휠을 건너뛰었는지(그 다음 프레임이 같아도 "바닥 도달"로 세지 않는다).
     skipped: bool,
     skips: u8,
     paused_since: Option<u64>,
-    previous: Vec<u8>,
-    image: Vec<u8>,
+    stitcher: ScrollStitcher,
 }
 
 impl InkService {
@@ -256,29 +319,36 @@ impl InkService {
             due_ms: self.clock_ms() + SCROLL_SETTLE_MS,
             armed: false,
             steps: 0,
-            unchanged: 0,
             skipped: false,
             skips: 0,
             paused_since: None,
-            previous: Vec::new(),
-            image: Vec::new(),
+            stitcher: ScrollStitcher::new(rect.w as u32, rect.h as u32),
         });
         // 스크롤하는 동안에는 고르기 화면이 없어 Esc가 오지 않는다 — 지연 캡처처럼 전역으로 잠시 빌린다
         self.hold_cancel_esc();
         self.island(self.scroll_island());
     }
 
-    fn scroll_island(&self) -> IslandEvent {
-        let finish_key = self.key_text("scroll");
+    pub(crate) fn scroll_island(&self) -> IslandEvent {
+        let finish_key = self.registered.contains_key("scroll").then(|| self.key_text("scroll")).flatten();
         let cancel_key = self.rec.delay_esc.as_ref().map(|_| {
             let combo = self.settings.shortcut("c-cancel");
-            if combo.is_empty() { "Esc".to_string() } else { combo.to_string() }
+            let raw = if combo.is_empty() { "Esc" } else { combo };
+            if self.platform == Platform::Mac {
+                spoken_for(raw, Platform::Mac, self.lang())
+            } else {
+                raw.to_string()
+            }
         });
         let mut ev = IslandEvent::new(IslandKind::Mode, self.t("island.capture.scrolling"))
             .variant("scroll")
             .button(&self.t("island.capture.scrollFinish"), "capture.scrollFinish", finish_key.as_deref())
             .secondary(&self.t("island.capture.scrollCancel"), "capture.scrollCancel", cancel_key.as_deref());
         ev.mode = Some("scroll".into());
+        if let Some(s) = self.cap.scroll.as_ref() {
+            ev.avoid_rect = Some(s.rect);
+            ev.monitor_id = Some(s.monitor.id);
+        }
         if let Some(key) = cancel_key {
             ev.hints = vec![IslandHint { key, label: self.t("island.hint.cancel") }];
         }
@@ -303,7 +373,7 @@ impl InkService {
         if moved || (session.steps > 0 && session.foreground != foreground) {
             let since = *session.paused_since.get_or_insert(now);
             if now.saturating_sub(since) >= SCROLL_PAUSE_FINISH_MS {
-                self.deliver_scroll(session, false);
+                self.deliver_scroll(session, !moved);
             } else {
                 self.cap.scroll = Some(session);
             }
@@ -315,7 +385,7 @@ impl InkService {
                 Ok(()) => {
                     session.armed = true;
                     session.foreground = self.ports.probe.foreground_window();
-                    session.due_ms = self.clock_ms() + SCROLL_SETTLE_MS;
+                    session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
                     self.cap.scroll = Some(session);
                 }
                 Err(e) => {
@@ -331,49 +401,30 @@ impl InkService {
             }
             return;
         }
-        let frames = self.ports.screen.capture(&MonitorLayout::new(vec![session.monitor.clone()]));
-        self.ports.screen.clear_cached_frames();
-        let Some(frame) = frames.ok().and_then(|frames| frames.into_iter().find(|f| f.monitor_id == session.monitor.id)) else {
-            self.deliver_scroll(session, true);
-            return;
+        let pixels = match self.ports.screen.capture_region(&session.monitor, session.rect) {
+            Ok(px) => px,
+            Err(e) if e.starts_with(crate::ports::NO_SCREEN_PERMISSION) && session.stitcher.height() <= session.rect.h as u32 => {
+                log::warn!("scroll capture screen permission missing: {e}");
+                self.close_scroll(&session);
+                self.island(self.no_screen_permission_island());
+                return;
+            }
+            Err(_) => {
+                self.deliver_scroll(session, true);
+                return;
+            }
         };
-        let (_, _, pixels) = image::crop(&[FrameRef { bounds: session.monitor.bounds, w: frame.width, h: frame.height, bgra: &frame.bgra }], session.rect);
-        drop(frame);
-        let (w, h) = (session.rect.w as u32, session.rect.h as u32);
-        let stride = w as usize * 4;
-        if session.previous.is_empty() {
-            session.image = pixels.clone();
-        } else {
-            match image::vertical_scroll_offset(w, h, &session.previous, &pixels) {
-                // 휠을 건너뛴 다음 단계는 안 움직이는 게 당연하다 — 바닥 도달로 세지 않는다
-                Some(0) if session.skipped => {}
-                Some(0) => {
-                    session.unchanged += 1;
-                    if session.unchanged >= 2 {
-                        self.deliver_scroll(session, false);
-                        return;
-                    }
-                }
-                Some(offset) => {
-                    let output_height = session.image.len() / stride + offset as usize;
-                    if output_height > MAX_SCROLL_HEIGHT as usize || output_height as i64 * w as i64 > MAX_SCROLL_PIXELS {
-                        self.deliver_scroll(session, true);
-                        return;
-                    }
-                    session.unchanged = 0;
-                    // 겹친 부분 가운데에서 이어 붙이면 이전 프레임 아래·다음 프레임 위의 고정 요소가 덜 남는다.
-                    let overlap = (h - offset) as usize;
-                    let seam = overlap / 2;
-                    session.image.truncate(session.image.len() - (overlap - seam) * stride);
-                    session.image.extend_from_slice(&pixels[seam * stride..]);
-                }
-                None => {
-                    self.deliver_scroll(session, true);
-                    return;
-                }
+        match session.stitcher.push_frame(pixels, session.skipped) {
+            ScrollFrameOutcome::Initial { .. } | ScrollFrameOutcome::Stitched { .. } | ScrollFrameOutcome::Unchanged { .. } => {}
+            ScrollFrameOutcome::ReachedBottom => {
+                self.deliver_scroll(session, false);
+                return;
+            }
+            ScrollFrameOutcome::HitLimit | ScrollFrameOutcome::NoMatch => {
+                self.deliver_scroll(session, true);
+                return;
             }
         }
-        session.previous = pixels;
         if session.steps >= MAX_SCROLL_STEPS {
             self.deliver_scroll(session, true);
             return;
@@ -394,13 +445,18 @@ impl InkService {
             }
             Err(e) => {
                 log::info!("scroll capture stopped: {e}");
-                self.deliver_scroll(session, true);
+                if e.starts_with(NO_ACCESSIBILITY_PERMISSION) && session.stitcher.height() <= session.rect.h as u32 {
+                    self.close_scroll(&session);
+                    self.island(self.scroll_permission_island());
+                } else {
+                    self.deliver_scroll(session, true);
+                }
                 return;
             }
         }
         // 휠을 보낸 뒤의 전경 창을 기준으로 삼는다(준비 단계에서 대상 창을 앞으로 가져온 것까지 반영)
         session.foreground = self.ports.probe.foreground_window();
-        session.due_ms = self.clock_ms() + SCROLL_SETTLE_MS;
+        session.due_ms = now.max(self.clock_ms()) + SCROLL_SETTLE_MS;
         self.cap.scroll = Some(session);
     }
 
@@ -438,14 +494,15 @@ impl InkService {
     fn deliver_scroll(&mut self, session: ScrollSession, incomplete: bool) {
         self.close_scroll(&session);
         let w = session.rect.w as u32;
-        let h = (session.image.len() / (w as usize * 4)) as u32;
+        let h = session.stitcher.height();
         if h <= session.rect.h as u32 {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollNoMovement")));
             return;
         }
+        let image = session.stitcher.into_image();
         self.cap.repeat = Some(RepeatTarget::Scroll { rect: session.rect, layout: session.layout });
         // 결과 높이는 영역보다 크다. rect는 배율·모니터 판정용(영역 위치)으로만 쓴다 — 판서로 넘기기는 없다.
-        self.deliver_rect(session.rect, (w, h, session.image, session.app), false, false, CaptureToastSource::Scroll, None);
+        self.deliver_rect(session.rect, (w, h, image, session.app), false, false, CaptureToastSource::Scroll, None);
         if incomplete {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollPartial")));
         }
