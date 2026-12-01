@@ -1970,12 +1970,14 @@ export class InkEngine {
         this.gesture = null;
       } else if (button === 2) {
         if (e.buttons != null && (e.buttons & 1) === 0) {
-          this.cancelGesture();
+          // 놓친 pointerup: 그린 획은 버리지 않고 마지막으로 그린 점에서 확정한다
+          fx.push(...this.finishGesture(e, { appendLast: false }));
         } else {
           return fx;
         }
       } else if (button === 0 || isPenEraser) {
-        fx.push(...this.finishGesture(e)); // 놓친 pointerup
+        // 놓친 pointerup: 새로 누른 지점까지 선을 잇지 않고 마지막으로 그린 점에서 확정한다
+        fx.push(...this.finishGesture(e, { appendLast: false }));
       } else {
         return fx;
       }
@@ -2193,11 +2195,15 @@ export class InkEngine {
    * @param {PointerSample} e
    * @returns {InkEffect[]}
    */
-  finishGesture(e) {
+  /**
+   * @param {PointerSample} e
+   * @param {{ appendLast?: boolean }} [opts]  appendLast=false면 e 위치를 획에 더하지 않는다(놓친 pointerup 복구)
+   */
+  finishGesture(e, opts = {}) {
     const g = this.gesture;
     /** @type {InkEffect[]} */
     let fx = [];
-    if (g?.kind === 'draw') fx = this.finishDraw(e);
+    if (g?.kind === 'draw') fx = this.finishDraw(e, opts);
     else if (g?.kind === 'erase') this.finishErase();
     else if (g?.kind === 'move') this.finishMove();
     else if (g?.kind === 'resize') this.finishResize();
@@ -2364,10 +2370,10 @@ export class InkEngine {
    * @param {PointerSample} e
    * @returns {InkEffect[]}
    */
-  finishDraw(e) {
+  finishDraw(e, { appendLast = true } = {}) {
     const g = this.gesture;
     const d = this.docPoint(e);
-    if (Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
+    if (appendLast && Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
     const dashed = this.mods.alt;
     const page = this.doc.activePage;
     /** @type {InkEffect[]} */

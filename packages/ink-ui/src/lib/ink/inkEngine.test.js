@@ -1523,7 +1523,7 @@ test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처
   const fx2 = e.pointerDown({ x: 100, y: 80, t: 36, button: 2, buttons: 2 });
   assert.equal(e.gesture, null);
   assert.deepEqual(fx2, [{ type: 'exit', reason: 'rightClick' }]);
-  assert.equal(e.items.length, 0, '고착 취소된 획은 남지 않음');
+  assert.equal(e.items.length, 1, '놓친 pointerup의 획은 지우지 않고 마지막 점에서 확정');
 
   // 3) 좌클릭 드래그 중 우클릭 다운(buttons: 3)과 우클릭 업(button: 2)은 진행 중인 획을 끊지 않음
   e.pointerDown({ x: 20, y: 20, t: 40, button: 0, buttons: 1 });
@@ -1534,7 +1534,7 @@ test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처
   assert.equal(e.gesture?.kind, 'draw', '우클릭 업은 좌클릭 획을 확정하지 않음');
   e.pointerUp({ x: 120, y: 20, t: 64, button: 0, buttons: 0 });
   assert.equal(e.gesture, null);
-  assert.equal(e.items.length, 1);
+  assert.equal(e.items.length, 2);
 
   // 4) 스타일러스 펜 지우개(button: 5 및 pointerType='pen', buttons & 32)는 임시 지우개로 동작하고 원래 도구를 유지한다
   e.setTool('pen');
@@ -1543,7 +1543,7 @@ test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처
   assert.equal(e.tool, 'pen', '임시 지우개 중에도 선택 도구는 pen 유지');
   e.pointerUp({ x: 70, y: 20, t: 78, button: 5, buttons: 0, pointerType: 'pen' });
   assert.deepEqual(fxErase1, []);
-  assert.equal(e.items.length, 0, 'button 5 임시 지우개로 획 삭제');
+  assert.equal(e.items.length, 1, 'button 5 임시 지우개로 3)의 획만 삭제');
   assert.equal(e.tool, 'pen');
 
   drag(e, [
@@ -1551,7 +1551,7 @@ test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처
     [50, 50],
     [100, 50],
   ]);
-  assert.equal(e.items.length, 1);
+  assert.equal(e.items.length, 2, '2)에서 확정한 획 + 새 획');
   e.pointerDown({ x: 15, y: 50, t: 100, button: 0, buttons: 32, pointerType: 'pen' });
   assert.equal(e.gesture?.kind, 'erase');
   e.pointerMove({ x: 80, y: 50, t: 104, buttons: 32, pointerType: 'pen' });
@@ -1560,3 +1560,20 @@ test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처
   assert.equal(e.tool, 'pen');
 });
 
+
+test('놓친_pointerup_뒤_새_좌클릭_우클릭은_그린_획을_마지막_점에서_확정한다', () => {
+  for (const button of [0, 2]) {
+    const e = engine();
+    let t = 0;
+    e.pointerDown({ x: 100, y: 100, t, button: 0, buttons: 1 });
+    for (const [x, y] of [[140, 110], [180, 120], [220, 130]]) e.pointerMove({ x, y, t: (t += 8), buttons: 1 });
+    // pointerup을 놓친 채 멀리서 새로 누름(버튼은 이미 떼진 상태)
+    e.pointerDown({ x: 900, y: 700, t: (t += 200), button, buttons: button === 2 ? 2 : 1 });
+    if (button === 0) e.pointerUp({ x: 900, y: 700, t: (t += 8), button: 0 });
+    const strokes = e.items.filter((it) => it.kind === 'stroke');
+    assert.ok(strokes.length >= 1, `버튼 ${button}: 그린 획이 남는다`);
+    const first = strokes[0];
+    const xs = (first.points ?? []).map((p) => (Array.isArray(p) ? p[0] : p.x));
+    assert.ok(xs.length > 0 && Math.max(...xs) < 400, `버튼 ${button}: 새로 누른 지점(900)까지 선을 잇지 않는다`);
+  }
+});
