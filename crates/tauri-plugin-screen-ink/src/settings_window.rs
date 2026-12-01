@@ -534,6 +534,20 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
 
 /// `first_run`이면 첫 실행 시트(S06)를 위에 띄운다.
 pub(crate) fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
+    let app_main = app.clone();
+    let app_inline = app.clone();
+    dispatch_open_settings_with(
+        cfg!(target_os = "macos"),
+        move || {
+            if let Err(e) = app.run_on_main_thread(move || open_settings_with_impl(&app_main, first_run)) {
+                log::error!("settings window main-thread dispatch failed: {e}");
+            }
+        },
+        move || open_settings_with_impl(&app_inline, first_run),
+    );
+}
+
+fn open_settings_with_impl<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
     if let Some(p) = app.get_webview_window(POPOVER) {
         let _ = p.hide();
     }
@@ -553,32 +567,20 @@ pub(crate) fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool
         if closing {
             return;
         }
-        let show_existing = move |win: &tauri::WebviewWindow<R>, app_h: &AppHandle<R>| {
-            chrome::apply_class_a(win, false, dark);
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
-            let need_reconcile = if let Some(tracker) = app_h.try_state::<SettingsTracker>() {
-                tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).pending_display_reconcile
-            } else {
-                false
-            };
-            if need_reconcile {
-                reconcile_settings_window_on_display_change(app_h);
-            }
-            #[cfg(target_os = "macos")]
-            crate::surfaces::sync_macos_app_surfaces(app_h);
+        chrome::apply_class_a(&w, false, dark);
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        let need_reconcile = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+            tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).pending_display_reconcile
+        } else {
+            false
         };
+        if need_reconcile {
+            reconcile_settings_window_on_display_change(app);
+        }
         #[cfg(target_os = "macos")]
-        {
-            let w2 = w.clone();
-            let app2 = app.clone();
-            let _ = app.run_on_main_thread(move || show_existing(&w2, &app2));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            show_existing(&w, app);
-        }
+        crate::surfaces::sync_macos_app_surfaces(app);
         return;
     }
     let saved = app.try_state::<Ink>().and_then(|ink| ink.lock().settings_window_layout());
@@ -734,23 +736,16 @@ pub(crate) fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool
 
             #[cfg(target_os = "macos")]
             {
-                let w2 = w.clone();
-                let app2 = app.clone();
-                let outer_rect = placement.outer_rect_phys;
-                let centered = placement.centered_fallback;
-                let maximized = placement.maximized;
-                let _ = app.run_on_main_thread(move || {
-                    chrome::apply_class_a(&w2, false, dark);
-                    if !centered {
-                        position_settings_window(&w2, outer_rect);
-                    }
-                    let _ = w2.show();
-                    let _ = w2.set_focus();
-                    if maximized {
-                        let _ = w2.maximize();
-                    }
-                    crate::surfaces::sync_macos_app_surfaces(&app2);
-                });
+                chrome::apply_class_a(&w, false, dark);
+                if !placement.centered_fallback {
+                    position_settings_window(&w, placement.outer_rect_phys);
+                }
+                let _ = w.show();
+                let _ = w.set_focus();
+                if placement.maximized {
+                    let _ = w.maximize();
+                }
+                crate::surfaces::sync_macos_app_surfaces(app);
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -814,5 +809,60 @@ pub(crate) fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool
             }
             log::error!("settings window: {e}");
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsOpenDispatch {
+    MainThreadAsync,
+    Inline,
+}
+
+fn settings_open_dispatch(is_macos: bool) -> SettingsOpenDispatch {
+    if is_macos {
+        SettingsOpenDispatch::MainThreadAsync
+    } else {
+        SettingsOpenDispatch::Inline
+    }
+}
+
+fn dispatch_open_settings_with<FMain, FInline>(
+    is_macos: bool,
+    schedule_main: FMain,
+    run_inline: FInline,
+) where
+    FMain: FnOnce(),
+    FInline: FnOnce(),
+{
+    match settings_open_dispatch(is_macos) {
+        SettingsOpenDispatch::MainThreadAsync => schedule_main(),
+        SettingsOpenDispatch::Inline => run_inline(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_settings_open_dispatches_to_main_thread_while_windows_stays_inline() {
+        assert_eq!(settings_open_dispatch(true), SettingsOpenDispatch::MainThreadAsync);
+        assert_eq!(settings_open_dispatch(false), SettingsOpenDispatch::Inline);
+
+        let mut main_calls = 0usize;
+        let mut inline_calls = 0usize;
+        dispatch_open_settings_with(
+            true,
+            || main_calls += 1,
+            || inline_calls += 1,
+        );
+        assert_eq!((main_calls, inline_calls), (1, 0));
+
+        dispatch_open_settings_with(
+            false,
+            || main_calls += 1,
+            || inline_calls += 1,
+        );
+        assert_eq!((main_calls, inline_calls), (1, 1));
     }
 }

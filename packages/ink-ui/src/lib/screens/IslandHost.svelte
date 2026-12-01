@@ -1,7 +1,77 @@
+<script module>
+  /**
+   * 섬 창 히트 페이로드를 계산한다(A-05).
+   * - 판서/칠판 모드 중에는 섬 본체가 아니라 실제 `<button>` 사각형만 `{ rects, draw_buttons: true }`로 보낸다.
+   * - 일반 모드에서는 기존과 동일하게 본체 단일 사각형을 보낸다.
+   * @param {{ el: HTMLElement | null, inDrawMode: boolean, hasAction: boolean, isAvoid: boolean }} opts
+   */
+  export function collectIslandHitPayload({ el, inDrawMode, hasAction, isAvoid }) {
+    if (!el || isAvoid) return null;
+    if (inDrawMode) {
+      if (!hasAction) return null;
+      const hostRect = el.getBoundingClientRect();
+      const hasHostClip = hostRect.width > 0 && hostRect.height > 0;
+      /** @type {Array<{x: number, y: number, width: number, height: number}>} */
+      const rects = [];
+      for (const btn of el.querySelectorAll('button')) {
+        const r = btn.getBoundingClientRect();
+        const left = hasHostClip ? Math.max(r.left, hostRect.left) : r.left;
+        const top = hasHostClip ? Math.max(r.top, hostRect.top) : r.top;
+        const right = hasHostClip ? Math.min(r.right, hostRect.right) : r.right;
+        const bottom = hasHostClip ? Math.min(r.bottom, hostRect.bottom) : r.bottom;
+        const x = Math.round(left);
+        const y = Math.round(top);
+        const width = Math.round(right - left);
+        const height = Math.round(bottom - top);
+        if (width > 0 && height > 0) {
+          rects.push({ x, y, width, height });
+        }
+      }
+      return rects.length > 0 ? { rects, draw_buttons: true } : null;
+    }
+    const r = el.getBoundingClientRect();
+    const width = Math.round(r.width);
+    const height = Math.round(r.height);
+    if (width <= 0 || height <= 0) return null;
+    return {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width,
+      height,
+    };
+  }
+
+  /**
+   * @param {any} a
+   * @param {any} b
+   */
+  export function sameHitPayload(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    if ('draw_buttons' in a || 'draw_buttons' in b) {
+      if (Boolean(a.draw_buttons) !== Boolean(b.draw_buttons)) return false;
+      const ar = Array.isArray(a.rects) ? a.rects : [];
+      const br = Array.isArray(b.rects) ? b.rects : [];
+      if (ar.length !== br.length) return false;
+      for (let i = 0; i < ar.length; i += 1) {
+        if (
+          ar[i].x !== br[i].x ||
+          ar[i].y !== br[i].y ||
+          ar[i].width !== br[i].width ||
+          ar[i].height !== br[i].height
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  }
+</script>
+
 <script>
   import { onDestroy } from 'svelte';
   import { Spring } from 'svelte/motion';
-  import { createIslandBoundsReporter } from '../models/islandBounds.js';
   import Island from '../components/Island.svelte';
   import { locale, syncLang } from '../i18n/index.svelte.js';
   import {
@@ -56,12 +126,18 @@
   let measureEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let bodyEl = $state(null);
-  const reportBounds = createIslandBoundsReporter((bounds) => {
-    client.reportIslandBounds?.(bounds).catch((e) => console.warn('섬 본체 위치 보고 실패', e));
-  });
-  onDestroy(() => reportBounds(null));
+  /** @type {any} */
+  let lastHitPayload;
+  /** @param {any} next */
+  function reportHitPayload(next) {
+    if (sameHitPayload(lastHitPayload, next)) return;
+    lastHitPayload = next;
+    client.reportIslandBounds?.(next).catch((e) => console.warn('섬 본체 위치 보고 실패', e));
+  }
+  onDestroy(() => reportHitPayload(null));
   let hasMeasured = $state(false);
   let islandHover = $state(false);
+  let inDrawSession = $state(false);
   let drawPaletteExpanded = $state(false);
   let autoIdleDim = $state(false);
   let localAvoid = $state(false);
@@ -123,12 +199,14 @@
       if (s.platform) platform = s.platform;
       if (s.platform === 'windows') client.run('island.ready');
       if (s.settings?.['draw.color']) defaultPenColor = s.settings['draw.color'];
+      inDrawSession = s.mode?.mode === 'draw';
     });
     const off = client.subscribe((e) => {
       if (e.type === 'state') {
         syncLang(e.state);
         if (e.state?.platform) platform = e.state.platform;
         if (e.state?.settings?.['draw.color']) defaultPenColor = e.state.settings['draw.color'];
+        inDrawSession = e.state?.mode?.mode === 'draw';
         if (e.state?.mode?.mode !== 'capture') {
           captureSession = null;
           captureDragging = false;
@@ -378,6 +456,7 @@
     };
   });
   let hasAction = $derived(Boolean(actionButton || secondaryActionButton || chipButton));
+  let inDrawMode = $derived(inDrawSession || isDrawMode);
   let isIdleDim = $derived(
     isDrawMode &&
       resolveDrawIdleDim({
@@ -399,26 +478,32 @@
 
   $effect(() => {
     void dock;
+    void inDrawMode;
+    void hasAction;
+    void morphKey;
+    void contentResetKey;
     // 캡처 모드 중에는 Rust island_hit가 항상 클릭 통과이므로 위치 IPC를 생략하고 종료 즉시 복원한다.
     if (!client.reportIslandBounds || captureSession !== null) return;
     const el = bodyEl;
-    if (!el || isAvoid) {
-      reportBounds(null);
+    if (!el || isAvoid || (inDrawMode && !hasAction)) {
+      reportHitPayload(null);
       return;
     }
     const measure = () => {
-      const r = el.getBoundingClientRect();
-      reportBounds({
-        x: Math.round(r.left),
-        y: Math.round(r.top),
-        width: Math.round(r.width),
-        height: Math.round(r.height),
-      });
+      reportHitPayload(
+        collectIslandHitPayload({
+          el,
+          inDrawMode,
+          hasAction,
+          isAvoid,
+        }),
+      );
     };
     measure();
     const dockRaf = requestAnimationFrame(measure);
     const observer = new ResizeObserver(measure);
     observer.observe(el);
+    if (measureEl) observer.observe(measureEl);
     window.addEventListener('resize', measure);
 
     // 비켜 갔던 본체가 돌아오는 동안에는 크기가 같아도 위치가 변한다.
