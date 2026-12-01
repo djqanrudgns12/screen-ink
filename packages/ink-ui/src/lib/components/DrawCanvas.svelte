@@ -82,6 +82,7 @@
    *   onEffect?: (effect: import('../ink/inkEngine.js').InkEffect) => void,
    *   onUiEvent?: (kind: 'stylePanel' | 'eyedropper' | 'toolbarToggle' | 'boardPicker' | 'undo' | 'redo' | 'clear') => void,
    *   onPenMetrics?: (summary: import('../ink/penMetrics.js').PenLatencySummary | import('../ink/penMetrics.js').PenLatencyDetail) => void,
+   *   onPerfLog?: (message: string) => void,
    *   onFirstPaint?: (at: number, renderMs: number, info?: { usedGl: boolean, bgFailed: boolean }) => void,
    *   disabled?: boolean,
    *   class?: string,
@@ -116,6 +117,7 @@
     onEffect,
     onUiEvent = undefined,
     onPenMetrics,
+    onPerfLog = undefined,
     onFirstPaint,
     disabled = false,
     class: className = '',
@@ -251,6 +253,8 @@
   let ringX = 0;
   let ringY = 0;
   const meter = createPenLatencyMeter();
+  /** @type {ReturnType<typeof import('../perf/uiPerf.js').createUiPerfReporter> | null} */
+  let uiPerf = null;
 
   /** @param {number} w @param {number} h */
   function createCanvas(w, h) {
@@ -275,6 +279,9 @@
   /** @param {number} now */
   function frame(now) {
     raf = 0;
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
+      uiPerf.flushInputOnRaf(performance.now());
+    }
     // tick이 내는 효과(제안 4초 만료 → suggestEnd, 멈춤 판정 등)를 버리지 않는다
     emit(engine.tick(now));
     paint();
@@ -400,6 +407,7 @@
 
   function paint() {
     if (!bakedCtx || !activeCtx || canvasW === 0) return;
+    const perfT0 = import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf ? performance.now() : 0;
     const paintStart = firstPainted ? 0 : performance.now();
     const e = engine;
     const bg = e.background;
@@ -563,6 +571,9 @@
       firstPainted = true;
       const at = performance.now();
       onFirstPaint?.(at, at - paintStart, { usedGl: drawnGl, bgFailed });
+    }
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf && perfT0 > 0) {
+      uiPerf.recordPaint(performance.now() - perfT0);
     }
   }
 
@@ -865,6 +876,9 @@
     const batch = [];
     for (let i = 0; i < rawSamples.length; i++) batch.push(sampleOf(rawSamples[i], ev));
     emit(engine.pointerMoveBatch(batch));
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
+      uiPerf.markInput(ev.timeStamp);
+    }
     if (engine.gesture?.kind === 'draw') {
       meter.mark(ev.timeStamp, 'move');
       schedule();
@@ -1365,7 +1379,19 @@
     watchDpr();
     resize();
     resetToolbarIdle();
+    let perfDisposed = false;
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1') {
+      void import('../perf/uiPerf.js').then(({ createUiPerfReporter }) => {
+        if (perfDisposed) return;
+        uiPerf = createUiPerfReporter({ scope: 'draw', log: (_lvl, msg) => onPerfLog?.(msg) });
+      });
+    }
     return () => {
+      perfDisposed = true;
+      if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
+        uiPerf.dispose();
+        uiPerf = null;
+      }
       unsubscribe();
       root.removeEventListener('wheel', handleWheel);
       ro?.disconnect();

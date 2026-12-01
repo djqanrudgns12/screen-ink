@@ -927,6 +927,7 @@
       onEffect={handleEffect}
       onUiEvent={handleCanvasUiEvent}
       onPenMetrics={(sample) => client.drawPenMetrics(sample)}
+      onPerfLog={import.meta.env.VITE_SCREEN_INK_PERF === '1' ? (msg) => logUi('info', msg) : undefined}
       onFirstPaint={sendReady}
     />
   </div>
