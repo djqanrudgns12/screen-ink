@@ -1,9 +1,9 @@
 {
   "tray.capture.more": "More capture options",
   "tray.capture.delay": "Delayed capture",
-  "tray.capture.desktop": "Capture all monitors",
-  "tray.capture.pickWindow": "Capture a selected window",
-  "tray.capture.fixed": "Capture a fixed region",
+  "tray.capture.desktop": "All monitors",
+  "tray.capture.pickWindow": "Select window",
+  "tray.capture.fixed": "Fixed region",
   "tray.capture.freehand": "Freehand capture",
   "tray.capture.scroll": "Scrolling capture",
   "tray.capture.repeat": "Repeat last capture",

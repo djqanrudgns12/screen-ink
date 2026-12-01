@@ -707,3 +707,110 @@ test('핀 8방향 리사이즈·100% 원복·선택 복사·외부 서식 툴바
   await c.pinToolbarClose(1);
   assert.equal(events.findLast((e) => e.type === 'pinToolbarState').open, false);
 });
+
+test('저장 해상도 target_size 규칙(half·max1920·4:1 긴 띠·logical1x)과 모핑 크기 갱신', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+
+  // half: 1px 최소 보존, 1920x1080 → 960x540
+  await c.updateSetting('output.scaleMode', 'half');
+  await c.updateSetting('capture.result', 'save');
+  await c.run('capture.desktop');
+  let toast = events.findLast((e) => e.type === 'captureToast').toast;
+  assert.deepEqual([toast.width, toast.height, toast.scaleMode], [960, 540, 'half']);
+
+  // max1920: 1920x1080은 그대로, 4:1 초과 긴 띠 스크롤은 짧은 변 기준
+  await c.updateSetting('output.scaleMode', 'max1920');
+  await c.run('capture.scroll');
+  let ov = events.findLast((e) => e.type === 'overlay').overlay;
+  await c.captureInput({ type: 'finishCustom', session: ov.session, points: [{ x: 100, y: 100 }, { x: 499, y: 899 }] });
+  await c.run('capture.scrollFinish');
+  toast = events.findLast((e) => e.type === 'captureToast').toast;
+  // 400 x (800*3=2400) -> 비율 6:1 (>4:1), 짧은 변 400 <= 1920 이므로 축소 없이 유지
+  assert.deepEqual([toast.width, toast.height, toast.source], [400, 2400, 'scroll']);
+
+  // logical1x: copy에서는 원본 크기, saveLastWith(half)로 모핑하면 절반 크기
+  await c.updateSetting('capture.result', 'copy');
+  await c.updateSetting('output.scaleMode', 'native');
+  await c.run('capture.fixed');
+  ov = events.findLast((e) => e.type === 'overlay').overlay;
+  await c.captureInput({ type: 'finishCustom', session: ov.session, points: [{ x: 500, y: 400 }] });
+  toast = events.findLast((e) => e.type === 'captureToast').toast;
+  assert.deepEqual([toast.kind, toast.width, toast.height], ['copy', 640, 480]);
+  await c.saveLastWith(toast.id, { format: 'png', quality: 'balanced', scaleMode: 'half' }, false);
+  toast = events.findLast((e) => e.type === 'captureToast').toast;
+  assert.deepEqual([toast.kind, toast.morphed, toast.width, toast.height, toast.scaleMode], ['save', true, 320, 240, 'half']);
+});
+
+test('고정 영역 설정 검증·자유형 최소 안내·스크롤 진행 섬 [완료]/[취소]', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+
+  assert.equal((await c.updateSetting('capture.fixedWidth', 0)).ok, false);
+  assert.equal((await c.updateSetting('capture.fixedWidth', 9000)).ok, false);
+  assert.equal((await c.updateSetting('capture.fixedWidth', 640.5)).ok, false);
+  assert.equal((await c.updateSetting('capture.fixedWidth', 800)).ok, true);
+  assert.equal((await c.getState()).settings['capture.fixedWidth'], 800);
+
+  // 자유형: 3점 미만이면 안내 섬, 오버레이 유지
+  await c.run('capture.freehand');
+  const fhOv = events.findLast((e) => e.type === 'overlay').overlay;
+  await c.captureInput({ type: 'finishCustom', session: fhOv.session, points: [{ x: 100, y: 100 }, { x: 120, y: 120 }] });
+  assert.equal(events.at(-1).island.text, '모양을 조금 더 크게 그려 주세요');
+  assert.equal((await c.getState()).mode.mode, 'capture');
+  await c.captureInput({
+    type: 'finishCustom',
+    session: fhOv.session,
+    points: [{ x: 100, y: 100 }, { x: 300, y: 100 }, { x: 200, y: 250 }],
+  });
+  assert.equal((await c.getState()).mode.mode, 'idle');
+  assert.equal(events.at(-1).toast.source, 'freehand');
+
+  // 스크롤: 최소 미만 안내 후 정상 드래그 -> 취소 시 결과 토스트 없음
+  await c.run('capture.scroll');
+  const scOv = events.findLast((e) => e.type === 'overlay').overlay;
+  await c.captureInput({ type: 'finishCustom', session: scOv.session, points: [{ x: 100, y: 100 }, { x: 120, y: 140 }] });
+  assert.equal(events.at(-1).island.text, '스크롤할 영역을 조금 더 크게 골라 주세요');
+  assert.equal((await c.getState()).mode.mode, 'capture');
+  await c.captureInput({ type: 'finishCustom', session: scOv.session, points: [{ x: 100, y: 100 }, { x: 300, y: 399 }] });
+  const scrollIsl = events.findLast((e) => e.type === 'island').island;
+  assert.equal(scrollIsl.variant, 'scroll');
+  assert.equal(scrollIsl.button.action, 'capture.scrollFinish');
+  assert.equal(scrollIsl.secondaryButton.action, 'capture.scrollCancel');
+  const toastCountBeforeCancel = events.filter((e) => e.type === 'captureToast').length;
+  await c.run('capture.scrollCancel');
+  assert.equal(events.at(-1).island.kind, 'end');
+  assert.equal(events.filter((e) => e.type === 'captureToast').length, toastCountBeforeCancel);
+});
+
+test('지연 캡처 카운트다운 섬 진행(3→2→1→region)과 재호출 취소', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 10_000 });
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+
+  await c.run('capture.delay');
+  assert.deepEqual(
+    [events.at(-1).island.variant, events.at(-1).island.countdown],
+    ['delay', 3],
+  );
+  t.mock.timers.tick(1000);
+  assert.equal(events.at(-1).island.countdown, 2);
+  t.mock.timers.tick(1000);
+  assert.equal(events.at(-1).island.countdown, 1);
+  t.mock.timers.tick(1000);
+  // 마이크로태스크 처리 대기 후 region 오버레이 진입 확인
+  await Promise.resolve();
+  assert.equal((await c.getState()).mode.mode, 'capture');
+  assert.equal(events.findLast((e) => e.type === 'overlay').overlay.kind, 'region');
+  await c.run('capture.cancel');
+
+  // 카운트다운 중 재호출 시 취소
+  await c.run('capture.delay');
+  assert.equal(events.at(-1).island.variant, 'delay');
+  await c.run('capture.delay');
+  assert.equal(events.at(-1).island.kind, 'info');
+  assert.equal(events.at(-1).island.text, '지연 캡처를 취소했어요');
+});

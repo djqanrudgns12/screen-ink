@@ -5,6 +5,7 @@
     AppIcon,
     Banner,
     CaptureOverlay,
+    CaptureToastHost,
     CheatSheet,
     FirstRunSheet,
     Group,
@@ -37,7 +38,107 @@
   import { keycaps } from '@screen-ink/client';
   import { formatComboReadable } from '../lib/models/shortcutDisplay.js';
 
-  let { client } = $props();
+  let { client: rawClient } = $props();
+
+  const CUSTOM_OVERLAY_KINDS = new Set(['fixed', 'freehand', 'scroll']);
+
+  function pushPreviewEvent(entry) {
+    if (typeof window === 'undefined') return;
+    const w = /** @type {any} */ (window);
+    if (!Array.isArray(w.__inkPreviewEvents)) {
+      w.__inkPreviewEvents = [];
+    }
+    w.__inkPreviewEvents.push(entry);
+  }
+
+  if (typeof window !== 'undefined') {
+    const w = /** @type {any} */ (window);
+    w.__inkPreviewEvents = [];
+    w.__inkPreviewResetEvents = () => {
+      w.__inkPreviewEvents = [];
+    };
+  }
+
+  /**
+   * 미리보기·E2E 전용 래퍼: 클라이언트 호출을 `window.__inkPreviewEvents`에 기록한다.
+   * @param {any} raw
+   * @param {string} source
+   */
+  function wrapPreviewClient(raw, source) {
+    return {
+      ...raw,
+      run: (action, ...rest) => {
+        pushPreviewEvent({ source, kind: 'call', method: 'run', action, args: rest });
+        return raw.run(action, ...rest);
+      },
+      captureInput: (input) => {
+        pushPreviewEvent({
+          source,
+          kind: 'call',
+          method: 'captureInput',
+          inputType: input?.type,
+          command: input?.name,
+          pointsCount: Array.isArray(input?.points) ? input.points.length : undefined,
+        });
+        return raw.captureInput(input);
+      },
+      saveLast: (id) => {
+        pushPreviewEvent({ source, kind: 'call', method: 'saveLast', id });
+        return raw.saveLast?.(id);
+      },
+      saveLastWith: (id, opts) => {
+        pushPreviewEvent({ source, kind: 'call', method: 'saveLastWith', id, opts });
+        return raw.saveLastWith?.(id, opts);
+      },
+      saveLastAs: (id) => {
+        pushPreviewEvent({ source, kind: 'call', method: 'saveLastAs', id });
+        return raw.saveLastAs?.(id);
+      },
+      updateSetting: (path, value) => {
+        pushPreviewEvent({ source, kind: 'call', method: 'updateSetting', path, value });
+        return raw.updateSetting(path, value);
+      },
+    };
+  }
+
+  function recordEmittedEvent(source, e) {
+    if (!e || typeof e !== 'object') return;
+    if (e.type === 'state') {
+      pushPreviewEvent({
+        source,
+        kind: 'event',
+        type: 'state',
+        mode: e.state?.mode?.mode ?? null,
+        settings: e.state?.settings ? { ...e.state.settings } : undefined,
+      });
+    } else if (e.type === 'island') {
+      pushPreviewEvent({
+        source,
+        kind: 'event',
+        type: 'island',
+        island: e.island ? { ...e.island } : null,
+      });
+    } else if (e.type === 'captureToast') {
+      pushPreviewEvent({
+        source,
+        kind: 'event',
+        type: 'captureToast',
+        toast: e.toast ? { ...e.toast } : null,
+      });
+    } else if (e.type === 'overlay') {
+      pushPreviewEvent({
+        source,
+        kind: 'event',
+        type: 'overlay',
+        overlayKind: e.overlay?.kind ?? null,
+        id: e.overlay?.id ?? null,
+        bounds: e.overlay?.monitor?.bounds ?? null,
+        scale: e.overlay?.monitor?.scale ?? null,
+      });
+    }
+  }
+
+  const client = $derived(wrapPreviewClient(rawClient, 'main'));
 
   const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
   const initialScreen = params.get('screen') || 'settings';
@@ -51,6 +152,11 @@
   const initialStep = stepRaw !== null && stepRaw !== '' ? Number(stepRaw) : undefined;
   const hideBar = params.get('chrome') === '0';
   const initialFluid = params.get('fluid') === '1';
+  const toastDurationRaw = params.get('toastDuration');
+  const initialToastDuration =
+    toastDurationRaw !== null && toastDurationRaw !== '' && Number.isFinite(Number(toastDurationRaw))
+      ? Number(toastDurationRaw)
+      : null;
 
   const SIZE_PRESETS = [
     { id: 'default', label: '980×680', width: null, height: null, fluid: false },
@@ -141,7 +247,7 @@
     resetShortcutGroup: (group) => client.resetShortcutGroup(group),
     undo: () => client.undo(),
     setHotkeysEnabled: (enabled) => client.setHotkeysEnabled(enabled),
-    run: (action) => client.run(action),
+    run: (action, ...rest) => client.run(action, ...rest),
     previewImport: () => client.previewImport(),
     applyImport: (path) => client.applyImport(path),
     resetAll: () => client.resetAll(),
@@ -161,6 +267,7 @@
     subscribe(handler) {
       return client.subscribe((e) => {
         if (e.type === 'overlay') {
+          const isCustom = CUSTOM_OVERLAY_KINDS.has(e.overlay?.kind);
           handler({
             type: 'overlay',
             overlay: {
@@ -168,7 +275,7 @@
               nativeFrame: overlayNativeFrame,
               singleSurface: e.overlay.singleSurface ?? true,
               epoch: e.overlay.epoch ?? 1,
-              highlight: e.overlay.highlight ?? PREVIEW_HIGHLIGHT,
+              highlight: isCustom ? e.overlay.highlight : (e.overlay.highlight ?? PREVIEW_HIGHLIGHT),
             },
           });
           return;
@@ -179,7 +286,8 @@
   };
 
   // 트레이 미리보기에서 준비됨(겹침 없음) 상태를 보여 주기 위한 보조 클라이언트
-  const cleanTrayClient = createFakeClient({ platform: initialPlatform, lang: initialLang, snipasteRunning: false });
+  const rawCleanTrayClient = createFakeClient({ platform: initialPlatform, lang: initialLang, snipasteRunning: false });
+  const cleanTrayClient = wrapPreviewClient(rawCleanTrayClient, 'cleanTray');
 
   $effect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -189,8 +297,15 @@
     });
   });
 
+  let toastDurationApplied = false;
+
   $effect(() => {
-    const off = client.subscribe((e) => {
+    if (initialToastDuration !== null && !toastDurationApplied) {
+      toastDurationApplied = true;
+      void client.updateSetting('capture.toastDuration', initialToastDuration);
+    }
+    const offMain = client.subscribe((e) => {
+      recordEmittedEvent('main', e);
       if (e.type === 'state') {
         syncLang(e.state);
         overlayActive = e.state?.mode?.mode === 'capture';
@@ -206,7 +321,13 @@
         }
       }
     });
-    return off;
+    const offClean = cleanTrayClient.subscribe((e) => {
+      recordEmittedEvent('cleanTray', e);
+    });
+    return () => {
+      offMain?.();
+      offClean?.();
+    };
   });
 
   $effect(() => {
@@ -475,6 +596,9 @@
   {/if}
 
   <IslandHost {client} />
+  <div class="pv-toast-layer">
+    <CaptureToastHost {client} />
+  </div>
 
   {#if screen === 'tray'}
     <div class="pv-tray-split">
@@ -1195,6 +1319,14 @@
       radial-gradient(880px 520px at 14% 20%, rgba(255, 166, 92, 0.34), transparent 56%),
       radial-gradient(760px 540px at 86% 24%, rgba(108, 158, 232, 0.34), transparent 58%),
       linear-gradient(150deg, #f3f4f6 0%, #e7eaf0 52%, #dde2eb 100%);
+  }
+
+  .pv-toast-layer {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    z-index: 65;
+    pointer-events: none;
   }
 
   .pv-update-stage[data-theme='dark'] {

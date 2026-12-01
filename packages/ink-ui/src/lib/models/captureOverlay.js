@@ -1,5 +1,6 @@
 // 캡처 오버레이(S07) 순수 모델 — 물리↔CSS 좌표, 확대경 샘플링·위치 뒤집기, 색 표기
 import { eventToCombo } from './keyCombo.js';
+import { normalizeCombo } from '../ink/drawKeys.js';
 
 export const MAGNIFIER_LENS = Object.freeze({
   width: 108,
@@ -796,4 +797,82 @@ export function resolveCaptureStageHint({
   }
   if (toolbarAtBottom) return null;
   return { key, placement: 'bottom', topPx: null };
+}
+
+/**
+ * 사용자 지정 선택(fixed·freehand·scroll)에서 `c-cancel`·`c-copy` 사용자 재지정 조합을 판정한다.
+ * - `c-cancel`(기본 `Esc`) 또는 순수 `Esc` → `'cancel'` (취소 우선)
+ * - `sessionKind === 'fixed'`일 때 `c-copy`(기본 `Enter`) 또는 순수 `Enter` → `'submit'`
+ * - 한글 IME 조합 중(`Process`)이어도 물리 `code` 기반 `eventToCombo`로 판정한다.
+ * @param {{ key?: string, code?: string, ctrlKey?: boolean, shiftKey?: boolean, altKey?: boolean, metaKey?: boolean } | null | undefined} event
+ * @param {{ sessionKind?: string, combos?: Record<string, string> | null, platform?: 'windows' | 'macos' }} [opts]
+ * @returns {'cancel' | 'submit' | null}
+ */
+export function resolveCustomSelectionKey(event, { sessionKind = '', combos = null, platform = 'windows' } = {}) {
+  if (!event) return null;
+  const resolvedPlatform = platform === 'macos' ? 'macos' : 'windows';
+  const combo = eventToCombo(event, resolvedPlatform);
+  const cancelNorm = normalizeCombo(combos?.['c-cancel'] || 'Esc', resolvedPlatform) || 'Esc';
+  const isPureEsc = combo === 'Esc' || (!combo && event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey);
+  if ((combo && combo.toLowerCase() === cancelNorm.toLowerCase()) || isPureEsc) {
+    return 'cancel';
+  }
+  if (sessionKind === 'fixed') {
+    const copyNorm = normalizeCombo(combos?.['c-copy'] || 'Enter', resolvedPlatform) || 'Enter';
+    const isPureEnter = combo === 'Enter' || (!combo && event.key === 'Enter' && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey);
+    if ((combo && combo.toLowerCase() === copyNorm.toLowerCase()) || isPureEnter) {
+      return 'submit';
+    }
+  }
+  return null;
+}
+
+/**
+ * 고정 영역 미리보기 사각형(물리 px)을 계산한다 — Rust `capture_extra.rs` Fixed 분기와 정확히 같은 정수 식.
+ * @param {{ x: number, y: number } | null | undefined} point
+ * @param {[number, number] | number[] | null | undefined} fixedSize
+ * @param {{ x: number, y: number, w: number, h: number } | null | undefined} bounds
+ * @returns {{ x: number, y: number, w: number, h: number } | null}
+ */
+export function computeFixedCaptureRect(point, fixedSize, bounds) {
+  if (!point || !fixedSize || !bounds) return null;
+  if (!(bounds.w > 0) || !(bounds.h > 0)) return null;
+  const rawW = Number(fixedSize[0]);
+  const rawH = Number(fixedSize[1]);
+  if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 0 || rawH <= 0) return null;
+  const w = Math.max(1, Math.min(Math.round(rawW), bounds.w));
+  const h = Math.max(1, Math.min(Math.round(rawH), bounds.h));
+  const clampAxis = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const x = clampAxis(Math.round(point.x) - Math.floor(w / 2), bounds.x, bounds.x + bounds.w - w);
+  const y = clampAxis(Math.round(point.y) - Math.floor(h / 2), bounds.y, bounds.y + bounds.h - h);
+  return { x, y, w, h };
+}
+
+/**
+ * 사용자 지정 선택(고정·스크롤) 크기 배지가 화면 네 모서리에서 잘리지 않도록 좌표를 계산한다.
+ * @param {{ x: number, y: number, w: number, h: number } | null | undefined} clientRect
+ * @param {{ w: number, h: number }} viewport
+ * @param {string} badgeText
+ * @returns {{ x: number, y: number }}
+ */
+export function computeCustomBadgePosition(clientRect, viewport, badgeText = '') {
+  if (!clientRect) return { x: 0, y: 0 };
+  const vw = Math.max(0, viewport?.w ?? 0);
+  const vh = Math.max(0, viewport?.h ?? 0);
+  const edge = 8;
+  const gap = 6;
+  const bw = Math.max(64, Math.ceil(18 + String(badgeText).length * 6.8));
+  const bh = 24;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const x = Math.round(clamp(clientRect.x, edge, Math.max(edge, vw - bw - edge)));
+  const below = clientRect.y + clientRect.h + gap;
+  if (below + bh <= vh - edge) {
+    return { x, y: Math.round(Math.max(edge, below)) };
+  }
+  const above = clientRect.y - bh - gap;
+  if (above >= edge) {
+    return { x, y: Math.round(Math.min(Math.max(edge, vh - bh - edge), above)) };
+  }
+  const insideY = clamp(clientRect.y + edge, edge, Math.max(edge, vh - bh - edge));
+  return { x, y: Math.round(insideY) };
 }

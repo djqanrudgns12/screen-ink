@@ -21,6 +21,23 @@
 
   let state = $state.raw(null);
   let captureExpanded = $state(false);
+  const extraGroupId = $props.id();
+
+  $effect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const resetExpanded = () => {
+      captureExpanded = false;
+    };
+    const onVisibility = () => {
+      if (document.hidden) captureExpanded = false;
+    };
+    window.addEventListener('blur', resetExpanded);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', resetExpanded);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  });
 
   $effect(() => {
     let acceptInitial = true;
@@ -81,7 +98,16 @@
   }
 </script>
 
-<TrayPopover label={t('tray.menu.aria')} {platform} {onClose} onOpenSettings={() => runAction('settings.open')} class={className}>
+<TrayPopover
+  label={t('tray.menu.aria')}
+  {platform}
+  onClose={() => {
+    captureExpanded = false;
+    onClose?.();
+  }}
+  onOpenSettings={() => runAction('settings.open')}
+  class={className}
+>
   {#snippet header()}
     <AppIcon size={20} />
     <span class="ink-tray-brand">{t('tray.brand')}</span>
@@ -161,6 +187,7 @@
     icon="region"
     label={t('tray.capture.more')}
     expanded={captureExpanded}
+    controls={captureExpanded ? extraGroupId : undefined}
     onclick={() => (captureExpanded = !captureExpanded)}
   >
     {#snippet trailing()}
@@ -170,7 +197,7 @@
     {/snippet}
   </MenuRow>
   {#if captureExpanded}
-    <div class="ink-extra-capture" role="group" aria-label={t('tray.capture.more')}>
+    <div id={extraGroupId} class="ink-extra-capture" role="group" aria-label={t('tray.capture.more')}>
       {#each EXTRA_CAPTURE_ACTIONS as { id, icon } (id)}
         <MenuRow
           {icon}

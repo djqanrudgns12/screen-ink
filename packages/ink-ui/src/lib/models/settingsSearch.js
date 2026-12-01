@@ -468,7 +468,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     tabKey: 'settings.tab.storage',
     titleKo: '저장 해상도',
     titleEn: 'Export resolution',
-    matchTexts: ['저장 해상도', 'Export resolution', '원본 크기', '화면 크기 (1×)', '50%', '긴 변 1920px', '1920 px max'],
+    matchTexts: ['저장 해상도', 'Export resolution', '원본 크기', '화면 크기 (1×)', '50%', '긴 변 1920px', '1920 px max', 'Original size', 'Native size'],
     keywords: ['고해상도', '레티나', '배율', '크기', '해상도', '축소', '절반', '1x', '50', '1920', 'hidpi', 'retina', 'dpi', 'scale', 'resolution', 'half', 'native', 'logical'],
   },
   {

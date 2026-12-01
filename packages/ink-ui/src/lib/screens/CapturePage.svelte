@@ -10,6 +10,7 @@
   import { shortenPath } from '../models/template.js';
   import { playShutterPreview } from '../models/soundPreview.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
+  import { parseFixedSizeInput } from '../models/settingsMeta.js';
 
   /**
    * 화면 캡처 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·인라인 키캡·공유 버튼).
@@ -24,6 +25,22 @@
   let addingApp = $state(false);
   let appInput = $state('');
   let scrolled = $state(false);
+  let fixedDraft = $state({
+    'capture.fixedWidth': '640',
+    'capture.fixedHeight': '480',
+  });
+  /** @type {'capture.fixedWidth' | 'capture.fixedHeight' | null} */
+  let focusedFixedId = null;
+
+  function syncFixedDrafts(nextSettings) {
+    for (const [id, fallback] of [
+      ['capture.fixedWidth', 640],
+      ['capture.fixedHeight', 480],
+    ]) {
+      if (focusedFixedId === id) continue;
+      fixedDraft[id] = String(Number(nextSettings?.[id] ?? fallback));
+    }
+  }
 
   $effect(() => {
     const c = client;
@@ -34,6 +51,7 @@
       shortcuts = s.shortcuts ?? [];
       platform = s.platform ?? 'windows';
       readonly = Boolean(s.readonly);
+      syncFixedDrafts(settings);
     });
     const unsub = c.subscribe((e) => {
       if (!alive) return;
@@ -42,6 +60,7 @@
         shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
         readonly = Boolean(e.state.readonly);
+        syncFixedDrafts(settings);
       }
     });
     return () => {
@@ -60,13 +79,20 @@
     return shortcuts.find((s) => s.id === id)?.combo || '';
   }
 
-  /** @param {Event & {currentTarget: HTMLInputElement}} event */
-  function setFixedSize(event) {
-    const input = event.currentTarget;
-    if (input.checkValidity()) {
-      setSetting(input.name, input.valueAsNumber);
-    } else {
-      input.value = String(settings[input.name] ?? (input.name.endsWith('Width') ? 640 : 480));
+  /**
+   * 고정 영역 크기 입력값을 1..=8192 정수로 확정하거나 직전 정상값으로 되돌린다.
+   * @param {'capture.fixedWidth' | 'capture.fixedHeight'} id
+   * @param {HTMLInputElement} input
+   */
+  function commitFixedSize(id, input) {
+    const initial = id === 'capture.fixedWidth' ? 640 : 480;
+    const fallback = Number(settings[id] ?? initial);
+    const res = parseFixedSizeInput(input.value, fallback);
+    const nextText = String(res.value);
+    fixedDraft[id] = nextText;
+    input.value = nextText;
+    if (res.ok && res.value !== fallback) {
+      setSetting(id, res.value);
     }
   }
 
@@ -281,20 +307,40 @@
 
   <SectionLabel icon="crop" title={t('page.capture.fixedTitle')} />
   <Group>
-    {#each [['Width', 640], ['Height', 480]] as [axis, initial] (axis)}
-      {@const id = `capture.fixed${axis}`}
+    {#each /** @type {const} */ ([['Width', 640], ['Height', 480]]) as [axis, initial] (axis)}
+      {@const id = /** @type {'capture.fixedWidth' | 'capture.fixedHeight'} */ (`capture.fixed${axis}`)}
       <Row settingId={id} label={t(`page.capture.fixed${axis}`)} sub={axis === 'Height' ? t('page.capture.fixedSub') : undefined}>
         <input
-          class="ink-fixed-input ink-focus"
+          class="ink-input ink-fixed-input ink-focus"
           name={id}
           aria-label={t(`page.capture.fixed${axis}`)}
-          type="number"
-          min="1"
-          max="8192"
-          required
-          value={Number(settings[id] ?? initial)}
+          type="text"
+          inputmode="numeric"
+          value={fixedDraft[id]}
           disabled={readonly}
-          onchange={setFixedSize}
+          onfocus={() => {
+            focusedFixedId = id;
+          }}
+          oninput={(e) => {
+            fixedDraft[id] = e.currentTarget.value;
+          }}
+          onchange={(e) => commitFixedSize(id, e.currentTarget)}
+          onblur={(e) => {
+            if (focusedFixedId === id) focusedFixedId = null;
+            commitFixedSize(id, e.currentTarget);
+          }}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitFixedSize(id, e.currentTarget);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              const fb = String(Number(settings[id] ?? initial));
+              fixedDraft[id] = fb;
+              e.currentTarget.value = fb;
+            }
+          }}
         />
       </Row>
     {/each}
@@ -381,11 +427,8 @@
   .ink-fixed-input {
     width: 88px;
     padding: 4px 7px;
-    border: 1px solid var(--ink-line);
-    border-radius: 6px;
-    background: var(--ink-bg);
-    color: var(--ink-text);
     font-variant-numeric: tabular-nums;
+    text-align: right;
   }
 
   .ink-row-inline {
