@@ -311,3 +311,133 @@ test('글꼴 실측 · 스마트 타이포 · 한국어 Anti-Orphan · 창 3경�
   assert.equal(adjustedUp.running, true);
   assert.equal(adjustedUp.warningFired, false);
 });
+
+test('C2-19: audioScheduler가 playPreview 경합(취소·음소거), start 예외 노드 누수, offset>=duration을 안전히 막는다', async () => {
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+
+  const sources = [];
+  const gains = [];
+  let throwOnStart = false;
+  let mockBufferDuration = 1.0;
+
+  class MockAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 10.0;
+      this.destination = { id: 'dest' };
+    }
+    async resume() { this.state = 'running'; }
+    async close() { this.state = 'closed'; }
+    async decodeAudioData() { return { duration: mockBufferDuration }; }
+    createGain() {
+      const g = {
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnectCount: 0,
+        disconnect() { this.disconnectCount += 1; },
+      };
+      gains.push(g);
+      return g;
+    }
+    createBufferSource() {
+      const s = {
+        buffer: null,
+        onended: null,
+        startCalls: 0,
+        disconnectCount: 0,
+        connect() {},
+        stop() {},
+        disconnect() { this.disconnectCount += 1; },
+        start() {
+          this.startCalls += 1;
+          if (throwOnStart) {
+            throw new Error('InvalidStateError');
+          }
+        },
+      };
+      sources.push(s);
+      return s;
+    }
+  }
+
+  /** @type {Array<() => void>} */
+  const fetchResolvers = [];
+  globalThis.window = /** @type {any} */ ({ AudioContext: MockAudioContext });
+  globalThis.fetch = /** @type {any} */ (() => new Promise((resolve) => {
+    fetchResolvers.push(() => resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
+  }));
+
+  try {
+    const sched = createTimerAudioScheduler();
+    sched.applyMix(80, false);
+
+    // (a) playPreview 중 cancelPending() 발생 -> fetch 완료 후에도 start 0회
+    const pCancel = sched.playPreview('end', 'soft-bell', false);
+    await Promise.resolve();
+    sched.cancelPending(true);
+    fetchResolvers.shift()?.();
+    await pCancel;
+    assert.equal(sources.reduce((n, s) => n + s.startCalls, 0), 0);
+
+    // (b) playPreview 중 음소거(applyMix(..., true)) 전환 -> start 0회
+    const pMute = sched.playPreview('end', 'chime-rise', false);
+    await Promise.resolve();
+    sched.applyMix(80, true);
+    fetchResolvers.shift()?.();
+    await pMute;
+    assert.equal(sources.reduce((n, s) => n + s.startCalls, 0), 0);
+
+    // (c) source.start 예외 시 disconnect 호출 + activeNodeCount === 0
+    sched.applyMix(80, false);
+    throwOnStart = true;
+    const pErr = sched.playPreview('end', 'wood-block', false);
+    await Promise.resolve();
+    fetchResolvers.shift()?.();
+    await pErr;
+    const lastSrc = sources.at(-1);
+    const lastGain = gains.at(-1);
+    assert.equal(lastSrc?.disconnectCount, 1);
+    assert.equal(lastGain?.disconnectCount, 1);
+    assert.equal(sched.activeNodeCount, 0);
+
+    // (d) scheduleEntryAtMono에서 offsetSec >= buf.duration이면 start 미호출 및 activeNodeCount === 0
+    throwOnStart = false;
+    mockBufferDuration = 0.01; // 10ms 버퍼 (< clock-closeup attackOffsetMs 22.7ms)
+    const pShort = sched.playPreview('tick', 'clock-closeup', false);
+    await Promise.resolve();
+    fetchResolvers.shift()?.();
+    await pShort;
+    sources.at(-1)?.onended?.();
+    assert.equal(sched.activeNodeCount, 0);
+
+    const startsBeforeShort = sources.reduce((n, s) => n + s.startCalls, 0);
+    sched.scheduleEntryAtMono('tick', 'clock-closeup', 1005, 1000, 'short-tick-skip');
+    assert.equal(sources.reduce((n, s) => n + s.startCalls, 0), startsBeforeShort);
+    assert.equal(sched.activeNodeCount, 0);
+
+    // (e) scheduleEntryAtMono에서도 source.start 예외 시 disconnect와 activeNodeCount === 0 보장
+    throwOnStart = true;
+    mockBufferDuration = 1.0;
+    const pLoadLong = sched.playPreview('tick', 'quartz-soft', false);
+    await Promise.resolve();
+    fetchResolvers.shift()?.();
+    await pLoadLong;
+    sources.at(-1)?.onended?.();
+    assert.equal(sched.activeNodeCount, 0);
+
+    const beforeScheduleErr = sources.length;
+    sched.scheduleEntryAtMono('tick', 'quartz-soft', 1020, 1000, 'err-tick');
+    const tickSrc = sources.at(-1);
+    const tickGain = gains.at(-1);
+    assert.ok(sources.length > beforeScheduleErr);
+    assert.equal(tickSrc?.disconnectCount, 1);
+    assert.equal(tickGain?.disconnectCount, 1);
+    assert.equal(sched.activeNodeCount, 0);
+
+    sched.dispose();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.fetch = prevFetch;
+  }
+});
