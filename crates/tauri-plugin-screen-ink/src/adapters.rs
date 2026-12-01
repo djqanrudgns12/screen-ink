@@ -796,19 +796,37 @@ impl ClipboardWorker {
 
     pub async fn draw_copy<T: Send + 'static>(&self, export: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
         let (tx, mut rx) = tauri::async_runtime::channel(1);
-        self.tx.try_send(ClipboardTask::Draw(Box::new(move || {
+        let task = ClipboardTask::Draw(Box::new(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(export));
             let _ = tx.try_send(result.map_err(|_| "clipboard export panicked".to_owned()));
-        }))).map_err(|_| "clipboard worker unavailable".to_owned())?;
+        }));
+        match self.tx.try_send(task) {
+            Ok(()) => {}
+            // 대기열이 차 있으면 블로킹 스레드에서 한 칸이 빌 때까지 기다린다
+            Err(mpsc::TrySendError::Full(task)) => {
+                let worker = self.tx.clone();
+                tauri::async_runtime::spawn_blocking(move || worker.send(task).map_err(|_| ()))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|()| "clipboard worker unavailable".to_owned())?;
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return Err("clipboard worker unavailable".to_owned()),
+        }
         rx.recv().await.ok_or_else(|| "clipboard worker stopped".to_owned())?
     }
 
     pub fn writer(&self) -> impl Fn(ink_app::capture::ClipboardJob) -> Result<(), ink_app::capture::ClipboardJob> + Send + 'static {
         let tx = self.tx.clone();
-        move |job| tx.try_send(ClipboardTask::Write(job)).map_err(|e| match e {
-            mpsc::TrySendError::Full(ClipboardTask::Write(job)) | mpsc::TrySendError::Disconnected(ClipboardTask::Write(job)) => job,
-            _ => unreachable!(),
-        })
+        // 대기열이 차 있으면 실패로 돌려보내지 않고 한 칸이 빌 때까지 기다린다(연속 복사도 마지막까지 성공).
+        move |job| match tx.try_send(ClipboardTask::Write(job)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(task)) => tx.send(task).map_err(|mpsc::SendError(task)| match task {
+                ClipboardTask::Write(job) => job,
+                _ => unreachable!(),
+            }),
+            Err(mpsc::TrySendError::Disconnected(ClipboardTask::Write(job))) => Err(job),
+            Err(mpsc::TrySendError::Disconnected(_)) => unreachable!(),
+        }
     }
 
     pub fn enqueue(&self, ticket: PinReadTicket) {
@@ -827,7 +845,12 @@ impl ClipboardWorker {
         {
             log::warn!("failed to spawn clipboard watchdog thread");
         }
-        if let Err(e) = self.tx.try_send(ClipboardTask::Read(ticket, done.clone())) {
+        let sent = match self.tx.try_send(ClipboardTask::Read(ticket, done.clone())) {
+            Err(mpsc::TrySendError::Full(task)) => self.tx.send(task).map_err(|_| "disconnected"),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("disconnected"),
+            Ok(()) => Ok(()),
+        };
+        if let Err(e) = sent {
             log::warn!("clipboard worker channel closed: {e}");
             if !done.swap(true, Ordering::AcqRel) {
                 (self.deliver)(ticket, ClipboardPinRead::Error("clipboard worker stopped".into()));
