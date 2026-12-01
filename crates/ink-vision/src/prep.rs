@@ -795,12 +795,27 @@ fn analyze_pixels(
                 rest = r;
             }
             let bgra_ref = &roi_bgra;
+            let slots: Vec<std::sync::Mutex<Option<(usize, &mut [u8])>>> =
+                slices.into_iter().map(|p| std::sync::Mutex::new(Some(p))).collect();
+            let run_luma_slot = |slot: &std::sync::Mutex<Option<(usize, &mut [u8])>>| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Some((ys, yslice)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                    return;
+                };
+                let start = ys * rw_u * 4;
+                fill_luma_row(&bgra_ref[start..start + yslice.len() * 4], yslice);
+            };
             std::thread::scope(|s| {
-                for (ys, yslice) in slices {
-                    s.spawn(move || {
-                        let start = ys * rw_u * 4;
-                        fill_luma_row(&bgra_ref[start..start + yslice.len() * 4], yslice);
-                    });
+                for slot in &slots {
+                    if std::thread::Builder::new()
+                        .name("ink-vision-luma".into())
+                        .spawn_scoped(s, move || run_luma_slot(slot))
+                        .is_err()
+                    {
+                        run_luma_slot(slot);
+                    }
                 }
             });
         }
@@ -830,17 +845,49 @@ fn analyze_pixels(
             v_rest = vr;
         }
         let ybuf_ref = shared_ybuf.as_deref();
+        let bgra_ref = &roi_bgra;
+        enum BandTask<'s> {
+            Spawned(std::thread::ScopedJoinHandle<'s, BandOut>),
+            Inline(BandOut),
+        }
+        let slots: Vec<std::sync::Mutex<Option<(usize, usize, &mut [u16], &mut [u16])>>> = ranges
+            .iter()
+            .zip(h_slices)
+            .zip(v_slices)
+            .map(|((&(ys, ye), hs), vs)| std::sync::Mutex::new(Some((ys, ye, hs, vs))))
+            .collect();
+        let run_band_slot = |slot: &std::sync::Mutex<Option<(usize, usize, &mut [u16], &mut [u16])>>| -> BandOut {
+            let Some((ys, ye, hs, vs)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                return BandOut::empty();
+            };
+            process_band(bgra_ref, ybuf_ref, rw_u, rh_u, ys, ye, hs, vs, cancel)
+        };
         std::thread::scope(|s| {
-            let handles: Vec<_> = ranges
+            let tasks: Vec<BandTask<'_>> = slots
                 .iter()
-                .zip(h_slices)
-                .zip(v_slices)
-                .map(|((&(ys, ye), hs), vs)| {
-                    let bgra_ref = &roi_bgra;
-                    s.spawn(move || process_band(bgra_ref, ybuf_ref, rw_u, rh_u, ys, ye, hs, vs, cancel))
+                .map(|slot| {
+                    match std::thread::Builder::new()
+                        .name("ink-vision-band".into())
+                        .spawn_scoped(s, move || run_band_slot(slot))
+                    {
+                        Ok(h) => BandTask::Spawned(h),
+                        Err(_) => BandTask::Inline(run_band_slot(slot)),
+                    }
                 })
                 .collect();
-            handles.into_iter().map(|h| h.join().expect("ink-vision band worker")).collect()
+            tasks
+                .into_iter()
+                .map(|t| match t {
+                    BandTask::Spawned(h) => match h.join() {
+                        Ok(out) => out,
+                        Err(_) => {
+                            cancel.store(true, Ordering::Relaxed);
+                            BandOut::empty()
+                        }
+                    },
+                    BandTask::Inline(out) => out,
+                })
+                .collect()
         })
     };
     if cancel.load(Ordering::Relaxed) {
@@ -870,15 +917,33 @@ fn analyze_pixels(
             tail_slices.push(vl);
             v_rest = vr;
         }
+        let slots: Vec<std::sync::Mutex<Option<(&mut [u16], &[u16])>>> = tail_slices
+            .into_iter()
+            .zip(bases.iter().skip(1))
+            .map(|(slice, base)| std::sync::Mutex::new(Some((slice, base.as_slice()))))
+            .collect();
+        let run_offset_slot = |slot: &std::sync::Mutex<Option<(&mut [u16], &[u16])>>| {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some((slice, base)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                return;
+            };
+            for row in slice.chunks_exact_mut(stride) {
+                for (dst, &b) in row.iter_mut().zip(base.iter()) {
+                    *dst += b;
+                }
+            }
+        };
         std::thread::scope(|s| {
-            for (slice, base) in tail_slices.into_iter().zip(bases.iter().skip(1)) {
-                s.spawn(move || {
-                    for row in slice.chunks_exact_mut(stride) {
-                        for (dst, &b) in row.iter_mut().zip(base.iter()) {
-                            *dst += b;
-                        }
-                    }
-                });
+            for slot in &slots {
+                if std::thread::Builder::new()
+                    .name("ink-vision-vsum".into())
+                    .spawn_scoped(s, move || run_offset_slot(slot))
+                    .is_err()
+                {
+                    run_offset_slot(slot);
+                }
             }
         });
     }
@@ -1400,28 +1465,50 @@ fn extract_weak_csrs(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, cancel: &At
     } else {
         let h_workers = (n_threads / 2).max(1);
         let v_workers = (n_threads - h_workers).max(1);
+        enum WeakTask<'s> {
+            Spawned(std::thread::ScopedJoinHandle<'s, Vec<(usize, Seg)>>),
+            Inline(Vec<(usize, Seg)>),
+        }
         std::thread::scope(|s| {
-            let h_handles: Vec<_> = (0..h_workers)
+            let h_tasks: Vec<WeakTask<'_>> = (0..h_workers)
                 .map(|b| {
                     let ys = (b * rh) / h_workers;
                     let ye = ((b + 1) * rh) / h_workers;
-                    s.spawn(move || scan_weak_h_band(ybuf, bgra, rw, rh, ys, ye, cancel))
+                    match std::thread::Builder::new()
+                        .name("ink-vision-weak-h".into())
+                        .spawn_scoped(s, move || scan_weak_h_band(ybuf, bgra, rw, rh, ys, ye, cancel))
+                    {
+                        Ok(h) => WeakTask::Spawned(h),
+                        Err(_) => WeakTask::Inline(scan_weak_h_band(ybuf, bgra, rw, rh, ys, ye, cancel)),
+                    }
                 })
                 .collect();
-            let v_handles: Vec<_> = (0..v_workers)
+            let v_tasks: Vec<WeakTask<'_>> = (0..v_workers)
                 .map(|b| {
                     let xs = (b * rw) / v_workers;
                     let xe = ((b + 1) * rw) / v_workers;
-                    s.spawn(move || scan_weak_v_band(ybuf, bgra, rw, rh, xs, xe, cancel))
+                    match std::thread::Builder::new()
+                        .name("ink-vision-weak-v".into())
+                        .spawn_scoped(s, move || scan_weak_v_band(ybuf, bgra, rw, rh, xs, xe, cancel))
+                    {
+                        Ok(h) => WeakTask::Spawned(h),
+                        Err(_) => WeakTask::Inline(scan_weak_v_band(ybuf, bgra, rw, rh, xs, xe, cancel)),
+                    }
                 })
                 .collect();
             let mut h_all = Vec::new();
-            for h in h_handles {
-                h_all.extend(h.join().unwrap_or_default());
+            for t in h_tasks {
+                match t {
+                    WeakTask::Spawned(h) => h_all.extend(h.join().unwrap_or_default()),
+                    WeakTask::Inline(v) => h_all.extend(v),
+                }
             }
             let mut v_all = Vec::new();
-            for v in v_handles {
-                v_all.extend(v.join().unwrap_or_default());
+            for t in v_tasks {
+                match t {
+                    WeakTask::Spawned(h) => v_all.extend(h.join().unwrap_or_default()),
+                    WeakTask::Inline(v) => v_all.extend(v),
+                }
             }
             (h_all, v_all)
         })

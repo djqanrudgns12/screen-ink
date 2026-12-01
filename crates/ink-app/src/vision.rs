@@ -8,7 +8,8 @@
 use crate::ports::{Frame, VisionSource};
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::recog::{VisionCand, VisionKind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// 커서 주변 먼저 전처리할 반폭(08 §4.7 "커서 주변 1024² 먼저").
@@ -17,6 +18,8 @@ const ROI_HALF: u32 = 512;
 const SNAP_TOL: i32 = 3;
 /// 드래그 자석 후보를 모을 반경(물리 px). 자석이 잡는 거리(8 논리 px × 배율)보다 넉넉히.
 const EDGE_RADIUS: i32 = 48;
+/// 동시 전처리 워커 상한(다중 모니터·연타 시 스레드 폭증 방지).
+const MAX_VISION_WORKERS: usize = 2;
 
 type Ready = Arc<dyn Fn() + Send + Sync>;
 
@@ -49,12 +52,24 @@ impl Slot {
     }
 }
 
+struct PendingJob {
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    index: usize,
+    bounds: PhysRect,
+    frame: Frame,
+    roi_at: Option<(u32, u32)>,
+}
+
 #[derive(Default)]
 struct Inner {
     /// 모드마다 올라간다 — 늦게 끝난 지난 전처리는 버린다.
     generation: u64,
     cancel: Arc<AtomicBool>,
     slots: Vec<Slot>,
+    pending: VecDeque<PendingJob>,
+    active_workers: usize,
+    worker_count: Arc<AtomicUsize>,
 }
 
 pub struct VisionEngine {
@@ -80,6 +95,17 @@ impl VisionEngine {
 
     fn slot_at(inner: &Inner, p: PhysPoint) -> Option<&Slot> {
         inner.slots.iter().find(|s| s.bounds.contains(p))
+    }
+
+    #[cfg(test)]
+    fn worker_counter(&self) -> Arc<AtomicUsize> {
+        self.lock().worker_count.clone()
+    }
+}
+
+impl Drop for VisionEngine {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 
@@ -159,16 +185,81 @@ impl Job {
     }
 }
 
+/// 패닉 시에도 `active_workers`를 정확히 감소시키는 가드.
+struct WorkerGuard {
+    inner: Arc<Mutex<Inner>>,
+    armed: bool,
+}
+
+impl WorkerGuard {
+    fn new(inner: Arc<Mutex<Inner>>) -> Self {
+        Self { inner, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut g = lock(&self.inner);
+            g.active_workers = g.active_workers.saturating_sub(1);
+            g.worker_count.store(g.active_workers, Ordering::Release);
+        }
+    }
+}
+
+fn run_pending_job(inner: &Arc<Mutex<Inner>>, ready: &Ready, pj: PendingJob) {
+    if pj.cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let job = Job {
+        inner: inner.clone(),
+        ready: ready.clone(),
+        generation: pj.generation,
+        cancel: pj.cancel,
+        index: pj.index,
+        bounds: pj.bounds,
+        frame: pj.frame,
+    };
+    job.run(pj.roi_at);
+}
+
+fn run_worker(inner: Arc<Mutex<Inner>>, ready: Ready) {
+    let mut guard = WorkerGuard::new(inner.clone());
+    loop {
+        let next = {
+            let mut g = lock(&inner);
+            match g.pending.pop_front() {
+                Some(pj) => Some(pj),
+                None => {
+                    g.active_workers = g.active_workers.saturating_sub(1);
+                    g.worker_count.store(g.active_workers, Ordering::Release);
+                    guard.disarm();
+                    None
+                }
+            }
+        };
+        let Some(pj) = next else {
+            break;
+        };
+        run_pending_job(&inner, &ready, pj);
+    }
+}
+
 impl VisionSource for VisionEngine {
     fn prepare(&mut self, frames: &[Frame], layout: &MonitorLayout, cursor: PhysPoint) {
-        let mut jobs = Vec::new();
-        let (generation, cancel) = {
+        let (inline_jobs, spawn_count) = {
             let mut g = self.lock();
             g.cancel.store(true, Ordering::Release);
             let next_cancel = Arc::new(AtomicBool::new(false));
             g.cancel = next_cancel.clone();
             g.generation += 1;
             g.slots.clear();
+            g.pending.clear();
+
             for f in frames {
                 let Some(m) = layout.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
                 if f.bgra.len() < f.width as usize * f.height as usize * 4 {
@@ -176,28 +267,70 @@ impl VisionSource for VisionEngine {
                 }
                 // 이미지 크기 기준(배치와 이미지가 어긋나도 이미지 밖은 묻지 않게)
                 let bounds = PhysRect::new(m.bounds.x, m.bounds.y, f.width as i32, f.height as i32);
-                jobs.push((g.slots.len(), bounds, f.clone()));
+                let index = g.slots.len();
                 g.slots.push(Slot { bounds, roi: None, full: None });
+                let roi_at = if self.threaded {
+                    bounds.contains(cursor).then(|| ((cursor.x - bounds.x) as u32, (cursor.y - bounds.y) as u32))
+                } else {
+                    None
+                };
+                let pj = PendingJob {
+                    generation: g.generation,
+                    cancel: next_cancel.clone(),
+                    index,
+                    bounds,
+                    frame: f.clone(),
+                    roi_at,
+                };
+                if roi_at.is_some() {
+                    g.pending.push_front(pj);
+                } else {
+                    g.pending.push_back(pj);
+                }
             }
-            (g.generation, next_cancel)
-        };
-        for (index, bounds, f) in jobs {
-            let job = Job {
-                inner: self.inner.clone(),
-                ready: self.on_ready.clone(),
-                generation,
-                cancel: cancel.clone(),
-                index,
-                bounds,
-                frame: f,
-            };
+
             if !self.threaded {
-                job.run(None);
-                continue;
+                (std::mem::take(&mut g.pending), 0)
+            } else {
+                let want = g.pending.len().min(MAX_VISION_WORKERS);
+                let need = want.saturating_sub(g.active_workers);
+                if need > 0 {
+                    g.active_workers += need;
+                    g.worker_count.store(g.active_workers, Ordering::Release);
+                }
+                (VecDeque::new(), need)
             }
-            let roi_at = bounds.contains(cursor).then(|| ((cursor.x - bounds.x) as u32, (cursor.y - bounds.y) as u32));
-            if let Err(e) = std::thread::Builder::new().name("ink-vision".into()).spawn(move || job.run(roi_at)) {
-                log::warn!("vision thread: {e}");
+        };
+
+        for pj in inline_jobs {
+            run_pending_job(&self.inner, &self.on_ready, pj);
+        }
+
+        if spawn_count > 0 {
+            for _ in 0..spawn_count {
+                let inner = self.inner.clone();
+                let ready = self.on_ready.clone();
+                if let Err(e) = std::thread::Builder::new()
+                    .name("ink-vision".into())
+                    .spawn(move || run_worker(inner, ready))
+                {
+                    log::warn!("vision thread: {e}");
+                    let mut g = self.lock();
+                    g.active_workers = g.active_workers.saturating_sub(1);
+                    g.worker_count.store(g.active_workers, Ordering::Release);
+                }
+            }
+            // 스레드 생성이 전부 실패하면 현재 스레드에서 안전히 인라인 처리
+            let fallback = {
+                let mut g = self.lock();
+                if g.active_workers == 0 && !g.pending.is_empty() {
+                    std::mem::take(&mut g.pending)
+                } else {
+                    VecDeque::new()
+                }
+            };
+            for pj in fallback {
+                run_pending_job(&self.inner, &self.on_ready, pj);
             }
         }
     }
@@ -313,8 +446,10 @@ impl VisionSource for VisionEngine {
 
     fn clear(&mut self) {
         let mut g = self.lock();
+        g.cancel.store(true, Ordering::Release);
         g.generation += 1;
         g.slots.clear();
+        g.pending.clear();
     }
 }
 
@@ -386,5 +521,66 @@ mod tests {
         let _ = rx.recv_timeout(Duration::from_millis(500));
         assert!(v.query(p).is_empty());
         assert!(v.support(PhysRect::new(0, 0, 100, 100)).is_none());
+    }
+
+    #[test]
+    fn clear_와_drop은_진행_중_전처리_취소_플래그를_세운다() {
+        let (mut v, _rx) = engine();
+        let workers = v.worker_counter();
+        let frames = vec![frame(1, 1920, 1080, PhysRect::new(100, 100, 300, 200))];
+        let p = PhysPoint { x: 200, y: 200 };
+        v.prepare(&frames, &layout(), p);
+        let cancel1 = v.lock().cancel.clone();
+        v.clear();
+        assert!(cancel1.load(Ordering::Acquire), "clear()는 진행 중 전처리 cancel 플래그를 세워야 한다");
+
+        v.prepare(&frames, &layout(), p);
+        let cancel2 = v.lock().cancel.clone();
+        drop(v);
+        assert!(cancel2.load(Ordering::Acquire), "Drop은 진행 중 전처리 cancel 플래그를 세워야 한다");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline && workers.load(Ordering::Acquire) > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(workers.load(Ordering::Acquire), 0, "Drop 후 1초 안에 전처리 워커가 종료되어야 한다");
+    }
+
+    #[test]
+    fn f1_esc_30회_연타_뒤_1초_안에_전처리_스레드_0과_메모리_회수() {
+        let (mut v, _rx) = engine();
+        let workers = v.worker_counter();
+        let m = |id, x| Monitor {
+            id,
+            bounds: PhysRect::new(x, 0, 1920, 1080),
+            work: PhysRect::new(x, 0, 1920, 1040),
+            scale: 1.0,
+            primary: id == 1,
+        };
+        let big_layout = MonitorLayout { monitors: vec![m(1, 0), m(2, 1920)] };
+        let f1 = frame(1, 1920, 1080, PhysRect::new(100, 100, 300, 200));
+        let f2 = frame(2, 1920, 1080, PhysRect::new(200, 120, 400, 240));
+        let buf1 = Arc::clone(&f1.bgra);
+        let buf2 = Arc::clone(&f2.bgra);
+        let frames = vec![f1, f2];
+        let p = PhysPoint { x: 200, y: 200 };
+
+        for _ in 0..30 {
+            v.prepare(&frames, &big_layout, p);
+            assert!(workers.load(Ordering::Acquire) <= MAX_VISION_WORKERS);
+            v.clear();
+        }
+        drop(frames);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if workers.load(Ordering::Acquire) == 0 && Arc::strong_count(&buf1) == 1 && Arc::strong_count(&buf2) == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(workers.load(Ordering::Acquire), 0, "1초 안에 전처리 워커 스레드가 0이 되어야 한다");
+        assert_eq!(Arc::strong_count(&buf1), 1, "1초 안에 모니터1 프레임 참조가 회수되어야 한다");
+        assert_eq!(Arc::strong_count(&buf2), 1, "1초 안에 모니터2 프레임 참조가 회수되어야 한다");
     }
 }
