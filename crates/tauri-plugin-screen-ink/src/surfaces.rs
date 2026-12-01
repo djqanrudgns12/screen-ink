@@ -231,6 +231,8 @@ fn native_handle<R: Runtime>(win: &WebviewWindow<R>) -> Option<u64> {
     }
 }
 
+pub(crate) type WindowPhysGeometry = ((i32, i32), (i32, i32), f64);
+
 /// 창 원점·크기·중심 배율을 단일 계약으로 읽는다(`CORE-04` + `NEW-16`).
 ///
 /// - macOS: `ink_platform_macos::space()` 캐시 + `frame_phys_and_scale`로 읽고,
@@ -239,7 +241,7 @@ fn native_handle<R: Runtime>(win: &WebviewWindow<R>) -> Option<u64> {
 pub(crate) fn window_phys_geometry<R: Runtime>(
     win: &WebviewWindow<R>,
     fallback_scale: Option<f64>,
-) -> Option<((i32, i32), (i32, i32), f64)> {
+) -> Option<WindowPhysGeometry> {
     #[cfg(target_os = "macos")]
     {
         let _ = fallback_scale;
