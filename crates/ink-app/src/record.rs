@@ -155,7 +155,11 @@ impl InkService {
                 self.stop_recording();
                 Some(HotkeyOutcome::Captured)
             }
-            "last" | "active" | "delay" => {
+            "scroll" if self.cap.scroll.is_some() => {
+                self.finish_scroll_capture();
+                Some(HotkeyOutcome::Captured)
+            }
+            "last" | "active" | "delay" | "desktop" | "repeat" | "pickWindow" => {
                 self.quick_hotkey(slot);
                 Some(HotkeyOutcome::Captured)
             }
@@ -171,7 +175,7 @@ impl InkService {
                 self.hover_window(cursor, true);
             }
             CaptureKind::Record => self.rec.recorder.prepare(),
-            CaptureKind::Region => {}
+            CaptureKind::Region | CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll => {}
         }
     }
 
@@ -536,6 +540,7 @@ impl InkService {
         self.expire_recent(now);
         self.expire_discarded_capture();
         self.tick_delay(now);
+        self.tick_scroll_capture(now);
         if self.rec.leftovers_pending && self.rec.phase == RecPhase::Idle && self.mode == Mode::Idle {
             self.rec.leftovers_pending = false;
             self.announce_leftovers();

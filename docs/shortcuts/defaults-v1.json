@@ -49,6 +49,36 @@
       "win": "Alt+F1",
       "mac": "Option+F1"
     },
+    "desktop": {
+      "scope": "global",
+      "win": "",
+      "mac": ""
+    },
+    "pickWindow": {
+      "scope": "global",
+      "win": "",
+      "mac": ""
+    },
+    "fixed": {
+      "scope": "global",
+      "win": "",
+      "mac": ""
+    },
+    "freehand": {
+      "scope": "global",
+      "win": "",
+      "mac": ""
+    },
+    "scroll": {
+      "scope": "global",
+      "win": "",
+      "mac": ""
+    },
+    "repeat": {
+      "scope": "global",
+      "win": "",
+      "mac": ""
+    },
     "restore": {
       "scope": "global",
       "win": "Alt+Shift+1",

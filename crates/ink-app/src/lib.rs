@@ -2,6 +2,7 @@
 //! UI의 `InkClient` 명령 하나 = `InkService` 메서드 하나.
 
 pub mod capture;
+mod capture_extra;
 pub mod case;
 pub mod draw;
 pub mod live_zoom;

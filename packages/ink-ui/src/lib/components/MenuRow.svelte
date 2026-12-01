@@ -15,6 +15,7 @@
    *   selected?: boolean,
    *   disabled?: boolean,
    *   muted?: boolean,
+   *   expanded?: boolean,
    *   visualState?: 'default' | 'hover' | 'press' | 'selected' | 'disabled',
    *   onclick?: () => void,
    *   trailing?: import('svelte').Snippet,
@@ -31,6 +32,7 @@
     selected = false,
     disabled = false,
     muted = false,
+    expanded = undefined,
     visualState = 'default',
     onclick = undefined,
     trailing = undefined,
@@ -54,6 +56,7 @@
   type="button"
   role="menuitem"
   disabled={isDisabled}
+  aria-expanded={expanded}
   data-state={isSelected ? 'selected' : visualState}
   data-muted={muted ? 'true' : undefined}
   data-menu-label={label}

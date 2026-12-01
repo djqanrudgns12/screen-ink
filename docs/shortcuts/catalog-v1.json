@@ -124,6 +124,60 @@
       "windowsOnly": false
     },
     {
+      "id": "desktop",
+      "scope": "global",
+      "group": "capture",
+      "label": "모든 모니터 캡처",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "pickWindow",
+      "scope": "global",
+      "group": "capture",
+      "label": "창 선택 캡처",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "fixed",
+      "scope": "global",
+      "group": "capture",
+      "label": "고정 영역 캡처",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "freehand",
+      "scope": "global",
+      "group": "capture",
+      "label": "자유형 캡처",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "scroll",
+      "scope": "global",
+      "group": "capture",
+      "label": "스크롤 캡처",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
+      "id": "repeat",
+      "scope": "global",
+      "group": "capture",
+      "label": "직전 캡처 반복",
+      "required": false,
+      "later": false,
+      "windowsOnly": false
+    },
+    {
       "id": "restore",
       "scope": "global",
       "group": "quick",

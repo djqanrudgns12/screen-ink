@@ -126,6 +126,10 @@ mod mac {
             display::set_cursor(&space(), p)
         }
 
+        fn scroll_down(&self) -> Result<(), String> {
+            crate::wheel::scroll_down()
+        }
+
         fn alt_down(&self) -> bool {
             display::alt_down()
         }

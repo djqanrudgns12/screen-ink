@@ -72,7 +72,7 @@
  * @property {boolean} accessibilityRevoked
  *
  * @typedef {{mode: 'idle'}
- *   | {mode: 'capture', session: number, kind: 'region'|'window'|'record', startedMs: number}
+ *   | {mode: 'capture', session: number, kind: 'region'|'window'|'record'|'fixed'|'freehand'|'scroll', startedMs: number}
  *   | {mode: 'draw', session: number, board: boolean, zoomLinked?: boolean, monitorId: number, startedMs: number}} Mode
  *   draw = Alt+1 판서(board=false) · Alt+3 칠판(board=true). 그 모니터(monitorId) 오버레이 창만 DrawOverlay를 띄운다.
  *
@@ -95,7 +95,7 @@
  * @property {string} [reason]
  * @property {string[]} [suggestions]  줄마다 다른 추천 3개
  *
- * @typedef {'capture.region'|'capture.window'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'firstRun.closed'|'app.quit'|'snipaste.howto'
+ * @typedef {'capture.region'|'capture.window'|'capture.desktop'|'capture.pickWindow'|'capture.fixed'|'capture.freehand'|'capture.scroll'|'capture.repeat'|'capture.delay'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'firstRun.closed'|'app.quit'|'snipaste.howto'
  *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'|'pins.toggleVisibility'|'pins.fromClipboard'
  *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
@@ -153,15 +153,17 @@
  *
  * @typedef {{x: number, y: number, w: number, h: number}} PhysRect  물리 px, 가상 화면 좌표
  *
+ * @typedef {'native'|'logical1x'|'half'|'max1920'} ImageScaleMode
+ *
  * @typedef {Object} SaveImageOverride  일회성(토스트/툴바) 이미지 저장 포맷·화질·배율 지정
  * @property {'png'|'jpg'|'webp'} [format]
  * @property {'sharp'|'balanced'|'compact'} [quality]
- * @property {'native'|'logical1x'} [scaleMode]
+ * @property {ImageScaleMode} [scaleMode]
  *
  * @typedef {Object} CaptureToastEvent  우측 하단 캡처 완료 프리뷰 카드(시안 C 최종)
  * @property {number} id
  * @property {'copy'|'save'|'both'} kind
- * @property {'region'|'quickScreen'|'activeWindow'|'windowPick'|'lastRange'|'pin'} source
+ * @property {'region'|'quickScreen'|'activeWindow'|'windowPick'|'lastRange'|'desktop'|'fixed'|'freehand'|'scroll'|'pin'} source
  * @property {number} width
  * @property {number} height
  * @property {string} [thumbUrl]
@@ -171,7 +173,7 @@
  * @property {number} [savedBytes]
  * @property {'png'|'jpg'|'webp'} [format]
  * @property {'sharp'|'balanced'|'compact'} [quality]
- * @property {'native'|'logical1x'} [scaleMode]
+ * @property {ImageScaleMode} [scaleMode]
  * @property {boolean} [canScale1x]
  * @property {string} targetFolder
  * @property {boolean} fellBackPictures
@@ -219,7 +221,7 @@
  *
  * @typedef {Object} OverlaySession  F1·F2·F3 진입 한 번(정지 스냅숏)
  * @property {number} session
- * @property {'region'|'window'|'record'} kind
+ * @property {'region'|'window'|'record'|'fixed'|'freehand'|'scroll'} kind
  * @property {OverlayMonitor[]} monitors   오버레이 창마다 자기 monitor id 것만 그림
  * @property {{x: number, y: number}} cursor  단축키 순간 커서(물리 px)
  * @property {boolean} nativeFrame  true = 네이티브 창이 이미 정지 화면(50% 어둡게 + 강조만 밝게)을 그림 →
@@ -228,6 +230,7 @@
  * @property {boolean} [magnetEnabled]  자동 맞춤(`capture.magnet`) 활성화 여부
  * @property {number} [epoch]           모니터 구성·오버레이 epoch 세대
  * @property {PhysRect} [highlight] 첫 강조(물리 px) — 진입 순간 = 커서 모니터 전체(F1·F3), F2 = 커서 아래 창
+ * @property {[number,number]} [fixedSize] 고정 영역의 물리 픽셀 크기
  * @property {any} [restoredAnnotations]  버린 주석 되살리기(R2-UNDO-1): 복원할 주석 스냅숏 목록
  *
  * @typedef {Object} CaptureGestureContext
@@ -285,6 +288,7 @@
  *   | {type:'saveWith', opts: SaveImageOverride}
  *   | {type:'annotTool', tool:string|null}
  *   | {type:'annotHistory', dir:'undo'|'redo'}
+ *   | {type:'finishCustom', session:number, points:Array<{x:number,y:number}>}
  *   | {type:'annotHistorySync', monitorId:number, undoDepth:number, redoDepth:number}} CaptureInput
  *   command = 선택 툴바 단추(R-CAP-27) — 키와 같은 결과(Rust가 판단). meta = 맥 Cmd.
  *   좌표는 물리 px(가상 화면) = monitor.bounds + client × scale. wheel dy = -1 위(넓히기·부모) / 1 아래(좁히기·자식).

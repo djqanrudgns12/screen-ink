@@ -106,6 +106,9 @@ pub enum ScaleMode {
     Native,
     #[serde(rename = "logical1x")]
     Logical1x,
+    Half,
+    #[serde(rename = "max1920")]
+    Max1920,
 }
 
 impl ScaleMode {
@@ -113,6 +116,8 @@ impl ScaleMode {
         match self {
             Self::Native => "native",
             Self::Logical1x => "logical1x",
+            Self::Half => "half",
+            Self::Max1920 => "max1920",
         }
     }
 
@@ -120,6 +125,8 @@ impl ScaleMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "native" => Some(Self::Native),
             "logical1x" => Some(Self::Logical1x),
+            "half" => Some(Self::Half),
+            "max1920" => Some(Self::Max1920),
             _ => None,
         }
     }
@@ -177,12 +184,17 @@ impl SaveImageOpts {
 
     /// 최종 출력 크기 `(w, h)`를 반환한다.
     pub fn target_size(&self, w: u32, h: u32) -> (u32, u32) {
-        if w == 0 || h == 0 || !self.should_downscale() {
+        if w == 0 || h == 0 {
             return (w, h);
         }
-        let nw = ((w as f64 / self.source_scale).round() as u32).clamp(1, w);
-        let nh = ((h as f64 / self.source_scale).round() as u32).clamp(1, h);
-        (nw, nh)
+        let factor = match self.scale_mode {
+            ScaleMode::Logical1x if self.should_downscale() => 1.0 / self.source_scale,
+            ScaleMode::Half => 0.5,
+            ScaleMode::Max1920 => (1920.0 / f64::from(w.max(h))).min(1.0),
+            _ => 1.0,
+        };
+        let size = |side: u32| (f64::from(side) * factor).round().clamp(1.0, f64::from(side)) as u32;
+        (size(w), size(h))
     }
 
     pub fn with_override(&self, ov: &SaveImageOverride) -> Self {

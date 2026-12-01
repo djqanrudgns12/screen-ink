@@ -1,4 +1,13 @@
 {
+  "island.capture.fixedTitle": "고정 영역을 클릭하세요",
+  "island.capture.freehandTitle": "캡처할 모양을 그리세요",
+  "island.capture.scrollTitle": "스크롤할 내용만 드래그하세요",
+  "island.capture.scrolling": "스크롤 캡처 중",
+  "island.capture.scrollFinish": "완료",
+  "island.capture.scrollCancel": "취소",
+  "island.capture.scrollBounds": "너비 32px, 높이 96px 이상을 선택해 주세요",
+  "island.capture.scrollNoMovement": "이어 붙일 화면을 찾지 못했어요. 활성 창에서 스크롤할 영역을 골라 주세요.",
+  "island.capture.scrollPartial": "이어 붙인 부분까지 캡처했어요",
   "board.group.blackboard": "검정 보드",
   "board.group.blueprint": "블루프린트",
   "board.group.chalkboard": "초록 칠판",

@@ -210,3 +210,80 @@ fn capture_element와_magnet_설정이_선택기에_반영된다() {
     let shown = w.overlay.0.lock().unwrap().shown.last().unwrap().clone();
     assert!(!shown.magnet_enabled);
 }
+
+#[test]
+fn custom_modes_clip_to_monitor_and_repeat_the_last_shape() {
+    use ink_app::{CaptureInput, CaptureToastSource};
+    use ink_domain::geometry::PhysPoint;
+
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    assert!(app.update_setting("capture.fixedWidth", &json!(31)).ok);
+    assert!(app.update_setting("capture.fixedHeight", &json!(17)).ok);
+    app.start_capture(CaptureKind::Fixed);
+    let overlay = world.overlay.0.lock().unwrap().shown.last().unwrap().clone();
+    assert_eq!(overlay.fixed_size, Some((31, 17)));
+    app.capture_input(CaptureInput::FinishCustom { session: overlay.session + 1, points: vec![PhysPoint { x: 1, y: 1 }] });
+    assert!(matches!(app.mode(), Mode::Capture { .. }));
+    app.capture_input(CaptureInput::FinishCustom { session: overlay.session, points: vec![PhysPoint { x: 1, y: 1 }] });
+    assert_eq!(app.mode(), Mode::Idle);
+    let last = || world.notifier.0.lock().unwrap().capture_toasts.iter().flatten().last().unwrap().clone();
+    assert_eq!((last().source, last().width, last().height), (CaptureToastSource::Fixed, 31, 17));
+
+    app.start_capture(CaptureKind::Freehand);
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    app.capture_input(CaptureInput::FinishCustom {
+        session,
+        points: vec![PhysPoint { x: 100, y: 100 }, PhysPoint { x: 130, y: 100 }, PhysPoint { x: 100, y: 120 }],
+    });
+    let original = last();
+    assert_eq!((original.source, original.width, original.height), (CaptureToastSource::Freehand, 31, 21));
+    assert!(app.set_shortcut("repeat", "Ctrl+Shift+F6").ok);
+    assert_eq!(app.on_hotkey("repeat"), HotkeyOutcome::Captured);
+    let repeated = last();
+    assert_ne!(repeated.id, original.id);
+    assert_eq!((repeated.source, repeated.width, repeated.height), (original.source, original.width, original.height));
+
+    let bounds = world.screen.0.lock().unwrap().layout.virtual_bounds();
+    app.start_quick("desktop");
+    assert_eq!((last().source, last().width, last().height), (CaptureToastSource::Desktop, bounds.w as u32, bounds.h as u32));
+}
+
+#[test]
+fn scrolling_stitches_frames_until_stable_and_restores_the_pointer() {
+    use ink_app::{CaptureInput, CaptureToastSource, Frame};
+    use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint};
+    use std::sync::Arc;
+
+    let world = FakeWorld::new();
+    let bounds = PhysRect::new(0, 0, 80, 120);
+    let frame = |start: u32| Frame {
+        monitor_id: 0,
+        width: 80,
+        height: 120,
+        bgra: Arc::new((start..start + 120u32).flat_map(|y| (0..80u32).flat_map(move |x| {
+            let channels = (y.wrapping_mul(2_654_435_761).rotate_left(x % 16) ^ x.wrapping_mul(131)).to_le_bytes();
+            [channels[0], channels[1], channels[2], 255]
+        })).collect()),
+    };
+    let original = PhysPoint { x: 4, y: 4 };
+    {
+        let mut screen = world.screen.0.lock().unwrap();
+        screen.cursor = original;
+        screen.layout = MonitorLayout::new(vec![Monitor { id: 0, bounds, work: bounds, scale: 1.0, primary: true }]);
+        screen.frames = Some(vec![frame(0)]);
+        screen.scrolled_frames.extend([vec![frame(32)], vec![frame(64)]]);
+    }
+    let mut app = service(&world);
+    app.start_capture(CaptureKind::Scroll);
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    app.capture_input(CaptureInput::FinishCustom { session, points: vec![original, PhysPoint { x: 75, y: 115 }] });
+    let start = app.clock_ms();
+    for step in 1..=5 {
+        app.tick_at(start + step * 500);
+    }
+    let notifier = world.notifier.0.lock().unwrap();
+    let result = notifier.capture_toasts.iter().flatten().last().unwrap();
+    assert_eq!((result.source, result.width, result.height, result.can_draw), (CaptureToastSource::Scroll, 72, 176, false));
+    assert_eq!(world.screen.0.lock().unwrap().cursor, original);
+}

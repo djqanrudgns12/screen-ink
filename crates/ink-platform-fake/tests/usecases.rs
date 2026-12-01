@@ -24,7 +24,7 @@ fn 첫_실행은_전역_15개를_등록하고_기본값을_저장한다() {
     let file = w.saved().expect("기본값 저장");
     assert_eq!(file["schemaVersion"], 3);
     let st = s.state();
-    assert_eq!(st.shortcuts.len(), 67);
+    assert_eq!(st.shortcuts.len(), 73);
     assert_eq!(st.conflicts.count, 0);
     assert!(s.is_first_run());
 }
@@ -429,13 +429,13 @@ fn 모두_처음으로는_기본값과_등록을_되살린다() {
 }
 
 #[test]
-fn 맥은_66칸이고_창_항상_위가_없다() {
+fn 맥은_72칸이고_창_항상_위가_없다() {
     let w = FakeWorld::new();
     let mut s = InkService::new(w.ports(), Platform::Mac, "0.1.0-test");
     s.start();
     let st = s.state();
     assert_eq!(st.platform, "macos");
-    assert_eq!(st.shortcuts.len(), 66);
+    assert_eq!(st.shortcuts.len(), 72);
     assert!(st.shortcuts.iter().all(|r| r.id != "topmost"));
     assert_eq!(w.registered_count(), 14);
 }

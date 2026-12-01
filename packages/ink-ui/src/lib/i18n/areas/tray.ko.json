@@ -1,4 +1,12 @@
 {
+  "tray.capture.more": "캡처 더 보기",
+  "tray.capture.delay": "지연 캡처",
+  "tray.capture.desktop": "모든 모니터 캡처",
+  "tray.capture.pickWindow": "창 선택 캡처",
+  "tray.capture.fixed": "고정 영역 캡처",
+  "tray.capture.freehand": "자유형 캡처",
+  "tray.capture.scroll": "스크롤 캡처",
+  "tray.capture.repeat": "마지막 캡처 반복",
   "tray.brand": "슉쇽",
   "tray.menu.aria": "슉쇽 메뉴",
   "tray.menu.aria~mac": "슉쇽 메뉴 막대 메뉴",

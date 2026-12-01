@@ -10,6 +10,7 @@ const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shi
 function defaultSettingsFor(platform, lang = 'ko') {
   const isMac = platform === 'macos';
   return {
+    'capture.fixedWidth': 640, 'capture.fixedHeight': 480,
     'capture.result': 'copy', 'capture.quickMode': 'screen', 'capture.quickResult': 'copy', 'capture.quickFolder': '', 'capture.toastDuration': '5s',
     'capture.evidence': false, 'capture.cursor': false, 'capture.sound': false, 'capture.element': true, 'capture.magnet': true, 'capture.singleSurface': true, 'capture.predictPreview': false,
     'capture.historyMax': 20, 'capture.excluded': [{ exe: isMac ? 'Example Recorder' : 'example-recorder.exe', mode: 'exclude', auto: false }],
@@ -56,7 +57,15 @@ const CAPTURE_ISLAND = {
   window: { text: '창 캡처', variant: 'window', hints: [{ key: '클릭', label: '찍기' }, { key: 'F2', label: '활성 창' }, { key: 'Esc', label: '취소' }] },
   record: { text: '녹화 범위', variant: 'region', hints: [{ key: '드래그', label: '범위' }, { key: '클릭', label: '모니터' }, { key: 'Esc', label: '취소' }] },
 };
-const CAPTURE_ACTION = { 'capture.region': 'region', 'capture.window': 'window', 'record.toggle': 'record' };
+const CAPTURE_ACTION = {
+  'capture.region': 'region',
+  'capture.window': 'window',
+  'capture.pickWindow': 'window',
+  'capture.fixed': 'fixed',
+  'capture.freehand': 'freehand',
+  'capture.scroll': 'scroll',
+  'record.toggle': 'record',
+};
 const DRAW_ACTION = { draw: 'draw', board: 'board', 'draw.restore': 'restore' };
 const DRAW_TOOLS = { pen: '펜', marker: '형광펜', text: '글자', select: '고르기', eraser: '지우개', pan: '손' };
 const BOARD_SHORT_KO = {
@@ -403,7 +412,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   };
   const joinFolder = (folder, name) => (folder.endsWith('/') || folder.endsWith('\\') ? `${folder}${name}` : `${folder}${isMac ? '/' : '\\'}${name}`);
   const estimateSavedBytes = (w, h, format, quality, scaleMode) => {
-    const px = Math.max(1, w * h) * (scaleMode === 'logical1x' ? 0.5 : 1);
+    const ratio = scaleMode === 'max1920' ? Math.min(1, 1920 / Math.max(w, h)) : scaleMode === 'half' ? 0.5 : 1;
+    const px = Math.max(1, w * h * ratio ** 2) * (scaleMode === 'logical1x' ? 0.5 : 1);
     const factor =
       format === 'png'
         ? 0.42
@@ -890,6 +900,23 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     // 고르기 흉내: 커서 주변에 큰 것 → 작은 것 사슬(화면 › 창 › 표 › 2행)을 만들고 휠로 단계를 바꾼다.
     async captureInput(input) {
       if (mode.mode !== 'capture') return;
+      if (input.type === 'finishCustom') {
+        const modeKind = mode.kind;
+        if (mode.session !== input.session || !['fixed', 'freehand', 'scroll'].includes(modeKind)) return;
+        const points = input.points;
+        if (!points.length || (modeKind === 'freehand' && points.length < 3)) return;
+        const x = Math.min(...points.map((p) => p.x));
+        const y = Math.min(...points.map((p) => p.y));
+        const w = modeKind === 'fixed' ? Math.min(1920, settings['capture.fixedWidth']) : Math.max(...points.map((p) => p.x)) - x + 1;
+        const h = modeKind === 'fixed' ? Math.min(1080, settings['capture.fixedHeight']) : Math.max(...points.map((p) => p.y)) - y + 1;
+        if (modeKind === 'scroll' && (w < 32 || h < 96)) return;
+        endCaptureQuiet();
+        lastRange = { x, y, w, h: modeKind === 'scroll' ? h * 3 : h };
+        rememberCapture(lastRange);
+        changed();
+        emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: modeKind, rect: lastRange, canDraw: modeKind !== 'scroll' });
+        return;
+      }
       const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
       const chainAt = (p) => [
         { name: '화면', r: { x: 0, y: 0, w: 1920, h: 1080 } },
@@ -1658,6 +1685,22 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
         return;
       }
+      if (action === 'capture.desktop' || action === 'capture.repeat' || action === 'capture.delay') {
+        if (action === 'capture.delay') {
+          setTimeout(() => this.run('capture.region'), Number(settings['capture.delay'] ?? 3) * 1000);
+          return;
+        }
+        const rect = action === 'capture.desktop' ? { x: 0, y: 0, w: 1920, h: 1080 } : lastRange;
+        if (!rect) return;
+        if (mode.mode === 'draw') endDraw(true);
+        endZoom();
+        endCaptureQuiet();
+        lastRange = rect;
+        rememberCapture(rect);
+        changed();
+        emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: action === 'capture.desktop' ? 'desktop' : 'lastRange', rect });
+        return;
+      }
       if (action === 'capture.active') {
         if (mode.mode === 'draw') endDraw(true);
         endZoom();
@@ -1937,11 +1980,17 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             singleSurface: Boolean(settings['capture.singleSurface']),
             epoch: captureEpoch,
             highlight: { x: 480, y: 220, w: 960, h: 560 },
+            ...(kind === 'fixed' ? { fixedSize: [settings['capture.fixedWidth'], settings['capture.fixedHeight']] } : {}),
             monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
           },
         });
         changed();
-        island({ kind: 'mode', mode: kind, ...CAPTURE_ISLAND[kind] });
+        island({
+          kind: 'mode', mode: kind,
+          ...(CAPTURE_ISLAND[kind] ?? { variant: 'region', text: {
+            fixed: '고정 영역을 클릭하세요', freehand: '캡처할 모양을 그리세요', scroll: '스크롤할 내용만 드래그하세요',
+          }[kind] }),
+        });
         return;
       }
       if (action === 'capture.restore') {

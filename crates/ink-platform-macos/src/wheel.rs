@@ -14,6 +14,21 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 type CFTypeRef = *const c_void;
+pub(crate) fn scroll_down() -> Result<(), String> {
+    use objc2_core_foundation::CGPoint;
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGPreflightPostEventAccess, CGScrollEventUnit};
+
+    if !CGPreflightPostEventAccess() {
+        return Err("accessibility permission is required to post scroll events".into());
+    }
+    let (x, y) = crate::display::cursor_pt();
+    let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -72, 0, 0)
+        .ok_or_else(|| "could not create scroll event".to_string())?;
+    CGEvent::set_location(Some(&event), CGPoint { x, y });
+    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    Ok(())
+}
+
 type Callback = Arc<dyn Fn(TapEvent) + Send + Sync>;
 
 /// 탭이 넘기는 것.

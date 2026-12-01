@@ -120,6 +120,14 @@
   let activeSession = $state(null);
   /** @type {'region' | 'window' | 'record'} */
   let sessionKind = $state('region');
+  let customSelection = $derived(['fixed', 'freehand', 'scroll'].includes(sessionKind));
+  /** @type {[number, number] | null} */
+  let fixedSize = $state(null);
+  /** @type {{x: number, y: number}[]} */
+  let customPoints = $state([]);
+  /** @type {number | null} */
+  let customPointer = $state(null);
+  let customCommitted = $state(false);
   let nativeFrame = $state(false);
   let singleSurface = $state(false);
   let sessionEpoch = $state(0);
@@ -379,6 +387,9 @@
       loaderImgEl.removeAttribute('src');
     }
     activeSession = null;
+    customPoints = [];
+    customPointer = null;
+    customCommitted = false;
     nativeFrame = false;
     singleSurface = false;
     sessionEpoch = 0;
@@ -1209,6 +1220,10 @@
         lastMonitor = mon;
         activeSession = e.overlay.session;
         sessionKind = e.overlay.kind;
+        fixedSize = e.overlay.fixedSize ?? null;
+        customPoints = [];
+        customPointer = null;
+        customCommitted = false;
         nativeFrame = isNative;
         singleSurface = Boolean(e.overlay.singleSurface);
         sessionEpoch = typeof e.overlay.epoch === 'number' ? e.overlay.epoch : 0;
@@ -1235,6 +1250,7 @@
 
         if (e.overlay.cursor && isPhysicalPointInMonitor(e.overlay.cursor.x, e.overlay.cursor.y, mon)) {
           cursorPhys = { x: Math.round(e.overlay.cursor.x), y: Math.round(e.overlay.cursor.y) };
+          if (sessionKind === 'fixed') customPoints = [cursorPhys];
           cursorCss = physicalToClient(e.overlay.cursor.x, e.overlay.cursor.y, mon);
         } else {
           cursorPhys = null;
@@ -1397,7 +1413,7 @@
       outputDefaults = {
         format: fmt === 'jpg' || fmt === 'webp' ? fmt : 'png',
         quality: qual === 'sharp' || qual === 'compact' ? qual : 'balanced',
-        scaleMode: scaleMode === 'logical1x' ? 'logical1x' : 'native',
+        scaleMode: ['logical1x', 'half', 'max1920'].includes(String(scaleMode)) ? String(scaleMode) : 'native',
       };
       predictPreviewEnabled = Boolean(state.settings['capture.predictPreview']);
       const rawStyle = state.settings['annotate.style'];
@@ -1523,8 +1539,43 @@
   }
 
   /** @param {PointerEvent} e */
+  function customPoint(e) {
+    const rect = cachedRootRect ?? measureRootRect();
+    const point = clientToPhysical(e.clientX - (rect?.left ?? 0), e.clientY - (rect?.top ?? 0), monitor);
+    const bounds = monitor.bounds;
+    return {
+      x: Math.max(bounds.x, Math.min(bounds.x + bounds.w - 1, point.x)),
+      y: Math.max(bounds.y, Math.min(bounds.y + bounds.h - 1, point.y)),
+    };
+  }
+
+  /** @param {PointerEvent} e */
+  function moveCustomPointer(e) {
+    const point = customPoint(e);
+    if (!point || customCommitted) return;
+    if (sessionKind === 'fixed') {
+      customPoints = [point];
+    } else if (customPointer === e.pointerId && customPoints.length) {
+      const last = customPoints[customPoints.length - 1];
+      if (sessionKind === 'scroll') {
+        customPoints = [customPoints[0], point];
+      } else if (Math.hypot(point.x - last.x, point.y - last.y) >= 2 && customPoints.length < 4095) {
+        customPoints.push(point);
+      }
+    }
+  }
+
+  /** @param {{x: number, y: number}[]} points */
+  function submitCustomSelection(points) {
+    if (activeSession === null || customCommitted) return;
+    customCommitted = sessionKind === 'fixed';
+    sendCaptureInput({ type: 'finishCustom', session: activeSession, points });
+  }
+
+  /** @param {PointerEvent} e */
   function handlePointerMove(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) return moveCustomPointer(e);
     const rect = cachedRootRect ?? measureRootRect();
     if (eyedropperActive) {
       const localX = rect ? e.clientX - rect.left : e.clientX;
@@ -1587,6 +1638,20 @@
   /** @param {PointerEvent} e */
   function handlePointerDown(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) {
+      if (e.button === 2) sendCaptureInput({ type: 'command', name: 'cancel' });
+      if (e.button !== 0 || customPointer !== null || customCommitted) return;
+      const point = customPoint(e);
+      if (!point) return;
+      if (sessionKind === 'fixed') {
+        submitCustomSelection([point]);
+      } else {
+        customPoints = [point];
+        customPointer = e.pointerId;
+        rootEl?.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
     if (eyedropperActive) {
       e.preventDefault();
       e.stopPropagation();
@@ -1648,6 +1713,16 @@
   /** @param {PointerEvent} e */
   function handlePointerUp(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) {
+      if (customPointer !== e.pointerId) return;
+      customPointer = null;
+      const point = customPoint(e);
+      if (point && customPoints.length) {
+        submitCustomSelection(sessionKind === 'scroll' ? [customPoints[0], point] : [...customPoints, point]);
+      }
+      customPoints = [];
+      return;
+    }
     if (capturedPointerId === e.pointerId) {
       capturedPointerId = null;
       try {
@@ -1695,6 +1770,13 @@
   /** @param {PointerEvent} [e] */
   function handlePointerCancelOrLost(e) {
     if (activeSession === null) return;
+    if (customSelection) {
+      if (customPointer === e?.pointerId) {
+        customPointer = null;
+        customPoints = [];
+      }
+      return;
+    }
     // 정상 pointerup에서 capturedPointerId를 이미 비운 뒤 발생한 lostpointercapture는 취소로 보지 않는다.
     if (e?.type === 'lostpointercapture' && capturedPointerId === null) return;
     capturedPointerId = null;
@@ -1713,7 +1795,7 @@
 
   /** @param {MouseEvent} e */
   function handleDblClick(e) {
-    if (activeSession === null || !monitor) return;
+    if (activeSession === null || !monitor || customSelection) return;
     if (shouldBlockCapturePointer(annotTool, effectiveView)) return; // 도구를 고른 동안 더블클릭은 복사가 아니다
     const rect = cachedRootRect ?? measureRootRect();
     const input = toCapturePointerInput('dblclick', e, monitor, rect);
@@ -1724,6 +1806,10 @@
   /** @param {WheelEvent} e */
   function handleWheel(e) {
     if (activeSession === null || !monitor) return;
+    if (customSelection) {
+      e.preventDefault();
+      return;
+    }
     if (shouldBlockCapturePointer(annotTool, effectiveView)) {
       // 주석 중 휠: Ctrl(맥 Cmd)+휠 = 굵기·모자이크 칸, 그냥 휠은 삼킨다(확정 뒤 범위는 휠로 바뀌지 않음)
       e.preventDefault();
@@ -1744,6 +1830,7 @@
   });
 
   function handlePointerLeave() {
+    if (customSelection && sessionKind === 'fixed') customPoints = [];
     gripCss = '';
     if (capturedPointerId === null && syncCtrl.activeGestureId === 0) {
       if (moveRaf && typeof cancelAnimationFrame === 'function') {
@@ -1788,6 +1875,19 @@
   /** @param {KeyboardEvent} e */
   function handleKeydown(e) {
     if (activeSession === null) return;
+    if (customSelection) {
+      const cancelKey = combos['c-cancel'] || 'Esc';
+      const captureKey = combos['c-copy'] || 'Enter';
+      const combo = eventToCombo(e, platform);
+      if (combo === cancelKey || e.key === 'Escape') {
+        e.preventDefault();
+        sendCaptureInput({ type: 'command', name: 'cancel' });
+      } else if (sessionKind === 'fixed' && customPoints.length && (combo === captureKey || e.key === 'Enter')) {
+        e.preventDefault();
+        submitCustomSelection(customPoints);
+      }
+      return;
+    }
     // 주석 글자 상자 · 글꼴 검색 · contenteditable 안 키는 그 입력칸이 맡는다(Enter 복사·Esc 취소·Ctrl+V 붙여넣기로 새지 않게)
     if (isTextEditingTarget(e.target)) {
       return;
@@ -1963,7 +2063,41 @@
   /** 확정한 범위 위 커서 모양(selectionGrip.js) */
   let gripCss = $state('');
 
+  let customPath = $derived.by(() => {
+    if (!customSelection || !monitor || !customPoints.length) return '';
+    const bounds = monitor.bounds;
+    const clamp = (/** @type {number} */ value, /** @type {number} */ lo, /** @type {number} */ hi) => Math.max(lo, Math.min(hi, value));
+    const local = (/** @type {{x: number, y: number}} */ p) => physicalToClient(
+      clamp(p.x, bounds.x, bounds.x + bounds.w - 1),
+      clamp(p.y, bounds.y, bounds.y + bounds.h - 1),
+      monitor,
+    );
+    if (sessionKind === 'freehand' && customPoints.length > 1) {
+      return 'M' + customPoints.map((p) => {
+        const { x, y } = local(p);
+        return `${x} ${y}`;
+      }).join('L') + 'Z';
+    }
+    if (sessionKind === 'fixed' && fixedSize) {
+      const point = customPoints[0];
+      const w = Math.min(fixedSize[0], bounds.w);
+      const h = Math.min(fixedSize[1], bounds.h);
+      const x = clamp(point.x - Math.floor(w / 2), bounds.x, bounds.x + bounds.w - w);
+      const y = clamp(point.y - Math.floor(h / 2), bounds.y, bounds.y + bounds.h - h);
+      const a = physicalToClient(x, y, monitor);
+      const b = physicalToClient(x + w, y + h, monitor);
+      return `M${a.x} ${a.y}H${b.x}V${b.y}H${a.x}Z`;
+    }
+    if (sessionKind === 'scroll' && customPoints.length === 2) {
+      const a = local(customPoints[0]);
+      const b = local(customPoints[1]);
+      return `M${a.x} ${a.y}H${b.x}V${b.y}H${a.x}Z`;
+    }
+    return '';
+  });
+
   let activeFrame = $derived.by(() => {
+    if (customSelection) return null;
     if (selection) {
       return {
         x: selection.x,
@@ -2286,7 +2420,12 @@
       />
     {/if}
 
-    {#if displayFrame}
+    {#if customSelection}
+      <svg class="ink-custom-selection" aria-hidden="true">
+        <path d={`M0 0H${viewportW}V${viewportH}H0Z ${customPath}`} fill-rule="evenodd" />
+        {#if customPath}<path class="ink-custom-outline" d={customPath} />{/if}
+      </svg>
+    {:else if displayFrame}
       <SelectionFrame
         x={displayFrame.x}
         y={displayFrame.y}
@@ -2406,7 +2545,7 @@
         <SaveOptionsPopover
           format={/** @type {'png'|'jpg'|'webp'} */ (outputDefaults.format)}
           quality={/** @type {'sharp'|'balanced'|'compact'} */ (outputDefaults.quality)}
-          scaleMode={/** @type {'native'|'logical1x'} */ (outputDefaults.scaleMode)}
+          scaleMode={/** @type {import('@screen-ink/client').ImageScaleMode} */ (outputDefaults.scaleMode)}
           canScale1x={saveCanScale1x}
           x={saveOptsPos.x}
           y={saveOptsPos.y}
@@ -2525,6 +2664,21 @@
 {/if}
 
 <style>
+  .ink-custom-selection {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    fill: var(--ink-scrim-capture);
+  }
+
+  .ink-custom-outline {
+    fill: none;
+    stroke: var(--ink-accent);
+    stroke-width: 2;
+  }
+
   .ink-overlay {
     position: fixed;
     inset: 0;

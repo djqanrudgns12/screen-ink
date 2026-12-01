@@ -63,6 +63,9 @@ pub enum CaptureKind {
     Window,
     /// F3 녹화 범위 고르기
     Record,
+    Fixed,
+    Freehand,
+    Scroll,
 }
 
 impl CaptureKind {
@@ -71,8 +74,15 @@ impl CaptureKind {
             "region" => Some(CaptureKind::Region),
             "window" => Some(CaptureKind::Window),
             "record" => Some(CaptureKind::Record),
+            "fixed" => Some(CaptureKind::Fixed),
+            "freehand" => Some(CaptureKind::Freehand),
+            "scroll" => Some(CaptureKind::Scroll),
             _ => None,
         }
+    }
+
+    pub fn uses_custom_selection(self) -> bool {
+        matches!(self, Self::Fixed | Self::Freehand | Self::Scroll)
     }
 
     pub fn slot(self) -> &'static str {
@@ -80,6 +90,9 @@ impl CaptureKind {
             CaptureKind::Region => "region",
             CaptureKind::Window => "window",
             CaptureKind::Record => "record",
+            CaptureKind::Fixed => "fixed",
+            CaptureKind::Freehand => "freehand",
+            CaptureKind::Scroll => "scroll",
         }
     }
 }
@@ -127,6 +140,7 @@ impl Snapshot {
     pub fn default_highlight(&self) -> Option<PhysRect> {
         match self.kind {
             CaptureKind::Region | CaptureKind::Record => self.cursor_monitor(),
+            CaptureKind::Fixed | CaptureKind::Freehand | CaptureKind::Scroll => None,
             CaptureKind::Window => self.window_at(self.cursor, true).map(|w| w.rect).or_else(|| self.cursor_monitor()),
         }
     }

@@ -1,5 +1,6 @@
 <script>
   import { tick } from 'svelte';
+  import ImageSizeSelect from './ImageSizeSelect.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
 
@@ -47,6 +48,7 @@
 
   let draftFormat = $state('png');
   let draftQuality = $state('balanced');
+  /** @type {import('@screen-ink/client').ImageScaleMode} */
   let draftScaleMode = $state('native');
   let lastViewId = -1;
   /** @type {HTMLDivElement | null} */
@@ -82,7 +84,7 @@
     return {
       format: /** @type {'png'|'jpg'|'webp'} */ (draftFormat),
       quality: /** @type {'sharp'|'balanced'|'compact'} */ (draftQuality),
-      scaleMode: /** @type {'native'|'logical1x'} */ (draftScaleMode),
+      scaleMode: draftScaleMode,
     };
   }
 
@@ -110,7 +112,7 @@
       return;
     }
     if (e.key === 'Tab' && optionsEl) {
-      const items = [...optionsEl.querySelectorAll('button:not(:disabled)')];
+      const items = [...optionsEl.querySelectorAll('button:not(:disabled), select:not(:disabled)')];
       if (!items.length) return;
       e.preventDefault();
       const idx = items.indexOf(/** @type {Element} */ (document.activeElement));
@@ -160,17 +162,7 @@
             {/each}
           </div>
 
-          {#if view.canScale1x}
-            <button
-              type="button"
-              class="ink-toast-chip-toggle ink-focus"
-              class:is-active={draftScaleMode === 'logical1x'}
-              aria-pressed={draftScaleMode === 'logical1x'}
-              onclick={() => (draftScaleMode = draftScaleMode === 'logical1x' ? 'native' : 'logical1x')}
-            >
-              {t('captureToast.options.scale1x')}
-            </button>
-          {/if}
+          <ImageSizeSelect bind:value={draftScaleMode} canScale1x={view.canScale1x} />
 
           <button
             type="button"
@@ -760,26 +752,6 @@
     cursor: default;
   }
 
-  .ink-toast-chip-toggle {
-    height: 24px;
-    padding: 0 9px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--ink-toast-cta-ghost-bg);
-    box-shadow: inset 0 0 0 1px var(--ink-toast-cta-ghost-border);
-    color: var(--ink-toast-cta-ghost-text);
-    font-family: var(--ink-font-sans);
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .ink-toast-chip-toggle.is-active {
-    background: var(--ink-toast-cta-light-bg);
-    color: var(--ink-toast-cta-light-text);
-    font-weight: 600;
-  }
 
   .ink-toast-opt-note {
     font-size: 11px;
