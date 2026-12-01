@@ -147,3 +147,141 @@ test('A-13: 디코드 실패 자산은 실패 캐시에 기록되어 무한 재�
     releaseDecodedBoardAssets();
   }
 });
+
+test('A-04: BoardSurfaceCache.evictByPrefix는 지정 보드 키만 퇴출하고 5K 1x↔확대 왕복에서 base 캐시가 유지된다', () => {
+  const evicted = [];
+  const built = [];
+  const cache = new BoardSurfaceCache({
+    createCanvas(w, h) {
+      const c = {
+        _w: w,
+        _h: h,
+        get width() { return this._w; },
+        set width(v) { this._w = v; if (v === 0) evicted.push(c); },
+        get height() { return this._h; },
+        set height(v) { this._h = v; },
+        getContext: () => ({
+          setTransform() {},
+          fillRect() {},
+          strokeRect() {},
+          beginPath() {},
+          moveTo() {},
+          lineTo() {},
+          ellipse() {},
+          fill() {},
+          stroke() {},
+          save() {},
+          restore() {},
+          drawImage() {},
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          globalAlpha: 1,
+          globalCompositeOperation: 'source-over',
+        }),
+      };
+      built.push(c);
+      return c;
+    },
+  });
+
+  // 1) evictByPrefix는 해당 보드만 제거
+  cache.getOrBuild('white-dot|base|1920', 1920, 1080, () => {});
+  cache.getOrBuild('paper-grid|base|1920', 1920, 1080, () => {});
+  assert.equal(typeof /** @type {any} */ (cache).evictByPrefix, 'function', 'evictByPrefix 메서드가 있어야 한다');
+  /** @type {any} */ (cache).evictByPrefix('white-dot|');
+  assert.equal(cache.map.has('white-dot|base|1920'), false);
+  assert.equal(cache.map.has('paper-grid|base|1920'), true);
+  cache.dispose();
+  built.length = 0;
+  evicted.length = 0;
+
+  // 2) 5K(5120×2880, 56.25 MiB)에서 white-dot 1× → 2× → 1× 왕복 시 96 MiB 상한 내 퇴출 0회
+  const mainCtx = {
+    setTransform() {},
+    fillRect() {},
+    strokeRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    ellipse() {},
+    fill() {},
+    stroke() {},
+    save() {},
+    restore() {},
+    drawImage() {},
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+  };
+  drawBoardSurface(mainCtx, { background: 'white-dot', view: { s: 1, tx: 0, ty: 0 }, dpr: 2, docSize: { w: 2560, h: 1440 }, canvasW: 5120, canvasH: 2880, cache });
+  drawBoardSurface(mainCtx, { background: 'white-dot', view: { s: 2, tx: -300, ty: -200 }, dpr: 2, docSize: { w: 2560, h: 1440 }, canvasW: 5120, canvasH: 2880, cache });
+  drawBoardSurface(mainCtx, { background: 'white-dot', view: { s: 1, tx: 0, ty: 0 }, dpr: 2, docSize: { w: 2560, h: 1440 }, canvasW: 5120, canvasH: 2880, cache });
+  assert.equal(evicted.length, 0, '5K 1x↔확대 왕복에서 캐시 퇴출이 0이어야 한다');
+  assert.equal(built.length, 1, 'base 서피스 1장만 생성되어야 한다');
+});
+
+test('A-04: 도트 칠판은 DOMMatrix·createPattern 지원 시 ellipse 반복 대신 단일 fillRect 타일 패턴으로 그린다', () => {
+  const prevDomMatrix = globalThis.DOMMatrix;
+  // @ts-ignore
+  globalThis.DOMMatrix = class FakeDOMMatrix {
+    translate() { return this; }
+    scale() { return this; }
+  };
+  try {
+    let mainEllipse = 0;
+    let mainFillRect = 0;
+    let tileCreatePattern = 0;
+    const tileCtx = {
+      clearRect() {},
+      beginPath() {},
+      ellipse() {},
+      fill() {},
+      fillStyle: '',
+    };
+    const fakeMainCtx = {
+      setTransform() {},
+      fillRect() { mainFillRect++; },
+      strokeRect() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      ellipse() { mainEllipse++; },
+      fill() {},
+      stroke() {},
+      save() {},
+      restore() {},
+      drawImage() {},
+      createPattern() {
+        tileCreatePattern++;
+        return { setTransform() {} };
+      },
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+    };
+    const cache = new BoardSurfaceCache({
+      createCanvas(w, h) {
+        return { width: w, height: h, getContext: () => (w < 200 ? tileCtx : fakeMainCtx) };
+      },
+    });
+    drawBoardSurface(fakeMainCtx, {
+      background: 'white-dot',
+      view: { s: 2, tx: -100, ty: -80 },
+      dpr: 1,
+      docSize: { w: 1920, h: 1080 },
+      canvasW: 1920,
+      canvasH: 1080,
+      cache,
+    });
+    assert.equal(mainEllipse, 0, '메인 컨텍스트에 ellipse 수천 회 호출 금지');
+    assert.ok(tileCreatePattern >= 1, 'createPattern 사용');
+    assert.ok(mainFillRect >= 1, '단일 fillRect로 도트 패턴 채움');
+  } finally {
+    globalThis.DOMMatrix = prevDomMatrix;
+  }
+});

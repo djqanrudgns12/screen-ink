@@ -13,7 +13,7 @@
     sameIdSet,
   } from '../ink/canvasRender.js';
   import { BoardSurfaceCache, requestBoardAssets } from '../ink/boardSurface.js';
-  import { DEFAULT_BOARD_ID, isLightBoard } from '../ink/boardTemplates.js';
+  import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId } from '../ink/boardTemplates.js';
   import {
     DEFAULT_FONT_FAMILY,
     DEFAULT_FONT_WEIGHT,
@@ -513,7 +513,7 @@
             scope: surfaceCache,
             onReady: () => {
               if (!bakedCtx) return;
-              surfaceCache.clear();
+              surfaceCache.evictByPrefix(`${normalizeBoardTemplateId(bg)}|`);
               bgReadyVersion += 1;
               schedule();
             },

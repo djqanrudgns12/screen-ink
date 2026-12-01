@@ -67,14 +67,22 @@ export function snapDeviceLine(docPos, scale, trans) {
 export function computeDotGridGeometry(docW, docH, step = 28, margin = 20) {
   const cx = docW / 2;
   const cy = docH / 2;
+  const maxNegX = cx - step >= margin ? Math.floor((cx - margin) / step) : 0;
+  const maxNegY = cy - step >= margin ? Math.floor((cy - margin) / step) : 0;
   /** @type {number[]} */
   const xs = [];
+  for (let k = maxNegX; k >= 1; k--) {
+    const x = cx - k * step;
+    if (x >= margin) xs.push(x);
+  }
   for (let x = cx; x <= docW - margin; x += step) xs.push(x);
-  for (let x = cx - step; x >= margin; x -= step) xs.unshift(x);
   /** @type {number[]} */
   const ys = [];
+  for (let k = maxNegY; k >= 1; k--) {
+    const y = cy - k * step;
+    if (y >= margin) ys.push(y);
+  }
   for (let y = cy; y <= docH - margin; y += step) ys.push(y);
-  for (let y = cy - step; y >= margin; y -= step) ys.unshift(y);
   const borderInset = clamp(Math.round(Math.min(docW, docH) * 0.014), 10, 14);
   return { xs, ys, borderInset };
 }
@@ -90,21 +98,25 @@ export function computeGridGeometry(docW, docH, minor = 24, major = 120) {
   const cx = docW / 2;
   const cy = docH / 2;
   const majorStep = Math.max(1, Math.round(major / minor));
+  const maxNegX = Math.floor(cx / minor);
+  const maxNegY = Math.floor(cy / minor);
   /** @type {Array<{ pos: number, major: boolean }>} */
   const xs = [];
+  for (let k = maxNegX; k >= 1; k--) {
+    const pos = cx - k * minor;
+    if (pos >= 0) xs.push({ pos, major: k % majorStep === 0 });
+  }
   for (let k = 0; cx + k * minor <= docW; k++) {
     xs.push({ pos: cx + k * minor, major: k % majorStep === 0 });
   }
-  for (let k = 1; cx - k * minor >= 0; k++) {
-    xs.unshift({ pos: cx - k * minor, major: k % majorStep === 0 });
-  }
   /** @type {Array<{ pos: number, major: boolean }>} */
   const ys = [];
+  for (let k = maxNegY; k >= 1; k--) {
+    const pos = cy - k * minor;
+    if (pos >= 0) ys.push({ pos, major: k % majorStep === 0 });
+  }
   for (let k = 0; cy + k * minor <= docH; k++) {
     ys.push({ pos: cy + k * minor, major: k % majorStep === 0 });
-  }
-  for (let k = 1; cy - k * minor >= 0; k++) {
-    ys.unshift({ pos: cy - k * minor, major: k % majorStep === 0 });
   }
   return { xs, ys };
 }
@@ -365,6 +377,13 @@ export class BoardSurfaceCache {
     }
   }
 
+  /** @param {string} prefix */
+  evictByPrefix(prefix) {
+    for (const key of [...this.map.keys()]) {
+      if (key.startsWith(prefix)) this.evict(key);
+    }
+  }
+
   dispose() {
     for (const key of [...this.map.keys()]) this.evict(key);
   }
@@ -429,6 +448,49 @@ function paintMaterialBase(ctx, w, h, tpl, tileImg) {
   }
 }
 
+/** @type {Map<string, any>} */
+const dotTileCache = new Map();
+const MAX_DOT_TILES = 16;
+/** @type {WeakMap<object, { img: any, pat: any }>} */
+const grainPatternCache = new WeakMap();
+
+/**
+ * @param {string} key
+ * @param {number} w
+ * @param {number} h
+ * @param {((w: number, h: number) => any) | undefined} createCanvasFn
+ * @param {(ctx: any) => void} painter
+ */
+function getOrCreateDotTile(key, w, h, createCanvasFn, painter) {
+  const hit = dotTileCache.get(key);
+  if (hit) {
+    dotTileCache.delete(key);
+    dotTileCache.set(key, hit);
+    return hit;
+  }
+  const factory = typeof createCanvasFn === 'function' ? createCanvasFn : defaultCreateCanvas;
+  const c = factory(w, h);
+  const cctx = c?.getContext?.('2d');
+  if (!c || !cctx) return null;
+  painter(cctx);
+  while (dotTileCache.size >= MAX_DOT_TILES) {
+    const oldestKey = dotTileCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const old = dotTileCache.get(oldestKey);
+    dotTileCache.delete(oldestKey);
+    if (old) {
+      try {
+        old.width = 0;
+        old.height = 0;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  dotTileCache.set(key, c);
+  return c;
+}
+
 /**
  * 전략 A 벡터 패턴을 현재 뷰·배율에 맞춰 장치 물리 픽셀 스냅으로 그린다.
  * @param {any} ctx
@@ -439,8 +501,9 @@ function paintMaterialBase(ctx, w, h, tpl, tileImg) {
  * @param {number} dprY
  * @param {number} canvasW
  * @param {number} canvasH
+ * @param {(w: number, h: number) => any} [createCanvasFn]
  */
-function paintVectorPattern(ctx, tpl, docSize, view, dprX, dprY, canvasW, canvasH) {
+function paintVectorPattern(ctx, tpl, docSize, view, dprX, dprY, canvasW, canvasH, createCanvasFn) {
   const p = tpl.pattern;
   if (!p || p.kind === 'none') return;
 
@@ -455,21 +518,79 @@ function paintVectorPattern(ctx, tpl, docSize, view, dprX, dprY, canvasW, canvas
   ctx.globalCompositeOperation = 'source-over';
 
   if (p.kind === 'dot' || p.kind === 'dot-border') {
-    const { xs, ys, borderInset } = computeDotGridGeometry(docSize.w, docSize.h, p.step ?? 28, 20);
+    const step = p.step ?? 28;
+    const { xs, ys, borderInset } = computeDotGridGeometry(docSize.w, docSize.h, step, 20);
     const r = Math.max(0.85, (p.radius ?? 1.1) * Math.min(dprX, dprY) * Math.min(1.6, Math.max(1, Math.sqrt(view.s))));
-    ctx.fillStyle = p.color ?? 'rgba(130, 145, 165, 0.35)';
-    ctx.beginPath();
-    for (const y of ys) {
-      const py = sy * y + oy;
-      if (py < -r || py > canvasH + r) continue;
-      for (const x of xs) {
-        const px = sx * x + ox;
-        if (px < -r || px > canvasW + r) continue;
-        ctx.moveTo(px + r, py);
-        ctx.ellipse(px, py, r, r, 0, 0, Math.PI * 2);
+    const dotColor = p.color ?? 'rgba(130, 145, 165, 0.35)';
+    let paintedWithPattern = false;
+    if (xs.length > 0 && ys.length > 0 && typeof ctx.createPattern === 'function' && typeof DOMMatrix === 'function') {
+      const cellW = step * sx;
+      const cellH = step * sy;
+      const tileW = Math.max(8, Math.round(cellW));
+      const tileH = Math.max(8, Math.round(cellH));
+      const firstX = sx * xs[0] + ox;
+      const lastX = sx * xs[xs.length - 1] + ox;
+      const firstY = sy * ys[0] + oy;
+      const lastY = sy * ys[ys.length - 1] + oy;
+      const intGrid = Math.abs(cellW - tileW) < 1e-3 && Math.abs(cellH - tileH) < 1e-3;
+      const fracX = intGrid ? firstX - Math.floor(firstX) : 0.5;
+      const fracY = intGrid ? firstY - Math.floor(firstY) : 0.5;
+      const cx = intGrid ? Math.floor(tileW / 2) + fracX : tileW / 2;
+      const cy = intGrid ? Math.floor(tileH / 2) + fracY : tileH / 2;
+      const rx = intGrid ? r : r * (tileW / cellW);
+      const ry = intGrid ? r : r * (tileH / cellH);
+      const tileKey = intGrid
+        ? `${dotColor}|${tileW}x${tileH}|${rx.toFixed(3)}x${ry.toFixed(3)}|${fracX.toFixed(3)},${fracY.toFixed(3)}`
+        : `${dotColor}|${tileW}x${tileH}|${rx.toFixed(3)}x${ry.toFixed(3)}`;
+      const tile = getOrCreateDotTile(tileKey, tileW, tileH, createCanvasFn, (tctx) => {
+        tctx.clearRect(0, 0, tileW, tileH);
+        tctx.fillStyle = dotColor;
+        tctx.beginPath();
+        tctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        tctx.fill();
+      });
+      if (tile) {
+        const pat = ctx.createPattern(tile, 'repeat');
+        if (pat && typeof pat.setTransform === 'function') {
+          if (intGrid) {
+            pat.setTransform(
+              new DOMMatrix().translate(
+                Math.floor(firstX) - Math.floor(tileW / 2),
+                Math.floor(firstY) - Math.floor(tileH / 2),
+              ),
+            );
+          } else {
+            pat.setTransform(
+              new DOMMatrix().translate(firstX - cellW / 2, firstY - cellH / 2).scale(cellW / tileW, cellH / tileH),
+            );
+          }
+          const rx0 = Math.max(0, firstX - r - 1);
+          const ry0 = Math.max(0, firstY - r - 1);
+          const rx1 = Math.min(canvasW, lastX + r + 1);
+          const ry1 = Math.min(canvasH, lastY + r + 1);
+          if (rx1 > rx0 && ry1 > ry0) {
+            ctx.fillStyle = pat;
+            ctx.fillRect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+          }
+          paintedWithPattern = true;
+        }
       }
     }
-    ctx.fill();
+    if (!paintedWithPattern) {
+      ctx.fillStyle = dotColor;
+      ctx.beginPath();
+      for (const y of ys) {
+        const py = sy * y + oy;
+        if (py < -r || py > canvasH + r) continue;
+        for (const x of xs) {
+          const px = sx * x + ox;
+          if (px < -r || px > canvasW + r) continue;
+          ctx.moveTo(px + r, py);
+          ctx.ellipse(px, py, r, r, 0, 0, Math.PI * 2);
+        }
+      }
+      ctx.fill();
+    }
 
     if (p.kind === 'dot-border' && p.borderColor) {
       const x1 = snapDeviceLine(borderInset, sx, ox);
@@ -595,7 +716,7 @@ function paintNineSliceFrame(ctx, atlasImg, docSize, view, dprX, dprY, slicePx =
  * @param {number} canvasW
  * @param {number} canvasH
  */
-function paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, canvasW, canvasH) {
+function paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, canvasW, canvasH, cache = null, bucket = 'standard') {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
@@ -616,23 +737,56 @@ function paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, d
     const sh = dstH / scale;
     const sx = (mw - sw) / 2;
     const sy = (mh - sh) / 2;
+    const needGrain = Boolean(grainImg && (scale > 1.05 || view.s > 1.05));
+
+    if (needGrain && cache && typeof ctx.createPattern === 'function') {
+      const gmKey = `${tpl.id}|${bucket}|grain-master|${mw}x${mh}`;
+      const grainMaster = cache.getOrBuild(gmKey, mw, mh, (gctx) => {
+        gctx.setTransform(1, 0, 0, 1, 0, 0);
+        gctx.globalAlpha = 1;
+        gctx.globalCompositeOperation = 'source-over';
+        gctx.drawImage(masterImg, 0, 0, mw, mh);
+        const pat = gctx.createPattern?.(grainImg, 'repeat');
+        if (pat) {
+          gctx.save();
+          gctx.globalCompositeOperation = 'soft-light';
+          gctx.globalAlpha = 0.14;
+          gctx.fillStyle = pat;
+          gctx.fillRect(0, 0, mw, mh);
+          gctx.restore();
+        }
+      });
+      if (grainMaster) {
+        ctx.imageSmoothingEnabled = true;
+        if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(grainMaster, sx, sy, sw, sh, dstX, dstY, dstW, dstH);
+        return;
+      }
+    }
 
     ctx.imageSmoothingEnabled = true;
     if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(masterImg, sx, sy, sw, sh, dstX, dstY, dstW, dstH);
 
-    // 4K/5K 업스케일 또는 줌 시 1:1 물리 그레인 오버레이
-    if (grainImg && (scale > 1.05 || view.s > 1.05) && typeof ctx.createPattern === 'function') {
-      ctx.save();
-      ctx.globalCompositeOperation = 'soft-light';
-      ctx.globalAlpha = 0.14;
-      const pat = ctx.createPattern(grainImg, 'repeat');
-      if (pat) {
-        ctx.translate(dstX, dstY);
-        ctx.fillStyle = pat;
-        ctx.fillRect(-dstX, -dstY, canvasW, canvasH);
+    // 캐시 없는 폴백 경로: WeakMap 패턴 캐시 사용
+    if (needGrain && typeof ctx.createPattern === 'function') {
+      let cachedPat = grainPatternCache.get(ctx);
+      if (!cachedPat || cachedPat.img !== grainImg) {
+        const pat = ctx.createPattern(grainImg, 'repeat');
+        if (pat) {
+          cachedPat = { img: grainImg, pat };
+          grainPatternCache.set(ctx, cachedPat);
+        }
       }
-      ctx.restore();
+      if (cachedPat?.pat) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'soft-light';
+        ctx.globalAlpha = 0.14;
+        ctx.translate(dstX, dstY);
+        ctx.fillStyle = cachedPat.pat;
+        ctx.fillRect(-dstX, -dstY, canvasW, canvasH);
+        ctx.restore();
+      }
     }
   }
 }
@@ -673,49 +827,24 @@ export function drawBoardSurface(ctx, o) {
 
   if (tpl.strategy === 'vector-over-material') {
     const tileImg = decodedAssets.get(`${id}-tile`) ?? null;
-    if (isIdentity && cache) {
-      const fullKey = `${id}|full1x|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}|${tileImg ? 1 : 0}`;
-      const cached = cache.getOrBuild(fullKey, w, h, (cctx) => {
-        paintMaterialBase(cctx, w, h, tpl, tileImg);
-        paintVectorPattern(cctx, tpl, docSize, { s: 1, tx: 0, ty: 0 }, dprX, dprY, w, h);
-      });
-      if (cached) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.drawImage(cached, 0, 0, w, h);
-        return;
-      }
-    }
-    // 줌(view.s > 1) 또는 캐시 생략(5K 초과 등): 패턴 없는 재질 베이스 위 실시간 재스냅 벡터 패턴
     if (cache) {
       const baseKey = `${id}|base|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}|${tileImg ? 1 : 0}`;
       const baseBuf = cache.getOrBuild(baseKey, w, h, (cctx) => paintMaterialBase(cctx, w, h, tpl, tileImg));
       if (baseBuf) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.drawImage(baseBuf, 0, 0, w, h);
-        paintVectorPattern(ctx, tpl, docSize, view, dprX, dprY, w, h);
+        paintVectorPattern(ctx, tpl, docSize, view, dprX, dprY, w, h, cache.createCanvas);
         return;
       }
     }
     paintMaterialBase(ctx, w, h, tpl, tileImg);
-    paintVectorPattern(ctx, tpl, docSize, view, dprX, dprY, w, h);
+    paintVectorPattern(ctx, tpl, docSize, view, dprX, dprY, w, h, cache?.createCanvas);
     return;
   }
 
   if (tpl.strategy === 'nine-slice-frame') {
     const tileImg = decodedAssets.get(`${id}-tile`) ?? null;
     const atlasImg = decodedAssets.get(`${id}-frame`) ?? null;
-    if (isIdentity && cache) {
-      const fullKey = `${id}|full1x|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}|${tileImg ? 1 : 0}|${atlasImg ? 1 : 0}`;
-      const cached = cache.getOrBuild(fullKey, w, h, (cctx) => {
-        paintMaterialBase(cctx, w, h, tpl, tileImg);
-        paintNineSliceFrame(cctx, atlasImg, docSize, { s: 1, tx: 0, ty: 0 }, dprX, dprY, tpl.slicePx);
-      });
-      if (cached) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.drawImage(cached, 0, 0, w, h);
-        return;
-      }
-    }
     if (cache) {
       const baseKey = `${id}|base|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}|${tileImg ? 1 : 0}`;
       const baseBuf = cache.getOrBuild(baseKey, w, h, (cctx) => paintMaterialBase(cctx, w, h, tpl, tileImg));
@@ -736,9 +865,9 @@ export function drawBoardSurface(ctx, o) {
   const masterImg = decodedAssets.get(`${id}-${bucket}`) ?? null;
   const grainImg = decodedAssets.get('slate-grain') ?? null;
   if (isIdentity && cache && masterImg) {
-    const fullKey = `${id}|${bucket}|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}`;
+    const fullKey = `${id}|${bucket}|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}|${grainImg ? 1 : 0}`;
     const cached = cache.getOrBuild(fullKey, w, h, (cctx) => {
-      paintAspectMaster(cctx, tpl, masterImg, grainImg, docSize, { s: 1, tx: 0, ty: 0 }, dprX, dprY, w, h);
+      paintAspectMaster(cctx, tpl, masterImg, grainImg, docSize, { s: 1, tx: 0, ty: 0 }, dprX, dprY, w, h, cache, bucket);
     });
     if (cached) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -746,5 +875,5 @@ export function drawBoardSurface(ctx, o) {
       return;
     }
   }
-  paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, w, h);
+  paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, w, h, cache, bucket);
 }
