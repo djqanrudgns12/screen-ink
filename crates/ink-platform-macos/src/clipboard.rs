@@ -472,7 +472,7 @@ pub fn tiff_from_bgra(w: u32, h: u32, bgra: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn set_image(w: u32, h: u32, bgra: &[u8], png: Option<&[u8]>) -> Result<(), String> {
-    write_image(&NSPasteboard::generalPasteboard(), w, h, bgra, png)
+    autoreleasepool(|_| write_image(&NSPasteboard::generalPasteboard(), w, h, bgra, png))
 }
 
 /// 메인 스레드에서 미리 만든 PNG·TIFF 바이트를 일반 클립보드에 올린다.
@@ -516,7 +516,7 @@ fn write_image(pb: &NSPasteboard, w: u32, h: u32, bgra: &[u8], png: Option<&[u8]
 }
 
 pub fn set_text(text: &str) -> Result<(), String> {
-    write_text(&NSPasteboard::generalPasteboard(), text)
+    autoreleasepool(|_| write_text(&NSPasteboard::generalPasteboard(), text))
 }
 
 fn write_text(pb: &NSPasteboard, text: &str) -> Result<(), String> {

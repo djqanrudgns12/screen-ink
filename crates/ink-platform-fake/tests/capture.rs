@@ -1020,3 +1020,14 @@ fn 지연_캡처는_유휴_티커를_깨우고_취소하면_다시_재운다() {
     s.on_hotkey(ink_app::DELAY_CANCEL_SLOT);
     assert_eq!(s.next_tick_delay(), None);
 }
+
+#[test]
+fn 스크롤_부분_결과의_복사_실패_안내를_유지한다() {
+    let (w, mut s, _) = scroll_world();
+    w.desk.0.lock().unwrap().clipboard_locked = true;
+    w.screen.0.lock().unwrap().scrolled_frames.push_back(vec![ink_app::Frame {
+        monitor_id: 0, width: 96, height: 400, bgra: std::sync::Arc::new(vec![123; 96 * 400 * 4]),
+    }]);
+    run_scroll(&w, &mut s, 8);
+    assert_eq!(last_island_text(&w), "복사하지 못했어요");
+}

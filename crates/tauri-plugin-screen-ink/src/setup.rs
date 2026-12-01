@@ -396,6 +396,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         service.set_window_pinner(Box::new(ink_platform_windows::topmost::WinWindowPinner::default()));
         service.cleanup_on_start();
     }
+    service.set_clipboard_writer(app.state::<adapters::ClipboardWorker>().writer());
     service.set_package_runtime(pkg_runtime);
     #[cfg(windows)]
     if channel.is_packaged() {

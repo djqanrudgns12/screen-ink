@@ -514,10 +514,7 @@ impl InkService {
         let image = session.stitcher.into_image();
         self.cap.repeat = Some(RepeatTarget::Scroll { rect: session.rect, layout: session.layout });
         // 결과 높이는 영역보다 크다. rect는 배율·모니터 판정용(영역 위치)으로만 쓴다 — 판서로 넘기기는 없다.
-        self.deliver_rect(session.rect, (w, h, image, session.app), false, false, CaptureToastSource::Scroll, None);
-        if incomplete {
-            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollPartial")));
-        }
+        self.deliver_rect(session.rect, (w, h, image, session.app), false, false, CaptureToastSource::Scroll, None, incomplete);
     }
 }
 

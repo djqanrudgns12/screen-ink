@@ -109,6 +109,9 @@ pub async fn pin_action<R: Runtime>(
     if !matches!(action.as_str(), "close" | "closeAll" | "hideAll" | "copy" | "copyRgb" | "save" | "drag") {
         return Err(format!("unknown pin action: {action}"));
     }
+    if matches!(action.as_str(), "copy" | "copyRgb") {
+        return copy_pin(window.app_handle(), id, action == "copyRgb", None).await;
+    }
     crate::on_main_thread(window.app_handle(), move |h| -> Result<(), String> {
         let ink = h.state::<Ink>();
         match action.as_str() {
@@ -119,8 +122,6 @@ pub async fn pin_action<R: Runtime>(
             "hideAll" => {
                 ink.lock().hide_all_pins();
             }
-            "copy" => ink.lock().pin_copy(id)?,
-            "copyRgb" => ink.lock().pin_copy_rgb(id)?,
             "save" => ink.lock().pin_save(id),
             "drag" => {
                 let Some(win) = h.get_webview_window(&pins::label(id)) else {
@@ -253,11 +254,19 @@ pub async fn pin_reset_size<R: Runtime>(
 
 /// 텍스트 핀 선택 영역(또는 전체) OS 클립보드 복사.
 #[tauri::command]
-pub fn pin_copy_text<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id: u64, text: String) -> Result<(), String> {
+pub async fn pin_copy_text<R: Runtime>(window: tauri::WebviewWindow<R>, id: u64, text: String) -> Result<(), String> {
     if window.label() != pins::label(id) {
         return Err("pin window mismatch".into());
     }
-    ink.lock().pin_copy_text_slice(id, &text)
+    copy_pin(window.app_handle(), id, false, Some(text)).await
+}
+
+async fn copy_pin<R: Runtime>(app: &AppHandle<R>, id: u64, rgb: bool, selection: Option<String>) -> Result<(), String> {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    on_main_thread(app, move |h| {
+        let _ = h.state::<Ink>().lock().pin_copy_request(id, rgb, selection, move |result| { let _ = tx.try_send(result); });
+    }).await?;
+    rx.recv().await.ok_or_else(|| "clipboard worker stopped".to_string())?
 }
 
 /// 외부 서식 팝업(`ink-pinbar`) 열기(노트 카드 바깥쪽 하단 1순위 자동 배치).

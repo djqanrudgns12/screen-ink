@@ -129,12 +129,29 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
         Err(e) => return report_draw_export_failure(&app, None, meta.action, format!("main thread: {e}")).await,
     };
 
-    let pictures = (meta.action == ink_app::ExportAction::Save).then(|| adapters::pictures_dir(&app));
+    if meta.action == ink_app::ExportAction::Copy {
+        let handle = app.clone();
+        let work_ticket = ticket.clone();
+        let result = app.state::<adapters::ClipboardWorker>().draw_copy(move || {
+            let output = run_export_blocking(&work_ticket, px, None);
+            tauri::async_runtime::block_on(finish_export(handle, work_ticket, Ok(output)))
+        }).await;
+        return match result {
+            Ok(completed) => completed,
+            Err(e) => report_draw_export_failure(&app, Some(ticket), meta.action, e).await,
+        };
+    }
+    let pictures = Some(adapters::pictures_dir(&app));
     let ticket_for_worker = ticket.clone();
     let worker_res = tauri::async_runtime::spawn_blocking(move || run_export_blocking(&ticket_for_worker, px, pictures))
         .await
         .map_err(|e| format!("worker panicked: {e}"));
+    finish_export(app, ticket, worker_res).await
+}
 
+async fn finish_export<R: Runtime>(app: AppHandle<R>, ticket: ink_app::DrawExportTicket,
+    worker_res: Result<Result<PreparedExportOutput, &'static str>, String>) -> Result<ink_app::DrawExported, String> {
+    let action = ticket.meta.action;
     let ticket_for_err = ticket.clone();
     let app_ready = app.clone();
     let app_fail = app.clone();
@@ -151,7 +168,7 @@ pub async fn draw_export<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Req
                 }
             }
         },
-        move |reason| async move { report_draw_export_failure(&app_fail, Some(ticket_for_err), meta.action, reason).await },
+        move |reason| async move { report_draw_export_failure(&app_fail, Some(ticket_for_err), action, reason).await },
     )
     .await
 }

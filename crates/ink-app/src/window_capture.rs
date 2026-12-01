@@ -7,7 +7,7 @@
 use crate::capture::{CaptureHandoff, CaptureInput, LastCapture};
 use crate::ports::{Frame, NO_SCREEN_PERMISSION, WINDOW_PROTECTED};
 use crate::service::InkService;
-use crate::state::{CaptureToastKind, CaptureToastSource, CaptureView, IslandEvent, IslandKind};
+use crate::state::{CaptureToastSource, CaptureView, IslandEvent, IslandKind};
 use ink_domain::geometry::PhysPoint;
 use ink_domain::image::{self, Blankness, FrameRef};
 use ink_domain::mode::Mode;
@@ -386,63 +386,9 @@ impl InkService {
         let result = self.resolve_capture_result(quick_policy);
         let do_copy = !save && result != "save";
         let do_save = save || result == "save" || result == "both";
-        let mut copied = false;
-        if do_copy {
-            let Some(last) = self.cap.last.clone() else { return };
-            let copy_res = if last.has_alpha {
-                self.ports.clipboard.set_image_preserving_alpha(last.w, last.h, &last.bgra)
-            } else {
-                self.ports.clipboard.set_image(last.w, last.h, &last.bgra)
-            };
-            match copy_res {
-                Ok(()) => {
-                    copied = true;
-                    if let Some(cur) = self.cap.last.as_mut() {
-                        cur.copied = true;
-                    }
-                }
-                Err(e) => {
-                    log::warn!("clipboard: {e}");
-                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
-                    return;
-                }
-            }
-        }
-        if do_save {
-            let Some(last) = self.cap.last.clone() else { return };
-            let opts = self.current_save_opts(&last, None);
-            let target = self.next_save_target_in_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
-            self.cap.save_req_seq += 1;
-            let ticket = crate::capture::ImageSaveTicket {
-                req_seq: self.cap.save_req_seq,
-                capture_id: last.id,
-                pin_id: None,
-                kind: crate::capture::SaveTicketKind::InitialCapture,
-                folder: target.folder,
-                stem: target.stem,
-                date_dir: target.date_dir,
-                w: last.w,
-                h: last.h,
-                bgra: last.bgra.clone(),
-                app: last.app.clone(),
-                hex: last.hex.clone(),
-                thumb_url: last.thumb_url.clone(),
-                occluded_included: last.occluded_included,
-                monitor_id: last.monitor_id,
-                opts,
-                source: last.source,
-                target_folder: last.target_folder.clone(),
-                can_draw,
-                copied,
-                is_toast_trigger: false,
-                expected_toast_id: None,
-            };
-            self.dispatch_image_save(ticket);
-            return;
-        }
         let Some(last) = self.cap.last.clone() else { return };
-        let ev = self.make_toast_event(CaptureToastKind::Copy, &last, false, false, can_draw);
-        self.emit_capture_toast(ev);
+        let opts = self.current_save_opts(&last, None);
+        self.deliver_capture_output(last, opts, do_copy, do_save, can_draw, false, |_| {});
     }
 }
 
