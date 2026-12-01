@@ -9,6 +9,7 @@ import { docRectToView } from './coords.js';
 import { BOARD_TEMPLATE_MAP, getBoardTemplate, isDarkBoard } from './boardTemplates.js';
 import { resolveBoardInkColor, selectionColorForBoard } from './boardContrast.js';
 import { drawBoardSurface } from './boardSurface.js';
+import { paintTextItem } from './textStyle.js';
 import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
 
 /**
@@ -142,7 +143,7 @@ export function clearCanvas(ctx, w, h) {
  * 0층 배경: 정지 화면(frame) 또는 흰·검은 칠판.
  * WebGL2 층이 이미 정지 화면을 그렸으면(`o.skipFrameImage`) 투명하게 비워 아래 WebGL 캔버스가 보이게 한다.
  * @param {Ctx2D} ctx
- * @param {{ background: InkBackground, image?: any, createCanvas?: (w: number, h: number) => any, skipFrameImage?: boolean, zoomLinked?: boolean, bgFailed?: boolean, view: ViewTransform, dpr: number, dprX?: number, dprY?: number, docSize: { w: number, h: number }, canvasW: number, canvasH: number }} o
+ * @param {{ background: InkBackground, image?: any, createCanvas?: (w: number, h: number) => any, skipFrameImage?: boolean, zoomLinked?: boolean, bgFailed?: boolean, transparentWhenLoading?: boolean, view: ViewTransform, dpr: number, dprX?: number, dprY?: number, docSize: { w: number, h: number }, canvasW: number, canvasH: number }} o
  */
 export function drawBackground(ctx, o) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -167,8 +168,8 @@ export function drawBackground(ctx, o) {
   }
   const drawable = resolveDrawableImage(o.image, o.createCanvas);
   if (!drawable) {
-    if (o.zoomLinked && o.bgFailed) {
-      // 확대 연동(Alt+1) 중 배경 디코드 실패 시 아래 얼린 확대 화면을 가리지 않도록 투명 유지
+    if ((o.zoomLinked && o.bgFailed) || (o.transparentWhenLoading && !o.bgFailed)) {
+      // 확대 연동 실패 또는 네이티브 정지 덮개 위에서 배경 이미지를 기다리는 동안은 불투명 회색을 깔지 않고 투명 유지
       ctx.clearRect(0, 0, o.canvasW, o.canvasH);
       return;
     }
@@ -398,15 +399,9 @@ export function fontOf(fontSize, fontFamily, fontWeight = undefined) {
  * @param {DrawOptions} o
  */
 export function drawText(ctx, item, o) {
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = resolveInkColor(item.color, o.background, { tool: 'text', minimalSafeOnly: o.minimalSafeOnly });
-  ctx.font = fontOf(item.fontSize, item.fontFamily, /** @type {any} */ (item).fontWeight);
-  ctx.textBaseline = 'top';
-  const lh = item.fontSize * TEXT_LINE_HEIGHT;
-  const lead = (lh - item.fontSize) / 2;
-  const lines = item.text.split('\n');
-  for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], item.x, item.y + i * lh + lead);
+  paintTextItem(ctx, item, {
+    resolvedColor: resolveInkColor(item.color, o.background, { tool: 'text', minimalSafeOnly: o.minimalSafeOnly }),
+  });
 }
 
 /**
@@ -535,8 +530,8 @@ export function toCanvasRect(r, dprX, canvasW, canvasH, dprY = dprX) {
 }
 
 /**
- * 2층(지금 획·고르기)이 차지하는 화면 CSS 영역.
- * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null }} layer
+ * 2층(지금 획·고르기·호버)이 차지하는 화면 CSS 영역.
+ * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null }} layer
  * @param {ViewTransform} view
  * @param {number} [pad]  CSS px 여유(핸들·안티에일리어싱)
  * @returns {Rect | null}
@@ -547,8 +542,32 @@ export function activeViewBounds(layer, view, pad = HANDLE_SIZE_PX) {
   for (const it of layer.items) rects.push(docRectToView(it.bbox ?? itemBBox(it), view));
   if (layer.marquee) rects.push(docRectToView(layer.marquee, view));
   if (layer.selectionBox) rects.push(docRectToView(layer.selectionBox, view));
+  if (layer.hoverBox) rects.push(docRectToView(layer.hoverBox, view));
   const u = unionRect(rects);
   return u ? { x: u.x - pad, y: u.y - pad, w: u.w + pad * 2, h: u.h + pad * 2 } : null;
+}
+
+/**
+ * 글자 도구 호버 외곽선(선택 전 이동·편집 가능 암시).
+ * @param {Ctx2D} ctx
+ * @param {Rect} box  문서
+ * @param {ViewTransform} view
+ * @param {number} dprX
+ * @param {number} [dprY]
+ * @param {InkBackground} [background]
+ */
+export function drawHoverBox(ctx, box, view, dprX, dprY = dprX, background = 'frame') {
+  const effY = Number.isFinite(dprY) && dprY > 0 ? dprY : dprX;
+  const r = docRectToView(box, view);
+  const selColor = selectionColorForBoard(background);
+  ctx.save();
+  ctx.setTransform(dprX, 0, 0, effY, 0, 0);
+  ctx.globalAlpha = 0.72;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = selColor;
+  ctx.lineWidth = 1.25;
+  ctx.strokeRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
+  ctx.restore();
 }
 
 /**
@@ -612,9 +631,9 @@ export function drawMarquee(ctx, rect, view, dprX, dprY = dprX, background = 'fr
 }
 
 /**
- * 2층 다시 그리기: 이전 dirty rect만 지우고 지금 획·미리보기·고르기를 그린 뒤 새 dirty rect(백버퍼 px)를 돌려준다.
+ * 2층 다시 그리기: 이전 dirty rect만 지우고 지금 획·미리보기·고르기·호버를 그린 뒤 새 dirty rect(백버퍼 px)를 돌려준다.
  * @param {Ctx2D} ctx
- * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, handles?: boolean }} layer
+ * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
  * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number }} o
  * @param {Rect | null} prevDirty
  * @returns {Rect | null}
@@ -634,6 +653,7 @@ export function renderActive(ctx, layer, o, prevDirty) {
     for (const it of layer.items) drawItem(ctx, it, o);
   }
   if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, effX, effY, o.background);
+  if (layer.hoverBox) drawHoverBox(ctx, layer.hoverBox, o.view, effX, effY, o.background);
   if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, effX, layer.handles ?? false, effY, o.background);
   return dirty;
 }

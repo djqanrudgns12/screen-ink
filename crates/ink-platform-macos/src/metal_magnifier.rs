@@ -154,46 +154,63 @@ inline float4 cr_weights(float f) {
     );
 }
 
-inline float3 sample_patch(thread float3 p[16], float qx, float qy) {
+inline float3 sample_tex_bilinear(texture2d<float, access::read> tex, int2 base_i, float qx, float qy, int2 max_p, uint flags) {
     float sx = clamp(qx, 0.0f, 2.9999f);
     float sy = clamp(qy, 0.0f, 2.9999f);
     int ix0 = int(floor(sx));
     int iy0 = int(floor(sy));
     float fxp = sx - float(ix0);
     float fyp = sy - float(iy0);
-    int r0 = iy0 * 4 + ix0;
-    int r1 = (iy0 + 1) * 4 + ix0;
-    float3 top = mix(p[r0], p[r0 + 1], fxp);
-    float3 bot = mix(p[r1], p[r1 + 1], fxp);
-    return mix(top, bot, fyp);
+    int2 p00 = base_i + int2(ix0 - 1, iy0 - 1);
+    float3 c00 = load_px(tex, p00, max_p, flags);
+    float3 c10 = load_px(tex, p00 + int2(1, 0), max_p, flags);
+    float3 c01 = load_px(tex, p00 + int2(0, 1), max_p, flags);
+    float3 c11 = load_px(tex, p00 + int2(1, 1), max_p, flags);
+    return mix(mix(c00, c10, fxp), mix(c01, c11, fxp), fyp);
 }
 
 inline float3 upscale_v3(texture2d<float, access::read> tex, int2 base_i, float2 f, float2 d, int2 max_p, uint flags, float cas_strength) {
-    float3 p[16];
-    float y[16];
-    for (int r = 0; r < 4; r++) {
-        for (int c = 0; c < 4; c++) {
-            int idx = r * 4 + c;
-            float3 rgb = load_px(tex, base_i + int2(c - 1, r - 1), max_p, flags);
-            p[idx] = rgb;
-            y[idx] = luma709(rgb);
-        }
+    float3 p5  = load_px(tex, base_i,               max_p, flags);
+    float3 p6  = load_px(tex, base_i + int2(1, 0),  max_p, flags);
+    float3 p9  = load_px(tex, base_i + int2(0, 1),  max_p, flags);
+    float3 p10 = load_px(tex, base_i + int2(1, 1),  max_p, flags);
+    float3 lo = min(min(p5, p6), min(p9, p10));
+    float3 hi = max(max(p5, p6), max(p9, p10));
+    float3 span = hi - lo;
+    if (max(span.r, max(span.g, span.b)) <= 1e-6f) {
+        return p5;
     }
-    float3 lo = min(min(p[5], p[6]), min(p[9], p[10]));
-    float3 hi = max(max(p[5], p[6]), max(p[9], p[10]));
+
+    float3 p0  = load_px(tex, base_i + int2(-1, -1), max_p, flags);
+    float3 p1  = load_px(tex, base_i + int2( 0, -1), max_p, flags);
+    float3 p2  = load_px(tex, base_i + int2( 1, -1), max_p, flags);
+    float3 p3  = load_px(tex, base_i + int2( 2, -1), max_p, flags);
+    float3 p4  = load_px(tex, base_i + int2(-1,  0), max_p, flags);
+    float3 p7  = load_px(tex, base_i + int2( 2,  0), max_p, flags);
+    float3 p8  = load_px(tex, base_i + int2(-1,  1), max_p, flags);
+    float3 p11 = load_px(tex, base_i + int2( 2,  1), max_p, flags);
+    float3 p12 = load_px(tex, base_i + int2(-1,  2), max_p, flags);
+    float3 p13 = load_px(tex, base_i + int2( 0,  2), max_p, flags);
+    float3 p14 = load_px(tex, base_i + int2( 1,  2), max_p, flags);
+    float3 p15 = load_px(tex, base_i + int2( 2,  2), max_p, flags);
+
     float4 rx = cr_weights(f.x);
     float4 ry = cr_weights(f.y);
-    float3 row0 = p[0] * rx.x + p[1] * rx.y + p[2] * rx.z + p[3] * rx.w;
-    float3 row1 = p[4] * rx.x + p[5] * rx.y + p[6] * rx.z + p[7] * rx.w;
-    float3 row2 = p[8] * rx.x + p[9] * rx.y + p[10] * rx.z + p[11] * rx.w;
-    float3 row3 = p[12] * rx.x + p[13] * rx.y + p[14] * rx.z + p[15] * rx.w;
+    float3 row0 = p0  * rx.x + p1  * rx.y + p2  * rx.z + p3  * rx.w;
+    float3 row1 = p4  * rx.x + p5  * rx.y + p6  * rx.z + p7  * rx.w;
+    float3 row2 = p8  * rx.x + p9  * rx.y + p10 * rx.z + p11 * rx.w;
+    float3 row3 = p12 * rx.x + p13 * rx.y + p14 * rx.z + p15 * rx.w;
     float3 b_cubic = clamp(row0 * ry.x + row1 * ry.y + row2 * ry.z + row3 * ry.w, lo, hi);
     if ((flags & 16u) == 0u) {
         return b_cubic;
     }
 
-    float y_lo = min(min(y[5], y[6]), min(y[9], y[10]));
-    float y_hi = max(max(y[5], y[6]), max(y[9], y[10]));
+    float y5  = luma709(p5);
+    float y6  = luma709(p6);
+    float y9  = luma709(p9);
+    float y10 = luma709(p10);
+    float y_lo = min(min(y5, y6), min(y9, y10));
+    float y_hi = max(max(y5, y6), max(y9, y10));
     float contrast = y_hi - y_lo;
     float edge_w = smoothstep01((contrast - 0.08f) / 0.27f);
     float photo_w = smoothstep01((contrast - 0.05f) / 0.25f);
@@ -204,48 +221,77 @@ inline float3 upscale_v3(texture2d<float, access::read> tex, int2 base_i, float2
     float uy0 = clamp((f.y - 0.5f) / wy + 0.5f, 0.0f, 1.0f);
     float ux = mix(ux0, smoothstep01(ux0), edge_w);
     float uy = mix(uy0, smoothstep01(uy0), edge_w);
-    float3 b_sharp = mix(mix(p[5], p[6], ux), mix(p[9], p[10], ux), uy);
+    float3 b_sharp = mix(mix(p5, p6, ux), mix(p9, p10, ux), uy);
     float3 b_axis = mix(b_cubic, b_sharp, photo_w);
 
-    float gx11 = 0.5f * (y[6] - y[4]);
-    float gy11 = 0.5f * (y[9] - y[1]);
-    float gx12 = 0.5f * (y[7] - y[5]);
-    float gy12 = 0.5f * (y[10] - y[2]);
-    float gx21 = 0.5f * (y[10] - y[8]);
-    float gy21 = 0.5f * (y[13] - y[5]);
-    float gx22 = 0.5f * (y[11] - y[9]);
-    float gy22 = 0.5f * (y[14] - y[6]);
+    float3 base_rgb = clamp(b_axis, lo, hi);
+    float y1 = 0.0f, y2 = 0.0f, y4 = 0.0f, y7 = 0.0f;
+    float y8 = 0.0f, y11 = 0.0f, y13 = 0.0f, y14 = 0.0f;
+    bool ring_ready = false;
 
-    float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
-    float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
-    float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
-    float gx = 0.25f * (gx11 + gx12 + gx21 + gx22);
-    float gy = 0.25f * (gy11 + gy12 + gy21 + gy22);
-    float g2 = gx * gx + gy * gy;
-    float len_g = sqrt(g2 + 1e-8f);
-    float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0f * jxy * jxy) / (jxx + jyy + 1e-5f);
-    float denom_diag = g2 + 1e-5f;
-    float diag_sin2 = (4.0f * gx * gx * gy * gy) / (denom_diag * denom_diag);
-    float saddle = clamp(1.0f - 1.5f * min(abs(y[5] - y[10]), abs(y[6] - y[9])) / (contrast + 1e-4f), 0.0f, 1.0f);
-    float grad_gate = smoothstep01((len_g - 0.02f) / 0.10f);
-    float w_diag = clamp(coh * diag_sin2 * saddle * edge_w * grad_gate, 0.0f, 0.85f);
+    if (edge_w > 0.0f) {
+        y1  = luma709(p1);
+        y2  = luma709(p2);
+        y4  = luma709(p4);
+        y7  = luma709(p7);
+        y8  = luma709(p8);
+        y11 = luma709(p11);
+        y13 = luma709(p13);
+        y14 = luma709(p14);
+        ring_ready = true;
 
-    float tx = -gy / len_g;
-    float ty = gx / len_g;
-    float qx0 = 1.0f + f.x;
-    float qy0 = 1.0f + f.y;
-    float3 pc = sample_patch(p, qx0, qy0);
-    float3 pp = sample_patch(p, qx0 + 0.45f * tx, qy0 + 0.45f * ty);
-    float3 pm = sample_patch(p, qx0 - 0.45f * tx, qy0 - 0.45f * ty);
-    float3 b_tan = 0.5f * pc + 0.25f * pp + 0.25f * pm;
-    float3 b_diag = clamp(mix(b_cubic, b_tan, 0.65f), lo, hi);
-    float3 base_rgb = clamp(mix(b_axis, b_diag, w_diag), lo, hi);
+        float gx11 = 0.5f * (y6 - y4);
+        float gy11 = 0.5f * (y9 - y1);
+        float gx12 = 0.5f * (y7 - y5);
+        float gy12 = 0.5f * (y10 - y2);
+        float gx21 = 0.5f * (y10 - y8);
+        float gy21 = 0.5f * (y13 - y5);
+        float gx22 = 0.5f * (y11 - y9);
+        float gy22 = 0.5f * (y14 - y6);
+
+        float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
+        float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
+        float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
+        float gx = 0.25f * (gx11 + gx12 + gx21 + gx22);
+        float gy = 0.25f * (gy11 + gy12 + gy21 + gy22);
+        float g2 = gx * gx + gy * gy;
+        float len_g = sqrt(g2 + 1e-8f);
+        float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0f * jxy * jxy) / (jxx + jyy + 1e-5f);
+        float denom_diag = g2 + 1e-5f;
+        float diag_sin2 = (4.0f * gx * gx * gy * gy) / (denom_diag * denom_diag);
+        float saddle = clamp(1.0f - 1.5f * min(abs(y5 - y10), abs(y6 - y9)) / (contrast + 1e-4f), 0.0f, 1.0f);
+        float grad_gate = smoothstep01((len_g - 0.02f) / 0.10f);
+        float w_diag = clamp(coh * diag_sin2 * saddle * edge_w * grad_gate, 0.0f, 0.85f);
+
+        if (w_diag > 1e-5f) {
+            float tx = -gy / len_g;
+            float ty = gx / len_g;
+            float qx0 = 1.0f + f.x;
+            float qy0 = 1.0f + f.y;
+            float3 pc = mix(mix(p5, p6, f.x), mix(p9, p10, f.x), f.y);
+            float3 pp = sample_tex_bilinear(tex, base_i, qx0 + 0.45f * tx, qy0 + 0.45f * ty, max_p, flags);
+            float3 pm = sample_tex_bilinear(tex, base_i, qx0 - 0.45f * tx, qy0 - 0.45f * ty, max_p, flags);
+            float3 b_tan = 0.5f * pc + 0.25f * pp + 0.25f * pm;
+            float3 b_diag = clamp(mix(b_cubic, b_tan, 0.65f), lo, hi);
+            base_rgb = clamp(mix(b_axis, b_diag, w_diag), lo, hi);
+        }
+    }
 
     if (cas_strength <= 0.0f) {
         return base_rgb;
     }
+    if (!ring_ready) {
+        y1  = luma709(p1);
+        y2  = luma709(p2);
+        y4  = luma709(p4);
+        y7  = luma709(p7);
+        y8  = luma709(p8);
+        y11 = luma709(p11);
+        y13 = luma709(p13);
+        y14 = luma709(p14);
+    }
     float y_b = luma709(base_rgb);
-    float y_ring = 0.125f * (y[1] + y[2] + y[4] + y[7] + y[8] + y[11] + y[13] + y[14]);
+    float y_ring = 0.125f * (y1 + y2 + y4 + y7 + y8 + y11 + y13 + y14);
     float y_mid = 0.5f * (y_lo + y_hi);
     float y_extr = y_b < y_mid ? y_lo : y_hi;
     float y_hp = clamp(y_b + (y_b - y_ring), y_lo, y_hi);

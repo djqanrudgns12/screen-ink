@@ -34,6 +34,7 @@
     drawMinimapState,
     estimateDrawIslandHeight,
     estimateTopIslandRect,
+    hasNativeDrawCover,
     isDrawCanvasReady,
     sessionCursorToCss,
     shouldAvoidIsland,
@@ -85,11 +86,12 @@
   let initialCursor = $derived(sessionCursorToCss(session));
 
   let frameUrl = $derived(session.board ? '' : session.monitor?.frameUrl || '');
+  // 일반 1× 화면 판서는 네이티브 정지 덮개가 이미 1:1 원본을 표시하므로 배경 이미지 도착 전에도 즉시 판서를 시작할 수 있다.
+  let nativeCoverReady = $derived(Boolean(frameUrl) && hasNativeDrawCover(session));
   // Alt+Shift+1 복원이 끝나기 전에는 빈 캔버스가 먼저 보이지 않게 대기한다(W47-A).
   let restorePending = $state(untrack(() => Boolean(session.restoreOnOpen)));
-  // 정지 화면이 읽히기 전에는 캔버스를 숨긴다 — 투명 창 너머 바탕이 곧 그 화면이라, 빈 바탕색이 번쩍이지 않게
   let canvasReady = $derived(
-    isDrawCanvasReady({ frameUrl, bgFailed, hasBgImage: bgImage !== null, restorePending }),
+    isDrawCanvasReady({ frameUrl, bgFailed, hasBgImage: bgImage !== null, restorePending, nativeCoverReady }),
   );
 
   let finished = false;
@@ -345,9 +347,7 @@
     if (typeof client?.updateSetting === 'function') {
       Promise.resolve(client.updateSetting('annotate.font', raw)).catch(() => {});
     }
-    if (engine.editing) {
-      engine.editing = /** @type {any} */ ({ ...engine.editing, fontFamily: family, fontWeight: normW });
-      engine.revs.active++;
+    if (engine.setTextFont(family, normW)) {
       engine.notify();
     }
   }
@@ -906,6 +906,7 @@
       backgroundImage={bgImage}
       {bgFailed}
       readyToPaint={!restorePending}
+      nativeCoverActive={nativeCoverReady}
       keyboard={!helpOpen && !closing}
       disabled={closing}
       zoomLinked={Boolean(session.zoomLinked)}

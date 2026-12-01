@@ -314,7 +314,7 @@ impl FrameStore {
 }
 
 #[cfg(windows)]
-pub(crate) use windows_webview::{post_draw_frame, track_webview_memory};
+pub(crate) use windows_webview::{post_draw_frame, prefetch_draw_frame, track_webview_memory};
 
 #[cfg(windows)]
 mod windows_webview {
@@ -323,6 +323,7 @@ mod windows_webview {
     use std::collections::HashMap;
     use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
     use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment12, ICoreWebView2SharedBuffer, ICoreWebView2_17, ICoreWebView2_19,
@@ -331,23 +332,39 @@ mod windows_webview {
     use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Memory::{MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE};
     use windows::Win32::UI::Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass};
-    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindowVisible, KillTimer, SetTimer, SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_TIMER, WM_WINDOWPOSCHANGED,
+    };
     use windows_core::{Interface, HSTRING};
+
+    const DEFAULT_SUBCLASS_ID: usize = 1;
+    const OVERLAY_SUBCLASS_ID: usize = 2;
+    const OVERLAY_IDLE_LOW_TIMER_ID: usize = 0x514B;
+    const OVERLAY_IDLE_LOW_DELAY_MS: u32 = 30_000;
 
     // 네이티브 오버레이·확대 창은 Tauri를 거치지 않고도 표시가 바뀐다.
     // 실제 최상위 창의 표시 전환을 받아 숨긴 창의 스크립트와 이벤트 수신은 계속 살려 둔다.
+    // 오버레이 창(`ink-overlay-*`)은 숨긴 직후 곧바로 LOW로 내리면 반복 판서 진입 시 렌더러 캐시가
+    // 비워져 지연되므로 30초 유예 후 유휴 상태일 때만 LOW로 전환한다.
     pub(crate) fn track_webview_memory<R: Runtime>(window: &WebviewWindow<R>) {
         let host = window.clone();
+        let is_overlay = window.label().starts_with(PREFIX);
+        let subclass_id = if is_overlay { OVERLAY_SUBCLASS_ID } else { DEFAULT_SUBCLASS_ID };
         let _ = window.with_webview(move |view| unsafe {
             let Ok(hwnd) = host.hwnd() else { return };
-            if GetWindowSubclass(hwnd, Some(visibility_changed), 1, None).as_bool() {
+            if GetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, None).as_bool() {
                 return;
             }
             let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
-            if SetWindowSubclass(hwnd, Some(visibility_changed), 1, web.as_raw() as usize).as_bool() {
+            if SetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, web.as_raw() as usize).as_bool() {
                 // 창 소멸 때 콜백이 이 참조를 한 번 반환한다.
                 let _ = web.clone().into_raw();
-                set_memory_level(&web, hwnd);
+                if is_overlay && !IsWindowVisible(hwnd).as_bool() && !KEEP_WARM.load(Ordering::SeqCst) {
+                    // 초기 사전 예열(칠판 에셋·WebGL2 셰이더)이 정상 우선순위로 끝나도록 유예 타이머를 건다.
+                    let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
+                } else {
+                    set_memory_level(&web, hwnd);
+                }
             }
         });
     }
@@ -364,8 +381,12 @@ mod windows_webview {
                 let host = w.clone();
                 let _ = w.with_webview(move |view| unsafe {
                     let Ok(hwnd) = host.hwnd() else { return };
-                    let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
-                    set_memory_level(&web, hwnd);
+                    if IsWindowVisible(hwnd).as_bool() {
+                        let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
+                        set_memory_level(&web, hwnd);
+                    } else {
+                        let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
+                    }
                 });
             }
         }
@@ -391,9 +412,27 @@ mod windows_webview {
                 // COM 호출이 창 절차에 재진입하더라도 지역 참조가 살아 있게 한다.
                 let ptr = data as *mut _;
                 let web = ICoreWebView2_19::from_raw_borrowed(&ptr).unwrap().clone();
-                set_memory_level(&web, hwnd);
+                if id == OVERLAY_SUBCLASS_ID {
+                    if IsWindowVisible(hwnd).as_bool() {
+                        let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
+                        set_memory_level(&web, hwnd);
+                    } else if !KEEP_WARM.load(Ordering::SeqCst) {
+                        let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
+                    }
+                } else {
+                    set_memory_level(&web, hwnd);
+                }
             }
+        } else if msg == WM_TIMER && id == OVERLAY_SUBCLASS_ID && wp.0 == OVERLAY_IDLE_LOW_TIMER_ID {
+            let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
+            let ptr = data as *mut _;
+            let web = ICoreWebView2_19::from_raw_borrowed(&ptr).unwrap().clone();
+            set_memory_level(&web, hwnd);
+            return LRESULT(0);
         } else if msg == WM_NCDESTROY {
+            if id == OVERLAY_SUBCLASS_ID {
+                let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
+            }
             let _ = RemoveWindowSubclass(hwnd, Some(visibility_changed), id);
             drop(ICoreWebView2_19::from_raw(data as *mut _));
         }
@@ -403,6 +442,20 @@ mod windows_webview {
     // COM 참조는 생성한 UI 스레드에서만 사용·해제한다. 버퍼마다 동시에 살아 있는 주소가 고유하다.
     thread_local! {
         static TRANSFERS: RefCell<HashMap<usize, (ICoreWebView2_17, ICoreWebView2SharedBuffer)>> = RefCell::default();
+    }
+
+    type InflightWaiters = Vec<tauri::async_runtime::Sender<Result<(), String>>>;
+
+    fn inflight_transfers() -> &'static Mutex<HashMap<(u64, u32), InflightWaiters>> {
+        static MAP: OnceLock<Mutex<HashMap<(u64, u32), InflightWaiters>>> = OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    fn finish_inflight(key: (u64, u32), result: Result<(), String>) {
+        let waiters = inflight_transfers().lock().unwrap_or_else(|e| e.into_inner()).remove(&key).unwrap_or_default();
+        for tx in waiters {
+            let _ = tx.try_send(result.clone());
+        }
     }
 
     fn allocate(view: tauri::webview::PlatformWebview, size: usize) -> windows_core::Result<(usize, OwnedHandle)> {
@@ -432,46 +485,60 @@ mod windows_webview {
         }
     }
 
-    pub(crate) async fn post_draw_frame<R: Runtime>(window: WebviewWindow<R>, session: u64, frame: Frame) -> Result<(), String> {
+    fn start_draw_frame_transfer<R: Runtime>(
+        window: WebviewWindow<R>,
+        session: u64,
+        frame: Frame,
+        waiter: Option<tauri::async_runtime::Sender<Result<(), String>>>,
+    ) {
+        let transfer_key = (session, frame.monitor_id);
+        {
+            let mut map = inflight_transfers().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(waiters) = map.get_mut(&transfer_key) {
+                if let Some(tx) = waiter {
+                    waiters.push(tx);
+                }
+                return;
+            }
+            map.insert(transfer_key, waiter.into_iter().collect());
+        }
         let app = window.app_handle().clone();
         let store = window.state::<FrameStore>().inner().clone();
-        let (tx, mut rx) = tauri::async_runtime::channel(1);
-        window.with_webview(move |view| {
+        if let Err(e) = window.with_webview(move |view| {
             let size = frame.bgra.len();
             let (key, mapping) = match allocate(view, size) {
                 Ok(transfer) => transfer,
                 Err(e) => {
-                    let _ = tx.try_send(Err(e.to_string()));
+                    finish_inflight(transfer_key, Err(e.to_string()));
                     return;
                 }
             };
-            let err_tx = tx.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 struct TransferCleanup<R: Runtime> {
                     app: AppHandle<R>,
                     key: usize,
-                    tx: tauri::async_runtime::Sender<Result<(), String>>,
+                    transfer_key: (u64, u32),
                     disarmed: bool,
                 }
                 impl<R: Runtime> Drop for TransferCleanup<R> {
                     fn drop(&mut self) {
                         if !self.disarmed {
                             let key = self.key;
-                            let tx = self.tx.clone();
+                            let transfer_key = self.transfer_key;
                             let _ = self.app.run_on_main_thread(move || {
                                 TRANSFERS.with_borrow_mut(|pending| {
                                     let _ = pending.remove(&key);
                                 });
-                                let _ = tx.try_send(Err("판서 공유 전송이 중단되었습니다".into()));
+                                finish_inflight(transfer_key, Err("판서 공유 전송이 중단되었습니다".into()));
                             });
                         }
                     }
                 }
-                // `write_pixels` 중 패닉이나 오류 경로에서도 `TRANSFERS` 참조를 반드시 해제한다.
+                // `write_pixels` 중 패닉이나 오류 경로에서도 `TRANSFERS`와 `INFLIGHT` 참조를 반드시 해제한다.
                 let mut cleanup = TransferCleanup {
                     app: app.clone(),
                     key,
-                    tx: err_tx,
+                    transfer_key,
                     disarmed: false,
                 };
                 let started = std::time::Instant::now();
@@ -486,25 +553,39 @@ mod windows_webview {
                 if app
                     .run_on_main_thread(move || {
                         let Some((web, buffer)) = TRANSFERS.with_borrow_mut(|pending| pending.remove(&key)) else {
-                            let _ = tx.try_send(Err("판서 공유 버퍼를 찾지 못했습니다".into()));
+                            finish_inflight(transfer_key, Err("판서 공유 버퍼를 찾지 못했습니다".into()));
                             return;
                         };
                         let result = if store.get(session, monitor).is_none() {
                             Err("종료된 판서입니다".into())
                         } else {
-                            written.and_then(|()| unsafe { web.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &metadata) }).map_err(|e| e.to_string())
+                            written
+                                .and_then(|()| unsafe { web.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &metadata) })
+                                .map_err(|e| e.to_string())
                         };
                         if result.is_ok() {
                             log::debug!("판서 공유 {session}: 원본 {size}바이트, 일꾼 변환·쓰기 {write_ms:.1} ms, 웹뷰 게시 완료");
                         }
-                        let _ = tx.try_send(result);
+                        finish_inflight(transfer_key, result);
                     })
                     .is_ok()
                 {
                     cleanup.disarmed = true;
                 }
             });
-        }).map_err(|e| e.to_string())?;
+        }) {
+            finish_inflight(transfer_key, Err(e.to_string()));
+        }
+    }
+
+    /// `show_draw` 시점에 JS 마운트·IPC 요청을 기다리지 않고 SharedBuffer 전송을 선제 시작한다.
+    pub(crate) fn prefetch_draw_frame<R: Runtime>(window: &WebviewWindow<R>, session: u64, frame: Frame) {
+        start_draw_frame_transfer(window.clone(), session, frame, None);
+    }
+
+    pub(crate) async fn post_draw_frame<R: Runtime>(window: WebviewWindow<R>, session: u64, frame: Frame) -> Result<(), String> {
+        let (tx, mut rx) = tauri::async_runtime::channel(1);
+        start_draw_frame_transfer(window, session, frame, Some(tx));
         rx.recv().await.ok_or("판서 창이 닫혔습니다")?
     }
 }
@@ -1037,6 +1118,10 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                 self.hide_draw_cover();
             }
             return Err(e.to_string());
+        }
+        #[cfg(windows)]
+        if let Some(f) = &frame {
+            prefetch_draw_frame(&w, session.session, f.clone());
         }
         focus_raw(&w);
         if show_cover && frame.is_some() {

@@ -18,10 +18,22 @@ const MIN_TENTHS: i32 = 10;
 const MAX_TENTHS: i32 = 80;
 /// 들어갈 때 기본 배율(`zoom.startScale` 기본값 = `×1.2`).
 pub const LIVE_ZOOM_START: f64 = 1.2;
-/// 배율 바꾸기는 목표 배율로 부드럽게: 60 Hz 한 프레임에 남은 로그 거리의 이만큼(≈ 140 ms에 95%).
-pub const SCALE_ALPHA: f64 = 0.3;
+/// 배율 바꾸기는 목표 배율로 부드럽게: 60 Hz 한 프레임에 남은 로그 거리의 이만큼(≈ 110 ms에 95%).
+pub const SCALE_ALPHA: f64 = 0.36;
 /// 남은 로그 거리가 이보다 작으면 목표에 붙인다(0.2%).
 const SCALE_SNAP: f64 = 0.002;
+/// 진입 확대 최소·추가 길이(초): 1.1×~3.0×에서 약 220~280 ms 동안 ease-out-cubic 곡선으로 부드럽게 확대한다.
+pub const ENTER_MIN_DURATION_SEC: f64 = 0.22;
+pub const ENTER_EXTRA_DURATION_SEC: f64 = 0.06;
+/// 진입 첫 틱(HUD·섬 초기 페인트로 지연될 수 있음)과 이후 틱의 1프레임 최대 시간 진행량(초).
+const ENTER_FIRST_TICK_MAX_DT: f64 = 0.018;
+const ENTER_TICK_MAX_DT: f64 = 0.034;
+/// 종료 시 1×로 돌아오는 감쇠 계수: 60 Hz 한 프레임에 남은 로그 거리의 이만큼(≈ 160~230 ms).
+pub const EXIT_SCALE_ALPHA: f64 = 0.32;
+/// 종료 시 1×에 충분히 가까워지면(0.6%) 1×로 스냅하고 종료 완료로 판정한다.
+pub const EXIT_SCALE_SNAP: f64 = 0.006;
+/// 종료 축소도 틱 지연 시 1프레임 순간 점프를 막기 위해 최대 시간 진행량을 제한한다.
+const EXIT_TICK_MAX_DT: f64 = 0.034;
 /// 60 Hz 한 프레임에 남은 거리의 몇 배를 따라가나(02 §4).
 pub const FOLLOW_ALPHA: f64 = 0.35;
 /// 죽은 영역 = 원본 폭·높이의 10%(중심 ±5%) — 작은 손떨림에 화면이 흔들리지 않게.
@@ -149,10 +161,31 @@ pub struct LiveZoomView {
     pub pan_state: PanState,
     #[serde(default)]
     pub reengage_remaining_sec: f64,
+    /// 진입 확대 애니메이션 시작 배율(0.0이면 비활성, 일반 지수 감쇠 사용)
+    #[serde(default)]
+    pub enter_start_scale: f64,
+    /// 진입 확대 애니메이션 누적 경과 시간(초)
+    #[serde(default)]
+    pub enter_elapsed_sec: f64,
+    /// 진입 확대 애니메이션 총 길이(초, 0.0이면 비활성)
+    #[serde(default)]
+    pub enter_duration_sec: f64,
 }
 
 fn start_scale() -> f64 {
     LIVE_ZOOM_START
+}
+
+/// 시작 배율에서 목표 배율까지 진입 확대 모션 길이(초). 1.1×~3.0×에서 약 220~280 ms.
+pub fn enter_duration_for(start: f64, target: f64) -> f64 {
+    let s0 = clamp_scale(start);
+    let s1 = clamp_scale(target);
+    if (s1 - s0).abs() < EPS {
+        return 0.0;
+    }
+    let log_dist = (s1 / s0).ln().abs();
+    let norm = (log_dist / 3.0_f64.ln()).clamp(0.0, 1.0);
+    ENTER_MIN_DURATION_SEC + ENTER_EXTRA_DURATION_SEC * norm
 }
 
 fn clamp_scale(s: f64) -> f64 {
@@ -255,6 +288,9 @@ impl LiveZoomView {
             viewport: ViewportF { ox, oy, scale },
             pan_state: PanState::Following,
             reengage_remaining_sec: 0.0,
+            enter_start_scale: 0.0,
+            enter_elapsed_sec: 0.0,
+            enter_duration_sec: 0.0,
         };
         v.sync_from_viewport();
         v
@@ -272,9 +308,37 @@ impl LiveZoomView {
         v
     }
 
+    /// 부드러운 진입용 첫 화면: `1.0×` 전체 화면에서 시작해 목표 배율(`target_scale`)로 ease-out-cubic 곡선으로 확대한다.
+    pub fn enter(monitor_id: u32, monitor_bounds: PhysRect, target_scale: f64, cursor: PhysPoint, mode: FollowMode) -> Self {
+        let mut v = Self::start(monitor_id, monitor_bounds, LIVE_ZOOM_MIN, cursor, mode);
+        v.begin_enter(target_scale);
+        v
+    }
+
+    /// 현재 배율에서 `target_scale`까지 시간 기반 ease-out-cubic 진입 확대 모션을 시작한다.
+    pub fn begin_enter(&mut self, target_scale: f64) {
+        let target = clamp_scale(target_scale);
+        self.target = target;
+        let duration = enter_duration_for(self.scale, target);
+        if duration > 0.0 {
+            self.enter_start_scale = self.scale;
+            self.enter_elapsed_sec = 0.0;
+            self.enter_duration_sec = duration;
+        } else {
+            self.cancel_enter();
+        }
+    }
+
+    /// 진행 중인 진입 확대 곡선을 해제하고 일반 지수 감쇠 추적으로 전환한다.
+    pub fn cancel_enter(&mut self) {
+        self.enter_start_scale = 0.0;
+        self.enter_elapsed_sec = 0.0;
+        self.enter_duration_sec = 0.0;
+    }
+
     /// 목표 배율에 닿았는지(부드러운 전환이 끝남).
     pub fn settled(&self) -> bool {
-        (self.scale - self.target).abs() < EPS
+        (self.scale - self.target).abs() < EPS && self.enter_duration_sec <= 0.0
     }
 
     /// 원본 크기(실수) = 모니터 / 배율.
@@ -321,6 +385,7 @@ pub fn wheel_target(current: f64, notches: f64, snap: bool) -> f64 {
 pub fn lock_view(view: &mut LiveZoomView) {
     view.pan_state = PanState::Locked;
     view.reengage_remaining_sec = 0.0;
+    view.cancel_enter();
     view.target = view.scale;
 }
 
@@ -347,6 +412,29 @@ fn advance_scale(scale: f64, target: f64, dt_sec: f64) -> f64 {
     if (goal - l).abs() < SCALE_SNAP { target } else { l.exp() }
 }
 
+/// 진입 확대 곡선(ease-out-cubic)이 켜져 있으면 시간 진행으로, 그 밖은 지수 감쇠로 다음 배율을 계산한다.
+fn advance_view_scale(view: &mut LiveZoomView, dt_sec: f64) -> f64 {
+    if view.enter_duration_sec > 0.0 {
+        if (view.scale - view.target).abs() < EPS {
+            view.cancel_enter();
+            return view.target;
+        }
+        let max_dt = if view.enter_elapsed_sec <= 0.0 { ENTER_FIRST_TICK_MAX_DT } else { ENTER_TICK_MAX_DT };
+        let step_dt = if dt_sec.is_finite() { dt_sec.clamp(0.0, max_dt) } else { 0.0 };
+        let start = clamp_scale(if view.enter_start_scale > 0.0 { view.enter_start_scale } else { view.scale });
+        view.enter_elapsed_sec += step_dt;
+        let u = (view.enter_elapsed_sec / view.enter_duration_sec).clamp(0.0, 1.0);
+        if u >= 1.0 {
+            view.cancel_enter();
+            return view.target;
+        }
+        let ease = 1.0 - (1.0 - u).powi(3);
+        let l = start.ln() + (view.target.ln() - start.ln()) * ease;
+        return l.exp().clamp(LIVE_ZOOM_MIN, LIVE_ZOOM_MAX);
+    }
+    advance_scale(view.scale, view.target, dt_sec)
+}
+
 /// 단일 패스 프레임 갱신: 배율 전환(커서 고정점 역변환) + (고정이 아니면) 따라가기 + 재연결 블렌드.
 /// `viewport`나 `scale`이 조금이라도 바뀌었으면 `true`.
 pub fn step_view(view: &mut LiveZoomView, cursor: PhysPoint, mode: FollowMode, dt_sec: f64) -> bool {
@@ -354,7 +442,7 @@ pub fn step_view(view: &mut LiveZoomView, cursor: PhysPoint, mode: FollowMode, d
     let prev = view.viewport;
     let dt = if dt_sec.is_finite() { dt_sec.clamp(0.0, MAX_DT) } else { 0.0 };
 
-    let next_scale = advance_scale(view.scale, view.target, dt);
+    let next_scale = advance_view_scale(view, dt_sec);
     let scale_changed = (next_scale - view.scale).abs() >= EPS;
     let (pox, poy) = if scale_changed {
         pivot_origin(view.viewport, view.monitor_bounds, cursor, next_scale)
@@ -385,6 +473,37 @@ pub fn step_view(view: &mut LiveZoomView, cursor: PhysPoint, mode: FollowMode, d
     view.viewport = ViewportF { ox: nx, oy: ny, scale: next_scale };
     view.sync_from_viewport();
     scale_changed || (nx - prev.ox).abs() > EPS || (ny - prev.oy).abs() > EPS
+}
+
+/// 부드러운 종료 축소 1프레임: 현재 배율·원점에서 `1.0×` 전체 화면 `(0, 0)`으로 단조·방사형으로 수렴한다.
+/// 종료가 완료(`1.0×` 스냅)되면 `true`, 아직 축소 중이면 `false`를 돌려준다.
+pub fn step_exit_view(view: &mut LiveZoomView, dt_sec: f64) -> bool {
+    view.cancel_enter();
+    view.target = LIVE_ZOOM_MIN;
+    view.reengage_remaining_sec = 0.0;
+    let s0 = view.scale.max(LIVE_ZOOM_MIN);
+    let now_ln = s0.ln();
+    if s0 <= LIVE_ZOOM_MIN + EPS || now_ln < EXIT_SCALE_SNAP {
+        view.viewport = ViewportF { ox: 0.0, oy: 0.0, scale: LIVE_ZOOM_MIN };
+        view.sync_from_viewport();
+        return true;
+    }
+    let dt = if dt_sec.is_finite() { dt_sec.clamp(0.0, EXIT_TICK_MAX_DT) } else { 0.0 };
+    let a = 1.0 - (1.0 - EXIT_SCALE_ALPHA).powf(dt * 60.0);
+    let next_ln = now_ln * (1.0 - a);
+    if next_ln < EXIT_SCALE_SNAP {
+        view.viewport = ViewportF { ox: 0.0, oy: 0.0, scale: LIVE_ZOOM_MIN };
+        view.sync_from_viewport();
+        return true;
+    }
+    let s1 = next_ln.exp().clamp(LIVE_ZOOM_MIN, LIVE_ZOOM_MAX);
+    let u0 = 1.0 - 1.0 / s0;
+    let u1 = 1.0 - 1.0 / s1;
+    let ratio = if u0 > EPS { (u1 / u0).clamp(0.0, 1.0) } else { 0.0 };
+    let (ox, oy) = clamp_origin(view.viewport.ox * ratio, view.viewport.oy * ratio, view.monitor_bounds, s1);
+    view.viewport = ViewportF { ox, oy, scale: s1 };
+    view.sync_from_viewport();
+    false
 }
 
 /// 프레임 하나 배율 전환(하위 호환 헬퍼).
@@ -489,6 +608,7 @@ pub fn from_draw_transform(monitor_bounds: PhysRect, monitor_scale: f64, s: f64,
 /// `Following` + 120 ms 재연결 블렌드로 복귀 준비한다(고정 중·판서 중 변경된 배율·팬 위치 그대로 승계).
 pub fn apply_draw_transform_and_resume(view: &mut LiveZoomView, monitor_scale: f64, s: f64, tx: f64, ty: f64) {
     let vp = from_draw_transform(view.monitor_bounds, monitor_scale, s, tx, ty);
+    view.cancel_enter();
     view.viewport = vp;
     view.target = vp.scale;
     view.sync_from_viewport();
@@ -1057,5 +1177,104 @@ mod tests {
         }
         assert_eq!(normalize_cursor_style(""), "brackets");
         assert_eq!(normalize_cursor_style("halo"), "brackets");
+    }
+
+    #[test]
+    fn 부드러운_진입은_1배에서_시작해_커서_기준으로_목표_배율에_단조_수렴한다() {
+        let c = p(1300, 300);
+        for mode in [FollowMode::Pointer, FollowMode::Smooth, FollowMode::Instant] {
+            let mut v = LiveZoomView::enter(0, FHD, 2.0, c, mode);
+            assert_eq!(v.scale, 1.0);
+            assert_eq!(v.target, 2.0);
+            assert_eq!(v.source, FHD);
+            assert!(!v.settled());
+            let mut prev_scale = v.scale;
+            let mut frames = 0;
+            while !v.settled() {
+                assert!(step_view(&mut v, c, mode, 1.0 / 60.0));
+                assert!(v.scale > prev_scale, "{mode:?}: monotonic scale");
+                prev_scale = v.scale;
+                frames += 1;
+                assert!(frames < 40, "{mode:?}: too slow ({frames})");
+                if mode == FollowMode::Pointer {
+                    let (sx, sy) = screen_of(&v, c);
+                    assert!((sx + v.scale / 2.0 - (c.x as f64 + 0.5)).abs() <= 1e-6);
+                    assert!((sy + v.scale / 2.0 - (c.y as f64 + 0.5)).abs() <= 1e-6);
+                }
+            }
+            assert_eq!(v.scale, 2.0);
+            assert!((6..=20).contains(&frames), "{mode:?}: {frames} frames");
+        }
+        // 목표가 1.0×이면 즉시 정착
+        let v1 = LiveZoomView::enter(0, FHD, 1.0, c, FollowMode::Pointer);
+        assert!(v1.settled());
+    }
+
+    #[test]
+    fn 부드러운_종료는_모든_모드에서_원점이_0으로_단조_방사형_수렴하며_프레임_독립적이다() {
+        let c = p(1400, 750);
+        for mode in [FollowMode::Pointer, FollowMode::Smooth, FollowMode::Instant] {
+            let mut v = LiveZoomView::start(0, FHD, 3.0, c, mode);
+            let mut prev_s = v.scale;
+            let mut prev_ox = v.viewport.ox;
+            let mut prev_oy = v.viewport.oy;
+            let mut frames = 0;
+            loop {
+                frames += 1;
+                let done = step_exit_view(&mut v, 1.0 / 60.0);
+                assert!(v.scale <= prev_s + 1e-12);
+                assert!(v.viewport.ox <= prev_ox + 1e-9);
+                assert!(v.viewport.oy <= prev_oy + 1e-9);
+                if mode == FollowMode::Pointer && !done {
+                    let (sx, sy) = screen_of(&v, c);
+                    assert!((sx + v.scale / 2.0 - (c.x as f64 + 0.5)).abs() <= 1e-6);
+                    assert!((sy + v.scale / 2.0 - (c.y as f64 + 0.5)).abs() <= 1e-6);
+                }
+                prev_s = v.scale;
+                prev_ox = v.viewport.ox;
+                prev_oy = v.viewport.oy;
+                if done {
+                    break;
+                }
+                assert!(frames < 30, "{mode:?}: exit too slow ({frames})");
+            }
+            assert_eq!((v.scale, v.viewport.ox, v.viewport.oy, v.source), (1.0, 0.0, 0.0, FHD));
+            assert!((5..=15).contains(&frames), "{mode:?}: {frames} frames");
+        }
+        // 프레임 독립: 30 Hz 1틱 == 60 Hz 2틱 (배율과 원점 모두)
+        let mut a = LiveZoomView::start(0, FHD, 4.0, c, FollowMode::Smooth);
+        let mut b = a;
+        assert!(!step_exit_view(&mut a, 1.0 / 30.0));
+        assert!(!step_exit_view(&mut b, 1.0 / 60.0));
+        assert!(!step_exit_view(&mut b, 1.0 / 60.0));
+        assert!((a.scale - b.scale).abs() < 1e-9);
+        assert!((a.viewport.ox - b.viewport.ox).abs() < 1e-9);
+        assert!((a.viewport.oy - b.viewport.oy).abs() < 1e-9);
+        // 이미 1.0×이면 즉시 true
+        let mut already = LiveZoomView::start(0, FHD, 1.0, c, FollowMode::Pointer);
+        assert!(step_exit_view(&mut already, 1.0 / 60.0));
+    }
+
+    #[test]
+    fn 진입_첫틱_지연이_커도_한프레임에_목표배율로_점프하지_않는다() {
+        let c = p(960, 540);
+        // 1.2×(기본값)에서도 첫 틱이 120ms 지연되더라도 1프레임에 30%를 넘기지 않고 여러 프레임에 걸쳐 부드럽게 확대된다.
+        let mut v = LiveZoomView::enter(0, FHD, 1.2, c, FollowMode::Pointer);
+        assert!(step_view(&mut v, c, FollowMode::Pointer, 0.12));
+        let first_progress = v.scale.ln() / 1.2_f64.ln();
+        assert!(first_progress > 0.10 && first_progress < 0.30, "first_progress={first_progress}");
+        assert!(!v.settled());
+
+        // 이후 60 Hz 틱은 ease-out-cubic 감속(초반 변화량 > 후반 변화량)으로 정확히 1.2×에 안착한다.
+        let mut deltas = Vec::new();
+        let mut prev = v.scale;
+        while !v.settled() {
+            assert!(step_view(&mut v, c, FollowMode::Pointer, 1.0 / 60.0));
+            deltas.push(v.scale - prev);
+            prev = v.scale;
+        }
+        assert_eq!(v.scale, 1.2);
+        assert!(deltas.len() >= 10, "연속 모션 프레임 수 부족: {}", deltas.len());
+        assert!(deltas.first().unwrap() > deltas.last().unwrap(), "ease-out 감속 곡선: {deltas:?}");
     }
 }

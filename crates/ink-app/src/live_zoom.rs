@@ -12,15 +12,18 @@ use crate::service::{HotkeyOutcome, InkService};
 use crate::state::DrawViewTransform;
 use crate::state::{IslandEvent, IslandKind, LiveZoomState};
 use ink_domain::geometry::{LogicalPoint, PhysPoint, PhysRect};
+use ink_domain::i18n::Lang;
 use ink_domain::mode::{DrawKind, Mode};
 use ink_domain::shortcuts::{spoken_for, to_accelerator};
 use ink_domain::zoom::{self, FollowMode, LiveZoomView, PanState, ZoomCommand, LIVE_ZOOM_START, ZOOM_KEYS};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// 틱 간격을 모를 때(첫 틱) 쓰는 값.
 const FRAME_SEC: f64 = 1.0 / 60.0;
+/// 부드러운 종료 애니메이션이 틱 지연 등으로 길어져도 이 시간 안에 강제 정리한다.
+const EXIT_SAFETY_TIMEOUT: Duration = Duration::from_millis(350);
 
 /// 확대 HUD·가짜 클라이언트·어댑터 훅이 넘기는 입력(packages/ink-client `ZoomInput`).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -101,6 +104,7 @@ pub struct ZoomState {
     pub(crate) monitor_scale: f64,
     pub(crate) monitor_index: usize,
     pub(crate) monitor_label: String,
+    pub(crate) monitor_label_lang: Option<Lang>,
     /// 마지막 틱의 커서(후광 자리)
     pub(crate) cursor: PhysPoint,
     /// 휠 훅이 찍은 커서 좌표(다음 틱 1회 보간 피벗에 우선 사용)
@@ -116,6 +120,9 @@ pub struct ZoomState {
     pub(crate) max_scale: f64,
     pub(crate) zoom_draw_used: bool,
     pub(crate) lock_used: bool,
+    /// 부드러운 축소 종료 애니메이션 진행 중 여부 (`1.0×` 수렴 시 최종 정리)
+    pub(crate) exiting: bool,
+    pub(crate) exiting_since: Option<Instant>,
 }
 
 impl Default for ZoomState {
@@ -127,6 +134,7 @@ impl Default for ZoomState {
             monitor_scale: 1.0,
             monitor_index: 0,
             monitor_label: String::new(),
+            monitor_label_lang: None,
             cursor: PhysPoint::default(),
             pending_cursor: None,
             keys: BTreeMap::new(),
@@ -138,6 +146,8 @@ impl Default for ZoomState {
             max_scale: 1.0,
             zoom_draw_used: false,
             lock_used: false,
+            exiting: false,
+            exiting_since: None,
         }
     }
 }
@@ -158,8 +168,16 @@ impl InkService {
         self.zoom.view.filter(|_| self.zooming())
     }
 
-    /// 5.3에 넘길 값(확대 중일 때만).
+    /// 부드러운 축소 종료 애니메이션이 진행 중인지.
+    pub fn zoom_exiting(&self) -> bool {
+        self.zooming() && self.zoom.exiting
+    }
+
+    /// 5.3에 넘길 값(확대 중이고 종료 애니메이션 중이 아닐 때만).
     pub fn zoom_handoff(&self) -> Option<ZoomHandoff> {
+        if self.zoom.exiting {
+            return None;
+        }
         let v = self.zoom_view()?;
         let (s, tx, ty) = zoom::to_draw_transform(&v, self.zoom.monitor_scale);
         Some(ZoomHandoff { monitor_id: v.monitor_id, source: v.source, scale: v.scale, s, tx, ty })
@@ -192,13 +210,27 @@ impl InkService {
                 self.end_capture_quiet();
                 self.begin_zoom(pressed);
             }
-            ZoomCommand::End => self.end_zoom(),
+            ZoomCommand::End => {
+                if self.zoom.exiting {
+                    if slot == zoom::ZOOM_SLOT {
+                        self.cancel_exit_and_reenter();
+                    } else {
+                        self.end_zoom_internal(true);
+                    }
+                } else {
+                    self.begin_exit_zoom();
+                }
+            }
             ZoomCommand::EndThenPass => {
                 // 다음 모드가 곧 화면을 찍는다(F1·F2·F3·직전 판서 열기) — 돋보기가 사라진 뒤에 넘긴다
                 self.end_zoom_settled();
                 return None;
             }
             ZoomCommand::ToDraw => {
+                if self.zoom.exiting {
+                    self.end_zoom_settled();
+                    return None;
+                }
                 self.zoom_to_draw(pressed);
                 return Some(HotkeyOutcome::Draw);
             }
@@ -213,6 +245,10 @@ impl InkService {
 
     /// `LiveZoom` 좌클릭 또는 `Alt+1`: 돋보기 파이프라인을 웜 일시 정지하고 `ZoomDraw`(`zoom_linked = true`)로 진입한다.
     pub(crate) fn pause_zoom_for_draw(&mut self, pressed: Instant, cursor: Option<PhysPoint>) {
+        if self.zoom.exiting {
+            self.zoom.magnifier.cancel_transition();
+            return;
+        }
         let Mode::LiveZoom { session: zoom_session, .. } = self.mode else {
             self.zoom.magnifier.cancel_transition();
             return;
@@ -365,13 +401,17 @@ impl InkService {
         self.zoom.view = Some(sus.view);
         self.zoom.monitor_scale = mon.scale;
         self.zoom.monitor_index = layout.monitors.iter().position(|m| m.id == mon.id).unwrap_or(sus.monitor_index);
-        self.zoom.monitor_label = zoom::monitor_label_for(self.zoom.monitor_index, self.lang());
+        let lang = self.lang();
+        self.zoom.monitor_label = zoom::monitor_label_for(self.zoom.monitor_index, lang);
+        self.zoom.monitor_label_lang = Some(lang);
         self.zoom.cursor = cursor;
         self.zoom.pending_cursor = None;
         self.zoom.last_tick = Some(Instant::now());
         self.zoom.last_sent = None;
         self.zoom.entered = Some(Instant::now());
         self.zoom.ticks = 0;
+        self.zoom.exiting = false;
+        self.zoom.exiting_since = None;
         self.register_zoom_keys();
         self.island(self.zoom_island(sus.view.scale));
         self.emit_state();
@@ -441,7 +481,7 @@ impl InkService {
         let index = layout.monitors.iter().position(|m| m.id == monitor.id).unwrap_or(0);
         let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
         let start_scale = self.settings.get("zoom.startScale").and_then(|v| v.as_f64()).unwrap_or(LIVE_ZOOM_START);
-        let view = LiveZoomView::start(monitor.id, monitor.bounds, start_scale, cursor, follow);
+        let view = LiveZoomView::enter(monitor.id, monitor.bounds, start_scale, cursor, follow);
         let probe_ms = ms(t.elapsed());
 
         let next_session = self.session_seq + 1;
@@ -471,34 +511,90 @@ impl InkService {
         self.clear_discarded_capture();
         self.session_seq = next_session;
         let session = self.session_seq;
+        let lang = self.lang();
         self.mode = Mode::LiveZoom { session, monitor_id: monitor.id, started_ms: self.epoch.elapsed().as_millis() as u64 };
         self.zoom.view = Some(view);
         self.zoom.monitor_scale = monitor.scale;
         self.zoom.monitor_index = index;
-        self.zoom.monitor_label = zoom::monitor_label_for(index, self.lang());
+        self.zoom.monitor_label = zoom::monitor_label_for(index, lang);
+        self.zoom.monitor_label_lang = Some(lang);
         self.zoom.cursor = cursor;
         self.zoom.pending_cursor = None;
-        self.zoom.last_tick = Some(Instant::now());
         self.zoom.last_sent = None;
         self.zoom.entered = Some(pressed);
         self.zoom.ticks = 0;
-        self.zoom.start_scale = view.scale;
-        self.zoom.max_scale = view.scale;
+        self.zoom.start_scale = view.target;
+        self.zoom.max_scale = view.target;
         self.zoom.zoom_draw_used = false;
         self.zoom.lock_used = false;
+        self.zoom.exiting = false;
+        self.zoom.exiting_since = None;
         self.register_zoom_keys();
-        self.island(self.zoom_island(view.scale));
+        self.island(self.zoom_island(view.target));
         self.emit_state();
         self.emit_zoom();
+        // HUD·섬 초기 발행 뒤에 기준 시각을 찍어 첫 틱 dt가 과도하게 커지지 않게 한다.
+        self.zoom.last_tick = Some(Instant::now());
         // 계측 줄(05 §9): 숫자만. 진입 = 단축키 → 돋보기 첫 그림
         log::info!(
             "mode enter zoom [{} ms] (probe {}, magnifier {}, scale {}, monitors {})",
             ms(pressed.elapsed()).round() as i64,
             probe_ms.round() as i64,
             start_ms.round() as i64,
-            view.scale,
+            view.target,
             layout.monitors.len()
         );
+    }
+
+    /// 사용자 종료(Alt+2·Esc): 이미 `1.0×` 부근이면 즉시 끝내고, 확대 중이면 `1.0×`까지 부드럽게 축소한 뒤 정리한다.
+    fn begin_exit_zoom(&mut self) {
+        if !self.zooming() {
+            self.end_suspended_zoom(false);
+            return;
+        }
+        if self.zoom.exiting {
+            self.end_zoom_internal(true);
+            return;
+        }
+        let already_unit = self.zoom.view.map_or(true, |v| v.scale <= zoom::LIVE_ZOOM_MIN + zoom::EXIT_SCALE_SNAP);
+        if already_unit {
+            self.end_zoom_internal(true);
+            return;
+        }
+        self.zoom.exiting = true;
+        self.zoom.exiting_since = Some(Instant::now());
+        self.zoom.pending_cursor = None;
+        if let Some(ref mut v) = self.zoom.view {
+            v.cancel_enter();
+            v.target = zoom::LIVE_ZOOM_MIN;
+            v.reengage_remaining_sec = 0.0;
+        }
+        self.zoom.last_sent = None;
+        self.ports.notifier.zoom(None);
+        self.island(IslandEvent::new(IslandKind::End, ""));
+        self.zoom.last_tick = Some(Instant::now());
+    }
+
+    /// 부드러운 종료 애니메이션 도중 `Alt+2`를 다시 누르면 종료를 취소하고 현재 배율에서 자연스럽게 다시 확대한다.
+    fn cancel_exit_and_reenter(&mut self) {
+        self.zoom.exiting = false;
+        self.zoom.exiting_since = None;
+        let start_scale = self.settings.get("zoom.startScale").and_then(|v| v.as_f64()).unwrap_or(LIVE_ZOOM_START);
+        let target = if start_scale.is_finite() {
+            start_scale.clamp(zoom::LIVE_ZOOM_MIN, zoom::LIVE_ZOOM_MAX)
+        } else {
+            LIVE_ZOOM_START
+        };
+        if let Some(mut v) = self.zoom.view {
+            v.begin_enter(target);
+            v.pan_state = PanState::Following;
+            self.zoom.max_scale = self.zoom.max_scale.max(v.target);
+            self.zoom.view = Some(v);
+            self.zoom.last_sent = None;
+            self.island(self.zoom_island(v.target));
+            self.emit_zoom();
+            self.zoom.last_tick = Some(Instant::now());
+        }
     }
 
     /// 확대 끝(Alt+2·Esc·잠금·다른 모드 키). 확대 중이 아니면 잔여 일시 정지 상태만 정리한다.
@@ -511,6 +607,8 @@ impl InkService {
             self.end_suspended_zoom(false);
             return;
         }
+        let was_exiting = std::mem::take(&mut self.zoom.exiting);
+        self.zoom.exiting_since = None;
         self.zoom.magnifier.stop();
         self.ports.overlay.set_keep_warm(false);
         self.unregister_zoom_keys();
@@ -533,8 +631,11 @@ impl InkService {
         self.zoom.pending_cursor = None;
         self.zoom.last_tick = None;
         self.zoom.last_sent = None;
-        self.ports.notifier.zoom(None);
-        self.island(IslandEvent::new(IslandKind::End, ""));
+        self.zoom.monitor_label_lang = None;
+        if !was_exiting {
+            self.ports.notifier.zoom(None);
+            self.island(IslandEvent::new(IslandKind::End, ""));
+        }
         if flush_pins {
             self.flush_deferred_pins();
         }
@@ -555,6 +656,21 @@ impl InkService {
             return false;
         };
         let Some(mut view) = self.zoom.view else { return false };
+        if self.zoom.exiting {
+            if self.zoom.exiting_since.is_some_and(|t| t.elapsed() >= EXIT_SAFETY_TIMEOUT) {
+                self.end_zoom_internal(true);
+                return false;
+            }
+            let done = zoom::step_exit_view(&mut view, dt_sec);
+            self.zoom.view = Some(view);
+            self.zoom.ticks += 1;
+            if done {
+                self.end_zoom_internal(true);
+                return false;
+            }
+            let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
+            return self.push_view(session, view, follow);
+        }
         let cursor = self.ports.monitors.cursor();
         // 설정을 바꾸면 바로(R-SET-0)
         let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
@@ -584,6 +700,15 @@ impl InkService {
             return;
         };
         let valid_session = |s: Option<u64>| s.is_none() || s == Some(active_session);
+        if self.zoom.exiting {
+            match input {
+                ZoomInput::Lock { .. } => self.zoom.magnifier.cancel_transition(),
+                ZoomInput::Key { slot } if slot == zoom::ZOOM_EXIT_SLOT => self.end_zoom_internal(true),
+                ZoomInput::Exit { session } if valid_session(session) => self.end_zoom_internal(true),
+                _ => {}
+            }
+            return;
+        }
         match input {
             ZoomInput::Wheel { dy, session, cursor } => {
                 if valid_session(session) {
@@ -625,12 +750,12 @@ impl InkService {
             }
             ZoomInput::Key { slot } => {
                 if slot == zoom::ZOOM_EXIT_SLOT {
-                    self.end_zoom();
+                    self.begin_exit_zoom();
                 }
             }
             ZoomInput::Exit { session } => {
                 if valid_session(session) {
-                    self.end_zoom();
+                    self.begin_exit_zoom();
                 }
             }
         }
@@ -667,6 +792,7 @@ impl InkService {
             return;
         }
         let before = zoom::format_live_scale(view.target);
+        view.cancel_enter();
         view.target = next;
         self.zoom.max_scale = self.zoom.max_scale.max(view.target);
         self.zoom.view = Some(view);
@@ -737,15 +863,22 @@ impl InkService {
 
     /// HUD 상태(바뀐 때만 보낸다).
     pub(crate) fn emit_zoom(&mut self) {
+        if self.zoom.exiting {
+            return;
+        }
         let (Mode::LiveZoom { session, .. }, Some(view)) = (self.mode, self.zoom.view) else { return };
-        let label = zoom::monitor_label_for(self.zoom.monitor_index, self.lang());
-        self.zoom.monitor_label = label.clone();
+        let lang = self.lang();
+        if self.zoom.monitor_label_lang != Some(lang) || self.zoom.monitor_label.is_empty() {
+            self.zoom.monitor_label = zoom::monitor_label_for(self.zoom.monitor_index, lang);
+            self.zoom.monitor_label_lang = Some(lang);
+        }
+        let label = self.zoom.monitor_label.clone();
         let cursor = self.zoom.cursor;
         let dpi = self.zoom.monitor_scale;
         let locked = view.pan_state == PanState::Locked;
         let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
         let cursor_css = if locked || follow == FollowMode::Pointer {
-            // 마우스 위치대로 확대하거나 고정 상태에서는 실제 화면 커서가 놓인 자리 = 핫스폿이다.
+            // 마우스 위치대로 확대하거나 고정 상태에서는 실제 화면 커서가 놓인 자리 = 핫스팟이다.
             let m = view.monitor_bounds;
             m.contains(cursor).then(|| LogicalPoint { x: (cursor.x - m.x) as f64 / dpi, y: (cursor.y - m.y) as f64 / dpi })
         } else {
@@ -757,7 +890,7 @@ impl InkService {
             monitor_id: view.monitor_id,
             monitor_label: label,
             scale: view.scale,
-            scale_label: zoom::format_live_scale(view.scale),
+            scale_label: zoom::format_live_scale(view.target),
             viewport: zoom::viewport(&view),
             cursor_css,
             cursor_style: zoom::normalize_cursor_style(self.settings.str("zoom.cursorStyle")).to_string(),

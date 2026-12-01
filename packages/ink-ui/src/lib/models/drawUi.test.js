@@ -21,6 +21,7 @@ import {
   formatBoardIslandMeta,
   formatBoardIslandText,
   getDrawPaletteSwatches,
+  hasNativeDrawCover,
   isDrawCanvasReady,
   isDrawIslandVariant,
   isPointerLeavingViewport,
@@ -414,4 +415,38 @@ test('CORE-02 · NEW-15: DrawOverlay RevealGate는 rAF 후 drawReady를 보내�
   assert.equal(drawCanvasSrc.includes('releaseDecodedBoardAssets'), false);
   const appSrc = readFileSync(resolve(THIS_DIR, '../../../../../apps/screen-ink/src/App.svelte'), 'utf8');
   assert.match(appSrc, /\{#key drawHere\.session\}/);
+});
+
+test('즉시 판서 시작: 일반 1× 정지 화면 판서는 네이티브 덮개 위에서 즉시 준비되고 확대·복원·칠판은 기존 규칙을 유지한다', () => {
+  assert.equal(hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: false }), true);
+  assert.equal(
+    hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: false, initialView: { s: 1, tx: 0, ty: 0 } }),
+    true,
+  );
+  assert.equal(hasNativeDrawCover({ board: true, zoomLinked: false, restoreOnOpen: false }), false);
+  assert.equal(hasNativeDrawCover({ board: false, zoomLinked: true, restoreOnOpen: false }), false);
+  assert.equal(hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: true }), false);
+  assert.equal(
+    hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: false, initialView: { s: 2, tx: 0, ty: 0 } }),
+    false,
+  );
+  assert.equal(
+    hasNativeDrawCover({ board: false, zoomLinked: false, restoreOnOpen: false, initialView: { s: 1, tx: -10, ty: 0 } }),
+    false,
+  );
+  assert.equal(hasNativeDrawCover(null), false);
+
+  assert.equal(
+    isDrawCanvasReady({ frameUrl: 'http://ink.localhost/frame', hasBgImage: false, nativeCoverReady: true, restorePending: false }),
+    true,
+  );
+  assert.equal(
+    isDrawCanvasReady({ frameUrl: 'http://ink.localhost/frame', hasBgImage: false, nativeCoverReady: true, restorePending: true }),
+    false,
+  );
+
+  const drawCanvasSrc = readFileSync(resolve(THIS_DIR, '../components/DrawCanvas.svelte'), 'utf8');
+  assert.match(drawCanvasSrc, /acquirePooledWebglBg/);
+  assert.match(drawCanvasSrc, /releasePooledWebglBg/);
+  assert.match(DRAW_OVERLAY_SVELTE, /nativeCoverActive=\{nativeCoverReady\}/);
 });

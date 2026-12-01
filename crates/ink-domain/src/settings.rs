@@ -41,6 +41,8 @@ enum Rule {
     IntRange(i64, i64),
     IntSet(&'static [i64]),
     NumSet(&'static [f64]),
+    /// 0.1 단위 실수 구간(10배 정수로 표현: 예 `11..=30` = `1.1..=3.0`)
+    NumRangeTenths(i64, i64),
     Folder,
     Template,
     ExcludedApps,
@@ -121,7 +123,7 @@ fn fields() -> &'static [Field] {
             f("board.recentTemplates", BoardRecent, json!([])),
             f("board.lastLightTemplate", Choice(&LIGHT_BOARD_TEMPLATES), json!("white-dot")),
             f("board.lastDarkTemplate", Choice(&DARK_BOARD_TEMPLATES), json!("black-slate")),
-            f("zoom.startScale", NumSet(&[1.2, 1.5, 1.8, 2.0, 2.5, 3.0]), json!(1.2)),
+            f("zoom.startScale", NumRangeTenths(11, 30), json!(1.2)),
             f("zoom.follow", Choice(&["pointer", "smooth", "instant"]), json!("pointer")),
             f("zoom.crispText", Bool, json!(true)),
             f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
@@ -305,6 +307,27 @@ pub fn validate_for(path: &str, value: &Value, p: Platform, lang: Lang) -> Resul
                 Err(invalid(path, trf(lang, "error.settings.choice", &[("options", &options)])))
             }
         },
+        Rule::NumRangeTenths(lo, hi) => {
+            let valid = value.as_f64().filter(|x| x.is_finite()).and_then(|x| {
+                let scaled = x * 10.0;
+                let rounded = scaled.round();
+                if (scaled - rounded).abs() <= 1e-6 {
+                    let tenths = rounded as i64;
+                    if (*lo..=*hi).contains(&tenths) {
+                        return Some(tenths as f64 / 10.0);
+                    }
+                }
+                None
+            });
+            match valid {
+                Some(norm) => Ok(json!(norm)),
+                None => {
+                    let lo_s = format!("{:.1}", *lo as f64 / 10.0);
+                    let hi_s = format!("{:.1}", *hi as f64 / 10.0);
+                    Err(invalid(path, trf(lang, "error.settings.range", &[("lo", &lo_s), ("hi", &hi_s)])))
+                }
+            }
+        }
         Rule::Folder => match value.as_str() {
             Some(s) if s.chars().count() <= naming::MAX_PATH_CHARS && !s.chars().any(char::is_control) => Ok(json!(s.trim())),
             _ => Err(invalid(path, tr(lang, "error.settings.folder"))),
@@ -744,10 +767,16 @@ mod tests {
         let mut s = Settings::defaults(Platform::Win);
         assert_eq!(s.get("zoom.startScale"), Some(&json!(1.2)));
         assert!(!s.bool("zoom.shareCompat"));
-        for valid in [1.2, 1.5, 1.8, 2.0, 2.5, 3.0] {
+        for valid in [1.1, 1.2, 1.3, 1.5, 1.8, 2.0, 2.5, 2.9, 3.0] {
             assert!(s.set("zoom.startScale", &json!(valid)).is_ok(), "{valid}");
         }
-        assert!(s.set("zoom.startScale", &json!(1.3)).is_err());
+        // 부동소수점 오차(1.1 + 0.2 = 1.3000000000000003)도 0.1 격자로 정규화
+        assert!(s.set("zoom.startScale", &json!(1.1_f64 + 0.2_f64)).is_ok());
+        assert_eq!(s.get("zoom.startScale"), Some(&json!(1.3)));
+        for invalid in [0.5, 1.0, 1.05, 1.25, 3.1, 10.0] {
+            assert!(s.set("zoom.startScale", &json!(invalid)).is_err(), "{invalid}");
+        }
+        assert!(s.set("zoom.startScale", &json!("1.5")).is_err());
         assert_eq!(s.set("zoom.shareCompat", &json!(true)), Ok(json!(false)));
         assert!(s.bool("zoom.shareCompat"));
     }

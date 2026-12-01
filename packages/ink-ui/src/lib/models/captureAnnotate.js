@@ -7,6 +7,7 @@
 
 import { drawItem, resolveInkColor } from '../ink/canvasRender.js';
 import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
+import { paintTextItem } from '../ink/textStyle.js';
 import { itemBBox, withBBox } from '../ink/hitTest.js';
 import {
   CAPTURE_SHARED_TOOL_KEYS,
@@ -281,17 +282,11 @@ export function exportTransform(anchor, rect, scale) {
  */
 function drawBakedTextItem(ctx, item, fallbackFamily) {
   ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = resolveInkColor(item.color, 'frame');
-  const family = sanitizeFontName(item.fontFamily) || fallbackFamily;
-  const weight = normalizeFontWeight(item.fontWeight ?? DEFAULT_FONT_WEIGHT);
-  ctx.font = formatCanvasFont(item.fontSize, family, weight);
-  ctx.textBaseline = 'top';
-  const lh = item.fontSize * TEXT_LINE_HEIGHT;
-  const lead = (lh - item.fontSize) / 2;
-  const lines = String(item.text ?? '').split('\n');
-  for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], item.x, item.y + i * lh + lead);
+  paintTextItem(ctx, item, {
+    resolvedColor: resolveInkColor(item.color, 'frame'),
+    fallbackFamily,
+    alwaysFormatFont: true,
+  });
   ctx.restore();
 }
 

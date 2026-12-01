@@ -7,7 +7,7 @@
 
 use crate::zoom_policy;
 use windows::core::Interface;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_SRV_DIMENSION_TEXTURE2D};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE,
@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION_IDENTITY, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
     IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTPUT_DESC,
 };
@@ -114,6 +114,27 @@ pub(crate) fn find_adapter_and_output(hmon: HMONITOR) -> Result<(IDXGIAdapter1, 
         }
         Err("matching dxgi output for hmonitor not found".into())
     }
+}
+
+fn luid_key(luid: LUID) -> i64 {
+    ((luid.HighPart as i64) << 32) | (luid.LowPart as u64 as i64)
+}
+
+pub(crate) fn adapter_luid_of_device(device: &ID3D11Device) -> Option<i64> {
+    let dxgi_dev: IDXGIDevice = device.cast().ok()?;
+    // SAFETY: 유효한 IDXGIDevice에서 부모 어댑터와 설명을 조회한다.
+    unsafe {
+        let adapter: IDXGIAdapter = dxgi_dev.GetAdapter().ok()?;
+        let desc = adapter.GetDesc().ok()?;
+        Some(luid_key(desc.AdapterLuid))
+    }
+}
+
+pub(crate) fn adapter_luid_for_monitor(hmon: HMONITOR) -> Option<i64> {
+    let (adapter, _, _) = find_adapter_and_output(hmon).ok()?;
+    // SAFETY: 유효한 IDXGIAdapter1에서 어댑터 LUID를 조회한다.
+    let desc = unsafe { adapter.GetDesc1() }.ok()?;
+    Some(luid_key(desc.AdapterLuid))
 }
 
 pub(crate) struct MonitorDevice {

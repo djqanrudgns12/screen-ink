@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readDrawFrame } from './drawFrame.js';
+import { primeDrawFrameListener, readDrawFrame } from './drawFrame.js';
 
 test('세션이 끝난 뒤 비트맵이 도착해도 공유 버퍼와 비트맵을 한 번씩 놓는다', async (t) => {
   const webview = new EventTarget();
@@ -109,4 +109,56 @@ test('DZ-14-B: bgra8 크기 불일치·오버플로·음수 크기는 거부한�
   assert.equal(bad.toCanvasSource(() => {
     throw new Error('should not allocate canvas for truncated raw-bgra');
   }), null);
+});
+
+test('primeDrawFrameListener는 선행 푸시된 bgra8 프레임을 즉시 복사·해제하고 readDrawFrame에서 0-IPC로 소비한다', async (t) => {
+  const webview = new EventTarget();
+  const released = [];
+  webview.releaseBuffer = (buffer) => released.push(buffer);
+  globalThis.chrome = { webview };
+  t.after(() => {
+    delete globalThis.chrome;
+  });
+
+  const unprime = primeDrawFrameListener();
+  t.after(() => unprime());
+
+  // 1) readDrawFrame 호출 전에 도착한 세션 42 프레임이 즉시 복사·releaseBuffer된다
+  const earlyBuf = new Uint8Array([11, 22, 33, 255]).buffer;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 42, width: 1, height: 1, format: 'bgra8' },
+      getBuffer: () => earlyBuf,
+    }),
+  );
+  assert.deepEqual(released, [earlyBuf]);
+
+  const request = t.mock.fn(async () => {});
+  const img = /** @type {any} */ (await readDrawFrame(42, new AbortController().signal, request));
+  assert.equal(request.mock.callCount(), 0, '스태시된 프레임은 IPC request 없이 즉시 소비');
+  assert.ok(img && img.kind === 'raw-bgra');
+  assert.deepEqual(Array.from(img.data), [11, 22, 33, 255]);
+
+  // 2) 이전 세션(43)의 남은 스태시는 새 세션(44) 진입 시 폐기되고 request()를 정상 호출한다
+  const staleBuf = new Uint8Array([1, 2, 3, 255]).buffer;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 43, width: 1, height: 1, format: 'bgra8' },
+      getBuffer: () => staleBuf,
+    }),
+  );
+  const freshBuf = new Uint8Array([44, 55, 66, 255]).buffer;
+  const req44 = t.mock.fn(async () => {
+    webview.dispatchEvent(
+      Object.assign(new Event('sharedbufferreceived'), {
+        additionalData: { session: 44, width: 1, height: 1, format: 'bgra8' },
+        getBuffer: () => freshBuf,
+      }),
+    );
+  });
+  const img44 = /** @type {any} */ (await readDrawFrame(44, new AbortController().signal, req44));
+  assert.equal(req44.mock.callCount(), 1);
+  assert.deepEqual(Array.from(img44.data), [44, 55, 66, 255]);
+  // 활성 세션(44) 수신 중 prime 리스너가 중복 releaseBuffer하지 않았는지 확인
+  assert.equal(released.filter((b) => b === freshBuf).length, 1);
 });

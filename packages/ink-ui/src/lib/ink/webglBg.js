@@ -735,22 +735,52 @@ export function createWebglBg(canvas, hooks = {}) {
     return null;
   }
 
+  let activeHooks = hooks ?? {};
+
   /** @param {Event} e */
   function handleContextLost(e) {
     e.preventDefault();
     lost = true;
     uploadedImage = null;
     failedImages = new WeakSet();
-    hooks.onContextLost?.();
+    activeHooks.onContextLost?.();
   }
 
   function handleContextRestored() {
     lost = !initResources();
-    if (!lost) hooks.onContextRestored?.();
+    if (!lost) activeHooks.onContextRestored?.();
   }
 
   canvas.addEventListener('webglcontextlost', handleContextLost);
   canvas.addEventListener('webglcontextrestored', handleContextRestored);
+
+  /** @param {{ onContextLost?: () => void, onContextRestored?: () => void }} [nextHooks] */
+  function setHooks(nextHooks = {}) {
+    activeHooks = nextHooks ?? {};
+  }
+
+  function isLost() {
+    return lost || !gl || gl.isContextLost();
+  }
+
+  /**
+   * 셰이더 프로그램·WebGL2 컨텍스트는 유지하면서 직전 세션의 대형 텍스처와 드로잉 버퍼 VRAM만 1×1로 비운다.
+   */
+  function releaseFrame() {
+    uploadedImage = null;
+    failedImages = new WeakSet();
+    texSize = { w: 0, h: 0 };
+    if (gl && !lost && !gl.isContextLost() && tex) {
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      } catch {
+        // 컨텍스트가 막 손실된 경우 무시
+      }
+    }
+    canvas.width = 1;
+    canvas.height = 1;
+  }
 
   /**
    * @param {{ image: any, view: { s: number, tx: number, ty: number }, docSize: { w: number, h: number }, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, swizzleBgra?: boolean, crispText?: boolean }} o
@@ -838,6 +868,7 @@ export function createWebglBg(canvas, hooks = {}) {
   }
 
   function destroy() {
+    activeHooks = {};
     canvas.removeEventListener('webglcontextlost', handleContextLost);
     canvas.removeEventListener('webglcontextrestored', handleContextRestored);
     releaseGlObjects();
@@ -855,6 +886,93 @@ export function createWebglBg(canvas, hooks = {}) {
 
   return {
     render,
+    setHooks,
+    releaseFrame,
+    isLost,
     destroy,
   };
+}
+
+/** @type {{ canvas: HTMLCanvasElement, renderer: NonNullable<ReturnType<typeof createWebglBg>> } | null} */
+let pooledWebglBg = null;
+
+/**
+ * 오버레이 유휴 시점에 WebGL2 컨텍스트와 셰이더 프로그램을 1회 미리 컴파일해 풀에 담아 둔다.
+ * @param {() => HTMLCanvasElement} [createCanvasEl]
+ * @returns {boolean}
+ */
+export function prewarmWebglBg(createCanvasEl) {
+  if (pooledWebglBg) {
+    if (!pooledWebglBg.renderer.isLost()) return true;
+    pooledWebglBg.renderer.destroy();
+    pooledWebglBg = null;
+  }
+  const canvas =
+    createCanvasEl?.() ??
+    (typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: 1, height: 1 }) : null);
+  if (!canvas) return false;
+  const renderer = createWebglBg(canvas);
+  if (!renderer) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return false;
+  }
+  pooledWebglBg = { canvas, renderer };
+  return true;
+}
+
+/**
+ * 풀에 예열된 WebGL2 캔버스·렌더러가 있으면 즉시 꺼내고, 없으면 새로 만든다.
+ * @param {{ onContextLost?: () => void, onContextRestored?: () => void }} [hooks]
+ * @param {() => HTMLCanvasElement} [createCanvasEl]
+ */
+export function acquirePooledWebglBg(hooks = {}, createCanvasEl) {
+  if (pooledWebglBg) {
+    const entry = pooledWebglBg;
+    pooledWebglBg = null;
+    if (!entry.renderer.isLost()) {
+      entry.renderer.setHooks(hooks);
+      return entry;
+    }
+    entry.renderer.destroy();
+  }
+  const canvas =
+    createCanvasEl?.() ??
+    (typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: 1, height: 1 }) : null);
+  if (!canvas) return null;
+  const renderer = createWebglBg(canvas, hooks);
+  if (!renderer) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return null;
+  }
+  return { canvas, renderer };
+}
+
+/**
+ * 세션이 끝난 WebGL2 렌더러의 대형 텍스처·버퍼만 비우고 풀로 되돌려 다음 진입의 셰이더 재컴파일을 없앤다.
+ * @param {{ canvas: HTMLCanvasElement, renderer: NonNullable<ReturnType<typeof createWebglBg>> } | null | undefined} entry
+ */
+export function releasePooledWebglBg(entry) {
+  if (!entry) return;
+  try {
+    entry.canvas.remove?.();
+  } catch {
+    // DOM 외 테스트 캔버스
+  }
+  entry.renderer.setHooks({});
+  if (!entry.renderer.isLost() && !pooledWebglBg) {
+    entry.renderer.releaseFrame();
+    pooledWebglBg = entry;
+    return;
+  }
+  entry.renderer.destroy();
+}
+
+/** 테스트·정리용으로 풀에 남은 WebGL2 리소스를 완전히 해제한다. */
+export function disposePooledWebglBg() {
+  if (!pooledWebglBg) return;
+  const entry = pooledWebglBg;
+  pooledWebglBg = null;
+  entry.renderer.destroy();
 }

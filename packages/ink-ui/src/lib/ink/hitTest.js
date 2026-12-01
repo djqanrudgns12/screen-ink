@@ -312,6 +312,20 @@ export function topItemAt(items, x, y, tol) {
 }
 
 /**
+ * 점 아래 맨 위 글자 항목의 인덱스(없으면 -1). 글자 도구 직접 조작 시 배경 획에 가리지 않게 텍스트만 판정한다.
+ * @param {ReadonlyArray<Item>} items
+ * @param {number} x
+ * @param {number} y
+ * @param {number} tol
+ */
+export function topTextItemAt(items, x, y, tol) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === 'text' && hitItemAtPoint(items[i], x, y, tol)) return i;
+  }
+  return -1;
+}
+
+/**
  * 끌어 고르기 사각형과 겹치는 항목 id.
  * @param {ReadonlyArray<Item>} items
  * @param {Rect} rect
