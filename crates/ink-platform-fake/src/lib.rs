@@ -27,7 +27,7 @@ pub struct FakeHotkeys(pub Arc<Mutex<HotkeyBook>>);
 
 impl HotkeyRegistry for FakeHotkeys {
     fn register(&mut self, slot: &str, accelerator: &str) -> Result<(), HotkeyError> {
-        let mut b = self.0.lock().unwrap();
+        let mut b = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if b.taken.contains(accelerator) {
             return Err(HotkeyError::Taken);
         }
@@ -39,7 +39,7 @@ impl HotkeyRegistry for FakeHotkeys {
     }
 
     fn unregister(&mut self, accelerator: &str) {
-        self.0.lock().unwrap().registered.remove(accelerator);
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).registered.remove(accelerator);
     }
 }
 
@@ -672,7 +672,7 @@ impl ink_app::PinHost for FakePins {
         }
     }
 
-    fn apply_fit(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), show: bool) {
+    fn apply_fit(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), show: bool, _provisional: bool) {
         let mut b = self.0.lock().unwrap();
         if let Some((_, w, h)) = b.open.get(&id).copied() {
             b.open.insert(id, (rect, w, h));

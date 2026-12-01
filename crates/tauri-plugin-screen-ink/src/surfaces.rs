@@ -258,11 +258,31 @@ pub struct TauriWindowCatalog<R: Runtime> {
     app: AppHandle<R>,
     inner: Box<dyn WindowCatalog>,
     store: SelfLayoutStore,
+    main_thread: std::thread::ThreadId,
+    last_surfaces: Arc<Mutex<SurfaceSnapshot>>,
 }
 
 impl<R: Runtime> TauriWindowCatalog<R> {
     pub fn new(app: AppHandle<R>, inner: Box<dyn WindowCatalog>, store: SelfLayoutStore) -> Self {
-        Self { app, inner, store }
+        Self {
+            app,
+            inner,
+            store,
+            main_thread: std::thread::current().id(),
+            last_surfaces: Arc::new(Mutex::new(SurfaceSnapshot::default())),
+        }
+    }
+
+    fn on_main_thread(&self) -> bool {
+        let same = std::thread::current().id() == self.main_thread;
+        #[cfg(target_os = "macos")]
+        {
+            same && ink_platform_macos::freeze::on_main_thread()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            same
+        }
     }
 }
 
@@ -276,6 +296,12 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
     }
 
     fn surfaces(&self) -> SurfaceSnapshot {
+        // 비-메인 스레드 호출은 Tauri/tao getter에서 이벤트 루프 재진입 교착을 일으키므로 즉시 차단하고 직전 스냅숏을 돌려준다(CORE-01/NEW-01).
+        if !self.on_main_thread() {
+            debug_assert!(false, "TauriWindowCatalog::surfaces() must run on main thread");
+            log::error!("TauriWindowCatalog::surfaces() called off main thread; returning cached snapshot");
+            return self.last_surfaces.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        }
         #[cfg(target_os = "macos")]
         sync_macos_app_surfaces(&self.app);
 
@@ -327,7 +353,9 @@ impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
             });
         }
         self.store.record_handles(handle_pairs);
-        SurfaceSnapshot { records }
+        let snap = SurfaceSnapshot { records };
+        *self.last_surfaces.lock().unwrap_or_else(|e| e.into_inner()) = snap.clone();
+        snap
     }
 
     fn self_dom(&self, window: u64, expected_frame: PhysRect) -> Vec<SelfDomNode> {

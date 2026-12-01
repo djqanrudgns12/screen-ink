@@ -298,8 +298,8 @@ pub trait PinHost: Send {
     }
     /// 모니터 분리/숨김 해제 뒤 화면 밖으로 나간 핀을 가장 가까운 모니터 work 안으로 구조한다.
     fn rescue(&mut self, _layout: &MonitorLayout) {}
-    /// 텍스트 핀 실측 크기 반영 후 배치·표시한다(보류 중이면 배치만).
-    fn apply_fit(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _show: bool) {}
+    /// 텍스트 핀 실측 크기 반영 후 배치·표시한다(보류 중이면 배치만; `provisional = true`면 800ms 임시 배치).
+    fn apply_fit(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _show: bool, _provisional: bool) {}
     /// 테마·프레임 변경 후 현재 위치·배율을 유지한 채 새 논리 크기로 제자리 리플로우한다.
     fn apply_reflow(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _layout_rev: u64) {}
     /// 8방향 드래그 리사이즈 또는 100% 크기 원복 후 핀 창 크기·위치를 반영한다.

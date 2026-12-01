@@ -33,7 +33,7 @@ pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;
 pub use service::{
     HotkeyOutcome, ImportPreview, InkService, StartupWizardTrigger, WindowLayoutSave, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET, ACTION_FKEY_VERIFY, ACTION_PERM_AX,
-    ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN, PAUSE_SLOT,
+    ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN, DELAY_CANCEL_SLOT, PAUSE_SLOT,
 };
 pub use state::{
     CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind,

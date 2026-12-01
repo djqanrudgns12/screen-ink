@@ -83,9 +83,12 @@ impl InkService {
 
     /// 지금 화면을 찍어 F1 확정과 같은 길(`finish_with`)로 — 잠깐 스냅숏을 쥐었다가 버린다.
     fn capture_rect_now(&mut self, rect: PhysRect, layout: MonitorLayout, quick_policy: bool, source: CaptureToastSource) {
+        self.cancel_delay_quiet();
         self.clear_discarded_capture();
         self.prepare_overlays();
         self.ports.overlay.cancel_afterimage();
+        // macOS `APP_SURFACE_WINDOW_IDS`가 항상 최신 상태로 제외·포함되도록 캡처보다 먼저 호출한다(CORE-05/NEW-02).
+        let surfaces = self.ports.windows.surfaces();
         let frames = match self.ports.screen.capture(&layout) {
             Ok(f) if !f.is_empty() => f,
             Err(e) if e.starts_with(NO_SCREEN_PERMISSION) => {
@@ -103,7 +106,6 @@ impl InkService {
         };
         self.cap.cursor = self.ports.screen.cursor_sprite();
         let raw = self.ports.windows.windows();
-        let surfaces = self.ports.windows.surfaces();
         let excluded: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &excluded, &surfaces, false);
         let cursor = self.ports.monitors.cursor();
@@ -131,10 +133,8 @@ impl InkService {
 
     /// `Alt+F1`: 3·5·10초(`capture.delay`) 뒤 F1. 카운트다운 중 같은 키 = 취소.
     pub fn toggle_delay(&mut self) {
-        if self.rec.delay.take().is_some() {
-            self.release_delay_esc();
-            self.island(IslandEvent::new(IslandKind::End, ""));
-            self.island(IslandEvent::new(IslandKind::Info, self.t("island.delay.cancelled")));
+        if self.rec.delay.is_some() {
+            self.cancel_delay_with_notice();
             return;
         }
         if self.secure_blocked() {
@@ -150,8 +150,25 @@ impl InkService {
         self.island(self.delay_island(secs));
     }
 
-    /// 사용자 결정: 카운트다운 동안만 Esc를 전역으로 잡는다(실시간 확대 `z-exit`와 같은 방식). 칸은 `delay` —
-    /// Esc와 Alt+F1이 같은 칸으로 들어와 둘 다 취소가 된다. 다른 앱이 Esc를 쥐고 있으면 Alt+F1로만 취소.
+    pub(crate) fn cancel_delay_quiet(&mut self) {
+        let had_delay = self.rec.delay.take().is_some();
+        self.release_delay_esc();
+        if had_delay {
+            self.island(IslandEvent::new(IslandKind::End, ""));
+        }
+    }
+
+    pub(crate) fn cancel_delay_with_notice(&mut self) {
+        let had_delay = self.rec.delay.take().is_some();
+        self.release_delay_esc();
+        if had_delay {
+            self.island(IslandEvent::new(IslandKind::End, ""));
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.delay.cancelled")));
+        }
+    }
+
+    /// 사용자 결정: 카운트다운 동안만 Esc를 전용 임시 칸으로 전역 점유한다(게이트 이전 처리).
+    /// 이미 사용자가 바인딩한 전역 키와 겹치면 중복 등록하지 않고 기존 칸 경로로 처리한다.
     fn hold_delay_esc(&mut self) {
         let combo = self.settings.shortcut("c-cancel").to_string();
         let combo = if combo.is_empty() { "Esc".to_string() } else { combo };
@@ -159,13 +176,13 @@ impl InkService {
         if self.registered.values().any(|a| *a == accel) {
             return;
         }
-        match self.ports.hotkeys.register("delay", &accel) {
+        match self.ports.hotkeys.register(crate::service::DELAY_CANCEL_SLOT, &accel) {
             Ok(()) => self.rec.delay_esc = Some(accel),
             Err(e) => log::info!("delay cancel key not registered: {e}"),
         }
     }
 
-    fn release_delay_esc(&mut self) {
+    pub(crate) fn release_delay_esc(&mut self) {
         if let Some(accel) = self.rec.delay_esc.take() {
             self.ports.hotkeys.unregister(&accel);
         }

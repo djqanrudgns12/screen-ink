@@ -2318,7 +2318,7 @@ impl InkService {
             rec.fit_stage = next_stage;
             rec.deferred_show = existing.visible && suspended;
         }
-        self.ports.pins.apply_fit(id, rect_phys, (fit_w, fit_h), show);
+        self.ports.pins.apply_fit(id, rect_phys, (fit_w, fit_h), show, provisional);
     }
 
     /// 8방향 드래그 리사이즈 확정 결과를 서비스 상태 원본에 반영한다(`natural_logical`은 불변 유지).

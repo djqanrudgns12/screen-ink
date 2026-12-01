@@ -16,7 +16,7 @@ serde_json.workspace = true
 
 # 좌표 변환(`coords`)은 순수 코드라 모든 OS에서 컴파일·시험한다. 나머지는 맥에서만.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 libc = "0.2"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSValue", "NSGeometry", "NSDictionary", "NSData", "NSError", "NSURL", "NSNotification", "NSOperation", "NSProcessInfo", "NSThread", "NSEnumerator", "NSDistributedNotificationCenter", "NSUserDefaults", "NSObject", "block2"] }

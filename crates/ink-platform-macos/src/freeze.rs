@@ -89,6 +89,9 @@ impl Layers {
 
     /// 판 크기와 그림(None = 비우기). 암묵 애니메이션 없이.
     fn set_image(&mut self, w: f64, h: f64, img: Option<&CGImage>) {
+        if !w.is_finite() || !h.is_finite() || w < 0.0 || h < 0.0 || w > 100_000.0 || h > 100_000.0 {
+            return;
+        }
         self.size = (w, h);
         let full = cg(RectF::new(0.0, 0.0, w, h));
         quiet(|| {
@@ -114,10 +117,16 @@ impl Layers {
     /// 밝게 둘 자리(왼쪽 위 원점 포인트). None = 전체 어둡게.
     fn hole(&self, hole: Option<RectF>) {
         let (w, h) = self.size;
+        if !w.is_finite() || !h.is_finite() || w < 0.0 || h < 0.0 {
+            return;
+        }
         quiet(|| {
             for (d, r) in self.dims.iter().zip(around(w, h, hole)) {
-                // 왼쪽 위 원점 → 층의 왼쪽 아래 원점(같은 뒤집기 식)
-                d.setFrame(cg(cocoa_to_cg(r, h)));
+                let c = cocoa_to_cg(r, h);
+                if c.x.is_finite() && c.y.is_finite() && c.w.is_finite() && c.h.is_finite() && c.w >= 0.0 && c.h >= 0.0 {
+                    // 왼쪽 위 원점 → 층의 왼쪽 아래 원점(같은 뒤집기 식)
+                    d.setFrame(cg(c));
+                }
             }
         });
     }
@@ -197,22 +206,24 @@ pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra:
     let Some(img) = capture::take_image(monitor, w, h).or_else(|| pixels::image_from_bgra(w, h, bgra)) else { return false };
     let t = std::time::Instant::now();
     let ms = |a: std::time::Instant| a.elapsed().as_secs_f64() * 1000.0;
-    PANELS.with_borrow_mut(|panels| {
-        let p = panels.entry(monitor).or_insert_with(|| make(mtm));
-        p.screen = Some(s);
-        p.window.setFrame_display(frame, false);
-        let framed = ms(t);
-        p.layers.set_scale(s.scale);
-        p.layers.set_image(s.pt.w, s.pt.h, Some(&img));
-        p.layers.hole(highlight.map(|r| s.local_to_pt(r)));
-        let layered = ms(t);
-        // 층 변경을 지금 창 서버로 보낸 뒤 앞으로(첫 그림부터 정지 화면이 보이게)
-        CATransaction::flush();
-        let flushed = ms(t);
-        p.window.orderFrontRegardless();
-        log::debug!("freeze monitor {monitor}: frame {framed:.1}, layers {layered:.1}, flush {flushed:.1}, front {:.1} ms", ms(t));
-    });
-    true
+    crate::guard::objc_guard("freeze::show", || {
+        PANELS.with_borrow_mut(|panels| {
+            let p = panels.entry(monitor).or_insert_with(|| make(mtm));
+            p.screen = Some(s);
+            p.window.setFrame_display(frame, false);
+            let framed = ms(t);
+            p.layers.set_scale(s.scale);
+            p.layers.set_image(s.pt.w, s.pt.h, Some(&img));
+            p.layers.hole(highlight.map(|r| s.local_to_pt(r)));
+            let layered = ms(t);
+            // 층 변경을 지금 창 서버로 보낸 뒤 앞으로(첫 그림부터 정지 화면이 보이게)
+            CATransaction::flush();
+            let flushed = ms(t);
+            p.window.orderFrontRegardless();
+            log::debug!("freeze monitor {monitor}: frame {framed:.1}, layers {layered:.1}, flush {flushed:.1}, front {:.1} ms", ms(t));
+        });
+    })
+    .is_some()
 }
 
 /// 강조(밝게 뚫기)를 옮긴다. `rect`는 모니터 기준 물리 px.

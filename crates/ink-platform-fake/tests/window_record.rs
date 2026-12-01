@@ -177,9 +177,13 @@ fn f2_400ms_두번_활성창_및_바로캡처_4종() {
     assert!(!w.is_registered(&esc), "끝나면 Esc를 놓는다");
     s.end_capture();
 
-    // 카운트다운 중 Esc(어댑터가 칸 delay로 넘김)·같은 키 = 취소
+    // 카운트다운 중 Esc(전용 임시 칸 DELAY_CANCEL_SLOT)·같은 키 = 취소
     s.on_hotkey("delay");
-    assert_eq!(w.hotkeys.0.lock().unwrap().registered.get(&esc).map(String::as_str), Some("delay"));
+    assert_eq!(w.hotkeys.0.lock().unwrap().registered.get(&esc).map(String::as_str), Some(ink_app::DELAY_CANCEL_SLOT));
+    s.on_hotkey(ink_app::DELAY_CANCEL_SLOT);
+    assert_eq!(w.last_island().unwrap().text, "지연 캡처를 취소했어요");
+    assert!(!w.is_registered(&esc));
+    s.on_hotkey("delay");
     s.on_hotkey("delay");
     assert_eq!(w.last_island().unwrap().text, "지연 캡처를 취소했어요");
     assert!(!w.is_registered(&esc));

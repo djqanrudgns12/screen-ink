@@ -108,6 +108,7 @@ const LEGACY_DIR: &str = "screen-ink";
 const EVT_STATE: &str = "screen-ink://state";
 const EVT_ISLAND: &str = "screen-ink://island";
 const EVT_ISLAND_DOCK: &str = "screen-ink://island-dock";
+const EVT_ISLAND_GEN: &str = "screen-ink://island-gen";
 const EVT_CAPTURE_TOAST: &str = "screen-ink://capture-toast";
 const EVT_CAPTURE_TOAST_DIALOG: &str = "screen-ink://capture-toast-dialog";
 const EVT_CAPTURE: &str = "screen-ink://capture";
@@ -467,7 +468,8 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             *self.last_mode_variant.lock().unwrap_or_else(|e| e.into_inner()) = None;
             *self.last_island_state.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if self.capture_island_rect.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
-                self.app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst);
+                let g = self.app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = self.app.emit_to(ISLAND, EVT_ISLAND_GEN, g);
             }
         } else {
             let was_mode_active = if event.kind == IslandKind::Mode {
@@ -1031,6 +1033,7 @@ fn cursor_island_placement<R: Runtime>(_app: &AppHandle<R>, avoid: Option<PhysRe
 
 fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_open: bool) {
     let gen = app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = app.emit_to(ISLAND, EVT_ISLAND_GEN, gen);
     #[cfg(windows)]
     {
         // SetWindowPos는 WebView2 창 절차에 재진입한다. 서비스 잠금을 놓은 다음 창을 옮긴다.
@@ -1068,6 +1071,21 @@ fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_op
         tokio::time::sleep(ISLAND_FALLBACK).await;
         hide_island_at(&app, gen);
     });
+}
+
+/// `"island.hidden"` 요청을 세대 CAS로 판정한다(매칭 시 증가된 새 세대 반환, 구세대 요청이면 `None`).
+fn resolve_island_hidden_cas(gen_state: &AtomicU64, expected: Option<u64>) -> Option<u64> {
+    if let Some(exp) = expected {
+        match gen_state.compare_exchange(exp, exp + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(prev) => Some(prev + 1),
+            Err(cur) => {
+                log::debug!("island.hidden stale ignored: ui_gen={exp} current_gen={cur}");
+                None
+            }
+        }
+    } else {
+        Some(gen_state.fetch_add(1, Ordering::SeqCst) + 1)
+    }
 }
 
 fn hide_island_at<R: Runtime>(app: &AppHandle<R>, generation: u64) {
@@ -4346,9 +4364,10 @@ async fn run<R: Runtime>(
             }).map_err(|e| e.to_string())?;
         }
         "island.hidden" => {
-            log::debug!("island hidden by ui");
-            let generation = app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
-            hide_island_at(&app, generation);
+            if let Some(next_gen) = resolve_island_hidden_cas(&app.state::<IslandGen>().0, id) {
+                log::debug!("island hidden by ui (gen -> {next_gen})");
+                hide_island_at(&app, next_gen);
+            }
         }
         "captureToast.hidden" => {
             if let Some(st) = app.try_state::<CaptureToastState>() {
@@ -6146,5 +6165,16 @@ mod tests {
         let _ = s.on_left_up(t0, rect, false);
         assert!(matches!(s.on_left_down(t0 + Duration::from_millis(120)), TrayClickAction::OpenSettings));
         assert!(matches!(s.on_left_double_click(t0 + Duration::from_millis(122)), TrayClickAction::None));
+    }
+
+    #[test]
+    fn 섬_숨김_세대_cas는_구세대_늦은_요청을_거부하고_일치_세대만_통과시킨다() {
+        let g = AtomicU64::new(5);
+        assert_eq!(resolve_island_hidden_cas(&g, Some(4)), None);
+        assert_eq!(g.load(Ordering::SeqCst), 5);
+        assert_eq!(resolve_island_hidden_cas(&g, Some(5)), Some(6));
+        assert_eq!(g.load(Ordering::SeqCst), 6);
+        assert_eq!(resolve_island_hidden_cas(&g, Some(5)), None);
+        assert_eq!(resolve_island_hidden_cas(&g, None), Some(7));
     }
 }

@@ -71,6 +71,11 @@ fn window<'a>(ns_window: *mut c_void) -> Option<&'a AnyObject> {
     unsafe { (ns_window as *const AnyObject).as_ref() }
 }
 
+fn finite_ns_rect(x: f64, y: f64, w: f64, h: f64) -> Option<NSRect> {
+    let r = crate::coords::finite_rect(x, y, w, h)?;
+    Some(NSRect::new(NSPoint::new(r.x, r.y), NSSize::new(r.w, r.h)))
+}
+
 /// 패널·층·Space 동작·그림자를 역할에 맞춘다(생성 시점에 이미 `TaoPanel`이어야 하며 `object_setClass`는 쓰지 않는다).
 pub fn configure(ns_window: *mut c_void, role: Role) {
     if MainThreadMarker::new().is_none() {
@@ -78,57 +83,61 @@ pub fn configure(ns_window: *mut c_void, role: Role) {
         return;
     }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: Objective-C 공개 메서드(isKindOfClass: / setLevel: / setCollectionBehavior: / setHasShadow: / setHidesOnDeactivate:), 메인 스레드.
-    let is_panel: Bool = unsafe { msg_send![w, isKindOfClass: NSPanel::class()] };
-    if !is_panel.as_bool() {
-        log::error!(
-            "configure({role:?}) expected NSPanel (TaoPanel), got {:?} — check tabbing_identifier sentinel",
-            w.class().name()
-        );
-    }
-    let level = match role {
-        Role::Overlay => overlay_level(),
-        Role::ZoomHud | Role::Island => island_level(),
-        Role::Popover | Role::RecordFrame => POPOVER_LEVEL,
-        Role::Pin => PIN_LEVEL,
-        Role::PinToolbar => PIN_TOOLBAR_LEVEL,
-    };
-    let has_shadow = role == Role::Popover;
-    // SAFETY: NSWindow 공개 메서드, 인자 형식은 NSInteger·NSUInteger·BOOL.
-    unsafe {
-        let _: () = msg_send![w, setLevel: level];
-        let _: () = msg_send![w, setCollectionBehavior: ALL_SPACES];
-        let _: () = msg_send![w, setHasShadow: has_shadow];
-        let _: () = msg_send![w, setHidesOnDeactivate: false];
-    }
+    crate::guard::objc_guard("window::configure", || {
+        // SAFETY: Objective-C 공개 메서드(isKindOfClass: / setLevel: / setCollectionBehavior: / setHasShadow: / setHidesOnDeactivate:), 메인 스레드.
+        let is_panel: Bool = unsafe { msg_send![w, isKindOfClass: NSPanel::class()] };
+        if !is_panel.as_bool() {
+            log::error!(
+                "configure({role:?}) expected NSPanel (TaoPanel), got {:?} — check tabbing_identifier sentinel",
+                w.class().name()
+            );
+        }
+        let level = match role {
+            Role::Overlay => overlay_level(),
+            Role::ZoomHud | Role::Island => island_level(),
+            Role::Popover | Role::RecordFrame => POPOVER_LEVEL,
+            Role::Pin => PIN_LEVEL,
+            Role::PinToolbar => PIN_TOOLBAR_LEVEL,
+        };
+        let has_shadow = role == Role::Popover;
+        // SAFETY: NSWindow 공개 메서드, 인자 형식은 NSInteger·NSUInteger·BOOL.
+        unsafe {
+            let _: () = msg_send![w, setLevel: level];
+            let _: () = msg_send![w, setCollectionBehavior: ALL_SPACES];
+            let _: () = msg_send![w, setHasShadow: has_shadow];
+            let _: () = msg_send![w, setHidesOnDeactivate: false];
+        }
+    });
 }
 
 /// Class A 창(`ink-settings`, `ink-popover`)에 네이티브 투명 배경·레이어 라운드 클립·네이티브 그림자를 적용한다.
 /// AppKit이 소유한 `contentView` 레이어는 교체하지 않고 속성만 조정한다.
 pub fn configure_native_chrome(ns_window: *mut c_void, corner_radius: f64) {
-    if MainThreadMarker::new().is_none() {
+    if MainThreadMarker::new().is_none() || !corner_radius.is_finite() || corner_radius < 0.0 {
         return;
     }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: AppKit NSWindow·NSColor·NSView·CALayer 공개 메서드(메인 스레드).
-    unsafe {
-        let clear: *mut AnyObject = msg_send![objc2::class!(NSColor), clearColor];
-        let _: () = msg_send![w, setOpaque: false];
-        if !clear.is_null() {
-            let _: () = msg_send![w, setBackgroundColor: clear];
-        }
-        let _: () = msg_send![w, setHasShadow: true];
-        let cv: *mut AnyObject = msg_send![w, contentView];
-        if !cv.is_null() {
-            let _: () = msg_send![cv, setWantsLayer: true];
-            let layer: *mut AnyObject = msg_send![cv, layer];
-            if !layer.is_null() {
-                let _: () = msg_send![layer, setCornerRadius: corner_radius];
-                let _: () = msg_send![layer, setMasksToBounds: true];
+    crate::guard::objc_guard("window::configure_native_chrome", || {
+        // SAFETY: AppKit NSWindow·NSColor·NSView·CALayer 공개 메서드(메인 스레드).
+        unsafe {
+            let clear: *mut AnyObject = msg_send![objc2::class!(NSColor), clearColor];
+            let _: () = msg_send![w, setOpaque: false];
+            if !clear.is_null() {
+                let _: () = msg_send![w, setBackgroundColor: clear];
             }
+            let _: () = msg_send![w, setHasShadow: true];
+            let cv: *mut AnyObject = msg_send![w, contentView];
+            if !cv.is_null() {
+                let _: () = msg_send![cv, setWantsLayer: true];
+                let layer: *mut AnyObject = msg_send![cv, layer];
+                if !layer.is_null() {
+                    let _: () = msg_send![layer, setCornerRadius: corner_radius];
+                    let _: () = msg_send![layer, setMasksToBounds: true];
+                }
+            }
+            let _: () = msg_send![w, invalidateShadow];
         }
-        let _: () = msg_send![w, invalidateShadow];
-    }
+    });
 }
 
 /// 크기·배율·테두리 반경이 바뀐 뒤 네이티브 창 그림자 윤곽을 다시 계산한다.
@@ -164,11 +173,13 @@ pub fn exclude_from_capture(ns_window: *mut c_void) -> bool {
 pub fn place(ns_window: *mut c_void, space: &Space, bounds: PhysRect) -> bool {
     let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
     let Some(frame) = space.screen_of(bounds).and_then(|s| screen_frame(mtm, s)) else { return false };
-    // SAFETY: NSWindow 공개 메서드.
-    unsafe {
-        let _: () = msg_send![w, setFrame: frame, display: false];
-    }
-    true
+    crate::guard::objc_guard("window::place", || {
+        // SAFETY: NSWindow 공개 메서드.
+        unsafe {
+            let _: () = msg_send![w, setFrame: frame, display: false];
+        }
+    })
+    .is_some()
 }
 
 /// 계약 물리 px 사각형 그대로 창을 놓는다(핀 창 — 원래 자리 1:1). 혼합 배율에서 Tauri 물리 좌표는 옆 화면으로
@@ -177,12 +188,17 @@ pub fn place_rect(ns_window: *mut c_void, space: &Space, r: PhysRect) -> bool {
     let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
     let Some(primary_h) = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height) else { return false };
     let RectF { x, y, w: pw, h: ph } = space.rect_to_points(r);
-    let frame = NSRect::new(NSPoint::new(x, primary_h - (y + ph)), NSSize::new(pw, ph));
-    // SAFETY: NSWindow 공개 메서드.
-    unsafe {
-        let _: () = msg_send![w, setFrame: frame, display: true];
-    }
-    true
+    let Some(frame) = finite_ns_rect(x, primary_h - (y + ph), pw, ph) else {
+        log::warn!("window::place_rect skipped non-finite rect: ({x}, {y}, {pw}, {ph})");
+        return false;
+    };
+    crate::guard::objc_guard("window::place_rect", || {
+        // SAFETY: NSWindow 공개 메서드.
+        unsafe {
+            let _: () = msg_send![w, setFrame: frame, display: true];
+        }
+    })
+    .is_some()
 }
 
 /// 지금 창 틀 → 계약 물리 px(핀 휠 확대가 지금 자리를 읽을 때). 메인 스레드가 아니면 None.
@@ -208,12 +224,17 @@ pub fn frame_logical(ns_window: *mut c_void) -> Option<RectF> {
 pub fn place_rect_logical(ns_window: *mut c_void, r: RectF) -> bool {
     let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
     let Some(primary_h) = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height) else { return false };
-    let frame = NSRect::new(NSPoint::new(r.x, primary_h - (r.y + r.h)), NSSize::new(r.w, r.h));
-    // SAFETY: NSWindow 공개 메서드.
-    unsafe {
-        let _: () = msg_send![w, setFrame: frame, display: true];
-    }
-    true
+    let Some(frame) = finite_ns_rect(r.x, primary_h - (r.y + r.h), r.w, r.h) else {
+        log::warn!("window::place_rect_logical skipped non-finite rect: {r:?}");
+        return false;
+    };
+    crate::guard::objc_guard("window::place_rect_logical", || {
+        // SAFETY: NSWindow 공개 메서드.
+        unsafe {
+            let _: () = msg_send![w, setFrame: frame, display: true];
+        }
+    })
+    .is_some()
 }
 
 /// 창을 숨긴다(활성화·다른 창 포커스 전환 없이 `orderOut:`).
@@ -223,10 +244,12 @@ pub fn order_out(ns_window: *mut c_void) {
         return;
     }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: NSWindow 공개 메서드(메인 스레드).
-    unsafe {
-        let _: () = msg_send![w, orderOut: std::ptr::null::<AnyObject>()];
-    }
+    crate::guard::objc_guard("window::order_out", || {
+        // SAFETY: NSWindow 공개 메서드(메인 스레드).
+        unsafe {
+            let _: () = msg_send![w, orderOut: std::ptr::null::<AnyObject>()];
+        }
+    });
 }
 
 /// `NSWindow.windowNumber` (`CGWindowID`, ScreenCaptureKit `exceptingWindows` 매칭용).
@@ -241,7 +264,7 @@ pub fn window_number(ns_window: *mut c_void) -> Option<u32> {
 pub(crate) fn screen_frame(mtm: MainThreadMarker, s: &Placed) -> Option<NSRect> {
     let primary_h = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height)?;
     let RectF { x, y, w, h } = s.pt;
-    Some(NSRect::new(NSPoint::new(x, primary_h - (y + h)), NSSize::new(w, h)))
+    finite_ns_rect(x, primary_h - (y + h), w, h)
 }
 
 /// 팝오버를 메뉴 막대 아이콘 바로 아래에 붙인다(CG 전역 포인트 `icon`). `pad` = 카드 둘레 투명 여백,
@@ -260,11 +283,18 @@ pub fn place_below(ns_window: *mut c_void, space: &Space, icon: RectF, pad: f64,
     let hi = (s.pt.right() - EDGE + pad - fw).max(lo);
     let x = (cx - fw / 2.0).clamp(lo, hi);
     let top = icon.bottom() + gap - pad;
-    // SAFETY: NSWindow 공개 메서드(Cocoa 좌표: 원점 왼쪽 아래 → 윗변 = 주 화면 높이 − CG y).
-    unsafe {
-        let _: () = msg_send![w, setFrameTopLeftPoint: NSPoint::new(x, primary_h - top)];
+    let y_cocoa = primary_h - top;
+    if !x.is_finite() || !y_cocoa.is_finite() {
+        log::warn!("window::place_below skipped non-finite point: ({x}, {y_cocoa})");
+        return false;
     }
-    true
+    crate::guard::objc_guard("window::place_below", || {
+        // SAFETY: NSWindow 공개 메서드(Cocoa 좌표: 원점 왼쪽 아래 → 윗변 = 주 화면 높이 − CG y).
+        unsafe {
+            let _: () = msg_send![w, setFrameTopLeftPoint: NSPoint::new(x, y_cocoa)];
+        }
+    })
+    .is_some()
 }
 
 /// 활성화하지 않고 **지금 Space** 맨 앞으로 바로(비동기 아님). 전체 화면 앱 위에서도 그 자리에 뜬다.
@@ -274,10 +304,12 @@ pub fn order_front(ns_window: *mut c_void) {
         return;
     }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: NSWindow 공개 메서드(메인 스레드).
-    unsafe {
-        let _: () = msg_send![w, orderFrontRegardless];
-    }
+    crate::guard::objc_guard("window::order_front", || {
+        // SAFETY: NSWindow 공개 메서드(메인 스레드).
+        unsafe {
+            let _: () = msg_send![w, orderFrontRegardless];
+        }
+    });
 }
 
 /// 앱 활성화나 키 포커스를 빼앗지 않고 일반 창을 현재 Space에 표시한다(메인 스레드 전용).
@@ -289,13 +321,15 @@ pub fn show_non_activating(ns_window: *mut c_void) -> bool {
         return false;
     };
     const NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
-    // SAFETY: NSWindow 공개 메서드(메인 스레드). 현재 활성 Space로 이동 후 orderFrontRegardless로 비활성 표시한다.
-    unsafe {
-        let cur: usize = msg_send![w, collectionBehavior];
-        let _: () = msg_send![w, setCollectionBehavior: cur | NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE];
-        let _: () = msg_send![w, orderFrontRegardless];
-    }
-    true
+    crate::guard::objc_guard("window::show_non_activating", || {
+        // SAFETY: NSWindow 공개 메서드(메인 스레드). 현재 활성 Space로 이동 후 orderFrontRegardless로 비활성 표시한다.
+        unsafe {
+            let cur: usize = msg_send![w, collectionBehavior];
+            let _: () = msg_send![w, setCollectionBehavior: cur | NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE];
+            let _: () = msg_send![w, orderFrontRegardless];
+        }
+    })
+    .is_some()
 }
 
 fn app() -> Option<objc2::rc::Retained<objc2_app_kit::NSApplication>> {
@@ -309,10 +343,12 @@ pub fn make_key(ns_window: *mut c_void) {
         return;
     }
     let Some(w) = window(ns_window) else { return };
-    // SAFETY: NSWindow 공개 메서드(메인 스레드).
-    unsafe {
-        let _: () = msg_send![w, makeKeyWindow];
-    }
+    crate::guard::objc_guard("window::make_key", || {
+        // SAFETY: NSWindow 공개 메서드(메인 스레드).
+        unsafe {
+            let _: () = msg_send![w, makeKeyWindow];
+        }
+    });
 }
 
 /// 화살표 커서로 되돌린다. 웹뷰의 `cursor: none`은 맥 WebKit에서 "투명 커서로 바꾸기"라, 창을 숨겨도
@@ -444,32 +480,35 @@ fn input_context_of(o: *mut AnyObject) -> *mut AnyObject {
 pub fn ensure_text_input(ns_window: *mut c_void) -> Option<String> {
     MainThreadMarker::new()?;
     let w = window(ns_window)?;
-    // SAFETY: NSWindow·NSTextInputContext 공개 메서드, 메인 스레드.
-    unsafe {
-        // 그사이 숨겨진 창(Esc·모드 끝)이면 아무것도 하지 않는다 — 지금 키 창(설정 창 등)의 입력을 빼앗지 않게
-        let visible: Bool = msg_send![w, isVisible];
-        if !visible.as_bool() {
-            return None;
+    crate::guard::objc_guard("window::ensure_text_input", || {
+        // SAFETY: NSWindow·NSTextInputContext 공개 메서드, 메인 스레드.
+        unsafe {
+            // 그사이 숨겨진 창(Esc·모드 끝)이면 아무것도 하지 않는다 — 지금 키 창(설정 창 등)의 입력을 빼앗지 않게
+            let visible: Bool = msg_send![w, isVisible];
+            if !visible.as_bool() {
+                return None;
+            }
+            let was_key: Bool = msg_send![w, isKeyWindow];
+            if !was_key.as_bool() {
+                let _: () = msg_send![w, makeKeyWindow];
+            }
+            let fr: *mut AnyObject = msg_send![w, firstResponder];
+            let fr_ctx = input_context_of(fr);
+            if fr_ctx.is_null() {
+                return None;
+            }
+            let cur: *mut AnyObject = msg_send![objc2::class!(NSTextInputContext), currentInputContext];
+            if cur == fr_ctx && was_key.as_bool() {
+                return None;
+            }
+            if !cur.is_null() && cur != fr_ctx {
+                let _: () = msg_send![cur, deactivate];
+            }
+            let _: () = msg_send![fr_ctx, activate];
+            Some(format!("was key {}, responder ctx was current {}, current ctx nil {}", was_key.as_bool(), cur == fr_ctx, cur.is_null()))
         }
-        let was_key: Bool = msg_send![w, isKeyWindow];
-        if !was_key.as_bool() {
-            let _: () = msg_send![w, makeKeyWindow];
-        }
-        let fr: *mut AnyObject = msg_send![w, firstResponder];
-        let fr_ctx = input_context_of(fr);
-        if fr_ctx.is_null() {
-            return None;
-        }
-        let cur: *mut AnyObject = msg_send![objc2::class!(NSTextInputContext), currentInputContext];
-        if cur == fr_ctx && was_key.as_bool() {
-            return None;
-        }
-        if !cur.is_null() && cur != fr_ctx {
-            let _: () = msg_send![cur, deactivate];
-        }
-        let _: () = msg_send![fr_ctx, activate];
-        Some(format!("was key {}, responder ctx was current {}, current ctx nil {}", was_key.as_bool(), cur == fr_ctx, cur.is_null()))
-    }
+    })
+    .flatten()
 }
 
 /// 모드가 끝나면 포커스를 원래 앱(전체 화면 앱 등)으로 돌려준다.

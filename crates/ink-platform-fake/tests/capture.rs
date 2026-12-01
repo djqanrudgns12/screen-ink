@@ -210,3 +210,106 @@ fn capture_element와_magnet_설정이_선택기에_반영된다() {
     let shown = w.overlay.0.lock().unwrap().shown.last().unwrap().clone();
     assert!(!shown.magnet_enabled);
 }
+
+#[test]
+fn f1은_surfaces를_스레드_범위_밖_메인에서_캡처보다_먼저_부른다() {
+    use ink_app::{ScreenSource, WindowCatalog};
+    use ink_domain::geometry::MonitorLayout;
+    use ink_domain::snapshot::SurfaceSnapshot;
+    use std::sync::{Arc, Mutex};
+
+    struct OrderCatalog {
+        main_id: std::thread::ThreadId,
+        inner: ink_platform_fake::FakeScreen,
+        events: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl WindowCatalog for OrderCatalog {
+        fn windows(&self) -> Vec<RawWindow> {
+            self.events.lock().unwrap().push("windows.list");
+            self.inner.windows()
+        }
+        fn surfaces(&self) -> SurfaceSnapshot {
+            assert_eq!(std::thread::current().id(), self.main_id, "surfaces()는 메인 스레드에서만 호출되어야 한다(CORE-01/NEW-01)");
+            self.events.lock().unwrap().push("windows.surfaces");
+            self.inner.surfaces()
+        }
+    }
+
+    struct OrderScreen {
+        inner: ink_platform_fake::FakeScreen,
+        events: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl ScreenSource for OrderScreen {
+        fn capture(&mut self, layout: &MonitorLayout) -> Result<Vec<ink_app::Frame>, String> {
+            self.events.lock().unwrap().push("screen.capture");
+            self.inner.capture(layout)
+        }
+    }
+
+    let w = FakeWorld::new();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut ports = w.ports();
+    ports.windows = Box::new(OrderCatalog {
+        main_id: std::thread::current().id(),
+        inner: w.screen.clone(),
+        events: events.clone(),
+    });
+    ports.screen = Box::new(OrderScreen {
+        inner: w.screen.clone(),
+        events: events.clone(),
+    });
+
+    let mut s = InkService::new(ports, Platform::Win, "test");
+    s.start();
+    let t0 = Instant::now();
+    assert_eq!(s.on_hotkey("region"), HotkeyOutcome::Captured);
+    assert!(t0.elapsed() < Duration::from_secs(1));
+
+    let log = events.lock().unwrap().clone();
+    let surf_pos = log.iter().position(|&x| x == "windows.surfaces").expect("surfaces called in F1");
+    let cap_pos = log.iter().position(|&x| x == "screen.capture").expect("capture called in F1");
+    assert!(surf_pos < cap_pos, "F1에서도 surfaces < capture 순서여야 한다: {log:?}");
+
+    // F2(quick screen) 경로에서도 surfaces < capture 순서를 보장해야 한다(NEW-02)
+    s.end_capture();
+    events.lock().unwrap().clear();
+    s.start_quick("quick");
+    let quick_log = events.lock().unwrap().clone();
+    let q_surf = quick_log.iter().position(|&x| x == "windows.surfaces").expect("surfaces called in quick");
+    let q_cap = quick_log.iter().position(|&x| x == "screen.capture").expect("capture called in quick");
+    assert!(q_surf < q_cap, "quick에서도 surfaces < capture 순서여야 한다: {quick_log:?}");
+}
+
+#[test]
+fn 지연_캡처_esc는_단축키_정지_미등록_녹화중_시스템잠금에서도_누수_없이_풀린다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+
+    // 1) 단축키 일시 정지 상태 + 트레이로 지연 시작 -> DELAY_CANCEL_SLOT Esc로 취소 및 해제
+    s.set_hotkeys_enabled(false);
+    s.start_quick("delay");
+    assert!(s.delay_pending().is_some());
+    assert!(w.is_registered("Escape") || w.is_registered("Esc"));
+    assert_eq!(s.on_hotkey(ink_app::DELAY_CANCEL_SLOT), HotkeyOutcome::Captured);
+    assert!(s.delay_pending().is_none());
+    assert!(!w.is_registered("Escape") && !w.is_registered("Esc"));
+
+    // 2) delay 슬롯이 빈 상태 + capturing_keys 중에서도 DELAY_CANCEL_SLOT은 잠기지 않고 풀린다
+    s.set_hotkeys_enabled(true);
+    s.set_shortcut("delay", "");
+    s.start_quick("delay");
+    assert!(s.delay_pending().is_some());
+    assert!(w.is_registered("Escape") || w.is_registered("Esc"));
+    s.begin_shortcut_capture();
+    assert!(s.delay_pending().is_none(), "단축키 녹화 시작 시 지연 캡처 취소");
+    assert!(!w.is_registered("Escape") && !w.is_registered("Esc"));
+    s.end_shortcut_capture();
+
+    // 3) SystemEvent::Lock에서도 지연 Esc 해제
+    s.start_quick("delay");
+    assert!(s.delay_pending().is_some());
+    assert!(w.is_registered("Escape") || w.is_registered("Esc"));
+    s.on_system_event(SystemEvent::Lock);
+    assert!(s.delay_pending().is_none());
+    assert!(!w.is_registered("Escape") && !w.is_registered("Esc"));
+}

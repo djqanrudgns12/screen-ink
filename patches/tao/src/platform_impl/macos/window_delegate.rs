@@ -969,6 +969,14 @@ impl WindowDelegate {
           ).unwrap();
       }
 
+      if event.r#type() != NSEventType::LeftMouseDown {
+        log::warn!(
+          "Cannot drag the window: currentEvent type is {:?}, expected LeftMouseDown",
+          event.r#type()
+        );
+        return Ok(());
+      }
+
       self.window().performWindowDragWithEvent(&event);
     }
 

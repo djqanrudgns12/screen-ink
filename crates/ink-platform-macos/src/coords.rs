@@ -37,6 +37,17 @@ impl RectF {
         self.y + self.h
     }
 
+    pub fn is_finite_positive(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.w.is_finite()
+            && self.h.is_finite()
+            && self.w > 0.0
+            && self.h > 0.0
+            && self.w <= 100_000.0
+            && self.h <= 100_000.0
+    }
+
     fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
@@ -50,6 +61,12 @@ impl RectF {
         let dy = (self.y - y).max(0.0).max(y - self.bottom());
         dx * dx + dy * dy
     }
+}
+
+/// `NaN`/`Infinity`·0·음수 크기를 차단하는 `RectF` 경계(CALayerInvalidGeometry/setFrame 크래시 방지, LC-02).
+pub fn finite_rect(x: f64, y: f64, w: f64, h: f64) -> Option<RectF> {
+    let r = RectF::new(x, y, w, h);
+    r.is_finite_positive().then_some(r)
 }
 
 /// Cocoa 사각형(원점 왼쪽 아래) → CG 전역(원점 왼쪽 위). `primary_height` = 주 화면 `frame.size.height`.
@@ -460,5 +477,16 @@ mod tests {
         assert!(Space::new(&[]).screens.is_empty());
         assert!(Space::new(&[scr(1, 0.0, 0.0, 0.0, 0.0, 2.0, true)]).screens.is_empty());
         assert_eq!(Space::default().to_phys(3.7, 4.2), PhysPoint { x: 3, y: 4 });
+    }
+
+    #[test]
+    fn finite_rect는_nan_무한대_음수_0_크기를_거부한다() {
+        assert_eq!(finite_rect(10.0, -20.0, 300.0, 200.0), Some(RectF::new(10.0, -20.0, 300.0, 200.0)));
+        assert_eq!(finite_rect(f64::NAN, 0.0, 100.0, 100.0), None);
+        assert_eq!(finite_rect(0.0, f64::INFINITY, 100.0, 100.0), None);
+        assert_eq!(finite_rect(0.0, 0.0, 0.0, 100.0), None);
+        assert_eq!(finite_rect(0.0, 0.0, 100.0, -10.0), None);
+        assert_eq!(finite_rect(0.0, 0.0, f64::NEG_INFINITY, 100.0), None);
+        assert_eq!(finite_rect(0.0, 0.0, 200_000.0, 100.0), None);
     }
 }

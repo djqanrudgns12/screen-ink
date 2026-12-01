@@ -87,6 +87,7 @@ pub enum PinEntryKind {
         truncated_lines: u32,
         truncated_chars: bool,
         await_fit: bool,
+        provisional_fit: bool,
     },
 }
 
@@ -154,13 +155,21 @@ impl PinStore {
         }
     }
 
-    fn finish_fit(&self, id: u64, base_logical: (f64, f64), rect: PhysRect) {
+    fn finish_fit(&self, id: u64, base_logical: (f64, f64), rect: PhysRect, provisional: bool) {
         if let Some(e) = self.lock().get_mut(&id) {
             e.natural_logical = base_logical;
             e.base_logical = base_logical;
             e.rect = rect;
-            if let PinEntryKind::Text { await_fit, .. } = &mut e.kind {
-                *await_fit = false;
+            if let PinEntryKind::Text {
+                await_fit,
+                provisional_fit,
+                ..
+            } = &mut e.kind
+            {
+                *provisional_fit = provisional;
+                if !provisional {
+                    *await_fit = false;
+                }
             }
         }
     }
@@ -312,6 +321,7 @@ pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
             truncated_lines,
             truncated_chars,
             await_fit,
+            ..
         } => PinView::Text {
             text: display,
             truncated_lines,
@@ -388,11 +398,19 @@ fn sync_visible_pin_windows<R: Runtime>(store: &PinStore, app: &AppHandle<R>) {
     ink_platform_macos::capture::set_visible_pin_windows(wids);
 }
 
-/// 단일 가시성 조정기(메인 스레드 전용): `window_ready && visible && !await_fit`가 모두 참일 때만 표시한다.
+/// 단일 가시성 조정기(메인 스레드 전용): `window_ready && visible`이고 미실측 초기 대기(`await_fit && !provisional_fit`)가 아닐 때만 표시한다.
 fn reconcile_pin_window<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) {
     let Some(w) = app.get_webview_window(&label(id)) else { return };
     let show_this = store.get(id).is_some_and(|e| {
-        e.window_ready && e.visible && !matches!(e.kind, PinEntryKind::Text { await_fit: true, .. })
+        let hide_for_fit = matches!(
+            e.kind,
+            PinEntryKind::Text {
+                await_fit: true,
+                provisional_fit: false,
+                ..
+            }
+        );
+        e.window_ready && e.visible && !hide_for_fit
     });
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
@@ -461,6 +479,7 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                 truncated_lines,
                 truncated_chars,
                 await_fit,
+                provisional_fit: false,
             },
         };
 
@@ -591,12 +610,29 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                         #[cfg(target_os = "macos")]
                         sync_visible_pin_windows(&store_main, &app_main);
 
-                        let await_fit = matches!(entry.kind, PinEntryKind::Text { await_fit: true, .. });
+                        let await_fit = matches!(
+                            entry.kind,
+                            PinEntryKind::Text {
+                                await_fit: true,
+                                provisional_fit: false,
+                                ..
+                            }
+                        );
                         if await_fit {
                             let store_wd = store_main.clone();
                             std::thread::spawn(move || {
                                 std::thread::sleep(std::time::Duration::from_millis(800));
-                                if matches!(store_wd.get(id), Some(PinEntry { kind: PinEntryKind::Text { await_fit: true, .. }, .. })) {
+                                if matches!(
+                                    store_wd.get(id),
+                                    Some(PinEntry {
+                                        kind: PinEntryKind::Text {
+                                            await_fit: true,
+                                            provisional_fit: false,
+                                            ..
+                                        },
+                                        ..
+                                    })
+                                ) {
                                     log::warn!("pin {id} fit timed out; applying provisional fallback");
                                     crate::overlay::defer(&app_wd, move |app| {
                                         app.state::<crate::Ink>().lock().pin_fit_provisional(id, 320.0, 140.0);
@@ -689,8 +725,8 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
         });
     }
 
-    fn apply_fit(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), show: bool) {
-        self.store.finish_fit(id, base_logical, rect);
+    fn apply_fit(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), show: bool, provisional: bool) {
+        self.store.finish_fit(id, base_logical, rect, provisional);
         if show {
             self.store.set_visible(id, true);
         }
@@ -1287,6 +1323,7 @@ mod tests {
                     truncated_lines: 0,
                     truncated_chars: false,
                     await_fit: true,
+                    provisional_fit: false,
                 },
                 rect: PhysRect::new(0, 0, 200, 100),
                 natural_logical: (200.0, 100.0),
@@ -1300,7 +1337,24 @@ mod tests {
             },
         );
         assert_eq!(s.visible_ids(), vec![1]);
-        s.finish_fit(2, (240.0, 64.0), PhysRect::new(10, 20, 240, 64));
+        s.finish_fit(2, (320.0, 140.0), PhysRect::new(10, 20, 320, 140), true);
+        assert!(matches!(
+            s.get(2).map(|e| e.kind),
+            Some(PinEntryKind::Text {
+                await_fit: true,
+                provisional_fit: true,
+                ..
+            })
+        ));
+        s.finish_fit(2, (240.0, 64.0), PhysRect::new(10, 20, 240, 64), false);
+        assert!(matches!(
+            s.get(2).map(|e| e.kind),
+            Some(PinEntryKind::Text {
+                await_fit: false,
+                provisional_fit: false,
+                ..
+            })
+        ));
         s.set_visible(2, true);
         let mut vis = s.visible_ids();
         vis.sort();

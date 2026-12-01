@@ -914,6 +914,7 @@ impl InkService {
 
     /// 모니터 한 장 캡처(칠판은 건너뜀, 넘겨받은 프레임이 있으면 그대로) → 그 모니터 오버레이 창 → 세션 알림 → 모드 → 섬.
     pub(crate) fn begin_draw_with(&mut self, kind: DrawKind, pressed: Instant, start: DrawStart) {
+        self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
             if start.zoom_linked {
                 self.end_suspended_zoom(false);

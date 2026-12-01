@@ -496,12 +496,15 @@ impl MetalRenderer {
 
     /// 레이어 프레임(포인트), backing scale, 물리 픽셀 drawableSize를 맞춘다.
     pub fn configure(&mut self, pt_w: f64, pt_h: f64, scale: f64, phys_w: u32, phys_h: u32) {
+        let Some(bounds) = crate::coords::finite_rect(0.0, 0.0, pt_w, pt_h) else {
+            return;
+        };
         let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let (pw, ph) = (phys_w.max(1), phys_h.max(1));
         self.drawable_size = (pw, ph);
         self.layer.setFrame(CGRect {
-            origin: CGPoint { x: 0.0, y: 0.0 },
-            size: CGSize { width: pt_w, height: pt_h },
+            origin: CGPoint { x: bounds.x, y: bounds.y },
+            size: CGSize { width: bounds.w, height: bounds.h },
         });
         self.layer.setContentsScale(s);
         // SAFETY: CAMetalLayer.setDrawableSize 공개 속성.

@@ -242,6 +242,7 @@ impl InkService {
         if self.rec.phase != RecPhase::Idle {
             return;
         }
+        self.cancel_delay_quiet();
         self.clear_discarded_capture();
         self.rec.pending_resume_island = None;
         let fps = self.settings.get("record.fps").and_then(|v| v.as_u64()).unwrap_or(30) as u32;

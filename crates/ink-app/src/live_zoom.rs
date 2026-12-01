@@ -409,6 +409,7 @@ impl InkService {
 
     /// 커서 모니터에 돋보기를 띄운다. 실패하면 모드는 그대로(쉬는 중).
     fn begin_zoom(&mut self, pressed: Instant) {
+        self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
                 self.secure_notified = true;

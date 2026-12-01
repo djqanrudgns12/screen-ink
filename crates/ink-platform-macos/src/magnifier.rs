@@ -212,14 +212,19 @@ impl Panel {
         self.crisp_text = crisp_text;
         self.metal_dirty = true;
         self.last_rendered = None;
-        let full = cg(RectF::new(0.0, 0.0, placed.pt.w, placed.pt.h));
+        let Some(bounds) = crate::coords::finite_rect(0.0, 0.0, placed.pt.w, placed.pt.h) else {
+            return;
+        };
+        let full = cg(bounds);
         let r = contents_rect_f(monitor, vp);
         quiet(|| {
             self.root.setFrame(full);
             self.root.setContentsScale(placed.scale);
             self.image.setFrame(full);
             self.image.setContentsScale(placed.scale);
-            self.image.setContentsRect(cg(r));
+            if r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() {
+                self.image.setContentsRect(cg(r));
+            }
             self.cursor.setContentsScale(placed.scale);
             if let Some(m) = self.metal.as_mut() {
                 m.configure(placed.pt.w, placed.pt.h, placed.scale, monitor.w.max(1) as u32, monitor.h.max(1) as u32);
@@ -602,10 +607,14 @@ impl CursorState {
                     // 확대 자리(물리 px) → 이 화면 포인트(왼쪽 위 원점) → 층(왼쪽 아래 원점)
                     let left = (qx - monitor.x as f64) / placed.scale - shape.hot.0 * k;
                     let top = (qy - monitor.y as f64) / placed.scale - shape.hot.1 * k;
-                    // SAFETY: CGImage는 CALayer 내용으로 받는 CF 형식이다(무료 다리).
-                    unsafe { p.cursor.setContents(Some(&*(&*shape.image as *const objc2_core_graphics::CGImage as *const AnyObject))) };
-                    p.cursor.setFrame(cg(RectF::new(left, placed.pt.h - top - h, w, h)));
-                    p.cursor.setHidden(false);
+                    if let Some(cr) = crate::coords::finite_rect(left, placed.pt.h - top - h, w, h) {
+                        // SAFETY: CGImage는 CALayer 내용으로 받는 CF 형식이다(무료 다리).
+                        unsafe { p.cursor.setContents(Some(&*(&*shape.image as *const objc2_core_graphics::CGImage as *const AnyObject))) };
+                        p.cursor.setFrame(cg(cr));
+                        p.cursor.setHidden(false);
+                    } else {
+                        p.cursor.setHidden(true);
+                    }
                 }
                 _ => p.cursor.setHidden(true),
             });
@@ -786,15 +795,23 @@ impl ink_app::Magnifier for MacMagnifier {
         let streamed = t.elapsed();
         let hz = crate::display::refresh_hz(placed.display);
         let mut metal_info: Option<(u32, u32)> = None;
-        PANEL.with_borrow_mut(|p| {
-            let p = p.get_or_insert_with(|| make_panel(mtm));
-            p.window.setFrame_display(frame, false);
-            p.configure_layers(&placed, monitor, frame_req.viewport, frame_req.crisp_text);
-            metal_info = p.metal.as_ref().map(|m| m.drawable_size());
-            p.set_frame(Some(first.0));
-            CATransaction::flush();
-            p.window.orderFrontRegardless();
-        });
+        if crate::guard::objc_guard("magnifier::show_panel", || {
+            PANEL.with_borrow_mut(|p| {
+                let p = p.get_or_insert_with(|| make_panel(mtm));
+                p.window.setFrame_display(frame, false);
+                p.configure_layers(&placed, monitor, frame_req.viewport, frame_req.crisp_text);
+                metal_info = p.metal.as_ref().map(|m| m.drawable_size());
+                p.set_frame(Some(first.0));
+                CATransaction::flush();
+                p.window.orderFrontRegardless();
+            });
+        })
+        .is_none()
+        {
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            unsafe { stream.stopCaptureWithCompletionHandler(None) };
+            return Err("zoom panel objc exception".into());
+        }
         let mut cursor = CursorState { allowed: allow_background_cursor(), hidden: false, ticks: 0, shape: None };
         cursor.sync(&placed, monitor, frame_req.viewport, frame_req.locked, frame_req.follow);
         let cb = self.on_input.clone();

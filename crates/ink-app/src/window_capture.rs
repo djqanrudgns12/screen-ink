@@ -139,6 +139,7 @@ impl InkService {
 
     /// `fallback_handle` = 트레이 클릭 등으로 포커스를 잃기 직전 창 핸들, `quick_policy` = F2 빠른 캡처 정책 사용 여부.
     pub fn capture_active_window_with(&mut self, fallback_handle: Option<u64>, quick_policy: bool) {
+        self.cancel_delay_quiet();
         if self.secure_blocked() {
             return;
         }

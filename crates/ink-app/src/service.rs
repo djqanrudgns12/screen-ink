@@ -23,6 +23,8 @@ const TIMING_KEEP: usize = 500;
 
 /// 단축키를 잠시 꺼도 남겨 두는 칸(`` Alt+` ``).
 pub const PAUSE_SLOT: &str = "pause";
+/// 지연 촬영 카운트다운 동안에만 임시 임대하는 취소 키(Esc) 전용 칸.
+pub const DELAY_CANCEL_SLOT: &str = "__delay_cancel__";
 const PROBE_SLOT: &str = "__probe";
 
 /// 실행 중이면 "그 앱을 계속 쓴다"로 보는 대체 앱(02 §6.2-2). 값 = 카탈로그 keepKey.
@@ -1194,6 +1196,7 @@ impl InkService {
             };
             self.island(ev);
         } else {
+            self.cancel_delay_quiet();
             let ids: Vec<String> = self.registered.keys().filter(|k| k.as_str() != PAUSE_SLOT).cloned().collect();
             for id in ids {
                 if let Some(accel) = self.registered.remove(&id) {
@@ -1222,6 +1225,7 @@ impl InkService {
             return;
         }
         self.capturing_keys = true;
+        self.cancel_delay_quiet();
         for (_, accel) in std::mem::take(&mut self.registered) {
             self.ports.hotkeys.unregister(&accel);
         }
@@ -1251,6 +1255,11 @@ impl InkService {
 
     /// `pressed` = 어댑터가 키를 받은 순간(진입 계측 M1의 시작점).
     pub fn on_hotkey_at(&mut self, slot: &str, pressed: Instant) -> HotkeyOutcome {
+        // 지연 취소(Esc) 전용 임시 칸은 게이트(단축키 정지·녹화·미등록)보다 먼저 처리해 전역 Esc 잠김을 막는다(CAP-01/NEW-04).
+        if slot == DELAY_CANCEL_SLOT {
+            self.cancel_delay_with_notice();
+            return HotkeyOutcome::Captured;
+        }
         // 녹화 중에는 운영체제가 키를 못 풀었더라도 아무것도 실행하지 않는다(R2-KEY-REC-4 이중 안전)
         if self.capturing_keys {
             return HotkeyOutcome::Ignored;
@@ -1393,6 +1402,7 @@ impl InkService {
 
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
     fn begin_capture_with_detail(&mut self, kind: CaptureKind, pressed: Instant, telemetry_source: &'static str, allow_transient: bool) {
+        self.cancel_delay_quiet();
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
                 self.secure_notified = true;
@@ -1411,15 +1421,20 @@ impl InkService {
         let cursor = self.ports.monitors.cursor();
         let probe_ms = ms(t.elapsed());
 
+        // `surfaces()`는 Tauri 창 getter를 거쳐 메인 스레드 이벤트 루프를 요구하므로(CORE-01/NEW-01),
+        // 반드시 `std::thread::scope` 진입 전에 메인 스레드에서 선행 수집한다(macOS SCK 제외 ID 갱신 포함).
+        let t_surf = Instant::now();
+        let surfaces = self.ports.windows.surfaces();
+        let surf_ms = ms(t_surf.elapsed());
+
         // 창 목록과 이미지를 나란히 — 같은 순간에 가깝고(08 §4.1-2) 진입 시간도 줄어든다
         let Ports { windows: catalog, screen, .. } = &mut self.ports;
         let catalog: &dyn crate::ports::WindowCatalog = catalog.as_ref();
-        let ((raw, surfaces, windows_ms), (captured, capture_ms)) = std::thread::scope(|s| {
+        let ((raw, windows_only_ms), (captured, capture_ms)) = std::thread::scope(|s| {
             let list = s.spawn(|| {
                 let t = Instant::now();
                 let raw = catalog.windows();
-                let surfaces = catalog.surfaces();
-                (raw, surfaces, ms(t.elapsed()))
+                (raw, ms(t.elapsed()))
             });
             let t = Instant::now();
             let captured = screen.capture(&layout);
@@ -1427,6 +1442,7 @@ impl InkService {
             let listed = list.join().unwrap_or_default();
             (listed, cap)
         });
+        let windows_ms = surf_ms + windows_only_ms;
         // 커서 모양도 같은 순간에(오버레이가 뜨기 전 — 뜬 뒤엔 십자 커서로 바뀜)
         self.cap.cursor = self.ports.screen.cursor_sprite();
         let frames = match captured {
@@ -1687,6 +1703,7 @@ impl InkService {
         self.record_on_system_event(ev);
         match ev {
             SystemEvent::Lock | SystemEvent::Suspend => {
+                self.cancel_delay_quiet();
                 self.cap.pin_epoch += 1;
                 self.cap.pin_read_inflight = None;
                 self.end_capture_quiet();
@@ -1855,6 +1872,7 @@ impl InkService {
 
     /// 등록을 모두 풀고 지금 설정으로 다시(가져오기·모두 처음으로·통째 되돌리기).
     fn reregister_all(&mut self) {
+        self.cancel_delay_quiet();
         self.update_border_style();
         self.on_pin_style_settings_changed();
         self.emit_zoom();
@@ -1998,5 +2016,11 @@ impl InkService {
 
     pub fn island(&self, e: IslandEvent) {
         self.ports.notifier.island(&e);
+    }
+}
+
+impl Drop for InkService {
+    fn drop(&mut self) {
+        self.release_delay_esc();
     }
 }

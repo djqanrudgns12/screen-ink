@@ -20,6 +20,8 @@ pub mod fonts;
 #[cfg(target_os = "macos")]
 pub mod freeze;
 #[cfg(target_os = "macos")]
+pub mod guard;
+#[cfg(target_os = "macos")]
 pub mod keyboard;
 #[cfg(target_os = "macos")]
 pub mod magnifier;
