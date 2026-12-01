@@ -106,15 +106,24 @@ fn flank_scores(data: &PrepData, horizontal: bool, coord: i32, span0: i32, span1
     let rw = data.rw as usize;
     let rh = data.rh as i32;
     let rw_i = data.rw as i32;
-    if coord < 2 || horizontal && coord + 2 > rh || !horizontal && coord + 2 > rw_i {
+    let (cross_limit, axis_limit) = if horizontal { (rh, rw_i) } else { (rw_i, rh) };
+    if data.is_empty()
+        || cross_limit < 4
+        || axis_limit <= 0
+        || coord < 2
+        || coord > cross_limit - 2
+        || span0 < 0
+        || span1 > axis_limit
+        || span1 <= span0
+    {
         return (0.0, 0.0);
     }
     let samples = 5i32;
-    let len = (span1 - span0).max(1);
+    let len = span1 - span0;
     let mut flat_hits = 0i32;
     let mut step_hits = 0i32;
     for i in 0..samples {
-        let along = span0 + ((2 * i + 1) * len) / (2 * samples);
+        let along = span0 + (((2 * i + 1) as i64 * len as i64) / (2 * samples as i64)) as i32;
         let (ym2, ym1, y0, yp1, ch) = if horizontal {
             (
                 sample_luma(&data.bgra, rw, along, coord - 2),
@@ -295,5 +304,25 @@ pub(crate) fn split_recursive(
         cur = next;
         let g = PhysRect::new(cur.x + global_offset.0, cur.y + global_offset.1, cur.w, cur.h);
         out.push(VCandidate { rect: g, kind: VKind::Box, support: cut.quality as f32 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prepare;
+
+    #[test]
+    fn flank_scores_경계_밖_span_및_음수_좌표에서_패닉하지_않는다() {
+        let bgra = vec![240u8; 64 * 64 * 4];
+        let prep = prepare(&bgra, 64, 64);
+        assert_eq!(flank_scores(&prep.data, true, 10, -5, 20), (0.0, 0.0));
+        assert_eq!(flank_scores(&prep.data, true, 10, 0, 80), (0.0, 0.0));
+        assert_eq!(flank_scores(&prep.data, false, 10, -10, 10), (0.0, 0.0));
+        assert_eq!(flank_scores(&prep.data, false, 10, 10, 70), (0.0, 0.0));
+        assert_eq!(flank_scores(&prep.data, true, 10, 20, 20), (0.0, 0.0));
+        assert_eq!(flank_scores(&prep.data, true, 1, 0, 64), (0.0, 0.0));
+        assert_eq!(flank_scores(&prep.data, true, 63, 0, 64), (0.0, 0.0));
+        assert_eq!(flank_scores(&prep.data, false, 63, 0, 64), (0.0, 0.0));
     }
 }
