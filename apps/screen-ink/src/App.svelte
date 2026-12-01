@@ -251,6 +251,8 @@
   // 팝오버: 변형(scale) 없는 카드 자연 크기에 창을 정확히 맞춘다(여백 0px, 직렬화·중복 방지).
   onMount(() => {
     if (view !== 'popover' || !shell) return;
+    // 브라우저 미리보기(Tauri 밖)에는 창이 없다
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     let alive = true;
     const win = getCurrentWindow();
     let lastW = 0;
