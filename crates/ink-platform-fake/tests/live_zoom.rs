@@ -1,12 +1,56 @@
 //! 실시간 확대(단계 5, Alt+2): 진입 → 틱(따라가기) → 휠·확대 안 키 → 끝. 캡처와 전환·시스템 사건·실패.
 
-use ink_app::{HotkeyOutcome, InkService, IslandKind, SystemEvent, ZoomInput};
+use ink_app::{HotkeyOutcome, InkService, IslandKind, Magnifier, MagnifierFrame, SystemEvent, ZoomInput};
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::mode::Mode;
 use ink_domain::shortcuts::Platform;
 use ink_domain::snapshot::CaptureKind;
 use ink_platform_fake::FakeWorld;
 use serde_json::json;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
+
+thread_local! {
+    static ALLOC_COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+struct CountingAlloc;
+
+// SAFETY: System 할당자에 그대로 위임하며 스레드 로컬 플래그로 계수만 기록한다.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if ALLOC_COUNTING.try_with(|c| c.get()).unwrap_or(false) {
+            let _ = ALLOC_COUNT.try_with(|n| n.set(n.get().saturating_add(1)));
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if ALLOC_COUNTING.try_with(|c| c.get()).unwrap_or(false) {
+            let _ = ALLOC_COUNT.try_with(|n| n.set(n.get().saturating_add(1)));
+        }
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL_ALLOC: CountingAlloc = CountingAlloc;
+
+fn measure_allocs<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    // TLS 슬롯을 계수 시작 전에 초기화한다.
+    let _ = ALLOC_COUNT.try_with(|n| n.set(0));
+    let _ = ALLOC_COUNTING.try_with(|c| c.set(true));
+    let out = f();
+    let _ = ALLOC_COUNTING.try_with(|c| c.set(false));
+    let count = ALLOC_COUNT.try_with(|n| n.get()).unwrap_or(0);
+    (out, count)
+}
 
 const DT: f64 = 1.0 / 60.0;
 const FHD: PhysRect = PhysRect::new(0, 0, 1920, 1080);
@@ -747,4 +791,94 @@ fn 시작배율은_0점1_단위_1점1부터_3점0까지_허용하며_진입_첫�
 
     settle(&mut s);
     assert!((running(&w).unwrap().2 - 1.7).abs() < 1e-9);
+}
+
+#[derive(Default)]
+struct ZeroAllocMagState {
+    last_frame: Option<MagnifierFrame>,
+    last_tick_cursor: Option<PhysPoint>,
+    updates: usize,
+}
+
+struct ZeroAllocMagnifier(Arc<Mutex<ZeroAllocMagState>>);
+
+impl Magnifier for ZeroAllocMagnifier {
+    fn start(&mut self, _monitor: PhysRect, _source: PhysRect, _scale: f64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn start_frame(&mut self, _monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
+        let mut g = self.0.lock().unwrap();
+        g.last_frame = Some(frame);
+        Ok(())
+    }
+
+    fn update(&mut self, _source: PhysRect, _scale: f64) -> Result<(), String> {
+        self.0.lock().unwrap().updates += 1;
+        Ok(())
+    }
+
+    fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+        let mut g = self.0.lock().unwrap();
+        g.last_frame = Some(frame);
+        g.last_tick_cursor = ink_app::live_zoom::current_tick_cursor();
+        g.updates += 1;
+        Ok(())
+    }
+
+    fn stop(&mut self) {}
+}
+
+#[test]
+fn zoom_tick_zero_alloc_steady_state() {
+    let w = FakeWorld::new();
+    cursor(&w, 960, 540);
+    let mag_state = Arc::new(Mutex::new(ZeroAllocMagState::default()));
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.set_magnifier(Box::new(ZeroAllocMagnifier(mag_state.clone())));
+    s.start();
+
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    settle(&mut s);
+    let updates_before = mag_state.lock().unwrap().updates;
+
+    // 1) 정상 상태(수렴 완료)에서 1,000틱 실행 시 힙 할당 0회여야 한다(B-11).
+    let ((), allocs) = measure_allocs(|| {
+        for _ in 0..1000 {
+            assert!(s.tick_zoom_with(DT));
+        }
+    });
+    assert_eq!(allocs, 0, "확대 틱 1,000회 정상 상태에서 힙 할당이 0이어야 함 (측정={allocs})");
+    assert_eq!(mag_state.lock().unwrap().updates, updates_before + 1000);
+    assert_eq!(mag_state.lock().unwrap().last_tick_cursor, Some(PhysPoint { x: 960, y: 540 }));
+    assert_eq!(ink_app::live_zoom::current_tick_cursor(), None, "틱 스코프 밖에서는 None으로 복원");
+
+    // 2) 설정 변경이 캐시 리비전으로 즉시 반영되고, 이후 다시 1,000틱 0-할당이 유지된다.
+    assert!(s.update_setting("zoom.follow", &json!("smooth")).ok);
+    assert!(s.update_setting("zoom.crispText", &json!(false)).ok);
+    assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
+    assert!(s.update_setting("zoom.minimap", &json!(false)).ok);
+    assert!(s.update_setting("general.lang", &json!("en")).ok);
+
+    cursor(&w, 1300, 700);
+    assert!(s.tick_zoom_with(DT));
+    let frame = mag_state.lock().unwrap().last_frame.expect("frame");
+    assert_eq!(frame.follow, ink_domain::zoom::FollowMode::Smooth);
+    assert!(!frame.crisp_text);
+    assert_eq!(mag_state.lock().unwrap().last_tick_cursor, Some(PhysPoint { x: 1300, y: 700 }));
+    let hud = w.last_zoom().flatten().expect("HUD");
+    assert_eq!(hud.cursor_style, "pill");
+    assert!(!hud.show_minimap);
+    assert_eq!(hud.monitor_label, "Display 1");
+
+    // 수렴 뒤 재차 1,000틱 0-할당 확인
+    for _ in 0..60 {
+        assert!(s.tick_zoom_with(DT));
+    }
+    let ((), allocs_after) = measure_allocs(|| {
+        for _ in 0..1000 {
+            assert!(s.tick_zoom_with(DT));
+        }
+    });
+    assert_eq!(allocs_after, 0, "설정 변경 후 재수렴 1,000틱 힙 할당이 0이어야 함 (측정={allocs_after})");
 }

@@ -502,6 +502,7 @@ struct Latest {
     scale: f64,
     locked: bool,
     follow: FollowMode,
+    cursor: Option<PhysPoint>,
     heartbeat: Instant,
 }
 
@@ -531,11 +532,16 @@ impl Shared {
     }
 
     fn set_latest(&self, source: PhysRect, scale: f64, locked: bool, follow: FollowMode) {
+        self.set_latest_at(source, scale, locked, follow, None);
+    }
+
+    fn set_latest_at(&self, source: PhysRect, scale: f64, locked: bool, follow: FollowMode, cursor: Option<PhysPoint>) {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Latest {
             source,
             scale,
             locked,
             follow,
+            cursor,
             heartbeat: Instant::now(),
         };
     }
@@ -783,6 +789,7 @@ impl WinMagnifier {
                 scale: 1.0,
                 locked: false,
                 follow: FollowMode::Pointer,
+                cursor: None,
                 heartbeat: Instant::now(),
             }),
             cmds: Mutex::new(VecDeque::new()),
@@ -924,12 +931,17 @@ impl ink_app::Magnifier for WinMagnifier {
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.follow = frame.follow;
-        host.shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
+        let tick_cursor = ink_app::live_zoom::current_tick_cursor();
+        host.shared.set_latest_at(frame.source, frame.viewport.scale, frame.locked, frame.follow, tick_cursor);
         if let Some(h) = self.hook.as_mut() {
-            let mut pt = POINT { x: 0, y: 0 };
-            // SAFETY: 커서 위치 읽기만.
-            if unsafe { GetCursorPos(&mut pt) } != 0 {
-                h.check_health(PhysPoint { x: pt.x, y: pt.y });
+            if let Some(pt) = tick_cursor {
+                h.check_health(pt);
+            } else {
+                let mut pt = POINT { x: 0, y: 0 };
+                // SAFETY: 틱 문맥 밖 호출 시에만 커서 위치를 읽는다.
+                if unsafe { GetCursorPos(&mut pt) } != 0 {
+                    h.check_health(PhysPoint { x: pt.x, y: pt.y });
+                }
             }
         }
         Ok(())
@@ -1321,15 +1333,25 @@ struct CursorState {
 }
 
 impl CursorState {
-    unsafe fn sync(&mut self, monitor: PhysRect) {
-        let mut p = POINT { x: 0, y: 0 };
-        // SAFETY: 출력 점 하나.
-        let inside = unsafe { GetCursorPos(&mut p) } != 0 && monitor.contains(PhysPoint { x: p.x, y: p.y });
+    unsafe fn sync_at(&mut self, monitor: PhysRect, cursor: Option<PhysPoint>) {
+        let inside = if let Some(pt) = cursor {
+            monitor.contains(pt)
+        } else {
+            let mut p = POINT { x: 0, y: 0 };
+            // SAFETY: 출력 점 하나.
+            let ok = unsafe { GetCursorPos(&mut p) };
+            ok != 0 && monitor.contains(PhysPoint { x: p.x, y: p.y })
+        };
         if inside != self.hidden {
             // SAFETY: 이 프로세스의 확대 런타임 안에서 커서 표시만 바꾼다.
             unsafe { MagShowSystemCursor(if inside { 0 } else { 1 }) };
             self.hidden = inside;
         }
+    }
+
+    unsafe fn sync(&mut self, monitor: PhysRect) {
+        // SAFETY: 커서 위치 미지정 시 직접 질의한다.
+        unsafe { self.sync_at(monitor, None) };
     }
 
     unsafe fn restore(&mut self) {
@@ -1507,7 +1529,7 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                 }
             }
             if HIDE_SYSTEM_CURSOR && should_hide_system_cursor(l.locked, l.follow) {
-                s.cursor.sync(s.monitor);
+                s.cursor.sync_at(s.monitor, l.cursor);
             } else {
                 s.cursor.restore();
             }

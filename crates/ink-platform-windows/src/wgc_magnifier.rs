@@ -2485,11 +2485,19 @@ struct WinCursorHider {
 
 impl WinCursorHider {
     fn sync(&mut self, monitor: PhysRect, locked: bool, follow: FollowMode) {
+        self.sync_at(monitor, locked, follow, None);
+    }
+
+    fn sync_at(&mut self, monitor: PhysRect, locked: bool, follow: FollowMode, cursor: Option<PhysPoint>) {
         let want_hide = should_hide_system_cursor(locked, follow) && {
-            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-            // SAFETY: 출력 점 질의.
-            let inside_pt = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0 };
-            inside_pt && monitor.contains(PhysPoint { x: pt.x, y: pt.y })
+            if let Some(pt) = cursor {
+                monitor.contains(pt)
+            } else {
+                let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                // SAFETY: 출력 점 질의.
+                let inside_pt = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0 };
+                inside_pt && monitor.contains(PhysPoint { x: pt.x, y: pt.y })
+            }
         };
         if want_hide == self.hidden {
             return;
@@ -2721,11 +2729,16 @@ impl Magnifier for WinZoomMagnifier {
 
     fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
         self.session.store(frame.session, Ordering::SeqCst);
+        let tick_cursor = ink_app::live_zoom::current_tick_cursor();
         if let Some(h) = self.hook.as_mut() {
-            let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-            // SAFETY: 커서 위치 읽기만(B-11에서 tick 커서와 1회 통합).
-            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
-                h.check_health(PhysPoint { x: pt.x, y: pt.y });
+            if let Some(pt) = tick_cursor {
+                h.check_health(pt);
+            } else {
+                let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+                // SAFETY: 틱 문맥 밖 호출 시에만 커서 위치를 읽는다.
+                if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
+                    h.check_health(PhysPoint { x: pt.x, y: pt.y });
+                }
             }
         }
         match self.active {
@@ -2733,14 +2746,14 @@ impl Magnifier for WinZoomMagnifier {
                 if let Err(e) = self.wgc.update_vp(frame.viewport, frame.crisp_text) {
                     return self.fallback_from_gpu(frame, &e);
                 }
-                self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
+                self.cursor_hider.sync_at(self.last_monitor, frame.locked, frame.follow, tick_cursor);
                 Ok(())
             }
             WinZoomBackend::Dxgi => {
                 if let Err(e) = self.dxgi.update_vp(frame.viewport, frame.crisp_text) {
                     return self.fallback_from_gpu(frame, &e);
                 }
-                self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
+                self.cursor_hider.sync_at(self.last_monitor, frame.locked, frame.follow, tick_cursor);
                 Ok(())
             }
             WinZoomBackend::Win => self.win.update_frame(frame),

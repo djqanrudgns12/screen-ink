@@ -68,8 +68,14 @@ mod mac {
 
     /// 지금 배치(아직 안 읽었으면 새로 읽음).
     pub fn space() -> Space {
+        with_space(|s| s.clone())
+    }
+
+    /// 현재 배치를 `Space` 복제 없이 잠금 안에서 참조로 읽는다(B-11: 60~240 Hz 틱 0-할당).
+    pub fn with_space<R>(f: impl FnOnce(&Space) -> R) -> R {
         let mut g = SPACE.lock().unwrap_or_else(|e| e.into_inner());
-        g.get_or_insert_with(display::space).clone()
+        let s = g.get_or_insert_with(display::space);
+        f(s)
     }
 
     /// 배치를 다시 읽는다(진입마다·디스플레이 변경). 바뀌었으면 캡처 내용 목록도 버린다.
@@ -128,7 +134,7 @@ mod mac {
         }
 
         fn cursor(&self) -> PhysPoint {
-            display::cursor(&space())
+            with_space(display::cursor)
         }
 
         fn set_cursor(&self, p: PhysPoint) {
