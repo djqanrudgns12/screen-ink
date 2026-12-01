@@ -25,5 +25,5 @@ Dependencies point strictly inward (`ink-domain` ← `ink-app` ← adapters / Ta
 
 ## 3. Infrastructure & Build Channels
 
-- **`infra/telemetry-worker/`**: Stateless Cloudflare Worker proxy (`src/index.mjs`, `[env.staging]`, `waf-rules.json`, `scripts/verify-staging.mjs`) enforcing early token checks, exact `application/json` validation, bounded stream cancellation, strict ISO-8601/ephemeral ID checks, and server-side privacy overrides (`$ip: '0.0.0.0'`, `$geoip_disable: true`, `$process_person_profile: false`) with an 8.5s upstream timeout.
+- **`infra/telemetry-worker/`**: Stateless Cloudflare Worker proxy (`src/index.mjs`, `waf-rules.json`, `scripts/verify-staging.mjs`) enforcing early token checks, exact `application/json` validation, bounded stream cancellation, strict ISO-8601/ephemeral ID checks, and server-side privacy overrides (`$ip: '0.0.0.0'`, `$geoip_disable: true`, `$process_person_profile: false`) with an 8.5s upstream timeout.
 - **Channel isolation**: Store MSIX builds compile with `--features store-build,telemetry` (`CARGO_TARGET_DIR=target-store`, enforced automatically by `scripts/tauri.mjs` & `scripts/package-msix.ps1`). Direct Windows builds use `--features exe-updater,telemetry`.

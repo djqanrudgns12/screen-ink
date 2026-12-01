@@ -3,6 +3,7 @@ main = "src/index.mjs"
 compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
+keep_vars = true
 
 routes = [
   { pattern = "telemetry.ssamuniverse.com", custom_domain = true }
@@ -11,18 +12,7 @@ routes = [
 [observability]
 enabled = false
 
+# `TELEMETRY_KILL_SWITCH`는 기본 미설정(`index.mjs`에서 `'0'` 폴백)으로 두어
+# 대시보드 Variables에서 비상 `"1"`로 켰을 때 `wrangler deploy`가 덮어쓰지 않게 한다.
 [vars]
 POSTHOG_INGEST_URL = "https://us.i.posthog.com/batch/"
-TELEMETRY_KILL_SWITCH = "0"
-
-[env.staging]
-name = "shookshok-telemetry-proxy-staging"
-workers_dev = false
-preview_urls = false
-
-[env.staging.observability]
-enabled = false
-
-[env.staging.vars]
-POSTHOG_INGEST_URL = "https://us.i.posthog.com/batch/"
-TELEMETRY_KILL_SWITCH = "0"

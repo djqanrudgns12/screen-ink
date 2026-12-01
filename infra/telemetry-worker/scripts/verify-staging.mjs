@@ -231,7 +231,13 @@ export async function runSelfTest() {
     assert.equal(hangRes.headers.get('retry-after'), '120');
     assert.equal(elapsed < 800, true, `타임아웃 응답 지연: ${elapsed}ms`);
 
-    console.log('[verify-staging] --self-test 전체 통과 (HTTP 프라이버시/KillSwitch/WAF 경계/401/타임아웃)');
+    // 6. 원격 스모크 함수 자체 검증 (구버전 400 vs v2 415 판별 포함, 업스트림 호출 없음)
+    upstreamMode = 'ok';
+    upstreamTimeoutMs = 8500;
+    killSwitch = '0';
+    await runRemoteSmoke(endpoint, { sendTestBatch: false });
+
+    console.log('[verify-staging] --self-test 전체 통과 (HTTP 프라이버시/KillSwitch/WAF 경계/401/타임아웃/v2 판별)');
   } finally {
     await closeHttp(workerServer);
     await closeHttp(upstreamServer);
@@ -240,28 +246,57 @@ export async function runSelfTest() {
 
 export async function runRemoteSmoke(targetUrl, { sendTestBatch = false } = {}) {
   const url = new URL(targetUrl);
-  const getRes = await fetch(url, { method: 'GET' });
+  const appUa = { 'User-Agent': 'Shookshok-Telemetry/1' };
+
+  const getRes = await fetch(url, { method: 'GET', headers: appUa });
+  await getRes.arrayBuffer();
   assert.equal(getRes.status === 403 || getRes.status === 405, true, `GET 차단 기대, 실제 HTTP ${getRes.status}`);
 
   const wrongPath = new URL('/v2/batch', url.origin);
   const pathRes = await fetch(wrongPath, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...appUa, 'Content-Type': 'application/json' },
     body: '{}',
   });
+  await pathRes.arrayBuffer();
   assert.equal(pathRes.status === 403 || pathRes.status === 404, true, `잘못된 경로 차단 기대, 실제 HTTP ${pathRes.status}`);
 
   const gzipRes = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+    headers: { ...appUa, 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
     body: '{}',
   });
+  await gzipRes.arrayBuffer();
   assert.equal(gzipRes.status === 403 || gzipRes.status === 415, true, `압축 차단 기대, 실제 HTTP ${gzipRes.status}`);
+
+  // 403 착시 방지: 앱 UA로 Worker까지 도달하고 Secret/KillSwitch 가드를 통과해 415가 반환되는지 확인
+  const textPlainRes = await fetch(url, {
+    method: 'POST',
+    headers: { ...appUa, 'Content-Type': 'text/plain' },
+    body: '{}',
+  });
+  const textPlainBody = await textPlainRes.json().catch(() => ({}));
+  assert.equal(textPlainRes.status, 415, `text/plain 415 기대, 실제 HTTP ${textPlainRes.status}`);
+  assert.equal(textPlainBody.error, 'unsupported_media_type');
+
+  // 구버전(400 invalid_batch) vs 신버전 v2(415 unsupported_media_type) 판별
+  const evilMediaRes = await fetch(url, {
+    method: 'POST',
+    headers: { ...appUa, 'Content-Type': 'application/json-evil' },
+    body: '{}',
+  });
+  const evilMediaBody = await evilMediaRes.json().catch(() => ({}));
+  assert.equal(
+    evilMediaRes.status,
+    415,
+    `v2 엄격 Content-Type 415 기대(400이면 구버전), 실제 HTTP ${evilMediaRes.status} (${evilMediaBody.error ?? ''})`,
+  );
+  assert.equal(evilMediaBody.error, 'unsupported_media_type');
 
   if (sendTestBatch) {
     const postRes = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...appUa, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         batch: [
           {

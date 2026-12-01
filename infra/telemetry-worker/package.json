@@ -4,6 +4,12 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/worker.test.mjs",
-    "verify:staging": "node scripts/verify-staging.mjs --self-test"
+    "verify:staging": "node scripts/verify-staging.mjs --self-test",
+    "verify:prod": "node scripts/verify-staging.mjs --target https://telemetry.ssamuniverse.com/v1/batch",
+    "deploy:prod": "npx --yes wrangler@4.170.0 deploy",
+    "rollback:prod": "npx --yes wrangler@4.170.0 rollback"
+  },
+  "devDependencies": {
+    "wrangler": "4.170.0"
   }
 }

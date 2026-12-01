@@ -15,3 +15,4 @@ packages/*/dist/
 .gemini/
 *.local.md
 .local/
+.wrangler/
