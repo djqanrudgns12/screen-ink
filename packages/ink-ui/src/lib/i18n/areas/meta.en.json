@@ -195,6 +195,7 @@
   "meta.setting.timer.endSound": "Completion audio",
   "meta.setting.timer.swissStepMode": "Swiss 1s step sweep",
   "meta.setting.timer.excludeFromCapture": "Exclude from capture & recording",
+  "meta.setting.zoom.crispText": "Text sharpness boost",
   "meta.setting.zoom.cursorStyle": "Cursor style",
   "meta.setting.zoom.follow": "Follow cursor",
   "meta.setting.zoom.minimap": "Show minimap",

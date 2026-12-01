@@ -30,8 +30,10 @@ export function createTauriClient() {
   let hub = null;
   let boundsDelivery = Promise.resolve();
   let toastBoundsDelivery = Promise.resolve();
+  let pinToolbarBoundsDelivery = Promise.resolve();
   return {
     getState: () => cmd('get_state'),
+    getStorageStats: () => cmd('get_storage_stats'),
     updateSetting: (path, value) => cmd('update_setting', { path, value }),
     previewShortcut: (id, combo) => cmd('preview_shortcut', { id, combo }),
     setShortcut: (id, combo) => cmd('set_shortcut', { id, combo }),
@@ -65,6 +67,11 @@ export function createTauriClient() {
       toastBoundsDelivery = sent.catch(() => {});
       return sent;
     },
+    reportPinToolbarBounds(rects) {
+      const sent = pinToolbarBoundsDelivery.then(() => emitTo('ink-pinbar', 'screen-ink://pin-toolbar-bounds', rects));
+      pinToolbarBoundsDelivery = sent.catch(() => {});
+      return sent;
+    },
     previewImport: () => cmd('preview_import'),
     applyImport: (path) => cmd('apply_import', { path }),
     resetAll: () => cmd('reset_all'),
@@ -89,6 +96,21 @@ export function createTauriClient() {
     pinZoom: (id, dy, fx, fy) => cmd('pin_zoom', { id, dy, fx, fy }),
     pinFit: (id, width, height) => cmd('pin_fit', { id, width, height }),
     pinReflow: (id, layoutRev, width, height) => cmd('pin_reflow', { id, layoutRev, width, height }),
+    pinResizeStart: (id, dir, insets) => cmd('pin_resize_start', { id, dir, insets: insets ?? null }),
+    pinResizeStep: (id, shiftFree) => cmd('pin_resize_step', { id, shiftFree: Boolean(shiftFree) }),
+    pinResizeEnd: (id) => cmd('pin_resize_end', { id }),
+    pinResetSize: (id) => cmd('pin_reset_size', { id }),
+    pinCopyText: (id, text) => cmd('pin_copy_text', { id, text }),
+    pinToolbarOpen: (pinId, payload) => cmd('pin_toolbar_open', { pinId, payload }),
+    pinToolbarSync: (pinId, payload) => cmd('pin_toolbar_sync', { pinId, payload }),
+    pinToolbarClose: (pinId) => cmd('pin_toolbar_close', { pinId: pinId ?? null }),
+    pinToolbarCommand: (sessionSeq, command) => cmd('pin_toolbar_command', { sessionSeq, cmd: command }),
+    pinToolbarLayout: (sessionSeq, barW, barH, subOpen, subW, subH) =>
+      cmd('pin_toolbar_layout', { sessionSeq, barW, barH, subOpen: Boolean(subOpen), subW: subW ?? null, subH: subH ?? null }),
+    pinToolbarSetFocusable: (sessionSeq, focusable) => cmd('pin_toolbar_set_focusable', { sessionSeq, focusable: Boolean(focusable) }),
+    pinToolbarDragStart: (sessionSeq, resetToAuto = false) => cmd('pin_toolbar_drag_start', { sessionSeq, resetToAuto: Boolean(resetToAuto) }),
+    pinToolbarDragStep: (sessionSeq) => cmd('pin_toolbar_drag_step', { sessionSeq }),
+    pinToolbarDragEnd: (sessionSeq) => cmd('pin_toolbar_drag_end', { sessionSeq }),
     drawFrame: (session, signal) => readDrawFrame(session, signal, () => cmd('draw_frame', { session })),
     drawReady: (session, paintMs, loadMs, renderMs) => cmd('draw_ready', { session, paintMs, loadMs, renderMs }),
     drawFinish: (payload, summary) => cmd('draw_finish', summary ? { payload, summary } : { payload }),

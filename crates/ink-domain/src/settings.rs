@@ -86,7 +86,7 @@ fn fields() -> &'static [Field] {
             f("capture.predictPreview", Bool, json!(false)),
             // 빈 값 = 사진 폴더 아래 Shookshok(어댑터가 정함)
             f("output.folder", Folder, json!("")),
-            f("output.template", Template, json!("Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}")),
+            f("output.template", Template, json!("Shookshok_{yyyy}-{MM}-{dd}_{n}")),
             f("output.format", Choice(&["png", "jpg", "webp"]), json!("png")),
             f("output.quality", Choice(&["sharp", "balanced", "compact"]), json!("balanced")),
             f("output.scaleMode", Choice(&["native", "logical1x"]), json!("native")),
@@ -123,6 +123,7 @@ fn fields() -> &'static [Field] {
             f("board.lastDarkTemplate", Choice(&DARK_BOARD_TEMPLATES), json!("black-slate")),
             f("zoom.startScale", NumSet(&[1.2, 1.5, 1.8, 2.0, 2.5, 3.0]), json!(1.2)),
             f("zoom.follow", Choice(&["pointer", "smooth", "instant"]), json!("pointer")),
+            f("zoom.crispText", Bool, json!(true)),
             f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
             f("zoom.minimap", Bool, json!(true)),
             f("zoom.shareCompat", Bool, json!(false)),
@@ -193,10 +194,11 @@ fn field(path: &str) -> Option<&'static Field> {
 /// 옛 이름 → 지금 이름(초안 v1·v2, 사람이 쓴 파일).
 const RENAMED: [(&str, &str); 3] = [("detection.excluded", "capture.excluded"), ("output.name", "output.template"), ("general.startup", "general.autostart")];
 
-/// 옛 기본값 → 지금 기본값(앱 이름을 슉쇽으로 바꾸기 전 파일). 설정 파일은 값을 모두 적어 두어서,
-/// 이름을 바꾸기 전에 쓴 PC는 옛 기본 파일 이름 틀(`screen-ink_…`)을 그대로 읽었다(2026-11-26 맥에서 발견).
-const OLD_DEFAULTS: [(&str, &str); 2] = [
+/// 옛 기본값 → 지금 기본값(앱 이름을 슉쇽으로 바꾸기 전 파일 및 단순화 이전 기본 파일명 틀). 설정 파일은 값을 모두 적어 두어서,
+/// 옛 기본값을 그대로 쓰던 PC도 새 기본값으로 자연스럽게 옮긴다(사용자가 직접 고친 틀은 보존).
+const OLD_DEFAULTS: [(&str, &str); 3] = [
     ("output.template", "screen-ink_{yyyy}{MM}{dd}_{HH}{mm}{ss}"),
+    ("output.template", "Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}"),
     // 실시간 확대 따라가기 기본값이 마우스 위치 비례 지도로 바뀌었다(2026-11-27) — 옛 기본값을 저장해 둔 사람도 새 기본값으로
     ("zoom.follow", "smooth"),
 ];
@@ -854,7 +856,10 @@ mod tests {
     fn 옛_기본_파일_이름_틀은_새_기본값으로() {
         let (s, w) = Settings::from_data(&json!({ "values": { "output.template": "screen-ink_{yyyy}{MM}{dd}_{HH}{mm}{ss}" } }), Platform::Mac);
         assert!(w.is_empty(), "{w:?}");
-        assert_eq!(s.str("output.template"), "Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}");
+        assert_eq!(s.str("output.template"), "Shookshok_{yyyy}-{MM}-{dd}_{n}");
+        let (s, w) = Settings::from_data(&json!({ "values": { "output.template": "Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}" } }), Platform::Win);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(s.str("output.template"), "Shookshok_{yyyy}-{MM}-{dd}_{n}");
         // 사용자가 고친 틀은 그대로
         let (s, _) = Settings::from_data(&json!({ "values": { "output.template": "screen-ink_{HH}{mm}" } }), Platform::Mac);
         assert_eq!(s.str("output.template"), "screen-ink_{HH}{mm}");
@@ -1134,5 +1139,15 @@ mod tests {
         assert!(imported.str("update.inflight").contains("1.0.1"));
         assert!(imported.bool("update.coexistenceNotified"));
         assert!(imported.bool("update.auto"));
+    }
+
+    #[test]
+    fn 확대_텍스트_선명도_보정_기본값과_하위호환_검증() {
+        let old = json!({ "values": { "zoom.startScale": 1.5 }, "shortcuts": {} });
+        let (s, w) = Settings::from_data(&old, Platform::Win);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(s.bool("zoom.crispText"));
+        assert_eq!(validate("zoom.crispText", &json!(false)).unwrap(), json!(false));
+        assert!(validate("zoom.crispText", &json!("crisp")).is_err());
     }
 }

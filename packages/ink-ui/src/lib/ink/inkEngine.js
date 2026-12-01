@@ -657,6 +657,7 @@ export class InkEngine {
       startZoom: DEFAULT_START_ZOOM,
       esc: /** @type {'step' | 'exit'} */ ('step'),
       rightClickPan: true,
+      crispText: true,
       zoomLinked: Boolean(opts.zoomLinked),
       autoInkColor: opts.autoInkColor !== undefined ? Boolean(opts.autoInkColor) : true,
       lastLightTemplate: DEFAULT_LIGHT_BOARD_ID,
@@ -735,6 +736,11 @@ export class InkEngine {
     if (typeof s['draw.startZoom'] === 'number') this.config.startZoom = s['draw.startZoom'];
     if (s['draw.esc'] === 'step' || s['draw.esc'] === 'exit') this.config.esc = s['draw.esc'];
     if (typeof s['draw.rightClickPan'] === 'boolean') this.config.rightClickPan = s['draw.rightClickPan'];
+    let crispChanged = false;
+    if (typeof s['zoom.crispText'] === 'boolean' && s['zoom.crispText'] !== this.config.crispText) {
+      this.config.crispText = s['zoom.crispText'];
+      crispChanged = true;
+    }
     if (typeof s['board.autoInkColor'] === 'boolean') this.config.autoInkColor = s['board.autoInkColor'];
     if (typeof s['board.lastLightTemplate'] === 'string' && isKnownBackground(s['board.lastLightTemplate'])) {
       const id = normalizeBackgroundId(s['board.lastLightTemplate'], DEFAULT_LIGHT_BOARD_ID);
@@ -759,6 +765,10 @@ export class InkEngine {
     } else if (typeof s['board.autoInkColor'] === 'boolean' && this.background !== 'frame') {
       this.syncActiveInkColor(this.background);
       if (this.listeners?.size) this.notify();
+    }
+    if (crispChanged && this.revs) {
+      this.revs.view += 1;
+      if (!opts.initial && this.listeners?.size) this.notify();
     }
     if (!opts.initial && langChanged && this.listeners?.size) this.notify();
   }
@@ -1894,8 +1904,12 @@ export class InkEngine {
       return fx;
     }
     const short = pathLength(g.raw) < SHORT_STROKE_LEN;
+    const effZoom = Math.max(1, (this.view?.s || 1) * (this.doc?.scale || 1));
+    const effEps = Math.max(0.05, Math.min(0.22, 0.45 / effZoom));
     /** @type {StrokePoint[]} */
-    const points = short ? g.raw.map((/** @type {StrokePoint} */ p) => ({ ...p })) : simplifyStroke(g.smooth);
+    const points = short
+      ? g.raw.map((/** @type {StrokePoint} */ p) => ({ ...p }))
+      : simplifyStroke(g.smooth, effEps, { preserveFeatures: true });
     const stroke = this.makeStroke(g, points, this.nextId(), dashed);
     this.push({ type: 'add', page, item: stroke });
     if (g.held) {

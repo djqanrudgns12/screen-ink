@@ -729,7 +729,7 @@
           <div data-setting-id="update.storeManaged">
             <Row
               label={t('updateUi.versionLabel')}
-              sub={`v${state?.version ?? '1.5.0'} · ${t('update.storeManaged')}`}
+              sub={`v${state?.version ?? '1.6.0'} · ${t('update.storeManaged')}`}
               subMono={true}
               stackOnNarrow={true}
             />
@@ -748,10 +748,10 @@
             <Row
               label={t('updateUi.versionLabel')}
               sub={hasPendingUpdate
-                ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.5.0' })
+                ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.6.0' })
                 : checkNotice
-                  ? `v${state?.version ?? '1.5.0'} · ${checkNotice}`
-                  : `v${state?.version ?? '1.5.0'}`}
+                  ? `v${state?.version ?? '1.6.0'} · ${checkNotice}`
+                  : `v${state?.version ?? '1.6.0'}`}
               subMono={!checkNotice && !hasPendingUpdate}
               stackOnNarrow={true}
             >

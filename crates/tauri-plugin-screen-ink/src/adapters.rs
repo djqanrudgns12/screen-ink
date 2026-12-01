@@ -563,6 +563,90 @@ impl<R: Runtime> FileSink for TauriFiles<R> {
     fn write_case(&mut self, dir: &str, case: &ink_app::case::Case, frames: &[ink_app::Frame]) -> Result<String, String> {
         write_case(Path::new(dir), case, frames)
     }
+
+    fn default_folder(&self) -> String {
+        self.pictures().to_string_lossy().into_owned()
+    }
+
+    fn file_exists(&self, folder: &str, date_dir: Option<&str>, file_name: &str) -> bool {
+        let base = if folder.trim().is_empty() {
+            self.pictures()
+        } else {
+            PathBuf::from(folder)
+        };
+        resolve_save_dir(&base, date_dir).join(file_name).exists()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    pub folder: String,
+    pub image_count: u64,
+    pub exists: bool,
+}
+
+fn is_date_folder_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn is_capture_image_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+/// 저장 폴더(직하 및 `YYYY-MM-DD` 날짜 하위 폴더)에 보관된 캡처 이미지 파일 수를 센다.
+pub(crate) fn scan_storage_stats(dir: &Path) -> StorageStats {
+    const MAX_ENTRIES: usize = 50_000;
+    const MAX_DATE_DIRS: usize = 1_000;
+
+    let folder = dir.to_string_lossy().into_owned();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return StorageStats { folder, image_count: 0, exists: false };
+    };
+
+    let mut image_count = 0u64;
+    let mut visited = 0usize;
+    let mut date_dirs = Vec::new();
+
+    for entry in entries.flatten() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
+        visited += 1;
+        let Ok(ft) = entry.file_type() else { continue };
+        let path = entry.path();
+        if ft.is_file() {
+            if is_capture_image_file(&path) {
+                image_count += 1;
+            }
+        } else if ft.is_dir() && date_dirs.len() < MAX_DATE_DIRS && entry.file_name().to_str().is_some_and(is_date_folder_name) {
+            date_dirs.push(path);
+        }
+    }
+
+    for sub in date_dirs {
+        let Ok(sub_entries) = std::fs::read_dir(&sub) else { continue };
+        for entry in sub_entries.flatten() {
+            if visited >= MAX_ENTRIES {
+                break;
+            }
+            visited += 1;
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_file() && is_capture_image_file(&entry.path()) {
+                image_count += 1;
+            }
+        }
+    }
+
+    StorageStats { folder, image_count, exists: true }
 }
 
 /// 인식 시험 사례: `<id>.json` + 모니터별 무손실 PNG(개발용, `SCREEN_INK_CASE_DIR`).
@@ -1020,5 +1104,29 @@ mod tests {
         let (w, h, bgra, has_alpha) = decode_png_for_pin(&fake).unwrap();
         assert_eq!((w, h, has_alpha), (2, 2, true));
         assert_eq!(&bgra[0..8], &[0, 0, 255, 255, 0, 255, 0, 128]);
+    }
+
+    #[test]
+    fn 저장_폴더_이미지_개수는_직하와_날짜_하위폴더만_센다() {
+        let base = std::env::temp_dir().join(format!("screen-ink-storage-stats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(!scan_storage_stats(&base).exists);
+
+        let date_dir = base.join("2026-12-01");
+        let other_dir = base.join("backup");
+        std::fs::create_dir_all(&date_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+        std::fs::write(base.join("a.png"), b"1").unwrap();
+        std::fs::write(base.join("b.JPG"), b"2").unwrap();
+        std::fs::write(base.join("c.webp"), b"3").unwrap();
+        std::fs::write(base.join("notes.txt"), b"4").unwrap();
+        std::fs::write(base.join("clip.mp4"), b"5").unwrap();
+        std::fs::write(date_dir.join("d.jpeg"), b"6").unwrap();
+        std::fs::write(other_dir.join("ignored.png"), b"7").unwrap();
+
+        let stats = scan_storage_stats(&base);
+        assert!(stats.exists);
+        assert_eq!(stats.image_count, 4);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

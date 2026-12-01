@@ -1,4 +1,4 @@
-//! macOS 실시간 확대(`Alt+2`) Metal 제로카피 렌더러 (`CAMetalLayer` + `CVMetalTextureCache` + Shader v2).
+//! macOS 실시간 확대(`Alt+2`) Metal 제로카피 렌더러 (`CAMetalLayer` + `CVMetalTextureCache` + Shader v3).
 //!
 //! - 외부 `objc2-metal` 크레이트를 추가하지 않고 Apple `Metal` + `CoreVideo` + `QuartzCore` 런타임으로 직접 구동한다.
 //! - GPU 명령이 실행되는 동안 `CVMetalTexture`와 원본 `CVPixelBuffer`를 `CFRetain`하고,
@@ -8,7 +8,7 @@
 use block2::RcBlock;
 use ink_domain::geometry::PhysRect;
 use ink_domain::zoom::ViewportF;
-use ink_domain::zoom_filter::{compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
+use ink_domain::zoom_filter::{compute_v3_luma_gain, compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
@@ -134,6 +134,129 @@ inline float3 load_px(texture2d<float, access::read> tex, int2 p, int2 max_p, ui
     return (flags & 2u) != 0u ? c.bgr : c;
 }
 
+inline float luma709(float3 c) {
+    return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+inline float smoothstep01(float x) {
+    float t = clamp(x, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+inline float4 cr_weights(float f) {
+    float f2 = f * f;
+    float f3 = f2 * f;
+    return float4(
+        -0.5f * f + f2 - 0.5f * f3,
+        1.0f - 2.5f * f2 + 1.5f * f3,
+        0.5f * f + 2.0f * f2 - 1.5f * f3,
+        -0.5f * f2 + 0.5f * f3
+    );
+}
+
+inline float3 sample_patch(thread float3 p[16], float qx, float qy) {
+    float sx = clamp(qx, 0.0f, 2.9999f);
+    float sy = clamp(qy, 0.0f, 2.9999f);
+    int ix0 = int(floor(sx));
+    int iy0 = int(floor(sy));
+    float fxp = sx - float(ix0);
+    float fyp = sy - float(iy0);
+    int r0 = iy0 * 4 + ix0;
+    int r1 = (iy0 + 1) * 4 + ix0;
+    float3 top = mix(p[r0], p[r0 + 1], fxp);
+    float3 bot = mix(p[r1], p[r1 + 1], fxp);
+    return mix(top, bot, fyp);
+}
+
+inline float3 upscale_v3(texture2d<float, access::read> tex, int2 base_i, float2 f, float2 d, int2 max_p, uint flags, float cas_strength) {
+    float3 p[16];
+    float y[16];
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            int idx = r * 4 + c;
+            float3 rgb = load_px(tex, base_i + int2(c - 1, r - 1), max_p, flags);
+            p[idx] = rgb;
+            y[idx] = luma709(rgb);
+        }
+    }
+    float3 lo = min(min(p[5], p[6]), min(p[9], p[10]));
+    float3 hi = max(max(p[5], p[6]), max(p[9], p[10]));
+    float4 rx = cr_weights(f.x);
+    float4 ry = cr_weights(f.y);
+    float3 row0 = p[0] * rx.x + p[1] * rx.y + p[2] * rx.z + p[3] * rx.w;
+    float3 row1 = p[4] * rx.x + p[5] * rx.y + p[6] * rx.z + p[7] * rx.w;
+    float3 row2 = p[8] * rx.x + p[9] * rx.y + p[10] * rx.z + p[11] * rx.w;
+    float3 row3 = p[12] * rx.x + p[13] * rx.y + p[14] * rx.z + p[15] * rx.w;
+    float3 b_cubic = clamp(row0 * ry.x + row1 * ry.y + row2 * ry.z + row3 * ry.w, lo, hi);
+    if ((flags & 16u) == 0u) {
+        return b_cubic;
+    }
+
+    float y_lo = min(min(y[5], y[6]), min(y[9], y[10]));
+    float y_hi = max(max(y[5], y[6]), max(y[9], y[10]));
+    float contrast = y_hi - y_lo;
+    float edge_w = smoothstep01((contrast - 0.08f) / 0.27f);
+    float photo_w = smoothstep01((contrast - 0.05f) / 0.25f);
+
+    float wx = max(1e-5f, d.x * (1.0f - 0.52f * edge_w));
+    float wy = max(1e-5f, d.y * (1.0f - 0.52f * edge_w));
+    float ux0 = clamp((f.x - 0.5f) / wx + 0.5f, 0.0f, 1.0f);
+    float uy0 = clamp((f.y - 0.5f) / wy + 0.5f, 0.0f, 1.0f);
+    float ux = mix(ux0, smoothstep01(ux0), edge_w);
+    float uy = mix(uy0, smoothstep01(uy0), edge_w);
+    float3 b_sharp = mix(mix(p[5], p[6], ux), mix(p[9], p[10], ux), uy);
+    float3 b_axis = mix(b_cubic, b_sharp, photo_w);
+
+    float gx11 = 0.5f * (y[6] - y[4]);
+    float gy11 = 0.5f * (y[9] - y[1]);
+    float gx12 = 0.5f * (y[7] - y[5]);
+    float gy12 = 0.5f * (y[10] - y[2]);
+    float gx21 = 0.5f * (y[10] - y[8]);
+    float gy21 = 0.5f * (y[13] - y[5]);
+    float gx22 = 0.5f * (y[11] - y[9]);
+    float gy22 = 0.5f * (y[14] - y[6]);
+
+    float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
+    float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
+    float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
+    float gx = 0.25f * (gx11 + gx12 + gx21 + gx22);
+    float gy = 0.25f * (gy11 + gy12 + gy21 + gy22);
+    float g2 = gx * gx + gy * gy;
+    float len_g = sqrt(g2 + 1e-8f);
+    float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0f * jxy * jxy) / (jxx + jyy + 1e-5f);
+    float denom_diag = g2 + 1e-5f;
+    float diag_sin2 = (4.0f * gx * gx * gy * gy) / (denom_diag * denom_diag);
+    float saddle = clamp(1.0f - 1.5f * min(abs(y[5] - y[10]), abs(y[6] - y[9])) / (contrast + 1e-4f), 0.0f, 1.0f);
+    float grad_gate = smoothstep01((len_g - 0.02f) / 0.10f);
+    float w_diag = clamp(coh * diag_sin2 * saddle * edge_w * grad_gate, 0.0f, 0.85f);
+
+    float tx = -gy / len_g;
+    float ty = gx / len_g;
+    float qx0 = 1.0f + f.x;
+    float qy0 = 1.0f + f.y;
+    float3 pc = sample_patch(p, qx0, qy0);
+    float3 pp = sample_patch(p, qx0 + 0.45f * tx, qy0 + 0.45f * ty);
+    float3 pm = sample_patch(p, qx0 - 0.45f * tx, qy0 - 0.45f * ty);
+    float3 b_tan = 0.5f * pc + 0.25f * pp + 0.25f * pm;
+    float3 b_diag = clamp(mix(b_cubic, b_tan, 0.65f), lo, hi);
+    float3 base_rgb = clamp(mix(b_axis, b_diag, w_diag), lo, hi);
+
+    if (cas_strength <= 0.0f) {
+        return base_rgb;
+    }
+    float y_b = luma709(base_rgb);
+    float y_ring = 0.125f * (y[1] + y[2] + y[4] + y[7] + y[8] + y[11] + y[13] + y[14]);
+    float y_mid = 0.5f * (y_lo + y_hi);
+    float y_extr = y_b < y_mid ? y_lo : y_hi;
+    float y_hp = clamp(y_b + (y_b - y_ring), y_lo, y_hi);
+    float y_sharp = 0.5f * y_hp + 0.5f * y_extr;
+    float raw_delta = cas_strength * (y_sharp - y_b);
+    float d_min = min(0.0f, max(lo.r - base_rgb.r, max(lo.g - base_rgb.g, lo.b - base_rgb.b)));
+    float d_max = max(0.0f, min(hi.r - base_rgb.r, min(hi.g - base_rgb.g, hi.b - base_rgb.b)));
+    float delta = clamp(raw_delta, d_min, d_max);
+    return clamp(base_rgb + float3(delta), lo, hi);
+}
+
 inline float srgb_to_lin(float c) {
     float x = clamp(c, 0.0f, 1.0f);
     return x <= 0.04045f ? x / 12.92f : pow((x + 0.055f) / 1.055f, 2.4f);
@@ -208,6 +331,9 @@ fragment float4 ps_main(
         float2 t = p.origin + (out_f + 0.5f) * p.step - 0.5f;
         int2 base = int2(floor(t));
         float2 f = t - float2(base);
+        if ((p.flags & 48u) != 0u) {
+            return float4(upscale_v3(srcTex, base, f, p.step, max_p, p.flags, p.cas_strength), 1.0f);
+        }
         float2 u = clamp((f - 0.5f) / max(p.step, float2(1e-6f)) + 0.5f, 0.0f, 1.0f);
         float3 c00 = load_px(srcTex, base, max_p, p.flags);
         float3 c10 = load_px(srcTex, base + int2(1, 0), max_p, p.flags);
@@ -389,7 +515,7 @@ impl MetalRenderer {
     ///
     /// # Safety
     /// `pb`는 null이거나 유효한 retain된 `CVPixelBufferRef`여야 한다.
-    pub(crate) unsafe fn render_pixel_buffer(&self, pb: CFTypeRef, vp: ViewportF, monitor: PhysRect) -> bool {
+    pub(crate) unsafe fn render_pixel_buffer(&self, pb: CFTypeRef, vp: ViewportF, monitor: PhysRect, crisp_text: bool) -> bool {
         if pb.is_null() {
             return false;
         }
@@ -450,8 +576,8 @@ impl MetalRenderer {
                 (cap_w, cap_h),
                 self.drawable_size,
                 (monitor.w.max(1) as u32, monitor.h.max(1) as u32),
-                FilterMode::SharpBilinear,
-                0.0,
+                FilterMode::from_crisp_setting(crisp_text),
+                compute_v3_luma_gain(vp.scale, crisp_text),
                 false,
                 false,
             );
@@ -509,9 +635,25 @@ impl MetalRenderer {
         true
     }
 
-    /// 오프스크린 `MTLTexture`에 Shader v2를 실행하고 RGBA8 bytes로 readback한다(Metal GPU 테스트 전용).
+    /// 오프스크린 `MTLTexture`에 Shader v3를 실행하고 RGBA8 bytes로 readback한다(Metal GPU 테스트 전용).
     #[doc(hidden)]
     pub fn render_offscreen_for_test(&self, src_bgra: &[u8], tex_w: u32, tex_h: u32, out_w: u32, out_h: u32, vp: ViewportF) -> Result<Vec<u8>, String> {
+        self.render_offscreen_for_test_with_mode(src_bgra, tex_w, tex_h, out_w, out_h, vp, FilterMode::SharpBilinear, 0.0)
+    }
+
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_offscreen_for_test_with_mode(
+        &self,
+        src_bgra: &[u8],
+        tex_w: u32,
+        tex_h: u32,
+        out_w: u32,
+        out_h: u32,
+        vp: ViewportF,
+        filter: FilterMode,
+        cas_strength: f32,
+    ) -> Result<Vec<u8>, String> {
         objc2::rc::autoreleasepool(|_| unsafe {
             let td_cls = class!(MTLTextureDescriptor);
             let src_desc: *mut AnyObject = msg_send![
@@ -562,8 +704,8 @@ impl MetalRenderer {
                 (tex_w, tex_h),
                 (out_w, out_h),
                 (tex_w, tex_h),
-                FilterMode::SharpBilinear,
-                0.0,
+                filter,
+                cas_strength,
                 false,
                 false,
             );

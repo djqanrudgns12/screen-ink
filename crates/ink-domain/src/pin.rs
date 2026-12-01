@@ -40,16 +40,488 @@ pub const MAX_UNCOMPRESSED_CLIPBOARD_BYTES: usize = 160 * 1024 * 1024;
 /// 클립보드 텍스트 읽기 상한(64 KiB).
 pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 /// 텍스트 핀 화면 표시 문자 수 상한.
-pub const MAX_PIN_TEXT_DISPLAY_CHARS: usize = 4_000;
+pub const MAX_PIN_TEXT_DISPLAY_CHARS: usize = 16_000;
 /// 텍스트 핀 화면 표시 줄 수 상한.
-pub const MAX_PIN_TEXT_DISPLAY_LINES: usize = 30;
+pub const MAX_PIN_TEXT_DISPLAY_LINES: usize = 200;
 /// 초소형 이미지도 클릭·드래그 가능하도록 보장하는 최소 창 논리 크기(pt).
 pub const MIN_PIN_FRAME_PT: f64 = 36.0;
 /// 색상 카드 핀 고정 논리 크기(pt).
 pub const COLOR_CARD_LOGICAL: (f64, f64) = (240.0, 124.0);
-/// 텍스트 카드 핀 최소·최대 논리 크기(pt) — `PinView.svelte` CSS `max-height: 420px`와 일치.
+/// 색상 카드 사용자 리사이즈 최소·최대 논리 크기(pt).
+pub const COLOR_USER_MIN_LOGICAL: (f64, f64) = (180.0, 96.0);
+pub const COLOR_USER_MAX_LOGICAL: (f64, f64) = (480.0, 248.0);
+/// 이미지 사용자 리사이즈 최소 논리 크기(pt).
+pub const IMAGE_USER_MIN_LOGICAL: (f64, f64) = (48.0, 48.0);
+/// 텍스트 카드 사용자 리사이즈 최소 논리 크기(pt).
+pub const TEXT_USER_MIN_LOGICAL: (f64, f64) = (180.0, 72.0);
+/// 100% 원본 크기 자석 스냅 허용 오차(pt).
+pub const SNAP_100_TOLERANCE_PT: f64 = 5.0;
+/// 텍스트 카드 핀 초기 측정 최소·최대 논리 크기(pt).
 pub const TEXT_CARD_MIN_LOGICAL: (f64, f64) = (120.0, 44.0);
 pub const TEXT_CARD_MAX_LOGICAL: (f64, f64) = (480.0, 420.0);
+
+/// 8방향 리사이즈 핸들 방향.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResizeDir {
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+}
+
+impl ResizeDir {
+    pub fn is_corner(self) -> bool {
+        matches!(self, Self::NE | Self::NW | Self::SE | Self::SW)
+    }
+
+    pub fn is_edge(self) -> bool {
+        !self.is_corner()
+    }
+
+    pub fn has_west(self) -> bool {
+        matches!(self, Self::W | Self::NW | Self::SW)
+    }
+
+    pub fn has_east(self) -> bool {
+        matches!(self, Self::E | Self::NE | Self::SE)
+    }
+
+    pub fn has_north(self) -> bool {
+        matches!(self, Self::N | Self::NW | Self::NE)
+    }
+
+    pub fn has_south(self) -> bool {
+        matches!(self, Self::S | Self::SW | Self::SE)
+    }
+}
+
+/// 핀 테두리·타이틀 바 여백(논리 pt) — 프레임 있는 이미지의 내부 이미지 비율 계산용.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinChromeInsets {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+impl PinChromeInsets {
+    pub fn horiz(self) -> f64 {
+        self.left.max(0.0) + self.right.max(0.0)
+    }
+
+    pub fn vert(self) -> f64 {
+        self.top.max(0.0) + self.bottom.max(0.0)
+    }
+}
+
+/// 8방향 드래그 리사이즈 세션 스냅숏.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResizeSessionInput {
+    pub kind: PinContentKind,
+    pub dir: ResizeDir,
+    pub start_rect: LogicalRect,
+    /// 100% 기준 원본 논리 크기(외곽 창 기준).
+    pub natural_size: (f64, f64),
+    pub work_rect: LogicalRect,
+    pub insets: PinChromeInsets,
+    pub min_size: (f64, f64),
+    pub max_size: (f64, f64),
+}
+
+/// 8방향 드래그 리사이즈 계산 결과.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinResizeResult {
+    pub rect: LogicalRect,
+    pub snapped_100: bool,
+    pub aspect_free: bool,
+    pub scale_pct: u32,
+    pub content_size: (f64, f64),
+}
+
+/// 8방향 드래그 리사이즈 순수 계산.
+/// - 이미지/색상: 기본 비율 고정(코너=지배 축, 변=대칭), `shift_free=true`일 때만 자유 비율.
+/// - 이미지 `!shift_free`: 100% 원본 크기 ±5pt 자석 스냅.
+/// - 텍스트: 변=영역 상자 자유 리사이즈, 코너=기본 비율 고정(`shift_free` 시 상자만 자유 리사이즈).
+pub fn compute_pin_resize(input: &ResizeSessionInput, dx: f64, dy: f64, shift_free: bool) -> PinResizeResult {
+    let start = input.start_rect;
+    let work = input.work_rect;
+    let ins = input.insets;
+    let h_ins = ins.horiz();
+    let v_ins = ins.vert();
+
+    let start_w = start.w.max(1.0);
+    let start_h = start.h.max(1.0);
+    let start_inner_w = (start_w - h_ins).max(1.0);
+    let start_inner_h = (start_h - v_ins).max(1.0);
+
+    let min_outer_w = input.min_size.0.max(h_ins + 1.0);
+    let min_outer_h = input.min_size.1.max(v_ins + 1.0);
+    let max_outer_w = input.max_size.0.min(work.w.max(min_outer_w)).max(min_outer_w);
+    let max_outer_h = input.max_size.1.min(work.h.max(min_outer_h)).max(min_outer_h);
+
+    let min_inner_w = (min_outer_w - h_ins).max(1.0);
+    let min_inner_h = (min_outer_h - v_ins).max(1.0);
+
+    let lock_aspect = match input.kind {
+        PinContentKind::Image | PinContentKind::Color => !shift_free,
+        PinContentKind::Text => input.dir.is_corner() && !shift_free,
+    };
+
+    let raw_dw = if input.dir.has_west() {
+        -dx
+    } else if input.dir.has_east() {
+        dx
+    } else {
+        0.0
+    };
+    let raw_dh = if input.dir.has_north() {
+        -dy
+    } else if input.dir.has_south() {
+        dy
+    } else {
+        0.0
+    };
+
+    let start_right = start.x + start_w;
+    let start_bottom = start.y + start_h;
+    let start_cx = start.x + start_w / 2.0;
+    let start_cy = start.y + start_h / 2.0;
+
+    let mut snapped_100 = false;
+    let (out_w, out_h) = if lock_aspect {
+        let sx_raw = (start_inner_w + raw_dw) / start_inner_w;
+        let sy_raw = (start_inner_h + raw_dh) / start_inner_h;
+        let s_raw = if input.dir.is_corner() {
+            if (sx_raw - 1.0).abs() >= (sy_raw - 1.0).abs() {
+                sx_raw
+            } else {
+                sy_raw
+            }
+        } else if input.dir.has_west() || input.dir.has_east() {
+            sx_raw
+        } else {
+            sy_raw
+        };
+
+        let mut dir_max_w = max_outer_w;
+        if input.dir.has_west() {
+            dir_max_w = dir_max_w.min((start_right - work.x).max(min_outer_w));
+        } else if input.dir.has_east() {
+            dir_max_w = dir_max_w.min((work.x + work.w - start.x).max(min_outer_w));
+        }
+        let mut dir_max_h = max_outer_h;
+        if input.dir.has_north() {
+            dir_max_h = dir_max_h.min((start_bottom - work.y).max(min_outer_h));
+        } else if input.dir.has_south() {
+            dir_max_h = dir_max_h.min((work.y + work.h - start.y).max(min_outer_h));
+        }
+
+        let s_min = (min_inner_w / start_inner_w).max(min_inner_h / start_inner_h);
+        let s_max = (((dir_max_w - h_ins).max(1.0) / start_inner_w)
+            .min((dir_max_h - v_ins).max(1.0) / start_inner_h))
+        .max(s_min);
+        let s = s_raw.clamp(s_min, s_max);
+
+        let mut cand_w = (start_inner_w * s + h_ins).clamp(min_outer_w, dir_max_w);
+        let mut cand_h = (start_inner_h * s + v_ins).clamp(min_outer_h, dir_max_h);
+
+        if input.kind == PinContentKind::Image {
+            let nat_w = input.natural_size.0.max(1.0);
+            let nat_h = input.natural_size.1.max(1.0);
+            let start_ratio = start_inner_w / start_inner_h;
+            let nat_inner_w = (nat_w - h_ins).max(1.0);
+            let nat_inner_h = (nat_h - v_ins).max(1.0);
+            let nat_ratio = nat_inner_w / nat_inner_h;
+            if (start_ratio - nat_ratio).abs() <= 0.03
+                && nat_w >= min_outer_w
+                && nat_w <= dir_max_w
+                && nat_h >= min_outer_h
+                && nat_h <= dir_max_h
+                && (cand_w - nat_w).abs() <= SNAP_100_TOLERANCE_PT
+                && (cand_h - nat_h).abs() <= SNAP_100_TOLERANCE_PT
+            {
+                cand_w = nat_w;
+                cand_h = nat_h;
+                snapped_100 = true;
+            }
+        }
+        (cand_w.round(), cand_h.round())
+    } else {
+        let dir_max_w = if input.dir.has_west() {
+            max_outer_w.min((start_right - work.x).max(min_outer_w))
+        } else if input.dir.has_east() {
+            max_outer_w.min((work.x + work.w - start.x).max(min_outer_w))
+        } else {
+            max_outer_w
+        };
+        let dir_max_h = if input.dir.has_north() {
+            max_outer_h.min((start_bottom - work.y).max(min_outer_h))
+        } else if input.dir.has_south() {
+            max_outer_h.min((work.y + work.h - start.y).max(min_outer_h))
+        } else {
+            max_outer_h
+        };
+        let cand_w = if input.dir.has_west() || input.dir.has_east() {
+            (start_w + raw_dw).clamp(min_outer_w, dir_max_w).round()
+        } else {
+            start_w.round()
+        };
+        let cand_h = if input.dir.has_north() || input.dir.has_south() {
+            (start_h + raw_dh).clamp(min_outer_h, dir_max_h).round()
+        } else {
+            start_h.round()
+        };
+        (cand_w, cand_h)
+    };
+
+    let raw_x = if input.dir.has_west() {
+        start_right - out_w
+    } else if input.dir.has_east() {
+        start.x
+    } else {
+        start_cx - out_w / 2.0
+    };
+    let raw_y = if input.dir.has_north() {
+        start_bottom - out_h
+    } else if input.dir.has_south() {
+        start.y
+    } else {
+        start_cy - out_h / 2.0
+    };
+
+    let max_x = (work.x + work.w - out_w).max(work.x);
+    let max_y = (work.y + work.h - out_h).max(work.y);
+    let x = raw_x.clamp(work.x, max_x).round();
+    let y = raw_y.clamp(work.y, max_y).round();
+
+    let content_w = (out_w - h_ins).max(1.0);
+    let content_h = (out_h - v_ins).max(1.0);
+    let nat_inner_w = (input.natural_size.0 - h_ins).max(1.0);
+    let nat_inner_h = (input.natural_size.1 - v_ins).max(1.0);
+    let scale_pct = if snapped_100 {
+        100
+    } else {
+        (((content_w / nat_inner_w) + (content_h / nat_inner_h)) * 50.0)
+            .round()
+            .clamp(5.0, 2000.0) as u32
+    };
+
+    PinResizeResult {
+        rect: LogicalRect { x, y, w: out_w, h: out_h },
+        snapped_100,
+        aspect_free: !(lock_aspect || (input.kind == PinContentKind::Text && input.dir.is_edge())),
+        scale_pct,
+        content_size: (content_w, content_h),
+    }
+}
+
+/// 외부 서식 팝업(`ink-pinbar`) 배치 방향.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolbarSide {
+    Below,
+    Above,
+    Right,
+    Left,
+    BottomEdgeDocked,
+}
+
+/// 서브 팝오버(글꼴/색상/형광펜/더보기) 확장 방향.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubPopoverDir {
+    Down,
+    Up,
+}
+
+/// 외부 플로팅 서식 팝업 배치 입력(논리 pt).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolbarPlacementInput {
+    pub card_rect: LogicalRect,
+    pub anchor_rect: Option<LogicalRect>,
+    pub work_rect: LogicalRect,
+    pub bar_size: (f64, f64),
+    pub sub_size: Option<(f64, f64)>,
+    pub gap: f64,
+    pub pad: f64,
+    pub sub_gap: f64,
+    pub preferred_side: Option<ToolbarSide>,
+    pub manual_offset: Option<(f64, f64)>,
+}
+
+/// 외부 플로팅 서식 팝업 배치 결과(논리 pt).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolbarPlacement {
+    pub window_rect: LogicalRect,
+    pub bar_offset: (f64, f64),
+    pub sub_offset: Option<(f64, f64)>,
+    pub side: ToolbarSide,
+    pub sub_dir: SubPopoverDir,
+}
+
+/// 외부 서식 팝업(`ink-pinbar`) 4단계 자동 배치(Below → Above → Right → Left → BottomEdgeDocked).
+/// 노트 카드 본문을 가리지 않고 화면 작업 영역 안에 머물며, 서브 팝오버가 열려도 메인 바 위치가 튀지 않는다.
+pub fn place_pin_toolbar(input: &ToolbarPlacementInput) -> ToolbarPlacement {
+    const EDGE: f64 = 8.0;
+    let card = input.card_rect;
+    let work = input.work_rect;
+    let (bar_w, bar_h) = (input.bar_size.0.max(120.0), input.bar_size.1.max(32.0));
+    let sub = input.sub_size.map(|(w, h)| (w.max(80.0), h.max(40.0)));
+    let pad = input.pad.max(0.0);
+    let gap = input.gap.max(2.0);
+    let sub_gap = input.sub_gap.max(2.0);
+
+    let usable_left = work.x + EDGE;
+    let usable_top = work.y + EDGE;
+    let usable_right = (work.x + work.w - EDGE).max(usable_left + bar_w);
+    let usable_bottom = (work.y + work.h - EDGE).max(usable_top + bar_h);
+
+    let anchor_cx = input
+        .anchor_rect
+        .map_or(card.x + card.w / 2.0, |a| a.x + a.w / 2.0);
+    let anchor_cy = input
+        .anchor_rect
+        .map_or(card.y + card.h / 2.0, |a| a.y + a.h / 2.0);
+
+    let clamp_x = |cx: f64, w: f64| cx - w / 2.0;
+    let clamp_to_usable_x = |x: f64, w: f64| -> f64 {
+        let max_x = (usable_right - w).max(usable_left);
+        x.clamp(usable_left, max_x)
+    };
+    let clamp_to_usable_y = |y: f64, h: f64| -> f64 {
+        let max_y = (usable_bottom - h).max(usable_top);
+        y.clamp(usable_top, max_y)
+    };
+
+    let extra_h = sub.map_or(0.0, |(_, sh)| sh + sub_gap);
+    let max_w = sub.map_or(bar_w, |(sw, _)| bar_w.max(sw));
+
+    let fits_below = card.y + card.h + gap + bar_h + extra_h <= usable_bottom + 0.5;
+    let fits_above = card.y - gap - bar_h - extra_h >= usable_top - 0.5;
+    let fits_right = card.x + card.w + gap + max_w <= usable_right + 0.5;
+    let fits_left = card.x - gap - max_w >= usable_left - 0.5;
+
+    let (side, sub_dir, bar_x, bar_y) = if let Some((ox, oy)) = input.manual_offset {
+        let bx = clamp_to_usable_x(card.x + ox, bar_w);
+        let by = clamp_to_usable_y(card.y + oy, bar_h);
+        let dir = if by + bar_h + extra_h <= usable_bottom + 0.5 || by - extra_h < usable_top {
+            SubPopoverDir::Down
+        } else {
+            SubPopoverDir::Up
+        };
+        (ToolbarSide::Below, dir, bx, by)
+    } else {
+        let chosen = match input.preferred_side {
+            Some(ToolbarSide::Below) if fits_below => ToolbarSide::Below,
+            Some(ToolbarSide::Above) if fits_above => ToolbarSide::Above,
+            Some(ToolbarSide::Right) if fits_right => ToolbarSide::Right,
+            Some(ToolbarSide::Left) if fits_left => ToolbarSide::Left,
+            _ if fits_below => ToolbarSide::Below,
+            _ if fits_above => ToolbarSide::Above,
+            _ if fits_right => ToolbarSide::Right,
+            _ if fits_left => ToolbarSide::Left,
+            _ => ToolbarSide::BottomEdgeDocked,
+        };
+
+        match chosen {
+            ToolbarSide::Below => (
+                ToolbarSide::Below,
+                SubPopoverDir::Down,
+                clamp_to_usable_x(clamp_x(anchor_cx, bar_w), bar_w),
+                card.y + card.h + gap,
+            ),
+            ToolbarSide::Above => (
+                ToolbarSide::Above,
+                SubPopoverDir::Up,
+                clamp_to_usable_x(clamp_x(anchor_cx, bar_w), bar_w),
+                card.y - gap - bar_h,
+            ),
+            ToolbarSide::Right => {
+                let bx = card.x + card.w + gap;
+                let by = clamp_to_usable_y(anchor_cy - bar_h / 2.0, bar_h);
+                let dir = if by + bar_h + extra_h <= usable_bottom + 0.5 || by - extra_h < usable_top {
+                    SubPopoverDir::Down
+                } else {
+                    SubPopoverDir::Up
+                };
+                (ToolbarSide::Right, dir, bx, by)
+            }
+            ToolbarSide::Left => {
+                let bx = card.x - gap - bar_w;
+                let by = clamp_to_usable_y(anchor_cy - bar_h / 2.0, bar_h);
+                let dir = if by + bar_h + extra_h <= usable_bottom + 0.5 || by - extra_h < usable_top {
+                    SubPopoverDir::Down
+                } else {
+                    SubPopoverDir::Up
+                };
+                (ToolbarSide::Left, dir, bx, by)
+            }
+            ToolbarSide::BottomEdgeDocked => (
+                ToolbarSide::BottomEdgeDocked,
+                SubPopoverDir::Up,
+                clamp_to_usable_x(clamp_x(anchor_cx, bar_w), bar_w),
+                (usable_bottom - bar_h).max(usable_top),
+            ),
+        }
+    };
+
+    let sub_rect = sub.map(|(sw, sh)| {
+        let sx = match side {
+            ToolbarSide::Right => {
+                let centered = bar_x + bar_w / 2.0 - sw / 2.0;
+                let min_sx = card.x + card.w + gap;
+                centered.clamp(min_sx, (usable_right - sw).max(min_sx))
+            }
+            ToolbarSide::Left => {
+                let centered = bar_x + bar_w / 2.0 - sw / 2.0;
+                let max_sx = (card.x - gap - sw).max(usable_left);
+                centered.clamp(usable_left, max_sx)
+            }
+            _ => clamp_to_usable_x(bar_x + bar_w / 2.0 - sw / 2.0, sw),
+        };
+        let sy = match sub_dir {
+            SubPopoverDir::Down => bar_y + bar_h + sub_gap,
+            SubPopoverDir::Up => bar_y - sub_gap - sh,
+        };
+        LogicalRect { x: sx, y: sy, w: sw, h: sh }
+    });
+
+    let (vx, vy, vr, vb) = if let Some(sr) = sub_rect {
+        (
+            bar_x.min(sr.x),
+            bar_y.min(sr.y),
+            (bar_x + bar_w).max(sr.x + sr.w),
+            (bar_y + bar_h).max(sr.y + sr.h),
+        )
+    } else {
+        (bar_x, bar_y, bar_x + bar_w, bar_y + bar_h)
+    };
+
+    let window_rect = LogicalRect {
+        x: (vx - pad).round(),
+        y: (vy - pad).round(),
+        w: (vr - vx + pad * 2.0).ceil(),
+        h: (vb - vy + pad * 2.0).ceil(),
+    };
+    let bar_offset = (bar_x - window_rect.x, bar_y - window_rect.y);
+    let sub_offset = sub_rect.map(|sr| (sr.x - window_rect.x, sr.y - window_rect.y));
+
+    ToolbarPlacement {
+        window_rect,
+        bar_offset,
+        sub_offset,
+        side,
+        sub_dir,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinContentKind {
@@ -703,16 +1175,16 @@ mod tests {
         assert_eq!(classify_text("   \n\t "), ClassifiedText::Empty);
         assert!(matches!(classify_text(" #2f6fed "), ClassifiedText::Color(_)));
 
-        let long_lines: String = (1..=45).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\r\n");
+        let long_lines: String = (1..=225).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\r\n");
         let ClassifiedText::Text { full, display, truncated_lines, truncated_chars } = classify_text(&long_lines) else {
             panic!("expected text");
         };
-        assert_eq!(full.split('\n').count(), 45);
-        assert_eq!(display.split('\n').count(), 30);
-        assert_eq!(truncated_lines, 15);
+        assert_eq!(full.split('\n').count(), 225);
+        assert_eq!(display.split('\n').count(), MAX_PIN_TEXT_DISPLAY_LINES);
+        assert_eq!(truncated_lines, 25);
         assert!(!truncated_chars);
 
-        let long_single = "가".repeat(4500);
+        let long_single = "가".repeat(MAX_PIN_TEXT_DISPLAY_CHARS + 500);
         let ClassifiedText::Text { display, truncated_chars, .. } = classify_text(&long_single) else {
             panic!("expected text");
         };
@@ -811,5 +1283,188 @@ mod tests {
         assert_eq!(picker.pick(&prefs, PinContentKind::Text), "butter-note");
         assert_eq!(picker.pick(&prefs, PinContentKind::Image), "studio-window");
         assert_eq!(picker.pick(&prefs, PinContentKind::Color), "frosted-tahoe");
+    }
+
+    #[test]
+    fn 이미지_8방향_리사이즈_비율고정_shift_자유비율_및_100퍼센트_스냅() {
+        let work = LogicalRect { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
+        let input = ResizeSessionInput {
+            kind: PinContentKind::Image,
+            dir: ResizeDir::SE,
+            start_rect: LogicalRect { x: 100.0, y: 100.0, w: 400.0, h: 200.0 },
+            natural_size: (400.0, 200.0),
+            work_rect: work,
+            insets: PinChromeInsets::default(),
+            min_size: IMAGE_USER_MIN_LOGICAL,
+            max_size: (1728.0, 936.0),
+        };
+        // 기본 비율 고정(SE +200x, +20y → 2:1 유지해 600x300, 좌상단 100,100 고정)
+        let locked = compute_pin_resize(&input, 200.0, 20.0, false);
+        assert_eq!(locked.rect, LogicalRect { x: 100.0, y: 100.0, w: 600.0, h: 300.0 });
+        assert!(!locked.aspect_free);
+        assert!(!locked.snapped_100);
+        assert_eq!(locked.scale_pct, 150);
+
+        // Shift 자유 비율(가로+세로 독립, SE 기준 우측 +200, 하단 +20 → 600x220)
+        let free = compute_pin_resize(&input, 200.0, 20.0, true);
+        assert_eq!(free.rect, LogicalRect { x: 100.0, y: 100.0, w: 600.0, h: 220.0 });
+        assert!(free.aspect_free);
+
+        // 100% 자석 스냅(397x198 부근으로 드래그 → 정확히 400x200, snapped_100=true)
+        let snap = compute_pin_resize(&input, -3.0, -1.0, false);
+        assert_eq!(snap.rect, LogicalRect { x: 100.0, y: 100.0, w: 400.0, h: 200.0 });
+        assert!(snap.snapped_100);
+        assert_eq!(snap.scale_pct, 100);
+
+        // 변(E) 드래그 + 비율 고정: 우측 변 확장, 좌측 변 고정, 세로는 중심 대칭 확장
+        let edge_e = ResizeSessionInput { dir: ResizeDir::E, ..input };
+        let res_e = compute_pin_resize(&edge_e, 100.0, 0.0, false);
+        assert_eq!(res_e.rect, LogicalRect { x: 100.0, y: 75.0, w: 500.0, h: 250.0 });
+
+        // 북서(NW) 코너 드래그: 우하단(500, 300) 고정
+        let corner_nw = ResizeSessionInput { dir: ResizeDir::NW, ..input };
+        let res_nw = compute_pin_resize(&corner_nw, -100.0, -20.0, false);
+        assert_eq!(res_nw.rect, LogicalRect { x: 0.0, y: 50.0, w: 500.0, h: 250.0 });
+
+        // Studio 프레임 인셋(6, 6, 31, 6)이 있을 때는 내부 이미지 비율 보존
+        let framed = ResizeSessionInput {
+            dir: ResizeDir::SE,
+            start_rect: LogicalRect { x: 50.0, y: 50.0, w: 212.0, h: 137.0 }, // 내부 200x100 + 인셋 (12, 37)
+            natural_size: (212.0, 137.0),
+            insets: PinChromeInsets { left: 6.0, right: 6.0, top: 31.0, bottom: 6.0 },
+            ..input
+        };
+        let res_framed = compute_pin_resize(&framed, 200.0, 10.0, false);
+        assert_eq!(res_framed.content_size, (400.0, 200.0));
+        assert_eq!(res_framed.rect.w, 412.0);
+        assert_eq!(res_framed.rect.h, 237.0);
+    }
+
+    #[test]
+    fn 텍스트_변_상자_리사이즈와_코너_비례_스케일_분기() {
+        let work = LogicalRect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 };
+        let base = ResizeSessionInput {
+            kind: PinContentKind::Text,
+            dir: ResizeDir::E,
+            start_rect: LogicalRect { x: 100.0, y: 100.0, w: 300.0, h: 150.0 },
+            natural_size: (300.0, 150.0),
+            work_rect: work,
+            insets: PinChromeInsets::default(),
+            min_size: TEXT_USER_MIN_LOGICAL,
+            max_size: (work.w * 0.90, work.h * 0.90),
+        };
+        // 변(E): 항상 상자만 늘어나고 세로는 그대로
+        let edge_res = compute_pin_resize(&base, 120.0, 30.0, false);
+        assert_eq!(edge_res.rect, LogicalRect { x: 100.0, y: 100.0, w: 420.0, h: 150.0 });
+        assert!(!edge_res.aspect_free);
+
+        // 코너(SE) 기본: 비율 고정(450x225)
+        let corner = ResizeSessionInput { dir: ResizeDir::SE, ..base };
+        let corner_locked = compute_pin_resize(&corner, 150.0, 10.0, false);
+        assert_eq!(corner_locked.rect, LogicalRect { x: 100.0, y: 100.0, w: 450.0, h: 225.0 });
+        assert!(!corner_locked.aspect_free);
+
+        // 코너(SE) + Shift: 자유 비율 상자 리사이즈(450x180)
+        let corner_free = compute_pin_resize(&corner, 150.0, 30.0, true);
+        assert_eq!(corner_free.rect, LogicalRect { x: 100.0, y: 100.0, w: 450.0, h: 180.0 });
+        assert!(corner_free.aspect_free);
+    }
+
+    #[test]
+    fn 외부_서식_툴바_4단계_캐스케이드_및_가림률_0() {
+        let work = LogicalRect { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 };
+        let overlap = |a: LogicalRect, b: LogicalRect| -> f64 {
+            let x = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+            let y = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+            x.max(0.0) * y.max(0.0)
+        };
+
+        // 1순위: 화면 중앙 카드 → Below + Down
+        let center_card = LogicalRect { x: 400.0, y: 200.0, w: 320.0, h: 180.0 };
+        let below = place_pin_toolbar(&ToolbarPlacementInput {
+            card_rect: center_card,
+            anchor_rect: None,
+            work_rect: work,
+            bar_size: (440.0, 38.0),
+            sub_size: Some((220.0, 180.0)),
+            gap: 10.0,
+            pad: 24.0,
+            sub_gap: 6.0,
+            preferred_side: None,
+            manual_offset: None,
+        });
+        assert_eq!(below.side, ToolbarSide::Below);
+        assert_eq!(below.sub_dir, SubPopoverDir::Down);
+        let bar_world = LogicalRect {
+            x: below.window_rect.x + below.bar_offset.0,
+            y: below.window_rect.y + below.bar_offset.1,
+            w: 440.0,
+            h: 38.0,
+        };
+        assert_eq!(overlap(center_card, bar_world), 0.0);
+
+        // 2순위: 화면 하단에 가까운 카드 + 서브 팝오버 열림 → Above + Up
+        let low_card = LogicalRect { x: 400.0, y: 520.0, w: 320.0, h: 200.0 };
+        let above = place_pin_toolbar(&ToolbarPlacementInput {
+            card_rect: low_card,
+            anchor_rect: None,
+            work_rect: work,
+            bar_size: (440.0, 38.0),
+            sub_size: Some((220.0, 160.0)),
+            gap: 10.0,
+            pad: 24.0,
+            sub_gap: 6.0,
+            preferred_side: Some(ToolbarSide::Below),
+            manual_offset: None,
+        });
+        assert_eq!(above.side, ToolbarSide::Above);
+        assert_eq!(above.sub_dir, SubPopoverDir::Up);
+        let bar_world_above = LogicalRect {
+            x: above.window_rect.x + above.bar_offset.0,
+            y: above.window_rect.y + above.bar_offset.1,
+            w: 440.0,
+            h: 38.0,
+        };
+        assert_eq!(overlap(low_card, bar_world_above), 0.0);
+        let sub_off = above.sub_offset.unwrap();
+        let sub_world = LogicalRect {
+            x: above.window_rect.x + sub_off.0,
+            y: above.window_rect.y + sub_off.1,
+            w: 220.0,
+            h: 160.0,
+        };
+        assert_eq!(overlap(low_card, sub_world), 0.0, "서브 팝오버도 카드 위로 올라가 가림 없음");
+
+        // 3순위: 세로로 꽉 찬 카드(좌쪽 배치) → Right
+        let tall_left = LogicalRect { x: 40.0, y: 12.0, w: 340.0, h: 770.0 };
+        let right = place_pin_toolbar(&ToolbarPlacementInput {
+            card_rect: tall_left,
+            anchor_rect: None,
+            work_rect: work,
+            bar_size: (440.0, 38.0),
+            sub_size: None,
+            gap: 10.0,
+            pad: 24.0,
+            sub_gap: 6.0,
+            preferred_side: None,
+            manual_offset: None,
+        });
+        assert_eq!(right.side, ToolbarSide::Right);
+
+        // 4순위: 세로로 꽉 찬 카드(우측 배치) → Left
+        let tall_right = LogicalRect { x: 880.0, y: 12.0, w: 360.0, h: 770.0 };
+        let left = place_pin_toolbar(&ToolbarPlacementInput {
+            card_rect: tall_right,
+            anchor_rect: None,
+            work_rect: work,
+            bar_size: (440.0, 38.0),
+            sub_size: None,
+            gap: 10.0,
+            pad: 24.0,
+            sub_gap: 6.0,
+            preferred_side: None,
+            manual_offset: None,
+        });
+        assert_eq!(left.side, ToolbarSide::Left);
     }
 }

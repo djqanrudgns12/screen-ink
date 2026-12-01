@@ -1,19 +1,85 @@
 /**
- * 웹뷰가 보낸 읽기 전용 원본을 비트맵으로 옮긴 뒤 공유 메모리를 놓는다.
- * 이전 세션의 응답은 무시한다. 창이 닫히거나 구버전 웹뷰가 요청을 거절하면 이미지 주소로 돌아간다.
+ * `bgra8` SharedBuffer 사본을 WebGL2 직행 업로드 및 지연 2D 폴백/내보내기 겸용 객체로 감싼다.
+ * @param {Uint8Array} data
+ * @param {number} width
+ * @param {number} height
+ */
+export function createRawBgraImage(data, width, height) {
+  /** @type {any} */
+  let canvasCache = null;
+  return {
+    kind: /** @type {const} */ ('raw-bgra'),
+    width,
+    height,
+    data,
+    /**
+     * 2D 폴백 · 모자이크 · PNG 내보내기가 필요할 때만 1회 BGRA -> RGBA(불투명 alpha=255) 변환 캔버스를 만든다.
+     * @param {(w: number, h: number) => any} [createCanvas]
+     */
+    toCanvasSource(createCanvas) {
+      if (canvasCache) return canvasCache;
+      const factory =
+        createCanvas ??
+        ((w, h) => {
+          if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(w, h);
+          if (typeof document !== 'undefined') return Object.assign(document.createElement('canvas'), { width: w, height: h });
+          return null;
+        });
+      const canvas = factory(width, height);
+      const ctx = canvas?.getContext?.('2d');
+      if (!canvas || !ctx) return null;
+      const rgba = new Uint8ClampedArray(width * height * 4);
+      const n = width * height * 4;
+      for (let i = 0; i < n; i += 4) {
+        rgba[i] = data[i + 2];
+        rgba[i + 1] = data[i + 1];
+        rgba[i + 2] = data[i];
+        rgba[i + 3] = 255;
+      }
+      if (typeof ImageData === 'function') {
+        ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
+      } else if (typeof ctx.createImageData === 'function') {
+        const imgData = ctx.createImageData(width, height);
+        imgData.data.set(rgba);
+        ctx.putImageData(imgData, 0, 0);
+      } else {
+        return null;
+      }
+      canvasCache = canvas;
+      return canvas;
+    },
+    close() {
+      if (canvasCache) {
+        try {
+          canvasCache.width = 0;
+          canvasCache.height = 0;
+        } catch {
+          // 무시
+        }
+        canvasCache = null;
+      }
+    },
+  };
+}
+
+/**
+ * 웹뷰가 보낸 읽기 전용 원본을 가져온 뒤 공유 메모리를 즉시 놓는다.
+ * - `format === 'bgra8'`: Packed BGRA8 바이트만 복사하고 WebGL2 `FLAG_SWIZZLE_BGRA` 직행 업로드용 객체를 반환(0-디코드).
+ * - 기존(`rgba8` 등): `ImageBitmap` 디코드 폴백.
  * @param {number} session
  * @param {AbortSignal} signal
  * @param {() => Promise<unknown>} request
- * @returns {Promise<ImageBitmap | null>}
+ * @returns {Promise<ImageBitmap | ReturnType<typeof createRawBgraImage> | null>}
  */
 export function readDrawFrame(session, signal, request) {
   const webview = /** @type {any} */ (globalThis).chrome?.webview;
-  if (!webview?.releaseBuffer || !globalThis.createImageBitmap || signal.aborted) return Promise.resolve(null);
+  if (!webview?.releaseBuffer || signal.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
-    function finish(image = /** @type {ImageBitmap | null} */ (null)) {
+    /** @param {any} [image] */
+    function finish(image = null) {
       if (settled) {
-        image?.close();
+        image?.close?.();
         return;
       }
       settled = true;
@@ -29,6 +95,20 @@ export function readDrawFrame(session, signal, request) {
       if (meta?.session !== session) return;
       const buffer = event.getBuffer();
       try {
+        if (meta.format === 'bgra8') {
+          const byteLen = Math.max(0, (meta.width | 0) * (meta.height | 0) * 4);
+          if (byteLen > 0 && buffer?.byteLength >= byteLen) {
+            const copy = new Uint8Array(buffer, 0, byteLen).slice();
+            finish(createRawBgraImage(copy, meta.width, meta.height));
+          } else {
+            cancel();
+          }
+          return;
+        }
+        if (!globalThis.createImageBitmap) {
+          cancel();
+          return;
+        }
         const pixels = new ImageData(new Uint8ClampedArray(buffer), meta.width, meta.height);
         finish(await createImageBitmap(pixels));
       } catch {

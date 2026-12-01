@@ -128,6 +128,9 @@ struct Panel {
     current: Option<CFTypeRef>,
     /// Metal 재렌더용 마지막 뷰포트·모니터 좌표
     last_vp: Option<(ViewportF, PhysRect)>,
+    crisp_text: bool,
+    metal_dirty: bool,
+    last_rendered: Option<(usize, f64, f64, f64, bool)>,
 }
 
 /// `work` 영역(Dock/메뉴바 자동 숨김 등) 변동을 무시하고 동일 물리 디스플레이·해상도·배율인지 판정한다(`3-DRAW-MAC`).
@@ -204,8 +207,11 @@ impl Panel {
         }
     }
 
-    fn configure_layers(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF) {
+    fn configure_layers(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF, crisp_text: bool) {
         self.last_vp = Some((vp, monitor));
+        self.crisp_text = crisp_text;
+        self.metal_dirty = true;
+        self.last_rendered = None;
         let full = cg(RectF::new(0.0, 0.0, placed.pt.w, placed.pt.h));
         let r = contents_rect_f(monitor, vp);
         quiet(|| {
@@ -225,11 +231,19 @@ impl Panel {
         });
     }
 
-    fn rerender_current(&self) {
+    fn rerender_current(&mut self) {
         if let (Some(pb), Some(m), Some((vp, mon))) = (self.current, self.metal.as_ref(), self.last_vp) {
+            let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
+            if !self.metal_dirty && self.last_rendered == Some(key) {
+                return;
+            }
             // SAFETY: `self.current`는 `set_frame`에서 유효한 `CVPixelBufferRef`로 retain되어 보관 중이다.
-            unsafe {
-                let _ = m.render_pixel_buffer(pb, vp, mon);
+            let rendered = unsafe { m.render_pixel_buffer(pb, vp, mon, self.crisp_text) };
+            if rendered {
+                self.metal_dirty = false;
+                self.last_rendered = Some(key);
+            } else {
+                self.metal_dirty = true;
             }
         }
     }
@@ -238,12 +252,19 @@ impl Panel {
     fn set_frame(&mut self, pb: Option<CFTypeRef>) {
         if pb.is_none() {
             self.last_vp = None;
+            self.metal_dirty = false;
+            self.last_rendered = None;
         }
         let has_metal = match (pb, self.metal.as_ref(), self.last_vp) {
             (Some(p), Some(m), Some((vp, mon))) => {
                 // SAFETY: 호출자가 방금 retain해 넘긴 유효한 `CVPixelBufferRef`.
-                unsafe {
-                    let _ = m.render_pixel_buffer(p, vp, mon);
+                let rendered = unsafe { m.render_pixel_buffer(p, vp, mon, self.crisp_text) };
+                if rendered {
+                    self.metal_dirty = false;
+                    self.last_rendered = Some((p as usize, vp.ox, vp.oy, vp.scale, self.crisp_text));
+                } else {
+                    // 다음 서비스 틱에서 직전 최신 프레임 재제출을 보장한다(프레임 누락 방지).
+                    self.metal_dirty = true;
                 }
                 true
             }
@@ -334,7 +355,18 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
     view.setLayer(Some(&root));
     view.setWantsLayer(true);
     window.setContentView(Some(&view));
-    Panel { window, root, image, metal, cursor, current: None, last_vp: None }
+    Panel {
+        window,
+        root,
+        image,
+        metal,
+        cursor,
+        current: None,
+        last_vp: None,
+        crisp_text: true,
+        metal_dirty: false,
+        last_rendered: None,
+    }
 }
 
 /// SCK 표본 큐에서 프레임을 받는다. 첫 프레임은 `start`가 기다리는 채널로, 그다음은 단일 슬롯 최신 교체 후 메인 대기열로 붙인다.
@@ -615,6 +647,7 @@ pub struct MacMagnifier {
     gen: Arc<AtomicU64>,
     session: Arc<AtomicU64>,
     locked: Arc<AtomicBool>,
+    crisp_text: bool,
     on_input: InputFn,
 }
 
@@ -650,6 +683,7 @@ impl MacMagnifier {
             gen: Arc::new(AtomicU64::new(0)),
             session: Arc::new(AtomicU64::new(0)),
             locked: Arc::new(AtomicBool::new(false)),
+            crisp_text: true,
             on_input: Arc::new(on_input),
         }
     }
@@ -720,6 +754,7 @@ impl ink_app::Magnifier for MacMagnifier {
             },
             locked: false,
             follow: FollowMode::Pointer,
+            crisp_text: self.crisp_text,
         };
         ink_app::Magnifier::start_frame(self, monitor, frame)
     }
@@ -732,6 +767,7 @@ impl ink_app::Magnifier for MacMagnifier {
         }
         self.session.store(frame_req.session, Ordering::SeqCst);
         self.locked.store(frame_req.locked, Ordering::SeqCst);
+        self.crisp_text = frame_req.crisp_text;
         let t = Instant::now();
         let space = crate::space();
         let placed = *space.screen_of(monitor).ok_or("monitor not in space")?;
@@ -753,7 +789,7 @@ impl ink_app::Magnifier for MacMagnifier {
         PANEL.with_borrow_mut(|p| {
             let p = p.get_or_insert_with(|| make_panel(mtm));
             p.window.setFrame_display(frame, false);
-            p.configure_layers(&placed, monitor, frame_req.viewport);
+            p.configure_layers(&placed, monitor, frame_req.viewport, frame_req.crisp_text);
             metal_info = p.metal.as_ref().map(|m| m.drawable_size());
             p.set_frame(Some(first.0));
             CATransaction::flush();
@@ -805,6 +841,7 @@ impl ink_app::Magnifier for MacMagnifier {
             },
             locked: self.locked.load(Ordering::SeqCst),
             follow: FollowMode::Pointer,
+            crisp_text: self.crisp_text,
         };
         ink_app::Magnifier::update_frame(self, frame)
     }
@@ -813,10 +850,12 @@ impl ink_app::Magnifier for MacMagnifier {
         let Some(live) = self.live.as_mut() else { return Err("zoom not running".into()) };
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
+        self.crisp_text = frame.crisp_text;
         let r = contents_rect_f(live.monitor, frame.viewport);
         PANEL.with_borrow_mut(|p| {
             if let Some(p) = p.as_mut() {
                 p.last_vp = Some((frame.viewport, live.monitor));
+                p.crisp_text = frame.crisp_text;
                 if p.metal.is_some() {
                     p.rerender_current();
                 } else {
@@ -875,10 +914,13 @@ impl ink_app::Magnifier for MacMagnifier {
         };
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
+        self.crisp_text = frame.crisp_text;
         let r = contents_rect_f(live.monitor, frame.viewport);
         PANEL.with_borrow_mut(|p| {
             if let Some(p) = p.as_mut() {
                 p.last_vp = Some((frame.viewport, live.monitor));
+                p.crisp_text = frame.crisp_text;
+                p.metal_dirty = true;
                 if p.metal.is_some() {
                     p.rerender_current();
                 } else {

@@ -1,0 +1,53 @@
+# 슉쇽(ShookShok) 1.6.0 릴리스 노트
+
+- **작성 기준**: `v1.5.1` (`a67f8c0`) → `main` (`v1.6.0`, 2026-12-01)
+- **상태**: 전역 `1.6.0` 다중 채널 정식 릴리스용. Windows(`release-msix.yml` NSIS·Portable·minisign 피드 및 Store MSIX 격리 빌드)와 macOS(`Shookshok Self Sign` 고정 DR 피드) 자산을 `release:verify --draft v1.6.0 --require-mac`로 검증한 뒤 공개한다.
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.5.1.md](notes-1.5.1.md) · [notes-1.5.0.md](notes-1.5.0.md)
+
+---
+
+## 1. 업데이트 알림 요약 (각 40자 안팎)
+
+`scripts/sign-release-feeds.mjs`는 아래 표의 문구를 `latest-win-exe.json`의 `notes`로 넣는다(1~2번 강조, 3~5번 변경).
+
+| 순서 | 상태 | 문구 | 글자 수(공백 포함) |
+|---|---|---|---:|
+| **노트 1** | 확정 | `클립보드 핀을 8방향 드래그로 자유롭게 확대·축소할 수 있어요` | 33자 |
+| **노트 2** | 확정 | `텍스트 핀 밖으로 뜨는 플로팅 서식 도구막대가 생겼어요` | 30자 |
+| **노트 3** | 확정 | `이미지 축소 시 Lanczos3 리샘플링과 원본 화질 복사를 지켜요` | 37자 |
+| **노트 4** | 확정 | `드래그 중 Shift 자유 비율·100% 자석 스냅·더블클릭 복원을 지원해요` | 41자 |
+| **노트 5** | 확정 | `파일명 템플릿·저장 공간 통계 등 설정 화면 완성도를 높였어요` | 34자 |
+
+---
+
+## 2. 릴리스 노트 (한국어 · GitHub Releases용)
+
+### 바뀐 점 (v1.5.1 → 1.6.0)
+
+- **클립보드 붙이기 8방향 자유 리사이즈 (`Alt+5` / `Option+5`)**: 이미지·텍스트·색상 핀 모두 상·하·좌·우·대각선 8방향 핸들을 지원합니다. 기본 비율 고정 상태에서 드래그 중 `Shift` 키를 누르면 즉시 자유 비율 늘리기로 전환되며, 핸들 위에 커서를 올리면 조작 힌트가 은은하게 표시됩니다. `100%` 원본 크기 근처에서는 자석 스냅(±5pt)이 걸리고, 핸들 더블클릭 또는 `0`·`1` 키로 언제든 원본 크기로 되돌릴 수 있습니다.
+- **원본 이미지 화질 보존 5원칙 적용**: 축소 표시 시 `120ms` 디바운스 후 프리멀티플라이드 알파 기반 2단계 Lanczos3 리샘플링 캐시(`/pin/<id>?dw=&dh=&rev=`)를 사용해 계단·번짐 없이 선명하게 보여 주고, 복사(`Ctrl+C`)·저장(`Ctrl+S`)·원본 복원에는 손대지 않은 무손실 원본 버퍼를 사용합니다.
+- **텍스트 핀 외부 비모달 플로팅 서식 팝업 (`ink-pinbar`)**: 텍스트 블록을 드래그해 선택하거나 상단 `[Aa]` 버튼을 누르면 노트 본문을 1px도 가리지 않도록 노트 카드 바깥쪽(하단 우선 4방향 자동 캐스케이드)에 비활성화 서식 팝업이 열립니다. 선택 구간 또는 카드 전체에 대해 글꼴(프리셋 + 시스템 글꼴 검색), 글자 크기(`10~96px`), 굵게/기울임/밑줄/취소선, 글자색/형광펜, 정렬, 줄간격을 조절할 수 있으며 50단계 실행 취소·다시 실행과 서식 지우기·선택 복사를 지원합니다.
+- **모서리·변 리사이즈 분리 및 스마트 벡터 글자 스케일**: 텍스트 핀은 네 변 드래그 시 상자 크기만 조절하고, 네 모서리 드래그 시에는 상자 너비와 함께 벡터 `font-size`를 비례 확대·축소합니다(`Shift` 조합 시 상자 크기만 변경). 최대 표시 본문도 `200줄 / 16,000자`로 확장했습니다.
+- **저장소 파일명 템플릿·통계 개선**: 설정 › 저장소에서 저장 공간 통계를 확인하고 파일명 템플릿 구성 완성도를 높였습니다.
+
+### 설치 · 업데이트 채널 안내
+
+- **Windows (Microsoft Store · 1순위)**: Microsoft Store에서 자동 업데이트됩니다(앱 내 외부 통신 없음).
+- **Windows (직접 설치본 / 포터블)**: `Shookshok_1.6.0_x64-setup.exe` 또는 `Shookshok_1.6.0_x64-portable.zip` (인앱 자동 업데이트 및 `minisign` 서명·SHA-256 무결성 검증 지원).
+
+---
+
+## 3. Release Notes (English)
+
+### What's Changed (v1.5.1 → 1.6.0)
+
+- **8-direction resize for all clipboard pins (`Alt+5` / `Option+5`)**: Resize pinned images, text notes, and color swatches from all 4 edges and 4 corners with default aspect-ratio lock, live mid-drag `Shift` free-aspect toggle, subtle hover/drag HUD cues, `100%` magnetic snap (±5pt), and double-click or `0`/`1` key reset.
+- **5-pillar lossless image quality pipeline**: Applies premultiplied-alpha Lanczos3 downsampling (`120ms` debounced preview cache) for scaled thumbnails while keeping the original lossless BGRA/PNG buffer untouched for copy (`Ctrl+C`), save (`Ctrl+S`), and `100%` reset, alongside atomic move+resize updates.
+- **External non-activating floating formatting popup (`ink-pinbar`)**: Drag-selecting text or clicking `[Aa]` opens an external formatting bar outside the note card (`Below → Above → Right → Left → Docked`) so 0% of your note text is obscured, offering font family search, size (`10–96px`), bold/italic/underline/strikethrough, text color/highlight, alignment, line height, and 50-step Undo/Redo.
+- **Vector corner font scaling & expanded text capacity**: Dragging text card edges adjusts box bounds while dragging corners smoothly scales vector typography (`Shift` keeps box-only), and text pins now display up to `200 lines / 16,000 chars` with selectable copy.
+- **Storage stats & settings polish**: Adds storage usage breakdown, filename template improvements, and settings UI refinements.
+
+### Download & Update Channels
+
+- **Windows (Microsoft Store — Recommended)**: Managed and updated automatically by Microsoft Store (zero outbound updater requests).
+- **Windows (Direct Installer / Portable)**: `Shookshok_1.6.0_x64-setup.exe` or `Shookshok_1.6.0_x64-portable.zip` (supports in-app updates verified with `minisign` + SHA-256).

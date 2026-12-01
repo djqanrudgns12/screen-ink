@@ -8,12 +8,19 @@
 
 use ink_app::{PinOpenKind, PinOpenSpec};
 use ink_domain::geometry::{LogicalRect, MonitorLayout, PhysPoint, PhysRect};
-use ink_domain::pin::{next_zoom, rescue_pin_to_layout, zoom_rect_logical, ParsedColor};
+use ink_domain::pin::{
+    compute_pin_resize, next_zoom, rescue_pin_to_layout, zoom_rect_logical, ParsedColor, PinChromeInsets, PinContentKind, ResizeDir, ResizeSessionInput,
+    COLOR_USER_MAX_LOGICAL, COLOR_USER_MIN_LOGICAL, IMAGE_USER_MIN_LOGICAL, TEXT_USER_MIN_LOGICAL,
+};
+use ink_domain::resample::downsample_bgra_lanczos3;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(not(windows))]
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WindowEvent};
+#[cfg(not(any(windows, target_os = "macos")))]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 pub const PREFIX: &str = "ink-pin-";
 /// 메뉴 항목 id 앞머리: `pin:<동작>:<핀 id>`
@@ -33,9 +40,33 @@ pub fn pin_url(id: u64) -> String {
 }
 
 pub const EVT_PIN_STYLE: &str = "screen-ink://pin-style";
+pub const EVT_PIN_IMAGE_READY: &str = "screen-ink://pin-image-ready";
 
 type SharedPngCache = Arc<OnceLock<Option<Arc<Vec<u8>>>>>;
 type BgPngEncodeTask = (u32, u32, Arc<Vec<u8>>, SharedPngCache);
+
+#[derive(Clone)]
+pub struct DisplayCache {
+    pub rev: u64,
+    pub content_type: &'static str,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+#[derive(Clone)]
+struct ActiveResize {
+    kind: PinContentKind,
+    dir: ResizeDir,
+    insets: PinChromeInsets,
+    monitor: ink_domain::geometry::Monitor,
+    start_rect_l: LogicalRect,
+    natural_logical: (f64, f64),
+    work_rect_l: LogicalRect,
+    min_size: (f64, f64),
+    max_size: (f64, f64),
+    start_cursor_l: (f64, f64),
+    last_rect_l: LogicalRect,
+    last_phys: PhysRect,
+}
 
 #[derive(Clone)]
 pub enum PinEntryKind {
@@ -45,6 +76,8 @@ pub enum PinEntryKind {
         bgra: Arc<Vec<u8>>,
         has_alpha: bool,
         encoded_png: SharedPngCache,
+        display_cache: Arc<Mutex<Option<DisplayCache>>>,
+        display_gen: Arc<AtomicU64>,
     },
     Color {
         color: ParsedColor,
@@ -61,6 +94,7 @@ pub enum PinEntryKind {
 pub struct PinEntry {
     pub kind: PinEntryKind,
     pub rect: PhysRect,
+    pub natural_logical: (f64, f64),
     pub base_logical: (f64, f64),
     /// 지금 배율(%)
     pub zoom: u32,
@@ -73,11 +107,14 @@ pub struct PinEntry {
 
 /// 핀 콘텐츠와 배율·표시 상태 저장소(잠금 순서: `Ink → PinStore`만 허용).
 #[derive(Clone, Default)]
-pub struct PinStore(Arc<Mutex<HashMap<u64, PinEntry>>>);
+pub struct PinStore {
+    entries: Arc<Mutex<HashMap<u64, PinEntry>>>,
+    resizes: Arc<Mutex<HashMap<u64, ActiveResize>>>,
+}
 
 impl PinStore {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, PinEntry>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn put(&self, id: u64, e: PinEntry) {
@@ -89,6 +126,7 @@ impl PinStore {
     }
 
     pub fn remove_if_present(&self, id: u64) -> bool {
+        self.resizes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         self.lock().remove(&id).is_some()
     }
 
@@ -118,11 +156,20 @@ impl PinStore {
 
     fn finish_fit(&self, id: u64, base_logical: (f64, f64), rect: PhysRect) {
         if let Some(e) = self.lock().get_mut(&id) {
+            e.natural_logical = base_logical;
             e.base_logical = base_logical;
             e.rect = rect;
             if let PinEntryKind::Text { await_fit, .. } = &mut e.kind {
                 *await_fit = false;
             }
+        }
+    }
+
+    fn apply_resized(&self, id: u64, base_logical: (f64, f64), rect: PhysRect, zoom: u32) {
+        if let Some(e) = self.lock().get_mut(&id) {
+            e.base_logical = base_logical;
+            e.rect = rect;
+            e.zoom = zoom;
         }
     }
 
@@ -184,6 +231,8 @@ pub enum PinView {
         zoom: u32,
         base_w: f64,
         base_h: f64,
+        natural_w: f64,
+        natural_h: f64,
         has_alpha: bool,
         theme_id: String,
         image_frame: String,
@@ -200,6 +249,8 @@ pub enum PinView {
         zoom: u32,
         base_w: f64,
         base_h: f64,
+        natural_w: f64,
+        natural_h: f64,
         theme_id: String,
         image_frame: String,
         layout_rev: u64,
@@ -213,6 +264,8 @@ pub enum PinView {
         zoom: u32,
         base_w: f64,
         base_h: f64,
+        natural_w: f64,
+        natural_h: f64,
         theme_id: String,
         image_frame: String,
         layout_rev: u64,
@@ -222,6 +275,7 @@ pub enum PinView {
 pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
     let e = store.get(id)?;
     let (base_w, base_h) = e.base_logical;
+    let (natural_w, natural_h) = e.natural_logical;
     Some(match e.kind {
         PinEntryKind::Image { w, h, has_alpha, .. } => PinView::Image {
             w,
@@ -230,6 +284,8 @@ pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
             zoom: e.zoom,
             base_w,
             base_h,
+            natural_w,
+            natural_h,
             has_alpha,
             theme_id: e.theme_id,
             image_frame: e.image_frame,
@@ -245,6 +301,8 @@ pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
             zoom: e.zoom,
             base_w,
             base_h,
+            natural_w,
+            natural_h,
             theme_id: e.theme_id,
             image_frame: e.image_frame,
             layout_rev: e.layout_rev,
@@ -262,6 +320,8 @@ pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
             zoom: e.zoom,
             base_w,
             base_h,
+            natural_w,
+            natural_h,
             theme_id: e.theme_id,
             image_frame: e.image_frame,
             layout_rev: e.layout_rev,
@@ -293,8 +353,24 @@ fn place_window_phys<R: Runtime>(win: &tauri::WebviewWindow<R>, rect: PhysRect) 
             return;
         }
     }
-    let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
-    let _ = win.set_size(PhysicalSize::new(rect.w.max(1) as u32, rect.h.max(1) as u32));
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = win.hwnd() {
+            let _ = ink_platform_windows::events::set_window_rect_atomic(
+                hwnd.0 as isize,
+                rect.x,
+                rect.y,
+                rect.w.max(1),
+                rect.h.max(1),
+                true,
+            );
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
+        let _ = win.set_size(PhysicalSize::new(rect.w.max(1) as u32, rect.h.max(1) as u32));
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -363,7 +439,15 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                 } else if has_alpha {
                     bg_encode = Some((w, h, bgra.clone(), cell.clone()));
                 }
-                PinEntryKind::Image { w, h, bgra, has_alpha, encoded_png: cell }
+                PinEntryKind::Image {
+                    w,
+                    h,
+                    bgra,
+                    has_alpha,
+                    encoded_png: cell,
+                    display_cache: Arc::new(Mutex::new(None)),
+                    display_gen: Arc::new(AtomicU64::new(0)),
+                }
             }
             PinOpenKind::Color { color } => PinEntryKind::Color { color },
             PinOpenKind::Text {
@@ -385,6 +469,7 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
             PinEntry {
                 kind,
                 rect: spec.rect,
+                natural_logical: spec.base_logical,
                 base_logical: spec.base_logical,
                 zoom: spec.zoom,
                 visible: spec.show_immediately,
@@ -454,7 +539,11 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                                         ev_store.set_rect(id, r);
                                     }
                                 }
+                                crate::pin_toolbar::on_pin_moved(&ev_app, id);
                             }
+                        }
+                        WindowEvent::Focused(false) => {
+                            crate::pin_toolbar::on_pin_blurred(&ev_app, id);
                         }
                         // 잠금 순서(`Ink → PinStore`) 준수: Destroyed에서는 PinStore만 잠그고 Ink는 defer로 알린다.
                         WindowEvent::Destroyed if ev_store.remove_if_present(id) => {
@@ -531,6 +620,7 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
         let store = self.store.clone();
         // 이벤트 핸들러/메뉴 트래킹 중 재진입 파괴를 막기 위해 다음 런루프 턴에서 메뉴 중단 → order_out → destroy 순으로 닫는다.
         crate::overlay::defer(&self.app, move |app| {
+            crate::pin_toolbar::on_pin_closed(app, id);
             #[cfg(target_os = "macos")]
             ink_platform_macos::window::cancel_active_menus();
             if let Some(w) = app.get_webview_window(&label(id)) {
@@ -554,6 +644,9 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
         let ids_vec = ids.to_vec();
         let store = self.store.clone();
         crate::overlay::defer(&self.app, move |app| {
+            if !visible {
+                crate::pin_toolbar::on_pins_hidden(app);
+            }
             for id in ids_vec {
                 reconcile_pin_window(app, &store, id);
             }
@@ -619,6 +712,15 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
         });
     }
 
+    fn apply_resize(&mut self, id: u64, rect: PhysRect, base_logical: (f64, f64), zoom: u32) {
+        self.store.apply_resized(id, base_logical, rect, zoom);
+        crate::overlay::defer(&self.app, move |app| {
+            if let Some(w) = app.get_webview_window(&label(id)) {
+                place_window_phys(&w, rect);
+            }
+        });
+    }
+
     fn update_style(&mut self, updates: &[(u64, String, String, u64)]) {
         if updates.is_empty() {
             return;
@@ -665,6 +767,9 @@ pub fn zoom<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64
         }
         if let Some(phys) = ink_platform_macos::window::frame_phys(ns, &ink_platform_macos::space()) {
             store.set_rect(id, phys);
+            if matches!(e.kind, PinEntryKind::Image { .. }) {
+                schedule_downsample_if_needed(win.app_handle().clone(), store.clone(), id, phys.w.max(1) as u32, phys.h.max(1) as u32);
+            }
         }
         store.set_zoom(id, next);
         Some(next)
@@ -687,12 +792,316 @@ pub fn zoom<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64
             (next_l.w * scale).round().max(1.0) as i32,
             (next_l.h * scale).round().max(1.0) as i32,
         );
-        let _ = win.set_size(PhysicalSize::new(next_phys.w as u32, next_phys.h as u32));
-        let _ = win.set_position(PhysicalPosition::new(next_phys.x, next_phys.y));
+        place_window_phys(win, next_phys);
         store.set_rect(id, next_phys);
         store.set_zoom(id, next);
+        if matches!(e.kind, PinEntryKind::Image { .. }) {
+            schedule_downsample_if_needed(win.app_handle().clone(), store.clone(), id, next_phys.w.max(1) as u32, next_phys.h.max(1) as u32);
+        }
         Some(next)
     }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinResizeStepPayload {
+    pub w: f64,
+    pub h: f64,
+    pub scale_pct: u32,
+    pub snapped_100: bool,
+    pub aspect_free: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinResizeEndPayload {
+    pub w: f64,
+    pub h: f64,
+    pub zoom: u32,
+}
+
+fn cursor_logical_for_resize(scale: f64) -> (f64, f64) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = scale;
+        ink_platform_macos::display::cursor_pt()
+    }
+    #[cfg(windows)]
+    {
+        let p = ink_platform_windows::screen::cursor_pos();
+        let s = scale.max(0.5);
+        (p.x as f64 / s, p.y as f64 / s)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = scale;
+        (0.0, 0.0)
+    }
+}
+
+fn logical_bounds_for_monitor(mon: &ink_domain::geometry::Monitor, rect: PhysRect) -> (LogicalRect, LogicalRect) {
+    #[cfg(target_os = "macos")]
+    {
+        let space = ink_platform_macos::space();
+        let r = space.rect_to_points(rect);
+        let w = space.rect_to_points(mon.work);
+        (
+            LogicalRect { x: r.x, y: r.y, w: r.w, h: r.h },
+            LogicalRect { x: w.x, y: w.y, w: w.w, h: w.h },
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let scale = mon.scale.max(0.5);
+        (
+            LogicalRect {
+                x: (rect.x - mon.bounds.x) as f64 / scale,
+                y: (rect.y - mon.bounds.y) as f64 / scale,
+                w: rect.w as f64 / scale,
+                h: rect.h as f64 / scale,
+            },
+            LogicalRect {
+                x: (mon.work.x - mon.bounds.x) as f64 / scale,
+                y: (mon.work.y - mon.bounds.y) as f64 / scale,
+                w: mon.work.w as f64 / scale,
+                h: mon.work.h as f64 / scale,
+            },
+        )
+    }
+}
+
+fn logical_to_phys_for_monitor(mon: &ink_domain::geometry::Monitor, rect_l: LogicalRect) -> PhysRect {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = mon;
+        let space = ink_platform_macos::space();
+        space.rect_to_phys(ink_platform_macos::coords::RectF::new(rect_l.x, rect_l.y, rect_l.w, rect_l.h))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let scale = mon.scale.max(0.5);
+        PhysRect::new(
+            (mon.bounds.x as f64 + rect_l.x * scale).round() as i32,
+            (mon.bounds.y as f64 + rect_l.y * scale).round() as i32,
+            (rect_l.w * scale).round().max(1.0) as i32,
+            (rect_l.h * scale).round().max(1.0) as i32,
+        )
+    }
+}
+
+pub fn resize_start<R: Runtime>(
+    app: &AppHandle<R>,
+    win: &tauri::WebviewWindow<R>,
+    store: &PinStore,
+    id: u64,
+    dir: ResizeDir,
+    insets: PinChromeInsets,
+) -> bool {
+    if win.label() != label(id) {
+        return false;
+    }
+    let Some(entry) = store.get(id) else {
+        return false;
+    };
+    let cur_phys = current_window_rect(win).unwrap_or(entry.rect);
+    let layout = crate::current_monitors();
+    let center = PhysPoint {
+        x: cur_phys.x + cur_phys.w / 2,
+        y: cur_phys.y + cur_phys.h / 2,
+    };
+    let Some(mon) = layout
+        .monitor_at(center)
+        .or_else(|| layout.nearest(center))
+        .or_else(|| layout.primary())
+        .cloned()
+    else {
+        return false;
+    };
+
+    let (start_rect_l, work_rect_l) = logical_bounds_for_monitor(&mon, cur_phys);
+    let (kind, min_size, max_size) = match entry.kind {
+        PinEntryKind::Image { .. } => (
+            PinContentKind::Image,
+            (IMAGE_USER_MIN_LOGICAL.0 + insets.horiz(), IMAGE_USER_MIN_LOGICAL.1 + insets.vert()),
+            (work_rect_l.w * 0.92, work_rect_l.h * 0.92),
+        ),
+        PinEntryKind::Color { .. } => (PinContentKind::Color, COLOR_USER_MIN_LOGICAL, COLOR_USER_MAX_LOGICAL),
+        PinEntryKind::Text { .. } => (PinContentKind::Text, TEXT_USER_MIN_LOGICAL, (work_rect_l.w * 0.90, work_rect_l.h * 0.90)),
+    };
+    let start_cursor_l = cursor_logical_for_resize(mon.scale);
+    store.resizes.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        id,
+        ActiveResize {
+            kind,
+            dir,
+            insets,
+            monitor: mon,
+            start_rect_l,
+            natural_logical: entry.natural_logical,
+            work_rect_l,
+            min_size,
+            max_size,
+            start_cursor_l,
+            last_rect_l: start_rect_l,
+            last_phys: cur_phys,
+        },
+    );
+    crate::pin_toolbar::on_pin_move_or_resize_start(app, id);
+    true
+}
+
+pub fn resize_step<R: Runtime>(
+    win: &tauri::WebviewWindow<R>,
+    store: &PinStore,
+    id: u64,
+    shift_free: bool,
+) -> Option<PinResizeStepPayload> {
+    if win.label() != label(id) {
+        return None;
+    }
+    let snapshot = store.resizes.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()?;
+    let cur = cursor_logical_for_resize(snapshot.monitor.scale);
+    let dx = cur.0 - snapshot.start_cursor_l.0;
+    let dy = cur.1 - snapshot.start_cursor_l.1;
+    let res = compute_pin_resize(
+        &ResizeSessionInput {
+            kind: snapshot.kind,
+            dir: snapshot.dir,
+            start_rect: snapshot.start_rect_l,
+            natural_size: snapshot.natural_logical,
+            work_rect: snapshot.work_rect_l,
+            insets: snapshot.insets,
+            min_size: snapshot.min_size,
+            max_size: snapshot.max_size,
+        },
+        dx,
+        dy,
+        shift_free,
+    );
+    let next_phys = logical_to_phys_for_monitor(&snapshot.monitor, res.rect);
+    place_window_phys(win, next_phys);
+    if let Some(s) = store.resizes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
+        s.last_rect_l = res.rect;
+        s.last_phys = next_phys;
+    }
+    store.apply_resized(id, (res.rect.w, res.rect.h), next_phys, 100);
+    Some(PinResizeStepPayload {
+        w: res.rect.w,
+        h: res.rect.h,
+        scale_pct: res.scale_pct,
+        snapped_100: res.snapped_100,
+        aspect_free: res.aspect_free,
+    })
+}
+
+pub fn resize_end<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) -> Option<PinResizeEndPayload> {
+    let session = store.resizes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    let entry = store.get(id)?;
+    let (base_w, base_h) = session.as_ref().map_or(entry.base_logical, |s| (s.last_rect_l.w, s.last_rect_l.h));
+    let phys = session.as_ref().map_or(entry.rect, |s| s.last_phys);
+    store.apply_resized(id, (base_w, base_h), phys, 100);
+    app.state::<crate::Ink>().lock().pin_resize_commit(id, (base_w, base_h));
+
+    if matches!(entry.kind, PinEntryKind::Image { .. }) {
+        let target_dw = session
+            .as_ref()
+            .map_or(phys.w.max(1) as u32, |s| {
+                ((base_w - s.insets.horiz()).max(1.0) * s.monitor.scale.max(0.5)).round().max(1.0) as u32
+            });
+        let target_dh = session
+            .as_ref()
+            .map_or(phys.h.max(1) as u32, |s| {
+                ((base_h - s.insets.vert()).max(1.0) * s.monitor.scale.max(0.5)).round().max(1.0) as u32
+            });
+        schedule_downsample_if_needed(app.clone(), store.clone(), id, target_dw, target_dh);
+    }
+
+    crate::pin_toolbar::on_pin_resize_end(app, id);
+    Some(PinResizeEndPayload { w: base_w, h: base_h, zoom: 100 })
+}
+
+pub fn reset_size<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) -> Option<PinResizeEndPayload> {
+    let (_rect, nat) = app.state::<crate::Ink>().lock().pin_reset_size(id)?;
+    if let Some(PinEntry {
+        kind: PinEntryKind::Image { display_cache, display_gen, .. },
+        ..
+    }) = store.get(id)
+    {
+        let rev = display_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *display_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let label_str = label(id);
+        if app.get_webview_window(&label_str).is_some() {
+            let _ = app.emit_to(
+                label_str.as_str(),
+                EVT_PIN_IMAGE_READY,
+                serde_json::json!({ "id": id, "url": pin_url(id), "rev": rev }),
+            );
+        }
+    }
+    crate::pin_toolbar::on_pin_resize_end(app, id);
+    Some(PinResizeEndPayload { w: nat.0, h: nat.1, zoom: 100 })
+}
+
+fn schedule_downsample_if_needed<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, dst_w: u32, dst_h: u32) {
+    let Some(PinEntry {
+        kind: PinEntryKind::Image { w, h, bgra, has_alpha, display_cache, display_gen, .. },
+        ..
+    }) = store.get(id)
+    else {
+        return;
+    };
+    let rev = display_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let needs_downsample = (dst_w as f64) < (w as f64) * 0.65 || (dst_h as f64) < (h as f64) * 0.65;
+    if !needs_downsample {
+        *display_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let label_str = label(id);
+        if app.get_webview_window(&label_str).is_some() {
+            let _ = app.emit_to(
+                label_str.as_str(),
+                EVT_PIN_IMAGE_READY,
+                serde_json::json!({ "id": id, "url": pin_url(id), "rev": rev }),
+            );
+        }
+        return;
+    }
+
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if display_gen.load(Ordering::SeqCst) != rev || store.get(id).is_none() {
+            return;
+        }
+        let Some(resampled) = downsample_bgra_lanczos3(w, h, &bgra, dst_w.max(1), dst_h.max(1), has_alpha) else {
+            return;
+        };
+        if display_gen.load(Ordering::SeqCst) != rev || store.get(id).is_none() {
+            return;
+        }
+        let (content_type, encoded) = if has_alpha {
+            let Ok(png) = crate::adapters::encode_png_preserving_alpha(dst_w.max(1), dst_h.max(1), &resampled, true) else {
+                return;
+            };
+            ("image/png", png)
+        } else {
+            ("image/bmp", ink_domain::bmp::encode(dst_w.max(1), dst_h.max(1), &resampled))
+        };
+        if display_gen.load(Ordering::SeqCst) != rev || store.get(id).is_none() {
+            return;
+        }
+        *display_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(DisplayCache {
+            rev,
+            content_type,
+            bytes: Arc::new(encoded),
+        });
+        let label_str = label(id);
+        if app.get_webview_window(&label_str).is_some() {
+            let url = format!("{}?dw={dst_w}&dh={dst_h}&rev={rev}", pin_url(id));
+            let _ = app.emit_to(
+                label_str.as_str(),
+                EVT_PIN_IMAGE_READY,
+                serde_json::json!({ "id": id, "url": url, "rev": rev }),
+            );
+        }
+    });
 }
 
 /// 오른쪽 클릭 메뉴(이미지/색상/텍스트 핀별 동작 구분) — 고르면 `pin:<동작>:<id>` 메뉴 사건.
@@ -832,8 +1241,11 @@ mod tests {
                     bgra: Arc::new(vec![0; 32]),
                     has_alpha: false,
                     encoded_png: Arc::new(OnceLock::new()),
+                    display_cache: Arc::new(Mutex::new(None)),
+                    display_gen: Arc::new(AtomicU64::new(0)),
                 },
                 rect: PhysRect::new(0, 0, 4, 2),
+                natural_logical: (4.0, 2.0),
                 base_logical: (4.0, 2.0),
                 zoom: 100,
                 visible: true,
@@ -854,6 +1266,8 @@ mod tests {
                 zoom: 150,
                 base_w: 4.0,
                 base_h: 2.0,
+                natural_w: 4.0,
+                natural_h: 2.0,
                 has_alpha: false,
                 theme_id: "frosted-tahoe".into(),
                 image_frame: "auto".into(),
@@ -871,6 +1285,7 @@ mod tests {
                     await_fit: true,
                 },
                 rect: PhysRect::new(0, 0, 200, 100),
+                natural_logical: (200.0, 100.0),
                 base_logical: (200.0, 100.0),
                 zoom: 100,
                 visible: false,

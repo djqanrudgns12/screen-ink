@@ -47,6 +47,8 @@ export { default as CaptureToastHost } from './screens/CaptureToastHost.svelte';
 export { default as CaptureOverlay } from './screens/CaptureOverlay.svelte';
 export { default as DrawOverlay } from './screens/DrawOverlay.svelte';
 export { default as PinView } from './screens/PinView.svelte';
+export { default as PinToolbarWindow } from './screens/PinToolbarWindow.svelte';
+export { default as PinResizeHandles } from './components/PinResizeHandles.svelte';
 export { default as ZoomHud } from './screens/ZoomHud.svelte';
 export { default as UpdateFloatingWindow } from './screens/UpdateFloatingWindow.svelte';
 export { default as TimerWindow } from './screens/TimerWindow.svelte';
@@ -110,6 +112,12 @@ export {
 export { resolveTheme, applyTheme, watchSystemTheme, resolveTextScale, applyTextScale } from './models/theme.js';
 export { computePopoverFit } from './models/popoverFit.js';
 export {
+  DEFAULT_FILENAME_PREFIX,
+  DEFAULT_FILENAME_TEMPLATE,
+  FILENAME_PRESETS,
+  validateFilenamePrefix,
+  parseFilenameTemplate,
+  buildFilenameTemplate,
   validateFilenameTemplate,
   renderFilenamePreview,
   shortenPath,

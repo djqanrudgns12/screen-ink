@@ -15,6 +15,7 @@ mod adapters;
 mod chrome;
 mod island_hit;
 mod overlay;
+mod pin_toolbar;
 mod pins;
 mod rec_frame;
 mod timer;
@@ -45,7 +46,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
-use tauri::tray::{MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, RunEvent, Runtime, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tray_art::TrayMode;
@@ -136,11 +137,122 @@ impl Ink {
 #[derive(Default)]
 struct PopoverClock(Mutex<Option<Instant>>);
 
+/// 트레이 아이콘 왼쪽 더블클릭 판정 창(숨겨진 트레이 창이 첫 클릭에 닫히지 않도록 싱글 클릭을 잠깐 보류).
+const TRAY_DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(300);
+/// 더블클릭 확정 직후 따라오는 두 번째 Left Up 1회를 무시하는 안전 상한.
+const TRAY_DOUBLE_CLICK_UP_SUPPRESS: Duration = Duration::from_millis(500);
+/// 같은 더블클릭에서 중복 이벤트가 겹칠 때 설정 창을 한 번만 열기 위한 짧은 디바운스.
+const TRAY_DOUBLE_CLICK_DEBOUNCE: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy)]
+struct PendingTrayClick {
+    gen: u64,
+    rect: Rect,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TrayClickAction {
+    None,
+    TogglePopover(Rect),
+    ScheduleSingleClick { gen: u64, delay: Duration },
+    OpenSettings,
+}
+
+/// 트레이 아이콘 싱글 클릭(팝오버)과 왼쪽 더블클릭(설정 창)을 구분하는 상태 머신.
+struct TrayClickState {
+    double_click_window: Duration,
+    pending_gen: u64,
+    pending_click: Option<PendingTrayClick>,
+    last_left_up: Option<Instant>,
+    suppress_left_up_until: Option<Instant>,
+    last_open_settings: Option<Instant>,
+}
+
+impl Default for TrayClickState {
+    fn default() -> Self {
+        Self::new(TRAY_DOUBLE_CLICK_WINDOW)
+    }
+}
+
+impl TrayClickState {
+    fn new(double_click_window: Duration) -> Self {
+        Self {
+            double_click_window,
+            pending_gen: 0,
+            pending_click: None,
+            last_left_up: None,
+            suppress_left_up_until: None,
+            last_open_settings: None,
+        }
+    }
+
+    fn cancel_pending(&mut self) {
+        self.pending_gen = self.pending_gen.wrapping_add(1);
+        self.pending_click = None;
+    }
+
+    fn trigger_open_settings(&mut self, now: Instant) -> TrayClickAction {
+        self.cancel_pending();
+        self.last_left_up = None;
+        self.suppress_left_up_until = Some(now + TRAY_DOUBLE_CLICK_UP_SUPPRESS);
+        if self.last_open_settings.is_some_and(|t| now.saturating_duration_since(t) < TRAY_DOUBLE_CLICK_DEBOUNCE) {
+            return TrayClickAction::None;
+        }
+        self.last_open_settings = Some(now);
+        TrayClickAction::OpenSettings
+    }
+
+    fn on_left_down(&mut self, now: Instant) -> TrayClickAction {
+        if self.last_left_up.is_some_and(|t| now.saturating_duration_since(t) <= self.double_click_window) {
+            return self.trigger_open_settings(now);
+        }
+        TrayClickAction::None
+    }
+
+    fn on_left_up(&mut self, now: Instant, rect: Rect, popover_active_or_just_closed: bool) -> TrayClickAction {
+        if let Some(until) = self.suppress_left_up_until.take() {
+            if now <= until {
+                return TrayClickAction::None;
+            }
+        }
+        self.last_left_up = Some(now);
+        if popover_active_or_just_closed {
+            self.cancel_pending();
+            return TrayClickAction::TogglePopover(rect);
+        }
+        self.pending_gen = self.pending_gen.wrapping_add(1);
+        let gen = self.pending_gen;
+        self.pending_click = Some(PendingTrayClick { gen, rect });
+        TrayClickAction::ScheduleSingleClick { gen, delay: self.double_click_window }
+    }
+
+    fn on_left_double_click(&mut self, now: Instant) -> TrayClickAction {
+        self.trigger_open_settings(now)
+    }
+
+    fn on_other_button_up(&mut self, rect: Rect) -> TrayClickAction {
+        self.cancel_pending();
+        self.last_left_up = None;
+        self.suppress_left_up_until = None;
+        TrayClickAction::TogglePopover(rect)
+    }
+
+    fn on_timer(&mut self, gen: u64) -> Option<Rect> {
+        let pending = self.pending_click?;
+        if pending.gen != gen {
+            return None;
+        }
+        self.pending_click = None;
+        Some(pending.rect)
+    }
+}
+
 /// 트레이가 포커스를 받기 직전의 창. 명령 실행 때 프로세스와 속성을 다시 확인한다.
 #[cfg(windows)]
 #[derive(Default)]
 struct TrayPinTarget {
     before_click: Option<(u64, u32)>,
+    pending: Option<(u64, u32)>,
     opened: Option<(u64, u32)>,
 }
 
@@ -267,6 +379,11 @@ struct TauriNotifier<R: Runtime> {
 impl<R: Runtime> Notifier for TauriNotifier<R> {
     fn state(&self, state: &InkState) {
         island_hit::mode(&self.app, state.mode);
+        let app_mode = self.app.clone();
+        let next_mode = state.mode;
+        overlay::defer(&self.app, move |_| {
+            pin_toolbar::on_mode_changed(&app_mode, next_mode);
+        });
         let _ = self.app.emit(EVT_STATE, state);
         update::on_mode_idle(&self.app, state.mode == ink_domain::mode::Mode::Idle);
         let dark = chrome::resolve_dark(&state.theme);
@@ -780,6 +897,7 @@ fn refresh_window_titles<R: Runtime>(app: &AppHandle<R>, lang: Lang) {
         (POPOVER, "plugin.window.popover"),
         (ISLAND, "plugin.window.island"),
         (CAPTURE_TOAST, "plugin.window.captureToast"),
+        (pin_toolbar::PIN_TOOLBAR, "plugin.window.pinToolbar"),
         (SETTINGS, "plugin.window.settings"),
         (rec_frame::REC_FRAME, "plugin.window.recFrame"),
         (zoom_hud::LABEL, "plugin.window.zoomHud"),
@@ -1238,8 +1356,29 @@ fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             log::warn!("캡처 토스트 웹뷰 표시 준비 실패: {e}");
         }
     })?;
+    pin_toolbar::build(app)?;
     rec_frame::build(app)?;
     Ok(())
+}
+
+/// 트레이 팝오버가 지금 보이는 중이거나 막 포커스를 잃어 닫힌 직후(250 ms)인지 확인한다.
+fn popover_active_or_just_closed<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let visible_on_space = app.get_webview_window(POPOVER).is_some_and(|w| {
+        let visible = w.is_visible().unwrap_or(false);
+        #[cfg(target_os = "macos")]
+        let on_space = w.ns_window().is_ok_and(ink_platform_macos::window::on_active_space);
+        #[cfg(not(target_os = "macos"))]
+        let on_space = true;
+        visible && on_space
+    });
+    if visible_on_space {
+        return true;
+    }
+    app.state::<PopoverClock>()
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
 }
 
 /// 트레이 팝오버 열기·닫기. 위치: Windows = 아이콘 위(작업 표시줄이 위면 아래), 맥 = 메뉴 막대 아이콘 바로 아래.
@@ -1285,7 +1424,9 @@ fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         let target = app.state::<Ink>().lock().foreground_for_tray();
         let state = app.state::<Mutex<TrayPinTarget>>();
         let mut saved = state.lock().unwrap_or_else(|e| e.into_inner());
-        saved.opened = target.or(saved.before_click.take());
+        let pending = saved.pending.take();
+        let before = saved.before_click.take();
+        saved.opened = target.or(before).or(pending);
     }
     let dark = {
         let ink = app.state::<Ink>();
@@ -2426,6 +2567,14 @@ fn sync_runtime_toggles<R: Runtime>(app: &AppHandle<R>, old_auto: bool, new_auto
 }
 
 #[tauri::command]
+async fn get_storage_stats<R: Runtime>(app: AppHandle<R>) -> adapters::StorageStats {
+    let dir = output_folder(&app).unwrap_or_else(|| adapters::pictures_dir(&app));
+    tauri::async_runtime::spawn_blocking(move || adapters::scan_storage_stats(&dir))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: String, value: Value) -> UpdateResult {
     if ink_domain::settings::is_internal_runtime_key(&path) {
         return UpdateResult {
@@ -3317,11 +3466,15 @@ async fn pin_action<R: Runtime>(
         "copy" => ink.lock().pin_copy(id)?,
         "copyRgb" => ink.lock().pin_copy_rgb(id)?,
         "save" => ink.lock().pin_save(id),
-        "drag" => window.start_dragging().map_err(|e| {
-            log::warn!("pin {id} drag: {e}");
-            e.to_string()
-        })?,
+        "drag" => {
+            pin_toolbar::on_pin_move_or_resize_start(window.app_handle(), id);
+            window.start_dragging().map_err(|e| {
+                log::warn!("pin {id} drag: {e}");
+                e.to_string()
+            })?
+        }
         "menu" => {
+            pin_toolbar::on_pin_menu_opened(window.app_handle(), id);
             // 동기 커맨드 안에서 모달 NSMenu 루프를 돌리면 AppManager::plugins 락을 쥔 채
             // MainEventsCleared -> plugins.lock() 재진입으로 자기 데드락이 걸린다.
             // async 커맨드에서 플러그인 락을 놓은 뒤 메인 스레드 태스크로 메뉴를 띄운다.
@@ -3430,6 +3583,146 @@ async fn pin_reflow<R: Runtime>(
         return Err("pin window mismatch".into());
     }
     on_main_thread(&app, move |h| h.state::<Ink>().lock().pin_reflow(id, layout_rev, width, height)).await
+}
+
+/// 8방향 드래그 리사이즈 시작(OS 커서·원본 비율 스냅숏).
+#[tauri::command]
+async fn pin_resize_start<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+    dir: ink_domain::pin::ResizeDir,
+    insets: Option<ink_domain::pin::PinChromeInsets>,
+) -> Result<bool, String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    on_main_thread(&app, move |h| {
+        pins::resize_start(h, &window, &h.state::<pins::PinStore>(), id, dir, insets.unwrap_or_default())
+    })
+    .await
+}
+
+/// 8방향 드래그 리사이즈 60fps 단계(실시간 OS 커서 + Shift 자유 비율 반영, 원자 창 위치·크기 갱신).
+#[tauri::command]
+async fn pin_resize_step<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+    shift_free: bool,
+) -> Result<Option<pins::PinResizeStepPayload>, String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    on_main_thread(&app, move |h| {
+        pins::resize_step(&window, &h.state::<pins::PinStore>(), id, shift_free)
+    })
+    .await
+}
+
+/// 8방향 드래그 리사이즈 종료(100% 기준 크기 커밋 + <65% 이미지 120ms Lanczos3 다운샘플 예약 + 툴바 재부착).
+#[tauri::command]
+async fn pin_resize_end<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+) -> Result<Option<pins::PinResizeEndPayload>, String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    on_main_thread(&app, move |h| pins::resize_end(h, &h.state::<pins::PinStore>(), id)).await
+}
+
+/// 핀 크기·배율 100% 원복(더블탭/`0`/`1`).
+#[tauri::command]
+async fn pin_reset_size<R: Runtime>(
+    app: AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    id: u64,
+) -> Result<Option<pins::PinResizeEndPayload>, String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    on_main_thread(&app, move |h| pins::reset_size(h, &h.state::<pins::PinStore>(), id)).await
+}
+
+/// 텍스트 핀 선택 영역(또는 전체) OS 클립보드 복사.
+#[tauri::command]
+fn pin_copy_text<R: Runtime>(window: tauri::WebviewWindow<R>, ink: State<'_, Ink>, id: u64, text: String) -> Result<(), String> {
+    if window.label() != pins::label(id) {
+        return Err("pin window mismatch".into());
+    }
+    ink.lock().pin_copy_text_slice(id, &text)
+}
+
+/// 외부 서식 팝업(`ink-pinbar`) 열기(노트 카드 바깥쪽 하단 1순위 자동 배치).
+#[tauri::command]
+async fn pin_toolbar_open<R: Runtime>(
+    app: AppHandle<R>,
+    pin_id: u64,
+    payload: pin_toolbar::PinToolbarOpenPayload,
+) -> Result<u64, String> {
+    on_main_thread(&app, move |h| pin_toolbar::open(h, pin_id, payload)).await
+}
+
+/// 외부 서식 팝업(`ink-pinbar`) 서식·상태·선택 영역 동기화.
+#[tauri::command]
+async fn pin_toolbar_sync<R: Runtime>(
+    app: AppHandle<R>,
+    pin_id: u64,
+    payload: pin_toolbar::PinToolbarSyncPayload,
+) -> Result<(), String> {
+    on_main_thread(&app, move |h| pin_toolbar::sync(h, pin_id, payload)).await
+}
+
+/// 외부 서식 팝업(`ink-pinbar`) 닫기.
+#[tauri::command]
+async fn pin_toolbar_close<R: Runtime>(app: AppHandle<R>, pin_id: Option<u64>) -> Result<(), String> {
+    on_main_thread(&app, move |h| pin_toolbar::close(h, pin_id)).await
+}
+
+/// 외부 서식 팝업(`ink-pinbar`) 버튼 명령을 활성 핀 창으로 전달.
+#[tauri::command]
+fn pin_toolbar_command<R: Runtime>(app: AppHandle<R>, session_seq: u64, cmd: Value) -> Result<(), String> {
+    pin_toolbar::command(&app, session_seq, cmd)
+}
+
+/// 외부 서식 팝업(`ink-pinbar`) 메인 바/서브 팝오버 크기 보고 → 단일 창 동적 확장 및 재배치.
+#[tauri::command]
+async fn pin_toolbar_layout<R: Runtime>(
+    app: AppHandle<R>,
+    session_seq: u64,
+    bar_w: f64,
+    bar_h: f64,
+    sub_open: bool,
+    sub_w: Option<f64>,
+    sub_h: Option<f64>,
+) -> Result<(), String> {
+    on_main_thread(&app, move |h| pin_toolbar::layout(h, session_seq, bar_w, bar_h, sub_open, sub_w, sub_h)).await
+}
+
+/// 외부 서식 팝업(`<input>` 글꼴 검색·크기 직접 입력) 2-트랙 포커스 대여 전환.
+#[tauri::command]
+async fn pin_toolbar_set_focusable<R: Runtime>(app: AppHandle<R>, session_seq: u64, focusable: bool) -> Result<(), String> {
+    on_main_thread(&app, move |h| pin_toolbar::set_focusable(h, session_seq, focusable)).await
+}
+
+/// 외부 서식 팝업 그립(`[⠿]`) 드래그 시작 또는 더블클릭 자동 배치 복원.
+#[tauri::command]
+async fn pin_toolbar_drag_start<R: Runtime>(app: AppHandle<R>, session_seq: u64, reset_to_auto: Option<bool>) -> Result<(), String> {
+    on_main_thread(&app, move |h| pin_toolbar::drag_start(h, session_seq, reset_to_auto.unwrap_or(false))).await
+}
+
+/// 외부 서식 팝업 그립 드래그 스텝(실시간 OS 커서).
+#[tauri::command]
+async fn pin_toolbar_drag_step<R: Runtime>(app: AppHandle<R>, session_seq: u64) -> Result<(), String> {
+    on_main_thread(&app, move |h| pin_toolbar::drag_step(h, session_seq)).await
+}
+
+/// 외부 서식 팝업 그립 드래그 종료.
+#[tauri::command]
+async fn pin_toolbar_drag_end<R: Runtime>(app: AppHandle<R>, session_seq: u64) -> Result<(), String> {
+    on_main_thread(&app, move |h| pin_toolbar::drag_end(h, session_seq)).await
 }
 
 #[derive(serde::Serialize)]
@@ -4233,6 +4526,7 @@ fn package_runtime() -> Box<dyn ink_app::PackageRuntime> {
 fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     app.manage(PopoverClock::default());
+    app.manage(Mutex::new(TrayClickState::default()));
     #[cfg(windows)]
     app.manage(PopoverAnchorWin::default());
     #[cfg(windows)]
@@ -4250,6 +4544,7 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     app.manage(thumbs.clone());
     let pin_store = pins::PinStore::default();
     app.manage(pin_store.clone());
+    app.manage(pin_toolbar::PinToolbarStore::default());
     app.manage(timer::TimerStore::default());
     app.manage(adapters::ClipboardWorker::new(app.clone()));
     // 핀 오른쪽 클릭 메뉴(pin:<동작>:<id>) → 메뉴 트래킹 종료 뒤 다음 런루프 턴에서 안전 실행
@@ -4426,7 +4721,12 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
         use ink_platform_macos::window::{configure, Role};
         let dark = chrome::is_dark_for_app(app);
-        for (label, role) in [(ISLAND, Role::Island), (CAPTURE_TOAST, Role::Island), (POPOVER, Role::Popover)] {
+        for (label, role) in [
+            (ISLAND, Role::Island),
+            (CAPTURE_TOAST, Role::Island),
+            (pin_toolbar::PIN_TOOLBAR, Role::PinToolbar),
+            (POPOVER, Role::Popover),
+        ] {
             if let Some(w) = app.get_webview_window(label) {
                 if let Ok(ns) = w.ns_window() {
                     configure(ns, role);
@@ -4441,6 +4741,7 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
     }
     exclude_from_capture(app, ISLAND);
     exclude_from_capture(app, CAPTURE_TOAST);
+    exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
     exclude_from_capture(app, POPOVER);
     exclude_from_capture(app, rec_frame::REC_FRAME);
     listen_system_events(app);
@@ -4462,9 +4763,69 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, first_run: bo
                 };
                 app.state::<Mutex<TrayPinTarget>>().lock().unwrap_or_else(|e| e.into_inner()).before_click = target;
             }
-            // 왼쪽·오른쪽 클릭 모두 같은 팝오버(S01, Windows 관례)
-            if let TrayIconEvent::Click { button_state: MouseButtonState::Up, rect, .. } = event {
-                toggle_popover(tray.app_handle(), rect);
+            // 왼쪽 싱글 클릭 = 팝오버(더블클릭 대기), 왼쪽 더블클릭 = 설정 창, 오른쪽·가운데 클릭 = 즉시 팝오버
+            let app = tray.app_handle();
+            let now = Instant::now();
+            let action = match event {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Down, .. } => {
+                    app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_down(now)
+                }
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
+                    let active_or_just_closed = popover_active_or_just_closed(app);
+                    app.state::<Mutex<TrayClickState>>()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_left_up(now, rect, active_or_just_closed)
+                }
+                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                    app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_double_click(now)
+                }
+                TrayIconEvent::Click { button_state: MouseButtonState::Up, rect, .. } => {
+                    app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_other_button_up(rect)
+                }
+                _ => TrayClickAction::None,
+            };
+            match action {
+                TrayClickAction::None => {}
+                TrayClickAction::TogglePopover(rect) => {
+                    toggle_popover(app, rect);
+                }
+                TrayClickAction::ScheduleSingleClick { gen, delay } => {
+                    #[cfg(windows)]
+                    {
+                        let target = app.state::<Ink>().lock().foreground_for_tray();
+                        let state = app.state::<Mutex<TrayPinTarget>>();
+                        let mut saved = state.lock().unwrap_or_else(|e| e.into_inner());
+                        saved.pending = target.or(saved.before_click);
+                    }
+                    let h = app.clone();
+                    let _ = std::thread::Builder::new().name("shookshok-tray-click".into()).spawn(move || {
+                        std::thread::sleep(delay);
+                        let h_main = h.clone();
+                        let _ = h.run_on_main_thread(move || {
+                            let rect = h_main
+                                .state::<Mutex<TrayClickState>>()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .on_timer(gen);
+                            if let Some(rect) = rect {
+                                toggle_popover(&h_main, rect);
+                            }
+                        });
+                    });
+                }
+                TrayClickAction::OpenSettings => {
+                    #[cfg(windows)]
+                    {
+                        app.state::<Mutex<TrayPinTarget>>()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pending = None;
+                    }
+                    log::info!("tray double-click: open settings");
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || open_settings(&h));
+                }
             }
         })
         .build(app)?;
@@ -4610,6 +4971,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("screen-ink")
         .invoke_handler(tauri::generate_handler![
             get_state,
+            get_storage_stats,
             get_update_state,
             get_update_check_result,
             update_setting,
@@ -4635,6 +4997,20 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             pin_zoom,
             pin_fit,
             pin_reflow,
+            pin_resize_start,
+            pin_resize_step,
+            pin_resize_end,
+            pin_reset_size,
+            pin_copy_text,
+            pin_toolbar_open,
+            pin_toolbar_sync,
+            pin_toolbar_close,
+            pin_toolbar_command,
+            pin_toolbar_layout,
+            pin_toolbar_set_focusable,
+            pin_toolbar_drag_start,
+            pin_toolbar_drag_step,
+            pin_toolbar_drag_end,
             draw_ready,
             draw_frame,
             draw_finish,
@@ -4759,6 +5135,7 @@ mod tests {
             "plugin.window.captureToast",
             "plugin.window.overlay",
             "plugin.window.pin",
+            "plugin.window.pinToolbar",
             "plugin.window.popover",
             "plugin.window.recFrame",
             "plugin.window.settings",
@@ -5381,5 +5758,76 @@ mod tests {
             normalize_win_explorer_path(Path::new("//server/share/exports/shot.png")),
             r"\\server\share\exports\shot.png"
         );
+    }
+
+    #[test]
+    fn 트레이_아이콘_싱글클릭과_더블클릭_상태_머신을_검증한다() {
+        let rect = Rect {
+            position: tauri::Position::Physical(PhysicalPosition::new(100, 200)),
+            size: tauri::Size::Physical(tauri::PhysicalSize::new(32, 32)),
+        };
+        let t0 = Instant::now();
+
+        // 1) Windows 정상 더블클릭: Down -> Up(예약) -> DoubleClick(설정 창) -> 후속 Up 무시 -> 이전 타이머 무효
+        let mut s = TrayClickState::default();
+        assert!(matches!(s.on_left_down(t0), TrayClickAction::None));
+        let gen = match s.on_left_up(t0 + Duration::from_millis(40), rect, false) {
+            TrayClickAction::ScheduleSingleClick { gen, delay } => {
+                assert_eq!(delay, TRAY_DOUBLE_CLICK_WINDOW);
+                gen
+            }
+            other => panic!("expected ScheduleSingleClick, got {other:?}"),
+        };
+        assert!(matches!(s.on_left_double_click(t0 + Duration::from_millis(150)), TrayClickAction::OpenSettings));
+        assert!(matches!(s.on_left_up(t0 + Duration::from_millis(190), rect, false), TrayClickAction::None));
+        assert!(s.on_timer(gen).is_none());
+
+        // 2) 싱글 클릭은 대기 시간 뒤 타이머 만료 시 팝오버를 연다
+        let mut s = TrayClickState::default();
+        let gen = match s.on_left_up(t0, rect, false) {
+            TrayClickAction::ScheduleSingleClick { gen, .. } => gen,
+            other => panic!("expected ScheduleSingleClick, got {other:?}"),
+        };
+        assert!(s.on_timer(gen).is_some());
+        assert!(s.on_timer(gen).is_none());
+
+        // 3) DoubleClick 없이 연속 Left Down으로 들어오는 더블클릭(macOS 등)도 설정 창을 연다
+        let mut s = TrayClickState::default();
+        let gen = match s.on_left_up(t0, rect, false) {
+            TrayClickAction::ScheduleSingleClick { gen, .. } => gen,
+            other => panic!("expected ScheduleSingleClick, got {other:?}"),
+        };
+        assert!(matches!(s.on_left_down(t0 + Duration::from_millis(160)), TrayClickAction::OpenSettings));
+        assert!(matches!(s.on_left_up(t0 + Duration::from_millis(200), rect, false), TrayClickAction::None));
+        assert!(s.on_timer(gen).is_none());
+
+        // 4) 팝오버가 이미 열려 있거나 막 닫힌 직후의 왼쪽 클릭은 지연 없이 즉시 처리하되, 이어지는 더블클릭은 설정 창을 연다
+        let mut s = TrayClickState::default();
+        assert!(matches!(s.on_left_up(t0, rect, true), TrayClickAction::TogglePopover(_)));
+        assert!(matches!(s.on_left_double_click(t0 + Duration::from_millis(120)), TrayClickAction::OpenSettings));
+        assert!(matches!(s.on_left_up(t0 + Duration::from_millis(150), rect, false), TrayClickAction::None));
+
+        // 5) 오른쪽 클릭은 대기 중인 왼쪽 싱글 클릭을 취소하고 즉시 팝오버를 토글한다
+        let mut s = TrayClickState::default();
+        let gen = match s.on_left_up(t0, rect, false) {
+            TrayClickAction::ScheduleSingleClick { gen, .. } => gen,
+            other => panic!("expected ScheduleSingleClick, got {other:?}"),
+        };
+        assert!(matches!(s.on_other_button_up(rect), TrayClickAction::TogglePopover(_)));
+        assert!(s.on_timer(gen).is_none());
+
+        // 6) 더블클릭 직후 2번째 Up이 오지 않더라도 억제 시간(500 ms) 후 다음 싱글 클릭은 정상 동작한다
+        let mut s = TrayClickState::default();
+        assert!(matches!(s.on_left_double_click(t0), TrayClickAction::OpenSettings));
+        assert!(matches!(
+            s.on_left_up(t0 + TRAY_DOUBLE_CLICK_UP_SUPPRESS + Duration::from_millis(10), rect, false),
+            TrayClickAction::ScheduleSingleClick { .. }
+        ));
+
+        // 7) 같은 더블클릭에서 Down과 DoubleClick이 겹쳐도 설정 창 열기는 한 번만 발생한다
+        let mut s = TrayClickState::default();
+        let _ = s.on_left_up(t0, rect, false);
+        assert!(matches!(s.on_left_down(t0 + Duration::from_millis(120)), TrayClickAction::OpenSettings));
+        assert!(matches!(s.on_left_double_click(t0 + Duration::from_millis(122)), TrayClickAction::None));
     }
 }

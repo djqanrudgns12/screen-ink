@@ -1,7 +1,7 @@
 # Microsoft Store 등록 자료 (`D4`)
 
 - **작성·최신화**: 2026-12-01 (초안 2026-11-26)
-- **대상 버전**: `1.5.0.0` (Windows Store MSIX, `MsixStore`)
+- **대상 버전**: `1.6.0.0` (Windows Store MSIX, `MsixStore`)
 - **제출 형태**: Microsoft Partner Center 각 언어(`한국어`, `English`) 칸에 그대로 복사·붙여 넣기
 - **스토어 식별자 (`D1` 예약 완료)**: StoreID `9P6TXTXNCL95` · Identity `C9149C5D.ShookShok` · Publisher `CN=74815938-7ED7-44A4-A603-141D018D38FA` · 개인정보 URL `https://ink.ssamuniverse.com/privacy/`
 
@@ -124,16 +124,16 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 계정·광고·개인정보 수집 없음(익명 사용 통계는 설정에서 언제든 끄기 및 전송 내역 확인 가능)
 ```
 
-### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.5.0.0 업데이트 시 붙여 넣기용)
+### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.6.0.0 업데이트 시 붙여 넣기용)
 
 ```text
-1.5.0 주요 업데이트 내용입니다.
+1.6.0 주요 업데이트 내용입니다.
 
-- 10종 칠판 템플릿과 스마트 고대비 엔진: 화이트보드·종이 노트·녹색·검정 칠판·청사진 10종과 배경 명도에 맞는 자동 펜 색상 추천을 추가했습니다.
-- 교실 타이머 4종 시계: 어퍼처·스플릿 플립·버니어·스위스 디자인과 정밀 알림음, 다중 창 및 캡처 제외 기능을 제공합니다.
-- 클립보드 붙이기 7종 테마: 텍스트·이미지·HEX 색 유형별 테마와 전역 토글(Alt+5·6), 안정화된 크기 맞춤을 적용했습니다.
-- 설정창 전면 리뉴얼과 실사진 사용 설명서 9종: 11개 탭 구성, 큰 글자(+2px) 모드, 설정 검색 및 실제 화면 가이드를 추가했습니다.
-- 캡처·녹화 화질 설정 및 확대 선명도 개선: PNG·JPG·WebP 저장과 화질·해상도 옵션, Alt+1/2 선명 확대 및 원클릭 판서 연동을 지원합니다.
+- 클립보드 핀 8방향 자유 리사이즈: Alt+5로 띄운 이미지·텍스트·색상 핀의 네 변과 모서리를 끌어 크기를 자유롭게 조절할 수 있습니다. 기본 비율 고정에 더해 드래그 중 Shift 키로 자유 비율 늘리기, 100% 자석 스냅, 테두리 더블클릭 또는 0/1 키 복원을 지원합니다.
+- 원본 이미지 화질 보존 파이프라인: 축소 표시에는 Lanczos3 고품질 리샘플링을 적용하면서도 원본 무손실 버퍼를 그대로 보존해 복사·저장 시 화질 저하를 막습니다.
+- 텍스트 핀 외부 플로팅 서식 팝업: 텍스트 블록을 선택하거나 [Aa] 버튼을 누르면 노트 본문을 가리지 않고 카드 바깥쪽으로 독립 서식 팝업이 열려 글꼴·글자 크기(10~96px)·굵게·기울임·밑줄·취소선·글자색·형광펜·정렬·줄간격을 50단계 실행 취소와 함께 편집할 수 있습니다.
+- 모서리 연동 벡터 글자 크기: 텍스트 핀 모서리를 드래그하면 카드 크기와 함께 글자 크기도 선명하게 비례 조절됩니다.
+- 저장소·파일명 템플릿 및 Shader v3 품질 유지: 저장 공간 통계 조회, 캡처 파일명 템플릿 개선과 함께 1.5.1의 Shader v3 선명 확대도 그대로 이어집니다.
 ```
 
 ### 2.4 검색어 (`Keywords`, 7개 / 각 40자 이내 / 전체 고유 단어 8개 ≤ 21개)
@@ -193,16 +193,16 @@ Customize shortcuts with conflict warnings and export a reference PDF across mix
 Works offline with no accounts, no ads, and inspectable opt-out anonymous feature counters in Settings
 ```
 
-### 3.3 What's new in this version (1.5.0.0 submission text)
+### 3.3 What's new in this version (1.6.0.0 submission text)
 
 ```text
-What's new in ShookShok 1.5.0:
+What's new in ShookShok 1.6.0:
 
-- 10-template whiteboard with smart auto-contrast ink: Choose from porcelain whiteboards, ruled/grid papers, green/black chalkboards, and blueprint surfaces scaled cleanly for your display.
-- 4-face classroom timer: Aperture, Split-Flip, Vernier, and Swiss timers with lookahead audio alerts, multiple windows, and capture exclusion.
-- 7-theme clipboard pinning: Live theme previews, per-content styling, global visibility toggle (Alt+5/6), and crash-free sizing.
-- Settings v5 redesign & 9 photo guides: 11 organized tabs, Large (+2px) text scale, instant settings search, and illustrated tutorials.
-- Quality & zoom upgrades: PNG/JPG/WebP export presets, 1080p/720p recording options, sharper Shader v2 / WGC-DXGI zoom, and one-click zoom-to-draw handoff.
+- 8-direction resize for clipboard pins (Alt+5): Resize pinned images, text notes, and color swatches from any edge or corner with default aspect-ratio lock, live Shift free-aspect stretching, 100% magnetic snapping, and double-click or 0/1 key reset.
+- Lossless image quality preservation: Applies Lanczos3 downsampling for crisp scaled previews while keeping the original lossless image buffer untouched for copy and save actions.
+- External floating formatting toolbar for text pins: Select any text range or click [Aa] to open a companion formatting popup outside the note card without covering your text—adjust font family, size (10-96px), bold, italic, underline, strikethrough, colors, highlight, alignment, and line height with 50-step Undo/Redo.
+- Corner vector font scaling: Dragging a text note corner smoothly scales text size along with the card while keeping characters sharp.
+- Storage and Shader v3 enhancements: Adds storage usage stats and filename template refinements alongside 1.5.1's Shader v3 crisp magnification.
 ```
 
 ### 3.4 Keywords (7 terms / max 40 chars each / 9 unique words ≤ 21)

@@ -52,7 +52,7 @@
    * - 아래 가운데 유리 알약 도구 막대(DrawToolbar) + 색·굵기 패널(ColorWidthPanel) + 화면 색 따기(스포이트)
    * @type {{
    *   engine: import('../ink/inkEngine.js').InkEngine,
-   *   backgroundImage?: CanvasImageSource | null,
+   *   backgroundImage?: any,
    *   bgFailed?: boolean,
    *   readyToPaint?: boolean,
    *   desynchronized?: boolean,
@@ -70,7 +70,7 @@
    *   onEffect?: (effect: import('../ink/inkEngine.js').InkEffect) => void,
    *   onUiEvent?: (kind: 'stylePanel' | 'eyedropper' | 'toolbarToggle' | 'boardPicker' | 'undo' | 'redo' | 'clear') => void,
    *   onPenMetrics?: (summary: import('../ink/penMetrics.js').PenLatencySummary | import('../ink/penMetrics.js').PenLatencyDetail) => void,
-   *   onFirstPaint?: (at: number, renderMs: number) => void,
+   *   onFirstPaint?: (at: number, renderMs: number, info?: { usedGl: boolean, bgFailed: boolean }) => void,
    *   disabled?: boolean,
    *   class?: string,
    * }}
@@ -201,7 +201,7 @@
   let sizeDirty = true;
   const surfaceCache = new BoardSurfaceCache();
   let bgReadyVersion = 0;
-  /** @type {{ view: number, doc: number, hidden: number, active: number, bg: string, bgReady: number, autoInk: boolean, image: CanvasImageSource | null | undefined }} */
+  /** @type {{ view: number, doc: number, hidden: number, active: number, bg: string, bgReady: number, autoInk: boolean, image: any }} */
   let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '', bgReady: 0, autoInk: true, image: undefined };
   /** @type {{ x: number, y: number, w: number, h: number } | null} */
   let activeDirty = null;
@@ -266,6 +266,12 @@
       if (eyedropperActive) eyedropperActive = false;
       return;
     }
+    const rawImg = /** @type {any} */ (backgroundImage);
+    if (rawImg?.kind === 'raw-bgra') {
+      canEyedropper = rawImg.data instanceof Uint8Array && rawImg.width > 0 && rawImg.height > 0;
+      if (!canEyedropper && eyedropperActive) eyedropperActive = false;
+      return;
+    }
     try {
       if (glActive) {
         const ctx1 = ensureEye1x();
@@ -327,7 +333,7 @@
         Boolean(image) &&
         Boolean(glBg) &&
         !glLost &&
-        glBg.render({ image, view: e.view, docSize: e.doc.docSize, dpr, dprX, dprY, canvasW, canvasH });
+        glBg.render({ image, view: e.view, docSize: e.doc.docSize, dpr, dprX, dprY, canvasW, canvasH, crispText: e.config.crispText });
       glActive = usedGl;
       if (usedGl && bgCtx && bgEl) {
         bgEl.width = 0;
@@ -340,7 +346,10 @@
           drawBackground(ctx2d, {
             background: bg,
             image,
+            createCanvas,
             skipFrameImage: false,
+            zoomLinked,
+            bgFailed,
             view: e.view,
             dpr,
             dprX,
@@ -375,7 +384,17 @@
       const appendOnly =
         !viewChanged && !bgChanged && !autoInkChanged && !hiddenChanged && e.revs.doc === drawn.doc + 1 && e.lastChange.kind === 'append';
       if (appendOnly && e.lastChange.kind === 'append') bakeItem(bakedCtx, e.lastChange.item, base);
-      else renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden });
+      else {
+        const tl = viewToDoc(0, 0, e.view);
+        const br = viewToDoc(cssW || e.doc.docSize.w, cssH || e.doc.docSize.h, e.view);
+        const viewBounds = {
+          x: Math.min(tl.dx, br.dx) - 64,
+          y: Math.min(tl.dy, br.dy) - 64,
+          w: Math.abs(br.dx - tl.dx) + 128,
+          h: Math.abs(br.dy - tl.dy) + 128,
+        };
+        renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden, viewBounds });
+      }
     }
     if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged || e.revs.active !== drawn.active) {
       const pv = e.getPreview();
@@ -391,7 +410,7 @@
     if (shouldEmitDrawFirstPaint({ firstPainted, readyToPaint, background: bg, hasImage: Boolean(image), bgFailed })) {
       firstPainted = true;
       const at = performance.now();
-      onFirstPaint?.(at, at - paintStart);
+      onFirstPaint?.(at, at - paintStart, { usedGl: drawnGl, bgFailed });
     }
   }
 
@@ -448,8 +467,8 @@
     const needBg = Boolean(bgCtx) || !glBg || glLost || engine.background !== 'frame';
     for (const c of [needBg ? bgEl : null, bgGlEl, bakedEl, activeEl]) {
       if (!c) continue;
-      c.width = canvasW;
-      c.height = canvasH;
+      if (c.width !== canvasW) c.width = canvasW;
+      if (c.height !== canvasH) c.height = canvasH;
     }
     activeDirty = null;
     sizeDirty = true;
@@ -528,6 +547,18 @@
     const x = clientX - rootRect.left;
     const y = clientY - rootRect.top;
     try {
+      const rawImg = /** @type {any} */ (backgroundImage);
+      if (engine.background === 'frame' && rawImg?.kind === 'raw-bgra' && rawImg.data instanceof Uint8Array && rawImg.width > 0 && rawImg.height > 0) {
+        const docPt = viewToDoc(x, y, engine.view);
+        const sx = Math.max(0, Math.min(rawImg.width - 1, Math.floor((docPt.dx / Math.max(1, engine.doc.docSize.w)) * rawImg.width)));
+        const sy = Math.max(0, Math.min(rawImg.height - 1, Math.floor((docPt.dy / Math.max(1, engine.doc.docSize.h)) * rawImg.height)));
+        const off = (sy * rawImg.width + sx) * 4;
+        const d = rawImg.data;
+        const hex = rgbToHex([d[off + 2], d[off + 1], d[off]]);
+        handlePanelColor(hex, { recordRecent: true });
+        eyedropperActive = false;
+        return true;
+      }
       /** @type {Uint8ClampedArray | null} */
       let data = null;
       if (engine.background === 'frame' && backgroundImage) {

@@ -320,6 +320,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     matchTexts: ['화면 공유 호환 모드', 'Screen-share compatibility'],
     keywords: ['실시간 확대', '화면 공유', '줌', '팀즈', '디스코드', '호환', 'share', 'compat'],
   },
+  {
+    id: 'zoom.crispText',
+    tab: 'zoom',
+    tabKey: 'settings.tab.zoom',
+    titleKo: '텍스트 선명도 보정',
+    titleEn: 'Text sharpness boost',
+    matchTexts: ['텍스트 선명도 보정', 'Text sharpness boost', '선명', '표준'],
+    keywords: ['선명', '화질', '글자', '텍스트', '흐림', '보정', '표준', '샤프닝', 'sharp', 'crisp', 'quality', 'blur', 'text', 'shader'],
+  },
 
   // ── 05 클립보드 붙이기 ──
   {
@@ -421,10 +430,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: 'output.template',
     tab: 'storage',
     tabKey: 'settings.tab.storage',
-    titleKo: '파일 이름 규칙 · 토큰',
-    titleEn: 'File name pattern & tokens',
-    matchTexts: ['파일 이름', 'File name', 'Filename format'],
-    keywords: ['이름 규칙', '날짜', '번호', '토큰', '템플릿', 'filename', 'template', 'naming', 'tokens'],
+    titleKo: '파일 이름 형식 · 규칙',
+    titleEn: 'File name format & pattern',
+    matchTexts: ['파일 이름', '파일 이름 형식', '앞말', 'File name', 'File naming style', 'Filename format'],
+    keywords: ['이름 규칙', '날짜', '번호', '앞말', '접두사', '프리셋', '단순', '토큰', '템플릿', 'filename', 'template', 'naming', 'prefix', 'preset', 'tokens'],
   },
   {
     id: 'output.format',
@@ -457,10 +466,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: 'capture.historyMax',
     tab: 'storage',
     tabKey: 'settings.tab.storage',
-    titleKo: '최근 캡처 보관 개수 · 지우기',
-    titleEn: 'Max kept captures & clear',
-    matchTexts: ['캡처 기록', '기록 보관 개수', 'Capture history', 'Max kept captures'],
-    keywords: ['최근', '방금', '직전', '지우기', '기록', 'history', 'recent', 'clear', 'historyMax'],
+    titleKo: '최근 캡처 영역 기록 · 지우기',
+    titleEn: 'Saved capture areas & clear',
+    matchTexts: ['캡처 기록', '기록 보관 개수', '최근 캡처 영역 기록', '영역 기록 보관 개수', 'Capture history', 'Max kept captures', 'Saved capture areas'],
+    keywords: ['최근', '방금', '직전', '지우기', '기록', '영역', '좌표', 'history', 'recent', 'area', 'coordinates', 'clear', 'historyMax'],
   },
 
   // ── 09 일반 ──
@@ -480,8 +489,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     tabKey: 'settings.tab.general',
     titleKo: '단축키·시작 점검',
     titleEn: 'Shortcuts & startup check',
-    matchTexts: ['단축키·시작 점검', 'Shortcuts & startup check', '단축키 겹침'],
-    keywords: ['점검', '단축키 겹침', '단축키 충돌', '다른 앱', 'conflict', 'checkup', 'startup'],
+    matchTexts: ['단축키·시작 점검', 'Shortcuts & startup check', '단축키 겹침', '시작 프로그램에 등록 여부'],
+    keywords: ['점검', '단축키 겹침', '단축키 충돌', '다른 앱', '시작 프로그램', 'conflict', 'checkup', 'startup'],
     platformOnly: 'windows',
   },
   {
@@ -515,10 +524,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: 'general.autostart',
     tab: 'general',
     tabKey: 'settings.tab.general',
-    titleKo: '로그인하면 실행',
+    titleKo: '시작 프로그램에 등록',
     titleEn: 'Launch at sign-in',
-    matchTexts: ['로그인하면 실행', 'Launch at sign-in'],
-    keywords: ['시작', '자동 실행', '부팅', '켤 때 같이 켜기', '메뉴 막대', '작업 표시줄', '트레이', 'autostart', 'startup', 'login', 'tray'],
+    matchTexts: ['시작 프로그램에 등록', 'Launch at sign-in'],
+    keywords: ['시작', '시작 프로그램', '로그인하면 실행', '자동 실행', '부팅', '켤 때 같이 켜기', '메뉴 막대', '작업 표시줄', '트레이', 'autostart', 'startup', 'login', 'tray'],
   },
   {
     id: 'general.firstRun',

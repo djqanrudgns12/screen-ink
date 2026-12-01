@@ -97,6 +97,10 @@ pub struct InkState {
     /// 더 새 스키마·쓸 수 없는 폴더 — 바꿔도 저장하지 않음
     pub readonly: bool,
     pub location: StoreLocation,
+    /// `output.folder`가 비어 있을 때 사용하는 실제 기본 저장 폴더 경로.
+    pub default_output_folder: String,
+    /// `settings.json`에 현재 보관 중인 캡처 영역 기록 개수.
+    pub history_count: usize,
     /// 설치 채널(`unpackaged` | `msix-store` | `msix-direct`) — 설정 위치 표기(`MSIX 패키지`/`설치`/`포터블`)와 자동 실행 분기
     pub channel: ink_domain::package::InstallChannel,
     /// 로그인 자동 실행 안내(MSIX `StartupTask`가 `DisabledByUser`·정책 차단일 때 설정 화면 한 줄)

@@ -868,6 +868,11 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.pause()
     }
 
+    fn pause_snapshot(&mut self) -> (Option<Frame>, Result<ink_app::PauseOutcome, String>) {
+        self.1.push("magnifier.pause");
+        self.0.pause_snapshot()
+    }
+
     fn hide_paused(&mut self) {
         self.1.push("magnifier.hide_paused");
         self.0.hide_paused();

@@ -524,8 +524,8 @@ test('이동형 업데이트 팝업: 상태 조회 · 설치 진행 이벤트 ·
   assert.equal(initial.revision, 1);
   assert.equal(initial.actionKind, 'install');
   assert.ok(initial.offerId);
-  assert.equal(initial.currentVersion, '1.5.0');
-  assert.equal(initial.nextVersion, '1.5.0');
+  assert.equal(initial.currentVersion, '1.6.0');
+  assert.equal(initial.nextVersion, '1.6.0');
   assert.equal(initial.notes.highlights.length, 2);
 
   const checkFinished = [];
@@ -664,4 +664,46 @@ test('익명 사용 통계 미리보기 기록 및 옵트아웃 시 즉시 폐�
   snap = await c.getTelemetryPreview();
   assert.equal(snap.enabled, false);
   assert.equal(snap.items.length, 0);
+});
+
+test('저장 폴더 통계(getStorageStats)와 영역 기록 개수(historyCount)를 반환·갱신한다', async () => {
+  const c = createFakeClient();
+  const s0 = await c.getState();
+  assert.equal(s0.defaultOutputFolder, 'C:\\Users\\…\\Pictures\\Shookshok');
+  assert.equal(s0.historyCount, 3);
+  const st0 = await c.getStorageStats();
+  assert.equal(st0.folder, s0.defaultOutputFolder);
+  assert.equal(st0.imageCount, 12);
+  assert.equal(st0.exists, true);
+
+  await c.run('capture.history.clear');
+  assert.equal((await c.getState()).historyCount, 0);
+});
+
+test('핀 8방향 리사이즈·100% 원복·선택 복사·외부 서식 툴바 이벤트 왕복을 지원한다', async () => {
+  const c = createFakeClient();
+  const events = [];
+  c.subscribe((e) => events.push(e));
+  await c.run('capture.region');
+  await c.captureInput({ type: 'move', x: 800, y: 500 });
+  await c.captureInput({ type: 'command', name: 'pin' });
+
+  assert.equal(await c.pinResizeStart(1, 'se'), true);
+  const step = await c.pinResizeStep(1, false);
+  assert.ok(step.w > 720);
+  assert.equal(step.aspectFree, false);
+  const end = await c.pinResizeEnd(1);
+  assert.equal(end.zoom, 100);
+  const reset = await c.pinResetSize(1);
+  assert.equal(reset.w, 720);
+
+  const seq = await c.pinToolbarOpen(1, { mode: 'selection', hasSelection: true, format: { bold: false } });
+  assert.ok(seq > 0);
+  assert.equal(events.findLast((e) => e.type === 'pinToolbarOpen').payload.mode, 'selection');
+  await c.pinToolbarCommand(seq, { type: 'bold' });
+  assert.equal(events.findLast((e) => e.type === 'pinToolbarCmd').cmd.type, 'bold');
+  await c.pinToolbarSetFocusable(seq, true);
+  assert.equal(events.findLast((e) => e.type === 'pinToolbarState').focusBorrowed, true);
+  await c.pinToolbarClose(1);
+  assert.equal(events.findLast((e) => e.type === 'pinToolbarState').open, false);
 });

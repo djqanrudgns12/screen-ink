@@ -277,6 +277,8 @@ pub trait PinHost: Send {
     fn apply_fit(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _show: bool) {}
     /// 테마·프레임 변경 후 현재 위치·배율을 유지한 채 새 논리 크기로 제자리 리플로우한다.
     fn apply_reflow(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _layout_rev: u64) {}
+    /// 8방향 드래그 리사이즈 또는 100% 크기 원복 후 핀 창 크기·위치를 반영한다.
+    fn apply_resize(&mut self, _id: u64, _rect: ink_domain::geometry::PhysRect, _base_logical: (f64, f64), _zoom: u32) {}
     /// 설정 변경으로 배정 테마/이미지 프레임이 바뀐 열린 핀 창에 실시간 스타일을 반영한다.
     fn update_style(&mut self, _updates: &[(u64, String, String, u64)]) {}
     /// 비-블로킹 저장소 스냅숏에서 핀의 현재 물리 사각형·배율(%)을 읽는다(윈도우 동기 호출 금지).
@@ -342,6 +344,14 @@ pub trait FileSink: Send {
     /// 일회성 다른 이름으로 저장: 설정 폴더를 바꾸지 않고 지정한 경로에 그대로 쓴다.
     fn save_png_to_path(&mut self, _path: &str, _w: u32, _h: u32, _bgra: &[u8]) -> Result<SavedFile, String> {
         Err("save_png_to_path not supported".into())
+    }
+    /// `output.folder`가 비어 있을 때 사용하는 실제 기본 저장 폴더 경로.
+    fn default_folder(&self) -> String {
+        String::new()
+    }
+    /// 저장 폴더(날짜 하위 폴더 포함)에 해당 파일명(확장자 포함)이 이미 있는지 확인한다.
+    fn file_exists(&self, _folder: &str, _date_dir: Option<&str>, _file_name: &str) -> bool {
+        false
     }
     /// 일회성 다른 이름으로 저장(확장자 기반 포맷 감지 + 화질/배율 옵션 적용).
     fn save_image_to_path(
@@ -536,6 +546,7 @@ pub struct MagnifierFrame {
     pub viewport: ink_domain::zoom::ViewportF,
     pub locked: bool,
     pub follow: ink_domain::zoom::FollowMode,
+    pub crisp_text: bool,
 }
 
 /// `Magnifier::pause` 결과 — 일시 정지 직후 배경 창이 화면에 남아 있는지.
@@ -582,6 +593,12 @@ pub trait Magnifier: Send {
     fn pause(&mut self) -> Result<PauseOutcome, String> {
         self.stop();
         Ok(PauseOutcome::StoppedFallback)
+    }
+    /// `ZoomDraw` 진입용 원자 스냅샷: 원본 프레임 복사와 일시 정지를 한 번에 수행한다.
+    fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
+        let frame = self.original_frame();
+        let outcome = self.pause();
+        (frame, outcome)
     }
     /// `DrawOverlay` 첫 페인트 커밋(`draw_ready`) 직후 동결 유지하던 배경 창을 숨긴다.
     fn hide_paused(&mut self) {}

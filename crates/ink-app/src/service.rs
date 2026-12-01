@@ -490,6 +490,8 @@ impl InkService {
             version: self.version.clone(),
             readonly: self.readonly,
             location,
+            default_output_folder: self.ports.files.default_folder(),
+            history_count: self.cap.ranges.entries.len(),
             channel,
             autostart_notice: self.pkg.autostart_notice.as_ref().and_then(|n| n.guidance(self.lang())),
             notices: self.notices.iter().map(|n| n.render(self.lang())).collect(),
@@ -1616,6 +1618,17 @@ impl InkService {
         }
         if path == "zoom.cursorStyle" || path == "zoom.minimap" {
             self.emit_zoom();
+        }
+        if path == "capture.historyMax" {
+            let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+            if self.cap.ranges.entries.len() > max {
+                self.cap.ranges.entries.truncate(max);
+                if !self.readonly {
+                    if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
+                        let _ = self.ports.store.save_section("history", &v);
+                    }
+                }
+            }
         }
         if path == "general.lang" {
             self.emit_zoom();

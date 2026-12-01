@@ -55,6 +55,7 @@
 
   let startScale = $derived(Number(settings['zoom.startScale'] ?? 1.2));
   let zoomFollow = $derived(String(settings['zoom.follow'] ?? 'pointer'));
+  let crispText = $derived(Boolean(settings['zoom.crispText'] ?? true));
   let cursorStyle = $derived(String(settings['zoom.cursorStyle'] ?? 'brackets'));
   let minimap = $derived(Boolean(settings['zoom.minimap'] ?? true));
   let shareCompat = $derived(Boolean(settings['zoom.shareCompat'] ?? false));
@@ -100,6 +101,19 @@
           { value: 'instant', label: t('page.draw.zoomFollow.instant') },
         ]}
         onChange={(v) => setSetting('zoom.follow', String(v))}
+      />
+    </Row>
+
+    <Row
+      settingId="zoom.crispText"
+      label={t('page.zoom.crispText')}
+      sub={t(crispText ? 'page.zoom.crispTextSub.crisp' : 'page.zoom.crispTextSub.standard')}
+    >
+      <Switch
+        checked={crispText}
+        label={t('page.zoom.crispText')}
+        disabled={readonly}
+        onCheckedChange={(v) => setSetting('zoom.crispText', v)}
       />
     </Row>
   </Group>

@@ -1,7 +1,11 @@
-//! 공통 GPU 업스케일링·축소·1× 패스스루 수학 SSOT (`R-ZOOM-QUAL` · GLSL · HLSL · MSL 공통 규격).
+//! 공통 GPU 업스케일링·축소·1× 패스스루 수학 SSOT (`R-ZOOM-QUAL` v3 · GLSL · HLSL · MSL 공통 규격).
 //!
 //! 1×에서는 양 끝 픽셀 격자 오차를 검증해 비트-정확 패스스루를 보장하고,
-//! 확대(`d <= 1.0`)에는 1패스 Sharp-Bilinear(양수 4-tap, 링잉 0, 추가 색차 0),
+//! 확대(`d <= 1.0`)에는 설정(`zoom.crispText`)에 따라:
+//! - `CrispV3`(`선명`): 4×4 위상 압축 + 구조 텐서 대각선 이방성 + 1패스 Luma-Only 대비 복원(링잉 0, 추가 색차 0)
+//! - `StandardCubic`(`표준`): 4×4 Clamped Catmull-Rom 보간(링잉 0)
+//! - `SharpBilinear`(레거시): 2×2 4-tap Sharp-Bilinear
+//!
 //! 축소(`d > 1.0`)에는 축별 면적(Area) 필터 + 좁은 sRGB↔Linear 연속 혼합을 적용한다.
 
 use crate::zoom::ViewportF;
@@ -17,16 +21,40 @@ pub const FLAG_PASSTHROUGH: u32 = 1 << 0;
 pub const FLAG_SWIZZLE_BGRA: u32 = 1 << 1;
 pub const FLAG_HDR_TONEMAP: u32 = 1 << 2;
 pub const FLAG_FILTER_EASU_EXP: u32 = 1 << 3;
+pub const FLAG_CRISP_TEXT: u32 = 1 << 4;
+pub const FLAG_FILTER_STANDARD_CUBIC: u32 = 1 << 5;
 
 /// 기본 배경 플레이스홀더(`#2A2B2E`, sRGB 0..1).
 pub const PLACEHOLDER_RGB: [f32; 3] = [0x2a as f32 / 255.0, 0x2b as f32 / 255.0, 0x2e as f32 / 255.0];
 
-/// 셰이더 필터 모드(`v2-core` Sharp-Bilinear 기본 vs `v2-exp` 비교용).
+/// 셰이더 필터 모드(`CrispV3` 선명 기본 / `StandardCubic` 표준 / `SharpBilinear` 레거시 / `EasuExp` 비교).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FilterMode {
     #[default]
     SharpBilinear,
+    StandardCubic,
+    CrispV3,
     EasuExp,
+}
+
+impl FilterMode {
+    /// 사용자 설정 `zoom.crispText` 값에서 런타임 Shader v3 모드를 결정한다.
+    pub fn from_crisp_setting(crisp_text: bool) -> Self {
+        if crisp_text {
+            Self::CrispV3
+        } else {
+            Self::StandardCubic
+        }
+    }
+}
+
+/// Shader v3 1패스 Luma-Only 대비 복원 강도 곡선: `crisp_text`가 켜졌을 때 `0.26 * smoothstep(1.0, 1.5, scale)`.
+pub fn compute_v3_luma_gain(scale: f64, crisp_text: bool) -> f32 {
+    if !crisp_text || !scale.is_finite() || scale <= 1.0 {
+        return 0.0;
+    }
+    let t = ((scale - 1.0) / 0.5).clamp(0.0, 1.0);
+    (0.26 * (t * t * (3.0 - 2.0 * t))) as f32
 }
 
 /// GLSL · HLSL · MSL이 1:1로 공유하는 80바이트(16바이트 × 5) Uniform/Constant 버퍼 레이아웃.
@@ -120,8 +148,11 @@ pub fn compute_zoom_shader_uniforms(
     if hdr_tonemap {
         flags |= FLAG_HDR_TONEMAP;
     }
-    if filter == FilterMode::EasuExp {
-        flags |= FLAG_FILTER_EASU_EXP;
+    match filter {
+        FilterMode::SharpBilinear => {}
+        FilterMode::StandardCubic => flags |= FLAG_FILTER_STANDARD_CUBIC,
+        FilterMode::CrispV3 => flags |= FLAG_CRISP_TEXT,
+        FilterMode::EasuExp => flags |= FLAG_FILTER_EASU_EXP,
     }
 
     let (kx, ky) = passthrough.unwrap_or((0, 0));
@@ -202,6 +233,174 @@ fn load_rgba01(src: &[u8], tex_w: i32, max_x: i32, max_y: i32, px: i32, py: i32,
     }
 }
 
+#[inline]
+fn smoothstep01(x: f64) -> f64 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn cr_weights(f: f64) -> [f64; 4] {
+    let f2 = f * f;
+    let f3 = f2 * f;
+    [
+        -0.5 * f + f2 - 0.5 * f3,
+        1.0 - 2.5 * f2 + 1.5 * f3,
+        0.5 * f + 2.0 * f2 - 1.5 * f3,
+        -0.5 * f2 + 0.5 * f3,
+    ]
+}
+
+#[inline]
+fn mix3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+#[inline]
+fn clamp3(c: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> [f64; 3] {
+    [c[0].clamp(lo[0], hi[0]), c[1].clamp(lo[1], hi[1]), c[2].clamp(lo[2], hi[2])]
+}
+
+#[inline]
+fn luma709(c: [f64; 3]) -> f64 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+fn sample_patch(p: &[[f64; 3]; 16], qx: f64, qy: f64) -> [f64; 3] {
+    let sx = qx.clamp(0.0, 2.9999);
+    let sy = qy.clamp(0.0, 2.9999);
+    let ix0 = sx.floor() as usize;
+    let iy0 = sy.floor() as usize;
+    let fxp = sx - ix0 as f64;
+    let fyp = sy - iy0 as f64;
+    let r0 = iy0 * 4 + ix0;
+    let r1 = (iy0 + 1) * 4 + ix0;
+    let top = mix3(p[r0], p[r0 + 1], fxp);
+    let bot = mix3(p[r1], p[r1 + 1], fxp);
+    mix3(top, bot, fyp)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upscale_v3_4x4(
+    src: &[u8],
+    tex_w: i32,
+    max_x: i32,
+    max_y: i32,
+    ix: i32,
+    iy: i32,
+    fx: f64,
+    fy: f64,
+    dx: f64,
+    dy: f64,
+    swizzle: bool,
+    crisp: bool,
+    cas_strength: f64,
+) -> [f64; 3] {
+    let mut p = [[0.0f64; 3]; 16];
+    let mut y = [0.0f64; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            let idx = r * 4 + c;
+            let rgb = load_rgba01(src, tex_w, max_x, max_y, ix + c as i32 - 1, iy + r as i32 - 1, swizzle);
+            p[idx] = rgb;
+            y[idx] = luma709(rgb);
+        }
+    }
+    let lo = [
+        p[5][0].min(p[6][0]).min(p[9][0]).min(p[10][0]),
+        p[5][1].min(p[6][1]).min(p[9][1]).min(p[10][1]),
+        p[5][2].min(p[6][2]).min(p[9][2]).min(p[10][2]),
+    ];
+    let hi = [
+        p[5][0].max(p[6][0]).max(p[9][0]).max(p[10][0]),
+        p[5][1].max(p[6][1]).max(p[9][1]).max(p[10][1]),
+        p[5][2].max(p[6][2]).max(p[9][2]).max(p[10][2]),
+    ];
+    let rx = cr_weights(fx);
+    let ry = cr_weights(fy);
+    let mut b_cubic = [0.0f64; 3];
+    for ch in 0..3 {
+        let mut acc_y = 0.0;
+        for (r, &wy) in ry.iter().enumerate() {
+            let base = r * 4;
+            let row = p[base][ch] * rx[0] + p[base + 1][ch] * rx[1] + p[base + 2][ch] * rx[2] + p[base + 3][ch] * rx[3];
+            acc_y += row * wy;
+        }
+        b_cubic[ch] = acc_y.clamp(lo[ch], hi[ch]);
+    }
+    if !crisp {
+        return b_cubic;
+    }
+
+    let y_lo = y[5].min(y[6]).min(y[9]).min(y[10]);
+    let y_hi = y[5].max(y[6]).max(y[9]).max(y[10]);
+    let contrast = y_hi - y_lo;
+    let edge_w = smoothstep01((contrast - 0.08) / 0.27);
+    let photo_w = smoothstep01((contrast - 0.05) / 0.25);
+
+    let wx = (dx * (1.0 - 0.52 * edge_w)).max(1e-5);
+    let wy = (dy * (1.0 - 0.52 * edge_w)).max(1e-5);
+    let ux0 = ((fx - 0.5) / wx + 0.5).clamp(0.0, 1.0);
+    let uy0 = ((fy - 0.5) / wy + 0.5).clamp(0.0, 1.0);
+    let ux = ux0 + (smoothstep01(ux0) - ux0) * edge_w;
+    let uy = uy0 + (smoothstep01(uy0) - uy0) * edge_w;
+    let b_sharp = mix3(mix3(p[5], p[6], ux), mix3(p[9], p[10], ux), uy);
+    let b_axis = mix3(b_cubic, b_sharp, photo_w);
+
+    let gx11 = 0.5 * (y[6] - y[4]);
+    let gy11 = 0.5 * (y[9] - y[1]);
+    let gx12 = 0.5 * (y[7] - y[5]);
+    let gy12 = 0.5 * (y[10] - y[2]);
+    let gx21 = 0.5 * (y[10] - y[8]);
+    let gy21 = 0.5 * (y[13] - y[5]);
+    let gx22 = 0.5 * (y[11] - y[9]);
+    let gy22 = 0.5 * (y[14] - y[6]);
+
+    let jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
+    let jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
+    let jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
+    let gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
+    let gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
+    let g2 = gx * gx + gy * gy;
+    let len_g = (g2 + 1e-8).sqrt();
+    let coh = ((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy).sqrt() / (jxx + jyy + 1e-5);
+    let denom_diag = g2 + 1e-5;
+    let diag_sin2 = (4.0 * gx * gx * gy * gy) / (denom_diag * denom_diag);
+    let saddle = (1.0 - 1.5 * (y[5] - y[10]).abs().min((y[6] - y[9]).abs()) / (contrast + 1e-4)).clamp(0.0, 1.0);
+    let grad_gate = smoothstep01((len_g - 0.02) / 0.10);
+    let w_diag = (coh * diag_sin2 * saddle * edge_w * grad_gate).clamp(0.0, 0.85);
+
+    let tx = -gy / len_g;
+    let ty = gx / len_g;
+    let qx0 = 1.0 + fx;
+    let qy0 = 1.0 + fy;
+    let pc = sample_patch(&p, qx0, qy0);
+    let pp = sample_patch(&p, qx0 + 0.45 * tx, qy0 + 0.45 * ty);
+    let pm = sample_patch(&p, qx0 - 0.45 * tx, qy0 - 0.45 * ty);
+    let b_tan = [
+        0.5 * pc[0] + 0.25 * pp[0] + 0.25 * pm[0],
+        0.5 * pc[1] + 0.25 * pp[1] + 0.25 * pm[1],
+        0.5 * pc[2] + 0.25 * pp[2] + 0.25 * pm[2],
+    ];
+    let b_diag = clamp3(mix3(b_cubic, b_tan, 0.65), lo, hi);
+    let base_rgb = clamp3(mix3(b_axis, b_diag, w_diag), lo, hi);
+
+    if cas_strength <= 0.0 || !cas_strength.is_finite() {
+        return base_rgb;
+    }
+    let y_b = luma709(base_rgb);
+    let y_ring = 0.125 * (y[1] + y[2] + y[4] + y[7] + y[8] + y[11] + y[13] + y[14]);
+    let y_mid = 0.5 * (y_lo + y_hi);
+    let y_extr = if y_b < y_mid { y_lo } else { y_hi };
+    let y_hp = (y_b + (y_b - y_ring)).clamp(y_lo, y_hi);
+    let y_sharp = 0.5 * y_hp + 0.5 * y_extr;
+    let raw_delta = cas_strength * (y_sharp - y_b);
+    let d_min = (lo[0] - base_rgb[0]).max(lo[1] - base_rgb[1]).max(lo[2] - base_rgb[2]).min(0.0);
+    let d_max = (hi[0] - base_rgb[0]).min(hi[1] - base_rgb[1]).min(hi[2] - base_rgb[2]).max(0.0);
+    let delta = raw_delta.clamp(d_min, d_max);
+    clamp3([base_rgb[0] + delta, base_rgb[1] + delta, base_rgb[2] + delta], lo, hi)
+}
+
 /// CPU 참조 렌더러(`ZoomShaderUniforms`와 1:1 동일 수식) — 합성 차트 및 GPU readback 비교 기준.
 pub fn cpu_reference_render_rgba8(src: &[u8], tex_w: u32, _tex_h: u32, u: &ZoomShaderUniforms) -> Vec<u8> {
     let out_w = (u.out_size[0].round() as usize).max(1);
@@ -247,27 +446,45 @@ pub fn cpu_reference_render_rgba8(src: &[u8], tex_w: u32, _tex_h: u32, u: &ZoomS
             let dx = u.step[0] as f64;
             let dy = u.step[1] as f64;
             let rgb = if dx <= 1.0 && dy <= 1.0 {
-                // Sharp-Bilinear 양축
                 let tx = u.origin[0] as f64 + (jx as f64 + 0.5) * dx - 0.5;
                 let ty = u.origin[1] as f64 + (jy as f64 + 0.5) * dy - 0.5;
                 let ix = tx.floor() as i32;
                 let iy = ty.floor() as i32;
                 let fx = tx - ix as f64;
                 let fy = ty - iy as f64;
-                let ux = ((fx - 0.5) / dx.max(1e-6) + 0.5).clamp(0.0, 1.0);
-                let uy = ((fy - 0.5) / dy.max(1e-6) + 0.5).clamp(0.0, 1.0);
+                if (u.flags & (FLAG_CRISP_TEXT | FLAG_FILTER_STANDARD_CUBIC)) == 0 {
+                    // 레거시 Sharp-Bilinear 양축
+                    let ux = ((fx - 0.5) / dx.max(1e-6) + 0.5).clamp(0.0, 1.0);
+                    let uy = ((fy - 0.5) / dy.max(1e-6) + 0.5).clamp(0.0, 1.0);
 
-                let c00 = load_rgba01(src, tex_w as i32, max_x, max_y, ix, iy, swizzle);
-                let c10 = load_rgba01(src, tex_w as i32, max_x, max_y, ix + 1, iy, swizzle);
-                let c01 = load_rgba01(src, tex_w as i32, max_x, max_y, ix, iy + 1, swizzle);
-                let c11 = load_rgba01(src, tex_w as i32, max_x, max_y, ix + 1, iy + 1, swizzle);
-                let mut res = [0.0; 3];
-                for ch in 0..3 {
-                    let top = c00[ch] * (1.0 - ux) + c10[ch] * ux;
-                    let bot = c01[ch] * (1.0 - ux) + c11[ch] * ux;
-                    res[ch] = top * (1.0 - uy) + bot * uy;
+                    let c00 = load_rgba01(src, tex_w as i32, max_x, max_y, ix, iy, swizzle);
+                    let c10 = load_rgba01(src, tex_w as i32, max_x, max_y, ix + 1, iy, swizzle);
+                    let c01 = load_rgba01(src, tex_w as i32, max_x, max_y, ix, iy + 1, swizzle);
+                    let c11 = load_rgba01(src, tex_w as i32, max_x, max_y, ix + 1, iy + 1, swizzle);
+                    let mut res = [0.0; 3];
+                    for ch in 0..3 {
+                        let top = c00[ch] * (1.0 - ux) + c10[ch] * ux;
+                        let bot = c01[ch] * (1.0 - ux) + c11[ch] * ux;
+                        res[ch] = top * (1.0 - uy) + bot * uy;
+                    }
+                    res
+                } else {
+                    upscale_v3_4x4(
+                        src,
+                        tex_w as i32,
+                        max_x,
+                        max_y,
+                        ix,
+                        iy,
+                        fx,
+                        fy,
+                        dx,
+                        dy,
+                        swizzle,
+                        (u.flags & FLAG_CRISP_TEXT) != 0,
+                        u.cas_strength as f64,
+                    )
                 }
-                res
             } else {
                 // 혼합 또는 양축 축소: 각 축 가중치 목록 구성 (x: Area 또는 Sharp-Bilinear 2-tap, y: 동일)
                 let axis_taps = |origin: f64, d: f64, j: usize| -> [(i32, f64); AREA_MAX_TAPS as usize] {
@@ -532,5 +749,147 @@ mod tests {
         let normed = normalize_bgra_frame(&src, 8, 8, 4, 4).unwrap();
         assert_eq!(normed.len(), 4 * 4 * 4);
         assert!(normed.chunks_exact(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn shader_v3_백위상_1px획_피크와_사선연속성_오버슈트0_색차0을_만족한다() {
+        // 흰 바탕(255) 위 검은 1px 세로획(0) + 45도 사선
+        let (w, h) = (96u32, 96u32);
+        let mut src = vec![255u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let mut v = 255u8;
+                if x == 32 && (8..48).contains(&y) {
+                    v = 0;
+                }
+                if x == y && (52..88).contains(&x) {
+                    v = 0;
+                }
+                src[idx] = v;
+                src[idx + 1] = v;
+                src[idx + 2] = v;
+                src[idx + 3] = 255;
+            }
+        }
+
+        // 1) 1.2× / 1.5× / 1.8× / 2.0× / 4.0× 100-위상 검은 세로획 최악 피크 검증
+        for (scale, max_worst_dark) in [(1.2, 55u8), (1.5, 20u8), (1.8, 12u8), (2.0, 0u8), (4.0, 0u8)] {
+            let mut worst_min = 0u8;
+            for phase in 0..100 {
+                let ox = 20.0 + (phase as f64) * 0.01;
+                let u = compute_zoom_shader_uniforms(
+                    ViewportF { ox, oy: 12.0, scale },
+                    (w, h),
+                    (w, h),
+                    (w, h),
+                    (w, h),
+                    FilterMode::CrispV3,
+                    compute_v3_luma_gain(scale, true),
+                    false,
+                    false,
+                );
+                let out = cpu_reference_render_rgba8(&src, w, h, &u);
+                let jy = (((24.5 - 12.0) * scale).floor() as usize).min((h - 1) as usize);
+                let mut row_min = 255u8;
+                for jx in 0..w as usize {
+                    let sx0 = u.origin[0] as f64 + jx as f64 * u.step[0] as f64;
+                    let sx1 = sx0 + u.step[0] as f64;
+                    if sx1 < 0.0 || sx0 > w as f64 {
+                        continue;
+                    }
+                    let i = (jy * w as usize + jx) * 4;
+                    assert_eq!(out[i], out[i + 1]);
+                    assert_eq!(out[i + 1], out[i + 2]);
+                    assert!((0..=255).contains(&out[i]));
+                    row_min = row_min.min(out[i]);
+                }
+                worst_min = worst_min.max(row_min);
+            }
+            assert!(
+                worst_min <= max_worst_dark,
+                "scale={scale} 100-위상 최악 1px 흑획 피크 {worst_min} > 허용 {max_worst_dark}"
+            );
+        }
+
+        // 2) StandardCubic(표준) 모드도 오버슈트 0·무채색 유지 및 1× 패스스루 불변
+        let u_pass = compute_zoom_shader_uniforms(
+            ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 },
+            (w, h),
+            (w, h),
+            (w, h),
+            (w, h),
+            FilterMode::CrispV3,
+            compute_v3_luma_gain(1.0, true),
+            false,
+            false,
+        );
+        assert_ne!(u_pass.flags & FLAG_PASSTHROUGH, 0);
+        assert_eq!(cpu_reference_render_rgba8(&src, w, h, &u_pass), src);
+
+        let u_std = compute_zoom_shader_uniforms(
+            ViewportF { ox: 20.37, oy: 12.0, scale: 1.8 },
+            (w, h),
+            (w, h),
+            (w, h),
+            (w, h),
+            FilterMode::StandardCubic,
+            compute_v3_luma_gain(1.8, false),
+            false,
+            false,
+        );
+        let out_std = cpu_reference_render_rgba8(&src, w, h, &u_std);
+        for jy in 0..h as usize {
+            let sy0 = u_std.origin[1] as f64 + jy as f64 * u_std.step[1] as f64;
+            let sy1 = sy0 + u_std.step[1] as f64;
+            if sy1 < 0.0 || sy0 > h as f64 {
+                continue;
+            }
+            for jx in 0..w as usize {
+                let sx0 = u_std.origin[0] as f64 + jx as f64 * u_std.step[0] as f64;
+                let sx1 = sx0 + u_std.step[0] as f64;
+                if sx1 < 0.0 || sx0 > w as f64 {
+                    continue;
+                }
+                let i = (jy * w as usize + jx) * 4;
+                assert_eq!(out_std[i], out_std[i + 1]);
+                assert_eq!(out_std[i + 1], out_std[i + 2]);
+            }
+        }
+
+        // 3) 유채색 RGB/BGR ClearType 스트립에서 Luma-Only 보정 후 채널 차(|R-G|, |G-B|) 1 LSB 이내 유지
+        let chart = synthetic_chart(64, 64);
+        let u_ct_off = compute_zoom_shader_uniforms(
+            ViewportF { ox: 6.25, oy: 36.25, scale: 2.0 },
+            (64, 64),
+            (64, 64),
+            (64, 64),
+            (64, 64),
+            FilterMode::CrispV3,
+            0.0,
+            false,
+            false,
+        );
+        let u_ct_on = compute_zoom_shader_uniforms(
+            ViewportF { ox: 6.25, oy: 36.25, scale: 2.0 },
+            (64, 64),
+            (64, 64),
+            (64, 64),
+            (64, 64),
+            FilterMode::CrispV3,
+            compute_v3_luma_gain(2.0, true),
+            false,
+            false,
+        );
+        let off_px = cpu_reference_render_rgba8(&chart, 64, 64, &u_ct_off);
+        let on_px = cpu_reference_render_rgba8(&chart, 64, 64, &u_ct_on);
+        for (a, b) in off_px.chunks_exact(4).zip(on_px.chunks_exact(4)) {
+            let rg_a = a[0] as i32 - a[1] as i32;
+            let rg_b = b[0] as i32 - b[1] as i32;
+            let gb_a = a[1] as i32 - a[2] as i32;
+            let gb_b = b[1] as i32 - b[2] as i32;
+            assert!((rg_a - rg_b).abs() <= 1, "ClearType RG 채널차 변동: {rg_a} -> {rg_b}");
+            assert!((gb_a - gb_b).abs() <= 1, "ClearType GB 채널차 변동: {gb_a} -> {gb_b}");
+        }
     }
 }

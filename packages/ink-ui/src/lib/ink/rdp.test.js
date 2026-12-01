@@ -52,3 +52,16 @@ test('경로_길이', () => {
   assert.equal(pathLength([{ x: 0, y: 0 }]), 0);
   assert.equal(pathLength([{ x: 0, y: 0 }, { x: 3, y: 4 }, { x: 3, y: 10 }]), 11);
 });
+
+test('고배율_특징보존_옵션은_작은_꺾임과_필압_극값을_유지한다', () => {
+  // 0.15px 미세 꺾임(<0.5px이지만 각도 > 32도) + 필압 극값(0.85)
+  const pts = [
+    { x: 0, y: 0, p: 0.4, t: 0 },
+    { x: 3, y: 0, p: 0.5, t: 8 },
+    { x: 5, y: 0.25, p: 0.85, t: 16 },
+    { x: 5.1, y: 3, p: 0.5, t: 24 },
+    { x: 5.1, y: 10, p: 0.4, t: 32 },
+  ];
+  const kept = simplifyStroke(pts, 0.08, { preserveFeatures: true });
+  assert.ok(kept.some((p) => p.t === 16), '필압 극값 및 꺾임 꼭짓점 보존');
+});

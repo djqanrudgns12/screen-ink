@@ -62,11 +62,11 @@
   "onboarding.conflicts.changeBtn": "단축키 바꾸기",
   "onboarding.conflicts.fkeyInfo": "F1·F2·F3을 쓰는 동안 다른 앱의 도움말·이름 바꾸기·찾기가 잠시 막혀요",
 
-  "onboarding.autostart.title": "켤 때 같이 켜기",
+  "onboarding.autostart.title": "시작 프로그램 등록",
   "onboarding.autostart.sub": "컴퓨터를 켤 때 조용히 준비해 둘까요?",
   "onboarding.autostart.sub~mac": "컴퓨터를 켤 때 메뉴 막대에 조용히 준비해 둘까요?",
   "onboarding.autostart.sub~win": "컴퓨터를 켤 때 작업 표시줄에 조용히 준비해 둘까요?",
-  "onboarding.autostart.rowLabel": "로그인하면 실행",
+  "onboarding.autostart.rowLabel": "시작 프로그램에 등록",
   "onboarding.autostart.rowSub": "조용히 켜져요",
   "onboarding.autostart.rowSub~mac": "메뉴 막대에 조용히 켜져요",
   "onboarding.autostart.rowSub~win": "작업 표시줄에 조용히 켜져요",

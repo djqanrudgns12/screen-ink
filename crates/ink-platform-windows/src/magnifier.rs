@@ -602,6 +602,7 @@ impl ink_app::Magnifier for WinMagnifier {
             },
             locked: false,
             follow: ink_domain::zoom::FollowMode::Pointer,
+            crisp_text: true,
         };
         ink_app::Magnifier::start_frame(self, monitor, frame)
     }

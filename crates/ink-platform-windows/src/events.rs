@@ -269,6 +269,106 @@ pub fn apply_pin_toolwindow(hwnd: isize) -> bool {
     }
 }
 
+/// 핀·외부 서식 툴바 창의 위치와 크기를 단일 `SetWindowPos` 호출로 원자 적용한다(8방향 리사이즈 지터 0).
+pub fn set_window_rect_atomic(hwnd: isize, x: i32, y: i32, w: i32, h: i32, topmost: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOZORDER};
+    let insert_after = if topmost { HWND_TOPMOST } else { null_mut() };
+    let mut flags = SWP_NOACTIVATE;
+    if !topmost {
+        flags |= SWP_NOZORDER;
+    }
+    // SAFETY: 단일 HWND의 위치·크기만 비활성화로 원자 갱신한다.
+    unsafe { SetWindowPos(hwnd as HWND, insert_after, x, y, w.max(1), h.max(1), flags) != 0 }
+}
+
+static PIN_TOOLBAR_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static PIN_TOOLBAR_ORIG_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static PIN_TOOLBAR_NOACTIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+unsafe extern "system" fn pin_toolbar_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, MA_NOACTIVATE, WM_MOUSEACTIVATE};
+    const WM_NCDESTROY: u32 = 0x0082;
+
+    if msg == WM_MOUSEACTIVATE && PIN_TOOLBAR_NOACTIVATE.load(Ordering::SeqCst) {
+        return MA_NOACTIVATE as LRESULT;
+    }
+    let orig = PIN_TOOLBAR_ORIG_WNDPROC.load(Ordering::SeqCst);
+    if msg == WM_NCDESTROY {
+        if orig != 0 && PIN_TOOLBAR_HWND.load(Ordering::SeqCst) == h as isize {
+            let _ = SetWindowLongPtrW(h, GWLP_WNDPROC, orig);
+        }
+        PIN_TOOLBAR_HWND.store(0, Ordering::SeqCst);
+        PIN_TOOLBAR_ORIG_WNDPROC.store(0, Ordering::SeqCst);
+    }
+    if orig != 0 {
+        let proc = std::mem::transmute::<isize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(orig);
+        CallWindowProcW(Some(proc), h, msg, w, l)
+    } else {
+        DefWindowProcW(h, msg, w, l)
+    }
+}
+
+/// 외부 서식 팝업(`ink-pinbar`)을 비활성화 도구 창(`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`)으로 만들고
+/// `WM_MOUSEACTIVATE -> MA_NOACTIVATE` 서브클래스를 설치해 일반 클릭 시 노트 포커스·텍스트 선택을 보호한다.
+pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongPtrW, SetWindowLongW, GWL_EXSTYLE, GWLP_WNDPROC, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: 단일 `ink-pinbar` HWND의 확장 스타일 및 WndProc 서브클래스를 메인 스레드에서 갱신한다.
+    unsafe {
+        let style = GetWindowLongW(hwnd as HWND, GWL_EXSTYLE);
+        if style != 0 {
+            let next = (style | WS_EX_TOOLWINDOW as i32 | WS_EX_NOACTIVATE as i32) & !(WS_EX_APPWINDOW as i32);
+            if next != style {
+                let _ = SetWindowLongW(hwnd as HWND, GWL_EXSTYLE, next);
+            }
+        }
+        PIN_TOOLBAR_NOACTIVATE.store(true, Ordering::SeqCst);
+        if PIN_TOOLBAR_HWND.load(Ordering::SeqCst) != hwnd {
+            let prev = SetWindowLongPtrW(hwnd as HWND, GWLP_WNDPROC, pin_toolbar_wndproc as *const () as isize);
+            if prev != 0 {
+                PIN_TOOLBAR_HWND.store(hwnd, Ordering::SeqCst);
+                PIN_TOOLBAR_ORIG_WNDPROC.store(prev, Ordering::SeqCst);
+            }
+        }
+    }
+    true
+}
+
+/// 외부 서식 팝업(`<input>` 글꼴 검색·크기 입력 시에만 `noactivate=false`)의 활성 허용 여부를 전환한다.
+pub fn set_pin_toolbar_noactivate(hwnd: isize, noactivate: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_NOACTIVATE};
+    if hwnd == 0 {
+        return false;
+    }
+    PIN_TOOLBAR_NOACTIVATE.store(noactivate, Ordering::SeqCst);
+    // SAFETY: 확장 스타일 비트(`WS_EX_NOACTIVATE`) 갱신 후 입력 모드면 전경 포커스를 부여한다.
+    let ok = unsafe {
+        let style = GetWindowLongW(hwnd as HWND, GWL_EXSTYLE);
+        if style == 0 {
+            false
+        } else {
+            let bit = WS_EX_NOACTIVATE as i32;
+            let next = if noactivate { style | bit } else { style & !bit };
+            if next != style {
+                SetWindowLongW(hwnd as HWND, GWL_EXSTYLE, next) != 0
+            } else {
+                true
+            }
+        }
+    };
+    if !noactivate {
+        let _ = focus_window(hwnd);
+    }
+    ok
+}
+
 pub enum PopupMenuEntry<'a> {
     Item { id: u32, label: &'a str },
     Separator,
