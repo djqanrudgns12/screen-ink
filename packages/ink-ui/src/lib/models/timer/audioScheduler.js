@@ -82,9 +82,23 @@ export function createTimerAudioScheduler(opts = {}) {
     }
   }
 
+  function disconnectPair(node, gain) {
+    try {
+      node.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      gain.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+
   function applyMix(volume, muted) {
+    const num = Number(volume);
     mix = {
-      volume: Math.max(0, Math.min(100, Number(volume) || 0)),
+      volume: Number.isFinite(num) ? Math.max(0, Math.min(100, num)) : 0,
       muted: Boolean(muted),
     };
     if (masterGain && ctx) {
@@ -219,6 +233,11 @@ export function createTimerAudioScheduler(opts = {}) {
       attackOffsetMs: entry.attackOffsetMs,
     });
 
+    const remainingDur = buf.duration - offsetSec;
+    if (!Number.isFinite(remainingDur) || remainingDur <= 0) return;
+    const playDur = durationLimitSec && durationLimitSec > 0 ? Math.min(remainingDur, durationLimitSec) : null;
+    if (playDur !== null && playDur <= 0) return;
+
     const source = c.createBufferSource();
     source.buffer = buf;
     // 노브 조작 시 미세 피드백 등 가청 레벨 유지용 서브 게인
@@ -232,26 +251,18 @@ export function createTimerAudioScheduler(opts = {}) {
     activeNodes.add(record);
     source.onended = () => {
       activeNodes.delete(record);
-      try {
-        source.disconnect();
-      } catch {
-        // ignore
-      }
-      try {
-        subGain.disconnect();
-      } catch {
-        // ignore
-      }
+      disconnectPair(source, subGain);
     };
 
     try {
-      if (durationLimitSec && durationLimitSec > 0) {
-        source.start(startAt, offsetSec, Math.min(buf.duration - offsetSec, durationLimitSec));
+      if (playDur !== null) {
+        source.start(startAt, offsetSec, playDur);
       } else {
         source.start(startAt, offsetSec);
       }
     } catch {
       activeNodes.delete(record);
+      disconnectPair(source, subGain);
     }
   }
 
@@ -263,36 +274,31 @@ export function createTimerAudioScheduler(opts = {}) {
    */
   async function playPreview(role, soundId, isKnob = false) {
     if (disposed || mix.muted || mix.volume <= 0) return;
+    const startGen = generation;
     await unlock();
+    if (disposed || startGen !== generation || mix.muted || mix.volume <= 0) return;
     const entry = getSoundEntry(role, soundId);
     const buf = await loadBuffer(entry.url);
+    if (disposed || startGen !== generation || mix.muted || mix.volume <= 0) return;
     const c = ensureContext();
-    if (!buf || !c || !masterGain || c.state !== 'running') return;
+    if (!buf || buf.duration <= 0 || !c || !masterGain || c.state !== 'running') return;
     const source = c.createBufferSource();
     source.buffer = buf;
     const g = c.createGain();
     g.gain.value = isKnob ? 0.32 : 1.0;
     source.connect(g);
     g.connect(masterGain);
-    const record = { node: source, gain: g, generation, role: isKnob ? 'knob' : role };
+    const record = { node: source, gain: g, generation: startGen, role: isKnob ? 'knob' : role };
     activeNodes.add(record);
     source.onended = () => {
       activeNodes.delete(record);
-      try {
-        source.disconnect();
-      } catch {
-        // ignore
-      }
-      try {
-        g.disconnect();
-      } catch {
-        // ignore
-      }
+      disconnectPair(source, g);
     };
     try {
       source.start(c.currentTime, 0, isKnob ? Math.min(buf.duration, 0.08) : buf.duration);
     } catch {
       activeNodes.delete(record);
+      disconnectPair(source, g);
     }
   }
 
@@ -356,5 +362,6 @@ export function createTimerAudioScheduler(opts = {}) {
     dispose,
     get lastError() { return lastError; },
     get generation() { return generation; },
+    get activeNodeCount() { return activeNodes.size; },
   };
 }

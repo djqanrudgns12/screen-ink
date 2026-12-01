@@ -796,3 +796,62 @@ fn v3_xy_cut이_창_내부_좌우_분할_패널을_자르고_부유_선은_거�
         "끝까지 닿지 않은 부유 가로선으로 본문을 자르면 안 됨: {right_cands:?}"
     );
 }
+
+#[test]
+fn border_ring_snap_out_of_roi_and_tiny_no_panic() {
+    // (a) 일반 ROI(128x128)에서 4방향 경계 밖/완전 외부/극단 좌표 사각형 무패닉 검증
+    let c = Canvas::new(128, 128, [240, 240, 240]);
+    let p = prepare(&c.bgra, c.w, c.h);
+
+    let cases = [
+        PhysRect::new(20, -50, 80, 100),   // 위쪽 경계 걸침 (side 0/1의 along 음수)
+        PhysRect::new(20, 80, 80, 100),    // 아래쪽 경계 걸침 (side 0/1의 along >= rh)
+        PhysRect::new(-50, 20, 100, 80),   // 왼쪽 경계 걸침 (side 2/3의 along 음수)
+        PhysRect::new(80, 20, 100, 80),    // 오른쪽 경계 걸침 (side 2/3의 along >= rw)
+        PhysRect::new(20, -200, 80, 40),   // 완전히 위쪽 밖
+        PhysRect::new(20, 300, 80, 40),    // 완전히 아래쪽 밖
+        PhysRect::new(-200, 20, 40, 80),   // 완전히 왼쪽 밖
+        PhysRect::new(300, 20, 40, 80),    // 완전히 오른쪽 밖
+        PhysRect::new(i32::MAX - 5, 10, 40, 40),
+        PhysRect::new(10, i32::MAX - 5, 40, 40),
+    ];
+    for r in cases {
+        let _ = crate::flat::border_ring_snap(&p.data, r, &[]);
+        if r.x.checked_add(r.w).is_some() && r.y.checked_add(r.h).is_some() {
+            let _ = p.snap_with_occluders(r, 3, &[]);
+        }
+    }
+
+    // (b) 아주 작은 ROI(8x8)에서도 경계/내부 사각형 무패닉
+    let tiny = Canvas::new(8, 8, [220, 220, 220]);
+    let tp = prepare(&tiny.bgra, tiny.w, tiny.h);
+    let _ = crate::flat::border_ring_snap(&tp.data, PhysRect::new(-4, -4, 24, 24), &[]);
+    let _ = crate::flat::border_ring_snap(&tp.data, PhysRect::new(0, 0, 12, 12), &[]);
+
+    // (c) 고정 시드 경계 퍼징 200회
+    let mut seed: u64 = 0x5EED_C204_1234_5678;
+    let mut next_i32 = |lo: i32, hi: i32| -> i32 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let span = (hi - lo + 1) as u64;
+        lo + ((seed >> 32) % span) as i32
+    };
+    for _ in 0..200 {
+        let r = PhysRect::new(next_i32(-64, 192), next_i32(-64, 192), next_i32(0, 200), next_i32(0, 200));
+        let _ = crate::flat::border_ring_snap(&p.data, r, &[]);
+        let _ = crate::flat::solid_box(&p.data, next_i32(-10, 140), next_i32(-10, 140), &[]);
+    }
+}
+
+#[test]
+fn 극단_좌표_사각형의_snap은_패닉_없이_그대로_돌려준다() {
+    let mut c = Canvas::new(64, 48, [250, 250, 250]);
+    c.fill_rect(PhysRect::new(8, 8, 20, 10), [60, 120, 180]);
+    let p = prepare(&c.bgra, c.w, c.h);
+    for r in [
+        PhysRect::new(i32::MAX - 5, 10, 100, 10),
+        PhysRect::new(10, i32::MAX - 5, 10, 100),
+        PhysRect::new(i32::MIN, 0, 10, 10),
+    ] {
+        assert_eq!(p.snap_with_occluders(r, 3, &[PhysRect::new(i32::MAX - 1, 0, 10, 10)]), r);
+    }
+}

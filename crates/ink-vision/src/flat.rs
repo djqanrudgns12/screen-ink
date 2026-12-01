@@ -84,6 +84,9 @@ fn color_span(data: &PrepData, seed: [u8; 3], x: i32, y: i32, vertical: bool) ->
 /// 물리 경계로 인정하되 잘린 전처리 영역 끝이나 단색 화면 전체는 후보가 될 수 없다.
 pub(crate) fn solid_box(data: &PrepData, x: i32, y: i32, local_occ: &[PhysRect]) -> Option<(PhysRect, f32)> {
     let (width, height) = (data.rw as i32, data.rh as i32);
+    if data.is_empty() || x < 0 || y < 0 || x >= width || y >= height {
+        return None;
+    }
     let seed = px_bgr(&data.bgra, width as usize, x as usize, y as usize);
     let (mut left, mut right) = color_span(data, seed, x, y, false);
     let (mut top, mut bottom) = color_span(data, seed, x, y, true);
@@ -141,17 +144,26 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
     if !prep::vision_v3_enabled() || data.is_empty() || r.w < 12 || r.h < 12 {
         return r;
     }
+    let Some(right) = r.x.checked_add(r.w) else {
+        return r;
+    };
+    let Some(bottom) = r.y.checked_add(r.h) else {
+        return r;
+    };
     let rw = data.rw as i32;
     let rh = data.rh as i32;
     let w_img = data.rw as usize;
+    if rw <= 0 || rh <= 0 || data.bgra.len() < w_img.saturating_mul(data.rh as usize).saturating_mul(4) {
+        return r;
+    }
     let luma_at_xy = |x: i32, y: i32| -> i32 {
         let px = px_bgr(&data.bgra, w_img, x as usize, y as usize);
         (px[2] as i32 * 77 + px[1] as i32 * 150 + px[0] as i32 * 29) >> 8
     };
-    let occ_l = !local_occ.is_empty() && ladder::v_line_touches_occluders(r.x, r.y, r.bottom(), local_occ, OCCLUDER_EDGE_TOL);
-    let occ_r = !local_occ.is_empty() && ladder::v_line_touches_occluders(r.right(), r.y, r.bottom(), local_occ, OCCLUDER_EDGE_TOL);
-    let occ_t = !local_occ.is_empty() && ladder::h_line_touches_occluders(r.y, r.x, r.right(), local_occ, OCCLUDER_EDGE_TOL);
-    let occ_b = !local_occ.is_empty() && ladder::h_line_touches_occluders(r.bottom(), r.x, r.right(), local_occ, OCCLUDER_EDGE_TOL);
+    let occ_l = !local_occ.is_empty() && ladder::v_line_touches_occluders(r.x, r.y, bottom, local_occ, OCCLUDER_EDGE_TOL);
+    let occ_r = !local_occ.is_empty() && ladder::v_line_touches_occluders(right, r.y, bottom, local_occ, OCCLUDER_EDGE_TOL);
+    let occ_t = !local_occ.is_empty() && ladder::h_line_touches_occluders(r.y, r.x, right, local_occ, OCCLUDER_EDGE_TOL);
+    let occ_b = !local_occ.is_empty() && ladder::h_line_touches_occluders(bottom, r.x, right, local_occ, OCCLUDER_EDGE_TOL);
 
     for width in (1i32..=6).rev() {
         // 4변 각각에 대해 깊이 1..=width 밴드가 균일 색이고 안쪽(inner) 및 바깥쪽(depth = width+1)과 뚜렷이 다른지 판정
@@ -159,10 +171,19 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
             if blocked {
                 return None;
             }
-            let (span0, span1) = match side {
-                0 | 1 => (r.y + r.h / 4, r.bottom() - r.h / 4),
-                _ => (r.x + r.w / 4, r.right() - r.w / 4),
+            let axis_len = match side {
+                0 | 1 => rh,
+                _ => rw,
             };
+            let (raw0, raw1) = match side {
+                0 | 1 => (r.y.saturating_add(r.h / 4), bottom.saturating_sub(r.h / 4)),
+                _ => (r.x.saturating_add(r.w / 4), right.saturating_sub(r.w / 4)),
+            };
+            if axis_len <= 0 || raw1 <= 0 || raw0 >= axis_len {
+                return None;
+            }
+            let span0 = raw0.clamp(0, axis_len);
+            let span1 = raw1.clamp(0, axis_len);
             if span1 <= span0 + 2 {
                 return None;
             }
@@ -170,13 +191,16 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
             let mut sum_ring = 0i32;
             let mut valid = 0i32;
             for s in 0..samples {
-                let along = span0 + ((2 * s + 1) * (span1 - span0)) / (2 * samples);
+                let along = span0 + (((2 * s + 1) as i64 * (span1 - span0) as i64) / (2 * samples as i64)) as i32;
+                if along < 0 || along >= axis_len {
+                    return None;
+                }
                 let mut band_min = i32::MAX;
                 let mut band_max = i32::MIN;
                 let mut band_sum = 0i32;
                 let (inner, edge_val, outer, outer2) = match side {
                     0 => {
-                        if r.x - width - 2 < 0 || r.x + 1 >= rw { return None; }
+                        if r.x < width + 2 || r.x >= rw.saturating_sub(1) { return None; }
                         let mut edge_v = 0;
                         for d in 1..=width {
                             let yv = luma_at_xy(r.x - d, along);
@@ -195,10 +219,10 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
                         )
                     }
                     1 => {
-                        if r.right() + width + 1 >= rw || r.right() - 2 < 0 { return None; }
+                        if right < 2 || right >= rw.saturating_sub(width + 1) { return None; }
                         let mut edge_v = 0;
                         for d in 0..width {
-                            let yv = luma_at_xy(r.right() + d, along);
+                            let yv = luma_at_xy(right + d, along);
                             band_min = band_min.min(yv);
                             band_max = band_max.max(yv);
                             band_sum += yv;
@@ -207,14 +231,14 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
                             }
                         }
                         (
-                            luma_at_xy(r.right() - 2, along),
+                            luma_at_xy(right - 2, along),
                             edge_v,
-                            luma_at_xy(r.right() + width, along),
-                            luma_at_xy(r.right() + width + 1, along),
+                            luma_at_xy(right + width, along),
+                            luma_at_xy(right + width + 1, along),
                         )
                     }
                     2 => {
-                        if r.y - width - 2 < 0 || r.y + 1 >= rh { return None; }
+                        if r.y < width + 2 || r.y >= rh.saturating_sub(1) { return None; }
                         let mut edge_v = 0;
                         for d in 1..=width {
                             let yv = luma_at_xy(along, r.y - d);
@@ -233,10 +257,10 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
                         )
                     }
                     _ => {
-                        if r.bottom() + width + 1 >= rh || r.bottom() - 2 < 0 { return None; }
+                        if bottom < 2 || bottom >= rh.saturating_sub(width + 1) { return None; }
                         let mut edge_v = 0;
                         for d in 0..width {
-                            let yv = luma_at_xy(along, r.bottom() + d);
+                            let yv = luma_at_xy(along, bottom + d);
                             band_min = band_min.min(yv);
                             band_max = band_max.max(yv);
                             band_sum += yv;
@@ -245,10 +269,10 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
                             }
                         }
                         (
-                            luma_at_xy(along, r.bottom() - 2),
+                            luma_at_xy(along, bottom - 2),
                             edge_v,
-                            luma_at_xy(along, r.bottom() + width),
-                            luma_at_xy(along, r.bottom() + width + 1),
+                            luma_at_xy(along, bottom + width),
+                            luma_at_xy(along, bottom + width + 1),
                         )
                     }
                 };
@@ -286,9 +310,9 @@ pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRe
             let max_l = slice.iter().copied().max().unwrap();
             if max_l - min_l <= 18 {
                 let nl = if sides[0].is_some() { r.x - width } else { r.x };
-                let nr = if sides[1].is_some() { r.right() + width } else { r.right() };
+                let nr = if sides[1].is_some() { right + width } else { right };
                 let nt = if sides[2].is_some() { r.y - width } else { r.y };
-                let nb = if sides[3].is_some() { r.bottom() + width } else { r.bottom() };
+                let nb = if sides[3].is_some() { bottom + width } else { bottom };
                 let cand = PhysRect::from_edges(nl, nt, nr, nb);
                 if local_occ.is_empty() || !ladder::rect_touches_occluders(cand, local_occ, OCCLUDER_EDGE_TOL) {
                     return cand;

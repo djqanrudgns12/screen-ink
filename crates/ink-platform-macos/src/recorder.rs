@@ -715,6 +715,49 @@ fn open_stream(spec: &StreamSpec<'_>, output: &RecOutput) -> Result<Retained<SCS
     Ok(stream)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriterFinishDecision {
+    FinishWriting,
+    AlreadyCompleted,
+    FailAndCleanup,
+}
+
+fn decide_writer_finish(status: AVAssetWriterStatus) -> WriterFinishDecision {
+    if status == AVAssetWriterStatus::Writing {
+        WriterFinishDecision::FinishWriting
+    } else if status == AVAssetWriterStatus::Completed {
+        WriterFinishDecision::AlreadyCompleted
+    } else {
+        WriterFinishDecision::FailAndCleanup
+    }
+}
+
+fn run_guarded_finish(
+    status: AVAssetWriterStatus,
+    error_code: Option<isize>,
+    temp: &Path,
+    finish_op: impl FnOnce() -> Result<(), String>,
+) -> Result<WriterFinishDecision, String> {
+    match decide_writer_finish(status) {
+        WriterFinishDecision::AlreadyCompleted => Ok(WriterFinishDecision::AlreadyCompleted),
+        WriterFinishDecision::FailAndCleanup => {
+            let _ = std::fs::remove_file(temp);
+            Err(format!("writer not writing (status={}, err={})", status.0, error_code.unwrap_or(0)))
+        }
+        WriterFinishDecision::FinishWriting => match crate::guard::objc_guard("recorder.finishWriting", finish_op) {
+            Some(Ok(())) => Ok(WriterFinishDecision::FinishWriting),
+            Some(Err(e)) => {
+                let _ = std::fs::remove_file(temp);
+                Err(e)
+            }
+            None => {
+                let _ = std::fs::remove_file(temp);
+                Err("writer finish threw objc exception".into())
+            }
+        },
+    }
+}
+
 impl MacRecorder {
     /// 스트림을 멈추고 작성기를 마무리한다. 프레임이 하나도 없으면 오류(임시 파일은 남김).
     fn halt(&mut self, finish: bool) -> Option<(PathBuf, Result<RecStats, String>)> {
@@ -741,7 +784,7 @@ impl MacRecorder {
         if !finish {
             if unsafe { writer.status() } == AVAssetWriterStatus::Writing {
                 // SAFETY: writer_lock 보유 중이며 stopped=true이므로 표본 처리기가 접근하지 않는다.
-                unsafe { writer.cancelWriting() };
+                let _ = crate::guard::objc_guard("recorder.cancelWriting.abort", || unsafe { writer.cancelWriting() });
             }
             drop(wl);
             return Some((live.temp, Err("aborted".into())));
@@ -749,36 +792,63 @@ impl MacRecorder {
         if !sink.started.load(Ordering::SeqCst) || frames == 0 {
             if unsafe { writer.status() } == AVAssetWriterStatus::Writing {
                 // SAFETY: writer_lock 보유 중이며 stopped=true. 0프레임이라도 열린 파일 핸들을 닫는다.
-                unsafe { writer.cancelWriting() };
+                let _ = crate::guard::objc_guard("recorder.cancelWriting.noFrames", || unsafe { writer.cancelWriting() });
             }
             drop(wl);
             return Some((live.temp, Err("no frames".into())));
+        }
+        let pre_status = unsafe { writer.status() };
+        if pre_status != AVAssetWriterStatus::Writing {
+            let err_code = unsafe { writer.error() }.map(|e| e.code());
+            drop(wl);
+            let r = match decide_writer_finish(pre_status) {
+                WriterFinishDecision::AlreadyCompleted => {
+                    let bytes = std::fs::metadata(&live.temp).map(|m| m.len()).unwrap_or(0);
+                    Ok(RecStats { elapsed_ms, bytes, frames, width: live.width, height: live.height })
+                }
+                _ => {
+                    let _ = std::fs::remove_file(&live.temp);
+                    Err(format!("writer not writing (status={}, err={})", pre_status.0, err_code.unwrap_or(0)))
+                }
+            };
+            return Some((live.temp, r));
+        }
+        if stopped.is_ok() {
+            // SAFETY: stopCapture 완료 및 writer_lock 보유 중이므로 이 스레드만 작성기를 만진다(CAP-03).
+            let _ = crate::guard::objc_guard("recorder.hold_last_frame", || unsafe { hold_last_frame_to_end(sink) });
         }
         let (tx, rx) = mpsc::channel::<()>();
         let done = RcBlock::new(move || {
             let _ = tx.send(());
         });
-        if stopped.is_ok() {
-            // SAFETY: stopCapture 완료 및 writer_lock 보유 중이므로 이 스레드만 작성기를 만진다(CAP-03).
-            unsafe { hold_last_frame_to_end(sink) };
-        }
-        // SAFETY: 입력을 닫고 마무리(moov) — 완료 처리기는 AV 큐에서 돈다.
-        unsafe {
+        let cur_status = unsafe { writer.status() };
+        let cur_err = unsafe { writer.error() }.map(|e| e.code());
+        // SAFETY: status == Writing 확인 및 objc_guard 래핑 후 입력을 닫고 마무리(moov) — 완료 처리기는 AV 큐에서 돈다.
+        let guarded = run_guarded_finish(cur_status, cur_err, &live.temp, || unsafe {
             sink.input.0.markAsFinished();
             if let Some(ref a) = sink.audio_input {
                 a.0.markAsFinished();
             }
             writer.finishWritingWithCompletionHandler(&done);
-        }
+            Ok(())
+        });
         drop(wl);
-        let r = match rx.recv_timeout(FINISH_WAIT) {
-            // SAFETY: 마무리가 끝난 작성기의 상태 읽기.
-            Ok(()) if unsafe { writer.status() } == AVAssetWriterStatus::Completed => {
+        let r = match guarded {
+            Ok(WriterFinishDecision::AlreadyCompleted) => {
                 let bytes = std::fs::metadata(&live.temp).map(|m| m.len()).unwrap_or(0);
                 Ok(RecStats { elapsed_ms, bytes, frames, width: live.width, height: live.height })
             }
-            Ok(()) => Err(format!("finish failed: {}", unsafe { writer.error() }.map(|e| e.code()).unwrap_or(0))),
-            Err(_) => Err("finish timed out".into()),
+            Ok(WriterFinishDecision::FinishWriting) => match rx.recv_timeout(FINISH_WAIT) {
+                // SAFETY: 마무리가 끝난 작성기의 상태 읽기.
+                Ok(()) if unsafe { writer.status() } == AVAssetWriterStatus::Completed => {
+                    let bytes = std::fs::metadata(&live.temp).map(|m| m.len()).unwrap_or(0);
+                    Ok(RecStats { elapsed_ms, bytes, frames, width: live.width, height: live.height })
+                }
+                Ok(()) => Err(format!("finish failed: {}", unsafe { writer.error() }.map(|e| e.code()).unwrap_or(0))),
+                Err(_) => Err("finish timed out".into()),
+            },
+            Ok(WriterFinishDecision::FailAndCleanup) => Err("writer not writing".into()),
+            Err(e) => Err(e),
         };
         Some((live.temp, r))
     }
@@ -1243,5 +1313,68 @@ mod tests {
         assert!(stats.frames >= 1, "최소 한 프레임");
         assert!(recording::mp4_playable(&kinds), "moov까지 마무리");
         assert_eq!((stats.width, stats.height), ((m.bounds.w as u32) & !1, (m.bounds.h as u32) & !1));
+    }
+
+    #[test]
+    fn writer_finish_상태_가드와_objc_guard가_실패_시_오류_반환과_임시_파일을_정리한다() {
+        let dir = std::env::temp_dir().join(format!("shookshok-c2-02-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1) Failed / Cancelled / Unknown 상태에서는 finish_op 미호출 + 오류 반환 + 임시 파일 삭제
+        for bad_status in [
+            AVAssetWriterStatus::Failed,
+            AVAssetWriterStatus::Cancelled,
+            AVAssetWriterStatus::Unknown,
+        ] {
+            let temp = dir.join(format!("bad-{}.mp4", bad_status.0));
+            std::fs::write(&temp, b"partial").unwrap();
+            let mut called = false;
+            let res = run_guarded_finish(bad_status, Some(-11800), &temp, || {
+                called = true;
+                Ok(())
+            });
+            assert!(res.is_err(), "status={} 는 실패해야 함", bad_status.0);
+            assert!(!called, "비정상 상태에서 finish_op가 호출되면 안 됨");
+            assert!(!temp.exists(), "실패 시 임시 파일이 정리되어야 함");
+        }
+
+        // 2) Completed 상태에서는 finish_op 미호출 + AlreadyCompleted + 임시 파일 유지
+        let done_temp = dir.join("completed.mp4");
+        std::fs::write(&done_temp, b"done").unwrap();
+        let mut done_called = false;
+        let done_res = run_guarded_finish(AVAssetWriterStatus::Completed, None, &done_temp, || {
+            done_called = true;
+            Ok(())
+        });
+        assert_eq!(done_res, Ok(WriterFinishDecision::AlreadyCompleted));
+        assert!(!done_called);
+        assert!(done_temp.exists());
+        let _ = std::fs::remove_file(&done_temp);
+
+        // 3) Writing 상태 정상 finish_op -> Ok(FinishWriting) + 파일 유지
+        let ok_temp = dir.join("writing-ok.mp4");
+        std::fs::write(&ok_temp, b"ok").unwrap();
+        let mut ok_called = false;
+        let ok_res = run_guarded_finish(AVAssetWriterStatus::Writing, None, &ok_temp, || {
+            ok_called = true;
+            Ok(())
+        });
+        assert_eq!(ok_res, Ok(WriterFinishDecision::FinishWriting));
+        assert!(ok_called);
+        assert!(ok_temp.exists());
+        let _ = std::fs::remove_file(&ok_temp);
+
+        // 4) Writing 상태에서 ObjC 예외가 던져져도 SIGABRT 없이 오류 반환 + 임시 파일 정리
+        let exc_temp = dir.join("writing-exc.mp4");
+        std::fs::write(&exc_temp, b"exc").unwrap();
+        let exc_res = run_guarded_finish(AVAssetWriterStatus::Writing, None, &exc_temp, || {
+            let obj = objc2_foundation::NSObject::new();
+            let exc: Retained<objc2::exception::Exception> = unsafe { Retained::cast_unchecked(obj) };
+            objc2::exception::throw(exc)
+        });
+        assert!(exc_res.is_err());
+        assert!(!exc_temp.exists(), "ObjC 예외 시 임시 파일이 정리되어야 함");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

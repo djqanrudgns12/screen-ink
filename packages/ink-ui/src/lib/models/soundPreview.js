@@ -2,18 +2,49 @@ import { findSoundEntryById, getSoundEntry } from './timer/soundLibrary.js';
 
 let activeCtx = null;
 let activeAudio = null;
+let playSeq = 0;
 
 function ensureAudioContext() {
   if (typeof window === 'undefined') return null;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return null;
+  if (activeCtx && activeCtx.state === 'closed') {
+    activeCtx = null;
+  }
   if (!activeCtx) {
     activeCtx = new AudioCtx({ latencyHint: 'interactive' });
   }
-  if (activeCtx.state === 'suspended') {
-    activeCtx.resume().catch(() => {});
-  }
   return activeCtx;
+}
+
+function resolveVolumeRatio(rawVolume) {
+  if (rawVolume === '' || rawVolume === null || rawVolume === undefined) return 0.75;
+  const n = Number(rawVolume);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n / 100)) : 0.75;
+}
+
+/**
+ * 진행 중인 미리듣기 오디오를 정지한다.
+ */
+export function stopTimerSoundPreview() {
+  playSeq += 1;
+  if (activeAudio) {
+    const prev = activeAudio;
+    activeAudio = null;
+    try {
+      prev.pause();
+      prev.currentTime = 0;
+    } catch {
+      // ignore
+    }
+  }
+  if (activeCtx) {
+    const ctx = activeCtx;
+    activeCtx = null;
+    if (typeof ctx.close === 'function') {
+      void Promise.resolve(ctx.close()).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -36,6 +67,9 @@ export function playShutterPreview() {
   try {
     const ctx = ensureAudioContext();
     if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     const now = ctx.currentTime;
     const clicks = [0, 0.042];
     clicks.forEach((offset, i) => {
@@ -57,14 +91,31 @@ export function playShutterPreview() {
   }
 }
 
-function playSynthFallback(role, volumeRatio) {
+async function playSynthFallback(role, volumeRatio, seq) {
+  if (volumeRatio <= 0) return;
   try {
     const ctx = ensureAudioContext();
     if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+    if (seq !== undefined && seq !== playSeq) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     const v = Math.max(0.05, Math.min(0.3, volumeRatio * 0.28));
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     if (role === 'tick') {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(1100, now);
@@ -115,22 +166,32 @@ export async function playTimerSoundPreview(roleOrId, soundIdOrVolume, volume = 
     ? getSoundEntry(roleOrId, soundIdOrVolume)
     : (findSoundEntryById(roleOrId) ?? getSoundEntry('tick', roleOrId));
   if (!entry) return;
+  const mySeq = ++playSeq;
   const rawVolume = hasExplicitRole ? volume : (soundIdOrVolume ?? 75);
-  const volRatio = Math.max(0, Math.min(1, Number(rawVolume) / 100 || 0.75));
+  const volRatio = resolveVolumeRatio(rawVolume);
   if (typeof Audio === 'undefined') {
-    playSynthFallback(entry.role, volRatio);
+    await playSynthFallback(entry.role, volRatio, mySeq);
     return;
   }
-  try {
-    if (activeAudio) {
-      activeAudio.pause();
-      activeAudio.currentTime = 0;
+  if (activeAudio) {
+    const prev = activeAudio;
+    activeAudio = null;
+    try {
+      prev.pause();
+      prev.currentTime = 0;
+    } catch {
+      // ignore
     }
-    const audio = new Audio(entry.url);
-    audio.volume = volRatio;
-    activeAudio = audio;
+  }
+  const audio = new Audio(entry.url);
+  audio.volume = volRatio;
+  activeAudio = audio;
+  try {
     await audio.play();
-  } catch {
-    playSynthFallback(entry.role, volRatio);
+  } catch (err) {
+    if (err?.name === 'AbortError' || activeAudio !== audio || mySeq !== playSeq) {
+      return;
+    }
+    await playSynthFallback(entry.role, volRatio, mySeq);
   }
 }

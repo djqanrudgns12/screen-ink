@@ -17,7 +17,7 @@
 
   let settings = $state(/** @type {Record<string, any>} */ ({}));
   let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
-  let perms = $state(/** @type {{ microphone?: boolean | null } | null} */ (null));
+  let microphone = $state(/** @type {'granted' | 'notDetermined' | 'denied' | 'unsupported' | null} */ (null));
   let platform = $state('windows');
   let readonly = $state(false);
   let micSheetOpen = $state(false);
@@ -41,7 +41,7 @@
       if (!alive) return;
       settings = s.settings ?? {};
       shortcuts = s.shortcuts ?? [];
-      perms = s.perms ?? null;
+      microphone = s.microphone ?? null;
       platform = s.platform ?? 'windows';
       readonly = Boolean(s.readonly);
     });
@@ -51,7 +51,9 @@
       if (e.type === 'state' && e.state) {
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
-        perms = e.state.perms ?? perms;
+        if ('microphone' in e.state) {
+          microphone = e.state.microphone ?? null;
+        }
         platform = e.state.platform ?? platform;
         readonly = Boolean(e.state.readonly);
       }
@@ -216,11 +218,11 @@
     </Row>
   </Group>
 
-  {#if perms?.microphone === false}
+  {#if microphone === 'denied' || microphone === 'notDetermined'}
     <p class="ink-mic-perm-note">
-      <span>{t('general.checkup.micOff')}</span>
+      <span>{microphone === 'notDetermined' ? t('general.checkup.micAsk') : t('general.checkup.micOff')}</span>
       <button type="button" class="ink-btn ink-focus" onclick={() => client.run('perm.microphone')}>
-        {t('general.checkup.micRequestBtn')}
+        {microphone === 'denied' ? t('general.checkup.openBtn') : t('general.checkup.micRequestBtn')}
       </button>
     </p>
   {/if}

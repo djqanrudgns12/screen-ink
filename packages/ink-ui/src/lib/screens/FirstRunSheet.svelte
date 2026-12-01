@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import { Dialog } from 'bits-ui';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
@@ -119,17 +120,23 @@
     onTestingChange?.(fkeyTesting);
   });
 
+  let wasOpen = false;
+
   $effect(() => {
-    if (!open) {
-      stepInitialized = false;
-      skipModalOpen = false;
-      howtoOpen = false;
-      fkeyCancelNonce += 1;
-      fkeyTesting = false;
-      fkeyCardSession = false;
-      practiceDone = false;
-      practiceTracker = createPracticeTracker(0);
+    const isOpen = Boolean(open);
+    if (wasOpen && !isOpen) {
+      untrack(() => {
+        stepInitialized = false;
+        skipModalOpen = false;
+        howtoOpen = false;
+        fkeyCancelNonce += 1;
+        fkeyTesting = false;
+        fkeyCardSession = false;
+        practiceDone = false;
+        practiceTracker = createPracticeTracker(0);
+      });
     }
+    wasOpen = isOpen;
   });
 
   $effect(() => {

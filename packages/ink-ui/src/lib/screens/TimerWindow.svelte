@@ -626,6 +626,7 @@
       const overdueMs = Math.abs(rawRem);
       const rec = resolveResumeRecovery(overdueMs);
       audio.cancelPending(true);
+      const resumeGen = audio.generation;
       startedAtWallMs = null;
       snap = completeTimer(snap, tNow);
       if (!completedTrackedForRun) {
@@ -636,6 +637,7 @@
       flipSlots = flipQueue.snapshot();
       if (rec.playEndSoundOnce && prefs.endEnabled) {
         const claim = client.timerClaimAudio ? await client.timerClaimAudio('end').catch(() => ({ allowed: true })) : { allowed: true };
+        if (audio.generation !== resumeGen) return;
         if (claim?.allowed) {
           void audio.playPreview('end', prefs.endSound, false);
         }
@@ -792,8 +794,41 @@
 
     const hasActiveFlip = () => snap.face === 'flip' && flipSlots.some((s) => s.flipping);
 
+    const handleCountdownCompleted = (tNow) => {
+      if (!alive || !snap.running || snap.mode !== TIMER_MODES.COUNTDOWN || completionClaiming) {
+        return false;
+      }
+      const curEval = evaluateTimer(snap, tNow);
+      if (curEval.remainingMs > 0) return false;
+      completionClaiming = true;
+      nowMs = tNow;
+      audio.cancelPending(true);
+      const completionGen = audio.generation;
+      startedAtWallMs = null;
+      snap = completeTimer(snap, tNow);
+      if (!completedTrackedForRun) {
+        completedTrackedForRun = true;
+        trackTimerRunAction('completed');
+      }
+      flipQueue.cancelAll(['0', '0', '0', '0']);
+      flipSlots = flipQueue.snapshot();
+      if (prefs.endEnabled) {
+        void (async () => {
+          const claim = client.timerClaimAudio ? await client.timerClaimAudio('end').catch(() => ({ allowed: true })) : { allowed: true };
+          if (!alive || audio.generation !== completionGen) return;
+          if (claim?.allowed) {
+            void audio.playPreview('end', prefs.endSound, false);
+          }
+        })();
+      }
+      syncActiveLoops();
+      return true;
+    };
+
     const runAudioTick = () => {
+      if (!alive) return;
       const tNow = performance.now();
+      if (handleCountdownCompleted(tNow)) return;
       const curEval = evaluateTimer(snap, tNow);
       if (!curEval.running) return;
       const plan = computeAlarmPlan({
@@ -845,26 +880,7 @@
           flipSlots = flipQueue.snapshot();
         }
       }
-      if (snap.running && snap.mode === TIMER_MODES.COUNTDOWN && curEval.remainingMs <= 0 && !completionClaiming) {
-        completionClaiming = true;
-        audio.cancelPending(true);
-        startedAtWallMs = null;
-        snap = completeTimer(snap, tNow);
-        if (!completedTrackedForRun) {
-          completedTrackedForRun = true;
-          trackTimerRunAction('completed');
-        }
-        flipQueue.cancelAll(['0', '0', '0', '0']);
-        flipSlots = flipQueue.snapshot();
-        if (prefs.endEnabled) {
-          void (async () => {
-            const claim = client.timerClaimAudio ? await client.timerClaimAudio('end').catch(() => ({ allowed: true })) : { allowed: true };
-            if (claim?.allowed) {
-              void audio.playPreview('end', prefs.endSound, false);
-            }
-          })();
-        }
-      }
+      handleCountdownCompleted(tNow);
       syncActiveLoops();
     };
 
