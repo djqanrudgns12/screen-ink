@@ -46,14 +46,14 @@ const view = params.get('view') ?? 'settings';
 document.documentElement.dataset.view = view;
 
 const isTauri = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
-const previewPlatform = params.get('platform') === 'macos' ? 'macos' : params.get('platform') === 'windows' ? 'windows' : navigator.platform?.toLowerCase().includes('mac') ? 'macos' : 'windows';
-const previewLang = params.get('lang') === 'en' ? 'en' : 'ko';
 async function bootstrap() {
   let client;
   if (isTauri) {
     client = createTauriClient({ view });
-  } else {
+  } else if (import.meta.env.DEV || import.meta.env.VITE_ALLOW_FAKE_CLIENT === '1') {
     const { createFakeClient } = await import('@screen-ink/client/fake');
+    const previewPlatform = params.get('platform') === 'macos' ? 'macos' : params.get('platform') === 'windows' ? 'windows' : navigator.platform?.toLowerCase().includes('mac') ? 'macos' : 'windows';
+    const previewLang = params.get('lang') === 'en' ? 'en' : 'ko';
     client = createFakeClient({ platform: previewPlatform, lang: previewLang });
     const themeQ = params.get('theme');
     const scaleQ = params.get('textScale');
@@ -63,6 +63,12 @@ async function bootstrap() {
     if (scaleQ === 'large' || scaleQ === 'normal') {
       void client.updateSetting('general.textScale', scaleQ);
     }
+  } else {
+    const root = document.getElementById('app');
+    if (root) {
+      root.textContent = 'ShookShok 운영 번들은 Tauri 앱 안에서만 실행됩니다 (Tauri runtime required).';
+    }
+    return;
   }
 
   const rawStep = params.get('step');

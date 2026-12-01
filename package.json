@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "npm run dev -w @screen-ink/app",
     "build": "npm run build -w @screen-ink/app",
+    "check:dist": "node scripts/check-dist.mjs",
     "tauri": "node scripts/tauri.mjs",
     "test": "node --test \"scripts/*.test.mjs\" \"scripts/lib/*.test.mjs\" && npm run test --workspaces --if-present",
     "check": "npm run check --workspaces --if-present",

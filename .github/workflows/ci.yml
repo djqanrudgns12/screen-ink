@@ -93,6 +93,8 @@ jobs:
       - run: npm test
       - run: npm run check
       - run: npm run build
+      - name: 운영 번들 검사
+        run: npm run check:dist
       - name: 에셋 무결성 검사
         run: node scripts/check-board-assets.mjs && node scripts/check-timer-assets.mjs
       - name: 텔레메트리 워커 시험
