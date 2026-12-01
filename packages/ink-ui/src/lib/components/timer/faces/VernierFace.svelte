@@ -42,6 +42,8 @@
   let dragging = $state(false);
   let lastX = 0;
   let accPx = 0;
+  /** @type {number | null} */
+  let activePointerId = null;
 
   const SCALE_MARKS = Array.from({ length: 64 }, (_, i) => ({
     idx: i,
@@ -51,15 +53,24 @@
   }));
 
   function handlePointerDown(e) {
-    if (mode !== 'countdown' || !onAdjustSeconds || e.button !== 0) return;
+    if (mode !== 'countdown' || !onAdjustSeconds || e.button !== 0 || activePointerId !== null) return;
+    activePointerId = e.pointerId;
     dragging = true;
     lastX = e.clientX;
     accPx = 0;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
   }
 
   function handlePointerMove(e) {
-    if (!dragging || !onAdjustSeconds) return;
+    if (!dragging || activePointerId !== e.pointerId || !onAdjustSeconds) return;
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      handlePointerUp(e);
+      return;
+    }
     const dx = e.clientX - lastX;
     lastX = e.clientX;
     accPx += dx;
@@ -72,9 +83,21 @@
   }
 
   function handlePointerUp(e) {
-    if (!dragging) return;
+    if (!dragging || activePointerId !== e.pointerId) return;
+    if (e.type === 'pointerup' && e.button !== 0) return;
+    activePointerId = null;
     dragging = false;
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleLostPointerCapture(e) {
+    if (activePointerId !== e.pointerId) return;
+    activePointerId = null;
+    dragging = false;
   }
 
   function handleWheel(e) {
@@ -114,6 +137,7 @@
     onpointermove={handlePointerMove}
     onpointerup={handlePointerUp}
     onpointercancel={handlePointerUp}
+    onlostpointercapture={handleLostPointerCapture}
     onwheel={handleWheel}
   >
     <div

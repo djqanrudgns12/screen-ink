@@ -177,7 +177,8 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
  * @property {number} x
  * @property {number} y
  * @property {number} t
- * @property {number} [button]   0 왼쪽 · 1 가운데 · 2 오른쪽
+ * @property {number} [button]   0 왼쪽 · 1 가운데 · 2 오른쪽 · 5 펜 지우개
+ * @property {number} [buttons]  지금 눌려 있는 버튼 비트마스크
  * @property {number} [pressure]
  * @property {string} [pointerType] 'mouse' | 'pen' | 'touch'
  * @property {boolean} [shiftKey]
@@ -1963,16 +1964,28 @@ export class InkEngine {
     /** @type {InkEffect[]} */
     const fx = [];
     const button = e.button ?? 0;
+    const isPenEraser = button === 5 || (e.pointerType === 'pen' && ((e.buttons ?? 0) & 32) !== 0 && (button === 0 || button === 5));
     if (this.gesture) {
-      if (button !== 0) return fx;
-      fx.push(...this.finishGesture(e)); // 놓친 pointerup
+      if (this.gesture.kind === 'swallow') {
+        this.gesture = null;
+      } else if (button === 2) {
+        if (e.buttons != null && (e.buttons & 1) === 0) {
+          this.cancelGesture();
+        } else {
+          return fx;
+        }
+      } else if (button === 0 || isPenEraser) {
+        fx.push(...this.finishGesture(e)); // 놓친 pointerup
+      } else {
+        return fx;
+      }
     }
     if (button === 2) {
       fx.push(...this.rightClick());
       this.notify();
       return [...fx, ...this.takeEffects()];
     }
-    if (button !== 0) return fx;
+    if (button !== 0 && !isPenEraser) return fx;
     this.dropSuggestion(); // 새 획 시작 = 제안 버림
     if (this.editing) {
       this.commitText();
@@ -1985,10 +1998,12 @@ export class InkEngine {
       return [...fx, ...this.takeEffects()];
     }
     const d = this.docPoint(e);
-    if (this.tool === 'pen' || this.tool === 'marker') this.startDraw(e, d);
+    if (isPenEraser) this.startErase(d);
+    else if (this.tool === 'pen' || this.tool === 'marker') this.startDraw(e, d);
     else if (this.tool === 'eraser') this.startErase(d);
     else if (this.tool === 'select') this.startSelect(e, d);
     else if (this.tool === 'text') this.startTextToolPointerDown(e, d);
+    if (this.gesture) this.gesture.button = button;
     this.notify();
     return [...fx, ...this.takeEffects()];
   }
@@ -2134,6 +2149,10 @@ export class InkEngine {
     this.cursor = { x: e.x, y: e.y };
     this.updateMods(e);
     if (!this.gesture) return this.takeEffects();
+    const startBtn = this.gesture.button ?? 0;
+    if (e.button != null && e.button !== startBtn && this.gesture.kind !== 'swallow') {
+      return this.takeEffects();
+    }
     const fx = this.finishGesture(e);
     this.notify();
     return [...this.takeEffects(), ...fx];

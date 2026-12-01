@@ -47,27 +47,38 @@
   }
 
   function handlePointerMove(e) {
-    if (!pendingDrag) return;
+    if (!pendingDrag || pendingDrag.pointerId !== e.pointerId) return;
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      handlePointerUp(e);
+      return;
+    }
     const moved = Math.hypot(e.clientX - pendingDrag.x, e.clientY - pendingDrag.y);
     if (moved >= DRAG_THRESHOLD_PX) {
-      const dir = pendingDrag.dir;
+      const drag = pendingDrag;
+      pendingDrag = null;
       try {
-        pendingDrag.el.releasePointerCapture?.(pendingDrag.pointerId);
+        drag.el.releasePointerCapture?.(drag.pointerId);
       } catch {
         // ignore
       }
-      pendingDrag = null;
-      onResizeStart(dir);
+      onResizeStart(drag.dir);
     }
   }
 
   function handlePointerUp(e) {
-    if (!pendingDrag) return;
+    if (!pendingDrag || pendingDrag.pointerId !== e.pointerId) return;
+    if (e.type === 'pointerup' && e.button !== 0) return;
+    const drag = pendingDrag;
+    pendingDrag = null;
     try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
+      drag.el.releasePointerCapture?.(drag.pointerId);
     } catch {
       // ignore
     }
+  }
+
+  function handleLostPointerCapture(e) {
+    if (!pendingDrag || pendingDrag.pointerId !== e.pointerId) return;
     pendingDrag = null;
   }
 
@@ -88,6 +99,7 @@
       onpointermove={handlePointerMove}
       onpointerup={handlePointerUp}
       onpointercancel={handlePointerUp}
+      onlostpointercapture={handleLostPointerCapture}
       ondblclick={handleDblClick}
     ></div>
   {/each}

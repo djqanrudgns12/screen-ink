@@ -1508,3 +1508,55 @@ test('A-09: tab_key_and_zoom_linked_hidden_regression — Tab 해제·확대 연
   assert.equal(b.hidden.size, 0, 'undo 시 hidden 정리');
 });
 
+test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처에서 우클릭 복구·시작 버튼만 확정·펜 지우개', () => {
+  // 1) swallow 제스처가 남아 있을 때 우클릭이 무시되지 않고 exit/pan 효과를 낸다
+  const e = engine();
+  e.gesture = { kind: 'swallow' };
+  const fx1 = e.pointerDown({ x: 100, y: 100, t: 10, button: 2, buttons: 2 });
+  assert.equal(e.gesture, null);
+  assert.deepEqual(fx1, [{ type: 'exit', reason: 'rightClick' }]);
+
+  // 2) 좌클릭이 이미 풀린 고착 draw 제스처(buttons: 2) 중 단독 우클릭 시 고착 제스처 정리 후 우클릭 처리
+  e.pointerDown({ x: 50, y: 50, t: 20, button: 0, buttons: 1 });
+  e.pointerMove({ x: 100, y: 80, t: 28, buttons: 1 });
+  assert.equal(e.gesture?.kind, 'draw');
+  const fx2 = e.pointerDown({ x: 100, y: 80, t: 36, button: 2, buttons: 2 });
+  assert.equal(e.gesture, null);
+  assert.deepEqual(fx2, [{ type: 'exit', reason: 'rightClick' }]);
+  assert.equal(e.items.length, 0, '고착 취소된 획은 남지 않음');
+
+  // 3) 좌클릭 드래그 중 우클릭 다운(buttons: 3)과 우클릭 업(button: 2)은 진행 중인 획을 끊지 않음
+  e.pointerDown({ x: 20, y: 20, t: 40, button: 0, buttons: 1 });
+  e.pointerMove({ x: 80, y: 20, t: 48, buttons: 1 });
+  assert.deepEqual(e.pointerDown({ x: 80, y: 20, t: 52, button: 2, buttons: 3 }), []);
+  assert.equal(e.gesture?.kind, 'draw');
+  e.pointerUp({ x: 80, y: 20, t: 56, button: 2, buttons: 1 });
+  assert.equal(e.gesture?.kind, 'draw', '우클릭 업은 좌클릭 획을 확정하지 않음');
+  e.pointerUp({ x: 120, y: 20, t: 64, button: 0, buttons: 0 });
+  assert.equal(e.gesture, null);
+  assert.equal(e.items.length, 1);
+
+  // 4) 스타일러스 펜 지우개(button: 5 및 pointerType='pen', buttons & 32)는 임시 지우개로 동작하고 원래 도구를 유지한다
+  e.setTool('pen');
+  const fxErase1 = e.pointerDown({ x: 70, y: 20, t: 70, button: 5, buttons: 32, pointerType: 'pen' });
+  assert.equal(e.gesture?.kind, 'erase');
+  assert.equal(e.tool, 'pen', '임시 지우개 중에도 선택 도구는 pen 유지');
+  e.pointerUp({ x: 70, y: 20, t: 78, button: 5, buttons: 0, pointerType: 'pen' });
+  assert.deepEqual(fxErase1, []);
+  assert.equal(e.items.length, 0, 'button 5 임시 지우개로 획 삭제');
+  assert.equal(e.tool, 'pen');
+
+  drag(e, [
+    [10, 50],
+    [50, 50],
+    [100, 50],
+  ]);
+  assert.equal(e.items.length, 1);
+  e.pointerDown({ x: 15, y: 50, t: 100, button: 0, buttons: 32, pointerType: 'pen' });
+  assert.equal(e.gesture?.kind, 'erase');
+  e.pointerMove({ x: 80, y: 50, t: 104, buttons: 32, pointerType: 'pen' });
+  e.pointerUp({ x: 80, y: 50, t: 108, button: 0, buttons: 0, pointerType: 'pen' });
+  assert.equal(e.items.length, 0, 'pen buttons&32 임시 지우개로 획 삭제');
+  assert.equal(e.tool, 'pen');
+});
+

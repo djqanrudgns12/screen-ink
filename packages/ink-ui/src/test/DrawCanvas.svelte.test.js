@@ -27,9 +27,8 @@ test('DrawCanvas 정상 pointerdown → pointermove → pointerup 시 획이 생
   expect(engine.items.length).toBe(1);
 });
 
-// 현재 DrawCanvas.svelte에 `onlostpointercapture` 처리기가 없어 `pointerup`을 놓치고 캡처를 잃으면
-// 진행 중 제스처가 고착되고 후속 우클릭 `pointerdown`이 무시된다. Phase 1에서 수정한 뒤 일반 `test`로 전환한다.
-test.fails('DrawCanvas에서 pointerdown 후 pointerup 없이 lostpointercapture가 오면 제스처가 고착되지 않고 새 우클릭 pointerdown이 처리된다', async () => {
+// A-01: `pointerup`을 놓치고 캡처를 잃어도 제스처가 고착되지 않고 후속 우클릭이 처리된다.
+test('DrawCanvas에서 pointerdown 후 pointerup 없이 lostpointercapture가 오면 제스처가 고착되지 않고 새 우클릭 pointerdown이 처리된다', async () => {
   const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
   /** @type {any[]} */
   const effects = [];
@@ -166,4 +165,57 @@ test('A-04a: bgEl은 willReadFrequently 없이 생성되고 2D 폴백 스포이�
   } finally {
     spy.mockRestore();
   }
+});
+
+test('A-01: DrawCanvas 합성 포인터 시퀀스(정상·buttons=0·펜 호버·멀티 pointerId·펜 지우개)', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const cancelSpy = vi.spyOn(engine, 'pointerCancel');
+  /** @type {any[]} */
+  const effects = [];
+  const { getByRole } = render(DrawCanvas, {
+    props: { engine, toolbar: false, onEffect: (fx) => effects.push(fx) },
+  });
+  await tick();
+
+  const root = getByRole('application');
+
+  // 1) 정상 down -> move -> up -> lostpointercapture 시 취소 0회
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 1, button: 0, buttons: 1, clientX: 50, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 1, clientX: 150, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 1, button: 0, buttons: 0, clientX: 150, clientY: 50 }));
+  dispatchLostPointerCapture(root, { pointerId: 1 });
+  await tick();
+  expect(cancelSpy).toHaveBeenCalledTimes(0);
+  expect(engine.items.length).toBe(1);
+  expect(engine.gesture).toBeNull();
+
+  // 2) pointerup 유실 후 마우스 pointermove(buttons: 0) 시 자동 pointerUp으로 확정 + 우클릭 동작
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 2, button: 0, buttons: 1, clientX: 60, clientY: 90 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 2, button: -1, buttons: 1, clientX: 160, clientY: 90 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 2, pointerType: 'mouse', button: -1, buttons: 0, clientX: 170, clientY: 90 }));
+  await tick();
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(2);
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 3, button: 2, buttons: 2, clientX: 170, clientY: 90 }));
+  await tick();
+  expect(effects).toContainEqual({ type: 'exit', reason: 'rightClick' });
+
+  // 3) 펜 호버(pointerType: 'pen', buttons: 0)는 활성 제스처를 오인 종료하지 않음 + 다른 pointerId 무시
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 4, pointerType: 'pen', button: 0, buttons: 1, clientX: 40, clientY: 130 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 99, pointerType: 'touch', button: -1, buttons: 1, clientX: 400, clientY: 400 }));
+  dispatchLostPointerCapture(root, { pointerId: 99 });
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 4, pointerType: 'pen', button: -1, buttons: 0, clientX: 120, clientY: 130 }));
+  expect(engine.gesture?.kind).toBe('draw');
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 4, pointerType: 'pen', button: 0, buttons: 0, clientX: 120, clientY: 130 }));
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(3);
+
+  // 4) 펜 지우개(buttons & 32)로 기존 획 지우기 후 도구 유지
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 5, pointerType: 'pen', button: 0, buttons: 32, clientX: 50, clientY: 50 }));
+  expect(engine.gesture?.kind).toBe('erase');
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 5, pointerType: 'pen', button: -1, buttons: 32, clientX: 150, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 5, pointerType: 'pen', button: 0, buttons: 0, clientX: 150, clientY: 50 }));
+  expect(engine.items.length).toBe(2);
+  expect(engine.tool).toBe('pen');
 });

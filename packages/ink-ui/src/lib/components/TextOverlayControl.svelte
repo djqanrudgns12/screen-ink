@@ -277,6 +277,10 @@
   /** @param {PointerEvent} ev */
   function moveEditDrag(ev) {
     if (!editDrag || ev.pointerId !== editDrag.pointerId) return;
+    if (ev.pointerType === 'mouse' && ev.buttons === 0) {
+      endEditDrag(ev);
+      return;
+    }
     ev.preventDefault();
     ev.stopPropagation();
     const s = Math.max(0.05, view.s || 1);
@@ -290,13 +294,23 @@
   /** @param {PointerEvent} ev */
   function endEditDrag(ev) {
     if (!editDrag || ev.pointerId !== editDrag.pointerId) return;
+    if (ev.type === 'pointerup' && ev.button !== 0) return;
     ev.stopPropagation();
+    editDrag = null;
+    draggingEdit = false;
     const target = /** @type {HTMLElement} */ (ev.currentTarget);
     try {
       target.releasePointerCapture(ev.pointerId);
     } catch {
       // ignore
     }
+    onInteracting?.(false);
+    taEl?.focus();
+  }
+
+  /** @param {PointerEvent} ev */
+  function handleLostEditDrag(ev) {
+    if (!editDrag || ev.pointerId !== editDrag.pointerId) return;
     editDrag = null;
     draggingEdit = false;
     onInteracting?.(false);
@@ -411,6 +425,7 @@
         onpointermove={moveEditDrag}
         onpointerup={endEditDrag}
         onpointercancel={endEditDrag}
+        onlostpointercapture={handleLostEditDrag}
       >
         <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
           <circle cx="5.5" cy="4" r="1.2" />
