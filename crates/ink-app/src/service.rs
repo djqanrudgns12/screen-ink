@@ -190,6 +190,7 @@ pub struct InkService {
     pub(crate) notices: Vec<StartupNotice>,
     pub(crate) topmost: crate::topmost::TopmostState,
     // ── 모드·캡처(단계 2) ──
+    tick_wake: Option<std::sync::mpsc::SyncSender<()>>,
     pub(crate) epoch: Instant,
     pub(crate) mode: Mode,
     pub(crate) session_seq: u64,
@@ -434,6 +435,7 @@ impl InkService {
             readonly,
             notices,
             topmost: Default::default(),
+            tick_wake: None,
             epoch: Instant::now(),
             mode: Mode::Idle,
             session_seq: 0,
@@ -2104,17 +2106,30 @@ impl InkService {
         Ok(())
     }
 
+    pub fn set_tick_waker(&mut self, wake: std::sync::mpsc::SyncSender<()>) {
+        self.tick_wake = Some(wake);
+    }
+
+    pub(crate) fn wake_ticker(&self) {
+        if let Some(wake) = &self.tick_wake {
+            let _ = wake.try_send(());
+        }
+    }
+
     pub(crate) fn emit_and_return_state(&self) -> InkState {
+        self.wake_ticker();
         let state = self.state();
         self.ports.notifier.state(&state);
         state
     }
 
     pub(crate) fn emit_state(&self) {
+        self.wake_ticker();
         self.ports.notifier.state(&self.state());
     }
 
     pub fn island(&self, e: IslandEvent) {
+        self.wake_ticker();
         self.ports.notifier.island(&e);
     }
 }

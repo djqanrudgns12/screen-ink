@@ -3885,6 +3885,7 @@ impl InkService {
         self.cap.annot.seq += 1;
         let req = CommitRequest { session, seq: self.cap.annot.seq, action, rect };
         if self.ports.overlay.request_commit(&req) {
+            self.wake_ticker();
             self.cap.annot.pending = Some(PendingCommit {
                 op: PendingOp::new(session, req.seq, now.saturating_add(5_000), ()),
                 request: req,
@@ -3989,6 +3990,22 @@ impl InkService {
         if pending.expected.is_subset(&pending.received) {
             self.finish_pending_commit();
         }
+    }
+
+    /// 틱으로 처리할 일이 없는 동안에는 메인 루프로 아무것도 보내지 않는다.
+    pub fn next_tick_delay(&self) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        if self.recording_active() || self.rec.delay.is_some() || self.cap.scroll.is_some()
+            || !self.topmost.pinned.is_empty()
+            || (self.rec.leftovers_pending && self.mode == Mode::Idle)
+        {
+            return Some(Duration::from_millis(250));
+        }
+        let annotation = self.cap.annot.pending.as_ref()
+            .map(|p| Duration::from_millis(p.op.deadline_ms.saturating_sub(self.clock_ms())));
+        let discarded = self.cap.discarded.as_ref().map(|d| CAPTURE_UNDO_TTL.saturating_sub(d.at.elapsed()));
+        let recent = (!self.cap.recent.views(0).is_empty()).then_some(Duration::from_secs(60));
+        [annotation, discarded, recent].into_iter().flatten().min()
     }
 
     pub(crate) fn tick_annot_commit(&mut self, now: u64) {

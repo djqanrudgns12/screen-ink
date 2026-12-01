@@ -656,20 +656,63 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigge
     Ok(())
 }
 
-/// 서비스 틱(250 ms): 지연 캡처 카운트다운 · 녹화 섬 경과 · 녹화기 스스로 멈춤 · 남은 녹화 복구 제안(단계 6).
-/// 창이 다 만들어진 뒤에 시작해 첫 틱의 복구 섬이 섬 창에 닿게 한다.
+struct PendingTick {
+    pending: std::sync::Arc<AtomicBool>,
+    wake: std::sync::mpsc::SyncSender<()>,
+}
+
+impl PendingTick {
+    fn claim(pending: &std::sync::Arc<AtomicBool>, wake: &std::sync::mpsc::SyncSender<()>) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        pending.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        Some(Self { pending: pending.clone(), wake: wake.clone() })
+    }
+}
+
+impl Drop for PendingTick {
+    fn drop(&mut self) {
+        self.pending.store(false, std::sync::atomic::Ordering::Release);
+        let _ = self.wake.try_send(());
+    }
+}
+
+/// 유휴에는 상태 변경을 기다리고, 메인에 보낸 작업이 드롭되거나 끝나면 다음 기한을 다시 구한다.
 fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
+    use std::sync::{atomic::Ordering, mpsc, Arc};
+    let (wake, rx) = mpsc::sync_channel(1);
+    app.state::<Ink>().lock().set_tick_waker(wake.clone());
     let handle = app.clone();
-    let _ = std::thread::Builder::new().name("shookshok-tick".into()).spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(250));
-        let h = handle.clone();
-        let sent = handle.run_on_main_thread(move || {
-            if let Some(ink) = h.try_state::<Ink>() {
-                ink.lock().tick();
+    let _ = std::thread::Builder::new().name("shookshok-tick".into()).spawn(move || {
+        let pending = Arc::new(AtomicBool::new(false));
+        let mut deadline: Option<Instant> = None;
+        loop {
+            if pending.load(Ordering::Acquire) {
+                if rx.recv().is_err() { break; }
+                continue;
             }
-        });
-        if sent.is_err() {
-            break;
+            let Some(ink) = handle.try_state::<Ink>() else { break };
+            let delay = ink.lock().next_tick_delay();
+            let Some(delay) = delay else {
+                deadline = None;
+                if rx.recv().is_err() { break; }
+                continue;
+            };
+            let next = Instant::now() + delay;
+            let due = deadline.unwrap_or(next).min(next);
+            deadline = Some(due);
+            if due > Instant::now() && rx.recv_timeout(due.saturating_duration_since(Instant::now())).is_ok() {
+                continue;
+            }
+            let Some(guard) = PendingTick::claim(&pending, &wake) else { continue };
+            deadline = None;
+            let h = handle.clone();
+            if handle.run_on_main_thread(move || {
+                let _guard = guard;
+                if let Some(ink) = h.try_state::<Ink>() {
+                    let mut service = ink.lock();
+                    if service.next_tick_delay().is_some() { service.tick(); }
+                }
+            }).is_err() { break; }
         }
     });
 }
@@ -747,4 +790,20 @@ fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let _ = app;
+}
+
+#[cfg(test)]
+mod ticker_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn 메인_정지_10초에_틱은_하나만_대기하고_드롭하면_다시_요청한다() {
+        let pending = Arc::new(AtomicBool::new(false));
+        let (wake, _rx) = std::sync::mpsc::sync_channel(1);
+        let queued: Vec<_> = (0..40).filter_map(|_| PendingTick::claim(&pending, &wake)).collect();
+        assert_eq!(queued.len(), 1);
+        drop(queued);
+        assert!(PendingTick::claim(&pending, &wake).is_some());
+    }
 }

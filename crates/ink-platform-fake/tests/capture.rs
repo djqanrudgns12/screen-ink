@@ -1009,3 +1009,14 @@ fn 다중_모니터_자유형은_가상_화면을_쓰고_고정_영역은_틈을
     s.capture_input(ink_app::CaptureInput::FinishCustom { session: s.snapshot().unwrap().id, points: vec![] });
     assert_eq!(w.last_capture_toast().unwrap().source, ink_app::CaptureToastSource::Fixed);
 }
+
+#[test]
+fn 지연_캡처는_유휴_티커를_깨우고_취소하면_다시_재운다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert_eq!(s.next_tick_delay(), None);
+    s.start_quick("delay");
+    assert!(s.next_tick_delay().is_some_and(|d| d <= Duration::from_millis(250)));
+    s.on_hotkey(ink_app::DELAY_CANCEL_SLOT);
+    assert_eq!(s.next_tick_delay(), None);
+}
