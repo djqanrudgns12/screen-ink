@@ -2,16 +2,19 @@
 import { expect, test, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { createFakeClient } from '@screen-ink/client/fake';
 import { flushClientState } from './helpers.js';
 
+const getCurrentWindowSpy = vi.fn(() => ({
+  isMaximized: async () => false,
+  onResized: async () => () => {},
+  minimize: async () => {},
+  toggleMaximize: async () => {},
+  setSize: async () => {},
+}));
+
 vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({
-    isMaximized: async () => false,
-    onResized: async () => () => {},
-    minimize: async () => {},
-    toggleMaximize: async () => {},
-    setSize: async () => {},
-  }),
+  getCurrentWindow: () => getCurrentWindowSpy(),
   LogicalSize: class LogicalSize {
     constructor(w, h) {
       this.w = w;
@@ -97,4 +100,28 @@ test('C2-22: 느린 초기 getState() 응답이 먼저 도착한 subscribe draw 
   await new Promise((r) => setTimeout(r, 20));
   await tick();
   expect(container.querySelector('.ink-draw-overlay')).toBeTruthy();
+});
+
+test('Phase 0 추가: Tauri 밖(window.__TAURI_INTERNALS__ 없음)에서 view=settings 마운트 시 getCurrentWindow()를 부르지 않는다', async () => {
+  getCurrentWindowSpy.mockClear();
+  const prevInternals = /** @type {any} */ (window).__TAURI_INTERNALS__;
+  delete /** @type {any} */ (window).__TAURI_INTERNALS__;
+  try {
+    const client = createFakeClient();
+    const { container } = render(App, {
+      props: { client: /** @type {any} */ (client), view: 'settings' },
+    });
+    await flushClientState();
+    await vi.waitFor(
+      () => {
+        expect(container.querySelector('.ink-settings-win')).toBeTruthy();
+      },
+      { timeout: 5000 },
+    );
+    expect(getCurrentWindowSpy).toHaveBeenCalledTimes(0);
+  } finally {
+    if (prevInternals !== undefined) {
+      /** @type {any} */ (window).__TAURI_INTERNALS__ = prevInternals;
+    }
+  }
 });

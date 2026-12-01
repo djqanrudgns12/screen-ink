@@ -210,6 +210,7 @@
 
   onMount(() => {
     if (view !== 'settings') return;
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     let alive = true;
     const win = getCurrentWindow();
     let syncSeq = 0;
@@ -238,10 +239,12 @@
   });
 
   function handleMinimizeSettings() {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     void getCurrentWindow().minimize();
   }
 
   function handleToggleSettingsMaximize() {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     void getCurrentWindow().toggleMaximize();
   }
 
