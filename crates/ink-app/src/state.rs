@@ -555,6 +555,12 @@ pub struct LiveZoomState {
     /// 화면 고정 여부(좌클릭 고정 / 우클릭 해제)
     #[serde(default)]
     pub locked: bool,
+    /// `cursor_css`를 만든 커서를 읽은 벽시계 시각(epoch ms, 소수). HUD는 이 시각부터 화면에 보일 때까지의
+    /// 지연을 최근 두 표본의 속도로 보상(외삽)한다. 0 = 모름(보상하지 않고 받은 자리 그대로).
+    #[serde(rename = "sampleT")]
+    pub sample_t: f64,
+    /// 설정 `zoom.follow` — HUD 지연 보상의 기준(OS 커서·HUD 포인터 vs 돋보기가 그린 확대 커서)을 고른다.
+    pub follow: ink_domain::zoom::FollowMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

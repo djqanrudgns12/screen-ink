@@ -355,8 +355,12 @@ fn 가운데로_따라가기는_부드럽고_죽은_영역에서는_멈추고_�
     assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
     assert_eq!(w.magnifier.0.lock().unwrap().updates.len(), updates_before + 1);
     let n = sent();
+    // 멈춘 첫 틱은 같은 자리·새 시각의 '멈춤 표본' 한 번(HUD 지연 보상 속도를 0으로), 그 뒤로는 보내지 않는다.
     assert!(s.tick_zoom_with(DT));
-    assert_eq!(sent(), n, "바뀐 것이 없으면 HUD에 다시 보내지 않는다");
+    assert_eq!(sent(), n + 1, "멈춘 첫 틱에 멈춤 표본 1회");
+    assert!(s.tick_zoom_with(DT));
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(sent(), n + 1, "바뀐 것이 없으면 HUD에 다시 보내지 않는다");
 
     // 바깥 — 죽은 영역을 넘은 만큼의 0.35
     let prev_cx = s.zoom_view().unwrap().center_x;
@@ -881,4 +885,97 @@ fn zoom_tick_zero_alloc_steady_state() {
         }
     });
     assert_eq!(allocs_after, 0, "설정 변경 후 재수렴 1,000틱 힙 할당이 0이어야 함 (측정={allocs_after})");
+}
+
+#[test]
+fn 확대_hud_표본은_커서를_읽은_시각과_따라가기_모드를_싣고_멈추면_멈춤_표본을_한_번_보낸다() {
+    let w = FakeWorld::new();
+    cursor(&w, 400, 300);
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    settle(&mut s);
+    let sent = || w.notifier.0.lock().unwrap().zooms.len();
+    let epoch_now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
+
+    // 움직이는 동안: 틱마다 보내고 표본 시각은 커서를 읽은 벽시계(epoch ms)이며 줄지 않는다.
+    let mut last_t = 0.0;
+    for i in 1..=5 {
+        let before = epoch_now();
+        cursor(&w, 400 + i * 7, 300 + i * 3);
+        assert!(s.tick_zoom_with(DT));
+        let after = epoch_now();
+        let hud = w.last_zoom().flatten().expect("HUD");
+        assert!(hud.sample_t >= before - 1.0 && hud.sample_t <= after + 1.0, "{} not in [{before}, {after}]", hud.sample_t);
+        assert!(hud.sample_t >= last_t, "표본 시각은 단조");
+        last_t = hud.sample_t;
+        assert_eq!(hud.follow, ink_domain::zoom::FollowMode::Pointer);
+        let c = hud.cursor_css.unwrap();
+        assert_eq!((c.x, c.y), ((400 + i * 7) as f64, (300 + i * 3) as f64));
+    }
+    // 멈춤: 첫 틱에 같은 자리 표본 1회, 그 뒤 0회
+    let n = sent();
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(sent(), n + 1);
+    let stop = w.last_zoom().flatten().unwrap();
+    assert_eq!(stop.cursor_css.map(|c| (c.x, c.y)), Some((435.0, 315.0)), "멈춤 표본은 마지막 자리 그대로");
+    assert!(stop.sample_t >= last_t);
+    for _ in 0..10 {
+        assert!(s.tick_zoom_with(DT));
+    }
+    assert_eq!(sent(), n + 1, "멈춘 뒤에는 보내지 않는다");
+
+    // 설정의 따라가기 모드가 표본에 실린다(HUD가 보상 기준을 고른다)
+    s.update_setting("zoom.follow", &json!("smooth"));
+    cursor(&w, 900, 500);
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(w.last_zoom().flatten().unwrap().follow, ink_domain::zoom::FollowMode::Smooth);
+}
+
+/// 틱에서 HUD 발신이 돋보기 갱신보다 먼저인지 잰다: 갱신을 받는 순간까지 HUD가 몇 번 나갔는지 적는다.
+struct OrderProbeMagnifier {
+    notifier: FakeWorldZooms,
+    seen_at_update: Arc<Mutex<Vec<usize>>>,
+}
+
+type FakeWorldZooms = Arc<dyn Fn() -> usize + Send + Sync>;
+
+impl Magnifier for OrderProbeMagnifier {
+    fn start(&mut self, _monitor: PhysRect, _source: PhysRect, _scale: f64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn update(&mut self, _source: PhysRect, _scale: f64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn update_frame(&mut self, _frame: MagnifierFrame) -> Result<(), String> {
+        let n = (self.notifier)();
+        self.seen_at_update.lock().unwrap().push(n);
+        Ok(())
+    }
+
+    fn stop(&mut self) {}
+}
+
+#[test]
+fn 확대_틱은_hud를_돋보기_갱신보다_먼저_보낸다() {
+    let w = FakeWorld::new();
+    cursor(&w, 400, 300);
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let notifier = w.notifier.0.clone();
+    s.set_magnifier(Box::new(OrderProbeMagnifier {
+        notifier: Arc::new(move || notifier.lock().unwrap().zooms.len()),
+        seen_at_update: seen.clone(),
+    }));
+    s.start();
+    s.on_hotkey("zoom");
+    settle(&mut s);
+    let before = w.notifier.0.lock().unwrap().zooms.len();
+    seen.lock().unwrap().clear();
+    cursor(&w, 640, 360);
+    assert!(s.tick_zoom_with(DT));
+    let after = w.notifier.0.lock().unwrap().zooms.len();
+    assert_eq!(after, before + 1, "커서가 움직였으니 HUD 1회");
+    assert_eq!(*seen.lock().unwrap(), vec![before + 1], "돋보기 갱신 시점에 HUD는 이미 나가 있다");
 }
