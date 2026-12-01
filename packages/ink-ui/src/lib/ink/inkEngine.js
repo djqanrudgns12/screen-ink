@@ -736,6 +736,12 @@ export class InkEngine {
     this.seq = 0;
     this.pageSeq = this.doc.pages.length;
     this.syncIdCounters();
+    this._gestureSeq = 0;
+    /** @type {Array<{ addedRev: number, rev: number, item: Item }>} */
+    this._appendQueue = [];
+    this._appendQueueBaseRev = 0;
+    /** @type {{ docRev: number, dirtyRect: Rect | null, ids: Set<string> } | null} */
+    this.lastErase = null;
     /** @type {{ page: number, docRev: number, grid: ReturnType<typeof createSpatialGrid> } | null} */
     this._spatialGridCache = null;
     /** @type {Set<(engine: InkEngine) => void>} */
@@ -1209,7 +1215,28 @@ export class InkEngine {
     if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
     this.redoStack = [];
     const appended = cmd.type === 'add' && cmd.page === before.activePage && (cmd.index == null || cmd.index >= before.pages[cmd.page].items.length);
-    this.markDoc(appended ? { kind: 'append', page: cmd.page, item: cmd.item } : { kind: 'full' });
+    const prevQueued = this._appendQueue.length > 0 ? this._appendQueue[this._appendQueue.length - 1] : null;
+    const correctedLast =
+      cmd.type === 'correct' &&
+      cmd.page === before.activePage &&
+      prevQueued !== null &&
+      prevQueued.item.id === cmd.before.id;
+    if (appended) {
+      if (this._appendQueue.length === 0) this._appendQueueBaseRev = this.revs.doc;
+      const nextRev = this.revs.doc + 1;
+      this._appendQueue.push({ addedRev: nextRev, rev: nextRev, item: cmd.item });
+      this.markDoc({ kind: 'append', page: cmd.page, item: cmd.item });
+    } else if (correctedLast && prevQueued) {
+      const nextRev = this.revs.doc + 1;
+      this._appendQueue[this._appendQueue.length - 1] = {
+        addedRev: prevQueued.addedRev,
+        rev: nextRev,
+        item: cmd.after,
+      };
+      this.markDoc({ kind: 'append', page: cmd.page, item: cmd.after });
+    } else {
+      this.markDoc({ kind: 'full' });
+    }
   }
 
   /**
@@ -1218,6 +1245,28 @@ export class InkEngine {
   markDoc(change) {
     this.revs.doc++;
     this.lastChange = change;
+    if (change.kind !== 'append') {
+      this._appendQueue = [];
+      this._appendQueueBaseRev = this.revs.doc;
+    }
+  }
+
+  /**
+   * 직전 그린 `drawnDocRev` 이후 연속 append(및 미도장 상태 스냅 보정) 항목 목록을 돌려준다.
+   * 중간에 `full` 변경이나 이미 도장된 항목 교체가 있으면 `null`(전체 재그리기 필요).
+   * @param {number} drawnDocRev
+   * @returns {Item[] | null}
+   */
+  getPendingAppendsSince(drawnDocRev) {
+    if (drawnDocRev < this._appendQueueBaseRev) return null;
+    /** @type {Item[]} */
+    const out = [];
+    for (const entry of this._appendQueue) {
+      if (entry.rev <= drawnDocRev) continue;
+      if (entry.addedRev <= drawnDocRev) return null;
+      out.push(entry.item);
+    }
+    return out;
   }
 
   undo() {
@@ -2308,12 +2357,17 @@ export class InkEngine {
     const sm = smoother.push({ ...pt, t: e.t });
     this.gesture = {
       kind: 'draw',
+      seq: ++this._gestureSeq,
       tool: this.tool,
       color: this.color,
       width: this.docWidth,
       t0: e.t,
       start: { x: d.x, y: d.y },
       end: { x: d.x, y: d.y },
+      minX: sm.x,
+      minY: sm.y,
+      maxX: sm.x,
+      maxY: sm.y,
       raw: [pt],
       smooth: [{ ...sm, t: 0 }],
       smoother,
@@ -2344,6 +2398,10 @@ export class InkEngine {
       g.raw.push(pt);
       const sm = g.smoother.push({ ...pt, t: e.t });
       g.smooth.push({ ...sm, t: pt.t });
+      if (sm.x < g.minX) g.minX = sm.x;
+      if (sm.y < g.minY) g.minY = sm.y;
+      if (sm.x > g.maxX) g.maxX = sm.x;
+      if (sm.y > g.maxY) g.maxY = sm.y;
     }
     if (Math.hypot(e.x - g.hold.x, e.y - g.hold.y) > HOLD_MOVE_PX) {
       g.hold = { x: e.x, y: e.y, t: e.t };
@@ -2424,8 +2482,10 @@ export class InkEngine {
       return this.makeShape(g, snapped ?? raw, 'preview', dashed);
     }
     if (g.held && this.config.shapeApply === 'auto') return this.makeShape(g, g.held, 'preview', dashed);
-    return /** @type {StrokeItem} */ ({
+    const pad = (g.width * (g.tool === 'pen' ? 1.4 : 1)) / 2;
+    return /** @type {StrokeItem & { gestureSeq?: number }} */ ({
       id: 'preview',
+      gestureSeq: g.seq,
       kind: 'stroke',
       tool: g.tool,
       color: g.color,
@@ -2433,6 +2493,12 @@ export class InkEngine {
       opacity: g.tool === 'marker' ? MARKER_OPACITY : 1,
       dashed,
       points: g.smooth,
+      bbox: {
+        x: g.minX - pad,
+        y: g.minY - pad,
+        w: g.maxX - g.minX + pad * 2,
+        h: g.maxY - g.minY + pad * 2,
+      },
     });
   }
 
@@ -2541,8 +2607,10 @@ export class InkEngine {
     }
     if (!g.hits.size) return;
     const entries = this.items.map((item, index) => ({ index, item })).filter((e) => g.hits.has(e.item.id));
+    const dirtyRect = unionRect(entries.map((e) => e.item.bbox ?? itemBBox(e.item)));
     this.selection = this.selection.filter((id) => !g.hits.has(id));
     this.push({ type: 'remove', page: this.doc.activePage, entries });
+    this.lastErase = { docRev: this.revs.doc, dirtyRect, ids: new Set(g.hits) };
   }
 
   // ── 고르기 ──

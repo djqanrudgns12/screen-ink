@@ -1624,3 +1624,29 @@ test('A-06·A-07: zeroCopyMove 미리보기·selectionBox 0-복사 및 pointerMo
   assert.equal(e.revs.active, revBefore);
   assert.equal(notifyCount, 0);
 });
+
+test('A-03: pendingAppends 큐가 스냅 직선(add+correct)을 1회 굽기로 병합하고 previewDrawItem에 bbox/gestureSeq를 포함한다', () => {
+  const e = engine({ settings: { 'draw.straighten': true } });
+  const rev0 = e.revs.doc;
+  e.setShapeTool('line');
+  e.pointerDown({ x: 100, y: 100, t: 0, button: 0 });
+  e.pointerMove({ x: 300, y: 103, t: 16 });
+  const pv = /** @type {any} */ (e.previewDrawItem());
+  assert.ok(pv?.bbox && Number.isFinite(pv.bbox.x));
+
+  e.pointerUp({ x: 300, y: 103, t: 32, button: 0 });
+  assert.equal(e.undoStack.length, 2, 'Undo 스택은 add+correct 2명령 유지');
+  assert.equal(typeof /** @type {any} */ (e).getPendingAppendsSince, 'function');
+  const pending = /** @type {any} */ (e).getPendingAppendsSince(rev0);
+  assert.ok(Array.isArray(pending) && pending.length === 1, '스냅 직선은 최종 1개 항목만 굽기');
+  assert.equal(pending[0].id, e.items[0].id);
+  assert.equal(pending[0].y2, 100);
+
+  // 진행 중 자유 펜 previewDrawItem은 bbox와 gestureSeq를 포함한다
+  e.setShapeTool(null);
+  e.pointerDown({ x: 50, y: 50, t: 40, button: 0 });
+  e.pointerMove({ x: 120, y: 70, t: 48 });
+  const drawPv = /** @type {any} */ (e.previewDrawItem());
+  assert.ok(drawPv?.bbox && drawPv.bbox.w > 0);
+  assert.equal(typeof drawPv.gestureSeq, 'number');
+});

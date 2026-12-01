@@ -6,8 +6,11 @@
     bakeItem,
     createCanvasTextMeasurer,
     drawBackground,
-    renderActive,
+    hiddenDiffBBox,
+    renderActiveIncremental,
     renderItems,
+    renderItemsDirty,
+    sameIdSet,
   } from '../ink/canvasRender.js';
   import { BoardSurfaceCache, requestBoardAssets } from '../ink/boardSurface.js';
   import { DEFAULT_BOARD_ID, isLightBoard } from '../ink/boardTemplates.js';
@@ -249,6 +252,12 @@
   let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '', bgReady: 0, autoInk: true, image: undefined, bgFailed: false };
   /** @type {{ x: number, y: number, w: number, h: number } | null} */
   let activeDirty = null;
+  /** @type {import('../ink/canvasRender.js').ActiveIncState | null} */
+  let incActiveState = null;
+  /** @type {HTMLCanvasElement | null} */
+  let tailBackupCanvas = null;
+  /** @type {Set<string>} */
+  let drawnHiddenSet = new Set();
   let raf = 0;
   let firstPainted = false;
   /** @type {DOMRect | { left: number, top: number }} */
@@ -274,6 +283,15 @@
     if (mosaicScratch.width !== w) mosaicScratch.width = w;
     if (mosaicScratch.height !== h) mosaicScratch.height = h;
     return mosaicScratch;
+  }
+
+  /** @param {number} w @param {number} h */
+  function createTailCanvas(w, h) {
+    if (typeof document === 'undefined') return null;
+    if (!tailBackupCanvas) tailBackupCanvas = document.createElement('canvas');
+    if (tailBackupCanvas.width < w) tailBackupCanvas.width = w;
+    if (tailBackupCanvas.height < h) tailBackupCanvas.height = h;
+    return tailBackupCanvas;
   }
 
   function schedule() {
@@ -511,16 +529,46 @@
     const hiddenChanged = e.revs.hidden !== drawn.hidden;
     const mosaicNeedsRebake = imageChanged && Boolean(image) && e.items.some((it) => it.kind === 'mosaic');
     if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged || mosaicNeedsRebake) {
-      const appendOnly =
-        !viewChanged &&
-        !bgChanged &&
-        !autoInkChanged &&
-        !hiddenChanged &&
-        !mosaicNeedsRebake &&
-        e.revs.doc === drawn.doc + 1 &&
-        e.lastChange.kind === 'append';
-      if (appendOnly && e.lastChange.kind === 'append') bakeItem(bakedCtx, e.lastChange.item, base);
-      else {
+      const canIncremental1 = !viewChanged && !bgChanged && !autoInkChanged && !mosaicNeedsRebake;
+      const eraseCommitted = Boolean(
+        canIncremental1 &&
+          docChanged &&
+          e.lastErase &&
+          e.lastErase.docRev === e.revs.doc &&
+          e.revs.doc === drawn.doc + 1 &&
+          e.hidden.size === 0 &&
+          sameIdSet(drawnHiddenSet, e.lastErase.ids),
+      );
+      if (eraseCommitted) {
+        // 지우개로 숨겨 그려진 항목이 최종 제거됨 → 1층 재그리기 0회
+      } else if (canIncremental1 && docChanged && !hiddenChanged) {
+        const pending = e.getPendingAppendsSince(drawn.doc);
+        if (pending) {
+          for (let i = 0; i < pending.length; i++) bakeItem(bakedCtx, pending[i], base);
+        } else if (
+          e.lastErase &&
+          e.lastErase.docRev === e.revs.doc &&
+          e.revs.doc === drawn.doc + 1 &&
+          e.lastErase.dirtyRect
+        ) {
+          renderItemsDirty(bakedCtx, e.items, e.lastErase.dirtyRect, { ...base, hidden: e.hidden });
+        } else {
+          const tl = viewToDoc(0, 0, e.view);
+          const br = viewToDoc(cssW || e.doc.docSize.w, cssH || e.doc.docSize.h, e.view);
+          const viewBounds = {
+            x: Math.min(tl.dx, br.dx) - 64,
+            y: Math.min(tl.dy, br.dy) - 64,
+            w: Math.abs(br.dx - tl.dx) + 128,
+            h: Math.abs(br.dy - tl.dy) + 128,
+          };
+          renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden, viewBounds });
+        }
+      } else if (canIncremental1 && hiddenChanged && !docChanged) {
+        const diffRect = hiddenDiffBBox(e.items, drawnHiddenSet, e.hidden);
+        if (diffRect) {
+          renderItemsDirty(bakedCtx, e.items, diffRect, { ...base, hidden: e.hidden });
+        }
+      } else {
         const tl = viewToDoc(0, 0, e.view);
         const br = viewToDoc(cssW || e.doc.docSize.w, cssH || e.doc.docSize.h, e.view);
         const viewBounds = {
@@ -542,8 +590,11 @@
       (imageChanged && Boolean(image) && e.tool === 'mosaic') ||
       e.revs.active !== drawn.active
     ) {
+      if (viewChanged || bgChanged || autoInkChanged || docChanged || hiddenChanged || mosaicNeedsRebake || sizeDirty) {
+        incActiveState = null;
+      }
       const pv = e.getPreview({ zeroCopyMove: true });
-      activeDirty = renderActive(
+      const activeRes = renderActiveIncremental(
         activeCtx,
         {
           items: pv.items,
@@ -554,10 +605,14 @@
           hoverBox: e.hoverBox(),
           handles: e.selection.length === 1,
         },
-        base,
+        { ...base, activeCanvas: activeEl, createTailCanvas },
         activeDirty,
+        incActiveState,
       );
+      activeDirty = activeRes.dirty;
+      incActiveState = activeRes.incState;
     }
+    drawnHiddenSet = new Set(e.hidden);
     drawn = {
       view: e.revs.view,
       doc: e.revs.doc,
@@ -1502,6 +1557,12 @@
         mosaicScratch.height = 0;
         mosaicScratch = null;
       }
+      if (tailBackupCanvas) {
+        tailBackupCanvas.width = 0;
+        tailBackupCanvas.height = 0;
+        tailBackupCanvas = null;
+      }
+      incActiveState = null;
       drawn.image = null;
       bgCtx = bakedCtx = activeCtx = null;
       surfaceCache.dispose();

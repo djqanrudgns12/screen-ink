@@ -32,7 +32,7 @@ function recorder() {
     lineCap: t.lineCap,
     font: t.font,
   });
-  for (const m of ['setTransform', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'ellipse', 'setLineDash', 'drawImage', 'save', 'restore']) {
+  for (const m of ['setTransform', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'ellipse', 'setLineDash', 'drawImage', 'save', 'restore', 'rect', 'clip']) {
     t[m] = (/** @type {any[]} */ ...a) => log.push([m, ...a]);
   }
   for (const m of ['stroke', 'fill']) t[m] = () => log.push([m, snap()]);
@@ -540,4 +540,81 @@ test('A-06: renderActive는 movedItems + moveOffset을 ctx.translate로 복제 �
   assert.ok(dirty, 'dirty rect 반환');
   assert.deepEqual(rec.calls('translate'), [['translate', 42, 25]]);
   assert.equal(rec.calls('stroke').length, 1);
+});
+
+test('A-03: renderItemsDirty는 dirty 패딩 클립 영역 내 겹치는 항목만 원래 z-order로 재그린다', async () => {
+  const mod = await import('./canvasRender.js');
+  assert.equal(typeof mod.renderItemsDirty, 'function', 'renderItemsDirty 함수가 있어야 한다');
+
+  const rec = recorder();
+  const sFar = stroke({ id: 'far', color: 'B', points: [{ x: 800, y: 800, p: 0.5, t: 0 }, { x: 900, y: 800, p: 0.5, t: 8 }] });
+  const m1 = stroke({ id: 'm1', tool: 'marker', color: 'Y', opacity: 0.38, width: 16, points: [{ x: 10, y: 10, p: 0.5, t: 0 }, { x: 80, y: 40, p: 0.5, t: 8 }] });
+  const sMid = stroke({ id: 'mid', color: 'R', points: [{ x: 30, y: 20, p: 0.5, t: 0 }, { x: 60, y: 20, p: 0.5, t: 8 }] });
+  const m2 = stroke({ id: 'm2', tool: 'marker', color: 'G', opacity: 0.38, width: 16, points: [{ x: 20, y: 30, p: 0.5, t: 0 }, { x: 90, y: 10, p: 0.5, t: 8 }] });
+
+  const drawn = mod.renderItemsDirty(
+    rec.ctx,
+    [sFar, m1, sMid, m2],
+    sMid.bbox,
+    { view: { s: 1, tx: 0, ty: 0 }, dpr: 1, canvasW: 1000, canvasH: 1000, background: 'frame', hidden: new Set(['mid']) },
+  );
+  assert.equal(drawn, 2, 'far와 hidden(mid)은 건너뛰고 겹치는 m1, m2만 그림');
+  assert.equal(rec.calls('clip').length, 1);
+  assert.equal(rec.calls('rect').length, 1);
+  const clipRect = rec.calls('rect')[0].slice(1);
+  assert.ok(clipRect[0] <= sMid.bbox.x - 4 && clipRect[1] <= sMid.bbox.y - 4, 'dirty 패딩 적용');
+  const strokeColors = rec.calls('stroke').map((c) => c[1].strokeStyle);
+  assert.deepEqual(strokeColors, [INK_COLORS.Y, INK_COLORS.G], '원래 z-order(m1 -> m2) 유지');
+});
+
+test('A-03: renderActiveIncremental은 불투명 펜만 상수 stroke()로 증분 렌더링하고 비대상 시 폴백한다', async () => {
+  const mod = await import('./canvasRender.js');
+  assert.equal(typeof mod.renderActiveIncremental, 'function', 'renderActiveIncremental 함수가 있어야 한다');
+
+  const rec = recorder();
+  const pts = [];
+  let state = null;
+  let prevDirty = null;
+  /** @type {number[]} */
+  const strokesPerStep = [];
+
+  for (let i = 0; i < 60; i++) {
+    pts.push({ x: 10 + i * 3, y: 20 + Math.sin(i * 0.3) * 10, p: 0.5, t: i * 8 });
+    const item = withBBox({
+      id: 'preview',
+      gestureSeq: 1,
+      kind: 'stroke',
+      tool: 'pen',
+      color: 'K',
+      width: 4,
+      opacity: 1,
+      dashed: false,
+      points: pts,
+    });
+    const before = rec.calls('stroke').length;
+    const res = mod.renderActiveIncremental(
+      rec.ctx,
+      { items: [item] },
+      { view: { s: 1, tx: 0, ty: 0 }, dpr: 1, canvasW: 400, canvasH: 300, background: 'frame' },
+      prevDirty,
+      state,
+    );
+    prevDirty = res.dirty;
+    state = res.incState;
+    strokesPerStep.push(rec.calls('stroke').length - before);
+  }
+  assert.ok(strokesPerStep[10] <= 2 && strokesPerStep[50] <= 2 && strokesPerStep[59] <= 2, `M과 무관한 상수 stroke(): ${strokesPerStep.slice(-5)}`);
+  assert.ok(state !== null);
+
+  // 형광펜/점선은 증분 상태 리셋(incState = null)
+  const markerRes = mod.renderActiveIncremental(
+    rec.ctx,
+    {
+      items: [withBBox({ id: 'preview', gestureSeq: 2, kind: 'stroke', tool: 'marker', color: 'Y', width: 12, opacity: 0.38, dashed: false, points: pts })],
+    },
+    { view: { s: 1, tx: 0, ty: 0 }, dpr: 1, canvasW: 400, canvasH: 300, background: 'frame' },
+    prevDirty,
+    state,
+  );
+  assert.equal(markerRes.incState, null);
 });
