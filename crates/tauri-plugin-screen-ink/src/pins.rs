@@ -547,6 +547,9 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                         }
                         // 잠금 순서(`Ink → PinStore`) 준수: Destroyed에서는 PinStore만 잠그고 Ink는 defer로 알린다.
                         WindowEvent::Destroyed if ev_store.remove_if_present(id) => {
+                            if let Some(sls) = ev_app.try_state::<crate::surfaces::SelfLayoutStore>() {
+                                sls.remove_label(&label(id));
+                            }
                             #[cfg(target_os = "macos")]
                             sync_visible_pin_windows(&ev_store, &ev_app);
                             crate::overlay::defer(&ev_app, move |app| {

@@ -243,10 +243,10 @@ pub fn resolve_cross_monitor_input(
             *last_outside = None;
             I::Down { x: rx, y: ry, button }
         }
-        I::GestureDown { x, y, button, alt, seq, gesture_id } => {
+        I::GestureDown { x, y, button, alt, shift, seq, gesture_id } => {
             let (rx, ry, _) = resolve_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);
             *last_outside = None;
-            I::GestureDown { x: rx, y: ry, button, alt, seq, gesture_id }
+            I::GestureDown { x: rx, y: ry, button, alt, shift, seq, gesture_id }
         }
         I::Up { x, y, button } => {
             let (rx, ry) = resolve_up_pt(x, y, &mut cached_cursor, last_outside, &mut actual_cursor);

@@ -1,0 +1,395 @@
+//! v3: 우리 앱 창 역할(`SurfaceRegistry`)과 비식별 자체 DOM(`SelfLayoutStore`) 어댑터.
+//!
+//! - 창 제목·텍스트·속성 문자열은 전혀 수집하지 않는다.
+//! - 잠금 순서: `Ink → PinStore / TimerStore / SelfLayoutStore` (역방향 호출 금지).
+
+use ink_app::WindowCatalog;
+use ink_domain::geometry::PhysRect;
+use ink_domain::snapshot::{RawWindow, SelfDomNode, SelfSemanticRole, SurfaceRecord, SurfaceRole, SurfaceSnapshot};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
+
+/// 웹뷰(`selfLayoutReporter.js`)가 `rAF` 1회로 푸시하는 비식별 레이아웃 박스(CSS 논리 px).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedDomBox {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub role: SelfSemanticRole,
+    #[serde(default)]
+    pub interactive: bool,
+    #[serde(default)]
+    pub split_axis: Option<u8>,
+    #[serde(default)]
+    pub depth: u8,
+    #[serde(default)]
+    pub stable_id: u32,
+}
+
+/// 창 라벨별 최신 DOM 스냅숏(물리 px로 변환 완료 + 세대 번호 + 기록 당시 창 위치·바깥 크기).
+#[derive(Clone, Debug, Default)]
+struct StoredSelfLayout {
+    geometry_rev: u64,
+    inner_origin: (i32, i32),
+    outer_size: (i32, i32),
+    nodes: Vec<SelfDomNode>,
+}
+
+/// 자체 창 비식별 DOM 레이아웃 저장소.
+#[derive(Clone, Default)]
+pub struct SelfLayoutStore {
+    inner: Arc<Mutex<HashMap<String, StoredSelfLayout>>>,
+    handle_labels: Arc<Mutex<HashMap<u64, String>>>,
+}
+
+impl SelfLayoutStore {
+    /// CSS 논리 px 박스들을 창 원점·유효 배율로 독립 반올림 물리 변환해 저장한다.
+    pub fn record(
+        &self,
+        label: &str,
+        geometry_rev: u64,
+        inner_origin: (i32, i32),
+        outer_size: (i32, i32),
+        scale: f64,
+        boxes: &[ReportedDomBox],
+    ) {
+        if outer_size.0 <= 0 || outer_size.1 <= 0 || !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let mut nodes = Vec::with_capacity(boxes.len().min(512));
+        for b in boxes.iter().take(512) {
+            if !b.x.is_finite() || !b.y.is_finite() || !b.w.is_finite() || !b.h.is_finite() || b.w <= 0.0 || b.h <= 0.0 {
+                continue;
+            }
+            let x0 = (inner_origin.0 as f64 + b.x * scale).round() as i32;
+            let y0 = (inner_origin.1 as f64 + b.y * scale).round() as i32;
+            let x1 = (inner_origin.0 as f64 + (b.x + b.w) * scale).round() as i32;
+            let y1 = (inner_origin.1 as f64 + (b.y + b.h) * scale).round() as i32;
+            let rect = PhysRect::from_edges(x0, y0, x1.max(x0 + 1), y1.max(y0 + 1));
+            if rect.w < 2 || rect.h < 2 {
+                continue;
+            }
+            nodes.push(SelfDomNode {
+                rect,
+                role: b.role,
+                interactive: b.interactive,
+                split_axis: b.split_axis,
+                depth: b.depth,
+                stable_id: b.stable_id,
+            });
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_rev = g.get(label).map(|s| s.geometry_rev).unwrap_or(0);
+        if geometry_rev >= prev_rev {
+            g.insert(label.to_string(), StoredSelfLayout { geometry_rev, inner_origin, outer_size, nodes });
+        }
+    }
+
+    pub fn remove_label(&self, label: &str) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    }
+
+    pub fn label_for_handle(&self, handle: u64) -> Option<String> {
+        self.handle_labels.lock().unwrap_or_else(|e| e.into_inner()).get(&handle).cloned()
+    }
+
+    fn record_handles(&self, pairs: Vec<(u64, String)>) {
+        let mut g = self.handle_labels.lock().unwrap_or_else(|e| e.into_inner());
+        g.clear();
+        for (h, l) in pairs {
+            g.insert(h, l);
+        }
+    }
+
+    fn root_bounds(&self, label: &str, cur_inner_origin: (i32, i32), cur_outer_size: (i32, i32)) -> Option<PhysRect> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let stored = g.get(label)?;
+        if (stored.outer_size.0 - cur_outer_size.0).abs() > 6 || (stored.outer_size.1 - cur_outer_size.1).abs() > 6 {
+            return None;
+        }
+        let dx = cur_inner_origin.0 - stored.inner_origin.0;
+        let dy = cur_inner_origin.1 - stored.inner_origin.1;
+        let r = stored.nodes.iter().find(|n| n.role == SelfSemanticRole::WindowRoot).map(|n| n.rect)?;
+        Some(PhysRect::new(r.x + dx, r.y + dy, r.w, r.h))
+    }
+
+    fn revision(&self, label: &str) -> u64 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).get(label).map(|s| s.geometry_rev).unwrap_or(0)
+    }
+
+    fn dom_for_handle(
+        &self,
+        handle: u64,
+        cur_inner_origin: Option<(i32, i32)>,
+        cur_outer_size: Option<(i32, i32)>,
+        expected_frame: PhysRect,
+    ) -> Vec<SelfDomNode> {
+        if std::env::var_os("SCREEN_INK_SELF_DOM").is_some_and(|v| v == "0") {
+            return Vec::new();
+        }
+        let Some(label) = self.label_for_handle(handle) else { return Vec::new() };
+        self.dom_for_label(&label, cur_inner_origin, cur_outer_size, expected_frame)
+    }
+
+    fn dom_for_label(
+        &self,
+        label: &str,
+        cur_inner_origin: Option<(i32, i32)>,
+        cur_outer_size: Option<(i32, i32)>,
+        expected_frame: PhysRect,
+    ) -> Vec<SelfDomNode> {
+        if std::env::var_os("SCREEN_INK_SELF_DOM").is_some_and(|v| v == "0") {
+            return Vec::new();
+        }
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stored) = g.get(label) else { return Vec::new() };
+        let root_rect = stored.nodes.iter().find(|n| n.role == SelfSemanticRole::WindowRoot).map(|n| n.rect);
+        // 실시간 창 크기가 있으면 outer_size로 대조하고(핀·타이머처럼 WindowRoot가 창보다 작을 때 안전),
+        // 없을 때만 WindowRoot 또는 stored.outer_size와 expected_frame을 비교해 리사이즈·DPI 경주 시 W+V 폴백.
+        let size_ok = if let Some((ow, oh)) = cur_outer_size {
+            (stored.outer_size.0 - ow).abs() <= 6 && (stored.outer_size.1 - oh).abs() <= 6
+        } else {
+            let ref_size = root_rect.map(|r| (r.w, r.h)).unwrap_or(stored.outer_size);
+            (ref_size.0 - expected_frame.w).abs() <= 6 && (ref_size.1 - expected_frame.h).abs() <= 6
+        };
+        if !size_ok {
+            return Vec::new();
+        }
+        let (dx, dy) = if let Some((ix, iy)) = cur_inner_origin {
+            (ix - stored.inner_origin.0, iy - stored.inner_origin.1)
+        } else if let Some(r) = root_rect {
+            (expected_frame.x - r.x, expected_frame.y - r.y)
+        } else {
+            (expected_frame.x - stored.inner_origin.0, expected_frame.y - stored.inner_origin.1)
+        };
+        if dx == 0 && dy == 0 {
+            return stored.nodes.clone();
+        }
+        stored
+            .nodes
+            .iter()
+            .map(|n| {
+                let mut m = *n;
+                m.rect = PhysRect::new(n.rect.x + dx, n.rect.y + dy, n.rect.w, n.rect.h);
+                m
+            })
+            .collect()
+    }
+}
+
+pub fn classify_label(label: &str) -> SurfaceRole {
+    if label == crate::SETTINGS {
+        SurfaceRole::UserSettings
+    } else if label == crate::UPDATE {
+        SurfaceRole::UserUpdater
+    } else if label == crate::POPOVER || label == crate::pin_toolbar::PIN_TOOLBAR {
+        SurfaceRole::TransientMenu
+    } else if label.starts_with(crate::pins::PREFIX) {
+        SurfaceRole::UserPin
+    } else if label.starts_with(crate::timer::PREFIX) {
+        SurfaceRole::UserTimer
+    } else {
+        SurfaceRole::CaptureInfra
+    }
+}
+
+fn native_handle<R: Runtime>(win: &WebviewWindow<R>) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        win.hwnd().ok().map(|h| h.0 as usize as u64)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        win.ns_window()
+            .ok()
+            .and_then(ink_platform_macos::window::window_number)
+            .map(|id| id as u64)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = win;
+        None
+    }
+}
+
+/// macOS `SCContentFilter(exceptingWindows:)`용 사용자 앱 창(`UserSettings`·`UserUpdater` 등) ID 동기화.
+#[cfg(target_os = "macos")]
+pub fn sync_macos_app_surfaces<R: Runtime>(app: &AppHandle<R>) {
+    let mut ids = Vec::new();
+    for (label, win) in app.webview_windows() {
+        let role = classify_label(&label);
+        if !matches!(role, SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu) {
+            continue;
+        }
+        if !win.is_visible().unwrap_or(false) {
+            continue;
+        }
+        if let Ok(ns) = win.ns_window() {
+            if let Some(wid) = ink_platform_macos::window::window_number(ns) {
+                ids.push(wid);
+            }
+        }
+    }
+    ink_platform_macos::capture::set_app_surface_windows(ids);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
+pub fn sync_macos_app_surfaces<R: Runtime>(_app: &AppHandle<R>) {}
+
+/// 플랫폼 `WindowCatalog`에 우리 앱 창 역할·실체 경계·비식별 DOM을 얹은 래퍼.
+pub struct TauriWindowCatalog<R: Runtime> {
+    app: AppHandle<R>,
+    inner: Box<dyn WindowCatalog>,
+    store: SelfLayoutStore,
+}
+
+impl<R: Runtime> TauriWindowCatalog<R> {
+    pub fn new(app: AppHandle<R>, inner: Box<dyn WindowCatalog>, store: SelfLayoutStore) -> Self {
+        Self { app, inner, store }
+    }
+}
+
+impl<R: Runtime> WindowCatalog for TauriWindowCatalog<R> {
+    fn windows(&self) -> Vec<RawWindow> {
+        self.inner.windows()
+    }
+
+    fn children(&self, window: u64) -> Vec<PhysRect> {
+        self.inner.children(window)
+    }
+
+    fn surfaces(&self) -> SurfaceSnapshot {
+        #[cfg(target_os = "macos")]
+        sync_macos_app_surfaces(&self.app);
+
+        let pin_store = self.app.try_state::<crate::pins::PinStore>();
+        let timer_store = self.app.try_state::<crate::timer::TimerStore>();
+        let mut records = Vec::new();
+        let mut handle_pairs = Vec::new();
+        for (label, win) in self.app.webview_windows() {
+            let Some(handle) = native_handle(&win) else { continue };
+            let role = classify_label(&label);
+            let outer_size = win.outer_size().map(|s| (s.width as i32, s.height as i32)).unwrap_or((0, 0));
+            let inner_origin = win
+                .inner_position()
+                .or_else(|_| win.outer_position())
+                .map(|p| (p.x, p.y))
+                .unwrap_or((0, 0));
+            let (effective_exclude, content_bounds) = match role {
+                SurfaceRole::UserPin => {
+                    let id = label.strip_prefix(crate::pins::PREFIX).and_then(|s| s.parse::<u64>().ok());
+                    let pin = id.and_then(|i| pin_store.as_ref().and_then(|ps| ps.get(i)));
+                    let ex = pin.as_ref().map_or(true, |e| !e.visible);
+                    let cb = self
+                        .store
+                        .root_bounds(&label, inner_origin, outer_size)
+                        .or_else(|| pin.map(|e| e.rect));
+                    (ex, cb)
+                }
+                SurfaceRole::UserTimer => {
+                    let ex = timer_store
+                        .as_ref()
+                        .is_some_and(|ts| ts.effective_exclude(&label));
+                    let cb = self.store.root_bounds(&label, inner_origin, outer_size);
+                    (ex, cb)
+                }
+                SurfaceRole::CaptureInfra => (true, None),
+                SurfaceRole::UserSettings | SurfaceRole::UserUpdater | SurfaceRole::TransientMenu => {
+                    let visible = win.is_visible().unwrap_or(false);
+                    (!visible, self.store.root_bounds(&label, inner_origin, outer_size))
+                }
+            };
+            handle_pairs.push((handle, label.clone()));
+            records.push(SurfaceRecord {
+                handle,
+                label,
+                role,
+                content_bounds,
+                effective_exclude,
+                geometry_rev: self.store.revision(&handle_pairs.last().expect("pushed").1),
+            });
+        }
+        self.store.record_handles(handle_pairs);
+        SurfaceSnapshot { records }
+    }
+
+    fn self_dom(&self, window: u64, expected_frame: PhysRect) -> Vec<SelfDomNode> {
+        let label = self.store.label_for_handle(window);
+        let win = label.as_deref().and_then(|l| self.app.get_webview_window(l));
+        let cur_inner_origin = win
+            .as_ref()
+            .and_then(|w| w.inner_position().or_else(|_| w.outer_position()).ok())
+            .map(|p| (p.x, p.y));
+        let cur_outer_size = win
+            .as_ref()
+            .and_then(|w| w.outer_size().ok())
+            .map(|s| (s.width as i32, s.height as i32));
+        self.store
+            .dom_for_handle(window, cur_inner_origin, cur_outer_size, expected_frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_item(x: f64, y: f64, w: f64, h: f64, role: SelfSemanticRole) -> ReportedDomBox {
+        ReportedDomBox { x, y, w, h, role, interactive: false, split_axis: None, depth: 0, stable_id: 1 }
+    }
+
+    #[test]
+    fn self_layout_창_이동_후에도_현재_창_위치에_맞춰_좌표를_평행이동한다() {
+        let store = SelfLayoutStore::default();
+        store.record(
+            "ink-settings",
+            1,
+            (100, 100),
+            (980, 680),
+            1.5,
+            &[
+                box_item(0.0, 0.0, 653.3, 453.3, SelfSemanticRole::WindowRoot),
+                box_item(16.0, 16.0, 140.0, 420.0, SelfSemanticRole::SidebarPanel),
+            ],
+        );
+        store.record_handles(vec![(42, "ink-settings".into())]);
+
+        let moved_root = store.root_bounds("ink-settings", (400, 220), (980, 680)).unwrap();
+        assert_eq!(moved_root.x, 400);
+        assert_eq!(moved_root.y, 220);
+
+        let moved_nodes = store.dom_for_handle(42, Some((400, 220)), Some((980, 680)), moved_root);
+        assert_eq!(moved_nodes.len(), 2);
+        assert_eq!(moved_nodes[1].rect.x, 424);
+        assert_eq!(moved_nodes[1].rect.y, 244);
+    }
+
+    #[test]
+    fn self_layout_핀_투명_외곽창이_내용보다_커도_outer_size로_정상_매칭한다() {
+        let store = SelfLayoutStore::default();
+        store.record(
+            "ink-pin-1",
+            1,
+            (200, 150),
+            (368, 288),
+            1.0,
+            &[
+                box_item(24.0, 24.0, 320.0, 240.0, SelfSemanticRole::WindowRoot),
+                box_item(40.0, 220.0, 80.0, 28.0, SelfSemanticRole::InteractiveControl),
+            ],
+        );
+        store.record_handles(vec![(77, "ink-pin-1".into())]);
+
+        // filter_windows_with_surfaces가 창 사각형을 WindowRoot(320x240)로 줄인 경우
+        let content_bounds = store.root_bounds("ink-pin-1", (200, 150), (368, 288)).unwrap();
+        assert_eq!(content_bounds, PhysRect::new(224, 174, 320, 240));
+
+        let dom = store.dom_for_handle(77, Some((200, 150)), Some((368, 288)), content_bounds);
+        assert_eq!(dom.len(), 2);
+        assert_eq!(dom[1].rect, PhysRect::new(240, 370, 80, 28));
+    }
+}

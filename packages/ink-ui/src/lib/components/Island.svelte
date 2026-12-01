@@ -197,7 +197,7 @@
   let boardMeta = $derived(variant === 'board' ? formatBoardIslandMeta({ text, detail, value }) : null);
   let hasSecondLine = $derived(showHints && Array.isArray(hints) && hints.length > 0);
   let hasThumb = $derived(Boolean(thumbnail || (thumbUrl && !thumbFailed)));
-  let pathItems = $derived(formatCapturePath(path, level));
+  let pathItems = $derived(formatCapturePath(path, level, { lang: locale.lang }));
   let isResultCard = $derived(variant === 'result' && Boolean(detail));
   let chipHex = $derived(chip ? (extractHexColor(chip.hex) ?? extractHexColor(chip.label)) : null);
   let omitButtonKeys = $derived(

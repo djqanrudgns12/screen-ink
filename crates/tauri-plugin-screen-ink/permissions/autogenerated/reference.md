@@ -64,6 +64,7 @@ screen-ink 창(팝오버·설정·섬)이 InkClient 명령을 모두 쓸 수 있
 - `allow-timer-claim-audio`
 - `allow-save-last-with`
 - `allow-set-capture-toast-focusable`
+- `allow-report-self-layout`
 
 ## Permission Table
 
@@ -1110,6 +1111,32 @@ Enables the preview_shortcut command without any pre-configured scope.
 <td>
 
 Denies the preview_shortcut command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:allow-report-self-layout`
+
+</td>
+<td>
+
+Enables the report_self_layout command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`screen-ink:deny-report-self-layout`
+
+</td>
+<td>
+
+Denies the report_self_layout command without any pre-configured scope.
 
 </td>
 </tr>

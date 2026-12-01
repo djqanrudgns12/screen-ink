@@ -41,6 +41,10 @@ struct TimerStoreInner {
 pub struct TimerStore(Arc<Mutex<TimerStoreInner>>);
 
 impl TimerStore {
+    pub fn effective_exclude(&self, label: &str) -> bool {
+        self.lock().entries.get(label).is_some_and(|e| e.effective_exclude)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, TimerStoreInner> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -366,6 +370,9 @@ fn open_new_on_main<R: Runtime>(app: &AppHandle<R>) {
                     }
                 }
                 WindowEvent::Destroyed => {
+                    if let Some(sls) = app_ev.try_state::<crate::surfaces::SelfLayoutStore>() {
+                        sls.remove_label(&lbl_ev);
+                    }
                     let next_owner = store_ev.remove(&lbl_ev);
                     sync_platform_capture_lists(&store_ev);
                     emit_to_all_timers(&app_ev, EVT_AUDIO_OWNER, serde_json::json!({ "owner": next_owner }));

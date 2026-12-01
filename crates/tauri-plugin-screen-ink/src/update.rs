@@ -470,6 +470,10 @@ pub(super) fn open_window_with_focus<R: Runtime>(
                         // 다운로드 중 닫기(X/Esc) 시에도 백그라운드 작업이 끊기지 않도록 숨김 처리하고 스케줄러에 알린다.
                         api.prevent_close();
                         hide_window(win_ref.app_handle());
+                    } else if matches!(e, WindowEvent::Destroyed) {
+                        if let Some(sls) = win_ref.app_handle().try_state::<crate::surfaces::SelfLayoutStore>() {
+                            sls.remove_label(crate::UPDATE);
+                        }
                     }
                 });
                 let shown = show_update_window(&w, focus);

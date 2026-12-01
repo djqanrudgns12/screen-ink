@@ -105,6 +105,14 @@ pub trait WindowCatalog: Send + Sync {
     fn children(&self, _window: u64) -> Vec<ink_domain::geometry::PhysRect> {
         Vec::new()
     }
+    /// v3: 우리 앱 창 역할·실체 경계 스냅숏(없으면 빈 스냅숏 → 기존 `own_pid` 배제와 동일).
+    fn surfaces(&self) -> ink_domain::snapshot::SurfaceSnapshot {
+        ink_domain::snapshot::SurfaceSnapshot::default()
+    }
+    /// v3: 우리 앱 창 비식별 DOM 구조 스냅숏(`expected_frame` 크기 불일치 시 빈 목록 반환).
+    fn self_dom(&self, _window: u64, _expected_frame: ink_domain::geometry::PhysRect) -> Vec<ink_domain::snapshot::SelfDomNode> {
+        Vec::new()
+    }
 }
 
 /// 모니터 배치·배율·커서(03 §3 `MonitorProbe`).
@@ -159,6 +167,15 @@ pub trait VisionSource: Send {
     /// 가림 인지판(R2-CAP-2): 앞 창(`occluders`) 경계 ±2 px에 붙은 V 후보는 뺀다. 기본 = 가림 모름.
     fn query_occluded(&self, p: PhysPoint, _occluders: &[ink_domain::geometry::PhysRect]) -> Vec<ink_domain::recog::VisionCand> {
         self.query(p)
+    }
+    /// 가림 인지판 + 창 힌트(`window`) 기반 XY-Cut 분할 포함 V 후보 탐색.
+    fn query_in_window_occluded(
+        &self,
+        p: PhysPoint,
+        _window: Option<ink_domain::geometry::PhysRect>,
+        occluders: &[ink_domain::geometry::PhysRect],
+    ) -> Vec<ink_domain::recog::VisionCand> {
+        self.query_occluded(p, occluders)
     }
     /// 가림 인지판 지지율 — 앞 창 경계에 붙은 변은 지지로 치지 않는다.
     fn support_occluded(&self, r: ink_domain::geometry::PhysRect, _occluders: &[ink_domain::geometry::PhysRect]) -> Option<f32> {

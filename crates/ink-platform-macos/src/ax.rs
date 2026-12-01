@@ -290,7 +290,8 @@ impl AxIndex {
                     log::info!("ax index skipped: accessibility not granted");
                 }
                 let found = match (trusted, crate::windows::owner_and_bounds(job.window as u32)) {
-                    (true, Some((pid, cg))) => index_window(&attrs, &crate::space(), pid, cg),
+                    // 자기 프로세스 창(own_pid)은 AX 질의 0회로 차단
+                    (true, Some((pid, cg))) if pid as u32 != std::process::id() => index_window(&attrs, &crate::space(), pid, cg),
                     _ => Vec::new(),
                 };
                 let took = t.elapsed().as_secs_f64() * 1000.0;

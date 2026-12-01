@@ -8,7 +8,7 @@ use crate::state::{CaptureToastSource, IslandEvent, IslandHint, IslandKind};
 use ink_domain::geometry::{MonitorLayout, PhysRect};
 use ink_domain::settings::ExcludedApp;
 use ink_domain::shortcuts::{spoken_for, to_accelerator, Platform};
-use ink_domain::snapshot::{filter_windows, CaptureKind, Snapshot};
+use ink_domain::snapshot::{filter_windows_with_surfaces, CaptureKind, Snapshot};
 
 /// 지연 캡처: 서비스 시계로 끝나는 때와 섬에 보인 남은 초.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,8 +103,9 @@ impl InkService {
         };
         self.cap.cursor = self.ports.screen.cursor_sprite();
         let raw = self.ports.windows.windows();
+        let surfaces = self.ports.windows.surfaces();
         let excluded: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-        let windows = filter_windows(&raw, &layout, std::process::id(), &excluded);
+        let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &excluded, &surfaces, false);
         let cursor = self.ports.monitors.cursor();
         self.session_seq += 1;
         self.snapshot = Some(Snapshot { id: self.session_seq, kind: CaptureKind::Region, layout, windows, cursor });
@@ -182,7 +183,8 @@ impl InkService {
             self.rec.delay = None;
             self.release_delay_esc();
             self.island(IslandEvent::new(IslandKind::End, ""));
-            self.start_capture(CaptureKind::Region);
+            // 지연 촬영 만료(Alt+F1) 시에는 열려 있는 TransientMenu(ink-popover 등)도 함께 캡처 허용
+            self.start_capture_with(CaptureKind::Region, true);
             return;
         }
         let left = (d.due_ms - now).div_ceil(1000) as u32;

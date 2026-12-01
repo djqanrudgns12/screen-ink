@@ -20,6 +20,17 @@ const FLAT_STEP_NOISE_MAX: u8 = 2;
 const PARALLEL_MIN_PIXELS: usize = 1_000_000;
 
 /// 한 행(또는 한 열) 위의 곧은 경계 구간 `[start, end)`(ROI 내부 좌표).
+/// `SCREEN_INK_VISION_V3=0`이면 v3 약경계·보더 스냅·XY-Cut·타일을 끄고 v2 순수 픽셀 동작으로 되돌린다.
+#[inline]
+pub(crate) fn vision_v3_enabled() -> bool {
+    !std::env::var_os("SCREEN_INK_VISION_V3").is_some_and(|v| v == "0")
+}
+
+const WEAK_STEP_MIN: i32 = 4;
+const WEAK_CHROMA_MIN: i32 = 10;
+const WEAK_MIN_LEN: usize = 24;
+const WEAK_MAX_GAP: usize = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Seg {
     pub start: u16,
@@ -52,6 +63,14 @@ pub(crate) struct PrepData {
     pub v_col_offsets: Vec<u32>,
     /// 조각이 하나 이상 있는 균열 열 `lx`(오름차순).
     pub v_nonempty_xs: Vec<i32>,
+    /// v3 행별 약경계 가로 조각(CSR) — 강경계(`GRAD_THRESHOLD=24`)를 대체하지 않고 보완.
+    pub weak_h_segs: Vec<Seg>,
+    pub weak_h_row_offsets: Vec<u32>,
+    pub weak_h_nonempty_ys: Vec<i32>,
+    /// v3 열별 약경계 세로 조각(CSR).
+    pub weak_v_segs: Vec<Seg>,
+    pub weak_v_col_offsets: Vec<u32>,
+    pub weak_v_nonempty_xs: Vec<i32>,
 }
 
 impl PrepData {
@@ -72,6 +91,12 @@ impl PrepData {
             v_segs: Vec::new(),
             v_col_offsets: Vec::new(),
             v_nonempty_xs: Vec::new(),
+            weak_h_segs: Vec::new(),
+            weak_h_row_offsets: Vec::new(),
+            weak_h_nonempty_ys: Vec::new(),
+            weak_v_segs: Vec::new(),
+            weak_v_col_offsets: Vec::new(),
+            weak_v_nonempty_xs: Vec::new(),
         }
     }
 
@@ -138,6 +163,74 @@ impl PrepData {
         let s = self.v_col_offsets[idx] as usize;
         let e = self.v_col_offsets[idx + 1] as usize;
         &self.v_segs[s..e]
+    }
+
+    #[inline]
+    pub(crate) fn weak_h_row_segs(&self, ly: i32) -> &[Seg] {
+        if ly < 0 || ly > self.rh as i32 || self.weak_h_row_offsets.is_empty() {
+            return &[];
+        }
+        let idx = ly as usize;
+        let s = self.weak_h_row_offsets[idx] as usize;
+        let e = self.weak_h_row_offsets[idx + 1] as usize;
+        &self.weak_h_segs[s..e]
+    }
+
+    #[inline]
+    pub(crate) fn weak_v_col_segs(&self, lx: i32) -> &[Seg] {
+        if lx < 0 || lx > self.rw as i32 || self.weak_v_col_offsets.is_empty() {
+            return &[];
+        }
+        let idx = lx as usize;
+        let s = self.weak_v_col_offsets[idx] as usize;
+        let e = self.weak_v_col_offsets[idx + 1] as usize;
+        &self.weak_v_segs[s..e]
+    }
+
+    #[inline]
+    pub(crate) fn weak_h_edge_count(&self, ly: i32, lx0: i32, lx1: i32) -> u32 {
+        let a = lx0.max(0);
+        let b = lx1.min(self.rw as i32);
+        if b <= a {
+            return 0;
+        }
+        let mut sum = 0u32;
+        for s in self.weak_h_row_segs(ly) {
+            let lo = a.max(s.start as i32);
+            let hi = b.min(s.end as i32);
+            if hi > lo {
+                sum += (hi - lo) as u32;
+            }
+        }
+        sum
+    }
+
+    #[inline]
+    pub(crate) fn weak_v_edge_count(&self, lx: i32, ly0: i32, ly1: i32) -> u32 {
+        let a = ly0.max(0);
+        let b = ly1.min(self.rh as i32);
+        if b <= a {
+            return 0;
+        }
+        let mut sum = 0u32;
+        for s in self.weak_v_col_segs(lx) {
+            let lo = a.max(s.start as i32);
+            let hi = b.min(s.end as i32);
+            if hi > lo {
+                sum += (hi - lo) as u32;
+            }
+        }
+        sum
+    }
+
+    #[inline]
+    pub(crate) fn any_h_edge_count(&self, ly: i32, lx0: i32, lx1: i32) -> u32 {
+        self.h_edge_count(ly, lx0, lx1).max(self.weak_h_edge_count(ly, lx0, lx1))
+    }
+
+    #[inline]
+    pub(crate) fn any_v_edge_count(&self, lx: i32, ly0: i32, ly1: i32) -> u32 {
+        self.v_edge_count(lx, ly0, ly1).max(self.weak_v_edge_count(lx, ly0, ly1))
     }
 }
 
@@ -716,6 +809,13 @@ fn analyze_pixels(
         }
     }
 
+    let (weak_h_segs, weak_h_row_offsets, weak_h_nonempty_ys, weak_v_segs, weak_v_col_offsets, weak_v_nonempty_xs) =
+        if vision_v3_enabled() && rw_u >= WEAK_MIN_LEN && rh_u >= WEAK_MIN_LEN {
+            extract_weak_csrs(&roi_bgra, rw_u, rh_u)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
+
     PrepData {
         full_w: w,
         full_h: h,
@@ -732,5 +832,413 @@ fn analyze_pixels(
         v_segs,
         v_col_offsets,
         v_nonempty_xs,
+        weak_h_segs,
+        weak_h_row_offsets,
+        weak_h_nonempty_ys,
+        weak_v_segs,
+        weak_v_col_offsets,
+        weak_v_nonempty_xs,
     }
+}
+
+struct WeakCsrResult {
+    segs: Vec<Seg>,
+    offsets: Vec<u32>,
+    nonempty: Vec<i32>,
+}
+
+fn luma_at(px: &[u8]) -> u8 {
+    ((px[2] as u16 * 77 + px[1] as u16 * 150 + px[0] as u16 * 29) >> 8) as u8
+}
+
+#[inline]
+fn chroma_max_diff(a: &[u8], b: &[u8]) -> i32 {
+    let db = (a[0] as i32 - b[0] as i32).abs();
+    let dg = (a[1] as i32 - b[1] as i32).abs();
+    let dr = (a[2] as i32 - b[2] as i32).abs();
+    db.max(dg).max(dr)
+}
+
+#[inline]
+fn is_bordered_outer_edge<F: Fn(usize) -> usize>(ybuf: &[u8], base: F, coord: usize, limit: usize) -> bool {
+    let is_extremum = |a1: i32, a2: i32, b: i32, c1: i32, c2: i32| {
+        (a2 - a1).abs() <= 3
+            && (c1 - c2).abs() <= 3
+            && ((a1.min(c1) - b) >= WEAK_STEP_MIN || (b - a1.max(c1)) >= WEAK_STEP_MIN)
+    };
+    if coord >= 2 && coord + 2 < limit {
+        let a2 = ybuf[base(coord - 2)] as i32;
+        let a1 = ybuf[base(coord - 1)] as i32;
+        let b = ybuf[base(coord)] as i32;
+        let c1 = ybuf[base(coord + 1)] as i32;
+        let c2 = ybuf[base(coord + 2)] as i32;
+        if is_extremum(a1, a2, b, c1, c2) {
+            return true;
+        }
+    }
+    if coord >= 3 && coord + 1 < limit {
+        let c2 = ybuf[base(coord - 3)] as i32;
+        let c1 = ybuf[base(coord - 2)] as i32;
+        let b = ybuf[base(coord - 1)] as i32;
+        let a1 = ybuf[base(coord)] as i32;
+        let a2 = ybuf[base(coord + 1)] as i32;
+        if is_extremum(a1, a2, b, c1, c2) {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
+fn is_weak_boundary_sample(
+    ybuf: &[u8],
+    bgra: &[u8],
+    rw: usize,
+    rh: usize,
+    x: usize,
+    y: usize,
+    horizontal: bool,
+) -> (bool, bool) {
+    // 반환: (cand_hit, is_hairline)
+    if horizontal {
+        let base = |yy: usize| yy * rw + x;
+        let ym1 = ybuf[base(y - 1)] as i32;
+        let y0 = ybuf[base(y)] as i32;
+        let dy = (ym1 - y0).abs();
+        if dy < WEAK_STEP_MIN {
+            let p_m1 = &bgra[base(y - 1) * 4..base(y - 1) * 4 + 4];
+            let p_0 = &bgra[base(y) * 4..base(y) * 4 + 4];
+            if chroma_max_diff(p_m1, p_0) < WEAK_CHROMA_MIN {
+                return (false, false);
+            }
+            let p_m2 = &bgra[base(y - 2) * 4..base(y - 2) * 4 + 4];
+            let p_p1 = &bgra[base(y + 1) * 4..base(y + 1) * 4 + 4];
+            return (chroma_max_diff(p_m2, p_m1) <= 3 && chroma_max_diff(p_0, p_p1) <= 3, false);
+        }
+        let ym2 = ybuf[base(y - 2)] as i32;
+        let yp1 = ybuf[base(y + 1)] as i32;
+        // 1) Hairline ridge/valley w=1..3 (양옆 배경 일치 + 피크 대비 ≥ 4)
+        for w_line in 1..=3usize {
+            if y + w_line < rh {
+                let ya = ym1;
+                let yb = ybuf[base(y + w_line)] as i32;
+                if (ya - yb).abs() <= 3 && (ym2 - ya).abs() <= 3 {
+                    let avg = (ya + yb) / 2;
+                    let mut peak = 0i32;
+                    for k in 0..w_line {
+                        peak = peak.max((ybuf[base(y + k)] as i32 - avg).abs());
+                    }
+                    if peak >= WEAK_STEP_MIN {
+                        return (true, true);
+                    }
+                }
+            }
+        }
+        // 1b) 비대칭 1px 테두리 외벽(BorderedOuterEdge: 배경 ≠ 채움 사이 1px 외곽선)
+        if is_bordered_outer_edge(ybuf, base, y, rh) {
+            return (true, true);
+        }
+        // 2) WeakStep (양옆 평탄 2px + ΔY ∈ [4, 23])
+        if (WEAK_STEP_MIN..GRAD_THRESHOLD as i32).contains(&dy) && (ym2 - ym1).abs() <= 2 && (y0 - yp1).abs() <= 2 {
+            return (true, false);
+        }
+        (false, false)
+    } else {
+        let base = |xx: usize| y * rw + xx;
+        let xm1 = ybuf[base(x - 1)] as i32;
+        let x0 = ybuf[base(x)] as i32;
+        let dy = (xm1 - x0).abs();
+        if dy < WEAK_STEP_MIN {
+            let p_m1 = &bgra[base(x - 1) * 4..base(x - 1) * 4 + 4];
+            let p_0 = &bgra[base(x) * 4..base(x) * 4 + 4];
+            if chroma_max_diff(p_m1, p_0) < WEAK_CHROMA_MIN {
+                return (false, false);
+            }
+            let p_m2 = &bgra[base(x - 2) * 4..base(x - 2) * 4 + 4];
+            let p_p1 = &bgra[base(x + 1) * 4..base(x + 1) * 4 + 4];
+            return (chroma_max_diff(p_m2, p_m1) <= 3 && chroma_max_diff(p_0, p_p1) <= 3, false);
+        }
+        let xm2 = ybuf[base(x - 2)] as i32;
+        let xp1 = ybuf[base(x + 1)] as i32;
+        for w_line in 1..=3usize {
+            if x + w_line < rw {
+                let ya = xm1;
+                let yb = ybuf[base(x + w_line)] as i32;
+                if (ya - yb).abs() <= 3 && (xm2 - ya).abs() <= 3 {
+                    let avg = (ya + yb) / 2;
+                    let mut peak = 0i32;
+                    for k in 0..w_line {
+                        peak = peak.max((ybuf[base(x + k)] as i32 - avg).abs());
+                    }
+                    if peak >= WEAK_STEP_MIN {
+                        return (true, true);
+                    }
+                }
+            }
+        }
+        if is_bordered_outer_edge(ybuf, base, x, rw) {
+            return (true, true);
+        }
+        if (WEAK_STEP_MIN..GRAD_THRESHOLD as i32).contains(&dy) && (xm2 - xm1).abs() <= 2 && (x0 - xp1).abs() <= 2 {
+            return (true, false);
+        }
+        (false, false)
+    }
+}
+
+/// 법선 ±8px 단조 계단 기각(그림자 램프·8bit 그라데이션) & 7/8 접선 점유·지역 잡음 문턱 검증.
+#[allow(clippy::too_many_arguments)]
+fn validate_weak_run(
+    ybuf: &[u8],
+    bgra: &[u8],
+    rw: usize,
+    rh: usize,
+    coord: usize,
+    start: usize,
+    end: usize,
+    hits: usize,
+    hairline_hits: usize,
+    horizontal: bool,
+) -> bool {
+    let len = end.saturating_sub(start);
+    if len < WEAK_MIN_LEN || hits * 8 < len * 7 {
+        return false;
+    }
+    let mostly_hairline = hairline_hits * 2 >= hits;
+    let stations = 5usize;
+    let mut pass = 0usize;
+    for k in 0..stations {
+        let t = start + ((k * 2 + 1) * len) / (stations * 2);
+        let (x, y) = if horizontal { (t, coord) } else { (coord, t) };
+        let val = |off: isize| -> i32 {
+            if horizontal {
+                let yy = (y as isize + off).clamp(0, rh as isize - 1) as usize;
+                ybuf[yy * rw + x] as i32
+            } else {
+                let xx = (x as isize + off).clamp(0, rw as isize - 1) as usize;
+                ybuf[y * rw + xx] as i32
+            }
+        };
+        // 접선 ±1px 국소 잡음 바닥 σ → 적응 문턱 T = max(4, 3σ + 2)
+        let sigma = if horizontal {
+            let xl = x.saturating_sub(1);
+            let xr = (x + 1).min(rw - 1);
+            let s1 = (ybuf[(y - 1) * rw + x] as i32 - ybuf[(y - 1) * rw + xl] as i32).abs();
+            let s2 = (ybuf[(y - 1) * rw + x] as i32 - ybuf[(y - 1) * rw + xr] as i32).abs();
+            let s3 = (ybuf[y * rw + x] as i32 - ybuf[y * rw + xl] as i32).abs();
+            let s4 = (ybuf[y * rw + x] as i32 - ybuf[y * rw + xr] as i32).abs();
+            s1.max(s2).max(s3).max(s4)
+        } else {
+            let yt = y.saturating_sub(1);
+            let yb = (y + 1).min(rh - 1);
+            let s1 = (ybuf[y * rw + x - 1] as i32 - ybuf[yt * rw + x - 1] as i32).abs();
+            let s2 = (ybuf[y * rw + x - 1] as i32 - ybuf[yb * rw + x - 1] as i32).abs();
+            let s3 = (ybuf[y * rw + x] as i32 - ybuf[yt * rw + x] as i32).abs();
+            let s4 = (ybuf[y * rw + x] as i32 - ybuf[yb * rw + x] as i32).abs();
+            s1.max(s2).max(s3).max(s4)
+        };
+        let t_thresh = (3 * sigma + 2).max(WEAK_STEP_MIN);
+        let step_dy = (val(-1) - val(0)).abs();
+        let chroma_ok = {
+            let idx_a = if horizontal { (y - 1) * rw + x } else { y * rw + (x - 1) } * 4;
+            let idx_b = (y * rw + x) * 4;
+            chroma_max_diff(&bgra[idx_a..idx_a + 4], &bgra[idx_b..idx_b + 4]) >= WEAK_CHROMA_MIN
+        };
+        let amp_ok = mostly_hairline || chroma_ok || step_dy >= t_thresh;
+        if !amp_ok {
+            continue;
+        }
+        if !mostly_hairline && !chroma_ok {
+            // 법선 ±8px 단조 계단 기각(Monotonic Staircase Veto) + ClearType 획 진동 기각
+            let mut pos = 0usize;
+            let mut neg = 0usize;
+            let mut sum_abs = 0i32;
+            let mut max_abs = 0i32;
+            let mut prev_sign = 0i32;
+            let mut reversals = 0usize;
+            for d in -8isize..8isize {
+                let diff = val(d + 1) - val(d);
+                let ad = diff.abs();
+                sum_abs += ad;
+                max_abs = max_abs.max(ad);
+                if diff > 0 {
+                    pos += 1;
+                    if prev_sign < 0 && (-5..=5).contains(&d) && ad >= 6 {
+                        reversals += 1;
+                    }
+                    prev_sign = 1;
+                } else if diff < 0 {
+                    neg += 1;
+                    if prev_sign > 0 && (-5..=5).contains(&d) && ad >= 6 {
+                        reversals += 1;
+                    }
+                    prev_sign = -1;
+                }
+            }
+            let dominant = pos.max(neg);
+            let monotonic_ramp = dominant >= 10 && sum_abs > 0 && (max_abs * 5 < sum_abs * 2);
+            let cleartype_text = reversals >= 4;
+            if monotonic_ramp || cleartype_text {
+                continue;
+            }
+        }
+        pass += 1;
+    }
+    pass * 8 >= stations * 5
+}
+
+fn scan_weak_h_band(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, ys: usize, ye: usize) -> Vec<(usize, Seg)> {
+    let mut out = Vec::new();
+    let y_lo = ys.max(2);
+    let y_hi = ye.min(rh.saturating_sub(2));
+    for y in y_lo..y_hi {
+        let mut start = usize::MAX;
+        let mut end = 0usize;
+        let mut hits = 0usize;
+        let mut hair_hits = 0usize;
+        for x in 2..rw.saturating_sub(2) {
+            let (hit, hair) = is_weak_boundary_sample(ybuf, bgra, rw, rh, x, y, true);
+            if hit {
+                if start == usize::MAX {
+                    start = x;
+                    end = x + 1;
+                    hits = 1;
+                    hair_hits = usize::from(hair);
+                } else if x - end <= WEAK_MAX_GAP {
+                    end = x + 1;
+                    hits += 1;
+                    hair_hits += usize::from(hair);
+                } else {
+                    if validate_weak_run(ybuf, bgra, rw, rh, y, start, end, hits, hair_hits, true) {
+                        out.push((y, Seg { start: start as u16, end: end as u16 }));
+                    }
+                    start = x;
+                    end = x + 1;
+                    hits = 1;
+                    hair_hits = usize::from(hair);
+                }
+            }
+        }
+        if start != usize::MAX && validate_weak_run(ybuf, bgra, rw, rh, y, start, end, hits, hair_hits, true) {
+            out.push((y, Seg { start: start as u16, end: end as u16 }));
+        }
+    }
+    out
+}
+
+fn scan_weak_v_band(ybuf: &[u8], bgra: &[u8], rw: usize, rh: usize, xs: usize, xe: usize) -> Vec<(usize, Seg)> {
+    let mut out = Vec::new();
+    let x_lo = xs.max(2);
+    let x_hi = xe.min(rw.saturating_sub(2));
+    for x in x_lo..x_hi {
+        let mut start = usize::MAX;
+        let mut end = 0usize;
+        let mut hits = 0usize;
+        let mut hair_hits = 0usize;
+        for y in 2..rh.saturating_sub(2) {
+            let (hit, hair) = is_weak_boundary_sample(ybuf, bgra, rw, rh, x, y, false);
+            if hit {
+                if start == usize::MAX {
+                    start = y;
+                    end = y + 1;
+                    hits = 1;
+                    hair_hits = usize::from(hair);
+                } else if y - end <= WEAK_MAX_GAP {
+                    end = y + 1;
+                    hits += 1;
+                    hair_hits += usize::from(hair);
+                } else {
+                    if validate_weak_run(ybuf, bgra, rw, rh, x, start, end, hits, hair_hits, false) {
+                        out.push((x, Seg { start: start as u16, end: end as u16 }));
+                    }
+                    start = y;
+                    end = y + 1;
+                    hits = 1;
+                    hair_hits = usize::from(hair);
+                }
+            }
+        }
+        if start != usize::MAX && validate_weak_run(ybuf, bgra, rw, rh, x, start, end, hits, hair_hits, false) {
+            out.push((x, Seg { start: start as u16, end: end as u16 }));
+        }
+    }
+    out
+}
+
+fn pack_csr(items: Vec<(usize, Seg)>, axis_len: usize) -> WeakCsrResult {
+    let mut counts = vec![0u32; axis_len + 1];
+    for &(k, _) in &items {
+        if k <= axis_len {
+            counts[k] += 1;
+        }
+    }
+    let mut offsets = vec![0u32; axis_len + 2];
+    let mut nonempty = Vec::new();
+    let mut cur = 0u32;
+    for k in 0..=axis_len {
+        offsets[k] = cur;
+        if counts[k] > 0 {
+            nonempty.push(k as i32);
+            cur += counts[k];
+        }
+    }
+    offsets[axis_len + 1] = cur;
+    let mut segs = vec![Seg { start: 0, end: 0 }; cur as usize];
+    let mut pos = offsets[..=axis_len].to_vec();
+    for (k, seg) in items {
+        if k <= axis_len {
+            let p = &mut pos[k];
+            segs[*p as usize] = seg;
+            *p += 1;
+        }
+    }
+    WeakCsrResult { segs, offsets, nonempty }
+}
+
+type WeakCsrsTuple = (Vec<Seg>, Vec<u32>, Vec<i32>, Vec<Seg>, Vec<u32>, Vec<i32>);
+
+fn extract_weak_csrs(bgra: &[u8], rw: usize, rh: usize) -> WeakCsrsTuple {
+    let mut ybuf = vec![0u8; rw * rh];
+    for (i, px) in bgra.chunks_exact(4).take(rw * rh).enumerate() {
+        ybuf[i] = luma_at(px);
+    }
+    let n_threads = if rw * rh >= PARALLEL_MIN_PIXELS {
+        std::thread::available_parallelism().map_or(1, |n| n.get()).min(4)
+    } else {
+        1
+    };
+    let (h_items, v_items) = if n_threads <= 1 {
+        (scan_weak_h_band(&ybuf, bgra, rw, rh, 0, rh), scan_weak_v_band(&ybuf, bgra, rw, rh, 0, rw))
+    } else {
+        std::thread::scope(|s| {
+            let h_handles: Vec<_> = (0..n_threads)
+                .map(|b| {
+                    let ys = (b * rh) / n_threads;
+                    let ye = ((b + 1) * rh) / n_threads;
+                    let yr = &ybuf;
+                    s.spawn(move || scan_weak_h_band(yr, bgra, rw, rh, ys, ye))
+                })
+                .collect();
+            let v_handles: Vec<_> = (0..n_threads)
+                .map(|b| {
+                    let xs = (b * rw) / n_threads;
+                    let xe = ((b + 1) * rw) / n_threads;
+                    let yr = &ybuf;
+                    s.spawn(move || scan_weak_v_band(yr, bgra, rw, rh, xs, xe))
+                })
+                .collect();
+            let mut h_all = Vec::new();
+            for h in h_handles {
+                h_all.extend(h.join().unwrap_or_default());
+            }
+            let mut v_all = Vec::new();
+            for v in v_handles {
+                v_all.extend(v.join().unwrap_or_default());
+            }
+            (h_all, v_all)
+        })
+    };
+    let hc = pack_csr(h_items, rh);
+    let vc = pack_csr(v_items, rw);
+    (hc.segs, hc.offsets, hc.nonempty, vc.segs, vc.offsets, vc.nonempty)
 }

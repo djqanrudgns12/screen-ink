@@ -662,6 +662,7 @@ fn 합성_사례_14종_r2_cap_2_5_모두_맞춤() {
         };
         let opts = RecogOptions {
             refine_image: Some(&refine),
+            ..Default::default()
         };
         let chain = build_chain_with(&ev, &opts);
         let lvl = first_level(&chain, None);
@@ -759,7 +760,7 @@ fn 합성_사례_16종_기본_refine_image_호환() {
             support: Some(&sup),
             snap: Some(&snap),
         };
-        let opts = RecogOptions { refine_image: Some(&refine_plain) };
+        let opts = RecogOptions { refine_image: Some(&refine_plain), ..Default::default() };
         let chain = build_chain_with(&ev, &opts);
         let lvl = first_level(&chain, None);
         let picked = chain[lvl].rect;

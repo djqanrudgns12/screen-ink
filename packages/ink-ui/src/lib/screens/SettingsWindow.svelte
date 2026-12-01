@@ -18,6 +18,7 @@
   import AboutPage from './AboutPage.svelte';
   import FirstRunSheet from './FirstRunSheet.svelte';
   import { searchSettings } from '../models/settingsSearch.js';
+  import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
 
   /**
@@ -115,6 +116,8 @@
   let searchInputEl = $state(null);
   /** @type {HTMLElement | null} */
   let mainEl = $state(null);
+
+  $effect(() => attachSelfLayoutReporter(winEl, client, 'ink-settings'));
   let flashTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null);
   let lastFlashedEl = /** @type {HTMLElement | null} */ (null);
 

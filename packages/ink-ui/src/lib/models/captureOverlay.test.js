@@ -7,6 +7,7 @@ import {
   MAGNIFIER_LENS,
   WINDOW_CORNER_RADIUS,
   findMonitorForOverlay,
+  clientToPhysicalPixel,
   clientToPhysical,
   physicalToClient,
   isPhysicalPointInMonitor,
@@ -23,6 +24,7 @@ import {
   resolveMonitorGuides,
   toCapturePointerInput,
   toCaptureWheelInput,
+  createWheelAccumulator,
   shouldPreventCaptureKey,
   toCaptureKeyInput,
   clientToImagePixel,
@@ -380,11 +382,31 @@ test('F2 창 캡처 강조 변형과 OS별 둥글기 상수를 계산한다', ()
   assert.equal(selectionFrameVariant('record'), 'region');
 });
 
-test('혼합 배율에서 확대경 가운데는 입력이 가리키는 정지 화면의 물리 화소다', () => {
+test('혼합 배율에서 확대경 가운데는 입력이 가리키는 정지 화면의 반열린 물리 화소다', () => {
   const monitor = { bounds: { x: -1920, y: 100, w: 1920, h: 1080 }, scale: 1.5 };
   const cursor = clientToPhysical(400.5, 200.5, monitor);
-  assert.deepEqual(magnifierImagePixel(cursor, monitor), { x: 601, y: 301 });
+  assert.deepEqual(cursor, { x: -1320, y: 400 });
+  assert.deepEqual(magnifierImagePixel(cursor, monitor), { x: 600, y: 300 });
   assert.equal(magnifierImagePixel({ x: 0, y: 100 }, monitor), null);
+  // 뷰포트 우하단 끝(1280, 720)에서도 반열린 경계 [bx, bx+bw-1] 안에 머문다
+  assert.deepEqual(clientToPhysicalPixel(1280, 720, monitor), { x: -1, y: 1179 });
+  // 다중 모니터 드래그로 모니터 밖까지 나간 포인터는 연속 좌표를 보존한다
+  assert.deepEqual(clientToPhysicalPixel(1400, 200, monitor), { x: 180, y: 400 });
+});
+
+test('트랙패드 연속 휠은 36 CSS px 누적 단위로만 한 칸씩 움직이고 180ms·반전 시 초기화한다', () => {
+  const acc = createWheelAccumulator({ notchPx: 36, idleResetMs: 180 });
+  assert.equal(acc.push({ deltaY: -12, deltaMode: 0, timeStamp: 100 }), null);
+  assert.equal(acc.push({ deltaY: -14, deltaMode: 0, timeStamp: 120 }), null);
+  assert.deepEqual(acc.push({ deltaY: -15, deltaMode: 0, timeStamp: 140 }), { type: 'wheel', dy: -1 });
+  // 방향 반전 시 기존 잔여(-5)를 버리고 새로 누적한다
+  assert.equal(acc.push({ deltaY: 20, deltaMode: 0, timeStamp: 160 }), null);
+  assert.deepEqual(acc.push({ deltaY: 20, deltaMode: 0, timeStamp: 170 }), { type: 'wheel', dy: 1 });
+  // 180ms 이상 쉬면 누적 초기화
+  assert.equal(acc.push({ deltaY: -30, deltaMode: 0, timeStamp: 200 }), null);
+  assert.equal(acc.push({ deltaY: -10, deltaMode: 0, timeStamp: 450 }), null);
+  // 일반 마우스 노치(±120)는 즉시 1칸
+  assert.deepEqual(acc.push({ deltaY: -120, deltaMode: 0, timeStamp: 500 }), { type: 'wheel', dy: -1 });
 });
 
 test('손잡이 커서는 확정 범위에서 주석 도구와 스포이트가 모두 꺼졌을 때만 남는다', () => {

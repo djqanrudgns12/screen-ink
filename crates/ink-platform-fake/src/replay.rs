@@ -83,15 +83,50 @@ fn write_png(path: &Path, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
 /// 사례 그대로의 가짜 PC(진짜 V 엔진).
 pub fn world(l: &Loaded) -> FakeWorld {
     let w = FakeWorld { vision: true, ..FakeWorld::new() };
+    let own_pid = std::process::id();
+    let self_handles: BTreeSet<u64> = l.case.self_surfaces.iter().map(|r| r.handle).collect();
+    let windows: Vec<_> = l
+        .case
+        .windows
+        .iter()
+        .cloned()
+        .map(|mut win| {
+            if self_handles.contains(&win.handle) {
+                win.pid = own_pid;
+            }
+            win
+        })
+        .collect();
+    let layout = MonitorLayout::new(l.case.monitors.iter().map(|m| m.monitor.clone()).collect());
     {
         let mut s = w.screen.0.lock().unwrap();
-        s.layout = MonitorLayout::new(l.case.monitors.iter().map(|m| m.monitor.clone()).collect());
+        s.layout = layout.clone();
         s.cursor = l.case.cursor;
-        s.windows = l.case.windows.clone();
+        s.windows = windows.clone();
         s.frames = Some(l.frames.clone());
         s.children = l.case.children.iter().map(|(k, v)| (*k, v.clone())).collect();
+        s.self_surfaces = ink_domain::snapshot::SurfaceSnapshot { records: l.case.self_surfaces.clone() };
+        s.self_dom = l.case.self_dom.iter().map(|(k, v)| (*k, v.clone())).collect();
     }
-    w.elements.0.lock().unwrap().by_window = l.case.elements.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let normalized_els = l
+        .case
+        .elements
+        .iter()
+        .map(|(wh, els)| {
+            let norm = if let Some(win) = windows.iter().find(|win| win.handle == *wh) {
+                let scale = layout
+                    .nearest(ink_domain::geometry::PhysPoint { x: win.rect.x + win.rect.w / 2, y: win.rect.y + win.rect.h / 2 })
+                    .map(|m| m.scale)
+                    .unwrap_or(1.0);
+                let kids = l.case.children.get(wh).map(|v| v.as_slice()).unwrap_or(&[]);
+                ink_domain::recog::normalize_virtualized_elements(els, win.rect, kids, scale)
+            } else {
+                els.clone()
+            };
+            (*wh, norm)
+        })
+        .collect();
+    w.elements.0.lock().unwrap().by_window = normalized_els;
     w
 }
 
@@ -213,6 +248,8 @@ pub struct Summary {
     pub top3: f64,
     /// 맞힌 점들의 평균 경계 오차(px)
     pub mean_edge: f64,
+    /// 맞힌 점 중 경계 오차 `≤ 1px` 비율 (`0.0..=1.0`)
+    pub le_1px_ratio: f64,
     pub p95_ms: f64,
 }
 
@@ -222,6 +259,7 @@ pub fn summarize(scores: &[PointScore]) -> Summary {
     }
     let n = scores.len() as f64;
     let hits: Vec<i32> = scores.iter().filter_map(|s| s.edge_err).collect();
+    let le_1px = hits.iter().filter(|&&e| e <= 1).count();
     let mut ms: Vec<f64> = scores.iter().map(|s| s.ms).collect();
     ms.sort_by(|a, b| a.total_cmp(b));
     let rank = ((0.95 * ms.len() as f64).ceil() as usize).clamp(1, ms.len());
@@ -230,6 +268,7 @@ pub fn summarize(scores: &[PointScore]) -> Summary {
         top1: scores.iter().filter(|s| s.top1()).count() as f64 / n,
         top3: scores.iter().filter(|s| s.top3()).count() as f64 / n,
         mean_edge: if hits.is_empty() { 0.0 } else { hits.iter().sum::<i32>() as f64 / hits.len() as f64 },
+        le_1px_ratio: le_1px as f64 / n,
         p95_ms: ms[rank - 1],
     }
 }

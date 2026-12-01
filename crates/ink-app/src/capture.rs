@@ -20,7 +20,7 @@ use ink_domain::recog::{build_chain_with, metrics_of, Evidence, Node, RecogMetri
 use ink_domain::modekeys::CaptureKeys;
 use ink_domain::selection::{Button, Command, Context, Effect, Input, Key, Phase, Selector};
 use ink_domain::settings::ExcludedApp;
-use ink_domain::snapshot::{CaptureKind, RawWindow, Snapshot};
+use ink_domain::snapshot::{CaptureKind, RawWindow, SelfDomNode, Snapshot, SurfaceSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -115,7 +115,7 @@ pub enum CaptureInput {
     },
     Wheel { dy: i32 },
     Down { x: i32, y: i32, #[serde(default)] button: u8 },
-    /// 제스처 순서·Alt 스냅숏을 포함한 누름 장벽.
+    /// 제스처 순서·Alt·Shift 스냅숏을 포함한 누름 장벽.
     GestureDown {
         x: i32,
         y: i32,
@@ -123,6 +123,8 @@ pub enum CaptureInput {
         button: u8,
         #[serde(default)]
         alt: Option<bool>,
+        #[serde(default)]
+        shift: Option<bool>,
         #[serde(default)]
         seq: Option<u64>,
         #[serde(default, rename = "gestureId")]
@@ -220,7 +222,9 @@ impl From<CaptureInput> for Input {
             }
             CaptureInput::Wheel { dy } => Input::Wheel(dy.signum()),
             CaptureInput::Down { x, y, button } => Input::Down(PhysPoint { x, y }, btn(button)),
-            CaptureInput::GestureDown { x, y, button, alt, .. } => Input::DownWithAlt { point: PhysPoint { x, y }, button: btn(button), alt },
+            CaptureInput::GestureDown { x, y, button, alt, shift, .. } => {
+                Input::DownWithMods { point: PhysPoint { x, y }, button: btn(button), alt, shift }
+            }
             CaptureInput::Up { x, y, button } => Input::Up(PhysPoint { x, y }, btn(button)),
             CaptureInput::GestureUp { x, y, button, alt, shift, .. } => Input::UpWithMods { point: PhysPoint { x, y }, button: btn(button), alt, shift },
             CaptureInput::Alt { down, .. } => Input::Alt(down),
@@ -426,6 +430,8 @@ pub struct CaptureState {
     pub(crate) selector: Option<Selector>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) children: HashMap<u64, Vec<PhysRect>>,
+    pub(crate) self_surfaces: SurfaceSnapshot,
+    pub(crate) self_dom: HashMap<u64, Vec<SelfDomNode>>,
     pub(crate) ranges: History,
     pub(crate) last: Option<LastCapture>,
     pub(crate) recent: crate::recent::RecentCaptures,
@@ -524,6 +530,7 @@ struct Ctx<'a> {
     vision: &'a dyn VisionSource,
     monitors: &'a dyn MonitorProbe,
     children: &'a mut HashMap<u64, Vec<PhysRect>>,
+    self_dom: &'a mut HashMap<u64, Vec<SelfDomNode>>,
     history: Vec<PhysRect>,
     /// 마지막 사슬의 계측 숫자(R2-CAP-6)
     metrics: &'a mut Option<Vec<RecogMetrics>>,
@@ -532,9 +539,20 @@ struct Ctx<'a> {
 impl Context for Ctx<'_> {
     fn chain_at(&mut self, p: PhysPoint, elements_on: bool) -> (Vec<Node>, Option<u64>) {
         let w = self.snap.window_at(p, true);
-        let monitor = self.snap.layout.nearest(p).map(|m| m.bounds).unwrap_or_default();
+        let monitor_info = self.snap.layout.nearest(p);
+        let monitor = monitor_info.map(|m| m.bounds).unwrap_or_default();
+        let scale = monitor_info.map(|m| m.scale).unwrap_or(1.0);
         let virt = self.snap.layout.virtual_bounds();
+        let mut dom = Vec::new();
         let (els, kids) = match w {
+            Some(w) if w.is_self_surface => {
+                // 자기 창은 UIA/MSAA/AX OS 질의 0회(교착 차단) — rAF SelfDOM + V만 사용
+                if elements_on {
+                    let windows = self.windows;
+                    dom = self.self_dom.entry(w.handle).or_insert_with(|| windows.self_dom(w.handle, w.rect)).clone();
+                }
+                (Vec::new(), Vec::new())
+            }
             Some(w) if elements_on && !w.window_only => {
                 self.elements.request(w.handle, &w.exe);
                 let windows = self.windows;
@@ -545,10 +563,13 @@ impl Context for Ctx<'_> {
         };
         // 그 창보다 앞에 있는 창들(가림 인지 R2-CAP-1) — V 후보·지지율·경계 맞춤도 앞 창 경계를 쓰지 않는다(R2-CAP-2)
         let occ = w.map(|w| ink_domain::recog::occluders_of(&self.snap.windows, w.handle)).unwrap_or_default();
-        let vis = if elements_on { self.vision.query_occluded(p, &occ) } else { Vec::new() };
+        let vis = if elements_on {
+            self.vision.query_in_window_occluded(p, w.map(|w| w.rect), &occ)
+        } else {
+            Vec::new()
+        };
         let vision = self.vision;
-        let v_ready = vision.support(monitor).is_some();
-        let sup = |r: PhysRect| vision.support_occluded(r, &occ).unwrap_or(0.5);
+        let sup_opt = |r: PhysRect| vision.support_occluded(r, &occ);
         let snap = |r: PhysRect| vision.snap_occluded(r, &occ);
         // 그림 요소의 실제 가장자리(R2-CAP-3: 여백·그림자·둥근 모서리)
         let refine = |r: PhysRect| vision.refine_image(r);
@@ -561,10 +582,16 @@ impl Context for Ctx<'_> {
             monitor,
             virtual_bounds: virt,
             occluders: &occ,
-            support: if v_ready { Some(&sup) } else { None },
-            snap: if v_ready { Some(&snap) } else { None },
+            support: None,
+            snap: Some(&snap),
         };
-        let opts = ink_domain::recog::RecogOptions { refine_image: if v_ready { Some(&refine) } else { None } };
+        let opts = ink_domain::recog::RecogOptions {
+            refine_image: Some(&refine),
+            support_opt: Some(&sup_opt),
+            scale,
+            window_is_tool: w.is_some_and(|w| w.tool),
+            self_dom: &dom,
+        };
         let chain = build_chain_with(&ev, &opts);
         // 계측(R2-CAP-6, 숫자만): 확정 때 고른 단계와 함께 한 줄로 남긴다
         let metrics = self.metrics.get_or_insert_with(Vec::new);
@@ -623,6 +650,7 @@ macro_rules! ctx {
             vision: vision.as_ref(),
             monitors: monitors.as_ref(),
             children: &mut $s.cap.children,
+            self_dom: &mut $s.cap.self_dom,
             history: $s.cap.ranges.for_layout(&$snap.layout.fingerprint()),
             metrics: &mut $s.cap.metrics,
         }
@@ -630,12 +658,17 @@ macro_rules! ctx {
 }
 
 impl InkService {
-    /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인 부탁 + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
+    /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인·자식창 캐시(자기 창 제외 0회) + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
     pub(crate) fn warm_evidence(&mut self, snap: &Snapshot, frames: &[Frame], cursor: PhysPoint) {
         if self.settings.bool("capture.element") {
             if let Some(w) = snap.window_at(cursor, true) {
-                if !w.window_only {
+                if w.is_self_surface {
+                    let windows = self.ports.windows.as_ref();
+                    self.cap.self_dom.entry(w.handle).or_insert_with(|| windows.self_dom(w.handle, w.rect));
+                } else if !w.window_only {
                     self.ports.elements.request(w.handle, &w.exe);
+                    let windows = self.ports.windows.as_ref();
+                    self.cap.children.entry(w.handle).or_insert_with(|| windows.children(w.handle));
                 }
             }
         }
@@ -733,6 +766,8 @@ impl InkService {
         self.cap.metrics = None;
         self.cap.frames.clear();
         self.cap.children.clear();
+        self.cap.self_surfaces = Default::default();
+        self.cap.self_dom.clear();
         self.cap.cursor = None;
         self.cap.drawn = None;
         self.cap.raw.clear();
@@ -1304,11 +1339,18 @@ impl InkService {
         let label = self.cap.selector.as_ref().map(|s| s.view().path.last().cloned().unwrap_or_default()).unwrap_or_default();
         let mut elements = std::collections::BTreeMap::new();
         for w in &self.cap.raw {
-            let els = self.ports.elements.elements(w.handle);
-            if !els.is_empty() {
-                elements.insert(w.handle, els);
+            if self.cap.self_surfaces.find(w.handle).is_none() {
+                let els = self.ports.elements.elements(w.handle);
+                if !els.is_empty() {
+                    elements.insert(w.handle, els);
+                }
             }
         }
+        let mut self_dom = self.cap.self_dom.iter().map(|(k, v)| (*k, v.clone())).collect::<std::collections::BTreeMap<_, _>>();
+        for w in snap.windows.iter().filter(|w| w.is_self_surface) {
+            self_dom.entry(w.handle).or_insert_with(|| self.ports.windows.self_dom(w.handle, w.rect));
+        }
+        self_dom.retain(|_, v| !v.is_empty());
         let case = crate::case::Case {
             schema: crate::case::CASE_SCHEMA,
             id: id.clone(),
@@ -1324,6 +1366,8 @@ impl InkService {
             windows: self.cap.raw.clone(),
             elements,
             children: self.cap.children.iter().map(|(k, v)| (*k, v.clone())).collect(),
+            self_surfaces: self.cap.self_surfaces.records.clone(),
+            self_dom,
             points: vec![crate::case::CasePoint { at, truth, label }],
         };
         match self.ports.files.write_case(&dir, &case, &self.cap.frames) {
@@ -4150,7 +4194,7 @@ mod tests {
 
         // 4) 첫 제스처(gestureId=1) 진행 중 Shift 키는 magnifier-hex 토글을 막는다
         rec.0.lock().unwrap().commands.clear();
-        svc.capture_input(CaptureInput::GestureDown { x: 200, y: 200, button: 0, alt: Some(false), seq: Some(117), gesture_id: Some(1) });
+        svc.capture_input(CaptureInput::GestureDown { x: 200, y: 200, button: 0, alt: Some(false), shift: None, seq: Some(117), gesture_id: Some(1) });
         svc.capture_input(CaptureInput::MoveBatch {
             session: Some(1),
             gesture_id: Some(1),
@@ -4170,7 +4214,7 @@ mod tests {
         });
         assert_eq!(svc.cap.last_input_seq, 120);
         // 두 번째 제스처는 gesture_seq=2로 단조 증가한다 (slop 돌파 후 MoveBatch 시 emit_capture 발동)
-        svc.capture_input(CaptureInput::GestureDown { x: 2100, y: 300, button: 0, alt: Some(false), seq: Some(121), gesture_id: Some(2) });
+        svc.capture_input(CaptureInput::GestureDown { x: 2100, y: 300, button: 0, alt: Some(false), shift: None, seq: Some(121), gesture_id: Some(2) });
         assert_eq!(svc.cap.gesture_seq, 2);
         svc.capture_input(CaptureInput::MoveBatch {
             session: Some(1),

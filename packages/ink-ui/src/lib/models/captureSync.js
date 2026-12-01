@@ -773,6 +773,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         y: p.y,
         button,
         alt: altDown,
+        shift: shiftDown,
         seq,
         gestureId: active ? active.gestureId : undefined,
       });

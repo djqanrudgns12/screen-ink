@@ -1,14 +1,17 @@
 //! 상자 사다리(08 §4.3): 커서를 담는 중첩 사각형 3~5개(작은 것 → 큰 것)를 찾는다.
 //! 표(칸 → 행 → 표), 카드·버튼·입력 칸, 둥근 모서리 상자를 모두 4 ms 안에 처리한다.
 
-use crate::prep::{PrepData, Seg};
+use crate::flat::border_ring_snap;
+use crate::prep::{vision_v3_enabled, PrepData, Seg};
 use crate::MIN_SUPPORT;
 use ink_domain::geometry::{PhysPoint, PhysRect};
 
-/// 방향별로 수집할 최대 곧은 경계 후보 수.
-const MAX_DIR_EDGES: usize = 16;
-/// 4방향 직접 조합에 쓸 가까운 경계 수.
-const MAX_GRID_EDGES: usize = 6;
+/// 방향별로 수집할 근거리 경계 후보 수 + 장거리 구조선 후보 수.
+const MAX_NEAR_EDGES: usize = 12;
+const MAX_LONG_EDGES: usize = 12;
+const LONG_STRUCT_MIN_LEN: i32 = 96;
+/// 4방향 직접 조합에 쓸 경계 수.
+const MAX_GRID_EDGES: usize = 10;
 /// 둥근 모서리 반지름 탐색 범위(px).
 const CORNER_SEARCH: i32 = 16;
 /// 각 변의 최소 지지율(열린 띠 방지, 둥근 모서리 허용).
@@ -74,9 +77,59 @@ pub(crate) fn rect_support_local(data: &PrepData, r: PhysRect) -> (f32, f32) {
     rect_support_local_excluding(data, r, &[])
 }
 
-/// 앞 창 경계(`occluders` ±2 px)에 붙은 변의 경계 가중치를 0으로 하여 지지율을 잰다(R2-CAP-2).
+fn visible_span_hits(
+    span0: i32,
+    span1: i32,
+    blocked: &[(i32, i32)],
+    edge_fn: impl Fn(i32, i32) -> u32,
+) -> (u32, i32) {
+    if span1 <= span0 {
+        return (0, 0);
+    }
+    if blocked.is_empty() {
+        return (edge_fn(span0, span1), span1 - span0);
+    }
+    let mut intervals: Vec<(i32, i32)> = Vec::new();
+    for &(a, b) in blocked {
+        let ca = a.max(span0);
+        let cb = b.min(span1);
+        if cb > ca {
+            intervals.push((ca, cb));
+        }
+    }
+    if intervals.is_empty() {
+        return (edge_fn(span0, span1), span1 - span0);
+    }
+    intervals.sort_unstable();
+    let mut cur = span0;
+    let mut hits = 0u32;
+    let mut vis_len = 0i32;
+    for (ba, bb) in intervals {
+        if ba > cur {
+            hits += edge_fn(cur, ba);
+            vis_len += ba - cur;
+        }
+        cur = cur.max(bb);
+    }
+    if cur < span1 {
+        hits += edge_fn(cur, span1);
+        vis_len += span1 - cur;
+    }
+    (hits, vis_len)
+}
+
+/// 사각형 4변 지지율(`total`, `min_side`), ROI 좌표 — 강한 경계 기준(앞 창 가림 구간 제외).
 #[inline]
 pub(crate) fn rect_support_local_excluding(data: &PrepData, r: PhysRect, occluders: &[PhysRect]) -> (f32, f32) {
+    rect_support_with_mode(data, r, occluders, false)
+}
+
+#[inline]
+fn rect_support_any_excluding(data: &PrepData, r: PhysRect, occluders: &[PhysRect]) -> (f32, f32) {
+    rect_support_with_mode(data, r, occluders, vision_v3_enabled())
+}
+
+fn rect_support_with_mode(data: &PrepData, r: PhysRect, occluders: &[PhysRect], include_weak: bool) -> (f32, f32) {
     if r.w <= 0 || r.h <= 0 {
         return (0.0, 0.0);
     }
@@ -84,36 +137,62 @@ pub(crate) fn rect_support_local_excluding(data: &PrepData, r: PhysRect, occlude
     let lx1 = r.right();
     let ly0 = r.y;
     let ly1 = r.bottom();
+    if !vision_v3_enabled() {
+        let top = if h_line_touches_occluders(ly0, lx0, lx1, occluders, OCCLUDER_EDGE_TOL) { 0 } else { data.h_edge_count(ly0, lx0, lx1) };
+        let bot = if h_line_touches_occluders(ly1, lx0, lx1, occluders, OCCLUDER_EDGE_TOL) { 0 } else { data.h_edge_count(ly1, lx0, lx1) };
+        let left = if v_line_touches_occluders(lx0, ly0, ly1, occluders, OCCLUDER_EDGE_TOL) { 0 } else { data.v_edge_count(lx0, ly0, ly1) };
+        let right = if v_line_touches_occluders(lx1, ly0, ly1, occluders, OCCLUDER_EDGE_TOL) { 0 } else { data.v_edge_count(lx1, ly0, ly1) };
+        let wf = r.w as f32;
+        let hf = r.h as f32;
+        let perim = 2.0 * (wf + hf);
+        let total = (top + bot + left + right) as f32 / perim;
+        let min_side = (top as f32 / wf).min(bot as f32 / wf).min(left as f32 / hf).min(right as f32 / hf);
+        return (total, min_side);
+    }
 
-    let top = if h_line_touches_occluders(ly0, lx0, lx1, occluders, OCCLUDER_EDGE_TOL) {
-        0
-    } else {
-        data.h_edge_count(ly0, lx0, lx1)
+    let blocked_h = |y: i32| -> Vec<(i32, i32)> {
+        occluders
+            .iter()
+            .filter(|o| (y - o.y).abs() <= OCCLUDER_EDGE_TOL || (y - o.bottom()).abs() <= OCCLUDER_EDGE_TOL || (y > o.y && y < o.bottom()))
+            .map(|o| (o.x - OCCLUDER_EDGE_TOL, o.right() + OCCLUDER_EDGE_TOL))
+            .collect()
     };
-    let bot = if h_line_touches_occluders(ly1, lx0, lx1, occluders, OCCLUDER_EDGE_TOL) {
-        0
-    } else {
-        data.h_edge_count(ly1, lx0, lx1)
+    let blocked_v = |x: i32| -> Vec<(i32, i32)> {
+        occluders
+            .iter()
+            .filter(|o| (x - o.x).abs() <= OCCLUDER_EDGE_TOL || (x - o.right()).abs() <= OCCLUDER_EDGE_TOL || (x > o.x && x < o.right()))
+            .map(|o| (o.y - OCCLUDER_EDGE_TOL, o.bottom() + OCCLUDER_EDGE_TOL))
+            .collect()
     };
-    let left = if v_line_touches_occluders(lx0, ly0, ly1, occluders, OCCLUDER_EDGE_TOL) {
-        0
-    } else {
-        data.v_edge_count(lx0, ly0, ly1)
+    let h_hits = |y: i32, a: i32, b: i32| {
+        if include_weak {
+            data.any_h_edge_count(y, a, b)
+        } else {
+            data.h_edge_count(y, a, b)
+        }
     };
-    let right = if v_line_touches_occluders(lx1, ly0, ly1, occluders, OCCLUDER_EDGE_TOL) {
-        0
-    } else {
-        data.v_edge_count(lx1, ly0, ly1)
+    let v_hits = |x: i32, a: i32, b: i32| {
+        if include_weak {
+            data.any_v_edge_count(x, a, b)
+        } else {
+            data.v_edge_count(x, a, b)
+        }
     };
-
-    let wf = r.w as f32;
-    let hf = r.h as f32;
-    let perim = 2.0 * (wf + hf);
-    let total = (top + bot + left + right) as f32 / perim;
-    let min_side = (top as f32 / wf)
-        .min(bot as f32 / wf)
-        .min(left as f32 / hf)
-        .min(right as f32 / hf);
+    let (top_h, top_len) = visible_span_hits(lx0, lx1, &blocked_h(ly0), |a, b| h_hits(ly0, a, b));
+    let (bot_h, bot_len) = visible_span_hits(lx0, lx1, &blocked_h(ly1), |a, b| h_hits(ly1, a, b));
+    let (left_h, left_len) = visible_span_hits(ly0, ly1, &blocked_v(lx0), |a, b| v_hits(lx0, a, b));
+    let (right_h, right_len) = visible_span_hits(ly0, ly1, &blocked_v(lx1), |a, b| v_hits(lx1, a, b));
+    let vis_perim = (top_len + bot_len + left_len + right_len) as f32;
+    if vis_perim <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let total = (top_h + bot_h + left_h + right_h) as f32 / vis_perim;
+    let mut min_side = 1.0f32;
+    for (hits, len) in [(top_h, top_len), (bot_h, bot_len), (left_h, left_len), (right_h, right_len)] {
+        if len >= 4 {
+            min_side = min_side.min(hits as f32 / len as f32);
+        }
+    }
     (total, min_side)
 }
 
@@ -166,76 +245,110 @@ fn push_coalesced_v(out: &mut Vec<VEdge>, cand: VEdge, prefer_outer_smaller: boo
     out.push(cand);
 }
 
-fn collect_h_above(data: &PrepData, x: i32, y: i32, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<HEdge> {
-    let ys = &data.h_nonempty_ys;
+fn merge_sorted_coords(a: &[i32], b: &[i32]) -> Vec<i32> {
+    if b.is_empty() || !vision_v3_enabled() {
+        return a.to_vec();
+    }
+    let mut merged = Vec::with_capacity(a.len() + b.len());
+    merged.extend_from_slice(a);
+    merged.extend_from_slice(b);
+    merged.sort_unstable();
+    merged.dedup();
+    merged
+}
+
+fn collect_h_dir(data: &PrepData, x: i32, y: i32, above: bool, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<HEdge> {
+    let ys = merge_sorted_coords(&data.h_nonempty_ys, &data.weak_h_nonempty_ys);
     let pos = ys.partition_point(|&hy| hy <= y);
-    let mut out = Vec::with_capacity(limit);
-    for &hy in ys[..pos].iter().rev() {
-        if let Some(seg) = seg_covering(data.h_row_segs(hy), x, slack) {
+    let v3 = vision_v3_enabled();
+    let near_cap = if v3 { MAX_NEAR_EDGES.min(limit) } else { limit };
+    let mut near = Vec::with_capacity(near_cap);
+    let mut long_struct = Vec::new();
+    let iter: Box<dyn Iterator<Item = &i32>> = if above {
+        Box::new(ys[..pos].iter().rev())
+    } else {
+        Box::new(ys[pos..].iter())
+    };
+    for &hy in iter {
+        let seg = seg_covering(data.h_row_segs(hy), x, slack)
+            .or_else(|| if v3 { seg_covering(data.weak_h_row_segs(hy), x, slack) } else { None });
+        if let Some(seg) = seg {
             if h_line_touches_occluders(hy, seg.start as i32, seg.end as i32, occluders, OCCLUDER_EDGE_TOL) {
                 continue;
             }
-            push_coalesced_h(&mut out, HEdge { y: hy, start: seg.start as i32, end: seg.end as i32 }, true);
-            if out.len() >= limit {
-                break;
+            let cand = HEdge { y: hy, start: seg.start as i32, end: seg.end as i32 };
+            if near.len() < near_cap {
+                push_coalesced_h(&mut near, cand, above);
+                if !v3 && near.len() >= limit {
+                    break;
+                }
+            } else if v3 && (seg.end as i32 - seg.start as i32) >= LONG_STRUCT_MIN_LEN && long_struct.len() < MAX_LONG_EDGES {
+                push_coalesced_h(&mut long_struct, cand, above);
+                if long_struct.len() >= MAX_LONG_EDGES {
+                    break;
+                }
             }
         }
     }
-    out
+    for e in long_struct {
+        push_coalesced_h(&mut near, e, above);
+    }
+    near
+}
+
+fn collect_h_above(data: &PrepData, x: i32, y: i32, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<HEdge> {
+    collect_h_dir(data, x, y, true, limit, slack, occluders)
 }
 
 fn collect_h_below(data: &PrepData, x: i32, y: i32, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<HEdge> {
-    let ys = &data.h_nonempty_ys;
-    let pos = ys.partition_point(|&hy| hy <= y);
-    let mut out = Vec::with_capacity(limit);
-    for &hy in &ys[pos..] {
-        if let Some(seg) = seg_covering(data.h_row_segs(hy), x, slack) {
-            if h_line_touches_occluders(hy, seg.start as i32, seg.end as i32, occluders, OCCLUDER_EDGE_TOL) {
+    collect_h_dir(data, x, y, false, limit, slack, occluders)
+}
+
+fn collect_v_dir(data: &PrepData, x: i32, y: i32, left: bool, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<VEdge> {
+    let xs = merge_sorted_coords(&data.v_nonempty_xs, &data.weak_v_nonempty_xs);
+    let pos = xs.partition_point(|&vx| vx <= x);
+    let v3 = vision_v3_enabled();
+    let near_cap = if v3 { MAX_NEAR_EDGES.min(limit) } else { limit };
+    let mut near = Vec::with_capacity(near_cap);
+    let mut long_struct = Vec::new();
+    let iter: Box<dyn Iterator<Item = &i32>> = if left {
+        Box::new(xs[..pos].iter().rev())
+    } else {
+        Box::new(xs[pos..].iter())
+    };
+    for &vx in iter {
+        let seg = seg_covering(data.v_col_segs(vx), y, slack)
+            .or_else(|| if v3 { seg_covering(data.weak_v_col_segs(vx), y, slack) } else { None });
+        if let Some(seg) = seg {
+            if v_line_touches_occluders(vx, seg.start as i32, seg.end as i32, occluders, OCCLUDER_EDGE_TOL) {
                 continue;
             }
-            push_coalesced_h(&mut out, HEdge { y: hy, start: seg.start as i32, end: seg.end as i32 }, false);
-            if out.len() >= limit {
-                break;
+            let cand = VEdge { x: vx, start: seg.start as i32, end: seg.end as i32 };
+            if near.len() < near_cap {
+                push_coalesced_v(&mut near, cand, left);
+                if !v3 && near.len() >= limit {
+                    break;
+                }
+            } else if v3 && (seg.end as i32 - seg.start as i32) >= LONG_STRUCT_MIN_LEN && long_struct.len() < MAX_LONG_EDGES {
+                push_coalesced_v(&mut long_struct, cand, left);
+                if long_struct.len() >= MAX_LONG_EDGES {
+                    break;
+                }
             }
         }
     }
-    out
+    for e in long_struct {
+        push_coalesced_v(&mut near, e, left);
+    }
+    near
 }
 
 fn collect_v_left(data: &PrepData, x: i32, y: i32, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<VEdge> {
-    let xs = &data.v_nonempty_xs;
-    let pos = xs.partition_point(|&vx| vx <= x);
-    let mut out = Vec::with_capacity(limit);
-    for &vx in xs[..pos].iter().rev() {
-        if let Some(seg) = seg_covering(data.v_col_segs(vx), y, slack) {
-            if v_line_touches_occluders(vx, seg.start as i32, seg.end as i32, occluders, OCCLUDER_EDGE_TOL) {
-                continue;
-            }
-            push_coalesced_v(&mut out, VEdge { x: vx, start: seg.start as i32, end: seg.end as i32 }, true);
-            if out.len() >= limit {
-                break;
-            }
-        }
-    }
-    out
+    collect_v_dir(data, x, y, true, limit, slack, occluders)
 }
 
 fn collect_v_right(data: &PrepData, x: i32, y: i32, limit: usize, slack: i32, occluders: &[PhysRect]) -> Vec<VEdge> {
-    let xs = &data.v_nonempty_xs;
-    let pos = xs.partition_point(|&vx| vx <= x);
-    let mut out = Vec::with_capacity(limit);
-    for &vx in &xs[pos..] {
-        if let Some(seg) = seg_covering(data.v_col_segs(vx), y, slack) {
-            if v_line_touches_occluders(vx, seg.start as i32, seg.end as i32, occluders, OCCLUDER_EDGE_TOL) {
-                continue;
-            }
-            push_coalesced_v(&mut out, VEdge { x: vx, start: seg.start as i32, end: seg.end as i32 }, false);
-            if out.len() >= limit {
-                break;
-            }
-        }
-    }
-    out
+    collect_v_dir(data, x, y, false, limit, slack, occluders)
 }
 
 /// `[lo, hi]` 범위에서 `ly0..ly1` 구간 세로 경계 화소가 가장 많은 열을 찾는다(동점이면 바깥쪽, 앞 창 경계 제외).
@@ -343,14 +456,12 @@ fn closure_score(data: &PrepData, r: PhysRect) -> (u8, bool) {
     let gap = 2;
 
     let h_closed_at = |ly: i32| -> bool {
-        let left_ext = data.h_edge_count(ly, lx0 - gap - probe, lx0 - gap);
-        let right_ext = data.h_edge_count(ly, lx1 + gap, lx1 + gap + probe);
-        left_ext < 6 && right_ext < 6
+        data.h_edge_count(ly, lx0 - gap - probe, lx0 - gap) < 6
+            && data.h_edge_count(ly, lx1 + gap, lx1 + gap + probe) < 6
     };
     let v_closed_at = |lx: i32| -> bool {
-        let top_ext = data.v_edge_count(lx, ly0 - gap - probe, ly0 - gap);
-        let bot_ext = data.v_edge_count(lx, ly1 + gap, ly1 + gap + probe);
-        top_ext < 6 && bot_ext < 6
+        data.v_edge_count(lx, ly0 - gap - probe, ly0 - gap) < 6
+            && data.v_edge_count(lx, ly1 + gap, ly1 + gap + probe) < 6
     };
 
     let t_c = h_closed_at(ly0);
@@ -422,10 +533,10 @@ pub(crate) fn find_box_ladder_excluding(
     }
     let pt = PhysPoint { x: lx, y: ly };
 
-    let mut tops = collect_h_above(data, lx, ly, MAX_DIR_EDGES, 0, occluders);
-    let mut bots = collect_h_below(data, lx, ly, MAX_DIR_EDGES, 0, occluders);
-    let mut lefts = collect_v_left(data, lx, ly, MAX_DIR_EDGES, 0, occluders);
-    let mut rights = collect_v_right(data, lx, ly, MAX_DIR_EDGES, 0, occluders);
+    let mut tops = collect_h_above(data, lx, ly, MAX_NEAR_EDGES + MAX_LONG_EDGES, 0, occluders);
+    let mut bots = collect_h_below(data, lx, ly, MAX_NEAR_EDGES + MAX_LONG_EDGES, 0, occluders);
+    let mut lefts = collect_v_left(data, lx, ly, MAX_NEAR_EDGES + MAX_LONG_EDGES, 0, occluders);
+    let mut rights = collect_v_right(data, lx, ly, MAX_NEAR_EDGES + MAX_LONG_EDGES, 0, occluders);
 
     // 둥근 모서리 근처 보강: 커서가 모서리 굴곡 바로 옆에 있을 때 반대 축 중앙에서 경계를 보충
     if let (Some(l), Some(r)) = (lefts.first().copied(), rights.first().copied()) {
@@ -471,7 +582,7 @@ pub(crate) fn find_box_ladder_excluding(
         if !occluders.is_empty() && rect_touches_occluders(rect, occluders, OCCLUDER_EDGE_TOL) {
             return;
         }
-        let (sup, min_side) = rect_support_local_excluding(data, rect, occluders);
+        let (sup, min_side) = rect_support_any_excluding(data, rect, occluders);
         if sup < MIN_SUPPORT || min_side < MIN_SIDE_SUPPORT {
             return;
         }
@@ -492,8 +603,8 @@ pub(crate) fn find_box_ladder_excluding(
     };
 
     // 1. 가로 쌍(t, b) 끝점 기반 제안 — 행·둥근 상자·형제가 많은 카드/도구 막대 + 표 전체까지 한 번에 포착
-    let h_lim = tops.len().min(MAX_DIR_EDGES);
-    let b_lim = bots.len().min(MAX_DIR_EDGES);
+    let h_lim = tops.len().min(MAX_GRID_EDGES);
+    let b_lim = bots.len().min(MAX_GRID_EDGES);
     for t in &tops[..h_lim] {
         for b in &bots[..b_lim] {
             let h = b.y - t.y;
@@ -526,8 +637,8 @@ pub(crate) fn find_box_ladder_excluding(
     }
 
     // 2. 세로 쌍(l, r) 끝점 기반 제안 — 열·세로 사이드바·세로 카드 + 표 전체 포착
-    let l_lim = lefts.len().min(MAX_DIR_EDGES);
-    let r_lim = rights.len().min(MAX_DIR_EDGES);
+    let l_lim = lefts.len().min(MAX_GRID_EDGES);
+    let r_lim = rights.len().min(MAX_GRID_EDGES);
     for l in &lefts[..l_lim] {
         for r in &rights[..r_lim] {
             let w = r.x - l.x;
@@ -646,6 +757,17 @@ pub(crate) fn find_box_ladder_excluding(
         };
 
         ladder.push(next);
+    }
+
+    if vision_v3_enabled() {
+        for h in &mut ladder {
+            let snapped = border_ring_snap(data, h.rect, occluders);
+            if snapped != h.rect {
+                h.rect = snapped;
+                let (sup, _) = rect_support_any_excluding(data, snapped, occluders);
+                h.support = h.support.max(sup);
+            }
+        }
     }
 
     dedup_hits(ladder)

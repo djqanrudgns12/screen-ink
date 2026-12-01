@@ -341,7 +341,7 @@ mod win {
 
         /// 창 하나를 MSAA로 색인. 응답 없는 창·마감 초과·문지기 거절이면 빈 목록(기다림은 많아야 `DEADLINE` + 50 ms).
         pub fn index(&mut self, hwnd: u64, exe: &str) -> Vec<ElementCand> {
-            if !self.gate.allows(hwnd, exe) || !crate::uia::responsive(hwnd) {
+            if crate::uia::is_own_window(hwnd) || !self.gate.allows(hwnd, exe) || !crate::uia::responsive(hwnd) {
                 return Vec::new();
             }
             if self.worker.is_none() {

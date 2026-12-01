@@ -1393,6 +1393,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async pinToolbarDragStep() {},
     async pinToolbarDragEnd() {},
     async reportPinToolbarBounds() {},
+    async reportSelfLayout() {},
     async reportCaptureToastBounds() {},
     async setCaptureToastFocusable() {},
     async saveLastWith(toastId, opts, saveAs = false) {

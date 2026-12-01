@@ -20,6 +20,7 @@
   } from '../models/pinRichText.js';
   import { resolveDomSelectionOffsets } from '../models/pinRichText.js';
   import { normalizeImageFrame, normalizePinTheme, resolveEffectiveImageFrame } from '../models/pinThemes.js';
+  import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
 
   /**
@@ -78,6 +79,10 @@
   let reflowMeasureEl = $state(null);
   /** @type {HTMLDivElement | null} */
   let textBodyEl = $state(null);
+  /** @type {HTMLDivElement | null} */
+  let rootEl = $state(null);
+
+  $effect(() => attachSelfLayoutReporter(rootEl, client, `ink-pin-${pinId}`));
   /** @type {number | undefined} */
   let tipTimer;
   /** @type {number | undefined} */
@@ -999,6 +1004,7 @@
 {#if info}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
+    bind:this={rootEl}
     class="ink-pin-root"
     class:ink-pin-alpha={info.kind === 'image' && info.hasAlpha && !isFramedImage}
     class:ink-pin-image-auto={info.kind === 'image' && !info.hasAlpha && effectiveImageFrame === 'auto'}

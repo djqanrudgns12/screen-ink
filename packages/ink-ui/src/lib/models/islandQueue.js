@@ -227,30 +227,83 @@ export function shouldShowHintLine(state, modeKey) {
   return uses <= HINT_MAX_AUTO_SHOW;
 }
 
+const CAPTURE_PATH_KEYS = {
+  단추: 'capture.path.button',
+  '입력 칸': 'capture.path.edit',
+  글자: 'capture.path.text',
+  그림: 'capture.path.image',
+  목록: 'capture.path.list',
+  항목: 'capture.path.item',
+  표: 'capture.path.table',
+  행: 'capture.path.row',
+  머리: 'capture.path.header',
+  탭: 'capture.path.tab',
+  '탭 묶음': 'capture.path.tabGroup',
+  메뉴: 'capture.path.menu',
+  '메뉴 항목': 'capture.path.menuItem',
+  '도구 모음': 'capture.path.toolbar',
+  문서: 'capture.path.document',
+  링크: 'capture.path.link',
+  확인란: 'capture.path.checkbox',
+  '고르기 칸': 'capture.path.dropdown',
+  트리: 'capture.path.tree',
+  '트리 항목': 'capture.path.treeItem',
+  영역: 'capture.path.region',
+  묶음: 'capture.path.group',
+  '제목 표시줄': 'capture.path.titleBar',
+  요소: 'capture.path.element',
+  칸: 'capture.path.childPanel',
+  상자: 'capture.path.box',
+  창: 'capture.path.window',
+  '머리 막대': 'capture.path.titleHeader',
+  사이드바: 'capture.path.sidebarPanel',
+  본문: 'capture.path.mainPanel',
+  카드: 'capture.path.card',
+  '조작 요소': 'capture.path.control',
+  '빈 곳': 'capture.path.spacer',
+  화면: 'capture.path.display',
+  '전체 화면': 'capture.path.allDisplays',
+};
+
+/**
+ * Rust `NodeKind::label()` 경로 세그먼트를 현재 언어(`ko`/`en`)로 바꾼다.
+ * @param {string} segment
+ * @param {string} [lang='ko']
+ * @returns {string}
+ */
+export function localizeCapturePathSegment(segment, lang = 'ko') {
+  const s = String(segment ?? '');
+  if (!s || lang === 'ko') return s;
+  const key = CAPTURE_PATH_KEYS[s];
+  if (!key) return s;
+  return translate(lang, key);
+}
+
 /**
  * 인식 사슬(path)과 현재 단계(level)를 섬 표시용 조각 배열로 다듬는다.
  * - level 항목만 active=true(흰색), 나머지는 보조색
  * - 길이가 maxChars 또는 maxItems를 넘으면 앞쪽부터 줄여 '…'를 붙인다(현재 단계는 항상 유지)
  * @param {string[] | null | undefined} path
  * @param {number} level
- * @param {{ maxChars?: number, maxItems?: number }} [opts]
+ * @param {{ maxChars?: number, maxItems?: number, lang?: string }} [opts]
  * @returns {{ label: string, active: boolean, ellipsis?: boolean }[]}
  */
-export function formatCapturePath(path, level, { maxChars = 20, maxItems = 4 } = {}) {
+export function formatCapturePath(path, level, { maxChars = 20, maxItems = 4, lang = 'ko' } = {}) {
   if (!Array.isArray(path) || path.length === 0) return [];
   if (!Number.isInteger(level) || level < 0 || level >= path.length) return [];
 
+  const localized = path.map((seg) => localizeCapturePathSegment(seg, lang));
   let start = 0;
-  let end = path.length;
+  let end = localized.length;
 
   const measure = (s, e) => {
-    const count = e - s + (s > 0 ? 1 : 0) + (e < path.length ? 1 : 0);
+    const count = e - s + (s > 0 ? 1 : 0) + (e < localized.length ? 1 : 0);
     let chars = 0;
     if (s > 0) chars += 1;
     for (let i = s; i < e; i += 1) {
-      chars += String(path[i] ?? '').length;
+      chars += String(localized[i] ?? '').length;
     }
-    if (e < path.length) chars += 1;
+    if (e < localized.length) chars += 1;
     if (count > 1) chars += (count - 1) * 3; // ' › '
     return { count, chars };
   };
@@ -273,9 +326,9 @@ export function formatCapturePath(path, level, { maxChars = 20, maxItems = 4 } =
     out.push({ label: '…', active: false, ellipsis: true });
   }
   for (let i = start; i < end; i += 1) {
-    out.push({ label: String(path[i] ?? ''), active: i === level });
+    out.push({ label: String(localized[i] ?? ''), active: i === level });
   }
-  if (end < path.length) {
+  if (end < localized.length) {
     out.push({ label: '…', active: false, ellipsis: true });
   }
   return out;
@@ -298,7 +351,7 @@ export function buildCaptureIslandPatch(view, lang = 'ko') {
   if (view.magnet === false) tags.push(translate(lang, 'islandUi.tag.snapOff'));
   if (view.cursorIncluded) tags.push(translate(lang, 'islandUi.tag.cursorIncluded'));
   return {
-    path: Array.isArray(view.path) ? view.path : [],
+    path: Array.isArray(view.path) ? view.path.map((seg) => localizeCapturePathSegment(seg, lang)) : [],
     level: typeof view.level === 'number' ? view.level : -1,
     value,
     tags,

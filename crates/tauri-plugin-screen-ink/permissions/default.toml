@@ -63,4 +63,5 @@ permissions = [
   "allow-timer-claim-audio",
   "allow-save-last-with",
   "allow-set-capture-toast-focusable",
+  "allow-report-self-layout",
 ]

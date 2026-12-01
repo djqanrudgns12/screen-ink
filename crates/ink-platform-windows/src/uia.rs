@@ -37,7 +37,21 @@ pub struct UiaIndex {
     gen: Arc<AtomicU64>,
 }
 
+pub(crate) fn is_own_window(hwnd: u64) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if hwnd == 0 {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: GetWindowThreadProcessId는 읽기 전용 HWND 질의.
+    unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
+    pid == std::process::id()
+}
+
 pub(crate) fn responsive(hwnd: u64) -> bool {
+    if is_own_window(hwnd) {
+        return false;
+    }
     use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL};
     let mut out = 0usize;
     // SAFETY: WM_NULL은 아무 일도 하지 않는 메시지, 50 ms 안에 돌아온다.
@@ -45,7 +59,21 @@ pub(crate) fn responsive(hwnd: u64) -> bool {
 }
 
 fn index_window(auto: &UIAutomation, hwnd: u64) -> uiautomation::Result<Vec<ElementCand>> {
+    if is_own_window(hwnd) {
+        return Ok(Vec::new());
+    }
+    let dpi = crate::dpi::WindowDpi::of(hwnd);
     let root = auto.element_from_handle(Handle::from(hwnd as isize))?;
+    let space = if dpi.virtualized() {
+        let root_r = root.get_bounding_rectangle().ok().map(|r| PhysRect::from_edges(r.get_left(), r.get_top(), r.get_right(), r.get_bottom()));
+        let phys_client = crate::dpi::client_rect_physical(hwnd);
+        match (root_r, phys_client) {
+            (Some(rr), Some(phys)) => crate::dpi::classify_space(rr, phys, crate::dpi::to_logical_rect(hwnd, phys, &dpi)),
+            _ => crate::dpi::CoordSpace::Physical,
+        }
+    } else {
+        crate::dpi::CoordSpace::Physical
+    };
     let cr = auto.create_cache_request()?;
     cr.add_property(UIProperty::BoundingRectangle)?;
     cr.add_property(UIProperty::ControlType)?;
@@ -58,7 +86,12 @@ fn index_window(auto: &UIAutomation, hwnd: u64) -> uiautomation::Result<Vec<Elem
             continue;
         }
         let Ok(r) = e.get_cached_bounding_rectangle() else { continue };
-        let rect = PhysRect::from_edges(r.get_left(), r.get_top(), r.get_right(), r.get_bottom());
+        let raw_rect = PhysRect::from_edges(r.get_left(), r.get_top(), r.get_right(), r.get_bottom());
+        let rect = if space == crate::dpi::CoordSpace::Logical {
+            crate::dpi::to_physical_rect(hwnd, raw_rect, &dpi)
+        } else {
+            raw_rect
+        };
         if rect.w < 4 || rect.h < 4 {
             continue;
         }
@@ -142,6 +175,9 @@ impl UiaIndex {
     }
 
     pub fn request(&self, window: u64, exe: &str) {
+        if is_own_window(window) {
+            return;
+        }
         if self.cache.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&window) {
             return;
         }

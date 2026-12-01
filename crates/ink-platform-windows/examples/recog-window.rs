@@ -125,6 +125,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         windows,
         elements: BTreeMap::from([(1, elements)]),
         children: BTreeMap::from([(1, children)]),
+        self_surfaces: Vec::new(),
+        self_dom: BTreeMap::new(),
         points: Vec::new(),
     };
     ink_platform_fake::replay::save(&dir, &case, &frames)?;

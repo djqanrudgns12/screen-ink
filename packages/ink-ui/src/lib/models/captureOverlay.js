@@ -27,6 +27,40 @@ export function findMonitorForOverlay(overlay, monitorId) {
 }
 
 /**
+ * 논리 CSS 좌표(모니터 오버레이 창 안)를 반열린 `[bx, bx+bw) × [by, by+bh)` 물리 px 인덱스로 바꾼다.
+ * 뷰포트 끝 경계(`local === viewport`)의 이탈은 `[bx, bx + bw - 1]`로 클램프하고,
+ * 포인터 캡처 중 인접 모니터로 넘어간 드래그는 연속 좌표를 보존한다.
+ * @param {number} clientX
+ * @param {number} clientY
+ * @param {{ bounds?: { x: number, y: number, w?: number, h?: number }, scale?: number } | null | undefined} monitor
+ * @param {{ clampToBounds?: boolean }} [opts]
+ * @returns {{ x: number, y: number }}
+ */
+export function clientToPhysicalPixel(clientX, clientY, monitor, opts = undefined) {
+  const scale = monitor && typeof monitor.scale === 'number' && monitor.scale > 0 ? monitor.scale : 1;
+  const bx = monitor?.bounds?.x ?? 0;
+  const by = monitor?.bounds?.y ?? 0;
+  const bw = monitor?.bounds?.w ?? 0;
+  const bh = monitor?.bounds?.h ?? 0;
+  let px = bx + Math.floor(clientX * scale);
+  let py = by + Math.floor(clientY * scale);
+  const clampAll = Boolean(opts?.clampToBounds);
+  if (bw > 0) {
+    const viewW = bw / scale;
+    if (clampAll || (clientX >= -1e-3 && clientX <= viewW + 1e-3)) {
+      px = Math.max(bx, Math.min(bx + bw - 1, px));
+    }
+  }
+  if (bh > 0) {
+    const viewH = bh / scale;
+    if (clampAll || (clientY >= -1e-3 && clientY <= viewH + 1e-3)) {
+      py = Math.max(by, Math.min(by + bh - 1, py));
+    }
+  }
+  return { x: px, y: py };
+}
+
+/**
  * 논리 CSS 좌표(모니터 오버레이 창 안)를 가상 화면 물리 px 좌표로 바꾼다.
  * @param {number} clientX
  * @param {number} clientY
@@ -34,13 +68,7 @@ export function findMonitorForOverlay(overlay, monitorId) {
  * @returns {{ x: number, y: number }}
  */
 export function clientToPhysical(clientX, clientY, monitor) {
-  const scale = monitor && typeof monitor.scale === 'number' && monitor.scale > 0 ? monitor.scale : 1;
-  const bx = monitor?.bounds?.x ?? 0;
-  const by = monitor?.bounds?.y ?? 0;
-  return {
-    x: Math.round(bx + clientX * scale),
-    y: Math.round(by + clientY * scale),
-  };
+  return clientToPhysicalPixel(clientX, clientY, monitor);
 }
 
 /**
@@ -380,6 +408,56 @@ export function toCapturePointerInput(type, event, monitor, rootRect = null) {
 export function toCaptureWheelInput(event) {
   if (!event || !Number.isFinite(event.deltaY) || event.deltaY === 0) return null;
   return { type: 'wheel', dy: event.deltaY < 0 ? -1 : 1 };
+}
+
+/**
+ * 트랙패드 연속 소형 휠을 `36 CSS px` 노치 단위로 누적 정규화하고 `180ms` 공백·방향 반전 시 초기화한다.
+ * @param {{ notchPx?: number, idleResetMs?: number }} [opts]
+ */
+export function createWheelAccumulator(opts = undefined) {
+  const notchPx = opts?.notchPx ?? 36;
+  const idleResetMs = opts?.idleResetMs ?? 180;
+  let accum = 0;
+  let lastSign = 0;
+  let lastTs = 0;
+  return {
+    /**
+     * @param {{ deltaY?: number, deltaMode?: number, timeStamp?: number } | null | undefined} event
+     * @returns {{ type: 'wheel', dy: -1 | 1 } | null}
+     */
+    push(event) {
+      if (!event || !Number.isFinite(event.deltaY) || event.deltaY === 0) return null;
+      if (event.deltaMode && event.deltaMode !== 0) {
+        accum = 0;
+        lastSign = 0;
+        return { type: 'wheel', dy: event.deltaY < 0 ? -1 : 1 };
+      }
+      const dyRaw = event.deltaY;
+      const sign = dyRaw < 0 ? -1 : 1;
+      const ts = Number.isFinite(event.timeStamp) && event.timeStamp > 0 ? event.timeStamp : Date.now();
+      if ((lastTs > 0 && ts - lastTs > idleResetMs) || (lastSign !== 0 && sign !== lastSign)) {
+        accum = 0;
+      }
+      lastTs = ts;
+      lastSign = sign;
+      if (Math.abs(dyRaw) >= 80) {
+        accum = 0;
+        return { type: 'wheel', dy: sign };
+      }
+      accum += dyRaw;
+      if (Math.abs(accum) >= notchPx) {
+        accum -= sign * notchPx;
+        if (Math.abs(accum) >= notchPx) accum = 0;
+        return { type: 'wheel', dy: sign };
+      }
+      return null;
+    },
+    reset() {
+      accum = 0;
+      lastSign = 0;
+      lastTs = 0;
+    },
+  };
 }
 
 const CAPTURE_ALWAYS_PREVENT_CODES = new Set([

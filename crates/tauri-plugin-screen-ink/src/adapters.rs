@@ -869,6 +869,8 @@ mod tests {
             windows: vec![],
             elements: Default::default(),
             children: Default::default(),
+            self_surfaces: Default::default(),
+            self_dom: Default::default(),
             points: vec![],
         };
         let frames = [ink_app::Frame { monitor_id: 3, width: 4, height: 2, bgra: std::sync::Arc::new(vec![9; 32]) }];

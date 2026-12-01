@@ -376,3 +376,35 @@ test('Zoom ↔ ZoomDraw 5회 연속 왕복 시 modeUses.zoom은 세션당 1회�
     assert.equal(shouldShowHintLine(s), true);
   }
 });
+
+test('localizes capture breadcrumb path segments in en while keeping ko verbatim', () => {
+  const koPath = ['창', '사이드바', '카드', '단추'];
+  const koItems = formatCapturePath(koPath, 3, { lang: 'ko' });
+  assert.deepEqual(
+    koItems.map((x) => x.label),
+    ['창', '사이드바', '카드', '단추'],
+  );
+
+  const enItems = formatCapturePath(koPath, 3, { lang: 'en', maxChars: 40 });
+  assert.deepEqual(
+    enItems.map((x) => x.label),
+    ['Window', 'Sidebar', 'Card', 'Button'],
+  );
+  assert.equal(enItems[3].active, true);
+
+  const patchEn = buildCaptureIslandPatch(
+    {
+      session: 2,
+      phase: 'hover',
+      rect: { x: 0, y: 0, w: 220, h: 680 },
+      path: ['창', '머리 막대', '조작 요소', '빈 곳'],
+      level: 1,
+      guides: [],
+      magnet: true,
+      cursorIncluded: false,
+      help: false,
+    },
+    'en',
+  );
+  assert.deepEqual(patchEn.path, ['Window', 'Header bar', 'Control', 'Spacer']);
+});

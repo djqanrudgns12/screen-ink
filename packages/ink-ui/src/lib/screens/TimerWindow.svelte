@@ -31,6 +31,7 @@
     snapWindowPosition,
   } from '../models/timer/windowBounds.js';
   import TimerShell from '../components/timer/TimerShell.svelte';
+  import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
 
   /**
    * @type {{
@@ -86,6 +87,10 @@
   let snapDebounceTimer = null;
   let completionClaiming = false;
   let boundaryError = $state(null);
+  /** @type {HTMLElement | null} */
+  let shellEl = $state(null);
+
+  $effect(() => attachSelfLayoutReporter(shellEl, client, windowLabel));
 
   const audio = createTimerAudioScheduler({
     onError: (reason) => {
@@ -685,6 +690,7 @@
   }}
 >
   <TimerShell
+    bind:rootEl={shellEl}
     {snap}
     {evalState}
     {prefs}

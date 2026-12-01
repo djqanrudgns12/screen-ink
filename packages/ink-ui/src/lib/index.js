@@ -49,6 +49,7 @@ export { default as DrawOverlay } from './screens/DrawOverlay.svelte';
 export { default as PinView } from './screens/PinView.svelte';
 export { default as PinToolbarWindow } from './screens/PinToolbarWindow.svelte';
 export { default as PinResizeHandles } from './components/PinResizeHandles.svelte';
+export { collectSelfLayoutBoxes, attachSelfLayoutReporter, layoutSignature } from './models/selfLayoutReporter.js';
 export { default as ZoomHud } from './screens/ZoomHud.svelte';
 export { default as UpdateFloatingWindow } from './screens/UpdateFloatingWindow.svelte';
 export { default as TimerWindow } from './screens/TimerWindow.svelte';
@@ -78,6 +79,7 @@ export {
   setIslandHover,
   setHelpOpen,
   shouldShowHintLine,
+  localizeCapturePathSegment,
   formatCapturePath,
   buildCaptureIslandPatch,
   applyCaptureView,
@@ -85,6 +87,7 @@ export {
 export {
   MAGNIFIER_LENS,
   findMonitorForOverlay,
+  clientToPhysicalPixel,
   clientToPhysical,
   physicalToClient,
   isPhysicalPointInMonitor,
@@ -97,6 +100,7 @@ export {
   resolveMonitorGuides,
   toCapturePointerInput,
   toCaptureWheelInput,
+  createWheelAccumulator,
   shouldPreventCaptureKey,
   toCaptureKeyInput,
   clientToImagePixel,

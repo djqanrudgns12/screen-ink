@@ -5,10 +5,16 @@ pub mod diff_rect;
 mod flat;
 mod ladder;
 mod prep;
+mod xycut;
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use prep::PrepData;
 use std::fmt;
+
+/// v3 시각 엔진(약한 경계·border-box 스냅·XY-Cut) 활성화 여부 (`SCREEN_INK_VISION_V3=0`이면 끈다).
+pub fn vision_v3_enabled() -> bool {
+    prep::vision_v3_enabled()
+}
 
 /// 경사(밝기 차이) 문턱값 — 08 §4.3·§7 첫 값.
 pub const GRAD_THRESHOLD: u8 = 24;
@@ -98,6 +104,17 @@ impl Prepared {
 
     /// 앞 창(`occluders`)의 경계 ±2 px에 붙은 V 선·후보를 버리고 사다리 IoU ≥ 0.90 겹침을 합쳐 찾는다(R2-CAP-2·4).
     pub fn query_with_occluders(&self, x: i32, y: i32, occluders: &[PhysRect]) -> Vec<VCandidate> {
+        self.query_in_window_with_occluders(x, y, None, occluders)
+    }
+
+    /// 창 영역(`window`) 힌트를 함께 받아 `XY-Cut` 하향식 분할 후보까지 포함해 V 후보를 찾는다.
+    pub fn query_in_window_with_occluders(
+        &self,
+        x: i32,
+        y: i32,
+        window: Option<PhysRect>,
+        occluders: &[PhysRect],
+    ) -> Vec<VCandidate> {
         if self.data.is_empty() {
             return Vec::new();
         }
@@ -109,18 +126,30 @@ impl Prepared {
 
         let local_occ: Vec<PhysRect> = occluders.iter().map(|&o| self.to_local_rect(o)).collect();
         let boxes = ladder::find_box_ladder_excluding(&self.data, lx, ly, &local_occ);
-        let mut out: Vec<VCandidate> = Vec::with_capacity(boxes.len() + 1);
+        let mut out: Vec<VCandidate> = Vec::with_capacity(boxes.len() + 8);
         let cursor = PhysPoint { x, y };
+        let mut sub_roots: Vec<PhysRect> = Vec::new();
 
         for b in boxes {
             let g = self.to_global_rect(b.rect);
             if g.contains(cursor) && b.support >= MIN_SUPPORT {
+                if b.rect.w >= 80 && b.rect.h >= 80 {
+                    sub_roots.push(b.rect);
+                }
                 out.push(VCandidate { rect: g, kind: VKind::Box, support: b.support });
             }
         }
 
-        let flat = flat::solid_box(&self.data, lx, ly)
-            .or_else(|| flat::find_flat_region(&self.data, lx, ly).map(|r| (r, 0.0)));
+        let flat = flat::solid_box(&self.data, lx, ly).or_else(|| {
+            flat::find_flat_region(&self.data, lx, ly).map(|r| {
+                let snapped = if prep::vision_v3_enabled() {
+                    flat::border_ring_snap(&self.data, r, &local_occ)
+                } else {
+                    r
+                };
+                (snapped, 0.0)
+            })
+        });
         if let Some((flat_local, color_support)) = flat {
             if local_occ.is_empty() || !ladder::rect_touches_occluders(flat_local, &local_occ, OCCLUDER_EDGE_TOL) {
                 let g = self.to_global_rect(flat_local);
@@ -133,8 +162,49 @@ impl Prepared {
                     }
                     let dup = out.iter().any(|c| rect_iou(c.rect, g) >= LADDER_MERGE_IOU);
                     if !dup {
+                        if flat_local.w >= 80 && flat_local.h >= 80 {
+                            sub_roots.push(flat_local);
+                        }
                         out.push(VCandidate { rect: g, kind: VKind::Flat, support: sup });
                     }
+                }
+            }
+        }
+
+        if prep::vision_v3_enabled() {
+            let roi_bounds = PhysRect::new(0, 0, self.data.rw as i32, self.data.rh as i32);
+            let w_local = window
+                .and_then(|w| self.to_local_rect(w).intersect(&roi_bounds))
+                .filter(|w| w.w >= 36 && w.h >= 36);
+            let mut xycut_cands = Vec::new();
+            if let Some(wl) = w_local {
+                xycut::split_recursive(
+                    &self.data,
+                    wl,
+                    lx,
+                    ly,
+                    &local_occ,
+                    &mut xycut_cands,
+                    (self.data.ox, self.data.oy),
+                );
+            }
+            for sr in sub_roots {
+                if w_local.is_some_and(|wl| rect_iou(wl, sr) >= LADDER_MERGE_IOU) {
+                    continue;
+                }
+                xycut::split_recursive(
+                    &self.data,
+                    sr,
+                    lx,
+                    ly,
+                    &local_occ,
+                    &mut xycut_cands,
+                    (self.data.ox, self.data.oy),
+                );
+            }
+            for xc in xycut_cands {
+                if !out.iter().any(|c| c.kind == VKind::Box && rect_iou(c.rect, xc.rect) >= LADDER_MERGE_IOU) {
+                    out.push(xc);
                 }
             }
         }
@@ -158,6 +228,7 @@ impl Prepared {
                 deduped.push(cand);
             }
         }
+        deduped.sort_by_key(|c| c.rect.area());
         deduped
     }
 
@@ -200,66 +271,80 @@ impl Prepared {
                 return orig;
             }
             let max_coord = if horizontal { self.data.rh } else { self.data.rw } as i32;
-            let lo = (orig - tol).max(0);
-            let hi = (orig + tol).min(max_coord);
             let mut best = orig;
             let mut best_sup = -1.0f32;
             let mut best_dist = i32::MAX;
-            for c in lo..=hi {
-                let touches_occ = !local_occ.is_empty()
-                    && if horizontal {
-                        ladder::h_line_touches_occluders(c, span0, span1, &local_occ, OCCLUDER_EDGE_TOL)
-                    } else {
-                        ladder::v_line_touches_occluders(c, span0, span1, &local_occ, OCCLUDER_EDGE_TOL)
-                    };
-                if touches_occ {
-                    continue;
-                }
-                if !local_occ.is_empty() {
-                    let expanded = if is_min_edge && c < orig {
-                        Some(if horizontal {
-                            PhysRect::from_edges(span0, c, span1, orig)
+            let search_range = |t: i32, include_weak: bool, best: &mut i32, best_sup: &mut f32, best_dist: &mut i32| {
+                let lo = (orig - t).max(0);
+                let hi = (orig + t).min(max_coord);
+                for c in lo..=hi {
+                    let touches_occ = !local_occ.is_empty()
+                        && if horizontal {
+                            ladder::h_line_touches_occluders(c, span0, span1, &local_occ, OCCLUDER_EDGE_TOL)
                         } else {
-                            PhysRect::from_edges(c, span0, orig, span1)
-                        })
-                    } else if !is_min_edge && c > orig {
-                        Some(if horizontal {
-                            PhysRect::from_edges(span0, orig, span1, c)
-                        } else {
-                            PhysRect::from_edges(orig, span0, c, span1)
-                        })
-                    } else {
-                        None
-                    };
-                    if expanded.is_some_and(|strip| rect_overlaps_occluders(strip, &local_occ)) {
+                            ladder::v_line_touches_occluders(c, span0, span1, &local_occ, OCCLUDER_EDGE_TOL)
+                        };
+                    if touches_occ {
                         continue;
                     }
-                }
-                let hits = if horizontal {
-                    self.data.h_edge_count(c, span0, span1)
-                } else {
-                    self.data.v_edge_count(c, span0, span1)
-                };
-                let sup = hits as f32 / span as f32;
-                if sup < MIN_SUPPORT {
-                    continue;
-                }
-                let seg_ok = span < MIN_SEGMENT_LEN
-                    || if horizontal {
-                        has_h_seg_overlap(&self.data, c, span0, span1)
-                    } else {
-                        has_v_seg_overlap(&self.data, c, span0, span1)
+                    if !local_occ.is_empty() {
+                        let expanded = if is_min_edge && c < orig {
+                            Some(if horizontal {
+                                PhysRect::from_edges(span0, c, span1, orig)
+                            } else {
+                                PhysRect::from_edges(c, span0, orig, span1)
+                            })
+                        } else if !is_min_edge && c > orig {
+                            Some(if horizontal {
+                                PhysRect::from_edges(span0, orig, span1, c)
+                            } else {
+                                PhysRect::from_edges(orig, span0, c, span1)
+                            })
+                        } else {
+                            None
+                        };
+                        if expanded.is_some_and(|strip| rect_overlaps_occluders(strip, &local_occ)) {
+                            continue;
+                        }
+                    }
+                    let hits = match (horizontal, include_weak) {
+                        (true, false) => self.data.h_edge_count(c, span0, span1),
+                        (false, false) => self.data.v_edge_count(c, span0, span1),
+                        (true, true) => self.data.any_h_edge_count(c, span0, span1),
+                        (false, true) => self.data.any_v_edge_count(c, span0, span1),
                     };
-                if !seg_ok {
-                    continue;
+                    let sup = hits as f32 / span as f32;
+                    if sup < MIN_SUPPORT {
+                        continue;
+                    }
+                    let seg_ok = span < MIN_SEGMENT_LEN
+                        || match (horizontal, include_weak) {
+                            (true, false) => has_h_seg_overlap(&self.data, c, span0, span1),
+                            (false, false) => has_v_seg_overlap(&self.data, c, span0, span1),
+                            (true, true) => {
+                                has_h_seg_overlap(&self.data, c, span0, span1)
+                                    || has_weak_h_seg_overlap(&self.data, c, span0, span1)
+                            }
+                            (false, true) => {
+                                has_v_seg_overlap(&self.data, c, span0, span1)
+                                    || has_weak_v_seg_overlap(&self.data, c, span0, span1)
+                            }
+                        };
+                    if !seg_ok {
+                        continue;
+                    }
+                    let dist = (c - orig).abs();
+                    let better = sup > *best_sup + 0.001 || ((sup - *best_sup).abs() <= 0.001 && dist < *best_dist);
+                    if better {
+                        *best_sup = sup;
+                        *best_dist = dist;
+                        *best = c;
+                    }
                 }
-                let dist = (c - orig).abs();
-                let better = sup > best_sup + 0.001 || ((sup - best_sup).abs() <= 0.001 && dist < best_dist);
-                if better {
-                    best_sup = sup;
-                    best_dist = dist;
-                    best = c;
-                }
+            };
+            search_range(tol, false, &mut best, &mut best_sup, &mut best_dist);
+            if best_sup < MIN_SUPPORT && prep::vision_v3_enabled() {
+                search_range(tol.max(4), true, &mut best, &mut best_sup, &mut best_dist);
             }
             best
         };
@@ -286,7 +371,13 @@ impl Prepared {
             }
         }
 
-        self.to_global_rect(PhysRect::from_edges(nl, nt, nr, nb))
+        let snapped = PhysRect::from_edges(nl, nt, nr, nb);
+        let outer = if prep::vision_v3_enabled() {
+            flat::border_ring_snap(&self.data, snapped, &local_occ)
+        } else {
+            snapped
+        };
+        self.to_global_rect(outer)
     }
 
     /// 이미지 요소(`r`, 가상 화면 물리 px) 안에서 여백·그림자를 걷어내고 실제 그림 가장자리를 다시 잰다(R2-CAP-3).
@@ -353,6 +444,18 @@ fn has_h_seg_overlap(data: &PrepData, ly: i32, lx0: i32, lx1: i32) -> bool {
 
 fn has_v_seg_overlap(data: &PrepData, lx: i32, ly0: i32, ly1: i32) -> bool {
     let segs = data.v_col_segs(lx);
+    let idx = segs.partition_point(|s| (s.end as i32) <= ly0);
+    segs.get(idx).is_some_and(|s| (s.start as i32) < ly1)
+}
+
+fn has_weak_h_seg_overlap(data: &PrepData, ly: i32, lx0: i32, lx1: i32) -> bool {
+    let segs = data.weak_h_row_segs(ly);
+    let idx = segs.partition_point(|s| (s.end as i32) <= lx0);
+    segs.get(idx).is_some_and(|s| (s.start as i32) < lx1)
+}
+
+fn has_weak_v_seg_overlap(data: &PrepData, lx: i32, ly0: i32, ly1: i32) -> bool {
+    let segs = data.weak_v_col_segs(lx);
     let idx = segs.partition_point(|s| (s.end as i32) <= ly0);
     segs.get(idx).is_some_and(|s| (s.start as i32) < ly1)
 }

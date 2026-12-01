@@ -6,7 +6,7 @@ use ink_app::{
 };
 use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::shortcuts::{KeyboardEnv, LiveBinding};
-use ink_domain::snapshot::RawWindow;
+use ink_domain::snapshot::{RawWindow, SelfDomNode, SurfaceSnapshot};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -99,6 +99,10 @@ pub struct Screen {
     pub frames: Option<Vec<Frame>>,
     /// 창 → H 자식 창
     pub children: HashMap<u64, Vec<PhysRect>>,
+    /// v3: 우리 앱 창 스냅숏
+    pub self_surfaces: SurfaceSnapshot,
+    /// v3: 우리 앱 창 비식별 DOM 구조 목록
+    pub self_dom: HashMap<u64, Vec<SelfDomNode>>,
     /// 창 → WGC 결과(없으면 "지원 안 함" — 서비스가 스냅숏 자르기로 대체)
     pub window_shots: HashMap<u64, Result<ink_app::WindowShot, String>>,
     /// `prepare_window` 기록(F2 고르기 중 미리 준비)
@@ -131,6 +135,8 @@ impl Default for Screen {
             captures: 0,
             frames: None,
             children: HashMap::new(),
+            self_surfaces: SurfaceSnapshot::default(),
+            self_dom: HashMap::new(),
             window_shots: HashMap::new(),
             prepared_windows: Vec::new(),
             window_captures: Vec::new(),
@@ -181,6 +187,14 @@ impl WindowCatalog for FakeScreen {
 
     fn children(&self, window: u64) -> Vec<PhysRect> {
         self.0.lock().unwrap().children.get(&window).cloned().unwrap_or_default()
+    }
+
+    fn surfaces(&self) -> SurfaceSnapshot {
+        self.0.lock().unwrap().self_surfaces.clone()
+    }
+
+    fn self_dom(&self, window: u64, _expected_frame: PhysRect) -> Vec<SelfDomNode> {
+        self.0.lock().unwrap().self_dom.get(&window).cloned().unwrap_or_default()
     }
 }
 

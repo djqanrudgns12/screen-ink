@@ -789,3 +789,32 @@ fn 활성_창_캡처에서_화면_기록_권한_없음은_권한_안내를_띄�
     let island = w.last_island().unwrap();
     assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면 기록 권한이 필요해요"));
 }
+
+#[test]
+fn f2_창_고르기는_단일_표면_배치_move_batch와_gesture_입력을_누락하지_않는다() {
+    use ink_app::capture::MoveSample;
+    let w = FakeWorld::new();
+    w.screen.0.lock().unwrap().window_shots.insert(1, shot(120, 80, 200));
+    let mut s = service(&w);
+    assert!(s.update_setting("capture.quickMode", &serde_json::json!("pick")).ok);
+    assert_eq!(s.on_hotkey("window"), HotkeyOutcome::Captured);
+    // 창 밖으로 MoveBatch → 강조 해제
+    s.capture_input(CaptureInput::MoveBatch {
+        session: None,
+        gesture_id: None,
+        samples: vec![MoveSample { x: 1500, y: 950, alt: Some(false), shift: Some(false), seq: Some(1) }],
+    });
+    assert_eq!(w.overlay.0.lock().unwrap().highlights.last().copied().flatten(), None);
+    // 창 안으로 MoveBatch → 다시 강조
+    s.capture_input(CaptureInput::MoveBatch {
+        session: None,
+        gesture_id: None,
+        samples: vec![MoveSample { x: 400, y: 300, alt: Some(false), shift: Some(false), seq: Some(2) }],
+    });
+    assert_eq!(w.overlay.0.lock().unwrap().highlights.last().copied().flatten(), Some(WIN));
+    // GestureDown / GestureUp(좌클릭)으로 창 캡처 완료
+    s.capture_input(CaptureInput::GestureDown { x: 400, y: 300, button: 0, alt: Some(false), shift: Some(false), seq: Some(3), gesture_id: Some(1) });
+    s.capture_input(CaptureInput::GestureUp { x: 400, y: 300, button: 0, alt: Some(false), shift: Some(false), seq: Some(4), gesture_id: Some(1), tail_moves: vec![] });
+    assert_eq!(s.mode(), Mode::Idle);
+    assert_eq!(w.screen.0.lock().unwrap().window_captures, vec![1]);
+}

@@ -132,6 +132,7 @@ export function createTauriClient() {
     timerSetCaptureExclude: (exclude) => cmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
     timerOtherRects: () => cmd('timer_other_rects'),
     timerClaimAudio: (kind) => cmd('timer_claim_audio', { kind }),
+    reportSelfLayout: (payload) => cmd('report_self_layout', payload),
     getUpdateCheckResult: (requestId) => cmd('get_update_check_result', { requestId }),
     whenUpdateReady() {
       hub ??= createEventHub(listen);

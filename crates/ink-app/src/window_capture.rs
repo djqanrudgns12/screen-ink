@@ -15,7 +15,7 @@ use ink_domain::modekeys::{self, CaptureKeys};
 use ink_domain::selection::{Button, Command, Input, Phase, SelectionView};
 use ink_domain::settings::ExcludedApp;
 use ink_domain::shortcuts::Platform;
-use ink_domain::snapshot::{filter_windows, CaptureKind, WindowInfo};
+use ink_domain::snapshot::{filter_windows_with_surfaces, CaptureKind, WindowInfo};
 use ink_domain::windowshot::{self, ShotNext};
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,9 +46,13 @@ impl InkService {
     pub(crate) fn window_input(&mut self, input: CaptureInput) {
         let keys = CaptureKeys::from_lookup(|id| self.settings.shortcut(id).to_string());
         match Input::from(input) {
-            Input::Move(p) => self.hover_window(p, false),
-            Input::Down(_, Button::Right) => self.end_capture(),
-            Input::Up(p, Button::Left) => {
+            Input::Move(p) | Input::MoveWithAlt { point: p, .. } | Input::MoveWithMods { point: p, .. } => self.hover_window(p, false),
+            Input::Down(_, Button::Right)
+            | Input::DownWithAlt { button: Button::Right, .. }
+            | Input::DownWithMods { button: Button::Right, .. } => self.end_capture(),
+            Input::Up(p, Button::Left)
+            | Input::UpWithAlt { point: p, button: Button::Left, .. }
+            | Input::UpWithMods { point: p, button: Button::Left, .. } => {
                 self.hover_window(p, false);
                 self.shoot_hovered(false);
             }
@@ -90,7 +94,16 @@ impl InkService {
         self.rec.hovered_monitor = monitor_id;
         self.cap.drawn = rect;
         self.cap.prev_broadcast_rect = rect;
-        let name = hit.map(|w| window_label(&w.exe, &w.class, self.platform)).filter(|n| !n.is_empty()).unwrap_or_else(|| self.t("island.window.pathWindow"));
+        let name = hit
+            .map(|w| {
+                if w.is_self_surface {
+                    self.t("common.appTitle")
+                } else {
+                    window_label(&w.exe, &w.class, self.platform)
+                }
+            })
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.t("island.window.pathWindow"));
         self.ports.overlay.highlight(session, rect);
         let view = SelectionView { phase: Phase::Hover, rect, path: vec![name], level: 0, guides: Vec::new(), magnet: true, cursor_included: false, help: false, evidence: Vec::new() };
         self.ports.notifier.capture(&CaptureView {
@@ -135,9 +148,10 @@ impl InkService {
         self.prepare_overlays();
         let layout = self.ports.monitors.layout();
         let raw = self.ports.windows.windows();
+        let surfaces = self.ports.windows.surfaces();
         let excluded: Vec<ExcludedApp> = self.settings.get("capture.excluded").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         // 최소화·숨김·우리 창은 거른다(F2 목록과 같은 규칙)
-        let windows = filter_windows(&raw, &layout, std::process::id(), &excluded);
+        let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &excluded, &surfaces, false);
         let fg = self.ports.probe.foreground_window();
         let chosen = fg
             .and_then(|h| windows.iter().find(|w| w.handle == h).cloned())

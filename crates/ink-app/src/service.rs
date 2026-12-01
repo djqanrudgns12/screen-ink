@@ -11,7 +11,7 @@ use ink_domain::i18n::{tr, trf, Lang};
 use ink_domain::mode::{self, Mode, ModeCommand};
 use ink_domain::settings::{self, ExcludedApp, LoadError, Settings};
 use ink_domain::shortcuts::{canonicalize, catalog, resolve_fkey_status, spoken_for, to_accelerator, Analysis, Environment, KeyboardEnv, Level, Platform, SlotDef};
-use ink_domain::snapshot::{filter_windows, CaptureKind, Snapshot};
+use ink_domain::snapshot::{filter_windows_with_surfaces, CaptureKind, Snapshot};
 use ink_domain::timing::{self, EntryTiming, Stats};
 use ink_domain::window_layout::{self, SettingsWindowLayout, WindowSection};
 use serde_json::Value;
@@ -1150,12 +1150,12 @@ impl InkService {
         }
         match mode::on_hotkey(&self.mode, slot, self.now_ms()) {
             ModeCommand::Start(kind) => {
-                self.begin_capture(kind, pressed);
+                self.begin_capture(kind, pressed, false);
                 HotkeyOutcome::Captured
             }
             ModeCommand::Switch(kind) => {
                 self.end_capture_quiet();
-                self.begin_capture(kind, pressed);
+                self.begin_capture(kind, pressed, false);
                 HotkeyOutcome::Captured
             }
             ModeCommand::End => {
@@ -1222,22 +1222,27 @@ impl InkService {
         self.end_draw_for_switch();
         match self.settings.str("capture.quickMode") {
             "active" => self.capture_active_window_with(fallback_window, true),
-            "pick" => self.begin_capture(CaptureKind::Window, Instant::now()),
+            "pick" => self.begin_capture(CaptureKind::Window, Instant::now(), false),
             _ => self.capture_quick_screen(),
         }
     }
 
     /// 트레이 메뉴·명령에서 시작(단축키가 꺼져 있어도). 이미 캡처 중이면 새로 시작.
     pub fn start_capture(&mut self, kind: CaptureKind) {
+        self.start_capture_with(kind, false);
+    }
+
+    /// 지연 촬영(`allow_transient=true`) 등 옵션과 함께 캡처를 시작한다.
+    pub fn start_capture_with(&mut self, kind: CaptureKind, allow_transient: bool) {
         // 확대·판서 중이면 정리한 뒤 찍는다(확대 화면이 찍히거나 판서 오버레이가 남지 않게)
         self.end_zoom_settled();
         self.end_capture_quiet();
         self.end_draw_for_switch();
-        self.begin_capture(kind, Instant::now());
+        self.begin_capture(kind, Instant::now(), allow_transient);
     }
 
     /// 캡처 먼저 → 표시 나중(R-CAP-1). 창 목록과 이미지는 같은 순간(08 §4.1-2): 창 목록(가벼움)을 바로 앞에서 찍는다.
-    fn begin_capture(&mut self, kind: CaptureKind, pressed: Instant) {
+    fn begin_capture(&mut self, kind: CaptureKind, pressed: Instant, allow_transient: bool) {
         if self.ports.probe.secure_desktop() {
             if !self.secure_notified {
                 self.secure_notified = true;
@@ -1259,16 +1264,18 @@ impl InkService {
         // 창 목록과 이미지를 나란히 — 같은 순간에 가깝고(08 §4.1-2) 진입 시간도 줄어든다
         let Ports { windows: catalog, screen, .. } = &mut self.ports;
         let catalog: &dyn crate::ports::WindowCatalog = catalog.as_ref();
-        let ((raw, windows_ms), (captured, capture_ms)) = std::thread::scope(|s| {
+        let ((raw, surfaces, windows_ms), (captured, capture_ms)) = std::thread::scope(|s| {
             let list = s.spawn(|| {
                 let t = Instant::now();
                 let raw = catalog.windows();
-                (raw, ms(t.elapsed()))
+                let surfaces = catalog.surfaces();
+                (raw, surfaces, ms(t.elapsed()))
             });
             let t = Instant::now();
             let captured = screen.capture(&layout);
             let cap = (captured, ms(t.elapsed()));
-            (list.join().unwrap_or_default(), cap)
+            let listed = list.join().unwrap_or_default();
+            (listed, cap)
         });
         // 커서 모양도 같은 순간에(오버레이가 뜨기 전 — 뜬 뒤엔 십자 커서로 바뀜)
         self.cap.cursor = self.ports.screen.cursor_sprite();
@@ -1293,10 +1300,19 @@ impl InkService {
         let overlay_epoch = self.overlay_epoch;
         let single_surface = crate::capture::resolve_single_surface(self.settings.bool("capture.singleSurface"));
         let magnet_enabled = self.settings.bool("capture.magnet");
-        let windows = filter_windows(&raw, &layout, std::process::id(), &self.excluded_apps());
+        let windows = filter_windows_with_surfaces(&raw, &layout, std::process::id(), &self.excluded_apps(), &surfaces, allow_transient);
+        self.cap.self_surfaces = surfaces.clone();
         if self.case_dir_on() {
             let own = std::process::id();
-            self.cap.raw = raw.into_iter().filter(|w| w.pid != own).collect();
+            self.cap.raw = raw
+                .into_iter()
+                .filter(|w| {
+                    w.pid != own
+                        || surfaces
+                            .find(w.handle)
+                            .is_some_and(|r| r.role.is_capturable_user_surface(allow_transient, r.effective_exclude))
+                })
+                .collect();
         }
         let snapshot = Snapshot { id: session, kind, layout: layout.clone(), windows, cursor };
         // 기본 강조: F1·F3 = 커서 모니터 전체(작업 표시줄 포함), F2 = 커서 아래 창(Snapshot::default_highlight)

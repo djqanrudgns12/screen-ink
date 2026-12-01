@@ -63,6 +63,7 @@
    *   onResizeStart: (dir: string) => void,
    *   onDoubleTapRestore: () => void,
    *   onConfirmCloseAll?: (yes: boolean) => void,
+   *   rootEl?: HTMLElement | null,
    * }}
    */
   let {
@@ -108,6 +109,7 @@
     onResizeStart,
     onDoubleTapRestore,
     onConfirmCloseAll = undefined,
+    rootEl = $bindable(null),
   } = $props();
 
   let mainEl = $state(null);
@@ -216,6 +218,7 @@
 </script>
 
 <div
+  bind:this={rootEl}
   class="timer-shell"
   class:snug={surface.snugWidget}
   class:widget={widgetMode}

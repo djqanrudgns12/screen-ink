@@ -164,6 +164,8 @@ pub enum Input {
     Down(PhysPoint, Button),
     /// 이벤트 시점의 Alt 수식키를 함께 전달하는 누름.
     DownWithAlt { point: PhysPoint, button: Button, alt: Option<bool> },
+    /// 이벤트 시점의 Alt·Shift 수식키를 함께 전달하는 누름.
+    DownWithMods { point: PhysPoint, button: Button, alt: Option<bool>, shift: Option<bool> },
     Up(PhysPoint, Button),
     /// 이벤트 시점의 Alt 수식키를 함께 전달하는 놓기.
     UpWithAlt { point: PhysPoint, button: Button, alt: Option<bool> },
@@ -246,9 +248,14 @@ pub struct EvidenceNode {
     pub hidden: bool,
 }
 
-/// 근거 비트 → "W·A·V".
+/// 근거 비트 → "W·A·V·D".
 pub fn source_letters(bits: u8) -> String {
-    [(src::W, "W"), (src::H, "H"), (src::A, "A"), (src::M, "M"), (src::V, "V")].iter().filter(|(b, _)| bits & b != 0).map(|(_, l)| *l).collect::<Vec<_>>().join("·")
+    [(src::W, "W"), (src::H, "H"), (src::A, "A"), (src::M, "M"), (src::V, "V"), (src::D, "D")]
+        .iter()
+        .filter(|(b, _)| bits & b != 0)
+        .map(|(_, l)| *l)
+        .collect::<Vec<_>>()
+        .join("·")
 }
 
 /// UI로 나가는 모양(CaptureView의 고르기 부분).
@@ -370,6 +377,12 @@ pub struct Selector {
     show_evidence: bool,
     /// 확정한 범위 위에서 눌렀을 때 잡은 곳과 그때 범위(움직이면 손보기로)
     grip_down: Option<(Grip, PhysRect)>,
+    /// 공간 히스테리시스 전환 경계 앵커(경계 ±2.5 논리 px 지터 플립 억제).
+    transition_anchor: Option<PhysPoint>,
+    /// 직전 호버 정착 커서 좌표(히스테리시스 기준 앵커 산정용).
+    last_hover_cursor: PhysPoint,
+    /// Shift+클릭 다중 영역 합치기 되돌리기 스택(Ctrl+Z / Cmd+Z).
+    rect_undo_stack: Vec<PhysRect>,
 }
 
 fn fresh_chain(monitor: PhysRect, virt: PhysRect) -> Vec<Node> {
@@ -401,6 +414,9 @@ impl Selector {
             keys: CaptureKeys::default(),
             show_evidence: false,
             grip_down: None,
+            transition_anchor: None,
+            last_hover_cursor: cursor,
+            rect_undo_stack: Vec::new(),
         }
     }
 
@@ -678,7 +694,11 @@ impl Selector {
     }
 
     /// 근거가 늦게 도착했을 때(UIA 색인·V 전처리) — 강조 중이고 이미 움직였으면 사슬을 다시 만든다.
+    /// 단, 왼쪽/오른쪽 버튼을 누른 상태에서(`Down→Up` 사이) 비동기 도착이 강조를 바꿔 클릭 대상이 흔들리는 경쟁 조건을 막는다.
     pub fn refresh(&mut self, ctx: &mut dyn Context) -> Effect {
+        if self.pressed.is_some() {
+            return Effect::None;
+        }
         match self.state {
             State::Hover { fresh: false, .. } => {
                 let before = self.rect();
@@ -694,14 +714,79 @@ impl Selector {
     }
 
     fn rehover(&mut self, ctx: &mut dyn Context) {
+        self.rehover_with_hysteresis(ctx, false);
+    }
+
+    fn rehover_with_hysteresis(&mut self, ctx: &mut dyn Context, allow_hysteresis: bool) {
         let (chain, window) = ctx.chain_at(self.cursor, self.elements);
-        if let State::Hover { window: old, .. } = &self.state {
-            if *old != window {
+        let prev = match &self.state {
+            State::Hover { chain: old_chain, level: old_level, window: old_win, fresh: false } => {
+                old_chain.get(*old_level).map(|n| (n.rect, n.score, *old_win))
+            }
+            _ => None,
+        };
+        if let Some((_, _, old_win)) = prev {
+            if old_win != window {
                 self.intent = None; // 창이 바뀌면 깊이 기억 초기화(02 §1.3)
             }
         }
         let level = first_level(&chain, self.intent.as_ref());
+        if allow_hysteresis && crate::recog::hitzone_v3_enabled() && self.intent.is_none() {
+            if let (Some((prev_rect, prev_score, prev_win)), Some(next_node)) = (prev, chain.get(level)) {
+                if prev_win == window && next_node.rect != prev_rect && prev_rect.contains(self.cursor) {
+                    let scale = ctx.scale_at(self.cursor);
+                    let eff_scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+                    let inset = (2.0 * eff_scale).round() as i32;
+                    let deep_in_leaf = next_node.rect.w > inset * 2
+                        && next_node.rect.h > inset * 2
+                        && self.cursor.x >= next_node.rect.x + inset
+                        && self.cursor.x < next_node.rect.right() - inset
+                        && self.cursor.y >= next_node.rect.y + inset
+                        && self.cursor.y < next_node.rect.bottom() - inset
+                        && matches!(
+                            next_node.kind,
+                            NodeKind::Element(
+                                crate::recog::Control::Button
+                                    | crate::recog::Control::CheckBox
+                                    | crate::recog::Control::ComboBox
+                                    | crate::recog::Control::Edit
+                                    | crate::recog::Control::TabItem
+                                    | crate::recog::Control::MenuItem
+                                    | crate::recog::Control::Hyperlink
+                            ) | NodeKind::SelfDom(
+                                crate::snapshot::SelfSemanticRole::InteractiveControl | crate::snapshot::SelfSemanticRole::NavItem
+                            )
+                        );
+                    let score_gap = (next_node.score - prev_score).abs();
+                    if !deep_in_leaf && score_gap < 0.12 {
+                        let anchor = *self.transition_anchor.get_or_insert(self.last_hover_cursor);
+                        let dx = (self.cursor.x - anchor.x) as f64;
+                        let dy = (self.cursor.y - anchor.y) as f64;
+                        let thresh = 2.5 * eff_scale;
+                        if dx * dx + dy * dy < thresh * thresh {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        self.transition_anchor = None;
+        self.last_hover_cursor = self.cursor;
+        self.rect_undo_stack.clear();
         self.state = State::Hover { chain, level, window, fresh: false };
+    }
+
+    /// 확정 상태에서 직전 사각형으로 되돌린다(`Ctrl+Z`/`Cmd+Z`).
+    pub fn undo_rect(&mut self) -> bool {
+        let State::Confirmed { rect, picked_level } = &mut self.state else {
+            return false;
+        };
+        let Some(prev) = self.rect_undo_stack.pop() else {
+            return false;
+        };
+        *rect = prev;
+        *picked_level = None;
+        true
     }
 
     fn confirm(&mut self, rect: PhysRect, picked_level: Option<usize>) -> Effect {
@@ -761,8 +846,9 @@ impl Selector {
             Input::Alt(down) => self.on_alt(down, ctx),
             Input::Shift(down) => self.on_shift(down, ctx),
             Input::Wheel(dy) => self.on_wheel(dy, ctx),
-            Input::Down(p, btn) => self.on_down_with_alt(p, btn, None, ctx),
-            Input::DownWithAlt { point, button, alt } => self.on_down_with_alt(point, button, alt, ctx),
+            Input::Down(p, btn) => self.on_down_with_mods(p, btn, None, None, ctx),
+            Input::DownWithAlt { point, button, alt } => self.on_down_with_mods(point, button, alt, None, ctx),
+            Input::DownWithMods { point, button, alt, shift } => self.on_down_with_mods(point, button, alt, shift, ctx),
             Input::Up(p, btn) => self.on_up_with_mods(p, btn, None, None, ctx),
             Input::UpWithAlt { point, button, alt } => self.on_up_with_mods(point, button, alt, None, ctx),
             Input::UpWithMods { point, button, alt, shift } => self.on_up_with_mods(point, button, alt, shift, ctx),
@@ -781,11 +867,14 @@ impl Selector {
         }
     }
 
-    fn on_down_with_alt(&mut self, p: PhysPoint, button: Button, alt: Option<bool>, ctx: &mut dyn Context) -> Effect {
+    fn on_down_with_mods(&mut self, p: PhysPoint, button: Button, alt: Option<bool>, shift: Option<bool>, ctx: &mut dyn Context) -> Effect {
         match button {
             Button::Left => {
                 self.cursor = p;
                 self.magnet = self.magnet_enabled && !alt.unwrap_or_else(|| ctx.alt_down());
+                if let Some(s) = shift {
+                    self.shift = s;
+                }
                 self.armed_edges = None;
                 self.pressed = Some(p);
                 self.grip_down = match self.state {
@@ -818,9 +907,7 @@ impl Selector {
         self.armed_edges = None;
         let alt_down = alt.unwrap_or_else(|| ctx.alt_down());
         self.magnet = self.magnet_enabled && !alt_down;
-        if let Some(s) = shift {
-            self.shift = s;
-        }
+        let is_shift = shift.unwrap_or(self.shift);
         if matches!(self.state, State::Adjust { .. } | State::Drag { .. }) {
             self.cursor = p;
             self.update_active_geometry(p, false, ctx.scale_at(p), ctx.virtual_bounds());
@@ -829,6 +916,41 @@ impl Selector {
             return r.map_or(Effect::None, |r| self.confirm(r, None));
         }
         self.shift = false;
+        if let (Some(down), State::Confirmed { rect: cur_rect, .. }) = (was, &self.state) {
+            let cur_rect = *cur_rect;
+            let click_slop = (p.x - down.x).abs() <= DRAG_SLOP && (p.y - down.y).abs() <= DRAG_SLOP;
+            if is_shift && click_slop {
+                let (chain, _) = ctx.chain_at(p, self.elements);
+                if !chain.is_empty() {
+                    let top_idx = first_level(&chain, None);
+                    let picked = chain
+                        .get(top_idx)
+                        .filter(|n| !matches!(n.kind, NodeKind::Monitor | NodeKind::Virtual))
+                        .or_else(|| chain.iter().find(|n| !matches!(n.kind, NodeKind::Monitor | NodeKind::Virtual)))
+                        .or_else(|| chain.get(top_idx));
+                    if let Some(cand) = picked {
+                        let virt = ctx.virtual_bounds();
+                        let u = PhysRect::from_edges(
+                            cur_rect.x.min(cand.rect.x),
+                            cur_rect.y.min(cand.rect.y),
+                            cur_rect.right().max(cand.rect.right()),
+                            cur_rect.bottom().max(cand.rect.bottom()),
+                        );
+                        if let Some(merged) = u.intersect(&virt) {
+                            if merged != cur_rect {
+                                if self.rect_undo_stack.len() >= 16 {
+                                    self.rect_undo_stack.remove(0);
+                                }
+                                self.rect_undo_stack.push(cur_rect);
+                                self.state = State::Confirmed { rect: merged, picked_level: None };
+                                return Effect::Redraw;
+                            }
+                        }
+                    }
+                }
+            }
+            return Effect::None;
+        }
         match (was, self.rect()) {
             // 클릭 = 지금 강조를 확정(S08: 손잡이·방향키)
             (Some(_), Some(r)) if matches!(self.state, State::Hover { .. }) => self.confirm(r, self.picked_level()),
@@ -883,6 +1005,7 @@ impl Selector {
                 } else {
                     down
                 };
+                self.rect_undo_stack.clear();
                 self.state = State::Drag { anchor, cur: p, snap: SnapState::default(), edges, bounds: ctx.virtual_bounds(), last_raw: None, fast_streak: 0 };
             }
         }
@@ -902,7 +1025,7 @@ impl Selector {
             }
             State::Hover { .. } if moved => {
                 let before_rect = self.rect();
-                self.rehover(ctx);
+                self.rehover_with_hysteresis(ctx, true);
                 if self.rect() != before_rect {
                     Effect::Redraw
                 } else {
@@ -951,6 +1074,16 @@ impl Selector {
         }
         if on(&self.keys.save) {
             return self.rect().map_or(Effect::None, |rect| Effect::Save { rect, quick: false });
+        }
+        // Ctrl+Z · Cmd+Z: 확정 상태에서 Shift+클릭 등 직전 선택 사각형으로 되돌린다.
+        if matches!(self.state, State::Confirmed { .. })
+            && (code == "KeyZ" || k.key.eq_ignore_ascii_case("z"))
+            && (k.ctrl || k.meta)
+            && !k.shift
+            && !k.alt
+            && self.undo_rect()
+        {
+            return Effect::Redraw;
         }
         // F1 핀 고정(Ctrl+V / Cmd+V): 반드시 영역 확정(Confirmed) 상태에서만 동작한다.
         if matches!(self.state, State::Confirmed { .. }) && on(&self.keys.pin) {
@@ -1065,6 +1198,7 @@ mod tests {
         hist: Vec<PhysRect>,
         alt: bool,
         edges_calls: usize,
+        extra_shift: i32,
     }
 
     const MON: PhysRect = PhysRect::new(0, 0, 1920, 1080);
@@ -1078,7 +1212,7 @@ mod tests {
         fn chain_at(&mut self, p: PhysPoint, elements: bool) -> (Vec<Node>, Option<u64>) {
             let mut c = Vec::new();
             if elements && WIN.contains(p) {
-                c.push(node(PhysRect::new(300, p.y / 40 * 40, 300, 40), NodeKind::Element(Control::DataItem)));
+                c.push(node(PhysRect::new(300 + self.extra_shift, p.y / 40 * 40, 300, 40), NodeKind::Element(Control::DataItem)));
                 c.push(node(PhysRect::new(300, 200, 600, 600), NodeKind::Element(Control::Table)));
             }
             if WIN.contains(p) {
@@ -1111,7 +1245,7 @@ mod tests {
     }
 
     fn ctx() -> Ctx {
-        Ctx { hist: vec![PhysRect::new(10, 10, 50, 50), PhysRect::new(20, 20, 60, 60)], alt: false, edges_calls: 0 }
+        Ctx { hist: vec![PhysRect::new(10, 10, 50, 50), PhysRect::new(20, 20, 60, 60)], alt: false, edges_calls: 0, extra_shift: 0 }
     }
 
     fn key(code: &str) -> Input {
@@ -1578,5 +1712,80 @@ mod tests {
         // Alt 떼기 이벤트가 와도 설정이 꺼져 있으므로 magnet=false 유지
         s_no_mag.handle(Input::Alt(false), &mut c);
         assert!(!s_no_mag.view().magnet);
+    }
+
+    #[test]
+    fn down에서_up_사이에_늦은_refresh는_강조를_바꾸지_않는다() {
+        let mut c = ctx();
+        let mut s = Selector::new(pt(300, 300), &c);
+        s.handle(Input::Move(pt(210, 210)), &mut c);
+        let before = s.rect();
+        // Down 직후 UIA/V 지연 도착으로 다른 사슬이 만들어질 상황에서도 pressed 잠금 중이면 refresh 무효
+        s.handle(Input::DownWithMods { point: pt(210, 210), button: Button::Left, alt: Some(false), shift: Some(true) }, &mut c);
+        c.extra_shift = 50;
+        assert_eq!(s.refresh(&mut c), Effect::None);
+        assert_eq!(s.rect(), before);
+        // Up으로 확정 시 원래 누른 대상이 그대로 확정됨
+        let eff = s.handle(Input::UpWithMods { point: pt(210, 210), button: Button::Left, alt: Some(false), shift: Some(true) }, &mut c);
+        assert_eq!(eff, Effect::Redraw);
+        assert_eq!(s.rect(), before);
+    }
+
+    #[test]
+    fn shift_클릭_다중_영역_합치기와_ctrl_z_되돌리기() {
+        use crate::snapshot::SelfSemanticRole;
+        struct SplitCtx;
+        impl Context for SplitCtx {
+            fn chain_at(&mut self, p: PhysPoint, _elements: bool) -> (Vec<Node>, Option<u64>) {
+                let win = PhysRect::new(100, 100, 900, 600);
+                let side = PhysRect::new(100, 100, 220, 600);
+                let main = PhysRect::new(320, 100, 680, 600);
+                let mut v = Vec::new();
+                if side.contains(p) {
+                    v.push(Node { rect: side, kind: NodeKind::SelfDom(SelfSemanticRole::SidebarPanel), score: 0.9, sources: src::W | src::D, hidden_container: false });
+                } else if main.contains(p) {
+                    v.push(Node { rect: main, kind: NodeKind::SelfDom(SelfSemanticRole::MainPanel), score: 0.9, sources: src::W | src::D, hidden_container: false });
+                }
+                v.push(Node { rect: win, kind: NodeKind::Window, score: 0.7, sources: src::W, hidden_container: false });
+                v.push(Node { rect: PhysRect::new(0, 0, 1920, 1080), kind: NodeKind::Monitor, score: 0.0, sources: 0, hidden_container: false });
+                (v, Some(1))
+            }
+            fn edges(&mut self, _around: PhysPoint) -> Edges { Edges::default() }
+            fn monitor_at(&self, _p: PhysPoint) -> PhysRect { PhysRect::new(0, 0, 1920, 1080) }
+            fn virtual_bounds(&self) -> PhysRect { PhysRect::new(0, 0, 1920, 1080) }
+            fn scale_at(&self, _p: PhysPoint) -> f64 { 1.0 }
+            fn history(&self) -> Vec<PhysRect> { Vec::new() }
+            fn alt_down(&self) -> bool { false }
+        }
+        let mut c = SplitCtx;
+        let mut s = Selector::new(pt(150, 200), &c);
+        s.handle(Input::Move(pt(160, 220)), &mut c);
+        assert_eq!(s.rect(), Some(PhysRect::new(100, 100, 220, 600)));
+
+        // 왼쪽 패널 확정
+        s.handle(Input::Down(pt(160, 220), Button::Left), &mut c);
+        assert_eq!(s.handle(Input::Up(pt(160, 220), Button::Left), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), Some(PhysRect::new(100, 100, 220, 600)));
+
+        // Shift+Click 오른쪽 본문 패널 → 외접 합집합(100,100,900,600)
+        s.handle(Input::DownWithMods { point: pt(600, 300), button: Button::Left, alt: Some(false), shift: Some(true) }, &mut c);
+        let eff = s.handle(Input::UpWithMods { point: pt(600, 300), button: Button::Left, alt: Some(false), shift: Some(true) }, &mut c);
+        assert_eq!(eff, Effect::Redraw);
+        assert_eq!(s.rect(), Some(PhysRect::new(100, 100, 900, 600)));
+
+        // Ctrl+Z → 직전 왼쪽 패널로 복원
+        let ctrl_z = Key { key: "z".into(), code: "KeyZ".into(), ctrl: true, ..Default::default() };
+        assert_eq!(s.handle(Input::Key(ctrl_z), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), Some(PhysRect::new(100, 100, 220, 600)));
+
+        // Shift+Drag(> DRAG_SLOP)는 합집합이 아니라 자유 드래그 유지
+        s.handle(Input::DownWithMods { point: pt(400, 300), button: Button::Left, alt: Some(false), shift: Some(true) }, &mut c);
+        s.handle(Input::MoveWithMods { point: pt(520, 420), alt: Some(false), shift: Some(true) }, &mut c);
+        s.handle(Input::UpWithMods { point: pt(520, 420), button: Button::Left, alt: Some(false), shift: Some(true) }, &mut c);
+        assert_eq!(s.rect(), Some(PhysRect::new(400, 300, 120, 120)));
+
+        // 우클릭으로 Hover 복귀 시 undo 스택 비움
+        s.handle(Input::Down(pt(450, 350), Button::Right), &mut c);
+        assert!(!s.undo_rect());
     }
 }

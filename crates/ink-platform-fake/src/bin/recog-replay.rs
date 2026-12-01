@@ -112,7 +112,15 @@ fn main() {
         (true, false) => " (새 장면)",
         (true, true) => " (새 장면, V만)",
     };
-    println!("전체{mode}: 점 {}  Top-1 {:.1}%  Top-3 {:.1}%  경계 {:.2}px  p95 {:.1} ms", sum.points, sum.top1 * 100.0, sum.top3 * 100.0, sum.mean_edge, sum.p95_ms);
+    println!(
+        "전체{mode}: 점 {}  Top-1 {:.1}%  Top-3 {:.1}%  경계 {:.2}px  ≤1px {:.1}%  p95 {:.1} ms",
+        sum.points,
+        sum.top1 * 100.0,
+        sum.top3 * 100.0,
+        sum.mean_edge,
+        sum.le_1px_ratio * 100.0,
+        sum.p95_ms
+    );
     if !o.no_csv {
         if let Some(p) = o.out.parent() {
             let _ = std::fs::create_dir_all(p);

@@ -1,7 +1,7 @@
 //! 평탄 영역(08 §4.3): 커서 점 색과 채널별 ±6 이내로 이어진 영역을 30만 화소 예산 안에서 채워 바운딩 박스를 만든다.
 //! 4K에서도 1 ms 안에 끝나도록 스캔라인 채우기 + 64×64 타일 비트셋(방문한 타일만 할당)을 쓴다.
 
-use crate::prep::PrepData;
+use crate::prep::{self, PrepData};
 use crate::{ladder, FLAT_PIXEL_BUDGET, FLAT_TOLERANCE, GRAD_THRESHOLD, OCCLUDER_EDGE_TOL};
 use ink_domain::geometry::PhysRect;
 use std::collections::VecDeque;
@@ -128,7 +128,169 @@ pub(crate) fn solid_box(data: &PrepData, x: i32, y: i32) -> Option<(PhysRect, f3
             return None;
         }
     }
-    Some((rect, weakest))
+    let snapped = if prep::vision_v3_enabled() {
+        border_ring_snap(data, rect, &[])
+    } else {
+        rect
+    };
+    Some((snapped, weakest))
+}
+
+/// 200% DPI 등 `1..=6px` 균일 보더 링의 내벽(padding-box)에 스냅된 후보를 바깥 외벽(border-box)으로 확장한다(`BUG-U07`).
+pub(crate) fn border_ring_snap(data: &PrepData, r: PhysRect, local_occ: &[PhysRect]) -> PhysRect {
+    if !prep::vision_v3_enabled() || data.is_empty() || r.w < 12 || r.h < 12 {
+        return r;
+    }
+    let rw = data.rw as i32;
+    let rh = data.rh as i32;
+    let w_img = data.rw as usize;
+    let luma_at_xy = |x: i32, y: i32| -> i32 {
+        let px = px_bgr(&data.bgra, w_img, x as usize, y as usize);
+        (px[2] as i32 * 77 + px[1] as i32 * 150 + px[0] as i32 * 29) >> 8
+    };
+    let occ_l = !local_occ.is_empty() && ladder::v_line_touches_occluders(r.x, r.y, r.bottom(), local_occ, OCCLUDER_EDGE_TOL);
+    let occ_r = !local_occ.is_empty() && ladder::v_line_touches_occluders(r.right(), r.y, r.bottom(), local_occ, OCCLUDER_EDGE_TOL);
+    let occ_t = !local_occ.is_empty() && ladder::h_line_touches_occluders(r.y, r.x, r.right(), local_occ, OCCLUDER_EDGE_TOL);
+    let occ_b = !local_occ.is_empty() && ladder::h_line_touches_occluders(r.bottom(), r.x, r.right(), local_occ, OCCLUDER_EDGE_TOL);
+
+    for width in (1i32..=6).rev() {
+        // 4변 각각에 대해 깊이 1..=width 밴드가 균일 색이고 안쪽(inner) 및 바깥쪽(depth = width+1)과 뚜렷이 다른지 판정
+        let check_side = |side: u8, blocked: bool| -> Option<i32> {
+            if blocked {
+                return None;
+            }
+            let (span0, span1) = match side {
+                0 | 1 => (r.y + r.h / 4, r.bottom() - r.h / 4),
+                _ => (r.x + r.w / 4, r.right() - r.w / 4),
+            };
+            if span1 <= span0 + 2 {
+                return None;
+            }
+            let samples = 5i32;
+            let mut sum_ring = 0i32;
+            let mut valid = 0i32;
+            for s in 0..samples {
+                let along = span0 + ((2 * s + 1) * (span1 - span0)) / (2 * samples);
+                let mut band_min = i32::MAX;
+                let mut band_max = i32::MIN;
+                let mut band_sum = 0i32;
+                let (inner, edge_val, outer, outer2) = match side {
+                    0 => {
+                        if r.x - width - 2 < 0 || r.x + 1 >= rw { return None; }
+                        let mut edge_v = 0;
+                        for d in 1..=width {
+                            let yv = luma_at_xy(r.x - d, along);
+                            band_min = band_min.min(yv);
+                            band_max = band_max.max(yv);
+                            band_sum += yv;
+                            if d == width {
+                                edge_v = yv;
+                            }
+                        }
+                        (
+                            luma_at_xy(r.x + 1, along),
+                            edge_v,
+                            luma_at_xy(r.x - width - 1, along),
+                            luma_at_xy(r.x - width - 2, along),
+                        )
+                    }
+                    1 => {
+                        if r.right() + width + 1 >= rw || r.right() - 2 < 0 { return None; }
+                        let mut edge_v = 0;
+                        for d in 0..width {
+                            let yv = luma_at_xy(r.right() + d, along);
+                            band_min = band_min.min(yv);
+                            band_max = band_max.max(yv);
+                            band_sum += yv;
+                            if d == width - 1 {
+                                edge_v = yv;
+                            }
+                        }
+                        (
+                            luma_at_xy(r.right() - 2, along),
+                            edge_v,
+                            luma_at_xy(r.right() + width, along),
+                            luma_at_xy(r.right() + width + 1, along),
+                        )
+                    }
+                    2 => {
+                        if r.y - width - 2 < 0 || r.y + 1 >= rh { return None; }
+                        let mut edge_v = 0;
+                        for d in 1..=width {
+                            let yv = luma_at_xy(along, r.y - d);
+                            band_min = band_min.min(yv);
+                            band_max = band_max.max(yv);
+                            band_sum += yv;
+                            if d == width {
+                                edge_v = yv;
+                            }
+                        }
+                        (
+                            luma_at_xy(along, r.y + 1),
+                            edge_v,
+                            luma_at_xy(along, r.y - width - 1),
+                            luma_at_xy(along, r.y - width - 2),
+                        )
+                    }
+                    _ => {
+                        if r.bottom() + width + 1 >= rh || r.bottom() - 2 < 0 { return None; }
+                        let mut edge_v = 0;
+                        for d in 0..width {
+                            let yv = luma_at_xy(along, r.bottom() + d);
+                            band_min = band_min.min(yv);
+                            band_max = band_max.max(yv);
+                            band_sum += yv;
+                            if d == width - 1 {
+                                edge_v = yv;
+                            }
+                        }
+                        (
+                            luma_at_xy(along, r.bottom() - 2),
+                            edge_v,
+                            luma_at_xy(along, r.bottom() + width),
+                            luma_at_xy(along, r.bottom() + width + 1),
+                        )
+                    }
+                };
+                let avg = band_sum / width;
+                let step_out = (edge_val - outer).abs();
+                let slope_out = (outer - outer2).abs();
+                // 균일 단색 보더 띠(밴드 내 편차 ≤ 6) + 안쪽·바깥쪽 모두와 날카로운 계단 대비(그림자 경사 배제)
+                if (band_max - band_min) <= 6
+                    && (avg - inner).abs() >= 14
+                    && step_out >= 14
+                    && step_out >= 2 * slope_out.max(1)
+                {
+                    sum_ring += avg;
+                    valid += 1;
+                }
+            }
+            (valid >= 4).then(|| sum_ring / valid)
+        };
+
+        let sides = [
+            check_side(0, occ_l),
+            check_side(1, occ_r),
+            check_side(2, occ_t),
+            check_side(3, occ_b),
+        ];
+        let matched: Vec<i32> = sides.iter().filter_map(|s| *s).collect();
+        if matched.len() >= 3 {
+            let min_l = *matched.iter().min().unwrap();
+            let max_l = *matched.iter().max().unwrap();
+            if max_l - min_l <= 18 {
+                let nl = if sides[0].is_some() { r.x - width } else { r.x };
+                let nr = if sides[1].is_some() { r.right() + width } else { r.right() };
+                let nt = if sides[2].is_some() { r.y - width } else { r.y };
+                let nb = if sides[3].is_some() { r.bottom() + width } else { r.bottom() };
+                let cand = PhysRect::from_edges(nl, nt, nr, nb);
+                if local_occ.is_empty() || !ladder::rect_touches_occluders(cand, local_occ, OCCLUDER_EDGE_TOL) {
+                    return cand;
+                }
+            }
+        }
+    }
+    r
 }
 
 /// ROI 내부 좌표 `(lx, ly)`에서 평탄 영역 바운딩 박스(ROI 좌표)를 찾는다.
@@ -157,6 +319,8 @@ pub(crate) fn find_flat_region(data: &PrepData, lx: i32, ly: i32) -> Option<Phys
     let mut min_y = sy;
     let mut max_y = sy;
     let mut filled: usize = 0;
+    let v3 = prep::vision_v3_enabled();
+    let max_budget = if v3 { 500_000 } else { FLAT_PIXEL_BUDGET };
 
     while let Some((px, py)) = stack.pop() {
         if visited.is_set(px, py) {
@@ -167,21 +331,48 @@ pub(crate) fn find_flat_region(data: &PrepData, lx: i32, ly: i32) -> Option<Phys
             continue;
         }
 
+        // 약경계 배리어 클램프: 이진 탐색 + 양방향 첫 적중 중단 O(log N)
+        let (x_lo_limit, x_hi_limit) = if v3 && !data.weak_v_nonempty_xs.is_empty() {
+            let py_u = py as u16;
+            let seg_covers_y = |segs: &[prep::Seg]| -> bool {
+                let idx = segs.partition_point(|s| s.end <= py_u);
+                segs.get(idx).is_some_and(|s| s.start <= py_u)
+            };
+            let pos = data.weak_v_nonempty_xs.partition_point(|&vx| (vx as usize) <= px);
+            let mut lo = 0usize;
+            for &vx in data.weak_v_nonempty_xs[..pos].iter().rev() {
+                if seg_covers_y(data.weak_v_col_segs(vx)) {
+                    lo = vx as usize;
+                    break;
+                }
+            }
+            let mut hi = w;
+            for &vx in &data.weak_v_nonempty_xs[pos..] {
+                if seg_covers_y(data.weak_v_col_segs(vx)) {
+                    hi = vx as usize;
+                    break;
+                }
+            }
+            (lo, hi)
+        } else {
+            (0, w)
+        };
+
         // 한 줄에서 같은 색이 이어진 구간은 한 번에 전부 표시한다.
         // 시작점이 미방문이면 양 끝을 찾는 동안 같은 구간에 방문한 점은 없다.
         let mut x_left = px;
-        while x_left > 0 && color_matches(row, x_left - 1, b0, g0, r0) {
+        while x_left > x_lo_limit && color_matches(row, x_left - 1, b0, g0, r0) {
             x_left -= 1;
         }
         // 오른쪽 끝까지 확장
         let mut x_right = px;
-        while x_right + 1 < w && color_matches(row, x_right + 1, b0, g0, r0) {
+        while x_right + 1 < x_hi_limit && color_matches(row, x_right + 1, b0, g0, r0) {
             x_right += 1;
         }
 
         let span_len = x_right - x_left + 1;
         filled += span_len;
-        if filled > FLAT_PIXEL_BUDGET {
+        if filled > max_budget {
             return None;
         }
 
@@ -200,32 +391,16 @@ pub(crate) fn find_flat_region(data: &PrepData, lx: i32, ly: i32) -> Option<Phys
             max_y = py;
         }
 
-        // 위·아래 행의 연속 구간 시작점만 스택에 넣기
+        // 위·아래 행의 연속 구간 시작점만 스택에 넣기(약경계 가로 배리어 O(1) 투포인터 스캔)
         if py > 0 {
             let up_row = &data.bgra[(py - 1) * row_bytes..py * row_bytes];
-            let mut in_run = false;
-            for x in x_left..=x_right {
-                let ok = !visited.is_set(x, py - 1) && color_matches(up_row, x, b0, g0, r0);
-                if ok && !in_run {
-                    stack.push((x, py - 1));
-                    in_run = true;
-                } else if !ok {
-                    in_run = false;
-                }
-            }
+            let h_bars = if v3 { data.weak_h_row_segs(py as i32) } else { &[] };
+            scan_adj_row(up_row, py - 1, x_left, x_right, b0, g0, r0, h_bars, &visited, &mut stack);
         }
         if py + 1 < h {
             let dn_row = &data.bgra[(py + 1) * row_bytes..(py + 2) * row_bytes];
-            let mut in_run = false;
-            for x in x_left..=x_right {
-                let ok = !visited.is_set(x, py + 1) && color_matches(dn_row, x, b0, g0, r0);
-                if ok && !in_run {
-                    stack.push((x, py + 1));
-                    in_run = true;
-                } else if !ok {
-                    in_run = false;
-                }
-            }
+            let h_bars = if v3 { data.weak_h_row_segs(py as i32 + 1) } else { &[] };
+            scan_adj_row(dn_row, py + 1, x_left, x_right, b0, g0, r0, h_bars, &visited, &mut stack);
         }
     }
 
@@ -234,6 +409,46 @@ pub(crate) fn find_flat_region(data: &PrepData, lx: i32, ly: i32) -> Option<Phys
         return None;
     }
     Some(rect)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_adj_row(
+    row: &[u8],
+    py_adj: usize,
+    x_left: usize,
+    x_right: usize,
+    b0: u8,
+    g0: u8,
+    r0: u8,
+    h_bars: &[prep::Seg],
+    visited: &TileBitset,
+    stack: &mut Vec<(usize, usize)>,
+) {
+    let mut bar_idx = if h_bars.is_empty() {
+        0
+    } else {
+        let xl = x_left as u16;
+        h_bars.partition_point(|s| s.end <= xl)
+    };
+    let mut in_run = false;
+    for x in x_left..=x_right {
+        let blocked = if bar_idx < h_bars.len() {
+            let xu = x as u16;
+            while bar_idx < h_bars.len() && h_bars[bar_idx].end <= xu {
+                bar_idx += 1;
+            }
+            bar_idx < h_bars.len() && h_bars[bar_idx].start <= xu
+        } else {
+            false
+        };
+        let ok = !blocked && !visited.is_set(x, py_adj) && color_matches(row, x, b0, g0, r0);
+        if ok && !in_run {
+            stack.push((x, py_adj));
+            in_run = true;
+        } else if !ok {
+            in_run = false;
+        }
+    }
 }
 
 // ─────────────── R2-CAP-3: 이미지 요소 실제 그림 가장자리 재측정 ───────────────

@@ -58,6 +58,7 @@ const COMMANDS: &[&str] = &[
     "timer_claim_audio",
     "save_last_with",
     "set_capture_toast_focusable",
+    "report_self_layout",
 ];
 
 fn main() {

@@ -37,7 +37,7 @@ pub struct RawWindow {
 }
 
 /// 걸러진 창 — 후보로 쓸 수 있는 것만.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowInfo {
     pub handle: u64,
@@ -52,6 +52,115 @@ pub struct WindowInfo {
     pub window_only: bool,
     /// 모니터를 거의 덮는 맨 위 계층·도구 창 — 첫 강조에서 뺀다(08 D1)
     pub suspect_overlay: bool,
+    /// `WS_EX_TOOLWINDOW` / 보조 도구 창 여부(`rb11-tip` 등 소형 툴팁 판별)
+    #[serde(default)]
+    pub tool: bool,
+    /// 우리 앱(`own_pid`) 소유 사용자 창 여부(`CaptureInfra` 제외, UIA/AX 0회)
+    #[serde(default)]
+    pub is_self_surface: bool,
+    /// 우리 앱 표면 역할(외부 창이면 None)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_role: Option<SurfaceRole>,
+}
+
+/// v3: 우리 앱(`own_pid`) 표면 역할 구분(제목·글자 없음).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SurfaceRole {
+    /// 설정·사용 설명서 창(`ink-settings`)
+    UserSettings,
+    /// 타이머 창(`ink-timer-*`) — `effective_exclude`가 꺼진 것만 포함
+    UserTimer,
+    /// 핀 고정 창(`ink-pin-*`) — 투명 리사이즈 링 여백을 제외한 `content_bounds` 사용
+    UserPin,
+    /// 업데이트 알림 창(`ink-updater`)
+    UserUpdater,
+    /// 트레이 메뉴·핀 서식 팝오버(`ink-popover`, `ink-pinbar`) — `Alt+F1` 지연 촬영 만료 시에만 허용
+    TransientMenu,
+    /// 캡처·판서 오버레이, 섬, 토스트, 확대 HUD 등 캡처 인프라 — 항상 제외
+    CaptureInfra,
+}
+
+impl SurfaceRole {
+    /// 해당 표면이 정지 캡처·인식 대상 사용자 표면인지 여부.
+    pub fn is_capturable_user_surface(self, allow_transient: bool, effective_exclude: bool) -> bool {
+        if effective_exclude {
+            return false;
+        }
+        match self {
+            Self::UserSettings | Self::UserTimer | Self::UserPin | Self::UserUpdater => true,
+            Self::TransientMenu => allow_transient,
+            Self::CaptureInfra => false,
+        }
+    }
+}
+
+/// v3: 우리 앱 창 스냅숏 한 건(핸들·역할·실체 경계만, 제목·텍스트 없음).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceRecord {
+    pub handle: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    pub role: SurfaceRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_bounds: Option<PhysRect>,
+    #[serde(default)]
+    pub effective_exclude: bool,
+    #[serde(default)]
+    pub geometry_rev: u64,
+}
+
+/// v3: 캡처 시점 동결된 우리 앱 표면 목록.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfaceSnapshot {
+    pub records: Vec<SurfaceRecord>,
+}
+
+impl SurfaceSnapshot {
+    pub fn find(&self, handle: u64) -> Option<&SurfaceRecord> {
+        if handle == 0 {
+            return None;
+        }
+        self.records.iter().find(|r| r.handle == handle)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+/// v3: 자체 DOM 구조 노드의 비식별 의미 역할(글자·텍스트·개인정보 0건).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SelfSemanticRole {
+    WindowRoot,
+    TitleHeader,
+    SidebarPanel,
+    MainPanel,
+    NavItem,
+    CardGroup,
+    RowItem,
+    InteractiveControl,
+    Spacer,
+}
+
+/// v3: 웹뷰가 rAF 1회로 보고하는 비식별 레이아웃 박스(물리 px).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfDomNode {
+    pub rect: PhysRect,
+    pub role: SelfSemanticRole,
+    #[serde(default)]
+    pub interactive: bool,
+    /// `0` = 세로 분할(좌|우), `1` = 가로 분할(상|하)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_axis: Option<u8>,
+    #[serde(default)]
+    pub depth: u8,
+    #[serde(default)]
+    pub stable_id: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,20 +251,64 @@ pub fn is_shell_desktop(class: &str) -> bool {
 }
 
 /// 창 목록 거르기(02 §1.1 `WindowCatalog::filter` + 08 D1·D4).
+/// `filter_windows`는 v3 `SurfaceRegistry` 없이 호출하는 기존 경로로, `own_pid`를 모두 뺀다.
 pub fn filter_windows(raw: &[RawWindow], layout: &MonitorLayout, own_pid: u32, excluded: &[ExcludedApp]) -> Vec<WindowInfo> {
+    filter_windows_inner(raw, layout, own_pid, excluded, None, false)
+}
+
+/// v3 창 목록 거르기: 우리 앱(`own_pid`) 창 중 사용자 창(`UserSettings`·`UserTimer`·`UserPin`·`UserUpdater`,
+/// 그리고 `allow_transient`일 때 `TransientMenu`)은 살리고, `CaptureInfra` 및 미등록 자체 창은 제외한다.
+/// 긴급 롤백 스위치 `SCREEN_INK_SELF_CAPTURE=legacy`가 켜지면 기존 `filter_windows`와 동일하게 동작한다.
+pub fn filter_windows_with_surfaces(
+    raw: &[RawWindow],
+    layout: &MonitorLayout,
+    own_pid: u32,
+    excluded: &[ExcludedApp],
+    surfaces: &SurfaceSnapshot,
+    allow_transient: bool,
+) -> Vec<WindowInfo> {
+    if std::env::var_os("SCREEN_INK_SELF_CAPTURE").is_some_and(|v| v == "legacy") {
+        return filter_windows(raw, layout, own_pid, excluded);
+    }
+    filter_windows_inner(raw, layout, own_pid, excluded, Some(surfaces), allow_transient)
+}
+
+fn filter_windows_inner(
+    raw: &[RawWindow],
+    layout: &MonitorLayout,
+    own_pid: u32,
+    excluded: &[ExcludedApp],
+    surfaces: Option<&SurfaceSnapshot>,
+    allow_transient: bool,
+) -> Vec<WindowInfo> {
     let mut out = Vec::new();
     for w in raw {
-        if !w.visible || w.minimized || w.cloaked || w.hung || w.rect.is_empty() || w.pid == own_pid {
+        if !w.visible || w.minimized || w.cloaked || w.hung || w.rect.is_empty() {
             continue;
+        }
+        let mut self_rec: Option<&SurfaceRecord> = None;
+        if own_pid != 0 && w.pid == own_pid {
+            let Some(rec) = surfaces.and_then(|s| s.find(w.handle)) else {
+                continue;
+            };
+            if !rec.role.is_capturable_user_surface(allow_transient, rec.effective_exclude) {
+                continue;
+            }
+            self_rec = Some(rec);
         }
         if w.click_through || w.layered_alpha == Some(0) {
             continue;
         }
-        let rule = excluded.iter().find(|e| e.exe.eq_ignore_ascii_case(&w.exe));
+        let is_self = self_rec.is_some();
+        let rule = if is_self {
+            None
+        } else {
+            excluded.iter().find(|e| e.exe.eq_ignore_ascii_case(&w.exe))
+        };
         if rule.is_some_and(|e| e.mode == "exclude") {
             continue;
         }
-        if is_shell_desktop(&w.class) {
+        if !is_self && is_shell_desktop(&w.class) {
             // 바탕 화면: 이 창이 걸친 모니터마다 그 모니터의 작업 영역 하나씩(같은 핸들)
             for m in layout.monitors.iter().filter(|m| w.rect.intersect(&m.bounds).is_some() && !m.work.is_empty()) {
                 out.push(WindowInfo {
@@ -168,11 +321,17 @@ pub fn filter_windows(raw: &[RawWindow], layout: &MonitorLayout, own_pid: u32, e
                     topmost: w.topmost,
                     window_only: rule.is_some_and(|e| e.mode == "windowOnly"),
                     suspect_overlay: false,
+                    tool: w.tool,
+                    is_self_surface: false,
+                    surface_role: None,
                 });
             }
             continue;
         }
-        let mut rect = match layout.clip(&w.rect) {
+        let raw_rect = self_rec
+            .and_then(|r| r.content_bounds.filter(|b| !b.is_empty()))
+            .unwrap_or(w.rect);
+        let mut rect = match layout.clip(&raw_rect) {
             Some(r) => r,
             None => continue, // 화면 밖
         };
@@ -188,7 +347,8 @@ pub fn filter_windows(raw: &[RawWindow], layout: &MonitorLayout, own_pid: u32, e
         if rect.w < 4 || rect.h < 4 {
             continue;
         }
-        let suspect_overlay = (w.topmost && (w.layered_alpha.is_some() || w.tool))
+        let suspect_overlay = !is_self
+            && (w.topmost && (w.layered_alpha.is_some() || w.tool))
             && monitor.is_some_and(|m| rect.intersect(&m.bounds).map_or(0, |x| x.area()) as f64 >= m.bounds.area() as f64 * OVERLAY_COVER);
         out.push(WindowInfo {
             handle: w.handle,
@@ -200,6 +360,9 @@ pub fn filter_windows(raw: &[RawWindow], layout: &MonitorLayout, own_pid: u32, e
             topmost: w.topmost,
             window_only: rule.is_some_and(|e| e.mode == "windowOnly"),
             suspect_overlay,
+            tool: w.tool,
+            is_self_surface: is_self,
+            surface_role: self_rec.map(|r| r.role),
         });
     }
     out
@@ -322,5 +485,41 @@ mod tests {
         assert!(s.windows[0].suspect_overlay);
         assert_eq!(s.window_at(s.cursor, true).map(|w| w.handle), Some(2), "첫 강조는 덮개 아래 실제 창");
         assert_eq!(s.window_at(s.cursor, false).map(|w| w.handle), Some(1));
+    }
+
+    #[test]
+    fn surface_snapshot으로_자기_사용자_창만_살리고_인프라_및_임시메뉴를_구분한다() {
+        let own_pid = 4242;
+        let settings = RawWindow { pid: own_pid, ..win(10, PhysRect::new(100, 100, 980, 680)) };
+        let timer_show = RawWindow { pid: own_pid, ..win(11, PhysRect::new(200, 200, 320, 180)) };
+        let timer_hide = RawWindow { pid: own_pid, ..win(12, PhysRect::new(220, 220, 320, 180)) };
+        let pin = RawWindow { pid: own_pid, topmost: true, ..win(13, PhysRect::new(292, 292, 216, 156)) };
+        let popover = RawWindow { pid: own_pid, topmost: true, ..win(14, PhysRect::new(1200, 600, 260, 320)) };
+        let infra = RawWindow { pid: own_pid, topmost: true, ..win(15, PhysRect::new(0, 0, 1920, 1080)) };
+        let unknown_own = RawWindow { pid: own_pid, ..win(16, PhysRect::new(300, 300, 400, 300)) };
+        let other_app = RawWindow { pid: 9999, ..win(17, PhysRect::new(50, 50, 900, 700)) };
+
+        let surfaces = SurfaceSnapshot {
+            records: vec![
+                SurfaceRecord { handle: 10, label: "ink-settings".into(), role: SurfaceRole::UserSettings, content_bounds: None, effective_exclude: false, geometry_rev: 1 },
+                SurfaceRecord { handle: 11, label: "ink-timer-1".into(), role: SurfaceRole::UserTimer, content_bounds: None, effective_exclude: false, geometry_rev: 1 },
+                SurfaceRecord { handle: 12, label: "ink-timer-2".into(), role: SurfaceRole::UserTimer, content_bounds: None, effective_exclude: true, geometry_rev: 1 },
+                SurfaceRecord { handle: 13, label: "ink-pin-1".into(), role: SurfaceRole::UserPin, content_bounds: Some(PhysRect::new(300, 300, 200, 140)), effective_exclude: false, geometry_rev: 1 },
+                SurfaceRecord { handle: 14, label: "ink-popover".into(), role: SurfaceRole::TransientMenu, content_bounds: None, effective_exclude: false, geometry_rev: 1 },
+                SurfaceRecord { handle: 15, label: "ink-capture-0".into(), role: SurfaceRole::CaptureInfra, content_bounds: None, effective_exclude: true, geometry_rev: 1 },
+            ],
+        };
+        let raw = [infra, popover, pin, timer_hide, timer_show, settings, unknown_own, other_app];
+        // 일반 F1(allow_transient=false): 설정·제외꺼진타이머·핀(실체경계)·외부창만 통과
+        let got = filter_windows_with_surfaces(&raw, &layout(), own_pid, &[], &surfaces, false);
+        let handles: Vec<u64> = got.iter().map(|w| w.handle).collect();
+        assert_eq!(handles, vec![13, 11, 10, 17]);
+        assert_eq!(got[0].rect, PhysRect::new(300, 300, 200, 140), "핀은 투명 여백을 뺀 실체 경계");
+        assert!(got[0].is_self_surface && got[1].is_self_surface && got[2].is_self_surface && !got[3].is_self_surface);
+
+        // 지연 촬영(Alt+F1, allow_transient=true): 팝오버도 포함
+        let delayed = filter_windows_with_surfaces(&raw, &layout(), own_pid, &[], &surfaces, true);
+        let d_handles: Vec<u64> = delayed.iter().map(|w| w.handle).collect();
+        assert_eq!(d_handles, vec![14, 13, 11, 10, 17]);
     }
 }

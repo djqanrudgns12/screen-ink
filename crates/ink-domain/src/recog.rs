@@ -4,7 +4,13 @@
 //! A·H 사각형은 V 곧은 경계로 붙이고(경계 맞춤), 경계 지지율이 낮은 그릇(Pane·Group·Custom)은 첫 강조에서 뺀다.
 
 use crate::geometry::{PhysPoint, PhysRect};
+use crate::snapshot::{SelfDomNode, SelfSemanticRole};
 use serde::{Deserialize, Serialize};
+
+/// v3 Hit-Zone·다중 근거 융합·스캔라인 가림·공간 히스테리시스 활성화 여부(`SCREEN_INK_HITZONE_V3=0`이면 끈다).
+pub fn hitzone_v3_enabled() -> bool {
+    std::env::var_os("SCREEN_INK_HITZONE_V3").as_deref() != Some(std::ffi::OsStr::new("0"))
+}
 
 /// UIA 컨트롤 종류(필요한 것만). 이름·글자는 담지 않는다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -157,6 +163,7 @@ pub enum NodeKind {
     Element(Control),
     Child,
     Vision(VisionKind),
+    SelfDom(SelfSemanticRole),
     Window,
     Monitor,
     Virtual,
@@ -169,20 +176,76 @@ impl NodeKind {
             NodeKind::Child => "칸",
             NodeKind::Vision(VisionKind::Box) => "상자",
             NodeKind::Vision(VisionKind::Flat) => "영역",
+            NodeKind::SelfDom(r) => match r {
+                SelfSemanticRole::WindowRoot => "창",
+                SelfSemanticRole::TitleHeader => "머리 막대",
+                SelfSemanticRole::SidebarPanel => "사이드바",
+                SelfSemanticRole::MainPanel => "본문",
+                SelfSemanticRole::NavItem => "항목",
+                SelfSemanticRole::CardGroup => "카드",
+                SelfSemanticRole::RowItem => "행",
+                SelfSemanticRole::InteractiveControl => "조작 요소",
+                SelfSemanticRole::Spacer => "빈 곳",
+            },
             NodeKind::Window => "창",
             NodeKind::Monitor => "화면",
             NodeKind::Virtual => "전체 화면",
         }
     }
+
+    /// 소스(`SelfDom`/`Element`/`Vision`)에 무관한 7단계 의미 계층.
+    pub fn semantic_tier(self) -> SemanticTier {
+        match self {
+            NodeKind::Element(
+                Control::Button
+                | Control::CheckBox
+                | Control::ComboBox
+                | Control::Edit
+                | Control::TabItem
+                | Control::MenuItem
+                | Control::Hyperlink
+                | Control::Image
+                | Control::Text
+                | Control::Header,
+            )
+            | NodeKind::SelfDom(SelfSemanticRole::InteractiveControl | SelfSemanticRole::NavItem) => SemanticTier::Leaf,
+            NodeKind::Element(Control::DataItem | Control::ListItem | Control::TreeItem | Control::Tab)
+            | NodeKind::SelfDom(SelfSemanticRole::RowItem | SelfSemanticRole::TitleHeader) => SemanticTier::Row,
+            NodeKind::Element(Control::Table | Control::List | Control::Menu | Control::Tree | Control::ToolBar | Control::Group)
+            | NodeKind::SelfDom(SelfSemanticRole::CardGroup)
+            | NodeKind::Vision(VisionKind::Box) => SemanticTier::Card,
+            NodeKind::Element(Control::Pane | Control::Document | Control::Custom | Control::Other)
+            | NodeKind::Child
+            | NodeKind::Vision(VisionKind::Flat)
+            | NodeKind::SelfDom(SelfSemanticRole::SidebarPanel | SelfSemanticRole::MainPanel | SelfSemanticRole::Spacer) => SemanticTier::Panel,
+            NodeKind::Element(Control::TitleBar) | NodeKind::SelfDom(SelfSemanticRole::WindowRoot) | NodeKind::Window => SemanticTier::Window,
+            NodeKind::Monitor => SemanticTier::Monitor,
+            NodeKind::Virtual => SemanticTier::Virtual,
+        }
+    }
 }
 
-/// 근거 비트(W·H·A·M·V).
+/// 소스에 무관한 깊이 기억(`LevelIntentV2`) 의미 계층.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SemanticTier {
+    Leaf,
+    Row,
+    Card,
+    Panel,
+    Window,
+    Monitor,
+    Virtual,
+}
+
+/// 근거 비트(W·H·A·M·V·D).
 pub mod src {
     pub const W: u8 = 1;
     pub const H: u8 = 2;
     pub const A: u8 = 4;
     pub const M: u8 = 8;
     pub const V: u8 = 16;
+    pub const D: u8 = 32;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -243,13 +306,93 @@ pub const OCCLUDER_EDGE_TOL: i32 = 2;
 const HIDDEN_SUPPORT: f32 = 0.15;
 /// 가린 뒤 보이는 넓이가 원래의 이 비율보다 작으면 후보에서 뺀다(R2-CAP-1).
 pub const MIN_VISIBLE: f64 = 0.30;
-/// 가림 계산에 쓰는 앞 창 수 상한(갈래가 4^n으로 늘지 않게 — 커서를 담는 쪽만 따라가 실제로는 몇 갈래뿐).
-const MAX_OCCLUDERS: usize = 8;
+/// 가림 뒤 커서를 담는 최대 비가림 직사각형이 원래 넓이의 이 비율 이상이어야 채택한다.
+pub const MIN_VISIBLE_CROP: f64 = 0.18;
 
-/// 융합 추가 옵션(R2-CAP-3): 이미지 요소의 여백·그림자를 걷어내어 실제 그림 가장자리를 다시 잰다.
-#[derive(Default)]
+/// 융합 추가 옵션(R2-CAP-3·v3): 이미지 여백 재측정, 후보별 가림 지지율, DPI 배율·자체 DOM·소형 도구창 힌트.
 pub struct RecogOptions<'a> {
     pub refine_image: Option<&'a dyn Fn(PhysRect) -> PhysRect>,
+    /// 후보별 가림 반영 지지율 질의(`ROI` 준비 직후에도 커서 주변 후보는 `Some` 반환).
+    pub support_opt: Option<&'a dyn Fn(PhysRect) -> Option<f32>>,
+    /// 커서가 놓인 모니터 배율(DPI 가상화 좌표 보정·논리 px 임계값용, 기본 `1.0`).
+    pub scale: f64,
+    /// 대상 창이 `WS_EX_TOOLWINDOW`/보조 툴팁 창인지 여부(`rb11-tip` 등 소형 툴팁 판별).
+    pub window_is_tool: bool,
+    /// 우리 앱(`own_pid`) 창 비식별 DOM 구조 목록(자체 창일 때만 채움).
+    pub self_dom: &'a [SelfDomNode],
+}
+
+impl Default for RecogOptions<'_> {
+    fn default() -> Self {
+        Self {
+            refine_image: None,
+            support_opt: None,
+            scale: 1.0,
+            window_is_tool: false,
+            self_dom: &[],
+        }
+    }
+}
+
+fn iou_rect(a: PhysRect, b: PhysRect) -> f64 {
+    let inter = a.intersect(&b).map_or(0, |r| r.area()) as f64;
+    let union = (a.area() + b.area()) as f64 - inter;
+    if union <= 0.0 { 0.0 } else { inter / union }
+}
+
+fn scale_from_origin(r: PhysRect, scale: f64) -> PhysRect {
+    let l = (r.x as f64 * scale).round() as i32;
+    let t = (r.y as f64 * scale).round() as i32;
+    let ri = (r.right() as f64 * scale).round() as i32;
+    let b = (r.bottom() as f64 * scale).round() as i32;
+    PhysRect::from_edges(l, t, ri.max(l + 1), b.max(t + 1))
+}
+
+/// DPI Unaware(가상화) 창에서 UIA가 `1/scale` 논리 좌표로 보고한 요소들을 물리 px로 보정한다(`BUG-M05` / `rb12-win32`).
+pub fn normalize_virtualized_elements(elements: &[ElementCand], window: PhysRect, children: &[PhysRect], scale: f64) -> Vec<ElementCand> {
+    if elements.len() < 2 || !scale.is_finite() || scale < 1.20 || window.w <= 0 || window.h <= 0 {
+        return elements.to_vec();
+    }
+    let win_pad = PhysRect::from_edges(window.x - 16, window.y - 16, window.right() + 16, window.bottom() + 16);
+    let raw_in = elements.iter().filter(|e| win_pad.intersect(&e.rect).is_some_and(|i| i.area() * 2 >= e.rect.area())).count();
+    let scaled: Vec<ElementCand> = elements
+        .iter()
+        .map(|e| ElementCand { rect: scale_from_origin(e.rect, scale), ..*e })
+        .collect();
+    let scaled_in = scaled.iter().filter(|e| win_pad.intersect(&e.rect).is_some_and(|i| i.area() * 2 >= e.rect.area())).count();
+    if scaled_in * 10 < elements.len() * 8 || scaled_in < raw_in {
+        return elements.to_vec();
+    }
+    let min_x = elements.iter().map(|e| e.rect.x).min().unwrap_or(window.x);
+    let min_y = elements.iter().map(|e| e.rect.y).min().unwrap_or(window.y);
+    let max_r = elements.iter().map(|e| e.rect.right()).max().unwrap_or(window.right());
+    let max_b = elements.iter().map(|e| e.rect.bottom()).max().unwrap_or(window.bottom());
+    let outside_win_origin = min_x < window.x - 16 || min_y < window.y - 16;
+    let compressed_span = (max_r as f64) <= window.right() as f64 / scale + 24.0
+        && (max_b as f64) <= window.bottom() as f64 / scale + 24.0;
+    let child_hit = |list: &[ElementCand]| -> usize {
+        if children.is_empty() {
+            return 0;
+        }
+        list.iter().filter(|e| children.iter().any(|c| iou_rect(e.rect, *c) >= 0.80)).count()
+    };
+    let raw_ch = child_hit(elements);
+    let scaled_ch = child_hit(&scaled);
+    let structurally_shrunk = if !children.is_empty() {
+        scaled_ch > raw_ch
+    } else {
+        outside_win_origin
+            || (compressed_span
+                && elements.iter().any(|e| {
+                    matches!(e.control, Control::TitleBar | Control::Menu | Control::Tab | Control::List | Control::Tree | Control::ToolBar)
+                        && (e.rect.w as f64 * scale) <= window.w as f64 + 32.0
+                }))
+    };
+    if (outside_win_origin && scaled_in > raw_in) || structurally_shrunk {
+        scaled
+    } else {
+        elements.to_vec()
+    }
 }
 
 /// R2-CAP-6 계측 준비용 요약 숫자(창 제목·파일 이름 없음).
@@ -361,37 +504,110 @@ pub fn occluders_of(windows: &[crate::snapshot::WindowInfo], target: u64) -> Vec
         .iter()
         .filter(|w| w.handle != target && w.z < t.z && !w.suspect_overlay && w.rect.intersect(&t.rect).is_some_and(|r| r.area() > 0))
         .map(|w| w.rect)
-        .take(MAX_OCCLUDERS)
         .collect()
 }
 
-/// 가림 인지(R2-CAP-1): `rect`에서 앞 창들에 가린 곳을 뺀 "보이는 부분" 가운데 **커서를 담는 가장 큰 사각형**.
-/// 가림이 없으면 그대로, 보이는 넓이가 원래의 [`MIN_VISIBLE`]보다 작으면 None(후보에서 뺀다).
-/// 가린 창 하나를 빼면 남는 최대 사각형은 위·아래·왼쪽·오른쪽 띠 넷이다 — 커서를 담는 띠만 따라가며 다음 창을 뺀다.
+/// 가림 인지(v3 압축 좌표 스캔라인): `rect`에서 앞 창들에 가린 곳을 뺀 비가림 영역 가운데
+/// **커서를 담는 가장 큰 직사각형**을 찾는다.
+/// 총 비가림 면적이 [`MIN_VISIBLE`](0.30) 미만 이거나 최대 비가림 사각형이 [`MIN_VISIBLE_CROP`](0.18) 미만이면 `None`.
 pub fn visible_part(rect: PhysRect, occluders: &[PhysRect], p: PhysPoint) -> Option<PhysRect> {
-    fn go(r: PhysRect, occ: &[PhysRect], p: PhysPoint) -> Option<PhysRect> {
-        let Some((o, rest)) = occ.split_first() else { return Some(r) };
-        let Some(i) = r.intersect(o).filter(|i| i.area() > 0) else { return go(r, rest, p) };
-        if i.contains(p) {
-            return None;
-        }
-        let strips = [
-            PhysRect::new(r.x, r.y, r.w, i.y - r.y),                     // 위
-            PhysRect::new(r.x, i.bottom(), r.w, r.bottom() - i.bottom()), // 아래
-            PhysRect::new(r.x, r.y, i.x - r.x, r.h),                     // 왼쪽
-            PhysRect::new(i.right(), r.y, r.right() - i.right(), r.h),   // 오른쪽
-        ];
-        strips
-            .into_iter()
-            .filter(|s| s.w > 0 && s.h > 0 && s.contains(p))
-            .filter_map(|s| go(s, rest, p))
-            .max_by_key(|s| s.area())
+    if rect.w <= 0 || rect.h <= 0 || !rect.contains(p) {
+        return None;
     }
     if occluders.is_empty() {
         return Some(rect);
     }
-    let v = go(rect, occluders, p)?;
-    (v.area() as f64 >= rect.area() as f64 * MIN_VISIBLE).then_some(v)
+    let active: Vec<PhysRect> = occluders
+        .iter()
+        .filter_map(|o| o.intersect(&rect).filter(|i| i.area() > 0))
+        .collect();
+    if active.is_empty() {
+        return Some(rect);
+    }
+    if active.iter().any(|o| o.contains(p)) {
+        return None;
+    }
+
+    let mut xs = Vec::with_capacity(2 + active.len() * 2);
+    let mut ys = Vec::with_capacity(2 + active.len() * 2);
+    xs.push(rect.x);
+    xs.push(rect.right());
+    ys.push(rect.y);
+    ys.push(rect.bottom());
+    for o in &active {
+        xs.push(o.x);
+        xs.push(o.right());
+        ys.push(o.y);
+        ys.push(o.bottom());
+    }
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+
+    let nx = xs.len().saturating_sub(1);
+    let ny = ys.len().saturating_sub(1);
+    if nx == 0 || ny == 0 {
+        return None;
+    }
+    let px_i = (0..nx).find(|&i| xs[i] <= p.x && p.x < xs[i + 1])?;
+    let py_i = (0..ny).find(|&i| ys[i] <= p.y && p.y < ys[i + 1])?;
+
+    let mut occ_cell = vec![false; nx * ny];
+    let mut unocc_area = 0i64;
+    for iy in 0..ny {
+        let cy0 = ys[iy];
+        let cy1 = ys[iy + 1];
+        let h = (cy1 - cy0) as i64;
+        for ix in 0..nx {
+            let cx0 = xs[ix];
+            let cx1 = xs[ix + 1];
+            let cell = PhysRect::from_edges(cx0, cy0, cx1, cy1);
+            let occluded = active.iter().any(|o| o.intersect(&cell).is_some_and(|i| i.area() > 0));
+            occ_cell[iy * nx + ix] = occluded;
+            if !occluded {
+                unocc_area += ((cx1 - cx0) as i64) * h;
+            }
+        }
+    }
+    let total_area = rect.area() as f64;
+    if (unocc_area as f64) < total_area * MIN_VISIBLE {
+        return None;
+    }
+
+    let mut best: Option<PhysRect> = None;
+    let mut best_area = 0i64;
+    let mut row_free = vec![true; nx];
+    for y0 in 0..=py_i {
+        row_free.fill(true);
+        for y1 in y0..ny {
+            for ix in 0..nx {
+                if occ_cell[y1 * nx + ix] {
+                    row_free[ix] = false;
+                }
+            }
+            if !row_free[px_i] {
+                break;
+            }
+            if y1 < py_i {
+                continue;
+            }
+            let mut x0 = px_i;
+            while x0 > 0 && row_free[x0 - 1] {
+                x0 -= 1;
+            }
+            let mut x1 = px_i + 1;
+            while x1 < nx && row_free[x1] {
+                x1 += 1;
+            }
+            let area = ((xs[x1] - xs[x0]) as i64) * ((ys[y1 + 1] - ys[y0]) as i64);
+            if area > best_area {
+                best_area = area;
+                best = Some(PhysRect::from_edges(xs[x0], ys[y0], xs[x1], ys[y1 + 1]));
+            }
+        }
+    }
+    best.filter(|b| (b.area() as f64) >= total_area * MIN_VISIBLE_CROP)
 }
 pub const FIRST_SCORE: f32 = 0.5;
 
@@ -409,9 +625,16 @@ fn near_same(a: &PhysRect, b: &PhysRect) -> bool {
     (a.x - b.x).abs() <= 1 && (a.y - b.y).abs() <= 1 && (a.right() - b.right()).abs() <= 1 && (a.bottom() - b.bottom()).abs() <= 1
 }
 
-/// 크기 적합(08 §4.4-7): 24×16 이상이고 창의 60% 이하면 1.
-fn size_fit(r: &PhysRect, window: Option<PhysRect>) -> f32 {
-    if r.w < 24 || r.h < 16 {
+/// 크기 적합(08 §4.4-7 · v3): 24×16 이상이고 창의 60% 이하면 1.
+/// 자체 DOM 모드에서만 DPI 배율 기반 소형 허용을 적용하고, 일반 앱은 24×16을 유지해 내부 글자 조각의 오승격을 막는다.
+fn size_fit(r: &PhysRect, window: Option<PhysRect>, scale: f64, is_self_dom: bool) -> f32 {
+    if is_self_dom {
+        let min_w = (12.0 * scale).round() as i32;
+        let min_h = (12.0 * scale).round() as i32;
+        if r.w < min_w.max(12) || r.h < min_h.max(12) {
+            return 0.3;
+        }
+    } else if r.w < 24 || r.h < 16 {
         return 0.3;
     }
     match window {
@@ -420,16 +643,38 @@ fn size_fit(r: &PhysRect, window: Option<PhysRect>) -> f32 {
     }
 }
 
-fn score(n: &Node, support: f32, window: Option<PhysRect>) -> f32 {
+fn score(n: &Node, support: f32, window: Option<PhysRect>, p: PhysPoint, scale: f64, hitzone_bonus: f32, is_self_dom: bool) -> f32 {
     let meaning = match n.kind {
         NodeKind::Element(c) => c.meaning(),
         NodeKind::Child => 0.7,
         NodeKind::Vision(VisionKind::Box) => 0.75,
         NodeKind::Vision(VisionKind::Flat) => 0.5,
+        NodeKind::SelfDom(r) => match r {
+            SelfSemanticRole::InteractiveControl | SelfSemanticRole::NavItem => 1.0,
+            SelfSemanticRole::RowItem => 0.92,
+            SelfSemanticRole::CardGroup => 0.84,
+            SelfSemanticRole::SidebarPanel | SelfSemanticRole::MainPanel => 0.74,
+            SelfSemanticRole::TitleHeader | SelfSemanticRole::WindowRoot => 0.4,
+            SelfSemanticRole::Spacer => 0.15,
+        },
         NodeKind::Window | NodeKind::Monitor | NodeKind::Virtual => 0.4,
     };
     let count = n.sources.count_ones().min(3) as f32 / 3.0;
-    0.35 * support + 0.25 * meaning + 0.20 * count + 0.20 * size_fit(&n.rect, window)
+    let fit = size_fit(&n.rect, window, scale, is_self_dom);
+    if !hitzone_v3_enabled() || !is_self_dom {
+        return 0.35 * support + 0.25 * meaning + 0.20 * count + 0.20 * fit;
+    }
+    // 자체 DOM v3 연속 효용 점수: S(c|p) = S0(c) + 0.30*H(c,p) + 0.18*G(c) + 0.12*P(c,p) - 0.25*U(c)
+    let s0 = 0.25 * meaning + 0.20 * count + 0.20 * fit;
+    let g = support.clamp(0.0, 1.0);
+    let cx = (n.rect.x + n.rect.right()) as f64 * 0.5;
+    let cy = (n.rect.y + n.rect.bottom()) as f64 * 0.5;
+    let half_w = (n.rect.w as f64 * 0.5).max(1.0);
+    let half_h = (n.rect.h as f64 * 0.5).max(1.0);
+    let dist_norm = (((p.x as f64 - cx).abs() / half_w).max((p.y as f64 - cy).abs() / half_h)).clamp(0.0, 1.0);
+    let p_score = (1.0 - 0.5 * dist_norm) as f32 * if fit >= 0.9 { 1.0 } else { 0.4 };
+    let u = if n.hidden_container { 1.0 } else { 0.0 };
+    (s0 + 0.18 * g + 0.30 * hitzone_bonus + 0.12 * p_score - 0.25 * u).max(0.0)
 }
 
 /// 커서 점에서 사슬(작은 것 → 큰 것). 마지막은 언제나 창(있으면) → 모니터 → 가상 화면.
@@ -442,8 +687,11 @@ pub fn build_chain_with(ev: &Evidence, opts: &RecogOptions) -> Vec<Node> {
     let p = ev.point;
     let window = ev.window;
     let clip_to = window.unwrap_or(ev.monitor);
-    let support = |r: PhysRect| ev.support.map(|f| f(r));
+    let support = |r: PhysRect| opts.support_opt.and_then(|f| f(r)).or_else(|| ev.support.map(|f| f(r)));
     let snap = |r: PhysRect| ev.snap.map_or(r, |f| f(r));
+
+    let v3 = hitzone_v3_enabled();
+    let eff_scale = if opts.scale.is_finite() && opts.scale > 0.0 { opts.scale } else { 1.0 };
 
     let mut raw: Vec<Node> = Vec::new();
     let mut push = |rect: PhysRect, kind: NodeKind, sources: u8| {
@@ -454,8 +702,31 @@ pub fn build_chain_with(ev: &Evidence, opts: &RecogOptions) -> Vec<Node> {
         }
         raw.push(Node { rect: r, kind, score: 0.0, sources, hidden_container: false });
     };
+
+    // 닫힌 ComboBox 내부의 선택 표시 텍스트·ListItem은 바깥 콤보박스 외곽을 가리지 않도록 억제한다(rb06).
+    let closed_combos: Vec<PhysRect> = if v3 {
+        ev.elements
+            .iter()
+            .filter(|cb| {
+                cb.control == Control::ComboBox
+                    && !ev.elements.iter().any(|l| {
+                        l.control == Control::List && l.rect != cb.rect && l.rect.intersect(&cb.rect).is_some()
+                    })
+            })
+            .map(|cb| cb.rect)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     // 요소·자식 창: 앞 창 가림 제거(R2-CAP-1) → Image면 창·모니터로 자른 뒤 평탄도 재측정(R2-CAP-3) → 앞 창 경계 보호 경계 맞춤(R2-CAP-2)
     for e in ev.elements {
+        if !closed_combos.is_empty()
+            && matches!(e.control, Control::ListItem | Control::Text)
+            && closed_combos.iter().any(|cb| *cb != e.rect && cb.intersect(&e.rect) == Some(e.rect))
+        {
+            continue;
+        }
         if let Some(vis) = visible_part(e.rect, ev.occluders, p) {
             let occ_l = vis.x != e.rect.x;
             let occ_t = vis.y != e.rect.y;
@@ -556,60 +827,258 @@ pub fn build_chain_with(ev: &Evidence, opts: &RecogOptions) -> Vec<Node> {
         push(v.rect, NodeKind::Vision(v.kind), src::V);
     }
 
-    // 중복 합치기(IoU ≥ 0.90): 뜻이 있는 종류(요소 > 자식 창 > V)를 남기고 근거를 합친다(R2-CAP-4)
+    // 자체 DOM 레이아웃 박스(D 근거): 스페이서는 독립 후보가 아니라 사이드바 여백(Hit-Zone #4) 신호로만 사용
+    let mut spacer_hit = false;
+    let mut dom_sidebar: Option<PhysRect> = None;
+    let mut dom_main: Option<PhysRect> = None;
+    let mut dom_header: Option<PhysRect> = None;
+    if v3 && !opts.self_dom.is_empty() {
+        for sd in opts.self_dom {
+            if !sd.rect.contains(p) {
+                match sd.role {
+                    SelfSemanticRole::SidebarPanel if dom_sidebar.is_none() => dom_sidebar = Some(sd.rect),
+                    SelfSemanticRole::MainPanel if dom_main.is_none() => dom_main = Some(sd.rect),
+                    SelfSemanticRole::TitleHeader if dom_header.is_none() => dom_header = Some(sd.rect),
+                    _ => {}
+                }
+                continue;
+            }
+            match sd.role {
+                SelfSemanticRole::Spacer => {
+                    spacer_hit = true;
+                }
+                SelfSemanticRole::SidebarPanel => {
+                    dom_sidebar = Some(sd.rect);
+                    if let Some(vis) = visible_part(sd.rect, ev.occluders, p) {
+                        push(vis, NodeKind::SelfDom(sd.role), src::D);
+                    }
+                }
+                SelfSemanticRole::MainPanel => {
+                    dom_main = Some(sd.rect);
+                    if let Some(vis) = visible_part(sd.rect, ev.occluders, p) {
+                        push(vis, NodeKind::SelfDom(sd.role), src::D);
+                    }
+                }
+                SelfSemanticRole::TitleHeader => {
+                    dom_header = Some(sd.rect);
+                    if let Some(vis) = visible_part(sd.rect, ev.occluders, p) {
+                        push(vis, NodeKind::SelfDom(sd.role), src::D);
+                    }
+                }
+                _ => {
+                    if let Some(vis) = visible_part(sd.rect, ev.occluders, p) {
+                        push(vis, NodeKind::SelfDom(sd.role), src::D);
+                    }
+                }
+            }
+        }
+    }
+
+    // 무차원 구조 중복 합치기(R2-CAP-4 · v3): 소형 패딩/테두리 래퍼(≤6·scale px, IoU ≥ 0.72)는 합치되 20·scale px 이상 구조 패널(사이드바·헤더)은 보존
     let rank = |k: NodeKind| match k {
-        NodeKind::Element(c) if !c.is_container() => 3,
+        NodeKind::Element(c) if !c.is_container() => 4,
+        NodeKind::SelfDom(SelfSemanticRole::InteractiveControl | SelfSemanticRole::NavItem) => 4,
+        NodeKind::SelfDom(
+            SelfSemanticRole::RowItem | SelfSemanticRole::CardGroup | SelfSemanticRole::SidebarPanel | SelfSemanticRole::MainPanel | SelfSemanticRole::TitleHeader,
+        ) => 3,
         NodeKind::Element(_) => 2,
         NodeKind::Child => 2,
+        NodeKind::SelfDom(_) => 2,
         NodeKind::Vision(_) => 1,
         _ => 0,
     };
     let meaning = |k: NodeKind| match k {
         NodeKind::Element(c) => c.meaning(),
+        NodeKind::SelfDom(r) => match r {
+            SelfSemanticRole::InteractiveControl | SelfSemanticRole::NavItem => 1.0,
+            SelfSemanticRole::RowItem => 0.92,
+            SelfSemanticRole::CardGroup => 0.84,
+            SelfSemanticRole::SidebarPanel | SelfSemanticRole::MainPanel => 0.74,
+            _ => 0.4,
+        },
         _ => 0.0,
+    };
+    let strip_tol = (6.0 * eff_scale).round() as i32;
+    let max_merge_strip = (28.0 * eff_scale).round() as i32;
+    let is_structural_dup = |a_rect: PhysRect, a_src: u8, a_kind: NodeKind, b_rect: PhysRect, b_src: u8, b_kind: NodeKind| -> bool {
+        let iou_ab = iou(&a_rect, &b_rect);
+        if !v3 {
+            return iou_ab >= MERGE_IOU;
+        }
+        let max_strip = [
+            (a_rect.x - b_rect.x).abs(),
+            (a_rect.y - b_rect.y).abs(),
+            (a_rect.right() - b_rect.right()).abs(),
+            (a_rect.bottom() - b_rect.bottom()).abs(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        // 순수 V끼리는 0.90 기준을 유지해 소형 단추 내부 아이콘 링이 무너지지 않게 하고,
+        // 접근성·DOM 근거가 한쪽 이상 섞였을 때만 ±6·scale px / IoU ≥ 0.72 테두리·패딩 링 병합을 허용한다.
+        let both_pure_vision = (a_src | b_src) == src::V;
+        let is_row = matches!(
+            a_kind,
+            NodeKind::Element(Control::ListItem | Control::DataItem | Control::MenuItem)
+        ) || matches!(
+            b_kind,
+            NodeKind::Element(Control::ListItem | Control::DataItem | Control::MenuItem)
+        );
+        if both_pure_vision || (is_row && iou_ab < MERGE_IOU) {
+            iou_ab >= MERGE_IOU && max_strip < max_merge_strip
+        } else {
+            (max_strip <= strip_tol && iou_ab >= 0.72) || (iou_ab >= MERGE_IOU && max_strip < max_merge_strip)
+        }
     };
     // 면적 오름차순으로 합쳐 테두리 속면(Flat)·안쪽 래퍼·바깥 상자가 입력 순서와 무관하게 추이적으로 합쳐지게 한다(R2-CAP-4)
     raw.sort_by_key(|n| n.rect.area());
     let mut merged: Vec<Node> = Vec::new();
     for n in raw {
-        if let Some(m) = merged.iter_mut().find(|m| iou(&m.rect, &n.rect) >= MERGE_IOU) {
-            m.sources |= n.sources;
-            let better = rank(n.kind) > rank(m.kind)
-                || (rank(n.kind) == rank(m.kind) && meaning(n.kind) > meaning(m.kind))
-                || (rank(n.kind) == rank(m.kind)
-                    && (meaning(n.kind) - meaning(m.kind)).abs() <= f32::EPSILON
-                    && n.rect.area() > m.rect.area());
-            if better {
-                m.kind = n.kind;
-                m.rect = n.rect;
-            }
+        if let Some(m) = merged.iter_mut().find(|m| is_structural_dup(m.rect, m.sources, m.kind, n.rect, n.sources, n.kind)) {
+            let sources = m.sources | n.sources;
+            let same_or_higher_outer = rank(n.kind) > rank(m.kind)
+                || (rank(n.kind) == rank(m.kind) && meaning(n.kind) > meaning(m.kind));
+            let kind = if same_or_higher_outer || (rank(n.kind) == rank(m.kind) && (meaning(n.kind) - meaning(m.kind)).abs() <= f32::EPSILON) {
+                if rank(n.kind) > rank(m.kind) || (rank(n.kind) == rank(m.kind) && meaning(n.kind) >= meaning(m.kind)) {
+                    n.kind
+                } else {
+                    m.kind
+                }
+            } else {
+                m.kind
+            };
+            let pick_outer = if !v3 {
+                rank(n.kind) > rank(m.kind)
+                    || (rank(n.kind) == rank(m.kind) && meaning(n.kind) > meaning(m.kind))
+                    || (rank(n.kind) == rank(m.kind)
+                        && (meaning(n.kind) - meaning(m.kind)).abs() <= f32::EPSILON
+                        && n.rect.area() > m.rect.area())
+            } else {
+                // 더 높은 의미 종류를 우선하되, m이 V(내곽/채움)이고 n이 동급 이상 border-box 컨트롤이면 외곽(n.rect) 선택
+                rank(n.kind) > rank(m.kind)
+                    || (rank(n.kind) == rank(m.kind) && meaning(n.kind) > meaning(m.kind))
+                    || (rank(n.kind) == rank(m.kind)
+                        && (meaning(n.kind) - meaning(m.kind)).abs() <= f32::EPSILON
+                        && n.rect.area() > m.rect.area())
+            };
+            let rect = if pick_outer { n.rect } else { m.rect };
+            m.sources = sources;
+            m.kind = kind;
+            m.rect = rect;
         } else {
             merged.push(n);
         }
     }
 
     // 창 크기와 같은 조각은 창으로 합친다
+    let small_tool_window = opts.window_is_tool
+        && ev.elements.is_empty()
+        && ev.children.is_empty()
+        && opts.self_dom.is_empty()
+        && window.is_some_and(|w| (w.w as f64) <= 360.0 * eff_scale && (w.h as f64) <= 44.0 * eff_scale);
+
+    // Hit-Zone 보조 신호 판정(창 외곽 8px 스마트 림, 헤더 여백, 분할선 ±4px)
+    let is_leaf_node = |n: &Node| -> bool {
+        matches!(
+            n.kind,
+            NodeKind::Element(
+                Control::Button
+                    | Control::CheckBox
+                    | Control::ComboBox
+                    | Control::Edit
+                    | Control::TabItem
+                    | Control::MenuItem
+                    | Control::Hyperlink
+                    | Control::ListItem
+                    | Control::DataItem
+                    | Control::TreeItem
+                    | Control::Image
+            ) | NodeKind::SelfDom(SelfSemanticRole::InteractiveControl | SelfSemanticRole::NavItem)
+        )
+    };
+    let has_leaf = merged.iter().any(is_leaf_node);
+    let rim_px = (8.0 * eff_scale).round() as i32;
+    let rim_hit = v3
+        && !has_leaf
+        && !opts.self_dom.is_empty()
+        && window.is_some_and(|w| {
+            w != ev.monitor
+                && (w.w < ev.monitor.w || w.h < ev.monitor.h)
+                && (p.x <= w.x + rim_px || p.x >= w.right() - rim_px || p.y <= w.y + rim_px || p.y >= w.bottom() - rim_px)
+        });
+    let splitter_buf = (4.0 * eff_scale).round() as i32;
+    let splitter_hit = v3
+        && !has_leaf
+        && !opts.self_dom.is_empty()
+        && ((dom_sidebar.is_some() && dom_main.is_some()) && {
+            let sb = dom_sidebar.unwrap();
+            let mn = dom_main.unwrap();
+            let seam_x = (sb.right() + mn.x) / 2;
+            (p.x - seam_x).abs() <= splitter_buf && p.y >= sb.y && p.y < sb.bottom()
+        } || dom_header.is_some_and(|hd| (p.y - hd.bottom()).abs() <= splitter_buf && p.x >= hd.x && p.x < hd.right()));
+    let top_strip_px = (16.0 * eff_scale).round() as i32;
+    let in_dom_card = opts
+        .self_dom
+        .iter()
+        .any(|sd| matches!(sd.role, SelfSemanticRole::CardGroup | SelfSemanticRole::RowItem) && sd.rect.contains(p));
+    let header_hit = v3
+        && !has_leaf
+        && !opts.self_dom.is_empty()
+        && (dom_header.is_some_and(|hd| hd.contains(p))
+            || (!in_dom_card && window.is_some_and(|w| p.y <= w.y + top_strip_px)));
+    let win_zone_hit = small_tool_window || rim_hit || splitter_hit || header_hit;
+
     let mut tail: Vec<Node> = Vec::new();
     if let Some(w) = window {
-        let extra = merged.iter().filter(|n| iou(&n.rect, &w) >= MERGE_IOU).fold(0u8, |a, n| a | n.sources);
-        merged.retain(|n| iou(&n.rect, &w) < MERGE_IOU);
-        tail.push(Node { rect: w, kind: NodeKind::Window, score: 0.0, sources: src::W | extra, hidden_container: false });
+        let extra = merged.iter().filter(|n| is_structural_dup(n.rect, n.sources, n.kind, w, src::W, NodeKind::Window)).fold(0u8, |a, n| a | n.sources);
+        merged.retain(|n| !is_structural_dup(n.rect, n.sources, n.kind, w, src::W, NodeKind::Window));
+        tail.push(Node { rect: w, kind: NodeKind::Window, score: if win_zone_hit { 0.95 } else { 0.0 }, sources: src::W | extra, hidden_container: false });
     }
     tail.push(Node { rect: ev.monitor, kind: NodeKind::Monitor, score: 0.0, sources: 0, hidden_container: false });
     tail.push(Node { rect: ev.virtual_bounds, kind: NodeKind::Virtual, score: 0.0, sources: 0, hidden_container: false });
 
-    // 점수·보이지 않는 그릇
+    // 점수·보이지 않는 그릇·8대 Hit-Zone 가중치 반영
+    let has_self_dom = v3 && !opts.self_dom.is_empty();
+    let best_non_leaf_area = merged
+        .iter()
+        .filter(|n| !is_leaf_node(n) && !matches!(n.kind, NodeKind::Element(c) if c.is_container()))
+        .map(|n| n.rect.area())
+        .min()
+        .unwrap_or(i64::MAX);
+    let leaf_min_area = merged.iter().filter(|n| is_leaf_node(n)).map(|n| n.rect.area()).min().unwrap_or(i64::MAX);
+
     for n in merged.iter_mut() {
         // V가 직접 확인한 색 경계 지지율을 재사용한다. 창에 잘린 후보는 다시 잰다.
         let s = match n.kind {
             NodeKind::Vision(_) => ev.vision.iter().find(|v| v.rect == n.rect)
                 .map(|v| v.support).or_else(|| support(n.rect)),
+            NodeKind::SelfDom(_) => Some(1.0),
             _ => support(n.rect),
         };
         if let (NodeKind::Element(c), Some(s)) = (n.kind, s) {
             n.hidden_container = (c.is_container() || c == Control::Document) && s < HIDDEN_SUPPORT;
         }
-        n.score = score(n, s.unwrap_or(0.5), window);
+        // 자체 창에서는 DOM 구조가 명확하므로 Row/Card 내부의 잡음 Flat 포켓은 Top-1에서 물러난다
+        let flat_in_dom = has_self_dom && matches!(n.kind, NodeKind::Vision(VisionKind::Flat));
+        if flat_in_dom {
+            n.hidden_container = true;
+        }
+        let hz_bonus = if !v3 || !has_self_dom || win_zone_hit {
+            0.0
+        } else if is_leaf_node(n) && n.rect.area() == leaf_min_area {
+            1.0
+        } else if !has_leaf {
+            match n.kind {
+                NodeKind::SelfDom(SelfSemanticRole::RowItem) => 1.0,
+                NodeKind::SelfDom(SelfSemanticRole::CardGroup) if n.rect.area() == best_non_leaf_area => 0.9,
+                NodeKind::SelfDom(SelfSemanticRole::SidebarPanel) if spacer_hit || n.rect.area() == best_non_leaf_area => 0.95,
+                NodeKind::SelfDom(SelfSemanticRole::MainPanel) if n.rect.area() == best_non_leaf_area => 0.85,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        n.score = score(n, s.unwrap_or(0.5), window, p, eff_scale, hz_bonus, has_self_dom);
     }
 
     // 사슬: 넓이 순, 엄격히 커지게 — IoU ≥ 0.90 또는 ±1 px 같은 것은 합쳐서 휠·Tab마다 강조가 반드시 바뀐다(R2-CAP-4)
@@ -621,7 +1090,7 @@ pub fn build_chain_with(ev: &Evidence, opts: &RecogOptions) -> Vec<Node> {
             let dup = if same_tail {
                 near_same(&last.rect, &n.rect)
             } else {
-                near_same(&last.rect, &n.rect) || iou(&last.rect, &n.rect) >= MERGE_IOU
+                near_same(&last.rect, &n.rect) || is_structural_dup(last.rect, last.sources, last.kind, n.rect, n.sources, n.kind)
             };
             if dup {
                 // 조각과 창·모니터가 같으면 창·모니터 이름을 살리고, 조각끼리 같으면 더 뜻있고 점수 높은 쪽을 살린다
@@ -630,7 +1099,7 @@ pub fn build_chain_with(ev: &Evidence, opts: &RecogOptions) -> Vec<Node> {
                     *last = Node { sources, ..n };
                 } else if rank(last.kind) > 0 && rank(n.kind) > 0 {
                     let better = rank(n.kind) > rank(last.kind)
-                        || (rank(n.kind) == rank(last.kind) && meaning(n.kind) > meaning(last.kind))
+                        || (rank(last.kind) == rank(n.kind) && meaning(n.kind) > meaning(last.kind))
                         || (rank(n.kind) == rank(last.kind)
                             && (meaning(n.kind) - meaning(last.kind)).abs() <= f32::EPSILON
                             && n.score > last.score + 0.001);
@@ -650,13 +1119,37 @@ pub fn build_chain_with(ev: &Evidence, opts: &RecogOptions) -> Vec<Node> {
         }
         chain.push(n);
     }
+
+    // 엄격 포함 사슬(Strict Containment Chain): 자체 DOM 또는 Hit-Zone 창에서 선택한 Top-1 이상의 부모 단계는 실질 포함 관계만 남긴다
+    if v3 && !opts.self_dom.is_empty() && chain.len() > 2 {
+        let top = first_level(&chain, None);
+        if top < chain.len() {
+            let mut filtered = Vec::with_capacity(chain.len());
+            filtered.extend_from_slice(&chain[..=top]);
+            let base_rect = chain[top].rect;
+            for n in &chain[top + 1..] {
+                let tail_node = matches!(n.kind, NodeKind::Window | NodeKind::Monitor | NodeKind::Virtual);
+                let encloses_base = (n.rect.x <= base_rect.x + 2
+                    && n.rect.y <= base_rect.y + 2
+                    && n.rect.right() >= base_rect.right() - 2
+                    && n.rect.bottom() >= base_rect.bottom() - 2)
+                    || n.rect.intersect(&base_rect).is_some_and(|i| i.area() * 10 >= base_rect.area() * 8);
+                if tail_node || encloses_base {
+                    filtered.push(*n);
+                }
+            }
+            chain = filtered;
+        }
+    }
+
     chain
 }
 
-/// 깊이 기억(02 §1.3): 휠로 고른 단계를 숫자가 아니라 "종류 + 창에서 떨어진 거리"로.
+/// 깊이 기억(02 §1.3 · v3): 휠로 고른 단계를 "종류 + 의미 계층 + 창에서 떨어진 거리"로 보존한다.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LevelIntent {
     pub kind: NodeKind,
+    pub tier: SemanticTier,
     /// 창 마디에서 아래로 몇 단계
     pub depth_from_window: usize,
 }
@@ -669,25 +1162,74 @@ impl LevelIntent {
     pub fn of(chain: &[Node], level: usize) -> Option<LevelIntent> {
         let n = chain.get(level)?;
         let wi = window_index(chain).unwrap_or(chain.len().saturating_sub(3));
-        Some(LevelIntent { kind: n.kind, depth_from_window: wi.saturating_sub(level) })
+        Some(LevelIntent {
+            kind: n.kind,
+            tier: n.kind.semantic_tier(),
+            depth_from_window: wi.saturating_sub(level),
+        })
+    }
+
+    /// 1) 동일 kind, 2) v3 동일 `SemanticTier`(창 거리 최소), 3) `depth_from_window` 순으로 단계를 찾는다.
+    pub fn matches(&self, chain: &[Node]) -> Option<usize> {
+        if let Some(i) = chain.iter().position(|n| n.kind == self.kind) {
+            return Some(i);
+        }
+        let wi = window_index(chain);
+        if hitzone_v3_enabled() {
+            let mut tier_matches = chain
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| !n.hidden_container && n.kind.semantic_tier() == self.tier);
+            if let Some(wi) = wi {
+                if let Some((best_i, _)) = tier_matches.min_by_key(|(i, _)| wi.saturating_sub(*i).abs_diff(self.depth_from_window)) {
+                    return Some(best_i);
+                }
+            } else if let Some((best_i, _)) = tier_matches.next() {
+                return Some(best_i);
+            }
+        }
+        if let Some(wi) = wi {
+            if self.depth_from_window <= wi {
+                return Some(wi - self.depth_from_window);
+            }
+        }
+        None
     }
 }
 
 /// 첫 강조 단계(08 §4.5). 깊이 기억, 제목 표시줄, 구조로 확인한 조작 요소, 점수 문턱을 차례로 적용한다.
 pub fn first_level(chain: &[Node], intent: Option<&LevelIntent>) -> usize {
     if let Some(it) = intent {
-        if let Some(i) = chain.iter().position(|n| n.kind == it.kind) {
+        if let Some(i) = it.matches(chain) {
             return i;
-        }
-        if let Some(wi) = window_index(chain) {
-            if it.depth_from_window <= wi {
-                return wi - it.depth_from_window;
-            }
         }
     }
     let window_level = window_index(chain);
     let window = window_level.map(|i| chain[i].rect);
+    let v3 = hitzone_v3_enabled();
     if let Some(wi) = window_level {
+        // 소형 도구·툴팁 창(rb11-tip) · v3 8px 스마트 림 / 헤더 여백 / 분할선(±4px): 리프 컨트롤이 없을 때만 창을 Top-1으로 우선한다.
+        let has_leaf = chain[..wi].iter().any(|n| {
+            matches!(
+                n.kind,
+                NodeKind::Element(
+                    Control::Button
+                        | Control::CheckBox
+                        | Control::ComboBox
+                        | Control::Edit
+                        | Control::TabItem
+                        | Control::MenuItem
+                        | Control::Hyperlink
+                        | Control::ListItem
+                        | Control::DataItem
+                        | Control::TreeItem
+                        | Control::Image
+                ) | NodeKind::SelfDom(SelfSemanticRole::InteractiveControl | SelfSemanticRole::NavItem)
+            )
+        });
+        if chain[wi].score >= 0.90 && !has_leaf {
+            return wi;
+        }
         // 내용 안쪽에 남은 오래된 제목 표시줄 좌표가 화면 전체 선택을 가로채지 않게 한다.
         if chain[..wi].iter().any(|n| {
             n.kind == NodeKind::Element(Control::TitleBar) && n.rect.y - chain[wi].rect.y <= n.rect.h
@@ -696,10 +1238,27 @@ pub fn first_level(chain: &[Node], intent: Option<&LevelIntent>) -> usize {
         }
     }
 
+    // 자체 DOM 창에서 비-리프 후보가 최고 점수를 얻었을 때 Hit-Zone #4~#8 우선 선택
+    if v3 && chain.iter().any(|n| matches!(n.kind, NodeKind::SelfDom(_))) {
+        if let Some((best_i, _)) = chain
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !n.hidden_container && n.score >= FIRST_SCORE && !matches!(n.kind, NodeKind::Window | NodeKind::Monitor | NodeKind::Virtual))
+            .max_by(|(ia, a), (ib, b)| {
+                a.score
+                    .total_cmp(&b.score)
+                    .then_with(|| b.rect.area().cmp(&a.rect.area()))
+                    .then_with(|| ib.cmp(ia))
+            })
+        {
+            return best_i;
+        }
+    }
+
     // 자식 창 또는 접근성 목록 항목을 기준으로 고른다. 문서 전체를 감싸는
     // 큰 편집 창에서는 그 안의 영상 후보를 계속 쓸 수 있게 한다.
     let preferred = chain.iter().position(|n| {
-        let native = n.sources & src::H != 0 && size_fit(&n.rect, window) == 1.0;
+        let native = n.sources & src::H != 0 && size_fit(&n.rect, window, 1.0, false) == 1.0;
         match n.kind {
             NodeKind::Element(Control::ListItem | Control::DataItem | Control::MenuItem) => true,
             NodeKind::Child | NodeKind::Element(Control::Other) => native,
@@ -844,6 +1403,42 @@ mod tests {
     }
 
     #[test]
+    fn 깊이_기억_v2는_소스가_달라져도_의미_계층을_유지한다() {
+        let sd = [
+            SelfDomNode { rect: PhysRect::new(100, 100, 980, 680), role: SelfSemanticRole::WindowRoot, interactive: false, split_axis: None, depth: 0, stable_id: 1 },
+            SelfDomNode { rect: PhysRect::new(100, 100, 220, 680), role: SelfSemanticRole::SidebarPanel, interactive: false, split_axis: Some(1), depth: 1, stable_id: 2 },
+            SelfDomNode { rect: PhysRect::new(112, 180, 196, 36), role: SelfSemanticRole::NavItem, interactive: true, split_axis: None, depth: 2, stable_id: 3 },
+        ];
+        let e_sd = ev(PhysPoint { x: 160, y: 195 }, &[], &[]);
+        let opts = RecogOptions { self_dom: &sd, ..Default::default() };
+        let chain_sd = build_chain_with(&e_sd, &opts);
+        let panel_idx = chain_sd.iter().position(|n| matches!(n.kind, NodeKind::SelfDom(SelfSemanticRole::SidebarPanel))).unwrap();
+        let it = LevelIntent::of(&chain_sd, panel_idx).unwrap();
+        assert_eq!(it.tier, SemanticTier::Panel);
+
+        // Element만 있는 다른 구역 / Vision만 있는 다른 구역에서도 Panel(Pane / Flat) 계층을 선택한다
+        let chain_el = build_chain(&ev(
+            PhysPoint { x: 420, y: 300 },
+            &[
+                ElementCand { rect: PhysRect::new(350, 260, 140, 36), control: Control::Button, from_msaa: false },
+                ElementCand { rect: PhysRect::new(320, 120, 600, 500), control: Control::Pane, from_msaa: false },
+            ],
+            &[],
+        ));
+        assert_eq!(chain_el[first_level(&chain_el, Some(&it))].kind, NodeKind::Element(Control::Pane));
+
+        let chain_vis = build_chain(&ev(
+            PhysPoint { x: 420, y: 300 },
+            &[],
+            &[
+                VisionCand { rect: PhysRect::new(360, 270, 120, 40), kind: VisionKind::Box, support: 0.9 },
+                VisionCand { rect: PhysRect::new(320, 120, 600, 500), kind: VisionKind::Flat, support: 0.7 },
+            ],
+        ));
+        assert_eq!(chain_vis[first_level(&chain_vis, Some(&it))].kind, NodeKind::Vision(VisionKind::Flat));
+    }
+
+    #[test]
     fn 제목_표시줄_위에서는_창이_첫_강조() {
         let p = PhysPoint { x: 400, y: 115 };
         let els = [
@@ -939,7 +1534,18 @@ mod tests {
     #[test]
     fn 앞_창만_가림으로_본다() {
         use crate::snapshot::WindowInfo;
-        let w = |handle: u64, z: u32, rect: PhysRect, overlay: bool| WindowInfo { handle, pid: 1, exe: String::new(), class: String::new(), rect, z, topmost: false, window_only: false, suspect_overlay: overlay };
+        let w = |handle: u64, z: u32, rect: PhysRect, overlay: bool| WindowInfo {
+            handle,
+            pid: 1,
+            exe: String::new(),
+            class: String::new(),
+            rect,
+            z,
+            topmost: false,
+            window_only: false,
+            suspect_overlay: overlay,
+            ..Default::default()
+        };
         let wins = [
             w(1, 0, PhysRect::new(0, 0, 1920, 1080), true),   // 오버레이 의심 — 뺀다
             w(2, 1, PhysRect::new(0, 0, 800, 160), false),    // 앞, 겹침
@@ -997,7 +1603,7 @@ mod tests {
         let inner = PhysRect::new(130, 125, 340, 250);
         let els = [ElementCand { rect: elem, control: Control::Image, from_msaa: false }];
         let ev = ev(p, &els, &[]);
-        let opts = RecogOptions { refine_image: Some(&|_| inner) };
+        let opts = RecogOptions { refine_image: Some(&|_| inner), ..Default::default() };
         let chain = build_chain_with(&ev, &opts);
         assert_eq!(chain[0].rect, inner);
     }
@@ -1081,7 +1687,7 @@ mod tests {
             support: None,
             snap: Some(&snap),
         };
-        let opts = RecogOptions { refine_image: Some(&|_| inner) };
+        let opts = RecogOptions { refine_image: Some(&|_| inner), ..Default::default() };
         let chain = build_chain_with(&ev, &opts);
         let img = chain.iter().find(|n| matches!(n.kind, NodeKind::Element(Control::Image))).unwrap();
         assert_eq!(img.rect, snapped_inner);
@@ -1112,7 +1718,7 @@ mod tests {
             support: None,
             snap: None,
         };
-        let opts = RecogOptions { refine_image: Some(&refine) };
+        let opts = RecogOptions { refine_image: Some(&refine), ..Default::default() };
         let chain = build_chain_with(&ev, &opts);
         assert_eq!(received.get(), Some(PhysRect::new(100, 100, 800, 600)));
         let img = chain.iter().find(|n| matches!(n.kind, NodeKind::Element(Control::Image))).unwrap();
@@ -1144,7 +1750,7 @@ mod tests {
             support: None,
             snap: None,
         };
-        let opts1 = RecogOptions { refine_image: Some(&refine) };
+        let opts1 = RecogOptions { refine_image: Some(&refine), ..Default::default() };
         let c1 = build_chain_with(&ev1, &opts1);
         assert_eq!(received.get(), Some(PhysRect::new(175, 238, 540, 241)));
         let img1 = c1.iter().find(|n| matches!(n.kind, NodeKind::Element(Control::Image))).unwrap();
@@ -1152,7 +1758,7 @@ mod tests {
 
         // (2) 좌·우·하가 안 변한 채 잘린 윗변만 단독 축소(가린 하늘 오탐)되면 윗변을 원래 경계(236)로 복원한다
         let refine_sky_false_pos = |r: PhysRect| PhysRect::from_edges(r.x, r.y + 40, r.right(), r.bottom());
-        let opts2 = RecogOptions { refine_image: Some(&refine_sky_false_pos) };
+        let opts2 = RecogOptions { refine_image: Some(&refine_sky_false_pos), ..Default::default() };
         let c2 = build_chain_with(&ev1, &opts2);
         let img2 = c2.iter().find(|n| matches!(n.kind, NodeKind::Element(Control::Image))).unwrap();
         assert_eq!(img2.rect, PhysRect::new(175, 236, 540, 243));

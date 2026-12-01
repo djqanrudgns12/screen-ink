@@ -662,3 +662,137 @@ fn 저대비_평탄_단차는_검출하고_문턱_미만은_건너뛴다() {
     assert!(q.iter().any(|cand| cand.rect == grid_box), "저대비 평탄 단차 검출: {q:?}");
     assert!(p.support(sub_box) < 0.1, "문턱 미만(차이 13)은 경계로 잡히면 안 된다");
 }
+
+#[test]
+fn v3_약한_경계_검출과_그라디언트_서브픽셀_거부() {
+    // 1) ΔY=6 저대비 단차 상자 & ΔC>=12 색차 상자 & 1px 헤어라인 능선
+    let mut c = Canvas::new(640, 480, [246, 246, 246]);
+    let soft_box = PhysRect::new(40, 40, 180, 110);
+    c.fill_rect(soft_box, [240, 240, 240]); // ΔY=6
+    let chroma_box = PhysRect::new(260, 40, 160, 100);
+    c.fill_rect(chroma_box, [252, 246, 234]); // ΔB=+6, ΔR=-12 -> max channel diff 12 (동일 밝기대 색차)
+    for x in 40..220 {
+        c.set_px(x, 220, [238, 238, 238]); // 1px 헤어라인 능선 ΔY=8
+    }
+    // 2) 단조 선형 그라디언트(매 픽셀 +1씩 증가): 계단 거부가 걸려 weak seg가 생성되면 안 됨
+    for y in 270..420 {
+        for x in 40..260 {
+            let v = (100 + (x - 40) / 2) as u8;
+            c.set_px(x, y, [v, v, v]);
+        }
+    }
+    // 3) 서브픽셀(ClearType) 편측 색 번짐 줄무늬: 순수 흰 배경 위 B/R 편향
+    for y in 270..400 {
+        for x in 320..500 {
+            let v = if x % 3 == 0 {
+                [250, 244, 236]
+            } else if x % 3 == 1 {
+                [244, 244, 244]
+            } else {
+                [238, 244, 250]
+            };
+            c.set_px(x, y, v);
+        }
+    }
+
+    let p = prepare(&c.bgra, c.w, c.h);
+    assert!(
+        p.data.weak_h_edge_count(soft_box.y, soft_box.x, soft_box.right()) >= 150,
+        "ΔY=6 가로 약한 경계 검출 실패"
+    );
+    assert!(
+        p.data.weak_v_edge_count(soft_box.x, soft_box.y, soft_box.bottom()) >= 90,
+        "ΔY=6 세로 약한 경계 검출 실패"
+    );
+    assert_eq!(p.snap(PhysRect::new(42, 41, 176, 108), 4), soft_box, "±4px 약한 경계 스냅 실패");
+    assert!(
+        p.data.weak_h_edge_count(chroma_box.y, chroma_box.x, chroma_box.right()) >= 120,
+        "색차 ≥ 10 약한 경계 검출 실패"
+    );
+    assert!(
+        p.data.weak_h_edge_count(220, 40, 220) >= 120 || p.data.weak_h_edge_count(221, 40, 220) >= 120,
+        "1px 헤어라인 능선 검출 실패"
+    );
+    assert!(
+        p.data.weak_h_row_segs(340).iter().all(|s| (s.start as i32) >= 260),
+        "단조 선형 그라디언트 내부에 가짜 가로 약한 경계가 생기면 안 됨: {:?}",
+        p.data.weak_h_row_segs(340)
+    );
+    assert!(
+        p.data.weak_v_col_segs(150).iter().all(|s| (s.end as i32) <= 270),
+        "단조 선형 그라디언트 세로선에 가짜 약한 경계가 생기면 안 됨: {:?}",
+        p.data.weak_v_col_segs(150)
+    );
+    assert_eq!(p.data.weak_h_edge_count(330, 330, 490), 0, "반복 서브픽셀 패턴은 평탄 경계가 아님");
+}
+
+#[test]
+fn v3_border_ring_snap으로_4px_외곽_테두리_컨트롤을_포착한다() {
+    let mut c = Canvas::new(400, 300, [245, 245, 245]);
+    // 바깥 4px 진회색 테두리(border-box) + 안쪽 흰 채움
+    let outer = PhysRect::new(100, 90, 180, 48);
+    let inner = PhysRect::new(104, 94, 172, 40);
+    c.fill_rect(outer, [140, 146, 152]);
+    c.fill_rect(inner, [255, 255, 255]);
+
+    let p = prepare(&c.bgra, c.w, c.h);
+    // UIA/스냅이 inner를 먼저 잡더라도 border_ring_snap이 outer로 확장해야 한다
+    let snapped = p.snap(inner, 2);
+    assert_eq!(snapped, outer, "4px 테두리 링이 외곽 border-box로 스냅되어야 함");
+    let cands = p.query(180, 114);
+    assert!(cands.iter().any(|cand| cand.rect == outer), "후보 사다리에 outer border-box 포함: {cands:?}");
+}
+
+#[test]
+fn v3_초소형_타일과_30만_이상_대형_평탄_영역을_모두_검출한다() {
+    // (a) 8x8 초소형 평탄 타일
+    let mut small_c = Canvas::new(120, 120, [240, 240, 240]);
+    let tile = PhysRect::new(40, 40, 8, 8);
+    small_c.fill_rect(tile, [110, 150, 210]);
+    let sp = prepare(&small_c.bgra, small_c.w, small_c.h);
+    let sq = sp.query(44, 44);
+    assert!(sq.iter().any(|cand| cand.rect == tile), "8x8 소형 타일 미검출: {sq:?}");
+
+    // (b) 700x500 = 350,000 px (> 300,000 예산) 단색 패널: 중단 없이 전체 평탄 패널 반환
+    let mut big_c = Canvas::new(900, 700, [235, 235, 235]);
+    let panel = PhysRect::new(80, 60, 700, 500);
+    big_c.fill_rect(panel, [252, 252, 252]);
+    let bp = prepare(&big_c.bgra, big_c.w, big_c.h);
+    let bq = bp.query(400, 300);
+    assert!(bq.iter().any(|cand| cand.rect == panel), "350,000px 대형 평탄 패널 미검출: {bq:?}");
+}
+
+#[test]
+fn v3_xy_cut이_창_내부_좌우_분할_패널을_자르고_부유_선은_거부한다() {
+    let mut c = Canvas::new(800, 600, [230, 230, 230]);
+    let win = PhysRect::new(60, 50, 640, 460);
+    c.fill_rect(win, [250, 250, 250]);
+    c.stroke_rect(win, 1, [160, 160, 160]);
+    // 왼쪽 사이드바(x = 60..240) / 오른쪽 본문(x = 240..700) 구분 약한 수직선(ΔY=8)
+    for y in win.y + 1..win.bottom() - 1 {
+        c.set_px(240, y, [240, 240, 240]);
+    }
+    // 오른쪽 본문 내부의 T-접합 부유 가로선(양 끝 도달 50% 미만 -> 절단 거부)
+    for x in 320..520 {
+        c.set_px(x, 260, [200, 200, 200]);
+    }
+
+    let p = prepare(&c.bgra, c.w, c.h);
+    let left_cands = p.query_in_window_with_occluders(140, 200, Some(win), &[]);
+    let want_left = PhysRect::from_edges(win.x, win.y, 240, win.bottom());
+    assert!(
+        left_cands.iter().any(|cand| cand.rect == want_left),
+        "XY-Cut 왼쪽 사이드바 분할 후보 누락: {left_cands:?}"
+    );
+
+    let right_cands = p.query_in_window_with_occluders(420, 200, Some(win), &[]);
+    let want_right = PhysRect::from_edges(240, win.y, win.right(), win.bottom());
+    assert!(
+        right_cands.iter().any(|cand| cand.rect == want_right),
+        "XY-Cut 오른쪽 본문 분할 후보 누락: {right_cands:?}"
+    );
+    assert!(
+        !right_cands.iter().any(|cand| cand.rect.y == win.y && cand.rect.bottom() == 260),
+        "끝까지 닿지 않은 부유 가로선으로 본문을 자르면 안 됨: {right_cands:?}"
+    );
+}

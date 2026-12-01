@@ -12,6 +12,7 @@
     resolveIncomingUpdate,
     shouldAutoSwitchToStatus,
   } from '../models/updatePopup.js';
+  import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
 
   /**
    * 이동형 업데이트 플로팅 팝업(Editorial Glass · 344×516 단일 연속 표면).
@@ -41,6 +42,10 @@
   /** @type {string | null} */
   let lastStatus = null;
   let lastRevision = 0;
+  /** @type {HTMLElement | null} */
+  let panelEl = $state(null);
+
+  $effect(() => attachSelfLayoutReporter(panelEl, client, 'ink-update'));
 
   onMount(() => {
     let alive = true;
@@ -373,6 +378,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <article
+  bind:this={panelEl}
   class="ink-update-panel"
   data-platform={platform}
   data-status={ui.status}

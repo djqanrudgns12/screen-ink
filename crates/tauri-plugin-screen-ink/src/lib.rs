@@ -18,6 +18,7 @@ mod overlay;
 mod pin_toolbar;
 mod pins;
 mod rec_frame;
+mod surfaces;
 mod timer;
 mod tray_art;
 mod zoom_hud;
@@ -2087,6 +2088,9 @@ fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                         } else {
                             (None, false)
                         };
+                        if let Some(sls) = h.try_state::<surfaces::SelfLayoutStore>() {
+                            sls.remove_label(SETTINGS);
+                        }
                         if let Some(fr) = reopen {
                             let h_reopen = h.clone();
                             let _ = h.run_on_main_thread(move || open_settings_with(&h_reopen, fr));
@@ -4539,7 +4543,10 @@ fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error
     let pkg_runtime = package_runtime();
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
-    let (screen, windows, monitors) = screen_ports();
+    let (screen, raw_windows, monitors) = screen_ports();
+    let self_layout = surfaces::SelfLayoutStore::default();
+    app.manage(self_layout.clone());
+    let windows: Box<dyn WindowCatalog> = Box::new(surfaces::TauriWindowCatalog::new(app.clone(), raw_windows, self_layout));
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
@@ -4927,6 +4934,36 @@ fn get_update_check_result(request_id: String) -> Option<update::UpdateCheckFini
     update::get_update_check_result(&request_id)
 }
 
+#[tauri::command]
+fn report_self_layout<R: Runtime>(
+    win: tauri::WebviewWindow<R>,
+    app: AppHandle<R>,
+    boxes: Vec<surfaces::ReportedDomBox>,
+    rev: Option<u64>,
+    scale: Option<f64>,
+    label: Option<String>,
+) {
+    let win_label = win.label().to_string();
+    let lbl = if win_label.is_empty() { label.unwrap_or_default() } else { win_label };
+    if lbl.is_empty() {
+        return;
+    }
+    let inner_origin = win
+        .inner_position()
+        .or_else(|_| win.outer_position())
+        .map(|p| (p.x, p.y))
+        .unwrap_or((0, 0));
+    let outer_size = win
+        .outer_size()
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((0, 0));
+    let eff_scale = win.scale_factor().ok().or(scale).unwrap_or(1.0);
+    let geometry_rev = rev.unwrap_or(1);
+    if let Some(sls) = app.try_state::<surfaces::SelfLayoutStore>() {
+        sls.record(&lbl, geometry_rev, inner_origin, outer_size, eff_scale, &boxes);
+    }
+}
+
 /// screen-ink 플러그인 자체. 보통은 [`install`]을 쓴다.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     PluginBuilder::new("screen-ink")
@@ -4990,7 +5027,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             timer::timer_other_rects,
             timer::timer_claim_audio,
             save_last_with,
-            set_capture_toast_focusable
+            set_capture_toast_focusable,
+            report_self_layout
         ])
         .register_uri_scheme_protocol(overlay::SCHEME, |ctx, req| overlay::serve(ctx, req))
         .setup(|app, _api| setup(app))

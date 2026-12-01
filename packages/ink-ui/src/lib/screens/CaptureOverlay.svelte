@@ -86,7 +86,7 @@
     shouldPreventCaptureKey,
     toCaptureKeyInput,
     toCapturePointerInput,
-    toCaptureWheelInput,
+    createWheelAccumulator,
     toggleColorFormat,
     windowCornerRadius,
   } from '../models/captureOverlay.js';
@@ -148,6 +148,9 @@
 
   /** @type {'hex' | 'rgb'} */
   let colorFormat = $state('hex');
+  /** 단독 Shift 탭(누르기→떼기 사이 다른 키·포인터·휠 입력 없음) 판별 플래그 */
+  let pureShiftTap = false;
+  const wheelAccum = createWheelAccumulator({ notchPx: 36, idleResetMs: 180 });
   /** @type {{ x: number, y: number } | null} */
   let cursorCss = $state.raw(null);
   /** @type {{ x: number, y: number } | null} */
@@ -402,6 +405,8 @@
     rgb = [255, 255, 255];
     magnifierReady = false;
     colorFormat = 'hex';
+    pureShiftTap = false;
+    wheelAccum.reset();
     readyScheduledSession = null;
     deferredLoadedSession = null;
     sessionAnnotCanUndo = false;
@@ -1587,6 +1592,7 @@
   /** @param {PointerEvent} e */
   function handlePointerDown(e) {
     if (activeSession === null || !monitor) return;
+    pureShiftTap = false;
     if (eyedropperActive) {
       e.preventDefault();
       e.stopPropagation();
@@ -1730,8 +1736,12 @@
       if (annotTool && (e.ctrlKey || e.metaKey)) annotWheelStep(e);
       return;
     }
-    const input = toCaptureWheelInput(e);
-    if (!input) return;
+    const input = wheelAccum.push(e);
+    pureShiftTap = false;
+    if (!input) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     syncCtrl.onBarrierInput(input);
   }
@@ -1878,11 +1888,24 @@
         return;
       }
       if (route === 'undo' || route === 'redo') {
-        e.preventDefault();
-        annotHistory(route);
-        return;
-      }
-      if (route === 'swallow') {
+        const canAnnotUndo = sessionMonitors.length > 1 ? sessionAnnotCanUndo : annotCanUndo;
+        const canAnnotRedo = sessionMonitors.length > 1 ? sessionAnnotCanRedo : annotCanRedo;
+        if (
+          route === 'undo' &&
+          !annotTool &&
+          !annotEditing &&
+          !canAnnotUndo &&
+          !canAnnotRedo &&
+          effectiveView?.phase === 'confirmed'
+        ) {
+          // 주석 도구가 비활성이며 주석 되돌리기가 없을 때는 확정 영역(Ctrl+Z) 되돌리기로 전달한다.
+          e.preventDefault();
+        } else {
+          e.preventDefault();
+          annotHistory(route);
+          return;
+        }
+      } else if (route === 'swallow') {
         e.preventDefault();
         return;
       }
@@ -1890,12 +1913,12 @@
     const gestureBusy = syncCtrl.activeGestureId > 0 || effectiveView?.phase === 'drag';
     if (e.key === 'Shift') {
       if (e.repeat) return;
-      if (!gestureBusy && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        colorFormat = toggleColorFormat(colorFormat);
-      }
+      pureShiftTap = !gestureBusy && !e.ctrlKey && !e.altKey && !e.metaKey;
       syncCtrl.onShiftChange(true);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
       if (gestureBusy) return;
+    } else {
+      pureShiftTap = false;
     }
     if (e.key === 'Alt') {
       if (e.repeat) return;
@@ -1929,6 +1952,10 @@
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
     }
     if (e.key === 'Shift') {
+      if (pureShiftTap && syncCtrl.activeGestureId === 0 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        colorFormat = toggleColorFormat(colorFormat);
+      }
+      pureShiftTap = false;
       syncCtrl.onShiftChange(false);
       if (syncCtrl.currentView) optimisticView = syncCtrl.currentView;
     }
@@ -1936,6 +1963,8 @@
 
   function handleWindowBlur() {
     if (activeSession === null) return;
+    pureShiftTap = false;
+    wheelAccum.reset();
     if (annot?.engine) {
       const modChanged = annot.engine.updateModsFromKey(
         { code: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false },

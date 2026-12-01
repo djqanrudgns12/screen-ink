@@ -165,6 +165,8 @@ mod tests {
             windows: vec![],
             elements: Default::default(),
             children: Default::default(),
+            self_surfaces: Default::default(),
+            self_dom: Default::default(),
             points: vec![],
         }
     }

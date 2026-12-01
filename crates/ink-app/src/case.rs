@@ -5,7 +5,7 @@
 
 use ink_domain::geometry::{Monitor, PhysPoint, PhysRect};
 use ink_domain::recog::ElementCand;
-use ink_domain::snapshot::RawWindow;
+use ink_domain::snapshot::{RawWindow, SelfDomNode, SurfaceRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -22,7 +22,7 @@ pub struct Case {
     pub monitors: Vec<CaseMonitor>,
     /// 진입 순간 커서
     pub cursor: PhysPoint,
-    /// 창 목록(앞 → 뒤, 거르기 전). 우리 앱 창은 뺀다.
+    /// 창 목록(앞 → 뒤, 거르기 전). 우리 앱 창은 `self_surfaces`로 역할이 구분된다.
     pub windows: Vec<RawWindow>,
     /// 창 → A 색인(사각형·컨트롤 종류만)
     #[serde(default)]
@@ -30,6 +30,12 @@ pub struct Case {
     /// 창 → H 자식 창 사각형
     #[serde(default)]
     pub children: BTreeMap<u64, Vec<PhysRect>>,
+    /// v3: 우리 앱 창 역할·실체 경계 스냅숏(선택, schema 1 하위 호환)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub self_surfaces: Vec<SurfaceRecord>,
+    /// v3: 우리 앱 창 비식별 DOM 구조 노드(선택, schema 1 하위 호환)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub self_dom: BTreeMap<u64, Vec<SelfDomNode>>,
     pub points: Vec<CasePoint>,
 }
 

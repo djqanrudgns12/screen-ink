@@ -23,24 +23,24 @@ struct Slot {
     /// 모니터 경계(가상 화면 물리 px)
     bounds: PhysRect,
     /// 커서 주변만 먼저 한 것(가상 화면 기준 범위와 함께). 전체가 끝나면 버린다.
-    roi: Option<(PhysRect, ink_vision::Prepared)>,
-    full: Option<ink_vision::Prepared>,
+    roi: Option<(PhysRect, Arc<ink_vision::Prepared>)>,
+    full: Option<Arc<ink_vision::Prepared>>,
 }
 
 impl Slot {
-    /// 사각형 `r` 전체를 덮는 전처리(전체 우선).
-    fn covering(&self, r: PhysRect) -> Option<&ink_vision::Prepared> {
+    /// 사각형 `r` 전체를 덮는 전처리(`Arc` 복제 — 락 해제 후 잠금 없이 질의용).
+    fn covering_arc(&self, r: PhysRect) -> Option<Arc<ink_vision::Prepared>> {
         if !inside(r, self.bounds) {
             return None;
         }
         if let Some(p) = self.full.as_ref() {
-            return Some(p);
+            return Some(Arc::clone(p));
         }
-        self.roi.as_ref().filter(|(area, _)| inside(r, *area)).map(|(_, p)| p)
+        self.roi.as_ref().filter(|(area, _)| inside(r, *area)).map(|(_, p)| Arc::clone(p))
     }
 
-    fn at(&self, p: PhysPoint) -> Option<&ink_vision::Prepared> {
-        self.covering(PhysRect::new(p.x, p.y, 1, 1))
+    fn at_arc(&self, p: PhysPoint) -> Option<Arc<ink_vision::Prepared>> {
+        self.covering_arc(PhysRect::new(p.x, p.y, 1, 1))
     }
 
     fn origin(&self) -> (i32, i32) {
@@ -130,7 +130,7 @@ impl Job {
             let (x1, y1) = ((cx + ROI_HALF).min(w), (cy + ROI_HALF).min(h));
             let area = PhysRect::from_edges(bounds.x + x0 as i32, bounds.y + y0 as i32, bounds.x + x1 as i32, bounds.y + y1 as i32);
             log::debug!("vision roi monitor {} {:.1} ms", f.monitor_id, t.elapsed().as_secs_f64() * 1000.0);
-            if !store(&inner, generation, index, |s| s.roi = Some((area, p))) {
+            if !store(&inner, generation, index, |s| s.roi = Some((area, Arc::new(p)))) {
                 return;
             }
             ready();
@@ -139,7 +139,7 @@ impl Job {
         let p = ink_vision::prepare_shared(f.bgra, w, h);
         log::debug!("vision full monitor {} {}x{} {:.1} ms", f.monitor_id, w, h, t.elapsed().as_secs_f64() * 1000.0);
         if store(&inner, generation, index, |s| {
-            s.full = Some(p);
+            s.full = Some(Arc::new(p));
             s.roi = None;
         }) {
             ready();
@@ -180,10 +180,12 @@ impl VisionSource for VisionEngine {
     }
 
     fn query(&self, p: PhysPoint) -> Vec<VisionCand> {
-        let g = self.lock();
-        let Some(slot) = Self::slot_at(&g, p) else { return Vec::new() };
-        let Some(prep) = slot.at(p) else { return Vec::new() };
-        let (ox, oy) = slot.origin();
+        let (prep, (ox, oy)) = {
+            let g = self.lock();
+            let Some(slot) = Self::slot_at(&g, p) else { return Vec::new() };
+            let Some(prep) = slot.at_arc(p) else { return Vec::new() };
+            (prep, slot.origin())
+        };
         prep.query(p.x - ox, p.y - oy)
             .into_iter()
             .map(|c| VisionCand {
@@ -198,25 +200,37 @@ impl VisionSource for VisionEngine {
     }
 
     fn support(&self, r: PhysRect) -> Option<f32> {
-        let g = self.lock();
-        g.slots.iter().find_map(|s| s.covering(r).map(|p| p.support(shift(r, -s.bounds.x, -s.bounds.y))))
+        let found = {
+            let g = self.lock();
+            g.slots.iter().find_map(|s| s.covering_arc(r).map(|p| (p, s.bounds.x, s.bounds.y)))
+        };
+        found.map(|(p, bx, by)| p.support(shift(r, -bx, -by)))
     }
 
     fn snap(&self, r: PhysRect) -> PhysRect {
-        let g = self.lock();
-        g.slots
-            .iter()
-            .find_map(|s| s.covering(r).map(|p| shift(p.snap(shift(r, -s.bounds.x, -s.bounds.y), SNAP_TOL), s.bounds.x, s.bounds.y)))
+        let found = {
+            let g = self.lock();
+            g.slots.iter().find_map(|s| s.covering_arc(r).map(|p| (p, s.bounds.x, s.bounds.y)))
+        };
+        found
+            .map(|(p, bx, by)| shift(p.snap(shift(r, -bx, -by), SNAP_TOL), bx, by))
             .unwrap_or(r)
     }
 
     fn query_occluded(&self, p: PhysPoint, occluders: &[PhysRect]) -> Vec<VisionCand> {
-        let g = self.lock();
-        let Some(slot) = Self::slot_at(&g, p) else { return Vec::new() };
-        let Some(prep) = slot.at(p) else { return Vec::new() };
-        let (ox, oy) = slot.origin();
+        self.query_in_window_occluded(p, None, occluders)
+    }
+
+    fn query_in_window_occluded(&self, p: PhysPoint, window: Option<PhysRect>, occluders: &[PhysRect]) -> Vec<VisionCand> {
+        let (prep, (ox, oy)) = {
+            let g = self.lock();
+            let Some(slot) = Self::slot_at(&g, p) else { return Vec::new() };
+            let Some(prep) = slot.at_arc(p) else { return Vec::new() };
+            (prep, slot.origin())
+        };
         let occ: Vec<PhysRect> = occluders.iter().map(|o| shift(*o, -ox, -oy)).collect();
-        prep.query_with_occluders(p.x - ox, p.y - oy, &occ)
+        let win = window.map(|w| shift(w, -ox, -oy));
+        prep.query_in_window_with_occluders(p.x - ox, p.y - oy, win, &occ)
             .into_iter()
             .map(|c| VisionCand {
                 rect: shift(c.rect, ox, oy),
@@ -230,41 +244,46 @@ impl VisionSource for VisionEngine {
     }
 
     fn support_occluded(&self, r: PhysRect, occluders: &[PhysRect]) -> Option<f32> {
-        let g = self.lock();
-        g.slots.iter().find_map(|s| {
-            s.covering(r).map(|p| {
-                let occ: Vec<PhysRect> = occluders.iter().map(|o| shift(*o, -s.bounds.x, -s.bounds.y)).collect();
-                p.support_with_occluders(shift(r, -s.bounds.x, -s.bounds.y), &occ)
-            })
+        let found = {
+            let g = self.lock();
+            g.slots.iter().find_map(|s| s.covering_arc(r).map(|p| (p, s.bounds.x, s.bounds.y)))
+        };
+        found.map(|(p, bx, by)| {
+            let occ: Vec<PhysRect> = occluders.iter().map(|o| shift(*o, -bx, -by)).collect();
+            p.support_with_occluders(shift(r, -bx, -by), &occ)
         })
     }
 
     fn snap_occluded(&self, r: PhysRect, occluders: &[PhysRect]) -> PhysRect {
-        let g = self.lock();
-        g.slots
-            .iter()
-            .find_map(|s| {
-                s.covering(r).map(|p| {
-                    let occ: Vec<PhysRect> = occluders.iter().map(|o| shift(*o, -s.bounds.x, -s.bounds.y)).collect();
-                    shift(p.snap_with_occluders(shift(r, -s.bounds.x, -s.bounds.y), SNAP_TOL, &occ), s.bounds.x, s.bounds.y)
-                })
+        let found = {
+            let g = self.lock();
+            g.slots.iter().find_map(|s| s.covering_arc(r).map(|p| (p, s.bounds.x, s.bounds.y)))
+        };
+        found
+            .map(|(p, bx, by)| {
+                let occ: Vec<PhysRect> = occluders.iter().map(|o| shift(*o, -bx, -by)).collect();
+                shift(p.snap_with_occluders(shift(r, -bx, -by), SNAP_TOL, &occ), bx, by)
             })
             .unwrap_or(r)
     }
 
     fn refine_image(&self, r: PhysRect) -> PhysRect {
-        let g = self.lock();
-        g.slots
-            .iter()
-            .find_map(|s| s.covering(r).map(|p| shift(p.refine_image(shift(r, -s.bounds.x, -s.bounds.y)), s.bounds.x, s.bounds.y)))
+        let found = {
+            let g = self.lock();
+            g.slots.iter().find_map(|s| s.covering_arc(r).map(|p| (p, s.bounds.x, s.bounds.y)))
+        };
+        found
+            .map(|(p, bx, by)| shift(p.refine_image(shift(r, -bx, -by)), bx, by))
             .unwrap_or(r)
     }
 
     fn edges_near(&self, p: PhysPoint) -> (Vec<i32>, Vec<i32>) {
-        let g = self.lock();
-        let Some(slot) = Self::slot_at(&g, p) else { return (Vec::new(), Vec::new()) };
-        let Some(prep) = slot.at(p) else { return (Vec::new(), Vec::new()) };
-        let (ox, oy) = slot.origin();
+        let (prep, (ox, oy)) = {
+            let g = self.lock();
+            let Some(slot) = Self::slot_at(&g, p) else { return (Vec::new(), Vec::new()) };
+            let Some(prep) = slot.at_arc(p) else { return (Vec::new(), Vec::new()) };
+            (prep, slot.origin())
+        };
         let (xs, ys) = prep.edges_near(p.x - ox, p.y - oy, EDGE_RADIUS);
         (xs.into_iter().map(|x| x + ox).collect(), ys.into_iter().map(|y| y + oy).collect())
     }

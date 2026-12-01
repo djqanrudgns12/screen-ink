@@ -54,6 +54,8 @@ static CACHE: Mutex<Option<Shared<Content>>> = Mutex::new(None);
 static PIN_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// 정지 캡처에 예외적으로 포함할(보이고 캡처 제외가 꺼진) 타이머 창 `CGWindowID` 목록.
 static TIMER_INCLUDE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// 정지 캡처에 예외적으로 포함할(설정·업데이트·지연 팝오버 등) 우리 앱 창 `CGWindowID` 목록.
+static APP_SURFACE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// 녹화(`excludingWindows`)에서 뺄(캡처 제외가 켜진) 타이머 창 `CGWindowID` 목록.
 static RECORDER_EXCLUDE_WINDOW_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static ASKED: AtomicBool = AtomicBool::new(false);
@@ -98,8 +100,9 @@ fn fetch_content() -> Result<Content, String> {
         let me = content.applications().iter().find(|a| a.processID() == pid);
         let pin_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let timer_inc = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let app_inc = APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let rec_exc = RECORDER_EXCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let pin_windows = if pin_ids.is_empty() && timer_inc.is_empty() && rec_exc.is_empty() {
+        let pin_windows = if pin_ids.is_empty() && timer_inc.is_empty() && app_inc.is_empty() && rec_exc.is_empty() {
             Vec::new()
         } else {
             content
@@ -107,7 +110,7 @@ fn fetch_content() -> Result<Content, String> {
                 .iter()
                 .filter_map(|w| {
                     let wid = w.windowID();
-                    (pin_ids.contains(&wid) || timer_inc.contains(&wid) || rec_exc.contains(&wid)).then_some((wid, w))
+                    (pin_ids.contains(&wid) || timer_inc.contains(&wid) || app_inc.contains(&wid) || rec_exc.contains(&wid)).then_some((wid, w))
                 })
                 .collect()
         };
@@ -194,6 +197,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
     }
     let mut include_ids = PIN_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     include_ids.extend(TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+    include_ids.extend(APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let need_displays = |c: &Content| layout.monitors.iter().all(|m| space.screen_of(m.bounds).is_some_and(|s| c.displays.iter().any(|(id, _)| *id == s.display)));
     let need_pins = |c: &Content| include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
@@ -317,6 +321,24 @@ pub fn set_timer_capture_windows(mut ids: Vec<u32>) {
     ids.dedup();
     let changed = {
         let mut g = TIMER_INCLUDE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g == ids {
+            false
+        } else {
+            *g = ids.clone();
+            true
+        }
+    };
+    if changed {
+        warm_window_ids(&ids);
+    }
+}
+
+/// 정지 캡처에 예외적으로 포함할 우리 앱 창(설정·업데이트·임시 메뉴) `CGWindowID` 목록을 갱신한다.
+pub fn set_app_surface_windows(mut ids: Vec<u32>) {
+    ids.sort_unstable();
+    ids.dedup();
+    let changed = {
+        let mut g = APP_SURFACE_WINDOW_IDS.lock().unwrap_or_else(|e| e.into_inner());
         if *g == ids {
             false
         } else {
