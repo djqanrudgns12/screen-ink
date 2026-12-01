@@ -419,8 +419,45 @@ impl PinRecord {
     }
 }
 
+/// 작업 스레드는 바이트를 기록하고 메인 루프는 결과에 따른 상태 변경을 맡는다.
+pub type ClipboardCompletion = Box<dyn FnOnce(&mut InkService, Result<(), String>) + Send>;
+type ClipboardWriter = Box<dyn Fn(ClipboardJob) -> Result<(), ClipboardJob> + Send>;
+
+enum ClipboardContent {
+    Image { w: u32, h: u32, pixels: Arc<Vec<u8>>, alpha: bool },
+    Text(String),
+}
+
+impl ClipboardContent {
+    fn image(last: &LastCapture) -> Self {
+        Self::Image { w: last.w, h: last.h, pixels: last.bgra.clone(), alpha: last.has_alpha }
+    }
+}
+
+pub struct ClipboardJob {
+    content: ClipboardContent,
+    complete: ClipboardCompletion,
+}
+
+impl ClipboardJob {
+    pub fn execute(self, clipboard: &mut dyn crate::Clipboard) -> (ClipboardCompletion, Result<(), String>) {
+        let result = match self.content {
+            ClipboardContent::Image { w, h, pixels, alpha } => {
+                if alpha || image::has_any_transparency(&pixels) {
+                    clipboard.set_image_preserving_alpha(w, h, &pixels)
+                } else {
+                    clipboard.set_image(w, h, &pixels)
+                }
+            }
+            ClipboardContent::Text(text) => clipboard.set_text(&text),
+        };
+        (self.complete, result)
+    }
+}
+
 #[derive(Default)]
 pub struct CaptureState {
+    clipboard_writer: Option<ClipboardWriter>,
     /// 첫 입력 전에는 네이티브 커서로 웹뷰에 아직 전달되지 않은 이동을 확인한다.
     #[cfg(windows)]
     native_move_pending: bool,
@@ -669,6 +706,34 @@ macro_rules! ctx {
 }
 
 impl InkService {
+    pub fn set_clipboard_writer(&mut self, write: impl Fn(ClipboardJob) -> Result<(), ClipboardJob> + Send + 'static) {
+        self.cap.clipboard_writer = Some(Box::new(write));
+    }
+
+    fn write_clipboard(
+        &mut self,
+        content: ClipboardContent,
+        complete: impl FnOnce(&mut InkService, Result<(), String>) + Send + 'static,
+    ) -> Result<(), String> {
+        let job = ClipboardJob { content, complete: Box::new(complete) };
+        let (complete, result) = if let Some(write) = &self.cap.clipboard_writer {
+            match write(job) {
+                Ok(()) => return Ok(()),
+                Err(job) => (job.complete, Err("clipboard worker unavailable".into())),
+            }
+        } else {
+            job.execute(self.ports.clipboard.as_mut())
+        };
+        complete(self, result.clone());
+        result
+    }
+
+    fn copy_error(&self, area: &'static str, error: &str) {
+        log::warn!("클립보드 쓰기 실패: {error}");
+        self.track_error(area, "copy_failed");
+        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+    }
+
     /// 근거 준비 시작(배경): 커서 아래 창 UIA 색인·자식창 캐시(자기 창 제외 0회) + V 전처리. 정지 화면을 띄우기 **전에** 부른다.
     pub(crate) fn warm_evidence(&mut self, snap: &Snapshot, frames: &[Frame], cursor: PhysPoint) {
         if self.settings.bool("capture.element") {
@@ -1440,10 +1505,15 @@ impl InkService {
 
     pub(crate) fn current_save_opts(&self, last: &LastCapture, ov: Option<&SaveImageOverride>) -> SaveImageOpts {
         let base = self.save_opts_for_scale(last.source_scale, last.scale_known, last.spans_mixed_dpi, last.has_alpha);
-        match ov {
+        let mut opts = match ov {
             Some(o) => base.with_override(o),
             None => base,
+        };
+        let (w, h) = opts.target_size(last.w, last.h);
+        if opts.format.max_dimension().is_some_and(|limit| w.max(h) > limit) {
+            opts.format = ImageFormat::Png;
         }
+        opts
     }
 
     pub(crate) fn capture_scale_for_rect(rect: PhysRect, layout: &ink_domain::geometry::MonitorLayout) -> (f64, bool, bool) {
@@ -1485,10 +1555,9 @@ impl InkService {
             .saved_quality
             .map(|q| q.as_str().to_string())
             .or_else(|| Some(self.settings.str("output.quality").to_string()));
-        let scale_mode = last
-            .saved_scale_mode
-            .map(|s| s.as_str().to_string())
-            .or_else(|| Some(self.settings.str("output.scaleMode").to_string()));
+        let can_scale_1x = last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01;
+        let selected = last.saved_scale_mode.map(|mode| mode.as_str()).unwrap_or_else(|| self.settings.str("output.scaleMode"));
+        let scale_mode = if selected == "logical1x" && !can_scale_1x { "native" } else { selected };
         CaptureToastEvent {
             id: 0,
             kind,
@@ -1502,8 +1571,8 @@ impl InkService {
             saved_bytes: last.saved_bytes,
             format,
             quality,
-            scale_mode,
-            can_scale_1x: last.scale_known && !last.spans_mixed_dpi && last.source_scale > 1.01,
+            scale_mode: Some(scale_mode.to_owned()),
+            can_scale_1x,
             target_folder: last.target_folder.clone(),
             fell_back_pictures,
             occluded_included: last.occluded_included,
@@ -1633,9 +1702,10 @@ impl InkService {
                 _ => RepeatTarget::Region { rect, layout: snap.layout.fingerprint(), source, quick_policy, polygon },
             });
         }
-        self.deliver_rect(rect, (w, h, px, app), save, quick_policy, source, save_opts);
+        self.deliver_rect(rect, (w, h, px, app), save, quick_policy, source, save_opts, false);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn deliver_rect(
         &mut self,
         rect: PhysRect,
@@ -1644,6 +1714,7 @@ impl InkService {
         quick_policy: bool,
         source: CaptureToastSource,
         save_opts: Option<SaveImageOverride>,
+        partial: bool,
     ) {
         let (w, h, px, app) = rendered;
         let hex = image::uniform_color(w, h, &px).map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
@@ -1714,48 +1785,34 @@ impl InkService {
         let result = self.resolve_capture_result(quick_policy);
         let do_copy = !save && result != "save";
         let do_save = save || result == "save" || result == "both";
-        let mut copied = false;
-        if do_copy {
-            let Some(last) = self.cap.last.clone() else { return };
-            let copy_res = if last.has_alpha {
-                self.ports.clipboard.set_image_preserving_alpha(last.w, last.h, &last.bgra)
-            } else {
-                self.ports.clipboard.set_image(last.w, last.h, &last.bgra)
-            };
-            match copy_res {
-                Ok(()) => {
-                    copied = true;
-                    if let Some(cur) = self.cap.last.as_mut() {
-                        cur.copied = true;
-                    }
-                }
-                Err(e) => {
-                    log::warn!("clipboard: {e}");
-                    self.track_error("capture", "copy_failed");
-                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
-                    return;
-                }
-            }
-        }
-        if do_save {
-            let Some(last) = self.cap.last.clone() else { return };
-            let opts = self.current_save_opts(&last, save_opts.as_ref());
-            let target = self.next_save_target_in_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
+        let Some(last) = self.cap.last.clone() else { return };
+        let opts = self.current_save_opts(&last, save_opts.as_ref());
+        let completed = move |s: &Self| {
             if is_region_capture {
-                self.emit_capture_completed(
-                    is_delay_capture,
-                    "save",
-                    opts.format.ext(),
-                    opts.scale_mode == ink_domain::output::ScaleMode::Logical1x,
-                    save_opts.is_some(),
-                    was_annotated,
-                    mosaic_used,
-                );
+                s.emit_capture_completed(is_delay_capture, if do_save { "save" } else { "copy" },
+                    opts.format.ext(), opts.scale_mode == ink_domain::output::ScaleMode::Logical1x,
+                    save_opts.is_some(), was_annotated, mosaic_used);
             }
+        };
+        self.deliver_capture_output(last, opts, do_copy, do_save, to_draw, partial, completed);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn deliver_capture_output(
+        &mut self,
+        last: LastCapture,
+        opts: SaveImageOpts,
+        copy: bool,
+        save: bool,
+        can_draw: bool,
+        partial: bool,
+        completed: impl FnOnce(&Self) + Send + 'static,
+    ) {
+        let save_ticket = save.then(|| {
+            let target = self.next_save_target_in_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
             self.cap.save_req_seq += 1;
-            let req_seq = self.cap.save_req_seq;
-            let ticket = ImageSaveTicket {
-                req_seq,
+            ImageSaveTicket {
+                req_seq: self.cap.save_req_seq,
                 capture_id: last.id,
                 pin_id: None,
                 kind: SaveTicketKind::InitialCapture,
@@ -1773,34 +1830,50 @@ impl InkService {
                 opts,
                 source: last.source,
                 target_folder: last.target_folder.clone(),
-                can_draw: to_draw,
-                copied,
+                can_draw,
+                copied: false,
                 is_toast_trigger: false,
                 expected_toast_id: None,
-            };
-            self.dispatch_image_save(ticket);
-            return;
+            }
+        });
+        let content = ClipboardContent::image(&last);
+        let session = self.session_seq;
+        let finish = move |s: &mut Self, result: Result<(), String>| {
+            let current = s.cap.last.as_mut().filter(|c| c.id == last.id);
+            let latest = current.is_some() && session == s.session_seq;
+            let copied = copy && result.is_ok();
+            if let Some(cur) = current {
+                cur.copied |= copied;
+            }
+            if let Err(e) = &result {
+                if latest {
+                    s.copy_error("capture", e);
+                }
+            }
+            if partial && latest && result.is_ok() {
+                s.island(IslandEvent::new(IslandKind::Info, s.t("island.capture.scrollPartial")));
+            }
+            if save || copied {
+                completed(s);
+            }
+            if let Some(mut ticket) = save_ticket {
+                ticket.copied = copied;
+                s.dispatch_image_save(ticket);
+            } else if latest && copied {
+                let ev = s.make_toast_event(CaptureToastKind::Copy, &last, false, false, can_draw);
+                s.emit_capture_toast(ev);
+            }
+        };
+        if copy {
+            let _ = self.write_clipboard(content, finish);
+        } else {
+            finish(self, Ok(()));
         }
-        let Some(last) = self.cap.last.clone() else { return };
-        if is_region_capture {
-            let opts = self.current_save_opts(&last, save_opts.as_ref());
-            self.emit_capture_completed(
-                is_delay_capture,
-                "copy",
-                opts.format.ext(),
-                opts.scale_mode == ink_domain::output::ScaleMode::Logical1x,
-                save_opts.is_some(),
-                was_annotated,
-                mosaic_used,
-            );
-        }
-        let ev = self.make_toast_event(CaptureToastKind::Copy, &last, false, false, to_draw);
-        self.emit_capture_toast(ev);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn emit_capture_completed(
-        &mut self,
+        &self,
         delay_capture: bool,
         output: &'static str,
         format: &'static str,
@@ -2454,30 +2527,7 @@ impl InkService {
 
     /// 텍스트 핀에서 드래그로 선택한 일부분만 OS 클립보드에 복사한다(비어 있으면 전체 원본 fallback).
     pub fn pin_copy_text_slice(&mut self, id: u64, text: &str) -> Result<(), String> {
-        let Some(rec) = self.cap.pins.get(&id).cloned() else {
-            return Ok(());
-        };
-        let slice = text.replace("\r\n", "\n");
-        let to_copy = if slice.is_empty() {
-            match rec.content {
-                PinContent::Text { full } => full,
-                PinContent::Color(c) => return self.copy_color_text_result(&c.hex),
-                PinContent::Image { .. } => return self.pin_copy(id),
-            }
-        } else {
-            slice
-        };
-        match self.ports.clipboard.set_text(&to_copy) {
-            Ok(()) => {
-                self.island(IslandEvent::new(IslandKind::Result, self.t("island.pin.textCopied")).variant("result"));
-                Ok(())
-            }
-            Err(e) => {
-                log::warn!("clipboard text slice: {e}");
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
-                Err(e)
-            }
-        }
+        self.pin_copy_request(id, false, Some(text.to_owned()), |_| {})
     }
 
     /// 테마·프레임 변경 후 텍스트 핀이 새 레이아웃을 재측정해 제자리 크기만 갱신한다(위치·배율 유지).
@@ -2677,84 +2727,87 @@ impl InkService {
 
     /// 핀 메뉴 [복사] / 단축키 ⌘C (성공 여부를 반환해 UI가 거짓 체크를 띄우지 않게 한다).
     pub fn pin_copy(&mut self, id: u64) -> Result<(), String> {
-        let Some(rec) = self.cap.pins.get(&id).cloned() else { return Ok(()) };
-        match rec.content {
-            PinContent::Image { capture: mut p, has_alpha } => {
-                let res = if has_alpha || p.has_alpha || image::has_any_transparency(&p.bgra) {
-                    self.ports.clipboard.set_image_preserving_alpha(p.w, p.h, &p.bgra)
-                } else {
-                    self.ports.clipboard.set_image(p.w, p.h, &p.bgra)
-                };
-                match res {
-                    Ok(()) => {
-                        let fallback = self.ports.overlay.recent_thumbnail_url(id);
-                        let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
-                        self.cap.capture_seq += 1;
-                        p.id = self.cap.capture_seq;
-                        p.thumb_url = Some(thumb);
-                        p.copied = true;
-                        p.saved_path = None;
-                        p.saved_name = None;
-                        p.saved_bytes = None;
-                        p.saved_format = None;
-                        p.saved_width = None;
-                        p.saved_height = None;
-                        p.saved_quality = None;
-                        p.saved_scale_mode = None;
-                        p.target_folder = self.resolve_capture_folder(false);
-                        self.cap.handoff = None;
-                        self.cap.last = Some(p.clone());
-                        let ev = self.make_toast_event(CaptureToastKind::Copy, &p, false, false, false);
-                        self.emit_capture_toast(ev);
-                        self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "copy"));
-                        Ok(())
-                    }
-                    Err(e) => {
-                        log::warn!("clipboard: {e}");
-                        self.track_error("pin", "copy_failed");
-                        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
-                        Err(e)
-                    }
-                }
-            }
-            PinContent::Color(c) => {
-                let res = self.copy_color_text_result(&c.hex);
-                if res.is_ok() {
-                    self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "copy"));
-                } else {
-                    self.track_error("pin", "copy_failed");
-                }
-                res
-            }
-            PinContent::Text { full, .. } => match self.ports.clipboard.set_text(&full) {
-                Ok(()) => {
-                    self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "copy"));
-                    self.island(IslandEvent::new(IslandKind::Result, self.t("island.pin.textCopied")).variant("result"));
-                    Ok(())
-                }
-                Err(e) => {
-                    log::warn!("clipboard text: {e}");
-                    self.track_error("pin", "copy_failed");
-                    self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
-                    Err(e)
-                }
-            },
-        }
+        self.pin_copy_request(id, false, None, |_| {})
     }
 
-    /// 색상 핀 메뉴 [RGB 복사].
     pub fn pin_copy_rgb(&mut self, id: u64) -> Result<(), String> {
-        let Some(rec) = self.cap.pins.get(&id).cloned() else { return Ok(()) };
-        if let PinContent::Color(c) = rec.content {
-            let res = self.copy_color_text_result(&c.rgb);
-            if res.is_ok() {
-                self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "copy_rgb"));
-            } else {
-                self.track_error("pin", "copy_failed");
+        self.pin_copy_request(id, true, None, |_| {})
+    }
+
+    /// IPC는 큐 접수와 실제 복사 성공을 구별해 완료 후 응답한다.
+    pub fn pin_copy_request(
+        &mut self,
+        id: u64,
+        rgb: bool,
+        selection: Option<String>,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) -> Result<(), String> {
+        let Some(rec) = self.cap.pins.get(&id) else {
+            done(Ok(()));
+            return Ok(());
+        };
+        let track = selection.is_none();
+        let selected = selection.filter(|t| !t.is_empty()).map(|t| t.replace("\r\n", "\n"));
+        let content = selected.map_or_else(|| rec.content.clone(), |full| PinContent::Text { full });
+        let (text, color) = match content {
+            PinContent::Color(c) => (if rgb { c.rgb } else { c.hex }, true),
+            _ if rgb => {
+                done(Ok(()));
+                return Ok(());
             }
-            return res;
-        }
-        Ok(())
+            PinContent::Text { full } => (full, false),
+            PinContent::Image { capture: mut p, has_alpha } => {
+                p.has_alpha |= has_alpha;
+                self.cap.capture_seq += 1;
+                p.id = self.cap.capture_seq;
+                return self.write_clipboard(ClipboardContent::image(&p), move |s, result| {
+                    match &result {
+                        Ok(()) => {
+                            if s.cap.capture_seq == p.id {
+                                let fallback = s.ports.overlay.recent_thumbnail_url(id);
+                                p.thumb_url =
+                                    Some(p.thumb_url.take().unwrap_or_else(|| s.preview_thumbnail(p.w, p.h, &p.bgra, fallback)));
+                                p.copied = true;
+                                p.saved_path = None;
+                                p.saved_name = None;
+                                p.saved_bytes = None;
+                                p.saved_format = None;
+                                p.saved_width = None;
+                                p.saved_height = None;
+                                p.saved_quality = None;
+                                p.saved_scale_mode = None;
+                                p.target_folder = s.resolve_capture_folder(false);
+                                s.cap.handoff = None;
+                                s.cap.last = Some(p.clone());
+                                let ev = s.make_toast_event(CaptureToastKind::Copy, &p, false, false, false);
+                                s.emit_capture_toast(ev);
+                            }
+                            s.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "copy"));
+                        }
+                        Err(e) => s.copy_error("pin", e),
+                    }
+                    done(result);
+                });
+            }
+        };
+        let label = color.then(|| text.clone());
+        self.write_clipboard(ClipboardContent::Text(text), move |s, result| {
+            match &result {
+                Ok(()) => {
+                    let text =
+                        label.map_or_else(|| s.t("island.pin.textCopied"), |value| s.tf("island.capture.copiedHex", &[("hex", &value)]));
+                    s.island(IslandEvent::new(IslandKind::Result, text).variant("result"));
+                    if track {
+                        s.track(
+                            crate::ports::TelemetryEvent::activity("pin_action", Some("pin"))
+                                .prop("action", if rgb { "copy_rgb" } else { "copy" }),
+                        );
+                    }
+                }
+                Err(e) => s.copy_error("pin", e),
+            }
+            done(result);
+        })
     }
 
     /// 핀 메뉴·웹뷰 [저장] / 단축키 ⌘S — 백그라운드 워커 비동기 저장 및 늦은 핀 저장의 최신 캡처 덮어쓰기 차단(`B-08`).
@@ -2767,8 +2820,8 @@ impl InkService {
         let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
-        let target = self.next_save_target_in(&folder, p.app.clone());
         let mut opts = self.current_save_opts(&p, None);
+        let target = self.next_save_target_in_with_ext(&folder, p.app.clone(), opts.format.ext());
         opts.has_alpha = opts.has_alpha || has_alpha;
         self.cap.save_req_seq += 1;
         let ticket = ImageSaveTicket {
@@ -3004,34 +3057,28 @@ impl InkService {
 
     /// 프리뷰 카드 [클립보드에 복사] — 마지막 결과를 클립보드에 넣고 제자리 변형.
     pub fn copy_last(&mut self) {
-        let Some(mut last) = self.cap.last.clone() else {
+        let Some(last) = self.cap.last.as_ref() else {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.nothingToSave")));
             return;
         };
-        let copy_res = if last.has_alpha {
-            self.ports.clipboard.set_image_preserving_alpha(last.w, last.h, &last.bgra)
-        } else {
-            self.ports.clipboard.set_image(last.w, last.h, &last.bgra)
-        };
-        match copy_res {
-            Ok(()) => {
-                last.copied = true;
-                let kind = if last.saved_path.is_some() { CaptureToastKind::Both } else { CaptureToastKind::Copy };
-                let can_draw = self.cap.handoff.is_some();
-                self.cap.last = Some(last.clone());
-                let ev = self.make_toast_event(kind, &last, false, true, can_draw);
-                self.emit_capture_toast(ev);
-                self.track(
-                    crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
-                        .prop("action", "copy_last"),
-                );
+        let id = last.id;
+        let toast = self.cap.last_toast.as_ref().map(|t| t.id);
+        let _ = self.write_clipboard(ClipboardContent::image(last), move |s, result| {
+            if let Err(e) = result {
+                s.copy_error("capture", &e);
+                return;
             }
-            Err(e) => {
-                log::warn!("clipboard: {e}");
-                self.track_error("capture", "copy_failed");
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
+            let Some(current) = s.cap.last.as_mut().filter(|c| c.id == id) else { return };
+            current.copied = true;
+            let last = current.clone();
+            if toast != s.cap.last_toast.as_ref().map(|t| t.id) {
+                return;
             }
-        }
+            let kind = if last.saved_path.is_some() { CaptureToastKind::Both } else { CaptureToastKind::Copy };
+            let ev = s.make_toast_event(kind, &last, false, true, s.cap.handoff.is_some());
+            s.emit_capture_toast(ev);
+            s.track(crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast")).prop("action", "copy_last"));
+        });
     }
 
     /// 일회성 [다른 위치…] 저장 대화상자용 기본 폴더·파일 이름과 현재 캡처 스냅샷을 함께 반환한다.
@@ -3046,7 +3093,7 @@ impl InkService {
         let last = self.cap.last.as_ref()?;
         let mut t = self.ports.clock.local();
         let template = self.settings.str("output.template").to_string();
-        let fmt = ImageFormat::from_str_lossy(self.settings.str("output.format")).unwrap_or_default();
+        let fmt = self.current_save_opts(last, None).format;
         let date_dir = self.current_date_dir();
         t.app = last.app.clone();
         t.n = self.peek_save_seq(&template, &t, &last.target_folder, date_dir.as_deref(), fmt.ext());
@@ -3292,14 +3339,10 @@ impl InkService {
             let offset = (y as usize * f.width as usize + x as usize) * 4;
             if let Some([b, g, r, _]) = f.bgra.get(offset..offset + 4) {
                 let value = if self.cap.magnifier_rgb { format!("{r}, {g}, {b}") } else { format!("#{r:02X}{g:02X}{b:02X}") };
-                if self.copy_color_text_result(&value).is_ok() {
-                    let fmt = if self.cap.magnifier_rgb { "rgb" } else { "hex" };
-                    self.track(
-                        crate::ports::TelemetryEvent::activity("capture_color_picked", Some("capture_region"))
-                            .prop("action", "copy_pixel")
-                            .prop("format", fmt),
-                    );
-                }
+                let fmt = if self.cap.magnifier_rgb { "rgb" } else { "hex" };
+                let event = crate::ports::TelemetryEvent::activity("capture_color_picked", Some("capture_region"))
+                    .prop("action", "copy_pixel").prop("format", fmt);
+                self.copy_color(value, event);
             }
         }
         true
@@ -3308,29 +3351,26 @@ impl InkService {
     /// 섬 칩 [#RRGGBB 복사].
     pub fn copy_last_hex(&mut self) {
         let Some(hex) = self.cap.last.as_ref().and_then(|l| l.hex.clone()) else { return };
-        if self.copy_color_text_result(&hex).is_ok() {
-            self.track(
-                crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
-                    .prop("action", "copy_hex"),
-            );
-        }
+        self.copy_color(hex, crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast")).prop("action", "copy_hex"));
     }
 
-    fn copy_color_text_result(&mut self, value: &str) -> Result<(), String> {
-        match self.ports.clipboard.set_text(value) {
-            Ok(()) => {
-                self.island(IslandEvent::new(IslandKind::Result, self.tf("island.capture.copiedHex", &[("hex", &value)])).variant("result"));
-                Ok(())
+    fn copy_color(&mut self, hex: String, event: crate::ports::TelemetryEvent) {
+        let _ = self.write_clipboard(ClipboardContent::Text(hex.clone()), move |s, result| {
+            match result {
+                Ok(()) => {
+                    s.island(IslandEvent::new(IslandKind::Result, s.tf("island.capture.copiedHex", &[("hex", &hex)])).variant("result"));
+                    s.track(event);
+                }
+                Err(e) => s.copy_error("capture", &e),
             }
-            Err(e) => {
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.copyError")));
-                Err(e)
-            }
-        }
+        });
     }
 
     /// 범위 기록 모두 지우기(트레이·설정 [기록 지우기]).
     pub fn clear_ranges(&mut self) -> usize {
+        if self.readonly {
+            return 0;
+        }
         let n = self.cap.ranges.entries.len();
         self.cap.ranges.entries.clear();
         if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
@@ -3877,6 +3917,7 @@ impl InkService {
         self.cap.annot.seq += 1;
         let req = CommitRequest { session, seq: self.cap.annot.seq, action, rect };
         if self.ports.overlay.request_commit(&req) {
+            self.wake_ticker();
             self.cap.annot.pending = Some(PendingCommit {
                 op: PendingOp::new(session, req.seq, now.saturating_add(5_000), ()),
                 request: req,
@@ -3981,6 +4022,22 @@ impl InkService {
         if pending.expected.is_subset(&pending.received) {
             self.finish_pending_commit();
         }
+    }
+
+    /// 틱으로 처리할 일이 없는 동안에는 메인 루프로 아무것도 보내지 않는다.
+    pub fn next_tick_delay(&self) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        if self.recording_active() || self.rec.delay.is_some() || self.cap.scroll.is_some()
+            || !self.topmost.pinned.is_empty()
+            || (self.rec.leftovers_pending && self.mode == Mode::Idle)
+        {
+            return Some(Duration::from_millis(250));
+        }
+        let annotation = self.cap.annot.pending.as_ref()
+            .map(|p| Duration::from_millis(p.op.deadline_ms.saturating_sub(self.clock_ms())));
+        let discarded = self.cap.discarded.as_ref().map(|d| CAPTURE_UNDO_TTL.saturating_sub(d.at.elapsed()));
+        let recent = (!self.cap.recent.views(0).is_empty()).then_some(Duration::from_secs(60));
+        [annotation, discarded, recent].into_iter().flatten().min()
     }
 
     pub(crate) fn tick_annot_commit(&mut self, now: u64) {

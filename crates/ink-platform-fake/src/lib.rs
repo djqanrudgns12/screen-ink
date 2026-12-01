@@ -508,6 +508,7 @@ pub struct Desk {
     pub saved_to_paths: Vec<String>,
     pub alpha_preserved_copies: usize,
     pub clipboard_locked: bool,
+    pub copy_delay: std::time::Duration,
     pub fail_save: bool,
     /// 클립보드에 넣은 그림 화소(BGRA) — `images`와 같은 순서
     pub image_bgra: Vec<Vec<u8>>,
@@ -522,6 +523,7 @@ pub struct FakeDesk(pub Arc<Mutex<Desk>>);
 impl ink_app::Clipboard for FakeDesk {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
         let mut d = self.0.lock().unwrap();
+        std::thread::sleep(d.copy_delay);
         if d.clipboard_locked {
             return Err("locked".into());
         }
@@ -532,6 +534,7 @@ impl ink_app::Clipboard for FakeDesk {
 
     fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
         let mut d = self.0.lock().unwrap();
+        std::thread::sleep(d.copy_delay);
         if d.clipboard_locked {
             return Err("locked".into());
         }

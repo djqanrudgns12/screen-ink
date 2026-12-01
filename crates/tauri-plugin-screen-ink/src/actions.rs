@@ -30,6 +30,28 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+/// 종료·재시작 요청이 겹쳐도 녹화 마무리를 기다리는 시간은 한 번으로 제한한다.
+pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let h = app.clone();
+        let _ = std::thread::Builder::new().name("shookshok-exit-timeout".into()).spawn(move || {
+            if matches!(wait.recv_timeout(Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                log::warn!("종료 정리 제한 시간 초과");
+                if restart { tauri::process::restart(&h.env()); }
+                std::process::exit(0);
+            }
+        });
+        if let Some(ink) = app.try_state::<Ink>() {
+            ink.lock().shutdown();
+        }
+        let _ = app.global_shortcut().unregister_all();
+        capture_and_flush_settings(app);
+        drop(done);
+    });
+}
+
 /// 다시 시작(화면 기록 권한 반영, M10)
 pub(crate) const ACTION_RELAUNCH: &str = "app.relaunch";
 /// 권한을 켜러 간 사용자를 기다리는 시간(손쉬운 사용 1초 확인·안내 섬)
@@ -210,7 +232,8 @@ pub async fn run<R: Runtime>(
                 if let Some(ink) = handle.try_state::<Ink>() {
                     ink.lock().mark_wizard_resume_once(step);
                 }
-                handle.restart();
+                finish_shutdown(&handle, true);
+                handle.request_restart();
             })
             .map_err(|e| e.to_string())?;
         }
@@ -418,8 +441,10 @@ pub async fn run<R: Runtime>(
             app.run_on_main_thread(move || h.state::<Ink>().lock().capture_to_draw_at(pressed)).map_err(|e| e.to_string())?;
         }
         "app.quit" => {
-            let _ = app.global_shortcut().unregister_all();
-            app.exit(0);
+            on_main_thread(&app, |h| {
+                finish_shutdown(h, false);
+                h.exit(0);
+            }).await?;
         }
         "undo" => {
             let h = app.clone();
@@ -691,7 +716,10 @@ pub async fn run<R: Runtime>(
                 let _ = ink_platform_windows::keyboard::open_logi_options();
             }
         }
-        ACTION_RELAUNCH => app.restart(),
+        ACTION_RELAUNCH => on_main_thread(&app, |h| {
+            finish_shutdown(h, true);
+            h.request_restart();
+        }).await?,
         other => {
             hide(POPOVER);
             let h = app.clone();

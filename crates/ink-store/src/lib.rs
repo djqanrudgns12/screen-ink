@@ -182,12 +182,17 @@ pub fn backup_pre_update(settings_path: &Path, from_version: &str) -> Result<Pat
     Ok(dest)
 }
 
+fn newer_schema(file: &Value) -> bool {
+    file["schemaVersion"].as_u64().is_some_and(|v| v > u64::from(ink_domain::settings::SCHEMA_VERSION))
+}
+
 impl SettingsStore for JsonFileStore {
     fn load(&mut self) -> Loaded {
         let main = self.path();
         match Self::read(&main) {
             Ok(None) => Loaded { file: None, notice: None },
             Ok(Some(v)) => {
+                self.read_only |= newer_schema(&v);
                 self.file = v.clone();
                 if !self.read_only {
                     self.rotate_backup();
@@ -200,6 +205,7 @@ impl SettingsStore for JsonFileStore {
                 let kept = fs::rename(&main, &broken).is_ok();
                 match Self::read(&self.backup_path()) {
                     Ok(Some(v)) => {
+                        self.read_only |= newer_schema(&v);
                         self.file = v.clone();
                         let _ = self.write_atomic(&v);
                         Loaded { file: Some(v), notice: Some("store.notice.recoveredBackup".into()) }
@@ -246,6 +252,21 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn 상위_스키마의_원본_바이트와_수정_시각을_보존한다() {
+        let dir = temp_dir("future");
+        let mut store = JsonFileStore::new(&dir, false);
+        let original = br#"{"schemaVersion":4,"future":true}"#;
+        fs::write(store.path(), original).unwrap();
+        let modified = fs::metadata(store.path()).unwrap().modified().unwrap();
+        store.load();
+        assert!(store.save_section("history", &json!({})).is_err());
+        assert_eq!(fs::read(store.path()).unwrap(), original);
+        assert_eq!(fs::metadata(store.path()).unwrap().modified().unwrap(), modified);
+        assert!(!store.backup_path().exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

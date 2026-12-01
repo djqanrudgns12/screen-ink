@@ -992,3 +992,58 @@ fn 스크롤_예상_이동량_힌트가_주기_문서의_오접합을_막고_이
         assert_ne!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
     }
 }
+
+#[test]
+fn 다중_모니터_자유형은_가상_화면을_쓰고_고정_영역은_틈을_보정한다() {
+    use ink_domain::geometry::PhysPoint;
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.start_capture(CaptureKind::Freehand);
+    let session = s.snapshot().unwrap().id;
+    s.capture_input(ink_app::CaptureInput::FinishCustom {
+        session, points: vec![PhysPoint { x: 1900, y: 30 }, PhysPoint { x: 1940, y: 30 }, PhysPoint { x: 1900, y: 60 }],
+    });
+    assert_eq!(w.last_capture_toast().unwrap().width, 41);
+    s.start_capture(CaptureKind::Fixed);
+    w.screen.0.lock().unwrap().cursor = PhysPoint { x: -1, y: 50 };
+    s.capture_input(ink_app::CaptureInput::FinishCustom { session: s.snapshot().unwrap().id, points: vec![] });
+    assert_eq!(w.last_capture_toast().unwrap().source, ink_app::CaptureToastSource::Fixed);
+}
+
+#[test]
+fn 지연_캡처는_유휴_티커를_깨우고_취소하면_다시_재운다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert_eq!(s.next_tick_delay(), None);
+    s.start_quick("delay");
+    assert!(s.next_tick_delay().is_some_and(|d| d <= Duration::from_millis(250)));
+    s.on_hotkey(ink_app::DELAY_CANCEL_SLOT);
+    assert_eq!(s.next_tick_delay(), None);
+}
+
+#[test]
+fn 스크롤_부분_결과의_복사_실패_안내를_유지한다() {
+    let (w, mut s, _) = scroll_world();
+    w.desk.0.lock().unwrap().clipboard_locked = true;
+    w.screen.0.lock().unwrap().scrolled_frames.push_back(vec![ink_app::Frame {
+        monitor_id: 0, width: 96, height: 400, bgra: std::sync::Arc::new(vec![123; 96 * 400 * 4]),
+    }]);
+    run_scroll(&w, &mut s, 8);
+    assert_eq!(last_island_text(&w), "복사하지 못했어요");
+}
+
+#[test]
+fn 캡처와_취소_30회_뒤에_오버레이와_틱이_남지_않는다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    for _ in 0..30 {
+        s.on_hotkey("region");
+        s.capture_input(ink_app::CaptureInput::Key {
+            key: "Escape".into(), code: "Escape".into(), ctrl: false, shift: false, alt: false, meta: false,
+        });
+        assert_eq!(s.mode(), Mode::Idle);
+    }
+    assert!(s.snapshot().is_none());
+    assert!(w.overlay.0.lock().unwrap().showing.is_none());
+    assert_eq!(s.next_tick_delay(), None);
+}

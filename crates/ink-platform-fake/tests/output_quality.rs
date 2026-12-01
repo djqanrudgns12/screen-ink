@@ -80,6 +80,7 @@ fn sim2_sim3_고배율_1x_축소와_혼합dpi_원본유지_및_f2_1x_이중축�
     assert_eq!((d.saved[1].2, d.saved[1].3), (200, 100));
     assert!(d.saved_opts[1].spans_mixed_dpi);
     drop(d);
+    assert_eq!(w.last_capture_toast().unwrap().scale_mode.as_deref(), Some("native"));
 
     // 3) B-06: macOS F2 창 캡처가 2x 창을 1x 픽셀(800x600 대신 400x300)로 반환해도 이중 축소(200x150) 금지
     {
@@ -395,4 +396,20 @@ fn 일회성_저장_뒤_복사해도_결과_카드의_해상도와_옵션이_원
     let toast_pin = world.notifier.0.lock().unwrap().capture_toasts.last().cloned().flatten().unwrap();
     assert_eq!((toast_pin.width, toast_pin.height), (200, 100));
     assert_eq!(toast_pin.scale_mode.as_deref(), Some("half"));
+}
+
+#[test]
+fn 초대형_창의_저장_제안과_예약은_png를_쓴다() {
+    let w = FakeWorld::new();
+    w.screen.0.lock().unwrap().window_shots.insert(1, Ok(WindowShot {
+        width: 16400, height: 8, bgra: vec![255; 16400 * 8 * 4], method: "wgc",
+        corner_radius: 0, effective_scale: None,
+    }));
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    s.update_setting("output.format", &json!("webp"));
+    s.on_hotkey("active");
+    assert!(s.last_save_suggestion().unwrap().1.ends_with(".png"));
+    assert_eq!(s.begin_save_last_as(None, None).unwrap().0.opts.format, ImageFormat::Png);
 }

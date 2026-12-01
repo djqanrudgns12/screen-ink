@@ -190,6 +190,8 @@ pub struct InkService {
     pub(crate) notices: Vec<StartupNotice>,
     pub(crate) topmost: crate::topmost::TopmostState,
     // ── 모드·캡처(단계 2) ──
+    shutting_down: bool,
+    tick_wake: Option<std::sync::mpsc::SyncSender<()>>,
     pub(crate) epoch: Instant,
     pub(crate) mode: Mode,
     pub(crate) session_seq: u64,
@@ -414,7 +416,7 @@ impl InkService {
                 }
             }
         };
-        if readonly && ports.store.location().read_only {
+        if ports.store.location().read_only && !notices.iter().any(|n| matches!(n, StartupNotice::NewerSchema(_))) {
             notices.push(StartupNotice::ReadOnlyDir);
         }
         let persisted_window_layout = if readonly { None } else { window_layout.settings.clone() };
@@ -434,6 +436,8 @@ impl InkService {
             readonly,
             notices,
             topmost: Default::default(),
+            shutting_down: false,
+            tick_wake: None,
             epoch: Instant::now(),
             mode: Mode::Idle,
             session_seq: 0,
@@ -1127,27 +1131,46 @@ impl InkService {
                 }
             }
         }
-        let mut done = Vec::new();
-        for (slot, prev, def) in planned {
-            let live = slot.is_global() && (self.hotkeys_enabled || slot.id == PAUSE_SLOT);
-            let mut ok = true;
-            if live && !def.is_empty() {
-                match self.try_register(slot, &def) {
-                    Ok(accel) if self.capturing_keys => self.ports.hotkeys.unregister(&accel),
-                    Ok(accel) => {
-                        self.registered.insert(slot.id.clone(), accel);
-                    }
-                    Err(_) => ok = false,
+        // 설정에 계획을 먼저 반영해야 운영체제 등록 때도 같은 배정으로 충돌을 판정한다.
+        for (slot, _, def) in &planned {
+            self.settings.shortcuts.insert(slot.id.clone(), def.clone());
+        }
+        let mut reverted = BTreeSet::new();
+        for (slot, _, def) in &planned {
+            if self.register_slot(&slot.id, def).is_err() {
+                reverted.insert(slot.id.clone());
+            }
+        }
+        // 한 줄이 옛 키를 되찾으면 그 키에 의존한 다른 줄도 함께 되돌린다.
+        loop {
+            let mut changed = false;
+            for (slot, prev, _) in &planned {
+                if reverted.contains(&slot.id) {
+                    self.settings.shortcuts.insert(slot.id.clone(), prev.clone());
                 }
             }
-            if ok {
-                self.failures.remove(&slot.id);
-                self.offered.remove(&slot.id);
-                let _ = self.settings.set_shortcut(&slot.id, &def, self.platform);
-                done.push(Undo::Shortcut { id: slot.id.clone(), prev });
-            } else {
+            for (slot, _, def) in &planned {
+                if !reverted.contains(&slot.id) && self.analyze(slot, def).hard_block().is_some() {
+                    changed |= reverted.insert(slot.id.clone());
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for id in &reverted {
+            if let Some(accel) = self.registered.remove(id) {
+                self.ports.hotkeys.unregister(&accel);
+            }
+        }
+        let mut done = Vec::new();
+        for (slot, prev, _) in planned {
+            if reverted.contains(&slot.id) {
                 self.restore_shortcut(&slot.id, &prev);
                 failed += 1;
+            } else {
+                self.offered.remove(&slot.id);
+                done.push(Undo::Shortcut { id: slot.id.clone(), prev });
             }
         }
         if !done.is_empty() {
@@ -1927,6 +1950,14 @@ impl InkService {
                 self.refresh_cancel_esc_and_island();
             }
             Undo::Batch(list) => {
+                for entry in &list {
+                    if let Undo::Shortcut { id, prev } = entry {
+                        if let Some(accel) = self.registered.remove(id) {
+                            self.ports.hotkeys.unregister(&accel);
+                        }
+                        self.settings.shortcuts.insert(id.clone(), prev.clone());
+                    }
+                }
                 for e in list.into_iter().rev() {
                     self.revert(e);
                 }
@@ -2077,17 +2108,46 @@ impl InkService {
         Ok(())
     }
 
+    /// 녹화 파일부터 닫은 뒤 화면 모드와 임시·전역 단축키를 한 번만 정리한다.
+    pub fn shutdown(&mut self) {
+        if self.shutting_down { return; }
+        self.shutting_down = true;
+        self.stop_recording();
+        self.end_zoom();
+        self.end_draw_for_switch();
+        self.end_capture_quiet();
+        self.cancel_delay_quiet();
+        self.clear_discarded_capture();
+        self.unpin_all(false);
+        for accel in std::mem::take(&mut self.registered).into_values() {
+            self.ports.hotkeys.unregister(&accel);
+        }
+    }
+
+    pub fn set_tick_waker(&mut self, wake: std::sync::mpsc::SyncSender<()>) {
+        self.tick_wake = Some(wake);
+    }
+
+    pub(crate) fn wake_ticker(&self) {
+        if let Some(wake) = &self.tick_wake {
+            let _ = wake.try_send(());
+        }
+    }
+
     pub(crate) fn emit_and_return_state(&self) -> InkState {
+        self.wake_ticker();
         let state = self.state();
         self.ports.notifier.state(&state);
         state
     }
 
     pub(crate) fn emit_state(&self) {
+        self.wake_ticker();
         self.ports.notifier.state(&self.state());
     }
 
     pub fn island(&self, e: IslandEvent) {
+        self.wake_ticker();
         self.ports.notifier.island(&e);
     }
 }

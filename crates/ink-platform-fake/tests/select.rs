@@ -245,3 +245,79 @@ fn 확대경은_원본_화소를_표시_형식과_설정_키로_복사한다() {
         }
     }
 }
+
+#[test]
+fn 복사_실패에도_둘_다_모드는_저장과_실패_안내를_유지한다() {
+    let w = world();
+    w.desk.0.lock().unwrap().clipboard_locked = true;
+    let mut s = service(&w);
+    s.update_setting("capture.result", &json!("both"));
+    s.on_hotkey("region");
+    s.capture_input(key("Enter"));
+    assert_eq!(w.desk.0.lock().unwrap().saved.len(), 1);
+    assert_eq!(w.last_capture_toast().unwrap().kind, CaptureToastKind::Save);
+    assert_eq!(w.last_island().unwrap().text, "복사하지 못했어요");
+}
+
+#[test]
+fn 느린_클립보드_동안에도_미리보기_복사_잠금은_5ms_이내에_풀린다() {
+    use std::{sync::{mpsc, Arc, Mutex}, time::{Duration, Instant}};
+    let w = world();
+    let bounds = PhysRect::new(0, 0, 3840, 2160);
+    {
+        let mut screen = w.screen.0.lock().unwrap();
+        screen.layout.monitors.truncate(1);
+        screen.layout.monitors[0].bounds = bounds;
+        screen.layout.monitors[0].work = bounds;
+        screen.frames = Some(vec![ink_app::Frame {
+            monitor_id: 0, width: 3840, height: 2160, bgra: Arc::new(vec![255; 3840 * 2160 * 4]),
+        }]);
+    }
+    let mut s = service(&w);
+    s.on_hotkey("region");
+    s.capture_input(key("Enter"));
+    let (send, receive) = mpsc::channel();
+    s.set_clipboard_writer(move |job| send.send(job).map_err(|e| e.0));
+    let service = Arc::new(Mutex::new(s));
+    let mut clipboard = w.desk.clone();
+    clipboard.0.lock().unwrap().copy_delay = Duration::from_millis(200);
+    let worker = std::thread::spawn(move || {
+        let job: ink_app::capture::ClipboardJob = receive.recv_timeout(Duration::from_secs(2)).unwrap();
+        job.execute(&mut clipboard)
+    });
+    let mut guard = service.lock().unwrap();
+    let start = Instant::now();
+    guard.copy_last();
+    drop(guard);
+    let held = start.elapsed();
+    assert!(held <= Duration::from_millis(5), "{held:?}");
+    let (complete, result) = worker.join().unwrap();
+    complete(&mut service.lock().unwrap(), result);
+    eprintln!("미리보기 복사 잠금 {held:?}");
+    assert_eq!(w.desk.0.lock().unwrap().images, [(3840, 2160); 2]);
+}
+
+#[test]
+fn 늦은_복사가_새_캡처를_덮지_않고_이전_저장도_완료한다() {
+    let w = world();
+    let mut s = service(&w);
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.set_clipboard_writer(move |job| tx.send(job).map_err(|e| e.0));
+    s.update_setting("capture.result", &json!("both"));
+    s.on_hotkey("region");
+    s.capture_input(mv(420, 320));
+    s.capture_input(key("Enter"));
+    let first = rx.try_recv().unwrap();
+    s.update_setting("capture.result", &json!("copy"));
+    s.on_hotkey("region");
+    s.capture_input(key("Enter"));
+    let second = rx.try_recv().unwrap();
+    let mut clipboard = w.desk.clone();
+    let (finish_first, result_first) = first.execute(&mut clipboard);
+    let (finish_second, result_second) = second.execute(&mut clipboard);
+    finish_second(&mut s, result_second);
+    let latest = w.last_capture_toast().unwrap();
+    finish_first(&mut s, result_first);
+    assert_eq!(w.last_capture_toast().unwrap(), latest);
+    assert_eq!(w.desk.0.lock().unwrap().saved.len(), 1);
+}

@@ -190,9 +190,12 @@ impl SaveImageOpts {
         let factor = match self.scale_mode {
             ScaleMode::Logical1x if self.should_downscale() => 1.0 / self.source_scale,
             ScaleMode::Half => 0.5,
-            // 긴 변 1920px. 단 4:1을 넘는 긴 띠(스크롤 캡처 등)는 짧은 변 기준 — 1200×12000이 192×1920으로 뭉개지지 않게
-            ScaleMode::Max1920 if w.max(h) > w.min(h).saturating_mul(4) => (1920.0 / f64::from(w.min(h))).min(1.0),
-            ScaleMode::Max1920 => (1920.0 / f64::from(w.max(h))).min(1.0),
+            // 일반 화면은 긴 변 1920px, 긴 띠는 짧은 변 1920px. 4:1~6:1 사이는 연속 보간한다.
+            ScaleMode::Max1920 => {
+                let (short, long) = (f64::from(w.min(h)), f64::from(w.max(h)));
+                let blend = (long / short - 4.0).clamp(0.0, 2.0) / 2.0;
+                (1.0 - blend) * (1920.0 / long).min(1.0) + blend * (1920.0 / short).min(1.0)
+            }
             _ => 1.0,
         };
         let size = |side: u32| (f64::from(side) * factor).round().clamp(1.0, f64::from(side)) as u32;
@@ -300,6 +303,10 @@ mod tests {
         assert_eq!(opts(ScaleMode::Max1920).target_size(1280, 720), (1280, 720), "이미 작으면 그대로");
         assert_eq!(opts(ScaleMode::Max1920).target_size(3840, 2160), (1920, 1080));
         assert_eq!(opts(ScaleMode::Max1920).target_size(2160, 3840), (1080, 1920));
+        let narrow = opts(ScaleMode::Max1920);
+        let before = narrow.target_size(1000, 4000);
+        let after = narrow.target_size(1000, 4001);
+        assert!(after.0.abs_diff(before.0) <= 1 && after.1.abs_diff(before.1) <= 2);
         // 스크롤 캡처 같은 4:1 넘는 긴 띠: 짧은 변 기준
         assert_eq!(opts(ScaleMode::Max1920).target_size(1200, 12000), (1200, 12000));
         assert_eq!(opts(ScaleMode::Max1920).target_size(2560, 16000), (1920, 12000));

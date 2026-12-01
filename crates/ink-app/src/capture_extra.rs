@@ -256,7 +256,9 @@ impl InkService {
         let Some(start) = points.first().copied() else {
             return;
         };
-        let Some(mon) = snap.layout.monitor_at(start) else {
+        let monitor = if snap.kind == CaptureKind::Fixed { snap.layout.nearest(start) } else { snap.layout.monitor_at(start) };
+        let Some(mon) = monitor else {
+            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.displayChanged")));
             return;
         };
         let (bounds, scale, kind) = (mon.bounds, mon.scale, snap.kind);
@@ -269,6 +271,7 @@ impl InkService {
                 self.finish_shape(PhysRect::new(x, y, w, h), false, false, CaptureToastSource::Fixed, None);
             }
             CaptureKind::Freehand => {
+                let bounds = snap.layout.virtual_bounds();
                 let points: Vec<_> = points.into_iter().take(4096).map(|p| clamp_point(bounds, p)).collect();
                 let rect = points.iter().fold(PhysRect::default(), |r, &p| r.union(&PhysRect::new(p.x, p.y, 1, 1)));
                 if points.len() >= 3 && rect.w > 2 && rect.h > 2 && rect.area() <= MAX_CAPTURE_PIXELS {
@@ -511,10 +514,7 @@ impl InkService {
         let image = session.stitcher.into_image();
         self.cap.repeat = Some(RepeatTarget::Scroll { rect: session.rect, layout: session.layout });
         // 결과 높이는 영역보다 크다. rect는 배율·모니터 판정용(영역 위치)으로만 쓴다 — 판서로 넘기기는 없다.
-        self.deliver_rect(session.rect, (w, h, image, session.app), false, false, CaptureToastSource::Scroll, None);
-        if incomplete {
-            self.island(IslandEvent::new(IslandKind::Info, self.t("island.capture.scrollPartial")));
-        }
+        self.deliver_rect(session.rect, (w, h, image, session.app), false, false, CaptureToastSource::Scroll, None, incomplete);
     }
 }
 

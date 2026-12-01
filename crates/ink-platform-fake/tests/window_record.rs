@@ -836,3 +836,46 @@ fn 녹화_저장_시_날짜_하위폴더_설정이_keep_file_in에_반영된다(
     assert_eq!(b.kept.len(), 1);
     assert_eq!(b.kept[0].1, "/rec/2026-03-04", "날짜 하위 폴더 포함");
 }
+
+#[test]
+fn 종료는_녹화를_한_번_저장하고_단축키를_거둔다() {
+    use ink_app::{HotkeyError, HotkeyRegistry};
+    use ink_platform_fake::{FakeHotkeys, FakeRecorder};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ObservedKeys {
+        keys: FakeHotkeys,
+        recorder: FakeRecorder,
+        exiting: Arc<AtomicBool>,
+    }
+    impl HotkeyRegistry for ObservedKeys {
+        fn register(&mut self, id: &str, accel: &str) -> Result<(), HotkeyError> {
+            self.keys.register(id, accel)
+        }
+        fn unregister(&mut self, accel: &str) {
+            if self.exiting.load(Ordering::Relaxed) {
+                assert_eq!(self.recorder.0.lock().unwrap().kept.len(), 1, "키를 해제하기 전에 녹화 파일을 저장한다");
+            }
+            self.keys.unregister(accel);
+        }
+    }
+    let w = FakeWorld::new();
+    let exiting = Arc::new(AtomicBool::new(false));
+    let mut ports = w.ports();
+    ports.hotkeys = Box::new(ObservedKeys { keys: w.hotkeys.clone(), recorder: w.recorder.clone(), exiting: exiting.clone() });
+    let mut s = InkService::new(ports, Platform::Win, "test");
+    s.start();
+    w.install_recorder(&mut s);
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert!(s.recording_active());
+    s.on_hotkey("draw");
+    assert!(matches!(s.mode(), Mode::Draw { .. }));
+    exiting.store(true, Ordering::Relaxed);
+    s.shutdown();
+    s.shutdown();
+    assert_eq!(w.recorder.0.lock().unwrap().stopped, 1);
+    assert_eq!(w.recorder.0.lock().unwrap().kept.len(), 1);
+    assert_eq!(w.registered_count(), 0);
+    assert_eq!(s.mode(), Mode::Idle);
+}

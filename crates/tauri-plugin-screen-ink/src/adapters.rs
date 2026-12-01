@@ -689,15 +689,21 @@ impl ThumbStore {
     }
 }
 
+enum ClipboardTask {
+    Read(PinReadTicket, Arc<AtomicBool>),
+    Write(ink_app::capture::ClipboardJob),
+    Draw(Box<dyn FnOnce() + Send>),
+}
+
 /// 단일 직렬 스레드에서 OS 클립보드 읽기·디코딩·투명 PNG 사전 인코딩을 수행하고 3초 워치독을 감시한다.
 pub struct ClipboardWorker {
-    tx: mpsc::Sender<(PinReadTicket, Arc<AtomicBool>)>,
+    tx: mpsc::SyncSender<ClipboardTask>,
     deliver: Arc<dyn Fn(PinReadTicket, ClipboardPinRead) + Send + Sync>,
 }
 
 impl ClipboardWorker {
     pub fn new<R: Runtime>(app: AppHandle<R>) -> Self {
-        let (tx, rx) = mpsc::channel::<(PinReadTicket, Arc<AtomicBool>)>();
+        let (tx, rx) = mpsc::sync_channel::<ClipboardTask>(4);
         let deliver_app = app.clone();
         let deliver: Arc<dyn Fn(PinReadTicket, ClipboardPinRead) + Send + Sync> = Arc::new(move |ticket, result| {
             let h = deliver_app.clone();
@@ -707,7 +713,6 @@ impl ClipboardWorker {
         });
 
         let worker_deliver = deliver.clone();
-        #[cfg(not(target_os = "macos"))]
         let worker_app = app.clone();
 
         let _ = std::thread::Builder::new().name("screen-ink-clipboard-worker".into()).spawn(move || {
@@ -718,7 +723,22 @@ impl ClipboardWorker {
             #[cfg(all(not(target_os = "macos"), not(windows)))]
             let _ = &worker_app;
 
-            while let Ok((ticket, done)) = rx.recv() {
+            let mut clipboard = TauriClipboard { app: worker_app.clone() };
+            while let Ok(task) = rx.recv() {
+                let (ticket, done) = match task {
+                    ClipboardTask::Read(ticket, done) => (ticket, done),
+                    ClipboardTask::Draw(export) => { export(); continue; }
+                    ClipboardTask::Write(job) => {
+                        let (complete, result) = job.execute(&mut clipboard);
+                        let h = worker_app.clone();
+                        let _ = worker_app.run_on_main_thread(move || {
+                            if let Some(ink) = h.try_state::<crate::Ink>() {
+                                complete(&mut ink.lock(), result);
+                            }
+                        });
+                        continue;
+                    }
+                };
                 if done.load(Ordering::Acquire) {
                     continue;
                 }
@@ -774,6 +794,41 @@ impl ClipboardWorker {
         Self { tx, deliver }
     }
 
+    pub async fn draw_copy<T: Send + 'static>(&self, export: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+        let (tx, mut rx) = tauri::async_runtime::channel(1);
+        let task = ClipboardTask::Draw(Box::new(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(export));
+            let _ = tx.try_send(result.map_err(|_| "clipboard export panicked".to_owned()));
+        }));
+        match self.tx.try_send(task) {
+            Ok(()) => {}
+            // 대기열이 차 있으면 블로킹 스레드에서 한 칸이 빌 때까지 기다린다
+            Err(mpsc::TrySendError::Full(task)) => {
+                let worker = self.tx.clone();
+                tauri::async_runtime::spawn_blocking(move || worker.send(task).map_err(|_| ()))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|()| "clipboard worker unavailable".to_owned())?;
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return Err("clipboard worker unavailable".to_owned()),
+        }
+        rx.recv().await.ok_or_else(|| "clipboard worker stopped".to_owned())?
+    }
+
+    pub fn writer(&self) -> impl Fn(ink_app::capture::ClipboardJob) -> Result<(), ink_app::capture::ClipboardJob> + Send + 'static {
+        let tx = self.tx.clone();
+        // 대기열이 차 있으면 실패로 돌려보내지 않고 한 칸이 빌 때까지 기다린다(연속 복사도 마지막까지 성공).
+        move |job| match tx.try_send(ClipboardTask::Write(job)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(task)) => tx.send(task).map_err(|mpsc::SendError(task)| match task {
+                ClipboardTask::Write(job) => job,
+                _ => unreachable!(),
+            }),
+            Err(mpsc::TrySendError::Disconnected(ClipboardTask::Write(job))) => Err(job),
+            Err(mpsc::TrySendError::Disconnected(_)) => unreachable!(),
+        }
+    }
+
     pub fn enqueue(&self, ticket: PinReadTicket) {
         let done = Arc::new(AtomicBool::new(false));
         let watch_done = done.clone();
@@ -790,7 +845,12 @@ impl ClipboardWorker {
         {
             log::warn!("failed to spawn clipboard watchdog thread");
         }
-        if let Err(e) = self.tx.send((ticket, done.clone())) {
+        let sent = match self.tx.try_send(ClipboardTask::Read(ticket, done.clone())) {
+            Err(mpsc::TrySendError::Full(task)) => self.tx.send(task).map_err(|_| "disconnected"),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("disconnected"),
+            Ok(()) => Ok(()),
+        };
+        if let Err(e) = sent {
             log::warn!("clipboard worker channel closed: {e}");
             if !done.swap(true, Ordering::AcqRel) {
                 (self.deliver)(ticket, ClipboardPinRead::Error("clipboard worker stopped".into()));
