@@ -794,10 +794,11 @@ fn analyze_pixels(
                 slices.push((ys, l));
                 rest = r;
             }
+            type LumaSlot<'a> = std::sync::Mutex<Option<(usize, &'a mut [u8])>>;
             let bgra_ref = &roi_bgra;
-            let slots: Vec<std::sync::Mutex<Option<(usize, &mut [u8])>>> =
+            let slots: Vec<LumaSlot<'_>> =
                 slices.into_iter().map(|p| std::sync::Mutex::new(Some(p))).collect();
-            let run_luma_slot = |slot: &std::sync::Mutex<Option<(usize, &mut [u8])>>| {
+            let run_luma_slot = |slot: &LumaSlot<'_>| {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
@@ -850,13 +851,14 @@ fn analyze_pixels(
             Spawned(std::thread::ScopedJoinHandle<'s, BandOut>),
             Inline(BandOut),
         }
-        let slots: Vec<std::sync::Mutex<Option<(usize, usize, &mut [u16], &mut [u16])>>> = ranges
+        type BandSlot<'a> = std::sync::Mutex<Option<(usize, usize, &'a mut [u16], &'a mut [u16])>>;
+        let slots: Vec<BandSlot<'_>> = ranges
             .iter()
             .zip(h_slices)
             .zip(v_slices)
             .map(|((&(ys, ye), hs), vs)| std::sync::Mutex::new(Some((ys, ye, hs, vs))))
             .collect();
-        let run_band_slot = |slot: &std::sync::Mutex<Option<(usize, usize, &mut [u16], &mut [u16])>>| -> BandOut {
+        let run_band_slot = |slot: &BandSlot<'_>| -> BandOut {
             let Some((ys, ye, hs, vs)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return BandOut::empty();
             };
@@ -917,12 +919,13 @@ fn analyze_pixels(
             tail_slices.push(vl);
             v_rest = vr;
         }
-        let slots: Vec<std::sync::Mutex<Option<(&mut [u16], &[u16])>>> = tail_slices
+        type VsumSlot<'a> = std::sync::Mutex<Option<(&'a mut [u16], &'a [u16])>>;
+        let slots: Vec<VsumSlot<'_>> = tail_slices
             .into_iter()
             .zip(bases.iter().skip(1))
             .map(|(slice, base)| std::sync::Mutex::new(Some((slice, base.as_slice()))))
             .collect();
-        let run_offset_slot = |slot: &std::sync::Mutex<Option<(&mut [u16], &[u16])>>| {
+        let run_offset_slot = |slot: &VsumSlot<'_>| {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
