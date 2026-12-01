@@ -308,13 +308,85 @@ unsafe extern "system" fn pin_toolbar_subclass_proc(
     DefSubclassProc(h, msg, w, l)
 }
 
+/// 확장 스타일(`GWL_EXSTYLE`) 변경 후 포커스를 빼앗지 않고 프레임 캐시를 갱신하는 `SetWindowPos` 플래그(A-05·C2-15).
+pub const EXSTYLE_FRAMECHANGED_FLAGS: u32 = {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+};
+
+pub(crate) fn next_exstyle_click_through(style: i32, ignore: bool) -> i32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT;
+    let bit = WS_EX_TRANSPARENT as i32;
+    if ignore {
+        style | bit
+    } else {
+        style & !bit
+    }
+}
+
+pub(crate) fn next_exstyle_noactivate(style: i32, noactivate: bool) -> i32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+    let bit = WS_EX_NOACTIVATE as i32;
+    if noactivate {
+        style | bit
+    } else {
+        style & !bit
+    }
+}
+
+/// UI 스레드 단일 진입점: `WS_EX_TRANSPARENT` 비트만 갱신하고 `SWP_FRAMECHANGED`로 캐시를 반영한다(C2-15).
+pub fn set_window_click_through(hwnd: isize, ignore: bool) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+    };
+    if hwnd == 0 {
+        return Err("invalid hwnd".into());
+    }
+    // SAFETY: UI 스레드에서 단일 HWND의 `WS_EX_TRANSPARENT` 비트만 토글하고 `SWP_FRAMECHANGED`를 호출한다.
+    unsafe {
+        SetLastError(0);
+        let style = GetWindowLongW(hwnd as HWND, GWL_EXSTYLE);
+        if style == 0 && GetLastError() != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let next = next_exstyle_click_through(style, ignore);
+        if next != style {
+            SetLastError(0);
+            if SetWindowLongW(hwnd as HWND, GWL_EXSTYLE, next) == 0 && GetLastError() != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            if SetWindowPos(hwnd as HWND, null_mut(), 0, 0, 0, 0, EXSTYLE_FRAMECHANGED_FLAGS) == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 현재 물리 마우스 버튼(좌·우·가운데) 중 하나라도 눌려 있는지 확인한다(A-05 끌기 통과 판정).
+pub fn any_mouse_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    };
+    // SAFETY: 읽기 전용 키/버튼 비동기 상태 조회.
+    unsafe {
+        GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0
+            || GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0
+            || GetAsyncKeyState(i32::from(VK_MBUTTON)) < 0
+    }
+}
+
 /// 외부 서식 팝업(`ink-pinbar`)을 비활성화 도구 창(`WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`)으로 만들고
 /// `WM_MOUSEACTIVATE -> MA_NOACTIVATE` 서브클래스를 설치해 일반 클릭 시 노트 포커스·텍스트 선택을 보호한다.
 pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
     use std::sync::atomic::Ordering;
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, WS_EX_APPWINDOW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
     if hwnd == 0 {
         return false;
@@ -326,6 +398,7 @@ pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
             let next = (style | WS_EX_TOOLWINDOW as i32 | WS_EX_NOACTIVATE as i32) & !(WS_EX_APPWINDOW as i32);
             if next != style {
                 let _ = SetWindowLongW(hwnd as HWND, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(hwnd as HWND, null_mut(), 0, 0, 0, 0, EXSTYLE_FRAMECHANGED_FLAGS);
             }
         }
         PIN_TOOLBAR_NOACTIVATE.store(true, Ordering::SeqCst);
@@ -341,7 +414,9 @@ pub fn apply_pin_toolbar_window(hwnd: isize) -> bool {
 /// 외부 서식 팝업(`<input>` 글꼴 검색·크기 입력 시에만 `noactivate=false`)의 활성 허용 여부를 전환한다.
 pub fn set_pin_toolbar_noactivate(hwnd: isize, noactivate: bool) -> bool {
     use std::sync::atomic::Ordering;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_NOACTIVATE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+    };
     if hwnd == 0 {
         return false;
     }
@@ -352,10 +427,13 @@ pub fn set_pin_toolbar_noactivate(hwnd: isize, noactivate: bool) -> bool {
         if style == 0 {
             false
         } else {
-            let bit = WS_EX_NOACTIVATE as i32;
-            let next = if noactivate { style | bit } else { style & !bit };
+            let next = next_exstyle_noactivate(style, noactivate);
             if next != style {
-                SetWindowLongW(hwnd as HWND, GWL_EXSTYLE, next) != 0
+                let updated = SetWindowLongW(hwnd as HWND, GWL_EXSTYLE, next) != 0;
+                if updated {
+                    let _ = SetWindowPos(hwnd as HWND, null_mut(), 0, 0, 0, 0, EXSTYLE_FRAMECHANGED_FLAGS);
+                }
+                updated
             } else {
                 true
             }
@@ -499,5 +577,30 @@ mod tests {
     #[test]
     fn 지금은_보안_화면이_아니다() {
         assert!(!super::secure_desktop_active());
+    }
+
+    #[test]
+    fn exstyle_플래그와_비트_토글은_포커스_탈취_없이_기존_속성을_보존한다() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        };
+        let flags = super::EXSTYLE_FRAMECHANGED_FLAGS;
+        assert_ne!(flags & SWP_NOMOVE, 0);
+        assert_ne!(flags & SWP_NOSIZE, 0);
+        assert_ne!(flags & SWP_NOZORDER, 0);
+        assert_ne!(flags & SWP_NOACTIVATE, 0);
+        assert_ne!(flags & SWP_FRAMECHANGED, 0);
+        assert_eq!(flags & SWP_SHOWWINDOW, 0);
+
+        let base = (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as i32;
+        let with_trans = super::next_exstyle_click_through(base, true);
+        assert_eq!(with_trans, base | WS_EX_TRANSPARENT as i32);
+        assert_eq!(super::next_exstyle_click_through(with_trans, false), base);
+
+        let base_trans = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW) as i32;
+        let with_noact = super::next_exstyle_noactivate(base_trans, true);
+        assert_eq!(with_noact, base_trans | WS_EX_NOACTIVATE as i32);
+        assert_eq!(super::next_exstyle_noactivate(with_noact, false), base_trans);
     }
 }

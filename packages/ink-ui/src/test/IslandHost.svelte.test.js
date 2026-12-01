@@ -1,0 +1,208 @@
+// IslandHost.svelte 런타임 시험(L2):
+// A-05: 판서 중에는 섬 본체가 아니라 실제 <button> 사각형만 입력 허용(그 외는 null로 클릭 통과 유지),
+// 일반 Idle 결과 섬에서는 기존처럼 섬 전체 본체 사각형을 보고한다.
+import { fireEvent } from '@testing-library/svelte';
+import { afterEach, expect, test } from 'vitest';
+import { createFakeClient } from '@screen-ink/client/fake';
+import IslandHost from '../lib/screens/IslandHost.svelte';
+import { flushClientState, renderWithClient } from './helpers.js';
+
+/** @type {Array<() => void>} */
+const cleanups = [];
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()?.();
+});
+
+function installRectMock() {
+  const orig = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function mockRect() {
+    if (this.tagName === 'BUTTON') {
+      return /** @type {DOMRect} */ ({
+        x: 310,
+        y: 22,
+        left: 310,
+        top: 22,
+        right: 386,
+        bottom: 54,
+        width: 76,
+        height: 32,
+        toJSON() {
+          return this;
+        },
+      });
+    }
+    if (this.classList?.contains('ink-island-morph')) {
+      return /** @type {DOMRect} */ ({
+        x: 100,
+        y: 14,
+        left: 100,
+        top: 14,
+        right: 420,
+        bottom: 80,
+        width: 320,
+        height: 66,
+        toJSON() {
+          return this;
+        },
+      });
+    }
+    return orig.call(this);
+  };
+  cleanups.push(() => {
+    Element.prototype.getBoundingClientRect = orig;
+  });
+}
+
+function makeTestClient() {
+  const base = createFakeClient();
+  /** @type {Array<(ev: any) => void>} */
+  const listeners = [];
+  /** @type {any[]} */
+  const reported = [];
+  /** @type {Array<{kind: string, arg: string}>} */
+  const actions = [];
+  let mode = { mode: 'idle' };
+
+  const client = {
+    ...base,
+    async getState() {
+      const s = await base.getState();
+      return { ...s, mode };
+    },
+    subscribe(fn) {
+      listeners.push(fn);
+      return () => {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      };
+    },
+    async run(action, id, opts) {
+      actions.push({ kind: 'run', arg: String(action) });
+      return base.run(action, id, opts);
+    },
+    async undo() {
+      actions.push({ kind: 'undo', arg: 'undo' });
+      return base.undo();
+    },
+    async reportIslandBounds(bounds) {
+      reported.push(bounds);
+    },
+    emitTest(ev) {
+      if (ev.type === 'state' && ev.state?.mode) {
+        mode = ev.state.mode;
+      }
+      for (const fn of [...listeners]) fn(ev);
+    },
+  };
+  return { client, reported, actions };
+}
+
+test('판서 중 일반 도구 섬은 본체 사각형을 보고하지 않고(null) 클릭 통과를 유지한다', async () => {
+  installRectMock();
+  const { client, reported } = makeTestClient();
+  renderWithClient(IslandHost, { client });
+  await flushClientState();
+
+  client.emitTest({
+    type: 'state',
+    state: { mode: { mode: 'draw', session: 1, board: false }, settings: { 'general.lang': 'ko' } },
+  });
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'mode',
+      variant: 'draw',
+      text: '펜으로 그리는 중',
+      penColor: 'R',
+      penWidth: '4px',
+    },
+  });
+  await flushClientState();
+
+  const nonNull = reported.filter((r) => r !== null);
+  expect(nonNull).toEqual([]);
+});
+
+test('판서 중 도형 제안 [바꾸기] 및 모두 지우기 [되돌리기] 버튼이 뜰 때만 버튼 사각형을 보고하고 클릭을 전달한다', async () => {
+  installRectMock();
+  const { client, reported, actions } = makeTestClient();
+  const { getByRole } = renderWithClient(IslandHost, { client });
+  await flushClientState();
+
+  client.emitTest({
+    type: 'state',
+    state: { mode: { mode: 'draw', session: 1, board: false }, settings: { 'general.lang': 'ko' } },
+  });
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'mode',
+      variant: 'draw',
+      text: '원으로 바꿀까요?',
+      penColor: 'R',
+      button: { label: '바꾸기', action: 'draw.acceptSuggestion' },
+    },
+  });
+  await flushClientState();
+
+  expect(reported.at(-1)).toEqual({
+    rects: [{ x: 310, y: 22, width: 76, height: 32 }],
+    draw_buttons: true,
+  });
+
+  await fireEvent.click(getByRole('button', { name: /바꾸기/ }));
+  await flushClientState();
+  expect(actions).toContainEqual({ kind: 'run', arg: 'draw.acceptSuggestion' });
+
+  // 판서 중 모두 지우기 Info 알림([되돌리기])도 draw_buttons: true로 버튼 사각형만 보고
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'info',
+      text: '판서를 모두 지웠어요',
+      button: { label: '되돌리기', action: 'draw.undo' },
+    },
+  });
+  await flushClientState();
+
+  expect(reported.at(-1)).toEqual({
+    rects: [{ x: 310, y: 22, width: 76, height: 32 }],
+    draw_buttons: true,
+  });
+
+  await fireEvent.click(getByRole('button', { name: /되돌리기/ }));
+  await flushClientState();
+  expect(actions).toContainEqual({ kind: 'run', arg: 'draw.undo' });
+
+  // 버튼이 사라진 일반 판서 섬으로 돌아가면 null을 보고해 클릭 통과로 복귀
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'mode',
+      variant: 'draw',
+      text: '펜으로 그리는 중',
+      penColor: 'R',
+    },
+  });
+  await flushClientState();
+  expect(reported.at(-1)).toBeNull();
+});
+
+test('Idle 상태 결과 섬에서는 기존처럼 섬 전체 본체 사각형을 보고한다', async () => {
+  installRectMock();
+  const { client, reported } = makeTestClient();
+  renderWithClient(IslandHost, { client });
+  await flushClientState();
+
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'result',
+      text: '복사했어요',
+      button: { label: '저장', action: 'capture.save' },
+    },
+  });
+  await flushClientState();
+
+  expect(reported.at(-1)).toEqual({ x: 100, y: 14, width: 320, height: 66 });
+});
