@@ -605,12 +605,14 @@ fn curl_fetch_once(
     Ok((headers, body))
 }
 
+type FeedHopOutcome = (Option<String>, Option<String>, Option<Feed>, u16);
+
 fn fetch_feed_hops(
     url: &str,
     allow_local: bool,
     if_none_match: Option<&str>,
     cancel: &dyn Fn() -> bool,
-) -> Result<(Option<String>, Option<String>, Option<Feed>, u16), MacCheckError> {
+) -> Result<FeedHopOutcome, MacCheckError> {
     let mut current = url.to_string();
     let mut resolved_tag = extract_github_release_tag(&current);
     for hop in 0..=MAX_REDIRECTS {
