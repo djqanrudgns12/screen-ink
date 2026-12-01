@@ -211,8 +211,16 @@ mod win {
             let _ = w.set_position(PhysicalPosition::new(monitor.x, monitor.y));
             let _ = w.set_size(PhysicalSize::new(monitor.w.max(1) as u32, monitor.h.max(1) as u32));
             if let Ok(h) = w.hwnd() {
-                // 맨 위 무리의 맨 앞 = 돋보기 호스트 위(섬은 그 뒤에 섬 알림이 다시 올린다)
+                // 맨 위 무리의 맨 앞 = 돋보기 호스트 위
                 set_window_shown(h.0 as isize, true);
+            }
+            // DZ-15-B: HUD·GPU 폴백 호스트 위로 기존 표시 중인 섬 Z-order를 함께 복구한다.
+            if let Some(island) = self.app.get_webview_window(ISLAND) {
+                if island.is_visible().unwrap_or(false) {
+                    if let Ok(ih) = island.hwnd() {
+                        ink_platform_windows::screen::show_island(ih.0 as isize, None);
+                    }
+                }
             }
         }
 
@@ -325,16 +333,25 @@ mod win {
             self.inner.resume_frame(frame, overlay_hint)
         }
 
-        fn finish_resume(&mut self, frame: MagnifierFrame) {
-            self.inner.finish_resume(frame);
+        fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.inner.finish_resume(frame)?;
             if let Some(m) = self.last_monitor {
                 self.show_hud(m);
             }
             self.spawn_ticks();
+            Ok(())
         }
 
         fn mark_draw_visible(&mut self) {
             self.inner.mark_draw_visible();
+        }
+
+        fn cancel_transition(&mut self) {
+            self.inner.cancel_transition();
+        }
+
+        fn refresh_display_profile(&mut self) {
+            self.inner.refresh_display_profile();
         }
 
         fn supports_click_draw(&self) -> bool {
@@ -392,6 +409,17 @@ mod mac {
                         ink.lock().zoom_input(input);
                     }
                 });
+            });
+            // CORE-03: 백그라운드 스레드에서 MTLDevice+MSL+Pipeline만 사전 컴파일한 뒤,
+            // 메인 유휴 슬롯에서 1x1 drawable PANEL을 사전 생성한다.
+            let app_pre = app.clone();
+            let _ = std::thread::Builder::new().name("ink-metal-prewarm".into()).spawn(move || {
+                match ink_platform_macos::metal_magnifier::prewarm_pipeline() {
+                    Ok(()) => {
+                        let _ = app_pre.run_on_main_thread(ink_platform_macos::magnifier::prewarm_panel);
+                    }
+                    Err(e) => log::warn!("mac metal pipeline prewarm skipped: {e}"),
+                }
             });
             HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
         }
@@ -546,16 +574,25 @@ mod mac {
             self.inner.resume_frame(frame, overlay_hint)
         }
 
-        fn finish_resume(&mut self, frame: MagnifierFrame) {
-            self.inner.finish_resume(frame);
+        fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.inner.finish_resume(frame)?;
             if let Some(m) = self.last_monitor {
                 self.show_hud(m);
             }
             self.spawn_ticks();
+            Ok(())
         }
 
         fn mark_draw_visible(&mut self) {
             self.inner.mark_draw_visible();
+        }
+
+        fn cancel_transition(&mut self) {
+            self.inner.cancel_transition();
+        }
+
+        fn refresh_display_profile(&mut self) {
+            self.inner.refresh_display_profile();
         }
 
         fn supports_click_draw(&self) -> bool {

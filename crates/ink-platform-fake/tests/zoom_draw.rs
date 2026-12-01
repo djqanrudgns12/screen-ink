@@ -330,3 +330,69 @@ fn s15_s17_s18_resume실패_콜드복구_share_compat변경_무권한폴백_시�
     sm.on_hotkey("draw");
     assert!(sm.draw_session().unwrap().defer_right_click_up);
 }
+
+#[test]
+fn dz03_new13_finish_resume_실패시_콜드_재시작으로_자동_복구한다() {
+    let w = FakeWorld::new();
+    w.magnifier.0.lock().unwrap().pause_outcome = Some(PauseOutcome::FrozenBackdrop);
+    w.magnifier.0.lock().unwrap().fail_finish_resume_remaining = 1;
+    let mut s = service(&w);
+
+    s.on_hotkey("zoom");
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+    let Mode::Draw { session: ds, zoom_linked: true, .. } = s.mode() else { panic!() };
+    return_to_zoom(&mut s, ds, None);
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }), "finish_resume 1회 실패 시 stop + cold start로 복구");
+    assert_eq!(w.magnifier.0.lock().unwrap().starts, 2);
+}
+
+#[test]
+fn dz10_일반판서에서_확대_전환시_조용히_보관하고_다중_종료세션을_정확히_매칭한다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+
+    // 1) 일반 판서(Alt+1) -> Alt+2 전환: 보관 섬 미발행(ReturnToZoom -> quiet), 늦은 draw_finish 시 kept 정상 저장
+    s.on_hotkey("draw");
+    let Mode::Draw { session: d1, .. } = s.mode() else { panic!() };
+    let before = w.islands().len();
+    assert_eq!(s.on_hotkey("zoom"), HotkeyOutcome::Zoom);
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+    let after = &w.islands()[before..];
+    assert!(after.iter().all(|i| i.kind != IslandKind::Result), "Alt+1→Alt+2 전환 시 보관 섬 미발행: {after:?}");
+    s.draw_finish(DrawFinish {
+        session: d1,
+        action: DrawFinishAction::Exit,
+        keep: true,
+        kept: Some(ink_app::KeptPayload { document: json!({ "id": "d1", "items": [1] }) }),
+        view: None,
+    });
+    assert_eq!(s.kept_ink().unwrap().document["id"], "d1");
+
+    // 2) 빠른 연속 전환(board -> draw)에서도 먼저 끝난 d2의 늦은 draw_finish를 놓치지 않는다
+    s.on_hotkey("end");
+    s.on_hotkey("draw");
+    let Mode::Draw { session: d2, .. } = s.mode() else { panic!() };
+    s.on_hotkey("board");
+    let Mode::Draw { session: d3, board: true, .. } = s.mode() else { panic!() };
+    s.on_hotkey("end");
+    s.draw_finish(DrawFinish {
+        session: d2,
+        action: DrawFinishAction::Exit,
+        keep: true,
+        kept: Some(ink_app::KeptPayload { document: json!({ "id": "d2", "items": [2] }) }),
+        view: None,
+    });
+    assert_eq!(s.kept_ink().unwrap().document["id"], "d2");
+    s.draw_finish(DrawFinish {
+        session: d3,
+        action: DrawFinishAction::Exit,
+        keep: false,
+        kept: None,
+        view: None,
+    });
+
+    // 3) 유휴 상태 DisplayChange / Resume 시 display profile 재적용 호출 확인(NEW-14)
+    let before_ref = w.magnifier.0.lock().unwrap().display_profile_refreshes;
+    s.on_system_event(SystemEvent::Resume);
+    assert_eq!(w.magnifier.0.lock().unwrap().display_profile_refreshes, before_ref + 1);
+}

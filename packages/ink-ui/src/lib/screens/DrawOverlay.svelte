@@ -676,6 +676,7 @@
     if (finished) return;
     finished = true;
     closing = true;
+    pendingEarlyRightUp = false;
     const savedView = view ? { s: view.s, tx: view.tx, ty: view.ty } : { ...engine.view };
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
@@ -704,6 +705,7 @@
     if (finished) return;
     finished = true;
     closing = true;
+    pendingEarlyRightUp = false;
     flushStyleSaves();
     if (readyRaf1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf1);
     if (readyRaf2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readyRaf2);
@@ -723,6 +725,11 @@
   }
 
   $effect(() => {
+    void session.session;
+    pendingEarlyRightUp = false;
+  });
+
+  $effect(() => {
     return () => finish();
   });
 
@@ -733,6 +740,11 @@
       e.preventDefault();
       if (session.deferRightClickUp) {
         pendingEarlyRightUp = true;
+        try {
+          e.currentTarget?.setPointerCapture?.(e.pointerId);
+        } catch {
+          // 일부 환경은 미지원
+        }
       } else {
         returnToZoom(session.initialView);
       }
@@ -744,7 +756,26 @@
     if (pendingEarlyRightUp && e.button === 2) {
       e.preventDefault();
       pendingEarlyRightUp = false;
+      try {
+        if (e.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // 무시
+      }
       returnToZoom(session.initialView);
+    }
+  }
+
+  /** @param {PointerEvent} e */
+  function handleOverlayPointerCancel(e) {
+    pendingEarlyRightUp = false;
+    try {
+      if (e.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // 무시
     }
   }
 
@@ -754,7 +785,7 @@
   }
 </script>
 
-<svelte:window onkeydown={resetIdleTimer} />
+<svelte:window onkeydown={resetIdleTimer} onblur={() => { pendingEarlyRightUp = false; }} />
 
 <div
   class="ink-draw-overlay {className}"
@@ -765,6 +796,7 @@
   onpointermove={handleOverlayPointerMove}
   onpointerdown={handleOverlayPointerDown}
   onpointerup={handleOverlayPointerUp}
+  onpointercancel={handleOverlayPointerCancel}
   onpointerleave={handleOverlayPointerLeave}
   onwheel={resetIdleTimer}
   oncontextmenu={handleContextMenu}

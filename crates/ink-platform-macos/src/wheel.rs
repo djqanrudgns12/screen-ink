@@ -61,6 +61,7 @@ struct CGPoint {
 extern "C" {
     fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, callback: extern "C" fn(CFTypeRef, u32, CFTypeRef, *mut c_void) -> CFTypeRef, user: *mut c_void) -> CFTypeRef;
     fn CGEventTapEnable(tap: CFTypeRef, enable: bool);
+    fn CGEventTapIsEnabled(tap: CFTypeRef) -> bool;
     fn CGEventGetIntegerValueField(event: CFTypeRef, field: u32) -> i64;
     fn CGEventGetFlags(event: CFTypeRef) -> u64;
     fn CGEventGetLocation(event: CFTypeRef) -> CGPoint;
@@ -80,8 +81,11 @@ extern "C" {
     fn CFRelease(cf: CFTypeRef);
 }
 
-pub const TRANSITION_TIMEOUT_MS: u64 = 500;
+/// `Transitioning` 최후 안전 워치독 상한(DZ-02: 콜드 판서 진입 중 500ms 맹목 롤백 금지).
+pub const TRANSITION_TIMEOUT_MS: u64 = 2000;
 pub const RIGHT_DEBOUNCE_MS: u64 = 220;
+const START_WAIT_MS: u64 = 300;
+const DRAIN_WAIT_MS: u64 = 100;
 
 fn monotonic_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -110,8 +114,12 @@ impl HookMode {
 pub struct TapMachine {
     monitor: PhysRect,
     mode: HookMode,
+    epoch: u64,
+    transition_epoch: u64,
     swallow_left_up: bool,
     swallow_right_up: bool,
+    swallowed_right_down_count: u64,
+    swallowed_right_up_count: u64,
     transition_since_ms: Option<u64>,
     right_debounce_until_ms: u64,
 }
@@ -121,8 +129,12 @@ impl TapMachine {
         Self {
             monitor,
             mode: HookMode::Active,
+            epoch: 0,
+            transition_epoch: 0,
             swallow_left_up: false,
             swallow_right_up: false,
+            swallowed_right_down_count: 0,
+            swallowed_right_up_count: 0,
             transition_since_ms: None,
             right_debounce_until_ms: 0,
         }
@@ -133,45 +145,80 @@ impl TapMachine {
     }
 
     pub fn set_transitioning(&mut self, now_ms: u64) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Transitioning;
         self.transition_since_ms = Some(now_ms);
+        self.transition_epoch = self.epoch;
     }
 
     pub fn set_active(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Active;
         self.transition_since_ms = None;
     }
 
+    /// 판서 진입 실패/취소 명시 신호 시 `Transitioning → Active` 즉시 복귀(`DZ-02`).
+    pub fn cancel_transition(&mut self) {
+        if self.mode == HookMode::Transitioning {
+            self.mode = HookMode::Active;
+            self.transition_since_ms = None;
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+    }
+
     pub fn mark_draw_visible(&mut self) {
         // `swallow_left_up` 유지(500 ms 홀드 LeftUp 흡수용).
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Paused;
         self.transition_since_ms = None;
     }
 
     pub fn arm_return_from_draw(&mut self, now_ms: u64) {
-        self.mode = HookMode::Active;
-        self.transition_since_ms = None;
-        self.swallow_right_up = true;
-        self.right_debounce_until_ms = now_ms.saturating_add(RIGHT_DEBOUNCE_MS);
+        self.arm_return_from_draw_until(now_ms.saturating_add(RIGHT_DEBOUNCE_MS));
     }
 
     pub fn arm_return_from_draw_until(&mut self, until_ms: u64) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Active;
         self.transition_since_ms = None;
-        self.swallow_right_up = true;
+        // DZ-04: TapMachine이 삼킨 RightDown이 살아 있지 않다면 RightUp을 억지로 삼키지 않는다(짝 불변식).
         self.right_debounce_until_ms = until_ms;
+    }
+
+    /// `TAP_DISABLED_BY_*` 재활성 시 과도 버튼·전환 상태를 초기화한다(`NEW-17`).
+    pub fn reset_transient(&mut self) {
+        self.swallow_left_up = false;
+        self.swallow_right_up = false;
+        self.right_debounce_until_ms = 0;
+        self.cancel_transition();
     }
 
     fn effective_mode(&mut self, now_ms: u64) -> HookMode {
         if self.mode == HookMode::Transitioning {
             if let Some(since) = self.transition_since_ms {
-                if now_ms.saturating_sub(since) >= TRANSITION_TIMEOUT_MS {
-                    self.mode = HookMode::Paused;
+                if self.epoch == self.transition_epoch && now_ms.saturating_sub(since) >= TRANSITION_TIMEOUT_MS {
+                    // DZ-02: 최후 안전망 — 동일 에폭 2000ms 경과 시에만 Active(LiveZoom)로 복구.
+                    self.mode = HookMode::Active;
                     self.transition_since_ms = None;
+                    self.epoch = self.epoch.wrapping_add(1);
                 }
             }
         }
         self.mode
+    }
+
+    fn eat_right_down(&mut self) -> (bool, Option<TapEvent>) {
+        self.swallow_right_up = true;
+        self.swallowed_right_down_count = self.swallowed_right_down_count.wrapping_add(1);
+        (true, None)
+    }
+
+    fn take_right_up(&mut self) -> bool {
+        let ate = std::mem::take(&mut self.swallow_right_up);
+        if ate {
+            self.swallowed_right_up_count = self.swallowed_right_up_count.wrapping_add(1);
+        }
+        ate
     }
 
     pub fn should_intercept_key(&mut self, draining: bool, now_ms: u64) -> bool {
@@ -198,7 +245,7 @@ impl TapMachine {
         if draining {
             return match kind {
                 LEFT_MOUSE_UP if std::mem::take(&mut self.swallow_left_up) => (true, None),
-                RIGHT_MOUSE_UP if std::mem::take(&mut self.swallow_right_up) => (true, None),
+                RIGHT_MOUSE_UP => (self.take_right_up(), None),
                 _ => (false, None),
             };
         }
@@ -216,18 +263,17 @@ impl TapMachine {
                 LEFT_MOUSE_UP => (std::mem::take(&mut self.swallow_left_up), None),
                 RIGHT_MOUSE_DOWN => {
                     if self.monitor.contains(cursor) {
-                        self.swallow_right_up = true;
-                        (true, None)
+                        self.eat_right_down()
                     } else {
                         (false, None)
                     }
                 }
-                RIGHT_MOUSE_UP => (std::mem::take(&mut self.swallow_right_up), None),
+                RIGHT_MOUSE_UP => (self.take_right_up(), None),
                 _ => (false, None),
             },
             HookMode::Paused => match kind {
                 LEFT_MOUSE_UP => (std::mem::take(&mut self.swallow_left_up), None),
-                RIGHT_MOUSE_UP => (std::mem::take(&mut self.swallow_right_up), None),
+                RIGHT_MOUSE_UP => (self.take_right_up(), None),
                 _ => (false, None),
             },
             HookMode::Active => match kind {
@@ -236,8 +282,10 @@ impl TapMachine {
                         return (false, None);
                     }
                     self.swallow_left_up = true;
+                    self.epoch = self.epoch.wrapping_add(1);
                     self.mode = HookMode::Transitioning;
                     self.transition_since_ms = Some(now_ms);
+                    self.transition_epoch = self.epoch;
                     (true, Some(TapEvent::Lock { session, cursor }))
                 }
                 LEFT_MOUSE_UP => (std::mem::take(&mut self.swallow_left_up), None),
@@ -245,11 +293,10 @@ impl TapMachine {
                     if !self.monitor.contains(cursor) && now_ms >= self.right_debounce_until_ms {
                         return (false, None);
                     }
-                    self.swallow_right_up = true;
                     // LiveZoom에서는 우클릭 시 배경 앱 컨텍스트 메뉴만 차단한다(Unlock 미발행).
-                    (true, None)
+                    self.eat_right_down()
                 }
-                RIGHT_MOUSE_UP => (std::mem::take(&mut self.swallow_right_up), None),
+                RIGHT_MOUSE_UP => (self.take_right_up(), None),
                 _ => (false, None),
             },
         }
@@ -258,6 +305,11 @@ impl TapMachine {
     pub fn pending_ups_mask(&self) -> u8 {
         u8::from(self.swallow_left_up) | (u8::from(self.swallow_right_up) << 1)
     }
+
+    #[cfg(test)]
+    pub fn swallowed_right_counts(&self) -> (u64, u64) {
+        (self.swallowed_right_down_count, self.swallowed_right_up_count)
+    }
 }
 
 struct Ctx {
@@ -265,6 +317,7 @@ struct Ctx {
     machine: TapMachine,
     space: Space,
     session: Arc<AtomicU64>,
+    enabled: Arc<AtomicBool>,
     draining: Arc<AtomicBool>,
     pending_ups: Arc<AtomicU8>,
     mode: Arc<AtomicU8>,
@@ -288,7 +341,9 @@ impl Ctx {
         }
         match HookMode::from_u8(self.mode.load(Ordering::Acquire)) {
             HookMode::Active => {
-                if self.machine.mode() != HookMode::Active {
+                if self.machine.mode() == HookMode::Transitioning {
+                    self.machine.cancel_transition();
+                } else if self.machine.mode() != HookMode::Active {
                     self.machine.set_active();
                 }
             }
@@ -305,6 +360,7 @@ impl Ctx {
 /// 쥐고 있는 동안 탭이 돈다. 놓으면(Drop) 실행 고리를 멈추고 스레드가 끝난다.
 pub struct WheelTap {
     run_loop: usize,
+    enabled: Arc<AtomicBool>,
     draining: Arc<AtomicBool>,
     pending_ups: Arc<AtomicU8>,
     mode: Arc<AtomicU8>,
@@ -316,10 +372,21 @@ pub struct WheelTap {
 }
 
 impl WheelTap {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
+    }
+
     pub fn set_transitioning(&self) {
         self.transition_at.store(monotonic_ms(), Ordering::SeqCst);
         self.mode.store(HookMode::Transitioning as u8, Ordering::SeqCst);
         self.host_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn cancel_transition(&self) {
+        if self.mode.load(Ordering::Acquire) != HookMode::Paused as u8 {
+            self.mode.store(HookMode::Active as u8, Ordering::SeqCst);
+            self.host_epoch.fetch_add(1, Ordering::Release);
+        }
     }
 
     pub fn mark_draw_visible(&self) {
@@ -340,8 +407,15 @@ extern "C" fn tap_cb(_proxy: CFTypeRef, kind: u32, event: CFTypeRef, user: *mut 
     // SAFETY: user는 이 탭의 스레드가 쥔 Ctx(탭이 사는 동안 유효), 이 콜백은 그 스레드에서만 불린다.
     let ctx = unsafe { &mut *(user as *mut Ctx) };
     if kind == TAP_DISABLED_BY_TIMEOUT || kind == TAP_DISABLED_BY_USER {
-        // SAFETY: 살아 있는 탭을 다시 켠다.
-        unsafe { CGEventTapEnable(ctx.tap, true) };
+        // NEW-17 + DZ-16: 탭 재활성화 직전 과도 버튼/전환 상태를 지우고 실제 활성 여부를 기록한다.
+        ctx.machine.reset_transient();
+        ctx.pending_ups.store(ctx.machine.pending_ups_mask(), Ordering::SeqCst);
+        // SAFETY: 살아 있는 탭을 다시 켜고 실제 활성 상태를 읽는다.
+        let alive = unsafe {
+            CGEventTapEnable(ctx.tap, true);
+            CGEventTapIsEnabled(ctx.tap)
+        };
+        ctx.enabled.store(alive, Ordering::SeqCst);
         return event;
     }
     let now_ms = monotonic_ms();
@@ -421,6 +495,8 @@ pub fn to_event(continuous: bool, lines: i64, points: i64, session: u64, cursor:
 pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) + Send + Sync + 'static) -> Option<WheelTap> {
     let (tx, rx) = mpsc::channel::<Option<usize>>();
     let cb: Callback = Arc::new(cb);
+    let enabled = Arc::new(AtomicBool::new(true));
+    let enabled_bg = enabled.clone();
     let draining = Arc::new(AtomicBool::new(false));
     let draining_bg = draining.clone();
     let pending_ups = Arc::new(AtomicU8::new(0));
@@ -444,6 +520,7 @@ pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) +
                 machine: TapMachine::new(monitor),
                 space,
                 session,
+                enabled: enabled_bg,
                 draining: draining_bg,
                 pending_ups: pending_bg,
                 mode: mode_bg,
@@ -506,9 +583,10 @@ pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) +
             }
         })
         .ok()?;
-    match rx.recv() {
+    match rx.recv_timeout(Duration::from_millis(START_WAIT_MS)) {
         Ok(Some(rl)) => Some(WheelTap {
             run_loop: rl,
+            enabled,
             draining,
             pending_ups,
             mode,
@@ -518,8 +596,12 @@ pub fn start(monitor: PhysRect, session: Arc<AtomicU64>, cb: impl Fn(TapEvent) +
             right_debounce_until,
             thread: Some(thread),
         }),
-        _ => {
+        Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => {
             let _ = thread.join();
+            None
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            log::warn!("zoom wheel tap start timed out ({START_WAIT_MS}ms); continuing without tap");
             None
         }
     }
@@ -545,10 +627,10 @@ impl Drop for WheelTap {
             let _ = t.join();
             return;
         }
-        // 누른 채 종료 시 새 입력은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 실행 고리를 멈춘다.
+        // 누른 채 종료 시 새 입력은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 실행 고리를 멈춘다(DZ-04: 100ms 상한).
         let pending = self.pending_ups.clone();
         let _ = std::thread::Builder::new().name("ink-tap-drain".into()).spawn(move || {
-            let deadline = Instant::now() + Duration::from_millis(250);
+            let deadline = Instant::now() + Duration::from_millis(DRAIN_WAIT_MS);
             while pending.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -609,27 +691,71 @@ mod tests {
         assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 4, false, 810), (false, None));
         assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 4, false, 820), (false, None));
 
-        // S08 복귀 무장 -> RightUp 및 220ms 디바운스 내 RightDown 흡수
+        // S08 복귀 무장 -> 미매칭 RightUp은 통과(짝 불변식) + 220ms 디바운스 내 RightDown은 흡수 및 그 RightUp 짝 흡수
         m.arm_return_from_draw(900);
         assert_eq!(m.mode(), HookMode::Active);
         assert!(m.should_intercept_key(false, 950));
-        assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, p, 5, false, 950), (true, None));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, p, 5, false, 950), (false, None));
         assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, out, 5, false, 1050), (true, None));
         assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, out, 5, false, 1060), (true, None));
         assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, out, 5, false, 1130), (false, None));
 
-        // Transitioning 500 ms 타임아웃 자가 복구
+        // DZ-02: 600ms 콜드 판서 진입 중 확대 훅 부활 0건, 2000ms+에폭 워치독으로 Active 복구
         assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 2000).0);
         assert_eq!(m.mode(), HookMode::Transitioning);
-        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 2500), (false, None));
-        assert_eq!(m.mode(), HookMode::Paused);
+        assert_eq!(m.should_intercept_scroll(p, false, false, 2600), (true, false));
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, p, 6, false, 2600), (true, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 6, false, 2610), (true, None));
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        // 2000ms 경과 시 Active(LiveZoom)로 최후 안전 복구
+        assert!(!m.on_button_at(RIGHT_MOUSE_UP, p, 6, false, 4000).0);
+        assert_eq!(m.mode(), HookMode::Active);
 
         // draining 중 짝 LeftUp·RightUp 흡수
-        m.arm_return_from_draw(3000);
-        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 7, false, 3010).0);
+        m.arm_return_from_draw(5000);
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 7, false, 5010).0);
+        assert!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 7, false, 5012).0);
         assert_eq!(m.on_button(RIGHT_MOUSE_UP, out, 7, true), (true, None));
         assert_eq!(m.on_button(LEFT_MOUSE_UP, out, 7, true), (true, None));
         assert_eq!(m.pending_ups_mask(), 0);
-        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, out, 7, false, 3100), (false, None));
+        assert_eq!(m.on_button_at(LEFT_MOUSE_DOWN, out, 7, false, 5100), (false, None));
+        let (rd, ru) = m.swallowed_right_counts();
+        assert_eq!(rd, ru, "우클릭 Down/Up 짝 불변식");
+    }
+
+    #[test]
+    fn sim7_tap_machine_에폭_워치독_명시취소_및_미매칭_우클릭_불변식() {
+        let mut m = TapMachine::new(PhysRect::new(0, 0, 1920, 1080));
+        let p = PhysPoint { x: 400, y: 300 };
+
+        // 1) 명시 실패/취소 시 500ms 이전에도 즉시 Active 복귀
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 1, false, 100).0);
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        m.cancel_transition();
+        assert_eq!(m.mode(), HookMode::Active);
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 1, false, 120), (true, None));
+
+        // 2) 에폭 일치 시에만 2000ms 워치독 발동(이미 Paused 전환 시 무시)
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 2, false, 1000).0);
+        m.mark_draw_visible();
+        assert_eq!(m.mode(), HookMode::Paused);
+        assert_eq!(m.should_intercept_scroll(p, false, false, 5000), (false, false));
+        assert_eq!(m.mode(), HookMode::Paused);
+        assert_eq!(m.on_button_at(LEFT_MOUSE_UP, p, 2, false, 5001), (true, None));
+
+        // 3) 삼킨 RightDown이 살아있는 동안 arm_return_from_draw가 불려도 짝 RightUp은 반드시 삼킴(DZ-04)
+        m.arm_return_from_draw(6000);
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 3, false, 6010), (true, None));
+        m.arm_return_from_draw(6050);
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, p, 3, false, 6060), (true, None));
+        assert_eq!(m.on_button_at(RIGHT_MOUSE_UP, p, 3, false, 6070), (false, None));
+
+        // 4) NEW-17: reset_transient는 과도 버튼/Transitioning을 정리
+        assert!(m.on_button_at(LEFT_MOUSE_DOWN, p, 4, false, 7000).0);
+        assert!(m.on_button_at(RIGHT_MOUSE_DOWN, p, 4, false, 7010).0);
+        m.reset_transient();
+        assert_eq!(m.mode(), HookMode::Active);
+        assert_eq!(m.pending_ups_mask(), 0);
     }
 }

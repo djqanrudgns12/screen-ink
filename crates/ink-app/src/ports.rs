@@ -632,9 +632,15 @@ pub trait Magnifier: Send {
         Err("resume not supported".into())
     }
     /// `overlay.hide()` 직후 호출 — WGC FramePool 드레인·커서 동기화·훅 재활성화 마무리.
-    fn finish_resume(&mut self, _frame: MagnifierFrame) {}
+    fn finish_resume(&mut self, _frame: MagnifierFrame) -> Result<(), String> {
+        Ok(())
+    }
     /// `show_draw()` 완료 직후 훅 상태를 `Transitioning → Paused`로 전환한다.
     fn mark_draw_visible(&mut self) {}
+    /// `Transitioning` 상태에서 판서 진입이 취소/실패했을 때 훅 상태를 즉시 `Active`로 되돌린다(`DZ-02`).
+    fn cancel_transition(&mut self) {}
+    /// 디스플레이 변경·절전 복귀 시 돋보기 레이어 색공간·EDR 프로파일을 재적용한다(`NEW-14`).
+    fn refresh_display_profile(&mut self) {}
     /// 좌클릭 가로채기 훅이 실제로 활성인지(macOS 손쉬운 사용 권한 미허용 시 false).
     fn supports_click_draw(&self) -> bool {
         true

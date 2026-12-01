@@ -207,11 +207,43 @@ impl Panel {
         }
     }
 
+    fn apply_colorspace(&self) {
+        // SAFETY: NSWindow·CAMetalLayer 색공간과 EDR 설정을 sRGB 기본값으로 맞춘다(NEW-14).
+        unsafe {
+            let cs: *mut AnyObject = msg_send![objc2::class!(NSColorSpace), sRGBColorSpace];
+            let _: () = msg_send![&*self.window, setColorSpace: cs];
+        }
+        if let Some(m) = &self.metal {
+            m.apply_colorspace();
+        }
+    }
+
+    fn apply_iosurface_fallback(&self, pb: Option<CFTypeRef>, vp: Option<(ViewportF, PhysRect)>) {
+        quiet(|| {
+            if let Some((vp, mon)) = vp {
+                let r = contents_rect_f(mon, vp);
+                if r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() {
+                    self.image.setContentsRect(cg(r));
+                }
+            }
+            // SAFETY: IOSurfaceRef는 IOSurface 객체와 무료 다리 — 층이 contents로 따로 쥔다(retain).
+            unsafe {
+                let surface = pb.map(|p| CVPixelBufferGetIOSurface(p)).filter(|s| !s.is_null());
+                self.image.setContents(surface.map(|s| &*(s as *const AnyObject)));
+            }
+            if let Some(m) = &self.metal {
+                m.layer().setHidden(true);
+            }
+            self.image.setHidden(false);
+        });
+    }
+
     fn configure_layers(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF, crisp_text: bool) {
         self.last_vp = Some((vp, monitor));
         self.crisp_text = crisp_text;
         self.metal_dirty = true;
         self.last_rendered = None;
+        self.apply_colorspace();
         let Some(bounds) = crate::coords::finite_rect(0.0, 0.0, placed.pt.w, placed.pt.h) else {
             return;
         };
@@ -237,52 +269,94 @@ impl Panel {
     }
 
     fn rerender_current(&mut self) {
-        if let (Some(pb), Some(m), Some((vp, mon))) = (self.current, self.metal.as_ref(), self.last_vp) {
-            let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
-            if !self.metal_dirty && self.last_rendered == Some(key) {
-                return;
-            }
-            // SAFETY: `self.current`는 `set_frame`에서 유효한 `CVPixelBufferRef`로 retain되어 보관 중이다.
-            let rendered = unsafe { m.render_pixel_buffer(pb, vp, mon, self.crisp_text) };
-            if rendered {
-                self.metal_dirty = false;
-                self.last_rendered = Some(key);
+        self.rerender_current_inner(false);
+    }
+
+    fn rerender_current_sync(&mut self) {
+        self.rerender_current_inner(true);
+    }
+
+    fn rerender_current_inner(&mut self, sync_first: bool) {
+        if let (Some(pb), Some((vp, mon))) = (self.current, self.last_vp) {
+            if let Some(m) = self.metal.as_ref() {
+                let key = (pb as usize, vp.ox, vp.oy, vp.scale, self.crisp_text);
+                if !sync_first && !self.metal_dirty && self.last_rendered == Some(key) && !m.layer().isHidden() {
+                    return;
+                }
+                let use_sync = sync_first || m.layer().isHidden();
+                // SAFETY: `self.current`는 `set_frame`에서 유효한 `CVPixelBufferRef`로 retain되어 보관 중이다.
+                let rendered = unsafe {
+                    if use_sync {
+                        m.render_pixel_buffer_sync(pb, vp, mon, self.crisp_text)
+                    } else {
+                        m.render_pixel_buffer(pb, vp, mon, self.crisp_text)
+                    }
+                };
+                if rendered {
+                    quiet(|| {
+                        self.image.setHidden(true);
+                        m.layer().setHidden(false);
+                    });
+                    self.metal_dirty = false;
+                    self.last_rendered = Some(key);
+                } else {
+                    self.metal_dirty = true;
+                    if use_sync {
+                        self.apply_iosurface_fallback(Some(pb), Some((vp, mon)));
+                    }
+                }
             } else {
-                self.metal_dirty = true;
+                self.apply_iosurface_fallback(Some(pb), Some((vp, mon)));
             }
         }
     }
 
+    /// 첫 프레임·재개 직전 동기 프레젠트(실패 시 IOSurface CALayer 동일 트랜잭션 폴백)로 0-Flash를 보장한다(`CORE-03`).
+    fn set_frame_sync(&mut self, pb: CFTypeRef) {
+        self.set_frame_inner(Some(pb), true);
+    }
+
     /// 프레임 하나를 붙이고 지난 것을 놓는다(None = 비우기). 암묵 애니메이션 없이.
     fn set_frame(&mut self, pb: Option<CFTypeRef>) {
+        self.set_frame_inner(pb, false);
+    }
+
+    fn set_frame_inner(&mut self, pb: Option<CFTypeRef>, sync_first: bool) {
         if pb.is_none() {
             self.last_vp = None;
             self.metal_dirty = false;
             self.last_rendered = None;
         }
-        let has_metal = match (pb, self.metal.as_ref(), self.last_vp) {
+        let handled_by_metal = match (pb, self.metal.as_ref(), self.last_vp) {
             (Some(p), Some(m), Some((vp, mon))) => {
+                let use_sync = sync_first || m.layer().isHidden();
                 // SAFETY: 호출자가 방금 retain해 넘긴 유효한 `CVPixelBufferRef`.
-                let rendered = unsafe { m.render_pixel_buffer(p, vp, mon, self.crisp_text) };
+                let rendered = unsafe {
+                    if use_sync {
+                        m.render_pixel_buffer_sync(p, vp, mon, self.crisp_text)
+                    } else {
+                        m.render_pixel_buffer(p, vp, mon, self.crisp_text)
+                    }
+                };
                 if rendered {
+                    quiet(|| {
+                        self.image.setHidden(true);
+                        m.layer().setHidden(false);
+                    });
                     self.metal_dirty = false;
                     self.last_rendered = Some((p as usize, vp.ox, vp.oy, vp.scale, self.crisp_text));
+                    true
                 } else {
                     // 다음 서비스 틱에서 직전 최신 프레임 재제출을 보장한다(프레임 누락 방지).
                     self.metal_dirty = true;
+                    // 첫 프레임·폴백 직후에는 IOSurface 동시 트랜잭션으로 검정 0-Flash를 지킨다.
+                    !use_sync
                 }
-                true
             }
             _ => self.metal.is_some() && pb.is_none(),
         };
-        if !has_metal {
-            quiet(|| {
-                // SAFETY: IOSurfaceRef는 IOSurface 객체와 무료 다리 — 층이 contents로 따로 쥔다(retain).
-                unsafe {
-                    let surface = pb.map(|p| CVPixelBufferGetIOSurface(p)).filter(|s| !s.is_null());
-                    self.image.setContents(surface.map(|s| &*(s as *const AnyObject)));
-                }
-            });
+        if !handled_by_metal {
+            self.apply_iosurface_fallback(pb, self.last_vp);
         }
         if let Some(old) = std::mem::replace(&mut self.current, pb) {
             // SAFETY: 이전에 retain한 것을 놓는다.
@@ -309,6 +383,19 @@ fn copy_rows(src: &[u8], w: usize, h: usize, stride: usize) -> Option<Vec<u8>> {
 
 thread_local! {
     static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
+}
+
+/// 앱 기동 후 메인 스레드 유휴 슬롯에서 `PANEL` + `CAMetalLayer(1x1)`만 미리 생성한다(`CORE-03`).
+/// 창은 `orderFront`하지 않고 `drawableSize = 1x1`이므로 화면 점프·4K 100MB 상주가 없다.
+pub fn prewarm_panel() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    crate::guard::objc_guard("magnifier::prewarm_panel", || {
+        PANEL.with_borrow_mut(|p| {
+            let _ = p.get_or_insert_with(|| make_panel(mtm));
+        });
+    });
 }
 
 fn quiet(f: impl FnOnce()) {
@@ -388,16 +475,24 @@ struct Sink {
 }
 
 impl Sink {
+    fn clear_latest(&self) {
+        if let Some(old) = self.latest.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            // SAFETY: 잔여 미처리 프레임 retain 해제(DZ-13).
+            unsafe { CFRelease(old.0) };
+        }
+    }
+
     fn on_frame(&self, buf: &CMSampleBuffer) {
         if self.gen.load(Ordering::SeqCst) != self.mine || self.paused.load(Ordering::SeqCst) {
             return;
         }
-        if self.skip_next_frame.swap(false, Ordering::SeqCst) {
-            return;
-        }
         // SAFETY: SCK가 준 살아 있는 표본. 완전한 프레임만(화면이 그대로면 SCK가 이미지 없는 표본을 준다).
+        // DZ-13: 빈/불완전 샘플은 스킵 플래그를 소모하지 않도록 먼저 검증한다.
         let pb = unsafe {
             if !buf.is_valid() || !crate::recorder::frame_complete(buf) {
+                return;
+            }
+            if self.skip_next_frame.swap(false, Ordering::SeqCst) {
                 return;
             }
             let pb = CMSampleBufferGetImageBuffer(buf);
@@ -422,7 +517,7 @@ impl Sink {
         if self.dispatch_pending.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (gen, mine) = (self.gen.clone(), self.mine);
+        let (gen, mine, paused) = (self.gen.clone(), self.mine, self.paused.clone());
         let latest = self.latest.clone();
         let flag = self.dispatch_pending.clone();
         dispatch2::DispatchQueue::main().exec_async(move || {
@@ -430,7 +525,9 @@ impl Sink {
             let Some(pb) = latest.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return;
             };
+            // DZ-09: 일시정지 중에는 메인 큐에 늦게 닿은 프레임을 패널에 덮어쓰지 않고 버린다.
             let used = gen.load(Ordering::SeqCst) == mine
+                && !paused.load(Ordering::SeqCst)
                 && PANEL.with_borrow_mut(|p| match p.as_mut() {
                     Some(p) => {
                         p.set_frame(Some(pb.0));
@@ -854,7 +951,7 @@ impl ink_app::Magnifier for MacMagnifier {
                 p.window.setFrame_display(frame, false);
                 p.configure_layers(&placed, monitor, frame_req.viewport, frame_req.crisp_text);
                 metal_info = p.metal.as_ref().map(|m| m.drawable_size());
-                p.set_frame(Some(first.0));
+                p.set_frame_sync(first.0);
                 CATransaction::flush();
                 p.window.orderFrontRegardless();
             });
@@ -957,6 +1054,7 @@ impl ink_app::Magnifier for MacMagnifier {
             return Err("zoom not running".into());
         };
         live.paused.store(true, Ordering::SeqCst);
+        live.output.0.ivars().clear_latest();
         live.cursor.restore();
         if let Some(w) = &live.wheel {
             w.set_transitioning();
@@ -978,6 +1076,25 @@ impl ink_app::Magnifier for MacMagnifier {
         }
     }
 
+    fn cancel_transition(&mut self) {
+        if let Some(w) = self.live.as_ref().and_then(|l| l.wheel.as_ref()) {
+            w.cancel_transition();
+        }
+    }
+
+    fn refresh_display_profile(&mut self) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        crate::guard::objc_guard("magnifier::refresh_display_profile", || {
+            PANEL.with_borrow(|p| {
+                if let Some(p) = p.as_ref() {
+                    quiet(|| p.apply_colorspace());
+                }
+            });
+        });
+    }
+
     fn resume_frame(&mut self, frame: MagnifierFrame, _overlay_hint: Option<isize>) -> Result<(), String> {
         let Some(live) = self.live.as_mut() else {
             return Err("zoom not running".into());
@@ -986,37 +1103,49 @@ impl ink_app::Magnifier for MacMagnifier {
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.crisp_text = frame.crisp_text;
         let r = contents_rect_f(live.monitor, frame.viewport);
-        PANEL.with_borrow_mut(|p| {
-            if let Some(p) = p.as_mut() {
-                p.last_vp = Some((frame.viewport, live.monitor));
-                p.crisp_text = frame.crisp_text;
-                p.metal_dirty = true;
-                if p.metal.is_some() {
-                    p.rerender_current();
-                } else {
-                    quiet(|| p.image.setContentsRect(cg(r)));
+        let guarded = crate::guard::objc_guard("magnifier::resume_frame", || {
+            PANEL.with_borrow_mut(|p| {
+                if let Some(p) = p.as_mut() {
+                    p.apply_colorspace();
+                    p.last_vp = Some((frame.viewport, live.monitor));
+                    p.crisp_text = frame.crisp_text;
+                    p.metal_dirty = true;
+                    if p.metal.is_some() {
+                        p.rerender_current_sync();
+                    } else {
+                        quiet(|| p.image.setContentsRect(cg(r)));
+                    }
+                    CATransaction::flush();
+                    p.window.orderFrontRegardless();
                 }
-                CATransaction::flush();
-                p.window.orderFrontRegardless();
-            }
+            });
         });
+        if guarded.is_none() {
+            return Err("zoom resume panel objc exception".into());
+        }
         if let Some(w) = &live.wheel {
             w.arm_return_from_draw();
         }
         Ok(())
     }
 
-    fn finish_resume(&mut self, frame: MagnifierFrame) {
-        let Some(live) = self.live.as_mut() else { return };
+    fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+        let Some(live) = self.live.as_mut() else {
+            return Err("zoom not running".into());
+        };
+        live.output.0.ivars().clear_latest();
         if !live.output.0.ivars().excludes_self {
             live.skip_next_frame.store(true, Ordering::SeqCst);
+        } else {
+            live.skip_next_frame.store(false, Ordering::SeqCst);
         }
         live.paused.store(false, Ordering::SeqCst);
         live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked, frame.follow);
+        Ok(())
     }
 
     fn supports_click_draw(&self) -> bool {
-        self.live.as_ref().map_or(true, |l| l.wheel.is_some())
+        self.live.as_ref().map_or(true, |l| l.wheel.as_ref().is_some_and(|w| w.is_enabled()))
     }
 
     fn stop(&mut self) {

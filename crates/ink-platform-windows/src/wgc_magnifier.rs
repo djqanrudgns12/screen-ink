@@ -1453,30 +1453,38 @@ impl WgcMagnifier {
             self.host = Some(WgcWarmHost::spawn()?);
         }
         let shared = Arc::new(SharedState::new(vp, crisp_text));
-        let (init_tx, init_rx) = mpsc::channel::<Result<isize, String>>();
-        let (hide_tx, hide_rx) = mpsc::channel::<()>();
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-
-        let send_ok = if let Some(host) = self.host.as_ref() {
-            let ok = host
-                .host_tx
-                .send(WgcHostCmd::Start {
-                    monitor,
-                    vp,
-                    shared: shared.clone(),
-                    init_tx,
-                    hide_tx,
-                    done_tx,
-                })
-                .is_ok();
+        let make_cmd = |init_tx, hide_tx, done_tx| WgcHostCmd::Start {
+            monitor,
+            vp,
+            shared: shared.clone(),
+            init_tx,
+            hide_tx,
+            done_tx,
+        };
+        let send_to = |host: &WgcWarmHost, cmd| {
+            let ok = host.host_tx.send(cmd).is_ok();
             host.host_wake.signal();
             ok
-        } else {
-            false
         };
-        if !send_ok {
-            self.host = Some(WgcWarmHost::spawn()?);
-            return Err("wgc warm worker restarted".into());
+
+        let (mut init_tx, mut init_rx) = mpsc::channel::<Result<isize, String>>();
+        let (mut hide_tx, mut hide_rx) = mpsc::channel::<()>();
+        let (mut done_tx, mut done_rx) = mpsc::channel::<()>();
+        let sent = self
+            .host
+            .as_ref()
+            .is_some_and(|host| send_to(host, make_cmd(init_tx, hide_tx, done_tx)));
+        if !sent {
+            // NEW-06: 기존 웜 호스트 스레드가 종료됐으면 새로 띄운 웜 호스트를 유지하고 즉시 Start를 재전송한다.
+            let new_host = WgcWarmHost::spawn()?;
+            (init_tx, init_rx) = mpsc::channel();
+            (hide_tx, hide_rx) = mpsc::channel();
+            (done_tx, done_rx) = mpsc::channel();
+            let resent = send_to(&new_host, make_cmd(init_tx, hide_tx, done_tx));
+            self.host = Some(new_host);
+            if !resent {
+                return Err("wgc warm worker start resend failed".into());
+            }
         }
 
         match init_rx.recv_timeout(FIRST_FRAME_WAIT + CMD_WAIT) {
@@ -2579,6 +2587,12 @@ impl Magnifier for WinZoomMagnifier {
         }
     }
 
+    fn cancel_transition(&mut self) {
+        if let Some(h) = &self.hook {
+            h.cancel_transition();
+        }
+    }
+
     fn resume_frame(&mut self, frame: MagnifierFrame, overlay_hint: Option<isize>) -> Result<(), String> {
         self.session.store(frame.session, Ordering::SeqCst);
         let hint = overlay_hint.unwrap_or(0);
@@ -2608,24 +2622,22 @@ impl Magnifier for WinZoomMagnifier {
         }
     }
 
-    fn finish_resume(&mut self, frame: MagnifierFrame) {
+    fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
         match self.active {
             WinZoomBackend::Wgc => {
-                match self.wgc.finish_resume(frame.viewport, frame.crisp_text) {
-                    Ok(drained) => log::debug!("zoom_draw wgc resume drained={drained}"),
-                    Err(e) => log::warn!("wgc finish_resume failed: {e}"),
-                }
+                let drained = self.wgc.finish_resume(frame.viewport, frame.crisp_text)?;
+                log::debug!("zoom_draw wgc resume drained={drained}");
                 self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
+                Ok(())
             }
             WinZoomBackend::Dxgi => {
-                match self.dxgi.finish_resume(frame.viewport, frame.crisp_text) {
-                    Ok(drained) => log::debug!("zoom_draw dxgi resume drained={drained}"),
-                    Err(e) => log::warn!("dxgi finish_resume failed: {e}"),
-                }
+                let drained = self.dxgi.finish_resume(frame.viewport, frame.crisp_text)?;
+                log::debug!("zoom_draw dxgi resume drained={drained}");
                 self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
+                Ok(())
             }
             WinZoomBackend::Win => self.win.finish_resume(frame),
-            WinZoomBackend::None => {}
+            WinZoomBackend::None => Err("magnifier not active".into()),
         }
     }
 

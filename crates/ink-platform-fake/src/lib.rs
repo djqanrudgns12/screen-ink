@@ -897,14 +897,23 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.resume_frame(frame, overlay_hint)
     }
 
-    fn finish_resume(&mut self, frame: ink_app::MagnifierFrame) {
+    fn finish_resume(&mut self, frame: ink_app::MagnifierFrame) -> Result<(), String> {
         self.1.push("magnifier.finish_resume");
-        self.0.finish_resume(frame);
+        self.0.finish_resume(frame)
     }
 
     fn mark_draw_visible(&mut self) {
         self.1.push("magnifier.mark_draw_visible");
         self.0.mark_draw_visible();
+    }
+
+    fn cancel_transition(&mut self) {
+        self.1.push("magnifier.cancel_transition");
+        self.0.cancel_transition();
+    }
+
+    fn refresh_display_profile(&mut self) {
+        self.0.refresh_display_profile();
     }
 
     fn supports_click_draw(&self) -> bool {
@@ -1209,6 +1218,9 @@ pub struct MagnifierLog {
     pub original_frame: Option<Frame>,
     pub pause_outcome: Option<ink_app::PauseOutcome>,
     pub fail_resume_remaining: usize,
+    pub fail_finish_resume_remaining: usize,
+    pub transition_cancels: usize,
+    pub display_profile_refreshes: usize,
     pub click_draw_supported: Option<bool>,
     pub resume_overlay_hints: Vec<Option<isize>>,
 }
@@ -1324,12 +1336,26 @@ impl ink_app::Magnifier for FakeMagnifier {
         Ok(())
     }
 
-    fn finish_resume(&mut self, _frame: ink_app::MagnifierFrame) {
-        self.0.lock().unwrap().finish_resumes += 1;
+    fn finish_resume(&mut self, _frame: ink_app::MagnifierFrame) -> Result<(), String> {
+        let mut m = self.0.lock().unwrap();
+        if m.fail_finish_resume_remaining > 0 {
+            m.fail_finish_resume_remaining -= 1;
+            return Err("injected finish_resume failure".into());
+        }
+        m.finish_resumes += 1;
+        Ok(())
     }
 
     fn mark_draw_visible(&mut self) {
         self.0.lock().unwrap().draw_visible_marks += 1;
+    }
+
+    fn cancel_transition(&mut self) {
+        self.0.lock().unwrap().transition_cancels += 1;
+    }
+
+    fn refresh_display_profile(&mut self) {
+        self.0.lock().unwrap().display_profile_refreshes += 1;
     }
 
     fn supports_click_draw(&self) -> bool {

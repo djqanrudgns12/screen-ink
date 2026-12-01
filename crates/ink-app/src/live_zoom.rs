@@ -213,8 +213,14 @@ impl InkService {
 
     /// `LiveZoom` 좌클릭 또는 `Alt+1`: 돋보기 파이프라인을 웜 일시 정지하고 `ZoomDraw`(`zoom_linked = true`)로 진입한다.
     pub(crate) fn pause_zoom_for_draw(&mut self, pressed: Instant, cursor: Option<PhysPoint>) {
-        let Mode::LiveZoom { session: zoom_session, .. } = self.mode else { return };
-        let Some(mut view) = self.zoom.view.take() else { return };
+        let Mode::LiveZoom { session: zoom_session, .. } = self.mode else {
+            self.zoom.magnifier.cancel_transition();
+            return;
+        };
+        let Some(mut view) = self.zoom.view.take() else {
+            self.zoom.magnifier.cancel_transition();
+            return;
+        };
         if let Some(c) = cursor {
             self.zoom.cursor = c;
         }
@@ -315,9 +321,16 @@ impl InkService {
                     self.ports.overlay.hide(draw_session);
                     self.draw.entry = None;
                     self.draw.session = None;
-                    self.zoom.magnifier.finish_resume(frame);
-                    ok = true;
-                    resumed_warm = true;
+                    match self.zoom.magnifier.finish_resume(frame) {
+                        Ok(()) => {
+                            ok = true;
+                            resumed_warm = true;
+                        }
+                        Err(e) => {
+                            log::warn!("zoom_draw finish_resume failed ({e}) — retrying cold start");
+                            self.zoom.magnifier.stop();
+                        }
+                    }
                 }
                 Err(e) => {
                     log::warn!("zoom_draw warm resume failed ({e}) — retrying cold start");
@@ -584,6 +597,7 @@ impl InkService {
             }
             ZoomInput::Lock { session, cursor } => {
                 if !valid_session(session) {
+                    self.zoom.magnifier.cancel_transition();
                     return;
                 }
                 self.pause_zoom_for_draw(Instant::now(), cursor);
@@ -624,6 +638,10 @@ impl InkService {
 
     /// 잠금·절전·화면 구성 변경이면 확대를 끝낸다(02 §7). `on_system_event`가 먼저 부른다.
     pub(crate) fn zoom_system_event(&mut self, ev: SystemEvent) {
+        if matches!(ev, SystemEvent::DisplayChange | SystemEvent::Resume) {
+            // 캐시된 돋보기 패널의 색공간·EDR 프로파일을 유휴 상태에서도 최신 디스플레이에 맞춘다(NEW-14).
+            self.zoom.magnifier.refresh_display_profile();
+        }
         if !self.zooming() {
             return;
         }

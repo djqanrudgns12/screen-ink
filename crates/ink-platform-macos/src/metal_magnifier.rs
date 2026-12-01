@@ -17,7 +17,7 @@ use objc2_quartz_core::CALayer;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 type CFTypeRef = *const c_void;
 
@@ -391,6 +391,76 @@ impl Drop for InFlightHold {
     }
 }
 
+struct CompiledPipeline {
+    device: Retained<AnyObject>,
+    pipeline: Retained<AnyObject>,
+}
+
+// SAFETY: MTLDevice와 MTLRenderPipelineState는 Metal 런타임에서 불변 공유 객체로 스레드 안전하다.
+unsafe impl Send for CompiledPipeline {}
+unsafe impl Sync for CompiledPipeline {}
+
+static COMPILED_PIPELINE: OnceLock<Result<CompiledPipeline, String>> = OnceLock::new();
+
+fn compile_pipeline() -> Result<CompiledPipeline, String> {
+    // SAFETY: Metal 공식 ObjC·C API로 기본 장치 + MSL 셰이더 + 렌더 파이프라인을 1회 컴파일한다.
+    unsafe {
+        let dev_ptr = MTLCreateSystemDefaultDevice();
+        let device = Retained::from_raw(dev_ptr).ok_or_else(|| "MTLCreateSystemDefaultDevice returned nil".to_string())?;
+
+        let ns_src = objc2_foundation::NSString::from_str(MSL_SHADER);
+        let mut err: *mut objc2_foundation::NSError = ptr::null_mut();
+        let lib_ptr: *mut AnyObject = msg_send![&*device, newLibraryWithSource: &*ns_src, options: ptr::null::<AnyObject>(), error: &mut err];
+        let library = match Retained::from_raw(lib_ptr) {
+            Some(l) => l,
+            None => {
+                let msg = err.as_ref().map(|e| format!("{:?}", e)).unwrap_or_else(|| "unknown".into());
+                return Err(format!("metal compile failed: {msg}"));
+            }
+        };
+
+        let vs_name = objc2_foundation::NSString::from_str("vs_main");
+        let ps_name = objc2_foundation::NSString::from_str("ps_main");
+        let vs_ptr: *mut AnyObject = msg_send![&*library, newFunctionWithName: &*vs_name];
+        let ps_ptr: *mut AnyObject = msg_send![&*library, newFunctionWithName: &*ps_name];
+        let vs = Retained::from_raw(vs_ptr).ok_or("vs_main missing")?;
+        let ps = Retained::from_raw(ps_ptr).ok_or("ps_main missing")?;
+
+        let desc_cls = class!(MTLRenderPipelineDescriptor);
+        let desc_alloc: *mut AnyObject = msg_send![desc_cls, alloc];
+        let desc_ptr: *mut AnyObject = msg_send![desc_alloc, init];
+        let desc = Retained::from_raw(desc_ptr).ok_or("MTLRenderPipelineDescriptor init failed")?;
+        let _: () = msg_send![&*desc, setVertexFunction: &*vs];
+        let _: () = msg_send![&*desc, setFragmentFunction: &*ps];
+        let attachments: *mut AnyObject = msg_send![&*desc, colorAttachments];
+        let att0: *mut AnyObject = msg_send![attachments, objectAtIndexedSubscript: 0usize];
+        let _: () = msg_send![att0, setPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM];
+
+        let mut p_err: *mut objc2_foundation::NSError = ptr::null_mut();
+        let pipe_ptr: *mut AnyObject = msg_send![&*device, newRenderPipelineStateWithDescriptor: &*desc, error: &mut p_err];
+        let pipeline = match Retained::from_raw(pipe_ptr) {
+            Some(p) => p,
+            None => {
+                let msg = p_err.as_ref().map(|e| format!("{:?}", e)).unwrap_or_else(|| "unknown".into());
+                return Err(format!("metal pipeline failed: {msg}"));
+            }
+        };
+        Ok(CompiledPipeline { device, pipeline })
+    }
+}
+
+fn compiled_pipeline() -> Result<&'static CompiledPipeline, String> {
+    match COMPILED_PIPELINE.get_or_init(compile_pipeline) {
+        Ok(cp) => Ok(cp),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+/// 앱 기동 직후 백그라운드 스레드에서 `MTLDevice` + MSL + `MTLRenderPipelineState`를 사전 컴파일한다(`CORE-03`).
+pub fn prewarm_pipeline() -> Result<(), String> {
+    compiled_pipeline().map(|_| ())
+}
+
 pub struct MetalRenderer {
     _device: Retained<AnyObject>,
     queue: Retained<AnyObject>,
@@ -401,53 +471,29 @@ pub struct MetalRenderer {
     drawable_size: (u32, u32),
 }
 
+struct ResetPresents(*mut AnyObject);
+
+impl Drop for ResetPresents {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: nextDrawable 이전에 켠 presentsWithTransaction을 모든 경로에서 반드시 비동기로 되돌린다.
+            unsafe {
+                let _: () = msg_send![self.0, setPresentsWithTransaction: false];
+            }
+        }
+    }
+}
+
 impl MetalRenderer {
-    /// 기본 Metal 장치 + CVMetalTextureCache + Shader v2 파이프라인 + `CAMetalLayer`를 만든다.
+    /// 기본 Metal 장치 + CVMetalTextureCache + Shader v3 파이프라인 + `CAMetalLayer`를 만든다.
     pub fn new() -> Result<Self, String> {
+        let compiled = compiled_pipeline()?;
+        let device = compiled.device.clone();
+        let pipeline = compiled.pipeline.clone();
         // SAFETY: Metal/CoreVideo/Foundation 공식 ObjC·C API. 실패 시 모두 정리하고 Err.
         unsafe {
-            let dev_ptr = MTLCreateSystemDefaultDevice();
-            let device = Retained::from_raw(dev_ptr).ok_or_else(|| "MTLCreateSystemDefaultDevice returned nil".to_string())?;
             let queue_ptr: *mut AnyObject = msg_send![&*device, newCommandQueue];
             let queue = Retained::from_raw(queue_ptr).ok_or_else(|| "newCommandQueue failed".to_string())?;
-
-            let ns_src = objc2_foundation::NSString::from_str(MSL_SHADER);
-            let mut err: *mut objc2_foundation::NSError = ptr::null_mut();
-            let lib_ptr: *mut AnyObject = msg_send![&*device, newLibraryWithSource: &*ns_src, options: ptr::null::<AnyObject>(), error: &mut err];
-            let library = match Retained::from_raw(lib_ptr) {
-                Some(l) => l,
-                None => {
-                    let msg = err.as_ref().map(|e| format!("{:?}", e)).unwrap_or_else(|| "unknown".into());
-                    return Err(format!("metal compile failed: {msg}"));
-                }
-            };
-
-            let vs_name = objc2_foundation::NSString::from_str("vs_main");
-            let ps_name = objc2_foundation::NSString::from_str("ps_main");
-            let vs_ptr: *mut AnyObject = msg_send![&*library, newFunctionWithName: &*vs_name];
-            let ps_ptr: *mut AnyObject = msg_send![&*library, newFunctionWithName: &*ps_name];
-            let vs = Retained::from_raw(vs_ptr).ok_or("vs_main missing")?;
-            let ps = Retained::from_raw(ps_ptr).ok_or("ps_main missing")?;
-
-            let desc_cls = class!(MTLRenderPipelineDescriptor);
-            let desc_alloc: *mut AnyObject = msg_send![desc_cls, alloc];
-            let desc_ptr: *mut AnyObject = msg_send![desc_alloc, init];
-            let desc = Retained::from_raw(desc_ptr).ok_or("MTLRenderPipelineDescriptor init failed")?;
-            let _: () = msg_send![&*desc, setVertexFunction: &*vs];
-            let _: () = msg_send![&*desc, setFragmentFunction: &*ps];
-            let attachments: *mut AnyObject = msg_send![&*desc, colorAttachments];
-            let att0: *mut AnyObject = msg_send![attachments, objectAtIndexedSubscript: 0usize];
-            let _: () = msg_send![att0, setPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM];
-
-            let mut p_err: *mut objc2_foundation::NSError = ptr::null_mut();
-            let pipe_ptr: *mut AnyObject = msg_send![&*device, newRenderPipelineStateWithDescriptor: &*desc, error: &mut p_err];
-            let pipeline = match Retained::from_raw(pipe_ptr) {
-                Some(p) => p,
-                None => {
-                    let msg = p_err.as_ref().map(|e| format!("{:?}", e)).unwrap_or_else(|| "unknown".into());
-                    return Err(format!("metal pipeline failed: {msg}"));
-                }
-            };
 
             let mut tex_cache: CFTypeRef = ptr::null();
             let cv_ret = CVMetalTextureCacheCreate(ptr::null(), ptr::null(), &*device as *const AnyObject as *mut AnyObject, ptr::null(), &mut tex_cache);
@@ -467,12 +513,20 @@ impl MetalRenderer {
             let _: () = msg_send![lobj, setPixelFormat: MTL_PIXEL_FORMAT_BGRA8_UNORM];
             let _: () = msg_send![lobj, setFramebufferOnly: true];
             let _: () = msg_send![lobj, setPresentsWithTransaction: false];
-            if let Some(cs_name) = kCGColorSpaceSRGB.as_ref() {
-                if let Some(cs) = objc2_core_graphics::CGColorSpace::with_name(Some(cs_name)) {
-                    let cs_ptr: *const objc2_core_graphics::CGColorSpace = &*cs;
-                    let _: () = msg_send![lobj, setColorspace: cs_ptr];
-                }
+            // CORE-03: 예열 시 4K 드로어블 풀(100MB+) 상주를 막기 위해 1x1로 초기화한다.
+            let _: () = msg_send![lobj, setDrawableSize: CGSize { width: 1.0, height: 1.0 }];
+            // NEW-08: 드로어블 3개 상한 및 nextDrawable 무차단(nil 즉시 스킵).
+            let max_sel = objc2::sel!(setMaximumDrawableCount:);
+            let has_max: bool = msg_send![lobj, respondsToSelector: max_sel];
+            if has_max {
+                let _: () = msg_send![lobj, setMaximumDrawableCount: 3usize];
             }
+            let timeout_sel = objc2::sel!(setAllowsNextDrawableTimeout:);
+            let has_timeout: bool = msg_send![lobj, respondsToSelector: timeout_sel];
+            if has_timeout {
+                let _: () = msg_send![lobj, setAllowsNextDrawableTimeout: false];
+            }
+            Self::apply_colorspace_on_layer(lobj);
 
             Ok(Self {
                 _device: device,
@@ -483,6 +537,29 @@ impl MetalRenderer {
                 in_flight: Arc::new(AtomicUsize::new(0)),
                 drawable_size: (1, 1),
             })
+        }
+    }
+
+    unsafe fn apply_colorspace_on_layer(lobj: *mut AnyObject) {
+        if let Some(cs_name) = kCGColorSpaceSRGB.as_ref() {
+            if let Some(cs) = objc2_core_graphics::CGColorSpace::with_name(Some(cs_name)) {
+                let cs_ptr: *const objc2_core_graphics::CGColorSpace = &*cs;
+                let _: () = msg_send![lobj, setColorspace: cs_ptr];
+            }
+        }
+        let edr_sel = objc2::sel!(setWantsExtendedDynamicRangeContent:);
+        let has_edr: bool = msg_send![lobj, respondsToSelector: edr_sel];
+        if has_edr {
+            let _: () = msg_send![lobj, setWantsExtendedDynamicRangeContent: false];
+        }
+    }
+
+    /// 디스플레이 변경·절전 복귀 시 `CAMetalLayer` 색공간과 EDR 설정을 재적용한다(`NEW-14`).
+    pub fn apply_colorspace(&self) {
+        // SAFETY: CAMetalLayer 공개 속성.
+        unsafe {
+            let lobj = (&*self.layer as *const CALayer as *const AnyObject) as *mut AnyObject;
+            Self::apply_colorspace_on_layer(lobj);
         }
     }
 
@@ -507,6 +584,7 @@ impl MetalRenderer {
             size: CGSize { width: bounds.w, height: bounds.h },
         });
         self.layer.setContentsScale(s);
+        self.apply_colorspace();
         // SAFETY: CAMetalLayer.setDrawableSize 공개 속성.
         unsafe {
             let lobj = (&*self.layer as *const CALayer as *const AnyObject) as *mut AnyObject;
@@ -514,16 +592,28 @@ impl MetalRenderer {
         }
     }
 
-    /// `CVPixelBuffer`(IOSurface)를 제로카피 `MTLTexture`로 바인딩해 현재 `CAMetalLayer`에 렌더·프레젠트한다.
+    /// `CVPixelBuffer`(IOSurface)를 제로카피 `MTLTexture`로 바인딩해 비동기 프레젠트한다.
     ///
     /// # Safety
     /// `pb`는 null이거나 유효한 retain된 `CVPixelBufferRef`여야 한다.
     pub(crate) unsafe fn render_pixel_buffer(&self, pb: CFTypeRef, vp: ViewportF, monitor: PhysRect, crisp_text: bool) -> bool {
+        self.render_pixel_buffer_inner(pb, vp, monitor, crisp_text, false)
+    }
+
+    /// 첫 프레임·재개 직전 `CATransaction` 안에 동기 커밋해 0-Flash를 보장한다(`CORE-03`/`DZ-13`).
+    ///
+    /// # Safety
+    /// `pb`는 null이거나 유효한 retain된 `CVPixelBufferRef`여야 한다.
+    pub(crate) unsafe fn render_pixel_buffer_sync(&self, pb: CFTypeRef, vp: ViewportF, monitor: PhysRect, crisp_text: bool) -> bool {
+        self.render_pixel_buffer_inner(pb, vp, monitor, crisp_text, true)
+    }
+
+    unsafe fn render_pixel_buffer_inner(&self, pb: CFTypeRef, vp: ViewportF, monitor: PhysRect, crisp_text: bool, sync_transaction: bool) -> bool {
         if pb.is_null() {
             return false;
         }
         // GPU 큐 적체 상한(2프레임) 초과 시 최신 상태만 기다린다.
-        if self.in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
+        if !sync_transaction && self.in_flight.load(Ordering::SeqCst) >= MAX_IN_FLIGHT {
             return false;
         }
         // SAFETY: CoreVideo + Metal API. `InFlightHold`가 완료 핸들러 실행까지 `pb`/`cv_tex`를 보유하며,
@@ -556,6 +646,13 @@ impl MetalRenderer {
             }
 
             let lobj = (&*self.layer as *const CALayer as *const AnyObject) as *mut AnyObject;
+            // CORE-03: presentsWithTransaction은 반드시 nextDrawable 이전에 켜야 첫 프레임 동기 합성이 보장된다.
+            let _reset_presents = if sync_transaction {
+                let _: () = msg_send![lobj, setPresentsWithTransaction: true];
+                ResetPresents(lobj)
+            } else {
+                ResetPresents(ptr::null_mut())
+            };
             let drawable: *mut AnyObject = msg_send![lobj, nextDrawable];
             if drawable.is_null() {
                 CFRelease(cv_tex);
@@ -602,8 +699,14 @@ impl MetalRenderer {
                 }
             });
             let _: () = msg_send![cmd_buf, addCompletedHandler: &*block];
-            let _: () = msg_send![cmd_buf, presentDrawable: drawable];
-            let _: () = msg_send![cmd_buf, commit];
+            if sync_transaction {
+                let _: () = msg_send![cmd_buf, commit];
+                let _: () = msg_send![cmd_buf, waitUntilScheduled];
+                let _: () = msg_send![drawable, present];
+            } else {
+                let _: () = msg_send![cmd_buf, presentDrawable: drawable];
+                let _: () = msg_send![cmd_buf, commit];
+            }
             CVMetalTextureCacheFlush(self.tex_cache, 0);
             true
         })

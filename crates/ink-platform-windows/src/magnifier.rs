@@ -123,8 +123,9 @@ pub enum MouseHookInput {
     RightUp,
 }
 
-/// 훅 전환 안전 타임아웃(show_draw 실패·누락 시에도 마우스 먹통 방지, P0-4).
-pub const TRANSITION_TIMEOUT_MS: u64 = 500;
+/// 훅 전환 안전 타임아웃(DZ-02: 콜드 판서 진입 중 500ms 맹목 롤백 금지, 최후 안전망 2000ms).
+pub const TRANSITION_TIMEOUT_MS: u64 = 2000;
+const DRAIN_WAIT_MS: u64 = 100;
 /// `ZoomDraw → LiveZoom` 복귀 직후 지연 도착하는 우클릭·더블 우클릭 흡수 시간(P0-1).
 pub const RIGHT_DEBOUNCE_MS: u64 = 220;
 
@@ -158,8 +159,12 @@ impl HookMode {
 pub struct MouseHookMachine {
     monitor: PhysRect,
     mode: HookMode,
+    epoch: u64,
+    transition_epoch: u64,
     swallow_left_up: bool,
     swallow_right_up: bool,
+    swallowed_right_down_count: u64,
+    swallowed_right_up_count: u64,
     transition_since_ms: Option<u64>,
     right_debounce_until_ms: u64,
     acc: i32,
@@ -170,8 +175,12 @@ impl MouseHookMachine {
         Self {
             monitor,
             mode: HookMode::Active,
+            epoch: 0,
+            transition_epoch: 0,
             swallow_left_up: false,
             swallow_right_up: false,
+            swallowed_right_down_count: 0,
+            swallowed_right_up_count: 0,
             transition_since_ms: None,
             right_debounce_until_ms: 0,
             acc: 0,
@@ -187,45 +196,71 @@ impl MouseHookMachine {
     }
 
     pub fn set_transitioning(&mut self, now_ms: u64) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Transitioning;
         self.transition_since_ms = Some(now_ms);
+        self.transition_epoch = self.epoch;
     }
 
     pub fn set_active(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Active;
         self.transition_since_ms = None;
     }
 
+    /// 판서 진입 실패/취소 명시 신호 시 `Transitioning → Active` 즉시 복귀(`DZ-02`).
+    pub fn cancel_transition(&mut self) {
+        if self.mode == HookMode::Transitioning {
+            self.mode = HookMode::Active;
+            self.transition_since_ms = None;
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+    }
+
     pub fn mark_draw_visible(&mut self) {
         // 주의: `swallow_left_up`은 그대로 유지한다(500 ms 길게 누른 채 진입한 LeftUp 1회 흡수용).
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Paused;
         self.transition_since_ms = None;
     }
 
     pub fn arm_return_from_draw(&mut self, now_ms: u64) {
-        self.mode = HookMode::Active;
-        self.transition_since_ms = None;
-        self.swallow_right_up = false;
-        self.right_debounce_until_ms = now_ms.saturating_add(RIGHT_DEBOUNCE_MS);
+        self.arm_return_from_draw_until(now_ms.saturating_add(RIGHT_DEBOUNCE_MS));
     }
 
     pub fn arm_return_from_draw_until(&mut self, until_ms: u64) {
+        self.epoch = self.epoch.wrapping_add(1);
         self.mode = HookMode::Active;
         self.transition_since_ms = None;
-        self.swallow_right_up = false;
+        // DZ-04: 미매칭 RightDown이 없으면 false를 유지하고, 삼킨 RightDown이 살아 있으면 짝 RightUp 흡수를 보존한다.
         self.right_debounce_until_ms = until_ms;
     }
 
     fn effective_mode(&mut self, now_ms: u64) -> HookMode {
         if self.mode == HookMode::Transitioning {
             if let Some(since) = self.transition_since_ms {
-                if now_ms.saturating_sub(since) >= TRANSITION_TIMEOUT_MS {
-                    self.mode = HookMode::Paused;
+                if self.epoch == self.transition_epoch && now_ms.saturating_sub(since) >= TRANSITION_TIMEOUT_MS {
+                    self.mode = HookMode::Active;
                     self.transition_since_ms = None;
+                    self.epoch = self.epoch.wrapping_add(1);
                 }
             }
         }
         self.mode
+    }
+
+    fn eat_right_down(&mut self) -> (bool, Option<(ZoomHookEvent, usize)>) {
+        self.swallow_right_up = true;
+        self.swallowed_right_down_count = self.swallowed_right_down_count.wrapping_add(1);
+        (true, None)
+    }
+
+    fn take_right_up(&mut self) -> bool {
+        let ate = std::mem::take(&mut self.swallow_right_up);
+        if ate {
+            self.swallowed_right_up_count = self.swallowed_right_up_count.wrapping_add(1);
+        }
+        ate
     }
 
     pub fn step(&mut self, input: MouseHookInput, session: u64, draining: bool) -> (bool, Option<(ZoomHookEvent, usize)>) {
@@ -237,7 +272,7 @@ impl MouseHookMachine {
         if draining {
             return match input {
                 MouseHookInput::LeftUp if std::mem::take(&mut self.swallow_left_up) => (true, None),
-                MouseHookInput::RightUp if std::mem::take(&mut self.swallow_right_up) => (true, None),
+                MouseHookInput::RightUp => (self.take_right_up(), None),
                 MouseHookInput::Wheel { .. } => {
                     self.acc = 0;
                     (false, None)
@@ -263,17 +298,16 @@ impl MouseHookMachine {
                 MouseHookInput::LeftUp => (std::mem::take(&mut self.swallow_left_up), None),
                 MouseHookInput::RightDown { cursor } => {
                     if self.monitor.contains(cursor) {
-                        self.swallow_right_up = true;
-                        (true, None)
+                        self.eat_right_down()
                     } else {
                         (false, None)
                     }
                 }
-                MouseHookInput::RightUp => (std::mem::take(&mut self.swallow_right_up), None),
+                MouseHookInput::RightUp => (self.take_right_up(), None),
             },
             HookMode::Paused => match input {
                 MouseHookInput::LeftUp => (std::mem::take(&mut self.swallow_left_up), None),
-                MouseHookInput::RightUp => (std::mem::take(&mut self.swallow_right_up), None),
+                MouseHookInput::RightUp => (self.take_right_up(), None),
                 MouseHookInput::Wheel { .. } => {
                     self.acc = 0;
                     (false, None)
@@ -299,8 +333,10 @@ impl MouseHookMachine {
                         return (false, None);
                     }
                     self.swallow_left_up = true;
+                    self.epoch = self.epoch.wrapping_add(1);
                     self.mode = HookMode::Transitioning;
                     self.transition_since_ms = Some(now_ms);
+                    self.transition_epoch = self.epoch;
                     (true, Some((ZoomHookEvent::Lock { session, cursor }, 1)))
                 }
                 MouseHookInput::LeftUp => (std::mem::take(&mut self.swallow_left_up), None),
@@ -308,17 +344,21 @@ impl MouseHookMachine {
                     if !self.monitor.contains(cursor) && now_ms >= self.right_debounce_until_ms {
                         return (false, None);
                     }
-                    self.swallow_right_up = true;
                     // LiveZoom에서는 우클릭 시 배경 앱 컨텍스트 메뉴만 차단한다(Unlock 미발행).
-                    (true, None)
+                    self.eat_right_down()
                 }
-                MouseHookInput::RightUp => (std::mem::take(&mut self.swallow_right_up), None),
+                MouseHookInput::RightUp => (self.take_right_up(), None),
             },
         }
     }
 
     pub fn pending_ups_mask(&self) -> u8 {
         u8::from(self.swallow_left_up) | (u8::from(self.swallow_right_up) << 1)
+    }
+
+    #[cfg(test)]
+    pub fn swallowed_right_counts(&self) -> (u64, u64) {
+        (self.swallowed_right_down_count, self.swallowed_right_up_count)
     }
 }
 
@@ -401,6 +441,13 @@ impl MouseHook {
         self.host_epoch.fetch_add(1, Ordering::Release);
     }
 
+    pub(crate) fn cancel_transition(&self) {
+        if self.mode.load(Ordering::Acquire) != HookMode::Paused as u8 {
+            self.mode.store(HookMode::Active as u8, Ordering::SeqCst);
+            self.host_epoch.fetch_add(1, Ordering::Release);
+        }
+    }
+
     pub(crate) fn mark_draw_visible(&self) {
         self.mode.store(HookMode::Paused as u8, Ordering::SeqCst);
         self.host_epoch.fetch_add(1, Ordering::Release);
@@ -427,10 +474,10 @@ impl MouseHook {
             let _ = j.join();
             return;
         }
-        // 버튼을 누른 채 확대를 종료한 경우: 새 입력/휠은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 훅을 내린다(UI 스레드 비차단).
+        // 버튼을 누른 채 확대를 종료한 경우: 새 입력/휠은 통과시키고 짝 mouse-up만 마저 삼킨 뒤 훅을 내린다(DZ-04: 100ms 상한).
         let (aborted, pending_ups) = (self.aborted.clone(), self.pending_ups.clone());
         let _ = std::thread::Builder::new().name("ink-hook-drain".into()).spawn(move || {
-            let deadline = Instant::now() + Duration::from_millis(250);
+            let deadline = Instant::now() + Duration::from_millis(DRAIN_WAIT_MS);
             while pending_ups.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -694,6 +741,12 @@ impl ink_app::Magnifier for WinMagnifier {
         }
     }
 
+    fn cancel_transition(&mut self) {
+        if let Some(h) = &self.hook {
+            h.cancel_transition();
+        }
+    }
+
     fn resume_frame(&mut self, frame: MagnifierFrame, _overlay_hint: Option<isize>) -> Result<(), String> {
         if !self.paused {
             return Err("magnifier not paused".into());
@@ -717,20 +770,30 @@ impl ink_app::Magnifier for WinMagnifier {
         Ok(())
     }
 
-    fn finish_resume(&mut self, frame: MagnifierFrame) {
-        let Some(monitor) = self.last_monitor else { return };
-        let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) else { return };
+    fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+        let Some(monitor) = self.last_monitor else {
+            return Err("magnifier monitor missing".into());
+        };
+        let Some((shared, hwnd)) = self.host.as_ref().and_then(|h| h.hwnd.map(|w| (h.shared.clone(), w))) else {
+            return Err("magnifier host missing".into());
+        };
         self.session.store(frame.session, Ordering::SeqCst);
         self.locked.store(frame.locked, Ordering::SeqCst);
         self.follow = frame.follow;
         shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
         shared.lost.store(false, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
-        if Self::send(&shared, hwnd, Cmd::Show { monitor, exclude: self.exclude.clone(), reply: tx })
-            && matches!(rx.recv_timeout(CMD_TIMEOUT), Ok(Ok(())))
-        {
-            self.showing = true;
-            self.paused = false;
+        if !Self::send(&shared, hwnd, Cmd::Show { monitor, exclude: self.exclude.clone(), reply: tx }) {
+            return Err("magnifier thread gone".into());
+        }
+        match rx.recv_timeout(CMD_TIMEOUT) {
+            Ok(Ok(())) => {
+                self.showing = true;
+                self.paused = false;
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("magnifier finish_resume timed out".into()),
         }
     }
 
@@ -824,7 +887,9 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     }
                     match HookMode::from_u8(ctx.mode.load(Ordering::Acquire)) {
                         HookMode::Active => {
-                            if ctx.machine.mode() != HookMode::Active {
+                            if ctx.machine.mode() == HookMode::Transitioning {
+                                ctx.machine.cancel_transition();
+                            } else if ctx.machine.mode() != HookMode::Active {
                                 ctx.machine.set_active();
                             }
                         }
@@ -1353,24 +1418,31 @@ mod tests {
         assert_eq!(m.step_at(MouseHookInput::RightUp, 3, false, 1060), (true, None));
         assert_eq!(m.step_at(MouseHookInput::RightDown { cursor: outside }, 3, false, 1130), (false, None));
 
-        // 7) Transitioning 500ms 타임아웃 자가 복구(P0-4)
+        // 7) DZ-02: 600ms 콜드 판서 진입 중 확대 훅 부활 0건, 2000ms+에폭 워치독으로 Active 복구
         assert!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 2000).0);
         assert_eq!(m.mode(), HookMode::Transitioning);
-        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 2500), (false, None));
-        assert_eq!(m.mode(), HookMode::Paused);
+        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: false }, 4, false, 2600), (true, None));
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 4, false, 4000), (true, Some((ZoomHookEvent::Lock { session: 4, cursor: inside }, 1))));
+        assert_eq!(m.mode(), HookMode::Transitioning);
+        m.cancel_transition();
+        assert_eq!(m.mode(), HookMode::Active);
+        assert_eq!(m.step_at(MouseHookInput::LeftUp, 4, false, 4020), (true, None));
 
         // 8) draining 중에는 실제 down과 짝을 이룬 LeftUp·RightUp만 마저 삼키고 새 입력은 통과
-        m.arm_return_from_draw(3000);
-        assert!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 5, false, 3010).0);
-        assert!(m.step_at(MouseHookInput::RightDown { cursor: inside }, 5, false, 3012).0);
+        m.arm_return_from_draw(5000);
+        assert!(m.step_at(MouseHookInput::LeftDown { cursor: inside }, 5, false, 5010).0);
+        assert!(m.step_at(MouseHookInput::RightDown { cursor: inside }, 5, false, 5012).0);
         assert_eq!(m.step(MouseHookInput::LeftDown { cursor: inside }, 5, true), (false, None));
         assert_eq!(m.step(MouseHookInput::RightUp, 5, true), (true, None));
         assert_eq!(m.step(MouseHookInput::LeftUp, 5, true), (true, None));
         assert_eq!(m.pending_ups_mask(), 0);
+        let (rd, ru) = m.swallowed_right_counts();
+        assert_eq!(rd, ru, "우클릭 Down/Up 짝 불변식");
 
         // 9) 모니터 밖 클릭·Shift+휠 → 통과
-        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: outside }, 6, false, 4000), (false, None));
-        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: true }, 6, false, 4000), (false, None));
+        assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: outside }, 6, false, 6000), (false, None));
+        assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: true }, 6, false, 6000), (false, None));
     }
 
     #[test]

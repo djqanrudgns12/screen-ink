@@ -705,7 +705,7 @@ pub struct DrawState {
     /// 지금 판서(모드가 Draw일 때만)
     pub(crate) session: Option<DrawSession>,
     pub(crate) kept: Option<KeptInk>,
-    pub(crate) ended: Option<Ended>,
+    pub(crate) ended: std::collections::VecDeque<Ended>,
     pub(crate) entry: Option<DrawEntry>,
     pub(crate) look: Look,
     /// 이번 판서에서 이미 불러옴 — 섬의 "이전 판서" 힌트를 거둔다
@@ -725,6 +725,8 @@ enum EndWhy {
     Hotkey,
     /// 다른 모드 키 — 곧 다른 모드 섬이 뜬다
     Switch,
+    /// 일반 판서(Alt+1) → 실시간 확대(Alt+2) 전환(보관 섬 없이 조용히 전환, DZ-10)
+    ReturnToZoom,
     /// 잠금·절전
     System,
     /// 모니터 연결·해제·배율 변경
@@ -772,13 +774,14 @@ impl InkService {
             self.capture_to_draw_at(pressed);
             return Some(HotkeyOutcome::Draw);
         }
-        // 판서 중 실시간 확대 키: 확대 연동 세션(ZoomDraw)이면 확대+판서 전체 종료, 일반 판서면 끝내고 확대로 전환
+        // 판서 중 실시간 확대 키: 확대 연동 세션(ZoomDraw)이면 확대+판서 전체 종료, 일반 판서면 조용히 끝내고 확대로 전환(DZ-10)
         if drawing && slot == ink_domain::zoom::ZOOM_SLOT {
             let zoom_linked = matches!(self.mode, Mode::Draw { zoom_linked: true, .. });
-            self.end_draw(EndWhy::Hotkey);
             if zoom_linked {
+                self.end_draw(EndWhy::Hotkey);
                 return Some(HotkeyOutcome::Draw);
             }
+            self.end_draw(EndWhy::ReturnToZoom);
             return Some(self.zoom_hotkey(slot, pressed).unwrap_or(HotkeyOutcome::Ignored));
         }
         let now = self.epoch.elapsed().as_millis() as u64;
@@ -1168,8 +1171,11 @@ impl InkService {
     fn end_draw(&mut self, why: EndWhy) {
         let started_ms = self.draw.active_started_ms;
         let telemetry_source = self.draw.active_source;
-        let Some(ds) = self.close_draw_with(why == EndWhy::Switch) else { return };
-        self.draw.ended = Some(Ended { session: ds, quiet: why != EndWhy::Hotkey, started_ms, telemetry_source });
+        let Some(ds) = self.close_draw_with(matches!(why, EndWhy::Switch | EndWhy::ReturnToZoom)) else { return };
+        if self.draw.ended.len() >= 8 {
+            self.draw.ended.pop_front();
+        }
+        self.draw.ended.push_back(Ended { session: ds, quiet: why != EndWhy::Hotkey, started_ms, telemetry_source });
         if why == EndWhy::Display {
             self.island(IslandEvent::new(IslandKind::Info, self.t("island.draw.displayChanged")));
         }
@@ -1251,9 +1257,9 @@ impl InkService {
             }
             return;
         }
-        // 기다리던 세션일 때만 꺼낸다 — 모르는 세션의 끝이 기다리던 것을 지우지 않게
-        if self.draw.ended.as_ref().is_some_and(|e| e.session.session == f.session) {
-            if let Some(e) = self.draw.ended.take() {
+        // 기다리던 세션일 때만 꺼낸다 — 빠른 연속 전환에서도 세션 ID로 정확히 매칭한다(DZ-10).
+        if let Some(pos) = self.draw.ended.iter().position(|e| e.session.session == f.session) {
+            if let Some(e) = self.draw.ended.remove(pos) {
                 let kept = self.keep_ink(&e.session, f.keep, f.kept);
                 self.emit_draw_or_board_finished(&e.session, e.started_ms, e.telemetry_source, kept, false, summary.as_ref());
                 if kept && !e.quiet {
