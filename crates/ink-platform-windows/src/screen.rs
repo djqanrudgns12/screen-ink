@@ -412,14 +412,16 @@ pub fn local_time() -> ink_domain::naming::NameContext {
 
 /// 스크롤 캡처 대상: 포인터 아래 최상위 창. 투명 오버레이(WS_EX_TRANSPARENT·알파 0)는 건너뛰고,
 /// 우리 앱 창(섬·핀 등)·셸(작업 표시줄·바탕 화면)·최소화·응답 없음 창은 굴리지 않는다.
-fn scroll_target_root(p: PhysPoint) -> Result<HWND, String> {
+fn scroll_target_root(p: PhysPoint) -> Result<(HWND, bool), String> {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetTopWindow, GetWindow, WindowFromPoint, GA_ROOT, GW_HWNDNEXT};
 
     // SAFETY: 좌표·Z-순서로 창 핸들을 조회하고 그 창의 스타일·경계·프로세스 id만 읽는다.
-    let (root, pid, minimized, hung) = unsafe {
+    let (root, redirected, minimized, hung) = unsafe {
         let is_pass_through = |h: HWND| -> bool {
-            if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || cloaked(h) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == GetCurrentProcessId() || IsWindowVisible(h) == 0 || IsIconic(h) != 0 || cloaked(h) {
                 return true;
             }
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
@@ -457,14 +459,8 @@ fn scroll_target_root(p: PhysPoint) -> Result<HWND, String> {
         if root.is_null() {
             return Err("no window under the pointer".into());
         }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(root, &mut pid);
-        (root, pid, IsIconic(root) != 0, IsHungAppWindow(root) != 0)
+        (root, root != initial, IsIconic(root) != 0, IsHungAppWindow(root) != 0)
     };
-    // SAFETY: 현재 프로세스 id 조회.
-    if pid == unsafe { GetCurrentProcessId() } {
-        return Err("scroll target is our own window".into());
-    }
     if matches!(class_name(root).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW") {
         return Err("scroll target is the shell".into());
     }
@@ -474,7 +470,7 @@ fn scroll_target_root(p: PhysPoint) -> Result<HWND, String> {
     if hung {
         return Err("scroll target is unresponsive".into());
     }
-    Ok(root)
+    Ok((root, redirected))
 }
 
 /// `prepare_scroll_target` 시점에 확정한 커서 아래 최상위 창 핸들(0이면 미준비).
@@ -553,7 +549,7 @@ impl MonitorProbe for WindowsScreen {
         use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
         SCROLL_TARGET_HWND.store(0, Ordering::Release);
-        let root = scroll_target_root(cursor_pos())?;
+        let (root, _) = scroll_target_root(cursor_pos())?;
         // 활성화는 시도하되 전경 잠금 등으로 거절되어도 실패로 끝내지 않는다 — Windows 10/11 기본값은 비활성 창도 커서 아래면 휠을 받는다.
         // SAFETY: 전경 창 핸들 조회만 한다.
         if unsafe { GetForegroundWindow() } != root {
@@ -570,13 +566,35 @@ impl MonitorProbe for WindowsScreen {
         use windows_sys::Win32::UI::WindowsAndMessaging::WHEEL_DELTA;
 
         let expected = SCROLL_TARGET_HWND.load(Ordering::Acquire);
-        let root = scroll_target_root(cursor_pos())?;
+        let cursor = cursor_pos();
+        let (root, redirected) = scroll_target_root(cursor)?;
         verify_scroll_target(expected, root as isize)?;
         // SAFETY: Win32 키 상태는 조회만 하고 입력 구조체는 호출이 끝날 때까지 살아 있다.
         unsafe {
             // 보조 키를 누른 채 휠을 보내면 확대·가로 스크롤이 된다 — 이번 단계만 건너뛴다(완료 단축키를 누르는 중일 수 있음).
             if [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&key| GetAsyncKeyState(i32::from(key)) < 0) {
                 return Ok(false);
+            }
+            if redirected {
+                // SendInput은 위에 있는 핀이 받는다. 실제 대상의 커서 아래 자식 창에 휠을 전달한다.
+                use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    ChildWindowFromPointEx, PostMessageW, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, WM_MOUSEWHEEL,
+                };
+                let mut recipient = root;
+                for _ in 0..32 {
+                    let mut point = POINT { x: cursor.x, y: cursor.y };
+                    if ScreenToClient(recipient, &mut point) == 0 { break; }
+                    let child = ChildWindowFromPointEx(recipient, point, CWP_SKIPDISABLED | CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+                    if child.is_null() || child == recipient { break; }
+                    recipient = child;
+                }
+                let position = (cursor.x as u16 as u32) | ((cursor.y as u16 as u32) << 16);
+                let delta = (-(WHEEL_DELTA as i32) as u16 as usize) << 16;
+                if PostMessageW(recipient, WM_MOUSEWHEEL, delta, position as isize) == 0 {
+                    return Err("scroll input was rejected".into());
+                }
+                return Ok(true);
             }
             let mut input: INPUT = std::mem::zeroed();
             input.r#type = INPUT_MOUSE;
