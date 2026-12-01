@@ -12,7 +12,8 @@
     "build": "npm run build -w @screen-ink/app",
     "check:dist": "node scripts/check-dist.mjs",
     "tauri": "node scripts/tauri.mjs",
-    "test": "node --test \"scripts/*.test.mjs\" \"scripts/lib/*.test.mjs\" && npm run test --workspaces --if-present",
+    "test": "node --test \"scripts/*.test.mjs\" \"scripts/lib/*.test.mjs\" && npm run test --workspaces --if-present && npm run test:ct",
+    "test:ct": "npm run test:ct -w @screen-ink/ui",
     "check": "npm run check --workspaces --if-present",
     "ui:dev": "npm run dev -w @screen-ink/ui",
     "e2e": "playwright test",
@@ -32,6 +33,10 @@
     "node": ">=22"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1"
+    "@playwright/test": "1.64.1",
+    "@testing-library/svelte": "^5.4.2",
+    "@testing-library/user-event": "^14.6.13",
+    "happy-dom": "^21.0.4",
+    "vitest": "^5.1.2"
   }
 }

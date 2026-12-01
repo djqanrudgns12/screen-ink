@@ -13,7 +13,8 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --threshold warning",
-    "test": "node --test \"src/lib/**/*.test.js\"",
+    "test": "node src/test/run-node-tests.mjs",
+    "test:ct": "vitest run",
     "bench": "node src/lib/ink/inkEngine.bench.js"
   },
   "dependencies": {

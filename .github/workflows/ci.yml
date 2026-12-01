@@ -91,6 +91,7 @@ jobs:
       - run: npm ci
       - run: npm run i18n:check
       - run: npm test
+      - run: npm run test:ct -w @screen-ink/ui
       - run: npm run check
       - run: npm run build
       - name: 운영 번들 검사
