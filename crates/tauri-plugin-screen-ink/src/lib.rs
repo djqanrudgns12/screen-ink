@@ -10,7 +10,29 @@
 
 #[cfg(all(feature = "store-build", feature = "exe-updater"))]
 compile_error!("store-build and exe-updater features cannot be enabled together");
+#[cfg(all(feature = "store-build", feature = "qa-harness"))]
+compile_error!("store-build and qa-harness features cannot be enabled together");
 
+#[cfg(feature = "perf-trace")]
+macro_rules! perf_emit {
+    ($event:expr, $target:expr, json: $payload:expr) => {
+        crate::perf::ipc::record($event, $target, crate::perf::ipc::json_bytes($payload));
+    };
+    ($event:expr, $target:expr, $bytes:expr) => {
+        crate::perf::ipc::record($event, $target, $bytes);
+    };
+}
+
+#[cfg(not(feature = "perf-trace"))]
+macro_rules! perf_emit {
+    ($event:expr, $target:expr, json: $payload:expr) => {};
+    ($event:expr, $target:expr, $bytes:expr) => {};
+}
+
+#[cfg(any(feature = "perf-trace", test))]
+mod perf;
+#[cfg(any(feature = "qa-harness", test))]
+mod qa;
 mod adapters;
 mod chrome;
 mod island_hit;
@@ -79,7 +101,9 @@ use ink_domain::shortcuts::Platform;
 use serde_json::Value;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
+#[cfg(not(feature = "perf-trace"))]
+use std::sync::MutexGuard;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
@@ -144,8 +168,22 @@ pub(crate) const EVT_WIZARD_REPLAY: &str = "screen-ink://wizard-replay";
 /// 관리 상태: 서비스 하나.
 pub struct Ink(pub(crate) Mutex<InkService>);
 
+#[cfg(feature = "perf-trace")]
+pub(crate) type InkGuard<'a> = perf::lock::TrackedGuard<'a, InkService>;
+#[cfg(not(feature = "perf-trace"))]
+pub(crate) type InkGuard<'a> = MutexGuard<'a, InkService>;
+
 impl Ink {
-    pub(crate) fn lock(&self) -> MutexGuard<'_, InkService> {
+    #[cfg(feature = "perf-trace")]
+    #[track_caller]
+    pub(crate) fn lock(&self) -> InkGuard<'_> {
+        let loc = std::panic::Location::caller();
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        perf::lock::TrackedGuard::new(guard, loc)
+    }
+
+    #[cfg(not(feature = "perf-trace"))]
+    pub(crate) fn lock(&self) -> InkGuard<'_> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

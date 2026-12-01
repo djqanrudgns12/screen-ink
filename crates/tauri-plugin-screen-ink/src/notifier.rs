@@ -61,6 +61,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         overlay::defer(&self.app, move |_| {
             pin_toolbar::on_mode_changed(&app_mode, next_mode);
         });
+        perf_emit!(EVT_STATE, "*", json: state);
         let _ = self.app.emit(EVT_STATE, state);
         update::on_mode_idle(&self.app, state.mode == ink_domain::mode::Mode::Idle);
         let dark = chrome::resolve_dark(&state.theme);
@@ -182,6 +183,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         if event.button.as_ref().is_some_and(|b| b.action == ink_app::capture::ACTION_CAPTURE_RESTORE) {
             release_discarded_capture_later(&self.app);
         }
+        perf_emit!(EVT_ISLAND, "*", json: event);
         let _ = self.app.emit(EVT_ISLAND, event);
     }
 
@@ -229,6 +231,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             send
         };
         if emit_island {
+            perf_emit!(EVT_CAPTURE, ISLAND, json: view);
             let _ = self.app.emit_to(ISLAND, EVT_CAPTURE, view);
         }
 
@@ -257,7 +260,9 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         for mon_id in targets {
             let sent_via_ch = channels.as_ref().is_some_and(|ch| ch.send_view(mon_id, view));
             if !sent_via_ch {
-                let _ = self.app.emit_to(overlay::label(mon_id), EVT_CAPTURE, view);
+                let target_label = overlay::label(mon_id);
+                perf_emit!(EVT_CAPTURE, &target_label, json: view);
+                let _ = self.app.emit_to(target_label, EVT_CAPTURE, view);
             }
         }
     }
@@ -293,11 +298,14 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 
     fn draw(&self, session: &ink_app::DrawSession) {
+        perf_emit!(EVT_DRAW, "*", json: session);
         let _ = self.app.emit(EVT_DRAW, session);
     }
 
     fn draw_command(&self, session: u64, command: &str) {
-        let _ = self.app.emit(EVT_DRAW_COMMAND, serde_json::json!({ "session": session, "command": command }));
+        let payload = serde_json::json!({ "session": session, "command": command });
+        perf_emit!(EVT_DRAW_COMMAND, "*", json: &payload);
+        let _ = self.app.emit(EVT_DRAW_COMMAND, payload);
     }
 
     fn zoom(&self, state: Option<&ink_app::LiveZoomState>) {

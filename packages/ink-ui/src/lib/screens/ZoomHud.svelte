@@ -34,8 +34,51 @@
     };
     syncViewport();
     window.addEventListener('resize', syncViewport);
+    let perfRafId = 0;
+    /** @type {number | null} */
+    let perfPendingT = null;
+    /** @type {number[]} */
+    const perfSamples = [];
+    /** @type {ReturnType<typeof setInterval> | null} */
+    let perfTimer = null;
+
+    const flushZoomPerf = () => {
+      if (perfSamples.length === 0) return;
+      const sorted = perfSamples.slice().sort((a, b) => a - b);
+      perfSamples.length = 0;
+      const n = sorted.length;
+      const p50 = sorted[Math.min(n - 1, Math.floor((n - 1) * 0.5))];
+      const p95 = sorted[Math.min(n - 1, Math.ceil(n * 0.95) - 1)];
+      const max = sorted[n - 1];
+      const msg = `perf: zoom-hud n=${n} p50_ms=${p50.toFixed(2)} p95_ms=${p95.toFixed(2)} max_ms=${max.toFixed(2)}`;
+      client.uiLog?.('info', msg.slice(0, 400));
+    };
+
+    const recordZoomPerf = (perfT) => {
+      if (typeof perfT !== 'number' || !Number.isFinite(perfT)) return;
+      perfPendingT = perfT;
+      if (!perfTimer) {
+        perfTimer = setInterval(flushZoomPerf, 10_000);
+      }
+      if (!perfRafId) {
+        perfRafId = requestAnimationFrame(() => {
+          perfRafId = 0;
+          if (perfPendingT == null) return;
+          const sentT = perfPendingT;
+          perfPendingT = null;
+          const dt = performance.timeOrigin + performance.now() - sentT;
+          if (Number.isFinite(dt) && dt >= 0 && dt < 60_000) {
+            perfSamples.push(dt);
+          }
+        });
+      }
+    };
+
     const off = client.subscribe((e) => {
       const next = applyZoomEvent(zoom, e);
+      if (e.type === 'zoom' && e.zoom) {
+        recordZoomPerf(/** @type {any} */ (e.zoom).perfT);
+      }
       if (!next || normalizeCursorStyle(next.cursorStyle) !== 'pulse') {
         pulseActive = false;
       } else if (shouldTriggerZoomPulse(zoom, next)) {
@@ -46,6 +89,9 @@
     });
     return () => {
       window.removeEventListener('resize', syncViewport);
+      if (perfRafId) cancelAnimationFrame(perfRafId);
+      if (perfTimer) clearInterval(perfTimer);
+      flushZoomPerf();
       off();
     };
   });

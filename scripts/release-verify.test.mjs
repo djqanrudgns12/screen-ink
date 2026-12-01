@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { generateKeyPair, signData } from './lib/minisign.mjs';
-import { checkStorePe, checkTelemetryBinary, parseZipEntries, verifyLocalStage } from './release-verify.mjs';
+import { checkReleaseBinary, checkStorePe, checkTelemetryBinary, parseZipEntries, verifyLocalStage } from './release-verify.mjs';
 import { generateWinExeFeed } from './sign-release-feeds.mjs';
 
 function makeMinimalZip(entries) {
@@ -319,6 +319,57 @@ test('release-verify: expires_at NaN·SHA256SUMS 누락·--require-mac 정합성
     fs.writeFileSync(feedPath, badBytes);
     fs.writeFileSync(sigPath, signData(badBytes, kp.secretPayload, 'shookshok|win|feed|2|1.0.1'), 'utf8');
     assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /만료/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('release-verify: perf-trace 및 qa-harness 금지 문자열을 Store PE·일반 릴리스·스테이징에서 차단한다', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-qa-guard-'));
+  try {
+    const endpoint = 'https://telemetry.ssamuniverse.com/v1/batch';
+    const cleanBin = path.join(tmp, 'clean.exe');
+    fs.writeFileSync(cleanBin, makeFakePe(endpoint));
+    assert.equal(checkReleaseBinary(cleanBin).ok, true);
+    assert.equal(checkStorePe(cleanBin).ok, true);
+    assert.equal(checkTelemetryBinary(cleanBin).ok, true);
+
+    for (const needle of ['SCREEN_INK_QA_ADDR', 'SCREEN_INK_QA_TOKEN', 'perf: lock']) {
+      const dirtyUtf8 = path.join(tmp, `dirty-utf8-${needle.replace(/[^a-z0-9]/gi, '_')}.exe`);
+      fs.writeFileSync(dirtyUtf8, makeFakePe(`${endpoint} ${needle}`));
+      assert.throws(() => checkStorePe(dirtyUtf8), /Store 격리 위반/);
+      assert.throws(() => checkTelemetryBinary(dirtyUtf8), /금지 계측\/QA 문자열/);
+      assert.throws(() => checkReleaseBinary(dirtyUtf8), /금지 계측\/QA 문자열/);
+
+      const dirtyUtf16 = path.join(tmp, `dirty-utf16-${needle.replace(/[^a-z0-9]/gi, '_')}.exe`);
+      fs.writeFileSync(dirtyUtf16, Buffer.concat([makeFakePe(endpoint), Buffer.from(needle, 'utf16le')]));
+      assert.throws(() => checkReleaseBinary(dirtyUtf16), /금지 계측\/QA 문자열/);
+    }
+
+    // verifyLocalStage 내 포터블 Shookshok.exe 혼입 차단 확인
+    const nsis = path.join(tmp, 'Shookshok_1.0.1_x64-setup.exe');
+    const portable = path.join(tmp, 'Shookshok_1.0.1_x64-portable.zip');
+    fs.writeFileSync(nsis, makeFakePe('clean-nsis'));
+    fs.writeFileSync(
+      portable,
+      makeMinimalZip([
+        ['Shookshok.exe', makeFakePe('perf: lock leaked')],
+        ['Shookshok.portable', Buffer.alloc(0)],
+        ['LICENSE', Buffer.from('MIT')],
+      ]),
+    );
+    const kp = generateKeyPair('qa-guard');
+    const pubkeys = [{ name: 'TEST', keyId: kp.keyId, publicKeyBase64: kp.publicKeyBase64 }];
+    generateWinExeFeed({
+      version: '1.0.1',
+      releaseSeq: 2,
+      nsisPath: nsis,
+      portablePath: portable,
+      outDir: tmp,
+      privateKeyInput: kp.secretPayload,
+      pubkeys,
+    });
+    assert.throws(() => verifyLocalStage({ dir: tmp, tag: 'v1.0.1', pubkeys }), /금지 계측\/QA 문자열/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
