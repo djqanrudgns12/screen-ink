@@ -165,7 +165,7 @@ pub struct PendingSettingUpdate {
 }
 
 pub enum SettingUpdateStep {
-    Done(UpdateResult),
+    Done(Box<UpdateResult>),
     Pending(PendingSettingUpdate),
 }
 
@@ -176,7 +176,7 @@ pub struct PendingUndo {
 }
 
 pub enum UndoStep {
-    Done(UpdateResult),
+    Done(Box<UpdateResult>),
     Pending(PendingUndo),
 }
 
@@ -186,7 +186,7 @@ pub struct PendingResetAll {
 }
 
 pub enum ResetAllStep {
-    Done(InkState),
+    Done(Box<InkState>),
     Pending(PendingResetAll),
 }
 
@@ -196,7 +196,7 @@ pub struct PendingApplyImport {
 }
 
 pub enum ApplyImportStep {
-    Done(UpdateResult),
+    Done(Box<UpdateResult>),
     Pending(PendingApplyImport),
 }
 
@@ -220,7 +220,7 @@ pub struct PendingResetShortcutGroup {
 }
 
 pub enum ResetShortcutGroupStep {
-    Done(InkState),
+    Done(Box<InkState>),
     Pending(PendingResetShortcutGroup),
 }
 
@@ -1399,13 +1399,13 @@ impl InkService {
                     self.tp("island.settings.shortcutsRestoredPartial", failed as u64),
                 ));
             }
-            return ResetShortcutGroupStep::Done(self.emit_and_return_state());
+            return ResetShortcutGroupStep::Done(Box::new(self.emit_and_return_state()));
         }
         self.settings_revision += 1;
         let rev = self.settings_revision;
         let pending = PendingResetShortcutGroup { done, failed, rev };
         if self.readonly {
-            return ResetShortcutGroupStep::Done(self.finish_reset_shortcut_group(pending, Ok(())));
+            return ResetShortcutGroupStep::Done(Box::new(self.finish_reset_shortcut_group(pending, Ok(()))));
         }
         self.ports
             .store
@@ -2151,19 +2151,19 @@ impl InkService {
         let prev = match self.settings.set_for(path, value, self.platform, lang) {
             Ok(prev) => prev,
             Err(e) => {
-                return SettingUpdateStep::Done(UpdateResult {
+                return SettingUpdateStep::Done(Box::new(UpdateResult {
                     ok: false,
                     error: Some(e.message(lang)),
                     state: self.state(),
-                });
+                }));
             }
         };
         if prev == *self.settings.get(path).unwrap_or(&Value::Null) {
-            return SettingUpdateStep::Done(UpdateResult {
+            return SettingUpdateStep::Done(Box::new(UpdateResult {
                 ok: true,
                 error: None,
                 state: self.state(),
-            });
+            }));
         }
         self.settings_revision += 1;
         let rev = self.settings_revision;
@@ -2174,7 +2174,7 @@ impl InkService {
             rev,
         };
         if self.readonly {
-            return SettingUpdateStep::Done(self.finish_update_setting(pending, Ok(())));
+            return SettingUpdateStep::Done(Box::new(self.finish_update_setting(pending, Ok(()))));
         }
         self.ports
             .store
@@ -2266,11 +2266,11 @@ impl InkService {
     /// 1단계(잠금 안): 실행 취소를 메모리에 적용하고 워커 저장을 예약한다.
     pub fn begin_undo_with_ack(&mut self, ack: StoreAck) -> UndoStep {
         let Some(entry) = self.history.pop() else {
-            return UndoStep::Done(UpdateResult {
+            return UndoStep::Done(Box::new(UpdateResult {
                 ok: false,
                 error: None,
                 state: self.state(),
-            });
+            }));
         };
         let prev_snapshot = self.settings.clone();
         self.revert(entry.clone());
@@ -2283,7 +2283,7 @@ impl InkService {
             rev,
         };
         if self.readonly {
-            return UndoStep::Done(self.finish_undo(pending, Ok(())));
+            return UndoStep::Done(Box::new(self.finish_undo(pending, Ok(()))));
         }
         self.ports
             .store
@@ -2446,11 +2446,11 @@ impl InkService {
         let (mut next, _) = match self.read_import(file) {
             Ok(x) => x,
             Err(e) => {
-                return ApplyImportStep::Done(UpdateResult {
+                return ApplyImportStep::Done(Box::new(UpdateResult {
                     ok: false,
                     error: Some(e),
                     state: self.state(),
-                });
+                }));
             }
         };
         next.preserve_internal_runtime_from(&self.settings);
@@ -2460,7 +2460,7 @@ impl InkService {
         self.bump_all_setting_key_revs(rev);
         let pending = PendingApplyImport { prev_settings, rev };
         if self.readonly {
-            return ApplyImportStep::Done(self.finish_apply_import(pending, Ok(())));
+            return ApplyImportStep::Done(Box::new(self.finish_apply_import(pending, Ok(()))));
         }
         self.ports
             .store
@@ -2555,7 +2555,7 @@ impl InkService {
         self.bump_all_setting_key_revs(rev);
         let pending = PendingResetAll { prev_settings, rev };
         if self.readonly {
-            return ResetAllStep::Done(self.finish_reset_all(pending, Ok(())));
+            return ResetAllStep::Done(Box::new(self.finish_reset_all(pending, Ok(()))));
         }
         self.ports
             .store

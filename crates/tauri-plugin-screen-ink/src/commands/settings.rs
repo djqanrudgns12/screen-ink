@@ -159,7 +159,7 @@ pub(crate) async fn update_setting_async<R: Runtime>(app: &AppHandle<R>, path: S
     let (mut r, after) = match step {
         SettingUpdateStep::Done(r) => {
             let after = on_main_thread(app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
-            (r, after)
+            (*r, after)
         }
         SettingUpdateStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
@@ -218,7 +218,7 @@ pub async fn reset_shortcut_group<R: Runtime>(app: AppHandle<R>, group: String) 
     })
     .await?;
     match step {
-        ResetShortcutGroupStep::Done(s) => Ok(s),
+        ResetShortcutGroupStep::Done(s) => Ok(*s),
         ResetShortcutGroupStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
             on_main_thread(&app, move |h| h.state::<Ink>().lock().finish_reset_shortcut_group(pending, write_res)).await
@@ -241,7 +241,7 @@ pub(crate) async fn undo_async<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateR
     let (mut r, after) = match step {
         UndoStep::Done(r) => {
             let after = on_main_thread(app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
-            (r, after)
+            (*r, after)
         }
         UndoStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
@@ -330,7 +330,7 @@ pub async fn reset_all<R: Runtime>(app: AppHandle<R>) -> Result<InkState, String
     let (mut state, after) = match step {
         ResetAllStep::Done(state) => {
             let after = on_main_thread(&app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
-            (state, after)
+            (*state, after)
         }
         ResetAllStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;
@@ -531,7 +531,7 @@ pub async fn apply_import<R: Runtime>(app: AppHandle<R>, path: String) -> Result
     let (mut r, after) = match step {
         ApplyImportStep::Done(r) => {
             let after = on_main_thread(&app, |h| RuntimeSideEffects::from_service(&h.state::<Ink>().lock())).await?;
-            (r, after)
+            (*r, after)
         }
         ApplyImportStep::Pending(pending) => {
             let write_res = wait_store_ack(rx).await;

@@ -85,7 +85,7 @@ fn twenty_setting_updates_with_injected_failure_and_immediate_shutdown_reload() 
             }),
         );
         let res = match step {
-            SettingUpdateStep::Done(r) => r,
+            SettingUpdateStep::Done(r) => *r,
             SettingUpdateStep::Pending(pending) => {
                 let ack = rx.recv().unwrap();
                 svc2.finish_update_setting(pending, ack)
