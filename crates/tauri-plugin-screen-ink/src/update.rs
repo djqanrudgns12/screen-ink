@@ -566,13 +566,24 @@ fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) -> b
     true
 }
 
+fn hide_update_webview<R: Runtime>(w: &tauri::WebviewWindow<R>) {
+    let _ = w.hide();
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        // 자동 팝업(`focus == false`)은 `tao`의 `WindowFlags::VISIBLE`을 갱신하지 않는
+        // Win32 `SetWindowPos(SWP_SHOWWINDOW | SWP_NOACTIVATE)`로 표시되므로,
+        // `w.hide()`가 `diff == empty`로 조기 반환되더라도 확실히 숨기도록 Win32 `SW_HIDE`를 함께 호출한다.
+        ink_platform_windows::events::set_window_shown(hwnd.0 as isize, false);
+    }
+}
+
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 pub(super) fn hide_window_only<R: Runtime>(app: &AppHandle<R>) {
     ACTIVE_SHOW_TICKET.store(0, Ordering::Release);
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = h.get_webview_window(UPDATE) {
-            let _ = w.hide();
+            hide_update_webview(&w);
         }
     });
 }
@@ -593,7 +604,7 @@ pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = h.get_webview_window(UPDATE) {
-            let _ = w.hide();
+            hide_update_webview(&w);
         }
     });
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
