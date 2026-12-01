@@ -496,3 +496,66 @@ test('캡처 내보내기에서도 배지·외곽선·정렬 텍스트 스타일
   assert.equal(fills[1][2], 90, '오른쪽 정렬 기준 x = 10 + 80');
 });
 
+test('N-06: exportAnnotation은 대형 캡처의 작은 주석에서 4K 전체 대신 dirty 캔버스만 사용해 동일 RGBA를 반환한다', () => {
+  const strokeItem = withBBox({
+    id: 's-small',
+    kind: 'stroke',
+    tool: 'pen',
+    color: 'R',
+    width: 4,
+    opacity: 1,
+    dashed: false,
+    points: [
+      { x: 100, y: 120, p: 0.5, t: 0 },
+      { x: 180, y: 160, p: 0.5, t: 10 },
+    ],
+  });
+
+  /** @type {Array<[number, number]>} */
+  const allocSizes = [];
+  const fullW = 1000;
+  const fullH = 800;
+  const createCanvas = (/** @type {number} */ w, /** @type {number} */ h) => {
+    allocSizes.push([w, h]);
+    const r = recorder();
+    // getImageData는 비어 있지 않은 마커 바이트로 채워 행 복사 정확성 검증
+    r.ctx.getImageData = (_x, _y, gw, gh) => {
+      const data = new Uint8ClampedArray(gw * gh * 4);
+      for (let row = 0; row < gh; row++) {
+        for (let col = 0; col < gw; col++) {
+          const i = (row * gw + col) * 4;
+          data[i] = 200;
+          data[i + 3] = 255;
+        }
+      }
+      return { data, width: gw, height: gh };
+    };
+    return { width: w, height: h, getContext: () => r.ctx };
+  };
+
+  // 비모자이크 항목 없음 -> createCanvas 0회
+  const mosaicOnly = exportAnnotation(
+    [withBBox({ id: 'm-only', kind: 'mosaic', x: 10, y: 10, w: 30, h: 30, blockSize: 10 })],
+    { anchor: { x: 0, y: 0 }, rect: { x: 0, y: 0, w: fullW, h: fullH }, scale: 1, createCanvas },
+  );
+  assert.equal(allocSizes.length, 0);
+  assert.equal(mosaicOnly.rgba, null);
+  assert.equal(mosaicOnly.mosaics.length, 1);
+
+  // 작은 주석 1건 -> 1000×800이 아닌 훨씬 작은 dirty 캔버스 할당 + 출력 크기는 1000×800×4 유지
+  const out = exportAnnotation([strokeItem], {
+    anchor: { x: 0, y: 0 },
+    rect: { x: 0, y: 0, w: fullW, h: fullH },
+    scale: 1,
+    createCanvas,
+  });
+  assert.equal(allocSizes.length, 1);
+  assert.ok(allocSizes[0][0] < 400 && allocSizes[0][1] < 400, `소형 dirty 캔버스 할당 기대, 실제=${allocSizes[0]}`);
+  assert.equal(out.w, fullW);
+  assert.equal(out.h, fullH);
+  assert.equal(out.rgba?.length, fullW * fullH * 4);
+  // 범위 밖 (0, 0)은 투명, dirty 영역 중심 (140, 140)은 불투명 복사됨
+  assert.equal(out.rgba[3], 0);
+  assert.equal(out.rgba[(140 * fullW + 140) * 4 + 3], 255);
+});
+

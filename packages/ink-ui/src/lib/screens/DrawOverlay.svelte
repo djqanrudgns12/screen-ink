@@ -12,7 +12,7 @@
   import MiniMap from '../components/MiniMap.svelte';
   import { syncLang } from '../i18n/index.svelte.js';
   import { InkEngine, documentOptionsFromSession } from '../ink/inkEngine.js';
-  import { renderDocument } from '../ink/canvasRender.js';
+  import { exportDrawDocumentRgba } from '../ink/canvasRender.js';
   import { ensureBoardAssetsLoaded } from '../ink/boardSurface.js';
   import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId, updateRecentBoardTemplates } from '../ink/boardTemplates.js';
   import {
@@ -747,27 +747,20 @@
       }
       if (action === 'copy' && seq !== latestCopySeq) return;
 
-      /** @type {OffscreenCanvas | HTMLCanvasElement} */
-      const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-      const ctx = /** @type {any} */ (canvas.getContext('2d', { willReadFrequently: true }));
-      if (!ctx) return;
       let pixels;
       try {
         /** @param {number} mw @param {number} mh */
         const createCanvas = (mw, mh) =>
           typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
-        renderDocument(ctx, snapDoc, {
+        pixels = exportDrawDocumentRgba(snapDoc, {
           image: bgImage,
           createCanvas,
           minimalSafeOnly: !engine.config.autoInkColor,
         });
-        pixels = ctx.getImageData(0, 0, w, h).data;
+        if (!pixels) return;
       } catch {
         console.warn('판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
         return;
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
       }
       if (action === 'copy' && seq !== latestCopySeq) return;
       const exportRes = await client.drawExport(action, pixels, {

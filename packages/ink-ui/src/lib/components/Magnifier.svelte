@@ -43,6 +43,8 @@
   let patchCanvas = null;
   /** @type {CanvasRenderingContext2D | null} */
   let patchCtx = null;
+  /** @type {ImageData | null} */
+  let patchImgData = null;
 
   let hexLabel = $derived(formatHex(rgb));
   let colorText = $derived(formatColor(rgb, format));
@@ -52,7 +54,7 @@
     if (!canvas || typeof document === 'undefined') return;
     if (lensCtxOwner !== canvas) {
       lensCtxOwner = canvas;
-      lensCtx = canvas.getContext('2d', { willReadFrequently: true });
+      lensCtx = canvas.getContext('2d');
     }
     const ctx = lensCtx;
     if (!ctx) return;
@@ -78,6 +80,7 @@
       return;
     }
 
+    void sampleRev;
     const currentPatch = patch;
     if (!currentPatch || currentPatch.width <= 0 || currentPatch.height <= 0) return;
 
@@ -86,12 +89,15 @@
       patchCanvas.width = currentPatch.width;
       patchCanvas.height = currentPatch.height;
       patchCtx = patchCanvas.getContext('2d');
+      patchImgData = null;
     }
     if (!patchCtx) return;
 
-    const imgData = patchCtx.createImageData(currentPatch.width, currentPatch.height);
-    imgData.data.set(currentPatch.data);
-    patchCtx.putImageData(imgData, 0, 0);
+    if (!patchImgData || patchImgData.width !== currentPatch.width || patchImgData.height !== currentPatch.height) {
+      patchImgData = patchCtx.createImageData(currentPatch.width, currentPatch.height);
+    }
+    patchImgData.data.set(currentPatch.data);
+    patchCtx.putImageData(patchImgData, 0, 0);
 
     ctx.clearRect(0, 0, MAGNIFIER_LENS.width, MAGNIFIER_LENS.height);
     ctx.imageSmoothingEnabled = false;
@@ -105,6 +111,7 @@
   });
 
   onDestroy(() => {
+    patchImgData = null;
     if (patchCanvas) {
       patchCanvas.width = 0;
       patchCanvas.height = 0;

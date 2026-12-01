@@ -657,3 +657,78 @@ test('A-10: drawMosaic은 raw-bgra 이미지에서 전체 toCanvasSource 대신 
   assert.equal(smallRec.calls('drawImage')[0][1], regCanvas);
   assert.equal(outRec.calls('drawImage').length, 1);
 });
+
+test('N-06: exportDrawDocumentRgba는 frame+raw-bgra 내보내기에서 4K 전체 캔버스 getImageData 없이 RGBA 버퍼를 생성한다', async () => {
+  const mod = await import('./canvasRender.js');
+  assert.equal(typeof mod.exportDrawDocumentRgba, 'function');
+
+  const w = 1000;
+  const h = 600;
+  const bgra = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    bgra[i] = 50; // B
+    bgra[i + 1] = 100; // G
+    bgra[i + 2] = 150; // R
+    bgra[i + 3] = 0;
+  }
+  const { createRawBgraImage } = await import('../../../../ink-client/src/drawFrame.js');
+  const rawImg = createRawBgraImage(bgra, w, h);
+
+  /** @type {Array<[number, number]>} */
+  const allocSizes = [];
+  const createCanvas = (/** @type {number} */ cw, /** @type {number} */ ch) => {
+    allocSizes.push([cw, ch]);
+    const sub = recorder();
+    sub.ctx.getImageData = (_x, _y, gw, gh) => ({ data: new Uint8ClampedArray(gw * gh * 4), width: gw, height: gh });
+    return { width: cw, height: ch, getContext: () => sub.ctx };
+  };
+
+  // 1) 빈 문서: 캔버스 0개 할당, 배경 RGB 직접 스왑
+  const emptyDoc = {
+    schemaVersion: 1,
+    id: 'e1',
+    mode: /** @type {const} */ ('draw'),
+    monitorId: 0,
+    layoutFingerprint: '',
+    docSize: { w, h },
+    physSize: { w, h },
+    scale: 1,
+    frameId: null,
+    background: /** @type {const} */ ('frame'),
+    pages: [{ id: 'p0', background: /** @type {const} */ ('frame'), items: [] }],
+    activePage: 0,
+    view: { s: 1, tx: 0, ty: 0 },
+  };
+  const emptyRgba = mod.exportDrawDocumentRgba(emptyDoc, { image: /** @type {any} */ (rawImg), createCanvas });
+  assert.equal(allocSizes.length, 0);
+  assert.deepEqual(Array.from(emptyRgba?.slice(0, 4) ?? []), [150, 100, 50, 255]);
+
+  // 2) 작은 획 1건: 전체 1000×600이 아닌 dirty bbox 캔버스만 할당
+  const smallDoc = {
+    ...emptyDoc,
+    pages: [
+      {
+        id: 'p0',
+        background: /** @type {const} */ ('frame'),
+        items: [
+          withBBox({
+            id: 's1',
+            kind: 'stroke',
+            tool: 'pen',
+            color: 'R',
+            width: 4,
+            opacity: 1,
+            dashed: false,
+            points: [
+              { x: 100, y: 100, p: 0.5, t: 0 },
+              { x: 160, y: 140, p: 0.5, t: 10 },
+            ],
+          }),
+        ],
+      },
+    ],
+  };
+  const smallRgba = mod.exportDrawDocumentRgba(smallDoc, { image: /** @type {any} */ (rawImg), createCanvas });
+  assert.ok(smallRgba && smallRgba.length === w * h * 4);
+  assert.ok(allocSizes.every(([cw, ch]) => cw < 400 && ch < 400), `소형 dirty 캔버스만 사용: ${JSON.stringify(allocSizes)}`);
+});

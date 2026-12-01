@@ -215,3 +215,36 @@ test('A-10: swapBgraToRgba32와 createRawBgraImage.toRegionCanvas는 지정 영�
   assert.deepEqual(createdSizes, [[2, 1]]);
   assert.deepEqual(Array.from(regionPixels ?? []), [66, 55, 44, 255, 99, 88, 77, 255]);
 });
+
+test('N-01·N-02: sampleBgraMagnifierPatch와 rawImg.samplePatch는 rawData에서 13×11 패치와 중심 RGB를 직접 읽는다', async () => {
+  const mod = await import('./drawFrame.js');
+  assert.equal(typeof mod.sampleBgraMagnifierPatch, 'function');
+
+  // 4×4 BGRA 버퍼 (픽셀 (x, y): B=10+x, G=20+y, R=100+x*10+y, A=0)
+  const w = 4;
+  const h = 4;
+  const bgra = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      bgra[i] = 10 + x;
+      bgra[i + 1] = 20 + y;
+      bgra[i + 2] = 100 + x * 10 + y;
+      bgra[i + 3] = 0;
+    }
+  }
+  const rawImg = /** @type {any} */ (mod.createRawBgraImage(bgra, w, h));
+  const outBuf = new Uint8ClampedArray(13 * 11 * 4);
+  outBuf.fill(99);
+  const rect = { sx: 0, sy: 0, sw: 4, sh: 4, dstCol: 6, dstRow: 5 };
+  const res = rawImg.samplePatch(1, 2, rect, 13, 11, outBuf);
+  assert.ok(res);
+  // 중심 (1,2): R=112, G=22, B=11
+  assert.deepEqual(res.rgb, [112, 22, 11]);
+  assert.equal(res.patch.data, outBuf, '전달된 버퍼를 재사용한다');
+  // 경계 밖 (0,0)은 0으로 지워진다
+  assert.deepEqual(Array.from(outBuf.slice(0, 4)), [0, 0, 0, 0]);
+  // (dstCol+1, dstRow+2) = (7, 7)은 이미지 (1, 2) 픽셀이어야 함
+  const centerOff = (7 * 13 + 7) * 4;
+  assert.deepEqual(Array.from(outBuf.slice(centerOff, centerOff + 4)), [112, 22, 11, 255]);
+});

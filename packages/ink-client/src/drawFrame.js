@@ -36,6 +36,61 @@ export function swapBgraToRgba32(src, dst, pixelCount, srcByteOffset = 0, dstByt
 }
 
 /**
+ * `raw-bgra` 프레임에서 확대경 패치(`cols × rows` RGBA)와 중심 RGB를 직접 샘플링한다(4K 전체 변환 0).
+ * @param {{ width: number, height: number, data: Uint8Array | null } | null | undefined} rawImage
+ * @param {number} px
+ * @param {number} py
+ * @param {{ sx: number, sy: number, sw: number, sh: number, dstCol: number, dstRow: number }} rect
+ * @param {number} [cols=13]
+ * @param {number} [rows=11]
+ * @param {Uint8ClampedArray | null} [outBuf]
+ * @returns {{ rgb: [number, number, number], patch: { width: number, height: number, data: Uint8ClampedArray } } | null}
+ */
+export function sampleBgraMagnifierPatch(rawImage, px, py, rect, cols = 13, rows = 11, outBuf = null) {
+  const src = rawImage?.data;
+  const w = Number(rawImage?.width ?? 0);
+  const h = Number(rawImage?.height ?? 0);
+  if (!src || !Number.isSafeInteger(w) || w <= 0 || !Number.isSafeInteger(h) || h <= 0) return null;
+  if (px < 0 || py < 0 || px >= w || py >= h) return null;
+  const needBytes = w * h * 4;
+  if (src.byteLength < needBytes) return null;
+
+  const bufLen = cols * rows * 4;
+  const buf = outBuf && outBuf.length >= bufLen ? outBuf : new Uint8ClampedArray(bufLen);
+  buf.fill(0);
+
+  const sx0 = Math.max(0, Math.floor(rect.sx));
+  const sy0 = Math.max(0, Math.floor(rect.sy));
+  const sw = Math.max(0, Math.min(w - sx0, Math.floor(rect.sw)));
+  const sh = Math.max(0, Math.min(h - sy0, Math.floor(rect.sh)));
+  const dstCol0 = Math.max(0, Math.floor(rect.dstCol));
+  const dstRow0 = Math.max(0, Math.floor(rect.dstRow));
+
+  for (let row = 0; row < sh; row++) {
+    const dy = dstRow0 + row;
+    if (dy >= rows) break;
+    const srcRowOff = (sy0 + row) * w * 4;
+    const dstRowOff = dy * cols * 4;
+    for (let col = 0; col < sw; col++) {
+      const dx = dstCol0 + col;
+      if (dx >= cols) break;
+      const si = srcRowOff + (sx0 + col) * 4;
+      const di = dstRowOff + dx * 4;
+      buf[di] = src[si + 2];
+      buf[di + 1] = src[si + 1];
+      buf[di + 2] = src[si];
+      buf[di + 3] = 255;
+    }
+  }
+
+  const ci = (py * w + px) * 4;
+  return {
+    rgb: [src[ci + 2], src[ci + 1], src[ci]],
+    patch: { width: cols, height: rows, data: buf },
+  };
+}
+
+/**
  * `bgra8` SharedBuffer 사본을 WebGL2 직행 업로드 및 지연 2D 폴백/내보내기 겸용 객체로 감싼다.
  * @param {Uint8Array} data
  * @param {number} width
@@ -124,6 +179,29 @@ export function createRawBgraImage(data, width, height) {
         return null;
       }
       return { canvas, x: x0, y: y0, w: rw, h: rh };
+    },
+    /**
+     * 중심 픽셀 RGB 및 확대경 패치(`cols × rows`)를 `rawData`에서 직접 샘플링한다.
+     * @param {number} px
+     * @param {number} py
+     * @param {{ sx: number, sy: number, sw: number, sh: number, dstCol: number, dstRow: number }} rect
+     * @param {number} [cols=13]
+     * @param {number} [rows=11]
+     * @param {Uint8ClampedArray | null} [outBuf]
+     */
+    samplePatch(px, py, rect, cols = 13, rows = 11, outBuf = null) {
+      return sampleBgraMagnifierPatch({ width, height, data: rawData }, px, py, rect, cols, rows, outBuf);
+    },
+    /**
+     * 전체 BGRA 원시 버퍼를 대상 RGBA 버퍼로 직접 스왑 기록한다.
+     * @param {Uint8Array | Uint8ClampedArray} dst
+     */
+    writeRgba(dst) {
+      if (!rawData || !Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) return false;
+      const n = width * height * 4;
+      if (rawData.byteLength < n || dst.byteLength < n) return false;
+      swapBgraToRgba32(rawData, dst, width * height);
+      return true;
     },
     close() {
       if (canvasCache) {

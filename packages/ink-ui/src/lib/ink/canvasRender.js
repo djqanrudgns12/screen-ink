@@ -1146,6 +1146,145 @@ export function renderDocument(ctx, doc, o = {}) {
 }
 
 /**
+ * N-06: 내보내기(`Ctrl+C`/`Ctrl+S`)용 물리 RGBA 바이트 생성.
+ * `background === 'frame'` + `raw-bgra` 원시 프레임이 동일 해상도일 때 배경은 `writeRgba`로 즉시 채우고,
+ * 항목이 비었으면 0 캔버스, 일부 영역에만 있으면 dirty bbox 소형 캔버스만 렌더링한다.
+ * @param {InkDocument} doc
+ * @param {{ image?: any, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean }} [o]
+ * @returns {Uint8ClampedArray | null}
+ */
+export function exportDrawDocumentRgba(doc, o = {}) {
+  const w = Math.max(0, Math.round(doc.physSize.w));
+  const h = Math.max(0, Math.round(doc.physSize.h));
+  if (w === 0 || h === 0) return null;
+  const page = doc.pages[o.pageIndex ?? doc.activePage];
+  const imgObj = /** @type {any} */ (o.image);
+  const kx = w / doc.docSize.w;
+  const ky = h / doc.docSize.h;
+  const factory =
+    o.createCanvas ??
+    ((mw, mh) => {
+      if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(mw, mh);
+      if (typeof document !== 'undefined') return Object.assign(document.createElement('canvas'), { width: mw, height: mh });
+      return null;
+    });
+
+  if (
+    page?.background === 'frame' &&
+    imgObj?.kind === 'raw-bgra' &&
+    imgObj.width === w &&
+    imgObj.height === h &&
+    imgObj.data instanceof Uint8Array &&
+    imgObj.data.byteLength >= w * h * 4
+  ) {
+    const out = new Uint8ClampedArray(w * h * 4);
+    if (typeof imgObj.writeRgba === 'function') {
+      imgObj.writeRgba(out);
+    } else {
+      const src = imgObj.data;
+      for (let i = 0; i < w * h * 4; i += 4) {
+        out[i] = src[i + 2];
+        out[i + 1] = src[i + 1];
+        out[i + 2] = src[i];
+        out[i + 3] = 255;
+      }
+    }
+    if (page.items.length === 0) return out;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const it of page.items) {
+      const bb = it.bbox ?? itemBBox(it);
+      if (!bb) continue;
+      const anyIt = /** @type {any} */ (it);
+      const docPad =
+        it.kind === 'text'
+          ? Math.max(12, (anyIt.fontSize ?? 20) * 0.6)
+          : it.kind === 'mosaic'
+            ? 2
+            : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
+      const x0 = (bb.x - docPad) * kx;
+      const y0 = (bb.y - docPad) * ky;
+      const x1 = (bb.x + bb.w + docPad) * kx;
+      const y1 = (bb.y + bb.h + docPad) * ky;
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    }
+    if (!Number.isFinite(minX)) return out;
+    const bx0 = Math.max(0, Math.floor(minX) - 4);
+    const by0 = Math.max(0, Math.floor(minY) - 4);
+    const bx1 = Math.min(w, Math.ceil(maxX) + 4);
+    const by1 = Math.min(h, Math.ceil(maxY) + 4);
+    const bw = bx1 - bx0;
+    const bh = by1 - by0;
+    if (bw <= 0 || bh <= 0) return out;
+
+    if (bw * bh <= w * h * 0.75) {
+      const small = factory(bw, bh);
+      const sctx = small?.getContext?.('2d', { willReadFrequently: true });
+      if (small && sctx) {
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        // out에서 해당 패치 배경을 복사해 형광펜 multiply와 모자이크 주변 경계가 정확히 일치하게 함
+        const rowBytes = bw * 4;
+        const srcStride = w * 4;
+        if (typeof sctx.createImageData === 'function' && typeof sctx.putImageData === 'function') {
+          const bgPatch = sctx.createImageData(bw, bh);
+          for (let r = 0; r < bh; r++) {
+            const off = (by0 + r) * srcStride + bx0 * 4;
+            bgPatch.data.set(out.subarray(off, off + rowBytes), r * rowBytes);
+          }
+          sctx.putImageData(bgPatch, 0, 0);
+        } else if (typeof ImageData === 'function' && typeof sctx.putImageData === 'function') {
+          const patchArr = new Uint8ClampedArray(bw * bh * 4);
+          for (let r = 0; r < bh; r++) {
+            const off = (by0 + r) * srcStride + bx0 * 4;
+            patchArr.set(out.subarray(off, off + rowBytes), r * rowBytes);
+          }
+          sctx.putImageData(new ImageData(patchArr, bw, bh), 0, 0);
+        }
+        renderItems(sctx, page.items, {
+          background: 'frame',
+          view: { s: 1, tx: -bx0 / kx, ty: -by0 / ky },
+          dpr: kx,
+          dprX: kx,
+          dprY: ky,
+          canvasW: bw,
+          canvasH: bh,
+          exporting: true,
+          composite: true,
+          image: imgObj,
+          imageScale: kx,
+          imageScaleX: kx,
+          imageScaleY: ky,
+          createCanvas: factory,
+          minimalSafeOnly: o.minimalSafeOnly,
+        });
+        const patch = sctx.getImageData(0, 0, bw, bh).data;
+        small.width = 0;
+        small.height = 0;
+        for (let r = 0; r < bh; r++) {
+          out.set(patch.subarray(r * rowBytes, (r + 1) * rowBytes), (by0 + r) * srcStride + bx0 * 4);
+        }
+        return out;
+      }
+    }
+  }
+
+  const canvas = factory(w, h);
+  const ctx = canvas?.getContext?.('2d', { willReadFrequently: true });
+  if (!canvas || !ctx) return null;
+  renderDocument(ctx, doc, { ...o, createCanvas: factory });
+  const data = ctx.getImageData(0, 0, w, h).data;
+  canvas.width = 0;
+  canvas.height = 0;
+  return data;
+}
+
+/**
  * 캔버스로 글자 상자 크기를 재는 함수(InkEngine.measureText에 넣는다).
  * @param {Ctx2D} ctx
  * @returns {(text: string, fontSize: number, fontFamily: string, fontWeight?: number) => { w: number, h: number }}
