@@ -802,3 +802,20 @@ fn 시작_마법사는_최초_설치만_자동_실행되고_업데이트_손상_
     let s_res_third = InkService::new(w_resume.ports(), Platform::Mac, "1.6.0");
     assert_eq!(s_res_third.startup_wizard_trigger(), StartupWizardTrigger::Silent);
 }
+
+#[test]
+fn 전역_단축키를_맞바꾼_묶음은_복원과_되돌리기에서_등록을_보존한다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    assert!(s.set_shortcut("region", "Alt+Q").ok);
+    assert!(s.set_shortcut("window", "F1").ok);
+    assert!(s.set_shortcut("region", "F2").ok);
+    let state = s.reset_shortcut_group("capture");
+    assert_eq!(row(&state, "region").combo, "F1");
+    assert_eq!(row(&state, "window").combo, "F2");
+    assert!(w.is_registered("F1") && w.is_registered("F2"));
+    assert!(s.undo().ok);
+    assert_eq!(s.settings().shortcut("region"), "F2");
+    assert_eq!(s.settings().shortcut("window"), "F1");
+    assert!(w.is_registered("F1") && w.is_registered("F2"));
+}

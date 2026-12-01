@@ -1127,27 +1127,46 @@ impl InkService {
                 }
             }
         }
-        let mut done = Vec::new();
-        for (slot, prev, def) in planned {
-            let live = slot.is_global() && (self.hotkeys_enabled || slot.id == PAUSE_SLOT);
-            let mut ok = true;
-            if live && !def.is_empty() {
-                match self.try_register(slot, &def) {
-                    Ok(accel) if self.capturing_keys => self.ports.hotkeys.unregister(&accel),
-                    Ok(accel) => {
-                        self.registered.insert(slot.id.clone(), accel);
-                    }
-                    Err(_) => ok = false,
+        // 설정에 계획을 먼저 반영해야 운영체제 등록 때도 같은 배정으로 충돌을 판정한다.
+        for (slot, _, def) in &planned {
+            self.settings.shortcuts.insert(slot.id.clone(), def.clone());
+        }
+        let mut reverted = BTreeSet::new();
+        for (slot, _, def) in &planned {
+            if self.register_slot(&slot.id, def).is_err() {
+                reverted.insert(slot.id.clone());
+            }
+        }
+        // 한 줄이 옛 키를 되찾으면 그 키에 의존한 다른 줄도 함께 되돌린다.
+        loop {
+            let mut changed = false;
+            for (slot, prev, _) in &planned {
+                if reverted.contains(&slot.id) {
+                    self.settings.shortcuts.insert(slot.id.clone(), prev.clone());
                 }
             }
-            if ok {
-                self.failures.remove(&slot.id);
-                self.offered.remove(&slot.id);
-                let _ = self.settings.set_shortcut(&slot.id, &def, self.platform);
-                done.push(Undo::Shortcut { id: slot.id.clone(), prev });
-            } else {
+            for (slot, _, def) in &planned {
+                if !reverted.contains(&slot.id) && self.analyze(slot, def).hard_block().is_some() {
+                    changed |= reverted.insert(slot.id.clone());
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for id in &reverted {
+            if let Some(accel) = self.registered.remove(id) {
+                self.ports.hotkeys.unregister(&accel);
+            }
+        }
+        let mut done = Vec::new();
+        for (slot, prev, _) in planned {
+            if reverted.contains(&slot.id) {
                 self.restore_shortcut(&slot.id, &prev);
                 failed += 1;
+            } else {
+                self.offered.remove(&slot.id);
+                done.push(Undo::Shortcut { id: slot.id.clone(), prev });
             }
         }
         if !done.is_empty() {
@@ -1927,6 +1946,14 @@ impl InkService {
                 self.refresh_cancel_esc_and_island();
             }
             Undo::Batch(list) => {
+                for entry in &list {
+                    if let Undo::Shortcut { id, prev } = entry {
+                        if let Some(accel) = self.registered.remove(id) {
+                            self.ports.hotkeys.unregister(&accel);
+                        }
+                        self.settings.shortcuts.insert(id.clone(), prev.clone());
+                    }
+                }
                 for e in list.into_iter().rev() {
                     self.revert(e);
                 }
