@@ -9,6 +9,14 @@ export const ARROW_HEAD_DEG = 28;
 const ARROW_HEAD_DEFAULT_MUL = 3.5;
 /** 펜 필압 최대 배수(0.6 + 0.8 × 1). */
 const MAX_PRESSURE_MUL = 1.4;
+export const SPATIAL_GRID_THRESHOLD = 64;
+const SPATIAL_GRID_CELL = 128;
+const SPATIAL_GRID_MAX_CELLS_PER_ITEM = 256;
+const SPATIAL_GRID_OFFSET = 1048576; // 2^20
+const SPATIAL_GRID_STRIDE = 2097152; // 2^21
+
+/** @type {WeakMap<object, { x1: number, y1: number, x2: number, y2: number, n: number, pts: Array<{ x: number, y: number }> }>} */
+const ellipsePolylineCache = new WeakMap();
 
 /**
  * @param {number} px
@@ -233,7 +241,13 @@ function outlines(item) {
       ],
     ];
   }
-  return [ellipsePolyline(x1, y1, x2, y2)];
+  const cached = ellipsePolylineCache.get(item);
+  if (cached && cached.x1 === x1 && cached.y1 === y1 && cached.x2 === x2 && cached.y2 === y2 && cached.n === 48) {
+    return [cached.pts];
+  }
+  const pts = ellipsePolyline(x1, y1, x2, y2);
+  ellipsePolylineCache.set(item, { x1, y1, x2, y2, n: 48, pts });
+  return [pts];
 }
 
 /**
@@ -357,4 +371,149 @@ export function hitHandle(box, x, y, radius) {
   ];
   for (const [h, cx, cy] of corners) if (Math.abs(x - cx) <= radius && Math.abs(y - cy) <= radius) return h;
   return null;
+}
+
+/**
+ * 항목 N >= 64 문서용 균일 공간 격자(셀 크기 기본 128 문서 px).
+ * 셀 좌표는 안전 정수 키 `(cx + 2^20) * 2^21 + (cy + 2^20)`으로 인코딩하고,
+ * 셀 수가 과도한 대형 항목은 `largeIndices`에 별도 보관해 메모리/등록 폭증을 막는다.
+ * @param {ReadonlyArray<Item>} items
+ * @param {number} [cellSize=128]
+ */
+export function createSpatialGrid(items, cellSize = SPATIAL_GRID_CELL) {
+  const n = items.length;
+  /** @type {Map<number, number[]>} */
+  const cells = new Map();
+  /** @type {number[]} */
+  const largeIndices = [];
+  const invCell = 1 / cellSize;
+
+  for (let i = 0; i < n; i++) {
+    const it = items[i];
+    const bb = it.bbox ?? itemBBox(it);
+    if (!Number.isFinite(bb.x) || !Number.isFinite(bb.y) || !Number.isFinite(bb.w) || !Number.isFinite(bb.h)) {
+      largeIndices.push(i);
+      continue;
+    }
+    const cx0 = Math.floor(bb.x * invCell);
+    const cy0 = Math.floor(bb.y * invCell);
+    const cx1 = Math.floor((bb.x + bb.w) * invCell);
+    const cy1 = Math.floor((bb.y + bb.h) * invCell);
+    const spanX = cx1 - cx0 + 1;
+    const spanY = cy1 - cy0 + 1;
+    if (
+      spanX * spanY > SPATIAL_GRID_MAX_CELLS_PER_ITEM ||
+      Math.abs(cx0) >= SPATIAL_GRID_OFFSET ||
+      Math.abs(cx1) >= SPATIAL_GRID_OFFSET ||
+      Math.abs(cy0) >= SPATIAL_GRID_OFFSET ||
+      Math.abs(cy1) >= SPATIAL_GRID_OFFSET
+    ) {
+      largeIndices.push(i);
+      continue;
+    }
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const rowKey = (cy + SPATIAL_GRID_OFFSET) * SPATIAL_GRID_STRIDE;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = rowKey + (cx + SPATIAL_GRID_OFFSET);
+        let bucket = cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          cells.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const seen = new Uint32Array(n);
+  let stamp = 0;
+
+  /**
+   * @param {Rect} rect
+   * @returns {number[]}
+   */
+  function queryRect(rect) {
+    stamp = (stamp + 1) >>> 0;
+    if (stamp === 0) {
+      seen.fill(0);
+      stamp = 1;
+    }
+    /** @type {number[]} */
+    const out = [];
+    for (let k = 0; k < largeIndices.length; k++) {
+      const idx = largeIndices[k];
+      seen[idx] = stamp;
+      out.push(idx);
+    }
+    const cx0 = Math.floor(rect.x * invCell);
+    const cy0 = Math.floor(rect.y * invCell);
+    const cx1 = Math.floor((rect.x + rect.w) * invCell);
+    const cy1 = Math.floor((rect.y + rect.h) * invCell);
+    if (
+      Math.abs(cx0) >= SPATIAL_GRID_OFFSET ||
+      Math.abs(cx1) >= SPATIAL_GRID_OFFSET ||
+      Math.abs(cy0) >= SPATIAL_GRID_OFFSET ||
+      Math.abs(cy1) >= SPATIAL_GRID_OFFSET
+    ) {
+      for (let i = 0; i < n; i++) out.push(i);
+      return out;
+    }
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const rowKey = (cy + SPATIAL_GRID_OFFSET) * SPATIAL_GRID_STRIDE;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const bucket = cells.get(rowKey + (cx + SPATIAL_GRID_OFFSET));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const idx = bucket[k];
+          if (seen[idx] !== stamp) {
+            seen[idx] = stamp;
+            out.push(idx);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * @param {ReadonlyArray<Item>} srcItems
+   * @param {number} x
+   * @param {number} y
+   * @param {number} tol
+   */
+  function topItemAtInGrid(srcItems, x, y, tol) {
+    const candidates = queryRect({ x: x - tol, y: y - tol, w: tol * 2, h: tol * 2 });
+    let best = -1;
+    for (let k = 0; k < candidates.length; k++) {
+      const idx = candidates[k];
+      if (idx > best && hitItemAtPoint(srcItems[idx], x, y, tol)) {
+        best = idx;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * @param {ReadonlyArray<Item>} srcItems
+   * @param {number} x
+   * @param {number} y
+   * @param {number} tol
+   */
+  function topTextItemAtInGrid(srcItems, x, y, tol) {
+    const candidates = queryRect({ x: x - tol, y: y - tol, w: tol * 2, h: tol * 2 });
+    let best = -1;
+    for (let k = 0; k < candidates.length; k++) {
+      const idx = candidates[k];
+      if (idx > best && srcItems[idx].kind === 'text' && hitItemAtPoint(srcItems[idx], x, y, tol)) {
+        best = idx;
+      }
+    }
+    return best;
+  }
+
+  return {
+    queryRect,
+    topItemAt: topItemAtInGrid,
+    topTextItemAt: topTextItemAtInGrid,
+  };
 }

@@ -139,3 +139,37 @@ test('A-13: headLen 생략 화살표 머리와 굵은 사각형 miter 모서리�
   assert.ok(Math.abs(thickRect.bbox.w - (100 + pad * 2)) < 1e-6);
   assert.ok(Math.abs(thickRect.bbox.h - (80 + pad * 2)) < 1e-6);
 });
+
+test('A-06: 타원 폴리라인 캐시와 공간 격자(>=64)가 선형 스캔과 동일하게 동작한다', async () => {
+  const mod = await import('./hitTest.js');
+  assert.equal(typeof mod.createSpatialGrid, 'function', 'createSpatialGrid 함수가 있어야 한다');
+
+  // 1) 80개 항목 + 대형 배경 획(256셀 초과) 포함 문서에서 공간 격자 vs 선형 스캔 일치
+  /** @type {import('./inkEngine.js').Item[]} */
+  const items = [];
+  for (let i = 0; i < 80; i++) {
+    const col = i % 10;
+    const row = Math.floor(i / 10);
+    items.push(
+      withBBox({
+        id: `g-${i}`,
+        kind: i % 5 === 0 ? 'shape' : 'stroke',
+        ...(i % 5 === 0
+          ? { shape: 'ellipse', color: 'B', width: 4, opacity: 1, dashed: false, x1: 60 + col * 150, y1: 60 + row * 110, x2: 140 + col * 150, y2: 120 + row * 110 }
+          : { tool: 'pen', color: 'R', width: 4, opacity: 1, dashed: false, points: [{ x: 60 + col * 150, y: 60 + row * 110, p: 0.5, t: 0 }, { x: 130 + col * 150, y: 110 + row * 110, p: 0.5, t: 8 }] }),
+      }),
+    );
+  }
+  // 대형 교차 항목(수많은 셀을 덮음) + 텍스트
+  items.push(
+    withBBox({ id: 'large-line', kind: 'shape', shape: 'line', color: 'K', width: 4, opacity: 1, dashed: false, x1: 0, y1: 0, x2: 2400, y2: 1600 }),
+    withBBox({ id: 'txt-top', kind: 'text', color: 'K', fontFamily: 'sans', fontSize: 20, x: 500, y: 500, w: 120, h: 40, text: 'hello' }),
+  );
+  const grid = mod.createSpatialGrid(items);
+  for (const [qx, qy] of [[100, 90], [540, 520], [1200, 800], [1400, 860], [2390, 1590]]) {
+    const wantIdx = topItemAt(items, qx, qy, 8);
+    const gotIdx = grid.topItemAt(items, qx, qy, 8);
+    assert.equal(gotIdx, wantIdx, `topItemAt(${qx}, ${qy})`);
+  }
+  assert.equal(grid.topTextItemAt(items, 550, 520, 6), items.length - 1);
+});

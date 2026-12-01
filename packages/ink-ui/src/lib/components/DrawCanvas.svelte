@@ -241,6 +241,7 @@
   let canvasW = 0;
   let canvasH = 0;
   let sizeDirty = true;
+  let domDirty = false;
   const surfaceCache = new BoardSurfaceCache();
   let bgReadyVersion = 0;
   let glUnavailable = false;
@@ -402,6 +403,10 @@
 
   function paint() {
     if (!bakedCtx || !activeCtx || canvasW === 0) return;
+    if (domDirty) {
+      domDirty = false;
+      syncDom();
+    }
     const perfT0 = import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf ? performance.now() : 0;
     const paintStart = firstPainted ? 0 : performance.now();
     const e = engine;
@@ -537,11 +542,13 @@
       (imageChanged && Boolean(image) && e.tool === 'mosaic') ||
       e.revs.active !== drawn.active
     ) {
-      const pv = e.getPreview();
+      const pv = e.getPreview({ zeroCopyMove: true });
       activeDirty = renderActive(
         activeCtx,
         {
           items: pv.items,
+          movedItems: pv.movedItems,
+          moveOffset: pv.moveOffset,
           marquee: pv.marquee,
           selectionBox: e.selectionBox(),
           hoverBox: e.hoverBox(),
@@ -1403,8 +1410,14 @@
     activeCtx = activeEl.getContext('2d', { alpha: true, desynchronized });
     const measureCtx = createCanvas(1, 1).getContext('2d');
     if (measureCtx) engine.measureText = createCanvasTextMeasurer(measureCtx);
+    domDirty = false;
     const unsubscribe = engine.subscribe(() => {
-      syncDom();
+      if (engine.editing !== editing) {
+        domDirty = false;
+        syncDom();
+      } else {
+        domDirty = true;
+      }
       schedule();
     });
     syncDom();

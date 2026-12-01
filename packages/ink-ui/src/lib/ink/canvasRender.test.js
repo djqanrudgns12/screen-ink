@@ -521,3 +521,23 @@ test('drawBackground transparentWhenLoading=true는 로딩 중 투명 유지, bg
   assert.equal(failedRec.calls('fillRect').length, 1);
   assert.equal(failedRec.calls('clearRect').length, 0);
 });
+
+test('A-06: renderActive는 movedItems + moveOffset을 ctx.translate로 복제 없이 그린다', () => {
+  const rec = recorder();
+  rec.ctx.translate = (/** @type {number} */ dx, /** @type {number} */ dy) => rec.log.push(['translate', dx, dy]);
+  const s = stroke({ id: 'mv1' });
+  const dirty = renderActive(
+    rec.ctx,
+    {
+      items: [],
+      movedItems: [s],
+      moveOffset: { dx: 42, dy: 25 },
+      selectionBox: { x: 52, y: 35, w: 20, h: 2 },
+    },
+    BASE,
+    null,
+  );
+  assert.ok(dirty, 'dirty rect 반환');
+  assert.deepEqual(rec.calls('translate'), [['translate', 42, 25]]);
+  assert.equal(rec.calls('stroke').length, 1);
+});

@@ -1577,3 +1577,50 @@ test('놓친_pointerup_뒤_새_좌클릭_우클릭은_그린_획을_마지막_�
     assert.ok(xs.length > 0 && Math.max(...xs) < 400, `버튼 ${button}: 새로 누른 지점(900)까지 선을 잇지 않는다`);
   }
 });
+
+test('A-06·A-07: zeroCopyMove 미리보기·selectionBox 0-복사 및 pointerMoveBatch 배치 말단 1회 hover', () => {
+  const e = engine();
+  drag(e, line(100, 100, 260, 140, 8));
+  const origStroke = /** @type {any} */ (e.items[0]);
+  const origPtsRef = origStroke.points;
+  const origPt0Ref = origPtsRef[0];
+
+  key(e, 'KeyS');
+  e.pointerDown({ x: 150, y: 110, t: 0, button: 0 });
+  e.pointerMove({ x: 210, y: 165, t: 16 });
+
+  const pv = /** @type {any} */ (e.getPreview({ zeroCopyMove: true }));
+  assert.equal(pv.items.length, 0, '일반 items에는 복제된 stroke가 없어야 한다');
+  assert.equal(pv.movedItems?.length, 1);
+  assert.equal(pv.movedItems[0], origStroke, '원본 항목 참조 그대로');
+  assert.equal(pv.movedItems[0].points, origPtsRef, '점 배열 복제 0');
+  assert.equal(pv.movedItems[0].points[0], origPt0Ref, '점 객체 복제 0');
+  assert.deepEqual(pv.moveOffset, { dx: 60, dy: 55 });
+
+  const box = e.selectionBox();
+  assert.ok(box && Math.abs(box.x - (origStroke.bbox.x + 60)) < 1e-6);
+  assert.ok(box && Math.abs(box.y - (origStroke.bbox.y + 55)) < 1e-6);
+  e.pointerUp({ x: 210, y: 165, t: 32, button: 0 });
+
+  // 배치 말단 1회 hover: 중간 샘플이 텍스트 위를 스쳐도 마지막 샘플이 빈 곳이면 hoveredTextId는 null이고 active rev 증가 0
+  e.setTool('text');
+  e.pointerDown({ x: 500, y: 400, t: 40, button: 0 });
+  e.commitText('HoverTarget');
+  e.setTool('text');
+  e.selection = [];
+  e.clearHover();
+  const revBefore = e.revs.active;
+  let notifyCount = 0;
+  const off = e.subscribe(() => {
+    notifyCount++;
+  });
+  e.pointerMoveBatch([
+    { x: 520, y: 410, t: 50 },
+    { x: 525, y: 412, t: 52 },
+    { x: 900, y: 650, t: 54 },
+  ]);
+  off();
+  assert.equal(e.hoveredTextId, null);
+  assert.equal(e.revs.active, revBefore);
+  assert.equal(notifyCount, 0);
+});

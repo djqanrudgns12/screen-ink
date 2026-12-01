@@ -531,7 +531,7 @@ export function toCanvasRect(r, dprX, canvasW, canvasH, dprY = dprX) {
 
 /**
  * 2층(지금 획·고르기·호버)이 차지하는 화면 CSS 영역.
- * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null }} layer
+ * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null }} layer
  * @param {ViewTransform} view
  * @param {number} [pad]  CSS px 여유(핸들·안티에일리어싱)
  * @returns {Rect | null}
@@ -540,6 +540,13 @@ export function activeViewBounds(layer, view, pad = HANDLE_SIZE_PX) {
   /** @type {Array<Rect>} */
   const rects = [];
   for (const it of layer.items) rects.push(docRectToView(it.bbox ?? itemBBox(it), view));
+  if (layer.movedItems?.length && layer.moveOffset) {
+    const { dx, dy } = layer.moveOffset;
+    for (const it of layer.movedItems) {
+      const bb = it.bbox ?? itemBBox(it);
+      rects.push(docRectToView({ x: bb.x + dx, y: bb.y + dy, w: bb.w, h: bb.h }, view));
+    }
+  }
   if (layer.marquee) rects.push(docRectToView(layer.marquee, view));
   if (layer.selectionBox) rects.push(docRectToView(layer.selectionBox, view));
   if (layer.hoverBox) rects.push(docRectToView(layer.hoverBox, view));
@@ -633,7 +640,7 @@ export function drawMarquee(ctx, rect, view, dprX, dprY = dprX, background = 'fr
 /**
  * 2층 다시 그리기: 이전 dirty rect만 지우고 지금 획·미리보기·고르기·호버를 그린 뒤 새 dirty rect(백버퍼 px)를 돌려준다.
  * @param {Ctx2D} ctx
- * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
+ * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
  * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number }} o
  * @param {Rect | null} prevDirty
  * @returns {Rect | null}
@@ -648,8 +655,18 @@ export function renderActive(ctx, layer, o, prevDirty) {
   const bounds = activeViewBounds(layer, o.view);
   const dirty = bounds ? toCanvasRect(bounds, effX, o.canvasW, o.canvasH, effY) : null;
   if (!dirty) return null;
-  if (layer.items.length) {
+  const hasMoved = Boolean(layer.movedItems?.length && layer.moveOffset);
+  if (layer.items.length || hasMoved) {
     setViewTransform(ctx, o.view, effX, effY);
+    if (hasMoved && layer.moveOffset) {
+      const moveOpts = o.cachePath === false ? o : { ...o, cachePath: true };
+      ctx.save();
+      /** @type {any} */ (ctx).translate?.(layer.moveOffset.dx, layer.moveOffset.dy);
+      for (const it of /** @type {ReadonlyArray<Item>} */ (layer.movedItems)) {
+        drawItem(ctx, it, moveOpts);
+      }
+      ctx.restore();
+    }
     for (const it of layer.items) drawItem(ctx, it, o);
   }
   if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, effX, effY, o.background);

@@ -178,8 +178,14 @@
     drawn.layout = '';
   }
 
+  let domDirty = false;
+
   function paint() {
     raf = 0;
+    if (domDirty) {
+      domDirty = false;
+      syncDom();
+    }
     if (!bakedCtx || !activeCtx) return;
     ensureSize();
     const e = engine;
@@ -211,7 +217,7 @@
         activeCtx.clearRect(0, 0, canvasW, canvasH);
         activeDirty = null;
       }
-      const pv = e.getPreview();
+      const pv = e.getPreview({ zeroCopyMove: true });
       const items = pv.items.slice();
       const m = mosaicDrag ? mosaicItem(mosaicDrag.start, mosaicDrag.end, mosaicBlock, 'preview') : null;
       if (m) items.push(m);
@@ -219,6 +225,8 @@
         activeCtx,
         {
           items,
+          movedItems: pv.movedItems,
+          moveOffset: pv.moveOffset,
           marquee: null,
           selectionBox: e.selectionBox(),
           hoverBox: e.hoverBox(),
@@ -493,7 +501,12 @@
     const measureCtx = createCanvas(1, 1).getContext('2d');
     if (measureCtx) engine.measureText = createCanvasTextMeasurer(measureCtx);
     const unsubscribe = engine.subscribe(() => {
-      syncDom();
+      if (engine.editing !== editing) {
+        domDirty = false;
+        syncDom();
+      } else {
+        domDirty = true;
+      }
       schedule();
     });
     syncDom();

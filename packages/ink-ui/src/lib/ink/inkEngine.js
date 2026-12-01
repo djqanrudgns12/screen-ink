@@ -21,8 +21,12 @@ import { createPointSmoother } from './oneEuro.js';
 import { pathLength, simplifyStroke, SHORT_STROKE_LEN } from './rdp.js';
 import { fitShape, pointsBounds, shapeFromDrag, HOLD_MIN_PATH, HOLD_MOVE_PX, HOLD_MS } from './shapeFit.js';
 import {
+  SPATIAL_GRID_THRESHOLD,
+  createSpatialGrid,
   hitHandle,
   hitItemBySegment,
+  inflateRect,
+  itemBBox,
   itemsInRect,
   pointInRect,
   rectFromPoints,
@@ -732,6 +736,8 @@ export class InkEngine {
     this.seq = 0;
     this.pageSeq = this.doc.pages.length;
     this.syncIdCounters();
+    /** @type {{ page: number, docRev: number, grid: ReturnType<typeof createSpatialGrid> } | null} */
+    this._spatialGridCache = null;
     /** @type {Set<(engine: InkEngine) => void>} */
     this.listeners = new Set();
   }
@@ -919,17 +925,37 @@ export class InkEngine {
     };
   }
 
+  /** @returns {ReturnType<typeof createSpatialGrid> | null} */
+  _getSpatialGrid() {
+    const items = this.items;
+    if (items.length < SPATIAL_GRID_THRESHOLD) return null;
+    const page = this.doc.activePage;
+    const docRev = this.revs.doc;
+    if (this._spatialGridCache && this._spatialGridCache.page === page && this._spatialGridCache.docRev === docRev) {
+      return this._spatialGridCache.grid;
+    }
+    const grid = createSpatialGrid(items);
+    this._spatialGridCache = { page, docRev, grid };
+    return grid;
+  }
+
   /**
    * 지금 그리는 중인 것(2층): 미리보기 항목들 + 끌어 고르기 사각형 + 제안 도형 윤곽(점선·옅게). 문서 좌표.
    * ghosts는 items 안에도 들어 있다(그리기 순서 = items).
+   * @param {{ zeroCopyMove?: boolean }} [opts]
    */
-  getPreview() {
+  getPreview(opts = {}) {
     /** @type {Item[]} */
     const items = [];
+    /** @type {Item[]} */
+    const movedItems = [];
+    /** @type {{ dx: number, dy: number } | null} */
+    let moveOffset = null;
     /** @type {Item[]} */
     const ghosts = [];
     /** @type {Rect | null} */
     let marquee = null;
+    const zeroCopyMove = Boolean(opts?.zeroCopyMove);
     const g = this.gesture;
     if (g?.kind === 'draw') {
       const it = this.previewDrawItem();
@@ -938,29 +964,57 @@ export class InkEngine {
         ghosts.push(ghostOf(this.makeShape(g, g.held, 'ghost', this.mods.alt)));
       }
     } else if (g?.kind === 'move' && g.moved) {
-      for (const it of this.items) if (g.ids.includes(it.id)) items.push(translateItem(it, g.dx, g.dy));
+      const idSet = g.idSet ?? (g.idSet = new Set(g.ids));
+      if (zeroCopyMove) {
+        for (const it of this.items) {
+          if (!idSet.has(it.id)) continue;
+          if (it.kind === 'mosaic') items.push(translateItem(it, g.dx, g.dy));
+          else movedItems.push(it);
+        }
+        if (movedItems.length) moveOffset = { dx: g.dx, dy: g.dy };
+      } else {
+        for (const it of this.items) if (idSet.has(it.id)) items.push(translateItem(it, g.dx, g.dy));
+      }
     } else if (g?.kind === 'resize' && g.after) {
-      const it = this.items.find((i) => i.id === g.id);
-      if (it) items.push(resizeItem(it, g.before, g.after, g.fontAfter));
+      let res = g._resizedRev === this.revs.active ? g._resizedItem : null;
+      if (!res) {
+        const it = this.items.find((i) => i.id === g.id);
+        res = it ? resizeItem(it, g.before, g.after, g.fontAfter) : null;
+        g._resizedItem = res;
+        g._resizedRev = this.revs.active;
+      }
+      if (res) items.push(res);
     } else if (g?.kind === 'marquee') {
       marquee = rectFromPoints(g.start.x, g.start.y, g.end.x, g.end.y);
     }
     if (this.suggestion && this.suggestion.page === this.doc.activePage) ghosts.push(ghostOf(this.suggestion.shaped));
     items.push(...ghosts);
-    return { items, ghosts, marquee };
+    return { items, movedItems, moveOffset, ghosts, marquee };
   }
 
   /** 고른 항목을 감싸는 상자(문서 px, 끌어 옮기는 중이면 옮긴 자리). */
   selectionBox() {
     if (!this.selection.length) return null;
     const g = this.gesture;
+    const selSet = new Set(this.selection);
     /** @type {Array<Rect | null>} */
     const boxes = [];
     for (const it of this.items) {
-      if (!this.selection.includes(it.id)) continue;
-      if (g?.kind === 'move' && g.moved) boxes.push(translateItem(it, g.dx, g.dy).bbox ?? null);
-      else if (g?.kind === 'resize' && g.after && g.id === it.id) boxes.push(resizeItem(it, g.before, g.after, g.fontAfter).bbox ?? null);
-      else boxes.push(it.bbox ?? null);
+      if (!selSet.has(it.id)) continue;
+      if (g?.kind === 'move' && g.moved) {
+        const bb = it.bbox ?? itemBBox(it);
+        boxes.push({ x: bb.x + g.dx, y: bb.y + g.dy, w: bb.w, h: bb.h });
+      } else if (g?.kind === 'resize' && g.after && g.id === it.id) {
+        let res = g._resizedRev === this.revs.active ? g._resizedItem : null;
+        if (!res) {
+          res = resizeItem(it, g.before, g.after, g.fontAfter);
+          g._resizedItem = res;
+          g._resizedRev = this.revs.active;
+        }
+        boxes.push(res.bbox ?? null);
+      } else {
+        boxes.push(it.bbox ?? itemBBox(it));
+      }
     }
     return unionRect(boxes);
   }
@@ -1033,10 +1087,15 @@ export class InkEngine {
         nextHandle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s);
       }
       if (!nextHandle) {
-        const idx =
-          this.tool === 'text'
-            ? topTextItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s)
-            : topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+        const grid = this._getSpatialGrid();
+        const tol = SELECT_TOLERANCE_PX / s;
+        const idx = grid
+          ? this.tool === 'text'
+            ? grid.topTextItemAt(this.items, d.x, d.y, tol)
+            : grid.topItemAt(this.items, d.x, d.y, tol)
+          : this.tool === 'text'
+            ? topTextItemAt(this.items, d.x, d.y, tol)
+            : topItemAt(this.items, d.x, d.y, tol);
         if (idx >= 0) nextId = this.items[idx].id;
       }
     }
@@ -1213,8 +1272,9 @@ export class InkEngine {
     const next = {};
     /** @type {string[]} */
     const ids = [];
+    const selSet = new Set(this.selection);
     for (const it of this.items) {
-      if (!this.selection.includes(it.id)) continue;
+      if (!selSet.has(it.id)) continue;
       const patch = fn(it);
       if (!patch) continue;
       /** @type {Record<string, any>} */
@@ -2128,8 +2188,12 @@ export class InkEngine {
     const prevActiveRev = this.revs.active;
     const prevDocRev = this.revs.doc;
     const prevHiddenRev = this.revs.hidden;
-    for (let i = 0; i < samples.length; i++) {
-      this.pointerMove(samples[i], false);
+    if (!this.gesture && this.tool !== 'pan') {
+      this.pointerMove(samples[samples.length - 1], false);
+    } else {
+      for (let i = 0; i < samples.length; i++) {
+        this.pointerMove(samples[i], false);
+      }
     }
     if (
       this.gesture ||
@@ -2181,7 +2245,14 @@ export class InkEngine {
     if ((this.tool !== 'select' && this.tool !== 'text') || this.editing) return [];
     const d = this.docPoint(e);
     const tol = SELECT_TOLERANCE_PX / this.view.s;
-    const idx = this.tool === 'text' ? topTextItemAt(this.items, d.x, d.y, tol) : topItemAt(this.items, d.x, d.y, tol);
+    const grid = this._getSpatialGrid();
+    const idx = grid
+      ? this.tool === 'text'
+        ? grid.topTextItemAt(this.items, d.x, d.y, tol)
+        : grid.topItemAt(this.items, d.x, d.y, tol)
+      : this.tool === 'text'
+        ? topTextItemAt(this.items, d.x, d.y, tol)
+        : topItemAt(this.items, d.x, d.y, tol);
     const it = idx >= 0 ? this.items[idx] : null;
     if (it?.kind === 'text') {
       this.selection = [it.id];
@@ -2431,11 +2502,26 @@ export class InkEngine {
   eraseTo(d) {
     const g = this.gesture;
     let hit = false;
-    for (const it of this.items) {
-      if (g.hits.has(it.id)) continue;
-      if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
-        g.hits.add(it.id);
-        hit = true;
+    const grid = this._getSpatialGrid();
+    if (grid) {
+      const sweep = inflateRect(rectFromPoints(g.last.x, g.last.y, d.x, d.y), g.radius);
+      const candidates = grid.queryRect(sweep);
+      const items = this.items;
+      for (let k = 0; k < candidates.length; k++) {
+        const it = items[candidates[k]];
+        if (g.hits.has(it.id)) continue;
+        if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
+          g.hits.add(it.id);
+          hit = true;
+        }
+      }
+    } else {
+      for (const it of this.items) {
+        if (g.hits.has(it.id)) continue;
+        if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
+          g.hits.add(it.id);
+          hit = true;
+        }
       }
     }
     g.last = d;
@@ -2481,15 +2567,19 @@ export class InkEngine {
         return;
       }
     }
-    const idx = topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+    const grid = this._getSpatialGrid();
+    const tol = SELECT_TOLERANCE_PX / s;
+    const idx = grid ? grid.topItemAt(this.items, d.x, d.y, tol) : topItemAt(this.items, d.x, d.y, tol);
     if (idx >= 0) {
       const id = this.items[idx].id;
       if (e.shiftKey) {
         if (!this.selection.includes(id)) this.selection = [...this.selection, id];
       } else if (!this.selection.includes(id)) this.selection = [id];
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
+      const ids = this.selection.slice();
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids, idSet: new Set(ids), moved: false, duplicate: Boolean(e.altKey) };
     } else if (box && pointInRect(box, d.x, d.y)) {
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
+      const ids = this.selection.slice();
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids, idSet: new Set(ids), moved: false, duplicate: Boolean(e.altKey) };
     } else {
       this.selection = [];
       this.gesture = { kind: 'marquee', start: d, end: d };
