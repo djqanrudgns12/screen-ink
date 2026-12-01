@@ -363,7 +363,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.0',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.1',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -475,25 +475,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.8.0:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.1:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.8.0',
-    nextVersion: '1.8.0',
+    currentVersion: '1.8.1',
+    nextVersion: '1.8.1',
     releaseDate: '2026-12-01',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.0',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.1',
     notes: {
       highlights: [
-        'Windows·macOS 정식 통합 1.8.0 출시 및 Win 팝업 숨김 수정',
-        'F1 스마트 캡처 v3와 Shift+클릭 합치기·Ctrl+Z 되돌리기',
+        '프런트 번들 분할·Tailwind 제거로 초기 구동과 CSS를 대폭 경량화',
+        'F1 교착·지연 Esc·혼합 DPI와 캡처·녹화·핀 안정성 보강',
       ],
       changes: [
-        'Shader v3 선명 확대와 8방향 핀 리사이즈·외부 서식 막대 적용',
-        '6단계 시작 마법사 2.0과 설정창 v6.1을 전면 고도화했어요',
-        '15분 자동 업데이트 v2와 선택적 익명 통계·공개 문서를 정비했어요',
+        'Metal/WGC 선명 확대 0-Flash 예열과 판서·칠판 응답 속도 개선',
+        '타이머·트레이 테마·핀 생명주기 등 UX 마감 18건과 누수 문제를 해결',
+        '익명 통계 32KiB 사전 차단·재시도 해석과 프록시 보안을 강화했어요',
       ],
     },
     progress: {
