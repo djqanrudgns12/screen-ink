@@ -124,7 +124,7 @@
       tool: 'text',
       minimalSafeOnly: !autoInkColor,
     });
-    const appearance = resolveTextEditorAppearance({ bgStyle, align, inkHex, fontSize: fs });
+    const appearance = resolveTextEditorAppearance({ bgStyle, align, resolvedColor: inkHex, fontSizeView: fs });
     const sampleText = editing.text.length > 0 ? editing.text : placeholderText;
     const measured = engine.measureText(sampleText, editing.fontSize, fam, weight);
     const contentW = Math.max(measured.w * view.s + Math.max(12, fs * 0.45), fs * 1.6);
@@ -181,8 +181,10 @@
   let barPos = $derived.by(() => {
     if (!showBar) return null;
     const target = editorBox
-      ? { left: editorBox.left, top: editorBox.top, width: editorBox.totalW, height: editorBox.totalH }
-      : selectedViewRect;
+      ? { x: editorBox.left, y: editorBox.top, w: editorBox.totalW, h: editorBox.totalH }
+      : selectedViewRect
+        ? { x: selectedViewRect.left, y: selectedViewRect.top, w: selectedViewRect.width, h: selectedViewRect.height }
+        : null;
     if (!target) return null;
     const vw = Math.max(1, viewport.w || 1280);
     const vh = Math.max(1, viewport.h || 720);
@@ -359,7 +361,8 @@
       style:font-size={`${editorBox.fontSize}px`}
       style:font-family={editorBox.familyStack}
       style:font-weight={editorBox.weight}
-      style:color={editorBox.appearance.color}
+      style:color={editorBox.appearance.textColor}
+      style:caret-color={editorBox.appearance.caretColor}
       style:text-align={editorBox.appearance.textAlign}
       style:text-shadow={editorBox.appearance.textShadow}
       oninput={handleTextInput}
@@ -379,8 +382,8 @@
     aria-label={t('draw.text.barLabel')}
     data-mode={editing ? 'edit' : 'select'}
     data-side={barPos.side}
-    style:left={`${barPos.left}px`}
-    style:top={`${barPos.top}px`}
+    style:left={`${barPos.x}px`}
+    style:top={`${barPos.y}px`}
     bind:clientWidth={barW}
     bind:clientHeight={barH}
     onpointerenter={() => onInteracting?.(true)}
