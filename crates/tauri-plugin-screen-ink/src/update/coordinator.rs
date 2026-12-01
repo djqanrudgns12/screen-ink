@@ -108,6 +108,7 @@ pub(super) enum CoordMsg {
         shown: bool,
         blocked_gate: Option<GateSnapshot>,
     },
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     ServerRateLimitHint {
         status: u16,
         retry_after_secs: Option<u64>,
