@@ -5,6 +5,7 @@ import sampleFrameUrl from './sample-frame.png';
 import Preview from './Preview.svelte';
 import DrawPreview from './DrawPreview.svelte';
 import CaptureSyncQa from './CaptureSyncQa.svelte';
+import GoldenScene from './GoldenScene.svelte';
 
 const params = new URLSearchParams(location.search);
 const platform = params.get('platform') === 'macos' ? 'macos' : 'windows';
@@ -47,6 +48,7 @@ if (params.get('textScale') === 'large') client.updateSetting('general.textScale
 
 // ?qa=capture-sync — G2 픽셀 무결성·ResizeObserver 검증 하네스. ?draw=1 — 판서 캔버스 데모.
 const target = /** @type {HTMLElement} */ (document.getElementById('app'));
-if (params.get('qa') === 'capture-sync') mount(CaptureSyncQa, { target, props: { client } });
+if (params.get('golden')) mount(GoldenScene, { target, props: { client } });
+else if (params.get('qa') === 'capture-sync') mount(CaptureSyncQa, { target, props: { client } });
 else if (params.get('draw') === '1') mount(DrawPreview, { target, props: { client } });
 else mount(Preview, { target, props: { client } });

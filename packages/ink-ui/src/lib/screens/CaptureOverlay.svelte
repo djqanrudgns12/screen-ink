@@ -209,6 +209,9 @@
   let pendingInputAt = 0;
   let pendingEventTs = 0;
   let lastDragRafAt = 0;
+  /** @type {ReturnType<typeof import('../perf/uiPerf.js').createUiPerfReporter> | null} */
+  let uiPerf = null;
+  let lastPerfDragRaf = 0;
   let predictPreviewEnabled = $state(false);
   let activeMoveGrip = $state(false);
   /** @type {{ dx: number, dy: number } | null} */
@@ -1564,6 +1567,23 @@
   });
 
   $effect(() => {
+    if (import.meta.env.VITE_SCREEN_INK_PERF !== '1') return;
+    let alive = true;
+    void import('../perf/uiPerf.js').then(({ createUiPerfReporter }) => {
+      if (!alive) return;
+      uiPerf = createUiPerfReporter({
+        scope: 'capture',
+        log: (level, msg) => client.uiLog?.(level, msg),
+      });
+    });
+    return () => {
+      alive = false;
+      uiPerf?.dispose();
+      uiPerf = null;
+    };
+  });
+
+  $effect(() => {
     if (annotTool !== 'text' || !panelOpen || systemFontsLoaded || typeof client?.systemFonts !== 'function') return;
     let alive = true;
     systemFontsLoaded = true;
@@ -1597,6 +1617,9 @@
   function flushPointerMove() {
     moveRaf = 0;
     const rafStart = nowMs();
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
+      uiPerf.flushInputOnRaf(rafStart);
+    }
     const batch = pendingPointerBatch;
     const pt = pendingPointer;
     const alt = pendingPointerAlt;
@@ -1654,6 +1677,10 @@
         }
         lastDragRafAt = rafStart;
         scheduleRenderTaskMetric(rafStart);
+        if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
+          uiPerf.recordDragRaf(lastPerfDragRaf > 0 ? rafStart - lastPerfDragRaf : 0, nowMs() - rafStart);
+          lastPerfDragRaf = rafStart;
+        }
       }
     }
   }
@@ -1681,8 +1708,16 @@
   }
 
   function flushFreehand() {
+    const t0 = import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf ? nowMs() : 0;
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
+      uiPerf.flushInputOnRaf(t0);
+    }
     freehandRaf = 0;
     customPoints = freehandBuf.slice();
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf && t0 > 0) {
+      uiPerf.recordDragRaf(lastPerfDragRaf > 0 ? t0 - lastPerfDragRaf : 0, nowMs() - t0);
+      lastPerfDragRaf = t0;
+    }
   }
 
   /** @param {{x: number, y: number}} point */
@@ -1725,6 +1760,9 @@
   /** @param {PointerEvent} e */
   function handlePointerMove(e) {
     if (activeSession === null || !monitor) return;
+    if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
+      uiPerf.markInput(e.timeStamp);
+    }
     if (customSelection) return moveCustomPointer(e);
     const rect = cachedRootRect ?? measureRootRect();
     if (eyedropperActive) {

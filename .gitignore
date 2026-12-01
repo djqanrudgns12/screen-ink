@@ -19,3 +19,6 @@ packages/*/dist/
 test-results/
 playwright-report/
 blob-report/
+
+# 시각 골든 기준 PNG(로컬 전용, playwright.config.mjs 참고)
+.golden/
