@@ -30,7 +30,7 @@ Windows 10/11 · macOS (Apple Silicon) · 한국어 / English · 무료 오픈�
 
 ## 개발 및 검증
 
-Tauri 2 + Rust + Svelte 5 + Tailwind CSS v4 모노레포입니다. 구조 상세는 [docs/architecture.md](docs/architecture.md)를 참고하세요.
+Tauri 2 + Rust + Svelte 5 + 커스텀 CSS 토큰 모노레포입니다. 구조 상세는 [docs/architecture.md](docs/architecture.md)를 참고하세요.
 
 ```sh
 # 의존성 설치

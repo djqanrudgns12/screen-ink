@@ -1,6 +1,5 @@
-/* 앱 셸 — ink-ui 토큰(Tailwind 4 포함)을 그대로 쓰고, 창 종류별 바탕만 정한다. */
+/* 앱 셸 — ink-ui 토큰·Preflight를 그대로 쓰고, 창 종류별 바탕만 정한다. */
 @import '@screen-ink/ui/tokens.css';
-@source '../../../packages/ink-ui/src/lib';
 
 html,
 body,

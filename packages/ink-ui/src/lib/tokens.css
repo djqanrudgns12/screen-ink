@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import './preflight.css';
 @import './fonts.css';
 
 /* screen-ink 디자인 토큰 — 10-design-system.md §2 (그래파이트 라이트 + 아일랜드 다크) */
@@ -1054,40 +1054,6 @@
     --ink-wiz-check-bg: #F7F8FA;
     --ink-wiz-check-fg: #111315;
   }
-}
-
-@theme inline {
-  --color-ink-bg: var(--ink-bg);
-  --color-ink-sidebar: var(--ink-sidebar);
-  --color-ink-surface: var(--ink-surface);
-  --color-ink-raised: var(--ink-raised);
-  --color-ink-line: var(--ink-line);
-  --color-ink-hair: var(--ink-hair);
-  --color-ink-text: var(--ink-text);
-  --color-ink-text-2: var(--ink-text-2);
-  --color-ink-sub: var(--ink-sub);
-  --color-ink-invert: var(--ink-invert);
-  --color-ink-on-invert: var(--ink-on-invert);
-  --color-ink-accent: var(--ink-accent);
-  --color-ink-accent-icon: var(--ink-accent-icon);
-  --color-ink-accent-text: var(--ink-accent-text);
-  --color-ink-attn: var(--ink-attn);
-  --color-ink-accent-soft: var(--ink-accent-soft);
-  --color-ink-ok: var(--ink-ok);
-  --color-ink-danger: var(--ink-danger);
-  --color-ink-island: var(--ink-island);
-  --color-ink-guide: var(--ink-guide);
-
-  --radius-ink-key: var(--ink-r-key);
-  --radius-ink-row: var(--ink-r-row);
-  --radius-ink-group: var(--ink-r-group);
-  --radius-ink-popover: var(--ink-r-popover);
-  --radius-ink-window: var(--ink-r-window);
-  --radius-ink-island: var(--ink-r-island);
-
-  --font-sans: var(--ink-font-body);
-  --font-display: var(--ink-font-display);
-  --font-mono: var(--ink-font-mono);
 }
 
 [data-text-scale='large'] {

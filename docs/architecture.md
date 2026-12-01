@@ -20,10 +20,10 @@ Dependencies point strictly inward (`ink-domain` ← `ink-app` ← adapters / Ta
 ## 2. App Shell & Frontend (`apps/`, `packages/`)
 
 - **`packages/ink-client/src/`**: Shared `InkClient` contract with Tauri (`tauri.js`) and dynamically imported browser-preview fake (`fake.js`), gated by runtime environment so release WebViews load zero mock data.
-- **`packages/ink-ui/src/lib/`**: Svelte 5 + Tailwind v4 UI split by Tauri window (`SettingsWindow`, `OnboardingWizard`, `CaptureOverlay`, `DrawOverlay`, `PinView`, `PinToolbarWindow`, `TimerWindow`, `CheatSheet`, `UpdateFloatingWindow`) with lazy-loaded PDF export (`pdf-lib`/`fontkit`) and i18n bundles compiled from `i18n/areas/*.json`.
+- **`packages/ink-ui/src/lib/`**: Svelte 5 + custom CSS tokens/`preflight.css` UI split by Tauri window (`SettingsWindow`, `OnboardingWizard`, `CaptureOverlay`, `DrawOverlay`, `PinView`, `PinToolbarWindow`, `TimerWindow`, `CheatSheet`, `UpdateFloatingWindow`) with lazy-loaded PDF export (`pdf-lib`/`fontkit`) and i18n bundles compiled from `i18n/areas/*.json`.
 - **`apps/screen-ink/`**: Standalone Tauri 2 shell (`com.ssamuniverse.shookshok`) embedding `tauri-plugin-screen-ink`.
 
 ## 3. Infrastructure & Build Channels
 
-- **`infra/telemetry-worker/src/index.mjs`**: Stateless Cloudflare Worker proxy enforcing early token checks, exact `application/json` validation, bounded stream cancellation, strict ISO-8601/ephemeral ID checks, and server-side privacy overrides (`$ip: '0.0.0.0'`, `$geoip_disable: true`, `$process_person_profile: false`) with an 8.5s upstream timeout.
+- **`infra/telemetry-worker/`**: Stateless Cloudflare Worker proxy (`src/index.mjs`, `[env.staging]`, `waf-rules.json`, `scripts/verify-staging.mjs`) enforcing early token checks, exact `application/json` validation, bounded stream cancellation, strict ISO-8601/ephemeral ID checks, and server-side privacy overrides (`$ip: '0.0.0.0'`, `$geoip_disable: true`, `$process_person_profile: false`) with an 8.5s upstream timeout.
 - **Channel isolation**: Store MSIX builds compile with `--features store-build,telemetry` (`CARGO_TARGET_DIR=target-store`, enforced automatically by `scripts/tauri.mjs` & `scripts/package-msix.ps1`). Direct Windows builds use `--features exe-updater,telemetry`.

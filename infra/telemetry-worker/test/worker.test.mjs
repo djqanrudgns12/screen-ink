@@ -423,3 +423,70 @@ test('업스트림 401/403은 503과 Retry-After: 3600을 반환하고 HTTP-date
   const secs = Number(dateRetry.headers.get('retry-after'));
   assert.equal(secs >= 250 && secs <= 310, true, `unexpected parsed Retry-After seconds: ${secs}`);
 });
+
+test('업스트림 타임아웃(opts.upstreamTimeoutMs) 및 TELEMETRY_ALLOW_LOCAL_INGEST 가드가 동작한다', async () => {
+  const reqPayload = { batch: [{ event: 'app_active', distinct_id: VALID_ID }] };
+
+  let signalAborted = false;
+  const timeoutRes = await handleRequest(
+    makeJsonReq(reqPayload),
+    VALID_ENV,
+    (req) =>
+      new Promise((_resolve, reject) => {
+        req.signal.addEventListener(
+          'abort',
+          () => {
+            signalAborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      }),
+    { upstreamTimeoutMs: 40 },
+  );
+  assert.equal(timeoutRes.status, 503);
+  assert.equal(timeoutRes.headers.get('retry-after'), '120');
+  assert.equal(signalAborted, true);
+
+  let seenUrlDefault = '';
+  const localHttpUrl = 'http://127.0.0.1:18080/batch/';
+  await handleRequest(
+    makeJsonReq(reqPayload),
+    { ...VALID_ENV, POSTHOG_INGEST_URL: localHttpUrl },
+    async (req) => {
+      seenUrlDefault = req.url;
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(seenUrlDefault, 'https://us.i.posthog.com/batch/');
+
+  let seenUrlAllowed = '';
+  await handleRequest(
+    makeJsonReq(reqPayload),
+    { ...VALID_ENV, POSTHOG_INGEST_URL: localHttpUrl, TELEMETRY_ALLOW_LOCAL_INGEST: '1' },
+    async (req) => {
+      seenUrlAllowed = req.url;
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(seenUrlAllowed, localHttpUrl);
+
+  for (const invalidUrl of [
+    'https://[invalid',
+    'http://127.0.0.1:99999/batch/',
+    'https://user:pass@evil.example/batch/',
+    'http://127.0.0.2:18080/batch/',
+  ]) {
+    let seenUrlFallback = '';
+    const fallbackRes = await handleRequest(
+      makeJsonReq(reqPayload),
+      { ...VALID_ENV, POSTHOG_INGEST_URL: invalidUrl, TELEMETRY_ALLOW_LOCAL_INGEST: '1' },
+      async (req) => {
+        seenUrlFallback = req.url;
+        return new Response('{}', { status: 200 });
+      },
+    );
+    assert.equal(fallbackRes.status, 202);
+    assert.equal(seenUrlFallback, 'https://us.i.posthog.com/batch/');
+  }
+});

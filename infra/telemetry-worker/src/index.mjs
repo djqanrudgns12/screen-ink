@@ -290,7 +290,26 @@ function parseRetryAfterHeader(raw) {
   return '120';
 }
 
-export async function handleRequest(request, env = {}, fetchFn = fetch) {
+function resolveIngestUrl(rawUrl, allowLocalIngest) {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed) return DEFAULT_INGEST_URL;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return DEFAULT_INGEST_URL;
+  }
+  if (parsed.username || parsed.password) return DEFAULT_INGEST_URL;
+  if (parsed.protocol === 'https:') return parsed.href;
+  const isLoopback =
+    parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
+  if (allowLocalIngest && parsed.protocol === 'http:' && isLoopback && parsed.port !== '') {
+    return parsed.href;
+  }
+  return DEFAULT_INGEST_URL;
+}
+
+export async function handleRequest(request, env = {}, fetchFn = fetch, opts = {}) {
   const url = new URL(request.url);
   if (url.pathname !== ALLOWED_PATH || url.search !== '') {
     cancelBodyQuietly(request);
@@ -360,15 +379,16 @@ export async function handleRequest(request, env = {}, fetchFn = fetch) {
     return jsonResponse({ ok: false, error: 'no_valid_events' }, 400);
   }
 
-  const ingestUrl =
-    typeof env.POSTHOG_INGEST_URL === 'string' && env.POSTHOG_INGEST_URL.startsWith('https://')
-      ? env.POSTHOG_INGEST_URL
-      : DEFAULT_INGEST_URL;
+  const allowLocalIngest = String(env.TELEMETRY_ALLOW_LOCAL_INGEST ?? '0') === '1';
+  const ingestUrl = resolveIngestUrl(env.POSTHOG_INGEST_URL, allowLocalIngest);
 
-  // Node/Workers 이벤트 루프를 묶지 않도록 clearTimeout과 함께 AbortController 타임아웃을 적용한다.
+  const timeoutMs =
+    Number.isFinite(opts?.upstreamTimeoutMs) && opts.upstreamTimeoutMs > 0
+      ? opts.upstreamTimeoutMs
+      : UPSTREAM_TIMEOUT_MS;
+
+  // Node/Workers 이벤트 루프를 묶지 않도록 Request 생성 후 clearTimeout과 함께 AbortController 타임아웃을 적용한다.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-
   // 수신 요청의 IP·UA·Cookie·Origin·Referer 등 일절 복사하지 않고 새 Request 생성
   const upstreamReq = new Request(ingestUrl, {
     method: 'POST',
@@ -383,6 +403,7 @@ export async function handleRequest(request, env = {}, fetchFn = fetch) {
     signal: controller.signal,
   });
 
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let upstreamRes;
   try {
     upstreamRes = await fetchFn(upstreamReq);

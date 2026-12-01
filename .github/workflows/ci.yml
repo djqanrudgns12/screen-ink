@@ -96,4 +96,6 @@ jobs:
       - name: 에셋 무결성 검사
         run: node scripts/check-board-assets.mjs && node scripts/check-timer-assets.mjs
       - name: 텔레메트리 워커 시험
-        run: node --test infra/telemetry-worker/test/worker.test.mjs
+        run: |
+          node --test infra/telemetry-worker/test/worker.test.mjs
+          node infra/telemetry-worker/scripts/verify-staging.mjs --self-test

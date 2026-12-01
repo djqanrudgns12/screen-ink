@@ -10,28 +10,35 @@ PostHog 프로젝트 쓰기 토큰(`POSTHOG_PROJECT_TOKEN`)을 클라이언트 �
    cd infra/telemetry-worker
    npx wrangler secret put POSTHOG_PROJECT_TOKEN
    ```
-2. 배포:
+2. 프로덕션 / 스테이징 배포:
    ```sh
+   # 프로덕션
    npx wrangler deploy
+
+   # 스테이징 ([env.staging])
+   npx wrangler secret put POSTHOG_PROJECT_TOKEN --env staging
+   npx wrangler deploy --env staging
    ```
 
 ## 보안 · 프라이버시 필수 설정 (Cloudflare Dashboard)
 
 - **Workers Logs / Logpush 비활성화**: `wrangler.toml`의 `[observability] enabled = false`를 유지하고, 대시보드에서 요청 본문/헤더 로깅이나 Logpush를 켜지 않습니다.
 - **Custom Domain & 격리**: `workers_dev = false`, `preview_urls = false` 상태로 `telemetry.ssamuniverse.com` 커스텀 도메인에만 연결합니다.
-- **WAF Custom Rule + 기관 NAT 친화 Rate Limit**:
-  - `uri.path ne "/v1/batch"` 또는 `http.request.method ne "POST"` 요청 선차단
+- **WAF Custom Rule + 기관 공용 NAT 친화 Rate Limit ([`waf-rules.json`](waf-rules.json))**:
+  - `uri.path ne "/v1/batch"`, `http.request.method ne "POST"`, 쿼리스트링 포함, 또는 `Content-Encoding` 헤더 포함 요청 선차단
   - 기관 공용 NAT(한 IP 뒤 다수 PC 공유)를 고려하여 **IP당 10분 600회** 수준으로 Rate Limiting 임계치를 설정합니다.
 
-## 스테이징 무-IP/무-UA 실측 검증 절차 (Phase 2 DoD)
+## 스테이징 무-IP/무-UA 검증 절차 (PRD 15 P2-T4 DoD)
 
-1. 임시 수신 검사 엔드포인트(예: 자체 echo/webhook 인스펙터) URL을 `POSTHOG_INGEST_URL` 임시 변수로 지정하고 테스트 Secret으로 배포 또는 로컬 `wrangler dev` 테스트를 실행합니다.
-2. 실제 클라이언트 또는 `curl -X POST https://telemetry.ssamuniverse.com/v1/batch -H "Content-Type: application/json" -H "User-Agent: ProbeAgent" -H "Cookie: sid=secret" -H "Referer: https://example.com" ...`를 보냅니다.
-3. 검사 엔드포인트에 수신된 HTTP 요청에서 다음을 확인합니다:
-   - `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`, `True-Client-IP`, `Cookie`, `Origin`, `Referer`, `Accept-Language` 미존재
-   - `User-Agent`가 고정값 `Shookshok-Telemetry-Proxy/1`만 전송
-   - 모든 이벤트 `properties`에 `"$ip": "0.0.0.0"`, `"$geoip_disable": true`, `"$process_person_profile": false` 포함
-4. 확인 완료 후 `POSTHOG_INGEST_URL`을 `https://us.i.posthog.com/batch/`로 복구합니다.
+1. 저장소 내 자동 HTTP/TCP 스테이징 자가 검증 실행:
+   ```sh
+   npm --prefix infra/telemetry-worker run verify:staging
+   ```
+   로컬 에코 업스트림 + Worker HTTP 서버를 띄워 적대적 헤더(`CF-Connecting-IP`·`X-Forwarded-For`·`User-Agent`·`Cookie`·`Origin`·`Referer`) 0바이트 차단, `$ip: "0.0.0.0"`/`$geoip_disable: true`/`$process_person_profile: false` 강제 덮어쓰기, `TELEMETRY_KILL_SWITCH=1` `503 Retry-After: 3600`, 업스트림 타임아웃 `503`을 자동 확인합니다.
+2. 원격 배포 후 라이브/스테이징 스모크 확인:
+   ```sh
+   node infra/telemetry-worker/scripts/verify-staging.mjs --target https://telemetry.ssamuniverse.com/v1/batch --send-test-batch
+   ```
 
 ## 긴급 차단 (Kill Switch)
 

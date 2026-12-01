@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "zone_host": "telemetry.ssamuniverse.com",
+  "description": "PRD 15 §2.5.4 / P2-T3 Cloudflare WAF 및 기관 공용 NAT 친화 Rate Limit 규칙 명세",
+  "custom_rules": [
+    {
+      "name": "Block non-batch or encoded telemetry requests",
+      "action": "block",
+      "expression": "(http.host eq \"telemetry.ssamuniverse.com\" and (http.request.uri.path ne \"/v1/batch\" or http.request.method ne \"POST\" or len(http.request.uri.query) gt 0 or any(lower(http.request.headers.names[*])[*] eq \"content-encoding\")))"
+    }
+  ],
+  "rate_limiting": [
+    {
+      "name": "Telemetry NAT-friendly rate limit",
+      "description": "기관 공용 NAT(동일 IP 다수 PC)를 허용하면서 남용을 막기 위한 IP당 10분 600회 제한",
+      "expression": "(http.host eq \"telemetry.ssamuniverse.com\" and http.request.uri.path eq \"/v1/batch\" and http.request.method eq \"POST\")",
+      "characteristics": ["ip.src"],
+      "period": 600,
+      "requests_per_period": 600,
+      "mitigation_timeout": 60,
+      "action": "block"
+    }
+  ]
+}

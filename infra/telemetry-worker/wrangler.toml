@@ -14,3 +14,15 @@ enabled = false
 [vars]
 POSTHOG_INGEST_URL = "https://us.i.posthog.com/batch/"
 TELEMETRY_KILL_SWITCH = "0"
+
+[env.staging]
+name = "shookshok-telemetry-proxy-staging"
+workers_dev = false
+preview_urls = false
+
+[env.staging.observability]
+enabled = false
+
+[env.staging.vars]
+POSTHOG_INGEST_URL = "https://us.i.posthog.com/batch/"
+TELEMETRY_KILL_SWITCH = "0"
