@@ -67,11 +67,11 @@
     box-shadow: var(--ink-group-ring);
   }
 
-  .ink-banner[data-tone='danger'] {
+  .ink-banner[data-kind='problem'] {
     border-color: var(--ink-banner-danger-border);
   }
 
-  .ink-banner[data-tone='info'] {
+  .ink-banner[data-kind='info'] {
     border-color: var(--ink-banner-info-border);
   }
 

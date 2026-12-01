@@ -189,7 +189,7 @@
     transition: background-color var(--ink-t-fast) var(--ink-ease);
   }
 
-  .ink-row-wrap + .ink-row-wrap::before {
+  :global(.ink-row-wrap) + .ink-row-wrap::before {
     content: '';
     position: absolute;
     left: 16px;
@@ -200,8 +200,8 @@
     pointer-events: none;
   }
 
-  .ink-row-wrap.is-sub-item + .ink-row-wrap::before,
-  .ink-row-wrap + .ink-row-wrap.is-sub-item::before {
+  :global(.ink-row-wrap.is-sub-item) + .ink-row-wrap::before,
+  :global(.ink-row-wrap) + .ink-row-wrap.is-sub-item::before {
     left: 28px;
   }
 
