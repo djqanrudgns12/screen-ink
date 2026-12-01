@@ -109,6 +109,11 @@ pub struct Screen {
     pub scrolls: u32,
     /// 스크롤 캡처: 예상 세로 이동량 힌트(물리 px)
     pub scroll_step_px: Option<u32>,
+    /// 스크롤 캡처 워커 지연 및 게이트(V1-NEW-01 시험용)
+    pub prepare_scroll_delay: std::time::Duration,
+    pub capture_region_delay: std::time::Duration,
+    pub scroll_down_delay: std::time::Duration,
+    pub capture_region_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// 창 → H 자식 창
     pub children: HashMap<u64, Vec<PhysRect>>,
     /// v3: 우리 앱 창 스냅숏
@@ -152,6 +157,10 @@ impl Default for Screen {
             scroll_skips: 0,
             scrolls: 0,
             scroll_step_px: None,
+            prepare_scroll_delay: std::time::Duration::ZERO,
+            capture_region_delay: std::time::Duration::ZERO,
+            scroll_down_delay: std::time::Duration::ZERO,
+            capture_region_gate: None,
             children: HashMap::new(),
             self_surfaces: SurfaceSnapshot::default(),
             self_dom: HashMap::new(),
@@ -177,6 +186,22 @@ impl ScreenSource for FakeScreen {
             return Ok(f.clone());
         }
         Ok(layout.monitors.iter().map(|m| Frame { monitor_id: m.id, width: m.bounds.w as u32, height: m.bounds.h as u32, bgra: Arc::new(vec![0; 64]) }).collect())
+    }
+
+    fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        let (gate, delay) = {
+            let s = self.0.lock().unwrap();
+            (s.capture_region_gate.clone(), s.capture_region_delay)
+        };
+        wait_rec_gate(gate, delay);
+        let frames = self.capture(&MonitorLayout::new(vec![monitor.clone()]))?;
+        self.clear_cached_frames();
+        let frame = frames.into_iter().find(|f| f.monitor_id == monitor.id).ok_or_else(|| "monitor frame missing".to_string())?;
+        let (_, _, pixels) = ink_domain::image::crop(
+            &[ink_domain::image::FrameRef { bounds: monitor.bounds, w: frame.width, h: frame.height, bgra: &frame.bgra }],
+            rect,
+        );
+        Ok(pixels)
     }
 
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
@@ -230,10 +255,21 @@ impl MonitorProbe for FakeScreen {
     }
 
     fn prepare_scroll_target(&self) -> Result<(), String> {
-        self.0.lock().unwrap().scroll_target_error.clone().map_or(Ok(()), Err)
+        let (delay, res) = {
+            let s = self.0.lock().unwrap();
+            (s.prepare_scroll_delay, s.scroll_target_error.clone().map_or(Ok(()), Err))
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        res
     }
 
     fn scroll_down(&self) -> Result<bool, String> {
+        let delay = self.0.lock().unwrap().scroll_down_delay;
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let mut screen = self.0.lock().unwrap();
         if screen.scroll_skips > 0 {
             screen.scroll_skips -= 1;
@@ -251,6 +287,20 @@ impl MonitorProbe for FakeScreen {
 
     fn scroll_step_px(&self, _monitor: &Monitor) -> Option<u32> {
         self.0.lock().unwrap().scroll_step_px
+    }
+}
+
+impl ink_app::service::ScrollStepPort for FakeScreen {
+    fn prepare_scroll_target(&mut self) -> Result<(), String> {
+        MonitorProbe::prepare_scroll_target(self)
+    }
+
+    fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        ScreenSource::capture_region(self, monitor, rect)
+    }
+
+    fn scroll_down(&mut self) -> Result<bool, String> {
+        MonitorProbe::scroll_down(self)
     }
 }
 
@@ -808,6 +858,10 @@ impl ScreenSource for TracedScreen {
         self.0.capture(layout)
     }
 
+    fn capture_region(&mut self, monitor: &Monitor, rect: PhysRect) -> Result<Vec<u8>, String> {
+        self.0.capture_region(monitor, rect)
+    }
+
     fn cursor_sprite(&mut self) -> Option<ink_domain::image::CursorSprite> {
         self.0.cursor_sprite()
     }
@@ -1050,6 +1104,11 @@ impl FakeWorld {
     /// 가짜 녹화기를 서비스에 끼운다(끼우는 순간 남은 녹화를 찾는다).
     pub fn install_recorder(&self, svc: &mut ink_app::InkService) {
         svc.set_recorder(Box::new(self.recorder.clone()));
+    }
+
+    /// 스크롤 캡처 워커 스레드 포트를 서비스에 연결한다(V1-NEW-01).
+    pub fn install_scroll_worker(&self, svc: &mut ink_app::InkService) {
+        svc.set_scroll_port(Box::new(self.screen.clone()));
     }
 
     pub fn islands(&self) -> Vec<IslandEvent> {

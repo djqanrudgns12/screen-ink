@@ -18,6 +18,13 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
+/// 스크롤 캡처 워커 스레드가 잠금 밖에서 한 스텝의 대상 준비·영역 캡처·휠 스크롤을 수행하기 위한 포트(V1-NEW-01).
+pub trait ScrollStepPort: Send + 'static {
+    fn prepare_scroll_target(&mut self) -> Result<(), String>;
+    fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String>;
+    fn scroll_down(&mut self) -> Result<bool, String>;
+}
+
 /// 진입 시간 표본을 몇 개까지 기억할지(M1 통계, n ≥ 100).
 const TIMING_KEEP: usize = 500;
 
@@ -2138,6 +2145,7 @@ impl InkService {
         }
         self.shutting_down = true;
         self.stop_recording();
+        self.cancel_scroll_capture();
         self.end_zoom();
         self.end_draw_for_switch();
         self.end_capture_quiet();

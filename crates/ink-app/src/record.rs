@@ -475,6 +475,7 @@ pub struct RecordState {
     cached_mic_access: MicAccess,
     last_stats: RecStats,
     recovering_leftovers: bool,
+    pub(crate) scroll_worker: Option<crate::capture_extra::ScrollWorker>,
     pub(crate) phase: RecPhase,
     pub(crate) target: Option<RecTarget>,
     pub(crate) temp: Option<PathBuf>,
@@ -528,6 +529,7 @@ impl Default for RecordState {
             cached_mic_access: MicAccess::Granted,
             last_stats: RecStats::default(),
             recovering_leftovers: false,
+            scroll_worker: None,
             phase: RecPhase::Idle,
             target: None,
             temp: None,
@@ -556,6 +558,10 @@ impl RecordState {
     pub(crate) fn set_tick_waker(&mut self, wake: mpsc::SyncSender<()>) {
         *self.tick_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
         self.async_mode = true;
+    }
+
+    pub(crate) fn share_tick_wake(&self) -> Arc<Mutex<Option<mpsc::SyncSender<()>>>> {
+        self.tick_wake.clone()
     }
 
     pub(crate) fn recorder_mic_supported(&self) -> bool {
