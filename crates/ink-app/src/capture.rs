@@ -1440,10 +1440,15 @@ impl InkService {
 
     pub(crate) fn current_save_opts(&self, last: &LastCapture, ov: Option<&SaveImageOverride>) -> SaveImageOpts {
         let base = self.save_opts_for_scale(last.source_scale, last.scale_known, last.spans_mixed_dpi, last.has_alpha);
-        match ov {
+        let mut opts = match ov {
             Some(o) => base.with_override(o),
             None => base,
+        };
+        let (w, h) = opts.target_size(last.w, last.h);
+        if opts.format.max_dimension().is_some_and(|limit| w.max(h) > limit) {
+            opts.format = ImageFormat::Png;
         }
+        opts
     }
 
     pub(crate) fn capture_scale_for_rect(rect: PhysRect, layout: &ink_domain::geometry::MonitorLayout) -> (f64, bool, bool) {
@@ -2767,8 +2772,8 @@ impl InkService {
         let thumb = p.thumb_url.clone().unwrap_or_else(|| self.preview_thumbnail(p.w, p.h, &p.bgra, fallback));
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
-        let target = self.next_save_target_in(&folder, p.app.clone());
         let mut opts = self.current_save_opts(&p, None);
+        let target = self.next_save_target_in_with_ext(&folder, p.app.clone(), opts.format.ext());
         opts.has_alpha = opts.has_alpha || has_alpha;
         self.cap.save_req_seq += 1;
         let ticket = ImageSaveTicket {
@@ -3046,7 +3051,7 @@ impl InkService {
         let last = self.cap.last.as_ref()?;
         let mut t = self.ports.clock.local();
         let template = self.settings.str("output.template").to_string();
-        let fmt = ImageFormat::from_str_lossy(self.settings.str("output.format")).unwrap_or_default();
+        let fmt = self.current_save_opts(last, None).format;
         let date_dir = self.current_date_dir();
         t.app = last.app.clone();
         t.n = self.peek_save_seq(&template, &t, &last.target_folder, date_dir.as_deref(), fmt.ext());

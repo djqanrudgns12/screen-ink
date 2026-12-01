@@ -396,3 +396,19 @@ fn 일회성_저장_뒤_복사해도_결과_카드의_해상도와_옵션이_원
     assert_eq!((toast_pin.width, toast_pin.height), (200, 100));
     assert_eq!(toast_pin.scale_mode.as_deref(), Some("half"));
 }
+
+#[test]
+fn 초대형_창의_저장_제안과_예약은_png를_쓴다() {
+    let w = FakeWorld::new();
+    w.screen.0.lock().unwrap().window_shots.insert(1, Ok(WindowShot {
+        width: 16400, height: 8, bgra: vec![255; 16400 * 8 * 4], method: "wgc",
+        corner_radius: 0, effective_scale: None,
+    }));
+    w.probe.0.lock().unwrap().foreground = Some(1);
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    s.update_setting("output.format", &json!("webp"));
+    s.on_hotkey("active");
+    assert!(s.last_save_suggestion().unwrap().1.ends_with(".png"));
+    assert_eq!(s.begin_save_last_as(None, None).unwrap().0.opts.format, ImageFormat::Png);
+}

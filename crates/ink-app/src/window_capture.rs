@@ -410,8 +410,8 @@ impl InkService {
         }
         if do_save {
             let Some(last) = self.cap.last.clone() else { return };
-            let target = self.next_save_target_in(&last.target_folder, last.app.clone());
             let opts = self.current_save_opts(&last, None);
+            let target = self.next_save_target_in_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
             self.cap.save_req_seq += 1;
             let ticket = crate::capture::ImageSaveTicket {
                 req_seq: self.cap.save_req_seq,
