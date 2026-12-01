@@ -759,7 +759,7 @@
             settingId="update.storeManaged"
             label={t('updateUi.versionLabel')}
             subLead={t('update.storeManaged')}
-            subCode={`v${state?.version ?? '1.7.0'}`}
+            subCode={`v${state?.version ?? '1.8.0'}`}
             stackOnNarrow={true}
           />
         {:else}
@@ -778,9 +778,9 @@
             settingId="update.check"
             label={t('updateUi.versionLabel')}
             subLead={hasPendingUpdate
-              ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.7.0' })
+              ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.8.0' })
               : (checkNotice || t('updateUi.checkSub'))}
-            subCode={`v${state?.version ?? '1.7.0'}`}
+            subCode={`v${state?.version ?? '1.8.0'}`}
             stackOnNarrow={true}
           >
             <div class="ink-upd-actions">

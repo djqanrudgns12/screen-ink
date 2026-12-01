@@ -363,7 +363,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.7.0',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.0',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -475,25 +475,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.7.0:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.0:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.7.0',
-    nextVersion: '1.7.0',
+    currentVersion: '1.8.0',
+    nextVersion: '1.8.0',
     releaseDate: '2026-12-01',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.7.0',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.0',
     notes: {
       highlights: [
-        'F1 스마트 캡처가 좌우 분할 패널·카드·행·버튼을 96.9%로 정확히 찾아요',
-        'Shift+클릭으로 여러 영역을 이어 잡고 Ctrl+Z로 바로 되돌려요',
+        'Windows·macOS 정식 통합 1.8.0 출시 및 Win 팝업 숨김 수정',
+        'F1 스마트 캡처 v3와 Shift+클릭 합치기·Ctrl+Z 되돌리기',
       ],
       changes: [
-        '슉쇽 자체 창을 찍을 때 UIA 호출 없이 비식별 DOM 구조로 정밀 인식해요',
-        '약한 테두리·구분선·혼합 DPI 창·겹친 창 가림 영역 인식을 크게 높였어요',
-        '캡처 경로 배지를 영어 UI에서도 자연스럽게 표시하고 휠 깊이를 유지해요',
+        'Shader v3 선명 확대와 8방향 핀 리사이즈·외부 서식 막대 적용',
+        '6단계 시작 마법사 2.0과 설정창 v6.1을 전면 고도화했어요',
+        '15분 자동 업데이트 v2와 선택적 익명 통계·공개 문서를 정비했어요',
       ],
     },
     progress: {
