@@ -456,6 +456,10 @@ pub trait OverlayHost: Send {
     fn thumbnail(&mut self, _w: u32, _h: u32, _bgra: Vec<u8>) -> Option<String> {
         None
     }
+    /// 트레이 최근 캡처 썸네일 원본(`Arc<Vec<u8>>`)을 잠금 밖 인코딩 저장소에 등록한다.
+    fn put_recent_thumbnail(&mut self, _id: u64, _w: u32, _h: u32, _bgra: std::sync::Arc<Vec<u8>>) {}
+    /// 살아 있는 최근 캡처 ID 목록만 남기고 만료된 썸네일 참조를 해제한다.
+    fn retain_recent_thumbnails(&mut self, _ids: &[u64]) {}
     /// 판서·칠판(A §2.5): `session.monitor`의 오버레이 창 하나를 보이고 키를 받게 한다. 판서는 확대·이동과 같은
     /// 변환으로 배경을 움직여야 해서 네이티브 정지 창을 쓰지 않고, 웹뷰가 돌려준 주소의 이미지를 직접 그린다.
     /// `frame`이 없으면(칠판) 주소도 없음. 끝은 `hide(session)`. 못 하는 곳은 실패로 알린다(조용히 빈 모드가 되지 않게).

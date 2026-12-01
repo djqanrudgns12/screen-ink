@@ -598,11 +598,13 @@ pub fn serve_async<R: Runtime>(app: &AppHandle<R>, req: &Request<Vec<u8>>) -> Re
     let first = parts.next();
     if matches!(first, Some("thumb" | "recent")) {
         let Some(id) = parts.next().and_then(|s| s.parse::<u64>().ok()) else { return not_found() };
-        let bmp = if first == Some("recent") {
-            app.try_state::<crate::Ink>().and_then(|s| s.lock().recent_thumbnail(id))
-        } else {
-            app.try_state::<crate::adapters::ThumbStore>().and_then(|t| t.bmp(id))
-        };
+        let bmp = app.try_state::<crate::adapters::ThumbStore>().and_then(|t| {
+            if first == Some("recent") {
+                t.recent_bmp(id)
+            } else {
+                t.bmp(id)
+            }
+        });
         let Some(bmp) = bmp else { return not_found() };
         return Response::builder().header("Content-Type", "image/bmp").header("Cache-Control", "no-store").header("Access-Control-Allow-Origin", "*").body(bmp).unwrap_or_else(|_| not_found());
     }
@@ -979,6 +981,14 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
 
     fn thumbnail(&mut self, w: u32, h: u32, bgra: Vec<u8>) -> Option<String> {
         (w > 0 && h > 0).then(|| thumbnail_url("thumb", self.thumbs.put(w, h, bgra)))
+    }
+
+    fn put_recent_thumbnail(&mut self, id: u64, w: u32, h: u32, bgra: std::sync::Arc<Vec<u8>>) {
+        self.thumbs.put_recent(id, w, h, bgra);
+    }
+
+    fn retain_recent_thumbnails(&mut self, ids: &[u64]) {
+        self.thumbs.retain_recent(ids);
     }
 
     fn highlight(&mut self, session: u64, rect: Option<PhysRect>) {
