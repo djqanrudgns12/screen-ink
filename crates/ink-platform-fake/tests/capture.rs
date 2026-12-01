@@ -992,3 +992,20 @@ fn 스크롤_예상_이동량_힌트가_주기_문서의_오접합을_막고_이
         assert_ne!(last_island_text(&world), "이어 붙인 부분까지 캡처했어요");
     }
 }
+
+#[test]
+fn 다중_모니터_자유형은_가상_화면을_쓰고_고정_영역은_틈을_보정한다() {
+    use ink_domain::geometry::PhysPoint;
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.start_capture(CaptureKind::Freehand);
+    let session = s.snapshot().unwrap().id;
+    s.capture_input(ink_app::CaptureInput::FinishCustom {
+        session, points: vec![PhysPoint { x: 1900, y: 30 }, PhysPoint { x: 1940, y: 30 }, PhysPoint { x: 1900, y: 60 }],
+    });
+    assert_eq!(w.last_capture_toast().unwrap().width, 41);
+    s.start_capture(CaptureKind::Fixed);
+    w.screen.0.lock().unwrap().cursor = PhysPoint { x: -1, y: 50 };
+    s.capture_input(ink_app::CaptureInput::FinishCustom { session: s.snapshot().unwrap().id, points: vec![] });
+    assert_eq!(w.last_capture_toast().unwrap().source, ink_app::CaptureToastSource::Fixed);
+}
