@@ -669,7 +669,7 @@
           <div data-setting-id="update.storeManaged">
             <Row
               label={t('updateUi.versionLabel')}
-              sub={`v${state?.version ?? '1.5.1'} · ${t('update.storeManaged')}`}
+              sub={`v${state?.version ?? '1.6.0'} · ${t('update.storeManaged')}`}
               subMono={true}
               stackOnNarrow={true}
             />
@@ -687,7 +687,7 @@
           <div data-setting-id="update.check">
             <Row
               label={t('updateUi.versionLabel')}
-              sub={checkNotice ? `v${state?.version ?? '1.5.1'} · ${checkNotice}` : `v${state?.version ?? '1.5.1'}`}
+              sub={checkNotice ? `v${state?.version ?? '1.6.0'} · ${checkNotice}` : `v${state?.version ?? '1.6.0'}`}
               subMono={!checkNotice}
               stackOnNarrow={true}
             >

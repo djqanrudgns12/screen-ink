@@ -1,7 +1,7 @@
 # Microsoft Store 등록 자료 (`D4`)
 
 - **작성·최신화**: 2026-12-01 (초안 2026-11-26)
-- **대상 버전**: `1.5.1.0` (Windows Store MSIX, `MsixStore`)
+- **대상 버전**: `1.6.0.0` (Windows Store MSIX, `MsixStore`)
 - **제출 형태**: Microsoft Partner Center 각 언어(`한국어`, `English`) 칸에 그대로 복사·붙여 넣기
 - **스토어 식별자 (`D1` 예약 완료)**: StoreID `9P6TXTXNCL95` · Identity `C9149C5D.ShookShok` · Publisher `CN=74815938-7ED7-44A4-A603-141D018D38FA` · 개인정보 URL `https://ink.ssamuniverse.com/privacy/`
 
@@ -124,15 +124,16 @@ Alt+Shift+D로 지금 보고 있는 창을 항상 맨 위에 고정(Windows)
 로그인·광고·통계 수집 없이 오프라인 동작(Store판 외부 통신 0건)
 ```
 
-### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.5.1.0 업데이트 시 붙여 넣기용)
+### 2.3 이번 버전의 새 기능 (`What's new in this version`, 1.6.0.0 업데이트 시 붙여 넣기용)
 
 ```text
-1.5.1 주요 업데이트 내용입니다.
+1.6.0 주요 업데이트 내용입니다.
 
-- Shader v3 글자·도표 선명 확대: 실시간 확대(Alt+2)와 판서 후 확대(Alt+1)에서 작은 글자와 가는 선의 계단·흐림 현상을 크게 줄였습니다.
-- 화면 확대 글자 보정 설정 추가: 설정의 화면 확대 화면에서 글자 선명하게 보정(선명 / 표준)을 바로 켜고 끌 수 있습니다.
-- 고배율 판서 획 정밀도와 반응 속도 개선: 확대 상태에서 그린 곡선과 코너를 더 또렷하게 유지하고, 초기 배경 표시 지연을 줄였습니다.
-- CPU·메모리 자원 최적화: 이벤트 기반 GPU 대기, 셰이더 사전 컴파일 캐시, 화면 자원 누수 방지로 장시간 수업에서도 안정적으로 동작합니다.
+- 클립보드 핀 8방향 자유 리사이즈: Alt+5로 띄운 이미지·텍스트·색상 핀의 네 변과 모서리를 끌어 크기를 자유롭게 조절할 수 있습니다. 기본 비율 고정에 더해 드래그 중 Shift 키로 자유 비율 늘리기, 100% 자석 스냅, 테두리 더블클릭 또는 0/1 키 복원을 지원합니다.
+- 원본 이미지 화질 보존 파이프라인: 축소 표시에는 Lanczos3 고품질 리샘플링을 적용하면서도 원본 무손실 버퍼를 그대로 보존해 복사·저장 시 화질 저하를 막습니다.
+- 텍스트 핀 외부 플로팅 서식 팝업: 텍스트 블록을 선택하거나 [Aa] 버튼을 누르면 노트 본문을 가리지 않고 카드 바깥쪽으로 독립 서식 팝업이 열려 글꼴·글자 크기(10~96px)·굵게·기울임·밑줄·취소선·글자색·형광펜·정렬·줄간격을 50단계 실행 취소와 함께 편집할 수 있습니다.
+- 모서리 연동 벡터 글자 크기: 텍스트 핀 모서리를 드래그하면 카드 크기와 함께 글자 크기도 선명하게 비례 조절됩니다.
+- 저장소·파일명 템플릿 및 Shader v3 품질 유지: 저장 공간 통계 조회, 캡처 파일명 템플릿 개선과 함께 1.5.1의 Shader v3 선명 확대도 그대로 이어집니다.
 ```
 
 ### 2.4 검색어 (`Keywords`, 7개 / 각 40자 이내 / 전체 고유 단어 8개 ≤ 21개)
@@ -192,15 +193,16 @@ Customize shortcuts with conflict warnings and export a reference PDF across mix
 Works 100% offline with zero telemetry, no accounts, and zero outbound requests in Store builds
 ```
 
-### 3.3 What's new in this version (1.5.1.0 submission text)
+### 3.3 What's new in this version (1.6.0.0 submission text)
 
 ```text
-What's new in ShookShok 1.5.1:
+What's new in ShookShok 1.6.0:
 
-- Shader v3 crisp magnification: Sharper text, thin lines, and diagrams during both live zoom (Alt+2) and frozen screen drawing zoom (Alt+1) across fractional zoom levels.
-- Crisp text sharpening toggle: Easily switch between Crisp and Standard zoom rendering in Settings > Magnification with live updates.
-- High-zoom drawing precision and faster startup: Preserves corners and curves at high magnification while eliminating RGBA CPU conversion delays on screen draw startup.
-- Stability and resource optimizations: Event-driven GPU wakeup, cached shader compilation, and D3D11/buffer leak fixes for smooth long-running classroom sessions.
+- 8-direction resize for clipboard pins (Alt+5): Resize pinned images, text notes, and color swatches from any edge or corner with default aspect-ratio lock, live Shift free-aspect stretching, 100% magnetic snapping, and double-click or 0/1 key reset.
+- Lossless image quality preservation: Applies Lanczos3 downsampling for crisp scaled previews while keeping the original lossless image buffer untouched for copy and save actions.
+- External floating formatting toolbar for text pins: Select any text range or click [Aa] to open a companion formatting popup outside the note card without covering your text—adjust font family, size (10-96px), bold, italic, underline, strikethrough, colors, highlight, alignment, and line height with 50-step Undo/Redo.
+- Corner vector font scaling: Dragging a text note corner smoothly scales text size along with the card while keeping characters sharp.
+- Storage and Shader v3 enhancements: Adds storage usage stats and filename template refinements alongside 1.5.1's Shader v3 crisp magnification.
 ```
 
 ### 3.4 Keywords (7 terms / max 40 chars each / 9 unique words ≤ 21)

@@ -360,7 +360,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.5.1',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.6.0',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -472,25 +472,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.5.1:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.6.0:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.5.1',
-    nextVersion: '1.5.1',
+    currentVersion: '1.6.0',
+    nextVersion: '1.6.0',
     releaseDate: '2026-12-01',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.5.1',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.6.0',
     notes: {
       highlights: [
-        'Shader v3로 글자·도표 확대 시 계단 현상을 대폭 줄였어요',
-        '화면 확대 설정에 글자 선명하게 보정 토글을 추가했어요',
+        '클립보드 핀을 8방향 드래그로 자유롭게 확대·축소할 수 있어요',
+        '텍스트 핀 밖으로 뜨는 플로팅 서식 도구막대가 생겼어요',
       ],
       changes: [
-        '판서 후 확대(Alt+1)에서 고배율 펜 획과 대각선 선명도를 높였어요',
-        'BGRA 0-카피 공유 버퍼와 이벤트 드리븐 렌더로 지연·CPU를 줄였어요',
-        'D3D11/WGC·SharedBuffer 자원 누수를 막아 장시간 사용이 안정적이에요',
+        '이미지 축소 시 Lanczos3 리샘플링과 원본 화질 복사를 지켜요',
+        '드래그 중 Shift 자유 비율·100% 자석 스냅·더블클릭 복원을 지원해요',
+        '파일명 템플릿·저장 공간 통계 등 설정 화면 완성도를 높였어요',
       ],
     },
     progress: {
