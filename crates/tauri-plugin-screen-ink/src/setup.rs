@@ -1,0 +1,746 @@
+use crate::commands::pin::dispatch_pin_menu_action;
+use crate::island::{CaptureToastState, IslandDockState, IslandGen};
+use crate::notifier::TauriNotifier;
+use crate::overlay::{FrameStore, TauriOverlayHost};
+use crate::settings_window::{
+    open_settings, open_wizard_window, reconcile_settings_window_on_display_change, SettingsTracker,
+};
+use crate::tray::{light_taskbar, tooltip, tray_image, TrayClickAction, TrayClickState};
+#[cfg(windows)]
+use crate::tray::TrayPinTarget;
+use crate::tray_art::TrayMode;
+use crate::windows::{build_static_windows, popover_active_or_just_closed, toggle_popover, PopoverClock};
+#[cfg(windows)]
+use crate::windows::PopoverAnchorWin;
+#[cfg(target_os = "macos")]
+use crate::windows::PopoverAnchor;
+use crate::{
+    adapters, chrome, overlay, pin_toolbar, pins, rec_frame, surfaces, telemetry, timer, update,
+    zoom_hud, Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
+};
+use ink_app::{
+    HotkeyError, HotkeyRegistry, InkService, InkState, MonitorProbe, Ports, ScreenSource,
+    SystemProbe, WindowCatalog,
+};
+#[cfg(any(windows, target_os = "macos"))]
+use ink_app::SystemEvent;
+#[cfg(all(not(windows), not(target_os = "macos")))]
+use ink_domain::shortcuts::LiveBinding;
+use ink_domain::shortcuts::Platform;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+
+/// 단축키 ID → 칸. 전역 단축키 플러그인 처리기가 읽는다(관리 상태라 플러그인 순서와 무관).
+#[derive(Default)]
+pub(crate) struct HotkeySlots(pub(crate) Mutex<HashMap<u32, String>>);
+
+pub(crate) struct TauriHotkeys<R: Runtime> {
+    pub(crate) app: AppHandle<R>,
+}
+
+impl<R: Runtime> HotkeyRegistry for TauriHotkeys<R> {
+    fn register(&mut self, slot: &str, accelerator: &str) -> Result<(), HotkeyError> {
+        let sc: Shortcut = accelerator.parse().map_err(|_| HotkeyError::Unsupported)?;
+        self.app.global_shortcut().register(sc).map_err(|e| {
+            log::info!("hotkey refused: {accelerator} ({e})");
+            HotkeyError::Taken
+        })?;
+        self.app.state::<HotkeySlots>().0.lock().unwrap_or_else(|e| e.into_inner()).insert(sc.id(), slot.to_string());
+        Ok(())
+    }
+
+    fn unregister(&mut self, accelerator: &str) {
+        if let Ok(sc) = accelerator.parse::<Shortcut>() {
+            let _ = self.app.global_shortcut().unregister(sc);
+            self.app.state::<HotkeySlots>().0.lock().unwrap_or_else(|e| e.into_inner()).remove(&sc.id());
+        }
+    }
+}
+
+/// A 근거 어댑터: Windows = UIA 색인 일꾼, 맥 = AX 색인 일꾼(끝나면 메인 스레드에서 서비스에 알림), 그 밖 = 없음.
+fn element_source<R: Runtime>(app: &AppHandle<R>) -> Box<dyn ink_app::ElementSource> {
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        Box::new(ink_platform_windows::uia::UiaIndex::spawn(move |window, exe, took| {
+            // 끝난 순간(일꾼 스레드) — 메인 스레드로 넘어오는 지연과 나눠 잰다
+            let at = std::time::Instant::now();
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(ink) = h.try_state::<Ink>() {
+                    ink.lock().on_elements_ready_at(window, &exe, took, at);
+                }
+            });
+        }))
+    }
+    // 맥: AX 색인 일꾼(M9) — 끝나면 같은 길로 서비스에 알린다
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        Box::new(ink_platform_macos::ax::AxIndex::spawn(move |window, exe, took| {
+            let at = std::time::Instant::now();
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(ink) = h.try_state::<Ink>() {
+                    ink.lock().on_elements_ready_at(window, &exe, took, at);
+                }
+            });
+        }))
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = app;
+        Box::new(NoElements)
+    }
+}
+
+/// V 근거: 전처리가 끝날 때마다 메인 스레드에서 강조 사슬을 다시 만든다.
+fn vision_source<R: Runtime>(app: &AppHandle<R>) -> Box<dyn ink_app::VisionSource> {
+    let handle = app.clone();
+    Box::new(ink_app::VisionEngine::new(move || {
+        let at = std::time::Instant::now();
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if let Some(ink) = h.try_state::<Ink>() {
+                ink.lock().on_vision_ready_at(at);
+            }
+        });
+    }))
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+struct NoElements;
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+impl ink_app::ElementSource for NoElements {
+    fn request(&self, _window: u64, _exe: &str) {}
+    fn elements_at(&self, _window: u64, _p: ink_domain::geometry::PhysPoint) -> Vec<ink_domain::recog::ElementCand> {
+        Vec::new()
+    }
+    fn clear(&self) {}
+}
+
+/// 화면 어댑터가 없는 곳(Windows·맥 밖) — 캡처는 실패로 알린다.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+struct NullScreen;
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+impl ScreenSource for NullScreen {
+    fn capture(&mut self, _layout: &ink_domain::geometry::MonitorLayout) -> Result<Vec<ink_app::Frame>, String> {
+        Err("screen capture not implemented on this platform yet".into())
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+impl WindowCatalog for NullScreen {
+    fn windows(&self) -> Vec<ink_domain::snapshot::RawWindow> {
+        Vec::new()
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+impl MonitorProbe for NullScreen {
+    fn layout(&self) -> ink_domain::geometry::MonitorLayout {
+        ink_domain::geometry::MonitorLayout::default()
+    }
+
+    fn cursor(&self) -> ink_domain::geometry::PhysPoint {
+        ink_domain::geometry::PhysPoint::default()
+    }
+}
+
+fn screen_ports() -> (Box<dyn ScreenSource>, Box<dyn WindowCatalog>, Box<dyn MonitorProbe>) {
+    #[cfg(windows)]
+    {
+        use ink_platform_windows::screen::WindowsScreen;
+        // 정지 캡처는 GDI 그대로 + F2 창 캡처는 WGC(단계 6.1)
+        (Box::new(ink_platform_windows::wgc_window::WgcScreen::new()), Box::new(WindowsScreen), Box::new(WindowsScreen))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use ink_platform_macos::MacScreen;
+        (Box::new(MacScreen), Box::new(MacScreen), Box::new(MacScreen))
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        (Box::new(NullScreen), Box::new(NullScreen), Box::new(NullScreen))
+    }
+}
+
+/// 시험 전용: `SCREEN_INK_QA_CAPTURABLE=1`이면 섬·팝오버·확대 HUD·녹화 꺾쇠를 캡처에서 빼지 않는다 —
+/// 캡처 제외 창의 겉모습(크기·색·위치)을 스크린숏으로 판정하려고. 기본(변수 없음)은 늘 뺀다.
+pub(crate) fn qa_capturable() -> bool {
+    std::env::var("SCREEN_INK_QA_CAPTURABLE").is_ok_and(|v| v == "1")
+}
+
+/// 섬·팝오버는 캡처·녹화에 안 찍힌다(R-UI-5, S11).
+pub(crate) fn exclude_from_capture<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if qa_capturable() {
+        log::warn!("QA: {label} stays capturable (SCREEN_INK_QA_CAPTURABLE=1)");
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(w) = app.get_webview_window(label) {
+        if let Ok(h) = w.hwnd() {
+            if !ink_platform_windows::events::exclude_from_capture(h.0 as isize, true) {
+                log::info!("exclude from capture not available for {label}");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(w) = app.get_webview_window(label) {
+        if !w.ns_window().is_ok_and(ink_platform_macos::window::exclude_from_capture) {
+            log::info!("exclude from capture not available for {label}");
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let _ = (app, label);
+}
+
+/// 어댑터가 없는 곳(Windows·맥 밖) — 아무 앱도 없다고 본다.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+struct NullProbe;
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+impl SystemProbe for NullProbe {
+    fn running_apps(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn live_bindings(&self) -> Option<Vec<LiveBinding>> {
+        Some(Vec::new())
+    }
+}
+
+fn probe() -> Box<dyn SystemProbe> {
+    #[cfg(windows)]
+    {
+        Box::new(ink_platform_windows::WindowsProbe::new())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(ink_platform_macos::MacProbe)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Box::new(NullProbe)
+    }
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn sync_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    let channel = app.state::<Ink>().lock().install_channel();
+    match ink_domain::package::autostart_backend(channel) {
+        ink_domain::package::AutostartBackend::StartupTask => {
+            let (lang, res) = {
+                let ink = app.state::<Ink>();
+                let mut s = ink.lock();
+                (s.lang(), s.sync_autostart_via_port(on))
+            };
+            match res {
+                Ok(notice) => {
+                    if let Some(msg) = notice.guidance(lang) {
+                        log::info!("startup task notice: {msg}");
+                    }
+                }
+                Err(e) => log::warn!("startup task sync failed: {e}"),
+            }
+        }
+        ink_domain::package::AutostartBackend::RegistryRun => {
+            app.state::<Ink>().lock().set_autostart_notice(None);
+            use tauri_plugin_autostart::ManagerExt;
+            let m = app.autolaunch();
+            let now = m.is_enabled().unwrap_or(false);
+            let r = match (on, now) {
+                (true, false) => m.enable(),
+                (false, true) => m.disable(),
+                _ => Ok(()),
+            };
+            if let Err(e) = r {
+                log::warn!("autostart sync failed: {e}");
+            }
+        }
+    }
+}
+
+/// 개발 빌드는 이 PC 로그인 항목을 건드리지 않는다.
+#[cfg(debug_assertions)]
+pub(crate) fn sync_autostart<R: Runtime>(_app: &AppHandle<R>, on: bool) {
+    log::debug!("autostart sync skipped in debug build (want {on})");
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct TrackedRectSlot {
+    latest: Option<Option<ink_domain::geometry::PhysRect>>,
+    scheduled: bool,
+}
+
+/// 창 추적 녹화 위치 갱신을 한 칸으로 병합해 지연 작업이 한 번에 하나만 돌도록 묶는다.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(crate) struct TrackedWindowRectQueue {
+    state: Mutex<TrackedRectSlot>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl TrackedWindowRectQueue {
+    pub(crate) fn push(&self, rect: Option<ink_domain::geometry::PhysRect>) -> bool {
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        slot.latest = Some(rect);
+        if slot.scheduled {
+            return false;
+        }
+        slot.scheduled = true;
+        true
+    }
+
+    pub(crate) fn take(&self) -> Option<Option<ink_domain::geometry::PhysRect>> {
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        slot.scheduled = false;
+        slot.latest.take()
+    }
+}
+
+fn package_runtime() -> Box<dyn ink_app::PackageRuntime> {
+    #[cfg(windows)]
+    {
+        Box::new(ink_platform_windows::package::WindowsPackageRuntime)
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(ink_app::UnpackagedRuntime)
+    }
+}
+
+pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    app.manage(PopoverClock::default());
+    app.manage(Mutex::new(TrayClickState::default()));
+    #[cfg(windows)]
+    app.manage(PopoverAnchorWin::default());
+    #[cfg(windows)]
+    app.manage(Mutex::new(TrayPinTarget::default()));
+    #[cfg(target_os = "macos")]
+    app.manage(PopoverAnchor::default());
+    app.manage(IslandGen::default());
+    app.manage(CaptureToastState::default());
+    app.manage(IslandDockState::default());
+    app.manage(SettingsTracker::default());
+    app.manage(HotkeySlots::default());
+    let frames = FrameStore::default();
+    app.manage(frames.clone());
+    let thumbs = adapters::ThumbStore::default();
+    app.manage(thumbs.clone());
+    let pin_store = pins::PinStore::default();
+    app.manage(pin_store.clone());
+    app.manage(pin_toolbar::PinToolbarStore::default());
+    app.manage(timer::TimerStore::default());
+    app.manage(adapters::ClipboardWorker::new(app.clone()));
+    // 핀 오른쪽 클릭 메뉴(pin:<동작>:<id>) → 메뉴 트래킹 종료 뒤 다음 런루프 턴에서 안전 실행
+    app.on_menu_event(|app, event| {
+        let Some((action, id)) = pins::parse_menu_id(event.id().as_ref()) else { return };
+        dispatch_pin_menu_action(app, id, action.to_string());
+    });
+
+    let exe_dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let config_dir = app.path().config_dir()?;
+    let user_dir = config_dir.join(APP_DIR);
+    let legacy = config_dir.join(LEGACY_DIR);
+    if !user_dir.exists() && legacy.is_dir() {
+        // 이름 바꾸기 전에 쓰던 설정을 그대로 가져간다. 실패하면 새 폴더에서 처음부터.
+        let _ = std::fs::rename(&legacy, &user_dir);
+    }
+    let pkg_runtime = package_runtime();
+    let channel = pkg_runtime.channel();
+    let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
+    let telemetry_dir = dir.clone();
+    let (screen, raw_windows, monitors) = screen_ports();
+    let self_layout = surfaces::SelfLayoutStore::default();
+    app.manage(self_layout.clone());
+    let windows: Box<dyn WindowCatalog> = Box::new(surfaces::TauriWindowCatalog::new(app.clone(), raw_windows, self_layout));
+    let ports = Ports {
+        hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
+        probe: probe(),
+        store: Box::new(ink_store::JsonFileStore::new(dir, portable)),
+        notifier: Box::new(TauriNotifier {
+            app: app.clone(),
+            tray_mode: Mutex::new(None),
+            tray_tooltip: Mutex::new(None),
+            last_lang: Mutex::new(None),
+            capture_island_rect: Mutex::new(None),
+            last_island_state: Mutex::new(None),
+            last_dark: Mutex::new(None),
+            mode_island_active: AtomicBool::new(false),
+            last_mode_variant: Mutex::new(None),
+        }),
+        screen,
+        windows,
+        monitors,
+        overlay: Box::new(TauriOverlayHost::new(app.clone(), frames, thumbs)),
+        elements: element_source(app),
+        vision: vision_source(app),
+        clipboard: Box::new(adapters::TauriClipboard { app: app.clone() }),
+        files: Box::new(adapters::TauriFiles { app: app.clone() }),
+        clock: Box::new(adapters::SystemClock),
+        pins: Box::new(pins::TauriPinHost::new(app.clone(), pin_store)),
+    };
+    let mut service = InkService::new(ports, Platform::current(), app.package_info().version.to_string());
+    #[cfg(windows)]
+    {
+        service.set_window_pinner(Box::new(ink_platform_windows::topmost::WinWindowPinner::default()));
+        service.cleanup_on_start();
+    }
+    service.set_package_runtime(pkg_runtime);
+    #[cfg(windows)]
+    if channel.is_packaged() {
+        service.set_autostart(Box::new(ink_platform_windows::package::WindowsStartupTaskAutostart::default()));
+    }
+    // 실시간 확대(Alt+2): Windows = Magnification API + HUD, 맥 = SCStream 돋보기 + HUD(M13), 그 밖 = 없음
+    service.set_magnifier(zoom_hud::magnifier(app));
+    // 녹화(단계 6.3): 임시 파일은 %TEMP%의 shookshok 폴더, 저장 폴더가 비면 사진 폴더의 shookshok
+    #[cfg(windows)]
+    {
+        let pictures = app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(APP_DIR);
+        service.set_recorder(Box::new(ink_platform_windows::recorder::WinRecorder::new(std::env::temp_dir().join(APP_DIR), pictures)));
+    }
+    // 맥 녹화(M15): SCStream → AVAssetWriter(H.264 + AAC). 임시 폴더 = $TMPDIR/Shookshok, 기본 저장 = 사진/Shookshok
+    #[cfg(target_os = "macos")]
+    {
+        let pictures = app.path().picture_dir().unwrap_or_else(|_| std::env::temp_dir()).join(APP_DIR);
+        let h = app.clone();
+        let rect_queue = std::sync::Arc::new(TrackedWindowRectQueue::default());
+        let rec = ink_platform_macos::recorder::MacRecorder::new(std::env::temp_dir().join(APP_DIR), pictures).with_window_rect_callback(move |rect| {
+            // 녹화 시작은 메인 스레드에서 서비스 잠금을 쥔 채 처음 자리를 알린다. `run_on_main_thread`는 메인 스레드에서
+            // 부르면 그 자리에서 실행되어 같은 잠금을 다시 잡고 앱 전체가 멈췄다(2026-11-28 맥 창 녹화 실기).
+            // 최신 값 한 칸 + 대기 표시로 병합해 지연 작업을 한 번에 하나만 띄우고 최신 rect만 반영한다.
+            if !rect_queue.push(rect) {
+                return;
+            }
+            let q = rect_queue.clone();
+            crate::overlay::defer(&h, move |app| {
+                if let Some(ink) = app.try_state::<Ink>() {
+                    let mut s = ink.lock();
+                    if let Some(latest) = q.take() {
+                        s.on_tracked_window_rect(latest);
+                    }
+                } else {
+                    let _ = q.take();
+                }
+            });
+        });
+        service.set_recorder(Box::new(rec));
+    }
+    // 개발용 사람 정답 도구: 확정할 때마다 인식 시험 사례를 쓴다(시험 문서 화면에서만, 08 §5.2)
+    if let Ok(dir) = std::env::var("SCREEN_INK_CASE_DIR") {
+        log::warn!("recognition cases will be written on every confirm");
+        service.set_case_dir(Some(dir));
+    }
+    let failed = service.start();
+    let wizard_trigger = service.startup_wizard_trigger();
+    let autostart = service.settings().bool("general.autostart");
+    let telemetry_enabled = service.settings().bool("telemetry.enabled");
+    let telemetry = telemetry::NativeTelemetry::start(
+        telemetry_dir,
+        telemetry::channel_wire_label(channel, portable).to_string(),
+        app.package_info().version.to_string(),
+        telemetry_enabled,
+    );
+    ink_app::TelemetrySink::record(
+        &*telemetry,
+        ink_app::TelemetryEvent::passive("app_started", None).prop("autostart", autostart),
+    );
+    service.set_telemetry(telemetry.clone());
+    app.manage(telemetry);
+    let initial = service.state();
+    log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
+    app.manage(overlay::CaptureChannels::default());
+    app.manage(overlay::LastOutsideCursor::default());
+    app.manage(Ink(Mutex::new(service)));
+
+    // 창·트레이는 플러그인 초기화가 끝난 뒤 이벤트 루프에서 만든다. 플러그인 setup은 플러그인 목록
+    // 잠금을 쥔 채 돌고, 창을 만들면 창 생성 훅이 같은 잠금을 잡아 교착된다. 다른 스레드에서
+    // run_on_main_thread를 부르면 즉시 실행이 아니라 이벤트 루프 대기열로 들어간다.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let h = handle.clone();
+        if let Err(e) = handle.run_on_main_thread(move || {
+            if let Err(e) = finish_setup(&h, initial, wizard_trigger, autostart, started) {
+                log::error!("ShookShok setup failed: {e}");
+            }
+        }) {
+            log::error!("ShookShok setup could not be scheduled: {e}");
+        }
+    });
+    Ok(())
+}
+
+fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {
+    #[cfg(all(windows, feature = "exe-updater"))]
+    {
+        std::sync::Arc::new(ink_platform_windows::package::WindowsPresentationProbe)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::sync::Arc::new(ink_platform_macos::MacPresentationProbe)
+    }
+    #[cfg(not(any(target_os = "macos", all(windows, feature = "exe-updater"))))]
+    {
+        std::sync::Arc::new(ink_app::ports::NoopPresentationProbe)
+    }
+}
+
+fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigger: ink_app::StartupWizardTrigger, autostart: bool, started: Instant) -> tauri::Result<()> {
+    build_static_windows(app)?;
+    // 업데이트·재서명 뒤 화면 기록 권한이 풀렸는지(M10) — 섬 화면이 준비된 뒤에 알린다
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let app = h.clone();
+        let _ = h.run_on_main_thread(move || app.state::<Ink>().lock().startup_permission_check());
+    });
+    if let Err(e) = zoom_hud::build(app) {
+        log::error!("zoom hud window: {e}");
+    }
+    // B-20: 시작 마법사 예정 시 온보딩 플래그를 스케줄러 시작 전에 먼저 세워 초기 팝업 경합을 막는다.
+    if wizard_trigger != ink_app::StartupWizardTrigger::Silent {
+        update::set_onboarding_open(app, true);
+    }
+    // 자동 업데이트: 실행 시(적응형 지연)와 약 1시간마다(설정에서 끄면 자동 통신 0)
+    update::schedule(app, presentation_probe());
+    // 맥: 독 아이콘 없이 메뉴 막대에만(트레이 앱), 섬은 오버레이 위·모든 Space
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        use ink_platform_macos::window::{configure, Role};
+        let dark = chrome::is_dark_for_app(app);
+        for (label, role) in [
+            (ISLAND, Role::Island),
+            (CAPTURE_TOAST, Role::Island),
+            (pin_toolbar::PIN_TOOLBAR, Role::PinToolbar),
+            (POPOVER, Role::Popover),
+        ] {
+            if let Some(w) = app.get_webview_window(label) {
+                if let Ok(ns) = w.ns_window() {
+                    configure(ns, role);
+                }
+                if label == POPOVER {
+                    chrome::apply_class_a(&w, true, dark);
+                } else {
+                    chrome::apply_class_b(&w, true);
+                }
+            }
+        }
+    }
+    exclude_from_capture(app, ISLAND);
+    exclude_from_capture(app, CAPTURE_TOAST);
+    exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
+    exclude_from_capture(app, POPOVER);
+    exclude_from_capture(app, rec_frame::REC_FRAME);
+    listen_system_events(app);
+    start_ticker(app);
+    let mode = if initial.hotkeys_enabled { TrayMode::Ready } else { TrayMode::Off };
+    let _tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_image(mode, light_taskbar()))
+        .tooltip(tooltip(&initial))
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            // 클릭하면 작업 표시줄이 먼저 활성화될 수 있어 아이콘에 들어온 순간의 대상도 기억한다.
+            #[cfg(windows)]
+            if matches!(event, TrayIconEvent::Enter { .. } | TrayIconEvent::Leave { .. }) {
+                let app = tray.app_handle();
+                let target = if matches!(event, TrayIconEvent::Enter { .. }) {
+                    app.state::<Ink>().lock().foreground_for_tray()
+                } else {
+                    None
+                };
+                app.state::<Mutex<TrayPinTarget>>().lock().unwrap_or_else(|e| e.into_inner()).before_click = target;
+            }
+            // 왼쪽 싱글 클릭 = 팝오버(더블클릭 대기), 왼쪽 더블클릭 = 설정 창, 오른쪽·가운데 클릭 = 즉시 팝오버
+            let app = tray.app_handle();
+            let now = Instant::now();
+            let action = match event {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Down, .. } => {
+                    app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_down(now)
+                }
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } => {
+                    let active_or_just_closed = popover_active_or_just_closed(app);
+                    app.state::<Mutex<TrayClickState>>()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_left_up(now, rect, active_or_just_closed)
+                }
+                TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                    app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_left_double_click(now)
+                }
+                TrayIconEvent::Click { button_state: MouseButtonState::Up, rect, .. } => {
+                    app.state::<Mutex<TrayClickState>>().lock().unwrap_or_else(|e| e.into_inner()).on_other_button_up(rect)
+                }
+                _ => TrayClickAction::None,
+            };
+            match action {
+                TrayClickAction::None => {}
+                TrayClickAction::TogglePopover(rect) => {
+                    toggle_popover(app, rect);
+                }
+                TrayClickAction::ScheduleSingleClick { gen, delay } => {
+                    #[cfg(windows)]
+                    {
+                        let target = app.state::<Ink>().lock().foreground_for_tray();
+                        let state = app.state::<Mutex<TrayPinTarget>>();
+                        let mut saved = state.lock().unwrap_or_else(|e| e.into_inner());
+                        saved.pending = target.or(saved.before_click);
+                    }
+                    let h = app.clone();
+                    let _ = std::thread::Builder::new().name("shookshok-tray-click".into()).spawn(move || {
+                        std::thread::sleep(delay);
+                        let h_main = h.clone();
+                        let _ = h.run_on_main_thread(move || {
+                            let rect = h_main
+                                .state::<Mutex<TrayClickState>>()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .on_timer(gen);
+                            if let Some(rect) = rect {
+                                toggle_popover(&h_main, rect);
+                            }
+                        });
+                    });
+                }
+                TrayClickAction::OpenSettings => {
+                    #[cfg(windows)]
+                    {
+                        app.state::<Mutex<TrayPinTarget>>()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pending = None;
+                    }
+                    log::info!("tray double-click: open settings");
+                    let h = app.clone();
+                    let _ = app.run_on_main_thread(move || open_settings(&h));
+                }
+            }
+        })
+        .build(app)?;
+    #[cfg(target_os = "macos")]
+    if let Err(e) = _tray.with_inner_tray_icon(|tray| {
+        if let Some(item) = tray.ns_status_item() {
+            ink_platform_macos::events::observe_menu_bar(&item);
+        }
+    }) {
+        log::warn!("메뉴 막대 단추의 모양을 관찰하지 못했습니다: {e}");
+    }
+
+    sync_autostart(app, autostart);
+    // 계측 줄(05 §9): 창 제목·파일 이름 없이 시간만
+    log::info!("launch time {} ms", started.elapsed().as_millis());
+    match wizard_trigger {
+        ink_app::StartupWizardTrigger::FreshInstall => {
+            app.state::<Ink>().lock().commit_wizard_opened();
+            open_wizard_window(app, 0, false);
+        }
+        ink_app::StartupWizardTrigger::ResumeOnce(step) => {
+            open_wizard_window(app, step, false);
+        }
+        ink_app::StartupWizardTrigger::Silent => {}
+    }
+    Ok(())
+}
+
+/// 서비스 틱(250 ms): 지연 캡처 카운트다운 · 녹화 섬 경과 · 녹화기 스스로 멈춤 · 남은 녹화 복구 제안(단계 6).
+/// 창이 다 만들어진 뒤에 시작해 첫 틱의 복구 섬이 섬 창에 닿게 한다.
+fn start_ticker<R: Runtime>(app: &AppHandle<R>) {
+    let handle = app.clone();
+    let _ = std::thread::Builder::new().name("shookshok-tick".into()).spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let h = handle.clone();
+        let sent = handle.run_on_main_thread(move || {
+            if let Some(ink) = h.try_state::<Ink>() {
+                ink.lock().tick();
+            }
+        });
+        if sent.is_err() {
+            break;
+        }
+    });
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) static LAST_THEME_DARK: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+
+#[cfg(any(windows, target_os = "macos"))]
+fn record_last_theme_dark<R: Runtime>(app: &AppHandle<R>) {
+    let pref = app.state::<Ink>().lock().settings().str("general.theme").to_string();
+    LAST_THEME_DARK.store(i8::from(chrome::resolve_dark(&pref)), std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
+    if matches!(ev, SystemEvent::TrayAppearanceChange) {
+        log::debug!("system event {ev:?}");
+        h.state::<Ink>().lock().on_system_event(ev);
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(ev, SystemEvent::ThemeChange) {
+        let pref = h.state::<Ink>().lock().settings().str("general.theme").to_string();
+        let next = i8::from(chrome::resolve_dark(&pref));
+        if LAST_THEME_DARK.swap(next, std::sync::atomic::Ordering::SeqCst) == next {
+            return;
+        }
+    }
+    log::info!("system event {ev:?}");
+    let is_display = matches!(ev, SystemEvent::DisplayChange);
+    let theme_pref = {
+        let ink = h.state::<Ink>();
+        let mut s = ink.lock();
+        s.on_system_event(ev);
+        s.settings().str("general.theme").to_string()
+    };
+    if is_display {
+        reconcile_settings_window_on_display_change(h);
+    }
+    match ev {
+        SystemEvent::ThemeChange | SystemEvent::Resume | SystemEvent::Unlock | SystemEvent::DisplayChange => {
+            let dark = chrome::resolve_dark(&theme_pref);
+            LAST_THEME_DARK.store(i8::from(dark), std::sync::atomic::Ordering::SeqCst);
+            chrome::sync_class_a_theme(h, dark);
+            chrome::restore_all_transparent_windows(h);
+            timer::sync_theme(h, dark);
+            if matches!(ev, SystemEvent::Resume) {
+                timer::on_system_resume(h);
+            }
+        }
+        _ => {}
+    }
+    update::on_system_event(h, ev);
+}
+
+/// 잠금·절전·디스플레이 변경·테마(R-SYS-3). 사건 스레드 → 메인 스레드로 넘겨 서비스에.
+fn listen_system_events<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(any(windows, target_os = "macos"))]
+    record_last_theme_dark(app);
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        ink_platform_windows::events::listen(move |ev: SystemEvent| {
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || handle_system_event(&h, ev));
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        ink_platform_macos::events::listen(move |ev: SystemEvent| {
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || handle_system_event(&h, ev));
+        });
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let _ = app;
+}

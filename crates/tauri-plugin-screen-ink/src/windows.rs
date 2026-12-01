@@ -1,0 +1,330 @@
+use crate::island::{CAPTURE_TOAST_SIZE, ISLAND_SIZE};
+#[cfg(windows)]
+use crate::tray::TrayPinTarget;
+use crate::{app_window, chrome, island_hit, pin_toolbar, rec_frame, tr, Ink, CAPTURE_TOAST, EVT_STATE, ISLAND, POPOVER};
+#[cfg(windows)]
+use ink_domain::geometry::PhysRect;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+#[cfg(not(target_os = "macos"))]
+use tauri::PhysicalPosition;
+use tauri::{AppHandle, Emitter, Manager, Rect, Runtime, WebviewUrl, WindowEvent};
+
+/// 팝오버가 포커스를 잃어 막 닫혔는지(트레이 아이콘 클릭이 곧바로 다시 여는 것 막기).
+#[derive(Default)]
+pub(crate) struct PopoverClock(pub(crate) Mutex<Option<Instant>>);
+
+/// Windows: 마지막으로 팝오버를 연 트레이 아이콘 사각형(창 크기·배율 바뀔 때 재정렬용).
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct PopoverAnchorWin(pub(crate) Mutex<Option<Rect>>);
+
+/// 맥: 팝오버를 붙인 메뉴 막대 아이콘(CG 전역 포인트). 카드 크기가 바뀌면 다시 붙인다.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct PopoverAnchor(pub(crate) Mutex<Option<ink_platform_macos::coords::RectF>>);
+
+/// 맥 팝오버: 카드 둘레 투명 여백(0pt — 네이티브 레이어 클립+그림자)과 메뉴 막대 아래 틈(pt).
+#[cfg(target_os = "macos")]
+const POPOVER_PAD: f64 = 0.0;
+#[cfg(target_os = "macos")]
+const POPOVER_GAP: f64 = 5.0;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn anchor_popover<R: Runtime>(app: &AppHandle<R>) {
+    let Some(icon) = *app.state::<PopoverAnchor>().0.lock().unwrap_or_else(|e| e.into_inner()) else { return };
+    if let Some(ns) = app.get_webview_window(POPOVER).and_then(|w| w.ns_window().ok()) {
+        ink_platform_macos::window::place_below(ns, &ink_platform_macos::space(), icon, POPOVER_PAD, POPOVER_GAP);
+    }
+}
+
+pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let dark = chrome::is_dark_for_app(app);
+    let mut pop_builder = app_window(app, POPOVER, WebviewUrl::App("index.html?view=popover".into()))
+        .title(tr(app, "plugin.window.popover"))
+        // 네이티브 라운드+그림자(Class A): 창 = 카드 영역(Windows 불투명 · macOS AppKit 레이어 라운드)
+        .inner_size(252.0, 440.0)
+        .resizable(false)
+        .decorations(false)
+        .shadow(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    {
+        pop_builder = pop_builder
+            .transparent(true)
+            .accept_first_mouse(true)
+            .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        pop_builder = pop_builder.transparent(false);
+    }
+    let popover = pop_builder.build()?;
+    chrome::apply_class_a(&popover, true, dark);
+    let handle = app.clone();
+    popover.on_window_event(move |e| {
+        #[cfg(target_os = "macos")]
+        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            anchor_popover(&handle);
+            if let Some(w) = handle.get_webview_window(POPOVER) {
+                chrome::invalidate_macos_shadow(&w);
+            }
+        }
+        #[cfg(windows)]
+        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            if let Some(w) = handle.get_webview_window(POPOVER) {
+                if w.is_visible().unwrap_or(false) {
+                    if let Some(tray_rect) = *handle.state::<PopoverAnchorWin>().0.lock().unwrap_or_else(|e| e.into_inner()) {
+                        place_popover_near(&w, tray_rect);
+                    }
+                }
+            }
+        }
+        if let WindowEvent::Focused(false) = e {
+            if let Some(w) = handle.get_webview_window(POPOVER) {
+                let _ = w.hide();
+            }
+            *handle.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        }
+    });
+
+    let island_builder = app_window(app, ISLAND, WebviewUrl::App("index.html?view=island".into()))
+        .title(tr(app, "plugin.window.island"))
+        .inner_size(ISLAND_SIZE.0, ISLAND_SIZE.1)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focusable(false)
+        .focused(false)
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    let island_builder = island_builder.tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG);
+    let island = island_builder.build()?;
+    chrome::apply_class_b(&island, true);
+    island_hit::install(&island)?;
+    #[cfg(windows)]
+    // 웹뷰는 한 번 켜 놓고 최상위 창만 Win32로 보이거나 숨긴다. Tauri show는 뒤에 다시 열 때 포커스를 가져간다.
+    island.with_webview(|view| unsafe {
+        if let Err(e) = view.controller().SetIsVisible(true) {
+            log::warn!("섬 웹뷰 표시 준비 실패: {e}");
+        }
+    })?;
+
+    let toast_builder = app_window(app, CAPTURE_TOAST, WebviewUrl::App("index.html?view=capture-toast".into()))
+        .title(tr(app, "plugin.window.captureToast"))
+        .inner_size(CAPTURE_TOAST_SIZE.0, CAPTURE_TOAST_SIZE.1)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focusable(false)
+        .focused(false)
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    let toast_builder = toast_builder.tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG);
+    let capture_toast = toast_builder.build()?;
+    chrome::apply_class_b(&capture_toast, true);
+    island_hit::install_for(&capture_toast, "screen-ink://capture-toast-bounds")?;
+    #[cfg(windows)]
+    capture_toast.with_webview(|view| unsafe {
+        if let Err(e) = view.controller().SetIsVisible(true) {
+            log::warn!("캡처 토스트 웹뷰 표시 준비 실패: {e}");
+        }
+    })?;
+    pin_toolbar::build(app)?;
+    rec_frame::build(app)?;
+    Ok(())
+}
+
+/// 트레이 팝오버가 지금 보이는 중이거나 막 포커스를 잃어 닫힌 직후(250 ms)인지 확인한다.
+pub(crate) fn popover_active_or_just_closed<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let visible_on_space = app.get_webview_window(POPOVER).is_some_and(|w| {
+        let visible = w.is_visible().unwrap_or(false);
+        #[cfg(target_os = "macos")]
+        let on_space = w.ns_window().is_ok_and(ink_platform_macos::window::on_active_space);
+        #[cfg(not(target_os = "macos"))]
+        let on_space = true;
+        visible && on_space
+    });
+    if visible_on_space {
+        return true;
+    }
+    app.state::<PopoverClock>()
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+}
+
+/// 트레이 팝오버 열기·닫기. 위치: Windows = 아이콘 위(작업 표시줄이 위면 아래), 맥 = 메뉴 막대 아이콘 바로 아래.
+pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
+    #[cfg(windows)]
+    let clicked = std::time::Instant::now();
+    let Some(w) = app.get_webview_window(POPOVER) else { return };
+    let visible = w.is_visible().unwrap_or(false);
+    // 맥: 다른 Space(전체 화면 앱 등)에서 "보임"으로 남은 팝오버는 숨기지 않고 지금 Space로 데려온다(R2-BUG-TRAY-3)
+    #[cfg(target_os = "macos")]
+    let on_space = w.ns_window().is_ok_and(ink_platform_macos::window::on_active_space);
+    #[cfg(not(target_os = "macos"))]
+    let on_space = true;
+    if visible && on_space {
+        log::info!("tray click: hide (visible on this space)");
+        let _ = w.hide();
+        return;
+    }
+    let just_closed = app.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+    if just_closed {
+        log::info!("tray click: ignored (closed {} ms ago)", app.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()).map_or(0, |t| t.elapsed().as_millis()));
+        return;
+    }
+    #[cfg(windows)]
+    {
+        *app.state::<PopoverAnchorWin>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray_rect);
+    }
+    // 맥: tray-icon 사각형은 OS/Tauri 위치 표현(Logical vs Physical)을 안전하게 포인트로 정규화한다
+    #[cfg(target_os = "macos")]
+    {
+        let cursor = ink_platform_macos::display::cursor_pt();
+        let space = ink_platform_macos::space();
+        let icon = match (tray_rect.position, tray_rect.size) {
+            (tauri::Position::Logical(p), tauri::Size::Logical(z)) => {
+                ink_platform_macos::coords::RectF::new(p.x, p.y, z.width, z.height)
+            }
+            _ => {
+                let scale = space.scale_for_rect(ink_platform_macos::coords::RectF::new(cursor.0, cursor.1, 1.0, 1.0));
+                let p = tray_rect.position.to_physical::<f64>(scale);
+                let z = tray_rect.size.to_physical::<f64>(scale);
+                space.unscale_rect(p.x, p.y, z.width, z.height, Some(cursor))
+            }
+        };
+        *app.state::<PopoverAnchor>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(icon);
+        anchor_popover(app);
+    }
+    #[cfg(not(target_os = "macos"))]
+    place_popover_near(&w, tray_rect);
+    #[cfg(windows)]
+    {
+        let target = app.state::<Ink>().lock().foreground_for_tray();
+        let state = app.state::<Mutex<TrayPinTarget>>();
+        let mut saved = state.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = saved.pending.take();
+        let before = saved.before_click.take();
+        saved.opened = target.or(before).or(pending);
+    }
+    let dark = {
+        let ink = app.state::<Ink>();
+        let mut s = ink.lock();
+        s.refresh_environment();
+        let st = s.state();
+        let dark = chrome::resolve_dark(&st.theme);
+        let _ = app.emit_to(POPOVER, EVT_STATE, &st);
+        dark
+    };
+    chrome::apply_class_a(&w, true, dark);
+    // 맥: 활성화하지 않는 패널을 지금 Space(전체 화면 앱 포함)에 올리고 키 창으로만 — 앱을 활성화하면 Space가 넘어간다.
+    // Tauri `show()`는 부르지 않는다(층·순서를 다시 써 전체 화면 창 뒤로 갈 수 있다 — R2-BUG-TRAY-4). 창 보임은 NSWindow가 판단한다.
+    // 클릭마다 판단 근거를 한 줄 남긴다(R2-BUG-TRAY-1 — 숫자·참거짓만): 재발하면 이 줄로 가설을 가린다.
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = w.ns_window() {
+        use ink_platform_macos::window as mw;
+        let active_before = mw::app_active();
+        mw::order_front(ns);
+        mw::make_key(ns);
+        log::info!(
+            "tray click: show (was visible {visible}, on space {on_space}, app active {active_before}->{}, key {}, on space now {}, level {})",
+            mw::app_active(),
+            mw::is_key(ns),
+            mw::on_active_space(ns),
+            mw::level(ns)
+        );
+        return;
+    }
+    let shown = w.show();
+    #[cfg(windows)]
+    if shown.is_ok() {
+        // 표시 직후 유효해진 DWMWA_EXTENDED_FRAME_BOUNDS 기준으로 보이는 테두리(V)를 최종 수렴시킨다.
+        place_popover_near(&w, tray_rect);
+        log::info!("트레이 팝오버 표시 [{:.1} ms]", clicked.elapsed().as_secs_f64() * 1000.0);
+    }
+    let _ = shown;
+    let _ = w.set_focus();
+}
+
+/// 트레이 아이콘 위(작업 표시줄이 위면 아래)에 보이는 테두리(V) 기준으로 정렬한다(Windows).
+#[cfg(windows)]
+pub(crate) fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_rect: Rect) {
+    use ink_platform_windows::chrome::{compute_popover_origin, frame_metrics, FrameMetrics};
+
+    let scale_hint = w.scale_factor().unwrap_or(1.0);
+    let pos = tray_rect.position.to_physical::<i32>(scale_hint);
+    let size = tray_rect.size.to_physical::<i32>(scale_hint);
+    let tray = PhysRect::new(pos.x, pos.y, size.width.max(1), size.height.max(1));
+    let center = ink_domain::geometry::PhysPoint { x: tray.x + tray.w / 2, y: tray.y + tray.h / 2 };
+
+    let layout = ink_platform_windows::screen::monitor_layout();
+    let (work, scale) = if let Some(m) = layout.monitor_at(center).or_else(|| layout.nearest(center)) {
+        (m.work, m.scale)
+    } else if let Ok(Some(m)) = w.monitor_from_point(f64::from(center.x), f64::from(center.y)) {
+        let wa = m.work_area();
+        (PhysRect::new(wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32), m.scale_factor())
+    } else {
+        return;
+    };
+    let gap = (6.0 * scale).round() as i32;
+    let Ok(hwnd) = w.hwnd() else { return };
+    for _ in 0..2 {
+        let metrics = frame_metrics(hwnd.0 as isize).or_else(|| {
+            let op = w.outer_position().ok()?;
+            let os = w.outer_size().ok()?;
+            let r = PhysRect::new(op.x, op.y, os.width as i32, os.height as i32);
+            Some(FrameMetrics { window: r, visible: r, client: r })
+        });
+        let Some(metrics) = metrics else { break };
+        let (x, y) = compute_popover_origin(tray, work, metrics, gap);
+        if x == metrics.window.x && y == metrics.window.y {
+            break;
+        }
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub(crate) fn place_popover_near<R: Runtime>(w: &tauri::WebviewWindow<R>, tray_rect: Rect) {
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let pos = tray_rect.position.to_physical::<i32>(scale);
+    let size = tray_rect.size.to_physical::<i32>(scale);
+    if let Ok(win) = w.outer_size() {
+        let (ww, wh) = (win.width as i32, win.height as i32);
+        let gap = (6.0 * scale).round() as i32;
+        let ideal_x = pos.x + size.width / 2 - ww / 2;
+        let mut ideal_y = pos.y - wh - gap;
+        if let Ok(Some(m)) = w.monitor_from_point(pos.x as f64, pos.y as f64) {
+            let wa = m.work_area();
+            let (left, top) = (wa.position.x, wa.position.y);
+            let (right, bottom) = (left + wa.size.width as i32, top + wa.size.height as i32);
+            if ideal_y < top {
+                ideal_y = pos.y + size.height + gap;
+            }
+            let min_x = left + gap;
+            let max_x = right - ww - gap;
+            let x = if min_x <= max_x {
+                ideal_x.clamp(min_x, max_x)
+            } else if left <= right - ww {
+                ideal_x.clamp(left, right - ww)
+            } else {
+                left
+            };
+            let y = if top <= bottom - wh { ideal_y.clamp(top, bottom - wh) } else { top };
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+            return;
+        }
+        let _ = w.set_position(PhysicalPosition::new(ideal_x, ideal_y));
+    }
+}
