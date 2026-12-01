@@ -1,6 +1,6 @@
 <script>
   import { onMount, untrack } from 'svelte';
-  import { viewToDoc } from '../ink/coords.js';
+  import { normalizeEventTimestamp, viewToDoc } from '../ink/coords.js';
   import { acquirePooledWebglBg, releasePooledWebglBg } from '../ink/webglBg.js';
   import {
     bakeItem,
@@ -174,6 +174,9 @@
   let ringVisible = $state(false);
   let pressing = $state(false);
   let pendingDeferredRightClick = false;
+  /** @type {number | null} */
+  let activePointerId = null;
+  let activeButton = -1;
 
   // 도구 막대 · 색·굵기 패널 상태(R2-DRAW-TB · R2-ANN-5)
   let toolbarHidden = $state(false);
@@ -345,7 +348,7 @@
       bgEl.height = canvasH;
     }
     if (!bgCtx) {
-      bgCtx = bgEl.getContext('2d', { alpha: false, willReadFrequently: true });
+      bgCtx = bgEl.getContext('2d', { alpha: false });
     }
     return bgCtx;
   }
@@ -380,23 +383,15 @@
     const rawImg = /** @type {any} */ (backgroundImage);
     if (rawImg?.kind === 'raw-bgra') return true;
     try {
-      if (glActive) {
-        const ctx1 = ensureEye1x();
-        if (!ctx1) {
-          canEyedropper = false;
-          return false;
-        }
-        ctx1.clearRect(0, 0, 1, 1);
-        ctx1.drawImage(backgroundImage, 0, 0, 1, 1, 0, 0, 1, 1);
-        ctx1.getImageData(0, 0, 1, 1);
-      } else {
-        const ctx2d = ensureBgCtx();
-        if (!ctx2d) {
-          canEyedropper = false;
-          return false;
-        }
-        ctx2d.getImageData(0, 0, 1, 1);
+      const ctx1 = ensureEye1x();
+      if (!ctx1) {
+        canEyedropper = false;
+        return false;
       }
+      ctx1.clearRect(0, 0, 1, 1);
+      const src = !glActive && bgEl && bgEl.width > 0 && bgEl.height > 0 ? bgEl : backgroundImage;
+      ctx1.drawImage(src, 0, 0, 1, 1, 0, 0, 1, 1);
+      ctx1.getImageData(0, 0, 1, 1);
       return true;
     } catch {
       canEyedropper = false;
@@ -492,6 +487,7 @@
           requestBoardAssets(bg, {
             physW: canvasW,
             physH: canvasH,
+            scope: surfaceCache,
             onReady: () => {
               if (!bakedCtx) return;
               surfaceCache.clear();
@@ -732,8 +728,9 @@
     return {
       x: ev.clientX - rootRect.left,
       y: ev.clientY - rootRect.top,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
       button: parent.button,
+      buttons: parent.buttons,
       pressure: ev.pressure,
       pointerType: parent.pointerType,
       shiftKey: parent.shiftKey,
@@ -795,13 +792,16 @@
       }
       if (!data) {
         const ctx2d = ensureBgCtx();
-        if (ctx2d) {
+        const ctx1 = ensureEye1x();
+        if (ctx2d && ctx1 && bgEl) {
           const dprX = cssW > 0 ? canvasW / cssW : dpr;
           const dprY = cssH > 0 ? canvasH / cssH : dpr;
           const px = Math.max(0, Math.min(canvasW - 1, Math.round(x * dprX)));
           const py = Math.max(0, Math.min(canvasH - 1, Math.round(y * dprY)));
           drawBackground(ctx2d, { background: 'frame', image: backgroundImage, view: engine.view, dpr, dprX, dprY, docSize: engine.doc.docSize, canvasW, canvasH });
-          data = ctx2d.getImageData(px, py, 1, 1).data;
+          ctx1.clearRect(0, 0, 1, 1);
+          ctx1.drawImage(bgEl, px, py, 1, 1, 0, 0, 1, 1);
+          data = ctx1.getImageData(0, 0, 1, 1).data;
         }
       }
       if (!data) return false;
@@ -837,7 +837,22 @@
       resetToolbarIdle();
       return;
     }
-    if (ev.button === 0 || ev.button === 2) {
+    const isStandaloneRight = ev.button === 2 && (ev.buttons & 1) === 0;
+    if (activePointerId !== null && ev.pointerId !== activePointerId) {
+      if (isStandaloneRight) {
+        activePointerId = null;
+        activeButton = -1;
+        pressing = false;
+        pendingDeferredRightClick = false;
+      } else {
+        return;
+      }
+    }
+    const isPenEraser = ev.button === 5 || (ev.pointerType === 'pen' && (ev.buttons & 32) !== 0 && (ev.button === 0 || ev.button === 5));
+    const shouldCapture = ev.button === 0 || ev.button === 2 || isPenEraser;
+    if (shouldCapture) {
+      activePointerId = ev.pointerId;
+      activeButton = ev.button;
       try {
         rootEl?.setPointerCapture(ev.pointerId);
       } catch {
@@ -855,9 +870,14 @@
       schedule();
       return;
     }
-    pressing = ev.button === 0;
-    emit(engine.pointerDown(sampleOf(ev)));
-    if (engine.gesture?.kind === 'draw') meter.mark(ev.timeStamp, 'down');
+    pressing = ev.button === 0 || isPenEraser;
+    const sample = sampleOf(ev);
+    emit(engine.pointerDown(sample));
+    if (!engine.gesture && !pendingDeferredRightClick) {
+      activePointerId = null;
+      activeButton = -1;
+    }
+    if (engine.gesture?.kind === 'draw') meter.mark(sample.t, 'down');
     ringVisible = true;
     moveRing(ev);
     schedule();
@@ -866,6 +886,23 @@
   /** @param {PointerEvent} ev */
   function handlePointerMove(ev) {
     if (disabled) return;
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+    if (ev.pointerType === 'mouse' && ev.buttons === 0 && (engine.gesture && engine.gesture.kind !== 'swallow')) {
+      const recoveredBtn = engine.gesture.button ?? (activeButton >= 0 ? activeButton : 0);
+      activePointerId = null;
+      activeButton = -1;
+      pressing = false;
+      pendingDeferredRightClick = false;
+      emit(engine.pointerUp({ ...sampleOf(ev), button: recoveredBtn }));
+      try {
+        if (rootEl?.hasPointerCapture?.(ev.pointerId)) rootEl.releasePointerCapture(ev.pointerId);
+      } catch {
+        // 캡처가 이미 풀림
+      }
+      resetToolbarIdle();
+      schedule();
+      return;
+    }
     if (!engine.gesture) updateToolbarProximity(ev.clientX, ev.clientY);
     if (isUiTarget(ev.target) && !engine.gesture) {
       ringVisible = false;
@@ -876,11 +913,12 @@
     const batch = [];
     for (let i = 0; i < rawSamples.length; i++) batch.push(sampleOf(rawSamples[i], ev));
     emit(engine.pointerMoveBatch(batch));
+    const lastTs = batch[batch.length - 1].t;
     if (import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf) {
-      uiPerf.markInput(ev.timeStamp);
+      uiPerf.markInput(lastTs);
     }
     if (engine.gesture?.kind === 'draw') {
-      meter.mark(ev.timeStamp, 'move');
+      meter.mark(lastTs, 'move');
       schedule();
     }
     moveRing(ev);
@@ -890,8 +928,12 @@
 
   /** @param {PointerEvent} ev */
   function handlePointerUp(ev) {
-    pressing = false;
     if (disabled) return;
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+    if (activeButton !== -1 && ev.button !== activeButton && !pendingDeferredRightClick) return;
+    activePointerId = null;
+    activeButton = -1;
+    pressing = false;
     resetToolbarIdle();
     if (pendingDeferredRightClick && ev.button === 2) {
       pendingDeferredRightClick = false;
@@ -908,21 +950,37 @@
       return;
     }
     if (isUiTarget(ev.target) && !engine.gesture) return;
-    emit(engine.pointerUp(sampleOf(ev)));
     try {
       rootEl?.releasePointerCapture(ev.pointerId);
     } catch {
       // 캡처가 이미 풀림
     }
+    emit(engine.pointerUp(sampleOf(ev)));
     schedule();
   }
 
   function handlePointerCancel() {
+    activePointerId = null;
+    activeButton = -1;
     pressing = false;
     pendingDeferredRightClick = false;
     engine.pointerCancel();
     resetToolbarIdle();
     schedule();
+  }
+
+  /** @param {PointerEvent} ev */
+  function handleLostPointerCapture(ev) {
+    if (activePointerId !== ev.pointerId) return;
+    activePointerId = null;
+    activeButton = -1;
+    pressing = false;
+    pendingDeferredRightClick = false;
+    if (engine.gesture) {
+      engine.pointerCancel();
+      schedule();
+    }
+    resetToolbarIdle();
   }
 
   function handlePointerLeave() {
@@ -947,7 +1005,7 @@
       engine.doubleClick({
         x: ev.clientX - rootRect.left,
         y: ev.clientY - rootRect.top,
-        t: ev.timeStamp,
+        t: normalizeEventTimestamp(ev.timeStamp),
         button: 0,
       }),
     );
@@ -991,7 +1049,7 @@
       isComposing: ev.isComposing,
       keyCode: ev.keyCode,
       repeat: ev.repeat,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
     };
   }
 
@@ -1117,6 +1175,8 @@
 
   function handleBlur() {
     // 창을 떠나면 누르고 있던 Tab·수정 키와 미완결 드래그/텍스트 편집을 안전하게 정리한다(DZ-17)
+    activePointerId = null;
+    activeButton = -1;
     pressing = false;
     eyedropperActive = false;
     pendingDeferredRightClick = false;
@@ -1437,6 +1497,8 @@
 
   $effect(() => {
     if (disabled) {
+      activePointerId = null;
+      activeButton = -1;
       pressing = false;
       ringVisible = false;
     }
@@ -1642,6 +1704,7 @@
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
   onpointercancel={handlePointerCancel}
+  onlostpointercapture={handleLostPointerCapture}
   onpointerleave={handlePointerLeave}
   onpointerenter={handlePointerEnter}
   ondblclick={handleDblClick}

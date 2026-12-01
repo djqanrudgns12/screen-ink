@@ -133,6 +133,45 @@ test('플로팅 텍스트 액션 바 배치는 상단 우선·자동 반전·뷰
   assert.equal(flipBelow.y, 12 + 36 + 10);
 });
 
+test('A-08: 플로팅 텍스트 액션 바가 avoidRects(상단 섬·하단 도구 막대)를 회피한다', () => {
+  // 1) 상단 공간은 충분하지만 상단 섬(avoidRects)과 겹치면 아래로 반전
+  const topIsland = { left: 360, top: 12, width: 560, height: 88 };
+  const avoidTop = placeTextActionBar(
+    { x: 580, y: 120, w: 120, h: 36 },
+    { w: 224, h: 36 },
+    { w: 1280, h: 720 },
+    { avoidRects: [topIsland] },
+  );
+  assert.equal(Number.isFinite(avoidTop.x) && Number.isFinite(avoidTop.y), true);
+  assert.equal(avoidTop.side, 'below');
+  assert.ok(avoidTop.y >= 120 + 36);
+
+  // 2) 아래쪽 도구 막대와 겹치는 상황에서도 { x, y, w, h } 형식 장애물 회피
+  const bottomBar = { x: 420, y: 650, w: 440, h: 48 };
+  const avoidBottom = placeTextActionBar(
+    { x: 580, y: 610, w: 120, h: 36 },
+    { w: 224, h: 36 },
+    { w: 1280, h: 720 },
+    { avoidRects: [bottomBar] },
+  );
+  assert.equal(avoidBottom.side, 'above');
+  assert.ok(avoidBottom.y + 36 <= bottomBar.y);
+
+  // 3) 위·아래 모두 여유 있으나 위가 장애물과 겹치고 아래도 다른 장애물과 겹치면 장애물 바깥으로 배치
+  const avoidAbove = { left: 500, top: 250, width: 280, height: 50 };
+  const avoidBelow = { left: 500, top: 350, width: 280, height: 50 };
+  const squeezed = placeTextActionBar(
+    { x: 580, y: 310, w: 120, h: 32 },
+    { w: 224, h: 36 },
+    { w: 1280, h: 720 },
+    { avoidRects: [avoidAbove, avoidBelow] },
+  );
+  assert.equal(Number.isFinite(squeezed.x) && Number.isFinite(squeezed.y), true);
+  const noOverlapAbove = squeezed.y + 36 <= avoidAbove.top || squeezed.y >= avoidAbove.top + avoidAbove.height;
+  const noOverlapBelow = squeezed.y + 36 <= avoidBelow.top || squeezed.y >= avoidBelow.top + avoidBelow.height;
+  assert.ok(noOverlapAbove && noOverlapBelow, `장애물 회피 배치: y=${squeezed.y}`);
+});
+
 test('topTextItemAt은 위에 그려진 획을 무시하고 텍스트 항목만 판정한다', () => {
   const items = [
     withBBox({ id: 't1', kind: 'text', color: 'R', fontFamily: 'IBM Plex Sans KR', fontSize: 24, x: 100, y: 100, w: 80, h: 32, text: '안녕' }),

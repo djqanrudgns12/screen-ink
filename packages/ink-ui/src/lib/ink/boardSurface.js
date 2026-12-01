@@ -144,6 +144,10 @@ const MAX_DECODED_ASSETS = 8;
 const assetPromises = new Map();
 /** @type {Map<string, CanvasImageSource>} */
 const decodedAssets = new Map();
+/** @type {Set<string>} */
+const failedAssets = new Set();
+/** @type {WeakMap<object, number>} */
+const scopedLoadSeq = new WeakMap();
 let bgLoadSeq = 0;
 
 /** @param {CanvasImageSource | null | undefined} asset */
@@ -182,6 +186,7 @@ function loadSingleAsset(key) {
     decodedAssets.set(key, hit);
     return Promise.resolve(hit);
   }
+  if (failedAssets.has(key)) return Promise.resolve(null);
   const existing = assetPromises.get(key);
   if (existing) return existing;
   const loader = /** @type {Record<string, () => Promise<{ default: string }>>} */ (ASSET_LOADERS)[key];
@@ -191,7 +196,10 @@ function loadSingleAsset(key) {
     try {
       const mod = await loader();
       const url = mod?.default;
-      if (!url) return null;
+      if (!url) {
+        failedAssets.add(key);
+        return null;
+      }
       const img = new Image();
       img.decoding = 'async';
       img.src = url;
@@ -208,6 +216,7 @@ function loadSingleAsset(key) {
       rememberDecodedAsset(key, out);
       return out;
     } catch {
+      failedAssets.add(key);
       return null;
     } finally {
       assetPromises.delete(key);
@@ -247,16 +256,19 @@ export async function ensureBoardAssetsLoaded(background, opts = {}) {
 }
 
 /**
- * 비동기 에셋 요청을 시작하고, 최신 `bgLoadSeq`일 때만 `onReady`를 부른다(레이스 방지).
+ * 비동기 에셋 요청을 시작하고, 최신 시퀀스일 때만 `onReady`를 부른다(레이스·실패 무한 재요청 방지).
  * @param {string} background
- * @param {{ physW?: number, physH?: number, onReady?: () => void }} [opts]
+ * @param {{ physW?: number, physH?: number, scope?: object, onReady?: () => void }} [opts]
  */
 export function requestBoardAssets(background, opts = {}) {
   const keys = requiredAssetKeysForBoard(background, opts.physW, opts.physH);
-  if (!keys.length || keys.every((k) => decodedAssets.has(k))) return;
-  const token = ++bgLoadSeq;
-  Promise.all(keys.map((k) => loadSingleAsset(k))).then(() => {
-    if (token === bgLoadSeq) opts.onReady?.();
+  if (!keys.length || keys.every((k) => decodedAssets.has(k) || failedAssets.has(k))) return;
+  const scope = opts.scope && typeof opts.scope === 'object' ? opts.scope : null;
+  const token = scope ? (scopedLoadSeq.get(scope) ?? 0) + 1 : ++bgLoadSeq;
+  if (scope) scopedLoadSeq.set(scope, token);
+  Promise.all(keys.map((k) => loadSingleAsset(k))).then((loaded) => {
+    const isLatest = scope ? scopedLoadSeq.get(scope) === token : token === bgLoadSeq;
+    if (isLatest && loaded.some(Boolean)) opts.onReady?.();
   });
 }
 
@@ -267,7 +279,7 @@ export function requestBoardAssets(background, opts = {}) {
  */
 export function prewarmBoardAssets(background, opts = {}) {
   const keys = requiredAssetKeysForBoard(background, opts.physW, opts.physH);
-  if (!keys.length || keys.every((k) => decodedAssets.has(k))) return;
+  if (!keys.length || keys.every((k) => decodedAssets.has(k) || failedAssets.has(k))) return;
   for (const k of keys) void loadSingleAsset(k);
 }
 
@@ -284,6 +296,7 @@ export function releaseDecodedBoardAssets() {
     }
   }
   decodedAssets.clear();
+  failedAssets.clear();
   assetPromises.clear();
 }
 

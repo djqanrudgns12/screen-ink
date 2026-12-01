@@ -5,6 +5,7 @@
 import { clamp } from './coords.js';
 import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, formatCanvasFont, normalizeFontWeight, sanitizeFontName } from '../models/fontPicker.js';
 import { isLightColor, resolvePaletteHex } from '../models/palette.js';
+import { normalizeRect } from '../models/popoverPlacement.js';
 
 /** @typedef {'left' | 'center' | 'right'} TextAlign */
 /** @typedef {'none' | 'outline' | 'badge'} TextBgStyle */
@@ -294,11 +295,17 @@ export function resolveTextEditorAppearance({ resolvedColor, fontSizeView, align
 
 /**
  * 플로팅 텍스트 액션 바 위치 계산 — 대상 글상자 바로 위 중앙에 붙이고,
- * 상단 여백이 부족하면 아래로 자동 반전하며, 뷰포트 가장자리 안으로 가둔다.
+ * 상단 여백이 부족하거나 avoidRects와 겹치면 아래로 자동 반전하며, 뷰포트 가장자리 안으로 가둔다.
  * @param {{ x: number, y: number, w: number, h: number }} boxView  뷰포트 기준 CSS px
  * @param {{ w: number, h: number }} barSize
  * @param {{ w: number, h: number }} viewport
- * @param {{ gap?: number, edge?: number, bottomReserve?: number, topReserve?: number }} [opts]
+ * @param {{
+ *   gap?: number,
+ *   edge?: number,
+ *   bottomReserve?: number,
+ *   topReserve?: number,
+ *   avoidRects?: ReadonlyArray<import('../models/popoverPlacement.js').RectLike | null | undefined>,
+ * }} [opts]
  * @returns {{ x: number, y: number, side: 'above' | 'below' }}
  */
 export function placeTextActionBar(boxView, barSize, viewport, opts = {}) {
@@ -308,23 +315,58 @@ export function placeTextActionBar(boxView, barSize, viewport, opts = {}) {
   const bottomReserve = opts.bottomReserve ?? edge;
   const vw = Math.max(barSize.w + edge * 2, viewport.w || 800);
   const vh = Math.max(barSize.h + edge * 2, viewport.h || 600);
+  const obstacles = Array.isArray(opts.avoidRects)
+    ? opts.avoidRects.map((r) => normalizeRect(r)).filter((r) => r !== null)
+    : [];
+
+  const overlapsAny = (/** @type {number} */ cx, /** @type {number} */ cy) => {
+    for (const r of obstacles) {
+      if (cx < r.right && cx + barSize.w > r.left && cy < r.bottom && cy + barSize.h > r.top) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const idealX = boxView.x + boxView.w / 2 - barSize.w / 2;
   const x = Math.round(clamp(idealX, edge, Math.max(edge, vw - barSize.w - edge)));
 
-  const aboveY = boxView.y - barSize.h - gap;
-  const belowY = boxView.y + boxView.h + gap;
-  const maxBelowY = vh - barSize.h - bottomReserve;
+  const aboveY = Math.round(boxView.y - barSize.h - gap);
+  const belowY = Math.round(boxView.y + boxView.h + gap);
+  const maxBelowY = Math.max(topReserve, vh - barSize.h - bottomReserve);
 
-  if (aboveY >= topReserve) {
-    return { x, y: Math.round(aboveY), side: 'above' };
+  if (aboveY >= topReserve && !overlapsAny(x, aboveY)) {
+    return { x, y: aboveY, side: 'above' };
   }
-  if (belowY <= maxBelowY) {
-    return { x, y: Math.round(belowY), side: 'below' };
+  if (belowY <= maxBelowY && !overlapsAny(x, belowY)) {
+    return { x, y: belowY, side: 'below' };
   }
+
+  if (obstacles.length > 0) {
+    /** @type {Array<{ y: number, side: 'above' | 'below', dist: number }>} */
+    const candidates = [];
+    const pushCandidate = (/** @type {number} */ cy, /** @type {'above' | 'below'} */ side) => {
+      const y = Math.round(clamp(cy, topReserve, maxBelowY));
+      if (!overlapsAny(x, y)) {
+        const targetY = side === 'above' ? aboveY : belowY;
+        candidates.push({ y, side, dist: Math.abs(y - targetY) });
+      }
+    };
+    if (aboveY >= topReserve) pushCandidate(aboveY, 'above');
+    if (belowY <= maxBelowY) pushCandidate(belowY, 'below');
+    for (const r of obstacles) {
+      pushCandidate(r.top - barSize.h - gap, 'above');
+      pushCandidate(r.bottom + gap, 'below');
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.dist - b.dist);
+      return { x, y: candidates[0].y, side: candidates[0].side };
+    }
+  }
+
   // 둘 다 빡빡하면 여유가 더 넓은 쪽으로 클램프
-  const clampedAbove = clamp(aboveY, topReserve, Math.max(topReserve, maxBelowY));
-  const clampedBelow = clamp(belowY, topReserve, Math.max(topReserve, maxBelowY));
+  const clampedAbove = clamp(aboveY, topReserve, maxBelowY);
+  const clampedBelow = clamp(belowY, topReserve, maxBelowY);
   const spaceAbove = boxView.y - topReserve;
   const spaceBelow = vh - bottomReserve - (boxView.y + boxView.h);
   if (spaceBelow >= spaceAbove) {

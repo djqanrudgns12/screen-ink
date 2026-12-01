@@ -49,19 +49,30 @@
 
   /** @type {{ cx: number, cy: number } | null} */
   let dialCenter = null;
+  /** @type {number | null} */
+  let activePointerId = null;
 
   function handlePointerDown(e) {
-    if (mode !== 'countdown' || !dialEl || !onAdjustSeconds || e.button !== 0) return;
+    if (mode !== 'countdown' || !dialEl || !onAdjustSeconds || e.button !== 0 || activePointerId !== null) return;
+    activePointerId = e.pointerId;
     dragging = true;
     accDeg = 0;
     const rect = dialEl.getBoundingClientRect();
     dialCenter = { cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2 };
     lastPt = { x: e.clientX, y: e.clientY };
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
   }
 
   function handlePointerMove(e) {
-    if (!dragging || !dialEl || !onAdjustSeconds) return;
+    if (!dragging || activePointerId !== e.pointerId || !dialEl || !onAdjustSeconds) return;
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      handlePointerUp(e);
+      return;
+    }
     const center =
       dialCenter ??
       (() => {
@@ -82,10 +93,23 @@
   }
 
   function handlePointerUp(e) {
-    if (!dragging) return;
+    if (!dragging || activePointerId !== e.pointerId) return;
+    if (e.type === 'pointerup' && e.button !== 0) return;
+    activePointerId = null;
     dragging = false;
     dialCenter = null;
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleLostPointerCapture(e) {
+    if (activePointerId !== e.pointerId) return;
+    activePointerId = null;
+    dragging = false;
+    dialCenter = null;
   }
 
   function handleWheel(e) {
@@ -115,6 +139,7 @@
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
   onpointercancel={handlePointerUp}
+  onlostpointercapture={handleLostPointerCapture}
   onwheel={handleWheel}
 >
   <img src={bezelSrc} alt="" class="ap-bezel" draggable="false" />

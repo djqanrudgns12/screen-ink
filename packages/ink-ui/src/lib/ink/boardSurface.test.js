@@ -7,6 +7,8 @@ import {
   computeNineSliceGeometry,
   computeRuledGeometry,
   drawBoardSurface,
+  releaseDecodedBoardAssets,
+  requestBoardAssets,
   requiredAssetKeysForBoard,
   selectAspectBucket,
   snapDeviceLine,
@@ -114,5 +116,34 @@ test('10종 모두 에셋 키 매핑이 완전하며 mock 컨텍스트에서 0ms
     };
     drawBoardSurface(mockCtx, { background: tpl.id, canvasW: 1920, canvasH: 1080, dpr: 1, docSize: { w: 1920, h: 1080 } });
     assert.equal(rects[0].fill, tpl.fallbackHex);
+  }
+});
+
+test('A-13: 디코드 실패 자산은 실패 캐시에 기록되어 무한 재요청과 불필요한 onReady 호출을 막는다', async () => {
+  releaseDecodedBoardAssets();
+  const prevImage = globalThis.Image;
+  let imageCreated = 0;
+  let readyCalls = 0;
+  // @ts-ignore
+  globalThis.Image = class FakeBrokenImage {
+    constructor() {
+      imageCreated += 1;
+    }
+    decode() {
+      return Promise.reject(new Error('decode fail'));
+    }
+  };
+  try {
+    const scope = {};
+    requestBoardAssets('white-dot', { physW: 1920, physH: 1080, scope, onReady: () => (readyCalls += 1) });
+    await new Promise((r) => setTimeout(r, 20));
+    const afterFirst = imageCreated;
+    requestBoardAssets('white-dot', { physW: 1920, physH: 1080, scope, onReady: () => (readyCalls += 1) });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(readyCalls, 0, '모두 실패한 자산은 onReady를 부르지 않음');
+    assert.equal(imageCreated, afterFirst, '실패한 키는 재요청하지 않음');
+  } finally {
+    globalThis.Image = prevImage;
+    releaseDecodedBoardAssets();
   }
 });

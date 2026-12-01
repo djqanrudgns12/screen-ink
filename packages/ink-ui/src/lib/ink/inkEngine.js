@@ -177,7 +177,8 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
  * @property {number} x
  * @property {number} y
  * @property {number} t
- * @property {number} [button]   0 왼쪽 · 1 가운데 · 2 오른쪽
+ * @property {number} [button]   0 왼쪽 · 1 가운데 · 2 오른쪽 · 5 펜 지우개
+ * @property {number} [buttons]  지금 눌려 있는 버튼 비트마스크
  * @property {number} [pressure]
  * @property {string} [pointerType] 'mouse' | 'pen' | 'touch'
  * @property {boolean} [shiftKey]
@@ -298,6 +299,15 @@ export function createInkDocument(opts = {}) {
   const defaultBg = mode === 'board' ? DEFAULT_BOARD_ID : 'frame';
   const background = normalizeBackgroundId(opts.background ?? defaultBg, DEFAULT_BOARD_ID);
   const resolvedRootBg = mode === 'board' && background === 'frame' ? DEFAULT_BOARD_ID : background;
+  const rawPages = Array.isArray(opts.pages) && opts.pages.length > 0 ? opts.pages : null;
+  const pages = rawPages
+    ? rawPages.map((p, idx) => ({
+        ...p,
+        id: typeof p?.id === 'string' && p.id ? p.id : `page-${idx + 1}`,
+        background: normalizeBackgroundId(p?.background, DEFAULT_BOARD_ID),
+        items: Array.isArray(p?.items) ? p.items.slice() : [],
+      }))
+    : [{ id: 'page-1', background: resolvedRootBg, items: [] }];
   return {
     schemaVersion: INK_SCHEMA_VERSION,
     id: opts.id ?? `${mode}-0`,
@@ -309,14 +319,8 @@ export function createInkDocument(opts = {}) {
     scale,
     frameId: opts.frameId ?? null,
     background: resolvedRootBg,
-    pages: opts.pages
-      ? opts.pages.map((p) => ({
-          ...p,
-          background: normalizeBackgroundId(p.background, DEFAULT_BOARD_ID),
-          items: p.items.slice(),
-        }))
-      : [{ id: 'page-1', background: resolvedRootBg, items: [] }],
-    activePage: opts.activePage ?? 0,
+    pages,
+    activePage: clamp(opts.activePage ?? 0, 0, pages.length - 1),
     view: { ...(opts.view ?? IDENTITY_VIEW) },
   };
 }
@@ -1158,6 +1162,8 @@ export class InkEngine {
   }
 
   undo() {
+    if (this.gesture) this.cancelGesture();
+    if (this.editing) this.commitText();
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
     if (!cmd) return false;
@@ -1169,6 +1175,8 @@ export class InkEngine {
   }
 
   redo() {
+    if (this.gesture) this.cancelGesture();
+    if (this.editing) this.commitText();
     this.dropSuggestion();
     const cmd = this.redoStack.pop();
     if (!cmd) return false;
@@ -1328,6 +1336,7 @@ export class InkEngine {
 
   /** @param {InkTool} tool */
   setTool(tool) {
+    if (this.gesture) this.cancelGesture();
     if (tool !== 'pan') {
       this.dropSuggestion();
       this.shapeTool = null;
@@ -1502,6 +1511,7 @@ export class InkEngine {
 
   /** 칠판 새 장(R-BOARD-2 · #18) — 현재 페이지 템플릿을 물려받는다. */
   addPage() {
+    if (this.gesture) this.cancelGesture();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.pageSeq += 1;
@@ -1519,6 +1529,7 @@ export class InkEngine {
   /** @param {number} index */
   gotoPage(index) {
     if (index < 0 || index >= this.doc.pages.length || index === this.doc.activePage) return false;
+    if (this.gesture) this.cancelGesture();
     const prevBg = this.background;
     if (this.editing) this.commitText();
     this.dropSuggestion();
@@ -1953,16 +1964,30 @@ export class InkEngine {
     /** @type {InkEffect[]} */
     const fx = [];
     const button = e.button ?? 0;
+    const isPenEraser = button === 5 || (e.pointerType === 'pen' && ((e.buttons ?? 0) & 32) !== 0 && (button === 0 || button === 5));
     if (this.gesture) {
-      if (button !== 0) return fx;
-      fx.push(...this.finishGesture(e)); // 놓친 pointerup
+      if (this.gesture.kind === 'swallow') {
+        this.gesture = null;
+      } else if (button === 2) {
+        if (e.buttons != null && (e.buttons & 1) === 0) {
+          // 놓친 pointerup: 그린 획은 버리지 않고 마지막으로 그린 점에서 확정한다
+          fx.push(...this.finishGesture(e, { appendLast: false }));
+        } else {
+          return fx;
+        }
+      } else if (button === 0 || isPenEraser) {
+        // 놓친 pointerup: 새로 누른 지점까지 선을 잇지 않고 마지막으로 그린 점에서 확정한다
+        fx.push(...this.finishGesture(e, { appendLast: false }));
+      } else {
+        return fx;
+      }
     }
     if (button === 2) {
       fx.push(...this.rightClick());
       this.notify();
       return [...fx, ...this.takeEffects()];
     }
-    if (button !== 0) return fx;
+    if (button !== 0 && !isPenEraser) return fx;
     this.dropSuggestion(); // 새 획 시작 = 제안 버림
     if (this.editing) {
       this.commitText();
@@ -1975,10 +2000,12 @@ export class InkEngine {
       return [...fx, ...this.takeEffects()];
     }
     const d = this.docPoint(e);
-    if (this.tool === 'pen' || this.tool === 'marker') this.startDraw(e, d);
+    if (isPenEraser) this.startErase(d);
+    else if (this.tool === 'pen' || this.tool === 'marker') this.startDraw(e, d);
     else if (this.tool === 'eraser') this.startErase(d);
     else if (this.tool === 'select') this.startSelect(e, d);
     else if (this.tool === 'text') this.startTextToolPointerDown(e, d);
+    if (this.gesture) this.gesture.button = button;
     this.notify();
     return [...fx, ...this.takeEffects()];
   }
@@ -2032,6 +2059,10 @@ export class InkEngine {
     if (this.config.zoomLinked) {
       if (this.editing) {
         this.editing = null;
+        if (this.hidden.size) {
+          this.hidden = new Set();
+          this.revs.hidden++;
+        }
         this.revs.active++;
       }
       return [{ type: 'returnToZoom', view: { ...this.view } }];
@@ -2120,6 +2151,10 @@ export class InkEngine {
     this.cursor = { x: e.x, y: e.y };
     this.updateMods(e);
     if (!this.gesture) return this.takeEffects();
+    const startBtn = this.gesture.button ?? 0;
+    if (e.button != null && e.button !== startBtn && this.gesture.kind !== 'swallow') {
+      return this.takeEffects();
+    }
     const fx = this.finishGesture(e);
     this.notify();
     return [...this.takeEffects(), ...fx];
@@ -2160,11 +2195,15 @@ export class InkEngine {
    * @param {PointerSample} e
    * @returns {InkEffect[]}
    */
-  finishGesture(e) {
+  /**
+   * @param {PointerSample} e
+   * @param {{ appendLast?: boolean }} [opts]  appendLast=false면 e 위치를 획에 더하지 않는다(놓친 pointerup 복구)
+   */
+  finishGesture(e, opts = {}) {
     const g = this.gesture;
     /** @type {InkEffect[]} */
     let fx = [];
-    if (g?.kind === 'draw') fx = this.finishDraw(e);
+    if (g?.kind === 'draw') fx = this.finishDraw(e, opts);
     else if (g?.kind === 'erase') this.finishErase();
     else if (g?.kind === 'move') this.finishMove();
     else if (g?.kind === 'resize') this.finishResize();
@@ -2331,10 +2370,10 @@ export class InkEngine {
    * @param {PointerSample} e
    * @returns {InkEffect[]}
    */
-  finishDraw(e) {
+  finishDraw(e, { appendLast = true } = {}) {
     const g = this.gesture;
     const d = this.docPoint(e);
-    if (Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
+    if (appendLast && Math.hypot(d.x - g.end.x, d.y - g.end.y) > 1e-6) this.addDrawSample(e, d);
     const dashed = this.mods.alt;
     const page = this.doc.activePage;
     /** @type {InkEffect[]} */
@@ -2632,7 +2671,7 @@ export class InkEngine {
    */
   updateModsFromKey(e, down = true) {
     let changed = false;
-    if (e.code === 'Tab' && !this.editing) {
+    if (e.code === 'Tab' && (!down || !this.editing)) {
       changed = this.mods.tab !== down;
       this.mods.tab = down;
     }

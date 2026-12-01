@@ -34,7 +34,26 @@ const EPS = 1e-9;
  * @param {number} hi
  */
 export function clamp(v, lo, hi) {
+  if (hi < lo) return lo;
+  if (typeof v !== 'number' || Number.isNaN(v)) return lo;
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * DOM event.timeStamp(환경에 따라 epoch ms 또는 0일 수 있음)를 performance.now() 시계로 정규화한다.
+ * @param {number | null | undefined} eventTimeStamp
+ * @param {number} [now]
+ * @returns {number}
+ */
+export function normalizeEventTimestamp(
+  eventTimeStamp,
+  now = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+) {
+  if (typeof eventTimeStamp === 'number' && Number.isFinite(eventTimeStamp) && eventTimeStamp > 0) {
+    const diff = now - eventTimeStamp;
+    if (diff >= -50 && diff <= 60_000) return eventTimeStamp;
+  }
+  return now;
 }
 
 /**

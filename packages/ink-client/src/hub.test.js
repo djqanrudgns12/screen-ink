@@ -67,3 +67,45 @@ test('구독을 끊으면 받지 않는다', () => {
   f.fire('screen-ink://island', { kind: 'result' });
   assert.equal(n, 1);
 });
+
+test('C2-22: 구독자 하나의 예외가 다른 구독자의 이벤트 전달과 replay를 끊지 않는다', async () => {
+  const f = fakeListen();
+  const hub = createEventHub(f.listen);
+  /** @type {any[]} */
+  const secondGot = [];
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    hub.add(() => {
+      throw new Error('boom-sync');
+    });
+    hub.add((e) => secondGot.push(e));
+    f.fire('screen-ink://island', { kind: 'result' });
+    assert.equal(secondGot.length, 1);
+
+    // microtask replay 중 예외가 발생해도 나머지 microtask가 정상 실행되어야 한다
+    f.fire('screen-ink://overlay', { session: 9 });
+    /** @type {any[]} */
+    const lateOk = [];
+    hub.add(() => {
+      throw new Error('boom-replay');
+    });
+    hub.add((e) => lateOk.push(e));
+    await tick();
+    assert.ok(lateOk.some((e) => e.type === 'overlay' && e.overlay.session === 9));
+  } finally {
+    console.error = origErr;
+  }
+});
+
+test('C2-22: 판서(draw) 진입 이벤트가 오면 지난 캡처 lastOverlay를 비운다', async () => {
+  const f = fakeListen();
+  const hub = createEventHub(f.listen);
+  f.fire('screen-ink://overlay', { session: 5 });
+  f.fire('screen-ink://draw', { session: 6 });
+  /** @type {any[]} */
+  const got = [];
+  hub.add((e) => got.push(e));
+  await tick();
+  assert.equal(got.length, 0);
+});

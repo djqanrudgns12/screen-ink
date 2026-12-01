@@ -98,6 +98,8 @@
   let closing = $state(false);
   let readySent = false;
   let pendingEarlyRightUp = false;
+  /** @type {number | null} */
+  let earlyRightPointerId = null;
   let readyRaf1 = 0;
   let readyRaf2 = 0;
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -838,6 +840,7 @@
       e.preventDefault();
       if (session.deferRightClickUp) {
         pendingEarlyRightUp = true;
+        earlyRightPointerId = e.pointerId;
         try {
           e.currentTarget?.setPointerCapture?.(e.pointerId);
         } catch {
@@ -851,9 +854,10 @@
 
   /** @param {PointerEvent} e */
   function handleOverlayPointerUp(e) {
-    if (pendingEarlyRightUp && e.button === 2) {
+    if (pendingEarlyRightUp && e.button === 2 && (earlyRightPointerId === null || earlyRightPointerId === e.pointerId)) {
       e.preventDefault();
       pendingEarlyRightUp = false;
+      earlyRightPointerId = null;
       try {
         if (e.currentTarget?.hasPointerCapture?.(e.pointerId)) {
           e.currentTarget.releasePointerCapture(e.pointerId);
@@ -867,7 +871,9 @@
 
   /** @param {PointerEvent} e */
   function handleOverlayPointerCancel(e) {
+    if (earlyRightPointerId !== null && e.pointerId !== earlyRightPointerId) return;
     pendingEarlyRightUp = false;
+    earlyRightPointerId = null;
     try {
       if (e.currentTarget?.hasPointerCapture?.(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -877,13 +883,20 @@
     }
   }
 
+  /** @param {PointerEvent} e */
+  function handleOverlayLostPointerCapture(e) {
+    if (!pendingEarlyRightUp || earlyRightPointerId !== e.pointerId) return;
+    pendingEarlyRightUp = false;
+    earlyRightPointerId = null;
+  }
+
   /** @param {MouseEvent} e */
   function handleContextMenu(e) {
     e.preventDefault();
   }
 </script>
 
-<svelte:window onkeydown={resetIdleTimer} onblur={() => { pendingEarlyRightUp = false; }} />
+<svelte:window onkeydown={resetIdleTimer} onblur={() => { pendingEarlyRightUp = false; earlyRightPointerId = null; }} />
 
 <div
   class="ink-draw-overlay {className}"
@@ -895,6 +908,7 @@
   onpointerdown={handleOverlayPointerDown}
   onpointerup={handleOverlayPointerUp}
   onpointercancel={handleOverlayPointerCancel}
+  onlostpointercapture={handleOverlayLostPointerCapture}
   onpointerleave={handleOverlayPointerLeave}
   onwheel={resetIdleTimer}
   oncontextmenu={handleContextMenu}

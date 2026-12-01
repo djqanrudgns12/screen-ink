@@ -1090,10 +1090,12 @@
     if (!mon || activeSession === null || req.session !== activeSession) return;
     if (typeof client.captureCommitAnnotated !== 'function') return;
     const sendFailed = () => {
-      client.captureCommitAnnotated(
-        { session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: 0, h: 0, mosaics: [], failed: true },
-        new Uint8Array(0),
-      );
+      void Promise.resolve(
+        client.captureCommitAnnotated(
+          { session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: 0, h: 0, mosaics: [], failed: true },
+          new Uint8Array(0),
+        ),
+      ).catch(() => {});
     };
     const a = annot;
     if (!a || a.session !== req.session) {
@@ -1144,7 +1146,7 @@
           }),
         );
       }
-      client.captureCommitAnnotated({ session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: out.w, h: out.h, mosaics: out.mosaics }, out.rgba);
+      await client.captureCommitAnnotated({ session: req.session, seq: req.seq, action: req.action, monitorId: mon.id, w: out.w, h: out.h, mosaics: out.mosaics }, out.rgba);
     } catch {
       if (activeSession === req.session && monitor?.id === mon.id) {
         sendFailed();

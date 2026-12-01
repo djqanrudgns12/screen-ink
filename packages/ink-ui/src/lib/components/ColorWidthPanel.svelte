@@ -221,6 +221,8 @@
 
   /** @type {{ left: number, width: number } | null} */
   let trackRectCache = null;
+  /** @type {number | null} */
+  let activePointerId = null;
 
   /** @param {number} clientX */
   function updateFromClientX(clientX) {
@@ -235,9 +237,10 @@
 
   /** @param {PointerEvent} e */
   function handleTrackDown(e) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || activePointerId !== null) return;
     e.stopPropagation();
     e.preventDefault();
+    activePointerId = e.pointerId;
     dragging = true;
     if (trackEl) {
       const r = trackEl.getBoundingClientRect();
@@ -254,15 +257,21 @@
 
   /** @param {PointerEvent} e */
   function handleTrackMove(e) {
-    if (!dragging) return;
+    if (!dragging || activePointerId !== e.pointerId) return;
+    if (e.pointerType === 'mouse' && e.buttons === 0) {
+      handleTrackUp(e);
+      return;
+    }
     e.stopPropagation();
     updateFromClientX(e.clientX);
   }
 
   /** @param {PointerEvent} e */
   function handleTrackUp(e) {
-    if (!dragging) return;
+    if (!dragging || activePointerId !== e.pointerId) return;
+    if (e.type === 'pointerup' && e.button !== 0) return;
     e.stopPropagation();
+    activePointerId = null;
     dragging = false;
     trackRectCache = null;
     try {
@@ -270,6 +279,14 @@
     } catch {
       // 이미 풀림
     }
+  }
+
+  /** @param {PointerEvent} e */
+  function handleTrackLostCapture(e) {
+    if (activePointerId !== e.pointerId) return;
+    activePointerId = null;
+    dragging = false;
+    trackRectCache = null;
   }
 
   /** @param {KeyboardEvent} e */
@@ -508,6 +525,7 @@
           onpointermove={handleTrackMove}
           onpointerup={handleTrackUp}
           onpointercancel={handleTrackUp}
+          onlostpointercapture={handleTrackLostCapture}
           onpointerenter={() => (trackHover = true)}
           onpointerleave={() => (trackHover = false)}
           onfocus={() => (trackFocus = true)}

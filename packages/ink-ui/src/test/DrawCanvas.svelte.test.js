@@ -1,7 +1,7 @@
 // DrawCanvas.svelte 런타임 시험(L2):
 // (a) 정상 pointerdown -> pointermove -> pointerup 제스처 완주 스모크
 // (b) pointerdown -> lostpointercapture(pointerup 없음) -> 새 pointerdown 시 제스처 고착 재현 검증
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import DrawCanvas from '../lib/components/DrawCanvas.svelte';
 import { createInkEngine } from '../lib/ink/inkEngine.js';
 import { render } from '@testing-library/svelte';
@@ -27,9 +27,8 @@ test('DrawCanvas 정상 pointerdown → pointermove → pointerup 시 획이 생
   expect(engine.items.length).toBe(1);
 });
 
-// 현재 DrawCanvas.svelte에 `onlostpointercapture` 처리기가 없어 `pointerup`을 놓치고 캡처를 잃으면
-// 진행 중 제스처가 고착되고 후속 우클릭 `pointerdown`이 무시된다. Phase 1에서 수정한 뒤 일반 `test`로 전환한다.
-test.fails('DrawCanvas에서 pointerdown 후 pointerup 없이 lostpointercapture가 오면 제스처가 고착되지 않고 새 우클릭 pointerdown이 처리된다', async () => {
+// A-01: `pointerup`을 놓치고 캡처를 잃어도 제스처가 고착되지 않고 후속 우클릭이 처리된다.
+test('DrawCanvas에서 pointerdown 후 pointerup 없이 lostpointercapture가 오면 제스처가 고착되지 않고 새 우클릭 pointerdown이 처리된다', async () => {
   const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
   /** @type {any[]} */
   const effects = [];
@@ -59,4 +58,164 @@ test.fails('DrawCanvas에서 pointerdown 후 pointerup 없이 lostpointercapture
   await tick();
 
   expect(effects).toContainEqual({ type: 'exit', reason: 'rightClick' });
+});
+
+test('A-04a: bgEl은 willReadFrequently 없이 생성되고 2D 폴백 스포이트도 eye1xCanvas로 1픽셀만 읽는다', async () => {
+  /** @type {Array<{ cls: string, width: number, height: number, type: string, opts: any }>} */
+  const ctxRequests = [];
+  let bgGetImageDataCalls = 0;
+  let eye1xDrawImageCalls = 0;
+  let eye1xGetImageDataCalls = 0;
+
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (type, opts) {
+    /** @type {HTMLCanvasElement} */
+    const self = this;
+    ctxRequests.push({
+      cls: self.className || '',
+      width: self.width,
+      height: self.height,
+      type,
+      opts,
+    });
+    if (type === 'webgl2' || type === 'webgl') return null;
+    if (type !== '2d') return origGetContext.call(self, type, opts);
+
+    const isBg = self.className.includes('ink-draw-bg');
+    const isEye1x = !self.className && self.width === 1 && self.height === 1;
+    const noop = () => {};
+    /** @type {any} */
+    const mock2d = {
+      canvas: self,
+      fillStyle: '#000000',
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      lineCap: 'round',
+      lineJoin: 'round',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      font: '16px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'top',
+      save: noop,
+      restore: noop,
+      setTransform: noop,
+      scale: noop,
+      clearRect: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      fill: noop,
+      stroke: noop,
+      setLineDash: noop,
+      fillText: noop,
+      strokeText: noop,
+      measureText: () => ({ width: 10 }),
+      createPattern: () => ({ setTransform: noop }),
+      drawImage() {
+        if (isEye1x) eye1xDrawImageCalls += 1;
+      },
+      getImageData() {
+        if (isBg) bgGetImageDataCalls += 1;
+        if (isEye1x) eye1xGetImageDataCalls += 1;
+        return { data: new Uint8ClampedArray([18, 52, 86, 255]), width: 1, height: 1 };
+      },
+    };
+    return mock2d;
+  });
+
+  try {
+    const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+    // width/naturalWidth가 없는 합성 CanvasImageSource(2D 폴백 경로)로 스포이트 검증
+    const fallbackImg = /** @type {any} */ ({});
+    const { container, getByRole } = render(DrawCanvas, {
+      props: { engine, backgroundImage: fallbackImg, toolbar: true },
+    });
+    await tick();
+
+    // 1) bgEl getContext('2d', ...)에 willReadFrequently: true가 없어야 한다
+    const bgReq = ctxRequests.find((r) => r.cls.includes('ink-draw-bg') && r.type === '2d');
+    expect(bgReq).toBeTruthy();
+    expect(bgReq?.opts?.willReadFrequently).not.toBe(true);
+
+    // 2) 스타일 패널 → 스포이트 활성화 → 캔버스 클릭으로 색 추출
+    const styleBtn = /** @type {HTMLButtonElement} */ (container.querySelector('[data-action="style"]'));
+    styleBtn.click();
+    await tick();
+    const eyeBtn = /** @type {HTMLButtonElement} */ (container.querySelector('[data-action="eyedropper"]'));
+    expect(eyeBtn).toBeTruthy();
+    eyeBtn.click();
+    await tick();
+
+    const canvasRoot = getByRole('application');
+    canvasRoot.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 1, button: 0, buttons: 1, clientX: 200, clientY: 160 }));
+    await tick();
+
+    expect(bgGetImageDataCalls).toBe(0);
+    expect(eye1xDrawImageCalls).toBeGreaterThanOrEqual(2); // verify + pick
+    expect(eye1xGetImageDataCalls).toBeGreaterThanOrEqual(2);
+    expect(engine.color).toBe('#123456');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test('A-01: DrawCanvas 합성 포인터 시퀀스(정상·buttons=0·펜 호버·멀티 pointerId·펜 지우개)', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const cancelSpy = vi.spyOn(engine, 'pointerCancel');
+  /** @type {any[]} */
+  const effects = [];
+  const { getByRole } = render(DrawCanvas, {
+    props: { engine, toolbar: false, onEffect: (fx) => effects.push(fx) },
+  });
+  await tick();
+
+  const root = getByRole('application');
+
+  // 1) 정상 down -> move -> up -> lostpointercapture 시 취소 0회
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 1, button: 0, buttons: 1, clientX: 50, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, button: -1, buttons: 1, clientX: 150, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 1, button: 0, buttons: 0, clientX: 150, clientY: 50 }));
+  dispatchLostPointerCapture(root, { pointerId: 1 });
+  await tick();
+  expect(cancelSpy).toHaveBeenCalledTimes(0);
+  expect(engine.items.length).toBe(1);
+  expect(engine.gesture).toBeNull();
+
+  // 2) pointerup 유실 후 마우스 pointermove(buttons: 0) 시 자동 pointerUp으로 확정 + 우클릭 동작
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 2, button: 0, buttons: 1, clientX: 60, clientY: 90 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 2, button: -1, buttons: 1, clientX: 160, clientY: 90 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 2, pointerType: 'mouse', button: -1, buttons: 0, clientX: 170, clientY: 90 }));
+  await tick();
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(2);
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 3, button: 2, buttons: 2, clientX: 170, clientY: 90 }));
+  await tick();
+  expect(effects).toContainEqual({ type: 'exit', reason: 'rightClick' });
+
+  // 3) 펜 호버(pointerType: 'pen', buttons: 0)는 활성 제스처를 오인 종료하지 않음 + 다른 pointerId 무시
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 4, pointerType: 'pen', button: 0, buttons: 1, clientX: 40, clientY: 130 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 99, pointerType: 'touch', button: -1, buttons: 1, clientX: 400, clientY: 400 }));
+  dispatchLostPointerCapture(root, { pointerId: 99 });
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 4, pointerType: 'pen', button: -1, buttons: 0, clientX: 120, clientY: 130 }));
+  expect(engine.gesture?.kind).toBe('draw');
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 4, pointerType: 'pen', button: 0, buttons: 0, clientX: 120, clientY: 130 }));
+  expect(engine.gesture).toBeNull();
+  expect(engine.items.length).toBe(3);
+
+  // 4) 펜 지우개(buttons & 32)로 기존 획 지우기 후 도구 유지
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 5, pointerType: 'pen', button: 0, buttons: 32, clientX: 50, clientY: 50 }));
+  expect(engine.gesture?.kind).toBe('erase');
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 5, pointerType: 'pen', button: -1, buttons: 32, clientX: 150, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 5, pointerType: 'pen', button: 0, buttons: 0, clientX: 150, clientY: 50 }));
+  expect(engine.items.length).toBe(2);
+  expect(engine.tool).toBe('pen');
 });

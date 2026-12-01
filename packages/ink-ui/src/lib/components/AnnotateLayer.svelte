@@ -1,6 +1,7 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
+  import { normalizeEventTimestamp } from '../ink/coords.js';
   import { bakeItem, createCanvasTextMeasurer, renderActive, renderItems, resolveInkColor } from '../ink/canvasRender.js';
   import { annotTarget, computeContentBakedRect, computeLiveClipInset, layerView, mosaicItem } from '../models/captureAnnotate.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
@@ -95,6 +96,9 @@
   /** @type {{ start: { x: number, y: number }, end: { x: number, y: number } } | null} */
   let mosaicDrag = null;
   let mosaicRev = 0;
+  /** @type {number | null} */
+  let activePointerId = null;
+  let activeButton = -1;
 
   /** @type {{ x: number, y: number, width: number, height: number }} */
   let bakedRect = $state.raw(untrack(() => ({ x: frame.x, y: frame.y, width: frame.width, height: frame.height })));
@@ -270,8 +274,9 @@
     return {
       x: ev.clientX - rootRect.left - v.tx,
       y: ev.clientY - rootRect.top - v.ty,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
       button: parent.button,
+      buttons: parent.buttons,
       pressure: ev.pressure,
       pointerType: parent.pointerType,
       shiftKey: parent.shiftKey,
@@ -293,7 +298,20 @@
     ev.stopPropagation();
     ev.preventDefault();
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    const isStandaloneRight = ev.button === 2 && (ev.buttons & 1) === 0;
+    if (activePointerId !== null && ev.pointerId !== activePointerId) {
+      if (isStandaloneRight) {
+        activePointerId = null;
+        activeButton = -1;
+        mosaicDrag = null;
+      } else {
+        return;
+      }
+    }
     if (ev.button === 2) {
+      if (engine.gesture && engine.gesture.kind !== 'swallow') {
+        engine.pointerCancel();
+      }
       if (engine.editing) {
         engine.commitText();
         engine.notify();
@@ -301,7 +319,10 @@
       onRightClick();
       return;
     }
-    if (ev.button !== 0) return;
+    const isPenEraser = ev.button === 5 || (ev.pointerType === 'pen' && (ev.buttons & 32) !== 0 && (ev.button === 0 || ev.button === 5));
+    if (ev.button !== 0 && !isPenEraser) return;
+    activePointerId = ev.pointerId;
+    activeButton = ev.button;
     try {
       rootEl?.setPointerCapture(ev.pointerId);
     } catch {
@@ -310,7 +331,7 @@
     ringVisible = true;
     moveRing(ev);
     const s = sampleOf(ev);
-    if (annotTarget(tool).mosaic) {
+    if (annotTarget(tool).mosaic && !isPenEraser) {
       if (engine.editing) {
         engine.commitText();
         engine.notify();
@@ -321,6 +342,10 @@
       return;
     }
     engine.pointerDown(s);
+    if (!engine.gesture) {
+      activePointerId = null;
+      activeButton = -1;
+    }
     if (tool === 'text' && engine.editing && !engine.editing.id) {
       engine.editing = /** @type {any} */ ({ ...engine.editing, fontFamily: activeFont, fontWeight: activeWeight });
       engine.notify();
@@ -331,8 +356,33 @@
   /** @param {PointerEvent} ev */
   function handlePointerMove(ev) {
     if (!tool) return;
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
     ev.stopPropagation();
     moveRing(ev);
+    if (ev.pointerType === 'mouse' && ev.buttons === 0 && (mosaicDrag || (engine.gesture && engine.gesture.kind !== 'swallow'))) {
+      const recoveredBtn = engine.gesture?.button ?? (activeButton >= 0 ? activeButton : 0);
+      activePointerId = null;
+      activeButton = -1;
+      try {
+        if (rootEl?.hasPointerCapture?.(ev.pointerId)) rootEl.releasePointerCapture(ev.pointerId);
+      } catch {
+        // 캡처가 이미 풀림
+      }
+      if (mosaicDrag) {
+        const s = sampleOf(ev);
+        const item = mosaicItem(mosaicDrag.start, { x: s.x, y: s.y }, mosaicBlock, 'mosaic');
+        mosaicDrag = null;
+        mosaicRev++;
+        if (item) {
+          engine.push({ type: 'add', page: engine.doc.activePage, item: { ...item, id: engine.nextId() } });
+          engine.notify();
+        }
+      } else {
+        engine.pointerUp({ ...sampleOf(ev), button: recoveredBtn });
+      }
+      schedule();
+      return;
+    }
     if (mosaicDrag) {
       const s = sampleOf(ev);
       mosaicDrag.end = { x: s.x, y: s.y };
@@ -350,6 +400,10 @@
   /** @param {PointerEvent} ev */
   function handlePointerUp(ev) {
     if (!tool) return;
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+    if (activeButton !== -1 && ev.button !== activeButton) return;
+    activePointerId = null;
+    activeButton = -1;
     ev.stopPropagation();
     try {
       rootEl?.releasePointerCapture(ev.pointerId);
@@ -375,9 +429,26 @@
   }
 
   function handlePointerCancel() {
+    activePointerId = null;
+    activeButton = -1;
     mosaicDrag = null;
     mosaicRev++;
     engine.pointerCancel();
+    schedule();
+  }
+
+  /** @param {PointerEvent} ev */
+  function handleLostPointerCapture(ev) {
+    if (activePointerId !== ev.pointerId) return;
+    activePointerId = null;
+    activeButton = -1;
+    if (mosaicDrag) {
+      mosaicDrag = null;
+      mosaicRev++;
+    }
+    if (engine.gesture) {
+      engine.pointerCancel();
+    }
     schedule();
   }
 
@@ -397,7 +468,7 @@
     engine.doubleClick({
       x: ev.clientX - rootRect.left - v.tx,
       y: ev.clientY - rootRect.top - v.ty,
-      t: ev.timeStamp,
+      t: normalizeEventTimestamp(ev.timeStamp),
       button: 0,
     });
     schedule();
@@ -505,6 +576,7 @@
   onpointermove={handlePointerMove}
   onpointerup={handlePointerUp}
   onpointercancel={handlePointerCancel}
+  onlostpointercapture={handleLostPointerCapture}
   onpointerleave={handlePointerLeave}
   onpointerenter={(ev) => {
     if (rootEl) rootRect = rootEl.getBoundingClientRect();

@@ -1431,3 +1431,149 @@ test('글자_편집중이동_정렬_배지스타일_글꼴_크기_및_키보드�
   assert.equal(cap.editing?.id, cap.items[0].id);
 });
 
+test('A-13: 손상 문서(pages: []·비배열 items) 복원 시 예외 없이 빈 페이지를 보정한다', () => {
+  const emptyDoc = createInkDocument({ pages: [], activePage: 0 });
+  assert.equal(emptyDoc.pages.length, 1);
+  assert.equal(emptyDoc.activePage, 0);
+
+  const e = engine();
+  const fx = e.restoreKept(/** @type {any} */ ({ document: { pages: [], activePage: 0 } }), 'same');
+  assert.ok(Array.isArray(fx));
+  assert.equal(e.doc.pages.length, 1);
+  assert.equal(e.doc.activePage, 0);
+  assert.ok(e.page && Array.isArray(e.items));
+
+  const malformed = createInkDocument(/** @type {any} */ ({ pages: [{ id: 'p0', items: null }], activePage: 99 }));
+  assert.equal(malformed.pages.length, 1);
+  assert.deepEqual(malformed.pages[0].items, []);
+  assert.equal(malformed.activePage, 0);
+});
+
+test('A-09: tab_key_and_zoom_linked_hidden_regression — Tab 해제·확대 연동 우클릭·전환 시 제스처/편집 정리', () => {
+  // 1) 편집 중 Tab 해제가 누락되어 mods.tab이 고착되지 않는다
+  const e = engine();
+  e.keyDown({ code: 'Tab' });
+  assert.equal(e.mods.tab, true);
+  e.openText(100, 100);
+  e.keyUp({ code: 'Tab' });
+  assert.equal(e.mods.tab, false, '편집 중에도 Tab 해제는 반영되어야 한다');
+  e.commitText();
+  e.setTool('pen');
+  drag(e, [
+    [10, 10],
+    [120, 40],
+  ]);
+  assert.equal(e.items[0].kind, 'stroke', 'Tab 해제 후 손그림은 타원이 아닌 자유 획이어야 한다');
+
+  // 2) zoomLinked 상태에서 텍스트 편집 중 우클릭하면 editing과 hidden이 모두 비워진다
+  const z = engine({ zoomLinked: true });
+  z.setTool('text');
+  click(z, 100, 100);
+  z.textInput('확대 메모');
+  z.commitText();
+  const textId = z.items[0].id;
+  z.editTextItem(textId);
+  assert.equal(z.hidden.has(textId), true);
+  const rfx = z.pointerDown({ x: 50, y: 50, t: 10, button: 2 });
+  assert.equal(rfx[0].type, 'returnToZoom');
+  assert.equal(z.editing, null);
+  assert.equal(z.hidden.size, 0, '확대 연동 우클릭 시 편집 중 숨겼던 항목이 복원되어야 한다');
+
+  // 3) 제스처 진행 중 도구/페이지 전환 및 편집 중 undo/redo 시 정리
+  const b = engine({ docOptions: { mode: 'board' } });
+  b.pointerDown({ x: 20, y: 20, t: 1, button: 0 });
+  assert.equal(b.gesture?.kind, 'draw');
+  b.setTool('eraser');
+  assert.equal(b.gesture, null, 'setTool 시 진행 제스처 정리');
+
+  b.setTool('pen');
+  b.pointerDown({ x: 20, y: 20, t: 2, button: 0 });
+  b.addPage();
+  assert.equal(b.gesture, null, 'addPage 시 진행 제스처 정리');
+
+  b.pointerDown({ x: 20, y: 20, t: 3, button: 0 });
+  b.gotoPage(0);
+  assert.equal(b.gesture, null, 'gotoPage 시 진행 제스처 정리');
+
+  b.setTool('text');
+  click(b, 50, 50);
+  b.textInput('첫 글');
+  b.commitText();
+  const tid = b.items[0].id;
+  b.editTextItem(tid);
+  b.textInput('수정된 글');
+  assert.equal(b.hidden.has(tid), true);
+  b.undo();
+  assert.equal(b.editing, null, 'undo 시 편집 종료');
+  assert.equal(b.hidden.size, 0, 'undo 시 hidden 정리');
+});
+
+test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처에서 우클릭 복구·시작 버튼만 확정·펜 지우개', () => {
+  // 1) swallow 제스처가 남아 있을 때 우클릭이 무시되지 않고 exit/pan 효과를 낸다
+  const e = engine();
+  e.gesture = { kind: 'swallow' };
+  const fx1 = e.pointerDown({ x: 100, y: 100, t: 10, button: 2, buttons: 2 });
+  assert.equal(e.gesture, null);
+  assert.deepEqual(fx1, [{ type: 'exit', reason: 'rightClick' }]);
+
+  // 2) 좌클릭이 이미 풀린 고착 draw 제스처(buttons: 2) 중 단독 우클릭 시 고착 제스처 정리 후 우클릭 처리
+  e.pointerDown({ x: 50, y: 50, t: 20, button: 0, buttons: 1 });
+  e.pointerMove({ x: 100, y: 80, t: 28, buttons: 1 });
+  assert.equal(e.gesture?.kind, 'draw');
+  const fx2 = e.pointerDown({ x: 100, y: 80, t: 36, button: 2, buttons: 2 });
+  assert.equal(e.gesture, null);
+  assert.deepEqual(fx2, [{ type: 'exit', reason: 'rightClick' }]);
+  assert.equal(e.items.length, 1, '놓친 pointerup의 획은 지우지 않고 마지막 점에서 확정');
+
+  // 3) 좌클릭 드래그 중 우클릭 다운(buttons: 3)과 우클릭 업(button: 2)은 진행 중인 획을 끊지 않음
+  e.pointerDown({ x: 20, y: 20, t: 40, button: 0, buttons: 1 });
+  e.pointerMove({ x: 80, y: 20, t: 48, buttons: 1 });
+  assert.deepEqual(e.pointerDown({ x: 80, y: 20, t: 52, button: 2, buttons: 3 }), []);
+  assert.equal(e.gesture?.kind, 'draw');
+  e.pointerUp({ x: 80, y: 20, t: 56, button: 2, buttons: 1 });
+  assert.equal(e.gesture?.kind, 'draw', '우클릭 업은 좌클릭 획을 확정하지 않음');
+  e.pointerUp({ x: 120, y: 20, t: 64, button: 0, buttons: 0 });
+  assert.equal(e.gesture, null);
+  assert.equal(e.items.length, 2);
+
+  // 4) 스타일러스 펜 지우개(button: 5 및 pointerType='pen', buttons & 32)는 임시 지우개로 동작하고 원래 도구를 유지한다
+  e.setTool('pen');
+  const fxErase1 = e.pointerDown({ x: 70, y: 20, t: 70, button: 5, buttons: 32, pointerType: 'pen' });
+  assert.equal(e.gesture?.kind, 'erase');
+  assert.equal(e.tool, 'pen', '임시 지우개 중에도 선택 도구는 pen 유지');
+  e.pointerUp({ x: 70, y: 20, t: 78, button: 5, buttons: 0, pointerType: 'pen' });
+  assert.deepEqual(fxErase1, []);
+  assert.equal(e.items.length, 1, 'button 5 임시 지우개로 3)의 획만 삭제');
+  assert.equal(e.tool, 'pen');
+
+  drag(e, [
+    [10, 50],
+    [50, 50],
+    [100, 50],
+  ]);
+  assert.equal(e.items.length, 2, '2)에서 확정한 획 + 새 획');
+  e.pointerDown({ x: 15, y: 50, t: 100, button: 0, buttons: 32, pointerType: 'pen' });
+  assert.equal(e.gesture?.kind, 'erase');
+  e.pointerMove({ x: 80, y: 50, t: 104, buttons: 32, pointerType: 'pen' });
+  e.pointerUp({ x: 80, y: 50, t: 108, button: 0, buttons: 0, pointerType: 'pen' });
+  assert.equal(e.items.length, 0, 'pen buttons&32 임시 지우개로 획 삭제');
+  assert.equal(e.tool, 'pen');
+});
+
+
+test('놓친_pointerup_뒤_새_좌클릭_우클릭은_그린_획을_마지막_점에서_확정한다', () => {
+  for (const button of [0, 2]) {
+    const e = engine();
+    let t = 0;
+    e.pointerDown({ x: 100, y: 100, t, button: 0, buttons: 1 });
+    for (const [x, y] of [[140, 110], [180, 120], [220, 130]]) e.pointerMove({ x, y, t: (t += 8), buttons: 1 });
+    // pointerup을 놓친 채 멀리서 새로 누름(버튼은 이미 떼진 상태)
+    e.pointerDown({ x: 900, y: 700, t: (t += 200), button, buttons: button === 2 ? 2 : 1 });
+    if (button === 0) e.pointerUp({ x: 900, y: 700, t: (t += 8), button: 0 });
+    const strokes = e.items.filter((it) => it.kind === 'stroke');
+    assert.ok(strokes.length >= 1, `버튼 ${button}: 그린 획이 남는다`);
+    const first = strokes[0];
+    const xs = (first.points ?? []).map((p) => (Array.isArray(p) ? p[0] : p.x));
+    assert.ok(xs.length > 0 && Math.max(...xs) < 400, `버튼 ${button}: 새로 누른 지점(900)까지 선을 잇지 않는다`);
+  }
+});
