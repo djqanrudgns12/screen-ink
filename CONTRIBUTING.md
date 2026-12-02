@@ -3,7 +3,7 @@
 맥·Windows 어느 쪽에서 작업해도 다른 OS에서 그대로 빌드·실행되게 하는 규칙입니다.
 
 ## 1. 준비
-- **공통**: Rust(`rustup`, stable), Node **22.x**(`.nvmrc` — `fnm`/`nvm` 사용 권장), Git.
+- **공통**: Rust(`rustup`; 판은 `rust-toolchain.toml`이 자동 선택), Node **22.23.5**(`.nvmrc` — `fnm`/`nvm` 사용 권장, npm 10.9.9), Git.
 - **macOS**: Xcode Command Line Tools. Windows 대상 사전 검사를 하려면 `rustup target add x86_64-pc-windows-msvc`, `cargo install --locked cargo-xwin`.
 - **Windows**: Visual Studio Build Tools(C++), WebView2 런타임. 저장소는 짧은 경로(예: `C:\dev\screen-ink`)에 두고 `git config --global core.longpaths true`. PowerShell 5.1에서는 `npm` 대신 `npm.cmd`를 씁니다(`--` 뒤 인자 보존).
 
