@@ -15,6 +15,39 @@ use std::sync::OnceLock;
 pub const SCHEMA_VERSION: u32 = 3;
 pub const MAX_EXCLUDED_APPS: usize = 64;
 pub const MAX_RECENT_BOARDS: usize = 4;
+pub const ONBOARDING_STATES: &[&str] = &["pending", "shown", "completed", "dismissed", "legacy"];
+
+/// 원본(`from_data_for` 기본값 적용 전) 설정 데이터에서 `onboarding.state`의 원시 형태를 판별한다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RawOnboardingState {
+    Missing,
+    Known(&'static str),
+    Unknown(String),
+    Invalid,
+}
+
+/// 기본값을 채우기 전 `migrate` 직후의 설정 `data`에서 `onboarding.state` 원본 유무와 값을 읽는다.
+pub fn inspect_raw_onboarding_state(data: &Value) -> RawOnboardingState {
+    let Some(obj) = data.as_object() else {
+        return RawOnboardingState::Missing;
+    };
+    let mut flat = Map::new();
+    let values = obj.get("values").unwrap_or(data);
+    flatten("", values, &mut flat);
+    let Some(raw) = flat.get("onboarding.state") else {
+        return RawOnboardingState::Missing;
+    };
+    let Some(s) = raw.as_str() else {
+        return RawOnboardingState::Invalid;
+    };
+    if let Some(&known) = ONBOARDING_STATES.iter().find(|&&k| k == s) {
+        RawOnboardingState::Known(known)
+    } else if !s.is_empty() && s.chars().count() <= 32 && !s.chars().any(char::is_control) {
+        RawOnboardingState::Unknown(s.to_string())
+    } else {
+        RawOnboardingState::Invalid
+    }
+}
 
 pub const BOARD_TEMPLATES: [&str; 10] = [
     "white-dot",
@@ -147,6 +180,9 @@ fn fields() -> &'static [Field] {
             f("update.coexistenceNotified", Bool, json!(false)),
             f("topmost.border", IntSet(&[0, 2, 4, 6]), json!(4)),
             f("topmost.sound", Bool, json!(false)),
+            // 스키마 기본값은 반드시 종료 상태("legacy")여야 구버전/누락 파일에서 "pending" 오탐이 나지 않는다.
+            f("onboarding.state", Choice(ONBOARDING_STATES), json!("legacy")),
+            f("onboarding.attempts", IntRange(0, 10), json!(0)),
             f("onboarding.done", Bool, json!(false)),
             // 첫 실행 마법사 카드 몇 번째 장까지 왔나(0~5, 숨은 값)
             f("onboarding.step", IntRange(0, 5), json!(0)),
@@ -356,6 +392,8 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "update.lastReleaseSeq",
     "update.inflight",
     "update.coexistenceNotified",
+    "onboarding.state",
+    "onboarding.attempts",
     "onboarding.done",
     "onboarding.step",
     "onboarding.completedAtVersion",
@@ -581,6 +619,15 @@ impl Settings {
         }
         for (path, v) in &flat {
             if path.starts_with("shortcuts.") || field(path).is_none() {
+                continue;
+            }
+            if path == "onboarding.state" {
+                // 미래 버전에서 도입한 알 수 없는 온보딩 상태값은 다운그레이드 시에도 경고 없이 그대로 보존한다.
+                if let Some(raw_state) = v.as_str() {
+                    if !raw_state.is_empty() && raw_state.chars().count() <= 32 && !raw_state.chars().any(char::is_control) {
+                        s.values.insert(path.clone(), json!(raw_state));
+                    }
+                }
                 continue;
             }
             if let Err(e) = s.set_for(path, v, p, lang) {
@@ -1240,6 +1287,10 @@ mod tests {
     #[test]
     fn 온보딩_내부_키는_내보내기_diff_가져오기에서_격리되고_보존된다() {
         let mut cur = Settings::defaults(Platform::Win);
+        assert_eq!(cur.str("onboarding.state"), "legacy");
+        assert_eq!(cur.get("onboarding.attempts"), Some(&json!(0)));
+        cur.set("onboarding.state", &json!("completed")).unwrap();
+        cur.set("onboarding.attempts", &json!(2)).unwrap();
         cur.set("onboarding.done", &json!(true)).unwrap();
         cur.set("onboarding.step", &json!(5)).unwrap();
         cur.set("onboarding.completedAtVersion", &json!("1.6.0")).unwrap();
@@ -1247,7 +1298,14 @@ mod tests {
 
         let exported = export_file(&cur);
         let vals = exported["settings"]["values"].as_object().unwrap();
-        for key in ["onboarding.done", "onboarding.step", "onboarding.completedAtVersion", "onboarding.resumeOnceStep"] {
+        for key in [
+            "onboarding.state",
+            "onboarding.attempts",
+            "onboarding.done",
+            "onboarding.step",
+            "onboarding.completedAtVersion",
+            "onboarding.resumeOnceStep",
+        ] {
             assert!(!vals.contains_key(key), "온보딩 키 {key}가 내보내기에 포함됨");
         }
 
@@ -1257,16 +1315,47 @@ mod tests {
 
         let mut next = imported.clone();
         next.preserve_internal_runtime_from(&cur);
+        assert_eq!(next.str("onboarding.state"), "completed");
+        assert_eq!(next.get("onboarding.attempts"), Some(&json!(2)));
         assert!(next.bool("onboarding.done"));
         assert_eq!(next.get("onboarding.step"), Some(&json!(5)));
         assert_eq!(next.str("onboarding.completedAtVersion"), "1.6.0");
         assert_eq!(next.get("onboarding.resumeOnceStep"), Some(&json!(3)));
 
+        assert!(validate("onboarding.state", &json!("pending")).is_ok());
+        assert!(validate("onboarding.state", &json!("unknown_future")).is_err());
+        assert!(validate("onboarding.attempts", &json!(3)).is_ok());
+        assert!(validate("onboarding.attempts", &json!(11)).is_err());
         assert!(validate("onboarding.step", &json!(5)).is_ok());
         assert!(validate("onboarding.step", &json!(6)).is_err());
         assert!(validate("onboarding.resumeOnceStep", &json!(-1)).is_ok());
         assert!(validate("onboarding.resumeOnceStep", &json!(5)).is_ok());
         assert!(validate("onboarding.resumeOnceStep", &json!(-2)).is_err());
+
+        // 원본 키 검사 및 미래 상태 다운그레이드 무경고 보존
+        assert_eq!(inspect_raw_onboarding_state(&json!({ "values": {} })), RawOnboardingState::Missing);
+        assert_eq!(
+            inspect_raw_onboarding_state(&json!({ "values": { "onboarding.state": "pending" } })),
+            RawOnboardingState::Known("pending")
+        );
+        assert_eq!(
+            inspect_raw_onboarding_state(&json!({ "onboarding": { "state": "v2_guided" } })),
+            RawOnboardingState::Unknown("v2_guided".into())
+        );
+        assert_eq!(
+            inspect_raw_onboarding_state(&json!({ "values": { "onboarding.state": 123 } })),
+            RawOnboardingState::Invalid
+        );
+
+        let future = json!({ "values": { "onboarding.state": "v2_guided" } });
+        let (downgraded, w_future) = Settings::from_data(&future, Platform::Win);
+        assert!(w_future.is_empty(), "{w_future:?}");
+        assert_eq!(downgraded.str("onboarding.state"), "v2_guided");
+
+        let invalid_state = json!({ "values": { "onboarding.state": 42 } });
+        let (repaired_state, w_invalid) = Settings::from_data(&invalid_state, Platform::Win);
+        assert!(w_invalid.is_empty(), "{w_invalid:?}");
+        assert_eq!(repaired_state.str("onboarding.state"), "legacy");
     }
 
     #[test]

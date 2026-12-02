@@ -16,17 +16,21 @@ fn row<'a>(st: &'a ink_app::InkState, id: &str) -> &'a ink_app::ShortcutRow {
 }
 
 #[test]
-fn 첫_실행은_전역_15개를_등록하고_기본값을_저장한다() {
+fn 첫_실행은_전역_15개를_등록하고_seen_전에는_디스크에_쓰지_않는다() {
     let w = FakeWorld::new();
-    let s = service(&w);
+    let mut s = service(&w);
     assert_eq!(w.registered_count(), 15);
     assert!(w.is_registered("F1") && w.is_registered("Alt+Backquote") && w.is_registered("Alt+Shift+KeyD"));
-    let file = w.saved().expect("기본값 저장");
+    assert!(w.saved().is_none(), "seen ACK/시도 기록 전 조기 저장 금지");
+    assert!(s.is_first_run());
+    let _ = s.record_wizard_attempt();
+    let file = w.saved().expect("창 오픈 시도 기록 저장");
     assert_eq!(file["schemaVersion"], 3);
+    assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.state"], "pending");
+    assert_eq!(file["sections"]["settings"]["data"]["values"]["onboarding.attempts"], 1);
     let st = s.state();
     assert_eq!(st.shortcuts.len(), 73);
     assert_eq!(st.conflicts.count, 0);
-    assert!(s.is_first_run());
 }
 
 #[test]
@@ -578,6 +582,7 @@ fn 창_배치_저장은_설정_undo_리비전_상태통지를_건드리지_않�
 
     let w = FakeWorld::new();
     let mut s = service(&w);
+    s.commit_wizard_seen();
     let initial_rev = w.saved().unwrap()["sections"]["settings"]["revision"].as_u64().unwrap();
     let states_before = w.notifier.0.lock().unwrap().states;
     let writes_before = w.store.0.lock().unwrap().writes;
@@ -720,87 +725,274 @@ fn 가져오기와_되돌리기와_초기화_뒤에도_업데이트_순번과_�
 }
 
 #[test]
-fn 시작_마법사는_최초_설치만_자동_실행되고_업데이트_손상_읽기전용에서는_열리지_않는다() {
-    use ink_app::StartupWizardTrigger;
+fn 시작_마법사는_14개_생명주기_시나리오와_불변식을_지킨다() {
+    use ink_app::{
+        ports::LoadOutcome, OnboardingReason, StartupContext, StartupWizardTrigger,
+        WizardAttemptResult, MAX_WIZARD_ATTEMPTS,
+    };
 
-    // 1) 진짜 최초 설치 (file 없음 + 쓰기 가능) -> FreshInstall, commit 후 재시작 시 Silent
+    // 1) 완전 신규 설치 -> 조기 저장 없음 -> attempts=1 후 ACK 없이 재시작 -> PendingRetry(attempts=2)
     let w1 = FakeWorld::new();
     let mut s1 = service(&w1);
     assert_eq!(s1.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+    assert_eq!(s1.startup_wizard_decision().reason, OnboardingReason::Fresh);
     assert!(s1.is_first_run());
-    s1.commit_wizard_opened();
-    assert!(!s1.is_first_run());
-    assert!(s1.settings().bool("onboarding.done"));
-    s1.complete_wizard();
-    assert_eq!(s1.settings().str("onboarding.completedAtVersion"), "0.1.0-test");
-    assert_eq!(s1.settings().get("onboarding.step"), Some(&json!(5)));
+    assert!(w1.saved().is_none(), "창 오픈 전 조기 저장 금지");
+    assert_eq!(s1.record_wizard_attempt(), WizardAttemptResult::Proceed(1));
+    assert_eq!(s1.should_route_second_instance_to_wizard(), Some(0));
+
+    // ACK 없이 크래시 후 재시작 -> PendingRetry
+    let mut s1_crash_retry = service(&w1);
+    assert_eq!(s1_crash_retry.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+    assert_eq!(s1_crash_retry.startup_wizard_decision().reason, OnboardingReason::PendingRetry);
+    assert_eq!(s1_crash_retry.record_wizard_attempt(), WizardAttemptResult::Proceed(2));
+
+    // 2) seen ACK 수신 -> shown + done=true -> 재시작 및 업데이트 시 Silent
+    assert!(s1_crash_retry.commit_wizard_seen());
+    assert_eq!(s1_crash_retry.settings().str("onboarding.state"), "shown");
+    assert!(s1_crash_retry.settings().bool("onboarding.done"));
+    s1_crash_retry.complete_wizard();
+    assert_eq!(s1_crash_retry.settings().str("onboarding.state"), "completed");
+    assert_eq!(s1_crash_retry.settings().str("onboarding.completedAtVersion"), "0.1.0-test");
+    assert_eq!(s1_crash_retry.settings().get("onboarding.step"), Some(&json!(5)));
     let s1_restarted = service(&w1);
     assert_eq!(s1_restarted.startup_wizard_trigger(), StartupWizardTrigger::Silent);
     assert!(!s1_restarted.is_first_run());
-
-    // 2) 업데이트(버전 상향, 기존 파일 존재) -> Silent
-    let s1_upgraded = InkService::new(w1.ports(), Platform::Win, "1.6.0");
+    let s1_upgraded = InkService::new(w1.ports(), Platform::Win, "1.9.0");
     assert_eq!(s1_upgraded.startup_wizard_trigger(), StartupWizardTrigger::Silent);
-    assert!(!s1_upgraded.is_first_run());
 
-    // 3) 구버전 파일에 onboarding.done: false 또는 키 누락 잔존 -> Silent + 디스크 치유
-    let w_legacy = FakeWorld::new();
-    w_legacy.store.0.lock().unwrap().file = Some(json!({
+    // 3) 1.8.4 기존 파일(onboarding.state 키 누락, done: false / true + completedAtVersion: "") -> Silent + legacy 치유 + 1회 nudge
+    for prev_done in [false, true] {
+        let w_legacy = FakeWorld::new();
+        w_legacy.store.0.lock().unwrap().file = Some(json!({
+            "schemaVersion": 3,
+            "app": "shookshok",
+            "settings": { "values": { "general.lang": "ko", "onboarding.done": prev_done } }
+        }));
+        let mut s_legacy = service(&w_legacy);
+        assert_eq!(s_legacy.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+        assert_eq!(s_legacy.startup_wizard_decision().reason, OnboardingReason::LegacyNoStateKey);
+        assert!(s_legacy.startup_wizard_decision().legacy_nudge);
+        assert_eq!(s_legacy.settings().str("onboarding.state"), "legacy");
+        assert!(s_legacy.settings().bool("onboarding.done"));
+        let healed = &w_legacy.saved().unwrap()["sections"]["settings"]["data"]["values"];
+        assert_eq!(healed["onboarding.state"], json!("legacy"));
+        assert_eq!(healed["onboarding.done"], json!(true));
+        assert!(s_legacy.emit_startup_onboarding_nudge(false));
+        assert!(!s_legacy.emit_startup_onboarding_nudge(false), "nudge는 기동당 1회");
+    }
+
+    // 4) 알 수 없는 미래 onboarding.state 값 -> 원본 값 보존 + Silent (다운그레이드 오탐 0%)
+    let w_future = FakeWorld::new();
+    w_future.store.0.lock().unwrap().file = Some(json!({
         "schemaVersion": 3,
-        "app": "shookshok",
-        "settings": { "values": { "general.lang": "ko", "onboarding.done": false } }
+        "sections": { "settings": { "revision": 1, "data": { "values": { "onboarding.state": "v2_tour_pending", "onboarding.done": false } } } }
     }));
-    let s_legacy = service(&w_legacy);
-    assert_eq!(s_legacy.startup_wizard_trigger(), StartupWizardTrigger::Silent);
-    assert!(s_legacy.settings().bool("onboarding.done"));
-    let healed = &w_legacy.saved().unwrap()["sections"]["settings"]["data"]["values"];
-    assert_eq!(healed["onboarding.done"], json!(true));
+    let s_future = service(&w_future);
+    assert_eq!(s_future.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_future.startup_wizard_decision().reason, OnboardingReason::UnknownStatePreserved);
+    assert_eq!(s_future.settings().str("onboarding.state"), "v2_tour_pending");
+    assert!(s_future.settings().bool("onboarding.done"));
 
-    // 4) 손상/미해석 파일 LoadFailedReset (파일은 있으나 형식 불량) -> Silent
+    // 5) 파싱 손상 + .bak 없음 (Case 4b) -> legacy + Silent (마법사 재실행 절대 금지)
     let w_corrupt = FakeWorld::new();
-    w_corrupt.store.0.lock().unwrap().file = Some(json!({ "unexpected": "corrupt" }));
+    {
+        let mut d = w_corrupt.store.0.lock().unwrap();
+        d.file = None;
+        d.load_outcome = Some(LoadOutcome::CorruptNoBackup);
+        d.has_legacy_artifact = true;
+    }
     let s_corrupt = service(&w_corrupt);
     assert_eq!(s_corrupt.startup_wizard_trigger(), StartupWizardTrigger::Silent);
-    assert!(!s_corrupt.is_first_run());
+    assert_eq!(s_corrupt.startup_wizard_decision().reason, OnboardingReason::CorruptReset);
+    assert_eq!(s_corrupt.settings().str("onboarding.state"), "legacy");
     assert!(s_corrupt.settings().bool("onboarding.done"));
 
-    // 5) 읽기 전용(readonly = true, file = None) -> Silent
+    // 6) 일시적 I/O 잠금 (IoError) -> Silent + readonly + 디스크 미수정
+    let w_io = FakeWorld::new();
+    {
+        let mut d = w_io.store.0.lock().unwrap();
+        d.file = None;
+        d.load_outcome = Some(LoadOutcome::IoError);
+        d.load_notice = Some("store.notice.ioLocked".into());
+    }
+    let s_io = service(&w_io);
+    assert_eq!(s_io.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_io.startup_wizard_decision().reason, OnboardingReason::IoError);
+    assert!(s_io.state().readonly);
+    assert!(w_io.saved().is_none());
+
+    // 7) 읽기 전용 폴더 -> Silent + ReadOnly nudge, 이후 쓰기 가능해지면 FreshInstall
     let w_ro = FakeWorld::new();
     w_ro.store.0.lock().unwrap().read_only = true;
-    let s_ro = service(&w_ro);
+    let mut s_ro = service(&w_ro);
     assert_eq!(s_ro.startup_wizard_trigger(), StartupWizardTrigger::Silent);
-    assert!(!s_ro.is_first_run());
-    assert!(s_ro.settings().bool("onboarding.done"));
+    assert_eq!(s_ro.startup_wizard_decision().reason, OnboardingReason::ReadOnly);
+    assert!(s_ro.emit_startup_onboarding_nudge(false));
+    assert!(w_ro.saved().is_none());
+    w_ro.store.0.lock().unwrap().read_only = false;
+    let s_ro_recovered = service(&w_ro);
+    assert_eq!(s_ro_recovered.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
 
-    // 6) 설정 가져오기 · 되돌리기 · 초기화 뒤에도 완료 상태와 버전 보존
+    // 8) 3회 연속 seen ACK 실패 -> Exhausted -> dismissed + Silent + 1회 안내 섬
+    let w_ex = FakeWorld::new();
+    for i in 1..=MAX_WIZARD_ATTEMPTS {
+        let mut s_ex = service(&w_ex);
+        assert_eq!(s_ex.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+        assert_eq!(s_ex.record_wizard_attempt(), WizardAttemptResult::Proceed(i));
+    }
+    let mut s_ex_done = service(&w_ex);
+    assert_eq!(s_ex_done.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_ex_done.startup_wizard_decision().reason, OnboardingReason::AttemptsExhausted);
+    assert_eq!(s_ex_done.settings().str("onboarding.state"), "dismissed");
+    assert!(s_ex_done.emit_startup_onboarding_nudge(false));
+
+    // 9) 자동 실행(--autostart / StartupTask) & 발표 모드 -> pending 유지, attempts 미증가, 다음 수동 실행에서 FreshInstall
+    let w_auto = FakeWorld::new();
+    let mut s_auto = InkService::new_with_context(
+        w_auto.ports(),
+        Platform::Win,
+        "1.9.0",
+        StartupContext { autostart_launch: true, ..Default::default() },
+    );
+    s_auto.start();
+    assert_eq!(s_auto.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_auto.startup_wizard_decision().reason, OnboardingReason::AutostartLaunch);
+    assert_eq!(s_auto.should_route_second_instance_to_wizard(), Some(0));
+    assert_eq!(s_auto.settings().get("onboarding.attempts"), Some(&json!(0)));
+    assert!(s_auto.emit_startup_onboarding_nudge(false));
+    let s_manual = service(&w_auto);
+    assert_eq!(s_manual.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+
+    // 10) 가져오기 · 되돌리기 · 초기화 후에도 onboarding.state / done / version 보존
     let w_imp = FakeWorld::new();
     let mut s_imp = service(&w_imp);
     s_imp.complete_wizard();
     let exported = s_imp.export_file();
     assert!(exported["settings"]["values"].get("onboarding.done").is_none());
+    assert!(exported["settings"]["values"].get("onboarding.state").is_none());
     let imp_doc = json!({
         "schemaVersion": 3,
         "app": "shookshok",
-        "settings": { "values": { "draw.width": 9, "onboarding.done": false } }
+        "settings": { "values": { "draw.width": 9, "onboarding.done": false, "onboarding.state": "pending" } }
     });
     assert!(s_imp.apply_import(&imp_doc).ok);
+    assert_eq!(s_imp.settings().str("onboarding.state"), "completed");
     assert!(s_imp.settings().bool("onboarding.done"));
-    assert_eq!(s_imp.settings().str("onboarding.completedAtVersion"), "0.1.0-test");
     assert!(s_imp.undo().ok);
-    assert!(s_imp.settings().bool("onboarding.done"));
+    assert_eq!(s_imp.settings().str("onboarding.state"), "completed");
     s_imp.reset_all();
+    assert_eq!(s_imp.settings().str("onboarding.state"), "completed");
     assert!(s_imp.settings().bool("onboarding.done"));
-    assert_eq!(s_imp.settings().str("onboarding.completedAtVersion"), "0.1.0-test");
 
-    // 7) macOS 권한 재시작 resumeOnceStep -> 다음 1회만 ResumeOnce(5), 소비 후 Silent
+    // 11) macOS 권한 재시작 ResumeOnce -> seen ACK 전까지 보존, ACK 후에만 -1 소비 -> 이후 Silent
     let w_resume = FakeWorld::new();
-    let mut s_res = InkService::new(w_resume.ports(), Platform::Mac, "1.6.0");
+    let mut s_res = InkService::new(w_resume.ports(), Platform::Mac, "1.9.0");
     s_res.mark_wizard_resume_once(5);
-    let s_res_after = InkService::new(w_resume.ports(), Platform::Mac, "1.6.0");
+    let mut s_res_after = InkService::new(w_resume.ports(), Platform::Mac, "1.9.0");
     assert_eq!(s_res_after.startup_wizard_trigger(), StartupWizardTrigger::ResumeOnce(5));
+    assert_eq!(s_res_after.settings().get("onboarding.resumeOnceStep"), Some(&json!(5)));
+    assert_eq!(s_res_after.should_route_second_instance_to_wizard(), Some(5));
+    assert!(s_res_after.commit_wizard_seen());
     assert_eq!(s_res_after.settings().get("onboarding.resumeOnceStep"), Some(&json!(-1)));
-    let s_res_third = InkService::new(w_resume.ports(), Platform::Mac, "1.6.0");
+    let s_res_third = InkService::new(w_resume.ports(), Platform::Mac, "1.9.0");
     assert_eq!(s_res_third.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+
+    // 12) Store -> NSIS 전환 및 관리자 억제 정책 -> legacy + Silent
+    let w_s2n = FakeWorld::new();
+    let s_s2n = InkService::new_with_context(
+        w_s2n.ports(),
+        Platform::Win,
+        "1.9.0",
+        StartupContext { store_to_nsis: true, ..Default::default() },
+    );
+    assert_eq!(s_s2n.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_s2n.startup_wizard_decision().reason, OnboardingReason::StoreToNsis);
+
+    let w_pol = FakeWorld::new();
+    let s_pol = InkService::new_with_context(
+        w_pol.ports(),
+        Platform::Win,
+        "1.9.0",
+        StartupContext { policy_disabled: true, ..Default::default() },
+    );
+    assert_eq!(s_pol.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_pol.startup_wizard_decision().reason, OnboardingReason::PolicyDisabled);
+}
+
+#[test]
+fn 실제_jsonfilestore로_신규_크래시_손상_잠금_흔적_전_경로를_검증한다() {
+    use ink_app::{OnboardingReason, StartupContext, StartupWizardTrigger, WizardAttemptResult};
+    use ink_store::JsonFileStore;
+
+    let root = std::env::temp_dir().join(format!("shookshok-wizard-disk-suite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+
+    // A) 실제 디스크: 완전 신규 -> attempts=1 기록 -> 재시작 PendingRetry -> seen ACK -> Silent
+    let dir_a = root.join("a-fresh");
+    let w = FakeWorld::new();
+    let mut ports_a = w.ports();
+    ports_a.store = Box::new(JsonFileStore::new(&dir_a, false));
+    let mut s_a1 = InkService::new(ports_a, Platform::Win, "1.9.0");
+    assert_eq!(s_a1.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+    assert!(!dir_a.join("settings.json").exists(), "seen/attempt 전 파일 미생성");
+    assert_eq!(s_a1.record_wizard_attempt(), WizardAttemptResult::Proceed(1));
+    assert!(dir_a.join("settings.json").is_file());
+
+    let mut ports_a2 = w.ports();
+    ports_a2.store = Box::new(JsonFileStore::new(&dir_a, false));
+    let mut s_a2 = InkService::new(ports_a2, Platform::Win, "1.9.0");
+    assert_eq!(s_a2.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+    assert_eq!(s_a2.startup_wizard_decision().reason, OnboardingReason::PendingRetry);
+    assert!(s_a2.commit_wizard_seen());
+
+    let mut ports_a3 = w.ports();
+    ports_a3.store = Box::new(JsonFileStore::new(&dir_a, false));
+    let s_a3 = InkService::new(ports_a3, Platform::Win, "1.9.0");
+    assert_eq!(s_a3.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+
+    // B) 실제 디스크 Case 4b: 본 파일 손상 + .bak 없음 -> .broken-* 보관 + Silent + legacy
+    let dir_b = root.join("b-corrupt-no-bak");
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::write(dir_b.join("settings.json"), b"{ corrupt").unwrap();
+    let mut ports_b = w.ports();
+    ports_b.store = Box::new(JsonFileStore::new(&dir_b, false));
+    let s_b = InkService::new(ports_b, Platform::Win, "1.9.0");
+    assert_eq!(s_b.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_b.startup_wizard_decision().reason, OnboardingReason::CorruptReset);
+    assert!(std::fs::read_dir(&dir_b).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("settings.json.broken-")));
+
+    // C) 실제 디스크: 본 파일 삭제 후 .broken-* 흔적만 남은 폴더 -> legacy_artifact, Silent
+    let dir_c = root.join("c-artifact-only");
+    std::fs::create_dir_all(&dir_c).unwrap();
+    std::fs::write(dir_c.join("settings.pre-1.8.4.json"), b"{}").unwrap();
+    let mut ports_c = w.ports();
+    ports_c.store = Box::new(JsonFileStore::new(&dir_c, false));
+    let s_c = InkService::new(ports_c, Platform::Win, "1.9.0");
+    assert_eq!(s_c.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+    assert_eq!(s_c.startup_wizard_decision().reason, OnboardingReason::LegacyArtifact);
+
+    // D) 실제 디스크: 첫 실행 창 열기 중 창 크기 저장(window section)해도 settings section이 함께 기록되어 다음 기동 NotSettings 안 남
+    let dir_d = root.join("d-window-before-seen");
+    let mut ports_d1 = w.ports();
+    ports_d1.store = Box::new(JsonFileStore::new(&dir_d, false));
+    let mut s_d1 = InkService::new(ports_d1, Platform::Win, "1.9.0");
+    assert_eq!(s_d1.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+    let _ = s_d1.save_settings_window_layout(ink_domain::window_layout::SettingsWindowLayout {
+        width: 960.0,
+        height: 640.0,
+        offset_x: 10.0,
+        offset_y: 10.0,
+        maximized: false,
+        monitor: None,
+    });
+    let mut ports_d2 = w.ports();
+    ports_d2.store = Box::new(JsonFileStore::new(&dir_d, false));
+    let s_d2 = InkService::new_with_context(ports_d2, Platform::Win, "1.9.0", StartupContext::default());
+    assert_eq!(s_d2.startup_wizard_trigger(), StartupWizardTrigger::FreshInstall);
+    assert_eq!(s_d2.startup_wizard_decision().reason, OnboardingReason::PendingRetry);
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

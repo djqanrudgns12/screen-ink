@@ -1,9 +1,10 @@
 use crate::commands::pin::dispatch_pin_menu_action;
 use crate::island::{CaptureToastState, IslandDockState, IslandGen};
 use crate::notifier::TauriNotifier;
-use crate::overlay::{FrameStore, TauriOverlayHost};
+use crate::overlay::{FrameStore, OverlayPrewarmGate, TauriOverlayHost};
 use crate::settings_window::{
-    open_settings, open_wizard_window, reconcile_settings_window_on_display_change, SettingsTracker,
+    open_settings, open_wizard_window, reconcile_settings_window_on_display_change,
+    SettingsTracker, WizardRuntimeState,
 };
 use crate::tray::{light_taskbar, tooltip, tray_image, TrayClickAction, TrayClickState};
 #[cfg(windows)]
@@ -18,9 +19,10 @@ use crate::{
     adapters, chrome, overlay, pin_toolbar, pins, rec_frame, surfaces, telemetry, timer, update,
     zoom_hud, Ink, APP_DIR, CAPTURE_TOAST, ISLAND, LEGACY_DIR, POPOVER, TRAY_ID,
 };
+use ink_app::ports::PresentationState;
 use ink_app::{
     HotkeyError, HotkeyRegistry, InkService, InkState, MonitorProbe, Ports, ScreenSource,
-    SystemProbe, WindowCatalog,
+    StartupContext, StartupWizardDecision, StartupWizardTrigger, SystemProbe, WindowCatalog,
 };
 #[cfg(any(windows, target_os = "macos"))]
 use ink_app::SystemEvent;
@@ -232,39 +234,104 @@ fn probe() -> Box<dyn SystemProbe> {
     }
 }
 
+/// 기존 자동 실행 등록 값에 `--autostart` 인자가 빠져 있으면 추가 대상으로 판정한다(릴리스 마이그레이션용).
+#[cfg(any(not(debug_assertions), test))]
+pub(crate) fn autostart_value_needs_arg_migration(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.contains("shookshok") && !lower.contains("screen-ink") {
+        return false;
+    }
+    !trimmed
+        .split(|c: char| c.is_whitespace() || c == '<' || c == '>')
+        .any(|tok| tok.trim_matches('"') == "--autostart")
+}
+
 #[cfg(not(debug_assertions))]
 pub(crate) fn sync_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
     let channel = app.state::<Ink>().lock().install_channel();
-    match ink_domain::package::autostart_backend(channel) {
-        ink_domain::package::AutostartBackend::StartupTask => {
-            let (lang, res) = {
-                let ink = app.state::<Ink>();
-                let mut s = ink.lock();
-                (s.lang(), s.sync_autostart_via_port(on))
-            };
-            match res {
-                Ok(notice) => {
-                    if let Some(msg) = notice.guidance(lang) {
-                        log::info!("startup task notice: {msg}");
+    let backend = ink_domain::package::autostart_backend(channel);
+    if matches!(backend, ink_domain::package::AutostartBackend::RegistryRun) {
+        app.state::<Ink>().lock().set_autostart_notice(None);
+    }
+    let h = app.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("shookshok-autostart-sync".into())
+        .spawn(move || match backend {
+            ink_domain::package::AutostartBackend::StartupTask => {
+                #[cfg(windows)]
+                {
+                    use ink_app::ports::AutostartControl;
+                    let mut ctrl = ink_platform_windows::package::WindowsStartupTaskAutostart::default();
+                    match ctrl.set_enabled(on) {
+                        Ok(notice) => {
+                            let h_main = h.clone();
+                            let _ = h.run_on_main_thread(move || {
+                                if let Some(ink) = h_main.try_state::<Ink>() {
+                                    let mut s = ink.lock();
+                                    let lang = s.lang();
+                                    if let Some(msg) = notice.guidance(lang) {
+                                        log::info!("startup task notice: {msg}");
+                                    }
+                                    s.set_autostart_notice(Some(notice));
+                                }
+                            });
+                        }
+                        Err(e) => log::warn!("startup task sync failed: {e}"),
                     }
                 }
-                Err(e) => log::warn!("startup task sync failed: {e}"),
+                #[cfg(not(windows))]
+                let _ = (h, on);
             }
-        }
-        ink_domain::package::AutostartBackend::RegistryRun => {
-            app.state::<Ink>().lock().set_autostart_notice(None);
-            use tauri_plugin_autostart::ManagerExt;
-            let m = app.autolaunch();
-            let now = m.is_enabled().unwrap_or(false);
-            let r = match (on, now) {
-                (true, false) => m.enable(),
-                (false, true) => m.disable(),
-                _ => Ok(()),
-            };
-            if let Err(e) = r {
-                log::warn!("autostart sync failed: {e}");
+            ink_domain::package::AutostartBackend::RegistryRun => {
+                use tauri_plugin_autostart::ManagerExt;
+                let m = h.autolaunch();
+                let now = m.is_enabled().unwrap_or(false);
+                let mut need_enable = on && !now;
+                if on && now {
+                    #[cfg(windows)]
+                    {
+                        let pkg_name = &h.package_info().name;
+                        if ink_platform_windows::package::hkcu_run_value(pkg_name)
+                            .is_some_and(|v| autostart_value_needs_arg_migration(&v))
+                        {
+                            need_enable = true;
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Ok(home) = h.path().home_dir() {
+                        let agents = home.join("Library").join("LaunchAgents");
+                        for fname in [
+                            format!("{}.plist", h.package_info().name),
+                            format!("{}.plist", h.config().identifier),
+                        ] {
+                            let plist = agents.join(fname);
+                            if std::fs::read_to_string(&plist)
+                                .is_ok_and(|content| autostart_value_needs_arg_migration(&content))
+                            {
+                                need_enable = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                let r = if need_enable {
+                    m.enable()
+                } else if !on && now {
+                    m.disable()
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = r {
+                    log::warn!("autostart sync failed: {e}");
+                }
             }
-        }
+        })
+    {
+        log::warn!("autostart sync thread spawn failed: {e}");
     }
 }
 
@@ -332,6 +399,10 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     app.manage(CaptureToastState::default());
     app.manage(IslandDockState::default());
     app.manage(SettingsTracker::default());
+    app.manage(WizardRuntimeState::default());
+    let prewarm_gate = OverlayPrewarmGate::default();
+    prewarm_gate.hold();
+    app.manage(prewarm_gate);
     app.manage(HotkeySlots::default());
     let frames = FrameStore::default();
     app.manage(frames.clone());
@@ -349,17 +420,52 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     });
 
     let exe_dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    #[cfg(feature = "qa-harness")]
+    let config_dir = match std::env::var_os("SCREEN_INK_QA_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        Some(dir) => dir,
+        None => app.path().config_dir()?,
+    };
+    #[cfg(not(feature = "qa-harness"))]
     let config_dir = app.path().config_dir()?;
     let user_dir = config_dir.join(APP_DIR);
     let legacy = config_dir.join(LEGACY_DIR);
-    if !user_dir.exists() && legacy.is_dir() {
-        // 이름 바꾸기 전에 쓰던 설정을 그대로 가져간다. 실패하면 새 폴더에서 처음부터.
-        let _ = std::fs::rename(&legacy, &user_dir);
+    let legacy_dir_existed = legacy.is_dir();
+    if !user_dir.exists() && legacy_dir_existed {
+        // 이름 바꾸기 전에 쓰던 설정을 그대로 가져간다. 실패 시 settings.json/.bak 사본 복사로 폴백한다.
+        if std::fs::rename(&legacy, &user_dir).is_err() && std::fs::create_dir_all(&user_dir).is_ok() {
+            for fname in ["settings.json", "settings.json.bak"] {
+                let src = legacy.join(fname);
+                let dst = user_dir.join(fname);
+                if src.is_file() && !dst.exists() {
+                    let _ = std::fs::copy(&src, &dst);
+                }
+            }
+        }
     }
     let pkg_runtime = package_runtime();
     let channel = pkg_runtime.channel();
     let (dir, portable) = ink_store::resolve_dir(&exe_dir, &user_dir, channel);
     let telemetry_dir = dir.clone();
+    let probe_arc = presentation_probe();
+    let presentation_blocked = probe_arc.probe() == PresentationState::Blocked;
+    let autostart_launch = is_autostart_launch();
+    #[cfg(windows)]
+    let store_to_nsis = !channel.is_packaged() && ink_platform_windows::package::store_vfs_settings_exist();
+    #[cfg(not(windows))]
+    let store_to_nsis = false;
+    #[cfg(windows)]
+    let policy_disabled = ink_platform_windows::package::is_onboarding_disabled_by_policy(Some(&dir));
+    #[cfg(not(windows))]
+    let policy_disabled = dir.join(".disable-onboarding").is_file();
+    let startup_ctx = StartupContext {
+        autostart_launch,
+        presentation_blocked,
+        store_to_nsis,
+        policy_disabled,
+    };
     let (screen, raw_windows, monitors) = screen_ports();
     let self_layout = surfaces::SelfLayoutStore::default();
     app.manage(self_layout.clone());
@@ -367,7 +473,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
-        store: Box::new(ink_store::JsonFileStore::new(dir, portable)),
+        store: Box::new(ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed)),
         notifier: Box::new(TauriNotifier {
             app: app.clone(),
             tray_mode: Mutex::new(None),
@@ -390,7 +496,12 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         clock: Box::new(adapters::SystemClock),
         pins: Box::new(pins::TauriPinHost::new(app.clone(), pin_store)),
     };
-    let mut service = InkService::new(ports, Platform::current(), app.package_info().version.to_string());
+    let mut service = InkService::new_with_context(
+        ports,
+        Platform::current(),
+        app.package_info().version.to_string(),
+        startup_ctx,
+    );
     #[cfg(windows)]
     {
         service.set_window_pinner(Box::new(ink_platform_windows::topmost::WinWindowPinner::default()));
@@ -443,12 +554,17 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         service.set_case_dir(Some(dir));
     }
     let failed = service.start();
-    let wizard_trigger = service.startup_wizard_trigger();
+    let wizard_decision = service.startup_wizard_decision();
+    let wizard_trigger = wizard_decision.trigger;
+    if wizard_trigger == StartupWizardTrigger::Silent {
+        app.state::<OverlayPrewarmGate>().release(app);
+    }
     let autostart = service.settings().bool("general.autostart");
     let telemetry_enabled = service.settings().bool("telemetry.enabled");
+    let ch_label = telemetry::channel_wire_label(channel, portable);
     let telemetry = telemetry::NativeTelemetry::start(
         telemetry_dir,
-        telemetry::channel_wire_label(channel, portable).to_string(),
+        ch_label.to_string(),
         app.package_info().version.to_string(),
         telemetry_enabled,
     );
@@ -456,9 +572,34 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         &*telemetry,
         ink_app::TelemetryEvent::passive("app_started", None).prop("autostart", autostart),
     );
+    let initial = service.state();
+    log::info!(
+        "wizard_decision trigger={:?} reason={:?} channel={} portable={} readonly={} autostart_launch={} attempt={}",
+        wizard_decision.trigger,
+        wizard_decision.reason,
+        ch_label,
+        portable,
+        initial.readonly,
+        autostart_launch,
+        wizard_decision.attempt,
+    );
+    ink_app::TelemetrySink::record(
+        &*telemetry,
+        ink_app::TelemetryEvent::passive("onboarding_decision", Some("system_ui"))
+            .prop("reason", wizard_decision.reason.as_str())
+            .prop("channel", ch_label)
+            .prop("portable", portable)
+            .prop("readonly", initial.readonly)
+            .prop("autostart_launch", autostart_launch),
+    );
+    if wizard_trigger != StartupWizardTrigger::Silent {
+        ink_app::TelemetrySink::record(
+            &*telemetry,
+            ink_app::TelemetryEvent::passive("onboarding_state", Some("system_ui")).prop("stage", "triggered"),
+        );
+    }
     service.set_telemetry(telemetry.clone());
     app.manage(telemetry);
-    let initial = service.state();
     log::info!("ShookShok ready: {} hotkey(s) not registered", failed);
     app.manage(overlay::CaptureChannels::default());
     app.manage(overlay::LastOutsideCursor::default());
@@ -471,7 +612,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     tauri::async_runtime::spawn(async move {
         let h = handle.clone();
         if let Err(e) = handle.run_on_main_thread(move || {
-            if let Err(e) = finish_setup(&h, initial, wizard_trigger, autostart, started) {
+            if let Err(e) = finish_setup(&h, initial, wizard_decision, autostart, started) {
                 log::error!("ShookShok setup failed: {e}");
             }
         }) {
@@ -481,8 +622,19 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+fn is_autostart_launch() -> bool {
+    if std::env::args_os().any(|a| a == "--autostart") {
+        return true;
+    }
+    #[cfg(windows)]
+    if ink_platform_windows::package::is_startup_task_activation() {
+        return true;
+    }
+    false
+}
+
 fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {
-    #[cfg(all(windows, feature = "exe-updater"))]
+    #[cfg(windows)]
     {
         std::sync::Arc::new(ink_platform_windows::package::WindowsPresentationProbe)
     }
@@ -490,69 +642,17 @@ fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe>
     {
         std::sync::Arc::new(ink_platform_macos::MacPresentationProbe)
     }
-    #[cfg(not(any(target_os = "macos", all(windows, feature = "exe-updater"))))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         std::sync::Arc::new(ink_app::ports::NoopPresentationProbe)
     }
 }
 
-fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigger: ink_app::StartupWizardTrigger, autostart: bool, started: Instant) -> tauri::Result<()> {
-    build_static_windows(app)?;
-    // 업데이트·재서명 뒤 화면 기록 권한이 풀렸는지(M10) — 섬 화면이 준비된 뒤에 알린다
-    let h = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let app = h.clone();
-        let _ = h.run_on_main_thread(move || app.state::<Ink>().lock().startup_permission_check());
-    });
-    if let Err(e) = zoom_hud::build(app) {
-        log::error!("zoom hud window: {e}");
-    }
-    // B-20: 시작 마법사 예정 시 온보딩 플래그를 스케줄러 시작 전에 먼저 세워 초기 팝업 경합을 막는다.
-    if wizard_trigger != ink_app::StartupWizardTrigger::Silent {
-        update::set_onboarding_open(app, true);
-    }
-    // 자동 업데이트: 실행 시(적응형 지연)와 약 1시간마다(설정에서 끄면 자동 통신 0)
-    update::schedule(app, presentation_probe());
-    // 맥: 독 아이콘 없이 메뉴 막대에만(트레이 앱), 섬은 오버레이 위·모든 Space
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-        use ink_platform_macos::window::{configure, Role};
-        let dark = chrome::is_dark_for_app(app);
-        for (label, role) in [
-            (ISLAND, Role::Island),
-            (CAPTURE_TOAST, Role::Island),
-            (pin_toolbar::PIN_TOOLBAR, Role::PinToolbar),
-            (POPOVER, Role::Popover),
-        ] {
-            if let Some(w) = app.get_webview_window(label) {
-                if let Ok(ns) = w.ns_window() {
-                    configure(ns, role);
-                }
-                if label == POPOVER {
-                    chrome::apply_class_a(&w, true, dark);
-                } else {
-                    chrome::apply_class_b(&w, true);
-                }
-            }
-        }
-    }
-    exclude_from_capture(app, ISLAND);
-    exclude_from_capture(app, CAPTURE_TOAST);
-    exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
-    exclude_from_capture(app, POPOVER);
-    exclude_from_capture(app, rec_frame::REC_FRAME);
-    listen_system_events(app);
-    start_ticker(app);
-    #[cfg(feature = "perf-trace")]
-    crate::perf::start(app);
-    #[cfg(feature = "qa-harness")]
-    crate::qa::start_from_env(app);
+fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::Result<()> {
     let mode = if initial.hotkeys_enabled { TrayMode::Ready } else { TrayMode::Off };
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_image(mode, light_taskbar()))
-        .tooltip(tooltip(&initial))
+        .tooltip(tooltip(initial))
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             // 클릭하면 작업 표시줄이 먼저 활성화될 수 있어 아이콘에 들어온 순간의 대상도 기억한다.
@@ -566,7 +666,7 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigge
                 };
                 app.state::<Mutex<TrayPinTarget>>().lock().unwrap_or_else(|e| e.into_inner()).before_click = target;
             }
-            // 왼쪽 싱글 클릭 = 팝오버(더블클릭 대기), 왼쪽 더블클릭 = 설정 창, 오른쪽·가운데 클릭 = 즉시 팝오버
+            // 왼쪽 싱글 클릭 = 팝오버(더블클릭 대기), 왼쪽 더블클릭 = 설정 창(또는 대기 중인 마법사), 오른쪽·가운데 클릭 = 즉시 팝오버
             let app = tray.app_handle();
             let now = Instant::now();
             let action = match event {
@@ -625,9 +725,15 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigge
                             .unwrap_or_else(|e| e.into_inner())
                             .pending = None;
                     }
-                    log::info!("tray double-click: open settings");
+                    log::info!("tray double-click: open settings/wizard");
                     let h = app.clone();
-                    let _ = app.run_on_main_thread(move || open_settings(&h));
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(step) = h.state::<Ink>().lock().should_route_second_instance_to_wizard() {
+                            open_wizard_window(&h, step, false);
+                        } else {
+                            open_settings(&h);
+                        }
+                    });
                 }
             }
         })
@@ -640,20 +746,154 @@ fn finish_setup<R: Runtime>(app: &AppHandle<R>, initial: InkState, wizard_trigge
     }) {
         log::warn!("메뉴 막대 단추의 모양을 관찰하지 못했습니다: {e}");
     }
+    Ok(())
+}
 
-    sync_autostart(app, autostart);
-    // 계측 줄(05 §9): 창 제목·파일 이름 없이 시간만
-    log::info!("launch time {} ms", started.elapsed().as_millis());
+fn finish_setup<R: Runtime>(
+    app: &AppHandle<R>,
+    initial: InkState,
+    wizard_decision: StartupWizardDecision,
+    autostart: bool,
+    started: Instant,
+) -> tauri::Result<()> {
+    let wizard_trigger = wizard_decision.trigger;
+    // B-20: 시작 마법사 예정 시 온보딩 플래그를 스케줄러·보조 창보다 먼저 세워 초기 팝업 경합을 막는다.
+    if wizard_trigger != StartupWizardTrigger::Silent {
+        update::set_onboarding_open(app, true);
+    }
+    // 자동 업데이트: 실행 시(적응형 지연)와 약 1시간마다(설정에서 끄면 자동 통신 0)
+    update::schedule(app, presentation_probe());
+
+    // macOS 기본 트레이 정책은 미리 적용하고, 마법사가 열릴 때는 open_wizard_window가 Regular로 승격한다.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+    // 1순위: 시작 마법사 오픈을 보조 창·트레이·자동실행 동기화보다 먼저 실행해 WebView2 초기화/포그라운드 양보를 막는다.
     match wizard_trigger {
-        ink_app::StartupWizardTrigger::FreshInstall => {
-            app.state::<Ink>().lock().commit_wizard_opened();
+        StartupWizardTrigger::FreshInstall => {
             open_wizard_window(app, 0, false);
         }
-        ink_app::StartupWizardTrigger::ResumeOnce(step) => {
+        StartupWizardTrigger::ResumeOnce(step) => {
             open_wizard_window(app, step, false);
         }
-        ink_app::StartupWizardTrigger::Silent => {}
+        StartupWizardTrigger::Silent => {}
     }
+    if wizard_trigger != StartupWizardTrigger::Silent {
+        let h_gate = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let h_rel = h_gate.clone();
+            let _ = h_gate.run_on_main_thread(move || {
+                if let Some(gate) = h_rel.try_state::<OverlayPrewarmGate>() {
+                    gate.release(&h_rel);
+                }
+            });
+        });
+    }
+
+    if let Err(e) = build_static_windows(app) {
+        log::error!("static windows build failed (isolated): {e}");
+    }
+    // 업데이트·재서명 뒤 화면 기록 권한 확인(M10) + 1회성 온보딩 안내 섬 — 섬 창 준비 후 실행
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let app = h.clone();
+        let blocked = presentation_probe().probe() == PresentationState::Blocked;
+        let _ = h.run_on_main_thread(move || {
+            let ink_state = app.state::<Ink>();
+            let mut ink = ink_state.lock();
+            ink.startup_permission_check();
+            let _ = ink.emit_startup_onboarding_nudge(blocked);
+        });
+    });
+    if let Err(e) = zoom_hud::build(app) {
+        log::error!("zoom hud window: {e}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use ink_platform_macos::window::{configure, Role};
+        let dark = chrome::is_dark_for_app(app);
+        for (label, role) in [
+            (ISLAND, Role::Island),
+            (CAPTURE_TOAST, Role::Island),
+            (pin_toolbar::PIN_TOOLBAR, Role::PinToolbar),
+            (POPOVER, Role::Popover),
+        ] {
+            if let Some(w) = app.get_webview_window(label) {
+                if let Ok(ns) = w.ns_window() {
+                    configure(ns, role);
+                }
+                if label == POPOVER {
+                    chrome::apply_class_a(&w, true, dark);
+                } else {
+                    chrome::apply_class_b(&w, true);
+                }
+            }
+        }
+    }
+    exclude_from_capture(app, ISLAND);
+    exclude_from_capture(app, CAPTURE_TOAST);
+    exclude_from_capture(app, pin_toolbar::PIN_TOOLBAR);
+    exclude_from_capture(app, POPOVER);
+    exclude_from_capture(app, rec_frame::REC_FRAME);
+    listen_system_events(app);
+    start_ticker(app);
+    #[cfg(feature = "perf-trace")]
+    crate::perf::start(app);
+    #[cfg(feature = "qa-harness")]
+    crate::qa::start_from_env(app);
+
+    if let Err(e) = try_build_tray(app, &initial) {
+        log::warn!("tray build failed on first try (scheduling backoff retry): {e}");
+        let h_tray = app.clone();
+        let initial_tray = initial.clone();
+        tauri::async_runtime::spawn(async move {
+            for delay_ms in [500u64, 1500, 3000] {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let h_try = h_tray.clone();
+                let st_try = initial_tray.clone();
+                if h_tray
+                    .run_on_main_thread(move || {
+                        let ok = h_try.tray_by_id(TRAY_ID).is_some() || try_build_tray(&h_try, &st_try).is_ok();
+                        let _ = tx.send(ok);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                if rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false) {
+                    log::info!("tray build succeeded on retry after {delay_ms} ms");
+                    break;
+                }
+            }
+        });
+    }
+
+    sync_autostart(app, autostart);
+    if wizard_decision.deferred_presentation {
+        let h_pres = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..120 {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if presentation_probe().probe() == PresentationState::Blocked {
+                    continue;
+                }
+                let h_open = h_pres.clone();
+                let _ = h_pres.run_on_main_thread(move || {
+                    if h_open.get_webview_window(crate::WIZARD).is_none() {
+                        if let Some(step) = h_open.state::<Ink>().lock().should_route_second_instance_to_wizard() {
+                            open_wizard_window(&h_open, step, false);
+                        }
+                    }
+                });
+                break;
+            }
+        });
+    }
+    // 계측 줄(05 §9): 창 제목·파일 이름 없이 시간만
+    log::info!("launch time {} ms", started.elapsed().as_millis());
     Ok(())
 }
 
@@ -806,5 +1046,15 @@ mod ticker_tests {
         assert_eq!(queued.len(), 1);
         drop(queued);
         assert!(PendingTick::claim(&pending, &wake).is_some());
+    }
+
+    #[test]
+    fn 자동실행_등록값_마이그레이션은_autostart_인자_유무와_앱_경로를_구분한다() {
+        assert!(autostart_value_needs_arg_migration(r#""C:\Users\alice\AppData\Local\Shookshok\screen-ink.exe""#));
+        assert!(!autostart_value_needs_arg_migration(r#""C:\Users\alice\AppData\Local\Shookshok\screen-ink.exe" --autostart"#));
+        assert!(autostart_value_needs_arg_migration("<plist><array><string>/Applications/Shookshok.app/Contents/MacOS/screen-ink</string></array></plist>"));
+        assert!(!autostart_value_needs_arg_migration("<plist><array><string>/Applications/Shookshok.app/Contents/MacOS/screen-ink</string><string>--autostart</string></array></plist>"));
+        assert!(!autostart_value_needs_arg_migration(r#""C:\Program Files\OtherApp\other.exe""#));
+        assert!(!autostart_value_needs_arg_migration(""));
     }
 }

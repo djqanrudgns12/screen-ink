@@ -359,6 +359,9 @@ pub struct Disk {
     pub fail_writes: bool,
     pub read_only: bool,
     pub writes: usize,
+    pub load_outcome: Option<ink_app::LoadOutcome>,
+    pub load_notice: Option<String>,
+    pub has_legacy_artifact: bool,
 }
 
 #[derive(Clone, Default)]
@@ -366,7 +369,20 @@ pub struct MemoryStore(pub Arc<Mutex<Disk>>);
 
 impl SettingsStore for MemoryStore {
     fn load(&mut self) -> Loaded {
-        Loaded { file: self.0.lock().unwrap().file.clone(), notice: None }
+        let d = self.0.lock().unwrap();
+        let outcome = d.load_outcome.unwrap_or_else(|| {
+            if d.file.is_some() {
+                ink_app::LoadOutcome::Loaded
+            } else {
+                ink_app::LoadOutcome::NotFound
+            }
+        });
+        Loaded {
+            file: d.file.clone(),
+            notice: d.load_notice.clone(),
+            outcome,
+            has_legacy_artifact: d.has_legacy_artifact || d.file.is_some(),
+        }
     }
 
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {

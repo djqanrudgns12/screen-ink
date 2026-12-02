@@ -5,16 +5,23 @@
 //! - 손상: 원본을 `settings.json.broken-<시각>`으로 보관 → 백업으로 복구 → 그것도 안 되면 첫 실행처럼.
 //! - 위치: 실행 파일 옆 `Shookshok.portable`(또는 옛 `screen-ink.portable`)이 있으면 그 옆 `data\`, 아니면 사용자 설정 폴더(R-SET-1).
 
-use ink_app::{Loaded, SettingsStore, StoreError, StoreLocation};
+use ink_app::{LoadOutcome, Loaded, SettingsStore, StoreError, StoreLocation};
 use ink_domain::package::{resolve_storage_policy, InstallChannel, StoragePolicy};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+const IO_RETRY_BACKOFF_MS: [u64; 5] = [50, 100, 150, 250, 450];
+const PROBE_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+enum ReadError {
+    Corrupt(String),
+    Io(std::io::Error),
+}
 
 struct TempFileGuard(Option<PathBuf>);
 
@@ -91,6 +98,7 @@ pub struct JsonFileStore {
     dir: PathBuf,
     portable: bool,
     read_only: bool,
+    external_legacy_artifact: bool,
     file: Value,
     last_backup: Option<Instant>,
 }
@@ -99,7 +107,19 @@ impl JsonFileStore {
     pub fn new(dir: impl Into<PathBuf>, portable: bool) -> Self {
         let dir = dir.into();
         let read_only = !is_writable_dir(&dir);
-        JsonFileStore { dir, portable, read_only, file: json!({ "schemaVersion": 3, "sections": {} }), last_backup: None }
+        JsonFileStore {
+            dir,
+            portable,
+            read_only,
+            external_legacy_artifact: false,
+            file: json!({ "schemaVersion": 3, "sections": {} }),
+            last_backup: None,
+        }
+    }
+
+    pub fn with_external_legacy_artifact(mut self, has_artifact: bool) -> Self {
+        self.external_legacy_artifact |= has_artifact;
+        self
     }
 
     pub fn path(&self) -> PathBuf {
@@ -110,19 +130,56 @@ impl JsonFileStore {
         self.dir.join(format!("{FILE_NAME}.bak"))
     }
 
-    fn read(path: &Path) -> Result<Option<Value>, String> {
-        match fs::read(path) {
-            Ok(bytes) => {
-                let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes); // 메모장 BOM
-                let v: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-                if v.get("schemaVersion").is_none() {
-                    return Err("missing schemaVersion".into());
-                }
-                Ok(Some(v))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.to_string()),
+    fn parse_settings_bytes(bytes: &[u8]) -> Result<Value, String> {
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes); // 메모장 BOM
+        let v: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if v.get("schemaVersion").is_none() {
+            return Err("missing schemaVersion".into());
         }
+        Ok(v)
+    }
+
+    fn read_classified(path: &Path) -> Result<Option<Value>, ReadError> {
+        for (idx, delay_ms) in IO_RETRY_BACKOFF_MS.iter().enumerate() {
+            match fs::read(path) {
+                Ok(bytes) => {
+                    return Self::parse_settings_bytes(&bytes)
+                        .map(Some)
+                        .map_err(ReadError::Corrupt);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(e) if idx + 1 < IO_RETRY_BACKOFF_MS.len() => {
+                    let _ = e;
+                    std::thread::sleep(Duration::from_millis(*delay_ms));
+                }
+                Err(e) => return Err(ReadError::Io(e)),
+            }
+        }
+        unreachable!("IO_RETRY_BACKOFF_MS non-empty")
+    }
+
+    /// 대상 폴더에 `.bak` / `.broken-*` / `settings.pre-*.json` 같은 이전 사용 흔적이 남아 있는지 검사한다.
+    pub fn detect_dir_legacy_artifact(dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        entries.filter_map(Result::ok).any(|entry| {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            s == "settings.json.bak"
+                || s.starts_with("settings.json.broken-")
+                || (s.starts_with("settings.pre-") && s.ends_with(".json"))
+        })
+    }
+
+    fn unique_broken_path(&self) -> PathBuf {
+        let ts = now_stamp();
+        let base = self.dir.join(format!("{FILE_NAME}.broken-{ts}"));
+        if !base.exists() {
+            return base;
+        }
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        self.dir.join(format!("{FILE_NAME}.broken-{ts}-{seq}"))
     }
 
     /// 백업 교대 — 새 파일이 이전 백업의 절반 이하로 줄었으면(뭔가 날아감) 덮지 않는다.
@@ -149,12 +206,27 @@ impl JsonFileStore {
 }
 
 pub fn is_writable_dir(dir: &Path) -> bool {
-    fs::create_dir_all(dir).is_ok() && probe_writable(dir)
+    for attempt in 0..3 {
+        if fs::create_dir_all(dir).is_ok() && probe_writable(dir) {
+            return true;
+        }
+        if attempt < 2 {
+            std::thread::sleep(PROBE_RETRY_DELAY);
+        }
+    }
+    false
 }
 
 fn probe_writable(dir: &Path) -> bool {
-    let p = dir.join(".write-test");
-    let ok = fs::write(&p, b"ok").is_ok();
+    let pid = std::process::id();
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let p = dir.join(format!(".write-test-{pid}-{seq}"));
+    let ok = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&p)
+        .and_then(|mut f| f.write_all(b"ok"))
+        .is_ok();
     let _ = fs::remove_file(&p);
     ok
 }
@@ -189,31 +261,77 @@ fn newer_schema(file: &Value) -> bool {
 impl SettingsStore for JsonFileStore {
     fn load(&mut self) -> Loaded {
         let main = self.path();
-        match Self::read(&main) {
-            Ok(None) => Loaded { file: None, notice: None },
+        let bak = self.backup_path();
+        let recover_backup = |store: &mut Self| -> Option<Loaded> {
+            match Self::read_classified(&bak) {
+                Ok(Some(v)) => {
+                    store.read_only |= newer_schema(&v);
+                    store.file = v.clone();
+                    if !store.read_only {
+                        let _ = store.write_atomic(&v);
+                    }
+                    Some(Loaded {
+                        file: Some(v),
+                        notice: Some("store.notice.recoveredBackup".into()),
+                        outcome: LoadOutcome::RecoveredBackup,
+                        has_legacy_artifact: true,
+                    })
+                }
+                _ => None,
+            }
+        };
+
+        match Self::read_classified(&main) {
+            Ok(None) => {
+                let dir_artifact = Self::detect_dir_legacy_artifact(&self.dir);
+                if bak.is_file() {
+                    if let Some(recovered) = recover_backup(self) {
+                        return recovered;
+                    }
+                }
+                Loaded {
+                    file: None,
+                    notice: None,
+                    outcome: LoadOutcome::NotFound,
+                    has_legacy_artifact: self.external_legacy_artifact || dir_artifact,
+                }
+            }
             Ok(Some(v)) => {
                 self.read_only |= newer_schema(&v);
                 self.file = v.clone();
                 if !self.read_only {
                     self.rotate_backup();
                 }
-                Loaded { file: Some(v), notice: None }
+                Loaded {
+                    file: Some(v),
+                    notice: None,
+                    outcome: LoadOutcome::Loaded,
+                    has_legacy_artifact: true,
+                }
             }
-            Err(err) => {
-                log::warn!("settings unreadable: {err}");
-                let broken = self.dir.join(format!("{FILE_NAME}.broken-{}", now_stamp()));
+            Err(ReadError::Io(err)) => {
+                log::warn!("settings locked/unreadable (preserving file, session read-only): {err}");
+                // 일시/외부 잠금 오류에서는 절대 `.broken-*`로 이름을 바꾸지 않고 원본을 보존한 채 읽기 전용으로 둔다.
+                self.read_only = true;
+                Loaded {
+                    file: None,
+                    notice: Some("store.notice.ioLocked".into()),
+                    outcome: LoadOutcome::IoError,
+                    has_legacy_artifact: true,
+                }
+            }
+            Err(ReadError::Corrupt(err)) => {
+                log::warn!("settings corrupt: {err}");
+                let broken = self.unique_broken_path();
                 let kept = fs::rename(&main, &broken).is_ok();
-                match Self::read(&self.backup_path()) {
-                    Ok(Some(v)) => {
-                        self.read_only |= newer_schema(&v);
-                        self.file = v.clone();
-                        let _ = self.write_atomic(&v);
-                        Loaded { file: Some(v), notice: Some("store.notice.recoveredBackup".into()) }
-                    }
-                    _ => Loaded {
-                        file: None,
-                        notice: Some(if kept { "store.notice.resetKeptBroken" } else { "store.notice.reset" }.into()),
-                    },
+                if let Some(recovered) = recover_backup(self) {
+                    return recovered;
+                }
+                Loaded {
+                    file: None,
+                    notice: Some(if kept { "store.notice.resetKeptBroken" } else { "store.notice.reset" }.into()),
+                    outcome: LoadOutcome::CorruptNoBackup,
+                    has_legacy_artifact: true,
                 }
             }
         }
@@ -360,6 +478,84 @@ mod tests {
         assert_eq!(backup.file_name().and_then(|n| n.to_str()), Some("settings.pre-1.0.0.json"));
         assert_eq!(fs::read(&backup).unwrap(), fs::read(s.path()).unwrap());
         assert!(!d.join("settings.pre-1.0.0.json.tmp").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn 손상_백업_부재_및_이전_흔적_탐지를_구분한다() {
+        // 1) 손상 + 백업 없음 -> CorruptNoBackup + has_legacy_artifact=true
+        let d1 = temp_dir("corrupt-nobak");
+        fs::write(d1.join(FILE_NAME), b"{broken").unwrap();
+        let mut s1 = JsonFileStore::new(&d1, false);
+        let l1 = s1.load();
+        assert_eq!(l1.outcome, LoadOutcome::CorruptNoBackup);
+        assert!(l1.has_legacy_artifact);
+        assert!(l1.file.is_none());
+        let _ = fs::remove_dir_all(&d1);
+
+        // 2) 본 파일 소실 + .bak만 존재 -> 백업 복구(RecoveredBackup)
+        let d2 = temp_dir("only-bak");
+        let mut s2_seed = JsonFileStore::new(&d2, false);
+        s2_seed.save_section("settings", &json!({ "values": { "draw.width": 9 } })).unwrap();
+        fs::remove_file(s2_seed.path()).unwrap();
+        let mut s2 = JsonFileStore::new(&d2, false);
+        let l2 = s2.load();
+        assert_eq!(l2.outcome, LoadOutcome::RecoveredBackup);
+        assert!(l2.has_legacy_artifact);
+        assert_eq!(l2.file.unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], 9);
+        let _ = fs::remove_dir_all(&d2);
+
+        // 3) 본 파일 없음 + pre-update 흔적 또는 외부 Store 흔적 -> NotFound + has_legacy_artifact=true
+        let d3 = temp_dir("pre-artifact");
+        fs::write(d3.join("settings.pre-1.8.0.json"), b"{}").unwrap();
+        let mut s3 = JsonFileStore::new(&d3, false);
+        let l3 = s3.load();
+        assert_eq!(l3.outcome, LoadOutcome::NotFound);
+        assert!(l3.has_legacy_artifact);
+        let _ = fs::remove_dir_all(&d3);
+
+        let d4 = temp_dir("ext-artifact");
+        let mut s4 = JsonFileStore::new(&d4, false).with_external_legacy_artifact(true);
+        let l4 = s4.load();
+        assert_eq!(l4.outcome, LoadOutcome::NotFound);
+        assert!(l4.has_legacy_artifact);
+        let _ = fs::remove_dir_all(&d4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 배타적으로_잠긴_설정파일은_이름을_바꾸지_않고_io_오류로_보존한다() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let d = temp_dir("io-locked");
+        let mut seed = JsonFileStore::new(&d, false);
+        seed.save_section("settings", &json!({ "values": { "draw.width": 7 } })).unwrap();
+        let original = fs::read(seed.path()).unwrap();
+
+        // FILE_SHARE_NONE(0)으로 파일을 배타적으로 점유한다.
+        let lock_guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(seed.path())
+            .unwrap();
+
+        let mut store = JsonFileStore::new(&d, false);
+        let loaded = store.load();
+        assert_eq!(loaded.outcome, LoadOutcome::IoError);
+        assert!(loaded.has_legacy_artifact);
+        assert!(loaded.file.is_none());
+        assert_eq!(loaded.notice.as_deref(), Some("store.notice.ioLocked"));
+        assert!(store.location().read_only);
+        assert!(store.save_section("settings", &json!({})).is_err());
+
+        // .broken-* 파일이 생성되지 않아야 한다.
+        assert!(!fs::read_dir(&d)
+            .unwrap()
+            .any(|e| e.unwrap().file_name().to_string_lossy().contains(".broken-")));
+
+        drop(lock_guard);
+        assert_eq!(fs::read(seed.path()).unwrap(), original);
         let _ = fs::remove_dir_all(&d);
     }
 }

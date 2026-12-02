@@ -1964,6 +1964,7 @@ impl InkService {
         let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
         self.cap.ranges.push(HistoryEntry { rect, layout, mode: mode_name.into(), at: self.ports.clock.unix() }, max);
         if !self.readonly {
+            self.ensure_settings_persisted();
             if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
                 let _ = self.ports.store.save_section("history", &v);
             }
@@ -3374,6 +3375,7 @@ impl InkService {
             return 0;
         }
         let n = self.cap.ranges.entries.len();
+        self.ensure_settings_persisted();
         self.cap.ranges.entries.clear();
         if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
             let _ = self.ports.store.save_section("history", &v);

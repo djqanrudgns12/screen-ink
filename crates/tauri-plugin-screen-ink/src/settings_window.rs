@@ -18,6 +18,177 @@ pub(crate) struct DebounceState {
 }
 
 #[derive(Default)]
+struct WizardRuntimeInner {
+    session_gen: u64,
+    opened_at: Option<Instant>,
+    replay: bool,
+    topmost_active: bool,
+    rendered_received: bool,
+    seen_committed: bool,
+    ended: bool,
+    replay_nonce: u64,
+}
+
+/// 시작 마법사(`ink-wizard`)의 visual ACK·재실행 nonce·Windows TOPMOST 폴백 수명 상태.
+#[derive(Default)]
+pub(crate) struct WizardRuntimeState(Mutex<WizardRuntimeInner>);
+
+impl WizardRuntimeState {
+    pub(crate) fn is_replay(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).replay
+    }
+
+    pub(crate) fn next_replay_nonce(&self, replay: bool) -> u64 {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if replay {
+            guard.replay = true;
+        }
+        guard.replay_nonce = guard.replay_nonce.wrapping_add(1).max(1);
+        guard.replay_nonce
+    }
+
+    pub(crate) fn start_session(&self, replay: bool) -> u64 {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.session_gen = guard.session_gen.wrapping_add(1).max(1);
+        guard.opened_at = Some(Instant::now());
+        guard.replay = replay;
+        guard.topmost_active = false;
+        guard.rendered_received = false;
+        guard.seen_committed = false;
+        guard.ended = false;
+        guard.session_gen
+    }
+
+    /// `wizard.rendered` 최초 1회 수신을 기록하고 `(session_gen, elapsed_ms)`를 돌려준다(`replay == true`면 `None`).
+    pub(crate) fn mark_rendered(&self) -> Option<(u64, u64)> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.replay || guard.rendered_received || guard.ended {
+            return None;
+        }
+        guard.rendered_received = true;
+        let elapsed = guard
+            .opened_at
+            .map_or(0, |t| t.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+        Some((guard.session_gen, elapsed))
+    }
+
+    /// 3초 visual ACK 타이머가 만료했을 때 같은 세션이고 아직 미확정이면 확정 처리하고 `elapsed_ms`를 돌려준다.
+    pub(crate) fn mark_seen_if_gen(&self, expected_gen: u64) -> Option<u64> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.session_gen != expected_gen || guard.replay || guard.seen_committed || guard.ended {
+            return None;
+        }
+        guard.seen_committed = true;
+        let elapsed = guard
+            .opened_at
+            .map_or(0, |t| t.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+        Some(elapsed)
+    }
+
+    /// 사용자 상호작용(`wizard.step`/`complete`/`close` 등) 시점에 현재 세션을 `seen`으로 표시하고 `(should_log_seen, elapsed_ms)`를 반환한다.
+    pub(crate) fn mark_interacted(&self) -> (bool, u64) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let elapsed = guard
+            .opened_at
+            .map_or(0, |t| t.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+        if guard.replay {
+            return (false, elapsed);
+        }
+        let first_seen = !guard.seen_committed;
+        guard.seen_committed = true;
+        (first_seen, elapsed)
+    }
+
+    pub(crate) fn mark_ended(&self) -> (bool, u64) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let elapsed = guard
+            .opened_at
+            .map_or(0, |t| t.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+        if guard.replay || guard.ended {
+            return (false, elapsed);
+        }
+        guard.ended = true;
+        guard.seen_committed = true;
+        (true, elapsed)
+    }
+
+    pub(crate) fn consume_dismiss_on_close(&self) -> Option<u64> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.replay || !guard.rendered_received || guard.seen_committed || guard.ended {
+            guard.ended = true;
+            return None;
+        }
+        guard.ended = true;
+        guard.seen_committed = true;
+        let elapsed = guard
+            .opened_at
+            .map_or(0, |t| t.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
+        Some(elapsed)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_topmost_if_gen(&self, expected_gen: u64, active: bool) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.session_gen == expected_gen {
+            guard.topmost_active = active;
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn clear_topmost_if_active(&self) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.topmost_active {
+            guard.topmost_active = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_topmost_if_gen(&self, expected_gen: u64) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.session_gen == expected_gen && guard.topmost_active {
+            guard.topmost_active = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(crate) fn is_wizard_visually_present<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(w) = app.get_webview_window(WIZARD) else {
+        return false;
+    };
+    if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
+        return false;
+    }
+    #[cfg(windows)]
+    if w.hwnd().is_ok_and(|h| ink_platform_windows::wizard::is_window_cloaked(h.0 as isize)) {
+        return false;
+    }
+    true
+}
+
+pub(crate) fn record_onboarding_stage<R: Runtime>(app: &AppHandle<R>, stage: &'static str) {
+    if let Some(tel) = app.try_state::<Arc<crate::telemetry::NativeTelemetry>>() {
+        ink_app::TelemetrySink::record(
+            &**tel,
+            ink_app::TelemetryEvent::passive("onboarding_state", Some("system_ui")).prop("stage", stage),
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_macos_accessory_policy<R: Runtime>(app: &AppHandle<R>) {
+    if app.get_webview_window(WIZARD).is_none() {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+    crate::surfaces::sync_macos_app_surfaces(app);
+}
+
+#[derive(Default)]
 pub(crate) struct SettingsTrackerState {
     pub(crate) generation: u64,
     pub(crate) onboarding_gen: Option<u64>,
@@ -385,21 +556,42 @@ pub fn handle_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
         let dark = chrome::is_dark_for_app(app);
         #[cfg(target_os = "macos")]
         {
+            let h2 = app.clone();
             let w2 = w.clone();
             let _ = app.run_on_main_thread(move || {
-                chrome::apply_class_a(&w2, false, dark);
+                let _ = h2.set_activation_policy(tauri::ActivationPolicy::Regular);
+                chrome::apply_wizard_chrome(&w2, dark);
                 let _ = w2.unminimize();
                 let _ = w2.show();
+                if let Ok(ns) = w2.ns_window() {
+                    ink_platform_macos::window::activate_and_order_front(ns);
+                }
                 let _ = w2.set_focus();
+                crate::surfaces::sync_macos_app_surfaces(&h2);
             });
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         {
-            chrome::apply_class_a(&w, false, dark);
+            chrome::apply_wizard_chrome(&w, dark);
+            let _ = w.unminimize();
+            let _ = w.show();
+            if let Ok(hwnd) = w.hwnd() {
+                let _ = ink_platform_windows::wizard::promote_wizard_foreground(hwnd.0 as isize);
+            } else {
+                let _ = w.set_focus();
+            }
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            chrome::apply_wizard_chrome(&w, dark);
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
         }
+        return;
+    }
+    if let Some(step) = app.state::<Ink>().lock().should_route_second_instance_to_wizard() {
+        open_wizard_window(app, step, false);
         return;
     }
     open_settings(app);
@@ -430,20 +622,44 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
     let dark = chrome::is_dark_for_app(app);
     if let Some(w) = app.get_webview_window(WIZARD) {
         update::set_onboarding_open(app, true);
-        let _ = app.emit_to(WIZARD, EVT_WIZARD_REPLAY, serde_json::json!({ "step": step, "replay": replay }));
+        let nonce = app
+            .try_state::<WizardRuntimeState>()
+            .map_or(1, |s| s.next_replay_nonce(replay));
+        let _ = app.emit_to(
+            WIZARD,
+            EVT_WIZARD_REPLAY,
+            serde_json::json!({ "step": step, "replay": replay, "nonce": nonce }),
+        );
         #[cfg(target_os = "macos")]
         {
+            let h2 = app.clone();
             let w2 = w.clone();
             let _ = app.run_on_main_thread(move || {
-                chrome::apply_class_a(&w2, false, dark);
+                let _ = h2.set_activation_policy(tauri::ActivationPolicy::Regular);
+                chrome::apply_wizard_chrome(&w2, dark);
                 let _ = w2.unminimize();
                 let _ = w2.show();
+                if let Ok(ns) = w2.ns_window() {
+                    ink_platform_macos::window::activate_and_order_front(ns);
+                }
                 let _ = w2.set_focus();
+                crate::surfaces::sync_macos_app_surfaces(&h2);
             });
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         {
-            chrome::apply_class_a(&w, false, dark);
+            chrome::apply_wizard_chrome(&w, dark);
+            let _ = w.unminimize();
+            let _ = w.show();
+            if let Ok(hwnd) = w.hwnd() {
+                let _ = ink_platform_windows::wizard::promote_wizard_foreground(hwnd.0 as isize);
+            } else {
+                let _ = w.set_focus();
+            }
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            chrome::apply_wizard_chrome(&w, dark);
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -451,6 +667,21 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
         return;
     }
 
+    if !replay {
+        let attempt = app.state::<Ink>().lock().record_wizard_attempt();
+        if matches!(attempt, ink_app::WizardAttemptResult::Exhausted) {
+            log::info!("wizard_ack stage=exhausted elapsed_ms=0");
+            record_onboarding_stage(app, "exhausted");
+            update::set_onboarding_open(app, false);
+            if let Some(gate) = app.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                gate.release(app);
+            }
+            app.state::<Ink>().lock().emit_startup_onboarding_nudge(false);
+            return;
+        }
+    }
+
+    update::set_onboarding_open(app, true);
     let (w_logical, h_logical, min_w, min_h) = wizard_window_size(app);
     let url = format!("index.html?view=wizard&step={step}&replay={}", if replay { 1 } else { 0 });
     let mut builder = app_window(app, WIZARD, WebviewUrl::App(url.into()))
@@ -468,14 +699,25 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
     {
         builder = builder.transparent(true);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        builder = builder
+            .transparent(false)
+            .background_color(chrome::wizard_bg(dark));
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         builder = builder.transparent(false);
     }
 
     match builder.build() {
         Ok(win) => {
-            update::set_onboarding_open(app, true);
+            let session_gen = app
+                .try_state::<WizardRuntimeState>()
+                .map_or(1, |s| s.start_session(replay));
+            if !replay {
+                record_onboarding_stage(app, "window_built");
+            }
             let h = app.clone();
             win.on_window_event(move |e| {
                 if matches!(e, WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
@@ -488,6 +730,18 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
                     });
                 }
                 match e {
+                    #[cfg(windows)]
+                    WindowEvent::Focused(true) => {
+                        if h.try_state::<WizardRuntimeState>()
+                            .is_some_and(|s| s.clear_topmost_if_active())
+                        {
+                            if let Some(w_cur) = h.get_webview_window(WIZARD) {
+                                if let Ok(hwnd) = w_cur.hwnd() {
+                                    ink_platform_windows::wizard::demote_wizard_topmost(hwnd.0 as isize);
+                                }
+                            }
+                        }
+                    }
                     WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                         #[cfg(target_os = "macos")]
                         if let Some(w_cur) = h.get_webview_window(WIZARD) {
@@ -496,12 +750,41 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
                     }
                     WindowEvent::CloseRequested { .. } => {
                         update::set_onboarding_open(&h, false);
+                        if let Some(elapsed) = h
+                            .try_state::<WizardRuntimeState>()
+                            .and_then(|s| s.consume_dismiss_on_close())
+                        {
+                            if let Some(ink) = h.try_state::<Ink>() {
+                                let _ = ink.lock().dismiss_wizard();
+                            }
+                            log::info!("wizard_ack stage=dismissed elapsed_ms={elapsed}");
+                            record_onboarding_stage(&h, "dismissed");
+                        }
+                        if let Some(gate) = h.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                            gate.release(&h);
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            let h_mac = h.clone();
+                            let _ = h.run_on_main_thread(move || {
+                                if let Some(w_cur) = h_mac.get_webview_window(WIZARD) {
+                                    let _ = w_cur.hide();
+                                }
+                                let _ = h_mac.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                                crate::surfaces::sync_macos_app_surfaces(&h_mac);
+                            });
+                        }
                     }
                     WindowEvent::Destroyed => {
                         update::set_onboarding_open(&h, false);
+                        if let Some(gate) = h.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                            gate.release(&h);
+                        }
                         if let Some(sls) = h.try_state::<surfaces::SelfLayoutStore>() {
                             sls.remove_label(WIZARD);
                         }
+                        #[cfg(target_os = "macos")]
+                        restore_macos_accessory_policy(&h);
                     }
                     _ => {}
                 }
@@ -509,25 +792,92 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
 
             #[cfg(target_os = "macos")]
             {
+                let h2 = app.clone();
                 let w2 = win.clone();
                 let _ = app.run_on_main_thread(move || {
-                    chrome::apply_class_a(&w2, false, dark);
+                    let _ = h2.set_activation_policy(tauri::ActivationPolicy::Regular);
+                    chrome::apply_wizard_chrome(&w2, dark);
                     let _ = w2.show();
+                    if let Ok(ns) = w2.ns_window() {
+                        ink_platform_macos::window::activate_and_order_front(ns);
+                    }
                     let _ = w2.set_focus();
+                    crate::surfaces::sync_macos_app_surfaces(&h2);
                 });
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
             {
-                chrome::apply_class_a(&win, false, dark);
+                chrome::apply_wizard_chrome(&win, dark);
+                let _ = win.show();
+                let _ = win.set_focus();
+                if let Ok(hwnd) = win.hwnd() {
+                    let hraw = hwnd.0 as isize;
+                    if !ink_platform_windows::wizard::promote_wizard_foreground(hraw) {
+                        if let Some(rt) = app.try_state::<WizardRuntimeState>() {
+                            rt.set_topmost_if_gen(session_gen, true);
+                        }
+                        let h_demote = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            let h_inner = h_demote.clone();
+                            let _ = h_demote.run_on_main_thread(move || {
+                                if h_inner
+                                    .try_state::<WizardRuntimeState>()
+                                    .is_some_and(|rt| rt.take_topmost_if_gen(session_gen))
+                                {
+                                    if let Some(w_cur) = h_inner.get_webview_window(WIZARD) {
+                                        if let Ok(hwnd_cur) = w_cur.hwnd() {
+                                            ink_platform_windows::wizard::demote_wizard_topmost(hwnd_cur.0 as isize);
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
+            }
+            #[cfg(all(not(windows), not(target_os = "macos")))]
+            {
+                let _ = session_gen;
+                chrome::apply_wizard_chrome(&win, dark);
                 let _ = win.show();
                 let _ = win.set_focus();
             }
+
+            // 첫 페인트 직후 짧은 지연을 두어 초기 기동 시 `refresh_environment`가 마법사 렌더링과 경합하지 않게 한다.
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || handle.state::<Ink>().lock().refresh_environment());
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let h_env = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    if let Some(ink) = h_env.try_state::<Ink>() {
+                        ink.lock().refresh_environment();
+                    }
+                });
+            });
         }
         Err(e) => {
             update::set_onboarding_open(app, false);
+            if let Some(gate) = app.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                gate.release(app);
+            }
             log::error!("wizard window: {e}");
+            if !replay {
+                let title = tr(app, "plugin.wizard.webviewErrorTitle");
+                let body = tr(app, "plugin.wizard.webviewErrorBody");
+                #[cfg(windows)]
+                ink_platform_windows::wizard::show_native_error_dialog(&title, &body);
+                #[cfg(not(windows))]
+                {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    app.dialog()
+                        .message(body)
+                        .title(title)
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                }
+                app.exit(1);
+            }
         }
     }
 }

@@ -508,12 +508,26 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoadOutcome {
+    #[default]
+    NotFound,
+    Loaded,
+    RecoveredBackup,
+    CorruptNoBackup,
+    IoError,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Loaded {
     /// 파일 전체(`{schemaVersion, sections}`). 첫 실행이면 `None`.
     pub file: Option<Value>,
     /// 손상 복구 등 한 번 알려 줄 문구
     pub notice: Option<String>,
+    /// 저장소 로드 결과 분류(`NotFound`/`Loaded`/`RecoveredBackup`/`CorruptNoBackup`/`IoError`)
+    pub outcome: LoadOutcome,
+    /// 본 파일이 없더라도 이전 사용 흔적(`.bak`/`.broken-*`/`settings.pre-*`/외부 흔적)이 남아 있는지
+    pub has_legacy_artifact: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

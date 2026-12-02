@@ -39,6 +39,7 @@
   let firstRunKey = $state(0);
   let activeWizardStep = $state(untrack(() => wizardStep));
   let activeWizardReplay = $state(untrack(() => wizardReplay));
+  let activeWizardReplayNonce = $state(0);
   let settingsMaximized = $state(false);
   // 오버레이 창: 지금 모드와 마지막 판서 세션 — 판서면 그 모니터 창만 DrawOverlay, 아니면 CaptureOverlay(창 재사용, A §2.5)
   /** @type {import('@screen-ink/client').Mode} */
@@ -238,9 +239,11 @@
     if (view !== 'wizard') return;
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     const un = listen('screen-ink://wizard-replay', (e) => {
-      const p = /** @type {{ step?: number, replay?: boolean } | null} */ (e.payload);
+      const p = /** @type {{ step?: number, replay?: boolean, nonce?: number } | null} */ (e.payload);
       if (p && typeof p.step === 'number') activeWizardStep = p.step;
       if (p && typeof p.replay === 'boolean') activeWizardReplay = p.replay;
+      if (p && typeof p.nonce === 'number') activeWizardReplayNonce = p.nonce;
+      else activeWizardReplayNonce += 1;
     });
     return () => {
       void un.then((f) => f());
@@ -482,7 +485,7 @@
       {client}
       initialStep={activeWizardStep}
       replay={activeWizardReplay}
-      onClose={() => client.run('wizard.close')}
+      replayNonce={activeWizardReplayNonce}
       onOpenSettings={() => client.run('wizard.openSettings')}
     />
   {/if}

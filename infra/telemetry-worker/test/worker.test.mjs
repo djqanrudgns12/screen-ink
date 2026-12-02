@@ -307,9 +307,9 @@ test('업스트림 429·500·400·네트워크 예외를 안전하게 매핑한�
   assert.equal(resErr.headers.get('retry-after'), '120');
 });
 
-test('PRD §2.4의 36개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
-  assert.equal(ALLOWED_EVENTS.size, 36);
-  for (const name of ['active_minute', 'tool_active_minute', 'app_error', 'capture_completed', 'board_session_finished', 'update_action']) {
+test('PRD §2.4 및 시작 마법사 38개 표준 이벤트 화이트리스트가 누락 없이 등록되어 있다', () => {
+  assert.equal(ALLOWED_EVENTS.size, 38);
+  for (const name of ['active_minute', 'tool_active_minute', 'app_error', 'capture_completed', 'board_session_finished', 'update_action', 'onboarding_decision', 'onboarding_state']) {
     assert.equal(ALLOWED_EVENTS.has(name), true);
   }
 });

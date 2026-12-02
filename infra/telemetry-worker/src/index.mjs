@@ -111,6 +111,8 @@ export const ALLOWED_EVENT_PROPS = Object.freeze({
   shortcut_changed: new Set(['kind']),
   shortcut_pdf_exported: new Set([]),
   settings_action: new Set(['action', 'setting_key']),
+  onboarding_decision: new Set(['reason', 'channel', 'portable', 'readonly', 'autostart_launch']),
+  onboarding_state: new Set(['stage']),
   onboarding_step: new Set(['step']),
   ui_surface_opened: new Set(['surface', 'key']),
   update_action: new Set(['action', 'channel', 'update_channel', 'error_code']),

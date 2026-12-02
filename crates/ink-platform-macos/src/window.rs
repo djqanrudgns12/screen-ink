@@ -377,6 +377,30 @@ pub fn order_front(ns_window: *mut c_void) {
     });
 }
 
+/// 시작 마법사 같은 활성화 일반 창을 macOS 14+ `NSApplication.activate` fallback 포함해 전면 활성화한다(메인 스레드).
+pub fn activate_and_order_front(ns_window: *mut c_void) -> bool {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("activate_and_order_front called off main thread");
+        return false;
+    }
+    let Some(w) = window(ns_window) else { return false };
+    let Some(ns_app) = app() else { return false };
+    crate::guard::objc_guard("window::activate_and_order_front", || {
+        // SAFETY: NSApplication·NSWindow 공개 메서드(메인 스레드).
+        unsafe {
+            let can_activate: Bool = msg_send![&*ns_app, respondsToSelector: sel!(activate)];
+            if can_activate.as_bool() {
+                let _: () = msg_send![&*ns_app, activate];
+            } else {
+                let _: () = msg_send![&*ns_app, activateIgnoringOtherApps: true];
+            }
+            let _: () = msg_send![w, orderFrontRegardless];
+            let _: () = msg_send![w, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+        }
+    })
+    .is_some()
+}
+
 /// 앱 활성화나 키 포커스를 빼앗지 않고 일반 창을 현재 Space에 표시한다(메인 스레드 전용).
 pub fn show_non_activating(ns_window: *mut c_void) -> bool {
     if MainThreadMarker::new().is_none() {

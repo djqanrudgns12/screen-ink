@@ -37,5 +37,7 @@
   "plugin.window.timer": "ShookShok Timer",
   "plugin.window.update": "ShookShok Update",
   "plugin.window.wizard": "ShookShok Setup Wizard",
+  "plugin.wizard.webviewErrorTitle": "Can't start ShookShok",
+  "plugin.wizard.webviewErrorBody": "The startup screen couldn't open because the Microsoft Edge WebView2 Runtime is missing or damaged. Install or repair WebView2 and launch ShookShok again.",
   "plugin.window.zoomHud": "ShookShok zoom"
 }

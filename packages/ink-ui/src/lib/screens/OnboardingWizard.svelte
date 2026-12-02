@@ -47,6 +47,7 @@
    *   client: import('@screen-ink/client').InkClient,
    *   initialStep?: number | null,
    *   replay?: boolean,
+   *   replayNonce?: number,
    *   onClose?: () => void,
    *   onOpenSettings?: () => void,
    *   class?: string,
@@ -56,6 +57,7 @@
     client,
     initialStep = null,
     replay = false,
+    replayNonce = 0,
     onClose = undefined,
     onOpenSettings = undefined,
     class: className = '',
@@ -66,6 +68,8 @@
   let slideDir = $state(/** @type {'next' | 'prev'} */ ('next'));
   let stepInitialized = $state(false);
   let externalStepSynced = $state(/** @type {number | null} */ (null));
+  let lastReplayNonce = $state(0);
+  let renderedAckSent = false;
 
   // 사진 스테이지 탭(카드 2·3·4)
   let capTab = $state(/** @type {'capture' | 'record'} */ ('capture'));
@@ -167,6 +171,26 @@
 
   $effect(() => {
     let alive = true;
+    /** @type {number | ReturnType<typeof setTimeout> | null} */
+    let rafHandle = null;
+    let rafIsTimeout = false;
+
+    const scheduleRenderedAck = () => {
+      if (replay || renderedAckSent) return;
+      renderedAckSent = true;
+      const fire = () => {
+        if (!alive) return;
+        void client.run('wizard.rendered');
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        rafIsTimeout = false;
+        rafHandle = requestAnimationFrame(fire);
+      } else {
+        rafIsTimeout = true;
+        rafHandle = setTimeout(fire, 0);
+      }
+    };
+
     const applyState = (s) => {
       if (!alive || !s) return;
       state = s;
@@ -174,15 +198,30 @@
       if (!stepInitialized) {
         step = resolveWizardInitialStep(s, { initialStep, replay });
         externalStepSynced = initialStep;
+        lastReplayNonce = replayNonce;
         stepInitialized = true;
         const initStepId = String(WIZARD_STEPS[step] ?? step);
-        if (wizardTelemetryThrottle.shouldTrack(`wizard:${initStepId}`)) {
+        if (!replay && wizardTelemetryThrottle.shouldTrack(`wizard:${initStepId}`)) {
           trackUi(client, 'onboarding_step', { step: initStepId });
+        }
+        scheduleRenderedAck();
+      }
+    };
+
+    const loadInitialState = async () => {
+      for (let attempt = 0; attempt < 3 && alive; attempt += 1) {
+        try {
+          const s = await client.getState();
+          applyState(s);
+          return;
+        } catch {
+          if (!alive || attempt === 2) return;
+          await new Promise((resolve) => setTimeout(resolve, (attempt + 1) * 150));
         }
       }
     };
 
-    client.getState().then(applyState);
+    void loadInitialState();
     const off = client.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state') applyState(e.state);
@@ -195,15 +234,26 @@
     });
     return () => {
       alive = false;
+      if (rafHandle != null) {
+        if (!rafIsTimeout && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(/** @type {number} */ (rafHandle));
+        } else {
+          clearTimeout(rafHandle);
+        }
+      }
       off?.();
     };
   });
 
   $effect(() => {
-    if (!stepInitialized || initialStep == null || initialStep === externalStepSynced) return;
+    if (!stepInitialized) return;
+    const nonceChanged = replayNonce !== lastReplayNonce;
+    if (!nonceChanged && (initialStep == null || initialStep === externalStepSynced)) return;
+    lastReplayNonce = replayNonce;
     externalStepSynced = initialStep;
-    const clamped = Math.max(0, Math.min(WIZARD_STEP_COUNT - 1, Math.trunc(initialStep)));
-    if (clamped !== step) {
+    const target = initialStep == null ? 0 : initialStep;
+    const clamped = Math.max(0, Math.min(WIZARD_STEP_COUNT - 1, Math.trunc(target)));
+    if (clamped !== step || nonceChanged) {
       cancelRecording();
       slideDir = clamped >= step ? 'next' : 'prev';
       step = clamped;
@@ -278,11 +328,13 @@
     cancelRecording();
     slideDir = clamped > step ? 'next' : 'prev';
     step = clamped;
-    const stepId = String(WIZARD_STEPS[clamped] ?? clamped);
-    if (wizardTelemetryThrottle.shouldTrack(`wizard:${stepId}`)) {
-      trackUi(client, 'onboarding_step', { step: stepId });
+    if (!replay) {
+      const stepId = String(WIZARD_STEPS[clamped] ?? clamped);
+      if (wizardTelemetryThrottle.shouldTrack(`wizard:${stepId}`)) {
+        trackUi(client, 'onboarding_step', { step: stepId });
+      }
+      void client.run('wizard.step', clamped);
     }
-    void client.run('wizard.step', clamped);
   }
 
   function handlePrev() {

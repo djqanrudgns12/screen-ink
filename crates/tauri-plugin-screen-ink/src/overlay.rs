@@ -27,6 +27,44 @@ pub const AFTERIMAGE_DURATION_MS: u64 = 400;
 pub const SHUTTER_FLASH_DURATION_MS: u64 = 320;
 const PREFIX: &str = "ink-overlay-";
 
+#[derive(Default)]
+struct PrewarmGateInner {
+    held: bool,
+    pending: Option<MonitorLayout>,
+}
+
+/// 시작 마법사 초기화 동안 오버레이 창 프리워밍(`WebView2` 생성 경합·포그라운드 간섭)을 잠시 보류한다.
+#[derive(Default)]
+pub(crate) struct OverlayPrewarmGate(Mutex<PrewarmGateInner>);
+
+impl OverlayPrewarmGate {
+    pub(crate) fn hold(&self) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.held = true;
+    }
+
+    pub(crate) fn prepare_or_defer(&self, layout: &MonitorLayout) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.held {
+            guard.pending = Some(layout.clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn release<R: Runtime>(&self, app: &AppHandle<R>) {
+        let pending = {
+            let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard.held = false;
+            guard.pending.take()
+        };
+        if let Some(layout) = pending {
+            defer(app, move |app| ensure_overlays(app, &layout));
+        }
+    }
+}
+
 /// 잔상 알림 — 창마다 그 창 CSS 사각형을 담아 `emit_to`로 보낸다. 오버레이 화면(`CaptureOverlay.svelte`)이
 /// `SelectionFrame state="afterimage"`(또는 `flash == true`일 때 셔터 플래시)로 그리고, `prefers-reduced-motion: reduce`면 화면 쪽에서 건너뛴다.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -706,12 +744,33 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
                             ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Overlay);
                             let _ = ink_platform_macos::window::place(ns, &space, m.bounds);
                         }
-                        // 프리워밍 show() 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
+                        // 프리워밍 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
                         crate::chrome::apply_class_b(&w, true);
-                        // 웹뷰 표시 상태를 한 번 켜 두고 창만 숨긴다(이후 보이기·숨기기는 Win32로, 렌더러는 깨어 있게).
-                        // 내용이 투명하므로 이 순간에도 화면에는 아무것도 보이지 않는다.
-                        let _ = w.show();
-                        let _ = show_raw(&w, false);
+                        // Windows: Tauri show()는 MARKER_DONT_FOCUS를 끄고 SW_SHOW로 포그라운드를 훔칠 수 있어 WebView2 가시성만 켠다.
+                        #[cfg(windows)]
+                        {
+                            let l_err = l.clone();
+                            if let Err(e) = w.with_webview(move |view| unsafe {
+                                if let Err(err) = view.controller().SetIsVisible(true) {
+                                    log::warn!("오버레이 웹뷰 표시 준비 실패 ({l_err}): {err}");
+                                }
+                            }) {
+                                log::warn!("오버레이 with_webview 실패 ({l}): {e}");
+                            }
+                            let _ = show_raw(&w, false);
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            if let Ok(ns) = w.ns_window() {
+                                ink_platform_macos::window::order_front(ns);
+                                ink_platform_macos::window::order_out(ns);
+                            }
+                        }
+                        #[cfg(all(not(windows), not(target_os = "macos")))]
+                        {
+                            let _ = w.show();
+                            let _ = show_raw(&w, false);
+                        }
                         w
                     }
                     Err(e) => {
@@ -973,6 +1032,11 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
     fn prepare(&mut self, layout: &MonitorLayout) {
         #[cfg(windows)]
         self.freeze.retain(&layout.monitors.iter().map(|m| m.id).collect::<Vec<_>>());
+        if let Some(gate) = self.app.try_state::<OverlayPrewarmGate>() {
+            if gate.prepare_or_defer(layout) {
+                return;
+            }
+        }
         let layout = layout.clone();
         defer(&self.app, move |app| ensure_overlays(app, &layout));
     }

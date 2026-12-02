@@ -9,8 +9,8 @@ use crate::island::{
     hide_capture_toast_at, hide_island_at, resolve_island_hidden_cas, CaptureToastState, IslandGen,
 };
 use crate::settings_window::{
-    capture_and_flush_settings, open_settings, open_settings_with, open_wizard_window,
-    SettingsTracker,
+    capture_and_flush_settings, is_wizard_visually_present, open_settings, open_settings_with,
+    open_wizard_window, record_onboarding_stage, SettingsTracker, WizardRuntimeState,
 };
 #[cfg(windows)]
 use crate::tray::TrayPinTarget;
@@ -168,24 +168,84 @@ pub async fn run<R: Runtime>(
             app.run_on_main_thread(move || open_wizard_window(&h, step, true))
                 .map_err(|e| e.to_string())?;
         }
+        "wizard.rendered" => {
+            let h_release = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(gate) = h_release.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                    gate.release(&h_release);
+                }
+            });
+            if let Some((session_gen, elapsed_ms)) = app
+                .try_state::<WizardRuntimeState>()
+                .and_then(|rt| rt.mark_rendered())
+            {
+                log::info!("wizard_ack stage=rendered elapsed_ms={elapsed_ms}");
+                record_onboarding_stage(&app, "rendered");
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let h = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        if !is_wizard_visually_present(&h) {
+                            return;
+                        }
+                        if let Some(seen_elapsed) = h
+                            .try_state::<WizardRuntimeState>()
+                            .and_then(|rt| rt.mark_seen_if_gen(session_gen))
+                        {
+                            if let Some(ink) = h.try_state::<Ink>() {
+                                let _ = ink.lock().commit_wizard_seen();
+                            }
+                            log::info!("wizard_ack stage=seen elapsed_ms={seen_elapsed}");
+                            record_onboarding_stage(&h, "seen");
+                        }
+                    });
+                });
+            }
+        }
         "wizard.step" => {
             if let Some(step) = id {
-                let handle = app.clone();
-                app.run_on_main_thread(move || {
-                    if let Some(ink) = handle.try_state::<Ink>() {
-                        ink.lock().set_wizard_step(step.min(5) as u8);
-                    }
-                })
-                .map_err(|e| e.to_string())?;
+                let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
+                if !is_replay {
+                    let handle = app.clone();
+                    app.run_on_main_thread(move || {
+                        if let Some(ink) = handle.try_state::<Ink>() {
+                            ink.lock().set_wizard_step(step.min(5) as u8);
+                        }
+                        if let Some((true, seen_elapsed)) = handle
+                            .try_state::<WizardRuntimeState>()
+                            .map(|rt| rt.mark_interacted())
+                        {
+                            log::info!("wizard_ack stage=seen elapsed_ms={seen_elapsed}");
+                            record_onboarding_stage(&handle, "seen");
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                }
             }
         }
         "wizard.complete" => {
+            let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
             let handle = app.clone();
             app.run_on_main_thread(move || {
                 if let Some(ink) = handle.try_state::<Ink>() {
                     let mut svc = ink.lock();
                     svc.end_shortcut_capture();
-                    svc.complete_wizard();
+                    if !is_replay {
+                        svc.complete_wizard();
+                    }
+                }
+                if !is_replay {
+                    if let Some((true, elapsed)) = handle
+                        .try_state::<WizardRuntimeState>()
+                        .map(|rt| rt.mark_ended())
+                    {
+                        log::info!("wizard_ack stage=completed elapsed_ms={elapsed}");
+                        record_onboarding_stage(&handle, "completed");
+                    }
+                }
+                if let Some(gate) = handle.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                    gate.release(&handle);
                 }
                 update::set_shortcut_capture(&handle, false);
                 update::set_onboarding_open(&handle, false);
@@ -199,10 +259,27 @@ pub async fn run<R: Runtime>(
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
                 tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).onboarding_gen = None;
             }
+            let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if let Some(ink) = handle.try_state::<Ink>() {
-                    ink.lock().end_shortcut_capture();
+                    let mut svc = ink.lock();
+                    svc.end_shortcut_capture();
+                    if !is_replay {
+                        svc.dismiss_wizard();
+                    }
+                }
+                if !is_replay {
+                    if let Some((true, elapsed)) = handle
+                        .try_state::<WizardRuntimeState>()
+                        .map(|rt| rt.mark_ended())
+                    {
+                        log::info!("wizard_ack stage=dismissed elapsed_ms={elapsed}");
+                        record_onboarding_stage(&handle, "dismissed");
+                    }
+                }
+                if let Some(gate) = handle.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                    gate.release(&handle);
                 }
                 update::set_shortcut_capture(&handle, false);
                 update::set_onboarding_open(&handle, false);
@@ -212,10 +289,27 @@ pub async fn run<R: Runtime>(
             });
         }
         "wizard.openSettings" => {
+            let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if let Some(ink) = handle.try_state::<Ink>() {
-                    ink.lock().end_shortcut_capture();
+                    let mut svc = ink.lock();
+                    svc.end_shortcut_capture();
+                    if !is_replay {
+                        svc.dismiss_wizard();
+                    }
+                }
+                if !is_replay {
+                    if let Some((true, elapsed)) = handle
+                        .try_state::<WizardRuntimeState>()
+                        .map(|rt| rt.mark_ended())
+                    {
+                        log::info!("wizard_ack stage=dismissed elapsed_ms={elapsed}");
+                        record_onboarding_stage(&handle, "dismissed");
+                    }
+                }
+                if let Some(gate) = handle.try_state::<crate::overlay::OverlayPrewarmGate>() {
+                    gate.release(&handle);
                 }
                 update::set_shortcut_capture(&handle, false);
                 update::set_onboarding_open(&handle, false);
@@ -229,6 +323,9 @@ pub async fn run<R: Runtime>(
             let step = id.unwrap_or(5).min(5) as u8;
             let handle = app.clone();
             app.run_on_main_thread(move || {
+                if let Some(rt) = handle.try_state::<WizardRuntimeState>() {
+                    let _ = rt.mark_ended();
+                }
                 if let Some(ink) = handle.try_state::<Ink>() {
                     ink.lock().mark_wizard_resume_once(step);
                 }

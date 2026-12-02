@@ -37,5 +37,7 @@
   "plugin.window.timer": "슉쇽 타이머",
   "plugin.window.update": "슉쇽 업데이트",
   "plugin.window.wizard": "슉쇽 시작 마법사",
+  "plugin.wizard.webviewErrorTitle": "슉쇽을 시작할 수 없어요",
+  "plugin.wizard.webviewErrorBody": "Microsoft Edge WebView2 런타임이 없거나 손상되어 시작 화면을 열지 못했어요. WebView2 런타임을 설치하거나 복구한 뒤 다시 실행해 주세요.",
   "plugin.window.zoomHud": "슉쇽 확대"
 }

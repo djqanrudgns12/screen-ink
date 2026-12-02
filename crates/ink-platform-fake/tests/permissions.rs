@@ -27,6 +27,7 @@ fn 업데이트_뒤_화면_기록이_풀리면_시작할_때_단추로_알린다
     set_perm(&w, true, true);
     let mut s = service(&w);
     s.startup_permission_check();
+    s.commit_wizard_seen();
     let p = s.state().permissions.expect("맥 권한");
     assert!(p.screen && !p.screen_revoked);
     assert!(w.islands().iter().all(|i| i.kind != IslandKind::Problem), "권한이 있으면 알리지 않는다");
@@ -41,6 +42,22 @@ fn 업데이트_뒤_화면_기록이_풀리면_시작할_때_단추로_알린다
     assert_eq!((island.kind, island.text.as_str()), (IslandKind::Problem, "화면 기록 권한을 다시 켜요"));
     assert_eq!(island.detail.as_deref(), Some("업데이트 뒤 권한이 풀렸어요"));
     assert_eq!(island.button.as_ref().map(|b| b.action.as_str()), Some(ACTION_PERM_SCREEN));
+}
+
+#[test]
+fn 최초_설치_seen_전에는_권한_점검이_설정_파일을_조기_생성하지_않는다() {
+    let w = FakeWorld::new();
+    set_perm(&w, true, true);
+    let mut s = service(&w);
+    assert_eq!(s.startup_wizard_trigger(), ink_app::StartupWizardTrigger::FreshInstall);
+    s.startup_permission_check();
+    assert!(w.saved().is_none(), "seen ACK 전에는 macOS 권한 플래그가 조기 저장되지 않는다");
+    assert!(s.settings().bool("mac.hadScreenPerm"));
+    assert!(s.commit_wizard_seen());
+    let saved = w.saved().expect("seen ACK 시 상태와 함께 저장");
+    let vals = &saved["sections"]["settings"]["data"]["values"];
+    assert_eq!(vals["onboarding.state"], serde_json::json!("shown"));
+    assert_eq!(vals["mac.hadScreenPerm"], serde_json::json!(true));
 }
 
 #[test]

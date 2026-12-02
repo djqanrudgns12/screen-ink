@@ -182,6 +182,8 @@ pub fn allowed_props_for(event: &str) -> Option<&'static [&'static str]> {
         "shortcut_changed" => &["kind"],
         "shortcut_pdf_exported" => &[],
         "settings_action" => &["action", "setting_key"],
+        "onboarding_decision" => &["reason", "channel", "portable", "readonly", "autostart_launch"],
+        "onboarding_state" => &["stage"],
         "onboarding_step" => &["step"],
         "ui_surface_opened" => &["surface", "key"],
         "update_action" => &["action", "channel", "update_channel", "error_code"],

@@ -28,7 +28,10 @@ const IID_IPACKAGE_STATICS: GUID = GUID::from_u128(0x4e534bdf_2960_4878_97a4_962
 const IID_IPACKAGE4: GUID = GUID::from_u128(0x65aed1ae_b95b_450c_882b_6255187f397e);
 const IID_IPACKAGE6: GUID = GUID::from_u128(0x8b1ad942_12d7_4754_ae4e_638cbc0e3a2e);
 const IID_ISTARTUP_TASK_STATICS: GUID = GUID::from_u128(0xee5b60bd_a148_41a7_b26e_e8b88a1e62f8);
+const IID_IAPP_INSTANCE_STATICS: GUID = GUID::from_u128(0x9d11e77f_9ea6_47af_a6ec_46784c5ba254);
+const IID_IACTIVATED_EVENT_ARGS: GUID = GUID::from_u128(0xcf651713_cd08_4fd8_b697_a281b6544e2e);
 const IID_IASYNC_INFO: GUID = GUID::from_u128(0x00000036_0000_0000_c000_000000000046);
+const ACTIVATION_KIND_STARTUP_TASK: i32 = 1020;
 
 const RO_INIT_MULTITHREADED: i32 = 1;
 const S_OK: i32 = 0;
@@ -179,6 +182,50 @@ fn read_hkcu_sz(subkey: &str, value_name: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn read_reg_dword(hkey: windows_sys::Win32::System::Registry::HKEY, subkey: &str, value_name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_DWORD};
+    let key_w = wide(subkey);
+    let val_w = wide(value_name);
+    let mut data: u32 = 0;
+    let mut bytes: u32 = std::mem::size_of::<u32>() as u32;
+    // SAFETY: DWORD 크기 버퍼 하나를 넘겨 레지스트리 값을 읽기만 한다.
+    let rc = unsafe {
+        RegGetValueW(
+            hkey,
+            key_w.as_ptr(),
+            val_w.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut bytes,
+        )
+    };
+    (rc == ERROR_SUCCESS as u32).then_some(data)
+}
+
+/// 현재 사용자 Run 레지스트리(`HKCU\...\Run\<value_name>`) 값을 읽는다.
+pub fn hkcu_run_value(value_name: &str) -> Option<String> {
+    read_hkcu_sz(r"Software\Microsoft\Windows\CurrentVersion\Run", value_name)
+}
+
+/// 관리자 정책(`HKLM/HKCU\...\Policies\...` `DisableOnboarding=1`) 또는 설정 폴더 `.disable-onboarding` 마커 여부를 반환한다.
+pub fn is_onboarding_disabled_by_policy(config_dir: Option<&std::path::Path>) -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    const POLICY_SUBKEYS: &[&str] = &[
+        r"SOFTWARE\Policies\Shookshok",
+        r"SOFTWARE\Policies\com.ssamuniverse.shookshok",
+    ];
+    let reg_disabled = POLICY_SUBKEYS.iter().any(|subkey| {
+        read_reg_dword(HKEY_LOCAL_MACHINE, subkey, "DisableOnboarding") == Some(1)
+            || read_reg_dword(HKEY_CURRENT_USER, subkey, "DisableOnboarding") == Some(1)
+    });
+    reg_disabled || config_dir.is_some_and(is_onboarding_disabled_by_marker)
+}
+
+fn is_onboarding_disabled_by_marker(config_dir: &std::path::Path) -> bool {
+    config_dir.join(".disable-onboarding").is_file()
+}
+
 fn normalize_dir_key(path: &std::path::Path) -> String {
     let s = path.to_string_lossy().replace('/', "\\");
     s.trim_end_matches('\\').to_ascii_lowercase()
@@ -233,6 +280,32 @@ pub fn detect_opposite_channel_installed(current_channel: InstallChannel) -> boo
             .is_some_and(|dir| store_package_dir_exists(&dir)),
         InstallChannel::MsixDirect => false,
     }
+}
+
+/// MSIX Store 패키지의 VFS Roaming 경로(`LocalAppData\Packages\com.ssamuniverse.shookshok_*\LocalCache\Roaming`)에
+/// 기존 설정 파일(또는 `.bak`)이 남아 있는지 확인한다.
+pub fn store_vfs_settings_exist_in(local_app_data: &std::path::Path) -> bool {
+    let packages = local_app_data.join("Packages");
+    let Ok(entries) = std::fs::read_dir(packages) else { return false };
+    entries.filter_map(Result::ok).any(|e| {
+        let name = e.file_name();
+        let s = name.to_string_lossy();
+        if !s.starts_with("com.ssamuniverse.shookshok_") || !e.path().is_dir() {
+            return false;
+        }
+        let roaming = e.path().join("LocalCache").join("Roaming");
+        ["Shookshok", "screen-ink"].iter().any(|folder| {
+            let dir = roaming.join(folder);
+            dir.join("settings.json").is_file() || dir.join("settings.json.bak").is_file()
+        })
+    })
+}
+
+/// 현재 사용자 `LOCALAPPDATA` 아래 Store VFS 경로에 기존 설정 흔적이 있는지 확인한다.
+pub fn store_vfs_settings_exist() -> bool {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .is_some_and(|dir| store_vfs_settings_exist_in(&dir))
 }
 
 /// 발표·전체 화면 앱이 앞에 있는지 3상태로 판정한다(Option A Fail-Open: 명백한 `Blocked`만 보류).
@@ -400,6 +473,19 @@ struct IStartupTaskVtbl {
     request_enable_async: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
     disable: unsafe extern "system" fn(*mut c_void) -> HRESULT,
     state: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+}
+
+#[repr(C)]
+struct IAppInstanceStaticsVtbl {
+    base: IInspectableVtbl,
+    recommended_instance: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    get_activated_event_args: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+#[repr(C)]
+struct IActivatedEventArgsVtbl {
+    base: IInspectableVtbl,
+    kind: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
 }
 
 #[repr(C)]
@@ -839,6 +925,34 @@ impl AutostartControl for WindowsStartupTaskAutostart {
     }
 }
 
+/// MSIX 패키지 실행에서 Windows `StartupTask`(`ActivationKind::StartupTask = 1020`)로 기동됐는지 판별한다.
+pub fn is_startup_task_activation() -> bool {
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        if !is_packaged() {
+            return false;
+        }
+        let Ok(com) = ComBase::load() else { return false };
+        let Ok(_guard) = com.init_thread() else { return false };
+        let Ok(statics) = com.activation_factory("Windows.ApplicationModel.AppInstance", &IID_IAPP_INSTANCE_STATICS) else {
+            return false;
+        };
+        let mut args_raw: *mut c_void = null_mut();
+        // SAFETY: `statics`는 `IAppInstanceStatics` 포인터다.
+        let hr = unsafe { (statics.vtbl::<IAppInstanceStaticsVtbl>().get_activated_event_args)(statics.as_ptr(), &mut args_raw) };
+        let Some(args) = hr.is_ok().then(|| ComPtr::from_raw(args_raw)).flatten() else {
+            return false;
+        };
+        let Ok(ev) = args.query(&IID_IACTIVATED_EVENT_ARGS) else {
+            return false;
+        };
+        let mut kind: i32 = -1;
+        // SAFETY: `ev`는 `IActivatedEventArgs` 포인터다.
+        let hr = unsafe { (ev.vtbl::<IActivatedEventArgsVtbl>().kind)(ev.as_ptr(), &mut kind) };
+        hr.is_ok() && kind == ACTIVATION_KIND_STARTUP_TASK
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -895,8 +1009,22 @@ mod tests {
         let local_app = root.join("LocalAppData");
         std::fs::create_dir_all(local_app.join("Packages")).unwrap();
         assert!(!store_package_dir_exists(&local_app));
-        std::fs::create_dir_all(local_app.join("Packages\\com.ssamuniverse.shookshok_abc123")).unwrap();
+        assert!(!store_vfs_settings_exist_in(&local_app));
+        let pkg_dir = local_app.join("Packages\\com.ssamuniverse.shookshok_abc123");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
         assert!(store_package_dir_exists(&local_app));
+        assert!(!store_vfs_settings_exist_in(&local_app));
+        let vfs_dir = pkg_dir.join("LocalCache\\Roaming\\Shookshok");
+        std::fs::create_dir_all(&vfs_dir).unwrap();
+        std::fs::write(vfs_dir.join("settings.json"), b"{}").unwrap();
+        assert!(store_vfs_settings_exist_in(&local_app));
+
+        let cfg = root.join("Cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+        assert!(!is_onboarding_disabled_by_marker(&cfg));
+        std::fs::write(cfg.join(".disable-onboarding"), b"").unwrap();
+        assert!(is_onboarding_disabled_by_marker(&cfg));
+        assert!(!is_startup_task_activation());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
