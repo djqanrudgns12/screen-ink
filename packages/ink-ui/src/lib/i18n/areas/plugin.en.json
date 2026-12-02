@@ -37,7 +37,9 @@
   "plugin.window.timer": "ShookShok Timer",
   "plugin.window.update": "ShookShok Update",
   "plugin.window.wizard": "ShookShok Setup Wizard",
-  "plugin.wizard.webviewErrorTitle": "Can't start ShookShok",
-  "plugin.wizard.webviewErrorBody": "The startup screen couldn't open because the Microsoft Edge WebView2 Runtime is missing or damaged. Install or repair WebView2 and launch ShookShok again.",
+  "plugin.wizard.openErrorBody": "The setup wizard couldn’t open. Please relaunch ShookShok.",
+  "plugin.autostart.syncError": "Couldn’t apply the login startup preference. Check Startup apps in Windows Settings.",
+  "plugin.wizard.webviewErrorTitle": "Couldn’t open the setup wizard",
+  "plugin.wizard.webviewErrorBody": "The WebView2 Runtime is unavailable. Install or repair the runtime, then relaunch ShookShok.",
   "plugin.window.zoomHud": "ShookShok zoom"
 }

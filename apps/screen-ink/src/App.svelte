@@ -305,17 +305,24 @@
   onMount(() => {
     if (view !== 'wizard') return;
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
+    let alive = true;
+    let generation = -1;
+    let nonce = -1;
     const un = listen('screen-ink://wizard-replay', (e) => {
-      const p = /** @type {{ step?: number, replay?: boolean, nonce?: number } | null} */ (e.payload);
-      if (p && typeof p.step === 'number') activeWizardStep = p.step;
-      if (p && typeof p.replay === 'boolean') activeWizardReplay = p.replay;
-      if (p && typeof p.nonce === 'number') activeWizardReplayNonce = p.nonce;
-      else activeWizardReplayNonce += 1;
+      const p = /** @type {{ step: number, replay: boolean, generation: number, nonce: number }} */ (e.payload);
+      if (!alive || !p || p.generation < generation || (p.generation === generation && p.nonce <= nonce)) return;
+      generation = p.generation;
+      nonce = p.nonce;
+      activeWizardStep = p.step;
+      activeWizardReplay = p.replay;
+      activeWizardReplayNonce = p.nonce;
+    }).catch((error) => logUiError(client, 'app.wizardReplay.listen', error));
+    fireAndLog(client, 'app.wizardReplay.sync', async () => {
+      if (await un && alive) await getCurrentWindow().emit('screen-ink://wizard-sync');
     });
     return () => {
-      void Promise.resolve(un)
-        .then((f) => f?.())
-        .catch(() => {});
+      alive = false;
+      fireAndLog(client, 'app.wizardReplay.unlisten', async () => (await un)?.());
     };
   });
 
@@ -335,9 +342,10 @@
         .catch(() => {});
     };
     const unFirst = listen('screen-ink://first-run', () => {
+      if (!alive) return;
       showFirstRun = true;
       firstRunKey += 1;
-    });
+    }).catch((error) => logUiError(client, 'app.firstRun.listen', error));
     const unResized = win.onResized(syncMax);
     void Promise.resolve(unResized)
       .then(() => {

@@ -56,6 +56,19 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
     });
 }
 
+/// 앱이 직접 요청한 종료에서는 OS 설정 워커가 끝날 때까지 이벤트 루프를 계속 돌린다.
+fn request_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
+    static REQUESTED: std::sync::Once = std::sync::Once::new();
+    REQUESTED.call_once(|| {
+        finish_shutdown(app, restart);
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::setup::drain_autostart(&handle);
+            if restart { handle.request_restart(); } else { handle.exit(0); }
+        });
+    });
+}
+
 /// 다시 시작(화면 기록 권한 반영, M10)
 pub(crate) const ACTION_RELAUNCH: &str = "app.relaunch";
 /// 권한을 켜러 간 사용자를 기다리는 시간(손쉬운 사용 1초 확인·안내 섬)
@@ -175,10 +188,16 @@ pub async fn run<R: Runtime>(
                     gate.release(&h_release);
                 }
             });
-            if let Some((session_gen, elapsed_ms)) = app
-                .try_state::<WizardRuntimeState>()
-                .and_then(|rt| rt.mark_rendered())
-            {
+            let rendered = {
+                let ink = app.state::<Ink>();
+                let mut svc = ink.lock();
+                let rendered = app.state::<WizardRuntimeState>().mark_rendered();
+                if rendered.is_some() {
+                    svc.wizard_rendered();
+                }
+                rendered
+            };
+            if let Some((session_gen, elapsed_ms)) = rendered {
                 log::info!("wizard_ack stage=rendered elapsed_ms={elapsed_ms}");
                 record_onboarding_stage(&app, "rendered");
                 let handle = app.clone();
@@ -325,8 +344,7 @@ pub async fn run<R: Runtime>(
                 if let Some(ink) = handle.try_state::<Ink>() {
                     ink.lock().mark_wizard_resume_once(step);
                 }
-                finish_shutdown(&handle, true);
-                handle.request_restart();
+                request_shutdown(&handle, true);
             })
             .map_err(|e| e.to_string())?;
         }
@@ -546,8 +564,7 @@ pub async fn run<R: Runtime>(
         }
         "app.quit" => {
             on_main_thread(&app, |h| {
-                finish_shutdown(h, false);
-                h.exit(0);
+                request_shutdown(h, false);
             }).await?;
         }
         "undo" => {
@@ -558,7 +575,7 @@ pub async fn run<R: Runtime>(
                     let mut s = ink.lock();
                     let before = RuntimeSettingsSnapshot::capture(&s);
                     let r = s.undo();
-                    let after = RuntimeSettingsSnapshot::capture(&s);
+                    let after = before.after_edit(&h, &s, r.ok, false);
                     (before, r, after)
                 };
                 if r.ok {
@@ -811,8 +828,7 @@ pub async fn run<R: Runtime>(
             }
         }
         ACTION_RELAUNCH => on_main_thread(&app, |h| {
-            finish_shutdown(h, true);
-            h.request_restart();
+            request_shutdown(h, true);
         }).await?,
         other => {
             hide(POPOVER);
