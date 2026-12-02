@@ -19,7 +19,7 @@ use ink_domain::zoom::{self, FollowMode, LiveZoomView, PanState, ZoomCommand, LI
 use serde::Deserialize;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 thread_local! {
     static TICK_CURSOR: Cell<Option<PhysPoint>> = const { Cell::new(None) };
@@ -48,6 +48,13 @@ impl Drop for TickCursorGuard {
 
 /// 틱 간격을 모를 때(첫 틱) 쓰는 값.
 const FRAME_SEC: f64 = 1.0 / 60.0;
+
+/// 지금 벽시계(epoch ms, 소수). HUD 웹뷰 `Date.now()`와 같은 시계라 프로세스를 건너 표본 나이를 잰다.
+/// 시계를 못 읽으면 0(= HUD가 지연 보상을 하지 않는다). 할당 없음.
+pub(crate) fn epoch_ms_now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
 /// 부드러운 종료 애니메이션이 틱 지연 등으로 길어져도 이 시간 안에 강제 정리한다.
 const EXIT_SAFETY_TIMEOUT: Duration = Duration::from_millis(350);
 
@@ -162,6 +169,9 @@ pub(crate) struct ZoomEmitKey {
     vp_w_bits: u64,
     vp_h_bits: u64,
     cursor_css_bits: Option<(u64, u64)>,
+    /// 직전 평가보다 커서 표시 자리가 바뀌었는지. 멈춘 첫 틱에 한 번 더 보내 HUD 외삽을 바로 0으로 만든다.
+    moving: bool,
+    follow: FollowMode,
     cursor_style: &'static str,
     render_pointer: bool,
     show_minimap: bool,
@@ -180,6 +190,10 @@ pub struct ZoomState {
     pub(crate) monitor_label_lang: Option<Lang>,
     /// 마지막 틱의 커서(후광 자리)
     pub(crate) cursor: PhysPoint,
+    /// `cursor`를 읽은 벽시계 시각(epoch ms) — HUD 지연 보상 기준
+    pub(crate) cursor_t: f64,
+    /// 직전 HUD 평가의 커서 표시 자리(비트) — 멈춤 판정용
+    pub(crate) last_cursor_css_bits: Option<(u64, u64)>,
     /// 휠 훅이 찍은 커서 좌표(다음 틱 1회 보간 피벗에 우선 사용)
     pub(crate) pending_cursor: Option<PhysPoint>,
     /// 확대 중에만 잡은 키: 칸 → 가속기
@@ -212,6 +226,8 @@ impl Default for ZoomState {
             monitor_label: String::new(),
             monitor_label_lang: None,
             cursor: PhysPoint::default(),
+            cursor_t: 0.0,
+            last_cursor_css_bits: None,
             pending_cursor: None,
             keys: BTreeMap::new(),
             last_tick: None,
@@ -484,6 +500,8 @@ impl InkService {
         self.zoom.monitor_label = zoom::monitor_label_for(self.zoom.monitor_index, lang);
         self.zoom.monitor_label_lang = Some(lang);
         self.zoom.cursor = cursor;
+        self.zoom.cursor_t = epoch_ms_now();
+        self.zoom.last_cursor_css_bits = None;
         self.zoom.pending_cursor = None;
         self.zoom.last_tick = Some(Instant::now());
         self.zoom.last_sent_key = None;
@@ -553,6 +571,7 @@ impl InkService {
         let t = Instant::now();
         let layout = self.ports.monitors.layout();
         let cursor = self.ports.monitors.cursor();
+        let cursor_t = epoch_ms_now();
         let Some(monitor) = layout.monitor_at(cursor).or_else(|| layout.nearest(cursor)).cloned() else {
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.noScreen")));
             return;
@@ -598,6 +617,8 @@ impl InkService {
         self.zoom.monitor_label = zoom::monitor_label_for(index, lang);
         self.zoom.monitor_label_lang = Some(lang);
         self.zoom.cursor = cursor;
+        self.zoom.cursor_t = cursor_t;
+        self.zoom.last_cursor_css_bits = None;
         self.zoom.pending_cursor = None;
         self.zoom.last_sent_key = None;
         self.zoom.entered = Some(pressed);
@@ -774,6 +795,8 @@ impl InkService {
             return self.push_view(session, view, cfg.follow, cfg.crisp_text);
         }
         let cursor = self.ports.monitors.cursor();
+        // 읽은 바로 그 시각을 표본에 붙인다 — 메인 큐·잠금·IPC가 늦어도 HUD가 그만큼을 보상한다.
+        let cursor_t = epoch_ms_now();
         let eff_cursor = if view.pan_state == PanState::Locked {
             self.zoom.pending_cursor.unwrap_or(cursor)
         } else {
@@ -786,16 +809,14 @@ impl InkService {
         }
         self.zoom.view = Some(view);
         self.zoom.cursor = cursor;
+        self.zoom.cursor_t = cursor_t;
         self.zoom.ticks += 1;
-        let pushed = {
-            let _cursor_guard = TickCursorGuard::enter(cursor);
-            self.push_view(session, view, cfg.follow, cfg.crisp_text)
-        };
-        if !pushed {
-            return false;
-        }
+        // HUD(커서 이펙트)를 돋보기 갱신보다 먼저 보낸다: 둘 다 같은 메인 스레드 차례에서 돌므로
+        // 돋보기 그리기(맥 Metal 인코드·커서 층, Windows 원본 갱신)만큼 웹뷰 쪽이 먼저 출발한다.
+        // 돋보기가 스스로 멈춰 확대가 끝나면 `push_view`가 곧바로 HUD를 거둔다(`None`).
         self.emit_zoom_with(cfg);
-        true
+        let _cursor_guard = TickCursorGuard::enter(cursor);
+        self.push_view(session, view, cfg.follow, cfg.crisp_text)
     }
 
     /// HUD·가짜 클라이언트·어댑터 훅 입력.
@@ -858,6 +879,7 @@ impl InkService {
                 }
                 if let Some(c) = cursor {
                     self.zoom.cursor = c;
+                    self.zoom.cursor_t = epoch_ms_now();
                 }
                 let Some(mut view) = self.zoom_view() else { return };
                 if view.pan_state == PanState::Locked {
@@ -1016,6 +1038,11 @@ impl InkService {
         let render_pointer = cursor_css.is_some() && self.zoom.magnifier.needs_hud_pointer(locked, cfg.follow);
         let viewport = zoom::viewport(&view);
         let target_bits = view.target.to_bits();
+        let cursor_css_bits = cursor_css.map(|p| (p.x.to_bits(), p.y.to_bits()));
+        // 움직이다 멈춘 첫 평가는 `moving`만 바뀌어 한 번 더 나간다(같은 자리·새 시각 = HUD 속도 0).
+        // 그 뒤로 같은 값이면 보내지 않는다(할당·IPC 0).
+        let moving = cursor_css_bits != self.zoom.last_cursor_css_bits;
+        self.zoom.last_cursor_css_bits = cursor_css_bits;
         let key = ZoomEmitKey {
             session,
             monitor_id: view.monitor_id,
@@ -1027,7 +1054,9 @@ impl InkService {
             vp_y_bits: viewport.y.to_bits(),
             vp_w_bits: viewport.w.to_bits(),
             vp_h_bits: viewport.h.to_bits(),
-            cursor_css_bits: cursor_css.map(|p| (p.x.to_bits(), p.y.to_bits())),
+            cursor_css_bits,
+            moving,
+            follow: cfg.follow,
             cursor_style: cfg.cursor_style,
             render_pointer,
             show_minimap: cfg.show_minimap,
@@ -1052,6 +1081,8 @@ impl InkService {
             render_pointer,
             show_minimap: cfg.show_minimap,
             locked,
+            sample_t: self.zoom.cursor_t,
+            follow: cfg.follow,
         };
         self.ports.notifier.zoom(Some(&state));
         self.zoom.last_sent_key = Some(key);

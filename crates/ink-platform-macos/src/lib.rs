@@ -43,6 +43,8 @@ pub mod window;
 #[cfg(target_os = "macos")]
 pub mod updater;
 #[cfg(target_os = "macos")]
+pub mod vsync;
+#[cfg(target_os = "macos")]
 pub mod wheel;
 #[cfg(target_os = "macos")]
 pub mod window_shot;
