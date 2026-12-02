@@ -18,8 +18,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassW, SetWindowPos, ShowWindow, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, LoadCursorW, RegisterClassW, SetWindowPos, ShowWindow, HTTRANSPARENT,
+    HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 struct Painted {
@@ -56,7 +57,13 @@ fn ensure_class() {
     DONE.get_or_init(|| {
         // SAFETY: 클래스 이름은 'static 버퍼, 창 프로시저는 아래 함수.
         unsafe {
-            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: GetModuleHandleW(null()), lpszClassName: class_name().as_ptr(), ..std::mem::zeroed() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: GetModuleHandleW(null()),
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: class_name().as_ptr(),
+                ..std::mem::zeroed()
+            };
             RegisterClassW(&wc);
         }
     });
@@ -152,7 +159,7 @@ impl Freeze {
         // SAFETY: 이 스레드에서 만들고 이 스레드에서만 쓴다.
         let h = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                 class_name().as_ptr(),
                 class_name().as_ptr(),
                 WS_POPUP,

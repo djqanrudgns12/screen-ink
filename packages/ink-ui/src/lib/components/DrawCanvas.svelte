@@ -27,7 +27,7 @@
   import { createPenLatencyMeter } from '../ink/penMetrics.js';
   import { setLang, setOs, t } from '../i18n/index.svelte.js';
   import { comboMap } from '../models/captureToolbar.js';
-  import { computeCursorRing, shouldEmitDrawFirstPaint } from '../models/drawUi.js';
+  import { computeCursorRing, ringCursor, shouldEmitDrawFirstPaint } from '../models/drawUi.js';
   import {
     DRAW_TOOLBAR_IDLE_MS,
     DRAW_TOOLBAR_PROXIMITY_PX,
@@ -262,7 +262,7 @@
   let firstPainted = false;
   /** @type {DOMRect | { left: number, top: number }} */
   let rootRect = { left: 0, top: 0 };
-  let hasRingPos = false;
+  let hasRingPos = $state(false);
   let ringX = 0;
   let ringY = 0;
   const meter = createPenLatencyMeter();
@@ -420,11 +420,11 @@
   }
 
   function paint() {
-    if (!bakedCtx || !activeCtx || canvasW === 0) return;
     if (domDirty) {
       domDirty = false;
       syncDom();
     }
+    if (!bakedCtx || !activeCtx || canvasW === 0) return;
     const perfT0 = import.meta.env.VITE_SCREEN_INK_PERF === '1' && uiPerf ? performance.now() : 0;
     const paintStart = firstPainted ? 0 : performance.now();
     const e = engine;
@@ -1024,6 +1024,8 @@
       // 캡처가 이미 풀림
     }
     emit(engine.pointerUp({ ...sampleOf(ev), button: upButton }));
+    moveRing(ev);
+    if (!overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) ringVisible = true;
     schedule();
   }
 
@@ -1047,6 +1049,9 @@
     if (engine.gesture) {
       engine.pointerCancel();
       schedule();
+    }
+    if (hasRingPos && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) {
+      ringVisible = true;
     }
     resetToolbarIdle();
   }
@@ -1092,6 +1097,8 @@
     ev.preventDefault();
     if (isAwaitingNativeCoverFrame()) return;
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
+    moveRing(ev);
+    if (!overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive) ringVisible = true;
     emit(
       engine.wheel({
         x: ev.clientX - rootRect.left,
@@ -1675,6 +1682,11 @@
       minimalSafeOnly: !autoInkColorState,
     }),
   );
+  let ringAllowed = $derived(
+    Boolean(cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive && !hoverCursor),
+  );
+  let activeRingCursor = $derived(ringAllowed ? ringCursor(ring) : null);
+  let showDomRing = $derived(Boolean(activeRingCursor?.dom && ringVisible && hasRingPos));
 
   let activeUiTool = $derived(activeDrawToolId(toolState, shapeToolState));
   let panelToolId = $derived(panelToolIdForDraw(activeUiTool));
@@ -1780,8 +1792,8 @@
   data-shape={shapeToolState ?? undefined}
   data-hover-cursor={hoverCursor ?? undefined}
   data-eyedropper={eyedropperActive ? 'true' : undefined}
-  data-ring={cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive ? 'true' : undefined}
   data-pressing={pressing ? 'true' : undefined}
+  style:cursor={activeRingCursor?.css ?? undefined}
   role="application"
   aria-label={t('draw.canvas.label')}
   onpointerdown={handlePointerDown}
@@ -1824,7 +1836,7 @@
     }}
   />
 
-  {#if cursorRing && ring && !overToolbar && !overPanel && !overBoardPicker && !overTextBar && !eyedropperActive}
+  {#if showDomRing && ring}
     <div
       bind:this={ringEl}
       use:initRingPos
@@ -2008,6 +2020,7 @@
     user-select: none;
     -webkit-user-select: none;
     cursor: crosshair;
+    cursor: var(--ink-cursor-crosshair, crosshair);
     background: transparent;
   }
 
@@ -2015,12 +2028,9 @@
     background: var(--ink-island);
   }
 
-  .ink-draw[data-ring='true'] {
-    cursor: none;
-  }
-
   .ink-draw[data-eyedropper='true'] {
     cursor: crosshair;
+    cursor: var(--ink-cursor-crosshair, crosshair);
   }
 
   .ink-draw[data-tool='text'] {

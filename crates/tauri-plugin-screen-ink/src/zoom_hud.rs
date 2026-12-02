@@ -137,13 +137,14 @@ mod win {
         gen: Arc<AtomicU64>,
         last_monitor: Option<PhysRect>,
         hud_monitor: Option<PhysRect>,
+        last_probe: Option<Instant>,
     }
 
     impl<R: Runtime> HudMagnifier<R> {
         pub fn new(app: &AppHandle<R>) -> Self {
             let h = app.clone();
             // 훅 스레드: 잠금 없이 메인 스레드 대기열로만 넘긴다(돋보기를 멈출 때 그 스레드를 기다리므로)
-            let mut inner = WinZoomMagnifier::new(move |ev| {
+            let inner = WinZoomMagnifier::new(move |ev| {
                 let input = match ev {
                     ZoomHookEvent::Wheel { dy, session, cursor } => ZoomInput::Wheel {
                         dy,
@@ -169,14 +170,13 @@ mod win {
                     }
                 });
             });
-            // 앱 시작 직후 셰이더 바이트코드와 WGC 영속 워커·D3D11 장치를 비차단 예열해 첫 `Alt+2` 지연을 없앤다.
-            inner.prewarm_gpu();
             HudMagnifier {
                 app: app.clone(),
                 inner,
                 gen: Arc::new(AtomicU64::new(0)),
                 last_monitor: None,
                 hud_monitor: None,
+                last_probe: None,
             }
         }
 
@@ -184,20 +184,56 @@ mod win {
             self.app.get_webview_window(label).and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize)
         }
 
+        /// `WC_MAGNIFIER`가 `WDA_EXCLUDEFROMCAPTURE`를 우회 확대하지 않도록 자사 캡처 제외 창과 HUD를 모두 제외 목록에 넣는다.
+        fn magnifier_excludes(&self) -> Vec<isize> {
+            let mut out = Vec::new();
+            for label in [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER] {
+                if let Some(h) = self.hwnd(label) {
+                    if h != 0 && !out.contains(&h) {
+                        out.push(h);
+                    }
+                }
+            }
+            for h in ink_platform_windows::events::own_capture_excluded_hwnds() {
+                if h != 0 && !out.contains(&h) {
+                    out.push(h);
+                }
+            }
+            out
+        }
+
+        fn sync_hud_affinity(&self, allow_capture: bool) {
+            if crate::qa_capturable() {
+                return;
+            }
+            if let Some(h) = self.hwnd(LABEL) {
+                ink_platform_windows::events::exclude_from_capture(h, !allow_capture);
+            }
+        }
+
         fn spawn_ticks(&self) {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             let (g, app) = (self.gen.clone(), self.app.clone());
-            let tick = self
+            let timing = self
                 .last_monitor
-                .map(|m| {
-                    let hz = ink_platform_windows::wgc_magnifier::monitor_refresh_hz(m).clamp(60, 240);
-                    Duration::from_nanos((1_000_000_000u64 / u64::from(hz)).max(1))
-                })
-                .unwrap_or(TICK);
+                .map(ink_platform_windows::wgc_magnifier::monitor_refresh_period);
+            let (tick, refresh_source) = match timing {
+                Some(t) => (t.period, Some(t.source)),
+                None => (TICK, None),
+            };
             let first_lead = (tick / 3).max(Duration::from_millis(2));
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
                 let mut next = Instant::now() + first_lead;
+                let mut gaps_us = [0u32; 512];
+                let mut gap_len = 0usize;
+                let mut gap_idx = 0usize;
+                let mut total_ticks = 0u64;
+                let mut over_1_5x = 0u64;
+                let mut skipped_pending = 0u64;
+                let mut max_us = 0u32;
+                let mut prev_wake: Option<Instant> = None;
+                let tick_us = tick.as_micros();
                 loop {
                     let now = Instant::now();
                     if next > now {
@@ -205,12 +241,28 @@ mod win {
                     } else {
                         next = now;
                     }
+                    let woken = Instant::now();
+                    if let Some(prev) = prev_wake {
+                        let us = woken.saturating_duration_since(prev).as_micros().min(u128::from(u32::MAX)) as u32;
+                        gaps_us[gap_idx] = us;
+                        gap_idx = (gap_idx + 1) % gaps_us.len();
+                        gap_len = (gap_len + 1).min(gaps_us.len());
+                        total_ticks += 1;
+                        if us > max_us {
+                            max_us = us;
+                        }
+                        if u128::from(us) * 2 > tick_us * 3 {
+                            over_1_5x += 1;
+                        }
+                    }
+                    prev_wake = Some(woken);
                     next += tick;
                     if g.load(Ordering::SeqCst) != gen {
                         break;
                     }
                     // 메인 스레드가 지난 틱을 아직 못 돌렸으면 쌓지 않는다
                     if pending.swap(true, Ordering::SeqCst) {
+                        skipped_pending += 1;
                         continue;
                     }
                     let (h, p, g2) = (app.clone(), pending.clone(), g.clone());
@@ -227,6 +279,18 @@ mod win {
                     if posted.is_err() {
                         break;
                     }
+                }
+                if gap_len > 0 && log::log_enabled!(log::Level::Debug) {
+                    let s = &mut gaps_us[..gap_len];
+                    s.sort_unstable();
+                    let q = |num: usize, den: usize| s[((gap_len.saturating_mul(num)) / den).min(gap_len - 1)];
+                    log::debug!(
+                        "zoom tick stats: target_us={} source={refresh_source:?} n={total_ticks} p50={}us p95={}us p99={}us max={max_us}us over_1_5x={over_1_5x} skipped={skipped_pending}",
+                        tick_us,
+                        q(50, 100),
+                        q(95, 100),
+                        q(99, 100)
+                    );
                 }
             });
             if let Err(e) = spawned {
@@ -270,22 +334,51 @@ mod win {
             self.inner.set_share_compat(compat);
         }
 
+        fn prewarm(&mut self) {
+            self.inner.prewarm();
+        }
+
+        fn reconfigure_share_compat(&mut self, monitor: PhysRect, frame: MagnifierFrame, compat: bool) -> Result<(), String> {
+            self.sync_hud_affinity(false);
+            self.inner.set_exclude(self.magnifier_excludes());
+            if let Err(e) = self.inner.reconfigure_share_compat(monitor, frame, compat) {
+                self.gen.fetch_add(1, Ordering::SeqCst);
+                self.last_monitor = None;
+                self.hide_hud();
+                return Err(e);
+            }
+            self.last_monitor = Some(monitor);
+            self.sync_hud_affinity(self.inner.hud_share_safe());
+            if self.inner.take_zorder_dirty() {
+                self.show_hud(monitor);
+            }
+            Ok(())
+        }
+
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
-            let exclude: Vec<isize> = [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
-            self.inner.set_exclude(exclude);
+            self.inner.set_exclude(self.magnifier_excludes());
             self.inner.start(monitor, source, scale)?;
             self.last_monitor = Some(monitor);
+            self.sync_hud_affinity(self.inner.hud_share_safe());
             self.show_hud(monitor);
+            self.last_probe = Some(Instant::now());
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("zoom start cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
+            }
             self.spawn_ticks();
             Ok(())
         }
 
         fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
-            let exclude: Vec<isize> = [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
-            self.inner.set_exclude(exclude);
+            self.inner.set_exclude(self.magnifier_excludes());
             self.inner.start_frame(monitor, frame)?;
             self.last_monitor = Some(monitor);
+            self.sync_hud_affinity(self.inner.hud_share_safe());
             self.show_hud(monitor);
+            self.last_probe = Some(Instant::now());
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("zoom start cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
+            }
             self.spawn_ticks();
             Ok(())
         }
@@ -297,7 +390,17 @@ mod win {
         fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.update_frame(frame)?;
             if let (true, Some(m)) = (self.inner.take_zorder_dirty(), self.last_monitor) {
+                self.sync_hud_affinity(self.inner.hud_share_safe());
                 self.show_hud(m);
+            }
+            if log::log_enabled!(log::Level::Debug)
+                && match self.last_probe {
+                    None => true,
+                    Some(t) => t.elapsed() >= Duration::from_secs(1),
+                }
+            {
+                self.last_probe = Some(Instant::now());
+                log::debug!("zoom tick cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
             }
             Ok(())
         }
@@ -308,9 +411,10 @@ mod win {
 
         fn stop(&mut self) {
             self.gen.fetch_add(1, Ordering::SeqCst);
+            self.hide_hud();
+            self.sync_hud_affinity(false);
             self.inner.stop();
             self.last_monitor = None;
-            self.hide_hud();
         }
 
         fn wait_hidden(&mut self) {
@@ -324,6 +428,7 @@ mod win {
         fn pause(&mut self) -> Result<PauseOutcome, String> {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.hide_hud();
+            self.sync_hud_affinity(false);
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
@@ -343,6 +448,7 @@ mod win {
         fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.hide_hud();
+            self.sync_hud_affinity(false);
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
@@ -368,7 +474,9 @@ mod win {
         }
 
         fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.inner.set_exclude(self.magnifier_excludes());
             self.inner.finish_resume(frame)?;
+            self.sync_hud_affinity(self.inner.hud_share_safe());
             if let Some(m) = self.last_monitor {
                 self.show_hud(m);
             }
@@ -453,6 +561,8 @@ mod mac {
     pub struct HudMagnifier<R: Runtime> {
         app: AppHandle<R>,
         inner: MacMagnifier,
+        share_compat: bool,
+        hud_shown: bool,
         /// 틱 세대 — 바뀌면 이전 틱 스레드는 스스로 끝난다
         gen: Arc<AtomicU64>,
         last_monitor: Option<PhysRect>,
@@ -481,7 +591,16 @@ mod mac {
                     Err(e) => log::warn!("mac metal pipeline prewarm skipped: {e}"),
                 }
             });
-            HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
+            HudMagnifier { app: app.clone(), inner, share_compat: true, hud_shown: false, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
+        }
+
+        fn sync_hud_sharing(&self, allow_capture: bool) {
+            let exclude = ink_platform_macos::share_policy::hud_excluded(allow_capture, crate::qa_capturable());
+            if let Some(w) = self.app.get_webview_window(LABEL) {
+                if let Ok(ns) = w.ns_window() {
+                    ink_platform_macos::window::set_capture_excluded(ns, exclude);
+                }
+            }
         }
 
         /// 틱 시작: 그 모니터 화면의 VSync(CVDisplayLink)마다 한 번. 못 만들면 정확한 주기 타이머 스레드.
@@ -548,9 +667,19 @@ mod mac {
     }
 
     impl<R: Runtime> Magnifier for HudMagnifier<R> {
+        fn set_share_compat(&mut self, compat: bool) {
+            self.share_compat = compat;
+            self.inner.set_share_compat(compat);
+            if self.hud_shown {
+                self.sync_hud_sharing(compat);
+            }
+        }
+
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
             self.inner.start(monitor, source, scale)?;
             self.last_monitor = Some(monitor);
+            self.hud_shown = true;
+            self.sync_hud_sharing(self.share_compat);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -559,6 +688,8 @@ mod mac {
         fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.start_frame(monitor, frame)?;
             self.last_monitor = Some(monitor);
+            self.hud_shown = true;
+            self.sync_hud_sharing(self.share_compat);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -578,9 +709,11 @@ mod mac {
 
         fn stop(&mut self) {
             self.stop_ticks();
+            self.hud_shown = false;
+            self.hide_hud();
+            self.sync_hud_sharing(false);
             self.inner.stop();
             self.last_monitor = None;
-            self.hide_hud();
         }
 
         fn wait_hidden(&mut self) {
@@ -593,7 +726,9 @@ mod mac {
 
         fn pause(&mut self) -> Result<PauseOutcome, String> {
             self.stop_ticks();
+            self.hud_shown = false;
             self.hide_hud();
+            self.sync_hud_sharing(false);
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
@@ -612,7 +747,9 @@ mod mac {
 
         fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
             self.stop_ticks();
+            self.hud_shown = false;
             self.hide_hud();
+            self.sync_hud_sharing(false);
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
@@ -639,6 +776,8 @@ mod mac {
 
         fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.finish_resume(frame)?;
+            self.hud_shown = true;
+            self.sync_hud_sharing(self.share_compat);
             if let Some(m) = self.last_monitor {
                 self.show_hud(m);
             }

@@ -34,9 +34,31 @@ pub(crate) const CAPTURE_TOAST_SIZE: (f64, f64) = (
 /// 섬 창을 UI가 닫아 주지 않을 때의 안전 시간
 pub(crate) const ISLAND_FALLBACK: Duration = Duration::from_secs(8);
 
-/// 섬 창 세대 — 새 섬이 오면 이전 안전 타이머는 무시.
+/// 섬 창 세대 및 호스트 표시/준비 상태 — (세대, 네이티브 창 표시 여부, 숨김 사전 준비 여부).
 #[derive(Default)]
-pub(crate) struct IslandGen(pub(crate) AtomicU64);
+pub(crate) struct IslandGen(pub(crate) AtomicU64, pub(crate) AtomicBool, pub(crate) AtomicBool);
+
+impl IslandGen {
+    pub(crate) fn is_shown(&self) -> bool {
+        self.1.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_shown(&self, shown: bool) {
+        self.1.store(shown, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_staged(&self) -> bool {
+        self.2.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_staged(&self, staged: bool) {
+        self.2.store(staged, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_staged(&self) -> bool {
+        self.2.swap(false, Ordering::SeqCst)
+    }
+}
 
 /// 캡처 프리뷰 카드 세대·활성 ID·일시정지(마우스 올림 · 다른 이름으로 저장 대화상자).
 #[derive(Default)]
@@ -181,7 +203,9 @@ pub(crate) fn cursor_island_placement<R: Runtime>(_app: &AppHandle<R>, avoid: Op
 }
 
 pub(crate) fn show_island<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, keep_open: bool) {
-    let gen = app.state::<IslandGen>().0.fetch_add(1, Ordering::SeqCst) + 1;
+    let state = app.state::<IslandGen>();
+    let gen = state.0.fetch_add(1, Ordering::SeqCst) + 1;
+    state.set_shown(true);
     let _ = app.emit_to(ISLAND, EVT_ISLAND_GEN, gen);
     #[cfg(windows)]
     {
@@ -240,7 +264,9 @@ pub(crate) fn resolve_island_hidden_cas(gen_state: &AtomicU64, expected: Option<
 pub(crate) fn hide_island_at<R: Runtime>(app: &AppHandle<R>, generation: u64) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if h.state::<IslandGen>().0.load(Ordering::SeqCst) == generation {
+        let state = h.state::<IslandGen>();
+        if state.0.load(Ordering::SeqCst) == generation {
+            state.set_shown(false);
             if let Some(window) = h.get_webview_window(ISLAND) {
                 hide_island(&window);
             }

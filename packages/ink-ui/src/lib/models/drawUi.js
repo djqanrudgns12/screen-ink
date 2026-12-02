@@ -320,7 +320,7 @@ export function computeCursorRing({
       dot: 0,
       color: isLightBoard(background) ? '#1A1A1A' : '#FFFFFF',
       dotOpacity: 0,
-      dashed: true,
+      dashed: false,
     };
   }
   if (tool === 'pen') {
@@ -346,6 +346,104 @@ export function computeCursorRing({
     };
   }
   return null;
+}
+
+const RING_CURSOR_MAX_BOX = 128;
+const RING_CURSOR_CACHE_LIMIT = 32;
+/** @type {Map<string, { css: string, dom: boolean }>} */
+const RING_CURSOR_CACHE = new Map();
+
+/**
+ * HEX 문자열의 상대 휘도(0..1)를 계산해 외곽 대비 헤일로 색을 고른다.
+ * @param {string} raw
+ */
+function normalizeCursorHex(raw) {
+  if (typeof raw !== 'string') return '#FFFFFF';
+  const s = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toUpperCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    const [, r, g, b] = s;
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return '#FFFFFF';
+}
+
+/** @param {string} hex */
+function hexLuminance(hex) {
+  const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
+  const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
+  const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** @param {string} svg */
+function svgCursorUrl(svg, hx, hy) {
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hx} ${hy}, crosshair`;
+}
+
+/**
+ * 펜·형광펜·지우개 링 규격으로 `cursor: none` 없는 0-지연 OS 하드웨어 SVG 커서(≤128px)를 생성·메모이제이션한다.
+ * `box > 128px`(초대형 지우개)일 때만 `dom: true`로 전환하며, 이 경우에도 소형 십자/점 하드웨어 커서를 유지한다.
+ * @param {{ kind?: string, diameter: number, dot?: number, color?: string, dotOpacity?: number } | null | undefined} ring
+ * @returns {{ css: string, dom: boolean } | null}
+ */
+export function ringCursor(ring) {
+  if (!ring || !Number.isFinite(ring.diameter) || ring.diameter <= 0) return null;
+  const kind = ring.kind === 'eraser' ? 'eraser' : ring.kind === 'marker' ? 'marker' : 'pen';
+  const diameter = Math.max(12, Math.round(ring.diameter));
+  const box = Math.max(16, Math.ceil(diameter + 8));
+  const color = normalizeCursorHex(ring.color);
+  const dot = Number.isFinite(ring.dot) ? Math.max(0, Math.round(/** @type {number} */ (ring.dot))) : 0;
+  const dotOpacity = Number.isFinite(ring.dotOpacity) ? clamp(/** @type {number} */ (ring.dotOpacity), 0, 1) : 1;
+  const key = `${kind}|${box}|${color}|${dot}|${dotOpacity}`;
+  const cached = RING_CURSOR_CACHE.get(key);
+  if (cached) {
+    RING_CURSOR_CACHE.delete(key);
+    RING_CURSOR_CACHE.set(key, cached);
+    return cached;
+  }
+
+  const halo = hexLuminance(color) > 0.65 ? '#111111' : '#FFFFFF';
+  let result;
+  if (box <= RING_CURSOR_MAX_BOX) {
+    const c = box / 2;
+    const h = Math.floor(c);
+    const r = Math.max(4, diameter / 2);
+    const tickIn = r + 1.5;
+    const tickOut = r + 3.5;
+    const parts = [
+      `<svg xmlns='http://www.w3.org/2000/svg' width='${box}' height='${box}' viewBox='0 0 ${box} ${box}'>`,
+      `<circle cx='${c}' cy='${c}' r='${r}' fill='none' stroke='${halo}' stroke-width='3.2' stroke-opacity='0.9'/>`,
+      `<circle cx='${c}' cy='${c}' r='${r}' fill='none' stroke='${color}' stroke-width='1.75'/>`,
+    ];
+    if (kind === 'eraser') {
+      parts.push(
+        `<path d='M${c - 3} ${c}H${c + 3}M${c} ${c - 3}V${c + 3}' fill='none' stroke='${halo}' stroke-width='2.6' stroke-linecap='round'/>`,
+        `<path d='M${c - 3} ${c}H${c + 3}M${c} ${c - 3}V${c + 3}' fill='none' stroke='${color}' stroke-width='1.3' stroke-linecap='round'/>`,
+      );
+    } else {
+      parts.push(
+        `<path d='M${c} ${c - tickOut}V${c - tickIn}M${c} ${c + tickIn}V${c + tickOut}M${c - tickOut} ${c}H${c - tickIn}M${c + tickIn} ${c}H${c + tickOut}' fill='none' stroke='${halo}' stroke-width='2.4' stroke-linecap='round'/>`,
+        `<path d='M${c} ${c - tickOut}V${c - tickIn}M${c} ${c + tickIn}V${c + tickOut}M${c - tickOut} ${c}H${c - tickIn}M${c + tickIn} ${c}H${c + tickOut}' fill='none' stroke='${color}' stroke-width='1.2' stroke-linecap='round'/>`,
+      );
+      if (dot > 0) {
+        const dr = Math.max(1, dot / 2);
+        parts.push(`<circle cx='${c}' cy='${c}' r='${dr}' fill='${color}' fill-opacity='${dotOpacity}'/>`);
+      }
+    }
+    parts.push('</svg>');
+    result = { css: svgCursorUrl(parts.join(''), h, h), dom: false };
+  } else {
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'><path d='M4 8H12M8 4V12' fill='none' stroke='${halo}' stroke-width='2.8' stroke-linecap='round'/><path d='M4 8H12M8 4V12' fill='none' stroke='${color}' stroke-width='1.4' stroke-linecap='round'/></svg>`;
+    result = { css: svgCursorUrl(svg, 8, 8), dom: true };
+  }
+
+  if (RING_CURSOR_CACHE.size >= RING_CURSOR_CACHE_LIMIT) {
+    const oldest = RING_CURSOR_CACHE.keys().next().value;
+    if (oldest !== undefined) RING_CURSOR_CACHE.delete(oldest);
+  }
+  RING_CURSOR_CACHE.set(key, result);
+  return result;
 }
 
 /**

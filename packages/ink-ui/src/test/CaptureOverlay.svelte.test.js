@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import CaptureOverlay from '../lib/screens/CaptureOverlay.svelte';
-import { flushClientState } from './helpers.js';
+import { createPointerEvent, flushClientState } from './helpers.js';
 
 test('C2-22: captureCommitAnnotated 실패 시 sendFailed 폴백이 호출되고 미처리 거부를 남기지 않는다', async () => {
   /** @type {Array<(e: any) => void>} */
@@ -347,4 +347,206 @@ test('맥 범위 휠: 천천히 한 칸(4.000244 px)씩 굴려도 칸마다 whee
     { type: 'wheel', dy: -1 },
     { type: 'wheel', dy: -1 },
   ]);
+});
+
+test('확정 후 비활성 클릭 확장·커서 즉시 동기화·유휴 IPC 0·팝오버 닫기 격리·포인터 유실 자가 복구', async () => {
+  /** @type {Array<(e: any) => void>} */
+  const subs = [];
+  /** @type {any[]} */
+  const inputs = [];
+  let seq = 1;
+  let rectState = { x: 200, y: 150, w: 300, h: 200 }; // [200..500) x [150..350)
+  const client = {
+    getState: async () => ({
+      theme: 'light',
+      lang: 'ko',
+      platform: 'windows',
+      mode: { mode: 'capture', session: 4 },
+      settings: {},
+      shortcuts: [],
+    }),
+    subscribe(fn) {
+      subs.push(fn);
+      return () => {};
+    },
+    overlayReady: async () => {},
+    captureInput: vi.fn(async (input) => {
+      inputs.push(input);
+      if (input?.type === 'gestureUp' && input.button === 0) {
+        // 비활성 우측 바깥 클릭(x=700, y=250) -> 가로만 단조 확장(200..701)
+        const nextRight = Math.max(rectState.x + rectState.w, input.x + 1);
+        rectState = { x: rectState.x, y: rectState.y, w: nextRight - rectState.x, h: rectState.h };
+        for (const fn of subs) {
+          fn({
+            type: 'capture',
+            view: {
+              session: 4,
+              seq: input.seq,
+              viewSeq: ++seq,
+              phase: 'confirmed',
+              rect: rectState,
+              guides: [],
+              magnet: true,
+              path: [],
+              level: -1,
+              cursorIncluded: false,
+              help: false,
+            },
+          });
+        }
+      }
+    }),
+    run: async () => {},
+    uiLog: async () => {},
+    analyticsTrack: async () => {},
+    updateSetting: async () => ({ ok: true }),
+    reportCaptureToastBounds: async () => {},
+  };
+
+  const { container } = render(CaptureOverlay, { props: { client: /** @type {any} */ (client), monitorId: 0 } });
+  await flushClientState();
+
+  const mon0 = { id: 0, bounds: { x: 0, y: 0, w: 1280, h: 720 }, scale: 1 };
+  const mon1 = { id: 1, bounds: { x: 1280, y: 0, w: 1280, h: 720 }, scale: 1 };
+  for (const fn of subs) {
+    fn({ type: 'overlay', overlay: { session: 4, kind: 'region', monitors: [mon0, mon1], highlight: rectState } });
+    fn({
+      type: 'capture',
+      view: {
+        session: 4,
+        seq: 1,
+        viewSeq: 1,
+        phase: 'confirmed',
+        rect: rectState,
+        guides: [],
+        magnet: true,
+        path: [],
+        level: -1,
+        cursorIncluded: false,
+        help: false,
+      },
+    });
+  }
+  await tick();
+
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-overlay'));
+  root.getBoundingClientRect = () =>
+    /** @type {DOMRect} */ ({ left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720, x: 0, y: 0, toJSON: () => ({}) });
+
+  // 1) 비활성 영역 호버 시 인라인 resize/move 커서 미지정 -> CSS 고대비 십자 커서 적용
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, buttons: 0, clientX: 700, clientY: 250 }));
+  await tick();
+  expect(root.style.cursor).toBe('');
+
+  // 2) 비활성 영역 클릭(x=700, y=250) -> 확정 확장 직후 마우스 이동 없이도 경계 커서(ew-resize) 즉시 동기화
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 1, button: 0, buttons: 1, clientX: 700, clientY: 250 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 1, button: 0, buttons: 0, clientX: 700, clientY: 250 }));
+  await new Promise((r) => setTimeout(r, 10));
+  await tick();
+  expect(root.style.cursor).toBe('ew-resize');
+
+  // 3) 확장 뒤 마우스를 계속 움직여도 좀비 드래그 0건 & 유휴 Confirmed moveBatch IPC 0건
+  const countBeforeIdleMoves = inputs.length;
+  for (const [cx, cy] of [
+    [820, 260],
+    [900, 300],
+    [1000, 400],
+  ]) {
+    root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, buttons: 0, clientX: cx, clientY: cy }));
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  await tick();
+  expect(root.dataset.phase).toBe('confirmed');
+  expect(inputs.slice(countBeforeIdleMoves).filter((i) => i?.type === 'moveBatch').length).toBe(0);
+
+  // 4) [저장 ▾] 팝오버가 열린 상태에서 바깥 비활성 영역 클릭 -> 팝오버만 닫히고 captureInput 추가 호출 0회
+  const saveMenuBtn = /** @type {HTMLButtonElement} */ (container.querySelector('.ink-toolbar-caret'));
+  expect(saveMenuBtn).toBeTruthy();
+  saveMenuBtn.click();
+  await tick();
+  expect(container.querySelector('.ink-save-popover')).toBeTruthy();
+  const countBeforeCloseSave = inputs.length;
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 2, button: 0, buttons: 1, clientX: 1100, clientY: 600 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 2, button: 0, buttons: 0, clientX: 1100, clientY: 600 }));
+  await tick();
+  expect(container.querySelector('.ink-save-popover')).toBeNull();
+  expect(inputs.length).toBe(countBeforeCloseSave);
+
+  // 5) pointerup 유실 후 mouse buttons=0 이동 시 활성 제스처 자가 복구
+  root.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 3, button: 0, buttons: 1, clientX: 50, clientY: 50 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 3, buttons: 1, clientX: 140, clientY: 140 }));
+  await new Promise((r) => setTimeout(r, 30));
+  await tick();
+  expect(root.dataset.phase).toBe('drag');
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 3, pointerType: 'mouse', buttons: 0, clientX: 160, clientY: 160 }));
+  await new Promise((r) => setTimeout(r, 10));
+  await tick();
+  expect(root.dataset.phase).toBe('confirmed');
+  expect(inputs.some((i) => i?.type === 'cancelGesture')).toBe(true);
+});
+
+test('인접 모니터 경계(6px 이음새)에서도 confirmedClientRect 기준으로 리사이즈 커서를 일치시킨다', async () => {
+  /** @type {Array<(e: any) => void>} */
+  const subs = [];
+  const client = {
+    getState: async () => ({
+      theme: 'light',
+      lang: 'ko',
+      platform: 'windows',
+      mode: { mode: 'capture', session: 5 },
+      settings: {},
+      shortcuts: [],
+    }),
+    subscribe(fn) {
+      subs.push(fn);
+      return () => {};
+    },
+    overlayReady: async () => {},
+    captureInput: async () => {},
+    run: async () => {},
+    uiLog: async () => {},
+    analyticsTrack: async () => {},
+    updateSetting: async () => ({ ok: true }),
+    reportCaptureToastBounds: async () => {},
+  };
+
+  // 모니터 1(x=1920..3840)에서, 모니터 0(x=0..1920)에만 들어 있는 확정 영역(x=1000..1920)을 관찰
+  const { container } = render(CaptureOverlay, { props: { client: /** @type {any} */ (client), monitorId: 1 } });
+  await flushClientState();
+  const mon0 = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 };
+  const mon1 = { id: 1, bounds: { x: 1920, y: 0, w: 1920, h: 1080 }, scale: 1 };
+  for (const fn of subs) {
+    fn({ type: 'overlay', overlay: { session: 5, kind: 'region', monitors: [mon0, mon1] } });
+    fn({
+      type: 'capture',
+      view: {
+        session: 5,
+        seq: 1,
+        viewSeq: 1,
+        phase: 'confirmed',
+        rect: { x: 1000, y: 200, w: 920, h: 300 },
+        guides: [],
+        magnet: true,
+        path: [],
+        level: -1,
+        cursorIncluded: false,
+        help: false,
+      },
+    });
+  }
+  await tick();
+
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-overlay'));
+  root.getBoundingClientRect = () =>
+    /** @type {DOMRect} */ ({ left: 0, top: 0, width: 1920, height: 1080, right: 1920, bottom: 1080, x: 0, y: 0, toJSON: () => ({}) });
+
+  // 모니터 1의 왼쪽 3px 지점(전역 x=1923)은 rect.right()=1920에서 3px 거리 -> ew-resize 커서 표시
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, buttons: 0, clientX: 3, clientY: 350 }));
+  await tick();
+  expect(root.style.cursor).toBe('ew-resize');
+
+  // 10px 떨어진 곳은 비활성 영역 -> 인라인 커서 없음(고대비 십자)
+  root.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, buttons: 0, clientX: 10, clientY: 350 }));
+  await tick();
+  expect(root.style.cursor).toBe('');
 });

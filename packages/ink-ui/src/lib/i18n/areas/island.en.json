@@ -229,5 +229,13 @@
   "island.capture.scrollNeedsAx": "Scrolling capture needs Accessibility permission",
   "island.capture.freehandTooSmall": "Draw a slightly larger shape",
   "island.perm.openAxBtn": "Turn on",
-  "island.hint.draw": "Draw"
+  "island.hint.draw": "Draw",
+  "island.onboarding.openBtn": "View setup guide",
+  "island.onboarding.exhausted": "Couldn't open the setup guide automatically",
+  "island.onboarding.exhaustedDetail": "Click to open it anytime",
+  "island.onboarding.readonlyDetail": "Read-only folder · open setup guide manually",
+  "island.onboarding.legacyNudge": "Your existing settings are ready",
+  "island.onboarding.legacyNudgeDetail": "Open to view the quick setup guide",
+  "island.onboarding.autostartDeferred": "Started silently at login",
+  "island.onboarding.autostartDeferredDetail": "Open the first-run guide anytime"
 }

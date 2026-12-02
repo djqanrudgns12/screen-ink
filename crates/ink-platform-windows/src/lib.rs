@@ -27,6 +27,8 @@ pub mod freeze;
 #[cfg(windows)]
 pub mod package;
 #[cfg(windows)]
+pub mod wizard;
+#[cfg(windows)]
 pub mod time;
 #[cfg(all(windows, feature = "exe-updater"))]
 pub mod updater;

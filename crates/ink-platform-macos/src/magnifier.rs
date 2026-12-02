@@ -25,7 +25,7 @@ use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_foundation::{NSArray, NSError, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_screen_capture_kit::{SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -131,6 +131,18 @@ struct Panel {
     crisp_text: bool,
     metal_dirty: bool,
     last_rendered: Option<(usize, f64, f64, f64, bool)>,
+    capturable: Cell<bool>,
+}
+
+/// 프로세스 전역 공유 호환 상태 — 프리워밍 `PANEL` 생성 시점과 `set_share_compat` 간 경합 방지.
+static SHARE_COMPAT: AtomicBool = AtomicBool::new(true);
+
+fn env_force_share() -> bool {
+    std::env::var("SCREEN_INK_ZOOM_SHARE").is_ok_and(|v| v == "1")
+}
+
+fn target_panel_capturable() -> bool {
+    crate::share_policy::panel_capturable(SHARE_COMPAT.load(Ordering::Acquire), env_force_share())
 }
 
 /// `work` 영역(Dock/메뉴바 자동 숨김 등) 변동을 무시하고 동일 물리 디스플레이·해상도·배율인지 판정한다(`3-DRAW-MAC`).
@@ -418,9 +430,9 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
     window.setHidesOnDeactivate(false);
     window.setLevel(mag_level());
     window.setCollectionBehavior(NSWindowCollectionBehavior(SpacePolicy::AllSpaces.behavior_bits()));
-    // 확인용(SCREEN_INK_ZOOM_SHARE=1): 화면 찍기에 돋보기가 보이게 — 배율·뒤집기 실측에만 쓴다
-    let share = std::env::var("SCREEN_INK_ZOOM_SHARE").is_ok_and(|v| v == "1");
-    window.setSharingType(if share { NSWindowSharingType::ReadOnly } else { NSWindowSharingType::None });
+    // 확인용(SCREEN_INK_ZOOM_SHARE=1) 또는 `zoom.shareCompat == true`일 때 ReadOnly로 원격 화면 공유 허용
+    let capturable = target_panel_capturable();
+    window.setSharingType(if capturable { NSWindowSharingType::ReadOnly } else { NSWindowSharingType::None });
     window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     // SAFETY: 창 색 공간을 SCK(sRGB)와 맞춘다(정지 패널과 같은 까닭 — 넘길 때 CPU 색 변환을 피한다).
     unsafe {
@@ -458,6 +470,17 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
         crisp_text: true,
         metal_dirty: false,
         last_rendered: None,
+        capturable: Cell::new(capturable),
+    }
+}
+
+impl Panel {
+    fn apply_sharing(&self) {
+        let next = target_panel_capturable();
+        if self.capturable.get() != next {
+            self.window.setSharingType(if next { NSWindowSharingType::ReadOnly } else { NSWindowSharingType::None });
+            self.capturable.set(next);
+        }
     }
 }
 
@@ -907,6 +930,20 @@ impl MacMagnifier {
 }
 
 impl ink_app::Magnifier for MacMagnifier {
+    fn set_share_compat(&mut self, compat: bool) {
+        SHARE_COMPAT.store(compat, Ordering::Release);
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        crate::guard::objc_guard("magnifier::set_share_compat", || {
+            PANEL.with_borrow(|p| {
+                if let Some(p) = p.as_ref() {
+                    p.apply_sharing();
+                }
+            });
+        });
+    }
+
     fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
         let frame = MagnifierFrame {
             session: 0,
@@ -958,6 +995,7 @@ impl ink_app::Magnifier for MacMagnifier {
                 p.configure_layers(&placed, monitor, frame_req.viewport, frame_req.crisp_text);
                 metal_info = p.metal.as_ref().map(|m| m.drawable_size());
                 p.set_frame_sync(first.0);
+                p.apply_sharing();
                 CATransaction::flush();
                 p.window.orderFrontRegardless();
             });
@@ -1121,6 +1159,7 @@ impl ink_app::Magnifier for MacMagnifier {
                     } else {
                         quiet(|| p.image.setContentsRect(cg(r)));
                     }
+                    p.apply_sharing();
                     CATransaction::flush();
                     p.window.orderFrontRegardless();
                 }

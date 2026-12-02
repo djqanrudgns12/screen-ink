@@ -12,14 +12,21 @@
 /** 외삽 시간 상한(ms) — 이보다 멀리 내다보지 않는다(≈ 60 Hz 3프레임). */
 export const PREDICT_MAX_MS = 50;
 /** 외삽 거리 상한(CSS px) — 급정지 때 넘침이 이보다 커지지 않게. */
-export const PREDICT_MAX_PX = 96;
+export const PREDICT_MAX_PX = 40;
 /** 두 표본 사이가 이보다 길면 속도를 모르는 것으로 본다(멈췄다 다시 움직임). */
 export const VELOCITY_MAX_GAP_MS = 70;
+/** 저속 데드밴드 시작 속도(CSS px/s) — 이 이하에서는 외삽하지 않아 1px 톱니 튐을 차단한다. */
+export const DEADBAND_LOW_PX_S = 150;
+/** 저속 데드밴드 포화 속도(CSS px/s) — 이 이상에서 외삽 게인 1.0 도달. */
+export const DEADBAND_HIGH_PX_S = 600;
+/** 최소제곱(OLS) 속도 추정 시간 창(ms) 및 최대 표본 수. */
+export const OLS_WINDOW_MS = 70;
+export const OLS_MAX_SAMPLES = 4;
 /** 새 표본 없이 이만큼 지나면 멈춘 것으로 보고 마지막 자리에 둔다(멈춤 표본이 늦을 때의 안전망). */
 export const STALE_AFTER_MS = 60;
 /** 표본 나이 허용 범위(ms) — 시계가 어긋나 음수·과대가 나와도 이 안으로. */
 export const SAMPLE_AGE_MAX_MS = 120;
-/** 속도 평활 비중(새 구간). 1이면 최근 구간 그대로. */
+/** 속도 평활 비중(하위 호환 상수). */
 export const VELOCITY_BLEND = 0.75;
 /** 화면 주사 간격을 모를 때(첫 프레임). */
 export const DEFAULT_FRAME_MS = 1000 / 60;
@@ -30,11 +37,13 @@ export const FRAME_MS_MAX = 1000 / 30;
 export const PRESENT_LEAD_FRAMES = 1;
 
 /**
+ * @typedef {{ x: number, y: number, t: number }} CursorSamplePoint
  * @typedef {{
  *   has: boolean, predict: boolean,
  *   x: number, y: number,
  *   t: number, at: number, arrived: number,
  *   vx: number, vy: number,
+ *   hist: CursorSamplePoint[],
  * }} CursorMotion
  *   x·y = 마지막 표본(CSS px), t = Rust 표본 시각(epoch ms), at = 단조 시계 위 표본 시각,
  *   arrived = 도착 시각(단조), vx·vy = 속도(CSS px/s). predict = 시각이 있는 표본이라 외삽할 수 있는지.
@@ -42,7 +51,7 @@ export const PRESENT_LEAD_FRAMES = 1;
 
 /** @returns {CursorMotion} */
 export function createCursorMotion() {
-  return { has: false, predict: false, x: NaN, y: NaN, t: NaN, at: NaN, arrived: NaN, vx: 0, vy: 0 };
+  return { has: false, predict: false, x: NaN, y: NaN, t: NaN, at: NaN, arrived: NaN, vx: 0, vy: 0, hist: [] };
 }
 
 /**
@@ -59,6 +68,7 @@ export function resetCursorMotion(m) {
   m.arrived = NaN;
   m.vx = 0;
   m.vy = 0;
+  m.hist = [];
   return m;
 }
 
@@ -71,71 +81,161 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/** @param {number} u */
+function smoothstep01(u) {
+  const t = clamp(u, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 /**
- * 표본 하나를 받는다. 같은 자리 표본(Rust의 멈춤 표본)이면 속도를 바로 0으로 한다.
+ * 최근 3~4개 표본의 시간 중심화 최소제곱(OLS) 선형 회귀로 속도(CSS px/s)를 추정한다.
+ * @param {CursorSamplePoint[]} hist
+ * @param {number} fallbackVx
+ * @param {number} fallbackVy
+ */
+function fitVelocityOls(hist, fallbackVx, fallbackVy) {
+  const n = hist.length;
+  if (n < 2) return { vx: fallbackVx, vy: fallbackVy };
+  let sumT = 0;
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < n; i++) {
+    sumT += hist[i].t;
+    sumX += hist[i].x;
+    sumY += hist[i].y;
+  }
+  const meanT = sumT / n;
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  let denom = 0;
+  let numX = 0;
+  let numY = 0;
+  for (let i = 0; i < n; i++) {
+    const dt = hist[i].t - meanT;
+    denom += dt * dt;
+    numX += dt * (hist[i].x - meanX);
+    numY += dt * (hist[i].y - meanY);
+  }
+  if (denom <= 1e-6) return { vx: fallbackVx, vy: fallbackVy };
+  return {
+    vx: (numX * 1000) / denom,
+    vy: (numY * 1000) / denom,
+  };
+}
+
+/**
+ * 표본 하나를 받는다. Rust가 확정한 멈춤 표본(`x === m.x && y === m.y && sampleT > m.t`)이면 속도를 바로 0으로 한다.
  * @param {CursorMotion} m
  * @param {number} x  커서 표시 자리(CSS px)
  * @param {number} y
  * @param {number | null | undefined} sampleT  Rust가 커서를 읽은 벽시계(epoch ms). 없으면 외삽하지 않는다
  * @param {number} nowMono  도착 순간 `performance.now()`
- * @param {number} wallNow  도착 순간 `Date.now()`
+ * @param {number} wallNow  도착 순간 벽시계(epoch ms)
  * @returns {CursorMotion}
  */
 export function pushCursorSample(m, x, y, sampleT, nowMono, wallNow) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return resetCursorMotion(m);
   const timed = typeof sampleT === 'number' && Number.isFinite(sampleT) && sampleT > 0;
-  const age = timed && Number.isFinite(wallNow) ? clamp(wallNow - /** @type {number} */ (sampleT), 0, SAMPLE_AGE_MAX_MS) : 0;
+  if (!timed) {
+    m.has = true;
+    m.predict = false;
+    m.x = x;
+    m.y = y;
+    m.t = NaN;
+    m.at = nowMono;
+    m.arrived = nowMono;
+    m.vx = 0;
+    m.vy = 0;
+    m.hist = [];
+    return m;
+  }
+  const tSample = /** @type {number} */ (sampleT);
+  // 같은 커서 표본 시각에 미니맵·설정만 바뀐 재전송이면 현재 움직임·속도를 훼손하지 않는다.
+  if (m.has && m.predict && x === m.x && y === m.y && tSample === m.t) {
+    return m;
+  }
+  const age = Number.isFinite(wallNow) ? clamp(wallNow - tSample, 0, SAMPLE_AGE_MAX_MS) : 0;
   let vx = 0;
   let vy = 0;
-  if (timed && m.has && m.predict) {
-    const dt = /** @type {number} */ (sampleT) - m.t;
-    if (x === m.x && y === m.y) {
-      // 멈춤 표본: 넘침 없이 그 자리
+  /** @type {CursorSamplePoint[]} */
+  let hist = Array.isArray(m.hist) ? m.hist : [];
+  if (m.has && m.predict) {
+    const dt = tSample - m.t;
+    if (x === m.x && y === m.y && dt > 0) {
+      // Rust 디바운스 확정 멈춤 표본: 즉시 속도 0으로 세운다.
+      hist = [{ x, y, t: tSample }];
     } else if (dt >= 0.5 && dt <= VELOCITY_MAX_GAP_MS) {
-      const nvx = ((x - m.x) * 1000) / dt;
-      const nvy = ((y - m.y) * 1000) / dt;
-      if (m.vx !== 0 || m.vy !== 0) {
-        vx = m.vx + (nvx - m.vx) * VELOCITY_BLEND;
-        vy = m.vy + (nvy - m.vy) * VELOCITY_BLEND;
+      const segVx = ((x - m.x) * 1000) / dt;
+      const segVy = ((y - m.y) * 1000) / dt;
+      const prevSpeedSq = m.vx * m.vx + m.vy * m.vy;
+      const segSpeedSq = segVx * segVx + segVy * segVy;
+      const dot = m.vx * segVx + m.vy * segVy;
+      if (prevSpeedSq > 0 && (dot < 0 || segSpeedSq < prevSpeedSq * 0.25)) {
+        // 방향 반전 또는 급감속: 직전 관성 히스토리를 버리고 즉시 새 구간 속도로 전환한다.
+        hist = [
+          { x: m.x, y: m.y, t: m.t },
+          { x, y, t: tSample },
+        ];
+        vx = segVx;
+        vy = segVy;
       } else {
-        vx = nvx;
-        vy = nvy;
+        if (hist.length === 0) hist.push({ x: m.x, y: m.y, t: m.t });
+        hist.push({ x, y, t: tSample });
+        while (hist.length > 2 && (hist.length > OLS_MAX_SAMPLES || tSample - hist[0].t > OLS_WINDOW_MS)) {
+          hist.shift();
+        }
+        const fit = fitVelocityOls(hist, segVx, segVy);
+        vx = fit.vx;
+        vy = fit.vy;
       }
     } else if (dt >= 0 && dt < 0.5) {
       // 시각이 거의 같은 두 표본(드묾) — 속도는 그대로 둔다
       vx = m.vx;
       vy = m.vy;
+    } else {
+      hist = [{ x, y, t: tSample }];
     }
+  } else {
+    hist = [{ x, y, t: tSample }];
   }
   m.has = true;
-  m.predict = timed;
+  m.predict = true;
   m.x = x;
   m.y = y;
-  m.t = timed ? /** @type {number} */ (sampleT) : NaN;
+  m.t = tSample;
   m.at = nowMono - age;
   m.arrived = nowMono;
   m.vx = Number.isFinite(vx) ? vx : 0;
   m.vy = Number.isFinite(vy) ? vy : 0;
+  m.hist = hist;
   return m;
 }
 
 /**
  * 지금(`nowMono`, rAF 시각) 그린 것이 `leadMs` 뒤 화면에 보일 때의 커서 자리.
- * 시각 없는 표본·멈춤·오래된 표본은 받은 자리 그대로(0 px 차이).
+ * 시각 없는 표본·멈춤·저속(≤ 150 px/s)·오래된 표본은 받은 자리 그대로(0 px 차이).
  * @param {CursorMotion} m
  * @param {number} nowMono
  * @param {number} leadMs
+ * @param {number} [frameMs]
  * @returns {{x: number, y: number} | null}
  */
-export function predictCursor(m, nowMono, leadMs) {
+export function predictCursor(m, nowMono, leadMs, frameMs = DEFAULT_FRAME_MS) {
   if (!m.has) return null;
   if (!m.predict || (m.vx === 0 && m.vy === 0) || !(nowMono - m.arrived <= STALE_AFTER_MS)) {
     return { x: m.x, y: m.y };
   }
+  const speed = Math.hypot(m.vx, m.vy);
+  const gain = smoothstep01((speed - DEADBAND_LOW_PX_S) / (DEADBAND_HIGH_PX_S - DEADBAND_LOW_PX_S));
+  if (gain <= 0) {
+    return { x: m.x, y: m.y };
+  }
   const lead = Number.isFinite(leadMs) && leadMs > 0 ? leadMs : 0;
-  const h = clamp(nowMono + lead - m.at, 0, PREDICT_MAX_MS);
-  let dx = (m.vx * h) / 1000;
-  let dy = (m.vy * h) / 1000;
+  const effFrame = Number.isFinite(frameMs) && frameMs > 0 ? frameMs : DEFAULT_FRAME_MS;
+  const maxMs = Math.min(PREDICT_MAX_MS, effFrame * 2.5);
+  const h = clamp(nowMono + lead - m.at, 0, maxMs);
+  let dx = (m.vx * gain * h) / 1000;
+  let dy = (m.vy * gain * h) / 1000;
   const d = Math.hypot(dx, dy);
   if (d > PREDICT_MAX_PX) {
     const k = PREDICT_MAX_PX / d;
@@ -146,12 +246,28 @@ export function predictCursor(m, nowMono, leadMs) {
 }
 
 /**
- * 다음 프레임에도 그릴 것이 있는지(외삽 중). 멈춤·오래됨·시각 없음이면 rAF를 멈춘다.
+ * 다음 프레임에도 그릴 것이 있는지(외삽 중). 멈춤·저속·오래됨·시각 없음이면 rAF를 멈춘다.
  * @param {CursorMotion} m
  * @param {number} nowMono
  */
 export function cursorMotionActive(m, nowMono) {
-  return m.has && m.predict && (m.vx !== 0 || m.vy !== 0) && nowMono - m.arrived <= STALE_AFTER_MS;
+  return (
+    m.has &&
+    m.predict &&
+    Math.hypot(m.vx, m.vy) > DEADBAND_LOW_PX_S &&
+    nowMono - m.arrived <= STALE_AFTER_MS
+  );
+}
+
+/**
+ * 분수 CSS px 이동으로 인한 합성 레이어 쌍선형 번짐·반짝임을 막기 위해 장치 물리 픽셀 격자에 스냅한다.
+ * @param {number} v
+ * @param {number} [dpr=1]
+ */
+export function snapToDevicePixel(v, dpr = 1) {
+  if (!Number.isFinite(v)) return v;
+  const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  return Math.round(v * scale) / scale;
 }
 
 /**

@@ -299,10 +299,10 @@ fn s15_s17_s18_resume실패_콜드복구_share_compat변경_무권한폴백_시�
     // zoom.shareCompat 변경 후 우클릭 → cold restart + compat 반영
     s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
     let Mode::Draw { session: ds2, .. } = s.mode() else { panic!() };
-    assert!(s.update_setting("zoom.shareCompat", &json!(true)).ok);
+    assert!(s.update_setting("zoom.shareCompat", &json!(false)).ok);
     return_to_zoom(&mut s, ds2, None);
     assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
-    assert!(w.magnifier.0.lock().unwrap().share_compat);
+    assert!(!w.magnifier.0.lock().unwrap().share_compat);
 
     // 2) S18: DisplayChange / Lock / show_draw 실패 정리
     s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
@@ -419,4 +419,76 @@ fn a02_transition_timed_out_통지시_메인_상태와_훅_상태를_정합한�
     s.zoom_input(ZoomInput::TransitionTimedOut { session: Some(zs2) });
     assert_eq!(w.timeline.events(), ["magnifier.cancel_transition"]);
     assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+}
+
+#[test]
+fn opt5_set_magnifier는_share_compat_반영후_prewarm하고_설정변경_되돌리기를_즉시_동기화한다() {
+    let w = FakeWorld::new();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    assert!(s.update_setting("zoom.shareCompat", &json!(false)).ok);
+    s.set_magnifier(w.magnifier_port());
+    {
+        let m = w.magnifier.0.lock().unwrap();
+        assert_eq!(m.prewarms, 1);
+        assert_eq!(m.share_compat_at_prewarm, Some(false));
+        assert!(!m.share_compat);
+    }
+
+    assert!(s.update_setting("zoom.shareCompat", &json!(true)).ok);
+    assert!(w.magnifier.0.lock().unwrap().share_compat);
+
+    assert!(s.undo().ok);
+    assert!(!w.magnifier.0.lock().unwrap().share_compat);
+
+    s.reset_all();
+    assert!(w.magnifier.0.lock().unwrap().share_compat);
+}
+
+#[test]
+fn share_compat_활성_확대중_핫스왑_1회기동이관_및_frozen_backdrop_재캡처0회를_검증한다() {
+    // 1) 활성 LiveZoom 도중 shareCompat 토글 · undo · reset_all 시 즉시 reconfigure되고 LiveZoom이 유지된다.
+    let w = FakeWorld::new();
+    w.magnifier.0.lock().unwrap().original_frame = Some(fhd_frame(0, 1920, 1080));
+    w.magnifier.0.lock().unwrap().pause_outcome = Some(PauseOutcome::FrozenBackdrop);
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+    assert!(s.update_setting("zoom.shareCompat", &json!(false)).ok);
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+    assert!(s.undo().ok);
+    assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
+    assert_eq!(w.magnifier.0.lock().unwrap().reconfigures, vec![false, true]);
+
+    // 2) FrozenBackdrop + original_frame 경로에서 ZoomDraw 진입 시 추가 screen.capture 호출 0회.
+    let before_caps = w.screen.0.lock().unwrap().captures;
+    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
+    assert!(matches!(s.mode(), Mode::Draw { zoom_linked: true, .. }));
+    assert_eq!(w.screen.0.lock().unwrap().captures, before_caps, "FrozenBackdrop은 재캡처 0회");
+
+    // 3) 기동 전용 V2 1회 이관: 구 설정(false, V2 없음) -> true 1회 승격 -> 이후 false 선택 영구 보존 -> readonly 무쓰기
+    let w_mig = FakeWorld::new();
+    w_mig.store.0.lock().unwrap().file = Some(json!({
+        "schemaVersion": 3,
+        "sections": { "settings": { "revision": 1, "data": { "values": { "zoom.shareCompat": false }, "shortcuts": {} } } }
+    }));
+    let mut sm = InkService::new(w_mig.ports(), Platform::Win, "test");
+    assert_eq!(sm.state().settings.get("zoom.shareCompat"), Some(&json!(true)));
+    assert_eq!(w_mig.store.0.lock().unwrap().writes, 1, "첫 기동 이관은 1회 디스크 저장");
+
+    assert!(sm.update_setting("zoom.shareCompat", &json!(false)).ok);
+    let sm_reloaded = InkService::new(w_mig.ports(), Platform::Win, "test");
+    assert_eq!(sm_reloaded.state().settings.get("zoom.shareCompat"), Some(&json!(false)), "이후 opt-out은 재기동 후에도 보존");
+
+    let w_ro = FakeWorld::new();
+    {
+        let mut d = w_ro.store.0.lock().unwrap();
+        d.read_only = true;
+        d.file = Some(json!({
+            "schemaVersion": 3,
+            "sections": { "settings": { "revision": 1, "data": { "values": { "zoom.shareCompat": false }, "shortcuts": {} } } }
+        }));
+    }
+    let s_ro = InkService::new(w_ro.ports(), Platform::Win, "test");
+    assert_eq!(s_ro.state().settings.get("zoom.shareCompat"), Some(&json!(true)));
+    assert_eq!(w_ro.store.0.lock().unwrap().writes, 0, "readonly 저장소는 디스크 쓰기 0");
 }

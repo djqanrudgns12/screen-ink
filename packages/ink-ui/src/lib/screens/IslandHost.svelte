@@ -70,7 +70,7 @@
 </script>
 
 <script>
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { Spring } from 'svelte/motion';
   import Island from '../components/Island.svelte';
   import { locale, syncLang } from '../i18n/index.svelte.js';
@@ -136,6 +136,9 @@
   }
   onDestroy(() => reportHitPayload(null));
   let hasMeasured = $state(false);
+  let revealCurrentMorph = $state(false);
+  /** @type {{ rxAt: number, measuredAt: number | null, logged: boolean } | null} */
+  let zoomEnterTiming = null;
   let islandHover = $state(false);
   let inDrawSession = $state(false);
   let drawPaletteExpanded = $state(false);
@@ -241,10 +244,21 @@
             resetDrawUi();
           }
         }
+        const nowMono = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (e.island?.kind === 'mode' && (e.island.variant === 'zoom' || e.island.mode === 'zoom')) {
+          if (!queue.current) {
+            zoomEnterTiming = { rxAt: nowMono, measuredAt: null, logged: false };
+          }
+        } else if (e.island?.kind === 'end') {
+          zoomEnterTiming = null;
+        }
         queue =
           e.island?.kind === 'end'
             ? clearModeIsland(queue)
             : pushIsland(queue, e.island, { now: Date.now(), reducedMotion });
+        if (!queue.current) {
+          hasMeasured = false;
+        }
       } else if (e.type === 'capture') {
         captureSession = e.view?.session ?? null;
         captureDragging = e.view?.phase === 'drag';
@@ -285,6 +299,7 @@
       const h = Math.ceil(rect.height);
       if (w <= 0 || h <= 0) return;
 
+      const firstMeasure = !hasMeasured;
       if (!hasMeasured || reducedMotion) {
         springW.set(w, { instant: true });
         springH.set(h, { instant: true });
@@ -292,6 +307,25 @@
       } else {
         springW.target = w;
         springH.target = h;
+      }
+      if (firstMeasure && zoomEnterTiming && !zoomEnterTiming.logged) {
+        const timing = zoomEnterTiming;
+        timing.measuredAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const measureMs = timing.measuredAt - timing.rxAt;
+        const done = (rafAt) => {
+          if (timing.logged) return;
+          timing.logged = true;
+          const totalMs = rafAt - timing.rxAt;
+          client.uiLog?.(
+            'debug',
+            `perf: zoom-island first measure=${measureMs.toFixed(2)}ms raf=${totalMs.toFixed(2)}ms size=${w}x${h}`,
+          );
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame((ts) => done(ts));
+        } else {
+          done(timing.measuredAt);
+        }
       }
     };
 
@@ -389,6 +423,16 @@
       ? `${current.kind}:${variant}:${current.text}:${current.chip?.label ?? ''}:${showHints ? 1 : 0}`
       : '',
   );
+  $effect.pre(() => {
+    const key = morphKey;
+    if (!key) {
+      revealCurrentMorph = false;
+      return;
+    }
+    // `{#key morphKey}` 블록 생성 순간에만 모프 reveal 여부를 스냅샷으로 고정한다.
+    // 첫 표시 시 `hasMeasured`가 false→true로 바뀌며 기존 노드에 `data-reveal`이 뒤늦게 붙는 버그를 차단한다.
+    revealCurrentMorph = untrack(() => hasMeasured && !reducedMotion);
+  });
   let contentResetKey = $derived(current?.kind === 'mode' ? 'mode' : queue.seq);
   let durationMs = $derived(
     current && current.kind !== 'mode'
@@ -566,7 +610,7 @@
           {#key morphKey}
             <div
               class="ink-island-content"
-              data-reveal={hasMeasured && !reducedMotion ? 'true' : undefined}
+              data-reveal={revealCurrentMorph ? 'true' : undefined}
             >
               {#key contentResetKey}
                 <Island

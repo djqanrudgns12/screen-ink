@@ -118,9 +118,10 @@ test('시각이 붙은 움직임은 표본 나이 + 1프레임만큼 앞으로 �
   const cursor = /** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor'));
   runFrame(2018);
   const p = translate(cursor);
-  // 표본(2011) → rAF 2018 + 표시 1프레임(16.67) = 23.67 ms 앞 = 23.67 px
+  // 표본(2011) → rAF 2018 + 표시 1프레임(16.67) = 23.67 ms 앞 = 23.67 px (장치 픽셀 스냅)
   expect(p?.y).toBe(100);
-  expect(p?.x).toBeCloseTo(116 + 7 + DEFAULT_FRAME_MS, 5);
+  const dpr = window.devicePixelRatio || 1;
+  expect(p?.x).toBe(Math.round((116 + 7 + DEFAULT_FRAME_MS) * dpr) / dpr);
   expect(frames.size, '움직이는 동안 rAF를 이어 간다').toBe(1);
 
   // 멈춤 표본: 같은 자리·새 시각 → 그 자리로 서고 rAF가 멈춘다
@@ -146,7 +147,40 @@ test('돋보기가 확대 커서를 직접 그리는 모드(맥 가운데로 따
   wall.mockReturnValue(WALL + 21);
   emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 116, y: 100 }, sampleT: WALL + 16, follow: 'smooth' } });
   runFrame(2018);
-  expect(translate(/** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor')))?.x).toBeCloseTo(116 + 7, 5);
+  const dpr = window.devicePixelRatio || 1;
+  expect(translate(/** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor')))?.x).toBe(
+    Math.round((116 + 7) * dpr) / dpr,
+  );
+});
+
+test('C2: 저속 이동(≤150 px/s)에서는 외삽하지 않고 rAF를 멈추며, DPR 픽셀 격자에 스냅된다', () => {
+  const origDpr = window.devicePixelRatio;
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1.5 });
+  const now = vi.spyOn(performance, 'now');
+  const wall = vi.spyOn(Date, 'now');
+  const WALL = 1_765_000_000_000;
+  try {
+    const { client, emit } = mockClient();
+    const { container } = render(ZoomHud, { props: { client } });
+
+    now.mockReturnValue(1000);
+    wall.mockReturnValue(WALL + 4);
+    emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 200, y: 150 }, sampleT: WALL, follow: 'pointer' } });
+    // 16 ms 후 1 px 이동 = 62.5 px/s (저속 데드밴드 이내)
+    now.mockReturnValue(1016);
+    wall.mockReturnValue(WALL + 20);
+    emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 201, y: 150.2 }, sampleT: WALL + 16, follow: 'pointer' } });
+
+    runFrame(1018);
+    const p = translate(/** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor')));
+    expect(p).toEqual({
+      x: Math.round(201 * 1.5) / 1.5,
+      y: Math.round(150.2 * 1.5) / 1.5,
+    });
+    expect(frames.size, '저속 데드밴드 구간은 불필요한 외삽 rAF를 멈춘다').toBe(0);
+  } finally {
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: origDpr });
+  }
 });
 
 test('스타일·잠금이 바뀌면 같은 차례에 배지 뒤집기를 다시 재고, 끝(null)이면 거둔다', () => {

@@ -943,7 +943,7 @@ fn update_telemetry_channel(core: &SchedulerCore, ctx: &RuntimeContext) -> &'sta
             {
                 "win-portable"
             } else {
-                "win-exe"
+                "win-nsis"
             }
         }
     }
@@ -953,7 +953,7 @@ fn record_update_action<R: Runtime>(
     app: &AppHandle<R>,
     action: &'static str,
     counts_as_activity: bool,
-    channel: &'static str,
+    update_channel: &'static str,
     error_code: Option<&'static str>,
 ) {
     let mut ev = if counts_as_activity {
@@ -962,7 +962,7 @@ fn record_update_action<R: Runtime>(
         ink_app::TelemetryEvent::passive("update_action", Some("system_ui"))
     }
     .prop("action", action)
-    .prop("channel", channel);
+    .prop("update_channel", update_channel);
     if let Some(code) = error_code {
         ev = ev.prop("error_code", code);
     }

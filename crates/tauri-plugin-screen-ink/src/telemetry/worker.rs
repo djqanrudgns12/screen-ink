@@ -1093,4 +1093,39 @@ mod tests {
         assert_eq!(tr.sent_batches.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn t22_update_action은_update_channel을_분리해_공통_channel을_보존한다() {
+        let dir = tmp_dir("t22");
+        let now = 1_796_100_000;
+        let ring = Arc::new(Mutex::new(VecDeque::new()));
+        let flag = Arc::new(AtomicBool::new(true));
+        let mut core = TelemetryWorkerCore::new(
+            WorkerConfig {
+                data_dir: dir.clone(),
+                writable: true,
+                initial_enabled: true,
+                app_version: "1.8.4".into(),
+                channel: "win-nsis".into(),
+                environment: "production".into(),
+                endpoint: "https://telemetry.ssamuniverse.com/v1/batch".into(),
+            },
+            ring,
+            flag,
+            now,
+        );
+        core.handle_event(
+            TelemetryEvent::passive("update_action", Some("system_ui"))
+                .prop("action", "popup_shown")
+                .prop("update_channel", "win-portable"),
+            now,
+        );
+        let mut tr = FakeTransport::new([]);
+        core.flush_once(&mut tr, now, true);
+        let ev = &tr.sent_batches[0][0];
+        assert_eq!(ev.event, "update_action");
+        assert_eq!(ev.properties.get("channel").and_then(Value::as_str), Some("win-nsis"));
+        assert_eq!(ev.properties.get("update_channel").and_then(Value::as_str), Some("win-portable"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

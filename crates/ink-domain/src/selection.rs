@@ -13,10 +13,30 @@ use serde::{Deserialize, Serialize};
 
 /// 진입 뒤 이만큼 움직여야 인식이 시작된다(손떨림·키 누를 때의 미세 이동).
 const FRESH_SLOP: i32 = 3;
-/// 누른 채 이만큼 움직이면 드래그.
+/// 누른 채 이만큼 움직이면 드래그(100% 배율 기준 논리 px).
 pub const DRAG_SLOP: i32 = 4;
 /// 확정한 범위의 변·귀를 잡는 거리(논리 px). 화면 쪽 커서 모양(`selectionGrip.js`)도 같은 값을 쓴다.
 pub const GRIP_LOGICAL: f64 = 6.0;
+
+/// 모니터 배율을 반영한 클릭/드래그 판정 슬롭(물리 px, JS `captureSync::dragSlopPx`와 동일).
+pub fn drag_slop_px(scale: f64) -> i32 {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    ((DRAG_SLOP as f64) * s).round().max(DRAG_SLOP as f64) as i32
+}
+
+/// 확정한 사각형 `base`를 비활성 영역 클릭 점 `p`까지 단조 확장한다(가상 화면 `bounds` 안, 절대 축소 없음).
+pub fn expand_rect_to_point(base: PhysRect, p: PhysPoint, bounds: PhysRect) -> PhysRect {
+    if bounds.is_empty() || base.is_empty() {
+        return base;
+    }
+    let px = p.x.clamp(bounds.x, bounds.right() - 1);
+    let py = p.y.clamp(bounds.y, bounds.bottom() - 1);
+    let left = base.x.min(px).max(bounds.x);
+    let top = base.y.min(py).max(bounds.y);
+    let right = base.right().max(px + 1).min(bounds.right());
+    let bottom = base.bottom().max(py + 1).min(bounds.bottom());
+    PhysRect::from_edges(left, top, right, bottom)
+}
 
 /// 확정한 범위를 손볼 때 잡은 곳(2026-11-28 사용자 요청: 안을 끌면 옮기기, 변·귀를 끌면 그쪽만 늘리기·줄이기).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,23 +494,24 @@ impl Selector {
         }
     }
 
-    /// 표시 상태 동등성 가드용 시그니처(`(rect, guides, magnet, phase)`).
-    fn display_sig(&self) -> (Option<PhysRect>, Vec<Guide>, bool, Phase) {
-        let (phase, guides_v) = match &self.state {
-            State::Hover { .. } => (Phase::Hover, Vec::new()),
-            State::Drag { anchor, cur, snap, bounds, .. } => {
-                let r = rect_between_clamped(*anchor, *cur, *bounds);
-                (Phase::Drag, guides(&r, snap).into_iter().map(|(x1, y1, x2, y2)| Guide { x1, y1, x2, y2 }).collect())
-            }
-            State::Confirmed { .. } => (Phase::Confirmed, Vec::new()),
-            State::Adjust { cur, snap, .. } => (Phase::Drag, guides(cur, snap).into_iter().map(|(x1, y1, x2, y2)| Guide { x1, y1, x2, y2 }).collect()),
+    /// 표시 상태 동등성 가드용 시그니처(`(rect, snap, magnet, phase)` — 힙 할당 0).
+    fn display_sig(&self) -> (Option<PhysRect>, SnapState, bool, Phase) {
+        let (phase, snap) = match &self.state {
+            State::Hover { .. } => (Phase::Hover, SnapState::default()),
+            State::Drag { snap, .. } | State::Adjust { snap, .. } => (Phase::Drag, *snap),
+            State::Confirmed { .. } => (Phase::Confirmed, SnapState::default()),
         };
-        (self.rect(), guides_v, self.magnet, phase)
+        (self.rect(), snap, self.magnet, phase)
     }
 
     /// 호버가 초기 정착(`fresh == false`) 상태이고 눌림 중이 아니면 true.
     pub fn is_settled_hover(&self) -> bool {
         matches!(self.state, State::Hover { fresh: false, .. }) && self.pressed.is_none()
+    }
+
+    /// 확정 상태에서 버튼 눌림 없이 유휴 중이면 true.
+    pub fn is_idle_confirmed(&self) -> bool {
+        matches!(self.state, State::Confirmed { .. }) && self.pressed.is_none()
     }
 
     /// 포인터 제스처(누름·드래그·조정)가 진행 중이면 true.
@@ -776,6 +797,16 @@ impl Selector {
         self.state = State::Hover { chain, level, window, fresh: false };
     }
 
+    fn push_rect_undo(&mut self, prev: PhysRect) {
+        if self.rect_undo_stack.last() == Some(&prev) {
+            return;
+        }
+        if self.rect_undo_stack.len() >= 16 {
+            self.rect_undo_stack.remove(0);
+        }
+        self.rect_undo_stack.push(prev);
+    }
+
     /// 확정 상태에서 직전 사각형으로 되돌린다(`Ctrl+Z`/`Cmd+Z`).
     pub fn undo_rect(&mut self) -> bool {
         let State::Confirmed { rect, picked_level } = &mut self.state else {
@@ -886,7 +917,8 @@ impl Selector {
             Button::Right => match self.state {
                 State::Hover { .. } => Effect::Cancel,
                 _ => {
-                    // 범위 다시 정하기 → 한 번 더 = 취소
+                    // 범위 다시 정하기 → 한 번 더 = 취소 (우클릭 지점 기준으로 즉시 재탐색)
+                    self.cursor = p;
                     self.pressed = None;
                     self.grip_down = None;
                     self.armed_edges = None;
@@ -903,22 +935,32 @@ impl Selector {
             return Effect::None;
         }
         let was = self.pressed.take();
-        self.grip_down = None;
+        let had_grip = self.grip_down.take().is_some();
         self.armed_edges = None;
         let alt_down = alt.unwrap_or_else(|| ctx.alt_down());
         self.magnet = self.magnet_enabled && !alt_down;
         let is_shift = shift.unwrap_or(self.shift);
         if matches!(self.state, State::Adjust { .. } | State::Drag { .. }) {
+            let adjust_base = match self.state {
+                State::Adjust { base, .. } => Some(base),
+                _ => None,
+            };
             self.cursor = p;
             self.update_active_geometry(p, false, ctx.scale_at(p), ctx.virtual_bounds());
             let r = self.rect();
             self.shift = false;
+            if let (Some(base), Some(next)) = (adjust_base, r) {
+                if next != base {
+                    self.push_rect_undo(base);
+                }
+            }
             return r.map_or(Effect::None, |r| self.confirm(r, None));
         }
         self.shift = false;
         if let (Some(down), State::Confirmed { rect: cur_rect, .. }) = (was, &self.state) {
             let cur_rect = *cur_rect;
-            let click_slop = (p.x - down.x).abs() <= DRAG_SLOP && (p.y - down.y).abs() <= DRAG_SLOP;
+            let slop = drag_slop_px(ctx.scale_at(down));
+            let click_slop = (p.x - down.x).abs() <= slop && (p.y - down.y).abs() <= slop;
             if is_shift && click_slop {
                 let (chain, _) = ctx.chain_at(p, self.elements);
                 if !chain.is_empty() {
@@ -938,15 +980,21 @@ impl Selector {
                         );
                         if let Some(merged) = u.intersect(&virt) {
                             if merged != cur_rect {
-                                if self.rect_undo_stack.len() >= 16 {
-                                    self.rect_undo_stack.remove(0);
-                                }
-                                self.rect_undo_stack.push(cur_rect);
+                                self.push_rect_undo(cur_rect);
+                                self.cursor = p;
                                 self.state = State::Confirmed { rect: merged, picked_level: None };
                                 return Effect::Redraw;
                             }
                         }
                     }
+                }
+            } else if !is_shift && !had_grip && click_slop {
+                let expanded = expand_rect_to_point(cur_rect, p, ctx.virtual_bounds());
+                if expanded != cur_rect {
+                    self.push_rect_undo(cur_rect);
+                    self.cursor = p;
+                    self.state = State::Confirmed { rect: expanded, picked_level: None };
+                    return Effect::Redraw;
                 }
             }
             return Effect::None;
@@ -977,6 +1025,13 @@ impl Selector {
     }
 
     fn on_move_with_mods(&mut self, p: PhysPoint, alt: Option<bool>, shift: Option<bool>, ctx: &mut dyn Context) -> Effect {
+        if self.is_idle_confirmed() {
+            self.cursor = p;
+            if let Some(s) = shift {
+                self.shift = s;
+            }
+            return Effect::None;
+        }
         let moved = p != self.cursor;
         let before = self.display_sig();
         self.cursor = p;
@@ -985,7 +1040,8 @@ impl Selector {
             self.shift = s;
         }
         if let Some(down) = self.pressed {
-            let far = (p.x - down.x).abs() > DRAG_SLOP || (p.y - down.y).abs() > DRAG_SLOP;
+            let slop = drag_slop_px(ctx.scale_at(down));
+            let far = (p.x - down.x).abs() > slop || (p.y - down.y).abs() > slop;
             if far && matches!(self.state, State::Confirmed { .. }) {
                 if let Some((grip, base)) = self.grip_down.take() {
                     let edges = if grip == Grip::Move {
@@ -1787,5 +1843,120 @@ mod tests {
         // 우클릭으로 Hover 복귀 시 undo 스택 비움
         s.handle(Input::Down(pt(450, 350), Button::Right), &mut c);
         assert!(!s.undo_rect());
+    }
+
+    #[test]
+    fn 비활성_영역_클릭은_9분할_단조_확장하고_내부_핸들_클릭은_불변() {
+        // 1. 순수 함수 expand_rect_to_point 9분할·경계·음수 좌표·빈 사각형 검증
+        let bounds = PhysRect::new(-1920, 0, 3840, 1080);
+        let base = PhysRect::new(400, 300, 400, 300); // [400..800) x [300..600)
+        // 내부 클릭 -> 불변
+        assert_eq!(expand_rect_to_point(base, pt(600, 450), bounds), base);
+        // 좌측 바깥(안쪽 Y=450) -> 왼쪽만 250으로 확장, 세로 [300..600) 절대 축소 안 함
+        assert_eq!(expand_rect_to_point(base, pt(250, 450), bounds), PhysRect::new(250, 300, 550, 300));
+        // 우측 바깥(안쪽 Y=450) -> 오른쪽 950 포함(951), 세로 불변
+        assert_eq!(expand_rect_to_point(base, pt(950, 450), bounds), PhysRect::new(400, 300, 551, 300));
+        // 상측 바깥(안쪽 X=550) -> 위만 150으로 확장, 가로 [400..800) 불변
+        assert_eq!(expand_rect_to_point(base, pt(550, 150), bounds), PhysRect::new(400, 150, 400, 450));
+        // 하측 바깥(안쪽 X=550) -> 아래 750 포함(751), 가로 불변
+        assert_eq!(expand_rect_to_point(base, pt(550, 750), bounds), PhysRect::new(400, 300, 400, 451));
+        // 4개 대각선 바깥 동시 확장
+        assert_eq!(expand_rect_to_point(base, pt(200, 100), bounds), PhysRect::new(200, 100, 600, 500));
+        assert_eq!(expand_rect_to_point(base, pt(950, 100), bounds), PhysRect::new(400, 100, 551, 500));
+        assert_eq!(expand_rect_to_point(base, pt(200, 750), bounds), PhysRect::new(200, 300, 600, 451));
+        assert_eq!(expand_rect_to_point(base, pt(950, 750), bounds), PhysRect::new(400, 300, 551, 451));
+        // 음수 좌표 보조 모니터 및 화면 끝 픽셀(1919, 1079) 1px 틈 없이 클램프
+        assert_eq!(expand_rect_to_point(base, pt(-500, 450), bounds), PhysRect::new(-500, 300, 1300, 300));
+        assert_eq!(expand_rect_to_point(base, pt(2500, 1500), bounds), PhysRect::new(400, 300, 1520, 780));
+        assert_eq!(expand_rect_to_point(PhysRect::default(), pt(10, 10), bounds), PhysRect::default());
+
+        // 2. Selector 통합: 내부 클릭(무변화) + 핸들 탭(무변화) + 바깥 연속 클릭 단조 확장 + 내부 이동 + Ctrl+Z 복원
+        let mut c = ctx();
+        let mut s = confirmed(&mut c); // (400, 300, 400, 300)
+        assert!(s.is_idle_confirmed());
+        // 확정 유휴 이동은 Effect::None + 커서 갱신
+        assert_eq!(s.handle(Input::Move(pt(610, 460)), &mut c), Effect::None);
+        assert_eq!(s.cursor(), pt(610, 460));
+
+        // 영역 안 클릭 -> 아무 일도 안 일어남
+        s.handle(Input::Down(pt(600, 450), Button::Left), &mut c);
+        assert_eq!(s.handle(Input::Up(pt(600, 450), Button::Left), &mut c), Effect::None);
+        assert_eq!(s.rect(), Some(R));
+
+        // 변·귀 핸들 탭 -> 아무 일도 안 일어남
+        s.handle(Input::Down(pt(803, 450), Button::Left), &mut c);
+        assert_eq!(s.handle(Input::Up(pt(803, 450), Button::Left), &mut c), Effect::None);
+        assert_eq!(s.rect(), Some(R));
+
+        // 우측 바깥 클릭 -> 가로만 확장
+        s.handle(Input::Down(pt(950, 450), Button::Left), &mut c);
+        assert_eq!(s.handle(Input::Up(pt(950, 450), Button::Left), &mut c), Effect::Redraw);
+        let r1 = PhysRect::new(400, 300, 551, 300);
+        assert_eq!(s.rect(), Some(r1));
+
+        // 이어서 상측 바깥 클릭 -> 세로만 위로 확장
+        s.handle(Input::Down(pt(550, 150), Button::Left), &mut c);
+        assert_eq!(s.handle(Input::Up(pt(550, 150), Button::Left), &mut c), Effect::Redraw);
+        let r2 = PhysRect::new(400, 150, 551, 450);
+        assert_eq!(s.rect(), Some(r2));
+
+        // 이어서 좌하 대각 클릭 -> 왼쪽·아래 동시 확장
+        s.handle(Input::Down(pt(200, 750), Button::Left), &mut c);
+        assert_eq!(s.handle(Input::Up(pt(200, 750), Button::Left), &mut c), Effect::Redraw);
+        let r3 = PhysRect::new(200, 150, 751, 601);
+        assert_eq!(s.rect(), Some(r3));
+
+        // 내부 드래그 이동도 undo 스택에 쌓이고 Ctrl+Z로 이동->좌하->상측->우측 순으로 정확히 되돌림
+        assert_eq!(drag(&mut s, &mut c, pt(500, 450), pt(540, 470)), Effect::Redraw);
+        assert_eq!(s.rect(), Some(PhysRect::new(240, 170, 751, 601)));
+        let ctrl_z = Key { key: "z".into(), code: "KeyZ".into(), ctrl: true, ..Default::default() };
+        assert_eq!(s.handle(Input::Key(ctrl_z.clone()), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), Some(r3));
+        assert_eq!(s.handle(Input::Key(ctrl_z.clone()), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), Some(r2));
+        assert_eq!(s.handle(Input::Key(ctrl_z.clone()), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), Some(r1));
+        assert_eq!(s.handle(Input::Key(ctrl_z), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), Some(R));
+
+        // 우클릭 시 우클릭 지점 기준으로 재탐색
+        assert_eq!(s.handle(Input::Down(pt(1500, 50), Button::Right), &mut c), Effect::Redraw);
+        assert_eq!(s.cursor(), pt(1500, 50));
+        assert_eq!(s.view().phase, Phase::Hover);
+    }
+
+    #[test]
+    fn 고dpi_슬롭은_논리4px을_반영해_미세_흔들림을_확장_클릭으로_처리한다() {
+        struct HiDpiCtx;
+        impl Context for HiDpiCtx {
+            fn chain_at(&mut self, _p: PhysPoint, _elements: bool) -> (Vec<Node>, Option<u64>) {
+                (vec![node(PhysRect::new(0, 0, 3840, 2160), NodeKind::Monitor)], None)
+            }
+            fn edges(&mut self, _around: PhysPoint) -> Edges { Edges::default() }
+            fn monitor_at(&self, _p: PhysPoint) -> PhysRect { PhysRect::new(0, 0, 3840, 2160) }
+            fn virtual_bounds(&self) -> PhysRect { PhysRect::new(0, 0, 3840, 2160) }
+            fn scale_at(&self, _p: PhysPoint) -> f64 { 2.0 }
+            fn history(&self) -> Vec<PhysRect> { Vec::new() }
+        }
+        assert_eq!(drag_slop_px(1.0), 4);
+        assert_eq!(drag_slop_px(1.25), 5);
+        assert_eq!(drag_slop_px(1.5), 6);
+        assert_eq!(drag_slop_px(2.0), 8);
+
+        let mut c = HiDpiCtx;
+        let mut s = Selector::new(pt(100, 100), &c).with_confirmed(PhysRect::new(400, 300, 400, 300));
+        // scale=2.0에서 6px 흔들림(3 CSS px)은 드래그가 아니라 스마트 클릭 확장으로 처리
+        s.handle(Input::Down(pt(1000, 450), Button::Left), &mut c);
+        s.handle(Input::Move(pt(1006, 450)), &mut c);
+        assert_eq!(s.view().phase, Phase::Confirmed);
+        assert_eq!(s.handle(Input::Up(pt(1006, 450), Button::Left), &mut c), Effect::Redraw);
+        assert_eq!(s.rect(), Some(PhysRect::new(400, 300, 607, 300)));
+
+        // scale=2.0에서 10px 이동(> 8px)은 새 드래그로 전환
+        s.handle(Input::Down(pt(1200, 400), Button::Left), &mut c);
+        s.handle(Input::Move(pt(1210, 410)), &mut c);
+        assert_eq!(s.view().phase, Phase::Drag);
+        s.handle(Input::Up(pt(1400, 600), Button::Left), &mut c);
+        assert_eq!(s.rect(), Some(PhysRect::new(1200, 400, 200, 200)));
     }
 }

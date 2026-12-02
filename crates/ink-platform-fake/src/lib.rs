@@ -359,6 +359,9 @@ pub struct Disk {
     pub fail_writes: bool,
     pub read_only: bool,
     pub writes: usize,
+    pub load_outcome: Option<ink_app::LoadOutcome>,
+    pub load_notice: Option<String>,
+    pub has_legacy_artifact: bool,
 }
 
 #[derive(Clone, Default)]
@@ -366,7 +369,20 @@ pub struct MemoryStore(pub Arc<Mutex<Disk>>);
 
 impl SettingsStore for MemoryStore {
     fn load(&mut self) -> Loaded {
-        Loaded { file: self.0.lock().unwrap().file.clone(), notice: None }
+        let d = self.0.lock().unwrap();
+        let outcome = d.load_outcome.unwrap_or_else(|| {
+            if d.file.is_some() {
+                ink_app::LoadOutcome::Loaded
+            } else {
+                ink_app::LoadOutcome::NotFound
+            }
+        });
+        Loaded {
+            file: d.file.clone(),
+            notice: d.load_notice.clone(),
+            outcome,
+            has_legacy_artifact: d.has_legacy_artifact || d.file.is_some(),
+        }
     }
 
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
@@ -908,6 +924,14 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.set_share_compat(compat);
     }
 
+    fn prewarm(&mut self) {
+        self.0.prewarm();
+    }
+
+    fn reconfigure_share_compat(&mut self, monitor: PhysRect, frame: ink_app::MagnifierFrame, compat: bool) -> Result<(), String> {
+        self.0.reconfigure_share_compat(monitor, frame, compat)
+    }
+
     fn needs_hud_pointer(&self, locked: bool, follow: ink_domain::zoom::FollowMode) -> bool {
         self.0.needs_hud_pointer(locked, follow)
     }
@@ -1258,6 +1282,9 @@ pub struct MagnifierLog {
     pub running: Option<(PhysRect, PhysRect, f64)>,
     pub last_frame: Option<ink_app::MagnifierFrame>,
     pub share_compat: bool,
+    pub reconfigures: Vec<bool>,
+    pub prewarms: usize,
+    pub share_compat_at_prewarm: Option<bool>,
     pub hud_pointer_on_follow: bool,
     pub starts: usize,
     pub stops: usize,
@@ -1332,6 +1359,21 @@ impl ink_app::Magnifier for FakeMagnifier {
 
     fn set_share_compat(&mut self, compat: bool) {
         self.0.lock().unwrap().share_compat = compat;
+    }
+
+    fn prewarm(&mut self) {
+        let mut m = self.0.lock().unwrap();
+        m.prewarms += 1;
+        m.share_compat_at_prewarm = Some(m.share_compat);
+    }
+
+    fn reconfigure_share_compat(&mut self, monitor: PhysRect, frame: ink_app::MagnifierFrame, compat: bool) -> Result<(), String> {
+        let mut m = self.0.lock().unwrap();
+        m.share_compat = compat;
+        m.reconfigures.push(compat);
+        m.running = Some((monitor, frame.source, frame.viewport.scale));
+        m.last_frame = Some(frame);
+        Ok(())
     }
 
     fn needs_hud_pointer(&self, locked: bool, follow: ink_domain::zoom::FollowMode) -> bool {

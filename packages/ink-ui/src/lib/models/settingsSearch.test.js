@@ -115,6 +115,10 @@ test('신규 승격·분리 메뉴(타이머·녹화·저장·글자 크기·지
   assert.equal(winShare[0]?.id, 'zoom.shareCompat');
   assert.equal(winShare[0]?.tab, 'zoom');
 
+  const macShare = searchSettings('화면 공유 호환', { platform: 'macos', lang: 'ko', translate: (k) => TR_KO[k] });
+  assert.equal(macShare[0]?.id, 'zoom.shareCompat');
+  assert.equal(macShare[0]?.tab, 'zoom');
+
   const hiddenFont = searchSettings('annotate.font', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.equal(hiddenFont.some((r) => r.id === 'annotate.font'), false);
 

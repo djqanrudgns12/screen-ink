@@ -323,11 +323,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: 'zoom.shareCompat',
     tab: 'zoom',
     tabKey: 'settings.tab.zoom',
-    platformOnly: 'windows',
     titleKo: '화면 공유 호환 모드',
     titleEn: 'Screen-share compatibility',
     matchTexts: ['화면 공유 호환 모드', 'Screen-share compatibility'],
-    keywords: ['실시간 확대', '화면 공유', '줌', '팀즈', '디스코드', '호환', 'share', 'compat'],
+    keywords: ['실시간 확대', '화면 공유', '줌', '팀즈', '디스코드', '호환', '맥', 'zoom', 'discord', 'mac', 'share', 'compat'],
   },
   {
     id: 'zoom.crispText',

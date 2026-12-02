@@ -454,6 +454,10 @@ const CAPTURE_OVERLAY_SVELTE = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), '../screens/CaptureOverlay.svelte'),
   'utf8',
 );
+const TOKENS_CSS = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../tokens.css'),
+  'utf8',
+);
 
 test('결함 A: 범위 고르기 중에는 중복 하단 안내 알약을 띄우지 않고 확정 뒤에만 섬·툴바를 피해 배치한다', () => {
   // 고르기(hover/drag) 단계는 섬 자체가 안내이므로 아래쪽 알약이 뜨면 안 됨(모니터 전체 강조로 섬이 아래로 내려와도 겹침 0)
@@ -571,4 +575,12 @@ test('사용자 지정 선택 크기 배지가 뷰포트 네 모서리에서 잘
   const full = computeCustomBadgePosition({ x: 1240, y: 0, w: 100, h: 800 }, vp, '1920 × 1080');
   assert.ok(full.x <= vp.w - 8 && full.x >= 8);
   assert.ok(full.y <= vp.h - 24 - 8 && full.y >= 8);
+});
+
+test('비활성 영역 커서 소실 방지: 고대비 RGBA SVG 커서 토큰(--ink-cursor-crosshair)이 유효하게 적용된다', () => {
+  const tokenMatch = TOKENS_CSS.match(/--ink-cursor-crosshair:\s*url\("([^"]+)"\)\s*12\s+12,\s*crosshair;/);
+  assert.ok(tokenMatch, 'tokens.css에 --ink-cursor-crosshair 12 12, crosshair 정의가 있어야 한다');
+  assert.ok(tokenMatch[1].startsWith('data:image/svg+xml,'));
+  assert.equal(tokenMatch[1].includes('#'), false, 'data URI 내부 #은 %23으로 이스케이프되어야 한다');
+  assert.match(CAPTURE_OVERLAY_SVELTE, /--ink-cursor-crosshair/);
 });

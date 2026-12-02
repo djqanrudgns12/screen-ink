@@ -10,6 +10,16 @@ export const SPAN_PAD_LOGICAL = 120;
 export const FAST_STEP_LOGICAL = 36;
 
 /**
+ * 모니터 배율을 반영한 클릭/드래그 판정 슬롭(물리 px, Rust `selection::drag_slop_px`와 동일).
+ * @param {number} scale
+ * @returns {number}
+ */
+export function dragSlopPx(scale) {
+  const s = typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return Math.max(DRAG_SLOP, Math.round(DRAG_SLOP * s));
+}
+
+/**
  * 정렬된 정수 목록 `sorted`에서 `v`와 가장 가까운 값(`|x - v| <= within`)을 찾는다.
  * 거리가 같으면 더 작은(왼쪽/위쪽) 값을 고른다(Rust `magnet::nearest`와 동일).
  * @param {number[]} sorted
@@ -504,12 +514,22 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   let unackedSamples = [];
   /** @type {Map<number, number>} */
   const sentTimeBySeq = new Map();
+  /** @param {number} seq @param {number} ts */
+  function recordSentTime(seq, ts) {
+    sentTimeBySeq.set(seq, ts);
+    if (sentTimeBySeq.size > 256) {
+      const oldest = sentTimeBySeq.keys().next().value;
+      if (oldest !== undefined) sentTimeBySeq.delete(oldest);
+    }
+  }
   let ipcChain = Promise.resolve();
   let metrics = createSyncMetricsCollector();
 
   /** @type {{
    *   gestureId: number,
    *   downSeq: number,
+   *   released: boolean,
+   *   upSeq: number,
    *   mode: 'armed' | 'drag' | 'adjust',
    *   grip: any,
    *   down: { x: number, y: number },
@@ -546,7 +566,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
     inFlight = true;
     metrics.incBatch();
     // 비제스처 호버 이동에서는 gestureId를 비워 타 모니터 제스처 후 순번 역전 드롭을 방지한다.
-    const gid = active?.gestureId;
+    const gid = active && !active.released ? active.gestureId : undefined;
     const sess = session;
     const payload = {
       type: 'moveBatch',
@@ -587,7 +607,8 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
     if (!g) return;
     const useMagnet = magnetEnabled && !alt;
     if (g.mode === 'armed') {
-      const far = Math.abs(p.x - g.down.x) > DRAG_SLOP || Math.abs(p.y - g.down.y) > DRAG_SLOP;
+      const slop = dragSlopPx(scaleAt(monitors, g.down));
+      const far = Math.abs(p.x - g.down.x) > slop || Math.abs(p.y - g.down.y) > slop;
       if (!far) return;
       if (g.grip && g.base) {
         g.mode = 'adjust';
@@ -709,11 +730,15 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
     },
 
     get activeGestureId() {
-      return active?.gestureId ?? 0;
+      return active && !active.released ? active.gestureId : 0;
     },
 
     get activeGrip() {
-      return active?.grip ?? null;
+      return active && !active.released ? active.grip : null;
+    },
+
+    get isPendingRelease() {
+      return Boolean(active && active.released);
     },
 
     get metrics() {
@@ -726,12 +751,17 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       altDown = Boolean(alt);
       shiftDown = Boolean(shift);
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
+      recordSentTime(seq, nowMs());
       if (button === 0 && allowLocalDrag) {
         gestureSeq += 1;
-        const confirmed = serverView?.phase === 'confirmed' && serverView?.rect;
+        const confirmedRect =
+          serverView?.phase === 'confirmed' && serverView?.rect
+            ? serverView.rect
+            : active?.released && active.localView?.rect
+              ? active.localView.rect
+              : null;
         const monScale = scaleAt(monitors, p);
-        const grip = confirmed ? gripAt(serverView.rect, p, Math.round(GRIP_LOGICAL * monScale)) : null;
+        const grip = confirmedRect ? gripAt(confirmedRect, p, Math.round(GRIP_LOGICAL * monScale)) : null;
         const edges =
           grip?.kind === 'move'
             ? { xs: [], ys: [], rects: [] }
@@ -745,11 +775,13 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         active = {
           gestureId: gestureSeq,
           downSeq: seq,
+          released: false,
+          upSeq: 0,
           mode: 'armed',
           grip,
           down: { x: p.x, y: p.y },
           anchor: grip ? null : { x: p.x, y: p.y },
-          base: grip ? { ...serverView.rect } : null,
+          base: grip && confirmedRect ? { ...confirmedRect } : null,
           from: grip ? { x: p.x, y: p.y } : null,
           edges,
           snapState: { x: null, y: null },
@@ -800,7 +832,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
           continue;
         }
         const seq = ++nextSeq;
-        sentTimeBySeq.set(seq, now);
+        recordSentTime(seq, now);
         const item = { x: s.x, y: s.y, alt: altDown, shift: sShift, seq, sentAt: now };
         queuedMoves.push(item);
 
@@ -811,7 +843,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
           extrapolatingPaused = false;
         }
 
-        if (active) {
+        if (active && !active.released) {
           unackedSamples.push(item);
           if (inside) {
             stepGestureSample(s, altDown, sShift, active, true);
@@ -828,13 +860,14 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       if (next === altDown) return;
       altDown = next;
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
-      if (active && (active.mode === 'drag' || active.mode === 'adjust') && active.cur && !extrapolatingPaused) {
+      recordSentTime(seq, nowMs());
+      const hasLive = Boolean(active && !active.released);
+      if (hasLive && active && (active.mode === 'drag' || active.mode === 'adjust') && active.cur && !extrapolatingPaused) {
         const pt = unackedSamples[unackedSamples.length - 1] ?? active.cur;
         unackedSamples.push({ x: pt.x, y: pt.y, alt: altDown, shift: shiftDown, seq, sentAt: nowMs() });
         stepGestureSample(pt, altDown, shiftDown, active, false);
       }
-      void enqueueRpc({ type: 'alt', down: altDown, seq, gestureId: active?.gestureId });
+      void enqueueRpc({ type: 'alt', down: altDown, seq, gestureId: hasLive ? active?.gestureId : undefined });
     },
 
     /** @param {boolean} down */
@@ -844,13 +877,14 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       if (next === shiftDown) return;
       shiftDown = next;
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
-      if (active && (active.mode === 'drag' || active.mode === 'adjust') && active.cur && !extrapolatingPaused) {
+      recordSentTime(seq, nowMs());
+      const hasLive = Boolean(active && !active.released);
+      if (hasLive && active && (active.mode === 'drag' || active.mode === 'adjust') && active.cur && !extrapolatingPaused) {
         const pt = unackedSamples[unackedSamples.length - 1] ?? active.cur;
         unackedSamples.push({ x: pt.x, y: pt.y, alt: altDown, shift: shiftDown, seq, sentAt: nowMs() });
         stepGestureSample(pt, altDown, shiftDown, active, false);
       }
-      void enqueueRpc({ type: 'shift', down: shiftDown, seq, gestureId: active?.gestureId });
+      void enqueueRpc({ type: 'shift', down: shiftDown, seq, gestureId: hasLive ? active?.gestureId : undefined });
     },
 
     /** @param {{ x: number, y: number }} p @param {0 | 2} button @param {boolean} [alt=altDown] @param {boolean} [shift=shiftDown] */
@@ -859,7 +893,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       altDown = Boolean(alt);
       shiftDown = Boolean(shift);
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
+      recordSentTime(seq, nowMs());
       const tailMoves = queuedMoves.splice(0, queuedMoves.length).map((s) => ({
         x: s.x,
         y: s.y,
@@ -867,13 +901,22 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         shift: s.shift,
         seq: s.seq,
       }));
-      const gid = active?.gestureId;
-      if (button === 0 && active) {
-        if ((active.mode === 'drag' || active.mode === 'adjust') && ownerMonitor && isPhysicalPointInMonitor(p.x, p.y, ownerMonitor)) {
-          stepGestureSample(p, altDown, shiftDown, active, false);
+      const gid = active && !active.released ? active.gestureId : undefined;
+      if (button === 0 && active && !active.released) {
+        if (active.mode === 'armed') {
+          // 클릭(슬롭 이내)은 버튼 해제 즉시 제스처를 종료해 후속 이동이 좀비 드래그로 승격되지 않게 한다.
+          active = null;
+          unackedSamples = [];
+          extrapolatingPaused = false;
+        } else {
+          if (ownerMonitor && isPhysicalPointInMonitor(p.x, p.y, ownerMonitor)) {
+            stepGestureSample(p, altDown, shiftDown, active, false);
+          }
+          // 드래그·조정은 권위 confirmed가 올 때까지 localView만 동결 유지하고 추가 이동/부활을 차단한다.
+          active.released = true;
+          active.upSeq = seq;
+          unackedSamples = [];
         }
-        // 확정 후 Rust 응답이 곧바로 대체하므로, localView는 잠시 유지하되 권위 confirmed를 기다린다.
-        unackedSamples = [];
       }
       void enqueueRpc({
         type: 'gestureUp',
@@ -893,7 +936,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       queuedMoves = [];
       unackedSamples = [];
       extrapolatingPaused = false;
-      if (!active) return;
+      if (!active || active.released) return;
       const gid = active.gestureId;
       active = null;
       void enqueueRpc({ type: 'cancelGesture', gestureId: gid });
@@ -916,56 +959,32 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       if (typeof ctx.gestureId === 'number') {
         gestureSeq = Math.max(gestureSeq, ctx.gestureId);
       }
-      if (active && ctx.gestureId < active.gestureId) {
+      // 이미 종료·해제된 클릭/드래그 뒤에 지연 도착한 제스처 문맥은 부활시키지 않는다.
+      if (!active || active.released) return;
+      if (ctx.gestureId < active.gestureId) {
         metrics.incStale();
         return;
       }
-      if (!active || (ctx.gestureId > active.gestureId && active.authorityConfirmed)) {
-        active = {
-          gestureId: ctx.gestureId,
-          downSeq: typeof ctx.baseSeq === 'number' ? ctx.baseSeq : 0,
-          mode: ctx.mode,
-          grip: ctx.grip ?? null,
-          down: ctx.down,
-          anchor: ctx.anchor ?? null,
-          base: ctx.base ?? null,
-          from: ctx.from ?? null,
-          edges: ctx.edges ?? { xs: [], ys: [], rects: [] },
-          snapState: { ...(ctx.snapState ?? { x: null, y: null }) },
-          lastRaw: null,
-          fastStreak: 0,
-          cur: null,
-          localView: null,
-          authorityConfirmed: true,
-          serverSnapState: { ...(ctx.snapState ?? { x: null, y: null }) },
-          serverLastRaw: null,
-          serverFastStreak: 0,
-          serverAlt: altDown,
-        };
-      } else {
-        const promoted = ctx.gestureId > active.gestureId;
-        active.gestureId = ctx.gestureId;
-        active.mode = ctx.mode === 'armed' ? 'armed' : ctx.mode;
-        active.edges = ctx.edges ?? active.edges;
-        if (ctx.grip !== undefined) active.grip = ctx.grip;
-        if (ctx.anchor) active.anchor = ctx.anchor;
-        if (ctx.base) active.base = ctx.base;
-        if (ctx.from) active.from = ctx.from;
-        active.serverSnapState = { ...(ctx.snapState ?? { x: null, y: null }) };
-        active.authorityConfirmed = true;
-        const baseSeq = typeof ctx.baseSeq === 'number' ? ctx.baseSeq : 0;
-        unackedSamples = unackedSamples.filter((s) => s.seq > baseSeq);
-        if (promoted && unackedSamples.length > 0) {
-          for (const s of unackedSamples) {
-            if (!queuedMoves.some((q) => q.seq === s.seq)) queuedMoves.push(s);
-          }
-          flushPendingBatchIfReady();
-        }
-      }
+      const promoted = ctx.gestureId > active.gestureId;
+      active.gestureId = ctx.gestureId;
+      active.mode = ctx.mode === 'armed' ? 'armed' : ctx.mode;
+      active.edges = ctx.edges ?? active.edges;
+      if (ctx.grip !== undefined) active.grip = ctx.grip;
+      if (ctx.anchor) active.anchor = ctx.anchor;
+      if (ctx.base) active.base = ctx.base;
+      if (ctx.from) active.from = ctx.from;
+      active.serverSnapState = { ...(ctx.snapState ?? { x: null, y: null }) };
+      active.authorityConfirmed = true;
       if (ctx.virtualBounds) virtualBounds = ctx.virtualBounds;
 
       const baseSeq = typeof ctx.baseSeq === 'number' ? ctx.baseSeq : 0;
       unackedSamples = unackedSamples.filter((s) => s.seq > baseSeq);
+      if (promoted && unackedSamples.length > 0) {
+        for (const s of unackedSamples) {
+          if (!queuedMoves.some((q) => q.seq === s.seq)) queuedMoves.push(s);
+        }
+        flushPendingBatchIfReady();
+      }
       if (unackedSamples.length > 0 && !extrapolatingPaused) {
         active.snapState = { ...active.serverSnapState };
         active.lastRaw = active.serverLastRaw ? { ...active.serverLastRaw } : null;
@@ -1026,6 +1045,18 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         this.onServerGesture(view.gesture);
       }
 
+      if (active && active.released) {
+        const sameOrUnknownGesture = vGid === null || vGid === active.gestureId;
+        if (view.phase === 'drag' && sameOrUnknownGesture && (vSeq === null || vSeq < active.upSeq)) {
+          // 버튼 해제 직후 도착한 같은 제스처의 이전 중간 drag 뷰는 무시해 최종 사각형 역행과 serverView 오염을 막는다.
+          return { applied: false, visualChanged: false };
+        }
+        serverView = view;
+        active = null;
+        unackedSamples = [];
+        extrapolatingPaused = false;
+        return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };
+      }
       serverView = view;
       if (active && vSeq !== null && vSeq < active.downSeq) {
         return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };

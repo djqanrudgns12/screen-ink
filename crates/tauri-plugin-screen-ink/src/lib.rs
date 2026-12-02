@@ -234,7 +234,7 @@ pub fn global_shortcut<R: Runtime>() -> TauriPlugin<R> {
 pub fn install<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .plugin(global_shortcut())
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .plugin(tauri_plugin_dialog::init())
         .plugin(init())
 }
@@ -423,7 +423,18 @@ mod tests {
             "plugin.window.recFrame",
             "plugin.window.settings",
             "plugin.window.wizard",
+            "plugin.wizard.webviewErrorTitle",
+            "plugin.wizard.webviewErrorBody",
             "plugin.window.zoomHud",
+            "island.onboarding.openBtn",
+            "island.onboarding.exhausted",
+            "island.onboarding.exhaustedDetail",
+            "island.onboarding.readonlyDetail",
+            "island.onboarding.legacyNudge",
+            "island.onboarding.legacyNudgeDetail",
+            "island.onboarding.autostartDeferred",
+            "island.onboarding.autostartDeferredDetail",
+            "store.notice.ioLocked",
         ];
         for key in keys {
             let ko = tr_for(Lang::Ko, key);

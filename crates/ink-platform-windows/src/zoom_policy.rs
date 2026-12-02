@@ -44,6 +44,12 @@ pub fn needs_hud_pointer_for(active: WinZoomBackend, locked: bool, follow: Follo
     active != WinZoomBackend::None && !locked && follow != FollowMode::Pointer
 }
 
+/// `ink-zoom-hud`를 `WDA_NONE`(공유 허용)으로 열어도 무한 거울·이중 HUD가 없는지 판정한다.
+/// 오직 `(share_compat=true, active=Win, filter_applied=true)` 단일 케이스에서만 `true`.
+pub const fn hud_capturable_for(share_compat: bool, active: WinZoomBackend, filter_applied: bool) -> bool {
+    share_compat && matches!(active, WinZoomBackend::Win) && filter_applied
+}
+
 /// DXGI `AcquireNextFrame`의 `LastPresentTime`(QPC 단위)이 재개 기준 시각(`min_qpc`) 이후 새 프레임인지 판정한다.
 pub fn dxgi_frame_is_fresh(last_present_time: i64, min_qpc: i64) -> bool {
     last_present_time > 0 && last_present_time >= min_qpc
@@ -254,5 +260,21 @@ mod tests {
         let mid = hdr_scrgb_to_srgb_u8(1.0, 1.0, 1.0);
         let hi = hdr_scrgb_to_srgb_u8(4.0, 4.0, 4.0);
         assert!(low[0] < mid[0] && mid[0] < hi[0] && hi[0] < 255);
+    }
+
+    #[test]
+    fn hud_공유_허용_정책은_win백엔드_호환모드_필터성공일때만_true다() {
+        for compat in [false, true] {
+            for active in [WinZoomBackend::None, WinZoomBackend::Wgc, WinZoomBackend::Dxgi, WinZoomBackend::Win] {
+                for filter_applied in [false, true] {
+                    let expected = compat && active == WinZoomBackend::Win && filter_applied;
+                    assert_eq!(
+                        hud_capturable_for(compat, active, filter_applied),
+                        expected,
+                        "compat={compat}, active={active:?}, filter={filter_applied}"
+                    );
+                }
+            }
+        }
     }
 }

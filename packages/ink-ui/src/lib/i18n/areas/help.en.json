@@ -84,6 +84,7 @@
   "help.zoom.t1": "Hold Shift while scrolling to pass scroll events through to the app below",
   "help.zoom.t2": "Watch the corner minimap to see where you are on the monitor",
   "help.zoom.t3": "Press Esc to return cleanly to 1× view",
+  "help.zoom.t4": "Screen-share compatibility is on by default so magnification and cursor are shared in full-display screen shares",
   "help.record.title": "Screen recording",
   "help.record.summary": "Record a selected region or window smoothly as video",
   "help.record.d1": "Pick region",

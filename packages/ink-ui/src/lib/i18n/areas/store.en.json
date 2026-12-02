@@ -1,5 +1,6 @@
 {
   "store.notice.recoveredBackup": "Settings corrupted · restored backup",
+  "store.notice.ioLocked": "Settings file is locked by another program · opened read-only",
   "store.notice.reset": "Settings corrupted · reset to defaults",
   "store.notice.resetKeptBroken": "Settings corrupted · reset to defaults",
   "store.storage.installed": "Installed",

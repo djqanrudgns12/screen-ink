@@ -61,7 +61,7 @@
   let crispText = $derived(Boolean(settings['zoom.crispText'] ?? true));
   let cursorStyle = $derived(String(settings['zoom.cursorStyle'] ?? 'brackets'));
   let minimap = $derived(Boolean(settings['zoom.minimap'] ?? true));
-  let shareCompat = $derived(Boolean(settings['zoom.shareCompat'] ?? false));
+  let shareCompat = $derived(Boolean(settings['zoom.shareCompat'] ?? true));
   let rawZoomKey = $derived(shortcuts.find((s) => s.id === 'zoom')?.combo || '');
   let zoomKey = $derived(rawZoomKey ? formatComboReadable(rawZoomKey, platform) : '');
   let calloutSubParts = $derived(parseInlineKbd(t('page.zoom.calloutSub')));
@@ -121,7 +121,7 @@
     <Row
       settingId="zoom.crispText"
       label={t('page.zoom.crispText')}
-      sub={t(crispText ? 'page.zoom.crispTextSub.crisp' : 'page.zoom.crispTextSub.standard')}
+      sub={t(platform === 'windows' && shareCompat ? 'page.zoom.crispTextSub.shareCompat' : crispText ? 'page.zoom.crispTextSub.crisp' : 'page.zoom.crispTextSub.standard')}
     >
       <Switch
         checked={crispText}
@@ -189,21 +189,18 @@
       />
     </Row>
 
-    {#if platform === 'windows'}
-      <Row
-        settingId="zoom.shareCompat"
+    <Row
+      settingId="zoom.shareCompat"
+      label={t('page.draw.zoomShareCompat')}
+      sub={t('page.draw.zoomShareCompatSub')}
+    >
+      <Switch
+        checked={shareCompat}
         label={t('page.draw.zoomShareCompat')}
-        sub={t('page.draw.zoomShareCompatSub')}
-        badge={t('general.topmost.tag')}
-      >
-        <Switch
-          checked={shareCompat}
-          label={t('page.draw.zoomShareCompat')}
-          disabled={readonly}
-          onCheckedChange={(v) => setSetting('zoom.shareCompat', v)}
-        />
-      </Row>
-    {/if}
+        disabled={readonly}
+        onCheckedChange={(v) => setSetting('zoom.shareCompat', v)}
+      />
+    </Row>
   </Group>
 
   <div class="ink-zoom-callout">

@@ -1,6 +1,6 @@
 //! 실시간 확대(단계 5, Alt+2): 진입 → 틱(따라가기) → 휠·확대 안 키 → 끝. 캡처와 전환·시스템 사건·실패.
 
-use ink_app::{HotkeyOutcome, InkService, IslandKind, Magnifier, MagnifierFrame, SystemEvent, ZoomInput};
+use ink_app::{HotkeyOutcome, InkService, IslandKind, IslandStage, Magnifier, MagnifierFrame, SystemEvent, ZoomInput};
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::mode::Mode;
 use ink_domain::shortcuts::Platform;
@@ -355,10 +355,11 @@ fn 가운데로_따라가기는_부드럽고_죽은_영역에서는_멈추고_�
     assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
     assert_eq!(w.magnifier.0.lock().unwrap().updates.len(), updates_before + 1);
     let n = sent();
-    // 멈춘 첫 틱은 같은 자리·새 시각의 '멈춤 표본' 한 번(HUD 지연 보상 속도를 0으로), 그 뒤로는 보내지 않는다.
+    // 멈춘 1틱은 디바운스(max(2틱, 25ms))로 유예, 2틱(33ms)째에 멈춤 표본 1회 발행 후에는 보내지 않는다.
     assert!(s.tick_zoom_with(DT));
-    assert_eq!(sent(), n + 1, "멈춘 첫 틱에 멈춤 표본 1회");
+    assert_eq!(sent(), n, "1틱 미동에서는 멈춤 표본을 유예");
     assert!(s.tick_zoom_with(DT));
+    assert_eq!(sent(), n + 1, "2틱·25ms 이상 정지 시 멈춤 표본 1회");
     assert!(s.tick_zoom_with(DT));
     assert_eq!(sent(), n + 1, "바뀐 것이 없으면 HUD에 다시 보내지 않는다");
 
@@ -519,6 +520,49 @@ fn 돋보기를_못_띄우면_문제_섬이고_모드와_키는_그대로() {
     sec.on_hotkey("zoom");
     assert_eq!(sec.mode(), Mode::Idle);
     assert_eq!(w3.magnifier.0.lock().unwrap().starts, 0);
+}
+
+#[test]
+fn c3_확대_준비_섬_실패_롤백과_성공_페이로드_일치() {
+    // 1. start_frame 실패 시 [Prepare(zoom) -> CancelPrepare(End) -> Commit(Problem)] 순으로 발행
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    w.magnifier.0.lock().unwrap().fail_start = Some("MagInitialize failed".into());
+    s.on_hotkey("zoom");
+    assert_eq!(s.mode(), Mode::Idle);
+    let seq: Vec<_> = w
+        .notifier
+        .0
+        .lock()
+        .unwrap()
+        .islands
+        .iter()
+        .map(|ev| (ev.kind, ev.stage, ev.variant.clone(), ev.monitor_id))
+        .collect();
+    assert_eq!(
+        seq,
+        vec![
+            (IslandKind::Mode, IslandStage::Prepare, Some("zoom".into()), Some(0)),
+            (IslandKind::End, IslandStage::CancelPrepare, None, None),
+            (IslandKind::Problem, IslandStage::Commit, None, None),
+        ]
+    );
+
+    // 2. start_frame 성공 시 Prepare와 Commit의 직렬화 JSON(stage는 serde(skip))과 필드 일치
+    let w_ok = FakeWorld::new();
+    let mut s_ok = service(&w_ok);
+    s_ok.on_hotkey("zoom");
+    let islands = w_ok.notifier.0.lock().unwrap().islands.clone();
+    assert_eq!(islands.len(), 2);
+    assert_eq!(islands[0].stage, IslandStage::Prepare);
+    assert_eq!(islands[1].stage, IslandStage::Commit);
+    assert_eq!(islands[0].monitor_id, Some(0));
+    assert_eq!(islands[0].monitor_id, islands[1].monitor_id);
+    assert_eq!(
+        serde_json::to_value(&islands[0]).unwrap(),
+        serde_json::to_value(&islands[1]).unwrap(),
+        "Prepare와 Commit의 프런트엔드 JSON 페이로드는 완전히 같아야 한다"
+    );
 }
 
 #[test]
@@ -912,10 +956,12 @@ fn 확대_hud_표본은_커서를_읽은_시각과_따라가기_모드를_싣고
         let c = hud.cursor_css.unwrap();
         assert_eq!((c.x, c.y), ((400 + i * 7) as f64, (300 + i * 3) as f64));
     }
-    // 멈춤: 첫 틱에 같은 자리 표본 1회, 그 뒤 0회
+    // 멈춤: 1틱 정지에서는 즉시 멈춤 표본을 쏘지 않고(저속 톱니 방지), max(2틱, 25ms) 충족 시 1회 발행 후 0회
     let n = sent();
     assert!(s.tick_zoom_with(DT));
-    assert_eq!(sent(), n + 1);
+    assert_eq!(sent(), n, "1틱 미동으로는 멈춤 표본을 보내지 않는다");
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(sent(), n + 1, "2틱 및 33ms>=25ms 충족 시 멈춤 표본 1회 발행");
     let stop = w.last_zoom().flatten().unwrap();
     assert_eq!(stop.cursor_css.map(|c| (c.x, c.y)), Some((435.0, 315.0)), "멈춤 표본은 마지막 자리 그대로");
     assert!(stop.sample_t >= last_t);
@@ -929,6 +975,49 @@ fn 확대_hud_표본은_커서를_읽은_시각과_따라가기_모드를_싣고
     cursor(&w, 900, 500);
     assert!(s.tick_zoom_with(DT));
     assert_eq!(w.last_zoom().flatten().unwrap().follow, ink_domain::zoom::FollowMode::Smooth);
+}
+
+#[test]
+fn c2_240hz_멈춤_디바운스와_미니맵_격자_양자화_정착() {
+    let w = FakeWorld::new();
+    cursor(&w, 500, 300);
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    settle(&mut s);
+
+    // 240 Hz 환경(dt ≈ 4.17 ms)에서 커서가 1회 이동한 뒤 2틱(8.3 ms < 25 ms) 동안 멈춰도 멈춤 표본을 쏘지 않는다.
+    let dt_240 = 1.0 / 240.0;
+    cursor(&w, 510, 300);
+    assert!(s.tick_zoom_with(dt_240));
+    let after_move = w.notifier.0.lock().unwrap().zooms.len();
+
+    for _ in 0..5 {
+        assert!(s.tick_zoom_with(dt_240)); // 5 * 4.17ms = 20.8 ms < 25 ms
+    }
+    assert_eq!(w.notifier.0.lock().unwrap().zooms.len(), after_move, "240Hz 25ms 미만 정지에서는 멈춤 표본 미발행");
+
+    // 누적 정지가 25 ms를 넘는 틱에서 정확히 1회 멈춤 표본 발행
+    assert!(s.tick_zoom_with(dt_240)); // 6 * 4.17ms ≈ 25.0 ms
+    assert_eq!(w.notifier.0.lock().unwrap().zooms.len(), after_move + 1);
+    for _ in 0..10 {
+        assert!(s.tick_zoom_with(dt_240));
+    }
+    assert_eq!(w.notifier.0.lock().unwrap().zooms.len(), after_move + 1, "멈춤 확정 후 추가 틱 IPC 0회");
+
+    // MiniMap 격자 내 미세 뷰포트 변화 억제 + 정착 시 정확한 최종 viewport 1회 보장
+    s.update_setting("zoom.follow", &json!("smooth"));
+    s.update_setting("zoom.minimap", &json!(true));
+    cursor(&w, 700, 400);
+    assert!(s.tick_zoom_with(DT));
+    // Smooth 수렴까지 틱 실행 후 마지막 발행된 HUD의 viewport가 service view.viewport와 정확히 일치해야 함
+    settle(&mut s);
+    for _ in 0..3 {
+        assert!(s.tick_zoom_with(DT));
+    }
+    let last_hud = w.last_zoom().flatten().expect("HUD");
+    let final_vp = ink_domain::zoom::viewport(&s.zoom_view().unwrap());
+    assert!((last_hud.viewport.x - final_vp.x).abs() < 1e-12);
+    assert!((last_hud.viewport.y - final_vp.y).abs() < 1e-12);
 }
 
 /// 틱에서 HUD 발신이 돋보기 갱신보다 먼저인지 잰다: 갱신을 받는 순간까지 HUD가 몇 번 나갔는지 적는다.

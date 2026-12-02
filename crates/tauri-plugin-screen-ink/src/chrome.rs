@@ -17,6 +17,10 @@ const POPOVER_BG_DARK: Color = Color(22, 23, 26, 255); // #16171A
 const UPDATE_BG_LIGHT: Color = Color(252, 252, 251, 255); // #FCFCFB
 #[cfg(windows)]
 const UPDATE_BG_DARK: Color = Color(24, 25, 30, 255); // #18191E
+#[cfg(windows)]
+const WIZARD_BG_LIGHT: Color = Color(243, 242, 237, 255); // #F3F2ED
+#[cfg(windows)]
+const WIZARD_BG_DARK: Color = Color(20, 21, 25, 255); // #141519
 
 /// 사용자 테마 문자열(`"system"` | `"light"` | `"dark"`)을 실제 다크 여부로 해석한다.
 pub fn resolve_dark(theme_pref: &str) -> bool {
@@ -75,6 +79,37 @@ pub fn apply_class_a<R: Runtime>(w: &WebviewWindow<R>, is_popover: bool, dark: b
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = (w, is_popover, dark);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn wizard_bg(dark: bool) -> Color {
+    if dark {
+        WIZARD_BG_DARK
+    } else {
+        WIZARD_BG_LIGHT
+    }
+}
+
+/// 시작 마법사 창(`ink-wizard`)에 테마별 OS 라운드·그림자·배경을 적용한다.
+pub fn apply_wizard_chrome<R: Runtime>(w: &WebviewWindow<R>, dark: bool) {
+    #[cfg(windows)]
+    {
+        if let Ok(h) = w.hwnd() {
+            ink_platform_windows::chrome::apply_native_chrome(h.0 as isize, dark, false);
+        }
+        let _ = w.set_background_color(Some(wizard_bg(dark)));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let radius = if dark { 18.0 } else { 12.0 };
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::configure_native_chrome(ns, radius);
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (w, dark);
     }
 }
 
@@ -142,11 +177,20 @@ pub fn sync_class_a_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
             if let Ok(h) = w.hwnd() {
                 ink_platform_windows::chrome::sync_native_chrome_theme(h.0 as isize, dark);
             }
-            let _ = w.set_background_color(Some(class_a_bg(is_popover, dark)));
+            let bg = if label == crate::WIZARD {
+                wizard_bg(dark)
+            } else {
+                class_a_bg(is_popover, dark)
+            };
+            let _ = w.set_background_color(Some(bg));
         }
         #[cfg(target_os = "macos")]
         {
-            apply_class_a(&w, is_popover, dark);
+            if label == crate::WIZARD {
+                apply_wizard_chrome(&w, dark);
+            } else {
+                apply_class_a(&w, is_popover, dark);
+            }
         }
         #[cfg(all(not(windows), not(target_os = "macos")))]
         {

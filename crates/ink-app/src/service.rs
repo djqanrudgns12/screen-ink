@@ -4,12 +4,12 @@
 //! 카탈로그로 추정한 다른 앱 겹침(Snipaste 등)은 실제로 등록해 보고 확인하고,
 //! 규칙·이 표·설정 파일에서 읽은 키(PowerToys 저수준 훅)는 등록이 성공해도 막는다.
 
-use crate::ports::{HotkeyError, Ports, SystemEvent};
+use crate::ports::{HotkeyError, LoadOutcome, Ports, SystemEvent};
 use crate::state::*;
 use ink_domain::geometry::MonitorLayout;
 use ink_domain::i18n::{tr, trf, Lang};
 use ink_domain::mode::{self, Mode, ModeCommand};
-use ink_domain::settings::{self, ExcludedApp, LoadError, Settings};
+use ink_domain::settings::{self, ExcludedApp, LoadError, RawOnboardingState, Settings};
 use ink_domain::shortcuts::{canonicalize, catalog, resolve_fkey_status, spoken_for, to_accelerator, Analysis, Environment, KeyboardEnv, Level, Platform, SlotDef};
 use ink_domain::snapshot::{filter_windows_with_surfaces, CaptureKind, Snapshot};
 use ink_domain::timing::{self, EntryTiming, Stats};
@@ -159,14 +159,85 @@ pub enum WindowLayoutSave {
 }
 
 /// 시작 시 초기 설정 마법사(`ink-wizard`)를 자동으로 띄울지 여부.
-/// - `FreshInstall`: 설정 파일이 전혀 없는 진짜 최초 설치(읽기 전용 제외)
+/// - `FreshInstall`: 설정 파일이 전혀 없는 진짜 최초 설치(읽기 전용 제외) 또는 아직 화면 확인(`seen`) 전 재시도
 /// - `ResumeOnce(step)`: macOS 권한 재시작으로 딱 1회 특정 카드부터 이어 열기
-/// - `Silent`: 기존 설치 · 업데이트 · 손상 복구 · 읽기 전용 등 자동 열기 금지
+/// - `Silent`: 기존 설치 · 업데이트 · 손상 복구 · 읽기 전용 · 자동 실행 · 발표 모드 · 정책 차단 등 자동 열기 금지
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartupWizardTrigger {
     FreshInstall,
     ResumeOnce(u8),
     Silent,
+}
+
+pub const MAX_WIZARD_ATTEMPTS: u8 = 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartupContext {
+    pub autostart_launch: bool,
+    pub presentation_blocked: bool,
+    pub policy_disabled: bool,
+    pub store_to_nsis: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingReason {
+    Fresh,
+    PendingRetry,
+    AttemptsExhausted,
+    AutostartLaunch,
+    PresentationBlocked,
+    ReadOnly,
+    LegacyNoStateKey,
+    AlreadyFinished,
+    UnknownStatePreserved,
+    LegacyArtifact,
+    CorruptReset,
+    IoError,
+    StoreToNsis,
+    ResumeOnce,
+    PolicyDisabled,
+    NewerSchema,
+}
+
+impl OnboardingReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::PendingRetry => "pending_retry",
+            Self::AttemptsExhausted => "attempts_exhausted",
+            Self::AutostartLaunch => "autostart_launch",
+            Self::PresentationBlocked => "presentation_blocked",
+            Self::ReadOnly => "readonly",
+            Self::LegacyNoStateKey => "legacy_no_state_key",
+            Self::AlreadyFinished => "already_finished",
+            Self::UnknownStatePreserved => "unknown_state_preserved",
+            Self::LegacyArtifact => "legacy_artifact",
+            Self::CorruptReset => "corrupt_reset",
+            Self::IoError => "io_error",
+            Self::StoreToNsis => "store_to_nsis",
+            Self::ResumeOnce => "resume_once",
+            Self::PolicyDisabled => "policy",
+            Self::NewerSchema => "newer_schema",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupWizardDecision {
+    pub trigger: StartupWizardTrigger,
+    pub reason: OnboardingReason,
+    pub attempt: u8,
+    pub legacy_nudge: bool,
+    pub readonly_nudge: bool,
+    pub exhausted_nudge: bool,
+    pub deferred_autostart: bool,
+    pub deferred_presentation: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WizardAttemptResult {
+    Proceed(u8),
+    Exhausted,
 }
 
 pub struct InkService {
@@ -226,6 +297,10 @@ pub struct InkService {
     pub(crate) keyboard_state: KeyboardState,
     pub(crate) telemetry: std::sync::Arc<dyn crate::ports::TelemetrySink>,
     pub(crate) startup_wizard: StartupWizardTrigger,
+    pub(crate) startup_decision: StartupWizardDecision,
+    pub(crate) settings_persisted: bool,
+    pub(crate) wizard_session_active: bool,
+    pub(crate) startup_nudge_emitted: bool,
 }
 
 /// 권한 단추 동작(M10) — 플러그인이 받아 요청 + 설정 칸 열기를 한다.
@@ -327,7 +402,11 @@ impl InkService {
         ev
     }
 
-    pub fn new(mut ports: Ports, platform: Platform, version: impl Into<String>) -> Self {
+    pub fn new(ports: Ports, platform: Platform, version: impl Into<String>) -> Self {
+        Self::new_with_context(ports, platform, version, StartupContext::default())
+    }
+
+    pub fn new_with_context(mut ports: Ports, platform: Platform, version: impl Into<String>, ctx: StartupContext) -> Self {
         let loaded = ports.store.load();
         // 범위 기록(05 §4) — 설정과 같은 파일의 history 구역
         let ranges = loaded
@@ -338,22 +417,77 @@ impl InkService {
             .unwrap_or_default();
         let window_layout = window_layout::parse_window_section(loaded.file.as_ref());
         let mut notices: Vec<StartupNotice> = loaded.notice.into_iter().map(StartupNotice::KeyOrText).collect();
-        let mut readonly = ports.store.location().read_only;
-        let mut first_run = false;
+        let mut readonly = ports.store.location().read_only || loaded.outcome == LoadOutcome::IoError;
         let mut migrated_pin_shortcut = false;
+        let mut migrated_share_compat = false;
         let mut save_onboarding_heal = false;
-        let startup_wizard: StartupWizardTrigger;
+        let mut settings_persisted = false;
+        let mut decision = StartupWizardDecision {
+            trigger: StartupWizardTrigger::Silent,
+            reason: OnboardingReason::Fresh,
+            attempt: 0,
+            legacy_nudge: false,
+            readonly_nudge: false,
+            exhausted_nudge: false,
+            deferred_autostart: false,
+            deferred_presentation: false,
+        };
+
+        let mark_legacy_mem = |s: &mut Settings, lang: Lang| {
+            let _ = s.set_for("onboarding.state", &serde_json::json!("legacy"), platform, lang);
+            let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, lang);
+            let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, lang);
+        };
+
         let settings = match loaded.file {
             None => {
                 let mut s = Settings::defaults(platform);
-                if readonly {
-                    // 읽기 전용 저장소(쓰기 불가)에서는 매번 재실행될 때마다 마법사가 뜨지 않게 메모리에서 완료 처리
-                    let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, Lang::Ko);
-                    let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, Lang::Ko);
-                    startup_wizard = StartupWizardTrigger::Silent;
-                } else {
-                    first_run = true;
-                    startup_wizard = StartupWizardTrigger::FreshInstall;
+                match loaded.outcome {
+                    LoadOutcome::IoError => {
+                        readonly = true;
+                        mark_legacy_mem(&mut s, Lang::Ko);
+                        decision.reason = OnboardingReason::IoError;
+                    }
+                    LoadOutcome::CorruptNoBackup => {
+                        mark_legacy_mem(&mut s, Lang::Ko);
+                        decision.reason = OnboardingReason::CorruptReset;
+                        save_onboarding_heal = !readonly;
+                    }
+                    _ => {
+                        if ctx.policy_disabled {
+                            mark_legacy_mem(&mut s, Lang::Ko);
+                            decision.reason = OnboardingReason::PolicyDisabled;
+                        } else if ctx.store_to_nsis {
+                            mark_legacy_mem(&mut s, Lang::Ko);
+                            decision.reason = OnboardingReason::StoreToNsis;
+                            save_onboarding_heal = !readonly;
+                        } else if loaded.has_legacy_artifact {
+                            mark_legacy_mem(&mut s, Lang::Ko);
+                            decision.reason = OnboardingReason::LegacyArtifact;
+                            save_onboarding_heal = !readonly;
+                        } else if readonly {
+                            mark_legacy_mem(&mut s, Lang::Ko);
+                            decision.reason = OnboardingReason::ReadOnly;
+                            decision.readonly_nudge = true;
+                        } else {
+                            // 진짜 최초 설치: 창이 화면에 그려지고 `seen` ACK를 받기 전까지는 절대 디스크에 쓰지 않는다.
+                            let _ = s.set_for("onboarding.state", &serde_json::json!("pending"), platform, Lang::Ko);
+                            let _ = s.set_for("onboarding.attempts", &serde_json::json!(0), platform, Lang::Ko);
+                            let _ = s.set_for("onboarding.done", &Value::Bool(false), platform, Lang::Ko);
+                            let _ = s.set_for("onboarding.step", &serde_json::json!(0), platform, Lang::Ko);
+                            let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, Lang::Ko);
+                            if ctx.autostart_launch {
+                                decision.reason = OnboardingReason::AutostartLaunch;
+                                decision.deferred_autostart = true;
+                            } else if ctx.presentation_blocked {
+                                decision.reason = OnboardingReason::PresentationBlocked;
+                                decision.deferred_presentation = true;
+                            } else {
+                                decision.trigger = StartupWizardTrigger::FreshInstall;
+                                decision.reason = OnboardingReason::Fresh;
+                            }
+                        }
+                    }
                 }
                 s
             }
@@ -361,7 +495,10 @@ impl InkService {
                 let init_lang = peek_lang(&file);
                 match settings::migrate(&file) {
                     Ok(data) => {
+                        let raw_state = settings::inspect_raw_onboarding_state(&data);
                         let (mut s, warnings) = Settings::from_data_for(&data, platform, init_lang);
+                        settings_persisted = true;
+                        migrated_share_compat = settings::migrate_share_compat_default_v2(&data, &mut s, platform, init_lang);
                         if let Some(sc) = data.get("shortcuts").and_then(Value::as_object) {
                             migrated_pin_shortcut = ["pin", "pinToggle"].into_iter().any(|id| {
                                 sc.get(id)
@@ -374,24 +511,106 @@ impl InkService {
                             .get("onboarding.resumeOnceStep")
                             .and_then(Value::as_i64)
                             .filter(|&n| (0..=5).contains(&n));
-                        if !readonly {
-                            if let Some(step) = resume_step {
-                                let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
-                                let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
-                                startup_wizard = StartupWizardTrigger::ResumeOnce(step as u8);
-                                save_onboarding_heal = true;
-                            } else {
-                                let prev_resume = s.get("onboarding.resumeOnceStep").and_then(Value::as_i64).unwrap_or(-1);
-                                let need_heal = !s.bool("onboarding.done") || prev_resume != -1;
-                                let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
-                                let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
-                                save_onboarding_heal = need_heal;
-                                startup_wizard = StartupWizardTrigger::Silent;
+                        let attempts = s
+                            .get("onboarding.attempts")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0)
+                            .min(u64::from(u8::MAX)) as u8;
+                        decision.attempt = attempts;
+
+                        if readonly {
+                            if matches!(raw_state, RawOnboardingState::Missing | RawOnboardingState::Invalid) {
+                                let _ = s.set_for("onboarding.state", &serde_json::json!("legacy"), platform, init_lang);
                             }
-                        } else {
                             let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
                             let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
-                            startup_wizard = StartupWizardTrigger::Silent;
+                            decision.reason = OnboardingReason::ReadOnly;
+                        } else if let Some(step) = resume_step.filter(|_| !ctx.policy_disabled) {
+                            if attempts >= MAX_WIZARD_ATTEMPTS {
+                                if raw_state == RawOnboardingState::Known("pending") {
+                                    let _ = s.set_for("onboarding.state", &serde_json::json!("dismissed"), platform, init_lang);
+                                }
+                                let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                                let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                                save_onboarding_heal = true;
+                                decision.reason = OnboardingReason::AttemptsExhausted;
+                                decision.exhausted_nudge = true;
+                            } else if ctx.autostart_launch {
+                                decision.reason = OnboardingReason::AutostartLaunch;
+                                decision.deferred_autostart = true;
+                            } else if ctx.presentation_blocked {
+                                decision.reason = OnboardingReason::PresentationBlocked;
+                                decision.deferred_presentation = true;
+                            } else {
+                                // `resumeOnceStep`은 창이 실제로 화면에 뜬 뒤 `seen` ACK 시점에만 `-1`로 소비한다.
+                                decision.trigger = StartupWizardTrigger::ResumeOnce(step as u8);
+                                decision.reason = OnboardingReason::ResumeOnce;
+                            }
+                        } else if raw_state == RawOnboardingState::Known("pending") {
+                            if ctx.policy_disabled {
+                                mark_legacy_mem(&mut s, init_lang);
+                                save_onboarding_heal = true;
+                                decision.reason = OnboardingReason::PolicyDisabled;
+                            } else if attempts >= MAX_WIZARD_ATTEMPTS {
+                                let _ = s.set_for("onboarding.state", &serde_json::json!("dismissed"), platform, init_lang);
+                                let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                                let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                                save_onboarding_heal = true;
+                                decision.reason = OnboardingReason::AttemptsExhausted;
+                                decision.exhausted_nudge = true;
+                            } else if ctx.autostart_launch {
+                                decision.reason = OnboardingReason::AutostartLaunch;
+                                decision.deferred_autostart = true;
+                            } else if ctx.presentation_blocked {
+                                decision.reason = OnboardingReason::PresentationBlocked;
+                                decision.deferred_presentation = true;
+                            } else {
+                                decision.trigger = StartupWizardTrigger::FreshInstall;
+                                decision.reason = OnboardingReason::PendingRetry;
+                            }
+                        } else {
+                            let prev_resume = s.get("onboarding.resumeOnceStep").and_then(Value::as_i64).unwrap_or(-1);
+                            let prev_done = s.bool("onboarding.done");
+                            let completed_empty = s.str("onboarding.completedAtVersion").is_empty();
+                            match raw_state {
+                                RawOnboardingState::Missing => {
+                                    mark_legacy_mem(&mut s, init_lang);
+                                    save_onboarding_heal = true;
+                                    decision.reason = OnboardingReason::LegacyNoStateKey;
+                                    decision.legacy_nudge = completed_empty
+                                        && loaded.outcome == LoadOutcome::Loaded
+                                        && !ctx.autostart_launch
+                                        && !ctx.presentation_blocked
+                                        && !ctx.policy_disabled;
+                                }
+                                RawOnboardingState::Unknown(_) => {
+                                    // 미래 버전 상태값은 보존한 채, 미완료/재개 플래그만 조용히 정리한다.
+                                    if !prev_done || prev_resume != -1 {
+                                        let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                                        let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                                        save_onboarding_heal = true;
+                                    }
+                                    decision.reason = OnboardingReason::UnknownStatePreserved;
+                                }
+                                RawOnboardingState::Invalid => {
+                                    mark_legacy_mem(&mut s, init_lang);
+                                    save_onboarding_heal = true;
+                                    decision.reason = OnboardingReason::AlreadyFinished;
+                                }
+                                RawOnboardingState::Known(_) => {
+                                    let policy_cleared_resume = resume_step.is_some() && ctx.policy_disabled;
+                                    if policy_cleared_resume || !prev_done || prev_resume != -1 {
+                                        let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
+                                        let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
+                                        save_onboarding_heal = true;
+                                    }
+                                    decision.reason = if policy_cleared_resume {
+                                        OnboardingReason::PolicyDisabled
+                                    } else {
+                                        OnboardingReason::AlreadyFinished
+                                    };
+                                }
+                            }
                         }
                         s
                     }
@@ -402,24 +621,28 @@ impl InkService {
                         let mut s = Settings::from_data_for(&data, platform, init_lang).0;
                         let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
                         let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
-                        startup_wizard = StartupWizardTrigger::Silent;
+                        decision.reason = OnboardingReason::NewerSchema;
                         s
                     }
                     Err(e) => {
                         notices.push(StartupNotice::LoadFailedReset(e));
                         let mut s = Settings::defaults(platform);
-                        let _ = s.set_for("onboarding.done", &Value::Bool(true), platform, init_lang);
-                        let _ = s.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), platform, init_lang);
-                        startup_wizard = StartupWizardTrigger::Silent;
+                        mark_legacy_mem(&mut s, init_lang);
+                        save_onboarding_heal = !readonly;
+                        decision.reason = OnboardingReason::CorruptReset;
                         s
                     }
                 }
             }
         };
-        if ports.store.location().read_only && !notices.iter().any(|n| matches!(n, StartupNotice::NewerSchema(_))) {
+        if ports.store.location().read_only
+            && loaded.outcome != LoadOutcome::IoError
+            && !notices.iter().any(|n| matches!(n, StartupNotice::NewerSchema(_)))
+        {
             notices.push(StartupNotice::ReadOnlyDir);
         }
         let persisted_window_layout = if readonly { None } else { window_layout.settings.clone() };
+        let startup_wizard = decision.trigger;
         let mut svc = InkService {
             ports,
             platform,
@@ -461,12 +684,16 @@ impl InkService {
             keyboard_state: KeyboardState::default(),
             telemetry: std::sync::Arc::new(crate::ports::NoopTelemetry),
             startup_wizard,
+            startup_decision: decision,
+            settings_persisted,
+            wizard_session_active: false,
+            startup_nudge_emitted: false,
         };
         svc.refresh_environment();
         svc.prepare_overlays();
-        if (first_run || migrated_pin_shortcut || save_onboarding_heal) && !svc.readonly {
+        if (migrated_pin_shortcut || migrated_share_compat || save_onboarding_heal) && !svc.readonly {
             if let Err(e) = svc.save() {
-                log::warn!("first/migrated save failed: {e:?}");
+                log::warn!("migrated/heal save failed: {e:?}");
             }
         }
         svc
@@ -520,6 +747,7 @@ impl InkService {
         }
         self.window_layout.version = window_layout::WINDOW_LAYOUT_VERSION;
         self.window_layout.settings = Some(layout.clone());
+        self.ensure_settings_persisted();
         match serde_json::to_value(&self.window_layout) {
             Ok(val) => {
                 if let Err(e) = self.ports.store.save_section("window", &val) {
@@ -536,31 +764,140 @@ impl InkService {
         }
     }
 
+    pub(crate) fn is_onboarding_save_deferred(&self) -> bool {
+        self.settings.str("onboarding.state") == "pending" && !self.settings_persisted
+    }
+
+    /// `window`/`history` 섹션을 단독 저장해 다음 실행에서 `LoadError::NotSettings`가 나지 않도록 필요 시 `settings` 섹션을 먼저 기록한다.
+    pub(crate) fn ensure_settings_persisted(&mut self) {
+        if !self.settings_persisted && !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("ensure settings persisted failed: {e:?}");
+            }
+        }
+    }
+
+    pub fn startup_wizard_decision(&self) -> StartupWizardDecision {
+        self.startup_decision
+    }
+
     pub fn startup_wizard_trigger(&self) -> StartupWizardTrigger {
         self.startup_wizard
     }
 
     pub fn is_first_run(&self) -> bool {
-        self.startup_wizard == StartupWizardTrigger::FreshInstall && !self.settings.bool("onboarding.done")
+        self.startup_wizard == StartupWizardTrigger::FreshInstall
+            && self.settings.str("onboarding.state") == "pending"
+            && !self.settings.bool("onboarding.done")
     }
 
-    /// Commit-on-Open: 마법사를 실제로 여는 순간 완료 플래그를 즉시 디스크에 기록한다(Undo 대상 아님).
-    pub fn commit_wizard_opened(&mut self) {
-        let lang = self.lang();
-        let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
-        let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), self.platform, lang);
-        if !self.readonly {
-            if let Err(e) = self.save() {
-                log::warn!("wizard commit_on_open save failed: {e:?}");
+    /// 두 번째 실행(또는 트레이/지연 전환) 시 설정 창 대신 시작 마법사로 보내야 하는지 검사한다.
+    pub fn should_route_second_instance_to_wizard(&self) -> Option<u8> {
+        if self.readonly {
+            return None;
+        }
+        if let Some(step) = self
+            .settings
+            .get("onboarding.resumeOnceStep")
+            .and_then(Value::as_i64)
+            .filter(|&n| (0..=5).contains(&n))
+        {
+            return Some(step as u8);
+        }
+        if self.settings.str("onboarding.state") == "pending" {
+            let attempts = self.settings.get("onboarding.attempts").and_then(Value::as_u64).unwrap_or(0) as u8;
+            if attempts < MAX_WIZARD_ATTEMPTS {
+                let step = self.settings.get("onboarding.step").and_then(Value::as_u64).unwrap_or(0).min(5) as u8;
+                return Some(step);
             }
         }
-        self.emit_state();
+        None
     }
 
-    /// 현재 마법사 카드 위치(0~5)를 저장한다(Undo 대상 아님).
+    fn apply_seen_fields(&mut self, lang: Lang) -> bool {
+        let mut changed = false;
+        if self.settings.str("onboarding.state") == "pending" {
+            let _ = self.settings.set_for("onboarding.state", &serde_json::json!("shown"), self.platform, lang);
+            changed = true;
+        }
+        if !self.settings.bool("onboarding.done") {
+            let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
+            changed = true;
+        }
+        if self.settings.get("onboarding.resumeOnceStep").and_then(Value::as_i64).unwrap_or(-1) != -1 {
+            let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), self.platform, lang);
+            changed = true;
+        }
+        self.wizard_session_active = false;
+        changed
+    }
+
+    /// 마법사 창 `build()` 직전에 호출해 시도 횟수(`onboarding.attempts`)를 기록한다.
+    /// 시도 상한(`MAX_WIZARD_ATTEMPTS`)을 초과하면 더 이상 자동 오픈하지 않고 `dismissed` + 대체 안내로 전환한다.
+    pub fn record_wizard_attempt(&mut self) -> WizardAttemptResult {
+        if self.readonly {
+            self.wizard_session_active = false;
+            return WizardAttemptResult::Exhausted;
+        }
+        let lang = self.lang();
+        let attempts = self
+            .settings
+            .get("onboarding.attempts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u64::from(u8::MAX)) as u8;
+        if attempts >= MAX_WIZARD_ATTEMPTS {
+            if self.settings.str("onboarding.state") == "pending" {
+                let _ = self.settings.set_for("onboarding.state", &serde_json::json!("dismissed"), self.platform, lang);
+            }
+            let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
+            let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), self.platform, lang);
+            self.startup_decision.exhausted_nudge = true;
+            self.wizard_session_active = false;
+            let _ = self.save();
+            self.emit_state();
+            return WizardAttemptResult::Exhausted;
+        }
+        let next = attempts.saturating_add(1);
+        let _ = self.settings.set_for("onboarding.attempts", &serde_json::json!(next), self.platform, lang);
+        if self.settings.str("onboarding.state") == "legacy" && !self.settings_persisted {
+            let _ = self.settings.set_for("onboarding.state", &serde_json::json!("pending"), self.platform, lang);
+        }
+        if !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("wizard attempt save failed: {e:?}");
+            }
+        }
+        self.wizard_session_active = true;
+        self.emit_state();
+        WizardAttemptResult::Proceed(next)
+    }
+
+    /// Visual `seen` ACK 수신 시점에 호출: `pending -> shown`, `done=true`, `resumeOnceStep=-1` 확정.
+    pub fn commit_wizard_seen(&mut self) -> bool {
+        let lang = self.lang();
+        let changed = self.apply_seen_fields(lang);
+        if changed && !self.readonly {
+            if let Err(e) = self.save() {
+                log::warn!("wizard commit_seen save failed: {e:?}");
+            }
+        }
+        if changed {
+            self.emit_state();
+        }
+        changed
+    }
+
+    /// 하위 호환 별칭: `seen` ACK 커밋으로 위임한다.
+    pub fn commit_wizard_opened(&mut self) {
+        let _ = self.commit_wizard_seen();
+    }
+
+    /// 현재 마법사 카드 위치(0~5)를 저장한다(Undo 대상 아님, 사용자 상호작용이므로 `seen` 동시 확정).
     pub fn set_wizard_step(&mut self, step: u8) {
         let lang = self.lang();
         let clamped = i64::from(step.min(5));
+        let _ = self.apply_seen_fields(lang);
         let _ = self.settings.set_for("onboarding.step", &serde_json::json!(clamped), self.platform, lang);
         if !self.readonly {
             if let Err(e) = self.save() {
@@ -574,10 +911,12 @@ impl InkService {
     pub fn complete_wizard(&mut self) {
         let lang = self.lang();
         let ver = self.version.clone();
+        let _ = self.settings.set_for("onboarding.state", &serde_json::json!("completed"), self.platform, lang);
         let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
         let _ = self.settings.set_for("onboarding.step", &serde_json::json!(5), self.platform, lang);
         let _ = self.settings.set_for("onboarding.completedAtVersion", &Value::String(ver), self.platform, lang);
         let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), self.platform, lang);
+        self.wizard_session_active = false;
         if !self.readonly {
             if let Err(e) = self.save() {
                 log::warn!("wizard complete save failed: {e:?}");
@@ -586,17 +925,100 @@ impl InkService {
         self.emit_state();
     }
 
+    /// 사용자가 마법사를 닫거나(`X`/`나중에`) 상세 설정으로 이동할 때 호출한다.
+    /// 이미 `completed`/`legacy`/미래 상태인 경우에는 상태를 덮어쓰지 않는다.
+    pub fn dismiss_wizard(&mut self) -> bool {
+        let lang = self.lang();
+        let cur_state = self.settings.str("onboarding.state").to_string();
+        let prev_done = self.settings.bool("onboarding.done");
+        let prev_resume = self.settings.get("onboarding.resumeOnceStep").and_then(Value::as_i64).unwrap_or(-1);
+        let mut changed = false;
+        if matches!(cur_state.as_str(), "pending" | "shown") {
+            let _ = self.settings.set_for("onboarding.state", &serde_json::json!("dismissed"), self.platform, lang);
+            changed = true;
+        }
+        if !prev_done {
+            let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
+            changed = true;
+        }
+        if prev_resume != -1 {
+            let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(-1), self.platform, lang);
+            changed = true;
+        }
+        self.wizard_session_active = false;
+        if changed {
+            if !self.readonly {
+                if let Err(e) = self.save() {
+                    log::warn!("wizard dismiss save failed: {e:?}");
+                }
+            }
+            self.emit_state();
+        }
+        changed
+    }
+
     /// macOS 권한 반영 재시작 직전에 다음 실행 딱 1회만 이어 열기 카드 번호를 기록한다.
     pub fn mark_wizard_resume_once(&mut self, step: u8) {
         let lang = self.lang();
         let clamped = i64::from(step.min(5));
+        if self.settings.str("onboarding.state") == "pending" {
+            let _ = self.settings.set_for("onboarding.state", &serde_json::json!("shown"), self.platform, lang);
+        }
+        let _ = self.settings.set_for("onboarding.attempts", &serde_json::json!(0), self.platform, lang);
         let _ = self.settings.set_for("onboarding.done", &Value::Bool(true), self.platform, lang);
         let _ = self.settings.set_for("onboarding.step", &serde_json::json!(clamped), self.platform, lang);
         let _ = self.settings.set_for("onboarding.resumeOnceStep", &serde_json::json!(clamped), self.platform, lang);
+        self.wizard_session_active = false;
         if !self.readonly {
             if let Err(e) = self.save() {
                 log::warn!("wizard mark_resume_once save failed: {e:?}");
             }
+        }
+    }
+
+    /// 섬 창 준비 후 1회성 안내 섬(시도 상한·읽기 전용·1.8.x 미노출자·자동 실행 연기)을 띄운다.
+    pub fn emit_startup_onboarding_nudge(&mut self, presentation_blocked: bool) -> bool {
+        if self.startup_nudge_emitted {
+            return false;
+        }
+        let btn = self.t("island.onboarding.openBtn");
+        let ev = if self.startup_decision.exhausted_nudge {
+            Some(
+                IslandEvent::new(IslandKind::Info, self.t("island.onboarding.exhausted"))
+                    .detail(self.t("island.onboarding.exhaustedDetail"))
+                    .button(&btn, "wizard.open", None)
+                    .duration_ms(12_000),
+            )
+        } else if self.startup_decision.readonly_nudge {
+            Some(
+                IslandEvent::new(IslandKind::Info, self.t("error.settings.readOnlyDir"))
+                    .detail(self.t("island.onboarding.readonlyDetail"))
+                    .button(&btn, "wizard.open", None)
+                    .duration_ms(12_000),
+            )
+        } else if self.startup_decision.legacy_nudge {
+            Some(
+                IslandEvent::new(IslandKind::Info, self.t("island.onboarding.legacyNudge"))
+                    .detail(self.t("island.onboarding.legacyNudgeDetail"))
+                    .button(&btn, "wizard.open", None)
+                    .duration_ms(12_000),
+            )
+        } else if self.startup_decision.deferred_autostart && !presentation_blocked {
+            Some(
+                IslandEvent::new(IslandKind::Info, self.t("island.onboarding.autostartDeferred"))
+                    .detail(self.t("island.onboarding.autostartDeferredDetail"))
+                    .button(&btn, "wizard.open", None)
+                    .duration_ms(12_000),
+            )
+        } else {
+            None
+        };
+        if let Some(ev) = ev {
+            self.startup_nudge_emitted = true;
+            self.island(ev);
+            true
+        } else {
+            false
         }
     }
 
@@ -708,8 +1130,9 @@ impl InkService {
         let (screen, accessibility) = self.ports.probe.permissions()?;
         let had_screen = self.settings.bool("mac.hadScreenPerm");
         let had_ax = self.settings.bool("mac.hadAxPerm");
+        let defer_save = self.is_onboarding_save_deferred();
         for (key, now, had) in [("mac.hadScreenPerm", screen, had_screen), ("mac.hadAxPerm", accessibility, had_ax)] {
-            if now && !had && self.settings.set(key, &Value::Bool(true)).is_ok() && !self.readonly {
+            if now && !had && self.settings.set(key, &Value::Bool(true)).is_ok() && !self.readonly && !defer_save {
                 if let Err(e) = self.save() {
                     log::warn!("permission flag save failed: {e:?}");
                 }
@@ -1045,6 +1468,12 @@ impl InkService {
             let a = self.analyze(slot, &combo);
             return SetShortcutResult { ok: true, status: Self::status_of(&a), reason: a.reason_for(lang), owner: None, suggestions: vec![] };
         }
+        let seen_before = if self.wizard_session_active {
+            self.apply_seen_fields(lang)
+        } else {
+            false
+        };
+        let _ = seen_before;
         match self.apply_shortcut(slot, &combo) {
             Ok(status) => {
                 if let Err(f) = self.save() {
@@ -1850,6 +2279,9 @@ impl InkService {
         if prev == *self.settings.get(path).unwrap_or(&Value::Null) {
             return UpdateResult { ok: true, error: None, state: self.state() };
         }
+        if self.wizard_session_active && !path.starts_with("onboarding.") {
+            let _ = self.apply_seen_fields(lang);
+        }
         if let Err(f) = self.save() {
             let _ = self.settings.set_for(path, &prev, self.platform, lang);
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
@@ -1871,11 +2303,15 @@ impl InkService {
         if path == "zoom.cursorStyle" || path == "zoom.minimap" {
             self.emit_zoom();
         }
+        if path == "zoom.shareCompat" {
+            self.on_zoom_share_compat_changed();
+        }
         if path == "capture.historyMax" {
             let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
             if self.cap.ranges.entries.len() > max {
                 self.cap.ranges.entries.truncate(max);
                 if !self.readonly {
+                    self.ensure_settings_persisted();
                     if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
                         let _ = self.ports.store.save_section("history", &v);
                     }
@@ -1937,6 +2373,8 @@ impl InkService {
                     self.on_pin_style_settings_changed();
                 } else if path == "zoom.cursorStyle" || path == "zoom.minimap" {
                     self.emit_zoom();
+                } else if path == "zoom.shareCompat" {
+                    self.on_zoom_share_compat_changed();
                 } else if path == "keyboard.fkeyVerified" {
                     let kenv = self.keyboard_env.clone();
                     self.sync_keyboard_from_env(kenv);
@@ -1978,6 +2416,7 @@ impl InkService {
         self.cancel_delay_quiet();
         self.update_border_style();
         self.on_pin_style_settings_changed();
+        self.on_zoom_share_compat_changed();
         self.emit_zoom();
         let all: Vec<String> = std::mem::take(&mut self.registered).into_values().collect();
         for accel in all {
@@ -2060,16 +2499,20 @@ impl InkService {
     /// 모두 처음으로(확인 시트 뒤). 첫 실행 안내·업데이트 내부 상태(`lastReleaseSeq`·`inflight`·`snooze` 등)는 보존한다.
     pub fn reset_all(&mut self) -> InkState {
         let onboarding = self.settings.get("onboarding.done").cloned();
+        let onboarding_state = self.settings.str("onboarding.state").to_string();
         let mut next = Settings::defaults(self.platform);
         next.preserve_internal_runtime_from(&self.settings);
         let prev = std::mem::replace(&mut self.settings, next);
         let onboarding_val = match onboarding {
             Some(Value::Bool(true)) => Value::Bool(true),
-            _ if !self.is_first_run() => Value::Bool(true),
+            _ if onboarding_state != "pending" || !self.is_first_run() => Value::Bool(true),
             Some(v) => v,
             None => Value::Bool(false),
         };
         let _ = self.settings.set_for("onboarding.done", &onboarding_val, self.platform, self.lang());
+        if onboarding_state == "pending" && onboarding_val == Value::Bool(true) {
+            let _ = self.settings.set_for("onboarding.state", &serde_json::json!("dismissed"), self.platform, self.lang());
+        }
         if self.save().is_err() {
             self.settings = prev;
             self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
@@ -2104,6 +2547,7 @@ impl InkService {
             .store
             .save_section("settings", &self.settings.to_data())
             .map_err(|e| Failure { kind: FailureKind::Message(e.message(lang)), reason: e.message(lang), owner: None })?;
+        self.settings_persisted = true;
         self.settings_revision += 1;
         Ok(())
     }

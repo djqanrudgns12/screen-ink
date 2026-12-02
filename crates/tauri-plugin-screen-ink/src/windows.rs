@@ -61,34 +61,38 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
     {
         pop_builder = pop_builder.transparent(false);
     }
-    let popover = pop_builder.build()?;
-    chrome::apply_class_a(&popover, true, dark);
-    let handle = app.clone();
-    popover.on_window_event(move |e| {
-        #[cfg(target_os = "macos")]
-        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
-            anchor_popover(&handle);
-            if let Some(w) = handle.get_webview_window(POPOVER) {
-                chrome::invalidate_macos_shadow(&w);
-            }
-        }
-        #[cfg(windows)]
-        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
-            if let Some(w) = handle.get_webview_window(POPOVER) {
-                if w.is_visible().unwrap_or(false) {
-                    if let Some(tray_rect) = *handle.state::<PopoverAnchorWin>().0.lock().unwrap_or_else(|e| e.into_inner()) {
-                        place_popover_near(&w, tray_rect);
+    match pop_builder.build() {
+        Ok(popover) => {
+            chrome::apply_class_a(&popover, true, dark);
+            let handle = app.clone();
+            popover.on_window_event(move |e| {
+                #[cfg(target_os = "macos")]
+                if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                    anchor_popover(&handle);
+                    if let Some(w) = handle.get_webview_window(POPOVER) {
+                        chrome::invalidate_macos_shadow(&w);
                     }
                 }
-            }
+                #[cfg(windows)]
+                if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                    if let Some(w) = handle.get_webview_window(POPOVER) {
+                        if w.is_visible().unwrap_or(false) {
+                            if let Some(tray_rect) = *handle.state::<PopoverAnchorWin>().0.lock().unwrap_or_else(|e| e.into_inner()) {
+                                place_popover_near(&w, tray_rect);
+                            }
+                        }
+                    }
+                }
+                if let WindowEvent::Focused(false) = e {
+                    if let Some(w) = handle.get_webview_window(POPOVER) {
+                        let _ = w.hide();
+                    }
+                    *handle.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                }
+            });
         }
-        if let WindowEvent::Focused(false) = e {
-            if let Some(w) = handle.get_webview_window(POPOVER) {
-                let _ = w.hide();
-            }
-            *handle.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-        }
-    });
+        Err(e) => log::error!("popover window build failed (isolated): {e}"),
+    }
 
     let island_builder = app_window(app, ISLAND, WebviewUrl::App("index.html?view=island".into()))
         .title(tr(app, "plugin.window.island"))
@@ -104,16 +108,24 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
         .visible(false);
     #[cfg(target_os = "macos")]
     let island_builder = island_builder.tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG);
-    let island = island_builder.build()?;
-    chrome::apply_class_b(&island, true);
-    island_hit::install(&island)?;
-    #[cfg(windows)]
-    // 웹뷰는 한 번 켜 놓고 최상위 창만 Win32로 보이거나 숨긴다. Tauri show는 뒤에 다시 열 때 포커스를 가져간다.
-    island.with_webview(|view| unsafe {
-        if let Err(e) = view.controller().SetIsVisible(true) {
-            log::warn!("섬 웹뷰 표시 준비 실패: {e}");
+    match island_builder.build() {
+        Ok(island) => {
+            chrome::apply_class_b(&island, true);
+            if let Err(e) = island_hit::install(&island) {
+                log::warn!("island hit install failed: {e}");
+            }
+            #[cfg(windows)]
+            // 웹뷰는 한 번 켜 놓고 최상위 창만 Win32로 보이거나 숨긴다. Tauri show는 뒤에 다시 열 때 포커스를 가져간다.
+            if let Err(e) = island.with_webview(|view| unsafe {
+                if let Err(e) = view.controller().SetIsVisible(true) {
+                    log::warn!("섬 웹뷰 표시 준비 실패: {e}");
+                }
+            }) {
+                log::warn!("island with_webview failed: {e}");
+            }
         }
-    })?;
+        Err(e) => log::error!("island window build failed (isolated): {e}"),
+    }
 
     let toast_builder = app_window(app, CAPTURE_TOAST, WebviewUrl::App("index.html?view=capture-toast".into()))
         .title(tr(app, "plugin.window.captureToast"))
@@ -129,17 +141,29 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
         .visible(false);
     #[cfg(target_os = "macos")]
     let toast_builder = toast_builder.tabbing_identifier(ink_platform_macos::window::PANEL_NOKEY_TAG);
-    let capture_toast = toast_builder.build()?;
-    chrome::apply_class_b(&capture_toast, true);
-    island_hit::install_for(&capture_toast, "screen-ink://capture-toast-bounds")?;
-    #[cfg(windows)]
-    capture_toast.with_webview(|view| unsafe {
-        if let Err(e) = view.controller().SetIsVisible(true) {
-            log::warn!("캡처 토스트 웹뷰 표시 준비 실패: {e}");
+    match toast_builder.build() {
+        Ok(capture_toast) => {
+            chrome::apply_class_b(&capture_toast, true);
+            if let Err(e) = island_hit::install_for(&capture_toast, "screen-ink://capture-toast-bounds") {
+                log::warn!("capture toast hit install failed: {e}");
+            }
+            #[cfg(windows)]
+            if let Err(e) = capture_toast.with_webview(|view| unsafe {
+                if let Err(e) = view.controller().SetIsVisible(true) {
+                    log::warn!("캡처 토스트 웹뷰 표시 준비 실패: {e}");
+                }
+            }) {
+                log::warn!("capture toast with_webview failed: {e}");
+            }
         }
-    })?;
-    pin_toolbar::build(app)?;
-    rec_frame::build(app)?;
+        Err(e) => log::error!("capture toast window build failed (isolated): {e}"),
+    }
+    if let Err(e) = pin_toolbar::build(app) {
+        log::error!("pin toolbar window build failed (isolated): {e}");
+    }
+    if let Err(e) = rec_frame::build(app) {
+        log::error!("rec frame window build failed (isolated): {e}");
+    }
     Ok(())
 }
 

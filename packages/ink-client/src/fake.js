@@ -20,9 +20,10 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
-    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': false,
+    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': true,
     'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
     'telemetry.enabled': true,
+    'onboarding.state': 'pending', 'onboarding.attempts': 0,
     'onboarding.done': false, 'onboarding.step': 0, 'onboarding.completedAtVersion': '', 'onboarding.resumeOnceStep': -1,
     'keyboard.fkeyVerified': '',
     'topmost.border': 4, 'topmost.sound': false,
@@ -1182,21 +1183,33 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emit({ type: 'captureCommit', request: { ...request } });
         return;
       }
+      const applyDragMove = (pt) => {
+        if (!s.down) return;
+        const far = Math.abs(pt.x - s.down.x) > 4 || Math.abs(pt.y - s.down.y) > 4;
+        if (s.phase === 'confirmed' && !far) return;
+        s.phase = 'drag';
+        s.rect = { x: Math.min(s.down.x, pt.x), y: Math.min(s.down.y, pt.y), w: Math.abs(pt.x - s.down.x) + 1, h: Math.abs(pt.y - s.down.y) + 1 };
+      };
+      const expandFakeRect = (base, pt) => {
+        const px = Math.max(0, Math.min(1919, pt.x));
+        const py = Math.max(0, Math.min(1079, pt.y));
+        const left = Math.min(base.x, px);
+        const top = Math.min(base.y, py);
+        const right = Math.max(base.x + base.w, px + 1);
+        const bottom = Math.max(base.y + base.h, py + 1);
+        return { x: left, y: top, w: right - left, h: bottom - top };
+      };
+      const nearOrInside = (r, pt, tol = 6) =>
+        Boolean(r && pt.x >= r.x - tol && pt.x <= r.x + r.w + tol && pt.y >= r.y - tol && pt.y <= r.y + r.h + tol);
       if (input.type === 'move') {
         s.p = { x: input.x, y: input.y };
-        if (s.down) {
-          s.phase = 'drag';
-          s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
-        }
+        applyDragMove(s.p);
       } else if (input.type === 'moveBatch') {
         for (const smp of input.samples ?? []) {
           if (typeof smp.seq === 'number') s.seq = Math.max(s.seq, smp.seq);
           if (typeof smp.alt === 'boolean') s.alt = smp.alt;
           s.p = { x: smp.x, y: smp.y };
-          if (s.down) {
-            s.phase = 'drag';
-            s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
-          }
+          applyDragMove(s.p);
         }
       } else if (input.type === 'alt') {
         if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
@@ -1236,10 +1249,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           if (typeof tm.seq === 'number') s.seq = Math.max(s.seq, tm.seq);
           if (typeof tm.alt === 'boolean') s.alt = tm.alt;
           s.p = { x: tm.x, y: tm.y };
-          if (s.down) {
-            s.phase = 'drag';
-            s.rect = { x: Math.min(s.down.x, s.p.x), y: Math.min(s.down.y, s.p.y), w: Math.abs(s.p.x - s.down.x) + 1, h: Math.abs(s.p.y - s.down.y) + 1 };
-          }
+          applyDragMove(s.p);
         }
         if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
         if (typeof input.alt === 'boolean') s.alt = input.alt;
@@ -1247,6 +1257,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           s.rect = { x: Math.min(s.down.x, input.x), y: Math.min(s.down.y, input.y), w: Math.abs(input.x - s.down.x) + 1, h: Math.abs(input.y - s.down.y) + 1 };
         } else if (s.phase === 'hover') {
           s.rect = chainAt(s.p)[s.level].r;
+        } else if (s.phase === 'confirmed' && s.down && s.rect) {
+          const clickSlop = Math.abs(input.x - s.down.x) <= 4 && Math.abs(input.y - s.down.y) <= 4;
+          if (clickSlop && !input.shift && !nearOrInside(s.rect, s.down)) {
+            s.rect = expandFakeRect(s.rect, { x: input.x, y: input.y });
+          }
         }
         s.phase = 'confirmed';
         s.down = null;
@@ -1898,14 +1913,24 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         return;
       }
       if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'wizard.rendered') {
+        if (settings['onboarding.state'] === 'pending') settings['onboarding.state'] = 'shown';
+        settings['onboarding.done'] = true;
+        settings['onboarding.resumeOnceStep'] = -1;
+        changed();
+        return;
+      }
       if (action === 'wizard.step') {
         if (id != null && Number.isFinite(Number(id))) {
+          if (settings['onboarding.state'] === 'pending') settings['onboarding.state'] = 'shown';
+          settings['onboarding.done'] = true;
           settings['onboarding.step'] = Math.max(0, Math.min(5, Math.trunc(Number(id))));
           changed();
         }
         return;
       }
       if (action === 'wizard.complete') {
+        settings['onboarding.state'] = 'completed';
         settings['onboarding.done'] = true;
         settings['onboarding.step'] = 5;
         settings['onboarding.resumeOnceStep'] = -1;

@@ -27,6 +27,44 @@ pub const AFTERIMAGE_DURATION_MS: u64 = 400;
 pub const SHUTTER_FLASH_DURATION_MS: u64 = 320;
 const PREFIX: &str = "ink-overlay-";
 
+#[derive(Default)]
+struct PrewarmGateInner {
+    held: bool,
+    pending: Option<MonitorLayout>,
+}
+
+/// 시작 마법사 초기화 동안 오버레이 창 프리워밍(`WebView2` 생성 경합·포그라운드 간섭)을 잠시 보류한다.
+#[derive(Default)]
+pub(crate) struct OverlayPrewarmGate(Mutex<PrewarmGateInner>);
+
+impl OverlayPrewarmGate {
+    pub(crate) fn hold(&self) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.held = true;
+    }
+
+    pub(crate) fn prepare_or_defer(&self, layout: &MonitorLayout) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.held {
+            guard.pending = Some(layout.clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn release<R: Runtime>(&self, app: &AppHandle<R>) {
+        let pending = {
+            let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard.held = false;
+            guard.pending.take()
+        };
+        if let Some(layout) = pending {
+            defer(app, move |app| ensure_overlays(app, &layout));
+        }
+    }
+}
+
 /// 잔상 알림 — 창마다 그 창 CSS 사각형을 담아 `emit_to`로 보낸다. 오버레이 화면(`CaptureOverlay.svelte`)이
 /// `SelectionFrame state="afterimage"`(또는 `flash == true`일 때 셔터 플래시)로 그리고, `prefers-reduced-motion: reduce`면 화면 쪽에서 건너뛴다.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -346,18 +384,35 @@ mod windows_webview {
     use windows_core::{Interface, HSTRING};
 
     const DEFAULT_SUBCLASS_ID: usize = 1;
-    const OVERLAY_SUBCLASS_ID: usize = 2;
+    pub(super) const OVERLAY_SUBCLASS_ID: usize = 2;
+    pub(super) const DEFERRED_LOW_SUBCLASS_ID: usize = 3;
     const OVERLAY_IDLE_LOW_TIMER_ID: usize = 0x514B;
     const OVERLAY_IDLE_LOW_DELAY_MS: u32 = 30_000;
 
+    pub(super) fn memory_subclass_id(label: &str) -> usize {
+        if label.starts_with(PREFIX) {
+            OVERLAY_SUBCLASS_ID
+        } else if matches!(label, crate::ISLAND | "ink-zoom-hud" | crate::CAPTURE_TOAST) {
+            DEFERRED_LOW_SUBCLASS_ID
+        } else {
+            DEFAULT_SUBCLASS_ID
+        }
+    }
+
+    #[inline]
+    fn has_deferred_low_grace(subclass_id: usize) -> bool {
+        subclass_id == OVERLAY_SUBCLASS_ID || subclass_id == DEFERRED_LOW_SUBCLASS_ID
+    }
+
     // 네이티브 오버레이·확대 창은 Tauri를 거치지 않고도 표시가 바뀐다.
     // 실제 최상위 창의 표시 전환을 받아 숨긴 창의 스크립트와 이벤트 수신은 계속 살려 둔다.
-    // 오버레이 창(`ink-overlay-*`)은 숨긴 직후 곧바로 LOW로 내리면 반복 판서 진입 시 렌더러 캐시가
-    // 비워져 지연되므로 30초 유예 후 유휴 상태일 때만 LOW로 전환한다.
+    // 오버레이 창(`ink-overlay-*`)과 자주 여닫히는 보조 창(`ink-island`, `ink-zoom-hud`, `ink-capture-toast`)은
+    // 숨긴 직후 곧바로 LOW로 내리면 재진입 시 렌더러·WebGL·폰트 캐시가 비워져 지연되므로 30초 유예 후 LOW로 전환한다.
     pub(crate) fn track_webview_memory<R: Runtime>(window: &WebviewWindow<R>) {
         let host = window.clone();
-        let is_overlay = window.label().starts_with(PREFIX);
-        let subclass_id = if is_overlay { OVERLAY_SUBCLASS_ID } else { DEFAULT_SUBCLASS_ID };
+        let subclass_id = memory_subclass_id(window.label());
+        let deferred = has_deferred_low_grace(subclass_id);
+        let respect_keep_warm = subclass_id == OVERLAY_SUBCLASS_ID;
         let _ = window.with_webview(move |view| unsafe {
             let Ok(hwnd) = host.hwnd() else { return };
             if GetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, None).as_bool() {
@@ -367,11 +422,11 @@ mod windows_webview {
             if SetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, web.as_raw() as usize).as_bool() {
                 // 창 소멸 때 콜백이 이 참조를 한 번 반환한다.
                 let _ = web.clone().into_raw();
-                if is_overlay && !IsWindowVisible(hwnd).as_bool() && !KEEP_WARM.load(Ordering::SeqCst) {
-                    // 초기 사전 예열(칠판 에셋·WebGL2 셰이더)이 정상 우선순위로 끝나도록 유예 타이머를 건다.
+                if deferred && !IsWindowVisible(hwnd).as_bool() && !(respect_keep_warm && KEEP_WARM.load(Ordering::SeqCst)) {
+                    // 초기 사전 예열(칠판 에셋·WebGL2 셰이더·섬/HUD DOM)이 정상 우선순위로 끝나도록 유예 타이머를 건다.
                     let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
                 } else {
-                    set_memory_level(&web, hwnd);
+                    set_memory_level(&web, hwnd, subclass_id);
                 }
             }
         });
@@ -391,7 +446,7 @@ mod windows_webview {
                     let Ok(hwnd) = host.hwnd() else { return };
                     if IsWindowVisible(hwnd).as_bool() {
                         let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
-                        set_memory_level(&web, hwnd);
+                        set_memory_level(&web, hwnd, OVERLAY_SUBCLASS_ID);
                     } else {
                         let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
                     }
@@ -400,15 +455,23 @@ mod windows_webview {
         }
     }
 
-    fn set_memory_level(web: &ICoreWebView2_19, hwnd: HWND) {
+    fn set_memory_level(web: &ICoreWebView2_19, hwnd: HWND, subclass_id: usize) {
         unsafe {
             let visible = IsWindowVisible(hwnd).as_bool();
-            if !visible && KEEP_WARM.load(Ordering::SeqCst) {
+            if !visible && subclass_id == OVERLAY_SUBCLASS_ID && KEEP_WARM.load(Ordering::SeqCst) {
                 return;
             }
             let level = if visible { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
-            if let Err(e) = web.SetMemoryUsageTargetLevel(level) {
-                log::debug!("웹뷰 메모리 목표 변경 실패: {e}");
+            match web.SetMemoryUsageTargetLevel(level) {
+                Ok(()) => {
+                    log::debug!(
+                        "웹뷰 메모리 목표 전환: subclass={subclass_id} -> {}",
+                        if visible { "NORMAL" } else { "LOW" }
+                    );
+                }
+                Err(e) => {
+                    log::debug!("웹뷰 메모리 목표 변경 실패: {e}");
+                }
             }
         }
     }
@@ -420,25 +483,25 @@ mod windows_webview {
                 // COM 호출이 창 절차에 재진입하더라도 지역 참조가 살아 있게 한다.
                 let ptr = data as *mut _;
                 let web = ICoreWebView2_19::from_raw_borrowed(&ptr).unwrap().clone();
-                if id == OVERLAY_SUBCLASS_ID {
+                if has_deferred_low_grace(id) {
                     if IsWindowVisible(hwnd).as_bool() {
                         let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
-                        set_memory_level(&web, hwnd);
-                    } else if !KEEP_WARM.load(Ordering::SeqCst) {
+                        set_memory_level(&web, hwnd, id);
+                    } else if !(id == OVERLAY_SUBCLASS_ID && KEEP_WARM.load(Ordering::SeqCst)) {
                         let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
                     }
                 } else {
-                    set_memory_level(&web, hwnd);
+                    set_memory_level(&web, hwnd, id);
                 }
             }
-        } else if msg == WM_TIMER && id == OVERLAY_SUBCLASS_ID && wp.0 == OVERLAY_IDLE_LOW_TIMER_ID {
+        } else if msg == WM_TIMER && has_deferred_low_grace(id) && wp.0 == OVERLAY_IDLE_LOW_TIMER_ID {
             let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
             let ptr = data as *mut _;
             let web = ICoreWebView2_19::from_raw_borrowed(&ptr).unwrap().clone();
-            set_memory_level(&web, hwnd);
+            set_memory_level(&web, hwnd, id);
             return LRESULT(0);
         } else if msg == WM_NCDESTROY {
-            if id == OVERLAY_SUBCLASS_ID {
+            if has_deferred_low_grace(id) {
                 let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
             }
             let _ = RemoveWindowSubclass(hwnd, Some(visibility_changed), id);
@@ -706,12 +769,33 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
                             ink_platform_macos::window::configure(ns, ink_platform_macos::window::Role::Overlay);
                             let _ = ink_platform_macos::window::place(ns, &space, m.bounds);
                         }
-                        // 프리워밍 show() 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
+                        // 프리워밍 직전 투명 캔버스·Class B DWM 속성을 먼저 적용해 첫 프레임 흰 테두리 깜빡임을 막는다.
                         crate::chrome::apply_class_b(&w, true);
-                        // 웹뷰 표시 상태를 한 번 켜 두고 창만 숨긴다(이후 보이기·숨기기는 Win32로, 렌더러는 깨어 있게).
-                        // 내용이 투명하므로 이 순간에도 화면에는 아무것도 보이지 않는다.
-                        let _ = w.show();
-                        let _ = show_raw(&w, false);
+                        // Windows: Tauri show()는 MARKER_DONT_FOCUS를 끄고 SW_SHOW로 포그라운드를 훔칠 수 있어 WebView2 가시성만 켠다.
+                        #[cfg(windows)]
+                        {
+                            let l_err = l.clone();
+                            if let Err(e) = w.with_webview(move |view| unsafe {
+                                if let Err(err) = view.controller().SetIsVisible(true) {
+                                    log::warn!("오버레이 웹뷰 표시 준비 실패 ({l_err}): {err}");
+                                }
+                            }) {
+                                log::warn!("오버레이 with_webview 실패 ({l}): {e}");
+                            }
+                            let _ = show_raw(&w, false);
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            if let Ok(ns) = w.ns_window() {
+                                ink_platform_macos::window::order_front(ns);
+                                ink_platform_macos::window::order_out(ns);
+                            }
+                        }
+                        #[cfg(all(not(windows), not(target_os = "macos")))]
+                        {
+                            let _ = w.show();
+                            let _ = show_raw(&w, false);
+                        }
                         w
                     }
                     Err(e) => {
@@ -901,10 +985,10 @@ impl<R: Runtime> TauriOverlayHost<R> {
             for f in frames {
                 let Some(m) = session.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
                 if session.single_surface {
-                    all &= freeze::show_bright(m.id, &space, m.bounds, f.width, f.height, &f.bgra);
+                    all &= freeze::show_bright(m.id, &space, m.bounds, f.width, f.height, &f.bgra, freeze::FreezeShare::Excluded);
                 } else {
                     let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
-                    all &= freeze::show(m.id, &space, m.bounds, f.width, f.height, &f.bgra, local);
+                    all &= freeze::show(m.id, &space, m.bounds, f.width, f.height, &f.bgra, local, freeze::FreezeShare::Excluded);
                 }
             }
             if !all {
@@ -973,6 +1057,11 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
     fn prepare(&mut self, layout: &MonitorLayout) {
         #[cfg(windows)]
         self.freeze.retain(&layout.monitors.iter().map(|m| m.id).collect::<Vec<_>>());
+        if let Some(gate) = self.app.try_state::<OverlayPrewarmGate>() {
+            if gate.prepare_or_defer(layout) {
+                return;
+            }
+        }
         let layout = layout.clone();
         defer(&self.app, move |app| ensure_overlays(app, &layout));
     }
@@ -1110,7 +1199,15 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                     on_main(&self.app, move || {
                         if gen_ref.load(Ordering::SeqCst) == cover_gen {
                             let space = ink_platform_macos::space();
-                            let _ = ink_platform_macos::freeze::show_bright(monitor_id, &space, bounds, w_px, h_px, &bgra);
+                            let _ = ink_platform_macos::freeze::show_bright(
+                                monitor_id,
+                                &space,
+                                bounds,
+                                w_px,
+                                h_px,
+                                &bgra,
+                                ink_platform_macos::freeze::FreezeShare::Shared,
+                            );
                         }
                     });
                 }
@@ -1128,6 +1225,10 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
             prefetch_draw_frame(&w, session.session, f.clone());
         }
         focus_raw(&w);
+        #[cfg(windows)]
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("draw enter cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
+        }
         if show_cover && frame.is_some() {
             let app = self.app.clone();
             let gen_ref = self.draw_cover_gen.clone();
@@ -1449,5 +1550,20 @@ mod tests {
         let I::GestureUp { x, y, .. } = up_resolved else { panic!("expected GestureUp") };
         assert_eq!((x, y), (-420, 300));
         assert_eq!(last_outside, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn memory_subclass_id_routes_deferred_windows_and_overlays() {
+        use super::windows_webview::{memory_subclass_id, DEFERRED_LOW_SUBCLASS_ID, OVERLAY_SUBCLASS_ID};
+
+        assert_eq!(memory_subclass_id("ink-overlay-0"), OVERLAY_SUBCLASS_ID);
+        assert_eq!(memory_subclass_id("ink-overlay-2"), OVERLAY_SUBCLASS_ID);
+        assert_eq!(memory_subclass_id(crate::ISLAND), DEFERRED_LOW_SUBCLASS_ID);
+        assert_eq!(memory_subclass_id("ink-zoom-hud"), DEFERRED_LOW_SUBCLASS_ID);
+        assert_eq!(memory_subclass_id(crate::CAPTURE_TOAST), DEFERRED_LOW_SUBCLASS_ID);
+        assert_ne!(memory_subclass_id("settings"), OVERLAY_SUBCLASS_ID);
+        assert_ne!(memory_subclass_id("settings"), DEFERRED_LOW_SUBCLASS_ID);
+        assert_ne!(memory_subclass_id(crate::POPOVER), DEFERRED_LOW_SUBCLASS_ID);
     }
 }

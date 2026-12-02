@@ -1106,7 +1106,7 @@ impl InkService {
                 let n = samples.len();
                 {
                     let mut ctx = ctx!(self, &snap);
-                    if sel.is_settled_hover() {
+                    if sel.is_settled_hover() || sel.is_idle_confirmed() {
                         for s in &samples {
                             if let Some(seq) = s.seq {
                                 self.cap.last_input_seq = self.cap.last_input_seq.max(seq);
@@ -1251,6 +1251,9 @@ impl InkService {
         let before_phase = sel.view().phase;
         let window = sel.highlighted_window();
         let t = Instant::now();
+        if is_left_down {
+            self.cap.gesture_seq = self.cap.gesture_seq.saturating_add(1).max(down_gesture_id.unwrap_or(0));
+        }
         let (effect, armed_ctx) = {
             let mut ctx = ctx!(self, &snap);
             let eff = sel.handle(input, &mut ctx);
@@ -1258,7 +1261,6 @@ impl InkService {
             (eff, armed)
         };
         if let Some(g) = armed_ctx {
-            self.cap.gesture_seq = self.cap.gesture_seq.saturating_add(1).max(down_gesture_id.unwrap_or(0));
             let owner_id = snap.layout.nearest(g.down).map(|m| m.id);
             let gctx = self.make_gesture_ctx(g);
             self.cap.selector = Some(sel);
@@ -1962,6 +1964,7 @@ impl InkService {
         let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
         self.cap.ranges.push(HistoryEntry { rect, layout, mode: mode_name.into(), at: self.ports.clock.unix() }, max);
         if !self.readonly {
+            self.ensure_settings_persisted();
             if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
                 let _ = self.ports.store.save_section("history", &v);
             }
@@ -3372,6 +3375,7 @@ impl InkService {
             return 0;
         }
         let n = self.cap.ranges.entries.len();
+        self.ensure_settings_persisted();
         self.cap.ranges.entries.clear();
         if let Ok(v) = serde_json::to_value(&self.cap.ranges) {
             let _ = self.ports.store.save_section("history", &v);
@@ -4600,6 +4604,34 @@ mod tests {
         });
         let last_view = rec.0.lock().unwrap().views.last().unwrap().clone();
         assert_eq!(last_view.gesture_seq, Some(2));
+
+        // 5) Confirmed 상태에서 바깥 클릭 시 단조 확장 + 전체 브로드캐스트, 바깥 드래그 시에도 gesture_seq 동기화
+        svc.capture_input(CaptureInput::GestureUp { x: 2300, y: 450, button: 0, alt: Some(false), shift: Some(false), seq: Some(123), gesture_id: Some(2), tail_moves: vec![] });
+        let before_expand = rec.0.lock().unwrap().views.last().unwrap().clone();
+        assert_eq!(before_expand.selection.phase, Phase::Confirmed);
+        assert_eq!(before_expand.selection.rect, Some(PhysRect::new(2100, 300, 200, 150)));
+
+        // 바깥 클릭(모니터 0 x=500, y=380 -> 세로는 기존 [300..450) 안쪽이므로 불변, 가로만 500..2300으로 확장)
+        svc.capture_input(CaptureInput::GestureDown { x: 500, y: 380, button: 0, alt: Some(false), shift: Some(false), seq: Some(124), gesture_id: Some(3) });
+        assert_eq!(svc.cap.gesture_seq, 3);
+        svc.capture_input(CaptureInput::GestureUp { x: 500, y: 380, button: 0, alt: Some(false), shift: Some(false), seq: Some(125), gesture_id: Some(3), tail_moves: vec![] });
+        let expanded_view = rec.0.lock().unwrap().views.last().unwrap().clone();
+        assert_eq!(expanded_view.selection.phase, Phase::Confirmed);
+        assert_eq!(expanded_view.selection.rect, Some(PhysRect::new(500, 300, 1800, 150)));
+        assert_eq!(expanded_view.target_monitors, None, "Confirmed 상태 갱신은 모든 모니터 창으로 전파된다");
+
+        // Confirmed 바깥 드래그 시 armed_gesture가 None이어도 gesture_seq=4 동기화 + MoveBatch에 gesture_id=Some(4) 유지
+        svc.capture_input(CaptureInput::GestureDown { x: 100, y: 100, button: 0, alt: Some(false), shift: Some(false), seq: Some(126), gesture_id: Some(4) });
+        assert_eq!(svc.cap.gesture_seq, 4);
+        svc.capture_input(CaptureInput::MoveBatch {
+            session: Some(1),
+            gesture_id: Some(4),
+            samples: vec![MoveSample { x: 300, y: 250, alt: Some(false), shift: Some(false), seq: Some(127) }],
+        });
+        let redrag_view = rec.0.lock().unwrap().views.last().unwrap().clone();
+        assert_eq!(redrag_view.selection.phase, Phase::Drag);
+        assert_eq!(redrag_view.gesture_id, Some(4));
+        assert_eq!(redrag_view.selection.rect, Some(PhysRect::new(100, 100, 200, 150)));
     }
 
     #[test]

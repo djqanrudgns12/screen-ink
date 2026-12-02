@@ -1,6 +1,7 @@
 // IslandHost.svelte 런타임 시험(L2):
 // A-05: 판서 중에는 섬 본체가 아니라 실제 <button> 사각형만 입력 허용(그 외는 null로 클릭 통과 유지),
 // 일반 Idle 결과 섬에서는 기존처럼 섬 전체 본체 사각형을 보고한다.
+import { flushSync } from 'svelte';
 import { fireEvent } from '@testing-library/svelte';
 import { afterEach, expect, test } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
@@ -31,7 +32,7 @@ function installRectMock() {
         },
       });
     }
-    if (this.classList?.contains('ink-island-morph')) {
+    if (this.classList?.contains('ink-island-morph') || this.classList?.contains('ink-island-measure')) {
       return /** @type {DOMRect} */ ({
         x: 100,
         y: 14,
@@ -205,4 +206,136 @@ test('Idle 상태 결과 섬에서는 기존처럼 섬 전체 본체 사각형�
   await flushClientState();
 
   expect(reported.at(-1)).toEqual({ x: 100, y: 14, width: 320, height: 66 });
+});
+
+test('C1: 첫 표시에는 data-reveal이 없고 측정 뒤에도 붙지 않으며, 다른 내용으로 모프할 때만 붙는다', async () => {
+  installRectMock();
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  /** @type {Map<number, FrameRequestCallback>} */
+  const rafQueue = new Map();
+  let nextRafId = 1;
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    rafQueue.delete(id);
+  };
+  cleanups.push(() => {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  });
+  const drainRaf = (ts = 16) => {
+    while (rafQueue.size > 0) {
+      const cbs = [...rafQueue.values()];
+      rafQueue.clear();
+      for (const cb of cbs) cb(ts);
+      flushSync();
+    }
+  };
+
+  const { client } = makeTestClient();
+  const { container } = renderWithClient(IslandHost, { client });
+  await flushClientState();
+
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'mode',
+      variant: 'zoom',
+      mode: 'zoom',
+      text: '화면 확대',
+      value: '×1.2',
+      detail: '휠 배율 · 좌클릭 판서 · Esc 종료',
+    },
+  });
+  flushSync();
+  const firstNode = /** @type {HTMLElement} */ (container.querySelector('.ink-island-content'));
+  expect(firstNode).toBeTruthy();
+  expect(firstNode.getAttribute('data-reveal')).toBeNull();
+
+  // rAF 측정(`hasMeasured = true`) 후에도 기존 노드에 data-reveal이 뒤늦게 붙지 않는다
+  drainRaf(16);
+  expect(container.querySelector('.ink-island-content')).toBe(firstNode);
+  expect(firstNode.getAttribute('data-reveal')).toBeNull();
+
+  // 같은 morphKey(배율 value만 변경) 재전송 시 DOM 노드를 유지한다
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'mode',
+      variant: 'zoom',
+      mode: 'zoom',
+      text: '화면 확대',
+      value: '×1.5',
+      detail: '휠 배율 · 좌클릭 판서 · Esc 종료',
+    },
+  });
+  flushSync();
+  drainRaf(32);
+  expect(container.querySelector('.ink-island-content')).toBe(firstNode);
+  expect(firstNode.getAttribute('data-reveal')).toBeNull();
+
+  // 이미 측정된 섬이 떠 있는 상태에서 다른 내용(morphKey 변경)으로 모프하면 새 노드에 data-reveal="true"가 붙는다
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'result',
+      text: '저장했어요',
+      button: { label: '열기', action: 'capture.openLastSaved' },
+    },
+  });
+  flushSync();
+  const morphedNode = /** @type {HTMLElement} */ (container.querySelector('.ink-island-content'));
+  expect(morphedNode).not.toBe(firstNode);
+  expect(morphedNode.getAttribute('data-reveal')).toBe('true');
+  drainRaf(48);
+
+  // End 직후 동기/비동기 Problem: 결과 섬이 떠 있을 때 End는 결과 섬을 유지하므로(모프 reveal),
+  // 모드 섬(`zoom`) 상태에서 End -> Problem 일 때만 새로 마운트되어 reveal이 없어야 한다.
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'mode',
+      variant: 'zoom',
+      mode: 'zoom',
+      text: '화면 확대',
+      value: '×1.2',
+    },
+  });
+  flushSync();
+  drainRaf(64);
+  client.emitTest({ type: 'island', island: { kind: 'end', text: '' } });
+  client.emitTest({ type: 'island', island: { kind: 'problem', text: '확대를 시작하지 못했어요' } });
+  flushSync();
+  const problemNode = /** @type {HTMLElement} */ (container.querySelector('.ink-island-content'));
+  expect(problemNode).toBeTruthy();
+  expect(problemNode.getAttribute('data-reveal')).toBeNull();
+  drainRaf(80);
+  expect(problemNode.getAttribute('data-reveal')).toBeNull();
+
+  // 비동기 End(완전 숨김) 뒤 Problem도 reveal 없음
+  client.emitTest({
+    type: 'island',
+    island: {
+      kind: 'mode',
+      variant: 'zoom',
+      mode: 'zoom',
+      text: '화면 확대',
+      value: '×1.2',
+    },
+  });
+  flushSync();
+  drainRaf(96);
+  client.emitTest({ type: 'island', island: { kind: 'end', text: '' } });
+  flushSync();
+  client.emitTest({ type: 'island', island: { kind: 'problem', text: '화면을 찾지 못했어요' } });
+  flushSync();
+  const problemNode2 = /** @type {HTMLElement} */ (container.querySelector('.ink-island-content'));
+  expect(problemNode2).toBeTruthy();
+  expect(problemNode2.getAttribute('data-reveal')).toBeNull();
+  drainRaf(112);
+  expect(problemNode2.getAttribute('data-reveal')).toBeNull();
 });

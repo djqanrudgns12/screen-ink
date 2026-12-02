@@ -15,6 +15,39 @@ use std::sync::OnceLock;
 pub const SCHEMA_VERSION: u32 = 3;
 pub const MAX_EXCLUDED_APPS: usize = 64;
 pub const MAX_RECENT_BOARDS: usize = 4;
+pub const ONBOARDING_STATES: &[&str] = &["pending", "shown", "completed", "dismissed", "legacy"];
+
+/// 원본(`from_data_for` 기본값 적용 전) 설정 데이터에서 `onboarding.state`의 원시 형태를 판별한다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RawOnboardingState {
+    Missing,
+    Known(&'static str),
+    Unknown(String),
+    Invalid,
+}
+
+/// 기본값을 채우기 전 `migrate` 직후의 설정 `data`에서 `onboarding.state` 원본 유무와 값을 읽는다.
+pub fn inspect_raw_onboarding_state(data: &Value) -> RawOnboardingState {
+    let Some(obj) = data.as_object() else {
+        return RawOnboardingState::Missing;
+    };
+    let mut flat = Map::new();
+    let values = obj.get("values").unwrap_or(data);
+    flatten("", values, &mut flat);
+    let Some(raw) = flat.get("onboarding.state") else {
+        return RawOnboardingState::Missing;
+    };
+    let Some(s) = raw.as_str() else {
+        return RawOnboardingState::Invalid;
+    };
+    if let Some(&known) = ONBOARDING_STATES.iter().find(|&&k| k == s) {
+        RawOnboardingState::Known(known)
+    } else if !s.is_empty() && s.chars().count() <= 32 && !s.chars().any(char::is_control) {
+        RawOnboardingState::Unknown(s.to_string())
+    } else {
+        RawOnboardingState::Invalid
+    }
+}
 
 pub const BOARD_TEMPLATES: [&str; 10] = [
     "white-dot",
@@ -130,7 +163,9 @@ fn fields() -> &'static [Field] {
             f("zoom.crispText", Bool, json!(true)),
             f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
             f("zoom.minimap", Bool, json!(true)),
-            f("zoom.shareCompat", Bool, json!(false)),
+            f("zoom.shareCompat", Bool, json!(true)),
+            // v2.0 기본값 `true` 1회 기동 이관 마커(숨김 내부 키)
+            f("zoom.shareCompatDefaultV2", Bool, json!(true)),
             f("general.theme", Choice(&["system", "light", "dark"]), json!("system")),
             f("general.textScale", Choice(&["normal", "large"]), json!("normal")),
             f("general.lang", Choice(&["ko", "en"]), json!("ko")),
@@ -145,6 +180,9 @@ fn fields() -> &'static [Field] {
             f("update.coexistenceNotified", Bool, json!(false)),
             f("topmost.border", IntSet(&[0, 2, 4, 6]), json!(4)),
             f("topmost.sound", Bool, json!(false)),
+            // 스키마 기본값은 반드시 종료 상태("legacy")여야 구버전/누락 파일에서 "pending" 오탐이 나지 않는다.
+            f("onboarding.state", Choice(ONBOARDING_STATES), json!("legacy")),
+            f("onboarding.attempts", IntRange(0, 10), json!(0)),
             f("onboarding.done", Bool, json!(false)),
             // 첫 실행 마법사 카드 몇 번째 장까지 왔나(0~5, 숨은 값)
             f("onboarding.step", IntRange(0, 5), json!(0)),
@@ -354,10 +392,13 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "update.lastReleaseSeq",
     "update.inflight",
     "update.coexistenceNotified",
+    "onboarding.state",
+    "onboarding.attempts",
     "onboarding.done",
     "onboarding.step",
     "onboarding.completedAtVersion",
     "onboarding.resumeOnceStep",
+    "zoom.shareCompatDefaultV2",
 ];
 
 pub fn is_internal_runtime_key(path: &str) -> bool {
@@ -580,6 +621,15 @@ impl Settings {
             if path.starts_with("shortcuts.") || field(path).is_none() {
                 continue;
             }
+            if path == "onboarding.state" {
+                // 미래 버전에서 도입한 알 수 없는 온보딩 상태값은 다운그레이드 시에도 경고 없이 그대로 보존한다.
+                if let Some(raw_state) = v.as_str() {
+                    if !raw_state.is_empty() && raw_state.chars().count() <= 32 && !raw_state.chars().any(char::is_control) {
+                        s.values.insert(path.clone(), json!(raw_state));
+                    }
+                }
+                continue;
+            }
             if let Err(e) = s.set_for(path, v, p, lang) {
                 let err = e.message(lang);
                 warnings.push(trf(lang, "error.settings.fieldFallback", &[("path", path), ("err", &err)]));
@@ -718,6 +768,24 @@ pub fn migrate(file: &Value) -> Result<Value, LoadError> {
     Ok(data.clone())
 }
 
+/// 기존 `settings.json`에 `zoom.shareCompatDefaultV2` 마커가 없을 때만 1회 `zoom.shareCompat = true`로
+/// 승격하고 마커를 기록한다. `import_settings`·`NewerSchema`·`Err` 경로에서는 호출하지 않아야
+/// 사용자가 이후 선택한 `false`가 덮어써지지 않는다.
+pub fn migrate_share_compat_default_v2(raw_data: &Value, s: &mut Settings, platform: Platform, lang: Lang) -> bool {
+    let Some(obj) = raw_data.as_object() else {
+        return false;
+    };
+    let mut flat = Map::new();
+    let values = obj.get("values").unwrap_or(raw_data);
+    flatten("", values, &mut flat);
+    if flat.get("zoom.shareCompatDefaultV2").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    let _ = s.set_for("zoom.shareCompat", &Value::Bool(true), platform, lang);
+    let _ = s.set_for("zoom.shareCompatDefaultV2", &Value::Bool(true), platform, lang);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,7 +836,8 @@ mod tests {
     fn 확대_시작배율과_공유호환_설정을_검증한다() {
         let mut s = Settings::defaults(Platform::Win);
         assert_eq!(s.get("zoom.startScale"), Some(&json!(1.2)));
-        assert!(!s.bool("zoom.shareCompat"));
+        assert!(s.bool("zoom.shareCompat"));
+        assert!(s.bool("zoom.shareCompatDefaultV2"));
         for valid in [1.1, 1.2, 1.3, 1.5, 1.8, 2.0, 2.5, 2.9, 3.0] {
             assert!(s.set("zoom.startScale", &json!(valid)).is_ok(), "{valid}");
         }
@@ -779,8 +848,33 @@ mod tests {
             assert!(s.set("zoom.startScale", &json!(invalid)).is_err(), "{invalid}");
         }
         assert!(s.set("zoom.startScale", &json!("1.5")).is_err());
-        assert_eq!(s.set("zoom.shareCompat", &json!(true)), Ok(json!(false)));
+        assert_eq!(s.set("zoom.shareCompat", &json!(false)), Ok(json!(true)));
+        assert!(!s.bool("zoom.shareCompat"));
+    }
+
+    #[test]
+    fn 공유호환_v2_이관은_최초_1회만_승격하고_이후_opt_out과_가져오기를_보존한다() {
+        // 1) 구 설정 파일(V2 마커 없음, shareCompat=false) → 기동 이관 시 true로 1회 승격
+        let legacy = json!({ "values": { "zoom.shareCompat": false }, "shortcuts": {} });
+        let (mut s, _) = Settings::from_data_for(&legacy, Platform::Win, Lang::Ko);
+        assert!(!s.bool("zoom.shareCompat"), "from_data_for 자체는 값을 바꾸지 않아야 함");
+        assert!(migrate_share_compat_default_v2(&legacy, &mut s, Platform::Win, Lang::Ko));
         assert!(s.bool("zoom.shareCompat"));
+        assert!(s.bool("zoom.shareCompatDefaultV2"));
+
+        // 2) 이후 사용자가 명시적으로 false로 끈 뒤 재로드하면 V2 마커로 인해 false 유지
+        s.set("zoom.shareCompat", &json!(false)).unwrap();
+        let saved = s.to_data();
+        let (mut reloaded, _) = Settings::from_data_for(&saved, Platform::Win, Lang::Ko);
+        assert!(!migrate_share_compat_default_v2(&saved, &mut reloaded, Platform::Win, Lang::Ko));
+        assert!(!reloaded.bool("zoom.shareCompat"));
+
+        // 3) V2 마커가 export/diff에서 격리되는지 확인
+        let exported = export_file(&s);
+        let vals = exported["settings"]["values"].as_object().unwrap();
+        assert!(!vals.contains_key("zoom.shareCompatDefaultV2"));
+        let diff = reloaded.diff_user_settings(&Settings::defaults(Platform::Win));
+        assert!(diff.iter().all(|c| c.path != "zoom.shareCompatDefaultV2"));
     }
 
     #[test]
@@ -1193,6 +1287,10 @@ mod tests {
     #[test]
     fn 온보딩_내부_키는_내보내기_diff_가져오기에서_격리되고_보존된다() {
         let mut cur = Settings::defaults(Platform::Win);
+        assert_eq!(cur.str("onboarding.state"), "legacy");
+        assert_eq!(cur.get("onboarding.attempts"), Some(&json!(0)));
+        cur.set("onboarding.state", &json!("completed")).unwrap();
+        cur.set("onboarding.attempts", &json!(2)).unwrap();
         cur.set("onboarding.done", &json!(true)).unwrap();
         cur.set("onboarding.step", &json!(5)).unwrap();
         cur.set("onboarding.completedAtVersion", &json!("1.6.0")).unwrap();
@@ -1200,7 +1298,14 @@ mod tests {
 
         let exported = export_file(&cur);
         let vals = exported["settings"]["values"].as_object().unwrap();
-        for key in ["onboarding.done", "onboarding.step", "onboarding.completedAtVersion", "onboarding.resumeOnceStep"] {
+        for key in [
+            "onboarding.state",
+            "onboarding.attempts",
+            "onboarding.done",
+            "onboarding.step",
+            "onboarding.completedAtVersion",
+            "onboarding.resumeOnceStep",
+        ] {
             assert!(!vals.contains_key(key), "온보딩 키 {key}가 내보내기에 포함됨");
         }
 
@@ -1210,16 +1315,47 @@ mod tests {
 
         let mut next = imported.clone();
         next.preserve_internal_runtime_from(&cur);
+        assert_eq!(next.str("onboarding.state"), "completed");
+        assert_eq!(next.get("onboarding.attempts"), Some(&json!(2)));
         assert!(next.bool("onboarding.done"));
         assert_eq!(next.get("onboarding.step"), Some(&json!(5)));
         assert_eq!(next.str("onboarding.completedAtVersion"), "1.6.0");
         assert_eq!(next.get("onboarding.resumeOnceStep"), Some(&json!(3)));
 
+        assert!(validate("onboarding.state", &json!("pending")).is_ok());
+        assert!(validate("onboarding.state", &json!("unknown_future")).is_err());
+        assert!(validate("onboarding.attempts", &json!(3)).is_ok());
+        assert!(validate("onboarding.attempts", &json!(11)).is_err());
         assert!(validate("onboarding.step", &json!(5)).is_ok());
         assert!(validate("onboarding.step", &json!(6)).is_err());
         assert!(validate("onboarding.resumeOnceStep", &json!(-1)).is_ok());
         assert!(validate("onboarding.resumeOnceStep", &json!(5)).is_ok());
         assert!(validate("onboarding.resumeOnceStep", &json!(-2)).is_err());
+
+        // 원본 키 검사 및 미래 상태 다운그레이드 무경고 보존
+        assert_eq!(inspect_raw_onboarding_state(&json!({ "values": {} })), RawOnboardingState::Missing);
+        assert_eq!(
+            inspect_raw_onboarding_state(&json!({ "values": { "onboarding.state": "pending" } })),
+            RawOnboardingState::Known("pending")
+        );
+        assert_eq!(
+            inspect_raw_onboarding_state(&json!({ "onboarding": { "state": "v2_guided" } })),
+            RawOnboardingState::Unknown("v2_guided".into())
+        );
+        assert_eq!(
+            inspect_raw_onboarding_state(&json!({ "values": { "onboarding.state": 123 } })),
+            RawOnboardingState::Invalid
+        );
+
+        let future = json!({ "values": { "onboarding.state": "v2_guided" } });
+        let (downgraded, w_future) = Settings::from_data(&future, Platform::Win);
+        assert!(w_future.is_empty(), "{w_future:?}");
+        assert_eq!(downgraded.str("onboarding.state"), "v2_guided");
+
+        let invalid_state = json!({ "values": { "onboarding.state": 42 } });
+        let (repaired_state, w_invalid) = Settings::from_data(&invalid_state, Platform::Win);
+        assert!(w_invalid.is_empty(), "{w_invalid:?}");
+        assert_eq!(repaired_state.str("onboarding.state"), "legacy");
     }
 
     #[test]
