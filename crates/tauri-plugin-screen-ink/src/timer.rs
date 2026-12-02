@@ -1,7 +1,7 @@
 //! 다중 독립 타이머 창(`ink-timer-*`), 계단식 배치, 캡처·녹화 제외 및 틱/종료음 조정(PRD §7.1~7.2).
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindow, WindowEvent};
@@ -17,6 +17,7 @@ const MIN_W: f64 = 220.0;
 const MIN_H: f64 = 140.0;
 const CASCADE_STEP: f64 = 32.0;
 const END_SOUND_DEDUP_MS: u64 = 500;
+const SHOW_FALLBACK_MS: u64 = 1500;
 
 #[derive(Clone, Debug)]
 pub struct TimerEntry {
@@ -26,15 +27,18 @@ pub struct TimerEntry {
     pub native_wid: Option<u32>,
     pub last_focus_seq: u64,
     pub has_active_session: bool,
+    pub shown: bool,
 }
 
 #[derive(Default)]
 struct TimerStoreInner {
     next_id: u64,
     focus_seq: u64,
+    opening: bool,
     audio_owner: Option<String>,
     last_end_sound_at: Option<Instant>,
     entries: HashMap<String, TimerEntry>,
+    ready_before_register: HashSet<String>,
 }
 
 /// 열린 타이머 창 상태 및 오디오 소유권 저장소.
@@ -50,35 +54,83 @@ impl TimerStore {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn alloc_id(&self) -> u64 {
+    fn try_begin_open(&self) -> Option<u64> {
         let mut g = self.lock();
+        if g.opening {
+            return None;
+        }
+        g.opening = true;
         g.next_id += 1;
-        g.next_id
+        Some(g.next_id)
     }
 
-    fn register(&self, entry: TimerEntry) -> u64 {
+    fn finish_open(&self) {
+        self.lock().opening = false;
+    }
+
+    fn cancel_pending_open(&self, label: &str) {
+        self.lock().ready_before_register.remove(label);
+    }
+
+    /// `finish_timer_open_on_main`에서 위치·크롬 반영 후 호출. `timer_ready`가 먼저 도착했으면 `true`를 반환한다.
+    fn register(&self, mut item: TimerEntry) -> bool {
         let mut g = self.lock();
+        let ready_early = g.ready_before_register.remove(&item.label);
         g.focus_seq += 1;
         let seq = g.focus_seq;
-        let mut item = entry;
         item.last_focus_seq = seq;
+        item.shown = ready_early;
         let lbl = item.label.clone();
         g.audio_owner = Some(lbl.clone());
         g.entries.insert(lbl, item);
-        seq
+        ready_early
+    }
+
+    /// `timer_ready` 도착 시 호출. 이미 `register`된 창이면 `(최초 표시 여부, audio_owner)`를 반환하고,
+    /// 아직 `finish_timer_open_on_main` 이전이면 대기 집합에만 기록하고 `false`를 반환해 미배치 노출을 막는다.
+    fn on_ready_arrived(&self, label: &str, effective: bool, wid: Option<u32>) -> (bool, Option<String>) {
+        let mut g = self.lock();
+        if g.audio_owner.is_none() {
+            g.audio_owner = Some(label.to_string());
+        }
+        let owner = g.audio_owner.clone();
+        if let Some(e) = g.entries.get_mut(label) {
+            e.effective_exclude = effective;
+            e.native_wid = wid;
+            let show_now = !e.shown;
+            e.shown = true;
+            (show_now, owner)
+        } else {
+            g.ready_before_register.insert(label.to_string());
+            (false, owner)
+        }
+    }
+
+    fn claim_fallback_show(&self, label: &str) -> bool {
+        let mut g = self.lock();
+        if let Some(e) = g.entries.get_mut(label) {
+            if !e.shown {
+                e.shown = true;
+                return true;
+            }
+        }
+        false
     }
 
     fn focus(&self, label: &str) -> Option<String> {
         let mut g = self.lock();
         g.focus_seq += 1;
         let seq = g.focus_seq;
-        g.entries.get_mut(label)?.last_focus_seq = seq;
+        let e = g.entries.get_mut(label)?;
+        e.last_focus_seq = seq;
+        e.shown = true;
         g.audio_owner = Some(label.to_string());
         g.audio_owner.clone()
     }
 
     fn remove(&self, label: &str) -> Option<String> {
         let mut g = self.lock();
+        g.ready_before_register.remove(label);
         g.entries.remove(label);
         if g.audio_owner.as_deref() == Some(label) {
             g.audio_owner = g
@@ -388,21 +440,16 @@ fn focus_existing<R: Runtime>(app: &AppHandle<R>, w: &WebviewWindow<R>, store: &
     }
 }
 
-fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
-    let Some(store) = app.try_state::<TimerStore>() else { return };
-    let store = store.inner().clone();
-    let anchor = store
-        .ordered_labels()
-        .into_iter()
-        .find(|lbl| app.get_webview_window(lbl).is_some());
-    let id = store.alloc_id();
-    let label = format!("{PREFIX}{id}");
-    let url = format!("index.html?view=timer&id={id}");
-    let dark = crate::chrome::is_dark_for_app(app);
-    let exclude_default = default_exclude_setting(app);
-
-    let mut builder = crate::app_window(app, &label, WebviewUrl::App(url.into()))
-        .title(crate::tr(app, "plugin.window.timer"))
+fn build_timer_webview<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    url: &str,
+    title: &str,
+    logical_origin: Option<(f64, f64)>,
+    phys_origin: Option<(i32, i32)>,
+) -> tauri::Result<WebviewWindow<R>> {
+    let mut builder = crate::app_window(app, label, WebviewUrl::App(url.into()))
+        .title(title)
         .inner_size(DEFAULT_W, DEFAULT_H)
         .min_inner_size(MIN_W, MIN_H)
         .resizable(true)
@@ -423,36 +470,62 @@ fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
 
     #[cfg(not(windows))]
     {
-        if let Some((cx, cy)) = cascade_origin_logical(app, anchor.as_deref()) {
+        let _ = phys_origin;
+        if let Some((cx, cy)) = logical_origin {
             builder = builder.position(cx, cy);
         } else {
             builder = builder.center();
         }
     }
     #[cfg(windows)]
-    let phys_origin = cascade_origin_physical(app, anchor.as_deref());
-    #[cfg(windows)]
-    if phys_origin.is_none() {
-        builder = builder.center();
+    {
+        let _ = logical_origin;
+        if phys_origin.is_none() {
+            builder = builder.center();
+        }
     }
 
-    match builder.build() {
+    builder.build()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_timer_open_on_main<R: Runtime>(
+    app: &AppHandle<R>,
+    store: &TimerStore,
+    label: String,
+    action: &'static str,
+    dark: bool,
+    exclude_default: bool,
+    phys_origin: Option<(i32, i32)>,
+    built: tauri::Result<WebviewWindow<R>>,
+) {
+    store.finish_open();
+    #[cfg(not(windows))]
+    let _ = phys_origin;
+    match built {
         Ok(w) => {
             #[cfg(windows)]
             if let Some((px, py)) = phys_origin {
                 let _ = w.set_position(tauri::PhysicalPosition::new(px, py));
             }
             crate::chrome::apply_timer_chrome(&w, dark);
+            // 창을 만드는 동안 사용자가 '캡처 제외'를 바꿨을 수 있으니 빌드 전에 복사한 값 대신 지금 값을 쓴다
+            // (서비스를 못 읽으면 빌드 전 값).
+            let exclude_default = app
+                .try_state::<crate::Ink>()
+                .map(|ink| ink.lock().settings().bool("timer.excludeFromCapture"))
+                .unwrap_or(exclude_default);
             let (effective, native_wid) = apply_window_capture_exclude(&w, exclude_default);
-            store.register(TimerEntry {
+            let show_now = store.register(TimerEntry {
                 label: label.clone(),
                 exclude_from_capture: exclude_default,
                 effective_exclude: effective,
                 native_wid,
                 last_focus_seq: 0,
                 has_active_session: false,
+                shown: false,
             });
-            sync_platform_capture_lists(&store);
+            sync_platform_capture_lists(store);
             emit_to_all_timers(app, EVT_AUDIO_OWNER, serde_json::json!({ "owner": &label }));
             crate::telemetry::record_app(
                 app,
@@ -478,8 +551,91 @@ fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
                 }
                 _ => {}
             });
+
+            if show_now {
+                let _ = w.show();
+                let _ = w.set_focus();
+            } else {
+                let app_fb = app.clone();
+                let store_fb = store.clone();
+                let lbl_fb = label;
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(SHOW_FALLBACK_MS)).await;
+                    let h = app_fb.clone();
+                    let _ = app_fb.run_on_main_thread(move || {
+                        if store_fb.claim_fallback_show(&lbl_fb) {
+                            if let Some(w_fb) = h.get_webview_window(&lbl_fb) {
+                                let _ = w_fb.show();
+                                let _ = w_fb.set_focus();
+                            }
+                        }
+                    });
+                });
+            }
         }
-        Err(e) => log::warn!("timer window open failed: {e}"),
+        Err(e) => {
+            store.cancel_pending_open(&label);
+            log::warn!("timer window open failed: {e}");
+        }
+    }
+}
+
+fn open_new_on_main<R: Runtime>(app: &AppHandle<R>, action: &'static str) {
+    let Some(store) = app.try_state::<TimerStore>() else { return };
+    let store = store.inner().clone();
+    let Some(id) = store.try_begin_open() else {
+        return;
+    };
+    let anchor = store
+        .ordered_labels()
+        .into_iter()
+        .find(|lbl| app.get_webview_window(lbl).is_some());
+    let label = format!("{PREFIX}{id}");
+    let url = format!("index.html?view=timer&id={id}");
+    let title = crate::tr(app, "plugin.window.timer");
+    let dark = crate::chrome::is_dark_for_app(app);
+    let exclude_default = default_exclude_setting(app);
+
+    #[cfg(not(windows))]
+    let logical_origin = cascade_origin_logical(app, anchor.as_deref());
+    #[cfg(windows)]
+    let logical_origin: Option<(f64, f64)> = None;
+
+    #[cfg(windows)]
+    let phys_origin = cascade_origin_physical(app, anchor.as_deref());
+    #[cfg(not(windows))]
+    let phys_origin: Option<(i32, i32)> = None;
+
+    #[cfg(target_os = "macos")]
+    {
+        let built = build_timer_webview(app, &label, &url, &title, logical_origin, phys_origin);
+        finish_timer_open_on_main(app, &store, label, action, dark, exclude_default, phys_origin, built);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Windows WebView2는 메인 스레드 콜백 내부에서 동기 `builder.build()` 호출 시 재진입 교착이 발생할 수 있으므로
+        // 백그라운드 스레드에서 창을 생성한 뒤 메인 스레드에서 등록·배치·이벤트 연결을 마무리한다.
+        let app_bg = app.clone();
+        let store_bg = store.clone();
+        if std::thread::Builder::new()
+            .name("shookshok-timer-open".into())
+            .spawn(move || {
+                let built = build_timer_webview(&app_bg, &label, &url, &title, logical_origin, phys_origin);
+                let app_done = app_bg.clone();
+                let store_done = store_bg.clone();
+                if app_bg
+                    .run_on_main_thread(move || {
+                        finish_timer_open_on_main(&app_done, &store_done, label, action, dark, exclude_default, phys_origin, built);
+                    })
+                    .is_err()
+                {
+                    store_bg.finish_open();
+                }
+            })
+            .is_err()
+        {
+            store.finish_open();
+        }
     }
 }
 
@@ -573,25 +729,23 @@ pub async fn timer_ready<R: Runtime>(
             return Err("timer window gone".to_string());
         };
         let default_exclude = default_exclude_setting(h);
-        let requested = {
+        let (requested, is_registered) = {
             let g = store_c.lock();
-            g.entries.get(&lbl_c).map(|e| e.exclude_from_capture).unwrap_or(default_exclude)
+            let entry = g.entries.get(&lbl_c);
+            (
+                entry.map(|e| e.exclude_from_capture).unwrap_or(default_exclude),
+                entry.is_some(),
+            )
         };
         let (effective, wid) = apply_window_capture_exclude(&w, requested);
-        let owner = {
-            let mut g = store_c.lock();
-            if let Some(e) = g.entries.get_mut(&lbl_c) {
-                e.effective_exclude = effective;
-                e.native_wid = wid;
-            }
-            if g.audio_owner.is_none() {
-                g.audio_owner = Some(lbl_c.clone());
-            }
-            g.audio_owner.clone()
-        };
-        sync_platform_capture_lists(&store_c);
-        let _ = w.show();
-        let _ = w.set_focus();
+        let (should_show, owner) = store_c.on_ready_arrived(&lbl_c, effective, wid);
+        if is_registered {
+            sync_platform_capture_lists(&store_c);
+        }
+        if should_show {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
         Ok(TimerReadyInfo {
             window_label: lbl_c,
             exclude_requested: requested,
@@ -707,6 +861,7 @@ mod tests {
             native_wid: Some(wid),
             last_focus_seq: 0,
             has_active_session: false,
+            shown: false,
         }
     }
 
@@ -741,6 +896,7 @@ mod tests {
             native_wid: Some(201),
             last_focus_seq: 0,
             has_active_session: false,
+            shown: false,
         });
         store.register(entry("ink-timer-2", 202, true));
         let (inc, exc) = store.macos_capture_lists();
@@ -769,5 +925,44 @@ mod tests {
     fn 계단식_좌표는_작업영역_밖으로_넘치지_않는다() {
         let (x, y) = clamp_cascade((1050.0, 480.0), (920.0, 620.0), (0.0, 0.0, 1920.0, 1080.0));
         assert!(x <= 1000.0 && y <= 460.0);
+    }
+
+    #[test]
+    fn 타이머_창_생성중에는_중복_생성을_막고_완료후_다음_번호를_발급한다() {
+        let store = TimerStore::default();
+        assert_eq!(store.try_begin_open(), Some(1));
+        assert_eq!(store.try_begin_open(), None);
+        store.finish_open();
+        assert_eq!(store.try_begin_open(), Some(2));
+        store.finish_open();
+    }
+
+    #[test]
+    fn timer_ready와_register_도착_순서_역전_및_폴백_표시_직렬화() {
+        let store = TimerStore::default();
+
+        // 1) 정상 순서: register -> timer_ready (register 시점엔 숨김 유지, ready에서 1회 표시, 폴백은 무시)
+        assert!(!store.register(entry("ink-timer-1", 101, false)));
+        let (show_on_ready, owner) = store.on_ready_arrived("ink-timer-1", true, Some(101));
+        assert!(show_on_ready);
+        assert_eq!(owner.as_deref(), Some("ink-timer-1"));
+        assert!(store.effective_exclude("ink-timer-1"));
+        assert!(!store.claim_fallback_show("ink-timer-1"));
+
+        // 2) 역전 레이스: timer_ready -> register (ready에서는 미표시, register 완료 시점에 즉시 표시)
+        let (show_early, owner2) = store.on_ready_arrived("ink-timer-2", true, Some(102));
+        assert!(!show_early);
+        assert_eq!(owner2.as_deref(), Some("ink-timer-1"));
+        assert!(store.register(entry("ink-timer-2", 102, true)));
+        assert!(!store.claim_fallback_show("ink-timer-2"));
+
+        // 3) IPC 누락 시 1.5초 폴백이 정확히 1회만 창을 띄우고, 이미 닫힌 창은 띄우지 않는다
+        assert!(!store.register(entry("ink-timer-3", 103, false)));
+        assert!(store.claim_fallback_show("ink-timer-3"));
+        assert!(!store.claim_fallback_show("ink-timer-3"));
+
+        assert!(!store.register(entry("ink-timer-4", 104, false)));
+        store.remove("ink-timer-4");
+        assert!(!store.claim_fallback_show("ink-timer-4"));
     }
 }

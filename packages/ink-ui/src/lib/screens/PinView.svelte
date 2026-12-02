@@ -22,7 +22,7 @@
   import { normalizeImageFrame, normalizePinTheme, resolveEffectiveImageFrame } from '../models/pinThemes.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
-  import { syncLang, t } from '../i18n/index.svelte.js';
+  import { locale, syncLang, t } from '../i18n/index.svelte.js';
 
   const pinTelemetryThrottle = createKeyThrottle(10_000);
   /** 끌기를 놓은 직후 이 시간 안의 더블클릭은 끌기 놓기가 첫 클릭으로 잡힌 것이라 닫지 않는다(ms). */
@@ -35,13 +35,15 @@
    * @type {{
    *   client: import('@screen-ink/client').InkClient,
    *   pinId?: number,
+   *   platform?: 'windows' | 'macos',
    * }}
    */
-  let { client, pinId = 0 } = $props();
+  let { client, pinId = 0, platform: platformProp = undefined } = $props();
 
   /** @type {import('@screen-ink/client').PinView | null} */
   let info = $state.raw(null);
-  let platform = $state('windows');
+  /** @type {'windows' | 'macos' | null} */
+  let statePlatform = $state(null);
   let opacity = $state(100);
   let tip = $state('');
   let hover = $state(false);
@@ -117,7 +119,8 @@
   let dragging = false;
   let dragEndedAt = 0;
 
-  let isMac = $derived(platform === 'macos');
+  let resolvedPlatform = $derived(platformProp ?? statePlatform ?? (locale.os === 'mac' ? 'macos' : 'windows'));
+  let isMac = $derived(resolvedPlatform === 'macos');
   let themeId = $derived(normalizePinTheme(info?.themeId));
   let imageFrame = $derived(normalizeImageFrame(info?.imageFrame));
   let effectiveImageFrame = $derived(
@@ -474,14 +477,19 @@
           if (wasBorrowed && !focusBorrowed && selectionRange) {
             void tick().then(() => restoreDomSelection(selectionRange));
           }
+        } else if (ev?.type === 'state' && ev.state) {
+          if (ev.state.platform) statePlatform = ev.state.platform;
+          syncLang(ev.state);
         }
       });
 
-      currentClient.getState().then((s) => {
-        if (!alive || !s) return;
-        platform = s.platform ?? 'windows';
-        syncLang(s);
-      }).catch(() => {});
+      if (platformProp === undefined) {
+        currentClient.getState().then((s) => {
+          if (!alive || !s) return;
+          statePlatform = s.platform ?? 'windows';
+          syncLang(s);
+        }).catch(() => {});
+      }
 
       currentClient.pinInfo(currentPinId).then((v) => {
         if (!alive) return;

@@ -15,8 +15,9 @@ use ink_app::ports::PresentationState;
 use ink_app::{IslandEvent, SystemEvent};
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
@@ -47,8 +48,13 @@ static CURRENT: Mutex<UpdateStateEnvelope> = Mutex::new(UpdateStateEnvelope {
     snapshot: None,
 });
 static CHECK_RESULTS: Mutex<VecDeque<UpdateCheckFinishedPayload>> = Mutex::new(VecDeque::new());
+static UPDATE_WINDOW_OPEN: AtomicBool = AtomicBool::new(false);
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 static ACTIVE_SHOW_TICKET: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn is_window_open() -> bool {
+    UPDATE_WINDOW_OPEN.load(Ordering::Acquire)
+}
 
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater"), test))]
 pub mod scheduler;
@@ -514,6 +520,7 @@ pub(super) fn open_window_with_focus<R: Runtime>(
                         api.prevent_close();
                         hide_window(win_ref.app_handle());
                     } else if matches!(e, WindowEvent::Destroyed) {
+                        UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
                         if let Some(sls) = win_ref.app_handle().try_state::<crate::surfaces::SelfLayoutStore>() {
                             sls.remove_label(crate::UPDATE);
                         }
@@ -550,27 +557,32 @@ fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) -> b
     if !focus {
         #[cfg(windows)]
         {
-            if let Ok(hwnd) = w.hwnd() {
-                return ink_platform_windows::events::set_window_shown(hwnd.0 as isize, true);
-            }
-            return false;
+            let shown = w
+                .hwnd()
+                .is_ok_and(|hwnd| ink_platform_windows::events::set_window_shown(hwnd.0 as isize, true));
+            UPDATE_WINDOW_OPEN.store(shown, Ordering::Release);
+            return shown;
         }
         #[cfg(target_os = "macos")]
         {
-            if let Ok(ns) = w.ns_window() {
-                return ink_platform_macos::window::show_non_activating(ns);
-            }
-            return false;
+            let shown = w
+                .ns_window()
+                .is_ok_and(ink_platform_macos::window::show_non_activating);
+            UPDATE_WINDOW_OPEN.store(shown, Ordering::Release);
+            return shown;
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
+            UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
             return false;
         }
     }
     if let Err(e) = w.show() {
         log::warn!("event=popup_show outcome=failed err={}", e.to_string().chars().count());
+        UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
         return false;
     }
+    UPDATE_WINDOW_OPEN.store(true, Ordering::Release);
     if focus {
         if let Err(e) = w.set_focus() {
             log::warn!("event=focus_requested outcome=failed err={}", e.to_string().chars().count());
@@ -582,6 +594,7 @@ fn show_update_window<R: Runtime>(w: &tauri::WebviewWindow<R>, focus: bool) -> b
 }
 
 fn hide_update_webview<R: Runtime>(w: &tauri::WebviewWindow<R>) {
+    UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
     let _ = w.hide();
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
@@ -594,6 +607,7 @@ fn hide_update_webview<R: Runtime>(w: &tauri::WebviewWindow<R>) {
 
 #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
 pub(super) fn hide_window_only<R: Runtime>(app: &AppHandle<R>) {
+    UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
     ACTIVE_SHOW_TICKET.store(0, Ordering::Release);
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -614,6 +628,7 @@ pub fn open_window<R: Runtime>(_app: &AppHandle<R>) {
 }
 
 pub fn hide_window<R: Runtime>(app: &AppHandle<R>) {
+    UPDATE_WINDOW_OPEN.store(false, Ordering::Release);
     #[cfg(any(target_os = "macos", all(windows, feature = "exe-updater")))]
     ACTIVE_SHOW_TICKET.store(0, Ordering::Release);
     let h = app.clone();

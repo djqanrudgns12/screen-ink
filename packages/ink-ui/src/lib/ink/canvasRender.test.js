@@ -619,6 +619,61 @@ test('A-03: renderActiveIncremental은 불투명 펜만 상수 stroke()로 증�
   assert.equal(markerRes.incState, null);
 });
 
+test('P1-2: cachePath 활성 시 가변 필압 확정 펜 획을 양자화 Path2D 묶음으로 캐싱해 드로우콜을 상수 개수로 줄인다', () => {
+  const prevPath2D = globalThis.Path2D;
+  const prevCtx2D = globalThis.CanvasRenderingContext2D;
+  let constructedPaths = 0;
+  let strokeCalls = 0;
+
+  class MockPath2D {
+    constructor() {
+      constructedPaths += 1;
+      this.ops = 0;
+    }
+    moveTo() {
+      this.ops += 1;
+    }
+    lineTo() {
+      this.ops += 1;
+    }
+  }
+  class MockCtx2D {
+    save() {}
+    restore() {}
+    setLineDash() {}
+    stroke(p) {
+      assert.ok(p instanceof MockPath2D);
+      strokeCalls += 1;
+    }
+  }
+
+  globalThis.Path2D = /** @type {any} */ (MockPath2D);
+  globalThis.CanvasRenderingContext2D = /** @type {any} */ (MockCtx2D);
+  try {
+    const pts = [];
+    for (let i = 0; i < 120; i++) {
+      pts.push({ x: i * 2, y: Math.sin(i * 0.2) * 10, p: 0.1 + (i / 119) * 0.9, t: i * 4 });
+    }
+    const item = stroke({ id: 'var-cached', width: 6, points: pts });
+    const ctx = /** @type {any} */ (new MockCtx2D());
+
+    drawItem(ctx, item, { background: 'frame', cachePath: true });
+    const firstConstructed = constructedPaths;
+    const firstStrokes = strokeCalls;
+    assert.ok(firstStrokes > 1 && firstStrokes <= 16, `120점 가변 필압 획도 16회 이하 드로우콜(${firstStrokes})`);
+
+    drawItem(ctx, item, { background: 'frame', cachePath: true });
+    assert.equal(constructedPaths, firstConstructed, '재렌더 시 새 Path2D를 만들지 않고 WeakMap 캐시 재사용');
+    assert.equal(strokeCalls, firstStrokes * 2);
+  } finally {
+    if (prevPath2D === undefined) delete /** @type {any} */ (globalThis).Path2D;
+    else globalThis.Path2D = prevPath2D;
+    if (prevCtx2D === undefined) delete /** @type {any} */ (globalThis).CanvasRenderingContext2D;
+    else globalThis.CanvasRenderingContext2D = prevCtx2D;
+  }
+});
+
+
 test('A-10: drawMosaic은 raw-bgra 이미지에서 전체 toCanvasSource 대신 toRegionCanvas만 사용한다', () => {
   let fullCalled = 0;
   let regionCalled = 0;

@@ -1,6 +1,9 @@
 // 컴포넌트 런타임 시험(L2) 공통 셋업 및 happy-dom 최소 폴리필
 import { cleanup, setup } from '@testing-library/svelte';
 import { afterEach, beforeEach } from 'vitest';
+import { ensureLangLoaded } from '../lib/i18n/index.svelte.js';
+
+await Promise.all([ensureLangLoaded('ko'), ensureLangLoaded('en')]);
 
 beforeEach(async () => {
   await setup();

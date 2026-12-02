@@ -1,6 +1,6 @@
 <script>
   import { t } from '../../i18n/index.svelte.js';
-  import { TIMER_FONT_CATALOG } from '../../models/timer/fontMetrics.js';
+  import { TIMER_FONT_CATALOG, localizedFontLabel } from '../../models/timer/fontMetrics.js';
   import { WIDGET_FORM_PRESETS } from '../../models/timer/windowBounds.js';
   import Icon from '../../icons/Icon.svelte';
 
@@ -79,7 +79,7 @@
                 class:active={widgetPreset === p.id}
                 onclick={() => onSelectPreset(p.id)}
               >
-                {p.label}
+                {t(p.labelKey)}
               </button>
             {/each}
           </div>
@@ -93,7 +93,7 @@
             onchange={(e) => onUpdatePref('fontId', e.currentTarget.value)}
           >
             {#each FONTS as f (f.id)}
-              <option value={f.id}>{f.label}</option>
+              <option value={f.id}>{localizedFontLabel(f, t)}</option>
             {/each}
           </select>
         </div>

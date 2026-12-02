@@ -27,11 +27,14 @@
   const loadCaptureOverlay = () => import('@screen-ink/ui/screens/CaptureOverlay.svelte');
   const loadDrawOverlay = () => import('@screen-ink/ui/screens/DrawOverlay.svelte');
 
-  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
-  let { client, view, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, primary = undefined, pinId = 0, timerId = 1 } = $props();
+  /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', standby?: boolean, firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
+  let { client, view, standby = false, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, primary = undefined, pinId = 0, timerId = 1 } = $props();
 
   let pref = $state('system');
   let textScale = $state('normal');
+  let platform = $state(/** @type {'windows'|'macos'} */ ('windows'));
+  let pinActivated = $state(untrack(() => view !== 'pin' || !standby));
+  let activePinId = $state(untrack(() => pinId));
   let systemDark = $state(typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   let shell = $state(null);
   // 첫 실행 시트: 창을 열 때 ?first=1, 이미 열린 창이면 이벤트로 다시(일반 > [다시 보기])
@@ -169,6 +172,7 @@
         modeReceived = true;
         pref = e.state.theme;
         textScale = e.state.settings?.['general.textScale'] ?? 'normal';
+        if (e.state.platform) platform = e.state.platform;
         syncLang(e.state);
         if (e.state.mode) mode = e.state.mode;
       } else if (e.type === 'draw') {
@@ -194,6 +198,7 @@
         if (!stateReceived) {
           pref = s.theme;
           textScale = s.settings?.['general.textScale'] ?? 'normal';
+          if (s.platform) platform = s.platform;
           syncLang(s);
         }
         if (!modeReceived && s.mode) mode = s.mode;
@@ -391,6 +396,44 @@
     return () => un.then((f) => f());
   });
 
+  // 프리워밍 대기 핀 창(standby=1): PinView 청크는 즉시 예열하되, 활성화 신호 전까지는 마운트하지 않는다.
+  $effect(() => {
+    const v = view;
+    const isStandby = standby;
+    const targetPinId = pinId;
+    activePinId = targetPinId;
+    if (v !== 'pin' || !isStandby) {
+      pinActivated = true;
+      return;
+    }
+    if (pinActivated) return;
+    let alive = true;
+    const un = listen('screen-ink://pin-activate', (e) => {
+      if (!alive) return;
+      const incoming = e?.payload;
+      if (incoming == null || Number(incoming) === Number(targetPinId)) {
+        if (incoming != null && Number.isFinite(Number(incoming))) {
+          activePinId = Number(incoming);
+        }
+        pinActivated = true;
+      }
+    });
+    void Promise.resolve(un)
+      .then(() => {
+        if (!alive || pinActivated || typeof client.pinInfo !== 'function') return;
+        return client.pinInfo(targetPinId).then((info) => {
+          if (alive && info) pinActivated = true;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      void Promise.resolve(un)
+        .then((f) => f?.())
+        .catch(() => {});
+    };
+  });
+
   // 녹화 범위 꺾쇠(단계 6.4): Rust가 창 안 논리 px로 범위를 알린다
   let recRect = $state(null);
   onMount(() => {
@@ -460,8 +503,8 @@
     <CaptureOverlayComp {client} {monitorId} />
   {/if}
 {:else if view === 'pin'}
-  {#if ViewComponent}
-    <ViewComponent {client} {pinId} />
+  {#if ViewComponent && pinActivated}
+    <ViewComponent {client} pinId={activePinId} {platform} />
   {/if}
 {:else if view === 'pin-toolbar'}
   {#if ViewComponent}

@@ -36,8 +36,10 @@
   let reducedMotion = $state(false);
   /** 이미 닫힌 토스트 ID가 뒤늦은 비동기 완료 알림으로 부활하지 않도록 추적(최대 16개). */
   const dismissedIds = new Set();
-  /** 닫힘/퇴장 중 뒤늦게 도착한 동일 캡처의 모핑 전환이 카드를 되살리지 않게 막는다. */
+  /** 닫힘/퇴장 중 뒤늦게 도착한 동일 캡처의 모핑 전환이 카드를 되살리지 않게 막는다(새 id 토스트는 허용). */
   let dismissedMorphedGuard = false;
+  /** @type {number | string | null} */
+  let dismissedGuardToastId = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let savingTimer = null;
 
@@ -166,6 +168,7 @@
       }
     }
     dismissedMorphedGuard = true;
+    dismissedGuardToastId = closingId ?? null;
     stopFrameLoop();
     clearExitTimer();
     hovered = false;
@@ -198,10 +201,17 @@
   /** @param {import('@screen-ink/client').CaptureToastEvent | null} next */
   async function acceptToast(next) {
     if (next?.id != null && dismissedIds.has(next.id)) return;
-    if (next?.morphed && (leaving || dismissedMorphedGuard)) return;
+    if (
+      next?.morphed &&
+      (leaving || dismissedMorphedGuard) &&
+      (next.id == null || next.id === dismissedGuardToastId)
+    ) {
+      return;
+    }
     clearExitTimer();
     if (!next || next.duration === 'off') {
       dismissedMorphedGuard = false;
+      dismissedGuardToastId = null;
       stopFrameLoop();
       current = null;
       leaving = false;
@@ -221,6 +231,7 @@
     }
 
     dismissedMorphedGuard = false;
+    dismissedGuardToastId = null;
     const wasOpen = Boolean(current) && !leaving;
     leaving = false;
     entering = !wasOpen && !reducedMotion;

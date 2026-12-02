@@ -146,18 +146,36 @@ vec3 samplePatch(vec3 p[16], float qx, float qy) {
 }
 
 vec3 upscaleV3(ivec2 baseI, vec2 f, vec2 d, ivec2 maxP) {
-  vec3 p[16];
-  float y[16];
-  for (int r = 0; r < 4; r++) {
-    for (int c = 0; c < 4; c++) {
-      int idx = r * 4 + c;
-      vec3 rgb = loadPx(baseI + ivec2(c - 1, r - 1), maxP);
-      p[idx] = rgb;
-      y[idx] = luma709(rgb);
-    }
+  // 중심 2x2 4텍셀을 먼저 읽어 균일 영역(데스크톱 ~80%)은 0-LSB 동일값으로 즉시 반환한다.
+  vec3 p5  = loadPx(baseI, maxP);
+  vec3 p6  = loadPx(baseI + ivec2(1, 0), maxP);
+  vec3 p9  = loadPx(baseI + ivec2(0, 1), maxP);
+  vec3 p10 = loadPx(baseI + ivec2(1, 1), maxP);
+  vec3 lo = min(min(p5, p6), min(p9, p10));
+  vec3 hi = max(max(p5, p6), max(p9, p10));
+  vec3 span = hi - lo;
+  if (max(span.r, max(span.g, span.b)) <= 1e-6) {
+    return p5;
   }
-  vec3 lo = min(min(p[5], p[6]), min(p[9], p[10]));
-  vec3 hi = max(max(p[5], p[6]), max(p[9], p[10]));
+
+  vec3 p[16];
+  p[0]  = loadPx(baseI + ivec2(-1, -1), maxP);
+  p[1]  = loadPx(baseI + ivec2( 0, -1), maxP);
+  p[2]  = loadPx(baseI + ivec2( 1, -1), maxP);
+  p[3]  = loadPx(baseI + ivec2( 2, -1), maxP);
+  p[4]  = loadPx(baseI + ivec2(-1,  0), maxP);
+  p[5]  = p5;
+  p[6]  = p6;
+  p[7]  = loadPx(baseI + ivec2( 2,  0), maxP);
+  p[8]  = loadPx(baseI + ivec2(-1,  1), maxP);
+  p[9]  = p9;
+  p[10] = p10;
+  p[11] = loadPx(baseI + ivec2( 2,  1), maxP);
+  p[12] = loadPx(baseI + ivec2(-1,  2), maxP);
+  p[13] = loadPx(baseI + ivec2( 0,  2), maxP);
+  p[14] = loadPx(baseI + ivec2( 1,  2), maxP);
+  p[15] = loadPx(baseI + ivec2( 2,  2), maxP);
+
   vec4 rx = crWeights(f.x);
   vec4 ry = crWeights(f.y);
   vec3 row0 = p[0] * rx.x + p[1] * rx.y + p[2] * rx.z + p[3] * rx.w;
@@ -169,8 +187,12 @@ vec3 upscaleV3(ivec2 baseI, vec2 f, vec2 d, ivec2 maxP) {
     return bCubic;
   }
 
-  float yLo = min(min(y[5], y[6]), min(y[9], y[10]));
-  float yHi = max(max(y[5], y[6]), max(y[9], y[10]));
+  float y5  = luma709(p5);
+  float y6  = luma709(p6);
+  float y9  = luma709(p9);
+  float y10 = luma709(p10);
+  float yLo = min(min(y5, y6), min(y9, y10));
+  float yHi = max(max(y5, y6), max(y9, y10));
   float contrast = yHi - yLo;
   float edgeW = smoothstep01((contrast - 0.08) / 0.27);
   float photoW = smoothstep01((contrast - 0.05) / 0.25);
@@ -181,48 +203,75 @@ vec3 upscaleV3(ivec2 baseI, vec2 f, vec2 d, ivec2 maxP) {
   float uy0 = clamp((f.y - 0.5) / wy + 0.5, 0.0, 1.0);
   float ux = mix(ux0, smoothstep01(ux0), edgeW);
   float uy = mix(uy0, smoothstep01(uy0), edgeW);
-  vec3 bSharp = mix(mix(p[5], p[6], ux), mix(p[9], p[10], ux), uy);
+  vec3 bSharp = mix(mix(p5, p6, ux), mix(p9, p10, ux), uy);
   vec3 bAxis = mix(bCubic, bSharp, photoW);
 
-  float gx11 = 0.5 * (y[6] - y[4]);
-  float gy11 = 0.5 * (y[9] - y[1]);
-  float gx12 = 0.5 * (y[7] - y[5]);
-  float gy12 = 0.5 * (y[10] - y[2]);
-  float gx21 = 0.5 * (y[10] - y[8]);
-  float gy21 = 0.5 * (y[13] - y[5]);
-  float gx22 = 0.5 * (y[11] - y[9]);
-  float gy22 = 0.5 * (y[14] - y[6]);
+  vec3 baseRgb = clamp(bAxis, lo, hi);
+  float y1 = 0.0, y2 = 0.0, y4 = 0.0, y7 = 0.0, y8 = 0.0, y11 = 0.0, y13 = 0.0, y14 = 0.0;
+  bool ringLoaded = false;
+  if (edgeW > 0.0) {
+    y1  = luma709(p[1]);
+    y2  = luma709(p[2]);
+    y4  = luma709(p[4]);
+    y7  = luma709(p[7]);
+    y8  = luma709(p[8]);
+    y11 = luma709(p[11]);
+    y13 = luma709(p[13]);
+    y14 = luma709(p[14]);
+    ringLoaded = true;
 
-  float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
-  float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
-  float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
-  float gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
-  float gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
-  float g2 = gx * gx + gy * gy;
-  float lenG = sqrt(g2 + 1e-8);
-  float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy) / (jxx + jyy + 1e-5);
-  float denomDiag = g2 + 1e-5;
-  float diagSin2 = (4.0 * gx * gx * gy * gy) / (denomDiag * denomDiag);
-  float saddle = clamp(1.0 - 1.5 * min(abs(y[5] - y[10]), abs(y[6] - y[9])) / (contrast + 1e-4), 0.0, 1.0);
-  float gradGate = smoothstep01((lenG - 0.02) / 0.10);
-  float wDiag = clamp(coh * diagSin2 * saddle * edgeW * gradGate, 0.0, 0.85);
+    float gx11 = 0.5 * (y6 - y4);
+    float gy11 = 0.5 * (y9 - y1);
+    float gx12 = 0.5 * (y7 - y5);
+    float gy12 = 0.5 * (y10 - y2);
+    float gx21 = 0.5 * (y10 - y8);
+    float gy21 = 0.5 * (y13 - y5);
+    float gx22 = 0.5 * (y11 - y9);
+    float gy22 = 0.5 * (y14 - y6);
 
-  float tx = -gy / lenG;
-  float ty = gx / lenG;
-  float qx0 = 1.0 + f.x;
-  float qy0 = 1.0 + f.y;
-  vec3 pc = samplePatch(p, qx0, qy0);
-  vec3 pp = samplePatch(p, qx0 + 0.45 * tx, qy0 + 0.45 * ty);
-  vec3 pm = samplePatch(p, qx0 - 0.45 * tx, qy0 - 0.45 * ty);
-  vec3 bTan = 0.5 * pc + 0.25 * pp + 0.25 * pm;
-  vec3 bDiag = clamp(mix(bCubic, bTan, 0.65), lo, hi);
-  vec3 baseRgb = clamp(mix(bAxis, bDiag, wDiag), lo, hi);
+    float jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
+    float jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
+    float jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
+    float gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
+    float gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
+    float g2 = gx * gx + gy * gy;
+    float lenG = sqrt(g2 + 1e-8);
+    float coh = sqrt((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy) / (jxx + jyy + 1e-5);
+    float denomDiag = g2 + 1e-5;
+    float diagSin2 = (4.0 * gx * gx * gy * gy) / (denomDiag * denomDiag);
+    float saddle = clamp(1.0 - 1.5 * min(abs(y5 - y10), abs(y6 - y9)) / (contrast + 1e-4), 0.0, 1.0);
+    float gradGate = smoothstep01((lenG - 0.02) / 0.10);
+    float wDiag = clamp(coh * diagSin2 * saddle * edgeW * gradGate, 0.0, 0.85);
+
+    if (wDiag > 1e-5) {
+      float tx = -gy / lenG;
+      float ty = gx / lenG;
+      float qx0 = 1.0 + f.x;
+      float qy0 = 1.0 + f.y;
+      vec3 pc = mix(mix(p5, p6, f.x), mix(p9, p10, f.x), f.y);
+      vec3 pp = samplePatch(p, qx0 + 0.45 * tx, qy0 + 0.45 * ty);
+      vec3 pm = samplePatch(p, qx0 - 0.45 * tx, qy0 - 0.45 * ty);
+      vec3 bTan = 0.5 * pc + 0.25 * pp + 0.25 * pm;
+      vec3 bDiag = clamp(mix(bCubic, bTan, 0.65), lo, hi);
+      baseRgb = clamp(mix(bAxis, bDiag, wDiag), lo, hi);
+    }
+  }
 
   if (uCasStrength <= 0.0) {
     return baseRgb;
   }
+  if (!ringLoaded) {
+    y1  = luma709(p[1]);
+    y2  = luma709(p[2]);
+    y4  = luma709(p[4]);
+    y7  = luma709(p[7]);
+    y8  = luma709(p[8]);
+    y11 = luma709(p[11]);
+    y13 = luma709(p[13]);
+    y14 = luma709(p[14]);
+  }
   float yB = luma709(baseRgb);
-  float yRing = 0.125 * (y[1] + y[2] + y[4] + y[7] + y[8] + y[11] + y[13] + y[14]);
+  float yRing = 0.125 * (y1 + y2 + y4 + y7 + y8 + y11 + y13 + y14);
   float yMid = 0.5 * (yLo + yHi);
   float yExtr = yB < yMid ? yLo : yHi;
   float yHp = clamp(yB + (yB - yRing), yLo, yHi);
@@ -559,7 +608,10 @@ export function createWebglBg(canvas, hooks = {}) {
       const maxTex =
         cachedMaxTexSize ||
         (typeof gl.getParameter === 'function' ? (cachedMaxTexSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 0) : 0);
-      if (maxTex > 0 && (sz.w > maxTex || sz.h > maxTex)) {
+      if (
+        (maxTex > 0 && (sz.w > maxTex || sz.h > maxTex)) ||
+        (isRawBgra && o.image.data.byteLength < sz.w * sz.h * 4)
+      ) {
         if (typeof o.image === 'object') failedImages.add(o.image);
         uploadedImage = null;
         texSize = { w: 0, h: 0 };
@@ -567,9 +619,9 @@ export function createWebglBg(canvas, hooks = {}) {
       }
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      // 업로드는 이미지가 바뀔 때 1회뿐이라 동기 getError 비용을 감수한다(프레임마다 부르지 않음).
-      // 메모리 부족·크기 거부로 업로드가 실패하면 검은 텍스처를 그리지 않고 2D 폴백으로 넘긴다.
-      // 앞서 쌓인 오류는 비워 둔다(문맥 유실 등으로 끝없이 오지 않게 횟수 제한).
+      // 입력 버퍼 길이·최대 텍스처 크기는 미리 검증한다. 업로드는 이미지가 바뀔 때 1회뿐이라 동기 getError 비용을
+      // 감수한다(프레임마다 부르지 않음): texImage2D의 GL_OUT_OF_MEMORY는 예외가 아니라 오류 플래그로만 오므로
+      // 이것을 봐야 검은 텍스처 대신 2D 폴백으로 넘어간다(1.8.4 A-11). 앞서 쌓인 오류는 횟수 제한으로 비운다.
       for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++);
       try {
         if (isRawBgra) {

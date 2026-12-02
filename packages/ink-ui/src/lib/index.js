@@ -243,8 +243,8 @@ export {
   buildBoardPreviewSamples,
 } from './models/drawUi.js';
 
-// 다국어(R2-I18N): 지금 언어·OS의 글 t(), 상태에서 맞추기 syncLang
-export { locale, setLang, setOs, syncLang, t, translate } from './i18n/index.svelte.js';
+// 다국어(R2-I18N): 지금 언어·OS의 글 t(), 상태에서 맞추기 syncLang, 지연 로드 ensureLangLoaded
+export { ensureLangLoaded, locale, preloadI18n, setLang, setOs, syncLang, t, translate } from './i18n/index.svelte.js';
 
 // 2차(R2): 색·굵기 패널·팔레트·굵기 모델, 사용 설명서·첫 실행·설정 찾기·트레이 모델(판서·바깥에서 같이 쓴다)
 export { default as ColorWidthPanel } from './components/ColorWidthPanel.svelte';

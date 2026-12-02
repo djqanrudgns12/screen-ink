@@ -69,13 +69,14 @@ export function isWidgetPopoverFullSheet(mainW, mainH, winW, winH) {
  * 위젯 모드에서 표시할 단일 헤드라인 텍스트를 고른다.
  * @param {string} title
  * @param {string} note
+ * @param {string} [fallback='집중 타이머']
  */
-export function resolveWidgetHeadline(title, note) {
+export function resolveWidgetHeadline(title, note, fallback = '집중 타이머') {
   const cleanTitle = String(title ?? '').trim();
   if (cleanTitle) return cleanTitle;
   const cleanNote = String(note ?? '').trim().split(/\r?\n/)[0]?.trim();
   if (cleanNote) return cleanNote;
-  return '집중 타이머';
+  return fallback;
 }
 
 /**

@@ -9,31 +9,168 @@
 //! - 맥(M13)은 `MacMagnifier`(SCStream → CALayer)에 같은 HUD·틱을 붙인다. 그 밖은 확대가 없다(`NoMagnifier`, HUD 창도 만들지 않음).
 
 use ink_app::LiveZoomState;
+use ink_domain::zoom::FollowMode;
+use std::borrow::Cow;
+use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Runtime};
 
 pub const LABEL: &str = "ink-zoom-hud";
 pub const EVT_ZOOM: &str = "screen-ink://zoom";
 
-/// HUD 상태를 HUD 창에만(60 Hz라 모든 창에 뿌리지 않는다). `None` = 확대 끝.
+struct SentHudKey {
+    session: u64,
+    monitor_id: u32,
+    scale_label: String,
+    monitor_label: String,
+    cursor_style: String,
+    render_pointer: bool,
+    show_minimap: bool,
+    locked: bool,
+    follow: FollowMode,
+    cursor_q: Option<(i32, i32)>,
+    vp_q: Option<(i32, i32, i32, i32)>,
+    emitted_exact: Option<(u64, u64)>,
+    stop_delivered: bool,
+}
+
+#[derive(Default)]
+struct ZoomHudDeduper {
+    last_sent: Option<SentHudKey>,
+    last_seen_exact: Option<Option<(u64, u64)>>,
+    last_seen_sample_t: f64,
+}
+
+#[inline]
+fn quantize_cursor_quarter_px(st: &LiveZoomState) -> Option<(i32, i32)> {
+    st.cursor_css
+        .map(|p| ((p.x * 4.0).round() as i32, (p.y * 4.0).round() as i32))
+}
+
+#[inline]
+fn quantize_minimap_half_px(st: &LiveZoomState) -> Option<(i32, i32, i32, i32)> {
+    st.show_minimap.then(|| {
+        (
+            (st.viewport.x * 224.0).round() as i32,
+            (st.viewport.y * 140.0).round() as i32,
+            (st.viewport.w * 224.0).round() as i32,
+            (st.viewport.h * 140.0).round() as i32,
+        )
+    })
+}
+
+impl ZoomHudDeduper {
+    fn reset(&mut self) {
+        self.last_sent = None;
+        self.last_seen_exact = None;
+        self.last_seen_sample_t = 0.0;
+    }
+
+    fn accept<'a>(&mut self, st: &'a LiveZoomState) -> Option<Cow<'a, LiveZoomState>> {
+        let cur_exact = st.cursor_css.map(|p| (p.x.to_bits(), p.y.to_bits()));
+        let is_stop_sample = cur_exact.is_some()
+            && self.last_seen_exact == Some(cur_exact)
+            && st.sample_t > self.last_seen_sample_t;
+        self.last_seen_exact = Some(cur_exact);
+        self.last_seen_sample_t = st.sample_t;
+
+        let cursor_q = quantize_cursor_quarter_px(st);
+        let vp_q = quantize_minimap_half_px(st);
+
+        if let Some(prev) = self.last_sent.as_mut() {
+            let same_structure = prev.session == st.session
+                && prev.monitor_id == st.monitor_id
+                && prev.scale_label == st.scale_label
+                && prev.monitor_label == st.monitor_label
+                && prev.cursor_style == st.cursor_style
+                && prev.render_pointer == st.render_pointer
+                && prev.show_minimap == st.show_minimap
+                && prev.locked == st.locked
+                && prev.follow == st.follow;
+
+            if same_structure && cursor_q == prev.cursor_q && vp_q == prev.vp_q {
+                if is_stop_sample && !prev.stop_delivered {
+                    prev.stop_delivered = true;
+                    if prev.emitted_exact == cur_exact {
+                        return Some(Cow::Borrowed(st));
+                    }
+                    prev.emitted_exact = cur_exact;
+                    let mut settled = st.clone();
+                    settled.sample_t = 0.0;
+                    return Some(Cow::Owned(settled));
+                }
+                return None;
+            }
+
+            prev.session = st.session;
+            prev.monitor_id = st.monitor_id;
+            prev.scale_label.clone_from(&st.scale_label);
+            prev.monitor_label.clone_from(&st.monitor_label);
+            prev.cursor_style.clone_from(&st.cursor_style);
+            prev.render_pointer = st.render_pointer;
+            prev.show_minimap = st.show_minimap;
+            prev.locked = st.locked;
+            prev.follow = st.follow;
+            prev.cursor_q = cursor_q;
+            prev.vp_q = vp_q;
+            prev.emitted_exact = cur_exact;
+            prev.stop_delivered = false;
+            return Some(Cow::Borrowed(st));
+        }
+
+        self.last_sent = Some(SentHudKey {
+            session: st.session,
+            monitor_id: st.monitor_id,
+            scale_label: st.scale_label.clone(),
+            monitor_label: st.monitor_label.clone(),
+            cursor_style: st.cursor_style.clone(),
+            render_pointer: st.render_pointer,
+            show_minimap: st.show_minimap,
+            locked: st.locked,
+            follow: st.follow,
+            cursor_q,
+            vp_q,
+            emitted_exact: cur_exact,
+            stop_delivered: false,
+        });
+        Some(Cow::Borrowed(st))
+    }
+}
+
+static HUD_DEDUPER: Mutex<ZoomHudDeduper> = Mutex::new(ZoomHudDeduper {
+    last_sent: None,
+    last_seen_exact: None,
+    last_seen_sample_t: 0.0,
+});
+
+/// HUD 상태를 HUD 창에만(120~240 Hz 환경에서 서브픽셀 미동은 걸러 직렬화·IPC 비용을 절감한다). `None` = 확대 끝.
 pub fn emit<R: Runtime>(app: &AppHandle<R>, state: Option<&LiveZoomState>) {
-    #[cfg(feature = "perf-trace")]
-    {
-        match state {
-            Some(st) => {
-                let payload = crate::perf::zoom::wrap_and_record(st);
+    match state {
+        Some(st) => {
+            let accepted = {
+                let mut guard = HUD_DEDUPER.lock().unwrap_or_else(|e| e.into_inner());
+                guard.accept(st)
+            };
+            let Some(out) = accepted else { return };
+            #[cfg(feature = "perf-trace")]
+            {
+                let payload = crate::perf::zoom::wrap_and_record(out.as_ref());
                 perf_emit!(EVT_ZOOM, LABEL, json: &payload);
                 let _ = app.emit_to(LABEL, EVT_ZOOM, &payload);
             }
-            None => {
-                crate::perf::zoom::record_end();
-                perf_emit!(EVT_ZOOM, LABEL, 4usize);
-                let _ = app.emit_to(LABEL, EVT_ZOOM, Option::<&LiveZoomState>::None);
+            #[cfg(not(feature = "perf-trace"))]
+            {
+                let _ = app.emit_to(LABEL, EVT_ZOOM, Some(out.as_ref()));
             }
         }
-    }
-    #[cfg(not(feature = "perf-trace"))]
-    {
-        let _ = app.emit_to(LABEL, EVT_ZOOM, state);
+        None => {
+            HUD_DEDUPER.lock().unwrap_or_else(|e| e.into_inner()).reset();
+            #[cfg(feature = "perf-trace")]
+            {
+                crate::perf::zoom::record_end();
+                perf_emit!(EVT_ZOOM, LABEL, 4usize);
+            }
+            let _ = app.emit_to(LABEL, EVT_ZOOM, Option::<&LiveZoomState>::None);
+        }
     }
 }
 
@@ -802,5 +939,71 @@ mod mac {
         fn supports_click_draw(&self) -> bool {
             self.inner.supports_click_draw()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ink_domain::geometry::LogicalPoint;
+    use ink_domain::zoom::NormRect;
+
+    fn sample_state(x: f64, y: f64, sample_t: f64, show_minimap: bool) -> LiveZoomState {
+        LiveZoomState {
+            session: 1,
+            monitor_id: 0,
+            monitor_label: "모니터 1".into(),
+            scale: 2.0,
+            scale_label: "×2.0".into(),
+            viewport: NormRect {
+                x: 0.25,
+                y: 0.25,
+                w: 0.5,
+                h: 0.5,
+            },
+            cursor_css: Some(LogicalPoint { x, y }),
+            cursor_style: "brackets".into(),
+            render_pointer: false,
+            show_minimap,
+            locked: false,
+            sample_t,
+            follow: FollowMode::Smooth,
+        }
+    }
+
+    #[test]
+    fn zoom_hud_deduper_skips_sub_quarter_px_tail_and_preserves_stop_and_structure() {
+        let mut d = ZoomHudDeduper::default();
+
+        // 1) 첫 표본은 즉시 통과
+        let s0 = sample_state(400.00, 300.00, 1000.0, false);
+        assert!(d.accept(&s0).is_some());
+
+        // 2) 120~240 Hz 스프링 꼬리(0.03px 변화, 0.25px 격자 불변)는 생략
+        let s1 = sample_state(400.03, 300.02, 1004.0, false);
+        assert!(d.accept(&s1).is_none());
+        let s2 = sample_state(400.05, 300.03, 1008.0, false);
+        assert!(d.accept(&s2).is_none());
+
+        // 3) 동일 정확 좌표에서 sample_t가 전진한 확정 멈춤 표본은 1회 통과(중간 생략 보정 시 sample_t=0.0)
+        let s_stop = sample_state(400.05, 300.03, 1035.0, false);
+        let out_stop = d.accept(&s_stop).expect("stop sample must be delivered");
+        assert_eq!(out_stop.sample_t, 0.0);
+        // 이후 추가 정지 중복은 생략
+        assert!(d.accept(&sample_state(400.05, 300.03, 1050.0, false)).is_none());
+
+        // 4) 실제 커서 이동(>= 0.25px)은 sample_t 원형 그대로 통과
+        let s_move = sample_state(401.0, 300.5, 1060.0, false);
+        let out_move = d.accept(&s_move).expect("real motion must pass");
+        assert_eq!(out_move.sample_t, 1060.0);
+
+        // 5) 구조 변경(배율 라벨 등)은 즉시 통과
+        let mut s_scale = sample_state(401.02, 300.51, 1064.0, false);
+        s_scale.scale_label = "×2.5".into();
+        assert!(d.accept(&s_scale).is_some());
+
+        // 6) reset 후 동일 상태도 새 세션 첫 표본으로 통과
+        d.reset();
+        assert!(d.accept(&s_scale).is_some());
     }
 }

@@ -65,8 +65,15 @@ impl IslandGen {
 pub(crate) struct CaptureToastState {
     pub(crate) gen: AtomicU64,
     pub(crate) active_id: AtomicU64,
+    pub(crate) shown: AtomicBool,
     pub(crate) paused: AtomicBool,
     pub(crate) save_as_open: AtomicBool,
+}
+
+impl CaptureToastState {
+    pub(crate) fn is_active(&self) -> bool {
+        self.shown.load(Ordering::Acquire) || self.active_id.load(Ordering::SeqCst) != 0
+    }
 }
 
 /// 마지막으로 섬 웹뷰에 보낸 도킹 위치(업데이터 포함 단일 상태).
@@ -358,6 +365,7 @@ pub(crate) fn resolve_capture_toast_placement<R: Runtime>(_app: &AppHandle<R>, m
 pub(crate) fn show_capture_toast<R: Runtime>(app: &AppHandle<R>, target: Option<PhysRect>, duration: &str, morphed: bool, toast_id: u64) {
     let st = app.state::<CaptureToastState>();
     st.active_id.store(toast_id, Ordering::SeqCst);
+    st.shown.store(true, Ordering::Release);
     st.paused.store(false, Ordering::SeqCst);
     let gen = st.gen.fetch_add(1, Ordering::SeqCst) + 1;
     #[cfg(windows)]
@@ -412,6 +420,7 @@ pub(crate) fn hide_capture_toast_at<R: Runtime>(app: &AppHandle<R>, generation: 
     let _ = app.run_on_main_thread(move || {
         if let Some(st) = h.try_state::<CaptureToastState>() {
             if st.gen.load(Ordering::SeqCst) == generation {
+                st.shown.store(false, Ordering::Release);
                 if let Some(window) = h.get_webview_window(CAPTURE_TOAST) {
                     let _ = window.set_focusable(false);
                     hide_island(&window);

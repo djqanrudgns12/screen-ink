@@ -210,6 +210,91 @@ pub(crate) fn tr<R: Runtime>(app: &AppHandle<R>, key: &str) -> String {
     tr_for(lang_of(app), key)
 }
 
+#[inline]
+pub(crate) fn is_current_main_thread(owner_thread: std::thread::ThreadId) -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let _ = owner_thread;
+        extern "C" {
+            fn pthread_main_np() -> std::os::raw::c_int;
+        }
+        // SAFETY: macOS libSystem 기본 심볼이며 무인자·스레드 안전 순수 질의다(메인 스레드일 때만 1).
+        unsafe { pthread_main_np() == 1 }
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    {
+        std::thread::current().id() == owner_thread
+    }
+}
+
+/// NEON-01: 비-메인 스레드가 `Ink::lock()`을 쥔 상태에서 `surfaces()` / `self_dom()`을 호출할 때
+/// macOS `tao::Window`의 `get_on_main`(`dispatch_sync`)과 메인 스레드의 `Ink::lock()` 대기가 교차하는
+/// AB-BA 데드락을 원천 방지하는 스냅샷 캐시 래퍼.
+pub(crate) struct SafeWindowCatalog<W> {
+    inner: W,
+    owner_thread: std::thread::ThreadId,
+    cached_surfaces: Mutex<ink_domain::snapshot::SurfaceSnapshot>,
+    cached_dom: Mutex<std::collections::HashMap<u64, (ink_domain::geometry::PhysRect, Vec<ink_domain::snapshot::SelfDomNode>)>>,
+}
+
+impl<W> SafeWindowCatalog<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self {
+            inner,
+            owner_thread: std::thread::current().id(),
+            cached_surfaces: Mutex::new(ink_domain::snapshot::SurfaceSnapshot::default()),
+            cached_dom: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+}
+
+impl<W: ink_app::WindowCatalog> ink_app::WindowCatalog for SafeWindowCatalog<W> {
+    fn windows(&self) -> Vec<ink_domain::snapshot::RawWindow> {
+        self.inner.windows()
+    }
+
+    fn children(&self, window: u64) -> Vec<ink_domain::geometry::PhysRect> {
+        self.inner.children(window)
+    }
+
+    fn surfaces(&self) -> ink_domain::snapshot::SurfaceSnapshot {
+        if is_current_main_thread(self.owner_thread) {
+            let snap = self.inner.surfaces();
+            *self.cached_surfaces.lock().unwrap_or_else(|e| e.into_inner()) = snap.clone();
+            let mut dom_guard = self.cached_dom.lock().unwrap_or_else(|e| e.into_inner());
+            dom_guard.retain(|handle, _| snap.records.iter().any(|r| r.handle == *handle));
+            snap
+        } else {
+            log::debug!("SafeWindowCatalog::surfaces() called off main thread; returning cached snapshot");
+            self.cached_surfaces.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+    }
+
+    fn self_dom(
+        &self,
+        window: u64,
+        expected_frame: ink_domain::geometry::PhysRect,
+    ) -> Vec<ink_domain::snapshot::SelfDomNode> {
+        if is_current_main_thread(self.owner_thread) {
+            let nodes = self.inner.self_dom(window, expected_frame);
+            self.cached_dom
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(window, (expected_frame, nodes.clone()));
+            nodes
+        } else {
+            let guard = self.cached_dom.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .get(&window)
+                .filter(|(frame, _)| {
+                    (frame.w - expected_frame.w).abs() <= 6 && (frame.h - expected_frame.h).abs() <= 6
+                })
+                .map(|(_, nodes)| nodes.clone())
+                .unwrap_or_default()
+        }
+    }
+}
+
 /// 전역 단축키 플러그인(처리기 = 눌린 칸을 서비스로). screen-ink 플러그인보다 **먼저** 붙여야 한다.
 pub fn global_shortcut<R: Runtime>() -> TauriPlugin<R> {
     tauri_plugin_global_shortcut::Builder::new()
@@ -332,6 +417,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 // 운영체제 종료·업데이트 재시작처럼 [끝내기] 밖에서 온 종료도 녹화를 마무리한다(C2-12, 한 번만 실행)
                 actions::finish_shutdown(_app, false);
                 capture_and_flush_settings(_app);
+                if let Some(ink) = _app.try_state::<Ink>() {
+                    ink.lock().flush_store();
+                }
+                pins::shutdown_standby(_app);
                 #[cfg(windows)]
                 if let Some(ink) = _app.try_state::<Ink>() { ink.lock().unpin_all(false); }
             }
@@ -1136,5 +1225,84 @@ mod tests {
         assert_eq!(g.load(Ordering::SeqCst), 6);
         assert_eq!(resolve_island_hidden_cas(&g, Some(5)), None);
         assert_eq!(resolve_island_hidden_cas(&g, None), Some(7));
+    }
+
+    #[test]
+    fn 비메인_스레드_surfaces_호출은_블로킹_없이_직전_메인_스냅샷을_반환한다() {
+        use ink_app::WindowCatalog;
+        use ink_domain::snapshot::{
+            RawWindow, SelfDomNode, SelfSemanticRole, SurfaceRecord, SurfaceRole, SurfaceSnapshot,
+        };
+
+        struct MainOnlyCatalog {
+            owner: std::thread::ThreadId,
+        }
+
+        impl WindowCatalog for MainOnlyCatalog {
+            fn windows(&self) -> Vec<RawWindow> {
+                Vec::new()
+            }
+
+            fn surfaces(&self) -> SurfaceSnapshot {
+                assert_eq!(
+                    std::thread::current().id(),
+                    self.owner,
+                    "inner surfaces() must never be invoked off main thread"
+                );
+                SurfaceSnapshot {
+                    records: vec![SurfaceRecord {
+                        handle: 42,
+                        label: "ink-settings".into(),
+                        role: SurfaceRole::UserSettings,
+                        content_bounds: Some(PhysRect::new(10, 20, 800, 600)),
+                        effective_exclude: false,
+                        geometry_rev: 1,
+                    }],
+                }
+            }
+
+            fn self_dom(&self, _window: u64, expected_frame: PhysRect) -> Vec<SelfDomNode> {
+                assert_eq!(
+                    std::thread::current().id(),
+                    self.owner,
+                    "inner self_dom() must never be invoked off main thread"
+                );
+                vec![SelfDomNode {
+                    rect: expected_frame,
+                    role: SelfSemanticRole::WindowRoot,
+                    interactive: false,
+                    split_axis: None,
+                    depth: 1,
+                    stable_id: 42,
+                }]
+            }
+        }
+
+        let catalog = std::sync::Arc::new(super::SafeWindowCatalog::new(MainOnlyCatalog {
+            owner: std::thread::current().id(),
+        }));
+        let frame = PhysRect::new(10, 20, 800, 600);
+
+        // 메인 스레드 수집 시 캐시 갱신
+        let s_main = catalog.surfaces();
+        assert_eq!(s_main.records.len(), 1);
+        assert_eq!(s_main.records[0].handle, 42);
+        let d_main = catalog.self_dom(42, frame);
+        assert_eq!(d_main.len(), 1);
+
+        // 비-메인 스레드에서 호출 시 inner로 진입하지 않고 캐시 스냅샷 즉시 반환
+        let cat_bg = catalog.clone();
+        let (s_bg, d_bg, d_mismatch) = std::thread::spawn(move || {
+            (
+                cat_bg.surfaces(),
+                cat_bg.self_dom(42, PhysRect::new(10, 20, 802, 600)),
+                cat_bg.self_dom(42, PhysRect::new(10, 20, 400, 300)),
+            )
+        })
+        .join()
+        .unwrap();
+        assert_eq!(s_bg, s_main);
+        assert_eq!(d_bg.len(), 1);
+        assert!(d_mismatch.is_empty());
     }
 }

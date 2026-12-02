@@ -2269,6 +2269,13 @@ impl InkService {
 
     // ───────────── 설정 ─────────────
 
+    /// 비동기 저장소에 대기 중인 설정·기록 스냅샷을 디스크에 완전히 반영한다.
+    pub fn flush_store(&mut self) {
+        if let Err(e) = self.ports.store.flush() {
+            log::warn!("settings store flush failed: {e}");
+        }
+    }
+
     /// 바꾸는 순간 바로 반영(R-SET-0). 검증 실패·저장 실패면 값은 그대로.
     pub fn update_setting(&mut self, path: &str, value: &Value) -> UpdateResult {
         let lang = self.lang();

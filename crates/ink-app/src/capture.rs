@@ -579,7 +579,7 @@ struct Ctx<'a> {
     monitors: &'a dyn MonitorProbe,
     children: &'a mut HashMap<u64, Vec<PhysRect>>,
     self_dom: &'a mut HashMap<u64, Vec<SelfDomNode>>,
-    history: Vec<PhysRect>,
+    ranges: &'a History,
     /// 마지막 사슬의 계측 숫자(R2-CAP-6)
     metrics: &'a mut Option<Vec<RecogMetrics>>,
 }
@@ -591,23 +591,24 @@ impl Context for Ctx<'_> {
         let monitor = monitor_info.map(|m| m.bounds).unwrap_or_default();
         let scale = monitor_info.map(|m| m.scale).unwrap_or(1.0);
         let virt = self.snap.layout.virtual_bounds();
-        let mut dom = Vec::new();
-        let (els, kids) = match w {
+        let mut dom: &[SelfDomNode] = &[];
+        let mut kids: &[PhysRect] = &[];
+        let els = match w {
             Some(w) if w.is_self_surface => {
                 // 자기 창은 UIA/MSAA/AX OS 질의 0회(교착 차단) — rAF SelfDOM + V만 사용
                 if elements_on {
                     let windows = self.windows;
-                    dom = self.self_dom.entry(w.handle).or_insert_with(|| windows.self_dom(w.handle, w.rect)).clone();
+                    dom = self.self_dom.entry(w.handle).or_insert_with(|| windows.self_dom(w.handle, w.rect)).as_slice();
                 }
-                (Vec::new(), Vec::new())
+                Vec::new()
             }
             Some(w) if elements_on && !w.window_only => {
                 self.elements.request(w.handle, &w.exe);
                 let windows = self.windows;
-                let kids = self.children.entry(w.handle).or_insert_with(|| windows.children(w.handle)).clone();
-                (self.elements.elements_at(w.handle, p), kids)
+                kids = self.children.entry(w.handle).or_insert_with(|| windows.children(w.handle)).as_slice();
+                self.elements.elements_at(w.handle, p)
             }
-            _ => (Vec::new(), Vec::new()),
+            _ => Vec::new(),
         };
         // 그 창보다 앞에 있는 창들(가림 인지 R2-CAP-1) — V 후보·지지율·경계 맞춤도 앞 창 경계를 쓰지 않는다(R2-CAP-2)
         let occ = w.map(|w| ink_domain::recog::occluders_of(&self.snap.windows, w.handle)).unwrap_or_default();
@@ -624,7 +625,7 @@ impl Context for Ctx<'_> {
         let ev = Evidence {
             point: p,
             window: w.map(|w| w.rect),
-            children: &kids,
+            children: kids,
             elements: &els,
             vision: &vis,
             monitor,
@@ -638,7 +639,7 @@ impl Context for Ctx<'_> {
             support_opt: Some(&sup_opt),
             scale,
             window_is_tool: w.is_some_and(|w| w.tool),
-            self_dom: &dom,
+            self_dom: dom,
         };
         let chain = build_chain_with(&ev, &opts);
         // 계측(R2-CAP-6, 숫자만): 확정 때 고른 단계와 함께 한 줄로 남긴다
@@ -679,7 +680,7 @@ impl Context for Ctx<'_> {
     }
 
     fn history(&self) -> Vec<PhysRect> {
-        self.history.clone()
+        self.ranges.for_layout(&self.snap.layout.fingerprint())
     }
 
     fn alt_down(&self) -> bool {
@@ -699,7 +700,7 @@ macro_rules! ctx {
             monitors: monitors.as_ref(),
             children: &mut $s.cap.children,
             self_dom: &mut $s.cap.self_dom,
-            history: $s.cap.ranges.for_layout(&$snap.layout.fingerprint()),
+            ranges: &$s.cap.ranges,
             metrics: &mut $s.cap.metrics,
         }
     }};
@@ -1719,7 +1720,8 @@ impl InkService {
         partial: bool,
     ) {
         let (w, h, px, app) = rendered;
-        let hex = image::uniform_color(w, h, &px).map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+        let scan = image::scan_bgra(w, h, &px);
+        let hex = scan.uniform_rgb.map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
 
         let is_overlay_capture = matches!(self.mode, Mode::Capture { .. });
         let was_annotated = self.annotated();
@@ -1735,7 +1737,7 @@ impl InkService {
             feedback_layout.nearest(PhysPoint { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 }).map(|m| m.id)
         });
         let (source_scale, scale_known, spans_mixed_dpi) = Self::capture_scale_for_rect(rect, &feedback_layout);
-        let has_alpha = image::has_any_transparency(&px);
+        let has_alpha = scan.has_alpha;
         let bgra = Arc::new(px);
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
@@ -1765,8 +1767,7 @@ impl InkService {
             scale_known,
             spans_mixed_dpi,
         };
-        let recent_thumb = self.remember_capture(&capture);
-        let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
+        let thumb_url = self.remember_capture_and_preview(&capture);
         capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
         // 화면을 먼저 돌려준다(클립보드·파일은 그 뒤)

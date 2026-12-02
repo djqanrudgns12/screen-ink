@@ -67,6 +67,19 @@ fn ensure_mf() -> Result<(), String> {
     .clone()
 }
 
+/// 녹화 파일 크기 백그라운드 갱신 주기(메인 스레드 `Ink::lock()` 내부 `fs::metadata` I/O 제거).
+const SIZE_POLL_EVERY: Duration = Duration::from_millis(500);
+
+/// `prepare()`가 띄운 D3D11·하드웨어 MFT 예열 스레드 핸들(`start()` 진입 시 동시 초기화 경합 방지).
+static WARM_HANDLE: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+fn wait_warm_up() {
+    let handle = WARM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     mic_active: AtomicBool,
@@ -74,6 +87,7 @@ struct Shared {
     paused: AtomicBool,
     elapsed_ticks: AtomicU64,
     frames: AtomicU64,
+    bytes: AtomicU64,
     width: AtomicU32,
     height: AtomicU32,
     failure: Mutex<Option<String>>,
@@ -199,7 +213,7 @@ impl Recorder for WinRecorder {
     }
 
     fn audio_inputs(&self) -> Vec<(String, String)> {
-        microphone::inputs().unwrap_or_default()
+        microphone::list_input_devices()
     }
 
     /// F3 고르기 중: MF·장치·하드웨어 인코더를 미리 깨운다(준비 0.35~0.7 s를 숨김, 함정 6).
@@ -209,7 +223,7 @@ impl Recorder for WinRecorder {
             return;
         }
         let dir = self.temp_dir.clone();
-        let _ = std::thread::Builder::new().name("shookshok-rec-warm".into()).spawn(move || {
+        if let Ok(handle) = std::thread::Builder::new().name("shookshok-rec-warm".into()).spawn(move || {
             let t = Instant::now();
             let _ro = RoGuard::enter();
             let warm = || -> Result<(), String> {
@@ -226,13 +240,16 @@ impl Recorder for WinRecorder {
                 Ok(()) => log::info!("recorder warmed in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0),
                 Err(e) => log::info!("recorder warm-up failed: {e}"),
             }
-        });
+        }) {
+            *WARM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        }
     }
 
     fn start(&mut self, opts: RecStartOpts) -> Result<(), String> {
         if self.live.is_some() {
             return Err("already recording".into());
         }
+        wait_warm_up();
         self.drain_timed_out(true);
         if let Some(dir) = opts.temp_path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("temp dir: {e}"))?;
@@ -270,7 +287,7 @@ impl Recorder for WinRecorder {
     fn stats(&self) -> RecStats {
         let s = &self.shared;
         let elapsed_ms = s.elapsed_ticks.load(Ordering::Relaxed) / 10_000;
-        let bytes = self.live.as_ref().and_then(|l| std::fs::metadata(&l.temp).ok()).map(|m| m.len()).unwrap_or(0);
+        let bytes = if self.live.is_some() { s.bytes.load(Ordering::Relaxed) } else { 0 };
         RecStats { elapsed_ms, bytes, frames: s.frames.load(Ordering::Relaxed), width: s.width.load(Ordering::Relaxed), height: s.height.load(Ordering::Relaxed) }
     }
 
@@ -326,6 +343,7 @@ impl Drop for WinRecorder {
     fn drop(&mut self) {
         // 앱이 끝날 때 녹화 중이면 정상 마무리(임시 파일은 다음 시작 때 복구 제안)
         let _ = self.halt();
+        wait_warm_up();
         self.drain_timed_out(false);
     }
 }
@@ -582,6 +600,7 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
     let mut last: Option<(usize, i64, Instant)> = None;
     let mut frames = 0u64;
     let mut next = None;
+    let mut last_size_poll: Option<Instant> = None;
     let (mut received, mut skipped, mut queued, mut slow_writes) = (0u64, 0u64, 0u64, 0u64);
     let write = |slot: usize, ts: i64, last: &mut Option<(usize, i64, Instant)>, frames: &mut u64| -> Result<(), String> {
         // 표본 시각은 늘 앞으로만
@@ -619,6 +638,11 @@ fn record(opts: &RecStartOpts, src: &Source, stop: &AtomicBool, shared: &Shared,
         let changed = timeline.paused_at.is_some() != paused;
         timeline.update(now, paused);
         shared.elapsed_ticks.store(timeline.elapsed(now) as u64, Ordering::Relaxed);
+        if last_size_poll.map_or(true, |t| t.elapsed() >= SIZE_POLL_EVERY) {
+            let cur_bytes = std::fs::metadata(&opts.temp_path).map(|m| m.len()).unwrap_or(0);
+            shared.bytes.store(cur_bytes, Ordering::Relaxed);
+            last_size_poll = Some(Instant::now());
+        }
         if let (Some(input), Some(stream)) = (&mut mic, enc.audio_stream) {
             let result = if changed && paused {
                 input.pause()
@@ -1319,9 +1343,13 @@ mod tests {
         }
     }
 
-    /// 화면이 아닌 합성 프레임 — `D:\dev-cache\screen-ink\out\`에만 쓴다(일꾼 규칙).
+    /// 화면이 아닌 합성 프레임 — `D:\`가 있으면 `D:\dev-cache\screen-ink\out\`, 없으면 임시 폴더에 쓴다.
     fn out_dir() -> PathBuf {
-        let d = PathBuf::from(r"D:\dev-cache\screen-ink\out\window-record");
+        let preferred = PathBuf::from(r"D:\dev-cache\screen-ink\out\window-record");
+        if std::path::Path::new(r"D:\").is_dir() && std::fs::create_dir_all(&preferred).is_ok() {
+            return preferred;
+        }
+        let d = std::env::temp_dir().join("screen-ink-out").join("window-record");
         std::fs::create_dir_all(&d).unwrap();
         d
     }

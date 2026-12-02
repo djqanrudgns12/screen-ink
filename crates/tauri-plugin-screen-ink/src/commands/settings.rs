@@ -17,15 +17,61 @@ pub fn get_state(ink: State<'_, Ink>) -> InkState {
     ink.lock().state()
 }
 
-pub(crate) fn sync_runtime_toggles<R: Runtime>(app: &AppHandle<R>, old_auto: bool, new_auto: bool, old_tel: bool, new_tel: bool) {
-    if old_auto != new_auto {
-        update::set_auto_enabled(app, new_auto);
-    }
-    if old_tel != new_tel {
-        if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
-            t.set_enabled(new_tel);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RuntimeSettingsSnapshot {
+    pub(crate) update_auto: bool,
+    pub(crate) telemetry_enabled: bool,
+    pub(crate) autostart: bool,
+    pub(crate) timer_exclude: bool,
+    pub(crate) theme: String,
+}
+
+impl RuntimeSettingsSnapshot {
+    pub(crate) fn capture(svc: &ink_app::InkService) -> Self {
+        let s = svc.settings();
+        Self {
+            update_auto: s.bool("update.auto"),
+            telemetry_enabled: s.bool("telemetry.enabled"),
+            autostart: s.bool("general.autostart"),
+            timer_exclude: s.bool("timer.excludeFromCapture"),
+            theme: s.str("general.theme").to_string(),
         }
     }
+}
+
+/// 설정 변경(`update_setting`, `undo`, `reset_all`, `apply_import`) 전후 스냅샷을 비교해
+/// OS 자동실행·타이머 캡처 제외·테마 캐시·자동 업데이트·텔레메트리 부수효과 5종을 일원화한다.
+/// 반환값이 `true`이면 `sync_autostart`가 실행되어 `autostart_notice`가 갱신됐을 수 있다.
+pub(crate) fn sync_runtime_toggles<R: Runtime>(
+    app: &AppHandle<R>,
+    before: &RuntimeSettingsSnapshot,
+    after: &RuntimeSettingsSnapshot,
+    force_autostart: bool,
+) -> bool {
+    let mut autostart_synced = false;
+    if force_autostart || before.autostart != after.autostart {
+        sync_autostart(app, after.autostart);
+        autostart_synced = true;
+    }
+    if before.timer_exclude != after.timer_exclude {
+        timer::apply_capture_exclude_all(app, after.timer_exclude);
+    }
+    if before.theme != after.theme {
+        #[cfg(any(windows, target_os = "macos"))]
+        LAST_THEME_DARK.store(
+            i8::from(chrome::resolve_dark(&after.theme)),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+    if before.update_auto != after.update_auto {
+        update::set_auto_enabled(app, after.update_auto);
+    }
+    if before.telemetry_enabled != after.telemetry_enabled {
+        if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
+            t.set_enabled(after.telemetry_enabled);
+        }
+    }
+    autostart_synced
 }
 
 #[tauri::command]
@@ -45,26 +91,15 @@ pub fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: 
             state: ink.lock().state(),
         };
     }
-    let (old_auto, old_tel, mut r, new_auto, new_tel) = {
+    let (before, mut r, after) = {
         let mut s = ink.lock();
-        let old_auto = s.settings().bool("update.auto");
-        let old_tel = s.settings().bool("telemetry.enabled");
+        let before = RuntimeSettingsSnapshot::capture(&s);
         let r = s.update_setting(&path, &value);
-        let new_auto = s.settings().bool("update.auto");
-        let new_tel = s.settings().bool("telemetry.enabled");
-        (old_auto, old_tel, r, new_auto, new_tel)
+        let after = RuntimeSettingsSnapshot::capture(&s);
+        (before, r, after)
     };
-    if r.ok && path == "general.autostart" {
-        sync_autostart(&app, value.as_bool().unwrap_or(false));
+    if r.ok && sync_runtime_toggles(&app, &before, &after, path == "general.autostart") {
         r.state = ink.lock().state();
-    } else if r.ok && path == "timer.excludeFromCapture" {
-        timer::apply_capture_exclude_all(&app, value.as_bool().unwrap_or(false));
-    } else if r.ok && path == "general.theme" {
-        #[cfg(any(windows, target_os = "macos"))]
-        LAST_THEME_DARK.store(i8::from(chrome::resolve_dark(&r.state.theme)), std::sync::atomic::Ordering::SeqCst);
-    }
-    if r.ok {
-        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
     }
     r
 }
@@ -86,17 +121,15 @@ pub fn reset_shortcut_group(ink: State<'_, Ink>, group: String) -> InkState {
 
 #[tauri::command]
 pub fn undo<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> UpdateResult {
-    let (old_auto, old_tel, r, new_auto, new_tel) = {
+    let (before, mut r, after) = {
         let mut s = ink.lock();
-        let old_auto = s.settings().bool("update.auto");
-        let old_tel = s.settings().bool("telemetry.enabled");
+        let before = RuntimeSettingsSnapshot::capture(&s);
         let r = s.undo();
-        let new_auto = s.settings().bool("update.auto");
-        let new_tel = s.settings().bool("telemetry.enabled");
-        (old_auto, old_tel, r, new_auto, new_tel)
+        let after = RuntimeSettingsSnapshot::capture(&s);
+        (before, r, after)
     };
-    if r.ok {
-        sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
+    if r.ok && sync_runtime_toggles(&app, &before, &after, false) {
+        r.state = ink.lock().state();
     }
     r
 }
@@ -151,16 +184,16 @@ pub fn shortcut_capture<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, acti
 
 #[tauri::command]
 pub fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState {
-    let (old_auto, old_tel, state, new_auto, new_tel) = {
+    let (before, mut state, after) = {
         let mut s = ink.lock();
-        let old_auto = s.settings().bool("update.auto");
-        let old_tel = s.settings().bool("telemetry.enabled");
+        let before = RuntimeSettingsSnapshot::capture(&s);
         let state = s.reset_all();
-        let new_auto = s.settings().bool("update.auto");
-        let new_tel = s.settings().bool("telemetry.enabled");
-        (old_auto, old_tel, state, new_auto, new_tel)
+        let after = RuntimeSettingsSnapshot::capture(&s);
+        (before, state, after)
     };
-    sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
+    if sync_runtime_toggles(&app, &before, &after, false) {
+        state = ink.lock().state();
+    }
     state
 }
 
@@ -208,18 +241,26 @@ pub struct AudioInput {
 }
 
 /// 이 컴퓨터 마이크 장치 목록(설정 › 녹화). 이름만 화면에 쓰고 로그·기록에 남기지 않는다.
+/// 블루투스·USB 오디오 드라이버 열거 중 메인 스레드나 `Ink::lock()`을 막지 않도록 잠금 밖 워커에서 직접 조회한다.
 #[tauri::command]
-pub async fn audio_inputs<R: Runtime>(app: AppHandle<R>) -> Vec<AudioInput> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Ink>()
-            .lock()
-            .audio_inputs()
-            .into_iter()
-            .map(|(id, label)| AudioInput { id, label })
-            .collect()
+pub async fn audio_inputs() -> Result<Vec<AudioInput>, String> {
+    let raw: Vec<(String, String)> = tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(windows)]
+        {
+            ink_platform_windows::microphone::list_input_devices()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            ink_platform_macos::recorder::list_input_devices()
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            Vec::new()
+        }
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| e.to_string())?;
+    Ok(raw.into_iter().map(|(id, label)| AudioInput { id, label }).collect())
 }
 
 /// `HKLM\…\Fonts` 값 이름("Malgun Gothic Bold (TrueType)", "Segoe UI & Segoe UI Semilight (TrueType)")에서 집 이름만.
@@ -305,17 +346,15 @@ pub fn apply_import<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: St
     let lang = ink.lock().lang();
     match read_json_file(std::path::Path::new(&path), lang) {
         Ok(file) => {
-            let (old_auto, old_tel, r, new_auto, new_tel) = {
+            let (before, mut r, after) = {
                 let mut s = ink.lock();
-                let old_auto = s.settings().bool("update.auto");
-                let old_tel = s.settings().bool("telemetry.enabled");
+                let before = RuntimeSettingsSnapshot::capture(&s);
                 let r = s.apply_import(&file);
-                let new_auto = s.settings().bool("update.auto");
-                let new_tel = s.settings().bool("telemetry.enabled");
-                (old_auto, old_tel, r, new_auto, new_tel)
+                let after = RuntimeSettingsSnapshot::capture(&s);
+                (before, r, after)
             };
-            if r.ok {
-                sync_runtime_toggles(&app, old_auto, new_auto, old_tel, new_tel);
+            if r.ok && sync_runtime_toggles(&app, &before, &after, false) {
+                r.state = ink.lock().state();
             }
             r
         }

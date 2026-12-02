@@ -172,7 +172,7 @@
   let compactControls = $derived(isCompactControls(surface, mainW));
   let widgetFullSheet = $derived(isWidgetPopoverFullSheet(mainW, mainH, winW, winH));
   let isDrawer = $derived(surface.narrowDrawer || winW < 820);
-  let widgetHeadline = $derived(resolveWidgetHeadline(snap.title, snap.note));
+  let widgetHeadline = $derived(resolveWidgetHeadline(snap.title, snap.note, t('timer.widget.defaultHeadline')));
   let activeFontCss = $derived((TIMER_FONT_CATALOG[prefs.fontId] ?? TIMER_FONT_CATALOG.mono).cssFamily);
 
   const FACE_KEYS = {
@@ -356,7 +356,7 @@
       {#if audioError || readonlyNotice || excludeNotice || (audioMutedByOther && prefs.tickEnabled && evalState.running)}
         <div class="ts-notices" role="status">
           {#if audioError}<span class="notice warn">{t('timer.status.audioError')}</span>{/if}
-          {#if readonlyNotice}<span class="notice warn">{t('timer.status.readonly')}</span>{/if}
+          {#if readonlyNotice}<span class="notice warn">{readonlyNotice === 'readonly' ? t('timer.status.readonly') : readonlyNotice}</span>{/if}
           {#if excludeNotice}<span class="notice warn">{excludeNotice}</span>{/if}
           {#if audioMutedByOther && prefs.tickEnabled && evalState.running}
             <span class="notice info">{t('timer.status.audioMutedOwner')}</span>
@@ -506,7 +506,7 @@
                   class:active={!evalState.running && snap.totalMs === sec * 1000 && evalState.idle}
                   onclick={() => onSelectDurationSec(sec)}
                 >
-                  {formatDurationLabel(sec)}
+                  {formatDurationLabel(sec, t)}
                 </button>
               {/each}
             </div>

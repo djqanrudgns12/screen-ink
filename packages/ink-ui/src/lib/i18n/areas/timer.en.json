@@ -67,7 +67,8 @@
   "timer.settings.swissStepMode": "Swiss 1s step sweep",
   "timer.settings.widgetShape": "Widget shape",
   "timer.settings.excludeFromCapture": "Hide from capture & recording",
-  "timer.excludeHint": "Excludes this timer window from captures and recordings",
+  "timer.excludeHint": "Applies capture & recording exclusion on supported OSes (unavailable on Linux)",
+  "timer.excludeHint.unsupported": "OS-level capture & recording exclusion is not supported on this platform",
   "timer.excludeHint~mac": "Excluded from built-in capture & recording (third-party screen share may still capture)",
   "timer.excludeHint~win": "Applies Windows screen capture & recording exclusion to this window",
   "timer.secUnit": "{n}s",
@@ -97,5 +98,14 @@
   "timer.soundName.clockGong": "Clock gong",
   "timer.soundName.singingBowl": "Singing bowl",
   "timer.soundName.triangle": "Triangle",
-  "timer.soundName.winningChimes": "Bright chimes"
+  "timer.soundName.winningChimes": "Bright chimes",
+  "timer.font.system": "System font",
+  "timer.widget.defaultHeadline": "Focus Timer",
+  "timer.widgetPreset.bar": "Wide bar",
+  "timer.widgetPreset.pill": "Slim pill",
+  "timer.widgetPreset.compact": "Compact card",
+  "timer.widgetPreset.square": "Square dial",
+  "timer.error.readonlyTemp": "Settings are read-only; changes apply to this window temporarily.",
+  "timer.error.saveFailed": "Could not save settings.",
+  "timer.error.saveNetwork": "A communication error occurred while saving settings."
 }

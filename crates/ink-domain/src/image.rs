@@ -1220,26 +1220,126 @@ pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u
     let mut out = vec![0u8; dst_bytes];
     for ty in 0..th {
         let (y0, y1) = ((ty * h / th) as usize, (((ty + 1) * h / th).max(ty * h / th + 1)) as usize);
+        let y_end = y1.min(h as usize);
         for tx in 0..tw {
             let (x0, x1) = ((tx * w / tw) as usize, (((tx + 1) * w / tw).max(tx * w / tw + 1)) as usize);
+            let x_end = x1.min(w as usize);
             let mut acc = [0u32; 4];
             let mut n = 0u32;
-            for y in y0..y1.min(h as usize) {
-                for x in x0..x1.min(w as usize) {
-                    let i = (y * w as usize + x) * 4;
-                    for c in 0..4 {
-                        acc[c] += bgra[i + c] as u32;
+            if x0 < x_end {
+                for y in y0..y_end {
+                    let row = &bgra[(y * w as usize + x0) * 4..(y * w as usize + x_end) * 4];
+                    for px in row.chunks_exact(4) {
+                        acc[0] += px[0] as u32;
+                        acc[1] += px[1] as u32;
+                        acc[2] += px[2] as u32;
+                        acc[3] += px[3] as u32;
                     }
-                    n += 1;
+                    n += (x_end - x0) as u32;
                 }
             }
+            let d = n.max(1);
             let o = (ty as usize * tw as usize + tx as usize) * 4;
-            for c in 0..4 {
-                out[o + c] = (acc[c] / n.max(1)) as u8;
-            }
+            out[o] = (acc[0] / d) as u8;
+            out[o + 1] = (acc[1] / d) as u8;
+            out[o + 2] = (acc[2] / d) as u8;
+            out[o + 3] = (acc[3] / d) as u8;
         }
     }
     (tw, th, out)
+}
+
+#[inline]
+fn close_bgra(px: &[u8], base_b: i32, base_g: i32, base_r: i32) -> bool {
+    (px[0] as i32 - base_b).abs() <= 6
+        && (px[1] as i32 - base_g).abs() <= 6
+        && (px[2] as i32 - base_r).abs() <= 6
+}
+
+/// 단일 패스 BGRA 스캔 결과: 단색 대표 RGB(`uniform_color` 기준)와 투명 픽셀 포함 여부(`a < 255`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageScan {
+    pub uniform_rgb: Option<[u8; 3]>,
+    pub has_alpha: bool,
+}
+
+/// 단일 패스로 단색 여부와 투명 픽셀 존재 여부를 함께 판정한다.
+/// 비단색(`!is_uniform`)과 투명도 존재(`has_alpha`)가 모두 확정되는 즉시 조기 종료(`break`)한다.
+pub fn scan_bgra(w: u32, h: u32, bgra: &[u8]) -> ImageScan {
+    let Some(total) = (w as usize).checked_mul(h as usize) else {
+        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+    };
+    let Some(need) = total.checked_mul(4) else {
+        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+    };
+    if total == 0 || bgra.len() < need {
+        return ImageScan { uniform_rgb: None, has_alpha: has_any_transparency(bgra) };
+    }
+    let pixels = &bgra[..need];
+    let step = (total / 200_000).max(1);
+    let total_samples = (total - 1) / step + 1;
+    let min_same = total_samples as f64 * 0.92;
+    let mid = (total / 2) * 4;
+    let (base_b, base_g, base_r) = (pixels[mid] as i32, pixels[mid + 1] as i32, pixels[mid + 2] as i32);
+
+    let mut is_uniform = true;
+    let mut has_alpha = false;
+    let mut mismatches = 0usize;
+
+    if step == 1 {
+        for (idx, px) in pixels.chunks_exact(4).enumerate() {
+            if px[3] < 255 {
+                has_alpha = true;
+            }
+            if is_uniform && !close_bgra(px, base_b, base_g, base_r) {
+                mismatches += 1;
+                if ((total_samples - mismatches) as f64) < min_same {
+                    is_uniform = false;
+                }
+            }
+            if !is_uniform && has_alpha {
+                break;
+            }
+            if !is_uniform {
+                has_alpha = has_any_transparency(&pixels[(idx + 1) * 4..]);
+                break;
+            }
+        }
+    } else {
+        let stride_bytes = step * 4;
+        let mut off = 0usize;
+        while off < need {
+            let end = (off + stride_bytes).min(need);
+            if is_uniform && !close_bgra(&pixels[off..off + 4], base_b, base_g, base_r) {
+                mismatches += 1;
+                if ((total_samples - mismatches) as f64) < min_same {
+                    is_uniform = false;
+                }
+            }
+            if !has_alpha && has_any_transparency(&pixels[off..end]) {
+                has_alpha = true;
+            }
+            if !is_uniform && has_alpha {
+                break;
+            }
+            if !is_uniform {
+                if end < need {
+                    has_alpha = has_any_transparency(&pixels[end..]);
+                }
+                break;
+            }
+            off = end;
+        }
+    }
+
+    if !has_alpha && bgra.len() > need {
+        has_alpha = has_any_transparency(&bgra[need..]);
+    }
+
+    ImageScan {
+        uniform_rgb: is_uniform.then_some([base_r as u8, base_g as u8, base_b as u8]),
+        has_alpha,
+    }
 }
 
 /// 92% 이상이 한 색(채널마다 ±6)이면 그 색(RGB). 큰 범위는 간격을 두고 본다(50 ms 예산 안).
@@ -1249,21 +1349,25 @@ pub fn uniform_color(w: u32, h: u32, bgra: &[u8]) -> Option<[u8; 3]> {
     if total == 0 || bgra.len() < need {
         return None;
     }
+    let pixels = &bgra[..need];
     let step = (total / 200_000).max(1);
-    let px = |i: usize| [bgra[i * 4 + 2], bgra[i * 4 + 1], bgra[i * 4]];
-    // 가운데 픽셀을 기준 후보로, 맞으면 그 색
-    let base = px(total / 2);
-    let (mut same, mut seen) = (0usize, 0usize);
+    let total_samples = (total - 1) / step + 1;
+    let min_same = total_samples as f64 * 0.92;
+    let mid = (total / 2) * 4;
+    let (base_b, base_g, base_r) = (pixels[mid] as i32, pixels[mid + 1] as i32, pixels[mid + 2] as i32);
+    let mut mismatches = 0usize;
     let mut i = 0;
     while i < total {
-        let p = px(i);
-        if (0..3).all(|c| (p[c] as i32 - base[c] as i32).abs() <= 6) {
-            same += 1;
+        let off = i * 4;
+        if !close_bgra(&pixels[off..off + 4], base_b, base_g, base_r) {
+            mismatches += 1;
+            if ((total_samples - mismatches) as f64) < min_same {
+                return None;
+            }
         }
-        seen += 1;
         i += step;
     }
-    (same as f64 >= seen as f64 * 0.92).then_some(base)
+    Some([base_r as u8, base_g as u8, base_b as u8])
 }
 
 // ─────────────── 캡처 주석 합성(4.9, R-CAP-28 · B §2.1 "합성 결과 전달 계약") ───────────────
@@ -1551,10 +1655,13 @@ pub fn blankness(bgra: &[u8]) -> Blankness {
     }
 }
 
+const BGRA_ALPHA_MASK_U64: u64 = 0xFF00_0000_FF00_0000;
+
 /// 알파를 모두 255로(창 그림의 반투명 배경을 지우고 귀만 깎기 전에 — 사용자 결정: 귀만 투명).
 pub fn make_opaque(bgra: &mut [u8]) {
     for px in bgra.chunks_exact_mut(4) {
-        px[3] = 255;
+        let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]) | 0xFF00_0000;
+        px.copy_from_slice(&v.to_le_bytes());
     }
 }
 
@@ -1562,7 +1669,39 @@ pub fn make_opaque(bgra: &mut [u8]) {
 /// 알파가 모두 0인 그림(GDI가 남긴 원본)과 모두 255인 그림은 `false` → 지금처럼 RGB(R-OUT-3).
 pub fn has_mixed_alpha(bgra: &[u8]) -> bool {
     let (mut opaque, mut clear) = (false, false);
-    for px in bgra.chunks_exact(4) {
+    let chunks = bgra.chunks_exact(32);
+    let rem = chunks.remainder();
+    for block in chunks {
+        let w0 = u64::from_le_bytes(block[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(block[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(block[24..32].try_into().unwrap());
+        if (w0 & w1 & w2 & w3 & BGRA_ALPHA_MASK_U64) == BGRA_ALPHA_MASK_U64 {
+            opaque = true;
+            if clear {
+                return true;
+            }
+            continue;
+        }
+        if ((w0 | w1 | w2 | w3) & BGRA_ALPHA_MASK_U64) == 0 {
+            clear = true;
+            if opaque {
+                return true;
+            }
+            continue;
+        }
+        for px in block.chunks_exact(4) {
+            if px[3] == 255 {
+                opaque = true;
+            } else {
+                clear = true;
+            }
+            if opaque && clear {
+                return true;
+            }
+        }
+    }
+    for px in rem.chunks_exact(4) {
         if px[3] == 255 {
             opaque = true;
         } else {
@@ -1577,7 +1716,18 @@ pub fn has_mixed_alpha(bgra: &[u8]) -> bool {
 
 /// 1픽셀이라도 알파가 255보다 작은지(전부 반투명 이미지까지 포함해 투명도 보존 여부 판정).
 pub fn has_any_transparency(bgra: &[u8]) -> bool {
-    bgra.chunks_exact(4).any(|px| px[3] < 255)
+    let chunks = bgra.chunks_exact(32);
+    let rem = chunks.remainder();
+    for block in chunks {
+        let w0 = u64::from_le_bytes(block[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(block[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(block[24..32].try_into().unwrap());
+        if (w0 & w1 & w2 & w3 & BGRA_ALPHA_MASK_U64) != BGRA_ALPHA_MASK_U64 {
+            return true;
+        }
+    }
+    rem.chunks_exact(4).any(|px| px[3] < 255)
 }
 
 /// 보호 콘텐츠처럼 RGB가 모두 0인지(R-WIN-3) — 빈 이미지를 클립보드에 넣지 않는 판정.
@@ -1658,22 +1808,63 @@ mod window_shot_tests {
         mask_round_corners(&mut same, 4, 4, 3);
         assert!(same.chunks_exact(4).all(|p| p[3] == 255));
     }
+
+    #[test]
+    fn 단일패스_스캔과_바이트스왑은_개별_판정과_정확히_일치한다() {
+        // 1) step == 1 및 step > 1(>= 400_000 px) 구간 모두 검증
+        let opaque_solid: Vec<u8> = (0..17).flat_map(|_| [12u8, 34, 56, 255]).collect();
+        assert_eq!(scan_bgra(17, 1, &opaque_solid), ImageScan { uniform_rgb: Some([56, 34, 12]), has_alpha: false });
+        assert!(!has_any_transparency(&opaque_solid));
+        assert!(!has_mixed_alpha(&opaque_solid));
+
+        // 2) 비단색 + 불투명 (꼬리 픽셀에만 알파가 있는 경우 포함)
+        let mut mixed_tail: Vec<u8> = (0..23).flat_map(|i| [(i * 11) as u8, (i * 7) as u8, (i * 3) as u8, 255]).collect();
+        assert_eq!(
+            scan_bgra(23, 1, &mixed_tail),
+            ImageScan { uniform_rgb: uniform_color(23, 1, &mixed_tail), has_alpha: false }
+        );
+        mixed_tail[22 * 4 + 3] = 200;
+        assert_eq!(
+            scan_bgra(23, 1, &mixed_tail),
+            ImageScan { uniform_rgb: uniform_color(23, 1, &mixed_tail), has_alpha: true }
+        );
+        assert!(has_any_transparency(&mixed_tail));
+        assert!(has_mixed_alpha(&mixed_tail));
+
+        // 3) 대용량(step > 1) 조기 종료 및 꼬리 투명 픽셀 탐지
+        let (bw, bh) = (800u32, 600u32); // 480,000 px -> step = 2
+        let mut big: Vec<u8> = (0..bw * bh).flat_map(|i| [(i & 0xFF) as u8, ((i >> 3) & 0xFF) as u8, ((i >> 6) & 0xFF) as u8, 255]).collect();
+        assert_eq!(scan_bgra(bw, bh, &big), ImageScan { uniform_rgb: None, has_alpha: false });
+        big[(bw as usize * bh as usize - 1) * 4 + 3] = 128;
+        assert_eq!(scan_bgra(bw, bh, &big), ImageScan { uniform_rgb: None, has_alpha: true });
+
+        // 4) BGRA -> RGBA / RGB 워드 스왑 검증
+        let sample = [10u8, 20, 30, 40, 50, 60, 70, 255, 99];
+        assert_eq!(bgra_to_rgba(&sample), vec![30, 20, 10, 40, 70, 60, 50, 255]);
+        assert_eq!(bgra_to_rgb(&sample), vec![30, 20, 10, 70, 60, 50]);
+    }
 }
 
 /// BGRA → RGB 3바이트 패킹(알파 채널 제거).
 pub fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
-    for px in bgra.chunks_exact(4) {
-        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+    let n = bgra.len() / 4;
+    let mut rgb = vec![0u8; n * 3];
+    for (d, px) in rgb.chunks_exact_mut(3).zip(bgra.chunks_exact(4)) {
+        d[0] = px[2];
+        d[1] = px[1];
+        d[2] = px[0];
     }
     rgb
 }
 
 /// BGRA → RGBA 4바이트 패킹.
 pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(bgra.len());
-    for px in bgra.chunks_exact(4) {
-        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    let n = (bgra.len() / 4) * 4;
+    let mut rgba = vec![0u8; n];
+    for (d, px) in rgba.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+        let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+        let swapped = (v & 0xFF00_FF00) | ((v & 0x00FF_0000) >> 16) | ((v & 0x0000_00FF) << 16);
+        d.copy_from_slice(&swapped.to_le_bytes());
     }
     rgba
 }

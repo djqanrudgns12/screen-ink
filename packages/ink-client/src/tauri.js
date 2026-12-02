@@ -111,7 +111,12 @@ export function createTauriClient(opts = {}) {
     undo: () => callCmd('undo'),
     setHotkeysEnabled: (enabled) => callCmd('set_hotkeys_enabled', { enabled }),
     shortcutCapture: (active) => callCmd('shortcut_capture', { active }),
-    savePdf: (bytes, name) => callCmd('save_pdf', { bytes: Array.from(bytes), name }),
+    savePdf: (bytes, name) => {
+      const body = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return callCmd('save_pdf', body, {
+        headers: { 'x-ink-name': encodeURIComponent(String(name ?? 'shortcuts.pdf')) },
+      });
+    },
     systemFonts: () => callCmd('system_fonts'),
     audioInputs: () => callCmd('audio_inputs'),
     async run(action, id, opts) {

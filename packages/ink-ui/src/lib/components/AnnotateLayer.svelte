@@ -294,7 +294,9 @@
       activeDirty = activeRes.dirty;
       incActiveState = activeRes.incState;
     }
-    drawnHiddenSet = new Set(e.hidden);
+    if (hiddenChanged) {
+      drawnHiddenSet = new Set(e.hidden);
+    }
     drawn = { doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, layout: layoutKey, image: mosaicImage, mosaic: mosaicRev };
   }
 

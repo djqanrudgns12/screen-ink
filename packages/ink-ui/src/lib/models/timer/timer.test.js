@@ -9,6 +9,7 @@ import {
   createTimerSnapshot,
   evaluateTimer,
   formatCountdownParts,
+  formatDurationLabel,
   formatStopwatchParts,
   pauseTimer,
   recordLap,
@@ -26,7 +27,7 @@ import {
 import { END_SOUNDS, TICK_SOUNDS, WARNING_SOUNDS, getSoundEntry, recommendedTickForFace } from './soundLibrary.js';
 import { computeAudioScheduleTime, createTimerAudioScheduler } from './audioScheduler.js';
 import { FLIP_DURATION_MS, createFlipQueue } from './flipQueue.js';
-import { computeNumeralMetrics } from './fontMetrics.js';
+import { TIMER_FONT_CATALOG, computeNumeralMetrics, localizedFontLabel } from './fontMetrics.js';
 import { computeApertureArc, computeSwissHandAngles, computeVernierTrack } from './geometry.js';
 import {
   classifyTimerSurface,
@@ -38,7 +39,7 @@ import {
   roundDownNoteMaxHeight,
 } from './smartLayout.js';
 import { createDisplaySyncController, fromRustSettings, toRustSettingValue } from './timerDisplayPreferences.js';
-import { createWindowModeTracker, snapWindowPosition } from './windowBounds.js';
+import { WIDGET_FORM_PRESETS, createWindowModeTracker, snapWindowPosition } from './windowBounds.js';
 
 test('카운트다운·스톱워치 경계 및 정수초 알람 계산이 한 박자도 누락하지 않는다', () => {
   // PRD §8 AC: rem=1000.5ms / elapsed=999.5ms -> 다음 경계 0.5ms
@@ -440,4 +441,53 @@ test('C2-19: audioScheduler가 playPreview 경합(취소·음소거), start 예�
     globalThis.window = prevWindow;
     globalThis.fetch = prevFetch;
   }
+});
+
+test('타이머 다국어 헬퍼 및 영어(en) saveError·프리셋·글꼴 라벨 정합성 검증', async () => {
+  // 1) formatDurationLabel: 기본 한국어 유지 + 번역기 주입 시 영어 지원
+  assert.equal(formatDurationLabel(300), '5분');
+  assert.equal(formatDurationLabel(90), '1분 30초');
+  const enTr = (k, params) => {
+    if (k === 'timer.minUnit') return `${params?.n}m`;
+    if (k === 'timer.secUnit') return `${params?.n}s`;
+    if (k === 'timer.font.system') return 'System font';
+    return k;
+  };
+  assert.equal(formatDurationLabel(300, enTr), '5m');
+  assert.equal(formatDurationLabel(90, enTr), '1m 30s');
+  assert.equal(formatDurationLabel(45, enTr), '45s');
+
+  // 2) resolveWidgetHeadline: 기본 한국어 유지 + 영어 폴백 지원
+  assert.equal(resolveWidgetHeadline('', ''), '집중 타이머');
+  assert.equal(resolveWidgetHeadline('', '', 'Focus Timer'), 'Focus Timer');
+
+  // 3) localizedFontLabel & WIDGET_FORM_PRESETS.labelKey
+  assert.equal(localizedFontLabel(TIMER_FONT_CATALOG.system), '시스템 글꼴');
+  assert.equal(localizedFontLabel(TIMER_FONT_CATALOG.system, enTr), 'System font');
+  assert.equal(localizedFontLabel(TIMER_FONT_CATALOG.mono, enTr), 'IBM Plex Mono');
+  for (const preset of Object.values(WIDGET_FORM_PRESETS)) {
+    assert.ok(preset.label.length > 0);
+    assert.match(preset.labelKey, /^timer\.widgetPreset\./);
+  }
+
+  // 4) createDisplaySyncController: 영어 모드 saveError 현지화
+  const syncEn = createDisplaySyncController({
+    initialState: { settingsRevision: 1, readonly: true, settings: { 'general.lang': 'en' } },
+    updateSetting: async () => ({ ok: false }),
+    onChange: () => {},
+  });
+  const rReadonly = await syncEn.updatePref('volume', 50);
+  assert.equal(rReadonly.ok, false);
+  assert.match(rReadonly.error ?? '', /read-only/i);
+
+  const syncNetEn = createDisplaySyncController({
+    lang: 'en',
+    updateSetting: async () => {
+      throw new Error('ipc failed');
+    },
+    onChange: () => {},
+  });
+  const rNet = await syncNetEn.updatePref('volume', 40);
+  assert.equal(rNet.ok, false);
+  assert.match(rNet.error ?? '', /communication error/i);
 });

@@ -226,11 +226,17 @@
       return;
     }
     const mono = nowMono();
-    if (!prev || prev.session !== next.session || !Number.isFinite(wallBase)) {
+    const currentWallOffset = Date.now() - mono;
+    if (
+      !prev ||
+      prev.session !== next.session ||
+      !Number.isFinite(wallBase) ||
+      Math.abs(currentWallOffset - wallBase) > 50
+    ) {
       if (prev && prev.session !== next.session) flushMotionRing();
       resetCursorMotion(motion);
       resetMotionRing();
-      wallBase = Date.now() - mono;
+      wallBase = currentWallOffset;
     }
     const wallNow = nowWall(mono);
     const anchor = cursorAnchor(next.cursorCss);
@@ -376,8 +382,15 @@
       lastRaw = next;
       acceptZoom(prev, next);
     }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        wallBase = NaN;
+      }
+    };
+    document.addEventListener?.('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('resize', syncViewport);
+      document.removeEventListener?.('visibilitychange', onVisibilityChange);
       if (perfRafId) cancelAnimationFrame(perfRafId);
       if (rafId) cancelAnimationFrame(rafId);
       rafId = 0;

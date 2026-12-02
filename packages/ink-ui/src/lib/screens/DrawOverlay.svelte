@@ -160,19 +160,25 @@
   let loadingFrame;
   const deferredFrameCloses = new Set();
 
+  function releaseFrameResource(img) {
+    if (!img) return;
+    if (typeof img.close === 'function') img.close();
+    if (typeof img.removeAttribute === 'function') img.removeAttribute('src');
+  }
+
   function closeFrameSafely(img) {
     if (!img) return;
     if (pendingExports.size > 0) {
       deferredFrameCloses.add(img);
       return;
     }
-    if (typeof img.close === 'function') img.close();
+    releaseFrameResource(img);
   }
 
   function flushDeferredFrameCloses() {
     if (pendingExports.size > 0 || deferredFrameCloses.size === 0) return;
     for (const img of deferredFrameCloses) {
-      if (typeof img?.close === 'function') img.close();
+      releaseFrameResource(img);
     }
     deferredFrameCloses.clear();
   }
@@ -231,8 +237,10 @@
     });
     return () => {
       abort.abort();
-      fallbackImage?.removeAttribute('src');
       const curBg = bgImage;
+      if (fallbackImage && fallbackImage !== curBg) {
+        closeFrameSafely(fallbackImage);
+      }
       if (curBg && curBg !== bitmap) closeFrameSafely(curBg);
       closeFrameSafely(bitmap);
       if (pendingExports.size === 0) {
@@ -781,8 +789,10 @@
     } finally {
       pendingExports.delete(work);
       if (pendingExports.size === 0) {
+        if (finished || (bgImage && deferredFrameCloses.has(bgImage))) {
+          bgImage = null;
+        }
         flushDeferredFrameCloses();
-        if (finished) bgImage = null;
       }
     }
   }

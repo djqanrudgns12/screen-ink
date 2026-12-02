@@ -3,8 +3,8 @@ use crate::island::{CaptureToastState, IslandDockState, IslandGen};
 use crate::notifier::TauriNotifier;
 use crate::overlay::{FrameStore, OverlayPrewarmGate, TauriOverlayHost};
 use crate::settings_window::{
-    open_settings, open_wizard_window, reconcile_settings_window_on_display_change,
-    SettingsTracker, WizardRuntimeState,
+    open_settings, open_wizard_startup_sync, open_wizard_window,
+    reconcile_settings_window_on_display_change, SettingsTracker, WizardRuntimeState,
 };
 use crate::tray::{light_taskbar, tooltip, tray_image, TrayClickAction, TrayClickState};
 #[cfg(windows)]
@@ -469,11 +469,17 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     let (screen, raw_windows, monitors) = screen_ports();
     let self_layout = surfaces::SelfLayoutStore::default();
     app.manage(self_layout.clone());
-    let windows: Box<dyn WindowCatalog> = Box::new(surfaces::TauriWindowCatalog::new(app.clone(), raw_windows, self_layout));
+    let windows: Box<dyn WindowCatalog> = Box::new(crate::SafeWindowCatalog::new(
+        surfaces::TauriWindowCatalog::new(app.clone(), raw_windows, self_layout),
+    ));
     let ports = Ports {
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
-        store: Box::new(ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed)),
+        store: Box::new(
+            // 비동기 병합 저장(`with_async_flush`)은 쓰기 실패를 성공으로 바꾸고 마법사 기록·업데이트 사전 백업이
+            // 디스크보다 먼저 확정되는 문제가 있어 켜지 않는다. 저장 지연은 단일 저장 워커(R1)에서 결과 통지와 함께 푼다.
+            ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed),
+        ),
         notifier: Box::new(TauriNotifier {
             app: app.clone(),
             tray_mode: Mutex::new(None),
@@ -484,6 +490,8 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
             last_dark: Mutex::new(None),
             mode_island_active: AtomicBool::new(false),
             last_mode_variant: Mutex::new(None),
+            taskbar_light_cache: Mutex::new(None),
+            last_state_meta: Mutex::new(None),
         }),
         screen,
         windows,
@@ -729,7 +737,8 @@ fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::
                     log::info!("tray double-click: open settings/wizard");
                     let h = app.clone();
                     let _ = app.run_on_main_thread(move || {
-                        if let Some(step) = h.state::<Ink>().lock().should_route_second_instance_to_wizard() {
+                        let wizard_step = h.state::<Ink>().lock().should_route_second_instance_to_wizard();
+                        if let Some(step) = wizard_step {
                             open_wizard_window(&h, step, false);
                         } else {
                             open_settings(&h);
@@ -772,10 +781,10 @@ fn finish_setup<R: Runtime>(
     // 1순위: 시작 마법사 오픈을 보조 창·트레이·자동실행 동기화보다 먼저 실행해 WebView2 초기화/포그라운드 양보를 막는다.
     match wizard_trigger {
         StartupWizardTrigger::FreshInstall => {
-            open_wizard_window(app, 0, false);
+            open_wizard_startup_sync(app, 0);
         }
         StartupWizardTrigger::ResumeOnce(step) => {
-            open_wizard_window(app, step, false);
+            open_wizard_startup_sync(app, step);
         }
         StartupWizardTrigger::Silent => {}
     }
@@ -884,7 +893,8 @@ fn finish_setup<R: Runtime>(
                 let h_open = h_pres.clone();
                 let _ = h_pres.run_on_main_thread(move || {
                     if h_open.get_webview_window(crate::WIZARD).is_none() {
-                        if let Some(step) = h_open.state::<Ink>().lock().should_route_second_instance_to_wizard() {
+                        let wizard_step = h_open.state::<Ink>().lock().should_route_second_instance_to_wizard();
+                        if let Some(step) = wizard_step {
                             open_wizard_window(&h_open, step, false);
                         }
                     }
@@ -893,6 +903,9 @@ fn finish_setup<R: Runtime>(
             }
         });
     }
+    // 초기 기동 시간(M0)에 영향을 주지 않도록 4초 뒤 첫 Standby 핀 창(id=1)을 백그라운드 사전 예열한다.
+    pins::schedule_prewarm_pin_window(app, &app.state::<pins::PinStore>(), 1, Duration::from_secs(4));
+
     // 계측 줄(05 §9): 창 제목·파일 이름 없이 시간만
     log::info!("launch time {} ms", started.elapsed().as_millis());
     Ok(())
@@ -970,6 +983,16 @@ fn record_last_theme_dark<R: Runtime>(app: &AppHandle<R>) {
 
 #[cfg(any(windows, target_os = "macos"))]
 fn handle_system_event<R: Runtime>(h: &AppHandle<R>, ev: SystemEvent) {
+    if matches!(
+        ev,
+        SystemEvent::TrayAppearanceChange
+            | SystemEvent::ThemeChange
+            | SystemEvent::Resume
+            | SystemEvent::Unlock
+            | SystemEvent::DisplayChange
+    ) {
+        crate::notifier::invalidate_taskbar_light_cache();
+    }
     if matches!(ev, SystemEvent::TrayAppearanceChange) {
         log::debug!("system event {ev:?}");
         h.state::<Ink>().lock().on_system_event(ev);

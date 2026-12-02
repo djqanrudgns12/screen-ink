@@ -1,6 +1,6 @@
 use crate::commands::diagnostics::{ACTION_DIAG_OPEN_FOLDER, LAST_DIAG_ZIP};
 use crate::commands::draw::{ACTION_PDF_OPEN, LAST_PDF};
-use crate::commands::settings::sync_runtime_toggles;
+use crate::commands::settings::{sync_runtime_toggles, RuntimeSettingsSnapshot};
 use crate::export::{
     export_settings, on_main_thread, open_file, open_folder, output_folder, pick_output_folder,
     pick_quick_folder, quick_output_folder, reveal_path, save_last_as,
@@ -14,6 +14,7 @@ use crate::settings_window::{
 };
 #[cfg(windows)]
 use crate::tray::TrayPinTarget;
+use crate::windows::hide_popover;
 use crate::{adapters, timer, tr_for, trf_for, update, Ink, POPOVER, SETTINGS, WIZARD};
 #[cfg(target_os = "macos")]
 use crate::EVT_STATE;
@@ -48,6 +49,9 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
         }
         let _ = app.global_shortcut().unregister_all();
         capture_and_flush_settings(app);
+        if let Some(ink) = app.try_state::<Ink>() {
+            ink.lock().flush_store();
+        }
         drop(done);
     });
 }
@@ -116,17 +120,13 @@ pub(crate) fn on_hotkey<R: Runtime>(app: &AppHandle<R>, slot: &str, pressed: Ins
 
 /// 트레이·명령에서 캡처 시작(단축키가 꺼져 있어도).
 pub(crate) fn start_capture<R: Runtime>(app: &AppHandle<R>, kind: CaptureKind) {
-    if let Some(p) = app.get_webview_window(POPOVER) {
-        let _ = p.hide();
-    }
+    hide_popover(app);
     app.state::<Ink>().lock().start_capture(kind);
 }
 
 /// 트레이·명령에서 판서·칠판·직전 판서 열기(단축키가 꺼져 있어도).
 pub(crate) fn start_draw<R: Runtime>(app: &AppHandle<R>, kind: ink_app::DrawKind) {
-    if let Some(p) = app.get_webview_window(POPOVER) {
-        let _ = p.hide();
-    }
+    hide_popover(app);
     app.state::<Ink>().lock().start_draw(kind);
 }
 
@@ -156,7 +156,9 @@ pub async fn run<R: Runtime>(
     request_id: Option<String>,
 ) -> Result<(), String> {
     let hide = |label: &str| {
-        if let Some(w) = app.get_webview_window(label) {
+        if label == POPOVER {
+            hide_popover(&app);
+        } else if let Some(w) = app.get_webview_window(label) {
             let _ = w.hide();
         }
     };
@@ -164,9 +166,7 @@ pub async fn run<R: Runtime>(
         "settings.open" | "snipaste.howto" => open_settings(&app),
         "wizard.open" | "firstRun.open" => {
             let step = id.unwrap_or(0).min(5) as u8;
-            let h = app.clone();
-            app.run_on_main_thread(move || open_wizard_window(&h, step, true))
-                .map_err(|e| e.to_string())?;
+            open_wizard_window(&app, step, true);
         }
         "wizard.rendered" => {
             let h_release = app.clone();
@@ -365,16 +365,21 @@ pub async fn run<R: Runtime>(
         "pin.toggle" | "pin.releaseAll" => {
             let handle = app.clone();
             app.run_on_main_thread(move || {
-                if let Some(w) = handle.get_webview_window(POPOVER) { let _ = w.hide(); }
-                let ink = handle.state::<Ink>();
-                let mut service = ink.lock();
+                hide_popover(&handle);
                 if action == "pin.releaseAll" {
-                    service.unpin_all(true);
+                    handle.state::<Ink>().lock().unpin_all(true);
                 } else {
-                    let target = handle.state::<Mutex<TrayPinTarget>>().lock().unwrap_or_else(|e| e.into_inner()).opened.take();
-                    service.toggle_tray_target(target);
+                    // `windows.rs`·`setup.rs`와 동일하게 `Ink::lock()` 바깥에서 `TrayPinTarget`을 먼저 꺼내 중첩 잠금을 없앤다.
+                    let target = handle
+                        .state::<Mutex<TrayPinTarget>>()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .opened
+                        .take();
+                    handle.state::<Ink>().lock().toggle_tray_target(target);
                 }
-            }).map_err(|e| e.to_string())?;
+            })
+            .map_err(|e| e.to_string())?;
         }
         "island.hidden" => {
             if let Some(next_gen) = resolve_island_hidden_cas(&app.state::<IslandGen>().0, id) {
@@ -455,7 +460,8 @@ pub async fn run<R: Runtime>(
         update::ACTION_HIDE => update::hide_window(&app),
         update::ACTION_OPEN_NOTES => update::open_release_notes(&app),
         ACTION_PDF_OPEN => {
-            if let Some(p) = LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let last_pdf = LAST_PDF.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(p) = last_pdf {
                 open_file(&p);
             }
         }
@@ -477,7 +483,12 @@ pub async fn run<R: Runtime>(
         }
         // 설정 › 일반 › 설정 위치 [열기](R2-FIX-1): 저장 폴더가 아니라 설정 파일이 있는 곳을 그 파일을 고른 채로
         "settings.reveal" => {
-            let path = app.state::<Ink>().lock().store_path();
+            let path = {
+                let ink = app.state::<Ink>();
+                let mut s = ink.lock();
+                s.flush_store();
+                s.store_path()
+            };
             reveal_path(std::path::Path::new(&path));
         }
         "folder.pick" => pick_output_folder(&app).await?,
@@ -547,17 +558,15 @@ pub async fn run<R: Runtime>(
             let h = app.clone();
             app.run_on_main_thread(move || {
                 let ink = h.state::<Ink>();
-                let (old_auto, old_tel, r, new_auto, new_tel) = {
+                let (before, r, after) = {
                     let mut s = ink.lock();
-                    let old_auto = s.settings().bool("update.auto");
-                    let old_tel = s.settings().bool("telemetry.enabled");
+                    let before = RuntimeSettingsSnapshot::capture(&s);
                     let r = s.undo();
-                    let new_auto = s.settings().bool("update.auto");
-                    let new_tel = s.settings().bool("telemetry.enabled");
-                    (old_auto, old_tel, r, new_auto, new_tel)
+                    let after = RuntimeSettingsSnapshot::capture(&s);
+                    (before, r, after)
                 };
                 if r.ok {
-                    sync_runtime_toggles(&h, old_auto, new_auto, old_tel, new_tel);
+                    let _ = sync_runtime_toggles(&h, &before, &after, false);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -570,9 +579,7 @@ pub async fn run<R: Runtime>(
         "capture.repeat" => {
             let h = app.clone();
             app.run_on_main_thread(move || {
-                if let Some(w) = h.get_webview_window(POPOVER) {
-                    let _ = w.hide();
-                }
+                hide_popover(&h);
                 let fallback = take_tray_fallback_window(&h);
                 h.state::<Ink>().lock().repeat_capture(fallback);
             }).map_err(|e| e.to_string())?;
@@ -581,9 +588,7 @@ pub async fn run<R: Runtime>(
             let slot = action["capture.".len()..].to_owned();
             let h = app.clone();
             app.run_on_main_thread(move || {
-                if let Some(w) = h.get_webview_window(POPOVER) {
-                    let _ = w.hide();
-                }
+                hide_popover(&h);
                 h.state::<Ink>().lock().start_quick(&slot);
             }).map_err(|e| e.to_string())?;
         }
@@ -603,9 +608,7 @@ pub async fn run<R: Runtime>(
         "capture.window" => {
             let h = app.clone();
             app.run_on_main_thread(move || {
-                if let Some(w) = h.get_webview_window(POPOVER) {
-                    let _ = w.hide();
-                }
+                hide_popover(&h);
                 let fallback = take_tray_fallback_window(&h);
                 h.state::<Ink>().lock().trigger_quick_capture(fallback);
             })
@@ -614,9 +617,7 @@ pub async fn run<R: Runtime>(
         "capture.active" => {
             let h = app.clone();
             app.run_on_main_thread(move || {
-                if let Some(w) = h.get_webview_window(POPOVER) {
-                    let _ = w.hide();
-                }
+                hide_popover(&h);
                 let fallback = take_tray_fallback_window(&h);
                 h.state::<Ink>().lock().capture_active_window_with(fallback, false);
             })

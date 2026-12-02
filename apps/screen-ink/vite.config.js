@@ -9,7 +9,9 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     fs: { allow: ['../..'] },
-    watch: { ignored: ['**/src-tauri/**', '**/target/**', '**/dist/**'] },
+    watch: {
+      ignored: ['**/src-tauri/**', '**/target/**', '**/target-store/**', '**/dist/**', '**/.git/**'],
+    },
   },
   build: {
     target: 'es2022',
@@ -20,9 +22,9 @@ export default defineConfig({
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
           if (norm.includes('/node_modules/svelte/')) return 'vendor-svelte';
-          if (norm.includes('/packages/ink-ui/src/lib/i18n/')) return 'shared-i18n';
+          if (norm.endsWith('/packages/ink-ui/src/lib/i18n/ko.json')) return 'i18n-ko';
+          if (norm.endsWith('/packages/ink-ui/src/lib/i18n/en.json')) return 'i18n-en';
           if (norm.endsWith('/packages/ink-client/src/fake.js')) return undefined;
-          if (norm.includes('/packages/ink-client/') || norm.includes('/node_modules/@tauri-apps/')) return 'shared-client';
         },
       },
     },

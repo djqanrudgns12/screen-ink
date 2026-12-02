@@ -71,6 +71,7 @@ impl InkService {
         }
         if self.settings != next {
             self.ports.store.save_section("settings", &next.to_data()).map_err(|e| e.message(lang))?;
+            self.ports.store.flush().map_err(|e| e.message(lang))?;
             self.settings = next;
         }
         Ok(())
@@ -327,5 +328,71 @@ mod tests {
         // 업데이터 포트 연결 확인
         svc.set_updater(Box::new(StubUpdater));
         assert_eq!(svc.check_update(), Ok(Some(ReadyUpdate { version: "0.2.0.0".into(), channel: "store" })));
+    }
+
+    #[test]
+    fn 업데이트_기록_저장은_비동기_저장소_flush까지_동기화하고_오류를_전파한다() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct FlushTrackingStore {
+            flushes: Arc<AtomicUsize>,
+            fail_flush: Arc<AtomicBool>,
+        }
+        impl SettingsStore for FlushTrackingStore {
+            fn load(&mut self) -> Loaded {
+                Loaded::default()
+            }
+            fn save_section(&mut self, _name: &str, _data: &Value) -> Result<(), StoreError> {
+                Ok(())
+            }
+            fn flush(&mut self) -> Result<(), StoreError> {
+                self.flushes.fetch_add(1, Ordering::SeqCst);
+                if self.fail_flush.load(Ordering::SeqCst) {
+                    Err(StoreError::Io("disk full".into()))
+                } else {
+                    Ok(())
+                }
+            }
+            fn location(&self) -> StoreLocation {
+                StoreLocation {
+                    path: "C:\\Users\\t\\AppData\\Roaming\\Shookshok\\settings.json".into(),
+                    portable: false,
+                    read_only: false,
+                }
+            }
+        }
+
+        let flushes = Arc::new(AtomicUsize::new(0));
+        let fail_flush = Arc::new(AtomicBool::new(false));
+        let ports = Ports {
+            hotkeys: Box::new(DummyHotkeys),
+            probe: Box::new(DummyProbe),
+            store: Box::new(FlushTrackingStore {
+                flushes: flushes.clone(),
+                fail_flush: fail_flush.clone(),
+            }),
+            notifier: Box::new(CountingNotifier::default()),
+            screen: Box::new(DummyScreen),
+            windows: Box::new(DummyScreen),
+            monitors: Box::new(DummyScreen),
+            overlay: Box::new(DummyOverlay),
+            elements: Box::new(DummyElements),
+            vision: Box::new(NoVision),
+            clipboard: Box::new(DummyDesk),
+            files: Box::new(DummyDesk),
+            pins: Box::new(NoPins),
+            clock: Box::new(DummyClock),
+        };
+        let mut svc = InkService::new(ports, Platform::Win, "0.1.0");
+
+        svc.save_update_record(UpdateRecord::LastReleaseSeq(7)).unwrap();
+        assert_eq!(flushes.load(Ordering::SeqCst), 1);
+        assert_eq!(svc.settings().get("update.lastReleaseSeq").and_then(Value::as_u64), Some(7));
+
+        fail_flush.store(true, Ordering::SeqCst);
+        let err = svc.save_update_record(UpdateRecord::Inflight("{\"v\":1}".into()));
+        assert!(err.is_err());
+        assert_eq!(flushes.load(Ordering::SeqCst), 2);
+        assert_eq!(svc.settings().str("update.inflight"), "");
     }
 }

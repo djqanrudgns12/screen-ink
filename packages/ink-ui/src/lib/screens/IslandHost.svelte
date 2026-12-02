@@ -146,6 +146,10 @@
   let localAvoid = $state(false);
   let drawActivityNonce = $state(0);
 
+  const DRAW_ACTIVITY_THROTTLE_MS = 250;
+  let lastDrawActivityAt = 0;
+  /** @type {DOMRect | null} */
+  let cachedAnchorRect = null;
   /** @type {string | null} */
   let lastDrawColor = null;
   let lastDrawSig = '';
@@ -161,6 +165,7 @@
 
   function resetDrawUi() {
     clearDrawTimers();
+    lastDrawActivityAt = 0;
     lastDrawColor = null;
     lastDrawSig = '';
     drawPaletteExpanded = false;
@@ -169,8 +174,16 @@
     islandHover = false;
   }
 
-  function bumpDrawActivity() {
-    autoIdleDim = false;
+  function bumpDrawActivity(force = false) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (autoIdleDim) {
+      autoIdleDim = false;
+      lastDrawActivityAt = now;
+      drawActivityNonce += 1;
+      return;
+    }
+    if (!force && now - lastDrawActivityAt < DRAW_ACTIVITY_THROTTLE_MS) return;
+    lastDrawActivityAt = now;
     drawActivityNonce += 1;
   }
 
@@ -238,7 +251,7 @@
             const sig = `${nextVariant}|${e.island.text}|${e.island.detail ?? ''}|${e.island.value ?? ''}|${nextColor}|${e.island.penHex ?? ''}|${e.island.penWidth ?? ''}|${e.island.button?.action ?? ''}`;
             if (sig !== lastDrawSig || e.island.idleDim === false) {
               lastDrawSig = sig;
-              bumpDrawActivity();
+              bumpDrawActivity(true);
             }
           } else {
             resetDrawUi();
@@ -361,6 +374,38 @@
     }
   }
 
+  $effect(() => {
+    const el = anchorEl;
+    void dock;
+    void morphKey;
+    if (!el) {
+      cachedAnchorRect = null;
+      return;
+    }
+    let anchorRaf = 0;
+    const syncAnchorRect = () => {
+      anchorRaf = 0;
+      cachedAnchorRect = el.getBoundingClientRect();
+    };
+    const scheduleAnchorRect = () => {
+      if (typeof requestAnimationFrame !== 'function') {
+        syncAnchorRect();
+        return;
+      }
+      if (!anchorRaf) anchorRaf = requestAnimationFrame(syncAnchorRect);
+    };
+    syncAnchorRect();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleAnchorRect) : null;
+    ro?.observe(el);
+    if (measureEl) ro?.observe(measureEl);
+    window.addEventListener('resize', scheduleAnchorRect);
+    return () => {
+      if (anchorRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(anchorRaf);
+      ro?.disconnect();
+      window.removeEventListener('resize', scheduleAnchorRect);
+    };
+  });
+
   /** @param {PointerEvent} e */
   function handleWindowPointerMove(e) {
     if (!isDrawMode) {
@@ -374,9 +419,10 @@
       if (localAvoid) localAvoid = false;
       return;
     }
+    const rect = cachedAnchorRect ?? (cachedAnchorRect = anchorEl.getBoundingClientRect());
     localAvoid = shouldAvoidIsland(
       { x: e.clientX, y: e.clientY },
-      anchorEl.getBoundingClientRect(),
+      rect,
       ISLAND_AVOID_MARGIN_PX,
     );
   }

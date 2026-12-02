@@ -25,7 +25,7 @@ pub const EVT_CAPTURE_COMMIT: &str = "screen-ink://capture-commit";
 pub const AFTERIMAGE_DURATION_MS: u64 = 400;
 /// 즉시 캡처(F2·Shift+F1·Shift+F2) 셔터 플래시 지속 시간.
 pub const SHUTTER_FLASH_DURATION_MS: u64 = 320;
-const PREFIX: &str = "ink-overlay-";
+pub(crate) const PREFIX: &str = "ink-overlay-";
 
 #[derive(Default)]
 struct PrewarmGateInner {
@@ -368,8 +368,9 @@ mod windows_webview {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
     use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment12, ICoreWebView2SharedBuffer, ICoreWebView2_17, ICoreWebView2_19,
@@ -379,15 +380,19 @@ mod windows_webview {
     use windows::Win32::System::Memory::{MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE};
     use windows::Win32::UI::Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindowVisible, KillTimer, SetTimer, SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_TIMER, WM_WINDOWPOSCHANGED,
+        IsWindowVisible, SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
     };
     use windows_core::{Interface, HSTRING};
 
     const DEFAULT_SUBCLASS_ID: usize = 1;
     pub(super) const OVERLAY_SUBCLASS_ID: usize = 2;
     pub(super) const DEFERRED_LOW_SUBCLASS_ID: usize = 3;
-    const OVERLAY_IDLE_LOW_TIMER_ID: usize = 0x514B;
-    const OVERLAY_IDLE_LOW_DELAY_MS: u32 = 30_000;
+    const OVERLAY_IDLE_LOW_DELAY_MS: u64 = 30_000;
+    const DEFAULT_IDLE_LOW_DELAY_MS: u64 = 1_500;
+
+    const LEVEL_UNKNOWN: u8 = 0;
+    const LEVEL_LOW: u8 = 1;
+    const LEVEL_NORMAL: u8 = 2;
 
     pub(super) fn memory_subclass_id(label: &str) -> usize {
         if label.starts_with(PREFIX) {
@@ -400,113 +405,203 @@ mod windows_webview {
     }
 
     #[inline]
-    fn has_deferred_low_grace(subclass_id: usize) -> bool {
-        subclass_id == OVERLAY_SUBCLASS_ID || subclass_id == DEFERRED_LOW_SUBCLASS_ID
+    pub(super) fn idle_low_delay_ms(subclass_id: usize) -> u64 {
+        if subclass_id == OVERLAY_SUBCLASS_ID || subclass_id == DEFERRED_LOW_SUBCLASS_ID {
+            OVERLAY_IDLE_LOW_DELAY_MS
+        } else {
+            DEFAULT_IDLE_LOW_DELAY_MS
+        }
     }
 
-    // 네이티브 오버레이·확대 창은 Tauri를 거치지 않고도 표시가 바뀐다.
-    // 실제 최상위 창의 표시 전환을 받아 숨긴 창의 스크립트와 이벤트 수신은 계속 살려 둔다.
-    // 오버레이 창(`ink-overlay-*`)과 자주 여닫히는 보조 창(`ink-island`, `ink-zoom-hud`, `ink-capture-toast`)은
-    // 숨긴 직후 곧바로 LOW로 내리면 재진입 시 렌더러·WebGL·폰트 캐시가 비워져 지연되므로 30초 유예 후 LOW로 전환한다.
-    pub(crate) fn track_webview_memory<R: Runtime>(window: &WebviewWindow<R>) {
-        let host = window.clone();
-        let subclass_id = memory_subclass_id(window.label());
-        let deferred = has_deferred_low_grace(subclass_id);
-        let respect_keep_warm = subclass_id == OVERLAY_SUBCLASS_ID;
-        let _ = window.with_webview(move |view| unsafe {
-            let Ok(hwnd) = host.hwnd() else { return };
-            if GetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, None).as_bool() {
+    type MemoryScheduleFn = Box<dyn Fn(u64, bool) + Send + Sync>;
+
+    struct MemoryDispatcher {
+        label: String,
+        subclass_id: usize,
+        gen: AtomicU64,
+        applied_level: AtomicU8,
+        schedule: Mutex<Option<MemoryScheduleFn>>,
+    }
+
+    impl MemoryDispatcher {
+        fn notify_visibility(&self, visible: bool) {
+            if !visible && self.subclass_id == OVERLAY_SUBCLASS_ID && KEEP_WARM.load(Ordering::SeqCst) {
+                self.gen.fetch_add(1, Ordering::SeqCst);
                 return;
             }
-            let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
-            if SetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, web.as_raw() as usize).as_bool() {
-                // 창 소멸 때 콜백이 이 참조를 한 번 반환한다.
-                let _ = web.clone().into_raw();
-                if deferred && !IsWindowVisible(hwnd).as_bool() && !(respect_keep_warm && KEEP_WARM.load(Ordering::SeqCst)) {
-                    // 초기 사전 예열(칠판 에셋·WebGL2 셰이더·섬/HUD DOM)이 정상 우선순위로 끝나도록 유예 타이머를 건다.
-                    let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
-                } else {
-                    set_memory_level(&web, hwnd, subclass_id);
-                }
-            }
-        });
-    }
-
-    static KEEP_WARM: AtomicBool = AtomicBool::new(false);
-
-    pub(crate) fn set_keep_warm<R: Runtime>(app: &AppHandle<R>, warm: bool) {
-        let prev = KEEP_WARM.swap(warm, Ordering::SeqCst);
-        if !warm && prev {
-            for (l, w) in app.webview_windows() {
-                if !l.starts_with(PREFIX) {
-                    continue;
-                }
-                let host = w.clone();
-                let _ = w.with_webview(move |view| unsafe {
-                    let Ok(hwnd) = host.hwnd() else { return };
-                    if IsWindowVisible(hwnd).as_bool() {
-                        let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else { return };
-                        set_memory_level(&web, hwnd, OVERLAY_SUBCLASS_ID);
-                    } else {
-                        let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
-                    }
-                });
+            let next_gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(schedule) = self.schedule.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                schedule(next_gen, visible);
             }
         }
     }
 
-    fn set_memory_level(web: &ICoreWebView2_19, hwnd: HWND, subclass_id: usize) {
+    static OVERLAY_DISPATCHERS: OnceLock<Mutex<HashMap<String, Arc<MemoryDispatcher>>>> = OnceLock::new();
+
+    fn overlay_dispatchers() -> &'static Mutex<HashMap<String, Arc<MemoryDispatcher>>> {
+        OVERLAY_DISPATCHERS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    // 네이티브 오버레이·확대 창은 Tauri를 거치지 않고도 표시가 바뀐다.
+    // `WM_WINDOWPOSCHANGED` 내부에서는 동기 `with_webview`·COM 호출을 일절 수행하지 않고,
+    // 표시 시 `defer` 다음 메인 루프 턴에 `Normal`을 적용하며, 숨김 시 디바운스(오버레이·섬·HUD·토스트 30s,
+    // 일반 보조 창 1.5s) 후 여전히 비표시일 때만 `Low`로 전환해 `flash_afterimage`·연속 캡처 시 V8/GPU 스래싱을 막는다.
+    pub(crate) fn track_webview_memory<R: Runtime>(window: &WebviewWindow<R>) {
+        let Ok(hwnd) = window.hwnd() else { return };
+        let label = window.label().to_string();
+        let subclass_id = memory_subclass_id(&label);
         unsafe {
-            let visible = IsWindowVisible(hwnd).as_bool();
-            if !visible && subclass_id == OVERLAY_SUBCLASS_ID && KEEP_WARM.load(Ordering::SeqCst) {
+            if GetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, None).as_bool() {
                 return;
             }
-            let level = if visible { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW };
+        }
+        let dispatcher = Arc::new(MemoryDispatcher {
+            label: label.clone(),
+            subclass_id,
+            gen: AtomicU64::new(0),
+            applied_level: AtomicU8::new(LEVEL_UNKNOWN),
+            schedule: Mutex::new(None),
+        });
+        let disp_weak = Arc::downgrade(&dispatcher);
+        let app = window.app_handle().clone();
+        let win_label = label.clone();
+        let delay_ms = idle_low_delay_ms(subclass_id);
+        *dispatcher.schedule.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |expected_gen, want_visible| {
+            let Some(disp) = disp_weak.upgrade() else { return };
+            if want_visible {
+                let win_label = win_label.clone();
+                super::defer(&app, move |app| {
+                    apply_memory_target_on_main(app, &win_label, &disp, expected_gen, true);
+                });
+            } else {
+                let app_bg = app.clone();
+                let win_label = win_label.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    if disp.gen.load(Ordering::SeqCst) != expected_gen {
+                        return;
+                    }
+                    let h = app_bg.clone();
+                    let _ = app_bg.run_on_main_thread(move || {
+                        apply_memory_target_on_main(&h, &win_label, &disp, expected_gen, false);
+                    });
+                });
+            }
+        }));
+
+        let raw = Arc::into_raw(dispatcher.clone()) as usize;
+        let installed = unsafe { SetWindowSubclass(hwnd, Some(visibility_changed), subclass_id, raw).as_bool() };
+        if !installed {
+            unsafe {
+                drop(Arc::from_raw(raw as *const MemoryDispatcher));
+            }
+            return;
+        }
+        if subclass_id == OVERLAY_SUBCLASS_ID {
+            overlay_dispatchers()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(label, dispatcher.clone());
+        }
+        let initially_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        dispatcher.notify_visibility(initially_visible);
+    }
+
+    static KEEP_WARM: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn set_keep_warm<R: Runtime>(_app: &AppHandle<R>, warm: bool) {
+        let prev = KEEP_WARM.swap(warm, Ordering::SeqCst);
+        if !warm && prev {
+            let list: Vec<Arc<MemoryDispatcher>> = overlay_dispatchers()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            for disp in list {
+                disp.notify_visibility(false);
+            }
+        }
+    }
+
+    fn apply_memory_target_on_main<R: Runtime>(
+        app: &AppHandle<R>,
+        label: &str,
+        disp: &Arc<MemoryDispatcher>,
+        expected_gen: u64,
+        want_visible: bool,
+    ) {
+        if disp.gen.load(Ordering::SeqCst) != expected_gen {
+            return;
+        }
+        let Some(win) = app.get_webview_window(label) else { return };
+        let Ok(hwnd) = win.hwnd() else { return };
+        let visible_now = unsafe { IsWindowVisible(hwnd).as_bool() };
+        if visible_now != want_visible {
+            return;
+        }
+        if !visible_now && disp.subclass_id == OVERLAY_SUBCLASS_ID && KEEP_WARM.load(Ordering::SeqCst) {
+            return;
+        }
+        let desired_tag = if visible_now { LEVEL_NORMAL } else { LEVEL_LOW };
+        if disp.applied_level.load(Ordering::SeqCst) == desired_tag {
+            return;
+        }
+        let disp_inner = disp.clone();
+        let subclass_id = disp.subclass_id;
+        let _ = win.with_webview(move |view| unsafe {
+            if disp_inner.gen.load(Ordering::SeqCst) != expected_gen {
+                return;
+            }
+            let Ok(web) = view.controller().CoreWebView2().and_then(|web| web.cast::<ICoreWebView2_19>()) else {
+                return;
+            };
+            let level = if visible_now {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            };
             match web.SetMemoryUsageTargetLevel(level) {
                 Ok(()) => {
+                    disp_inner.applied_level.store(desired_tag, Ordering::SeqCst);
                     log::debug!(
                         "웹뷰 메모리 목표 전환: subclass={subclass_id} -> {}",
-                        if visible { "NORMAL" } else { "LOW" }
+                        if visible_now { "NORMAL" } else { "LOW" }
                     );
                 }
                 Err(e) => {
                     log::debug!("웹뷰 메모리 목표 변경 실패: {e}");
                 }
             }
-        }
+        });
     }
 
     unsafe extern "system" fn visibility_changed(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, data: usize) -> LRESULT {
-        if msg == WM_WINDOWPOSCHANGED {
-            let flags = (*(lp.0 as *const WINDOWPOS)).flags;
-            if flags.contains(SWP_SHOWWINDOW) || flags.contains(SWP_HIDEWINDOW) {
-                // COM 호출이 창 절차에 재진입하더라도 지역 참조가 살아 있게 한다.
-                let ptr = data as *mut _;
-                let web = ICoreWebView2_19::from_raw_borrowed(&ptr).unwrap().clone();
-                if has_deferred_low_grace(id) {
-                    if IsWindowVisible(hwnd).as_bool() {
-                        let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
-                        set_memory_level(&web, hwnd, id);
-                    } else if !(id == OVERLAY_SUBCLASS_ID && KEEP_WARM.load(Ordering::SeqCst)) {
-                        let _ = SetTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID, OVERLAY_IDLE_LOW_DELAY_MS, None);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if msg == WM_WINDOWPOSCHANGED {
+                if lp.0 != 0 && data != 0 {
+                    let flags = (*(lp.0 as *const WINDOWPOS)).flags;
+                    if flags.contains(SWP_SHOWWINDOW) || flags.contains(SWP_HIDEWINDOW) {
+                        let disp = &*(data as *const MemoryDispatcher);
+                        let visible = IsWindowVisible(hwnd).as_bool();
+                        disp.notify_visibility(visible);
                     }
-                } else {
-                    set_memory_level(&web, hwnd, id);
+                }
+            } else if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(visibility_changed), id);
+                if data != 0 {
+                    let disp = Arc::from_raw(data as *const MemoryDispatcher);
+                    disp.gen.fetch_add(1, Ordering::SeqCst);
+                    *disp.schedule.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    if id == OVERLAY_SUBCLASS_ID {
+                        overlay_dispatchers()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&disp.label);
+                    }
                 }
             }
-        } else if msg == WM_TIMER && has_deferred_low_grace(id) && wp.0 == OVERLAY_IDLE_LOW_TIMER_ID {
-            let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
-            let ptr = data as *mut _;
-            let web = ICoreWebView2_19::from_raw_borrowed(&ptr).unwrap().clone();
-            set_memory_level(&web, hwnd, id);
-            return LRESULT(0);
-        } else if msg == WM_NCDESTROY {
-            if has_deferred_low_grace(id) {
-                let _ = KillTimer(Some(hwnd), OVERLAY_IDLE_LOW_TIMER_ID);
-            }
-            let _ = RemoveWindowSubclass(hwnd, Some(visibility_changed), id);
-            drop(ICoreWebView2_19::from_raw(data as *mut _));
-        }
+        }));
         DefSubclassProc(hwnd, msg, wp, lp)
     }
 

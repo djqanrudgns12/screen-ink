@@ -22,17 +22,20 @@ export function clampDurationSec(sec) {
 }
 
 /**
- * 분 단위로 깔끔히 떨어지면 "5분", 아니면 "1분 30초" 형태로 프리셋/칩 라벨을 만든다.
+ * 분 단위로 깔끔히 떨어지면 "5분"("5m"), 아니면 "1분 30초"("1m 30s") 형태로 프리셋/칩 라벨을 만든다.
  * @param {number} totalSec
+ * @param {(key: string, params?: Record<string, string | number>) => string} [tr]
  * @returns {string}
  */
-export function formatDurationLabel(totalSec) {
+export function formatDurationLabel(totalSec, tr) {
   const sec = Math.max(0, Math.round(totalSec));
   const m = Math.floor(sec / 60);
   const s = sec % 60;
-  if (m > 0 && s === 0) return `${m}분`;
-  if (m === 0) return `${s}초`;
-  return `${m}분 ${s}초`;
+  const fmtMin = (n) => (typeof tr === 'function' ? tr('timer.minUnit', { n }) : `${n}분`);
+  const fmtSec = (n) => (typeof tr === 'function' ? tr('timer.secUnit', { n }) : `${n}초`);
+  if (m > 0 && s === 0) return fmtMin(m);
+  if (m === 0) return fmtSec(s);
+  return `${fmtMin(m)} ${fmtSec(s)}`;
 }
 
 /**

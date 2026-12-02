@@ -16,44 +16,50 @@ pub fn capture_channel(channels: State<'_, overlay::CaptureChannels>, monitor_id
 }
 
 /// 오버레이 입력 한 건(포인터·휠·키). 판단은 서비스의 고르기 상태 기계가 한다.
+/// WebView2 `WebMessageReceived` 콜백 스택 안에서 `SetWindowPos`·모달 루프 재진입이 일어나지 않도록
+/// 다음 메인 루프 턴(`on_main_thread`)으로 분리한다.
 #[tauri::command]
-pub fn capture_input<R: Runtime>(
+pub async fn capture_input<R: Runtime>(
+    app: AppHandle<R>,
     window: tauri::WebviewWindow<R>,
-    ink: State<'_, Ink>,
-    outside: State<'_, overlay::LastOutsideCursor>,
     input: ink_app::CaptureInput,
-) {
+) -> Result<(), String> {
     // 창 밖 포인터 점이 들어오면 실제 OS 커서로 교정한다(macOS·Windows 크로스 모니터 배율·지연 놓기 스냅백 방지).
     let mon_id = overlay::monitor_of(window.label());
-    let mut service = ink.lock();
-    let input = match mon_id.and_then(|id| service.capture_monitor_bounds(id).map(|b| (id, b))) {
-        Some((id, bounds)) => {
-            let mut map = outside.0.lock().unwrap_or_else(|e| e.into_inner());
-            let mut last = map.get(&id).copied();
-            let resolved = overlay::resolve_cross_monitor_input(input, bounds, &mut last, || {
-                #[cfg(target_os = "macos")]
-                {
-                    let space = ink_platform_macos::space();
-                    ink_platform_macos::display::cursor(&space)
+    on_main_thread(&app, move |h| {
+        let ink = h.state::<Ink>();
+        let outside = h.state::<overlay::LastOutsideCursor>();
+        let mut service = ink.lock();
+        let input = match mon_id.and_then(|id| service.capture_monitor_bounds(id).map(|b| (id, b))) {
+            Some((id, bounds)) => {
+                let mut map = outside.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut last = map.get(&id).copied();
+                let resolved = overlay::resolve_cross_monitor_input(input, bounds, &mut last, || {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let space = ink_platform_macos::space();
+                        ink_platform_macos::display::cursor(&space)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        service.current_cursor()
+                    }
+                });
+                match last {
+                    Some(p) => {
+                        map.insert(id, p);
+                    }
+                    None => {
+                        map.remove(&id);
+                    }
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    service.current_cursor()
-                }
-            });
-            match last {
-                Some(p) => {
-                    map.insert(id, p);
-                }
-                None => {
-                    map.remove(&id);
-                }
+                resolved
             }
-            resolved
-        }
-        None => input,
-    };
-    service.capture_input(input);
+            None => input,
+        };
+        service.capture_input(input);
+    })
+    .await
 }
 
 /// 캡처 주석(4.9): 오버레이 창(모니터)이 자기 주석 개수와 되살리기용 주석 데이터를 알린다.

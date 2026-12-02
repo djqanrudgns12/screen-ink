@@ -317,11 +317,14 @@ pub fn order_out(ns_window: *mut c_void) {
     });
 }
 
-/// `NSWindow.windowNumber` (`CGWindowID`, ScreenCaptureKit `exceptingWindows` 매칭용).
+/// `NSWindow.windowNumber` (`CGWindowID`, ScreenCaptureKit `exceptingWindows` 매칭용). 메인 스레드가 아니면 `None`.
 pub fn window_number(ns_window: *mut c_void) -> Option<u32> {
+    let _mtm = MainThreadMarker::new()?;
     let w = window(ns_window)?;
-    // SAFETY: NSWindow 공개 메서드(NSInteger).
-    let n: isize = unsafe { msg_send![w, windowNumber] };
+    let n = crate::guard::objc_guard("window::window_number", || -> isize {
+        // SAFETY: NSWindow 공개 메서드(NSInteger, 메인 스레드).
+        unsafe { msg_send![w, windowNumber] }
+    })?;
     (n > 0).then_some(n as u32)
 }
 
