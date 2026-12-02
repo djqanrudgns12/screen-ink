@@ -365,7 +365,7 @@ pub(super) fn verify_ready_before_apply(
 
 /// 적용 직전 재검사 → 백업 → `update.inflight` 기록 → SHA-256 재확인 → NSIS 무인 설치 실행 + 성공 시 핀 해제/종료 · 실패 시 롤백.
 pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, path: Option<PathBuf>) -> ApplyOutcome {
-    let Some(path) = path.filter(|p| p.is_file()) else {
+    let Some(path) = path else {
         return ApplyOutcome::Failed {
             message: "검증된 설치 파일이 없어요. 다시 받아 주세요.".into(),
             retry: RetryAction::Redownload,
@@ -382,18 +382,8 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
 
     match &offered.source {
         OfferSource::PortableZip { sha256, .. } => {
-            if let Err(e) = apply_nsis::sha256_file(&path).and_then(|got| {
-                if got.eq_ignore_ascii_case(sha256) {
-                    Ok(())
-                } else {
-                    Err("설치 파일 해시가 검증 이후 바뀌었어요".into())
-                }
-            }) {
-                let _ = std::fs::remove_file(&path);
-                return ApplyOutcome::Failed {
-                    message: e,
-                    retry: RetryAction::Redownload,
-                };
+            if let Err(outcome) = verify_staged_hash(&path, sha256, apply_nsis::sha256_file(&path)) {
+                return outcome;
             }
             if crate::reveal_path(&path) {
                 island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.portableSaved")));
@@ -433,18 +423,8 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
             };
 
             // 최종 SHA-256 검증을 단축키 해제 전에 먼저 수행한다.
-            if let Err(e) = apply_nsis::sha256_file(&path).and_then(|got| {
-                if got.eq_ignore_ascii_case(sha256) {
-                    Ok(())
-                } else {
-                    Err("설치 파일 해시가 검증 이후 바뀌었어요".into())
-                }
-            }) {
-                let _ = std::fs::remove_file(&path);
-                return ApplyOutcome::Failed {
-                    message: e,
-                    retry: RetryAction::Redownload,
-                };
+            if let Err(outcome) = verify_staged_hash(&path, sha256, apply_nsis::sha256_file(&path)) {
+                return outcome;
             }
 
             if let Some(ink) = app.try_state::<crate::Ink>() {
@@ -494,12 +474,9 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
 fn launch_failure(path: &std::path::Path, error: apply_nsis::LaunchNsisError) -> ApplyOutcome {
     use apply_nsis::LaunchNsisError;
     let retry = match error {
-        LaunchNsisError::Missing | LaunchNsisError::IntegrityMismatch => {
-            if let Err(e) = std::fs::remove_file(path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("업데이트 설치 파일 삭제 실패: {e}");
-                }
-            }
+        LaunchNsisError::Missing => RetryAction::Redownload,
+        LaunchNsisError::IntegrityMismatch => {
+            discard_changed_file(path);
             RetryAction::Redownload
         }
         LaunchNsisError::Read(_) | LaunchNsisError::Launch(_) => RetryAction::Reapply,
