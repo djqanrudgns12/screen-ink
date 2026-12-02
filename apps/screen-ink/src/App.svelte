@@ -21,6 +21,9 @@
     timer: () => import('@screen-ink/ui/screens/TimerWindow.svelte'),
     settings: () => import('@screen-ink/ui/screens/SettingsWindow.svelte'),
   };
+  /** 오버레이 예열 시작(ms): 주 모니터는 칠판 2종 + WebGL, 보조 모니터는 칠판 2종만 더 늦게. */
+  const PRIMARY_PREWARM_DELAY_MS = 5000;
+  const SECONDARY_PREWARM_DELAY_MS = 10000;
   const loadCaptureOverlay = () => import('@screen-ink/ui/screens/CaptureOverlay.svelte');
   const loadDrawOverlay = () => import('@screen-ink/ui/screens/DrawOverlay.svelte');
 
@@ -92,25 +95,28 @@
           cleanups.push(() => clearTimeout(tId));
         }
       }
-      // C1-03·A-11: 칠판 비트맵 2종과 WebGL2 컨텍스트 예열은 주 모니터에서만 유휴 5초 뒤에 동적 실행한다.
-      if (isPrimaryOverlayMonitor()) {
+      // C1-03·A-11: 오버레이 창마다 유휴 뒤에 기본 칠판 비트맵 2종을 동적 예열한다(창마다 디코드 캐시가 따로라
+      // 보조 모니터도 해 두지 않으면 첫 칠판 진입이 깜빡인다). WebGL2 컨텍스트 예열은 주 모니터만.
+      // 주 모니터 여부는 Rust가 플랫폼 판정으로 ?primary=로 넘긴다(Windows id는 x좌표 순이라 0번 ≠ 주 모니터).
+      {
+        const primaryMonitor = isPrimaryOverlayMonitor();
         let idlePrewarmId = 0;
-        const prewarmPrimary = () => {
+        const prewarm = () => {
           if (!alive) return;
           const runPrewarm = () => {
             if (!alive) return;
             void Promise.all([
               import('@screen-ink/ui/ink/boardSurface.js'),
-              import('@screen-ink/ui/ink/webglBg.js'),
               import('@screen-ink/ui/ink/boardTemplates.js'),
-            ]).then(([boardMod, webglMod, tplMod]) => {
+              primaryMonitor ? import('@screen-ink/ui/ink/webglBg.js') : null,
+            ]).then(([boardMod, tplMod, webglMod]) => {
               if (!alive) return;
               const screenDpr = Math.max(1, window.devicePixelRatio || 1);
               const physW = Math.max(1, Math.round((window.screen?.width || 1920) * screenDpr));
               const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
               boardMod.prewarmBoardAssets(tplMod.DEFAULT_LIGHT_BOARD_ID, { physW, physH });
               boardMod.prewarmBoardAssets(tplMod.DEFAULT_DARK_BOARD_ID, { physW, physH });
-              webglMod.prewarmWebglBg();
+              webglMod?.prewarmWebglBg();
             });
           };
           if (typeof requestIdleCallback === 'function') {
@@ -119,7 +125,7 @@
             runPrewarm();
           }
         };
-        const prewarmTimer = setTimeout(prewarmPrimary, 5000);
+        const prewarmTimer = setTimeout(prewarm, primaryMonitor ? PRIMARY_PREWARM_DELAY_MS : SECONDARY_PREWARM_DELAY_MS);
         cleanups.push(() => {
           clearTimeout(prewarmTimer);
           if (idlePrewarmId && typeof cancelIdleCallback === 'function') cancelIdleCallback(idlePrewarmId);

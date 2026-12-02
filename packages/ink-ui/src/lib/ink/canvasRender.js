@@ -9,7 +9,7 @@ import { docRectToView, viewToDoc } from './coords.js';
 import { BOARD_TEMPLATE_MAP, getBoardTemplate, isDarkBoard } from './boardTemplates.js';
 import { resolveBoardInkColor, selectionColorForBoard } from './boardContrast.js';
 import { drawBoardSurface } from './boardSurface.js';
-import { paintTextItem } from './textStyle.js';
+import { measureTextItemInkX, paintTextItem } from './textStyle.js';
 import { formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
 
 /**
@@ -455,9 +455,11 @@ export function drawMosaic(ctx, item, o) {
       const ry0 = Math.max(0, Math.floor(sy) - 1);
       const rx1 = dw > 0 ? Math.min(dw, Math.ceil(sx + sw) + 1) : Math.ceil(sx + sw) + 1;
       const ry1 = dh > 0 ? Math.min(dh, Math.ceil(sy + sh) + 1) : Math.ceil(sy + sh) + 1;
-      const reg = imgObj.toRegionCanvas(rx0, ry0, rx1 - rx0, ry1 - ry0, o.createCanvas);
+      // 영역 변환 캔버스는 기본 팩토리로 따로 만든다. o.createCanvas가 재사용 버퍼(createMosaicScratch)면 아래 축소 캔버스와
+      // 같은 캔버스가 돌아와, 크기를 바꾸는 순간 방금 옮긴 영역 픽셀이 지워진다(전체 변환 캔버스는 이미지가 캐시하므로 더더욱).
+      const reg = imgObj.toRegionCanvas(rx0, ry0, rx1 - rx0, ry1 - ry0);
       if (!reg?.canvas) {
-        srcCanvas = resolveDrawableImage(o.image, o.createCanvas);
+        srcCanvas = resolveDrawableImage(o.image);
       } else {
         srcCanvas = reg.canvas;
         srcX = sx - reg.x;
@@ -1195,24 +1197,49 @@ export function exportDrawDocumentRgba(doc, o = {}) {
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
+    /** @type {any} */
+    let measureCanvas = null;
+    /** @type {any} */
+    let measureCtx;
+    let measurable = true;
     for (const it of page.items) {
       const bb = it.bbox ?? itemBBox(it);
       if (!bb) continue;
       const anyIt = /** @type {any} */ (it);
+      let left = bb.x;
+      let right = bb.x + bb.w;
+      if (it.kind === 'text' && measurable) {
+        // 입력 때 잰 item.w와 지금 글꼴의 실제 폭이 다르면(글꼴 폴백·늦은 로드) 작은 캔버스 끝에서 글자가 잘린다 → 다시 잰다.
+        if (measureCtx === undefined) {
+          measureCanvas = factory(1, 1);
+          measureCtx = measureCanvas?.getContext?.('2d') ?? null;
+        }
+        const ink = measureTextItemInkX(measureCtx, /** @type {any} */ (it));
+        if (ink) {
+          left = Math.min(left, ink.x0);
+          right = Math.max(right, ink.x1);
+        } else {
+          measurable = false; // 잴 수 없으면 아래에서 전체 크기 경로로 그린다
+        }
+      }
       const docPad =
         it.kind === 'text'
           ? Math.max(12, (anyIt.fontSize ?? 20) * 0.6)
           : it.kind === 'mosaic'
             ? 2
             : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
-      const x0 = (bb.x - docPad) * kx;
+      const x0 = (left - docPad) * kx;
       const y0 = (bb.y - docPad) * ky;
-      const x1 = (bb.x + bb.w + docPad) * kx;
+      const x1 = (right + docPad) * kx;
       const y1 = (bb.y + bb.h + docPad) * ky;
       if (x0 < minX) minX = x0;
       if (y0 < minY) minY = y0;
       if (x1 > maxX) maxX = x1;
       if (y1 > maxY) maxY = y1;
+    }
+    if (measureCanvas) {
+      measureCanvas.width = 0;
+      measureCanvas.height = 0;
     }
     if (!Number.isFinite(minX)) return out;
     const bx0 = Math.max(0, Math.floor(minX) - 4);
@@ -1223,7 +1250,7 @@ export function exportDrawDocumentRgba(doc, o = {}) {
     const bh = by1 - by0;
     if (bw <= 0 || bh <= 0) return out;
 
-    if (bw * bh <= w * h * 0.75) {
+    if (measurable && bw * bh <= w * h * 0.75) {
       const small = factory(bw, bh);
       const sctx = small?.getContext?.('2d', { willReadFrequently: true });
       if (small && sctx) {
@@ -1246,23 +1273,22 @@ export function exportDrawDocumentRgba(doc, o = {}) {
           }
           sctx.putImageData(new ImageData(patchArr, bw, bh), 0, 0);
         }
-        renderItems(sctx, page.items, {
+        // renderItems는 첫 줄에서 캔버스를 지운다(clearCanvas) — 방금 깐 배경 패치가 사라져 결과에 투명 사각 구멍이 나고
+        // 형광펜 multiply도 배경 없이 합성된다. 그래서 지우지 않고 변환만 맞춘 뒤 항목을 순서대로 그린다.
+        setViewTransform(sctx, { s: 1, tx: -bx0 / kx, ty: -by0 / ky }, kx, ky);
+        /** @type {DrawOptions} */
+        const patchOpts = {
           background: 'frame',
-          view: { s: 1, tx: -bx0 / kx, ty: -by0 / ky },
-          dpr: kx,
-          dprX: kx,
-          dprY: ky,
-          canvasW: bw,
-          canvasH: bh,
-          exporting: true,
           composite: true,
+          cachePath: true,
           image: imgObj,
           imageScale: kx,
           imageScaleX: kx,
           imageScaleY: ky,
           createCanvas: factory,
           minimalSafeOnly: o.minimalSafeOnly,
-        });
+        };
+        for (const it of page.items) drawItem(sctx, it, patchOpts);
         const patch = sctx.getImageData(0, 0, bw, bh).data;
         small.width = 0;
         small.height = 0;

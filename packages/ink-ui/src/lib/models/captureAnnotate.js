@@ -7,7 +7,7 @@
 
 import { drawItem, resolveInkColor } from '../ink/canvasRender.js';
 import { TEXT_LINE_HEIGHT } from '../ink/inkEngine.js';
-import { paintTextItem } from '../ink/textStyle.js';
+import { measureTextItemInkX, paintTextItem } from '../ink/textStyle.js';
 import { itemBBox, withBBox } from '../ink/hitTest.js';
 import {
   CAPTURE_SHARED_TOOL_KEYS,
@@ -508,6 +508,7 @@ export function exportAnnotation(items, o) {
   }
 
   // 비모자이크 항목의 물리 dirty bbox 합집합 계산(clipRect가 없고 256×256 이상일 때 소형 캔버스 최적화 적용)
+  const fallback = o.defaultFontFamily || DEFAULT_FONT_FAMILY;
   if (!clip && w * h >= 65536) {
     let minX = Infinity;
     let minY = Infinity;
@@ -516,25 +517,51 @@ export function exportAnnotation(items, o) {
     const dx = o.anchor.x - o.rect.x;
     const dy = o.anchor.y - o.rect.y;
     const s = o.scale;
+    /** @type {any} */
+    let measureCanvas = null;
+    /** @type {any} */
+    let measureCtx;
+    let measurable = true;
     for (const it of items) {
       if (it.kind === 'mosaic') continue;
       const bb = it.bbox ?? itemBBox(it);
       if (!bb) continue;
       const anyIt = /** @type {any} */ (it);
+      let left = bb.x;
+      let right = bb.x + bb.w;
+      if (it.kind === 'text') {
+        // 글꼴이 폴백되면 실제 글자가 item.w(입력 때 잰 너비)보다 넓어 작은 캔버스 끝에서 잘린다 → 지금 글꼴로 다시 잰다.
+        if (measureCtx === undefined) {
+          measureCanvas = o.createCanvas(1, 1);
+          measureCtx = measureCanvas?.getContext?.('2d') ?? null;
+        }
+        const ink = measureTextItemInkX(measureCtx, /** @type {any} */ (it), { fallbackFamily: fallback, alwaysFormatFont: true });
+        if (!ink) {
+          // 잴 수 없으면 작은 캔버스를 쓰지 않는다(전체 크기로 그려 잘림 0)
+          measurable = false;
+          break;
+        }
+        left = Math.min(left, ink.x0);
+        right = Math.max(right, ink.x1);
+      }
       const docPad =
         it.kind === 'text'
           ? Math.max(12, (anyIt.fontSize ?? 20) * 0.6)
           : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
-      const x0 = dx + (bb.x - docPad) * s;
+      const x0 = dx + (left - docPad) * s;
       const y0 = dy + (bb.y - docPad) * s;
-      const x1 = dx + (bb.x + bb.w + docPad) * s;
+      const x1 = dx + (right + docPad) * s;
       const y1 = dy + (bb.y + bb.h + docPad) * s;
       if (x0 < minX) minX = x0;
       if (y0 < minY) minY = y0;
       if (x1 > maxX) maxX = x1;
       if (y1 > maxY) maxY = y1;
     }
-    if (Number.isFinite(minX)) {
+    if (measureCanvas) {
+      measureCanvas.width = 0;
+      measureCanvas.height = 0;
+    }
+    if (measurable && Number.isFinite(minX)) {
       const bx0 = Math.max(0, Math.floor(minX) - 4);
       const by0 = Math.max(0, Math.floor(minY) - 4);
       const bx1 = Math.min(w, Math.ceil(maxX) + 4);
@@ -553,7 +580,6 @@ export function exportAnnotation(items, o) {
         sctx.setTransform(a, b, c, d, e - bx0, f - by0);
         /** @type {MosaicRect[]} */
         const mosaics = [];
-        const fallback = o.defaultFontFamily || DEFAULT_FONT_FAMILY;
         for (const it of items) {
           if (it.kind === 'mosaic') {
             mosaics.push(mosaicToPhys(/** @type {any} */ (it), o.anchor, o.rect, o.scale));

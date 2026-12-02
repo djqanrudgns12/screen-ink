@@ -559,3 +559,38 @@ test('N-06: exportAnnotation은 대형 캡처의 작은 주석에서 4K 전체 �
   assert.equal(out.rgba[(140 * fullW + 140) * 4 + 3], 255);
 });
 
+
+test('회귀: 큰 캡처의 작은 캔버스 내보내기는 지금 글꼴로 글자 폭을 다시 재 끝을 자르지 않는다(글꼴 폴백)', () => {
+  // item.w(30)는 입력 때 다른 글꼴로 잰 값 — 지금 글꼴(시험 측정기: 글자당 10px)로는 'WWWWWWWWWW' = 100px
+  const text = withBBox({ id: 't-fb', kind: 'text', color: 'B', fontFamily: 'Missing Font', fontSize: 20, x: 100, y: 100, w: 30, h: 26, text: 'WWWWWWWWWW' });
+  const fullW = 1000;
+  const fullH = 800;
+  /** @type {Array<[number, number]>} */
+  const allocSizes = [];
+  /** @param {boolean} canMeasure */
+  const factory = (canMeasure) => (/** @type {number} */ w, /** @type {number} */ h) => {
+    allocSizes.push([w, h]);
+    const r = recorder();
+    if (!canMeasure) delete r.ctx.measureText;
+    // 패치 전체를 불투명 표식으로 돌려줘 어디까지 복사되는지 본다
+    r.ctx.getImageData = (/** @type {number} */ _x, /** @type {number} */ _y, /** @type {number} */ gw, /** @type {number} */ gh) => {
+      const data = new Uint8ClampedArray(gw * gh * 4);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
+      return { data, width: gw, height: gh };
+    };
+    return { width: w, height: h, getContext: () => r.ctx };
+  };
+  const opts = { anchor: { x: 0, y: 0 }, rect: { x: 0, y: 0, w: fullW, h: fullH }, scale: 1 };
+  const alphaAt = (/** @type {Uint8ClampedArray | null} */ rgba, /** @type {number} */ x, /** @type {number} */ y) => rgba?.[(y * fullW + x) * 4 + 3];
+
+  const out = exportAnnotation(/** @type {any} */ ([text]), { ...opts, createCanvas: factory(true) });
+  const patch = allocSizes.find(([w, h]) => w > 1 && h > 1);
+  assert.ok(patch && patch[0] < 400 && patch[1] < 400, `작은 캔버스 경로 유지: ${JSON.stringify(allocSizes)}`);
+  assert.equal(alphaAt(out.rgba, 195, 110), 255, '다시 잰 글자 오른쪽 끝(x≈200)까지 패치에 들어간다(수정 전: x 146에서 잘림)');
+  assert.equal(alphaAt(out.rgba, 600, 110), 0, '그 밖은 투명');
+
+  // 잴 수 없는 컨텍스트면 작은 캔버스를 쓰지 않고 전체 크기로 그린다
+  allocSizes.length = 0;
+  exportAnnotation(/** @type {any} */ ([text]), { ...opts, createCanvas: factory(false) });
+  assert.ok(allocSizes.some(([w, h]) => w === fullW && h === fullH), `전체 크기 폴백: ${JSON.stringify(allocSizes)}`);
+});

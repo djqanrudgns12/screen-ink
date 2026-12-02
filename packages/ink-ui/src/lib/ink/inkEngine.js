@@ -1087,12 +1087,19 @@ export class InkEngine {
       }
     } else if (g?.kind === 'move' && g.moved) {
       const idSet = g.idSet ?? (g.idSet = new Set(g.ids));
-      if (zeroCopyMove) {
+      // 모자이크는 옮긴 자리의 바탕을 다시 떠야 해서 translate(0-복사)로 그릴 수 없다. 모자이크만 따로 빼면
+      // 0-복사 항목 뒤에 그려져 겹침 순서가 바뀌므로, 고른 것에 모자이크가 하나라도 있으면 전부 복제 경로로 그린다.
+      if (zeroCopyMove && g.hasMosaic === undefined) {
+        g.hasMosaic = false;
         for (const it of this.items) {
-          if (!idSet.has(it.id)) continue;
-          if (it.kind === 'mosaic') items.push(translateItem(it, g.dx, g.dy));
-          else movedItems.push(it);
+          if (it.kind === 'mosaic' && idSet.has(it.id)) {
+            g.hasMosaic = true;
+            break;
+          }
         }
+      }
+      if (zeroCopyMove && !g.hasMosaic) {
+        for (const it of this.items) if (idSet.has(it.id)) movedItems.push(it);
         if (movedItems.length) moveOffset = { dx: g.dx, dy: g.dy };
       } else {
         for (const it of this.items) if (idSet.has(it.id)) items.push(translateItem(it, g.dx, g.dy));

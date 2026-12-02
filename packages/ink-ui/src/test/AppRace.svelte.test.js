@@ -145,7 +145,7 @@ test('Phase 0 추가: Tauri 밖(window.__TAURI_INTERNALS__ 없음)에서 view=se
   }
 }, 20000); // CI 러너에서 App·설정 화면 동적 로드가 5초 기본 제한을 넘는다(단언은 그대로)
 
-test('C1-03·A-11: 예열은 주 모니터 오버레이에서만 유휴 5초 뒤에 실행되고 보조 모니터와 작은 창에서는 실행되지 않는다', async () => {
+test('C1-03·A-11: 주 모니터 오버레이는 5초 뒤 칠판+WebGL, 보조 모니터는 10초 뒤 칠판만 예열하고 작은 창은 예열하지 않는다', async () => {
   prewarmBoardSpy.mockClear();
   prewarmWebglSpy.mockClear();
   vi.useFakeTimers();
@@ -166,14 +166,18 @@ test('C1-03·A-11: 예열은 주 모니터 오버레이에서만 유휴 5초 뒤
     expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
     recRes.unmount();
 
-    // 2) 보조 모니터 오버레이(monitorId = 1, primary = false)에서는 6초 뒤에도 예열 0
+    // 2) 보조 모니터 오버레이(monitorId = 1, primary = false): 6초 뒤에도 0, 10초 유휴 뒤 칠판 2종만(WebGL 0)
     const auxRes = render(App, {
       props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 1, primary: false },
     });
     await vi.advanceTimersByTimeAsync(6000);
     expect(prewarmBoardSpy).toHaveBeenCalledTimes(0);
     expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(prewarmBoardSpy).toHaveBeenCalledTimes(2);
+    expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
     auxRes.unmount();
+    prewarmBoardSpy.mockClear();
 
     // 3) 주 모니터 오버레이(monitorId = 0): 1초 시점에는 0회, 5초 유휴 뒤에만 1회(보드 2종 + WebGL) 실행
     const priRes = render(App, {
@@ -188,6 +192,41 @@ test('C1-03·A-11: 예열은 주 모니터 오버레이에서만 유휴 5초 뒤
     expect(prewarmWebglSpy).toHaveBeenCalledTimes(1);
     priRes.unmount();
   } finally {
+    vi.useRealTimers();
+    if (origRic) globalThis.requestIdleCallback = origRic;
+    else delete /** @type {any} */ (globalThis).requestIdleCallback;
+    if (origCancelRic) globalThis.cancelIdleCallback = origCancelRic;
+    else delete /** @type {any} */ (globalThis).cancelIdleCallback;
+  }
+});
+
+test('회귀: 주 모니터 판정은 monitorId 0이 아니라 Rust가 넘긴 ?primary=를 따른다(Windows id는 x좌표 순)', async () => {
+  prewarmBoardSpy.mockClear();
+  prewarmWebglSpy.mockClear();
+  vi.useFakeTimers();
+  const origRic = globalThis.requestIdleCallback;
+  const origCancelRic = globalThis.cancelIdleCallback;
+  globalThis.requestIdleCallback = (cb) => setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 0);
+  globalThis.cancelIdleCallback = (id) => clearTimeout(id);
+  const origUrl = window.location.href;
+  try {
+    const client = createFakeClient();
+
+    // 가장 왼쪽(0번)이 보조 모니터: WebGL 예열 0
+    window.history.replaceState(null, '', '/?view=overlay&monitor=0&primary=0');
+    const left = render(App, { props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 0 } });
+    await vi.advanceTimersByTimeAsync(5500);
+    expect(prewarmWebglSpy).toHaveBeenCalledTimes(0);
+    left.unmount();
+
+    // 오른쪽(1번)이 주 모니터: 5초 뒤 WebGL 예열
+    window.history.replaceState(null, '', '/?view=overlay&monitor=1&primary=1');
+    const right = render(App, { props: { client: /** @type {any} */ (client), view: 'overlay', monitorId: 1 } });
+    await vi.advanceTimersByTimeAsync(5500);
+    expect(prewarmWebglSpy).toHaveBeenCalledTimes(1);
+    right.unmount();
+  } finally {
+    window.history.replaceState(null, '', origUrl);
     vi.useRealTimers();
     if (origRic) globalThis.requestIdleCallback = origRic;
     else delete /** @type {any} */ (globalThis).requestIdleCallback;

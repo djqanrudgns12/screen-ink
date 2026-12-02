@@ -7,7 +7,7 @@
 
 use ink_app::state::CaptureGestureContext;
 use ink_app::{CaptureView, Frame, OverlayHost, OverlaySession};
-use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
+use ink_domain::geometry::{Monitor, MonitorLayout, PhysPoint, PhysRect};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -94,6 +94,14 @@ pub fn afterimage_payloads(session: u64, rect: PhysRect, layout: &MonitorLayout,
 
 pub fn label(monitor: u32) -> String {
     format!("{PREFIX}{monitor}")
+}
+
+/// 오버레이 창 주소. `primary`는 플랫폼이 정한 주 모니터(Windows `MONITORINFOF_PRIMARY`, macOS 주 화면) 여부 —
+/// 모니터 id는 x좌표 순이라 0번이 주 모니터라는 보장이 없어 웹뷰 예열 대상 판정에 따로 넘긴다.
+/// 어느 모니터도 주 표시가 없으면 `MonitorLayout::primary()`처럼 첫 모니터를 주로 본다.
+fn overlay_url(m: &Monitor, layout: &MonitorLayout) -> String {
+    let primary = layout.primary().is_some_and(|p| p.id == m.id);
+    format!("index.html?view=overlay&monitor={}&primary={}", m.id, u8::from(primary))
 }
 
 pub(crate) fn is_overlay_label(label: &str) -> bool {
@@ -678,7 +686,7 @@ pub fn ensure_overlays<R: Runtime>(app: &AppHandle<R>, layout: &MonitorLayout) {
         let w = match app.get_webview_window(&l) {
             Some(w) => w,
             None => {
-                let ov_builder = crate::app_window(app, &l, WebviewUrl::App(format!("index.html?view=overlay&monitor={}", m.id).into()))
+                let ov_builder = crate::app_window(app, &l, WebviewUrl::App(overlay_url(m, layout).into()))
                     .title(crate::tr(app, "plugin.window.overlay"))
                     .decorations(false)
                     .transparent(true)
@@ -1313,6 +1321,25 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(u, "http://ink.localhost/frame/7/1");
         }
+    }
+
+    #[test]
+    fn 오버레이_주소는_플랫폼_주_모니터를_알린다() {
+        let mon = |id: u32, x: i32, primary: bool| Monitor {
+            id,
+            bounds: PhysRect::new(x, 0, 1920, 1080),
+            work: PhysRect::new(x, 0, 1920, 1040),
+            scale: 1.0,
+            primary,
+        };
+        // Windows처럼 id가 x좌표 순이면 주 모니터가 0번이 아닐 수 있다(왼쪽 보조 · 오른쪽 주)
+        let layout = MonitorLayout::new(vec![mon(0, -1920, false), mon(1, 0, true)]);
+        assert_eq!(overlay_url(&layout.monitors[0], &layout), "index.html?view=overlay&monitor=0&primary=0");
+        assert_eq!(overlay_url(&layout.monitors[1], &layout), "index.html?view=overlay&monitor=1&primary=1");
+        // 주 표시가 없으면 첫 모니터를 주로 본다(MonitorLayout::primary와 같음)
+        let none = MonitorLayout::new(vec![mon(0, 0, false), mon(1, 1920, false)]);
+        assert_eq!(overlay_url(&none.monitors[0], &none), "index.html?view=overlay&monitor=0&primary=1");
+        assert_eq!(overlay_url(&none.monitors[1], &none), "index.html?view=overlay&monitor=1&primary=0");
     }
 
     #[test]

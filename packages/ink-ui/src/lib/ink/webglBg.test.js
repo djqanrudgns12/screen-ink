@@ -498,12 +498,13 @@ test('webgl_배경_풀은_셰이더_1회_예열후_세션간_재사용하고_종
   assert.equal(entry2.canvas.height, 0);
 });
 
-test('C1-03·A-11: CPU 참조 렌더러는 webglBgRef로 분리되고 운영 경로 텍스처 업로드는 gl.getError()를 호출하지 않는다', () => {
+test('C1-03·A-11: CPU 참조 렌더러는 webglBgRef로 분리되고 gl.getError()는 텍스처 업로드 때만 검사해 실패하면 2D 폴백한다', () => {
   assert.equal(/** @type {any} */ (webglBgMod).cpuReferenceRenderRgba8, undefined, 'cpuReferenceRenderRgba8는 운영 webglBg.js에서 분리되어야 한다');
 
   let getErrorCalls = 0;
   let forceGlError = 0;
   let failOnUpload = false;
+  let uploads = 0;
   const gl = {
     VERTEX_SHADER: 1,
     FRAGMENT_SHADER: 2,
@@ -554,6 +555,7 @@ test('C1-03·A-11: CPU 참조 렌더러는 webglBgRef로 분리되고 운영 경
     pixelStorei: () => {},
     texParameteri: () => {},
     texImage2D: () => {
+      uploads += 1;
       if (failOnUpload) forceGlError = 1285;
     },
     viewport: () => {},
@@ -575,18 +577,27 @@ test('C1-03·A-11: CPU 참조 렌더러는 webglBgRef로 분리되고 운영 경
   };
   const bg = createWebglBg(/** @type {any} */ (canvas));
   assert.ok(bg);
+  const frame = { view: { s: 1, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080 };
 
-  // 운영 경로 텍스처 업로드에서는 gl.getError() 동기 정지 없음
+  // 1) 업로드 프레임은 오류를 검사하고(성공), 같은 이미지를 다시 그리는 프레임은 getError 0회
   const rawImg = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
-  assert.equal(bg.render({ image: rawImg, view: { s: 1, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080 }), true);
-  assert.equal(getErrorCalls, 0);
+  assert.equal(bg.render({ ...frame, image: rawImg }), true);
+  assert.ok(getErrorCalls >= 1, '업로드 때는 오류 검사');
+  const afterUpload = getErrorCalls;
+  assert.equal(bg.render({ ...frame, image: rawImg, view: { s: 2, tx: -100, ty: -50 } }), true);
+  assert.equal(getErrorCalls, afterUpload, '재업로드 없는 프레임은 getError 동기 정지 없음');
 
-  // debugCheckError: true일 때만 gl.getError() 검사
+  // 2) 디버그 옵션 없이도 업로드 실패(GL_OUT_OF_MEMORY)를 잡아 false(2D 폴백) — 같은 이미지는 다시 올리지 않는다
   failOnUpload = true;
   const rawImg2 = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
-  assert.equal(
-    bg.render({ image: rawImg2, view: { s: 1, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080, debugCheckError: true }),
-    false,
-  );
-  assert.ok(getErrorCalls >= 1);
+  assert.equal(bg.render({ ...frame, image: rawImg2 }), false);
+  const uploadsAfterFail = uploads;
+  assert.equal(bg.render({ ...frame, image: rawImg2 }), false);
+  assert.equal(uploads, uploadsAfterFail, '실패한 이미지는 재업로드 0');
+
+  // 3) 앞서 쌓인 다른 오류가 있어도 새 업로드 성공을 실패로 오인하지 않는다
+  failOnUpload = false;
+  forceGlError = 1282;
+  const rawImg3 = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
+  assert.equal(bg.render({ ...frame, image: rawImg3 }), true);
 });
