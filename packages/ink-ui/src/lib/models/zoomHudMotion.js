@@ -6,13 +6,13 @@
 // 보일 순간'까지 최근 속도로 외삽한다(상한 있음, 멈추면 0). 표본이 프레임과 어긋나게 도착해도(틱 ≠ VSync)
 // 시간에 대한 연속 함수로 그리므로 버벅임이 사라진다.
 //
-// 시계: 표본 나이 = 도착 순간 `Date.now()` − `sampleT`(같은 기계·같은 벽시계). 도착 순간의 `performance.now()`에서
-// 그 나이를 빼 단조 시계 위 표본 시각으로 바꾼다 — 웹뷰가 며칠 떠 있어도 두 시계 표류가 쌓이지 않게 표본마다 다시 잡는다.
+// HUD는 세션의 벽시계 기준과 단조 시계로 표본 나이를 구한다. 두 시계의 차가 50 ms 넘게 변하면 기준과 이력을 갱신한다.
 
 /** 외삽 시간 상한(ms) — 이보다 멀리 내다보지 않는다(≈ 60 Hz 3프레임). */
 export const PREDICT_MAX_MS = 50;
 /** 외삽 거리 상한(CSS px) — 급정지 때 넘침이 이보다 커지지 않게. */
-export const PREDICT_MAX_PX = 40;
+export const PREDICT_MAX_PX = 96;
+const LATE_MAX_PX = 40;
 /** 두 표본 사이가 이보다 길면 속도를 모르는 것으로 본다(멈췄다 다시 움직임). */
 export const VELOCITY_MAX_GAP_MS = 70;
 /** 저속 데드밴드 시작 속도(CSS px/s) — 이 이하에서는 외삽하지 않아 1px 톱니 튐을 차단한다. */
@@ -26,7 +26,7 @@ export const OLS_MAX_SAMPLES = 4;
 export const STALE_AFTER_MS = 60;
 /** 표본 나이 허용 범위(ms) — 시계가 어긋나 음수·과대가 나와도 이 안으로. */
 export const SAMPLE_AGE_MAX_MS = 120;
-/** 속도 평활 비중(하위 호환 상수). */
+/** 고속 이동에서 최근 구간 속도에 주는 최대 비중. */
 export const VELOCITY_BLEND = 0.75;
 /** 화면 주사 간격을 모를 때(첫 프레임). */
 export const DEFAULT_FRAME_MS = 1000 / 60;
@@ -42,7 +42,7 @@ export const PRESENT_LEAD_FRAMES = 1;
  *   has: boolean, predict: boolean,
  *   x: number, y: number,
  *   t: number, at: number, arrived: number,
- *   vx: number, vy: number,
+ *   vx: number, vy: number, gapMs: number,
  *   hist: CursorSamplePoint[],
  * }} CursorMotion
  *   x·y = 마지막 표본(CSS px), t = Rust 표본 시각(epoch ms), at = 단조 시계 위 표본 시각,
@@ -51,7 +51,7 @@ export const PRESENT_LEAD_FRAMES = 1;
 
 /** @returns {CursorMotion} */
 export function createCursorMotion() {
-  return { has: false, predict: false, x: NaN, y: NaN, t: NaN, at: NaN, arrived: NaN, vx: 0, vy: 0, hist: [] };
+  return { has: false, predict: false, x: NaN, y: NaN, t: NaN, at: NaN, arrived: NaN, vx: 0, vy: 0, gapMs: 0, hist: [] };
 }
 
 /**
@@ -68,6 +68,7 @@ export function resetCursorMotion(m) {
   m.arrived = NaN;
   m.vx = 0;
   m.vy = 0;
+  m.gapMs = 0;
   m.hist = [];
   return m;
 }
@@ -146,6 +147,7 @@ export function pushCursorSample(m, x, y, sampleT, nowMono, wallNow) {
     m.arrived = nowMono;
     m.vx = 0;
     m.vy = 0;
+    m.gapMs = 0;
     m.hist = [];
     return m;
   }
@@ -155,48 +157,54 @@ export function pushCursorSample(m, x, y, sampleT, nowMono, wallNow) {
     return m;
   }
   const age = Number.isFinite(wallNow) ? clamp(wallNow - tSample, 0, SAMPLE_AGE_MAX_MS) : 0;
+  if (x === m.x && y === m.y && tSample > m.t) {
+    // 멈춤 시각은 이동 이력에 넣지 않아 일찍 온 멈춤 뒤에도 구간 속도를 복구한다.
+    m.vx = 0;
+    m.vy = 0;
+    m.t = tSample;
+    m.at = nowMono - age;
+    m.arrived = nowMono;
+    return m;
+  }
   let vx = 0;
   let vy = 0;
   /** @type {CursorSamplePoint[]} */
-  let hist = Array.isArray(m.hist) ? m.hist : [];
-  if (m.has && m.predict) {
-    const dt = tSample - m.t;
-    if (x === m.x && y === m.y && dt > 0) {
-      // Rust 디바운스 확정 멈춤 표본: 즉시 속도 0으로 세운다.
-      hist = [{ x, y, t: tSample }];
-    } else if (dt >= 0.5 && dt <= VELOCITY_MAX_GAP_MS) {
-      const segVx = ((x - m.x) * 1000) / dt;
-      const segVy = ((y - m.y) * 1000) / dt;
-      const prevSpeedSq = m.vx * m.vx + m.vy * m.vy;
-      const segSpeedSq = segVx * segVx + segVy * segVy;
-      const dot = m.vx * segVx + m.vy * segVy;
-      if (prevSpeedSq > 0 && (dot < 0 || segSpeedSq < prevSpeedSq * 0.25)) {
-        // 방향 반전 또는 급감속: 직전 관성 히스토리를 버리고 즉시 새 구간 속도로 전환한다.
-        hist = [
-          { x: m.x, y: m.y, t: m.t },
-          { x, y, t: tSample },
-        ];
-        vx = segVx;
-        vy = segVy;
-      } else {
-        if (hist.length === 0) hist.push({ x: m.x, y: m.y, t: m.t });
-        hist.push({ x, y, t: tSample });
-        while (hist.length > 2 && (hist.length > OLS_MAX_SAMPLES || tSample - hist[0].t > OLS_WINDOW_MS)) {
-          hist.shift();
-        }
-        const fit = fitVelocityOls(hist, segVx, segVy);
-        vx = fit.vx;
-        vy = fit.vy;
-      }
-    } else if (dt >= 0 && dt < 0.5) {
-      // 시각이 거의 같은 두 표본(드묾) — 속도는 그대로 둔다
-      vx = m.vx;
-      vy = m.vy;
+  let hist = m.hist;
+  const prev = hist[hist.length - 1];
+  const dt = prev ? tSample - prev.t : Infinity;
+  if (prev && tSample >= m.t && dt >= 0.5 && dt <= VELOCITY_MAX_GAP_MS) {
+    const segVx = ((x - prev.x) * 1000) / dt;
+    const segVy = ((y - prev.y) * 1000) / dt;
+    const segSpeed = Math.hypot(segVx, segVy);
+    const dot = m.vx * segVx + m.vy * segVy;
+    m.gapMs = m.gapMs > 0 ? m.gapMs + 0.25 * (dt - m.gapMs) : dt;
+    if (dot < 0 || segSpeed < Math.hypot(m.vx, m.vy) * 0.5) {
+      // 방향 반전 또는 급감속에서 이전 방향의 관성을 버린다.
+      hist = [prev, { x, y, t: tSample }];
+      vx = segVx;
+      vy = segVy;
     } else {
-      hist = [{ x, y, t: tSample }];
+      hist.push({ x, y, t: tSample });
+      while (hist.length > 2 && (hist.length > OLS_MAX_SAMPLES || tSample - hist[0].t > OLS_WINDOW_MS)) {
+        hist.shift();
+      }
+      const fit = fitVelocityOls(hist, segVx, segVy);
+      const w = VELOCITY_BLEND * smoothstep01((segSpeed - DEADBAND_HIGH_PX_S) / DEADBAND_HIGH_PX_S);
+      vx = fit.vx + w * (segVx - fit.vx);
+      vy = fit.vy + w * (segVy - fit.vy);
     }
+    // ±1 px 범위에서 오가는 입력은 고주사율에서 순간 속도만 커진다.
+    // 최근 이동들이 모두 현재 위치의 두 픽셀 안이면 보정을 시작하지 않는다.
+    if (hist.every((p) => Math.abs(p.x - x) <= 2 && Math.abs(p.y - y) <= 2)) {
+      vx = 0;
+      vy = 0;
+    }
+  } else if (prev && tSample >= m.t && dt >= 0 && dt < 0.5) {
+    vx = m.vx;
+    vy = m.vy;
   } else {
     hist = [{ x, y, t: tSample }];
+    m.gapMs = 0;
   }
   m.has = true;
   m.predict = true;
@@ -237,8 +245,10 @@ export function predictCursor(m, nowMono, leadMs, frameMs = DEFAULT_FRAME_MS) {
   let dx = (m.vx * gain * h) / 1000;
   let dy = (m.vy * gain * h) / 1000;
   const d = Math.hypot(dx, dy);
-  if (d > PREDICT_MAX_PX) {
-    const k = PREDICT_MAX_PX / d;
+  const late = nowMono - m.arrived > 1.25 * Math.max(m.gapMs, effFrame) + 2;
+  const maxPx = late ? LATE_MAX_PX : clamp(speed * maxMs / 1000, LATE_MAX_PX, PREDICT_MAX_PX);
+  if (d > maxPx) {
+    const k = maxPx / d;
     dx *= k;
     dy *= k;
   }

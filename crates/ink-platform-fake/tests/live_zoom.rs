@@ -978,6 +978,67 @@ fn 확대_hud_표본은_커서를_읽은_시각과_따라가기_모드를_싣고
 }
 
 #[test]
+fn 확대_hud_빠른_이동_뒤_첫_정지_틱에_멈춤_표본_60hz() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    settle(&mut s);
+    for i in 1..=8 {
+        cursor(&w, 400 + i * 33, 300);
+        s.tick_zoom_with(DT);
+    }
+    let sent = || w.notifier.0.lock().unwrap().zooms.len();
+    let n = sent();
+    s.tick_zoom_with(DT);
+    assert_eq!(sent(), n + 1, "첫 정지 틱에 멈춤을 알린다");
+    assert_eq!(w.last_zoom().flatten().unwrap().cursor_css.unwrap().x, 664.0);
+    s.tick_zoom_with(DT);
+    assert_eq!(sent(), n + 1, "같은 멈춤을 다시 보내지 않는다");
+}
+
+#[test]
+fn 확대_hud_240hz_125hz_마우스_패턴은_거짓_멈춤_표본이_없다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    settle(&mut s);
+    let dt = 1.0 / 240.0;
+    let sent = || w.notifier.0.lock().unwrap().zooms.len();
+    for i in 1..=20 {
+        let n = sent();
+        cursor(&w, 400 + i * 6, 300);
+        s.tick_zoom_with(dt);
+        assert_eq!(sent(), n + 1);
+        s.tick_zoom_with(dt);
+        assert_eq!(sent(), n + 1, "입력 사이의 빈 틱은 정지가 아니다");
+    }
+    let n = sent();
+    s.tick_zoom_with(dt);
+    assert_eq!(sent(), n);
+    s.tick_zoom_with(dt);
+    assert_eq!(sent(), n + 1, "12.5 ms가 지나면 한 번 알린다");
+    s.tick_zoom_with(dt);
+    assert_eq!(sent(), n + 1);
+}
+
+#[test]
+fn 확대_hud_틱_아닌_발행은_미동_틱으로_세지_않는다() {
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    s.on_hotkey("zoom");
+    settle(&mut s);
+    cursor(&w, 401, 300);
+    s.tick_zoom_with(DT);
+    s.update_setting("zoom.minimap", &json!(false));
+    let sent = || w.notifier.0.lock().unwrap().zooms.len();
+    let n = sent();
+    s.tick_zoom_with(0.030);
+    assert_eq!(sent(), n, "설정 발행 뒤 첫 정지 틱에는 저속 디바운스를 유지한다");
+    s.tick_zoom_with(DT);
+    assert_eq!(sent(), n + 1);
+}
+
+#[test]
 fn c2_240hz_멈춤_디바운스와_미니맵_격자_양자화_정착() {
     let w = FakeWorld::new();
     cursor(&w, 500, 300);

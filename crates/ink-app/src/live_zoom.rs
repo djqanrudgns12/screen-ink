@@ -159,6 +159,9 @@ impl Default for ZoomSettingsCache {
 /// 멈춤 표본 디바운스 기준(틱 수 및 최소 경과 시간 — 240 Hz 환경에서 1px 저속 이동 오탐 방지).
 const STOP_DEBOUNCE_MIN_TICKS: u32 = 2;
 const STOP_DEBOUNCE_MIN_SEC: f64 = 0.025;
+const STOP_FAST_SPEED: f64 = 600.0; // CSS px/s
+const STOP_FAST_MIN_SEC: f64 = 0.010;
+const MOVE_MAX_GAP_SEC: f64 = 0.070;
 const STOP_DEBOUNCE_EPS_SEC: f64 = 1e-6;
 /// MiniMap 논리 격자 크기(`MiniMap.svelte` 112×70) — 비교 키 양자화 기준.
 const MINIMAP_GRID_W: f64 = 112.0;
@@ -174,9 +177,60 @@ pub(crate) fn quantize_minimap_vp(vp: ink_domain::zoom::NormRect) -> (i32, i32, 
     )
 }
 
-#[inline]
-pub(crate) fn should_emit_stop_sample(still_ticks: u32, still_sec: f64) -> bool {
-    still_ticks >= STOP_DEBOUNCE_MIN_TICKS && still_sec + STOP_DEBOUNCE_EPS_SEC >= STOP_DEBOUNCE_MIN_SEC
+#[derive(Default)]
+struct CursorMotion {
+    last: Option<LogicalPoint>,
+    moving: bool,
+    fast: bool,
+    still_ticks: u32,
+    still_sec: f64,
+    // 최근 네 이동 구간에서 입력을 기다린 틱 수. 마우스보다 빠른 화면의 빈 틱을 구분한다.
+    gaps: [u8; 4],
+}
+
+impl CursorMotion {
+    /// 이동 또는 멈춤을 새로 관측했을 때만 표본 시각을 갱신한다.
+    fn update(&mut self, cursor: Option<LogicalPoint>, dt: f64) -> bool {
+        if cursor != self.last {
+            let elapsed = self.still_sec + dt;
+            self.fast = false;
+            if let (Some(prev), Some(next)) = (self.last, cursor) {
+                if dt > 0.0 && elapsed <= MOVE_MAX_GAP_SEC {
+                    self.fast = (next.x - prev.x).hypot(next.y - prev.y) >= STOP_FAST_SPEED * elapsed;
+                    self.gaps.rotate_left(1);
+                    self.gaps[3] = self.still_ticks.min(u8::MAX.into()) as u8;
+                } else {
+                    self.gaps = [0; 4];
+                }
+            } else {
+                self.gaps = [0; 4];
+            }
+            self.last = cursor;
+            self.moving = cursor.is_some();
+            self.still_ticks = 0;
+            self.still_sec = 0.0;
+            return true;
+        }
+        if dt <= 0.0 || cursor.is_none() {
+            return false;
+        }
+        // 멈춤을 보낸 뒤에도 다음 이동까지의 시간을 재서 긴 정지를 고속 구간에서 제외한다.
+        self.still_sec += dt;
+        self.still_ticks = self.still_ticks.saturating_add(1);
+        if !self.moving {
+            return false;
+        }
+        let (ticks, seconds) = if self.fast && self.still_sec <= MOVE_MAX_GAP_SEC {
+            (u32::from(*self.gaps.iter().max().unwrap()) + 1, STOP_FAST_MIN_SEC)
+        } else {
+            (STOP_DEBOUNCE_MIN_TICKS, STOP_DEBOUNCE_MIN_SEC)
+        };
+        if self.still_ticks >= ticks && self.still_sec + STOP_DEBOUNCE_EPS_SEC >= seconds {
+            self.moving = false;
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +243,7 @@ pub(crate) struct ZoomEmitKey {
     vp_grid: (i32, i32, i32, i32),
     vp_exact_settled: bool,
     cursor_css_bits: Option<(u64, u64)>,
-    /// 디바운스(`>= max(2틱, 25 ms)`) 후 확정된 움직임·멈춤 상태.
+    /// 속도·입력 간격에 따라 확정된 움직임·멈춤 상태.
     moving: bool,
     follow: FollowMode,
     cursor_style: &'static str,
@@ -214,13 +268,7 @@ pub struct ZoomState {
     pub(crate) cursor_t: f64,
     /// 마지막 유효 커서 이동(또는 확정 멈춤) 표본 시각(epoch ms)
     pub(crate) cursor_sample_t: f64,
-    /// 직전 HUD 평가의 커서 표시 자리(비트) — 멈춤 판정용
-    pub(crate) last_cursor_css_bits: Option<(u64, u64)>,
-    /// 연속 미동 틱 수 및 누적 정지 경과 시간(초)
-    pub(crate) still_ticks: u32,
-    pub(crate) still_sec: f64,
-    /// 현재 정지 구간에 멈춤 표본(`moving=false`)을 이미 1회 보냈는지
-    pub(crate) cursor_stopped_sent: bool,
+    cursor_motion: CursorMotion,
     /// 휠 훅이 찍은 커서 좌표(다음 틱 1회 보간 피벗에 우선 사용)
     pub(crate) pending_cursor: Option<PhysPoint>,
     /// 확대 중에만 잡은 키: 칸 → 가속기
@@ -259,10 +307,7 @@ impl Default for ZoomState {
             cursor: PhysPoint::default(),
             cursor_t: 0.0,
             cursor_sample_t: 0.0,
-            last_cursor_css_bits: None,
-            still_ticks: 0,
-            still_sec: 0.0,
-            cursor_stopped_sent: false,
+            cursor_motion: CursorMotion::default(),
             pending_cursor: None,
             keys: BTreeMap::new(),
             last_tick: None,
@@ -576,10 +621,7 @@ impl InkService {
         self.zoom.cursor = cursor;
         self.zoom.cursor_t = epoch_ms_now();
         self.zoom.cursor_sample_t = self.zoom.cursor_t;
-        self.zoom.last_cursor_css_bits = None;
-        self.zoom.still_ticks = 0;
-        self.zoom.still_sec = 0.0;
-        self.zoom.cursor_stopped_sent = false;
+        self.zoom.cursor_motion = CursorMotion::default();
         self.zoom.pending_cursor = None;
         self.zoom.last_tick = Some(Instant::now());
         self.zoom.last_sent_key = None;
@@ -705,10 +747,7 @@ impl InkService {
         self.zoom.cursor = cursor;
         self.zoom.cursor_t = cursor_t;
         self.zoom.cursor_sample_t = cursor_t;
-        self.zoom.last_cursor_css_bits = None;
-        self.zoom.still_ticks = 0;
-        self.zoom.still_sec = 0.0;
-        self.zoom.cursor_stopped_sent = false;
+        self.zoom.cursor_motion = CursorMotion::default();
         self.zoom.pending_cursor = None;
         self.zoom.last_sent_key = None;
         self.zoom.entered = Some(pressed);
@@ -832,9 +871,7 @@ impl InkService {
         }
         self.zoom.view = None;
         self.zoom.pending_cursor = None;
-        self.zoom.still_ticks = 0;
-        self.zoom.still_sec = 0.0;
-        self.zoom.cursor_stopped_sent = false;
+        self.zoom.cursor_motion = CursorMotion::default();
         self.zoom.last_tick = None;
         self.zoom.last_sent_key = None;
         self.zoom.monitor_label_lang = None;
@@ -1149,27 +1186,10 @@ impl InkService {
         let viewport = zoom::viewport(&view);
         let target_bits = view.target.to_bits();
         let cursor_css_bits = cursor_css.map(|p| (p.x.to_bits(), p.y.to_bits()));
-        let cursor_moved = cursor_css_bits != self.zoom.last_cursor_css_bits;
-        self.zoom.last_cursor_css_bits = cursor_css_bits;
-        let moving = if cursor_moved {
-            self.zoom.still_ticks = 0;
-            self.zoom.still_sec = 0.0;
-            self.zoom.cursor_stopped_sent = false;
+        if self.zoom.cursor_motion.update(cursor_css, dt_sec) {
             self.zoom.cursor_sample_t = self.zoom.cursor_t;
-            cursor_css_bits.is_some()
-        } else if cursor_css_bits.is_none() || self.zoom.cursor_stopped_sent {
-            false
-        } else {
-            self.zoom.still_ticks = self.zoom.still_ticks.saturating_add(1);
-            self.zoom.still_sec += dt_sec.max(0.0);
-            if should_emit_stop_sample(self.zoom.still_ticks, self.zoom.still_sec) {
-                self.zoom.cursor_stopped_sent = true;
-                self.zoom.cursor_sample_t = self.zoom.cursor_t;
-                false
-            } else {
-                true
-            }
-        };
+        }
+        let moving = self.zoom.cursor_motion.moving;
         let vp_grid = if cfg.show_minimap { quantize_minimap_vp(viewport) } else { (0, 0, 0, 0) };
         let settled_now = view.settled();
         let vp_exact_settled = cfg.show_minimap && settled_now && (!moving || cursor_css_bits.is_none());
