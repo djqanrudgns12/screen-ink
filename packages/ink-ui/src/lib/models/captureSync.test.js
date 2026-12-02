@@ -234,7 +234,10 @@ test('pointercancel/lostpointercapture 시 제스처가 안전히 닫히고 취�
   ctrl.onPointerCancelOrLost();
   assert.equal(ctrl.activeGestureId, 0);
   await ctrl.flush();
-  assert.deepEqual(sent[sent.length - 1], { type: 'cancelGesture', gestureId: 1 });
+  const { order, ...cancel } = sent.at(-1);
+  assert.deepEqual(cancel, { type: 'cancelGesture', gestureId: 1 });
+  assert.equal(order.pressId, sent[0].order.pressId);
+  assert.deepEqual(order, { session: 3, monitorId: 0, serial: 3, pressId: 2 ** 32 + 1 });
 });
 
 test('듀얼 모니터 gestureSeq 동기화·승격 재전송·정상 pointerup 후 lostpointercapture 무시를 검증한다', async () => {
@@ -661,59 +664,158 @@ test('Confirmed 클릭 후 좀비 드래그·지연 gesture 부활·해제 직�
   assert.deepEqual(ctrl.currentView.rect, { x: 2000, y: 100, w: 180, h: 120 });
 });
 
-test('두 창이 교대로 안 클릭·바깥 클릭·끌기를 보내도 모든 후속 입력은 누름 응답 번호를 쓴다', async () => {
-  const monitors = [0, 1].map((id) => ({ id, scale: 1, bounds: { x: 1920 * id, y: 0, w: 1920, h: 1080 } }));
+test('가상 시계에서 두 창의 누름·종료·확정 방송을 교차해도 선택한 영역을 복사한다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   let seed = 1459;
-  function random(n) {
+  const random = (n) => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return Math.floor((seed / 2 ** 32) * n);
-  }
-  let gestureId = 0;
-  let pressed = false;
-  let dropped = 0;
-  let zombies = 0;
-  const controls = monitors.map((ownerMonitor) => {
-    const ctrl = createCaptureSyncController({
-      async sendInput(input) {
-        if (input.type === 'gestureDown') {
-          pressed = true;
-          gestureId = Math.max(gestureId + 1, input.gestureId);
-          const reply = { gestureId };
-          await new Promise((resolve) => setTimeout(resolve, random(21)));
-          return reply;
-        }
-        if (input.gestureId !== undefined && input.gestureId !== gestureId) {
-          dropped++;
-        } else if (input.type === 'gestureUp' || input.type === 'cancelGesture') {
-          pressed = false;
-        } else if (input.type === 'moveBatch' && input.gestureId === undefined && pressed) {
-          zombies++;
-        }
-      },
+    return Math.floor(seed / 2 ** 32 * n);
+  };
+  const delays = [0, 100, 260, 400];
+  for (let i = 0; i < 512; i++) {
+    let now = 0;
+    const client = createFakeClient({ fakeMonitors: 2, nowMs: () => now });
+    const events = [];
+    client.subscribe((event) => events.push(event));
+    await client.run('capture.region');
+    const { session, monitors } = events.find((e) => e.type === 'overlay').overlay;
+    const first = i % 2;
+    const second = 1 - first;
+    const delay = delays[Math.floor(i / 2) % delays.length];
+    const cancel = i % 5 === 0;
+    const points = [{ x: 150 + random(40), y: 430 }, { x: 2170 + random(60), y: 450 }];
+    if (first === 0 && i % 7 === 0) points[first] = { x: 600, y: 450 };
+    const end = { x: points[second].x + 60, y: 500 };
+    // 초기 사각형은 실제 가짜 클라이언트의 끌기 경로로 확정한다.
+    await client.captureInput({ type: 'down', x: 400, y: 300, button: 0 });
+    await client.captureInput({ type: 'move', x: 800, y: 600 });
+    await client.captureInput({ type: 'up', x: 800, y: 600, button: 0 });
+    const latest = () => events.findLast((e) => e.type === 'capture').view;
+    const original = latest();
+    const sends = [];
+    const downAcks = [];
+    const transit = random(2) ? 1 : 12; // 앞 창의 놓기가 다음 창 누름의 앞 또는 뒤에 도착
+    const jobs = [];
+    const at = (time, run) => jobs.push({ time, run });
+    const controls = monitors.map((ownerMonitor, win) => {
+      const ctrl = createCaptureSyncController({
+        nowMs: () => now,
+        sendInput(input) {
+          sends.push({ win, type: input.type, time: now, pressId: input.order?.pressId });
+          return new Promise((resolve) => at(now + (win === first && input.type === 'gestureUp' ? transit : random(4)), () => {
+            void client.captureInput(input).then((ack) => {
+              at(now + (input.type === 'gestureDown' ? delay : 0), () => {
+                if (input.type === 'gestureDown') downAcks.push([win, ack?.gestureId]);
+                resolve(ack);
+              });
+            });
+          }));
+        },
+      });
+      ctrl.resetSession({ session, monitors, ownerMonitor });
+      ctrl.onServerView(original);
+      return ctrl;
     });
-    ctrl.resetSession({ session: 1, ownerMonitor, monitors });
-    ctrl.onServerView({ session: 1, phase: 'confirmed', rect: { x: 400, y: 300, w: 400, h: 300 } });
+    const frames = [];
+    client.subscribe((e) => {
+      if (e.type !== 'capture') return;
+      frames.push(e.view);
+      for (const ctrl of controls) {
+        // 첫 창의 확정은 두 번째 창을 누른 뒤에, 중간 방송은 서로 다른 순서로 배달한다.
+        at(now + (frames.length === 1 ? 12 : random(8)), () => ctrl.onServerView(e.view));
+      }
+    });
+    at(0, () => controls[first].onPointerDown(points[first], 0));
+    at(4, () => controls[first].onPointerUp(points[first], 0));
+    at(8, () => controls[second].onPointerDown(points[second], 0));
+    at(32, () => {
+      assert.ok(controls[second].activeGestureId, `늦은 확정이 다른 창의 누름을 해제함 (순열 ${i})`);
+      if (i % 3 === 0 && !cancel) controls[second].onPointerMoveSamples([end]);
+    });
+    at(40, () => {
+      if (cancel) controls[second].onPointerCancelOrLost();
+      else controls[second].onPointerUp(i % 3 === 0 ? end : points[second], 0);
+    });
+    at(64, () => controls[second].onPointerMoveSamples([{ x: end.x + 90, y: 650 }]));
+    at(500, () => controls[second].onBarrierInput({ type: 'key', key: 'Enter', code: 'Enter' }));
+    while (jobs.length) {
+      jobs.sort((a, b) => a.time - b.time);
+      const { time, run } = jobs.shift();
+      t.mock.timers.tick(time - now);
+      now = time;
+      await run();
+      await new Promise(setImmediate); // 같은 가상 시각의 모든 Promise 후속 작업을 비운다.
+    }
+    const outside = cancel ? [points[first]] : points;
+    const left = Math.min(400, ...outside.map((p) => p.x));
+    const right = Math.max(801, ...outside.map((p) => p.x + 1));
+    const expected = i % 3 === 0 && !cancel
+      ? { ...points[second], w: 61, h: end.y - points[second].y + 1 }
+      : { x: left, y: 300, w: right - left, h: 301 };
+    assert.equal(latest().phase, 'confirmed', `놓은 뒤 호버가 끌기로 바뀜 (순열 ${i})`);
+    assert.deepEqual(latest().rect, expected);
+    assert.deepEqual(events.findLast((e) => e.type === 'afterimage').afterimage.rect, expected);
+    for (const ctrl of controls) {
+      assert.equal(ctrl.isPendingRelease, false);
+      assert.equal(ctrl.currentView.phase, 'confirmed');
+      assert.deepEqual(ctrl.currentView.rect, expected);
+    }
+    assert.deepEqual(downAcks, [[first, 2], [second, 3]]);
+    const drag = i % 3 === 0 && !cancel;
+    assert.deepEqual(frames.map((v) => v.phase), drag
+      ? ['confirmed', 'drag', 'confirmed', 'confirmed']
+      : ['confirmed', 'confirmed', 'confirmed'], '각 놓기·취소·이동·호버를 한 번씩 처리');
+    const terminals = sends.filter((s) => ['gestureUp', 'cancelGesture'].includes(s.type));
+    assert.deepEqual(terminals.map((s) => s.time), [4, 40], '누름 응답과 독립적으로 놓기·취소를 전송');
+    for (const terminal of terminals) {
+      assert.ok(terminal.pressId && frames.some((v) => v.gestureId === terminal.pressId && v.phase === 'confirmed'),
+        `버려진 종료 입력 (순열 ${i}, 창 ${terminal.win})`);
+    }
+  }
+});
+
+test('끌기 중 우클릭은 한 번만 범위를 버리고 다음 창에서 다시 고를 수 있다', async () => {
+  const client = createFakeClient({ fakeMonitors: 2 });
+  const events = [];
+  client.subscribe((e) => events.push(e));
+  await client.run('capture.region');
+  const { session, monitors } = events.find((e) => e.type === 'overlay').overlay;
+  const controllers = monitors.map((ownerMonitor) => {
+    const ctrl = createCaptureSyncController({ sendInput: (input) => client.captureInput(input) });
+    ctrl.resetSession({ session, monitors, ownerMonitor });
     return ctrl;
   });
-  for (let i = 0; i < 500; i++) {
-    const monitor = i < 2 ? i : random(2);
-    const ctrl = controls[monitor];
-    const p = { x: 1920 * monitor + 500, y: 350 };
-    const end = { x: p.x + 150, y: 450 };
-    const action = i < 2 ? i : random(3);
-    ctrl.onPointerDown(p, 0);
-    if (action) {
-      ctrl.onPointerMoveSamples([end]);
-      ctrl.onAltChange(true);
-      ctrl.onShiftChange(true);
-    }
-    if (action === 2) ctrl.onPointerCancelOrLost();
-    else ctrl.onPointerUp(action ? end : p, 0);
-    await ctrl.flush();
-    ctrl.onPointerMoveSamples([{ x: end.x + 100, y: end.y }]);
-    await ctrl.flush();
-  }
-  assert.deepEqual({ dropped, zombies }, { dropped: 0, zombies: 0 });
+  const [a, b] = controllers;
+  a.onPointerDown({ x: 100, y: 100 }, 0);
+  a.onPointerMoveSamples([{ x: 500, y: 400 }]);
+  a.onPointerDown({ x: 500, y: 400 }, 2);
+  await a.flush();
+  assert.equal((await client.getState()).mode.mode, 'capture');
+  b.onPointerDown({ x: 2000, y: 100 }, 0);
+  b.onPointerMoveSamples([{ x: 2200, y: 250 }]);
+  b.onPointerUp({ x: 2200, y: 250 }, 0);
+  await b.flush();
+  const latest = events.findLast((e) => e.type === 'capture').view;
+  assert.equal(latest.phase, 'confirmed');
+  assert.deepEqual(latest.rect, { x: 2000, y: 100, w: 201, h: 151 });
+});
+
+test('자기 놓기의 확정이 다음 창의 확정보다 늦게 도착해도 최신 범위에서 대기를 끝낸다', async () => {
+  const mon = { id: 7, scale: 1, bounds: { x: 0, y: 0, w: 1920, h: 1080 } };
+  let pressId;
+  const ctrl = createCaptureSyncController({ sendInput(input) {
+    if (input.type === 'gestureDown') pressId = input.order.pressId;
+  } });
+  ctrl.resetSession({ session: 1, monitors: [mon], ownerMonitor: mon });
+  ctrl.onPointerDown({ x: 100, y: 100 }, 0);
+  ctrl.onPointerMoveSamples([{ x: 220, y: 190 }]);
+  ctrl.onPointerUp({ x: 220, y: 190 }, 0);
+  await ctrl.flush();
+  const latest = { session: 1, viewSeq: 9, gestureId: pressId + 2 ** 32, seq: 2, phase: 'confirmed', rect: { x: 10, y: 20, w: 990, h: 580 } };
+  ctrl.onServerView(latest);
+  ctrl.onServerView({ ...latest, viewSeq: 8, gestureId: pressId, seq: 3, rect: { x: 100, y: 100, w: 120, h: 90 } });
+  assert.equal(ctrl.isPendingRelease, false);
+  assert.deepEqual(ctrl.currentView, latest);
 });
 
 test('누름 응답이 오지 않아도 250ms 뒤 놓기를 보낸다', async (t) => {
@@ -765,6 +867,30 @@ test('가짜 두 모니터에서도 낡은 놓기는 무시하고 바깥 더블�
   assert.deepEqual(events.findLast((e) => e.type === 'afterimage').afterimage.rect, original);
 });
 
+test('가짜 클라이언트에서 바깥 클릭 두 번을 각각 되돌린 범위로 복사한다', async () => {
+  const client = createFakeClient({ fakeMonitors: 2 });
+  const events = [];
+  client.subscribe((e) => events.push(e));
+  await client.run('capture.region');
+  const click = async (x, y) => {
+    await client.captureInput({ type: 'down', button: 0, x, y });
+    await client.captureInput({ type: 'up', button: 0, x, y });
+  };
+  const rect = () => events.findLast((e) => e.type === 'capture').view.rect;
+  await click(500, 400);
+  const original = rect();
+  await click(2200, 100);
+  const once = rect();
+  await click(100, 800);
+  assert.notDeepEqual(rect(), once);
+  for (const previous of [once, original]) {
+    await client.captureInput({ type: 'key', key: 'z', code: 'KeyZ', ctrl: true });
+    assert.deepEqual(rect(), previous);
+  }
+  await client.captureInput({ type: 'command', name: 'copy' });
+  assert.deepEqual(events.findLast((e) => e.type === 'afterimage').afterimage.rect, original);
+});
+
 test('250ms를 넘긴 응답도 같은 누름의 남은 입력에 반영된다', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const sent = [];
@@ -800,4 +926,164 @@ test('가짜 클라이언트는 새 캡처에서 번호를 다시 시작하고 �
   const count = events.length;
   await client.captureInput({ type: 'moveBatch', session: previous, gestureId: 1, samples: [{ x: 490, y: 320 }] });
   assert.equal(events.length, count);
+});
+
+test('다른 창의 Escape와 캡처 취소는 놓기와 누락 순번을 기다리지 않는다', async () => {
+  for (const cancel of [{ type: 'key', key: 'Escape', code: 'Escape' }, { type: 'command', name: 'cancel' }]) {
+    const client = createFakeClient({ fakeMonitors: 2 });
+    await client.run('capture.region');
+    const { session } = (await client.getState()).mode;
+    await client.captureInput({ type: 'gestureDown', button: 0, x: 100, y: 100,
+      order: { session, monitorId: 0, serial: 1, pressId: 1 } });
+    const blocked = client.captureInput({ type: 'move', x: 2000, y: 120, order: { session, monitorId: 1, serial: 1 } });
+    const done = client.captureInput({ ...cancel, order: { session, monitorId: 1, serial: 3 } });
+    assert.equal((await client.getState()).mode.mode, 'idle');
+    await Promise.all([done, blocked]);
+  }
+});
+
+test('놓기 유실과 IPC 실패 순열에서도 유예 뒤 다음 창의 선택을 확정한다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const first of [0, 1]) {
+    for (const loseUp of [true, false]) {
+      for (const reverse of [true, false]) {
+        const client = createFakeClient({ fakeMonitors: 2, nowMs: Date.now });
+        const events = [];
+        client.subscribe((event) => events.push(event));
+        await client.run('capture.region');
+        const { session, monitors } = events.find((e) => e.type === 'overlay').overlay;
+        let failures = 0;
+        const controls = monitors.map((ownerMonitor, win) => {
+          const ctrl = createCaptureSyncController({ sendInput(input) {
+            // 두 창의 이동 IPC 하나씩 거부한다. 앞 창의 놓기 자체도 유실되는 조합을 포함한다.
+            if (input.type === 'moveBatch') {
+              failures++;
+              return Promise.reject(new Error('이동 전송 실패'));
+            }
+            return client.captureInput(input);
+          } });
+          ctrl.resetSession({ session, monitors, ownerMonitor });
+          return ctrl;
+        });
+        client.subscribe((e) => { if (e.type === 'capture') controls.forEach((c) => c.onServerView(e.view)); });
+        const a = controls[first];
+        const b = controls[1 - first];
+        const point = (win) => ({ x: monitors[win].bounds.x + 100, y: 100 });
+        const from = point(1 - first);
+        const to = { x: from.x + 100, y: 180 };
+        a.onPointerDown(point(first), 0);
+        const finishFirst = () => {
+          a.onPointerMoveSamples([{ ...point(first), y: 160 }]);
+          if (!loseUp) a.onPointerUp(point(first), 0);
+        };
+        if (!reverse) finishFirst();
+        b.onPointerDown(from, 0);
+        if (reverse) finishFirst();
+        b.onPointerMoveSamples([{ x: from.x + 30, y: from.y }]);
+        b.onPointerMoveSamples([to]); // 아직 보내지 않은 마지막 이동은 놓기의 tailMoves로 전달
+        b.onPointerUp(to, 0);
+        await new Promise(setImmediate);
+        assert.equal(failures, 2);
+        for (const step of [250, 250]) {
+          t.mock.timers.tick(step);
+          await new Promise(setImmediate);
+        }
+        const view = events.findLast((e) => e.type === 'capture')?.view;
+        assert.equal(view?.phase, 'confirmed');
+        assert.deepEqual(view.rect, { ...from, w: 101, h: 81 });
+        assert.equal(b.isPendingRelease, false);
+        assert.equal(a.activeGestureId, 0, '놓기를 잃은 원래 창의 로컬 끌기도 종료');
+        await Promise.all(controls.map((ctrl) => ctrl.flush()));
+      }
+    }
+  }
+});
+
+test('이동 응답 대기 중에도 다음 이동을 Enter보다 앞선 순번으로 보낸다', async () => {
+  const calls = [];
+  const first = Promise.withResolvers();
+  const mon = { id: 0, scale: 1, bounds: { x: 0, y: 0, w: 1000, h: 1000 } };
+  const ctrl = createCaptureSyncController({ sendInput(input) {
+    calls.push([input.type, input.order.serial, input.samples?.[0].x]);
+    if (calls.length === 1) return first.promise;
+  } });
+  ctrl.resetSession({ session: 7, monitors: [mon], ownerMonitor: mon });
+  ctrl.onPointerMoveSamples([{ x: 100, y: 100 }]);
+  ctrl.onPointerMoveSamples([{ x: 200, y: 100 }]);
+  ctrl.onBarrierInput({ type: 'key', key: 'Enter', code: 'Enter' });
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [['moveBatch', 1, 100], ['moveBatch', 2, 200], ['key', 3, undefined]]);
+  first.resolve();
+  await ctrl.flush();
+});
+
+test('첫 휠의 응답이 없어도 Escape를 즉시 전송한다', async () => {
+  const sent = [];
+  const wheel = Promise.withResolvers();
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1200, h: 800 }, scale: 1 };
+  const ctrl = createCaptureSyncController({ sendInput(input) {
+    sent.push(input.type);
+    if (input.type === 'wheel') return wheel.promise;
+  } });
+  ctrl.resetSession({ session: 2, monitors: [mon], ownerMonitor: mon });
+  ctrl.onBarrierInput({ type: 'wheel', dy: 1 });
+  await Promise.resolve();
+  ctrl.onBarrierInput({ type: 'key', code: 'Escape', key: 'Escape' });
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, ['wheel', 'key']);
+  wheel.resolve();
+  await ctrl.flush();
+});
+
+test('놓기 IPC 한 번 실패 후 같은 순번으로 확정하고 로컬 대기를 끝낸다', async () => {
+  const client = createFakeClient();
+  const events = [];
+  client.subscribe((e) => events.push(e));
+  await client.run('capture.region');
+  const { session, monitors } = events.find((e) => e.type === 'overlay').overlay;
+  const ups = [];
+  const ctrl = createCaptureSyncController({ sendInput(input) {
+    if (input.type === 'gestureUp') {
+      ups.push(input.order);
+      if (ups.length === 1) return Promise.reject(new Error('놓기 전송 실패'));
+    }
+    return client.captureInput(input);
+  } });
+  ctrl.resetSession({ session, monitors, ownerMonitor: monitors[0] });
+  client.subscribe((e) => { if (e.type === 'capture') ctrl.onServerView(e.view); });
+  ctrl.onPointerDown({ x: 100, y: 100 }, 0);
+  ctrl.onPointerMoveSamples([{ x: 230, y: 250 }]);
+  ctrl.onPointerUp({ x: 230, y: 250 }, 0);
+  await ctrl.flush();
+  assert.equal(ups.length, 2);
+  assert.deepEqual(ups[1], ups[0]);
+  assert.equal(ctrl.isPendingRelease, false);
+  assert.deepEqual(ctrl.currentView.rect, { x: 100, y: 100, w: 131, h: 151 });
+});
+
+test('다른 창의 호버는 버리고 새 누름은 소유 창의 마지막 활동부터 기다린다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const client = createFakeClient({ fakeMonitors: 2, nowMs: Date.now });
+  await client.run('capture.region');
+  const { session } = (await client.getState()).mode;
+  const send = (monitorId, serial, pressId, input) =>
+    client.captureInput({ ...input, order: { session, monitorId, serial, pressId } });
+  const down = (x) => ({ type: 'gestureDown', button: 0, x, y: 100 });
+  await send(0, 1, 10, down(100));
+  const hover = send(1, 1, undefined, { type: 'moveBatch', samples: [{ x: 2100, y: 100 }] });
+  let next;
+  const other = send(1, 2, 20, down(2100)).then((ack) => { next = ack; });
+  t.mock.timers.tick(150);
+  await send(0, 2, 10, { type: 'shift', down: true });
+  t.mock.timers.tick(50);
+  await hover;
+  await new Promise(setImmediate);
+  assert.equal(next, undefined);
+  t.mock.timers.tick(150);
+  await other;
+  assert.deepEqual(next, { gestureId: 2 });
+  let discarded = false;
+  void send(0, 3, 10, { type: 'gestureUp', button: 0, x: 100, y: 100 }).then(() => { discarded = true; });
+  await new Promise(setImmediate);
+  assert.equal(discarded, true, '끝난 누름의 놓기는 유예 타이머 없이 즉시 응답한다');
 });

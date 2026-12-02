@@ -1,6 +1,9 @@
 use crate::export::{on_main_thread, save_last_as};
 use crate::{overlay, surfaces, Ink, CAPTURE_TOAST};
+use ink_app::capture::CaptureInputOrder;
 use serde_json::Value;
+use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 /// 오버레이가 정지 이미지를 그렸다 → 진입 계측(M1) 한 줄.
@@ -21,6 +24,55 @@ pub struct CaptureInputAck {
     gesture_id: u64,
 }
 
+/// 다시 구독하거나 같은 모니터에 창을 다시 만들어도 각 창은 자기 누름만 해제한다.
+struct WindowPress(Mutex<CaptureInputOrder>);
+impl tauri::Resource for WindowPress {}
+
+fn releases_capture_window(event: &tauri::WindowEvent) -> bool {
+    matches!(event, tauri::WindowEvent::Destroyed)
+}
+
+fn watch_capture_press<R: Runtime>(window: &tauri::WebviewWindow<R>, order: CaptureInputOrder) {
+    let mut resources = window.resources_table();
+    let existing = resources.names().find(|(_, name)| name == std::any::type_name::<WindowPress>()).map(|(id, _)| id);
+    if let Some(press) = existing.and_then(|id| resources.get::<WindowPress>(id).ok()) {
+        let mut last = press.0.lock().unwrap_or_else(|e| e.into_inner());
+        if (last.session, last.serial) < (order.session, order.serial) { *last = order; }
+        return;
+    }
+    let press = std::sync::Arc::new(WindowPress(Mutex::new(order)));
+    resources.add_arc(press.clone());
+    drop(resources);
+    let app = window.app_handle().clone();
+    window.on_window_event(move |event| {
+        if releases_capture_window(event) {
+            let through = *press.0.lock().unwrap_or_else(|e| e.into_inner());
+            overlay::defer(&app, move |h| {
+                let ink = h.state::<Ink>();
+                let mut service = ink.lock();
+                let now = service.clock_ms();
+                service.release_capture_window(through, now);
+            });
+        }
+    });
+}
+
+fn wake_capture_inputs<R: Runtime>(app: AppHandle<R>, session: u64, mut delay: Duration) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(delay).await;
+            let next = on_main_thread(&app, move |h| {
+                let ink = h.state::<Ink>();
+                let mut service = ink.lock();
+                let now = service.clock_ms();
+                service.poll_capture_input_timer(session, now)
+            }).await;
+            let Ok(Some(next)) = next else { break };
+            delay = next;
+        }
+    });
+}
+
 /// 오버레이 입력 한 건(포인터·휠·키). 판단은 서비스의 고르기 상태 기계가 한다.
 /// WebView2 `WebMessageReceived` 콜백 스택 안에서 `SetWindowPos`·모달 루프 재진입이 일어나지 않도록
 /// 다음 메인 루프 턴(`on_main_thread`)으로 분리한다.
@@ -29,16 +81,28 @@ pub async fn capture_input<R: Runtime>(
     app: AppHandle<R>,
     window: tauri::WebviewWindow<R>,
     input: ink_app::CaptureInput,
+    order: Option<CaptureInputOrder>,
 ) -> Result<Option<CaptureInputAck>, String> {
     // 창 밖 포인터 점이 들어오면 실제 OS 커서로 교정한다(macOS·Windows 크로스 모니터 배율·지연 놓기 스냅백 방지).
     let mon_id = overlay::monitor_of(window.label());
-    on_main_thread(&app, move |h| {
-        let ink = h.state::<Ink>();
-        let outside = h.state::<overlay::LastOutsideCursor>();
+    if order.is_some_and(|stamp| Some(stamp.monitor_id) != mon_id) {
+        return Ok(None);
+    }
+    if let Some(stamp) = order {
+        if stamp.press_id.is_some() && matches!(input, ink_app::CaptureInput::GestureDown { button: 0, .. }) {
+            watch_capture_press(&window, stamp);
+        }
+    }
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let ink = handle.state::<Ink>();
+        let outside = handle.state::<overlay::LastOutsideCursor>().0.clone();
         let mut service = ink.lock();
-        let input = match mon_id.and_then(|id| service.capture_monitor_bounds(id).map(|b| (id, b))) {
+        // 창 밖 마지막 위치 역시 같은 창의 이동 → 놓기 순으로 갱신한다.
+        let resolve = move |service: &ink_app::InkService, input| match mon_id.and_then(|id| service.capture_monitor_bounds(id).map(|b| (id, b))) {
             Some((id, bounds)) => {
-                let mut map = outside.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut map = outside.lock().unwrap_or_else(|e| e.into_inner());
                 let mut last = map.get(&id).copied();
                 let resolved = overlay::resolve_cross_monitor_input(input, bounds, &mut last, || {
                     #[cfg(target_os = "macos")]
@@ -63,9 +127,22 @@ pub async fn capture_input<R: Runtime>(
             }
             None => input,
         };
-        service.capture_input_ack(input).map(|gesture_id| CaptureInputAck { gesture_id })
+        let reply = move |ack: Option<u64>| {
+            let _ = tx.try_send(ack.map(|gesture_id| CaptureInputAck { gesture_id }));
+        };
+        if let Some(order) = order {
+            let now = service.clock_ms();
+            service.capture_ordered_input(order, now, input, resolve, reply);
+            if let Some(delay) = service.take_capture_input_timer(now) {
+                wake_capture_inputs(handle.clone(), order.session, delay);
+            }
+        } else {
+            let input = resolve(&service, input);
+            reply(service.capture_input_ack(input));
+        }
     })
-    .await
+    .map_err(|err| err.to_string())?;
+    Ok(rx.recv().await.flatten())
 }
 
 /// 캡처 주석(4.9): 오버레이 창(모니터)이 자기 주석 개수와 되살리기용 주석 데이터를 알린다.
@@ -173,5 +250,17 @@ pub fn report_self_layout<R: Runtime>(
     let geometry_rev = rev.unwrap_or(1);
     if let Some(sls) = app.try_state::<surfaces::SelfLayoutStore>() {
         sls.record(&lbl, geometry_rev, inner_origin, outer_size, eff_scale, &boxes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::releases_capture_window;
+    use tauri::WindowEvent;
+
+    #[test]
+    fn 포커스_이탈은_놓기를_기다리고_창_파괴만_즉시_해제한다() {
+        assert!(!releases_capture_window(&WindowEvent::Focused(false)));
+        assert!(releases_capture_window(&WindowEvent::Destroyed));
     }
 }

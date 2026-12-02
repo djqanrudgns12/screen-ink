@@ -99,6 +99,108 @@ pub struct CaptureSyncMetrics {
 /// Windows 실기 릴리스 실측(2026-11-26): Chrome·Electron 앱 80~210 ms → 2.4배 여유.
 const SLOW_INDEX_MS: f64 = 500.0;
 
+/// 창마다 연속인 IPC 순번과 같은 누름에서 나온 입력들의 세션 내 공통 키.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureInputOrder {
+    pub session: u64,
+    pub monitor_id: u32,
+    pub serial: u64,
+    pub press_id: Option<u64>,
+}
+
+const CAPTURE_INPUT_GRACE_MS: u64 = 200;
+const MAX_PENDING_INPUTS: usize = 128;
+
+struct OrderedInput {
+    deadline_ms: u64,
+    takeover: bool,
+    order: CaptureInputOrder,
+    input: Box<dyn FnOnce(&InkService) -> CaptureInput + Send>,
+    applied: Box<dyn FnOnce(Option<u64>) + Send>,
+}
+
+#[derive(Default)]
+struct CaptureInbox {
+    applied: HashMap<u32, u64>,
+    pending: VecDeque<OrderedInput>,
+    owner: Option<CaptureInputOrder>,
+    owner_active_ms: u64,
+    ended_press: HashMap<u32, u64>,
+    timer_running: bool,
+    cancelling_owner: bool,
+    // 놓기 뒤에도 확정 방송이 어느 누름의 결과인지 보존한다.
+    press_id: Option<u64>,
+}
+
+impl CaptureInbox {
+    fn press_ended(&self, order: CaptureInputOrder) -> bool {
+        order.press_id.zip(self.ended_press.get(&order.monitor_id))
+            .is_some_and(|(press, ended)| press <= *ended)
+    }
+
+    fn finish_owner(&mut self) {
+        if let Some(owner) = self.owner.take() {
+            if let Some(press) = owner.press_id {
+                self.ended_press.insert(owner.monitor_id, press);
+            }
+        }
+    }
+
+    fn acknowledge_discard(&mut self, order: CaptureInputOrder) {
+        let last = self.applied.entry(order.monitor_id).or_default();
+        if last.checked_add(1) == Some(order.serial) { *last = order.serial; }
+    }
+
+    // 각 창의 가장 이른 순번부터 복구한다. 먼저 도착한 놓기가 자기 누름을 앞지를 수 없다.
+    fn next_timeout(&self) -> Option<(u64, usize)> {
+        let mut heads = HashMap::<u32, usize>::new();
+        for (i, entry) in self.pending.iter().enumerate() {
+            let head = heads.entry(entry.order.monitor_id).or_insert(i);
+            if entry.order.serial < self.pending[*head].order.serial { *head = i; }
+        }
+        heads.into_values().map(|i| {
+            let entry = &self.pending[i];
+            let competing = self.owner.is_some_and(|owner| owner.monitor_id != entry.order.monitor_id);
+            let deadline = if self.press_ended(entry.order) {
+                0
+            } else if competing && entry.takeover {
+                entry.deadline_ms.max(self.owner_active_ms.saturating_add(CAPTURE_INPUT_GRACE_MS))
+            } else {
+                entry.deadline_ms
+            };
+            (deadline, i)
+        }).min()
+    }
+
+    fn pop_ready(&mut self) -> Option<OrderedInput> {
+        let index = self.pending.iter().position(|item| {
+            let order = item.order;
+            self.owner.map_or(true, |owner| owner.monitor_id == order.monitor_id)
+                && Some(order.serial) == self.applied.get(&order.monitor_id).copied().unwrap_or(0).checked_add(1)
+        })?;
+        let item = self.pending.remove(index)?;
+        self.applied.insert(item.order.monitor_id, item.order.serial);
+        Some(item)
+    }
+
+    fn discard_through(&mut self, monitor_id: u32, serial: u64) {
+        let last = self.applied.entry(monitor_id).or_default();
+        *last = (*last).max(serial);
+        for entry in std::mem::take(&mut self.pending) {
+            if entry.order.monitor_id == monitor_id && entry.order.serial <= serial {
+                (entry.applied)(None);
+            } else {
+                self.pending.push_back(entry);
+            }
+        }
+    }
+
+    fn first_serial(&self, monitor_id: u32) -> Option<u64> {
+        self.pending.iter().filter(|p| p.order.monitor_id == monitor_id).map(|p| p.order.serial).min()
+    }
+}
+
 /// 오버레이가 넘기는 입력(packages/ink-client CaptureInput).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -466,6 +568,7 @@ pub struct CaptureState {
     pub(crate) layout_version: u64,
     pub(crate) last_session: u64,
     pub(crate) gesture_seq: u64,
+    inbox: CaptureInbox,
     pub(crate) last_input_seq: u64,
     pub(crate) view_seq: u64,
     pub(crate) prev_broadcast_rect: Option<PhysRect>,
@@ -833,6 +936,8 @@ impl InkService {
         }
         self.cap.magnifier_monitors.clear();
         self.cap.magnifier_rgb = false;
+        for entry in self.cap.inbox.pending.drain(..) { (entry.applied)(None); }
+        self.cap.inbox = CaptureInbox::default();
         self.cap.gesture_seq = 0;
         self.cap.last_input_seq = 0;
         self.cap.prev_broadcast_rect = None;
@@ -917,7 +1022,7 @@ impl InkService {
             selection.help,
             selection.cursor_included,
         );
-        let broadcast_all = self.cap.prev_view_sig.as_ref() != Some(&view_sig) || selection.phase == Phase::Confirmed;
+        let broadcast_all = self.cap.inbox.cancelling_owner || self.cap.prev_view_sig.as_ref() != Some(&view_sig) || selection.phase == Phase::Confirmed;
         let target_monitors = if broadcast_all {
             None
         } else {
@@ -926,7 +1031,12 @@ impl InkService {
         self.cap.prev_view_sig = Some(view_sig);
         self.cap.prev_broadcast_rect = selection.rect;
         let gesture = self.cap.pending_gesture_ctx.take();
-        let gesture_id = (self.cap.gesture_seq > 0 && selection.phase == Phase::Drag).then_some(self.cap.gesture_seq);
+        let gesture_id = if self.cap.inbox.applied.is_empty() {
+            (self.cap.gesture_seq > 0 && selection.phase == Phase::Drag).then_some(self.cap.gesture_seq)
+        } else {
+            // 0은 첫 누름 전에 발행한 호버다. 이전 형식의 보기는 원래의 선택적 번호를 유지한다.
+            Some(self.cap.inbox.press_id.unwrap_or(0))
+        };
         self.ports.notifier.capture(&CaptureView {
             island_monitor,
             target_monitors,
@@ -936,7 +1046,8 @@ impl InkService {
             annot_tool,
             annot_can_undo,
             annot_can_redo,
-            seq: Some(self.cap.last_input_seq),
+            // 서버가 유실된 누름을 끝낸 방송에는 대응하는 화면 입력 순번이 없다.
+            seq: (!self.cap.inbox.cancelling_owner).then_some(self.cap.last_input_seq),
             gesture_id,
             gesture_seq: (self.cap.gesture_seq > 0).then_some(self.cap.gesture_seq),
             snap_state: Some(snap_state),
@@ -951,7 +1062,7 @@ impl InkService {
         };
         CaptureGestureContext {
             session,
-            gesture_id: self.cap.gesture_seq,
+            gesture_id: self.cap.inbox.press_id.unwrap_or(self.cap.gesture_seq),
             base_seq: self.cap.last_input_seq,
             mode: g.mode,
             grip: g.grip,
@@ -971,6 +1082,169 @@ impl InkService {
         let previous = self.cap.gesture_seq;
         self.capture_input(input);
         (self.cap.gesture_seq > previous).then_some(self.cap.gesture_seq)
+    }
+
+    /// 창 순번 검사 뒤 적용 직전에 좌표를 보정한다. 시각은 어댑터의 단조 시계 또는 시험 시계에서 받는다.
+    pub fn capture_ordered_input(
+        &mut self,
+        order: CaptureInputOrder,
+        now: u64,
+        input: CaptureInput,
+        resolve: impl FnOnce(&Self, CaptureInput) -> CaptureInput + Send + 'static,
+        applied: impl FnOnce(Option<u64>) + Send + 'static,
+    ) {
+        let inbox = &self.cap.inbox;
+        if self.session() != Some(order.session) || order.serial <= inbox.applied.get(&order.monitor_id).copied().unwrap_or(0)
+            || inbox.pending.iter().any(|p| p.order.monitor_id == order.monitor_id && p.order.serial == order.serial)
+        {
+            applied(None);
+            return;
+        }
+        if matches!(&input, CaptureInput::Key { key, code, .. } if key == "Escape" || code == "Escape")
+            || matches!(&input, CaptureInput::Command { name } if name == "cancel")
+        {
+            self.cap.inbox.discard_through(order.monitor_id, order.serial);
+            applied(self.capture_input_ack(input));
+            return;
+        }
+        if inbox.press_ended(order) {
+            self.cap.inbox.acknowledge_discard(order);
+            applied(None);
+            self.drain_capture_inputs(now);
+            return;
+        }
+        let takeover = matches!(input, CaptureInput::GestureDown { .. } | CaptureInput::Key { .. }
+            | CaptureInput::Command { .. } | CaptureInput::Dblclick { .. } | CaptureInput::Wheel { .. });
+        self.cap.inbox.pending.push_back(OrderedInput {
+            takeover,
+            order, deadline_ms: now.saturating_add(CAPTURE_INPUT_GRACE_MS),
+            input: Box::new(move |service| resolve(service, input)), applied: Box::new(applied),
+        });
+        self.drain_capture_inputs(now);
+    }
+
+    /// 대기열마다 타이머 하나만 예약한다. 평상시에는 틱이나 타이머가 필요 없다.
+    pub fn take_capture_input_timer(&mut self, now: u64) -> Option<std::time::Duration> {
+        let inbox = &mut self.cap.inbox;
+        if inbox.timer_running { return None; }
+        let (deadline, _) = inbox.next_timeout()?;
+        inbox.timer_running = true;
+        Some(std::time::Duration::from_millis(deadline.saturating_sub(now)))
+    }
+
+    pub fn poll_capture_input_timer(&mut self, session: u64, now: u64) -> Option<std::time::Duration> {
+        if self.session() != Some(session) { return None; }
+        self.cap.inbox.timer_running = false;
+        self.drain_capture_inputs(now);
+        self.take_capture_input_timer(now)
+    }
+
+    /// 창이 사라졌을 때 그때까지의 누름만 해제한다.
+    pub fn release_capture_window(&mut self, through: CaptureInputOrder, now: u64) {
+        if self.session() != Some(through.session) { return; }
+        self.cap.inbox.discard_through(through.monitor_id, through.serial);
+        if self.cap.inbox.owner.is_some_and(|owner| owner.monitor_id == through.monitor_id && owner.serial <= through.serial) {
+            self.cancel_capture_owner();
+        }
+        self.drain_capture_inputs(now);
+    }
+
+    fn cancel_capture_owner(&mut self) {
+        self.cap.inbox.finish_owner();
+        self.cap.inbox.cancelling_owner = true;
+        let previous = self.cap.view_seq;
+        self.cancel_selection_gesture();
+        if self.cap.view_seq == previous { self.emit_capture(); }
+        self.cap.inbox.cancelling_owner = false;
+    }
+
+    fn recover_blocked_input(&mut self, now: u64) -> bool {
+        let inbox = &mut self.cap.inbox;
+        let Some((deadline, index)) = inbox.next_timeout() else { return false };
+        let entry = &inbox.pending[index];
+        let order = entry.order;
+        let full = inbox.pending.len() >= MAX_PENDING_INPUTS;
+        if deadline > now && !full { return false; }
+
+        let monitor = inbox.owner.map_or(order.monitor_id, |owner| owner.monitor_id);
+        let ended = inbox.press_ended(order);
+        let takeover = monitor != order.monitor_id && entry.takeover && !ended;
+        if !ended && (full || takeover || monitor == order.monitor_id) {
+            // 이미 도착한 소유 창의 놓기는 유실 순번 너머에 있어도 인계 전에 적용한다.
+            if let Some(serial) = inbox.first_serial(monitor) {
+                inbox.applied.insert(monitor, serial - 1);
+                return true;
+            }
+        }
+        if takeover && deadline <= now {
+            self.cancel_capture_owner();
+        } else {
+            // 인계를 기다리며 상한에 닿으면 마지막 요청을 돌려보내 소유 창의 유예를 지킨다.
+            let drop_index = if takeover { inbox.pending.len() - 1 } else { index };
+            let dropped = inbox.pending.remove(drop_index).expect("대기 입력");
+            inbox.acknowledge_discard(dropped.order);
+            (dropped.applied)(None);
+        }
+        true
+    }
+
+    fn drain_capture_inputs(&mut self, now: u64) {
+        loop {
+            let Some(OrderedInput { order, input, applied, .. }) = self.cap.inbox.pop_ready() else {
+                if !self.recover_blocked_input(now) { break; }
+                continue;
+            };
+            if self.cap.inbox.press_ended(order) {
+                applied(None);
+                continue;
+            }
+            let mut input = input(self);
+            let ends = matches!(input,
+                CaptureInput::GestureUp { button: 0, .. } | CaptureInput::CancelGesture { .. } | CaptureInput::GestureDown { button: 2, .. }
+            );
+            if let Some(press_id) = order.press_id {
+                if matches!(input, CaptureInput::GestureDown { button: 0, .. }) {
+                    self.cap.inbox.finish_owner();
+                    self.cap.inbox.owner = Some(order);
+                    self.cap.inbox.press_id = Some(press_id);
+                    self.cap.last_input_seq = 0;
+                } else if self.cap.inbox.owner.map(|owner| owner.monitor_id) != Some(order.monitor_id) || self.cap.inbox.press_id != Some(press_id) {
+                    applied(None);
+                    continue;
+                }
+                // 창의 제안 번호는 오래될 수 있다. 이미 누름 키를 대조했으므로 후속 입력은 실제 배정 번호를 쓴다.
+                match &mut input {
+                    CaptureInput::MoveBatch { gesture_id, .. } | CaptureInput::GestureUp { gesture_id, .. }
+                    | CaptureInput::Alt { gesture_id, .. } | CaptureInput::Shift { gesture_id, .. }
+                    | CaptureInput::CancelGesture { gesture_id } => *gesture_id = Some(self.cap.gesture_seq),
+                    _ => {}
+                }
+            }
+            if self.cap.inbox.owner.is_some_and(|owner| owner.monitor_id == order.monitor_id) {
+                self.cap.inbox.owner_active_ms = now;
+            }
+            let previous_view = self.cap.view_seq;
+            let ack = self.capture_input_ack(input);
+            if ends && order.press_id.is_some() && self.session() == Some(order.session) {
+                self.cap.inbox.finish_owner();
+                if self.cap.view_seq == previous_view {
+                    self.emit_capture();
+                }
+            }
+            applied(ack);
+        }
+    }
+
+    fn cancel_selection_gesture(&mut self) {
+        let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
+        let effect = {
+            let mut ctx = ctx!(self, &snap);
+            sel.cancel_gesture(&mut ctx)
+        };
+        self.cap.pending_gesture_ctx = None;
+        self.cap.selector = Some(sel);
+        self.snapshot = Some(snap);
+        self.apply(effect);
     }
 
     /// 오버레이 입력 한 건.
@@ -1074,7 +1348,6 @@ impl InkService {
                 | CaptureInput::GestureUp { .. }
                 | CaptureInput::Alt { .. }
                 | CaptureInput::Shift { .. }
-                | CaptureInput::CancelGesture { .. }
                 | CaptureInput::Dblclick { .. }
                 | CaptureInput::Wheel { .. } => return,
                 CaptureInput::Key { key, code, ctrl, shift, alt, meta } => {
@@ -1087,6 +1360,7 @@ impl InkService {
                     }
                 }
                 CaptureInput::Command { .. }
+                | CaptureInput::CancelGesture { .. }
                 | CaptureInput::FinishCustom { .. }
                 | CaptureInput::SaveWith { .. }
                 | CaptureInput::MagnifierReady { .. }
@@ -1197,15 +1471,7 @@ impl InkService {
                 return;
             }
             CaptureInput::CancelGesture { .. } => {
-                let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
-                let effect = {
-                    let mut ctx = ctx!(self, &snap);
-                    sel.cancel_gesture(&mut ctx)
-                };
-                self.cap.pending_gesture_ctx = None;
-                self.cap.selector = Some(sel);
-                self.snapshot = Some(snap);
-                self.apply(effect);
+                self.cancel_selection_gesture();
                 return;
             }
             CaptureInput::SaveWith { opts } => {

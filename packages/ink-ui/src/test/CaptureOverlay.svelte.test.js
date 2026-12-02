@@ -550,3 +550,59 @@ test('인접 모니터 경계(6px 이음새)에서도 confirmedClientRect 기준
   await tick();
   expect(root.style.cursor).toBe('');
 });
+
+test.each(['주석 도구 전환', '놓기 좌표 누락', '서버 소유 해제', '보조 버튼 놓기'])('%s 뒤 놓기에서 원래 포인터 제스처만 닫는다', async (reason) => {
+  const subs = [];
+  const inputs = [];
+  const client = {
+    getState: async () => ({ theme: 'light', lang: 'ko', platform: 'windows', mode: { mode: 'capture', session: 5 }, settings: {}, shortcuts: [] }),
+    subscribe(fn) { subs.push(fn); return () => {}; },
+    captureInput: async (input) => { inputs.push(input); },
+    overlayReady: async () => {},
+    captureAnnotations: async () => {},
+  };
+  const { container } = render(CaptureOverlay, { props: { client: /** @type {any} */ (client), monitorId: 0 } });
+  await flushClientState();
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1280, h: 720 }, scale: 1 };
+  const view = { session: 5, seq: 0, viewSeq: 1, phase: 'confirmed', rect: { x: 20, y: 20, w: 200, h: 150 }, path: [], guides: [] };
+  const emit = (e) => subs.forEach((fn) => fn(e));
+  emit({ type: 'overlay', overlay: { session: 5, kind: 'region', monitors: [mon] } });
+  emit({ type: 'capture', view });
+  await tick();
+  const root = container.querySelector('.ink-overlay');
+  root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 100, clientY: 100 }));
+  await flushClientState();
+  const press = inputs.find((i) => i.type === 'gestureDown').order.pressId;
+
+  if (reason === '보조 버튼 놓기') {
+    for (const button of [1, 3, 4]) {
+      root.dispatchEvent(createPointerEvent('pointerup', { button, buttons: 1 }));
+    }
+    await flushClientState();
+    expect(inputs.filter((i) => i.type === 'cancelGesture' || i.type === 'gestureUp')).toHaveLength(0);
+    root.dispatchEvent(createPointerEvent('pointerup', { button: 0, buttons: 0 }));
+    await flushClientState();
+    expect(inputs.filter((i) => i.type === 'gestureUp').map((i) => i.order.pressId)).toEqual([press]);
+    expect(inputs.filter((i) => i.type === 'cancelGesture')).toHaveLength(0);
+    return;
+  }
+  if (reason === '주석 도구 전환') {
+    emit({ type: 'capture', view: { ...view, viewSeq: 2, gestureId: 0, annotTool: 'pen' } });
+    await tick();
+    expect(root.dataset.annotTool).toBe('pen');
+  }
+  root.dispatchEvent(createPointerEvent('pointerup', { pointerId: 2, isPrimary: false }));
+  await flushClientState();
+  expect(inputs.filter((i) => i.type === 'cancelGesture')).toHaveLength(0);
+  if (reason === '서버 소유 해제') {
+    emit({ type: 'capture', view: { ...view, seq: undefined, viewSeq: 2, gestureId: press } });
+    await tick();
+  }
+  const up = createPointerEvent('pointerup');
+  if (reason === '놓기 좌표 누락') Object.defineProperty(up, 'clientX', { value: NaN });
+  root.dispatchEvent(up);
+  await flushClientState();
+  const cancels = inputs.filter((i) => i.type === 'cancelGesture').map((i) => i.order.pressId);
+  expect(cancels).toEqual(reason === '서버 소유 해제' ? [] : [press]);
+  expect(inputs.filter((i) => i.type === 'gestureUp')).toHaveLength(0);
+});

@@ -258,7 +258,7 @@
   /** @type {{ clientX: number, clientY: number } | null} */
   let pendingPointer = null;
   let syncCtrl = createCaptureSyncController({
-    sendInput: (input) => sendCaptureInput(input),
+    sendInput: sendCaptureInput,
   });
 
   // ── 캡처 주석(4.9, R-CAP-28): 판서 엔진을 범위 안 문서로. 결과 판정은 Rust, 주석 층은 부탁받으면 보낸다 ──
@@ -1315,8 +1315,11 @@
   function onIncomingCaptureView(view) {
     if (activeSession === null || view?.session !== activeSession) return;
     const t0 = nowMs();
+    const held = syncCtrl.activeGestureId > 0;
     const syncRes = syncCtrl.onServerView(view);
+    if (held && syncCtrl.activeGestureId === 0) cancelSelectionPointer();
     if (!syncRes?.applied) return;
+    view = syncRes.latestView ?? view;
     captureView = view;
     syncActiveMoveGrip();
     const nextView = syncCtrl.currentView ?? view;
@@ -1695,10 +1698,9 @@
     };
   });
 
-  /** @param {import('@screen-ink/client').CaptureInput | null} input */
+  /** @param {(import('@screen-ink/client').CaptureInput & {order?: import('@screen-ink/client').CaptureInputOrder}) | null} input */
   function sendCaptureInput(input) {
     if (!input || activeSession === null || typeof client.captureInput !== 'function') return;
-    // 약속을 돌려줘야 captureSync의 직렬 큐가 이전 입력 처리를 기다린다(누름·이동·놓기 순서 보장).
     return client.captureInput(input);
   }
 
@@ -2111,6 +2113,15 @@
 
   /** @param {PointerEvent} e */
   function handlePointerUp(e) {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    if (e.button !== 0 && e.button !== 2) return;
+    finishPointerUp(e);
+    // 도구가 바뀌거나 좌표가 사라져 정상 놓기를 보내지 못한 경우에도 같은 누름을 닫는다.
+    if (e.button === 0 && syncCtrl.activeGestureId > 0) cancelSelectionPointer();
+  }
+
+  /** @param {PointerEvent} e */
+  function finishPointerUp(e) {
     if (activeSession === null || !monitor) return;
     if (swallowPointerId !== null && e.pointerId === swallowPointerId) {
       swallowPointerId = null;
@@ -2136,8 +2147,8 @@
       }
       return;
     }
-    if (activePointerId !== null && e.pointerId !== activePointerId) return;
     if (e.button === 0) {
+      if (activePointerId === null && syncCtrl.activeGestureId === 0) return;
       activePointerId = null;
     }
     if (capturedPointerId === e.pointerId) {
@@ -2198,7 +2209,15 @@
     // 정상 pointerup에서 capturedPointerId를 이미 비운 뒤 발생한 lostpointercapture는 취소로 보지 않는다.
     if (e?.type === 'lostpointercapture' && capturedPointerId === null) return;
     if (e?.pointerId !== undefined && activePointerId !== null && e.pointerId !== activePointerId) return;
+    cancelSelectionPointer();
+  }
+
+  function cancelSelectionPointer() {
+    const captured = capturedPointerId;
     capturedPointerId = null;
+    if (captured !== null && rootEl?.hasPointerCapture?.(captured)) {
+      rootEl.releasePointerCapture(captured);
+    }
     activePointerId = null;
     chordCancelledPointerId = null;
     gripCss = '';

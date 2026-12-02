@@ -166,7 +166,7 @@ export function createTauriClient(opts = {}) {
       loadMs: ui?.loadMs,
       paintMs: ui?.paintMs,
     }),
-    captureInput: (input) => callCmd('capture_input', { input }),
+    captureInput: ({ order, ...input }) => callCmd('capture_input', { input, order }),
     async subscribeCaptureChannel(monitorId, handler) {
       const channel = new Channel();
       channel.onmessage = (ev) => {

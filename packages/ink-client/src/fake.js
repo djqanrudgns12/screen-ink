@@ -3,6 +3,10 @@
 import defaults from '../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import catalog from '../../../docs/shortcuts/catalog-v1.json' with { type: 'json' };
 
+const CAPTURE_INPUT_GRACE_MS = 200;
+const MAX_PENDING_INPUTS = 128;
+const CAPTURE_TAKEOVER_INPUTS = new Set(['gestureDown', 'key', 'command', 'dblclick', 'wheel']);
+
 const SNIPASTE = new Set(['F1', 'F3', 'Shift+F1']);
 const SUGGEST_WIN = ['Ctrl+Alt+1', 'Ctrl+Alt+2', 'Ctrl+Alt+3', 'Alt+Shift+2', 'Alt+Shift+3', 'Ctrl+Shift+F1', 'Alt+Shift+F1', 'Ctrl+Alt+Q'];
 const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shift+2', 'Option+Shift+3', 'Cmd+Shift+F1', 'Option+Shift+F1', 'Cmd+Option+Q'];
@@ -100,10 +104,10 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false, nowMs = () => performance.now() } = {}) {
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
   const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
   if (fakeMonitors === 2) {
@@ -260,6 +264,110 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let sessionSeq = 0;
   /** @type {any} 가짜 고르기 상태(세션마다 새로) */
   let capture = null;
+  const clearCaptureInput = () => {
+    clearTimeout(capture?.inputTimer);
+    for (const entry of capture?.pendingInputs ?? []) entry.resolve(null);
+    capture = null;
+  };
+  const pressEnded = (s, order) => order.pressId != null && order.pressId <= s.endedPress?.get(order.monitorId);
+  function finishOwner(s) {
+    if (s.owner != null) (s.endedPress ??= new Map()).set(s.owner, s.pressId);
+    s.owner = null;
+  }
+  function acknowledgeDiscard(s, order) {
+    if (order.serial === (s.appliedSerials.get(order.monitorId) ?? 0) + 1) {
+      s.appliedSerials.set(order.monitorId, order.serial);
+    }
+  }
+  function nextCaptureTimeout(s) {
+    const heads = new Map();
+    for (const entry of s.pendingInputs) {
+      const head = heads.get(entry.order.monitorId);
+      if (!head || entry.order.serial < head.order.serial) heads.set(entry.order.monitorId, entry);
+    }
+    let first;
+    let deadline = Infinity;
+    for (const entry of s.pendingInputs) {
+      if (heads.get(entry.order.monitorId) !== entry) continue;
+      let due = entry.deadline;
+      if (pressEnded(s, entry.order)) due = 0;
+      else if (s.owner != null && s.owner !== entry.order.monitorId && entry.takeover) {
+        due = Math.max(due, s.ownerActiveMs + CAPTURE_INPUT_GRACE_MS);
+      }
+      if (due < deadline) { first = entry; deadline = due; }
+    }
+    return { first, deadline };
+  }
+  // 실제 수신기와 같이 빠진 순번이나 다른 창의 놓기는 잠깐만 기다린다.
+  function drainCaptureInputs(s, apply) {
+    const pending = s.pendingInputs;
+    const applied = s.appliedSerials;
+    const now = nowMs();
+    while (capture === s && pending.length) {
+      const i = pending.findIndex(({ order }) => (s.owner == null || s.owner === order.monitorId)
+        && order.serial === (applied.get(order.monitorId) ?? 0) + 1);
+      if (i < 0) {
+        const { first, deadline } = nextCaptureTimeout(s);
+        const delay = deadline - now;
+        if (delay > 0 && pending.length < MAX_PENDING_INPUTS) {
+          s.inputTimer ??= setTimeout(() => {
+            s.inputTimer = null;
+            drainCaptureInputs(s, apply);
+          }, Math.ceil(delay));
+          return;
+        }
+        const { order } = first;
+        const monitor = s.owner ?? order.monitorId;
+        const ended = pressEnded(s, order);
+        const takeover = monitor !== order.monitorId && first.takeover && !ended;
+        if (!ended && (pending.length >= MAX_PENDING_INPUTS || takeover || monitor === order.monitorId)) {
+          const serials = pending.filter((p) => p.order.monitorId === monitor).map((p) => p.order.serial);
+          if (serials.length) {
+            applied.set(monitor, Math.min(...serials) - 1);
+            continue;
+          }
+        }
+        if (takeover && delay <= 0) {
+          finishOwner(s);
+          s.cancellingOwner = true;
+          void apply({ type: 'cancelGesture' });
+          s.cancellingOwner = false;
+        } else {
+          const index = takeover ? pending.length - 1 : pending.indexOf(first);
+          const [dropped] = pending.splice(index, 1);
+          acknowledgeDiscard(s, dropped.order);
+          dropped.resolve(null);
+        }
+        continue;
+      }
+      const [entry] = pending.splice(i, 1);
+      const { order, ...payload } = entry.input;
+      applied.set(order.monitorId, order.serial);
+      if (pressEnded(s, order)) {
+        entry.resolve(null);
+        continue;
+      }
+      if (order.pressId != null) {
+        if (payload.type === 'gestureDown' && payload.button === 0) {
+          finishOwner(s);
+          s.owner = order.monitorId;
+          s.pressId = order.pressId;
+          s.seq = 0;
+        } else if (s.owner !== order.monitorId || s.pressId !== order.pressId) {
+          entry.resolve(null);
+          continue;
+        } else {
+          payload.gestureId = s.gestureId;
+        }
+      }
+      if (s.owner === order.monitorId) s.ownerActiveMs = now;
+      apply(payload).then(entry.resolve, entry.reject);
+      if (order.pressId != null && ((payload.type === 'gestureUp' && payload.button === 0)
+        || payload.type === 'cancelGesture' || (payload.type === 'gestureDown' && payload.button === 2))) finishOwner(s);
+    }
+    clearTimeout(s.inputTimer);
+    s.inputTimer = null;
+  }
   /** @type {string | null} 마지막 단색 HEX 결과(칩 클릭 흉내) */
   let lastHex = null;
   const readyLog = [];
@@ -785,7 +893,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const endCaptureQuiet = () => {
     if (mode.mode !== 'capture') return;
     mode = { mode: 'idle' };
-    capture = null;
+    clearCaptureInput();
     annot.tool = null;
     annot.pending = null;
     annot.depths.clear();
@@ -983,7 +1091,38 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     // 고르기 흉내: 커서 주변에 큰 것 → 작은 것 사슬(화면 › 창 › 표 › 2행)을 만들고 휠로 단계를 바꾼다.
     async captureInput(input) {
+      const order = input.order;
       if (mode.mode !== 'capture') return;
+      const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
+      if (order) {
+        if (order.session !== mode.session) return;
+        const applied = s.appliedSerials ??= new Map();
+        const pending = s.pendingInputs ??= [];
+        if (order.serial <= (applied.get(order.monitorId) ?? 0)
+          || pending.some((p) => p.order.monitorId === order.monitorId && p.order.serial === order.serial)) return;
+        if ((input.type === 'key' && (input.key === 'Escape' || input.code === 'Escape'))
+          || (input.type === 'command' && input.name === 'cancel')) {
+          applied.set(order.monitorId, order.serial);
+          for (let i = pending.length - 1; i >= 0; i--) {
+            if (pending[i].order.monitorId === order.monitorId && pending[i].order.serial <= order.serial) {
+              pending.splice(i, 1)[0].resolve(null);
+            }
+          }
+          const { order: _order, ...cancel } = input;
+          return this.captureInput(cancel);
+        }
+        if (pressEnded(s, order)) {
+          acknowledgeDiscard(s, order);
+          drainCaptureInputs(s, (payload) => this.captureInput(payload));
+          return null;
+        }
+        const result = new Promise((resolve, reject) => pending.push({
+          order, input, resolve, reject, takeover: CAPTURE_TAKEOVER_INPUTS.has(input.type),
+          deadline: nowMs() + CAPTURE_INPUT_GRACE_MS,
+        }));
+        drainCaptureInputs(s, (payload) => this.captureInput(payload));
+        return result;
+      }
       if (input.type === 'moveBatch' && input.session != null && input.session !== mode.session) return;
       if (input.type === 'finishCustom') {
         const modeKind = mode.kind;
@@ -1047,7 +1186,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: modeKind, rect: lastRange, canDraw: true });
         return;
       }
-      const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
       const chainAt = (p) => [
         { name: '화면', r: monitorAt(p).bounds },
         { name: '창', r: { x: 240, y: 120, w: 1440, h: 820 } },
@@ -1072,9 +1210,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           magnet: !alt,
           cursorIncluded: false,
           help: s.help,
-          seq: s.seq,
+          seq: s.cancellingOwner ? undefined : s.seq,
           gestureSeq: s.gestureId || undefined,
-          gestureId: s.phase === 'drag' ? s.gestureId : undefined,
+          gestureId: s.appliedSerials ? (s.pressId ?? 0) : (s.phase === 'drag' ? s.gestureId : undefined),
+          viewSeq: (s.viewSeq = (s.viewSeq ?? 0) + 1),
           snapState: { x: null, y: null },
           cursor: { ...s.p },
           annotTool: activeTool,
@@ -1152,7 +1291,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           input.type === 'up' ||
           input.type === 'gestureUp' ||
           input.type === 'alt' ||
-          input.type === 'cancelGesture' ||
           input.type === 'dblclick' ||
           input.type === 'wheel'
         ) {
@@ -1189,6 +1327,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const expand = s.clickExpand;
         if (input.type === 'dblclick' && s.rect === expand.after && withinClickSlop(expand.at, input)) {
           s.rect = expand.before;
+          if (s.rectUndo?.at(-1) === expand.before) s.rectUndo.pop();
         }
         if (leftDown && !expand.secondDown && withinClickSlop(expand.at, input)) {
           expand.secondDown = true;
@@ -1216,6 +1355,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         if (!s.down) return;
         if (s.phase === 'confirmed' && withinClickSlop(s.down, pt)) return;
         s.clickExpand = null;
+        if (s.phase !== 'drag') s.rectUndo = [];
         s.phase = 'drag';
         s.rect = { x: Math.min(s.down.x, pt.x), y: Math.min(s.down.y, pt.y), w: Math.abs(pt.x - s.down.x) + 1, h: Math.abs(pt.y - s.down.y) + 1 };
       };
@@ -1263,7 +1403,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           kind: 'gesture',
           gesture: {
             session: mode.session,
-            gestureId: s.gestureId,
+            gestureId: s.pressId ?? s.gestureId,
             baseSeq: s.seq,
             mode: 'armed',
             down: { ...s.down },
@@ -1294,6 +1434,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             const at = { x: input.x, y: input.y };
             const after = expandFakeRect(s.rect, at);
             s.clickExpand = { at, before: s.clickExpand?.before ?? s.rect, after, secondDown: Boolean(s.clickExpand) };
+            const undo = s.rectUndo ??= [];
+            if (undo.at(-1) !== s.clickExpand.before) {
+              if (undo.length >= 16) undo.shift();
+              undo.push(s.clickExpand.before);
+            }
             s.rect = after;
           }
         }
@@ -1301,13 +1446,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         s.down = null;
       } else if ((input.type === 'down' || input.type === 'gestureDown') && input.button === 2) {
         if (s.phase === 'hover') return this.run('capture.cancel');
-        s.phase = 'hover'; s.rect = null; s.down = null;
+        s.phase = 'hover'; s.rect = null; s.down = null; s.rectUndo = [];
         annot.tool = null;
         annot.depths.clear();
         annot.undoStack = [];
         annot.redoStack = [];
-      } else if ((input.type === 'key' && input.key === 'Escape') || (input.type === 'command' && input.name === 'cancel')) {
+      } else if ((input.type === 'key' && (input.key === 'Escape' || input.code === 'Escape')) || (input.type === 'command' && input.name === 'cancel')) {
         return this.run('capture.cancel');
+      } else if (input.type === 'key' && s.phase === 'confirmed' && (input.ctrl || input.meta) && !input.shift && !input.alt
+        && (input.code === 'KeyZ' || input.key?.toLowerCase() === 'z') && s.rectUndo?.length) {
+        s.rect = s.rectUndo.pop();
       } else if (input.type === 'key' && input.key === '?') {
         s.help = !s.help;
       }
@@ -2222,7 +2370,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         lastRange = null;
         discarded = null;
         const kind = CAPTURE_ACTION[action];
-        capture = null;
+        clearCaptureInput();
         sessionSeq += 1;
         annot.session = sessionSeq;
         annot.tool = null;
