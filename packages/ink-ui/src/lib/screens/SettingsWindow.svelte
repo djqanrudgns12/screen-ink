@@ -1,6 +1,6 @@
 <script>
   import { withSlotLabels } from '../models/shortcutLabels.js';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import AppIcon from '../icons/AppIcon.svelte';
   import Icon from '../icons/Icon.svelte';
   import Keycap from '../components/Keycap.svelte';
@@ -20,6 +20,7 @@
   import { searchSettings } from '../models/settingsSearch.js';
   import { attachSelfLayoutReporter } from '../models/selfLayoutReporter.js';
   import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
+  import { fireAndLog, logUiError } from '../models/safeCall.js';
   import { syncLang, t } from '../i18n/index.svelte.js';
 
   const settingsSurfaceThrottle = createKeyThrottle(60_000);
@@ -196,7 +197,7 @@
         updateWidth(entries);
       });
     };
-    updateWidth();
+    untrack(() => updateWidth());
     const ro = new ResizeObserver((entries) => scheduleWidthUpdate(entries));
     ro.observe(winEl);
     return () => {
@@ -216,10 +217,10 @@
 
   $effect(() => {
     const on = isRecordingShortcut || isTestingFkey;
-    void client?.shortcutCapture?.(on);
+    fireAndLog(client, 'settings.shortcutCapture', () => client?.shortcutCapture?.(on));
   });
   $effect(() => () => {
-    void client?.shortcutCapture?.(false);
+    fireAndLog(client, 'settings.shortcutCaptureCleanup', () => client?.shortcutCapture?.(false));
     if (flashTimer) clearTimeout(flashTimer);
   });
 
@@ -244,12 +245,15 @@
 
   $effect(() => {
     let alive = true;
-    client.getState().then((s) => {
-      if (alive) {
-        state = s;
-        syncLang(s);
-      }
-    });
+    client
+      .getState()
+      .then((s) => {
+        if (alive) {
+          state = s;
+          syncLang(s);
+        }
+      })
+      .catch((err) => logUiError(client, 'settings.getState', err));
     const off = client.subscribe((e) => {
       if (e.type === 'state') {
         state = e.state;
@@ -276,9 +280,12 @@
   );
 
   $effect(() => {
-    if (searchIndex >= searchResults.length) {
-      searchIndex = 0;
-    }
+    const len = searchResults.length;
+    untrack(() => {
+      if (searchIndex >= len) {
+        searchIndex = 0;
+      }
+    });
   });
 
   let noticeText = $derived(
@@ -453,7 +460,7 @@
     if (primaryMod && !e.altKey && !e.shiftKey && (e.code === 'KeyZ' || e.key.toLowerCase() === 'z')) {
       if (!isEditable) {
         e.preventDefault();
-        client.undo();
+        fireAndLog(client, 'settings.undo', () => client.undo());
       }
       return;
     }
@@ -473,13 +480,13 @@
 
   function handleFirstRunClose() {
     firstRunOpen = false;
-    void client?.run?.('firstRun.closed');
+    fireAndLog(client, 'settings.firstRunClosed', () => client?.run?.('firstRun.closed'));
     onFirstRunClose?.();
   }
 
   function handleFirstRunShortcuts() {
     firstRunOpen = false;
-    void client?.run?.('firstRun.closed');
+    fireAndLog(client, 'settings.firstRunClosed', () => client?.run?.('firstRun.closed'));
     switchTab('shortcuts');
     onFirstRunClose?.();
   }
@@ -829,7 +836,7 @@
           jumpToSetting('general', target === 'reset' ? 'general.reset' : 'general.checkup')
         }
         onOpenFirstRun={() => {
-          void client.run('wizard.open');
+          fireAndLog(client, 'settings.openWizard', () => client.run('wizard.open'));
         }}
       />
     {:else}

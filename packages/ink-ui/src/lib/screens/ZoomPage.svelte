@@ -10,6 +10,7 @@
   import { t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { parseInlineKbd } from '../models/inlineKbd.js';
+  import { fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 화면 확대 설정 페이지 (v5 — 시작 배율·커서 따라가기·5종 커서 타일·원클릭 판서 요약·Windows 공유 호환).
@@ -28,13 +29,15 @@
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      settings = s.settings ?? {};
-      shortcuts = s.shortcuts ?? [];
-      platform = s.platform ?? 'windows';
-      readonly = Boolean(s.readonly);
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        settings = s.settings ?? {};
+        shortcuts = s.shortcuts ?? [];
+        platform = s.platform ?? 'windows';
+        readonly = Boolean(s.readonly);
+      })
+      .catch((err) => logUiError(c, 'zoom.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
@@ -53,7 +56,7 @@
   function setSetting(path, value) {
     if (readonly) return;
     settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    fireAndLog(client, `zoom.updateSetting:${path}`, () => client.updateSetting(path, value));
   }
 
   let startScale = $derived(Number(settings['zoom.startScale'] ?? 1.2));
@@ -109,6 +112,7 @@
       <Segmented
         label={t('page.zoom.followAria')}
         value={zoomFollow}
+        disabled={readonly}
         options={[
           { value: 'pointer', label: t('page.draw.zoomFollow.pointer') },
           { value: 'smooth', label: t('page.draw.zoomFollow.smooth') },

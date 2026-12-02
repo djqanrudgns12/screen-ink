@@ -74,6 +74,7 @@
   import { Spring } from 'svelte/motion';
   import Island from '../components/Island.svelte';
   import { locale, syncLang } from '../i18n/index.svelte.js';
+  import { fireAndLog, logUiError, safeCall } from '../models/safeCall.js';
   import {
     DRAW_IDLE_DIM_MS,
     DRAW_PALETTE_EXPAND_MS,
@@ -132,7 +133,7 @@
   function reportHitPayload(next) {
     if (sameHitPayload(lastHitPayload, next)) return;
     lastHitPayload = next;
-    client.reportIslandBounds?.(next).catch((e) => console.warn('섬 본체 위치 보고 실패', e));
+    fireAndLog(client, 'island.reportBounds', () => client.reportIslandBounds?.(next));
   }
   onDestroy(() => reportHitPayload(null));
   let hasMeasured = $state(false);
@@ -209,14 +210,17 @@
 
   $effect(() => {
     let alive = true;
-    client.getState().then((s) => {
-      if (!alive || !s) return;
-      syncLang(s);
-      if (s.platform) platform = s.platform;
-      if (s.platform === 'windows') client.run('island.ready');
-      if (s.settings?.['draw.color']) defaultPenColor = s.settings['draw.color'];
-      inDrawSession = s.mode?.mode === 'draw';
-    });
+    client
+      .getState()
+      .then((s) => {
+        if (!alive || !s) return;
+        syncLang(s);
+        if (s.platform) platform = s.platform;
+        if (s.platform === 'windows') fireAndLog(client, 'island.ready', () => client.run('island.ready'));
+        if (s.settings?.['draw.color']) defaultPenColor = s.settings['draw.color'];
+        inDrawSession = s.mode?.mode === 'draw';
+      })
+      .catch((err) => logUiError(client, 'island.getState', err));
     const off = client.subscribe((e) => {
       if (e.type === 'state') {
         syncLang(e.state);
@@ -496,9 +500,9 @@
             const seq = queue.seq;
             const act = current.button.action;
             if (act === 'undo') {
-              await client.undo();
+              await safeCall(client, 'island.undo', () => client.undo());
             } else if (act) {
-              await client.run(act);
+              await safeCall(client, `island.action:${act}`, () => client.run(act));
             }
             if (queue.seq === seq && current?.kind !== 'mode') {
               queue = dismissIsland(queue);
@@ -518,7 +522,9 @@
             const seq = queue.seq;
             const act = current.secondaryButton?.action;
             if (act) {
-              await client.run(/** @type {import('@screen-ink/client').InkAction} */ (act));
+              await safeCall(client, `island.secondaryAction:${act}`, () =>
+                client.run(/** @type {import('@screen-ink/client').InkAction} */ (act)),
+              );
             }
             if (queue.seq === seq && current?.kind !== 'mode') {
               queue = dismissIsland(queue);
@@ -537,7 +543,9 @@
       onClick: async () => {
         const seq = queue.seq;
         if (parsed.action) {
-          await client.run(/** @type {import('@screen-ink/client').InkAction} */ (parsed.action));
+          await safeCall(client, `island.chipAction:${parsed.action}`, () =>
+            client.run(/** @type {import('@screen-ink/client').InkAction} */ (parsed.action)),
+          );
         }
         if (queue.seq === seq && current?.kind !== 'mode') {
           queue = dismissIsland(queue);

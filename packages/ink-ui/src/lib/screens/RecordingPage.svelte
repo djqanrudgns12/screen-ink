@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from 'svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -8,6 +9,7 @@
   import Sheet from '../components/Sheet.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
+  import { fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 화면 녹화 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·공유 버튼).
@@ -24,12 +26,24 @@
   let selectedMic = $state('');
   let rawMicDevices = $state(/** @type {Array<{ id: string, label: string }>} */ ([]));
   let scrolled = $state(false);
+  let micReqSeq = 0;
+  let mounted = true;
+
+  onDestroy(() => {
+    mounted = false;
+    micReqSeq += 1;
+  });
 
   async function loadAudioInputs() {
+    const seq = ++micReqSeq;
+    const reqClient = client;
     try {
-      const list = await client.audioInputs?.();
+      const list = await reqClient.audioInputs?.();
+      if (!mounted || seq !== micReqSeq || reqClient !== client) return;
       rawMicDevices = Array.isArray(list) ? list : [];
-    } catch {
+    } catch (err) {
+      logUiError(reqClient, 'recording.audioInputs', err);
+      if (!mounted || seq !== micReqSeq || reqClient !== client) return;
       rawMicDevices = [];
     }
   }
@@ -37,15 +51,17 @@
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      settings = s.settings ?? {};
-      shortcuts = s.shortcuts ?? [];
-      microphone = s.microphone ?? null;
-      platform = s.platform ?? 'windows';
-      readonly = Boolean(s.readonly);
-    });
-    loadAudioInputs();
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        settings = s.settings ?? {};
+        shortcuts = s.shortcuts ?? [];
+        microphone = s.microphone ?? null;
+        platform = s.platform ?? 'windows';
+        readonly = Boolean(s.readonly);
+      })
+      .catch((err) => logUiError(c, 'recording.getState', err));
+    void loadAudioInputs();
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
@@ -60,6 +76,7 @@
     });
     return () => {
       alive = false;
+      micReqSeq += 1;
       unsub?.();
     };
   });
@@ -67,7 +84,7 @@
   function setSetting(path, value) {
     if (readonly) return;
     settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    fireAndLog(client, `recording.updateSetting:${path}`, () => client.updateSetting(path, value));
   }
 
   let recordQuality = $derived(String(settings['record.quality'] ?? 'standard'));
@@ -145,6 +162,7 @@
       <Segmented
         label={t('page.capture.recordQualityAria')}
         value={recordQuality}
+        disabled={readonly}
         options={[
           { value: 'high', label: t('page.capture.recordQuality.high') },
           { value: 'standard', label: t('page.capture.recordQuality.standard') },
@@ -163,6 +181,7 @@
       <Segmented
         label={t('page.capture.recordResAria')}
         value={recordMaxRes}
+        disabled={readonly}
         options={[
           { value: 'original', label: t('page.capture.recordRes.original') },
           { value: '1080p', label: t('page.capture.recordRes.1080p') },
@@ -176,6 +195,7 @@
       <Segmented
         label={t('page.capture.fpsAria')}
         value={recordFps}
+        disabled={readonly}
         options={[
           { value: 30, label: '30 fps' },
           { value: 60, label: '60 fps' },
@@ -221,7 +241,7 @@
   {#if microphone === 'denied' || microphone === 'notDetermined'}
     <p class="ink-mic-perm-note">
       <span>{microphone === 'notDetermined' ? t('general.checkup.micAsk') : t('general.checkup.micOff')}</span>
-      <button type="button" class="ink-btn ink-focus" onclick={() => client.run('perm.microphone')}>
+      <button type="button" class="ink-btn ink-focus" onclick={() => fireAndLog(client, 'recording.permMic', () => client.run('perm.microphone'))}>
         {microphone === 'denied' ? t('general.checkup.openBtn') : t('general.checkup.micRequestBtn')}
       </button>
     </p>

@@ -246,8 +246,9 @@ export function primeDrawFrameListener() {
     const meta = event.additionalData;
     const session = meta?.session;
     if (typeof session === 'number' && activeFrameSessions.has(session)) return;
-    const buffer = event.getBuffer?.();
+    let buffer;
     try {
+      buffer = event.getBuffer?.();
       if (typeof session !== 'number' || !Number.isFinite(session) || session <= highestHandledSession) return;
       if (meta?.format !== 'bgra8') return;
       const w = meta.width;
@@ -268,7 +269,7 @@ export function primeDrawFrameListener() {
     } catch {
       // 잘못된 버퍼는 무시하고 아래 finally에서 해제
     } finally {
-      if (buffer !== undefined) {
+      if (buffer !== undefined && buffer !== null) {
         webview.releaseBuffer(buffer);
       }
     }
@@ -332,8 +333,13 @@ export function readDrawFrame(session, signal, request) {
     async function receive(event) {
       const meta = event.additionalData;
       if (meta?.session !== session) return;
-      const buffer = event.getBuffer();
+      let buffer;
       try {
+        buffer = event.getBuffer?.();
+        if (!buffer) {
+          cancel();
+          return;
+        }
         if (meta.format === 'bgra8') {
           const w = meta.width;
           const h = meta.height;
@@ -355,7 +361,9 @@ export function readDrawFrame(session, signal, request) {
       } catch {
         cancel();
       } finally {
-        webview.releaseBuffer(buffer);
+        if (buffer !== undefined && buffer !== null) {
+          webview.releaseBuffer(buffer);
+        }
       }
     }
     const timer = setTimeout(cancel, 1000);

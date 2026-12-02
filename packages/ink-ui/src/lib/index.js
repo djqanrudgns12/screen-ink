@@ -146,6 +146,7 @@ export {
   getShortcutRowDisplay,
 } from './models/shortcutDisplay.js';
 export { buildCheatSheetColumns } from './models/cheatSheet.js';
+export { fireAndLog, formatErrorMessage, logUiError, safeCall } from './models/safeCall.js';
 
 // 판서 엔진(순수 JS — A §2, 4.1)
 export {
