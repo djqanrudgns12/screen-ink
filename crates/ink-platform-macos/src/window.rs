@@ -118,8 +118,8 @@ pub fn configure(ns_window: *mut c_void, role: Role) {
             );
         }
         let level = match role {
-            Role::Overlay => overlay_level(),
-            Role::ZoomHud | Role::Island => island_level(),
+            Role::Overlay | Role::ZoomHud => overlay_level(),
+            Role::Island => island_level(),
             Role::Popover | Role::RecordFrame => POPOVER_LEVEL,
             Role::Pin => PIN_LEVEL,
             Role::PinToolbar => PIN_TOOLBAR_LEVEL,
@@ -179,13 +179,19 @@ pub fn invalidate_shadow(ns_window: *mut c_void) {
 
 /// 스크린숏·화면 기록에 찍히지 않게 또는 다시 찍히게 설정한다(`NSWindowSharingNone` ↔ `NSWindowSharingReadOnly`).
 pub fn set_capture_excluded(ns_window: *mut c_void, exclude: bool) -> bool {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("set_capture_excluded called off main thread");
+        return false;
+    }
     let Some(w) = window(ns_window) else { return false };
     let sharing: usize = if exclude { 0 } else { 1 };
-    // SAFETY: NSWindow 공개 메서드(NSUInteger 0 = None, 1 = ReadOnly).
-    unsafe {
-        let _: () = msg_send![w, setSharingType: sharing];
-    }
-    true
+    crate::guard::objc_guard("window::set_capture_excluded", || {
+        // SAFETY: NSWindow 공개 메서드(NSUInteger 0 = None, 1 = ReadOnly), 메인 스레드.
+        unsafe {
+            let _: () = msg_send![w, setSharingType: sharing];
+        }
+    })
+    .is_some()
 }
 
 /// 스크린숏·화면 기록에 찍히지 않게(`NSWindowSharingNone`, Windows `WDA_EXCLUDEFROMCAPTURE`와 같은 뜻).

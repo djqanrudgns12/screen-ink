@@ -8,7 +8,7 @@
 //! - **3단 백엔드**: 일반 모드에서는 `WGC(borderless)` → `DXGI OutputDuplication` → `WinMagnifier` 순으로 시도하고,
 //!   `zoom.shareCompat == true`일 때는 호환성 보장을 위해 `WinMagnifier`만 사용한다.
 //! - **`Smooth`/`Instant` GPU 유지**: GPU 백엔드에서 `Smooth`/`Instant` 추적 중에도 `WinMagnifier`로 강제 강등하지 않고,
-//!   비고정 상태에서만 `WinCursorHider`로 시스템 커서를 숨겨 HUD가 1× 벡터 커서를 그린다.
+//!   비고정 상태에서만 `ink-magnifier` 스레드(`MagShowSystemCursor`)에 위임해 시스템 커서를 숨겨 HUD가 1× 벡터 커서를 그린다.
 
 use crate::dxgi_duplication::{
     adapter_luid_for_monitor, adapter_luid_of_device, create_device_for_monitor, CachedSurface, DxgiAcquire, DxgiDuplicator,
@@ -2655,73 +2655,16 @@ fn run_dxgi_worker(
     let _ = done_tx.send(());
 }
 
-// ───────────── GPU 백엔드용 시스템 커서 숨김 (`Smooth`/`Instant`) ─────────────
+// ───────────── GPU 백엔드용 시스템 커서 숨김 (`Smooth`/`Instant`) — `ink-magnifier` 단일 소유 위임 ─────────────
 
-#[derive(Default)]
-struct WinCursorHider {
-    inited: bool,
-    hidden: bool,
-}
-
-impl WinCursorHider {
-    fn sync(&mut self, monitor: PhysRect, locked: bool, follow: FollowMode) {
-        self.sync_at(monitor, locked, follow, None);
+fn cursor_inside_monitor(monitor: PhysRect, cursor: Option<PhysPoint>) -> bool {
+    if let Some(pt) = cursor {
+        return monitor.contains(pt);
     }
-
-    fn sync_at(&mut self, monitor: PhysRect, locked: bool, follow: FollowMode, cursor: Option<PhysPoint>) {
-        let want_hide = should_hide_system_cursor(locked, follow) && {
-            if let Some(pt) = cursor {
-                monitor.contains(pt)
-            } else {
-                let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-                // SAFETY: 출력 점 질의.
-                let inside_pt = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0 };
-                inside_pt && monitor.contains(PhysPoint { x: pt.x, y: pt.y })
-            }
-        };
-        if want_hide == self.hidden {
-            return;
-        }
-        if want_hide {
-            if !self.inited {
-                // SAFETY: Magnification 커서 숨김 API 짝 초기화.
-                if unsafe { windows_sys::Win32::UI::Magnification::MagInitialize() } == 0 {
-                    return;
-                }
-                self.inited = true;
-            }
-            // SAFETY: 비고정 `Smooth`/`Instant` 중에만 원래 커서를 숨기고 HUD 벡터 커서를 쓴다.
-            unsafe {
-                let _ = windows_sys::Win32::UI::Magnification::MagShowSystemCursor(0);
-            }
-            self.hidden = true;
-        } else {
-            self.restore();
-        }
-    }
-
-    fn restore(&mut self) {
-        if self.hidden {
-            // SAFETY: `sync`에서 숨긴 커서를 즉시 복구한다.
-            unsafe {
-                let _ = windows_sys::Win32::UI::Magnification::MagShowSystemCursor(1);
-            }
-            self.hidden = false;
-        }
-        if self.inited {
-            // SAFETY: `MagInitialize`와 1:1 짝 해제.
-            unsafe {
-                let _ = windows_sys::Win32::UI::Magnification::MagUninitialize();
-            }
-            self.inited = false;
-        }
-    }
-}
-
-impl Drop for WinCursorHider {
-    fn drop(&mut self) {
-        self.restore();
-    }
+    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: 출력 점 질의.
+    let inside_pt = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) != 0 };
+    inside_pt && monitor.contains(PhysPoint { x: pt.x, y: pt.y })
 }
 
 // ───────────── 통합 돋보기 (WGC -> DXGI -> WinMagnifier + 공용 마우스 훅) ─────────────
@@ -2734,7 +2677,7 @@ pub struct WinZoomMagnifier {
     wgc: WgcMagnifier,
     dxgi: DxgiMagnifier,
     win: WinMagnifier,
-    cursor_hider: WinCursorHider,
+    gpu_cursor_hidden: bool,
     hook: Option<MouseHook>,
     session: Arc<AtomicU64>,
     active: WinZoomBackend,
@@ -2752,7 +2695,7 @@ impl WinZoomMagnifier {
             wgc: WgcMagnifier::new(),
             dxgi: DxgiMagnifier::new(),
             win: WinMagnifier::new_headless(),
-            cursor_hider: WinCursorHider::default(),
+            gpu_cursor_hidden: false,
             hook: None,
             session: Arc::new(AtomicU64::new(0)),
             active: WinZoomBackend::None,
@@ -2775,9 +2718,30 @@ impl WinZoomMagnifier {
         self.wgc.prewarm();
     }
 
+    /// 현재 `share_compat` 상태에서 `ink-zoom-hud`를 `WDA_NONE`(공유 허용)으로 열어도 안전한지 반환한다.
+    pub fn hud_share_safe(&self) -> bool {
+        crate::zoom_policy::hud_capturable_for(self.share_compat, self.active, self.win.filter_applied())
+    }
+
     pub fn set_exclude(&mut self, hwnds: Vec<isize>) {
         self.exclude = hwnds.clone();
         self.win.set_exclude(hwnds);
+    }
+
+    fn sync_gpu_cursor(&mut self, monitor: PhysRect, locked: bool, follow: FollowMode, cursor: Option<PhysPoint>) {
+        let want_hide = should_hide_system_cursor(locked, follow) && cursor_inside_monitor(monitor, cursor);
+        if want_hide == self.gpu_cursor_hidden {
+            return;
+        }
+        if self.win.set_system_cursor(want_hide) {
+            self.gpu_cursor_hidden = want_hide;
+        }
+    }
+
+    fn restore_gpu_cursor(&mut self) {
+        if std::mem::take(&mut self.gpu_cursor_hidden) {
+            let _ = self.win.set_system_cursor(false);
+        }
     }
 
     fn stop_hook(&mut self) {
@@ -2787,7 +2751,7 @@ impl WinZoomMagnifier {
     }
 
     fn start_win_fallback(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
-        self.cursor_hider.restore();
+        self.restore_gpu_cursor();
         self.win.set_exclude(self.exclude.clone());
         self.win.start_frame(monitor, frame)?;
         self.active = WinZoomBackend::Win;
@@ -2796,13 +2760,13 @@ impl WinZoomMagnifier {
 
     fn fallback_from_gpu(&mut self, frame: MagnifierFrame, reason: &str) -> Result<(), String> {
         log::info!("gpu zoom fallback ({reason})");
-        self.cursor_hider.restore();
+        self.restore_gpu_cursor();
         match self.active {
             WinZoomBackend::Wgc => {
                 self.wgc.stop();
                 if self.dxgi.start_with(self.last_monitor, frame.viewport, frame.crisp_text).is_ok() {
                     self.active = WinZoomBackend::Dxgi;
-                    self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
+                    self.sync_gpu_cursor(self.last_monitor, frame.locked, frame.follow, None);
                     self.zorder_dirty = true;
                     return Ok(());
                 }
@@ -2835,7 +2799,24 @@ impl Magnifier for WinZoomMagnifier {
     }
 
     fn prewarm(&mut self) {
+        // WinMagnifier는 양 모드 상시 예열(~4MB RAM, VRAM 0MB)해 첫 진입 및 GPU 폴백 0.9s 지연을 막는다.
+        self.win.prewarm();
         self.prewarm_gpu();
+    }
+
+    fn reconfigure_share_compat(&mut self, monitor: PhysRect, frame: MagnifierFrame, compat: bool) -> Result<(), String> {
+        self.set_share_compat(compat);
+        let already_matches = match self.active {
+            WinZoomBackend::Win => compat,
+            WinZoomBackend::Wgc | WinZoomBackend::Dxgi => !compat,
+            WinZoomBackend::None => return Ok(()),
+        };
+        if already_matches {
+            return Ok(());
+        }
+        self.start_frame(monitor, frame)?;
+        self.zorder_dirty = true;
+        Ok(())
     }
 
     fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
@@ -2873,7 +2854,7 @@ impl Magnifier for WinZoomMagnifier {
             match self.wgc.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Wgc;
-                    self.cursor_hider.sync(monitor, frame.locked, frame.follow);
+                    self.sync_gpu_cursor(monitor, frame.locked, frame.follow, None);
                     self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
                     log::info!("live zoom started with WGC Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
@@ -2886,7 +2867,7 @@ impl Magnifier for WinZoomMagnifier {
             match self.dxgi.start_with(monitor, frame.viewport, frame.crisp_text) {
                 Ok(()) => {
                     self.active = WinZoomBackend::Dxgi;
-                    self.cursor_hider.sync(monitor, frame.locked, frame.follow);
+                    self.sync_gpu_cursor(monitor, frame.locked, frame.follow, None);
                     self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
                     log::info!("live zoom started with DXGI Desktop Duplication Shader v3 backend (crisp={})", frame.crisp_text);
                     return Ok(());
@@ -2934,14 +2915,14 @@ impl Magnifier for WinZoomMagnifier {
                 if let Err(e) = self.wgc.update_vp(frame.viewport, frame.crisp_text) {
                     return self.fallback_from_gpu(frame, &e);
                 }
-                self.cursor_hider.sync_at(self.last_monitor, frame.locked, frame.follow, tick_cursor);
+                self.sync_gpu_cursor(self.last_monitor, frame.locked, frame.follow, tick_cursor);
                 Ok(())
             }
             WinZoomBackend::Dxgi => {
                 if let Err(e) = self.dxgi.update_vp(frame.viewport, frame.crisp_text) {
                     return self.fallback_from_gpu(frame, &e);
                 }
-                self.cursor_hider.sync_at(self.last_monitor, frame.locked, frame.follow, tick_cursor);
+                self.sync_gpu_cursor(self.last_monitor, frame.locked, frame.follow, tick_cursor);
                 Ok(())
             }
             WinZoomBackend::Win => self.win.update_frame(frame),
@@ -2951,7 +2932,7 @@ impl Magnifier for WinZoomMagnifier {
 
     fn stop(&mut self) {
         self.stop_hook();
-        self.cursor_hider.restore();
+        self.restore_gpu_cursor();
         match self.active {
             WinZoomBackend::Wgc => {
                 if self.share_compat {
@@ -2983,7 +2964,7 @@ impl Magnifier for WinZoomMagnifier {
     }
 
     fn pause(&mut self) -> Result<PauseOutcome, String> {
-        self.cursor_hider.restore();
+        self.restore_gpu_cursor();
         if let Some(h) = &self.hook {
             h.set_transitioning();
         }
@@ -3002,7 +2983,7 @@ impl Magnifier for WinZoomMagnifier {
     }
 
     fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
-        self.cursor_hider.restore();
+        self.restore_gpu_cursor();
         if let Some(h) = &self.hook {
             h.set_transitioning();
         }
@@ -3016,8 +2997,34 @@ impl Magnifier for WinZoomMagnifier {
                 (frame, res.map(|()| PauseOutcome::FrozenBackdrop))
             }
             WinZoomBackend::Win => {
-                let frame = self.win.original_frame();
-                (frame, self.win.pause())
+                match self.win.freeze(true) {
+                    Ok(true) => {
+                        // SAFETY: WDA_EXCLUDEFROMCAPTURE 전환 후 DWM 1프레임 합성을 기다려 클린 캡처를 확보한다.
+                        unsafe {
+                            let _ = DwmFlush();
+                        }
+                        let cap = crate::screen::capture_monitor(self.last_monitor);
+                        // 캡처 성공·실패와 무관하게 즉시 WDA_NONE으로 되돌려 원격에 동결 확대 화면이 유지되게 한다.
+                        self.win.set_exclude_affinity(false);
+                        match cap {
+                            Ok(bgra) if self.last_monitor.w > 0 && self.last_monitor.h > 0 => (
+                                Some(Frame {
+                                    monitor_id: self.monitor_id,
+                                    width: self.last_monitor.w as u32,
+                                    height: self.last_monitor.h as u32,
+                                    bgra: Arc::new(bgra),
+                                }),
+                                Ok(PauseOutcome::FrozenBackdrop),
+                            ),
+                            Ok(_) | Err(_) => {
+                                self.win.hide_paused_backdrop();
+                                (None, Ok(PauseOutcome::HiddenWarm))
+                            }
+                        }
+                    }
+                    Ok(false) => (None, Ok(PauseOutcome::HiddenWarm)),
+                    Err(_) => (None, self.win.pause()),
+                }
             }
             WinZoomBackend::None => (None, Err("magnifier not active".into())),
         }
@@ -3027,7 +3034,8 @@ impl Magnifier for WinZoomMagnifier {
         match self.active {
             WinZoomBackend::Wgc => self.wgc.hide_paused(),
             WinZoomBackend::Dxgi => self.dxgi.hide_paused(),
-            WinZoomBackend::Win | WinZoomBackend::None => {}
+            WinZoomBackend::Win => self.win.hide_paused_backdrop(),
+            WinZoomBackend::None => {}
         }
     }
 
@@ -3077,13 +3085,13 @@ impl Magnifier for WinZoomMagnifier {
             WinZoomBackend::Wgc => {
                 let drained = self.wgc.finish_resume(frame.viewport, frame.crisp_text)?;
                 log::debug!("zoom_draw wgc resume drained={drained}");
-                self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
+                self.sync_gpu_cursor(self.last_monitor, frame.locked, frame.follow, None);
                 Ok(())
             }
             WinZoomBackend::Dxgi => {
                 let drained = self.dxgi.finish_resume(frame.viewport, frame.crisp_text)?;
                 log::debug!("zoom_draw dxgi resume drained={drained}");
-                self.cursor_hider.sync(self.last_monitor, frame.locked, frame.follow);
+                self.sync_gpu_cursor(self.last_monitor, frame.locked, frame.follow, None);
                 Ok(())
             }
             WinZoomBackend::Win => self.win.finish_resume(frame),
@@ -3396,8 +3404,9 @@ mod tests {
     fn opt5_share_compat_게이트는_예열을_건너뛰고_활성_세션은_보존한다() {
         let mut z = WinZoomMagnifier::new(|_| {});
         z.set_share_compat(true);
-        z.prewarm_gpu();
-        assert!(z.wgc.host.is_none(), "prewarm_gpu must skip WGC warm host when share_compat is true");
+        z.prewarm();
+        assert!(z.wgc.host.is_none(), "prewarm must skip WGC warm host when share_compat is true");
+        assert!(z.win.set_system_cursor(false), "WinMagnifier must stay prewarmed in both modes");
 
         // 활성 세션 중에는 set_share_compat(true)로 웜 호스트를 강제 해제하지 않는다.
         z.wgc.host = WgcWarmHost::spawn().ok();
@@ -3410,6 +3419,7 @@ mod tests {
         z.active = WinZoomBackend::None;
         z.set_share_compat(true);
         assert!(z.wgc.host.is_none(), "idle warm WGC host must be released when share_compat becomes true");
+        assert!(!z.hud_share_safe(), "hud_share_safe must be false when inactive");
     }
 
     #[test]

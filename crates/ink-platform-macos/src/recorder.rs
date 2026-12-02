@@ -2,8 +2,8 @@
 //! Windows `recorder.rs`(Media Foundation 직접)와 같은 포트·같은 규칙:
 //! - 대상: 모니터 전체 · 범위(모니터 캡처의 `sourceRect`) · 창 추적(`desktopIndependentWindow` — 창이 움직여도 따라감, 사용자 결정 #6)
 //! - 1080p30 5 Mbps 등 비트레이트는 서비스가 정한 값(`recording::bitrate`, 사용자 결정), 키프레임 2초마다
-//! - 우리 섬·빨간 꺾쇠·정지 패널은 창 공유 끔(`NSWindowSharingNone`)이라 영상에 안 찍힌다. 판서·확대 오버레이는 찍힌다
-//!   (녹화 중 Alt+1·Alt+2는 녹화를 끊지 않는다 — 수업 판서를 함께 남기려는 것)
+//! - 우리 섬·빨간 꺾쇠·정지 패널(`F1`)은 창 공유 끔(`NSWindowSharingNone`)이라 영상에 안 찍힌다. 판서(`Alt+1`)·호환 확대(`zoom.shareCompat`, `Alt+2` + HUD) 오버레이는 `ReadOnly`로 함께 찍힌다
+//!   (녹화 중 Alt+1·Alt+2는 녹화를 끊지 않는다 — 수업 판서·확대·커서를 WYSIWYG로 함께 남기려는 것)
 //! - SCK는 화면이 바뀔 때만 완전한 프레임을 준다 → 완전한 프레임(`SCFrameStatus::Complete`)만 넣는다
 //! - 마무리 = 스트림 정지 → 마지막 프레임을 끝 시각까지 늘림([`hold_last_frame_to_end`]) → 입력 끝 → `finishWriting`(moov).
 //!   실패하면 임시 파일은 남긴다(다음 시작 때 복구 제안)
@@ -568,7 +568,8 @@ fn filter_for(target: &RecTarget, space: &Space) -> Result<(Retained<SCContentFi
                     Vec::new()
                 })
             };
-            // SAFETY: 필터는 만든 뒤 SCK에 넘기기만 한다.
+            // SAFETY: 필터는 만든 뒤 SCK에 넘기기만 한다. `zoom.shareCompat == true`일 때
+            // `PANEL`·`ink-zoom-hud`(`ReadOnly`)도 함께 녹화되어 WYSIWYG 수업 녹화를 유지한다.
             let filter = unsafe {
                 let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded_wins.is_empty() {
                     NSArray::new()

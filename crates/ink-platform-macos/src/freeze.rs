@@ -12,6 +12,7 @@
 //! 메인 스레드 전용이다. 패널은 메인 스레드의 thread_local에만 두고, 다른 스레드에서 부르면 아무것도 하지 않는다.
 
 use crate::coords::{around, cocoa_to_cg, Placed, RectF, Space};
+pub use crate::share_policy::FreezeShare;
 use crate::window::{overlay_level, screen_frame, SpacePolicy};
 use crate::{capture, pixels};
 use ink_domain::geometry::PhysRect;
@@ -202,13 +203,14 @@ pub fn on_main_thread() -> bool {
 }
 
 /// 순수 정지 원본만 그 모니터 위에 표시한다(R-CAP-30 A-1: WebView가 스크림·테두리를 그린다).
-pub fn show_bright(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra: &[u8]) -> bool {
-    show(monitor, space, bounds, w, h, bgra, Some(PhysRect::new(0, 0, bounds.w, bounds.h)))
+/// `share`: `F1` 단일 표면 캡처는 [`FreezeShare::Excluded`], `Alt+1` 판서 덮개는 [`FreezeShare::Shared`].
+pub fn show_bright(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra: &[u8], share: FreezeShare) -> bool {
+    show(monitor, space, bounds, w, h, bgra, Some(PhysRect::new(0, 0, bounds.w, bounds.h)), share)
 }
 
 /// 50% 어둡게 한 정지 화면(+ 처음 강조만 밝게)을 그 모니터 위에 바로 보인다. 성공하면 true.
 /// 그림은 방금 캡처한 SCK 그림을 쓰고(복사 없음), 없으면 `bgra`로 만든다. `highlight`는 모니터 기준 물리 px.
-pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra: &[u8], highlight: Option<PhysRect>) -> bool {
+pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra: &[u8], highlight: Option<PhysRect>, share: FreezeShare) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(s) = space.screen_of(bounds).copied() else { return false };
     let Some(frame) = screen_frame(mtm, &s) else { return false };
@@ -219,6 +221,7 @@ pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra:
         PANELS.with_borrow_mut(|panels| {
             let p = panels.entry(monitor).or_insert_with(|| make(mtm));
             p.screen = Some(s);
+            p.window.setSharingType(if share.is_capturable() { NSWindowSharingType::ReadOnly } else { NSWindowSharingType::None });
             p.window.setFrame_display(frame, false);
             let framed = ms(t);
             p.layers.set_scale(s.scale);
@@ -256,6 +259,7 @@ pub fn hide_all() {
     PANELS.with_borrow_mut(|panels| {
         for p in panels.values_mut() {
             p.window.orderOut(None);
+            p.window.setSharingType(NSWindowSharingType::None);
             let (w, h) = p.layers.size;
             p.layers.set_image(w, h, None);
         }

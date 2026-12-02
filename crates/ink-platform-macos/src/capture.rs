@@ -47,6 +47,7 @@ struct Content {
     displays: Vec<(u32, Retained<SCDisplay>)>,
     me: Option<Retained<SCRunningApplication>>,
     pin_windows: Vec<(u32, Retained<SCWindow>)>,
+    own_windows: Vec<(u32, Retained<SCWindow>)>,
 }
 
 static CACHE: Mutex<Option<Shared<Content>>> = Mutex::new(None);
@@ -122,7 +123,20 @@ fn fetch_content() -> Result<Content, String> {
                 })
                 .collect()
         };
-        Ok(Content { displays, me, pin_windows })
+        let own_windows = if me.is_none() {
+            content
+                .windows()
+                .iter()
+                .filter_map(|w| {
+                    let owned = w.owningApplication().is_some_and(|a| a.processID() == pid);
+                    let wid = w.windowID();
+                    owned.then_some((wid, w))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Content { displays, me, pin_windows, own_windows })
     }
 }
 
@@ -130,6 +144,7 @@ fn capture_one(
     display: &SCDisplay,
     me: Option<&Retained<SCRunningApplication>>,
     except_pins: &[Retained<SCWindow>],
+    fallback_exclude: &[Retained<SCWindow>],
     w: u32,
     h: u32,
     source_rect: Option<CGRect>,
@@ -137,16 +152,26 @@ fn capture_one(
     let (tx, rx) = mpsc::channel();
     // SAFETY: 필터·설정은 만든 뒤 SCK에 넘기기만 한다. 처리기는 'static.
     unsafe {
-        let apps: Retained<NSArray<SCRunningApplication>> = match me {
-            Some(a) => NSArray::from_retained_slice(std::slice::from_ref(a)),
-            None => NSArray::new(),
+        let filter = match me {
+            Some(a) => {
+                let apps = NSArray::from_retained_slice(std::slice::from_ref(a));
+                let wins: Retained<NSArray<SCWindow>> = if except_pins.is_empty() {
+                    NSArray::new()
+                } else {
+                    NSArray::from_retained_slice(except_pins)
+                };
+                SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), display, &apps, &wins)
+            }
+            None => {
+                // `me` 조회 실패 시에도 자사 PID 창 목록으로 폴백 제외해 ReadOnly 확대·HUD 창 자가 오염을 막는다.
+                let exc: Retained<NSArray<SCWindow>> = if fallback_exclude.is_empty() {
+                    NSArray::new()
+                } else {
+                    NSArray::from_retained_slice(fallback_exclude)
+                };
+                SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), display, &exc)
+            }
         };
-        let wins: Retained<NSArray<SCWindow>> = if except_pins.is_empty() {
-            NSArray::new()
-        } else {
-            NSArray::from_retained_slice(except_pins)
-        };
-        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(SCContentFilter::alloc(), display, &apps, &wins);
         let config = SCStreamConfiguration::new();
         config.setWidth(w as usize);
         config.setHeight(h as usize);
@@ -216,6 +241,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
     struct CaptureSnapshot {
         me: Option<Retained<SCRunningApplication>>,
         except_pins: Vec<Retained<SCWindow>>,
+        fallback_exclude: Vec<Retained<SCWindow>>,
         targets: Vec<(u32, ink_domain::geometry::PhysRect, Retained<SCDisplay>)>,
     }
 
@@ -226,6 +252,15 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
             .filter(|(wid, _)| include_ids.contains(wid))
             .map(|(_, w)| w.clone())
             .collect();
+        let fallback_exclude: Vec<Retained<SCWindow>> = if c.me.is_none() {
+            c.own_windows
+                .iter()
+                .filter(|(wid, _)| !include_ids.contains(wid))
+                .map(|(_, w)| w.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let targets = layout
             .monitors
             .iter()
@@ -235,7 +270,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
                 Ok::<_, String>((m.id, m.bounds, d.clone()))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(CaptureSnapshot { me: c.me.clone(), except_pins, targets })
+        Ok(CaptureSnapshot { me: c.me.clone(), except_pins, fallback_exclude, targets })
     };
 
     let cached_hit = {
@@ -246,7 +281,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
             .map(|c| extract_snapshot(&c.0))
     };
 
-    let CaptureSnapshot { me, except_pins, targets } = match cached_hit {
+    let CaptureSnapshot { me, except_pins, fallback_exclude, targets } = match cached_hit {
         Some(res) => res?,
         None => {
             // SCShareableContent 조회는 수십 ms~수 초가 걸리므로 CACHE 락 밖에서 수행한다.
@@ -259,7 +294,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
 
     let jobs: Vec<_> = targets
         .into_iter()
-        .map(|(id, b, d)| (id, b, capture_one(&d, me.as_ref(), &except_pins, b.w as u32, b.h as u32, None)))
+        .map(|(id, b, d)| (id, b, capture_one(&d, me.as_ref(), &except_pins, &fallback_exclude, b.w as u32, b.h as u32, None)))
         .collect();
     let mut out = Vec::with_capacity(jobs.len());
     let mut images = Vec::with_capacity(jobs.len());
@@ -362,14 +397,23 @@ pub fn capture_region(
             .filter(|(wid, _)| include_ids.contains(wid))
             .map(|(_, w)| w.clone())
             .collect();
+        let fallback_exclude: Vec<Retained<SCWindow>> = if c.me.is_none() {
+            c.own_windows
+                .iter()
+                .filter(|(wid, _)| !include_ids.contains(wid))
+                .map(|(_, w)| w.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let (_, d) = c.displays.iter().find(|(id, _)| *id == s.display).ok_or("display not shareable")?;
-        Ok((c.me.clone(), except_pins, d.clone()))
+        Ok((c.me.clone(), except_pins, fallback_exclude, d.clone()))
     };
     let cached = {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache.as_ref().filter(|c| need_ok(&c.0)).map(|c| extract(&c.0))
     };
-    let (me, except_pins, d) = match cached {
+    let (me, except_pins, fallback_exclude, d) = match cached {
         Some(res) => res?,
         None => {
             let fresh = fetch_content()?;
@@ -384,7 +428,7 @@ pub fn capture_region(
             CGPoint::new(aligned.source_pt.x, aligned.source_pt.y),
             CGSize::new(aligned.source_pt.w, aligned.source_pt.h),
         );
-        let rx = capture_one(&d, me.as_ref(), &except_pins, aligned.capture_w, aligned.capture_h, Some(src));
+        let rx = capture_one(&d, me.as_ref(), &except_pins, &fallback_exclude, aligned.capture_w, aligned.capture_h, Some(src));
         let shot = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
         if (shot.w, shot.h) == (aligned.capture_w, aligned.capture_h) {
             if aligned.captured_bounds == rect {

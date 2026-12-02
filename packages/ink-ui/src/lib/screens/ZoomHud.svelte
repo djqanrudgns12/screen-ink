@@ -337,12 +337,12 @@
         {/if}
 
         {#if zoom.renderPointer}
-          <svg class="ink-zoom-pointer" viewBox="0 0 14 21" fill="none">
+          <svg class="ink-zoom-pointer" viewBox="0 0 14 21" fill="none" shape-rendering="geometricPrecision">
             <path
               d="M1 1.2L1 17.6L4.9 13.7L7.6 19.5L9.9 18.4L7.2 12.6L12.6 12.6L1 1.2Z"
               fill="var(--ink-zoom-pointer-fill)"
               stroke="var(--ink-zoom-pointer-stroke)"
-              stroke-width="1.35"
+              stroke-width="1.5"
               stroke-linejoin="round"
             />
           </svg>

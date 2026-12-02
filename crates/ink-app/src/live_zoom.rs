@@ -261,6 +261,39 @@ impl InkService {
         self.zoom.magnifier.prewarm();
     }
 
+    /// `zoom.shareCompat` 변경·되돌리기·가져오기 직후 어댑터 공유 정책·예열·활성 세션을 즉시 동기화한다.
+    pub(crate) fn on_zoom_share_compat_changed(&mut self) {
+        let compat = self.settings.bool("zoom.shareCompat");
+        if let Mode::LiveZoom { session, .. } = self.mode {
+            if !self.zoom.exiting {
+                if let Some(view) = self.zoom.view {
+                    let cfg = self.sync_zoom_settings();
+                    let frame = MagnifierFrame {
+                        session,
+                        monitor_id: view.monitor_id,
+                        source: view.source,
+                        viewport: view.viewport,
+                        locked: view.pan_state == PanState::Locked,
+                        follow: cfg.follow,
+                        crisp_text: cfg.crisp_text,
+                    };
+                    if let Err(e) = self.zoom.magnifier.reconfigure_share_compat(view.monitor_bounds, frame, compat) {
+                        log::warn!("live zoom shareCompat reconfigure failed: {e}");
+                        self.end_zoom_internal(false);
+                        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.zoom.stopped")).detail(self.t("island.zoom.stoppedDetail")));
+                        return;
+                    }
+                    self.emit_zoom();
+                    return;
+                }
+            }
+        }
+        self.zoom.magnifier.set_share_compat(compat);
+        if !self.zooming() && self.zoom.suspended.is_none() {
+            self.zoom.magnifier.prewarm();
+        }
+    }
+
     pub fn zoom_view(&self) -> Option<LiveZoomView> {
         self.zoom.view.filter(|_| self.zooming())
     }

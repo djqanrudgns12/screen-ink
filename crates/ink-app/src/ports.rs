@@ -637,6 +637,11 @@ pub trait Magnifier: Send {
     fn set_share_compat(&mut self, _compat: bool) {}
     /// `set_share_compat` 반영 후 어댑터의 셰이더·GPU 호스트를 비차단 예열한다.
     fn prewarm(&mut self) {}
+    /// 활성 `LiveZoom` 도중 `zoom.shareCompat` 변경 시 현재 뷰포트를 유지한 채 백엔드·공유 속성을 즉시 전환한다.
+    fn reconfigure_share_compat(&mut self, _monitor: ink_domain::geometry::PhysRect, _frame: MagnifierFrame, compat: bool) -> Result<(), String> {
+        self.set_share_compat(compat);
+        Ok(())
+    }
     /// 돋보기가 어긋난 실제 OS 커서를 숨기고 `ZoomHud`에 1× 벡터 포인터를 그려 달라고 요청하는지.
     fn needs_hud_pointer(&self, _locked: bool, _follow: ink_domain::zoom::FollowMode) -> bool {
         false

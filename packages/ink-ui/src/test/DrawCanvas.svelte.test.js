@@ -346,3 +346,47 @@ test('휠 확대: 사건에서는 목표만 옮기고 rAF마다 부드럽게 다
     vi.unstubAllGlobals();
   }
 });
+
+test('Alt+1 판서 커서 링은 cursor:none 없이 SVG 하드웨어 커서를 유지하고 도구/휠 전환에도 스피너·소실이 없다', async () => {
+  const engine = createInkEngine({ viewport: { w: 1280, h: 720 } });
+  const { container, getByRole } = render(DrawCanvas, {
+    props: { engine, toolbar: false },
+  });
+  await tick();
+
+  const root = getByRole('application');
+  expect(root.hasAttribute('data-ring')).toBe(false);
+  expect(root.style.cursor).not.toBe('none');
+  const penCursor = root.style.cursor;
+  expect(penCursor).toContain('data:image/svg+xml');
+  expect(container.querySelector('.ink-draw-ring')).toBeNull();
+
+  // 형광펜·지우개 전환 시에도 hardware SVG cursor 유지 (`syncDom`은 rAF에서 실행됨)
+  engine.setTool('marker');
+  engine.notify();
+  await vi.waitFor(() => {
+    expect(root.style.cursor).toContain('data:image/svg+xml');
+    expect(root.style.cursor).not.toBe(penCursor);
+  });
+  expect(root.style.cursor).not.toBe('none');
+
+  engine.setTool('eraser');
+  engine.notify();
+  await vi.waitFor(() => {
+    expect(root.style.cursor).toContain('data:image/svg+xml');
+    expect(root.style.cursor).not.toBe(penCursor);
+  });
+  expect(root.style.cursor).not.toBe('none');
+
+  // 휠 확대 이벤트 후에도 SVG 하드웨어 커서 유지
+  root.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: 400, clientY: 300, bubbles: true, cancelable: true }));
+  await tick();
+  expect(root.style.cursor).toContain('data:image/svg+xml');
+
+  // 텍스트 도구에서는 인라인 cursor 스타일을 비워 CSS cursor: text가 적용되게 한다
+  engine.setTool('text');
+  engine.notify();
+  await vi.waitFor(() => {
+    expect(root.style.cursor).toBe('');
+  });
+});

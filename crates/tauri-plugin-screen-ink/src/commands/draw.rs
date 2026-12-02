@@ -74,6 +74,10 @@ pub async fn draw_frame<R: Runtime>(window: tauri::WebviewWindow<R>, session: u6
 #[tauri::command]
 pub fn draw_ready(ink: State<'_, Ink>, session: u64, paint_ms: Option<f64>, load_ms: Option<f64>, render_ms: Option<f64>) {
     if ink.lock().draw_ready(session, paint_ms).is_some() {
+        #[cfg(windows)]
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("draw_ready cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
+        }
         if let (Some(ui), Some(load), Some(render)) = (paint_ms, load_ms, render_ms) {
             log::debug!("판서 첫 그림 {session}: 원본 준비 {load:.1} ms, 그리기 대기 {:.1} ms, 캔버스 {render:.1} ms", (ui - load - render).max(0.0));
         }

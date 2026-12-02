@@ -5,6 +5,7 @@
 pub(crate) mod ffi_guard;
 
 pub mod coords;
+pub mod share_policy;
 
 #[cfg(target_os = "macos")]
 pub mod ax;

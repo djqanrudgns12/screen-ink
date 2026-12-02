@@ -106,7 +106,7 @@ export const HELP_GUIDES = [
     settingsTab: 'zoom',
     i18nPrefix: 'help.zoom',
     stepKeys: ['s1', 's2', 's3', 's4'],
-    tipKeys: ['t1', 't2', 't3'],
+    tipKeys: ['t1', 't2', 't3', 't4'],
     diagram: [
       { icon: 'zoom', labelKey: 'help.zoom.d1' },
       { icon: 'slider', labelKey: 'help.zoom.d2' },

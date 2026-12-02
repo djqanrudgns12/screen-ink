@@ -901,10 +901,10 @@ impl<R: Runtime> TauriOverlayHost<R> {
             for f in frames {
                 let Some(m) = session.monitors.iter().find(|m| m.id == f.monitor_id) else { continue };
                 if session.single_surface {
-                    all &= freeze::show_bright(m.id, &space, m.bounds, f.width, f.height, &f.bgra);
+                    all &= freeze::show_bright(m.id, &space, m.bounds, f.width, f.height, &f.bgra, freeze::FreezeShare::Excluded);
                 } else {
                     let local = session.highlight.and_then(|r| r.intersect(&m.bounds)).map(|r| PhysRect::new(r.x - m.bounds.x, r.y - m.bounds.y, r.w, r.h));
-                    all &= freeze::show(m.id, &space, m.bounds, f.width, f.height, &f.bgra, local);
+                    all &= freeze::show(m.id, &space, m.bounds, f.width, f.height, &f.bgra, local, freeze::FreezeShare::Excluded);
                 }
             }
             if !all {
@@ -1110,7 +1110,15 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
                     on_main(&self.app, move || {
                         if gen_ref.load(Ordering::SeqCst) == cover_gen {
                             let space = ink_platform_macos::space();
-                            let _ = ink_platform_macos::freeze::show_bright(monitor_id, &space, bounds, w_px, h_px, &bgra);
+                            let _ = ink_platform_macos::freeze::show_bright(
+                                monitor_id,
+                                &space,
+                                bounds,
+                                w_px,
+                                h_px,
+                                &bgra,
+                                ink_platform_macos::freeze::FreezeShare::Shared,
+                            );
                         }
                     });
                 }
@@ -1128,6 +1136,10 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
             prefetch_draw_frame(&w, session.session, f.clone());
         }
         focus_raw(&w);
+        #[cfg(windows)]
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("draw enter cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
+        }
         if show_cover && frame.is_some() {
             let app = self.app.clone();
             let gen_ref = self.draw_cover_gen.clone();

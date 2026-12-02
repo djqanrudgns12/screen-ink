@@ -254,6 +254,104 @@ pub fn exclude_from_capture(hwnd: isize, exclude: bool) -> bool {
     unsafe { SetWindowDisplayAffinity(hwnd as HWND, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 }
 }
 
+/// Phase 0 실측용 Win32 커서·히트 창 진단 표본(핫패스 외 진입/종료/1Hz 샘플링에만 사용).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorProbe {
+    pub flags: u32,
+    pub kind: &'static str,
+    pub hit_hwnd: isize,
+    pub hit_pid: u32,
+    pub hit_class: String,
+    pub is_self: bool,
+}
+
+/// 현재 전역 OS 커서 모양과 `WindowFromPoint` 대상 창을 읽는다(모달/블로킹 없음).
+pub fn cursor_probe() -> CursorProbe {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetCursorInfo, GetWindowThreadProcessId, LoadCursorW, WindowFromPoint, CURSORINFO, IDC_APPSTARTING, IDC_ARROW, IDC_HAND,
+        IDC_IBEAM, IDC_WAIT,
+    };
+    let me = std::process::id();
+    // SAFETY: Win32 커서 상태·히트 창 클래스 읽기 전용 질의.
+    unsafe {
+        let mut ci: CURSORINFO = std::mem::zeroed();
+        ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut ci) == 0 {
+            return CursorProbe { flags: 0, kind: "Err", hit_hwnd: 0, hit_pid: 0, hit_class: String::new(), is_self: false };
+        }
+        let kind = if ci.flags == 0 {
+            "Hidden"
+        } else if ci.hCursor == LoadCursorW(null_mut(), IDC_ARROW) {
+            "Arrow"
+        } else if ci.hCursor == LoadCursorW(null_mut(), IDC_IBEAM) {
+            "IBeam"
+        } else if ci.hCursor == LoadCursorW(null_mut(), IDC_HAND) {
+            "Hand"
+        } else if ci.hCursor == LoadCursorW(null_mut(), IDC_APPSTARTING) {
+            "AppStarting"
+        } else if ci.hCursor == LoadCursorW(null_mut(), IDC_WAIT) {
+            "Wait"
+        } else {
+            "Other"
+        };
+        let hit = WindowFromPoint(POINT { x: ci.ptScreenPos.x, y: ci.ptScreenPos.y });
+        let mut hit_pid = 0u32;
+        let hit_class = if !hit.is_null() {
+            GetWindowThreadProcessId(hit, &mut hit_pid);
+            let mut buf = [0u16; 128];
+            let len = GetClassNameW(hit, buf.as_mut_ptr(), buf.len() as i32);
+            if len > 0 {
+                String::from_utf16_lossy(&buf[..len as usize])
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        CursorProbe {
+            flags: ci.flags,
+            kind,
+            hit_hwnd: hit as isize,
+            hit_pid,
+            hit_class,
+            is_self: hit_pid == me,
+        }
+    }
+}
+
+/// 현재 프로세스의 모든 최상위 창 중 `GetWindowDisplayAffinity != WDA_NONE`인 창(캡처 제외 창)을 수집한다.
+/// `WC_MAGNIFIER`가 WDA 우회 확대를 하지 않도록 `MagSetWindowFilterList` 동적 제외 목록에 넣는다.
+pub fn own_capture_excluded_hwnds() -> Vec<isize> {
+    use windows_sys::Win32::Foundation::BOOL;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowDisplayAffinity, GetWindowThreadProcessId};
+    struct Ctx {
+        pid: u32,
+        out: Vec<isize>,
+    }
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        ffi_guard!("own_capture_excluded_enum", 1, {
+            // SAFETY: 호출자가 `EnumWindows` 동안 스택 `Ctx` 포인터를 유효하게 유지한다.
+            let ctx = unsafe { &mut *(lparam as *mut Ctx) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid == ctx.pid {
+                let mut aff = WDA_NONE;
+                if unsafe { GetWindowDisplayAffinity(hwnd, &mut aff) != 0 } && aff != WDA_NONE {
+                    ctx.out.push(hwnd as isize);
+                }
+            }
+            1
+        })
+    }
+    let mut ctx = Ctx { pid: std::process::id(), out: Vec::new() };
+    // SAFETY: 콜백 완료까지 `ctx`는 스택에 고정된다.
+    unsafe {
+        let _ = EnumWindows(Some(collect), (&mut ctx as *mut Ctx) as LPARAM);
+    }
+    ctx.out
+}
+
 /// 핀 창을 Alt+Tab 전환 목록에서 제외한다(`WS_EX_TOOLWINDOW`, macOS `IgnoresCycle` 대칭).
 pub fn apply_pin_toolwindow(hwnd: isize) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
@@ -644,5 +742,12 @@ mod tests {
         let with_noact = super::next_exstyle_noactivate(base_trans, true);
         assert_eq!(with_noact, base_trans | WS_EX_NOACTIVATE as i32);
         assert_eq!(super::next_exstyle_noactivate(with_noact, false), base_trans);
+    }
+
+    #[test]
+    fn 커서_프로브와_캡처제외_창수집은_안전하게_동작한다() {
+        let probe = super::cursor_probe();
+        assert!(matches!(probe.kind, "Hidden" | "Arrow" | "IBeam" | "Hand" | "AppStarting" | "Wait" | "Other" | "Err"));
+        let _excluded = super::own_capture_excluded_hwnds();
     }
 }

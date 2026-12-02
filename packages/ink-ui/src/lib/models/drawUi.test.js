@@ -29,6 +29,7 @@ import {
   recordDrawModeUse,
   resolveDrawIdleDim,
   resolveDrawIslandAvoid,
+  ringCursor,
   sessionCursorToCss,
   shouldAvoidIsland,
   shouldClearAvoidOnOverlayLeave,
@@ -144,7 +145,7 @@ test('펜 색 고리 커서는 도구·색·화면 굵기·검은 칠판 치환�
   assert.equal(marker?.diameter, 24);
 
   const eraserWhite = computeCursorRing({ tool: 'eraser', background: 'white', eraserCss: 28 });
-  assert.equal(eraserWhite?.dashed, true);
+  assert.equal(eraserWhite?.dashed, false);
   assert.equal(eraserWhite?.dot, 0);
   assert.equal(eraserWhite?.color, '#1A1A1A');
   assert.equal(eraserWhite?.diameter, 28);
@@ -161,6 +162,38 @@ test('펜 색 고리 커서는 도구·색·화면 굵기·검은 칠판 치환�
   assert.equal(computeCursorRing({ tool: 'text' }), null);
   assert.equal(computeCursorRing({ tool: 'select' }), null);
   assert.equal(computeCursorRing({ tool: 'pan' }), null);
+});
+
+test('ringCursor는 ≤128px 하드웨어 SVG 커서를 LRU 캐시로 반환하고 >128px만 DOM 링으로 폴백한다', () => {
+  assert.equal(ringCursor(null), null);
+  assert.equal(ringCursor(undefined), null);
+
+  const pen = computeCursorRing({ tool: 'pen', color: 'R', widthPx: 4, background: 'frame' });
+  const c1 = ringCursor(pen);
+  const c2 = ringCursor({ ...pen });
+  assert.ok(c1);
+  assert.equal(c1, c2, '동일 규격은 LRU 캐시에서 동일 객체 참조 반환');
+  assert.equal(c1.dom, false);
+  assert.notEqual(c1.css, 'none');
+  assert.match(c1.css, /^url\("data:image\/svg\+xml,/);
+  // box = ceil(18 + 8) = 26 -> hotspot 13 13
+  assert.ok(c1.css.includes(') 13 13, '), c1.css);
+
+  // 128px 초과 초대형 지우개는 16x16 중앙 십자 하드웨어 커서 + dom: true 폴백(cursor: none 금지)
+  const big = ringCursor({ kind: 'eraser', diameter: 140, dot: 0, color: '#FFFFFF', dotOpacity: 0 });
+  assert.ok(big);
+  assert.equal(big.dom, true);
+  assert.match(big.css, /^url\("data:image\/svg\+xml,/);
+  assert.ok(big.css.includes(') 8 8, '), big.css);
+
+  // LRU 상한(32) 초과 시에도 오류 없이 퇴출·재생성된다
+  const first = ringCursor({ kind: 'pen', diameter: 21, dot: 4, color: '#112233', dotOpacity: 1 });
+  for (let i = 0; i < 40; i++) {
+    ringCursor({ kind: 'pen', diameter: 30 + i, dot: 4, color: '#112233', dotOpacity: 1 });
+  }
+  const rebuilt = ringCursor({ kind: 'pen', diameter: 21, dot: 4, color: '#112233', dotOpacity: 1 });
+  assert.notEqual(first, rebuilt);
+  assert.equal(rebuilt?.css, first?.css);
 });
 
 test('진입 커서(물리 px)를 모니터 로컬 CSS 좌표로 변환한다', () => {

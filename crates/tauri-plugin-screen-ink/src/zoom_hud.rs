@@ -137,6 +137,7 @@ mod win {
         gen: Arc<AtomicU64>,
         last_monitor: Option<PhysRect>,
         hud_monitor: Option<PhysRect>,
+        last_probe: Option<Instant>,
     }
 
     impl<R: Runtime> HudMagnifier<R> {
@@ -175,11 +176,39 @@ mod win {
                 gen: Arc::new(AtomicU64::new(0)),
                 last_monitor: None,
                 hud_monitor: None,
+                last_probe: None,
             }
         }
 
         fn hwnd(&self, label: &str) -> Option<isize> {
             self.app.get_webview_window(label).and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize)
+        }
+
+        /// `WC_MAGNIFIER`가 `WDA_EXCLUDEFROMCAPTURE`를 우회 확대하지 않도록 자사 캡처 제외 창과 HUD를 모두 제외 목록에 넣는다.
+        fn magnifier_excludes(&self) -> Vec<isize> {
+            let mut out = Vec::new();
+            for label in [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER] {
+                if let Some(h) = self.hwnd(label) {
+                    if h != 0 && !out.contains(&h) {
+                        out.push(h);
+                    }
+                }
+            }
+            for h in ink_platform_windows::events::own_capture_excluded_hwnds() {
+                if h != 0 && !out.contains(&h) {
+                    out.push(h);
+                }
+            }
+            out
+        }
+
+        fn sync_hud_affinity(&self, allow_capture: bool) {
+            if crate::qa_capturable() {
+                return;
+            }
+            if let Some(h) = self.hwnd(LABEL) {
+                ink_platform_windows::events::exclude_from_capture(h, !allow_capture);
+            }
         }
 
         fn spawn_ticks(&self) {
@@ -269,25 +298,50 @@ mod win {
         }
 
         fn prewarm(&mut self) {
-            self.inner.prewarm_gpu();
+            self.inner.prewarm();
+        }
+
+        fn reconfigure_share_compat(&mut self, monitor: PhysRect, frame: MagnifierFrame, compat: bool) -> Result<(), String> {
+            self.sync_hud_affinity(false);
+            self.inner.set_exclude(self.magnifier_excludes());
+            if let Err(e) = self.inner.reconfigure_share_compat(monitor, frame, compat) {
+                self.gen.fetch_add(1, Ordering::SeqCst);
+                self.last_monitor = None;
+                self.hide_hud();
+                return Err(e);
+            }
+            self.last_monitor = Some(monitor);
+            self.sync_hud_affinity(self.inner.hud_share_safe());
+            if self.inner.take_zorder_dirty() {
+                self.show_hud(monitor);
+            }
+            Ok(())
         }
 
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
-            let exclude: Vec<isize> = [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
-            self.inner.set_exclude(exclude);
+            self.inner.set_exclude(self.magnifier_excludes());
             self.inner.start(monitor, source, scale)?;
             self.last_monitor = Some(monitor);
+            self.sync_hud_affinity(self.inner.hud_share_safe());
             self.show_hud(monitor);
+            self.last_probe = Some(Instant::now());
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("zoom start cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
+            }
             self.spawn_ticks();
             Ok(())
         }
 
         fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
-            let exclude: Vec<isize> = [LABEL, ISLAND, crate::CAPTURE_TOAST, POPOVER].into_iter().filter_map(|l| self.hwnd(l)).collect();
-            self.inner.set_exclude(exclude);
+            self.inner.set_exclude(self.magnifier_excludes());
             self.inner.start_frame(monitor, frame)?;
             self.last_monitor = Some(monitor);
+            self.sync_hud_affinity(self.inner.hud_share_safe());
             self.show_hud(monitor);
+            self.last_probe = Some(Instant::now());
+            if log::log_enabled!(log::Level::Debug) {
+                log::debug!("zoom start cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
+            }
             self.spawn_ticks();
             Ok(())
         }
@@ -299,7 +353,17 @@ mod win {
         fn update_frame(&mut self, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.update_frame(frame)?;
             if let (true, Some(m)) = (self.inner.take_zorder_dirty(), self.last_monitor) {
+                self.sync_hud_affinity(self.inner.hud_share_safe());
                 self.show_hud(m);
+            }
+            if log::log_enabled!(log::Level::Debug)
+                && match self.last_probe {
+                    None => true,
+                    Some(t) => t.elapsed() >= Duration::from_secs(1),
+                }
+            {
+                self.last_probe = Some(Instant::now());
+                log::debug!("zoom tick cursor_probe={:?}", ink_platform_windows::events::cursor_probe());
             }
             Ok(())
         }
@@ -310,9 +374,10 @@ mod win {
 
         fn stop(&mut self) {
             self.gen.fetch_add(1, Ordering::SeqCst);
+            self.hide_hud();
+            self.sync_hud_affinity(false);
             self.inner.stop();
             self.last_monitor = None;
-            self.hide_hud();
         }
 
         fn wait_hidden(&mut self) {
@@ -326,6 +391,7 @@ mod win {
         fn pause(&mut self) -> Result<PauseOutcome, String> {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.hide_hud();
+            self.sync_hud_affinity(false);
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
@@ -345,6 +411,7 @@ mod win {
         fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.hide_hud();
+            self.sync_hud_affinity(false);
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
@@ -370,7 +437,9 @@ mod win {
         }
 
         fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+            self.inner.set_exclude(self.magnifier_excludes());
             self.inner.finish_resume(frame)?;
+            self.sync_hud_affinity(self.inner.hud_share_safe());
             if let Some(m) = self.last_monitor {
                 self.show_hud(m);
             }
@@ -455,6 +524,8 @@ mod mac {
     pub struct HudMagnifier<R: Runtime> {
         app: AppHandle<R>,
         inner: MacMagnifier,
+        share_compat: bool,
+        hud_shown: bool,
         /// 틱 세대 — 바뀌면 이전 틱 스레드는 스스로 끝난다
         gen: Arc<AtomicU64>,
         last_monitor: Option<PhysRect>,
@@ -483,7 +554,16 @@ mod mac {
                     Err(e) => log::warn!("mac metal pipeline prewarm skipped: {e}"),
                 }
             });
-            HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
+            HudMagnifier { app: app.clone(), inner, share_compat: true, hud_shown: false, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
+        }
+
+        fn sync_hud_sharing(&self, allow_capture: bool) {
+            let exclude = ink_platform_macos::share_policy::hud_excluded(allow_capture, crate::qa_capturable());
+            if let Some(w) = self.app.get_webview_window(LABEL) {
+                if let Ok(ns) = w.ns_window() {
+                    ink_platform_macos::window::set_capture_excluded(ns, exclude);
+                }
+            }
         }
 
         /// 틱 시작: 그 모니터 화면의 VSync(CVDisplayLink)마다 한 번. 못 만들면 정확한 주기 타이머 스레드.
@@ -550,9 +630,19 @@ mod mac {
     }
 
     impl<R: Runtime> Magnifier for HudMagnifier<R> {
+        fn set_share_compat(&mut self, compat: bool) {
+            self.share_compat = compat;
+            self.inner.set_share_compat(compat);
+            if self.hud_shown {
+                self.sync_hud_sharing(compat);
+            }
+        }
+
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
             self.inner.start(monitor, source, scale)?;
             self.last_monitor = Some(monitor);
+            self.hud_shown = true;
+            self.sync_hud_sharing(self.share_compat);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -561,6 +651,8 @@ mod mac {
         fn start_frame(&mut self, monitor: PhysRect, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.start_frame(monitor, frame)?;
             self.last_monitor = Some(monitor);
+            self.hud_shown = true;
+            self.sync_hud_sharing(self.share_compat);
             self.show_hud(monitor);
             self.spawn_ticks();
             Ok(())
@@ -580,9 +672,11 @@ mod mac {
 
         fn stop(&mut self) {
             self.stop_ticks();
+            self.hud_shown = false;
+            self.hide_hud();
+            self.sync_hud_sharing(false);
             self.inner.stop();
             self.last_monitor = None;
-            self.hide_hud();
         }
 
         fn wait_hidden(&mut self) {
@@ -595,7 +689,9 @@ mod mac {
 
         fn pause(&mut self) -> Result<PauseOutcome, String> {
             self.stop_ticks();
+            self.hud_shown = false;
             self.hide_hud();
+            self.sync_hud_sharing(false);
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
                 let app = self.app.clone();
@@ -614,7 +710,9 @@ mod mac {
 
         fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
             self.stop_ticks();
+            self.hud_shown = false;
             self.hide_hud();
+            self.sync_hud_sharing(false);
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
                 let app = self.app.clone();
@@ -641,6 +739,8 @@ mod mac {
 
         fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
             self.inner.finish_resume(frame)?;
+            self.hud_shown = true;
+            self.sync_hud_sharing(self.share_compat);
             if let Some(m) = self.last_monitor {
                 self.show_hud(m);
             }

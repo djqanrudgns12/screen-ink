@@ -341,6 +341,7 @@ impl InkService {
         let mut readonly = ports.store.location().read_only;
         let mut first_run = false;
         let mut migrated_pin_shortcut = false;
+        let mut migrated_share_compat = false;
         let mut save_onboarding_heal = false;
         let startup_wizard: StartupWizardTrigger;
         let settings = match loaded.file {
@@ -362,6 +363,7 @@ impl InkService {
                 match settings::migrate(&file) {
                     Ok(data) => {
                         let (mut s, warnings) = Settings::from_data_for(&data, platform, init_lang);
+                        migrated_share_compat = settings::migrate_share_compat_default_v2(&data, &mut s, platform, init_lang);
                         if let Some(sc) = data.get("shortcuts").and_then(Value::as_object) {
                             migrated_pin_shortcut = ["pin", "pinToggle"].into_iter().any(|id| {
                                 sc.get(id)
@@ -464,7 +466,7 @@ impl InkService {
         };
         svc.refresh_environment();
         svc.prepare_overlays();
-        if (first_run || migrated_pin_shortcut || save_onboarding_heal) && !svc.readonly {
+        if (first_run || migrated_pin_shortcut || migrated_share_compat || save_onboarding_heal) && !svc.readonly {
             if let Err(e) = svc.save() {
                 log::warn!("first/migrated save failed: {e:?}");
             }
@@ -1872,7 +1874,7 @@ impl InkService {
             self.emit_zoom();
         }
         if path == "zoom.shareCompat" {
-            self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
+            self.on_zoom_share_compat_changed();
         }
         if path == "capture.historyMax" {
             let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
@@ -1941,7 +1943,7 @@ impl InkService {
                 } else if path == "zoom.cursorStyle" || path == "zoom.minimap" {
                     self.emit_zoom();
                 } else if path == "zoom.shareCompat" {
-                    self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
+                    self.on_zoom_share_compat_changed();
                 } else if path == "keyboard.fkeyVerified" {
                     let kenv = self.keyboard_env.clone();
                     self.sync_keyboard_from_env(kenv);
@@ -1983,7 +1985,7 @@ impl InkService {
         self.cancel_delay_quiet();
         self.update_border_style();
         self.on_pin_style_settings_changed();
-        self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
+        self.on_zoom_share_compat_changed();
         self.emit_zoom();
         let all: Vec<String> = std::mem::take(&mut self.registered).into_values().collect();
         for accel in all {

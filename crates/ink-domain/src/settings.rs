@@ -130,7 +130,9 @@ fn fields() -> &'static [Field] {
             f("zoom.crispText", Bool, json!(true)),
             f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
             f("zoom.minimap", Bool, json!(true)),
-            f("zoom.shareCompat", Bool, json!(false)),
+            f("zoom.shareCompat", Bool, json!(true)),
+            // v2.0 기본값 `true` 1회 기동 이관 마커(숨김 내부 키)
+            f("zoom.shareCompatDefaultV2", Bool, json!(true)),
             f("general.theme", Choice(&["system", "light", "dark"]), json!("system")),
             f("general.textScale", Choice(&["normal", "large"]), json!("normal")),
             f("general.lang", Choice(&["ko", "en"]), json!("ko")),
@@ -358,6 +360,7 @@ pub const INTERNAL_RUNTIME_KEYS: &[&str] = &[
     "onboarding.step",
     "onboarding.completedAtVersion",
     "onboarding.resumeOnceStep",
+    "zoom.shareCompatDefaultV2",
 ];
 
 pub fn is_internal_runtime_key(path: &str) -> bool {
@@ -718,6 +721,24 @@ pub fn migrate(file: &Value) -> Result<Value, LoadError> {
     Ok(data.clone())
 }
 
+/// 기존 `settings.json`에 `zoom.shareCompatDefaultV2` 마커가 없을 때만 1회 `zoom.shareCompat = true`로
+/// 승격하고 마커를 기록한다. `import_settings`·`NewerSchema`·`Err` 경로에서는 호출하지 않아야
+/// 사용자가 이후 선택한 `false`가 덮어써지지 않는다.
+pub fn migrate_share_compat_default_v2(raw_data: &Value, s: &mut Settings, platform: Platform, lang: Lang) -> bool {
+    let Some(obj) = raw_data.as_object() else {
+        return false;
+    };
+    let mut flat = Map::new();
+    let values = obj.get("values").unwrap_or(raw_data);
+    flatten("", values, &mut flat);
+    if flat.get("zoom.shareCompatDefaultV2").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    let _ = s.set_for("zoom.shareCompat", &Value::Bool(true), platform, lang);
+    let _ = s.set_for("zoom.shareCompatDefaultV2", &Value::Bool(true), platform, lang);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,7 +789,8 @@ mod tests {
     fn 확대_시작배율과_공유호환_설정을_검증한다() {
         let mut s = Settings::defaults(Platform::Win);
         assert_eq!(s.get("zoom.startScale"), Some(&json!(1.2)));
-        assert!(!s.bool("zoom.shareCompat"));
+        assert!(s.bool("zoom.shareCompat"));
+        assert!(s.bool("zoom.shareCompatDefaultV2"));
         for valid in [1.1, 1.2, 1.3, 1.5, 1.8, 2.0, 2.5, 2.9, 3.0] {
             assert!(s.set("zoom.startScale", &json!(valid)).is_ok(), "{valid}");
         }
@@ -779,8 +801,33 @@ mod tests {
             assert!(s.set("zoom.startScale", &json!(invalid)).is_err(), "{invalid}");
         }
         assert!(s.set("zoom.startScale", &json!("1.5")).is_err());
-        assert_eq!(s.set("zoom.shareCompat", &json!(true)), Ok(json!(false)));
+        assert_eq!(s.set("zoom.shareCompat", &json!(false)), Ok(json!(true)));
+        assert!(!s.bool("zoom.shareCompat"));
+    }
+
+    #[test]
+    fn 공유호환_v2_이관은_최초_1회만_승격하고_이후_opt_out과_가져오기를_보존한다() {
+        // 1) 구 설정 파일(V2 마커 없음, shareCompat=false) → 기동 이관 시 true로 1회 승격
+        let legacy = json!({ "values": { "zoom.shareCompat": false }, "shortcuts": {} });
+        let (mut s, _) = Settings::from_data_for(&legacy, Platform::Win, Lang::Ko);
+        assert!(!s.bool("zoom.shareCompat"), "from_data_for 자체는 값을 바꾸지 않아야 함");
+        assert!(migrate_share_compat_default_v2(&legacy, &mut s, Platform::Win, Lang::Ko));
         assert!(s.bool("zoom.shareCompat"));
+        assert!(s.bool("zoom.shareCompatDefaultV2"));
+
+        // 2) 이후 사용자가 명시적으로 false로 끈 뒤 재로드하면 V2 마커로 인해 false 유지
+        s.set("zoom.shareCompat", &json!(false)).unwrap();
+        let saved = s.to_data();
+        let (mut reloaded, _) = Settings::from_data_for(&saved, Platform::Win, Lang::Ko);
+        assert!(!migrate_share_compat_default_v2(&saved, &mut reloaded, Platform::Win, Lang::Ko));
+        assert!(!reloaded.bool("zoom.shareCompat"));
+
+        // 3) V2 마커가 export/diff에서 격리되는지 확인
+        let exported = export_file(&s);
+        let vals = exported["settings"]["values"].as_object().unwrap();
+        assert!(!vals.contains_key("zoom.shareCompatDefaultV2"));
+        let diff = reloaded.diff_user_settings(&Settings::defaults(Platform::Win));
+        assert!(diff.iter().all(|c| c.path != "zoom.shareCompatDefaultV2"));
     }
 
     #[test]

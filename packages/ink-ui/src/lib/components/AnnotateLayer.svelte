@@ -13,6 +13,7 @@
     sameIdSet,
   } from '../ink/canvasRender.js';
   import { annotTarget, computeContentBakedRect, computeLiveClipInset, layerView, mosaicItem } from '../models/captureAnnotate.js';
+  import { ringCursor } from '../models/drawUi.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
   import TextOverlayControl from './TextOverlayControl.svelte';
 
@@ -86,6 +87,9 @@
   let widthPx = $state(4);
   let eraserCss = $state(16);
   let ringVisible = $state(false);
+  let hasRingPos = $state(false);
+  let ringX = 0;
+  let ringY = 0;
 
   // 그리기 상태(반응형 아님 — rAF 안에서만)
   /** @type {CanvasRenderingContext2D | null} */
@@ -349,10 +353,21 @@
     };
   }
 
+  /** @param {HTMLElement} node */
+  function initRingPos(node) {
+    if (hasRingPos) {
+      node.style.transform = `translate(${ringX}px, ${ringY}px)`;
+    }
+  }
+
   /** @param {PointerEvent | MouseEvent} ev */
   function moveRing(ev) {
+    if (rootEl && liveClip) rootRect = rootEl.getBoundingClientRect();
+    ringX = ev.clientX - rootRect.left;
+    ringY = ev.clientY - rootRect.top;
+    hasRingPos = true;
     if (!ringEl) return;
-    ringEl.style.transform = `translate(${ev.clientX - rootRect.left}px, ${ev.clientY - rootRect.top}px)`;
+    ringEl.style.transform = `translate(${ringX}px, ${ringY}px)`;
   }
 
   /** @param {PointerEvent} ev */
@@ -424,6 +439,7 @@
     if (activePointerId !== null && ev.pointerId !== activePointerId) return;
     ev.stopPropagation();
     moveRing(ev);
+    if (!isTextUiTarget(ev.target)) ringVisible = true;
     if (ev.pointerType === 'mouse' && ev.buttons === 0 && (mosaicDrag || (engine.gesture && engine.gesture.kind !== 'swallow'))) {
       const recoveredBtn = engine.gesture?.button ?? (activeButton >= 0 ? activeButton : 0);
       activePointerId = null;
@@ -494,6 +510,8 @@
     }
     if (isTextUiTarget(ev.target) && !engine.gesture) return;
     engine.pointerUp({ ...sampleOf(ev), button: upButton });
+    moveRing(ev);
+    if (!isTextUiTarget(ev.target)) ringVisible = true;
     schedule();
   }
 
@@ -625,12 +643,28 @@
   });
 
   let ring = $derived.by(() => {
-    if (tool === 'eraser') return { d: Math.max(10, eraserCss), dot: 0, color: 'var(--ink-pen-W)' };
+    if (tool === 'eraser') {
+      return {
+        kind: 'eraser',
+        diameter: Math.max(10, eraserCss),
+        dot: 0,
+        color: resolveInkColor('W', 'frame'),
+        dotOpacity: 0,
+      };
+    }
     if (tool === 'pen' || tool === 'marker') {
-      return { d: Math.max(14, widthPx + 10), dot: Math.max(2, widthPx), color: resolveInkColor(colorCode, 'frame') };
+      return {
+        kind: tool === 'marker' ? 'marker' : 'pen',
+        diameter: Math.max(14, widthPx + 10),
+        dot: Math.max(2, widthPx),
+        color: resolveInkColor(colorCode, 'frame'),
+        dotOpacity: tool === 'marker' ? 0.38 : 1,
+      };
     }
     return null;
   });
+  let activeRingCursor = $derived(ring && !hoverCursor ? ringCursor(ring) : null);
+  let showDomRing = $derived(Boolean(activeRingCursor?.dom && ringVisible && hasRingPos));
 </script>
 
 <div
@@ -638,8 +672,8 @@
   class="ink-annot {className}"
   data-tool={tool ?? undefined}
   data-hover-cursor={hoverCursor ?? undefined}
-  data-ring={ring ? 'true' : undefined}
   data-live-clip={liveClip ? 'true' : undefined}
+  style:cursor={activeRingCursor?.css ?? undefined}
   role="application"
   aria-label={t('capture.layer.label')}
   style:left={liveClip ? '0px' : `${frame.x}px`}
@@ -692,19 +726,26 @@
     ariaLabel={t('capture.layer.textLabel')}
   />
 
-  {#if ring}
+  {#if showDomRing && ring}
     <div
       bind:this={ringEl}
+      use:initRingPos
       class="ink-annot-ring"
       data-visible={ringVisible ? 'true' : undefined}
-      style:width={`${ring.d}px`}
-      style:height={`${ring.d}px`}
-      style:margin-left={`${-ring.d / 2}px`}
-      style:margin-top={`${-ring.d / 2}px`}
+      style:width={`${ring.diameter}px`}
+      style:height={`${ring.diameter}px`}
+      style:margin-left={`${-ring.diameter / 2}px`}
+      style:margin-top={`${-ring.diameter / 2}px`}
       style:border-color={ring.color}
     >
-      {#if ring.dot}
-        <span class="ink-annot-ring-dot" style:width={`${ring.dot}px`} style:height={`${ring.dot}px`} style:background={ring.color}></span>
+      {#if ring.dot > 0}
+        <span
+          class="ink-annot-ring-dot"
+          style:width={`${ring.dot}px`}
+          style:height={`${ring.dot}px`}
+          style:background={ring.color}
+          style:opacity={ring.dotOpacity}
+        ></span>
       {/if}
     </div>
   {/if}
@@ -725,10 +766,6 @@
 
   .ink-annot[data-tool] {
     pointer-events: auto;
-  }
-
-  .ink-annot[data-ring='true'] {
-    cursor: none;
   }
 
   .ink-annot[data-tool='text'] {
