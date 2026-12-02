@@ -20,7 +20,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
-    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': true,
+    'zoom.startScale': 1.2, 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': true,
     'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
     'telemetry.enabled': true,
     'onboarding.state': 'pending', 'onboarding.attempts': 0,
@@ -711,7 +711,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const zoomView = () => ({
     session: mode.session, monitorId: 0, monitorLabel: '모니터 1', scale: zoomScale, scaleLabel: scaleLabel(zoomScale),
     viewport: { x: (1 - 1 / zoomScale) / 2, y: (1 - 1 / zoomScale) / 2, w: 1 / zoomScale, h: 1 / zoomScale },
-    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'), renderPointer: false,
+    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'),
     showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
   });
   const zoomIsland = () => {

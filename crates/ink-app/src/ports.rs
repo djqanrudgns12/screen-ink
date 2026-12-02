@@ -621,7 +621,6 @@ pub struct MagnifierFrame {
     pub source: ink_domain::geometry::PhysRect,
     pub viewport: ink_domain::zoom::ViewportF,
     pub locked: bool,
-    pub follow: ink_domain::zoom::FollowMode,
     pub crisp_text: bool,
 }
 
@@ -658,10 +657,6 @@ pub trait Magnifier: Send {
     fn reconfigure_share_compat(&mut self, _monitor: ink_domain::geometry::PhysRect, _frame: MagnifierFrame, compat: bool) -> Result<(), String> {
         self.set_share_compat(compat);
         Ok(())
-    }
-    /// 돋보기가 어긋난 실제 OS 커서를 숨기고 `ZoomHud`에 1× 벡터 포인터를 그려 달라고 요청하는지.
-    fn needs_hud_pointer(&self, _locked: bool, _follow: ink_domain::zoom::FollowMode) -> bool {
-        false
     }
     fn stop(&mut self);
     /// `stop` 뒤 곧바로 정지 캡처를 할 때(5.3 판서 이어받기·확대 중 캡처 키) 숨긴 돋보기가 화면에서 실제로

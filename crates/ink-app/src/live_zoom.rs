@@ -15,7 +15,7 @@ use ink_domain::geometry::{LogicalPoint, PhysPoint, PhysRect};
 use ink_domain::i18n::Lang;
 use ink_domain::mode::{DrawKind, Mode};
 use ink_domain::shortcuts::{spoken_for, to_accelerator};
-use ink_domain::zoom::{self, FollowMode, LiveZoomView, PanState, ZoomCommand, LIVE_ZOOM_START, ZOOM_KEYS};
+use ink_domain::zoom::{self, LiveZoomView, PanState, ZoomCommand, LIVE_ZOOM_START, ZOOM_KEYS};
 use serde::Deserialize;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -137,7 +137,6 @@ pub(crate) struct SuspendedZoom {
 pub(crate) struct ZoomSettingsCache {
     pub revision: u64,
     pub lang: Lang,
-    pub follow: FollowMode,
     pub crisp_text: bool,
     pub cursor_style: &'static str,
     pub show_minimap: bool,
@@ -148,7 +147,6 @@ impl Default for ZoomSettingsCache {
         Self {
             revision: 0,
             lang: Lang::Ko,
-            follow: FollowMode::Pointer,
             crisp_text: true,
             cursor_style: zoom::DEFAULT_ZOOM_CURSOR_STYLE,
             show_minimap: true,
@@ -191,9 +189,7 @@ pub(crate) struct ZoomEmitKey {
     cursor_css_bits: Option<(u64, u64)>,
     /// 디바운스(`>= max(2틱, 25 ms)`) 후 확정된 움직임·멈춤 상태.
     moving: bool,
-    follow: FollowMode,
     cursor_style: &'static str,
-    render_pointer: bool,
     show_minimap: bool,
     locked: bool,
 }
@@ -313,7 +309,6 @@ impl InkService {
                         source: view.source,
                         viewport: view.viewport,
                         locked: view.pan_state == PanState::Locked,
-                        follow: cfg.follow,
                         crisp_text: cfg.crisp_text,
                     };
                     if let Err(e) = self.zoom.magnifier.reconfigure_share_compat(view.monitor_bounds, frame, compat) {
@@ -504,7 +499,6 @@ impl InkService {
         }
 
         let next_session = self.session_seq + 1;
-        let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
         let crisp_text = self.settings.bool("zoom.crispText");
         let share_compat = self.settings.bool("zoom.shareCompat");
         let frame = MagnifierFrame {
@@ -513,7 +507,6 @@ impl InkService {
             source: sus.view.source,
             viewport: sus.view.viewport,
             locked: false,
-            follow,
             crisp_text,
         };
         let need_cold = !sus.warm_paused || share_compat != sus.share_compat;
@@ -659,9 +652,8 @@ impl InkService {
             return;
         };
         let index = layout.monitors.iter().position(|m| m.id == monitor.id).unwrap_or(0);
-        let follow = FollowMode::from_setting(self.settings.str("zoom.follow"));
         let start_scale = self.settings.get("zoom.startScale").and_then(|v| v.as_f64()).unwrap_or(LIVE_ZOOM_START);
-        let view = LiveZoomView::enter(monitor.id, monitor.bounds, start_scale, cursor, follow);
+        let view = LiveZoomView::enter(monitor.id, monitor.bounds, start_scale, cursor);
         let probe_ms = ms(t.elapsed());
 
         let next_session = self.session_seq + 1;
@@ -677,7 +669,6 @@ impl InkService {
             source: view.source,
             viewport: view.viewport,
             locked: view.pan_state == PanState::Locked,
-            follow,
             crisp_text,
         };
         let t = Instant::now();
@@ -866,7 +857,6 @@ impl InkService {
         let cache = ZoomSettingsCache {
             revision: self.settings_revision,
             lang,
-            follow: FollowMode::from_setting(self.settings.str("zoom.follow")),
             crisp_text: self.settings.bool("zoom.crispText"),
             cursor_style: zoom::normalize_cursor_style(self.settings.str("zoom.cursorStyle")),
             show_minimap: self.settings.bool("zoom.minimap"),
@@ -898,7 +888,7 @@ impl InkService {
                 self.end_zoom_internal(true);
                 return false;
             }
-            return self.push_view(session, view, cfg.follow, cfg.crisp_text);
+            return self.push_view(session, view, cfg.crisp_text);
         }
         let cursor = self.ports.monitors.cursor();
         // 읽은 바로 그 시각을 표본에 붙인다 — 메인 큐·잠금·IPC가 늦어도 HUD가 그만큼을 보상한다.
@@ -909,7 +899,7 @@ impl InkService {
             self.zoom.pending_cursor = None;
             cursor
         };
-        zoom::step_view(&mut view, eff_cursor, cfg.follow, dt_sec);
+        zoom::step_view(&mut view, eff_cursor, dt_sec);
         if view.settled() {
             self.zoom.pending_cursor = None;
         }
@@ -918,11 +908,11 @@ impl InkService {
         self.zoom.cursor_t = cursor_t;
         self.zoom.ticks += 1;
         // HUD(커서 이펙트)를 돋보기 갱신보다 먼저 보낸다: 둘 다 같은 메인 스레드 차례에서 돌므로
-        // 돋보기 그리기(맥 Metal 인코드·커서 층, Windows 원본 갱신)만큼 웹뷰 쪽이 먼저 출발한다.
+        // 돋보기 그리기(맥 Metal 인코드·Windows 원본 갱신)만큼 웹뷰 쪽이 먼저 출발한다.
         // 돋보기가 스스로 멈춰 확대가 끝나면 `push_view`가 곧바로 HUD를 거둔다(`None`).
         self.emit_zoom_with(cfg, dt_sec);
         let _cursor_guard = TickCursorGuard::enter(cursor);
-        self.push_view(session, view, cfg.follow, cfg.crisp_text)
+        self.push_view(session, view, cfg.crisp_text)
     }
 
     /// HUD·가짜 클라이언트·어댑터 훅 입력.
@@ -994,7 +984,7 @@ impl InkService {
                     self.zoom.pending_cursor = None;
                     let cfg = self.sync_zoom_settings();
                     let target = view.target;
-                    if !self.push_view(active_session, view, cfg.follow, cfg.crisp_text) {
+                    if !self.push_view(active_session, view, cfg.crisp_text) {
                         return;
                     }
                     self.island(self.zoom_island(target));
@@ -1056,14 +1046,13 @@ impl InkService {
     }
 
     /// 돋보기에 지금 원본·배율·연속 좌표·고정 상태. 돋보기가 스스로 멈췄으면 확대를 끝내고 `false`.
-    fn push_view(&mut self, session: u64, view: LiveZoomView, follow: FollowMode, crisp_text: bool) -> bool {
+    fn push_view(&mut self, session: u64, view: LiveZoomView, crisp_text: bool) -> bool {
         let frame = MagnifierFrame {
             session,
             monitor_id: view.monitor_id,
             source: view.source,
             viewport: view.viewport,
             locked: view.pan_state == PanState::Locked,
-            follow,
             crisp_text,
         };
         match self.zoom.magnifier.update_frame(frame) {
@@ -1138,14 +1127,9 @@ impl InkService {
         let cursor = self.zoom.cursor;
         let dpi = self.zoom.monitor_scale;
         let locked = view.pan_state == PanState::Locked;
-        let cursor_css = if locked || cfg.follow == FollowMode::Pointer {
-            // 마우스 위치대로 확대하거나 고정 상태에서는 실제 화면 커서가 놓인 자리 = 핫스팟이다.
-            let m = view.monitor_bounds;
-            m.contains(cursor).then(|| LogicalPoint { x: (cursor.x - m.x) as f64 / dpi, y: (cursor.y - m.y) as f64 / dpi })
-        } else {
-            zoom::cursor_css(&view, cursor, dpi)
-        };
-        let render_pointer = cursor_css.is_some() && self.zoom.magnifier.needs_hud_pointer(locked, cfg.follow);
+        // 마우스 위치대로 확대하거나 고정 상태에서는 실제 화면 커서가 놓인 자리 = 핫스팟이다.
+        let m = view.monitor_bounds;
+        let cursor_css = m.contains(cursor).then(|| LogicalPoint { x: (cursor.x - m.x) as f64 / dpi, y: (cursor.y - m.y) as f64 / dpi });
         let viewport = zoom::viewport(&view);
         let target_bits = view.target.to_bits();
         let cursor_css_bits = cursor_css.map(|p| (p.x.to_bits(), p.y.to_bits()));
@@ -1183,9 +1167,7 @@ impl InkService {
             vp_exact_settled,
             cursor_css_bits,
             moving,
-            follow: cfg.follow,
             cursor_style: cfg.cursor_style,
-            render_pointer,
             show_minimap: cfg.show_minimap,
             locked,
         };
@@ -1218,11 +1200,9 @@ impl InkService {
             viewport,
             cursor_css,
             cursor_style: cfg.cursor_style.to_string(),
-            render_pointer,
             show_minimap: cfg.show_minimap,
             locked,
             sample_t: self.zoom.cursor_sample_t,
-            follow: cfg.follow,
         };
         self.ports.notifier.zoom(Some(&state));
         self.zoom.last_sent_key = Some(key);

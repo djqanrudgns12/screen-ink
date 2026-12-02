@@ -8,7 +8,6 @@ import {
   FRAME_MS_MIN,
   PREDICT_MAX_MS,
   PREDICT_MAX_PX,
-  PRESENT_LEAD_FRAMES,
   SAMPLE_AGE_MAX_MS,
   STALE_AFTER_MS,
   VELOCITY_MAX_GAP_MS,
@@ -17,7 +16,6 @@ import {
   cursorMotionActive,
   nextFrameMs,
   predictCursor,
-  predictLeadFrames,
   pushCursorSample,
   resetCursorMotion,
   sameViewport,
@@ -246,16 +244,6 @@ test('초기화하면 표본이 없다', () => {
   assert.equal(m.has, false, '유한하지 않은 좌표는 버린다');
 });
 
-test('보상 기준: OS 커서·HUD 포인터는 표시 지연까지, 돋보기가 그린 확대 커서는 rAF 시각까지', () => {
-  assert.equal(predictLeadFrames(null), 0);
-  assert.equal(predictLeadFrames({ follow: 'pointer' }), PRESENT_LEAD_FRAMES);
-  assert.equal(predictLeadFrames({}), PRESENT_LEAD_FRAMES, '옛 페이로드(follow 없음) = 마우스 위치대로');
-  assert.equal(predictLeadFrames({ follow: 'smooth' }), 0);
-  assert.equal(predictLeadFrames({ follow: 'instant' }), 0);
-  assert.equal(predictLeadFrames({ follow: 'smooth', renderPointer: true }), PRESENT_LEAD_FRAMES, 'Windows HUD 1× 포인터');
-  assert.equal(predictLeadFrames({ follow: 'instant', locked: true }), PRESENT_LEAD_FRAMES, '고정 = 진짜 커서');
-});
-
 test('화면 주사 간격 추정은 rAF 간격을 따라가고 건너뛴 프레임·이상값은 무시한다', () => {
   let f = DEFAULT_FRAME_MS;
   for (let i = 0; i < 60; i++) f = nextFrameMs(f, 1000 / 120);
@@ -292,11 +280,9 @@ test('HUD 구조 비교는 커서 자리·지도·배율 실수·표본 시각�
     viewport: { x: 0, y: 0.03, w: 0.5, h: 0.5 },
     cursorCss: { x: 801, y: 541 },
     cursorStyle: 'brackets',
-    renderPointer: false,
     showMinimap: true,
     locked: false,
     sampleT: WALL0,
-    follow: 'pointer',
   };
   const moved = { ...a, cursorCss: { x: 900, y: 600 }, viewport: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }, scale: 2.0003, sampleT: WALL0 + 16 };
   assert.equal(zoomHudStructureEqual(a, moved), true);
@@ -309,10 +295,8 @@ test('HUD 구조 비교는 커서 자리·지도·배율 실수·표본 시각�
     ['monitorLabel', '모니터 2'],
     ['scaleLabel', '×2.1'],
     ['cursorStyle', 'pill'],
-    ['renderPointer', true],
     ['showMinimap', false],
     ['locked', true],
-    ['follow', 'smooth'],
     ['cursorCss', undefined],
   ]) {
     assert.equal(zoomHudStructureEqual(a, { ...a, [k]: v }), false, k);
