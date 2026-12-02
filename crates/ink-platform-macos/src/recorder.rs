@@ -264,7 +264,7 @@ impl Sink {
         let should_poll = {
             let mut last = self.last_bytes_poll.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
-            if force || last.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+            if force || last.map_or(true, |t| now.duration_since(t) >= Duration::from_secs(1)) {
                 *last = Some(now);
                 true
             } else {

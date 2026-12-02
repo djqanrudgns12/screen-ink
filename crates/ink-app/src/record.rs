@@ -899,7 +899,7 @@ impl InkService {
         }
 
         // 동기 경로(기존 `FakeWorld` 동기 시험 호환)
-        let (warn, mic_supported, mut mic_access, start_res, actual_mic, window_rect) = {
+        let (warn, mic_supported, mic_access, start_res, actual_mic, window_rect) = {
             let mut rec = self.rec.recorder.lock().unwrap_or_else(|e| e.into_inner());
             let warn = recording::space_warning_for(rec.free_bytes(&folder), w, h, fps, rec_quality);
             let mic_supported = rec.mic_supported();
@@ -936,8 +936,6 @@ impl InkService {
             self.handle_start_error(&e);
             return;
         }
-        #[cfg(not(windows))]
-        let _ = &mut mic_access;
         self.rec.in_flight_temps.insert(temp.clone());
         self.commit_recording_started(
             gen,

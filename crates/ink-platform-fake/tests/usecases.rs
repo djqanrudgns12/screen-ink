@@ -1023,7 +1023,7 @@ fn ink_lock_hold_time_under_io_stress() {
     measure_lock(&svc, &mut max_hold, "complete_clipboard", |s| finish_clip(s, clip_res));
 
     measure_lock(&svc, &mut max_hold, "copy_last_async", |s| {
-        let _ = s.copy_last();
+        s.copy_last();
     });
     let job_last = clip_rx.recv_timeout(Duration::from_secs(2)).expect("copy_last 작업 발급");
     let mut desk_last = w.desk.clone();
