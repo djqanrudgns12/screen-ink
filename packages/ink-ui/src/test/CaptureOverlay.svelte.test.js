@@ -163,3 +163,57 @@ test('C2-22: captureCommitAnnotated 실패 시 sendFailed 폴백이 호출되고
     ctxSpy.mockRestore();
   }
 });
+
+// 캡처 범위 휠도 판서와 같은 휠 칸 판정: 맥 마우스 휠을 천천히(사건 간격 > 180ms) 한 칸씩 굴려도 칸마다 한 번 보낸다.
+test('맥 범위 휠: 천천히 한 칸(4.000244 px)씩 굴려도 칸마다 wheel 입력을 보낸다', async () => {
+  /** @type {Array<(e: any) => void>} */
+  const subs = [];
+  /** @type {any[]} */
+  const inputs = [];
+  const client = {
+    getState: async () => ({
+      theme: 'light',
+      lang: 'ko',
+      platform: 'macos',
+      mode: { mode: 'capture', session: 3 },
+      settings: {},
+      shortcuts: [],
+    }),
+    subscribe(fn) {
+      subs.push(fn);
+      return () => {};
+    },
+    overlayReady: async () => {},
+    captureInput: vi.fn(async (input) => {
+      inputs.push(input);
+    }),
+    run: async () => {},
+    uiLog: async () => {},
+    analyticsTrack: async () => {},
+    updateSetting: async () => ({ ok: true }),
+    reportCaptureToastBounds: async () => {},
+  };
+  const { getByRole } = render(CaptureOverlay, { props: { client: /** @type {any} */ (client), monitorId: 0 } });
+  await flushClientState();
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 1280, h: 720 }, scale: 1 };
+  for (const fn of subs) {
+    fn({ type: 'overlay', overlay: { session: 3, kind: 'region', monitors: [mon], highlight: { x: 10, y: 10, w: 200, h: 120 } } });
+  }
+  await tick();
+
+  const root = getByRole('application');
+  for (const timeStamp of [1000, 1400, 1800]) {
+    const ev = new WheelEvent('wheel', { deltaY: -4.000244140625, deltaMode: 0, clientX: 100, clientY: 100, bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'timeStamp', { value: timeStamp });
+    root.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+  }
+  await new Promise((r) => setTimeout(r, 0));
+  await tick();
+  const wheels = inputs.filter((i) => i?.type === 'wheel');
+  expect(wheels).toEqual([
+    { type: 'wheel', dy: -1 },
+    { type: 'wheel', dy: -1 },
+    { type: 'wheel', dy: -1 },
+  ]);
+});

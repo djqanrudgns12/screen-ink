@@ -118,8 +118,6 @@ export function shouldBlockCapturePointer(annotTool, view) {
 }
 /** 이보다 작게 끈 모자이크·도형은 만들지 않는다(CSS px). */
 export const MIN_DRAG_PX = 2;
-/** 휠 한 단계로 볼 누적 deltaY(px) — 판서 엔진의 트랙패드 한 칸(zoomMotion.MAC_POINTS_PER_NOTCH)과 같은 40 px. */
-export const ANNOT_WHEEL_STEP = 40;
 
 /**
  * @typedef {{ x: number, y: number, w: number, h: number }} PhysRect
@@ -217,16 +215,23 @@ export function clampMosaicBlock(n) {
 }
 
 /**
- * 휠 누적: 한 단계(50 px)가 차면 방향(위 = +1)을 돌려주고 비운다. 방향이 바뀌면 처음부터.
- * @param {number} acc
- * @param {number} deltaY  px로 맞춘 값
- * @returns {{ acc: number, dir: -1 | 0 | 1 }}
+ * Ctrl(맥 Cmd)+휠 도구 크기 한 단계 판정. 칸은 판서와 같은 휠 칸(`zoomMotion.createWheelReader`)이라
+ * 맥 마우스 휠을 천천히 한 칸(4.000244 px)만 굴려도 한 단계다(예전 40 px 누적은 열 칸을 굴려야 했다).
+ * 마우스 휠 칸은 사건마다 한 단계, 트랙패드·고해상도 휠은 칸의 소수배를 모아 한 칸(맥 40 pt·Windows 100 px)이 차면 한 단계.
+ * 사건 하나에 한 단계까지, 방향이 바뀌면 처음부터.
+ * @param {number} acc  모은 칸(트랙패드)
+ * @param {{ notches: number, discrete: boolean } | null} w  휠 칸(음수 = 위로 굴림)
+ * @returns {{ acc: number, dir: -1 | 0 | 1 }}  dir: 위 = +1(키우기)
  */
-export function wheelStep(acc, deltaY) {
-  let a = acc !== 0 && Math.sign(acc) !== Math.sign(deltaY) ? 0 : acc;
-  a += deltaY;
-  if (Math.abs(a) < ANNOT_WHEEL_STEP) return { acc: a, dir: 0 };
-  return { acc: 0, dir: a < 0 ? 1 : -1 };
+export function wheelStep(acc, w) {
+  if (!w || !Number.isFinite(w.notches) || w.notches === 0) return { acc, dir: 0 };
+  const dir = w.notches < 0 ? 1 : -1;
+  if (w.discrete) return { acc: 0, dir };
+  let a = acc !== 0 && Math.sign(acc) !== Math.sign(w.notches) ? 0 : acc;
+  a += w.notches;
+  // 0.1 열 번 = 0.9999…도 한 칸(부동소수 오차)
+  if (Math.abs(a) < 1 - 1e-9) return { acc: a, dir: 0 };
+  return { acc: 0, dir };
 }
 
 /**

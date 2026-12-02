@@ -31,6 +31,7 @@ import {
 import { createInkEngine, itemCount } from '../ink/inkEngine.js';
 import { buildDrawKeymap } from '../ink/drawKeys.js';
 import { withBBox } from '../ink/hitTest.js';
+import { createWheelReader } from '../ink/zoomMotion.js';
 
 const MON150 = { id: 1, bounds: { x: 1920, y: 0, w: 2880, h: 1800 }, scale: 1.5 };
 const MON100 = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 };
@@ -120,15 +121,25 @@ test('모자이크 항목·칸 크기(4~48)·물리 px 바꾸기', () => {
   assert.deepEqual(exportTransform(anchor, { x: 2250, y: 330, w: 1, h: 1 }, 1.5), [1.5, 0, 0, 1.5, -30, -30]);
 });
 
-test('휠 누적: 40 px마다 한 단계(맥 휠 한 칸), 방향이 바뀌면 처음부터', () => {
-  assert.equal(wheelStep(0, -40).dir, 1, '맥 휠 한 칸 = 한 단계');
-  let r = wheelStep(0, -30);
+test('주석 크기 휠: 마우스 휠 칸은 사건마다 한 단계, 트랙패드는 한 칸을 모아 한 단계, 방향이 바뀌면 처음부터', () => {
+  const mac = createWheelReader('macos');
+  const slow = wheelStep(0, mac.read({ deltaY: -4.000244140625 }, 1000));
+  assert.deepEqual(slow, { acc: 0, dir: 1 }, '맥 마우스 휠 천천히 한 칸(4.000244 px) = 한 단계(예전 40 px 누적은 열 칸)');
+  assert.equal(wheelStep(0, mac.read({ deltaY: 4.000244140625 }, 2000)).dir, -1, '아래로 = 줄이기');
+  assert.equal(wheelStep(0, mac.read({ deltaY: -4.000244140625 * 30 }, 3000)).dir, 1, '빠른 칸도 사건 하나에 한 단계');
+  // 트랙패드(맥 40 pt = 한 칸)
+  let r = wheelStep(0, mac.read({ deltaY: -30 }, 5000));
   assert.equal(r.dir, 0);
-  r = wheelStep(r.acc, -30);
+  r = wheelStep(r.acc, mac.read({ deltaY: -30 }, 5016));
   assert.equal(r.dir, 1, '위로 = 키우기');
   assert.equal(r.acc, 0);
-  r = wheelStep(-40, 60);
-  assert.equal(r.dir, -1, '반대 방향 60 = 한 단계 아래');
+  r = wheelStep(-0.9, mac.read({ deltaY: 40 }, 5032));
+  assert.equal(r.dir, -1, '반대 방향 한 칸 = 한 단계 아래(모은 것은 버림)');
+  // Windows: 휠 한 칸(100 px) = 한 단계, 줄 단위도 한 단계
+  const win = createWheelReader('windows');
+  assert.equal(wheelStep(0, win.read({ deltaY: -100 })).dir, 1);
+  assert.equal(wheelStep(0, win.read({ deltaY: 3, deltaMode: 1 })).dir, -1);
+  assert.deepEqual(wheelStep(0.5, null), { acc: 0.5, dir: 0 });
 });
 
 test('주석 층: 물리 px 변환으로 그리고 모자이크는 자리를 비운 뒤 목록으로', () => {
