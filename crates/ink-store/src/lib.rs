@@ -12,6 +12,8 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -94,6 +96,161 @@ pub fn resolve_dir(exe_dir: &Path, user_config: &Path, channel: InstallChannel) 
     (dir, policy.use_portable_dir)
 }
 
+struct WorkerState {
+    latest_seq: u64,
+    flushed_seq: u64,
+    pending: Option<Value>,
+    last_error: Option<StoreError>,
+    last_backup: Option<Instant>,
+    shutdown: bool,
+    worker_exited: bool,
+}
+
+struct SharedWriter {
+    state: Mutex<WorkerState>,
+    wake_worker: Condvar,
+    wake_flusher: Condvar,
+}
+
+struct AsyncWriter {
+    shared: Arc<SharedWriter>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AsyncWriter {
+    fn spawn(dir: PathBuf, initial_last_backup: Option<Instant>) -> Option<Self> {
+        let shared = Arc::new(SharedWriter {
+            state: Mutex::new(WorkerState {
+                latest_seq: 0,
+                flushed_seq: 0,
+                pending: None,
+                last_error: None,
+                last_backup: initial_last_backup,
+                shutdown: false,
+                worker_exited: false,
+            }),
+            wake_worker: Condvar::new(),
+            wake_flusher: Condvar::new(),
+        });
+        let worker_shared = Arc::clone(&shared);
+        match std::thread::Builder::new()
+            .name("shookshok-store".into())
+            .spawn(move || worker_loop(dir, worker_shared))
+        {
+            Ok(thread) => Some(AsyncWriter { shared, thread: Some(thread) }),
+            Err(e) => {
+                log::warn!("failed to spawn shookshok-store writer, falling back to sync: {e}");
+                None
+            }
+        }
+    }
+
+    fn enqueue(&self, snapshot: Value) {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.latest_seq += 1;
+        guard.pending = Some(snapshot);
+        self.shared.wake_worker.notify_one();
+    }
+
+    fn sync_last_backup(&self, last_backup: Option<Instant>) {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.last_backup = last_backup;
+    }
+
+    fn flush(&self) -> Result<(), StoreError> {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let target = guard.latest_seq;
+        while guard.flushed_seq < target && !guard.worker_exited {
+            guard = self.shared.wake_flusher.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        if let Some(err) = guard.last_error.take() {
+            return Err(err);
+        }
+        if guard.flushed_seq < target {
+            return Err(StoreError::Io("store worker exited before flush completed".into()));
+        }
+        Ok(())
+    }
+
+    fn shutdown_and_join(&mut self) {
+        {
+            let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            self.shared.wake_worker.notify_one();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn write_atomic_in_dir(dir: &Path, value: &Value) -> Result<(), StoreError> {
+    let encoded = serde_json::to_string_pretty(value).map_err(|e| StoreError::Io(e.to_string()))?;
+    write_bytes_atomic(&dir.join(FILE_NAME), encoded.as_bytes()).map_err(StoreError::Io)
+}
+
+fn rotate_backup_in_dir(dir: &Path) -> Option<Instant> {
+    let main = dir.join(FILE_NAME);
+    let bak = dir.join(format!("{FILE_NAME}.bak"));
+    let (Ok(m), b) = (fs::metadata(&main), fs::metadata(&bak)) else { return None };
+    if let Ok(b) = b {
+        if m.len() * 2 <= b.len() {
+            log::warn!("settings backup kept: new {} bytes <= half of backup {} bytes", m.len(), b.len());
+            return None;
+        }
+    }
+    if let Err(e) = fs::copy(&main, &bak) {
+        log::warn!("settings backup failed: {e}");
+    }
+    Some(Instant::now())
+}
+
+fn worker_loop(dir: PathBuf, shared: Arc<SharedWriter>) {
+    struct ExitGuard(Arc<SharedWriter>);
+    impl Drop for ExitGuard {
+        fn drop(&mut self) {
+            let mut guard = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.worker_exited = true;
+            self.0.wake_flusher.notify_all();
+        }
+    }
+    let _exit_guard = ExitGuard(Arc::clone(&shared));
+
+    let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        while guard.pending.is_none() && !guard.shutdown {
+            guard = shared.wake_worker.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        let Some(snapshot) = guard.pending.take() else {
+            return;
+        };
+        let target_seq = guard.latest_seq;
+        let last_backup = guard.last_backup;
+        drop(guard);
+
+        let res = write_atomic_in_dir(&dir, &snapshot);
+        let new_backup = if res.is_ok() && last_backup.map_or(true, |t| t.elapsed() >= BACKUP_EVERY) {
+            rotate_backup_in_dir(&dir)
+        } else {
+            None
+        };
+
+        guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = new_backup {
+            guard.last_backup = Some(at);
+        }
+        match res {
+            Ok(()) => guard.last_error = None,
+            Err(e) => {
+                log::warn!("async settings store write failed: {e}");
+                guard.last_error = Some(e);
+            }
+        }
+        guard.flushed_seq = target_seq;
+        shared.wake_flusher.notify_all();
+    }
+}
+
 pub struct JsonFileStore {
     dir: PathBuf,
     portable: bool,
@@ -101,6 +258,15 @@ pub struct JsonFileStore {
     external_legacy_artifact: bool,
     file: Value,
     last_backup: Option<Instant>,
+    async_writer: Option<AsyncWriter>,
+}
+
+impl Drop for JsonFileStore {
+    fn drop(&mut self) {
+        if let Some(mut writer) = self.async_writer.take() {
+            writer.shutdown_and_join();
+        }
+    }
 }
 
 impl JsonFileStore {
@@ -114,6 +280,23 @@ impl JsonFileStore {
             external_legacy_artifact: false,
             file: json!({ "schemaVersion": 3, "sections": {} }),
             last_backup: None,
+            async_writer: None,
+        }
+    }
+
+    /// 백그라운드 전용 Writer 스레드(`shookshok-store`)를 활성화해 `save_section`을 비차단 병합(Coalescing) 모드로 전환한다.
+    pub fn with_async_flush(mut self) -> Self {
+        if self.async_writer.is_none() {
+            self.async_writer = AsyncWriter::spawn(self.dir.clone(), self.last_backup);
+        }
+        self
+    }
+
+    /// 대기 중이거나 현재 기록 중인 스냅샷이 디스크 및 백업에 완전히 반영될 때까지 대기한다.
+    pub fn flush(&mut self) -> Result<(), StoreError> {
+        match &self.async_writer {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
         }
     }
 
@@ -184,24 +367,16 @@ impl JsonFileStore {
 
     /// 백업 교대 — 새 파일이 이전 백업의 절반 이하로 줄었으면(뭔가 날아감) 덮지 않는다.
     fn rotate_backup(&mut self) {
-        let main = self.path();
-        let bak = self.backup_path();
-        let (Ok(m), b) = (fs::metadata(&main), fs::metadata(&bak)) else { return };
-        if let Ok(b) = b {
-            if m.len() * 2 <= b.len() {
-                log::warn!("settings backup kept: new {} bytes <= half of backup {} bytes", m.len(), b.len());
-                return;
+        if let Some(at) = rotate_backup_in_dir(&self.dir) {
+            self.last_backup = Some(at);
+            if let Some(writer) = &self.async_writer {
+                writer.sync_last_backup(self.last_backup);
             }
         }
-        if let Err(e) = fs::copy(&main, &bak) {
-            log::warn!("settings backup failed: {e}");
-        }
-        self.last_backup = Some(Instant::now());
     }
 
     fn write_atomic(&self, value: &Value) -> Result<(), StoreError> {
-        let encoded = serde_json::to_string_pretty(value).map_err(|e| StoreError::Io(e.to_string()))?;
-        write_bytes_atomic(&self.path(), encoded.as_bytes()).map_err(StoreError::Io)
+        write_atomic_in_dir(&self.dir, value)
     }
 }
 
@@ -260,6 +435,7 @@ fn newer_schema(file: &Value) -> bool {
 
 impl SettingsStore for JsonFileStore {
     fn load(&mut self) -> Loaded {
+        let _ = self.flush();
         let main = self.path();
         let bak = self.backup_path();
         let recover_backup = |store: &mut Self| -> Option<Loaded> {
@@ -348,6 +524,11 @@ impl SettingsStore for JsonFileStore {
         }
         let revision = next["sections"][name]["revision"].as_u64().unwrap_or(0) + 1;
         next["sections"][name] = json!({ "revision": revision, "data": data });
+        if let Some(writer) = &self.async_writer {
+            self.file = next.clone();
+            writer.enqueue(next);
+            return Ok(());
+        }
         self.write_atomic(&next)?;
         self.file = next;
         if self.last_backup.map_or(true, |t| t.elapsed() >= BACKUP_EVERY) {
@@ -358,6 +539,10 @@ impl SettingsStore for JsonFileStore {
 
     fn location(&self) -> StoreLocation {
         StoreLocation { path: self.path().to_string_lossy().into_owned(), portable: self.portable, read_only: self.read_only }
+    }
+
+    fn flush(&mut self) -> Result<(), StoreError> {
+        JsonFileStore::flush(self)
     }
 }
 
@@ -557,5 +742,57 @@ mod tests {
         drop(lock_guard);
         assert_eq!(fs::read(seed.path()).unwrap(), original);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn 비동기_병합_저장은_연속_갱신을_합쳐_flush와_drop에서_무손실_반영한다() {
+        // 1) 연속 다중 구역 저장 병합 + 명시적 flush() 검증
+        let d = temp_dir("async-coalesce");
+        let path = d.join(FILE_NAME);
+        let bak = d.join(format!("{FILE_NAME}.bak"));
+        let mut s = JsonFileStore::new(&d, false).with_async_flush();
+        assert!(s.load().file.is_none());
+        for i in 1..=50 {
+            s.save_section("settings", &json!({ "step": i })).unwrap();
+            if i % 5 == 0 {
+                s.save_section("history", &json!({ "count": i / 5 })).unwrap();
+            }
+        }
+        s.flush().unwrap();
+
+        let v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v["schemaVersion"], 3);
+        assert_eq!(v["sections"]["settings"]["revision"], 50);
+        assert_eq!(v["sections"]["settings"]["data"]["step"], 50);
+        assert_eq!(v["sections"]["history"]["revision"], 10);
+        assert_eq!(v["sections"]["history"]["data"]["count"], 10);
+        assert!(bak.is_file(), "첫 비동기 flush 시 백업 파일도 생성되어야 한다");
+        assert!(!fs::read_dir(&d)
+            .unwrap()
+            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".shookshok-tmp-")));
+
+        // 2) 명시적 flush() 없이 Drop만 되어도 마지막 스냅샷이 디스크에 완전히 기록된다
+        for i in 51..=75 {
+            s.save_section("settings", &json!({ "step": i })).unwrap();
+        }
+        drop(s);
+
+        let after_drop: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after_drop["sections"]["settings"]["revision"], 75);
+        assert_eq!(after_drop["sections"]["settings"]["data"]["step"], 75);
+        assert_eq!(after_drop["sections"]["history"]["revision"], 10);
+        let _ = fs::remove_dir_all(&d);
+
+        // 3) 상위 스키마로 read-only 전환된 비동기 저장소는 save_section을 즉시 거부하고 원본을 보존한다
+        let d_ro = temp_dir("async-readonly");
+        let original = br#"{"schemaVersion":4,"future":true}"#;
+        fs::write(d_ro.join(FILE_NAME), original).unwrap();
+        let mut ro = JsonFileStore::new(&d_ro, false).with_async_flush();
+        ro.load();
+        assert!(ro.save_section("settings", &json!({ "a": 1 })).is_err());
+        ro.flush().unwrap();
+        assert_eq!(fs::read(d_ro.join(FILE_NAME)).unwrap(), original);
+        drop(ro);
+        let _ = fs::remove_dir_all(&d_ro);
     }
 }

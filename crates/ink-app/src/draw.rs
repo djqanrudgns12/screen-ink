@@ -437,7 +437,9 @@ pub fn ink_items(doc: &Value) -> usize {
 /// RGBA(캔버스 `getImageData`) → BGRA(클립보드·PNG 포트) 제자리 바꾸기.
 pub fn rgba_to_bgra(px: &mut [u8]) {
     for p in px.chunks_exact_mut(4) {
-        p.swap(0, 2);
+        let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+        let swapped = (v & 0xFF00_FF00) | ((v & 0x00FF_0000) >> 16) | ((v & 0x0000_00FF) << 16);
+        p.copy_from_slice(&swapped.to_le_bytes());
     }
 }
 
@@ -1822,5 +1824,12 @@ mod tests {
         assert_eq!(fallback_board_pen_hex("LY", "green-chalk"), "#FEF08A");
         assert_eq!(fallback_board_pen_hex("SB", "white-frame"), "#0369A1");
         assert_eq!(fallback_board_pen_hex("SB", "black-dot"), "#7DD3FC");
+    }
+
+    #[test]
+    fn rgba_to_bgra는_워드_단위_채널_스왑에서도_정확히_일치한다() {
+        let mut buf = vec![11u8, 22, 33, 44, 55, 66, 77, 88, 99];
+        rgba_to_bgra(&mut buf);
+        assert_eq!(buf, vec![33, 22, 11, 44, 77, 66, 55, 88, 99]);
     }
 }

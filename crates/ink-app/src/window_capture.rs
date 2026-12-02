@@ -352,8 +352,7 @@ impl InkService {
         } else {
             crate::capture_extra::RepeatTarget::Window { handle: w.handle, pid: w.pid, quick_policy }
         });
-        let recent_thumb = self.remember_capture(&capture);
-        let thumb_url = self.preview_thumbnail(capture.w, capture.h, &capture.bgra, recent_thumb);
+        let thumb_url = self.remember_capture_and_preview(&capture);
         capture.thumb_url = Some(thumb_url);
         self.cap.last = Some(capture);
         if is_overlay_capture {

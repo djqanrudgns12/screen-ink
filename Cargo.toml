@@ -37,14 +37,26 @@ tauri-plugin-screen-ink = { path = "crates/tauri-plugin-screen-ink" }
 [profile.dev]
 debug = "line-tables-only"
 
-# 외부 의존성은 개발 빌드에서도 최적화해 런타임·인코딩 성능을 지킨다(자체 크레이트는 dev 기본 0 유지, 단 시험 속도 2배 초과 방지를 위해 아래 두 크레이트만 예외).
+# 외부 의존성과 핵심 픽셀·플랫폼·저장소 크레이트는 개발 빌드에서도 최적화해 4K 캡처·블렌딩·모자이크 지연을 없앤다.
 [profile.dev.package."*"]
 opt-level = 2
 
 [profile.dev.package.ink-domain]
-opt-level = 1
+opt-level = 2
 
 [profile.dev.package.ink-vision]
+opt-level = 2
+
+[profile.dev.package.ink-platform-windows]
+opt-level = 2
+
+[profile.dev.package.ink-platform-macos]
+opt-level = 2
+
+[profile.dev.package.ink-store]
+opt-level = 2
+
+[profile.dev.package.ink-app]
 opt-level = 1
 
 # PNG·JPG·WebP 인코딩(저장·클립보드)은 개발 빌드에서도 최대 최적화 유지(`B-13`)

@@ -544,6 +544,9 @@ pub trait SettingsStore: Send {
     fn load(&mut self) -> Loaded;
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError>;
     fn location(&self) -> StoreLocation;
+    fn flush(&mut self) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 /// UI로 알리기(Tauri 이벤트 `screen-ink://state`·`screen-ink://island`).
