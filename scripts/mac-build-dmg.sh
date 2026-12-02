@@ -22,7 +22,7 @@ if [ -n "$WANT_NODE" ] && [ "$HAVE_NODE" != "${WANT_NODE%%.*}" ]; then
     echo "Node $HAVE_NODE → $WANT_NODE(.nvmrc)로 다시 실행해요"
     SHOOKSHOK_NODE_REEXEC=1 exec fnm exec --using="$WANT_NODE" sh "$0" "$@"
   fi
-  echo "Node $WANT_NODE.x가 필요해요(지금 $HAVE_NODE). 설치: fnm install $WANT_NODE"
+  echo "Node ${WANT_NODE%%.*}.x가 필요해요(지금 $HAVE_NODE). 설치: fnm install $WANT_NODE"
   exit 2
 fi
 
