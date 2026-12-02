@@ -69,6 +69,22 @@ export function judgeNode({ nodeVersion, npmVersion, wantMajor, release }) {
   return results;
 }
 
+/** 작업 트리를 LF로 다시 받는 명령. Windows PowerShell 5.1은 `&&`를 모르므로 두 줄로 안내한다. */
+export function crlfFixCommand(platform) {
+  const steps = ['git rm -r --cached -q .', 'git reset --hard'];
+  const head = '고친 내용을 먼저 커밋하거나 git stash로 보관한 뒤';
+  return platform === 'win32' ? `${head} 한 줄씩: ${steps.join('  →  ')}` : `${head} ${steps.join(' && ')}`;
+}
+
+/** 생성물 검사 결과. 작업 트리가 CRLF면 바이트 비교가 틀어지므로 오류 대신 '줄 끝 먼저'로 안내한다. */
+export function judgeGenerated({ title, passed, fix, crlfCount }) {
+  if (passed) return { level: 'ok', title };
+  if (crlfCount > 0) {
+    return { level: 'warn', title: `${title} 비교 실패 — 작업 트리의 CRLF 때문일 수 있어요`, fix: '줄 끝을 먼저 정리한 뒤 npm run doctor를 다시' };
+  }
+  return { level: 'error', title: `${title}이 원본과 달라요`, fix };
+}
+
 /** 결과 목록을 화면 줄과 집계로 바꾼다. */
 export function summarize(results) {
   const mark = { ok: '✓', warn: '!', error: '✗', info: '·' };
@@ -154,14 +170,16 @@ async function collect({ release }) {
 
   // 3) git 상태: 줄 끝·잠금 파일·생성물·무시 목록
   const eol = run('git', ['ls-files', '--eol']);
+  let crlfCount = 0;
   if (ok(eol)) {
     const crlf = crlfPathsFromEol(eol);
+    crlfCount = crlf.length;
     if (crlf.length > 0) {
       results.push({
         level: 'error',
         title: `작업 트리에 CRLF 텍스트 파일 ${crlf.length}개(예: ${crlf.slice(0, 3).join(', ')})`,
         detail: '저장소 규칙은 LF(.gitattributes). 생성기 바이트 비교·셸 스크립트가 깨질 수 있어요.',
-        fix: '고친 내용을 커밋·보관한 뒤 git rm -r --cached -q . && git reset --hard (또는 해당 파일만 git checkout -- <파일>)',
+        fix: `${crlfFixCommand(platform)} (또는 해당 파일만 git checkout -- <파일>)`,
       });
     } else {
       results.push({ level: 'ok', title: '줄 끝(작업 트리 텍스트 파일 모두 LF)' });
@@ -207,7 +225,7 @@ async function collect({ release }) {
     ['단축키 카탈로그(catalog-v1.json)', ['scripts/extract-shortcut-data.mjs', '--check'], 'npm run shortcuts:data'],
   ]) {
     const r = run(process.execPath, script);
-    results.push(ok(r) ? { level: 'ok', title } : { level: 'error', title: `${title}이 원본과 달라요`, fix });
+    results.push(judgeGenerated({ title, passed: ok(r), fix, crlfCount }));
   }
 
   // 5) Rust 도구와 교차 OS 사전 검사 도구

@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  crlfFixCommand,
   crlfPathsFromEol,
   expectedTauriCliPackage,
+  judgeGenerated,
   judgeNode,
   npmVersionFromUserAgent,
   parseMajor,
@@ -74,4 +76,23 @@ test('summarize는 오류·주의 수를 세고 고칠 방법은 문제 항목�
   assert.ok(lines.includes('    → b 고치기'));
   assert.ok(lines.includes('    자세히'));
   assert.equal(lines.at(-1), '요약: 고칠 것 1 · 주의 1');
+});
+
+test('crlfFixCommand는 Windows PowerShell 5.1에서 &&를 쓰지 않고 두 줄로 안내한다', () => {
+  const win = crlfFixCommand('win32');
+  assert.ok(!win.includes('&&'), 'PowerShell 5.1은 &&를 모른다');
+  assert.match(win, /git rm -r --cached -q \./);
+  assert.match(win, /git reset --hard/);
+  assert.match(win, /git stash/);
+  assert.match(crlfFixCommand('darwin'), /git rm -r --cached -q \. && git reset --hard/);
+});
+
+test('judgeGenerated는 작업 트리가 CRLF면 생성물 비교 실패를 오류 대신 줄 끝 먼저로 안내한다', () => {
+  assert.equal(judgeGenerated({ title: 'A', passed: true, fix: 'x', crlfCount: 9 }).level, 'ok');
+  const masked = judgeGenerated({ title: 'A', passed: false, fix: 'npm run a', crlfCount: 9 });
+  assert.equal(masked.level, 'warn');
+  assert.match(masked.title, /CRLF/);
+  const real = judgeGenerated({ title: 'A', passed: false, fix: 'npm run a', crlfCount: 0 });
+  assert.equal(real.level, 'error');
+  assert.equal(real.fix, 'npm run a');
 });
