@@ -1,0 +1,66 @@
+# GitHub 호스팅 맥(arm64) 실행기가 모자라면 `macos` 잡이 단계 하나 없이
+# "The job was not acquired by Runner of type hosted even after multiple attempts"로 취소된다.
+# 필수 검사라 PR이 막히므로, 그 안내가 붙은 잡만 골라 최대 3번 다시 돌린다.
+# - 코드를 받지 않고 API만 쓴다(포크 PR 코드도 실행하지 않음).
+# - 새 push로 취소된 옛 실행(브랜치 최신 커밋이 아님)은 건너뛴다.
+# - workflow_run은 기본 브랜치의 이 파일로 돈다(머지된 뒤부터 작동).
+name: rerun-unacquired
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+# 다시 돈 잡이 끝나며 이 워크플로가 또 뜨면, 앞의 것이 끝날 때까지 기다렸다가 확인만 한다.
+concurrency:
+  group: rerun-unacquired-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: 실행기 배정 실패 잡만 다시 실행
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          set -euo pipefail
+          if [ "$HEAD_REPO" != "$REPO" ]; then echo "포크 브랜치라 건너뜀"; exit 0; fi
+          now=$(gh api "repos/$REPO/branches/$BRANCH" --jq .commit.sha 2>/dev/null || true)
+          if [ "$now" != "$HEAD_SHA" ]; then echo "브랜치가 새 커밋($now)으로 바뀌어 건너뜀"; exit 0; fi
+
+          unacquired() {
+            gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select((.conclusion=="failure" or .conclusion=="cancelled") and ((.steps | length) == 0)) | .id' |
+            while read -r id; do
+              msg=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')
+              case "$msg" in *"not acquired"*) echo "$id" ;; esac
+            done
+          }
+
+          for try in 1 2 3; do
+            ids=$(unacquired)
+            if [ -z "$ids" ]; then echo "배정 실패 잡 없음"; exit 0; fi
+            for id in $ids; do
+              echo "다시 실행: 잡 $id ($try번째)"
+              gh api -X POST "repos/$REPO/actions/jobs/$id/rerun" >/dev/null
+            done
+            # 다시 돈 잡이 끝날 때까지 기다린다(한 번에 최대 45분).
+            for _ in $(seq 1 45); do
+              sleep 60
+              [ "$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .status)" = completed ] && break
+            done
+          done
+          ids=$(unacquired)
+          if [ -n "$ids" ]; then echo "::warning::3번 다시 돌려도 실행기를 배정받지 못함: $ids"; fi

@@ -4,7 +4,7 @@ import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import DrawOverlay from '../lib/screens/DrawOverlay.svelte';
 import { createFakeClient } from '@screen-ink/client/fake';
-import { createPointerEvent } from './helpers.js';
+import { createPointerEvent, flushClientState } from './helpers.js';
 
 test('회귀: 확대 중 우클릭으로 손(팬) 모드에 들어가면 섬의 도구 표시를 갱신하고, 팬 이동만으로는 같은 패치를 다시 보내지 않는다', async () => {
   const client = createFakeClient();
@@ -36,4 +36,69 @@ test('회귀: 확대 중 우클릭으로 손(팬) 모드에 들어가면 섬의 
   }
   await tick();
   expect(islandSpy.mock.calls.length).toBe(before);
+});
+
+test('판서 내보내기 캔버스 읽기 실패 및 IPC 거부 시 console.warn을 직접 부르지 않고 uiLog로 기록하며 unhandledrejection이 0건이다', async () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e.reason);
+  window.addEventListener('unhandledrejection', onUnhandled);
+  const origOffscreen = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = /** @type {any} */ (
+    class BrokenOffscreenCanvas {
+      getContext() {
+        throw new Error('canvas pixel read blocked');
+      }
+    }
+  );
+
+  try {
+    const logs = [];
+    const base = createFakeClient();
+    const client = {
+      ...base,
+      async uiLog(level, message) {
+        logs.push({ level, message });
+      },
+      async drawExportReserve() {
+        return { ok: true, ticket: 1 };
+      },
+    };
+    const session = {
+      session: 7,
+      board: true,
+      zoomLinked: false,
+      monitor: { id: 0, bounds: { x: 0, y: 0, w: 640, h: 480 }, scale: 1 },
+      initialView: { s: 1, tx: 0, ty: 0 },
+    };
+
+    const { container, unmount } = render(DrawOverlay, { props: { client, session, monitorId: 0 } });
+    await flushClientState();
+    const root = /** @type {HTMLElement} */ (container.querySelector('[role="application"]'));
+    expect(root).toBeTruthy();
+
+    // Ctrl+C 복사 내보내기 트리거 → OffscreenCanvas.getContext 예외 발생
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
+    await flushClientState();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(logs.some((l) => l.level === 'warn')).toBe(true);
+
+    // drawExportReserve가 reject되는 경우에도 unhandledrejection 0건
+    client.drawExportReserve = async () => {
+      throw new Error('reserve ipc failed');
+    };
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+    await flushClientState();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(unhandled).toEqual([]);
+    expect(logs.some((l) => l.level === 'warn' && l.message.includes('reserve ipc failed'))).toBe(true);
+    unmount();
+  } finally {
+    globalThis.OffscreenCanvas = origOffscreen;
+    window.removeEventListener('unhandledrejection', onUnhandled);
+    warnSpy.mockRestore();
+  }
 });

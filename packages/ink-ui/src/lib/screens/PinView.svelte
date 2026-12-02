@@ -117,7 +117,10 @@
   let down = null;
   // 앱이 창을 커서에 맞춰 옮기는 중(`pin_action('drag')` ~ `dragEnd`)
   let dragging = false;
+  let dragSeq = 0;
   let dragEndedAt = 0;
+  /** @type {{ el: HTMLElement | null, pointerId: number } | null} */
+  let dragCapture = null;
 
   let resolvedPlatform = $derived(platformProp ?? statePlatform ?? (locale.os === 'mac' ? 'macos' : 'windows'));
   let isMac = $derived(resolvedPlatform === 'macos');
@@ -530,8 +533,16 @@
         textReady = initial.kind !== 'text' || !initial.awaitFit;
       }).catch(() => {});
 
+      if (typeof window !== 'undefined') {
+        window.addEventListener('ink-pin-drag-end', onRustDragEnd);
+      }
       return () => {
         alive = false;
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('ink-pin-drag-end', onRustDragEnd);
+        }
+        if (dragging) onPointerUp();
+        down = null;
         unsub?.();
         clearTimeout(tipTimer);
         clearTimeout(copiedTimer);
@@ -657,7 +668,17 @@
     cornerStartW = Math.max(1, logicalW);
     cornerStartRuns = cloneRuns(runs);
     const ok = await client.pinResizeStart?.(pinId, dir, chromeInsets)?.catch(() => false);
-    if (!ok) return;
+    if (!ok) {
+      if (mySessionSeq === resizeSessionSeq) {
+        resizing = false;
+        resizeStepQueued = null;
+        resizeDir = '';
+        resizeHudText = '';
+        resizeSnapped100 = false;
+        resizeAspectFree = false;
+      }
+      return;
+    }
     if (!resizing || mySessionSeq !== resizeSessionSeq) {
       await client.pinResizeEnd?.(pinId)?.catch(() => {});
       return;
@@ -758,26 +779,77 @@
 
   function onPointerMove(e) {
     if (!hover) hover = true;
+    if (dragging) {
+      if (e.buttons === 0) onPointerUp();
+      return;
+    }
     if (!down) return;
+    if (e.buttons === 0) {
+      down = null;
+      return;
+    }
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_START_PX) {
       down = null;
       dragging = true;
+      const seq = ++dragSeq;
       // 앱이 창을 커서에 맞춰 옮기는 동안 놓기(pointerup)를 이 요소가 확실히 받도록 붙잡는다
       try {
         e.currentTarget?.setPointerCapture?.(e.pointerId);
+        dragCapture = { el: /** @type {HTMLElement} */ (e.currentTarget), pointerId: e.pointerId };
       } catch {
         // 붙잡기 실패: 앱이 주 단추 상태로 끌기 끝을 판정한다
       }
-      client.pinAction(pinId, 'drag').catch(() => {});
+      client.pinAction(pinId, 'drag').catch(() => {
+        if (dragging && dragSeq === seq) finishLocalDrag(false);
+      });
+    }
+  }
+
+  function onWinPointerMove(e) {
+    if (dragging && e.buttons === 0) {
+      onPointerUp();
+    }
+  }
+
+  /** @param {boolean} notifyRust */
+  function finishLocalDrag(notifyRust) {
+    down = null;
+    const wasDragging = dragging;
+    dragging = false;
+    if (wasDragging) {
+      dragEndedAt = Date.now();
+    }
+    const cap = dragCapture;
+    dragCapture = null;
+    if (cap?.el) {
+      try {
+        cap.el.releasePointerCapture?.(cap.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (wasDragging && notifyRust) {
+      client.pinAction(pinId, 'dragEnd').catch(() => {});
     }
   }
 
   function onPointerUp() {
-    down = null;
-    if (!dragging) return;
-    dragging = false;
-    dragEndedAt = Date.now();
-    client.pinAction(pinId, 'dragEnd').catch(() => {});
+    finishLocalDrag(true);
+  }
+
+  function onWinBlur() {
+    // 끌기 시작 전(3px 미만) 대기 좌표만 비운다. 끌기 중 blur(서식 막대 전환·알림 팝업 등)는
+    // 끌기를 일찍 끊지 않고, 실제 놓기는 Rust(pin_drag)의 OS 버튼 상태 판정과 종료 신호로 정리한다.
+    if (!dragging) {
+      down = null;
+    }
+  }
+
+  /** @param {Event} e */
+  function onRustDragEnd(e) {
+    const detail = /** @type {CustomEvent<{ id?: number }> | undefined} */ (e)?.detail;
+    if (detail?.id != null && Number(detail.id) !== Number(pinId)) return;
+    finishLocalDrag(false);
   }
 
   /** 끌기 손잡이(그림·색상 본체, 노트 머리, studio 막대) 더블클릭 = 닫기. 끌기를 놓은 직후의 더블클릭은 무시한다. */
@@ -976,7 +1048,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeyDown} />
+<svelte:window onkeydown={onKeyDown} onblur={onWinBlur} onpointermove={onWinPointerMove} />
 
 {#snippet headerActions()}
   {#if info?.kind === 'text'}

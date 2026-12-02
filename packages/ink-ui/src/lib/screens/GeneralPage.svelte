@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
   import Group from '../components/Group.svelte';
@@ -15,6 +17,7 @@
   import { summarizeCheckup } from '../models/onboarding.js';
   import { extractUpdateEnvelope } from '../models/updatePopup.js';
   import { createUpdateCheckController } from '../models/updateCheckController.js';
+  import { fireAndLog, formatErrorMessage, logUiError, safeCall } from '../models/safeCall.js';
   import { t } from '../i18n/index.svelte.js';
 
   /**
@@ -37,6 +40,7 @@
   let importSheetOpen = $state(false);
   let importPreview = $state(null);
   let importError = $state('');
+  let actionError = $state('');
   let screenAsked = $state(false);
   let howtoOpen = $state(false);
   let scrolled = $state(false);
@@ -78,7 +82,17 @@
   }
 
   function runAction(action) {
-    return client.run(/** @type {any} */ (action));
+    actionError = '';
+    return fireAndLog(client, `general.run:${action}`, () => client.run(/** @type {any} */ (action)), {
+      fallbackMessage: t('error.ui.requestFailed'),
+      onError: (_err, msg) => {
+        actionError = msg;
+      },
+    });
+  }
+
+  function refreshPermsInBackground(targetClient = client) {
+    fireAndLog(targetClient, 'general.permRefresh', () => targetClient.run('perm.refresh'));
   }
 
   const checkCtrl = createUpdateCheckController({
@@ -96,7 +110,7 @@
 
   function refreshPermsIfMac() {
     // 이름은 그대로 두되 두 OS 모두 — 마이크 권한은 Windows에도 있다
-    void runAction('perm.refresh');
+    refreshPermsInBackground();
   }
 
   /** @type {ReturnType<typeof setInterval> | null} */
@@ -106,7 +120,7 @@
     if (micWatch) clearInterval(micWatch);
     let left = 20;
     micWatch = setInterval(() => {
-      void runAction('perm.refresh');
+      refreshPermsInBackground();
       left -= 1;
       if (left <= 0 || state?.microphone === 'granted') {
         if (micWatch) clearInterval(micWatch);
@@ -116,21 +130,24 @@
   }
 
   $effect(() => {
+    const c = client;
     let alive = true;
-    client.getState().then((s) => {
-      if (!alive) return;
-      state = s;
-      void runAction('perm.refresh');
-    });
-    if (typeof client.getUpdateState === 'function') {
-      Promise.resolve(client.whenUpdateReady?.())
-        .then(() => client.getUpdateState?.())
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        state = s;
+        refreshPermsInBackground(c);
+      })
+      .catch((err) => logUiError(c, 'general.getState', err));
+    if (typeof c.getUpdateState === 'function') {
+      Promise.resolve(c.whenUpdateReady?.())
+        .then(() => c.getUpdateState?.())
         .then((env) => {
           if (alive) updateState = extractUpdateEnvelope(env).snapshot;
         })
         .catch(() => {});
     }
-    const off = client.subscribe((e) => {
+    const off = c.subscribe((e) => {
       if (e.type === 'state') state = e.state;
       else if (e.type === 'update') {
         updateState = extractUpdateEnvelope(e.update).snapshot;
@@ -141,9 +158,15 @@
     return () => {
       alive = false;
       off();
-      checkCtrl.dispose();
-      if (micWatch) clearInterval(micWatch);
     };
+  });
+
+  onDestroy(() => {
+    checkCtrl.dispose();
+    if (micWatch) {
+      clearInterval(micWatch);
+      micWatch = null;
+    }
   });
 
   function handleWindowFocus() {
@@ -158,6 +181,7 @@
 
   let settings = $derived(state?.settings ?? {});
   let platform = $derived(state?.platform ?? 'windows');
+  let readonly = $derived(Boolean(state?.readonly));
   let autostartNotice = $derived(state?.autostartNotice ?? '');
   let hasPendingUpdate = $derived(
     Boolean(
@@ -190,16 +214,45 @@
   let importWarnings = $derived(importPreview?.warnings ?? []);
 
   function setSetting(path, value) {
-    client.updateSetting(path, value);
+    if (readonly) return;
+    actionError = '';
+    void safeCall(client, `general.updateSetting:${path}`, () => client.updateSetting(path, value), {
+      fallbackMessage: t('error.store.saveFailed'),
+      onError: (_err, msg) => {
+        actionError = msg;
+      },
+    }).then((r) => {
+      if (r.ok && r.value && r.value.ok === false) {
+        actionError = r.value.error || t('error.store.saveFailed');
+      }
+    });
   }
 
   async function handleResetAll() {
-    await client.resetAll();
+    if (readonly) return;
+    actionError = '';
+    const r = await safeCall(client, 'general.resetAll', () => client.resetAll(), {
+      fallbackMessage: t('error.ui.resetFailed'),
+      onError: (_err, msg) => {
+        actionError = msg;
+      },
+    });
+    if (r.ok && r.value && r.value.ok === false) {
+      actionError = r.value.error || t('error.ui.resetFailed');
+    }
   }
 
   async function handleImportClick() {
+    if (readonly) return;
     importError = '';
-    const res = await client.previewImport();
+    const r = await safeCall(client, 'general.previewImport', () => client.previewImport(), {
+      fallbackMessage: t('general.data.importFailed'),
+      onError: (_err, msg) => {
+        importError = msg;
+      },
+    });
+    if (!r.ok) return;
+    const res = r.value;
     if (!res || res.cancelled) return;
     if (!res.ok) {
       importError = res.error || t('general.data.importInvalid');
@@ -210,12 +263,18 @@
   }
 
   async function handleImportConfirm() {
-    if (!importPreview?.path) return;
+    if (readonly || !importPreview?.path) return;
     const path = importPreview.path;
     importPreview = null;
-    const res = await client.applyImport(path);
-    if (res && !res.ok) {
-      importError = res.error || t('general.data.importFailed');
+    importError = '';
+    const r = await safeCall(client, 'general.applyImport', () => client.applyImport(path), {
+      fallbackMessage: t('general.data.importFailed'),
+      onError: (_err, msg) => {
+        importError = msg;
+      },
+    });
+    if (r.ok && r.value && !r.value.ok) {
+      importError = r.value.error || t('general.data.importFailed');
     }
   }
 
@@ -236,6 +295,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+    {#if actionError}
+      <Banner
+        kind="problem"
+        message={actionError}
+        secondaryLabel={t('settings.close')}
+        onSecondary={() => (actionError = '')}
+      />
+    {/if}
     <section class="ink-section" data-setting-id="general.checkup">
       <SectionLabel icon="shield-check" title={t('general.checkup.title')}>
         {#snippet right()}
@@ -372,6 +439,7 @@
                 <button
                   type="button"
                   class="ink-btn is-sm ink-focus"
+                  disabled={readonly}
                   onclick={() => setSetting('general.autostart', true)}
                 >
                   {t('general.checkup.enableBtn')}
@@ -455,6 +523,7 @@
                 keyboard={state?.keyboard}
                 shortcuts={state?.shortcuts ?? []}
                 {platform}
+                {readonly}
                 compact={true}
                 dismissible={true}
                 delegateCapture={Boolean(onTestingChange)}
@@ -484,6 +553,7 @@
           <Segmented
             label={t('general.appearance.theme')}
             value={settings['general.theme'] ?? 'system'}
+            disabled={readonly}
             options={[
               { value: 'system', label: t('general.appearance.themeSystem') },
               { value: 'light', label: t('general.appearance.themeLight') },
@@ -501,6 +571,7 @@
           <Segmented
             label={t('general.appearance.textScale')}
             value={settings['general.textScale'] ?? 'normal'}
+            disabled={readonly}
             options={[
               { value: 'normal', label: t('general.appearance.textScaleNormal') },
               { value: 'large', label: t('general.appearance.textScaleLarge') },
@@ -517,6 +588,7 @@
           <Segmented
             label={t('general.appearance.lang')}
             value={settings['general.lang'] ?? 'ko'}
+            disabled={readonly}
             options={[
               { value: 'ko', label: t('general.appearance.langKo') },
               { value: 'en', label: t('general.appearance.langEn') },
@@ -539,6 +611,7 @@
           <Switch
             checked={Boolean(settings['general.autostart'])}
             label={t('general.startup.autostart')}
+            disabled={readonly}
             onCheckedChange={(v) => setSetting('general.autostart', v)}
           />
         </Row>
@@ -575,13 +648,14 @@
             <button
               type="button"
               class="ink-btn is-sm ink-focus"
-              onclick={() => client.run('settings.export')}
+              onclick={() => runAction('settings.export')}
             >
               {t('general.data.export')}
             </button>
             <button
               type="button"
               class="ink-btn is-sm ink-focus"
+              disabled={readonly}
               onclick={handleImportClick}
             >
               {t('general.data.import')}
@@ -597,7 +671,7 @@
           <button
             type="button"
             class="ink-btn is-sm ink-focus"
-            onclick={() => client.run('logs.open')}
+            onclick={() => runAction('logs.open')}
           >
             {t('general.data.logsOpen')}
           </button>
@@ -637,6 +711,7 @@
           <button
             type="button"
             class="ink-btn is-danger is-sm ink-focus"
+            disabled={readonly}
             onclick={() => (resetSheetOpen = true)}
           >
             {t('general.data.resetBtn')}
@@ -666,6 +741,7 @@
             <Switch
               checked={settings['telemetry.enabled'] ?? true}
               label={t('general.telemetry.label')}
+              disabled={readonly}
               onCheckedChange={(v) => setSetting('telemetry.enabled', v)}
             />
           </div>
@@ -681,7 +757,7 @@
             settingId="update.storeManaged"
             label={t('updateUi.versionLabel')}
             subLead={t('update.storeManaged')}
-            subCode={`v${state?.version ?? '1.8.5'}`}
+            subCode={`v${state?.version ?? '1.8.6'}`}
             stackOnNarrow={true}
           />
         {:else}
@@ -693,6 +769,7 @@
             <Switch
               checked={settings['update.auto'] ?? true}
               label={t('updateUi.autoLabel')}
+              disabled={readonly}
               onCheckedChange={(v) => setSetting('update.auto', v)}
             />
           </Row>
@@ -700,9 +777,9 @@
             settingId="update.check"
             label={t('updateUi.versionLabel')}
             subLead={hasPendingUpdate
-              ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.8.5' })
+              ? t('update.available', { v: updateState?.nextVersion || state?.version || '1.8.6' })
               : (checkNotice || t('updateUi.checkSub'))}
-            subCode={`v${state?.version ?? '1.8.5'}`}
+            subCode={`v${state?.version ?? '1.8.6'}`}
             stackOnNarrow={true}
           >
             <div class="ink-upd-actions">

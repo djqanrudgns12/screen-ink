@@ -6,6 +6,15 @@
 use crate::i18n::{tr, Lang};
 use serde::{Deserialize, Serialize};
 
+/// 기존 설정을 확인할 MSIX 패키지 패밀리 폴더의 이름 접두어.
+pub const STORE_PACKAGE_PREFIXES: &[&str] = &["com.ssamuniverse.shookshok_", "C9149C5D.ShookShok_"];
+
+pub fn is_store_package_family(name: &str) -> bool {
+    STORE_PACKAGE_PREFIXES.iter().any(|prefix| {
+        name.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    })
+}
+
 /// MSIX 매니페스트 `<desktop:StartupTask TaskId="...">` 식별자.
 pub const STARTUP_TASK_ID: &str = "ShookshokStartup";
 
@@ -441,6 +450,16 @@ pub fn to_msix_version(version: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 기존과_현재_패키지_패밀리의_접두어와_경계를_확인한다() {
+        for name in ["COM.SSAMUNIVERSE.SHOOKSHOK_pub", "c9149c5d.shookshok_pub"] {
+            assert!(is_store_package_family(name));
+        }
+        for name in ["C9149C5D.ShookShok", "C9149C5D.ShookShokOther_pub", "다른_패키지"] {
+            assert!(!is_store_package_family(name));
+        }
+    }
 
     #[test]
     fn 채널_분류_비패키지_스토어_직접배포() {

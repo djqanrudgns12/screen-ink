@@ -11,8 +11,7 @@ use ink_app::TelemetryEvent;
 use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const BATCH_TRIGGER_COUNT: usize = 20;
@@ -24,16 +23,43 @@ pub const MAX_BATCH_BYTES: usize = 28 * 1024;
 pub const MAX_BACKOFF_SECS: u64 = 900;
 pub const SHUTDOWN_WAIT_MS: u64 = 250;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TelemetryMode { Held, Disabled, Enabled }
+
+impl From<bool> for TelemetryMode {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::Enabled } else { Self::Disabled }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TelemetryPreference {
+    pub mode: TelemetryMode,
+    // 껐다가 바로 켜도 앞선 대기열과 식별자를 지운 뒤 수집을 재개한다.
+    pub opt_outs: u64,
+}
+
+impl TelemetryPreference {
+    pub fn new(mode: TelemetryMode) -> Self { Self { mode, opt_outs: 0 } }
+
+    pub fn select(&mut self, mode: TelemetryMode) {
+        if self.mode != mode && mode == TelemetryMode::Disabled {
+            self.opt_outs = self.opt_outs.wrapping_add(1);
+        }
+        self.mode = mode;
+    }
+}
+
 pub enum TelemetryCmd {
-    Event(TelemetryEvent),
-    SetEnabled(bool),
-    FlushAndStop(Arc<(Mutex<bool>, Condvar)>),
+    Event(TelemetryEvent, u64),
+    PreferenceChanged,
+    FlushAndStop(super::ShutdownSignal),
 }
 
 pub struct WorkerConfig {
     pub data_dir: PathBuf,
     pub writable: bool,
-    pub initial_enabled: bool,
+    pub initial_mode: TelemetryMode,
     pub app_version: String,
     pub channel: String,
     pub environment: String,
@@ -43,7 +69,8 @@ pub struct WorkerConfig {
 pub struct TelemetryWorkerCore {
     state_path: PathBuf,
     writable: bool,
-    enabled: bool,
+    mode: TelemetryMode,
+    applied_opt_outs: u64,
     generation: u64,
     app_version: String,
     channel: String,
@@ -61,14 +88,14 @@ pub struct TelemetryWorkerCore {
     backoff_streak: u32,
     dirty_since_unix: Option<u64>,
     preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
-    enabled_flag: Arc<AtomicBool>,
+    preference: Arc<Mutex<TelemetryPreference>>,
 }
 
 impl TelemetryWorkerCore {
-    pub fn new(cfg: WorkerConfig, preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>, enabled_flag: Arc<AtomicBool>, now_unix: u64) -> Self {
+    pub fn new(cfg: WorkerConfig, preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>, preference: Arc<Mutex<TelemetryPreference>>, now_unix: u64) -> Self {
         let state_path = cfg.data_dir.join(STATE_FILE_NAME);
         let kst_today = kst_date_from_unix(now_unix);
-        let mut state = if cfg.enabled_state_load_allowed() && cfg.writable {
+        let mut state = if cfg.initial_mode == TelemetryMode::Enabled && cfg.writable {
             load_state(&state_path)
         } else {
             TelemetryDiskState {
@@ -76,13 +103,13 @@ impl TelemetryWorkerCore {
                 ..Default::default()
             }
         };
-        if cfg.initial_enabled {
+        if cfg.initial_mode == TelemetryMode::Enabled {
             if state.ephemeral_date_kst != kst_today || state.ephemeral_id.is_empty() {
                 state.ephemeral_date_kst = kst_today;
                 state.ephemeral_id = generate_ephemeral_id(&state.ephemeral_date_kst);
                 state.last_active_date_kst.clear();
             }
-        } else {
+        } else if cfg.initial_mode == TelemetryMode::Disabled {
             state.queue.clear();
             state.ephemeral_id.clear();
             state.ephemeral_date_kst.clear();
@@ -91,12 +118,12 @@ impl TelemetryWorkerCore {
                 delete_state_file(&state_path);
             }
         }
-        enabled_flag.store(cfg.initial_enabled, Ordering::Release);
 
         Self {
             state_path,
             writable: cfg.writable,
-            enabled: cfg.initial_enabled,
+            mode: cfg.initial_mode,
+            applied_opt_outs: 0,
             generation: 1,
             app_version: cfg.app_version,
             channel: cfg.channel,
@@ -114,13 +141,12 @@ impl TelemetryWorkerCore {
             backoff_streak: 0,
             dirty_since_unix: None,
             preview_ring,
-            enabled_flag,
+            preference,
         }
     }
 
-    #[cfg(test)]
     pub fn is_enabled(&self) -> bool {
-        self.enabled
+        self.mode == TelemetryMode::Enabled
     }
 
     #[cfg(test)]
@@ -207,7 +233,7 @@ impl TelemetryWorkerCore {
     }
 
     pub fn maybe_emit_app_version_seen(&mut self, now_unix: u64) {
-        if !self.enabled {
+        if !self.is_enabled() || !self.consent_current() {
             return;
         }
         self.ensure_kst_rotation(now_unix);
@@ -223,7 +249,7 @@ impl TelemetryWorkerCore {
     }
 
     pub fn handle_event(&mut self, ev: TelemetryEvent, now_unix: u64) {
-        if !self.enabled {
+        if !self.is_enabled() || !self.consent_current() {
             return;
         }
         let Some(clean_props) = sanitize_event_props(ev.name, &ev.props) else {
@@ -277,14 +303,26 @@ impl TelemetryWorkerCore {
         self.push_event(ev.name, ev.tool_id, clean_props, now_unix);
     }
 
-    pub fn set_enabled(&mut self, enabled: bool, now_unix: u64) {
-        if self.enabled == enabled {
-            return;
+    fn sync_preference(&mut self, now_unix: u64) {
+        let requested = *self.preference.lock().unwrap_or_else(|e| e.into_inner());
+        if self.applied_opt_outs != requested.opt_outs {
+            self.set_mode(TelemetryMode::Disabled, now_unix);
+            self.applied_opt_outs = requested.opt_outs;
         }
-        self.enabled = enabled;
-        self.enabled_flag.store(enabled, Ordering::Release);
+        self.set_mode(requested.mode, now_unix);
+    }
+
+    fn consent_current(&self) -> bool {
+        let requested = self.preference.lock().unwrap_or_else(|e| e.into_inner());
+        requested.mode == TelemetryMode::Enabled && self.applied_opt_outs == requested.opt_outs
+    }
+
+    fn set_mode(&mut self, mode: TelemetryMode, now_unix: u64) {
+        if self.mode == mode { return; }
+        let was_held = self.mode == TelemetryMode::Held;
+        self.mode = mode;
         self.generation = self.generation.saturating_add(1);
-        if !enabled {
+        if mode == TelemetryMode::Disabled {
             self.state.queue.clear();
             self.state.ephemeral_id.clear();
             self.state.ephemeral_date_kst.clear();
@@ -303,19 +341,18 @@ impl TelemetryWorkerCore {
             if self.writable {
                 delete_state_file(&self.state_path);
             }
-        } else {
-            let today = kst_date_from_unix(now_unix);
-            self.state.ephemeral_date_kst = today.clone();
-            self.state.ephemeral_id = generate_ephemeral_id(&today);
-            self.state.last_active_date_kst.clear();
-            self.dirty_since_unix = Some(now_unix);
+        } else if mode == TelemetryMode::Enabled {
+            if was_held && self.writable {
+                self.state = load_state(&self.state_path);
+            }
+            self.ensure_kst_rotation(now_unix);
             save_state_atomic(&self.state_path, &self.state, self.writable);
             self.dirty_since_unix = None;
         }
     }
 
     pub fn should_flush(&self, now_unix: u64, force: bool) -> bool {
-        if !self.enabled || self.state.queue.is_empty() {
+        if !self.is_enabled() || self.state.queue.is_empty() {
             return false;
         }
         if let Some(until) = self.backoff_until_unix {
@@ -344,9 +381,17 @@ impl TelemetryWorkerCore {
         out
     }
 
+    fn send_if_enabled(&self, transport: &mut dyn TelemetryTransport, batch: &[QueuedEvent]) -> Result<SendOutcome, ()> {
+        if !self.consent_current() {
+            return Err(());
+        }
+        let outcome = transport.send_batch(&self.endpoint, batch);
+        self.consent_current().then_some(outcome).ok_or(())
+    }
+
     fn send_with_halving_split(&mut self, transport: &mut dyn TelemetryTransport, chunk: Vec<QueuedEvent>, now_unix: u64) -> Result<usize, ()> {
         let gen_at_start = self.generation;
-        match transport.send_batch(&self.endpoint, &chunk) {
+        match self.send_if_enabled(transport, &chunk)? {
             SendOutcome::Accepted => {
                 if self.generation != gen_at_start {
                     return Ok(0);
@@ -367,7 +412,7 @@ impl TelemetryWorkerCore {
                 let left = chunk[..mid].to_vec();
                 let right = chunk[mid..].to_vec();
                 let mut popped = 0usize;
-                match transport.send_batch(&self.endpoint, &left) {
+                match self.send_if_enabled(transport, &left)? {
                     SendOutcome::Accepted => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
@@ -383,7 +428,7 @@ impl TelemetryWorkerCore {
                         return Err(());
                     }
                 }
-                match transport.send_batch(&self.endpoint, &right) {
+                match self.send_if_enabled(transport, &right)? {
                     SendOutcome::Accepted => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
@@ -430,7 +475,7 @@ impl TelemetryWorkerCore {
     }
 
     pub fn flush_once(&mut self, transport: &mut dyn TelemetryTransport, now_unix: u64, force: bool) {
-        if !self.should_flush(now_unix, force) {
+        if !self.consent_current() || !self.should_flush(now_unix, force) {
             return;
         }
         if self.dirty_since_unix.is_some() {
@@ -439,7 +484,7 @@ impl TelemetryWorkerCore {
         }
 
         while !self.state.queue.is_empty() {
-            if !self.enabled || !self.enabled_flag.load(Ordering::Acquire) {
+            if !self.is_enabled() || !self.consent_current() {
                 return;
             }
             if let Some(until) = self.backoff_until_unix {
@@ -454,7 +499,7 @@ impl TelemetryWorkerCore {
             match self.send_with_halving_split(transport, chunk, now_unix) {
                 Ok(0) => break,
                 Ok(popped) => {
-                    if !self.enabled || !self.enabled_flag.load(Ordering::Acquire) {
+                    if !self.is_enabled() || !self.consent_current() {
                         return;
                     }
                     for _ in 0..popped {
@@ -464,7 +509,7 @@ impl TelemetryWorkerCore {
                     self.dirty_since_unix = Some(now_unix);
                 }
                 Err(()) => {
-                    if !self.enabled || !self.enabled_flag.load(Ordering::Acquire) {
+                    if !self.is_enabled() || !self.consent_current() {
                         return;
                     }
                     self.last_flush_unix = Some(now_unix);
@@ -472,14 +517,14 @@ impl TelemetryWorkerCore {
                 }
             }
         }
-        if self.enabled && self.enabled_flag.load(Ordering::Acquire) {
+        if self.is_enabled() && self.consent_current() {
             save_state_atomic(&self.state_path, &self.state, self.writable);
             self.dirty_since_unix = None;
         }
     }
 
     pub fn maybe_debounce_save(&mut self, now_unix: u64) {
-        if !self.enabled {
+        if !self.is_enabled() || !self.consent_current() {
             return;
         }
         if let Some(dirty_at) = self.dirty_since_unix {
@@ -491,21 +536,15 @@ impl TelemetryWorkerCore {
     }
 
     pub fn flush_and_stop(&mut self, transport: &mut dyn TelemetryTransport, now_unix: u64) {
-        if self.enabled {
+        self.sync_preference(now_unix);
+        if self.is_enabled() {
             self.flush_once(transport, now_unix, true);
-            save_state_atomic(&self.state_path, &self.state, self.writable);
-            self.dirty_since_unix = None;
+            if self.consent_current() {
+                save_state_atomic(&self.state_path, &self.state, self.writable);
+                self.dirty_since_unix = None;
+            }
+            self.sync_preference(now_unix);
         }
-    }
-}
-
-trait WorkerConfigExt {
-    fn enabled_state_load_allowed(&self) -> bool;
-}
-
-impl WorkerConfigExt for WorkerConfig {
-    fn enabled_state_load_allowed(&self) -> bool {
-        self.initial_enabled
     }
 }
 
@@ -513,92 +552,59 @@ pub fn unix_now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-pub type ShutdownLatchSlot = Arc<Mutex<Option<Arc<(Mutex<bool>, Condvar)>>>>;
-
-#[allow(dead_code)]
-pub fn run_worker_loop(
-    cfg: WorkerConfig,
-    rx: std::sync::mpsc::Receiver<TelemetryCmd>,
-    preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
-    enabled_flag: Arc<AtomicBool>,
-    transport: Box<dyn TelemetryTransport>,
-) {
-    run_worker_loop_with_shutdown(cfg, rx, preview_ring, enabled_flag, None, transport);
+fn finish_shutdown(done: super::ShutdownSignal, flush: impl FnOnce()) {
+    flush();
+    let _ = done.send(());
 }
 
 pub fn run_worker_loop_with_shutdown(
     cfg: WorkerConfig,
     rx: std::sync::mpsc::Receiver<TelemetryCmd>,
     preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
-    enabled_flag: Arc<AtomicBool>,
-    shutdown_latch: Option<ShutdownLatchSlot>,
+    preference: Arc<Mutex<TelemetryPreference>>,
+    shutdown_latch: super::ShutdownLatch,
     mut transport: Box<dyn TelemetryTransport>,
 ) {
-    let mut core = TelemetryWorkerCore::new(cfg, preview_ring, enabled_flag, unix_now_secs());
+    let mut core = TelemetryWorkerCore::new(cfg, preview_ring, preference, unix_now_secs());
     core.maybe_emit_app_version_seen(unix_now_secs());
 
-    let sync_enabled = |core: &mut TelemetryWorkerCore| {
-        let latest = core.enabled_flag.load(Ordering::Acquire);
-        if latest != core.enabled {
-            core.set_enabled(latest, unix_now_secs());
-        }
-    };
-    let finish_latch = |core: &mut TelemetryWorkerCore, transport: &mut dyn TelemetryTransport, latch: Arc<(Mutex<bool>, Condvar)>| {
-        core.flush_and_stop(transport, unix_now_secs());
-        let (lock, cv) = &*latch;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cv.notify_all();
-    };
-
     loop {
-        sync_enabled(&mut core);
-        if let Some(latch) = shutdown_latch
-            .as_ref()
-            .and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).take())
-        {
-            finish_latch(&mut core, &mut *transport, latch);
-            return;
-        }
-        let wait_cmd = if (core.enabled && !core.state.queue.is_empty()) || core.dirty_since_unix.is_some() {
+        core.sync_preference(unix_now_secs());
+        let pending_stop = shutdown_latch.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // 종료 명령을 넣을 공간이 없었다면 채널 안의 기존 이벤트부터 한 번 비운다.
+        let wait_cmd = if pending_stop.is_some() {
+            rx.try_recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Timeout)
+        } else if (core.is_enabled() && !core.state.queue.is_empty()) || core.dirty_since_unix.is_some() {
             rx.recv_timeout(Duration::from_secs(5))
         } else {
             rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
         };
-        match wait_cmd {
-            Ok(TelemetryCmd::Event(ev)) => {
-                sync_enabled(&mut core);
-                core.handle_event(ev, unix_now_secs());
-                while let Ok(more) = rx.try_recv() {
-                    match more {
-                        TelemetryCmd::Event(ev2) => core.handle_event(ev2, unix_now_secs()),
-                        TelemetryCmd::SetEnabled(v) => core.set_enabled(v, unix_now_secs()),
-                        TelemetryCmd::FlushAndStop(latch) => {
-                            if let Some(slot) = shutdown_latch.as_ref() {
-                                *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                            }
-                            finish_latch(&mut core, &mut *transport, latch);
-                            return;
-                        }
-                    }
-                }
-            }
-            Ok(TelemetryCmd::SetEnabled(v)) => {
-                core.set_enabled(v, unix_now_secs());
-            }
-            Ok(TelemetryCmd::FlushAndStop(latch)) => {
-                if let Some(slot) = shutdown_latch.as_ref() {
-                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                }
-                finish_latch(&mut core, &mut *transport, latch);
-                return;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        let first = match wait_cmd {
+            Ok(cmd) => Some(cmd),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 core.flush_and_stop(&mut *transport, unix_now_secs());
                 return;
             }
+        };
+        for cmd in first.into_iter().chain(rx.try_iter()).take(super::CHANNEL_CAPACITY) {
+            core.sync_preference(unix_now_secs());
+            match cmd {
+                TelemetryCmd::Event(ev, opt_outs) if opt_outs == core.applied_opt_outs => {
+                    core.handle_event(ev, unix_now_secs());
+                }
+                TelemetryCmd::Event(..) | TelemetryCmd::PreferenceChanged => {}
+                TelemetryCmd::FlushAndStop(done) => {
+                    finish_shutdown(done, || core.flush_and_stop(&mut *transport, unix_now_secs()));
+                    return;
+                }
+            }
         }
-        sync_enabled(&mut core);
+        if let Some(done) = pending_stop {
+            finish_shutdown(done, || core.flush_and_stop(&mut *transport, unix_now_secs()));
+            return;
+        }
+        core.sync_preference(unix_now_secs());
         let now = unix_now_secs();
         core.flush_once(&mut *transport, now, false);
         core.maybe_debounce_save(now);
@@ -616,6 +622,7 @@ mod tests {
         sent_batches: Vec<Vec<QueuedEvent>>,
         reset_count: usize,
         default_outcome: SendOutcome,
+        disable_after: Option<(usize, Arc<Mutex<TelemetryPreference>>)>,
     }
 
     impl FakeTransport {
@@ -625,6 +632,7 @@ mod tests {
                 sent_batches: Vec::new(),
                 reset_count: 0,
                 default_outcome: SendOutcome::Accepted,
+                disable_after: None,
             }
         }
     }
@@ -632,6 +640,11 @@ mod tests {
     impl TelemetryTransport for FakeTransport {
         fn send_batch(&mut self, _endpoint: &str, batch: &[QueuedEvent]) -> SendOutcome {
             self.sent_batches.push(batch.to_vec());
+            if let Some((count, flag)) = &self.disable_after {
+                if self.sent_batches.len() == *count {
+                    flag.lock().unwrap().select(TelemetryMode::Disabled);
+                }
+            }
             self.outcomes.pop_front().unwrap_or(self.default_outcome)
         }
 
@@ -647,13 +660,17 @@ mod tests {
     }
 
     fn mk_core(dir: &Path, initial_enabled: bool, writable: bool, now_unix: u64) -> TelemetryWorkerCore {
+        core_with_mode(dir, initial_enabled.into(), writable, now_unix)
+    }
+
+    fn core_with_mode(dir: &Path, initial_mode: TelemetryMode, writable: bool, now_unix: u64) -> TelemetryWorkerCore {
         let ring = Arc::new(Mutex::new(VecDeque::new()));
-        let flag = Arc::new(AtomicBool::new(initial_enabled));
+        let flag = Arc::new(Mutex::new(TelemetryPreference::new(initial_mode)));
         TelemetryWorkerCore::new(
             WorkerConfig {
                 data_dir: dir.to_path_buf(),
                 writable,
-                initial_enabled,
+                initial_mode,
                 app_version: "1.7.0".into(),
                 channel: "win-store".into(),
                 environment: "test".into(),
@@ -804,7 +821,8 @@ mod tests {
         assert!(dir.join(STATE_FILE_NAME).is_file());
         let old_gen = core.generation();
 
-        core.set_enabled(false, now + 1);
+        core.preference.lock().unwrap().select(TelemetryMode::Disabled);
+        core.sync_preference(now + 1);
         assert!(!core.is_enabled());
         assert_eq!(core.generation(), old_gen + 1);
         assert_eq!(core.queue_len(), 0);
@@ -823,8 +841,10 @@ mod tests {
         let now = 1_796_100_000;
         let mut core = mk_core(&dir, true, true, now);
         let id1 = core.ephemeral_id().to_string();
-        core.set_enabled(false, now + 1);
-        core.set_enabled(true, now + 2);
+        core.preference.lock().unwrap().select(TelemetryMode::Disabled);
+        core.sync_preference(now + 1);
+        core.preference.lock().unwrap().select(TelemetryMode::Enabled);
+        core.sync_preference(now + 2);
         let id2 = core.ephemeral_id().to_string();
         assert_ne!(id1, id2);
         assert!(!id2.is_empty());
@@ -877,6 +897,23 @@ mod tests {
         assert_eq!(core.queue_len(), 0);
         assert_eq!(tr.sent_batches.len(), 3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 통계_비활성화_직후_반분할_후반부_전송을_중단한다() {
+        for count in [1, 2] {
+            let dir = tmp_dir("opt-out-split");
+            let now = 1_796_100_000;
+            let mut core = mk_core(&dir, true, false, now);
+            for _ in 0..4 {
+                core.handle_event(TelemetryEvent::passive("app_started", None), now);
+            }
+            let mut tr = FakeTransport::new([SendOutcome::BadRequestOrTooLarge(413)]);
+            tr.disable_after = Some((count, core.preference.clone()));
+            core.flush_once(&mut tr, now + 10, true);
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(tr.sent_batches.len(), count);
+        }
     }
 
     #[test]
@@ -1023,34 +1060,102 @@ mod tests {
     }
 
     #[test]
-    fn t19_종료_flush는_250ms_제한내에_저장후_신호를_완료한다() {
-        let dir = tmp_dir("t19");
-        let (tx, rx) = mpsc::sync_channel::<TelemetryCmd>(32);
-        let ring = Arc::new(Mutex::new(VecDeque::new()));
-        let flag = Arc::new(AtomicBool::new(true));
-        let tr = Box::new(FakeTransport::new([]));
-        let cfg = WorkerConfig {
-            data_dir: dir.clone(),
-            writable: true,
-            initial_enabled: true,
-            app_version: "1.7.0".into(),
-            channel: "win-exe".into(),
-            environment: "test".into(),
-            endpoint: "https://telemetry.ssamuniverse.com/v1/batch".into(),
-        };
-        let handle = std::thread::spawn(move || run_worker_loop(cfg, rx, ring, flag, tr));
-        let _ = tx.try_send(TelemetryCmd::Event(TelemetryEvent::activity("capture_restored", Some("capture_region"))));
+    fn 잠김_보류는_종료까지_대기열을_보존하고_명시적으로_끄면_삭제한다() {
+        let dir = tmp_dir("held");
+        let now = 1_796_100_000;
+        let path = dir.join(STATE_FILE_NAME);
+        let mut enabled = mk_core(&dir, true, true, now);
+        enabled.handle_event(TelemetryEvent::passive("app_started", None), now);
+        save_state_atomic(&path, &enabled.state, true);
+        let before = std::fs::read(&path).unwrap();
+        let mut held = core_with_mode(&dir, TelemetryMode::Held, true, now);
+        held.handle_event(TelemetryEvent::passive("app_started", None), now);
+        let mut transport = FakeTransport::new([]);
+        held.flush_and_stop(&mut transport, now);
+        assert!(transport.sent_batches.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        held.preference.lock().unwrap().select(TelemetryMode::Enabled);
+        held.sync_preference(now);
+        assert_eq!(held.state.queue, enabled.state.queue);
+        assert_eq!(held.ephemeral_id(), enabled.ephemeral_id());
+        let mut held = core_with_mode(&dir, TelemetryMode::Held, true, now);
+        held.preference.lock().unwrap().select(TelemetryMode::Disabled);
+        held.sync_preference(now);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
-        let latch = Arc::new((Mutex::new(false), Condvar::new()));
-        let started = std::time::Instant::now();
-        let _ = tx.send(TelemetryCmd::FlushAndStop(latch.clone()));
-        let (lock, cv) = &*latch;
-        let g = lock.lock().unwrap();
-        let (g, _) = cv.wait_timeout_while(g, Duration::from_millis(SHUTDOWN_WAIT_MS), |done| !*done).unwrap();
-        assert!(*g);
-        assert!(started.elapsed() < Duration::from_millis(250));
-        let _ = handle.join();
-        let _ = std::fs::remove_dir_all(dir);
+    #[test]
+    fn 종료_전송_도중_통계를_끄면_대기열을_다시_저장하지_않는다() {
+        let dir = tmp_dir("opt-out-flush");
+        let now = 1_796_100_000;
+        let mut core = mk_core(&dir, true, true, now);
+        core.handle_event(TelemetryEvent::passive("app_started", None), now);
+        let mut transport = FakeTransport::new([]);
+        transport.disable_after = Some((1, core.preference.clone()));
+        core.flush_and_stop(&mut transport, now);
+        assert!(!dir.join(STATE_FILE_NAME).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn 채널이_가득_차도_종료는_마지막_동의_이후의_이벤트만_저장한다() {
+        let dir = tmp_dir("consent-shutdown");
+        let (tx, rx) = mpsc::sync_channel(2);
+        let (done, completion) = mpsc::channel();
+        let mut preference = TelemetryPreference::new(TelemetryMode::Enabled);
+        tx.try_send(TelemetryCmd::Event(TelemetryEvent::passive("app_started", None).prop("autostart", false), preference.opt_outs)).unwrap();
+        preference.select(TelemetryMode::Disabled);
+        preference.select(TelemetryMode::Enabled);
+        tx.try_send(TelemetryCmd::Event(TelemetryEvent::passive("app_started", None).prop("autostart", true), preference.opt_outs)).unwrap();
+        let cfg = WorkerConfig {
+            data_dir: dir.clone(), writable: true, initial_mode: TelemetryMode::Enabled,
+            app_version: "test".into(), channel: "win-store".into(), environment: "test".into(), endpoint: String::new(),
+        };
+        let offline = FakeTransport::new([SendOutcome::Retryable { status: None, retry_after_secs: None }]);
+        run_worker_loop_with_shutdown(cfg, rx, Arc::default(), Arc::new(Mutex::new(preference)),
+            Arc::new(Mutex::new(Some(done))), Box::new(offline));
+        assert_eq!(completion.try_recv(), Ok(()));
+        let saved = load_state(&dir.join(STATE_FILE_NAME));
+        assert_eq!(saved.queue.len(), 1);
+        assert_eq!(saved.queue[0].properties["autostart"], true);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn 종료_저장_완료_신호와_250ms_대기_상한은_독립적이다() {
+        use std::cell::Cell;
+        // 빠른 저장, 마감 직전 저장, 마감을 넘긴 저장을 같은 가상 시계로 검증한다.
+        for save_ms in [5, 249, 400] {
+            let clock = Cell::new(0);
+            let worker = Cell::new(None);
+            let saved = Cell::new(false);
+            super::super::request_shutdown_with_budget(|| Duration::from_millis(clock.get()), |done| {
+                worker.set(Some(done));
+                clock.set(3);
+                true
+            }, |completion, budget| {
+                assert_eq!(clock.get() + budget.as_millis() as u64, 250);
+                assert_eq!(completion.try_recv(), Err(mpsc::TryRecvError::Empty));
+                if save_ms <= 250 {
+                    finish_shutdown(worker.take().unwrap(), || {
+                        clock.set(save_ms);
+                        assert_eq!(completion.try_recv(), Err(mpsc::TryRecvError::Empty));
+                        saved.set(true);
+                    });
+                    assert_eq!(completion.try_recv(), Ok(()));
+                } else {
+                    clock.set(clock.get() + budget.as_millis() as u64);
+                    assert_eq!(completion.try_recv(), Err(mpsc::TryRecvError::Empty));
+                }
+            });
+            assert_eq!(clock.get(), save_ms.min(250));
+            assert_eq!(saved.get(), save_ms <= 250);
+            if let Some(done) = worker.into_inner() {
+                finish_shutdown(done, || saved.set(true));
+                assert!(saved.get());
+            }
+        }
     }
 
     #[test]
@@ -1099,12 +1204,12 @@ mod tests {
         let dir = tmp_dir("t22");
         let now = 1_796_100_000;
         let ring = Arc::new(Mutex::new(VecDeque::new()));
-        let flag = Arc::new(AtomicBool::new(true));
+        let flag = Arc::new(Mutex::new(TelemetryPreference::new(TelemetryMode::Enabled)));
         let mut core = TelemetryWorkerCore::new(
             WorkerConfig {
                 data_dir: dir.clone(),
                 writable: true,
-                initial_enabled: true,
+                initial_mode: TelemetryMode::Enabled,
                 app_version: "1.8.4".into(),
                 channel: "win-nsis".into(),
                 environment: "production".into(),

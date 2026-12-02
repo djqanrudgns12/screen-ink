@@ -10,7 +10,7 @@ use crate::island::{
 };
 use crate::settings_window::{
     capture_and_flush_settings, is_wizard_visually_present, open_settings, open_settings_with,
-    open_wizard_window, record_onboarding_stage, SettingsTracker, WizardRuntimeState,
+    open_wizard_window, record_onboarding_stage, SettingsTracker, WizardOrigin, WizardRuntimeState,
 };
 #[cfg(windows)]
 use crate::tray::TrayPinTarget;
@@ -53,6 +53,19 @@ pub(crate) fn finish_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
             ink.lock().flush_store();
         }
         drop(done);
+    });
+}
+
+/// 앱이 직접 요청한 종료에서는 OS 설정 워커가 끝날 때까지 이벤트 루프를 계속 돌린다.
+fn request_shutdown<R: Runtime>(app: &AppHandle<R>, restart: bool) {
+    static REQUESTED: std::sync::Once = std::sync::Once::new();
+    REQUESTED.call_once(|| {
+        finish_shutdown(app, restart);
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::setup::drain_autostart(&handle);
+            if restart { handle.request_restart(); } else { handle.exit(0); }
+        });
     });
 }
 
@@ -166,7 +179,7 @@ pub async fn run<R: Runtime>(
         "settings.open" | "snipaste.howto" => open_settings(&app),
         "wizard.open" | "firstRun.open" => {
             let step = id.unwrap_or(0).min(5) as u8;
-            open_wizard_window(&app, step, true);
+            open_wizard_window(&app, step, WizardOrigin::User);
         }
         "wizard.rendered" => {
             let h_release = app.clone();
@@ -175,10 +188,16 @@ pub async fn run<R: Runtime>(
                     gate.release(&h_release);
                 }
             });
-            if let Some((session_gen, elapsed_ms)) = app
-                .try_state::<WizardRuntimeState>()
-                .and_then(|rt| rt.mark_rendered())
-            {
+            let rendered = {
+                let ink = app.state::<Ink>();
+                let mut svc = ink.lock();
+                let rendered = app.state::<WizardRuntimeState>().mark_rendered();
+                if rendered.is_some() {
+                    svc.wizard_rendered();
+                }
+                rendered
+            };
+            if let Some((session_gen, elapsed_ms)) = rendered {
                 log::info!("wizard_ack stage=rendered elapsed_ms={elapsed_ms}");
                 record_onboarding_stage(&app, "rendered");
                 let handle = app.clone();
@@ -205,29 +224,25 @@ pub async fn run<R: Runtime>(
         }
         "wizard.step" => {
             if let Some(step) = id {
-                let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
-                if !is_replay {
-                    let handle = app.clone();
-                    app.run_on_main_thread(move || {
-                        if let Some(ink) = handle.try_state::<Ink>() {
-                            ink.lock().set_wizard_step(step.min(5) as u8);
-                        }
-                        if let Some((true, seen_elapsed)) = handle
-                            .try_state::<WizardRuntimeState>()
-                            .map(|rt| rt.mark_interacted())
-                        {
-                            log::info!("wizard_ack stage=seen elapsed_ms={seen_elapsed}");
-                            record_onboarding_stage(&handle, "seen");
-                        }
-                    })
-                    .map_err(|e| e.to_string())?;
-                }
+                let handle = app.clone();
+                app.run_on_main_thread(move || {
+                    let rt = handle.state::<WizardRuntimeState>();
+                    if rt.is_replay() {
+                        return;
+                    }
+                    handle.state::<Ink>().lock().set_wizard_step(step.min(5) as u8);
+                    if let (true, seen_elapsed) = rt.mark_interacted() {
+                        log::info!("wizard_ack stage=seen elapsed_ms={seen_elapsed}");
+                        record_onboarding_stage(&handle, "seen");
+                    }
+                })
+                .map_err(|e| e.to_string())?;
             }
         }
         "wizard.complete" => {
-            let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
             let handle = app.clone();
             app.run_on_main_thread(move || {
+                let is_replay = handle.state::<WizardRuntimeState>().is_replay();
                 if let Some(ink) = handle.try_state::<Ink>() {
                     let mut svc = ink.lock();
                     svc.end_shortcut_capture();
@@ -259,9 +274,9 @@ pub async fn run<R: Runtime>(
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
                 tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).onboarding_gen = None;
             }
-            let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
+                let is_replay = handle.state::<WizardRuntimeState>().is_replay();
                 if let Some(ink) = handle.try_state::<Ink>() {
                     let mut svc = ink.lock();
                     svc.end_shortcut_capture();
@@ -289,9 +304,9 @@ pub async fn run<R: Runtime>(
             });
         }
         "wizard.openSettings" => {
-            let is_replay = app.try_state::<WizardRuntimeState>().is_some_and(|rt| rt.is_replay());
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
+                let is_replay = handle.state::<WizardRuntimeState>().is_replay();
                 if let Some(ink) = handle.try_state::<Ink>() {
                     let mut svc = ink.lock();
                     svc.end_shortcut_capture();
@@ -329,8 +344,7 @@ pub async fn run<R: Runtime>(
                 if let Some(ink) = handle.try_state::<Ink>() {
                     ink.lock().mark_wizard_resume_once(step);
                 }
-                finish_shutdown(&handle, true);
-                handle.request_restart();
+                request_shutdown(&handle, true);
             })
             .map_err(|e| e.to_string())?;
         }
@@ -550,8 +564,7 @@ pub async fn run<R: Runtime>(
         }
         "app.quit" => {
             on_main_thread(&app, |h| {
-                finish_shutdown(h, false);
-                h.exit(0);
+                request_shutdown(h, false);
             }).await?;
         }
         "undo" => {
@@ -562,7 +575,7 @@ pub async fn run<R: Runtime>(
                     let mut s = ink.lock();
                     let before = RuntimeSettingsSnapshot::capture(&s);
                     let r = s.undo();
-                    let after = RuntimeSettingsSnapshot::capture(&s);
+                    let after = before.after_edit(&h, &s, r.ok, false);
                     (before, r, after)
                 };
                 if r.ok {
@@ -815,8 +828,7 @@ pub async fn run<R: Runtime>(
             }
         }
         ACTION_RELAUNCH => on_main_thread(&app, |h| {
-            finish_shutdown(h, true);
-            h.request_restart();
+            request_shutdown(h, true);
         }).await?,
         other => {
             hide(POPOVER);

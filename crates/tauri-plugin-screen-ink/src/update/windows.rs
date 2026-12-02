@@ -365,7 +365,7 @@ pub(super) fn verify_ready_before_apply(
 
 /// 적용 직전 재검사 → 백업 → `update.inflight` 기록 → SHA-256 재확인 → NSIS 무인 설치 실행 + 성공 시 핀 해제/종료 · 실패 시 롤백.
 pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, path: Option<PathBuf>) -> ApplyOutcome {
-    let Some(path) = path.filter(|p| p.is_file()) else {
+    let Some(path) = path else {
         return ApplyOutcome::Failed {
             message: "검증된 설치 파일이 없어요. 다시 받아 주세요.".into(),
             retry: RetryAction::Redownload,
@@ -382,18 +382,8 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
 
     match &offered.source {
         OfferSource::PortableZip { sha256, .. } => {
-            if let Err(e) = apply_nsis::sha256_file(&path).and_then(|got| {
-                if got.eq_ignore_ascii_case(sha256) {
-                    Ok(())
-                } else {
-                    Err("설치 파일 해시가 검증 이후 바뀌었어요".into())
-                }
-            }) {
-                let _ = std::fs::remove_file(&path);
-                return ApplyOutcome::Failed {
-                    message: e,
-                    retry: RetryAction::Redownload,
-                };
+            if let Err(outcome) = verify_staged_hash(&path, sha256, apply_nsis::sha256_file(&path)) {
+                return outcome;
             }
             if crate::reveal_path(&path) {
                 island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.portableSaved")));
@@ -433,18 +423,8 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
             };
 
             // 최종 SHA-256 검증을 단축키 해제 전에 먼저 수행한다.
-            if let Err(e) = apply_nsis::sha256_file(&path).and_then(|got| {
-                if got.eq_ignore_ascii_case(sha256) {
-                    Ok(())
-                } else {
-                    Err("설치 파일 해시가 검증 이후 바뀌었어요".into())
-                }
-            }) {
-                let _ = std::fs::remove_file(&path);
-                return ApplyOutcome::Failed {
-                    message: e,
-                    retry: RetryAction::Redownload,
-                };
+            if let Err(outcome) = verify_staged_hash(&path, sha256, apply_nsis::sha256_file(&path)) {
+                return outcome;
             }
 
             if let Some(ink) = app.try_state::<crate::Ink>() {
@@ -484,18 +464,24 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                     let _ = write_inflight(app, prev.as_ref());
                     app.state::<Ink>().lock().restore_hotkeys();
                     island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
-                    let integrity_or_missing = !path.is_file() || e.contains("해시") || e.contains("없어");
-                    if integrity_or_missing {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                    ApplyOutcome::Failed {
-                        message: e,
-                        retry: if integrity_or_missing { RetryAction::Redownload } else { RetryAction::Reapply },
-                    }
+                    launch_failure(&path, e)
                 }
             }
         }
     }
+}
+
+fn launch_failure(path: &std::path::Path, error: apply_nsis::LaunchNsisError) -> ApplyOutcome {
+    use apply_nsis::LaunchNsisError;
+    let retry = match error {
+        LaunchNsisError::Missing => RetryAction::Redownload,
+        LaunchNsisError::IntegrityMismatch => {
+            discard_changed_file(path);
+            RetryAction::Redownload
+        }
+        LaunchNsisError::Read(_) | LaunchNsisError::Launch(_) => RetryAction::Reapply,
+    };
+    ApplyOutcome::Failed { message: error.to_string(), retry }
 }
 
 #[cfg(test)]
@@ -505,6 +491,21 @@ mod tests {
         reduce, CheckTrigger, ClockAndDate, ClockSample, Effect, Event, GatePresentation, GateSnapshot, Offer, PlatformKind, PopupState,
         SchedulerConfig, SchedulerCore, SuppressionPolicy,
     };
+
+    #[test]
+    fn launch_nsis_무결성_불일치시_파일삭제와_재다운로드로_분기한다() {
+        let path = std::env::temp_dir().join(format!("shookshok-launch-test-{}.tmp", std::process::id()));
+        std::fs::write(&path, b"test fixture").unwrap();
+        let busy = apply_nsis::LaunchNsisError::Launch(std::io::ErrorKind::PermissionDenied.into());
+        assert!(matches!(launch_failure(&path, busy), ApplyOutcome::Failed { retry: RetryAction::Reapply, .. }));
+        assert!(path.is_file());
+        // 첫 시도는 내용 불일치, 다음 시도는 파일 없음이다.
+        for _ in 0..2 {
+            let error = apply_nsis::launch_nsis_update(&path, &"0".repeat(64)).unwrap_err();
+            assert!(matches!(launch_failure(&path, error), ApplyOutcome::Failed { retry: RetryAction::Redownload, .. }));
+            assert!(!path.exists());
+        }
+    }
 
     fn dummy_offered(ver: &str, seq: u64) -> OfferedUpdate {
         OfferedUpdate {

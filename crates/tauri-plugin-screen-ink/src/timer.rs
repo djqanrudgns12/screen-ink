@@ -33,12 +33,13 @@ pub struct TimerEntry {
 #[derive(Default)]
 struct TimerStoreInner {
     next_id: u64,
+    closed_through_id: u64,
     focus_seq: u64,
     opening: bool,
     audio_owner: Option<String>,
     last_end_sound_at: Option<Instant>,
     entries: HashMap<String, TimerEntry>,
-    ready_before_register: HashSet<String>,
+    ready_labels: HashSet<String>,
 }
 
 /// 열린 타이머 창 상태 및 오디오 소유권 저장소.
@@ -68,14 +69,26 @@ impl TimerStore {
         self.lock().opening = false;
     }
 
-    fn cancel_pending_open(&self, label: &str) {
-        self.lock().ready_before_register.remove(label);
+    // ID는 창 생성을 요청할 때 발급한다. 아직 등록되지 않은 창도 닫기 세대에 포함한다.
+    fn begin_force_close(&self) {
+        let mut g = self.lock();
+        g.closed_through_id = g.next_id;
+    }
+
+    fn was_force_closed(&self, label: &str) -> bool {
+        label.strip_prefix(PREFIX)
+            .and_then(|suffix| suffix.parse::<u64>().ok())
+            .is_some_and(|id| id <= self.lock().closed_through_id)
+    }
+
+    fn is_ready(&self, label: &str) -> bool {
+        self.lock().ready_labels.contains(label)
     }
 
     /// `finish_timer_open_on_main`에서 위치·크롬 반영 후 호출. `timer_ready`가 먼저 도착했으면 `true`를 반환한다.
     fn register(&self, mut item: TimerEntry) -> bool {
         let mut g = self.lock();
-        let ready_early = g.ready_before_register.remove(&item.label);
+        let ready_early = g.ready_labels.contains(&item.label);
         g.focus_seq += 1;
         let seq = g.focus_seq;
         item.last_focus_seq = seq;
@@ -94,6 +107,7 @@ impl TimerStore {
             g.audio_owner = Some(label.to_string());
         }
         let owner = g.audio_owner.clone();
+        g.ready_labels.insert(label.to_string());
         if let Some(e) = g.entries.get_mut(label) {
             e.effective_exclude = effective;
             e.native_wid = wid;
@@ -101,7 +115,6 @@ impl TimerStore {
             e.shown = true;
             (show_now, owner)
         } else {
-            g.ready_before_register.insert(label.to_string());
             (false, owner)
         }
     }
@@ -130,7 +143,7 @@ impl TimerStore {
 
     fn remove(&self, label: &str) -> Option<String> {
         let mut g = self.lock();
-        g.ready_before_register.remove(label);
+        g.ready_labels.remove(label);
         g.entries.remove(label);
         if g.audio_owner.as_deref() == Some(label) {
             g.audio_owner = g
@@ -277,9 +290,9 @@ fn platform_name() -> &'static str {
 }
 
 fn emit_to_all_timers<R: Runtime, S: Serialize + Clone>(app: &AppHandle<R>, event: &str, payload: S) {
-    for (label, w) in app.webview_windows() {
+    for label in app.webview_windows().keys() {
         if label.starts_with(PREFIX) {
-            let _ = w.emit(event, payload.clone());
+            let _ = app.emit_to(label, event, payload.clone());
         }
     }
 }
@@ -504,6 +517,11 @@ fn finish_timer_open_on_main<R: Runtime>(
     let _ = phys_origin;
     match built {
         Ok(w) => {
+            if store.was_force_closed(&label) {
+                store.remove(&label);
+                let _ = w.destroy();
+                return;
+            }
             #[cfg(windows)]
             if let Some((px, py)) = phys_origin {
                 let _ = w.set_position(tauri::PhysicalPosition::new(px, py));
@@ -563,7 +581,7 @@ fn finish_timer_open_on_main<R: Runtime>(
                     tokio::time::sleep(Duration::from_millis(SHOW_FALLBACK_MS)).await;
                     let h = app_fb.clone();
                     let _ = app_fb.run_on_main_thread(move || {
-                        if store_fb.claim_fallback_show(&lbl_fb) {
+                        if !store_fb.was_force_closed(&lbl_fb) && store_fb.claim_fallback_show(&lbl_fb) {
                             if let Some(w_fb) = h.get_webview_window(&lbl_fb) {
                                 let _ = w_fb.show();
                                 let _ = w_fb.set_focus();
@@ -574,7 +592,7 @@ fn finish_timer_open_on_main<R: Runtime>(
             }
         }
         Err(e) => {
-            store.cancel_pending_open(&label);
+            store.remove(&label);
             log::warn!("timer window open failed: {e}");
         }
     }
@@ -665,6 +683,20 @@ pub fn open_new<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.run_on_main_thread(move || open_new_on_main(&h, "new"));
 }
 
+fn force_close_on_main<R: Runtime>(app: &AppHandle<R>, store: &TimerStore) {
+    store.begin_force_close();
+    for (label, window) in app.webview_windows() {
+        if !label.starts_with(PREFIX) {
+            continue;
+        }
+        if store.is_ready(&label) {
+            let _ = app.emit_to(&label, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": null, "force": true }));
+        } else {
+            let _ = window.destroy();
+        }
+    }
+}
+
 /// 열린 모든 타이머 창에 일괄 닫기 요청 이벤트를 보낸다(활성 창이 있으면 확인 후 일괄 종료, 없으면 즉시 종료).
 pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
     let h = app.clone();
@@ -688,7 +720,7 @@ pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
             }
             let _ = h.emit_to(&active_lbl, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": active_lbl, "force": false }));
         } else {
-            emit_to_all_timers(&h, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": serde_json::Value::Null, "force": true }));
+            force_close_on_main(&h, &store);
         }
     });
 }
@@ -728,6 +760,10 @@ pub async fn timer_ready<R: Runtime>(
         let Some(w) = h.get_webview_window(&lbl_c) else {
             return Err("timer window gone".to_string());
         };
+        if store_c.was_force_closed(&lbl_c) {
+            let _ = w.destroy();
+            return Err("timer window closed".into());
+        }
         let default_exclude = default_exclude_setting(h);
         let (requested, is_registered) = {
             let g = store_c.lock();
@@ -844,7 +880,7 @@ pub fn timer_set_active<R: Runtime>(
 #[tauri::command]
 pub async fn timer_force_close_all<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     crate::on_main_thread(&app, |h| {
-        emit_to_all_timers(h, EVT_CLOSE_ALL, serde_json::json!({ "promptOwner": serde_json::Value::Null, "force": true }));
+        force_close_on_main(h, &h.state::<TimerStore>());
     })
     .await
 }
@@ -863,6 +899,27 @@ mod tests {
             has_active_session: false,
             shown: false,
         }
+    }
+
+    #[test]
+    fn 타이머_초기화전_강제_일괄닫기_세대_정합() {
+        let store = TimerStore::default();
+        let id = store.try_begin_open().unwrap();
+        let label = format!("{PREFIX}{id}");
+        store.register(entry(&label, 100, false));
+        store.finish_open();
+        assert!(store.claim_fallback_show(&label));
+        assert!(!store.is_ready(&label));
+        let pending = format!("{PREFIX}{}", store.try_begin_open().unwrap());
+        store.begin_force_close();
+        assert!(store.was_force_closed(&label));
+        assert!(store.was_force_closed(&pending));
+        store.finish_open();
+        let next = format!("{PREFIX}{}", store.try_begin_open().unwrap());
+        assert!(!store.was_force_closed(&next));
+        store.register(entry(&next, 101, false));
+        store.on_ready_arrived(&next, true, Some(101));
+        assert!(store.is_ready(&next));
     }
 
     #[test]

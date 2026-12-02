@@ -2,7 +2,8 @@
 
 - **앱 이름**: 슉쇽 (영문: ShookShok)
 - **패키지 식별자**: `com.ssamuniverse.shookshok`
-- **게시자**: 찰떡쌤
+- **게시자**: 찰떡쌤 (Microsoft Store 게시자 계정)
+- **개발자**: 찰떡쌤 · 스파크쌤
 - **시행일**: 2026-12-01
 - **저장소·문의처**: `https://github.com/djqanrudgns12/screen-ink/issues`
 

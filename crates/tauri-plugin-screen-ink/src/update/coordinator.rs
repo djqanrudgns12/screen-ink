@@ -397,7 +397,7 @@ fn run_loop<R: Runtime>(app: AppHandle<R>, probe: Arc<dyn PresentationProbe>, ib
             .unwrap_or(0);
         let release_seq = s.get("update.lastReleaseSeq").and_then(|v| v.as_u64()).unwrap_or(0);
         (
-            s.bool("update.auto"),
+            !service.runtime_effects_held() && s.bool("update.auto"),
             s.str("update.snooze").trim().to_string(),
             last_check,
             release_seq,

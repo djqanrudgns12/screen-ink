@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import { isF1SharedDrawSlot, slotLabel } from '../models/shortcutLabels.js';
   import { Tabs } from 'bits-ui';
   import { SHORTCUT_GROUPS } from '@screen-ink/client';
@@ -14,6 +15,7 @@
   import { getFKeyGuidance } from '../models/fkeyVerify.js';
   import { formatConflictBanner, getShortcutRowDisplay } from '../models/shortcutDisplay.js';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
+  import { fireAndLog, formatErrorMessage, logUiError, safeCall } from '../models/safeCall.js';
   import { exportShortcutSheetPdf } from '../pdf/download.js';
 
   const GROUP_I18N_KEYS = {
@@ -56,16 +58,21 @@
   let lastFingerprint = $state('');
   let shakingId = $state(null);
   let feedbackById = $state({});
+  let actionError = $state('');
   let exportingPdf = $state(false);
+  let committing = false;
   let scrolled = $state(false);
 
   $effect(() => {
     let alive = true;
-    client.getState().then((s) => {
-      if (!alive) return;
-      state = s;
-      syncLang(s);
-    });
+    client
+      .getState()
+      .then((s) => {
+        if (!alive) return;
+        state = s;
+        syncLang(s);
+      })
+      .catch((err) => logUiError(client, 'shortcuts.getState', err));
     const off = client.subscribe((e) => {
       if (e.type === 'state') {
         state = e.state;
@@ -80,12 +87,22 @@
 
   $effect(() => {
     const fp = state?.keyboard?.fingerprint ?? '';
-    if (fp && fp !== lastFingerprint) {
-      if (lastFingerprint) {
-        fkeyDismissed = false;
-        fkeyCardSession = false;
+    untrack(() => {
+      if (fp && fp !== lastFingerprint) {
+        if (lastFingerprint) {
+          fkeyDismissed = false;
+          fkeyCardSession = false;
+        }
+        lastFingerprint = fp;
       }
-      lastFingerprint = fp;
+    });
+  });
+
+  $effect(() => {
+    if (readonly) {
+      untrack(() => {
+        if (recordingId !== null) recordingId = null;
+      });
     }
   });
 
@@ -98,7 +115,7 @@
   });
 
   function refreshKeyboardEnv() {
-    void client?.run?.('perm.refresh');
+    fireAndLog(client, 'shortcuts.permRefresh', () => client?.run?.('perm.refresh'));
   }
 
   function handleWindowVisibilityChange() {
@@ -107,7 +124,8 @@
     }
   }
 
-  let platform = $derived(state?.platform ?? 'windows');
+  let platform = $state('windows');
+  let readonly = $derived(Boolean(state?.readonly));
   let shortcuts = $derived(state?.shortcuts ?? []);
   let fkeyGuidance = $derived(getFKeyGuidance(state?.keyboard, platform, shortcuts));
   let showFkeyCard = $derived(
@@ -151,6 +169,7 @@
 
   async function handleExportPdf() {
     if (exportingPdf) return;
+    actionError = '';
     exportingPdf = true;
     try {
       await exportShortcutSheetPdf(client, {
@@ -160,12 +179,16 @@
         version: state?.version,
         fkeyStandardConfirmed: state?.keyboard?.fkeyStatus === 'standardConfirmed',
       });
+    } catch (err) {
+      logUiError(client, 'shortcuts.exportPdf', err);
+      actionError = formatErrorMessage(err, t('file.pdf.failed'));
     } finally {
       exportingPdf = false;
     }
   }
 
   function startRecording(id) {
+    if (readonly) return;
     fkeyCancelNonce += 1;
     if (recordingId === id) {
       recordingId = null;
@@ -185,24 +208,39 @@
   }
 
   async function commitCombo(id, combo) {
-    if (combo) {
-      await client.previewShortcut(id, combo);
-    }
-    const res = await client.setShortcut(id, combo);
-    if (res.ok) {
+    if (readonly || committing) return;
+    committing = true;
+    actionError = '';
+    try {
+      const res = await client.setShortcut(id, combo);
+      if (res?.ok) {
+        recordingId = null;
+        const next = { ...feedbackById };
+        delete next[id];
+        feedbackById = next;
+      } else {
+        feedbackById = {
+          ...feedbackById,
+          [id]: {
+            error: res?.reason || t('shortcuts.error.cannotRegister'),
+            suggestions: res?.suggestions || [],
+          },
+        };
+        triggerShake(id);
+      }
+    } catch (err) {
       recordingId = null;
-      const next = { ...feedbackById };
-      delete next[id];
-      feedbackById = next;
-    } else {
+      logUiError(client, 'shortcuts.setShortcut', err);
       feedbackById = {
         ...feedbackById,
         [id]: {
-          error: res.reason || t('shortcuts.error.cannotRegister'),
-          suggestions: res.suggestions || [],
+          error: formatErrorMessage(err, t('error.ui.requestFailed')),
+          suggestions: [],
         },
       };
       triggerShake(id);
+    } finally {
+      committing = false;
     }
   }
 
@@ -217,25 +255,33 @@
     }
 
     if (isClearOnly(e)) {
-      commitCombo(recordingId, '');
+      void commitCombo(recordingId, '');
       return;
     }
 
     const combo = eventToCombo(e, platform);
     if (!combo) return;
-    commitCombo(recordingId, combo);
+    void commitCombo(recordingId, combo);
   }
 
   function focusFirstConflict() {
+    if (readonly) return;
     scopeTab = 'global';
     const first = globalRows.find((r) => r.status === 'conflict');
     if (first) startRecording(first.id);
   }
 
   async function resetGroup(groupId) {
+    if (readonly) return;
     recordingId = null;
+    actionError = '';
     feedbackById = {};
-    await client.resetShortcutGroup(groupId);
+    await safeCall(client, 'shortcuts.resetGroup', () => client.resetShortcutGroup(groupId), {
+      fallbackMessage: t('error.ui.requestFailed'),
+      onError: (_err, msg) => {
+        actionError = msg;
+      },
+    });
   }
 </script>
 
@@ -288,15 +334,27 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+    {#if actionError}
+      <Banner
+        kind="problem"
+        message={actionError}
+        secondaryLabel={t('settings.close')}
+        onSecondary={() => (actionError = '')}
+      />
+    {/if}
     {#if scopeTab === 'global' && conflictHeadline}
       <Banner
         kind="conflict"
         lead={conflictHeadline.lead}
         message={conflictHeadline.message}
-        primaryLabel={conflicts.app ? t('shortcuts.conflict.howto') : t('shortcuts.conflict.change')}
-        onPrimary={() => (conflicts.app ? client.run('snipaste.howto') : focusFirstConflict())}
-        secondaryLabel={conflicts.app ? t('shortcuts.conflict.change') : ''}
-        onSecondary={conflicts.app ? focusFirstConflict : undefined}
+        primaryLabel={conflicts.app ? t('shortcuts.conflict.howto') : readonly ? '' : t('shortcuts.conflict.change')}
+        onPrimary={conflicts.app
+          ? () => fireAndLog(client, 'shortcuts.conflictHowto', () => client.run('snipaste.howto'))
+          : readonly
+            ? undefined
+            : focusFirstConflict}
+        secondaryLabel={conflicts.app && !readonly ? t('shortcuts.conflict.change') : ''}
+        onSecondary={conflicts.app && !readonly ? focusFirstConflict : undefined}
       />
     {/if}
 
@@ -306,6 +364,7 @@
         keyboard={state?.keyboard}
         {shortcuts}
         {platform}
+        {readonly}
         dismissible={true}
         delegateCapture={Boolean(onTestingChange)}
         cancelNonce={fkeyCancelNonce}
@@ -327,7 +386,7 @@
     {/if}
 
     {#if scopeTab === 'global'}
-      <ShortcutPresetPicker {client} {shortcuts} {platform} slotLabel={rowLabel} />
+      <ShortcutPresetPicker {client} {shortcuts} {platform} {readonly} slotLabel={rowLabel} />
     {/if}
 
     {#each visibleGroups as group (group.id)}
@@ -355,6 +414,7 @@
             <button
               type="button"
               class="ink-group-reset-btn ink-focus"
+              disabled={readonly}
               onclick={() => resetGroup(group.id)}
             >
               {t('shortcuts.action.resetGroup')}
@@ -376,16 +436,16 @@
                   later={Boolean(row.later)}
                   recording={isRec}
                   shaking={shakingId === row.id}
-                  clickable={true}
+                  clickable={!readonly}
                   status={disp.dotStatus}
                   sub={isRec ? t('shortcuts.recording.hint') : disp.sub}
                   hoverSub={disp.hoverSub}
                   note={disp.note || (isF1SharedDrawSlot(row.id) ? t('shortcuts.sharedF1Draw') : undefined)}
                   error={disp.error}
                   warning={disp.warning}
-                  suggestions={disp.suggestions}
-                  onSelectSuggestion={(combo) => commitCombo(row.id, combo)}
-                  onclick={() => startRecording(row.id)}
+                  suggestions={readonly ? [] : disp.suggestions}
+                  onSelectSuggestion={readonly ? undefined : (combo) => commitCombo(row.id, combo)}
+                  onclick={readonly ? undefined : () => startRecording(row.id)}
                 >
                   {#if row.combo}
                     <Keycap
@@ -482,8 +542,13 @@
     cursor: pointer;
   }
 
-  .ink-group-reset-btn:hover {
+  .ink-group-reset-btn:hover:not(:disabled) {
     background: var(--ink-accent-soft);
+  }
+
+  .ink-group-reset-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   :global(.ink-scope-tabs) {

@@ -1,7 +1,9 @@
 <script>
+  import { onDestroy, untrack } from 'svelte';
   import Icon from '../icons/Icon.svelte';
   import FontPicker from './FontPicker.svelte';
   import { t } from '../i18n/index.svelte.js';
+  import { fireAndLog, logUiError } from '../models/safeCall.js';
   import {
     DEFAULT_FONT_FAMILY,
     DEFAULT_FONT_WEIGHT,
@@ -114,7 +116,13 @@
   let localRecentFonts = $state([]);
   /** @type {string[]} */
   let fetchedSystemFonts = $state([]);
-  let systemFontsFetched = false;
+  let systemFontsInflight = false;
+  let systemFontsLoaded = false;
+  let lastFontClient = null;
+  let destroyed = false;
+  onDestroy(() => {
+    destroyed = true;
+  });
   /** @type {{ family: string, weight: number } | null} */
   let fontPreview = $state(null);
   let wheelAcc = 0;
@@ -139,19 +147,30 @@
   let sizeLabelText = $derived(formatSizeValue(size, spec));
 
   $effect(() => {
-    if (!isText && fontOpen) {
-      fontOpen = false;
-      fontPreview = null;
-      onFontOpenChange?.(false);
+    if (!isText) {
+      untrack(() => {
+        if (fontOpen) {
+          fontOpen = false;
+          fontPreview = null;
+          onFontOpenChange?.(false);
+        }
+      });
     }
   });
 
   // 글자 도구일 때 client가 있으면 설정 annotate.font + 이 컴퓨터 글꼴(systemFonts) 1회 로드(이름은 로그에 남기지 않음)
   $effect(() => {
-    if (!isText || !client) return;
+    const reqClient = client;
+    if (reqClient !== lastFontClient) {
+      lastFontClient = reqClient;
+      systemFontsLoaded = false;
+      systemFontsInflight = false;
+      fetchedSystemFonts = [];
+    }
+    if (!isText || !reqClient) return;
     let alive = true;
-    if (font === undefined && typeof client.getState === 'function') {
-      Promise.resolve(client.getState())
+    if (font === undefined && typeof reqClient.getState === 'function') {
+      Promise.resolve(reqClient.getState())
         .then((s) => {
           if (!alive) return;
           const parsed = parseFontSetting(s?.settings?.['annotate.font']);
@@ -159,15 +178,25 @@
           localWeight = parsed.weight;
           localRecentFonts = parsed.recent;
         })
-        .catch(() => {});
+        .catch((err) => logUiError(reqClient, 'colorWidthPanel.getState', err));
     }
-    if (systemFonts === undefined && !systemFontsFetched && typeof client.systemFonts === 'function') {
-      systemFontsFetched = true;
-      Promise.resolve(client.systemFonts())
+    if (systemFonts === undefined && !systemFontsLoaded && !systemFontsInflight && typeof reqClient.systemFonts === 'function') {
+      systemFontsInflight = true;
+      Promise.resolve(reqClient.systemFonts())
         .then((list) => {
-          if (alive && Array.isArray(list)) fetchedSystemFonts = list;
+          if (!destroyed && reqClient === client && Array.isArray(list)) {
+            fetchedSystemFonts = list;
+            systemFontsLoaded = true;
+          }
         })
-        .catch(() => {});
+        .catch((err) => {
+          logUiError(reqClient, 'colorWidthPanel.systemFonts', err);
+        })
+        .finally(() => {
+          if (reqClient === client) {
+            systemFontsInflight = false;
+          }
+        });
     }
     return () => {
       alive = false;
@@ -195,7 +224,7 @@
       onFont(family, normW);
     } else if (typeof client?.updateSetting === 'function') {
       const serialized = serializeFontSetting({ family, weight: normW, recent: localRecentFonts });
-      Promise.resolve(client.updateSetting('annotate.font', serialized)).catch(() => {});
+      fireAndLog(client, 'colorWidthPanel.updateFont', () => client.updateSetting('annotate.font', serialized));
     }
     setFontOpen(false);
   }

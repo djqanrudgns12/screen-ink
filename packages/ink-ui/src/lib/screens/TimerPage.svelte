@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -7,7 +9,8 @@
   import Switch from '../components/Switch.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
-  import { resolveTheme } from '../models/theme.js';
+  import { resolveTheme, watchSystemTheme } from '../models/theme.js';
+  import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
   import { TIMER_FACE_PREVIEWS } from '../models/timerAssets.js';
   import { TIMER_FONT_CATALOG, localizedFontLabel } from '../models/timer/fontMetrics.js';
   import {
@@ -39,25 +42,65 @@
   let settings = $state(/** @type {Record<string, any>} */ ({}));
   let platform = $state('windows');
   let readonly = $state(false);
+  let actionError = $state('');
   let customSeconds = $state(300);
   let syncedCustomOnce = $state(false);
+  let systemDark = $state(typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
+
+  $effect(() => {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      systemDark = Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches);
+    }
+    return watchSystemTheme((dark) => {
+      systemDark = dark;
+    });
+  });
+
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'timer',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+    onRollback: (path, restored) => {
+      if (path === 'timer.defaultDurationSec') {
+        customSeconds = Number(restored['timer.defaultDurationSec'] ?? 300);
+      }
+    },
+  });
+
+  onDestroy(() => settingUpdater.dispose());
 
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      settings = s.settings ?? {};
-      platform = s.platform ?? 'windows';
-      readonly = Boolean(s.readonly);
-      if (!syncedCustomOnce) {
-        customSeconds = Number(settings['timer.defaultDurationSec'] ?? 300);
-        syncedCustomOnce = true;
-      }
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        settingUpdater.markSynced();
+        settings = s.settings ?? {};
+        platform = s.platform ?? 'windows';
+        readonly = Boolean(s.readonly);
+        if (!syncedCustomOnce) {
+          customSeconds = Number(settings['timer.defaultDurationSec'] ?? 300);
+          syncedCustomOnce = true;
+        }
+      })
+      .catch((err) => logUiError(c, 'timer.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         platform = e.state.platform ?? platform;
         readonly = Boolean(e.state.readonly);
@@ -73,9 +116,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    void settingUpdater.set(path, value);
   }
 
   let defaultFace = $derived(String(settings['timer.defaultFace'] ?? 'aperture'));
@@ -98,11 +139,7 @@
   let swissStepMode = $derived(Boolean(settings['timer.swissStepMode'] ?? false));
   let excludeFromCapture = $derived(Boolean(settings['timer.excludeFromCapture'] ?? false));
 
-  let isDarkTheme = $derived.by(() => {
-    const mode = settings['general.theme'] ?? 'system';
-    const sysDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    return resolveTheme(mode, Boolean(sysDark)) === 'dark';
-  });
+  let isDarkTheme = $derived(resolveTheme(settings['general.theme'] ?? 'system', systemDark) === 'dark');
 
   let excludeSub = $derived(
     platform === 'macos'
@@ -134,7 +171,7 @@
       <button
         type="button"
         class="ink-btn is-primary ink-focus"
-        onclick={() => client.run('timer.open')}
+        onclick={() => fireAndLog(client, 'timer.open', () => client.run('timer.open'))}
       >
         <Icon name="timer" size={14} />
         <span>{t('page.timer.openPreviewBtn')}</span>
@@ -144,6 +181,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="clock" title={t('page.timer.section.face')} />
   <Group>
     <Row
@@ -195,6 +240,7 @@
         <Segmented
           label={t('page.timer.defaultDurationAria')}
           value={defaultDurationSec}
+          disabled={readonly}
           options={DURATION_PRESETS.map((p) => ({ value: p.sec, label: t(p.key) }))}
           onChange={(v) => {
             const sec = Number(v);
@@ -255,6 +301,7 @@
       <Segmented
         label={t('timer.settings.font')}
         value={fontId}
+        disabled={readonly}
         options={TIMER_FONTS.map((f) => ({ value: f.id, label: localizedFontLabel(f, t) }))}
         onChange={(v) => setSetting('timer.fontId', String(v))}
       />
@@ -298,6 +345,7 @@
       <Segmented
         label={t('timer.settings.noteAlign')}
         value={noteAlign}
+        disabled={readonly}
         options={[
           { value: 'auto', label: t('timer.settings.alignAuto') },
           { value: 'center', label: t('timer.settings.alignCenter') },
@@ -311,6 +359,7 @@
       <Segmented
         label={t('timer.settings.layoutFocus')}
         value={layoutFocus}
+        disabled={readonly}
         options={[
           { value: 'balanced', label: t('timer.settings.focusBalanced') },
           { value: 'note', label: t('timer.settings.focusNote') },

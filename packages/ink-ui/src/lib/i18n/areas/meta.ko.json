@@ -195,7 +195,6 @@
   "meta.setting.timer.excludeFromCapture": "캡처·녹화 제외",
   "meta.setting.zoom.crispText": "텍스트 선명도 보정",
   "meta.setting.zoom.cursorStyle": "커서 모양",
-  "meta.setting.zoom.follow": "커서 따라가기",
   "meta.setting.zoom.minimap": "위치 지도 보이기",
   "meta.setting.zoom.shareCompat": "화면 공유 호환 모드",
   "meta.setting.zoom.startScale": "처음 확대 크기",
@@ -205,8 +204,6 @@
   "meta.storage.msix": "스토어 앱",
   "meta.storage.portable": "무설치판",
   "meta.value.countItems": "{n}개",
-  "meta.value.zoomFollow.instantFull": "바로 이동",
-  "meta.value.zoomFollow.smoothFull": "가운데로 부드럽게",
   "meta.setting.capture.fixedWidth": "고정 영역 너비",
   "meta.setting.capture.fixedHeight": "고정 영역 높이"
 }

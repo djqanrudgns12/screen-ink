@@ -1,6 +1,7 @@
 // TauriInkClient — 실제 앱. 명령 이름은 tauri-plugin-screen-ink의 `plugin:screen-ink|…`와 1:1.
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { encodeAnnotatedCommit } from './index.js';
 import { primeDrawFrameListener, readDrawFrame } from './drawFrame.js';
 import { createEventHub } from './hub.js';
@@ -47,13 +48,21 @@ const VIEW_EVENTS = Object.freeze({
   timer: ['screen-ink://state', 'screen-ink://system-power', 'screen-ink://timer-audio-owner', 'screen-ink://timer-close-all'],
 });
 
+/** @template T
+ * @param {string} name
+ * @param {import('@tauri-apps/api/event').EventCallback<T>} handler
+ */
+export function listenOnCurrentWindow(name, handler) {
+  return listen(name, handler, { target: getCurrentWindow().label });
+}
+
 /**
  * @param {{ view?: string, _invoke?: typeof invoke, _listen?: typeof listen, _emitTo?: typeof emitTo }} [opts]
  * @returns {import('./index.js').InkClient}
  */
 export function createTauriClient(opts = {}) {
   const invokeFn = opts._invoke ?? invoke;
-  const listenFn = opts._listen ?? listen;
+  const listenFn = opts._listen ?? listenOnCurrentWindow;
   const emitToFn = opts._emitTo ?? emitTo;
   const callCmd = (name, args, options) => invokeFn(`plugin:screen-ink|${name}`, args, options);
   /** @type {ReturnType<typeof createEventHub> | null} */
@@ -212,6 +221,7 @@ export function createTauriClient(opts = {}) {
     exportDiagnostics: (opts) => callCmd('export_diagnostics', { includeShortcuts: opts?.includeShortcuts ?? true }),
     getUpdateState: () => callCmd('get_update_state'),
     timerReady: () => callCmd('timer_ready'),
+    whenEventsReady: () => ensureHub().ready,
     timerSetCaptureExclude: (exclude) => callCmd('timer_set_capture_exclude', { exclude: Boolean(exclude) }),
     timerOtherRects: () => callCmd('timer_other_rects'),
     timerClaimAudio: (kind) => callCmd('timer_claim_audio', { kind }),

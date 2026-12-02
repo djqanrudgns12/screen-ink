@@ -20,7 +20,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
-    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': true,
+    'zoom.startScale': 1.2, 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': true,
     'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
     'telemetry.enabled': true,
     'onboarding.state': 'pending', 'onboarding.attempts': 0,
@@ -440,7 +440,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.5',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.6',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -599,25 +599,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.8.5:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.6:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.8.5',
-    nextVersion: '1.8.5',
-    releaseDate: '2026-12-02',
+    currentVersion: '1.8.6',
+    nextVersion: '1.8.6',
+    releaseDate: '2026-12-03',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.5',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.6',
     notes: {
       highlights: [
-        '확대(Alt+2·⌥2) 화면 공유 호환과 커서 추적을 안정화했어요',
-        '처음 설치할 때 시작 마법사가 빠짐없이 열리고 업데이트 오탐을 막았어요',
+        '확대 중 빠르게 움직일 때 커서 모양이 늦게 따라오던 문제를 고쳤어요',
+        '시작 마법사가 다시 뜨거나 빠지던 문제와 자동 실행 동기화를 고쳤어요',
       ],
       changes: [
-        '캡처 고대비 십자 커서와 바깥 클릭 범위 확장을 적용했어요',
-        '확대 진입 시 커서 스피너와 숨김 섬·HUD 메모리 지연을 줄였어요',
-        '업데이트 텔레메트리 채널 기록과 캡처·UI 경합 조건을 바로잡았어요',
+        '핀 끌기 고착과 다른 창 신호를 잘못 받던 문제를 바로잡았어요',
+        '업데이트 파일 확인·통계 끄기·타이머 닫기를 더 안전하게 했어요',
+        '설정 창 오류 안내를 보강하고 공동 개발자 표기를 넣었어요',
       ],
     },
     progress: {
@@ -778,7 +778,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const zoomView = () => ({
     session: mode.session, monitorId: 0, monitorLabel: '모니터 1', scale: zoomScale, scaleLabel: scaleLabel(zoomScale),
     viewport: { x: (1 - 1 / zoomScale) / 2, y: (1 - 1 / zoomScale) / 2, w: 1 / zoomScale, h: 1 / zoomScale },
-    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'), renderPointer: false,
+    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'),
     showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
   });
   const zoomIsland = () => {

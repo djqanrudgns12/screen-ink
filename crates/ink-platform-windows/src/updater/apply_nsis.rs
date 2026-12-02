@@ -1,16 +1,20 @@
 //! 검증된 NSIS `.exe`를 실행 직전 해시 재확인(TOCTOU 방어) 후 분리 실행한다.
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("설치 파일 열기 실패: {e}"))?;
+    hash_file(path).map_err(|e| format!("설치 파일 읽기 실패: {e}"))
+}
+
+fn hash_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("설치 파일 읽기 실패: {e}"))?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -34,19 +38,41 @@ fn strip_unc_prefix(path: &Path) -> PathBuf {
     }
 }
 
-/// 검증된 NSIS 설치본의 해시를 실행 직전에 한 번 더 확인한 뒤 `/P /UPDATE /R` 모드로 실행한다.
-pub fn launch_nsis_update(staged_path: &Path, expected_sha256: &str) -> Result<(), String> {
-    if !staged_path.is_file() {
-        return Err("검증된 설치 파일을 찾을 수 없어요".into());
+#[derive(Debug)]
+pub enum LaunchNsisError {
+    Missing,
+    IntegrityMismatch,
+    Read(io::Error),
+    Launch(io::Error),
+}
+
+impl std::fmt::Display for LaunchNsisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => write!(f, "검증된 설치 파일을 찾을 수 없어요"),
+            Self::IntegrityMismatch => write!(f, "실행 직전 설치 파일 무결성이 바뀌어 중단했어요"),
+            Self::Read(e) => write!(f, "설치 파일 읽기 실패: {e}"),
+            Self::Launch(e) => write!(f, "설치 프로그램을 시작하지 못했어요: {e}"),
+        }
     }
-    let current_sha = sha256_file(staged_path)?;
+}
+
+/// 검증된 NSIS 설치본의 해시를 실행 직전에 한 번 더 확인한 뒤 `/P /UPDATE /R` 모드로 실행한다.
+pub fn launch_nsis_update(staged_path: &Path, expected_sha256: &str) -> Result<(), LaunchNsisError> {
+    let current_sha = hash_file(staged_path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => LaunchNsisError::Missing,
+        _ => LaunchNsisError::Read(e),
+    })?;
     if !current_sha.eq_ignore_ascii_case(expected_sha256) {
-        return Err("실행 직전 설치 파일 무결성이 바뀌어 중단했어요".into());
+        return Err(LaunchNsisError::IntegrityMismatch);
     }
     let clean_path = strip_unc_prefix(&staged_path.canonicalize().unwrap_or_else(|_| staged_path.to_path_buf()));
     Command::new(&clean_path)
         .args(["/P", "/UPDATE", "/R"])
         .spawn()
-        .map_err(|e| format!("설치 프로그램을 시작하지 못했어요: {e}"))?;
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => LaunchNsisError::Missing,
+            _ => LaunchNsisError::Launch(e),
+        })?;
     Ok(())
 }

@@ -134,7 +134,24 @@ function findMatchingBytes(bytes, needles) {
   return hits;
 }
 
-function readExecutableBytes(targetPath) {
+function checkStoreManifest(raw, entries) {
+  const manifests = entries.filter((e) => e.name.toLowerCase() === 'appxmanifest.xml');
+  if (manifests.length !== 1) throw new Error('AppxManifest.xml의 Identity를 확인할 단일 매니페스트가 필요합니다.');
+
+  // MakeAppx가 검증한 공용 템플릿에서 Package의 첫 자식인 Identity만 읽는다.
+  const xml = extractZipEntryBuffer(raw, manifests[0]).toString('utf8').replace(/<!--[\s\S]*?-->/g, '');
+  const identity = /^\s*(?:<\?xml\s[^?]*\?>\s*)?<Package(?:\s[^<>]*)?>\s*<Identity\s+([^<>]*?)\s*\/?>/.exec(xml);
+  const attrs = identity ? [...identity[1].matchAll(/(?:^|\s+)([\w:.-]+)\s*=\s*(["'])(.*?)\2/gs)] : [];
+  const names = attrs.filter(([, key]) => key === 'Name');
+  const source = fs.readFileSync(new URL('../crates/ink-domain/src/package.rs', import.meta.url), 'utf8');
+  const list = /pub const STORE_PACKAGE_PREFIXES:[^=]*=\s*&\[([^\]]*)\]/.exec(source);
+  const prefixes = [...(list?.[1] ?? '').matchAll(/"([A-Za-z0-9.-]+_)"/g)].map((m) => m[1].toLowerCase());
+  if (names.length !== 1 || !prefixes.includes(names[0][3].toLowerCase() + '_')) {
+    throw new Error('AppxManifest.xml의 Identity Name이 지원하는 Store 패키지와 일치하지 않습니다.');
+  }
+}
+
+function readExecutableBytes(targetPath, { verifyStoreManifest = false } = {}) {
   if (!fs.existsSync(targetPath)) {
     throw new Error(`바이너리를 찾을 수 없습니다: ${targetPath}`);
   }
@@ -158,6 +175,7 @@ function readExecutableBytes(targetPath) {
   const lower = targetPath.toLowerCase();
   if (lower.endsWith('.msix') || lower.endsWith('.zip')) {
     const entries = parseZipEntries(raw);
+    if (verifyStoreManifest && lower.endsWith('.msix')) checkStoreManifest(raw, entries);
     const exeEntry = entries.find((e) => /(?:^|\/)(?:screen-ink|shookshok)\.exe$/i.test(e.name));
     if (!exeEntry) {
       throw new Error(`MSIX/ZIP 안에서 앱 실행 파일(.exe)을 찾지 못했습니다: ${targetPath}`);
@@ -175,7 +193,7 @@ export function checkStorePe(targetPath) {
   if (!fs.existsSync(targetPath)) {
     throw new Error(`Store 바이너리를 찾을 수 없습니다: ${targetPath}`);
   }
-  const peBytes = readExecutableBytes(targetPath);
+  const peBytes = readExecutableBytes(targetPath, { verifyStoreManifest: true });
   if (peBytes.length < 2 || peBytes.readUInt16LE(0) !== 0x5a4d) {
     throw new Error(`유효한 Windows PE 파일(MZ 헤더)이 아닙니다: ${targetPath}`);
   }
