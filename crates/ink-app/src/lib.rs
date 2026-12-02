@@ -45,7 +45,7 @@ pub use service::{
 };
 pub use state::{
     CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind,
-    KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
+    IslandStage, KeptCompat, KeyboardState, OverlayMonitor, OverlaySession, PreviewResult, RowStatus, SetShortcutResult, ShortcutRow, UpdateResult,
 };
 pub use live_zoom::{ZoomHandoff, ZoomInput};
 pub use ports::{

@@ -1,6 +1,6 @@
 //! 실시간 확대(단계 5, Alt+2): 진입 → 틱(따라가기) → 휠·확대 안 키 → 끝. 캡처와 전환·시스템 사건·실패.
 
-use ink_app::{HotkeyOutcome, InkService, IslandKind, Magnifier, MagnifierFrame, SystemEvent, ZoomInput};
+use ink_app::{HotkeyOutcome, InkService, IslandKind, IslandStage, Magnifier, MagnifierFrame, SystemEvent, ZoomInput};
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::mode::Mode;
 use ink_domain::shortcuts::Platform;
@@ -520,6 +520,49 @@ fn 돋보기를_못_띄우면_문제_섬이고_모드와_키는_그대로() {
     sec.on_hotkey("zoom");
     assert_eq!(sec.mode(), Mode::Idle);
     assert_eq!(w3.magnifier.0.lock().unwrap().starts, 0);
+}
+
+#[test]
+fn c3_확대_준비_섬_실패_롤백과_성공_페이로드_일치() {
+    // 1. start_frame 실패 시 [Prepare(zoom) -> CancelPrepare(End) -> Commit(Problem)] 순으로 발행
+    let w = FakeWorld::new();
+    let mut s = service(&w);
+    w.magnifier.0.lock().unwrap().fail_start = Some("MagInitialize failed".into());
+    s.on_hotkey("zoom");
+    assert_eq!(s.mode(), Mode::Idle);
+    let seq: Vec<_> = w
+        .notifier
+        .0
+        .lock()
+        .unwrap()
+        .islands
+        .iter()
+        .map(|ev| (ev.kind, ev.stage, ev.variant.clone(), ev.monitor_id))
+        .collect();
+    assert_eq!(
+        seq,
+        vec![
+            (IslandKind::Mode, IslandStage::Prepare, Some("zoom".into()), Some(0)),
+            (IslandKind::End, IslandStage::CancelPrepare, None, None),
+            (IslandKind::Problem, IslandStage::Commit, None, None),
+        ]
+    );
+
+    // 2. start_frame 성공 시 Prepare와 Commit의 직렬화 JSON(stage는 serde(skip))과 필드 일치
+    let w_ok = FakeWorld::new();
+    let mut s_ok = service(&w_ok);
+    s_ok.on_hotkey("zoom");
+    let islands = w_ok.notifier.0.lock().unwrap().islands.clone();
+    assert_eq!(islands.len(), 2);
+    assert_eq!(islands[0].stage, IslandStage::Prepare);
+    assert_eq!(islands[1].stage, IslandStage::Commit);
+    assert_eq!(islands[0].monitor_id, Some(0));
+    assert_eq!(islands[0].monitor_id, islands[1].monitor_id);
+    assert_eq!(
+        serde_json::to_value(&islands[0]).unwrap(),
+        serde_json::to_value(&islands[1]).unwrap(),
+        "Prepare와 Commit의 프런트엔드 JSON 페이로드는 완전히 같아야 한다"
+    );
 }
 
 #[test]

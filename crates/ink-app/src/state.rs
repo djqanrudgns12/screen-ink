@@ -286,11 +286,23 @@ pub struct CaptureView {
     pub gesture: Option<CaptureGestureContext>,
 }
 
+/// 섬 이벤트의 호스트 표시 단계(내부 제어 전용 — 프런트엔드 JSON 계약 불변).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IslandStage {
+    #[default]
+    Commit,
+    Prepare,
+    CancelPrepare,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct IslandEvent {
     /// 캡처 모드 섬을 처음 보일 때 피할 물리 사각형.
     #[serde(skip)]
     pub avoid_rect: Option<ink_domain::geometry::PhysRect>,
+    /// 호스트가 네이티브 창을 표시하기 전에 UI만 미리 준비할지 여부.
+    #[serde(skip)]
+    pub stage: IslandStage,
     pub kind: IslandKind,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,6 +369,7 @@ impl IslandEvent {
     pub fn new(kind: IslandKind, text: impl Into<String>) -> Self {
         Self {
             avoid_rect: None,
+            stage: IslandStage::Commit,
             kind,
             text: text.into(),
             detail: None,
@@ -385,6 +398,12 @@ impl IslandEvent {
     /// 섬이 놓일 모니터 id를 고정한다.
     pub fn monitor(mut self, id: u32) -> Self {
         self.monitor_id = Some(id);
+        self
+    }
+
+    /// 호스트 표시 단계(Commit / Prepare / CancelPrepare)를 설정한다.
+    pub fn with_stage(mut self, stage: IslandStage) -> Self {
+        self.stage = stage;
         self
     }
 

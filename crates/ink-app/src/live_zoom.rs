@@ -10,7 +10,7 @@ use crate::draw::{DrawSource, DrawStart};
 use crate::ports::{Magnifier, MagnifierFrame, NoMagnifier, PauseOutcome, SystemEvent, ZOOM_UNSUPPORTED};
 use crate::service::{HotkeyOutcome, InkService};
 use crate::state::DrawViewTransform;
-use crate::state::{IslandEvent, IslandKind, LiveZoomState};
+use crate::state::{IslandEvent, IslandKind, IslandStage, LiveZoomState};
 use ink_domain::geometry::{LogicalPoint, PhysPoint, PhysRect};
 use ink_domain::i18n::Lang;
 use ink_domain::mode::{DrawKind, Mode};
@@ -668,6 +668,9 @@ impl InkService {
         let share_compat = self.settings.bool("zoom.shareCompat");
         let crisp_text = self.settings.bool("zoom.crispText");
         self.zoom.magnifier.set_share_compat(share_compat);
+        let t_prepare = Instant::now();
+        self.island(self.zoom_island_for(Some(view), view.target).with_stage(IslandStage::Prepare));
+        let prepare_ms = ms(t_prepare.elapsed());
         let frame = MagnifierFrame {
             session: next_session,
             monitor_id: monitor.id,
@@ -680,6 +683,7 @@ impl InkService {
         let t = Instant::now();
         if let Err(e) = self.zoom.magnifier.start_frame(monitor.bounds, frame) {
             log::warn!("live zoom start failed: {e}");
+            self.island(IslandEvent::new(IslandKind::End, "").with_stage(IslandStage::CancelPrepare));
             let text = if e.starts_with(ZOOM_UNSUPPORTED) { self.t("island.zoom.unsupported") } else { self.t("island.zoom.startError") };
             self.island(IslandEvent::new(IslandKind::Problem, text));
             return;
@@ -727,9 +731,10 @@ impl InkService {
         self.zoom.last_tick = Some(Instant::now());
         // 계측 줄(05 §9): 숫자만. 진입 = 단축키 → 돋보기 첫 그림
         log::info!(
-            "mode enter zoom [{} ms] (probe {}, magnifier {}, scale {}, monitors {})",
+            "mode enter zoom [{} ms] (probe {}, prepare {}, magnifier {}, scale {}, monitors {})",
             ms(pressed.elapsed()).round() as i64,
             probe_ms.round() as i64,
+            prepare_ms.round() as i64,
             start_ms.round() as i64,
             view.target,
             layout.monitors.len()
@@ -1074,8 +1079,12 @@ impl InkService {
 
     /// 확대 섬(04 S13): 1줄 `detail`에 휠 배율·좌클릭 판서(또는 무권한 시 단축키)·종료 안내를 상시 표시하고, 2줄 `hints`에 보조 키 안내.
     pub(crate) fn zoom_island(&self, scale: f64) -> IslandEvent {
+        self.zoom_island_for(self.zoom.view, scale)
+    }
+
+    pub(crate) fn zoom_island_for(&self, view: Option<LiveZoomView>, scale: f64) -> IslandEvent {
         let lang = self.lang();
-        let locked = self.zoom.view.is_some_and(|v| v.pan_state == PanState::Locked);
+        let locked = view.is_some_and(|v| v.pan_state == PanState::Locked);
         let click_draw = self.zoom.magnifier.supports_click_draw();
         let draw = self.settings.shortcut("draw");
         let exit = self.settings.shortcut(zoom::ZOOM_EXIT_SLOT);
@@ -1103,7 +1112,7 @@ impl InkService {
         let mut ev = IslandEvent::new(IslandKind::Mode, self.t("island.zoom.title")).variant("zoom").detail(detail).hints(&pairs);
         ev.mode = Some(zoom::ZOOM_SLOT.into());
         ev.value = Some(zoom::format_live_scale(scale));
-        if let Some(v) = self.zoom.view {
+        if let Some(v) = view {
             ev.monitor_id = Some(v.monitor_id);
         }
         ev

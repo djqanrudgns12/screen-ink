@@ -12,7 +12,7 @@ use crate::{
     EVT_CAPTURE_TOAST, EVT_DRAW, EVT_DRAW_COMMAND, EVT_ISLAND, EVT_ISLAND_GEN, EVT_STATE, ISLAND,
     TRAY_ID, WIZARD,
 };
-use ink_app::{InkState, IslandEvent, IslandKind, Notifier};
+use ink_app::{InkState, IslandEvent, IslandKind, IslandStage, Notifier};
 use ink_domain::geometry::PhysRect;
 use ink_domain::i18n::Lang;
 use ink_domain::selection::Phase;
@@ -63,10 +63,59 @@ fn island_event_targets(
     targets
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IslandStagePlan {
+    Commit { force_show: bool },
+    PrepareHidden,
+    CancelHidden,
+    Ignore,
+}
+
+fn plan_island_stage(stage: IslandStage, island_shown: bool, was_staged: bool) -> IslandStagePlan {
+    match stage {
+        IslandStage::Prepare => {
+            if island_shown {
+                IslandStagePlan::Ignore
+            } else {
+                IslandStagePlan::PrepareHidden
+            }
+        }
+        IslandStage::CancelPrepare => {
+            if was_staged && !island_shown {
+                IslandStagePlan::CancelHidden
+            } else {
+                IslandStagePlan::Ignore
+            }
+        }
+        IslandStage::Commit => IslandStagePlan::Commit {
+            force_show: was_staged,
+        },
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn dispatch_island_placement<T>(
     mode_island_active: &AtomicBool,
     last_mode_variant: &Mutex<Option<ModeIslandKey>>,
     event: &IslandEvent,
+    place_fn: impl FnOnce() -> T,
+    show_fn: impl FnOnce(T, bool),
+) {
+    dispatch_island_placement_with_force(
+        mode_island_active,
+        last_mode_variant,
+        event,
+        false,
+        place_fn,
+        show_fn,
+    );
+}
+
+fn dispatch_island_placement_with_force<T>(
+    mode_island_active: &AtomicBool,
+    last_mode_variant: &Mutex<Option<ModeIslandKey>>,
+    event: &IslandEvent,
+    force_show: bool,
     place_fn: impl FnOnce() -> T,
     show_fn: impl FnOnce(T, bool),
 ) {
@@ -94,7 +143,7 @@ fn dispatch_island_placement<T>(
         *last_mode_variant.lock().unwrap_or_else(|e| e.into_inner()) = None;
         None
     };
-    if !can_skip_island_reposition(was_mode_active, prev_key.as_ref(), event) {
+    if force_show || !can_skip_island_reposition(was_mode_active, prev_key.as_ref(), event) {
         let mode_active = mode_island_active.load(Ordering::SeqCst);
         let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
         let placed = place_fn();
@@ -218,7 +267,32 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
     }
 
     fn island(&self, event: &IslandEvent) {
-        log::debug!("island {:?}", event.kind);
+        log::debug!("island {:?} stage={:?}", event.kind, event.stage);
+        let island_gen = self.app.state::<IslandGen>();
+        let force_show = match plan_island_stage(event.stage, island_gen.is_shown(), island_gen.is_staged()) {
+            IslandStagePlan::Ignore => {
+                if event.stage == IslandStage::CancelPrepare {
+                    island_gen.set_staged(false);
+                }
+                return;
+            }
+            IslandStagePlan::PrepareHidden => {
+                island_gen.set_staged(true);
+                perf_emit!(EVT_ISLAND, ISLAND, json: event);
+                let _ = self.app.emit_to(ISLAND, EVT_ISLAND, event);
+                return;
+            }
+            IslandStagePlan::CancelHidden => {
+                island_gen.set_staged(false);
+                perf_emit!(EVT_ISLAND, ISLAND, json: event);
+                let _ = self.app.emit_to(ISLAND, EVT_ISLAND, event);
+                return;
+            }
+            IslandStagePlan::Commit { force_show } => {
+                island_gen.take_staged();
+                force_show
+            }
+        };
         // 모드 끝은 거두기만 — 창을 새로 보이지 않는다(UI가 섬을 치우면 창도 숨김)
         if event.kind == IslandKind::End {
             self.mode_island_active.store(false, Ordering::SeqCst);
@@ -230,10 +304,11 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             }
         } else {
             let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
-            dispatch_island_placement(
+            dispatch_island_placement_with_force(
                 &self.mode_island_active,
                 &self.last_mode_variant,
                 event,
+                force_show,
                 || monitor_island_placement(&self.app, event.monitor_id, event.avoid_rect),
                 |placement, keep_open| {
                     if let Some((_, dock)) = placement {
@@ -559,5 +634,81 @@ mod tests {
             island_event_targets(IslandKind::Result, true, true),
             vec![ISLAND, WIZARD]
         );
+    }
+
+    #[test]
+    fn plan_island_stage_truth_table() {
+        assert_eq!(
+            plan_island_stage(IslandStage::Prepare, false, false),
+            IslandStagePlan::PrepareHidden
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::Prepare, true, false),
+            IslandStagePlan::Ignore
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::CancelPrepare, false, true),
+            IslandStagePlan::CancelHidden
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::CancelPrepare, false, false),
+            IslandStagePlan::Ignore
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::CancelPrepare, true, true),
+            IslandStagePlan::Ignore
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::Commit, false, true),
+            IslandStagePlan::Commit { force_show: true }
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::Commit, false, false),
+            IslandStagePlan::Commit { force_show: false }
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::Commit, true, false),
+            IslandStagePlan::Commit { force_show: false }
+        );
+    }
+
+    #[test]
+    fn force_show_after_prepare_never_skips_show_even_when_key_matches() {
+        use std::sync::atomic::AtomicUsize;
+
+        let active = AtomicBool::new(true);
+        let last = Mutex::new(Some(ModeIslandKey {
+            variant: "zoom".into(),
+            monitor_id: Some(1),
+            avoid_rect: None,
+        }));
+        let show_count = AtomicUsize::new(0);
+        let zoom_ev = mode_event("zoom", Some(1), None);
+
+        // force_show=false면 동일 키이므로 생략된다
+        dispatch_island_placement_with_force(
+            &active,
+            &last,
+            &zoom_ev,
+            false,
+            || Some(1u32),
+            |_placed, _keep_open| {
+                show_count.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(show_count.load(Ordering::SeqCst), 0);
+
+        // force_show=true(Prepare->Commit 복구)이면 동일 키여도 show_fn을 반드시 호출한다
+        dispatch_island_placement_with_force(
+            &active,
+            &last,
+            &zoom_ev,
+            true,
+            || Some(1u32),
+            |_placed, _keep_open| {
+                show_count.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(show_count.load(Ordering::SeqCst), 1);
     }
 }
