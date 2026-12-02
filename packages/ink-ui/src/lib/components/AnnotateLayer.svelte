@@ -719,6 +719,7 @@
     -webkit-user-select: none;
     pointer-events: none;
     cursor: crosshair;
+    cursor: var(--ink-cursor-crosshair, crosshair);
     z-index: 3;
   }
 

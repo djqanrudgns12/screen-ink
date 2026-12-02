@@ -10,6 +10,7 @@ import {
   GRIP_LOGICAL,
   SPAN_PAD_LOGICAL,
   FAST_STEP_LOGICAL,
+  dragSlopPx,
   snapPoint,
   snapPointSpatial,
   rectBetweenClamped,
@@ -503,4 +504,132 @@ test('viewSeq 역전 방어(0 호환) 및 onServerGesture의 active.mode 동기�
   const wSnapped = ctrl.currentView.rect.w;
   ctrl.onAltChange(true);
   assert.notEqual(ctrl.currentView.rect.w, wSnapped, 'mode가 drag로 동기화되어 Alt 자석 해제가 즉시 반영되어야 함');
+});
+
+test('Confirmed 클릭 후 좀비 드래그·지연 gesture 부활·해제 직후 프레임 역행 차단 및 DPI 슬롭 정합', async () => {
+  assert.equal(dragSlopPx(1), 4);
+  assert.equal(dragSlopPx(1.25), 5);
+  assert.equal(dragSlopPx(1.5), 6);
+  assert.equal(dragSlopPx(2), 8);
+
+  const sent = [];
+  const mon = { id: 0, bounds: { x: 0, y: 0, w: 3840, h: 2160 }, scale: 2 };
+  const ctrl = createCaptureSyncController({
+    sendInput(input) {
+      sent.push(input);
+      return Promise.resolve();
+    },
+  });
+  ctrl.resetSession({ session: 55, monitors: [mon], ownerMonitor: mon });
+  const confirmedView = {
+    session: 55,
+    seq: 1,
+    viewSeq: 1,
+    phase: 'confirmed',
+    rect: { x: 400, y: 300, w: 400, h: 300 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    snapState: { x: null, y: null },
+  };
+  ctrl.onServerView(confirmedView);
+
+  // 1) Confirmed 바깥 클릭 -> onPointerUp 즉시 active 종료 (Rust가 Effect::None 반환해도 좀비 드래그 없음)
+  ctrl.onPointerDown({ x: 1200, y: 450 }, 0, false, false); // seq 2, gid 1
+  assert.equal(ctrl.activeGestureId, 1);
+  ctrl.onPointerUp({ x: 1200, y: 450 }, 0, false, false); // seq 3
+  assert.equal(ctrl.activeGestureId, 0);
+  assert.equal(ctrl.activeGrip, null);
+  assert.equal(ctrl.isPendingRelease, false);
+
+  // 버튼 뗀 뒤 크게 움직여도 새 드래그로 전환되지 않아야 함 + 뒤늦은 onServerGesture(gid=1)도 부활 차단
+  ctrl.onServerGesture({
+    session: 55,
+    gestureId: 1,
+    baseSeq: 2,
+    mode: 'armed',
+    down: { x: 1200, y: 450 },
+    anchor: { x: 1200, y: 450 },
+    edges: { xs: [0, 3840], ys: [0, 2160], rects: [] },
+    snapState: { x: null, y: null },
+    virtualBounds: { x: 0, y: 0, w: 3840, h: 2160 },
+  });
+  ctrl.onPointerMoveSamples([{ x: 1600, y: 700 }], false, false);
+  assert.equal(ctrl.activeGestureId, 0);
+  assert.equal(ctrl.currentView.phase, 'confirmed');
+  assert.deepEqual(ctrl.currentView.rect, confirmedView.rect);
+
+  // 2) Confirmed 내부 클릭 -> onPointerUp 후 마우스 이동 시 좀비 Move 없음
+  ctrl.onPointerDown({ x: 600, y: 450 }, 0, false, false); // seq 5, gid 2
+  assert.equal(ctrl.activeGrip?.kind, 'move');
+  ctrl.onPointerUp({ x: 600, y: 450 }, 0, false, false); // seq 6
+  assert.equal(ctrl.activeGestureId, 0);
+  assert.equal(ctrl.activeGrip, null);
+  ctrl.onPointerMoveSamples([{ x: 900, y: 650 }], false, false);
+  assert.equal(ctrl.currentView.phase, 'confirmed');
+  assert.deepEqual(ctrl.currentView.rect, confirmedView.rect);
+
+  // 3) HiDPI(scale=2)에서 6px 흔들림은 drag로 승격되지 않음(dragSlopPx(2)=8)
+  ctrl.onPointerDown({ x: 1000, y: 400 }, 0, false, false);
+  ctrl.onPointerMoveSamples([{ x: 1006, y: 406 }], false, false);
+  assert.equal(ctrl.currentView.phase, 'confirmed');
+  ctrl.onPointerUp({ x: 1006, y: 406 }, 0, false, false);
+  assert.equal(ctrl.activeGestureId, 0);
+
+  // 4) 실제 드래그(>8px) 해제 직후 지연 도착한 중간 drag 뷰(seq < upSeq)가 최종 사각형을 되돌리지 않아야 함
+  ctrl.onPointerDown({ x: 100, y: 100 }, 0, false, false); // downSeq=10, gid=4
+  ctrl.onPointerMoveSamples([{ x: 150, y: 150 }], false, false); // seq=11
+  ctrl.onPointerMoveSamples([{ x: 350, y: 300 }], false, false); // seq=12
+  assert.equal(ctrl.currentView.phase, 'drag');
+  assert.deepEqual(ctrl.currentView.rect, { x: 100, y: 100, w: 250, h: 200 });
+  ctrl.onPointerUp({ x: 350, y: 300 }, 0, false, false); // upSeq=13
+  assert.equal(ctrl.activeGestureId, 0);
+  assert.equal(ctrl.isPendingRelease, true);
+
+  // 해제 후 이미 취소된 상태처럼 lostpointercapture가 와도 cancelGesture를 보내지 않고 localView 동결을 유지한다
+  await ctrl.flush();
+  const sentBeforeLost = sent.length;
+  ctrl.onPointerCancelOrLost();
+  await ctrl.flush();
+  assert.equal(sent.length, sentBeforeLost);
+
+  // 지연 도착한 중간 drag 뷰(seq=11 < upSeq=13) -> 최종 사각형(250x200) 유지
+  ctrl.onServerView({
+    session: 55,
+    gestureId: 4,
+    seq: 11,
+    viewSeq: 10,
+    phase: 'drag',
+    rect: { x: 100, y: 100, w: 50, h: 50 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    snapState: { x: null, y: null },
+  });
+  assert.deepEqual(ctrl.currentView.rect, { x: 100, y: 100, w: 250, h: 200 });
+
+  // 최종 confirmed 뷰 도착 시 정상 정리
+  ctrl.onServerView({
+    session: 55,
+    seq: 13,
+    viewSeq: 11,
+    phase: 'confirmed',
+    rect: { x: 100, y: 100, w: 250, h: 200 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    snapState: { x: null, y: null },
+  });
+  assert.equal(ctrl.isPendingRelease, false);
+  assert.equal(ctrl.currentView.phase, 'confirmed');
+  assert.deepEqual(ctrl.currentView.rect, { x: 100, y: 100, w: 250, h: 200 });
 });
