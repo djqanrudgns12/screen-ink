@@ -20,7 +20,7 @@ function defaultSettingsFor(platform, lang = 'ko') {
     'draw.color': 'R', 'draw.width': 4, 'annotate.style': '', 'annotate.font': '', 'update.auto': true, 'update.snooze': '', 'update.lastCheckAt': '', 'update.lastReleaseSeq': 0, 'update.inflight': '', 'update.coexistenceNotified': false, 'draw.smoothing': 'light', 'draw.straighten': true, 'draw.shapeOnHold': true, 'draw.shapeApply': 'suggest',
     'draw.startZoom': 1.75, 'draw.keep': true, 'draw.esc': 'step', 'draw.rightClickPan': true,
     'board.defaultTemplate': 'white-dot', 'board.autoInkColor': true, 'board.recentTemplates': [], 'board.lastLightTemplate': 'white-dot', 'board.lastDarkTemplate': 'black-slate',
-    'zoom.startScale': 1.2, 'zoom.follow': 'pointer', 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': true,
+    'zoom.startScale': 1.2, 'zoom.crispText': true, 'zoom.cursorStyle': 'brackets', 'zoom.minimap': true, 'zoom.shareCompat': true,
     'general.theme': 'system', 'general.textScale': 'normal', 'general.lang': lang, 'general.autostart': true,
     'telemetry.enabled': true,
     'onboarding.state': 'pending', 'onboarding.attempts': 0,
@@ -100,10 +100,23 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false } = {}) {
+  const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
+  const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
+  if (fakeMonitors === 2) {
+    const bounds = { x: 1920, y: 0, w: 2880, h: 1800 };
+    captureMonitors.push({ id: 1, bounds, work: { ...bounds, h: 1728 }, scale: 1.5, primary: false, frameUrl });
+  }
+  const lastBounds = captureMonitors.at(-1).bounds;
+  const virtualBounds = { x: 0, y: 0, w: lastBounds.x + lastBounds.w, h: lastBounds.h };
+  const monitorAt = (p) => captureMonitors[1] && p.x >= captureMonitors[1].bounds.x ? captureMonitors[1] : captureMonitors[0];
+  const withinClickSlop = (a, b) => {
+    const slop = Math.round(4 * monitorAt(a).scale);
+    return Math.abs(a.x - b.x) <= slop && Math.abs(a.y - b.y) <= slop;
+  };
   const isMac = platform === 'macos';
   const suggestPool = isMac ? SUGGEST_MAC : SUGGEST_WIN;
   const combos = Object.fromEntries(Object.entries(defaults.slots).map(([id, v]) => [id, (isMac ? v.mac : v.win) || '']));
@@ -373,7 +386,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.5',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.6',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -532,25 +545,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.8.5:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.6:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.8.5',
-    nextVersion: '1.8.5',
-    releaseDate: '2026-12-02',
+    currentVersion: '1.8.6',
+    nextVersion: '1.8.6',
+    releaseDate: '2026-12-03',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.5',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.6',
     notes: {
       highlights: [
-        '확대(Alt+2·⌥2) 화면 공유 호환과 커서 추적을 안정화했어요',
-        '처음 설치할 때 시작 마법사가 빠짐없이 열리고 업데이트 오탐을 막았어요',
+        '확대 중 빠르게 움직일 때 커서 모양이 늦게 따라오던 문제를 고쳤어요',
+        '시작 마법사가 다시 뜨거나 빠지던 문제와 자동 실행 동기화를 고쳤어요',
       ],
       changes: [
-        '캡처 고대비 십자 커서와 바깥 클릭 범위 확장을 적용했어요',
-        '확대 진입 시 커서 스피너와 숨김 섬·HUD 메모리 지연을 줄였어요',
-        '업데이트 텔레메트리 채널 기록과 캡처·UI 경합 조건을 바로잡았어요',
+        '핀 끌기 고착과 다른 창 신호를 잘못 받던 문제를 바로잡았어요',
+        '업데이트 파일 확인·통계 끄기·타이머 닫기를 더 안전하게 했어요',
+        '설정 창 오류 안내를 보강하고 공동 개발자 표기를 넣었어요',
       ],
     },
     progress: {
@@ -711,7 +724,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const zoomView = () => ({
     session: mode.session, monitorId: 0, monitorLabel: '모니터 1', scale: zoomScale, scaleLabel: scaleLabel(zoomScale),
     viewport: { x: (1 - 1 / zoomScale) / 2, y: (1 - 1 / zoomScale) / 2, w: 1 / zoomScale, h: 1 / zoomScale },
-    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'), renderPointer: false,
+    cursorCss: { x: 960, y: 540 }, cursorStyle: String(settings['zoom.cursorStyle'] || 'brackets'),
     showMinimap: Boolean(settings['zoom.minimap']), locked: zoomLocked,
   });
   const zoomIsland = () => {
@@ -971,6 +984,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     // 고르기 흉내: 커서 주변에 큰 것 → 작은 것 사슬(화면 › 창 › 표 › 2행)을 만들고 휠로 단계를 바꾼다.
     async captureInput(input) {
       if (mode.mode !== 'capture') return;
+      if (input.type === 'moveBatch' && input.session != null && input.session !== mode.session) return;
       if (input.type === 'finishCustom') {
         const modeKind = mode.kind;
         if (mode.session !== input.session || !['fixed', 'freehand', 'scroll'].includes(modeKind)) return;
@@ -1035,7 +1049,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
       const chainAt = (p) => [
-        { name: '화면', r: { x: 0, y: 0, w: 1920, h: 1080 } },
+        { name: '화면', r: monitorAt(p).bounds },
         { name: '창', r: { x: 240, y: 120, w: 1440, h: 820 } },
         { name: '표', r: { x: Math.max(240, p.x - 360), y: Math.max(120, p.y - 120), w: 720, h: 240 } },
         { name: '2행', r: { x: Math.max(240, p.x - 360), y: p.y - 20, w: 720, h: 40 } },
@@ -1059,6 +1073,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           cursorIncluded: false,
           help: s.help,
           seq: s.seq,
+          gestureSeq: s.gestureId || undefined,
           gestureId: s.phase === 'drag' ? s.gestureId : undefined,
           snapState: { x: null, y: null },
           cursor: { ...s.p },
@@ -1167,6 +1182,20 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         if (/^[0-9]$/.test(keyPart)) return code === `Digit${keyPart}` || k === keyPart;
         return code === keyPart || k.toLowerCase() === keyPart.toLowerCase();
       };
+      if (['moveBatch', 'gestureUp', 'cancelGesture', 'alt', 'shift'].includes(input.type) &&
+          input.gestureId > 0 && input.gestureId < s.gestureId) return;
+      const leftDown = (input.type === 'down' || input.type === 'gestureDown') && input.button === 0;
+      if (s.clickExpand) {
+        const expand = s.clickExpand;
+        if (input.type === 'dblclick' && s.rect === expand.after && withinClickSlop(expand.at, input)) {
+          s.rect = expand.before;
+        }
+        if (leftDown && !expand.secondDown && withinClickSlop(expand.at, input)) {
+          expand.secondDown = true;
+        } else if (leftDown || ['down', 'gestureDown', 'dblclick', 'key', 'command', 'wheel', 'alt', 'shift', 'cancelGesture'].includes(input.type)) {
+          s.clickExpand = null;
+        }
+      }
       const isPinShortcut = s.phase === 'confirmed' && mode.kind === 'region' && matchCombo(input, combos['c-pin']);
       // 캡처 주석(4.9): 주석이 있으면 결과 전에 주석 층을 부탁한다(진짜는 Rust commit → screen-ink://capture-commit)
       const commitAction =
@@ -1185,21 +1214,21 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       }
       const applyDragMove = (pt) => {
         if (!s.down) return;
-        const far = Math.abs(pt.x - s.down.x) > 4 || Math.abs(pt.y - s.down.y) > 4;
-        if (s.phase === 'confirmed' && !far) return;
+        if (s.phase === 'confirmed' && withinClickSlop(s.down, pt)) return;
+        s.clickExpand = null;
         s.phase = 'drag';
         s.rect = { x: Math.min(s.down.x, pt.x), y: Math.min(s.down.y, pt.y), w: Math.abs(pt.x - s.down.x) + 1, h: Math.abs(pt.y - s.down.y) + 1 };
       };
       const expandFakeRect = (base, pt) => {
-        const px = Math.max(0, Math.min(1919, pt.x));
-        const py = Math.max(0, Math.min(1079, pt.y));
+        const px = Math.max(0, Math.min(virtualBounds.w - 1, pt.x));
+        const py = Math.max(0, Math.min(virtualBounds.h - 1, pt.y));
         const left = Math.min(base.x, px);
         const top = Math.min(base.y, py);
         const right = Math.max(base.x + base.w, px + 1);
         const bottom = Math.max(base.y + base.h, py + 1);
         return { x: left, y: top, w: right - left, h: bottom - top };
       };
-      const nearOrInside = (r, pt, tol = 6) =>
+      const nearOrInside = (r, pt, tol = Math.round(6 * monitorAt(pt).scale)) =>
         Boolean(r && pt.x >= r.x - tol && pt.x <= r.x + r.w + tol && pt.y >= r.y - tol && pt.y <= r.y + r.h + tol);
       if (input.type === 'move') {
         s.p = { x: input.x, y: input.y };
@@ -1224,12 +1253,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
       } else if (input.type === 'wheel' && s.phase === 'hover') {
         s.level = Math.max(0, Math.min(3, s.level + input.dy));
-      } else if ((input.type === 'down' || input.type === 'gestureDown') && input.button === 0) {
+      } else if (leftDown) {
         if (typeof input.seq === 'number') s.seq = Math.max(s.seq, input.seq);
         if (typeof input.alt === 'boolean') s.alt = input.alt;
-        s.gestureId = typeof input.gestureId === 'number' ? input.gestureId : s.gestureId + 1;
+        s.gestureId = Math.max(s.gestureId + 1, input.gestureId ?? 0);
         s.down = { x: input.x, y: input.y };
-        pushChannel({
+        const owner = monitorAt(s.down);
+        if (s.phase !== 'confirmed' || nearOrInside(s.rect, s.down)) channelSubs.get(owner.id)?.({
           kind: 'gesture',
           gesture: {
             session: mode.session,
@@ -1238,12 +1268,13 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             mode: 'armed',
             down: { ...s.down },
             anchor: { ...s.down },
-            edges: { xs: [0, 1920], ys: [0, 1080] },
+            edges: { xs: [owner.bounds.x, owner.bounds.x + owner.bounds.w], ys: [0, owner.bounds.h] },
             snapState: { x: null, y: null },
-            virtualBounds: { x: 0, y: 0, w: 1920, h: 1080 },
+            virtualBounds,
             layoutVersion: captureEpoch,
           },
         });
+        return { gestureId: s.gestureId };
       } else if ((input.type === 'up' || input.type === 'gestureUp') && input.button === 0) {
         for (const tm of input.tailMoves ?? []) {
           if (typeof tm.seq === 'number') s.seq = Math.max(s.seq, tm.seq);
@@ -1258,9 +1289,12 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         } else if (s.phase === 'hover') {
           s.rect = chainAt(s.p)[s.level].r;
         } else if (s.phase === 'confirmed' && s.down && s.rect) {
-          const clickSlop = Math.abs(input.x - s.down.x) <= 4 && Math.abs(input.y - s.down.y) <= 4;
+          const clickSlop = withinClickSlop(s.down, input);
           if (clickSlop && !input.shift && !nearOrInside(s.rect, s.down)) {
-            s.rect = expandFakeRect(s.rect, { x: input.x, y: input.y });
+            const at = { x: input.x, y: input.y };
+            const after = expandFakeRect(s.rect, at);
+            s.clickExpand = { at, before: s.clickExpand?.before ?? s.rect, after, secondDown: Boolean(s.clickExpand) };
+            s.rect = after;
           }
         }
         s.phase = 'confirmed';
@@ -2188,6 +2222,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         lastRange = null;
         discarded = null;
         const kind = CAPTURE_ACTION[action];
+        capture = null;
         sessionSeq += 1;
         annot.session = sessionSeq;
         annot.tool = null;
@@ -2199,7 +2234,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         annot.pending = null;
         mode = { mode: 'capture', session: sessionSeq, kind, startedMs: Date.now() };
         captureEpoch += 1;
-        const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
         emit({
           type: 'overlay',
           overlay: {
@@ -2212,7 +2246,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             epoch: captureEpoch,
             ...(['fixed', 'freehand', 'scroll'].includes(kind) ? {} : { highlight: { x: 480, y: 220, w: 960, h: 560 } }),
             ...(kind === 'fixed' ? { fixedSize: [settings['capture.fixedWidth'], settings['capture.fixedHeight']] } : {}),
-            monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
+            monitors: captureMonitors,
           },
         });
         changed();
@@ -2233,7 +2267,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         lastRange = null;
         sessionSeq += 1;
         mode = { mode: 'capture', session: sessionSeq, kind: d.kind, startedMs: Date.now() };
-        capture = { phase: 'confirmed', level: 3, p: { x: 760, y: 420 }, rect: d.rect, down: null, help: false };
+        capture = { phase: 'confirmed', level: 3, p: { x: 760, y: 420 }, rect: d.rect, down: null, help: false, seq: 0, gestureId: 0, alt: false };
         annot.session = sessionSeq;
         annot.tool = null;
         annot.items = new Map(d.items);
@@ -2242,7 +2276,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         annot.undoStack = [];
         annot.redoStack = [];
         annot.pending = null;
-        const bounds = { x: 0, y: 0, w: 1920, h: 1080 };
         captureEpoch += 1;
         emit({
           type: 'overlay',
@@ -2254,7 +2287,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             singleSurface: Boolean(settings['capture.singleSurface']),
             epoch: captureEpoch,
             highlight: d.rect,
-            monitors: [{ id: 0, bounds, work: { ...bounds, h: 1040 }, scale: 1, primary: true, frameUrl }],
+            monitors: captureMonitors,
             restoredAnnotations: [...d.snapshots.values()],
           },
         });

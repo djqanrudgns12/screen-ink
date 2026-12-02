@@ -225,7 +225,6 @@
             locked: cursorLocked,
             cursorCss: { x: 140, y: 100 },
             scaleLabel: '×2.0',
-            renderPointer,
             viewport: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 },
             monitorLabel: 'Display 1',
           },
@@ -270,6 +269,17 @@
   {:else if mode === 'zoom-cursor'}
     <div class="golden-zoom-stage" data-theme={theme}>
       <ZoomHud client={/** @type {any} */ (mockZoomClient)} />
+      {#if renderPointer}
+        <svg class="golden-zoom-pointer" viewBox="0 0 14 21" fill="none" shape-rendering="geometricPrecision" aria-hidden="true">
+          <path
+            d="M1 1.2L1 17.6L4.9 13.7L7.6 19.5L9.9 18.4L7.2 12.6L12.6 12.6L1 1.2Z"
+            fill="#FFFFFF"
+            stroke="#121212"
+            stroke-width="1.5"
+            stroke-linejoin="round"
+          />
+        </svg>
+      {/if}
     </div>
   {:else if mode === 'capture-toolbar'}
     <div class="golden-toolbar-stage" data-theme={theme}>
@@ -333,6 +343,17 @@
     position: fixed;
     inset: 0;
     background: var(--ink-bg);
+  }
+
+  .golden-zoom-pointer {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 14px;
+    height: 21px;
+    transform: translate3d(140px, 100px, 0);
+    pointer-events: none;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
   }
 
   .golden-toolbar-stage {

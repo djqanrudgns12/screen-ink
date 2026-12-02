@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -10,6 +12,7 @@
   import { LIGHT_BOARD_IDS, DARK_BOARD_IDS } from '../ink/boardTemplates.js';
   import { buildAllBoardPreviewSamples } from '../models/drawUi.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
+  import { createOptimisticSettingUpdater, logUiError } from '../models/safeCall.js';
 
   /**
    * 그리기·칠판 설정 페이지 (v5 — 8색 스워치 + draw.startZoom 승격 + 10종 칠판 실물 피커).
@@ -26,20 +29,45 @@
   let platform = $state('windows');
   let readonly = $state(false);
   let scrolled = $state(false);
+  let actionError = $state('');
+
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'drawBoard',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+  });
+
+  onDestroy(() => settingUpdater.dispose());
 
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      settings = s.settings ?? {};
-      shortcuts = s.shortcuts ?? [];
-      platform = s.platform ?? 'windows';
-      readonly = Boolean(s.readonly);
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        settingUpdater.markSynced();
+        settings = s.settings ?? {};
+        shortcuts = s.shortcuts ?? [];
+        platform = s.platform ?? 'windows';
+        readonly = Boolean(s.readonly);
+      })
+      .catch((err) => logUiError(c, 'drawBoard.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
@@ -53,9 +81,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    void settingUpdater.set(path, value);
   }
 
   function shortcutFor(id) {
@@ -104,6 +130,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="pen-tool" title={t('page.draw.section.pen')} />
   <Group>
     <Row settingId="draw.color" label={t('page.draw.color')} stackOnNarrow={true}>
@@ -168,6 +202,7 @@
       <Segmented
         label={t('page.draw.smoothing')}
         value={smoothing}
+        disabled={readonly}
         options={[
           { value: 'off', label: t('page.draw.smoothing.off') },
           { value: 'light', label: t('page.draw.smoothing.light') },
@@ -204,6 +239,7 @@
         <Segmented
           label={t('page.draw.shapeApply')}
           value={shapeApply}
+          disabled={readonly}
           options={[
             { value: 'suggest', label: t('page.draw.shapeApply.suggest') },
             { value: 'auto', label: t('page.draw.shapeApply.auto') },
@@ -217,6 +253,7 @@
       <Segmented
         label={t('page.draw.startZoomAria')}
         value={startZoom}
+        disabled={readonly}
         options={START_ZOOM_STEPS.map((z) => ({ value: z, label: `${z}×` }))}
         onChange={(v) => setSetting('draw.startZoom', Number(v))}
       />
@@ -239,6 +276,7 @@
       <Segmented
         label={t('page.draw.escAria')}
         value={escAction}
+        disabled={readonly}
         options={[
           { value: 'step', label: t('page.draw.esc.step') },
           { value: 'exit', label: t('page.draw.esc.exit') },

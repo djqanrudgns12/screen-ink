@@ -2,7 +2,8 @@
 
 - **App Name**: ShookShok (Korean: 슉쇽)
 - **Package ID**: `com.ssamuniverse.shookshok`
-- **Publisher**: 찰떡쌤 (ChaltteokSsam)
+- **Publisher**: 찰떡쌤 (Chaltteok-ssaem; Microsoft Store publisher account)
+- **Developers**: 찰떡쌤 · 스파크쌤 (Chaltteok-ssaem & Spark-ssaem)
 - **Effective Date**: 2026-12-01
 - **Support / Contact**: `https://github.com/djqanrudgns12/screen-ink/issues`
 

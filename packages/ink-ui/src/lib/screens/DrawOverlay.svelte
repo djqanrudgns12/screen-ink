@@ -27,6 +27,7 @@
   import { parseAnnotateStyle, serializeAnnotateStyle } from '../models/inkSize.js';
   import { buildDrawIslandPatch, clampDrawSettingWidth } from '../models/drawToolbar.js';
   import { summarizeBoardSession, summarizeDrawSession } from '../models/telemetryUi.js';
+  import { fireAndLog, formatErrorMessage } from '../models/safeCall.js';
   import {
     DRAW_IDLE_DIM_MS,
     DRAW_MINIMAP_MARGIN_PX,
@@ -185,7 +186,7 @@
 
   function logUi(level, message) {
     if (typeof client.uiLog === 'function') {
-      void client.uiLog(level, message);
+      void Promise.resolve(client.uiLog(level, message)).catch(() => {});
     } else {
       console.debug(`[draw:${level}]`, message);
     }
@@ -290,15 +291,15 @@
         if (session.zoomLinked) {
           readyRaf2 = requestAnimationFrame(() => {
             readyRaf2 = 0;
-            if (!finished) client.drawReady(sessionId, paintMs, loadMs, renderMs);
+            if (!finished) fireAndLog(client, 'draw.ready', () => client.drawReady(sessionId, paintMs, loadMs, renderMs));
           });
           return;
         }
-        if (!finished) client.drawReady(sessionId, paintMs, loadMs, renderMs);
+        if (!finished) fireAndLog(client, 'draw.ready', () => client.drawReady(sessionId, paintMs, loadMs, renderMs));
       });
       return;
     }
-    client.drawReady(sessionId, paintMs, loadMs, renderMs);
+    fireAndLog(client, 'draw.ready', () => client.drawReady(sessionId, paintMs, loadMs, renderMs));
   }
 
   // ───────────── 설정·키(화면 안 키는 설정값에서, R-KEY-6) ─────────────
@@ -356,7 +357,7 @@
     const raw = serializeFontSetting({ family, weight: normW, recent: nextRecent });
     lastSyncedFontRaw = raw;
     if (typeof client?.updateSetting === 'function') {
-      Promise.resolve(client.updateSetting('annotate.font', raw)).catch(() => {});
+      fireAndLog(client, 'draw.updateFont', () => client.updateSetting('annotate.font', raw));
     }
     if (engine.setTextFont(family, normW)) {
       engine.notify();
@@ -385,7 +386,7 @@
     const batch = pendingStyleSaves;
     pendingStyleSaves = [];
     for (const [k, v] of batch) {
-      Promise.resolve(client.updateSetting(k, v)).catch(() => {});
+      fireAndLog(client, `draw.updateStyle:${k}`, () => client.updateSetting(k, v));
     }
   }
 
@@ -442,7 +443,7 @@
     defaultBoardId = id;
     telePinnedDefault = true;
     if (typeof client?.updateSetting === 'function') {
-      Promise.resolve(client.updateSetting('board.defaultTemplate', id)).catch(() => {});
+      fireAndLog(client, 'draw.pinDefaultBoard', () => client.updateSetting('board.defaultTemplate', id));
     }
   }
 
@@ -615,7 +616,7 @@
     const p = patchOf();
     if (!force && sameDrawIslandPatch(p, lastPatch)) return;
     lastPatch = p;
-    client.drawIsland(p);
+    fireAndLog(client, 'draw.island', () => client.drawIsland(p));
   }
   // Rust가 진입 섬을 설정값으로 이미 띄웠다 — 처음 모양은 보내지 않는다
   lastPatch = patchOf();
@@ -671,17 +672,17 @@
   function handleEffect(fx) {
     switch (fx.type) {
       case 'exit':
-        finish();
+        void finish();
         break;
       case 'returnToZoom':
-        returnToZoom(fx.view);
+        void returnToZoom(fx.view);
         break;
       case 'copy':
       case 'save':
-        exportImage(fx.type);
+        void exportImage(fx.type);
         break;
       case 'restore':
-        restore();
+        void restore();
         break;
       case 'help':
         helpOpen = fx.open;
@@ -693,7 +694,9 @@
       case 'notice':
         if (fx.action === 'undo') teleClearUsed = true;
         lastPatch = null;
-        client.drawIsland({ ...patchOf(), notice: fx.text, ...(fx.action === 'undo' ? { noticeAction: 'undo' } : {}) });
+        fireAndLog(client, 'draw.islandNotice', () =>
+          client.drawIsland({ ...patchOf(), notice: fx.text, ...(fx.action === 'undo' ? { noticeAction: 'undo' } : {}) }),
+        );
         lastPatch = patchOf();
         break;
       case 'suggest':
@@ -713,13 +716,13 @@
         const nextRecent = updateRecentBoardTemplates(recentBoards, fx.templateId);
         recentBoards = nextRecent;
         if (typeof client?.updateSetting === 'function') {
-          Promise.resolve(client.updateSetting('board.recentTemplates', nextRecent)).catch(() => {});
-          Promise.resolve(
+          fireAndLog(client, 'draw.recentBoards', () => client.updateSetting('board.recentTemplates', nextRecent));
+          fireAndLog(client, 'draw.lastBoard', () =>
             client.updateSetting(
               isLightBoard(fx.templateId) ? 'board.lastLightTemplate' : 'board.lastDarkTemplate',
               fx.templateId,
             ),
-          ).catch(() => {});
+          );
         }
         break;
       }
@@ -740,46 +743,50 @@
     const activeBg = snapDoc.pages[snapDoc.activePage]?.background ?? 'frame';
 
     const work = (async () => {
-      const reserved =
-        typeof client.drawExportReserve === 'function'
-          ? await client.drawExportReserve(action, w, h, sessionId)
-          : { ok: true, ticket: undefined };
-      if (reserved && reserved.ok === false) return;
-
-      if (activeBg === 'frame') {
-        if (!bgImage) {
-          await loadingFrame;
-          if (!bgImage) return;
-        }
-      } else {
-        await ensureBoardAssetsLoaded(activeBg, { physW: w, physH: h });
-      }
-      if (action === 'copy' && seq !== latestCopySeq) return;
-
-      let pixels;
       try {
-        /** @param {number} mw @param {number} mh */
-        const createCanvas = (mw, mh) =>
-          typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
-        pixels = exportDrawDocumentRgba(snapDoc, {
-          image: bgImage,
-          createCanvas,
-          minimalSafeOnly: !engine.config.autoInkColor,
+        const reserved =
+          typeof client.drawExportReserve === 'function'
+            ? await client.drawExportReserve(action, w, h, sessionId)
+            : { ok: true, ticket: undefined };
+        if (reserved && reserved.ok === false) return;
+
+        if (activeBg === 'frame') {
+          if (!bgImage) {
+            await loadingFrame;
+            if (!bgImage) return;
+          }
+        } else {
+          await ensureBoardAssetsLoaded(activeBg, { physW: w, physH: h });
+        }
+        if (action === 'copy' && seq !== latestCopySeq) return;
+
+        let pixels;
+        try {
+          /** @param {number} mw @param {number} mh */
+          const createCanvas = (mw, mh) =>
+            typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
+          pixels = exportDrawDocumentRgba(snapDoc, {
+            image: bgImage,
+            createCanvas,
+            minimalSafeOnly: !engine.config.autoInkColor,
+          });
+          if (!pixels) return;
+        } catch {
+          logUi('warn', '판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
+          return;
+        }
+        if (action === 'copy' && seq !== latestCopySeq) return;
+        const exportRes = await client.drawExport(action, pixels, {
+          w,
+          h,
+          session: sessionId,
+          ...(reserved?.ticket != null ? { ticket: reserved.ticket } : {}),
         });
-        if (!pixels) return;
-      } catch {
-        console.warn('판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
-        return;
-      }
-      if (action === 'copy' && seq !== latestCopySeq) return;
-      const exportRes = await client.drawExport(action, pixels, {
-        w,
-        h,
-        session: sessionId,
-        ...(reserved?.ticket != null ? { ticket: reserved.ticket } : {}),
-      });
-      if (exportRes && exportRes.ok === false) {
-        logUi('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
+        if (exportRes && exportRes.ok === false) {
+          logUi('warn', `draw export rejected: ${exportRes.error ?? 'unknown'}`);
+        }
+      } catch (err) {
+        logUi('warn', `draw export failed: ${formatErrorMessage(err, 'unknown')}`);
       }
     })();
 
@@ -803,6 +810,8 @@
       const r = await client.drawRestore(sessionId);
       if (finished) return;
       for (const fx of engine.restoreKept(r?.kept ?? null, r?.status ?? 'none')) handleEffect(fx);
+    } catch (err) {
+      logUi('warn', `draw restore failed: ${formatErrorMessage(err, 'unknown')}`);
     } finally {
       restorePending = false;
       canvasRef?.redraw?.();
@@ -852,14 +861,16 @@
     bgImage = null;
     closeFrameSafely(closingImg);
     flushDeferredFrameCloses();
-    client.drawFinish(
-      {
-        session: sessionId,
-        action: 'returnToZoom',
-        keep: false,
-        view: savedView,
-      },
-      summary,
+    fireAndLog(client, 'draw.finishReturnToZoom', () =>
+      client.drawFinish(
+        {
+          session: sessionId,
+          action: 'returnToZoom',
+          keep: false,
+          view: savedView,
+        },
+        summary,
+      ),
     );
   }
 
@@ -887,7 +898,9 @@
     bgImage = null;
     closeFrameSafely(closingImg);
     flushDeferredFrameCloses();
-    client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined }, summary);
+    fireAndLog(client, 'draw.finish', () =>
+      client.drawFinish({ session: sessionId, keep: true, kept: doc ? { document: doc } : undefined }, summary),
+    );
   }
 
   $effect(() => {
@@ -896,7 +909,9 @@
   });
 
   $effect(() => {
-    return () => finish();
+    return () => {
+      void finish();
+    };
   });
 
   /** @param {PointerEvent} e */
@@ -913,7 +928,7 @@
           // 일부 환경은 미지원
         }
       } else {
-        returnToZoom(session.initialView);
+        void returnToZoom(session.initialView);
       }
     }
   }
@@ -931,7 +946,7 @@
       } catch {
         // 무시
       }
-      returnToZoom(session.initialView);
+      void returnToZoom(session.initialView);
     }
   }
 
@@ -1006,7 +1021,7 @@
       onStyleChange={handleStyleChange}
       onEffect={handleEffect}
       onUiEvent={handleCanvasUiEvent}
-      onPenMetrics={(sample) => client.drawPenMetrics(sample)}
+      onPenMetrics={(sample) => fireAndLog(client, 'draw.penMetrics', () => client.drawPenMetrics(sample))}
       onPerfLog={import.meta.env.VITE_SCREEN_INK_PERF === '1' ? (msg) => logUi('info', msg) : undefined}
       onFirstPaint={sendReady}
     />

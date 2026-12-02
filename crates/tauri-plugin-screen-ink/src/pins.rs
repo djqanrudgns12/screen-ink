@@ -51,8 +51,15 @@ const STANDBY_INIT_SIZE: (f64, f64) = (240.0, 180.0);
 pub(crate) enum StandbyPinState {
     #[default]
     Idle,
-    Building { id: u64 },
+    Building { id: u64, awaited: bool },
     Ready { id: u64 },
+}
+
+#[derive(Clone)]
+pub(crate) enum StandbyBuildReady {
+    Activate(PinEntry),
+    Parked,
+    Discard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +271,7 @@ impl PinStore {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(test)]
     pub fn put(&self, id: u64, e: PinEntry) {
         self.lock().insert(id, e);
     }
@@ -280,29 +288,26 @@ impl PinStore {
     fn sync_standby_atomic(&self, state: StandbyPinState) {
         let raw = match state {
             StandbyPinState::Idle => 0,
-            StandbyPinState::Building { id } | StandbyPinState::Ready { id } => id,
+            StandbyPinState::Building { id, .. } | StandbyPinState::Ready { id } => id,
         };
         self.standby_id.store(raw, Ordering::Release);
     }
 
     pub(crate) fn claim_prewarm(&self, requested_id: u64) -> PrewarmClaim {
-        let slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.shutting_down {
-            return PrewarmClaim::Skip;
-        }
-        let target_id = requested_id.max(slot.highest_opened_id.saturating_add(1));
-        drop(slot);
-        if self.get(target_id).is_some() {
-            return PrewarmClaim::Skip;
-        }
         let mut slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
         if slot.shutting_down {
             return PrewarmClaim::Skip;
         }
         let target_id = requested_id.max(slot.highest_opened_id.saturating_add(1));
+        if self.lock().contains_key(&target_id) {
+            return PrewarmClaim::Skip;
+        }
         match slot.state {
             StandbyPinState::Idle => {
-                slot.state = StandbyPinState::Building { id: target_id };
+                slot.state = StandbyPinState::Building {
+                    id: target_id,
+                    awaited: false,
+                };
                 self.sync_standby_atomic(slot.state);
                 PrewarmClaim::Start {
                     target_id,
@@ -312,7 +317,10 @@ impl PinStore {
             StandbyPinState::Building { .. } => PrewarmClaim::Skip,
             StandbyPinState::Ready { id: cur } if cur >= target_id => PrewarmClaim::Skip,
             StandbyPinState::Ready { id: cur } => {
-                slot.state = StandbyPinState::Building { id: target_id };
+                slot.state = StandbyPinState::Building {
+                    id: target_id,
+                    awaited: false,
+                };
                 self.sync_standby_atomic(slot.state);
                 PrewarmClaim::Start {
                     target_id,
@@ -322,16 +330,23 @@ impl PinStore {
         }
     }
 
-    pub(crate) fn take_standby_for_open(&self, id: u64) -> OpenStandbyPlan {
+    /// 핀 엔트리 등록과 예열 슬롯 소비/대기 전환을 단일 `standby` 잠금 안에서 원자적으로 처리한다.
+    pub(crate) fn open_and_take_standby(&self, id: u64, entry: PinEntry) -> OpenStandbyPlan {
         let mut slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
         slot.highest_opened_id = slot.highest_opened_id.max(id);
-        match slot.state {
+        let plan = match slot.state {
             StandbyPinState::Ready { id: cur } if cur == id => {
                 slot.state = StandbyPinState::Idle;
                 self.sync_standby_atomic(slot.state);
                 OpenStandbyPlan::UseReady
             }
-            StandbyPinState::Building { id: cur } if cur == id => OpenStandbyPlan::AwaitBuilding,
+            StandbyPinState::Building { id: cur, .. } if cur == id => {
+                slot.state = StandbyPinState::Building {
+                    id: cur,
+                    awaited: true,
+                };
+                OpenStandbyPlan::AwaitBuilding
+            }
             StandbyPinState::Ready { id: cur } => {
                 slot.state = StandbyPinState::Idle;
                 self.sync_standby_atomic(slot.state);
@@ -346,17 +361,39 @@ impl PinStore {
                     destroy_stale_ready: None,
                 }
             }
-        }
+        };
+        self.lock().insert(id, entry);
+        plan
     }
 
-    pub(crate) fn mark_standby_ready(&self, id: u64) -> bool {
+    pub(crate) fn complete_standby_build(&self, id: u64) -> StandbyBuildReady {
         let mut slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
-        if !slot.shutting_down && matches!(slot.state, StandbyPinState::Building { id: cur } if cur == id) {
+        if slot.shutting_down {
+            if matches!(slot.state, StandbyPinState::Building { id: cur, .. } if cur == id) {
+                slot.state = StandbyPinState::Idle;
+                self.sync_standby_atomic(slot.state);
+            }
+            return StandbyBuildReady::Discard;
+        }
+        let StandbyPinState::Building { id: cur, awaited } = slot.state else {
+            return StandbyBuildReady::Discard;
+        };
+        if cur != id {
+            return StandbyBuildReady::Discard;
+        }
+        if let Some(entry) = self.lock().get(&id).cloned() {
+            slot.state = StandbyPinState::Idle;
+            self.sync_standby_atomic(slot.state);
+            StandbyBuildReady::Activate(entry)
+        } else if awaited {
+            // AwaitBuilding 전환 뒤 창 완성 전에 close된 경우이므로 Ready로 재사용하지 않고 폐기한다.
+            slot.state = StandbyPinState::Idle;
+            self.sync_standby_atomic(slot.state);
+            StandbyBuildReady::Discard
+        } else {
             slot.state = StandbyPinState::Ready { id };
             self.sync_standby_atomic(slot.state);
-            true
-        } else {
-            false
+            StandbyBuildReady::Parked
         }
     }
 
@@ -364,7 +401,7 @@ impl PinStore {
         let mut slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(
             slot.state,
-            StandbyPinState::Building { id: cur } | StandbyPinState::Ready { id: cur } if cur == id
+            StandbyPinState::Building { id: cur, .. } | StandbyPinState::Ready { id: cur } if cur == id
         ) {
             slot.state = StandbyPinState::Idle;
             self.sync_standby_atomic(slot.state);
@@ -375,7 +412,7 @@ impl PinStore {
         let mut slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
         slot.shutting_down = true;
         let existing = match slot.state {
-            StandbyPinState::Building { id } | StandbyPinState::Ready { id } => Some(id),
+            StandbyPinState::Building { id, .. } | StandbyPinState::Ready { id } => Some(id),
             StandbyPinState::Idle => None,
         };
         slot.state = StandbyPinState::Idle;
@@ -388,10 +425,34 @@ impl PinStore {
         self.standby.lock().unwrap_or_else(|e| e.into_inner()).state
     }
 
-    pub fn remove_if_present(&self, id: u64) -> bool {
+    pub(crate) fn remove_if_present(&self, id: u64) -> bool {
         self.resizes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         self.drags.finish(id, None);
         self.lock().remove(&id).is_some()
+    }
+
+    pub(crate) fn abort_standby_build(&self, id: u64) -> bool {
+        let was_awaited = {
+            let mut slot = self.standby.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.state {
+                StandbyPinState::Building { id: cur, awaited } if cur == id => {
+                    slot.state = StandbyPinState::Idle;
+                    self.sync_standby_atomic(slot.state);
+                    awaited
+                }
+                StandbyPinState::Ready { id: cur } if cur == id => {
+                    slot.state = StandbyPinState::Idle;
+                    self.sync_standby_atomic(slot.state);
+                    false
+                }
+                _ => false,
+            }
+        };
+        if was_awaited {
+            self.remove_if_present(id)
+        } else {
+            false
+        }
     }
 
     fn set_zoom(&self, id: u64, zoom: u32) {
@@ -759,8 +820,8 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
             },
         };
 
-        // store.put 이후에 PNG 인코딩 워커를 띄워 저장소 미등록 경합·이중 인코딩을 원천 차단한다.
-        self.store.put(
+        // 엔트리 등록과 예열 슬롯 소비/대기 전환을 원자적으로 수행해 예열 실패와의 경합을 막는다.
+        let plan = self.store.open_and_take_standby(
             id,
             PinEntry {
                 kind,
@@ -799,7 +860,7 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
         let init_w = (spec.rect.w as f64 / scale).max(1.0);
         let init_h = (spec.rect.h as f64 / scale).max(1.0);
 
-        match self.store.take_standby_for_open(id) {
+        match plan {
             OpenStandbyPlan::UseReady => {
                 let store = self.store.clone();
                 crate::overlay::defer(&self.app, move |app| {
@@ -816,7 +877,13 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                         });
                         activate_pin_window_on_main(app, &store, &win, id, &entry, true);
                     } else {
-                        spawn_cold_pin_window(app.clone(), store, id, init_w, init_h);
+                        finish_use_ready_fallback(
+                            id,
+                            spawn_cold_pin_window(app.clone(), store.clone(), id, init_w, init_h),
+                            |failed_id| {
+                                app.state::<crate::Ink>().lock().on_pin_open_failed(failed_id);
+                            },
+                        );
                     }
                 });
             }
@@ -832,7 +899,8 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                         }
                     });
                 }
-                spawn_cold_pin_window(self.app.clone(), self.store.clone(), id, init_w, init_h);
+                spawn_cold_pin_window(self.app.clone(), self.store.clone(), id, init_w, init_h)
+                    .map_err(|e| e.message)?;
             }
         }
         Ok(())
@@ -952,8 +1020,10 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
         let list = updates.to_vec();
         crate::overlay::defer(&self.app, move |app| {
             for (id, theme_id, image_frame, layout_rev) in list {
-                if let Some(w) = app.get_webview_window(&label(id)) {
-                    let _ = w.emit(
+                let target_label = label(id);
+                if app.get_webview_window(&target_label).is_some() {
+                    let _ = app.emit_to(
+                        target_label.as_str(),
                         EVT_PIN_STYLE,
                         serde_json::json!({
                             "id": id,
@@ -1011,11 +1081,12 @@ fn attach_pin_window_events<R: Runtime>(win: &tauri::WebviewWindow<R>, app: &App
         }
         // 잠금 순서(`Ink → PinStore`) 준수: Destroyed에서는 PinStore만 잠그고 Ink는 defer로 알린다.
         WindowEvent::Destroyed => {
-            ev_store.clear_standby_if_id(id);
-            if ev_store.remove_if_present(id) {
+            let removed = cleanup_on_window_destroyed(&ev_store, id, |lbl| {
                 if let Some(sls) = ev_app.try_state::<crate::surfaces::SelfLayoutStore>() {
-                    sls.remove_label(&label(id));
+                    sls.remove_label(lbl);
                 }
+            });
+            if removed {
                 #[cfg(target_os = "macos")]
                 sync_visible_pin_windows(&ev_store, &ev_app);
                 crate::overlay::defer(&ev_app, move |app| {
@@ -1109,58 +1180,125 @@ fn activate_pin_window_on_main<R: Runtime>(
     schedule_prewarm_pin_window(app, store, id.saturating_add(1), STANDBY_REPLENISH_DELAY);
 }
 
-fn spawn_cold_pin_window<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, init_w: f64, init_h: f64) {
-    // 창 만들기는 메인 스레드 밖에서 호출해 Windows WebView2 교착을 피한다.
-    let _ = std::thread::Builder::new()
-        .name(format!("ink-pin-build-{id}"))
-        .spawn(move || {
-            let builder = crate::app_window(&app, label(id), WebviewUrl::App(format!("index.html?view=pin&pin={id}").into()))
-                .title(crate::tr(&app, "plugin.window.pin"))
-                .decorations(false)
-                .transparent(true)
-                .shadow(false)
-                .resizable(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .visible(false)
-                .focused(false)
-                .inner_size(init_w, init_h);
-            #[cfg(target_os = "macos")]
-            let builder = builder
-                .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG)
-                .accept_first_mouse(true);
+fn cleanup_on_window_destroyed(store: &PinStore, id: u64, remove_layout: impl FnOnce(&str)) -> bool {
+    store.clear_standby_if_id(id);
+    remove_layout(&label(id));
+    store.remove_if_present(id)
+}
 
-            match builder.build() {
-                Ok(win) => {
-                    if store.get(id).is_none() {
-                        let app_drop = app.clone();
-                        let _ = app_drop.run_on_main_thread(move || {
-                            let _ = win.destroy();
-                        });
-                        return;
-                    }
-                    attach_pin_window_events(&win, &app, &store, id);
-                    let app_main = app.clone();
-                    let store_main = store.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        let Some(entry) = store_main.get(id) else {
-                            let _ = win.destroy();
-                            return;
-                        };
-                        configure_pin_window_native(&win, id);
-                        activate_pin_window_on_main(&app_main, &store_main, &win, id, &entry, false);
-                    });
-                }
-                Err(e) => {
-                    log::warn!("pin window {id} build failed: {e}");
-                    if store.remove_if_present(id) {
-                        crate::overlay::defer(&app, move |app| {
-                            app.state::<crate::Ink>().lock().on_pin_open_failed(id);
-                        });
-                    }
-                }
-            }
+#[derive(Debug, PartialEq, Eq)]
+struct ColdSpawnError {
+    message: String,
+    removed: bool,
+}
+
+fn run_cold_spawn_with_spawner(
+    store: &PinStore,
+    id: u64,
+    spawn_fn: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), ColdSpawnError> {
+    if let Err(e) = spawn_fn() {
+        log::warn!("pin window {id} build thread spawn failed: {e}");
+        let removed = store.remove_if_present(id);
+        return Err(ColdSpawnError {
+            message: e.to_string(),
+            removed,
         });
+    }
+    Ok(())
+}
+
+fn finish_use_ready_fallback(
+    id: u64,
+    res: Result<(), ColdSpawnError>,
+    on_open_failed: impl FnOnce(u64),
+) {
+    if let Err(e) = res {
+        log::warn!("pin {id} standby fallback cold spawn failed: {}", e.message);
+        if e.removed {
+            on_open_failed(id);
+        }
+    }
+}
+
+fn cleanup_on_main_dispatch_failure(
+    store: &PinStore,
+    id: u64,
+    standby: bool,
+    destroy_win: impl FnOnce() -> Result<(), String>,
+) -> bool {
+    if let Err(de) = destroy_win() {
+        log::debug!("pin window {id} destroy after main thread dispatch failure: {de}");
+    }
+    if standby {
+        store.abort_standby_build(id)
+    } else {
+        store.remove_if_present(id)
+    }
+}
+
+fn spawn_cold_pin_window<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, init_w: f64, init_h: f64) -> Result<(), ColdSpawnError> {
+    // 창 만들기는 메인 스레드 밖에서 호출해 Windows WebView2 교착을 피한다.
+    let thread_store = store.clone();
+    run_cold_spawn_with_spawner(&store, id, move || {
+        std::thread::Builder::new()
+            .name(format!("ink-pin-build-{id}"))
+            .spawn(move || {
+                let builder = crate::app_window(&app, label(id), WebviewUrl::App(format!("index.html?view=pin&pin={id}").into()))
+                    .title(crate::tr(&app, "plugin.window.pin"))
+                    .decorations(false)
+                    .transparent(true)
+                    .shadow(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .visible(false)
+                    .focused(false)
+                    .inner_size(init_w, init_h);
+                #[cfg(target_os = "macos")]
+                let builder = builder
+                    .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG)
+                    .accept_first_mouse(true);
+
+                match builder.build() {
+                    Ok(win) => {
+                        if thread_store.get(id).is_none() {
+                            let app_drop = app.clone();
+                            let _ = app_drop.run_on_main_thread(move || {
+                                let _ = win.destroy();
+                            });
+                            return;
+                        }
+                        attach_pin_window_events(&win, &app, &thread_store, id);
+                        let app_main = app.clone();
+                        let store_main = thread_store.clone();
+                        let win_err = win.clone();
+                        if let Err(e) = app.run_on_main_thread(move || {
+                            let Some(entry) = store_main.get(id) else {
+                                let _ = win.destroy();
+                                return;
+                            };
+                            configure_pin_window_native(&win, id);
+                            activate_pin_window_on_main(&app_main, &store_main, &win, id, &entry, false);
+                        }) {
+                            log::warn!("pin window {id} main thread dispatch failed: {e}");
+                            cleanup_on_main_dispatch_failure(&thread_store, id, false, || {
+                                win_err.destroy().map_err(|err| err.to_string())
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("pin window {id} build failed: {e}");
+                        if thread_store.remove_if_present(id) {
+                            crate::overlay::defer(&app, move |app| {
+                                app.state::<crate::Ink>().lock().on_pin_open_failed(id);
+                            });
+                        }
+                    }
+                }
+            })
+            .map(|_| ())
+    })
 }
 
 /// 지정 지연 뒤에 다음 핀 번호용 숨김 Standby 창 1개를 백그라운드로 사전 예열한다.
@@ -1175,7 +1313,13 @@ pub fn schedule_prewarm_pin_window<R: Runtime>(app: &AppHandle<R>, store: &PinSt
     });
 }
 
-fn prewarm_pin_window<R: Runtime>(app: AppHandle<R>, store: PinStore, requested_id: u64) {
+fn run_prewarm_with_spawner(
+    store: &PinStore,
+    requested_id: u64,
+    on_stale_ready: impl FnOnce(u64),
+    spawn_fn: impl FnOnce(u64) -> std::io::Result<()>,
+    on_open_rollback: impl FnOnce(u64),
+) {
     let (id, stale_ready) = match store.claim_prewarm(requested_id) {
         PrewarmClaim::Skip => return,
         PrewarmClaim::Start {
@@ -1184,63 +1328,98 @@ fn prewarm_pin_window<R: Runtime>(app: AppHandle<R>, store: PinStore, requested_
         } => (target_id, destroy_stale_ready),
     };
     if let Some(stale_id) = stale_ready {
-        let store_drop = store.clone();
-        crate::overlay::defer(&app, move |app| {
-            if store_drop.get(stale_id).is_none() {
-                destroy_pin_window_quiet(app, stale_id);
-            }
-        });
+        on_stale_ready(stale_id);
     }
-    let _ = std::thread::Builder::new()
-        .name(format!("ink-pin-prewarm-{id}"))
-        .spawn(move || {
-            let builder = crate::app_window(
-                &app,
-                label(id),
-                WebviewUrl::App(format!("index.html?view=pin&pin={id}&standby=1").into()),
-            )
-            .title(crate::tr(&app, "plugin.window.pin"))
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .resizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .visible(false)
-            .focused(false)
-            .inner_size(STANDBY_INIT_SIZE.0, STANDBY_INIT_SIZE.1);
-            #[cfg(target_os = "macos")]
-            let builder = builder
-                .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG)
-                .accept_first_mouse(true);
+    if let Err(e) = spawn_fn(id) {
+        log::warn!("standby pin window {id} prewarm thread spawn failed: {e}");
+        if store.abort_standby_build(id) {
+            on_open_rollback(id);
+        }
+    }
+}
 
-            match builder.build() {
-                Ok(win) => {
-                    attach_pin_window_events(&win, &app, &store, id);
-                    let app_main = app.clone();
-                    let store_main = store.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        configure_pin_window_native(&win, id);
-                        if let Some(entry) = store_main.get(id) {
-                            // 빌드 도중 `open(id)`가 도착해 대기 중이던 경우 즉시 활성화한다.
-                            store_main.clear_standby_if_id(id);
-                            activate_pin_window_on_main(&app_main, &store_main, &win, id, &entry, true);
-                        } else if !store_main.mark_standby_ready(id) {
-                            let _ = win.destroy();
+fn prewarm_pin_window<R: Runtime>(app: AppHandle<R>, store: PinStore, requested_id: u64) {
+    let app_stale = app.clone();
+    let store_stale = store.clone();
+    let app_spawn = app.clone();
+    let store_spawn = store.clone();
+    let app_rb = app.clone();
+    run_prewarm_with_spawner(
+        &store,
+        requested_id,
+        move |stale_id| {
+            crate::overlay::defer(&app_stale, move |app| {
+                if store_stale.get(stale_id).is_none() {
+                    destroy_pin_window_quiet(app, stale_id);
+                }
+            });
+        },
+        move |id| {
+            std::thread::Builder::new()
+                .name(format!("ink-pin-prewarm-{id}"))
+                .spawn(move || {
+                    let builder = crate::app_window(
+                        &app_spawn,
+                        label(id),
+                        WebviewUrl::App(format!("index.html?view=pin&pin={id}&standby=1").into()),
+                    )
+                    .title(crate::tr(&app_spawn, "plugin.window.pin"))
+                    .decorations(false)
+                    .transparent(true)
+                    .shadow(false)
+                    .resizable(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .visible(false)
+                    .focused(false)
+                    .inner_size(STANDBY_INIT_SIZE.0, STANDBY_INIT_SIZE.1);
+                    #[cfg(target_os = "macos")]
+                    let builder = builder
+                        .tabbing_identifier(ink_platform_macos::window::PANEL_KEY_TAG)
+                        .accept_first_mouse(true);
+
+                    match builder.build() {
+                        Ok(win) => {
+                            attach_pin_window_events(&win, &app_spawn, &store_spawn, id);
+                            let app_main = app_spawn.clone();
+                            let store_main = store_spawn.clone();
+                            let win_err = win.clone();
+                            if let Err(e) = app_spawn.run_on_main_thread(move || {
+                                configure_pin_window_native(&win, id);
+                                match store_main.complete_standby_build(id) {
+                                    StandbyBuildReady::Activate(entry) => {
+                                        activate_pin_window_on_main(&app_main, &store_main, &win, id, &entry, true);
+                                    }
+                                    StandbyBuildReady::Parked => {}
+                                    StandbyBuildReady::Discard => {
+                                        let _ = win.destroy();
+                                    }
+                                }
+                            }) {
+                                log::warn!("standby pin window {id} main thread dispatch failed: {e}");
+                                cleanup_on_main_dispatch_failure(&store_spawn, id, true, || {
+                                    win_err.destroy().map_err(|err| err.to_string())
+                                });
+                            }
                         }
-                    });
-                }
-                Err(e) => {
-                    log::debug!("standby pin window {id} prewarm skipped: {e}");
-                    store.clear_standby_if_id(id);
-                    if store.remove_if_present(id) {
-                        crate::overlay::defer(&app, move |app| {
-                            app.state::<crate::Ink>().lock().on_pin_open_failed(id);
-                        });
+                        Err(e) => {
+                            log::debug!("standby pin window {id} prewarm skipped: {e}");
+                            if store_spawn.abort_standby_build(id) {
+                                crate::overlay::defer(&app_spawn, move |app| {
+                                    app.state::<crate::Ink>().lock().on_pin_open_failed(id);
+                                });
+                            }
+                        }
                     }
-                }
-            }
-        });
+                })
+                .map(|_| ())
+        },
+        move |id| {
+            crate::overlay::defer(&app_rb, move |app| {
+                app.state::<crate::Ink>().lock().on_pin_open_failed(id);
+            });
+        },
+    );
 }
 
 /// 앱 종료 시 대기 중인 Standby 핀 창이 남아 있으면 정리하고 추가 예열을 차단한다.
@@ -1898,9 +2077,9 @@ mod tests {
             }
         );
         assert_eq!(s.claim_prewarm(1), PrewarmClaim::Skip);
-        assert!(s.mark_standby_ready(1));
+        assert!(matches!(s.complete_standby_build(1), StandbyBuildReady::Parked));
         assert_eq!(s.standby_state(), StandbyPinState::Ready { id: 1 });
-        assert_eq!(s.take_standby_for_open(1), OpenStandbyPlan::UseReady);
+        assert_eq!(s.open_and_take_standby(1, sample_color_entry()), OpenStandbyPlan::UseReady);
         assert_eq!(s.standby_state(), StandbyPinState::Idle);
 
         // 이미 소비된 번호(1)로 뒤늦게 초기 타이머가 깨어나도 자동으로 다음 번호(2)로 진전한다.
@@ -1911,10 +2090,10 @@ mod tests {
                 destroy_stale_ready: None,
             }
         );
-        // 2) Building(2) 도중 open(2) 도착 시 중복 빌드 없이 AwaitBuilding
-        assert_eq!(s.take_standby_for_open(2), OpenStandbyPlan::AwaitBuilding);
-        assert_eq!(s.standby_state(), StandbyPinState::Building { id: 2 });
-        s.clear_standby_if_id(2);
+        // 2) Building(2) 도중 open(2) 도착 시 중복 빌드 없이 AwaitBuilding 및 awaited 표시
+        assert_eq!(s.open_and_take_standby(2, sample_color_entry()), OpenStandbyPlan::AwaitBuilding);
+        assert_eq!(s.standby_state(), StandbyPinState::Building { id: 2, awaited: true });
+        assert!(matches!(s.complete_standby_build(2), StandbyBuildReady::Activate(_)));
         assert_eq!(s.standby_state(), StandbyPinState::Idle);
 
         // 3) Ready(3) 상태에서 open(4)가 먼저 들어오면 구세대(3)를 파괴 목록으로 넘기고 ColdBuild
@@ -1925,9 +2104,9 @@ mod tests {
                 destroy_stale_ready: None,
             }
         );
-        assert!(s.mark_standby_ready(3));
+        assert!(matches!(s.complete_standby_build(3), StandbyBuildReady::Parked));
         assert_eq!(
-            s.take_standby_for_open(4),
+            s.open_and_take_standby(4, sample_color_entry()),
             OpenStandbyPlan::ColdBuild {
                 destroy_stale_ready: Some(3),
             }
@@ -1943,7 +2122,232 @@ mod tests {
             }
         );
         assert_eq!(s.take_standby_for_shutdown(), Some(5));
-        assert!(!s.mark_standby_ready(5));
+        assert!(matches!(s.complete_standby_build(5), StandbyBuildReady::Discard));
         assert_eq!(s.claim_prewarm(6), PrewarmClaim::Skip);
+    }
+
+    fn sample_color_entry() -> PinEntry {
+        PinEntry {
+            kind: PinEntryKind::Color {
+                color: ParsedColor {
+                    hex: "#112233".into(),
+                    rgb: "rgb(17, 34, 51)".into(),
+                    r: 17,
+                    g: 34,
+                    b: 51,
+                    a: 255,
+                },
+            },
+            rect: PhysRect::new(0, 0, 120, 120),
+            natural_logical: (120.0, 120.0),
+            base_logical: (120.0, 120.0),
+            zoom: 100,
+            visible: true,
+            window_ready: true,
+            theme_id: "frosted-tahoe".into(),
+            image_frame: "auto".into(),
+            layout_rev: 1,
+        }
+    }
+
+    #[test]
+    fn 예열_스레드_생성_실패시_대기슬롯과_등록을_되돌리고_일반생성으로_내려간다() {
+        let s = PinStore::default();
+        let mut rolled_back = Vec::new();
+        run_prewarm_with_spawner(
+            &s,
+            1,
+            |_| {},
+            |_| Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "thread limit")),
+            |id| rolled_back.push(id),
+        );
+        assert_eq!(s.standby_state(), StandbyPinState::Idle);
+        assert_eq!(s.standby_id(), None);
+        assert!(rolled_back.is_empty());
+        assert_eq!(
+            s.open_and_take_standby(1, sample_color_entry()),
+            OpenStandbyPlan::ColdBuild {
+                destroy_stale_ready: None,
+            }
+        );
+
+        // open(2)가 AwaitBuilding으로 진입해 store에 등록한 뒤 예열 스레드 생성이 실패하는 경합
+        let s2 = PinStore::default();
+        let mut rolled_back_2 = Vec::new();
+        run_prewarm_with_spawner(
+            &s2,
+            2,
+            |_| {},
+            |id| {
+                assert_eq!(
+                    s2.open_and_take_standby(id, sample_color_entry()),
+                    OpenStandbyPlan::AwaitBuilding
+                );
+                Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "thread limit"))
+            },
+            |id| rolled_back_2.push(id),
+        );
+        assert_eq!(s2.standby_state(), StandbyPinState::Idle);
+        assert!(s2.get(2).is_none());
+        assert_eq!(rolled_back_2, vec![2]);
+
+        // 일반 생성(cold spawn) 스레드 생성 실패 시에도 store 등록을 되돌리고 Err(removed=true)를 반환한다
+        let s3 = PinStore::default();
+        s3.put(3, sample_color_entry());
+        let cold_res = run_cold_spawn_with_spawner(&s3, 3, || {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "thread limit"))
+        });
+        assert!(matches!(cold_res, Err(ColdSpawnError { removed: true, .. })));
+        assert!(s3.get(3).is_none());
+    }
+
+    #[test]
+    fn use_ready_폴백_스레드_생성_실패시_예산을_정확히_한번_회수하고_이중회수가_없다() {
+        let s = PinStore::default();
+        s.put(1, sample_color_entry());
+        let mut rollbacks = Vec::new();
+        let res = run_cold_spawn_with_spawner(&s, 1, || {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "thread limit"))
+        });
+        finish_use_ready_fallback(1, res, |id| rollbacks.push(id));
+        assert_eq!(rollbacks, vec![1], "UseReady 폴백 실패는 예산을 정확히 한 번 회수해야 한다");
+        assert!(s.get(1).is_none());
+        assert!(!cleanup_on_window_destroyed(&s, 1, |_| {}));
+
+        // 동시 close()로 이미 제거된 상태에서 폴백 실패 시에는 예산을 이중 회수하지 않는다
+        let s_closed = PinStore::default();
+        s_closed.put(2, sample_color_entry());
+        assert!(s_closed.remove_if_present(2));
+        let mut rollbacks_closed = Vec::new();
+        let res_closed = run_cold_spawn_with_spawner(&s_closed, 2, || {
+            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "thread limit"))
+        });
+        finish_use_ready_fallback(2, res_closed, |id| rollbacks_closed.push(id));
+        assert!(rollbacks_closed.is_empty());
+    }
+
+    #[test]
+    fn 예열_실패가_open_등록과_경합해도_일반생성_엔트리를_지우지_않고_일반생성으로_내려간다() {
+        let s = PinStore::default();
+        assert_eq!(
+            s.claim_prewarm(1),
+            PrewarmClaim::Start {
+                target_id: 1,
+                destroy_stale_ready: None,
+            }
+        );
+        // 예열 빌드가 open(1) 이전에 실패하면 abort_standby_build는 false이며, 이어서 open(1)은 ColdBuild로 내려간다
+        assert!(!s.abort_standby_build(1));
+        assert_eq!(
+            s.open_and_take_standby(1, sample_color_entry()),
+            OpenStandbyPlan::ColdBuild {
+                destroy_stale_ready: None,
+            }
+        );
+        assert!(s.get(1).is_some());
+
+        // Building(2) 중 open(2)이 AwaitBuilding으로 진입한 뒤 예열이 실패하면 1회 롤백한다
+        let s2 = PinStore::default();
+        assert_eq!(
+            s2.claim_prewarm(2),
+            PrewarmClaim::Start {
+                target_id: 2,
+                destroy_stale_ready: None,
+            }
+        );
+        assert_eq!(s2.open_and_take_standby(2, sample_color_entry()), OpenStandbyPlan::AwaitBuilding);
+        assert!(s2.abort_standby_build(2));
+        assert!(s2.get(2).is_none());
+
+        // AwaitBuilding 뒤 close()가 먼저 실행되었으면 예열 완료는 Discard로 폐기한다
+        let s3 = PinStore::default();
+        assert_eq!(
+            s3.claim_prewarm(3),
+            PrewarmClaim::Start {
+                target_id: 3,
+                destroy_stale_ready: None,
+            }
+        );
+        assert_eq!(s3.open_and_take_standby(3, sample_color_entry()), OpenStandbyPlan::AwaitBuilding);
+        assert!(s3.remove_if_present(3));
+        assert!(matches!(s3.complete_standby_build(3), StandbyBuildReady::Discard));
+        assert_eq!(s3.standby_state(), StandbyPinState::Idle);
+    }
+
+    #[test]
+    fn 메인스레드_디스패치_실패시_창을_파괴하고_저장소를_정리한다() {
+        // 일반 생성 경로
+        let s1 = PinStore::default();
+        s1.put(1, sample_color_entry());
+        let mut destroyed1 = false;
+        let removed1 = cleanup_on_main_dispatch_failure(&s1, 1, false, || {
+            destroyed1 = true;
+            Ok(())
+        });
+        assert!(destroyed1);
+        assert!(removed1);
+        assert!(s1.get(1).is_none());
+
+        // 대기 중 예열(AwaitBuilding) 경로
+        let s2 = PinStore::default();
+        let _ = s2.claim_prewarm(2);
+        assert_eq!(s2.open_and_take_standby(2, sample_color_entry()), OpenStandbyPlan::AwaitBuilding);
+        let mut destroyed2 = false;
+        let removed2 = cleanup_on_main_dispatch_failure(&s2, 2, true, || {
+            destroyed2 = true;
+            Ok(())
+        });
+        assert!(destroyed2);
+        assert!(removed2);
+        assert!(s2.get(2).is_none());
+        assert_eq!(s2.standby_state(), StandbyPinState::Idle);
+
+        // 미대기 예열(Building, awaited=false) 경로
+        let s3 = PinStore::default();
+        let _ = s3.claim_prewarm(3);
+        let mut destroyed3 = false;
+        let removed3 = cleanup_on_main_dispatch_failure(&s3, 3, true, || {
+            destroyed3 = true;
+            Ok(())
+        });
+        assert!(destroyed3);
+        assert!(!removed3);
+        assert_eq!(s3.standby_state(), StandbyPinState::Idle);
+    }
+
+    #[test]
+    fn 닫은뒤_파괴되어도_배치정보가_지워진다() {
+        let s = PinStore::default();
+        let mut layouts = std::collections::HashSet::new();
+        for id in 1..=50_u64 {
+            s.put(id, sample_color_entry());
+            layouts.insert(label(id));
+        }
+
+        // 정상 닫기 순서(47개): close()가 먼저 remove_if_present를 수행한 뒤 창 Destroyed 도착
+        for id in 1..=47_u64 {
+            assert!(s.remove_if_present(id));
+            let removed = cleanup_on_window_destroyed(&s, id, |lbl| {
+                layouts.remove(lbl);
+            });
+            assert!(!removed);
+        }
+        assert_eq!(layouts.len(), 3);
+
+        // OS 단축키 등으로 창이 먼저 파괴된 경우(1개): Destroyed가 remove_if_present + 배치 제거 모두 수행
+        assert!(cleanup_on_window_destroyed(&s, 48, |lbl| {
+            layouts.remove(lbl);
+        }));
+        assert!(s.get(48).is_none());
+        assert_eq!(layouts.len(), 2);
+
+        // 나머지 2개도 닫기 후 파괴
+        for id in 49..=50_u64 {
+            assert!(s.remove_if_present(id));
+            assert!(!cleanup_on_window_destroyed(&s, id, |lbl| {
+                layouts.remove(lbl);
+            }));
+        }
+        assert_eq!(layouts.len(), 0);
     }
 }

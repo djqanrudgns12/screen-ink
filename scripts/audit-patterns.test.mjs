@@ -26,6 +26,11 @@ test('P-04: client 호출 결과를 버리면 위반, await·catch·return이면
   assert.equal(count({ [UI]: `await client.run('a');\nclient.run('a').catch(() => {});\nreturn client.run('a');\nconst s = client.getState();\nconst off = client.subscribe(f);` }, 'P-04'), 0);
 });
 
+test('P-04: 오류 처리 래퍼(fireAndLog·safeCall) 안의 호출은 통과, 래퍼 없는 화살표는 위반', () => {
+  assert.equal(count({ [UI]: `onClose={() => fireAndLog(client, 'x', () => client.run('a'))}\nsafeCall(() => client.updateSetting('k', 1));` }, 'P-04'), 0);
+  assert.equal(count({ [UI]: `onClose={() => client.run('a')}` }, 'P-04'), 1);
+});
+
 test('P-04: 시험 파일과 미리보기는 대상이 아니다', () => {
   assert.equal(count({ 'packages/ink-ui/src/lib/screens/X.svelte.test.js': `client.run('a');`, 'packages/ink-ui/src/preview/M.js': `client.run('a');` }, 'P-04'), 0);
 });

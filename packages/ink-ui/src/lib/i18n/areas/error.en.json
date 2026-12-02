@@ -33,5 +33,7 @@
   "error.settings.string": "Must be text",
   "error.settings.unknown": "Unknown setting: {path}",
   "error.settings.unknownSlot": "Unknown shortcut: {id}",
-  "error.store.saveFailed": "Couldn't save settings"
+  "error.store.saveFailed": "Couldn't save settings",
+  "error.ui.requestFailed": "Couldn't complete the request. Please try again",
+  "error.ui.resetFailed": "Couldn't reset settings"
 }

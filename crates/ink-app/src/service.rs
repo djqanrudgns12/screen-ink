@@ -169,6 +169,12 @@ pub enum StartupWizardTrigger {
     Silent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WizardOpenRequest {
+    Official(u8),
+    Replay(u8),
+}
+
 pub const MAX_WIZARD_ATTEMPTS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -300,6 +306,7 @@ pub struct InkService {
     pub(crate) startup_decision: StartupWizardDecision,
     pub(crate) settings_persisted: bool,
     pub(crate) wizard_session_active: bool,
+    io_fallback_start: bool,
     pub(crate) startup_nudge_emitted: bool,
 }
 
@@ -687,6 +694,7 @@ impl InkService {
             startup_decision: decision,
             settings_persisted,
             wizard_session_active: false,
+            io_fallback_start: loaded.outcome == LoadOutcome::IoError,
             startup_nudge_emitted: false,
         };
         svc.refresh_environment();
@@ -775,6 +783,22 @@ impl InkService {
                 log::warn!("ensure settings persisted failed: {e:?}");
             }
         }
+    }
+
+    pub fn runtime_effects_held(&self) -> bool {
+        self.io_fallback_start
+    }
+
+    pub fn wizard_open_request(&self, requested_step: u8) -> WizardOpenRequest {
+        match self.should_route_second_instance_to_wizard() {
+            Some(step) => WizardOpenRequest::Official(step),
+            None => WizardOpenRequest::Replay(requested_step.min(5)),
+        }
+    }
+
+    /// 렌더링 확인 전 창이 사라져도 다음 실행의 재시도 상태를 보존한다.
+    pub fn end_wizard_session(&mut self) {
+        self.wizard_session_active = false;
     }
 
     pub fn startup_wizard_decision(&self) -> StartupWizardDecision {
@@ -868,9 +892,13 @@ impl InkService {
                 log::warn!("wizard attempt save failed: {e:?}");
             }
         }
-        self.wizard_session_active = true;
+        self.wizard_session_active = false;
         self.emit_state();
         WizardAttemptResult::Proceed(next)
+    }
+
+    pub fn wizard_rendered(&mut self) {
+        self.wizard_session_active = true;
     }
 
     /// Visual `seen` ACK 수신 시점에 호출: `pending -> shown`, `done=true`, `resumeOnceStep=-1` 확정.

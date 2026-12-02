@@ -377,6 +377,20 @@ fn collect_edges(ctx: &mut dyn Context, around: PhysPoint) -> Edges {
     edges
 }
 
+struct ClickExpand {
+    at: PhysPoint,
+    before: PhysRect,
+    after: PhysRect,
+    second_down: bool,
+}
+
+impl ClickExpand {
+    fn near(&self, p: PhysPoint, ctx: &dyn Context) -> bool {
+        let slop = drag_slop_px(ctx.scale_at(self.at)) as u32;
+        self.at.x.abs_diff(p.x) <= slop && self.at.y.abs_diff(p.y) <= slop
+    }
+}
+
 pub struct Selector {
     state: State,
     cursor: PhysPoint,
@@ -403,6 +417,7 @@ pub struct Selector {
     last_hover_cursor: PhysPoint,
     /// Shift+클릭 다중 영역 합치기 되돌리기 스택(Ctrl+Z / Cmd+Z).
     rect_undo_stack: Vec<PhysRect>,
+    click_expand: Option<ClickExpand>,
 }
 
 fn fresh_chain(monitor: PhysRect, virt: PhysRect) -> Vec<Node> {
@@ -437,6 +452,7 @@ impl Selector {
             transition_anchor: None,
             last_hover_cursor: cursor,
             rect_undo_stack: Vec::new(),
+            click_expand: None,
         }
     }
 
@@ -623,6 +639,7 @@ impl Selector {
 
     /// 포인터 취소·캡처 상실 시 진행 중인 제스처를 안전하게 복귀한다.
     pub fn cancel_gesture(&mut self, ctx: &mut dyn Context) -> Effect {
+        self.click_expand = None;
         self.pressed = None;
         self.grip_down = None;
         self.armed_edges = None;
@@ -739,6 +756,7 @@ impl Selector {
     }
 
     fn rehover_with_hysteresis(&mut self, ctx: &mut dyn Context, allow_hysteresis: bool) {
+        self.click_expand = None;
         let (chain, window) = ctx.chain_at(self.cursor, self.elements);
         let prev = match &self.state {
             State::Hover { chain: old_chain, level: old_level, window: old_win, fresh: false } => {
@@ -809,6 +827,7 @@ impl Selector {
 
     /// 확정 상태에서 직전 사각형으로 되돌린다(`Ctrl+Z`/`Cmd+Z`).
     pub fn undo_rect(&mut self) -> bool {
+        self.click_expand = None;
         let State::Confirmed { rect, picked_level } = &mut self.state else {
             return false;
         };
@@ -870,6 +889,9 @@ impl Selector {
     }
 
     pub fn handle(&mut self, input: Input, ctx: &mut dyn Context) -> Effect {
+        if matches!(input, Input::Key(_) | Input::Command(_) | Input::Wheel(_) | Input::Alt(_) | Input::Shift(_)) {
+            self.click_expand = None;
+        }
         match input {
             Input::Move(p) => self.on_move_with_mods(p, None, None, ctx),
             Input::MoveWithAlt { point, alt } => self.on_move_with_mods(point, alt, None, ctx),
@@ -885,6 +907,14 @@ impl Selector {
             Input::UpWithMods { point, button, alt, shift } => self.on_up_with_mods(point, button, alt, shift, ctx),
             Input::DoubleClick(p) => {
                 self.cursor = p;
+                if let Some(expand) = self.click_expand.take() {
+                    if matches!(self.state, State::Confirmed { rect, .. } if rect == expand.after) && expand.near(p, ctx) {
+                        self.state = State::Confirmed { rect: expand.before, picked_level: None };
+                        if self.rect_undo_stack.last() == Some(&expand.before) {
+                            self.rect_undo_stack.pop();
+                        }
+                    }
+                }
                 self.rect().map_or(Effect::None, Effect::Copy)
             }
             Input::Key(k) => self.on_key(k, ctx),
@@ -899,6 +929,14 @@ impl Selector {
     }
 
     fn on_down_with_mods(&mut self, p: PhysPoint, button: Button, alt: Option<bool>, shift: Option<bool>, ctx: &mut dyn Context) -> Effect {
+        if let Some(expand) = &mut self.click_expand {
+            // 브라우저는 두 번째 놓기 뒤 dblclick을 보낸다. 나중에 시작한 별도 두 클릭과 구분한다.
+            if button == Button::Left && !expand.second_down && expand.near(p, ctx) {
+                expand.second_down = true;
+            } else {
+                self.click_expand = None;
+            }
+        }
         match button {
             Button::Left => {
                 self.cursor = p;
@@ -991,7 +1029,9 @@ impl Selector {
             } else if !is_shift && !had_grip && click_slop {
                 let expanded = expand_rect_to_point(cur_rect, p, ctx.virtual_bounds());
                 if expanded != cur_rect {
-                    self.push_rect_undo(cur_rect);
+                    let before = self.click_expand.as_ref().map_or(cur_rect, |expand| expand.before);
+                    self.push_rect_undo(before);
+                    self.click_expand = Some(ClickExpand { at: p, before, after: expanded, second_down: self.click_expand.is_some() });
                     self.cursor = p;
                     self.state = State::Confirmed { rect: expanded, picked_level: None };
                     return Effect::Redraw;
@@ -1043,6 +1083,7 @@ impl Selector {
             let slop = drag_slop_px(ctx.scale_at(down));
             let far = (p.x - down.x).abs() > slop || (p.y - down.y).abs() > slop;
             if far && matches!(self.state, State::Confirmed { .. }) {
+                self.click_expand = None;
                 if let Some((grip, base)) = self.grip_down.take() {
                     let edges = if grip == Grip::Move {
                         self.armed_edges = None;
@@ -1530,6 +1571,56 @@ mod tests {
         s.handle(Input::Move(PhysPoint { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }), c);
         s.handle(Input::Move(to), c);
         s.handle(Input::Up(to, Button::Left), c)
+    }
+
+    fn click(s: &mut Selector, c: &mut Ctx, at: PhysPoint) {
+        s.handle(Input::Down(at, Button::Left), c);
+        s.handle(Input::Up(at, Button::Left), c);
+    }
+
+    #[test]
+    fn 바깥_더블클릭은_넓히기_전_범위를_복사한다() {
+        let mut c = ctx();
+        let mut s = confirmed(&mut c);
+        click(&mut s, &mut c, pt(950, 450));
+        click(&mut s, &mut c, pt(952, 451));
+        assert_eq!(s.handle(Input::DoubleClick(pt(952, 451)), &mut c), Effect::Copy(R));
+        assert_eq!(s.rect(), Some(R));
+        assert!(!s.undo_rect());
+    }
+
+    #[test]
+    fn 바깥_한번_클릭뒤_enter는_넓힌_범위를_복사한다() {
+        let mut c = ctx();
+        let mut s = confirmed(&mut c);
+        click(&mut s, &mut c, pt(950, 450));
+        assert_eq!(s.handle(key("Enter"), &mut c), Effect::Copy(PhysRect::new(400, 300, 551, 300)));
+    }
+
+    #[test]
+    fn 바깥_다른자리_더블클릭은_두번째_확장만_되돌린다() {
+        let mut c = ctx();
+        let mut s = confirmed(&mut c);
+        click(&mut s, &mut c, pt(950, 450));
+        let first = s.rect().unwrap();
+        let next = pt(550, 150);
+        click(&mut s, &mut c, next);
+        click(&mut s, &mut c, next);
+        assert_eq!(s.handle(Input::DoubleClick(next), &mut c), Effect::Copy(first));
+        assert!(s.undo_rect());
+        assert_eq!(s.rect(), Some(R));
+    }
+
+    #[test]
+    fn 바깥_한번_클릭뒤_같은자리에서_새로_더블클릭하면_넓힌_범위를_유지한다() {
+        let mut c = ctx();
+        let mut s = confirmed(&mut c);
+        let at = pt(950, 450);
+        click(&mut s, &mut c, at);
+        let expanded = s.rect().unwrap();
+        click(&mut s, &mut c, at);
+        click(&mut s, &mut c, at);
+        assert_eq!(s.handle(Input::DoubleClick(at), &mut c), Effect::Copy(expanded));
     }
 
     #[test]

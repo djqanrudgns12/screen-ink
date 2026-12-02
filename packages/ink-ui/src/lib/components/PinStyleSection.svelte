@@ -25,9 +25,10 @@
    *   settings: Record<string, any>,
    *   setSetting: (path: string, value: any) => void,
    *   platform?: 'windows' | 'macos',
+   *   readonly?: boolean,
    * }}
    */
-  let { settings, setSetting, platform: _platform = 'macos' } = $props();
+  let { settings, setSetting, platform: _platform = 'macos', readonly = false } = $props();
 
   /** @type {'text' | 'image' | 'alpha' | 'color'} */
   let previewTab = $state('text');
@@ -106,6 +107,7 @@
   let sampleStudioLabel = $derived(t(`pin.view.studioKind.${previewKind}`));
 
   function handleToggleMix(id) {
+    if (readonly) return;
     const res = toggleMixPoolItem(mixPool, id);
     if (res.blocked) {
       guardMsg = true;
@@ -120,6 +122,7 @@
   }
 
   function applyPreset(presetIds) {
+    if (readonly) return;
     guardMsg = false;
     mixIndex = 0;
     setSetting('pin.mixPool', [...presetIds]);
@@ -131,6 +134,7 @@
   }
 
   function setKindTheme(kindKey, themeId) {
+    if (readonly) return;
     setSetting('pin.kindThemes', {
       ...kindThemes,
       [kindKey]: themeId,
@@ -279,6 +283,7 @@
     <Segmented
       label={t('general.pin.modeLabel')}
       value={themeMode}
+      disabled={readonly}
       options={modeOptions}
       onChange={(v) => {
         guardMsg = false;
@@ -298,6 +303,7 @@
             type="button"
             class="ink-pin-preset ink-focus"
             class:is-active={presetActive(PIN_MIX_PRESETS.pastel4)}
+            disabled={readonly}
             onclick={() => applyPreset(PIN_MIX_PRESETS.pastel4)}
           >
             {t('general.pin.presetPastel')}
@@ -306,6 +312,7 @@
             type="button"
             class="ink-pin-preset ink-focus"
             class:is-active={presetActive(PIN_MIX_PRESETS.light6)}
+            disabled={readonly}
             onclick={() => applyPreset(PIN_MIX_PRESETS.light6)}
           >
             {t('general.pin.presetLight')}
@@ -314,6 +321,7 @@
             type="button"
             class="ink-pin-preset ink-focus"
             class:is-active={presetActive(PIN_MIX_PRESETS.all7)}
+            disabled={readonly}
             onclick={() => applyPreset(PIN_MIX_PRESETS.all7)}
           >
             {t('general.pin.presetAll')}
@@ -335,6 +343,7 @@
             class:is-selected={active}
             aria-pressed={active}
             data-theme-id={theme.id}
+            disabled={readonly}
             onclick={() => handleToggleMix(theme.id)}
           >
             <div class="ink-pin-swatch-thumb" data-preview-theme={theme.id} aria-hidden="true">
@@ -384,6 +393,7 @@
                   class:is-selected={selected}
                   data-kind={row.key}
                   data-theme-id={theme.id}
+                  disabled={readonly}
                   onclick={() => setKindTheme(row.key, theme.id)}
                 >
                   <span class="ink-pin-kind-swatch" data-preview-theme={theme.id}>
@@ -410,6 +420,7 @@
             class="ink-pin-theme-card ink-focus"
             class:is-selected={selected}
             data-theme-id={theme.id}
+            disabled={readonly}
             onclick={() => setSetting('pin.theme', theme.id)}
           >
             <div class="ink-pin-swatch-thumb" data-preview-theme={theme.id} aria-hidden="true">
@@ -446,6 +457,7 @@
     <Segmented
       label={t('general.pin.imageFrameLabel')}
       value={imageFrame}
+      disabled={readonly}
       options={frameOptions}
       onChange={(v) => setSetting('pin.imageFrame', v)}
     />

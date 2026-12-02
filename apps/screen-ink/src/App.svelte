@@ -1,8 +1,9 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
-  import { listen } from '@tauri-apps/api/event';
+  import { listenOnCurrentWindow as listen } from '@screen-ink/client/tauri';
   import { applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui/models/theme.js';
+  import { fireAndLog, logUiError } from '@screen-ink/ui/models/safeCall.js';
   import { locale, syncLang, t } from '@screen-ink/ui/i18n/index.svelte.js';
 
   /** @type {((o: any) => any) | null} */
@@ -30,9 +31,23 @@
   /** @type {{ client: import('@screen-ink/client').InkClient, view: 'popover'|'settings'|'wizard'|'island'|'capture-toast'|'overlay'|'pin'|'pin-toolbar'|'zoom-hud'|'recframe'|'update'|'timer', standby?: boolean, firstRun?: boolean, wizardStep?: number|null, wizardReplay?: boolean, monitorId?: number, primary?: boolean, pinId?: number, timerId?: number }} */
   let { client, view, standby = false, firstRun = false, wizardStep = null, wizardReplay = false, monitorId = 0, primary = undefined, pinId = 0, timerId = 1 } = $props();
 
+  /** @returns {'windows' | 'macos' | undefined} */
+  function detectInitialPlatform() {
+    if (typeof window !== 'undefined') {
+      const q = new URLSearchParams(window.location.search).get('platform');
+      if (q === 'macos' || q === 'windows') return q;
+    }
+    if (typeof navigator !== 'undefined') {
+      const p = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+      if (p.includes('mac')) return 'macos';
+      if (p.includes('win')) return 'windows';
+    }
+    return undefined;
+  }
+
   let pref = $state('system');
   let textScale = $state('normal');
-  let platform = $state(/** @type {'windows'|'macos'} */ ('windows'));
+  let platform = $state(/** @type {'windows'|'macos'|undefined} */ (detectInitialPlatform()));
   let pinActivated = $state(untrack(() => view !== 'pin' || !standby));
   let activePinId = $state(untrack(() => pinId));
   let systemDark = $state(typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
@@ -72,24 +87,65 @@
     return monitorId === 0;
   }
 
+  /**
+   * 화면 동적 청크 로드 — 첫 실패 시 진단 로그를 남기고 200ms 뒤 1회 재시도한다.
+   * @template T
+   * @param {() => Promise<{ default: T }>} loader
+   * @param {string} label
+   * @param {() => boolean} isAlive
+   * @param {(mod: T) => void} onLoaded
+   */
+  function loadChunkWithRetry(loader, label, isAlive, onLoaded) {
+    let retryTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null);
+    loader()
+      .then((m) => {
+        if (isAlive() && m?.default) onLoaded(m.default);
+      })
+      .catch((err) => {
+        logUiError(client, `${label}.load`, err);
+        if (!isAlive()) return;
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (!isAlive()) return;
+          loader()
+            .then((m) => {
+              if (isAlive() && m?.default) onLoaded(m.default);
+            })
+            .catch((retryErr) => {
+              logUiError(client, `${label}.retry`, retryErr);
+            });
+        }, 200);
+      });
+    return () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+  }
+
   $effect(() => {
     const v = view;
     let alive = true;
+    /** @type {Array<() => void>} */
+    const cleanups = [];
     if (v === 'overlay') {
       ViewComponent = null;
       if (!CaptureOverlayComp) {
-        void loadCaptureOverlay().then((m) => {
-          if (alive) CaptureOverlayComp = m.default;
-        });
+        cleanups.push(
+          loadChunkWithRetry(loadCaptureOverlay, 'app.captureOverlay', () => alive, (comp) => {
+            CaptureOverlayComp = comp;
+          }),
+        );
       }
-      /** @type {Array<() => void>} */
-      const cleanups = [];
       if (!DrawOverlayComp) {
         const prefetchDraw = () => {
           if (!alive || DrawOverlayComp) return;
-          void loadDrawOverlay().then((m) => {
-            if (alive) DrawOverlayComp = m.default;
-          });
+          cleanups.push(
+            loadChunkWithRetry(loadDrawOverlay, 'app.drawOverlayPrefetch', () => alive, (comp) => {
+              DrawOverlayComp = comp;
+            }),
+          );
         };
         if (typeof requestIdleCallback === 'function') {
           const id = requestIdleCallback(prefetchDraw, { timeout: 400 });
@@ -113,15 +169,17 @@
               import('@screen-ink/ui/ink/boardSurface.js'),
               import('@screen-ink/ui/ink/boardTemplates.js'),
               primaryMonitor ? import('@screen-ink/ui/ink/webglBg.js') : null,
-            ]).then(([boardMod, tplMod, webglMod]) => {
-              if (!alive) return;
-              const screenDpr = Math.max(1, window.devicePixelRatio || 1);
-              const physW = Math.max(1, Math.round((window.screen?.width || 1920) * screenDpr));
-              const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
-              boardMod.prewarmBoardAssets(tplMod.DEFAULT_LIGHT_BOARD_ID, { physW, physH });
-              boardMod.prewarmBoardAssets(tplMod.DEFAULT_DARK_BOARD_ID, { physW, physH });
-              webglMod?.prewarmWebglBg();
-            });
+            ])
+              .then(([boardMod, tplMod, webglMod]) => {
+                if (!alive) return;
+                const screenDpr = Math.max(1, window.devicePixelRatio || 1);
+                const physW = Math.max(1, Math.round((window.screen?.width || 1920) * screenDpr));
+                const physH = Math.max(1, Math.round((window.screen?.height || 1080) * screenDpr));
+                boardMod.prewarmBoardAssets(tplMod.DEFAULT_LIGHT_BOARD_ID, { physW, physH });
+                boardMod.prewarmBoardAssets(tplMod.DEFAULT_DARK_BOARD_ID, { physW, physH });
+                webglMod?.prewarmWebglBg();
+              })
+              .catch((err) => logUiError(client, 'app.prewarm', err));
           };
           if (typeof requestIdleCallback === 'function') {
             idlePrewarmId = requestIdleCallback(runPrewarm, { timeout: 1000 });
@@ -141,22 +199,26 @@
       };
     }
     const loader = VIEW_LOADERS[/** @type {keyof typeof VIEW_LOADERS} */ (v)] ?? VIEW_LOADERS.settings;
-    void loader().then((m) => {
-      if (alive) ViewComponent = m.default;
-    });
+    cleanups.push(
+      loadChunkWithRetry(loader, `app.view:${v}`, () => alive, (comp) => {
+        ViewComponent = comp;
+      }),
+    );
     return () => {
       alive = false;
+      for (const fn of cleanups) fn();
     };
   });
 
   $effect(() => {
     if (drawHere && !DrawOverlayComp) {
       let alive = true;
-      void loadDrawOverlay().then((m) => {
-        if (alive) DrawOverlayComp = m.default;
+      const cancel = loadChunkWithRetry(loadDrawOverlay, 'app.drawOverlay', () => alive, (comp) => {
+        DrawOverlayComp = comp;
       });
       return () => {
         alive = false;
+        cancel();
       };
     }
   });
@@ -243,15 +305,24 @@
   onMount(() => {
     if (view !== 'wizard') return;
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
+    let alive = true;
+    let generation = -1;
+    let nonce = -1;
     const un = listen('screen-ink://wizard-replay', (e) => {
-      const p = /** @type {{ step?: number, replay?: boolean, nonce?: number } | null} */ (e.payload);
-      if (p && typeof p.step === 'number') activeWizardStep = p.step;
-      if (p && typeof p.replay === 'boolean') activeWizardReplay = p.replay;
-      if (p && typeof p.nonce === 'number') activeWizardReplayNonce = p.nonce;
-      else activeWizardReplayNonce += 1;
+      const p = /** @type {{ step: number, replay: boolean, generation: number, nonce: number }} */ (e.payload);
+      if (!alive || !p || p.generation < generation || (p.generation === generation && p.nonce <= nonce)) return;
+      generation = p.generation;
+      nonce = p.nonce;
+      activeWizardStep = p.step;
+      activeWizardReplay = p.replay;
+      activeWizardReplayNonce = p.nonce;
+    }).catch((error) => logUiError(client, 'app.wizardReplay.listen', error));
+    fireAndLog(client, 'app.wizardReplay.sync', async () => {
+      if (await un && alive) await getCurrentWindow().emit('screen-ink://wizard-sync');
     });
     return () => {
-      void un.then((f) => f());
+      alive = false;
+      fireAndLog(client, 'app.wizardReplay.unlisten', async () => (await un)?.());
     };
   });
 
@@ -271,28 +342,35 @@
         .catch(() => {});
     };
     const unFirst = listen('screen-ink://first-run', () => {
+      if (!alive) return;
       showFirstRun = true;
       firstRunKey += 1;
-    });
+    }).catch((error) => logUiError(client, 'app.firstRun.listen', error));
     const unResized = win.onResized(syncMax);
-    void unResized.then(() => {
-      if (alive) syncMax();
-    });
+    void Promise.resolve(unResized)
+      .then(() => {
+        if (alive) syncMax();
+      })
+      .catch(() => {});
     return () => {
       alive = false;
-      void unFirst.then((f) => f());
-      void unResized.then((f) => f());
+      void Promise.resolve(unFirst)
+        .then((f) => f?.())
+        .catch(() => {});
+      void Promise.resolve(unResized)
+        .then((f) => f?.())
+        .catch(() => {});
     };
   });
 
   function handleMinimizeSettings() {
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
-    void getCurrentWindow().minimize();
+    fireAndLog(client, 'app.minimizeSettings', () => getCurrentWindow().minimize());
   }
 
   function handleToggleSettingsMaximize() {
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
-    void getCurrentWindow().toggleMaximize();
+    fireAndLog(client, 'app.toggleMaximizeSettings', () => getCurrentWindow().toggleMaximize());
   }
 
   // 팝오버: 변형(scale) 없는 카드 자연 크기에 창을 정확히 맞춘다(여백 0px, 직렬화·중복 방지).
@@ -320,7 +398,13 @@
       const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
       const wasCapped = shell.dataset.capped === 'true';
       if (!computePopoverFitFn) {
-        computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
+        try {
+          computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
+        } catch (err) {
+          // 조각 로딩 실패는 진단 로그만 남기고, 다음 맞춤(포커스·배율 변경)에서 다시 불러온다
+          logUiError(client, 'app.popoverFit.load', err);
+          return;
+        }
       }
       if (!alive || !shell) return;
       const next = computePopoverFitFn({
@@ -390,10 +474,16 @@
   let islandDock = $state(/** @type {'top' | 'bottom'} */ ('top'));
   onMount(() => {
     if (view !== 'island') return;
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     const un = listen('screen-ink://island-dock', (e) => {
       islandDock = e.payload === 'bottom' ? 'bottom' : 'top';
     });
-    return () => un.then((f) => f());
+    void Promise.resolve(un).catch((err) => logUiError(client, 'app.islandDockListen', err));
+    return () => {
+      void Promise.resolve(un)
+        .then((f) => f?.())
+        .catch(() => {});
+    };
   });
 
   // 프리워밍 대기 핀 창(standby=1): PinView 청크는 즉시 예열하되, 활성화 신호 전까지는 마운트하지 않는다.
@@ -406,7 +496,7 @@
       pinActivated = true;
       return;
     }
-    if (pinActivated) return;
+    if (pinActivated || typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     let alive = true;
     const un = listen('screen-ink://pin-activate', (e) => {
       if (!alive) return;
@@ -425,7 +515,7 @@
           if (alive && info) pinActivated = true;
         });
       })
-      .catch(() => {});
+      .catch((err) => logUiError(client, 'app.pinStandby', err));
     return () => {
       alive = false;
       void Promise.resolve(un)
@@ -438,8 +528,14 @@
   let recRect = $state(null);
   onMount(() => {
     if (view !== 'recframe') return;
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     const un = listen('screen-ink://recframe', (e) => (recRect = e.payload));
-    return () => un.then((f) => f());
+    void Promise.resolve(un).catch((err) => logUiError(client, 'app.recframeListen', err));
+    return () => {
+      void Promise.resolve(un)
+        .then((f) => f?.())
+        .catch(() => {});
+    };
   });
 
   // 섬: 화면에서 섬이 사라지면 창도 숨긴다(투명 창이 클릭을 가로막지 않게).
@@ -453,23 +549,33 @@
     let timer = null;
     /** @type {number | null} */
     let islandGen = null;
-    const unGen = listen('screen-ink://island-gen', (e) => {
-      const g = Number(e.payload);
-      if (Number.isFinite(g) && g > 0) {
-        islandGen = g;
-      }
-    });
+    const unGen =
+      typeof window !== 'undefined' && window.__TAURI_INTERNALS__
+        ? listen('screen-ink://island-gen', (e) => {
+            const g = Number(e.payload);
+            if (Number.isFinite(g) && g > 0) {
+              islandGen = g;
+            }
+          })
+        : null;
+    if (unGen) {
+      void Promise.resolve(unGen).catch((err) => logUiError(client, 'app.islandGenListen', err));
+    }
     const empty = () => !shell.querySelector('.ink-island-host');
     const mo = new MutationObserver(() => {
       if (!empty() || timer) return;
       timer = setTimeout(() => {
         timer = null;
-        if (empty()) client.run('island.hidden', islandGen ?? undefined);
+        if (empty()) fireAndLog(client, 'app.islandHidden', () => client.run('island.hidden', islandGen ?? undefined));
       }, ISLAND_HIDE_SETTLE_MS);
     });
     mo.observe(shell, { childList: true, subtree: true });
     return () => {
-      unGen.then((f) => f());
+      if (unGen) {
+        void Promise.resolve(unGen)
+          .then((f) => f?.())
+          .catch(() => {});
+      }
       mo.disconnect();
       if (timer) clearTimeout(timer);
     };
@@ -479,7 +585,7 @@
 {#if view === 'popover'}
   <div class="popover-shell" bind:this={shell}>
     {#if ViewComponent}
-      <ViewComponent {client} onClose={() => client.run('popover.close')} />
+      <ViewComponent {client} onClose={() => fireAndLog(client, 'app.popoverClose', () => client.run('popover.close'))} />
     {/if}
   </div>
 {:else if view === 'island'}
@@ -520,7 +626,7 @@
   {/if}
 {:else if view === 'update'}
   {#if ViewComponent}
-    <ViewComponent {client} onClose={() => client.run('update.hide')} />
+    <ViewComponent {client} onClose={() => fireAndLog(client, 'app.updateHide', () => client.run('update.hide'))} />
   {/if}
 {:else if view === 'wizard'}
   {#if ViewComponent}
@@ -529,7 +635,7 @@
       initialStep={activeWizardStep}
       replay={activeWizardReplay}
       replayNonce={activeWizardReplayNonce}
-      onOpenSettings={() => client.run('wizard.openSettings')}
+      onOpenSettings={() => fireAndLog(client, 'app.wizardOpenSettings', () => client.run('wizard.openSettings'))}
     />
   {/if}
 {:else if view === 'timer'}
@@ -552,7 +658,7 @@
     onToggleMaximize={handleToggleSettingsMaximize}
     firstRun={showFirstRun}
     firstRunNonce={firstRunKey}
-    onClose={() => client.run('settings.close')}
+    onClose={() => fireAndLog(client, 'app.settingsClose', () => client.run('settings.close'))}
   />
 {/if}
 

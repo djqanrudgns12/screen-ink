@@ -3,11 +3,7 @@
 //! - 그 모니터를 덮는 활성화하지 않는 패널 하나(클릭 통과·창 공유 끔·모든 Space, 정지 패널과 같은 층) + CALayer.
 //! - `SCStream`(그 디스플레이, **우리 앱 창은 모두 뺌** = R-ZOOM-4, 원래 해상도, 60 fps)의 프레임 IOSurface를
 //!   층 내용으로 바로 붙이고, 원본 사각형은 `contentsRect`(정규화)로 고른다 — 확대는 창 서버(GPU)가 한다. 복사 없음.
-//! - 커서는 Windows(`MS_SHOWMAGNIFIEDCURSOR` + 진짜 커서 숨김)처럼 **확대된 커서**를 확대 자리에 보인다: 진짜 커서는
-//!   그 모니터 안에 있을 때만 숨기고, 지금 시스템 커서 그림을 층 하나로 그린다(SCK는 숨긴 커서를 찍지 않는다 —
-//!   2026-11-27 실측, 그래서 스트림은 커서 없이). 뒤에 있는 앱은 공개 API로 커서를 못 숨겨서(2026-11-26 실측) 비공개 연결
-//!   속성 `SetsCursorInBackground`를 켠 뒤 숨긴다. 그 함수가 없으면 진짜 커서를 그대로 두고 확대 커서는 그리지 않는다
-//!   (기본 '마우스 위치대로'에서는 진짜 커서가 곧 확대 자리라 어긋나지 않는다).
+//! - 포인터 비례 추적에서는 시스템 1× 커서가 곧 확대 핫스팟 자리이므로 스트림은 커서 없이 캡처하고 네이티브 커서를 그대로 둔다.
 //! - 패널·층은 메인 스레드 전용(thread_local). 서비스는 메인 스레드에서 부른다.
 
 use crate::coords::{Placed, RectF};
@@ -15,18 +11,18 @@ use crate::window::{overlay_level, screen_frame, SpacePolicy};
 use block2::RcBlock;
 use ink_app::{Frame, MagnifierFrame};
 use ink_domain::geometry::PhysRect;
-use ink_domain::zoom::{FollowMode, ViewportF};
+use ink_domain::zoom::ViewportF;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSBackingStoreType, NSColor, NSCursor, NSPanel, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask};
+use objc2_app_kit::{NSBackingStoreType, NSColor, NSPanel, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_foundation::{NSArray, NSError, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CALayer, CATransaction};
 use objc2_screen_capture_kit::{SCContentFilter, SCRunningApplication, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType};
 use std::cell::{Cell, RefCell};
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,16 +34,6 @@ fn mag_level() -> isize {
 /// 첫 그림을 기다리는 시간.
 const FIRST_FRAME_WAIT: Duration = Duration::from_millis(800);
 const START_WAIT: Duration = Duration::from_secs(3);
-/// 확대 커서 크기 상한(1× 고정 — 1.0배 초과 확대 시 거대한 커서로 시야를 가리지 않게).
-const CURSOR_MAX_SCALE: f64 = 1.0;
-/// 커서 모양(화살표·I 자 등)을 다시 읽는 틱 간격(≈ 10 Hz).
-const CURSOR_SHAPE_TICKS: u32 = 6;
-
-/// 맥 확대 커서 정책: `Pointer`·`Locked`는 네이티브 1× OS 커서를 유지하고,
-/// `Smooth`/`Instant` 비고정 추적 중에만 1× 고정 크기로 확대 핫스폿에 커서 층을 그린다.
-pub fn should_draw_magnified_cursor(locked: bool, follow: FollowMode) -> bool {
-    !locked && follow != FollowMode::Pointer
-}
 
 type CFTypeRef = *const c_void;
 
@@ -69,22 +55,9 @@ extern "C" {
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
-    static kCFBooleanTrue: CFTypeRef;
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFRelease(cf: CFTypeRef);
-    fn CFStringCreateWithBytes(alloc: CFTypeRef, bytes: *const u8, len: isize, encoding: u32, external: bool) -> CFTypeRef;
 }
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGMainDisplayID() -> u32;
-    fn CGDisplayHideCursor(display: u32) -> i32;
-    fn CGDisplayShowCursor(display: u32) -> i32;
-}
-extern "C" {
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-}
-const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-const UTF8: u32 = 0x0800_0100;
 
 /// 연속 원점(`ViewportF`) -> 층 `contentsRect`(정규화, 원점 왼쪽 아래).
 /// 정수 반올림 없이 실수 원점을 그대로 넘겨 톱니 떨림 0을 유지한다.
@@ -122,8 +95,6 @@ struct Panel {
     root: Retained<CALayer>,
     image: Retained<CALayer>,
     metal: Option<crate::metal_magnifier::MetalRenderer>,
-    /// 확대 커서(시스템 커서 그림)
-    cursor: Retained<CALayer>,
     /// 지금 층에 붙은 프레임(CVPixelBuffer, retain) — 붙어 있는 동안 SCK 풀이 다시 쓰지 않게 쥔다
     current: Option<CFTypeRef>,
     /// Metal 재렌더용 마지막 뷰포트·모니터 좌표
@@ -151,7 +122,7 @@ pub fn placed_same_display(a: &Placed, b: &Placed) -> bool {
 }
 
 impl Panel {
-    /// 층의 확대 사각형과 커서 층을 합성하기 전의 BGRA 버퍼를 판서에 넘긴다.
+    /// 층의 확대 사각형을 합성하기 전의 BGRA 버퍼를 판서에 넘긴다.
     fn original_frame(&self, screen: &Placed) -> Option<Frame> {
         let Some(pb) = self.current else {
             log::debug!("mac zoom original_frame miss: reason=no_pb");
@@ -269,7 +240,6 @@ impl Panel {
             if r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite() {
                 self.image.setContentsRect(cg(r));
             }
-            self.cursor.setContentsScale(placed.scale);
             if let Some(m) = self.metal.as_mut() {
                 m.configure(placed.pt.w, placed.pt.h, placed.scale, monitor.w.max(1) as u32, monitor.h.max(1) as u32);
                 self.image.setHidden(true);
@@ -448,13 +418,10 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
             None
         }
     };
-    let cursor = CALayer::layer();
-    cursor.setHidden(true);
     root.addSublayer(&image);
     if let Some(m) = &metal {
         root.addSublayer(m.layer());
     }
-    root.addSublayer(&cursor);
     let view = NSView::initWithFrame(NSView::alloc(mtm), rect);
     view.setLayer(Some(&root));
     view.setWantsLayer(true);
@@ -464,7 +431,6 @@ fn make_panel(mtm: MainThreadMarker) -> Panel {
         root,
         image,
         metal,
-        cursor,
         current: None,
         last_vp: None,
         crisp_text: true,
@@ -615,212 +581,11 @@ fn wait_done(f: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>), wait: Dura
     rx.recv_timeout(wait).map_err(|_| "timed out".to_string())?
 }
 
-/// 뒤에 있는 앱도 커서를 숨길 수 있게 하는 비공개 연결 속성. 함수가 없거나 실패하면 false.
-fn allow_background_cursor() -> bool {
-    type DefaultConnection = unsafe extern "C" fn() -> i32;
-    type SetProperty = unsafe extern "C" fn(i32, i32, CFTypeRef, CFTypeRef) -> i32;
-    // SAFETY: 이름으로 찾은 함수만 부른다(서명은 널리 쓰이는 SkyLight 선언). 문자열은 여기서 만들고 놓는다.
-    unsafe {
-        let conn = dlsym(RTLD_DEFAULT, c"_CGSDefaultConnection".as_ptr());
-        let set = dlsym(RTLD_DEFAULT, c"CGSSetConnectionProperty".as_ptr());
-        if conn.is_null() || set.is_null() {
-            return false;
-        }
-        let conn: DefaultConnection = std::mem::transmute::<*mut c_void, DefaultConnection>(conn);
-        let set: SetProperty = std::mem::transmute::<*mut c_void, SetProperty>(set);
-        let name = b"SetsCursorInBackground";
-        let key = CFStringCreateWithBytes(std::ptr::null(), name.as_ptr(), name.len() as isize, UTF8, false);
-        if key.is_null() {
-            return false;
-        }
-        let cid = conn();
-        let r = set(cid, cid, key, kCFBooleanTrue);
-        CFRelease(key);
-        r == 0
-    }
-}
-
-/// 커서 화소(실수 물리 px)가 확대 화면에서 놓이는 자리(연속 원점 `ViewportF` 기준).
-pub fn magnified_point_f(monitor: PhysRect, vp: ViewportF, cursor: (f64, f64)) -> (f64, f64) {
-    let ox = monitor.x as f64 + vp.ox;
-    let oy = monitor.y as f64 + vp.oy;
-    (
-        monitor.x as f64 + (cursor.0 + 0.5 - ox) * vp.scale - 0.5,
-        monitor.y as f64 + (cursor.1 + 0.5 - oy) * vp.scale - 0.5,
-    )
-}
-
-/// 커서 화소(실수 물리 px)가 확대 화면에서 놓이는 자리 — 하위 호환 래퍼.
-pub fn magnified_point(monitor: PhysRect, source: PhysRect, scale: f64, cursor: (f64, f64)) -> (f64, f64) {
-    magnified_point_f(
-        monitor,
-        ViewportF {
-            ox: (source.x - monitor.x) as f64,
-            oy: (source.y - monitor.y) as f64,
-            scale,
-        },
-        cursor,
-    )
-}
-
-/// 지금 시스템 커서 그림·핫스팟·크기(포인트). Apple이 `currentSystemCursor`를 nil로 바꾸면 None.
-struct Shape {
-    image: Retained<objc2_core_graphics::CGImage>,
-    hot: (f64, f64),
-    size: (f64, f64),
-}
-
-fn cursor_shape() -> Option<Shape> {
-    #[allow(deprecated)]
-    let c = NSCursor::currentSystemCursor()?;
-    let image = c.image();
-    let size = image.size();
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return None;
-    }
-    let hot = c.hotSpot();
-    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), size);
-    // SAFETY: 제안 사각형은 이 호출 동안만 쓰인다.
-    let cg = unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
-    Some(Shape { image: cg, hot: (hot.x, hot.y), size: (size.width, size.height) })
-}
-
-fn system_set_cursor_hidden(hidden: bool) -> bool {
-    // SAFETY: 숨김·보임은 CursorHideLease의 hidden 상태 변화와 1:1 짝을 맞춘다.
-    let rc = unsafe {
-        if hidden {
-            CGDisplayHideCursor(CGMainDisplayID())
-        } else {
-            CGDisplayShowCursor(CGMainDisplayID())
-        }
-    };
-    rc == 0
-}
-
-fn system_show_cursor() {
-    // SAFETY: Drop 시 hidden == true인 1회 숨김을 반드시 되돌린다.
-    unsafe {
-        let _ = CGDisplayShowCursor(CGMainDisplayID());
-    }
-}
-
-/// 진짜 커서 숨김/표시 카운트 짝을 보장하는 RAII 임대 가드(`NEW-12`).
-struct CursorHideLease {
-    hidden: bool,
-    on_drop_show: fn(),
-}
-
-impl CursorHideLease {
-    fn new() -> Self {
-        Self { hidden: false, on_drop_show: system_show_cursor }
-    }
-
-    #[cfg(test)]
-    fn with_drop_hook(on_drop_show: fn()) -> Self {
-        Self { hidden: false, on_drop_show }
-    }
-
-    fn is_hidden(&self) -> bool {
-        self.hidden
-    }
-
-    fn sync_with<F: FnOnce(bool) -> bool>(&mut self, want_hidden: bool, apply: F) {
-        if want_hidden != self.hidden && apply(want_hidden) {
-            self.hidden = want_hidden;
-        }
-    }
-
-    fn show_with<F: FnOnce(bool) -> bool>(&mut self, apply: F) {
-        self.sync_with(false, apply);
-    }
-}
-
-impl Drop for CursorHideLease {
-    fn drop(&mut self) {
-        if self.hidden {
-            (self.on_drop_show)();
-            self.hidden = false;
-        }
-    }
-}
-
-fn resolve_want_cursor_hidden(allowed: bool, locked: bool, follow: FollowMode, inside: bool, shape_ready: bool) -> bool {
-    should_draw_magnified_cursor(locked, follow) && allowed && inside && shape_ready
-}
-
-/// 진짜 커서: 그 모니터 안이고 커서 모양 준비가 끝난 뒤에만 숨기고 확대 커서를 그린다(`DZ-08`/`NEW-12`).
-struct CursorState {
-    allowed: bool,
-    lease: CursorHideLease,
-    ticks: u32,
-    shape: Option<Shape>,
-}
-
-impl CursorState {
-    fn sync(&mut self, placed: &Placed, monitor: PhysRect, vp: ViewportF, locked: bool, follow: FollowMode) {
-        if !should_draw_magnified_cursor(locked, follow) {
-            self.restore();
-            return;
-        }
-        if !self.allowed {
-            return;
-        }
-        // DZ-08: cursor_shape() 확보를 숨김보다 먼저 수행해 None일 때 OS 커서까지 사라지지 않게 한다.
-        if self.ticks % CURSOR_SHAPE_TICKS == 0 || self.shape.is_none() {
-            self.shape = cursor_shape();
-        }
-        self.ticks = self.ticks.wrapping_add(1);
-        // 틱 커서(정수 물리 px)를 쓰면 확대 커서가 배율만큼 계단처럼 튄다 → 실수 좌표를 읽는다
-        let (x, y, c, inside) = {
-            let (x, y) = crate::display::cursor_pt();
-            // 실수 물리 px(그 화면 기준) — 정수로 자르지 않아 확대 커서가 화소 단위로 튀지 않는다
-            let c = (placed.phys.x as f64 + (x - placed.pt.x) * placed.scale, placed.phys.y as f64 + (y - placed.pt.y) * placed.scale);
-            let inside = x >= placed.pt.x && x < placed.pt.right() && y >= placed.pt.y && y < placed.pt.bottom();
-            (x, y, c, inside)
-        };
-        let _ = (x, y);
-        let want_hidden = resolve_want_cursor_hidden(self.allowed, locked, follow, inside, self.shape.is_some());
-        self.lease.sync_with(want_hidden, system_set_cursor_hidden);
-        let (qx, qy) = magnified_point_f(monitor, vp, c);
-        PANEL.with_borrow(|p| {
-            let Some(p) = p.as_ref() else { return };
-            quiet(|| match (&self.shape, self.lease.is_hidden()) {
-                (Some(shape), true) => {
-                    let k = CURSOR_MAX_SCALE;
-                    let (w, h) = (shape.size.0 * k, shape.size.1 * k);
-                    // 확대 자리(물리 px) → 이 화면 포인트(왼쪽 위 원점) → 층(왼쪽 아래 원점)
-                    let left = (qx - monitor.x as f64) / placed.scale - shape.hot.0 * k;
-                    let top = (qy - monitor.y as f64) / placed.scale - shape.hot.1 * k;
-                    if let Some(cr) = crate::coords::finite_rect(left, placed.pt.h - top - h, w, h) {
-                        // SAFETY: CGImage는 CALayer 내용으로 받는 CF 형식이다(무료 다리).
-                        unsafe { p.cursor.setContents(Some(&*(&*shape.image as *const objc2_core_graphics::CGImage as *const AnyObject))) };
-                        p.cursor.setFrame(cg(cr));
-                        p.cursor.setHidden(false);
-                    } else {
-                        p.cursor.setHidden(true);
-                    }
-                }
-                _ => p.cursor.setHidden(true),
-            });
-        });
-    }
-
-    fn restore(&mut self) {
-        self.lease.show_with(system_set_cursor_hidden);
-        PANEL.with_borrow(|p| {
-            if let Some(p) = p.as_ref() {
-                quiet(|| p.cursor.setHidden(true));
-            }
-        });
-    }
-}
-
 struct Live {
     stream: Hold<Retained<SCStream>>,
     output: Hold<Retained<ZoomOutput>>,
     monitor: PhysRect,
     placed: Placed,
-    cursor: CursorState,
     paused: Arc<AtomicBool>,
     skip_next_frame: Arc<AtomicBool>,
     wheel: Option<crate::wheel::WheelTap>,
@@ -911,7 +676,7 @@ impl MacMagnifier {
             config.setWidth(monitor.w.max(2) as usize);
             config.setHeight(monitor.h.max(2) as usize);
             config.setMinimumFrameInterval(CMTime::new(1, hz));
-            // 커서는 우리가 그린다(숨긴 커서는 SCK가 찍지 않는다)
+            // 포인터 비례 추적에서는 시스템 1× 커서를 그대로 쓰므로 스트림은 커서 없이 캡처한다
             config.setShowsCursor(false);
             config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
             config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
@@ -955,7 +720,6 @@ impl ink_app::Magnifier for MacMagnifier {
                 scale,
             },
             locked: false,
-            follow: FollowMode::Pointer,
             crisp_text: self.crisp_text,
         };
         ink_app::Magnifier::start_frame(self, monitor, frame)
@@ -1006,8 +770,6 @@ impl ink_app::Magnifier for MacMagnifier {
             unsafe { stream.stopCaptureWithCompletionHandler(None) };
             return Err("zoom panel objc exception".into());
         }
-        let mut cursor = CursorState { allowed: allow_background_cursor(), lease: CursorHideLease::new(), ticks: 0, shape: None };
-        cursor.sync(&placed, monitor, frame_req.viewport, frame_req.locked, frame_req.follow);
         let cb = self.on_input.clone();
         let active_session = self.session.clone();
         let wheel = crate::wheel::start(monitor, self.session.clone(), move |ev| {
@@ -1029,13 +791,12 @@ impl ink_app::Magnifier for MacMagnifier {
             true
         );
         log::info!(
-            "zoom started: first frame {:.0} ms, shown {:.0} ms (cursor hide {}, wheel tap {})",
+            "zoom started: first frame {:.0} ms, shown {:.0} ms (wheel tap {})",
             streamed.as_secs_f64() * 1000.0,
             t.elapsed().as_secs_f64() * 1000.0,
-            if cursor.allowed { "on" } else { "off" },
             if wheel.is_some() { "on" } else { "off" }
         );
-        self.live = Some(Live { stream: Hold(stream), output: Hold(output), monitor, placed, cursor, paused, skip_next_frame, wheel });
+        self.live = Some(Live { stream: Hold(stream), output: Hold(output), monitor, placed, paused, skip_next_frame, wheel });
         Ok(())
     }
 
@@ -1051,7 +812,6 @@ impl ink_app::Magnifier for MacMagnifier {
                 scale,
             },
             locked: self.locked.load(Ordering::SeqCst),
-            follow: FollowMode::Pointer,
             crisp_text: self.crisp_text,
         };
         ink_app::Magnifier::update_frame(self, frame)
@@ -1074,7 +834,6 @@ impl ink_app::Magnifier for MacMagnifier {
                 }
             }
         });
-        live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked, frame.follow);
         Ok(())
     }
 
@@ -1099,7 +858,6 @@ impl ink_app::Magnifier for MacMagnifier {
         };
         live.paused.store(true, Ordering::SeqCst);
         live.output.0.ivars().clear_latest();
-        live.cursor.restore();
         if let Some(w) = &live.wheel {
             w.set_transitioning();
         }
@@ -1174,7 +932,7 @@ impl ink_app::Magnifier for MacMagnifier {
         Ok(())
     }
 
-    fn finish_resume(&mut self, frame: MagnifierFrame) -> Result<(), String> {
+    fn finish_resume(&mut self, _frame: MagnifierFrame) -> Result<(), String> {
         let Some(live) = self.live.as_mut() else {
             return Err("zoom not running".into());
         };
@@ -1185,7 +943,6 @@ impl ink_app::Magnifier for MacMagnifier {
             live.skip_next_frame.store(false, Ordering::SeqCst);
         }
         live.paused.store(false, Ordering::SeqCst);
-        live.cursor.sync(&live.placed, live.monitor, frame.viewport, frame.locked, frame.follow);
         Ok(())
     }
 
@@ -1195,9 +952,8 @@ impl ink_app::Magnifier for MacMagnifier {
 
     fn stop(&mut self) {
         self.session.store(0, Ordering::SeqCst);
-        let Some(mut live) = self.live.take() else { return };
+        let Some(live) = self.live.take() else { return };
         self.gen.fetch_add(1, Ordering::SeqCst);
-        live.cursor.restore();
         PANEL.with_borrow_mut(|p| {
             if let Some(p) = p.as_mut() {
                 p.window.orderOut(None);
@@ -1252,29 +1008,6 @@ mod tests {
     }
 
     #[test]
-    fn 확대_커서_자리는_커서_화소_가운데를_맞춘다() {
-        let mon = PhysRect::new(0, 0, 3840, 2160);
-        // 1×: 제자리
-        assert_eq!(magnified_point(mon, mon, 1.0, (100.0, 200.0)), (100.0, 200.0));
-        // 2×, 원본 왼쪽 위(960, 540): (1000, 600) 화소 → (40.5×2 − 0.5, 60.5×2 − 0.5)
-        assert_eq!(magnified_point(mon, PhysRect::new(960, 540, 1920, 1080), 2.0, (1000.0, 600.0)), (80.5, 120.5));
-        // 오른쪽 모니터도 그 모니터 기준
-        let right = PhysRect::new(3840, 0, 1920, 1080);
-        assert_eq!(magnified_point(right, PhysRect::new(3840, 0, 960, 540), 2.0, (3840.0, 0.0)), (3840.5, 0.5));
-    }
-
-    #[test]
-    fn 커서_레이어는_1배_고정이며_비고정_smooth_instant에서만_그린다() {
-        assert_eq!(CURSOR_MAX_SCALE, 1.0);
-        assert!(!should_draw_magnified_cursor(false, FollowMode::Pointer));
-        assert!(!should_draw_magnified_cursor(true, FollowMode::Pointer));
-        assert!(should_draw_magnified_cursor(false, FollowMode::Smooth));
-        assert!(!should_draw_magnified_cursor(true, FollowMode::Smooth));
-        assert!(should_draw_magnified_cursor(false, FollowMode::Instant));
-        assert!(!should_draw_magnified_cursor(true, FollowMode::Instant));
-    }
-
-    #[test]
     fn placed_동치_비교는_work_변동을_무시한다() {
         let a = Placed {
             display: 1,
@@ -1295,47 +1028,5 @@ mod tests {
         };
         assert!(placed_same_display(&a, &b));
         assert!(!placed_same_display(&a, &c));
-    }
-
-    #[test]
-    fn cursor_hide_lease는_drop시_짝을_맞춰_복구하고_shape_없으면_숨기지_않는다() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static DROP_RESTORE_COUNT: AtomicUsize = AtomicUsize::new(0);
-        fn count_restore() {
-            DROP_RESTORE_COUNT.fetch_add(1, Ordering::SeqCst);
-        }
-
-        DROP_RESTORE_COUNT.store(0, Ordering::SeqCst);
-        // 1) shape가 없으면(inside 여도) 시스템 커서를 숨기지 않는다(DZ-08).
-        assert!(!resolve_want_cursor_hidden(true, false, FollowMode::Smooth, true, false));
-        assert!(resolve_want_cursor_hidden(true, false, FollowMode::Smooth, true, true));
-
-        // 2) 숨김 상태로 Drop되면 정확히 1회 복구 콜백 호출(NEW-12).
-        {
-            let mut lease = CursorHideLease::with_drop_hook(count_restore);
-            lease.sync_with(true, |_| true);
-            assert!(lease.is_hidden());
-        }
-        assert_eq!(DROP_RESTORE_COUNT.load(Ordering::SeqCst), 1);
-
-        // 3) 이미 show로 풀렸으면 Drop 시 중복 복구하지 않는다.
-        {
-            let mut lease = CursorHideLease::with_drop_hook(count_restore);
-            lease.sync_with(true, |_| true);
-            lease.show_with(|h| {
-                assert!(!h);
-                true
-            });
-            assert!(!lease.is_hidden());
-        }
-        assert_eq!(DROP_RESTORE_COUNT.load(Ordering::SeqCst), 1);
-
-        // 4) hide 시스템 호출이 실패하면 hidden 상태를 올리지 않으므로 Drop 복구도 없다.
-        {
-            let mut lease = CursorHideLease::with_drop_hook(count_restore);
-            lease.sync_with(true, |_| false);
-            assert!(!lease.is_hidden());
-        }
-        assert_eq!(DROP_RESTORE_COUNT.load(Ordering::SeqCst), 1);
     }
 }

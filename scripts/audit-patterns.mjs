@@ -42,6 +42,8 @@ export const RULES = [
         const ln = raw.replace(/\/\/.*$/, '');
         if (!/(?:^\s*|=>\s*|[;{]\s*)(?:void\s+)?client\.(?!subscribe\w*\(|getState\b|platform\b)\w+\(/.test(ln)) return;
         if (/\bawait\b|\.catch\??\.?\(|\.then\(|\breturn\b|=\s*client\./.test(ln)) return;
+        // 오류 처리 래퍼(models/safeCall.js)가 약속을 받아 처리하는 호출은 버린 것이 아니다.
+        if (/\b(?:fireAndLog|safeCall)\s*\(/.test(ln)) return;
         found.push({ line: i + 1, text: raw.trim() });
       });
       return found;

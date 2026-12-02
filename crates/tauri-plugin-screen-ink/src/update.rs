@@ -70,6 +70,33 @@ mod windows;
 #[cfg(all(windows, not(feature = "exe-updater")))]
 mod windows_store_stub;
 
+#[cfg(any(all(windows, feature = "exe-updater"), test))]
+fn verify_staged_hash(path: &std::path::Path, expected: &str, hash: Result<String, String>) -> Result<(), scheduler::ApplyOutcome> {
+    use scheduler::{ApplyOutcome, RetryAction};
+    let (message, retry) = match hash {
+        Ok(actual) if actual.eq_ignore_ascii_case(expected) => return Ok(()),
+        Ok(_) => {
+            discard_changed_file(path);
+            ("설치 파일 해시가 검증 이후 바뀌었어요".into(), RetryAction::Redownload)
+        }
+        Err(message) => {
+            // 해시를 읽지 못하면 보존한다. 경로가 없다고 확인된 경우에만 다시 받는다.
+            let retry = if matches!(path.try_exists(), Ok(false)) { RetryAction::Redownload } else { RetryAction::Reapply };
+            (message, retry)
+        }
+    };
+    Err(ApplyOutcome::Failed { message, retry })
+}
+
+#[cfg(any(all(windows, feature = "exe-updater"), test))]
+fn discard_changed_file(path: &std::path::Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("업데이트 설치 파일 삭제 실패: {e}");
+        }
+    }
+}
+
 // 재시작 판정은 OS 호출과 분리해 모든 개발 환경에서 같은 저널을 시험한다.
 #[cfg(any(all(windows, feature = "exe-updater"), test))]
 mod inflight {
@@ -457,7 +484,7 @@ pub(super) fn open_window_with_focus<R: Runtime>(
         let dark = crate::chrome::is_dark_for_app(&h);
         if let Some(w) = h.get_webview_window(UPDATE) {
             crate::chrome::apply_update_chrome(&w, dark);
-            let _ = w.emit(EVT_UPDATE, current_state_envelope());
+            let _ = h.emit_to(UPDATE, EVT_UPDATE, current_state_envelope());
             let already_visible_in_work_area = w.is_visible().unwrap_or(false)
                 && match (w.outer_position(), w.outer_size(), w.current_monitor()) {
                     (Ok(pos), Ok(sz), Ok(Some(mon))) => {
@@ -773,6 +800,26 @@ fn allow_auto_popup(snooze: &str, today: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 설치_파일은_읽기_오류에서_보존하고_해시가_달라야_삭제한다() {
+        use scheduler::{ApplyOutcome, RetryAction};
+        let path = std::env::temp_dir().join(format!("shookshok-staged-hash-{}", std::process::id()));
+        let fixture = b"verified download";
+        std::fs::write(&path, fixture).unwrap();
+
+        let read_failure = verify_staged_hash(&path, "abcd", Err("파일 사용 중".into()));
+        assert!(matches!(read_failure, Err(ApplyOutcome::Failed { retry: RetryAction::Reapply, .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), fixture);
+        assert_eq!(verify_staged_hash(&path, "abcd", Ok("ABCD".into())), Ok(()));
+        assert_eq!(std::fs::read(&path).unwrap(), fixture);
+
+        let mismatch = verify_staged_hash(&path, "abcd", Ok("dcba".into()));
+        assert!(matches!(mismatch, Err(ApplyOutcome::Failed { retry: RetryAction::Redownload, .. })));
+        assert!(!path.exists());
+        let missing = verify_staged_hash(&path, "abcd", Err("파일 없음".into()));
+        assert!(matches!(missing, Err(ApplyOutcome::Failed { retry: RetryAction::Redownload, .. })));
+    }
 
     #[test]
     fn 지역_날짜는_연월일_형식이다() {

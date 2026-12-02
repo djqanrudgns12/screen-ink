@@ -156,6 +156,7 @@
           sizeInputEditing = false;
         } else if (p.closeSub && openSub) {
           openSub = null;
+          borrowFocus(false);
         }
         visible = true;
         lastLayoutKey = '';
@@ -163,6 +164,7 @@
       } else if (ev.type === 'pinToolbarHide') {
         if (ev.sessionSeq != null && sessionSeq !== 0 && ev.sessionSeq !== sessionSeq) return;
         cancelGripDrag();
+        borrowFocus(false);
         visible = false;
         openSub = null;
         sizeInputEditing = false;
@@ -172,6 +174,7 @@
     });
     return () => {
       cancelGripDrag();
+      borrowFocus(false);
       unsub?.();
     };
   });
@@ -197,6 +200,8 @@
 
   /** @param {'font'|'size'|'color'|'bg'|'more'} id */
   function toggleSub(id) {
+    borrowFocus(false);
+    sizeInputEditing = false;
     if (openSub === id) {
       openSub = null;
     } else {

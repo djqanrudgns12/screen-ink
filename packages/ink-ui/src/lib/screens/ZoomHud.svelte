@@ -1,7 +1,7 @@
 <script>
   /**
    * 실시간 확대 HUD(04 S13 · F14 · R-ZOOM-6): 클릭이 통과하는 투명 창 `ink-zoom-hud` 하나에
-   * 커서 표시기(5종: brackets·ring·drop·pill·pulse)와 1× 벡터 포인터(WinMagnifier Smooth/Instant),
+   * 커서 표시기(5종: brackets·ring·drop·pill·pulse)와
    * 오른쪽 아래 위치 지도(MiniMap 112×70 + 모니터 이름)를 그린다.
    * 이 창은 돋보기 원본·캡처에서 빠진다(Rust가 필터 목록·WDA_EXCLUDEFROMCAPTURE로). 섬은 섬 창이 그린다.
    * 좌표는 Rust가 정한다(`screen-ink://zoom` → 'zoom' 이벤트, 끝 = null).
@@ -30,7 +30,6 @@
     cursorMotionActive,
     nextFrameMs,
     predictCursor,
-    predictLeadFrames,
     pushCursorSample,
     resetCursorMotion,
     sameViewport,
@@ -65,7 +64,6 @@
   let rafId = 0;
   let lastFrameTs = 0;
   let frameMs = DEFAULT_FRAME_MS;
-  let leadFrames = PRESENT_LEAD_FRAMES;
   let drawnX = NaN;
   let drawnY = NaN;
   let wallBase = NaN;
@@ -143,7 +141,7 @@
   function drawCursor(ts) {
     const el = cursorEl;
     if (!el) return false;
-    const p = predictCursor(motion, ts, leadFrames * frameMs, frameMs);
+    const p = predictCursor(motion, ts, PRESENT_LEAD_FRAMES * frameMs, frameMs);
     if (!p) return false;
     const c = clampPredicted(p, motion, vw, vh);
     const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
@@ -277,7 +275,6 @@
       moveDirX = 0;
       moveDirY = 0;
     }
-    leadFrames = predictLeadFrames(next);
     if (!zoomHudStructureEqual(zoom, next)) {
       // 구조가 바뀌는 순간(첫 표시 포함)은 위치 지도·배지 뒤집기도 같은 차례에 맞춘다(스타일·잠금이 바뀌면 뒤집기 폭이 다르다)
       zoom = next;
@@ -410,7 +407,6 @@
     data-session={zoom.session}
     data-locked={zoom.locked ? 'true' : 'false'}
     data-cursor-style={cursorStyle}
-    data-render-pointer={zoom.renderPointer ? 'true' : 'false'}
   >
     {#if anchorOn}
       <div
@@ -467,18 +463,6 @@
           {#if zoom.locked}
             <span class="ink-zoom-pulse-lock"></span>
           {/if}
-        {/if}
-
-        {#if zoom.renderPointer}
-          <svg class="ink-zoom-pointer" viewBox="0 0 14 21" fill="none" shape-rendering="geometricPrecision">
-            <path
-              d="M1 1.2L1 17.6L4.9 13.7L7.6 19.5L9.9 18.4L7.2 12.6L12.6 12.6L1 1.2Z"
-              fill="var(--ink-zoom-pointer-fill)"
-              stroke="var(--ink-zoom-pointer-stroke)"
-              stroke-width="1.5"
-              stroke-linejoin="round"
-            />
-          </svg>
         {/if}
       </div>
     {/if}
@@ -683,16 +667,6 @@
     box-shadow: var(--ink-zoom-dot-ring);
   }
 
-  /* WinMagnifier Smooth/Instant 비고정 추적용 1× 벡터 커서 */
-  .ink-zoom-pointer {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 14px;
-    height: 21px;
-    filter: var(--ink-zoom-pointer-filter);
-  }
-
   /* 가장자리 근처에서 배지/잠금점이 화면 밖으로 잘리지 않도록 안쪽으로 반전 */
   .ink-zoom-cursor[data-flip-x='true'] .ink-zoom-drop,
   .ink-zoom-cursor[data-flip-x='true'] .ink-zoom-pill,
@@ -754,15 +728,6 @@
       color: CanvasText;
       border-color: Highlight;
       box-shadow: none;
-    }
-
-    .ink-zoom-pointer {
-      filter: none;
-    }
-
-    .ink-zoom-pointer path {
-      fill: Canvas;
-      stroke: CanvasText;
     }
   }
 </style>

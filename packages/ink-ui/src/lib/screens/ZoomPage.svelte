@@ -1,18 +1,20 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import NumberStepper from '../components/NumberStepper.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
   import SectionLabel from '../components/SectionLabel.svelte';
-  import Segmented from '../components/Segmented.svelte';
   import Switch from '../components/Switch.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { parseInlineKbd } from '../models/inlineKbd.js';
+  import { createOptimisticSettingUpdater, logUiError } from '../models/safeCall.js';
 
   /**
-   * 화면 확대 설정 페이지 (v5 — 시작 배율·커서 따라가기·5종 커서 타일·원클릭 판서 요약·Windows 공유 호환).
+   * 화면 확대 설정 페이지 (v5 — 시작 배율·선명도·5종 커서 타일·원클릭 판서 요약·Windows 공유 호환).
    * @type {{ client: any }}
    */
   let { client } = $props();
@@ -24,20 +26,45 @@
   let platform = $state('windows');
   let readonly = $state(false);
   let scrolled = $state(false);
+  let actionError = $state('');
+
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'zoom',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+  });
+
+  onDestroy(() => settingUpdater.dispose());
 
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      settings = s.settings ?? {};
-      shortcuts = s.shortcuts ?? [];
-      platform = s.platform ?? 'windows';
-      readonly = Boolean(s.readonly);
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        settingUpdater.markSynced();
+        settings = s.settings ?? {};
+        shortcuts = s.shortcuts ?? [];
+        platform = s.platform ?? 'windows';
+        readonly = Boolean(s.readonly);
+      })
+      .catch((err) => logUiError(c, 'zoom.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
@@ -51,13 +78,10 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    void settingUpdater.set(path, value);
   }
 
   let startScale = $derived(Number(settings['zoom.startScale'] ?? 1.2));
-  let zoomFollow = $derived(String(settings['zoom.follow'] ?? 'pointer'));
   let crispText = $derived(Boolean(settings['zoom.crispText'] ?? true));
   let cursorStyle = $derived(String(settings['zoom.cursorStyle'] ?? 'brackets'));
   let minimap = $derived(Boolean(settings['zoom.minimap'] ?? true));
@@ -78,6 +102,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="zoom-in" title={t('page.zoom.section.behavior')} />
   <Group>
     <Row
@@ -97,24 +129,6 @@
         suffix="×"
         disabled={readonly}
         onChange={(v) => setSetting('zoom.startScale', v)}
-      />
-    </Row>
-
-    <Row
-      settingId="zoom.follow"
-      label={t('page.draw.zoomFollow')}
-      sub={t(`page.zoom.followSub.${zoomFollow}`)}
-      stackOnNarrow={true}
-    >
-      <Segmented
-        label={t('page.zoom.followAria')}
-        value={zoomFollow}
-        options={[
-          { value: 'pointer', label: t('page.draw.zoomFollow.pointer') },
-          { value: 'smooth', label: t('page.draw.zoomFollow.smooth') },
-          { value: 'instant', label: t('page.draw.zoomFollow.instant') },
-        ]}
-        onChange={(v) => setSetting('zoom.follow', String(v))}
       />
     </Row>
 

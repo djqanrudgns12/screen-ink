@@ -1,6 +1,6 @@
 //! 실시간 확대(Alt+2, 02 §4 · R-ZOOM-1·2) 순수 계산 — 0.1배율 단위 연속 배율(1×~8×) · 목표 배율로 부드럽게 ·
 //! 모니터 내부 실수 원점(`ViewportF`) · 고정/이동 상태(`PanState`) · 커서 고정점 ·
-//! 따라가기(기본 = 마우스 위치 비례 지도, 그 밖 0.35 + 10% 죽은 영역 / 바로) · 판서 초기 변환(5.3 `Alt+1` 이어받기).
+//! 마우스 위치 비례 따라가기 · 판서 초기 변환(5.3 `Alt+1` 이어받기).
 //!
 //! 좌표는 모두 가상 화면 물리 px. 돋보기는 모니터 기준 실수 원점 `viewport.(ox, oy)`에서 `monitor / scale`을 비춘다.
 
@@ -34,12 +34,6 @@ pub const EXIT_SCALE_ALPHA: f64 = 0.32;
 pub const EXIT_SCALE_SNAP: f64 = 0.006;
 /// 종료 축소도 틱 지연 시 1프레임 순간 점프를 막기 위해 최대 시간 진행량을 제한한다.
 const EXIT_TICK_MAX_DT: f64 = 0.034;
-/// 60 Hz 한 프레임에 남은 거리의 몇 배를 따라가나(02 §4).
-pub const FOLLOW_ALPHA: f64 = 0.35;
-/// 죽은 영역 = 원본 폭·높이의 10%(중심 ±5%) — 작은 손떨림에 화면이 흔들리지 않게.
-pub const DEAD_ZONE: f64 = 0.10;
-/// 커서가 원본 가장자리에서 이만큼(원본 크기 비율) 안쪽에 남게 — 빨리 움직여도 확대 화면에서 커서를 잃지 않게.
-pub const CURSOR_KEEP: f64 = 0.02;
 /// 고정 해제(우클릭) 시 목표 자리로 부드럽게 붙는 시간과 시정수(초).
 pub const REENGAGE_BLEND_SEC: f64 = 0.12;
 pub const REENGAGE_TAU_SEC: f64 = 0.035;
@@ -70,30 +64,6 @@ pub const FIT_MARGIN: f64 = 0.88;
 /// 판서 확대 범위(A §2.1 `view.s` 1~8, 판서 엔진 `clampView`와 같음).
 pub const DRAW_MIN_ZOOM: f64 = 1.0;
 pub const DRAW_MAX_ZOOM: f64 = 8.0;
-
-/// `zoom.follow` 설정(05 §1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FollowMode {
-    /// 기본(2026-11-27): 마우스 위치 비례 지도 — 커서가 모니터의 어디에 있든 **확대 화면에서도 같은 자리**에 보이고,
-    /// 그 둘레가 확대된다(왼쪽 위를 가리키면 왼쪽 위, 가운데면 가운데). 가장자리까지 커서만 옮기면 닿고,
-    /// 배율을 바꿔도 커서 아래 점이 제자리다. 커서와 확대 그림이 어긋나지 않아 클릭 자리가 곧 보이는 자리다.
-    Pointer,
-    /// 0.35 감쇠 + 10% 죽은 영역(커서를 가운데 근처로 끌어온다)
-    Smooth,
-    /// 중심 = 커서(죽은 영역 없음)
-    Instant,
-}
-
-impl FollowMode {
-    pub fn from_setting(v: &str) -> Self {
-        match v {
-            "smooth" => FollowMode::Smooth,
-            "instant" => FollowMode::Instant,
-            _ => FollowMode::Pointer,
-        }
-    }
-}
 
 /// `zoom.cursorStyle` 기본값과 허용 목록(2026-11-30).
 pub const DEFAULT_ZOOM_CURSOR_STYLE: &str = "brackets";
@@ -200,15 +170,6 @@ fn clamp_scale(s: f64) -> f64 {
     }
 }
 
-/// 실수 구간 가두기(구간이 뒤집히면 가운데).
-fn clamp_f(v: f64, lo: f64, hi: f64) -> f64 {
-    if lo > hi {
-        (lo + hi) / 2.0
-    } else {
-        v.clamp(lo, hi)
-    }
-}
-
 fn source_size_for(m: PhysRect, scale: f64) -> (f64, f64) {
     (m.w.max(1) as f64 / scale, m.h.max(1) as f64 / scale)
 }
@@ -237,37 +198,16 @@ fn pivot_origin(vp: ViewportF, m: PhysRect, cursor: PhysPoint, next_scale: f64) 
     clamp_origin(ax - qx / next_scale, ay - qy / next_scale, m, next_scale)
 }
 
-/// 따라가기 모드에 따른 목표 원점(모니터 내부 실수 px).
-fn follow_target_origin(ox: f64, oy: f64, scale: f64, m: PhysRect, cursor: PhysPoint, mode: FollowMode, dt_sec: f64) -> (f64, f64) {
+/// 마우스 위치 비례 매핑 목표 원점(모니터 내부 실수 px).
+/// 커서가 모니터의 어디에 있든 확대 화면에서도 같은 자리에 보이고 그 둘레가 확대된다.
+fn follow_target_origin(ox: f64, oy: f64, scale: f64, m: PhysRect, cursor: PhysPoint) -> (f64, f64) {
     if !m.contains(cursor) {
         return (ox, oy);
     }
-    let (w, h) = source_size_for(m, scale);
     let (lx, ly) = (cursor.x as f64 - m.x as f64, cursor.y as f64 - m.y as f64);
-    match mode {
-        FollowMode::Pointer => {
-            // 커서 화소 중심(+0.5)에 비례해 원본 원점을 놓는다 -> 확대 화면의 커서 = 실제 커서 자리.
-            let k = 1.0 - 1.0 / scale;
-            clamp_origin((lx + 0.5) * k, (ly + 0.5) * k, m, scale)
-        }
-        FollowMode::Instant => clamp_origin(lx - w / 2.0, ly - h / 2.0, m, scale),
-        FollowMode::Smooth => {
-            let mut cx = ox + w / 2.0;
-            let mut cy = oy + h / 2.0;
-            let ex = beyond(lx - cx, w * DEAD_ZONE / 2.0);
-            let ey = beyond(ly - cy, h * DEAD_ZONE / 2.0);
-            if ex != 0.0 || ey != 0.0 {
-                let dt = if dt_sec.is_finite() { dt_sec.clamp(0.0, MAX_DT) } else { 0.0 };
-                let a = 1.0 - (1.0 - FOLLOW_ALPHA).powf(dt * 60.0);
-                cx += ex * a;
-                cy += ey * a;
-            }
-            let (kx, ky) = (w / 2.0 - w * CURSOR_KEEP, h / 2.0 - h * CURSOR_KEEP);
-            cx = clamp_f(cx, lx - kx, lx + kx);
-            cy = clamp_f(cy, ly - ky, ly + ky);
-            clamp_origin(cx - w / 2.0, cy - h / 2.0, m, scale)
-        }
-    }
+    // 커서 화소 중심(+0.5)에 비례해 원본 원점을 놓는다 -> 확대 화면의 커서 = 실제 커서 자리.
+    let k = 1.0 - 1.0 / scale;
+    clamp_origin((lx + 0.5) * k, (ly + 0.5) * k, m, scale)
 }
 
 impl LiveZoomView {
@@ -300,21 +240,19 @@ impl LiveZoomView {
         v
     }
 
-    /// 따라가기 방식에 맞춘 첫 화면: `Pointer`면 커서 자리 비례 지도, 그 밖은 커서 중심.
-    pub fn start(monitor_id: u32, monitor_bounds: PhysRect, scale: f64, cursor: PhysPoint, mode: FollowMode) -> Self {
+    /// 마우스 위치 비례 매핑에 맞춘 첫 화면.
+    pub fn start(monitor_id: u32, monitor_bounds: PhysRect, scale: f64, cursor: PhysPoint) -> Self {
         let mut v = Self::new(monitor_id, monitor_bounds, scale, cursor);
-        if mode == FollowMode::Pointer {
-            let (ox, oy) = follow_target_origin(v.viewport.ox, v.viewport.oy, v.scale, monitor_bounds, cursor, mode, 0.0);
-            v.viewport.ox = ox;
-            v.viewport.oy = oy;
-            v.sync_from_viewport();
-        }
+        let (ox, oy) = follow_target_origin(v.viewport.ox, v.viewport.oy, v.scale, monitor_bounds, cursor);
+        v.viewport.ox = ox;
+        v.viewport.oy = oy;
+        v.sync_from_viewport();
         v
     }
 
     /// 부드러운 진입용 첫 화면: `1.0×` 전체 화면에서 시작해 목표 배율(`target_scale`)로 ease-out-cubic 곡선으로 확대한다.
-    pub fn enter(monitor_id: u32, monitor_bounds: PhysRect, target_scale: f64, cursor: PhysPoint, mode: FollowMode) -> Self {
-        let mut v = Self::start(monitor_id, monitor_bounds, LIVE_ZOOM_MIN, cursor, mode);
+    pub fn enter(monitor_id: u32, monitor_bounds: PhysRect, target_scale: f64, cursor: PhysPoint) -> Self {
+        let mut v = Self::start(monitor_id, monitor_bounds, LIVE_ZOOM_MIN, cursor);
         v.begin_enter(target_scale);
         v
     }
@@ -439,9 +377,9 @@ fn advance_view_scale(view: &mut LiveZoomView, dt_sec: f64) -> f64 {
     advance_scale(view.scale, view.target, dt_sec)
 }
 
-/// 단일 패스 프레임 갱신: 배율 전환(커서 고정점 역변환) + (고정이 아니면) 따라가기 + 재연결 블렌드.
+/// 단일 패스 프레임 갱신: 배율 전환(커서 고정점 역변환) + (고정이 아니면) 마우스 비례 따라가기 + 재연결 블렌드.
 /// `viewport`나 `scale`이 조금이라도 바뀌었으면 `true`.
-pub fn step_view(view: &mut LiveZoomView, cursor: PhysPoint, mode: FollowMode, dt_sec: f64) -> bool {
+pub fn step_view(view: &mut LiveZoomView, cursor: PhysPoint, dt_sec: f64) -> bool {
     view.target = clamp_scale(view.target);
     let prev = view.viewport;
     let dt = if dt_sec.is_finite() { dt_sec.clamp(0.0, MAX_DT) } else { 0.0 };
@@ -457,7 +395,7 @@ pub fn step_view(view: &mut LiveZoomView, cursor: PhysPoint, mode: FollowMode, d
     let (nx, ny) = match view.pan_state {
         PanState::Locked => (pox, poy),
         PanState::Following => {
-            let (tox, toy) = follow_target_origin(pox, poy, next_scale, view.monitor_bounds, cursor, mode, dt);
+            let (tox, toy) = follow_target_origin(pox, poy, next_scale, view.monitor_bounds, cursor);
             if view.reengage_remaining_sec > 0.0 {
                 let rem = (view.reengage_remaining_sec - dt).max(0.0);
                 view.reengage_remaining_sec = rem;
@@ -519,22 +457,6 @@ pub fn step_scale(view: &mut LiveZoomView, cursor: PhysPoint, dt_sec: f64) -> bo
     let next = advance_scale(view.scale, view.target, dt_sec);
     zoom_to(view, cursor, next);
     true
-}
-
-/// 죽은 영역을 넘은 양(안이면 0): `d − clamp(d, −half, half)`.
-fn beyond(d: f64, half: f64) -> f64 {
-    d - d.clamp(-half, half)
-}
-
-/// 프레임 하나 따라가기(하위 호환 헬퍼 — 고정 상태이거나 커서가 모니터 밖이면 그대로).
-pub fn step_follow(view: &mut LiveZoomView, cursor: PhysPoint, mode: FollowMode, dt_sec: f64) {
-    if view.pan_state == PanState::Locked {
-        return;
-    }
-    let (ox, oy) = follow_target_origin(view.viewport.ox, view.viewport.oy, view.scale, view.monitor_bounds, cursor, mode, dt_sec);
-    view.viewport.ox = ox;
-    view.viewport.oy = oy;
-    view.sync_from_viewport();
 }
 
 /// 배율을 바꾸되 커서 아래 점이 화면에서 제자리에 있게(화면 공간 역변환 고정점).
@@ -807,25 +729,25 @@ mod tests {
             ((x + v.scale / 2.0 - (c.x as f64 + 0.5)).abs(), (y + v.scale / 2.0 - (c.y as f64 + 0.5)).abs())
         };
         for scale in [1.0, 1.2, 1.5, 2.0, 3.0, 4.0, 8.0] {
-            let mut v = LiveZoomView::start(0, FHD, scale, p(300, 200), FollowMode::Pointer);
+            let mut v = LiveZoomView::start(0, FHD, scale, p(300, 200));
             for c in [p(0, 0), p(1919, 1079), p(960, 540), p(1500, 100), p(7, 1000)] {
-                step_view(&mut v, c, FollowMode::Pointer, 1.0 / 60.0);
+                step_view(&mut v, c, 1.0 / 60.0);
                 let (dx, dy) = pos(&v, c);
                 assert!(dx <= 1e-6 && dy <= 1e-6, "{scale} {c:?}: ({dx}, {dy}) {:?}", v.viewport);
                 assert!(FHD.intersect(&v.source) == Some(v.source), "{:?}", v.source);
             }
         }
         // 모서리를 가리키면 그 모서리가 확대된다
-        let mut v = LiveZoomView::start(0, FHD, 4.0, p(0, 0), FollowMode::Pointer);
+        let mut v = LiveZoomView::start(0, FHD, 4.0, p(0, 0));
         assert_eq!(v.source, PhysRect::new(0, 0, 480, 270));
-        step_view(&mut v, p(1919, 1079), FollowMode::Pointer, 1.0 / 60.0);
+        step_view(&mut v, p(1919, 1079), 1.0 / 60.0);
         assert_eq!(v.source, PhysRect::new(1440, 810, 480, 270));
         // 배율 전환 중 톱니 반전(monotonic origin) 없음: 1.2 → 3.5 연속 확대 시 ox가 역전되지 않는다
         let c = p(1300, 300);
-        let mut v = LiveZoomView::start(0, FHD, 1.2, c, FollowMode::Pointer);
+        let mut v = LiveZoomView::start(0, FHD, 1.2, c);
         v.target = 3.5;
         let mut prev_ox = v.viewport.ox;
-        while step_view(&mut v, c, FollowMode::Pointer, 1.0 / 60.0) {
+        while step_view(&mut v, c, 1.0 / 60.0) {
             assert!(v.viewport.ox + 1e-9 >= prev_ox, "역전 없음: {prev_ox} -> {}", v.viewport.ox);
             prev_ox = v.viewport.ox;
             let (dx, dy) = pos(&v, c);
@@ -833,18 +755,18 @@ mod tests {
         }
         // 오른쪽 음수 좌표·다른 배율 모니터도 같은 식
         let left = PhysRect::new(-2880, -200, 2880, 1800);
-        let mut v = LiveZoomView::start(3, left, 3.0, p(-1, 1599), FollowMode::Pointer);
+        let mut v = LiveZoomView::start(3, left, 3.0, p(-1, 1599));
         assert!(left.intersect(&v.source) == Some(v.source) && v.source.right() == left.right() && v.source.bottom() == left.bottom(), "{:?}", v.source);
         // 커서가 다른 모니터로 가면 그대로 둔다
         let before = v;
-        step_view(&mut v, p(100, 100), FollowMode::Pointer, 1.0 / 60.0);
+        step_view(&mut v, p(100, 100), 1.0 / 60.0);
         assert_eq!(v, before);
     }
 
     #[test]
     fn 고정_모드에서는_커서_이동에_화면이_흔들리지_않고_휠_고정점과_부드러운_해제가_동작한다() {
         let c = p(800, 450);
-        let mut v = LiveZoomView::start(0, FHD, 2.5, c, FollowMode::Pointer);
+        let mut v = LiveZoomView::start(0, FHD, 2.5, c);
         v.target = 3.0;
         lock_view(&mut v);
         assert_eq!(v.pan_state, PanState::Locked);
@@ -854,7 +776,7 @@ mod tests {
 
         // 커서를 크게 움직여도 viewport 변화 0.0
         for pt in [p(100, 100), p(1800, 950), p(960, 540)] {
-            assert!(!step_view(&mut v, pt, FollowMode::Pointer, 1.0 / 60.0));
+            assert!(!step_view(&mut v, pt, 1.0 / 60.0));
             assert_eq!(v.viewport, frozen);
         }
 
@@ -863,22 +785,22 @@ mod tests {
         let q = (pivot.x as f64 + 0.5, pivot.y as f64 + 0.5);
         let world_before = (v.viewport.ox + q.0 / v.viewport.scale, v.viewport.oy + q.1 / v.viewport.scale);
         v.target = 4.0;
-        while step_view(&mut v, pivot, FollowMode::Pointer, 1.0 / 60.0) {}
+        while step_view(&mut v, pivot, 1.0 / 60.0) {}
         assert_eq!(v.scale, 4.0);
         let world_after = (v.viewport.ox + q.0 / v.viewport.scale, v.viewport.oy + q.1 / v.viewport.scale);
         assert!((world_before.0 - world_after.0).abs() < 1e-6 && (world_before.1 - world_after.1).abs() < 1e-6);
 
         // 우클릭으로 고정 해제 → 1프레임에 목표까지 순간이동하지 않고 ~120ms에 걸쳐 따라간다
         let far = p(100, 100);
-        let target_far = LiveZoomView::start(0, FHD, 4.0, far, FollowMode::Pointer).viewport;
+        let target_far = LiveZoomView::start(0, FHD, 4.0, far).viewport;
         unlock_view(&mut v);
         assert_eq!(v.pan_state, PanState::Following);
-        step_view(&mut v, far, FollowMode::Pointer, 1.0 / 60.0);
+        step_view(&mut v, far, 1.0 / 60.0);
         let dist_before = (v.viewport.ox - target_far.ox).abs();
         let dist_start = (frozen.ox - target_far.ox).abs();
         assert!(dist_before < dist_start && dist_before > 10.0, "첫 프레임부터 순간이동하면 안 됨");
         for _ in 0..10 {
-            step_view(&mut v, far, FollowMode::Pointer, 1.0 / 60.0);
+            step_view(&mut v, far, 1.0 / 60.0);
         }
         assert!((v.viewport.ox - target_far.ox).abs() < 1e-6 && (v.viewport.oy - target_far.oy).abs() < 1e-6);
     }
@@ -906,90 +828,20 @@ mod tests {
     }
 
     #[test]
-    fn 커서_죽은영역_10퍼센트_미이동_및_부드러운_추적() {
-        let mut v = LiveZoomView::new(0, FHD, 2.0, p(960, 540));
-        let before = v;
-        // 원본 960×540 → 죽은 영역 ±48 × ±27
-        step_follow(&mut v, p(960 + 47, 540 - 26), FollowMode::Smooth, 1.0 / 60.0);
-        assert_eq!(v, before, "죽은 영역 안 손떨림에는 움직이지 않는다");
-        // 바깥 → 한 프레임에 죽은 영역을 넘은 만큼(200 − 48)의 0.35, 넘지 않은 축은 그대로
-        step_follow(&mut v, p(960 + 200, 540 + 10), FollowMode::Smooth, 1.0 / 60.0);
-        assert!((v.center_x - (960.0 + 152.0 * 0.35)).abs() < 1e-9, "{}", v.center_x);
-        assert_eq!(v.center_y, 540.0);
-        // 프레임 독립: 30 Hz 한 번 = 60 Hz 두 번
-        let mut a = before;
-        let mut b = before;
-        step_follow(&mut a, p(1400, 540), FollowMode::Smooth, 1.0 / 30.0);
-        step_follow(&mut b, p(1400, 540), FollowMode::Smooth, 1.0 / 60.0);
-        step_follow(&mut b, p(1400, 540), FollowMode::Smooth, 1.0 / 60.0);
-        assert!((a.center_x - b.center_x).abs() < 1e-6, "{} vs {}", a.center_x, b.center_x);
-        // 오래 따라가면 커서가 죽은 영역 가장자리(중심 + 48)에 오도록 수렴한다
-        let mut c = before;
-        for _ in 0..120 {
-            step_follow(&mut c, p(1300, 540), FollowMode::Smooth, 1.0 / 60.0);
-        }
-        assert!((c.center_x - (1300.0 - 48.0)).abs() < 1e-6, "{}", c.center_x);
-    }
-
-    #[test]
-    fn 죽은영역_경계에서_멈췄다_튀지_않는다() {
-        // 경계에 붙은 뒤 커서가 2 px 더 나가면 중심도 그만큼의 0.35만 — 한꺼번에 뛰지 않는다
-        let mut v = LiveZoomView::new(0, FHD, 2.0, p(960, 540));
-        for _ in 0..200 {
-            step_follow(&mut v, p(1300, 540), FollowMode::Smooth, 1.0 / 60.0);
-        }
-        let mut prev = v.center_x;
-        for x in [1302, 1304, 1306, 1305, 1307] {
-            step_follow(&mut v, p(x, 540), FollowMode::Smooth, 1.0 / 60.0);
-            let moved = v.center_x - prev;
-            let want = 0.35 * (x as f64 - prev - 48.0).max(0.0);
-            assert!((moved - want).abs() < 1e-9 && moved < 2.0, "{x}: {moved} vs {want}");
-            prev = v.center_x;
-        }
-        // 안쪽으로 돌아오면(죽은 영역 안) 멈춘다
-        let still = v;
-        step_follow(&mut v, p(1290, 540), FollowMode::Smooth, 1.0 / 60.0);
-        assert_eq!(v, still);
-    }
-
-    #[test]
-    fn 바로_따라가기는_죽은영역_없이_중심이_커서() {
-        let mut v = LiveZoomView::new(0, FHD, 2.0, p(960, 540));
-        step_follow(&mut v, p(970, 545), FollowMode::Instant, 1.0 / 60.0);
-        assert_eq!((v.center_x, v.center_y), (970.0, 545.0));
-        assert_eq!(FollowMode::from_setting("instant"), FollowMode::Instant);
-        assert_eq!(FollowMode::from_setting("smooth"), FollowMode::Smooth);
-        assert_eq!(FollowMode::from_setting("pointer"), FollowMode::Pointer);
-        assert_eq!(FollowMode::from_setting("??"), FollowMode::Pointer, "모르는 값은 기본(마우스 위치대로)");
-    }
-
-    #[test]
-    fn 빠른_커서도_원본_안에_남는다() {
-        let mut v = LiveZoomView::new(0, FHD, 4.0, p(960, 540));
-        // 원본 480×270. 한 프레임에 커서가 600 px 뛰어도 원본 안
-        step_follow(&mut v, p(1560, 540), FollowMode::Smooth, 1.0 / 60.0);
-        assert!(v.source.contains(p(1560, 540)), "{:?}", v.source);
-        let keep = (480.0 * CURSOR_KEEP) as i32;
-        assert!(v.source.right() - 1560 >= keep, "가장자리에서 {keep} px 안쪽");
-    }
-
-    #[test]
     fn 원본사각형_모니터_경계_가두기_및_음수좌표() {
         // 왼쪽 음수 모니터(150%가 아니어도 좌표만 음수)
         let left = PhysRect::new(-1920, -200, 1920, 1080);
-        let mut v = LiveZoomView::new(7, left, 3.0, p(-1915, -195));
-        assert_eq!(v.source.x, -1920);
-        assert_eq!(v.source.y, -200);
+        let mut v = LiveZoomView::start(7, left, 3.0, p(-1915, -195));
+        assert!(v.source.x >= left.x && v.source.right() <= left.right());
+        assert!(v.source.y >= left.y && v.source.bottom() <= left.bottom());
         for target in [p(-1, 879), p(-1920, -200), p(-960, 340), p(-1, -200)] {
-            for _ in 0..90 {
-                step_follow(&mut v, target, FollowMode::Smooth, 1.0 / 60.0);
-                assert!(v.source.x >= left.x && v.source.right() <= left.right(), "{:?}", v.source);
-                assert!(v.source.y >= left.y && v.source.bottom() <= left.bottom(), "{:?}", v.source);
-            }
+            step_view(&mut v, target, 1.0 / 60.0);
+            assert!(v.source.x >= left.x && v.source.right() <= left.right(), "{:?}", v.source);
+            assert!(v.source.y >= left.y && v.source.bottom() <= left.bottom(), "{:?}", v.source);
         }
         // 커서가 다른 모니터로 가면 그대로 둔다
         let before = v;
-        step_follow(&mut v, p(100, 100), FollowMode::Smooth, 1.0 / 60.0);
+        step_view(&mut v, p(100, 100), 1.0 / 60.0);
         assert_eq!(v, before);
     }
 
@@ -1151,7 +1003,7 @@ mod tests {
         ] {
             for ms in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
                 for s in [1.0, 1.2, 1.7, 2.5, 4.0, 8.0] {
-                    let v = LiveZoomView::start(0, bounds, s, p(bounds.x + bounds.w / 3, bounds.y + bounds.h / 4), FollowMode::Pointer);
+                    let v = LiveZoomView::start(0, bounds, s, p(bounds.x + bounds.w / 3, bounds.y + bounds.h / 4));
                     let (ds, tx, ty) = to_draw_transform(&v, ms);
                     let back = from_draw_transform(bounds, ms, ds, tx, ty);
                     assert!((back.scale - v.viewport.scale).abs() < 1e-12, "{bounds:?} {ms} {s}: scale");
@@ -1161,7 +1013,7 @@ mod tests {
             }
         }
         // 1.0× 정규화(-0.0 방지) 및 범위 밖/NaN 클램프 + Following/120ms 블렌드 복귀
-        let mut v = LiveZoomView::start(0, FHD, 2.5, p(500, 400), FollowMode::Pointer);
+        let mut v = LiveZoomView::start(0, FHD, 2.5, p(500, 400));
         lock_view(&mut v);
         let id = from_draw_transform(FHD, 1.5, 1.0, 120.0, 80.0);
         assert_eq!(id, ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 });
@@ -1188,67 +1040,61 @@ mod tests {
     #[test]
     fn 부드러운_진입은_1배에서_시작해_커서_기준으로_목표_배율에_단조_수렴한다() {
         let c = p(1300, 300);
-        for mode in [FollowMode::Pointer, FollowMode::Smooth, FollowMode::Instant] {
-            let mut v = LiveZoomView::enter(0, FHD, 2.0, c, mode);
-            assert_eq!(v.scale, 1.0);
-            assert_eq!(v.target, 2.0);
-            assert_eq!(v.source, FHD);
-            assert!(!v.settled());
-            let mut prev_scale = v.scale;
-            let mut frames = 0;
-            while !v.settled() {
-                assert!(step_view(&mut v, c, mode, 1.0 / 60.0));
-                assert!(v.scale > prev_scale, "{mode:?}: monotonic scale");
-                prev_scale = v.scale;
-                frames += 1;
-                assert!(frames < 40, "{mode:?}: too slow ({frames})");
-                if mode == FollowMode::Pointer {
-                    let (sx, sy) = screen_of(&v, c);
-                    assert!((sx + v.scale / 2.0 - (c.x as f64 + 0.5)).abs() <= 1e-6);
-                    assert!((sy + v.scale / 2.0 - (c.y as f64 + 0.5)).abs() <= 1e-6);
-                }
-            }
-            assert_eq!(v.scale, 2.0);
-            assert!((6..=20).contains(&frames), "{mode:?}: {frames} frames");
+        let mut v = LiveZoomView::enter(0, FHD, 2.0, c);
+        assert_eq!(v.scale, 1.0);
+        assert_eq!(v.target, 2.0);
+        assert_eq!(v.source, FHD);
+        assert!(!v.settled());
+        let mut prev_scale = v.scale;
+        let mut frames = 0;
+        while !v.settled() {
+            assert!(step_view(&mut v, c, 1.0 / 60.0));
+            assert!(v.scale > prev_scale, "monotonic scale");
+            prev_scale = v.scale;
+            frames += 1;
+            assert!(frames < 40, "too slow ({frames})");
+            let (sx, sy) = screen_of(&v, c);
+            assert!((sx + v.scale / 2.0 - (c.x as f64 + 0.5)).abs() <= 1e-6);
+            assert!((sy + v.scale / 2.0 - (c.y as f64 + 0.5)).abs() <= 1e-6);
         }
+        assert_eq!(v.scale, 2.0);
+        assert!((6..=20).contains(&frames), "{frames} frames");
         // 목표가 1.0×이면 즉시 정착
-        let v1 = LiveZoomView::enter(0, FHD, 1.0, c, FollowMode::Pointer);
+        let v1 = LiveZoomView::enter(0, FHD, 1.0, c);
         assert!(v1.settled());
     }
 
     #[test]
-    fn 부드러운_종료는_모든_모드에서_원점이_0으로_단조_방사형_수렴하며_프레임_독립적이다() {
+    fn 부드러운_종료는_원점이_0으로_단조_방사형_수렴하며_프레임_독립적이다() {
         let c = p(1400, 750);
-        for mode in [FollowMode::Pointer, FollowMode::Smooth, FollowMode::Instant] {
-            let mut v = LiveZoomView::start(0, FHD, 3.0, c, mode);
-            let mut prev_s = v.scale;
-            let mut prev_ox = v.viewport.ox;
-            let mut prev_oy = v.viewport.oy;
-            let mut frames = 0;
-            loop {
-                frames += 1;
-                let done = step_exit_view(&mut v, 1.0 / 60.0);
-                assert!(v.scale <= prev_s + 1e-12);
-                assert!(v.viewport.ox <= prev_ox + 1e-9);
-                assert!(v.viewport.oy <= prev_oy + 1e-9);
-                if mode == FollowMode::Pointer && !done {
-                    let (sx, sy) = screen_of(&v, c);
-                    assert!((sx + v.scale / 2.0 - (c.x as f64 + 0.5)).abs() <= 1e-6);
-                    assert!((sy + v.scale / 2.0 - (c.y as f64 + 0.5)).abs() <= 1e-6);
-                }
-                prev_s = v.scale;
-                prev_ox = v.viewport.ox;
-                prev_oy = v.viewport.oy;
-                if done {
-                    break;
-                }
-                assert!(frames < 30, "{mode:?}: exit too slow ({frames})");
+        let mut v = LiveZoomView::start(0, FHD, 3.0, c);
+        let mut prev_s = v.scale;
+        let mut prev_ox = v.viewport.ox;
+        let mut prev_oy = v.viewport.oy;
+        let mut frames = 0;
+        loop {
+            frames += 1;
+            let done = step_exit_view(&mut v, 1.0 / 60.0);
+            assert!(v.scale <= prev_s + 1e-12);
+            assert!(v.viewport.ox <= prev_ox + 1e-9);
+            assert!(v.viewport.oy <= prev_oy + 1e-9);
+            if !done {
+                let (sx, sy) = screen_of(&v, c);
+                assert!((sx + v.scale / 2.0 - (c.x as f64 + 0.5)).abs() <= 1e-6);
+                assert!((sy + v.scale / 2.0 - (c.y as f64 + 0.5)).abs() <= 1e-6);
             }
-            assert_eq!((v.scale, v.viewport.ox, v.viewport.oy, v.source), (1.0, 0.0, 0.0, FHD));
-            assert!((5..=15).contains(&frames), "{mode:?}: {frames} frames");
+            prev_s = v.scale;
+            prev_ox = v.viewport.ox;
+            prev_oy = v.viewport.oy;
+            if done {
+                break;
+            }
+            assert!(frames < 30, "exit too slow ({frames})");
         }
+        assert_eq!((v.scale, v.viewport.ox, v.viewport.oy, v.source), (1.0, 0.0, 0.0, FHD));
+        assert!((5..=15).contains(&frames), "{frames} frames");
         // 프레임 독립: 30 Hz 1틱 == 60 Hz 2틱 (배율과 원점 모두)
-        let mut a = LiveZoomView::start(0, FHD, 4.0, c, FollowMode::Smooth);
+        let mut a = LiveZoomView::start(0, FHD, 4.0, c);
         let mut b = a;
         assert!(!step_exit_view(&mut a, 1.0 / 30.0));
         assert!(!step_exit_view(&mut b, 1.0 / 60.0));
@@ -1257,7 +1103,7 @@ mod tests {
         assert!((a.viewport.ox - b.viewport.ox).abs() < 1e-9);
         assert!((a.viewport.oy - b.viewport.oy).abs() < 1e-9);
         // 이미 1.0×이면 즉시 true
-        let mut already = LiveZoomView::start(0, FHD, 1.0, c, FollowMode::Pointer);
+        let mut already = LiveZoomView::start(0, FHD, 1.0, c);
         assert!(step_exit_view(&mut already, 1.0 / 60.0));
     }
 
@@ -1265,8 +1111,8 @@ mod tests {
     fn 진입_첫틱_지연이_커도_한프레임에_목표배율로_점프하지_않는다() {
         let c = p(960, 540);
         // 1.2×(기본값)에서도 첫 틱이 120ms 지연되더라도 1프레임에 30%를 넘기지 않고 여러 프레임에 걸쳐 부드럽게 확대된다.
-        let mut v = LiveZoomView::enter(0, FHD, 1.2, c, FollowMode::Pointer);
-        assert!(step_view(&mut v, c, FollowMode::Pointer, 0.12));
+        let mut v = LiveZoomView::enter(0, FHD, 1.2, c);
+        assert!(step_view(&mut v, c, 0.12));
         let first_progress = v.scale.ln() / 1.2_f64.ln();
         assert!(first_progress > 0.10 && first_progress < 0.30, "first_progress={first_progress}");
         assert!(!v.settled());
@@ -1275,7 +1121,7 @@ mod tests {
         let mut deltas = Vec::new();
         let mut prev = v.scale;
         while !v.settled() {
-            assert!(step_view(&mut v, c, FollowMode::Pointer, 1.0 / 60.0));
+            assert!(step_view(&mut v, c, 1.0 / 60.0));
             deltas.push(v.scale - prev);
             prev = v.scale;
         }

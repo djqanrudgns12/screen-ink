@@ -736,6 +736,8 @@
             return;
           }
           unsubMove = offMove;
+          if (client.whenEventsReady && !(await client.whenEventsReady())) return;
+          if (!alive) return;
           const ready = await client.timerReady?.();
           if (!alive) return;
           if (ready) {

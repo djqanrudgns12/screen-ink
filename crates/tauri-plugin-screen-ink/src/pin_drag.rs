@@ -21,8 +21,9 @@ use tauri::{AppHandle, Manager, Runtime};
 /// 틱 간격(약 120 Hz — ProMotion 화면에서도 커서를 바로 따라간다).
 #[cfg(any(target_os = "macos", windows))]
 const TICK: Duration = Duration::from_millis(8);
-/// 단추 상태를 끝내 못 읽는 이상 상황에서도 끌기가 끝나도록 하는 안전 상한.
-const MAX_DRAG: Duration = Duration::from_secs(120);
+/// 단추 상태를 끝내 못 읽거나 움직임이 없을 때도 끌기가 끝나도록 하는 안전 상한.
+const MAX_DRAG: Duration = Duration::from_secs(30);
+pub(crate) const DRAG_END_DOM_EVENT: &str = "ink-pin-drag-end";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DragSession {
@@ -47,7 +48,15 @@ impl PinDragSessions {
     /// 새 끌기를 연다(같은 핀의 이전 끌기는 대체). 돌려주는 세대로 늦게 도착한 틱을 걸러낸다.
     pub(crate) fn begin(&self, id: u64, anchor: PinDragAnchor, now: Instant) -> u64 {
         let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        self.lock().insert(id, DragSession { gen, anchor, last: None, started: now });
+        self.lock().insert(
+            id,
+            DragSession {
+                gen,
+                anchor,
+                last: None,
+                started: now,
+            },
+        );
         gen
     }
 
@@ -95,13 +104,40 @@ pub(crate) enum DragTick {
     End,
 }
 
-/// 주 단추를 뗐거나 안전 상한을 넘으면 끝, 아니면 커서를 따라간다.
+/// 주 단추(실제 OS 버튼 상태)가 떼어졌거나 안전 상한(30초)을 넘으면 끝, 아니면 커서를 따라간다.
+/// 버튼을 누른 채 잠시 멈춰도 끌기를 끊지 않는다.
 pub(crate) fn decide(session: &DragSession, button_down: bool, now: Instant) -> DragTick {
     if !button_down || now.saturating_duration_since(session.started) >= MAX_DRAG {
         DragTick::End
     } else {
         DragTick::Follow
     }
+}
+
+fn drag_end_script(id: u64) -> String {
+    format!("window.dispatchEvent(new CustomEvent('{DRAG_END_DOM_EVENT}',{{detail:{{id:{id}}}}}));")
+}
+
+fn notify_pin_drag_ended<R: Runtime>(win: &tauri::WebviewWindow<R>, id: u64) {
+    let script = drag_end_script(id);
+    if let Err(e) = win.eval(&script) {
+        log::debug!("pin {id} drag-end notify failed: {e}");
+    }
+}
+
+fn finish_session_and_notify(
+    drags: &PinDragSessions,
+    id: u64,
+    gen: Option<u64>,
+    on_rust_end: impl FnOnce(u64),
+) -> bool {
+    if !drags.finish(id, gen) {
+        return false;
+    }
+    if gen.is_some() {
+        on_rust_end(id);
+    }
+    true
 }
 
 /// 플랫폼 창·커서 도우미(맥: CG 전역 포인트, Windows: 물리 px — 한 끌기 안에서는 같은 좌표계만 쓴다).
@@ -174,24 +210,27 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, id: u64) -> Result<(), Strin
     };
     if !host::button_down() {
         log::debug!("pin {id} drag skipped: primary button already released");
+        notify_pin_drag_ended(&win, id);
         return Ok(());
     }
     let Some((origin, size)) = host::frame(&win) else {
+        notify_pin_drag_ended(&win, id);
         return Err("pin frame unavailable".into());
     };
     let anchor = PinDragAnchor { origin, size, cursor: host::cursor() };
     let gen = store.drags.begin(id, anchor, Instant::now());
     crate::pin_toolbar::on_pin_move_or_resize_start(app, id);
-    spawn_ticker(app.clone(), store, id, gen);
+    spawn_ticker(app, store, id, gen);
     Ok(())
 }
 
 /// 메인 스레드에 틱을 하나씩만 넘기는 작업 스레드(앞 틱이 메인 스레드에서 끝나야 다음 틱).
 #[cfg(any(target_os = "macos", windows))]
-fn spawn_ticker<R: Runtime>(app: AppHandle<R>, store: crate::pins::PinStore, id: u64, gen: u64) {
+fn spawn_ticker<R: Runtime>(app: &AppHandle<R>, store: crate::pins::PinStore, id: u64, gen: u64) {
     use std::sync::atomic::AtomicBool;
     let busy = Arc::new(AtomicBool::new(false));
-    let thread_store = store.clone();
+    let thread_store = store;
+    let thread_app = app.clone();
     let spawned = std::thread::Builder::new().name("ink-pin-drag".into()).spawn(move || loop {
         std::thread::sleep(TICK);
         let Some(session) = thread_store.drags.get(id, gen) else { break };
@@ -204,8 +243,8 @@ fn spawn_ticker<R: Runtime>(app: AppHandle<R>, store: crate::pins::PinStore, id:
             continue;
         }
         let busy_tick = busy.clone();
-        let h = app.clone();
-        if app
+        let h = thread_app.clone();
+        if thread_app
             .run_on_main_thread(move || {
                 tick(&h, id, gen);
                 busy_tick.store(false, Ordering::Release);
@@ -218,7 +257,7 @@ fn spawn_ticker<R: Runtime>(app: AppHandle<R>, store: crate::pins::PinStore, id:
     });
     if let Err(e) = spawned {
         log::warn!("pin {id} drag ticker: {e}");
-        store.drags.finish(id, Some(gen));
+        end(app, id, Some(gen));
     }
 }
 
@@ -231,7 +270,8 @@ fn tick<R: Runtime>(app: &AppHandle<R>, id: u64, gen: u64) {
         store.drags.finish(id, Some(gen));
         return;
     };
-    match decide(&session, host::button_down(), Instant::now()) {
+    let now = Instant::now();
+    match decide(&session, host::button_down(), now) {
         DragTick::End => end(app, id, Some(gen)),
         DragTick::Follow => {
             let size = host::frame(&win).map_or(session.anchor.size, |(_, s)| s);
@@ -246,11 +286,16 @@ fn tick<R: Runtime>(app: &AppHandle<R>, id: u64, gen: u64) {
 /// 메인 스레드: 끌기를 끝내고 최종 자리를 저장한 뒤 서식 툴바를 바로 다시 붙인다(진행 중인 끌기가 없으면 아무 일도 없음).
 pub(crate) fn end<R: Runtime>(app: &AppHandle<R>, id: u64, gen: Option<u64>) {
     let store = app.state::<crate::pins::PinStore>();
-    if !store.drags.finish(id, gen) {
+    let win = app.get_webview_window(&crate::pins::label(id));
+    if !finish_session_and_notify(&store.drags, id, gen, |pin_id| {
+        if let Some(w) = win.as_ref() {
+            notify_pin_drag_ended(w, pin_id);
+        }
+    }) {
         return;
     }
-    if let Some(win) = app.get_webview_window(&crate::pins::label(id)) {
-        if let Some(r) = crate::pins::current_window_rect(&win) {
+    if let Some(w) = win.as_ref() {
+        if let Some(r) = crate::pins::current_window_rect(w) {
             store.set_rect(id, r);
         }
     }
@@ -299,5 +344,40 @@ mod tests {
         // 시계가 뒤로 가도(시작보다 이른 now) 끝으로 오판하지 않는다
         let later = DragSession { started: t0 + Duration::from_secs(5), ..session };
         assert_eq!(decide(&later, true, t0), DragTick::Follow);
+    }
+
+    #[test]
+    fn 버튼을_누른채_2초이상_정지해도_끌기를_끊지않고_떼어짐과_30초상한만_끝낸다() {
+        assert_eq!(MAX_DRAG, Duration::from_secs(30));
+        let t0 = Instant::now();
+        let session = DragSession { gen: 1, anchor: anchor(), last: None, started: t0 };
+        assert_eq!(decide(&session, true, t0 + Duration::from_secs(2)), DragTick::Follow);
+        assert_eq!(decide(&session, true, t0 + Duration::from_secs(5)), DragTick::Follow);
+        assert_eq!(decide(&session, true, t0 + Duration::from_secs(29)), DragTick::Follow);
+        assert_eq!(decide(&session, false, t0 + Duration::from_millis(16)), DragTick::End);
+        assert_eq!(decide(&session, true, t0 + MAX_DRAG), DragTick::End);
+    }
+
+    #[test]
+    fn rust_주도_종료는_화면_알림을_한번만_보내고_화면_종료는_중복알림을_보내지_않는다() {
+        let s = PinDragSessions::default();
+        let t0 = Instant::now();
+        let g1 = s.begin(7, anchor(), t0);
+        let mut notified = Vec::new();
+        assert!(finish_session_and_notify(&s, 7, Some(g1), |id| notified.push(id)));
+        assert_eq!(notified, vec![7]);
+        // 동일 세대 중복 종료는 무시된다
+        assert!(!finish_session_and_notify(&s, 7, Some(g1), |id| notified.push(id)));
+        assert_eq!(notified, vec![7]);
+
+        // 화면 dragEnd(gen=None)로 종료될 때는 Rust 종료 DOM 알림을 보내지 않는다
+        let _g2 = s.begin(8, anchor(), t0);
+        let mut notified2 = Vec::new();
+        assert!(finish_session_and_notify(&s, 8, None, |id| notified2.push(id)));
+        assert!(notified2.is_empty());
+
+        let script = drag_end_script(7);
+        assert!(script.contains(DRAG_END_DOM_EVENT));
+        assert!(script.contains("detail:{id:7}"));
     }
 }

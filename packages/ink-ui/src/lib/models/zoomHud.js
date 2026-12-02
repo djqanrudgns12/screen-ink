@@ -139,10 +139,8 @@ export function zoomHudStructureEqual(a, b) {
     a.monitorLabel === b.monitorLabel &&
     a.scaleLabel === b.scaleLabel &&
     normalizeCursorStyle(a.cursorStyle) === normalizeCursorStyle(b.cursorStyle) &&
-    Boolean(a.renderPointer) === Boolean(b.renderPointer) &&
     Boolean(a.showMinimap) === Boolean(b.showMinimap) &&
     Boolean(a.locked) === Boolean(b.locked) &&
-    (a.follow ?? null) === (b.follow ?? null) &&
     Boolean(cursorAnchor(a.cursorCss)) === Boolean(cursorAnchor(b.cursorCss))
   );
 }

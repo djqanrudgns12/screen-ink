@@ -159,7 +159,6 @@ fn fields() -> &'static [Field] {
             f("board.lastLightTemplate", Choice(&LIGHT_BOARD_TEMPLATES), json!("white-dot")),
             f("board.lastDarkTemplate", Choice(&DARK_BOARD_TEMPLATES), json!("black-slate")),
             f("zoom.startScale", NumRangeTenths(11, 30), json!(1.2)),
-            f("zoom.follow", Choice(&["pointer", "smooth", "instant"]), json!("pointer")),
             f("zoom.crispText", Bool, json!(true)),
             f("zoom.cursorStyle", Choice(&["brackets", "ring", "drop", "pill", "pulse"]), json!("brackets")),
             f("zoom.minimap", Bool, json!(true)),
@@ -242,11 +241,9 @@ const RENAMED: [(&str, &str); 3] = [("detection.excluded", "capture.excluded"), 
 
 /// 옛 기본값 → 지금 기본값(앱 이름을 슉쇽으로 바꾸기 전 파일 및 단순화 이전 기본 파일명 틀). 설정 파일은 값을 모두 적어 두어서,
 /// 옛 기본값을 그대로 쓰던 PC도 새 기본값으로 자연스럽게 옮긴다(사용자가 직접 고친 틀은 보존).
-const OLD_DEFAULTS: [(&str, &str); 3] = [
+const OLD_DEFAULTS: [(&str, &str); 2] = [
     ("output.template", "screen-ink_{yyyy}{MM}{dd}_{HH}{mm}{ss}"),
     ("output.template", "Shookshok_{yyyy}{MM}{dd}_{HH}{mm}{ss}"),
-    // 실시간 확대 따라가기 기본값이 마우스 위치 비례 지도로 바뀌었다(2026-11-27) — 옛 기본값을 저장해 둔 사람도 새 기본값으로
-    ("zoom.follow", "smooth"),
 ];
 
 /// 옛 전역 단축키 기본값(2026-12-01 `pin`·`pinToggle`을 Alt/⌥+5·6으로 교체) — 커스텀/비움은 건드리지 않고,
@@ -888,11 +885,15 @@ mod tests {
         assert!(s.set("zoom.cursorStyle", &json!("halo")).is_err());
         assert!(s.set("zoom.cursorStyle", &json!("")).is_err());
 
-        // 기존 v3 파일에 zoom.cursorStyle이 없어도 기본값 "brackets"로 채워진다
-        let (legacy, warnings) = Settings::from_data(&json!({ "values": { "zoom.minimap": false } }), Platform::Win);
+        // 기존 v3 파일에 zoom.cursorStyle이 없고 삭제된 zoom.follow가 남아 있어도 경고 없이 읽고 기본값으로 채운다
+        let (legacy, warnings) = Settings::from_data(
+            &json!({ "values": { "zoom.minimap": false, "zoom.follow": "smooth" } }),
+            Platform::Win,
+        );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(legacy.str("zoom.cursorStyle"), "brackets");
         assert!(!legacy.bool("zoom.minimap"));
+        assert!(legacy.get("zoom.follow").is_none());
     }
 
     #[test]

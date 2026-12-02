@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -11,6 +13,7 @@
   import { playShutterPreview } from '../models/soundPreview.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { parseFixedSizeInput } from '../models/settingsMeta.js';
+  import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 화면 캡처 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·인라인 키캡·공유 버튼).
@@ -22,6 +25,7 @@
   let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
   let platform = $state('windows');
   let readonly = $state(false);
+  let actionError = $state('');
   let addingApp = $state(false);
   let appInput = $state('');
   let scrolled = $state(false);
@@ -42,20 +46,50 @@
     }
   }
 
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'capture',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+    onRollback: (path, restored) => {
+      if (path === 'capture.fixedWidth' || path === 'capture.fixedHeight') {
+        const fallback = path === 'capture.fixedWidth' ? 640 : 480;
+        fixedDraft[path] = String(Number(restored[path] ?? fallback));
+      }
+    },
+  });
+
+  onDestroy(() => settingUpdater.dispose());
+
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      settings = s.settings ?? {};
-      shortcuts = s.shortcuts ?? [];
-      platform = s.platform ?? 'windows';
-      readonly = Boolean(s.readonly);
-      syncFixedDrafts(settings);
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        settingUpdater.markSynced();
+        settings = s.settings ?? {};
+        shortcuts = s.shortcuts ?? [];
+        platform = s.platform ?? 'windows';
+        readonly = Boolean(s.readonly);
+        syncFixedDrafts(settings);
+      })
+      .catch((err) => logUiError(c, 'capture.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
@@ -70,9 +104,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    void settingUpdater.set(path, value);
   }
 
   function shortcutFor(id) {
@@ -150,12 +182,21 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="image" title={t('page.capture.section.result')} />
   <Group>
     <Row settingId="capture.result" label={t('page.capture.result')} stackOnNarrow={true}>
       <Segmented
         label={t('page.capture.resultAria')}
         value={result}
+        disabled={readonly}
         options={[
           { value: 'copy', label: t('page.capture.result.copy') },
           { value: 'save', label: t('page.capture.result.save') },
@@ -174,6 +215,7 @@
       <Segmented
         label={t('page.capture.toastDurationAria')}
         value={toastDuration}
+        disabled={readonly}
         options={[
           { value: 'off', label: t('page.capture.toastDuration.off') },
           { value: '3s', label: t('page.capture.toastDuration.3s') },
@@ -224,6 +266,7 @@
       <Segmented
         label={t('page.capture.delayAria')}
         value={captureDelay}
+        disabled={readonly}
         options={[
           { value: 3, label: t('page.capture.delay.3s') },
           { value: 5, label: t('page.capture.delay.5s') },
@@ -245,6 +288,7 @@
       <Segmented
         label={t('page.capture.quickModeAria')}
         value={quickMode}
+        disabled={readonly}
         options={[
           { value: 'screen', label: t('page.capture.quickMode.screen') },
           { value: 'active', label: t('page.capture.quickMode.active') },
@@ -258,6 +302,7 @@
       <Segmented
         label={t('page.capture.quickResultAria')}
         value={quickResult}
+        disabled={readonly}
         options={[
           { value: 'copy', label: t('page.capture.quickResult.copy') },
           { value: 'save', label: t('page.capture.quickResult.save') },
@@ -279,7 +324,7 @@
           type="button"
           class="ink-btn ink-focus"
           aria-label={t('page.capture.quickFolderOpenAria')}
-          onclick={() => client.run('folder.openQuick')}
+          onclick={() => fireAndLog(client, 'capture.folderOpenQuick', () => client.run('folder.openQuick'))}
         >
           {t('general.data.openBtn')}
         </button>
@@ -287,7 +332,7 @@
           type="button"
           class="ink-btn ink-focus"
           disabled={readonly}
-          onclick={() => client.run('folder.pickQuick')}
+          onclick={() => fireAndLog(client, 'capture.folderPickQuick', () => client.run('folder.pickQuick'))}
         >
           {t('common.change')}
         </button>
@@ -296,7 +341,7 @@
             type="button"
             class="ink-btn ink-focus"
             disabled={readonly}
-            onclick={() => client.run('folder.resetQuick')}
+            onclick={() => fireAndLog(client, 'capture.folderResetQuick', () => client.run('folder.resetQuick'))}
           >
             {t('page.capture.quickFolderReset')}
           </button>

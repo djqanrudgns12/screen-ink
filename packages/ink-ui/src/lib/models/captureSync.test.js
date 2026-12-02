@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createFakeClient } from '@screen-ink/client/fake';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -658,4 +659,145 @@ test('Confirmed 클릭 후 좀비 드래그·지연 gesture 부활·해제 직�
   assert.equal(crossMonRes.visualChanged, true);
   assert.equal(ctrl.isPendingRelease, false);
   assert.deepEqual(ctrl.currentView.rect, { x: 2000, y: 100, w: 180, h: 120 });
+});
+
+test('두 창이 교대로 안 클릭·바깥 클릭·끌기를 보내도 모든 후속 입력은 누름 응답 번호를 쓴다', async () => {
+  const monitors = [0, 1].map((id) => ({ id, scale: 1, bounds: { x: 1920 * id, y: 0, w: 1920, h: 1080 } }));
+  let seed = 1459;
+  function random(n) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed / 2 ** 32) * n);
+  }
+  let gestureId = 0;
+  let pressed = false;
+  let dropped = 0;
+  let zombies = 0;
+  const controls = monitors.map((ownerMonitor) => {
+    const ctrl = createCaptureSyncController({
+      async sendInput(input) {
+        if (input.type === 'gestureDown') {
+          pressed = true;
+          gestureId = Math.max(gestureId + 1, input.gestureId);
+          const reply = { gestureId };
+          await new Promise((resolve) => setTimeout(resolve, random(21)));
+          return reply;
+        }
+        if (input.gestureId !== undefined && input.gestureId !== gestureId) {
+          dropped++;
+        } else if (input.type === 'gestureUp' || input.type === 'cancelGesture') {
+          pressed = false;
+        } else if (input.type === 'moveBatch' && input.gestureId === undefined && pressed) {
+          zombies++;
+        }
+      },
+    });
+    ctrl.resetSession({ session: 1, ownerMonitor, monitors });
+    ctrl.onServerView({ session: 1, phase: 'confirmed', rect: { x: 400, y: 300, w: 400, h: 300 } });
+    return ctrl;
+  });
+  for (let i = 0; i < 500; i++) {
+    const monitor = i < 2 ? i : random(2);
+    const ctrl = controls[monitor];
+    const p = { x: 1920 * monitor + 500, y: 350 };
+    const end = { x: p.x + 150, y: 450 };
+    const action = i < 2 ? i : random(3);
+    ctrl.onPointerDown(p, 0);
+    if (action) {
+      ctrl.onPointerMoveSamples([end]);
+      ctrl.onAltChange(true);
+      ctrl.onShiftChange(true);
+    }
+    if (action === 2) ctrl.onPointerCancelOrLost();
+    else ctrl.onPointerUp(action ? end : p, 0);
+    await ctrl.flush();
+    ctrl.onPointerMoveSamples([{ x: end.x + 100, y: end.y }]);
+    await ctrl.flush();
+  }
+  assert.deepEqual({ dropped, zombies }, { dropped: 0, zombies: 0 });
+});
+
+test('누름 응답이 오지 않아도 250ms 뒤 놓기를 보낸다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent = [];
+  const ctrl = createCaptureSyncController({ sendInput(input) {
+    sent.push(input);
+    if (input.type === 'gestureDown') return new Promise(() => {});
+  } });
+  ctrl.resetSession({ session: 2, monitors: [], ownerMonitor: null });
+  const p = { x: 20, y: 10 };
+  ctrl.onPointerDown(p, 0);
+  ctrl.onPointerUp(p, 0);
+  await Promise.resolve();
+  t.mock.timers.tick(249);
+  await Promise.resolve();
+  assert.deepEqual(sent.map((v) => v.type), ['gestureDown']);
+  t.mock.timers.tick(1);
+  await ctrl.flush();
+  assert.deepEqual(sent.map((v) => [v.type, v.gestureId]), [['gestureDown', 1], ['gestureUp', 1]]);
+});
+
+test('가짜 두 모니터에서도 낡은 놓기는 무시하고 바깥 더블클릭은 원래 범위를 복사한다', async () => {
+  const client = createFakeClient({ fakeMonitors: 2 });
+  const events = [];
+  client.subscribe((event) => events.push(event));
+  await client.run('capture.region');
+  const layout = events.find((event) => event.type === 'overlay').overlay.monitors;
+  assert.equal(layout.length, 2);
+  const send = (input) => client.captureInput(input);
+  const down = (p, gestureId) => send({ type: 'gestureDown', ...p, button: 0, gestureId });
+  const up = (p, gestureId) => send({ type: 'gestureUp', ...p, button: 0, gestureId });
+  const view = () => events.findLast((event) => event.type === 'capture').view;
+  const end = { x: 800, y: 600 };
+  const first = await down({ x: 400, y: 300 }, 1);
+  await send({ type: 'moveBatch', gestureId: first.gestureId, samples: [end] });
+  await up(end, first.gestureId);
+  const original = view().rect;
+  const outside = { x: layout[1].bounds.x + 80, y: 450 };
+  const second = await down(outside, 1);
+  assert.equal(second.gestureId, first.gestureId + 1);
+  await up(outside, first.gestureId);
+  assert.deepEqual(view().rect, original);
+  await up(outside, second.gestureId);
+  assert.equal(view().rect.x + view().rect.w, outside.x + 1);
+  const third = await down(outside, second.gestureId);
+  await up(outside, third.gestureId);
+  await send({ type: 'dblclick', ...outside });
+  assert.deepEqual(events.findLast((e) => e.type === 'afterimage').afterimage.rect, original);
+});
+
+test('250ms를 넘긴 응답도 같은 누름의 남은 입력에 반영된다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent = [];
+  const { promise, resolve } = Promise.withResolvers();
+  const ctrl = createCaptureSyncController({ sendInput(input) {
+    sent.push(input);
+    if (input.type === 'gestureDown') return promise;
+  } });
+  ctrl.resetSession({ session: 7, monitors: [], ownerMonitor: null });
+  const p = { x: 20, y: 10 };
+  ctrl.onPointerDown(p, 0);
+  ctrl.onPointerMoveSamples([{ x: 80, y: 60 }]);
+  await Promise.resolve();
+  t.mock.timers.tick(250);
+  await ctrl.flush();
+  assert.equal(sent.at(-1).gestureId, 1);
+  resolve({ gestureId: 8 });
+  ctrl.onPointerUp(p, 0);
+  await ctrl.flush();
+  assert.equal(sent.at(-1).gestureId, 8);
+});
+
+test('가짜 클라이언트는 새 캡처에서 번호를 다시 시작하고 지난 세션의 이동을 버린다', async () => {
+  const client = createFakeClient();
+  const events = [];
+  client.subscribe((event) => events.push(event));
+  const down = () => client.captureInput({ type: 'gestureDown', x: 200, y: 100, button: 0, gestureId: 1 });
+  await client.run('capture.region');
+  const previous = events.find((event) => event.type === 'overlay').overlay.session;
+  await down();
+  await client.run('capture.region');
+  assert.deepEqual(await down(), { gestureId: 1 });
+  const count = events.length;
+  await client.captureInput({ type: 'moveBatch', session: previous, gestureId: 1, samples: [{ x: 490, y: 320 }] });
+  assert.equal(events.length, count);
 });

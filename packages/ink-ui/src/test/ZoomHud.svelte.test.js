@@ -68,7 +68,6 @@ const base = {
   viewport: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 },
   cursorCss: { x: 140, y: 100 },
   cursorStyle: 'brackets',
-  renderPointer: false,
   showMinimap: true,
   locked: false,
 };
@@ -110,10 +109,10 @@ test('시각이 붙은 움직임은 표본 나이 + 1프레임만큼 앞으로 �
   // 1000 px/s 오른쪽 이동, 표본은 읽은 지 5 ms 뒤 도착
   now.mockReturnValue(2000);
   wall.mockReturnValue(WALL + 5);
-  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 100, y: 100 }, sampleT: WALL, follow: 'pointer' } });
+  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 100, y: 100 }, sampleT: WALL } });
   now.mockReturnValue(2016);
   wall.mockReturnValue(WALL + 16 + 5);
-  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 116, y: 100 }, sampleT: WALL + 16, follow: 'pointer' } });
+  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 116, y: 100 }, sampleT: WALL + 16 } });
 
   const cursor = /** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor'));
   runFrame(2018);
@@ -127,30 +126,11 @@ test('시각이 붙은 움직임은 표본 나이 + 1프레임만큼 앞으로 �
   // 멈춤 표본: 같은 자리·새 시각 → 그 자리로 서고 rAF가 멈춘다
   now.mockReturnValue(2032);
   wall.mockReturnValue(WALL + 32 + 5);
-  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 116, y: 100 }, sampleT: WALL + 32, follow: 'pointer' } });
+  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 116, y: 100 }, sampleT: WALL + 32 } });
   runFrame(2034);
   expect(translate(cursor)).toEqual({ x: 116, y: 100 });
   runFrame(2050);
   expect(frames.size).toBe(0);
-});
-
-test('돋보기가 확대 커서를 직접 그리는 모드(맥 가운데로 따라가기)는 rAF 시각까지만 보상한다', () => {
-  const now = vi.spyOn(performance, 'now');
-  const wall = vi.spyOn(Date, 'now');
-  const WALL = 1_765_000_000_000;
-  const { client, emit } = mockClient();
-  const { container } = render(ZoomHud, { props: { client } });
-  now.mockReturnValue(2000);
-  wall.mockReturnValue(WALL + 5);
-  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 100, y: 100 }, sampleT: WALL, follow: 'smooth' } });
-  now.mockReturnValue(2016);
-  wall.mockReturnValue(WALL + 21);
-  emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 116, y: 100 }, sampleT: WALL + 16, follow: 'smooth' } });
-  runFrame(2018);
-  const dpr = window.devicePixelRatio || 1;
-  expect(translate(/** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor')))?.x).toBe(
-    Math.round((116 + 7) * dpr) / dpr,
-  );
 });
 
 test('C2: 저속 이동(≤150 px/s)에서는 외삽하지 않고 rAF를 멈추며, DPR 픽셀 격자에 스냅된다', () => {
@@ -165,11 +145,11 @@ test('C2: 저속 이동(≤150 px/s)에서는 외삽하지 않고 rAF를 멈추�
 
     now.mockReturnValue(1000);
     wall.mockReturnValue(WALL + 4);
-    emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 200, y: 150 }, sampleT: WALL, follow: 'pointer' } });
+    emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 200, y: 150 }, sampleT: WALL } });
     // 16 ms 후 1 px 이동 = 62.5 px/s (저속 데드밴드 이내)
     now.mockReturnValue(1016);
     wall.mockReturnValue(WALL + 20);
-    emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 201, y: 150.2 }, sampleT: WALL + 16, follow: 'pointer' } });
+    emit({ type: 'zoom', zoom: { ...base, cursorCss: { x: 201, y: 150.2 }, sampleT: WALL + 16 } });
 
     runFrame(1018);
     const p = translate(/** @type {HTMLElement} */ (container.querySelector('.ink-zoom-cursor')));
