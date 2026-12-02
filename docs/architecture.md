@@ -6,6 +6,8 @@
 
 Dependencies point strictly inward (`ink-domain` ← `ink-app` ← adapters / Tauri plugin):
 
+> 현재 예외(2026-12-02 진단): ① `ink-domain`이 `include_str!`로 `ink-ui` 생성 i18n JSON과 `docs/shortcuts` 카탈로그를 컴파일에 포함한다(Cargo 그래프에 안 보이는 역의존). ② `tauri-plugin-screen-ink`에 `ink-app`으로 옮길 제품 규칙(업데이트 스케줄러 `reduce`, 시작 마법사 세션 전이, 설정 변경 뒤 OS 반영, 핀·타이머 상태)이 남아 있다. ③ `InkService` 하나가 기능 전체 상태와 전역 잠금을 쥔다 — 기능별 상태 주인으로 점진 분리 중. 새 코드 규칙은 [CONTRIBUTING.md](../CONTRIBUTING.md) §4.
+
 | Crate | Entry Path | Responsibility |
 |---|---|---|
 | `ink-domain` | `crates/ink-domain/src/lib.rs` | Pure domain rules: mixed-DPI geometry, recognition fusion (`recog.rs`), single-pass crop & separable Lanczos3 resampling (`image.rs`, `resample.rs`), shortcut/naming/settings schemas, package channel classification. Zero OS/Tauri dependencies. |

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -228,6 +229,55 @@ export function resolveStoreTargetDir(args, env = process.env, repoRoot = REPO_R
   return null;
 }
 
+export const DEV_PORT_DEFAULT = 1420;
+
+/** `vite.config.js`의 `port:` 값을 읽는다(없으면 1420). 개발 서버는 `strictPort`라 이 포트가 비어 있어야 한다. */
+export function readDevPort(viteConfigText) {
+  const m = /\bport:\s*(\d{2,5})\b/.exec(String(viteConfigText ?? ''));
+  return m ? Number(m[1]) : DEV_PORT_DEFAULT;
+}
+
+/** `host:port`에서 누가 듣고 있으면 true, 연결 거절·오류·시간 초과면 false. */
+export function probePort(port, host, timeoutMs = 300, connect = net.connect) {
+  return new Promise((resolve) => {
+    let done = false;
+    let sock = null;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      try {
+        sock?.destroy();
+      } catch {
+        /* 이미 닫힘 */
+      }
+      resolve(value);
+    };
+    sock = connect({ port, host });
+    sock.once('connect', () => finish(true));
+    sock.once('error', () => finish(false));
+    sock.setTimeout(timeoutMs, () => finish(false));
+  });
+}
+
+/** `localhost`는 IPv4·IPv6 어느 쪽으로도 풀릴 수 있어 둘 다 본다. */
+export async function isPortBusy(port, probe = probePort) {
+  const results = await Promise.all([probe(port, '127.0.0.1'), probe(port, '::1')]);
+  return results.some(Boolean);
+}
+
+export function formatPortBusyMessage(port, platform = process.platform) {
+  const how =
+    platform === 'win32'
+      ? `  PowerShell: Get-NetTCPConnection -LocalPort ${port} -State Listen | Select-Object OwningProcess  →  Stop-Process -Id <번호>`
+      : `  lsof -nP -iTCP:${port} -sTCP:LISTEN  →  kill <PID>`;
+  return [
+    `개발 서버 포트 ${port}를 이미 다른 프로세스가 쓰고 있어요(앞서 띄운 개발 서버가 남아 있을 가능성이 커요).`,
+    '그 프로세스를 끈 뒤 다시 실행하세요:',
+    how,
+    '이 확인을 건너뛰려면 SCREEN_INK_SKIP_PORT_CHECK=1',
+  ].join('\n');
+}
+
 export async function runTauri(rawArgs = process.argv.slice(2)) {
   const originalCwd = process.cwd();
   const binName = resolveBinName(process.env);
@@ -241,13 +291,26 @@ export async function runTauri(rawArgs = process.argv.slice(2)) {
     }
   }
 
+  if (isDevRunArgs(args) && process.env.SCREEN_INK_SKIP_PORT_CHECK !== '1') {
+    let port = DEV_PORT_DEFAULT;
+    try {
+      port = readDevPort(fs.readFileSync(path.join(APP_DIR, 'vite.config.js'), 'utf8'));
+    } catch {
+      /* 설정을 못 읽으면 기본 포트로 본다 */
+    }
+    if (await isPortBusy(port)) {
+      console.error(formatPortBusyMessage(port));
+      process.exit(1);
+    }
+  }
+
   const req = createRequire(path.join(APP_DIR, 'package.json'));
   let cli;
   try {
     cli = req('@tauri-apps/cli/main');
   } catch (err) {
     if (err?.code === 'MODULE_NOT_FOUND') {
-      console.error('@tauri-apps/cli를 찾을 수 없습니다. 저장소 루트에서 "npm install"을 먼저 실행해 주세요.');
+      console.error('@tauri-apps/cli를 찾을 수 없습니다. 저장소 루트에서 "npm ci"를 먼저 실행해 주세요(다른 OS에서 설치한 node_modules면 지우고 다시).');
       process.exit(1);
     }
     throw err;

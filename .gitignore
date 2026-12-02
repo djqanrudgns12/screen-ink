@@ -1,6 +1,8 @@
 node_modules/
 dist/
 src-tauri/target/
+# Store 격리 빌드(target-store)·worktree 전용 빌드 폴더(target-*)
+/target-*/
 src-tauri/gen/
 .env
 *.local

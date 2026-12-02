@@ -2,9 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import fs from 'node:fs';
+import net from 'node:net';
 import {
   APP_DIR,
+  DEV_PORT_DEFAULT,
   REPO_ROOT,
+  formatPortBusyMessage,
+  isPortBusy,
+  probePort,
+  readDevPort,
   findRunningAppProcesses,
   formatRunningAppMessage,
   isDevRunArgs,
@@ -187,4 +194,41 @@ test('resolveStoreTargetDir은 store-build 포함 시 target-store를 반환하�
   );
   assert.equal(resolveStoreTargetDir(['build', '--features', 'exe-updater,telemetry'], {}), null);
   assert.equal(resolveStoreTargetDir(['build', '--', '--features', 'store-build'], {}), null);
+});
+
+test('readDevPort는 vite 설정의 port를 읽고, 없으면 1420을 쓴다', () => {
+  assert.equal(readDevPort('server: { port: 1420, strictPort: true }'), 1420);
+  assert.equal(readDevPort('server: { port:5173 }'), 5173);
+  assert.equal(readDevPort('server: {}'), DEV_PORT_DEFAULT);
+  assert.equal(readDevPort(undefined), DEV_PORT_DEFAULT);
+  const real = fs.readFileSync(path.join(APP_DIR, 'vite.config.js'), 'utf8');
+  assert.equal(readDevPort(real), 1420, '실제 앱 개발 서버 포트(tauri.conf.json devUrl과 같아야 함)');
+});
+
+test('probePort는 듣고 있는 포트는 true, 닫힌 포트는 false를 돌려준다', async () => {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  assert.equal(await probePort(port, '127.0.0.1'), true);
+  await new Promise((resolve) => server.close(resolve));
+  assert.equal(await probePort(port, '127.0.0.1'), false);
+});
+
+test('isPortBusy는 IPv4·IPv6 중 하나라도 듣고 있으면 true다', async () => {
+  const seen = [];
+  const probe = (port, host) => {
+    seen.push(host);
+    return Promise.resolve(host === '::1');
+  };
+  assert.equal(await isPortBusy(1420, probe), true);
+  assert.deepEqual(seen.sort(), ['127.0.0.1', '::1']);
+  assert.equal(await isPortBusy(1420, () => Promise.resolve(false)), false);
+});
+
+test('formatPortBusyMessage는 OS별 확인·종료 방법과 건너뛰기 변수를 안내한다', () => {
+  const win = formatPortBusyMessage(1420, 'win32');
+  assert.match(win, /Get-NetTCPConnection -LocalPort 1420/);
+  assert.match(win, /SCREEN_INK_SKIP_PORT_CHECK=1/);
+  const mac = formatPortBusyMessage(1420, 'darwin');
+  assert.match(mac, /lsof -nP -iTCP:1420 -sTCP:LISTEN/);
 });
