@@ -295,6 +295,66 @@ pub struct ImageSaveTicket {
     pub copied: bool,
     pub is_toast_trigger: bool,
     pub expected_toast_id: Option<u64>,
+    /// 자동 저장이면 일련번호 사양 — 저장 워커가 잠금 밖에서 같은 이름 파일을 건너뛰어 `stem`을 정한다(V1-NEW-04).
+    /// [다른 위치…] 저장처럼 이름이 정해진 티켓은 `None`.
+    pub seq: Option<SaveSeqSpec>,
+}
+
+impl ImageSaveTicket {
+    /// `seq`가 있으면 `exists(파일 이름)`가 거짓인 첫 번호로 `stem`을 다시 정하고 고른 번호를 `seq.start_n`에 남긴다.
+    /// 저장 워커가 파일을 쓰기 직전에(같은 순번 경합을 막는 이름 잠금 안에서) 부른다.
+    pub fn resolve_seq(&mut self, exists: impl Fn(&str) -> bool) {
+        if let Some(spec) = self.seq.as_mut() {
+            let (stem, n) = spec.resolve(exists);
+            spec.start_n = n;
+            self.stem = stem;
+        }
+    }
+}
+
+/// 자동 저장 이름의 일련번호를 잠금 밖에서 정하기 위한 사양(V1-NEW-04). 메인은 오늘 다음 번호(`start_n`)만 예약하고,
+/// 같은 이름 파일이 이미 있으면 저장 워커가 `start_n`부터 최대 1,000번 건너뛴다. 고른 번호는 완료 때 오늘 순번에 반영한다.
+#[derive(Clone, Debug)]
+pub struct SaveSeqSpec {
+    pub template: String,
+    pub base: naming::NameContext,
+    pub start_n: u32,
+    pub ext: String,
+}
+
+impl SaveSeqSpec {
+    /// `exists(파일 이름)`가 거짓인 첫 번호와 그 번호의 파일 이름 줄기.
+    pub fn resolve(&self, exists: impl Fn(&str) -> bool) -> (String, u32) {
+        let n = first_free_seq(&self.template, &self.base, &self.ext, self.start_n, exists);
+        let mut ctx = self.base.clone();
+        ctx.n = n;
+        (naming::render(&self.template, &ctx).unwrap_or_else(|_| "Shookshok".into()), n)
+    }
+
+    fn day(&self) -> (u16, u8, u8) {
+        (self.base.year, self.base.month, self.base.day)
+    }
+}
+
+/// `start_n`(최소 1)부터 `{n}` 자리에 넣어 본 파일 이름이 없는 첫 번호. 1,000번 안에 못 찾으면 `start_n`.
+/// `{n}`이 없는 템플릿은 확인 없이 `start_n`.
+pub(crate) fn first_free_seq(template: &str, base: &naming::NameContext, ext: &str, start_n: u32, exists: impl Fn(&str) -> bool) -> u32 {
+    let first = start_n.max(1);
+    if !template.contains("{n}") {
+        return first;
+    }
+    let mut ctx = base.clone();
+    for offset in 0..1_000u32 {
+        let candidate = first.saturating_add(offset);
+        ctx.n = candidate;
+        let Ok(stem) = naming::render(template, &ctx) else {
+            return candidate;
+        };
+        if !exists(&format!("{stem}.{ext}")) {
+            return candidate;
+        }
+    }
+    first
 }
 
 /// 마지막 결과(프리뷰 카드 [저장]·[다른 위치…]·[복사]·[HEX 복사]가 모드 밖에서 쓴다).
@@ -1809,7 +1869,7 @@ impl InkService {
         completed: impl FnOnce(&Self) + Send + 'static,
     ) {
         let save_ticket = save.then(|| {
-            let target = self.next_save_target_in_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
+            let (target, seq) = self.reserve_save_target_with_ext(&last.target_folder, last.app.clone(), opts.format.ext());
             self.cap.save_req_seq += 1;
             ImageSaveTicket {
                 req_seq: self.cap.save_req_seq,
@@ -1834,6 +1894,7 @@ impl InkService {
                 copied: false,
                 is_toast_trigger: false,
                 expected_toast_id: None,
+                seq: Some(seq),
             }
         });
         let content = ClipboardContent::image(&last);
@@ -2821,7 +2882,7 @@ impl InkService {
         self.cap.capture_seq += 1;
         let cap_id = self.cap.capture_seq;
         let mut opts = self.current_save_opts(&p, None);
-        let target = self.next_save_target_in_with_ext(&folder, p.app.clone(), opts.format.ext());
+        let (target, seq) = self.reserve_save_target_with_ext(&folder, p.app.clone(), opts.format.ext());
         opts.has_alpha = opts.has_alpha || has_alpha;
         self.cap.save_req_seq += 1;
         let ticket = ImageSaveTicket {
@@ -2847,6 +2908,7 @@ impl InkService {
             copied: false,
             is_toast_trigger: false,
             expected_toast_id: None,
+            seq: Some(seq),
         };
         self.track(crate::ports::TelemetryEvent::activity("pin_action", Some("pin")).prop("action", "save"));
         self.dispatch_image_save(ticket);
@@ -2887,7 +2949,7 @@ impl InkService {
             return;
         }
         let folder = last.target_folder.clone();
-        let target = self.next_save_target_in_with_ext(&folder, last.app.clone(), opts.format.ext());
+        let (target, seq) = self.reserve_save_target_with_ext(&folder, last.app.clone(), opts.format.ext());
         self.cap.save_req_seq += 1;
         let req_seq = self.cap.save_req_seq;
         self.cap.inflight_save = Some((req_seq, last.id, opts_key));
@@ -2921,13 +2983,20 @@ impl InkService {
             copied: last.copied,
             is_toast_trigger: true,
             expected_toast_id,
+            seq: Some(seq),
         };
         self.dispatch_image_save(ticket);
     }
 
-    pub(crate) fn dispatch_image_save(&mut self, ticket: ImageSaveTicket) {
+    pub(crate) fn dispatch_image_save(&mut self, mut ticket: ImageSaveTicket) {
         if self.ports.notifier.spawn_image_save(ticket.clone()) {
             return;
+        }
+        // 저장 워커가 없으면(시험·폴백) 예전처럼 여기서 같은 이름 파일을 건너뛴다
+        if ticket.seq.is_some() {
+            let (folder, date_dir) = (ticket.folder.clone(), ticket.date_dir.clone());
+            let files = &self.ports.files;
+            ticket.resolve_seq(|name| files.file_exists(&folder, date_dir.as_deref(), name));
         }
         let res = self.ports.files.save_image(
             &ticket.folder,
@@ -2943,6 +3012,12 @@ impl InkService {
 
     /// 비동기 저장 워커 완료 반영(메인 스레드, `B-08`, `B-15`, `SIM-6`, `SIM-10`).
     pub fn complete_image_save(&mut self, ticket: ImageSaveTicket, result: Result<crate::ports::SavedFile, String>) {
+        // 워커가 같은 이름 파일을 건너뛰어 고른 번호를 오늘 순번에 반영한다(다음 저장이 그 뒤에서 시작하게, V1-NEW-04)
+        if let Some(spec) = &ticket.seq {
+            if self.cap.save_day == spec.day() {
+                self.cap.save_seq = self.cap.save_seq.max(spec.start_n);
+            }
+        }
         if self.cap.inflight_save.as_ref().is_some_and(|(seq, _, _)| *seq == ticket.req_seq) {
             self.cap.inflight_save = None;
         }
@@ -3150,6 +3225,7 @@ impl InkService {
             copied: last.copied,
             is_toast_trigger: true,
             expected_toast_id,
+            seq: None,
         };
         self.track(
             crate::ports::TelemetryEvent::activity("capture_toast_action", Some("capture_toast"))
@@ -3187,6 +3263,7 @@ impl InkService {
             copied: last.copied,
             is_toast_trigger: true,
             expected_toast_id: self.cap.last_toast.as_ref().map(|t| t.id),
+            seq: None,
         };
         let res = self.ports.files.save_image_to_path(path, ticket.w, ticket.h, &ticket.bgra, &opts);
         self.complete_image_save(ticket, res);
@@ -3217,23 +3294,7 @@ impl InkService {
         ext: &str,
         start_n: u32,
     ) -> u32 {
-        let first = start_n.max(1);
-        if !template.contains("{n}") {
-            return first;
-        }
-        let mut ctx = base.clone();
-        for offset in 0..1_000u32 {
-            let candidate = first.saturating_add(offset);
-            ctx.n = candidate;
-            let Ok(stem) = naming::render(template, &ctx) else {
-                return candidate;
-            };
-            let file_name = format!("{stem}.{ext}");
-            if !self.ports.files.file_exists(folder, date_dir, &file_name) {
-                return candidate;
-            }
-        }
-        first
+        first_free_seq(template, base, ext, start_n, |name| self.ports.files.file_exists(folder, date_dir, name))
     }
 
     /// 상태를 바꾸지 않고 다음 저장 순번을 계산한다(미리보기·다른 이름으로 저장 제안용).
@@ -3253,6 +3314,32 @@ impl InkService {
         let next = self.next_available_seq(template, base, folder, date_dir, ext, self.cap.save_seq + 1);
         self.cap.save_seq = next;
         next
+    }
+
+    /// 자동 저장 대상: 폴더·날짜 폴더를 정하고 오늘 다음 번호만 예약한다. 같은 이름 파일 확인(최대 1,000번)은
+    /// 저장 워커가 잠금 밖에서 하고(`ImageSaveTicket::resolve_seq`), 워커가 없으면 `dispatch_image_save`가 한다(V1-NEW-04).
+    pub(crate) fn reserve_save_target_with_ext(&mut self, folder: &str, app: Option<String>, ext: &str) -> (crate::draw::DrawSaveTarget, SaveSeqSpec) {
+        let mut base = self.ports.clock.local();
+        base.app = app;
+        let template = self.settings.str("output.template").to_string();
+        let date_dir = self.current_date_dir();
+        let day = (base.year, base.month, base.day);
+        if self.cap.save_day != day {
+            self.cap.save_day = day;
+            self.cap.save_seq = 0;
+        }
+        self.cap.save_seq = self.cap.save_seq.saturating_add(1);
+        let spec = SaveSeqSpec { template, base, start_n: self.cap.save_seq.max(1), ext: ext.to_string() };
+        let mut ctx = spec.base.clone();
+        ctx.n = spec.start_n;
+        let stem = naming::render(&spec.template, &ctx).unwrap_or_else(|_| "Shookshok".into());
+        let target = crate::draw::DrawSaveTarget {
+            folder: folder.to_string(),
+            stem,
+            opts: self.save_opts_for_scale(1.0, false, false, false),
+            date_dir,
+        };
+        (target, spec)
     }
 
     /// 지정 폴더용 저장 파일 이름(설정 템플릿·오늘 순번)과 폴더를 정한다(확장자 지정).
@@ -4027,7 +4114,14 @@ impl InkService {
     /// 틱으로 처리할 일이 없는 동안에는 메인 루프로 아무것도 보내지 않는다.
     pub fn next_tick_delay(&self) -> Option<std::time::Duration> {
         use std::time::Duration;
+        // 녹화·스크롤 워커가 결과를 올렸으면 바로 반영한다 — 워커는 완료 때 티커를 깨우므로 휴면 중이어도 여기로 온다.
+        if self.has_ready_async_work() {
+            return Some(Duration::ZERO);
+        }
+        // 워커가 일하는 중(시작·마무리·복구·스크롤 단계)에는 깨움을 놓쳐도 다음 틱에 거두게 루프를 살려 둔다.
         if self.recording_active() || self.rec.delay.is_some() || self.cap.scroll.is_some()
+            || self.has_pending_record_work()
+            || self.has_pending_scroll_work()
             || !self.topmost.pinned.is_empty()
             || (self.rec.leftovers_pending && self.mode == Mode::Idle)
         {

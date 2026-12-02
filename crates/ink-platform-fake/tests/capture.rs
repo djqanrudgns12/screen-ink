@@ -1191,3 +1191,51 @@ fn 스크롤_캡처_중_완료가_진행_중_스텝을_마치고_결과를_전�
     assert_eq!((toast.source, toast.width, toast.height), (CaptureToastSource::Scroll, 88, 456));
     assert_eq!(w.screen.0.lock().unwrap().scrolls, 2, "완료 요청 뒤 추가 scroll_down은 0회여야 한다");
 }
+
+#[test]
+fn 스크롤_워커_단계_완료는_티커를_깨워_기한_없이_반영된다() {
+    use std::sync::{mpsc, Arc, Condvar, Mutex};
+
+    let (w, mut s, _) = scroll_world();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    w.screen.0.lock().unwrap().capture_region_gate = Some(gate.clone());
+    let (wake, rx) = mpsc::sync_channel(1);
+    s.set_tick_waker(wake);
+    w.install_scroll_worker(&mut s);
+    start_scroll_only(&w, &mut s);
+
+    // 대상 준비가 끝나고 첫 단계(영역 캡처)가 게이트에 멈출 때까지 진행
+    let mut now = s.clock_ms() + 500;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        now = now.max(s.clock_ms() + 500);
+        s.tick_at(now);
+        if !s.has_pending_scroll_work() && !s.has_ready_async_work() {
+            now += 500;
+            s.tick_at(now);
+            if s.has_pending_scroll_work() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.has_pending_scroll_work(), "단계 작업이 게이트에 멈춰 있어야 한다");
+    assert!(s.next_tick_delay().is_some(), "스크롤 워커가 일하는 동안 티커가 살아 있어야 한다");
+    while rx.try_recv().is_ok() {}
+
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    assert!(rx.recv_timeout(Duration::from_secs(3)).is_ok(), "스크롤 워커는 단계가 끝나면 티커를 깨워야 한다");
+    let ready_deadline = Instant::now() + Duration::from_secs(1);
+    while !s.has_ready_async_work() && Instant::now() < ready_deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(s.next_tick_delay(), Some(Duration::ZERO), "완료된 단계는 250 ms 틱을 기다리지 않고 바로 거둔다");
+    s.tick_at(now);
+    assert!(!s.has_ready_async_work(), "틱 한 번에 완료 결과를 모두 거둔다");
+    assert!(w.screen.0.lock().unwrap().scrolls >= 1, "거둔 단계가 휠 한 칸까지 마쳤어야 한다");
+    s.cancel_scroll_capture();
+}

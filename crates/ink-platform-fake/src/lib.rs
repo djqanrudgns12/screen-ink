@@ -587,6 +587,10 @@ pub struct Desk {
     pub image_bgra: Vec<Vec<u8>>,
     /// 저장한 그림 화소(BGRA) — `saved`와 같은 순서
     pub saved_bgra: Vec<Vec<u8>>,
+    /// 저장 폴더에 이미 있는 척할 파일 이름(일련번호 건너뛰기 시험, V1-NEW-04)
+    pub existing_names: std::collections::HashSet<String>,
+    /// `file_exists`를 부른 횟수(서비스 잠금 안 파일 확인 계측)
+    pub exists_checks: usize,
 }
 
 /// 클립보드·저장 폴더 흉내.
@@ -624,6 +628,12 @@ impl ink_app::Clipboard for FakeDesk {
 }
 
 impl ink_app::FileSink for FakeDesk {
+    fn file_exists(&self, _folder: &str, _date_dir: Option<&str>, file_name: &str) -> bool {
+        let mut d = self.0.lock().unwrap();
+        d.exists_checks += 1;
+        d.existing_names.contains(file_name)
+    }
+
     fn save_png(&mut self, folder: &str, stem: &str, w: u32, h: u32, bgra: &[u8]) -> Result<ink_app::SavedFile, String> {
         self.save_image(folder, stem, w, h, bgra, &ink_domain::output::SaveImageOpts::default(), None)
     }

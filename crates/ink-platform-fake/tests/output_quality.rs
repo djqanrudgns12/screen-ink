@@ -413,3 +413,70 @@ fn 초대형_창의_저장_제안과_예약은_png를_쓴다() {
     assert!(s.last_save_suggestion().unwrap().1.ends_with(".png"));
     assert_eq!(s.begin_save_last_as(None, None).unwrap().0.opts.format, ImageFormat::Png);
 }
+
+/// 영역 캡처 → 복사 → 프리뷰 카드 [파일로 저장].
+fn region_copy_then_save(s: &mut InkService) {
+    s.on_hotkey("region");
+    s.capture_input(CaptureInput::Down { x: 100, y: 100, button: 0 });
+    s.capture_input(CaptureInput::Move { x: 500, y: 300 });
+    s.capture_input(CaptureInput::Up { x: 500, y: 300, button: 0 });
+    s.capture_input(CaptureInput::Command { name: "copy".into() });
+    s.save_last();
+}
+
+#[test]
+fn v1_new_04_자동_저장_일련번호는_잠금_안에서_파일을_확인하지_않고_저장_워커가_같은_이름을_건너뛴다() {
+    use std::collections::HashSet;
+
+    // 저장 워커 흉내: 이름 잠금 안에서 같은 이름을 건너뛰어 정하고, 쓴 이름을 디스크에 남긴다
+    fn worker(w: &FakeWorld, t: &mut ink_app::ImageSaveTicket, disk: &mut HashSet<String>) -> Result<ink_app::SavedFile, String> {
+        let ext = t.seq.as_ref().expect("자동 저장은 일련번호 사양을 싣는다").ext.clone();
+        t.resolve_seq(|name| disk.contains(name));
+        disk.insert(format!("{}.{ext}", t.stem));
+        w.desk.clone().save_image(&t.folder, &t.stem, t.w, t.h, &t.bgra, &t.opts, t.date_dir.as_deref())
+    }
+
+    // 1) 저장 워커 경로: 메인(서비스 잠금 안)은 번호만 예약하고 파일 존재를 한 번도 묻지 않는다
+    let w = hdpi_world();
+    w.notifier.0.lock().unwrap().defer_image_saves = true;
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    assert!(s.update_setting("output.template", &json!("shot-{n}")).ok);
+    region_copy_then_save(&mut s);
+    region_copy_then_save(&mut s);
+    assert_eq!(w.desk.0.lock().unwrap().exists_checks, 0, "잠금 안에서 파일 존재 확인(최대 1,000회)을 하지 않는다");
+    let mut tickets = std::mem::take(&mut w.notifier.0.lock().unwrap().deferred_image_saves);
+    assert_eq!(tickets.len(), 2);
+    let mut b = tickets.pop().unwrap();
+    let mut a = tickets.pop().unwrap();
+    assert_eq!((a.stem.as_str(), b.stem.as_str()), ("shot-1", "shot-2"), "예약 번호로 먼저 이름을 붙여 둔다");
+    let ext = a.seq.as_ref().unwrap().ext.clone();
+    let mut disk: HashSet<String> = (1..=5).map(|n| format!("shot-{n}.{ext}")).collect();
+    let res_a = worker(&w, &mut a, &mut disk);
+    assert_eq!(a.stem, "shot-6", "있는 이름(1~5)을 건너뛴다");
+    s.complete_image_save(a, res_a);
+    let res_b = worker(&w, &mut b, &mut disk);
+    assert_eq!(b.stem, "shot-7", "앞 저장이 막 쓴 이름도 건너뛴다");
+    s.complete_image_save(b, res_b);
+    region_copy_then_save(&mut s);
+    let c = w.notifier.0.lock().unwrap().deferred_image_saves.pop().unwrap();
+    assert_eq!(c.stem, "shot-8", "워커가 고른 번호 뒤에서 이어 예약한다");
+    assert_eq!(w.desk.0.lock().unwrap().exists_checks, 0);
+    let saved: Vec<String> = w.desk.0.lock().unwrap().saved.iter().map(|x| x.1.clone()).collect();
+    assert_eq!(saved, vec!["shot-6".to_string(), "shot-7".to_string()]);
+
+    // 2) 저장 워커가 없으면(동기 폴백) 예전처럼 그 자리에서 같은 이름을 건너뛴다
+    let w = hdpi_world();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    assert!(s.update_setting("output.template", &json!("shot-{n}")).ok);
+    region_copy_then_save(&mut s);
+    let ext = w.desk.0.lock().unwrap().saved_opts[0].format.ext().to_string();
+    w.desk.0.lock().unwrap().existing_names = (2..=4).map(|n| format!("shot-{n}.{ext}")).collect();
+    region_copy_then_save(&mut s);
+    region_copy_then_save(&mut s);
+    let d = w.desk.0.lock().unwrap();
+    let saved: Vec<&str> = d.saved.iter().map(|x| x.1.as_str()).collect();
+    assert_eq!(saved, vec!["shot-1", "shot-5", "shot-6"]);
+    assert!(d.exists_checks > 0, "동기 폴백은 그 자리에서 확인한다");
+}

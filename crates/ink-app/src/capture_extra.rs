@@ -156,10 +156,11 @@ pub(crate) struct ScrollWorker {
 }
 
 impl ScrollWorker {
+    /// 워커 스레드를 띄운다. 스레드를 만들지 못하면 `None` — 호출 쪽은 기존 동기 경로를 쓴다.
     fn start(
         mut port: Box<dyn ScrollStepPort>,
         tick_wake: Arc<Mutex<Option<mpsc::SyncSender<()>>>>,
-    ) -> Self {
+    ) -> Option<Self> {
         let (job_tx, job_rx) = mpsc::channel::<ScrollJob>();
         let (done_tx, done_rx) = mpsc::channel::<ScrollDone>();
         let done_count = Arc::new(Mutex::new(0u64));
@@ -230,16 +231,16 @@ impl ScrollWorker {
                     }
                 }
             })
-            .ok();
-        Self {
+            .ok()?;
+        Some(Self {
             job_tx: Some(job_tx),
             done_rx,
             pending: 0,
             next_gen: 0,
             done_count,
             consumed_count: 0,
-            thread,
-        }
+            thread: Some(thread),
+        })
     }
 
     fn alloc_gen(&mut self) -> u64 {
@@ -247,11 +248,15 @@ impl ScrollWorker {
         self.next_gen
     }
 
-    fn enqueue(&mut self, job: ScrollJob) {
-        if let Some(tx) = &self.job_tx {
-            if tx.send(job).is_ok() {
+    /// 작업을 넘긴다. 워커가 사라져 받지 못하면 작업을 그대로 돌려준다(호출 쪽이 동기 경로로 되돌린다).
+    fn enqueue(&mut self, job: ScrollJob) -> Result<(), Box<ScrollJob>> {
+        let Some(tx) = &self.job_tx else { return Err(Box::new(job)) };
+        match tx.send(job) {
+            Ok(()) => {
                 self.pending += 1;
+                Ok(())
             }
+            Err(mpsc::SendError(job)) => Err(Box::new(job)),
         }
     }
 }
@@ -315,9 +320,32 @@ pub(crate) struct ScrollSession {
 
 impl InkService {
     /// 스크롤 캡처 스텝·매칭을 잠금 밖 워커 스레드로 오프로드할 포트를 연결한다(V1-NEW-01).
-    pub fn set_scroll_port(&mut self, port: Box<dyn ScrollStepPort>) {
+    /// 워커 스레드를 띄우지 못하면 `false`이고 기존 동기 경로(`ports.screen`·`ports.monitors`)를 그대로 쓴다.
+    pub fn set_scroll_port(&mut self, port: Box<dyn ScrollStepPort>) -> bool {
         let wake = self.rec.share_tick_wake();
-        self.rec.scroll_worker = Some(ScrollWorker::start(port, wake));
+        self.rec.scroll_worker = ScrollWorker::start(port, wake);
+        self.rec.scroll_worker.is_some()
+    }
+
+    /// 스크롤 워커가 작업을 받지 못하면(스레드가 사라짐) 워커를 떼고 이 세션을 동기 경로로 잇는다.
+    /// 단계 작업이 쥐고 가던 이어 붙이기 상태는 돌려받아 그대로 이어 쓴다.
+    fn submit_scroll_job(&mut self, mut session: ScrollSession, job: ScrollJob) {
+        let sent = match self.rec.scroll_worker.as_mut() {
+            Some(w) => w.enqueue(job),
+            None => Err(Box::new(job)),
+        };
+        match sent {
+            Ok(()) => session.in_flight = true,
+            Err(job) => {
+                log::warn!("scroll worker unavailable; falling back to the synchronous path");
+                self.rec.scroll_worker = None;
+                session.in_flight = false;
+                if let ScrollJob::Step { stitcher, .. } = *job {
+                    session.stitcher = Some(stitcher);
+                }
+            }
+        }
+        self.cap.scroll = Some(session);
     }
 
     /// 진행 중인 스크롤 워커 작업이 있는지(시험 폴링용).
@@ -728,11 +756,7 @@ impl InkService {
                     gen: session.gen,
                     cancel: session.cancel.clone(),
                 };
-                session.in_flight = true;
-                self.cap.scroll = Some(session);
-                if let Some(w) = self.rec.scroll_worker.as_mut() {
-                    w.enqueue(job);
-                }
+                self.submit_scroll_job(session, job);
                 return;
             }
             let Some(stitcher) = session.stitcher.take() else {
@@ -749,11 +773,7 @@ impl InkService {
                 cancel: session.cancel.clone(),
                 finish: session.finish.clone(),
             };
-            session.in_flight = true;
-            self.cap.scroll = Some(session);
-            if let Some(w) = self.rec.scroll_worker.as_mut() {
-                w.enqueue(job);
-            }
+            self.submit_scroll_job(session, job);
             return;
         }
 

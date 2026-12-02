@@ -428,10 +428,16 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         let app = self.app.clone();
         let pictures = adapters::pictures_dir(&app);
         tauri::async_runtime::spawn(async move {
-            let t_ticket = ticket.clone();
-            let res = match tauri::async_runtime::spawn_blocking(move || adapters::run_image_save_blocking(&pictures, &t_ticket)).await {
-                Ok(r) => r,
-                Err(e) => Err(format!("save worker panicked: {e}")),
+            let fallback = ticket.clone();
+            // 워커가 정한 파일 이름·순번을 담은 티켓으로 완료를 반영한다(V1-NEW-04)
+            let worker = tauri::async_runtime::spawn_blocking(move || {
+                let mut t_ticket = ticket;
+                let res = adapters::run_image_save_blocking(&pictures, &mut t_ticket);
+                (t_ticket, res)
+            });
+            let (ticket, res) = match worker.await {
+                Ok(done) => done,
+                Err(e) => (fallback, Err(format!("save worker panicked: {e}"))),
             };
             let h = app.clone();
             let _ = app.run_on_main_thread(move || {

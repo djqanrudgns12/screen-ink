@@ -26,6 +26,24 @@ pub trait ScrollStepPort: Send + 'static {
     fn scroll_down(&mut self) -> Result<bool, String>;
 }
 
+/// 화면 포트 한 몸(`ScreenSource` + `MonitorProbe` — Windows `WindowsScreen`·맥 `MacScreen`)을 스크롤 워커 포트로 쓴다.
+/// 동기 경로(`ports.screen`·`ports.monitors`)와 같은 플랫폼 함수를 워커 스레드에서 부를 뿐이라 이어 붙인 픽셀이 같다.
+pub struct ScreenScrollPort<T>(pub T);
+
+impl<T: crate::ports::ScreenSource + crate::ports::MonitorProbe + 'static> ScrollStepPort for ScreenScrollPort<T> {
+    fn prepare_scroll_target(&mut self) -> Result<(), String> {
+        crate::ports::MonitorProbe::prepare_scroll_target(&self.0)
+    }
+
+    fn capture_region(&mut self, monitor: &ink_domain::geometry::Monitor, rect: ink_domain::geometry::PhysRect) -> Result<Vec<u8>, String> {
+        crate::ports::ScreenSource::capture_region(&mut self.0, monitor, rect)
+    }
+
+    fn scroll_down(&mut self) -> Result<bool, String> {
+        crate::ports::MonitorProbe::scroll_down(&self.0)
+    }
+}
+
 /// 진입 시간 표본을 몇 개까지 기억할지(M1 통계, n ≥ 100).
 const TIMING_KEEP: usize = 500;
 

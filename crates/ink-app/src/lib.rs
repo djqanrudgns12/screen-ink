@@ -32,17 +32,17 @@ pub use ports::{
 };
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
-pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveTicketKind};
+pub use capture::{CaptureInput, ImageSaveTicket, PendingSaveAs, SaveSeqSpec, SaveTicketKind};
 pub use draw::{
     prepare_draw_export, DrawExportMeta, DrawExportReservation, DrawExportTicket, DrawExported, DrawFinish, DrawFinishAction, DrawIslandPatch, DrawRestoreResult, DrawSaveTarget,
     ExportAction, KeptInk, KeptPayload, PenSample, PreparedDrawExport, RESULT_ISLAND_TO_DRAW,
 };
 pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;
-pub use package::{PendingUpdateRecord, UpdateRecord, UpdateRecordStep};
+pub use package::{AutostartSync, PendingUpdateRecord, UpdateRecord, UpdateRecordStep};
 pub use service::{
     ApplyImportStep, HotkeyOutcome, ImportPreview, InkService, PendingApplyImport, PendingResetAll, PendingResetShortcutGroup, PendingSetShortcut, PendingSettingUpdate, PendingUndo,
-    ResetAllStep, ResetShortcutGroupStep, SetShortcutStep, SettingUpdateStep, StartupWizardTrigger, UndoStep, WindowLayoutSave, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET,
+    ResetAllStep, ResetShortcutGroupStep, ScreenScrollPort, SetShortcutStep, SettingUpdateStep, StartupWizardTrigger, UndoStep, WindowLayoutSave, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET,
     ACTION_FKEY_VERIFY, ACTION_PERM_AX, ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN, DELAY_CANCEL_SLOT, PAUSE_SLOT,
 };
 pub use state::{

@@ -237,11 +237,17 @@ pub(crate) fn sync_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
     let channel = app.state::<Ink>().lock().install_channel();
     match ink_domain::package::autostart_backend(channel) {
         ink_domain::package::AutostartBackend::StartupTask => {
-            let (lang, res) = {
+            // Store `StartupTask`(WinRT) 호출은 서비스 잠금 밖에서 — 메인 스레드가 기다리지 않게(V1-NEW-04)
+            let (lang, sync) = {
                 let ink = app.state::<Ink>();
                 let mut s = ink.lock();
-                (s.lang(), s.sync_autostart_via_port(on))
+                (s.lang(), s.begin_autostart_sync())
             };
+            let Some(res) = sync.run(on) else {
+                log::debug!("startup task sync superseded by a newer request");
+                return;
+            };
+            app.state::<Ink>().lock().finish_autostart_sync(&sync, &res);
             match res {
                 Ok(notice) => {
                     if let Some(msg) = notice.guidance(lang) {
@@ -438,6 +444,15 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
             });
         });
         service.set_recorder(Box::new(rec));
+    }
+    // 스크롤 캡처 대상 준비·영역 캡처·이어 붙이기·휠은 잠금 밖 워커에서(V1-NEW-01). 워커를 못 띄우면 기존 동기 경로.
+    #[cfg(windows)]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_windows::screen::WindowsScreen)));
+    #[cfg(target_os = "macos")]
+    let scroll_worker = service.set_scroll_port(Box::new(ink_app::ScreenScrollPort(ink_platform_macos::MacScreen)));
+    #[cfg(any(windows, target_os = "macos"))]
+    if !scroll_worker {
+        log::warn!("scroll capture worker could not start; using the synchronous path");
     }
     // 개발용 사람 정답 도구: 확정할 때마다 인식 시험 사례를 쓴다(시험 문서 화면에서만, 08 §5.2)
     if let Ok(dir) = std::env::var("SCREEN_INK_CASE_DIR") {

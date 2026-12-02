@@ -1148,3 +1148,97 @@ fn 쓰는_중_임시파일은_남은_녹화_복구_제안에_잡히지_않는다
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+/// setup.rs `start_ticker`와 같은 규칙으로 도는 티커 흉내: 기한이 없으면(`None`) 깨움 채널만 기다리며 잠들고,
+/// 기한이 되면 `tick()`을 부른다. `limit` 안에 `done`이 참이 되면 true.
+fn run_ticker(s: &mut InkService, rx: &std::sync::mpsc::Receiver<()>, limit: std::time::Duration, done: impl Fn(&InkService) -> bool) -> bool {
+    use std::time::Instant;
+    let end = Instant::now() + limit;
+    let mut deadline: Option<Instant> = None;
+    loop {
+        if done(s) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= end {
+            return false;
+        }
+        let Some(delay) = s.next_tick_delay() else {
+            deadline = None;
+            // 휴면: 워커·상태 알림이 깨울 때까지(시험은 제한 시간까지만)
+            let _ = rx.recv_timeout(end - now);
+            continue;
+        };
+        let due = deadline.unwrap_or(now + delay).min(now + delay);
+        deadline = Some(due);
+        if due > now && rx.recv_timeout(due - now).is_ok() {
+            continue;
+        }
+        deadline = None;
+        if s.next_tick_delay().is_some() {
+            s.tick();
+        }
+    }
+}
+
+#[test]
+fn 티커가_휴면이어도_워커_완료가_깨워_녹화_시작과_잠금_중지를_바로_반영한다() {
+    use ink_domain::recording::RecPhase;
+    use std::sync::{mpsc, Condvar, Mutex};
+    use std::time::Duration;
+
+    let open = |g: &Arc<(Mutex<bool>, Condvar)>| {
+        let (lock, cv) = &**g;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    };
+    let drain = |rx: &mpsc::Receiver<()>| while rx.try_recv().is_ok() {};
+
+    let w = FakeWorld::new();
+    let start_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let stop_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    {
+        let mut b = w.recorder.0.lock().unwrap();
+        b.start_gate = Some(start_gate.clone());
+        b.stop_gate = Some(stop_gate.clone());
+    }
+    let mut s = service(&w);
+    // 실제 앱처럼 티커 깨움을 끼우면 녹화 워커 모드가 켜진다
+    let (wake, rx) = mpsc::sync_channel(1);
+    s.set_tick_waker(wake);
+
+    // 1) 시작: 워커가 인코더 기동(start)에 멈춘 동안은 Starting, 끝나면 깨워서 기한 없이 Recording으로
+    s.on_hotkey("record");
+    click(&mut s, 400, 300);
+    assert_eq!(s.state().recording.phase, RecPhase::Starting);
+    assert!(s.next_tick_delay().is_some(), "시작 중에는 티커가 살아 있어야 한다");
+    drain(&rx);
+    let waiter = s.record_waiter().expect("시작 작업 대기 핸들");
+    open(&start_gate);
+    assert!(waiter.wait_timeout(Duration::from_secs(3)), "시작 작업이 끝나야 한다");
+    assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok(), "워커는 완료 때 티커를 깨워야 한다");
+    assert_eq!(s.next_tick_delay(), Some(Duration::ZERO), "완료 결과는 기다리지 않고 바로 반영한다");
+    assert!(run_ticker(&mut s, &rx, Duration::from_secs(3), |s| s.state().recording.phase == RecPhase::Recording));
+    assert!(s.recording_active());
+
+    // 2) 화면 잠금(외부 경로 — 단축키처럼 따로 기다려 주는 폴링이 없다): 마무리 동안 루프를 살려 두고,
+    //    마무리가 끝나면 워커가 깨워 다음 틱을 기다리지 않고 Idle·저장으로
+    s.on_system_event(SystemEvent::Lock);
+    assert_eq!(s.state().recording.phase, RecPhase::Finalizing);
+    assert!(!s.recording_active());
+    assert!(s.has_pending_record_work());
+    assert!(s.next_tick_delay().is_some(), "마무리 워커가 일하는 동안 티커가 잠들면 결과를 못 거둔다");
+    drain(&rx);
+    let waiter = s.record_waiter().expect("마무리 작업 대기 핸들");
+    open(&stop_gate);
+    assert!(waiter.wait_timeout(Duration::from_secs(3)), "마무리 작업이 끝나야 한다");
+    assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok(), "워커는 완료 때 티커를 깨워야 한다");
+    assert_eq!(s.next_tick_delay(), Some(Duration::ZERO));
+    assert!(run_ticker(&mut s, &rx, Duration::from_secs(3), |s| s.state().recording.phase == RecPhase::Idle));
+    assert!(!s.has_pending_record_work());
+    assert!(!s.has_ready_async_work());
+    let b = w.recorder.0.lock().unwrap();
+    assert_eq!(b.stopped, 1, "마무리는 정확히 한 번");
+    assert_eq!(b.kept.len(), 1, "잠금으로 멈춘 녹화도 저장된다");
+    assert_eq!(b.empty_handle_stops, 0);
+}
