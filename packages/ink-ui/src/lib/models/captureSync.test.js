@@ -596,8 +596,8 @@ test('Confirmed 클릭 후 좀비 드래그·지연 gesture 부활·해제 직�
   await ctrl.flush();
   assert.equal(sent.length, sentBeforeLost);
 
-  // 지연 도착한 중간 drag 뷰(seq=11 < upSeq=13) -> 최종 사각형(250x200) 유지
-  ctrl.onServerView({
+  // 지연 도착한 같은 제스처의 중간 drag 뷰(seq=11 < upSeq=13) -> applied=false, 최종 사각형(250x200) 유지 및 serverView 미오염
+  const staleRes = ctrl.onServerView({
     session: 55,
     gestureId: 4,
     seq: 11,
@@ -612,6 +612,7 @@ test('Confirmed 클릭 후 좀비 드래그·지연 gesture 부활·해제 직�
     help: false,
     snapState: { x: null, y: null },
   });
+  assert.deepEqual(staleRes, { applied: false, visualChanged: false });
   assert.deepEqual(ctrl.currentView.rect, { x: 100, y: 100, w: 250, h: 200 });
 
   // 최종 confirmed 뷰 도착 시 정상 정리
@@ -632,4 +633,29 @@ test('Confirmed 클릭 후 좀비 드래그·지연 gesture 부활·해제 직�
   assert.equal(ctrl.isPendingRelease, false);
   assert.equal(ctrl.currentView.phase, 'confirmed');
   assert.deepEqual(ctrl.currentView.rect, { x: 100, y: 100, w: 250, h: 200 });
+
+  // 5) 해제 직후(isPendingRelease=true) 다른 모니터의 더 새로운 제스처(gestureId=6, seq < upSeq)가 오면 차단하지 않고 정상 반영
+  ctrl.onPointerDown({ x: 200, y: 200 }, 0, false, false); // downSeq=14, gid=5
+  ctrl.onPointerMoveSamples([{ x: 300, y: 300 }], false, false); // seq=15
+  ctrl.onPointerUp({ x: 300, y: 300 }, 0, false, false); // upSeq=16, gid=5
+  assert.equal(ctrl.isPendingRelease, true);
+  const crossMonRes = ctrl.onServerView({
+    session: 55,
+    gestureId: 6,
+    seq: 15,
+    viewSeq: 12,
+    phase: 'drag',
+    rect: { x: 2000, y: 100, w: 180, h: 120 },
+    guides: [],
+    magnet: true,
+    path: [],
+    level: -1,
+    cursorIncluded: false,
+    help: false,
+    snapState: { x: null, y: null },
+  });
+  assert.equal(crossMonRes.applied, true);
+  assert.equal(crossMonRes.visualChanged, true);
+  assert.equal(ctrl.isPendingRelease, false);
+  assert.deepEqual(ctrl.currentView.rect, { x: 2000, y: 100, w: 180, h: 120 });
 });

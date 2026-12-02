@@ -514,6 +514,14 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   let unackedSamples = [];
   /** @type {Map<number, number>} */
   const sentTimeBySeq = new Map();
+  /** @param {number} seq @param {number} ts */
+  function recordSentTime(seq, ts) {
+    sentTimeBySeq.set(seq, ts);
+    if (sentTimeBySeq.size > 256) {
+      const oldest = sentTimeBySeq.keys().next().value;
+      if (oldest !== undefined) sentTimeBySeq.delete(oldest);
+    }
+  }
   let ipcChain = Promise.resolve();
   let metrics = createSyncMetricsCollector();
 
@@ -743,7 +751,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       altDown = Boolean(alt);
       shiftDown = Boolean(shift);
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
+      recordSentTime(seq, nowMs());
       if (button === 0 && allowLocalDrag) {
         gestureSeq += 1;
         const confirmedRect =
@@ -824,7 +832,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
           continue;
         }
         const seq = ++nextSeq;
-        sentTimeBySeq.set(seq, now);
+        recordSentTime(seq, now);
         const item = { x: s.x, y: s.y, alt: altDown, shift: sShift, seq, sentAt: now };
         queuedMoves.push(item);
 
@@ -852,7 +860,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       if (next === altDown) return;
       altDown = next;
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
+      recordSentTime(seq, nowMs());
       const hasLive = Boolean(active && !active.released);
       if (hasLive && active && (active.mode === 'drag' || active.mode === 'adjust') && active.cur && !extrapolatingPaused) {
         const pt = unackedSamples[unackedSamples.length - 1] ?? active.cur;
@@ -869,7 +877,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       if (next === shiftDown) return;
       shiftDown = next;
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
+      recordSentTime(seq, nowMs());
       const hasLive = Boolean(active && !active.released);
       if (hasLive && active && (active.mode === 'drag' || active.mode === 'adjust') && active.cur && !extrapolatingPaused) {
         const pt = unackedSamples[unackedSamples.length - 1] ?? active.cur;
@@ -885,7 +893,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       altDown = Boolean(alt);
       shiftDown = Boolean(shift);
       const seq = ++nextSeq;
-      sentTimeBySeq.set(seq, nowMs());
+      recordSentTime(seq, nowMs());
       const tailMoves = queuedMoves.splice(0, queuedMoves.length).map((s) => ({
         x: s.x,
         y: s.y,
@@ -1037,17 +1045,19 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         this.onServerGesture(view.gesture);
       }
 
-      serverView = view;
       if (active && active.released) {
-        if (view.phase === 'drag' && (vSeq === null || vSeq < active.upSeq)) {
-          // 버튼 해제 직후 도착한 이전 중간 drag 뷰는 무시해 최종 사각형 역행을 막는다.
-          return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };
+        const sameOrUnknownGesture = vGid === null || vGid === active.gestureId;
+        if (view.phase === 'drag' && sameOrUnknownGesture && (vSeq === null || vSeq < active.upSeq)) {
+          // 버튼 해제 직후 도착한 같은 제스처의 이전 중간 drag 뷰는 무시해 최종 사각형 역행과 serverView 오염을 막는다.
+          return { applied: false, visualChanged: false };
         }
+        serverView = view;
         active = null;
         unackedSamples = [];
         extrapolatingPaused = false;
         return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };
       }
+      serverView = view;
       if (active && vSeq !== null && vSeq < active.downSeq) {
         return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };
       }

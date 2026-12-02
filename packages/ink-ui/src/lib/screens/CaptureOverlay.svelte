@@ -1287,12 +1287,13 @@
   function onIncomingCaptureView(view) {
     if (activeSession === null || view?.session !== activeSession) return;
     const t0 = nowMs();
-    captureView = view;
     const syncRes = syncCtrl.onServerView(view);
+    if (!syncRes?.applied) return;
+    captureView = view;
     syncActiveMoveGrip();
     const nextView = syncCtrl.currentView ?? view;
     // 시각 상태 변화 없는 서버 에코는 optimisticView 재대입을 건너뛰어 불필요한 Svelte 재평가를 줄인다.
-    if (!optimisticView || syncRes?.visualChanged || visualSignatureOf(optimisticView) !== visualSignatureOf(nextView)) {
+    if (!optimisticView || syncRes.visualChanged || visualSignatureOf(optimisticView) !== visualSignatureOf(nextView)) {
       optimisticView = nextView;
     }
     if (syncCtrl.activeGestureId > 0) {
@@ -1715,6 +1716,18 @@
     if (magnifierReady && (rawBgraSource || offscreenCtx) && !(isMovingBox && !eyedropperActive)) {
       sampleAtCursor();
     }
+    if (syncCtrl.isPendingRelease) {
+      return;
+    }
+    if (effectiveView?.phase === 'confirmed' && syncCtrl.activeGestureId === 0) {
+      // 확정 유휴 상태에서는 60~144Hz 이동 IPC·샘플 배열 할당을 생략하고, 이 모니터 첫 진입 1회만 커서 위치를 알린다.
+      if (!syncedMonitorHover) {
+        syncedMonitorHover = true;
+        lastSentCursorPhys = { x: cursorPhys.x, y: cursorPhys.y };
+        syncCtrl.onBarrierInput({ type: 'move', x: cursorPhys.x, y: cursorPhys.y });
+      }
+      return;
+    }
 
     const src = batch.length > 0 ? batch : [pt];
     const samples = [];
@@ -1730,16 +1743,6 @@
     }
     if (samples.length > 0) {
       const lastSample = samples[samples.length - 1];
-      const idleConfirmed = effectiveView?.phase === 'confirmed' && syncCtrl.activeGestureId === 0 && !syncCtrl.isPendingRelease;
-      if (idleConfirmed) {
-        // 확정 유휴 상태에서는 60~144Hz 이동 IPC를 생략하고, 이 모니터 첫 진입 1회만 커서 위치를 알린다.
-        if (!syncedMonitorHover) {
-          syncedMonitorHover = true;
-          lastSentCursorPhys = { x: lastSample.x, y: lastSample.y };
-          syncCtrl.onBarrierInput({ type: 'move', x: lastSample.x, y: lastSample.y });
-        }
-        return;
-      }
       syncedMonitorHover = true;
       lastSentCursorPhys = { x: lastSample.x, y: lastSample.y };
       syncCtrl.onPointerMoveSamples(samples, alt, shift);
@@ -1906,17 +1909,21 @@
     if (!dragging) {
       updateGripCss(rect ? e.clientX - rect.left : e.clientX, rect ? e.clientY - rect.top : e.clientY);
     }
-    if (pendingInputAt === 0) pendingInputAt = nowMs();
-    if (pendingEventTs === 0 && typeof e.timeStamp === 'number' && e.timeStamp > 0) {
-      pendingEventTs = e.timeStamp;
-    }
-    const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
-    if (coalesced && coalesced.length > 0) {
-      for (const ce of coalesced) {
-        pendingPointerBatch.push({ clientX: ce.clientX, clientY: ce.clientY, shiftKey: ce.shiftKey });
+    const suppressMoveIpc =
+      (effectiveView?.phase === 'confirmed' && syncCtrl.activeGestureId === 0) || syncCtrl.isPendingRelease;
+    if (!suppressMoveIpc) {
+      if (pendingInputAt === 0) pendingInputAt = nowMs();
+      if (pendingEventTs === 0 && typeof e.timeStamp === 'number' && e.timeStamp > 0) {
+        pendingEventTs = e.timeStamp;
       }
-    } else {
-      pendingPointerBatch.push({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey });
+      const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+      if (coalesced && coalesced.length > 0) {
+        for (const ce of coalesced) {
+          pendingPointerBatch.push({ clientX: ce.clientX, clientY: ce.clientY, shiftKey: ce.shiftKey });
+        }
+      } else {
+        pendingPointerBatch.push({ clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey });
+      }
     }
     pendingPointer = { clientX: e.clientX, clientY: e.clientY };
     pendingPointerAlt = Boolean(e.altKey);
@@ -2478,6 +2485,14 @@
     // Alt+Tab·알림 등으로 창이 포커스를 잃으면 그리던 자유형·스크롤 드래그만 버린다(오버레이는 그대로, 다시 그리면 됨)
     if (customSelection && customPointer !== null && sessionKind !== 'fixed') resetCustomDrag();
     wheelAccum.reset();
+    if (capturedPointerId !== null) {
+      try {
+        rootEl?.releasePointerCapture?.(capturedPointerId);
+      } catch {
+        // 이미 풀림
+      }
+      capturedPointerId = null;
+    }
     activePointerId = null;
     swallowPointerId = null;
     chordCancelledPointerId = null;
@@ -2520,13 +2535,15 @@
     const rect = confirmedClientRect;
     const tool = annotTool;
     const dragging = effectiveView?.phase === 'drag' || syncCtrl.activeGestureId > 0;
+    const curGrip = untrack(() => gripCss);
     if (!rect || tool) {
-      if (!dragging && gripCss) gripCss = '';
+      if (!dragging && curGrip) gripCss = '';
       return;
     }
-    if (!dragging && cursorCss) {
-      const next = gripCursor(rect, cursorCss.x, cursorCss.y);
-      if (next !== gripCss) gripCss = next;
+    const curPos = untrack(() => cursorCss);
+    if (!dragging && curPos) {
+      const next = gripCursor(rect, curPos.x, curPos.y);
+      if (next !== curGrip) gripCss = next;
     }
   });
 
