@@ -12,7 +12,7 @@ use ink_domain::mode::Mode;
 use ink_domain::pin::{place_pin_toolbar, ToolbarPlacementInput, ToolbarSide};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WindowEvent};
@@ -112,11 +112,18 @@ struct ToolbarInner {
 
 /// 외부 서식 도구막대(`ink-pinbar`) 상태 저장소(잠금 순서 최하위: `Ink → PinStore → PinToolbarStore`).
 #[derive(Clone, Default)]
-pub struct PinToolbarStore(Arc<Mutex<ToolbarInner>>);
+pub struct PinToolbarStore {
+    inner: Arc<Mutex<ToolbarInner>>,
+    open_flag: Arc<AtomicBool>,
+}
 
 impl PinToolbarStore {
     fn lock(&self) -> std::sync::MutexGuard<'_, ToolbarInner> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open_flag.load(Ordering::Acquire)
     }
 }
 
@@ -556,6 +563,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, pin_id: u64, payload: PinToolbarOpen
         g.active_pin_id = Some(pin_id);
         g.mode = if payload.mode == "card" { "card".into() } else { "selection".into() };
         g.open = true;
+        store.open_flag.store(true, Ordering::Release);
         g.focus_borrowed = false;
         g.focus_grace_until = Some(Instant::now() + Duration::from_millis(180));
         g.was_open_before_move = None;
@@ -645,6 +653,7 @@ pub fn close<R: Runtime>(app: &AppHandle<R>, only_if_pin: Option<u64>) {
         let prev_pin = g.active_pin_id;
         let seq = g.session_seq;
         g.open = false;
+        store.open_flag.store(false, Ordering::Release);
         g.focus_borrowed = false;
         g.sub_open = false;
         g.sub_size = None;

@@ -7,19 +7,99 @@ use crate::island::{
 use crate::tray::{light_taskbar, refresh_window_titles, set_tray_icon, tooltip};
 use crate::tray_art::TrayMode;
 use crate::{
-    adapters, chrome, island_hit, overlay, pin_toolbar, rec_frame, state_lang, timer, update,
+    adapters, chrome, island_hit, overlay, pin_toolbar, pins, rec_frame, state_lang, timer, update,
     zoom_hud, Ink, CAPTURE_TOAST, EVT_CAPTURE, EVT_CAPTURE_COMMAND, EVT_CAPTURE_GESTURE,
     EVT_CAPTURE_TOAST, EVT_DRAW, EVT_DRAW_COMMAND, EVT_ISLAND, EVT_ISLAND_GEN, EVT_STATE, ISLAND,
-    TRAY_ID, WIZARD,
+    POPOVER, TRAY_ID, UPDATE, WIZARD,
 };
 use ink_app::{InkState, IslandEvent, IslandKind, IslandStage, Notifier};
 use ink_domain::geometry::PhysRect;
 use ink_domain::i18n::Lang;
+use ink_domain::mode::Mode;
 use ink_domain::selection::Phase;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+const TASKBAR_LIGHT_TTL: Duration = Duration::from_secs(2);
+static TASKBAR_LIGHT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn invalidate_taskbar_light_cache() {
+    TASKBAR_LIGHT_EPOCH.fetch_add(1, Ordering::SeqCst);
+}
+
+fn resolve_taskbar_light(
+    cache: &Mutex<Option<(u64, Instant, bool)>>,
+    now: Instant,
+    probe: impl FnOnce() -> bool,
+) -> bool {
+    let epoch = TASKBAR_LIGHT_EPOCH.load(Ordering::SeqCst);
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_epoch, cached_at, val)) = *guard {
+            if cached_epoch == epoch && now.saturating_duration_since(cached_at) < TASKBAR_LIGHT_TTL {
+                return val;
+            }
+        }
+    }
+    let val = probe();
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((epoch, now, val));
+    val
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct StateFilterCtx {
+    settings_changed: bool,
+    mode_changed: bool,
+    zoom_mode_edge: bool,
+    overlay_mode_active: bool,
+    recording_active: bool,
+    popover_open: bool,
+    island_active: bool,
+    toast_active: bool,
+    pin_toolbar_open: bool,
+    update_open: bool,
+    standby_pin_id: Option<u64>,
+}
+
+fn should_emit_state_to_label(label: &str, ctx: StateFilterCtx) -> bool {
+    if label == POPOVER {
+        // `toggle_popover`가 표시 직전 최신 상태를 직접 emit_to 하므로 숨김 상태에서는 깨우지 않는다.
+        return ctx.popover_open;
+    }
+    if label == CAPTURE_TOAST {
+        return ctx.settings_changed || ctx.toast_active;
+    }
+    if label == pin_toolbar::PIN_TOOLBAR {
+        return ctx.settings_changed || ctx.pin_toolbar_open;
+    }
+    if label == zoom_hud::LABEL {
+        return ctx.settings_changed || ctx.zoom_mode_edge;
+    }
+    if label == rec_frame::REC_FRAME {
+        return ctx.settings_changed || ctx.recording_active;
+    }
+    if label == UPDATE {
+        return ctx.settings_changed || ctx.update_open;
+    }
+    if label == ISLAND {
+        return ctx.settings_changed || ctx.mode_changed || ctx.island_active;
+    }
+    if let Some(rest) = label.strip_prefix(pins::PREFIX) {
+        // 대기(standby) 핀 창은 잠재우고, 활성 핀 창만 테마·언어 변경(`settings_changed`) 시 수신한다.
+        if let Ok(id) = rest.parse::<u64>() {
+            if ctx.standby_pin_id == Some(id) {
+                return false;
+            }
+        }
+        return ctx.settings_changed;
+    }
+    if label.starts_with(overlay::PREFIX) {
+        return ctx.settings_changed || ctx.mode_changed || ctx.overlay_mode_active;
+    }
+    true
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ModeIslandKey {
@@ -39,8 +119,7 @@ fn can_skip_island_reposition(
     let Some(variant) = event.variant.as_deref() else {
         return false;
     };
-    // 판서·칠판은 패치마다 다시 표시해 섬의 Z 순서를 오버레이 위로 세운다(활성화된 판서 창이 섬을 덮는 것 방지).
-    if !matches!(variant, "zoom") {
+    if !matches!(variant, "zoom" | "draw" | "board") {
         return false;
     }
     prev.is_some_and(|p| {
@@ -118,11 +197,11 @@ fn dispatch_island_placement_with_force<T>(
     force_show: bool,
     place_fn: impl FnOnce() -> T,
     show_fn: impl FnOnce(T, bool),
-) {
+) -> bool {
     if event.kind == IslandKind::End {
         mode_island_active.store(false, Ordering::SeqCst);
         *last_mode_variant.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return;
+        return false;
     }
     let was_mode_active = if event.kind == IslandKind::Mode {
         mode_island_active.swap(true, Ordering::SeqCst)
@@ -148,6 +227,9 @@ fn dispatch_island_placement_with_force<T>(
         let keep_open = !should_schedule_island_fallback(event.kind, mode_active);
         let placed = place_fn();
         show_fn(placed, keep_open);
+        true
+    } else {
+        false
     }
 }
 
@@ -182,19 +264,65 @@ pub(crate) struct TauriNotifier<R: Runtime> {
     pub(crate) mode_island_active: AtomicBool,
     /// 직전 모드 섬의 배치 키(variant·모니터·회피 사각형) — 같은 상태 갱신 중 불필요한 모니터 탐색·SetWindowPos 생략.
     pub(crate) last_mode_variant: Mutex<Option<ModeIslandKey>>,
+    /// `light_taskbar()` 2초 TTL 캐시 `(epoch, 조회 시각, 값)`.
+    pub(crate) taskbar_light_cache: Mutex<Option<(u64, Instant, bool)>>,
+    /// 직전 `state()` 송신 메타 `(settings_revision, mode)` — 휴면 보조 창 깨움 생략 판정에 사용.
+    pub(crate) last_state_meta: Mutex<Option<(u64, Mode)>>,
 }
 
 impl<R: Runtime> Notifier for TauriNotifier<R> {
     fn state(&self, state: &InkState) {
         island_hit::mode(&self.app, state.mode);
-        let app_mode = self.app.clone();
-        let next_mode = state.mode;
-        overlay::defer(&self.app, move |_| {
-            pin_toolbar::on_mode_changed(&app_mode, next_mode);
-        });
-        perf_emit!(EVT_STATE, "*", json: state);
-        let _ = self.app.emit(EVT_STATE, state);
-        update::on_mode_idle(&self.app, state.mode == ink_domain::mode::Mode::Idle);
+        let (settings_changed, mode_changed, prev_mode) = {
+            let mut meta = self.last_state_meta.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = *meta;
+            *meta = Some((state.settings_revision, state.mode));
+            (
+                prev.map_or(true, |(rev, _)| rev != state.settings_revision),
+                prev.map_or(true, |(_, m)| m != state.mode),
+                prev.map(|(_, m)| m),
+            )
+        };
+        if mode_changed {
+            let app_mode = self.app.clone();
+            let next_mode = state.mode;
+            overlay::defer(&self.app, move |_| {
+                pin_toolbar::on_mode_changed(&app_mode, next_mode);
+            });
+        }
+        let filter_ctx = StateFilterCtx {
+            settings_changed,
+            mode_changed,
+            zoom_mode_edge: matches!(prev_mode, Some(Mode::LiveZoom { .. }))
+                || matches!(state.mode, Mode::LiveZoom { .. }),
+            overlay_mode_active: matches!(state.mode, Mode::Capture { .. } | Mode::Draw { .. }),
+            recording_active: state.recording.active,
+            popover_open: crate::windows::is_popover_open(),
+            island_active: self
+                .app
+                .try_state::<IslandGen>()
+                .is_some_and(|g| g.is_shown() || g.is_staged()),
+            toast_active: self
+                .app
+                .try_state::<CaptureToastState>()
+                .is_some_and(|st| st.is_active()),
+            pin_toolbar_open: self
+                .app
+                .try_state::<pin_toolbar::PinToolbarStore>()
+                .is_some_and(|s| s.is_open()),
+            update_open: update::is_window_open(),
+            standby_pin_id: self
+                .app
+                .try_state::<pins::PinStore>()
+                .and_then(|ps| ps.standby_id()),
+        };
+        for label in self.app.webview_windows().into_keys() {
+            if should_emit_state_to_label(&label, filter_ctx) {
+                perf_emit!(EVT_STATE, &label, json: state);
+                let _ = self.app.emit_to(label.as_str(), EVT_STATE, state);
+            }
+        }
+        update::on_mode_idle(&self.app, state.mode == Mode::Idle);
         let dark = chrome::resolve_dark(&state.theme);
         let dark_changed = {
             let mut last = self.last_dark.lock().unwrap_or_else(|e| e.into_inner());
@@ -213,8 +341,11 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                 timer::sync_theme(app, dark);
             });
         }
-        // 녹화 범위 꺾쇠 창(단계 6.4) — 녹화 중이면 그 모니터를 덮고, 아니면 숨김
-        rec_frame::sync(&self.app, &state.recording);
+        // 녹화 범위 꺾쇠 창(단계 6.4) — `Ink::lock()` 바깥 메인 스레드에서 동기화(macOS dispatch_sync 교착 방지)
+        let rec_snapshot = state.recording.clone();
+        overlay::defer(&self.app, move |app| {
+            rec_frame::sync(app, &rec_snapshot);
+        });
         let mode = if state.recording.active {
             TrayMode::Recording
         } else if state.hotkeys_enabled {
@@ -222,7 +353,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
         } else {
             TrayMode::Off
         };
-        let light = light_taskbar();
+        let light = resolve_taskbar_light(&self.taskbar_light_cache, Instant::now(), light_taskbar);
         let key = (mode, light);
         let icon_changed = {
             let mut last = self.tray_mode.lock().unwrap_or_else(|e| e.into_inner());
@@ -262,7 +393,10 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             }
         };
         if lang_changed {
-            refresh_window_titles(&self.app, lang);
+            overlay::defer(&self.app, move |app| {
+                let latest_lang = crate::lang_of(app);
+                refresh_window_titles(app, latest_lang);
+            });
         }
     }
 
@@ -304,7 +438,7 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
             }
         } else {
             let capture_mode = event.kind == IslandKind::Mode && matches!(event.variant.as_deref(), Some("region" | "window"));
-            dispatch_island_placement_with_force(
+            let placed_now = dispatch_island_placement_with_force(
                 &self.mode_island_active,
                 &self.last_mode_variant,
                 event,
@@ -319,6 +453,22 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
                     show_island(&self.app, target, keep_open);
                 },
             );
+            #[cfg(windows)]
+            if !placed_now
+                && event.kind == IslandKind::Mode
+                && matches!(event.variant.as_deref(), Some("draw" | "board"))
+            {
+                // 모니터 열거·위치 이동 SetWindowPos 없이 활성화된 판서 창 위로 섬 Z-order만 경량 보장한다.
+                overlay::defer(&self.app, |app| {
+                    if let Some(w) = app.get_webview_window(ISLAND) {
+                        if let Ok(h) = w.hwnd() {
+                            ink_platform_windows::screen::show_island(h.0 as isize, None);
+                        }
+                    }
+                });
+            }
+            #[cfg(not(windows))]
+            let _ = placed_now;
         }
         if event.secondary_button.as_ref().is_some_and(|b| b.action == ACTION_TO_DRAW) {
             release_capture_frame_later(&self.app);
@@ -563,53 +713,146 @@ mod tests {
         send(&mode_event("draw", Some(1), None));
         assert_eq!(counts(), (1, 1));
 
-        // 2. draw 패치는 매번 다시 표시한다(섬 Z 순서 유지)
+        // 2. 동일 배치의 draw 패치는 불필요한 모니터 열거·위치 이동을 건너뛴다
         for _ in 0..20 {
             let mut patch = mode_event("draw", Some(1), None);
             patch.avoid = Some(true);
             patch.idle_dim = Some(false);
             send(&patch);
         }
-        assert_eq!(counts(), (21, 21));
+        assert_eq!(counts(), (1, 1));
 
-        // 3. board도 패치마다 다시 표시
+        // 3. variant 변경(draw -> board) 시 1회 배치 후 동일 board 패치 생략
         send(&mode_event("board", Some(1), None));
-        assert_eq!(counts(), (22, 22));
+        assert_eq!(counts(), (2, 2));
         for _ in 0..10 {
             send(&mode_event("board", Some(1), None));
         }
-        assert_eq!(counts(), (32, 32));
+        assert_eq!(counts(), (2, 2));
 
         // 4. 모니터 변경 또는 avoid_rect 변경 시 재배치
         send(&mode_event("board", Some(2), None));
-        assert_eq!(counts(), (33, 33));
+        assert_eq!(counts(), (3, 3));
         send(&mode_event("board", Some(2), Some(PhysRect::new(0, 0, 100, 50))));
-        assert_eq!(counts(), (34, 34));
+        assert_eq!(counts(), (4, 4));
 
         // 5. zoom도 동일 배치만 생략, 모니터 변경 시 재배치
         send(&mode_event("zoom", Some(2), None));
-        assert_eq!(counts(), (35, 35));
+        assert_eq!(counts(), (5, 5));
         send(&mode_event("zoom", Some(2), None));
-        assert_eq!(counts(), (35, 35));
+        assert_eq!(counts(), (5, 5));
         send(&mode_event("zoom", Some(1), None));
-        assert_eq!(counts(), (36, 36));
+        assert_eq!(counts(), (6, 6));
 
         // 6. 판서 중 Info 알림(모두 지우기 [되돌리기]) 수신 시 mode_island_active 유지 + last_mode_variant 초기화
         let info = IslandEvent::new(IslandKind::Info, "판서를 모두 지웠어요").button("되돌리기", "draw.undo", None);
         send(&info);
-        assert_eq!(counts(), (37, 37));
+        assert_eq!(counts(), (7, 7));
         assert!(active.load(Ordering::SeqCst));
         assert!(last.lock().unwrap().is_none());
 
         // 다음 Mode 이벤트는 다시 1회 배치
         send(&mode_event("draw", Some(1), None));
-        assert_eq!(counts(), (38, 38));
+        assert_eq!(counts(), (8, 8));
 
         // 7. End 수신 시 상태 초기화 및 추가 배치 없음
         send(&IslandEvent::new(IslandKind::End, ""));
         assert!(!active.load(Ordering::SeqCst));
         assert!(last.lock().unwrap().is_none());
-        assert_eq!(counts(), (38, 38));
+        assert_eq!(counts(), (8, 8));
+    }
+
+    #[test]
+    fn taskbar_light_ttl_and_targeted_state_filter() {
+        use std::sync::atomic::AtomicUsize;
+
+        let cache = Mutex::new(None);
+        let calls = AtomicUsize::new(0);
+        let t0 = Instant::now();
+
+        assert!(resolve_taskbar_light(&cache, t0, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+        assert!(resolve_taskbar_light(&cache, t0 + Duration::from_millis(500), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 2초 TTL 경과 후 재조회
+        assert!(!resolve_taskbar_light(&cache, t0 + Duration::from_millis(2100), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // OS 테마 이벤트 무효화 시 즉시 재조회
+        invalidate_taskbar_light_cache();
+        assert!(resolve_taskbar_light(&cache, t0 + Duration::from_millis(2200), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        // 휴면 보조 창 필터링 검증 (win.is_visible() 없이 원자 플래그·모드 에지만으로 판정)
+        assert!(!should_emit_state_to_label(
+            POPOVER,
+            StateFilterCtx { settings_changed: true, mode_changed: true, popover_open: false, ..Default::default() }
+        ));
+        assert!(should_emit_state_to_label(
+            POPOVER,
+            StateFilterCtx { popover_open: true, ..Default::default() }
+        ));
+        // 활성 핀 vs 대기(standby) 핀 검증
+        assert!(!should_emit_state_to_label(
+            "ink-pin-1",
+            StateFilterCtx { mode_changed: true, ..Default::default() }
+        ));
+        assert!(should_emit_state_to_label(
+            "ink-pin-1",
+            StateFilterCtx { settings_changed: true, standby_pin_id: Some(2), ..Default::default() }
+        ));
+        assert!(!should_emit_state_to_label(
+            "ink-pin-2",
+            StateFilterCtx { settings_changed: true, standby_pin_id: Some(2), ..Default::default() }
+        ));
+        // 오버레이·토스트·핀 툴바·업데이트·줌 HUD(zoom_mode_edge 종료 전이 포함) 검증
+        assert!(!should_emit_state_to_label("ink-overlay-0", StateFilterCtx::default()));
+        assert!(should_emit_state_to_label(
+            "ink-overlay-0",
+            StateFilterCtx { mode_changed: true, ..Default::default() }
+        ));
+        assert!(should_emit_state_to_label(
+            "ink-overlay-0",
+            StateFilterCtx { overlay_mode_active: true, ..Default::default() }
+        ));
+        assert!(!should_emit_state_to_label(
+            CAPTURE_TOAST,
+            StateFilterCtx { mode_changed: true, ..Default::default() }
+        ));
+        assert!(should_emit_state_to_label(
+            CAPTURE_TOAST,
+            StateFilterCtx { toast_active: true, ..Default::default() }
+        ));
+        assert!(!should_emit_state_to_label(pin_toolbar::PIN_TOOLBAR, StateFilterCtx::default()));
+        assert!(should_emit_state_to_label(
+            pin_toolbar::PIN_TOOLBAR,
+            StateFilterCtx { pin_toolbar_open: true, ..Default::default() }
+        ));
+        assert!(!should_emit_state_to_label(UPDATE, StateFilterCtx::default()));
+        assert!(should_emit_state_to_label(
+            UPDATE,
+            StateFilterCtx { update_open: true, ..Default::default() }
+        ));
+        assert!(!should_emit_state_to_label(
+            zoom_hud::LABEL,
+            StateFilterCtx { mode_changed: true, zoom_mode_edge: false, ..Default::default() }
+        ));
+        assert!(should_emit_state_to_label(
+            zoom_hud::LABEL,
+            StateFilterCtx { zoom_mode_edge: true, ..Default::default() }
+        ));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::{
-    app_window, chrome, surfaces, tr, update, Ink, EVT_WIZARD_REPLAY, POPOVER, SETTINGS, WIZARD,
+    app_window, chrome, surfaces, tr, update, Ink, EVT_WIZARD_REPLAY, SETTINGS, WIZARD,
 };
 use ink_app::WindowLayoutSave;
 #[cfg(windows)]
@@ -19,6 +19,8 @@ pub(crate) struct DebounceState {
 
 #[derive(Default)]
 struct WizardRuntimeInner {
+    building: bool,
+    pending_open: Option<(u8, bool)>,
     session_gen: u64,
     opened_at: Option<Instant>,
     replay: bool,
@@ -27,6 +29,22 @@ struct WizardRuntimeInner {
     seen_committed: bool,
     ended: bool,
     replay_nonce: u64,
+}
+
+fn try_claim_wizard_build(st: &mut WizardRuntimeInner, step: u8, replay: bool) -> bool {
+    if st.building {
+        let merged_replay = st.pending_open.map_or(replay, |(_, prev_replay)| prev_replay && replay);
+        st.pending_open = Some((step, merged_replay));
+        return false;
+    }
+    st.building = true;
+    st.pending_open = None;
+    true
+}
+
+fn finish_claim_wizard_build(st: &mut WizardRuntimeInner) -> Option<(u8, bool)> {
+    st.building = false;
+    st.pending_open.take()
 }
 
 /// 시작 마법사(`ink-wizard`)의 visual ACK·재실행 nonce·Windows TOPMOST 폴백 수명 상태.
@@ -196,6 +214,8 @@ pub(crate) struct SettingsTrackerState {
     pub(crate) debounce_seq: u64,
     pub(crate) restoring: bool,
     pub(crate) closing: bool,
+    pub(crate) building: bool,
+    pub(crate) pending_open_first_run: Option<bool>,
     pub(crate) reopen_on_destroy: Option<bool>,
     pub(crate) pending_display_reconcile: bool,
     pub(crate) last_normal: Option<SettingsWindowLayout>,
@@ -553,49 +573,25 @@ pub fn handle_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
     }
     #[cfg(not(windows))]
     let _ = argv;
-    if let Some(w) = app.get_webview_window(WIZARD) {
-        let dark = chrome::is_dark_for_app(app);
-        #[cfg(target_os = "macos")]
-        {
-            let h2 = app.clone();
-            let w2 = w.clone();
-            let _ = app.run_on_main_thread(move || {
-                let _ = h2.set_activation_policy(tauri::ActivationPolicy::Regular);
-                chrome::apply_wizard_chrome(&w2, dark);
-                let _ = w2.unminimize();
-                let _ = w2.show();
-                if let Ok(ns) = w2.ns_window() {
-                    ink_platform_macos::window::activate_and_order_front(ns);
-                }
-                let _ = w2.set_focus();
-                crate::surfaces::sync_macos_app_surfaces(&h2);
-            });
-        }
-        #[cfg(windows)]
-        {
-            chrome::apply_wizard_chrome(&w, dark);
-            let _ = w.unminimize();
-            let _ = w.show();
-            if let Ok(hwnd) = w.hwnd() {
-                let _ = ink_platform_windows::wizard::promote_wizard_foreground(hwnd.0 as isize);
-            } else {
-                let _ = w.set_focus();
+    let h = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            if let Some(w) = h.get_webview_window(WIZARD) {
+                let dark = chrome::is_dark_for_app(&h);
+                focus_existing_wizard_on_main(&h, &w, dark);
+                return;
             }
-        }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            chrome::apply_wizard_chrome(&w, dark);
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
-        return;
+            let wizard_step = h.state::<Ink>().lock().should_route_second_instance_to_wizard();
+            if let Some(step) = wizard_step {
+                open_wizard_on_main(&h, step, false);
+            } else {
+                open_settings_on_main(&h, false);
+            }
+        })
+        .is_err()
+    {
+        open_settings(app);
     }
-    if let Some(step) = app.state::<Ink>().lock().should_route_second_instance_to_wizard() {
-        open_wizard_window(app, step, false);
-        return;
-    }
-    open_settings(app);
 }
 
 fn wizard_window_size<R: Runtime>(app: &AppHandle<R>) -> (f64, f64, f64, f64) {
@@ -614,11 +610,111 @@ fn wizard_window_size<R: Runtime>(app: &AppHandle<R>) -> (f64, f64, f64, f64) {
     }
 }
 
-/// 독립 시작 마법사 창(`ink-wizard`, 1000×640 · 작은 화면 92% 클램프)을 열거나 앞으로 가져온다.
-pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8, replay: bool) {
-    if let Some(p) = app.get_webview_window(POPOVER) {
-        let _ = p.hide();
+fn focus_existing_wizard_on_main<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>, dark: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+        chrome::apply_wizard_chrome(w, dark);
+        let _ = w.unminimize();
+        let _ = w.show();
+        if let Ok(ns) = w.ns_window() {
+            ink_platform_macos::window::activate_and_order_front(ns);
+        }
+        let _ = w.set_focus();
+        crate::surfaces::sync_macos_app_surfaces(app);
     }
+    #[cfg(windows)]
+    {
+        let _ = app;
+        chrome::apply_wizard_chrome(w, dark);
+        let _ = w.unminimize();
+        let _ = w.show();
+        if let Ok(hwnd) = w.hwnd() {
+            let _ = ink_platform_windows::wizard::promote_wizard_foreground(hwnd.0 as isize);
+        } else {
+            let _ = w.set_focus();
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = app;
+        chrome::apply_wizard_chrome(w, dark);
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn build_wizard_webview<R: Runtime>(
+    app: &AppHandle<R>,
+    title: &str,
+    size: (f64, f64, f64, f64),
+    step: u8,
+    replay: bool,
+    dark: bool,
+) -> tauri::Result<tauri::WebviewWindow<R>> {
+    let (w_logical, h_logical, min_w, min_h) = size;
+    let url = format!("index.html?view=wizard&step={step}&replay={}", if replay { 1 } else { 0 });
+    let mut builder = app_window(app, WIZARD, WebviewUrl::App(url.into()))
+        .title(title)
+        .inner_size(w_logical, h_logical)
+        .min_inner_size(min_w, min_h)
+        .resizable(true)
+        .minimizable(true)
+        .maximizable(false)
+        .decorations(false)
+        .shadow(true)
+        .visible(false)
+        .center();
+    #[cfg(target_os = "macos")]
+    {
+        let _ = dark;
+        builder = builder.transparent(true);
+    }
+    #[cfg(windows)]
+    {
+        builder = builder
+            .transparent(false)
+            .background_color(chrome::wizard_bg(dark));
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = dark;
+        builder = builder.transparent(false);
+    }
+    builder.build()
+}
+
+/// 런타임에서 시작 마법사 창(`ink-wizard`)을 열거나 포커스한다(메인 스레드 직렬화 + 백그라운드 WebView 빌드).
+pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8, replay: bool) {
+    let app_main = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || open_wizard_on_main(&app_main, start_step, replay)) {
+        log::error!("wizard window main-thread dispatch failed: {e}");
+    }
+}
+
+struct WizardBuildSpec {
+    step: u8,
+    dark: bool,
+    size: (f64, f64, f64, f64),
+    title: String,
+}
+
+/// 초기 `finish_setup`(이벤트 루프 시작 전 메인 스레드)에서 보조 창보다 먼저 동기 생성할 때 사용한다.
+pub(crate) fn open_wizard_startup_sync<R: Runtime>(app: &AppHandle<R>, start_step: u8) {
+    let Some(spec) = prepare_wizard_build_on_main(app, start_step, false) else {
+        return;
+    };
+    let built = build_wizard_webview(app, &spec.title, spec.size, spec.step, false, spec.dark);
+    finish_wizard_build_on_main(app, built, false, spec.dark);
+}
+
+fn prepare_wizard_build_on_main<R: Runtime>(
+    app: &AppHandle<R>,
+    start_step: u8,
+    replay: bool,
+) -> Option<WizardBuildSpec> {
+    crate::windows::hide_popover(app);
     let step = start_step.min(5);
     let dark = chrome::is_dark_for_app(app);
     if let Some(w) = app.get_webview_window(WIZARD) {
@@ -631,46 +727,24 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
             EVT_WIZARD_REPLAY,
             serde_json::json!({ "step": step, "replay": replay, "nonce": nonce }),
         );
-        #[cfg(target_os = "macos")]
-        {
-            let h2 = app.clone();
-            let w2 = w.clone();
-            let _ = app.run_on_main_thread(move || {
-                let _ = h2.set_activation_policy(tauri::ActivationPolicy::Regular);
-                chrome::apply_wizard_chrome(&w2, dark);
-                let _ = w2.unminimize();
-                let _ = w2.show();
-                if let Ok(ns) = w2.ns_window() {
-                    ink_platform_macos::window::activate_and_order_front(ns);
-                }
-                let _ = w2.set_focus();
-                crate::surfaces::sync_macos_app_surfaces(&h2);
-            });
+        focus_existing_wizard_on_main(app, &w, dark);
+        return None;
+    }
+
+    if let Some(rt) = app.try_state::<WizardRuntimeState>() {
+        let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !try_claim_wizard_build(&mut guard, step, replay) {
+            return None;
         }
-        #[cfg(windows)]
-        {
-            chrome::apply_wizard_chrome(&w, dark);
-            let _ = w.unminimize();
-            let _ = w.show();
-            if let Ok(hwnd) = w.hwnd() {
-                let _ = ink_platform_windows::wizard::promote_wizard_foreground(hwnd.0 as isize);
-            } else {
-                let _ = w.set_focus();
-            }
-        }
-        #[cfg(all(not(windows), not(target_os = "macos")))]
-        {
-            chrome::apply_wizard_chrome(&w, dark);
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
-        return;
     }
 
     if !replay {
         let attempt = app.state::<Ink>().lock().record_wizard_attempt();
         if matches!(attempt, ink_app::WizardAttemptResult::Exhausted) {
+            if let Some(rt) = app.try_state::<WizardRuntimeState>() {
+                let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = finish_claim_wizard_build(&mut guard);
+            }
             log::info!("wizard_ack stage=exhausted elapsed_ms=0");
             record_onboarding_stage(app, "exhausted");
             update::set_onboarding_open(app, false);
@@ -678,45 +752,80 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
                 gate.release(app);
             }
             app.state::<Ink>().lock().emit_startup_onboarding_nudge(false);
-            return;
+            return None;
         }
     }
 
     update::set_onboarding_open(app, true);
-    let (w_logical, h_logical, min_w, min_h) = wizard_window_size(app);
-    let url = format!("index.html?view=wizard&step={step}&replay={}", if replay { 1 } else { 0 });
-    let mut builder = app_window(app, WIZARD, WebviewUrl::App(url.into()))
-        .title(tr(app, "plugin.window.wizard"))
-        .inner_size(w_logical, h_logical)
-        .min_inner_size(min_w, min_h)
-        .resizable(true)
-        .minimizable(true)
-        .maximizable(false)
-        .decorations(false)
-        .shadow(true)
-        .visible(false)
-        .center();
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.transparent(true);
-    }
-    #[cfg(windows)]
-    {
-        builder = builder
-            .transparent(false)
-            .background_color(chrome::wizard_bg(dark));
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        builder = builder.transparent(false);
-    }
+    let size = wizard_window_size(app);
+    let title = tr(app, "plugin.window.wizard");
+    Some(WizardBuildSpec { step, dark, size, title })
+}
 
-    match builder.build() {
+fn open_wizard_on_main<R: Runtime>(app: &AppHandle<R>, start_step: u8, replay: bool) {
+    let Some(WizardBuildSpec { step, dark, size, title }) = prepare_wizard_build_on_main(app, start_step, replay) else {
+        return;
+    };
+    let app_mac = app.clone();
+    let app_bg = app.clone();
+    let title_mac = title.clone();
+    dispatch_open_settings_with(
+        cfg!(target_os = "macos"),
+        move || {
+            let built = build_wizard_webview(&app_mac, &title_mac, size, step, replay, dark);
+            finish_wizard_build_on_main(&app_mac, built, replay, dark);
+        },
+        move || {
+            let app_fallback = app_bg.clone();
+            if std::thread::Builder::new()
+                .name("shookshok-wizard-open".into())
+                .spawn(move || {
+                    let built = build_wizard_webview(&app_bg, &title, size, step, replay, dark);
+                    let app_done = app_bg.clone();
+                    if app_bg
+                        .run_on_main_thread(move || {
+                            finish_wizard_build_on_main(&app_done, built, replay, dark);
+                        })
+                        .is_err()
+                    {
+                        if let Some(rt) = app_bg.try_state::<WizardRuntimeState>() {
+                            let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
+                            let _ = finish_claim_wizard_build(&mut guard);
+                        }
+                    }
+                })
+                .is_err()
+            {
+                if let Some(rt) = app_fallback.try_state::<WizardRuntimeState>() {
+                    let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = finish_claim_wizard_build(&mut guard);
+                }
+                if app_fallback.get_webview_window(WIZARD).is_none() {
+                    update::set_onboarding_open(&app_fallback, false);
+                }
+            }
+        },
+    );
+}
+
+fn finish_wizard_build_on_main<R: Runtime>(
+    app: &AppHandle<R>,
+    built: tauri::Result<tauri::WebviewWindow<R>>,
+    replay: bool,
+    dark: bool,
+) {
+    let pending_open = app.try_state::<WizardRuntimeState>().and_then(|rt| {
+        let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
+        finish_claim_wizard_build(&mut guard)
+    });
+    let effective_replay = pending_open.map_or(replay, |(_, r)| replay && r);
+
+    match built {
         Ok(win) => {
             let session_gen = app
                 .try_state::<WizardRuntimeState>()
-                .map_or(1, |s| s.start_session(replay));
-            if !replay {
+                .map_or(1, |s| s.start_session(effective_replay));
+            if !effective_replay {
                 record_onboarding_stage(app, "window_built");
             }
             let h = app.clone();
@@ -794,18 +903,14 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
             #[cfg(target_os = "macos")]
             {
                 let _ = session_gen;
-                let h2 = app.clone();
-                let w2 = win.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let _ = h2.set_activation_policy(tauri::ActivationPolicy::Regular);
-                    chrome::apply_wizard_chrome(&w2, dark);
-                    let _ = w2.show();
-                    if let Ok(ns) = w2.ns_window() {
-                        ink_platform_macos::window::activate_and_order_front(ns);
-                    }
-                    let _ = w2.set_focus();
-                    crate::surfaces::sync_macos_app_surfaces(&h2);
-                });
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                chrome::apply_wizard_chrome(&win, dark);
+                let _ = win.show();
+                if let Ok(ns) = win.ns_window() {
+                    ink_platform_macos::window::activate_and_order_front(ns);
+                }
+                let _ = win.set_focus();
+                crate::surfaces::sync_macos_app_surfaces(app);
             }
             #[cfg(windows)]
             {
@@ -846,6 +951,17 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
                 let _ = win.set_focus();
             }
 
+            if let Some((pending_step, pending_replay)) = pending_open {
+                let nonce = app
+                    .try_state::<WizardRuntimeState>()
+                    .map_or(1, |s| s.next_replay_nonce(pending_replay));
+                let _ = app.emit_to(
+                    WIZARD,
+                    EVT_WIZARD_REPLAY,
+                    serde_json::json!({ "step": pending_step, "replay": pending_replay, "nonce": nonce }),
+                );
+            }
+
             // 첫 페인트 직후 짧은 지연을 두어 초기 기동 시 `refresh_environment`가 마법사 렌더링과 경합하지 않게 한다.
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -859,12 +975,14 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
             });
         }
         Err(e) => {
-            update::set_onboarding_open(app, false);
+            if app.get_webview_window(WIZARD).is_none() {
+                update::set_onboarding_open(app, false);
+            }
             if let Some(gate) = app.try_state::<crate::overlay::OverlayPrewarmGate>() {
                 gate.release(app);
             }
             log::error!("wizard window: {e}");
-            if !replay {
+            if !effective_replay {
                 let title = tr(app, "plugin.wizard.webviewErrorTitle");
                 let body = tr(app, "plugin.wizard.webviewErrorBody");
                 #[cfg(windows)]
@@ -885,30 +1003,70 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
 }
 
 /// `first_run`이면 첫 실행 시트(S06)를 위에 띄운다.
+/// - 이미 열린 설정 창 포커스 전환과 상태 점검은 메인 스레드에서 처리한다.
+/// - 새 `ink-settings` 창을 만들어야 할 때 macOS는 메인 스레드(AppKit 규약)에서 `build()`하고,
+///   Windows는 메인 스레드 `WebMessageReceived` 재진입 교착을 막기 위해 전용 백그라운드 스레드에서 `build()`한 뒤
+///   `run_on_main_thread`로 이벤트·배치·표시를 마무리한다.
 pub(crate) fn open_settings_with<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
     let app_main = app.clone();
-    let app_inline = app.clone();
-    dispatch_open_settings_with(
-        cfg!(target_os = "macos"),
-        move || {
-            if let Err(e) = app.run_on_main_thread(move || open_settings_with_impl(&app_main, first_run)) {
-                log::error!("settings window main-thread dispatch failed: {e}");
-            }
-        },
-        move || open_settings_with_impl(&app_inline, first_run),
-    );
+    if let Err(e) = app.run_on_main_thread(move || open_settings_on_main(&app_main, first_run)) {
+        log::error!("settings window main-thread dispatch failed: {e}");
+    }
 }
 
-fn open_settings_with_impl<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
-    if let Some(p) = app.get_webview_window(POPOVER) {
-        let _ = p.hide();
+fn try_claim_settings_build(st: &mut SettingsTrackerState, first_run: bool) -> bool {
+    if st.closing {
+        st.reopen_on_destroy = Some(st.reopen_on_destroy.unwrap_or(false) || first_run);
+        return false;
     }
+    if st.building {
+        st.pending_open_first_run = Some(st.pending_open_first_run.unwrap_or(false) || first_run);
+        return false;
+    }
+    st.building = true;
+    st.pending_open_first_run = None;
+    true
+}
+
+fn build_settings_webview<R: Runtime>(
+    app: &AppHandle<R>,
+    title: &str,
+    placement: &window_layout::ResolvedPlacement,
+    first_run: bool,
+) -> tauri::Result<tauri::WebviewWindow<R>> {
+    let url = if first_run { "index.html?view=settings&first=1" } else { "index.html?view=settings" };
+    let mut builder = app_window(app, SETTINGS, WebviewUrl::App(url.into()))
+        .title(title)
+        .inner_size(placement.inner_w_logical, placement.inner_h_logical)
+        .min_inner_size(placement.min_w_logical, placement.min_h_logical)
+        .resizable(true)
+        .minimizable(true)
+        .maximizable(true)
+        .decorations(false)
+        .shadow(true)
+        .visible(false);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.transparent(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(false);
+    }
+    if placement.centered_fallback {
+        builder = builder.center();
+    }
+    builder.build()
+}
+
+fn open_settings_on_main<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
+    crate::windows::hide_popover(app);
     let dark = chrome::is_dark_for_app(app);
     if let Some(w) = app.get_webview_window(SETTINGS) {
         let closing = if let Some(tracker) = app.try_state::<SettingsTracker>() {
             let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
             if st.closing {
-                st.reopen_on_destroy = Some(first_run);
+                st.reopen_on_destroy = Some(st.reopen_on_destroy.unwrap_or(false) || first_run);
                 true
             } else {
                 false
@@ -935,38 +1093,81 @@ fn open_settings_with_impl<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
         crate::surfaces::sync_macos_app_surfaces(app);
         return;
     }
-    let saved = app.try_state::<Ink>().and_then(|ink| ink.lock().settings_window_layout());
-    let monitors = monitors_for_settings(app, true);
+
     let insets = if let Some(tracker) = app.try_state::<SettingsTracker>() {
-        tracker.inner.lock().unwrap_or_else(|e| e.into_inner()).frame_insets_phys
+        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !try_claim_settings_build(&mut st, first_run) {
+            return;
+        }
+        st.frame_insets_phys
     } else {
         (0, 0)
     };
-    let placement = window_layout::resolve_placement(saved.as_ref(), &monitors, insets);
 
-    let url = if first_run { "index.html?view=settings&first=1" } else { "index.html?view=settings" };
-    let mut builder = app_window(app, SETTINGS, WebviewUrl::App(url.into()))
-        .title(tr(app, "plugin.window.settings"))
-        .inner_size(placement.inner_w_logical, placement.inner_h_logical)
-        .min_inner_size(placement.min_w_logical, placement.min_h_logical)
-        .resizable(true)
-        .minimizable(true)
-        .maximizable(true)
-        .decorations(false)
-        .shadow(true)
-        .visible(false);
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.transparent(true);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        builder = builder.transparent(false);
-    }
-    if placement.centered_fallback {
-        builder = builder.center();
-    }
-    let built = builder.build();
+    let saved = app.try_state::<Ink>().and_then(|ink| ink.lock().settings_window_layout());
+    let monitors = monitors_for_settings(app, true);
+    let placement = window_layout::resolve_placement(saved.as_ref(), &monitors, insets);
+    let title = tr(app, "plugin.window.settings");
+
+    let app_mac = app.clone();
+    let app_bg = app.clone();
+    let saved_mac = saved.clone();
+    let placement_mac = placement.clone();
+    let title_mac = title.clone();
+    dispatch_open_settings_with(
+        cfg!(target_os = "macos"),
+        move || {
+            let built = build_settings_webview(&app_mac, &title_mac, &placement_mac, first_run);
+            finish_settings_build_on_main(&app_mac, built, saved_mac, placement_mac, first_run, dark);
+        },
+        move || {
+            let app_fallback = app_bg.clone();
+            if std::thread::Builder::new()
+                .name("shookshok-settings-open".into())
+                .spawn(move || {
+                    let built = build_settings_webview(&app_bg, &title, &placement, first_run);
+                    let app_done = app_bg.clone();
+                    if app_bg
+                        .run_on_main_thread(move || {
+                            finish_settings_build_on_main(&app_done, built, saved, placement, first_run, dark);
+                        })
+                        .is_err()
+                    {
+                        if let Some(tracker) = app_bg.try_state::<SettingsTracker>() {
+                            let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            st.building = false;
+                            st.pending_open_first_run = None;
+                        }
+                    }
+                })
+                .is_err()
+            {
+                if let Some(tracker) = app_fallback.try_state::<SettingsTracker>() {
+                    let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    st.building = false;
+                    st.pending_open_first_run = None;
+                }
+            }
+        },
+    );
+}
+
+fn finish_settings_build_on_main<R: Runtime>(
+    app: &AppHandle<R>,
+    built: tauri::Result<tauri::WebviewWindow<R>>,
+    saved: Option<SettingsWindowLayout>,
+    placement: window_layout::ResolvedPlacement,
+    first_run: bool,
+    dark: bool,
+) {
+    let effective_first_run = if let Some(tracker) = app.try_state::<SettingsTracker>() {
+        let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.building = false;
+        first_run || st.pending_open_first_run.take().unwrap_or(false)
+    } else {
+        first_run
+    };
+
     match built {
         Ok(w) => {
             let init_normal = saved.as_ref().map(|s| SettingsWindowLayout { maximized: false, ..s.clone() });
@@ -974,7 +1175,7 @@ fn open_settings_with_impl<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
                 let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.generation = st.generation.wrapping_add(1);
                 let g = st.generation;
-                st.onboarding_gen = first_run.then_some(g);
+                st.onboarding_gen = effective_first_run.then_some(g);
                 st.debounce_seq = st.debounce_seq.wrapping_add(1);
                 st.restoring = true;
                 st.closing = false;
@@ -988,7 +1189,7 @@ fn open_settings_with_impl<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
             } else {
                 1
             };
-            if first_run {
+            if effective_first_run {
                 update::set_onboarding_open(app, true);
             }
 
@@ -1152,11 +1353,11 @@ fn open_settings_with_impl<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
             if let Some(tracker) = app.try_state::<SettingsTracker>() {
                 let mut st = tracker.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.closing = false;
-                if first_run {
+                if effective_first_run {
                     st.onboarding_gen = None;
                 }
             }
-            if first_run {
+            if effective_first_run {
                 update::set_onboarding_open(app, false);
             }
             log::error!("settings window: {e}");
@@ -1166,29 +1367,29 @@ fn open_settings_with_impl<R: Runtime>(app: &AppHandle<R>, first_run: bool) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsOpenDispatch {
-    MainThreadAsync,
-    Inline,
+    MainThreadBuild,
+    BackgroundBuild,
 }
 
 fn settings_open_dispatch(is_macos: bool) -> SettingsOpenDispatch {
     if is_macos {
-        SettingsOpenDispatch::MainThreadAsync
+        SettingsOpenDispatch::MainThreadBuild
     } else {
-        SettingsOpenDispatch::Inline
+        SettingsOpenDispatch::BackgroundBuild
     }
 }
 
-fn dispatch_open_settings_with<FMain, FInline>(
+fn dispatch_open_settings_with<FMain, FBg>(
     is_macos: bool,
-    schedule_main: FMain,
-    run_inline: FInline,
+    build_on_main: FMain,
+    build_in_background: FBg,
 ) where
     FMain: FnOnce(),
-    FInline: FnOnce(),
+    FBg: FnOnce(),
 {
     match settings_open_dispatch(is_macos) {
-        SettingsOpenDispatch::MainThreadAsync => schedule_main(),
-        SettingsOpenDispatch::Inline => run_inline(),
+        SettingsOpenDispatch::MainThreadBuild => build_on_main(),
+        SettingsOpenDispatch::BackgroundBuild => build_in_background(),
     }
 }
 
@@ -1197,24 +1398,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn macos_settings_open_dispatches_to_main_thread_while_windows_stays_inline() {
-        assert_eq!(settings_open_dispatch(true), SettingsOpenDispatch::MainThreadAsync);
-        assert_eq!(settings_open_dispatch(false), SettingsOpenDispatch::Inline);
+    fn macos_builds_settings_on_main_while_windows_builds_in_background() {
+        assert_eq!(settings_open_dispatch(true), SettingsOpenDispatch::MainThreadBuild);
+        assert_eq!(settings_open_dispatch(false), SettingsOpenDispatch::BackgroundBuild);
 
         let mut main_calls = 0usize;
-        let mut inline_calls = 0usize;
+        let mut bg_calls = 0usize;
         dispatch_open_settings_with(
             true,
             || main_calls += 1,
-            || inline_calls += 1,
+            || bg_calls += 1,
         );
-        assert_eq!((main_calls, inline_calls), (1, 0));
+        assert_eq!((main_calls, bg_calls), (1, 0));
 
         dispatch_open_settings_with(
             false,
             || main_calls += 1,
-            || inline_calls += 1,
+            || bg_calls += 1,
         );
-        assert_eq!((main_calls, inline_calls), (1, 1));
+        assert_eq!((main_calls, bg_calls), (1, 1));
+    }
+
+    #[test]
+    fn 중복_설정창_생성은_병합되고_닫히는_중이면_재오픈으로_예약된다() {
+        let mut st = SettingsTrackerState::default();
+        assert!(try_claim_settings_build(&mut st, false));
+        assert!(st.building);
+
+        // 생성 중 들어온 중복 요청은 차단하되 first_run 요청은 보존
+        assert!(!try_claim_settings_build(&mut st, false));
+        assert_eq!(st.pending_open_first_run, Some(false));
+        assert!(!try_claim_settings_build(&mut st, true));
+        assert_eq!(st.pending_open_first_run, Some(true));
+
+        st.building = false;
+        st.pending_open_first_run = None;
+        st.closing = true;
+        assert!(!try_claim_settings_build(&mut st, true));
+        assert_eq!(st.reopen_on_destroy, Some(true));
+    }
+
+    #[test]
+    fn 마법사_창_중복_생성은_단일_빌드로_병합되고_replay_거짓_우선순위를_보존한다() {
+        let mut st = WizardRuntimeInner::default();
+        assert!(try_claim_wizard_build(&mut st, 0, true));
+        assert!(st.building);
+        assert_eq!(st.pending_open, None);
+
+        // 빌드 도중 재요청은 차단하고 마지막 단계를 예약하되, 비-리플레이(초기 온보딩) 성격을 잃지 않는다
+        assert!(!try_claim_wizard_build(&mut st, 2, true));
+        assert_eq!(st.pending_open, Some((2, true)));
+        assert!(!try_claim_wizard_build(&mut st, 4, false));
+        assert_eq!(st.pending_open, Some((4, false)));
+        assert!(!try_claim_wizard_build(&mut st, 5, true));
+        assert_eq!(st.pending_open, Some((5, false)));
+
+        assert_eq!(finish_claim_wizard_build(&mut st), Some((5, false)));
+        assert!(!st.building);
+        assert_eq!(st.pending_open, None);
     }
 }

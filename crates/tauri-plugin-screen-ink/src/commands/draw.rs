@@ -14,16 +14,100 @@ use tauri::{AppHandle, Manager, Runtime, State};
 pub(crate) static LAST_PDF: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 pub(crate) const ACTION_PDF_OPEN: &str = "pdf.open";
 
+const DEFAULT_PDF_NAME: &str = "shortcuts.pdf";
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// `encodeURIComponent` 등으로 인코딩된 헤더 문자열을 UTF-8로 복원한다.
+fn percent_decode_utf8(input: &str) -> String {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(raw[i + 1]), hex_nibble(raw[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn sanitize_pdf_name(name: &str) -> String {
+    let filtered: String = name
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '\0' | '<' | '>' | '"' | '|' | '?' | '*') && !c.is_control())
+        .take(120)
+        .collect();
+    let trimmed = filtered.trim();
+    let base = if trimmed.is_empty() { DEFAULT_PDF_NAME } else { trimmed };
+    if base.to_ascii_lowercase().ends_with(".pdf") {
+        base.to_string()
+    } else {
+        format!("{base}.pdf")
+    }
+}
+
+fn extract_save_pdf_json(val: &Value) -> Result<(Vec<u8>, String), String> {
+    let arr = val
+        .get("bytes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "save_pdf missing bytes".to_string())?;
+    let mut bytes = Vec::with_capacity(arr.len());
+    for item in arr {
+        let byte = item
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| "save_pdf invalid byte".to_string())?;
+        bytes.push(byte);
+    }
+    let name = val
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_PDF_NAME)
+        .to_string();
+    Ok((bytes, name))
+}
+
+fn extract_save_pdf_request(request: &tauri::ipc::Request<'_>) -> Result<(Vec<u8>, String), String> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => {
+            let name = request
+                .headers()
+                .get("x-ink-name")
+                .and_then(|v| v.to_str().ok())
+                .map(percent_decode_utf8)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_PDF_NAME.to_string());
+            Ok((raw.clone(), name))
+        }
+        tauri::ipc::InvokeBody::Json(val) => extract_save_pdf_json(val),
+    }
+}
+
 /// 화면이 만든 PDF(내 단축키 한 장, R2-PDF)를 저장 대화상자로 받아 쓴다. 이름은 화면이 정하고(경로 글자는 지움),
 /// 기본 위치는 저장 폴더. 저장하면 섬 + [열기]. 취소하면 아무 일도 없다.
+/// `InvokeBody::Raw`(+ `x-ink-name` 퍼센트 인코딩 헤더)와 기존 `InvokeBody::Json`(`{ bytes, name }`)을 모두 지원한다.
 #[tauri::command]
-pub async fn save_pdf<R: Runtime>(app: AppHandle<R>, bytes: Vec<u8>, name: String) -> Result<bool, String> {
+pub async fn save_pdf<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
+    let (bytes, name) = extract_save_pdf_request(&request)?;
     if !bytes.starts_with(b"%PDF-") {
         return Err("not a pdf".into());
     }
-    let safe: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '\0')).take(120).collect();
-    let safe = if safe.to_ascii_lowercase().ends_with(".pdf") { safe } else { format!("{safe}.pdf") };
+    let safe = sanitize_pdf_name(&name);
     let mut dialog = app.dialog().file().add_filter(tr(&app, "file.pdf.filter"), &["pdf"]).set_file_name(&safe);
     if let Some(dir) = output_folder(&app) {
         let _ = std::fs::create_dir_all(&dir);
@@ -85,9 +169,14 @@ pub fn draw_ready(ink: State<'_, Ink>, session: u64, paint_ms: Option<f64>, load
 }
 
 /// 판서 끝(Esc·우클릭 1×) 또는 Rust가 먼저 끝낸 세션의 늦은 끝 — 항목이 있으면 보관.
+/// `WebMessageReceived` 콜백 내부에서 동기적으로 창을 숨기지 않도록 비동기로 받아 다음 메인 스레드 턴에 실행한다.
 #[tauri::command]
-pub fn draw_finish(ink: State<'_, Ink>, payload: ink_app::DrawFinish, summary: Option<Value>) {
-    ink.lock().draw_finish_with_summary(payload, summary);
+pub async fn draw_finish<R: Runtime>(
+    app: AppHandle<R>,
+    payload: ink_app::DrawFinish,
+    summary: Option<Value>,
+) -> Result<(), String> {
+    on_main_thread(&app, move |h| h.state::<Ink>().lock().draw_finish_with_summary(payload, summary)).await
 }
 
 /// Ctrl+Shift+R · Alt+Shift+1 복원 판정(모니터·배율 규칙).
@@ -187,4 +276,30 @@ pub fn draw_island(ink: State<'_, Ink>, patch: ink_app::DrawIslandPatch) {
 #[tauri::command]
 pub fn draw_pen_metrics(ink: State<'_, Ink>, sample: ink_app::PenSample) {
     ink.lock().draw_pen_metrics(sample);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 퍼센트_인코딩된_한글_파일명을_복원하고_위험_문자를_제거한다() {
+        let encoded = "%EC%8A%89%EC%87%BD-%EB%8B%A8%EC%B6%95%ED%82%A4.pdf";
+        assert_eq!(percent_decode_utf8(encoded), "슉쇽-단축키.pdf");
+        assert_eq!(sanitize_pdf_name(&percent_decode_utf8(encoded)), "슉쇽-단축키.pdf");
+        assert_eq!(sanitize_pdf_name("a/b\\c:d*e?"), "abcde.pdf");
+        assert_eq!(sanitize_pdf_name("///"), "shortcuts.pdf");
+        assert_eq!(percent_decode_utf8("100%raw%ZZ"), "100%raw%ZZ");
+    }
+
+    #[test]
+    fn 기존_json_형식_pdf_요청도_하위호환으로_추출한다() {
+        let json = serde_json::json!({
+            "bytes": [37, 80, 68, 70, 45, 49, 46, 55],
+            "name": "내 단축키"
+        });
+        let (bytes, name) = extract_save_pdf_json(&json).expect("valid json payload");
+        assert_eq!(&bytes, b"%PDF-1.7");
+        assert_eq!(sanitize_pdf_name(&name), "내 단축키.pdf");
+    }
 }

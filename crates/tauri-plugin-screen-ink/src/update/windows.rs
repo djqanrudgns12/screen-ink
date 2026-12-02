@@ -447,6 +447,9 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                 };
             }
 
+            if let Some(ink) = app.try_state::<crate::Ink>() {
+                ink.lock().flush_store();
+            }
             let current_clean = app.package_info().version.to_string().trim_start_matches(['v', 'V']).to_string();
             if let Err(e) = ink_store::backup_pre_update(&settings_path, &current_clean) {
                 log::warn!("event=apply_prepared outcome=backup_failed");

@@ -4,11 +4,29 @@ use crate::tray::TrayPinTarget;
 use crate::{app_window, chrome, island_hit, pin_toolbar, rec_frame, tr, Ink, CAPTURE_TOAST, EVT_STATE, ISLAND, POPOVER};
 #[cfg(windows)]
 use ink_domain::geometry::PhysRect;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 #[cfg(not(target_os = "macos"))]
 use tauri::PhysicalPosition;
 use tauri::{AppHandle, Emitter, Manager, Rect, Runtime, WebviewUrl, WindowEvent};
+
+static POPOVER_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_popover_open() -> bool {
+    POPOVER_OPEN.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_popover_open(open: bool) {
+    POPOVER_OPEN.store(open, Ordering::Release);
+}
+
+pub(crate) fn hide_popover<R: Runtime>(app: &AppHandle<R>) {
+    set_popover_open(false);
+    if let Some(w) = app.get_webview_window(POPOVER) {
+        let _ = w.hide();
+    }
+}
 
 /// 팝오버가 포커스를 잃어 막 닫혔는지(트레이 아이콘 클릭이 곧바로 다시 여는 것 막기).
 #[derive(Default)]
@@ -84,10 +102,13 @@ pub(crate) fn build_static_windows<R: Runtime>(app: &AppHandle<R>) -> tauri::Res
                     }
                 }
                 if let WindowEvent::Focused(false) = e {
+                    set_popover_open(false);
                     if let Some(w) = handle.get_webview_window(POPOVER) {
                         let _ = w.hide();
                     }
                     *handle.state::<PopoverClock>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                } else if matches!(e, WindowEvent::Destroyed) {
+                    set_popover_open(false);
                 }
             });
         }
@@ -200,6 +221,7 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     let on_space = true;
     if visible && on_space {
         log::info!("tray click: hide (visible on this space)");
+        set_popover_open(false);
         let _ = w.hide();
         return;
     }
@@ -258,6 +280,7 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
     #[cfg(target_os = "macos")]
     if let Ok(ns) = w.ns_window() {
         use ink_platform_macos::window as mw;
+        set_popover_open(true);
         let active_before = mw::app_active();
         mw::order_front(ns);
         mw::make_key(ns);
@@ -270,7 +293,11 @@ pub(crate) fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Rect) {
         );
         return;
     }
+    set_popover_open(true);
     let shown = w.show();
+    if shown.is_err() {
+        set_popover_open(false);
+    }
     #[cfg(windows)]
     if shown.is_ok() {
         // 표시 직후 유효해진 DWMWA_EXTENDED_FRAME_BOUNDS 기준으로 보이는 테두리(V)를 최종 수렴시킨다.
