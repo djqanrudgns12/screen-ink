@@ -14,8 +14,9 @@ use ink_domain::pin::{
 };
 use ink_domain::resample::downsample_bgra_lanczos3;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 #[cfg(not(windows))]
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WindowEvent};
@@ -45,11 +46,111 @@ pub const EVT_PIN_IMAGE_READY: &str = "screen-ink://pin-image-ready";
 type SharedPngCache = Arc<OnceLock<Option<Arc<Vec<u8>>>>>;
 type BgPngEncodeTask = (u32, u32, Arc<Vec<u8>>, SharedPngCache);
 
+/// 휠·크기 조절이 이어지는 동안 축소 작업을 미루는 시간(마지막 단계만 실제로 줄인다).
+const DISPLAY_DEBOUNCE: Duration = Duration::from_millis(120);
+
 #[derive(Clone)]
 pub struct DisplayCache {
     pub rev: u64,
     pub content_type: &'static str,
     pub bytes: Arc<Vec<u8>>,
+    /// 화면이 불러갈 주소(`…/pin/<id>?dw=..&dh=..&rev=..`).
+    pub url: String,
+}
+
+/// 표시본 결정(`PinDisplay::plan`).
+#[derive(Debug, PartialEq)]
+enum DisplayPlan {
+    /// 화면이 이미 원본을 보이고 있다(다시 불러오지 않는다 — 큰 그림의 원본 BMP 재인코딩·재디코딩 방지).
+    Keep,
+    /// 원본으로 돌아가라고 화면에 알린다.
+    ShowOriginal { rev: u64 },
+    /// `dst` 크기 축소본을 만들어 알린다.
+    Downsample { rev: u64, dst: (u32, u32) },
+}
+
+/// 핀 그림 표시본 상태(원본 또는 축소본). 세대(`rev`)로 늦게 끝난 축소 작업을 버리고, 첫 축소본을 기다리는 동안
+/// 화면이 거대한 원본을 먼저 불러오지 않도록 `pending`을 알린다.
+#[derive(Clone, Default)]
+pub struct PinDisplay {
+    cache: Arc<Mutex<Option<DisplayCache>>>,
+    gen: Arc<AtomicU64>,
+    pending: Arc<AtomicBool>,
+}
+
+impl PinDisplay {
+    fn lock_cache(&self) -> MutexGuard<'_, Option<DisplayCache>> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_current(&self, rev: u64) -> bool {
+        self.gen.load(Ordering::SeqCst) == rev
+    }
+
+    /// 원본 `src`를 물리 px 칸 `slot`에 그릴 때의 표시본을 정한다(새 세대를 열어 진행 중인 이전 작업은 버린다).
+    fn plan(&self, src: (u32, u32), slot: (u32, u32)) -> DisplayPlan {
+        let rev = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        match ink_domain::pin::display_downsample_size(src, slot) {
+            Some(dst) => {
+                self.pending.store(true, Ordering::SeqCst);
+                DisplayPlan::Downsample { rev, dst }
+            }
+            None => {
+                let had_cache = self.lock_cache().take().is_some();
+                let was_pending = self.pending.swap(false, Ordering::SeqCst);
+                if had_cache || was_pending {
+                    DisplayPlan::ShowOriginal { rev }
+                } else {
+                    DisplayPlan::Keep
+                }
+            }
+        }
+    }
+
+    /// 100% 복원: 진행 중인 작업을 버리고 원본으로 돌린다. 화면에 알릴 세대.
+    fn reset(&self) -> u64 {
+        let rev = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.lock_cache() = None;
+        self.pending.store(false, Ordering::SeqCst);
+        rev
+    }
+
+    /// 축소 작업 결과를 반영한다. 여전히 최신 세대면 화면에 알릴 주소(실패면 원본 주소)를 돌려준다.
+    fn finish(&self, id: u64, rev: u64, out: Option<(&'static str, Vec<u8>, (u32, u32))>) -> Option<String> {
+        let mut cache = self.lock_cache();
+        if !self.is_current(rev) {
+            return None;
+        }
+        self.pending.store(false, Ordering::SeqCst);
+        match out {
+            Some((content_type, bytes, (w, h))) => {
+                let url = format!("{}?dw={w}&dh={h}&rev={rev}", pin_url(id));
+                *cache = Some(DisplayCache { rev, content_type, bytes: Arc::new(bytes), url: url.clone() });
+                Some(url)
+            }
+            None => {
+                *cache = None;
+                Some(pin_url(id))
+            }
+        }
+    }
+
+    /// `ink://…/pin/<id>?rev=N` 요청에 줄 축소본(세대가 맞을 때만).
+    pub fn cached(&self, rev: u64) -> Option<(&'static str, Arc<Vec<u8>>)> {
+        self.lock_cache()
+            .as_ref()
+            .filter(|c| c.rev == rev)
+            .map(|c| (c.content_type, c.bytes.clone()))
+    }
+
+    /// 화면이 지금 그릴 주소, 첫 축소본 대기 여부, 그 주소의 세대(원본이면 0).
+    fn current(&self, id: u64) -> (String, bool, u64) {
+        let cache = self.lock_cache();
+        match cache.as_ref() {
+            Some(c) => (c.url.clone(), false, c.rev),
+            None => (pin_url(id), self.pending.load(Ordering::SeqCst), 0),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -76,8 +177,7 @@ pub enum PinEntryKind {
         bgra: Arc<Vec<u8>>,
         has_alpha: bool,
         encoded_png: SharedPngCache,
-        display_cache: Arc<Mutex<Option<DisplayCache>>>,
-        display_gen: Arc<AtomicU64>,
+        display: PinDisplay,
     },
     Color {
         color: ParsedColor,
@@ -111,6 +211,8 @@ pub struct PinEntry {
 pub struct PinStore {
     entries: Arc<Mutex<HashMap<u64, PinEntry>>>,
     resizes: Arc<Mutex<HashMap<u64, ActiveResize>>>,
+    /// 진행 중인 끌어 옮기기(`pin_drag`).
+    pub(crate) drags: crate::pin_drag::PinDragSessions,
 }
 
 static TEXT_FIT_WARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -138,6 +240,7 @@ impl PinStore {
 
     pub fn remove_if_present(&self, id: u64) -> bool {
         self.resizes.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.drags.finish(id, None);
         self.lock().remove(&id).is_some()
     }
 
@@ -147,7 +250,7 @@ impl PinStore {
         }
     }
 
-    fn set_rect(&self, id: u64, rect: PhysRect) {
+    pub(crate) fn set_rect(&self, id: u64, rect: PhysRect) {
         if let Some(e) = self.lock().get_mut(&id) {
             e.rect = rect;
         }
@@ -247,7 +350,12 @@ pub enum PinView {
     Image {
         w: u32,
         h: u32,
+        /// 지금 그릴 주소(축소본이 있으면 축소본).
         url: String,
+        /// 첫 축소본을 만드는 중이면 true — 화면은 거대한 원본을 먼저 불러오지 말고 `pin-image-ready`를 기다린다.
+        display_pending: bool,
+        /// `url`의 표시본 세대(원본이면 0). 이보다 오래된 `pin-image-ready`는 버린다.
+        display_rev: u64,
         zoom: u32,
         base_w: f64,
         base_h: f64,
@@ -297,20 +405,25 @@ pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
     let (base_w, base_h) = e.base_logical;
     let (natural_w, natural_h) = e.natural_logical;
     Some(match e.kind {
-        PinEntryKind::Image { w, h, has_alpha, .. } => PinView::Image {
-            w,
-            h,
-            url: pin_url(id),
-            zoom: e.zoom,
-            base_w,
-            base_h,
-            natural_w,
-            natural_h,
-            has_alpha,
-            theme_id: e.theme_id,
-            image_frame: e.image_frame,
-            layout_rev: e.layout_rev,
-        },
+        PinEntryKind::Image { w, h, has_alpha, display, .. } => {
+            let (url, display_pending, display_rev) = display.current(id);
+            PinView::Image {
+                w,
+                h,
+                url,
+                display_pending,
+                display_rev,
+                zoom: e.zoom,
+                base_w,
+                base_h,
+                natural_w,
+                natural_h,
+                has_alpha,
+                theme_id: e.theme_id,
+                image_frame: e.image_frame,
+                layout_rev: e.layout_rev,
+            }
+        }
         PinEntryKind::Color { color } => PinView::Color {
             hex: color.hex,
             rgb: color.rgb,
@@ -350,7 +463,7 @@ pub fn view(store: &PinStore, id: u64) -> Option<PinView> {
     })
 }
 
-fn current_window_rect<R: Runtime>(win: &tauri::WebviewWindow<R>) -> Option<PhysRect> {
+pub(crate) fn current_window_rect<R: Runtime>(win: &tauri::WebviewWindow<R>) -> Option<PhysRect> {
     #[cfg(target_os = "macos")]
     {
         let space = ink_platform_macos::space();
@@ -464,9 +577,12 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
         let kind = match spec.kind {
             PinOpenKind::Image { w, h, bgra, has_alpha, encoded_png } => {
                 let cell = Arc::new(OnceLock::new());
+                // 처음부터 축소본을 보일 그림이면 원본 PNG는 원본이 필요해질 때(`ink://` 요청) 만든다
+                let shows_downsample =
+                    ink_domain::pin::display_downsample_size((w, h), (spec.rect.w.max(1) as u32, spec.rect.h.max(1) as u32)).is_some();
                 if let Some(pre) = encoded_png {
                     let _ = cell.set(Some(pre));
-                } else if has_alpha {
+                } else if has_alpha && !shows_downsample {
                     bg_encode = Some((w, h, bgra.clone(), cell.clone()));
                 }
                 PinEntryKind::Image {
@@ -475,8 +591,7 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                     bgra,
                     has_alpha,
                     encoded_png: cell,
-                    display_cache: Arc::new(Mutex::new(None)),
-                    display_gen: Arc::new(AtomicU64::new(0)),
+                    display: PinDisplay::default(),
                 }
             }
             PinOpenKind::Color { color } => PinEntryKind::Color { color },
@@ -519,6 +634,16 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                 });
             });
         }
+
+        // 클립보드의 큰 그림은 10~90%로 열린다. 원본을 그대로 주면 WebView가 수천만 화소 원본(BMP 수십 MB)을 받아
+        // 매번 줄여 그리느라 핀 전체(표시·끌기·크기 조절)가 굼떴다 → 창이 뜨기 전에 창 크기 축소본부터 만든다.
+        schedule_display(
+            self.app.clone(),
+            self.store.clone(),
+            id,
+            (spec.rect.w.max(1) as u32, spec.rect.h.max(1) as u32),
+            Duration::ZERO,
+        );
 
         let scale = spec.target_scale.max(0.5);
         let init_w = (spec.rect.w as f64 / scale).max(1.0);
@@ -570,7 +695,10 @@ impl<R: Runtime> ink_app::PinHost for TauriPinHost<R> {
                                         ev_store.set_rect(id, r);
                                     }
                                 }
-                                crate::pin_toolbar::on_pin_moved(&ev_app, id);
+                                // 끌기 중에는 틱마다 툴바 숨김·재부착 예약을 만들지 않는다(끝날 때 `pin_drag::end`가 한 번 붙인다)
+                                if !ev_store.drags.is_dragging(id) {
+                                    crate::pin_toolbar::on_pin_moved(&ev_app, id);
+                                }
                             }
                         }
                         WindowEvent::Focused(false) => {
@@ -820,7 +948,7 @@ pub fn zoom<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64
         if let Some(phys) = ink_platform_macos::window::frame_phys(ns, &ink_platform_macos::space()) {
             store.set_rect(id, phys);
             if matches!(e.kind, PinEntryKind::Image { .. }) {
-                schedule_downsample_if_needed(win.app_handle().clone(), store.clone(), id, phys.w.max(1) as u32, phys.h.max(1) as u32);
+                schedule_display(win.app_handle().clone(), store.clone(), id, (phys.w.max(1) as u32, phys.h.max(1) as u32), DISPLAY_DEBOUNCE);
             }
         }
         store.set_zoom(id, next);
@@ -848,7 +976,13 @@ pub fn zoom<R: Runtime>(win: &tauri::WebviewWindow<R>, store: &PinStore, id: u64
         store.set_rect(id, next_phys);
         store.set_zoom(id, next);
         if matches!(e.kind, PinEntryKind::Image { .. }) {
-            schedule_downsample_if_needed(win.app_handle().clone(), store.clone(), id, next_phys.w.max(1) as u32, next_phys.h.max(1) as u32);
+            schedule_display(
+                win.app_handle().clone(),
+                store.clone(),
+                id,
+                (next_phys.w.max(1) as u32, next_phys.h.max(1) as u32),
+                DISPLAY_DEBOUNCE,
+            );
         }
         Some(next)
     }
@@ -1065,7 +1199,7 @@ pub fn resize_end<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) -> 
             .map_or(phys.h.max(1) as u32, |s| {
                 ((base_h - s.insets.vert()).max(1.0) * s.monitor.scale.max(0.5)).round().max(1.0) as u32
             });
-        schedule_downsample_if_needed(app.clone(), store.clone(), id, target_dw, target_dh);
+        schedule_display(app.clone(), store.clone(), id, (target_dw, target_dh), DISPLAY_DEBOUNCE);
     }
 
     crate::pin_toolbar::on_pin_resize_end(app, id);
@@ -1075,83 +1209,72 @@ pub fn resize_end<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) -> 
 pub fn reset_size<R: Runtime>(app: &AppHandle<R>, store: &PinStore, id: u64) -> Option<PinResizeEndPayload> {
     let (_rect, nat) = app.state::<crate::Ink>().lock().pin_reset_size(id)?;
     if let Some(PinEntry {
-        kind: PinEntryKind::Image { display_cache, display_gen, .. },
+        kind: PinEntryKind::Image { display, .. },
         ..
     }) = store.get(id)
     {
-        let rev = display_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        *display_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let label_str = label(id);
-        if app.get_webview_window(&label_str).is_some() {
-            let _ = app.emit_to(
-                label_str.as_str(),
-                EVT_PIN_IMAGE_READY,
-                serde_json::json!({ "id": id, "url": pin_url(id), "rev": rev }),
-            );
-        }
+        let rev = display.reset();
+        emit_display(app, id, pin_url(id), rev);
     }
     crate::pin_toolbar::on_pin_resize_end(app, id);
     Some(PinResizeEndPayload { w: nat.0, h: nat.1, zoom: 100 })
 }
 
-fn schedule_downsample_if_needed<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, dst_w: u32, dst_h: u32) {
+fn emit_display<R: Runtime>(app: &AppHandle<R>, id: u64, url: String, rev: u64) {
+    let label_str = label(id);
+    if app.get_webview_window(&label_str).is_some() {
+        let _ = app.emit_to(
+            label_str.as_str(),
+            EVT_PIN_IMAGE_READY,
+            serde_json::json!({ "id": id, "url": url, "rev": rev }),
+        );
+    }
+}
+
+/// 그림 핀을 물리 px 칸 `slot`에 그릴 표시본을 정한다: 원본의 65% 미만이면 `delay` 뒤 작업 스레드에서 원본 비율 그대로
+/// Lanczos3 축소본을 만들어 알리고, 원본으로 돌아갈 때는 화면이 이미 원본을 보이고 있지 않을 때만 알린다.
+fn schedule_display<R: Runtime>(app: AppHandle<R>, store: PinStore, id: u64, slot: (u32, u32), delay: Duration) {
     let Some(PinEntry {
-        kind: PinEntryKind::Image { w, h, bgra, has_alpha, display_cache, display_gen, .. },
+        kind: PinEntryKind::Image { w, h, bgra, has_alpha, display, .. },
         ..
     }) = store.get(id)
     else {
         return;
     };
-    let rev = display_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let needs_downsample = (dst_w as f64) < (w as f64) * 0.65 || (dst_h as f64) < (h as f64) * 0.65;
-    if !needs_downsample {
-        *display_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let label_str = label(id);
-        if app.get_webview_window(&label_str).is_some() {
-            let _ = app.emit_to(
-                label_str.as_str(),
-                EVT_PIN_IMAGE_READY,
-                serde_json::json!({ "id": id, "url": pin_url(id), "rev": rev }),
-            );
+    let (rev, (dst_w, dst_h)) = match display.plan((w, h), slot) {
+        DisplayPlan::Keep => return,
+        DisplayPlan::ShowOriginal { rev } => {
+            emit_display(&app, id, pin_url(id), rev);
+            return;
         }
-        return;
-    }
+        DisplayPlan::Downsample { rev, dst } => (rev, dst),
+    };
 
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        if display_gen.load(Ordering::SeqCst) != rev || store.get(id).is_none() {
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        if !display.is_current(rev) || store.get(id).is_none() {
             return;
         }
-        let Some(resampled) = downsample_bgra_lanczos3(w, h, &bgra, dst_w.max(1), dst_h.max(1), has_alpha) else {
-            return;
-        };
-        if display_gen.load(Ordering::SeqCst) != rev || store.get(id).is_none() {
+        let resampled = downsample_bgra_lanczos3(w, h, &bgra, dst_w, dst_h, has_alpha);
+        if !display.is_current(rev) || store.get(id).is_none() {
             return;
         }
-        let (content_type, encoded) = if has_alpha {
-            let Ok(png) = crate::adapters::encode_png_preserving_alpha(dst_w.max(1), dst_h.max(1), &resampled, true) else {
-                return;
-            };
-            ("image/png", png)
-        } else {
-            ("image/bmp", ink_domain::bmp::encode(dst_w.max(1), dst_h.max(1), &resampled))
-        };
-        if display_gen.load(Ordering::SeqCst) != rev || store.get(id).is_none() {
-            return;
-        }
-        *display_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(DisplayCache {
-            rev,
-            content_type,
-            bytes: Arc::new(encoded),
+        let out = resampled.and_then(|px| {
+            if has_alpha {
+                crate::adapters::encode_png_preserving_alpha(dst_w, dst_h, &px, true)
+                    .ok()
+                    .map(|png| ("image/png", png, (dst_w, dst_h)))
+            } else {
+                Some(("image/bmp", ink_domain::bmp::encode(dst_w, dst_h, &px), (dst_w, dst_h)))
+            }
         });
-        let label_str = label(id);
-        if app.get_webview_window(&label_str).is_some() {
-            let url = format!("{}?dw={dst_w}&dh={dst_h}&rev={rev}", pin_url(id));
-            let _ = app.emit_to(
-                label_str.as_str(),
-                EVT_PIN_IMAGE_READY,
-                serde_json::json!({ "id": id, "url": url, "rev": rev }),
-            );
+        if out.is_none() {
+            log::warn!("pin {id} display downsample {w}x{h} -> {dst_w}x{dst_h} failed; showing original");
+        }
+        if let Some(url) = display.finish(id, rev, out) {
+            emit_display(&app, id, url, rev);
         }
     });
 }
@@ -1293,8 +1416,7 @@ mod tests {
                     bgra: Arc::new(vec![0; 32]),
                     has_alpha: false,
                     encoded_png: Arc::new(OnceLock::new()),
-                    display_cache: Arc::new(Mutex::new(None)),
-                    display_gen: Arc::new(AtomicU64::new(0)),
+                    display: PinDisplay::default(),
                 },
                 rect: PhysRect::new(0, 0, 4, 2),
                 natural_logical: (4.0, 2.0),
@@ -1315,6 +1437,8 @@ mod tests {
                 w: 4,
                 h: 2,
                 url: pin_url(1),
+                display_pending: false,
+                display_rev: 0,
                 zoom: 150,
                 base_w: 4.0,
                 base_h: 2.0,
@@ -1374,5 +1498,61 @@ mod tests {
         assert!(s.remove_if_present(1));
         assert!(!s.remove_if_present(1));
         assert!(view(&s, 1).is_none());
+    }
+
+    #[test]
+    fn 표시본은_필요할_때만_축소하고_원본을_다시_불러오지_않는다() {
+        let d = PinDisplay::default();
+        // 100%로 그리는 그림(일반 캡처 핀): 아무것도 하지 않는다
+        assert_eq!(d.plan((800, 600), (800, 600)), DisplayPlan::Keep);
+        assert_eq!(d.current(5), (pin_url(5), false, 0));
+
+        // 클립보드 큰 그림을 10%로 열면 축소본을 만들고, 만드는 동안 화면은 원본을 먼저 불러오지 않는다
+        let DisplayPlan::Downsample { rev, dst } = d.plan((1528, 13232), (153, 1323)) else { panic!("축소본이 필요") };
+        assert_eq!(dst, (153, 1325));
+        assert_eq!(d.current(5), (pin_url(5), true, 0));
+
+        // 끝나면 축소본 주소·세대를 알리고 `?rev=`로 그 바이트를 준다
+        let url = d.finish(5, rev, Some(("image/bmp", vec![1, 2, 3], dst))).unwrap();
+        assert!(url.ends_with(&format!("/pin/5?dw=153&dh=1325&rev={rev}")));
+        assert_eq!(d.current(5), (url.clone(), false, rev));
+        assert_eq!(d.cached(rev).map(|(ct, b)| (ct, b.to_vec())), Some(("image/bmp", vec![1, 2, 3])));
+        assert!(d.cached(rev + 1).is_none());
+
+        // 휠로 연속 확대: 앞선 작업은 늦게 끝나도 버려진다
+        let DisplayPlan::Downsample { rev: r1, .. } = d.plan((1528, 13232), (306, 2646)) else { panic!() };
+        let DisplayPlan::Downsample { rev: r2, .. } = d.plan((1528, 13232), (459, 3970)) else { panic!() };
+        assert!(d.finish(5, r1, Some(("image/bmp", vec![9], (306, 2646)))).is_none());
+        // 새 작업이 끝나기 전에는 이전 축소본을 계속 보인다(대기 표시 없음)
+        assert_eq!(d.current(5), (url, false, rev));
+
+        // 65% 이상으로 키우면 원본으로 한 번만 알리고, 이미 원본이면 다시 알리지 않는다(원본 BMP 재전송 방지)
+        let DisplayPlan::ShowOriginal { rev: r3 } = d.plan((1528, 13232), (1100, 9530)) else { panic!("원본으로 돌아가야") };
+        assert!(r3 > r2);
+        assert!(d.finish(5, r2, Some(("image/bmp", vec![7], (459, 3970)))).is_none());
+        assert_eq!(d.current(5), (pin_url(5), false, 0));
+        assert_eq!(d.plan((1528, 13232), (1300, 11000)), DisplayPlan::Keep);
+
+        // 축소 실패는 원본 주소로 알려 화면이 빈 채로 남지 않게 한다
+        let DisplayPlan::Downsample { rev: r4, .. } = d.plan((1528, 13232), (153, 1323)) else { panic!() };
+        assert_eq!(d.finish(5, r4, None), Some(pin_url(5)));
+        assert_eq!(d.current(5), (pin_url(5), false, 0));
+
+        // 100% 복원은 진행 중인 작업을 버린다
+        let DisplayPlan::Downsample { rev: r5, .. } = d.plan((1528, 13232), (153, 1323)) else { panic!() };
+        let r6 = d.reset();
+        assert!(r6 > r5);
+        assert!(d.finish(5, r5, Some(("image/bmp", vec![1], (153, 1325)))).is_none());
+        assert_eq!(d.current(5), (pin_url(5), false, 0));
+    }
+
+    #[test]
+    fn 핀을_닫으면_진행_중인_끌기도_끝난다() {
+        let s = PinStore::default();
+        let anchor = ink_domain::pin::PinDragAnchor { origin: (0.0, 0.0), size: (10.0, 10.0), cursor: (1.0, 1.0) };
+        let gen = s.drags.begin(3, anchor, std::time::Instant::now());
+        assert!(s.drags.get(3, gen).is_some());
+        assert!(!s.remove_if_present(3));
+        assert!(!s.drags.is_dragging(3));
     }
 }

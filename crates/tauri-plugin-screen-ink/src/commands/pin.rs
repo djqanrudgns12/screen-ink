@@ -39,7 +39,8 @@ pub(crate) fn dispatch_pin_menu_action<R: Runtime>(app: &AppHandle<R>, id: u64, 
     });
 }
 
-/// 핀 화면 동작: close · closeAll · hideAll · copy · copyRgb · save · drag(끌어 옮기기) · menu(오른쪽 클릭 메뉴).
+/// 핀 화면 동작: close · closeAll · hideAll · copy · copyRgb · save · drag(끌어 옮기기 시작) · dragEnd(화면 pointerup으로
+/// 끌기 끝) · menu(오른쪽 클릭 메뉴).
 #[tauri::command]
 pub async fn pin_action<R: Runtime>(
     window: tauri::WebviewWindow<R>,
@@ -106,7 +107,7 @@ pub async fn pin_action<R: Runtime>(
         })?;
         return Ok(());
     }
-    if !matches!(action.as_str(), "close" | "closeAll" | "hideAll" | "copy" | "copyRgb" | "save" | "drag") {
+    if !matches!(action.as_str(), "close" | "closeAll" | "hideAll" | "copy" | "copyRgb" | "save" | "drag" | "dragEnd") {
         return Err(format!("unknown pin action: {action}"));
     }
     if matches!(action.as_str(), "copy" | "copyRgb") {
@@ -123,6 +124,11 @@ pub async fn pin_action<R: Runtime>(
                 ink.lock().hide_all_pins();
             }
             "save" => ink.lock().pin_save(id),
+            // 맥·Windows: OS 창 끌기는 비동기 IPC로 늦게 도착하면 실패하므로(맥 `currentEvent` = LeftMouseDragged 거부,
+            // Windows 이동 루프 미시작) 전역 커서를 따라 창을 직접 옮긴다(`pin_drag`).
+            #[cfg(any(target_os = "macos", windows))]
+            "drag" => crate::pin_drag::start(h, id)?,
+            #[cfg(not(any(target_os = "macos", windows)))]
             "drag" => {
                 let Some(win) = h.get_webview_window(&pins::label(id)) else {
                     return Ok(());
@@ -133,6 +139,7 @@ pub async fn pin_action<R: Runtime>(
                     e.to_string()
                 })?;
             }
+            "dragEnd" => crate::pin_drag::end(h, id, None),
             _ => unreachable!(),
         }
         Ok(())

@@ -3,7 +3,7 @@
 import { expect, test } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
 import PinView from '../lib/screens/PinView.svelte';
-import { flushClientState, renderWithClient } from './helpers.js';
+import { createPointerEvent, flushClientState, renderWithClient } from './helpers.js';
 
 function createPinTestClient() {
   const base = createFakeClient();
@@ -125,4 +125,212 @@ test('PinView 텍스트 서식 3회 변경 후 실행 취소 3회로 원래 서�
   expect(undo3?.format.bold).toBe(false);
   expect(undo3?.canUndo).toBe(false);
   expect(undo3?.canRedo).toBe(true);
+});
+
+// ⌥5 클립보드 핀 끌기·크기 조절·렉(2026-12-02 실기): 끌기 끝 알림, 큰 그림 축소본 대기, 단계 직렬화
+function deferred() {
+  /** @type {(v?: any) => void} */
+  let resolve = () => {};
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function createImagePinClient(extra = {}) {
+  const base = createFakeClient();
+  /** @type {Set<(ev: any) => void>} */
+  const listeners = new Set();
+  /** @type {Array<[number, string]>} */
+  const actions = [];
+  /** @type {any} */
+  const client = {
+    ...base,
+    subscribe(fn) {
+      listeners.add(fn);
+      const off = base.subscribe(fn);
+      return () => {
+        listeners.delete(fn);
+        off();
+      };
+    },
+    async pinInfo(id) {
+      return {
+        id,
+        kind: 'image',
+        w: 1528,
+        h: 13232,
+        url: 'ink://localhost/pin/1',
+        zoom: 10,
+        baseW: 764,
+        baseH: 6616,
+        naturalW: 764,
+        naturalH: 6616,
+        hasAlpha: false,
+        themeId: 'frosted-tahoe',
+        imageFrame: 'none',
+        layoutRev: 1,
+        ...extra,
+      };
+    },
+    async pinAction(id, action) {
+      actions.push([id, action]);
+    },
+  };
+  /** @param {any} ev */
+  const emit = (ev) => {
+    for (const fn of [...listeners]) fn(ev);
+  };
+  return { client, emit, actions };
+}
+
+test('그림 핀을 3px 넘게 끌면 끌기를 한 번 시작하고, 놓으면 끝을 알리며 놓은 직후 더블클릭으로 닫히지 않는다', async () => {
+  const { client, actions } = createImagePinClient();
+  const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
+  expect(root).toBeTruthy();
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 10, clientY: 10 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { clientX: 11, clientY: 11 }));
+  expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(0);
+  root.dispatchEvent(createPointerEvent('pointermove', { clientX: 16, clientY: 10 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { clientX: 40, clientY: 30 }));
+  expect(actions.filter(([, a]) => a === 'drag')).toEqual([[1, 'drag']]);
+
+  root.dispatchEvent(createPointerEvent('pointerup', { clientX: 40, clientY: 30 }));
+  root.dispatchEvent(createPointerEvent('lostpointercapture', { clientX: 40, clientY: 30 }));
+  expect(actions.filter(([, a]) => a === 'dragEnd')).toEqual([[1, 'dragEnd']]);
+
+  root.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  expect(actions.some(([, a]) => a === 'close')).toBe(false);
+});
+
+test('그림 핀 더블클릭(끌기 없음)은 닫는다', async () => {
+  const { client, actions } = createImagePinClient();
+  const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
+  root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 10, clientY: 10 }));
+  root.dispatchEvent(createPointerEvent('pointerup', { clientX: 10, clientY: 10 }));
+  root.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  expect(actions).toContainEqual([1, 'close']);
+  expect(actions.some(([, a]) => a === 'drag' || a === 'dragEnd')).toBe(false);
+});
+
+test('큰 그림의 축소본을 만드는 동안 원본을 먼저 불러오지 않고, 같은 주소 알림은 다시 불러오지 않는다', async () => {
+  const OrigImage = globalThis.Image;
+  /** @type {string[]} */
+  const loads = [];
+  globalThis.Image = /** @type {any} */ (
+    class {
+      /** @type {null | (() => void)} */
+      onload = null;
+      /** @type {null | (() => void)} */
+      onerror = null;
+      set src(v) {
+        loads.push(v);
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+  );
+  try {
+    const { client, emit } = createImagePinClient({ displayPending: true });
+    const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+    await flushClientState();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('.ink-pin-placeholder')).toBeTruthy();
+
+    const small = 'ink://localhost/pin/1?dw=153&dh=1325&rev=1';
+    emit({ type: 'pinImageReady', id: 1, url: small, rev: 1 });
+    await flushClientState();
+    await flushClientState();
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(small);
+    expect(loads).toEqual([small]);
+
+    // 같은 주소·오래된 세대 알림은 다시 받지 않는다
+    emit({ type: 'pinImageReady', id: 1, url: small, rev: 2 });
+    emit({ type: 'pinImageReady', id: 1, url: 'ink://localhost/pin/1?rev=0', rev: 0 });
+    await flushClientState();
+    expect(loads).toEqual([small]);
+  } finally {
+    globalThis.Image = OrigImage;
+  }
+});
+
+test('축소본이 이미 준비된 그림은 그 주소를 바로 그리고 이전 세대 알림을 버린다', async () => {
+  const small = 'ink://localhost/pin/1?dw=153&dh=1325&rev=3';
+  const { client, emit } = createImagePinClient({ url: small, displayPending: false, displayRev: 3 });
+  const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(small);
+  emit({ type: 'pinImageReady', id: 1, url: 'ink://localhost/pin/1', rev: 2 });
+  await flushClientState();
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(small);
+});
+
+test('휠 확대는 응답 전 휠을 하나로 합쳐 한 번에 하나만 보낸다', async () => {
+  /** @type {Array<{ dy: number, d: ReturnType<typeof deferred> }>} */
+  const calls = [];
+  const { client } = createImagePinClient();
+  client.pinZoom = (/** @type {number} */ _id, /** @type {number} */ dy) => {
+    const d = deferred();
+    calls.push({ dy, d });
+    return d.promise;
+  };
+  const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
+  for (let i = 0; i < 6; i += 1) {
+    root.dispatchEvent(new WheelEvent('wheel', { deltaY: -4, bubbles: true, cancelable: true }));
+  }
+  root.dispatchEvent(new WheelEvent('wheel', { deltaY: 4, bubbles: true, cancelable: true }));
+  await flushClientState();
+  expect(calls).toHaveLength(1);
+  calls[0].d.resolve(20);
+  await flushClientState();
+  await flushClientState();
+  // 쌓인 휠은 마지막 방향(축소) 한 번으로
+  expect(calls).toHaveLength(2);
+  expect(calls[1].dy).toBe(1);
+  calls[1].d.resolve(10);
+  await flushClientState();
+  expect(calls).toHaveLength(2);
+});
+
+test('크기 조절 단계는 응답 전 프레임을 하나로 합쳐 한 번에 하나만 보낸다', async () => {
+  /** @type {Array<ReturnType<typeof deferred>>} */
+  const steps = [];
+  const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
+  client.pinResizeStart = async () => true;
+  client.pinResizeStep = () => {
+    const d = deferred();
+    steps.push(d);
+    return d.promise;
+  };
+  client.pinResizeEnd = async () => ({ w: 330, h: 220, zoom: 100 });
+  const { container } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const handle = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-handle-se'));
+  expect(handle).toBeTruthy();
+  handle.dispatchEvent(createPointerEvent('pointerdown', { clientX: 300, clientY: 200 }));
+  await flushClientState();
+  await flushClientState();
+  expect(steps).toHaveLength(1);
+
+  // 응답이 오기 전 여러 프레임의 움직임
+  for (let i = 0; i < 5; i += 1) {
+    handle.dispatchEvent(createPointerEvent('pointermove', { clientX: 300 + i * 5, clientY: 200 + i * 3 }));
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  expect(steps).toHaveLength(1);
+  steps[0].resolve({ w: 320, h: 213, scalePct: 107, snapped100: false, aspectFree: false });
+  await flushClientState();
+  await flushClientState();
+  expect(steps).toHaveLength(2);
+  steps[1].resolve({ w: 330, h: 220, scalePct: 110, snapped100: false, aspectFree: false });
+  await flushClientState();
+  expect(steps).toHaveLength(2);
+  handle.dispatchEvent(createPointerEvent('pointerup', { clientX: 330, clientY: 220 }));
+  await flushClientState();
 });

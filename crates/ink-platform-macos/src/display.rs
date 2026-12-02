@@ -92,6 +92,15 @@ pub fn cursor(space: &Space) -> PhysPoint {
     space.to_phys(x, y)
 }
 
+/// 주 마우스 단추(왼쪽)를 지금 누르고 있는지. 메인 스레드면 AppKit(`NSEvent.pressedMouseButtons`, 세 손가락 끌기 등
+/// 시스템이 합성한 누름 포함), 아니면 CG 세션 상태로 읽는다(핀 끌기 끝 판정).
+pub fn left_button_down() -> bool {
+    if MainThreadMarker::new().is_some() {
+        return objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0;
+    }
+    CGEventSource::button_state(CGEventSourceStateID::CombinedSessionState, objc2_core_graphics::CGMouseButton::Left)
+}
+
 /// WASD 1 px 이동·스크롤 커서 위치 지정. 포인트로 돌려 옮기고 0.25s 입력 억제를 바로 푼다.
 pub fn set_cursor(space: &Space, p: PhysPoint) {
     let (x, y) = space.to_points(p);
