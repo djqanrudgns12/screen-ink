@@ -619,8 +619,10 @@ export function createWebglBg(canvas, hooks = {}) {
       }
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      // 입력 버퍼 길이·최대 텍스처 크기 검증 및 예외 포착·webglcontextlost로 처리하고,
-      // GPU 명령 파이프라인을 동기 플러시시키는 gl.getError() 호출은 생략한다(P1-1).
+      // 입력 버퍼 길이·최대 텍스처 크기는 미리 검증한다. 업로드는 이미지가 바뀔 때 1회뿐이라 동기 getError 비용을
+      // 감수한다(프레임마다 부르지 않음): texImage2D의 GL_OUT_OF_MEMORY는 예외가 아니라 오류 플래그로만 오므로
+      // 이것을 봐야 검은 텍스처 대신 2D 폴백으로 넘어간다(1.8.4 A-11). 앞서 쌓인 오류는 횟수 제한으로 비운다.
+      for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++);
       try {
         if (isRawBgra) {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sz.w, sz.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, o.image.data);
@@ -628,6 +630,12 @@ export function createWebglBg(canvas, hooks = {}) {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.image);
         }
       } catch {
+        if (typeof o.image === 'object') failedImages.add(o.image);
+        uploadedImage = null;
+        texSize = { w: 0, h: 0 };
+        return false;
+      }
+      if (gl.getError() !== gl.NO_ERROR) {
         if (typeof o.image === 'object') failedImages.add(o.image);
         uploadedImage = null;
         texSize = { w: 0, h: 0 };

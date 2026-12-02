@@ -498,10 +498,12 @@ test('webgl_배경_풀은_셰이더_1회_예열후_세션간_재사용하고_종
   assert.equal(entry2.canvas.height, 0);
 });
 
-test('C1-03·P1-1: CPU 참조 렌더러는 webglBgRef로 분리되고 텍스처 업로드 시 동기 gl.getError() 스톨 없이 사전 검증·예외 포착으로 2D 폴백한다', () => {
+test('C1-03·A-11·P1-1: CPU 참조 렌더러는 webglBgRef로 분리되고, 업로드 때만 gl.getError()를 검사하며 버퍼 사전 검증·예외·GPU 오류 모두 2D 폴백한다', () => {
   assert.equal(/** @type {any} */ (webglBgMod).cpuReferenceRenderRgba8, undefined, 'cpuReferenceRenderRgba8는 운영 webglBg.js에서 분리되어야 한다');
 
   let getErrorCalls = 0;
+  let forceGlError = 0;
+  let failOnUpload = false;
   let throwOnUpload = false;
   let uploads = 0;
   const gl = {
@@ -529,7 +531,9 @@ test('C1-03·P1-1: CPU 참조 렌더러는 webglBgRef로 분리되고 텍스처 
     getParameter: (p) => (p === 17 ? 16384 : 0),
     getError: () => {
       getErrorCalls += 1;
-      return 0;
+      const e = forceGlError;
+      forceGlError = 0;
+      return e;
     },
     createShader: () => ({}),
     shaderSource: () => {},
@@ -554,6 +558,7 @@ test('C1-03·P1-1: CPU 참조 렌더러는 webglBgRef로 분리되고 텍스처 
     texImage2D: () => {
       uploads += 1;
       if (throwOnUpload) throw new Error('upload rejected');
+      if (failOnUpload) forceGlError = 1285;
     },
     viewport: () => {},
     useProgram: () => {},
@@ -576,11 +581,13 @@ test('C1-03·P1-1: CPU 참조 렌더러는 webglBgRef로 분리되고 텍스처 
   assert.ok(bg);
   const frame = { view: { s: 1, tx: 0, ty: 0 }, docSize: { w: 1920, h: 1080 }, dpr: 1, canvasW: 1920, canvasH: 1080 };
 
-  // 1) 업로드 프레임과 재렌더 프레임 모두 동기 gl.getError() 스톨 0회
+  // 1) 업로드 프레임만 오류를 검사하고(성공), 같은 이미지를 다시 그리는 프레임은 getError 0회
   const rawImg = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
   assert.equal(bg.render({ ...frame, image: rawImg }), true);
+  assert.ok(getErrorCalls >= 1, '업로드 때는 오류 검사(GL_OUT_OF_MEMORY는 예외가 아니라 오류 플래그로만 옴)');
+  const afterUpload = getErrorCalls;
   assert.equal(bg.render({ ...frame, image: rawImg, view: { s: 2, tx: -100, ty: -50 } }), true);
-  assert.equal(getErrorCalls, 0, 'GPU 파이프라인 동기 스톨을 유발하는 gl.getError() 호출 0회');
+  assert.equal(getErrorCalls, afterUpload, '재업로드 없는 프레임은 getError 동기 정지 없음');
 
   // 2) 버퍼 길이 미달 raw-bgra는 texImage2D 호출 전에 즉시 차단해 false(2D 폴백)
   const shortRawImg = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(64) };
@@ -596,9 +603,18 @@ test('C1-03·P1-1: CPU 참조 렌더러는 webglBgRef로 분리되고 텍스처 
   assert.equal(bg.render({ ...frame, image: rawImg2 }), false);
   assert.equal(uploads, uploadsAfterFail, '실패한 이미지는 재업로드 0');
 
-  // 4) 이후 정상 이미지는 정상 업로드·렌더
+  // 4) 업로드가 GL_OUT_OF_MEMORY 오류 플래그만 세워도 잡아 false(2D 폴백) — 같은 이미지는 다시 올리지 않는다
   throwOnUpload = false;
+  failOnUpload = true;
+  const rawImg4 = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
+  assert.equal(bg.render({ ...frame, image: rawImg4 }), false);
+  const uploadsAfterOom = uploads;
+  assert.equal(bg.render({ ...frame, image: rawImg4 }), false);
+  assert.equal(uploads, uploadsAfterOom, 'GPU 오류로 실패한 이미지는 재업로드 0');
+
+  // 5) 앞서 쌓인 다른 오류가 있어도 새 업로드 성공을 실패로 오인하지 않는다
+  failOnUpload = false;
+  forceGlError = 1282;
   const rawImg3 = { kind: 'raw-bgra', width: 1920, height: 1080, data: new Uint8Array(1920 * 1080 * 4) };
   assert.equal(bg.render({ ...frame, image: rawImg3 }), true);
-  assert.equal(getErrorCalls, 0);
 });

@@ -476,9 +476,9 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         hotkeys: Box::new(TauriHotkeys { app: app.clone() }),
         probe: probe(),
         store: Box::new(
-            ink_store::JsonFileStore::new(dir, portable)
-                .with_external_legacy_artifact(legacy_dir_existed)
-                .with_async_flush(),
+            // 비동기 병합 저장(`with_async_flush`)은 쓰기 실패를 성공으로 바꾸고 마법사 기록·업데이트 사전 백업이
+            // 디스크보다 먼저 확정되는 문제가 있어 켜지 않는다. 저장 지연은 단일 저장 워커(R1)에서 결과 통지와 함께 푼다.
+            ink_store::JsonFileStore::new(dir, portable).with_external_legacy_artifact(legacy_dir_existed),
         ),
         notifier: Box::new(TauriNotifier {
             app: app.clone(),

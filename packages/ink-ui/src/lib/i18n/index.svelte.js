@@ -93,7 +93,7 @@ export const preloadI18n = ensureLangLoaded;
 export function translate(lang, key, params, os) {
   const l = normalizeLang(lang);
   if (!loadedLangs.has(l) || (l !== 'ko' && !loadedLangs.has('ko'))) {
-    void ensureLangLoaded(l);
+    ensureLangLoaded(l).catch(() => {});
   }
   const active = CATALOGS[l];
   const fallbackKo = CATALOGS.ko;
@@ -118,11 +118,13 @@ export function setLang(lang) {
     if (typeof document !== 'undefined') document.documentElement.lang = l;
     return;
   }
-  void ensureLangLoaded(l).then(() => {
-    if (seq !== setLangSeq) return;
-    if (locale.lang !== l) locale.lang = l;
-    if (typeof document !== 'undefined') document.documentElement.lang = l;
-  });
+  ensureLangLoaded(l)
+    .then(() => {
+      if (seq !== setLangSeq) return;
+      if (locale.lang !== l) locale.lang = l;
+      if (typeof document !== 'undefined') document.documentElement.lang = l;
+    })
+    .catch(() => {});
 }
 
 /** @param {string} os */
@@ -136,7 +138,7 @@ export function syncLang(state) {
   const v = state?.settings?.['general.lang'];
   if (v) setLang(v);
   else if (!loadedLangs.has(locale.lang) || (locale.lang !== 'ko' && !loadedLangs.has('ko'))) {
-    void ensureLangLoaded(locale.lang);
+    ensureLangLoaded(locale.lang).catch(() => {});
   }
   if (state?.platform) setOs(state.platform);
   if (typeof document !== 'undefined') document.documentElement.lang = locale.lang;

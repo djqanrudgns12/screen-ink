@@ -1060,8 +1060,8 @@ fn activate_pin_window_on_main<R: Runtime>(
     place_window_phys(win, entry.rect);
     store.set_window_ready(id, true);
     if emit_activate {
-        let _ = win.emit(EVT_PIN_ACTIVATE, id);
         let target_label = label(id);
+        let _ = app.emit_to(target_label.clone(), EVT_PIN_ACTIVATE, id);
         crate::overlay::defer(app, move |app| {
             if let Some(ink) = app.try_state::<crate::Ink>() {
                 let st = ink.lock().state();

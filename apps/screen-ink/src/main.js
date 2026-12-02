@@ -74,7 +74,8 @@ async function bootstrap() {
     return;
   }
 
-  await i18nReady;
+  // 언어 파일을 못 읽어도 창은 띄운다(문구는 키로 대체되고 다음 전환 때 다시 불러온다).
+  await i18nReady.catch((err) => console.error('i18n 카탈로그 로드 실패', err));
 
   const rawStep = params.get('step');
   const parsedStep = rawStep !== null && rawStep !== '' && Number.isFinite(Number(rawStep)) ? Number(rawStep) : null;

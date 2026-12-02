@@ -509,6 +509,12 @@ fn finish_timer_open_on_main<R: Runtime>(
                 let _ = w.set_position(tauri::PhysicalPosition::new(px, py));
             }
             crate::chrome::apply_timer_chrome(&w, dark);
+            // 창을 만드는 동안 사용자가 '캡처 제외'를 바꿨을 수 있으니 빌드 전에 복사한 값 대신 지금 값을 쓴다
+            // (서비스를 못 읽으면 빌드 전 값).
+            let exclude_default = app
+                .try_state::<crate::Ink>()
+                .map(|ink| ink.lock().settings().bool("timer.excludeFromCapture"))
+                .unwrap_or(exclude_default);
             let (effective, native_wid) = apply_window_capture_exclude(&w, exclude_default);
             let show_now = store.register(TimerEntry {
                 label: label.clone(),

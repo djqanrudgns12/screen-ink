@@ -1697,7 +1697,8 @@
   /** @param {import('@screen-ink/client').CaptureInput | null} input */
   function sendCaptureInput(input) {
     if (!input || activeSession === null || typeof client.captureInput !== 'function') return;
-    client.captureInput(input);
+    // 약속을 돌려줘야 captureSync의 직렬 큐가 이전 입력 처리를 기다린다(누름·이동·놓기 순서 보장).
+    return client.captureInput(input);
   }
 
   function measureRootRect() {
