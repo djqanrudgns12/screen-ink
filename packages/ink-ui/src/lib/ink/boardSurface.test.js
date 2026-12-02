@@ -10,6 +10,7 @@ import {
   releaseDecodedBoardAssets,
   requestBoardAssets,
   requiredAssetKeysForBoard,
+  seedDecodedBoardAsset,
   selectAspectBucket,
   snapDeviceLine,
 } from './boardSurface.js';
@@ -283,5 +284,88 @@ test('A-04: 도트 칠판은 DOMMatrix·createPattern 지원 시 ellipse 반복 
     assert.ok(mainFillRect >= 1, '단일 fillRect로 도트 패턴 채움');
   } finally {
     globalThis.DOMMatrix = prevDomMatrix;
+  }
+});
+
+/** 패턴·합성 상태를 기록하는 가짜 2D 컨텍스트(칠판 그레인 시험용). */
+function grainRecorder() {
+  /** @type {any[]} */
+  const log = [];
+  /** @type {Record<string, any>} */
+  const ctx = {
+    fillStyle: '',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: 'low',
+    setTransform: (/** @type {number[]} */ ...a) => log.push(['setTransform', ...a]),
+    translate: (/** @type {number[]} */ ...a) => log.push(['translate', ...a]),
+    scale: (/** @type {number[]} */ ...a) => log.push(['scale', ...a]),
+    save() {},
+    restore() {},
+    drawImage: (/** @type {any[]} */ ...a) => log.push(['drawImage', ...a]),
+    createPattern(/** @type {any} */ img, /** @type {string} */ rep) {
+      const pat = { img, rep, setTransform: (/** @type {any} */ m) => log.push(['patternTransform', m]) };
+      log.push(['createPattern', img, rep]);
+      return pat;
+    },
+    fillRect(/** @type {number[]} */ ...a) {
+      log.push(['fillRect', ...a, { fill: ctx.fillStyle, op: ctx.globalCompositeOperation, alpha: ctx.globalAlpha }]);
+    },
+  };
+  return { ctx, log };
+}
+
+test('A-04 회귀: 4K·확대 칠판 그레인은 마스터 해상도에 미리 합성해 키우지 않고 출력 물리 px에 1:1로 덮는다', () => {
+  releaseDecodedBoardAssets();
+  const physW = 3840;
+  const physH = 2160;
+  const [masterKey, grainKey] = requiredAssetKeysForBoard('green-chalk', physW, physH);
+  const master = { width: 2560, height: 1440, tag: 'master' };
+  const grain = { width: 256, height: 256, tag: 'grain' };
+  seedDecodedBoardAsset(masterKey, /** @type {any} */ (master));
+  seedDecodedBoardAsset(grainKey, /** @type {any} */ (grain));
+  /** @type {Array<{ w: number, h: number, rec: ReturnType<typeof grainRecorder> }>} */
+  const built = [];
+  const cache = new BoardSurfaceCache({
+    createCanvas(w, h) {
+      const rec = grainRecorder();
+      built.push({ w, h, rec });
+      return { width: w, height: h, getContext: () => rec.ctx };
+    },
+  });
+  /** @param {any[]} log @param {number} cw @param {number} ch */
+  const assertOneToOneGrain = (log, cw, ch) => {
+    const grainFills = log.filter((e) => e[0] === 'fillRect' && e.at(-1).fill?.img === grain);
+    assert.equal(grainFills.length, 1, '그레인 패턴 채우기 1회');
+    const [, x, y, w, h, st] = grainFills[0];
+    assert.equal(st.op, 'soft-light');
+    assert.equal(st.alpha, 0.14);
+    assert.equal(w, cw, '출력 캔버스 전체 폭');
+    assert.equal(h, ch, '출력 캔버스 전체 높이');
+    assert.ok(Number.isFinite(x) && Number.isFinite(y));
+    assert.equal(log.filter((e) => e[0] === 'scale' || e[0] === 'patternTransform').length, 0, '패턴을 키우지 않는다(1:1)');
+    assert.ok(log.some((e) => e[0] === 'drawImage' && e[1] === master), '마스터는 원본 그대로 출력 크기로 그린다');
+  };
+  try {
+    // 1) 1배 정적 장면: 출력 해상도 캐시 1장에 1:1 그레인을 굽는다(마스터 해상도 2560×1440 버퍼 없음)
+    const main1 = grainRecorder();
+    drawBoardSurface(main1.ctx, { background: 'green-chalk', view: { s: 1, tx: 0, ty: 0 }, dpr: 2, docSize: { w: 1920, h: 1080 }, canvasW: physW, canvasH: physH, cache });
+    assert.deepEqual(
+      built.map((b) => [b.w, b.h]),
+      [[physW, physH]],
+      '캐시는 출력 해상도 1장뿐',
+    );
+    assertOneToOneGrain(built[0].rec.log, physW, physH);
+    assert.ok(main1.log.some((e) => e[0] === 'drawImage' && e[1]?.width === physW), '화면에는 구운 캐시를 그대로');
+
+    // 2) 확대 장면: 프레임마다 1:1 패턴(새 버퍼 0)
+    const main2 = grainRecorder();
+    drawBoardSurface(main2.ctx, { background: 'green-chalk', view: { s: 2, tx: -300, ty: -200 }, dpr: 2, docSize: { w: 1920, h: 1080 }, canvasW: physW, canvasH: physH, cache });
+    assert.equal(built.length, 1, '확대 경로는 새 캐시 버퍼를 만들지 않는다');
+    assertOneToOneGrain(main2.log, physW, physH);
+  } finally {
+    cache.dispose();
+    releaseDecodedBoardAssets();
   }
 });

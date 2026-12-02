@@ -1751,6 +1751,43 @@ test('pointerUp_appendLast_false는_떼는_지점을_획에_더하지_않는다'
   assert.ok(xs.length > 0 && Math.max(...xs) < 400, '떼는 지점(900)까지 선을 잇지 않는다');
 });
 
+test('회귀: 고른 것에 모자이크가 섞이면 0-복사 이동을 끄고 원래 겹침 순서대로 미리보기한다', () => {
+  const e = engine();
+  // 모자이크(아래) → 그 위를 지나는 획(위)
+  e.push({ type: 'add', page: e.doc.activePage, item: withBBox({ id: e.nextId(), kind: 'mosaic', x: 80, y: 80, w: 220, h: 120, blockSize: 10 }) });
+  drag(e, line(100, 100, 260, 140, 8));
+  const [mosaicIt, strokeIt] = e.items;
+  assert.equal(mosaicIt.kind, 'mosaic');
+  assert.equal(strokeIt.kind, 'stroke');
+
+  key(e, 'KeyS');
+  e.selection = [mosaicIt.id, strokeIt.id];
+  e.pointerDown({ x: 150, y: 110, t: 0, button: 0 });
+  e.pointerMove({ x: 210, y: 165, t: 16 });
+  assert.equal(e.gesture?.kind, 'move');
+
+  const pv = /** @type {any} */ (e.getPreview({ zeroCopyMove: true }));
+  assert.equal(pv.movedItems.length, 0, '모자이크가 섞이면 0-복사 항목으로 나누지 않는다');
+  assert.equal(pv.moveOffset, null);
+  assert.deepEqual(
+    pv.items.map((/** @type {any} */ it) => it.kind),
+    ['mosaic', 'stroke'],
+    '문서 순서(모자이크 아래, 획 위) 그대로',
+  );
+  assert.equal(pv.items[0].x, mosaicIt.x + 60);
+  assert.equal(pv.items[0].y, mosaicIt.y + 55);
+  e.pointerUp({ x: 210, y: 165, t: 32, button: 0 });
+
+  // 모자이크가 없는 선택은 계속 0-복사
+  e.selection = [strokeIt.id];
+  e.pointerDown({ x: 210, y: 165, t: 40, button: 0 });
+  e.pointerMove({ x: 230, y: 175, t: 56 });
+  const pv2 = /** @type {any} */ (e.getPreview({ zeroCopyMove: true }));
+  assert.equal(pv2.movedItems.length, 1);
+  assert.equal(pv2.items.length, 0);
+  e.pointerUp({ x: 230, y: 175, t: 64, button: 0 });
+});
+
 test('A-06·A-07: zeroCopyMove 미리보기·selectionBox 0-복사 및 pointerMoveBatch 배치 말단 1회 hover', () => {
   const e = engine();
   drag(e, line(100, 100, 260, 140, 8));

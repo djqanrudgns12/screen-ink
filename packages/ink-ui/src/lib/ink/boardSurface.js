@@ -305,6 +305,15 @@ export function prewarmBoardAssets(background, opts = {}) {
   for (const k of keys) void loadSingleAsset(k);
 }
 
+/**
+ * 시험용: 이미 디코딩된 에셋을 캐시에 직접 넣는다(Node에는 Image·webp 로더가 없다).
+ * @param {string} key  `requiredAssetKeysForBoard`가 돌려주는 키
+ * @param {CanvasImageSource} asset
+ */
+export function seedDecodedBoardAsset(key, asset) {
+  rememberDecodedAsset(key, asset);
+}
+
 /** 테스트·정리용: 디코딩된 ImageBitmap을 모두 해제한다. */
 export function releaseDecodedBoardAssets() {
   bgLoadSeq++;
@@ -726,7 +735,7 @@ function paintNineSliceFrame(ctx, atlasImg, docSize, view, dprX, dprY, slicePx =
  * @param {number} canvasW
  * @param {number} canvasH
  */
-function paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, canvasW, canvasH, cache = null, bucket = 'standard') {
+function paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, canvasW, canvasH) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
@@ -749,36 +758,12 @@ function paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, d
     const sy = (mh - sh) / 2;
     const needGrain = Boolean(grainImg && (scale > 1.05 || view.s > 1.05));
 
-    if (needGrain && cache && typeof ctx.createPattern === 'function') {
-      const gmKey = `${tpl.id}|${bucket}|grain-master|${mw}x${mh}`;
-      const grainMaster = cache.getOrBuild(gmKey, mw, mh, (gctx) => {
-        gctx.setTransform(1, 0, 0, 1, 0, 0);
-        gctx.globalAlpha = 1;
-        gctx.globalCompositeOperation = 'source-over';
-        gctx.drawImage(masterImg, 0, 0, mw, mh);
-        const pat = gctx.createPattern?.(grainImg, 'repeat');
-        if (pat) {
-          gctx.save();
-          gctx.globalCompositeOperation = 'soft-light';
-          gctx.globalAlpha = 0.14;
-          gctx.fillStyle = pat;
-          gctx.fillRect(0, 0, mw, mh);
-          gctx.restore();
-        }
-      });
-      if (grainMaster) {
-        ctx.imageSmoothingEnabled = true;
-        if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(grainMaster, sx, sy, sw, sh, dstX, dstY, dstW, dstH);
-        return;
-      }
-    }
-
     ctx.imageSmoothingEnabled = true;
     if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(masterImg, sx, sy, sw, sh, dstX, dstY, dstW, dstH);
 
-    // 캐시 없는 폴백 경로: WeakMap 패턴 캐시 사용
+    // 4K/5K 업스케일·확대 시 그레인은 출력 물리 px에 1:1로 덮는다(마스터 해상도에 미리 합성해 키우면 굵고 흐려진다).
+    // 1배 정적 장면은 호출부가 이 결과를 출력 해상도 캐시에 구워 두고, 확대 장면만 프레임마다 패턴을 칠한다.
     if (needGrain && typeof ctx.createPattern === 'function') {
       let cachedPat = grainPatternCache.get(ctx);
       if (!cachedPat || cachedPat.img !== grainImg) {
@@ -877,7 +862,7 @@ export function drawBoardSurface(ctx, o) {
   if (isIdentity && cache && masterImg) {
     const fullKey = `${id}|${bucket}|${w}x${h}|${dprX.toFixed(2)}x${dprY.toFixed(2)}|${grainImg ? 1 : 0}`;
     const cached = cache.getOrBuild(fullKey, w, h, (cctx) => {
-      paintAspectMaster(cctx, tpl, masterImg, grainImg, docSize, { s: 1, tx: 0, ty: 0 }, dprX, dprY, w, h, cache, bucket);
+      paintAspectMaster(cctx, tpl, masterImg, grainImg, docSize, { s: 1, tx: 0, ty: 0 }, dprX, dprY, w, h);
     });
     if (cached) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -885,5 +870,5 @@ export function drawBoardSurface(ctx, o) {
       return;
     }
   }
-  paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, w, h, cache, bucket);
+  paintAspectMaster(ctx, tpl, masterImg, grainImg, docSize, view, dprX, dprY, w, h);
 }

@@ -732,3 +732,319 @@ test('N-06: exportDrawDocumentRgba는 frame+raw-bgra 내보내기에서 4K 전�
   assert.ok(smallRgba && smallRgba.length === w * h * 4);
   assert.ok(allocSizes.every(([cw, ch]) => cw < 400 && ch < 400), `소형 dirty 캔버스만 사용: ${JSON.stringify(allocSizes)}`);
 });
+
+// ─────────────── 실제 픽셀 버퍼로 보는 회귀 시험 ───────────────
+
+/** '#RRGGBB' → [r, g, b, 255]. 다른 형식은 null(칠하지 않음). @param {unknown} c */
+function parseHex(c) {
+  if (typeof c !== 'string') return null;
+  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255, 255];
+}
+
+/**
+ * 진짜 RGBA 버퍼를 가진 최소 캔버스. clearRect·fillRect·putImageData·getImageData·drawImage(최근접 표본)는 픽셀을 바꾸고,
+ * 경로 stroke()는 지나간 꼭짓점 픽셀만 칠한다. 변환은 이동·배율만(회전 없음). 크기를 바꾸면 브라우저처럼 비워진다.
+ */
+class PixelCanvas {
+  /** @param {number} [w] @param {number} [h] */
+  constructor(w = 0, h = 0) {
+    this._w = Math.max(0, Math.floor(w));
+    this._h = Math.max(0, Math.floor(h));
+    this.data = new Uint8ClampedArray(this._w * this._h * 4);
+    /** @type {any} */
+    this._ctx = null;
+  }
+  get width() {
+    return this._w;
+  }
+  set width(v) {
+    this._w = Math.max(0, Math.floor(v));
+    this._clear();
+  }
+  get height() {
+    return this._h;
+  }
+  set height(v) {
+    this._h = Math.max(0, Math.floor(v));
+    this._clear();
+  }
+  _clear() {
+    this.data = new Uint8ClampedArray(this._w * this._h * 4);
+    this._ctx?._reset();
+  }
+  getContext() {
+    if (!this._ctx) this._ctx = pixelCtx(this);
+    return this._ctx;
+  }
+}
+
+/** @param {PixelCanvas} cv */
+function pixelCtx(cv) {
+  let m = [1, 0, 0, 1, 0, 0];
+  /** @type {number[][]} */
+  const stack = [];
+  /** @type {Array<[number, number]>} */
+  let path = [];
+  /** @returns {[number, number]} */
+  const dev = (/** @type {number} */ x, /** @type {number} */ y) => [m[0] * x + m[4], m[3] * y + m[5]];
+  const put = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number[]} */ c, alpha = 1) => {
+    if (x < 0 || y < 0 || x >= cv.width || y >= cv.height) return;
+    const i = (y * cv.width + x) * 4;
+    const d = cv.data;
+    const a = (c[3] / 255) * alpha;
+    for (let k = 0; k < 3; k++) d[i + k] = Math.round(c[k] * a + d[i + k] * (1 - a));
+    d[i + 3] = Math.round(255 * (a + (d[i + 3] / 255) * (1 - a)));
+  };
+  /** 장치 사각형 순회. @param {number} x @param {number} y @param {number} w @param {number} h @param {(px: number, py: number) => void} fn */
+  const each = (x, y, w, h, fn) => {
+    const [ax, ay] = dev(x, y);
+    const [bx, by] = dev(x + w, y + h);
+    const x0 = Math.max(0, Math.round(Math.min(ax, bx)));
+    const x1 = Math.min(cv.width, Math.round(Math.max(ax, bx)));
+    const y0 = Math.max(0, Math.round(Math.min(ay, by)));
+    const y1 = Math.min(cv.height, Math.round(Math.max(ay, by)));
+    for (let py = y0; py < y1; py++) for (let px = x0; px < x1; px++) fn(px, py);
+  };
+  /** @type {Record<string, any>} */
+  const t = {
+    canvas: cv,
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    fillStyle: '#000000',
+    strokeStyle: '#000000',
+    lineWidth: 1,
+    imageSmoothingEnabled: true,
+    font: '10px sans-serif',
+    _reset() {
+      m = [1, 0, 0, 1, 0, 0];
+      stack.length = 0;
+      path = [];
+    },
+    setTransform(/** @type {number[]} */ ...a) {
+      m = a.slice(0, 6);
+    },
+    translate(/** @type {number} */ x, /** @type {number} */ y) {
+      m[4] += m[0] * x;
+      m[5] += m[3] * y;
+    },
+    scale(/** @type {number} */ x, /** @type {number} */ y) {
+      m[0] *= x;
+      m[3] *= y;
+    },
+    save() {
+      stack.push(m.slice());
+    },
+    restore() {
+      const s = stack.pop();
+      if (s) m = s;
+    },
+    beginPath() {
+      path = [];
+    },
+    moveTo(/** @type {number} */ x, /** @type {number} */ y) {
+      path.push(dev(x, y));
+    },
+    lineTo(/** @type {number} */ x, /** @type {number} */ y) {
+      path.push(dev(x, y));
+    },
+    quadraticCurveTo(/** @type {number} */ _cx, /** @type {number} */ _cy, /** @type {number} */ x, /** @type {number} */ y) {
+      path.push(dev(x, y));
+    },
+    stroke() {
+      const c = parseHex(t.strokeStyle);
+      if (c) for (const [x, y] of path) put(Math.floor(x), Math.floor(y), c, t.globalAlpha);
+    },
+    clearRect(/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ w, /** @type {number} */ h) {
+      each(x, y, w, h, (px, py) => cv.data.fill(0, (py * cv.width + px) * 4, (py * cv.width + px) * 4 + 4));
+    },
+    fillRect(/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ w, /** @type {number} */ h) {
+      const c = parseHex(t.fillStyle);
+      if (c) each(x, y, w, h, (px, py) => put(px, py, c, t.globalAlpha));
+    },
+    createImageData(/** @type {number} */ w, /** @type {number} */ h) {
+      return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+    },
+    putImageData(/** @type {any} */ img, /** @type {number} */ dx, /** @type {number} */ dy) {
+      for (let r = 0; r < img.height; r++) {
+        for (let c = 0; c < img.width; c++) {
+          const x = dx + c;
+          const y = dy + r;
+          if (x < 0 || y < 0 || x >= cv.width || y >= cv.height) continue;
+          const s = (r * img.width + c) * 4;
+          cv.data.set(img.data.subarray(s, s + 4), (y * cv.width + x) * 4);
+        }
+      }
+    },
+    getImageData(/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ w, /** @type {number} */ h) {
+      const out = new Uint8ClampedArray(w * h * 4);
+      for (let r = 0; r < h; r++) {
+        for (let c = 0; c < w; c++) {
+          const sx = x + c;
+          const sy = y + r;
+          if (sx < 0 || sy < 0 || sx >= cv.width || sy >= cv.height) continue;
+          const s = (sy * cv.width + sx) * 4;
+          out.set(cv.data.subarray(s, s + 4), (r * w + c) * 4);
+        }
+      }
+      return { width: w, height: h, data: out };
+    },
+    drawImage(/** @type {any} */ src, /** @type {number[]} */ ...a) {
+      const srcW = src.width;
+      const srcH = src.height;
+      const sdata = src.data.slice(); // 자기 자신을 그려도 원본을 먼저 떠 둔다
+      let [sx, sy, sw, sh] = [0, 0, srcW, srcH];
+      let dx;
+      let dy;
+      let dw;
+      let dh;
+      if (a.length === 2) [dx, dy, dw, dh] = [a[0], a[1], srcW, srcH];
+      else if (a.length === 4) [dx, dy, dw, dh] = a;
+      else [sx, sy, sw, sh, dx, dy, dw, dh] = a;
+      const [X0, Y0] = dev(dx, dy);
+      const [X1, Y1] = dev(dx + dw, dy + dh);
+      each(dx, dy, dw, dh, (px, py) => {
+        const u = Math.floor(sx + ((px + 0.5 - X0) / (X1 - X0)) * sw);
+        const v = Math.floor(sy + ((py + 0.5 - Y0) / (Y1 - Y0)) * sh);
+        if (u < 0 || v < 0 || u >= srcW || v >= srcH) return;
+        const i = (v * srcW + u) * 4;
+        put(px, py, [sdata[i], sdata[i + 1], sdata[i + 2], sdata[i + 3]], t.globalAlpha);
+      });
+    },
+    measureText(/** @type {string} */ s) {
+      return { width: String(s).length * 10 };
+    },
+  };
+  return new Proxy(t, {
+    get(target, k) {
+      return k in target ? target[/** @type {string} */ (k)] : () => {};
+    },
+  });
+}
+
+/**
+ * 한 색으로 채운 BGRA 원시 프레임.
+ * @param {number} w @param {number} h @param {[number, number, number]} rgb
+ */
+async function uniformRawFrame(w, h, [r, g, b]) {
+  const { createRawBgraImage } = await import('../../../../ink-client/src/drawFrame.js');
+  const bgra = new Uint8Array(w * h * 4);
+  for (let i = 0; i < bgra.length; i += 4) {
+    bgra[i] = b;
+    bgra[i + 1] = g;
+    bgra[i + 2] = r;
+    bgra[i + 3] = 255;
+  }
+  return createRawBgraImage(bgra, w, h);
+}
+
+/** 이 시험 동안만 OffscreenCanvas를 PixelCanvas로(원시 프레임 영역 변환의 기본 팩토리). @param {() => Promise<void> | void} fn */
+async function withPixelOffscreen(fn) {
+  const g = /** @type {any} */ (globalThis);
+  const prev = g.OffscreenCanvas;
+  g.OffscreenCanvas = PixelCanvas;
+  try {
+    await fn();
+  } finally {
+    if (prev === undefined) delete g.OffscreenCanvas;
+    else g.OffscreenCanvas = prev;
+  }
+}
+
+test('회귀: 판서 Ctrl+C·Ctrl+S 작은 패치 경로는 배경 픽셀을 지우지 않고 그 위에 항목을 그린다', async () => {
+  const { exportDrawDocumentRgba } = await import('./canvasRender.js');
+  const w = 200;
+  const h = 150;
+  const bg = [150, 100, 50, 255];
+  const raw = await uniformRawFrame(w, h, [150, 100, 50]);
+  const doc = {
+    ...createInkDocument({ docSize: { w, h } }),
+    physSize: { w, h },
+  };
+  doc.pages[0].items = [
+    withBBox({ id: 'm1', kind: 'mosaic', x: 20, y: 20, w: 16, h: 16, blockSize: 8 }),
+    stroke({
+      id: 's1',
+      points: [
+        { x: 100, y: 70, p: 0.5, t: 0 },
+        { x: 110, y: 74, p: 0.5, t: 8 },
+        { x: 120, y: 80, p: 0.5, t: 16 },
+      ],
+    }),
+  ];
+  /** @type {Array<[number, number]>} */
+  const allocs = [];
+  await withPixelOffscreen(() => {
+    const rgba = exportDrawDocumentRgba(/** @type {any} */ (doc), {
+      image: raw,
+      createCanvas: (cw, ch) => {
+        allocs.push([cw, ch]);
+        return new PixelCanvas(cw, ch);
+      },
+    });
+    assert.ok(rgba && rgba.length === w * h * 4);
+    const px = (/** @type {number} */ x, /** @type {number} */ y) => Array.from(rgba.subarray((y * w + x) * 4, (y * w + x) * 4 + 4));
+    assert.ok(allocs.some(([cw, ch]) => cw > 1 && cw < w && ch < h), `작은 패치 경로를 탔어야 한다: ${JSON.stringify(allocs)}`);
+    // 패치 안이지만 항목이 없는 곳: 배경 그대로(수정 전에는 renderItems가 지워 [0, 0, 0, 0] 사각 구멍)
+    assert.deepEqual(px(60, 50), bg);
+    assert.deepEqual(px(18, 18), bg);
+    // 패치 밖: 배경
+    assert.deepEqual(px(5, 140), bg);
+    // 모자이크 칸: 바탕을 떠서 다시 깐다(한 색 바탕이므로 같은 색)
+    assert.deepEqual(px(25, 25), bg);
+    // 획은 배경 위에
+    assert.deepEqual(px(100, 70), parseHex(resolveInkColor('R', 'frame', { tool: 'pen' })));
+  });
+});
+
+test('회귀: 모자이크 raw 경로는 같은 캔버스를 돌려주는 재사용 팩토리를 받아도 영역 픽셀을 지우지 않는다', async () => {
+  const raw = await uniformRawFrame(64, 48, [200, 80, 40]);
+  await withPixelOffscreen(() => {
+    // AnnotateLayer·DrawCanvas의 createMosaicScratch와 같은 모양: 늘 같은 캔버스, 크기가 다를 때만 바꿈(=비워짐)
+    const scratch = new PixelCanvas(1, 1);
+    const sameCanvas = (/** @type {number} */ cw, /** @type {number} */ ch) => {
+      if (scratch.width !== cw) scratch.width = cw;
+      if (scratch.height !== ch) scratch.height = ch;
+      return scratch;
+    };
+    const out = new PixelCanvas(64, 48);
+    const ctx = out.getContext();
+    drawItem(ctx, withBBox({ id: 'm', kind: 'mosaic', x: 8, y: 8, w: 32, h: 24, blockSize: 8 }), {
+      background: 'frame',
+      image: raw,
+      imageScale: 1,
+      createCanvas: sameCanvas,
+    });
+    const px = (/** @type {number} */ x, /** @type {number} */ y) => Array.from(out.data.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 4));
+    assert.deepEqual(px(20, 20), [200, 80, 40, 255], '모자이크 칸이 원본 색으로 보여야 한다(수정 전: 투명)');
+    assert.deepEqual(px(38, 30), [200, 80, 40, 255]);
+    assert.deepEqual(px(2, 2), [0, 0, 0, 0], '모자이크 밖은 그대로');
+  });
+});
+
+test('회귀: 판서 내보내기 작은 패치는 지금 글꼴로 글자 폭을 다시 재 범위를 잡는다(글꼴 폴백·늦은 로드)', async () => {
+  const { exportDrawDocumentRgba } = await import('./canvasRender.js');
+  const w = 400;
+  const h = 300;
+  const raw = await uniformRawFrame(w, h, [10, 20, 30]);
+  const doc = { ...createInkDocument({ docSize: { w, h } }), physSize: { w, h } };
+  // item.w(30)는 입력 때 잰 값 — 지금 글꼴(측정기: 글자당 10px)로는 100px
+  doc.pages[0].items = [withBBox({ id: 't1', kind: 'text', color: 'B', fontFamily: 'Missing Font', fontSize: 20, x: 100, y: 100, w: 30, h: 26, text: 'WWWWWWWWWW' })];
+  /** @type {Array<[number, number]>} */
+  const allocs = [];
+  await withPixelOffscreen(() => {
+    exportDrawDocumentRgba(/** @type {any} */ (doc), {
+      image: raw,
+      createCanvas: (cw, ch) => {
+        allocs.push([cw, ch]);
+        return new PixelCanvas(cw, ch);
+      },
+    });
+  });
+  const patch = allocs.find(([cw, ch]) => cw > 1 && ch > 1);
+  assert.ok(patch, JSON.stringify(allocs));
+  // 패치 왼쪽 = 100 - 12 - 4 = 84 → 오른쪽 끝(200 + 여백)까지 덮으려면 폭 ≥ 116(수정 전: 62)
+  assert.ok(patch[0] >= 116 && patch[0] < w, `글자 끝까지 덮는 패치 폭: ${patch[0]}`);
+});

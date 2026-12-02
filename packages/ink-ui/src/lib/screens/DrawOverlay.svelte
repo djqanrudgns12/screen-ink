@@ -626,8 +626,9 @@
     const unsubscribe = engine.subscribe(() => {
       syncMinimap();
       resetIdleTimer();
+      // 손(팬) 모드도 섬을 갱신한다(도구·배율 표시) — 팬 이동마다 같은 패치는 sameDrawIslandPatch가 걸러 IPC 0
       const gk = engine.gesture?.kind;
-      if (gk !== 'draw' && gk !== 'erase' && gk !== 'move' && gk !== 'resize' && gk !== 'marquee' && engine.tool !== 'pan') {
+      if (gk !== 'draw' && gk !== 'erase' && gk !== 'move' && gk !== 'resize' && gk !== 'marquee') {
         pushIsland();
       }
     });
