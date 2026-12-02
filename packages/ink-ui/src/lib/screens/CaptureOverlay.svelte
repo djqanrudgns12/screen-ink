@@ -65,6 +65,8 @@
   } from '../models/fontPicker.js';
   import { computeTopIslandRect, rectsOverlap } from '../models/popoverPlacement.js';
   import { TEXT_SIZE_MUL, createInkEngine, itemCount } from '../ink/inkEngine.js';
+  import { normalizeEventTimestamp } from '../ink/coords.js';
+  import { createWheelReader } from '../ink/zoomMotion.js';
   import { evidenceBoxes } from '../models/evidence.js';
   import { gripCursor } from '../models/selectionGrip.js';
   import { createCaptureSyncController, visualSignatureOf } from '../models/captureSync.js';
@@ -163,7 +165,10 @@
 
   /** @type {'hex' | 'rgb'} */
   let colorFormat = $state('hex');
-  const wheelAccum = createWheelAccumulator({ notchPx: 36, idleResetMs: 180 });
+  // 마우스 휠 칸 판정은 판서와 같은 zoomMotion(맥 천천히 한 칸도 한 칸), 트랙패드 감도는 예전 그대로.
+  // 플랫폼은 상태를 받은 뒤 정해지므로 읽을 때마다 묻는다
+  const wheelAccum = createWheelAccumulator({ platform: () => platform, notchPx: 36, idleResetMs: 180 });
+  const annotWheelReader = createWheelReader(() => platform);
   /** @type {{ x: number, y: number } | null} */
   let cursorCss = $state.raw(null);
   /** @type {{ x: number, y: number } | null} */
@@ -1102,8 +1107,7 @@
    * @param {WheelEvent} e
    */
   function annotWheelStep(e) {
-    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewportH || 800 : 1;
-    const r = wheelStep(annotWheel, e.deltaY * k);
+    const r = wheelStep(annotWheel, annotWheelReader.read(e, normalizeEventTimestamp(e.timeStamp)), e.deltaY);
     annotWheel = r.acc;
     if (!r.dir) return;
     const key = annotTool ?? 'pen';

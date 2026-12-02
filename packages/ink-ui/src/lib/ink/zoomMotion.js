@@ -94,10 +94,11 @@ export function wheelNotches(e, platform, hint = {}) {
 
 /**
  * 사건 시각을 기억하는 휠 읽개: 맥 줄 단위 휠 칸 뒤 `MAC_LINE_TICK_STICKY_MS` 안의 같은 방향 사건은 휠 칸으로 읽는다.
- * 시각(`t`, ms)이 없으면 `wheelNotches`와 같다.
- * @param {'windows' | 'macos'} platform
+ * 시각(`t`, ms)이 없으면 `wheelNotches`와 같다. 판서·캡처 범위·캡처 주석 휠이 모두 이것으로 칸을 판정한다.
+ * @param {'windows' | 'macos' | (() => 'windows' | 'macos')} platform  고정값, 또는 화면이 나중에 플랫폼을 알게 되면 읽을 때마다 묻는 함수
  */
 export function createWheelReader(platform) {
+  const platformOf = typeof platform === 'function' ? platform : () => platform;
   let tickAt = Number.NEGATIVE_INFINITY;
   let tickSign = 0;
   return {
@@ -106,6 +107,7 @@ export function createWheelReader(platform) {
      * @param {number} [t]
      */
     read(e, t) {
+      const platform = platformOf() === 'macos' ? 'macos' : 'windows';
       const timed = typeof t === 'number' && Number.isFinite(t);
       const recent = platform === 'macos' && timed && t >= tickAt && t - tickAt <= MAC_LINE_TICK_STICKY_MS;
       const w = wheelNotches(e, platform, { recentLineTickSign: recent ? tickSign : 0 });
