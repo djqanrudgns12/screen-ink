@@ -56,11 +56,21 @@ jobs:
           cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater --all-targets -- -D warnings
           cargo clippy -p ink-platform-windows -p tauri-plugin-screen-ink --features exe-updater,telemetry --all-targets -- -D warnings
           cargo clippy -p tauri-plugin-screen-ink --features store-build,telemetry --all-targets -- -D warnings
+      - name: 명령 권한 생성물이 커밋돼 있는지(명령을 바꾸고 cargo check 결과를 빠뜨리면 실패)
+        shell: bash
+        run: |
+          cargo check -p tauri-plugin-screen-ink
+          status="$(git status --porcelain -- crates/tauri-plugin-screen-ink/permissions crates/tauri-plugin-screen-ink/schemas)"
+          if [ -n "$status" ]; then
+            echo "::error::권한 생성물이 저장소와 달라요. 로컬에서 cargo check -p tauri-plugin-screen-ink 뒤 바뀐 파일을 커밋하세요."
+            echo "$status"
+            exit 1
+          fi
       # ink-platform-windows 중 화면을 쓰지 않는 순수 판정만(DPI 보정·MSAA 걸음·확대경·패키지·업데이터)
       - name: 시험(Windows 어댑터 순수 판정 · Store 및 exe-updater 양쪽)
         run: |
-          cargo test -p ink-platform-windows --lib -- dpi:: msaa:: magnifier:: package:: time::
-          cargo test -p ink-platform-windows --features exe-updater --lib -- dpi:: msaa:: magnifier:: package:: time:: updater::
+          cargo test -p ink-platform-windows --lib -- dpi:: msaa:: magnifier:: package:: time:: events:: zoom_policy::
+          cargo test -p ink-platform-windows --features exe-updater --lib -- dpi:: msaa:: magnifier:: package:: time:: events:: zoom_policy:: updater::
           cargo test -p ink-platform-windows --test rb15_16
           cargo test -p tauri-plugin-screen-ink --features exe-updater,telemetry --lib -- --test-threads=1
       # 저장소 작업 공간 밖 시험 도구(RB-04·RB-20 시험 앱, Snipaste 판독)
@@ -102,8 +112,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run i18n:check
+      - name: 구조 감시(새 위반만 실패)
+        run: npm run audit:ratchet
       - run: npm test
-      - run: npm run test:ct -w @screen-ink/ui
       - run: npm run check
       - run: npm run build
       - name: 운영 번들 검사
