@@ -235,6 +235,25 @@ export function fitRect(points) {
 }
 
 /**
+ * 긴 자유곡선을 끝점 보존 균일 간격으로 축소한다.
+ * @param {ReadonlyArray<InkPoint>} points
+ * @param {number} maxCount
+ * @returns {ReadonlyArray<InkPoint>}
+ */
+function downsamplePoints(points, maxCount) {
+  const n = points.length;
+  if (n <= maxCount || maxCount < 2) return points;
+  /** @type {InkPoint[]} */
+  const out = new Array(maxCount);
+  const step = (n - 1) / (maxCount - 1);
+  for (let i = 0; i < maxCount - 1; i++) {
+    out[i] = points[Math.round(i * step)];
+  }
+  out[maxCount - 1] = points[n - 1];
+  return out;
+}
+
+/**
  * 0.5초 멈춤 도형 판정 — 직선 → 타원·원 → 사각형 순서로 첫 통과 도형.
  * @param {ReadonlyArray<InkPoint>} points
  * @param {{ straighten?: boolean }} [opts]
@@ -242,7 +261,8 @@ export function fitRect(points) {
  */
 export function fitShape(points, opts = {}) {
   if (points.length < 2 || pathLength(points) < HOLD_MIN_PATH) return null;
-  return fitLine(points, opts) ?? fitEllipse(points) ?? fitRect(points);
+  const sample = points.length > 512 ? downsamplePoints(points, 256) : points;
+  return fitLine(sample, opts) ?? fitEllipse(sample) ?? fitRect(sample);
 }
 
 /**

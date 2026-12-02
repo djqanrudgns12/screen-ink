@@ -32,7 +32,7 @@ function recorder() {
     lineCap: t.lineCap,
     font: t.font,
   });
-  for (const m of ['setTransform', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'ellipse', 'setLineDash', 'drawImage', 'save', 'restore']) {
+  for (const m of ['setTransform', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'ellipse', 'setLineDash', 'drawImage', 'save', 'restore', 'rect', 'clip']) {
     t[m] = (/** @type {any[]} */ ...a) => log.push([m, ...a]);
   }
   for (const m of ['stroke', 'fill']) t[m] = () => log.push([m, snap()]);
@@ -520,4 +520,215 @@ test('drawBackground transparentWhenLoading=true는 로딩 중 투명 유지, bg
   });
   assert.equal(failedRec.calls('fillRect').length, 1);
   assert.equal(failedRec.calls('clearRect').length, 0);
+});
+
+test('A-06: renderActive는 movedItems + moveOffset을 ctx.translate로 복제 없이 그린다', () => {
+  const rec = recorder();
+  rec.ctx.translate = (/** @type {number} */ dx, /** @type {number} */ dy) => rec.log.push(['translate', dx, dy]);
+  const s = stroke({ id: 'mv1' });
+  const dirty = renderActive(
+    rec.ctx,
+    {
+      items: [],
+      movedItems: [s],
+      moveOffset: { dx: 42, dy: 25 },
+      selectionBox: { x: 52, y: 35, w: 20, h: 2 },
+    },
+    BASE,
+    null,
+  );
+  assert.ok(dirty, 'dirty rect 반환');
+  assert.deepEqual(rec.calls('translate'), [['translate', 42, 25]]);
+  assert.equal(rec.calls('stroke').length, 1);
+});
+
+test('A-03: renderItemsDirty는 dirty 패딩 클립 영역 내 겹치는 항목만 원래 z-order로 재그린다', async () => {
+  const mod = await import('./canvasRender.js');
+  assert.equal(typeof mod.renderItemsDirty, 'function', 'renderItemsDirty 함수가 있어야 한다');
+
+  const rec = recorder();
+  const sFar = stroke({ id: 'far', color: 'B', points: [{ x: 800, y: 800, p: 0.5, t: 0 }, { x: 900, y: 800, p: 0.5, t: 8 }] });
+  const m1 = stroke({ id: 'm1', tool: 'marker', color: 'Y', opacity: 0.38, width: 16, points: [{ x: 10, y: 10, p: 0.5, t: 0 }, { x: 80, y: 40, p: 0.5, t: 8 }] });
+  const sMid = stroke({ id: 'mid', color: 'R', points: [{ x: 30, y: 20, p: 0.5, t: 0 }, { x: 60, y: 20, p: 0.5, t: 8 }] });
+  const m2 = stroke({ id: 'm2', tool: 'marker', color: 'G', opacity: 0.38, width: 16, points: [{ x: 20, y: 30, p: 0.5, t: 0 }, { x: 90, y: 10, p: 0.5, t: 8 }] });
+
+  const drawn = mod.renderItemsDirty(
+    rec.ctx,
+    [sFar, m1, sMid, m2],
+    sMid.bbox,
+    { view: { s: 1, tx: 0, ty: 0 }, dpr: 1, canvasW: 1000, canvasH: 1000, background: 'frame', hidden: new Set(['mid']) },
+  );
+  assert.equal(drawn, 2, 'far와 hidden(mid)은 건너뛰고 겹치는 m1, m2만 그림');
+  assert.equal(rec.calls('clip').length, 1);
+  assert.equal(rec.calls('rect').length, 1);
+  const clipRect = rec.calls('rect')[0].slice(1);
+  assert.ok(clipRect[0] <= sMid.bbox.x - 4 && clipRect[1] <= sMid.bbox.y - 4, 'dirty 패딩 적용');
+  const strokeColors = rec.calls('stroke').map((c) => c[1].strokeStyle);
+  assert.deepEqual(strokeColors, [INK_COLORS.Y, INK_COLORS.G], '원래 z-order(m1 -> m2) 유지');
+});
+
+test('A-03: renderActiveIncremental은 불투명 펜만 상수 stroke()로 증분 렌더링하고 비대상 시 폴백한다', async () => {
+  const mod = await import('./canvasRender.js');
+  assert.equal(typeof mod.renderActiveIncremental, 'function', 'renderActiveIncremental 함수가 있어야 한다');
+
+  const rec = recorder();
+  const pts = [];
+  let state = null;
+  let prevDirty = null;
+  /** @type {number[]} */
+  const strokesPerStep = [];
+
+  for (let i = 0; i < 60; i++) {
+    pts.push({ x: 10 + i * 3, y: 20 + Math.sin(i * 0.3) * 10, p: 0.5, t: i * 8 });
+    const item = withBBox({
+      id: 'preview',
+      gestureSeq: 1,
+      kind: 'stroke',
+      tool: 'pen',
+      color: 'K',
+      width: 4,
+      opacity: 1,
+      dashed: false,
+      points: pts,
+    });
+    const before = rec.calls('stroke').length;
+    const res = mod.renderActiveIncremental(
+      rec.ctx,
+      { items: [item] },
+      { view: { s: 1, tx: 0, ty: 0 }, dpr: 1, canvasW: 400, canvasH: 300, background: 'frame' },
+      prevDirty,
+      state,
+    );
+    prevDirty = res.dirty;
+    state = res.incState;
+    strokesPerStep.push(rec.calls('stroke').length - before);
+  }
+  assert.ok(strokesPerStep[10] <= 2 && strokesPerStep[50] <= 2 && strokesPerStep[59] <= 2, `M과 무관한 상수 stroke(): ${strokesPerStep.slice(-5)}`);
+  assert.ok(state !== null);
+
+  // 형광펜/점선은 증분 상태 리셋(incState = null)
+  const markerRes = mod.renderActiveIncremental(
+    rec.ctx,
+    {
+      items: [withBBox({ id: 'preview', gestureSeq: 2, kind: 'stroke', tool: 'marker', color: 'Y', width: 12, opacity: 0.38, dashed: false, points: pts })],
+    },
+    { view: { s: 1, tx: 0, ty: 0 }, dpr: 1, canvasW: 400, canvasH: 300, background: 'frame' },
+    prevDirty,
+    state,
+  );
+  assert.equal(markerRes.incState, null);
+});
+
+test('A-10: drawMosaic은 raw-bgra 이미지에서 전체 toCanvasSource 대신 toRegionCanvas만 사용한다', () => {
+  let fullCalled = 0;
+  let regionCalled = 0;
+  const regionSub = recorder();
+  const regCanvas = { width: 42, height: 22, getContext: () => regionSub.ctx };
+  const rawImg = {
+    kind: 'raw-bgra',
+    width: 1920,
+    height: 1080,
+    toCanvasSource() {
+      fullCalled++;
+      throw new Error('should not decode full 4K canvas for mosaic');
+    },
+    toRegionCanvas(sx, sy, sw, sh) {
+      regionCalled++;
+      return { canvas: regCanvas, x: Math.floor(sx), y: Math.floor(sy), w: Math.ceil(sw), h: Math.ceil(sh) };
+    },
+  };
+  const smallRec = recorder();
+  const outRec = recorder();
+  drawItem(
+    outRec.ctx,
+    withBBox({ id: 'm-raw', kind: 'mosaic', x: 100, y: 200, w: 40, h: 20, blockSize: 10 }),
+    {
+      background: 'frame',
+      image: /** @type {any} */ (rawImg),
+      imageScale: 1,
+      imageOriginX: 0,
+      imageOriginY: 0,
+      createCanvas: () => ({ getContext: () => smallRec.ctx }),
+    },
+  );
+  assert.equal(fullCalled, 0);
+  assert.equal(regionCalled, 1);
+  assert.equal(smallRec.calls('drawImage').length, 1);
+  assert.equal(smallRec.calls('drawImage')[0][1], regCanvas);
+  assert.equal(outRec.calls('drawImage').length, 1);
+});
+
+test('N-06: exportDrawDocumentRgba는 frame+raw-bgra 내보내기에서 4K 전체 캔버스 getImageData 없이 RGBA 버퍼를 생성한다', async () => {
+  const mod = await import('./canvasRender.js');
+  assert.equal(typeof mod.exportDrawDocumentRgba, 'function');
+
+  const w = 1000;
+  const h = 600;
+  const bgra = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    bgra[i] = 50; // B
+    bgra[i + 1] = 100; // G
+    bgra[i + 2] = 150; // R
+    bgra[i + 3] = 0;
+  }
+  const { createRawBgraImage } = await import('../../../../ink-client/src/drawFrame.js');
+  const rawImg = createRawBgraImage(bgra, w, h);
+
+  /** @type {Array<[number, number]>} */
+  const allocSizes = [];
+  const createCanvas = (/** @type {number} */ cw, /** @type {number} */ ch) => {
+    allocSizes.push([cw, ch]);
+    const sub = recorder();
+    sub.ctx.getImageData = (_x, _y, gw, gh) => ({ data: new Uint8ClampedArray(gw * gh * 4), width: gw, height: gh });
+    return { width: cw, height: ch, getContext: () => sub.ctx };
+  };
+
+  // 1) 빈 문서: 캔버스 0개 할당, 배경 RGB 직접 스왑
+  const emptyDoc = {
+    schemaVersion: 1,
+    id: 'e1',
+    mode: /** @type {const} */ ('draw'),
+    monitorId: 0,
+    layoutFingerprint: '',
+    docSize: { w, h },
+    physSize: { w, h },
+    scale: 1,
+    frameId: null,
+    background: /** @type {const} */ ('frame'),
+    pages: [{ id: 'p0', background: /** @type {const} */ ('frame'), items: [] }],
+    activePage: 0,
+    view: { s: 1, tx: 0, ty: 0 },
+  };
+  const emptyRgba = mod.exportDrawDocumentRgba(emptyDoc, { image: /** @type {any} */ (rawImg), createCanvas });
+  assert.equal(allocSizes.length, 0);
+  assert.deepEqual(Array.from(emptyRgba?.slice(0, 4) ?? []), [150, 100, 50, 255]);
+
+  // 2) 작은 획 1건: 전체 1000×600이 아닌 dirty bbox 캔버스만 할당
+  const smallDoc = {
+    ...emptyDoc,
+    pages: [
+      {
+        id: 'p0',
+        background: /** @type {const} */ ('frame'),
+        items: [
+          withBBox({
+            id: 's1',
+            kind: 'stroke',
+            tool: 'pen',
+            color: 'R',
+            width: 4,
+            opacity: 1,
+            dashed: false,
+            points: [
+              { x: 100, y: 100, p: 0.5, t: 0 },
+              { x: 160, y: 140, p: 0.5, t: 10 },
+            ],
+          }),
+        ],
+      },
+    ],
+  };
+  const smallRgba = mod.exportDrawDocumentRgba(smallDoc, { image: /** @type {any} */ (rawImg), createCanvas });
+  assert.ok(smallRgba && smallRgba.length === w * h * 4);
+  assert.ok(allocSizes.every(([cw, ch]) => cw < 400 && ch < 400), `소형 dirty 캔버스만 사용: ${JSON.stringify(allocSizes)}`);
 });

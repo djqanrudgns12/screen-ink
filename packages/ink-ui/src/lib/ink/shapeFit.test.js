@@ -130,3 +130,22 @@ test('수정키_드래그_화살표_맞춤과_사각형_원본', () => {
   const rect = shapeFromDrag('rect', { x: 10, y: 10 }, { x: 50, y: 12 });
   assert.equal(rect.snapped, null, '사각형은 맞춤 없음');
 });
+
+test('A-10: fitShape는 512점 초과 장문 획을 끝점 보존 256점으로 다운샘플해 직선·타원을 판정한다', () => {
+  const longLine = Array.from({ length: 2000 }, (_, i) => ({
+    x: 100 + (i / 1999) * 400,
+    y: 200 + Math.sin(i * 0.2) * 0.5,
+  }));
+  const lineRes = fitShape(longLine, { straighten: true });
+  assert.equal(lineRes?.shape, 'line');
+  assert.equal(lineRes?.x1, 100);
+  assert.equal(lineRes?.x2, 500);
+
+  const longCircle = Array.from({ length: 1500 }, (_, i) => {
+    const a = (i / 1499) * Math.PI * 2;
+    return { x: 300 + 80 * Math.cos(a), y: 300 + 80 * Math.sin(a) };
+  });
+  const circleRes = fitShape(longCircle);
+  assert.equal(circleRes?.shape, 'ellipse');
+  assert.equal(circleRes?.circle, true);
+});

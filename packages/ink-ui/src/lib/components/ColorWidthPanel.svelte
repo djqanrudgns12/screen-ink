@@ -237,7 +237,9 @@
 
   /** @param {PointerEvent} e */
   function handleTrackDown(e) {
-    if (e.button !== 0 || activePointerId !== null) return;
+    if (e.button !== 0) return;
+    // 다른 id의 primary 포인터(펜·터치는 누를 때마다 새 id)면 남은 포인터는 pointerup을 놓친 것으로 보고 새로 시작
+    if (activePointerId !== null && (e.pointerId === activePointerId || !e.isPrimary)) return;
     e.stopPropagation();
     e.preventDefault();
     activePointerId = e.pointerId;

@@ -25,12 +25,14 @@ import {
   shouldBlockCapturePointer,
   syncAnnotToolFromView,
   wheelStep,
+  ANNOT_WHEEL_STEP,
   computeContentBakedRect,
   computeLiveClipInset,
 } from './captureAnnotate.js';
 import { createInkEngine, itemCount } from '../ink/inkEngine.js';
 import { buildDrawKeymap } from '../ink/drawKeys.js';
 import { withBBox } from '../ink/hitTest.js';
+import { createWheelReader } from '../ink/zoomMotion.js';
 
 const MON150 = { id: 1, bounds: { x: 1920, y: 0, w: 2880, h: 1800 }, scale: 1.5 };
 const MON100 = { id: 0, bounds: { x: 0, y: 0, w: 1920, h: 1080 }, scale: 1 };
@@ -120,15 +122,29 @@ test('모자이크 항목·칸 크기(4~48)·물리 px 바꾸기', () => {
   assert.deepEqual(exportTransform(anchor, { x: 2250, y: 330, w: 1, h: 1 }, 1.5), [1.5, 0, 0, 1.5, -30, -30]);
 });
 
-test('휠 누적: 40 px마다 한 단계(맥 휠 한 칸), 방향이 바뀌면 처음부터', () => {
-  assert.equal(wheelStep(0, -40).dir, 1, '맥 휠 한 칸 = 한 단계');
-  let r = wheelStep(0, -30);
-  assert.equal(r.dir, 0);
-  r = wheelStep(r.acc, -30);
-  assert.equal(r.dir, 1, '위로 = 키우기');
-  assert.equal(r.acc, 0);
-  r = wheelStep(-40, 60);
-  assert.equal(r.dir, -1, '반대 방향 60 = 한 단계 아래');
+test('주석 크기 휠: 마우스 휠 칸은 사건마다 한 단계, 트랙패드는 예전처럼 40 px을 모아 한 단계, 방향이 바뀌면 처음부터', () => {
+  assert.equal(ANNOT_WHEEL_STEP, 40, '트랙패드 감도는 예전 그대로');
+  const mac = createWheelReader('macos');
+  /** @param {ReturnType<typeof createWheelReader>} rd @param {number} acc @param {any} ev @param {number} [t] */
+  const step = (rd, acc, ev, t) => wheelStep(acc, rd.read(ev, t), ev.deltaY);
+  assert.deepEqual(step(mac, 0, { deltaY: -4.000244140625 }, 1000), { acc: 0, dir: 1 }, '맥 마우스 휠 천천히 한 칸(4.000244 px) = 한 단계(예전 40 px 누적은 열 칸)');
+  assert.equal(step(mac, 0, { deltaY: 4.000244140625 }, 2000).dir, -1, '아래로 = 줄이기');
+  assert.equal(step(mac, 0, { deltaY: -4.000244140625 * 30 }, 3000).dir, 1, '빠른 칸도 사건 하나에 한 단계');
+  // 트랙패드: 40 px 누적(예전과 같음)
+  let r = step(mac, 0, { deltaY: -30 }, 5000);
+  assert.deepEqual(r, { acc: -30, dir: 0 });
+  r = step(mac, r.acc, { deltaY: -10 }, 5016);
+  assert.deepEqual(r, { acc: 0, dir: 1 }, '30 + 10 = 40 px = 한 단계, 위로 = 키우기');
+  r = step(mac, -30, { deltaY: 40 }, 5032);
+  assert.equal(r.dir, -1, '반대 방향 40 px = 한 단계 아래(모은 것은 버림)');
+  // Windows: 휠 한 칸(100 px)·줄 단위 = 한 단계, 정밀 터치패드는 40 px 누적
+  const win = createWheelReader('windows');
+  assert.equal(step(win, 0, { deltaY: -100 }).dir, 1);
+  assert.equal(step(win, 0, { deltaY: 3, deltaMode: 1 }).dir, -1);
+  r = step(win, 0, { deltaY: -25 });
+  assert.deepEqual(r, { acc: -25, dir: 0 });
+  assert.equal(step(win, r.acc, { deltaY: -15 }).dir, 1, '25 + 15 = 40 px');
+  assert.deepEqual(wheelStep(5, null, 0), { acc: 5, dir: 0 });
 });
 
 test('주석 층: 물리 px 변환으로 그리고 모자이크는 자리를 비운 뒤 목록으로', () => {
@@ -494,5 +510,68 @@ test('캡처 내보내기에서도 배지·외곽선·정렬 텍스트 스타일
   assert.equal(fills[0][2], 50, '가운데 정렬 기준 x = 10 + 80 / 2');
   assert.equal(fills[1][1], '윤곽');
   assert.equal(fills[1][2], 90, '오른쪽 정렬 기준 x = 10 + 80');
+});
+
+test('N-06: exportAnnotation은 대형 캡처의 작은 주석에서 4K 전체 대신 dirty 캔버스만 사용해 동일 RGBA를 반환한다', () => {
+  const strokeItem = withBBox({
+    id: 's-small',
+    kind: 'stroke',
+    tool: 'pen',
+    color: 'R',
+    width: 4,
+    opacity: 1,
+    dashed: false,
+    points: [
+      { x: 100, y: 120, p: 0.5, t: 0 },
+      { x: 180, y: 160, p: 0.5, t: 10 },
+    ],
+  });
+
+  /** @type {Array<[number, number]>} */
+  const allocSizes = [];
+  const fullW = 1000;
+  const fullH = 800;
+  const createCanvas = (/** @type {number} */ w, /** @type {number} */ h) => {
+    allocSizes.push([w, h]);
+    const r = recorder();
+    // getImageData는 비어 있지 않은 마커 바이트로 채워 행 복사 정확성 검증
+    r.ctx.getImageData = (_x, _y, gw, gh) => {
+      const data = new Uint8ClampedArray(gw * gh * 4);
+      for (let row = 0; row < gh; row++) {
+        for (let col = 0; col < gw; col++) {
+          const i = (row * gw + col) * 4;
+          data[i] = 200;
+          data[i + 3] = 255;
+        }
+      }
+      return { data, width: gw, height: gh };
+    };
+    return { width: w, height: h, getContext: () => r.ctx };
+  };
+
+  // 비모자이크 항목 없음 -> createCanvas 0회
+  const mosaicOnly = exportAnnotation(
+    [withBBox({ id: 'm-only', kind: 'mosaic', x: 10, y: 10, w: 30, h: 30, blockSize: 10 })],
+    { anchor: { x: 0, y: 0 }, rect: { x: 0, y: 0, w: fullW, h: fullH }, scale: 1, createCanvas },
+  );
+  assert.equal(allocSizes.length, 0);
+  assert.equal(mosaicOnly.rgba, null);
+  assert.equal(mosaicOnly.mosaics.length, 1);
+
+  // 작은 주석 1건 -> 1000×800이 아닌 훨씬 작은 dirty 캔버스 할당 + 출력 크기는 1000×800×4 유지
+  const out = exportAnnotation([strokeItem], {
+    anchor: { x: 0, y: 0 },
+    rect: { x: 0, y: 0, w: fullW, h: fullH },
+    scale: 1,
+    createCanvas,
+  });
+  assert.equal(allocSizes.length, 1);
+  assert.ok(allocSizes[0][0] < 400 && allocSizes[0][1] < 400, `소형 dirty 캔버스 할당 기대, 실제=${allocSizes[0]}`);
+  assert.equal(out.w, fullW);
+  assert.equal(out.h, fullH);
+  assert.equal(out.rgba?.length, fullW * fullH * 4);
+  // 범위 밖 (0, 0)은 투명, dirty 영역 중심 (140, 140)은 불투명 복사됨
+  assert.equal(out.rgba[3], 0);
+  assert.equal(out.rgba[(140 * fullW + 140) * 4 + 3], 255);
 });
 

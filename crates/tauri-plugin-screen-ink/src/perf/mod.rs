@@ -210,6 +210,5 @@ mod tests {
         let formatted = format_location(loc);
         assert!(formatted.starts_with("crates/tauri-plugin-screen-ink/src/perf/mod.rs:"), "{formatted}");
         assert!(!formatted.contains("/Users/"));
-        assert!(!formatted.contains("bodyking"));
     }
 }

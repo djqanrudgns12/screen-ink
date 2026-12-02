@@ -264,6 +264,7 @@ impl<R: Runtime> TauriClipboard<R> {
 
 impl<R: Runtime> Clipboard for TauriClipboard<R> {
     fn set_image(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image");
         let png = encode_png(w, h, bgra).ok();
         #[cfg(windows)]
         {
@@ -281,6 +282,7 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
     }
 
     fn set_image_preserving_alpha(&mut self, w: u32, h: u32, bgra: &[u8]) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_image_preserving_alpha");
         let png = encode_png_with(w, h, bgra, png::Compression::Fast, true).ok();
         #[cfg(windows)]
         {
@@ -298,6 +300,7 @@ impl<R: Runtime> Clipboard for TauriClipboard<R> {
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), String> {
+        ink_app::lock_guard::assert_no_ink_lock("TauriClipboard::set_text");
         #[cfg(windows)]
         {
             ink_platform_windows::clipboard::set_text(self.owner(), text)
@@ -413,7 +416,11 @@ fn write_unique_checked(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Resu
         let path = dir.join(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
-                std::io::Write::write_all(&mut f, bytes).map_err(SaveError::WriteFailed)?;
+                if let Err(e) = std::io::Write::write_all(&mut f, bytes) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(SaveError::WriteFailed(e));
+                }
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -667,25 +674,72 @@ impl Clock for SystemClock {
 }
 
 /// (마지막 번호, 번호 → (폭, 높이, BGRA))
-type Thumbs = (u64, HashMap<u64, (u32, u32, Vec<u8>)>);
+type Thumbs = (u64, HashMap<u64, (u32, u32, Arc<Vec<u8>>)>);
 
-/// 결과 섬 썸네일(`ink://thumb/<id>`) — 마지막 몇 개만.
+struct RecentThumbEntry {
+    w: u32,
+    h: u32,
+    bgra: Arc<Vec<u8>>,
+    bmp: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct ThumbStoreInner {
+    thumbs: Thumbs,
+    recent: HashMap<u64, RecentThumbEntry>,
+}
+
+/// 결과 섬 썸네일(`ink://thumb/<id>`) 및 최근 캡처 썸네일(`ink://recent/<id>`) 독립 저장소.
+/// `Ink::lock()` 밖에서 썸네일 축소·BMP 인코딩을 지연 수행해 전역 잠금 보유를 없앤다(`B-05`).
 #[derive(Default, Clone)]
-pub struct ThumbStore(Arc<Mutex<Thumbs>>);
+pub struct ThumbStore(Arc<Mutex<ThumbStoreInner>>);
 
 impl ThumbStore {
     pub fn put(&self, w: u32, h: u32, bgra: Vec<u8>) -> u64 {
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 += 1;
-        let id = g.0;
-        g.1.retain(|k, _| *k + 4 > id);
-        g.1.insert(id, (w, h, bgra));
+        g.thumbs.0 += 1;
+        let id = g.thumbs.0;
+        g.thumbs.1.retain(|k, _| *k + 4 > id);
+        g.thumbs.1.insert(id, (w, h, Arc::new(bgra)));
         id
     }
 
     pub fn bmp(&self, id: u64) -> Option<Vec<u8>> {
-        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.1.get(&id).map(|(w, h, px)| ink_domain::bmp::encode(*w, *h, px))
+        let (w, h, px) = {
+            let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let (w, h, px) = g.thumbs.1.get(&id)?;
+            (*w, *h, Arc::clone(px))
+        };
+        Some(ink_domain::bmp::encode(w, h, &px))
+    }
+
+    pub fn put_recent(&self, id: u64, w: u32, h: u32, bgra: Arc<Vec<u8>>) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.recent.insert(id, RecentThumbEntry { w, h, bgra, bmp: None });
+    }
+
+    pub fn retain_recent(&self, ids: &[u64]) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.recent.retain(|id, _| ids.contains(id));
+    }
+
+    pub fn recent_bmp(&self, id: u64) -> Option<Vec<u8>> {
+        let (w, h, bgra) = {
+            let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = g.recent.get(&id)?;
+            if let Some(ref bmp) = entry.bmp {
+                return Some(bmp.clone());
+            }
+            (entry.w, entry.h, Arc::clone(&entry.bgra))
+        };
+        // 락을 푼 상태에서 썸네일 축소·BMP 인코딩을 실행한다.
+        let (tw, th, px) = ink_domain::image::thumbnail(w, h, &bgra, 96, 96);
+        let encoded = ink_domain::bmp::encode(tw, th, &px);
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.recent.get_mut(&id) {
+            entry.bmp = Some(encoded.clone());
+        }
+        Some(encoded)
     }
 }
 
@@ -703,7 +757,8 @@ pub struct ClipboardWorker {
 
 impl ClipboardWorker {
     pub fn new<R: Runtime>(app: AppHandle<R>) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<ClipboardTask>(4);
+        // 쓰기 작업 하나가 4K 이미지(약 33 MB)를 들고 있어 대기열 크기로 메모리를 묶는다
+        let (tx, rx) = mpsc::sync_channel::<ClipboardTask>(8);
         let deliver_app = app.clone();
         let deliver: Arc<dyn Fn(PinReadTicket, ClipboardPinRead) + Send + Sync> = Arc::new(move |ticket, result| {
             let h = deliver_app.clone();
@@ -817,16 +872,12 @@ impl ClipboardWorker {
 
     pub fn writer(&self) -> impl Fn(ink_app::capture::ClipboardJob) -> Result<(), ink_app::capture::ClipboardJob> + Send + 'static {
         let tx = self.tx.clone();
-        // 대기열이 차 있으면 실패로 돌려보내지 않고 한 칸이 빌 때까지 기다린다(연속 복사도 마지막까지 성공).
-        move |job| match tx.try_send(ClipboardTask::Write(job)) {
-            Ok(()) => Ok(()),
-            Err(mpsc::TrySendError::Full(task)) => tx.send(task).map_err(|mpsc::SendError(task)| match task {
-                ClipboardTask::Write(job) => job,
-                _ => unreachable!(),
-            }),
-            Err(mpsc::TrySendError::Disconnected(ClipboardTask::Write(job))) => Err(job),
-            Err(mpsc::TrySendError::Disconnected(_)) => unreachable!(),
-        }
+        // 메인 스레드(Ink 잠금 보유)에서 불린다 — 절대 막혀 기다리지 않는다. 작업자가 창 핸들 조회로
+        // 메인을 기다릴 수 있어(Windows hwnd), 여기서 기다리면 서로를 기다리는 교착이 된다. 가득 차면 그 복사만 실패로 안내한다.
+        move |job| tx.try_send(ClipboardTask::Write(job)).map_err(|e| match e {
+            mpsc::TrySendError::Full(ClipboardTask::Write(job)) | mpsc::TrySendError::Disconnected(ClipboardTask::Write(job)) => job,
+            _ => unreachable!(),
+        })
     }
 
     pub fn enqueue(&self, ticket: PinReadTicket) {
@@ -845,12 +896,8 @@ impl ClipboardWorker {
         {
             log::warn!("failed to spawn clipboard watchdog thread");
         }
-        let sent = match self.tx.try_send(ClipboardTask::Read(ticket, done.clone())) {
-            Err(mpsc::TrySendError::Full(task)) => self.tx.send(task).map_err(|_| "disconnected"),
-            Err(mpsc::TrySendError::Disconnected(_)) => Err("disconnected"),
-            Ok(()) => Ok(()),
-        };
-        if let Err(e) = sent {
+        // 메인 스레드에서 불릴 수 있으므로 막혀 기다리지 않는다(위 writer와 같은 이유)
+        if let Err(e) = self.tx.try_send(ClipboardTask::Read(ticket, done.clone())) {
             log::warn!("clipboard worker channel closed: {e}");
             if !done.swap(true, Ordering::AcqRel) {
                 (self.deliver)(ticket, ClipboardPinRead::Error("clipboard worker stopped".into()));
@@ -1167,5 +1214,22 @@ mod tests {
         assert!(stats.exists);
         assert_eq!(stats.image_count, 4);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn b05_recent_썸네일은_독립_저장소에서_지연_인코딩_캐시되고_만료_시_해제된다() {
+        let store = ThumbStore::default();
+        let bgra = Arc::new(vec![120u8; 200 * 100 * 4]);
+        store.put_recent(1, 200, 100, Arc::clone(&bgra));
+        store.put_recent(2, 200, 100, Arc::clone(&bgra));
+
+        let bmp1 = store.recent_bmp(1).expect("id 1 bmp");
+        assert!(bmp1.starts_with(b"BM"));
+        // 두 번째 요청은 캐시에서 동일 바이트를 돌려준다.
+        assert_eq!(store.recent_bmp(1).as_deref(), Some(bmp1.as_slice()));
+
+        store.retain_recent(&[2]);
+        assert!(store.recent_bmp(1).is_none());
+        assert!(store.recent_bmp(2).is_some());
     }
 }

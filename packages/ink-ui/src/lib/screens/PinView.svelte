@@ -25,6 +25,10 @@
   import { syncLang, t } from '../i18n/index.svelte.js';
 
   const pinTelemetryThrottle = createKeyThrottle(10_000);
+  /** 끌기를 놓은 직후 이 시간 안의 더블클릭은 끌기 놓기가 첫 클릭으로 잡힌 것이라 닫지 않는다(ms). */
+  const DRAG_DBLCLICK_GUARD_MS = 500;
+  /** 첫 축소본을 기다리다 이 시간이 지나도 안 오면 원본을 그린다(ms). */
+  const DISPLAY_FALLBACK_MS = 2500;
 
   /**
    * 클립보드 붙이기 / 화면 고정 창(이미지 · 색상 카드 · 텍스트 카드 · 8방향 리사이즈 · 외부 서식 팝업 연동).
@@ -50,6 +54,8 @@
   let pendingStyle = null;
   let displayUrl = $state('');
   let activeImageRev = 0;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let displayFallbackTimer;
 
   // 8방향 리사이즈 상태
   let resizing = $state(false);
@@ -68,6 +74,14 @@
   let runs = $state.raw(/** @type {Array<Record<string, any>>} */ ([]));
   let resizeStepSeq = 0;
   let resizeSessionSeq = 0;
+  // 크기 조절 단계는 한 번에 하나만 보낸다(응답 전 프레임은 최신 Shift 상태 하나로 합쳐 응답 뒤 이어 보냄)
+  let resizeStepBusy = false;
+  /** @type {boolean | null} */
+  let resizeStepQueued = null;
+  // 그림 휠 확대·축소도 한 번에 하나만(트랙패드 연속 휠이 IPC·창 배치·축소 작업을 쌓지 않게)
+  let zoomBusy = false;
+  /** @type {{ dy: number, fx: number, fy: number } | null} */
+  let zoomQueued = null;
 
   /** @param {Array<Record<string, any>>} list */
   function cloneRuns(list) {
@@ -99,6 +113,9 @@
   let copiedTimer;
   /** @type {{ x: number, y: number } | null} */
   let down = null;
+  // 앱이 창을 커서에 맞춰 옮기는 중(`pin_action('drag')` ~ `dragEnd`)
+  let dragging = false;
+  let dragEndedAt = 0;
 
   let isMac = $derived(platform === 'macos');
   let themeId = $derived(normalizePinTheme(info?.themeId));
@@ -426,11 +443,20 @@
           activeImageRev = rev;
           const nextUrl = String(ev.url ?? '');
           if (!nextUrl) return;
+          clearTimeout(displayFallbackTimer);
+          // 이미 그리는 주소(원본)면 다시 불러오지 않는다 — 큰 원본 BMP를 휠 한 칸마다 다시 받아 풀던 렉 제거
+          if (nextUrl === displayUrl) return;
           if (typeof Image !== 'undefined') {
             const pre = new Image();
             pre.onload = () => {
               if (alive && activeImageRev === rev) {
                 displayUrl = nextUrl;
+              }
+            };
+            pre.onerror = () => {
+              // 축소본을 못 받았고 아직 아무것도 안 그렸으면 원본이라도 그린다
+              if (alive && activeImageRev === rev && !displayUrl && info?.kind === 'image') {
+                displayUrl = info.url ?? '';
               }
             };
             pre.src = nextUrl;
@@ -480,7 +506,18 @@
         pendingStyle = null;
         info = initial;
         if (initial.kind === 'image' && activeImageRev <= 0) {
-          displayUrl = initial.url ?? '';
+          if (initial.displayPending) {
+            // 큰 그림: 앱이 창 크기 축소본을 만드는 중 — 거대한 원본을 먼저 불러오지 않고 `pinImageReady`를 기다린다
+            clearTimeout(displayFallbackTimer);
+            displayFallbackTimer = setTimeout(() => {
+              if (alive && !displayUrl && info?.kind === 'image') {
+                displayUrl = info.url ?? '';
+              }
+            }, DISPLAY_FALLBACK_MS);
+          } else {
+            displayUrl = initial.url ?? '';
+            activeImageRev = Math.max(activeImageRev, Number(initial.displayRev ?? 0));
+          }
         }
         textReady = initial.kind !== 'text' || !initial.awaitFit;
       }).catch(() => {});
@@ -490,6 +527,7 @@
         unsub?.();
         clearTimeout(tipTimer);
         clearTimeout(copiedTimer);
+        clearTimeout(displayFallbackTimer);
       };
     });
   });
@@ -621,6 +659,25 @@
 
   async function stepPinResize(shiftFree) {
     if (!resizing || !info) return;
+    if (resizeStepBusy) {
+      resizeStepQueued = Boolean(shiftFree);
+      return;
+    }
+    resizeStepBusy = true;
+    try {
+      await runPinResizeStep(shiftFree);
+    } finally {
+      resizeStepBusy = false;
+    }
+    const queued = resizeStepQueued;
+    resizeStepQueued = null;
+    if (queued !== null && resizing) {
+      await stepPinResize(queued);
+    }
+  }
+
+  async function runPinResizeStep(shiftFree) {
+    if (!resizing || !info) return;
     const seq = ++resizeStepSeq;
     const res = await client.pinResizeStep?.(pinId, shiftFree)?.catch(() => null);
     if (!res || !resizing || seq !== resizeStepSeq) return;
@@ -660,6 +717,7 @@
     const wasTextCorner = info?.kind === 'text' && isCornerDir(resizeDir);
     const prevFont = Number(cardStyle.fontSize) || 13;
     resizing = false;
+    resizeStepQueued = null;
     resizeDir = '';
     resizeHudText = '';
     resizeSnapped100 = false;
@@ -695,12 +753,32 @@
     if (!down) return;
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_START_PX) {
       down = null;
+      dragging = true;
+      // 앱이 창을 커서에 맞춰 옮기는 동안 놓기(pointerup)를 이 요소가 확실히 받도록 붙잡는다
+      try {
+        e.currentTarget?.setPointerCapture?.(e.pointerId);
+      } catch {
+        // 붙잡기 실패: 앱이 주 단추 상태로 끌기 끝을 판정한다
+      }
       client.pinAction(pinId, 'drag').catch(() => {});
     }
   }
 
   function onPointerUp() {
     down = null;
+    if (!dragging) return;
+    dragging = false;
+    dragEndedAt = Date.now();
+    client.pinAction(pinId, 'dragEnd').catch(() => {});
+  }
+
+  /** 끌기 손잡이(그림·색상 본체, 노트 머리, studio 막대) 더블클릭 = 닫기. 끌기를 놓은 직후의 더블클릭은 무시한다. */
+  function onDragSurfaceDblClick(e) {
+    if (dragging || Date.now() - dragEndedAt < DRAG_DBLCLICK_GUARD_MS) {
+      e?.stopPropagation();
+      return;
+    }
+    closePin(e);
   }
 
   function onContextMenu(e) {
@@ -740,13 +818,34 @@
     if (!dy) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const { fx, fy } = anchorOf(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
-    const next = await client.pinZoom(pinId, dy, fx, fy);
-    if (typeof next === 'number') {
-      info = { ...info, zoom: next };
-      flash(`${next}%`);
-      if (pinTelemetryThrottle.shouldTrack('zoom')) {
-        trackUi(client, 'pin_action', { action: 'zoom' });
+    if (zoomBusy) {
+      // 앞 단계 응답 전의 휠은 마지막 방향·자리 하나로 합친다
+      zoomQueued = { dy, fx, fy };
+      return;
+    }
+    await runImageZoom(dy, fx, fy);
+  }
+
+  async function runImageZoom(dy, fx, fy) {
+    zoomBusy = true;
+    try {
+      const next = await client.pinZoom(pinId, dy, fx, fy);
+      if (typeof next === 'number' && info) {
+        info = { ...info, zoom: next };
+        flash(`${next}%`);
+        if (pinTelemetryThrottle.shouldTrack('zoom')) {
+          trackUi(client, 'pin_action', { action: 'zoom' });
+        }
       }
+    } catch {
+      // 확대 실패는 다음 휠에서 다시 시도
+    } finally {
+      zoomBusy = false;
+    }
+    const queued = zoomQueued;
+    zoomQueued = null;
+    if (queued && info && info.kind !== 'text') {
+      await runImageZoom(queued.dy, queued.fx, queued.fy);
     }
   }
 
@@ -791,6 +890,8 @@
       client.pinAction(pinId, 'close').catch(() => {});
     } else if (e.code === 'KeyC') {
       e.preventDefault();
+      // 키를 누르고 있을 때의 자동 반복은 복사를 다시 보내지 않는다(큰 이미지 복사 대기열 폭주 방지)
+      if (e.repeat) return;
       if (info.kind === 'text') {
         const curSel = textBodyEl ? resolveDomSelectionOffsets(textBodyEl) : null;
         const activeText = curSel && !curSel.collapsed
@@ -920,7 +1021,9 @@
     onpointerdown={onPointerDown}
     onpointermove={onPointerMove}
     onpointerup={onPointerUp}
-    ondblclick={closePin}
+    onpointercancel={onPointerUp}
+    onlostpointercapture={onPointerUp}
+    ondblclick={onDragSurfaceDblClick}
   >
     <span class="ink-pin-studio-dots" aria-hidden="true">
       <span class="ink-pin-studio-dot ink-pin-studio-dot-pin"></span>
@@ -1001,7 +1104,9 @@
       onpointerdown={onPointerDown}
       onpointermove={onPointerMove}
       onpointerup={onPointerUp}
-      ondblclick={closePin}
+      onpointercancel={onPointerUp}
+      onlostpointercapture={onPointerUp}
+      ondblclick={onDragSurfaceDblClick}
     >
       <span class="ink-pin-head-left">
         <span class="ink-pin-accent-dot"></span>
@@ -1042,7 +1147,9 @@
     onpointerdown={info.kind === 'text' ? undefined : onPointerDown}
     onpointermove={info.kind === 'text' ? () => { if (!hover) hover = true; } : onPointerMove}
     onpointerup={info.kind === 'text' ? undefined : onPointerUp}
-    ondblclick={info.kind === 'text' ? undefined : () => client.pinAction(pinId, 'close').catch(() => {})}
+    onpointercancel={info.kind === 'text' ? undefined : onPointerUp}
+    onlostpointercapture={info.kind === 'text' ? undefined : onPointerUp}
+    ondblclick={info.kind === 'text' ? undefined : onDragSurfaceDblClick}
     oncontextmenu={onContextMenu}
     onwheel={onWheel}
   >

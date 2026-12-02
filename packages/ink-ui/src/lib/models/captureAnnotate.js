@@ -118,7 +118,7 @@ export function shouldBlockCapturePointer(annotTool, view) {
 }
 /** 이보다 작게 끈 모자이크·도형은 만들지 않는다(CSS px). */
 export const MIN_DRAG_PX = 2;
-/** 휠 한 단계로 볼 누적 deltaY(px) — 엔진 WHEEL_STEP_DELTA와 같게(맥 휠 한 칸 = 40 px). */
+/** 트랙패드·고해상도 휠(연속 스크롤)에서 크기 한 단계로 볼 누적 deltaY(px) — 예전 감도 그대로. */
 export const ANNOT_WHEEL_STEP = 40;
 
 /**
@@ -217,12 +217,19 @@ export function clampMosaicBlock(n) {
 }
 
 /**
- * 휠 누적: 한 단계(50 px)가 차면 방향(위 = +1)을 돌려주고 비운다. 방향이 바뀌면 처음부터.
- * @param {number} acc
- * @param {number} deltaY  px로 맞춘 값
- * @returns {{ acc: number, dir: -1 | 0 | 1 }}
+ * Ctrl(맥 Cmd)+휠 도구 크기 한 단계 판정. 마우스 휠 칸인지는 판서와 같은 판정(`zoomMotion.createWheelReader`)이라
+ * 맥 마우스 휠을 천천히 한 칸(4.000244 px)만 굴려도 한 단계다(예전 40 px 누적은 열 칸을 굴려야 했다).
+ * 마우스 휠 칸(줄·쪽 단위 포함)은 사건마다 한 단계, 트랙패드·고해상도 휠은 예전처럼 deltaY `ANNOT_WHEEL_STEP`(40 px)을 모아 한 단계.
+ * 사건 하나에 한 단계까지, 방향이 바뀌면 처음부터.
+ * @param {number} acc  모은 deltaY(px, 트랙패드)
+ * @param {{ notches: number, discrete: boolean } | null} w  휠 칸 판정(음수 = 위로 굴림)
+ * @param {number} deltaY  이 사건의 deltaY(px) — 트랙패드일 때만 쓴다(연속 판정은 늘 픽셀 단위 사건)
+ * @returns {{ acc: number, dir: -1 | 0 | 1 }}  dir: 위 = +1(키우기)
  */
-export function wheelStep(acc, deltaY) {
+export function wheelStep(acc, w, deltaY) {
+  if (!w || !Number.isFinite(w.notches) || w.notches === 0) return { acc, dir: 0 };
+  if (w.discrete) return { acc: 0, dir: w.notches < 0 ? 1 : -1 };
+  if (!Number.isFinite(deltaY) || deltaY === 0) return { acc, dir: 0 };
   let a = acc !== 0 && Math.sign(acc) !== Math.sign(deltaY) ? 0 : acc;
   a += deltaY;
   if (Math.abs(a) < ANNOT_WHEEL_STEP) return { acc: a, dir: 0 };
@@ -480,6 +487,7 @@ export function renderAnnotationLayer(ctx, items, o) {
 
 /**
  * 결과로 보낼 주석: 모자이크 목록 + (획·도형·글자가 있으면) 투명 RGBA 층.
+ * 대형 캡처에서 주석이 일부 영역에만 있으면 dirty bbox 소형 캔버스만 렌더링해 4K 동기 `getImageData`를 피한다.
  * @param {ReadonlyArray<import('../ink/inkEngine.js').Item>} items
  * @param {{ anchor: Point, rect: PhysRect, scale: number, clipRect?: PhysRect | null, defaultFontFamily?: string, createCanvas: (w: number, h: number) => any }} o
  * @returns {{ w: number, h: number, rgba: Uint8ClampedArray | null, mosaics: MosaicRect[] }}
@@ -491,17 +499,91 @@ export function exportAnnotation(items, o) {
   if (clip && (clip.cx1 <= clip.cx0 || clip.cy1 <= clip.cy0)) {
     return { w: 0, h: 0, rgba: null, mosaics: [] };
   }
-  const hasPaint = items.some((it) => it.kind !== 'mosaic');
-  if (!hasPaint || w === 0 || h === 0) {
+  const collectMosaics = () => {
     /** @type {MosaicRect[]} */
-    const mosaics = [];
+    const list = [];
     for (const it of items) {
       if (it.kind !== 'mosaic') continue;
       const clipped = clipMosaicRect(mosaicToPhys(/** @type {any} */ (it), o.anchor, o.rect, o.scale), clip);
-      if (clipped) mosaics.push(clipped);
+      if (clipped) list.push(clipped);
     }
-    return { w: 0, h: 0, rgba: null, mosaics };
+    return list;
+  };
+  const hasPaint = items.some((it) => it.kind !== 'mosaic');
+  if (!hasPaint || w === 0 || h === 0) {
+    return { w: 0, h: 0, rgba: null, mosaics: collectMosaics() };
   }
+
+  // 비모자이크 항목의 물리 dirty bbox 합집합 계산(clipRect가 없고 256×256 이상일 때 소형 캔버스 최적화 적용)
+  if (!clip && w * h >= 65536) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const dx = o.anchor.x - o.rect.x;
+    const dy = o.anchor.y - o.rect.y;
+    const s = o.scale;
+    for (const it of items) {
+      if (it.kind === 'mosaic') continue;
+      const bb = it.bbox ?? itemBBox(it);
+      if (!bb) continue;
+      const anyIt = /** @type {any} */ (it);
+      const docPad =
+        it.kind === 'text'
+          ? Math.max(12, (anyIt.fontSize ?? 20) * 0.6)
+          : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
+      const x0 = dx + (bb.x - docPad) * s;
+      const y0 = dy + (bb.y - docPad) * s;
+      const x1 = dx + (bb.x + bb.w + docPad) * s;
+      const y1 = dy + (bb.y + bb.h + docPad) * s;
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    }
+    if (Number.isFinite(minX)) {
+      const bx0 = Math.max(0, Math.floor(minX) - 4);
+      const by0 = Math.max(0, Math.floor(minY) - 4);
+      const bx1 = Math.min(w, Math.ceil(maxX) + 4);
+      const by1 = Math.min(h, Math.ceil(maxY) + 4);
+      const bw = bx1 - bx0;
+      const bh = by1 - by0;
+      if (bw <= 0 || bh <= 0) {
+        return { w: 0, h: 0, rgba: null, mosaics: collectMosaics() };
+      }
+      if (bw * bh <= w * h * 0.75) {
+        const small = o.createCanvas(bw, bh);
+        const sctx = small.getContext('2d', { willReadFrequently: true });
+        const [a, b, c, d, e, f] = exportTransform(o.anchor, o.rect, o.scale);
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, bw, bh);
+        sctx.setTransform(a, b, c, d, e - bx0, f - by0);
+        /** @type {MosaicRect[]} */
+        const mosaics = [];
+        const fallback = o.defaultFontFamily || DEFAULT_FONT_FAMILY;
+        for (const it of items) {
+          if (it.kind === 'mosaic') {
+            mosaics.push(mosaicToPhys(/** @type {any} */ (it), o.anchor, o.rect, o.scale));
+            sctx.clearRect(it.x, it.y, it.w, it.h);
+            continue;
+          }
+          if (it.kind === 'text') drawBakedTextItem(sctx, it, fallback);
+          else drawItem(sctx, it, { background: 'frame' });
+        }
+        const patch = sctx.getImageData(0, 0, bw, bh).data;
+        small.width = 0;
+        small.height = 0;
+        const full = new Uint8ClampedArray(w * h * 4);
+        const rowBytes = bw * 4;
+        const dstStride = w * 4;
+        for (let r = 0; r < bh; r++) {
+          full.set(patch.subarray(r * rowBytes, (r + 1) * rowBytes), (by0 + r) * dstStride + bx0 * 4);
+        }
+        return { w, h, rgba: full, mosaics };
+      }
+    }
+  }
+
   const canvas = o.createCanvas(w, h);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const { mosaics } = renderAnnotationLayer(ctx, items, o);

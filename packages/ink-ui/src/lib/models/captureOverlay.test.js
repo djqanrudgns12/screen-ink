@@ -397,19 +397,49 @@ test('혼합 배율에서 확대경 가운데는 입력이 가리키는 정지 �
   assert.deepEqual(clientToPhysicalPixel(1400, 200, monitor), { x: 180, y: 400 });
 });
 
-test('트랙패드 연속 휠은 36 CSS px 누적 단위로만 한 칸씩 움직이고 180ms·반전 시 초기화한다', () => {
-  const acc = createWheelAccumulator({ notchPx: 36, idleResetMs: 180 });
+test('범위 휠(맥): 트랙패드는 예전처럼 36 CSS px 한 칸씩 모으고 180ms·반전 시 버리며, 마우스 휠 천천히 한 칸은 바로 한 칸', () => {
+  const acc = createWheelAccumulator({ platform: 'macos', notchPx: 36, idleResetMs: 180 });
   assert.equal(acc.push({ deltaY: -12, deltaMode: 0, timeStamp: 100 }), null);
   assert.equal(acc.push({ deltaY: -14, deltaMode: 0, timeStamp: 120 }), null);
-  assert.deepEqual(acc.push({ deltaY: -15, deltaMode: 0, timeStamp: 140 }), { type: 'wheel', dy: -1 });
-  // 방향 반전 시 기존 잔여(-5)를 버리고 새로 누적한다
+  assert.deepEqual(acc.push({ deltaY: -15, deltaMode: 0, timeStamp: 140 }), { type: 'wheel', dy: -1 }, '41 px ≥ 36 px');
+  // 방향 반전 시 기존 잔여(-5)를 버리고 새로 모은다
   assert.equal(acc.push({ deltaY: 20, deltaMode: 0, timeStamp: 160 }), null);
   assert.deepEqual(acc.push({ deltaY: 20, deltaMode: 0, timeStamp: 170 }), { type: 'wheel', dy: 1 });
-  // 180ms 이상 쉬면 누적 초기화
+  // 180ms 넘게 쉬면 모은 것을 버린다
   assert.equal(acc.push({ deltaY: -30, deltaMode: 0, timeStamp: 200 }), null);
   assert.equal(acc.push({ deltaY: -10, deltaMode: 0, timeStamp: 450 }), null);
-  // 일반 마우스 노치(±120)는 즉시 1칸
+  assert.deepEqual(acc.push({ deltaY: -26, deltaMode: 0, timeStamp: 460 }), { type: 'wheel', dy: -1 }, '10 + 26 = 36 px');
+  // 빠른 트랙패드(80 px 이상)는 바로 한 칸, 사건 하나에 한 칸까지
+  assert.deepEqual(acc.push({ deltaY: -80, deltaMode: 0, timeStamp: 470 }), { type: 'wheel', dy: -1 });
+  // 마우스 휠을 천천히(사건 간격 > 180ms) 한 칸씩 — 예전 36 px 누적은 한 번도 반응하지 않았다
+  for (const ts of [1000, 1400, 1800]) {
+    assert.deepEqual(acc.push({ deltaY: -4.000244140625, deltaMode: 0, timeStamp: ts }), { type: 'wheel', dy: -1 }, `${ts}`);
+  }
+  assert.deepEqual(acc.push({ deltaY: 4.000244140625, deltaMode: 0, timeStamp: 2200 }), { type: 'wheel', dy: 1 }, '아래로 = 좁히기');
+  // 가속돼 정수배에서 어긋난 칸도 직전 휠 칸에 이어지면 한 칸
+  assert.deepEqual(acc.push({ deltaY: 40 * (13107 / 65536), deltaMode: 0, timeStamp: 2230 }), { type: 'wheel', dy: 1 });
+  // 줄 단위 사건은 바로 한 칸
+  assert.deepEqual(acc.push({ deltaY: -1, deltaMode: 1, timeStamp: 3000 }), { type: 'wheel', dy: -1 });
+});
+
+test('범위 휠(Windows): 마우스 휠 칸(120 단위·100 px)은 바로 한 칸, 정밀 터치패드는 예전처럼 36 px 한 칸씩 모은다', () => {
+  const acc = createWheelAccumulator({ notchPx: 36, idleResetMs: 180 });
   assert.deepEqual(acc.push({ deltaY: -120, deltaMode: 0, timeStamp: 500 }), { type: 'wheel', dy: -1 });
+  assert.deepEqual(acc.push({ deltaY: 100, deltaMode: 0, timeStamp: 900 }), { type: 'wheel', dy: 1 });
+  assert.deepEqual(
+    acc.push(/** @type {any} */ ({ deltaY: -33.3, wheelDeltaY: 120, deltaMode: 0, timeStamp: 1300 })),
+    { type: 'wheel', dy: -1 },
+    '스크롤 줄 수 1줄이어도 한 칸',
+  );
+  assert.equal(acc.push({ deltaY: -20, deltaMode: 0, timeStamp: 2000 }), null);
+  assert.deepEqual(acc.push({ deltaY: -20, deltaMode: 0, timeStamp: 2010 }), { type: 'wheel', dy: -1 }, '20 + 20 ≥ 36 px');
+  assert.deepEqual(acc.push({ deltaY: -32, deltaMode: 0, timeStamp: 2020 }), { type: 'wheel', dy: -1 }, '남은 4 + 32 = 36 px');
+  // 플랫폼은 읽을 때마다 물을 수 있다(화면이 상태를 받은 뒤 정해짐)
+  let platform = /** @type {'windows' | 'macos'} */ ('windows');
+  const late = createWheelAccumulator({ platform: () => platform, notchPx: 36, idleResetMs: 180 });
+  assert.equal(late.push({ deltaY: -4.000244140625, deltaMode: 0, timeStamp: 100 }), null, 'Windows로 읽으면 작은 터치패드 값');
+  platform = 'macos';
+  assert.deepEqual(late.push({ deltaY: -4.000244140625, deltaMode: 0, timeStamp: 500 }), { type: 'wheel', dy: -1 });
 });
 
 test('손잡이 커서는 확정 범위에서 주석 도구와 스포이트가 모두 꺼졌을 때만 남는다', () => {

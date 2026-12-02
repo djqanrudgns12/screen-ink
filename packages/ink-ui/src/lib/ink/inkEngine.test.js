@@ -70,6 +70,28 @@ function click(e, x, y, button = 0) {
   return fx;
 }
 
+/**
+ * 휠 확대 움직임이 목표에 닿을 때까지 60 Hz로 tick한다. 돌려주는 것 = 마지막 시각.
+ * @param {InkEngine} e
+ * @param {number} [t0]
+ */
+function settleZoom(e, t0 = 50_000) {
+  let t = t0;
+  for (let i = 0; i < 120 && e.zoomTarget != null; i++) {
+    t += 1000 / 60;
+    e.tick(t);
+  }
+  assert.equal(e.zoomTarget, null, '2초 안에 목표에 닿는다');
+  return t;
+}
+
+/** 휠 한 번 + 움직임 끝까지. @param {InkEngine} e @param {Parameters<InkEngine['wheel']>[0]} w */
+function wheelSettled(e, w) {
+  const fx = e.wheel(w);
+  settleZoom(e);
+  return fx;
+}
+
 test('보정_후_CtrlZ는_원래_손획으로_복귀', () => {
   // draw.shapeApply 'auto'(바로 바꾸기) — A §2.3 그대로
   const e = engine({ settings: { 'draw.shapeApply': 'auto' } });
@@ -566,27 +588,32 @@ test('고르기_끌어_이동은_move_모서리는_resize', () => {
   assert.deepEqual([/** @type {any} */ (r.items[0]).x2, /** @type {any} */ (r.items[0]).y2], [300, 200]);
 });
 
-test('휠_0_1배율_누적나머지_Ctrl휠_굵기_Space_1배_방향키', () => {
+test('휠_0_1배율_연속누적_Ctrl휠_굵기_Space_1배_방향키', () => {
   const e = engine();
-  e.wheel({ x: 960, y: 540, deltaY: -100 }); // Win 100px = +0.1×
+  wheelSettled(e, { x: 960, y: 540, deltaY: -100 }); // Win 100px = +0.1×
   assert.equal(e.view.s, 1.1);
-  for (let i = 0; i < 4; i++) e.wheel({ x: 960, y: 540, deltaY: -25 }); // 작은 터치패드 누적 100 = 한 단계
-  assert.equal(e.view.s, 1.2);
-  e.wheel({ x: 960, y: 540, deltaY: -130 }); // 1칸 + 나머지 -30 유지
+  for (let i = 0; i < 4; i++) e.wheel({ x: 960, y: 540, deltaY: -25 }); // 작은 터치패드 = 칸의 소수배(버리지 않음)
+  settleZoom(e);
+  assert.ok(Math.abs(e.view.s - 1.2) < 1e-9, `${e.view.s}`);
+  wheelSettled(e, { x: 960, y: 540, deltaY: -130 }); // 마우스 휠 칸(≥ 반 칸) = 다음 0.1 격자
   assert.equal(e.view.s, 1.3);
-  e.wheel({ x: 960, y: 540, deltaY: -70 }); // -30 + -70 = -100 -> 1.4
+  wheelSettled(e, { x: 960, y: 540, deltaY: -70 });
   assert.equal(e.view.s, 1.4);
-  e.wheel({ x: 960, y: 540, deltaY: 3, deltaMode: 1 }); // DOM_DELTA_LINE 3줄 = Win 1칸
+  wheelSettled(e, { x: 960, y: 540, deltaY: 3, deltaMode: 1 }); // DOM_DELTA_LINE 3줄 = Win 1칸
   assert.equal(e.view.s, 1.3);
 
   const mac = engine({ platform: 'macos' });
-  mac.wheel({ x: 960, y: 540, deltaY: -40 }); // 맥 WebKit 마우스 휠 한 칸
-  assert.equal(mac.view.s, 1.1, '맥 휠 한 칸 = 0.1×');
+  wheelSettled(mac, { x: 960, y: 540, deltaY: -4.000244140625 }); // 맥 WebKit 마우스 휠 천천히 한 칸(0.1줄)
+  assert.equal(mac.view.s, 1.1, '맥 휠 천천히 한 칸 = 0.1×(예전엔 열 칸을 굴려야 했다)');
+  wheelSettled(mac, { x: 960, y: 540, deltaY: -40 }); // 트랙패드 40 pt = 한 칸(연속)
+  assert.ok(Math.abs(mac.view.s - 1.2) < 1e-9, `${mac.view.s}`);
 
-  // 클램프 경계(1.0)에서 나머지 0 초기화
-  e.wheel({ x: 960, y: 540, deltaY: 450 });
+  // 1.0에서 더 줄이면 그대로, 반대 휠은 즉시 한 칸
+  wheelSettled(e, { x: 960, y: 540, deltaY: 450 });
   assert.equal(e.view.s, 1);
-  e.wheel({ x: 960, y: 540, deltaY: -100 });
+  assert.deepEqual(e.wheel({ x: 960, y: 540, deltaY: 100 }), []);
+  assert.equal(e.zoomTarget, null, '1×에서 축소 휠은 움직임 없음');
+  wheelSettled(e, { x: 960, y: 540, deltaY: -100 });
   assert.equal(e.view.s, 1.1, '클램프 후 반대 휠 즉시 1칸 반응');
 
   e.wheel({ x: 10, y: 10, deltaY: -100, ctrlKey: true });
@@ -749,19 +776,152 @@ test('가장자리_밀기와_멈춤판정은_tick으로_돈다', () => {
   one.pointerDown({ x: 100, y: 100, t: 0, button: 0 });
   assert.equal(one.needsTick(), true, '그리는 중 = 멈춤 판정 대기');
 
-  // 유휴 상태(tick(100)) 뒤 휠 확대 → 긴 공백 뒤 첫 틱(tick(1100))에서 쿨다운이 즉시 소진되지 않아야 한다
+  // 유휴 상태(tick(100)) 뒤 휠 확대 → 긴 공백 뒤 첫 틱(tick(1100))부터 움직이되 쿨다운은 즉시 소진되지 않아야 한다
   const w = engine();
   w.tick(100);
   w.wheel({ x: 1915, y: 500, deltaY: -200 });
+  assert.equal(w.view.s, 1, '휠은 목표만 옮긴다');
   assert.equal(w.needsTick(), true);
+  let t = 1100;
+  w.tick(t);
+  assert.ok(w.view.s > 1 && w.view.s < 1.2, `쉬다 온 첫 프레임부터 움직인다: ${w.view.s}`);
+  while (w.zoomTarget != null) {
+    t += 16;
+    w.tick(t);
+    assert.ok(t < 1340, '보호 시간 안에 움직임이 끝난다');
+  }
+  assert.equal(w.view.s, 1.2);
   const txBefore = w.view.tx;
-  w.tick(1100);
-  assert.equal(w.view.tx, txBefore, '유휴 후 첫 틱에서도 250ms 보호 유지');
-  w.tick(1250);
-  assert.equal(w.view.tx, txBefore, '250ms 이내 가장자리 밀기 억제');
+  w.tick(1340);
+  assert.equal(w.view.tx, txBefore, '250ms 이내 가장자리 밀기 억제(유휴 후 첫 틱에서 쿨다운이 소진되지 않음)');
   w.tick(1360);
   w.tick(1376);
   assert.ok(w.view.tx < txBefore, '250ms 경과 후 가장자리 밀기 재개');
+});
+
+test('휠_확대는_목표만_옮기고_tick이_Alt2처럼_부드럽게_따라간다', () => {
+  const e = engine();
+  const at = { x: 1300, y: 300 };
+  const docAt = { dx: at.x, dy: at.y }; // 1×: 화면 = 문서
+  assert.deepEqual(e.wheel({ ...at, deltaY: -100 }), []);
+  assert.equal(e.view.s, 1, '휠 사건에서는 화면이 바로 바뀌지 않는다(계단 없음)');
+  assert.equal(e.zoomTarget, 1.1);
+  // 다음 프레임 전에 더 굴리면 목표에 쌓인다(Alt+2 zoom_step = view.target 기준)
+  e.wheel({ ...at, deltaY: -100 });
+  e.wheel({ ...at, deltaY: -100 });
+  assert.equal(e.zoomTarget, 1.3);
+  assert.equal(e.needsTick(), true);
+  assert.equal(e.islandPatch.zoom, 1.3, '섬은 목표 배율을 바로(Alt+2와 같음)');
+  let notified = 0;
+  const islandZooms = new Set();
+  const offIsland = e.subscribe(() => islandZooms.add(e.islandPatch.zoom));
+  const off = e.subscribe(() => notified++);
+  const seen = [];
+  let t = 0;
+  for (let i = 0; i < 120 && e.zoomTarget != null; i++) {
+    t += 1000 / 60;
+    e.tick(t);
+    seen.push(e.view.s);
+    const d = { dx: (at.x - e.view.tx) / e.view.s, dy: (at.y - e.view.ty) / e.view.s };
+    assert.ok(Math.abs(d.dx - docAt.dx) < 1e-6 && Math.abs(d.dy - docAt.dy) < 1e-6, `커서 아래 점 고정: ${JSON.stringify(d)}`);
+  }
+  off();
+  offIsland();
+  assert.deepEqual([...islandZooms], [1.3], '움직이는 동안 섬 글자는 한 번도 바뀌지 않는다(프레임마다 IPC 없음)');
+  assert.equal(e.view.s, 1.3, '끝에서 목표에 붙는다');
+  assert.equal(e.needsTick(), false);
+  assert.ok(seen.length >= 8 && seen.length <= 14, `${seen.length} 프레임(≈ 130~230 ms)`);
+  for (let i = 1; i < seen.length; i++) assert.ok(seen[i] > seen[i - 1], '단조 증가');
+  // 첫 프레임 = 남은 로그 거리의 0.36(Alt+2 SCALE_ALPHA)
+  assert.ok(Math.abs(Math.log(seen[0]) - Math.log(1.3) * 0.36) < 1e-9, `${seen[0]}`);
+  assert.equal(notified, seen.length, '보기 알림은 프레임마다 한 번');
+});
+
+test('맥_마우스_휠_가속된_칸도_칸마다_0_1배', () => {
+  const mac = engine({ platform: 'macos' });
+  const accel = 40 * (13107 / 65536); // 가속 0.2줄(4.000244의 정수배가 아님)
+  mac.wheel({ x: 960, y: 540, deltaY: -4.000244140625, t: 1000 });
+  mac.wheel({ x: 960, y: 540, deltaY: -accel, t: 1030 });
+  mac.wheel({ x: 960, y: 540, deltaY: -accel * 2, t: 1060 });
+  assert.equal(mac.zoomTarget, 1.3, '세 칸 = 0.3×');
+  settleZoom(mac);
+  assert.equal(mac.view.s, 1.3);
+});
+
+test('휠_확대_움직이는_중_커서를_옮겨도_휠_자리_아래_점이_고정', () => {
+  const e = engine();
+  const at = { x: 400, y: 800 };
+  e.wheel({ ...at, deltaY: -100 });
+  e.wheel({ ...at, deltaY: -100 });
+  e.tick(16);
+  e.pointerMove({ x: 1500, y: 200, t: 20 });
+  settleZoom(e, 16);
+  assert.equal(e.view.s, 1.2);
+  const d = { dx: (at.x - e.view.tx) / e.view.s, dy: (at.y - e.view.ty) / e.view.s };
+  assert.ok(Math.abs(d.dx - at.x) < 1e-6 && Math.abs(d.dy - at.y) < 1e-6, JSON.stringify(d));
+});
+
+test('휠_확대_움직임_중_키_확대_Esc_내보내기_확대연동_복귀', () => {
+  const e = engine({ settings: { 'draw.esc': 'step' } });
+  e.wheel({ x: 960, y: 540, deltaY: -100 });
+  e.wheel({ x: 960, y: 540, deltaY: -100 });
+  e.tick(16);
+  e.tick(33);
+  assert.ok(e.view.s > 1 && e.view.s < 1.2);
+  assert.equal(e.exportDocument().view.s, 1.2, '저장은 닿을 보기로');
+  assert.ok(e.view.s < 1.2, '내보내기는 상태를 바꾸지 않는다');
+  key(e, 'ArrowUp');
+  assert.equal(e.view.s, 1.3, '키 확대는 움직이던 목표에서 한 칸, 바로');
+  assert.equal(e.zoomTarget, null);
+
+  e.wheel({ x: 960, y: 540, deltaY: -100 });
+  e.tick(50);
+  assert.ok(e.zoomTarget != null);
+  assert.deepEqual(key(e, 'Escape').effects, []);
+  assert.deepEqual(e.view, { s: 1, tx: 0, ty: 0 }, 'Esc = 1×, 움직임도 멈춤');
+  assert.equal(e.zoomTarget, null);
+  e.tick(66);
+  assert.equal(e.view.s, 1);
+
+  // 1×에서 막 시작한 확대(아직 화면은 1×)도 Esc가 먼저 멈춘다
+  e.wheel({ x: 960, y: 540, deltaY: -100 });
+  assert.deepEqual(key(e, 'Escape').effects, []);
+  assert.equal(e.zoomTarget, null);
+  assert.deepEqual(key(e, 'Escape').effects, [{ type: 'exit', reason: 'esc' }]);
+
+  // 손 모드 끌기(같은 배율 이동)는 움직임을 끊지 않는다
+  const p = engine({ settings: { 'draw.rightClickPan': true }, view: { s: 2, tx: -400, ty: -200 } });
+  p.wheel({ x: 960, y: 540, deltaY: -100 });
+  p.tick(16);
+  p.setView({ s: p.view.s, tx: p.view.tx - 10, ty: p.view.ty });
+  settleZoom(p, 16);
+  assert.equal(p.view.s, 2.1);
+
+  // 확대 연동(Alt+2 → 판서): 움직이는 중 우클릭 복귀는 마지막 휠 배율로 넘긴다
+  const zd = new InkEngine({ zoomLinked: true, view: { s: 2, tx: -400, ty: -200 }, viewport: { w: 1920, h: 1080 } });
+  zd.wheel({ x: 960, y: 540, deltaY: -100 });
+  zd.tick(16);
+  const fx = click(zd, 960, 540, 2);
+  assert.equal(fx.length, 1);
+  assert.equal(fx[0].type, 'returnToZoom');
+  assert.equal(/** @type {any} */ (fx[0]).view.s, 2.1);
+  assert.equal(zd.zoomTarget, null);
+});
+
+test('Ctrl휠_굵기_맥_천천히_한칸도_한단계_트랙패드는_모아서', () => {
+  const mac = engine({ platform: 'macos' });
+  const w0 = mac.widthPx;
+  mac.wheel({ x: 10, y: 10, deltaY: -4.000244140625, metaKey: true });
+  assert.equal(mac.widthPx, w0 + 1, '맥 Cmd+휠 천천히 한 칸 = 굵기 +1');
+  assert.equal(mac.view.s, 1);
+  assert.equal(mac.zoomTarget, null, '굵기 휠은 확대하지 않는다');
+  for (let i = 0; i < 9; i++) mac.wheel({ x: 10, y: 10, deltaY: 4, metaKey: true }); // 트랙패드 36 pt
+  assert.equal(mac.widthPx, w0 + 1, '한 칸(40 pt) 전에는 그대로');
+  mac.wheel({ x: 10, y: 10, deltaY: 4, metaKey: true });
+  assert.equal(mac.widthPx, w0, '40 pt = 한 단계');
+  // 맥 Ctrl+휠(핀치)은 굵기가 아니라 확대
+  mac.wheel({ x: 10, y: 10, deltaY: -20, ctrlKey: true });
+  assert.ok(mac.zoomTarget != null && Math.abs(mac.zoomTarget - 1.05) < 1e-9);
 });
 
 test('글자_바깥클릭_확정과_더블클릭_다시고치기', () => {
@@ -1576,4 +1736,145 @@ test('놓친_pointerup_뒤_새_좌클릭_우클릭은_그린_획을_마지막_�
     const xs = (first.points ?? []).map((p) => (Array.isArray(p) ? p[0] : p.x));
     assert.ok(xs.length > 0 && Math.max(...xs) < 400, `버튼 ${button}: 새로 누른 지점(900)까지 선을 잇지 않는다`);
   }
+});
+
+test('pointerUp_appendLast_false는_떼는_지점을_획에_더하지_않는다', () => {
+  const e = engine();
+  let t = 0;
+  e.pointerDown({ x: 100, y: 100, t, button: 0, buttons: 1 });
+  for (const [x, y] of [[140, 110], [180, 120], [220, 130]]) e.pointerMove({ x, y, t: (t += 8), buttons: 1 });
+  e.pointerUp({ x: 900, y: 700, t: (t += 8), button: 0 }, { appendLast: false });
+  assert.equal(e.gesture, null);
+  const strokes = e.items.filter((it) => it.kind === 'stroke');
+  assert.equal(strokes.length, 1);
+  const xs = (strokes[0].points ?? []).map((p) => (Array.isArray(p) ? p[0] : p.x));
+  assert.ok(xs.length > 0 && Math.max(...xs) < 400, '떼는 지점(900)까지 선을 잇지 않는다');
+});
+
+test('A-06·A-07: zeroCopyMove 미리보기·selectionBox 0-복사 및 pointerMoveBatch 배치 말단 1회 hover', () => {
+  const e = engine();
+  drag(e, line(100, 100, 260, 140, 8));
+  const origStroke = /** @type {any} */ (e.items[0]);
+  const origPtsRef = origStroke.points;
+  const origPt0Ref = origPtsRef[0];
+
+  key(e, 'KeyS');
+  e.pointerDown({ x: 150, y: 110, t: 0, button: 0 });
+  e.pointerMove({ x: 210, y: 165, t: 16 });
+
+  const pv = /** @type {any} */ (e.getPreview({ zeroCopyMove: true }));
+  assert.equal(pv.items.length, 0, '일반 items에는 복제된 stroke가 없어야 한다');
+  assert.equal(pv.movedItems?.length, 1);
+  assert.equal(pv.movedItems[0], origStroke, '원본 항목 참조 그대로');
+  assert.equal(pv.movedItems[0].points, origPtsRef, '점 배열 복제 0');
+  assert.equal(pv.movedItems[0].points[0], origPt0Ref, '점 객체 복제 0');
+  assert.deepEqual(pv.moveOffset, { dx: 60, dy: 55 });
+
+  const box = e.selectionBox();
+  assert.ok(box && Math.abs(box.x - (origStroke.bbox.x + 60)) < 1e-6);
+  assert.ok(box && Math.abs(box.y - (origStroke.bbox.y + 55)) < 1e-6);
+  e.pointerUp({ x: 210, y: 165, t: 32, button: 0 });
+
+  // 배치 말단 1회 hover: 중간 샘플이 텍스트 위를 스쳐도 마지막 샘플이 빈 곳이면 hoveredTextId는 null이고 active rev 증가 0
+  e.setTool('text');
+  e.pointerDown({ x: 500, y: 400, t: 40, button: 0 });
+  e.commitText('HoverTarget');
+  e.setTool('text');
+  e.selection = [];
+  e.clearHover();
+  const revBefore = e.revs.active;
+  let notifyCount = 0;
+  const off = e.subscribe(() => {
+    notifyCount++;
+  });
+  e.pointerMoveBatch([
+    { x: 520, y: 410, t: 50 },
+    { x: 525, y: 412, t: 52 },
+    { x: 900, y: 650, t: 54 },
+  ]);
+  off();
+  assert.equal(e.hoveredTextId, null);
+  assert.equal(e.revs.active, revBefore);
+  assert.equal(notifyCount, 0);
+});
+
+test('A-03: pendingAppends 큐가 스냅 직선(add+correct)을 1회 굽기로 병합하고 previewDrawItem에 bbox/gestureSeq를 포함한다', () => {
+  const e = engine({ settings: { 'draw.straighten': true } });
+  const rev0 = e.revs.doc;
+  e.setShapeTool('line');
+  e.pointerDown({ x: 100, y: 100, t: 0, button: 0 });
+  e.pointerMove({ x: 300, y: 103, t: 16 });
+  const pv = /** @type {any} */ (e.previewDrawItem());
+  assert.ok(pv?.bbox && Number.isFinite(pv.bbox.x));
+
+  e.pointerUp({ x: 300, y: 103, t: 32, button: 0 });
+  assert.equal(e.undoStack.length, 2, 'Undo 스택은 add+correct 2명령 유지');
+  assert.equal(typeof /** @type {any} */ (e).getPendingAppendsSince, 'function');
+  const pending = /** @type {any} */ (e).getPendingAppendsSince(rev0);
+  assert.ok(Array.isArray(pending) && pending.length === 1, '스냅 직선은 최종 1개 항목만 굽기');
+  assert.equal(pending[0].id, e.items[0].id);
+  assert.equal(pending[0].y2, 100);
+
+  // 진행 중 자유 펜 previewDrawItem은 bbox와 gestureSeq를 포함한다
+  e.setShapeTool(null);
+  e.pointerDown({ x: 50, y: 50, t: 40, button: 0 });
+  e.pointerMove({ x: 120, y: 70, t: 48 });
+  const drawPv = /** @type {any} */ (e.previewDrawItem());
+  assert.ok(drawPv?.bbox && drawPv.bbox.w > 0);
+  assert.equal(typeof drawPv.gestureSeq, 'number');
+});
+
+test('A-10: cloneInkDocument는 JSON 왕복 없이 깊은 복사하고 startDraw/addDrawSample은 rawLen을 증분 누적한다', () => {
+  const e = engine();
+  e.setTool('pen');
+  e.pointerDown({ x: 50, y: 50, t: 0, button: 0 });
+  for (let i = 1; i <= 50; i++) {
+    e.pointerMove({ x: 50 + i * 2, y: 50, t: i * 8 });
+  }
+  const g = /** @type {any} */ (e.gesture);
+  assert.equal(typeof g.rawLen, 'number');
+  assert.ok(Math.abs(g.rawLen - 100) < 1e-6, `증분 rawLen=${g.rawLen}`);
+
+  // 0.5초 정지로 hold 도형 인식 작동 확인 (hold.t = 400ms 이므로 1000ms에서 HOLD_MS 경과)
+  assert.equal(e.checkHold(1000), true);
+  e.pointerUp({ x: 150, y: 50, t: 1020, button: 0 });
+
+  const exported = e.exportDocument();
+  assert.notEqual(exported, e.doc);
+  assert.notEqual(exported.view, e.view);
+  assert.notEqual(exported.pages, e.doc.pages);
+  assert.notEqual(exported.pages[0], e.doc.pages[0]);
+  assert.notEqual(exported.pages[0].items[0], e.doc.pages[0].items[0]);
+  // exported 수정이 내부 doc에 영향을 주지 않는다
+  exported.pages[0].items[0].color = 'B';
+  assert.notEqual(e.doc.pages[0].items[0].color, 'B');
+});
+
+test('Z-06: 실행 취소 기록이 바이트 예산을 초과하면 오래된 명령부터 버리고 최신 1건은 유지한다', () => {
+  const e = /** @type {any} */ (engine({ maxUndoBytes: 4096 }));
+  assert.equal(typeof e.undoBytes, 'number');
+
+  // 지그재그 80점 스트로크(단순화 뒤에도 많은 점 유지) 여러 번 추가
+  for (let s = 0; s < 5; s++) {
+    const baseY = 100 + s * 80;
+    e.pointerDown({ x: 20, y: baseY, t: s * 1000, button: 0 });
+    for (let i = 1; i <= 80; i++) {
+      e.pointerMove({ x: 20 + i * 6, y: baseY + ((i % 2 === 0) ? 20 : -20), t: s * 1000 + i * 4 });
+    }
+    e.pointerUp({ x: 506, y: baseY, t: s * 1000 + 350, button: 0 });
+  }
+
+  assert.ok(e.undoStack.length >= 1 && e.undoStack.length < 5, `예산 초과 명령 퇴출: len=${e.undoStack.length}`);
+  assert.ok(e.undoBytes <= 4096, `undoBytes=${e.undoBytes} <= 4096`);
+
+  const beforeUndoBytes = e.undoBytes;
+  assert.equal(e.undo(), true);
+  assert.ok(e.undoBytes < beforeUndoBytes);
+  assert.equal(e.redo(), true);
+  assert.equal(e.undoBytes, beforeUndoBytes);
+
+  // loadDocument로 초기화 시 undoBytes도 0으로 리셋
+  e.loadDocument(e.doc);
+  assert.equal(e.undoBytes, 0);
+  assert.equal(e.undoStack.length, 0);
 });

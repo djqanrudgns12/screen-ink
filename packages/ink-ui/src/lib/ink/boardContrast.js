@@ -107,6 +107,10 @@ export function blendMultiply(fgHex, bgHex, alpha) {
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
 }
 
+/** @type {Map<string, string>} */
+const resolveBoardInkCache = new Map();
+const MAX_BOARD_INK_CACHE = 512;
+
 /**
  * 보드 배경 위에서 항목/커서/미리보기 색을 비파괴 렌더 타임 보정한다.
  * - `frame`: 무변환
@@ -118,26 +122,35 @@ export function blendMultiply(fgHex, bgHex, alpha) {
  * @returns {string}
  */
 export function resolveBoardInkColor(codeOrHex, background, opts = {}) {
-  const rawHex = resolvePaletteHex(codeOrHex);
-  if (!background || background === 'frame') return rawHex;
-  const tpl = getBoardTemplate(background);
-  if (!tpl) return rawHex;
-
+  if (!background || background === 'frame') return resolvePaletteHex(codeOrHex);
   const isMarker = opts.tool === 'marker';
-  if (tpl.tone === 'dark') {
-    if (codeOrHex === 'K') return INK_COLORS.W;
-    if (isMarker) return rawHex;
-    if (opts.minimalSafeOnly) return rawHex;
-    if (contrastRatio(rawHex, tpl.fallbackHex) >= MIN_PEN_CONTRAST) return rawHex;
-    return LIGHT_LIFT_ON_DARK[codeOrHex] ?? INK_COLORS.W;
-  }
+  const minimalSafeOnly = Boolean(opts.minimalSafeOnly);
+  const cacheKey = `${codeOrHex}|${background}|${isMarker ? 1 : 0}|${minimalSafeOnly ? 1 : 0}`;
+  const cached = resolveBoardInkCache.get(cacheKey);
+  if (cached !== undefined) return cached;
 
-  // light board
-  if (codeOrHex === 'W') return INK_COLORS.K;
-  if (isMarker) return rawHex;
-  if (opts.minimalSafeOnly) return rawHex;
-  if (contrastRatio(rawHex, tpl.fallbackHex) >= MIN_PEN_CONTRAST) return rawHex;
-  return DARK_SINK_ON_LIGHT[codeOrHex] ?? INK_COLORS.K;
+  const rawHex = resolvePaletteHex(codeOrHex);
+  const tpl = getBoardTemplate(background);
+  let out = rawHex;
+  if (tpl) {
+    if (tpl.tone === 'dark') {
+      if (codeOrHex === 'K') out = INK_COLORS.W;
+      else if (!isMarker && !minimalSafeOnly && contrastRatio(rawHex, tpl.fallbackHex) < MIN_PEN_CONTRAST) {
+        out = LIGHT_LIFT_ON_DARK[codeOrHex] ?? INK_COLORS.W;
+      }
+    } else {
+      if (codeOrHex === 'W') out = INK_COLORS.K;
+      else if (!isMarker && !minimalSafeOnly && contrastRatio(rawHex, tpl.fallbackHex) < MIN_PEN_CONTRAST) {
+        out = DARK_SINK_ON_LIGHT[codeOrHex] ?? INK_COLORS.K;
+      }
+    }
+  }
+  if (resolveBoardInkCache.size >= MAX_BOARD_INK_CACHE) {
+    const oldest = resolveBoardInkCache.keys().next().value;
+    if (oldest !== undefined) resolveBoardInkCache.delete(oldest);
+  }
+  resolveBoardInkCache.set(cacheKey, out);
+  return out;
 }
 
 /**

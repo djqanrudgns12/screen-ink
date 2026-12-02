@@ -122,6 +122,8 @@ mod tests {
             render_pointer: false,
             show_minimap: true,
             locked: false,
+            sample_t: 1_700_000_000_000.5,
+            follow: ink_domain::zoom::FollowMode::Pointer,
         };
         let wrapped = wrap_and_record(&st);
         let v = serde_json::to_value(&wrapped).unwrap();
@@ -129,6 +131,8 @@ mod tests {
         assert_eq!(v["monitorId"], 1);
         assert_eq!(v["scaleLabel"], "×2.0");
         assert!(v["perfT"].as_f64().is_some_and(|t| t > 0.0));
+        assert_eq!(v["sampleT"], 1_700_000_000_000.5);
+        assert_eq!(v["follow"], "pointer");
         record_end();
     }
 }

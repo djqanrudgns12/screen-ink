@@ -456,6 +456,10 @@ pub trait OverlayHost: Send {
     fn thumbnail(&mut self, _w: u32, _h: u32, _bgra: Vec<u8>) -> Option<String> {
         None
     }
+    /// 트레이 최근 캡처 썸네일 원본(`Arc<Vec<u8>>`)을 잠금 밖 인코딩 저장소에 등록한다.
+    fn put_recent_thumbnail(&mut self, _id: u64, _w: u32, _h: u32, _bgra: std::sync::Arc<Vec<u8>>) {}
+    /// 살아 있는 최근 캡처 ID 목록만 남기고 만료된 썸네일 참조를 해제한다.
+    fn retain_recent_thumbnails(&mut self, _ids: &[u64]) {}
     /// 판서·칠판(A §2.5): `session.monitor`의 오버레이 창 하나를 보이고 키를 받게 한다. 판서는 확대·이동과 같은
     /// 변환으로 배경을 움직여야 해서 네이티브 정지 창을 쓰지 않고, 웹뷰가 돌려준 주소의 이미지를 직접 그린다.
     /// `frame`이 없으면(칠판) 주소도 없음. 끝은 `hide(session)`. 못 하는 곳은 실패로 알린다(조용히 빈 모드가 되지 않게).
@@ -525,10 +529,41 @@ pub struct StoreLocation {
     pub read_only: bool,
 }
 
+/// 시작 읽기가 I/O 오류여서 이번 실행을 읽기 전용으로 시작했다는 저장소 알림 키(권한 없음 알림과 구분, M3).
+pub const STORE_NOTICE_READ_IO: &str = "store.notice.readIoError";
+
+/// 비동기 저장 워커 완료 알림 콜백(`StoreWorker` → 호출자).
+pub type StoreAck = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
+
 /// 설정 파일(05 공통 규칙: 원자적 쓰기·백업 교대·손상 복구).
 pub trait SettingsStore: Send {
     fn load(&mut self) -> Loaded;
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError>;
+    /// 비동기 직렬 저장(기본 구현은 동기 `save_section` 실행 후 `ack` 호출).
+    fn save_section_async(&mut self, name: &str, data: Value, ack: Option<StoreAck>) {
+        let res = self.save_section(name, &data);
+        if let Some(cb) = ack {
+            cb(res);
+        }
+    }
+    /// 비동기 직렬 워커 백엔드인지 여부(`InkService`가 비블로킹 저장 여부를 판정한다).
+    fn is_async_worker(&self) -> bool {
+        false
+    }
+    /// 대기 중인 모든 비동기 쓰기를 완료하고 워커를 정리한다.
+    fn flush_and_join(&mut self) {}
+    /// 시작 읽기가 일시 I/O 오류여서 읽기 전용으로 시작했고, 아직 다시 읽기에 성공하지 못했는지(`M3`).
+    fn recovering(&self) -> bool {
+        false
+    }
+    /// 읽기 전용 원인이 I/O 오류였던 저장소의 원본 파일을 다시 읽어 본다. 성공하면 쓰기 가능으로 바꾸고 파일을 돌려준다.
+    fn retry_load(&mut self) -> Option<Loaded> {
+        None
+    }
+    /// 백그라운드 다시 읽기에 성공한 파일(한 번만 돌려준다). 서비스가 받아 설정을 다시 싣는다.
+    fn take_recovered(&mut self) -> Option<Loaded> {
+        None
+    }
     fn location(&self) -> StoreLocation;
 }
 

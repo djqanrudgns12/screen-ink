@@ -307,6 +307,8 @@
  * @property {boolean} [renderPointer]  ZoomHud가 1× 벡터 포인터를 함께 그릴지
  * @property {boolean} showMinimap   설정 zoom.minimap
  * @property {boolean} [locked]      좌클릭으로 화면 고정 중인지
+ * @property {number} [sampleT]      cursorCss를 만든 커서를 Rust가 읽은 벽시계 시각(epoch ms, 소수). HUD 지연 보상 기준 — 없거나 0이면 보상하지 않는다
+ * @property {'pointer'|'smooth'|'instant'} [follow]  설정 zoom.follow — 지연 보상 기준(OS 커서·HUD 포인터 vs 돋보기가 그린 확대 커서)
  *
  * @typedef {| {type:'wheel', dy:number, session?:number, cursor?:{x:number, y:number}}
  *   | {type:'scroll', notches:number, session?:number, cursor?:{x:number, y:number}}
@@ -449,7 +451,7 @@
  * @typedef {'frosted-tahoe'|'obsidian-glass'|'butter-note'|'mist-slate'|'studio-window'|'sage-botanical'|'lavender-mist'} PinThemeId
  * @typedef {'auto'|'theme'|'none'} PinImageFrame
  *
- * @typedef {{kind:'image', w:number, h:number, url:string, zoom:number, baseW:number, baseH:number, naturalW?:number, naturalH?:number, hasAlpha:boolean, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}
+ * @typedef {{kind:'image', w:number, h:number, url:string, displayPending?:boolean, displayRev?:number, zoom:number, baseW:number, baseH:number, naturalW?:number, naturalH?:number, hasAlpha:boolean, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}
  *   | {kind:'color', hex:string, rgb:string, r:number, g:number, b:number, a:number, zoom:number, baseW:number, baseH:number, naturalW?:number, naturalH?:number, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}
  *   | {kind:'text', text:string, truncatedLines:number, truncatedChars:boolean, awaitFit:boolean, zoom:number, baseW:number, baseH:number, naturalW?:number, naturalH?:number, themeId:PinThemeId, imageFrame:PinImageFrame, layoutRev:number}} PinView
  *
@@ -491,7 +493,7 @@
  * @property {(session: number, ui?: {monitorId?: number, epoch?: number, loadMs?: number, paintMs?: number}) => Promise<void>} overlayReady  오버레이가 정지 이미지를 **그린 뒤**(load + 다음 프레임) — 진입 계측 M1. ui = 모니터·세대·세션 알림→load, load→그림(선택)
  * @property {(monitorId: number, handler: (ev: CaptureStreamEvent) => void) => Promise<() => void>} [subscribeCaptureChannel]  고빈도 캡처 동기화 채널(Tauri Channel) 구독
  * @property {(id: number) => Promise<PinView | null>} pinInfo  캡처 핀(R-CAP-29) · 클립보드 붙이기 창이 처음 묻는 것
- * @property {(id: number, action: 'close'|'closeAll'|'hideAll'|'copy'|'copyRgb'|'save'|'drag'|'menu') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, menu = 오른쪽 클릭 메뉴)
+ * @property {(id: number, action: 'close'|'closeAll'|'hideAll'|'copy'|'copyRgb'|'save'|'drag'|'dragEnd'|'menu') => Promise<void>} pinAction  핀 동작(drag = 끌어 옮기기 시작, dragEnd = 놓기, menu = 오른쪽 클릭 메뉴)
  * @property {(id: number, dy: -1|1, fx: number, fy: number) => Promise<number | null>} pinZoom  휠 한 칸 확대(-1)·축소(1), 커서 자리 = 창 안 비율 → 새 배율(%)
  * @property {(id: number, width: number, height: number) => Promise<void>} [pinFit]  텍스트 핀 WebView 실측 크기 반영(1회 배치·표시)
  * @property {(id: number, layoutRev: number, width: number, height: number) => Promise<void>} [pinReflow]  테마·프레임 변경 후 텍스트 핀 제자리 실측 크기 반영

@@ -6,13 +6,13 @@
 //!
 //! 빌드:
 //! ```sh
-//! CARGO_TARGET_DIR=/Users/bodyking/Desktop/Architecture/screen-ink/target \
+//! CARGO_TARGET_DIR=target \
 //!   cargo build -p ink-platform-macos --example scroll_probe
 //! ```
 //!
 //! 사용법(TextEdit 등 긴 문서를 열어 두고 실행 — 화면 커서를 움직이므로 주의):
 //! ```sh
-//! /Users/bodyking/Desktop/Architecture/screen-ink/target/debug/examples/scroll_probe \
+//! target/debug/examples/scroll_probe \
 //!   --rect 200,200,720,900 \
 //!   --out /tmp/scroll_probe.png \
 //!   --max-steps 20 \

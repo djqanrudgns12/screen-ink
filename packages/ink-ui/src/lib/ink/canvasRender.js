@@ -5,7 +5,7 @@
 
 import { INK_COLORS, TEXT_LINE_HEIGHT } from './inkEngine.js';
 import { arrowHeadPoints, itemBBox, unionRect, ARROW_HEAD_DEG } from './hitTest.js';
-import { docRectToView } from './coords.js';
+import { docRectToView, viewToDoc } from './coords.js';
 import { BOARD_TEMPLATE_MAP, getBoardTemplate, isDarkBoard } from './boardTemplates.js';
 import { resolveBoardInkColor, selectionColorForBoard } from './boardContrast.js';
 import { drawBoardSurface } from './boardSurface.js';
@@ -414,14 +414,16 @@ export function drawMosaic(ctx, item, o) {
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
   const block = Math.max(1, item.blockSize);
-  const drawable = resolveDrawableImage(o.image, o.createCanvas);
-  if (drawable && o.createCanvas) {
+  const imgObj = /** @type {any} */ (o.image);
+  const isRaw = imgObj?.kind === 'raw-bgra' && typeof imgObj.toRegionCanvas === 'function';
+  const drawable = !isRaw ? resolveDrawableImage(o.image, o.createCanvas) : null;
+  if ((isRaw || drawable) && o.createCanvas) {
     const kx = o.imageScaleX ?? o.imageScale ?? 1;
     const ky = o.imageScaleY ?? o.imageScale ?? kx;
     const ox = o.imageOriginX ?? 0;
     const oy = o.imageOriginY ?? 0;
-    const dw = Number(drawable.width ?? drawable.naturalWidth ?? 0);
-    const dh = Number(drawable.height ?? drawable.naturalHeight ?? 0);
+    const dw = Number((isRaw ? imgObj.width : drawable.width ?? drawable.naturalWidth) ?? 0);
+    const dh = Number((isRaw ? imgObj.height : drawable.height ?? drawable.naturalHeight) ?? 0);
     let sx = (item.x - ox) * kx;
     let sy = (item.y - oy) * ky;
     let sw = item.w * kx;
@@ -445,16 +447,35 @@ export function drawMosaic(ctx, item, o) {
       dW = sw / kx;
       dH = sh / ky;
     }
-    const cw = Math.max(1, Math.ceil(dW / block));
-    const ch = Math.max(1, Math.ceil(dH / block));
-    const small = o.createCanvas(cw, ch);
-    const sctx = small.getContext('2d');
-    sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(drawable, sx, sy, sw, sh, 0, 0, cw, ch);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(small, 0, 0, cw, ch, dx, dy, dW, dH);
-    ctx.imageSmoothingEnabled = true;
-    return;
+    let srcCanvas = drawable;
+    let srcX = sx;
+    let srcY = sy;
+    if (isRaw) {
+      const rx0 = Math.max(0, Math.floor(sx) - 1);
+      const ry0 = Math.max(0, Math.floor(sy) - 1);
+      const rx1 = dw > 0 ? Math.min(dw, Math.ceil(sx + sw) + 1) : Math.ceil(sx + sw) + 1;
+      const ry1 = dh > 0 ? Math.min(dh, Math.ceil(sy + sh) + 1) : Math.ceil(sy + sh) + 1;
+      const reg = imgObj.toRegionCanvas(rx0, ry0, rx1 - rx0, ry1 - ry0, o.createCanvas);
+      if (!reg?.canvas) {
+        srcCanvas = resolveDrawableImage(o.image, o.createCanvas);
+      } else {
+        srcCanvas = reg.canvas;
+        srcX = sx - reg.x;
+        srcY = sy - reg.y;
+      }
+    }
+    if (srcCanvas) {
+      const cw = Math.max(1, Math.ceil(dW / block));
+      const ch = Math.max(1, Math.ceil(dH / block));
+      const small = o.createCanvas(cw, ch);
+      const sctx = small.getContext('2d');
+      sctx.imageSmoothingEnabled = true;
+      sctx.drawImage(srcCanvas, srcX, srcY, sw, sh, 0, 0, cw, ch);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(small, 0, 0, cw, ch, dx, dy, dW, dH);
+      ctx.imageSmoothingEnabled = true;
+      return;
+    }
   }
   ctx.fillStyle = '#8A8F98';
   ctx.fillRect(item.x, item.y, item.w, item.h);
@@ -498,6 +519,57 @@ export function renderItems(ctx, items, o) {
 }
 
 /**
+ * 1층 부분 재그리기(지우개·이동 시작 등): dirtyDocRect에 패딩(`ceil(4 × dpr) + 4 px`)을 둔 클립 영역 안에서
+ * 겹치는 비중복 항목만 원래 z-order대로 다시 그린다.
+ * @param {Ctx2D} ctx
+ * @param {ReadonlyArray<Item>} items
+ * @param {Rect | null | undefined} dirtyDocRect
+ * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, hidden?: ReadonlySet<string> }} o
+ */
+export function renderItemsDirty(ctx, items, dirtyDocRect, o) {
+  if (!dirtyDocRect) return 0;
+  const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
+  const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
+  const padX = Math.ceil(4 * effX) + 4;
+  const padY = Math.ceil(4 * effY) + 4;
+  const vr = docRectToView(dirtyDocRect, o.view);
+  const x = Math.max(0, Math.floor(vr.x * effX) - padX);
+  const y = Math.max(0, Math.floor(vr.y * effY) - padY);
+  const x2 = Math.min(o.canvasW, Math.ceil((vr.x + vr.w) * effX) + padX);
+  const y2 = Math.min(o.canvasH, Math.ceil((vr.y + vr.h) * effY) + padY);
+  if (x2 <= x || y2 <= y) return 0;
+
+  const cw = x2 - x;
+  const ch = y2 - y;
+  const tl = viewToDoc(x / effX, y / effY, o.view);
+  const br = viewToDoc(x2 / effX, y2 / effY, o.view);
+  const docClip = {
+    x: Math.min(tl.dx, br.dx),
+    y: Math.min(tl.dy, br.dy),
+    w: Math.abs(br.dx - tl.dx),
+    h: Math.abs(br.dy - tl.dy),
+  };
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.beginPath();
+  /** @type {any} */ (ctx).rect(x, y, cw, ch);
+  /** @type {any} */ (ctx).clip();
+  ctx.clearRect(x, y, cw, ch);
+  setViewTransform(ctx, o.view, effX, effY);
+  const drawOpts = o.cachePath === false ? o : { ...o, cachePath: true };
+  let drawn = 0;
+  for (const it of items) {
+    if (o.hidden?.has(it.id)) continue;
+    if (!rectsIntersect(it.bbox ?? itemBBox(it), docClip)) continue;
+    drawItem(ctx, it, drawOpts);
+    drawn++;
+  }
+  ctx.restore();
+  return drawn;
+}
+
+/**
  * 1층 증분: 새로 굳힌 1획만 더 그린다.
  * @param {Ctx2D} ctx
  * @param {Item} item
@@ -507,7 +579,8 @@ export function bakeItem(ctx, item, o) {
   const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
   const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
   setViewTransform(ctx, o.view, effX, effY);
-  drawItem(ctx, item, o);
+  const drawOpts = o.cachePath === false ? o : { ...o, cachePath: true };
+  drawItem(ctx, item, drawOpts);
 }
 
 /**
@@ -531,7 +604,7 @@ export function toCanvasRect(r, dprX, canvasW, canvasH, dprY = dprX) {
 
 /**
  * 2층(지금 획·고르기·호버)이 차지하는 화면 CSS 영역.
- * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null }} layer
+ * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null }} layer
  * @param {ViewTransform} view
  * @param {number} [pad]  CSS px 여유(핸들·안티에일리어싱)
  * @returns {Rect | null}
@@ -540,6 +613,13 @@ export function activeViewBounds(layer, view, pad = HANDLE_SIZE_PX) {
   /** @type {Array<Rect>} */
   const rects = [];
   for (const it of layer.items) rects.push(docRectToView(it.bbox ?? itemBBox(it), view));
+  if (layer.movedItems?.length && layer.moveOffset) {
+    const { dx, dy } = layer.moveOffset;
+    for (const it of layer.movedItems) {
+      const bb = it.bbox ?? itemBBox(it);
+      rects.push(docRectToView({ x: bb.x + dx, y: bb.y + dy, w: bb.w, h: bb.h }, view));
+    }
+  }
   if (layer.marquee) rects.push(docRectToView(layer.marquee, view));
   if (layer.selectionBox) rects.push(docRectToView(layer.selectionBox, view));
   if (layer.hoverBox) rects.push(docRectToView(layer.hoverBox, view));
@@ -633,7 +713,7 @@ export function drawMarquee(ctx, rect, view, dprX, dprY = dprX, background = 'fr
 /**
  * 2층 다시 그리기: 이전 dirty rect만 지우고 지금 획·미리보기·고르기·호버를 그린 뒤 새 dirty rect(백버퍼 px)를 돌려준다.
  * @param {Ctx2D} ctx
- * @param {{ items: ReadonlyArray<Item>, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
+ * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
  * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number }} o
  * @param {Rect | null} prevDirty
  * @returns {Rect | null}
@@ -648,14 +728,369 @@ export function renderActive(ctx, layer, o, prevDirty) {
   const bounds = activeViewBounds(layer, o.view);
   const dirty = bounds ? toCanvasRect(bounds, effX, o.canvasW, o.canvasH, effY) : null;
   if (!dirty) return null;
-  if (layer.items.length) {
+  const hasMoved = Boolean(layer.movedItems?.length && layer.moveOffset);
+  if (layer.items.length || hasMoved) {
     setViewTransform(ctx, o.view, effX, effY);
+    if (hasMoved && layer.moveOffset) {
+      const moveOpts = o.cachePath === false ? o : { ...o, cachePath: true };
+      ctx.save();
+      /** @type {any} */ (ctx).translate?.(layer.moveOffset.dx, layer.moveOffset.dy);
+      for (const it of /** @type {ReadonlyArray<Item>} */ (layer.movedItems)) {
+        drawItem(ctx, it, moveOpts);
+      }
+      ctx.restore();
+    }
     for (const it of layer.items) drawItem(ctx, it, o);
   }
   if (layer.marquee) drawMarquee(ctx, layer.marquee, o.view, effX, effY, o.background);
   if (layer.hoverBox) drawHoverBox(ctx, layer.hoverBox, o.view, effX, effY, o.background);
   if (layer.selectionBox) drawSelection(ctx, layer.selectionBox, o.view, effX, layer.handles ?? false, effY, o.background);
   return dirty;
+}
+
+/**
+ * 두 백버퍼 정수 사각형의 합집합.
+ * @param {Rect | null} a
+ * @param {Rect | null} b
+ * @returns {Rect | null}
+ */
+function unionCanvasRects(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const x2 = Math.max(a.x + a.w, b.x + b.w);
+  const y2 = Math.max(a.y + a.h, b.y + b.h);
+  return { x, y, w: x2 - x, h: y2 - y };
+}
+
+/**
+ * 꼬리 선분(a→b)의 백버퍼 정수 bbox.
+ * @param {{ x: number, y: number }} a
+ * @param {{ x: number, y: number }} b
+ * @param {number} docHalfW
+ * @param {ViewTransform} view
+ * @param {number} effX
+ * @param {number} effY
+ * @param {number} canvasW
+ * @param {number} canvasH
+ * @returns {Rect | null}
+ */
+function tailBackbufferRect(a, b, docHalfW, view, effX, effY, canvasW, canvasH) {
+  const docR = {
+    x: Math.min(a.x, b.x) - docHalfW,
+    y: Math.min(a.y, b.y) - docHalfW,
+    w: Math.abs(b.x - a.x) + docHalfW * 2,
+    h: Math.abs(b.y - a.y) + docHalfW * 2,
+  };
+  const vr = docRectToView(docR, view);
+  return toCanvasRect({ x: vr.x - 3, y: vr.y - 3, w: vr.w + 6, h: vr.h + 6 }, effX, canvasW, canvasH, effY);
+}
+
+/**
+ * @typedef {Object} ActiveIncState
+ * @property {number | null} gestureSeq
+ * @property {string} color
+ * @property {number} width
+ * @property {boolean} varying
+ * @property {number} pointCount
+ * @property {number} committedIdx
+ * @property {number} committedMidIdx
+ * @property {Rect | null} tailRect
+ * @property {any} tailBackup
+ * @property {boolean} hasTailBackup
+ */
+
+/**
+ * 2층 증분 그리기(A-03): 불투명·비점선·비스냅 펜 획만 `tracePath`의 확정된 중점까지 커밋하고
+ * 미확정 꼬리는 백업/복원으로 매 프레임 덧그린다. 그 외(형광펜·점선·스냅·선택·뷰변경)는 `renderActive`로 폴백한다.
+ * @param {Ctx2D} ctx
+ * @param {{ items: ReadonlyArray<Item>, movedItems?: ReadonlyArray<Item>, moveOffset?: { dx: number, dy: number } | null, marquee?: Rect | null, selectionBox?: Rect | null, hoverBox?: Rect | null, handles?: boolean }} layer
+ * @param {DrawOptions & { view: ViewTransform, dpr: number, dprX?: number, dprY?: number, canvasW: number, canvasH: number, activeCanvas?: any, createTailCanvas?: (w: number, h: number) => any }} o
+ * @param {Rect | null} prevDirty
+ * @param {ActiveIncState | null} incState
+ * @returns {{ dirty: Rect | null, incState: ActiveIncState | null }}
+ */
+export function renderActiveIncremental(ctx, layer, o, prevDirty, incState) {
+  const rawItem =
+    layer.items.length === 1 &&
+    !layer.movedItems?.length &&
+    !layer.marquee &&
+    !layer.selectionBox &&
+    !layer.hoverBox
+      ? layer.items[0]
+      : null;
+  const eligible = Boolean(
+    rawItem &&
+      rawItem.kind === 'stroke' &&
+      rawItem.tool === 'pen' &&
+      rawItem.opacity >= 1 &&
+      !rawItem.dashed &&
+      !/** @type {any} */ (rawItem).isGhost &&
+      rawItem.id === 'preview' &&
+      rawItem.points.length >= 1,
+  );
+  if (!eligible || !rawItem || rawItem.kind !== 'stroke') {
+    return { dirty: renderActive(ctx, layer, o, prevDirty), incState: null };
+  }
+
+  const pts = rawItem.points;
+  const p0 = pts[0].p ?? 0.5;
+  const gSeq = /** @type {any} */ (rawItem).gestureSeq ?? null;
+  const sameBase =
+    incState !== null &&
+    incState.gestureSeq === gSeq &&
+    incState.color === rawItem.color &&
+    incState.width === rawItem.width &&
+    pts.length >= incState.pointCount;
+  let varying = false;
+  if (sameBase && incState) {
+    if (incState.varying) {
+      varying = true;
+    } else {
+      for (let i = incState.pointCount; i < pts.length; i++) {
+        if (Math.abs((pts[i].p ?? 0.5) - p0) > 0.02) {
+          varying = true;
+          break;
+        }
+      }
+    }
+  } else {
+    for (let i = 1; i < pts.length; i++) {
+      if (Math.abs((pts[i].p ?? 0.5) - p0) > 0.02) {
+        varying = true;
+        break;
+      }
+    }
+  }
+  const canContinue = sameBase && incState !== null && incState.varying === varying;
+
+  const effX = Number.isFinite(o.dprX) && o.dprX > 0 ? o.dprX : o.dpr;
+  const effY = Number.isFinite(o.dprY) && o.dprY > 0 ? o.dprY : effX;
+  const bounds = activeViewBounds(layer, o.view);
+  const nextDirty = bounds ? toCanvasRect(bounds, effX, o.canvasW, o.canvasH, effY) : null;
+
+  const color = resolveInkColor(rawItem.color, o.background, {
+    tool: 'pen',
+    minimalSafeOnly: o.minimalSafeOnly,
+  });
+
+  /**
+   * @param {Rect | null} tr
+   * @param {ActiveIncState} st
+   */
+  const snapshotTail = (tr, st) => {
+    st.tailRect = tr;
+    st.hasTailBackup = false;
+    if (!tr || !o.activeCanvas) return;
+    if (!st.tailBackup && o.createTailCanvas) {
+      st.tailBackup = o.createTailCanvas(tr.w, tr.h);
+    }
+    const bCanvas = st.tailBackup;
+    if (!bCanvas) return;
+    if (bCanvas.width < tr.w) bCanvas.width = tr.w;
+    if (bCanvas.height < tr.h) bCanvas.height = tr.h;
+    const bCtx = bCanvas.getContext?.('2d');
+    if (!bCtx) return;
+    bCtx.setTransform(1, 0, 0, 1, 0, 0);
+    bCtx.clearRect(0, 0, tr.w, tr.h);
+    bCtx.drawImage(o.activeCanvas, tr.x, tr.y, tr.w, tr.h, 0, 0, tr.w, tr.h);
+    st.hasTailBackup = true;
+  };
+
+  if (!canContinue) {
+    if (prevDirty) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(prevDirty.x, prevDirty.y, prevDirty.w, prevDirty.h);
+    }
+    const st = /** @type {ActiveIncState} */ ({
+      gestureSeq: gSeq,
+      color: rawItem.color,
+      width: rawItem.width,
+      varying,
+      pointCount: pts.length,
+      committedIdx: pts.length - 1,
+      committedMidIdx: 0,
+      tailRect: null,
+      tailBackup: incState?.tailBackup ?? null,
+      hasTailBackup: false,
+    });
+    if (!nextDirty) return { dirty: null, incState: st };
+
+    setViewTransform(ctx, o.view, effX, effY);
+    applyAlpha(ctx, rawItem, o);
+    ctx.strokeStyle = color;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.setLineDash([]);
+
+    if (varying) {
+      if (pts.length === 1) {
+        ctx.lineWidth = rawItem.width * pressureMul(p0);
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        ctx.lineTo(pts[0].x + 0.01, pts[0].y);
+        ctx.stroke();
+      } else {
+        for (let i = 1; i < pts.length; i++) {
+          const a = pts[i - 1];
+          const b = pts[i];
+          ctx.lineWidth = rawItem.width * pressureMul(((a.p ?? 0.5) + (b.p ?? 0.5)) / 2);
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+      }
+      return { dirty: nextDirty, incState: st };
+    }
+
+    const lw = rawItem.width * pressureMul(p0);
+    ctx.lineWidth = lw;
+    if (pts.length <= 2) {
+      const a = pts[0];
+      const b = pts.length === 2 ? pts[1] : { x: a.x + 0.01, y: a.y };
+      const tr = tailBackbufferRect(a, b, lw / 2, o.view, effX, effY, o.canvasW, o.canvasH);
+      snapshotTail(tr, st);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      return { dirty: nextDirty, incState: st };
+    }
+
+    const lastMid = pts.length - 2;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i <= lastMid; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) / 2;
+      const my = (pts[i].y + pts[i + 1].y) / 2;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    ctx.stroke();
+    st.committedMidIdx = lastMid;
+
+    const tailA = {
+      x: (pts[lastMid].x + pts[lastMid + 1].x) / 2,
+      y: (pts[lastMid].y + pts[lastMid + 1].y) / 2,
+    };
+    const tailB = pts[pts.length - 1];
+    const tr = tailBackbufferRect(tailA, tailB, lw / 2, o.view, effX, effY, o.canvasW, o.canvasH);
+    snapshotTail(tr, st);
+    ctx.beginPath();
+    ctx.moveTo(tailA.x, tailA.y);
+    ctx.lineTo(tailB.x, tailB.y);
+    ctx.stroke();
+    return { dirty: nextDirty, incState: st };
+  }
+
+  // 증분 이어 그리기
+  if (pts.length === incState.pointCount) {
+    return { dirty: prevDirty, incState };
+  }
+
+  if (varying) {
+    setViewTransform(ctx, o.view, effX, effY);
+    applyAlpha(ctx, rawItem, o);
+    ctx.strokeStyle = color;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.setLineDash([]);
+    for (let i = Math.max(1, incState.committedIdx + 1); i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      ctx.lineWidth = rawItem.width * pressureMul(((a.p ?? 0.5) + (b.p ?? 0.5)) / 2);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    incState.committedIdx = pts.length - 1;
+    incState.pointCount = pts.length;
+    return { dirty: unionCanvasRects(prevDirty, nextDirty), incState };
+  }
+
+  // 일정 필압: 직전 미확정 꼬리 복원 → 새 확정 중점 커밋 → 새 꼬리 백업 및 덧그리기
+  const prevTr = incState.tailRect;
+  if (prevTr) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(prevTr.x, prevTr.y, prevTr.w, prevTr.h);
+    if (incState.hasTailBackup && incState.tailBackup) {
+      ctx.drawImage(incState.tailBackup, 0, 0, prevTr.w, prevTr.h, prevTr.x, prevTr.y, prevTr.w, prevTr.h);
+    }
+  }
+
+  setViewTransform(ctx, o.view, effX, effY);
+  applyAlpha(ctx, rawItem, o);
+  ctx.strokeStyle = color;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.setLineDash([]);
+  const lw = rawItem.width * pressureMul(p0);
+  ctx.lineWidth = lw;
+
+  if (pts.length >= 3 && pts.length - 2 > incState.committedMidIdx) {
+    const startIdx = incState.committedMidIdx;
+    const sx = startIdx === 0 ? pts[0].x : (pts[startIdx].x + pts[startIdx + 1].x) / 2;
+    const sy = startIdx === 0 ? pts[0].y : (pts[startIdx].y + pts[startIdx + 1].y) / 2;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    const lastMid = pts.length - 2;
+    for (let i = startIdx + 1; i <= lastMid; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) / 2;
+      const my = (pts[i].y + pts[i + 1].y) / 2;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    ctx.stroke();
+    incState.committedMidIdx = lastMid;
+  }
+
+  const tailA =
+    pts.length >= 3
+      ? {
+          x: (pts[pts.length - 2].x + pts[pts.length - 1].x) / 2,
+          y: (pts[pts.length - 2].y + pts[pts.length - 1].y) / 2,
+        }
+      : pts[0];
+  const tailB = pts[pts.length - 1];
+  const tr = tailBackbufferRect(tailA, tailB, lw / 2, o.view, effX, effY, o.canvasW, o.canvasH);
+  snapshotTail(tr, incState);
+  ctx.beginPath();
+  ctx.moveTo(tailA.x, tailA.y);
+  ctx.lineTo(tailB.x, tailB.y);
+  ctx.stroke();
+  incState.pointCount = pts.length;
+  return { dirty: unionCanvasRects(prevDirty, nextDirty), incState };
+}
+
+/**
+ * 두 ID 집합이 정확히 같은지 비교한다.
+ * @param {ReadonlySet<string>} a
+ * @param {ReadonlySet<string>} b
+ */
+export function sameIdSet(a, b) {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+/**
+ * 직전 숨김 집합과 새 숨김 집합의 대칭 차집합(새로 숨겨졌거나 복원된 항목)의 문서 bbox 합집합을 구한다.
+ * @param {ReadonlyArray<Item>} items
+ * @param {ReadonlySet<string>} prevHidden
+ * @param {ReadonlySet<string>} nextHidden
+ * @returns {Rect | null}
+ */
+export function hiddenDiffBBox(items, prevHidden, nextHidden) {
+  /** @type {Rect[]} */
+  const rects = [];
+  for (const it of items) {
+    if (prevHidden.has(it.id) !== nextHidden.has(it.id)) {
+      rects.push(it.bbox ?? itemBBox(it));
+    }
+  }
+  return unionRect(rects);
 }
 
 /**
@@ -708,6 +1143,145 @@ export function renderDocument(ctx, doc, o = {}) {
     minimalSafeOnly: o.minimalSafeOnly,
   };
   for (const it of page.items) drawItem(ctx, it, opts);
+}
+
+/**
+ * N-06: 내보내기(`Ctrl+C`/`Ctrl+S`)용 물리 RGBA 바이트 생성.
+ * `background === 'frame'` + `raw-bgra` 원시 프레임이 동일 해상도일 때 배경은 `writeRgba`로 즉시 채우고,
+ * 항목이 비었으면 0 캔버스, 일부 영역에만 있으면 dirty bbox 소형 캔버스만 렌더링한다.
+ * @param {InkDocument} doc
+ * @param {{ image?: any, pageIndex?: number, createCanvas?: (w: number, h: number) => any, minimalSafeOnly?: boolean }} [o]
+ * @returns {Uint8ClampedArray | null}
+ */
+export function exportDrawDocumentRgba(doc, o = {}) {
+  const w = Math.max(0, Math.round(doc.physSize.w));
+  const h = Math.max(0, Math.round(doc.physSize.h));
+  if (w === 0 || h === 0) return null;
+  const page = doc.pages[o.pageIndex ?? doc.activePage];
+  const imgObj = /** @type {any} */ (o.image);
+  const kx = w / doc.docSize.w;
+  const ky = h / doc.docSize.h;
+  const factory =
+    o.createCanvas ??
+    ((mw, mh) => {
+      if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(mw, mh);
+      if (typeof document !== 'undefined') return Object.assign(document.createElement('canvas'), { width: mw, height: mh });
+      return null;
+    });
+
+  if (
+    page?.background === 'frame' &&
+    imgObj?.kind === 'raw-bgra' &&
+    imgObj.width === w &&
+    imgObj.height === h &&
+    imgObj.data instanceof Uint8Array &&
+    imgObj.data.byteLength >= w * h * 4
+  ) {
+    const out = new Uint8ClampedArray(w * h * 4);
+    if (typeof imgObj.writeRgba === 'function') {
+      imgObj.writeRgba(out);
+    } else {
+      const src = imgObj.data;
+      for (let i = 0; i < w * h * 4; i += 4) {
+        out[i] = src[i + 2];
+        out[i + 1] = src[i + 1];
+        out[i + 2] = src[i];
+        out[i + 3] = 255;
+      }
+    }
+    if (page.items.length === 0) return out;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const it of page.items) {
+      const bb = it.bbox ?? itemBBox(it);
+      if (!bb) continue;
+      const anyIt = /** @type {any} */ (it);
+      const docPad =
+        it.kind === 'text'
+          ? Math.max(12, (anyIt.fontSize ?? 20) * 0.6)
+          : it.kind === 'mosaic'
+            ? 2
+            : Math.max(8, (anyIt.width ?? 4) * (anyIt.shape === 'arrow' ? 4 : 1.5));
+      const x0 = (bb.x - docPad) * kx;
+      const y0 = (bb.y - docPad) * ky;
+      const x1 = (bb.x + bb.w + docPad) * kx;
+      const y1 = (bb.y + bb.h + docPad) * ky;
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    }
+    if (!Number.isFinite(minX)) return out;
+    const bx0 = Math.max(0, Math.floor(minX) - 4);
+    const by0 = Math.max(0, Math.floor(minY) - 4);
+    const bx1 = Math.min(w, Math.ceil(maxX) + 4);
+    const by1 = Math.min(h, Math.ceil(maxY) + 4);
+    const bw = bx1 - bx0;
+    const bh = by1 - by0;
+    if (bw <= 0 || bh <= 0) return out;
+
+    if (bw * bh <= w * h * 0.75) {
+      const small = factory(bw, bh);
+      const sctx = small?.getContext?.('2d', { willReadFrequently: true });
+      if (small && sctx) {
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        // out에서 해당 패치 배경을 복사해 형광펜 multiply와 모자이크 주변 경계가 정확히 일치하게 함
+        const rowBytes = bw * 4;
+        const srcStride = w * 4;
+        if (typeof sctx.createImageData === 'function' && typeof sctx.putImageData === 'function') {
+          const bgPatch = sctx.createImageData(bw, bh);
+          for (let r = 0; r < bh; r++) {
+            const off = (by0 + r) * srcStride + bx0 * 4;
+            bgPatch.data.set(out.subarray(off, off + rowBytes), r * rowBytes);
+          }
+          sctx.putImageData(bgPatch, 0, 0);
+        } else if (typeof ImageData === 'function' && typeof sctx.putImageData === 'function') {
+          const patchArr = new Uint8ClampedArray(bw * bh * 4);
+          for (let r = 0; r < bh; r++) {
+            const off = (by0 + r) * srcStride + bx0 * 4;
+            patchArr.set(out.subarray(off, off + rowBytes), r * rowBytes);
+          }
+          sctx.putImageData(new ImageData(patchArr, bw, bh), 0, 0);
+        }
+        renderItems(sctx, page.items, {
+          background: 'frame',
+          view: { s: 1, tx: -bx0 / kx, ty: -by0 / ky },
+          dpr: kx,
+          dprX: kx,
+          dprY: ky,
+          canvasW: bw,
+          canvasH: bh,
+          exporting: true,
+          composite: true,
+          image: imgObj,
+          imageScale: kx,
+          imageScaleX: kx,
+          imageScaleY: ky,
+          createCanvas: factory,
+          minimalSafeOnly: o.minimalSafeOnly,
+        });
+        const patch = sctx.getImageData(0, 0, bw, bh).data;
+        small.width = 0;
+        small.height = 0;
+        for (let r = 0; r < bh; r++) {
+          out.set(patch.subarray(r * rowBytes, (r + 1) * rowBytes), (by0 + r) * srcStride + bx0 * 4);
+        }
+        return out;
+      }
+    }
+  }
+
+  const canvas = factory(w, h);
+  const ctx = canvas?.getContext?.('2d', { willReadFrequently: true });
+  if (!canvas || !ctx) return null;
+  renderDocument(ctx, doc, { ...o, createCanvas: factory });
+  const data = ctx.getImageData(0, 0, w, h).data;
+  canvas.width = 0;
+  canvas.height = 0;
+  return data;
 }
 
 /**

@@ -49,7 +49,7 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 #[cfg(windows)]
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 #[cfg(windows)]
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Magnification::{
     MagInitialize, MagSetWindowFilterList, MagSetWindowSource, MagSetWindowTransform, MagShowSystemCursor, MagUninitialize, MAGTRANSFORM,
@@ -634,14 +634,9 @@ impl MouseHook {
     }
 
     pub(crate) fn mark_draw_visible(&self) {
-        // SAFETY: 물리 좌/우 버튼 상태 비트만 읽는다(A-02).
-        let (left_down, right_down) = unsafe {
-            (
-                GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000 != 0,
-                GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000 != 0,
-            )
-        };
-        let mask = u8::from(left_down) | (u8::from(right_down) << 1);
+        // 훅이 먹은 Down은 비동기 키 상태를 갱신하지 않아 GetAsyncKeyState로는 "누름"을 알 수 없다.
+        // 진입 클릭의 짝 Up 흡수(S05)를 유지하고, 남은 흡수는 Paused의 새 Down이 정리한다(A-02).
+        let mask = 0b11u8;
         self.buttons_at_pause.store(mask, Ordering::Release);
         self.mode.store(HookMode::Paused as u8, Ordering::SeqCst);
         self.host_epoch.fetch_add(1, Ordering::Release);

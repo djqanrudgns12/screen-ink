@@ -12,7 +12,7 @@
   import MiniMap from '../components/MiniMap.svelte';
   import { syncLang } from '../i18n/index.svelte.js';
   import { InkEngine, documentOptionsFromSession } from '../ink/inkEngine.js';
-  import { renderDocument } from '../ink/canvasRender.js';
+  import { exportDrawDocumentRgba } from '../ink/canvasRender.js';
   import { ensureBoardAssetsLoaded } from '../ink/boardSurface.js';
   import { DEFAULT_BOARD_ID, isLightBoard, normalizeBoardTemplateId, updateRecentBoardTemplates } from '../ink/boardTemplates.js';
   import {
@@ -106,7 +106,8 @@
   let readyWatchdog = null;
   let imageReadyAt = 0;
   let stateApplied = false;
-  let lastPatchKey = '';
+  /** @type {Record<string, any> | null} */
+  let lastPatch = null;
   let lastSyncedStyleRaw = '';
   let lastSyncedFontRaw = '';
   /** @type {import('../models/inkSize.js').AnnotateStyleState | null} */
@@ -447,8 +448,9 @@
     else if (kind === 'clear') teleClearUsed = true;
   }
 
-  function buildFinishSummary() {
-    const doc = engine.exportDocument();
+  /** @param {any} [preDoc] */
+  function buildFinishSummary(preDoc = engine.doc) {
+    const doc = preDoc ?? engine.doc;
     if (engine.view.s > 1.001) teleZoomUsed = true;
     for (const cmd of engine.undoStack) {
       if (cmd.type === 'clear') teleClearUsed = true;
@@ -511,11 +513,25 @@
     };
   }
 
+  let cachedIslandRectKey = '';
+  /** @type {ReturnType<typeof estimateTopIslandRect>} */
+  let cachedIslandRect = null;
+
+  function getCachedTopIslandRect(vw) {
+    const m = session.monitor;
+    const key = `${vw}|${drawModeUseCount}|${helpOpen ? 1 : 0}|${m?.scale ?? 1}|${m?.bounds?.x ?? 0}|${m?.bounds?.y ?? 0}|${m?.work?.x ?? 0}|${m?.work?.w ?? 0}`;
+    if (key !== cachedIslandRectKey) {
+      cachedIslandRectKey = key;
+      cachedIslandRect = estimateTopIslandRect(vw, islandRectOpts());
+    }
+    return cachedIslandRect;
+  }
+
   /** @param {PointerEvent} e */
   function handleOverlayPointerMove(e) {
     resetIdleTimer();
     const vw = typeof window !== 'undefined' ? window.innerWidth : engine.viewport.w;
-    const rect = estimateTopIslandRect(vw, islandRectOpts());
+    const rect = getCachedTopIslandRect(vw);
     const nextAvoid =
       !engine.suggestion && shouldAvoidIsland({ x: e.clientX, y: e.clientY }, rect, ISLAND_AVOID_MARGIN_PX);
     const returningToClear = leftOverlay && !nextAvoid;
@@ -536,20 +552,65 @@
     }
   }
 
+  let lastMinimapViewRev = -1;
+  let lastMinimapViewportW = -1;
+  let lastMinimapViewportH = -1;
+  let lastMinimapDocW = -1;
+  let lastMinimapDocH = -1;
+
   function syncMinimap() {
+    const viewRev = engine.revs.view;
+    const vw = engine.viewport.w;
+    const vh = engine.viewport.h;
+    const dw = engine.doc.docSize.w;
+    const dh = engine.doc.docSize.h;
+    if (
+      viewRev === lastMinimapViewRev &&
+      vw === lastMinimapViewportW &&
+      vh === lastMinimapViewportH &&
+      dw === lastMinimapDocW &&
+      dh === lastMinimapDocH
+    ) {
+      return;
+    }
+    lastMinimapViewRev = viewRev;
+    lastMinimapViewportW = vw;
+    lastMinimapViewportH = vh;
+    lastMinimapDocW = dw;
+    lastMinimapDocH = dh;
     minimap = drawMinimapState(engine.view, engine.viewport, engine.doc.docSize);
+  }
+
+  /** @param {Record<string, any> | null} a @param {Record<string, any> | null} b */
+  function sameDrawIslandPatch(a, b) {
+    if (!a || !b) return false;
+    return (
+      a.session === b.session &&
+      a.color === b.color &&
+      a.penHex === b.penHex &&
+      a.tool === b.tool &&
+      a.widthPx === b.widthPx &&
+      a.zoom === b.zoom &&
+      a.background === b.background &&
+      a.pageIndex === b.pageIndex &&
+      a.pageCount === b.pageCount &&
+      a.suggestion === b.suggestion &&
+      a.idleDim === b.idleDim &&
+      a.avoid === b.avoid &&
+      a.notice === b.notice &&
+      a.noticeAction === b.noticeAction
+    );
   }
 
   /** 섬 한 줄이 바뀔 때만 drawIsland(포인터 이동마다 IPC를 타지 않게). @param {boolean} [force=false] */
   function pushIsland(force = false) {
     const p = patchOf();
-    const key = JSON.stringify(p);
-    if (!force && key === lastPatchKey) return;
-    lastPatchKey = key;
+    if (!force && sameDrawIslandPatch(p, lastPatch)) return;
+    lastPatch = p;
     client.drawIsland(p);
   }
   // Rust가 진입 섬을 설정값으로 이미 띄웠다 — 처음 모양은 보내지 않는다
-  lastPatchKey = JSON.stringify(patchOf());
+  lastPatch = patchOf();
 
   $effect(() => {
     let alive = true;
@@ -565,7 +626,8 @@
     const unsubscribe = engine.subscribe(() => {
       syncMinimap();
       resetIdleTimer();
-      if (engine.gesture?.kind !== 'draw') {
+      const gk = engine.gesture?.kind;
+      if (gk !== 'draw' && gk !== 'erase' && gk !== 'move' && gk !== 'resize' && gk !== 'marquee' && engine.tool !== 'pan') {
         pushIsland();
       }
     });
@@ -621,9 +683,9 @@
         break;
       case 'notice':
         if (fx.action === 'undo') teleClearUsed = true;
-        lastPatchKey = '';
+        lastPatch = null;
         client.drawIsland({ ...patchOf(), notice: fx.text, ...(fx.action === 'undo' ? { noticeAction: 'undo' } : {}) });
-        lastPatchKey = JSON.stringify(patchOf());
+        lastPatch = patchOf();
         break;
       case 'suggest':
         pushIsland();
@@ -685,27 +747,20 @@
       }
       if (action === 'copy' && seq !== latestCopySeq) return;
 
-      /** @type {OffscreenCanvas | HTMLCanvasElement} */
-      const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-      const ctx = /** @type {any} */ (canvas.getContext('2d', { willReadFrequently: true }));
-      if (!ctx) return;
       let pixels;
       try {
         /** @param {number} mw @param {number} mh */
         const createCanvas = (mw, mh) =>
           typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(mw, mh) : Object.assign(document.createElement('canvas'), { width: mw, height: mh });
-        renderDocument(ctx, snapDoc, {
+        pixels = exportDrawDocumentRgba(snapDoc, {
           image: bgImage,
           createCanvas,
           minimalSafeOnly: !engine.config.autoInkColor,
         });
-        pixels = ctx.getImageData(0, 0, w, h).data;
+        if (!pixels) return;
       } catch {
         console.warn('판서 내보내기에서 캔버스 픽셀을 읽지 못했습니다');
         return;
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
       }
       if (action === 'copy' && seq !== latestCopySeq) return;
       const exportRes = await client.drawExport(action, pixels, {
@@ -815,7 +870,7 @@
       // 캔버스가 먼저 내려갔으면 내려갈 때 스스로 보냈다
     }
     const doc = engine.hasItems() ? engine.exportDocument() : null;
-    const summary = buildFinishSummary();
+    const summary = buildFinishSummary(doc ?? engine.doc);
     await flushPendingExports(5000);
     const closingImg = bgImage;
     bgImage = null;

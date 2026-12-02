@@ -2,7 +2,16 @@
   import { onMount, untrack } from 'svelte';
   import { t } from '../i18n/index.svelte.js';
   import { normalizeEventTimestamp } from '../ink/coords.js';
-  import { bakeItem, createCanvasTextMeasurer, renderActive, renderItems, resolveInkColor } from '../ink/canvasRender.js';
+  import {
+    bakeItem,
+    createCanvasTextMeasurer,
+    hiddenDiffBBox,
+    renderActiveIncremental,
+    renderItems,
+    renderItemsDirty,
+    resolveInkColor,
+    sameIdSet,
+  } from '../ink/canvasRender.js';
   import { annotTarget, computeContentBakedRect, computeLiveClipInset, layerView, mosaicItem } from '../models/captureAnnotate.js';
   import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_WEIGHT, formatCanvasFont, normalizeFontWeight } from '../models/fontPicker.js';
   import TextOverlayControl from './TextOverlayControl.svelte';
@@ -90,6 +99,12 @@
   let drawn = { doc: -1, hidden: -1, active: -1, layout: '', image: undefined, mosaic: -1 };
   /** @type {{ x: number, y: number, w: number, h: number } | null} */
   let activeDirty = null;
+  /** @type {import('../ink/canvasRender.js').ActiveIncState | null} */
+  let incActiveState = null;
+  /** @type {HTMLCanvasElement | null} */
+  let tailBackupCanvas = null;
+  /** @type {Set<string>} */
+  let drawnHiddenSet = new Set();
   let raf = 0;
   /** @type {DOMRect | { left: number, top: number }} */
   let rootRect = { left: 0, top: 0 };
@@ -156,6 +171,15 @@
     return mosaicScratch;
   }
 
+  /** @param {number} w @param {number} h */
+  function createTailCanvas(w, h) {
+    if (typeof document === 'undefined') return null;
+    if (!tailBackupCanvas) tailBackupCanvas = document.createElement('canvas');
+    if (tailBackupCanvas.width < w) tailBackupCanvas.width = w;
+    if (tailBackupCanvas.height < h) tailBackupCanvas.height = h;
+    return tailBackupCanvas;
+  }
+
   function schedule() {
     if (!raf && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(paint);
   }
@@ -178,8 +202,14 @@
     drawn.layout = '';
   }
 
+  let domDirty = false;
+
   function paint() {
     raf = 0;
+    if (domDirty) {
+      domDirty = false;
+      syncDom();
+    }
     if (!bakedCtx || !activeCtx) return;
     ensureSize();
     const e = engine;
@@ -201,33 +231,66 @@
     const docChanged = e.revs.doc !== drawn.doc;
     const hiddenChanged = e.revs.hidden !== drawn.hidden;
     if (layoutChanged || imageChanged || docChanged || hiddenChanged) {
-      const appendOnly = !layoutChanged && !imageChanged && !hiddenChanged && e.revs.doc === drawn.doc + 1 && e.lastChange.kind === 'append';
-      if (appendOnly && e.lastChange.kind === 'append') bakeItem(bakedCtx, e.lastChange.item, base);
-      else renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden });
+      const canInc = !layoutChanged && !imageChanged;
+      const eraseCommitted = Boolean(
+        canInc &&
+          docChanged &&
+          e.lastErase &&
+          e.lastErase.docRev === e.revs.doc &&
+          e.revs.doc === drawn.doc + 1 &&
+          e.hidden.size === 0 &&
+          sameIdSet(drawnHiddenSet, e.lastErase.ids),
+      );
+      if (eraseCommitted) {
+        // 이미 숨겨져 그려진 항목 제거 → 재그리기 0
+      } else if (canInc && docChanged && !hiddenChanged) {
+        const pending = e.getPendingAppendsSince(drawn.doc);
+        if (pending) {
+          for (let i = 0; i < pending.length; i++) bakeItem(bakedCtx, pending[i], base);
+        } else if (e.lastErase && e.lastErase.docRev === e.revs.doc && e.revs.doc === drawn.doc + 1 && e.lastErase.dirtyRect) {
+          renderItemsDirty(bakedCtx, e.items, e.lastErase.dirtyRect, { ...base, hidden: e.hidden });
+        } else {
+          renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden });
+        }
+      } else if (canInc && hiddenChanged && !docChanged) {
+        const diffRect = hiddenDiffBBox(e.items, drawnHiddenSet, e.hidden);
+        if (diffRect) renderItemsDirty(bakedCtx, e.items, diffRect, { ...base, hidden: e.hidden });
+      } else {
+        renderItems(bakedCtx, e.items, { ...base, hidden: e.hidden });
+      }
     }
     if (layoutChanged || imageChanged || docChanged || hiddenChanged || e.revs.active !== drawn.active || mosaicRev !== drawn.mosaic) {
       if (layoutChanged) {
         activeCtx.setTransform(1, 0, 0, 1, 0, 0);
         activeCtx.clearRect(0, 0, canvasW, canvasH);
         activeDirty = null;
+        incActiveState = null;
+      } else if (imageChanged || docChanged || hiddenChanged) {
+        incActiveState = null;
       }
-      const pv = e.getPreview();
+      const pv = e.getPreview({ zeroCopyMove: true });
       const items = pv.items.slice();
       const m = mosaicDrag ? mosaicItem(mosaicDrag.start, mosaicDrag.end, mosaicBlock, 'preview') : null;
       if (m) items.push(m);
-      activeDirty = renderActive(
+      const activeRes = renderActiveIncremental(
         activeCtx,
         {
           items,
+          movedItems: pv.movedItems,
+          moveOffset: pv.moveOffset,
           marquee: null,
           selectionBox: e.selectionBox(),
           hoverBox: e.hoverBox(),
           handles: e.selection.length === 1,
         },
-        base,
+        { ...base, activeCanvas: activeEl, createTailCanvas },
         activeDirty,
+        incActiveState,
       );
+      activeDirty = activeRes.dirty;
+      incActiveState = activeRes.incState;
     }
+    drawnHiddenSet = new Set(e.hidden);
     drawn = { doc: e.revs.doc, hidden: e.revs.hidden, active: e.revs.active, layout: layoutKey, image: mosaicImage, mosaic: mosaicRev };
   }
 
@@ -300,7 +363,9 @@
     if (rootEl) rootRect = rootEl.getBoundingClientRect();
     const isStandaloneRight = ev.button === 2 && (ev.buttons & 1) === 0;
     if (activePointerId !== null && ev.pointerId !== activePointerId) {
-      if (isStandaloneRight) {
+      // 단독 우클릭, 또는 새 primary 포인터(펜·터치는 누를 때마다 새 id): 남은 포인터는 pointerup을 놓친 것으로 본다.
+      // primary가 아닌 둘째 손가락은 무시.
+      if (isStandaloneRight || ev.isPrimary) {
         activePointerId = null;
         activeButton = -1;
         mosaicDrag = null;
@@ -378,7 +443,8 @@
           engine.notify();
         }
       } else {
-        engine.pointerUp({ ...sampleOf(ev), button: recoveredBtn });
+        // 다시 들어온 지점까지 선을 잇지 않고 마지막으로 그린 점에서 확정
+        engine.pointerUp({ ...sampleOf(ev), button: recoveredBtn }, { appendLast: false });
       }
       schedule();
       return;
@@ -401,7 +467,10 @@
   function handlePointerUp(ev) {
     if (!tool) return;
     if (activePointerId !== null && ev.pointerId !== activePointerId) return;
-    if (activeButton !== -1 && ev.button !== activeButton) return;
+    // 버튼이 달라도 모든 버튼이 떼졌으면(buttons===0) 제스처를 마친다 — 왼·오른쪽을 함께 누르고 오른쪽을 나중에 뗀 경우
+    const otherButtonUp = activeButton !== -1 && ev.button !== activeButton;
+    if (otherButtonUp && ev.buttons !== 0) return;
+    const upButton = otherButtonUp ? activeButton : ev.button;
     activePointerId = null;
     activeButton = -1;
     ev.stopPropagation();
@@ -424,7 +493,7 @@
       return;
     }
     if (isTextUiTarget(ev.target) && !engine.gesture) return;
-    engine.pointerUp(sampleOf(ev));
+    engine.pointerUp({ ...sampleOf(ev), button: upButton });
     schedule();
   }
 
@@ -493,7 +562,12 @@
     const measureCtx = createCanvas(1, 1).getContext('2d');
     if (measureCtx) engine.measureText = createCanvasTextMeasurer(measureCtx);
     const unsubscribe = engine.subscribe(() => {
-      syncDom();
+      if (engine.editing !== editing) {
+        domDirty = false;
+        syncDom();
+      } else {
+        domDirty = true;
+      }
       schedule();
     });
     syncDom();
@@ -503,13 +577,15 @@
       unsubscribe();
       if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
       raf = 0;
-      for (const c of [bakedEl, activeEl, mosaicScratch]) {
+      for (const c of [bakedEl, activeEl, mosaicScratch, tailBackupCanvas]) {
         if (c) {
           c.width = 0;
           c.height = 0;
         }
       }
       mosaicScratch = null;
+      tailBackupCanvas = null;
+      incActiveState = null;
     };
   });
 

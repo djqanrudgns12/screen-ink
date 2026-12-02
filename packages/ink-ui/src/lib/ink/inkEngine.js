@@ -21,8 +21,12 @@ import { createPointSmoother } from './oneEuro.js';
 import { pathLength, simplifyStroke, SHORT_STROKE_LEN } from './rdp.js';
 import { fitShape, pointsBounds, shapeFromDrag, HOLD_MIN_PATH, HOLD_MOVE_PX, HOLD_MS } from './shapeFit.js';
 import {
+  SPATIAL_GRID_THRESHOLD,
+  createSpatialGrid,
   hitHandle,
   hitItemBySegment,
+  inflateRect,
+  itemBBox,
   itemsInRect,
   pointInRect,
   rectFromPoints,
@@ -50,6 +54,7 @@ import {
   matchDrawKey,
   normalizeCombo,
 } from './drawKeys.js';
+import { advanceScale, createWheelReader, wheelTargetScale } from './zoomMotion.js';
 
 import { INK_COLORS, INK_COLOR_CODES } from '../models/palette.js';
 import { translate } from '../i18n/core.js';
@@ -202,6 +207,7 @@ import { pickSmartInkColor, resolveBoardInkColor } from './boardContrast.js';
 
 export const INK_SCHEMA_VERSION = 1;
 export const MAX_UNDO = 200;
+export const MAX_UNDO_BYTES = 64 * 1024 * 1024;
 
 /** 판서 펜 색(10 §2 · R2-ANN-1) — palette.js에서 공용 색 표를 읽는다. */
 export { INK_COLORS, INK_COLOR_CODES };
@@ -221,14 +227,6 @@ export const ERASER_WIDTH_MUL = 1.5;
 /** 고르기 판정 여유·핸들 반경(CSS px). */
 export const SELECT_TOLERANCE_PX = 6;
 export const HANDLE_RADIUS_PX = 8;
-/**
- * 휠 한 단계로 볼 누적 deltaY(px).
- * Windows WebView2 마우스 휠 한 칸 = 100 px(고해상도/프리시전은 누적 후 나머지 유지),
- * macOS WebKit 마우스 휠 한 칸 = 40 px(Alt+1 휠 정밀도 보강).
- */
-export const WHEEL_STEP_DELTA_WIN = 100;
-export const WHEEL_STEP_DELTA_MAC = 40;
-export const WHEEL_STEP_DELTA = WHEEL_STEP_DELTA_MAC;
 /** 휠 확대/축소 및 손 모드 복귀 직후 가장자리 자동 밀기를 잠시 막는 보호 시간(ms). */
 export const EDGE_PUSH_SUPPRESS_MS = 250;
 /** 화살표 머리 길이 = 굵기 × 3.5(최소 6). */
@@ -364,6 +362,42 @@ export function itemGeomRect(item) {
   if (item.kind === 'stroke') return pointsBounds(item.points);
   if (item.kind === 'shape') return rectFromPoints(item.x1, item.y1, item.x2, item.y2);
   return { x: item.x, y: item.y, w: item.w, h: item.h };
+}
+
+/**
+ * `InkDocument`를 `JSON.parse(JSON.stringify)` 없이 구조적으로 깊은 복사한다.
+ * @param {Item} item
+ * @returns {Item}
+ */
+function cloneItemDeep(item) {
+  const bbox = item.bbox ? { ...item.bbox } : undefined;
+  if (item.kind === 'stroke') {
+    const out = { ...item, points: item.points.map((p) => ({ ...p })) };
+    if (bbox) out.bbox = bbox;
+    return out;
+  }
+  const out = { ...item };
+  if (bbox) out.bbox = bbox;
+  return out;
+}
+
+/**
+ * `InkDocument` + 현재 `view` 스냅샷 깊은 복사.
+ * @param {InkDocument} doc
+ * @param {ViewTransform} view
+ * @returns {InkDocument}
+ */
+export function cloneInkDocument(doc, view) {
+  return {
+    ...doc,
+    docSize: { ...doc.docSize },
+    physSize: { ...doc.physSize },
+    pages: doc.pages.map((p) => ({
+      ...p,
+      items: p.items.map(cloneItemDeep),
+    })),
+    view: { ...view },
+  };
 }
 
 /**
@@ -604,6 +638,61 @@ function ghostOf(shaped) {
 }
 
 /**
+ * Z-06: 항목·명령 메모리 점유 바이트 추정(V8 객체·점 배열·텍스트 기준 보수적 추산).
+ * @param {Item | null | undefined} item
+ * @returns {number}
+ */
+function estimateItemBytes(item) {
+  if (!item) return 0;
+  if (item.kind === 'stroke') return 160 + (item.points?.length ?? 0) * 40;
+  if (item.kind === 'text') return 160 + (item.text?.length ?? 0) * 2;
+  return 128;
+}
+
+/**
+ * @param {InkCommand} cmd
+ * @returns {number}
+ */
+export function estimateCommandBytes(cmd) {
+  if (!cmd) return 64;
+  switch (cmd.type) {
+    case 'add':
+      return 64 + estimateItemBytes(cmd.item);
+    case 'remove': {
+      let sum = 64;
+      for (const e of cmd.entries) sum += 32 + estimateItemBytes(e.item);
+      return sum;
+    }
+    case 'correct':
+      return 64 + estimateItemBytes(cmd.before) + estimateItemBytes(cmd.after);
+    case 'clear': {
+      let sum = 64;
+      for (const it of cmd.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    case 'move':
+      return 96 + cmd.ids.length * 16;
+    case 'resize':
+      return 192;
+    case 'setAttr':
+      return 128 + cmd.ids.length * 48;
+    case 'addPage': {
+      let sum = 96;
+      for (const it of cmd.page.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    case 'replaceDoc': {
+      let sum = 128;
+      for (const p of cmd.before.pages) for (const it of p.items) sum += estimateItemBytes(it);
+      for (const p of cmd.after.pages) for (const it of p.items) sum += estimateItemBytes(it);
+      return sum;
+    }
+    default:
+      return 64;
+  }
+}
+
+/**
  * id 'it-17' → 17.
  * @param {string} id
  */
@@ -624,6 +713,7 @@ function idNumber(id) {
  * @property {boolean} [zoomLinked]
  * @property {ReadonlyArray<{ id: string, combo: string }>} [shortcuts]  state.shortcuts
  * @property {EngineSettings | Record<string, any>} [settings]  state.settings
+ * @property {number} [maxUndoBytes]  실행 취소 기록 바이트 예산(기본 64 MiB)
  * @property {(text: string, fontSize: number, fontFamily: string) => { w: number, h: number }} [measureText]
  */
 
@@ -687,6 +777,15 @@ export class InkEngine {
     this.undoStack = [];
     /** @type {InkCommand[]} */
     this.redoStack = [];
+    /** @type {number} */
+    this.maxUndoBytes =
+      typeof opts.maxUndoBytes === 'number' && opts.maxUndoBytes > 0 ? opts.maxUndoBytes : MAX_UNDO_BYTES;
+    /** @type {number[]} */
+    this._undoSizes = [];
+    /** @type {number[]} */
+    this._redoSizes = [];
+    /** @type {number} */
+    this._undoBytes = 0;
     /** @type {string[]} */
     this.selection = [];
     /** @type {{ id: string | null, x: number, y: number, text: string, color: InkColor, fontSize: number, fontFamily: string, fontWeight?: number, align?: 'left' | 'center' | 'right', bgStyle?: 'none' | 'outline' | 'badge' } | null} */
@@ -722,8 +821,14 @@ export class InkEngine {
     this.syncActiveInkColor('frame');
     /** @type {{ kind: 'append', page: number, item: Item } | { kind: 'full' }} */
     this.lastChange = { kind: 'full' };
-    this.zoomWheelAcc = 0;
+    /** 휠 사건 → 칸(마우스 휠 칸 / 트랙패드 소수 칸, Alt+2와 같은 단위). */
+    this.wheelReader = createWheelReader(this.platform);
+    /** Ctrl(맥 Cmd)+휠 굵기: 트랙패드처럼 칸의 소수배로 오는 휠의 누적 칸 수(방향이 바뀌면 버림). */
     this.widthWheelAcc = 0;
+    /** 휠이 정한 목표 배율 — 화면 배율이 다가가는 동안만 숫자(Alt+2 `LiveZoomView.target`), 닿으면 null. @type {number | null} */
+    this.zoomTarget = null;
+    /** 마지막 휠 자리(화면 CSS) — 커서를 모를 때(창 밖) 확대 고정점. @type {{ x: number, y: number } | null} */
+    this.zoomAnchor = null;
     this.edgePushCooldownMs = this.config.zoomLinked ? EDGE_PUSH_SUPPRESS_MS : 0;
     /** @type {number | null} */
     this.cooldownLastTick = null;
@@ -732,8 +837,30 @@ export class InkEngine {
     this.seq = 0;
     this.pageSeq = this.doc.pages.length;
     this.syncIdCounters();
+    this._gestureSeq = 0;
+    /** @type {Array<{ addedRev: number, rev: number, item: Item }>} */
+    this._appendQueue = [];
+    this._appendQueueBaseRev = 0;
+    /** @type {{ docRev: number, dirtyRect: Rect | null, ids: Set<string> } | null} */
+    this.lastErase = null;
+    /** @type {{ page: number, docRev: number, grid: ReturnType<typeof createSpatialGrid> } | null} */
+    this._spatialGridCache = null;
     /** @type {Set<(engine: InkEngine) => void>} */
     this.listeners = new Set();
+  }
+
+  /** Z-06: 현재 undoStack이 차지하는 추정 바이트 수. */
+  get undoBytes() {
+    return this._undoBytes;
+  }
+
+  /** 개수 상한(`MAX_UNDO`)과 바이트 예산(`maxUndoBytes`)을 넘으면 오래된 명령부터 버린다(최신 1건 유지). */
+  trimUndoStack() {
+    while (this.undoStack.length > MAX_UNDO || (this.undoStack.length > 1 && this._undoBytes > this.maxUndoBytes)) {
+      this.undoStack.shift();
+      const dropped = this._undoSizes.shift() ?? 0;
+      this._undoBytes = Math.max(0, this._undoBytes - dropped);
+    }
   }
 
   // ── 설정 · 구독 ──
@@ -869,7 +996,8 @@ export class InkEngine {
       }),
       tool: this.tool,
       widthPx: this.widthPx,
-      zoom: this.view.s,
+      // 휠 확대가 움직이는 동안 섬은 목표 배율을 바로 보인다(Alt+2와 같음 — 프레임마다 글자·IPC가 바뀌지 않게)
+      zoom: this.zoomTarget ?? this.view.s,
       background: this.background,
       board: this.doc.mode === 'board',
       pageIndex: this.doc.activePage,
@@ -919,17 +1047,37 @@ export class InkEngine {
     };
   }
 
+  /** @returns {ReturnType<typeof createSpatialGrid> | null} */
+  _getSpatialGrid() {
+    const items = this.items;
+    if (items.length < SPATIAL_GRID_THRESHOLD) return null;
+    const page = this.doc.activePage;
+    const docRev = this.revs.doc;
+    if (this._spatialGridCache && this._spatialGridCache.page === page && this._spatialGridCache.docRev === docRev) {
+      return this._spatialGridCache.grid;
+    }
+    const grid = createSpatialGrid(items);
+    this._spatialGridCache = { page, docRev, grid };
+    return grid;
+  }
+
   /**
    * 지금 그리는 중인 것(2층): 미리보기 항목들 + 끌어 고르기 사각형 + 제안 도형 윤곽(점선·옅게). 문서 좌표.
    * ghosts는 items 안에도 들어 있다(그리기 순서 = items).
+   * @param {{ zeroCopyMove?: boolean }} [opts]
    */
-  getPreview() {
+  getPreview(opts = {}) {
     /** @type {Item[]} */
     const items = [];
+    /** @type {Item[]} */
+    const movedItems = [];
+    /** @type {{ dx: number, dy: number } | null} */
+    let moveOffset = null;
     /** @type {Item[]} */
     const ghosts = [];
     /** @type {Rect | null} */
     let marquee = null;
+    const zeroCopyMove = Boolean(opts?.zeroCopyMove);
     const g = this.gesture;
     if (g?.kind === 'draw') {
       const it = this.previewDrawItem();
@@ -938,29 +1086,57 @@ export class InkEngine {
         ghosts.push(ghostOf(this.makeShape(g, g.held, 'ghost', this.mods.alt)));
       }
     } else if (g?.kind === 'move' && g.moved) {
-      for (const it of this.items) if (g.ids.includes(it.id)) items.push(translateItem(it, g.dx, g.dy));
+      const idSet = g.idSet ?? (g.idSet = new Set(g.ids));
+      if (zeroCopyMove) {
+        for (const it of this.items) {
+          if (!idSet.has(it.id)) continue;
+          if (it.kind === 'mosaic') items.push(translateItem(it, g.dx, g.dy));
+          else movedItems.push(it);
+        }
+        if (movedItems.length) moveOffset = { dx: g.dx, dy: g.dy };
+      } else {
+        for (const it of this.items) if (idSet.has(it.id)) items.push(translateItem(it, g.dx, g.dy));
+      }
     } else if (g?.kind === 'resize' && g.after) {
-      const it = this.items.find((i) => i.id === g.id);
-      if (it) items.push(resizeItem(it, g.before, g.after, g.fontAfter));
+      let res = g._resizedRev === this.revs.active ? g._resizedItem : null;
+      if (!res) {
+        const it = this.items.find((i) => i.id === g.id);
+        res = it ? resizeItem(it, g.before, g.after, g.fontAfter) : null;
+        g._resizedItem = res;
+        g._resizedRev = this.revs.active;
+      }
+      if (res) items.push(res);
     } else if (g?.kind === 'marquee') {
       marquee = rectFromPoints(g.start.x, g.start.y, g.end.x, g.end.y);
     }
     if (this.suggestion && this.suggestion.page === this.doc.activePage) ghosts.push(ghostOf(this.suggestion.shaped));
     items.push(...ghosts);
-    return { items, ghosts, marquee };
+    return { items, movedItems, moveOffset, ghosts, marquee };
   }
 
   /** 고른 항목을 감싸는 상자(문서 px, 끌어 옮기는 중이면 옮긴 자리). */
   selectionBox() {
     if (!this.selection.length) return null;
     const g = this.gesture;
+    const selSet = new Set(this.selection);
     /** @type {Array<Rect | null>} */
     const boxes = [];
     for (const it of this.items) {
-      if (!this.selection.includes(it.id)) continue;
-      if (g?.kind === 'move' && g.moved) boxes.push(translateItem(it, g.dx, g.dy).bbox ?? null);
-      else if (g?.kind === 'resize' && g.after && g.id === it.id) boxes.push(resizeItem(it, g.before, g.after, g.fontAfter).bbox ?? null);
-      else boxes.push(it.bbox ?? null);
+      if (!selSet.has(it.id)) continue;
+      if (g?.kind === 'move' && g.moved) {
+        const bb = it.bbox ?? itemBBox(it);
+        boxes.push({ x: bb.x + g.dx, y: bb.y + g.dy, w: bb.w, h: bb.h });
+      } else if (g?.kind === 'resize' && g.after && g.id === it.id) {
+        let res = g._resizedRev === this.revs.active ? g._resizedItem : null;
+        if (!res) {
+          res = resizeItem(it, g.before, g.after, g.fontAfter);
+          g._resizedItem = res;
+          g._resizedRev = this.revs.active;
+        }
+        boxes.push(res.bbox ?? null);
+      } else {
+        boxes.push(it.bbox ?? itemBBox(it));
+      }
     }
     return unionRect(boxes);
   }
@@ -1033,10 +1209,15 @@ export class InkEngine {
         nextHandle = hitHandle(box, d.x, d.y, HANDLE_RADIUS_PX / s);
       }
       if (!nextHandle) {
-        const idx =
-          this.tool === 'text'
-            ? topTextItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s)
-            : topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+        const grid = this._getSpatialGrid();
+        const tol = SELECT_TOLERANCE_PX / s;
+        const idx = grid
+          ? this.tool === 'text'
+            ? grid.topTextItemAt(this.items, d.x, d.y, tol)
+            : grid.topItemAt(this.items, d.x, d.y, tol)
+          : this.tool === 'text'
+            ? topTextItemAt(this.items, d.x, d.y, tol)
+            : topItemAt(this.items, d.x, d.y, tol);
         if (idx >= 0) nextId = this.items[idx].id;
       }
     }
@@ -1066,11 +1247,13 @@ export class InkEngine {
 
   /** 보관·내보내기용 문서 JSON(보기 포함). */
   exportDocument() {
-    return /** @type {InkDocument} */ (JSON.parse(JSON.stringify({ ...this.doc, view: this.view })));
+    // 구조 복사(Phase 3) + 휠 확대가 움직이는 중이면 목표 배율로 저장(⌥1 휠 확대)
+    return cloneInkDocument(this.doc, this.settledView());
   }
 
-  /** rAF로 tick을 계속 불러야 하는지(멈춤 판정·가장자리 밀기). */
+  /** rAF로 tick을 계속 불러야 하는지(휠 확대 움직임·멈춤 판정·가장자리 밀기). */
   needsTick() {
+    if (this.zoomTarget != null) return true;
     const g = this.gesture;
     if (g?.kind === 'draw' && !g.held && this.freehandHoldEligible(g)) return true;
     if (this.suggestion) return true; // 4초 뒤 저절로 버림
@@ -1146,11 +1329,36 @@ export class InkEngine {
     this.dropSuggestion();
     const before = this.doc;
     this.doc = applyCommand(this.doc, cmd);
+    const bytes = estimateCommandBytes(cmd);
     this.undoStack.push(cmd);
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    this._undoSizes.push(bytes);
+    this._undoBytes += bytes;
+    this.trimUndoStack();
     this.redoStack = [];
+    this._redoSizes = [];
     const appended = cmd.type === 'add' && cmd.page === before.activePage && (cmd.index == null || cmd.index >= before.pages[cmd.page].items.length);
-    this.markDoc(appended ? { kind: 'append', page: cmd.page, item: cmd.item } : { kind: 'full' });
+    const prevQueued = this._appendQueue.length > 0 ? this._appendQueue[this._appendQueue.length - 1] : null;
+    const correctedLast =
+      cmd.type === 'correct' &&
+      cmd.page === before.activePage &&
+      prevQueued !== null &&
+      prevQueued.item.id === cmd.before.id;
+    if (appended) {
+      if (this._appendQueue.length === 0) this._appendQueueBaseRev = this.revs.doc;
+      const nextRev = this.revs.doc + 1;
+      this._appendQueue.push({ addedRev: nextRev, rev: nextRev, item: cmd.item });
+      this.markDoc({ kind: 'append', page: cmd.page, item: cmd.item });
+    } else if (correctedLast && prevQueued) {
+      const nextRev = this.revs.doc + 1;
+      this._appendQueue[this._appendQueue.length - 1] = {
+        addedRev: prevQueued.addedRev,
+        rev: nextRev,
+        item: cmd.after,
+      };
+      this.markDoc({ kind: 'append', page: cmd.page, item: cmd.after });
+    } else {
+      this.markDoc({ kind: 'full' });
+    }
   }
 
   /**
@@ -1159,6 +1367,28 @@ export class InkEngine {
   markDoc(change) {
     this.revs.doc++;
     this.lastChange = change;
+    if (change.kind !== 'append') {
+      this._appendQueue = [];
+      this._appendQueueBaseRev = this.revs.doc;
+    }
+  }
+
+  /**
+   * 직전 그린 `drawnDocRev` 이후 연속 append(및 미도장 상태 스냅 보정) 항목 목록을 돌려준다.
+   * 중간에 `full` 변경이나 이미 도장된 항목 교체가 있으면 `null`(전체 재그리기 필요).
+   * @param {number} drawnDocRev
+   * @returns {Item[] | null}
+   */
+  getPendingAppendsSince(drawnDocRev) {
+    if (drawnDocRev < this._appendQueueBaseRev) return null;
+    /** @type {Item[]} */
+    const out = [];
+    for (const entry of this._appendQueue) {
+      if (entry.rev <= drawnDocRev) continue;
+      if (entry.addedRev <= drawnDocRev) return null;
+      out.push(entry.item);
+    }
+    return out;
   }
 
   undo() {
@@ -1167,9 +1397,12 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
     if (!cmd) return false;
+    const bytes = this._undoSizes.pop() ?? estimateCommandBytes(cmd);
+    this._undoBytes = Math.max(0, this._undoBytes - bytes);
     const prevBg = this.background;
     this.doc = invertCommand(this.doc, cmd);
     this.redoStack.push(cmd);
+    this._redoSizes.push(bytes);
     this.afterHistory(cmd, prevBg);
     return true;
   }
@@ -1180,10 +1413,13 @@ export class InkEngine {
     this.dropSuggestion();
     const cmd = this.redoStack.pop();
     if (!cmd) return false;
+    const bytes = this._redoSizes.pop() ?? estimateCommandBytes(cmd);
     const prevBg = this.background;
     this.doc = applyCommand(this.doc, cmd);
     this.undoStack.push(cmd);
-    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+    this._undoSizes.push(bytes);
+    this._undoBytes += bytes;
+    this.trimUndoStack();
     this.afterHistory(cmd, prevBg);
     return true;
   }
@@ -1213,8 +1449,9 @@ export class InkEngine {
     const next = {};
     /** @type {string[]} */
     const ids = [];
+    const selSet = new Set(this.selection);
     for (const it of this.items) {
-      if (!this.selection.includes(it.id)) continue;
+      if (!selSet.has(it.id)) continue;
       const patch = fn(it);
       if (!patch) continue;
       /** @type {Record<string, any>} */
@@ -1269,15 +1506,60 @@ export class InkEngine {
   }
 
   /**
-   * 확대 단계 한 칸(커서 고정점).
+   * 확대 단계 한 칸(커서 고정점, 키 입력 — 바로 바뀐다). 휠 확대가 움직이는 중이면 그 목표에서 한 칸.
    * @param {1 | -1} dir
    * @param {{ x: number, y: number } | null} [at]
    */
   zoomStep(dir, at) {
-    const next = nextZoomStep(this.view.s, dir, this.config.startZoom);
+    const base = this.zoomTarget ?? this.view.s;
+    this.cancelZoomMotion();
+    const next = nextZoomStep(base, dir, this.config.startZoom);
     if (Math.abs(next - this.view.s) < EPS) return false;
     const c = at ?? this.cursor ?? { x: this.viewport.w / 2, y: this.viewport.h / 2 };
     return this.setView(zoomAt(this.view, next, c, this.viewport, this.doc.docSize));
+  }
+
+  /**
+   * 휠 확대 고정점: 마지막 휠 자리 → 커서 → 화면 가운데. 움직이는 동안 커서를 옮겨도 휠을 굴린 자리 아래 점이 제자리에 남는다
+   * (Alt+2는 따라가기가 화면을 커서에 붙여 두므로 지금 커서가 곧 휠 자리 — 판서에는 따라가기가 없어 휠 자리를 쓴다).
+   */
+  zoomPivot() {
+    return this.zoomAnchor ?? this.cursor ?? { x: this.viewport.w / 2, y: this.viewport.h / 2 };
+  }
+
+  /** 휠 확대 움직임을 그 자리에서 멈춘다(목표를 버린다). */
+  cancelZoomMotion() {
+    this.zoomTarget = null;
+    this.zoomAnchor = null;
+  }
+
+  /** 휠 확대 움직임이 닿을 보기(움직이는 중이 아니면 지금 보기). 상태는 바꾸지 않는다. */
+  settledView() {
+    if (this.zoomTarget == null) return this.view;
+    return zoomAt(this.view, this.zoomTarget, this.zoomPivot(), this.viewport, this.doc.docSize);
+  }
+
+  /** 휠 확대 움직임을 목표 배율로 바로 끝낸다(Alt+2 복귀처럼 보기를 넘겨주기 전). */
+  finishZoomMotion() {
+    if (this.zoomTarget == null) return false;
+    const v = this.settledView();
+    this.cancelZoomMotion();
+    return this.setView(v);
+  }
+
+  /**
+   * 휠 확대 한 프레임(Alt+2 `step_view`의 배율 부분): 목표 배율로 로그 공간 지수 감쇠 + 커서 고정점.
+   * @param {number} dtSec
+   * @returns {boolean} 보기가 바뀌었는지
+   */
+  stepZoomMotion(dtSec) {
+    const target = this.zoomTarget;
+    if (target == null) return false;
+    const next = advanceScale(this.view.s, target, dtSec);
+    const changed =
+      Math.abs(next - this.view.s) >= EPS && this.setView(zoomAt(this.view, next, this.zoomPivot(), this.viewport, this.doc.docSize));
+    if (next === target) this.cancelZoomMotion();
+    return changed;
   }
 
   /** @param {number} dir */
@@ -1316,7 +1598,8 @@ export class InkEngine {
   }
 
   edgePushActive() {
-    return this.edgePushCooldownMs <= 0 && this.edgePushInZone();
+    // 휠 확대가 움직이는 동안은 밀지 않는다(커서 고정점과 다투지 않게).
+    return this.zoomTarget == null && this.edgePushCooldownMs <= 0 && this.edgePushInZone();
   }
 
   /**
@@ -2065,6 +2348,8 @@ export class InkEngine {
         }
         this.revs.active++;
       }
+      // 휠 확대가 움직이는 중이면 목표 배율로 끝내고 넘긴다(Alt+2가 마지막 휠 배율에서 이어받게).
+      this.finishZoomMotion();
       return [{ type: 'returnToZoom', view: { ...this.view } }];
     }
     if (this.editing) this.commitText();
@@ -2128,8 +2413,12 @@ export class InkEngine {
     const prevActiveRev = this.revs.active;
     const prevDocRev = this.revs.doc;
     const prevHiddenRev = this.revs.hidden;
-    for (let i = 0; i < samples.length; i++) {
-      this.pointerMove(samples[i], false);
+    if (!this.gesture && this.tool !== 'pan') {
+      this.pointerMove(samples[samples.length - 1], false);
+    } else {
+      for (let i = 0; i < samples.length; i++) {
+        this.pointerMove(samples[i], false);
+      }
     }
     if (
       this.gesture ||
@@ -2145,9 +2434,10 @@ export class InkEngine {
 
   /**
    * @param {PointerSample} e
+   * @param {{ appendLast?: boolean }} [opts]  appendLast=false면 e 위치를 획에 더하지 않는다(놓친 pointerup 자동 복구)
    * @returns {InkEffect[]}
    */
-  pointerUp(e) {
+  pointerUp(e, opts = {}) {
     this.cursor = { x: e.x, y: e.y };
     this.updateMods(e);
     if (!this.gesture) return this.takeEffects();
@@ -2155,7 +2445,7 @@ export class InkEngine {
     if (e.button != null && e.button !== startBtn && this.gesture.kind !== 'swallow') {
       return this.takeEffects();
     }
-    const fx = this.finishGesture(e);
+    const fx = this.finishGesture(e, opts);
     this.notify();
     return [...this.takeEffects(), ...fx];
   }
@@ -2181,7 +2471,14 @@ export class InkEngine {
     if ((this.tool !== 'select' && this.tool !== 'text') || this.editing) return [];
     const d = this.docPoint(e);
     const tol = SELECT_TOLERANCE_PX / this.view.s;
-    const idx = this.tool === 'text' ? topTextItemAt(this.items, d.x, d.y, tol) : topItemAt(this.items, d.x, d.y, tol);
+    const grid = this._getSpatialGrid();
+    const idx = grid
+      ? this.tool === 'text'
+        ? grid.topTextItemAt(this.items, d.x, d.y, tol)
+        : grid.topItemAt(this.items, d.x, d.y, tol)
+      : this.tool === 'text'
+        ? topTextItemAt(this.items, d.x, d.y, tol)
+        : topItemAt(this.items, d.x, d.y, tol);
     const it = idx >= 0 ? this.items[idx] : null;
     if (it?.kind === 'text') {
       this.selection = [it.id];
@@ -2237,12 +2534,18 @@ export class InkEngine {
     const sm = smoother.push({ ...pt, t: e.t });
     this.gesture = {
       kind: 'draw',
+      seq: ++this._gestureSeq,
       tool: this.tool,
       color: this.color,
       width: this.docWidth,
       t0: e.t,
       start: { x: d.x, y: d.y },
       end: { x: d.x, y: d.y },
+      minX: sm.x,
+      minY: sm.y,
+      maxX: sm.x,
+      maxY: sm.y,
+      rawLen: 0,
       raw: [pt],
       smooth: [{ ...sm, t: 0 }],
       smoother,
@@ -2268,11 +2571,17 @@ export class InkEngine {
     const g = this.gesture;
     const last = g.raw[g.raw.length - 1];
     g.end = { x: d.x, y: d.y };
-    if (Math.hypot(d.x - last.x, d.y - last.y) > 1e-6) {
+    const segLen = Math.hypot(d.x - last.x, d.y - last.y);
+    if (segLen > 1e-6) {
+      g.rawLen += segLen;
       const pt = { x: d.x, y: d.y, p: this.pressureOf(e), t: Math.max(0, e.t - g.t0) };
       g.raw.push(pt);
       const sm = g.smoother.push({ ...pt, t: e.t });
       g.smooth.push({ ...sm, t: pt.t });
+      if (sm.x < g.minX) g.minX = sm.x;
+      if (sm.y < g.minY) g.minY = sm.y;
+      if (sm.x > g.maxX) g.maxX = sm.x;
+      if (sm.y > g.maxY) g.maxY = sm.y;
     }
     if (Math.hypot(e.x - g.hold.x, e.y - g.hold.y) > HOLD_MOVE_PX) {
       g.hold = { x: e.x, y: e.y, t: e.t };
@@ -2287,7 +2596,7 @@ export class InkEngine {
   checkHold(t) {
     const g = this.gesture;
     if (g?.kind !== 'draw' || g.held || !this.freehandHoldEligible(g)) return false;
-    if (t - g.hold.t < HOLD_MS || pathLength(g.raw) < HOLD_MIN_PATH) return false;
+    if (t - g.hold.t < HOLD_MS || g.rawLen < HOLD_MIN_PATH) return false;
     const fitted = fitShape(g.smooth, { straighten: this.config.straighten });
     if (!fitted) {
       g.hold = { ...g.hold, t }; // 실패하면 다음 0.5초 멈춤까지 다시 보지 않는다
@@ -2353,8 +2662,10 @@ export class InkEngine {
       return this.makeShape(g, snapped ?? raw, 'preview', dashed);
     }
     if (g.held && this.config.shapeApply === 'auto') return this.makeShape(g, g.held, 'preview', dashed);
-    return /** @type {StrokeItem} */ ({
+    const pad = (g.width * (g.tool === 'pen' ? 1.4 : 1)) / 2;
+    return /** @type {StrokeItem & { gestureSeq?: number }} */ ({
       id: 'preview',
+      gestureSeq: g.seq,
       kind: 'stroke',
       tool: g.tool,
       color: g.color,
@@ -2362,6 +2673,12 @@ export class InkEngine {
       opacity: g.tool === 'marker' ? MARKER_OPACITY : 1,
       dashed,
       points: g.smooth,
+      bbox: {
+        x: g.minX - pad,
+        y: g.minY - pad,
+        w: g.maxX - g.minX + pad * 2,
+        h: g.maxY - g.minY + pad * 2,
+      },
     });
   }
 
@@ -2390,7 +2707,7 @@ export class InkEngine {
       }
       return fx;
     }
-    const short = pathLength(g.raw) < SHORT_STROKE_LEN;
+    const short = g.rawLen < SHORT_STROKE_LEN;
     const effZoom = Math.max(1, (this.view?.s || 1) * (this.doc?.scale || 1));
     const effEps = Math.max(0.05, Math.min(0.22, 0.45 / effZoom));
     /** @type {StrokePoint[]} */
@@ -2431,11 +2748,26 @@ export class InkEngine {
   eraseTo(d) {
     const g = this.gesture;
     let hit = false;
-    for (const it of this.items) {
-      if (g.hits.has(it.id)) continue;
-      if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
-        g.hits.add(it.id);
-        hit = true;
+    const grid = this._getSpatialGrid();
+    if (grid) {
+      const sweep = inflateRect(rectFromPoints(g.last.x, g.last.y, d.x, d.y), g.radius);
+      const candidates = grid.queryRect(sweep);
+      const items = this.items;
+      for (let k = 0; k < candidates.length; k++) {
+        const it = items[candidates[k]];
+        if (g.hits.has(it.id)) continue;
+        if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
+          g.hits.add(it.id);
+          hit = true;
+        }
+      }
+    } else {
+      for (const it of this.items) {
+        if (g.hits.has(it.id)) continue;
+        if (hitItemBySegment(it, g.last.x, g.last.y, d.x, d.y, g.radius)) {
+          g.hits.add(it.id);
+          hit = true;
+        }
       }
     }
     g.last = d;
@@ -2455,8 +2787,10 @@ export class InkEngine {
     }
     if (!g.hits.size) return;
     const entries = this.items.map((item, index) => ({ index, item })).filter((e) => g.hits.has(e.item.id));
+    const dirtyRect = unionRect(entries.map((e) => e.item.bbox ?? itemBBox(e.item)));
     this.selection = this.selection.filter((id) => !g.hits.has(id));
     this.push({ type: 'remove', page: this.doc.activePage, entries });
+    this.lastErase = { docRev: this.revs.doc, dirtyRect, ids: new Set(g.hits) };
   }
 
   // ── 고르기 ──
@@ -2481,15 +2815,19 @@ export class InkEngine {
         return;
       }
     }
-    const idx = topItemAt(this.items, d.x, d.y, SELECT_TOLERANCE_PX / s);
+    const grid = this._getSpatialGrid();
+    const tol = SELECT_TOLERANCE_PX / s;
+    const idx = grid ? grid.topItemAt(this.items, d.x, d.y, tol) : topItemAt(this.items, d.x, d.y, tol);
     if (idx >= 0) {
       const id = this.items[idx].id;
       if (e.shiftKey) {
         if (!this.selection.includes(id)) this.selection = [...this.selection, id];
       } else if (!this.selection.includes(id)) this.selection = [id];
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
+      const ids = this.selection.slice();
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids, idSet: new Set(ids), moved: false, duplicate: Boolean(e.altKey) };
     } else if (box && pointInRect(box, d.x, d.y)) {
-      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids: this.selection.slice(), moved: false, duplicate: Boolean(e.altKey) };
+      const ids = this.selection.slice();
+      this.gesture = { kind: 'move', start: d, dx: 0, dy: 0, ids, idSet: new Set(ids), moved: false, duplicate: Boolean(e.altKey) };
     } else {
       this.selection = [];
       this.gesture = { kind: 'marquee', start: d, end: d };
@@ -2586,52 +2924,68 @@ export class InkEngine {
   // ── 휠 · tick ──
 
   /**
-   * 휠: 그냥 = 확대 단계(0.1× 격자, 커서 고정점), Ctrl(맥 Cmd)+휠 = 굵기 1~30(고른 항목이 있으면 그 굵기).
-   * @param {{ x: number, y: number, deltaY: number, deltaMode?: number, ctrlKey?: boolean, metaKey?: boolean }} e
+   * 휠: 그냥 = 확대(Alt+2와 같은 움직임), Ctrl(맥 Cmd)+휠 = 굵기 1~30(고른 항목이 있으면 그 굵기).
+   * 확대는 목표 배율만 바로 옮기고(마우스 휠 칸 = 0.1× 격자, 트랙패드 = 칸의 소수배로 연속),
+   * 화면은 tick이 목표로 부드럽게 다가간다(`stepZoomMotion`, 커서 고정점).
+   * @param {{ x: number, y: number, deltaY: number, deltaMode?: number, wheelDeltaY?: number, t?: number, ctrlKey?: boolean, metaKey?: boolean }} e
    * @returns {InkEffect[]}
    */
   wheel(e) {
     this.cursor = { x: e.x, y: e.y };
-    const stepDelta = this.platform === 'macos' ? WHEEL_STEP_DELTA_MAC : WHEEL_STEP_DELTA_WIN;
-    const mode = e.deltaMode ?? 0;
-    const raw = mode === 1 ? e.deltaY * (stepDelta / 3) : mode === 2 ? e.deltaY * stepDelta : e.deltaY;
-    if (!Number.isFinite(raw) || raw === 0) return [];
+    const w = this.wheelReader.read(e, e.t);
+    if (!w) return [];
     const widthMode = this.platform === 'macos' ? Boolean(e.metaKey) : Boolean(e.ctrlKey);
-    const key = widthMode ? 'widthWheelAcc' : 'zoomWheelAcc';
-    if (this[key] !== 0 && Math.sign(this[key]) !== Math.sign(raw)) this[key] = 0;
-    this[key] += raw;
-    const steps = Math.trunc(this[key] / stepDelta);
-    if (steps === 0) return [];
-    this[key] -= steps * stepDelta;
-    const dir = steps < 0 ? 1 : -1;
-    const count = Math.abs(steps);
-    let changed = false;
-    for (let i = 0; i < count; i++) {
-      const stepChanged = widthMode ? this.changeWidth(dir) : this.zoomStep(dir, { x: e.x, y: e.y });
-      if (!stepChanged) {
-        this[key] = 0;
-        break;
-      }
-      changed = true;
-    }
-    if (changed) {
-      if (!widthMode) {
-        this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
-        this.cooldownLastTick = null;
-      }
-      this.notify();
-    }
+    if (widthMode) return this.wheelWidth(w);
+    const base = this.zoomTarget ?? this.view.s;
+    const next = wheelTargetScale(base, w.notches, w.discrete);
+    if (Math.abs(next - base) < EPS) return this.takeEffects();
+    this.zoomTarget = next;
+    this.zoomAnchor = { x: e.x, y: e.y };
+    this.edgePushCooldownMs = EDGE_PUSH_SUPPRESS_MS;
+    this.cooldownLastTick = null;
     return this.takeEffects();
   }
 
   /**
-   * 화면 프레임마다(rAF): 0.5초 멈춤 판정 + 가장자리 밀기(02 §3.4).
+   * Ctrl(맥 Cmd)+휠 굵기: 마우스 휠 칸은 사건마다 적어도 한 단계, 트랙패드는 칸을 모아 한 단계.
+   * @param {{ notches: number, discrete: boolean }} w
+   * @returns {InkEffect[]}
+   */
+  wheelWidth(w) {
+    let steps;
+    if (w.discrete) {
+      this.widthWheelAcc = 0;
+      steps = Math.sign(w.notches) * Math.max(1, Math.round(Math.abs(w.notches)));
+    } else {
+      if (this.widthWheelAcc !== 0 && Math.sign(this.widthWheelAcc) !== Math.sign(w.notches)) this.widthWheelAcc = 0;
+      this.widthWheelAcc += w.notches;
+      // 0.1 열 번 = 0.9999…도 한 단계로(부동소수 오차)
+      steps = Math.trunc(this.widthWheelAcc + Math.sign(this.widthWheelAcc) * 1e-9);
+      this.widthWheelAcc -= steps;
+    }
+    if (steps === 0) return [];
+    const dir = steps < 0 ? 1 : -1;
+    let changed = false;
+    for (let i = 0; i < Math.abs(steps); i++) {
+      if (!this.changeWidth(dir)) {
+        this.widthWheelAcc = 0;
+        break;
+      }
+      changed = true;
+    }
+    if (changed) this.notify();
+    return this.takeEffects();
+  }
+
+  /**
+   * 화면 프레임마다(rAF): 휠 확대 움직임 + 0.5초 멈춤 판정 + 가장자리 밀기(02 §3.4).
    * @param {number} t  performance.now()
    * @returns {InkEffect[]}
    */
   tick(t) {
     // 첫 프레임은 시각만 기록, 쉬었다 다시 돌면(> 100 ms) 한 프레임으로 본다(순간 이동 방지).
-    const gap = this.lastTick == null ? 0 : t - this.lastTick;
+    const firstTick = this.lastTick == null;
+    const gap = firstTick ? 0 : t - this.lastTick;
     const dt = gap > 100 ? 1000 / 60 : gap;
     this.lastTick = t;
     if (this.edgePushCooldownMs > 0) {
@@ -2648,6 +3002,8 @@ export class InkEngine {
     const g = this.gesture;
     if (g?.kind === 'draw') changed = this.checkHold(t) || changed;
     if (this.suggestion && t >= this.suggestion.expiresAt) changed = this.dropSuggestion() || changed;
+    // 휠 확대는 첫 프레임부터 움직인다(쉬다 온 첫 휠도 한 프레임만큼 바로 반응 — Alt+2 틱과 같은 느낌).
+    if (this.zoomTarget != null) changed = this.stepZoomMotion((firstTick ? 1000 / 60 : dt) / 1000) || changed;
     if (this.edgePushActive() && this.cursor) {
       const push = edgePushDelta(this.cursor, this.viewport, dt);
       if (this.setView(panBy(this.view, push.dx, push.dy, this.viewport, this.doc.docSize))) {
@@ -2840,6 +3196,7 @@ export class InkEngine {
         return [{ type: 'restore' }];
       case 'd-center':
         // 커서 가운데 + 1× 복귀(A §2.6). 실제 커서 옮기기는 바깥(centerCursor)이 맡는다.
+        this.cancelZoomMotion();
         this.setView(IDENTITY_VIEW);
         return [{ type: 'centerCursor' }];
       case 'd-zin':
@@ -2894,7 +3251,8 @@ export class InkEngine {
       this.exitPanMode({ swallow: false });
       return [];
     }
-    if (!this.config.zoomLinked && this.view.s > 1 + EPS) {
+    if (!this.config.zoomLinked && (this.view.s > 1 + EPS || this.zoomTarget != null)) {
+      this.cancelZoomMotion();
       this.setView(IDENTITY_VIEW);
       return [];
     }
@@ -2913,6 +3271,9 @@ export class InkEngine {
     this.doc = createInkDocument(doc);
     this.undoStack = [];
     this.redoStack = [];
+    this._undoSizes = [];
+    this._redoSizes = [];
+    this._undoBytes = 0;
     this.selection = [];
     this.clearHover();
     this.editing = null;

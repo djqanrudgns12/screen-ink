@@ -9,6 +9,8 @@ pub const TOKENS: [&str; 8] = ["yyyy", "MM", "dd", "HH", "mm", "ss", "앱", "n"]
 pub const MAX_STEM_CHARS: usize = 200;
 /// Windows 기본 경로 한도.
 pub const MAX_PATH_CHARS: usize = 260;
+/// 파일명 단일 컴포넌트 UTF-8 바이트 상한(macOS APFS/POSIX `NAME_MAX` 255바이트 여유 확보).
+pub const MAX_FILE_NAME_BYTES: usize = 240;
 const FORBIDDEN: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,36 +158,51 @@ pub fn date_folder_name(ctx: &NameContext) -> String {
 }
 
 /// 폴더 경로 길이 + 구분자 + `" (9999)."` + 확장자 + 종료 NUL까지 **UTF-16 코드 유닛** 기준으로
-/// `MAX_PATH_CHARS`(260) 안에 맞도록 줄기 **앞부분**을 줄인다. 공간이 0이면 `None` 반환(`B-14`).
+/// `MAX_PATH_CHARS`(260) 안에, 동시에 단일 파일명 **UTF-8 바이트** 길이를 `MAX_FILE_NAME_BYTES`(240) 안에 맞도록
+/// 줄기 **앞부분**을 줄이고 절단 후 예약어(`CON`·`NUL` 등)를 다시 정화한다. 공간이 0이면 `None` 반환(`B-14`, `C2-27`).
 pub fn fit_path_checked(dir: &str, stem: &str, ext: &str) -> Option<String> {
     let dir_u16 = dir.encode_utf16().count();
     let ext_u16 = ext.encode_utf16().count();
     // dir + '\' + stem + " (9999)"(7) + '.'(1) + ext + NUL(1)
-    let overhead = dir_u16 + 1 + 7 + 1 + ext_u16 + 1;
-    let budget = MAX_PATH_CHARS.saturating_sub(overhead);
-    if budget == 0 {
+    let overhead_u16 = dir_u16 + 1 + 7 + 1 + ext_u16 + 1;
+    let budget_u16 = MAX_PATH_CHARS.saturating_sub(overhead_u16);
+    // stem + " (9999)."(8) + ext
+    let overhead_u8 = 7 + 1 + ext.len();
+    let budget_u8 = MAX_FILE_NAME_BYTES.saturating_sub(overhead_u8);
+    if budget_u16 == 0 || budget_u8 == 0 {
         return None;
     }
-    if stem.encode_utf16().count() <= budget {
-        return Some(stem.to_string());
+    let fits = |s: &str| !s.is_empty() && s.encode_utf16().count() <= budget_u16 && s.len() <= budget_u8;
+    if fits(stem) {
+        let clean = sanitize(stem);
+        if fits(&clean) {
+            return Some(clean);
+        }
     }
-    // 뒤쪽 날짜·순번을 살리며 UTF-16 단위가 budget 이하가 되는 접미사를 구한다.
+    // 뒤쪽 날짜·순번을 살리며 UTF-16 단위·UTF-8 바이트가 모두 예산 이하가 되는 접미사를 구한다.
     let chars: Vec<char> = stem.chars().collect();
-    let mut acc = 0usize;
+    let mut acc_u16 = 0usize;
+    let mut acc_u8 = 0usize;
     let mut keep_start = chars.len();
     for (idx, ch) in chars.iter().enumerate().rev() {
         let u16_len = ch.len_utf16();
-        if acc + u16_len > budget {
+        let u8_len = ch.len_utf8();
+        if acc_u16 + u16_len > budget_u16 || acc_u8 + u8_len > budget_u8 {
             break;
         }
-        acc += u16_len;
+        acc_u16 += u16_len;
+        acc_u8 += u8_len;
         keep_start = idx;
     }
-    if keep_start >= chars.len() {
-        return None;
+    while keep_start < chars.len() {
+        let raw: String = chars[keep_start..].iter().collect();
+        let out = sanitize(&raw);
+        if fits(&out) {
+            return Some(out);
+        }
+        keep_start += 1;
     }
-    let out: String = chars[keep_start..].iter().collect();
-    (!out.is_empty()).then_some(out)
+    None
 }
 
 /// 폴더 경로 길이까지 합쳐 260자를 넘으면 줄기 **앞부분**을 줄인다(뒤쪽 날짜·순번을 살림).
@@ -261,6 +278,27 @@ mod tests {
         let too_long_dir = format!("C:\\{}", "d".repeat(250));
         assert_eq!(fit_path_checked(&too_long_dir, "abc", "webp"), None);
         assert_eq!(date_folder_name(&ctx()), "2026-03-04");
+    }
+
+    #[test]
+    fn 절단_후_예약어_노출과_utf8_바이트_상한을_방어한다() {
+        // 긴 폴더에서 앞부분이 잘려 뒤쪽 "CON"만 남는 경우에도 예약어가 노출되지 않아야 한다.
+        let dir = format!("C:\\{}", "d".repeat(242)); // overhead = 242 + 1 + 7 + 1 + 3 + 1 = 255 -> budget 5
+        let stem = format!("{}_CON", "x".repeat(200));
+        if let Some(fitted) = fit_path_checked(&dir, &stem, "png") {
+            assert_ne!(fitted.to_ascii_uppercase(), "CON");
+            assert!(fitted.encode_utf16().count() <= 5);
+        }
+
+        // 짧은 폴더에서도 한글 100자(300바이트)는 macOS NAME_MAX(255B) 이내로 잘려야 한다.
+        let ko_stem = "가".repeat(100);
+        let fitted_ko = fit_path_checked("/tmp", &ko_stem, "png").unwrap();
+        let full_name = format!("{fitted_ko} (9999).png");
+        assert!(
+            full_name.len() <= 240,
+            "파일명 바이트 길이가 너무 김: {}",
+            full_name.len()
+        );
     }
 
     #[test]

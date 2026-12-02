@@ -277,6 +277,25 @@ pub fn place_rect_logical(ns_window: *mut c_void, r: RectF) -> bool {
     .is_some()
 }
 
+/// 크기는 그대로 두고 창 왼쪽 위를 CG 전역 포인트 `(x, y)`로 옮긴다(핀 끌기 틱). 다시 그리기를 강제하지 않는
+/// `setFrameTopLeftPoint:`라 WebView 재배치가 없다. 메인 스레드가 아니거나 값이 비정상이면 false.
+pub fn move_top_left_logical(ns_window: *mut c_void, x: f64, y: f64) -> bool {
+    let (Some(w), Some(mtm)) = (window(ns_window), MainThreadMarker::new()) else { return false };
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    let Some(primary_h) = NSScreen::screens(mtm).firstObject().map(|p| p.frame().size.height) else { return false };
+    // Cocoa 좌표(주 화면 왼쪽 아래 원점, y 위로)의 왼쪽 위 점
+    let top_left = NSPoint::new(x, primary_h - y);
+    crate::guard::objc_guard("window::move_top_left_logical", || {
+        // SAFETY: NSWindow 공개 메서드(메인 스레드).
+        unsafe {
+            let _: () = msg_send![w, setFrameTopLeftPoint: top_left];
+        }
+    })
+    .is_some()
+}
+
 /// 창을 숨긴다(활성화·다른 창 포커스 전환 없이 `orderOut:`).
 pub fn order_out(ns_window: *mut c_void) {
     if MainThreadMarker::new().is_none() {

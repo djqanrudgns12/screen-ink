@@ -6,8 +6,16 @@
 //   4. 프레임/입력 시각 → performance.now() 기반 결정적 가상 타임스탬프 (8ms/16.67ms 스텝)
 // 실행: npm run bench -w @screen-ink/ui
 
-import { InkEngine, createInkDocument } from './inkEngine.js';
-import { bakeItem, createCanvasTextMeasurer, renderActive, renderItems } from './canvasRender.js';
+import { InkEngine, MAX_UNDO, createInkDocument } from './inkEngine.js';
+import {
+  bakeItem,
+  createCanvasTextMeasurer,
+  hiddenDiffBBox,
+  renderActiveIncremental,
+  renderItems,
+  renderItemsDirty,
+  sameIdSet,
+} from './canvasRender.js';
 import { withBBox } from './hitTest.js';
 import { createCountingCtx2D, createMockCanvas } from './mockCanvas.js';
 
@@ -83,12 +91,17 @@ function createPaintDriver(engine) {
   engine.measureText = createCanvasTextMeasurer(measureHolder.ctx);
 
   let drawn = { view: -1, doc: -1, hidden: -1, active: -1, bg: '' };
+  /** @type {Set<string>} */
+  let drawnHiddenSet = new Set();
   /** @type {{ x: number, y: number, w: number, h: number } | null} */
   let activeDirty = null;
+  /** @type {import('./canvasRender.js').ActiveIncState | null} */
+  let incActiveState = null;
 
   const stats = {
     paints: 0,
     bakedAppends: 0,
+    bakedDirtyRepaints: 0,
     bakedFullRebakes: 0,
     bakedRedrawnItems: 0,
     previewClonedItems: 0,
@@ -115,15 +128,41 @@ function createPaintDriver(engine) {
     const hiddenChanged = e.revs.hidden !== drawn.hidden;
 
     if (viewChanged || bgChanged || docChanged || hiddenChanged) {
-      const appendOnly =
-        !viewChanged &&
-        !bgChanged &&
-        !hiddenChanged &&
-        e.revs.doc === drawn.doc + 1 &&
-        e.lastChange.kind === 'append';
-      if (appendOnly && e.lastChange.kind === 'append') {
-        bakeItem(baked.ctx, e.lastChange.item, base);
-        stats.bakedAppends++;
+      const canInc = !viewChanged && !bgChanged;
+      const eraseCommitted = Boolean(
+        canInc &&
+          docChanged &&
+          e.lastErase &&
+          e.lastErase.docRev === e.revs.doc &&
+          e.revs.doc === drawn.doc + 1 &&
+          e.hidden.size === 0 &&
+          sameIdSet(drawnHiddenSet, e.lastErase.ids),
+      );
+      if (eraseCommitted) {
+        // 이미 숨겨 그려진 항목 제거 → 재그리기 0회
+      } else if (canInc && docChanged && !hiddenChanged) {
+        const pending = e.getPendingAppendsSince(drawn.doc);
+        if (pending) {
+          for (let i = 0; i < pending.length; i++) {
+            bakeItem(baked.ctx, pending[i], base);
+            stats.bakedAppends++;
+          }
+        } else if (e.lastErase && e.lastErase.docRev === e.revs.doc && e.revs.doc === drawn.doc + 1 && e.lastErase.dirtyRect) {
+          const count = renderItemsDirty(baked.ctx, e.items, e.lastErase.dirtyRect, { ...base, hidden: e.hidden });
+          stats.bakedDirtyRepaints++;
+          stats.bakedRedrawnItems += count;
+        } else {
+          const count = renderItems(baked.ctx, e.items, { ...base, hidden: e.hidden });
+          stats.bakedFullRebakes++;
+          stats.bakedRedrawnItems += count;
+        }
+      } else if (canInc && hiddenChanged && !docChanged) {
+        const diffRect = hiddenDiffBBox(e.items, drawnHiddenSet, e.hidden);
+        if (diffRect) {
+          const count = renderItemsDirty(baked.ctx, e.items, diffRect, { ...base, hidden: e.hidden });
+          stats.bakedDirtyRepaints++;
+          stats.bakedRedrawnItems += count;
+        }
       } else {
         const count = renderItems(baked.ctx, e.items, { ...base, hidden: e.hidden });
         stats.bakedFullRebakes++;
@@ -132,9 +171,12 @@ function createPaintDriver(engine) {
     }
 
     if (viewChanged || bgChanged || docChanged || hiddenChanged || e.revs.active !== drawn.active) {
-      const pv = e.getPreview();
+      if (viewChanged || bgChanged || docChanged || hiddenChanged) {
+        incActiveState = null;
+      }
+      const pv = e.getPreview({ zeroCopyMove: true });
       // 이동·크기 바꾸기 미리보기에서 원본 items와 다른 점 배열이 몇 개 만들어졌는지 계수
-      for (const it of pv.items) {
+      for (const it of [...pv.items, ...(pv.movedItems ?? [])]) {
         if (it.kind === 'stroke') {
           const orig = e.items.find((o) => o.id === it.id);
           if (orig && orig.kind === 'stroke' && orig.points !== it.points) {
@@ -144,19 +186,12 @@ function createPaintDriver(engine) {
         }
       }
       const selBox = e.selectionBox();
-      // selectionBox() 역시 내부에서 translateItem을 한 번 더 호출하므로 동일 점 수만큼 복제가 추가 발생
-      if (e.gesture?.kind === 'move' && e.gesture.moved) {
-        for (const it of e.items) {
-          if (it.kind === 'stroke' && e.selection.includes(it.id)) {
-            stats.previewClonedItems++;
-            stats.previewClonedPoints += it.points.length;
-          }
-        }
-      }
-      activeDirty = renderActive(
+      const activeRes = renderActiveIncremental(
         active.ctx,
         {
           items: pv.items,
+          movedItems: pv.movedItems,
+          moveOffset: pv.moveOffset,
           marquee: pv.marquee,
           selectionBox: selBox,
           hoverBox: e.hoverBox(),
@@ -164,9 +199,13 @@ function createPaintDriver(engine) {
         },
         base,
         activeDirty,
+        incActiveState,
       );
+      activeDirty = activeRes.dirty;
+      incActiveState = activeRes.incState;
     }
 
+    drawnHiddenSet = new Set(e.hidden);
     drawn = {
       view: e.revs.view,
       doc: e.revs.doc,
@@ -182,6 +221,7 @@ function createPaintDriver(engine) {
     active.reset();
     stats.paints = 0;
     stats.bakedAppends = 0;
+    stats.bakedDirtyRepaints = 0;
     stats.bakedFullRebakes = 0;
     stats.bakedRedrawnItems = 0;
     stats.previewClonedItems = 0;
@@ -326,6 +366,7 @@ function benchScenario2() {
     erasedItems: BASE_STROKES - engine.items.length,
     hitFrames,
     bakedFullRebakes: driver.stats.bakedFullRebakes,
+    bakedDirtyRepaints: driver.stats.bakedDirtyRepaints,
     maxRebakesPerRaf,
     bakedRedrawnItems: driver.stats.bakedRedrawnItems,
     bakedStroke: driver.baked.counts.stroke,
@@ -461,6 +502,44 @@ function benchScenario5() {
   };
 }
 
+// ── 시나리오 6: 휠 확대 세 칸(Alt+2와 같은 감쇠 움직임, 프레임마다 그리기) ──
+function benchScenario6() {
+  const { engine, driver } = setupEngineWith500Strokes();
+  /** @type {number[]} */
+  const frameMs = [];
+  let t = 5000;
+  engine.tick(t);
+  const totalT0 = performance.now();
+  // 한 프레임 안에 세 칸(Windows 100 px) — 목표 1.3×에 쌓이고 화면은 프레임마다 다가간다
+  for (let i = 0; i < 3; i++) engine.wheel({ x: DOC_W / 2, y: DOC_H / 2, deltaY: -100 });
+  driver.paint(); // 휠 사건 자체는 보기를 바꾸지 않는다(재굽기 0)
+  const rebakesOnWheel = driver.stats.bakedFullRebakes;
+  let frames = 0;
+  while (engine.needsTick() && frames < 240) {
+    t += 16.67;
+    const f0 = performance.now();
+    engine.tick(t);
+    driver.paint();
+    frameMs.push(performance.now() - f0);
+    frames++;
+  }
+  const totalMs = performance.now() - totalT0;
+  const ft = statsOf(frameMs);
+  return {
+    name: '6. 휠 확대 세 칸(1×→1.3×, 프레임마다)',
+    totalMs,
+    frames,
+    finalScale: engine.view.s,
+    frameP95Ms: ft.p95,
+    rebakesOnWheel,
+    bakedStroke: driver.baked.counts.stroke,
+    bakedClearRect: driver.baked.counts.clearRect,
+    activeStroke: driver.active.counts.stroke,
+    activeClearRect: driver.active.counts.clearRect,
+    bakedFullRebakes: driver.stats.bakedFullRebakes,
+  };
+}
+
 function fmt(n, digits = 2) {
   return Number(n).toFixed(digits);
 }
@@ -474,6 +553,7 @@ function main() {
   const r3 = benchScenario3();
   const r4 = benchScenario4();
   const r5 = benchScenario5();
+  const r6 = benchScenario6();
 
   console.log('\n=== P0-1 판서 soak 벤치 (현재 기준선, 500획×150점 문서 바탕) ===\n');
   console.table([
@@ -527,6 +607,16 @@ function main() {
       '2층clearRect': 0,
       '1층전체재굽기': 0,
     },
+    {
+      시나리오: r6.name,
+      '총시간(ms)': fmt(r6.totalMs),
+      '프레임p95(ms)': fmt(r6.frameP95Ms),
+      '1층stroke': r6.bakedStroke,
+      '1층clearRect': r6.bakedClearRect,
+      '2층stroke': r6.activeStroke,
+      '2층clearRect': r6.activeClearRect,
+      '1층전체재굽기': r6.bakedFullRebakes,
+    },
   ]);
 
   console.log('--- 게이트 지표 (현재 기준선, 리팩터링 전/후 비교용) ---');
@@ -539,7 +629,7 @@ function main() {
   );
   console.log(
     `[게이트 2] 지우개 20획 쓸기: 지운 획=${r2.erasedItems}개(잔여 ${r2.remainingItems}), ` +
-      `히트 프레임=${r2.hitFrames}, 1층 전체 재굽기=${r2.bakedFullRebakes}회, ` +
+      `히트 프레임=${r2.hitFrames}, 1층 전체 재굽기=${r2.bakedFullRebakes}회, 부분(dirty) 재그리기=${r2.bakedDirtyRepaints}회, ` +
       `rAF당 최대 재굽기=${r2.maxRebakesPerRaf}회, 1층 재그리기 항목 누계=${r2.bakedRedrawnItems}개`,
   );
   console.log(
@@ -552,7 +642,36 @@ function main() {
   );
   console.log(
     `[보조 5] exportDocument: 중앙값=${fmt(r5.medianMs)}ms (min=${fmt(r5.minMs)}, max=${fmt(r5.maxMs)}), ` +
-      `크기=${(r5.bytes / 1024).toFixed(1)} KiB (${r5.itemCnt}획, ${r5.pointCnt}점)\n`,
+      `크기=${(r5.bytes / 1024).toFixed(1)} KiB (${r5.itemCnt}획, ${r5.pointCnt}점)`,
+  );
+  console.log(
+    `[보조 6] 휠 확대 세 칸: 휠 사건 재굽기=${r6.rebakesOnWheel}회, 움직임 프레임=${r6.frames}개, ` +
+      `1층 전체 재굽기=${r6.bakedFullRebakes}회(rAF당 1회), 최종 배율=${r6.finalScale}\n`,
+  );
+
+  // 시나리오 6: Z-06 큰 스트로크 연속 push 시 바이트 예산 추적
+  const e6 = new InkEngine({ docOptions: { docSize: { w: DOC_W, h: DOC_H }, physSize: { w: DOC_W, h: DOC_H }, scale: 1 } });
+  const bigPts = Array.from({ length: 1200 }, (_, i) => ({ x: 40 + i, y: 200 + Math.sin(i * 0.2) * 30, p: 0.5, t: i }));
+  for (let i = 0; i < 300; i++) {
+    e6.push({
+      type: 'add',
+      page: 0,
+      item: withBBox({
+        id: `big-${i}`,
+        kind: 'stroke',
+        tool: 'pen',
+        color: 'R',
+        width: 4,
+        opacity: 1,
+        dashed: false,
+        points: bigPts.map((pt) => ({ ...pt, y: pt.y + (i % 10) })),
+      }),
+    });
+  }
+  const memMb = process.memoryUsage().heapUsed / (1024 * 1024);
+  console.log(
+    `[보조 6] Z-06 300획 push: undoStack=${e6.undoStack.length}/${MAX_UNDO}, ` +
+      `undoBytes=${(e6.undoBytes / (1024 * 1024)).toFixed(2)} MiB, heapUsed=${memMb.toFixed(1)} MiB\n`,
   );
 }
 

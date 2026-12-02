@@ -395,8 +395,8 @@ mod win {
     }
 }
 
-/// 맥(M13): Windows `win::HudMagnifier`와 같은 틀 — 돋보기 → HUD를 그 위로 → 60 Hz 틱, 끝 = 반대 순서.
-/// 틱 스레드는 Windows 것을 그대로 옮겼다(Windows 블록은 건드리지 않는다).
+/// 맥(M13): Windows `win::HudMagnifier`와 같은 틀 — 돋보기 → HUD를 그 위로 → 화면 박자 틱, 끝 = 반대 순서.
+/// 틱은 그 모니터 화면의 VSync(CVDisplayLink)에 맞춘다. 링크를 못 만들면 그 화면 주사율의 정확한 주기 타이머로 폴백.
 #[cfg(target_os = "macos")]
 mod mac {
     use super::LABEL;
@@ -405,24 +405,49 @@ mod mac {
     use ink_domain::geometry::PhysRect;
     use ink_domain::zoom::FollowMode;
     use ink_platform_macos::magnifier::MacMagnifier;
+    use ink_platform_macos::vsync;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Manager, Runtime};
 
-    /// 서비스 틱 간격(60Hz → 16ms, 100Hz 이상 ProMotion/고주사율 → 8ms). 프레임 붙이기는 SCK·Metal이 따로 한다.
+    /// 확대 모니터의 CG 디스플레이 id.
+    fn display_of(monitor: Option<PhysRect>) -> Option<u32> {
+        let m = monitor?;
+        let s = ink_platform_macos::space();
+        s.screen_of(m).map(|p| p.display)
+    }
+
+    /// 폴백 틱 간격 = 그 화면 주사율의 정확한 주기(`NSScreen` 최대 fps → `CGDisplayMode` → 60 Hz, 60~240 Hz).
+    /// 전의 16 ms·8 ms 고정값은 화면 주기 16.67·8.33 ms와 어긋나 0.4 s·0.2 s 주기 톱니를 만들었다.
     fn tick_interval(monitor: Option<PhysRect>) -> Duration {
-        let hz = monitor
-            .and_then(|m| {
-                let s = ink_platform_macos::space();
-                s.screen_of(m).map(|p| ink_platform_macos::display::refresh_hz(p.display))
+        vsync::period_for_hz(display_of(monitor).map_or(vsync::MIN_TICK_HZ, ink_platform_macos::display::tick_refresh_hz))
+    }
+
+    /// 틱 하나(VSync 콜백·폴백 스레드 공용): 세대가 바뀌었거나 앱이 내려가면 `false`(그만).
+    /// 메인 스레드가 지난 틱을 아직 못 돌렸으면 쌓지 않는다.
+    fn tick_fn<R: Runtime>(app: AppHandle<R>, g: Arc<AtomicU64>, gen: u64) -> vsync::VsyncTick {
+        let pending = Arc::new(AtomicBool::new(false));
+        Arc::new(move || {
+            if g.load(Ordering::SeqCst) != gen {
+                return false;
+            }
+            if pending.swap(true, Ordering::SeqCst) {
+                return true;
+            }
+            let (h, p, g2) = (app.clone(), pending.clone(), g.clone());
+            app.run_on_main_thread(move || {
+                p.store(false, Ordering::SeqCst);
+                if g2.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let alive = h.try_state::<Ink>().is_some_and(|ink| ink.lock().tick_zoom());
+                if !alive {
+                    let _ = g2.compare_exchange(gen, gen + 1, Ordering::SeqCst, Ordering::SeqCst);
+                }
             })
-            .unwrap_or(60.0);
-        if hz >= 100.0 {
-            Duration::from_millis(8)
-        } else {
-            Duration::from_millis(16)
-        }
+            .is_ok()
+        })
     }
 
     pub struct HudMagnifier<R: Runtime> {
@@ -459,12 +484,24 @@ mod mac {
             HudMagnifier { app: app.clone(), inner, gen: Arc::new(AtomicU64::new(0)), last_monitor: None }
         }
 
+        /// 틱 시작: 그 모니터 화면의 VSync(CVDisplayLink)마다 한 번. 못 만들면 정확한 주기 타이머 스레드.
         fn spawn_ticks(&self) {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
-            let (g, app) = (self.gen.clone(), self.app.clone());
-            let tick = tick_interval(self.last_monitor);
-            let first_lead = (tick / 3).max(Duration::from_millis(2));
-            let pending = Arc::new(AtomicBool::new(false));
+            let tick = tick_fn(self.app.clone(), self.gen.clone(), gen);
+            if let Some(display) = display_of(self.last_monitor) {
+                match vsync::start(display, tick.clone()) {
+                    Ok(period) => {
+                        log::info!(
+                            "zoom tick: vsync display={display} period={:.2}ms",
+                            period.map_or(f64::NAN, |p| p.as_secs_f64() * 1000.0)
+                        );
+                        return;
+                    }
+                    Err(e) => log::warn!("zoom tick: vsync unavailable ({e}) — timer fallback"),
+                }
+            }
+            let period = tick_interval(self.last_monitor);
+            let first_lead = (period / 3).max(Duration::from_millis(2));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
                 let mut next = Instant::now() + first_lead;
                 loop {
@@ -474,26 +511,8 @@ mod mac {
                     } else {
                         next = now;
                     }
-                    next += tick;
-                    if g.load(Ordering::SeqCst) != gen {
-                        break;
-                    }
-                    // 메인 스레드가 지난 틱을 아직 못 돌렸으면 쌓지 않는다
-                    if pending.swap(true, Ordering::SeqCst) {
-                        continue;
-                    }
-                    let (h, p, g2) = (app.clone(), pending.clone(), g.clone());
-                    let posted = app.run_on_main_thread(move || {
-                        p.store(false, Ordering::SeqCst);
-                        if g2.load(Ordering::SeqCst) != gen {
-                            return;
-                        }
-                        let alive = h.try_state::<Ink>().is_some_and(|ink| ink.lock().tick_zoom());
-                        if !alive {
-                            let _ = g2.compare_exchange(gen, gen + 1, Ordering::SeqCst, Ordering::SeqCst);
-                        }
-                    });
-                    if posted.is_err() {
+                    next += period;
+                    if !tick() {
                         break;
                     }
                 }
@@ -501,6 +520,12 @@ mod mac {
             if let Err(e) = spawned {
                 log::warn!("zoom tick thread: {e}");
             }
+        }
+
+        /// 틱 세대를 넘기고 VSync 링크를 멈춘다(정지·일시 정지).
+        fn stop_ticks(&self) {
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            vsync::stop();
         }
 
         fn show_hud(&self, monitor: PhysRect) {
@@ -552,7 +577,7 @@ mod mac {
         }
 
         fn stop(&mut self) {
-            self.gen.fetch_add(1, Ordering::SeqCst);
+            self.stop_ticks();
             self.inner.stop();
             self.last_monitor = None;
             self.hide_hud();
@@ -567,7 +592,7 @@ mod mac {
         }
 
         fn pause(&mut self) -> Result<PauseOutcome, String> {
-            self.gen.fetch_add(1, Ordering::SeqCst);
+            self.stop_ticks();
             self.hide_hud();
             let out = self.inner.pause()?;
             if out == PauseOutcome::FrozenBackdrop {
@@ -586,7 +611,7 @@ mod mac {
         }
 
         fn pause_snapshot(&mut self) -> (Option<Frame>, Result<PauseOutcome, String>) {
-            self.gen.fetch_add(1, Ordering::SeqCst);
+            self.stop_ticks();
             self.hide_hud();
             let (snap, res) = self.inner.pause_snapshot();
             if matches!(res, Ok(PauseOutcome::FrozenBackdrop)) {
@@ -631,6 +656,8 @@ mod mac {
 
         fn refresh_display_profile(&mut self) {
             self.inner.refresh_display_profile();
+            // 화면 구성·주사율이 바뀌면 쉬는 링크를 버려 다음 확대에 새 화면 박자로 만든다(도는 중이면 링크가 스스로 따른다)
+            vsync::invalidate();
         }
 
         fn supports_click_draw(&self) -> bool {

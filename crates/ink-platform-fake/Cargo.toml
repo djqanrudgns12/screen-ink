@@ -13,3 +13,6 @@ ink-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 png = "0.18"
+
+[dev-dependencies]
+ink-store.workspace = true
