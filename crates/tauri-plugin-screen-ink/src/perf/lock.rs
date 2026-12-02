@@ -178,6 +178,7 @@ pub(crate) fn summary_json() -> serde_json::Value {
 /// `Drop` 시 잠금 보유 시간을 재고 호출 위치별 통계를 기록하는 가드 래퍼.
 pub(crate) struct TrackedGuard<'a, T> {
     guard: Option<MutexGuard<'a, T>>,
+    _scope: ink_app::lock_guard::InkLockScope,
     loc: &'static Location<'static>,
     acquired: Instant,
     prev_holder: *mut Location<'static>,
@@ -194,10 +195,12 @@ impl<'a, T> TrackedGuard<'a, T> {
         loc: &'static Location<'static>,
         registry: &'a LockRegistry,
     ) -> Self {
+        let scope = ink_app::lock_guard::InkLockScope::enter();
         let prev_holder =
             CURRENT_HOLDER.swap(loc as *const Location<'static> as *mut Location<'static>, Ordering::AcqRel);
         Self {
             guard: Some(guard),
+            _scope: scope,
             loc,
             acquired: Instant::now(),
             prev_holder,

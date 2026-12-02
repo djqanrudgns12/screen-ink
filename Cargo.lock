@@ -1936,6 +1936,7 @@ version = "1.8.3"
 dependencies = [
  "ink-app",
  "ink-domain",
+ "ink-store",
  "png",
  "serde",
  "serde_json",

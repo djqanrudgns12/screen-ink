@@ -4037,7 +4037,9 @@ impl InkService {
             .map(|p| Duration::from_millis(p.op.deadline_ms.saturating_sub(self.clock_ms())));
         let discarded = self.cap.discarded.as_ref().map(|d| CAPTURE_UNDO_TTL.saturating_sub(d.at.elapsed()));
         let recent = (!self.cap.recent.views(0).is_empty()).then_some(Duration::from_secs(60));
-        [annotation, discarded, recent].into_iter().flatten().min()
+        // 읽기 I/O 오류로 읽기 전용인 동안 저장소가 원본을 다시 읽었는지 가끔 본다(M3)
+        let store_recovery = self.store_recovering.then_some(Duration::from_secs(2));
+        [annotation, discarded, recent, store_recovery].into_iter().flatten().min()
     }
 
     pub(crate) fn tick_annot_commit(&mut self, now: u64) {

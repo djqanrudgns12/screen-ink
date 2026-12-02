@@ -17,7 +17,6 @@ pub(crate) struct RecentCapture {
     width: u32,
     height: u32,
     pixels: Arc<Vec<u8>>,
-    thumb: Vec<u8>,
 }
 
 impl RecentCapture {
@@ -65,16 +64,17 @@ impl InkService {
         recent.seq += 1;
         let id = recent.seq;
         let thumb_url = self.ports.overlay.recent_thumbnail_url(id);
-        let (w, h, px) = image::thumbnail(capture.w, capture.h, &capture.bgra, 96, 96);
         recent.entries.push_front(RecentCapture {
             view: RecentCaptureView { id, captured_at, thumb_url: thumb_url.clone() },
             expires_ms: now + TTL_MS,
             width: capture.w,
             height: capture.h,
             pixels: capture.bgra.clone(),
-            thumb: ink_domain::bmp::encode(w, h, &px),
         });
         recent.entries.truncate(LIMIT);
+        let active_ids: Vec<u64> = self.cap.recent.entries.iter().map(|e| e.view.id).collect();
+        self.ports.overlay.put_recent_thumbnail(id, capture.w, capture.h, capture.bgra.clone());
+        self.ports.overlay.retain_recent_thumbnails(&active_ids);
         self.release_unlisted_result();
         thumb_url
     }
@@ -86,12 +86,17 @@ impl InkService {
     }
 
     pub fn recent_thumbnail(&self, id: u64) -> Option<Vec<u8>> {
-        self.cap.recent.get(id, self.clock_ms()).map(|e| e.thumb.clone())
+        self.cap.recent.get(id, self.clock_ms()).map(|e| {
+            let (w, h, px) = image::thumbnail(e.width, e.height, &e.pixels, 96, 96);
+            ink_domain::bmp::encode(w, h, &px)
+        })
     }
 
     pub(crate) fn expire_recent(&mut self, now: u64) {
         if self.cap.recent.entries.back().is_some_and(|e| now >= e.expires_ms) {
             self.cap.recent.entries.retain(|e| now < e.expires_ms);
+            let active_ids: Vec<u64> = self.cap.recent.entries.iter().map(|e| e.view.id).collect();
+            self.ports.overlay.retain_recent_thumbnails(&active_ids);
             self.release_unlisted_result();
             self.emit_state();
         }
@@ -100,6 +105,7 @@ impl InkService {
     pub(crate) fn clear_recent(&mut self) {
         if !self.cap.recent.entries.is_empty() {
             self.cap.recent.entries.clear();
+            self.ports.overlay.retain_recent_thumbnails(&[]);
             self.cap.last = None;
             self.emit_state();
         }
