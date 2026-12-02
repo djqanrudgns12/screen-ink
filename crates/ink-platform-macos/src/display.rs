@@ -119,13 +119,35 @@ pub fn any_modifier_down() -> bool {
 
 /// 대상 디스플레이의 현재 주사율(Hz). 조회 불가 또는 0 이하(가상/VRR 미보고)면 60.0을 반환한다.
 pub fn refresh_hz(display: u32) -> f64 {
+    mode_refresh_hz(display).map_or(60.0, |hz| hz.clamp(30.0, 240.0))
+}
+
+/// `CGDisplayMode` 주사율(Hz). 내장 화면·가상 화면처럼 0을 주면 None. 아무 스레드에서나.
+pub fn mode_refresh_hz(display: u32) -> Option<f64> {
     let mode = CGDisplayCopyDisplayMode(display);
     let hz = CGDisplayMode::refresh_rate(mode.as_deref());
-    if hz.is_finite() && hz > 1.0 {
-        hz.clamp(30.0, 240.0)
-    } else {
-        60.0
+    (hz.is_finite() && hz > 1.0).then_some(hz)
+}
+
+/// 그 화면의 최대 주사율(`NSScreen.maximumFramesPerSecond`, ProMotion이면 120). 메인 스레드가 아니거나 못 찾으면 None.
+pub fn screen_max_fps(display: u32) -> Option<f64> {
+    let mtm = MainThreadMarker::new()?;
+    let key = NSString::from_str("NSScreenNumber");
+    for s in NSScreen::screens(mtm).iter() {
+        let desc = s.deviceDescription();
+        let Some(num) = desc.objectForKey(&key) else { continue };
+        let Ok(num) = Retained::downcast::<NSNumber>(num) else { continue };
+        if num.unsignedIntValue() == display {
+            let fps = s.maximumFramesPerSecond();
+            return (fps > 0).then_some(fps as f64);
+        }
     }
+    None
+}
+
+/// 확대 틱 주사율: `NSScreen` 최대 fps → `CGDisplayMode` → 60 Hz(`vsync::pick_refresh_hz`).
+pub fn tick_refresh_hz(display: u32) -> f64 {
+    crate::vsync::pick_refresh_hz(screen_max_fps(display), mode_refresh_hz(display))
 }
 
 #[cfg(test)]
@@ -138,5 +160,16 @@ mod tests {
         assert_eq!(cocoa_point_to_cg(100.0, 0.0, 1080.0), (100.0, 1080.0));
         assert_eq!(cocoa_point_to_cg(640.0, 360.0, 1080.0), (640.0, 720.0));
         assert_eq!(cocoa_point_to_cg(-200.0, 150.0, 900.0), (-200.0, 750.0));
+    }
+
+    #[test]
+    fn 확대_틱_주사율은_메인_스레드_밖에서도_화면_모드나_60hz로_정해진다() {
+        let main = CGMainDisplayID();
+        // 시험 스레드는 메인이 아니다 — NSScreen은 읽지 않고(None) CGDisplayMode → 60 Hz로 간다
+        assert_eq!(screen_max_fps(main), None);
+        let hz = tick_refresh_hz(main);
+        assert!(hz.is_finite() && hz > 1.0, "{hz}");
+        assert_eq!(hz, mode_refresh_hz(main).unwrap_or(60.0));
+        assert_eq!(tick_refresh_hz(u32::MAX), 60.0, "없는 화면");
     }
 }
