@@ -1,7 +1,7 @@
 # 슉쇽(ShookShok) 1.8.3 릴리스 노트
 
 - **작성 기준**: `v1.8.1` → `main` (`v1.8.3`, 2026-12-02)
-- **상태**: 캡처 더 보기 6종·저장 해상도 추가와 판서·확대·녹화·클립보드 안정화를 담은 패치 릴리스. Windows(`release-msix.yml` NSIS·Portable·`minisign` 피드 및 Store MSIX 격리 빌드)와 macOS(`Shookshok Self Sign` 고정 DR `.dmg`·`.app.zip`·`latest-mac.json`) 자산을 `release:verify --draft v1.8.3 --require-mac`로 검증한 뒤 공개한다.
+- **상태**: **공개 취소(2026-12-02)** — 초안 단계에서 멈췄고, 이 내용과 추가 수정은 [notes-1.8.4.md](notes-1.8.4.md)로 공개한다. `v1.8.3` 태그는 남아 있지만 릴리스는 공개하지 않는다.
 - **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.1.md](notes-1.8.1.md) · [notes-1.8.0.md](notes-1.8.0.md)
 
 ---
