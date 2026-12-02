@@ -108,7 +108,7 @@ impl InkService {
         if changes.is_empty() {
             return Ok(());
         }
-        if let Err(e) = self.ports.store.save_section("settings", &self.settings.to_data()) {
+        if let Err(e) = self.persist_settings_now() {
             self.settings = prev;
             return Err(e.message(lang));
         }
@@ -121,34 +121,23 @@ impl InkService {
         if changes.is_empty() {
             return Ok(UpdateRecordStep::Done);
         }
-        self.ports
-            .store
-            .save_section_async("settings", self.settings.to_data(), Some(ack));
+        self.enqueue_settings_save(Some(ack));
         Ok(UpdateRecordStep::Pending(PendingUpdateRecord { changes }))
     }
 
-    /// 2단계(잠금 안): 워커 완료 결과를 반영한다. 실패 시 같은 키를 다른 변경이 덮지 않은 경우에만 롤백한다.
+    /// 2단계(잠금 안): 워커 완료 결과를 반영한다. 실패 시 같은 키를 다른 변경이 덮지 않은 경우에만
+    /// 마지막으로 디스크에 성공한 값으로 롤백하고, 조건 없이 지금 메모리를 다시 저장한다.
     pub fn finish_update_record(&mut self, pending: PendingUpdateRecord, write_res: Result<(), StoreError>) -> Result<(), String> {
+        let revs: Vec<u64> = pending.changes.iter().map(|(_, _, rev)| *rev).collect();
+        let _inflight = self.inflight_guard(&revs);
         let lang = self.lang();
         match write_res {
             Ok(()) => Ok(()),
             Err(e) => {
-                let mut rolled_back = false;
-                let mut max_rev = 0u64;
                 for (key, prev_val, rev) in pending.changes {
-                    max_rev = max_rev.max(rev);
-                    if self.setting_key_rev.get(&key) == Some(&rev) {
-                        let _ = self.settings.set_for(&key, &prev_val, self.platform, lang);
-                        self.settings_revision += 1;
-                        self.setting_key_rev.insert(key, self.settings_revision);
-                        rolled_back = true;
-                    }
+                    self.restore_failed_keys(std::slice::from_ref(&key), rev, &|_| Some(prev_val.clone()));
                 }
-                if rolled_back && !self.readonly && self.settings_revision > max_rev + 1 {
-                    self.ports
-                        .store
-                        .save_section_async("settings", self.settings.to_data(), None);
-                }
+                self.resave_settings();
                 Err(e.message(lang))
             }
         }
@@ -158,9 +147,7 @@ impl InkService {
     pub fn enqueue_update_record_detached(&mut self, record: UpdateRecord) {
         if let Ok(changes) = self.stage_update_record(record) {
             if !changes.is_empty() {
-                self.ports
-                    .store
-                    .save_section_async("settings", self.settings.to_data(), None);
+                self.enqueue_settings_save(None);
             }
         }
     }

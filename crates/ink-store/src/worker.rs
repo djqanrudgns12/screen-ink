@@ -6,18 +6,25 @@
 use crate::JsonFileStore;
 use ink_app::{Loaded, SettingsStore, StoreAck, StoreError, StoreLocation};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle, ThreadId};
+use std::time::{Duration, Instant};
+
+/// 실패한 섹션 쓰기를 다시 시도하는 간격(연속 실패마다 다음 칸, 마지막 칸에서 멈춤).
+const RETRY_BACKOFF_MS: [u64; 7] = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000];
+/// 시작 때 I/O 오류로 읽기 전용이 된 저장소를 백그라운드에서 다시 읽어 보는 간격.
+const RECOVER_EVERY: Duration = Duration::from_secs(3);
 
 enum Task {
     Load(mpsc::SyncSender<Loaded>),
+    /// 섹션 하나의 최신 스냅숏. 아직 시작하지 않은 같은 섹션 쓰기는 하나로 합쳐지고(`M4`) 완료 콜백은 모두 모인다.
     Save {
         section: String,
         data: Value,
-        ack: Option<StoreAck>,
+        acks: Vec<StoreAck>,
     },
     Flush(mpsc::SyncSender<()>),
 }
@@ -26,15 +33,86 @@ enum Task {
 struct QueueInner {
     tasks: VecDeque<Task>,
     shutting_down: bool,
+    /// 쓰기에 실패해 아직 디스크에 없는 섹션별 최신 스냅숏(`H4`·`H5`). 같은 섹션의 더 새 쓰기가 오면 지운다.
+    dirty: BTreeMap<String, Value>,
+    retry_at: Option<Instant>,
+    retry_step: usize,
+    /// 시작 읽기가 I/O 오류였던 저장소를 다시 읽어 볼 시각(`M3`)
+    recover_at: Option<Instant>,
+    /// 다시 읽기에 성공해 서비스가 가져가기를 기다리는 파일
+    recovered: Option<Loaded>,
+}
+
+impl QueueInner {
+    fn has_queued_save(&self, section: &str) -> bool {
+        self.tasks
+            .iter()
+            .any(|t| matches!(t, Task::Save { section: s, .. } if s == section))
+    }
+
+    /// 실패한 스냅숏을 기억한다. 이미 더 새 쓰기가 줄에 있으면 그것이 대신한다.
+    fn mark_dirty(&mut self, section: String, data: Value) {
+        if !self.has_queued_save(&section) {
+            self.dirty.insert(section, data);
+        }
+    }
+
+    fn schedule_retry_after_failure(&mut self) {
+        let ms = RETRY_BACKOFF_MS[self.retry_step.min(RETRY_BACKOFF_MS.len() - 1)];
+        self.retry_step = self.retry_step.saturating_add(1);
+        self.retry_at = Some(Instant::now() + Duration::from_millis(ms));
+    }
+
+    /// 쓰기가 한 번 성공하면 디스크가 살아난 것으로 보고 밀린 섹션을 바로 다시 쓴다.
+    fn note_success(&mut self) {
+        self.retry_step = 0;
+        if !self.dirty.is_empty() {
+            self.retry_at = Some(Instant::now());
+        }
+    }
 }
 
 struct WorkerShared {
     queue: Mutex<QueueInner>,
     cv: Condvar,
     read_only: AtomicBool,
+    /// 시작 읽기 I/O 오류로 읽기 전용이 되었고 아직 회복하지 못함
+    recovering: AtomicBool,
     location: Mutex<StoreLocation>,
     worker_thread_id: Mutex<Option<ThreadId>>,
     join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl WorkerShared {
+    fn lock_queue(&self) -> MutexGuard<'_, QueueInner> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// 워커 스레드가 패닉으로 끝나도 줄에 남은 완료 콜백·flush 대기자가 영원히 기다리지 않게 정리한다.
+struct PanicGuard(Arc<WorkerShared>);
+
+impl Drop for PanicGuard {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        let drained: Vec<Task> = {
+            let mut q = self.0.lock_queue();
+            q.shutting_down = true;
+            q.dirty.clear();
+            q.tasks.drain(..).collect()
+        };
+        self.0.cv.notify_all();
+        for task in drained {
+            if let Task::Save { acks, .. } = task {
+                for cb in acks {
+                    cb(Err(StoreError::Io("store worker panicked".into())));
+                }
+            }
+            // Load·Flush 송신자는 여기서 버려져 기다리던 쪽이 바로 깨어난다.
+        }
+    }
 }
 
 /// Tauri managed state 등으로 공유해 종료 시 `flush_and_join()`을 호출할 수 있는 핸들.
@@ -44,11 +122,11 @@ pub struct StoreHandle {
 }
 
 impl StoreHandle {
-    /// 현재까지 큐에 쌓인 쓰기 작업이 디스크에 반영될 때까지 대기한다.
+    /// 현재까지 큐에 쌓인 쓰기 작업을 디스크에 반영(실패해 밀린 섹션은 한 번 더 시도)할 때까지 대기한다.
     pub fn flush(&self) {
         let (tx, rx) = mpsc::sync_channel(1);
         {
-            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut q = self.shared.lock_queue();
             if q.shutting_down {
                 return;
             }
@@ -58,10 +136,10 @@ impl StoreHandle {
         let _ = rx.recv();
     }
 
-    /// 대기 중인 모든 쓰기를 마친 뒤 워커 스레드를 안전하게 종료·합류한다(멱등).
+    /// 대기 중인 모든 쓰기를 마친 뒤(밀린 섹션은 마지막으로 한 번 더 시도) 워커 스레드를 종료·합류한다(멱등).
     pub fn flush_and_join(&self) {
         {
-            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut q = self.shared.lock_queue();
             q.shutting_down = true;
             self.shared.cv.notify_all();
         }
@@ -84,6 +162,86 @@ impl StoreHandle {
             let _ = h.join();
         }
     }
+
+    /// 아직 디스크에 반영하지 못한(실패 뒤 재시도 대기) 섹션이 있는지.
+    pub fn has_unsaved(&self) -> bool {
+        !self.shared.lock_queue().dirty.is_empty()
+    }
+}
+
+enum Work {
+    Task(Task),
+    /// 실패해 밀린 섹션 다시 쓰기(`true` = 종료 전 마지막 시도)
+    Retry(BTreeMap<String, Value>, bool),
+    Recover,
+    Exit,
+}
+
+fn next_work(shared: &WorkerShared) -> Work {
+    let mut q = shared.lock_queue();
+    loop {
+        if let Some(task) = q.tasks.pop_front() {
+            return Work::Task(task);
+        }
+        let now = Instant::now();
+        if !q.dirty.is_empty() {
+            let due = q.retry_at.unwrap_or(now);
+            if q.shutting_down || due <= now {
+                let final_try = q.shutting_down;
+                return Work::Retry(std::mem::take(&mut q.dirty), final_try);
+            }
+        }
+        if q.shutting_down {
+            return Work::Exit;
+        }
+        if q.recover_at.is_some_and(|t| t <= now) {
+            q.recover_at = None;
+            return Work::Recover;
+        }
+        let wake = [
+            (!q.dirty.is_empty()).then(|| q.retry_at.unwrap_or(now)),
+            q.recover_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        q = match wake {
+            Some(t) => {
+                shared
+                    .cv
+                    .wait_timeout(q, t.saturating_duration_since(now))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => shared.cv.wait(q).unwrap_or_else(|e| e.into_inner()),
+        };
+    }
+}
+
+fn sync_location(shared: &WorkerShared, inner: &dyn SettingsStore) {
+    let loc = inner.location();
+    shared.read_only.store(loc.read_only, Ordering::Release);
+    *shared.location.lock().unwrap_or_else(|e| e.into_inner()) = loc;
+}
+
+/// 밀린 섹션을 다시 쓴다. 실패하면(마지막 시도가 아니면) 다시 밀어 두고 다음 시도를 미룬다.
+fn retry_dirty(shared: &WorkerShared, inner: &mut dyn SettingsStore, dirty: BTreeMap<String, Value>, final_try: bool) {
+    for (section, data) in dirty {
+        match inner.save_section(&section, &data) {
+            Ok(()) => {
+                shared.lock_queue().note_success();
+            }
+            Err(e) if final_try => {
+                log::warn!("store worker final retry({section}) failed, giving up: {e}");
+            }
+            Err(e) => {
+                log::warn!("store worker retry({section}) failed: {e}");
+                let mut q = shared.lock_queue();
+                q.mark_dirty(section, data);
+                q.schedule_retry_after_failure();
+            }
+        }
+    }
 }
 
 /// 모든 섹션(`settings`, `history`, `window`, 업데이트 기록)을 단일 스레드로 직렬화하는 `SettingsStore`.
@@ -101,6 +259,7 @@ impl StoreWorker {
             queue: Mutex::new(QueueInner::default()),
             cv: Condvar::new(),
             read_only: AtomicBool::new(read_only),
+            recovering: AtomicBool::new(false),
             location: Mutex::new(initial_loc),
             worker_thread_id: Mutex::new(None),
             join: Mutex::new(None),
@@ -109,44 +268,62 @@ impl StoreWorker {
         let handle_thread = thread::Builder::new()
             .name("shookshok-store-worker".into())
             .spawn(move || {
+                let _guard = PanicGuard(Arc::clone(&worker_shared));
                 *worker_shared
                     .worker_thread_id
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some(thread::current().id());
                 loop {
-                    let next = {
-                        let mut q = worker_shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-                        loop {
-                            if let Some(task) = q.tasks.pop_front() {
-                                break Some(task);
-                            }
-                            if q.shutting_down {
-                                break None;
-                            }
-                            q = worker_shared.cv.wait(q).unwrap_or_else(|e| e.into_inner());
-                        }
-                    };
-                    let Some(task) = next else {
-                        break;
-                    };
-                    match task {
-                        Task::Load(tx) => {
+                    match next_work(&worker_shared) {
+                        Work::Exit => break,
+                        Work::Task(Task::Load(tx)) => {
                             let loaded = inner.load();
-                            let loc = inner.location();
-                            worker_shared.read_only.store(loc.read_only, Ordering::Release);
-                            *worker_shared.location.lock().unwrap_or_else(|e| e.into_inner()) = loc;
+                            sync_location(&worker_shared, inner.as_ref());
+                            let recovering = inner.recovering();
+                            worker_shared.recovering.store(recovering, Ordering::Release);
+                            if recovering {
+                                worker_shared.lock_queue().recover_at = Some(Instant::now() + RECOVER_EVERY);
+                            }
                             let _ = tx.send(loaded);
                         }
-                        Task::Save { section, data, ack } => {
+                        Work::Task(Task::Save { section, data, acks }) => {
                             let res = inner.save_section(&section, &data);
-                            if let Some(cb) = ack {
-                                cb(res);
-                            } else if let Err(e) = res {
-                                log::warn!("store worker async save({section}) failed: {e}");
+                            {
+                                let mut q = worker_shared.lock_queue();
+                                match &res {
+                                    Ok(()) => q.note_success(),
+                                    Err(e) => {
+                                        log::warn!("store worker save({section}) failed: {e}");
+                                        q.mark_dirty(section, data);
+                                        q.schedule_retry_after_failure();
+                                    }
+                                }
+                            }
+                            for cb in acks {
+                                cb(res.clone());
                             }
                         }
-                        Task::Flush(tx) => {
+                        Work::Task(Task::Flush(tx)) => {
+                            let dirty = std::mem::take(&mut worker_shared.lock_queue().dirty);
+                            if !dirty.is_empty() {
+                                retry_dirty(&worker_shared, inner.as_mut(), dirty, false);
+                            }
                             let _ = tx.send(());
+                        }
+                        Work::Retry(dirty, final_try) => {
+                            retry_dirty(&worker_shared, inner.as_mut(), dirty, final_try);
+                        }
+                        Work::Recover => {
+                            if let Some(loaded) = inner.retry_load() {
+                                sync_location(&worker_shared, inner.as_ref());
+                                // 파일을 먼저 내려놓고 회복 표시를 끈다 — 서비스가 둘 사이를 보고 놓치지 않게.
+                                worker_shared.lock_queue().recovered = Some(loaded);
+                                worker_shared.recovering.store(false, Ordering::Release);
+                            } else if inner.recovering() {
+                                worker_shared.lock_queue().recover_at = Some(Instant::now() + RECOVER_EVERY);
+                            } else {
+                                worker_shared.recovering.store(false, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -180,41 +357,36 @@ impl StoreWorker {
             }
             return;
         }
-        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut q = self.shared.lock_queue();
         if q.shutting_down {
+            drop(q);
             if let Some(cb) = ack {
                 cb(Err(StoreError::Io("store worker shut down".into())));
             }
             return;
         }
-        if ack.is_none() {
-            // fire-and-forget 요청은 같은 섹션의 선행 fire-and-forget 항목을 최신 스냅숏으로 병합한다.
-            for existing in q.tasks.iter_mut().rev() {
-                if let Task::Save {
-                    section: s,
-                    data: d,
-                    ack: None,
-                } = existing
-                {
-                    if s == section {
-                        *d = data;
-                        return;
-                    }
+        // 더 새 스냅숏이 오면 실패해 밀린 같은 섹션 스냅숏은 필요 없다.
+        q.dirty.remove(section);
+        // 아직 시작하지 않은 같은 섹션 쓰기는 최신 스냅숏 하나로 합치고 완료 콜백은 모두 모은다(`M4`).
+        // 섹션마다 대기 중인 쓰기는 많아야 하나라 내용이 지워지는 일 없이 순서도 유지된다(`H4`).
+        for existing in q.tasks.iter_mut() {
+            if let Task::Save {
+                section: s,
+                data: d,
+                acks,
+            } = existing
+            {
+                if s == section {
+                    *d = data;
+                    acks.extend(ack);
+                    return;
                 }
             }
-        } else {
-            // ack가 필요한 요청 앞의 동일 섹션 fire-and-forget 항목은 더 최신 스냅숏으로 대체된다.
-            q.tasks.retain(|existing| {
-                !matches!(
-                    existing,
-                    Task::Save { section: s, ack: None, .. } if s == section
-                )
-            });
         }
         q.tasks.push_back(Task::Save {
             section: section.to_string(),
             data,
-            ack,
+            acks: ack.into_iter().collect(),
         });
         self.shared.cv.notify_one();
     }
@@ -230,7 +402,7 @@ impl SettingsStore for StoreWorker {
     fn load(&mut self) -> Loaded {
         let (tx, rx) = mpsc::sync_channel(1);
         {
-            let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut q = self.shared.lock_queue();
             if q.shutting_down {
                 return Loaded::default();
             }
@@ -240,6 +412,8 @@ impl SettingsStore for StoreWorker {
         rx.recv().unwrap_or_default()
     }
 
+    /// 워커 줄에 넣고 바로 돌아온다(`Ok` = 접수). 디스크 쓰기가 실패하면 워커가 그 섹션을 밀린 것으로 남겨
+    /// 물러서며 다시 쓰고, 다음 쓰기·flush·종료 때도 한 번 더 시도한다(`H5`).
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
         if self.shared.read_only.load(Ordering::Acquire) {
             return Err(StoreError::Io("read-only".into()));
@@ -260,6 +434,14 @@ impl SettingsStore for StoreWorker {
         self.handle.flush_and_join();
     }
 
+    fn recovering(&self) -> bool {
+        self.shared.recovering.load(Ordering::Acquire)
+    }
+
+    fn take_recovered(&mut self) -> Option<Loaded> {
+        self.shared.lock_queue().recovered.take()
+    }
+
     fn location(&self) -> StoreLocation {
         self.shared
             .location
@@ -276,12 +458,41 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
-    struct ScriptedStore {
-        dir: PathBuf,
+    #[derive(Clone, Default)]
+    struct Probe {
         writes: Arc<AtomicUsize>,
+        fail_next: Arc<Mutex<usize>>,
+        log: Arc<Mutex<Vec<(String, Value)>>>,
+        paused: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Probe {
+        fn pause(&self, on: bool) {
+            *self.paused.0.lock().unwrap() = on;
+            self.paused.1.notify_all();
+        }
+
+        fn written(&self, section: &str) -> Vec<Value> {
+            self.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(s, _)| s == section)
+                .map(|(_, v)| v.clone())
+                .collect()
+        }
+    }
+
+    struct ScriptedStore {
+        probe: Probe,
         delay: Duration,
         fail_match: Option<i64>,
-        sections: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl ScriptedStore {
+        fn boxed(probe: &Probe, delay: Duration, fail_match: Option<i64>) -> Box<Self> {
+            Box::new(Self { probe: probe.clone(), delay, fail_match })
+        }
     }
 
     impl SettingsStore for ScriptedStore {
@@ -290,76 +501,182 @@ mod tests {
         }
 
         fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
+            {
+                let (m, cv) = &*self.probe.paused;
+                let mut g = m.lock().unwrap();
+                while *g {
+                    g = cv.wait(g).unwrap();
+                }
+            }
             if !self.delay.is_zero() {
                 thread::sleep(self.delay);
             }
-            self.writes.fetch_add(1, Ordering::SeqCst);
+            self.probe.writes.fetch_add(1, Ordering::SeqCst);
+            if name == "boom" {
+                panic!("injected worker panic");
+            }
+            {
+                let mut left = self.probe.fail_next.lock().unwrap();
+                if *left > 0 {
+                    *left -= 1;
+                    return Err(StoreError::Io("injected failure".into()));
+                }
+            }
             if let Some(fail_val) = self.fail_match {
                 if data.pointer("/values/v").and_then(Value::as_i64) == Some(fail_val) {
                     return Err(StoreError::Io("injected failure".into()));
                 }
             }
-            self.sections
-                .lock()
-                .unwrap()
-                .push((name.to_string(), data.clone()));
+            self.probe.log.lock().unwrap().push((name.to_string(), data.clone()));
             Ok(())
         }
 
         fn location(&self) -> StoreLocation {
             StoreLocation {
-                path: self.dir.to_string_lossy().into_owned(),
+                path: "mem".into(),
                 portable: false,
                 read_only: false,
             }
         }
     }
 
+    fn ack_channel() -> (StoreAck, mpsc::Receiver<Result<(), StoreError>>) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        (
+            Box::new(move |r| {
+                let _ = tx.send(r);
+            }),
+            rx,
+        )
+    }
+
     #[test]
     fn 동일_섹션_fire_and_forget은_최신_스냅숏으로_병합되고_종료_flush로_유실이_없다() {
-        let writes = Arc::new(AtomicUsize::new(0));
-        let (mut worker, handle) = StoreWorker::new(Box::new(ScriptedStore {
-            dir: PathBuf::from("mem"),
-            writes: Arc::clone(&writes),
-            delay: Duration::from_millis(30),
-            fail_match: None,
-            sections: Mutex::new(Vec::new()),
-        }));
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::from_millis(30), None));
         let _ = worker.load();
 
         for i in 0..10 {
             worker.save_section_async("window", json!({ "n": i }), None);
         }
-        let (tx, rx) = mpsc::sync_channel(1);
-        worker.save_section_async(
-            "settings",
-            json!({ "values": { "v": 42 } }),
-            Some(Box::new(move |r| {
-                let _ = tx.send(r);
-            })),
-        );
+        let (ack, rx) = ack_channel();
+        worker.save_section_async("settings", json!({ "values": { "v": 42 } }), Some(ack));
         assert!(rx.recv().unwrap().is_ok());
         handle.flush_and_join();
 
         // 10회의 window fire-and-forget은 병합되어 최대 2회 이내로 줄어야 한다(첫 1건 실행 중 + 병합 1건).
-        assert!(writes.load(Ordering::SeqCst) <= 3);
+        assert!(probe.writes.load(Ordering::SeqCst) <= 3);
+        assert_eq!(probe.written("window").last(), Some(&json!({ "n": 9 })));
     }
 
     #[test]
-    fn ack_콜백이_실패를_정확히_전달한다() {
-        let (mut worker, handle) = StoreWorker::new(Box::new(ScriptedStore {
-            dir: PathBuf::from("mem"),
-            writes: Arc::new(AtomicUsize::new(0)),
-            delay: Duration::ZERO,
-            fail_match: Some(7),
-            sections: Mutex::new(Vec::new()),
-        }));
-        let (tx1, rx1) = mpsc::sync_channel(1);
-        let (tx2, rx2) = mpsc::sync_channel(1);
-        worker.save_section_async("settings", json!({ "values": { "v": 7 } }), Some(Box::new(move |r| { let _ = tx1.send(r); })));
-        worker.save_section_async("settings", json!({ "values": { "v": 8 } }), Some(Box::new(move |r| { let _ = tx2.send(r); })));
+    fn 실패한_스냅숏의_완료_콜백은_실패를_받고_다음_쓰기는_성공을_받는다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, Some(7)));
+        let (ack1, rx1) = ack_channel();
+        worker.save_section_async("settings", json!({ "values": { "v": 7 } }), Some(ack1));
         assert!(rx1.recv().unwrap().is_err());
+        let (ack2, rx2) = ack_channel();
+        worker.save_section_async("settings", json!({ "values": { "v": 8 } }), Some(ack2));
         assert!(rx2.recv().unwrap().is_ok());
+        handle.flush_and_join();
+        assert_eq!(probe.written("settings"), vec![json!({ "values": { "v": 8 } })]);
+    }
+
+    #[test]
+    fn m4_시작하지_않은_같은_섹션_ack_쓰기는_최신_스냅숏_한_번으로_합쳐진다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
+        probe.pause(true);
+        worker.save_section_async("window", json!({ "n": 1 }), None);
+        // window 쓰기가 멈춰 있는 동안 settings ack 쓰기 셋 + 비대기 하나
+        let mut rxs = Vec::new();
+        for v in 1..=3 {
+            let (ack, rx) = ack_channel();
+            worker.save_section_async("settings", json!({ "values": { "v": v } }), Some(ack));
+            rxs.push(rx);
+        }
+        worker.save_section_async("settings", json!({ "values": { "v": 4 } }), None);
+        probe.pause(false);
+        for rx in rxs {
+            assert!(rx.recv().unwrap().is_ok());
+        }
+        handle.flush_and_join();
+        assert_eq!(probe.written("settings"), vec![json!({ "values": { "v": 4 } })], "가장 새 스냅숏 한 번만");
+    }
+
+    #[test]
+    fn h4_h5_실패한_쓰기는_밀린_섹션으로_남아_flush에서_다시_쓴다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
+        *probe.fail_next.lock().unwrap() = 1;
+        assert!(worker.save_section("history", &json!({ "h": 1 })).is_ok());
+        handle.flush();
+        assert_eq!(probe.written("history"), vec![json!({ "h": 1 })], "flush가 밀린 섹션을 다시 쓴다");
+        assert!(!handle.has_unsaved());
+
+        // ack 쓰기와 합쳐진 비대기 내용도 ack 실패 뒤 다시 쓴다
+        probe.pause(true);
+        worker.save_section_async("window", json!({ "n": 1 }), None);
+        worker.save_section_async("settings", json!({ "values": { "v": 5 } }), None);
+        let (ack, rx) = ack_channel();
+        worker.save_section_async("settings", json!({ "values": { "v": 6 } }), Some(ack));
+        // 멈춰 있던 window와 합쳐진 settings(v=5 비대기 + v=6 ack) 쓰기를 모두 한 번씩 실패시킨다
+        *probe.fail_next.lock().unwrap() = 2;
+        probe.pause(false);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+        assert!(handle.has_unsaved());
+        handle.flush_and_join();
+        assert_eq!(probe.written("window"), vec![json!({ "n": 1 })]);
+        assert_eq!(probe.written("settings").last(), Some(&json!({ "values": { "v": 6 } })), "종료 전 마지막 시도로 다시 쓴다");
+    }
+
+    #[test]
+    fn 밀린_섹션은_물러서며_저절로_다시_쓴다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
+        *probe.fail_next.lock().unwrap() = 2;
+        let (ack, rx) = ack_channel();
+        worker.save_section_async("window", json!({ "n": 1 }), Some(ack));
+        assert!(rx.recv().unwrap().is_err(), "첫 시도 실패는 그대로 알린다");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while probe.written("window").is_empty() {
+            assert!(Instant::now() < deadline, "물러서기 재시도가 일어나지 않음");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(probe.written("window"), vec![json!({ "n": 1 })]);
+        assert!(probe.writes.load(Ordering::SeqCst) >= 3);
+        handle.flush_and_join();
+    }
+
+    #[test]
+    fn 더_새_스냅숏이_오면_밀린_옛_스냅숏은_버린다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
+        *probe.fail_next.lock().unwrap() = 1;
+        let (ack, rx) = ack_channel();
+        worker.save_section_async("settings", json!({ "values": { "v": 1 } }), Some(ack));
+        assert!(rx.recv().unwrap().is_err());
+        worker.save_section_async("settings", json!({ "values": { "v": 2 } }), None);
+        handle.flush_and_join();
+        assert_eq!(probe.written("settings"), vec![json!({ "values": { "v": 2 } })]);
+    }
+
+    #[test]
+    fn 워커가_패닉해도_대기_중_완료_콜백과_flush가_풀린다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
+        probe.pause(true);
+        worker.save_section_async("boom", json!({}), None);
+        let (ack, rx) = ack_channel();
+        worker.save_section_async("settings", json!({ "values": { "v": 1 } }), Some(ack));
+        probe.pause(false);
+        let res = rx.recv_timeout(Duration::from_secs(5)).expect("패닉 뒤에도 완료 콜백이 풀려야 한다");
+        assert!(res.is_err());
+        handle.flush();
+        let (ack2, rx2) = ack_channel();
+        worker.save_section_async("settings", json!({ "values": { "v": 2 } }), Some(ack2));
+        assert!(rx2.recv_timeout(Duration::from_secs(1)).unwrap().is_err(), "죽은 워커는 새 쓰기를 바로 실패로 알린다");
         handle.flush_and_join();
     }
 }

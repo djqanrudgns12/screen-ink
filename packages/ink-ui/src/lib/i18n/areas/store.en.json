@@ -1,4 +1,5 @@
 {
+  "store.notice.readIoError": "Couldn't read the settings file · not saving until it can be read",
   "store.notice.recoveredBackup": "Settings corrupted · restored backup",
   "store.notice.reset": "Settings corrupted · reset to defaults",
   "store.notice.resetKeptBroken": "Settings corrupted · reset to defaults",

@@ -529,6 +529,9 @@ pub struct StoreLocation {
     pub read_only: bool,
 }
 
+/// 시작 읽기가 I/O 오류여서 이번 실행을 읽기 전용으로 시작했다는 저장소 알림 키(권한 없음 알림과 구분, M3).
+pub const STORE_NOTICE_READ_IO: &str = "store.notice.readIoError";
+
 /// 비동기 저장 워커 완료 알림 콜백(`StoreWorker` → 호출자).
 pub type StoreAck = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
 
@@ -549,6 +552,18 @@ pub trait SettingsStore: Send {
     }
     /// 대기 중인 모든 비동기 쓰기를 완료하고 워커를 정리한다.
     fn flush_and_join(&mut self) {}
+    /// 시작 읽기가 일시 I/O 오류여서 읽기 전용으로 시작했고, 아직 다시 읽기에 성공하지 못했는지(`M3`).
+    fn recovering(&self) -> bool {
+        false
+    }
+    /// 읽기 전용 원인이 I/O 오류였던 저장소의 원본 파일을 다시 읽어 본다. 성공하면 쓰기 가능으로 바꾸고 파일을 돌려준다.
+    fn retry_load(&mut self) -> Option<Loaded> {
+        None
+    }
+    /// 백그라운드 다시 읽기에 성공한 파일(한 번만 돌려준다). 서비스가 받아 설정을 다시 싣는다.
+    fn take_recovered(&mut self) -> Option<Loaded> {
+        None
+    }
     fn location(&self) -> StoreLocation;
 }
 

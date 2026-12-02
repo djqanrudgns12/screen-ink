@@ -556,7 +556,17 @@ impl Settings {
         Self::from_data_for(data, p, Lang::Ko)
     }
 
+    /// 시작 로드용 — 저장된 사용자 키는 지금 규칙과 겹쳐도 값을 보존한다(등록 때 충돌로 표시, M5).
     pub fn from_data_for(data: &Value, p: Platform, lang: Lang) -> (Settings, Vec<String>) {
+        Self::from_data_inner(data, p, lang, false)
+    }
+
+    /// 가져오기용 — 전역 단축키가 다른 칸과 겹치거나 규칙상 막히는 키면 경고를 남기고 기본값(또는 비움)으로 둔다.
+    pub fn from_import_data_for(data: &Value, p: Platform, lang: Lang) -> (Settings, Vec<String>) {
+        Self::from_data_inner(data, p, lang, true)
+    }
+
+    fn from_data_inner(data: &Value, p: Platform, lang: Lang, strict_global: bool) -> (Settings, Vec<String>) {
         let mut s = Settings::defaults(p);
         let mut warnings = Vec::new();
         let Some(obj) = data.as_object() else {
@@ -604,7 +614,8 @@ impl Settings {
             let env = catalog().default_environment();
             s.shortcuts.clear();
             let mut needs_default = Vec::new();
-            // 1차: 플랫폼 슬롯 순으로 저장된 사용자 키·명시적 비움("")을 보존하고 비문자열·충돌·규칙 위반은 걸러낸다.
+            // 1차: 플랫폼 슬롯 순으로 저장된 사용자 키·명시적 비움("")을 보존하고 비문자열은 걸러낸다.
+            //      가져오기(`strict_global`)일 때만 전역 키 충돌·규칙 위반도 걸러낸다.
             for slot in &platform_slots {
                 let Some(v) = map.get(&slot.id) else {
                     continue;
@@ -616,7 +627,8 @@ impl Settings {
                 };
                 match canonicalize(c, p) {
                     Some(norm) => {
-                        if slot.is_global()
+                        if strict_global
+                            && slot.is_global()
                             && !norm.is_empty()
                             && catalog()
                                 .analyze_for(slot, p, &norm, &s.shortcuts, &env, lang)
@@ -711,6 +723,18 @@ impl Settings {
             }
         }
     }
+}
+
+/// 저장 파일의 `settings` 구역 모양이 깨졌는지(`data`·`values`·`shortcuts`가 객체가 아님).
+/// 시작 로드는 이런 구역을 기본값으로 대신하므로, 저장소가 다음 저장이 덮기 전에 원본 사본을 남길 때 쓴다(M5).
+pub fn settings_section_malformed(file: &Value) -> bool {
+    let Some(section) = file.pointer("/sections/settings") else {
+        return false;
+    };
+    let Some(data) = section.get("data").and_then(Value::as_object) else {
+        return true;
+    };
+    data.get("values").is_some_and(|v| !v.is_object()) || data.get("shortcuts").is_some_and(|v| !v.is_object())
 }
 
 /// 객체를 점 경로로 편다. 배열·값은 그대로 잎.
@@ -1338,7 +1362,7 @@ mod tests {
         assert!(!w_bad_types.is_empty());
         assert_eq!(s_bad_types.shortcut("region"), Settings::defaults(Platform::Win).shortcut("region"));
 
-        let (s_dup, w_dup) = Settings::from_data(
+        let (s_dup, w_dup) = Settings::from_import_data_for(
             &json!({
                 "values": {},
                 "shortcuts": {
@@ -1349,11 +1373,27 @@ mod tests {
                 }
             }),
             Platform::Win,
+            Lang::Ko,
         );
         // 중복 전역 키("F1")와 단일문자 전역 키("A"), 비문자열(123)은 경고를 남기고 안전하게 대체되어야 한다.
         assert!(!w_dup.is_empty(), "{w_dup:?}");
         assert_eq!(s_dup.shortcut("region"), "F1");
         assert_ne!(s_dup.shortcut("window"), "F1");
         assert_ne!(s_dup.shortcut("fixed"), "A");
+
+        // 4) 시작 로드(`from_data`)는 겹친 예전 사용자 키를 기본값으로 바꾸지 않고 보존한다(M5)
+        let (s_keep, _) = Settings::from_data(
+            &json!({ "values": {}, "shortcuts": { "region": "F1", "window": "F1", "freehand": 123 } }),
+            Platform::Win,
+        );
+        assert_eq!(s_keep.shortcut("region"), "F1");
+        assert_eq!(s_keep.shortcut("window"), "F1");
+
+        // 5) 깨진 설정 구역 모양 판정
+        assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": [] } } } })));
+        assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": null } } })));
+        assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": "x" } } } })));
+        assert!(!settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": {} } } } })));
+        assert!(!settings_section_malformed(&json!({ "sections": { "history": { "data": {} } } })));
     }
 }

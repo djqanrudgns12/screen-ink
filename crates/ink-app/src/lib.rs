@@ -27,7 +27,7 @@ pub use pending::{PendingOp, Resolve};
 pub use ports::{BorderStyle, PinError, WindowPinner};
 pub use ports::{
     AutostartControl, Clipboard, ClipboardPinRead, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart, NoopUpdater,
-    Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, ReadyUpdate, SavedFile, ScreenSource, SettingsStore, StoreAck, StoreError, StoreLocation, SystemEvent,
+    Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, ReadyUpdate, SavedFile, ScreenSource, SettingsStore, StoreAck, StoreError, StoreLocation, SystemEvent, STORE_NOTICE_READ_IO,
     SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_ACCESSIBILITY_PERMISSION, NO_SCREEN_PERMISSION,
 };
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};

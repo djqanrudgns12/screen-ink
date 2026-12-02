@@ -19,7 +19,10 @@ pub use worker::{StoreHandle, StoreWorker};
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 const RENAME_BACKOFF_MS: [u64; 5] = [10, 20, 30, 40, 50];
-const READ_IO_BACKOFF_MS: [u64; 3] = [10, 20, 40];
+/// 시작 읽기 일시 I/O 오류 재시도 간격(합계 약 1.5초 — 백신 검사·동기화 도구가 잠시 잡는 경우를 넘긴다).
+const READ_IO_BACKOFF_MS: [u64; 7] = [10, 30, 60, 120, 250, 400, 600];
+/// 시작 읽기가 I/O 오류로 끝나 읽기 전용으로 시작했을 때의 알림(권한 없음과 구분).
+pub const NOTICE_READ_IO: &str = ink_app::STORE_NOTICE_READ_IO;
 
 struct TempFileGuard(Option<PathBuf>);
 
@@ -154,13 +157,22 @@ pub struct JsonFileStore {
     read_only: bool,
     file: Value,
     last_backup: Option<Instant>,
+    /// 시작 읽기가 I/O 오류여서 백업(또는 빈 값)으로 읽기 전용 시작 — 원본을 다시 읽으면 회복한다(`M3`).
+    io_fallback: bool,
 }
 
 impl JsonFileStore {
     pub fn new(dir: impl Into<PathBuf>, portable: bool) -> Self {
         let dir = dir.into();
         let read_only = !is_writable_dir(&dir);
-        JsonFileStore { dir, portable, read_only, file: json!({ "schemaVersion": 3, "sections": {} }), last_backup: None }
+        JsonFileStore {
+            dir,
+            portable,
+            read_only,
+            file: json!({ "schemaVersion": 3, "sections": {} }),
+            last_backup: None,
+            io_fallback: false,
+        }
     }
 
     pub fn path(&self) -> PathBuf {
@@ -205,6 +217,10 @@ impl JsonFileStore {
             Ok(None) => Loaded { file: None, notice: None },
             Ok(Some(v)) => {
                 self.read_only |= newer_schema(&v);
+                if !self.read_only && ink_domain::settings::settings_section_malformed(&v) {
+                    // 설정 구역 모양이 깨져 서비스가 기본값으로 시작한다 — 다음 저장이 덮기 전에 원본 사본을 남긴다(M5).
+                    self.keep_broken_copy(&main);
+                }
                 self.file = v.clone();
                 if !self.read_only {
                     self.rotate_backup();
@@ -213,14 +229,17 @@ impl JsonFileStore {
             }
             Err(ReadError::Io(err)) => {
                 // 일시/권한 I/O 오류는 파일 손상이 아니므로 .broken-* 이동·기본값 초기화를 하지 않는다.
+                // 이번 실행은 읽기 전용으로 두고, 워커가 원본을 다시 읽어 보다가 성공하면 쓰기 가능으로 돌아온다(M3).
                 log::warn!("settings io error (keeping original file, read-only fallback): {err}");
                 self.read_only = true;
+                self.io_fallback = true;
+                let notice = Some(NOTICE_READ_IO.to_string());
                 match reader(&self.backup_path()) {
                     Ok(Some(v)) => {
                         self.file = v.clone();
-                        Loaded { file: Some(v), notice: None }
+                        Loaded { file: Some(v), notice }
                     }
-                    _ => Loaded { file: None, notice: None },
+                    _ => Loaded { file: None, notice },
                 }
             }
             Err(ReadError::Corrupt(err)) => {
@@ -241,6 +260,49 @@ impl JsonFileStore {
                         notice: Some(if kept { "store.notice.resetKeptBroken" } else { "store.notice.reset" }.into()),
                     },
                 }
+            }
+        }
+    }
+
+    /// 원본은 그대로 두고 `settings.json.broken-<시각>` 사본을 남긴다.
+    fn keep_broken_copy(&self, main: &Path) {
+        let broken = self.dir.join(format!("{FILE_NAME}.broken-{}", now_stamp()));
+        match fs::read(main).map_err(|e| e.to_string()).and_then(|bytes| write_bytes_atomic(&broken, &bytes)) {
+            Ok(()) => log::warn!("settings section malformed; kept copy {}", broken.display()),
+            Err(e) => log::warn!("settings broken copy failed: {e}"),
+        }
+    }
+
+    /// I/O 오류로 읽기 전용 시작한 뒤 원본을 다시 읽어 본다. 읽히면 쓰기 가능 여부를 다시 정하고 파일을 돌려준다.
+    fn retry_load_with_reader<F>(&mut self, mut reader: F) -> Option<Loaded>
+    where
+        F: FnMut(&Path) -> Result<Option<Value>, ReadError>,
+    {
+        if !self.io_fallback {
+            return None;
+        }
+        match reader(&self.path()) {
+            Err(ReadError::Io(_)) => None,
+            Err(ReadError::Corrupt(err)) => {
+                // 이제 읽히지만 손상됨 — 이번 실행에서는 손대지 않고 읽기 전용을 유지한다(다음 시작 때 손상 복구 경로).
+                log::warn!("settings recovered read is corrupt, staying read-only: {err}");
+                self.io_fallback = false;
+                None
+            }
+            Ok(found) => {
+                self.io_fallback = false;
+                let newer = found.as_ref().is_some_and(newer_schema);
+                self.read_only = newer || !is_writable_dir(&self.dir);
+                if self.read_only {
+                    log::warn!("settings recovered read but folder stays read-only");
+                    return None;
+                }
+                if let Some(v) = &found {
+                    self.file = v.clone();
+                    self.rotate_backup();
+                }
+                log::info!("settings io error recovered; store writable again");
+                Some(Loaded { file: found, notice: None })
             }
         }
     }
@@ -345,6 +407,14 @@ impl SettingsStore for JsonFileStore {
             self.rotate_backup();
         }
         Ok(())
+    }
+
+    fn recovering(&self) -> bool {
+        self.io_fallback
+    }
+
+    fn retry_load(&mut self) -> Option<Loaded> {
+        self.retry_load_with_reader(Self::read)
     }
 
     fn location(&self) -> StoreLocation {
@@ -524,8 +594,78 @@ mod tests {
         assert!(s2.read_only);
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(!fs::read_dir(&d).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".broken-")));
-        let _ = loaded2;
+        assert_eq!(loaded2.notice.as_deref(), Some(NOTICE_READ_IO), "권한 없음과 다른 I/O 알림");
+        assert!(s2.recovering());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn m3_수백_ms_이어지는_일시_io_오류도_재시도로_정상_로드한다() {
+        let d = temp_dir("io-err-long");
+        let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{"draw.width":11}}}}}"#;
+        fs::write(d.join(FILE_NAME), original).unwrap();
+        let start = Instant::now();
+        let mut s = JsonFileStore::new(&d, false);
+        let loaded = s.load_with_reader(|p| {
+            if start.elapsed() < Duration::from_millis(300) {
+                Err(ReadError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)))
+            } else {
+                JsonFileStore::read(p)
+            }
+        });
+        assert_eq!(loaded.file.unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], 11);
+        assert!(loaded.notice.is_none());
+        assert!(!s.read_only && !s.recovering());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn m3_io_오류로_읽기_전용_시작한_뒤_원본이_읽히면_쓰기_가능으로_회복한다() {
+        let d = temp_dir("io-recover");
+        let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{"draw.width":12}}}}}"#;
+        fs::write(d.join(FILE_NAME), original).unwrap();
+        let mut s = JsonFileStore::new(&d, false);
+        let loaded = s.load_with_reader(|_| Err(ReadError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied))));
+        assert!(loaded.file.is_none() && s.read_only && s.recovering());
+        assert!(s.save_section("settings", &json!({})).is_err(), "회복 전에는 쓰지 않는다");
+
+        // 아직 잠겨 있으면 그대로
+        assert!(s.retry_load_with_reader(|_| Err(ReadError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)))).is_none());
+        assert!(s.recovering());
+        // 풀리면 원본을 돌려주고 쓰기 가능
+        let back = s.retry_load().expect("회복");
+        assert_eq!(back.file.unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], 12);
+        assert!(!s.read_only && !s.recovering());
+        s.save_section("history", &json!({ "entries": [] })).unwrap();
+        let v: Value = serde_json::from_slice(&fs::read(s.path()).unwrap()).unwrap();
+        assert_eq!(v["sections"]["settings"]["data"]["values"]["draw.width"], 12, "원본 다른 구역은 그대로");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn m5_설정_구역_모양이_깨졌으면_덮기_전에_broken_사본을_남긴다() {
+        let d = temp_dir("malformed-values");
+        let original = br#"{"schemaVersion":3,"sections":{"settings":{"revision":3,"data":{"values":[1,2,3],"shortcuts":{"region":"F1"}}}}}"#;
+        fs::write(d.join(FILE_NAME), original).unwrap();
+        let mut s = JsonFileStore::new(&d, false);
+        let loaded = s.load();
+        assert!(loaded.file.is_some());
+        let copies: Vec<PathBuf> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("settings.json.broken-"))
+            .collect();
+        assert_eq!(copies.len(), 1, "깨진 설정 사본 하나");
+        assert_eq!(fs::read(&copies[0]).unwrap(), original);
+        assert_eq!(fs::read(s.path()).unwrap(), original, "원본은 그대로(이름 바꾸기 아님)");
+
+        // 정상 파일은 사본을 만들지 않는다
+        let d2 = temp_dir("wellformed-values");
+        fs::write(d2.join(FILE_NAME), br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{},"shortcuts":{}}}}}"#).unwrap();
+        let _ = JsonFileStore::new(&d2, false).load();
+        assert!(!fs::read_dir(&d2).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".broken-")));
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
     }
 
     #[test]
