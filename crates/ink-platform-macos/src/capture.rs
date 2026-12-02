@@ -542,7 +542,7 @@ pub fn warm() {
         match fetch_content() {
             Ok(c) => {
                 let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if g.as_ref().is_none_or(|old| !can_reuse_cached_content(old.0.me.is_some())) || WARM_DIRTY.load(Ordering::SeqCst) {
+                if !g.as_ref().is_some_and(|old| can_reuse_cached_content(old.0.me.is_some())) || WARM_DIRTY.load(Ordering::SeqCst) {
                     *g = Some(Shared(c));
                 }
                 log::debug!("shareable content warmed in {:.0} ms", ms(t.elapsed()));
