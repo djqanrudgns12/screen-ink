@@ -401,19 +401,74 @@ test('끄는중_buttons0이면_dragEnd', async () => {
   root.dispatchEvent(createPointerEvent('pointermove', { clientX: 26, clientY: 14, buttons: 0 }));
   expect(actions.filter(([, a]) => a === 'dragEnd')).toHaveLength(1);
 
-  // 2) window blur 시 dragEnd
+  // 2) lostpointercapture 시 dragEnd
   root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 10, clientY: 10, buttons: 1 }));
   root.dispatchEvent(createPointerEvent('pointermove', { clientX: 18, clientY: 10, buttons: 1 }));
   expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(2);
-  window.dispatchEvent(new Event('blur'));
+  dispatchLostPointerCapture(root);
   expect(actions.filter(([, a]) => a === 'dragEnd')).toHaveLength(2);
 
-  // 3) lostpointercapture 시 dragEnd
+  unmount();
+});
+
+test('끌기중_window_blur는_끌기를_끊지않고_Rust_종료신호로_dragging을_해제한다', async () => {
+  const { client, actions } = createImagePinClient();
+  const { container, unmount } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
+  expect(root).toBeTruthy();
+
   root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 10, clientY: 10, buttons: 1 }));
   root.dispatchEvent(createPointerEvent('pointermove', { clientX: 18, clientY: 10, buttons: 1 }));
-  expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(3);
-  dispatchLostPointerCapture(root);
-  expect(actions.filter(([, a]) => a === 'dragEnd')).toHaveLength(3);
+  expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(1);
+
+  // 끌기 도중 창 blur가 발생해도 조기 dragEnd를 보내지 않는다
+  window.dispatchEvent(new Event('blur'));
+  expect(actions.filter(([, a]) => a === 'dragEnd')).toHaveLength(0);
+
+  // 다른 핀 id의 종료 신호는 무시한다
+  window.dispatchEvent(new CustomEvent('ink-pin-drag-end', { detail: { id: 99 } }));
+
+  // 자기 핀 id의 Rust 종료 신호가 오면 dragging이 해제되고 중복 dragEnd를 보내지 않는다
+  window.dispatchEvent(new CustomEvent('ink-pin-drag-end', { detail: { id: 1 } }));
+  expect(actions.filter(([, a]) => a === 'dragEnd')).toHaveLength(0);
+
+  // dragging 해제 뒤 다시 끌기가 정상 시작되어야 한다
+  root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 20, clientY: 20, buttons: 1 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { clientX: 28, clientY: 20, buttons: 1 }));
+  expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(2);
+
+  unmount();
+});
+
+test('drag_시작_IPC_실패시_dragging이_해제되어_다음_끌기가_가능하다', async () => {
+  const { client, actions } = createImagePinClient();
+  let failNextDrag = true;
+  const origPinAction = client.pinAction;
+  client.pinAction = async (id, action) => {
+    actions.push([id, action]);
+    if (action === 'drag' && failNextDrag) {
+      failNextDrag = false;
+      throw new Error('drag rejected');
+    }
+    if (action !== 'drag') {
+      return origPinAction(id, action);
+    }
+  };
+  const { container, unmount } = renderWithClient(PinView, { client, props: { pinId: 1 } });
+  await flushClientState();
+  const root = /** @type {HTMLElement} */ (container.querySelector('.ink-pin-root'));
+  expect(root).toBeTruthy();
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 10, clientY: 10, buttons: 1 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { clientX: 18, clientY: 10, buttons: 1 }));
+  await flushClientState();
+  expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(1);
+
+  root.dispatchEvent(createPointerEvent('pointerdown', { clientX: 20, clientY: 20, buttons: 1 }));
+  root.dispatchEvent(createPointerEvent('pointermove', { clientX: 28, clientY: 20, buttons: 1 }));
+  await flushClientState();
+  expect(actions.filter(([, a]) => a === 'drag')).toHaveLength(2);
 
   unmount();
 });
