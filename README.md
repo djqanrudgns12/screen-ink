@@ -3,7 +3,7 @@
 수업·발표 화면을 단축키 한 번으로 스마트하게 캡처하고, 실시간으로 확대하거나 화면 위에 바로 판서할 수 있는 데스크톱 도구입니다.  
 Windows 10/11 · macOS (Apple Silicon) · 한국어 / English · 무료 오픈소스 (MIT License).
 
-> 공식 안내 사이트: <https://ink.ssamuniverse.com/> · 다운로드: [GitHub Releases](https://github.com/djqanrudgns12/screen-ink/releases)
+> 공식 안내 사이트: <https://ink.ssamuniverse.com/> · Windows 설치: [Microsoft Store](https://apps.microsoft.com/detail/9p6txtxncl95) · 직접 다운로드: [GitHub Releases](https://github.com/djqanrudgns12/screen-ink/releases)
 
 ## 주요 기능
 
