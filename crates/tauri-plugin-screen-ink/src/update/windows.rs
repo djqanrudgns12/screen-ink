@@ -484,18 +484,27 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
                     let _ = write_inflight(app, prev.as_ref());
                     app.state::<Ink>().lock().restore_hotkeys();
                     island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
-                    let integrity_or_missing = !path.is_file() || e.contains("해시") || e.contains("없어");
-                    if integrity_or_missing {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                    ApplyOutcome::Failed {
-                        message: e,
-                        retry: if integrity_or_missing { RetryAction::Redownload } else { RetryAction::Reapply },
-                    }
+                    launch_failure(&path, e)
                 }
             }
         }
     }
+}
+
+fn launch_failure(path: &std::path::Path, error: apply_nsis::LaunchNsisError) -> ApplyOutcome {
+    use apply_nsis::LaunchNsisError;
+    let retry = match error {
+        LaunchNsisError::Missing | LaunchNsisError::IntegrityMismatch => {
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("업데이트 설치 파일 삭제 실패: {e}");
+                }
+            }
+            RetryAction::Redownload
+        }
+        LaunchNsisError::Read(_) | LaunchNsisError::Launch(_) => RetryAction::Reapply,
+    };
+    ApplyOutcome::Failed { message: error.to_string(), retry }
 }
 
 #[cfg(test)]
@@ -505,6 +514,21 @@ mod tests {
         reduce, CheckTrigger, ClockAndDate, ClockSample, Effect, Event, GatePresentation, GateSnapshot, Offer, PlatformKind, PopupState,
         SchedulerConfig, SchedulerCore, SuppressionPolicy,
     };
+
+    #[test]
+    fn launch_nsis_무결성_불일치시_파일삭제와_재다운로드로_분기한다() {
+        let path = std::env::temp_dir().join(format!("shookshok-launch-test-{}.tmp", std::process::id()));
+        std::fs::write(&path, b"test fixture").unwrap();
+        let busy = apply_nsis::LaunchNsisError::Launch(std::io::ErrorKind::PermissionDenied.into());
+        assert!(matches!(launch_failure(&path, busy), ApplyOutcome::Failed { retry: RetryAction::Reapply, .. }));
+        assert!(path.is_file());
+        // 첫 시도는 내용 불일치, 다음 시도는 파일 없음이다.
+        for _ in 0..2 {
+            let error = apply_nsis::launch_nsis_update(&path, &"0".repeat(64)).unwrap_err();
+            assert!(matches!(launch_failure(&path, error), ApplyOutcome::Failed { retry: RetryAction::Redownload, .. }));
+            assert!(!path.exists());
+        }
+    }
 
     fn dummy_offered(ver: &str, seq: u64) -> OfferedUpdate {
         OfferedUpdate {

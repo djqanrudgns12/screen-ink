@@ -344,9 +344,17 @@ impl TelemetryWorkerCore {
         out
     }
 
+    fn send_if_enabled(&self, transport: &mut dyn TelemetryTransport, batch: &[QueuedEvent]) -> Result<SendOutcome, ()> {
+        if !self.enabled_flag.load(Ordering::Acquire) {
+            return Err(());
+        }
+        let outcome = transport.send_batch(&self.endpoint, batch);
+        self.enabled_flag.load(Ordering::Acquire).then_some(outcome).ok_or(())
+    }
+
     fn send_with_halving_split(&mut self, transport: &mut dyn TelemetryTransport, chunk: Vec<QueuedEvent>, now_unix: u64) -> Result<usize, ()> {
         let gen_at_start = self.generation;
-        match transport.send_batch(&self.endpoint, &chunk) {
+        match self.send_if_enabled(transport, &chunk)? {
             SendOutcome::Accepted => {
                 if self.generation != gen_at_start {
                     return Ok(0);
@@ -367,7 +375,7 @@ impl TelemetryWorkerCore {
                 let left = chunk[..mid].to_vec();
                 let right = chunk[mid..].to_vec();
                 let mut popped = 0usize;
-                match transport.send_batch(&self.endpoint, &left) {
+                match self.send_if_enabled(transport, &left)? {
                     SendOutcome::Accepted => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
@@ -383,7 +391,7 @@ impl TelemetryWorkerCore {
                         return Err(());
                     }
                 }
-                match transport.send_batch(&self.endpoint, &right) {
+                match self.send_if_enabled(transport, &right)? {
                     SendOutcome::Accepted => {
                         self.backoff_until_unix = None;
                         self.backoff_streak = 0;
@@ -616,6 +624,7 @@ mod tests {
         sent_batches: Vec<Vec<QueuedEvent>>,
         reset_count: usize,
         default_outcome: SendOutcome,
+        disable_after: Option<(usize, Arc<AtomicBool>)>,
     }
 
     impl FakeTransport {
@@ -625,6 +634,7 @@ mod tests {
                 sent_batches: Vec::new(),
                 reset_count: 0,
                 default_outcome: SendOutcome::Accepted,
+                disable_after: None,
             }
         }
     }
@@ -632,6 +642,11 @@ mod tests {
     impl TelemetryTransport for FakeTransport {
         fn send_batch(&mut self, _endpoint: &str, batch: &[QueuedEvent]) -> SendOutcome {
             self.sent_batches.push(batch.to_vec());
+            if let Some((count, flag)) = &self.disable_after {
+                if self.sent_batches.len() == *count {
+                    flag.store(false, Ordering::Release);
+                }
+            }
             self.outcomes.pop_front().unwrap_or(self.default_outcome)
         }
 
@@ -877,6 +892,23 @@ mod tests {
         assert_eq!(core.queue_len(), 0);
         assert_eq!(tr.sent_batches.len(), 3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 통계_비활성화_직후_반분할_후반부_전송을_중단한다() {
+        for count in [1, 2] {
+            let dir = tmp_dir("opt-out-split");
+            let now = 1_796_100_000;
+            let mut core = mk_core(&dir, true, false, now);
+            for _ in 0..4 {
+                core.handle_event(TelemetryEvent::passive("app_started", None), now);
+            }
+            let mut tr = FakeTransport::new([SendOutcome::BadRequestOrTooLarge(413)]);
+            tr.disable_after = Some((count, core.enabled_flag.clone()));
+            core.flush_once(&mut tr, now + 10, true);
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(tr.sent_batches.len(), count);
+        }
     }
 
     #[test]
