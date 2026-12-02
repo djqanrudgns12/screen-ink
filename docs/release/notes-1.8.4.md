@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v1.8.1` → `main` (`v1.8.4`, 2026-12-02). 1.8.3은 공개 직전에 취소했고 그 내용은 모두 이번 판에 들어 있다.
 - **상태**: 판서·확대·클립보드 핀의 사용감 개선, 캡처 더 보기 6종·저장 해상도 추가, 크래시·버그 수정을 담은 패치 릴리스. Windows(`release-msix.yml` NSIS·Portable·`minisign` 피드 및 Store MSIX 격리 빌드)와 macOS(`Shookshok Self Sign` 고정 DR `.dmg`·`.app.zip`·`latest-mac.json`) 자산을 `release:verify --draft v1.8.4 --require-mac`로 검증한 뒤 공개한다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.3.md](notes-1.8.3.md)(공개 취소) · [notes-1.8.1.md](notes-1.8.1.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.8.1.md](notes-1.8.1.md) · [notes-1.8.0.md](notes-1.8.0.md)
 
 ---
 
