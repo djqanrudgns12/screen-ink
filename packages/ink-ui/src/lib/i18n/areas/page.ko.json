@@ -183,7 +183,7 @@
   "page.draw.zoomMinimapSub": "모서리에 작게",
   "page.draw.zoomShareCompat": "화면 공유 호환 모드",
   "page.draw.zoomShareCompatSub": "화상회의 화면 공유에 확대·판서·커서를 함께 보냅니다",
-  "page.draw.zoomShareCompatSub~win": "화면 공유에 확대·판서·커서를 함께 보냅니다 (Zoom·Discord 전체 공유 호환)",
+  "page.draw.zoomShareCompatSub~win": "화면 공유에 확대·판서·커서를 함께 보냅니다 (전체 화면 공유 호환)",
   "page.draw.zoomShareCompatSub~mac": "화상회의 화면 공유에 확대·판서·커서를 함께 보냅니다 (전체 화면 공유 호환)",
   "page.draw.zoomStartScale": "처음 확대 크기",
   "page.shortcuts.preset.applied": "추천 묶음 적용 완료",

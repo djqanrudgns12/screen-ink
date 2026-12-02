@@ -28,6 +28,8 @@
     "doctor": "node scripts/doctor.mjs",
     "i18n": "node scripts/i18n-build.mjs",
     "i18n:check": "node scripts/i18n-build.mjs --check",
+    "audit": "node scripts/audit-patterns.mjs --mode warn",
+    "audit:ratchet": "node scripts/audit-patterns.mjs --mode ratchet",
     "msix:store": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-msix.ps1 -Channel store -Verify",
     "msix:direct": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-msix.ps1 -Channel direct -EmitAppInstaller -Verify"
   },
