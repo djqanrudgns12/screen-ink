@@ -1871,6 +1871,9 @@ impl InkService {
         if path == "zoom.cursorStyle" || path == "zoom.minimap" {
             self.emit_zoom();
         }
+        if path == "zoom.shareCompat" {
+            self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
+        }
         if path == "capture.historyMax" {
             let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
             if self.cap.ranges.entries.len() > max {
@@ -1937,6 +1940,8 @@ impl InkService {
                     self.on_pin_style_settings_changed();
                 } else if path == "zoom.cursorStyle" || path == "zoom.minimap" {
                     self.emit_zoom();
+                } else if path == "zoom.shareCompat" {
+                    self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
                 } else if path == "keyboard.fkeyVerified" {
                     let kenv = self.keyboard_env.clone();
                     self.sync_keyboard_from_env(kenv);
@@ -1978,6 +1983,7 @@ impl InkService {
         self.cancel_delay_quiet();
         self.update_border_style();
         self.on_pin_style_settings_changed();
+        self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
         self.emit_zoom();
         let all: Vec<String> = std::mem::take(&mut self.registered).into_values().collect();
         for accel in all {

@@ -33,7 +33,7 @@ use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFrameP
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Security::Authorization::AppCapabilityAccess::AppCapability;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, COLORREF, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
 use windows::Win32::Graphics::Direct3D11::{
@@ -41,12 +41,13 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_MAP_READ,
     D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
 };
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1, IDXGISwapChain2, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_MWA_NO_ALT_ENTER,
+    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1, IDXGISwapChain2, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
     DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
@@ -55,15 +56,19 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Threading::{SetEvent, WaitForSingleObjectEx};
+use windows::Win32::System::Threading::{SetEvent, WaitForSingleObjectEx, INFINITE};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{
+    AreDpiAwarenessContextsEqual, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassExW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    ShowWindowAsync, TranslateMessage, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassExW,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ShowWindowAsync, TranslateMessage, HWND_TOPMOST, IDC_ARROW,
+    LWA_ALPHA, MSG, MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const FIRST_FRAME_WAIT: Duration = Duration::from_millis(800);
@@ -72,6 +77,7 @@ const READBACK_WAIT: Duration = Duration::from_millis(250);
 const WATCHDOG: Duration = Duration::from_secs(3);
 const IDLE_WAKE_MS: u32 = 250;
 const PAUSED_WAKE_MS: u32 = 500;
+const WARM_SHRINK_GRACE: Duration = Duration::from_secs(15);
 const RESUME_FRESH_DEADLINE: Duration = Duration::from_millis(200);
 const WGC_CLASS: windows::core::PCWSTR = windows::core::w!("ScreenInkWgcMagnifierHost");
 
@@ -469,12 +475,45 @@ impl WakeEvent {
     }
 
     fn wait(&self, timeout_ms: u32) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = WaitForSingleObjectEx(self.0, timeout_ms, false);
+        if self.0.is_invalid() {
+            let _ = pump_thread_messages();
+            if timeout_ms != INFINITE {
+                std::thread::sleep(Duration::from_millis(timeout_ms as u64));
             }
-        } else {
-            std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+            return;
+        }
+        let deadline = (timeout_ms != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+        let _ = pump_thread_messages();
+        let handles = [self.0];
+        let mut empty_wakes = 0u32;
+        loop {
+            let rem_ms = match deadline {
+                None => INFINITE,
+                Some(dl) => {
+                    let rem = dl.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        return;
+                    }
+                    let ms = rem.as_millis().min((INFINITE - 1) as u128) as u32;
+                    ms.max(1)
+                }
+            };
+            let flags = if empty_wakes >= 2 {
+                MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS(0)
+            } else {
+                MWMO_INPUTAVAILABLE
+            };
+            // SAFETY: HWND를 소유한 스레드에서 auto-reset 이벤트와 메시지 큐를 함께 대기하며,
+            // 메시지 도착 후에는 초기 `deadline` 기준으로 잔여 시간만 재계산한다.
+            let r = unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), rem_ms, QS_ALLINPUT, flags) };
+            if r == WAIT_OBJECT_0 || r == WAIT_TIMEOUT || r == WAIT_FAILED {
+                return;
+            }
+            if pump_thread_messages() > 0 {
+                empty_wakes = 0;
+            } else {
+                empty_wakes = empty_wakes.saturating_add(1);
+            }
         }
     }
 }
@@ -700,7 +739,7 @@ struct StagingSurface {
     tex: ID3D11Texture2D,
 }
 
-/// WGC·DXGI 백엔드가 공용으로 쓰는 D3D11 Flip-Model 렌더·프레젠트 표면 + Shader v3 파이프라인.
+/// WGC·DXGI 백엔드가 공용으로 쓰는 D3D11 DirectComposition 렌더·프레젠트 표면 + Shader v3 파이프라인.
 struct GpuPresenter {
     monitor: PhysRect,
     adapter_luid: Option<i64>,
@@ -712,7 +751,13 @@ struct GpuPresenter {
     rtv: Option<ID3D11RenderTargetView>,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
-    cb: ID3D11Buffer,
+    cb: Option<ID3D11Buffer>,
+    dcomp_device: Option<IDCompositionDevice>,
+    dcomp_target: Option<IDCompositionTarget>,
+    dcomp_visual: Option<IDCompositionVisual>,
+    buf_w: u32,
+    buf_h: u32,
+    buffers_full: bool,
     hwnd: HWND,
     cached: Option<CachedSurface>,
     staging: Option<StagingSurface>,
@@ -725,6 +770,8 @@ impl GpuPresenter {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wgc_host_proc),
             hInstance: inst.into(),
+            // 심층 방어: 어느 경로로 커서가 평가되더라도 워커 스레드 초기값 IDC_WAIT가 노출되지 않게 한다.
+            hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
             lpszClassName: WGC_CLASS,
             ..Default::default()
         };
@@ -732,10 +779,10 @@ impl GpuPresenter {
 
         let mw = monitor.w.max(1) as u32;
         let mh = monitor.h.max(1) as u32;
-        // SAFETY: 숨긴(비활성·클릭통과·최상위) 호스트 창 생성.
+        // SAFETY: 숨긴(비활성·GDI 리디렉션리스·레이어드 클릭통과·최상위) DirectComposition 호스트 창 생성.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 WGC_CLASS,
                 windows::core::w!("screen-ink gpu magnifier"),
                 WS_POPUP,
@@ -751,6 +798,15 @@ impl GpuPresenter {
         }
         .map_err(hr("CreateWindowExW"))?;
         let mut guard = HostInitGuard { hwnd: Some(hwnd), waitable: None };
+
+        // 혼합 DPI 1:1 물리 픽셀 및 1.0× 0-LSB 패스스루 보장을 위해 PMv2 문맥을 검증한다.
+        let dpi_ctx = unsafe { GetWindowDpiAwarenessContext(hwnd) };
+        if !unsafe { AreDpiAwarenessContextsEqual(dpi_ctx, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool() } {
+            log::warn!("gpu presenter window is not Per-Monitor v2 DPI aware");
+        }
+
+        // WS_EX_LAYERED 창 표시 계약 가드(WS_EX_NOREDIRECTIONBITMAP 창이므로 GDI 리디렉션 비트맵 할당 없음).
+        unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }.map_err(hr("SetLayeredWindowAttributes"))?;
 
         // 무한 거울 방지: 창을 보이기 전에 반드시 WDA_EXCLUDEFROMCAPTURE 검증
         unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.map_err(hr("WDA_EXCLUDEFROMCAPTURE failed"))?;
@@ -772,8 +828,8 @@ impl GpuPresenter {
             AlphaMode: DXGI_ALPHA_MODE_IGNORE,
             Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
         };
-        let sc1: IDXGISwapChain1 = unsafe { factory.CreateSwapChainForHwnd(&device, hwnd, &sc_desc, None, None) }.map_err(hr("CreateSwapChainForHwnd"))?;
-        let _ = unsafe { factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER) };
+        let sc1: IDXGISwapChain1 =
+            unsafe { factory.CreateSwapChainForComposition(&device, &sc_desc, None) }.map_err(hr("CreateSwapChainForComposition"))?;
         let swapchain: IDXGISwapChain2 = sc1.cast().map_err(hr("IDXGISwapChain2"))?;
         unsafe { swapchain.SetMaximumFrameLatency(1) }.map_err(hr("SetMaximumFrameLatency"))?;
         let waitable = unsafe { swapchain.GetFrameLatencyWaitableObject() };
@@ -810,9 +866,22 @@ impl GpuPresenter {
         unsafe { device.CreateBuffer(&cb_desc, None, Some(&mut cb)) }.map_err(hr("CreateBuffer"))?;
         let cb = cb.ok_or("cb missing")?;
 
+        let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_dev) }.map_err(hr("DCompositionCreateDevice"))?;
+        let dcomp_target = unsafe { dcomp_device.CreateTargetForHwnd(hwnd, true) }.map_err(hr("CreateTargetForHwnd"))?;
+        let dcomp_visual = unsafe { dcomp_device.CreateVisual() }.map_err(hr("CreateVisual"))?;
+        unsafe {
+            dcomp_visual.SetContent(&swapchain).map_err(hr("dcomp SetContent"))?;
+            dcomp_target.SetRoot(&dcomp_visual).map_err(hr("dcomp SetRoot"))?;
+            if let Err(e) = dcomp_device.Commit().and_then(|()| dcomp_device.WaitForCommitCompletion()) {
+                let _ = dcomp_target.SetRoot(None);
+                let _ = dcomp_device.Commit();
+                return Err(hr("dcomp Commit")(e));
+            }
+        }
+
         guard.waitable = None;
         guard.hwnd = None;
-        log::debug!("gpu presenter created (shader={shader_ms:.1}ms)");
+        log::debug!("gpu presenter created (shader={shader_ms:.1}ms, buf={mw}x{mh})");
 
         Ok(Self {
             monitor,
@@ -825,11 +894,27 @@ impl GpuPresenter {
             rtv: Some(rtv),
             vs,
             ps,
-            cb,
+            cb: Some(cb),
+            dcomp_device: Some(dcomp_device),
+            dcomp_target: Some(dcomp_target),
+            dcomp_visual: Some(dcomp_visual),
+            buf_w: mw,
+            buf_h: mh,
+            buffers_full: mw > 1 || mh > 1,
             hwnd,
             cached: None,
             staging: None,
         })
+    }
+
+    fn is_device_healthy(&self) -> bool {
+        if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+            return false;
+        }
+        match self.dcomp_device.as_ref() {
+            Some(dcomp) => unsafe { dcomp.CheckDeviceState() }.is_ok_and(|valid| valid.as_bool()),
+            None => false,
+        }
     }
 
     fn winrt_device(&mut self) -> Result<IDirect3DDevice, String> {
@@ -845,15 +930,59 @@ impl GpuPresenter {
         Ok(winrt)
     }
 
+    fn resize_swapchain(&mut self, w: u32, h: u32) -> Result<(), String> {
+        if self.buf_w == w && self.buf_h == h && self.rtv.is_some() {
+            return Ok(());
+        }
+        unsafe {
+            self.context.OMSetRenderTargets(None, None);
+        }
+        self.rtv = None;
+        unsafe {
+            self.context.Flush();
+            self.swapchain
+                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+                .map_err(hr("ResizeBuffers"))?;
+            let backbuf: ID3D11Texture2D = self.swapchain.GetBuffer(0).map_err(hr("GetBuffer(resize)"))?;
+            let mut rtv = None;
+            self.device
+                .CreateRenderTargetView(&backbuf, None, Some(&mut rtv))
+                .map_err(hr("CreateRenderTargetView(resize)"))?;
+            self.rtv = Some(rtv.ok_or("RTV missing after resize")?);
+        }
+        self.buf_w = w;
+        self.buf_h = h;
+        Ok(())
+    }
+
+    /// 유휴 웜 대기 중 풀해상도 백버퍼 VRAM을 1×1로 축소 회수한다(모니터 슬롯 키는 유지).
+    fn shrink_buffers(&mut self) -> Result<(), String> {
+        if !self.buffers_full {
+            return Ok(());
+        }
+        self.hide();
+        self.clear_session_surfaces();
+        self.resize_swapchain(1, 1)?;
+        self.buffers_full = false;
+        Ok(())
+    }
+
+    /// 축소된 1×1 백버퍼를 현재 대상 모니터 해상도로 복원한다.
+    fn ensure_full_buffers(&mut self) -> Result<(), String> {
+        let mw = self.monitor.w.max(1) as u32;
+        let mh = self.monitor.h.max(1) as u32;
+        self.resize_swapchain(mw, mh)?;
+        self.buffers_full = mw > 1 || mh > 1;
+        Ok(())
+    }
+
     /// 같은 GPU 어댑터의 다른 모니터(또는 1×1 프리워밍 표면)에 맞춰 창 위치·스왑체인 크기만 재조정한다.
     fn reconfigure(&mut self, monitor: PhysRect) -> Result<(), String> {
         if self.monitor == monitor {
-            return Ok(());
+            return self.ensure_full_buffers();
         }
         let mw = monitor.w.max(1) as u32;
         let mh = monitor.h.max(1) as u32;
-        let prev_w = self.monitor.w.max(1) as u32;
-        let prev_h = self.monitor.h.max(1) as u32;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             SetWindowPos(
@@ -867,25 +996,9 @@ impl GpuPresenter {
             )
             .map_err(hr("SetWindowPos(reconfigure)"))?;
         }
-        if mw != prev_w || mh != prev_h {
-            unsafe {
-                self.context.OMSetRenderTargets(None, None);
-            }
-            self.rtv = None;
-            unsafe {
-                self.context.Flush();
-                self.swapchain
-                    .ResizeBuffers(2, mw, mh, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
-                    .map_err(hr("ResizeBuffers"))?;
-                let backbuf: ID3D11Texture2D = self.swapchain.GetBuffer(0).map_err(hr("GetBuffer(resize)"))?;
-                let mut rtv = None;
-                self.device
-                    .CreateRenderTargetView(&backbuf, None, Some(&mut rtv))
-                    .map_err(hr("CreateRenderTargetView(resize)"))?;
-                self.rtv = Some(rtv.ok_or("RTV missing after resize")?);
-            }
-        }
+        self.resize_swapchain(mw, mh)?;
         self.monitor = monitor;
+        self.buffers_full = mw > 1 || mh > 1;
         Ok(())
     }
 
@@ -897,17 +1010,20 @@ impl GpuPresenter {
     }
 
     fn render(&self, vp: ViewportF, out_w: u32, out_h: u32, crisp_text: bool, sync_interval: u32) -> Result<(), windows::core::Error> {
-        let (Some(ref surf), Some(ref rtv)) = (&self.cached, &self.rtv) else {
+        let (Some(ref surf), Some(ref cb)) = (&self.cached, &self.cb) else {
             return Ok(());
         };
+        if self.rtv.is_none() {
+            return Ok(());
+        }
         let mw = self.monitor.w.max(1) as u32;
         let mh = self.monitor.h.max(1) as u32;
         let uniforms = build_win_shader_uniforms_v3(vp, (surf.w, surf.h), (surf.w, surf.h), (out_w, out_h), (mw, mh), surf.is_hdr(), crisp_text);
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&self.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+            self.context.Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
             std::ptr::copy_nonoverlapping(&uniforms as *const ZoomShaderUniforms, mapped.pData as *mut ZoomShaderUniforms, 1);
-            self.context.Unmap(&self.cb, 0);
+            self.context.Unmap(cb, 0);
 
             let vp_d3d = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -917,16 +1033,14 @@ impl GpuPresenter {
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
-            let rtvs = [Some(rtv.clone())];
             let srvs = [Some(surf.srv.clone())];
-            let cbs = [Some(self.cb.clone())];
-            self.context.OMSetRenderTargets(Some(&rtvs), None);
+            self.context.OMSetRenderTargets(Some(std::slice::from_ref(&self.rtv)), None);
             self.context.RSSetViewports(Some(&[vp_d3d]));
             self.context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.context.VSSetShader(&self.vs, None);
             self.context.PSSetShader(&self.ps, None);
             self.context.PSSetShaderResources(0, Some(&srvs));
-            self.context.PSSetConstantBuffers(0, Some(&cbs));
+            self.context.PSSetConstantBuffers(0, Some(std::slice::from_ref(&self.cb)));
             self.context.Draw(3, 0);
             self.swapchain.Present(sync_interval, DXGI_PRESENT(0)).ok()?;
         }
@@ -1009,7 +1123,6 @@ impl GpuPresenter {
     fn show_behind(&self, overlay_hwnd: isize) {
         unsafe {
             let after = if overlay_hwnd != 0 { HWND(overlay_hwnd as *mut c_void) } else { HWND_TOPMOST };
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(after),
@@ -1032,10 +1145,25 @@ impl GpuPresenter {
         self.cached = None;
         self.staging = None;
         self.winrt_device = None;
-        unsafe {
-            self.context.OMSetRenderTargets(None, None);
+        if self.rtv.is_some() || self.dcomp_device.is_some() || !self.hwnd.0.is_null() {
+            unsafe {
+                self.context.OMSetRenderTargets(None, None);
+                self.context.PSSetShaderResources(0, Some(&[None]));
+                self.context.Flush();
+            }
         }
         self.rtv = None;
+        self.cb = None;
+        // DestroyWindow 호출 전 반드시 DirectComposition 트리를 분리·커밋·해제한다.
+        if let Some(ref target) = self.dcomp_target {
+            let _ = unsafe { target.SetRoot(None) };
+        }
+        if let Some(ref dev) = self.dcomp_device {
+            let _ = unsafe { dev.Commit() };
+        }
+        self.dcomp_visual = None;
+        self.dcomp_target = None;
+        self.dcomp_device = None;
         unsafe {
             if !self.waitable.is_invalid() {
                 let _ = CloseHandle(self.waitable);
@@ -1051,6 +1179,11 @@ impl GpuPresenter {
     fn clear_session_surfaces(&mut self) {
         self.cached = None;
         self.staging = None;
+        // PS 슬롯 0 SRV를 언바인딩·Flush해 4K(~33MB) CachedSurface VRAM을 세션 종료 즉시 회수한다.
+        unsafe {
+            self.context.PSSetShaderResources(0, Some(&[None]));
+            self.context.Flush();
+        }
     }
 
     fn close(mut self) {
@@ -1325,15 +1458,18 @@ fn blob_bytes(b: &windows::Win32::Graphics::Direct3D::ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) }
 }
 
-fn pump_thread_messages() {
+fn pump_thread_messages() -> u32 {
     let mut msg = MSG::default();
+    let mut count = 0u32;
     // SAFETY: 현재 스레드 창 메시지 펌프.
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            count = count.saturating_add(1);
         }
     }
+    count
 }
 
 fn vp_differs(rendered_vp: Option<ViewportF>, vp: ViewportF) -> bool {
@@ -1861,7 +1997,9 @@ fn run_wgc_host_loop(host_rx: mpsc::Receiver<WgcHostCmd>, host_wake: Arc<WakeEve
     // SAFETY: 영속 워커 스레드 시작 시 1회 DPI 문맥·WinRT 아파트를 초기화하고,
     // `cached_presenter`가 모두 drop된 뒤 `_ro`가 drop되어 WinRT 수명을 맞춘다.
     let _ro = unsafe {
-        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_invalid() {
+            log::warn!("wgc warm worker SetThreadDpiAwarenessContext(PMv2) failed");
+        }
         match RoInitialize(RO_INIT_MULTITHREADED) {
             Ok(()) => RoGuard(true),
             Err(e) if e.code() == RPC_E_CHANGED_MODE => RoGuard(false),
@@ -1872,6 +2010,7 @@ fn run_wgc_host_loop(host_rx: mpsc::Receiver<WgcHostCmd>, host_wake: Arc<WakeEve
         }
     };
     let mut warm_presenter: Option<(PhysRect, GpuPresenter)> = None;
+    let mut shrink_deadline: Option<Instant> = None;
     loop {
         match host_rx.try_recv() {
             Ok(WgcHostCmd::Prewarm) => {
@@ -1905,13 +2044,36 @@ fn run_wgc_host_loop(host_rx: mpsc::Receiver<WgcHostCmd>, host_wake: Arc<WakeEve
                 hide_tx,
                 done_tx,
             }) => {
+                shrink_deadline = None;
                 run_wgc_session(&mut warm_presenter, monitor, vp, shared, init_tx, hide_tx, done_tx);
+                if warm_presenter.as_ref().is_some_and(|(_, p)| p.buffers_full) {
+                    shrink_deadline = Some(Instant::now() + WARM_SHRINK_GRACE);
+                }
             }
             Ok(WgcHostCmd::Shutdown) => break,
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {
-                pump_thread_messages();
-                host_wake.wait(1000);
+                let wait_ms = match shrink_deadline {
+                    Some(dl) => {
+                        let rem = dl.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            shrink_deadline = None;
+                            if let Some((mon, mut p)) = warm_presenter.take() {
+                                if let Err(e) = p.shrink_buffers() {
+                                    log::debug!("wgc warm shrink failed, dropping presenter: {e}");
+                                    p.close();
+                                } else {
+                                    warm_presenter = Some((mon, p));
+                                }
+                            }
+                            INFINITE
+                        } else {
+                            (rem.as_millis().min((INFINITE - 1) as u128) as u32).max(1)
+                        }
+                    }
+                    None => INFINITE,
+                };
+                host_wake.wait(wait_ms);
             }
         }
     }
@@ -1936,9 +2098,25 @@ fn run_wgc_session(
     let target_hmon = find_hmonitor(monitor);
     let target_luid = target_hmon.and_then(adapter_luid_for_monitor);
     let reused = match warm_slot.take() {
+        Some((_, p)) if !p.is_device_healthy() => {
+            log::debug!("wgc warm presenter device unhealthy/lost, recreating");
+            p.close();
+            None
+        }
         Some((prev_mon, mut p)) if prev_mon == monitor => {
-            p.clear_session_surfaces();
-            Some(p)
+            let t_pr = Instant::now();
+            match p.ensure_full_buffers() {
+                Ok(()) => {
+                    presenter_ms = t_pr.elapsed().as_secs_f64() * 1000.0;
+                    p.clear_session_surfaces();
+                    Some(p)
+                }
+                Err(e) => {
+                    log::debug!("wgc warm presenter ensure_full_buffers failed, recreating: {e}");
+                    p.close();
+                    None
+                }
+            }
         }
         Some((_, mut p)) if target_luid.is_some() && p.adapter_luid == target_luid => {
             let t_pr = Instant::now();
@@ -2269,7 +2447,9 @@ fn run_dxgi_worker(
 ) {
     // SAFETY: Per-Monitor DPI v2 설정.
     unsafe {
-        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_invalid() {
+            log::warn!("dxgi worker SetThreadDpiAwarenessContext(PMv2) failed");
+        }
     }
     let mut pipe = match DxgiPipeline::create(monitor) {
         Ok(p) => p,
@@ -2582,16 +2762,17 @@ impl WinZoomMagnifier {
         }
     }
 
-    pub fn prewarm(&mut self) {
+    pub fn prewarm_win(&mut self) {
         self.win.prewarm();
     }
 
-    /// 앱 시작 시 셰이더 바이트코드와 WGC 영속 워커·D3D11 장치를 비차단 예열한다.
+    /// 앱 시작 시 셰이더 바이트코드와 WGC 영속 워커·D3D11 장치를 비차단 예열한다(`zoom.shareCompat` 시 스킵).
     pub fn prewarm_gpu(&mut self) {
-        prewarm_shader_blobs();
-        if !self.share_compat {
-            self.wgc.prewarm();
+        if self.share_compat {
+            return;
         }
+        prewarm_shader_blobs();
+        self.wgc.prewarm();
     }
 
     pub fn set_exclude(&mut self, hwnds: Vec<isize>) {
@@ -2647,9 +2828,14 @@ impl Drop for WinZoomMagnifier {
 impl Magnifier for WinZoomMagnifier {
     fn set_share_compat(&mut self, compat: bool) {
         self.share_compat = compat;
-        if compat {
+        // 유휴 상태에서만 웜 호스트를 정리한다(활성/일시정지 중인 세션 중 설정 변경 시 라이브 세션 보존).
+        if compat && self.active == WinZoomBackend::None {
             self.wgc.release_warm();
         }
+    }
+
+    fn prewarm(&mut self) {
+        self.prewarm_gpu();
     }
 
     fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
@@ -2707,6 +2893,8 @@ impl Magnifier for WinZoomMagnifier {
                 }
                 Err(e) => log::info!("dxgi zoom fallback to WinMagnifier: {e}"),
             }
+        } else {
+            self.wgc.release_warm();
         }
         self.start_win_fallback(monitor, frame)?;
         self.hook = spawn_mouse_hook(monitor, self.session.clone(), self.on_hook.clone());
@@ -2765,7 +2953,13 @@ impl Magnifier for WinZoomMagnifier {
         self.stop_hook();
         self.cursor_hider.restore();
         match self.active {
-            WinZoomBackend::Wgc => self.wgc.stop(),
+            WinZoomBackend::Wgc => {
+                if self.share_compat {
+                    self.wgc.release_warm();
+                } else {
+                    self.wgc.stop();
+                }
+            }
             WinZoomBackend::Dxgi => self.dxgi.stop(),
             WinZoomBackend::Win => self.win.stop(),
             WinZoomBackend::None => {}
@@ -3018,5 +3212,228 @@ mod tests {
         let ps = compile_shader("ps_main", "ps_5_0").expect("ps_5_0 compile");
         assert!(!blob_bytes(&vs).is_empty());
         assert!(!blob_bytes(&ps).is_empty());
+    }
+
+    struct DpiContextGuard(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+
+    impl DpiContextGuard {
+        fn enter_pmv2() -> Self {
+            // SAFETY: 테스트 스레드에 일시적으로 PMv2 문맥을 적용하고 종료 시 원복한다.
+            let prev = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            Self(prev)
+        }
+    }
+
+    impl Drop for DpiContextGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = SetThreadDpiAwarenessContext(self.0);
+                }
+            }
+        }
+    }
+
+    fn create_test_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+        use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+        use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION};
+
+        for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+            let mut dev = None;
+            let mut ctx = None;
+            let res = unsafe {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev),
+                    None,
+                    Some(&mut ctx),
+                )
+            };
+            if res.is_ok() {
+                if let (Some(d), Some(c)) = (dev, ctx) {
+                    return Ok((d, c));
+                }
+            }
+        }
+        Err("failed to create D3D11 test device".into())
+    }
+
+    #[test]
+    fn dcomp_호스트_창은_noredir_layered_transparent로_windowfrompoint를_통과한다() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, IsWindowVisible, WindowFromPoint, GWL_EXSTYLE};
+
+        let _dpi = DpiContextGuard::enter_pmv2();
+        let (dev, ctx) = create_test_d3d11_device().expect("test D3D11 device");
+        let mon = PhysRect::new(0, 0, 640, 480);
+        let p = GpuPresenter::create(mon, dev, ctx).expect("GpuPresenter::create");
+
+        assert!(p.is_device_healthy(), "newly created DComp presenter must be healthy");
+        let ex_style = unsafe { GetWindowLongW(p.hwnd, GWL_EXSTYLE) } as u32;
+        for required in [
+            WS_EX_TOPMOST.0,
+            WS_EX_NOREDIRECTIONBITMAP.0,
+            WS_EX_LAYERED.0,
+            WS_EX_TRANSPARENT.0,
+            WS_EX_TOOLWINDOW.0,
+            WS_EX_NOACTIVATE.0,
+        ] {
+            assert_ne!(ex_style & required, 0, "missing ex_style bit {required:#x} (got {ex_style:#x})");
+        }
+        let win_dpi = unsafe { GetWindowDpiAwarenessContext(p.hwnd) };
+        assert!(
+            unsafe { AreDpiAwarenessContextsEqual(win_dpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool() },
+            "presenter window must be PMv2 DPI aware"
+        );
+
+        p.show();
+        assert!(unsafe { IsWindowVisible(p.hwnd).as_bool() });
+        let hit = unsafe { WindowFromPoint(POINT { x: mon.x + mon.w / 2, y: mon.y + mon.h / 2 }) };
+        assert_ne!(hit, p.hwnd, "click-through host must never capture WindowFromPoint");
+
+        p.hide();
+        assert!(!unsafe { IsWindowVisible(p.hwnd).as_bool() });
+        p.close();
+    }
+
+    #[test]
+    fn 호스트_창_클래스_기본_커서는_idc_arrow로_등록된다() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassLongPtrW, GCLP_HCURSOR};
+
+        let _dpi = DpiContextGuard::enter_pmv2();
+        let (dev, ctx) = create_test_d3d11_device().expect("test D3D11 device");
+        let p = GpuPresenter::create(PhysRect::new(0, 0, 320, 240), dev, ctx).expect("GpuPresenter::create");
+        let cls_cursor = unsafe { GetClassLongPtrW(p.hwnd, GCLP_HCURSOR) };
+        let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.expect("IDC_ARROW");
+        assert_ne!(cls_cursor, 0, "WNDCLASSEXW.hCursor must not be NULL");
+        assert_eq!(cls_cursor, arrow.0 as usize);
+        p.close();
+    }
+
+    #[test]
+    fn wake_event는_wait중_창_메시지를_드레인하고_스핀없이_타임아웃된다() {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, PM_NOREMOVE, WM_APP};
+
+        let wake = Arc::new(WakeEvent::new());
+        let tid = unsafe { GetCurrentThreadId() };
+        // 메시지 큐 생성 보장 후 테스트 메시지 게시.
+        let mut msg = MSG::default();
+        unsafe {
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            PostThreadMessageW(tid, WM_APP, WPARAM(1), LPARAM(2)).expect("PostThreadMessageW");
+        }
+
+        let t0 = Instant::now();
+        wake.wait(60);
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(35) && elapsed < Duration::from_millis(300),
+            "WakeEvent::wait(60) took unexpected {elapsed:?}"
+        );
+        let still_queued = unsafe { PeekMessageW(&mut msg, None, WM_APP, WM_APP, PM_NOREMOVE).as_bool() };
+        assert!(!still_queued, "posted message must be drained during WakeEvent::wait");
+
+        // 이벤트 시그널 시 즉시 기상 검증.
+        let wake2 = wake.clone();
+        let join = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            wake2.signal();
+        });
+        let t1 = Instant::now();
+        wake.wait(500);
+        assert!(t1.elapsed() < Duration::from_millis(250), "WakeEvent::signal must wake immediately");
+        let _ = join.join();
+    }
+
+    #[test]
+    fn opt2_유휴_버퍼_축소와_전체_해상도_복원_및_타모니터_재구성이_성공한다() {
+        let _dpi = DpiContextGuard::enter_pmv2();
+        let (dev, ctx) = create_test_d3d11_device().expect("test D3D11 device");
+        let mon = PhysRect::new(0, 0, 1920, 1080);
+        let mut p = GpuPresenter::create(mon, dev, ctx).expect("GpuPresenter::create");
+        assert!(p.buffers_full);
+        assert_eq!((p.buf_w, p.buf_h), (1920, 1080));
+
+        CachedSurface::ensure(&mut p.cached, &p.device, 1920, 1080, DXGI_FORMAT_B8G8R8A8_UNORM).expect("CachedSurface::ensure");
+        assert!(p.wait_swapchain(200));
+        p.render(ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 }, 1920, 1080, true, 0).expect("initial render");
+
+        p.clear_session_surfaces();
+        assert!(p.cached.is_none());
+        assert!(p.staging.is_none());
+
+        p.shrink_buffers().expect("shrink_buffers");
+        assert!(!p.buffers_full);
+        assert_eq!((p.buf_w, p.buf_h), (1, 1));
+        assert_eq!(p.monitor, mon, "shrink_buffers must keep warm slot monitor key intact");
+
+        p.ensure_full_buffers().expect("ensure_full_buffers");
+        assert!(p.buffers_full);
+        assert_eq!((p.buf_w, p.buf_h), (1920, 1080));
+        assert!(p.rtv.is_some());
+
+        CachedSurface::ensure(&mut p.cached, &p.device, 1920, 1080, DXGI_FORMAT_B8G8R8A8_UNORM).expect("CachedSurface::ensure 2");
+        assert!(p.wait_swapchain(200));
+        p.render(ViewportF { ox: 100.0, oy: 50.0, scale: 2.0 }, 1920, 1080, false, 0).expect("render after restore");
+
+        // 축소 상태에서 동일 해상도의 다른 모니터로 reconfigure해도 1x1에 머물지 않고 전체 해상도로 복구되는지 확인.
+        p.shrink_buffers().expect("shrink_buffers 2");
+        let mon2 = PhysRect::new(1920, 0, 1920, 1080);
+        p.reconfigure(mon2).expect("reconfigure after shrink");
+        assert!(p.buffers_full);
+        assert_eq!((p.buf_w, p.buf_h), (1920, 1080));
+        assert_eq!(p.monitor, mon2);
+        p.close();
+    }
+
+    #[test]
+    fn opt5_share_compat_게이트는_예열을_건너뛰고_활성_세션은_보존한다() {
+        let mut z = WinZoomMagnifier::new(|_| {});
+        z.set_share_compat(true);
+        z.prewarm_gpu();
+        assert!(z.wgc.host.is_none(), "prewarm_gpu must skip WGC warm host when share_compat is true");
+
+        // 활성 세션 중에는 set_share_compat(true)로 웜 호스트를 강제 해제하지 않는다.
+        z.wgc.host = WgcWarmHost::spawn().ok();
+        assert!(z.wgc.host.is_some());
+        z.active = WinZoomBackend::Wgc;
+        z.set_share_compat(true);
+        assert!(z.wgc.host.is_some(), "active WGC session must not be torn down mid-session");
+
+        // 유휴 상태에서는 즉시 웜 호스트를 해제한다.
+        z.active = WinZoomBackend::None;
+        z.set_share_compat(true);
+        assert!(z.wgc.host.is_none(), "idle warm WGC host must be released when share_compat becomes true");
+    }
+
+    #[test]
+    fn dcomp_cleanup과_drop은_예외없이_트리를_해제하고_창을_파괴한다() {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+
+        let _dpi = DpiContextGuard::enter_pmv2();
+        let (dev, ctx) = create_test_d3d11_device().expect("test D3D11 device");
+        let mut p = GpuPresenter::create(PhysRect::new(0, 0, 640, 480), dev, ctx).expect("GpuPresenter::create");
+        CachedSurface::ensure(&mut p.cached, &p.device, 640, 480, DXGI_FORMAT_B8G8R8A8_UNORM).expect("CachedSurface");
+        assert!(p.wait_swapchain(200));
+        p.render(ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 }, 640, 480, true, 0).expect("render");
+
+        let orig_hwnd = p.hwnd;
+        assert!(unsafe { IsWindow(Some(orig_hwnd)).as_bool() });
+        p.cleanup();
+        assert!(p.dcomp_device.is_none());
+        assert!(p.dcomp_target.is_none());
+        assert!(p.dcomp_visual.is_none());
+        assert!(p.rtv.is_none());
+        assert!(p.cb.is_none());
+        assert!(p.waitable.is_invalid());
+        assert!(p.hwnd.0.is_null());
+        assert!(!unsafe { IsWindow(Some(orig_hwnd)).as_bool() });
+        drop(p);
     }
 }

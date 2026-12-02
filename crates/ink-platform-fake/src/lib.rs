@@ -908,6 +908,10 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.set_share_compat(compat);
     }
 
+    fn prewarm(&mut self) {
+        self.0.prewarm();
+    }
+
     fn needs_hud_pointer(&self, locked: bool, follow: ink_domain::zoom::FollowMode) -> bool {
         self.0.needs_hud_pointer(locked, follow)
     }
@@ -1258,6 +1262,8 @@ pub struct MagnifierLog {
     pub running: Option<(PhysRect, PhysRect, f64)>,
     pub last_frame: Option<ink_app::MagnifierFrame>,
     pub share_compat: bool,
+    pub prewarms: usize,
+    pub share_compat_at_prewarm: Option<bool>,
     pub hud_pointer_on_follow: bool,
     pub starts: usize,
     pub stops: usize,
@@ -1332,6 +1338,12 @@ impl ink_app::Magnifier for FakeMagnifier {
 
     fn set_share_compat(&mut self, compat: bool) {
         self.0.lock().unwrap().share_compat = compat;
+    }
+
+    fn prewarm(&mut self) {
+        let mut m = self.0.lock().unwrap();
+        m.prewarms += 1;
+        m.share_compat_at_prewarm = Some(m.share_compat);
     }
 
     fn needs_hud_pointer(&self, locked: bool, follow: ink_domain::zoom::FollowMode) -> bool {

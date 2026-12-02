@@ -257,6 +257,8 @@ impl InkService {
         self.end_zoom();
         self.end_suspended_zoom(false);
         self.zoom.magnifier = magnifier;
+        self.zoom.magnifier.set_share_compat(self.settings.bool("zoom.shareCompat"));
+        self.zoom.magnifier.prewarm();
     }
 
     pub fn zoom_view(&self) -> Option<LiveZoomView> {

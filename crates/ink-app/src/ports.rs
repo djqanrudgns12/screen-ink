@@ -635,6 +635,8 @@ pub trait Magnifier: Send {
     }
     /// 원격 화면 공유 호환 모드 여부(Windows: WGC `WDA_EXCLUDEFROMCAPTURE` 대신 `WinMagnifier` 사용).
     fn set_share_compat(&mut self, _compat: bool) {}
+    /// `set_share_compat` 반영 후 어댑터의 셰이더·GPU 호스트를 비차단 예열한다.
+    fn prewarm(&mut self) {}
     /// 돋보기가 어긋난 실제 OS 커서를 숨기고 `ZoomHud`에 1× 벡터 포인터를 그려 달라고 요청하는지.
     fn needs_hud_pointer(&self, _locked: bool, _follow: ink_domain::zoom::FollowMode) -> bool {
         false

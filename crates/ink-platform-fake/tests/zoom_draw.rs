@@ -420,3 +420,26 @@ fn a02_transition_timed_out_통지시_메인_상태와_훅_상태를_정합한�
     assert_eq!(w.timeline.events(), ["magnifier.cancel_transition"]);
     assert!(matches!(s.mode(), Mode::LiveZoom { .. }));
 }
+
+#[test]
+fn opt5_set_magnifier는_share_compat_반영후_prewarm하고_설정변경_되돌리기를_즉시_동기화한다() {
+    let w = FakeWorld::new();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    assert!(s.update_setting("zoom.shareCompat", &json!(true)).ok);
+    s.set_magnifier(w.magnifier_port());
+    {
+        let m = w.magnifier.0.lock().unwrap();
+        assert_eq!(m.prewarms, 1);
+        assert_eq!(m.share_compat_at_prewarm, Some(true));
+        assert!(m.share_compat);
+    }
+
+    assert!(s.update_setting("zoom.shareCompat", &json!(false)).ok);
+    assert!(!w.magnifier.0.lock().unwrap().share_compat);
+
+    assert!(s.undo().ok);
+    assert!(w.magnifier.0.lock().unwrap().share_compat);
+
+    s.reset_all();
+    assert!(!w.magnifier.0.lock().unwrap().share_compat);
+}

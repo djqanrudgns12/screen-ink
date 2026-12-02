@@ -143,7 +143,7 @@ mod win {
         pub fn new(app: &AppHandle<R>) -> Self {
             let h = app.clone();
             // 훅 스레드: 잠금 없이 메인 스레드 대기열로만 넘긴다(돋보기를 멈출 때 그 스레드를 기다리므로)
-            let mut inner = WinZoomMagnifier::new(move |ev| {
+            let inner = WinZoomMagnifier::new(move |ev| {
                 let input = match ev {
                     ZoomHookEvent::Wheel { dy, session, cursor } => ZoomInput::Wheel {
                         dy,
@@ -169,8 +169,6 @@ mod win {
                     }
                 });
             });
-            // 앱 시작 직후 셰이더 바이트코드와 WGC 영속 워커·D3D11 장치를 비차단 예열해 첫 `Alt+2` 지연을 없앤다.
-            inner.prewarm_gpu();
             HudMagnifier {
                 app: app.clone(),
                 inner,
@@ -268,6 +266,10 @@ mod win {
     impl<R: Runtime> Magnifier for HudMagnifier<R> {
         fn set_share_compat(&mut self, compat: bool) {
             self.inner.set_share_compat(compat);
+        }
+
+        fn prewarm(&mut self) {
+            self.inner.prewarm_gpu();
         }
 
         fn start(&mut self, monitor: PhysRect, source: PhysRect, scale: f64) -> Result<(), String> {
