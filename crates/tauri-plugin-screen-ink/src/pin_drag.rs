@@ -21,8 +21,10 @@ use tauri::{AppHandle, Manager, Runtime};
 /// 틱 간격(약 120 Hz — ProMotion 화면에서도 커서를 바로 따라간다).
 #[cfg(any(target_os = "macos", windows))]
 const TICK: Duration = Duration::from_millis(8);
-/// 단추 상태를 끝내 못 읽는 이상 상황에서도 끌기가 끝나도록 하는 안전 상한.
-const MAX_DRAG: Duration = Duration::from_secs(120);
+/// 단추 상태를 끝내 못 읽거나 움직임이 없을 때도 끌기가 끝나도록 하는 안전 상한.
+const MAX_DRAG: Duration = Duration::from_secs(30);
+/// 커서가 이 시간 동안 전혀 움직이지 않으면 놓기를 놓친 것으로 보고 끌기를 끝낸다.
+const IDLE_DRAG_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DragSession {
@@ -30,6 +32,7 @@ pub(crate) struct DragSession {
     pub anchor: PinDragAnchor,
     pub last: Option<(f64, f64)>,
     pub started: Instant,
+    pub last_motion: Instant,
 }
 
 /// 핀별 끌기 진행 상태(`PinStore`가 들고 있어 핀이 닫히면 같이 끝난다).
@@ -47,7 +50,16 @@ impl PinDragSessions {
     /// 새 끌기를 연다(같은 핀의 이전 끌기는 대체). 돌려주는 세대로 늦게 도착한 틱을 걸러낸다.
     pub(crate) fn begin(&self, id: u64, anchor: PinDragAnchor, now: Instant) -> u64 {
         let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        self.lock().insert(id, DragSession { gen, anchor, last: None, started: now });
+        self.lock().insert(
+            id,
+            DragSession {
+                gen,
+                anchor,
+                last: None,
+                started: now,
+                last_motion: now,
+            },
+        );
         gen
     }
 
@@ -56,7 +68,7 @@ impl PinDragSessions {
     }
 
     /// 새 원점이 지난 틱과 다를 때만 기록하고 true(같은 자리면 창을 다시 옮기지 않는다).
-    pub(crate) fn advance(&self, id: u64, gen: u64, origin: (f64, f64)) -> bool {
+    pub(crate) fn advance(&self, id: u64, gen: u64, origin: (f64, f64), now: Instant) -> bool {
         let mut g = self.lock();
         let Some(s) = g.get_mut(&id).filter(|s| s.gen == gen) else { return false };
         let same = s.last.is_some_and(|l| (l.0 - origin.0).abs() < 0.01 && (l.1 - origin.1).abs() < 0.01);
@@ -64,6 +76,7 @@ impl PinDragSessions {
             return false;
         }
         s.last = Some(origin);
+        s.last_motion = now;
         true
     }
 
@@ -95,9 +108,12 @@ pub(crate) enum DragTick {
     End,
 }
 
-/// 주 단추를 뗐거나 안전 상한을 넘으면 끝, 아니면 커서를 따라간다.
+/// 주 단추를 뗐거나 정지·안전 상한을 넘으면 끝, 아니면 커서를 따라간다.
 pub(crate) fn decide(session: &DragSession, button_down: bool, now: Instant) -> DragTick {
-    if !button_down || now.saturating_duration_since(session.started) >= MAX_DRAG {
+    if !button_down
+        || now.saturating_duration_since(session.started) >= MAX_DRAG
+        || now.saturating_duration_since(session.last_motion) >= IDLE_DRAG_TIMEOUT
+    {
         DragTick::End
     } else {
         DragTick::Follow
@@ -231,12 +247,13 @@ fn tick<R: Runtime>(app: &AppHandle<R>, id: u64, gen: u64) {
         store.drags.finish(id, Some(gen));
         return;
     };
-    match decide(&session, host::button_down(), Instant::now()) {
+    let now = Instant::now();
+    match decide(&session, host::button_down(), now) {
         DragTick::End => end(app, id, Some(gen)),
         DragTick::Follow => {
             let size = host::frame(&win).map_or(session.anchor.size, |(_, s)| s);
             let Some(origin) = session.anchor.origin_at(host::cursor(), size).map(host::snap) else { return };
-            if store.drags.advance(id, gen, origin) && !host::move_to(&win, origin) {
+            if store.drags.advance(id, gen, origin, now) && !host::move_to(&win, origin) {
                 log::debug!("pin {id} drag move failed");
             }
         }
@@ -276,13 +293,13 @@ mod tests {
         let g2 = s.begin(7, anchor(), t0);
         assert_ne!(g1, g2);
         assert!(s.get(7, g1).is_none());
-        assert!(!s.advance(7, g1, (1.0, 1.0)));
+        assert!(!s.advance(7, g1, (1.0, 1.0), t0));
         assert!(!s.finish(7, Some(g1)));
         assert!(s.is_dragging(7));
         // 같은 자리는 다시 옮기지 않는다
-        assert!(s.advance(7, g2, (5.0, 6.0)));
-        assert!(!s.advance(7, g2, (5.0, 6.0)));
-        assert!(s.advance(7, g2, (5.5, 6.0)));
+        assert!(s.advance(7, g2, (5.0, 6.0), t0 + Duration::from_millis(50)));
+        assert!(!s.advance(7, g2, (5.0, 6.0), t0 + Duration::from_millis(100)));
+        assert!(s.advance(7, g2, (5.5, 6.0), t0 + Duration::from_millis(150)));
         // 화면 pointerup(dragEnd)은 세대 없이 끝낸다
         assert!(s.finish(7, None));
         assert!(!s.is_dragging(7));
@@ -292,12 +309,26 @@ mod tests {
     #[test]
     fn 단추를_떼거나_상한을_넘으면_끝난다() {
         let t0 = Instant::now();
-        let session = DragSession { gen: 1, anchor: anchor(), last: None, started: t0 };
+        let session = DragSession { gen: 1, anchor: anchor(), last: None, started: t0, last_motion: t0 };
         assert_eq!(decide(&session, true, t0 + Duration::from_millis(16)), DragTick::Follow);
         assert_eq!(decide(&session, false, t0 + Duration::from_millis(16)), DragTick::End);
         assert_eq!(decide(&session, true, t0 + MAX_DRAG), DragTick::End);
         // 시계가 뒤로 가도(시작보다 이른 now) 끝으로 오판하지 않는다
-        let later = DragSession { started: t0 + Duration::from_secs(5), ..session };
+        let later = DragSession { started: t0 + Duration::from_secs(5), last_motion: t0 + Duration::from_secs(5), ..session };
         assert_eq!(decide(&later, true, t0), DragTick::Follow);
+    }
+
+    #[test]
+    fn _2초_정지면_끝난다() {
+        assert_eq!(MAX_DRAG, Duration::from_secs(30));
+        let t0 = Instant::now();
+        let mut session = DragSession { gen: 1, anchor: anchor(), last: None, started: t0, last_motion: t0 };
+        assert_eq!(decide(&session, true, t0 + Duration::from_millis(1999)), DragTick::Follow);
+        assert_eq!(decide(&session, true, t0 + Duration::from_secs(2)), DragTick::End);
+
+        // 커서가 움직이면 정지 기준 시각이 갱신된다
+        session.last_motion = t0 + Duration::from_millis(1500);
+        assert_eq!(decide(&session, true, t0 + Duration::from_secs(3)), DragTick::Follow);
+        assert_eq!(decide(&session, true, t0 + Duration::from_millis(3500)), DragTick::End);
     }
 }
