@@ -533,6 +533,7 @@
  * @property {(requestId: string) => Promise<UpdateCheckFinished | null>} [getUpdateCheckResult]  수동 확인 단발 종결 결과 조회
  * @property {(level: string, message: string) => Promise<void>} [uiLog]  화면 진단 로그 기록
  * @property {() => Promise<boolean>} [whenUpdateReady]  업데이트 이벤트 구독 준비 완료 대기
+ * @property {() => Promise<boolean>} [whenEventsReady]  현재 창의 네이티브 이벤트 구독 등록 완료 대기
  * @property {() => Promise<{windowLabel: string, excludeRequested: boolean, excludeEffective: boolean, audioOwner: string | null, platform: string}>} [timerReady]  타이머 창 준비 완료 및 표시
  * @property {(exclude: boolean) => Promise<{requested: boolean, effective: boolean}>} [timerSetCaptureExclude]  타이머 창 캡처·녹화 제외 전환
  * @property {() => Promise<Array<{label: string, x: number, y: number, width: number, height: number, physX?: number, physY?: number, physW?: number, physH?: number}>>} [timerOtherRects]  다른 타이머 창 논리·물리 좌표

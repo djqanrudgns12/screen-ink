@@ -6,6 +6,7 @@ import { createFakeClient } from '@screen-ink/client/fake';
 import { flushClientState } from './helpers.js';
 
 const getCurrentWindowSpy = vi.fn(() => ({
+  label: 'ink-pin-7',
   isMaximized: async () => false,
   onResized: async () => () => {},
   minimize: async () => {},
@@ -240,12 +241,14 @@ test('회귀: 주 모니터 판정은 monitorId 0이 아니라 Rust가 넘긴 ?p
   }
 });
 
-test('대기 핀 창(standby=true)은 PinView 청크를 예열하되 pin-activate 신호 전에는 pinInfo/close를 부르지 않는다', async () => {
+test('대기 핀은 자기 창의 pin-activate로 열리고 활성화 직후 구독을 해제한다', async () => {
   /** @type {((ev: any) => void) | null} */
   let activateCb = null;
+  const offActivate = vi.fn();
   listenSpy.mockImplementation(async (eventName, cb) => {
     if (eventName === 'screen-ink://pin-activate') {
       activateCb = cb;
+      return offActivate;
     }
     return () => {};
   });
@@ -265,6 +268,7 @@ test('대기 핀 창(standby=true)은 PinView 청크를 예열하되 pin-activat
     },
   };
 
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
   try {
     const { container, unmount } = render(App, {
       props: { client: /** @type {any} */ (client), view: 'pin', pinId: 7, standby: true },
@@ -284,13 +288,18 @@ test('대기 핀 창(standby=true)은 PinView 청크를 예열하되 pin-activat
       expect(pinInfoCalls).toBeGreaterThan(callsBeforeActivate);
     });
     expect(pinCloseCalls).toBe(0);
+    expect(offActivate).toHaveBeenCalledTimes(1);
+    expect(listenSpy).toHaveBeenCalledWith('screen-ink://pin-activate', expect.any(Function), { target: 'ink-pin-7' });
     unmount();
+    await tick();
+    expect(offActivate).toHaveBeenCalledTimes(1);
   } finally {
+    vi.unstubAllGlobals();
     listenSpy.mockImplementation(async () => () => {});
   }
 }, 20000);
 
-test('App.svelte는 Tauri 밖(island/recframe)에서 listen을 호출하지 않고, 맥 환경에서 핀 창 platform 초기값을 macos로 잡는다', async () => {
+test('Tauri 밖에서는 섬·녹화·대기 핀을 구독하지 않고 맥 핀의 초기 platform을 유지한다', async () => {
   listenSpy.mockClear();
   const prevInternals = /** @type {any} */ (window).__TAURI_INTERNALS__;
   delete /** @type {any} */ (window).__TAURI_INTERNALS__;
@@ -305,10 +314,12 @@ test('App.svelte는 Tauri 밖(island/recframe)에서 listen을 호출하지 않�
 
     const islandRes = render(App, { props: { client: /** @type {any} */ (client), view: 'island' } });
     const recRes = render(App, { props: { client: /** @type {any} */ (client), view: 'recframe' } });
+    const standbyRes = render(App, { props: { client, view: 'pin', pinId: 7, standby: true } });
     await flushClientState();
     expect(listenSpy).toHaveBeenCalledTimes(0);
     islandRes.unmount();
     recRes.unmount();
+    standbyRes.unmount();
 
     // getState가 아직 응답하지 않은 상태에서 macOS 핀 창 첫 틱의 platform은 macos여야 한다 (Meta+Wheel 불투명도 동작)
     let resolveState;

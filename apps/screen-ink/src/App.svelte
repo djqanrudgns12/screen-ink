@@ -1,7 +1,7 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
-  import { listen } from '@tauri-apps/api/event';
+  import { listenOnCurrentWindow as listen } from '@screen-ink/client/tauri';
   import { applyTextScale, applyTheme, watchSystemTheme } from '@screen-ink/ui/models/theme.js';
   import { fireAndLog, logUiError } from '@screen-ink/ui/models/safeCall.js';
   import { locale, syncLang, t } from '@screen-ink/ui/i18n/index.svelte.js';
@@ -482,7 +482,7 @@
       pinActivated = true;
       return;
     }
-    if (untrack(() => pinActivated)) return;
+    if (pinActivated || typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
     let alive = true;
     const un = listen('screen-ink://pin-activate', (e) => {
       if (!alive) return;

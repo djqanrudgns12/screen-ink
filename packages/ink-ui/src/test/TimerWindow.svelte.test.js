@@ -3,6 +3,8 @@
 // 완료 직후 리셋 시 유령 종료음이 재생되지 않음을 검증
 import { afterEach, expect, test, vi } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
+import { createTauriClient } from '@screen-ink/client/tauri';
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import TimerWindow from '../lib/screens/TimerWindow.svelte';
 import { flushClientState, renderWithClient, setupFakeTimers } from './helpers.js';
 
@@ -101,6 +103,46 @@ function createTimerClient(claimImpl) {
     timerClaimAudio,
   };
 }
+
+test.each(['성공', '등록 실패', '창 닫힘'])('타이머는 닫기 구독이 준비된 열린 창만 준비 완료로 알린다 (%s)', async (result) => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.stubGlobal('__TAURI_EVENT_PLUGIN_INTERNALS__', {});
+  const closeListen = Promise.withResolvers();
+  const nativeListeners = [];
+  mockWindows('ink-timer-1');
+  mockIPC((_cmd, args) => {
+    nativeListeners.push(args.event);
+    return args.handler;
+  });
+  const timerReady = vi.fn();
+  const base = createFakeClient();
+  const client = createTauriClient({
+    view: 'timer',
+    _listen: async (name) => {
+      if (name === 'screen-ink://timer-close-all') await closeListen.promise;
+      return () => {};
+    },
+    _invoke: async (cmd) => {
+      if (cmd.endsWith('|timer_ready')) return timerReady();
+      if (cmd.endsWith('|get_state')) return base.getState();
+    },
+  });
+  const mounted = renderWithClient(TimerWindow, { client, props: { timerId: 1 } });
+  try {
+    await vi.waitFor(() => expect(nativeListeners).toContain('tauri://move'));
+    expect(timerReady).toHaveBeenCalledTimes(0);
+    if (result === '창 닫힘') mounted.unmount();
+    if (result === '등록 실패') closeListen.reject(new Error('등록 실패'));
+    else closeListen.resolve();
+    await flushClientState();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(timerReady).toHaveBeenCalledTimes(result === '성공' ? 1 : 0);
+  } finally {
+    closeListen.resolve();
+    mounted.unmount();
+    vi.unstubAllGlobals();
+  }
+});
 
 test('TimerWindow는 rAF가 중단(최소화)되어도 5초 카운트다운 완료 시 종료음 1회와 00:00 상태를 반영한다', async () => {
   timers = setupFakeTimers();

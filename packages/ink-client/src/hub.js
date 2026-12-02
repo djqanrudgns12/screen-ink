@@ -48,7 +48,7 @@ export const EVENT_MAP = Object.freeze([
 /**
  * @param {ListenFn} listen
  * @param {ReadonlySet<string> | ReadonlyArray<string> | null} [allowedEvents]
- * @returns {{ islandReady: Promise<boolean>, updateReady: Promise<boolean>, add: (handler: (e: any) => void) => () => void }}
+ * @returns {{ ready: Promise<boolean>, islandReady: Promise<boolean>, updateReady: Promise<boolean>, add: (handler: (e: any) => void) => () => void }}
  */
 export function createEventHub(listen, allowedEvents = null) {
   /** @type {Set<(e: any) => void>} */
@@ -72,9 +72,12 @@ export function createEventHub(listen, allowedEvents = null) {
   let islandReady = Promise.resolve(false);
   /** @type {Promise<boolean>[]} */
   const updatePromises = [];
+  /** @type {Promise<boolean>[]} */
+  const registrations = [];
   for (const [name, to] of EVENT_MAP) {
     if (filter && !filter.has(name)) continue;
     const ready = listen(name, (e) => dispatch(to(e.payload))).then(() => true, () => false);
+    registrations.push(ready);
     if (name === 'screen-ink://island') islandReady = ready;
     if (name === 'screen-ink://update' || name === 'screen-ink://update-check-finished') {
       updatePromises.push(ready);
@@ -82,6 +85,7 @@ export function createEventHub(listen, allowedEvents = null) {
   }
   const updateReady = updatePromises.length > 0 ? Promise.all(updatePromises).then((ok) => ok.every(Boolean)) : Promise.resolve(true);
   return {
+    ready: Promise.all(registrations).then((ok) => ok.every(Boolean)),
     islandReady,
     updateReady,
     add(handler) {

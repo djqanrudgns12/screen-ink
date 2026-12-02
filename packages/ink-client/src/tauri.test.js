@@ -1,6 +1,44 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { createTauriClient } from './tauri.js';
+
+test('창 지정 사건은 해당 창에 한 번만 도착하고 전역 방송은 모든 구독 창에 도착한다', (t) => {
+  globalThis.window = { crypto: globalThis.crypto };
+  t.after(() => { delete globalThis.window; });
+  const listeners = [];
+  mockIPC((_cmd, registration) => {
+    listeners.push(registration);
+    return registration.handler;
+  });
+  function open(label, view) {
+    mockWindows(label);
+    const received = [];
+    createTauriClient({ view }).subscribe((ev) => received.push(ev.type));
+    return received;
+  }
+  function emit(event, label) {
+    for (const entry of listeners) {
+      if (entry.event !== event) continue;
+      if (label && entry.target.kind !== 'Any' && entry.target.label !== label) continue;
+      window.__TAURI_INTERNALS__.runCallback(entry.handler, { payload: {} });
+    }
+  }
+  const first = open('ink-timer-1', 'timer');
+  const second = open('ink-timer-2', 'timer');
+  emit('screen-ink://timer-close-all', 'ink-timer-2');
+  emit('screen-ink://state');
+  assert.deepEqual(first, ['state']);
+  assert.deepEqual(second, ['timerCloseAll', 'state']);
+
+  const settings = open('ink-settings', 'settings');
+  const popup = open('ink-update', 'update');
+  emit('screen-ink://update', 'ink-update');
+  emit('screen-ink://update');
+  emit('screen-ink://update-check-finished');
+  assert.deepEqual(settings, ['update', 'updateCheckFinished']);
+  assert.deepEqual(popup, ['update', 'update', 'updateCheckFinished']);
+});
 
 test('C2-22: subscribe 전 run("island.ready") 호출 시에도 ensureHub().islandReady를 기다린 뒤 전송한다', async () => {
   /** @type {Array<{ cmd: string, args: any }>} */
