@@ -1,8 +1,10 @@
 <script>
+  import { untrack } from 'svelte';
   import Icon from '../icons/Icon.svelte';
   import Keycap from './Keycap.svelte';
   import { classifyFKeyTestEvent, getFKeyGuidance } from '../models/fkeyVerify.js';
   import { applyPreset } from '../shortcuts/presets.js';
+  import { fireAndLog, formatErrorMessage, logUiError, safeCall } from '../models/safeCall.js';
   import { t } from '../i18n/index.svelte.js';
 
   /**
@@ -46,6 +48,7 @@
   let failPressed = $state('');
   let applyingPreset = $state(false);
   let presetDone = $state(false);
+  let actionError = $state('');
 
   let guidance = $derived(getFKeyGuidance(keyboard, platform, shortcuts));
 
@@ -77,7 +80,7 @@
     captureOwned = false;
     onTestingChange?.(false);
     if (!delegateCapture) {
-      void client?.shortcutCapture?.(false);
+      fireAndLog(client, 'fkey.releaseCapture', () => client?.shortcutCapture?.(false));
     }
   }
 
@@ -120,7 +123,7 @@
 
     if (res.kind === 'pass') {
       stopTest('passed');
-      await client.run('fkey.verify');
+      await safeCall(client, 'fkey.verify', () => client.run('fkey.verify'));
       return;
     }
 
@@ -195,32 +198,42 @@
     if (phase === 'arming' || phase === 'listening') {
       stopTest('idle');
     }
+    actionError = '';
     applyingPreset = true;
     try {
       await applyPreset(client, 'lefthand', shortcuts, platform);
       presetDone = true;
       onPresetApplied?.();
+    } catch (err) {
+      logUiError(client, 'fkey.switchPreset', err);
+      actionError = formatErrorMessage(err, t('error.ui.requestFailed'));
     } finally {
       applyingPreset = false;
     }
   }
 
   $effect(() => {
-    if (cancelNonce !== lastCancelNonce) {
-      lastCancelNonce = cancelNonce;
-      if (phase === 'arming' || phase === 'listening') {
-        stopTest('idle');
+    const nextCancel = cancelNonce;
+    untrack(() => {
+      if (nextCancel !== lastCancelNonce) {
+        lastCancelNonce = nextCancel;
+        if (phase === 'arming' || phase === 'listening') {
+          stopTest('idle');
+        }
       }
-    }
+    });
   });
 
   $effect(() => {
-    if (startNonce !== lastStartNonce) {
-      lastStartNonce = startNonce;
-      if (startNonce > 0) {
-        void startTest();
+    const nextStart = startNonce;
+    untrack(() => {
+      if (nextStart !== lastStartNonce) {
+        lastStartNonce = nextStart;
+        if (nextStart > 0) {
+          void startTest();
+        }
       }
-    }
+    });
   });
 
   $effect(() => () => {
@@ -318,7 +331,7 @@
           <button
             type="button"
             class="ink-btn is-sm ink-focus"
-            onclick={() => client.run('fkey.openLogi')}
+            onclick={() => fireAndLog(client, 'fkey.openLogi', () => client.run('fkey.openLogi'))}
           >
             {t('fkey.action.openLogi')}
           </button>
@@ -327,7 +340,7 @@
           <button
             type="button"
             class="ink-btn is-sm ink-focus"
-            onclick={() => client.run('fkey.openSettings')}
+            onclick={() => fireAndLog(client, 'fkey.openSettings', () => client.run('fkey.openSettings'))}
           >
             {t('fkey.action.openSettings')}
           </button>
@@ -353,7 +366,7 @@
           <button
             type="button"
             class="ink-btn is-sm ink-focus"
-            onclick={() => client.run('fkey.openLogi')}
+            onclick={() => fireAndLog(client, 'fkey.openLogi', () => client.run('fkey.openLogi'))}
           >
             {t('fkey.action.openLogi')}
           </button>
@@ -361,7 +374,7 @@
           <button
             type="button"
             class="ink-btn is-sm ink-focus"
-            onclick={() => client.run('fkey.openSettings')}
+            onclick={() => fireAndLog(client, 'fkey.openSettings', () => client.run('fkey.openSettings'))}
           >
             {t('fkey.action.openSettings')}
           </button>
@@ -378,6 +391,9 @@
         {/if}
       </div>
     </div>
+  {/if}
+  {#if actionError}
+    <p class="ink-fkey-error" role="alert">{actionError}</p>
   {/if}
 </div>
 
@@ -480,5 +496,11 @@
 
   .ink-fkey-footer-actions {
     padding-left: 24px;
+  }
+
+  .ink-fkey-error {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: var(--ink-danger-text);
   }
 </style>

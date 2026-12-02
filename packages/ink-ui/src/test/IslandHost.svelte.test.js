@@ -3,7 +3,7 @@
 // 일반 Idle 결과 섬에서는 기존처럼 섬 전체 본체 사각형을 보고한다.
 import { flushSync } from 'svelte';
 import { fireEvent } from '@testing-library/svelte';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
 import IslandHost from '../lib/screens/IslandHost.svelte';
 import { flushClientState, renderWithClient } from './helpers.js';
@@ -338,4 +338,79 @@ test('C1: 첫 표시에는 data-reveal이 없고 측정 뒤에도 붙지 않으�
   expect(problemNode2.getAttribute('data-reveal')).toBeNull();
   drainRaf(112);
   expect(problemNode2.getAttribute('data-reveal')).toBeNull();
+});
+
+test('IslandHost는 reportIslandBounds와 버튼 run/undo 실패 시 console.warn을 직접 부르지 않고 uiLog로 기록하며 unhandledrejection이 0건이다', async () => {
+  installRectMock();
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanups.push(() => warnSpy.mockRestore());
+
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e.reason);
+  window.addEventListener('unhandledrejection', onUnhandled);
+  cleanups.push(() => window.removeEventListener('unhandledrejection', onUnhandled));
+
+  const logs = [];
+  const base = createFakeClient();
+  /** @type {Array<(ev: any) => void>} */
+  const listeners = [];
+  const client = {
+    ...base,
+    subscribe(fn) {
+      listeners.push(fn);
+      return () => {};
+    },
+    async reportIslandBounds() {
+      throw new Error('bounds failed');
+    },
+    async run() {
+      throw new Error('run failed');
+    },
+    async undo() {
+      throw new Error('undo failed');
+    },
+    async uiLog(level, message) {
+      logs.push({ level, message });
+    },
+  };
+
+  const { getByRole } = renderWithClient(IslandHost, { client });
+  await flushClientState();
+
+  const emitResult = (extra) => {
+    for (const fn of listeners) {
+      fn({
+        type: 'island',
+        island: {
+          kind: 'result',
+          text: '저장했어요',
+          ...extra,
+        },
+      });
+    }
+  };
+
+  emitResult({ button: { label: '실행', action: 'capture.save' } });
+  await flushClientState();
+  await new Promise((r) => setTimeout(r, 20));
+
+  expect(warnSpy).not.toHaveBeenCalled();
+  expect(logs.some((l) => l.level === 'warn' && l.message.includes('bounds failed'))).toBe(true);
+
+  await fireEvent.click(getByRole('button', { name: /실행/ }));
+  await flushClientState();
+
+  emitResult({ secondaryButton: { label: '보조', action: 'capture.toDraw' } });
+  await flushClientState();
+  await fireEvent.click(getByRole('button', { name: /보조/ }));
+  await flushClientState();
+
+  emitResult({ chip: { label: '칩', action: 'capture.openLastSaved' } });
+  await flushClientState();
+  await fireEvent.click(getByRole('button', { name: /칩/ }));
+  await flushClientState();
+  await new Promise((r) => setTimeout(r, 20));
+
+  expect(unhandled).toEqual([]);
+  expect(logs.some((l) => l.message.includes('run failed'))).toBe(true);
 });

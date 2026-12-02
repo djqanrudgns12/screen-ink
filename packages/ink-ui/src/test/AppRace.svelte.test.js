@@ -290,3 +290,74 @@ test('대기 핀 창(standby=true)은 PinView 청크를 예열하되 pin-activat
   }
 }, 20000);
 
+test('App.svelte는 Tauri 밖(island/recframe)에서 listen을 호출하지 않고, 맥 환경에서 핀 창 platform 초기값을 macos로 잡는다', async () => {
+  listenSpy.mockClear();
+  const prevInternals = /** @type {any} */ (window).__TAURI_INTERNALS__;
+  delete /** @type {any} */ (window).__TAURI_INTERNALS__;
+  const origPlatform = navigator.platform;
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e.reason);
+  window.addEventListener('unhandledrejection', onUnhandled);
+
+  try {
+    const client = createFakeClient({ platform: 'macos' });
+
+    const islandRes = render(App, { props: { client: /** @type {any} */ (client), view: 'island' } });
+    const recRes = render(App, { props: { client: /** @type {any} */ (client), view: 'recframe' } });
+    await flushClientState();
+    expect(listenSpy).toHaveBeenCalledTimes(0);
+    islandRes.unmount();
+    recRes.unmount();
+
+    // getState가 아직 응답하지 않은 상태에서 macOS 핀 창 첫 틱의 platform은 macos여야 한다 (Meta+Wheel 불투명도 동작)
+    let resolveState;
+    const delayedClient = {
+      ...createFakeClient({ platform: 'macos' }),
+      getState: () =>
+        new Promise((res) => {
+          resolveState = res;
+        }),
+      pinInfo: async () => ({
+        id: 1,
+        kind: 'color',
+        hex: '#FF9F0A',
+        rgb: [255, 159, 10],
+        w: 220,
+        h: 120,
+      }),
+    };
+    const pinRes = render(App, {
+      props: { client: /** @type {any} */ (delayedClient), view: 'pin', pinId: 1, standby: false },
+    });
+    await vi.waitFor(
+      () => {
+        expect(pinRes.container.querySelector('.ink-pin-color-card')).toBeTruthy();
+      },
+      { timeout: 15000 },
+    );
+    const card = /** @type {HTMLElement} */ (pinRes.container.querySelector('[role="region"]'));
+    expect(card).toBeTruthy();
+    card.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, metaKey: true, bubbles: true, cancelable: true }));
+    await tick();
+    // macOS에서는 Meta+Wheel로 불투명도 조절이 즉시 동작한다 (windows 초기값이면 동작하지 않음)
+    expect(pinRes.container.textContent).toContain('%');
+
+    resolveState?.({
+      theme: 'light',
+      lang: 'ko',
+      platform: 'macos',
+      settings: {},
+    });
+    await flushClientState();
+    pinRes.unmount();
+    expect(unhandled).toEqual([]);
+  } finally {
+    window.removeEventListener('unhandledrejection', onUnhandled);
+    Object.defineProperty(navigator, 'platform', { value: origPlatform, configurable: true });
+    if (prevInternals !== undefined) {
+      /** @type {any} */ (window).__TAURI_INTERNALS__ = prevInternals;
+    }
+  }
+}, 20000);
+

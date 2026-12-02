@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from 'svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -7,6 +8,7 @@
   import AppIcon from '../icons/AppIcon.svelte';
   import { extractUpdateEnvelope } from '../models/updatePopup.js';
   import { createUpdateCheckController } from '../models/updateCheckController.js';
+  import { fireAndLog, logUiError } from '../models/safeCall.js';
   import { t } from '../i18n/index.svelte.js';
 
   /**
@@ -40,12 +42,14 @@
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      version = s.version ?? '1.8.5';
-      appChannel = s.channel ?? '';
-      telemetryEnabled = s.settings?.['telemetry.enabled'] ?? true;
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        version = s.version ?? '1.8.5';
+        appChannel = s.channel ?? '';
+        telemetryEnabled = s.settings?.['telemetry.enabled'] ?? true;
+      })
+      .catch((err) => logUiError(c, 'about.getState', err));
     if (typeof c.getUpdateState === 'function') {
       Promise.resolve(c.whenUpdateReady?.())
         .then(() => c.getUpdateState?.())
@@ -69,8 +73,11 @@
     return () => {
       alive = false;
       unsub?.();
-      checkCtrl.dispose();
     };
+  });
+
+  onDestroy(() => {
+    checkCtrl.dispose();
   });
 
   let isStoreManaged = $derived(appChannel === 'msix-store');
@@ -131,7 +138,7 @@
             <button
               type="button"
               class="ink-btn ink-focus"
-              onclick={() => void client?.run?.('update.open')}
+              onclick={() => fireAndLog(client, 'about.updateOpen', () => client?.run?.('update.open'))}
             >
               {t('updateUi.openBtn')}
             </button>

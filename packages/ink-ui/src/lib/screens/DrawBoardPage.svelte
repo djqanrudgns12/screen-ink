@@ -10,6 +10,7 @@
   import { LIGHT_BOARD_IDS, DARK_BOARD_IDS } from '../ink/boardTemplates.js';
   import { buildAllBoardPreviewSamples } from '../models/drawUi.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
+  import { fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 그리기·칠판 설정 페이지 (v5 — 8색 스워치 + draw.startZoom 승격 + 10종 칠판 실물 피커).
@@ -30,13 +31,15 @@
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      settings = s.settings ?? {};
-      shortcuts = s.shortcuts ?? [];
-      platform = s.platform ?? 'windows';
-      readonly = Boolean(s.readonly);
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        settings = s.settings ?? {};
+        shortcuts = s.shortcuts ?? [];
+        platform = s.platform ?? 'windows';
+        readonly = Boolean(s.readonly);
+      })
+      .catch((err) => logUiError(c, 'drawBoard.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
@@ -55,7 +58,7 @@
   function setSetting(path, value) {
     if (readonly) return;
     settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    fireAndLog(client, `drawBoard.updateSetting:${path}`, () => client.updateSetting(path, value));
   }
 
   function shortcutFor(id) {
@@ -168,6 +171,7 @@
       <Segmented
         label={t('page.draw.smoothing')}
         value={smoothing}
+        disabled={readonly}
         options={[
           { value: 'off', label: t('page.draw.smoothing.off') },
           { value: 'light', label: t('page.draw.smoothing.light') },
@@ -204,6 +208,7 @@
         <Segmented
           label={t('page.draw.shapeApply')}
           value={shapeApply}
+          disabled={readonly}
           options={[
             { value: 'suggest', label: t('page.draw.shapeApply.suggest') },
             { value: 'auto', label: t('page.draw.shapeApply.auto') },
@@ -217,6 +222,7 @@
       <Segmented
         label={t('page.draw.startZoomAria')}
         value={startZoom}
+        disabled={readonly}
         options={START_ZOOM_STEPS.map((z) => ({ value: z, label: `${z}×` }))}
         onChange={(v) => setSetting('draw.startZoom', Number(v))}
       />
@@ -239,6 +245,7 @@
       <Segmented
         label={t('page.draw.escAria')}
         value={escAction}
+        disabled={readonly}
         options={[
           { value: 'step', label: t('page.draw.esc.step') },
           { value: 'exit', label: t('page.draw.esc.exit') },

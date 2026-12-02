@@ -343,3 +343,39 @@ test('primeDrawFrameListener는 취소·이미 소비된 세션 및 조기 반�
   const img104 = /** @type {any} */ (await readDrawFrame(104, new AbortController().signal, async () => {}));
   assert.deepEqual(Array.from(img104.data), [4, 5, 6, 255]);
 });
+
+test('receive에서 getBuffer가 undefined를 돌려주거나 예외를 던져도 releaseBuffer를 부르지 않고 null로 끝난다', async (t) => {
+  const webview = new EventTarget();
+  const released = [];
+  webview.releaseBuffer = (buffer) => released.push(buffer);
+  globalThis.chrome = { webview };
+  t.after(() => {
+    delete globalThis.chrome;
+  });
+
+  // 1) getBuffer()가 undefined 반환
+  const p1 = readDrawFrame(201, new AbortController().signal, async () => {
+    webview.dispatchEvent(
+      Object.assign(new Event('sharedbufferreceived'), {
+        additionalData: { session: 201, width: 1, height: 1, format: 'bgra8' },
+        getBuffer: () => undefined,
+      }),
+    );
+  });
+  assert.equal(await p1, null);
+  assert.equal(released.length, 0);
+
+  // 2) getBuffer()가 예외를 던짐
+  const p2 = readDrawFrame(202, new AbortController().signal, async () => {
+    webview.dispatchEvent(
+      Object.assign(new Event('sharedbufferreceived'), {
+        additionalData: { session: 202, width: 1, height: 1, format: 'bgra8' },
+        getBuffer: () => {
+          throw new Error('buffer unavailable');
+        },
+      }),
+    );
+  });
+  assert.equal(await p2, null);
+  assert.equal(released.length, 0);
+});

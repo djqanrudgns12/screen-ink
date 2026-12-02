@@ -2,6 +2,7 @@
   import Icon from '../icons/Icon.svelte';
   import Keycap from './Keycap.svelte';
   import { t } from '../i18n/index.svelte.js';
+  import { formatErrorMessage, logUiError } from '../models/safeCall.js';
   import {
     SHORTCUT_PRESETS,
     applyPreset,
@@ -54,6 +55,8 @@
     /** @type {{ undoSteps: number, failedCount: number, previous: Array<{ id: string, combo: string }> } | null} */ (null),
   );
   let undoIncomplete = $state(false);
+  let presetError = $state('');
+  let previewSeq = 0;
 
   let activePresetId = $derived(detectActivePreset(shortcuts, platform));
   let previewLimit = $derived(compact ? 4 : 6);
@@ -66,28 +69,42 @@
 
   async function selectPreset(presetId) {
     if (applying) return;
+    presetError = '';
     if (selectedId === presetId) {
+      previewSeq += 1;
       selectedId = null;
       previewData = null;
+      loadingPreview = false;
       showAllPreview = false;
       return;
     }
+    const reqSeq = ++previewSeq;
     selectedId = presetId;
+    previewData = null;
     showAllPreview = false;
     loadingPreview = true;
     try {
       const res = await previewPresetWithClient(client, presetId, shortcuts, platform);
-      if (selectedId === presetId) {
+      if (reqSeq === previewSeq && selectedId === presetId) {
         previewData = res;
       }
+    } catch (err) {
+      logUiError(client, 'preset.preview', err);
+      if (reqSeq === previewSeq) {
+        selectedId = null;
+        previewData = null;
+        presetError = formatErrorMessage(err, t('error.ui.requestFailed'));
+      }
     } finally {
-      if (selectedId === presetId) loadingPreview = false;
+      if (reqSeq === previewSeq) loadingPreview = false;
     }
   }
 
   function closePreview() {
+    previewSeq += 1;
     selectedId = null;
     previewData = null;
+    loadingPreview = false;
     showAllPreview = false;
   }
 
@@ -95,11 +112,15 @@
     if (!selectedId || applying) return;
     const targetId = selectedId;
     applying = true;
+    presetError = '';
     try {
       const res = await applyPreset(client, targetId, shortcuts, platform);
       undoIncomplete = false;
       lastApplied = { undoSteps: res.undoSteps, failedCount: res.failed.length, previous: res.previous };
       closePreview();
+    } catch (err) {
+      logUiError(client, 'preset.apply', err);
+      presetError = formatErrorMessage(err, t('error.ui.requestFailed'));
     } finally {
       applying = false;
     }
@@ -108,10 +129,16 @@
   async function handleUndo() {
     if (!lastApplied || applying) return;
     const steps = lastApplied.undoSteps;
+    const prev = lastApplied.previous;
     applying = true;
+    presetError = '';
     try {
-      undoIncomplete = !(await undoPresetApply(client, steps, lastApplied.previous));
+      undoIncomplete = !(await undoPresetApply(client, steps, prev));
       lastApplied = null;
+    } catch (err) {
+      logUiError(client, 'preset.undo', err);
+      undoIncomplete = true;
+      presetError = formatErrorMessage(err, t('error.ui.requestFailed'));
     } finally {
       applying = false;
     }
@@ -159,30 +186,31 @@
     {/each}
   </div>
 
-  {#if selectedId && previewData}
+  {#if selectedId && (loadingPreview || previewData)}
+    {@const allChanges = previewData?.changes ?? []}
     {@const visibleChanges = showAllPreview
-      ? previewData.changes
-      : previewData.changes.slice(0, previewLimit)}
-    {@const hiddenCount = Math.max(0, previewData.changes.length - visibleChanges.length)}
+      ? allChanges
+      : allChanges.slice(0, previewLimit)}
+    {@const hiddenCount = Math.max(0, allChanges.length - visibleChanges.length)}
     <div class="ink-preset-preview" role="region" aria-label={t('page.shortcuts.preset.previewTitle')}>
       <div class="ink-preset-preview-head">
         <span class="ink-preset-preview-title">
           {t('page.shortcuts.preset.previewTitle')}
-          {#if previewData.changes.length > 0}
-            <span class="ink-preset-preview-count ink-mono">({previewData.changes.length})</span>
+          {#if !loadingPreview && allChanges.length > 0}
+            <span class="ink-preset-preview-count ink-mono">({allChanges.length})</span>
           {/if}
         </span>
-        {#if previewData.conflictCount > 0}
+        {#if !loadingPreview && (previewData?.conflictCount ?? 0) > 0}
           <span class="ink-preset-conflict-pill">
             <Icon name="warning-triangle" size={12} />
-            <span>{t('page.shortcuts.preset.conflictSummary', { n: previewData.conflictCount })}</span>
+            <span>{t('page.shortcuts.preset.conflictSummary', { n: previewData?.conflictCount ?? 0 })}</span>
           </span>
         {/if}
       </div>
 
       {#if loadingPreview}
         <p class="ink-preset-same">{t('page.shortcuts.preset.loading')}</p>
-      {:else if previewData.changes.length === 0}
+      {:else if allChanges.length === 0}
         <p class="ink-preset-same">{t('page.shortcuts.preset.sameAsCurrent')}</p>
       {:else}
         <ul class="ink-preset-diff-list">
@@ -237,7 +265,7 @@
         >
           {t('common.cancel')}
         </button>
-        {#if previewData.changes.length > 0}
+        {#if !loadingPreview && allChanges.length > 0}
           <button
             type="button"
             class="ink-btn is-primary is-sm ink-focus"
@@ -272,6 +300,9 @@
         </button>
       {/if}
     </div>
+  {/if}
+  {#if presetError}
+    <p class="ink-preset-error" role="alert">{presetError}</p>
   {/if}
 </section>
 
@@ -563,6 +594,16 @@
 
   .ink-preset-applied-text :global(svg) {
     color: var(--ink-ok);
+  }
+
+  .ink-preset-error {
+    margin: 0;
+    padding: 7px 10px;
+    border-radius: var(--ink-r-row);
+    background: var(--ink-danger-soft);
+    border: 1px solid var(--ink-banner-problem-border);
+    color: var(--ink-danger-text);
+    font-size: 12px;
   }
 
   @container ink-presets (max-width: 560px) {

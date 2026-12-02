@@ -7,6 +7,7 @@
   import Switch from '../components/Switch.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t, locale } from '../i18n/index.svelte.js';
+  import { fireAndLog, logUiError } from '../models/safeCall.js';
   import {
     DEFAULT_FILENAME_PREFIX,
     DEFAULT_FILENAME_TEMPLATE,
@@ -86,10 +87,12 @@
   $effect(() => {
     const c = client;
     let alive = true;
-    c.getState().then((s) => {
-      if (!alive) return;
-      applyStateSnapshot(s, true);
-    });
+    c.getState()
+      .then((s) => {
+        if (!alive) return;
+        applyStateSnapshot(s, true);
+      })
+      .catch((err) => logUiError(c, 'storage.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
@@ -105,7 +108,7 @@
   function setSetting(path, value) {
     if (readonly) return;
     settings = { ...settings, [path]: value };
-    client.updateSetting(path, value);
+    fireAndLog(client, `storage.updateSetting:${path}`, () => client.updateSetting(path, value));
   }
 
   let folder = $derived(String(settings['output.folder'] ?? ''));
@@ -221,7 +224,7 @@
           type="button"
           class="ink-btn ink-focus"
           aria-label={t('page.capture.folderOpenAria')}
-          onclick={() => client.run('folder.open')}
+          onclick={() => fireAndLog(client, 'storage.folderOpen', () => client.run('folder.open'))}
         >
           {t('general.data.openBtn')}
         </button>
@@ -229,7 +232,7 @@
           type="button"
           class="ink-btn ink-focus"
           disabled={readonly}
-          onclick={() => client.run('folder.pick')}
+          onclick={() => fireAndLog(client, 'storage.folderPick', () => client.run('folder.pick'))}
         >
           {t('common.change')}
         </button>
@@ -363,6 +366,7 @@
       <Segmented
         label={t('page.capture.formatAria')}
         value={format}
+        disabled={readonly}
         options={[
           { value: 'png', label: t('page.capture.format.png') },
           { value: 'jpg', label: t('page.capture.format.jpg') },
@@ -402,6 +406,7 @@
         label={t('page.capture.scaleModeAria')}
         value={scaleMode}
         wrap={true}
+        disabled={readonly}
         options={[
           { value: 'native', label: t('page.capture.scaleMode.native') },
           { value: 'logical1x', label: t('page.capture.scaleMode.logical1x') },
@@ -426,6 +431,7 @@
         <Segmented
           label={t('page.storage.historyMaxAria')}
           value={historyMax}
+          disabled={readonly}
           options={[
             { value: 0, label: t('page.storage.historyMax.0') },
             { value: 10, label: t('page.storage.historyMax.10') },
@@ -438,7 +444,7 @@
           type="button"
           class="ink-btn ink-focus"
           disabled={readonly || historyCount === 0}
-          onclick={() => client.run('capture.history.clear')}
+          onclick={() => fireAndLog(client, 'storage.historyClear', () => client.run('capture.history.clear'))}
         >
           {t('page.capture.historyClear')}
         </button>

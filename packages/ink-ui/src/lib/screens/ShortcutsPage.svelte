@@ -1,4 +1,5 @@
 <script>
+  import { untrack } from 'svelte';
   import { isF1SharedDrawSlot, slotLabel } from '../models/shortcutLabels.js';
   import { Tabs } from 'bits-ui';
   import { SHORTCUT_GROUPS } from '@screen-ink/client';
@@ -14,6 +15,7 @@
   import { getFKeyGuidance } from '../models/fkeyVerify.js';
   import { formatConflictBanner, getShortcutRowDisplay } from '../models/shortcutDisplay.js';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
+  import { fireAndLog, formatErrorMessage, logUiError, safeCall } from '../models/safeCall.js';
   import { exportShortcutSheetPdf } from '../pdf/download.js';
 
   const GROUP_I18N_KEYS = {
@@ -56,16 +58,21 @@
   let lastFingerprint = $state('');
   let shakingId = $state(null);
   let feedbackById = $state({});
+  let actionError = $state('');
   let exportingPdf = $state(false);
+  let committing = false;
   let scrolled = $state(false);
 
   $effect(() => {
     let alive = true;
-    client.getState().then((s) => {
-      if (!alive) return;
-      state = s;
-      syncLang(s);
-    });
+    client
+      .getState()
+      .then((s) => {
+        if (!alive) return;
+        state = s;
+        syncLang(s);
+      })
+      .catch((err) => logUiError(client, 'shortcuts.getState', err));
     const off = client.subscribe((e) => {
       if (e.type === 'state') {
         state = e.state;
@@ -80,13 +87,15 @@
 
   $effect(() => {
     const fp = state?.keyboard?.fingerprint ?? '';
-    if (fp && fp !== lastFingerprint) {
-      if (lastFingerprint) {
-        fkeyDismissed = false;
-        fkeyCardSession = false;
+    untrack(() => {
+      if (fp && fp !== lastFingerprint) {
+        if (lastFingerprint) {
+          fkeyDismissed = false;
+          fkeyCardSession = false;
+        }
+        lastFingerprint = fp;
       }
-      lastFingerprint = fp;
-    }
+    });
   });
 
   $effect(() => {
@@ -98,7 +107,7 @@
   });
 
   function refreshKeyboardEnv() {
-    void client?.run?.('perm.refresh');
+    fireAndLog(client, 'shortcuts.permRefresh', () => client?.run?.('perm.refresh'));
   }
 
   function handleWindowVisibilityChange() {
@@ -151,6 +160,7 @@
 
   async function handleExportPdf() {
     if (exportingPdf) return;
+    actionError = '';
     exportingPdf = true;
     try {
       await exportShortcutSheetPdf(client, {
@@ -160,6 +170,9 @@
         version: state?.version,
         fkeyStandardConfirmed: state?.keyboard?.fkeyStatus === 'standardConfirmed',
       });
+    } catch (err) {
+      logUiError(client, 'shortcuts.exportPdf', err);
+      actionError = formatErrorMessage(err, t('error.ui.pdfFailed'));
     } finally {
       exportingPdf = false;
     }
@@ -185,24 +198,39 @@
   }
 
   async function commitCombo(id, combo) {
-    if (combo) {
-      await client.previewShortcut(id, combo);
-    }
-    const res = await client.setShortcut(id, combo);
-    if (res.ok) {
+    if (committing) return;
+    committing = true;
+    actionError = '';
+    try {
+      const res = await client.setShortcut(id, combo);
+      if (res?.ok) {
+        recordingId = null;
+        const next = { ...feedbackById };
+        delete next[id];
+        feedbackById = next;
+      } else {
+        feedbackById = {
+          ...feedbackById,
+          [id]: {
+            error: res?.reason || t('shortcuts.error.cannotRegister'),
+            suggestions: res?.suggestions || [],
+          },
+        };
+        triggerShake(id);
+      }
+    } catch (err) {
       recordingId = null;
-      const next = { ...feedbackById };
-      delete next[id];
-      feedbackById = next;
-    } else {
+      logUiError(client, 'shortcuts.setShortcut', err);
       feedbackById = {
         ...feedbackById,
         [id]: {
-          error: res.reason || t('shortcuts.error.cannotRegister'),
-          suggestions: res.suggestions || [],
+          error: formatErrorMessage(err, t('error.ui.requestFailed')),
+          suggestions: [],
         },
       };
       triggerShake(id);
+    } finally {
+      committing = false;
     }
   }
 
@@ -217,13 +245,13 @@
     }
 
     if (isClearOnly(e)) {
-      commitCombo(recordingId, '');
+      void commitCombo(recordingId, '');
       return;
     }
 
     const combo = eventToCombo(e, platform);
     if (!combo) return;
-    commitCombo(recordingId, combo);
+    void commitCombo(recordingId, combo);
   }
 
   function focusFirstConflict() {
@@ -234,8 +262,14 @@
 
   async function resetGroup(groupId) {
     recordingId = null;
+    actionError = '';
     feedbackById = {};
-    await client.resetShortcutGroup(groupId);
+    await safeCall(client, 'shortcuts.resetGroup', () => client.resetShortcutGroup(groupId), {
+      fallbackMessage: t('error.ui.requestFailed'),
+      onError: (_err, msg) => {
+        actionError = msg;
+      },
+    });
   }
 </script>
 
@@ -288,13 +322,21 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+    {#if actionError}
+      <Banner
+        kind="problem"
+        message={actionError}
+        secondaryLabel={t('settings.close')}
+        onSecondary={() => (actionError = '')}
+      />
+    {/if}
     {#if scopeTab === 'global' && conflictHeadline}
       <Banner
         kind="conflict"
         lead={conflictHeadline.lead}
         message={conflictHeadline.message}
         primaryLabel={conflicts.app ? t('shortcuts.conflict.howto') : t('shortcuts.conflict.change')}
-        onPrimary={() => (conflicts.app ? client.run('snipaste.howto') : focusFirstConflict())}
+        onPrimary={() => (conflicts.app ? fireAndLog(client, 'shortcuts.conflictHowto', () => client.run('snipaste.howto')) : focusFirstConflict())}
         secondaryLabel={conflicts.app ? t('shortcuts.conflict.change') : ''}
         onSecondary={conflicts.app ? focusFirstConflict : undefined}
       />

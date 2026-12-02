@@ -4,6 +4,7 @@
   import { buildCheatSheetColumns } from '../models/cheatSheet.js';
   import { locale, syncLang, t } from '../i18n/index.svelte.js';
   import { createKeyThrottle, trackUi } from '../models/telemetryUi.js';
+  import { formatErrorMessage, logUiError } from '../models/safeCall.js';
   import { exportShortcutSheetPdf } from '../pdf/download.js';
 
   const cheatSheetThrottle = createKeyThrottle(60_000);
@@ -31,6 +32,7 @@
 
   let state = $state(null);
   let exportingPdf = $state(false);
+  let pdfError = $state('');
 
   $effect(() => {
     if (open && cheatSheetThrottle.shouldTrack(`cheatsheet:${mode}`)) {
@@ -40,11 +42,14 @@
 
   $effect(() => {
     let alive = true;
-    client.getState().then((s) => {
-      if (!alive) return;
-      state = s;
-      syncLang(s);
-    });
+    client
+      .getState()
+      .then((s) => {
+        if (!alive) return;
+        state = s;
+        syncLang(s);
+      })
+      .catch((err) => logUiError(client, 'cheatsheet.getState', err));
     const off = client.subscribe((e) => {
       if (e.type === 'state') {
         state = e.state;
@@ -70,6 +75,7 @@
   async function handleExportPdf(e) {
     e?.stopPropagation?.();
     if (exportingPdf) return;
+    pdfError = '';
     exportingPdf = true;
     try {
       await exportShortcutSheetPdf(client, {
@@ -77,7 +83,11 @@
         lang: locale.lang,
         os: platform,
         version: state?.version,
+        fkeyStandardConfirmed: state?.keyboard?.fkeyStatus === 'standardConfirmed',
       });
+    } catch (err) {
+      logUiError(client, 'cheatsheet.exportPdf', err);
+      pdfError = formatErrorMessage(err, t('error.ui.pdfFailed'));
     } finally {
       exportingPdf = false;
     }
@@ -134,6 +144,10 @@
           <Icon name="close" size={16} />
         </button>
       </header>
+
+      {#if pdfError}
+        <p class="ink-cheat-error" role="alert">{pdfError}</p>
+      {/if}
 
       <div class="ink-cheat-grid">
         {#each columns as col (col.id)}
@@ -357,5 +371,15 @@
     color: var(--ink-sub);
     white-space: nowrap;
     flex: none;
+  }
+
+  .ink-cheat-error {
+    margin: 0 6px;
+    padding: 6px 10px;
+    border-radius: var(--ink-r-row);
+    background: var(--ink-danger-soft);
+    border: 1px solid var(--ink-banner-problem-border);
+    color: var(--ink-danger-text);
+    font-size: 12px;
   }
 </style>
