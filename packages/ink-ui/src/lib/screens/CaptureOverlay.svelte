@@ -589,6 +589,7 @@
             drawn = true;
           }
           if (drawn) {
+            releaseOffscreen();
             offscreenCanvas = canvas;
             offscreenCtx = ctx;
             offscreenW = canvas.width;

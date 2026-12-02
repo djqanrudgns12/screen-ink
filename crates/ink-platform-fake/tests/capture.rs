@@ -1047,3 +1047,65 @@ fn 캡처와_취소_30회_뒤에_오버레이와_틱이_남지_않는다() {
     assert!(w.overlay.0.lock().unwrap().showing.is_none());
     assert_eq!(s.next_tick_delay(), None);
 }
+
+/// 각 창이 마지막으로 아는 번호를 제안하고 해당 누름의 번호로 이동·해제한다.
+fn window_gesture(app: &mut InkService, local: &mut u64, from: (i32, i32), to: (i32, i32)) {
+    use ink_app::{capture::MoveSample, CaptureInput};
+    *local += 1;
+    let down = CaptureInput::GestureDown {
+        x: from.0, y: from.1, button: 0, alt: Some(true), shift: None, seq: None, gesture_id: Some(*local),
+    };
+    *local = app.capture_input_ack(down).expect("처리한 왼쪽 누름의 번호");
+    if from != to {
+        app.capture_input(CaptureInput::MoveBatch {
+            session: None, gesture_id: Some(*local),
+            samples: vec![MoveSample { x: to.0, y: to.1, alt: Some(true), shift: None, seq: None }],
+        });
+    }
+    app.capture_input(CaptureInput::GestureUp {
+        x: to.0, y: to.1, button: 0, alt: Some(true), shift: None, seq: None, gesture_id: Some(*local), tail_moves: vec![],
+    });
+}
+
+#[test]
+fn 두_모니터_확정뒤_안클릭_다른모니터_끌기와_바깥_클릭이_반영된다() {
+    use ink_app::CaptureInput;
+    use ink_domain::selection::Phase;
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    for drag in [true, false] {
+        app.start_capture(CaptureKind::Region);
+        let mut first = 0;
+        window_gesture(&mut app, &mut first, (400, 300), (800, 600));
+        let view = || world.notifier.0.lock().unwrap().captures.last().unwrap().clone();
+        let original = PhysRect::new(400, 300, 400, 300);
+        assert_eq!(view().selection.rect, Some(original));
+        let mut second = view().gesture_seq.unwrap();
+        window_gesture(&mut app, &mut first, (600, 450), (600, 450));
+        let end = if drag { (2300, 550) } else { (2000, 450) };
+        window_gesture(&mut app, &mut second, (2000, 450), end);
+        app.capture_input(CaptureInput::Move { x: 2520, y: 650 });
+        let expected = if drag { PhysRect::new(2000, 450, 300, 100) } else { PhysRect::new(400, 300, 1601, 300) };
+        assert_eq!((view().selection.phase, view().selection.rect), (Phase::Confirmed, Some(expected)));
+        if !drag {
+            app.capture_input(CaptureInput::Key { key: "z".into(), code: "KeyZ".into(), ctrl: true, shift: false, alt: false, meta: false });
+            assert_eq!(view().selection.rect, Some(original));
+        }
+        app.capture_input(CaptureInput::Command { name: "cancel".into() });
+    }
+}
+
+#[test]
+fn 영역_바깥_더블클릭은_원래_크기의_이미지를_복사한다() {
+    use ink_app::CaptureInput;
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    app.start_capture(CaptureKind::Region);
+    let mut seq = 0;
+    window_gesture(&mut app, &mut seq, (400, 300), (800, 600));
+    for _ in 0..2 {
+        window_gesture(&mut app, &mut seq, (950, 450), (950, 450));
+    }
+    app.capture_input(CaptureInput::Dblclick { x: 950, y: 450 });
+    assert_eq!(world.desk.0.lock().unwrap().images, vec![(400, 300)]);
+}
