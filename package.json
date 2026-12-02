@@ -24,6 +24,8 @@
     "release:feeds": "node scripts/sign-release-feeds.mjs",
     "release:verify": "node scripts/release-verify.mjs",
     "shortcuts:data": "node scripts/extract-shortcut-data.mjs",
+    "shortcuts:check": "node scripts/extract-shortcut-data.mjs --check",
+    "doctor": "node scripts/doctor.mjs",
     "i18n": "node scripts/i18n-build.mjs",
     "i18n:check": "node scripts/i18n-build.mjs --check",
     "msix:store": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-msix.ps1 -Channel store -Verify",

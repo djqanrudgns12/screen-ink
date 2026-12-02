@@ -1,6 +1,7 @@
 // 단축키 입력표(docs/shortcuts/shortcut-picker.html)의 SLOTS·SRC·REF를 꺼내
 // docs/shortcuts/catalog-v1.json으로 쓴다. Rust(ink-domain)와 UI가 이 한 파일을 같이 읽어
 // "입력표와 앱의 판정이 같다"(PRD R-KEY-5)를 지킨다. 사용: npm run shortcuts:data
+// 검사만(파일을 쓰지 않음): npm run shortcuts:check — 입력표와 catalog-v1.json이 다르면 종료 코드 1
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -47,5 +48,20 @@ const catalog = {
   refs,
 };
 const out = path.join(root, 'docs/shortcuts/catalog-v1.json');
-writeFileSync(out, JSON.stringify(catalog, null, 2) + '\n');
-console.log(`slots ${slots.length} · sources ${Object.keys(sources).length} · refs ${refs.length} → ${path.relative(root, out)}`);
+const want = JSON.stringify(catalog, null, 2) + '\n';
+if (process.argv.includes('--check')) {
+  let have = '';
+  try {
+    have = readFileSync(out, 'utf8');
+  } catch {
+    /* 파일 없음 = 다름 */
+  }
+  if (have !== want) {
+    console.error(`${path.relative(root, out)}이 입력표와 달라요 — npm run shortcuts:data`);
+    process.exit(1);
+  }
+  console.log(`${path.relative(root, out)} 최신(slots ${slots.length})`);
+} else {
+  writeFileSync(out, want);
+  console.log(`slots ${slots.length} · sources ${Object.keys(sources).length} · refs ${refs.length} → ${path.relative(root, out)}`);
+}
