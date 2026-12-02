@@ -267,7 +267,7 @@ fn store_package_dir_exists(local_app_data: &std::path::Path) -> bool {
     entries.filter_map(Result::ok).any(|e| {
         let name = e.file_name();
         let s = name.to_string_lossy();
-        s.starts_with("com.ssamuniverse.shookshok_") && e.path().is_dir()
+        ink_domain::package::is_store_package_family(&s) && e.path().is_dir()
     })
 }
 
@@ -282,7 +282,7 @@ pub fn detect_opposite_channel_installed(current_channel: InstallChannel) -> boo
     }
 }
 
-/// MSIX Store 패키지의 VFS Roaming 경로(`LocalAppData\Packages\com.ssamuniverse.shookshok_*\LocalCache\Roaming`)에
+/// MSIX 패키지별 VFS Roaming 경로에
 /// 기존 설정 파일(또는 `.bak`)이 남아 있는지 확인한다.
 pub fn store_vfs_settings_exist_in(local_app_data: &std::path::Path) -> bool {
     let packages = local_app_data.join("Packages");
@@ -290,7 +290,7 @@ pub fn store_vfs_settings_exist_in(local_app_data: &std::path::Path) -> bool {
     entries.filter_map(Result::ok).any(|e| {
         let name = e.file_name();
         let s = name.to_string_lossy();
-        if !s.starts_with("com.ssamuniverse.shookshok_") || !e.path().is_dir() {
+        if !ink_domain::package::is_store_package_family(&s) || !e.path().is_dir() {
             return false;
         }
         let roaming = e.path().join("LocalCache").join("Roaming");
@@ -990,6 +990,22 @@ mod tests {
     fn 전체화면_알림_상태_조회가_정상_반환한다() {
         // 읽기 전용 OS 질의가 예외 없이 bool을 돌려준다.
         let _active = fullscreen_app_active();
+    }
+
+    #[test]
+    fn 스토어_패키지_이름_c9149c5d의_설정을_찾는다() {
+        let root = std::env::temp_dir().join(format!("shookshok-store-family-{}", std::process::id()));
+        let packages = root.join("Packages");
+        let legacy_settings = std::path::Path::new("LocalCache").join("Roaming").join("screen-ink");
+        for (family, expected) in [("C9149C5D.ShookShokOther_abc", false), ("c9149c5d.SHOOKSHOK_abc", true)] {
+            let roaming = packages.join(family).join(&legacy_settings);
+            std::fs::create_dir_all(&roaming).unwrap();
+            std::fs::write(roaming.join("settings.json.bak"), b"{}").unwrap();
+            assert_eq!(store_package_dir_exists(&root), expected);
+            assert_eq!(store_vfs_settings_exist_in(&root), expected);
+            std::fs::remove_dir_all(packages.join(family)).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

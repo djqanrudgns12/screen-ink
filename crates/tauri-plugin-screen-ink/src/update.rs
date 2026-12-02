@@ -457,7 +457,7 @@ pub(super) fn open_window_with_focus<R: Runtime>(
         let dark = crate::chrome::is_dark_for_app(&h);
         if let Some(w) = h.get_webview_window(UPDATE) {
             crate::chrome::apply_update_chrome(&w, dark);
-            let _ = w.emit(EVT_UPDATE, current_state_envelope());
+            let _ = h.emit_to(UPDATE, EVT_UPDATE, current_state_envelope());
             let already_visible_in_work_area = w.is_visible().unwrap_or(false)
                 && match (w.outer_position(), w.outer_size(), w.current_monitor()) {
                     (Ok(pos), Ok(sz), Ok(Some(mon))) => {

@@ -196,17 +196,28 @@ function toZip64(zip) {
 test('release-verify: ZIP64 MSIX 안의 Store 실행 파일도 격리 검사한다', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shookshok-zip64-'));
   try {
+    const manifest = ['AppxManifest.xml', Buffer.from(
+      '<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"><Identity Name="C9149C5D.ShookShok"/></Package>',
+    )];
     const clean = path.join(tmp, 'clean_store.msix');
-    fs.writeFileSync(clean, toZip64(makeMinimalZip([['AppxManifest.xml', Buffer.from('<Package/>')], ['screen-ink.exe', makeFakePe('store clean')]])));
+    fs.writeFileSync(clean, toZip64(makeMinimalZip([manifest, ['screen-ink.exe', makeFakePe('store clean')]])));
     assert.deepEqual(parseZipEntries(fs.readFileSync(clean)).map((e) => e.name), ['AppxManifest.xml', 'screen-ink.exe']);
     assert.equal(checkStorePe(clean).ok, true);
 
+    for (const xml of [null, '<Package/>', '<Package><Identity Name="Unknown.App"/></Package>',
+      '<Package><!-- <Identity Name="C9149C5D.ShookShok"/> --><Identity Name="Wrong"/></Package>']) {
+      const entries = [['screen-ink.exe', makeFakePe('store clean')]];
+      if (xml) entries.push(['AppxManifest.xml', Buffer.from(xml)]);
+      fs.writeFileSync(clean, makeMinimalZip(entries));
+      assert.throws(() => checkStorePe(clean), /AppxManifest.xml.*Identity/);
+    }
+
     const dirty = path.join(tmp, 'dirty_store.msix');
-    fs.writeFileSync(dirty, toZip64(makeMinimalZip([['screen-ink.exe', makeFakePe('latest-win-exe.json')]])));
+    fs.writeFileSync(dirty, toZip64(makeMinimalZip([manifest, ['screen-ink.exe', makeFakePe('latest-win-exe.json')]])));
     assert.throws(() => checkStorePe(dirty), /Store 격리 위반/);
 
     const dirtySecret = path.join(tmp, 'dirty_secret_store.msix');
-    fs.writeFileSync(dirtySecret, toZip64(makeMinimalZip([['screen-ink.exe', makeFakePe('phc_leak_token')]])));
+    fs.writeFileSync(dirtySecret, toZip64(makeMinimalZip([manifest, ['screen-ink.exe', makeFakePe('phc_leak_token')]])));
     assert.throws(() => checkStorePe(dirtySecret), /텔레메트리 비밀값/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
