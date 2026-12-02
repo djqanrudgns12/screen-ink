@@ -184,7 +184,7 @@ pub fn allowed_props_for(event: &str) -> Option<&'static [&'static str]> {
         "settings_action" => &["action", "setting_key"],
         "onboarding_step" => &["step"],
         "ui_surface_opened" => &["surface", "key"],
-        "update_action" => &["action", "channel", "error_code"],
+        "update_action" => &["action", "channel", "update_channel", "error_code"],
 
         _ => return None,
     })

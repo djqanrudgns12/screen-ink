@@ -314,6 +314,34 @@ test('PRD §2.4의 36개 표준 이벤트 화이트리스트가 누락 없이 �
   }
 });
 
+test('update_action은 공통 channel과 update_channel 속성을 모두 보존해 전달한다', async () => {
+  let forwarded = null;
+  const res = await handleRequest(
+    makeJsonReq({
+      batch: [
+        {
+          event: 'update_action',
+          distinct_id: VALID_ID,
+          properties: {
+            channel: 'win-nsis',
+            update_channel: 'win-portable',
+            action: 'install_started',
+          },
+        },
+      ],
+    }),
+    VALID_ENV,
+    async (req) => {
+      forwarded = await req.json();
+      return new Response('{}', { status: 200 });
+    },
+  );
+  assert.equal(res.status, 202);
+  assert.equal(forwarded.batch[0].properties.channel, 'win-nsis');
+  assert.equal(forwarded.batch[0].properties.update_channel, 'win-portable');
+  assert.equal(forwarded.batch[0].properties.action, 'install_started');
+});
+
 test('정확한 media-type·Content-Length·토큰 선검증 및 IP/제어문자/비ISO timestamp 차단이 동작한다', async () => {
   // application/json-patch+json 거부, charset 파라미터 허용
   const patchType = await handleRequest(
