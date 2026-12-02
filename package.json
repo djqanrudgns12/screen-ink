@@ -32,8 +32,9 @@
     "msix:direct": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-msix.ps1 -Channel direct -EmitAppInstaller -Verify"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12 <23"
   },
+  "packageManager": "npm@10.9.9",
   "devDependencies": {
     "@playwright/test": "1.64.1",
     "@testing-library/svelte": "^5.4.2",
