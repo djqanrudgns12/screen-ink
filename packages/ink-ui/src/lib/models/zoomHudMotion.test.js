@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEADBAND_HIGH_PX_S,
+  DEADBAND_LOW_PX_S,
   DEFAULT_FRAME_MS,
   FRAME_MS_MAX,
   FRAME_MS_MIN,
@@ -19,6 +21,7 @@ import {
   pushCursorSample,
   resetCursorMotion,
   sameViewport,
+  snapToDevicePixel,
 } from './zoomHudMotion.js';
 import { zoomHudStructureEqual } from './zoomHud.js';
 
@@ -122,11 +125,21 @@ test('외삽은 시간·거리 상한을 넘지 않는다', () => {
   const n = createCursorMotion();
   feed(n, [
     { x: 0, y: 0, t: 0 },
-    { x: 4, y: 3, t: 16 }, // 312.5 px/s
+    { x: 16, y: 12, t: 16 }, // 1250 px/s -> gain = 1
   ]);
-  const q = predictCursor(n, MONO0 + 16 + 6 + 40, 40);
-  const moved = Math.hypot(q.x - 4, q.y - 3);
-  assert.ok(close(moved, (312.5 * PREDICT_MAX_MS) / 1000, 1e-6), `시간 상한 ${moved}`);
+  // explicit large frameMs=40 so maxMs = PREDICT_MAX_MS(50)
+  const q = predictCursor(n, MONO0 + 16 + 6 + 40, 40, 40);
+  const moved = Math.hypot(q.x - 16, q.y - 12);
+  assert.ok(close(moved, PREDICT_MAX_PX, 1e-6), `거리 상한 ${moved}`);
+
+  const n2 = createCursorMotion();
+  feed(n2, [
+    { x: 0, y: 0, t: 0 },
+    { x: 8, y: 6, t: 16 }, // 625 px/s (>= 600 -> gain = 1)
+  ]);
+  const q2 = predictCursor(n2, MONO0 + 16 + 6 + 40, 40, 40);
+  const moved2 = Math.hypot(q2.x - 8, q2.y - 6);
+  assert.ok(close(moved2, (625 * PREDICT_MAX_MS) / 1000, 1e-6), `시간 상한 ${moved2}`);
 });
 
 test('표본 사이가 너무 길면(멈췄다 다시 움직임) 첫 표본에서는 속도를 추정하지 않는다', () => {
@@ -141,14 +154,74 @@ test('표본 사이가 너무 길면(멈췄다 다시 움직임) 첫 표본에�
   assert.ok(close(m.vx, 1000), '두 번째 표본부터 속도');
 });
 
-test('속도는 최근 구간 쪽으로 평활되고 방향 전환을 따라간다', () => {
+test('속도는 최소제곱으로 추종하고 방향 반전 때는 블렌드를 생략한다', () => {
   const m = createCursorMotion();
   feed(m, [
     { x: 0, y: 0, t: 0 },
     { x: 16, y: 0, t: 16 }, // +1000
-    { x: 16, y: 16, t: 32 }, // 아래로 +1000
+    { x: 16, y: 16, t: 32 }, // 아래로 +1000 (90도 꺾임)
   ]);
-  assert.ok(m.vy > 600 && m.vx < 400 && m.vx > 0, `${m.vx}, ${m.vy}`);
+  assert.ok(close(m.vx, 500) && close(m.vy, 500), `${m.vx}, ${m.vy}`);
+
+  // 180도 방향 반전: 이전 x 관성 없이 즉시 반대 속도로 전환
+  feed(m, [{ x: 0, y: 16, t: 48 }]);
+  assert.ok(close(m.vx, -1000) && close(m.vy, 0), `반전 바이패스 ${m.vx}, ${m.vy}`);
+});
+
+test('C2: 저속 계단 입력에서 출력이 단조 증가한다(역방향 0.25 px 초과 0회)', () => {
+  const m = createCursorMotion();
+  let t = 0;
+  let x = 100;
+  let lastPredX = 100;
+  let backwardViolations = 0;
+  // 144 Hz(≈ 6.94 ms)마다 간헐 1 px 이동 (~144 px/s 이하 및 ~200 px/s 저속 혼합)
+  for (let tick = 0; tick < 60; tick++) {
+    t += 7;
+    if (tick % 2 === 1) x += 1;
+    // Rust 디바운스 후 이동 시점이나 저속 구간의 표본 입력
+    if (tick === 0 || tick % 2 === 1) {
+      pushCursorSample(m, x, 200, WALL0 + t, MONO0 + t + 4, WALL0 + t + 4);
+    }
+    const p1 = predictCursor(m, MONO0 + t + 6, 7, 7);
+    assert.ok(p1);
+    if (p1.x < lastPredX - 0.25) backwardViolations += 1;
+    lastPredX = p1.x;
+    // 멈춤 표본 직후에도 큰 역행이 없어야 함
+    if (tick === 20) {
+      pushCursorSample(m, x, 200, WALL0 + t + 28, MONO0 + t + 32, WALL0 + t + 32);
+      const pStop = predictCursor(m, MONO0 + t + 34, 7, 7);
+      if (pStop.x < x - 0.25) backwardViolations += 1;
+    }
+  }
+  assert.equal(backwardViolations, 0, '저속 계단 입력 역방향 튐 0회');
+  assert.ok(DEADBAND_LOW_PX_S === 150 && DEADBAND_HIGH_PX_S === 600);
+});
+
+test('C2: 플릭 후 멈춤 시 넘침이 40 px 이하이며 멈춤 표본 뒤 즉시 수렴한다', () => {
+  const m = createCursorMotion();
+  feed(m, [
+    { x: 0, y: 0, t: 0 },
+    { x: 64, y: 0, t: 16 },
+    { x: 128, y: 0, t: 32 },
+  ]);
+  const p = predictCursor(m, MONO0 + 32 + 12, 16.67, 16.67);
+  assert.ok(p.x - 128 <= PREDICT_MAX_PX + 1e-6, `오버슈트 ${p.x - 128}`);
+  feed(m, [{ x: 128, y: 0, t: 60 }]);
+  assert.deepEqual(predictCursor(m, MONO0 + 68, 16.67, 16.67), { x: 128, y: 0 });
+});
+
+test('C2: 같은 sampleT·좌표 재전송(미니맵·설정 패킷)은 속도를 보존하고, DPR 픽셀 스냅이 정확하다', () => {
+  const m = createCursorMotion();
+  feed(m, [
+    { x: 0, y: 0, t: 0 },
+    { x: 16, y: 0, t: 16 },
+  ]);
+  const vxBefore = m.vx;
+  pushCursorSample(m, 16, 0, WALL0 + 16, MONO0 + 25, WALL0 + 25);
+  assert.equal(m.vx, vxBefore);
+  assert.equal(snapToDevicePixel(100.3, 1), 100);
+  assert.equal(snapToDevicePixel(100.3, 1.5), Math.round(100.3 * 1.5) / 1.5);
+  assert.equal(snapToDevicePixel(100.7, 2), 100.5);
 });
 
 test('시계가 어긋나 표본 나이가 음수·과대여도 범위 안으로 자른다', () => {

@@ -214,17 +214,26 @@ mod win {
         fn spawn_ticks(&self) {
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             let (g, app) = (self.gen.clone(), self.app.clone());
-            let tick = self
+            let timing = self
                 .last_monitor
-                .map(|m| {
-                    let hz = ink_platform_windows::wgc_magnifier::monitor_refresh_hz(m).clamp(60, 240);
-                    Duration::from_nanos((1_000_000_000u64 / u64::from(hz)).max(1))
-                })
-                .unwrap_or(TICK);
+                .map(ink_platform_windows::wgc_magnifier::monitor_refresh_period);
+            let (tick, refresh_source) = match timing {
+                Some(t) => (t.period, Some(t.source)),
+                None => (TICK, None),
+            };
             let first_lead = (tick / 3).max(Duration::from_millis(2));
             let pending = Arc::new(AtomicBool::new(false));
             let spawned = std::thread::Builder::new().name("ink-zoom-tick".into()).spawn(move || {
                 let mut next = Instant::now() + first_lead;
+                let mut gaps_us = [0u32; 512];
+                let mut gap_len = 0usize;
+                let mut gap_idx = 0usize;
+                let mut total_ticks = 0u64;
+                let mut over_1_5x = 0u64;
+                let mut skipped_pending = 0u64;
+                let mut max_us = 0u32;
+                let mut prev_wake: Option<Instant> = None;
+                let tick_us = tick.as_micros();
                 loop {
                     let now = Instant::now();
                     if next > now {
@@ -232,12 +241,28 @@ mod win {
                     } else {
                         next = now;
                     }
+                    let woken = Instant::now();
+                    if let Some(prev) = prev_wake {
+                        let us = woken.saturating_duration_since(prev).as_micros().min(u128::from(u32::MAX)) as u32;
+                        gaps_us[gap_idx] = us;
+                        gap_idx = (gap_idx + 1) % gaps_us.len();
+                        gap_len = (gap_len + 1).min(gaps_us.len());
+                        total_ticks += 1;
+                        if us > max_us {
+                            max_us = us;
+                        }
+                        if u128::from(us) * 2 > tick_us * 3 {
+                            over_1_5x += 1;
+                        }
+                    }
+                    prev_wake = Some(woken);
                     next += tick;
                     if g.load(Ordering::SeqCst) != gen {
                         break;
                     }
                     // 메인 스레드가 지난 틱을 아직 못 돌렸으면 쌓지 않는다
                     if pending.swap(true, Ordering::SeqCst) {
+                        skipped_pending += 1;
                         continue;
                     }
                     let (h, p, g2) = (app.clone(), pending.clone(), g.clone());
@@ -254,6 +279,18 @@ mod win {
                     if posted.is_err() {
                         break;
                     }
+                }
+                if gap_len > 0 && log::log_enabled!(log::Level::Debug) {
+                    let s = &mut gaps_us[..gap_len];
+                    s.sort_unstable();
+                    let q = |num: usize, den: usize| s[((gap_len.saturating_mul(num)) / den).min(gap_len - 1)];
+                    log::debug!(
+                        "zoom tick stats: target_us={} source={refresh_source:?} n={total_ticks} p50={}us p95={}us p99={}us max={max_us}us over_1_5x={over_1_5x} skipped={skipped_pending}",
+                        tick_us,
+                        q(50, 100),
+                        q(95, 100),
+                        q(99, 100)
+                    );
                 }
             });
             if let Err(e) = spawned {

@@ -669,6 +669,139 @@ fn find_hmonitor(target: PhysRect) -> Option<HMONITOR> {
     (!h.is_invalid()).then_some(h)
 }
 
+/// 주사율 조회 출처(계측·진단 로그용).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshSource {
+    QueryDisplayConfig { num: u32, den: u32 },
+    DevMode { hz: u32 },
+    Default,
+}
+
+/// 대상 모니터의 정밀 주사 주기 및 조회 출처.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefreshTiming {
+    pub period: Duration,
+    pub source: RefreshSource,
+}
+
+/// 분자/분모 유리수 주사율(Hz)을 `[50, 240] Hz` 범위의 나노초 틱 주기로 환산한다.
+pub fn refresh_period_from_rational(num: u32, den: u32) -> Option<Duration> {
+    if num == 0 || den == 0 {
+        return None;
+    }
+    let hz = (f64::from(num) / f64::from(den)).clamp(50.0, 240.0);
+    if !hz.is_finite() || hz <= 0.0 {
+        return None;
+    }
+    let ns = (1_000_000_000.0 / hz).round().max(1.0) as u64;
+    Some(Duration::from_nanos(ns))
+}
+
+fn wide_z_eq(a: &[u16], b: &[u16]) -> bool {
+    let al = a.iter().position(|&c| c == 0).unwrap_or(a.len());
+    let bl = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    a[..al] == b[..bl]
+}
+
+fn query_display_config_timing(gdi_device: &[u16; 32]) -> Option<RefreshTiming> {
+    use windows_sys::Win32::Devices::Display::{
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        QDC_ONLY_ACTIVE_PATHS,
+    };
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    unsafe {
+        for _ in 0..3 {
+            let mut path_count = 0u32;
+            let mut mode_count = 0u32;
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) != 0
+                || path_count == 0
+                || mode_count == 0
+            {
+                return None;
+            }
+            let mut paths = vec![std::mem::zeroed::<DISPLAYCONFIG_PATH_INFO>(); path_count as usize];
+            let mut modes = vec![std::mem::zeroed::<DISPLAYCONFIG_MODE_INFO>(); mode_count as usize];
+            let rc = QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            );
+            if rc == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            if rc != 0 {
+                return None;
+            }
+            paths.truncate(path_count as usize);
+            for path in &paths {
+                let mut src_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                        size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                        adapterId: path.sourceInfo.adapterId,
+                        id: path.sourceInfo.id,
+                    },
+                    viewGdiDeviceName: [0u16; 32],
+                };
+                if DisplayConfigGetDeviceInfo(&mut src_name.header) == 0 && wide_z_eq(&src_name.viewGdiDeviceName, gdi_device) {
+                    let rate = path.targetInfo.refreshRate;
+                    if let Some(period) = refresh_period_from_rational(rate.Numerator, rate.Denominator) {
+                        return Some(RefreshTiming {
+                            period,
+                            source: RefreshSource::QueryDisplayConfig {
+                                num: rate.Numerator,
+                                den: rate.Denominator,
+                            },
+                        });
+                    }
+                }
+            }
+            return None;
+        }
+        None
+    }
+}
+
+/// 지정 모니터의 정밀 주사 주기(`QueryDisplayConfig` 분수 주사율 우선, 실패 시 `EnumDisplaySettingsW` 폴백)를 반환한다.
+pub fn monitor_refresh_period(monitor: PhysRect) -> RefreshTiming {
+    let fallback = RefreshTiming {
+        period: Duration::from_nanos(16_666_667),
+        source: RefreshSource::Default,
+    };
+    let Some(hm) = find_hmonitor(monitor) else {
+        return fallback;
+    };
+    unsafe {
+        let mut info: windows_sys::Win32::Graphics::Gdi::MONITORINFOEXW = std::mem::zeroed();
+        info.monitorInfo.cbSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::MONITORINFOEXW>() as u32;
+        if windows_sys::Win32::Graphics::Gdi::GetMonitorInfoW(hm.0 as _, &mut info as *mut _ as *mut _) == 0 {
+            return fallback;
+        }
+        if let Some(qdc) = query_display_config_timing(&info.szDevice) {
+            return qdc;
+        }
+        let mut dm: windows_sys::Win32::Graphics::Gdi::DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::DEVMODEW>() as u16;
+        if windows_sys::Win32::Graphics::Gdi::EnumDisplaySettingsW(
+            info.szDevice.as_ptr(),
+            windows_sys::Win32::Graphics::Gdi::ENUM_CURRENT_SETTINGS,
+            &mut dm,
+        ) == 0
+        {
+            return fallback;
+        }
+        let hz = dm.dmDisplayFrequency.clamp(50, 240);
+        RefreshTiming {
+            period: Duration::from_nanos((1_000_000_000u64 / u64::from(hz)).max(1)),
+            source: RefreshSource::DevMode { hz },
+        }
+    }
+}
+
 /// 지정 모니터의 현재 주사율(Hz)을 조회한다. 조회 실패 시 60을 돌려준다.
 pub fn monitor_refresh_hz(monitor: PhysRect) -> u32 {
     let Some(hm) = find_hmonitor(monitor) else {
@@ -2272,6 +2405,10 @@ fn run_wgc_session(
     let mut pending_present = false;
     let mut resume_floor: Option<(i64, Instant)> = None;
     let mut paused = false;
+    let mut wgc_frames_total = 1u64;
+    let mut wgc_presents_total = 1u64;
+    let mut wgc_frames_1x = u64::from((initial_vp.scale - 1.0).abs() <= 1e-4);
+    let mut wgc_presents_1x = wgc_frames_1x;
     'worker: loop {
         if shared.stop.load(Ordering::SeqCst) || cap.closed.load(Ordering::SeqCst) {
             if cap.closed.load(Ordering::SeqCst) && !shared.stop.load(Ordering::SeqCst) {
@@ -2368,6 +2505,10 @@ fn run_wgc_session(
             Ok(changed) => {
                 if changed {
                     resume_floor = None;
+                    wgc_frames_total += 1;
+                    if (vp.scale - 1.0).abs() <= 1e-4 {
+                        wgc_frames_1x += 1;
+                    }
                 }
                 changed
             }
@@ -2395,6 +2536,10 @@ fn run_wgc_session(
             match cap.drain_latest_frame(&mut presenter, min_ts_post, qpf, &mut last_frame_ts) {
                 Ok(true) => {
                     resume_floor = None;
+                    wgc_frames_total += 1;
+                    if (vp.scale - 1.0).abs() <= 1e-4 {
+                        wgc_frames_1x += 1;
+                    }
                 }
                 Ok(false) => {}
                 Err(e) => {
@@ -2410,6 +2555,10 @@ fn run_wgc_session(
                     rendered_vp = Some(vp);
                     rendered_crisp = crisp;
                     pending_present = update_pending_present(pending_present, false, false, true);
+                    wgc_presents_total += 1;
+                    if (vp.scale - 1.0).abs() <= 1e-4 {
+                        wgc_presents_1x += 1;
+                    }
                 }
                 Err(e) if is_device_lost(&e) => {
                     log::warn!("wgc magnifier device lost: {:#010x}", e.code().0);
@@ -2427,6 +2576,9 @@ fn run_wgc_session(
 
     presenter.hide();
     let _ = hide_tx.send(());
+    log::debug!(
+        "wgc zoom stats: frames_total={wgc_frames_total}, presents_total={wgc_presents_total}, frames_1x={wgc_frames_1x}, presents_1x={wgc_presents_1x}"
+    );
     cap.close();
     presenter.clear_session_surfaces();
     if shared.lost.load(Ordering::SeqCst) {
@@ -3445,5 +3597,24 @@ mod tests {
         assert!(p.hwnd.0.is_null());
         assert!(!unsafe { IsWindow(Some(orig_hwnd)).as_bool() });
         drop(p);
+    }
+
+    #[test]
+    fn 분수_주사율_계산은_143_98과_59_94_hz를_정확히_환산하고_0분모는_폴백한다() {
+        assert_eq!(refresh_period_from_rational(0, 1000), None);
+        assert_eq!(refresh_period_from_rational(60, 0), None);
+
+        let p143 = refresh_period_from_rational(143_980, 1000).expect("143.98 Hz");
+        // 1e9 / 143.98 ≈ 6_945_409 ns (정수 143Hz 6_993_006 ns와 47.6 µs/틱 차이 제거)
+        assert!((p143.as_nanos() as i64 - 6_945_409).abs() <= 2);
+
+        let p59 = refresh_period_from_rational(60_000, 1001).expect("59.94 Hz");
+        assert!((p59.as_nanos() as i64 - 16_683_333).abs() <= 2);
+
+        // 하한 50 Hz · 상한 240 Hz clamp
+        let p_low = refresh_period_from_rational(24, 1).expect("clamped 50 Hz");
+        assert_eq!(p_low, Duration::from_nanos(20_000_000));
+        let p_hi = refresh_period_from_rational(360, 1).expect("clamped 240 Hz");
+        assert_eq!(p_hi, Duration::from_nanos(4_166_667));
     }
 }

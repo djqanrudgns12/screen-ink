@@ -34,6 +34,7 @@
     pushCursorSample,
     resetCursorMotion,
     sameViewport,
+    snapToDevicePixel,
   } from '../models/zoomHudMotion.js';
 
   /** @type {{ client: import('@screen-ink/client').InkClient, class?: string }} */
@@ -67,6 +68,7 @@
   let leadFrames = PRESENT_LEAD_FRAMES;
   let drawnX = NaN;
   let drawnY = NaN;
+  let wallBase = NaN;
   /** @type {import('@screen-ink/client').LiveZoomState['viewport'] | null} */
   let pendingViewport = null;
   /**
@@ -75,7 +77,64 @@
    */
   let lastRaw = null;
 
+  // ── 세션 링버퍼 계측 (최대 256표본 고정, 정상 동작 중 메모리 증가 0) ──
+  const RING_CAP = 256;
+  const recvAgeRing = new Float64Array(RING_CAP);
+  const rafAgeRing = new Float64Array(RING_CAP);
+  const predErrRing = new Float64Array(RING_CAP);
+  let recvAgeIdx = 0;
+  let recvAgeCount = 0;
+  let rafAgeIdx = 0;
+  let rafAgeCount = 0;
+  let predErrIdx = 0;
+  let predErrCount = 0;
+  let backwardSnapCount = 0;
+  let moveDirX = 0;
+  let moveDirY = 0;
+  let prevAnchorX = NaN;
+  let prevAnchorY = NaN;
+  let lastSampleTLogged = NaN;
+
+  function resetMotionRing() {
+    recvAgeIdx = 0;
+    recvAgeCount = 0;
+    rafAgeIdx = 0;
+    rafAgeCount = 0;
+    predErrIdx = 0;
+    predErrCount = 0;
+    backwardSnapCount = 0;
+    moveDirX = 0;
+    moveDirY = 0;
+    prevAnchorX = NaN;
+    prevAnchorY = NaN;
+    lastSampleTLogged = NaN;
+  }
+
+  /** @param {Float64Array} buf @param {number} count */
+  function summarizeRing(buf, count) {
+    const n = Math.min(count, RING_CAP);
+    if (n <= 0) return null;
+    const arr = Array.from(buf.subarray(0, n)).sort((a, b) => a - b);
+    const p50 = arr[Math.min(n - 1, Math.floor((n - 1) * 0.5))];
+    const p95 = arr[Math.min(n - 1, Math.max(0, Math.ceil(n * 0.95) - 1))];
+    return { n, p50, p95, max: arr[n - 1] };
+  }
+
+  function flushMotionRing() {
+    if (recvAgeCount === 0 && rafAgeCount === 0 && predErrCount === 0) return;
+    const recv = summarizeRing(recvAgeRing, recvAgeCount);
+    const raf = summarizeRing(rafAgeRing, rafAgeCount);
+    const err = summarizeRing(predErrRing, predErrCount);
+    let msg = `perf: zoom-hud-motion backwards=${backwardSnapCount}`;
+    if (recv) msg += ` recv_p50=${recv.p50.toFixed(1)}ms recv_p95=${recv.p95.toFixed(1)}ms`;
+    if (raf) msg += ` raf_p50=${raf.p50.toFixed(1)}ms raf_p95=${raf.p95.toFixed(1)}ms`;
+    if (err) msg += ` pred_err_p50=${err.p50.toFixed(2)}px pred_err_p95=${err.p95.toFixed(2)}px`;
+    resetMotionRing();
+    client.uiLog?.('debug', msg);
+  }
+
   const nowMono = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const nowWall = (mono) => (Number.isFinite(wallBase) ? wallBase + mono : Date.now());
 
   /**
    * 커서 표시기를 `ts`(rAF 시각) 기준 외삽 자리로 옮긴다. 다음 프레임에도 그릴 것이 있으면 true.
@@ -84,10 +143,29 @@
   function drawCursor(ts) {
     const el = cursorEl;
     if (!el) return false;
-    const p = predictCursor(motion, ts, leadFrames * frameMs);
+    const p = predictCursor(motion, ts, leadFrames * frameMs, frameMs);
     if (!p) return false;
-    const q = clampPredicted(p, motion, vw, vh);
+    const c = clampPredicted(p, motion, vw, vh);
+    const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const q = { x: snapToDevicePixel(c.x, dpr), y: snapToDevicePixel(c.y, dpr) };
+    if (motion.predict && Number.isFinite(motion.at) && motion.t !== lastSampleTLogged && ts >= motion.at) {
+      const rafAge = ts - motion.at;
+      if (rafAge >= 0 && rafAge < 5000) {
+        rafAgeRing[rafAgeIdx] = rafAge;
+        rafAgeIdx = (rafAgeIdx + 1) % RING_CAP;
+        rafAgeCount += 1;
+      }
+      lastSampleTLogged = motion.t;
+    }
     if (q.x !== drawnX || q.y !== drawnY) {
+      if (Number.isFinite(drawnX) && Number.isFinite(drawnY) && (moveDirX !== 0 || moveDirY !== 0)) {
+        const dx = q.x - drawnX;
+        const dy = q.y - drawnY;
+        const revProj = -(dx * moveDirX + dy * moveDirY);
+        if (revProj > 1) {
+          backwardSnapCount += 1;
+        }
+      }
       drawnX = q.x;
       drawnY = q.y;
       el.style.transform = `translate3d(${q.x}px, ${q.y}px, 0)`;
@@ -139,18 +217,59 @@
    */
   function acceptZoom(prev, next) {
     if (!next) {
+      flushMotionRing();
       resetCursorMotion(motion);
+      wallBase = NaN;
       pendingViewport = null;
       mapViewport = null;
       zoom = null;
       return;
     }
-    if (prev && prev.session !== next.session) resetCursorMotion(motion);
+    const mono = nowMono();
+    if (!prev || prev.session !== next.session || !Number.isFinite(wallBase)) {
+      if (prev && prev.session !== next.session) flushMotionRing();
+      resetCursorMotion(motion);
+      resetMotionRing();
+      wallBase = Date.now() - mono;
+    }
+    const wallNow = nowWall(mono);
     const anchor = cursorAnchor(next.cursorCss);
     if (anchor) {
-      pushCursorSample(motion, anchor.x, anchor.y, next.sampleT, nowMono(), Date.now());
+      if (typeof next.sampleT === 'number' && Number.isFinite(next.sampleT) && next.sampleT > 0) {
+        const recvAge = Math.max(0, wallNow - next.sampleT);
+        if (recvAge < 5000) {
+          recvAgeRing[recvAgeIdx] = recvAge;
+          recvAgeIdx = (recvAgeIdx + 1) % RING_CAP;
+          recvAgeCount += 1;
+        }
+        if (motion.has && motion.predict && next.sampleT > motion.t && (anchor.x !== motion.x || anchor.y !== motion.y)) {
+          const sampleMono = mono - Math.max(0, wallNow - next.sampleT);
+          const pred = predictCursor(motion, sampleMono, 0, frameMs);
+          if (pred) {
+            predErrRing[predErrIdx] = Math.hypot(pred.x - anchor.x, pred.y - anchor.y);
+            predErrIdx = (predErrIdx + 1) % RING_CAP;
+            predErrCount += 1;
+          }
+        }
+      }
+      if (Number.isFinite(prevAnchorX) && Number.isFinite(prevAnchorY)) {
+        const sdx = anchor.x - prevAnchorX;
+        const sdy = anchor.y - prevAnchorY;
+        const dist = Math.hypot(sdx, sdy);
+        if (dist >= 2) {
+          moveDirX = sdx / dist;
+          moveDirY = sdy / dist;
+        }
+      }
+      prevAnchorX = anchor.x;
+      prevAnchorY = anchor.y;
+      pushCursorSample(motion, anchor.x, anchor.y, next.sampleT, mono, wallNow);
     } else {
       resetCursorMotion(motion);
+      prevAnchorX = NaN;
+      prevAnchorY = NaN;
+      moveDirX = 0;
+      moveDirY = 0;
     }
     leadFrames = predictLeadFrames(next);
     if (!zoomHudStructureEqual(zoom, next)) {
@@ -160,7 +279,7 @@
       pendingViewport = null;
       drawnX = NaN;
       drawnY = NaN;
-      drawCursor(nowMono());
+      drawCursor(mono);
     } else if (!sameViewport(mapViewport, next.viewport)) {
       pendingViewport = next.viewport ?? null;
     }
@@ -225,7 +344,7 @@
           const sampleT = perfPendingSampleT;
           perfPendingT = null;
           perfPendingSampleT = null;
-          const wallNow = performance.timeOrigin + performance.now();
+          const wallNow = nowWall(nowMono());
           const dt = wallNow - sentT;
           if (Number.isFinite(dt) && dt >= 0 && dt < 60_000) {
             perfSamples.push(dt);
@@ -264,6 +383,7 @@
       rafId = 0;
       if (perfTimer) clearInterval(perfTimer);
       flushZoomPerf();
+      flushMotionRing();
       off();
     };
   });
