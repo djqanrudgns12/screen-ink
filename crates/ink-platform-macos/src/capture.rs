@@ -25,6 +25,12 @@ use std::time::{Duration, Instant};
 /// 권한이 없을 때 돌려주는 오류(서비스가 권한 안내를 띄운다, M10).
 pub use ink_app::NO_SCREEN_PERMISSION as NO_PERMISSION;
 
+/// 한 장의 원시 캡처 결과(SCK 콜백 큐에서는 retain만 수행하고 픽셀 변환은 호출측 스레드에서 병렬 실행).
+struct RawShot {
+    image: Shared<CFRetained<CGImage>>,
+    sck_ms: f64,
+}
+
 /// 한 장의 결과.
 struct Shot {
     w: u32,
@@ -34,6 +40,25 @@ struct Shot {
     /// 요청 → 그림 도착, 도착 → BGRA
     sck_ms: f64,
     convert_ms: f64,
+}
+
+fn decode_shot(raw: RawShot) -> Result<Shot, String> {
+    let t = Instant::now();
+    pixels::opaque_bgra(&raw.image.0)
+        .map(|(w, h, bgra)| Shot {
+            w,
+            h,
+            bgra,
+            image: raw.image,
+            sck_ms: raw.sck_ms,
+            convert_ms: ms(t.elapsed()),
+        })
+        .ok_or_else(|| "unreadable CGImage".to_string())
+}
+
+/// `c.me.is_none()` 폴백 스냅샷은 이후 새로 열린 자사 창이 `own_windows`에서 빠질 수 있으므로 캐시 재사용하지 않는다(`NEON-04`).
+fn can_reuse_cached_content(has_me: bool) -> bool {
+    has_me
 }
 
 const WAIT: Duration = Duration::from_secs(3);
@@ -148,7 +173,7 @@ fn capture_one(
     w: u32,
     h: u32,
     source_rect: Option<CGRect>,
-) -> mpsc::Receiver<Result<Shot, String>> {
+) -> mpsc::Receiver<Result<RawShot, String>> {
     let (tx, rx) = mpsc::channel();
     // SAFETY: 필터·설정은 만든 뒤 SCK에 넘기기만 한다. 처리기는 'static.
     unsafe {
@@ -187,12 +212,9 @@ fn capture_one(
             let r = match NonNull::new(img) {
                 Some(img) => {
                     let sck_ms = ms(asked.elapsed());
-                    let t = Instant::now();
-                    // SAFETY: SCK가 넘긴 그림은 이 호출 동안 유효하다. retain으로 붙잡는다.
+                    // SAFETY: SCK가 넘긴 그림은 이 호출 동안 유효하다. retain만 수행해 SCK 직렬 콜백 큐 점유를 즉시 끝낸다.
                     let image = CFRetained::retain(img);
-                    pixels::opaque_bgra(&image)
-                        .map(|(w, h, bgra)| Shot { w, h, bgra, image: Shared(image), sck_ms, convert_ms: ms(t.elapsed()) })
-                        .ok_or_else(|| "unreadable CGImage".to_string())
+                    Ok(RawShot { image: Shared(image), sck_ms })
                 }
                 None => Err(err.as_ref().map(|e| format!("SCScreenshotManager: {}", e.code())).unwrap_or_else(|| "SCScreenshotManager: none".into())),
             };
@@ -205,21 +227,33 @@ fn capture_one(
 
 /// 녹화(M15)용 공유 가능한 디스플레이 — 받아 둔 내용 목록에서(없으면 새로 받는다).
 pub(crate) fn shareable_display(display: u32) -> Result<Retained<SCDisplay>, String> {
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if !cache.as_ref().is_some_and(|c| c.0.displays.iter().any(|(id, _)| *id == display)) {
-        *cache = Some(Shared(fetch_content()?));
+    if let Some(d) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.0.displays.iter().find(|(id, _)| *id == display).map(|(_, d)| d.clone()))
+    {
+        return Ok(d);
     }
-    let content = &cache.as_ref().expect("filled above").0;
-    content.displays.iter().find(|(id, _)| *id == display).map(|(_, d)| d.clone()).ok_or_else(|| "display not shareable".to_string())
+    let fresh = fetch_content()?;
+    let found = fresh.displays.iter().find(|(id, _)| *id == display).map(|(_, d)| d.clone());
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
+    found.ok_or_else(|| "display not shareable".to_string())
 }
 
 /// 실시간 확대(M13)용 우리 앱(필터에서 뺄 것) — 받아 둔 내용 목록에서(없으면 새로 받는다).
 pub(crate) fn shareable_me() -> Option<Retained<SCRunningApplication>> {
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.as_ref().map_or(true, |c| c.0.me.is_none()) {
-        *cache = Some(Shared(fetch_content().ok()?));
+    if let Some(me) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.0.me.clone())
+    {
+        return Some(me);
     }
-    let me = cache.as_ref().and_then(|c| c.0.me.clone());
+    let fresh = fetch_content().ok()?;
+    let me = fresh.me.clone();
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
     if me.is_none() {
         log::debug!("mac shareable_me missing after refresh");
     }
@@ -277,7 +311,7 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache
             .as_ref()
-            .filter(|c| need_displays(&c.0) && need_pins(&c.0))
+            .filter(|c| can_reuse_cached_content(c.0.me.is_some()) && need_displays(&c.0) && need_pins(&c.0))
             .map(|c| extract_snapshot(&c.0))
     };
 
@@ -296,10 +330,34 @@ pub fn capture(layout: &MonitorLayout, space: &Space) -> Result<Vec<Frame>, Stri
         .into_iter()
         .map(|(id, b, d)| (id, b, capture_one(&d, me.as_ref(), &except_pins, &fallback_exclude, b.w as u32, b.h as u32, None)))
         .collect();
-    let mut out = Vec::with_capacity(jobs.len());
-    let mut images = Vec::with_capacity(jobs.len());
-    for (id, b, rx) in jobs {
-        let shot = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+    let recv_and_decode = |rx: mpsc::Receiver<Result<RawShot, String>>| -> Result<Shot, String> {
+        let raw = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+        decode_shot(raw)
+    };
+    let decoded: Vec<(u32, ink_domain::geometry::PhysRect, Result<Shot, String>)> = if jobs.len() <= 1 {
+        jobs.into_iter().map(|(id, b, rx)| (id, b, recv_and_decode(rx))).collect()
+    } else {
+        std::thread::scope(|s| {
+            let mut iter = jobs.into_iter();
+            let (first_id, first_b, first_rx) = iter.next().expect("jobs.len() >= 2");
+            let handles: Vec<_> = iter
+                .map(|(id, b, rx)| s.spawn(move || (id, b, recv_and_decode(rx))))
+                .collect();
+            let first = (first_id, first_b, recv_and_decode(first_rx));
+            let mut results = Vec::with_capacity(handles.len() + 1);
+            results.push(first);
+            for h in handles {
+                let item = h.join().unwrap_or_else(|_| (0, ink_domain::geometry::PhysRect::new(0, 0, 0, 0), Err("capture worker panicked".into())));
+                results.push(item);
+            }
+            results
+        })
+    };
+
+    let mut out = Vec::with_capacity(decoded.len());
+    let mut images = Vec::with_capacity(decoded.len());
+    for (id, b, res) in decoded {
+        let shot = res?;
         let (w, h) = (shot.w, shot.h);
         if (w, h) != (b.w as u32, b.h as u32) {
             // 다음 진입에서 내용 목록을 다시 받게
@@ -388,7 +446,9 @@ pub fn capture_region(
 
     let s = space.screen_of(monitor.bounds).ok_or("monitor not in space")?;
     let need_ok = |c: &Content| {
-        c.displays.iter().any(|(id, _)| *id == s.display) && include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id))
+        can_reuse_cached_content(c.me.is_some())
+            && c.displays.iter().any(|(id, _)| *id == s.display)
+            && include_ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id))
     };
     let extract = |c: &Content| -> Result<_, String> {
         let except_pins: Vec<Retained<SCWindow>> = c
@@ -429,7 +489,8 @@ pub fn capture_region(
             CGSize::new(aligned.source_pt.w, aligned.source_pt.h),
         );
         let rx = capture_one(&d, me.as_ref(), &except_pins, &fallback_exclude, aligned.capture_w, aligned.capture_h, Some(src));
-        let shot = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+        let raw = rx.recv_timeout(WAIT).map_err(|_| "capture timeout".to_string())??;
+        let shot = decode_shot(raw)?;
         if (shot.w, shot.h) == (aligned.capture_w, aligned.capture_h) {
             if aligned.captured_bounds == rect {
                 return Ok(shot.bgra);
@@ -467,7 +528,12 @@ pub fn clear_images() {
 
 /// 내용 목록을 미리 받아 둔다(첫 진입이 수십 ms 늦지 않게). 권한이 없거나 이미 있거나 받는 중이면 그대로.
 pub fn warm() {
-    if !has_permission() || CACHE.lock().unwrap_or_else(|e| e.into_inner()).is_some() || WARMING.swap(true, Ordering::SeqCst) {
+    let valid_cached = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|c| can_reuse_cached_content(c.0.me.is_some()));
+    if !has_permission() || valid_cached || WARMING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| {
@@ -476,7 +542,7 @@ pub fn warm() {
         match fetch_content() {
             Ok(c) => {
                 let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if g.is_none() || WARM_DIRTY.load(Ordering::SeqCst) {
+                if g.as_ref().is_none_or(|old| !can_reuse_cached_content(old.0.me.is_some())) || WARM_DIRTY.load(Ordering::SeqCst) {
                     *g = Some(Shared(c));
                 }
                 log::debug!("shareable content warmed in {:.0} ms", ms(t.elapsed()));
@@ -502,7 +568,10 @@ fn warm_window_ids(ids: &[u32]) {
     }
     let already_cached = {
         let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        g.as_ref().is_some_and(|c| ids.iter().all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id)))
+        g.as_ref().is_some_and(|c| {
+            can_reuse_cached_content(c.0.me.is_some())
+                && ids.iter().all(|id| c.0.pin_windows.iter().any(|(wid, _)| wid == id))
+        })
     };
     if already_cached {
         return;
@@ -603,18 +672,27 @@ pub(crate) fn windows_for_ids(ids: &[u32]) -> Result<Vec<Retained<SCWindow>>, St
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let has_all = |c: &Content| ids.iter().all(|id| c.pin_windows.iter().any(|(wid, _)| wid == id));
-    if !cache.as_ref().is_some_and(|c| has_all(&c.0)) {
-        *cache = Some(Shared(fetch_content()?));
+    let extract = |c: &Content| -> Vec<Retained<SCWindow>> {
+        c.pin_windows
+            .iter()
+            .filter(|(wid, _)| ids.contains(wid))
+            .map(|(_, w)| w.clone())
+            .collect()
+    };
+    if let Some(wins) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|c| has_all(&c.0))
+        .map(|c| extract(&c.0))
+    {
+        return Ok(wins);
     }
-    let content = &cache.as_ref().expect("filled above").0;
-    Ok(content
-        .pin_windows
-        .iter()
-        .filter(|(wid, _)| ids.contains(wid))
-        .map(|(_, w)| w.clone())
-        .collect())
+    let fresh = fetch_content()?;
+    let wins = extract(&fresh);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared(fresh));
+    Ok(wins)
 }
 
 #[cfg(test)]
@@ -622,6 +700,12 @@ mod tests {
     use super::*;
     use crate::coords::RectF;
     use ink_domain::geometry::PhysRect;
+
+    #[test]
+    fn 자사앱_핸들_폴백_스냅샷은_캐시로_재사용하지_않는다() {
+        assert!(!can_reuse_cached_content(false));
+        assert!(can_reuse_cached_content(true));
+    }
 
     #[test]
     fn 정수_포인트_바깥_정렬이_소수_영역과_경계와_비정수_배율을_처리한다() {

@@ -9,7 +9,7 @@
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use ink_domain::recog::{Control, ElementCand};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -29,11 +29,28 @@ struct Job {
     gen: u64,
 }
 
+fn try_enqueue_pending(pending: &mut HashMap<u64, u64>, window: u64, cur_gen: u64) -> bool {
+    if pending.get(&window).copied() == Some(cur_gen) {
+        return false;
+    }
+    pending.insert(window, cur_gen);
+    true
+}
+
+fn finish_pending_if_gen(pending: &mut HashMap<u64, u64>, window: u64, job_gen: u64) -> bool {
+    if pending.get(&window).copied() == Some(job_gen) {
+        pending.remove(&window);
+        true
+    } else {
+        false
+    }
+}
+
 #[derive(Clone)]
 pub struct UiaIndex {
     tx: mpsc::Sender<Job>,
     cache: Arc<Mutex<HashMap<u64, Vec<ElementCand>>>>,
-    pending: Arc<Mutex<HashSet<u64>>>,
+    pending: Arc<Mutex<HashMap<u64, u64>>>,
     gen: Arc<AtomicU64>,
 }
 
@@ -139,7 +156,7 @@ impl UiaIndex {
     pub fn spawn(on_ready: impl Fn(u64, String, f64) + Send + Sync + 'static) -> UiaIndex {
         let (tx, rx) = mpsc::channel::<Job>();
         let cache: Arc<Mutex<HashMap<u64, Vec<ElementCand>>>> = Arc::default();
-        let pending: Arc<Mutex<HashSet<u64>>> = Arc::default();
+        let pending: Arc<Mutex<HashMap<u64, u64>>> = Arc::default();
         let gen = Arc::new(AtomicU64::new(1));
         let (c, p, g) = (cache.clone(), pending.clone(), gen.clone());
         let on_ready: Ready = Box::new(on_ready);
@@ -156,18 +173,24 @@ impl UiaIndex {
             let mut msaa = crate::msaa::Msaa::new();
             while let Ok(job) = rx.recv() {
                 if job.gen != g.load(Ordering::SeqCst) {
-                    p.lock().unwrap_or_else(|e| e.into_inner()).remove(&job.window);
+                    finish_pending_if_gen(&mut p.lock().unwrap_or_else(|e| e.into_inner()), job.window, job.gen);
                     continue;
                 }
                 let t = Instant::now();
                 let found = if responsive(job.window) { index_with_fallback(&auto, &mut msaa, &job) } else { Vec::new() };
                 let took = t.elapsed().as_secs_f64() * 1000.0;
-                p.lock().unwrap_or_else(|e| e.into_inner()).remove(&job.window);
+                finish_pending_if_gen(&mut p.lock().unwrap_or_else(|e| e.into_inner()), job.window, job.gen);
                 if job.gen != g.load(Ordering::SeqCst) {
                     continue;
                 }
-                log::info!("uia index {} elements in {} ms", found.len(), took.round() as i64);
-                c.lock().unwrap_or_else(|e| e.into_inner()).insert(job.window, found);
+                {
+                    let mut cache_guard = c.lock().unwrap_or_else(|e| e.into_inner());
+                    if job.gen != g.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    log::info!("uia index {} elements in {} ms", found.len(), took.round() as i64);
+                    cache_guard.insert(job.window, found);
+                }
                 on_ready(job.window, job.exe, took);
             }
         });
@@ -181,10 +204,15 @@ impl UiaIndex {
         if self.cache.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&window) {
             return;
         }
-        if !self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(window) {
-            return;
-        }
-        let _ = self.tx.send(Job { window, exe: exe.to_string(), gen: self.gen.load(Ordering::SeqCst) });
+        let cur_gen = {
+            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let cur_gen = self.gen.load(Ordering::SeqCst);
+            if !try_enqueue_pending(&mut p, window, cur_gen) {
+                return;
+            }
+            cur_gen
+        };
+        let _ = self.tx.send(Job { window, exe: exe.to_string(), gen: cur_gen });
     }
 
     pub fn elements_at(&self, window: u64, p: PhysPoint) -> Vec<ElementCand> {
@@ -197,9 +225,12 @@ impl UiaIndex {
 
     /// 모드 끝: 색인을 버리고 세대를 올린다(늦게 끝난 결과는 버려짐).
     pub fn clear(&self) {
-        self.gen.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            self.gen.fetch_add(1, Ordering::SeqCst);
+            p.clear();
+        }
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
@@ -222,5 +253,30 @@ impl ink_app::ElementSource for UiaIndex {
 
     fn clear(&self) {
         UiaIndex::clear(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 구세대_작업_완료는_새세대_대기표시를_지우지_않는다() {
+        let mut pending = HashMap::new();
+        assert!(try_enqueue_pending(&mut pending, 42, 1));
+        assert!(!try_enqueue_pending(&mut pending, 42, 1));
+
+        // 세대가 2로 바뀐 뒤 같은 창이 다시 대기열에 등록됨
+        assert!(try_enqueue_pending(&mut pending, 42, 2));
+        assert!(!try_enqueue_pending(&mut pending, 42, 2));
+
+        // 뒤늦게 끝난 세대 1 작업은 세대 2의 pending 마커를 건드리지 않아야 한다
+        assert!(!finish_pending_if_gen(&mut pending, 42, 1));
+        assert_eq!(pending.get(&42).copied(), Some(2));
+        assert!(!try_enqueue_pending(&mut pending, 42, 2));
+
+        // 세대 2 작업 완료 시 비로소 제거됨
+        assert!(finish_pending_if_gen(&mut pending, 42, 2));
+        assert!(pending.is_empty());
     }
 }

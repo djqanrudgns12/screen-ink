@@ -6,6 +6,7 @@
 use std::any::Any;
 
 /// 패닉 페이로드에서 민감 정보 없는 짧은 설명만 추출해 로그에 남긴다.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn log_panic(name: &str, payload: &(dyn Any + Send)) {
     let msg = if let Some(s) = payload.downcast_ref::<&str>() {
         *s
@@ -18,6 +19,7 @@ pub(crate) fn log_panic(name: &str, payload: &(dyn Any + Send)) {
 }
 
 /// FFI 콜백 최외곽 패닉 가드. 패닉 시 오류를 기록하고 `$fallback`을 반환한다.
+#[cfg_attr(not(target_os = "macos"), allow(unused_macros))]
 macro_rules! ffi_guard {
     ($name:literal, $fallback:expr, $body:block) => {{
         match ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| $body)) {

@@ -190,26 +190,86 @@ unsafe impl<T> Sync for Hold<T> {}
 
 /// 녹화(`excludingWindows`)에서 제외할(캡처 제외가 켜진) 타이머 창 `CGWindowID` 목록.
 static TIMER_EXCLUDE_IDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// 타이머 녹화 제외 필터 갱신 단조 증가 세대 번호(`NEON-02`: 스레드 완료 역전으로 구 필터가 최신 필터를 덮어쓰는 레이스 차단).
+static TIMER_FILTER_GEN: AtomicU64 = AtomicU64::new(0);
+/// `updateContentFilter` 최종 적용 직렬화 잠금(세대 검사와 스트림 필터 교체를 원자적으로 묶는다).
+static TIMER_FILTER_APPLY: Mutex<()> = Mutex::new(());
 /// 현재 모니터/범위 녹화 중인 `(CGDirectDisplayID, SCStream)` — 타이머 제외 변경 시 live 필터 갱신용.
 static ACTIVE_REC: Mutex<Option<(u32, Hold<Retained<SCStream>>)>> = Mutex::new(None);
+
+fn is_latest_filter_gen(target_gen: u64, latest_gen: u64) -> bool {
+    target_gen == latest_gen
+}
+
+/// 모니터/범위 녹화용 `SCContentFilter`를 단일 정책으로 생성한다(초기 시작 `filter_for`와 실시간 갱신 공용).
+/// - 우리 보조 창(`ink-island`·`ink-rec-frame`·`F1` 등)은 `NSWindowSharingNone`으로 제외되고,
+///   `zoom.shareCompat == true`일 때 `PANEL`·`ink-zoom-hud`(`ReadOnly`)와 수업 판서(`Alt+1`)는 WYSIWYG로 함께 녹화된다.
+/// - `c.me`가 조회되는 정상 경로에서도 캡처 제외가 켜진 타이머(`excluded_ids`)는 `excludingWindows`로 즉시 제외한다.
+fn build_display_recording_filter(display_id: u32, excluded_ids: &[u32]) -> Result<Retained<SCContentFilter>, String> {
+    let display = crate::capture::shareable_display(display_id)?;
+    let excluded_wins = if excluded_ids.is_empty() {
+        Vec::new()
+    } else {
+        crate::capture::windows_for_ids(excluded_ids).unwrap_or_else(|e| {
+            log::debug!("timer exclude windows lookup failed: {e}");
+            Vec::new()
+        })
+    };
+    // SAFETY: 필터는 만든 뒤 SCK에 넘기기만 한다.
+    let filter = unsafe {
+        let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded_wins.is_empty() {
+            NSArray::new()
+        } else {
+            NSArray::from_retained_slice(&excluded_wins)
+        };
+        SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &arr)
+    };
+    Ok(filter)
+}
+
+fn spawn_live_filter_sync(display_id: u32, stream: Hold<Retained<SCStream>>, ids: Vec<u32>, target_gen: u64) {
+    let _ = std::thread::Builder::new().name("shookshok-rec-filter".into()).spawn(move || {
+        let holder = stream;
+        if !is_latest_filter_gen(target_gen, TIMER_FILTER_GEN.load(Ordering::Acquire)) {
+            return;
+        }
+        let Ok(filter) = build_display_recording_filter(display_id, &ids) else { return };
+        let _apply = TIMER_FILTER_APPLY.lock().unwrap_or_else(|e| e.into_inner());
+        if !is_latest_filter_gen(target_gen, TIMER_FILTER_GEN.load(Ordering::Acquire)) {
+            return;
+        }
+        let still_same_stream = ACTIVE_REC
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(d, s)| *d == display_id && std::ptr::eq(&*s.0, &*holder.0));
+        if !still_same_stream {
+            return;
+        }
+        // SAFETY: 직렬화 잠금 및 세대·스트림 일치 확인 아래 최신 필터만 반영한다.
+        unsafe {
+            holder.0.updateContentFilter_completionHandler(&filter, None);
+        }
+    });
+}
 
 /// 타이머 녹화 제외 목록을 갱신하고, 모니터/범위 녹화 중이면 활성 `SCStream` 필터도 즉시 갱신한다.
 pub fn set_timer_recorder_exclude_windows(mut ids: Vec<u32>) {
     ids.sort_unstable();
     ids.dedup();
-    let changed = {
+    let next_gen = {
         let mut g = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner());
         if *g == ids {
-            false
+            None
         } else {
             *g = ids.clone();
-            true
+            Some(TIMER_FILTER_GEN.fetch_add(1, Ordering::SeqCst) + 1)
         }
     };
     crate::capture::set_recorder_exclude_ids(ids.clone());
-    if !changed {
+    let Some(target_gen) = next_gen else {
         return;
-    }
+    };
     let active = ACTIVE_REC
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -218,21 +278,7 @@ pub fn set_timer_recorder_exclude_windows(mut ids: Vec<u32>) {
     let Some((display_id, stream)) = active else {
         return;
     };
-    std::thread::spawn(move || {
-        let holder = stream;
-        let Ok(display) = crate::capture::shareable_display(display_id) else { return };
-        let excluded = crate::capture::windows_for_ids(&ids).unwrap_or_default();
-        // SAFETY: 활성 SCStream에 최신 excludingWindows 필터를 비동기로 적용한다.
-        unsafe {
-            let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded.is_empty() {
-                NSArray::new()
-            } else {
-                NSArray::from_retained_slice(&excluded)
-            };
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &arr);
-            holder.0.updateContentFilter_completionHandler(&filter, None);
-        }
-    });
+    spawn_live_filter_sync(display_id, stream, ids, target_gen);
 }
 
 /// 표본 처리기와 녹화기가 나눠 쓰는 상태.
@@ -485,6 +531,15 @@ impl MacRecorder {
     }
 }
 
+/// `Ink::lock()` 없이 백그라운드에서 직접 호출 가능한 마이크 입력 장치 열거(macOS 15+ SCK 지원 시).
+pub fn list_input_devices() -> Vec<(String, String)> {
+    if os_supports_sck_mic(os_major_version()) {
+        list_audio_inputs()
+    } else {
+        Vec::new()
+    }
+}
+
 /// 마이크 입력 장치 목록 `(uniqueID, localizedName)`(로그·기록에 남기지 않는다).
 fn list_audio_inputs() -> Vec<(String, String)> {
     let Some(cls) = AnyClass::get(c"AVCaptureDeviceDiscoverySession") else {
@@ -558,26 +613,8 @@ fn filter_for(target: &RecTarget, space: &Space) -> Result<(Retained<SCContentFi
     match *target {
         RecTarget::Monitor { monitor_id, rect } | RecTarget::Region { monitor_id, rect } => {
             let s = space.screens.iter().find(|s| s.id == monitor_id).ok_or("monitor gone")?;
-            let display = crate::capture::shareable_display(s.display)?;
             let excluded_ids = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let excluded_wins = if excluded_ids.is_empty() {
-                Vec::new()
-            } else {
-                crate::capture::windows_for_ids(&excluded_ids).unwrap_or_else(|e| {
-                    log::debug!("timer exclude windows lookup failed: {e}");
-                    Vec::new()
-                })
-            };
-            // SAFETY: 필터는 만든 뒤 SCK에 넘기기만 한다. `zoom.shareCompat == true`일 때
-            // `PANEL`·`ink-zoom-hud`(`ReadOnly`)도 함께 녹화되어 WYSIWYG 수업 녹화를 유지한다.
-            let filter = unsafe {
-                let arr: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = if excluded_wins.is_empty() {
-                    NSArray::new()
-                } else {
-                    NSArray::from_retained_slice(&excluded_wins)
-                };
-                SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &arr)
-            };
+            let filter = build_display_recording_filter(s.display, &excluded_ids)?;
             let source = matches!(target, RecTarget::Region { .. }).then(|| {
                 let p = space.rect_to_points(rect);
                 CGRect::new(CGPoint::new(p.x - s.pt.x, p.y - s.pt.y), CGSize::new(p.w, p.h))
@@ -878,11 +915,7 @@ impl Recorder for MacRecorder {
     }
 
     fn audio_inputs(&self) -> Vec<(String, String)> {
-        if self.mic_supported() {
-            list_audio_inputs()
-        } else {
-            Vec::new()
-        }
+        list_input_devices()
     }
 
     fn take_window_rect(&mut self) -> Option<Option<PhysRect>> {
@@ -900,6 +933,7 @@ impl Recorder for MacRecorder {
             std::fs::create_dir_all(dir).map_err(|e| format!("temp dir: {e}"))?;
         }
         let space = crate::space();
+        let initial_filter_gen = TIMER_FILTER_GEN.load(Ordering::Acquire);
         let (filter, source, base_w, base_h) = filter_for(&opts.target, &space)?;
         let (w, h) = if opts.video_size.0 >= 16 && opts.video_size.1 >= 16 {
             ((opts.video_size.0 & !1).min(base_w).max(16), (opts.video_size.1 & !1).min(base_h).max(16))
@@ -1006,6 +1040,15 @@ impl Recorder for MacRecorder {
         if let RecTarget::Monitor { monitor_id, .. } | RecTarget::Region { monitor_id, .. } = opts.target {
             if let Some(s) = space.screens.iter().find(|s| s.id == monitor_id) {
                 *ACTIVE_REC.lock().unwrap_or_else(|e| e.into_inner()) = Some((s.display, Hold(stream.clone())));
+                // 스트림 시작 대기 중 타이머 제외 목록이 바뀌었으면 최신 세대로 즉시 한 번 더 맞춘다.
+                let (cur_ids, cur_gen) = {
+                    let ids = TIMER_EXCLUDE_IDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let gen = TIMER_FILTER_GEN.load(Ordering::Acquire);
+                    (ids, gen)
+                };
+                if cur_gen != initial_filter_gen {
+                    spawn_live_filter_sync(s.display, Hold(stream.clone()), cur_ids, cur_gen);
+                }
             }
         }
         self.live = Some(Live {
@@ -1196,6 +1239,13 @@ mod tests {
         assert!(!os_supports_sck_mic(14));
         assert!(os_supports_sck_mic(15));
         assert!(os_supports_sck_mic(27));
+    }
+
+    #[test]
+    fn 필터_세대_판정은_최신_세대만_허용한다() {
+        assert!(is_latest_filter_gen(3, 3));
+        assert!(!is_latest_filter_gen(2, 3));
+        assert!(!is_latest_filter_gen(1, 3));
     }
 
     #[test]
