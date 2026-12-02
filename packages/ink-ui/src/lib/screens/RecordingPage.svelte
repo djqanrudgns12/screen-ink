@@ -1,5 +1,6 @@
 <script>
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -9,7 +10,7 @@
   import Sheet from '../components/Sheet.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
-  import { fireAndLog, logUiError } from '../models/safeCall.js';
+  import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 화면 녹화 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·공유 버튼).
@@ -26,12 +27,32 @@
   let selectedMic = $state('');
   let rawMicDevices = $state(/** @type {Array<{ id: string, label: string }>} */ ([]));
   let scrolled = $state(false);
+  let actionError = $state('');
   let micReqSeq = 0;
   let mounted = true;
+
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'recording',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+  });
 
   onDestroy(() => {
     mounted = false;
     micReqSeq += 1;
+    settingUpdater.dispose();
   });
 
   async function loadAudioInputs() {
@@ -54,6 +75,7 @@
     c.getState()
       .then((s) => {
         if (!alive) return;
+        settingUpdater.markSynced();
         settings = s.settings ?? {};
         shortcuts = s.shortcuts ?? [];
         microphone = s.microphone ?? null;
@@ -65,6 +87,7 @@
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
         if ('microphone' in e.state) {
@@ -82,9 +105,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    fireAndLog(client, `recording.updateSetting:${path}`, () => client.updateSetting(path, value));
+    void settingUpdater.set(path, value);
   }
 
   let recordQuality = $derived(String(settings['record.quality'] ?? 'standard'));
@@ -147,6 +168,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="film" title={t('page.recording.section.video')} />
   <Group>
     <Row

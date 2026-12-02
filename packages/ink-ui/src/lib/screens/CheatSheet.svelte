@@ -87,7 +87,7 @@
       });
     } catch (err) {
       logUiError(client, 'cheatsheet.exportPdf', err);
-      pdfError = formatErrorMessage(err, t('error.ui.pdfFailed'));
+      pdfError = formatErrorMessage(err, t('file.pdf.failed'));
     } finally {
       exportingPdf = false;
     }

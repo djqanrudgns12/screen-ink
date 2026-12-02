@@ -14,6 +14,7 @@
    *   keyboard?: import('@screen-ink/client').KeyboardState | null,
    *   shortcuts?: ReadonlyArray<{ id: string, scope?: string, label?: string, combo: string }>,
    *   platform?: 'windows' | 'macos' | string,
+   *   readonly?: boolean,
    *   compact?: boolean,
    *   dismissible?: boolean,
    *   delegateCapture?: boolean,
@@ -29,6 +30,7 @@
     keyboard = null,
     shortcuts = [],
     platform = 'windows',
+    readonly = false,
     compact = false,
     dismissible = false,
     delegateCapture = false,
@@ -122,8 +124,32 @@
     }
 
     if (res.kind === 'pass') {
-      stopTest('passed');
-      await safeCall(client, 'fkey.verify', () => client.run('fkey.verify'));
+      if (readonly) {
+        stopTest('passed');
+        return;
+      }
+      stopTest('idle');
+      const mySeq = seq;
+      actionError = '';
+      const r = await safeCall(client, 'fkey.verify', () => client.run('fkey.verify'), {
+        fallbackMessage: t('error.ui.requestFailed'),
+        onError: (_err, msg) => {
+          if (alive && seq === mySeq) actionError = msg;
+        },
+      });
+      if (!alive || seq !== mySeq) return;
+      if (!r.ok) {
+        phase = 'idle';
+        return;
+      }
+      if (r.value && typeof r.value === 'object' && /** @type {{ ok?: unknown }} */ (r.value).ok === false) {
+        const rawErr = /** @type {{ error?: unknown }} */ (r.value).error;
+        actionError = formatErrorMessage(rawErr, t('error.ui.requestFailed'));
+        logUiError(client, 'fkey.verify', rawErr ?? actionError);
+        phase = 'idle';
+        return;
+      }
+      phase = 'passed';
       return;
     }
 
@@ -158,6 +184,7 @@
     if (phase === 'arming' || phase === 'listening') return;
 
     const mySeq = ++seq;
+    actionError = '';
     presetDone = false;
     hintKey = null;
     hintPressed = '';
@@ -194,7 +221,7 @@
   }
 
   async function handleSwitchPreset() {
-    if (applyingPreset) return;
+    if (readonly || applyingPreset) return;
     if (phase === 'arming' || phase === 'listening') {
       stopTest('idle');
     }
@@ -322,7 +349,7 @@
         <button
           type="button"
           class="ink-btn is-primary is-sm ink-focus"
-          disabled={applyingPreset}
+          disabled={readonly || applyingPreset}
           onclick={handleSwitchPreset}
         >
           {t('fkey.action.switchPreset')}

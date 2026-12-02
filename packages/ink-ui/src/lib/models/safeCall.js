@@ -91,3 +91,133 @@ export async function safeCall(client, label, fnOrPromise, opts = {}) {
 export function fireAndLog(client, label, fnOrPromise, opts = {}) {
   void safeCall(client, label, fnOrPromise, opts);
 }
+
+/**
+ * 낙관적 UI 갱신 후 `client.updateSetting`이 거부되거나 `{ ok: false }`를 반환하면
+ * 직전 확인값으로 되돌리고 사용자 오류를 알리는 설정 갱신 제어기.
+ *
+ * @param {{
+ *   getClient: () => { updateSetting: (path: string, value: any) => Promise<any>, uiLog?: (level: string, message: string) => unknown } | null | undefined,
+ *   labelPrefix: string,
+ *   getSettings: () => Record<string, any>,
+ *   setSettings: (next: Record<string, any>) => void,
+ *   isReadonly: () => boolean,
+ *   getFallbackMessage: () => string,
+ *   onError: (message: string) => void,
+ *   onClearError?: () => void,
+ *   beforeRollback?: () => Promise<void> | void,
+ *   onRollback?: (path: string, restored: Record<string, any>) => void,
+ * }} opts
+ */
+export function createOptimisticSettingUpdater(opts) {
+  let stateEpoch = 0;
+  let disposed = false;
+  /** @type {Map<string, number>} */
+  const seqByPath = new Map();
+  /** @type {Map<string, { hadPrev: boolean, value: any, count: number }>} */
+  const inFlightByPath = new Map();
+
+  function markSynced() {
+    stateEpoch += 1;
+    seqByPath.clear();
+    inFlightByPath.clear();
+  }
+
+  function dispose() {
+    disposed = true;
+    markSynced();
+  }
+
+  /**
+   * @param {string} path
+   * @param {any} value
+   * @returns {Promise<boolean>}
+   */
+  async function set(path, value) {
+    if (disposed || opts.isReadonly()) return false;
+    const client = opts.getClient();
+    const cur = opts.getSettings();
+    const existing = inFlightByPath.get(path);
+    if (!existing) {
+      inFlightByPath.set(path, {
+        hadPrev: Object.prototype.hasOwnProperty.call(cur, path),
+        value: cur[path],
+        count: 1,
+      });
+    } else {
+      existing.count += 1;
+    }
+
+    const epoch = stateEpoch;
+    const seq = (seqByPath.get(path) ?? 0) + 1;
+    seqByPath.set(path, seq);
+    opts.onClearError?.();
+    opts.setSettings({ ...cur, [path]: value });
+
+    let errorMessage = '';
+    const label = `${opts.labelPrefix}.updateSetting:${path}`;
+    const r = await safeCall(client, label, () => client?.updateSetting(path, value), {
+      fallbackMessage: opts.getFallbackMessage(),
+      onError: (_err, msg) => {
+        errorMessage = msg;
+      },
+    });
+
+    const logicalFail =
+      r.ok &&
+      Boolean(r.value) &&
+      typeof r.value === 'object' &&
+      /** @type {{ ok?: unknown }} */ (r.value).ok === false;
+
+    if (r.ok && !logicalFail) {
+      if (!disposed && stateEpoch === epoch) {
+        const entry = inFlightByPath.get(path);
+        if (entry) {
+          entry.count -= 1;
+          if (entry.count <= 0 || seqByPath.get(path) === seq) {
+            inFlightByPath.delete(path);
+          } else {
+            entry.hadPrev = true;
+            entry.value = value;
+          }
+        }
+      }
+      return true;
+    }
+
+    if (logicalFail) {
+      const rawErr = /** @type {{ error?: unknown }} */ (r.value).error;
+      errorMessage = formatErrorMessage(rawErr, opts.getFallbackMessage());
+      logUiError(client, label, rawErr ?? errorMessage);
+    }
+
+    if (disposed) return false;
+    if (opts.beforeRollback) {
+      await opts.beforeRollback();
+    }
+    if (disposed) return false;
+
+    if (stateEpoch === epoch) {
+      const entry = inFlightByPath.get(path);
+      if (entry) entry.count -= 1;
+      if (seqByPath.get(path) === seq) {
+        const latest = opts.getSettings();
+        const restored = { ...latest };
+        if (entry?.hadPrev) {
+          restored[path] = entry.value;
+        } else {
+          delete restored[path];
+        }
+        inFlightByPath.delete(path);
+        opts.setSettings(restored);
+        opts.onRollback?.(path, restored);
+        opts.onError(errorMessage || opts.getFallbackMessage());
+      } else if (entry && entry.count <= 0) {
+        inFlightByPath.delete(path);
+      }
+    }
+    return false;
+  }
+
+  return { set, markSynced, dispose };
+}

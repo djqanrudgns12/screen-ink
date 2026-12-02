@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import NumberStepper from '../components/NumberStepper.svelte';
   import PageHeader from '../components/PageHeader.svelte';
@@ -9,7 +11,7 @@
   import { t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { parseInlineKbd } from '../models/inlineKbd.js';
-  import { fireAndLog, logUiError } from '../models/safeCall.js';
+  import { createOptimisticSettingUpdater, logUiError } from '../models/safeCall.js';
 
   /**
    * 화면 확대 설정 페이지 (v5 — 시작 배율·선명도·5종 커서 타일·원클릭 판서 요약·Windows 공유 호환).
@@ -24,6 +26,27 @@
   let platform = $state('windows');
   let readonly = $state(false);
   let scrolled = $state(false);
+  let actionError = $state('');
+
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'zoom',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+  });
+
+  onDestroy(() => settingUpdater.dispose());
 
   $effect(() => {
     const c = client;
@@ -31,6 +54,7 @@
     c.getState()
       .then((s) => {
         if (!alive) return;
+        settingUpdater.markSynced();
         settings = s.settings ?? {};
         shortcuts = s.shortcuts ?? [];
         platform = s.platform ?? 'windows';
@@ -40,6 +64,7 @@
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
@@ -53,9 +78,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    fireAndLog(client, `zoom.updateSetting:${path}`, () => client.updateSetting(path, value));
+    void settingUpdater.set(path, value);
   }
 
   let startScale = $derived(Number(settings['zoom.startScale'] ?? 1.2));
@@ -79,6 +102,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="zoom-in" title={t('page.zoom.section.behavior')} />
   <Group>
     <Row

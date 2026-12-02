@@ -295,7 +295,7 @@
   "page.capture.subtitle": "Configure capture outputs, quick capture, and smart snap",
   "page.recording.subtitle": "Adjust recording quality, resolution, cursor, and microphone",
   "page.draw.boardSubtitle": "Set default pen, smoothing, and board background presets",
-  "page.zoom.subtitle": "Customize initial magnification, follow mode, and cursor styles",
+  "page.zoom.subtitle": "Customize initial magnification, text sharpness, and cursor styles",
   "page.pin.subtitle": "Style pinned clipboard notes, themes, and window frames",
   "page.timer.subtitle": "Configure timer faces, typography scale, and alert sounds",
   "page.storage.subtitle": "Manage save folder, filename templates, formats, and history",
