@@ -35,8 +35,11 @@ Windows 10/11 · macOS (Apple Silicon) · 한국어 / English · 무료 오픈�
 Tauri 2 + Rust + Svelte 5 + 커스텀 CSS 토큰 모노레포입니다. 구조 상세는 [docs/architecture.md](docs/architecture.md)를 참고하세요.
 
 ```sh
-# 의존성 설치
-npm install
+# 의존성 설치(lockfile 그대로 — OS를 바꾼 뒤에도 항상 npm ci)
+npm ci
+
+# 개발 환경 점검(도구 버전·줄 끝·생성물·포트)
+npm run doctor
 
 # 프런트엔드·i18n·에셋 검증 및 빌드
 npm run i18n:check
@@ -58,6 +61,7 @@ cargo run -p ink-platform-fake --bin recog-replay -- --no-csv
 
 ## 문서
 
+- [CONTRIBUTING.md](CONTRIBUTING.md) — 맥·Windows 개발 준비, 작업 흐름(PR), PR 전 검사, 구조 규칙
 - [docs/architecture.md](docs/architecture.md) — 크레이트·패키지 구조 및 IPC 경계
 - [docs/shortcuts/README.md](docs/shortcuts/README.md) — 기본 단축키 및 충돌 판정 규칙
 - [docs/release/RELEASE-RULES.md](docs/release/RELEASE-RULES.md) — 배포 채널 분리 및 서명 규칙

@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  crlfPathsFromEol,
+  expectedTauriCliPackage,
+  judgeNode,
+  npmVersionFromUserAgent,
+  parseMajor,
+  summarize,
+} from './doctor.mjs';
+
+test('parseMajor는 v접두·점 버전·줄바꿈이 있어도 메이저를 읽는다', () => {
+  assert.equal(parseMajor('v22.23.5'), 22);
+  assert.equal(parseMajor('22\n'), 22);
+  assert.equal(parseMajor('10.9.9'), 10);
+  assert.ok(Number.isNaN(parseMajor('')));
+  assert.ok(Number.isNaN(parseMajor(undefined)));
+});
+
+test('expectedTauriCliPackage는 OS·CPU별 Tauri CLI 네이티브 패키지를 고른다', () => {
+  assert.equal(expectedTauriCliPackage('darwin', 'arm64'), '@tauri-apps/cli-darwin-arm64');
+  assert.equal(expectedTauriCliPackage('win32', 'x64'), '@tauri-apps/cli-win32-x64-msvc');
+  assert.equal(expectedTauriCliPackage('linux', 'x64'), '@tauri-apps/cli-linux-x64-gnu');
+  assert.equal(expectedTauriCliPackage('aix', 'ppc64'), null);
+});
+
+test('crlfPathsFromEol은 작업 트리 CRLF·혼합 텍스트만 고르고 바이너리·LF는 뺀다', () => {
+  const out = [
+    'i/lf    w/lf    attr/text=auto eol=lf \tAGENTS.md',
+    'i/lf    w/crlf  attr/text=auto eol=lf \tscripts/check-windows.sh',
+    'i/lf    w/mixed attr/                 \tdocs/a b.md',
+    'i/-text w/-text attr/-text            \tapps/screen-ink/src-tauri/icons/icon.ico',
+    'i/none  w/none  attr/                 \tempty.txt',
+    '',
+  ].join('\n');
+  assert.deepEqual(crlfPathsFromEol(out), ['scripts/check-windows.sh', 'docs/a b.md']);
+  assert.deepEqual(crlfPathsFromEol(''), []);
+});
+
+test('judgeNode는 기준 메이저와 다르면 개발은 주의, 릴리스는 오류로 본다', () => {
+  const same = judgeNode({ nodeVersion: '22.23.5', npmVersion: '10.9.9', wantMajor: 22, release: true });
+  assert.deepEqual(
+    same.map((r) => r.level),
+    ['ok'],
+  );
+  const dev = judgeNode({ nodeVersion: '26.13.1', npmVersion: '11.20.0', wantMajor: 22, release: false });
+  assert.deepEqual(
+    dev.map((r) => r.level),
+    ['warn', 'warn'],
+  );
+  assert.match(dev[0].fix, /fnm install 22/);
+  const rel = judgeNode({ nodeVersion: '26.13.1', npmVersion: '11.20.0', wantMajor: 22, release: true });
+  assert.equal(rel[0].level, 'error');
+  const noRc = judgeNode({ nodeVersion: '22.1.0', npmVersion: '10.0.0', wantMajor: Number.NaN, release: false });
+  assert.equal(noRc[0].level, 'warn');
+});
+
+test('npmVersionFromUserAgent는 npm이 넘기는 user agent에서 버전을 읽는다', () => {
+  assert.equal(npmVersionFromUserAgent('npm/10.9.9 node/v22.23.5 darwin arm64 workspaces/false'), '10.9.9');
+  assert.equal(npmVersionFromUserAgent('pnpm/9.0.0 npm/? node/v22'), '');
+  assert.equal(npmVersionFromUserAgent(undefined), '');
+});
+
+test('summarize는 오류·주의 수를 세고 고칠 방법은 문제 항목에만 붙인다', () => {
+  const { errors, warnings, lines } = summarize([
+    { level: 'ok', title: 'A', fix: '보이면 안 됨' },
+    { level: 'warn', title: 'B', fix: 'b 고치기' },
+    { level: 'error', title: 'C', detail: '자세히', fix: 'c 고치기' },
+    { level: 'info', title: 'D' },
+  ]);
+  assert.equal(errors, 1);
+  assert.equal(warnings, 1);
+  assert.ok(!lines.join('\n').includes('보이면 안 됨'));
+  assert.ok(lines.includes('    → b 고치기'));
+  assert.ok(lines.includes('    자세히'));
+  assert.equal(lines.at(-1), '요약: 고칠 것 1 · 주의 1');
+});

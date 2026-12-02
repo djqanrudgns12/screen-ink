@@ -1,0 +1,30 @@
+# 편집기 공통 설정(맥·Windows 공통). 줄 끝은 .gitattributes와 같이 LF.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.rs]
+indent_style = space
+indent_size = 4
+
+[*.{js,mjs,cjs,ts,svelte,json,css,html,yml,yaml}]
+indent_style = space
+indent_size = 2
+
+# Windows PowerShell 5.1은 BOM 없는 UTF-8 한글을 깨뜨린다
+[*.ps1]
+charset = utf-8-bom
+
+[*.md]
+trim_trailing_whitespace = false
+
+# 외부 패치는 원본 서식을 그대로 둔다
+[patches/**]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+indent_style = unset
+indent_size = unset

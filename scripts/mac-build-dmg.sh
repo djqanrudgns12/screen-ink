@@ -13,6 +13,19 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# 출시 CI와 같은 Node 메이저(.nvmrc)로 빌드한다 — 프런트 산출물이 Node 판마다 달라지지 않게.
+# fnm이 있으면 그 판으로 이 스크립트를 다시 실행하고, 없으면 멈춘다(전역 Node는 건드리지 않는다).
+WANT_NODE=$(tr -d ' \r\n' < .nvmrc 2>/dev/null || true)
+HAVE_NODE=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+if [ -n "$WANT_NODE" ] && [ "$HAVE_NODE" != "${WANT_NODE%%.*}" ]; then
+  if [ "${SHOOKSHOK_NODE_REEXEC:-0}" != 1 ] && command -v fnm >/dev/null 2>&1; then
+    echo "Node $HAVE_NODE → $WANT_NODE(.nvmrc)로 다시 실행해요"
+    SHOOKSHOK_NODE_REEXEC=1 exec fnm exec --using="$WANT_NODE" sh "$0" "$@"
+  fi
+  echo "Node $WANT_NODE.x가 필요해요(지금 $HAVE_NODE). 설치: fnm install $WANT_NODE"
+  exit 2
+fi
+
 ID="${APPLE_SIGNING_IDENTITY:-}"
 list_identities() { security find-identity -p codesigning | sed -E 's/[0-9A-F]{40}/…/'; }
 if [ -z "$ID" ]; then

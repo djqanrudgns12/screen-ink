@@ -279,7 +279,7 @@ if (-not $SkipBuild) {
   $env:CARGO_TARGET_DIR = $effectiveTargetDir
   Push-Location $RepoRoot
   try {
-    & npm run tauri -w @screen-ink/app -- build --no-bundle --features store-build,telemetry
+    & npm.cmd run tauri -w @screen-ink/app -- build --no-bundle --features store-build,telemetry
     if ($LASTEXITCODE -ne 0) {
       throw "Tauri 빌드 실패 (종료 코드 $LASTEXITCODE)"
     }
