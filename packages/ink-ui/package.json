@@ -1,6 +1,6 @@
 {
   "name": "@screen-ink/ui",
-  "version": "1.8.5",
+  "version": "1.8.6",
   "private": true,
   "type": "module",
   "svelte": "./src/lib/index.js",
