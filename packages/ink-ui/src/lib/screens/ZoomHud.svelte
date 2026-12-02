@@ -8,7 +8,7 @@
    *
    * 커서 자리·위치 지도 사각형은 Svelte 반응성을 거치지 않는다: 표본(Rust가 커서를 읽은 시각 `sampleT` 포함)을
    * 받아 두었다가 rAF에서 '이 프레임이 화면에 보일 순간'까지 외삽한 자리로 `style.transform`을 직접 쓴다
-   * (지연 보상 — models/zoomMotion.js). 모양·잠금·배율 글자·스타일·보임처럼 구조가 바뀔 때만 Svelte 상태를 바꾼다.
+   * (지연 보상 — models/zoomHudMotion.js). 모양·잠금·배율 글자·스타일·보임처럼 구조가 바뀔 때만 Svelte 상태를 바꾼다.
    */
   import { untrack } from 'svelte';
   import MiniMap from '../components/MiniMap.svelte';
@@ -34,7 +34,7 @@
     pushCursorSample,
     resetCursorMotion,
     sameViewport,
-  } from '../models/zoomMotion.js';
+  } from '../models/zoomHudMotion.js';
 
   /** @type {{ client: import('@screen-ink/client').InkClient, class?: string }} */
   let { client, class: className = '' } = $props();

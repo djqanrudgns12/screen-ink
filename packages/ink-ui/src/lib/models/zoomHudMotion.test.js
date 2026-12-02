@@ -19,7 +19,7 @@ import {
   pushCursorSample,
   resetCursorMotion,
   sameViewport,
-} from './zoomMotion.js';
+} from './zoomHudMotion.js';
 import { zoomHudStructureEqual } from './zoomHud.js';
 
 const WALL0 = 1_765_000_000_000; // epoch ms(임의)

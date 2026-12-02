@@ -4,7 +4,7 @@ import { flushSync } from 'svelte';
 import { render } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import ZoomHud from '../lib/screens/ZoomHud.svelte';
-import { DEFAULT_FRAME_MS } from '../lib/models/zoomMotion.js';
+import { DEFAULT_FRAME_MS } from '../lib/models/zoomHudMotion.js';
 
 const origRaf = globalThis.requestAnimationFrame;
 const origCancelRaf = globalThis.cancelAnimationFrame;
