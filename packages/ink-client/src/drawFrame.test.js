@@ -248,3 +248,98 @@ test('N-01·N-02: sampleBgraMagnifierPatch와 rawImg.samplePatch는 rawData에�
   const centerOff = (7 * 13 + 7) * 4;
   assert.deepEqual(Array.from(outBuf.slice(centerOff, centerOff + 4)), [112, 22, 11, 255]);
 });
+
+test('primeDrawFrameListener는 취소·이미 소비된 세션 및 조기 반환 버퍼를 복사 없이 즉시 releaseBuffer한다', async (t) => {
+  const webview = new EventTarget();
+  const released = [];
+  webview.releaseBuffer = (buffer) => released.push(buffer);
+  globalThis.chrome = { webview };
+  t.after(() => {
+    delete globalThis.chrome;
+  });
+
+  const unprime = primeDrawFrameListener();
+  t.after(() => unprime());
+
+  const origSlice = Uint8Array.prototype.slice;
+  let sliceCount = 0;
+  Uint8Array.prototype.slice = function patchedSlice(...args) {
+    sliceCount += 1;
+    return origSlice.apply(this, args);
+  };
+  t.after(() => {
+    Uint8Array.prototype.slice = origSlice;
+  });
+
+  // 1) 세션 101 시작 직후 Esc 취소(abort) -> 뒤늦게 도착한 prefetch 버퍼는 무복사 + 즉시 releaseBuffer
+  const abortCtrl = new AbortController();
+  const pending101 = readDrawFrame(101, abortCtrl.signal, async () => {});
+  abortCtrl.abort();
+  assert.equal(await pending101, null);
+
+  const lateAbortedBuf = new Uint8Array([1, 2, 3, 255]).buffer;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 101, width: 1, height: 1, format: 'bgra8' },
+      getBuffer: () => lateAbortedBuf,
+    }),
+  );
+  assert.equal(sliceCount, 0, '취소된 세션의 뒤늦은 버퍼는 복사하지 않아야 한다');
+  assert.deepEqual(released, [lateAbortedBuf]);
+
+  // 2) 세션 102 정상 소비 직후 중복 도착한 버퍼도 무복사 + 즉시 releaseBuffer
+  const buf102a = new Uint8Array([9, 8, 7, 255]).buffer;
+  const img102 = /** @type {any} */ (
+    await readDrawFrame(102, new AbortController().signal, async () => {
+      webview.dispatchEvent(
+        Object.assign(new Event('sharedbufferreceived'), {
+          additionalData: { session: 102, width: 1, height: 1, format: 'bgra8' },
+          getBuffer: () => buf102a,
+        }),
+      );
+    })
+  );
+  assert.ok(img102 && img102.kind === 'raw-bgra');
+  const slicesAfter102 = sliceCount;
+
+  const buf102Dup = new Uint8Array([9, 8, 7, 255]).buffer;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 102, width: 1, height: 1, format: 'bgra8' },
+      getBuffer: () => buf102Dup,
+    }),
+  );
+  assert.equal(sliceCount, slicesAfter102, '이미 소비된 세션의 중복 버퍼는 복사하지 않아야 한다');
+  assert.ok(released.includes(buf102Dup));
+
+  // 3) 최신 스태시(104) 보관 중 구세션(103) 또는 비-bgra8 포맷이 오더라도 releaseBuffer 누락 없음
+  const buf104 = new Uint8Array([4, 5, 6, 255]).buffer;
+  const bufOlder103 = new Uint8Array([3, 3, 3, 255]).buffer;
+  const bufNonBgra = new Uint8Array([7, 7, 7, 255]).buffer;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 104, width: 1, height: 1, format: 'bgra8' },
+      getBuffer: () => buf104,
+    }),
+  );
+  const slicesAfter104 = sliceCount;
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 103, width: 1, height: 1, format: 'bgra8' },
+      getBuffer: () => bufOlder103,
+    }),
+  );
+  webview.dispatchEvent(
+    Object.assign(new Event('sharedbufferreceived'), {
+      additionalData: { session: 105, width: 1, height: 1, format: 'rgba8' },
+      getBuffer: () => bufNonBgra,
+    }),
+  );
+  assert.equal(sliceCount, slicesAfter104);
+  assert.ok(released.includes(bufOlder103));
+  assert.ok(released.includes(bufNonBgra));
+
+  // 스태시된 104는 여전히 정상 소비된다
+  const img104 = /** @type {any} */ (await readDrawFrame(104, new AbortController().signal, async () => {}));
+  assert.deepEqual(Array.from(img104.data), [4, 5, 6, 255]);
+});

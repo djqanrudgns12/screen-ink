@@ -1,6 +1,7 @@
 <script>
   import { t } from '../../i18n/index.svelte.js';
-  import { TIMER_FONT_CATALOG } from '../../models/timer/fontMetrics.js';
+  import { TIMER_FONT_CATALOG, localizedFontLabel } from '../../models/timer/fontMetrics.js';
+  import { localizedSoundLabel } from '../../models/soundPreview.js';
   import {
     END_SOUNDS,
     TICK_SOUNDS,
@@ -42,7 +43,7 @@
       ? t('timer.excludeHint~mac')
       : platform === 'windows'
         ? t('timer.excludeHint~win')
-        : t('timer.excludeHint'),
+        : t('timer.excludeHint.unsupported'),
   );
 </script>
 
@@ -65,7 +66,7 @@
           onchange={(e) => onUpdatePref('fontId', e.currentTarget.value)}
         >
           {#each FONTS as font (font.id)}
-            <option value={font.id}>{font.label}</option>
+            <option value={font.id}>{localizedFontLabel(font, t)}</option>
           {/each}
         </select>
       </label>
@@ -195,7 +196,7 @@
           }}
         >
           {#each TICK_SOUNDS as s (s.id)}
-            <option value={s.id}>{s.label}</option>
+            <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
           {/each}
         </select>
       {/if}
@@ -228,7 +229,7 @@
             }}
           >
             {#each WARNING_SOUNDS as s (s.id)}
-              <option value={s.id}>{s.label}</option>
+              <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
             {/each}
           </select>
           <div class="ts-pair">
@@ -287,7 +288,7 @@
           }}
         >
           {#each END_SOUNDS as s (s.id)}
-            <option value={s.id}>{s.label}</option>
+            <option value={s.id}>{localizedSoundLabel(s.id, t, s.label)}</option>
           {/each}
         </select>
       {/if}
@@ -319,7 +320,7 @@
                 class:active={widgetPreset === p.id}
                 onclick={() => onEnterWidgetPreset(p.id)}
               >
-                {p.label}
+                {t(p.labelKey)}
               </button>
             {/each}
           </div>

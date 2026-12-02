@@ -471,7 +471,7 @@ export function renderAnnotationLayer(ctx, items, o) {
     if (it.kind === 'text') {
       drawBakedTextItem(ctx, it, fallback);
     } else {
-      drawItem(ctx, it, { background: 'frame' });
+      drawItem(ctx, it, { background: 'frame', cachePath: true });
     }
     painted++;
   }
@@ -594,7 +594,7 @@ export function exportAnnotation(items, o) {
             continue;
           }
           if (it.kind === 'text') drawBakedTextItem(sctx, it, fallback);
-          else drawItem(sctx, it, { background: 'frame' });
+          else drawItem(sctx, it, { background: 'frame', cachePath: true });
         }
         const patch = sctx.getImageData(0, 0, bw, bh).data;
         small.width = 0;

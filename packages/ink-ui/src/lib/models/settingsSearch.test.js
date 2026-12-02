@@ -152,4 +152,13 @@ test('저장 해상도(1920·50%·Original size)와 고정 영역 검색을 지�
 
   const rFixed = searchSettings('고정', { lang: 'ko', translate: (k) => TR_KO[k] });
   assert.ok(rFixed.some((r) => r.id === 'capture.fixedWidth' && r.tab === 'capture'));
+
+  // 번역 키 미해소 시에도 lang='en'이면 'Shortcuts' 영문 탭 라벨 폴백 보장
+  const rShortcutEnFallback = searchSettings('capture', {
+    lang: 'en',
+    shortcuts: [{ id: 'capture.region', label: 'Capture region', combo: 'F1' }],
+  });
+  const hitEn = rShortcutEnFallback.find((r) => r.id === 'shortcut:capture.region');
+  assert.ok(hitEn);
+  assert.equal(hitEn.tabLabel, 'Shortcuts');
 });

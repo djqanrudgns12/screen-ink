@@ -73,7 +73,8 @@
  *
  * @typedef {{mode: 'idle'}
  *   | {mode: 'capture', session: number, kind: 'region'|'window'|'record'|'fixed'|'freehand'|'scroll', startedMs: number}
- *   | {mode: 'draw', session: number, board: boolean, zoomLinked?: boolean, monitorId: number, startedMs: number}} Mode
+ *   | {mode: 'draw', session: number, board: boolean, zoomLinked?: boolean, monitorId: number, startedMs: number}
+ *   | {mode: 'liveZoom', session: number, monitorId: number, startedMs: number}} Mode
  *   draw = Alt+1 판서(board=false) · Alt+3 칠판(board=true). 그 모니터(monitorId) 오버레이 창만 DrawOverlay를 띄운다.
  *
  * @typedef {Object} RecordingState
@@ -97,10 +98,11 @@
  *
  * @typedef {'capture.region'|'capture.window'|'capture.desktop'|'capture.pickWindow'|'capture.fixed'|'capture.freehand'|'capture.scroll'|'capture.repeat'|'capture.delay'|'record.toggle'|'draw'|'zoom'|'board'|'pin.toggle'|'pin.releaseAll'|'draw.restore'|'folder.open'|'settings.open'|'firstRun.open'|'firstRun.closed'|'app.quit'|'snipaste.howto'
  *   |'folder.pick'|'logs.open'|'settings.export'|'capture.history.clear'|'capture.saveLast'|'capture.copyHex'|'pins.closeAll'|'pins.toggleVisibility'|'pins.fromClipboard'
- *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
+ *   |'settings.close'|'popover.close'|'island.ready'|'island.hidden'|'capture.cancel'|'capture.restore'|'capture.scrollFinish'|'capture.scrollCancel'|'draw.acceptSuggestion'|'draw.undo'|'capture.toDraw'
  *   |'record.stop'|'record.discard'|'record.recoverSave'|'record.recoverDelete'|'perm.screen'|'perm.accessibility'|'perm.microphone'|'app.relaunch'
  *   |'perm.refresh'|'settings.reveal'|'capture.active'|'capture.copyLast'|'capture.saveLastAs'|'capture.openLastSaved'|'capture.reopen'
  *   |'captureToast.hidden'|'captureToast.pause'|'captureToast.resume'|'folder.pickQuick'|'folder.openQuick'|'folder.resetQuick'
+ *   |'wizard.open'|'wizard.rendered'|'wizard.step'|'wizard.complete'|'wizard.close'|'wizard.openSettings'|'wizard.relaunchForPerm'
  *   |'update.check'|'update.open'|'update.install'|'update.relaunch'|'update.retry'|'update.cancel'|'update.snooze'|'update.hide'|'update.openReleaseNotes'
  *   |'pdf.open'|'diag.openFolder'
  *   |'timer.open'|'timer.new'|'timer.closeAll'
@@ -210,6 +212,7 @@
  * @property {number} w            주석 층 크기(층이 없으면 0)
  * @property {number} h
  * @property {MosaicRect[]} mosaics
+ * @property {boolean} [failed]
  *
  * @typedef {Object} OverlayMonitor
  * @property {number} id
@@ -276,15 +279,16 @@
  *   | {type:'moveBatch', session?:number, gestureId?:number, samples: Array<{x:number, y:number, alt?:boolean, shift?:boolean, seq?:number}>}
  *   | {type:'wheel', dy:-1|1}
  *   | {type:'down'|'up'|'dblclick', x:number, y:number, button:0|2}
- *   | {type:'gestureDown', x:number, y:number, button:0|2, alt?:boolean, seq?:number, gestureId?:number}
+ *   | {type:'gestureDown', x:number, y:number, button:0|2, alt?:boolean, shift?:boolean, seq?:number, gestureId?:number}
  *   | {type:'gestureUp', x:number, y:number, button:0|2, alt?:boolean, shift?:boolean, seq?:number, gestureId?:number, tailMoves?: Array<{x:number, y:number, alt?:boolean, shift?:boolean, seq?:number}>}
  *   | {type:'alt', down:boolean, seq?:number, gestureId?:number}
  *   | {type:'shift', down:boolean, seq?:number, gestureId?:number}
  *   | {type:'cancelGesture', gestureId?:number}
+ *   | {type:'magnifierReady', session:number, monitorId:number, ready:boolean}
  *   | {type:'sceneApplied', session:number, monitorId:number, seq:number, kind:string}
  *   | {type:'syncMetrics', session:number, monitorId:number, summary: any}
  *   | {type:'key', key:string, code:string, ctrl:boolean, shift:boolean, alt:boolean, meta?:boolean}
- *   | {type:'command', name:'copy'|'save'|'quickSave'|'cancel'}
+ *   | {type:'command', name:'copy'|'save'|'quickSave'|'pin'|'cancel'|'eyedropper-on'|'eyedropper-off'|'magnifier-rgb'|'magnifier-hex'}
  *   | {type:'saveWith', opts: SaveImageOverride}
  *   | {type:'annotTool', tool:string|null}
  *   | {type:'annotHistory', dir:'undo'|'redo'}
@@ -392,7 +396,7 @@
  *
  * @typedef {{session: number, command: 'acceptSuggestion'|'undo'}} DrawCommand  섬 단추 → 그 세션 오버레이의 엔진
  *
- * @typedef {{session: number, monitorId: number, command: 'undo'|'redo'}} CaptureCommand  캡처 주석 실행 취소·다시 실행 → 해당 모니터 오버레이 창
+ * @typedef {{session: number, monitorId: number, command: 'undo'|'redo'|'eyedropper-on'|'eyedropper-off'}} CaptureCommand  캡처 주석 실행 취소·다시 실행·스포이드 상태 동기화 → 해당 모니터 오버레이 창
  *
  * @typedef {Object} StorageStats
  * @property {string} folder

@@ -295,20 +295,20 @@ export function drawStroke(ctx, item, o) {
   applyDash(ctx, item.width, item.dashed);
   const p0 = pts[0].p ?? 0.5;
   const varying = !marker && !item.dashed && pts.some((p) => Math.abs((p.p ?? 0.5) - p0) > 0.02);
+  const canPath2D =
+    o.cachePath === true &&
+    strokePathCache &&
+    typeof Path2D === 'function' &&
+    typeof CanvasRenderingContext2D === 'function' &&
+    ctx instanceof CanvasRenderingContext2D;
   if (!varying) {
     ctx.lineWidth = item.width * (marker ? 1 : pressureMul(p0));
-    const canPath2D =
-      o.cachePath === true &&
-      strokePathCache &&
-      typeof Path2D === 'function' &&
-      typeof CanvasRenderingContext2D === 'function' &&
-      ctx instanceof CanvasRenderingContext2D;
     if (canPath2D) {
       let cached = strokePathCache.get(item);
-      if (!cached || cached.len !== pts.length) {
+      if (!cached || cached.kind !== 'uniform' || cached.len !== pts.length) {
         const p2d = new Path2D();
         tracePath(/** @type {any} */ (p2d), pts);
-        cached = { len: pts.length, path: p2d };
+        cached = { kind: 'uniform', len: pts.length, path: p2d };
         strokePathCache.set(item, cached);
       }
       ctx.stroke(cached.path);
@@ -319,7 +319,38 @@ export function drawStroke(ctx, item, o) {
     ctx.stroke();
     return;
   }
-  // 필압이 바뀌는 펜: 구간마다 굵기(둥근 끝이 이음새를 메움)
+  // 필압이 바뀌는 확정 펜 획: 두께 5%(최소 0.2px, 최대 16구간) 단위로 양자화한 Path2D 묶음을 WeakMap에 캐시해
+  // N번의 beginPath/stroke 드로우콜을 상수 개수로 줄이면서도 둥근 캡·이음새 모양을 그대로 지킨다(P1-2).
+  if (canPath2D && !isGhost) {
+    let cached = strokePathCache.get(item);
+    if (!cached || cached.kind !== 'varying' || cached.len !== pts.length || cached.baseWidth !== item.width) {
+      const step = Math.max(0.2, item.width * 0.05);
+      /** @type {Map<number, { width: number, path: Path2D }>} */
+      const bucketMap = new Map();
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1];
+        const b = pts[i];
+        const rawW = item.width * pressureMul(((a.p ?? 0.5) + (b.p ?? 0.5)) / 2);
+        const qKey = Math.round(rawW / step);
+        let bucket = bucketMap.get(qKey);
+        if (!bucket) {
+          bucket = { width: qKey * step, path: new Path2D() };
+          bucketMap.set(qKey, bucket);
+        }
+        bucket.path.moveTo(a.x, a.y);
+        bucket.path.lineTo(b.x, b.y);
+      }
+      cached = { kind: 'varying', len: pts.length, baseWidth: item.width, buckets: [...bucketMap.values()] };
+      strokePathCache.set(item, cached);
+    }
+    for (let i = 0; i < cached.buckets.length; i++) {
+      const b = cached.buckets[i];
+      ctx.lineWidth = b.width;
+      ctx.stroke(b.path);
+    }
+    return;
+  }
+  // 필압이 바뀌는 펜(진행 중 획·비캐시 경로): 구간마다 굵기(둥근 끝이 이음새를 메움)
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1];
     const b = pts[i];

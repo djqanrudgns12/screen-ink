@@ -222,6 +222,7 @@ export function createRawBgraImage(data, width, height) {
 let stashedEarlyFrame = null;
 /** @type {Set<number>} */
 const activeFrameSessions = new Set();
+let highestHandledSession = 0;
 const EARLY_FRAME_TTL_MS = 2500;
 
 function clearStashedEarlyFrame() {
@@ -244,15 +245,16 @@ export function primeDrawFrameListener() {
   const onEarlyBuffer = (event) => {
     const meta = event.additionalData;
     const session = meta?.session;
-    if (typeof session !== 'number' || activeFrameSessions.has(session)) return;
-    if (meta?.format !== 'bgra8') return;
-    const buffer = event.getBuffer();
+    if (typeof session === 'number' && activeFrameSessions.has(session)) return;
+    const buffer = event.getBuffer?.();
     try {
+      if (typeof session !== 'number' || !Number.isFinite(session) || session <= highestHandledSession) return;
+      if (meta?.format !== 'bgra8') return;
       const w = meta.width;
       const h = meta.height;
       const byteLen = Number.isSafeInteger(w) && w > 0 && Number.isSafeInteger(h) && h > 0 ? w * h * 4 : 0;
       if (byteLen > 0 && Number.isSafeInteger(byteLen) && buffer?.byteLength >= byteLen) {
-        if (stashedEarlyFrame && stashedEarlyFrame.session > session) return;
+        if (stashedEarlyFrame && stashedEarlyFrame.session >= session) return;
         clearStashedEarlyFrame();
         const copy = new Uint8Array(buffer, 0, byteLen).slice();
         const image = createRawBgraImage(copy, w, h);
@@ -266,7 +268,9 @@ export function primeDrawFrameListener() {
     } catch {
       // 잘못된 버퍼는 무시하고 아래 finally에서 해제
     } finally {
-      webview.releaseBuffer(buffer);
+      if (buffer !== undefined) {
+        webview.releaseBuffer(buffer);
+      }
     }
   };
   webview.addEventListener('sharedbufferreceived', onEarlyBuffer);
@@ -286,8 +290,16 @@ export function primeDrawFrameListener() {
  * @returns {Promise<ImageBitmap | ReturnType<typeof createRawBgraImage> | null>}
  */
 export function readDrawFrame(session, signal, request) {
+  if (typeof session === 'number' && Number.isFinite(session) && session > highestHandledSession) {
+    highestHandledSession = session;
+  }
   const webview = /** @type {any} */ (globalThis).chrome?.webview;
-  if (!webview?.releaseBuffer || signal.aborted) return Promise.resolve(null);
+  if (!webview?.releaseBuffer || signal.aborted) {
+    if (stashedEarlyFrame && stashedEarlyFrame.session <= highestHandledSession) {
+      clearStashedEarlyFrame();
+    }
+    return Promise.resolve(null);
+  }
   if (stashedEarlyFrame) {
     if (stashedEarlyFrame.session === session) {
       const { image, timer } = stashedEarlyFrame;
@@ -295,7 +307,7 @@ export function readDrawFrame(session, signal, request) {
       stashedEarlyFrame = null;
       return Promise.resolve(image);
     }
-    if (stashedEarlyFrame.session < session) {
+    if (stashedEarlyFrame.session <= highestHandledSession) {
       clearStashedEarlyFrame();
     }
   }

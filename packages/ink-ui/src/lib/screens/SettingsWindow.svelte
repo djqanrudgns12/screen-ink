@@ -603,7 +603,7 @@
             type="text"
             role="combobox"
             aria-expanded={searchOpen && searchQuery.trim().length > 0}
-            aria-controls="ink-search-listbox"
+            aria-controls={searchOpen && searchQuery.trim().length > 0 ? 'ink-search-listbox' : undefined}
             aria-activedescendant={searchOpen && searchQuery.trim().length > 0 && searchResults[searchIndex]
               ? `ink-search-opt-${searchIndex}`
               : undefined}
@@ -684,7 +684,7 @@
               type="text"
               role="combobox"
               aria-expanded={searchQuery.trim().length > 0}
-              aria-controls="ink-search-listbox"
+              aria-controls={searchQuery.trim().length > 0 ? 'ink-search-listbox' : undefined}
               aria-activedescendant={searchQuery.trim().length > 0 && searchResults[searchIndex]
                 ? `ink-search-opt-${searchIndex}`
                 : undefined}

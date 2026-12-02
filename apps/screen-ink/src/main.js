@@ -3,6 +3,7 @@ import './app.css';
 import { mount } from 'svelte';
 import { createTauriClient } from '@screen-ink/client/tauri';
 import { invoke } from '@tauri-apps/api/core';
+import { ensureLangLoaded, setLang } from '@screen-ink/ui/i18n/index.svelte.js';
 import App from './App.svelte';
 
 // R-LOG-1: 타이머 제목·설명·남은 시간 등 민감 문자열을 ui_log 및 진단 ZIP 직렬화 전에 마스킹한다.
@@ -43,18 +44,20 @@ console.error = (...args) => {
 
 const params = new URLSearchParams(location.search);
 const view = params.get('view') ?? 'settings';
+const initialLang = params.get('lang') === 'en' ? 'en' : 'ko';
+setLang(initialLang);
 document.documentElement.dataset.view = view;
 
 const isTauri = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 async function bootstrap() {
+  const i18nReady = ensureLangLoaded(initialLang);
   let client;
   if (isTauri) {
     client = createTauriClient({ view });
   } else if (import.meta.env.DEV || import.meta.env.VITE_ALLOW_FAKE_CLIENT === '1') {
     const { createFakeClient } = await import('@screen-ink/client/fake');
     const previewPlatform = params.get('platform') === 'macos' ? 'macos' : params.get('platform') === 'windows' ? 'windows' : navigator.platform?.toLowerCase().includes('mac') ? 'macos' : 'windows';
-    const previewLang = params.get('lang') === 'en' ? 'en' : 'ko';
-    client = createFakeClient({ platform: previewPlatform, lang: previewLang });
+    client = createFakeClient({ platform: previewPlatform, lang: initialLang });
     const themeQ = params.get('theme');
     const scaleQ = params.get('textScale');
     if (themeQ === 'light' || themeQ === 'dark' || themeQ === 'system') {
@@ -71,6 +74,8 @@ async function bootstrap() {
     return;
   }
 
+  await i18nReady;
+
   const rawStep = params.get('step');
   const parsedStep = rawStep !== null && rawStep !== '' && Number.isFinite(Number(rawStep)) ? Number(rawStep) : null;
 
@@ -79,6 +84,7 @@ async function bootstrap() {
     props: {
       client,
       view,
+      standby: params.get('standby') === '1',
       firstRun: params.get('first') === '1',
       wizardStep: parsedStep,
       wizardReplay: params.get('replay') === '1',

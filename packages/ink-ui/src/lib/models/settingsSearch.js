@@ -798,7 +798,7 @@ export function searchSettings(query, opts = {}) {
       results.push({
         id: `shortcut:${row.id}`,
         tab: 'shortcuts',
-        tabLabel: tabLabel === 'settings.tab.shortcuts' ? '단축키' : tabLabel,
+        tabLabel: tabLabel === 'settings.tab.shortcuts' ? (lang === 'en' ? 'Shortcuts' : '단축키') : tabLabel,
         title: row.label,
         matchTexts: [row.label],
         combo: row.combo ?? '',

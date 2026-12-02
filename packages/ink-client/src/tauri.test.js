@@ -67,3 +67,27 @@ test('C2-22: reportIslandBounds 첫 emitTo 실패 시에도 대기 중이던 최
 
   assert.deepEqual(delivered, [{ x: 2, y: 2, w: 120, h: 40 }]);
 });
+
+test('savePdf는 JSON 숫자 배열 대신 Raw Uint8Array 본문과 인코딩된 x-ink-name 헤더로 호출한다', async () => {
+  /** @type {Array<{ cmd: string, args: any, options: any }>} */
+  const calls = [];
+  const client = createTauriClient({
+    _invoke: async (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      return true;
+    },
+    _listen: async () => () => {},
+    _emitTo: async () => {},
+  });
+
+  const backing = new Uint8Array([99, 0x25, 0x50, 0x44, 0x46, 88]);
+  const sub = backing.subarray(1, 5);
+  const ok = await client.savePdf(sub, '단축키 안내.pdf');
+  assert.equal(ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'plugin:screen-ink|save_pdf');
+  assert.ok(calls[0].args instanceof Uint8Array);
+  assert.deepEqual([...calls[0].args], [0x25, 0x50, 0x44, 0x46]);
+  assert.equal(calls[0].options?.headers?.['x-ink-name'], encodeURIComponent('단축키 안내.pdf'));
+});
+

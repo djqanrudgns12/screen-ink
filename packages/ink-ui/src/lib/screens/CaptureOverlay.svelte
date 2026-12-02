@@ -202,6 +202,10 @@
   let magPatch = $state.raw(null);
   /** @type {Uint8ClampedArray | null} */
   let magPatchBuf = null;
+  /** @type {{ width: number, height: number, data: Uint8ClampedArray } | null} */
+  let magPatchObj = null;
+  let lastSampledPx = -1;
+  let lastSampledPy = -1;
 
   /** @type {number | null} */
   let readyScheduledSession = null;
@@ -401,6 +405,8 @@
       rawBgraSource = null;
     }
     magPatch = null;
+    lastSampledPx = -1;
+    lastSampledPy = -1;
     offscreenW = 0;
     offscreenH = 0;
     hasOffscreenPixels = false;
@@ -464,19 +470,28 @@
 
   function sampleAtCursor() {
     if (!monitor || !cursorPhys || (!rawBgraSource && !offscreenCtx)) {
+      lastSampledPx = -1;
+      lastSampledPy = -1;
       magSampleRect = null;
       sampleOk = false;
       return;
     }
     const pixel = magnifierImagePixel(cursorPhys, monitor);
     if (!pixel || pixel.x >= offscreenW || pixel.y >= offscreenH) {
+      lastSampledPx = -1;
+      lastSampledPy = -1;
       magSampleRect = null;
       sampleOk = false;
       return;
     }
     const { x: px, y: py } = pixel;
+    if (sampleOk && px === lastSampledPx && py === lastSampledPy) {
+      return;
+    }
     const rect = computeSampleRect(px, py, offscreenW, offscreenH);
     if (rect.sw <= 0 || rect.sh <= 0) {
+      lastSampledPx = -1;
+      lastSampledPy = -1;
       magSampleRect = null;
       sampleOk = false;
       return;
@@ -485,18 +500,26 @@
       const needLen = MAGNIFIER_LENS.cols * MAGNIFIER_LENS.rows * 4;
       if (!magPatchBuf || magPatchBuf.length !== needLen) {
         magPatchBuf = new Uint8ClampedArray(needLen);
+        magPatchObj = { width: MAGNIFIER_LENS.cols, height: MAGNIFIER_LENS.rows, data: magPatchBuf };
       }
       const sampled = rawBgraSource.samplePatch(px, py, rect, MAGNIFIER_LENS.cols, MAGNIFIER_LENS.rows, magPatchBuf);
       if (sampled) {
         rgb = sampled.rgb;
-        magPatch = sampled.patch;
+        if (!magPatchObj || magPatchObj.width !== sampled.patch.width || magPatchObj.height !== sampled.patch.height) {
+          magPatchObj = { width: sampled.patch.width, height: sampled.patch.height, data: sampled.patch.data };
+        }
+        magPatch = magPatchObj;
         magSampleRect = rect;
         magSampleRev += 1;
+        lastSampledPx = px;
+        lastSampledPy = py;
         sampleOk = true;
         return;
       }
     }
     if (!offscreenCtx) {
+      lastSampledPx = -1;
+      lastSampledPy = -1;
       magSampleRect = null;
       sampleOk = false;
       return;
@@ -508,8 +531,12 @@
       magPatch = null;
       magSampleRect = rect;
       magSampleRev += 1;
+      lastSampledPx = px;
+      lastSampledPy = py;
       sampleOk = true;
     } catch {
+      lastSampledPx = -1;
+      lastSampledPy = -1;
       magSampleRect = null;
       sampleOk = false;
       // 교차 출처 등으로 픽셀 읽기가 막혀도 좌표·오버레이 동작은 유지한다.

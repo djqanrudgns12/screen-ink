@@ -5,10 +5,10 @@ export const PROGRAMMATIC_MOVE_LOCK_MS = 220;
 
 export const DEFAULT_NORMAL_BOUNDS = Object.freeze({ width: 920, height: 620 });
 export const WIDGET_FORM_PRESETS = Object.freeze({
-  bar: { id: 'bar', label: '가로 막대', width: 340, height: 148 },
-  pill: { id: 'pill', label: '슬림 알약', width: 280, height: 140 },
-  compact: { id: 'compact', label: '컴팩트 카드', width: 320, height: 220 },
-  square: { id: 'square', label: '정사각 다이얼', width: 290, height: 290 },
+  bar: { id: 'bar', label: '가로 막대', labelKey: 'timer.widgetPreset.bar', width: 340, height: 148 },
+  pill: { id: 'pill', label: '슬림 알약', labelKey: 'timer.widgetPreset.pill', width: 280, height: 140 },
+  compact: { id: 'compact', label: '컴팩트 카드', labelKey: 'timer.widgetPreset.compact', width: 320, height: 220 },
+  square: { id: 'square', label: '정사각 다이얼', labelKey: 'timer.widgetPreset.square', width: 290, height: 290 },
 });
 
 /**
@@ -88,10 +88,19 @@ export function createWindowModeTracker() {
     },
     recordBounds(rect, isSnugNow = false) {
       if (state.fullscreen) return;
+      const nextRect = {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        ...(Number.isFinite(rect.physX) && Number.isFinite(rect.physY)
+          ? { physX: Math.round(rect.physX), physY: Math.round(rect.physY) }
+          : {}),
+      };
       if (state.widgetMode || isSnugNow) {
-        state.widgetBounds = { ...rect };
+        state.widgetBounds = nextRect;
       } else {
-        state.normalBounds = { ...rect };
+        state.normalBounds = nextRect;
       }
     },
     enterWidget(preset = state.widgetPreset) {
@@ -105,6 +114,9 @@ export function createWindowModeTracker() {
         y: state.normalBounds.y,
         width: dim.width,
         height: dim.height,
+        ...(Number.isFinite(state.normalBounds.physX) && Number.isFinite(state.normalBounds.physY)
+          ? { physX: Math.round(state.normalBounds.physX), physY: Math.round(state.normalBounds.physY) }
+          : {}),
       };
       state.widgetBounds = target;
       return { target, setAlwaysOnTop: true };

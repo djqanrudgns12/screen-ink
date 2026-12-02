@@ -127,6 +127,7 @@
   });
 
   const syncCtrl = createDisplaySyncController({
+    t,
     updateSetting: (path, val) => client.updateSetting(path, val),
     onChange: (stateSnap) => {
       prefs = stateSnap.prefs;
@@ -189,8 +190,14 @@
     if (!tauriWindow || !rect) return;
     armProgrammaticLock();
     try {
-      const { LogicalPosition, LogicalSize } = await import('@tauri-apps/api/window');
-      await tauriWindow.setPosition(new LogicalPosition(rect.x, rect.y)).catch(() => {});
+      const { LogicalPosition, LogicalSize, PhysicalPosition } = await import('@tauri-apps/api/window');
+      if (platform === 'windows' && Number.isFinite(rect.physX) && Number.isFinite(rect.physY)) {
+        await tauriWindow
+          .setPosition(new PhysicalPosition(Math.round(rect.physX), Math.round(rect.physY)))
+          .catch(() => {});
+      } else {
+        await tauriWindow.setPosition(new LogicalPosition(rect.x, rect.y)).catch(() => {});
+      }
       await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
       // DPI 다른 모니터 경계 교차 시 OS 스케일 보정용 2-pass 크기 재적용
       await tauriWindow.setSize(new LogicalSize(rect.width, rect.height)).catch(() => {});
@@ -213,6 +220,8 @@
         y: pos.y / scale,
         width: size.width / scale,
         height: size.height / scale,
+        physX: pos.x,
+        physY: pos.y,
       }, isSnugNow);
     } catch {
       // ignore in fake/non-tauri
@@ -307,6 +316,8 @@
               y: snappedPhys.y / scale,
               width: snappedPhys.width / scale,
               height: snappedPhys.height / scale,
+              physX: snappedPhys.x,
+              physY: snappedPhys.y,
             },
             surface.snugWidget || widgetMode,
           );

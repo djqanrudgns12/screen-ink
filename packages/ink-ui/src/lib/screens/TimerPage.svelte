@@ -9,7 +9,7 @@
   import { t } from '../i18n/index.svelte.js';
   import { resolveTheme } from '../models/theme.js';
   import { TIMER_FACE_PREVIEWS } from '../models/timerAssets.js';
-  import { TIMER_FONT_CATALOG } from '../models/timer/fontMetrics.js';
+  import { TIMER_FONT_CATALOG, localizedFontLabel } from '../models/timer/fontMetrics.js';
   import {
     TICK_SOUNDS,
     WARNING_SOUNDS,
@@ -109,7 +109,7 @@
       ? t('timer.excludeHint~mac')
       : platform === 'windows'
         ? t('timer.excludeHint~win')
-        : t('timer.excludeHint'),
+        : t('timer.excludeHint.unsupported'),
   );
 
   let isPresetDuration = $derived(DURATION_PRESETS.some((p) => p.sec === defaultDurationSec));
@@ -255,7 +255,7 @@
       <Segmented
         label={t('timer.settings.font')}
         value={fontId}
-        options={TIMER_FONTS.map((f) => ({ value: f.id, label: f.label }))}
+        options={TIMER_FONTS.map((f) => ({ value: f.id, label: localizedFontLabel(f, t) }))}
         onChange={(v) => setSetting('timer.fontId', String(v))}
       />
     </Row>

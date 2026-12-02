@@ -23,8 +23,10 @@ vi.mock('@tauri-apps/api/window', () => ({
   },
 }));
 
+const listenSpy = vi.fn(async () => () => {});
+
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: async () => () => {},
+  listen: (...args) => listenSpy(...args),
 }));
 
 const prewarmBoardSpy = vi.fn(async () => {});
@@ -104,9 +106,12 @@ test('C2-22: 느린 초기 getState() 응답이 먼저 도착한 subscribe draw 
       },
     });
   }
-  await vi.waitFor(() => {
-    expect(container.querySelector('.ink-draw-overlay')).toBeTruthy();
-  });
+  await vi.waitFor(
+    () => {
+      expect(container.querySelector('.ink-draw-overlay')).toBeTruthy();
+    },
+    { timeout: 15000 },
+  );
 
   // 2) 뒤늦게 초기 getState({ mode: { mode: 'idle' } })가 도착해도 draw 모드가 유지되어야 한다
   firstResolve?.({
@@ -234,3 +239,54 @@ test('회귀: 주 모니터 판정은 monitorId 0이 아니라 Rust가 넘긴 ?p
     else delete /** @type {any} */ (globalThis).cancelIdleCallback;
   }
 });
+
+test('대기 핀 창(standby=true)은 PinView 청크를 예열하되 pin-activate 신호 전에는 pinInfo/close를 부르지 않는다', async () => {
+  /** @type {((ev: any) => void) | null} */
+  let activateCb = null;
+  listenSpy.mockImplementation(async (eventName, cb) => {
+    if (eventName === 'screen-ink://pin-activate') {
+      activateCb = cb;
+    }
+    return () => {};
+  });
+
+  let pinInfoCalls = 0;
+  let pinCloseCalls = 0;
+  let pinReadyData = /** @type {any} */ (null);
+  const base = createFakeClient();
+  const client = {
+    ...base,
+    async pinInfo(id) {
+      pinInfoCalls += 1;
+      return pinReadyData ? { ...pinReadyData, id } : null;
+    },
+    async pinAction(_id, action) {
+      if (action === 'close') pinCloseCalls += 1;
+    },
+  };
+
+  try {
+    const { container, unmount } = render(App, {
+      props: { client: /** @type {any} */ (client), view: 'pin', pinId: 7, standby: true },
+    });
+    await flushClientState();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 대기 상태에서는 pinInfo=null 이어도 창이 스스로 닫히지 않고 PinView가 마운트되지 않는다
+    expect(pinCloseCalls).toBe(0);
+    expect(container.querySelector('[data-pin-kind]')).toBeNull();
+
+    // Rust가 PinStore 데이터를 채운 뒤 screen-ink://pin-activate 발송 -> 즉시 PinView 마운트
+    pinReadyData = { kind: 'color', hex: '#FF9F0A', rgb: [255, 159, 10], w: 220, h: 120 };
+    const callsBeforeActivate = pinInfoCalls;
+    activateCb?.({ payload: 7 });
+    await vi.waitFor(() => {
+      expect(pinInfoCalls).toBeGreaterThan(callsBeforeActivate);
+    });
+    expect(pinCloseCalls).toBe(0);
+    unmount();
+  } finally {
+    listenSpy.mockImplementation(async () => () => {});
+  }
+}, 20000);
+

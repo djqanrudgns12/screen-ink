@@ -63,26 +63,36 @@ export function cpuReferenceRenderRgba8(src, texW, texH, view, docSize, outSize,
     return mix3(mix3(patch[r0], patch[r0 + 1], fxp), mix3(patch[r1], patch[r1 + 1], fxp), fyp);
   };
   const upscaleV3 = (ix, iy, fx, fy) => {
-    /** @type {number[][]} */
-    const patch = [];
-    const y = new Array(16);
-    for (let r = 0; r < 4; r++) {
-      for (let c = 0; c < 4; c++) {
-        const rgb = load(ix + c - 1, iy + r - 1);
-        patch.push(rgb);
-        y[r * 4 + c] = luma709(rgb);
-      }
-    }
+    const p5 = load(ix, iy);
+    const p6 = load(ix + 1, iy);
+    const p9 = load(ix, iy + 1);
+    const p10 = load(ix + 1, iy + 1);
     const lo = [
-      Math.min(patch[5][0], patch[6][0], patch[9][0], patch[10][0]),
-      Math.min(patch[5][1], patch[6][1], patch[9][1], patch[10][1]),
-      Math.min(patch[5][2], patch[6][2], patch[9][2], patch[10][2]),
+      Math.min(p5[0], p6[0], p9[0], p10[0]),
+      Math.min(p5[1], p6[1], p9[1], p10[1]),
+      Math.min(p5[2], p6[2], p9[2], p10[2]),
     ];
     const hi = [
-      Math.max(patch[5][0], patch[6][0], patch[9][0], patch[10][0]),
-      Math.max(patch[5][1], patch[6][1], patch[9][1], patch[10][1]),
-      Math.max(patch[5][2], patch[6][2], patch[9][2], patch[10][2]),
+      Math.max(p5[0], p6[0], p9[0], p10[0]),
+      Math.max(p5[1], p6[1], p9[1], p10[1]),
+      Math.max(p5[2], p6[2], p9[2], p10[2]),
     ];
+    if (Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) <= 1e-6) {
+      return p5;
+    }
+
+    /** @type {number[][]} */
+    const patch = new Array(16);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        const idx = r * 4 + c;
+        if (idx === 5) patch[idx] = p5;
+        else if (idx === 6) patch[idx] = p6;
+        else if (idx === 9) patch[idx] = p9;
+        else if (idx === 10) patch[idx] = p10;
+        else patch[idx] = load(ix + c - 1, iy + r - 1);
+      }
+    }
     const rx = crWeights(fx);
     const ry = crWeights(fy);
     const bCubic = [0, 0, 0];
@@ -96,8 +106,12 @@ export function cpuReferenceRenderRgba8(src, texW, texH, view, docSize, outSize,
     }
     if (!crispText) return bCubic;
 
-    const yLo = Math.min(y[5], y[6], y[9], y[10]);
-    const yHi = Math.max(y[5], y[6], y[9], y[10]);
+    const y5 = luma709(p5);
+    const y6 = luma709(p6);
+    const y9 = luma709(p9);
+    const y10 = luma709(p10);
+    const yLo = Math.min(y5, y6, y9, y10);
+    const yHi = Math.max(y5, y6, y9, y10);
     const contrast = yHi - yLo;
     const edgeW = smoothstep01((contrast - 0.08) / 0.27);
     const photoW = smoothstep01((contrast - 0.05) / 0.25);
@@ -108,46 +122,73 @@ export function cpuReferenceRenderRgba8(src, texW, texH, view, docSize, outSize,
     const uy0 = Math.max(0, Math.min(1, (fy - 0.5) / wy + 0.5));
     const ux = ux0 + (smoothstep01(ux0) - ux0) * edgeW;
     const uy = uy0 + (smoothstep01(uy0) - uy0) * edgeW;
-    const bSharp = mix3(mix3(patch[5], patch[6], ux), mix3(patch[9], patch[10], ux), uy);
+    const bSharp = mix3(mix3(p5, p6, ux), mix3(p9, p10, ux), uy);
     const bAxis = mix3(bCubic, bSharp, photoW);
 
-    const gx11 = 0.5 * (y[6] - y[4]);
-    const gy11 = 0.5 * (y[9] - y[1]);
-    const gx12 = 0.5 * (y[7] - y[5]);
-    const gy12 = 0.5 * (y[10] - y[2]);
-    const gx21 = 0.5 * (y[10] - y[8]);
-    const gy21 = 0.5 * (y[13] - y[5]);
-    const gx22 = 0.5 * (y[11] - y[9]);
-    const gy22 = 0.5 * (y[14] - y[6]);
+    let baseRgb = clamp3(bAxis, lo, hi);
+    let y1 = 0, y2 = 0, y4 = 0, y7 = 0, y8 = 0, y11 = 0, y13 = 0, y14 = 0;
+    let ringLoaded = false;
+    if (edgeW > 0) {
+      y1 = luma709(patch[1]);
+      y2 = luma709(patch[2]);
+      y4 = luma709(patch[4]);
+      y7 = luma709(patch[7]);
+      y8 = luma709(patch[8]);
+      y11 = luma709(patch[11]);
+      y13 = luma709(patch[13]);
+      y14 = luma709(patch[14]);
+      ringLoaded = true;
 
-    const jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
-    const jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
-    const jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
-    const gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
-    const gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
-    const g2 = gx * gx + gy * gy;
-    const lenG = Math.sqrt(g2 + 1e-8);
-    const coh = Math.sqrt((jxx - jyy) ** 2 + 4 * jxy * jxy) / (jxx + jyy + 1e-5);
-    const denomDiag = g2 + 1e-5;
-    const diagSin2 = (4 * gx * gx * gy * gy) / (denomDiag * denomDiag);
-    const saddle = Math.max(0, Math.min(1, 1 - (1.5 * Math.min(Math.abs(y[5] - y[10]), Math.abs(y[6] - y[9]))) / (contrast + 1e-4)));
-    const gradGate = smoothstep01((lenG - 0.02) / 0.1);
-    const wDiag = Math.max(0, Math.min(0.85, coh * diagSin2 * saddle * edgeW * gradGate));
+      const gx11 = 0.5 * (y6 - y4);
+      const gy11 = 0.5 * (y9 - y1);
+      const gx12 = 0.5 * (y7 - y5);
+      const gy12 = 0.5 * (y10 - y2);
+      const gx21 = 0.5 * (y10 - y8);
+      const gy21 = 0.5 * (y13 - y5);
+      const gx22 = 0.5 * (y11 - y9);
+      const gy22 = 0.5 * (y14 - y6);
 
-    const tx = -gy / lenG;
-    const ty = gx / lenG;
-    const qx0 = 1 + fx;
-    const qy0 = 1 + fy;
-    const pc = samplePatch(patch, qx0, qy0);
-    const pp = samplePatch(patch, qx0 + 0.45 * tx, qy0 + 0.45 * ty);
-    const pm = samplePatch(patch, qx0 - 0.45 * tx, qy0 - 0.45 * ty);
-    const bTan = [0.5 * pc[0] + 0.25 * pp[0] + 0.25 * pm[0], 0.5 * pc[1] + 0.25 * pp[1] + 0.25 * pm[1], 0.5 * pc[2] + 0.25 * pp[2] + 0.25 * pm[2]];
-    const bDiag = clamp3(mix3(bCubic, bTan, 0.65), lo, hi);
-    const baseRgb = clamp3(mix3(bAxis, bDiag, wDiag), lo, hi);
+      const jxx = gx11 * gx11 + gx12 * gx12 + gx21 * gx21 + gx22 * gx22;
+      const jyy = gy11 * gy11 + gy12 * gy12 + gy21 * gy21 + gy22 * gy22;
+      const jxy = gx11 * gy11 + gx12 * gy12 + gx21 * gy21 + gx22 * gy22;
+      const gx = 0.25 * (gx11 + gx12 + gx21 + gx22);
+      const gy = 0.25 * (gy11 + gy12 + gy21 + gy22);
+      const g2 = gx * gx + gy * gy;
+      const lenG = Math.sqrt(g2 + 1e-8);
+      const coh = Math.sqrt((jxx - jyy) ** 2 + 4 * jxy * jxy) / (jxx + jyy + 1e-5);
+      const denomDiag = g2 + 1e-5;
+      const diagSin2 = (4 * gx * gx * gy * gy) / (denomDiag * denomDiag);
+      const saddle = Math.max(0, Math.min(1, 1 - (1.5 * Math.min(Math.abs(y5 - y10), Math.abs(y6 - y9))) / (contrast + 1e-4)));
+      const gradGate = smoothstep01((lenG - 0.02) / 0.1);
+      const wDiag = Math.max(0, Math.min(0.85, coh * diagSin2 * saddle * edgeW * gradGate));
+
+      if (wDiag > 1e-5) {
+        const tx = -gy / lenG;
+        const ty = gx / lenG;
+        const qx0 = 1 + fx;
+        const qy0 = 1 + fy;
+        const pc = mix3(mix3(p5, p6, fx), mix3(p9, p10, fx), fy);
+        const pp = samplePatch(patch, qx0 + 0.45 * tx, qy0 + 0.45 * ty);
+        const pm = samplePatch(patch, qx0 - 0.45 * tx, qy0 - 0.45 * ty);
+        const bTan = [0.5 * pc[0] + 0.25 * pp[0] + 0.25 * pm[0], 0.5 * pc[1] + 0.25 * pp[1] + 0.25 * pm[1], 0.5 * pc[2] + 0.25 * pp[2] + 0.25 * pm[2]];
+        const bDiag = clamp3(mix3(bCubic, bTan, 0.65), lo, hi);
+        baseRgb = clamp3(mix3(bAxis, bDiag, wDiag), lo, hi);
+      }
+    }
 
     if (!(casStrength > 0)) return baseRgb;
+    if (!ringLoaded) {
+      y1 = luma709(patch[1]);
+      y2 = luma709(patch[2]);
+      y4 = luma709(patch[4]);
+      y7 = luma709(patch[7]);
+      y8 = luma709(patch[8]);
+      y11 = luma709(patch[11]);
+      y13 = luma709(patch[13]);
+      y14 = luma709(patch[14]);
+    }
     const yB = luma709(baseRgb);
-    const yRing = 0.125 * (y[1] + y[2] + y[4] + y[7] + y[8] + y[11] + y[13] + y[14]);
+    const yRing = 0.125 * (y1 + y2 + y4 + y7 + y8 + y11 + y13 + y14);
     const yMid = 0.5 * (yLo + yHi);
     const yExtr = yB < yMid ? yLo : yHi;
     const yHp = Math.max(yLo, Math.min(yHi, yB + (yB - yRing)));

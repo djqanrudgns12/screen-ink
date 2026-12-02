@@ -31,12 +31,26 @@ export const TIMER_FONT_CATALOG = Object.freeze({
   system: {
     id: 'system',
     label: '시스템 글꼴',
+    labelKey: 'timer.font.system',
     cssFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI Variable', 'Segoe UI', sans-serif",
     defaultAdvance: 0.59,
     colonAdvance: 0.29,
     dotAdvance: 0.26,
   },
 });
+
+/**
+ * 글꼴 카탈로그 항목의 현지화 라벨을 반환한다(`system` -> `timer.font.system`).
+ * @param {{ id: string, label: string, labelKey?: string }} font
+ * @param {(key: string) => string} [tr]
+ */
+export function localizedFontLabel(font, tr) {
+  if (font?.labelKey && typeof tr === 'function') {
+    const out = tr(font.labelKey);
+    return out === font.labelKey ? font.label : out;
+  }
+  return font?.label ?? '';
+}
 
 /** @type {CanvasRenderingContext2D | null} */
 let cachedCtx = null;

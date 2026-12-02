@@ -612,7 +612,9 @@
       activeDirty = activeRes.dirty;
       incActiveState = activeRes.incState;
     }
-    drawnHiddenSet = new Set(e.hidden);
+    if (hiddenChanged) {
+      drawnHiddenSet = new Set(e.hidden);
+    }
     drawn = {
       view: e.revs.view,
       doc: e.revs.doc,

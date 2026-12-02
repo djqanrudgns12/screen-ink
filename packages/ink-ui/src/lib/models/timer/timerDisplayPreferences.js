@@ -89,11 +89,30 @@ export function toRustSettingValue(prefKey, value) {
   return value;
 }
 
+const SAVE_ERROR_FALLBACKS = Object.freeze({
+  ko: Object.freeze({
+    'timer.error.readonlyTemp': '설정이 읽기 전용이라 이 창에만 임시 적용됩니다.',
+    'timer.error.saveFailed': '설정을 저장하지 못했습니다.',
+    'timer.error.saveNetwork': '설정 저장 중 통신 오류가 발생했습니다.',
+  }),
+  en: Object.freeze({
+    'timer.error.readonlyTemp': 'Settings are read-only; changes apply to this window temporarily.',
+    'timer.error.saveFailed': 'Could not save settings.',
+    'timer.error.saveNetwork': 'A communication error occurred while saving settings.',
+  }),
+});
+
+function normalizeSyncLang(v) {
+  return String(v ?? '').toLowerCase().startsWith('en') ? 'en' : 'ko';
+}
+
 /**
  * `settingsRevision` 단조 증가 비교 및 `pendingPatch` 병합을 수행하는 다중 창 동기화 제어기.
  * 저장 지연 중 도착한 이전 revision 응답이 새 로컬 조작을 덮어쓰는 역전을 차단한다.
  * @param {{
  *   initialState?: any,
+ *   lang?: string,
+ *   t?: (key: string) => string,
  *   updateSetting: (path: string, value: any) => Promise<{ ok: boolean, error?: string, state?: any }>,
  *   onChange: (snapshot: { prefs: any, revision: number, readonly: boolean, saveError: string | null }) => void,
  * }} opts
@@ -102,8 +121,18 @@ export function createDisplaySyncController(opts) {
   let lastRevision = Number(opts.initialState?.settingsRevision ?? 0);
   let basePrefs = fromRustSettings(opts.initialState?.settings);
   let readonly = Boolean(opts.initialState?.readonly);
+  let lang = normalizeSyncLang(opts.lang ?? opts.initialState?.settings?.['general.lang']);
   let saveError = null;
   let localSeq = 0;
+
+  function resolveMessage(key) {
+    if (typeof opts.t === 'function') {
+      const translated = opts.t(key);
+      if (translated && translated !== key) return translated;
+    }
+    const table = lang === 'en' ? SAVE_ERROR_FALLBACKS.en : SAVE_ERROR_FALLBACKS.ko;
+    return table[key] ?? SAVE_ERROR_FALLBACKS.ko[key];
+  }
 
   /** @type {Map<string, { value: any, seq: number }>} */
   const pendingPatch = new Map();
@@ -133,6 +162,9 @@ export function createDisplaySyncController(opts) {
   function applyRemoteState(state) {
     if (!state) return;
     readonly = Boolean(state.readonly);
+    if (state.settings?.['general.lang']) {
+      lang = normalizeSyncLang(state.settings['general.lang']);
+    }
     const incomingRev = Number(state.settingsRevision ?? 0);
     // 오래된 revision 응답은 무시해 새 로컬 조작이 되돌아가는 현상 차단
     if (incomingRev > 0 && incomingRev < lastRevision) {
@@ -168,6 +200,9 @@ export function createDisplaySyncController(opts) {
 
       if (res?.state) {
         readonly = Boolean(res.state.readonly);
+        if (res.state.settings?.['general.lang']) {
+          lang = normalizeSyncLang(res.state.settings['general.lang']);
+        }
         const rev = Number(res.state.settingsRevision ?? lastRevision);
         if (rev >= lastRevision) {
           lastRevision = rev;
@@ -181,7 +216,9 @@ export function createDisplaySyncController(opts) {
         if (latestPending && latestPending.seq === seq) {
           pendingPatch.delete(prefKey);
         }
-        saveError = res?.error ?? (readonly ? '설정이 읽기 전용이라 이 창에만 임시 적용됩니다.' : '설정을 저장하지 못했습니다.');
+        saveError =
+          res?.error ??
+          (readonly ? resolveMessage('timer.error.readonlyTemp') : resolveMessage('timer.error.saveFailed'));
         emitChange();
         return { ok: false, error: saveError };
       }
@@ -199,7 +236,7 @@ export function createDisplaySyncController(opts) {
       if (latestPending && latestPending.seq === seq) {
         pendingPatch.delete(prefKey);
       }
-      saveError = '설정 저장 중 통신 오류가 발생했습니다.';
+      saveError = resolveMessage('timer.error.saveNetwork');
       emitChange();
       return { ok: false, error: err ? saveError : saveError };
     }

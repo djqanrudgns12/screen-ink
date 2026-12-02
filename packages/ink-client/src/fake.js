@@ -1549,9 +1549,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     async pinToolbarDragStart() {},
     async pinToolbarDragStep() {},
     async pinToolbarDragEnd() {},
+    async reportIslandBounds() {},
     async reportPinToolbarBounds() {},
     async reportSelfLayout() {},
     async reportCaptureToastBounds() {},
+    async uiLog() {},
     async setCaptureToastFocusable() {},
     async saveLastWith(toastId, opts, saveAs = false) {
       if (toastId != null && lastToast && Number(lastToast.id) !== Number(toastId)) return;
@@ -1805,7 +1807,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       else if (hadRecent) changed();
     },
     async run(action, id, opts) {
-      if (action === 'island.ready') return;
+      if (action === 'island.ready' || action === 'island.hidden') return;
       if (action === 'captureToast.hidden') {
         if (id == null || !lastToast || Number(lastToast.id) === Number(id)) {
           lastToast = null;
@@ -1813,7 +1815,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         }
         return;
       }
-      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick') return;
+      if (action === 'captureToast.pause' || action === 'captureToast.resume' || action === 'capture.openLastSaved' || action === 'folder.openQuick' || action === 'pdf.open' || action === 'logs.open') return;
       if (action === 'capture.reopen') {
         const entry = recent.find((e) => e.id === id && Date.now() - e.at < recentTtl);
         if (entry) {
@@ -1912,7 +1914,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.quickResult'] || 'copy', source: 'quickScreen', rect: r });
         return;
       }
-      if (action === 'settings.reveal' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'settings.reveal' || action === 'settings.open' || action === 'settings.close' || action === 'popover.close' || action === 'snipaste.howto' || action === 'firstRun.open' || action === 'firstRun.closed' || action === 'wizard.open' || action === 'wizard.close' || action === 'wizard.openSettings' || action === 'wizard.relaunchForPerm') return;
+      if (action === 'pin.releaseAll') {
+        if (pinnedCount > 0) {
+          pinnedCount = 0;
+          changed();
+        }
+        return;
+      }
+      if (action === 'perm.microphone') {
+        micPerm = 'granted';
+        changed();
+        return;
+      }
       if (action === 'wizard.rendered') {
         if (settings['onboarding.state'] === 'pending') settings['onboarding.state'] = 'shown';
         settings['onboarding.done'] = true;
