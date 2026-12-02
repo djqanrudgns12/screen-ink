@@ -79,6 +79,15 @@
 - **앱 이름+버전**: `슉쇽 · v{version}` 아래 줄에 저작권 표기
 - **첫 화면 / 안내**: `만든 이: [찰떡 마스코트] 찰떡쌤 · [스파크 마스코트] 스파크쌤` (영문: `Made by [찰떡] Chaltteok-ssaem · [스파크] Spark-ssaem`)
 - **순서 규칙**: 항상 `찰떡쌤` → `스파크쌤` 순서로 나란히 표기한다.
+- **계정에 묶인 이름은 계정 그대로 둔다**(정책 검증 대상):
+  - **MSIX 게시자 표시 이름**(`msix.config.json`의 `publisherDisplayName`)은 `찰떡쌤`이다. Partner Center 계정의 게시자 표시 이름과 글자까지 같아야 Store 업로드 검증을 통과한다.
+  - **IARC 연령 등급의 회사 이름**도 등록한 계정 이름 그대로 둔다.
+- **Store 목록의 공동 표기**: 공동 표기는 게시자 칸 대신 목록의 두 칸에 쓴다(한국어·영어 목록 모두).
+  - **개발자(Developed by)**: 한국어 `찰떡쌤 · 스파크쌤`, 영어 `Chaltteok-ssaem · Spark-ssaem`
+  - **저작권(Copyright and trademark info)**: `© 2026 찰떡쌤 · 스파크쌤. MIT License.`
+- **코드 서명 정책(SignPath)**
+  - 작성자·검토자 칸에는 두 사람을 적는다.
+  - 승인자(Approver) 칸에는 SignPath에서 서명 요청을 실제로 승인하는 계정 보유자만 적는다(현재 `찰떡쌤`). 다른 사람이 승인 권한을 받으면 그때 더한다.
 - **마스코트 규격**: 줄 안에서는 14~20px(`packages/ink-ui/src/lib/icons/chaltteok@1x.webp`, `@2x.webp`, `spark@1x.webp`, `@2x.webp`), 첫 화면에서는 32px 사용.
 
 ## 3. 앱 이름 — 바꾼 자리(2026-11-26)
