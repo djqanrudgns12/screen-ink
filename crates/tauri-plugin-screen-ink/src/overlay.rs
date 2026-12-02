@@ -1006,6 +1006,13 @@ impl<R: Runtime> TauriOverlayHost<R> {
         }
         let token = self.bump_afterimage_gen();
         let targets = afterimage_payloads_with(session, rect, layout, token, flash, duration_ms);
+        // 시작 마법사는 캡처 연습 완료를 이 신호로 판정한다. 화면 쪽 구독이 자기 창 대상만 받으므로
+        // 마법사가 열려 있으면 캡처마다 한 번 따로 보낸다(오버레이 그리기와 무관, 내용은 보지 않음).
+        if let Some((_, first)) = targets.first() {
+            if self.app.get_webview_window(crate::WIZARD).is_some() {
+                let _ = self.app.emit_to(crate::WIZARD, EVT_AFTERIMAGE, first);
+            }
+        }
         let mut shown_labels = Vec::with_capacity(targets.len());
         for (l, payload) in targets {
             let Some(w) = self.app.get_webview_window(&l) else { continue };
