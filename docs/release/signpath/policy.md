@@ -11,7 +11,7 @@
 |---|---|---|
 | **작성자 (Author)** | 제품 소스와 빌드·포장 스크립트 유지보수 | **찰떡쌤** ([djqanrudgns12](https://github.com/djqanrudgns12)) · **스파크쌤** |
 | **검토자 (Reviewer)** | 모든 코드 변경·외부 PR·릴리스 워크플로 변경 검토 | **찰떡쌤** ([djqanrudgns12](https://github.com/djqanrudgns12)) · **스파크쌤** |
-| **릴리스 승인자 (Approver)** | 공식 태그·커밋·빌드 출처 확인 후 SignPath 매 서명 요청 수동 승인 | **찰떡쌤** ([djqanrudgns12](https://github.com/djqanrudgns12)) · **스파크쌤** |
+| **릴리스 승인자 (Approver)** | 공식 태그·커밋·빌드 출처 확인 후 SignPath 매 서명 요청 수동 승인 | **찰떡쌤** ([djqanrudgns12](https://github.com/djqanrudgns12)) |
 
 본 프로젝트는 공동 개발자(**찰떡쌤 · 스파크쌤**, 저장소 관리자 `djqanrudgns12`)가 유지보수하며, 외부 기여가 들어올 때도 직접 검토한 뒤 병합합니다. GitHub 계정에는 다중 인증(2FA)을 적용합니다.
 
@@ -36,7 +36,7 @@ This Code Signing Policy governs official Windows release artifacts built from t
 |---|---|---|
 | **Author** | Maintains source code, build scripts, and packaging configuration | **찰떡쌤** ([`djqanrudgns12`](https://github.com/djqanrudgns12)) · **스파크쌤** |
 | **Reviewer** | Reviews all changes, external pull requests, and release workflow edits | **찰떡쌤** ([`djqanrudgns12`](https://github.com/djqanrudgns12)) · **스파크쌤** |
-| **Approver** | Verifies tag, commit, and GitHub Actions run provenance before manually approving each SignPath signing request | **찰떡쌤** ([`djqanrudgns12`](https://github.com/djqanrudgns12)) · **스파크쌤** |
+| **Approver** | Verifies tag, commit, and GitHub Actions run provenance before manually approving each SignPath signing request | **찰떡쌤** ([`djqanrudgns12`](https://github.com/djqanrudgns12)) |
 
 - **Build & Signing Governance**: Only tagged releases (`v*`) built from verified commits on GitHub-hosted runners are submitted to SignPath (`artifact-configuration-slug`: `msix` and `nsis`). Every signing request requires explicit manual approval in SignPath by the designated Approver, protected with multi-factor authentication (2FA).
 - **Privacy Policy**: ShookShok collects no personal data; optional opt-out anonymous feature counters (daily ephemeral ID, IP-stripped via first-party proxy) are documented in [https://ink.ssamuniverse.com/privacy/](https://ink.ssamuniverse.com/privacy/).

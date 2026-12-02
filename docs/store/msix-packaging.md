@@ -5,7 +5,7 @@
 - 템플릿·설정: `apps/screen-ink/src-tauri/packaging/msix/`
   - `AppxManifest.template.xml`: 스토어판(`store`)·직접 배포판(`direct`) 공용 매니페스트 템플릿 (`runFullTrust`, `windows.startupTask`, `uap11` WGC 기능 선언 포함).
   - `shookshok.appinstaller.template.xml`: 직접 배포판 2021 스키마 `.appinstaller` 템플릿 (`https://ink.ssamuniverse.com/shookshok.appinstaller`).
-  - `msix.config.json`: 앱 표시 이름(`슉쇽 (ShookShok)`), Identity Name(`com.ssamuniverse.shookshok`, 스토어판은 `-PackageName` / `vars.STORE_PACKAGE_NAME`으로 Partner Center 예약값 덮어쓰기 가능), 게시자 표시 이름(`찰떡쌤 · 스파크쌤`), `StartupTask` ID(`ShookshokStartup`), 산출물 접두어(`shookshok`), 실행 파일 후보(`shookshok.exe`·`screen-ink.exe`), `.appinstaller` 주소 단일 원본.
+  - `msix.config.json`: 앱 표시 이름(`슉쇽 (ShookShok)`), Identity Name(`com.ssamuniverse.shookshok`, 스토어판은 `-PackageName` / `vars.STORE_PACKAGE_NAME`으로 Partner Center 예약값 덮어쓰기 가능), 게시자 표시 이름(`찰떡쌤` — Partner Center 게시자 표시 이름과 글자까지 같아야 Store 제출 검증을 통과한다. 공동 개발자 표기는 앱 정보 화면·LICENSE와 Store 목록의 개발자(Developed by) 칸에 둔다), `StartupTask` ID(`ShookshokStartup`), 산출물 접두어(`shookshok`), 실행 파일 후보(`shookshok.exe`·`screen-ink.exe`), `.appinstaller` 주소 단일 원본.
 - 아이콘: `apps/screen-ink/src-tauri/icons/`의 기존 PNG(`StoreLogo.png`, `Square44x44Logo.png`, `Square71x71Logo.png`, `Square150x150Logo.png`)를 스테이징 폴더로 **읽어서 복사만** 한다.
 - 포장 스크립트: `scripts/package-msix.ps1`
   - 릴리스 실행 파일(`shookshok.exe` 또는 `screen-ink.exe`)을 찾아 실제 파일 이름으로 매니페스트 `Executable`을 채운다.
