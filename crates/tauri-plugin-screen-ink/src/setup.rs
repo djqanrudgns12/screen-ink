@@ -623,14 +623,15 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
 }
 
 fn is_autostart_launch() -> bool {
-    if std::env::args_os().any(|a| a == "--autostart") {
-        return true;
-    }
+    let has_flag = std::env::args_os().any(|a| a == "--autostart");
     #[cfg(windows)]
-    if ink_platform_windows::package::is_startup_task_activation() {
-        return true;
+    {
+        has_flag || ink_platform_windows::package::is_startup_task_activation()
     }
-    false
+    #[cfg(not(windows))]
+    {
+        has_flag
+    }
 }
 
 fn presentation_probe() -> std::sync::Arc<dyn ink_app::ports::PresentationProbe> {

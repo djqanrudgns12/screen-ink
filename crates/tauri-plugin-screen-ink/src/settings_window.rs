@@ -161,14 +161,15 @@ pub(crate) fn is_wizard_visually_present<R: Runtime>(app: &AppHandle<R>) -> bool
     let Some(w) = app.get_webview_window(WIZARD) else {
         return false;
     };
-    if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
-        return false;
-    }
+    let visible = !w.is_minimized().unwrap_or(false) && w.is_visible().unwrap_or(false);
     #[cfg(windows)]
-    if w.hwnd().is_ok_and(|h| ink_platform_windows::wizard::is_window_cloaked(h.0 as isize)) {
-        return false;
+    {
+        visible && !w.hwnd().is_ok_and(|h| ink_platform_windows::wizard::is_window_cloaked(h.0 as isize))
     }
-    true
+    #[cfg(not(windows))]
+    {
+        visible
+    }
 }
 
 pub(crate) fn record_onboarding_stage<R: Runtime>(app: &AppHandle<R>, stage: &'static str) {
@@ -792,6 +793,7 @@ pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8,
 
             #[cfg(target_os = "macos")]
             {
+                let _ = session_gen;
                 let h2 = app.clone();
                 let w2 = win.clone();
                 let _ = app.run_on_main_thread(move || {
