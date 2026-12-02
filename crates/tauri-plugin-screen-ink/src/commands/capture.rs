@@ -29,16 +29,23 @@ pub async fn capture_input<R: Runtime>(
     app: AppHandle<R>,
     window: tauri::WebviewWindow<R>,
     input: ink_app::CaptureInput,
+    order: Option<ink_app::capture::CaptureInputOrder>,
 ) -> Result<Option<CaptureInputAck>, String> {
     // 창 밖 포인터 점이 들어오면 실제 OS 커서로 교정한다(macOS·Windows 크로스 모니터 배율·지연 놓기 스냅백 방지).
     let mon_id = overlay::monitor_of(window.label());
-    on_main_thread(&app, move |h| {
-        let ink = h.state::<Ink>();
-        let outside = h.state::<overlay::LastOutsideCursor>();
+    if order.is_some_and(|stamp| Some(stamp.monitor_id) != mon_id) {
+        return Ok(None);
+    }
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let ink = handle.state::<Ink>();
+        let outside = handle.state::<overlay::LastOutsideCursor>().0.clone();
         let mut service = ink.lock();
-        let input = match mon_id.and_then(|id| service.capture_monitor_bounds(id).map(|b| (id, b))) {
+        // 창 밖 마지막 위치 역시 같은 창의 이동 → 놓기 순으로 갱신한다.
+        let resolve = move |service: &ink_app::InkService| match mon_id.and_then(|id| service.capture_monitor_bounds(id).map(|b| (id, b))) {
             Some((id, bounds)) => {
-                let mut map = outside.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut map = outside.lock().unwrap_or_else(|e| e.into_inner());
                 let mut last = map.get(&id).copied();
                 let resolved = overlay::resolve_cross_monitor_input(input, bounds, &mut last, || {
                     #[cfg(target_os = "macos")]
@@ -63,9 +70,18 @@ pub async fn capture_input<R: Runtime>(
             }
             None => input,
         };
-        service.capture_input_ack(input).map(|gesture_id| CaptureInputAck { gesture_id })
+        let reply = move |ack: Option<u64>| {
+            let _ = tx.try_send(ack.map(|gesture_id| CaptureInputAck { gesture_id }));
+        };
+        if let Some(order) = order {
+            service.capture_ordered_input(order, resolve, reply);
+        } else {
+            let input = resolve(&service);
+            reply(service.capture_input_ack(input));
+        }
     })
-    .await
+    .map_err(|err| err.to_string())?;
+    Ok(rx.recv().await.flatten())
 }
 
 /// 캡처 주석(4.9): 오버레이 창(모니터)이 자기 주석 개수와 되살리기용 주석 데이터를 알린다.

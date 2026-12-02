@@ -260,6 +260,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   let sessionSeq = 0;
   /** @type {any} 가짜 고르기 상태(세션마다 새로) */
   let capture = null;
+  const clearCaptureInput = () => {
+    for (const entry of capture?.pendingInputs ?? []) entry.resolve(null);
+    capture = null;
+  };
   /** @type {string | null} 마지막 단색 HEX 결과(칩 클릭 흉내) */
   let lastHex = null;
   const readyLog = [];
@@ -785,7 +789,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   const endCaptureQuiet = () => {
     if (mode.mode !== 'capture') return;
     mode = { mode: 'idle' };
-    capture = null;
+    clearCaptureInput();
     annot.tool = null;
     annot.pending = null;
     annot.depths.clear();
@@ -983,7 +987,41 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     },
     // 고르기 흉내: 커서 주변에 큰 것 → 작은 것 사슬(화면 › 창 › 표 › 2행)을 만들고 휠로 단계를 바꾼다.
     async captureInput(input) {
+      const order = input.order;
       if (mode.mode !== 'capture') return;
+      const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
+      if (order) {
+        if (order.session !== mode.session) return;
+        const applied = s.appliedSerials ??= new Map();
+        const pending = s.pendingInputs ??= [];
+        if (order.serial <= (applied.get(order.monitorId) ?? 0)
+          || pending.some((p) => p.order.monitorId === order.monitorId && p.order.serial === order.serial)) return;
+        const result = new Promise((resolve, reject) => pending.push({ order, input, resolve, reject }));
+        while (pending.length && capture === s) {
+          const i = pending.findIndex(({ order: o }) => (s.owner == null || s.owner === o.monitorId)
+            && o.serial === (applied.get(o.monitorId) ?? 0) + 1);
+          if (i < 0) break;
+          const [entry] = pending.splice(i, 1);
+          const { order: o, input: next } = entry;
+          applied.set(o.monitorId, o.serial);
+          if (o.pressId != null) {
+            if (next.type === 'gestureDown' && next.button === 0) {
+              s.owner = o.monitorId;
+              s.pressId = o.pressId;
+              s.seq = 0;
+            } else if (s.owner !== o.monitorId || s.pressId !== o.pressId) {
+              entry.resolve(null);
+              continue;
+            }
+          }
+          const { order: _order, ...payload } = next;
+          if (o.pressId != null && next.type !== 'gestureDown') payload.gestureId = s.gestureId;
+          this.captureInput(payload).then(entry.resolve, entry.reject);
+          const ends = next.type === 'gestureUp' || next.type === 'cancelGesture' || (next.type === 'gestureDown' && next.button === 2);
+          if (o.pressId != null && ends) s.owner = null;
+        }
+        return result;
+      }
       if (input.type === 'moveBatch' && input.session != null && input.session !== mode.session) return;
       if (input.type === 'finishCustom') {
         const modeKind = mode.kind;
@@ -1047,7 +1085,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         emitCaptureToast({ kind: settings['capture.result'] || 'copy', source: modeKind, rect: lastRange, canDraw: true });
         return;
       }
-      const s = (capture ??= { phase: 'hover', level: 3, p: { x: 760, y: 420 }, rect: null, down: null, help: false, seq: 0, gestureId: 0, alt: false });
       const chainAt = (p) => [
         { name: '화면', r: monitorAt(p).bounds },
         { name: '창', r: { x: 240, y: 120, w: 1440, h: 820 } },
@@ -1074,7 +1111,8 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           help: s.help,
           seq: s.seq,
           gestureSeq: s.gestureId || undefined,
-          gestureId: s.phase === 'drag' ? s.gestureId : undefined,
+          gestureId: s.appliedSerials ? (s.pressId ?? 0) : (s.phase === 'drag' ? s.gestureId : undefined),
+          viewSeq: (s.viewSeq = (s.viewSeq ?? 0) + 1),
           snapState: { x: null, y: null },
           cursor: { ...s.p },
           annotTool: activeTool,
@@ -1189,6 +1227,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const expand = s.clickExpand;
         if (input.type === 'dblclick' && s.rect === expand.after && withinClickSlop(expand.at, input)) {
           s.rect = expand.before;
+          if (s.rectUndo?.at(-1) === expand.before) s.rectUndo.pop();
         }
         if (leftDown && !expand.secondDown && withinClickSlop(expand.at, input)) {
           expand.secondDown = true;
@@ -1216,6 +1255,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         if (!s.down) return;
         if (s.phase === 'confirmed' && withinClickSlop(s.down, pt)) return;
         s.clickExpand = null;
+        if (s.phase !== 'drag') s.rectUndo = [];
         s.phase = 'drag';
         s.rect = { x: Math.min(s.down.x, pt.x), y: Math.min(s.down.y, pt.y), w: Math.abs(pt.x - s.down.x) + 1, h: Math.abs(pt.y - s.down.y) + 1 };
       };
@@ -1263,7 +1303,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           kind: 'gesture',
           gesture: {
             session: mode.session,
-            gestureId: s.gestureId,
+            gestureId: s.pressId ?? s.gestureId,
             baseSeq: s.seq,
             mode: 'armed',
             down: { ...s.down },
@@ -1294,6 +1334,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
             const at = { x: input.x, y: input.y };
             const after = expandFakeRect(s.rect, at);
             s.clickExpand = { at, before: s.clickExpand?.before ?? s.rect, after, secondDown: Boolean(s.clickExpand) };
+            const undo = s.rectUndo ??= [];
+            if (undo.at(-1) !== s.clickExpand.before) {
+              if (undo.length >= 16) undo.shift();
+              undo.push(s.clickExpand.before);
+            }
             s.rect = after;
           }
         }
@@ -1301,13 +1346,16 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         s.down = null;
       } else if ((input.type === 'down' || input.type === 'gestureDown') && input.button === 2) {
         if (s.phase === 'hover') return this.run('capture.cancel');
-        s.phase = 'hover'; s.rect = null; s.down = null;
+        s.phase = 'hover'; s.rect = null; s.down = null; s.rectUndo = [];
         annot.tool = null;
         annot.depths.clear();
         annot.undoStack = [];
         annot.redoStack = [];
       } else if ((input.type === 'key' && input.key === 'Escape') || (input.type === 'command' && input.name === 'cancel')) {
         return this.run('capture.cancel');
+      } else if (input.type === 'key' && s.phase === 'confirmed' && (input.ctrl || input.meta) && !input.shift && !input.alt
+        && (input.code === 'KeyZ' || input.key?.toLowerCase() === 'z') && s.rectUndo?.length) {
+        s.rect = s.rectUndo.pop();
       } else if (input.type === 'key' && input.key === '?') {
         s.help = !s.help;
       }
@@ -2222,7 +2270,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         lastRange = null;
         discarded = null;
         const kind = CAPTURE_ACTION[action];
-        capture = null;
+        clearCaptureInput();
         sessionSeq += 1;
         annot.session = sessionSeq;
         annot.tool = null;

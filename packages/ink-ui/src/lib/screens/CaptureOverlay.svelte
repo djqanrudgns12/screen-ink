@@ -258,7 +258,7 @@
   /** @type {{ clientX: number, clientY: number } | null} */
   let pendingPointer = null;
   let syncCtrl = createCaptureSyncController({
-    sendInput: (input) => sendCaptureInput(input),
+    sendInput: sendCaptureInput,
   });
 
   // ── 캡처 주석(4.9, R-CAP-28): 판서 엔진을 범위 안 문서로. 결과 판정은 Rust, 주석 층은 부탁받으면 보낸다 ──
@@ -1317,6 +1317,7 @@
     const t0 = nowMs();
     const syncRes = syncCtrl.onServerView(view);
     if (!syncRes?.applied) return;
+    view = syncRes.latestView ?? view;
     captureView = view;
     syncActiveMoveGrip();
     const nextView = syncCtrl.currentView ?? view;
@@ -1695,10 +1696,9 @@
     };
   });
 
-  /** @param {import('@screen-ink/client').CaptureInput | null} input */
+  /** @param {(import('@screen-ink/client').CaptureInput & {order?: import('@screen-ink/client').CaptureInputOrder}) | null} input */
   function sendCaptureInput(input) {
     if (!input || activeSession === null || typeof client.captureInput !== 'function') return;
-    // 약속을 돌려줘야 captureSync의 직렬 큐가 이전 입력 처리를 기다린다(누름·이동·놓기 순서 보장).
     return client.captureInput(input);
   }
 

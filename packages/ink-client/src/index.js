@@ -236,6 +236,9 @@
  * @property {[number,number]} [fixedSize] 고정 영역의 물리 픽셀 크기
  * @property {any} [restoredAnnotations]  버린 주석 되살리기(R2-UNDO-1): 복원할 주석 스냅숏 목록
  *
+ * @typedef {{session:number, monitorId:number, serial:number, pressId?:number}} CaptureInputOrder
+ *   serial은 해당 세션·창의 전송 순번, pressId는 놓기·취소와 확정 보기에 이어지는 누름 식별자다.
+ *
  * @typedef {Object} CaptureGestureContext
  * @property {number} session
  * @property {number} gestureId
@@ -263,7 +266,7 @@
  * @property {boolean} help                         ? 키 — 섬 키 안내 둘째 줄을 강제로 보임
  * @property {number[]} [targetMonitors]            이 view를 받아야 할 대상 모니터 id 목록(합집합)
  * @property {number} [seq]                         이 view에 반영된 마지막 입력 seq
- * @property {number} [gestureId]                   진행 중 제스처 id
+ * @property {number} [gestureId]                   현재 또는 마지막으로 끝낸 누름의 식별자
  * @property {number} [gestureSeq]                  서버 단조 제스처 순번(멀티 모니터 간 역전 방지)
  * @property {{x: number|null, y: number|null}} [snapState]  서버 자석 상태(reconcile 기준)
  * @property {{x: number, y: number}} [cursor]      최근 커서(물리 px)
@@ -515,7 +518,7 @@
  * @property {(sessionSeq: number, resetToAuto?: boolean) => Promise<void>} [pinToolbarDragStart]
  * @property {(sessionSeq: number) => Promise<void>} [pinToolbarDragStep]
  * @property {(sessionSeq: number) => Promise<void>} [pinToolbarDragEnd]
- * @property {(input: CaptureInput) => Promise<void>} captureInput  오버레이 입력 전달(포인터 이동은 rAF로 묶어 프레임당 한 번). 결과는 'capture' 이벤트로
+ * @property {(input: CaptureInput & {order?: CaptureInputOrder}) => Promise<{gestureId:number} | null | void>} captureInput  오버레이 입력 전달(포인터 이동은 rAF로 묶어 프레임당 한 번). 결과는 'capture' 이벤트로
  * @property {(session: number, signal: AbortSignal) => Promise<ImageBitmap | null>} [drawFrame] 윈도우 웹뷰 공유 원본
  * @property {(session: number, paintMs?: number, loadMs?: number, renderMs?: number) => Promise<void>} drawReady  판서 배경을 그린 뒤 — 진입 계측 `mode enter draw [N ms]`(M4)
  * @property {(payload: DrawFinishPayload, summary?: Record<string, any>) => Promise<void>} drawFinish  판서 끝(Esc·우클릭 1×) · Rust가 먼저 끝낸 세션의 늦은 끝

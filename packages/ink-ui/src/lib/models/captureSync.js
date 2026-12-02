@@ -9,6 +9,10 @@ export const GRIP_LOGICAL = 6;
 export const SPAN_PAD_LOGICAL = 120;
 export const FAST_STEP_LOGICAL = 36;
 
+// CaptureView.gestureId는 숫자다. 상위 비트는 세션의 모니터 슬롯(1부터), 하위 32비트는 그 창의 누름 순번이다.
+// gestureSeq는 별도로 앱이 배정하므로 다른 창의 누름 응답을 기다리지 않아도 출처가 겹치지 않는다.
+const PRESS_STRIDE = 2 ** 32;
+
 /**
  * 모니터 배율을 반영한 클릭/드래그 판정 슬롭(물리 px, Rust `selection::drag_slop_px`와 동일).
  * @param {number} scale
@@ -501,6 +505,10 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   let magnetEnabled = true;
 
   let gestureSeq = 0;
+  let monitorSlot = 0;
+  let pressCount = 0;
+  let serial = 0;
+  const pending = new Set();
   let nextSeq = 0;
   let lastAckedSeq = 0;
   let lastViewSeq = 0;
@@ -527,6 +535,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
 
   /** @type {{
    *   gestureId: number,
+   *   pressId?: number,
    *   acknowledgedId?: number,
    *   downSeq: number,
    *   released: boolean,
@@ -558,14 +567,19 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   function enqueueRpc(input, gesture = null) {
     const sess = session;
     const proposed = gesture?.gestureId;
-    ipcChain = ipcChain.then(async () => {
+    // 포인터 입력 전의 휠은 기존 순서로 호버 단계를 고른다. 첫 포인터부터 창 순번을 사용한다.
+    const hoverWheel = input.type === 'wheel' && serial === 0;
+    const order = monitorSlot && sess !== null && !hoverWheel
+      ? { session: sess, monitorId: ownerMonitor.id, serial: ++serial, pressId: gesture?.pressId }
+      : undefined;
+    const send = async () => {
       if (session !== sess) return;
-      const result = sendInput(gesture ? { ...input, gestureId: gesture.acknowledgedId ?? proposed } : input);
+      const payload = gesture ? { ...input, gestureId: gesture.acknowledgedId ?? proposed } : input;
+      const result = sendInput(order ? { ...payload, order } : payload);
       if (input.type !== 'gestureDown' || !gesture || !result) {
         await result;
         return;
       }
-      // 같은 창에서 바로 놓거나 다시 눌러도 후속 입력은 이 누름의 응답 번호를 사용한다.
       const acknowledged = Promise.resolve(result).then((ack) => {
         if (!ack || session !== sess || !Number.isSafeInteger(ack.gestureId) || ack.gestureId <= 0) return;
         gesture.acknowledgedId = ack.gestureId;
@@ -573,16 +587,22 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         gestureSeq = Math.max(gestureSeq, ack.gestureId);
         if (gesture.localView) gesture.localView.gestureId = ack.gestureId;
       });
+      if (order) return acknowledged;
+      // 모니터 정보가 없는 호출은 기존 번호 기반 입력 계약을 사용한다.
       let timeout;
       try {
-        await Promise.race([
-          acknowledged,
-          new Promise((resolve) => { timeout = setTimeout(resolve, 250); }),
-        ]);
+        await Promise.race([acknowledged, new Promise((resolve) => { timeout = setTimeout(resolve, 250); })]);
       } finally {
         clearTimeout(timeout);
       }
-    }).catch(() => {});
+    };
+    if (order) {
+      const rpc = ipcChain.then(send).catch(() => {});
+      pending.add(rpc);
+      void rpc.then(() => pending.delete(rpc));
+      return rpc;
+    }
+    ipcChain = ipcChain.then(send).catch(() => {});
     return ipcChain;
   }
 
@@ -729,9 +749,15 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   return {
     /** @param {{ session: number | null, monitors: any[], ownerMonitor: any, allowLocalDrag?: boolean, magnetEnabled?: boolean }} init */
     resetSession(init) {
+      if (session !== init.session) {
+        pressCount = 0;
+        serial = 0;
+        pending.clear();
+      }
       session = init.session;
       monitors = Array.isArray(init.monitors) ? init.monitors : [];
       ownerMonitor = init.ownerMonitor ?? null;
+      monitorSlot = monitors.findIndex((m) => m.id === ownerMonitor?.id) + 1;
       allowLocalDrag = init.allowLocalDrag ?? true;
       magnetEnabled = init.magnetEnabled ?? true;
       virtualBounds = virtualBoundsOf(monitors);
@@ -776,6 +802,13 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       if (session === null) return;
       altDown = Boolean(alt);
       shiftDown = Boolean(shift);
+      const interrupted = active && !active.released ? active : null;
+      if (interrupted && button === 0) this.onPointerCancelOrLost();
+      // 아직 보내지 않은 호버 표본이 새 누름의 끌기로 들어가지 않게 한다.
+      if (queuedMoves.length) {
+        void enqueueRpc({ type: 'moveBatch', session, samples: queuedMoves.splice(0) }, interrupted);
+      }
+      unackedSamples = [];
       const seq = ++nextSeq;
       recordSentTime(seq, nowMs());
       if (button === 0 && allowLocalDrag) {
@@ -800,6 +833,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
               : { xs: [], ys: [], rects: [] };
         active = {
           gestureId: gestureSeq,
+          pressId: monitorSlot ? monitorSlot * PRESS_STRIDE + ++pressCount : undefined,
           downSeq: seq,
           released: false,
           upSeq: 0,
@@ -835,7 +869,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         alt: altDown,
         shift: shiftDown,
         seq,
-      }, active);
+      }, button === 2 ? interrupted : active);
     },
 
     /**
@@ -967,7 +1001,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
     },
 
     flush() {
-      return ipcChain;
+      return Promise.all([ipcChain, ...pending]);
     },
 
     /** @param {any} input */
@@ -980,17 +1014,19 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
     /** @param {any} ctx */
     onServerGesture(ctx) {
       if (!ctx || session === null || ctx.session !== session) return;
-      if (typeof ctx.gestureId === 'number') {
+      const scoped = ctx.gestureId >= PRESS_STRIDE;
+      if (scoped && ctx.gestureId !== active?.pressId) return;
+      if (!scoped && typeof ctx.gestureId === 'number') {
         gestureSeq = Math.max(gestureSeq, ctx.gestureId);
       }
       // 이미 종료·해제된 클릭/드래그 뒤에 지연 도착한 제스처 문맥은 부활시키지 않는다.
       if (!active || active.released) return;
-      if (ctx.gestureId < active.gestureId) {
+      if (!scoped && ctx.gestureId < active.gestureId) {
         metrics.incStale();
         return;
       }
-      const promoted = ctx.gestureId > active.gestureId;
-      active.gestureId = ctx.gestureId;
+      const promoted = !scoped && ctx.gestureId > active.gestureId;
+      if (!scoped) active.gestureId = ctx.gestureId;
       active.mode = ctx.mode === 'armed' ? 'armed' : ctx.mode;
       active.edges = ctx.edges ?? active.edges;
       if (ctx.grip !== undefined) active.grip = ctx.grip;
@@ -1030,6 +1066,16 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       const prevSig = visualSignatureOf(currentActiveView());
       const vSeq = typeof view.seq === 'number' ? view.seq : null;
       const viewSeq = typeof view.viewSeq === 'number' ? view.viewSeq : null;
+      // 놓기 방송이 더 최신인 다른 창의 화면에 추월돼도, 그 놓기에 대한 확인은 소비한다.
+      if (active?.released && active.pressId && view.gestureId === active.pressId
+        && view.phase !== 'drag' && vSeq !== null && vSeq >= active.upSeq) {
+        active = null;
+        unackedSamples = [];
+        extrapolatingPaused = false;
+        if (viewSeq !== null && viewSeq > 0 && viewSeq <= lastViewSeq) {
+          return { applied: true, visualChanged: visualSignatureOf(serverView) !== prevSig, latestView: serverView };
+        }
+      }
       if (viewSeq !== null && viewSeq > 0) {
         if (viewSeq <= lastViewSeq) {
           metrics.incStale();
@@ -1041,12 +1087,18 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       if (typeof view.gestureSeq === 'number') {
         gestureSeq = Math.max(gestureSeq, view.gestureSeq);
       }
-      if (vGid !== null) {
+      const scoped = vGid === 0 || (vGid !== null && vGid >= PRESS_STRIDE);
+      if (vGid !== null && !scoped) {
         gestureSeq = Math.max(gestureSeq, vGid);
       }
 
+      if (scoped && (!active || vGid !== active.pressId)) {
+        // 타 창 또는 앞선 누름의 방송도 배경 선택 상태에는 반영한다. 로컬 입력 꼬리는 그 소유자만 닫는다.
+        serverView = view;
+        return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };
+      }
       if (vSeq !== null) {
-        if (vSeq < lastAckedSeq) {
+        if (!scoped && vSeq < lastAckedSeq) {
           metrics.incStale();
           return { applied: false, visualChanged: false };
         }
@@ -1060,7 +1112,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
           if (k <= vSeq) sentTimeBySeq.delete(k);
         }
       }
-      if (active && vGid !== null && vGid < active.gestureId) {
+      if (active && !scoped && vGid !== null && vGid < active.gestureId) {
         metrics.incStale();
         return { applied: false, visualChanged: false };
       }
@@ -1070,6 +1122,9 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       }
 
       if (active && active.released) {
+        if (scoped) {
+          return { applied: false, visualChanged: false };
+        }
         const sameOrUnknownGesture = vGid === null || vGid === active.gestureId;
         if (view.phase === 'drag' && sameOrUnknownGesture && (vSeq === null || vSeq < active.upSeq)) {
           // 버튼 해제 직후 도착한 같은 제스처의 이전 중간 drag 뷰는 무시해 최종 사각형 역행과 serverView 오염을 막는다.
@@ -1107,13 +1162,14 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       }
 
       if (view.phase !== 'drag') {
+        if (scoped && active) return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };
         active = null;
         unackedSamples = [];
         extrapolatingPaused = false;
         return { applied: true, visualChanged: visualSignatureOf(currentActiveView()) !== prevSig };
       }
 
-      if (active && vGid === active.gestureId) {
+      if (active && (scoped || vGid === active.gestureId)) {
         if (view.snapState) {
           active.serverSnapState = { x: view.snapState.x ?? null, y: view.snapState.y ?? null };
         }

@@ -1109,3 +1109,40 @@ fn 영역_바깥_더블클릭은_원래_크기의_이미지를_복사한다() {
     app.capture_input(CaptureInput::Dblclick { x: 950, y: 450 });
     assert_eq!(world.desk.0.lock().unwrap().images, vec![(400, 300)]);
 }
+
+#[test]
+fn 창을_건너_앞지른_누름과_역순_놓기를_모두_처리한_범위로_복사한다() {
+    use ink_app::{capture::CaptureInputOrder, CaptureInput};
+    use ink_domain::selection::Phase;
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    app.start_capture(CaptureKind::Region);
+    let session = app.snapshot().unwrap().id;
+    window_gesture(&mut app, &mut 0, (400, 300), (800, 600));
+
+    let (first, second) = (1_u64 << 32, 2_u64 << 32);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut send = |monitor_id, serial, press_id, kind, x| {
+        let tx = tx.clone();
+        let input = serde_json::from_value(json!({
+            "type": kind, "button": 0, "x": x, "y": 450, "seq": serial, "gestureId": 1,
+        })).unwrap();
+        app.capture_ordered_input(CaptureInputOrder { session, monitor_id, serial, press_id: Some(press_id) }, move |_| input, move |ack| {
+            tx.send((monitor_id, serial, ack)).unwrap();
+        });
+    };
+    send(0, 1, first, "gestureDown", 150);
+    send(1, 2, second, "gestureUp", 2200);
+    send(1, 1, second, "gestureDown", 2200);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(0, 1, Some(2))]);
+    send(0, 2, first, "gestureUp", 150);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(0, 2, None), (1, 1, Some(3)), (1, 2, None)]);
+    let views = world.notifier.0.lock().unwrap().captures.clone();
+    let confirmed = |id| views.iter().find(|v| v.gesture_id == Some(id) && v.selection.phase == Phase::Confirmed).unwrap().selection.rect;
+    assert_eq!(confirmed(first), Some(PhysRect::new(150, 300, 650, 300)));
+    assert_eq!(confirmed(second), Some(PhysRect::new(150, 300, 2051, 300)));
+    app.capture_input(CaptureInput::Move { x: 2450, y: 650 });
+    assert_eq!(world.notifier.0.lock().unwrap().captures.last().unwrap().selection.phase, Phase::Confirmed);
+    app.capture_input(CaptureInput::Command { name: "copy".into() });
+    assert_eq!(world.desk.0.lock().unwrap().images, vec![(2051, 300)]);
+}
