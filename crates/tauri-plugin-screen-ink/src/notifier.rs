@@ -167,7 +167,7 @@ fn plan_island_stage(stage: IslandStage, island_shown: bool, was_staged: bool) -
             }
         }
         IslandStage::Commit => IslandStagePlan::Commit {
-            force_show: was_staged,
+            force_show: was_staged || !island_shown,
         },
     }
 }
@@ -907,8 +907,22 @@ mod tests {
         );
         assert_eq!(
             plan_island_stage(IslandStage::Commit, false, false),
+            IslandStagePlan::Commit { force_show: true }
+        );
+        assert_eq!(
+            plan_island_stage(IslandStage::Commit, true, false),
             IslandStagePlan::Commit { force_show: false }
         );
+    }
+
+    #[test]
+    fn 숨은_섬은_같은_키_확대_이벤트에서_다시_보인다() {
+        // 준비 없이(was_staged=false) 섬이 숨은 채 같은 키 이벤트가 와도 보이기를 강제한다.
+        assert_eq!(
+            plan_island_stage(IslandStage::Commit, false, false),
+            IslandStagePlan::Commit { force_show: true }
+        );
+        // 이미 보이는 섬은 같은 키면 생략 가능(force 아님).
         assert_eq!(
             plan_island_stage(IslandStage::Commit, true, false),
             IslandStagePlan::Commit { force_show: false }
