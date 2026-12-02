@@ -80,10 +80,10 @@ test('판서 내보내기 캔버스 읽기 실패 및 IPC 거부 시 console.war
     // Ctrl+C 복사 내보내기 트리거 → OffscreenCanvas.getContext 예외 발생
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
     await flushClientState();
-    await new Promise((r) => setTimeout(r, 30));
+    // 내보내기는 여러 비동기 단계를 거치므로 고정 시간 대신 기록이 도착할 때까지 기다린다(느린 CI 실행기 대비).
+    await vi.waitFor(() => expect(logs.some((l) => l.level === 'warn')).toBe(true), { timeout: 2000 });
 
     expect(warnSpy).not.toHaveBeenCalled();
-    expect(logs.some((l) => l.level === 'warn')).toBe(true);
 
     // drawExportReserve가 reject되는 경우에도 unhandledrejection 0건
     client.drawExportReserve = async () => {
@@ -91,10 +91,14 @@ test('판서 내보내기 캔버스 읽기 실패 및 IPC 거부 시 console.war
     };
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
     await flushClientState();
+    await vi.waitFor(
+      () => expect(logs.some((l) => l.level === 'warn' && l.message.includes('reserve ipc failed'))).toBe(true),
+      { timeout: 2000 },
+    );
+    // 거부가 처리되지 않았다면 unhandledrejection은 다음 틱 뒤에 온다 — 한 번 더 쉬고 0건을 본다.
     await new Promise((r) => setTimeout(r, 30));
 
     expect(unhandled).toEqual([]);
-    expect(logs.some((l) => l.level === 'warn' && l.message.includes('reserve ipc failed'))).toBe(true);
     unmount();
   } finally {
     globalThis.OffscreenCanvas = origOffscreen;

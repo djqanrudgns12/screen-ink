@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -115,12 +115,13 @@ test('normalizeConfigArgs는 앱 기준 경로·인라인 JSON·-- 이후 인자
 });
 
 test('실제 scripts/tauri.mjs --version 스모크 실행이 tauri-cli 버전을 출력한다', () => {
-  const output = execFileSync(
-    process.execPath,
-    [path.join(REPO_ROOT, 'scripts', 'tauri.mjs'), '--version'],
-    { encoding: 'utf8' },
-  );
-  assert.match(output.trim(), /^tauri-cli\s+\d+\.\d+\.\d+/);
+  // 실패하면 자식의 종료 코드·신호·표준 오류를 그대로 실패 문구에 싣는다(CI에서 간헐 실패 원인이 기록에 남도록).
+  const res = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'tauri.mjs'), '--version'], {
+    encoding: 'utf8',
+  });
+  const detail = `status=${res.status} signal=${res.signal} error=${res.error?.message ?? ''}\nstderr:\n${res.stderr}\nstdout:\n${res.stdout}`;
+  assert.equal(res.status, 0, detail);
+  assert.match(res.stdout.trim(), /^tauri-cli\s+\d+\.\d+\.\d+/, detail);
 });
 
 test('isDevRunArgs는 도움말이 아닌 dev 실행만 참으로 판정한다', () => {
