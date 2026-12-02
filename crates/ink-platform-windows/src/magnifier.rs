@@ -17,9 +17,7 @@
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
 use std::sync::OnceLock;
-#[cfg(windows)]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use ink_app::MagnifierFrame;
@@ -93,6 +91,18 @@ pub const WHEEL_NOTCH: i32 = 120;
 
 // ───────────── 순수 계산(시험은 화면 없이) ─────────────
 
+/// 프레임 루프 한 바퀴의 목표 주기(60 Hz 근사).
+pub const FRAME_PERIOD: Duration = Duration::from_millis(16);
+
+/// 프레임 루프가 막힘 없이 돌았을 때 더 잘 시간. `DwmFlush`가 실패했거나 `NO_BLOCK` 미만에
+/// 돌아오면 한 바퀴가 너무 짧으므로 남은 주기만큼 쉰다. 정상 DWM 대기면 0.
+pub fn remaining_frame_sleep(took: Duration, frame: Duration, dwm_ok: bool) -> Duration {
+    if dwm_ok && took >= Duration::from_millis(2) {
+        return Duration::ZERO;
+    }
+    frame.saturating_sub(took)
+}
+
 /// 휠 누적: 고해상도 휠·터치패드는 120보다 작은 값을 여러 번 보낸다. 방향이 바뀌면 누적을 버린다.
 /// 돌려주는 것 = (새 누적, 칸 수). 칸 수는 서비스 규약대로 **음수 = 위(더 확대)**.
 pub fn wheel_steps(acc: i32, delta: i32) -> (i32, i32) {
@@ -152,8 +162,9 @@ pub const TRANSITION_TIMEOUT_MS: u64 = 5000;
 /// 커서가 연속 이동하는 동안 이 시간(ms) 이상 훅 이벤트가 없으면 무음 언훅으로 판정한다.
 pub const HOOK_STALE_MS: u64 = 1500;
 /// 훅 재설치 최소 재시도 간격(ms).
-pub const HOOK_REINSTALL_COOLDOWN_MS: u64 = 3000;
 /// 커서 정지 후 간헐 이동 오탐을 막기 위해 첫 이동에서는 기준 시각만 찍고 이후 재이동까지 훅 미갱신 시 재설치한다.
+pub const HOOK_REINSTALL_COOLDOWN_MS: u64 = 3000;
+/// 훅 스레드가 짝 `Up` 입력을 마저 기다리는 최대 시간(ms).
 #[cfg(windows)]
 const DRAIN_WAIT_MS: u64 = 100;
 /// `ZoomDraw → LiveZoom` 복귀 직후 지연 도착하는 우클릭·더블 우클릭 흡수 시간(P0-1).
@@ -1567,7 +1578,13 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             s.stats.frame();
             let took = t.elapsed();
             if took < NO_BLOCK {
-                let _ = DwmFlush();
+                let t_flush = Instant::now();
+                let dwm_ok = DwmFlush() >= 0;
+                // 원격 데스크톱·모니터 절전에서는 DwmFlush가 실패하거나 즉시 돌아와 한 코어를 태운다.
+                let rest = remaining_frame_sleep(took + t_flush.elapsed(), FRAME_PERIOD, dwm_ok);
+                if !rest.is_zero() {
+                    std::thread::sleep(rest);
+                }
             }
         }
 
@@ -1711,6 +1728,21 @@ pub use win_impl::WinMagnifier;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_pacer_dwmflush가_즉시_돌아오면_남은_주기만큼_잔다() {
+        let f = Duration::from_millis(16);
+        assert_eq!(remaining_frame_sleep(Duration::from_micros(100), f, true), Duration::from_micros(15_900));
+        assert_eq!(remaining_frame_sleep(Duration::from_millis(1), f, false), Duration::from_millis(15));
+        assert_eq!(remaining_frame_sleep(Duration::from_millis(20), f, false), Duration::ZERO);
+    }
+
+    #[test]
+    fn frame_pacer_정상_dwm_대기면_추가_sleep_없음() {
+        let f = Duration::from_millis(16);
+        assert_eq!(remaining_frame_sleep(Duration::from_millis(16), f, true), Duration::ZERO);
+        assert_eq!(remaining_frame_sleep(Duration::from_millis(2), f, true), Duration::ZERO);
+    }
 
     #[test]
     fn 휠_누적_120마다_한_칸_위는_음수() {
