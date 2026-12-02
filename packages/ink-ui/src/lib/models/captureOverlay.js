@@ -413,14 +413,15 @@ export function toCaptureWheelInput(event) {
 }
 
 /**
- * 범위 고르기 휠(사건 하나에 ±1칸)을 판서와 같은 휠 칸 판정(`zoomMotion.createWheelReader`)으로 낸다.
+ * 범위 고르기 휠(사건 하나에 ±1칸). 마우스 휠 칸인지는 판서와 같은 판정(`zoomMotion.createWheelReader`)으로 가린다.
  * 마우스 휠 칸(맥 천천히 한 칸 = 4.000244 px, Windows 120 단위, 줄·쪽 단위)은 사건마다 바로 한 칸 —
  * 예전 36 px 누적 + 180 ms 초기화로는 맥에서 천천히 굴리면 아무리 굴려도 반응하지 않았다.
- * 트랙패드·고해상도 휠은 칸의 소수배(맥 40 pt·Windows 100 px = 한 칸)를 모아 한 칸이 차면 한 칸.
+ * 트랙패드·고해상도 휠은 예전 감도 그대로: `notchPx`(36 CSS px)를 모아 한 칸, 한 사건이 80 px 이상이면 바로 한 칸.
  * `idleResetMs` 넘게 쉬거나 방향이 바뀌면 모은 것을 버린다.
- * @param {{ platform?: 'windows' | 'macos' | (() => 'windows' | 'macos'), idleResetMs?: number }} [opts]
+ * @param {{ platform?: 'windows' | 'macos' | (() => 'windows' | 'macos'), notchPx?: number, idleResetMs?: number }} [opts]
  */
 export function createWheelAccumulator(opts = undefined) {
+  const notchPx = opts?.notchPx ?? 36;
   const idleResetMs = opts?.idleResetMs ?? 180;
   const reader = createWheelReader(opts?.platform ?? 'windows');
   let accum = 0;
@@ -442,15 +443,16 @@ export function createWheelAccumulator(opts = undefined) {
       }
       lastTs = ts;
       lastSign = sign;
-      if (w.discrete) {
+      const dyRaw = event.deltaY;
+      if (w.discrete || Math.abs(dyRaw) >= 80) {
         accum = 0;
         return { type: 'wheel', dy: sign };
       }
-      accum += w.notches;
-      // 한 칸이 차면 한 칸(사건 하나에 한 칸까지), 0.1 열 번 = 0.9999…도 한 칸
-      if (Math.abs(accum) >= 1 - 1e-9) {
-        accum -= sign;
-        if (Math.abs(accum) >= 1 - 1e-9) accum = 0;
+      // 트랙패드(연속 판정은 늘 픽셀 단위 사건): notchPx가 차면 한 칸, 사건 하나에 한 칸까지
+      accum += dyRaw;
+      if (Math.abs(accum) >= notchPx) {
+        accum -= sign * notchPx;
+        if (Math.abs(accum) >= notchPx) accum = 0;
         return { type: 'wheel', dy: sign };
       }
       return null;

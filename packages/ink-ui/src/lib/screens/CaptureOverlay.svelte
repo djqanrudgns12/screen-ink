@@ -164,8 +164,9 @@
 
   /** @type {'hex' | 'rgb'} */
   let colorFormat = $state('hex');
-  // 휠 칸 판정은 판서와 같은 zoomMotion(맥 천천히 한 칸도 한 칸) — 플랫폼은 상태를 받은 뒤 정해지므로 읽을 때마다 묻는다
-  const wheelAccum = createWheelAccumulator({ platform: () => platform, idleResetMs: 180 });
+  // 마우스 휠 칸 판정은 판서와 같은 zoomMotion(맥 천천히 한 칸도 한 칸), 트랙패드 감도는 예전 그대로.
+  // 플랫폼은 상태를 받은 뒤 정해지므로 읽을 때마다 묻는다
+  const wheelAccum = createWheelAccumulator({ platform: () => platform, notchPx: 36, idleResetMs: 180 });
   const annotWheelReader = createWheelReader(() => platform);
   /** @type {{ x: number, y: number } | null} */
   let cursorCss = $state.raw(null);
@@ -1073,7 +1074,7 @@
    * @param {WheelEvent} e
    */
   function annotWheelStep(e) {
-    const r = wheelStep(annotWheel, annotWheelReader.read(e, normalizeEventTimestamp(e.timeStamp)));
+    const r = wheelStep(annotWheel, annotWheelReader.read(e, normalizeEventTimestamp(e.timeStamp)), e.deltaY);
     annotWheel = r.acc;
     if (!r.dir) return;
     const key = annotTool ?? 'pen';

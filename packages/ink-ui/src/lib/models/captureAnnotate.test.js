@@ -25,6 +25,7 @@ import {
   shouldBlockCapturePointer,
   syncAnnotToolFromView,
   wheelStep,
+  ANNOT_WHEEL_STEP,
   computeContentBakedRect,
   computeLiveClipInset,
 } from './captureAnnotate.js';
@@ -121,25 +122,29 @@ test('모자이크 항목·칸 크기(4~48)·물리 px 바꾸기', () => {
   assert.deepEqual(exportTransform(anchor, { x: 2250, y: 330, w: 1, h: 1 }, 1.5), [1.5, 0, 0, 1.5, -30, -30]);
 });
 
-test('주석 크기 휠: 마우스 휠 칸은 사건마다 한 단계, 트랙패드는 한 칸을 모아 한 단계, 방향이 바뀌면 처음부터', () => {
+test('주석 크기 휠: 마우스 휠 칸은 사건마다 한 단계, 트랙패드는 예전처럼 40 px을 모아 한 단계, 방향이 바뀌면 처음부터', () => {
+  assert.equal(ANNOT_WHEEL_STEP, 40, '트랙패드 감도는 예전 그대로');
   const mac = createWheelReader('macos');
-  const slow = wheelStep(0, mac.read({ deltaY: -4.000244140625 }, 1000));
-  assert.deepEqual(slow, { acc: 0, dir: 1 }, '맥 마우스 휠 천천히 한 칸(4.000244 px) = 한 단계(예전 40 px 누적은 열 칸)');
-  assert.equal(wheelStep(0, mac.read({ deltaY: 4.000244140625 }, 2000)).dir, -1, '아래로 = 줄이기');
-  assert.equal(wheelStep(0, mac.read({ deltaY: -4.000244140625 * 30 }, 3000)).dir, 1, '빠른 칸도 사건 하나에 한 단계');
-  // 트랙패드(맥 40 pt = 한 칸)
-  let r = wheelStep(0, mac.read({ deltaY: -30 }, 5000));
-  assert.equal(r.dir, 0);
-  r = wheelStep(r.acc, mac.read({ deltaY: -30 }, 5016));
-  assert.equal(r.dir, 1, '위로 = 키우기');
-  assert.equal(r.acc, 0);
-  r = wheelStep(-0.9, mac.read({ deltaY: 40 }, 5032));
-  assert.equal(r.dir, -1, '반대 방향 한 칸 = 한 단계 아래(모은 것은 버림)');
-  // Windows: 휠 한 칸(100 px) = 한 단계, 줄 단위도 한 단계
+  /** @param {ReturnType<typeof createWheelReader>} rd @param {number} acc @param {any} ev @param {number} [t] */
+  const step = (rd, acc, ev, t) => wheelStep(acc, rd.read(ev, t), ev.deltaY);
+  assert.deepEqual(step(mac, 0, { deltaY: -4.000244140625 }, 1000), { acc: 0, dir: 1 }, '맥 마우스 휠 천천히 한 칸(4.000244 px) = 한 단계(예전 40 px 누적은 열 칸)');
+  assert.equal(step(mac, 0, { deltaY: 4.000244140625 }, 2000).dir, -1, '아래로 = 줄이기');
+  assert.equal(step(mac, 0, { deltaY: -4.000244140625 * 30 }, 3000).dir, 1, '빠른 칸도 사건 하나에 한 단계');
+  // 트랙패드: 40 px 누적(예전과 같음)
+  let r = step(mac, 0, { deltaY: -30 }, 5000);
+  assert.deepEqual(r, { acc: -30, dir: 0 });
+  r = step(mac, r.acc, { deltaY: -10 }, 5016);
+  assert.deepEqual(r, { acc: 0, dir: 1 }, '30 + 10 = 40 px = 한 단계, 위로 = 키우기');
+  r = step(mac, -30, { deltaY: 40 }, 5032);
+  assert.equal(r.dir, -1, '반대 방향 40 px = 한 단계 아래(모은 것은 버림)');
+  // Windows: 휠 한 칸(100 px)·줄 단위 = 한 단계, 정밀 터치패드는 40 px 누적
   const win = createWheelReader('windows');
-  assert.equal(wheelStep(0, win.read({ deltaY: -100 })).dir, 1);
-  assert.equal(wheelStep(0, win.read({ deltaY: 3, deltaMode: 1 })).dir, -1);
-  assert.deepEqual(wheelStep(0.5, null), { acc: 0.5, dir: 0 });
+  assert.equal(step(win, 0, { deltaY: -100 }).dir, 1);
+  assert.equal(step(win, 0, { deltaY: 3, deltaMode: 1 }).dir, -1);
+  r = step(win, 0, { deltaY: -25 });
+  assert.deepEqual(r, { acc: -25, dir: 0 });
+  assert.equal(step(win, r.acc, { deltaY: -15 }).dir, 1, '25 + 15 = 40 px');
+  assert.deepEqual(wheelStep(5, null, 0), { acc: 5, dir: 0 });
 });
 
 test('주석 층: 물리 px 변환으로 그리고 모자이크는 자리를 비운 뒤 목록으로', () => {
