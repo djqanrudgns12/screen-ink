@@ -398,7 +398,13 @@
       const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
       const wasCapped = shell.dataset.capped === 'true';
       if (!computePopoverFitFn) {
-        computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
+        try {
+          computePopoverFitFn = (await import('@screen-ink/ui/models/popoverFit.js')).computePopoverFit;
+        } catch (err) {
+          // 조각 로딩 실패는 진단 로그만 남기고, 다음 맞춤(포커스·배율 변경)에서 다시 불러온다
+          logUiError(client, 'app.popoverFit.load', err);
+          return;
+        }
       }
       if (!alive || !shell) return;
       const next = computePopoverFitFn({
