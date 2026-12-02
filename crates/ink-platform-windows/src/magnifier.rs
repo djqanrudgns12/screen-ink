@@ -94,13 +94,18 @@ pub const WHEEL_NOTCH: i32 = 120;
 /// 프레임 루프 한 바퀴의 목표 주기(60 Hz 근사).
 pub const FRAME_PERIOD: Duration = Duration::from_millis(16);
 
-/// 프레임 루프가 막힘 없이 돌았을 때 더 잘 시간. `DwmFlush`가 실패했거나 `NO_BLOCK` 미만에
-/// 돌아오면 한 바퀴가 너무 짧으므로 남은 주기만큼 쉰다. 정상 DWM 대기면 0.
-pub fn remaining_frame_sleep(took: Duration, frame: Duration, dwm_ok: bool) -> Duration {
-    if dwm_ok && took >= Duration::from_millis(2) {
+/// `DwmFlush`가 이보다 짧게 기다렸으면 합성 박자를 기다리지 않고 곧바로 돌아온 것으로 본다.
+/// 360 Hz에서도 정상 대기는 이보다 길고, 원격 데스크톱·모니터 절전의 즉시 반환은 수 µs다.
+pub const DWM_MIN_WAIT: Duration = Duration::from_micros(500);
+
+/// 프레임 루프가 막힘 없이 돌았을 때 더 잘 시간. 판정은 `DwmFlush` 자체의 대기 시간(`flush_took`)으로 한다.
+/// 실패했거나 `DWM_MIN_WAIT`보다 짧게 돌아오면 한 바퀴 전체(`loop_took`)를 뺀 남은 주기만큼 쉰다.
+/// 정상 DWM 대기면 0.
+pub fn remaining_frame_sleep(loop_took: Duration, flush_took: Duration, frame: Duration, dwm_ok: bool) -> Duration {
+    if dwm_ok && flush_took >= DWM_MIN_WAIT {
         return Duration::ZERO;
     }
-    frame.saturating_sub(took)
+    frame.saturating_sub(loop_took)
 }
 
 /// 휠 누적: 고해상도 휠·터치패드는 120보다 작은 값을 여러 번 보낸다. 방향이 바뀌면 누적을 버린다.
@@ -1580,8 +1585,9 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             if took < NO_BLOCK {
                 let t_flush = Instant::now();
                 let dwm_ok = DwmFlush() >= 0;
+                let flush_took = t_flush.elapsed();
                 // 원격 데스크톱·모니터 절전에서는 DwmFlush가 실패하거나 즉시 돌아와 한 코어를 태운다.
-                let rest = remaining_frame_sleep(took + t_flush.elapsed(), FRAME_PERIOD, dwm_ok);
+                let rest = remaining_frame_sleep(took + flush_took, flush_took, FRAME_PERIOD, dwm_ok);
                 if !rest.is_zero() {
                     std::thread::sleep(rest);
                 }
@@ -1732,16 +1738,27 @@ mod tests {
     #[test]
     fn frame_pacer_dwmflush가_즉시_돌아오면_남은_주기만큼_잔다() {
         let f = Duration::from_millis(16);
-        assert_eq!(remaining_frame_sleep(Duration::from_micros(100), f, true), Duration::from_micros(15_900));
-        assert_eq!(remaining_frame_sleep(Duration::from_millis(1), f, false), Duration::from_millis(15));
-        assert_eq!(remaining_frame_sleep(Duration::from_millis(20), f, false), Duration::ZERO);
+        let us = Duration::from_micros;
+        assert_eq!(remaining_frame_sleep(us(100), us(20), f, true), us(15_900));
+        assert_eq!(remaining_frame_sleep(Duration::from_millis(1), us(20), f, false), Duration::from_millis(15));
+        assert_eq!(remaining_frame_sleep(Duration::from_millis(20), us(20), f, false), Duration::ZERO);
+    }
+
+    #[test]
+    fn frame_pacer_작업이_2ms에_가까워도_dwmflush가_즉시_돌아오면_쉰다() {
+        // 작업 1.9 ms + 즉시 반환 0.2 ms: 한 바퀴 합은 2 ms를 넘지만 합성 박자를 기다린 것이 아니다.
+        let f = Duration::from_millis(16);
+        let us = Duration::from_micros;
+        assert_eq!(remaining_frame_sleep(us(2_100), us(200), f, true), us(13_900));
     }
 
     #[test]
     fn frame_pacer_정상_dwm_대기면_추가_sleep_없음() {
         let f = Duration::from_millis(16);
-        assert_eq!(remaining_frame_sleep(Duration::from_millis(16), f, true), Duration::ZERO);
-        assert_eq!(remaining_frame_sleep(Duration::from_millis(2), f, true), Duration::ZERO);
+        let us = Duration::from_micros;
+        // 60 Hz: 작업 1 ms 뒤 15 ms 대기, 360 Hz: 작업 1.9 ms 뒤 0.9 ms 대기
+        assert_eq!(remaining_frame_sleep(Duration::from_millis(16), Duration::from_millis(15), f, true), Duration::ZERO);
+        assert_eq!(remaining_frame_sleep(us(2_800), us(900), f, true), Duration::ZERO);
     }
 
     #[test]
