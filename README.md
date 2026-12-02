@@ -70,5 +70,5 @@ cargo run -p ink-platform-fake --bin recog-replay -- --no-csv
 
 ## 라이선스 및 코드 서명
 
-- [MIT License](LICENSE) © 2026 찰떡쌤 (`djqanrudgns12`)
+- [MIT License](LICENSE) © 2026 찰떡쌤 · 스파크쌤 (`djqanrudgns12`)
 - **Code Signing Policy**: [docs/release/signpath/policy.md](docs/release/signpath/policy.md) · <https://ink.ssamuniverse.com/code-signing/>
