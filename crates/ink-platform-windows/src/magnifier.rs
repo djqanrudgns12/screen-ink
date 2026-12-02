@@ -65,7 +65,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
+#[cfg(windows)]
 const WDA_NONE: u32 = 0x0;
+#[cfg(windows)]
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 /// 이보다 빨리 돌아오면 "막지 않았다"로 본다.
 #[cfg(windows)]
