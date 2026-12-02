@@ -129,3 +129,57 @@ test('ShortcutPresetPicker는 적용·되돌리기 중 setShortcut/undo가 거�
   expect(unhandled).toEqual([]);
   expect(logs.filter((l) => l.level === 'warn').length).toBeGreaterThanOrEqual(2);
 });
+
+test('ShortcutPresetPicker는 readonly일 때 적용·되돌리기 단추를 비활성화하고 저장 요청을 보내지 않는다', async () => {
+  const base = createFakeClient({ platform: 'windows' });
+  const initialState = await base.getState();
+  let setCalls = 0;
+  let undoCalls = 0;
+  const client = {
+    ...base,
+    async previewShortcut() {
+      return { status: 'ok', reason: '' };
+    },
+    async setShortcut(id, combo) {
+      setCalls += 1;
+      return base.setShortcut(id, combo);
+    },
+    async undo(steps) {
+      undoCalls += 1;
+      return base.undo(steps);
+    },
+  };
+
+  const { container, getByRole, rerender } = renderWithClient(ShortcutPresetPicker, {
+    client,
+    props: { shortcuts: initialState.shortcuts, platform: 'windows', readonly: true },
+  });
+  await flushClientState();
+
+  await fireEvent.click(/** @type {HTMLButtonElement} */ (container.querySelector('[data-preset="lefthand"]')));
+  await flushClientState();
+
+  const applyBtn = /** @type {HTMLButtonElement} */ (getByRole('button', { name: '적용' }));
+  expect(applyBtn.disabled).toBe(true);
+  applyBtn.click();
+  await flushClientState();
+  expect(setCalls).toBe(0);
+
+  // 쓰기 가능 상태에서 적용한 뒤 readonly로 바뀌면 되돌리기도 막혀야 한다
+  await rerender({ client, shortcuts: initialState.shortcuts, platform: 'windows', readonly: false });
+  await flushClientState();
+  const applyEnabled = /** @type {HTMLButtonElement} */ (getByRole('button', { name: '적용' }));
+  expect(applyEnabled.disabled).toBe(false);
+  await fireEvent.click(applyEnabled);
+  await vi.waitFor(() => {
+    expect(getByRole('button', { name: '되돌리기' })).toBeTruthy();
+  });
+
+  await rerender({ client, shortcuts: initialState.shortcuts, platform: 'windows', readonly: true });
+  await flushClientState();
+  const undoBtn = /** @type {HTMLButtonElement} */ (getByRole('button', { name: '되돌리기' }));
+  expect(undoBtn.disabled).toBe(true);
+  undoBtn.click();
+  await flushClientState();
+  expect(undoCalls).toBe(0);
+});

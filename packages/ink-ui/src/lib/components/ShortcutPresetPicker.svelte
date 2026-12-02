@@ -35,6 +35,7 @@
    *   shortcuts: ReadonlyArray<{ id: string, label?: string, combo: string }>,
    *   platform?: 'windows' | 'macos',
    *   compact?: boolean,
+   *   readonly?: boolean,
    *   slotLabel?: (row: { id: string, label?: string }) => string,
    * }}
    */
@@ -43,6 +44,7 @@
     shortcuts = [],
     platform = 'windows',
     compact = false,
+    readonly = false,
     slotLabel = undefined,
   } = $props();
 
@@ -109,7 +111,7 @@
   }
 
   async function handleApply() {
-    if (!selectedId || applying) return;
+    if (readonly || !selectedId || applying) return;
     const targetId = selectedId;
     applying = true;
     presetError = '';
@@ -127,7 +129,7 @@
   }
 
   async function handleUndo() {
-    if (!lastApplied || applying) return;
+    if (readonly || !lastApplied || applying) return;
     const steps = lastApplied.undoSteps;
     const prev = lastApplied.previous;
     applying = true;
@@ -269,7 +271,7 @@
           <button
             type="button"
             class="ink-btn is-primary is-sm ink-focus"
-            disabled={applying}
+            disabled={readonly || applying}
             onclick={handleApply}
           >
             {applying ? t('page.shortcuts.preset.applying') : t('page.shortcuts.preset.apply')}
@@ -293,7 +295,7 @@
         <button
           type="button"
           class="ink-btn is-sm ink-focus"
-          disabled={applying}
+          disabled={readonly || applying}
           onclick={handleUndo}
         >
           {t('page.shortcuts.preset.undo')}

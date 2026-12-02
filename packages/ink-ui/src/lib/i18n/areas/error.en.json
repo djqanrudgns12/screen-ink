@@ -35,6 +35,5 @@
   "error.settings.unknownSlot": "Unknown shortcut: {id}",
   "error.store.saveFailed": "Couldn't save settings",
   "error.ui.requestFailed": "Couldn't complete the request. Please try again",
-  "error.ui.resetFailed": "Couldn't reset settings",
-  "error.ui.pdfFailed": "Couldn't save PDF"
+  "error.ui.resetFailed": "Couldn't reset settings"
 }

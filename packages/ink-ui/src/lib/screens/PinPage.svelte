@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -8,7 +10,7 @@
   import PinStyleSection from '../components/PinStyleSection.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
-  import { fireAndLog, logUiError } from '../models/safeCall.js';
+  import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 클립보드 붙이기 설정 페이지 (v6 — Studio Craft 헤더·중복 콜아웃 제거·Windows 창 항상 위 통합).
@@ -22,6 +24,27 @@
   let pinnedCount = $state(0);
   let readonly = $state(false);
   let scrolled = $state(false);
+  let actionError = $state('');
+
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'pin',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+  });
+
+  onDestroy(() => settingUpdater.dispose());
 
   $effect(() => {
     const c = client;
@@ -29,6 +52,7 @@
     c.getState()
       .then((s) => {
         if (!alive) return;
+        settingUpdater.markSynced();
         settings = s.settings ?? {};
         shortcuts = s.shortcuts ?? [];
         platform = s.platform ?? 'windows';
@@ -39,6 +63,7 @@
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
@@ -53,9 +78,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    fireAndLog(client, `pin.updateSetting:${path}`, () => client.updateSetting(path, value));
+    void settingUpdater.set(path, value);
   }
 
   let pinKey = $derived(formatComboReadable(shortcuts.find((s) => s.id === 'pin')?.combo || '', platform));
@@ -75,6 +98,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <div data-setting-id="general.pin">
     <PinStyleSection {settings} {setSetting} {platform} {readonly} />
   </div>

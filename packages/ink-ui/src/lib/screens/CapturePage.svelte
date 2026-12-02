@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -11,7 +13,7 @@
   import { playShutterPreview } from '../models/soundPreview.js';
   import { formatComboReadable } from '../models/shortcutDisplay.js';
   import { parseFixedSizeInput } from '../models/settingsMeta.js';
-  import { fireAndLog, logUiError } from '../models/safeCall.js';
+  import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
 
   /**
    * 화면 캡처 설정 페이지 (v6 — Studio Craft 헤더·Lucide 섹션·인라인 키캡·공유 버튼).
@@ -23,6 +25,7 @@
   let shortcuts = $state(/** @type {Array<{ id: string, combo?: string }>} */ ([]));
   let platform = $state('windows');
   let readonly = $state(false);
+  let actionError = $state('');
   let addingApp = $state(false);
   let appInput = $state('');
   let scrolled = $state(false);
@@ -43,12 +46,39 @@
     }
   }
 
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'capture',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+    onRollback: (path, restored) => {
+      if (path === 'capture.fixedWidth' || path === 'capture.fixedHeight') {
+        const fallback = path === 'capture.fixedWidth' ? 640 : 480;
+        fixedDraft[path] = String(Number(restored[path] ?? fallback));
+      }
+    },
+  });
+
+  onDestroy(() => settingUpdater.dispose());
+
   $effect(() => {
     const c = client;
     let alive = true;
     c.getState()
       .then((s) => {
         if (!alive) return;
+        settingUpdater.markSynced();
         settings = s.settings ?? {};
         shortcuts = s.shortcuts ?? [];
         platform = s.platform ?? 'windows';
@@ -59,6 +89,7 @@
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         shortcuts = e.state.shortcuts ?? shortcuts;
         platform = e.state.platform ?? platform;
@@ -73,9 +104,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    fireAndLog(client, `capture.updateSetting:${path}`, () => client.updateSetting(path, value));
+    void settingUpdater.set(path, value);
   }
 
   function shortcutFor(id) {
@@ -153,6 +182,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="image" title={t('page.capture.section.result')} />
   <Group>
     <Row settingId="capture.result" label={t('page.capture.result')} stackOnNarrow={true}>

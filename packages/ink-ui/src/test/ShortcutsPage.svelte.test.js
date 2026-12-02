@@ -143,3 +143,108 @@ test('ShortcutsPage는 keyboard fingerprint 변경 시 오류 없이 상태를 �
   await flushClientState();
   expect(container.querySelector('.ink-fkey-card')).toBeTruthy();
 });
+
+test('ShortcutsPage는 readonly일 때 단축키 녹화·그룹 초기화·추천 묶음 적용·F키 왼손 묶음 전환 저장 요청을 모두 막는다', async () => {
+  const base = createFakeClient({
+    platform: 'macos',
+    keyboard: { fingerprint: 'fp-ro', fkeyStatus: 'macMediaDefault', isLogitech: false },
+  });
+  let setCalls = 0;
+  let resetGroupCalls = 0;
+  let undoCalls = 0;
+  const recordingEvents = [];
+  const client = {
+    ...base,
+    async getState() {
+      const s = await base.getState();
+      return {
+        ...s,
+        readonly: true,
+      };
+    },
+    async previewShortcut() {
+      return { status: 'ok', reason: '' };
+    },
+    async setShortcut(id, combo) {
+      setCalls += 1;
+      return base.setShortcut(id, combo);
+    },
+    async resetShortcutGroup(groupId) {
+      resetGroupCalls += 1;
+      return base.resetShortcutGroup(groupId);
+    },
+    async undo(steps) {
+      undoCalls += 1;
+      return base.undo(steps);
+    },
+  };
+
+  const { container, getAllByRole, getByRole } = renderWithClient(ShortcutsPage, {
+    client,
+    props: { onRecordingChange: (v) => recordingEvents.push(v) },
+  });
+  await flushClientState();
+
+  // 1) 단축키 행이 클릭 가능한 녹화 대상으로 열리지 않는다
+  expect(container.querySelectorAll('.ink-row-clickable').length).toBe(0);
+  const regionRow = container.querySelector('[data-setting-id="shortcut:region"] .ink-row');
+  expect(regionRow).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLElement} */ (regionRow));
+  await flushClientState();
+  expect(recordingEvents.every((v) => v === false)).toBe(true);
+
+  // 2) 그룹 [기본값] 버튼이 모두 비활성화된다
+  const resetBtns = /** @type {HTMLButtonElement[]} */ (getAllByRole('button', { name: '기본값' }));
+  expect(resetBtns.length).toBeGreaterThan(0);
+  for (const btn of resetBtns) {
+    expect(btn.disabled).toBe(true);
+    btn.click();
+  }
+  await flushClientState();
+  expect(resetGroupCalls).toBe(0);
+
+  // 3) 추천 묶음 적용 버튼이 비활성화된다
+  const leftPreset = /** @type {HTMLButtonElement | null} */ (container.querySelector('[data-preset="lefthand"]'));
+  expect(leftPreset).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLButtonElement} */ (leftPreset));
+  await flushClientState();
+  const applyBtn = /** @type {HTMLButtonElement} */ (getByRole('button', { name: '적용' }));
+  expect(applyBtn.disabled).toBe(true);
+  applyBtn.click();
+  await flushClientState();
+  expect(setCalls).toBe(0);
+
+  // 4) FKeyVerifyCard 실패 상태에서 왼손 묶음 전환 버튼이 비활성화된다
+  const fkeyTestBtn = getByRole('button', { name: /눌러 확인/ });
+  await fireEvent.click(fkeyTestBtn);
+  await flushClientState();
+  const otherBtn = getByRole('button', { name: '다른 기능 실행됨' });
+  await fireEvent.click(otherBtn);
+  await flushClientState();
+  const switchPresetBtn = /** @type {HTMLButtonElement} */ (getByRole('button', { name: 'Fn 없이 쓰는 키로 바꾸기' }));
+  expect(switchPresetBtn.disabled).toBe(true);
+  switchPresetBtn.click();
+  await flushClientState();
+  expect(setCalls).toBe(0);
+  expect(undoCalls).toBe(0);
+});
+
+test('ShortcutsPage는 PDF 내보내기가 빈 메시지로 거부될 때 file.pdf.failed 문구를 표시한다', async () => {
+  const base = createFakeClient();
+  const client = {
+    ...base,
+    async savePdf() {
+      throw new Error('');
+    },
+  };
+  const { container, getByRole } = renderWithClient(ShortcutsPage, { client });
+  await flushClientState();
+
+  await fireEvent.click(getByRole('button', { name: /PDF로 받기/ }));
+  await vi.waitFor(
+    () => {
+      expect(container.textContent).toContain('PDF를 저장하지 못했어요');
+    },
+    { timeout: 10000 },
+  );
+});

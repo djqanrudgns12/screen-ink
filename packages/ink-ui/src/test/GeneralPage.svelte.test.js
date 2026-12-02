@@ -5,7 +5,7 @@ import { fireEvent } from '@testing-library/svelte';
 import { afterEach, expect, test } from 'vitest';
 import { createFakeClient } from '@screen-ink/client/fake';
 import GeneralPage from '../lib/screens/GeneralPage.svelte';
-import { flushClientState, renderWithClient } from './helpers.js';
+import { flushClientState, renderWithClient, setupFakeTimers } from './helpers.js';
 
 /** @type {Array<() => void>} */
 const cleanups = [];
@@ -59,12 +59,14 @@ test('GeneralPage는 설정 저장·가져오기·모두 처음으로가 거부�
   const unhandled = trackUnhandled();
   const base = createFakeClient();
   const logs = [];
+  let resetCalls = 0;
   const client = {
     ...base,
     async updateSetting() {
       throw new Error('save failed');
     },
     async resetAll() {
+      resetCalls += 1;
       throw new Error('reset failed');
     },
     async previewImport() {
@@ -101,12 +103,81 @@ test('GeneralPage는 설정 저장·가져오기·모두 처음으로가 거부�
   await fireEvent.click(importBtn);
   await flushClientState();
   const confirmImportBtn = document.body.querySelector('[data-dialog-content] button.is-primary');
-  if (confirmImportBtn) {
-    await fireEvent.click(confirmImportBtn);
+  expect(confirmImportBtn).toBeTruthy();
+  await fireEvent.click(/** @type {HTMLElement} */ (confirmImportBtn));
+  await flushClientState();
+  expect(container.textContent).toContain('apply import failed');
+  expect(logs.some((l) => l.level === 'warn' && l.message.includes('apply import failed'))).toBe(true);
+
+  // 모두 처음으로 시트 확인 후 resetAll 거부 검증
+  const timers = setupFakeTimers();
+  try {
+    const resetBtn = getByRole('button', { name: '모두 처음으로' });
+    await fireEvent.click(resetBtn);
     await flushClientState();
-    expect(container.textContent).toContain('apply import failed');
+    await timers.advance(3100);
+    const confirmResetBtn = /** @type {HTMLButtonElement | null} */ (
+      document.body.querySelector('[data-dialog-content] button.is-danger') ??
+        document.body.querySelector('.ink-sheet-content button.is-danger')
+    );
+    expect(confirmResetBtn).toBeTruthy();
+    expect(confirmResetBtn?.disabled).toBe(false);
+    await fireEvent.click(/** @type {HTMLElement} */ (confirmResetBtn));
+    await flushClientState();
+  } finally {
+    timers.restore();
   }
 
+  expect(resetCalls).toBe(1);
+  expect(container.textContent).toContain('reset failed');
+  expect(logs.some((l) => l.level === 'warn' && l.message.includes('reset failed'))).toBe(true);
   expect(unhandled).toEqual([]);
   expect(logs.some((l) => l.level === 'warn' && l.message.includes('save failed'))).toBe(true);
+});
+
+test('GeneralPage는 배경 perm.refresh 실패 시 오류 배너를 띄우지 않고 진단 로그만 남기며, 사용자 runAction 재시도 시 이전 오류를 지운다', async () => {
+  const unhandled = trackUnhandled();
+  const base = createFakeClient();
+  const logs = [];
+  let exportAttempt = 0;
+  const client = {
+    ...base,
+    async run(action, id, opts) {
+      if (action === 'perm.refresh') {
+        throw new Error('perm refresh transient');
+      }
+      if (action === 'settings.export') {
+        exportAttempt += 1;
+        if (exportAttempt === 1) throw new Error('export boom');
+        return undefined;
+      }
+      return base.run(action, id, opts);
+    },
+    async uiLog(level, message) {
+      logs.push({ level, message });
+    },
+  };
+
+  const { container, getByRole } = renderWithClient(GeneralPage, { client });
+  await flushClientState();
+
+  expect(container.querySelector('.ink-banner[data-kind="problem"]')).toBeNull();
+  expect(logs.some((l) => l.level === 'warn' && l.message.includes('perm refresh transient'))).toBe(true);
+
+  window.dispatchEvent(new Event('focus'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flushClientState();
+  expect(container.querySelector('.ink-banner[data-kind="problem"]')).toBeNull();
+
+  const exportBtn = getByRole('button', { name: '내보내기' });
+  await fireEvent.click(exportBtn);
+  await flushClientState();
+  const errBanner = container.querySelector('.ink-banner[data-kind="problem"]');
+  expect(errBanner).toBeTruthy();
+  expect(errBanner?.textContent).toContain('export boom');
+
+  await fireEvent.click(exportBtn);
+  await flushClientState();
+  expect(container.querySelector('.ink-banner[data-kind="problem"]')).toBeNull();
+  expect(unhandled).toEqual([]);
 });

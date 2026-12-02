@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -7,7 +9,7 @@
   import Switch from '../components/Switch.svelte';
   import Icon from '../icons/Icon.svelte';
   import { t, locale } from '../i18n/index.svelte.js';
-  import { fireAndLog, logUiError } from '../models/safeCall.js';
+  import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
   import {
     DEFAULT_FILENAME_PREFIX,
     DEFAULT_FILENAME_TEMPLATE,
@@ -32,6 +34,7 @@
   let storageStats = $state(/** @type {{ folder: string, imageCount: number, exists: boolean } | null} */ (null));
   let readonly = $state(false);
   let scrolled = $state(false);
+  let actionError = $state('');
   let draftTemplate = $state(DEFAULT_FILENAME_TEMPLATE);
   let draftPrefix = $state(DEFAULT_FILENAME_PREFIX);
   let customOpen = $state(false);
@@ -84,18 +87,45 @@
     }
   }
 
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'storage',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+    onRollback: (path, restored) => {
+      if (path === 'output.template') {
+        applyRemoteTemplate(restored['output.template'], false);
+      }
+    },
+  });
+
+  onDestroy(() => settingUpdater.dispose());
+
   $effect(() => {
     const c = client;
     let alive = true;
     c.getState()
       .then((s) => {
         if (!alive) return;
+        settingUpdater.markSynced();
         applyStateSnapshot(s, true);
       })
       .catch((err) => logUiError(c, 'storage.getState', err));
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         applyStateSnapshot(e.state, !templateSynced);
       }
     });
@@ -106,9 +136,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    fireAndLog(client, `storage.updateSetting:${path}`, () => client.updateSetting(path, value));
+    void settingUpdater.set(path, value);
   }
 
   let folder = $derived(String(settings['output.folder'] ?? ''));
@@ -208,6 +236,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="folder-open" title={t('page.storage.section.folder')} />
   <Group>
     <Row

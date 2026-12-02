@@ -82,12 +82,17 @@
   }
 
   function runAction(action) {
+    actionError = '';
     return fireAndLog(client, `general.run:${action}`, () => client.run(/** @type {any} */ (action)), {
       fallbackMessage: t('error.ui.requestFailed'),
       onError: (_err, msg) => {
         actionError = msg;
       },
     });
+  }
+
+  function refreshPermsInBackground(targetClient = client) {
+    fireAndLog(targetClient, 'general.permRefresh', () => targetClient.run('perm.refresh'));
   }
 
   const checkCtrl = createUpdateCheckController({
@@ -105,7 +110,7 @@
 
   function refreshPermsIfMac() {
     // 이름은 그대로 두되 두 OS 모두 — 마이크 권한은 Windows에도 있다
-    void runAction('perm.refresh');
+    refreshPermsInBackground();
   }
 
   /** @type {ReturnType<typeof setInterval> | null} */
@@ -115,7 +120,7 @@
     if (micWatch) clearInterval(micWatch);
     let left = 20;
     micWatch = setInterval(() => {
-      void runAction('perm.refresh');
+      refreshPermsInBackground();
       left -= 1;
       if (left <= 0 || state?.microphone === 'granted') {
         if (micWatch) clearInterval(micWatch);
@@ -131,7 +136,7 @@
       .then((s) => {
         if (!alive) return;
         state = s;
-        runAction('perm.refresh');
+        refreshPermsInBackground(c);
       })
       .catch((err) => logUiError(c, 'general.getState', err));
     if (typeof c.getUpdateState === 'function') {
@@ -518,6 +523,7 @@
                 keyboard={state?.keyboard}
                 shortcuts={state?.shortcuts ?? []}
                 {platform}
+                {readonly}
                 compact={true}
                 dismissible={true}
                 delegateCapture={Boolean(onTestingChange)}

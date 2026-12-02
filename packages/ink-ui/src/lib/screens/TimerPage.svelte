@@ -1,4 +1,6 @@
 <script>
+  import { onDestroy, tick } from 'svelte';
+  import Banner from '../components/Banner.svelte';
   import Group from '../components/Group.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import Row from '../components/Row.svelte';
@@ -8,7 +10,7 @@
   import Icon from '../icons/Icon.svelte';
   import { t } from '../i18n/index.svelte.js';
   import { resolveTheme, watchSystemTheme } from '../models/theme.js';
-  import { fireAndLog, logUiError } from '../models/safeCall.js';
+  import { createOptimisticSettingUpdater, fireAndLog, logUiError } from '../models/safeCall.js';
   import { TIMER_FACE_PREVIEWS } from '../models/timerAssets.js';
   import { TIMER_FONT_CATALOG, localizedFontLabel } from '../models/timer/fontMetrics.js';
   import {
@@ -40,6 +42,7 @@
   let settings = $state(/** @type {Record<string, any>} */ ({}));
   let platform = $state('windows');
   let readonly = $state(false);
+  let actionError = $state('');
   let customSeconds = $state(300);
   let syncedCustomOnce = $state(false);
   let systemDark = $state(typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
@@ -53,12 +56,38 @@
     });
   });
 
+  const settingUpdater = createOptimisticSettingUpdater({
+    getClient: () => client,
+    labelPrefix: 'timer',
+    getSettings: () => settings,
+    setSettings: (next) => {
+      settings = next;
+    },
+    isReadonly: () => readonly,
+    getFallbackMessage: () => t('error.store.saveFailed'),
+    onError: (msg) => {
+      actionError = msg;
+    },
+    onClearError: () => {
+      actionError = '';
+    },
+    beforeRollback: () => tick(),
+    onRollback: (path, restored) => {
+      if (path === 'timer.defaultDurationSec') {
+        customSeconds = Number(restored['timer.defaultDurationSec'] ?? 300);
+      }
+    },
+  });
+
+  onDestroy(() => settingUpdater.dispose());
+
   $effect(() => {
     const c = client;
     let alive = true;
     c.getState()
       .then((s) => {
         if (!alive) return;
+        settingUpdater.markSynced();
         settings = s.settings ?? {};
         platform = s.platform ?? 'windows';
         readonly = Boolean(s.readonly);
@@ -71,6 +100,7 @@
     const unsub = c.subscribe((e) => {
       if (!alive) return;
       if (e.type === 'state' && e.state) {
+        settingUpdater.markSynced();
         settings = e.state.settings ?? settings;
         platform = e.state.platform ?? platform;
         readonly = Boolean(e.state.readonly);
@@ -86,9 +116,7 @@
   });
 
   function setSetting(path, value) {
-    if (readonly) return;
-    settings = { ...settings, [path]: value };
-    fireAndLog(client, `timer.updateSetting:${path}`, () => client.updateSetting(path, value));
+    void settingUpdater.set(path, value);
   }
 
   let defaultFace = $derived(String(settings['timer.defaultFace'] ?? 'aperture'));
@@ -153,6 +181,14 @@
 
   <div class="ink-page-body ink-scroll" onscroll={(e) => { scrolled = e.currentTarget.scrollTop > 4; }}>
     <div class="ink-page-inner">
+  {#if actionError}
+    <Banner
+      kind="problem"
+      message={actionError}
+      secondaryLabel={t('settings.close')}
+      onSecondary={() => (actionError = '')}
+    />
+  {/if}
   <SectionLabel icon="clock" title={t('page.timer.section.face')} />
   <Group>
     <Row

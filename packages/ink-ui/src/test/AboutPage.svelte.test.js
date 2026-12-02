@@ -47,3 +47,47 @@ test('AboutPage는 client prop이 바뀌어 $effect가 재실행돼도 업데이
   expect(second.runs).toContain('update.check');
   unmount();
 });
+
+test('AboutPage는 언마운트 뒤 도착한 updateCheckFinished 이벤트를 무시한다', async () => {
+  const base = createFakeClient({ state: { channel: 'direct', version: '1.8.5' } });
+  /** @type {Array<(e: any) => void>} */
+  const subs = [];
+  let unsubCalls = 0;
+  let capturedRequestId = '';
+  const client = {
+    ...base,
+    subscribe(fn) {
+      subs.push(fn);
+      return () => {
+        unsubCalls += 1;
+        const idx = subs.indexOf(fn);
+        if (idx >= 0) subs.splice(idx, 1);
+      };
+    },
+    async run(action, id, opts) {
+      if (action === 'update.check') {
+        capturedRequestId = opts?.requestId ?? '';
+        return undefined;
+      }
+      return base.run(action, id, opts);
+    },
+  };
+
+  const { getByRole, unmount } = renderWithClient(AboutPage, { client });
+  await flushClientState();
+
+  await fireEvent.click(getByRole('button', { name: '지금 확인' }));
+  await flushClientState();
+  expect(capturedRequestId).toBeTruthy();
+
+  unmount();
+  expect(unsubCalls).toBe(1);
+  expect(subs.length).toBe(0);
+
+  // 언마운트 뒤 늦게 이벤트가 전달돼도 예외 없이 무시되어야 한다
+  expect(() => {
+    for (const fn of [...subs]) {
+      fn({ type: 'updateCheckFinished', result: { requestId: capturedRequestId, outcome: 'latest' } });
+    }
+  }).not.toThrow();
+});

@@ -99,6 +99,14 @@
   });
 
   $effect(() => {
+    if (readonly) {
+      untrack(() => {
+        if (recordingId !== null) recordingId = null;
+      });
+    }
+  });
+
+  $effect(() => {
     onRecordingChange?.(recordingId !== null);
   });
 
@@ -116,7 +124,8 @@
     }
   }
 
-  let platform = $derived(state?.platform ?? 'windows');
+  let platform = $state('windows');
+  let readonly = $derived(Boolean(state?.readonly));
   let shortcuts = $derived(state?.shortcuts ?? []);
   let fkeyGuidance = $derived(getFKeyGuidance(state?.keyboard, platform, shortcuts));
   let showFkeyCard = $derived(
@@ -172,13 +181,14 @@
       });
     } catch (err) {
       logUiError(client, 'shortcuts.exportPdf', err);
-      actionError = formatErrorMessage(err, t('error.ui.pdfFailed'));
+      actionError = formatErrorMessage(err, t('file.pdf.failed'));
     } finally {
       exportingPdf = false;
     }
   }
 
   function startRecording(id) {
+    if (readonly) return;
     fkeyCancelNonce += 1;
     if (recordingId === id) {
       recordingId = null;
@@ -198,7 +208,7 @@
   }
 
   async function commitCombo(id, combo) {
-    if (committing) return;
+    if (readonly || committing) return;
     committing = true;
     actionError = '';
     try {
@@ -255,12 +265,14 @@
   }
 
   function focusFirstConflict() {
+    if (readonly) return;
     scopeTab = 'global';
     const first = globalRows.find((r) => r.status === 'conflict');
     if (first) startRecording(first.id);
   }
 
   async function resetGroup(groupId) {
+    if (readonly) return;
     recordingId = null;
     actionError = '';
     feedbackById = {};
@@ -335,10 +347,14 @@
         kind="conflict"
         lead={conflictHeadline.lead}
         message={conflictHeadline.message}
-        primaryLabel={conflicts.app ? t('shortcuts.conflict.howto') : t('shortcuts.conflict.change')}
-        onPrimary={() => (conflicts.app ? fireAndLog(client, 'shortcuts.conflictHowto', () => client.run('snipaste.howto')) : focusFirstConflict())}
-        secondaryLabel={conflicts.app ? t('shortcuts.conflict.change') : ''}
-        onSecondary={conflicts.app ? focusFirstConflict : undefined}
+        primaryLabel={conflicts.app ? t('shortcuts.conflict.howto') : readonly ? '' : t('shortcuts.conflict.change')}
+        onPrimary={conflicts.app
+          ? () => fireAndLog(client, 'shortcuts.conflictHowto', () => client.run('snipaste.howto'))
+          : readonly
+            ? undefined
+            : focusFirstConflict}
+        secondaryLabel={conflicts.app && !readonly ? t('shortcuts.conflict.change') : ''}
+        onSecondary={conflicts.app && !readonly ? focusFirstConflict : undefined}
       />
     {/if}
 
@@ -348,6 +364,7 @@
         keyboard={state?.keyboard}
         {shortcuts}
         {platform}
+        {readonly}
         dismissible={true}
         delegateCapture={Boolean(onTestingChange)}
         cancelNonce={fkeyCancelNonce}
@@ -369,7 +386,7 @@
     {/if}
 
     {#if scopeTab === 'global'}
-      <ShortcutPresetPicker {client} {shortcuts} {platform} slotLabel={rowLabel} />
+      <ShortcutPresetPicker {client} {shortcuts} {platform} {readonly} slotLabel={rowLabel} />
     {/if}
 
     {#each visibleGroups as group (group.id)}
@@ -397,6 +414,7 @@
             <button
               type="button"
               class="ink-group-reset-btn ink-focus"
+              disabled={readonly}
               onclick={() => resetGroup(group.id)}
             >
               {t('shortcuts.action.resetGroup')}
@@ -418,16 +436,16 @@
                   later={Boolean(row.later)}
                   recording={isRec}
                   shaking={shakingId === row.id}
-                  clickable={true}
+                  clickable={!readonly}
                   status={disp.dotStatus}
                   sub={isRec ? t('shortcuts.recording.hint') : disp.sub}
                   hoverSub={disp.hoverSub}
                   note={disp.note || (isF1SharedDrawSlot(row.id) ? t('shortcuts.sharedF1Draw') : undefined)}
                   error={disp.error}
                   warning={disp.warning}
-                  suggestions={disp.suggestions}
-                  onSelectSuggestion={(combo) => commitCombo(row.id, combo)}
-                  onclick={() => startRecording(row.id)}
+                  suggestions={readonly ? [] : disp.suggestions}
+                  onSelectSuggestion={readonly ? undefined : (combo) => commitCombo(row.id, combo)}
+                  onclick={readonly ? undefined : () => startRecording(row.id)}
                 >
                   {#if row.combo}
                     <Keycap
@@ -524,8 +542,13 @@
     cursor: pointer;
   }
 
-  .ink-group-reset-btn:hover {
+  .ink-group-reset-btn:hover:not(:disabled) {
     background: var(--ink-accent-soft);
+  }
+
+  .ink-group-reset-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   :global(.ink-scope-tabs) {
