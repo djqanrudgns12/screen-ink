@@ -12,8 +12,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 문서만 바뀐 PR·push는 무거운 잡(rust·windows·macos·ui)을 건너뛴다. 잡 단위 `if`로 건너뛰면
+  # 필수 검사가 '건너뜀(통과)'으로 잡혀 머지가 막히지 않는다(워크플로 경로 필터는 필수 검사를 영원히 대기시킴).
+  # 문서 = `*.md`·`docs/` 아래. 단축키 표 원본 `docs/shortcuts/`는 생성물의 원본이라 코드로 본다.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: 문서만 바뀌었는지 판정
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          code=true
+          files=""
+          if [ "$EVENT" != workflow_dispatch ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$BASE" HEAD)
+            others=$(printf '%s\n' "$files" | grep -v -E '(\.md$|^docs/)' | grep -v '^$' || true)
+            shortcuts=$(printf '%s\n' "$files" | grep -E '^docs/shortcuts/' || true)
+            if [ -n "$files" ] && [ -z "$others" ] && [ -z "$shortcuts" ]; then code=false; fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "코드 검사 필요: $code"
+          printf '%s\n' "$files" | head -50 || true
+
   rust:
     runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
       - uses: actions/checkout@v5
       - name: Rust 도구 판 읽기(rust-toolchain.toml)
@@ -31,6 +64,8 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
       - uses: actions/checkout@v5
       - name: Rust 도구 판 읽기(rust-toolchain.toml)
@@ -82,6 +117,8 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
       - uses: actions/checkout@v5
       - name: Rust 도구 판 읽기(rust-toolchain.toml)
@@ -104,6 +141,8 @@ jobs:
 
   ui:
     runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
