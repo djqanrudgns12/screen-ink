@@ -3,7 +3,7 @@
 맥·Windows 어느 쪽에서 작업해도 다른 OS에서 그대로 빌드·실행되게 하는 규칙입니다.
 
 ## 1. 준비
-- **공통**: Rust(`rustup`, stable), Node **22.x**(`.nvmrc` — `fnm`/`nvm` 사용 권장), Git.
+- **공통**: Rust(`rustup`; 판은 `rust-toolchain.toml`이 자동 선택), Node **22.23.5**(`.nvmrc` — `fnm`/`nvm` 사용 권장, npm 10.9.9), Git.
 - **macOS**: Xcode Command Line Tools. Windows 대상 사전 검사를 하려면 `rustup target add x86_64-pc-windows-msvc`, `cargo install --locked cargo-xwin`.
 - **Windows**: Visual Studio Build Tools(C++), WebView2 런타임. 저장소는 짧은 경로(예: `C:\dev\screen-ink`)에 두고 `git config --global core.longpaths true`. PowerShell 5.1에서는 `npm` 대신 `npm.cmd`를 씁니다(`--` 뒤 인자 보존).
 
@@ -19,6 +19,8 @@ npm run app:dev   # 데스크톱 앱 개발 실행(포트 1420이 비어 있어�
 
 ## 3. 작업 흐름
 - `main`에 바로 push하지 않습니다. **작업 브랜치 → push → PR**로 올리고, CI의 `rust`·`windows`·`macos`·`ui` 잡이 모두 통과한 뒤 머지합니다(한쪽 OS에서만 컴파일되는 코드가 다른 OS에서 깨지는 것을 막는 유일한 관문).
+- 문서만 바뀐 PR(`*.md`·`docs/`, 단축키 표 원본 `docs/shortcuts/`는 제외)은 CI가 네 잡을 '건너뜀'으로 통과시켜 바로 머지할 수 있습니다. 코드가 하나라도 섞이면 전체를 검사합니다.
+- PR이 여러 개면 하나씩 머지하지 않고 통합 브랜치에 묶음별 머지 커밋으로 합쳐 PR 하나로 올립니다. "최신 `main` 기준" 규칙 때문에 하나씩 머지하면 나머지 PR의 CI를 매번 다시 돌려야 하기 때문입니다. 머지는 머지 커밋으로 합니다(스쿼시하면 묶음별로 되돌릴 수 없음).
 - push 전 검사:
   - 공통: `npm run i18n:check`, `npm test`, `npm run check`, 바꾼 크레이트 `cargo test -p <크레이트> -- --test-threads=1`, `cargo clippy --workspace --all-targets -- -D warnings`
   - macOS: `bash scripts/check-windows.sh`(Windows 대상 clippy, `cargo-xwin`이 있어야 플러그인까지)
