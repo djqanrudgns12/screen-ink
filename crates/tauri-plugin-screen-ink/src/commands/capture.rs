@@ -28,6 +28,10 @@ pub struct CaptureInputAck {
 struct WindowPress(Mutex<CaptureInputOrder>);
 impl tauri::Resource for WindowPress {}
 
+fn releases_capture_window(event: &tauri::WindowEvent) -> bool {
+    matches!(event, tauri::WindowEvent::Destroyed)
+}
+
 fn watch_capture_press<R: Runtime>(window: &tauri::WebviewWindow<R>, order: CaptureInputOrder) {
     let mut resources = window.resources_table();
     let existing = resources.names().find(|(_, name)| name == std::any::type_name::<WindowPress>()).map(|(id, _)| id);
@@ -41,7 +45,7 @@ fn watch_capture_press<R: Runtime>(window: &tauri::WebviewWindow<R>, order: Capt
     drop(resources);
     let app = window.app_handle().clone();
     window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Destroyed) {
+        if releases_capture_window(event) {
             let through = *press.0.lock().unwrap_or_else(|e| e.into_inner());
             overlay::defer(&app, move |h| {
                 let ink = h.state::<Ink>();
@@ -246,5 +250,17 @@ pub fn report_self_layout<R: Runtime>(
     let geometry_rev = rev.unwrap_or(1);
     if let Some(sls) = app.try_state::<surfaces::SelfLayoutStore>() {
         sls.record(&lbl, geometry_rev, inner_origin, outer_size, eff_scale, &boxes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::releases_capture_window;
+    use tauri::WindowEvent;
+
+    #[test]
+    fn 포커스_이탈은_놓기를_기다리고_창_파괴만_즉시_해제한다() {
+        assert!(!releases_capture_window(&WindowEvent::Focused(false)));
+        assert!(releases_capture_window(&WindowEvent::Destroyed));
     }
 }

@@ -114,6 +114,7 @@ const MAX_PENDING_INPUTS: usize = 128;
 
 struct OrderedInput {
     deadline_ms: u64,
+    takeover: bool,
     order: CaptureInputOrder,
     input: Box<dyn FnOnce(&InkService) -> CaptureInput + Send>,
     applied: Box<dyn FnOnce(Option<u64>) + Send>,
@@ -124,6 +125,8 @@ struct CaptureInbox {
     applied: HashMap<u32, u64>,
     pending: VecDeque<OrderedInput>,
     owner: Option<CaptureInputOrder>,
+    owner_active_ms: u64,
+    ended_press: HashMap<u32, u64>,
     timer_running: bool,
     cancelling_owner: bool,
     // 놓기 뒤에도 확정 방송이 어느 누름의 결과인지 보존한다.
@@ -131,6 +134,45 @@ struct CaptureInbox {
 }
 
 impl CaptureInbox {
+    fn press_ended(&self, order: CaptureInputOrder) -> bool {
+        order.press_id.zip(self.ended_press.get(&order.monitor_id))
+            .is_some_and(|(press, ended)| press <= *ended)
+    }
+
+    fn finish_owner(&mut self) {
+        if let Some(owner) = self.owner.take() {
+            if let Some(press) = owner.press_id {
+                self.ended_press.insert(owner.monitor_id, press);
+            }
+        }
+    }
+
+    fn acknowledge_discard(&mut self, order: CaptureInputOrder) {
+        let last = self.applied.entry(order.monitor_id).or_default();
+        if last.checked_add(1) == Some(order.serial) { *last = order.serial; }
+    }
+
+    // 각 창의 가장 이른 순번부터 복구한다. 먼저 도착한 놓기가 자기 누름을 앞지를 수 없다.
+    fn next_timeout(&self) -> Option<(u64, usize)> {
+        let mut heads = HashMap::<u32, usize>::new();
+        for (i, entry) in self.pending.iter().enumerate() {
+            let head = heads.entry(entry.order.monitor_id).or_insert(i);
+            if entry.order.serial < self.pending[*head].order.serial { *head = i; }
+        }
+        heads.into_values().map(|i| {
+            let entry = &self.pending[i];
+            let competing = self.owner.is_some_and(|owner| owner.monitor_id != entry.order.monitor_id);
+            let deadline = if self.press_ended(entry.order) {
+                0
+            } else if competing && entry.takeover {
+                entry.deadline_ms.max(self.owner_active_ms.saturating_add(CAPTURE_INPUT_GRACE_MS))
+            } else {
+                entry.deadline_ms
+            };
+            (deadline, i)
+        }).min()
+    }
+
     fn pop_ready(&mut self) -> Option<OrderedInput> {
         let index = self.pending.iter().position(|item| {
             let order = item.order;
@@ -1065,7 +1107,16 @@ impl InkService {
             applied(self.capture_input_ack(input));
             return;
         }
+        if inbox.press_ended(order) {
+            self.cap.inbox.acknowledge_discard(order);
+            applied(None);
+            self.drain_capture_inputs(now);
+            return;
+        }
+        let takeover = matches!(input, CaptureInput::GestureDown { .. } | CaptureInput::Key { .. }
+            | CaptureInput::Command { .. } | CaptureInput::Dblclick { .. } | CaptureInput::Wheel { .. });
         self.cap.inbox.pending.push_back(OrderedInput {
+            takeover,
             order, deadline_ms: now.saturating_add(CAPTURE_INPUT_GRACE_MS),
             input: Box::new(move |service| resolve(service, input)), applied: Box::new(applied),
         });
@@ -1076,9 +1127,9 @@ impl InkService {
     pub fn take_capture_input_timer(&mut self, now: u64) -> Option<std::time::Duration> {
         let inbox = &mut self.cap.inbox;
         if inbox.timer_running { return None; }
-        let first = inbox.pending.front()?;
+        let (deadline, _) = inbox.next_timeout()?;
         inbox.timer_running = true;
-        Some(std::time::Duration::from_millis(first.deadline_ms.saturating_sub(now)))
+        Some(std::time::Duration::from_millis(deadline.saturating_sub(now)))
     }
 
     pub fn poll_capture_input_timer(&mut self, session: u64, now: u64) -> Option<std::time::Duration> {
@@ -1088,7 +1139,7 @@ impl InkService {
         self.take_capture_input_timer(now)
     }
 
-    /// 창이 사라지거나 초점을 잃었을 때 그때까지의 누름만 해제한다.
+    /// 창이 사라졌을 때 그때까지의 누름만 해제한다.
     pub fn release_capture_window(&mut self, through: CaptureInputOrder, now: u64) {
         if self.session() != Some(through.session) { return; }
         self.cap.inbox.discard_through(through.monitor_id, through.serial);
@@ -1099,7 +1150,7 @@ impl InkService {
     }
 
     fn cancel_capture_owner(&mut self) {
-        self.cap.inbox.owner = None;
+        self.cap.inbox.finish_owner();
         self.cap.inbox.cancelling_owner = true;
         let previous = self.cap.view_seq;
         self.cancel_selection_gesture();
@@ -1107,27 +1158,53 @@ impl InkService {
         self.cap.inbox.cancelling_owner = false;
     }
 
+    fn recover_blocked_input(&mut self, now: u64) -> bool {
+        let inbox = &mut self.cap.inbox;
+        let Some((deadline, index)) = inbox.next_timeout() else { return false };
+        let entry = &inbox.pending[index];
+        let order = entry.order;
+        let full = inbox.pending.len() >= MAX_PENDING_INPUTS;
+        if deadline > now && !full { return false; }
+
+        let monitor = inbox.owner.map_or(order.monitor_id, |owner| owner.monitor_id);
+        let ended = inbox.press_ended(order);
+        let takeover = monitor != order.monitor_id && entry.takeover && !ended;
+        if !ended && (full || takeover || monitor == order.monitor_id) {
+            // 이미 도착한 소유 창의 놓기는 유실 순번 너머에 있어도 인계 전에 적용한다.
+            if let Some(serial) = inbox.first_serial(monitor) {
+                inbox.applied.insert(monitor, serial - 1);
+                return true;
+            }
+        }
+        if takeover && deadline <= now {
+            self.cancel_capture_owner();
+        } else {
+            // 인계를 기다리며 상한에 닿으면 마지막 요청을 돌려보내 소유 창의 유예를 지킨다.
+            let drop_index = if takeover { inbox.pending.len() - 1 } else { index };
+            let dropped = inbox.pending.remove(drop_index).expect("대기 입력");
+            inbox.acknowledge_discard(dropped.order);
+            (dropped.applied)(None);
+        }
+        true
+    }
+
     fn drain_capture_inputs(&mut self, now: u64) {
-        while let Some(first) = self.cap.inbox.pending.front() {
-            let expired = first.deadline_ms <= now || self.cap.inbox.pending.len() >= MAX_PENDING_INPUTS;
-            let first_monitor = first.order.monitor_id;
+        loop {
             let Some(OrderedInput { order, input, applied, .. }) = self.cap.inbox.pop_ready() else {
-                if !expired { break; }
-                // 이미 도착한 소유 창의 놓기를 먼저 살린다. 없으면 유실된 제스처를 취소한다.
-                let monitor = self.cap.inbox.owner.map_or(first_monitor, |owner| owner.monitor_id);
-                if let Some(serial) = self.cap.inbox.first_serial(monitor) {
-                    self.cap.inbox.applied.insert(monitor, serial - 1);
-                } else {
-                    self.cancel_capture_owner();
-                }
+                if !self.recover_blocked_input(now) { break; }
                 continue;
             };
+            if self.cap.inbox.press_ended(order) {
+                applied(None);
+                continue;
+            }
             let mut input = input(self);
             let ends = matches!(input,
                 CaptureInput::GestureUp { button: 0, .. } | CaptureInput::CancelGesture { .. } | CaptureInput::GestureDown { button: 2, .. }
             );
             if let Some(press_id) = order.press_id {
                 if matches!(input, CaptureInput::GestureDown { button: 0, .. }) {
+                    self.cap.inbox.finish_owner();
                     self.cap.inbox.owner = Some(order);
                     self.cap.inbox.press_id = Some(press_id);
                     self.cap.last_input_seq = 0;
@@ -1143,10 +1220,13 @@ impl InkService {
                     _ => {}
                 }
             }
+            if self.cap.inbox.owner.is_some_and(|owner| owner.monitor_id == order.monitor_id) {
+                self.cap.inbox.owner_active_ms = now;
+            }
             let previous_view = self.cap.view_seq;
             let ack = self.capture_input_ack(input);
             if ends && order.press_id.is_some() && self.session() == Some(order.session) {
-                self.cap.inbox.owner = None;
+                self.cap.inbox.finish_owner();
                 if self.cap.view_seq == previous_view {
                     self.emit_capture();
                 }

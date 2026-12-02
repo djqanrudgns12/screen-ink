@@ -1060,3 +1060,30 @@ test('놓기 IPC 한 번 실패 후 같은 순번으로 확정하고 로컬 대�
   assert.equal(ctrl.isPendingRelease, false);
   assert.deepEqual(ctrl.currentView.rect, { x: 100, y: 100, w: 131, h: 151 });
 });
+
+test('다른 창의 호버는 버리고 새 누름은 소유 창의 마지막 활동부터 기다린다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const client = createFakeClient({ fakeMonitors: 2, nowMs: Date.now });
+  await client.run('capture.region');
+  const { session } = (await client.getState()).mode;
+  const send = (monitorId, serial, pressId, input) =>
+    client.captureInput({ ...input, order: { session, monitorId, serial, pressId } });
+  const down = (x) => ({ type: 'gestureDown', button: 0, x, y: 100 });
+  await send(0, 1, 10, down(100));
+  const hover = send(1, 1, undefined, { type: 'moveBatch', samples: [{ x: 2100, y: 100 }] });
+  let next;
+  const other = send(1, 2, 20, down(2100)).then((ack) => { next = ack; });
+  t.mock.timers.tick(150);
+  await send(0, 2, 10, { type: 'shift', down: true });
+  t.mock.timers.tick(50);
+  await hover;
+  await new Promise(setImmediate);
+  assert.equal(next, undefined);
+  t.mock.timers.tick(150);
+  await other;
+  assert.deepEqual(next, { gestureId: 2 });
+  let discarded = false;
+  void send(0, 3, 10, { type: 'gestureUp', button: 0, x: 100, y: 100 }).then(() => { discarded = true; });
+  await new Promise(setImmediate);
+  assert.equal(discarded, true, '끝난 누름의 놓기는 유예 타이머 없이 즉시 응답한다');
+});

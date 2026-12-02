@@ -3,6 +3,10 @@
 import defaults from '../../../docs/shortcuts/defaults-v1.json' with { type: 'json' };
 import catalog from '../../../docs/shortcuts/catalog-v1.json' with { type: 'json' };
 
+const CAPTURE_INPUT_GRACE_MS = 200;
+const MAX_PENDING_INPUTS = 128;
+const CAPTURE_TAKEOVER_INPUTS = new Set(['gestureDown', 'key', 'command', 'dblclick', 'wheel']);
+
 const SNIPASTE = new Set(['F1', 'F3', 'Shift+F1']);
 const SUGGEST_WIN = ['Ctrl+Alt+1', 'Ctrl+Alt+2', 'Ctrl+Alt+3', 'Alt+Shift+2', 'Alt+Shift+3', 'Ctrl+Shift+F1', 'Alt+Shift+F1', 'Ctrl+Alt+Q'];
 const SUGGEST_MAC = ['Cmd+Option+1', 'Cmd+Option+2', 'Cmd+Option+3', 'Option+Shift+2', 'Option+Shift+3', 'Cmd+Shift+F1', 'Option+Shift+F1', 'Cmd+Option+Q'];
@@ -265,38 +269,87 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
     for (const entry of capture?.pendingInputs ?? []) entry.resolve(null);
     capture = null;
   };
+  const pressEnded = (s, order) => order.pressId != null && order.pressId <= s.endedPress?.get(order.monitorId);
+  function finishOwner(s) {
+    if (s.owner != null) (s.endedPress ??= new Map()).set(s.owner, s.pressId);
+    s.owner = null;
+  }
+  function acknowledgeDiscard(s, order) {
+    if (order.serial === (s.appliedSerials.get(order.monitorId) ?? 0) + 1) {
+      s.appliedSerials.set(order.monitorId, order.serial);
+    }
+  }
+  function nextCaptureTimeout(s) {
+    const heads = new Map();
+    for (const entry of s.pendingInputs) {
+      const head = heads.get(entry.order.monitorId);
+      if (!head || entry.order.serial < head.order.serial) heads.set(entry.order.monitorId, entry);
+    }
+    let first;
+    let deadline = Infinity;
+    for (const entry of s.pendingInputs) {
+      if (heads.get(entry.order.monitorId) !== entry) continue;
+      let due = entry.deadline;
+      if (pressEnded(s, entry.order)) due = 0;
+      else if (s.owner != null && s.owner !== entry.order.monitorId && entry.takeover) {
+        due = Math.max(due, s.ownerActiveMs + CAPTURE_INPUT_GRACE_MS);
+      }
+      if (due < deadline) { first = entry; deadline = due; }
+    }
+    return { first, deadline };
+  }
   // 실제 수신기와 같이 빠진 순번이나 다른 창의 놓기는 잠깐만 기다린다.
   function drainCaptureInputs(s, apply) {
     const pending = s.pendingInputs;
     const applied = s.appliedSerials;
+    const now = nowMs();
     while (capture === s && pending.length) {
       const i = pending.findIndex(({ order }) => (s.owner == null || s.owner === order.monitorId)
         && order.serial === (applied.get(order.monitorId) ?? 0) + 1);
       if (i < 0) {
-        const delay = pending[0].deadline - nowMs();
-        if (delay > 0 && pending.length < 128) {
+        const { first, deadline } = nextCaptureTimeout(s);
+        const delay = deadline - now;
+        if (delay > 0 && pending.length < MAX_PENDING_INPUTS) {
           s.inputTimer ??= setTimeout(() => {
             s.inputTimer = null;
             drainCaptureInputs(s, apply);
           }, Math.ceil(delay));
           return;
         }
-        const monitorId = s.owner ?? pending[0].order.monitorId;
-        const serials = pending.filter((p) => p.order.monitorId === monitorId).map((p) => p.order.serial);
-        if (serials.length) applied.set(monitorId, Math.min(...serials) - 1);
-        else {
-          s.owner = null;
+        const { order } = first;
+        const monitor = s.owner ?? order.monitorId;
+        const ended = pressEnded(s, order);
+        const takeover = monitor !== order.monitorId && first.takeover && !ended;
+        if (!ended && (pending.length >= MAX_PENDING_INPUTS || takeover || monitor === order.monitorId)) {
+          const serials = pending.filter((p) => p.order.monitorId === monitor).map((p) => p.order.serial);
+          if (serials.length) {
+            applied.set(monitor, Math.min(...serials) - 1);
+            continue;
+          }
+        }
+        if (takeover && delay <= 0) {
+          finishOwner(s);
           s.cancellingOwner = true;
           void apply({ type: 'cancelGesture' });
           s.cancellingOwner = false;
+        } else {
+          const index = takeover ? pending.length - 1 : pending.indexOf(first);
+          const [dropped] = pending.splice(index, 1);
+          acknowledgeDiscard(s, dropped.order);
+          dropped.resolve(null);
         }
         continue;
       }
       const [entry] = pending.splice(i, 1);
       const { order, ...payload } = entry.input;
       applied.set(order.monitorId, order.serial);
+      if (pressEnded(s, order)) {
+        entry.resolve(null);
+        continue;
+      }
       if (order.pressId != null) {
         if (payload.type === 'gestureDown' && payload.button === 0) {
+          finishOwner(s);
           s.owner = order.monitorId;
           s.pressId = order.pressId;
           s.seq = 0;
@@ -307,9 +360,10 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           payload.gestureId = s.gestureId;
         }
       }
+      if (s.owner === order.monitorId) s.ownerActiveMs = now;
       apply(payload).then(entry.resolve, entry.reject);
       if (order.pressId != null && ((payload.type === 'gestureUp' && payload.button === 0)
-        || payload.type === 'cancelGesture' || (payload.type === 'gestureDown' && payload.button === 2))) s.owner = null;
+        || payload.type === 'cancelGesture' || (payload.type === 'gestureDown' && payload.button === 2))) finishOwner(s);
     }
     clearTimeout(s.inputTimer);
     s.inputTimer = null;
@@ -1057,7 +1111,15 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           const { order: _order, ...cancel } = input;
           return this.captureInput(cancel);
         }
-        const result = new Promise((resolve, reject) => pending.push({ order, input, resolve, reject, deadline: nowMs() + 200 }));
+        if (pressEnded(s, order)) {
+          acknowledgeDiscard(s, order);
+          drainCaptureInputs(s, (payload) => this.captureInput(payload));
+          return null;
+        }
+        const result = new Promise((resolve, reject) => pending.push({
+          order, input, resolve, reject, takeover: CAPTURE_TAKEOVER_INPUTS.has(input.type),
+          deadline: nowMs() + CAPTURE_INPUT_GRACE_MS,
+        }));
         drainCaptureInputs(s, (payload) => this.captureInput(payload));
         return result;
       }

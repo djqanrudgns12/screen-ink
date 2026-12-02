@@ -1237,3 +1237,38 @@ fn 보류_입력_폭주에도_응답_대기가_상한을_넘지_않는다() {
     app.on_system_event(SystemEvent::DisplayChange);
     assert_eq!(rx.try_iter().count(), waiting, "모니터 분리로 세션을 닫으면 대기자도 모두 해제");
 }
+
+#[test]
+fn 다른_창의_호버와_늦은_놓기는_살아_있는_누름을_끝내지_않는다() {
+    use ink_app::capture::CaptureInputOrder;
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    app.start_capture(CaptureKind::Region);
+    let session = app.snapshot().unwrap().id;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let send = |app: &mut InkService, now, monitor_id, serial, press_id, value| {
+        let order = CaptureInputOrder { session, monitor_id, serial, press_id };
+        let tx = tx.clone();
+        app.capture_ordered_input(order, now, serde_json::from_value(value).unwrap(), |_, input| input,
+            move |ack| tx.send((monitor_id, serial, ack)).unwrap());
+    };
+    let down = |x| json!({"type":"gestureDown","button":0,"x":x,"y":100,"alt":true});
+    send(&mut app, 0, 0, 1, Some(10), down(100));
+    send(&mut app, 5, 1, 1, None, json!({"type":"moveBatch","samples":[{"x":2100,"y":100}]}));
+    send(&mut app, 10, 1, 2, Some(20), down(2100));
+    send(&mut app, 150, 0, 2, Some(10), json!({"type":"shift","down":true}));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 1, Some(1)), (0, 2, None)]);
+    assert_eq!(app.poll_capture_input_timer(session, 205), Some(Duration::from_millis(145)));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(1, 1, None)], "만료된 호버만 버린다");
+    assert_eq!(app.poll_capture_input_timer(session, 349), Some(Duration::from_millis(1)));
+    assert_eq!(app.poll_capture_input_timer(session, 350), None);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(1, 2, Some(2))]);
+    send(&mut app, 351, 0, 3, Some(10), json!({"type":"gestureUp","button":0,"x":100,"y":100}));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 3, None)], "끝난 누름은 도착 즉시 응답");
+    assert_eq!(app.take_capture_input_timer(351), None);
+    send(&mut app, 600, 1, 3, Some(20), json!({"type":"gestureUp","button":0,"x":2200,"y":200,"alt":true,
+        "tailMoves":[{"x":2200,"y":200,"alt":true}]}));
+    assert_eq!(world.notifier.0.lock().unwrap().captures.last().unwrap().selection.rect, Some(PhysRect::new(2100, 100, 100, 100)));
+    send(&mut app, 601, 0, 4, Some(11), down(100));
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(1, 3, None), (0, 4, Some(3))], "버린 놓기의 다음 순번도 즉시 처리");
+}

@@ -2114,9 +2114,10 @@
   /** @param {PointerEvent} e */
   function handlePointerUp(e) {
     if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    if (e.button !== 0 && e.button !== 2) return;
     finishPointerUp(e);
     // 도구가 바뀌거나 좌표가 사라져 정상 놓기를 보내지 못한 경우에도 같은 누름을 닫는다.
-    if (syncCtrl.activeGestureId > 0) cancelSelectionPointer();
+    if (e.button === 0 && syncCtrl.activeGestureId > 0) cancelSelectionPointer();
   }
 
   /** @param {PointerEvent} e */
