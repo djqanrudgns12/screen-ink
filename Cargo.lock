@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "ink-app"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "ink-domain",
  "ink-vision",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "ink-domain"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "ink-platform-fake"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "ink-app",
  "ink-domain",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "ink-platform-macos"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "ink-platform-windows"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "ink-app",
  "ink-domain",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "ink-store"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "ink-app",
  "ink-domain",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "ink-vision"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "ink-domain",
 ]
@@ -3566,7 +3566,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screen-ink"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "log",
  "tauri",
@@ -4389,7 +4389,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-screen-ink"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "getrandom 0.3.4",
  "ink-app",

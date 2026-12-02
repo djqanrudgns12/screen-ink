@@ -567,10 +567,10 @@ export function createWebglBg(canvas, hooks = {}) {
       }
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      const checkErr = Boolean(o.debugCheckError);
-      if (checkErr) {
-        while (gl.getError() !== gl.NO_ERROR) {}
-      }
+      // 업로드는 이미지가 바뀔 때 1회뿐이라 동기 getError 비용을 감수한다(프레임마다 부르지 않음).
+      // 메모리 부족·크기 거부로 업로드가 실패하면 검은 텍스처를 그리지 않고 2D 폴백으로 넘긴다.
+      // 앞서 쌓인 오류는 비워 둔다(문맥 유실 등으로 끝없이 오지 않게 횟수 제한).
+      for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++);
       try {
         if (isRawBgra) {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sz.w, sz.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, o.image.data);
@@ -583,7 +583,7 @@ export function createWebglBg(canvas, hooks = {}) {
         texSize = { w: 0, h: 0 };
         return false;
       }
-      if (checkErr && gl.getError() !== gl.NO_ERROR) {
+      if (gl.getError() !== gl.NO_ERROR) {
         if (typeof o.image === 'object') failedImages.add(o.image);
         uploadedImage = null;
         texSize = { w: 0, h: 0 };

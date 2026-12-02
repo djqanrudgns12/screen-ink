@@ -160,16 +160,14 @@ export function paintTextItem(ctx, item, opts) {
   const align = normalizeTextAlign(item.align);
   const bgStyle = normalizeTextBgStyle(item.bgStyle);
   const resolved = opts.resolvedColor || resolvePaletteHex(item.color);
-  const fs = Number.isFinite(item.fontSize) && item.fontSize > 0 ? item.fontSize : 24;
-  const family = sanitizeFontName(item.fontFamily) || opts.fallbackFamily || DEFAULT_FONT_FAMILY;
-  const weight = item.fontWeight != null ? normalizeFontWeight(item.fontWeight) : opts.alwaysFormatFont ? DEFAULT_FONT_WEIGHT : undefined;
+  const { fs, font } = textItemFont(item, opts);
   const lh = fs * TEXT_LINE_HEIGHT_RATIO;
   const lead = (lh - fs) / 2;
   const lines = String(item.text ?? '').split('\n');
 
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
-  ctx.font = weight != null ? formatCanvasFont(fs, family, weight) : `${fs}px "${family}", sans-serif`;
+  ctx.font = font;
   ctx.textBaseline = 'top';
 
   const metrics = textBoxMetrics(Math.max(0, (item.w ?? 0) - (bgStyle === 'badge' ? 0 : 0)), lines.length * lh, fs, bgStyle);
@@ -212,6 +210,53 @@ export function paintTextItem(ctx, item, opts) {
   for (let i = 0; i < lines.length; i++) {
     ctx.fillText(lines[i], drawX, item.y + padY + i * lh + lead);
   }
+}
+
+/**
+ * paintTextItem이 쓰는 글자 크기와 캔버스 font 문자열.
+ * @param {{ fontSize: number, fontFamily?: string, fontWeight?: number }} item
+ * @param {{ fallbackFamily?: string, alwaysFormatFont?: boolean }} opts
+ */
+function textItemFont(item, opts) {
+  const fs = Number.isFinite(item.fontSize) && item.fontSize > 0 ? item.fontSize : 24;
+  const family = sanitizeFontName(item.fontFamily) || opts.fallbackFamily || DEFAULT_FONT_FAMILY;
+  const weight = item.fontWeight != null ? normalizeFontWeight(item.fontWeight) : opts.alwaysFormatFont ? DEFAULT_FONT_WEIGHT : undefined;
+  return { fs, font: weight != null ? formatCanvasFont(fs, family, weight) : `${fs}px "${family}", sans-serif` };
+}
+
+/**
+ * paintTextItem이 실제로 칠할 가로 범위(문서 좌표)를 지금 글꼴로 다시 잰다. 글꼴이 폴백되면 처음 잰 item.w보다
+ * 글자가 넓어질 수 있어, 내보내기 dirty 영역을 이 범위로 넓힌다. measureText가 없으면 null(잴 수 없음).
+ * @param {any} ctx  measureText가 있는 2D 컨텍스트(font·textAlign·textBaseline을 바꾼다)
+ * @param {Parameters<typeof paintTextItem>[1]} item
+ * @param {{ fallbackFamily?: string, alwaysFormatFont?: boolean }} [opts]
+ * @returns {{ x0: number, x1: number } | null}
+ */
+export function measureTextItemInkX(ctx, item, opts = {}) {
+  if (!ctx || typeof ctx.measureText !== 'function') return null;
+  const align = normalizeTextAlign(item.align);
+  const bgStyle = normalizeTextBgStyle(item.bgStyle);
+  const { fs, font } = textItemFont(item, opts);
+  const lines = String(item.text ?? '').split('\n');
+  ctx.font = font;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  const metrics = textBoxMetrics(Math.max(0, item.w ?? 0), lines.length * fs * TEXT_LINE_HEIGHT_RATIO, fs, bgStyle);
+  const padX = bgStyle === 'badge' ? metrics.padX : 0;
+  const boxW = Number.isFinite(item.w) && item.w > 0 ? item.w : metrics.w;
+  let x0 = item.x;
+  let x1 = item.x + boxW;
+  for (const line of lines) {
+    const m = ctx.measureText(line);
+    const width = Number(m?.width) || 0;
+    // 기울임·꼬리 글리프는 advance 폭 밖으로 나갈 수 있다(왼쪽 정렬 기준 실제 외곽).
+    const left = Number.isFinite(m?.actualBoundingBoxLeft) ? Math.max(0, m.actualBoundingBoxLeft) : 0;
+    const right = Number.isFinite(m?.actualBoundingBoxRight) ? Math.max(width, m.actualBoundingBoxRight) : width;
+    const start = align === 'center' ? item.x + boxW / 2 - width / 2 : align === 'right' ? item.x + boxW - padX - width : item.x + padX;
+    x0 = Math.min(x0, start - left);
+    x1 = Math.max(x1, start + right);
+  }
+  return { x0, x1 };
 }
 
 /**
