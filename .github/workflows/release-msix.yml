@@ -212,7 +212,7 @@ jobs:
           path: dist/portable/*.zip
           if-no-files-found: error
 
-      - name: Windows NSIS 설치본 빌드 (--bundles nsis --features exe-updater,telemetry)
+      - name: Windows NSIS 설치본 포장 (bundle --bundles nsis --features exe-updater,telemetry)
         if: ${{ github.event_name == 'push' || inputs.channel == 'both' || inputs.channel == 'direct' }}
         shell: pwsh
         env:
@@ -222,8 +222,8 @@ jobs:
           TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT || 'https://telemetry.ssamuniverse.com/v1/batch' }}
         run: |
           $features = if ($env:SIGNPATH_ENABLED -eq 'true') { 'exe-updater,require-authenticode,telemetry' } else { 'exe-updater,telemetry' }
-          npm.cmd run tauri -w @screen-ink/app -- build --bundles nsis --features $features
-          if ($LASTEXITCODE -ne 0) { throw "NSIS 번들 빌드 실패 ($LASTEXITCODE)" }
+          npm.cmd run tauri -w @screen-ink/app -- bundle --bundles nsis --features $features
+          if ($LASTEXITCODE -ne 0) { throw "NSIS 번들 포장 실패 ($LASTEXITCODE)" }
 
       - name: 직접 배포용 무서명 NSIS 설치본 아티팩트 업로드
         id: upload-nsis-unsigned
