@@ -373,7 +373,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.4',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.5',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -532,25 +532,25 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.8.4:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.5:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.8.4',
-    nextVersion: '1.8.4',
+    currentVersion: '1.8.5',
+    nextVersion: '1.8.5',
     releaseDate: '2026-12-02',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.4',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.5',
     notes: {
       highlights: [
-        '판서 클릭 고착을 고치고 획이 많아도 그리기가 가벼워졌어요',
-        '확대(⌥2·Alt+2) 커서 효과가 커서를 바로 따라오도록 다듬었어요',
+        '확대(Alt+2·⌥2) 화면 공유 호환과 커서 추적을 안정화했어요',
+        '처음 설치할 때 시작 마법사가 빠짐없이 열리고 업데이트 오탐을 막았어요',
       ],
       changes: [
-        '클립보드 핀(⌥5·Alt+5) 끌기·크기 조절과 판서 휠 확대를 매끄럽게',
-        '캡처 더 보기 6종과 저장 해상도 선택을 새로 추가했어요',
-        '녹화 중 종료 마무리·복사 멈춤 등 크래시와 버그 30여 건 수정',
+        '캡처 고대비 십자 커서와 바깥 클릭 범위 확장을 적용했어요',
+        '확대 진입 시 커서 스피너와 숨김 섬·HUD 메모리 지연을 줄였어요',
+        '업데이트 텔레메트리 채널 기록과 캡처·UI 경합 조건을 바로잡았어요',
       ],
     },
     progress: {

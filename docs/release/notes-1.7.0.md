@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v1.6.0` (`6af6887`) → `main` (`v1.7.0`, 2026-12-01)
 - **상태**: 전역 `1.7.0` 다중 채널 정식 릴리스용. Smart Capture v3(자체 창 비식별 DOM · 2단 약한 경계 · XY-Cut 분할 · 8대 히트존 · Shift+클릭 다중 영역 합치기 · 깊이 기억 V2) 및 1.6.0 기반(8방향 핀 리사이즈 · 외부 서식 툴바 · 시작 마법사 2.0 · 설정창 v6.1) 통합.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.6.0.md](notes-1.6.0.md) · [notes-1.5.1.md](notes-1.5.1.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.5.1.md](notes-1.5.1.md)
 
 ---
 

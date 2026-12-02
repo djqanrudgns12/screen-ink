@@ -2,7 +2,7 @@
 
 - **작성 기준**: `v1.0.0` (`139415f`) → `main` (`v1.5.0`, 2026-12-01)
 - **상태**: 전역 `1.5.0` 다중 채널 정식 릴리스용. Windows(`release-msix.yml` NSIS·Portable·minisign 피드 및 Store MSIX 격리 빌드)와 macOS(`Shookshok Self Sign` 고정 DR) 자산을 `release:verify --draft v1.5.0 --require-mac`로 검증한 뒤 공개한다.
-- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.0.0.md](notes-1.0.0.md) · [notes-1.1.0.md](notes-1.1.0.md)
+- **관련 문서**: [RELEASE-RULES.md](RELEASE-RULES.md) · [notes-1.0.0.md](notes-1.0.0.md)
 
 ---
 
