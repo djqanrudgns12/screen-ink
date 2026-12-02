@@ -210,6 +210,7 @@ pub fn show_bright(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32
 
 /// 50% 어둡게 한 정지 화면(+ 처음 강조만 밝게)을 그 모니터 위에 바로 보인다. 성공하면 true.
 /// 그림은 방금 캡처한 SCK 그림을 쓰고(복사 없음), 없으면 `bgra`로 만든다. `highlight`는 모니터 기준 물리 px.
+#[allow(clippy::too_many_arguments)]
 pub fn show(monitor: u32, space: &Space, bounds: PhysRect, w: u32, h: u32, bgra: &[u8], highlight: Option<PhysRect>, share: FreezeShare) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(s) = space.screen_of(bounds).copied() else { return false };
