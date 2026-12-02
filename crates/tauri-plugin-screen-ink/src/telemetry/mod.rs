@@ -10,22 +10,35 @@ use schema::{
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime, State};
-use worker::{run_worker_loop_with_shutdown, TelemetryCmd, WorkerConfig, SHUTDOWN_WAIT_MS};
+pub use worker::TelemetryMode;
+use worker::{run_worker_loop_with_shutdown, TelemetryCmd, TelemetryPreference, WorkerConfig, SHUTDOWN_WAIT_MS};
 
 const CHANNEL_CAPACITY: usize = 512;
 
-type ShutdownSignal = Arc<(Mutex<bool>, Condvar)>;
+type ShutdownSignal = mpsc::Sender<()>;
 type ShutdownLatch = Arc<Mutex<Option<ShutdownSignal>>>;
+
+fn request_shutdown_with_budget(
+    elapsed: impl FnOnce() -> Duration,
+    request: impl FnOnce(ShutdownSignal) -> bool,
+    wait: impl FnOnce(mpsc::Receiver<()>, Duration),
+) {
+    let (done, completion) = mpsc::channel();
+    if request(done) {
+        let remaining = Duration::from_millis(SHUTDOWN_WAIT_MS).saturating_sub(elapsed());
+        wait(completion, remaining);
+    }
+}
 
 pub struct NativeTelemetry {
     tx: SyncSender<TelemetryCmd>,
-    enabled: Arc<AtomicBool>,
+    preference: Arc<Mutex<TelemetryPreference>>,
     shutdown_latch: ShutdownLatch,
+    shutdown_started: std::sync::atomic::AtomicBool,
     preview_ring: Arc<Mutex<VecDeque<TelemetryPreviewItem>>>,
     channel: String,
     environment: String,
@@ -33,9 +46,9 @@ pub struct NativeTelemetry {
 }
 
 impl NativeTelemetry {
-    pub fn start(data_dir: PathBuf, channel: String, app_version: String, initial_enabled: bool) -> Arc<Self> {
+    pub fn start(data_dir: PathBuf, channel: String, app_version: String, initial_mode: TelemetryMode) -> Arc<Self> {
         let writable = ink_store::is_writable_dir(&data_dir);
-        let enabled = Arc::new(AtomicBool::new(initial_enabled));
+        let preference = Arc::new(Mutex::new(TelemetryPreference::new(initial_mode)));
         let shutdown_latch = Arc::new(Mutex::new(None));
         let preview_ring = Arc::new(Mutex::new(VecDeque::new()));
         let (tx, rx) = mpsc::sync_channel::<TelemetryCmd>(CHANNEL_CAPACITY);
@@ -50,7 +63,7 @@ impl NativeTelemetry {
         let cfg = WorkerConfig {
             data_dir,
             writable,
-            initial_enabled,
+            initial_mode,
             app_version,
             channel: channel.clone(),
             environment: environment.clone(),
@@ -58,11 +71,11 @@ impl NativeTelemetry {
         };
 
         let preview_clone = preview_ring.clone();
-        let enabled_clone = enabled.clone();
+        let requested = preference.clone();
         let shutdown_clone = shutdown_latch.clone();
         if std::thread::Builder::new()
             .name("ink-telemetry".into())
-            .spawn(move || run_worker_loop_with_shutdown(cfg, rx, preview_clone, enabled_clone, Some(shutdown_clone), transport))
+            .spawn(move || run_worker_loop_with_shutdown(cfg, rx, preview_clone, requested, shutdown_clone, transport))
             .is_err()
         {
             log::warn!("telemetry worker spawn failed");
@@ -70,8 +83,9 @@ impl NativeTelemetry {
 
         Arc::new(Self {
             tx,
-            enabled,
+            preference,
             shutdown_latch,
+            shutdown_started: false.into(),
             preview_ring,
             channel,
             environment,
@@ -80,21 +94,30 @@ impl NativeTelemetry {
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Release);
-        let _ = self.tx.try_send(TelemetryCmd::SetEnabled(enabled));
+        self.preference.lock().unwrap_or_else(|e| e.into_inner()).select(enabled.into());
+        let _ = self.tx.try_send(TelemetryCmd::PreferenceChanged);
     }
 
     pub fn flush_shutdown(&self) {
-        if !self.enabled.load(Ordering::Acquire) {
+        if self.shutdown_started.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return;
         }
-        let latch = Arc::new((Mutex::new(false), Condvar::new()));
-        // 채널이 이벤트로 찼더라도 종료 플러시가 유실되지 않도록 래치를 공유 슬롯에도 남긴다.
-        *self.shutdown_latch.lock().unwrap_or_else(|e| e.into_inner()) = Some(latch.clone());
-        let _ = self.tx.try_send(TelemetryCmd::FlushAndStop(latch.clone()));
-        let (lock, cv) = &*latch;
-        let g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = cv.wait_timeout_while(g, Duration::from_millis(SHUTDOWN_WAIT_MS), |done| !*done);
+        let started = Instant::now();
+        request_shutdown_with_budget(
+            || started.elapsed(),
+            |done| {
+                let mut slot = self.shutdown_latch.lock().unwrap_or_else(|e| e.into_inner());
+                match self.tx.try_send(TelemetryCmd::FlushAndStop(done.clone())) {
+                    Ok(()) => true,
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        *slot = Some(done);
+                        true
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => false,
+                }
+            },
+            |completion, remaining| { let _ = completion.recv_timeout(remaining); },
+        );
     }
 
     pub fn preview_snapshot(&self) -> TelemetryPreviewSnapshot {
@@ -104,7 +127,7 @@ impl NativeTelemetry {
             .map(|ring| ring.iter().rev().cloned().collect())
             .unwrap_or_default();
         TelemetryPreviewSnapshot {
-            enabled: self.enabled.load(Ordering::Acquire),
+            enabled: self.preference.lock().unwrap_or_else(|e| e.into_inner()).mode == TelemetryMode::Enabled,
             channel: self.channel.clone(),
             environment: self.environment.clone(),
             endpoint: self.endpoint.clone(),
@@ -115,10 +138,11 @@ impl NativeTelemetry {
 
 impl TelemetrySink for NativeTelemetry {
     fn record(&self, event: TelemetryEvent) {
-        if !self.enabled.load(Ordering::Acquire) {
+        let preference = *self.preference.lock().unwrap_or_else(|e| e.into_inner());
+        if preference.mode != TelemetryMode::Enabled {
             return;
         }
-        let _ = self.tx.try_send(TelemetryCmd::Event(event));
+        let _ = self.tx.try_send(TelemetryCmd::Event(event, preference.opt_outs));
     }
 }
 

@@ -37,10 +37,21 @@ impl RuntimeSettingsSnapshot {
             theme: s.str("general.theme").to_string(),
         }
     }
+
+    /// 서비스 잠금 안에서 수집 동의를 반영해 이전 명령이 새 선택을 덮지 않게 한다.
+    pub(crate) fn after_edit<R: Runtime>(&self, app: &AppHandle<R>, svc: &ink_app::InkService, ok: bool, explicit_telemetry: bool) -> Self {
+        let after = Self::capture(svc);
+        if ok && (explicit_telemetry || self.telemetry_enabled != after.telemetry_enabled) {
+            if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
+                t.set_enabled(after.telemetry_enabled);
+            }
+        }
+        after
+    }
 }
 
 /// 설정 변경(`update_setting`, `undo`, `reset_all`, `apply_import`) 전후 스냅샷을 비교해
-/// OS 자동실행·타이머 캡처 제외·테마 캐시·자동 업데이트·텔레메트리 부수효과 5종을 일원화한다.
+/// OS 자동 실행·타이머 캡처 제외·테마 캐시·자동 업데이트를 반영한다.
 /// 반환값이 `true`이면 `sync_autostart`가 실행되어 `autostart_notice`가 갱신됐을 수 있다.
 pub(crate) fn sync_runtime_toggles<R: Runtime>(
     app: &AppHandle<R>,
@@ -66,11 +77,6 @@ pub(crate) fn sync_runtime_toggles<R: Runtime>(
     if before.update_auto != after.update_auto {
         update::set_auto_enabled(app, after.update_auto);
     }
-    if before.telemetry_enabled != after.telemetry_enabled {
-        if let Some(t) = app.try_state::<Arc<telemetry::NativeTelemetry>>() {
-            t.set_enabled(after.telemetry_enabled);
-        }
-    }
     autostart_synced
 }
 
@@ -95,7 +101,7 @@ pub fn update_setting<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: 
         let mut s = ink.lock();
         let before = RuntimeSettingsSnapshot::capture(&s);
         let r = s.update_setting(&path, &value);
-        let after = RuntimeSettingsSnapshot::capture(&s);
+        let after = before.after_edit(&app, &s, r.ok, path == "telemetry.enabled");
         (before, r, after)
     };
     if r.ok && sync_runtime_toggles(&app, &before, &after, path == "general.autostart") {
@@ -125,7 +131,7 @@ pub fn undo<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> UpdateResult 
         let mut s = ink.lock();
         let before = RuntimeSettingsSnapshot::capture(&s);
         let r = s.undo();
-        let after = RuntimeSettingsSnapshot::capture(&s);
+        let after = before.after_edit(&app, &s, r.ok, false);
         (before, r, after)
     };
     if r.ok && sync_runtime_toggles(&app, &before, &after, false) {
@@ -188,7 +194,7 @@ pub fn reset_all<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>) -> InkState
         let mut s = ink.lock();
         let before = RuntimeSettingsSnapshot::capture(&s);
         let state = s.reset_all();
-        let after = RuntimeSettingsSnapshot::capture(&s);
+        let after = before.after_edit(&app, &s, true, false);
         (before, state, after)
     };
     if sync_runtime_toggles(&app, &before, &after, false) {
@@ -350,7 +356,7 @@ pub fn apply_import<R: Runtime>(app: AppHandle<R>, ink: State<'_, Ink>, path: St
                 let mut s = ink.lock();
                 let before = RuntimeSettingsSnapshot::capture(&s);
                 let r = s.apply_import(&file);
-                let after = RuntimeSettingsSnapshot::capture(&s);
+                let after = before.after_edit(&app, &s, r.ok, false);
                 (before, r, after)
             };
             if r.ok && sync_runtime_toggles(&app, &before, &after, false) {

@@ -32,6 +32,7 @@ struct WizardRuntimeInner {
     seen_committed: bool,
     ended: bool,
     replay_nonce: u64,
+    requested_step: u8,
 }
 
 fn try_claim_wizard_build(st: &mut WizardRuntimeInner, step: u8, replay: bool) -> bool {
@@ -54,23 +55,31 @@ fn finish_claim_wizard_build(st: &mut WizardRuntimeInner) -> Option<(u8, bool)> 
 #[derive(Default)]
 pub(crate) struct WizardRuntimeState(Mutex<WizardRuntimeInner>);
 
+#[derive(Clone, serde::Serialize)]
+struct WizardView {
+    step: u8,
+    replay: bool,
+    generation: u64,
+    nonce: u64,
+}
+
 impl WizardRuntimeState {
+    fn snapshot(&self) -> WizardView {
+        let st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        WizardView { step: st.requested_step, replay: st.replay, generation: st.session_gen, nonce: st.replay_nonce }
+    }
+
     pub(crate) fn is_replay(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).replay
     }
 
-    fn reopen(&self, requested_replay: bool, begin_official: impl FnOnce() -> bool) -> (u64, bool) {
-        if !requested_replay && self.is_replay() && begin_official() {
-            self.upgrade_to_official();
-        }
+    fn reopen(&self, step: u8, requested_replay: bool, begin_official: impl FnOnce() -> bool) {
+        // 열기 요청은 메인 스레드에서 직렬 처리한다. 서비스 호출 동안 창 상태 잠금을 풀어 둔다.
+        let promote = !requested_replay && self.is_replay() && begin_official();
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.requested_step = step;
         guard.replay_nonce = guard.replay_nonce.wrapping_add(1).max(1);
-        (guard.replay_nonce, guard.replay)
-    }
-
-    fn upgrade_to_official(&self) {
-        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.replay {
+        if promote {
             guard.replay = false;
             guard.session_gen = guard.session_gen.wrapping_add(1).max(1);
             guard.opened_at = Some(Instant::now());
@@ -80,10 +89,12 @@ impl WizardRuntimeState {
         }
     }
 
-    pub(crate) fn start_session(&self, replay: bool) -> u64 {
+    pub(crate) fn start_session(&self, step: u8, replay: bool) -> u64 {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.session_gen = guard.session_gen.wrapping_add(1).max(1);
         guard.opened_at = Some(Instant::now());
+        guard.requested_step = step;
+        guard.replay_nonce = 0;
         guard.replay = replay;
         #[cfg(any(windows, test))]
         {
@@ -735,11 +746,18 @@ struct WizardBuildSpec {
 
 fn notify_wizard_open<R: Runtime>(app: &AppHandle<R>, step: u8, requested_replay: bool) {
     let rt = app.state::<WizardRuntimeState>();
-    let (nonce, replay) = rt.reopen(requested_replay, || {
+    rt.reopen(step, requested_replay, || {
         let attempt = app.state::<Ink>().lock().record_wizard_attempt();
         matches!(attempt, ink_app::WizardAttemptResult::Proceed(_))
     });
-    let _ = app.emit_to(WIZARD, EVT_WIZARD_REPLAY, serde_json::json!({ "step": step, "replay": replay, "nonce": nonce }));
+    send_wizard_view(app);
+}
+
+pub(crate) fn send_wizard_view<R: Runtime>(app: &AppHandle<R>) {
+    let view = app.state::<WizardRuntimeState>().snapshot();
+    if let Err(e) = app.emit_to(WIZARD, EVT_WIZARD_REPLAY, view) {
+        log::warn!("wizard view sync failed: {e}");
+    }
 }
 
 fn prepare_wizard_build_on_main<R: Runtime>(
@@ -783,7 +801,7 @@ fn prepare_wizard_build_on_main<R: Runtime>(
     }
 
     // WebView가 빌드 종료 콜백보다 먼저 IPC를 보내도 렌더링 확인을 잃지 않는다.
-    rt.start_session(replay);
+    rt.start_session(step, replay);
     update::set_onboarding_open(app, true);
     let size = wizard_window_size(app);
     let title = tr(app, "plugin.window.wizard");
@@ -864,6 +882,10 @@ fn dispatch_wizard_build<R: Runtime>(app: &AppHandle<R>, spec: WizardBuildSpec, 
             }
         },
     );
+}
+
+fn wizard_error_body_key(windows: bool, runtime_unavailable: bool) -> &'static str {
+    if windows && runtime_unavailable { "plugin.wizard.webviewErrorBody" } else { "plugin.wizard.openErrorBody" }
 }
 
 fn finish_wizard_build_on_main<R: Runtime>(
@@ -978,7 +1000,8 @@ fn finish_wizard_build_on_main<R: Runtime>(
             abandon_wizard_build(app);
             log::error!("wizard window: {e}");
             let title = tr(app, "plugin.wizard.webviewErrorTitle");
-            let body = tr(app, "plugin.wizard.webviewErrorBody");
+            let windows = cfg!(windows);
+            let body = tr(app, wizard_error_body_key(windows, windows && tauri::webview_version().is_err()));
             #[cfg(windows)]
             {
                 ink_platform_windows::wizard::show_native_error_dialog(&title, &body);
@@ -1437,10 +1460,29 @@ mod tests {
     }
 
     #[test]
+    fn 리스너_등록_전_승격도_조회하면_최신_단계와_세대가_복구된다() {
+        let rt = WizardRuntimeState::default();
+        let old = rt.start_session(1, true);
+        rt.reopen(4, false, || true);
+        let view = rt.snapshot();
+        assert!(!view.replay);
+        assert_eq!(view.step, 4);
+        assert_ne!(view.generation, old);
+        assert_eq!(view.nonce, 1);
+    }
+
+    #[test]
+    fn 웹뷰_원인을_확인한_윈도우에만_런타임_복구를_안내한다() {
+        assert_eq!(wizard_error_body_key(false, true), "plugin.wizard.openErrorBody");
+        assert_eq!(wizard_error_body_key(true, false), "plugin.wizard.openErrorBody");
+        assert_eq!(wizard_error_body_key(true, true), "plugin.wizard.webviewErrorBody");
+    }
+
+    #[test]
     fn 열린_정식_세션은_다시_보기_요청으로_바뀌지_않는다() {
         let rt = WizardRuntimeState::default();
-        let gen = rt.start_session(false);
-        assert!(!rt.reopen(true, || panic!("정식 세션은 횟수를 다시 쓰지 않는다")).1);
+        let gen = rt.start_session(0, false);
+        rt.reopen(0, true, || panic!("정식 세션은 횟수를 다시 쓰지 않는다"));
         assert!(!rt.is_replay());
         assert_eq!(rt.mark_rendered().map(|(session, _)| session), Some(gen));
     }
@@ -1448,10 +1490,12 @@ mod tests {
     #[test]
     fn 열린_다시_보기를_정식으로_올리면_새_세션만_화면_확인을_기록한다() {
         let rt = WizardRuntimeState::default();
-        let previous = rt.start_session(true);
+        let previous = rt.start_session(0, true);
         assert_eq!(rt.mark_rendered(), None);
-        assert!(rt.reopen(false, || false).1);
-        assert!(!rt.reopen(false, || true).1);
+        rt.reopen(0, false, || false);
+        assert!(rt.is_replay());
+        rt.reopen(0, false, || true);
+        assert!(!rt.is_replay());
         let (gen, _) = rt.mark_rendered().unwrap();
         assert_ne!(gen, previous);
         assert_eq!(rt.mark_seen_if_gen(previous), None);
@@ -1462,7 +1506,7 @@ mod tests {
     #[test]
     fn 다시_앞으로_부르면_마지막_최상위_표시만_해제한다() {
         let rt = WizardRuntimeState::default();
-        rt.start_session(false);
+        rt.start_session(0, false);
         let previous = rt.mark_topmost();
         let current = rt.mark_topmost();
         assert!(!rt.take_topmost_if_gen(previous));

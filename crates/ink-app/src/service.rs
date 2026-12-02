@@ -892,9 +892,13 @@ impl InkService {
                 log::warn!("wizard attempt save failed: {e:?}");
             }
         }
-        self.wizard_session_active = true;
+        self.wizard_session_active = false;
         self.emit_state();
         WizardAttemptResult::Proceed(next)
+    }
+
+    pub fn wizard_rendered(&mut self) {
+        self.wizard_session_active = true;
     }
 
     /// Visual `seen` ACK 수신 시점에 호출: `pending -> shown`, `done=true`, `resumeOnceStep=-1` 확정.
