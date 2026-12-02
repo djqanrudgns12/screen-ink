@@ -966,6 +966,13 @@ impl InkService {
         }
     }
 
+    /// 처리한 왼쪽 누름에 배정한 번호. 이동·해제는 같은 번호로 이어진다.
+    pub fn capture_input_ack(&mut self, input: CaptureInput) -> Option<u64> {
+        let previous = self.cap.gesture_seq;
+        self.capture_input(input);
+        (self.cap.gesture_seq > previous).then_some(self.cap.gesture_seq)
+    }
+
     /// 오버레이 입력 한 건.
     pub fn capture_input(&mut self, input: CaptureInput) {
         if let CaptureInput::MagnifierReady { session, monitor_id, ready } = input {
@@ -1090,12 +1097,18 @@ impl InkService {
                 | CaptureInput::AnnotHistorySync { .. } => {}
             }
         }
+        match &input {
+            CaptureInput::MoveBatch { gesture_id, .. }
+            | CaptureInput::GestureUp { gesture_id, .. }
+            | CaptureInput::CancelGesture { gesture_id }
+            | CaptureInput::Alt { gesture_id, .. }
+            | CaptureInput::Shift { gesture_id, .. }
+                if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) => return,
+            _ => {}
+        }
         match input {
-            CaptureInput::MoveBatch { session, gesture_id, samples } => {
+            CaptureInput::MoveBatch { session, samples, .. } => {
                 if session.is_some_and(|s| Some(s) != self.session()) || samples.is_empty() {
-                    return;
-                }
-                if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) {
                     return;
                 }
                 let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
@@ -1104,7 +1117,6 @@ impl InkService {
                 let window = sel.highlighted_window();
                 let t = Instant::now();
                 let mut effect = Effect::None;
-                let n = samples.len();
                 {
                     let mut ctx = ctx!(self, &snap);
                     if sel.is_settled_hover() || sel.is_idle_confirmed() {
@@ -1144,7 +1156,6 @@ impl InkService {
                         self.cap.pending_gesture_ctx = Some(self.make_gesture_ctx(gs));
                     }
                 }
-                let _ = n;
                 self.cap.selector = Some(sel);
                 self.snapshot = Some(snap);
                 if self.record_picking() && self.record_effect(&effect, before, window) {
@@ -1153,10 +1164,7 @@ impl InkService {
                 self.apply(effect);
                 return;
             }
-            CaptureInput::GestureUp { x, y, button, alt, shift, seq, gesture_id, tail_moves } => {
-                if gesture_id.is_some_and(|gid| gid > 0 && gid < self.cap.gesture_seq) {
-                    return;
-                }
+            CaptureInput::GestureUp { x, y, button, alt, shift, seq, tail_moves, .. } => {
                 if let Some(s) = seq {
                     self.cap.last_input_seq = self.cap.last_input_seq.max(s);
                 }
@@ -1188,10 +1196,7 @@ impl InkService {
                 self.apply(effect);
                 return;
             }
-            CaptureInput::CancelGesture { gesture_id } => {
-                if gesture_id.is_some_and(|gid| gid < self.cap.gesture_seq) {
-                    return;
-                }
+            CaptureInput::CancelGesture { .. } => {
                 let (Some(_), Some(mut sel), Some(snap)) = (self.session(), self.cap.selector.take(), self.snapshot.take()) else { return };
                 let effect = {
                     let mut ctx = ctx!(self, &snap);

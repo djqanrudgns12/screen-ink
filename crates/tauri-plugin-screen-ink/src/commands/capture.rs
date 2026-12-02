@@ -15,6 +15,12 @@ pub fn capture_channel(channels: State<'_, overlay::CaptureChannels>, monitor_id
     channels.register(monitor_id, on_event);
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureInputAck {
+    gesture_id: u64,
+}
+
 /// 오버레이 입력 한 건(포인터·휠·키). 판단은 서비스의 고르기 상태 기계가 한다.
 /// WebView2 `WebMessageReceived` 콜백 스택 안에서 `SetWindowPos`·모달 루프 재진입이 일어나지 않도록
 /// 다음 메인 루프 턴(`on_main_thread`)으로 분리한다.
@@ -23,7 +29,7 @@ pub async fn capture_input<R: Runtime>(
     app: AppHandle<R>,
     window: tauri::WebviewWindow<R>,
     input: ink_app::CaptureInput,
-) -> Result<(), String> {
+) -> Result<Option<CaptureInputAck>, String> {
     // 창 밖 포인터 점이 들어오면 실제 OS 커서로 교정한다(macOS·Windows 크로스 모니터 배율·지연 놓기 스냅백 방지).
     let mon_id = overlay::monitor_of(window.label());
     on_main_thread(&app, move |h| {
@@ -57,7 +63,7 @@ pub async fn capture_input<R: Runtime>(
             }
             None => input,
         };
-        service.capture_input(input);
+        service.capture_input_ack(input).map(|gesture_id| CaptureInputAck { gesture_id })
     })
     .await
 }

@@ -486,7 +486,7 @@ export function createSyncMetricsCollector() {
 /**
  * 캡처 제스처 상태·낙관적 로컬 드래그·순서 보존 배치·(session, gestureId, seq) 조정을 관리한다.
  * @param {{
- *   sendInput: (input: any) => Promise<void> | void,
+ *   sendInput: (input: any) => Promise<{gestureId: number} | null | void> | void,
  *   nowMs?: () => number,
  * }} opts
  */
@@ -527,6 +527,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
 
   /** @type {{
    *   gestureId: number,
+   *   acknowledgedId?: number,
    *   downSeq: number,
    *   released: boolean,
    *   upSeq: number,
@@ -553,11 +554,36 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
   /** @type {any | null} */
   let serverView = null;
 
-  /** @param {any} input */
-  function enqueueRpc(input) {
-    const p = ipcChain.then(() => sendInput(input));
-    ipcChain = p.catch(() => {});
-    return p;
+  /** @param {any} input @param {typeof active} [gesture] */
+  function enqueueRpc(input, gesture = null) {
+    const sess = session;
+    const proposed = gesture?.gestureId;
+    ipcChain = ipcChain.then(async () => {
+      if (session !== sess) return;
+      const result = sendInput(gesture ? { ...input, gestureId: gesture.acknowledgedId ?? proposed } : input);
+      if (input.type !== 'gestureDown' || !gesture || !result) {
+        await result;
+        return;
+      }
+      // 같은 창에서 바로 놓거나 다시 눌러도 후속 입력은 이 누름의 응답 번호를 사용한다.
+      const acknowledged = Promise.resolve(result).then((ack) => {
+        if (!ack || session !== sess || !Number.isSafeInteger(ack.gestureId) || ack.gestureId <= 0) return;
+        gesture.acknowledgedId = ack.gestureId;
+        gesture.gestureId = ack.gestureId;
+        gestureSeq = Math.max(gestureSeq, ack.gestureId);
+        if (gesture.localView) gesture.localView.gestureId = ack.gestureId;
+      });
+      let timeout;
+      try {
+        await Promise.race([
+          acknowledged,
+          new Promise((resolve) => { timeout = setTimeout(resolve, 250); }),
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }).catch(() => {});
+    return ipcChain;
   }
 
   function flushPendingBatchIfReady() {
@@ -566,17 +592,17 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
     inFlight = true;
     metrics.incBatch();
     // 비제스처 호버 이동에서는 gestureId를 비워 타 모니터 제스처 후 순번 역전 드롭을 방지한다.
-    const gid = active && !active.released ? active.gestureId : undefined;
+    const gesture = active && !active.released ? active : null;
     const sess = session;
     const payload = {
       type: 'moveBatch',
       session: sess,
-      ...(gid !== undefined ? { gestureId: gid } : {}),
       samples: batch.map((s) => ({ x: s.x, y: s.y, alt: s.alt, shift: s.shift, seq: s.seq })),
     };
-    enqueueRpc(payload).finally(() => {
+    enqueueRpc(payload, gesture).then(() => {
+      if (session !== sess) return;
       inFlight = false;
-      if (session === sess && queuedMoves.length > 0) {
+      if (queuedMoves.length > 0) {
         flushPendingBatchIfReady();
       }
     });
@@ -809,8 +835,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         alt: altDown,
         shift: shiftDown,
         seq,
-        gestureId: active ? active.gestureId : undefined,
-      });
+      }, active);
     },
 
     /**
@@ -867,7 +892,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         unackedSamples.push({ x: pt.x, y: pt.y, alt: altDown, shift: shiftDown, seq, sentAt: nowMs() });
         stepGestureSample(pt, altDown, shiftDown, active, false);
       }
-      void enqueueRpc({ type: 'alt', down: altDown, seq, gestureId: hasLive ? active?.gestureId : undefined });
+      void enqueueRpc({ type: 'alt', down: altDown, seq }, hasLive ? active : null);
     },
 
     /** @param {boolean} down */
@@ -884,7 +909,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         unackedSamples.push({ x: pt.x, y: pt.y, alt: altDown, shift: shiftDown, seq, sentAt: nowMs() });
         stepGestureSample(pt, altDown, shiftDown, active, false);
       }
-      void enqueueRpc({ type: 'shift', down: shiftDown, seq, gestureId: hasLive ? active?.gestureId : undefined });
+      void enqueueRpc({ type: 'shift', down: shiftDown, seq }, hasLive ? active : null);
     },
 
     /** @param {{ x: number, y: number }} p @param {0 | 2} button @param {boolean} [alt=altDown] @param {boolean} [shift=shiftDown] */
@@ -901,7 +926,7 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         shift: s.shift,
         seq: s.seq,
       }));
-      const gid = active && !active.released ? active.gestureId : undefined;
+      const gesture = active && !active.released ? active : null;
       if (button === 0 && active && !active.released) {
         if (active.mode === 'armed') {
           // 클릭(슬롭 이내)은 버튼 해제 즉시 제스처를 종료해 후속 이동이 좀비 드래그로 승격되지 않게 한다.
@@ -926,9 +951,8 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         alt: altDown,
         shift: shiftDown,
         seq,
-        ...(gid !== undefined ? { gestureId: gid } : {}),
         tailMoves,
-      });
+      }, gesture);
     },
 
     onPointerCancelOrLost() {
@@ -937,9 +961,9 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       unackedSamples = [];
       extrapolatingPaused = false;
       if (!active || active.released) return;
-      const gid = active.gestureId;
+      const gesture = active;
       active = null;
-      void enqueueRpc({ type: 'cancelGesture', gestureId: gid });
+      void enqueueRpc({ type: 'cancelGesture' }, gesture);
     },
 
     flush() {
