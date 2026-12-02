@@ -2134,7 +2134,6 @@ impl InkService {
             if let Err(f) = self.save() {
                 log::warn!("internal setting save failed ({path}): {}", f.reason);
             }
-            self.emit_state();
         }
     }
 

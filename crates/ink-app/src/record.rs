@@ -558,6 +558,7 @@ impl RecordState {
     pub(crate) fn set_tick_waker(&mut self, wake: mpsc::SyncSender<()>) {
         *self.tick_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
         self.async_mode = true;
+        self.ensure_worker();
     }
 
     pub(crate) fn share_tick_wake(&self) -> Arc<Mutex<Option<mpsc::SyncSender<()>>>> {
@@ -629,6 +630,9 @@ impl InkService {
     /// 녹화 비동기 워커 모드를 켜고 끈다(실제 앱은 `set_tick_waker`에서 자동 활성, 시험은 직접 전환).
     pub fn set_record_async(&mut self, on: bool) {
         self.rec.async_mode = on;
+        if on {
+            self.rec.ensure_worker();
+        }
     }
 
     /// 진행 중인 녹화 워커 작업이 있는지(시험 폴링용).
@@ -1032,18 +1036,21 @@ impl InkService {
         );
         // 계측 줄: 종류·크기만(창 제목·파일 이름 없음, R-LOG-1)
         log::info!("recording started: {} {w}x{h} {fps}fps", target.kind_name());
+        let first_hint = !self.settings.bool("record.firstHintDone");
+        if first_hint {
+            // 사용자 실행 취소 기록(history)을 건드리지 않고 내부 플래그만 저장한 뒤 state 1회로 묶어 알린다(B-02).
+            self.set_internal_bool_setting("record.firstHintDone", true);
+        }
         self.emit_state();
         if let Some(update) = window_rect {
             self.on_tracked_window_rect(update);
         }
 
-        if !self.settings.bool("record.firstHintDone") {
+        if first_hint {
             let mut ev = self.record_island(0);
             ev.text = self.t("island.record.firstHint");
             self.island(ev);
             self.rec.quiet_until = now + FIRST_HINT_MS;
-            // 사용자 실행 취소 기록(history)을 건드리지 않고 내부 플래그만 저장한다(B-02).
-            self.set_internal_bool_setting("record.firstHintDone", true);
         } else {
             self.island(self.record_island(0));
         }
