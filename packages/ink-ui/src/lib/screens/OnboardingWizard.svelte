@@ -69,7 +69,6 @@
   let stepInitialized = $state(false);
   let externalStepSynced = $state(/** @type {number | null} */ (null));
   let lastReplayNonce = $state(0);
-  let renderedAckSent = false;
 
   // 사진 스테이지 탭(카드 2·3·4)
   let capTab = $state(/** @type {'capture' | 'record'} */ ('capture'));
@@ -82,6 +81,7 @@
     /** @type {{ undoSteps: number, failedCount: number, previous: Array<{ id: string, combo: string }> } | null} */ (null),
   );
   let recordingId = $state(/** @type {string | null} */ (null));
+  let savingById = $state(/** @type {Record<string, boolean>} */ ({}));
   let shakingId = $state(/** @type {string | null} */ (null));
   let feedbackById = $state(/** @type {Record<string, { error: string, suggestions: string[] }>} */ ({}));
   let howtoOpen = $state(false);
@@ -170,26 +170,20 @@
   });
 
   $effect(() => {
-    let alive = true;
-    /** @type {number | ReturnType<typeof setTimeout> | null} */
-    let rafHandle = null;
-    let rafIsTimeout = false;
-
-    const scheduleRenderedAck = () => {
-      if (replay || renderedAckSent) return;
-      renderedAckSent = true;
-      const fire = () => {
-        if (!alive) return;
-        void client.run('wizard.rendered');
-      };
-      if (typeof requestAnimationFrame === 'function') {
-        rafIsTimeout = false;
-        rafHandle = requestAnimationFrame(fire);
-      } else {
-        rafIsTimeout = true;
-        rafHandle = setTimeout(fire, 0);
-      }
+    if (!stepInitialized || replay) return;
+    const acknowledge = () => {
+      void client.run('wizard.rendered').catch((error) => console.warn('wizard.rendered', error));
     };
+    if (typeof requestAnimationFrame === 'function') {
+      const frame = requestAnimationFrame(acknowledge);
+      return () => cancelAnimationFrame(frame);
+    }
+    const timer = setTimeout(acknowledge, 0);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    let alive = true;
 
     const applyState = (s) => {
       if (!alive || !s) return;
@@ -204,7 +198,6 @@
         if (!replay && wizardTelemetryThrottle.shouldTrack(`wizard:${initStepId}`)) {
           trackUi(client, 'onboarding_step', { step: initStepId });
         }
-        scheduleRenderedAck();
       }
     };
 
@@ -234,13 +227,6 @@
     });
     return () => {
       alive = false;
-      if (rafHandle != null) {
-        if (!rafIsTimeout && typeof cancelAnimationFrame === 'function') {
-          cancelAnimationFrame(/** @type {number} */ (rafHandle));
-        } else {
-          clearTimeout(rafHandle);
-        }
-      }
       off?.();
     };
   });
@@ -408,7 +394,7 @@
   }
 
   function toggleRecordSlot(slotId) {
-    if (readonly) return;
+    if (readonly || savingById[slotId]) return;
     if (recordingId === slotId) {
       cancelRecording();
       return;
@@ -428,24 +414,25 @@
   }
 
   async function commitCombo(slotId, combo) {
-    if (combo) {
-      await client.previewShortcut(slotId, combo);
-    }
-    const res = await client.setShortcut(slotId, combo);
-    if (res?.ok) {
-      cancelRecording();
-      const next = { ...feedbackById };
-      delete next[slotId];
-      feedbackById = next;
-    } else {
-      feedbackById = {
-        ...feedbackById,
-        [slotId]: {
+    if (readonly || savingById[slotId]) return;
+    savingById[slotId] = true;
+    try {
+      const res = await client.setShortcut(slotId, combo);
+      if (res?.ok) {
+        delete feedbackById[slotId];
+      } else {
+        feedbackById[slotId] = {
           error: res?.reason || t('shortcuts.error.cannotRegister'),
           suggestions: res?.suggestions || [],
-        },
-      };
+        };
+        triggerShake(slotId);
+      }
+    } catch {
+      feedbackById[slotId] = { error: t('error.store.saveFailed'), suggestions: [] };
       triggerShake(slotId);
+    } finally {
+      delete savingById[slotId];
+      if (recordingId === slotId) cancelRecording();
     }
   }
 
@@ -1149,7 +1136,7 @@
                       <button
                         type="button"
                         class="wiz-slot-btn ink-focus"
-                        disabled={readonly}
+                        disabled={readonly || savingById[slotId]}
                         onclick={() => toggleRecordSlot(slotId)}
                       >
                         <span class="wiz-slot-label">{slotLabel(row, t)}</span>
@@ -1171,6 +1158,7 @@
                                 <button
                                   type="button"
                                   class="wiz-suggest-btn ink-focus"
+                                  disabled={readonly || savingById[slotId]}
                                   aria-label={formatComboReadable(sug, platform)}
                                   onclick={() => void commitCombo(slotId, sug)}
                                 >

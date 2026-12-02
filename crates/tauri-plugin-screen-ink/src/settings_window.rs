@@ -1,7 +1,7 @@
 use crate::{
     app_window, chrome, surfaces, tr, update, Ink, EVT_WIZARD_REPLAY, SETTINGS, WIZARD,
 };
-use ink_app::WindowLayoutSave;
+use ink_app::{service::WizardOpenRequest, WindowLayoutSave};
 #[cfg(windows)]
 use ink_app::{IslandEvent, IslandKind};
 use ink_domain::geometry::{MonitorLayout, PhysPoint, PhysRect};
@@ -24,6 +24,9 @@ struct WizardRuntimeInner {
     session_gen: u64,
     opened_at: Option<Instant>,
     replay: bool,
+    #[cfg(any(windows, test))]
+    topmost_ticket: u64,
+    #[cfg(any(windows, test))]
     topmost_active: bool,
     rendered_received: bool,
     seen_committed: bool,
@@ -56,13 +59,25 @@ impl WizardRuntimeState {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).replay
     }
 
-    pub(crate) fn next_replay_nonce(&self, replay: bool) -> u64 {
-        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if replay {
-            guard.replay = true;
+    fn reopen(&self, requested_replay: bool, begin_official: impl FnOnce() -> bool) -> (u64, bool) {
+        if !requested_replay && self.is_replay() && begin_official() {
+            self.upgrade_to_official();
         }
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.replay_nonce = guard.replay_nonce.wrapping_add(1).max(1);
-        guard.replay_nonce
+        (guard.replay_nonce, guard.replay)
+    }
+
+    fn upgrade_to_official(&self) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.replay {
+            guard.replay = false;
+            guard.session_gen = guard.session_gen.wrapping_add(1).max(1);
+            guard.opened_at = Some(Instant::now());
+            guard.rendered_received = false;
+            guard.seen_committed = false;
+            guard.ended = false;
+        }
     }
 
     pub(crate) fn start_session(&self, replay: bool) -> u64 {
@@ -70,7 +85,10 @@ impl WizardRuntimeState {
         guard.session_gen = guard.session_gen.wrapping_add(1).max(1);
         guard.opened_at = Some(Instant::now());
         guard.replay = replay;
-        guard.topmost_active = false;
+        #[cfg(any(windows, test))]
+        {
+            guard.topmost_active = false;
+        }
         guard.rendered_received = false;
         guard.seen_committed = false;
         guard.ended = false;
@@ -144,12 +162,12 @@ impl WizardRuntimeState {
         Some(elapsed)
     }
 
-    #[cfg(windows)]
-    pub(crate) fn set_topmost_if_gen(&self, expected_gen: u64, active: bool) {
+    #[cfg(any(windows, test))]
+    fn mark_topmost(&self) -> u64 {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.session_gen == expected_gen {
-            guard.topmost_active = active;
-        }
+        guard.topmost_ticket = guard.topmost_ticket.wrapping_add(1);
+        guard.topmost_active = true;
+        guard.topmost_ticket
     }
 
     #[cfg(windows)]
@@ -163,10 +181,10 @@ impl WizardRuntimeState {
         }
     }
 
-    #[cfg(windows)]
-    pub(crate) fn take_topmost_if_gen(&self, expected_gen: u64) -> bool {
+    #[cfg(any(windows, test))]
+    fn take_topmost_if_gen(&self, ticket: u64) -> bool {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.session_gen == expected_gen && guard.topmost_active {
+        if guard.topmost_ticket == ticket && guard.topmost_active {
             guard.topmost_active = false;
             true
         } else {
@@ -576,14 +594,11 @@ pub fn handle_second_instance<R: Runtime>(app: &AppHandle<R>, argv: &[String]) {
     let h = app.clone();
     if app
         .run_on_main_thread(move || {
-            if let Some(w) = h.get_webview_window(WIZARD) {
-                let dark = chrome::is_dark_for_app(&h);
-                focus_existing_wizard_on_main(&h, &w, dark);
-                return;
-            }
             let wizard_step = h.state::<Ink>().lock().should_route_second_instance_to_wizard();
             if let Some(step) = wizard_step {
-                open_wizard_on_main(&h, step, false);
+                open_wizard_on_main(&h, step, WizardOrigin::User);
+            } else if let Some(w) = h.get_webview_window(WIZARD) {
+                bring_wizard_front(&h, &w, chrome::is_dark_for_app(&h));
             } else {
                 open_settings_on_main(&h, false);
             }
@@ -610,7 +625,7 @@ fn wizard_window_size<R: Runtime>(app: &AppHandle<R>) -> (f64, f64, f64, f64) {
     }
 }
 
-fn focus_existing_wizard_on_main<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>, dark: bool) {
+fn bring_wizard_front<R: Runtime>(app: &AppHandle<R>, w: &tauri::WebviewWindow<R>, dark: bool) {
     #[cfg(target_os = "macos")]
     {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -625,14 +640,26 @@ fn focus_existing_wizard_on_main<R: Runtime>(app: &AppHandle<R>, w: &tauri::Webv
     }
     #[cfg(windows)]
     {
-        let _ = app;
         chrome::apply_wizard_chrome(w, dark);
         let _ = w.unminimize();
         let _ = w.show();
+        let _ = w.set_focus();
         if let Ok(hwnd) = w.hwnd() {
-            let _ = ink_platform_windows::wizard::promote_wizard_foreground(hwnd.0 as isize);
-        } else {
-            let _ = w.set_focus();
+            if !ink_platform_windows::wizard::promote_wizard_foreground(hwnd.0 as isize) {
+                let ticket = app.state::<WizardRuntimeState>().mark_topmost();
+                let h = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let main = h.clone();
+                    let _ = h.run_on_main_thread(move || {
+                        if main.state::<WizardRuntimeState>().take_topmost_if_gen(ticket) {
+                            if let Some(hwnd) = main.get_webview_window(WIZARD).and_then(|w| w.hwnd().ok()) {
+                                ink_platform_windows::wizard::demote_wizard_topmost(hwnd.0 as isize);
+                            }
+                        }
+                    });
+                });
+            }
         }
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -685,10 +712,16 @@ fn build_wizard_webview<R: Runtime>(
     builder.build()
 }
 
-/// 런타임에서 시작 마법사 창(`ink-wizard`)을 열거나 포커스한다(메인 스레드 직렬화 + 백그라운드 WebView 빌드).
-pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, start_step: u8, replay: bool) {
-    let app_main = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || open_wizard_on_main(&app_main, start_step, replay)) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WizardOrigin {
+    Startup,
+    User,
+    Deferred,
+}
+
+pub(crate) fn open_wizard_window<R: Runtime>(app: &AppHandle<R>, step: u8, origin: WizardOrigin) {
+    let h = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || open_wizard_on_main(&h, step, origin)) {
         log::error!("wizard window main-thread dispatch failed: {e}");
     }
 }
@@ -700,42 +733,35 @@ struct WizardBuildSpec {
     title: String,
 }
 
-/// 초기 `finish_setup`(이벤트 루프 시작 전 메인 스레드)에서 보조 창보다 먼저 동기 생성할 때 사용한다.
-pub(crate) fn open_wizard_startup_sync<R: Runtime>(app: &AppHandle<R>, start_step: u8) {
-    let Some(spec) = prepare_wizard_build_on_main(app, start_step, false) else {
-        return;
-    };
-    let built = build_wizard_webview(app, &spec.title, spec.size, spec.step, false, spec.dark);
-    finish_wizard_build_on_main(app, built, false, spec.dark);
+fn notify_wizard_open<R: Runtime>(app: &AppHandle<R>, step: u8, requested_replay: bool) {
+    let rt = app.state::<WizardRuntimeState>();
+    let (nonce, replay) = rt.reopen(requested_replay, || {
+        let attempt = app.state::<Ink>().lock().record_wizard_attempt();
+        matches!(attempt, ink_app::WizardAttemptResult::Proceed(_))
+    });
+    let _ = app.emit_to(WIZARD, EVT_WIZARD_REPLAY, serde_json::json!({ "step": step, "replay": replay, "nonce": nonce }));
 }
 
 fn prepare_wizard_build_on_main<R: Runtime>(
     app: &AppHandle<R>,
-    start_step: u8,
+    step: u8,
     replay: bool,
 ) -> Option<WizardBuildSpec> {
     crate::windows::hide_popover(app);
-    let step = start_step.min(5);
-    let dark = chrome::is_dark_for_app(app);
-    if let Some(w) = app.get_webview_window(WIZARD) {
-        update::set_onboarding_open(app, true);
-        let nonce = app
-            .try_state::<WizardRuntimeState>()
-            .map_or(1, |s| s.next_replay_nonce(replay));
-        let _ = app.emit_to(
-            WIZARD,
-            EVT_WIZARD_REPLAY,
-            serde_json::json!({ "step": step, "replay": replay, "nonce": nonce }),
-        );
-        focus_existing_wizard_on_main(app, &w, dark);
-        return None;
-    }
-
-    if let Some(rt) = app.try_state::<WizardRuntimeState>() {
+    let rt = app.state::<WizardRuntimeState>();
+    {
         let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
         if !try_claim_wizard_build(&mut guard, step, replay) {
             return None;
         }
+    }
+    let dark = chrome::is_dark_for_app(app);
+    if let Some(w) = app.get_webview_window(WIZARD) {
+        finish_claim_wizard_build(&mut rt.0.lock().unwrap_or_else(|e| e.into_inner()));
+        update::set_onboarding_open(app, true);
+        notify_wizard_open(app, step, replay);
+        bring_wizard_front(app, &w, dark);
+        return None;
     }
 
     if !replay {
@@ -756,16 +782,58 @@ fn prepare_wizard_build_on_main<R: Runtime>(
         }
     }
 
+    // WebView가 빌드 종료 콜백보다 먼저 IPC를 보내도 렌더링 확인을 잃지 않는다.
+    rt.start_session(replay);
     update::set_onboarding_open(app, true);
     let size = wizard_window_size(app);
     let title = tr(app, "plugin.window.wizard");
     Some(WizardBuildSpec { step, dark, size, title })
 }
 
-fn open_wizard_on_main<R: Runtime>(app: &AppHandle<R>, start_step: u8, replay: bool) {
-    let Some(WizardBuildSpec { step, dark, size, title }) = prepare_wizard_build_on_main(app, start_step, replay) else {
-        return;
+fn open_wizard_on_main<R: Runtime>(app: &AppHandle<R>, requested_step: u8, origin: WizardOrigin) {
+    let request = app.state::<Ink>().lock().wizard_open_request(requested_step);
+    let (step, replay) = match request {
+        WizardOpenRequest::Official(step) => (step, false),
+        WizardOpenRequest::Replay(step) if origin == WizardOrigin::User => (step, true),
+        WizardOpenRequest::Replay(_) => return,
     };
+    let Some(spec) = prepare_wizard_build_on_main(app, step, replay) else { return };
+    if origin == WizardOrigin::Startup {
+        // 첫 시도는 보조 창보다 먼저 동기 생성한다. 재시도는 같은 시작 시도로 계산한다.
+        let built = build_wizard_webview(app, &spec.title, spec.size, step, replay, spec.dark);
+        match built {
+            Ok(win) => finish_wizard_build_on_main(app, Ok(win), replay, spec.dark, origin),
+            Err(e) => {
+                log::warn!("retrying wizard window after 300 ms: {e}");
+                let h = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let main = h.clone();
+                    if let Err(e) = h.run_on_main_thread(move || dispatch_wizard_build(&main, spec, replay, origin)) {
+                        abandon_wizard_build(&h);
+                        log::error!("wizard retry dispatch failed: {e}");
+                    }
+                });
+            }
+        }
+    } else {
+        dispatch_wizard_build(app, spec, replay, origin);
+    }
+}
+
+fn abandon_wizard_build<R: Runtime>(app: &AppHandle<R>) {
+    let rt = app.state::<WizardRuntimeState>();
+    finish_claim_wizard_build(&mut rt.0.lock().unwrap_or_else(|e| e.into_inner()));
+    rt.mark_ended();
+    app.state::<Ink>().lock().end_wizard_session();
+    update::set_onboarding_open(app, false);
+    if let Some(gate) = app.try_state::<crate::overlay::OverlayPrewarmGate>() {
+        gate.release(app);
+    }
+}
+
+fn dispatch_wizard_build<R: Runtime>(app: &AppHandle<R>, spec: WizardBuildSpec, replay: bool, origin: WizardOrigin) {
+    let WizardBuildSpec { step, dark, size, title } = spec;
     let app_mac = app.clone();
     let app_bg = app.clone();
     let title_mac = title.clone();
@@ -773,36 +841,26 @@ fn open_wizard_on_main<R: Runtime>(app: &AppHandle<R>, start_step: u8, replay: b
         cfg!(target_os = "macos"),
         move || {
             let built = build_wizard_webview(&app_mac, &title_mac, size, step, replay, dark);
-            finish_wizard_build_on_main(&app_mac, built, replay, dark);
+            finish_wizard_build_on_main(&app_mac, built, replay, dark, origin);
         },
         move || {
             let app_fallback = app_bg.clone();
-            if std::thread::Builder::new()
+            let thread = std::thread::Builder::new()
                 .name("shookshok-wizard-open".into())
                 .spawn(move || {
                     let built = build_wizard_webview(&app_bg, &title, size, step, replay, dark);
                     let app_done = app_bg.clone();
                     if app_bg
                         .run_on_main_thread(move || {
-                            finish_wizard_build_on_main(&app_done, built, replay, dark);
+                            finish_wizard_build_on_main(&app_done, built, replay, dark, origin);
                         })
                         .is_err()
                     {
-                        if let Some(rt) = app_bg.try_state::<WizardRuntimeState>() {
-                            let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
-                            let _ = finish_claim_wizard_build(&mut guard);
-                        }
+                        abandon_wizard_build(&app_bg);
                     }
-                })
-                .is_err()
-            {
-                if let Some(rt) = app_fallback.try_state::<WizardRuntimeState>() {
-                    let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = finish_claim_wizard_build(&mut guard);
-                }
-                if app_fallback.get_webview_window(WIZARD).is_none() {
-                    update::set_onboarding_open(&app_fallback, false);
-                }
+                });
+            if let Err(e) = thread {
+                finish_wizard_build_on_main(&app_fallback, Err(e.into()), replay, dark, origin);
             }
         },
     );
@@ -813,19 +871,16 @@ fn finish_wizard_build_on_main<R: Runtime>(
     built: tauri::Result<tauri::WebviewWindow<R>>,
     replay: bool,
     dark: bool,
+    origin: WizardOrigin,
 ) {
     let pending_open = app.try_state::<WizardRuntimeState>().and_then(|rt| {
         let mut guard = rt.0.lock().unwrap_or_else(|e| e.into_inner());
         finish_claim_wizard_build(&mut guard)
     });
-    let effective_replay = pending_open.map_or(replay, |(_, r)| replay && r);
 
     match built {
         Ok(win) => {
-            let session_gen = app
-                .try_state::<WizardRuntimeState>()
-                .map_or(1, |s| s.start_session(effective_replay));
-            if !effective_replay {
+            if !replay {
                 record_onboarding_stage(app, "window_built");
             }
             let h = app.clone();
@@ -886,6 +941,8 @@ fn finish_wizard_build_on_main<R: Runtime>(
                         }
                     }
                     WindowEvent::Destroyed => {
+                        h.state::<WizardRuntimeState>().mark_ended();
+                        h.state::<Ink>().lock().end_wizard_session();
                         update::set_onboarding_open(&h, false);
                         if let Some(gate) = h.try_state::<crate::overlay::OverlayPrewarmGate>() {
                             gate.release(&h);
@@ -900,67 +957,10 @@ fn finish_wizard_build_on_main<R: Runtime>(
                 }
             });
 
-            #[cfg(target_os = "macos")]
-            {
-                let _ = session_gen;
-                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-                chrome::apply_wizard_chrome(&win, dark);
-                let _ = win.show();
-                if let Ok(ns) = win.ns_window() {
-                    ink_platform_macos::window::activate_and_order_front(ns);
-                }
-                let _ = win.set_focus();
-                crate::surfaces::sync_macos_app_surfaces(app);
-            }
-            #[cfg(windows)]
-            {
-                chrome::apply_wizard_chrome(&win, dark);
-                let _ = win.show();
-                let _ = win.set_focus();
-                if let Ok(hwnd) = win.hwnd() {
-                    let hraw = hwnd.0 as isize;
-                    if !ink_platform_windows::wizard::promote_wizard_foreground(hraw) {
-                        if let Some(rt) = app.try_state::<WizardRuntimeState>() {
-                            rt.set_topmost_if_gen(session_gen, true);
-                        }
-                        let h_demote = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(Duration::from_secs(5)).await;
-                            let h_inner = h_demote.clone();
-                            let _ = h_demote.run_on_main_thread(move || {
-                                if h_inner
-                                    .try_state::<WizardRuntimeState>()
-                                    .is_some_and(|rt| rt.take_topmost_if_gen(session_gen))
-                                {
-                                    if let Some(w_cur) = h_inner.get_webview_window(WIZARD) {
-                                        if let Ok(hwnd_cur) = w_cur.hwnd() {
-                                            ink_platform_windows::wizard::demote_wizard_topmost(hwnd_cur.0 as isize);
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                    }
-                }
-            }
-            #[cfg(all(not(windows), not(target_os = "macos")))]
-            {
-                let _ = session_gen;
-                chrome::apply_wizard_chrome(&win, dark);
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
-
             if let Some((pending_step, pending_replay)) = pending_open {
-                let nonce = app
-                    .try_state::<WizardRuntimeState>()
-                    .map_or(1, |s| s.next_replay_nonce(pending_replay));
-                let _ = app.emit_to(
-                    WIZARD,
-                    EVT_WIZARD_REPLAY,
-                    serde_json::json!({ "step": pending_step, "replay": pending_replay, "nonce": nonce }),
-                );
+                notify_wizard_open(app, pending_step, pending_replay);
             }
+            bring_wizard_front(app, &win, dark);
 
             // 첫 페인트 직후 짧은 지연을 두어 초기 기동 시 `refresh_environment`가 마법사 렌더링과 경합하지 않게 한다.
             let handle = app.clone();
@@ -975,28 +975,26 @@ fn finish_wizard_build_on_main<R: Runtime>(
             });
         }
         Err(e) => {
-            if app.get_webview_window(WIZARD).is_none() {
-                update::set_onboarding_open(app, false);
-            }
-            if let Some(gate) = app.try_state::<crate::overlay::OverlayPrewarmGate>() {
-                gate.release(app);
-            }
+            abandon_wizard_build(app);
             log::error!("wizard window: {e}");
-            if !effective_replay {
-                let title = tr(app, "plugin.wizard.webviewErrorTitle");
-                let body = tr(app, "plugin.wizard.webviewErrorBody");
-                #[cfg(windows)]
+            let title = tr(app, "plugin.wizard.webviewErrorTitle");
+            let body = tr(app, "plugin.wizard.webviewErrorBody");
+            #[cfg(windows)]
+            {
                 ink_platform_windows::wizard::show_native_error_dialog(&title, &body);
-                #[cfg(not(windows))]
-                {
-                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-                    app.dialog()
-                        .message(body)
-                        .title(title)
-                        .kind(MessageDialogKind::Error)
-                        .blocking_show();
+                if origin == WizardOrigin::Startup {
+                    app.exit(1);
                 }
-                app.exit(1);
+            }
+            #[cfg(not(windows))]
+            {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                let h = app.clone();
+                app.dialog().message(body).title(title).kind(MessageDialogKind::Error).show(move |_| {
+                    if origin == WizardOrigin::Startup {
+                        h.exit(1);
+                    }
+                });
             }
         }
     }
@@ -1436,6 +1434,40 @@ mod tests {
         st.closing = true;
         assert!(!try_claim_settings_build(&mut st, true));
         assert_eq!(st.reopen_on_destroy, Some(true));
+    }
+
+    #[test]
+    fn 열린_정식_세션은_다시_보기_요청으로_바뀌지_않는다() {
+        let rt = WizardRuntimeState::default();
+        let gen = rt.start_session(false);
+        assert!(!rt.reopen(true, || panic!("정식 세션은 횟수를 다시 쓰지 않는다")).1);
+        assert!(!rt.is_replay());
+        assert_eq!(rt.mark_rendered().map(|(session, _)| session), Some(gen));
+    }
+
+    #[test]
+    fn 열린_다시_보기를_정식으로_올리면_새_세션만_화면_확인을_기록한다() {
+        let rt = WizardRuntimeState::default();
+        let previous = rt.start_session(true);
+        assert_eq!(rt.mark_rendered(), None);
+        assert!(rt.reopen(false, || false).1);
+        assert!(!rt.reopen(false, || true).1);
+        let (gen, _) = rt.mark_rendered().unwrap();
+        assert_ne!(gen, previous);
+        assert_eq!(rt.mark_seen_if_gen(previous), None);
+        assert!(rt.mark_seen_if_gen(gen).is_some());
+        assert_eq!(rt.mark_rendered(), None);
+    }
+
+    #[test]
+    fn 다시_앞으로_부르면_마지막_최상위_표시만_해제한다() {
+        let rt = WizardRuntimeState::default();
+        rt.start_session(false);
+        let previous = rt.mark_topmost();
+        let current = rt.mark_topmost();
+        assert!(!rt.take_topmost_if_gen(previous));
+        assert!(rt.take_topmost_if_gen(current));
+        assert!(!rt.take_topmost_if_gen(current));
     }
 
     #[test]

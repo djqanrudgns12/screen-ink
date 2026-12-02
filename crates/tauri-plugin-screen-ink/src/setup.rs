@@ -3,8 +3,8 @@ use crate::island::{CaptureToastState, IslandDockState, IslandGen};
 use crate::notifier::TauriNotifier;
 use crate::overlay::{FrameStore, OverlayPrewarmGate, TauriOverlayHost};
 use crate::settings_window::{
-    open_settings, open_wizard_startup_sync, open_wizard_window,
-    reconcile_settings_window_on_display_change, SettingsTracker, WizardRuntimeState,
+    open_settings, open_wizard_window,
+    reconcile_settings_window_on_display_change, SettingsTracker, WizardOrigin, WizardRuntimeState,
 };
 use crate::tray::{light_taskbar, tooltip, tray_image, TrayClickAction, TrayClickState};
 #[cfg(windows)]
@@ -31,7 +31,7 @@ use ink_domain::shortcuts::LiveBinding;
 use ink_domain::shortcuts::Platform;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime};
@@ -235,7 +235,7 @@ fn probe() -> Box<dyn SystemProbe> {
 }
 
 /// 기존 자동 실행 등록 값에 `--autostart` 인자가 빠져 있으면 추가 대상으로 판정한다(릴리스 마이그레이션용).
-#[cfg(any(not(debug_assertions), test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn autostart_value_needs_arg_migration(entry: &str) -> bool {
     let trimmed = entry.trim();
     if trimmed.is_empty() {
@@ -250,95 +250,172 @@ pub(crate) fn autostart_value_needs_arg_migration(entry: &str) -> bool {
         .any(|tok| tok.trim_matches('"') == "--autostart")
 }
 
-#[cfg(not(debug_assertions))]
-pub(crate) fn sync_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
-    let channel = app.state::<Ink>().lock().install_channel();
-    let backend = ink_domain::package::autostart_backend(channel);
-    if matches!(backend, ink_domain::package::AutostartBackend::RegistryRun) {
-        app.state::<Ink>().lock().set_autostart_notice(None);
-    }
-    let h = app.clone();
-    if let Err(e) = std::thread::Builder::new()
-        .name("shookshok-autostart-sync".into())
-        .spawn(move || match backend {
-            ink_domain::package::AutostartBackend::StartupTask => {
-                #[cfg(windows)]
-                {
-                    use ink_app::ports::AutostartControl;
-                    let mut ctrl = ink_platform_windows::package::WindowsStartupTaskAutostart::default();
-                    match ctrl.set_enabled(on) {
-                        Ok(notice) => {
-                            let h_main = h.clone();
-                            let _ = h.run_on_main_thread(move || {
-                                if let Some(ink) = h_main.try_state::<Ink>() {
-                                    let mut s = ink.lock();
-                                    let lang = s.lang();
-                                    if let Some(msg) = notice.guidance(lang) {
-                                        log::info!("startup task notice: {msg}");
-                                    }
-                                    s.set_autostart_notice(Some(notice));
-                                }
-                            });
-                        }
-                        Err(e) => log::warn!("startup task sync failed: {e}"),
-                    }
-                }
-                #[cfg(not(windows))]
-                let _ = (h, on);
-            }
-            ink_domain::package::AutostartBackend::RegistryRun => {
-                use tauri_plugin_autostart::ManagerExt;
-                let m = h.autolaunch();
-                let now = m.is_enabled().unwrap_or(false);
-                let mut need_enable = on && !now;
-                if on && now {
-                    #[cfg(windows)]
-                    {
-                        let pkg_name = &h.package_info().name;
-                        if ink_platform_windows::package::hkcu_run_value(pkg_name)
-                            .is_some_and(|v| autostart_value_needs_arg_migration(&v))
-                        {
-                            need_enable = true;
-                        }
-                    }
-                    #[cfg(target_os = "macos")]
-                    if let Ok(home) = h.path().home_dir() {
-                        let agents = home.join("Library").join("LaunchAgents");
-                        for fname in [
-                            format!("{}.plist", h.package_info().name),
-                            format!("{}.plist", h.config().identifier),
-                        ] {
-                            let plist = agents.join(fname);
-                            if std::fs::read_to_string(&plist)
-                                .is_ok_and(|content| autostart_value_needs_arg_migration(&content))
-                            {
-                                need_enable = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                let r = if need_enable {
-                    m.enable()
-                } else if !on && now {
-                    m.disable()
-                } else {
-                    Ok(())
-                };
-                if let Err(e) = r {
-                    log::warn!("autostart sync failed: {e}");
-                }
-            }
-        })
-    {
-        log::warn!("autostart sync thread spawn failed: {e}");
+struct StartupRuntimePlan {
+    autostart: Option<bool>,
+    telemetry_enabled: bool,
+}
+
+fn startup_runtime_plan(held: bool, settings: &ink_domain::settings::Settings) -> StartupRuntimePlan {
+    StartupRuntimePlan {
+        autostart: (!held).then(|| settings.bool("general.autostart")),
+        telemetry_enabled: !held && settings.bool("telemetry.enabled"),
     }
 }
 
-/// 개발 빌드는 이 PC 로그인 항목을 건드리지 않는다.
-#[cfg(debug_assertions)]
-pub(crate) fn sync_autostart<R: Runtime>(_app: &AppHandle<R>, on: bool) {
-    log::debug!("autostart sync skipped in debug build (want {on})");
+struct AutostartQueue<T> {
+    pending: Option<T>,
+    generation: u64,
+    running: bool,
+    stopped: bool,
+}
+
+struct AutostartWorker<T> {
+    queue: Arc<(Mutex<AutostartQueue<T>>, Condvar)>,
+    apply: Arc<dyn Fn(T, u64) + Send + Sync>,
+}
+
+impl<T: Send + 'static> AutostartWorker<T> {
+    fn new(apply: impl Fn(T, u64) + Send + Sync + 'static) -> Self {
+        let state = AutostartQueue { pending: None, generation: 0, running: false, stopped: false };
+        Self { queue: Arc::new((Mutex::new(state), Condvar::new())), apply: Arc::new(apply) }
+    }
+
+    fn request(&self, request: T) -> std::io::Result<()> {
+        let (lock, wake) = &*self.queue;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.running {
+            let queue = self.queue.clone();
+            let apply = self.apply.clone();
+            std::thread::Builder::new().name("shookshok-autostart-sync".into()).spawn(move || {
+                let (lock, wake) = &*queue;
+                loop {
+                    let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = wake.wait_while(state, |s| s.pending.is_none() && !s.stopped)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if state.stopped {
+                        return;
+                    }
+                    let generation = state.generation;
+                    let request = state.pending.take().expect("pending autostart request");
+                    drop(state);
+                    apply(request, generation);
+                }
+            })?;
+            state.running = true;
+        }
+        state.generation = state.generation.wrapping_add(1);
+        state.pending = Some(request);
+        wake.notify_one();
+        Ok(())
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.queue.0.lock().unwrap_or_else(|e| e.into_inner()).generation == generation
+    }
+}
+
+impl<T> Drop for AutostartWorker<T> {
+    fn drop(&mut self) {
+        self.queue.0.lock().unwrap_or_else(|e| e.into_inner()).stopped = true;
+        self.queue.1.notify_one();
+    }
+}
+
+type AppAutostart<R> = AutostartWorker<(AppHandle<R>, bool)>;
+
+pub(crate) fn sync_autostart<R: Runtime>(app: &AppHandle<R>, startup: bool) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    // 서비스 락 안에서 최신 설정을 읽고 큐에 넣어, 늦게 돌아온 명령이 옛 값으로 덮지 않게 한다.
+    let ink = app.state::<Ink>();
+    let svc = ink.lock();
+    let on = if startup {
+        startup_runtime_plan(svc.runtime_effects_held(), svc.settings()).autostart
+    } else {
+        Some(svc.settings().bool("general.autostart"))
+    };
+    if let Some(on) = on {
+        if let Err(e) = app.state::<AppAutostart<R>>().request((app.clone(), on)) {
+            log::warn!("autostart worker spawn failed: {e}");
+        }
+    }
+}
+
+fn apply_autostart<R: Runtime>((app, on): (AppHandle<R>, bool), generation: u64) {
+    let worker = app.state::<AppAutostart<R>>();
+    #[cfg(windows)]
+    {
+        let channel = app.state::<Ink>().lock().install_channel();
+        if ink_domain::package::autostart_backend(channel) == ink_domain::package::AutostartBackend::StartupTask {
+            use ink_app::AutostartControl;
+            let mut ctrl = ink_platform_windows::package::WindowsStartupTaskAutostart::default();
+            for attempt in 0..2 {
+                match ctrl.set_enabled(on) {
+                    Ok(notice) => {
+                        if !notice.blocked_by_user && !notice.blocked_by_policy && ctrl.is_enabled().ok() != Some(on)
+                            && attempt == 0 && worker.is_current(generation) {
+                            continue;
+                        }
+                        let h = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let ink = h.state::<Ink>();
+                            let mut svc = ink.lock();
+                            if h.state::<AppAutostart<R>>().is_current(generation) {
+                                svc.set_autostart_notice(Some(notice));
+                            }
+                        });
+                    }
+                    Err(e) => log::warn!("startup task sync failed: {e}"),
+                }
+                break;
+            }
+            return;
+        }
+    }
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    for attempt in 0..2 {
+        let result = match manager.is_enabled() {
+            Ok(true) if !on => manager.disable(),
+            Ok(false) if on => manager.enable(),
+            Ok(true) if on && autostart_needs_migration(&app) => manager.enable(),
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            log::warn!("autostart sync failed: {e}");
+        }
+        if manager.is_enabled().ok() == Some(on) || !worker.is_current(generation) {
+            break;
+        }
+        if attempt == 1 {
+            log::warn!("autostart state differs after retry");
+        }
+    }
+}
+
+fn autostart_needs_migration<R: Runtime>(app: &AppHandle<R>) -> bool {
+    #[cfg(windows)]
+    {
+        ink_platform_windows::package::hkcu_run_value(&app.package_info().name)
+            .is_some_and(|v| autostart_value_needs_arg_migration(&v))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        app.path().home_dir().is_ok_and(|home| {
+            let agents = home.join("Library").join("LaunchAgents");
+            [&app.package_info().name, &app.config().identifier].iter().any(|name| {
+                std::fs::read_to_string(agents.join(format!("{name}.plist")))
+                    .is_ok_and(|content| autostart_value_needs_arg_migration(&content))
+            })
+        })
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = app;
+        false
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -400,6 +477,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     app.manage(IslandDockState::default());
     app.manage(SettingsTracker::default());
     app.manage(WizardRuntimeState::default());
+    app.manage(AppAutostart::new(apply_autostart::<R>));
     let prewarm_gate = OverlayPrewarmGate::default();
     prewarm_gate.hold();
     app.manage(prewarm_gate);
@@ -568,13 +646,16 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
         app.state::<OverlayPrewarmGate>().release(app);
     }
     let autostart = service.settings().bool("general.autostart");
-    let telemetry_enabled = service.settings().bool("telemetry.enabled");
+    let plan = startup_runtime_plan(service.runtime_effects_held(), service.settings());
+    if service.runtime_effects_held() {
+        log::info!("runtime effects held after settings read error");
+    }
     let ch_label = telemetry::channel_wire_label(channel, portable);
     let telemetry = telemetry::NativeTelemetry::start(
         telemetry_dir,
         ch_label.to_string(),
         app.package_info().version.to_string(),
-        telemetry_enabled,
+        plan.telemetry_enabled,
     );
     ink_app::TelemetrySink::record(
         &*telemetry,
@@ -620,7 +701,7 @@ pub(crate) fn setup<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::e
     tauri::async_runtime::spawn(async move {
         let h = handle.clone();
         if let Err(e) = handle.run_on_main_thread(move || {
-            if let Err(e) = finish_setup(&h, initial, wizard_decision, autostart, started) {
+            if let Err(e) = finish_setup(&h, initial, wizard_decision, started) {
                 log::error!("ShookShok setup failed: {e}");
             }
         }) {
@@ -739,7 +820,7 @@ fn try_build_tray<R: Runtime>(app: &AppHandle<R>, initial: &InkState) -> tauri::
                     let _ = app.run_on_main_thread(move || {
                         let wizard_step = h.state::<Ink>().lock().should_route_second_instance_to_wizard();
                         if let Some(step) = wizard_step {
-                            open_wizard_window(&h, step, false);
+                            open_wizard_window(&h, step, WizardOrigin::User);
                         } else {
                             open_settings(&h);
                         }
@@ -763,7 +844,6 @@ fn finish_setup<R: Runtime>(
     app: &AppHandle<R>,
     initial: InkState,
     wizard_decision: StartupWizardDecision,
-    autostart: bool,
     started: Instant,
 ) -> tauri::Result<()> {
     let wizard_trigger = wizard_decision.trigger;
@@ -781,10 +861,10 @@ fn finish_setup<R: Runtime>(
     // 1순위: 시작 마법사 오픈을 보조 창·트레이·자동실행 동기화보다 먼저 실행해 WebView2 초기화/포그라운드 양보를 막는다.
     match wizard_trigger {
         StartupWizardTrigger::FreshInstall => {
-            open_wizard_startup_sync(app, 0);
+            open_wizard_window(app, 0, WizardOrigin::Startup);
         }
         StartupWizardTrigger::ResumeOnce(step) => {
-            open_wizard_startup_sync(app, step);
+            open_wizard_window(app, step, WizardOrigin::Startup);
         }
         StartupWizardTrigger::Silent => {}
     }
@@ -881,7 +961,7 @@ fn finish_setup<R: Runtime>(
         });
     }
 
-    sync_autostart(app, autostart);
+    sync_autostart(app, true);
     if wizard_decision.deferred_presentation {
         let h_pres = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -895,7 +975,7 @@ fn finish_setup<R: Runtime>(
                     if h_open.get_webview_window(crate::WIZARD).is_none() {
                         let wizard_step = h_open.state::<Ink>().lock().should_route_second_instance_to_wizard();
                         if let Some(step) = wizard_step {
-                            open_wizard_window(&h_open, step, false);
+                            open_wizard_window(&h_open, step, WizardOrigin::Deferred);
                         }
                     }
                 });
@@ -1070,6 +1150,77 @@ mod ticker_tests {
         assert_eq!(queued.len(), 1);
         drop(queued);
         assert!(PendingTick::claim(&pending, &wake).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 잠김_시작은_os_부수효과를_보류한다() {
+        let world = ink_platform_fake::FakeWorld::new();
+        for (outcome, held) in [(ink_app::LoadOutcome::NotFound, false), (ink_app::LoadOutcome::IoError, true)] {
+            world.store.0.lock().unwrap().load_outcome = Some(outcome);
+            let svc = InkService::new(world.ports(), Platform::Win, "test");
+            assert_eq!(svc.runtime_effects_held(), held);
+            if held {
+                assert_eq!(svc.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+            }
+        }
+    }
+
+    #[test]
+    fn 잠김_시작_계획은_자동_실행을_건드리지_않는다() {
+        let settings = ink_domain::settings::Settings::defaults(Platform::Win);
+        let held = startup_runtime_plan(true, &settings);
+        assert_eq!(held.autostart, None);
+        assert!(!held.telemetry_enabled);
+        assert_eq!(startup_runtime_plan(false, &settings).autostart, Some(settings.bool("general.autostart")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 자동_실행으로_미룬_마법사를_안내창으로_열면_정식_실행이다() {
+        use ink_app::service::WizardOpenRequest;
+        let world = ink_platform_fake::FakeWorld::new();
+        let mut svc = InkService::new_with_context(world.ports(), Platform::Win, "test",
+            StartupContext { autostart_launch: true, ..Default::default() });
+        assert_eq!(svc.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+        assert_eq!(svc.wizard_open_request(5), WizardOpenRequest::Official(0));
+        assert_eq!(svc.record_wizard_attempt(), ink_app::WizardAttemptResult::Proceed(1));
+        svc.end_wizard_session();
+        assert!(svc.update_setting("draw.width", &serde_json::json!(7)).ok);
+        assert_eq!(svc.settings().str("onboarding.state"), "pending");
+        assert_eq!(svc.record_wizard_attempt(), ink_app::WizardAttemptResult::Proceed(2));
+        svc.complete_wizard();
+        let next = InkService::new(world.ports(), Platform::Win, "test");
+        assert_eq!(next.startup_wizard_trigger(), StartupWizardTrigger::Silent);
+        assert_eq!(next.settings().str("onboarding.state"), "completed");
+        assert_eq!(next.wizard_open_request(5), WizardOpenRequest::Replay(5));
+    }
+
+    #[test]
+    fn 자동_실행_연타는_마지막_요청만_같은_스레드에서_적용한다() {
+        use std::sync::mpsc;
+        let (applied, results) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        let worker = AutostartWorker::new(move |on: bool, gen| {
+            applied.send((on, gen, std::thread::current().id())).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+        });
+        let mut first_thread = None;
+        for round in 0..100 {
+            let base = round * 4;
+            worker.request(true).unwrap();
+            let (on, gen, thread) = results.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(on);
+            assert_eq!(gen, base + 1);
+            assert_eq!(*first_thread.get_or_insert(thread), thread);
+            worker.request(false).unwrap();
+            worker.request(true).unwrap();
+            worker.request(false).unwrap();
+            release.send(()).unwrap();
+            assert_eq!(results.recv_timeout(Duration::from_secs(2)).unwrap(), (false, base + 4, thread));
+            release.send(()).unwrap();
+        }
     }
 
     #[test]

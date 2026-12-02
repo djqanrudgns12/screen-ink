@@ -50,7 +50,7 @@ pub(crate) fn sync_runtime_toggles<R: Runtime>(
 ) -> bool {
     let mut autostart_synced = false;
     if force_autostart || before.autostart != after.autostart {
-        sync_autostart(app, after.autostart);
+        sync_autostart(app, false);
         autostart_synced = true;
     }
     if before.timer_exclude != after.timer_exclude {
