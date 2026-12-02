@@ -7,7 +7,6 @@ import {
   FRAME_MS_MAX,
   FRAME_MS_MIN,
   PREDICT_MAX_MS,
-  PREDICT_MAX_PX,
   SAMPLE_AGE_MAX_MS,
   STALE_AFTER_MS,
   VELOCITY_MAX_GAP_MS,
@@ -68,6 +67,59 @@ test('등속 이동은 표본 나이 + 표시 지연만큼 앞으로 외삽해 �
   assert.equal(cursorMotionActive(m, now), true);
 });
 
+for (const [hz, speed] of [[60, 2000], [144, 4000]]) {
+  test(`등속 ${speed} px/s, ${hz} Hz에서 표시 위치 오차 p95는 3 px 이하다`, () => {
+    const frame = 1000 / hz;
+    const errors = [];
+    // rAF 위상을 한 틱에 고르게 분포시킨다. 표본은 읽은 뒤 4 ms에 도착한다.
+    for (let phase = 0; phase < 64; phase++) {
+      const m = createCursorMotion();
+      for (let tick = 0; tick < 5; tick++) {
+        const t = tick * frame;
+        feed(m, [{ x: Math.round(speed * t / 1000), y: 100, t }], 4);
+      }
+      const raf = 4 * frame + 4 + frame * phase / 64;
+      const display = predictCursor(m, MONO0 + raf, frame, frame);
+      errors.push(Math.abs(display.x - speed * (raf + frame) / 1000));
+    }
+    errors.sort((a, b) => a - b);
+    const p95 = errors[Math.ceil(errors.length * 0.95) - 1];
+    assert.ok(p95 <= 3, `p95 = ${p95.toFixed(2)} px`);
+  });
+}
+
+test('멈춤 통지 8 ms 뒤 재개하면 마지막 이동 기준 속도 오차가 10% 이하다', () => {
+  const m = createCursorMotion();
+  feed(m, [
+    { x: 0, y: 0, t: 0 }, { x: 32, y: 0, t: 16 }, { x: 64, y: 0, t: 32 },
+    { x: 64, y: 0, t: 40 }, { x: 96, y: 0, t: 48 },
+  ]);
+  assert.ok(Math.abs(m.vx - 2000) <= 200, `재개 속도 ${m.vx}`);
+});
+
+test('정지 표본의 ±1 px 노이즈에 표시 보정이 장치 픽셀을 더하지 않는다', () => {
+  for (const hz of [60, 144, 240]) {
+    const frame = 1000 / hz;
+    const m = createCursorMotion();
+    for (let i = 0; i < 12; i++) {
+      const t = i * frame;
+      const x = i % 2 ? 101 : 99;
+      feed(m, [{ x, y: 50, t }], 4);
+      const p = predictCursor(m, MONO0 + t + 4, frame, frame);
+      for (const dpr of [1, 1.25, 1.5, 2]) {
+        assert.equal(snapToDevicePixel(p.x, dpr), snapToDevicePixel(x, dpr), `${hz} Hz, DPR ${dpr}`);
+      }
+    }
+  }
+});
+
+test('빠른 방향 전환은 최근 이동 구간을 따라간다', () => {
+  const m = feed(createCursorMotion(), [
+    { x: 0, y: 0, t: 0 }, { x: 48, y: 0, t: 16 }, { x: 48, y: 48, t: 32 },
+  ]);
+  assert.ok(m.vx < 1000 && m.vy > 2000, `방향 전환 직후 ${m.vx}, ${m.vy}`);
+});
+
 test('표본이 프레임과 어긋나게(틱 ≠ VSync) 와도 그린 자리는 시간에 대해 연속이다(버벅임 없음)', () => {
   const m = createCursorMotion();
   feed(m, [
@@ -119,7 +171,7 @@ test('외삽은 시간·거리 상한을 넘지 않는다', () => {
     { x: 80, y: 0, t: 16 },
   ]);
   const p = predictCursor(m, MONO0 + 16 + 6 + 30, 40);
-  assert.ok(close(p.x - 80, PREDICT_MAX_PX), `거리 상한 ${p.x - 80}`);
+  assert.ok(close(p.x - 80, 40), `거리 상한 ${p.x - 80}`);
   const n = createCursorMotion();
   feed(n, [
     { x: 0, y: 0, t: 0 },
@@ -128,7 +180,7 @@ test('외삽은 시간·거리 상한을 넘지 않는다', () => {
   // explicit large frameMs=40 so maxMs = PREDICT_MAX_MS(50)
   const q = predictCursor(n, MONO0 + 16 + 6 + 40, 40, 40);
   const moved = Math.hypot(q.x - 16, q.y - 12);
-  assert.ok(close(moved, PREDICT_MAX_PX, 1e-6), `거리 상한 ${moved}`);
+  assert.ok(close(moved, (1250 * PREDICT_MAX_MS) / 1000, 1e-6), `거리 상한 ${moved}`);
 
   const n2 = createCursorMotion();
   feed(n2, [
@@ -159,7 +211,7 @@ test('속도는 최소제곱으로 추종하고 방향 반전 때는 블렌드�
     { x: 16, y: 0, t: 16 }, // +1000
     { x: 16, y: 16, t: 32 }, // 아래로 +1000 (90도 꺾임)
   ]);
-  assert.ok(close(m.vx, 500) && close(m.vy, 500), `${m.vx}, ${m.vy}`);
+  assert.ok(close(m.vx, 2000 / 9) && close(m.vy, 7000 / 9), `${m.vx}, ${m.vy}`);
 
   // 180도 방향 반전: 이전 x 관성 없이 즉시 반대 속도로 전환
   feed(m, [{ x: 0, y: 16, t: 48 }]);
@@ -195,7 +247,7 @@ test('C2: 저속 계단 입력에서 출력이 단조 증가한다(역방향 0.2
   assert.ok(DEADBAND_LOW_PX_S === 150 && DEADBAND_HIGH_PX_S === 600);
 });
 
-test('C2: 플릭 후 멈춤 시 넘침이 40 px 이하이며 멈춤 표본 뒤 즉시 수렴한다', () => {
+test('빠른 이동 뒤 첫 프레임은 96 px, 다음 표본이 늦으면 40 px를 넘지 않고 멈춤 표본에서 수렴한다', () => {
   const m = createCursorMotion();
   feed(m, [
     { x: 0, y: 0, t: 0 },
@@ -203,7 +255,9 @@ test('C2: 플릭 후 멈춤 시 넘침이 40 px 이하이며 멈춤 표본 뒤 �
     { x: 128, y: 0, t: 32 },
   ]);
   const p = predictCursor(m, MONO0 + 32 + 12, 16.67, 16.67);
-  assert.ok(p.x - 128 <= PREDICT_MAX_PX + 1e-6, `오버슈트 ${p.x - 128}`);
+  assert.equal(p.x - 128, 96);
+  const late = predictCursor(m, MONO0 + 32 + 36, 16.67, 16.67);
+  assert.equal(late.x - 128, 40);
   feed(m, [{ x: 128, y: 0, t: 60 }]);
   assert.deepEqual(predictCursor(m, MONO0 + 68, 16.67, 16.67), { x: 128, y: 0 });
 });
