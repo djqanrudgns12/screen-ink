@@ -100,10 +100,10 @@ const inkItems = (doc) => {
 };
 
 /**
- * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean}} [opts]
+ * @param {{platform?: 'windows'|'macos', snipasteRunning?: boolean, frameUrl?: string, fakeMonitors?: number, channel?: 'unpackaged'|'msix-store'|'msix-direct', autostartNotice?: string, permissions?: {screen?: boolean, accessibility?: boolean, screenRevoked?: boolean, accessibilityRevoked?: boolean}, keyboard?: Partial<import('./index.js').KeyboardState>, lang?: 'ko'|'en', screenNeedsRelaunch?: boolean, nowMs?: () => number}} [opts]
  *   frameUrl = 미리보기에서 오버레이 바탕으로 쓸 정지 이미지(없으면 오버레이가 빈 바탕)
  */
-export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false } = {}) {
+export function createFakeClient({ platform = 'windows', snipasteRunning = true, frameUrl = undefined, fakeMonitors = Number(new URLSearchParams(globalThis.location?.search).get('fakeMonitors')), channel = 'unpackaged', autostartNotice = undefined, permissions = undefined, keyboard = undefined, lang = 'ko', screenNeedsRelaunch = false, nowMs = () => performance.now() } = {}) {
   const screenBounds = { x: 0, y: 0, w: 1920, h: 1080 };
   const captureMonitors = [{ id: 0, bounds: screenBounds, work: { ...screenBounds, h: 1040 }, scale: 1, primary: true, frameUrl }];
   if (fakeMonitors === 2) {
@@ -261,9 +261,59 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {any} 가짜 고르기 상태(세션마다 새로) */
   let capture = null;
   const clearCaptureInput = () => {
+    clearTimeout(capture?.inputTimer);
     for (const entry of capture?.pendingInputs ?? []) entry.resolve(null);
     capture = null;
   };
+  // 실제 수신기와 같이 빠진 순번이나 다른 창의 놓기는 잠깐만 기다린다.
+  function drainCaptureInputs(s, apply) {
+    const pending = s.pendingInputs;
+    const applied = s.appliedSerials;
+    while (capture === s && pending.length) {
+      const i = pending.findIndex(({ order }) => (s.owner == null || s.owner === order.monitorId)
+        && order.serial === (applied.get(order.monitorId) ?? 0) + 1);
+      if (i < 0) {
+        const delay = pending[0].deadline - nowMs();
+        if (delay > 0 && pending.length < 128) {
+          s.inputTimer ??= setTimeout(() => {
+            s.inputTimer = null;
+            drainCaptureInputs(s, apply);
+          }, Math.ceil(delay));
+          return;
+        }
+        const monitorId = s.owner ?? pending[0].order.monitorId;
+        const serials = pending.filter((p) => p.order.monitorId === monitorId).map((p) => p.order.serial);
+        if (serials.length) applied.set(monitorId, Math.min(...serials) - 1);
+        else {
+          s.owner = null;
+          s.cancellingOwner = true;
+          void apply({ type: 'cancelGesture' });
+          s.cancellingOwner = false;
+        }
+        continue;
+      }
+      const [entry] = pending.splice(i, 1);
+      const { order, ...payload } = entry.input;
+      applied.set(order.monitorId, order.serial);
+      if (order.pressId != null) {
+        if (payload.type === 'gestureDown' && payload.button === 0) {
+          s.owner = order.monitorId;
+          s.pressId = order.pressId;
+          s.seq = 0;
+        } else if (s.owner !== order.monitorId || s.pressId !== order.pressId) {
+          entry.resolve(null);
+          continue;
+        } else {
+          payload.gestureId = s.gestureId;
+        }
+      }
+      apply(payload).then(entry.resolve, entry.reject);
+      if (order.pressId != null && ((payload.type === 'gestureUp' && payload.button === 0)
+        || payload.type === 'cancelGesture' || (payload.type === 'gestureDown' && payload.button === 2))) s.owner = null;
+    }
+    clearTimeout(s.inputTimer);
+    s.inputTimer = null;
+  }
   /** @type {string | null} 마지막 단색 HEX 결과(칩 클릭 흉내) */
   let lastHex = null;
   const readyLog = [];
@@ -996,30 +1046,19 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         const pending = s.pendingInputs ??= [];
         if (order.serial <= (applied.get(order.monitorId) ?? 0)
           || pending.some((p) => p.order.monitorId === order.monitorId && p.order.serial === order.serial)) return;
-        const result = new Promise((resolve, reject) => pending.push({ order, input, resolve, reject }));
-        while (pending.length && capture === s) {
-          const i = pending.findIndex(({ order: o }) => (s.owner == null || s.owner === o.monitorId)
-            && o.serial === (applied.get(o.monitorId) ?? 0) + 1);
-          if (i < 0) break;
-          const [entry] = pending.splice(i, 1);
-          const { order: o, input: next } = entry;
-          applied.set(o.monitorId, o.serial);
-          if (o.pressId != null) {
-            if (next.type === 'gestureDown' && next.button === 0) {
-              s.owner = o.monitorId;
-              s.pressId = o.pressId;
-              s.seq = 0;
-            } else if (s.owner !== o.monitorId || s.pressId !== o.pressId) {
-              entry.resolve(null);
-              continue;
+        if ((input.type === 'key' && (input.key === 'Escape' || input.code === 'Escape'))
+          || (input.type === 'command' && input.name === 'cancel')) {
+          applied.set(order.monitorId, order.serial);
+          for (let i = pending.length - 1; i >= 0; i--) {
+            if (pending[i].order.monitorId === order.monitorId && pending[i].order.serial <= order.serial) {
+              pending.splice(i, 1)[0].resolve(null);
             }
           }
-          const { order: _order, ...payload } = next;
-          if (o.pressId != null && next.type !== 'gestureDown') payload.gestureId = s.gestureId;
-          this.captureInput(payload).then(entry.resolve, entry.reject);
-          const ends = next.type === 'gestureUp' || next.type === 'cancelGesture' || (next.type === 'gestureDown' && next.button === 2);
-          if (o.pressId != null && ends) s.owner = null;
+          const { order: _order, ...cancel } = input;
+          return this.captureInput(cancel);
         }
+        const result = new Promise((resolve, reject) => pending.push({ order, input, resolve, reject, deadline: nowMs() + 200 }));
+        drainCaptureInputs(s, (payload) => this.captureInput(payload));
         return result;
       }
       if (input.type === 'moveBatch' && input.session != null && input.session !== mode.session) return;
@@ -1109,7 +1148,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           magnet: !alt,
           cursorIncluded: false,
           help: s.help,
-          seq: s.seq,
+          seq: s.cancellingOwner ? undefined : s.seq,
           gestureSeq: s.gestureId || undefined,
           gestureId: s.appliedSerials ? (s.pressId ?? 0) : (s.phase === 'drag' ? s.gestureId : undefined),
           viewSeq: (s.viewSeq = (s.viewSeq ?? 0) + 1),
@@ -1190,7 +1229,6 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
           input.type === 'up' ||
           input.type === 'gestureUp' ||
           input.type === 'alt' ||
-          input.type === 'cancelGesture' ||
           input.type === 'dblclick' ||
           input.type === 'wheel'
         ) {
@@ -1351,7 +1389,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         annot.depths.clear();
         annot.undoStack = [];
         annot.redoStack = [];
-      } else if ((input.type === 'key' && input.key === 'Escape') || (input.type === 'command' && input.name === 'cancel')) {
+      } else if ((input.type === 'key' && (input.key === 'Escape' || input.code === 'Escape')) || (input.type === 'command' && input.name === 'cancel')) {
         return this.run('capture.cancel');
       } else if (input.type === 'key' && s.phase === 'confirmed' && (input.ctrl || input.meta) && !input.shift && !input.alt
         && (input.code === 'KeyZ' || input.key?.toLowerCase() === 'z') && s.rectUndo?.length) {

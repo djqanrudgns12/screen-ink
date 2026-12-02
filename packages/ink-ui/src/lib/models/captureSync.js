@@ -596,8 +596,15 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
         clearTimeout(timeout);
       }
     };
-    if (order) {
-      const rpc = ipcChain.then(send).catch(() => {});
+    const cancel = (input.type === 'key' && (input.key === 'Escape' || input.code === 'Escape'))
+      || (input.type === 'command' && input.name === 'cancel');
+    if (order || cancel) {
+      const delivery = cancel ? send() : ipcChain.then(send);
+      const rpc = delivery.catch(() => {
+        // 재전송해도 같은 창 순번은 서비스에서 한 번만 적용한다.
+        if (order && ['gestureDown', 'gestureUp', 'cancelGesture'].includes(input.type)) return send();
+      }).catch(() => {});
+
       pending.add(rpc);
       void rpc.then(() => pending.delete(rpc));
       return rpc;
@@ -1007,7 +1014,10 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
     /** @param {any} input */
     onBarrierInput(input) {
       if (session === null || !input) return;
-      flushPendingBatchIfReady();
+      // 미전송 이동도 키·더블클릭보다 앞선 순번을 받아야 한다.
+      if (queuedMoves.length) {
+        void enqueueRpc({ type: 'moveBatch', session, samples: queuedMoves.splice(0) }, active && !active.released ? active : null);
+      }
       void enqueueRpc(input);
     },
 
@@ -1067,8 +1077,10 @@ export function createCaptureSyncController({ sendInput, nowMs = () => (typeof p
       const vSeq = typeof view.seq === 'number' ? view.seq : null;
       const viewSeq = typeof view.viewSeq === 'number' ? view.viewSeq : null;
       // 놓기 방송이 더 최신인 다른 창의 화면에 추월돼도, 그 놓기에 대한 확인은 소비한다.
-      if (active?.released && active.pressId && view.gestureId === active.pressId
-        && view.phase !== 'drag' && vSeq !== null && vSeq >= active.upSeq) {
+      if (active?.pressId && view.gestureId === active.pressId && view.phase !== 'drag'
+        && (vSeq === null || (active.released && vSeq >= active.upSeq))) {
+        // 입력 순번이 없는 자기 누름의 종료는 서비스가 창 이탈·유예 만료로 취소한 경우다.
+        if (vSeq === null) queuedMoves = [];
         active = null;
         unackedSamples = [];
         extrapolatingPaused = false;

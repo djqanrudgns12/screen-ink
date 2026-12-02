@@ -1127,7 +1127,7 @@ fn 창을_건너_앞지른_누름과_역순_놓기를_모두_처리한_범위로
         let input = serde_json::from_value(json!({
             "type": kind, "button": 0, "x": x, "y": 450, "seq": serial, "gestureId": 1,
         })).unwrap();
-        app.capture_ordered_input(CaptureInputOrder { session, monitor_id, serial, press_id: Some(press_id) }, move |_| input, move |ack| {
+        app.capture_ordered_input(CaptureInputOrder { session, monitor_id, serial, press_id: Some(press_id) }, 0, input, |_, input| input, move |ack| {
             tx.send((monitor_id, serial, ack)).unwrap();
         });
     };
@@ -1145,4 +1145,95 @@ fn 창을_건너_앞지른_누름과_역순_놓기를_모두_처리한_범위로
     assert_eq!(world.notifier.0.lock().unwrap().captures.last().unwrap().selection.phase, Phase::Confirmed);
     app.capture_input(CaptureInput::Command { name: "copy".into() });
     assert_eq!(world.desk.0.lock().unwrap().images, vec![(2051, 300)]);
+}
+
+#[test]
+fn 캡처_보류_중에도_escape와_취소는_즉시_처리하고_대기자를_깨운다() {
+    for cancel in [json!({"type": "key", "code": "Escape", "key": "Escape"}), json!({"type": "command", "name": "cancel"})] {
+        let world = FakeWorld::new();
+        let mut app = service(&world);
+        app.start_capture(CaptureKind::Region);
+        let session = app.snapshot().unwrap().id;
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (monitor_id, serial, press_id, value) in [
+            (0, 1, Some(10), json!({"type": "gestureDown", "button": 0, "x": 10, "y": 10})),
+            (1, 1, None, json!({"type": "move", "x": 2100, "y": 10})),
+            (1, 3, None, cancel),
+        ] {
+            let tx = tx.clone();
+            let order = ink_app::capture::CaptureInputOrder { session, monitor_id, serial, press_id };
+            let input = serde_json::from_value(value).unwrap();
+            app.capture_ordered_input(order, 0, input, |_, input| input, move |_| tx.send(serial).unwrap());
+        }
+        assert!(app.snapshot().is_none(), "다른 창의 취소는 유예 없이 처리");
+        assert_eq!(rx.try_iter().count(), 3, "보류한 입력도 응답");
+    }
+}
+
+#[test]
+fn 놓기_유실과_누락_순번은_타이머나_창_해제로_복구한다() {
+    use ink_app::capture::CaptureInputOrder;
+    use ink_domain::selection::Phase;
+    for window_lost in [false, true] {
+        let world = FakeWorld::new();
+        let mut app = service(&world);
+        app.start_capture(CaptureKind::Region);
+        let session = app.snapshot().unwrap().id;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let order = |monitor_id, serial, press_id| CaptureInputOrder { session, monitor_id, serial, press_id: Some(press_id) };
+        let send = |app: &mut InkService, order: CaptureInputOrder, input| {
+            let tx = tx.clone();
+            app.capture_ordered_input(order, 10, serde_json::from_value(input).unwrap(), |_, input| input, move |ack| {
+                tx.send((order.monitor_id, order.serial, ack)).unwrap();
+            });
+        };
+        let down = |x| json!({"type":"gestureDown","button":0,"x":x,"y":100,"alt":true});
+        send(&mut app, order(0, 1, 10), down(20));
+        send(&mut app, order(1, 1, 11), down(2100));
+        send(&mut app, order(1, 3, 11), json!({"type":"gestureUp","button":0,"x":2200,"y":200,"alt":true,
+            "tailMoves":[{"x":2200,"y":200,"alt":true}]}));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 1, Some(1))]);
+        assert_eq!(app.take_capture_input_timer(10), Some(Duration::from_millis(200)));
+        assert_eq!(app.take_capture_input_timer(11), None, "타이머는 한 개");
+        if window_lost {
+            app.release_capture_window(order(0, 1, 10), 20);
+            assert_eq!(rx.try_recv().unwrap(), (1, 1, Some(2)), "창 해제 즉시 다음 누름 처리");
+        }
+        assert_eq!(app.poll_capture_input_timer(session, 209), Some(Duration::from_millis(1)));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.poll_capture_input_timer(session, 210), None);
+        if !window_lost { assert_eq!(rx.try_recv().unwrap(), (1, 1, Some(2))); }
+        assert_eq!(rx.try_recv().unwrap(), (1, 3, None));
+        let late = json!({"type":"gestureUp","button":0,"x":20,"y":100});
+        send(&mut app, order(0, 2, 10), late);
+        send(&mut app, order(1, 2, 11), down(50));
+        let log = world.notifier.0.lock().unwrap();
+        assert!(log.captures.iter().any(|v| v.gesture_id == Some(10) && v.seq.is_none() && v.target_monitors.is_none()),
+            "원래 누름을 끝냈음을 입력 번호 없는 권위 화면으로 알린다");
+        let view = log.captures.last().unwrap();
+        assert_eq!(view.selection.phase, Phase::Confirmed);
+        assert_eq!(view.selection.rect, Some(PhysRect::new(2100, 100, 100, 100)));
+    }
+}
+
+#[test]
+fn 보류_입력_폭주에도_응답_대기가_상한을_넘지_않는다() {
+    use ink_app::{capture::CaptureInputOrder, CaptureInput};
+    let world = FakeWorld::new();
+    let mut app = service(&world);
+    app.start_capture(CaptureKind::Region);
+    let session = app.snapshot().unwrap().id;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut waiting = 0;
+    for i in 0..512 {
+        let tx = tx.clone();
+        // 연속으로 IPC가 빠져도 시계를 진행하지 않고 보류 상한을 검증한다.
+        let order = CaptureInputOrder { session, monitor_id: 1, serial: i * 2 + 2, press_id: None };
+        app.capture_ordered_input(order, 0, CaptureInput::Move { x: 2000, y: 100 }, |_, input| input, move |_| tx.send(()).unwrap());
+        waiting += 1;
+        waiting -= rx.try_iter().count();
+        assert!(waiting <= 128);
+    }
+    app.on_system_event(SystemEvent::DisplayChange);
+    assert_eq!(rx.try_iter().count(), waiting, "모니터 분리로 세션을 닫으면 대기자도 모두 해제");
 }
