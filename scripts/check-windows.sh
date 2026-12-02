@@ -25,6 +25,11 @@ if [[ "$is_windows_host" -eq 1 ]] || command -v cargo-xwin >/dev/null; then
   runner=(cargo)
   if [[ "$is_windows_host" -eq 0 ]] && command -v cargo-xwin >/dev/null; then
     runner=(cargo xwin)
+    # libwebp-sys는 _MSC_VER를 보고 SSE4.1 경로를 켜는데, 실제 MSVC와 달리 clang-cl은 그 명령을
+    # 대상 기능 없이 쓰지 못하게 막는다. cargo-xwin이 CC·CFLAGS_<대상>을 덮어쓰므로 clang-cl이
+    # 직접 읽는 CL(앞에 붙는 옵션)로 켠다. 대상도 함께 줘야 대상 없이 도는 컴파일러 판별(기본 arm64)이
+    # 이 옵션을 거부하지 않는다 — 맥 교차 검사에서만 쓰고 산출물은 배포하지 않는다.
+    export CL="${CL:+$CL }--target=$target /clang:-msse4.1"
   fi
   "${runner[@]}" clippy --locked --workspace --exclude ink-platform-macos --target "$target" --all-targets -- -D warnings
   "${runner[@]}" clippy --locked -p ink-platform-windows -p tauri-plugin-screen-ink --target "$target" --features exe-updater,telemetry --all-targets -- -D warnings
