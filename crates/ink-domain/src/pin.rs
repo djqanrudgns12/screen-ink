@@ -786,6 +786,50 @@ pub fn zoom_rect_logical(cur: LogicalRect, base_logical: (f64, f64), zoom: u32, 
     LogicalRect { x: px - ax * w, y: py - ay * h, w, h }
 }
 
+/// 핀 그림을 원본의 이 비율보다 작게 그릴 때는 표시용 축소본을 따로 만든다(WebView가 거대한 원본을 매 프레임
+/// 다시 줄여 그리지 않게).
+pub const DISPLAY_DOWNSAMPLE_RATIO: f64 = 0.65;
+
+/// 표시 칸(물리 px) `slot`에 맞춘 핀 그림 축소본 크기. 두 축 모두 칸을 채우는 균일 배율(원본 비율 그대로)을 써서
+/// 테마 틀·studio 막대가 있는 칸(`object-fit: contain`)에서도 그림이 찌그러지지 않게 한다.
+/// 원본을 `DISPLAY_DOWNSAMPLE_RATIO` 이상으로 그리면 축소본이 필요 없으므로 `None`.
+pub fn display_downsample_size(src: (u32, u32), slot: (u32, u32)) -> Option<(u32, u32)> {
+    if src.0 == 0 || src.1 == 0 || slot.0 == 0 || slot.1 == 0 {
+        return None;
+    }
+    let s = (slot.0 as f64 / src.0 as f64).max(slot.1 as f64 / src.1 as f64);
+    if !s.is_finite() || s >= DISPLAY_DOWNSAMPLE_RATIO {
+        return None;
+    }
+    let w = ((src.0 as f64 * s).round() as u32).clamp(1, src.0);
+    let h = ((src.1 as f64 * s).round() as u32).clamp(1, src.1);
+    Some((w, h))
+}
+
+/// 핀 끌어 옮기기 기준점: 끌기를 시작한 순간의 창 원점·크기·커서(같은 좌표계 — 맥은 CG 전역 포인트,
+/// Windows는 물리 px).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinDragAnchor {
+    pub origin: (f64, f64),
+    pub size: (f64, f64),
+    pub cursor: (f64, f64),
+}
+
+impl PinDragAnchor {
+    /// 지금 커서·창 크기에서의 창 원점. 커서가 창 안에서 잡은 자리를 비율로 지켜, 끌기 도중 배율이 다른 화면으로
+    /// 넘어가 창 물리 크기가 바뀌어도 커서가 처음 잡은 자리에 그대로 있게 한다. 값이 비정상이면 `None`.
+    pub fn origin_at(&self, cursor: (f64, f64), size: (f64, f64)) -> Option<(f64, f64)> {
+        let finite = |p: (f64, f64)| p.0.is_finite() && p.1.is_finite();
+        if !finite(cursor) || !finite(size) || !finite(self.origin) || !finite(self.size) || !finite(self.cursor) {
+            return None;
+        }
+        let ratio = |now: f64, start: f64| if start > 0.0 && now > 0.0 { now / start } else { 1.0 };
+        let grab_x = (self.cursor.0 - self.origin.0) * ratio(size.0, self.size.0);
+        let grab_y = (self.cursor.1 - self.origin.1) * ratio(size.1, self.size.1);
+        Some((cursor.0 - grab_x, cursor.1 - grab_y))
+    }
+}
+
 /// 클립보드 이미지의 100% 기준 논리 크기(`base_logical`)와 초기 배율(10..=100)을 계산한다.
 /// 10%로 줄여도 모니터 작업 영역 80%를 넘는 초거대 이미지는 `base_logical`을 비율 유지 축소해 휠 단조성을 지킨다.
 pub fn normalize_clipboard_image_base(w: u32, h: u32, monitor_scale: f64, work_logical: (f64, f64)) -> ((f64, f64), u32) {
@@ -1125,6 +1169,41 @@ mod tests {
         assert_eq!(next_zoom(110, -1), 125, "단계 밖 값 → 위 단계");
         assert_eq!(next_zoom(110, 1), 100, "단계 밖 값 → 아래 단계");
         assert_eq!(next_zoom(100, 0), 100);
+    }
+
+    #[test]
+    fn 끌기는_잡은_자리를_지키며_커서를_따라간다() {
+        let a = PinDragAnchor { origin: (100.0, 200.0), size: (400.0, 300.0), cursor: (150.0, 230.0) };
+        // 같은 크기: 커서 이동량만큼 그대로
+        assert_eq!(a.origin_at((150.0, 230.0), (400.0, 300.0)), Some((100.0, 200.0)));
+        assert_eq!(a.origin_at((-250.0, 1030.0), (400.0, 300.0)), Some((-300.0, 1000.0)));
+        // 배율이 두 배인 화면으로 넘어가 물리 크기가 두 배가 되어도 커서는 창 안 같은 비율 자리(왼쪽에서 50/400)
+        assert_eq!(a.origin_at((2000.0, 500.0), (800.0, 600.0)), Some((1900.0, 440.0)));
+        // 비정상 값은 옮기지 않는다
+        assert_eq!(a.origin_at((f64::NAN, 0.0), (400.0, 300.0)), None);
+        assert_eq!(a.origin_at((0.0, 0.0), (f64::INFINITY, 300.0)), None);
+        // 크기 0(측정 실패)은 처음 잡은 거리 그대로
+        let z = PinDragAnchor { origin: (0.0, 0.0), size: (0.0, 0.0), cursor: (10.0, 10.0) };
+        assert_eq!(z.origin_at((30.0, 40.0), (0.0, 0.0)), Some((20.0, 30.0)));
+    }
+
+    #[test]
+    fn 표시_축소본은_원본_비율을_지키고_필요할_때만_만든다() {
+        // 1528×13232 원본을 10%(153×1323 칸)로 그리면 같은 비율의 축소본(두 축 모두 칸 이상)
+        assert_eq!(display_downsample_size((1528, 13232), (153, 1323)), Some((153, 1325)));
+        // studio 막대(31px)·틀(6px)로 칸 비율이 원본과 달라도 두 축 모두 덮는 균일 배율 → 찌그러짐 없음
+        let (w, h) = display_downsample_size((2000, 1000), (412, 237)).unwrap();
+        assert_eq!((w, h), (474, 237));
+        assert!((w as f64 / h as f64 - 2.0).abs() < 0.01);
+        // 65% 이상으로 그리면 원본 그대로
+        assert_eq!(display_downsample_size((1000, 1000), (650, 650)), None);
+        assert_eq!(display_downsample_size((1000, 1000), (1200, 1200)), None);
+        assert_eq!(display_downsample_size((1000, 1000), (649, 649)), Some((649, 649)));
+        // 크기 0은 만들지 않는다
+        assert_eq!(display_downsample_size((0, 10), (5, 5)), None);
+        assert_eq!(display_downsample_size((10, 10), (0, 5)), None);
+        // 극단적으로 가는 그림: 짧은 축 1px을 덮는 균일 배율(최소 1px, 원본 비율 유지)
+        assert_eq!(display_downsample_size((16_000, 4), (100, 1)), Some((4000, 1)));
     }
 
     #[test]

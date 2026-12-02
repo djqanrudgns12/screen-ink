@@ -283,6 +283,37 @@ pub fn set_window_rect_atomic(hwnd: isize, x: i32, y: i32, w: i32, h: i32, topmo
     unsafe { SetWindowPos(hwnd as HWND, insert_after, x, y, w.max(1), h.max(1), flags) != 0 }
 }
 
+/// 크기·Z 순서·활성 상태는 그대로 두고 창 왼쪽 위만 물리 px `(x, y)`로 옮긴다(핀 끌기 틱).
+pub fn move_window_to(hwnd: isize, x: i32, y: i32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: 단일 HWND의 위치만 비활성화로 갱신한다.
+    unsafe { SetWindowPos(hwnd as HWND, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != 0 }
+}
+
+/// 좌우 단추 바꿈(`SM_SWAPBUTTON`)을 반영한 주 단추의 물리 가상 키(`GetAsyncKeyState`는 물리 단추를 읽는다).
+pub(crate) fn primary_button_vk(swapped: bool) -> u16 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
+    if swapped {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    }
+}
+
+/// 주 마우스 단추(왼손잡이 설정이면 물리 오른쪽)를 지금 누르고 있는지(핀 끌기 끝 판정).
+pub fn primary_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // SAFETY: 읽기 전용 시스템 지표·비동기 단추 상태 조회.
+    unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        GetAsyncKeyState(i32::from(primary_button_vk(swapped))) < 0
+    }
+}
+
 const PIN_TOOLBAR_SUBCLASS_ID: usize = 0x5349_5054;
 static PIN_TOOLBAR_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static PIN_TOOLBAR_NOACTIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -581,6 +612,13 @@ mod tests {
     #[test]
     fn 지금은_보안_화면이_아니다() {
         assert!(!super::secure_desktop_active());
+    }
+
+    #[test]
+    fn 주_단추는_좌우_바꿈_설정을_따른다() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
+        assert_eq!(super::primary_button_vk(false), VK_LBUTTON);
+        assert_eq!(super::primary_button_vk(true), VK_RBUTTON);
     }
 
     #[test]
