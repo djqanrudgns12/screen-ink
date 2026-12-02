@@ -532,6 +532,8 @@
 
       return () => {
         alive = false;
+        if (dragging) onPointerUp();
+        down = null;
         unsub?.();
         clearTimeout(tipTimer);
         clearTimeout(copiedTimer);
@@ -657,7 +659,17 @@
     cornerStartW = Math.max(1, logicalW);
     cornerStartRuns = cloneRuns(runs);
     const ok = await client.pinResizeStart?.(pinId, dir, chromeInsets)?.catch(() => false);
-    if (!ok) return;
+    if (!ok) {
+      if (mySessionSeq === resizeSessionSeq) {
+        resizing = false;
+        resizeStepQueued = null;
+        resizeDir = '';
+        resizeHudText = '';
+        resizeSnapped100 = false;
+        resizeAspectFree = false;
+      }
+      return;
+    }
     if (!resizing || mySessionSeq !== resizeSessionSeq) {
       await client.pinResizeEnd?.(pinId)?.catch(() => {});
       return;
@@ -758,7 +770,15 @@
 
   function onPointerMove(e) {
     if (!hover) hover = true;
+    if (dragging) {
+      if (e.buttons === 0) onPointerUp();
+      return;
+    }
     if (!down) return;
+    if (e.buttons === 0) {
+      down = null;
+      return;
+    }
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) >= DRAG_START_PX) {
       down = null;
       dragging = true;
@@ -769,6 +789,12 @@
         // 붙잡기 실패: 앱이 주 단추 상태로 끌기 끝을 판정한다
       }
       client.pinAction(pinId, 'drag').catch(() => {});
+    }
+  }
+
+  function onWinPointerMove(e) {
+    if (dragging && e.buttons === 0) {
+      onPointerUp();
     }
   }
 
@@ -976,7 +1002,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeyDown} />
+<svelte:window onkeydown={onKeyDown} onblur={onPointerUp} onpointermove={onWinPointerMove} />
 
 {#snippet headerActions()}
   {#if info?.kind === 'text'}
