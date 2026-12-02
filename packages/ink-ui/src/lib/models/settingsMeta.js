@@ -50,7 +50,6 @@ export const SETTING_LABEL_KEYS = {
   'annotate.font': 'integ.setting.annotate.font',
   'annotate.style': 'integ.setting.annotate.style',
   'zoom.startScale': 'meta.setting.zoom.startScale',
-  'zoom.follow': 'meta.setting.zoom.follow',
   'zoom.crispText': 'meta.setting.zoom.crispText',
   'zoom.cursorStyle': 'meta.setting.zoom.cursorStyle',
   'zoom.minimap': 'meta.setting.zoom.minimap',
@@ -142,11 +141,6 @@ const VALUE_KEY_MAPS = {
   'draw.esc': {
     step: 'page.draw.esc.step',
     exit: 'page.draw.esc.exit',
-  },
-  'zoom.follow': {
-    pointer: 'page.draw.zoomFollow.pointer',
-    smooth: 'meta.value.zoomFollow.smoothFull',
-    instant: 'meta.value.zoomFollow.instantFull',
   },
   'zoom.cursorStyle': {
     brackets: 'page.draw.zoomCursorStyle.brackets',

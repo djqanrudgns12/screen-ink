@@ -293,15 +293,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     keywords: ['실시간 확대', '확대', '휠', '배율', '처음 확대', 'zoom', 'wheel', 'scale', 'initial', '1.2'],
   },
   {
-    id: 'zoom.follow',
-    tab: 'zoom',
-    tabKey: 'settings.tab.zoom',
-    titleKo: '커서 따라가기',
-    titleEn: 'Follow cursor',
-    matchTexts: ['커서 따라가기', 'Follow cursor', 'Cursor follow'],
-    keywords: ['실시간 확대', '확대', '줌', '따라가기', '포인터', 'zoom', 'follow', 'cursor'],
-  },
-  {
     id: 'zoom.cursorStyle',
     tab: 'zoom',
     tabKey: 'settings.tab.zoom',
@@ -710,7 +701,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     titleKo: '정보 · 버전 · 오픈소스 고지',
     titleEn: 'About · Version · Open-source',
     matchTexts: ['버전', 'Version', '오픈소스', 'Open-source notices', '글꼴', 'Fonts', 'Lucide', 'Lucide Icons'],
-    keywords: ['정보', '버전', '만든 이', '찰떡쌤', '라이선스', '오픈소스', '글꼴', '아이콘', 'pdf-lib', 'freesentation', 'paperlogy', 'sil ofl', '개인정보', '외부 전송', 'about', 'version', 'license', 'credits', 'opensource', 'fonts'],
+    keywords: ['정보', '버전', '만든 이', '찰떡쌤', '스파크쌤', '라이선스', '오픈소스', '글꼴', '아이콘', 'pdf-lib', 'freesentation', 'paperlogy', 'sil ofl', '개인정보', '외부 전송', 'about', 'version', 'license', 'credits', 'opensource', 'fonts'],
   },
 ];
 

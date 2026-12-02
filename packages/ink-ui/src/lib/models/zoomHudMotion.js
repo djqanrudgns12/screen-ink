@@ -271,20 +271,6 @@ export function snapToDevicePixel(v, dpr = 1) {
 }
 
 /**
- * 외삽 기준 프레임 수. 진짜 OS 커서(마우스 위치대로·고정)나 HUD가 그리는 1× 포인터가 기준이면
- * 화면에 보일 때까지(+1프레임) 내다보고, 돋보기가 확대 커서를 직접 그리는 모드(맥 가운데로 따라가기)는
- * 그 커서도 같은 틱 표본이라 rAF 시각까지만 맞춘다.
- * @param {{follow?: string, locked?: boolean, renderPointer?: boolean} | null | undefined} zoom
- * @returns {number}
- */
-export function predictLeadFrames(zoom) {
-  if (!zoom) return 0;
-  if (zoom.renderPointer || zoom.locked) return PRESENT_LEAD_FRAMES;
-  if (zoom.follow === 'smooth' || zoom.follow === 'instant') return 0;
-  return PRESENT_LEAD_FRAMES;
-}
-
-/**
  * rAF 간격으로 화면 주사 간격을 따라간다(건너뛴 프레임은 무시).
  * @param {number} prev
  * @param {number} dt

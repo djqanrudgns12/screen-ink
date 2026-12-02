@@ -9,7 +9,7 @@
 | 영문 표기 | **`ShookShok`** — 영어로만 쓰는 곳(영어 스토어 설명·사이트 영어 부분·영문 병기) | **반영 끝**(3장) |
 | 파일·폴더 이름 | **`Shookshok`** — 실행 파일·설치 폴더·사진 폴더·설정 폴더·캡처 파일 이름 틀·내보내기 파일 | **반영 끝**(3장) |
 | 앱 고유 ID | **`com.ssamuniverse.shookshok`** (가진 도메인 `ssamuniverse.com`을 거꾸로, ID는 소문자 관례) | **반영 끝**(3장). 배포 뒤에는 바꾸지 않는다 |
-| 개발자 | **`찰떡쌤`** | **반영 끝**(2장) |
+| 개발자 | **`찰떡쌤 · 스파크쌤`** | **반영 끝**(2장) |
 | 라이선스 | **MIT 유지** | **반영 끝**(4장) |
 
 ## 1. 공식 앱 아이콘
@@ -75,10 +75,11 @@
 
 ## 2. 개발자 표기 규칙
 
-- **저작권 줄**: **`© 2026 [마스코트] 찰떡쌤. MIT License.`** (스토어 저작권 칸: `© 2026 찰떡쌤. MIT License.`)
+- **저작권 줄**: **`© 2026 [찰떡 마스코트] 찰떡쌤 · [스파크 마스코트] 스파크쌤 · MIT 라이선스`** (스토어 저작권 칸: `© 2026 찰떡쌤 · 스파크쌤. MIT License.`)
 - **앱 이름+버전**: `슉쇽 · v{version}` 아래 줄에 저작권 표기
-- **첫 화면 / 안내**: `[마스코트] Made by. 찰떡쌤`
-- **마스코트 규격**: 줄 안에서는 14~20px(`packages/ink-ui/src/lib/icons/chaltteok@1x.webp`, `@2x.webp`), 첫 화면에서는 32px 사용.
+- **첫 화면 / 안내**: `만든 이: [찰떡 마스코트] 찰떡쌤 · [스파크 마스코트] 스파크쌤` (영문: `Made by [찰떡] Chaltteok-ssaem · [스파크] Spark-ssaem`)
+- **순서 규칙**: 항상 `찰떡쌤` → `스파크쌤` 순서로 나란히 표기한다.
+- **마스코트 규격**: 줄 안에서는 14~20px(`packages/ink-ui/src/lib/icons/chaltteok@1x.webp`, `@2x.webp`, `spark@1x.webp`, `@2x.webp`), 첫 화면에서는 32px 사용.
 
 ## 3. 앱 이름 — 바꾼 자리(2026-11-26)
 
@@ -94,8 +95,8 @@
 | `apps/screen-ink/index.html` 제목 · 로그 파일 이름 · 시작 실패 문구 | `screen-ink` | `슉쇽` · `Shookshok` · `슉쇽을 시작하지 못했어요` |
 | 트레이 풍선말 · 팝오버 창 제목 · 트레이 메뉴 머리 · `aria-label` | `screen-ink`, `screen-ink 메뉴` | `슉쇽`, `슉쇽 메뉴` |
 | 설정 창 제목 · 사이드바 브랜드 · 파일 대화상자 필터 | `screen-ink 설정`, `screen-ink` | `슉쇽 설정`, `슉쇽` |
-| 설정 › 정보 | 버전 · 오픈소스 고지 | + `만든 이 찰떡쌤` · `라이선스 MIT` 줄, 맨 아래 `슉쇽 · v버전` + `© 2026 [마스코트] 찰떡쌤. MIT License.` |
-| 첫 실행 안내 | `screen-ink가 준비됐어요` | `슉쇽이 준비됐어요` + `[마스코트] Made by. 찰떡쌤` |
+| 설정 › 정보 | 버전 · 오픈소스 고지 | + `만든 이: [찰떡] 찰떡쌤 · [스파크] 스파크쌤` · `라이선스 MIT` 줄, 맨 아래 `슉쇽 · v버전` + `© 2026 [찰떡] 찰떡쌤 · [스파크] 스파크쌤 · MIT 라이선스` |
+| 첫 실행 안내 | `screen-ink가 준비됐어요` | `슉쇽이 준비됐어요` + `만든 이: [찰떡] 찰떡쌤 · [스파크] 스파크쌤` |
 | 기본 저장 폴더 | `사진\screen-ink` | `사진\Shookshok` |
 | 설정 폴더 | `%APPDATA%\screen-ink` | `%APPDATA%\Shookshok`. **새 폴더가 없고 옛 폴더가 있으면 시작할 때 한 번 옮긴다**(Windows는 폴더 이름 대소문자를 가리지 않아 `shookshok`과 같은 폴더) |
 | 포터블 표시 파일 | `screen-ink.portable` | `Shookshok.portable`. 옛 이름도 포터블로 본다 |
@@ -104,8 +105,8 @@
 | 오류 문구 | `이 파일은 screen-ink 설정이 아니에요` | `이 파일은 슉쇽 설정이 아니에요` |
 | 섬·오버레이·핀 창 제목(안 보임) · 로그 문장 | `screen-ink island` 등 | `ShookShok island` 등 |
 | 안내 사이트(`site/`) | `screen-ink`, 주황 점 | 한국어 `슉쇽`·영어 `ShookShok`, 제목·바닥 `슉쇽 ShookShok`, 앱 아이콘(`site/icon.png`, 파비콘 겸) |
-| 스토어 등록 자료 | 앱 이름 미정, `© 2026 screen-ink contributors` | 한국어 `슉쇽`·영어 `ShookShok`, `© 2026 찰떡쌤. MIT License.` |
-| `LICENSE` · `README.md` 제목 | `djqanrudgns12`, `screen-ink (가칭)` | `찰떡쌤`, `슉쇽 (ShookShok)` |
+| 스토어 등록 자료 | 앱 이름 미정, `© 2026 screen-ink contributors` | 한국어 `슉쇽`·영어 `ShookShok`, `© 2026 찰떡쌤 · 스파크쌤. MIT License.` |
+| `LICENSE` · `README.md` 제목 | `djqanrudgns12`, `screen-ink (가칭)` | `찰떡쌤 · 스파크쌤`, `슉쇽 (ShookShok)` |
 | 브랜드 그림 파일 | `shookshok-icon-*.png` | `docs/brand/official/Shookshok-icon-1024.png` · `-256.png` |
 
 그대로 둔 것(사용자에게 안 보임): 저장소·폴더 이름 `screen-ink`, 크레이트 `tauri-plugin-screen-ink`·`ink-*`, npm `@screen-ink/*`, 플러그인 이름과 명령 `plugin:screen-ink|…`, 이벤트 `screen-ink://…`, 트레이 ID, 스레드 이름. GitHub 주소(`djqanrudgns12/screen-ink`)도 그대로.
@@ -115,7 +116,7 @@ ID를 바꾸면서 달라지는 것: Tauri가 ID로 정하는 폴더(로그 `%LO
 ## 4. 라이선스 — MIT 유지
 
 - 공개 오픈소스 저장소 및 코드 서명 정책과의 호환을 위해 MIT 라이선스를 유지한다.
-- 저작권 표기는 **`© 2026 [마스코트] 찰떡쌤. MIT License.`** 형식으로 통일한다(`LICENSE` 및 스토어 메타데이터 포함).
+- 저작권 표기는 **`© 2026 [찰떡] 찰떡쌤 · [스파크] 스파크쌤 · MIT 라이선스`** 형식으로 통일한다(`LICENSE` 및 스토어 메타데이터 포함).
 
 ## 5. 남은 일
 

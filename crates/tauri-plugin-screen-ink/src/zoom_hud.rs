@@ -9,7 +9,6 @@
 //! - 맥(M13)은 `MacMagnifier`(SCStream → CALayer)에 같은 HUD·틱을 붙인다. 그 밖은 확대가 없다(`NoMagnifier`, HUD 창도 만들지 않음).
 
 use ink_app::LiveZoomState;
-use ink_domain::zoom::FollowMode;
 use std::borrow::Cow;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Runtime};
@@ -23,10 +22,8 @@ struct SentHudKey {
     scale_label: String,
     monitor_label: String,
     cursor_style: String,
-    render_pointer: bool,
     show_minimap: bool,
     locked: bool,
-    follow: FollowMode,
     cursor_q: Option<(i32, i32)>,
     vp_q: Option<(i32, i32, i32, i32)>,
     emitted_exact: Option<(u64, u64)>,
@@ -82,10 +79,8 @@ impl ZoomHudDeduper {
                 && prev.scale_label == st.scale_label
                 && prev.monitor_label == st.monitor_label
                 && prev.cursor_style == st.cursor_style
-                && prev.render_pointer == st.render_pointer
                 && prev.show_minimap == st.show_minimap
-                && prev.locked == st.locked
-                && prev.follow == st.follow;
+                && prev.locked == st.locked;
 
             if same_structure && cursor_q == prev.cursor_q && vp_q == prev.vp_q {
                 if is_stop_sample && !prev.stop_delivered {
@@ -106,10 +101,8 @@ impl ZoomHudDeduper {
             prev.scale_label.clone_from(&st.scale_label);
             prev.monitor_label.clone_from(&st.monitor_label);
             prev.cursor_style.clone_from(&st.cursor_style);
-            prev.render_pointer = st.render_pointer;
             prev.show_minimap = st.show_minimap;
             prev.locked = st.locked;
-            prev.follow = st.follow;
             prev.cursor_q = cursor_q;
             prev.vp_q = vp_q;
             prev.emitted_exact = cur_exact;
@@ -123,10 +116,8 @@ impl ZoomHudDeduper {
             scale_label: st.scale_label.clone(),
             monitor_label: st.monitor_label.clone(),
             cursor_style: st.cursor_style.clone(),
-            render_pointer: st.render_pointer,
             show_minimap: st.show_minimap,
             locked: st.locked,
-            follow: st.follow,
             cursor_q,
             vp_q,
             emitted_exact: cur_exact,
@@ -255,7 +246,6 @@ mod win {
     use crate::{Ink, ISLAND, POPOVER};
     use ink_app::{Frame, Magnifier, MagnifierFrame, PauseOutcome, ZoomInput};
     use ink_domain::geometry::PhysRect;
-    use ink_domain::zoom::FollowMode;
     use ink_platform_windows::events::set_window_shown;
     use ink_platform_windows::magnifier::ZoomHookEvent;
     use ink_platform_windows::wgc_magnifier::WinZoomMagnifier;
@@ -542,10 +532,6 @@ mod win {
             Ok(())
         }
 
-        fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
-            self.inner.needs_hud_pointer(locked, follow)
-        }
-
         fn stop(&mut self) {
             self.gen.fetch_add(1, Ordering::SeqCst);
             self.hide_hud();
@@ -648,7 +634,6 @@ mod mac {
     use crate::Ink;
     use ink_app::{Frame, Magnifier, MagnifierFrame, PauseOutcome};
     use ink_domain::geometry::PhysRect;
-    use ink_domain::zoom::FollowMode;
     use ink_platform_macos::magnifier::MacMagnifier;
     use ink_platform_macos::vsync;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -840,10 +825,6 @@ mod mac {
             self.inner.update_frame(frame)
         }
 
-        fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
-            self.inner.needs_hud_pointer(locked, follow)
-        }
-
         fn stop(&mut self) {
             self.stop_ticks();
             self.hud_shown = false;
@@ -963,11 +944,9 @@ mod tests {
             },
             cursor_css: Some(LogicalPoint { x, y }),
             cursor_style: "brackets".into(),
-            render_pointer: false,
             show_minimap,
             locked: false,
             sample_t,
-            follow: FollowMode::Smooth,
         }
     }
 

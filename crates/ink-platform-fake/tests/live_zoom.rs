@@ -112,11 +112,11 @@ fn 쉬다가_alt2는_커서_모니터에_돋보기와_확대_섬을_띄우고_es
 
     let hud = w.last_zoom().flatten().expect("HUD 상태");
     assert_eq!(
-        (hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.cursor_style.as_str(), hud.render_pointer, hud.show_minimap, hud.locked),
-        ("모니터 1", "×1.2", "brackets", false, true, false)
+        (hud.monitor_label.as_str(), hud.scale_label.as_str(), hud.cursor_style.as_str(), hud.show_minimap, hud.locked),
+        ("모니터 1", "×1.2", "brackets", true, false)
     );
     assert!((hud.viewport.w - 1.0 / 1.2).abs() < 1e-6 && (hud.viewport.h - 1.0 / 1.2).abs() < 1e-6);
-    // 확대 화면의 커서 = 실제 커서 핫스폿 — 클릭 자리가 곧 보이는 자리
+    // 확대 화면의 커서 = 실제 커서 핫스팟 — 클릭 자리가 곧 보이는 자리
     let c = hud.cursor_css.expect("커서가 확대 화면 안");
     assert_eq!((c.x, c.y), (400.0, 300.0));
     // 커서를 옮기면 다음 틱에 그 자리 둘레가 확대된다(모서리 → 모서리)
@@ -173,7 +173,7 @@ fn settle_exit(s: &mut InkService) -> usize {
 }
 
 #[test]
-fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스폿을_따른다() {
+fn 마우스_위치대로_후광은_확대와_이동_뒤에도_물리_핫스팟을_따른다() {
     for platform in [Platform::Mac, Platform::Win] {
         check_pointer_halo(platform);
     }
@@ -204,32 +204,6 @@ fn check_pointer_halo(platform: Platform) {
         cursor(&w, x + 146, y + 88);
         s.tick_zoom_with(DT);
         check(x + 146, y + 88);
-    }
-}
-
-#[test]
-fn 맥_가운데로_따라가는_두_방식은_확대된_커서에_후광을_놓는다() {
-    for follow in ["instant", "smooth"] {
-        let w = FakeWorld::new();
-        let mut s = service_on(&w, Platform::Mac);
-        assert!(s.update_setting("zoom.follow", &json!(follow)).ok);
-        cursor(&w, 700, 400);
-        s.on_hotkey("zoom");
-        let check = |x: i32, y: i32| {
-            let vp = w.magnifier.0.lock().unwrap().last_frame.unwrap().viewport;
-            let hotspot_x = (f64::from(x) - vp.ox + 0.5) * vp.scale - 0.5;
-            let hotspot_y = (f64::from(y) - vp.oy + 0.5) * vp.scale - 0.5;
-            let c = w.last_zoom().flatten().unwrap().cursor_css.unwrap();
-            assert!((c.x - hotspot_x).abs() <= 1.0 && (c.y - hotspot_y).abs() <= 1.0, "{follow} {}배 {c:?}", vp.scale);
-        };
-        check(700, 400);
-        s.zoom_input(ZoomInput::Wheel { dy: -68, session: None, cursor: None });
-        settle(&mut s);
-        assert_eq!(running(&w).unwrap().2, 8.0);
-        check(700, 400);
-        cursor(&w, 768, 430);
-        s.tick_zoom_with(DT);
-        check(768, 430);
     }
 }
 
@@ -338,91 +312,40 @@ fn 좌클릭_진입은_zoom_draw로_전환하고_우클릭_복귀와_옛_세션�
 }
 
 #[test]
-fn 가운데로_따라가기는_부드럽고_죽은_영역에서는_멈추고_설정은_바로_반영() {
+fn 확대_중_커서_스타일과_위치_지도_변경이_즉시_hud에_반영된다() {
     let w = FakeWorld::new();
     cursor(&w, 960, 540);
     let mut s = service(&w);
-    s.update_setting("zoom.follow", &json!("smooth"));
     s.on_hotkey("zoom");
     settle(&mut s);
-    assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
     let sent = || w.notifier.0.lock().unwrap().zooms.len();
     let updates_before = w.magnifier.0.lock().unwrap().updates.len();
 
-    // 죽은 영역(±80) 안 — 원본은 그대로, 틱마다 돋보기에 같은 값을 알린다(멈춤 감시 신호)
-    cursor(&w, 1000, 540);
-    assert!(s.tick_zoom_with(DT));
-    assert_eq!(running(&w).unwrap().1, PhysRect::new(160, 90, 1600, 900));
-    assert_eq!(w.magnifier.0.lock().unwrap().updates.len(), updates_before + 1);
-    let n = sent();
-    // 멈춘 1틱은 디바운스(max(2틱, 25ms))로 유예, 2틱(33ms)째에 멈춤 표본 1회 발행 후에는 보내지 않는다.
-    assert!(s.tick_zoom_with(DT));
-    assert_eq!(sent(), n, "1틱 미동에서는 멈춤 표본을 유예");
-    assert!(s.tick_zoom_with(DT));
-    assert_eq!(sent(), n + 1, "2틱·25ms 이상 정지 시 멈춤 표본 1회");
-    assert!(s.tick_zoom_with(DT));
-    assert_eq!(sent(), n + 1, "바뀐 것이 없으면 HUD에 다시 보내지 않는다");
-
-    // 바깥 — 죽은 영역을 넘은 만큼의 0.35
-    let prev_cx = s.zoom_view().unwrap().center_x;
-    assert!((prev_cx - 960.0).abs() < 0.1, "{prev_cx}");
-    cursor(&w, 1400, 540);
-    s.tick_zoom_with(DT);
-    let v = s.zoom_view().unwrap();
-    let expected = prev_cx + ((1400.0 - prev_cx) - 80.0) * 0.35;
-    assert!((v.center_x - expected).abs() < 1e-9, "{} vs {expected}", v.center_x);
-    assert_eq!(running(&w).unwrap().1.x, 286);
-
-    // 바로 따라가기로 바꾸면 다음 틱부터(가장자리 1920−800=1120에 가둔다)
-    s.update_setting("zoom.follow", &json!("instant"));
-    s.tick_zoom_with(DT);
-    assert_eq!(s.zoom_view().unwrap().center_x, 1120.0);
-    assert_eq!(running(&w).unwrap().1.x, 320);
-
-    // 위치 지도 끄기도 다음 틱에 HUD로
-    s.update_setting("zoom.minimap", &json!(false));
-    s.tick_zoom_with(DT);
-    assert!(!w.last_zoom().flatten().unwrap().show_minimap);
-
-    s.on_hotkey("zoom");
-    settle_exit(&mut s);
-    assert!(!s.tick_zoom_with(DT), "끝났으면 틱을 멈추라고 알린다");
-}
-
-#[test]
-fn 확대_중_커서_스타일_변경과_hud_포인터_전달() {
-    let w = FakeWorld::new();
-    w.magnifier.0.lock().unwrap().hud_pointer_on_follow = true;
-    cursor(&w, 960, 540);
-    let mut s = service(&w);
-    s.on_hotkey("zoom");
-
-    // 기본값: brackets, Pointer 모드에서는 render_pointer = false
+    // 기본값: brackets, minimap true
     let hud = w.last_zoom().flatten().unwrap();
     assert_eq!(hud.cursor_style, "brackets");
-    assert!(!hud.render_pointer);
+    assert!(hud.show_minimap);
+
+    // 정지 중에도 돋보기에는 하트비트 갱신을 보내고, HUD는 멈춤 표본 이후 중복 발행하지 않는다
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(w.magnifier.0.lock().unwrap().updates.len(), updates_before + 1);
+    let n = sent();
+    assert!(s.tick_zoom_with(DT));
+    assert_eq!(sent(), n, "바뀐 것이 없으면 HUD에 다시 보내지 않는다");
 
     // 확대 중 커서 스타일 변경 시 즉시 HUD에 반영
     assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
     assert_eq!(w.last_zoom().flatten().unwrap().cursor_style, "pill");
 
-    // Smooth 추적에서는 HUD 포인터 요청 true, ZoomDraw 중 HUD 포인터 false, 우클릭 복귀 시 true
-    assert!(s.update_setting("zoom.follow", &json!("smooth")).ok);
+    // 위치 지도 끄기도 다음 틱에 HUD로
+    assert!(s.update_setting("zoom.minimap", &json!(false)).ok);
     assert!(s.tick_zoom_with(DT));
-    assert!(w.last_zoom().flatten().unwrap().render_pointer);
+    assert!(!w.last_zoom().flatten().unwrap().show_minimap);
 
-    s.zoom_input(ZoomInput::Lock { session: None, cursor: None });
-    let Mode::Draw { session: ds, .. } = s.mode() else { panic!() };
-    assert_eq!(w.last_zoom(), Some(None));
-
-    s.draw_finish(ink_app::DrawFinish {
-        session: ds,
-        action: ink_app::DrawFinishAction::ReturnToZoom,
-        keep: false,
-        kept: None,
-        view: None,
-    });
-    assert!(w.last_zoom().flatten().unwrap().render_pointer);
+    // 종료 후에는 틱을 멈추라고 알린다
+    s.on_hotkey("zoom");
+    settle_exit(&mut s);
+    assert!(!s.tick_zoom_with(DT), "끝났으면 틱을 멈추라고 알린다");
 }
 
 #[test]
@@ -902,7 +825,6 @@ fn zoom_tick_zero_alloc_steady_state() {
     assert_eq!(ink_app::live_zoom::current_tick_cursor(), None, "틱 스코프 밖에서는 None으로 복원");
 
     // 2) 설정 변경이 캐시 리비전으로 즉시 반영되고, 이후 다시 1,000틱 0-할당이 유지된다.
-    assert!(s.update_setting("zoom.follow", &json!("smooth")).ok);
     assert!(s.update_setting("zoom.crispText", &json!(false)).ok);
     assert!(s.update_setting("zoom.cursorStyle", &json!("pill")).ok);
     assert!(s.update_setting("zoom.minimap", &json!(false)).ok);
@@ -911,7 +833,6 @@ fn zoom_tick_zero_alloc_steady_state() {
     cursor(&w, 1300, 700);
     assert!(s.tick_zoom_with(DT));
     let frame = mag_state.lock().unwrap().last_frame.expect("frame");
-    assert_eq!(frame.follow, ink_domain::zoom::FollowMode::Smooth);
     assert!(!frame.crisp_text);
     assert_eq!(mag_state.lock().unwrap().last_tick_cursor, Some(PhysPoint { x: 1300, y: 700 }));
     let hud = w.last_zoom().flatten().expect("HUD");
@@ -932,7 +853,7 @@ fn zoom_tick_zero_alloc_steady_state() {
 }
 
 #[test]
-fn 확대_hud_표본은_커서를_읽은_시각과_따라가기_모드를_싣고_멈추면_멈춤_표본을_한_번_보낸다() {
+fn 확대_hud_표본은_커서를_읽은_시각을_싣고_멈추면_멈춤_표본을_한_번_보낸다() {
     let w = FakeWorld::new();
     cursor(&w, 400, 300);
     let mut s = service(&w);
@@ -952,7 +873,6 @@ fn 확대_hud_표본은_커서를_읽은_시각과_따라가기_모드를_싣고
         assert!(hud.sample_t >= before - 1.0 && hud.sample_t <= after + 1.0, "{} not in [{before}, {after}]", hud.sample_t);
         assert!(hud.sample_t >= last_t, "표본 시각은 단조");
         last_t = hud.sample_t;
-        assert_eq!(hud.follow, ink_domain::zoom::FollowMode::Pointer);
         let c = hud.cursor_css.unwrap();
         assert_eq!((c.x, c.y), ((400 + i * 7) as f64, (300 + i * 3) as f64));
     }
@@ -969,12 +889,6 @@ fn 확대_hud_표본은_커서를_읽은_시각과_따라가기_모드를_싣고
         assert!(s.tick_zoom_with(DT));
     }
     assert_eq!(sent(), n + 1, "멈춘 뒤에는 보내지 않는다");
-
-    // 설정의 따라가기 모드가 표본에 실린다(HUD가 보상 기준을 고른다)
-    s.update_setting("zoom.follow", &json!("smooth"));
-    cursor(&w, 900, 500);
-    assert!(s.tick_zoom_with(DT));
-    assert_eq!(w.last_zoom().flatten().unwrap().follow, ink_domain::zoom::FollowMode::Smooth);
 }
 
 #[test]
@@ -1005,11 +919,11 @@ fn c2_240hz_멈춤_디바운스와_미니맵_격자_양자화_정착() {
     assert_eq!(w.notifier.0.lock().unwrap().zooms.len(), after_move + 1, "멈춤 확정 후 추가 틱 IPC 0회");
 
     // MiniMap 격자 내 미세 뷰포트 변화 억제 + 정착 시 정확한 최종 viewport 1회 보장
-    s.update_setting("zoom.follow", &json!("smooth"));
     s.update_setting("zoom.minimap", &json!(true));
+    s.zoom_input(ZoomInput::Wheel { dy: -2, session: None, cursor: None });
     cursor(&w, 700, 400);
     assert!(s.tick_zoom_with(DT));
-    // Smooth 수렴까지 틱 실행 후 마지막 발행된 HUD의 viewport가 service view.viewport와 정확히 일치해야 함
+    // 배율 수렴까지 틱 실행 후 마지막 발행된 HUD의 viewport가 service view.viewport와 정확히 일치해야 함
     settle(&mut s);
     for _ in 0..3 {
         assert!(s.tick_zoom_with(DT));

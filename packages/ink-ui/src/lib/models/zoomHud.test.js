@@ -26,7 +26,6 @@ const zoom = {
   viewport: { x: 0, y: 0.03, w: 0.5, h: 0.5 },
   cursorCss: { x: 801, y: 541 },
   cursorStyle: 'brackets',
-  renderPointer: false,
   showMinimap: true,
   locked: false,
 };

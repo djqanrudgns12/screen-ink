@@ -2,7 +2,7 @@
 //!
 //! `#[cfg(windows)]` 밖에서도 컴파일·테스트할 수 있도록 Win32/DXGI 타입 없이 순수 로직만 둔다.
 
-use ink_domain::zoom::{FollowMode, ViewportF};
+use ink_domain::zoom::ViewportF;
 use ink_domain::zoom_filter::{compute_v3_luma_gain, compute_zoom_shader_uniforms, FilterMode, ZoomShaderUniforms};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,11 +37,6 @@ pub fn select_win_backend(
         return PrimaryGpuChoice::Dxgi;
     }
     PrimaryGpuChoice::Win
-}
-
-/// `Wgc`·`Dxgi`·`Win` 모두 `Smooth`/`Instant` 비고정 추적 중에는 시스템 커서를 숨기고 HUD가 1× 벡터 커서를 그린다.
-pub fn needs_hud_pointer_for(active: WinZoomBackend, locked: bool, follow: FollowMode) -> bool {
-    active != WinZoomBackend::None && !locked && follow != FollowMode::Pointer
 }
 
 /// `ink-zoom-hud`를 `WDA_NONE`(공유 허용)으로 열어도 무한 거울·이중 HUD가 없는지 판정한다.
@@ -202,17 +197,6 @@ mod tests {
         assert_eq!(select_win_backend(false, false, true, true), PrimaryGpuChoice::Dxgi);
         assert_eq!(select_win_backend(false, true, false, true), PrimaryGpuChoice::Dxgi);
         assert_eq!(select_win_backend(false, false, false, false), PrimaryGpuChoice::Win);
-    }
-
-    #[test]
-    fn smooth_instant에서도_gpu_백엔드_포인터_표시_정책이_일관된다() {
-        for backend in [WinZoomBackend::Wgc, WinZoomBackend::Dxgi, WinZoomBackend::Win] {
-            assert!(!needs_hud_pointer_for(backend, false, FollowMode::Pointer));
-            assert!(needs_hud_pointer_for(backend, false, FollowMode::Smooth));
-            assert!(needs_hud_pointer_for(backend, false, FollowMode::Instant));
-            assert!(!needs_hud_pointer_for(backend, true, FollowMode::Smooth));
-        }
-        assert!(!needs_hud_pointer_for(WinZoomBackend::None, false, FollowMode::Smooth));
     }
 
     #[test]

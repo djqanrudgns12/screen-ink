@@ -932,10 +932,6 @@ impl ink_app::Magnifier for TracedMagnifier {
         self.0.reconfigure_share_compat(monitor, frame, compat)
     }
 
-    fn needs_hud_pointer(&self, locked: bool, follow: ink_domain::zoom::FollowMode) -> bool {
-        self.0.needs_hud_pointer(locked, follow)
-    }
-
     fn stop(&mut self) {
         self.1.push("magnifier.stop");
         self.0.stop();
@@ -1285,7 +1281,6 @@ pub struct MagnifierLog {
     pub reconfigures: Vec<bool>,
     pub prewarms: usize,
     pub share_compat_at_prewarm: Option<bool>,
-    pub hud_pointer_on_follow: bool,
     pub starts: usize,
     pub stops: usize,
     /// 원본·배율 갱신(틱·휠)
@@ -1374,11 +1369,6 @@ impl ink_app::Magnifier for FakeMagnifier {
         m.running = Some((monitor, frame.source, frame.viewport.scale));
         m.last_frame = Some(frame);
         Ok(())
-    }
-
-    fn needs_hud_pointer(&self, locked: bool, follow: ink_domain::zoom::FollowMode) -> bool {
-        let on = self.0.lock().unwrap().hud_pointer_on_follow;
-        on && !locked && follow != ink_domain::zoom::FollowMode::Pointer
     }
 
     fn stop(&mut self) {

@@ -195,7 +195,6 @@
   "meta.setting.timer.excludeFromCapture": "Exclude from capture & recording",
   "meta.setting.zoom.crispText": "Text sharpness boost",
   "meta.setting.zoom.cursorStyle": "Cursor style",
-  "meta.setting.zoom.follow": "Follow cursor",
   "meta.setting.zoom.minimap": "Show minimap",
   "meta.setting.zoom.shareCompat": "Screen-share compatibility",
   "meta.setting.zoom.startScale": "Initial zoom scale",
@@ -205,8 +204,6 @@
   "meta.storage.msix": "Store app",
   "meta.storage.portable": "Portable",
   "meta.value.countItems": "{n}",
-  "meta.value.zoomFollow.instantFull": "Instant",
-  "meta.value.zoomFollow.smoothFull": "Smooth center",
   "meta.setting.capture.fixedWidth": "Fixed region width",
   "meta.setting.capture.fixedHeight": "Fixed region height"
 }

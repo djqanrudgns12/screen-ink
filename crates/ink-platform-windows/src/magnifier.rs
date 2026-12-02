@@ -16,7 +16,6 @@
 //!   `Magnifier::wait_hidden`은 기본(할 일 없음) 그대로 둔다(HUD 묶음 `zoom_hud::HudMagnifier`도 그대로 맞다).
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
-use ink_domain::zoom::FollowMode;
 use std::sync::OnceLock;
 #[cfg(windows)]
 use std::time::Duration;
@@ -52,8 +51,8 @@ use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Magnification::{
-    MagInitialize, MagSetWindowFilterList, MagSetWindowSource, MagSetWindowTransform, MagShowSystemCursor, MagUninitialize, MAGTRANSFORM,
-    MW_FILTERMODE_EXCLUDE, WC_MAGNIFIER,
+    MagInitialize, MagSetWindowFilterList, MagSetWindowSource, MagSetWindowTransform, MagUninitialize, MAGTRANSFORM, MW_FILTERMODE_EXCLUDE,
+    WC_MAGNIFIER,
 };
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -87,10 +86,6 @@ const WM_WAKE: u32 = WM_APP + 0x51;
 const WM_EXIT: u32 = WM_APP + 0x52;
 #[cfg(windows)]
 const WM_REINSTALL_HOOK: u32 = WM_APP + 0x53;
-/// 커서가 확대 모니터 안이면 시스템 커서를 숨기고 돋보기 안 확대 커서만 보인다(커서 둘 방지).
-/// [확인 필요] 실기에서 확대 커서가 같이 사라지면 false로.
-#[cfg(windows)]
-const HIDE_SYSTEM_CURSOR: bool = true;
 #[cfg(windows)]
 const CLASS: PCWSTR = w!("ScreenInkMagnifierHost");
 /// 휠 한 칸(`WHEEL_DELTA`).
@@ -110,12 +105,6 @@ pub fn wheel_steps(acc: i32, delta: i32) -> (i32, i32) {
 /// 휠을 배율로 먹을지: 확대 모니터 안 + Shift를 누르지 않음. Shift+휠은 아래 앱으로(사용자 결정).
 pub fn eats_wheel(inside_monitor: bool, shift_down: bool) -> bool {
     inside_monitor && !shift_down
-}
-
-/// `WinMagnifier` 커서 정책: `MS_SHOWMAGNIFIEDCURSOR`는 배율 비대화를 막기 위해 항상 끄고,
-/// `Smooth`/`Instant` 비고정 추적 중에만 어긋난 시스템 커서를 숨긴다(`ZoomHud`가 1× 벡터 커서 표시).
-pub fn should_hide_system_cursor(locked: bool, follow: FollowMode) -> bool {
-    !locked && follow != FollowMode::Pointer
 }
 
 /// 배율 → 3×3 확대 행렬(이동 없음 — 위치는 원본 사각형이 정한다).
@@ -502,9 +491,6 @@ mod win_impl {
 struct Latest {
     source: PhysRect,
     scale: f64,
-    locked: bool,
-    follow: FollowMode,
-    cursor: Option<PhysPoint>,
     heartbeat: Instant,
 }
 
@@ -519,7 +505,6 @@ enum Cmd {
     Freeze { exclude: bool, reply: mpsc::Sender<Result<bool, String>> },
     SetExcludeAffinity { exclude: bool, reply: mpsc::Sender<()> },
     HidePaused { reply: mpsc::Sender<()> },
-    SystemCursor { hide: bool, reply: mpsc::Sender<bool> },
 }
 
 struct Shared {
@@ -542,17 +527,10 @@ impl Shared {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set_latest(&self, source: PhysRect, scale: f64, locked: bool, follow: FollowMode) {
-        self.set_latest_at(source, scale, locked, follow, None);
-    }
-
-    fn set_latest_at(&self, source: PhysRect, scale: f64, locked: bool, follow: FollowMode, cursor: Option<PhysPoint>) {
+    fn set_latest(&self, source: PhysRect, scale: f64) {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Latest {
             source,
             scale,
-            locked,
-            follow,
-            cursor,
             heartbeat: Instant::now(),
         };
     }
@@ -739,8 +717,6 @@ pub struct WinMagnifier {
     host: Option<Host>,
     hook: Option<MouseHook>,
     session: Arc<AtomicU64>,
-    locked: Arc<AtomicBool>,
-    follow: FollowMode,
     showing: bool,
     paused: bool,
     paused_visible: bool,
@@ -762,8 +738,6 @@ impl WinMagnifier {
             host: None,
             hook: None,
             session: Arc::new(AtomicU64::new(0)),
-            locked: Arc::new(AtomicBool::new(false)),
-            follow: FollowMode::Pointer,
             showing: false,
             paused: false,
             paused_visible: false,
@@ -780,8 +754,6 @@ impl WinMagnifier {
             host: None,
             hook: None,
             session: Arc::new(AtomicU64::new(0)),
-            locked: Arc::new(AtomicBool::new(false)),
-            follow: FollowMode::Pointer,
             showing: false,
             paused: false,
             paused_visible: false,
@@ -799,9 +771,6 @@ impl WinMagnifier {
             latest: Mutex::new(Latest {
                 source: PhysRect::new(0, 0, 1, 1),
                 scale: 1.0,
-                locked: false,
-                follow: FollowMode::Pointer,
-                cursor: None,
                 heartbeat: Instant::now(),
             }),
             cmds: Mutex::new(VecDeque::new()),
@@ -851,46 +820,13 @@ impl WinMagnifier {
         Ok((host.shared.clone(), host.hwnd.unwrap_or_default()))
     }
 
-    /// 블로킹 없이 이미 초기화된 호스트를 수확해 반환한다(GPU 커서 위임 등 핫패스용).
-    fn poll_ready_host(&mut self) -> Option<(Arc<Shared>, isize)> {
-        let host = self.host.as_mut()?;
-        if host.shared.dead.load(Ordering::SeqCst) {
-            self.host = None;
-            return None;
-        }
-        if host.hwnd.is_none() {
-            if let Some(rx) = host.init.as_ref() {
-                match rx.try_recv() {
-                    Ok(Ok(h)) => {
-                        host.init = None;
-                        host.hwnd = Some(h);
-                    }
-                    Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
-                        self.host = None;
-                        return None;
-                    }
-                    Err(mpsc::TryRecvError::Empty) => return None,
-                }
-            }
-        }
-        let hwnd = host.hwnd?;
-        Some((host.shared.clone(), hwnd))
-    }
-
     pub(crate) fn filter_applied(&self) -> bool {
         self.filter_applied
     }
 
-    /// `MagShowSystemCursor` 단일 스레드 소유 보장: WGC·DXGI의 커서 숨김/복구도 `ink-magnifier` 스레드로 위임한다.
-    pub(crate) fn set_system_cursor(&mut self, hide: bool) -> bool {
-        let Some((shared, hwnd)) = self.poll_ready_host() else {
-            return !hide;
-        };
-        let (tx, rx) = mpsc::channel();
-        if !Self::send(&shared, hwnd, Cmd::SystemCursor { hide, reply: tx }) {
-            return !hide;
-        }
-        rx.recv_timeout(CMD_TIMEOUT).unwrap_or(!hide)
+    #[cfg(test)]
+    pub(crate) fn is_prewarmed(&self) -> bool {
+        self.host.as_ref().is_some_and(|h| !h.shared.dead.load(Ordering::SeqCst))
     }
 
     /// 안 A″: 확대 프레임을 화면에 고정한 채 순간 `WDA_EXCLUDEFROMCAPTURE`를 적용해 클린 캡처에 대비한다.
@@ -973,7 +909,6 @@ impl ink_app::Magnifier for WinMagnifier {
                 scale,
             },
             locked: false,
-            follow: ink_domain::zoom::FollowMode::Pointer,
             crisp_text: true,
         };
         ink_app::Magnifier::start_frame(self, monitor, frame)
@@ -985,11 +920,9 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("empty monitor".into());
         }
         let (shared, hwnd) = self.ready_host()?;
-        self.follow = frame.follow;
-        shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
+        shared.set_latest(frame.source, frame.viewport.scale);
         shared.lost.store(false, Ordering::SeqCst);
         self.session.store(frame.session, Ordering::SeqCst);
-        self.locked.store(frame.locked, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         if !Self::send(&shared, hwnd, Cmd::Show { monitor, exclude: self.exclude.clone(), reply: tx }) {
             self.host = None;
@@ -1027,8 +960,7 @@ impl ink_app::Magnifier for WinMagnifier {
             self.stop();
             return Err("magnifier stopped".into());
         }
-        let locked = self.locked.load(Ordering::SeqCst);
-        host.shared.set_latest(source, scale, locked, self.follow);
+        host.shared.set_latest(source, scale);
         Ok(())
     }
 
@@ -1039,10 +971,8 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("magnifier stopped".into());
         }
         self.session.store(frame.session, Ordering::SeqCst);
-        self.locked.store(frame.locked, Ordering::SeqCst);
-        self.follow = frame.follow;
         let tick_cursor = ink_app::live_zoom::current_tick_cursor();
-        host.shared.set_latest_at(frame.source, frame.viewport.scale, frame.locked, frame.follow, tick_cursor);
+        host.shared.set_latest(frame.source, frame.viewport.scale);
         if let Some(h) = self.hook.as_mut() {
             if let Some(pt) = tick_cursor {
                 h.check_health(pt);
@@ -1055,10 +985,6 @@ impl ink_app::Magnifier for WinMagnifier {
             }
         }
         Ok(())
-    }
-
-    fn needs_hud_pointer(&self, locked: bool, follow: FollowMode) -> bool {
-        should_hide_system_cursor(locked, follow)
     }
 
     fn pause(&mut self) -> Result<ink_app::PauseOutcome, String> {
@@ -1115,9 +1041,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("magnifier host lost".into());
         }
         self.session.store(frame.session, Ordering::SeqCst);
-        self.locked.store(frame.locked, Ordering::SeqCst);
-        self.follow = frame.follow;
-        host.shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
+        host.shared.set_latest(frame.source, frame.viewport.scale);
         if let Some(h) = &self.hook {
             h.arm_return_from_draw();
         }
@@ -1132,9 +1056,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("magnifier host missing".into());
         };
         self.session.store(frame.session, Ordering::SeqCst);
-        self.locked.store(frame.locked, Ordering::SeqCst);
-        self.follow = frame.follow;
-        shared.set_latest(frame.source, frame.viewport.scale, frame.locked, frame.follow);
+        shared.set_latest(frame.source, frame.viewport.scale);
         shared.lost.store(false, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         if !Self::send(&shared, hwnd, Cmd::Show { monitor, exclude: self.exclude.clone(), reply: tx }) {
@@ -1447,57 +1369,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
     })
 }
 
-/// `ink-magnifier` 단일 소유 커서 가드(바뀔 때만 부르며, Drop으로 비정상 탈출 시에도 반드시 복구한다).
-#[derive(Default)]
-struct CursorGuard {
-    hidden: bool,
-}
-
-impl CursorGuard {
-    unsafe fn set_hidden(&mut self, hide: bool) {
-        if hide != self.hidden {
-            // SAFETY: `MagInitialize()`와 같은 `ink-magnifier` 스레드에서만 시스템 커서 표시를 바꾼다.
-            unsafe { MagShowSystemCursor(if hide { 0 } else { 1 }) };
-            self.hidden = hide;
-        }
-    }
-
-    unsafe fn sync_at(&mut self, monitor: PhysRect, cursor: Option<PhysPoint>) {
-        let inside = if let Some(pt) = cursor {
-            monitor.contains(pt)
-        } else {
-            let mut p = POINT { x: 0, y: 0 };
-            // SAFETY: 출력 점 하나.
-            let ok = unsafe { GetCursorPos(&mut p) };
-            ok != 0 && monitor.contains(PhysPoint { x: p.x, y: p.y })
-        };
-        // SAFETY: 동일 스레드 커서 가시성 동기화.
-        unsafe { self.set_hidden(inside) };
-    }
-
-    unsafe fn sync(&mut self, monitor: PhysRect) {
-        // SAFETY: 커서 위치 미지정 시 직접 질의한다.
-        unsafe { self.sync_at(monitor, None) };
-    }
-
-    unsafe fn restore(&mut self) {
-        // SAFETY: 숨겨진 커서 즉시 복구.
-        unsafe { self.set_hidden(false) };
-    }
-}
-
-impl Drop for CursorGuard {
-    fn drop(&mut self) {
-        // SAFETY: Magnification 런타임 해제 전 커서를 반드시 복구한다.
-        unsafe { self.restore() };
-    }
-}
-
 struct MagRuntimeGuard;
 
 impl Drop for MagRuntimeGuard {
     fn drop(&mut self) {
-        // SAFETY: `MagInitialize()`와 1:1 짝 해제(`CursorGuard`가 먼저 drop된 뒤 호출됨).
+        // SAFETY: `MagInitialize()`와 1:1 짝 해제.
         unsafe { MagUninitialize() };
     }
 }
@@ -1552,7 +1428,6 @@ unsafe fn register_class(inst: HINSTANCE) {
 
 /// 보이는 동안의 상태.
 struct Showing {
-    monitor: PhysRect,
     scale: Option<f64>,
     src_err_streak: u32,
     frozen: bool,
@@ -1577,7 +1452,6 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             return;
         }
         let _mag_rt = MagRuntimeGuard;
-        let mut cursor_guard = CursorGuard::default();
         let inst = GetModuleHandleW(std::ptr::null());
         register_class(inst);
         // 숨긴 채 1×1로 만든다(WS_VISIBLE 없음) — 확대할 때 모니터로 옮긴다
@@ -1645,13 +1519,13 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                 if r == 0 || r == -1 {
                     break 'run;
                 }
-                if !handle(shared, host, mag, &msg, &mut showing, &mut cursor_guard) {
+                if !handle(shared, host, mag, &msg, &mut showing) {
                     break 'run;
                 }
                 continue;
             }
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_QUIT || !handle(shared, host, mag, &msg, &mut showing, &mut cursor_guard) {
+                if msg.message == WM_QUIT || !handle(shared, host, mag, &msg, &mut showing) {
                     break 'run;
                 }
             }
@@ -1663,7 +1537,7 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             if l.heartbeat.elapsed() > WATCHDOG {
                 log::warn!("magnifier watchdog: no heartbeat for {} ms — hiding", l.heartbeat.elapsed().as_millis());
                 shared.lost.store(true, Ordering::SeqCst);
-                hide(host, &mut showing, &mut cursor_guard);
+                hide(host, &mut showing);
                 continue;
             }
             if s.scale != Some(l.scale) {
@@ -1674,11 +1548,6 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                     log::warn!("MagSetWindowTransform failed ({})", GetLastError());
                 }
             }
-            if HIDE_SYSTEM_CURSOR && should_hide_system_cursor(l.locked, l.follow) {
-                cursor_guard.sync_at(s.monitor, l.cursor);
-            } else {
-                cursor_guard.restore();
-            }
             // 원본을 다시 비춘다 — 이 호출이 주사율만큼 막혀 프레임 박자가 된다(REPORT §3)
             let t = Instant::now();
             if MagSetWindowSource(mag, rect(l.source)) == 0 {
@@ -1688,7 +1557,7 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                 }
                 if s.src_err_streak >= 30 {
                     shared.lost.store(true, Ordering::SeqCst);
-                    hide(host, &mut showing, &mut cursor_guard);
+                    hide(host, &mut showing);
                     continue;
                 }
             } else {
@@ -1702,15 +1571,14 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
             }
         }
 
-        hide(host, &mut showing, &mut cursor_guard);
-        cursor_guard.restore();
+        hide(host, &mut showing);
         shared.hwnd.store(0, Ordering::SeqCst);
         DestroyWindow(host);
     }
 }
 
 /// 메시지 하나. `false` = 스레드를 끝낸다.
-unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mut Option<Showing>, cursor_guard: &mut CursorGuard) -> bool {
+unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mut Option<Showing>) -> bool {
     match msg.message {
         WM_EXIT => false,
         WM_WAKE => {
@@ -1718,16 +1586,16 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
                 match cmd {
                     // SAFETY: 이 스레드가 만든 창.
                     Cmd::Show { monitor, exclude, reply } => {
-                        let r = unsafe { show(shared, host, mag, monitor, &exclude, showing, cursor_guard) };
+                        let r = unsafe { show(shared, host, mag, monitor, &exclude, showing) };
                         let _ = reply.send(r);
                     }
                     Cmd::Hide { reply } => {
                         // SAFETY: 위와 같음.
-                        unsafe { hide(host, showing, cursor_guard) };
+                        unsafe { hide(host, showing) };
                         let _ = reply.send(());
                     }
                     Cmd::Freeze { exclude, reply } => {
-                        let r = unsafe { freeze_host(host, showing, cursor_guard, exclude) };
+                        let r = unsafe { freeze_host(host, showing, exclude) };
                         let _ = reply.send(r);
                     }
                     Cmd::SetExcludeAffinity { exclude, reply } => {
@@ -1736,14 +1604,10 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
                     }
                     Cmd::HidePaused { reply } => {
                         unsafe {
-                            hide(host, showing, cursor_guard);
+                            hide(host, showing);
                             let _ = DwmFlush();
                         }
                         let _ = reply.send(());
-                    }
-                    Cmd::SystemCursor { hide, reply } => {
-                        unsafe { cursor_guard.set_hidden(hide) };
-                        let _ = reply.send(true);
                     }
                 }
             }
@@ -1760,11 +1624,10 @@ unsafe fn handle(shared: &Shared, host: HWND, mag: HWND, msg: &MSG, showing: &mu
     }
 }
 
-unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, cursor_guard: &mut CursorGuard, exclude: bool) -> Result<bool, String> {
+unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, exclude: bool) -> Result<bool, String> {
     let Some(s) = showing.as_mut() else {
         return Err("magnifier not showing".into());
     };
-    unsafe { cursor_guard.restore() };
     s.frozen = true;
     if !exclude {
         return Ok(true);
@@ -1776,7 +1639,7 @@ unsafe fn freeze_host(host: HWND, showing: &mut Option<Showing>, cursor_guard: &
             Ok(true)
         } else {
             // Win10 2004 미만 등에서 WDA_MONITOR(검정 창) 폴백 위험 시 안전하게 숨기고 DWM 합성을 기다린다.
-            hide(host, showing, cursor_guard);
+            hide(host, showing);
             let _ = DwmFlush();
             Ok(false)
         }
@@ -1791,11 +1654,10 @@ unsafe fn show(
     m: PhysRect,
     exclude: &[isize],
     showing: &mut Option<Showing>,
-    cursor_guard: &mut CursorGuard,
 ) -> Result<ShowMeta, String> {
     // SAFETY: 이 스레드가 만든 창, 버퍼는 지역 변수.
     unsafe {
-        hide(host, showing, cursor_guard);
+        hide(host, showing);
         let _ = SetWindowDisplayAffinity(host, WDA_NONE);
         if SetWindowPos(host, HWND_TOPMOST, m.x, m.y, m.w, m.h, SWP_NOACTIVATE) == 0 {
             return Err(format!("magnifier move failed ({})", GetLastError()));
@@ -1820,29 +1682,22 @@ unsafe fn show(
         InvalidateRect(mag, std::ptr::null(), 0);
         UpdateWindow(mag);
         let s = Showing {
-            monitor: m,
             scale: Some(l.scale),
             src_err_streak: 0,
             frozen: false,
             stats: FrameStats::new(),
         };
-        if HIDE_SYSTEM_CURSOR && should_hide_system_cursor(l.locked, l.follow) {
-            cursor_guard.sync(m);
-        } else {
-            cursor_guard.restore();
-        }
         *showing = Some(s);
         Ok(ShowMeta { filter_applied })
     }
 }
 
-unsafe fn hide(host: HWND, showing: &mut Option<Showing>, cursor_guard: &mut CursorGuard) {
+unsafe fn hide(host: HWND, showing: &mut Option<Showing>) {
     let Some(s) = showing.take() else { return };
     // SAFETY: 이 스레드가 만든 창.
     unsafe {
         let _ = SetWindowDisplayAffinity(host, WDA_NONE);
         ShowWindow(host, SW_HIDE);
-        cursor_guard.restore();
     }
     log::info!("{}", s.stats.line());
 }
@@ -1980,16 +1835,6 @@ mod tests {
         // 9) 모니터 밖 클릭·Shift+휠 → 통과
         assert_eq!(m.step_at(MouseHookInput::LeftDown { cursor: outside }, 6, false, 9000), (false, None));
         assert_eq!(m.step_at(MouseHookInput::Wheel { cursor: inside, delta: 120, shift: true }, 6, false, 9000), (false, None));
-    }
-
-    #[test]
-    fn 커서_숨김과_hud_포인터_정책() {
-        assert!(!should_hide_system_cursor(false, FollowMode::Pointer));
-        assert!(!should_hide_system_cursor(true, FollowMode::Pointer));
-        assert!(should_hide_system_cursor(false, FollowMode::Smooth));
-        assert!(!should_hide_system_cursor(true, FollowMode::Smooth));
-        assert!(should_hide_system_cursor(false, FollowMode::Instant));
-        assert!(!should_hide_system_cursor(true, FollowMode::Instant));
     }
 
     #[test]

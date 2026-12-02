@@ -22,7 +22,6 @@ test('실시간 확대: 시작하면 1.2× liveZoom 모드·확대 섬·HUD 상�
   assert.equal(zoom.monitorLabel, '모니터 1');
   assert.equal(zoom.scale, 1.2);
   assert.equal(zoom.cursorStyle, 'brackets');
-  assert.equal(zoom.renderPointer, false);
   assert.equal(zoom.locked, false);
   assert.ok(zoom.cursorCss);
 

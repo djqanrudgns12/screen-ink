@@ -566,9 +566,6 @@ pub struct LiveZoomState {
     pub cursor_css: Option<ink_domain::geometry::LogicalPoint>,
     /// 설정 `zoom.cursorStyle` ("brackets" | "ring" | "drop" | "pill" | "pulse")
     pub cursor_style: String,
-    /// `ZoomHud`가 확대 핫스폿에 1× 벡터 포인터를 함께 그릴지(Windows `WinMagnifier`의 `Smooth`/`Instant` 비고정 추적 전용)
-    #[serde(default)]
-    pub render_pointer: bool,
     /// 설정 `zoom.minimap`
     pub show_minimap: bool,
     /// 화면 고정 여부(좌클릭 고정 / 우클릭 해제)
@@ -578,8 +575,6 @@ pub struct LiveZoomState {
     /// 지연을 최근 두 표본의 속도로 보상(외삽)한다. 0 = 모름(보상하지 않고 받은 자리 그대로).
     #[serde(rename = "sampleT")]
     pub sample_t: f64,
-    /// 설정 `zoom.follow` — HUD 지연 보상의 기준(OS 커서·HUD 포인터 vs 돋보기가 그린 확대 커서)을 고른다.
-    pub follow: ink_domain::zoom::FollowMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

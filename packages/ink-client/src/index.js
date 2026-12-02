@@ -308,11 +308,9 @@
  * @property {{x: number, y: number, w: number, h: number}} viewport  위치 지도 0..1(원본 사각형 / 모니터)
  * @property {{x: number, y: number}} [cursorCss]  확대 화면 위 커서(HUD 창 안 CSS px) — 커서 표시기 기준점. 확대 화면 밖이면 없음
  * @property {'brackets'|'ring'|'drop'|'pill'|'pulse'} [cursorStyle]  설정 zoom.cursorStyle
- * @property {boolean} [renderPointer]  ZoomHud가 1× 벡터 포인터를 함께 그릴지
  * @property {boolean} showMinimap   설정 zoom.minimap
  * @property {boolean} [locked]      좌클릭으로 화면 고정 중인지
  * @property {number} [sampleT]      cursorCss를 만든 커서를 Rust가 읽은 벽시계 시각(epoch ms, 소수). HUD 지연 보상 기준 — 없거나 0이면 보상하지 않는다
- * @property {'pointer'|'smooth'|'instant'} [follow]  설정 zoom.follow — 지연 보상 기준(OS 커서·HUD 포인터 vs 돋보기가 그린 확대 커서)
  *
  * @typedef {| {type:'wheel', dy:number, session?:number, cursor?:{x:number, y:number}}
  *   | {type:'scroll', notches:number, session?:number, cursor?:{x:number, y:number}}
