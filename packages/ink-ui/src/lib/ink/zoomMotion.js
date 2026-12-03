@@ -1,5 +1,6 @@
-// 판서(Alt+1) 휠 확대의 부드러운 움직임 — 실시간 확대(Alt+2)가 쓰는 계산을 그대로 옮긴 순수 함수. DOM 의존 0.
+// 판서(Alt+1) 휠 확대의 부드러운 움직임 — 실시간 확대(Alt+2)와 같은 감쇠·휠 단위. DOM 의존 0.
 // 휠은 목표 배율만 옮기고, 화면은 프레임마다 목표 배율로 로그 공간 지수 감쇠한다(커서 고정점은 coords.zoomAt).
+// 판서는 viewportScaleSnap으로 화면 이동이 반 물리 픽셀 이내일 때 종료한다(고정 비율 스냅의 끝 튐 방지).
 //
 // 원천(값·식의 단일 원천은 Rust — 바꾸면 양쪽을 함께 바꾼다. zoomMotion.test.js가 Rust 원문과 값을 대조한다):
 //   crates/ink-domain/src/zoom.rs                 SCALE_ALPHA · SCALE_SNAP · MAX_DT · wheel_target() · advance_scale()
@@ -12,6 +13,8 @@ import { DEFAULT_START_ZOOM, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, clamp } from './coor
 export const ZOOM_SCALE_ALPHA = 0.36;
 /** 남은 로그 거리가 이보다 작으면 목표에 붙인다(0.2%). Rust `SCALE_SNAP`. */
 export const ZOOM_SCALE_SNAP = 0.002;
+/** 판서 확대 종료 시 허용하는 최대 화면 이동(물리 px). 배율 비율만으로 스냅하면 4K에서 수 px가 튄다. */
+export const ZOOM_SNAP_PHYS_PX = 0.5;
 /** 틱이 늦어도 한 번에 이 이상(초)은 진행하지 않는다. Rust `MAX_DT`. */
 export const ZOOM_MAX_DT_SEC = 0.25;
 /** 맥 트랙패드(연속 스크롤) 한 칸 = 40 pt(= 웹뷰 CSS px). Rust `POINTS_PER_NOTCH`. */
@@ -144,18 +147,35 @@ export function wheelTargetScale(current, notches, snap) {
 }
 
 /**
- * 다음 프레임 배율(Rust `advance_scale`): 로그 공간 지수 감쇠, 프레임 빈도와 무관. 충분히 가까우면 목표에 붙는다.
+ * 다음 프레임 배율: Rust `advance_scale`과 같은 로그 공간 지수 감쇠, 프레임 빈도와 무관.
+ * 판서는 이번 프레임 진행 전의 거리가 충분히 작을 때만 목표에 붙여 끝 튐을 제한한다.
  * @param {number} scale  지금 화면 배율
  * @param {number} target  목표 배율
  * @param {number} dtSec  지난 프레임과의 간격(초)
+ * @param {number} [snap] 로그 거리 종료 문턱. 판서는 화면 크기에 맞춰 더 작게 준다.
  */
-export function advanceScale(scale, target, dtSec) {
+export function advanceScale(scale, target, dtSec, snap = ZOOM_SCALE_SNAP) {
   if (Math.abs(scale - target) < EPS) return target;
   const now = Math.log(scale);
   const goal = Math.log(target);
-  if (Math.abs(goal - now) < ZOOM_SCALE_SNAP) return target;
+  if (Math.abs(goal - now) < snap) return target;
   const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, ZOOM_MAX_DT_SEC) : 0;
   const a = 1 - Math.pow(1 - ZOOM_SCALE_ALPHA, dt * 60);
   const l = now + (goal - now) * a;
-  return Math.abs(goal - l) < ZOOM_SCALE_SNAP ? target : Math.exp(l);
+  // 프레임 진행 뒤 남은 거리로 판정하면 이번 프레임 이동 + 잔여 거리를 합쳐 문턱보다 크게 튄다.
+  return Math.exp(l);
+}
+
+/**
+ * 고정점에서 가장 먼 화면 모서리도 반 물리 픽셀 이내일 때만 목표에 붙인다.
+ * @param {{ w: number, h: number }} viewport
+ * @param {{ x: number, y: number }} pivot
+ * @param {number} pixelRatio
+ */
+export function viewportScaleSnap(viewport, pivot, pixelRatio) {
+  const radius = Math.hypot(
+    Math.max(Math.abs(pivot.x), Math.abs(viewport.w - pivot.x)),
+    Math.max(Math.abs(pivot.y), Math.abs(viewport.h - pivot.y)),
+  ) * Math.max(1, pixelRatio);
+  return Math.min(ZOOM_SCALE_SNAP, Math.log1p(ZOOM_SNAP_PHYS_PX / Math.max(1, radius)));
 }
