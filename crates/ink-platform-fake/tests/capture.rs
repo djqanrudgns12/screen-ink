@@ -1356,56 +1356,92 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
     assert_eq!(alpha_filled, area, "출력 화소마다 한 번 알파 채우기");
 }
 
-#[test]
-fn 사각형_렌더_중_취소하거나_새_세션을_열면_결과를_버린다() {
-    for restart in [false, true] {
-        let world = FakeWorld::new();
-        let (tx, rx) = std::sync::mpsc::channel();
-        world.notifier.0.lock().unwrap().rect_renderer = Some(tx);
-        let mut app = service(&world);
-        app.on_hotkey("region");
-        confirm_region(&mut app);
-        let commit = rx.try_recv().expect("영역 렌더 예약")();
-        if restart {
-            app.start_capture(CaptureKind::Region);
-        } else {
-            app.capture_input(ink_app::CaptureInput::Command {
-                name: "cancel".into(),
-            });
-        }
-        let mode = app.mode();
-        commit(&mut app);
-        assert_eq!(app.mode(), mode);
-        assert!(world.desk.0.lock().unwrap().images.is_empty());
-        assert!(app.state().recent_captures.is_empty());
-        assert!(world
-            .notifier
-            .0
-            .lock()
-            .unwrap()
-            .capture_toasts
-            .iter()
-            .all(Option::is_none));
-    }
-}
-
-#[test]
-fn 사각형_렌더_중_같은_영역을_다시_확정하면_마지막_요청만_반영한다() {
+fn pending_region() -> (
+    FakeWorld,
+    InkService,
+    std::sync::mpsc::Receiver<ink_app::capture::RectRenderJob>,
+) {
     let world = FakeWorld::new();
     let (tx, rx) = std::sync::mpsc::channel();
     world.notifier.0.lock().unwrap().rect_renderer = Some(tx);
     let mut app = service(&world);
     app.on_hotkey("region");
     confirm_region(&mut app);
-    let first = rx.try_recv().expect("첫 렌더 예약")();
-    confirm_region(&mut app);
-    let last = rx.try_recv().expect("같은 영역의 새 렌더 예약")();
-    first(&mut app);
-    assert!(app.state().recent_captures.is_empty());
-    assert!(world.desk.0.lock().unwrap().images.is_empty());
-    last(&mut app);
+    (world, app, rx)
+}
+
+#[test]
+fn 사각형_렌더_중_이동해도_처음_고른_영역을_복사한다() {
+    let (world, mut app, rx) = pending_region();
+    app.capture_input(ink_app::CaptureInput::Move { x: 2300, y: 350 });
+    rx.try_recv().unwrap()()(&mut app);
     assert_eq!(world.desk.0.lock().unwrap().images, [(1920, 1080)]);
     assert_eq!(app.state().recent_captures.len(), 1);
+}
+
+#[test]
+fn 사각형_렌더_중_취소와_추가_확정_입력은_첫_복사를_바꾸지_않는다() {
+    for input in [
+        json!({"type":"key","code":"Escape","key":"Escape"}),
+        json!({"type":"command","name":"cancel"}),
+        json!({"type":"command","name":"save"}),
+        json!({"type":"command","name":"pin"}),
+        json!({"type":"key","code":"Enter","key":"Enter"}),
+    ] {
+        let (world, mut app, rx) = pending_region();
+        let render = rx.try_recv().expect("첫 렌더 예약");
+        app.capture_input(serde_json::from_value(input.clone()).unwrap());
+        render()(&mut app);
+        assert_eq!(world.desk.0.lock().unwrap().images, [(1920, 1080)], "{input}");
+        assert_eq!(app.state().recent_captures.len(), 1);
+        assert_eq!(app.mode(), Mode::Idle);
+        assert!(world.desk.0.lock().unwrap().saved.is_empty());
+        assert!(world.pins.0.lock().unwrap().open.is_empty());
+        assert!(rx.try_recv().is_err(), "{input}");
+    }
+}
+
+#[test]
+fn 사각형_렌더_중_새_캡처나_판서나_확대나_배치_변경은_이전_결과를_버린다() {
+    for change in ["region", "draw", "zoom", "display"] {
+        let (world, mut app, rx) = pending_region();
+        let first_mode = app.mode();
+        app.set_magnifier(world.magnifier_port());
+        match change {
+            "region" => app.start_capture(CaptureKind::Region),
+            "display" => {
+                world.screen.0.lock().unwrap().layout.monitors.pop();
+                app.on_system_event(SystemEvent::DisplayChange);
+            }
+            slot => { app.on_hotkey(slot); }
+        }
+        let mode = app.mode();
+        assert!(matches!((change, mode),
+            ("region", Mode::Capture { .. }) | ("draw", Mode::Draw { .. })
+                | ("zoom", Mode::LiveZoom { .. }) | ("display", Mode::Idle)
+        ));
+        assert_ne!(mode, first_mode);
+        rx.try_recv().unwrap()()(&mut app);
+        assert_eq!(app.mode(), mode);
+        assert!(world.desk.0.lock().unwrap().images.is_empty());
+        assert!(app.state().recent_captures.is_empty());
+        assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn 사각형_렌더_중_주석이_생기면_원본을_보내지_않고_다음_입력을_받는다() {
+    let (world, mut app, rx) = pending_region();
+    let session = world.overlay.0.lock().unwrap().showing.unwrap().0;
+    app.capture_annotations(session, 0, 1);
+    rx.try_recv().unwrap()()(&mut app);
+    assert!(app.capture_annotated());
+    assert!(world.desk.0.lock().unwrap().images.is_empty());
+    assert!(app.state().recent_captures.is_empty());
+    app.capture_annotations(session, 0, 0);
+    confirm_region(&mut app);
+    rx.try_recv().expect("다시 확정한 영역")()(&mut app);
+    assert_eq!(world.desk.0.lock().unwrap().images, [(1920, 1080)]);
 }
 
 /// 실제 확정과 같은 잠금 구간을 재고 클립보드 작업은 잠금을 놓은 뒤 실행한다.

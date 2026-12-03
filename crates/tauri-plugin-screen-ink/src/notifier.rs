@@ -684,6 +684,35 @@ impl<R: Runtime> Notifier for TauriNotifier<R> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn 토스트를_닫으면_닫기_이벤트로_빈_카드를_전송한다() {
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let notifier = TauriNotifier {
+            app: app.handle().clone(),
+            tray_mode: Default::default(),
+            tray_tooltip: Default::default(),
+            last_lang: Default::default(),
+            capture_island_rect: Default::default(),
+            last_island_state: Default::default(),
+            last_dark: Default::default(),
+            mode_island_active: Default::default(),
+            last_mode_variant: Default::default(),
+            taskbar_light_cache: Default::default(),
+            last_state_meta: Default::default(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.listen(EVT_CAPTURE_TOAST, move |event| {
+            tx.send(event.payload().to_owned()).unwrap();
+        });
+        adapters::commit_capture(|| {
+            notifier.capture_toast(None);
+            assert!(rx.try_recv().is_err());
+        });
+        assert_eq!(rx.try_recv().expect("닫기 이벤트"), "null");
+    }
+
     fn mode_event(variant: &str, monitor_id: Option<u32>, avoid_rect: Option<PhysRect>) -> IslandEvent {
         let mut ev = IslandEvent::new(IslandKind::Mode, "test").variant(variant);
         ev.monitor_id = monitor_id;
