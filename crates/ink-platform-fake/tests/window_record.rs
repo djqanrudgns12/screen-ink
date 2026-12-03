@@ -1242,3 +1242,58 @@ fn 티커가_휴면이어도_워커_완료가_깨워_녹화_시작과_잠금_중
     assert_eq!(b.kept.len(), 1, "잠금으로 멈춘 녹화도 저장된다");
     assert_eq!(b.empty_handle_stops, 0);
 }
+
+#[test]
+fn 녹화_워커_완료가_여럿_쌓여도_한_번에_하나씩_반영하고_티커를_깨운다() {
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::{Leftover, RecPhase, RecTarget};
+    use std::sync::{mpsc, Condvar, Mutex};
+    use std::time::Duration;
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    let start_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    {
+        let mut b = w.recorder.0.lock().unwrap();
+        b.start_gate = Some(start_gate.clone());
+        b.leftovers = vec![Leftover {
+            path: "T:/tmp/shookshok/rec-101.mp4".into(),
+            bytes: 2048,
+            playable: true,
+        }];
+    }
+    let mut s = service(&w);
+    let (wake, rx) = mpsc::sync_channel(1);
+    s.set_tick_waker(wake);
+    w.install_recorder(&mut s);
+
+    // 1) 녹화 시작(게이트에서 대기) + 남은 녹화 정리를 연속 투입해 두 작업을 워커에 쌓는다.
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    s.recover_leftovers(false);
+    let waiter = s.record_waiter().expect("두 번째 작업 대기 핸들");
+
+    {
+        let (lock, cv) = &*start_gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    assert!(waiter.wait_timeout(Duration::from_secs(3)), "두 작업이 워커에서 모두 끝나야 한다");
+    // 워커가 두 결과를 모두 채널에 올릴 시간
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while !s.has_ready_async_work() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    while rx.try_recv().is_ok() {}
+
+    // 2) 첫 번째 poll_record_worker 호출은 1건만 반영하고, 남은 건이 있으므로 티커를 다시 깨워야 한다.
+    assert!(s.poll_record_worker());
+    assert_eq!(s.state().recording.phase, RecPhase::Recording);
+    assert!(s.has_pending_record_work(), "두 번째 완료 건은 다음 턴을 위해 남아 있어야 한다");
+    assert!(s.has_ready_async_work(), "남은 완료 건이 아직 소비되지 않았어야 한다");
+    assert!(rx.try_recv().is_ok(), "남은 완료 건을 이어 처리하도록 티커를 깨워야 한다");
+
+    // 3) 두 번째 호출로 나머지 1건까지 모두 정리된다.
+    assert!(s.poll_record_worker());
+    assert!(!s.has_pending_record_work());
+    assert!(!s.has_ready_async_work());
+}
