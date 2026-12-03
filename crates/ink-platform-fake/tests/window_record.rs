@@ -1297,3 +1297,82 @@ fn 녹화_워커_완료가_여럿_쌓여도_한_번에_하나씩_반영하고_�
     assert!(!s.has_pending_record_work());
     assert!(!s.has_ready_async_work());
 }
+
+#[test]
+fn 종료시_녹화_마무리가_지연되어도_설정_flush_예산이_보장된다() {
+    use ink_app::{Loaded, SettingsStore, StoreError, StoreLocation};
+    use ink_domain::geometry::PhysRect;
+    use ink_domain::recording::RecTarget;
+    use ink_domain::shortcuts::Platform;
+    use ink_store::{JsonFileStore, StoreWorker};
+    use serde_json::{json, Value};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    struct SlowStore {
+        inner: JsonFileStore,
+        write_delay: Duration,
+    }
+    impl SettingsStore for SlowStore {
+        fn load(&mut self) -> Loaded {
+            self.inner.load()
+        }
+        fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
+            std::thread::sleep(self.write_delay);
+            self.inner.save_section(name, data)
+        }
+        fn location(&self) -> StoreLocation {
+            self.inner.location()
+        }
+    }
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("shookshok-shutdown-budget-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let w = FakeWorld::new();
+    let layout = w.screen.0.lock().unwrap().layout.clone();
+    w.recorder.0.lock().unwrap().keep_delay = Duration::from_millis(4_600);
+
+    let (store_worker, store_handle) = StoreWorker::new(Box::new(SlowStore {
+        inner: JsonFileStore::new(&dir, false),
+        write_delay: Duration::from_millis(700),
+    }));
+    let mut ports = w.ports();
+    ports.store = Box::new(store_worker);
+    let mut s = InkService::new(ports, Platform::Win, "test");
+    s.start();
+    s.update_setting("record.firstHintDone", &json!(true));
+    w.install_recorder(&mut s);
+    s.set_record_async(true);
+
+    s.start_recording(RecTarget::Monitor { monitor_id: 0, rect: PhysRect::new(0, 0, 1920, 1080) }, &layout);
+    let dl = Instant::now() + Duration::from_secs(3);
+    while s.has_pending_record_work() && Instant::now() < dl {
+        s.poll_record_worker();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.recording_active());
+
+    // 종료 직전 설정 변경(비동기 저장 큐에 700 ms 쓰기 지연으로 대기)
+    assert!(s.update_setting("draw.width", &json!(12)).ok);
+
+    let t0 = Instant::now();
+    s.shutdown();
+    let flushed = store_handle.flush_timeout(Duration::from_millis(1_500)) && !store_handle.has_unsaved();
+    let total_elapsed = t0.elapsed();
+    store_handle.flush_and_join();
+
+    assert!(flushed, "설정 flush가 제한 시간 내에 완료되어야 한다");
+    assert!(
+        total_elapsed <= Duration::from_millis(4_500),
+        "녹화 마무리 지연 중에도 종료+설정 flush가 5초 워치독 예산(4.5s 이내)을 지켜야 한다: {total_elapsed:?}"
+    );
+
+    let reloaded = JsonFileStore::new(&dir, false).load();
+    let file = reloaded.file.expect("설정 파일이 디스크에 저장되어 있어야 한다");
+    assert_eq!(file.pointer("/sections/settings/data/values/draw.width"), Some(&json!(12)));
+
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
