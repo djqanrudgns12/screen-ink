@@ -1659,13 +1659,128 @@ test('A-09: tab_key_and_zoom_linked_hidden_regression — Tab 해제·확대 연
   click(b, 50, 50);
   b.textInput('첫 글');
   b.commitText();
-  const tid = b.items[0].id;
+  const tid = b.items.at(-1).id;
   b.editTextItem(tid);
   b.textInput('수정된 글');
   assert.equal(b.hidden.has(tid), true);
   b.undo();
   assert.equal(b.editing, null, 'undo 시 편집 종료');
   assert.equal(b.hidden.size, 0, 'undo 시 hidden 정리');
+});
+
+test('획을 긋는 중 Ctrl+Z나 실행 취소 호출은 진행 중인 획만 버린다', () => {
+  for (const undo of [
+    (e) => assert.equal(key(e, 'KeyZ', { ctrlKey: true }).handled, true),
+    (e) => assert.equal(e.undo(), true),
+  ]) {
+    const e = engine({ platform: 'windows' });
+    drag(e, [[10, 10], [80, 40]]);
+    const previous = e.items[0];
+    const undoBytes = e.undoBytes;
+
+    e.pointerDown({ x: 20, y: 60, t: 20, button: 0 });
+    e.pointerMove({ x: 110, y: 80, t: 28 });
+    undo(e);
+    e.pointerUp({ x: 120, y: 90, t: 36, button: 0 });
+
+    assert.equal(e.gesture, null);
+    assert.deepEqual(e.items, [previous]);
+    assert.equal(e.undoBytes, undoBytes);
+    assert.equal(e.canRedo, false);
+    assert.equal(e.undo(), true);
+    assert.deepEqual(e.items, []);
+  }
+});
+
+test('획을 긋는 중 도구를 바꾸면 기존 도구로 그린 부분을 확정한다', () => {
+  for (const changeTool of [
+    (e) => e.setTool('marker'),
+    (e) => assert.equal(key(e, 'KeyH').handled, true),
+  ]) {
+    const e = engine({ platform: 'windows', settings: { 'draw.smoothing': 'off' } });
+    e.setShortcuts([{ id: 'd-marker', combo: 'H' }]);
+    e.pointerDown({ x: 20, y: 40, t: 0, button: 0 });
+    e.pointerMove({ x: 120, y: 80, t: 8 });
+
+    changeTool(e);
+    e.pointerUp({ x: 300, y: 240, t: 16, button: 0 });
+
+    assert.equal(e.tool, 'marker');
+    assert.equal(e.gesture, null);
+    assert.equal(e.items.length, 1);
+    const stroke = e.items[0];
+    assert.equal(stroke.kind, 'stroke');
+    assert.equal(stroke.tool, 'pen');
+    assert.equal(stroke.points.at(-1)?.x, 120);
+    assert.equal(e.undo(), true);
+    assert.deepEqual(e.items, []);
+  }
+});
+
+test('도구 키를 누른 채 긋기 시작해도 키 자동 반복이 획을 끊지 않는다', () => {
+  const e = engine({ platform: 'windows', settings: { 'draw.smoothing': 'off' } });
+  e.setShortcuts([{ id: 'd-marker', combo: 'H' }]);
+  assert.equal(key(e, 'KeyH').handled, true);
+  assert.equal(e.tool, 'marker');
+  e.pointerDown({ x: 20, y: 40, t: 0, button: 0 });
+  e.pointerMove({ x: 60, y: 50, t: 8 });
+
+  assert.equal(key(e, 'KeyH', { repeat: true }).handled, true);
+  assert.equal(e.gesture?.kind, 'draw', '반복 입력은 진행 중인 획을 확정하지 않는다');
+  e.pointerMove({ x: 300, y: 90, t: 16 });
+  e.pointerUp({ x: 300, y: 90, t: 24, button: 0 });
+
+  assert.equal(e.items.length, 1);
+  assert.equal(e.items[0].tool, 'marker');
+  assert.equal(e.items[0].points.at(-1)?.x, 300);
+});
+
+test('수정 키가 붙은 도구 단축키로 바꿔도 확정되는 손획 모양은 마지막 포인터 때 그대로다', () => {
+  for (const [mods, combo] of [[{ shiftKey: true }, 'Shift+H'], [{ ctrlKey: true }, 'Ctrl+H'], [{ altKey: true }, 'Alt+H']]) {
+    const e = engine({ platform: 'windows', settings: { 'draw.smoothing': 'off' } });
+    e.setShortcuts([{ id: 'd-marker', combo }]);
+    e.pointerDown({ x: 20, y: 40, t: 0, button: 0 });
+    e.pointerMove({ x: 60, y: 90, t: 8 });
+    e.pointerMove({ x: 100, y: 40, t: 16 });
+    e.pointerMove({ x: 140, y: 90, t: 24 });
+
+    assert.equal(key(e, 'KeyH', mods).handled, true, combo);
+    assert.equal(e.tool, 'marker', combo);
+    assert.equal(e.items.length, 1, combo);
+    const item = e.items[0];
+    assert.equal(item.kind, 'stroke', `${combo}: 지그재그 손획이 직선·도형으로 바뀌지 않는다`);
+    assert.ok(!item.dashed, `${combo}: 점선으로 바뀌지 않는다`);
+    assert.ok(item.points.length >= 4, combo);
+  }
+});
+
+test('보이지 않는 swallow 제스처가 남아 있어도 실행 취소 호출은 직전 획을 되돌린다', () => {
+  const e = engine({ platform: 'windows' });
+  drag(e, [[10, 10], [80, 40]]);
+  assert.equal(e.items.length, 1);
+  e.gesture = { kind: 'swallow' };
+  assert.equal(e.undo(), true);
+  assert.deepEqual(e.items, []);
+});
+
+test('획을 긋는 중 칠판 쪽을 바꾸면 떠나는 쪽에 획을 확정한다', () => {
+  const e = engine({ docOptions: { mode: 'board' } });
+  e.pointerDown({ x: 20, y: 40, t: 0, button: 0 });
+  e.pointerMove({ x: 120, y: 80, t: 8 });
+
+  assert.equal(key(e, 'PageDown').handled, true);
+  assert.equal(e.doc.activePage, 1);
+  assert.equal(e.doc.pages[0].items.length, 1);
+  assert.deepEqual(e.items, []);
+
+  e.pointerDown({ x: 20, y: 60, t: 20, button: 0 });
+  e.pointerMove({ x: 110, y: 80, t: 28 });
+  assert.equal(e.gotoPage(0), true);
+  e.pointerUp({ x: 140, y: 90, t: 36, button: 0 });
+
+  assert.equal(e.doc.activePage, 0);
+  assert.equal(e.gesture, null);
+  assert.deepEqual(e.doc.pages.map((page) => page.items.map((item) => item.kind)), [['stroke'], ['stroke']]);
 });
 
 test('A-01: pointer_stuck_recovery_and_right_click — swallow·고착 제스처에서 우클릭 복구·시작 버튼만 확정·펜 지우개', () => {

@@ -113,7 +113,7 @@
    */
   let { client, position = 'fixed', dock = 'top', class: className = '' } = $props();
 
-  let queue = $state(createIslandState());
+  let queue = $state.raw(createIslandState());
   /** @type {number | null} */
   let captureSession = $state(null);
   let captureDragging = $state(false);
