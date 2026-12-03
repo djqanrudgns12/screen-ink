@@ -105,3 +105,4 @@ windows-sys = { version = "0.59", features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 ink-platform-fake = { path = "../ink-platform-fake" }
+tempfile = "3"

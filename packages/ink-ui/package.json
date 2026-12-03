@@ -15,7 +15,8 @@
     "check": "svelte-check --threshold warning",
     "test": "node src/test/run-node-tests.mjs",
     "test:ct": "vitest run",
-    "bench": "node src/lib/ink/inkEngine.bench.js"
+    "bench": "node src/lib/ink/inkEngine.bench.js",
+    "bench:check": "node src/lib/ink/inkEngine.bench.js --check"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.6",

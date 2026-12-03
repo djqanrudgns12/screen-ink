@@ -630,6 +630,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "실제 Windows 화면·GPU 세션 필요"]
     fn 이_pc의_모니터와_창과_캡처() {
         let l = monitor_layout();
         assert!(!l.monitors.is_empty());

@@ -1,4 +1,4 @@
-// P0-1 판서 soak 벤치 — 실제 InkEngine + canvasRender 경로의 현재 비용(시간·호출 수·복제 수)을 계측한다.
+// 판서 장시간 벤치 — 실제 InkEngine + canvasRender 경로의 비용(시간·호출 수·복제 수)을 계측한다.
 // 모의한 대상(브라우저 DOM·OffscreenCanvas 미사용):
 //   1. 1층(bakedCtx) · 2층(activeCtx) 2D 컨텍스트 → createCountingCtx2D() (mockCanvas.js)
 //   2. 글자 폭 측정(measureText) → 문자열 길이 × 10 px 고정 추정
@@ -6,7 +6,8 @@
 //   4. 프레임/입력 시각 → performance.now() 기반 결정적 가상 타임스탬프 (8ms/16.67ms 스텝)
 // 실행: npm run bench -w @screen-ink/ui
 
-import { InkEngine, MAX_UNDO, createInkDocument } from './inkEngine.js';
+import { pathToFileURL } from 'node:url';
+import { InkEngine, MAX_UNDO, MAX_UNDO_BYTES, createInkDocument, estimateCommandBytes } from './inkEngine.js';
 import {
   bakeItem,
   createCanvasTextMeasurer,
@@ -24,6 +25,7 @@ const DOC_H = 1080;
 const DPR = 1;
 const BASE_STROKES = 500;
 const POINTS_PER_STROKE = 150;
+const ACTIVE_STROKE_SAMPLE_LENGTHS = [10, 50, 100, 150];
 
 /** @param {number} seed */
 function createPrng(seed) {
@@ -260,36 +262,37 @@ function statsOf(values) {
   return { avg: sum / s.length, p95: s[idx], max: s[s.length - 1] };
 }
 
-// ── 시나리오 1: 500획 위 새 획 1개(150점, 가변 필압) 그리기 ──
-function benchScenario1() {
+// ── 시나리오 1: 500획 위 새 획 1개(150점) 그리기 ──
+function benchScenario1(varyingPressure = true) {
   const { engine, driver } = setupEngineWith500Strokes();
   /** @type {number[]} */
   const frameMs = [];
-  /** @type {Record<number, { stroke: number, beginPath: number, clearRect: number }>} */
+  /** @type {Record<number, { stroke: number, beginPath: number, segments: number }>} */
   const atLen = {};
+  const counts = driver.active.counts;
 
   let t = 1000;
   const totalT0 = performance.now();
-  engine.pointerDown({ x: 160, y: 540, t, button: 0, pointerType: 'pen', pressure: 0.3 });
+  engine.pointerDown({ x: 160, y: 540, t, button: 0, pointerType: 'pen', pressure: varyingPressure ? 0.3 : 0.5 });
   driver.paint();
 
   for (let i = 1; i <= 150; i++) {
     t += 8;
     const x = 160 + i * 9;
     const y = 540 + Math.sin(i * 0.15) * 80;
-    const pressure = 0.25 + 0.65 * (0.5 + 0.5 * Math.cos(i * 0.2));
-    const beforeStroke = driver.active.counts.stroke;
-    const beforeBegin = driver.active.counts.beginPath;
-    const beforeClear = driver.active.counts.clearRect;
+    const pressure = varyingPressure ? 0.25 + 0.65 * (0.5 + 0.5 * Math.cos(i * 0.2)) : 0.5;
+    const beforeStroke = counts.stroke;
+    const beforeBegin = counts.beginPath;
+    const beforeSegments = counts.lineTo + counts.quadraticCurveTo;
     const f0 = performance.now();
     engine.pointerMove({ x, y, t, pointerType: 'pen', pressure });
     driver.paint();
     frameMs.push(performance.now() - f0);
-    if (i === 10 || i === 50 || i === 100 || i === 150) {
+    if (ACTIVE_STROKE_SAMPLE_LENGTHS.includes(i)) {
       atLen[i] = {
-        stroke: driver.active.counts.stroke - beforeStroke,
-        beginPath: driver.active.counts.beginPath - beforeBegin,
-        clearRect: driver.active.counts.clearRect - beforeClear,
+        stroke: counts.stroke - beforeStroke,
+        beginPath: counts.beginPath - beforeBegin,
+        segments: counts.lineTo + counts.quadraticCurveTo - beforeSegments,
       };
     }
   }
@@ -544,18 +547,149 @@ function fmt(n, digits = 2) {
   return Number(n).toFixed(digits);
 }
 
+/**
+ * @param {number} strokeCount
+ * @param {number} pointsPerStroke
+ */
+function runUndoBudgetCheck(strokeCount, pointsPerStroke) {
+  const engine = new InkEngine({ docOptions: { docSize: { w: DOC_W, h: DOC_H }, physSize: { w: DOC_W, h: DOC_H }, scale: 1 } });
+  const points = Array.from({ length: pointsPerStroke }, (_, i) => ({ x: 40 + i, y: 200 + Math.sin(i * 0.2) * 30, p: 0.5, t: i }));
+  let inputBytes = 0;
+  for (let i = 0; i < strokeCount; i++) {
+    /** @type {Parameters<InkEngine['push']>[0]} */
+    const command = {
+      type: 'add',
+      page: 0,
+      item: withBBox({
+        id: `big-${i}`,
+        kind: 'stroke',
+        tool: 'pen',
+        color: 'R',
+        width: 4,
+        opacity: 1,
+        dashed: false,
+        points: points.map((pt) => ({ ...pt, y: pt.y + (i % 10) })),
+      }),
+    };
+    inputBytes += estimateCommandBytes(command);
+    engine.push(command);
+  }
+  return {
+    strokeCount,
+    inputBytes,
+    undoStackLen: engine.undoStack.length,
+    undoBytes: engine.undoBytes,
+  };
+}
+
+/**
+ * 연산 횟수·구조 불변식 기반 벤치 게이트를 판정한다(실행기 벽시계 시간에는 의존하지 않음).
+ * @param {{ r1: any, constantPressure: any, r2: any, r3: any, r4: any, r5: any, r6: any, undoCount: any, undoBudget: any }} results
+ */
+export function evaluateGates({ r1, constantPressure, r2, r3, r4, r5, r6, undoCount, undoBudget }) {
+  /** @type {{ gate: string, ok: boolean, detail: string }[]} */
+  const checks = [];
+  const check = (gate, ok, detail) => {
+    checks.push({ gate, ok: Boolean(ok), detail });
+  };
+
+  for (const [pressure, scenario] of [['가변 필압', r1], ['일정 필압', constantPressure]]) {
+    for (const len of ACTIVE_STROKE_SAMPLE_LENGTHS) {
+      const step = scenario?.atLen?.[len];
+      check(
+        `게이트 1 (진행 중 획 · ${pressure} · M=${len} 증분 렌더)`,
+        step && step.stroke <= 2 && step.beginPath <= 2 && step.segments >= 1 && step.segments <= 2,
+        `stroke=${step?.stroke}, beginPath=${step?.beginPath} (각 최대 2), 경로 세그먼트=${step?.segments} (1~2)`,
+      );
+    }
+  }
+  check(
+    '게이트 1 (진행 중 획 2층 총 stroke · 1층 재굽기 0 · 증분 1)',
+    r1?.activeStroke <= 200 && r1?.bakedFullRebakes === 0 && r1?.bakedAppends === 1,
+    `activeStroke=${r1?.activeStroke}, bakedFullRebakes=${r1?.bakedFullRebakes}, bakedAppends=${r1?.bakedAppends}`,
+  );
+
+  check(
+    '게이트 2 (지우개 부분 재그리기 · 전체 재굽기 0)',
+    r2?.erasedItems >= 400 &&
+      r2?.bakedFullRebakes === 0 &&
+      r2?.maxRebakesPerRaf <= 1 &&
+      r2?.bakedDirtyRepaints > 0 &&
+      r2?.bakedRedrawnItems <= 3000,
+    `erased=${r2?.erasedItems}, fullRebakes=${r2?.bakedFullRebakes}, maxPerRaf=${r2?.maxRebakesPerRaf}, dirtyRepaints=${r2?.bakedDirtyRepaints}, redrawn=${r2?.bakedRedrawnItems}`,
+  );
+
+  check(
+    '게이트 3 (전체 선택 180프레임 이동 제로카피)',
+    r3?.selectedCount === BASE_STROKES &&
+      r3?.previewClonedItems === 0 &&
+      r3?.previewClonedPoints === 0 &&
+      r3?.bakedFullRebakes <= 2,
+    `selected=${r3?.selectedCount}, clonedItems=${r3?.previewClonedItems}, clonedPoints=${r3?.previewClonedPoints}, fullRebakes=${r3?.bakedFullRebakes}`,
+  );
+
+  check(
+    '게이트 4 (스냅 직선 100개 증분 굽기)',
+    r4?.finalItems === BASE_STROKES + 100 &&
+      r4?.bakedFullRebakes === 0 &&
+      r4?.bakedAppends === 100 &&
+      r4?.bakedRedrawnItems === 0,
+    `finalItems=${r4?.finalItems}, fullRebakes=${r4?.bakedFullRebakes}, appends=${r4?.bakedAppends}, redrawn=${r4?.bakedRedrawnItems}`,
+  );
+
+  check(
+    '보조 5 (exportDocument 정합성)',
+    r5?.itemCnt === BASE_STROKES && r5?.pointCnt === BASE_STROKES * POINTS_PER_STROKE && r5?.bytes > 0,
+    `items=${r5?.itemCnt}, points=${r5?.pointCnt}, bytes=${r5?.bytes}`,
+  );
+
+  check(
+    '보조 6 (휠 확대 비동기 재굽기)',
+    r6?.rebakesOnWheel === 0 &&
+      r6?.frames > 0 &&
+      r6?.frames <= 60 &&
+      r6?.bakedFullRebakes <= r6?.frames &&
+      Math.abs((r6?.finalScale ?? 0) - 1.3) < 1e-6,
+    `rebakesOnWheel=${r6?.rebakesOnWheel}, frames=${r6?.frames}, fullRebakes=${r6?.bakedFullRebakes}, finalScale=${r6?.finalScale}`,
+  );
+
+  check(
+    '보조 7 (실행 취소 개수 상한)',
+    undoCount?.undoStackLen === MAX_UNDO && undoCount?.undoBytes <= MAX_UNDO_BYTES,
+    `입력 ${undoCount?.strokeCount}획, undoStack=${undoCount?.undoStackLen}/${MAX_UNDO}`,
+  );
+  check(
+    '보조 8 (실행 취소 바이트 예산)',
+    undoBudget?.strokeCount < MAX_UNDO &&
+      undoBudget?.inputBytes > MAX_UNDO_BYTES &&
+      undoBudget?.undoStackLen > 0 &&
+      undoBudget?.undoStackLen < undoBudget?.strokeCount &&
+      undoBudget?.undoBytes <= MAX_UNDO_BYTES,
+    `입력 ${undoBudget?.strokeCount}획/${undoBudget?.inputBytes}바이트, 보관 ${undoBudget?.undoStackLen}획/${undoBudget?.undoBytes}바이트 (상한 ${MAX_UNDO_BYTES}바이트)`,
+  );
+
+  const failures = checks.filter((c) => !c.ok);
+  return { ok: failures.length === 0, checks, failures };
+}
+
 function main() {
+  const checkMode = process.argv.includes('--check');
+
   // JIT 워밍업
   setupEngineWith500Strokes();
 
   const r1 = benchScenario1();
+  const constantPressure = benchScenario1(false);
   const r2 = benchScenario2();
   const r3 = benchScenario3();
   const r4 = benchScenario4();
   const r5 = benchScenario5();
   const r6 = benchScenario6();
+  const undoCount = runUndoBudgetCheck(300, 1200);
+  // 개수 상한에 닿기 전에 기본 바이트 예산을 넘긴다.
+  const undoBudget = runUndoBudgetCheck(180, 10_000);
 
-  console.log('\n=== P0-1 판서 soak 벤치 (현재 기준선, 500획×150점 문서 바탕) ===\n');
+  console.log('\n=== 판서 장시간 벤치 (500획×150점 문서 바탕) ===\n');
   console.table([
     {
       시나리오: r1.name,
@@ -620,13 +754,13 @@ function main() {
   ]);
 
   console.log('--- 게이트 지표 (현재 기준선, 리팩터링 전/후 비교용) ---');
-  console.log(
-    `[게이트 1] 진행 중 획 길이별 프레임당 2층 stroke()/beginPath(): ` +
-      `M=10 -> ${r1.atLen[10]?.stroke}/${r1.atLen[10]?.beginPath}, ` +
-      `M=50 -> ${r1.atLen[50]?.stroke}/${r1.atLen[50]?.beginPath}, ` +
-      `M=100 -> ${r1.atLen[100]?.stroke}/${r1.atLen[100]?.beginPath}, ` +
-      `M=150 -> ${r1.atLen[150]?.stroke}/${r1.atLen[150]?.beginPath} (총 2층 stroke=${r1.activeStroke})`,
-  );
+  for (const [pressure, scenario] of [['가변 필압', r1], ['일정 필압', constantPressure]]) {
+    const byLength = ACTIVE_STROKE_SAMPLE_LENGTHS.map((len) => {
+      const step = scenario.atLen[len];
+      return `M=${len} → ${step.stroke}/${step.beginPath}/${step.segments}`;
+    });
+    console.log(`[게이트 1] ${pressure} 프레임당 stroke/beginPath/경로 세그먼트 · ${byLength.join(', ')}`);
+  }
   console.log(
     `[게이트 2] 지우개 20획 쓸기: 지운 획=${r2.erasedItems}개(잔여 ${r2.remainingItems}), ` +
       `히트 프레임=${r2.hitFrames}, 1층 전체 재굽기=${r2.bakedFullRebakes}회, 부분(dirty) 재그리기=${r2.bakedDirtyRepaints}회, ` +
@@ -648,31 +782,29 @@ function main() {
     `[보조 6] 휠 확대 세 칸: 휠 사건 재굽기=${r6.rebakesOnWheel}회, 움직임 프레임=${r6.frames}개, ` +
       `1층 전체 재굽기=${r6.bakedFullRebakes}회(rAF당 1회), 최종 배율=${r6.finalScale}\n`,
   );
-
-  // 시나리오 6: Z-06 큰 스트로크 연속 push 시 바이트 예산 추적
-  const e6 = new InkEngine({ docOptions: { docSize: { w: DOC_W, h: DOC_H }, physSize: { w: DOC_W, h: DOC_H }, scale: 1 } });
-  const bigPts = Array.from({ length: 1200 }, (_, i) => ({ x: 40 + i, y: 200 + Math.sin(i * 0.2) * 30, p: 0.5, t: i }));
-  for (let i = 0; i < 300; i++) {
-    e6.push({
-      type: 'add',
-      page: 0,
-      item: withBBox({
-        id: `big-${i}`,
-        kind: 'stroke',
-        tool: 'pen',
-        color: 'R',
-        width: 4,
-        opacity: 1,
-        dashed: false,
-        points: bigPts.map((pt) => ({ ...pt, y: pt.y + (i % 10) })),
-      }),
-    });
-  }
-  const memMb = process.memoryUsage().heapUsed / (1024 * 1024);
+  console.log(`[보조 7] 실행 취소 개수 상한 · 입력 ${undoCount.strokeCount}획, 보관 ${undoCount.undoStackLen}획`);
+  const mib = 1024 * 1024;
   console.log(
-    `[보조 6] Z-06 300획 push: undoStack=${e6.undoStack.length}/${MAX_UNDO}, ` +
-      `undoBytes=${(e6.undoBytes / (1024 * 1024)).toFixed(2)} MiB, heapUsed=${memMb.toFixed(1)} MiB\n`,
+    `[보조 8] 실행 취소 바이트 예산 · 입력 ${(undoBudget.inputBytes / mib).toFixed(2)} MiB, ` +
+      `보관 ${(undoBudget.undoBytes / mib).toFixed(2)} MiB (${undoBudget.undoStackLen}획), ` +
+      `heapUsed=${(process.memoryUsage().heapUsed / mib).toFixed(1)} MiB\n`,
   );
+
+  if (checkMode) {
+    const verdict = evaluateGates({ r1, constantPressure, r2, r3, r4, r5, r6, undoCount, undoBudget });
+    console.log('--- 연산 횟수 게이트 검사 (--check) ---');
+    for (const c of verdict.checks) {
+      console.log(`${c.ok ? '[PASS]' : '[FAIL]'} ${c.gate}: ${c.detail}`);
+    }
+    if (!verdict.ok) {
+      console.error(`판서 엔진 게이트 ${verdict.failures.length}건 실패`);
+      process.exitCode = 1;
+    } else {
+      console.log(`모든 게이트 통과 (${verdict.checks.length}/${verdict.checks.length})`);
+    }
+  }
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}
