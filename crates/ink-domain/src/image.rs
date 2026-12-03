@@ -1754,6 +1754,32 @@ mod tests {
     }
 
     #[test]
+    fn 거대_모자이크도_이미지에_걸치는_칸만_평균을_낸다() {
+        let (w, h) = (6, 4);
+        let mut img: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).flat_map(move |x| [x as u8 * 10, 0, y as u8 * 20, 0]))
+            .collect();
+        // 큰 사각형의 원래 격자가 두 축 모두 홀수만큼 잘려 첫 칸에는 한 줄만 들어온다.
+        let rect = MosaicRect { x: -1_000_001, y: -1_000_001, w: i32::MAX, h: i32::MAX, block: 2 };
+        apply_mosaic(&mut img, w, h, &[rect]);
+        let blues = [0, 15, 15, 35, 35, 50];
+        let reds = [0, 30, 30, 60];
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(at(&img, w, x, y), [blues[x as usize], 0, reds[y as usize], 255]);
+            }
+        }
+    }
+
+    #[test]
+    fn 모자이크_이미지_크기가_넘치면_버퍼를_유지한다() {
+        let mut img = [10, 20, 30, 0];
+        let rect = MosaicRect { x: 0, y: 0, w: 1, h: 1, block: 1 };
+        apply_mosaic(&mut img, u32::MAX, u32::MAX, &[rect]);
+        assert_eq!(img, [10, 20, 30, 0]);
+    }
+
+    #[test]
     fn 모자이크_칸_수는_올림_나눔이고_겹쳐도_원본_평균() {
         // 10 px 폭을 칸 4 px → 3칸(UI drawMosaic의 ceil(w/block)과 같음), 화소 x의 칸 = floor(x·3/10)
         let (w, h) = (10u32, 1u32);

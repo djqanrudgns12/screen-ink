@@ -52,6 +52,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 잘못된_bmp_크기에는_바이트를_만들지_않는다() {
+        let pixel = [10, 20, 30, 255];
+        assert!(encode(1, 1 << 31, &pixel).is_empty());
+        assert!(encode(u32::MAX, u32::MAX, &pixel).is_empty());
+        assert!(encode(1 << 30, 1, &pixel).is_empty());
+        assert!(encode(0, 1, &[]).is_empty());
+        assert!(encode(2, 1, &pixel).is_empty());
+    }
+
+    #[test]
+    fn 터무니없이_큰_bmp_픽셀_좌표는_없다() {
+        assert_eq!(pixel(&[], u32::MAX, u32::MAX - 1, u32::MAX), None);
+    }
+
+    #[test]
     fn 헤더_필드와_픽셀_자리() {
         let h = header(1920, 1080);
         assert_eq!(&h[0..2], b"BM");

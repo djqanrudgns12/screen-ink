@@ -531,3 +531,20 @@ impl InkService {
 fn clamp_point(bounds: PhysRect, point: PhysPoint) -> PhysPoint {
     PhysPoint { x: point.x.clamp(bounds.x, bounds.right() - 1), y: point.y.clamp(bounds.y, bounds.bottom() - 1) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 빈_캡처_경계에서_좌표를_제한해도_패닉하지_않는다() {
+        let point = PhysPoint { x: 12, y: 34 };
+        for bounds in [
+            PhysRect::new(10, 20, 0, 10),
+            PhysRect::new(10, 20, 10, -1),
+            PhysRect::new(i32::MIN, i32::MIN, 0, 0),
+        ] {
+            assert!(std::panic::catch_unwind(|| clamp_point(bounds, point)).is_ok(), "{bounds:?}");
+        }
+    }
+}

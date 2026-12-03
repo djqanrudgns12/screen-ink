@@ -4804,6 +4804,30 @@ mod tests {
             InkService::new(ports, Platform::Mac, "test")
         };
 
+        let mut pin_svc = make_svc(&Fake::default());
+        pin_svc.cap.pins.insert(
+            1,
+            PinRecord {
+                content: PinContent::Text { full: "test".into() },
+                visible: true,
+                deferred_show: false,
+                natural_logical: (100.0, 50.0),
+                base_logical: (100.0, 50.0),
+                anchor_cursor: PhysPoint::default(),
+                target_monitor_id: 0,
+                fit_stage: FitStage::MeasuredFit,
+                theme_id: String::new(),
+                image_frame: String::new(),
+                layout_rev: 0,
+            },
+        );
+        pin_svc.pin_resize_commit(1, (120.0, 60.0));
+        assert_eq!(pin_svc.cap.pins[&1].base_logical, (120.0, 60.0));
+        for size in [(f64::NAN, 60.0), (120.0, f64::INFINITY), (120.0, f64::NEG_INFINITY)] {
+            pin_svc.pin_resize_commit(1, size);
+            assert_eq!(pin_svc.cap.pins[&1].base_logical, (120.0, 60.0), "{size:?}");
+        }
+
         // 1) 주석이 없으면 지금처럼 그냥 닫힌다
         let rec = Fake::default();
         let mut svc = make_svc(&rec);

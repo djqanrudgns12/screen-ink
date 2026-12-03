@@ -295,6 +295,13 @@ mod tests {
     }
 
     #[test]
+    fn 축소_출력_크기가_넘치면_none을_반환한다() {
+        let src = [20, 120, 220, 255];
+        assert!(downsample_bgra_lanczos3(1, 1, &src, 1 << 31, 1 << 31, true).is_none());
+        assert!(downsample_bgra_lanczos3(1, 1, &src, 1 << 30, 1 << 30, false).is_none());
+    }
+
+    #[test]
     fn 잘못된_버퍼_입력은_none을_반환한다() {
         assert!(downsample_bgra_lanczos3(0, 10, &[], 5, 5, false).is_none());
         assert!(downsample_bgra_lanczos3(4, 4, &[0u8; 12], 2, 2, false).is_none());
