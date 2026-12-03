@@ -129,3 +129,25 @@ test('savePdf는 JSON 숫자 배열 대신 Raw Uint8Array 본문과 인코딩된
   assert.equal(calls[0].options?.headers?.['x-ink-name'], encodeURIComponent('단축키 안내.pdf'));
 });
 
+test('pinResizeStart는_direct_요청_플래그를_명령_인자로_전달한다', async () => {
+  /** @type {Array<{ cmd: string, args: any }>} */
+  const calls = [];
+  const client = createTauriClient({
+    _invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      return { ok: true, direct: Boolean(args.direct) };
+    },
+    _listen: async () => () => {},
+    _emitTo: async () => {},
+  });
+
+  await client.pinResizeStart(1, 'se', { left: 6, right: 6, top: 6, bottom: 6 }, false);
+  await client.pinResizeStart(1, 'se');
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].cmd, 'plugin:screen-ink|pin_resize_start');
+  assert.equal(calls[0].args.direct, false);
+  assert.equal(calls[1].cmd, 'plugin:screen-ink|pin_resize_start');
+  assert.equal(calls[1].args.direct, true);
+});
+
