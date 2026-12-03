@@ -2816,4 +2816,51 @@ mod tests {
         reduce(&mut core, Event::ResumeOrUnlock { is_unlock: true }, mk_clock(20, 1_300, "2026-12-01"));
         assert!(matches!(core.poll, PollState::Waiting(d) if (10_020..=25_020).contains(&d.at_mono_ms)));
     }
+
+    #[test]
+    fn 만료된_후보_적용_오류는_영어_설정에서_한글을_포함하지_않는다() {
+        use ink_domain::i18n::{tr, Lang};
+
+        // 1. Ready 상태에서 RequestRelaunch 만료
+        let mut core_relaunch = mk_core(true, 0, 0);
+        let expired_offer = Offer { expires_at: Some(500), ..mk_offer("1.0.1", 10) };
+        core_relaunch.offer = OfferLifecycle::Ready { job_id: JobId(5), offer: expired_offer.clone() };
+        reduce(
+            &mut core_relaunch,
+            Event::RequestRelaunch { expected_offer_id: expired_offer.id.clone() },
+            mk_clock(10, 1000, "2026-12-01"),
+        );
+
+        // 2. Error(Reapply) 상태에서 RequestTransfer 만료
+        let mut core_retry = mk_core(true, 0, 0);
+        core_retry.offer = OfferLifecycle::Error {
+            offer: expired_offer.clone(),
+            step: Step::Apply,
+            retry: RetryAction::Reapply,
+            message: "prev".into(),
+        };
+        reduce(
+            &mut core_retry,
+            Event::RequestTransfer { expected_offer_id: expired_offer.id },
+            mk_clock(20, 1000, "2026-12-01"),
+        );
+
+        for core in [core_relaunch, core_retry] {
+            let OfferLifecycle::Error { step, retry, message, .. } = core.offer else {
+                panic!("expected Error");
+            };
+            assert_eq!(step, Step::Apply);
+            assert_eq!(retry, RetryAction::Redownload);
+            assert!(!message.chars().any(|c| ('가'..='힣').contains(&c)), "raw error message contains hangul: {message}");
+
+            let en = tr(Lang::En, &message);
+            assert!(!en.is_empty());
+            assert_ne!(en, message, "missing en translation for key: {message}");
+            assert!(!en.chars().any(|c| ('가'..='힣').contains(&c)), "en contains hangul: {en}");
+
+            let ko = tr(Lang::Ko, &message);
+            assert!(!ko.is_empty());
+            assert_ne!(ko, message, "missing ko translation for key: {message}");
+        }
+    }
 }

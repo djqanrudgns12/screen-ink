@@ -2359,4 +2359,15 @@ mod alpha_tests {
         assert_eq!((tw, th), (70_000, 1));
         assert_eq!(out.len(), 70_000 * 4);
     }
+
+    #[test]
+    fn 자유형_마스크는_점이_세개_미만이면_모든_픽셀을_투명하게_비운다() {
+        let mut empty_pts = vec![255u8; 4 * 4 * 4];
+        mask_polygon(&mut empty_pts, PhysRect::new(0, 0, 4, 4), &[]);
+        assert!(empty_pts.iter().all(|&b| b == 0));
+
+        let mut two_pts = vec![255u8; 4 * 4 * 4];
+        mask_polygon(&mut two_pts, PhysRect::new(0, 0, 4, 4), &[PhysPoint { x: 0, y: 0 }, PhysPoint { x: 3, y: 3 }]);
+        assert!(two_pts.iter().all(|&b| b == 0));
+    }
 }
