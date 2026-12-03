@@ -441,6 +441,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             }
             if matches!(event, RunEvent::Exit) {
                 update::flush_shutdown(_app);
+                #[cfg(windows)]
+                ink_platform_windows::events::shutdown();
             }
             if matches!(event, RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit) {
                 // 운영체제 종료·업데이트 재시작처럼 [끝내기] 밖에서 온 종료도 녹화를 마무리한다(C2-12, 한 번만 실행)
@@ -454,7 +456,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 setup::drain_autostart(_app);
                 // 마지막: 업데이트 종료 처리까지 끝난 뒤 남은 쓰기를 마치고 저장 워커를 멈춘다.
                 if let Some(store) = _app.try_state::<ink_store::StoreHandle>() {
-                    store.flush_and_join();
+                    // 느린 저장 장치에서 종료가 멈추지 않게 상한을 둔다(넘으면 경고 뒤 진행).
+                    if !store.flush_and_join_timeout(std::time::Duration::from_secs(3)) {
+                        log::warn!("settings store did not finish within shutdown limit");
+                    }
                 }
             }
             // 트레이 상주 앱: 마지막 창을 닫아도 끝나지 않는다(끝내기는 팝오버 [끝내기] = exit(0))

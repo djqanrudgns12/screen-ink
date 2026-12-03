@@ -124,8 +124,18 @@ pub fn crop(frames: &[FrameRef], r: PhysRect) -> (u32, u32, Vec<u8>) {
 
 /// 자유형 경로를 홀짝 채우기 규칙으로 닫아 바깥 픽셀을 투명하게 만든다.
 pub fn mask_polygon(pixels: &mut [u8], rect: PhysRect, points: &[PhysPoint]) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    if points.len() < 3 {
+        pixels.fill(0);
+        return;
+    }
+    let Some(row_bytes) = (rect.w as usize).checked_mul(4) else {
+        return;
+    };
     let mut crossings = Vec::with_capacity(points.len());
-    for (row, output) in pixels.chunks_exact_mut(rect.w as usize * 4).enumerate() {
+    for (row, output) in pixels.chunks_exact_mut(row_bytes).take(rect.h as usize).enumerate() {
         let y = rect.y as f64 + row as f64 + 0.5;
         crossings.clear();
         for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
@@ -137,8 +147,8 @@ pub fn mask_polygon(pixels: &mut [u8], rect: PhysRect, points: &[PhysPoint]) {
         crossings.sort_unstable_by(f64::total_cmp);
         let mut kept = 0;
         for pair in crossings.chunks_exact(2) {
-            let left = (pair[0] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
-            let right = (pair[1] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4;
+            let left = ((pair[0] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4).clamp(kept, output.len());
+            let right = ((pair[1] - 0.5).ceil().clamp(0., rect.w as f64) as usize * 4).clamp(left, output.len());
             output[kept..left].fill(0);
             kept = right;
         }
@@ -1231,22 +1241,34 @@ pub struct CursorSprite {
 
 /// 잘라 낸 이미지(`origin` = 그 범위의 왼쪽 위)에 커서를 알파 합성한다. 범위 밖 부분은 버린다.
 pub fn composite_cursor(dst: &mut [u8], dw: u32, dh: u32, origin: (i32, i32), c: &CursorSprite) {
-    for cy in 0..c.h as i32 {
-        let y = c.y + cy - origin.1;
-        if y < 0 || y >= dh as i32 {
+    if dw == 0 || dh == 0 || c.w == 0 || c.h == 0 {
+        return;
+    }
+    let Some(dst_need) = (dw as usize).checked_mul(dh as usize).and_then(|px| px.checked_mul(4)) else {
+        return;
+    };
+    let Some(src_need) = (c.w as usize).checked_mul(c.h as usize).and_then(|px| px.checked_mul(4)) else {
+        return;
+    };
+    if dst.len() < dst_need || c.bgra.len() < src_need {
+        return;
+    }
+    for cy in 0..c.h as i64 {
+        let y = i64::from(c.y) + cy - i64::from(origin.1);
+        if y < 0 || y >= i64::from(dh) {
             continue;
         }
-        for cx in 0..c.w as i32 {
-            let x = c.x + cx - origin.0;
-            if x < 0 || x >= dw as i32 {
+        for cx in 0..c.w as i64 {
+            let x = i64::from(c.x) + cx - i64::from(origin.0);
+            if x < 0 || x >= i64::from(dw) {
                 continue;
             }
-            let s = ((cy as u32 * c.w + cx as u32) * 4) as usize;
+            let s = (cy as usize * c.w as usize + cx as usize) * 4;
             let a = c.bgra[s + 3] as u32;
             if a == 0 {
                 continue;
             }
-            let d = ((y as u32 * dw + x as u32) * 4) as usize;
+            let d = (y as usize * dw as usize + x as usize) * 4;
             for k in 0..3 {
                 dst[d + k] = ((c.bgra[s + k] as u32 * a + dst[d + k] as u32 * (255 - a)) / 255) as u8;
             }
@@ -1333,10 +1355,12 @@ pub fn thumbnail(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> (u32, u
         return (tw, th, out);
     }
     for ty in 0..th {
-        let (y0, y1) = ((ty * h / th) as usize, (((ty + 1) * h / th).max(ty * h / th + 1)) as usize);
+        let y0 = (u64::from(ty) * u64::from(h) / u64::from(th)) as usize;
+        let y1 = ((u64::from(ty) + 1) * u64::from(h) / u64::from(th)).max(y0 as u64 + 1) as usize;
         let y_end = y1.min(h as usize);
         for tx in 0..tw {
-            let (x0, x1) = ((tx * w / tw) as usize, (((tx + 1) * w / tw).max(tx * w / tw + 1)) as usize);
+            let x0 = (u64::from(tx) * u64::from(w) / u64::from(tw)) as usize;
+            let x1 = ((u64::from(tx) + 1) * u64::from(w) / u64::from(tw)).max(x0 as u64 + 1) as usize;
             let x_end = x1.min(w as usize);
             let mut acc = [0u32; 4];
             let mut n = 0u32;
@@ -1518,8 +1542,11 @@ pub struct MosaicRect {
 /// 평균은 **원본**에서 잰다(겹친 모자이크끼리 서로를 다시 흐리지 않음 — 화면 미리보기와 같음).
 /// 사각형 밖 화소는 바꾸지 않는다. 크기가 맞지 않는 버퍼는 그대로 둔다.
 pub fn apply_mosaic(bgra: &mut [u8], w: u32, h: u32, rects: &[MosaicRect]) {
-    let (wi, hi) = (w as i64, h as i64);
-    if rects.is_empty() || bgra.len() as u64 != w as u64 * h as u64 * 4 {
+    let (width, height) = (w as usize, h as usize);
+    let Some(image_pixels) = width.checked_mul(height) else {
+        return;
+    };
+    if rects.is_empty() || image_pixels.checked_mul(4) != Some(bgra.len()) {
         return;
     }
     // 둘 이상이면 원본을 한 번 떠 둔다(하나면 읽고 나서 쓰므로 필요 없음)
@@ -1531,25 +1558,39 @@ pub fn apply_mosaic(bgra: &mut [u8], w: u32, h: u32, rects: &[MosaicRect]) {
         let (rx, ry, rw, rh) = (r.x as i64, r.y as i64, r.w as i64, r.h as i64);
         let x0 = rx.max(0);
         let y0 = ry.max(0);
-        let x1 = (rx + rw).min(wi);
-        let y1 = (ry + rh).min(hi);
+        let x1 = (rx + rw).min(i64::from(w));
+        let y1 = (ry + rh).min(i64::from(h));
         if x1 <= x0 || y1 <= y0 {
             continue;
         }
         let block = i64::from(r.block.clamp(MOSAIC_BLOCK_MIN, MOSAIC_BLOCK_MAX));
-        let cols = ((rw + block - 1) / block).max(1);
-        let rows = ((rh + block - 1) / block).max(1);
-        let col_of = |x: i64| (((x - rx) * cols) / rw).clamp(0, cols - 1) as usize;
-        let row_of = |y: i64| (((y - ry) * rows) / rh).clamp(0, rows - 1) as usize;
-        let mut acc = vec![[0u64; 5]; (cols * rows) as usize];
+        let cols = (rw + block - 1) / block;
+        let rows = (rh + block - 1) / block;
+        // 잘린 좌표의 오프셋과 칸 수는 모두 원본 변 길이(i32) 이하라서 곱은 i64에 들어간다.
+        let col_of = |x: i64| ((x - rx) * cols / rw) as usize;
+        let row_of = |y: i64| ((y - ry) * rows / rh) as usize;
+        let (first_col, first_row) = (col_of(x0), row_of(y0));
+        let clipped_cols = col_of(x1 - 1) - first_col + 1;
+        let clipped_rows = row_of(y1 - 1) - first_row + 1;
+        let Some(cells) = clipped_cols
+            .checked_mul(clipped_rows)
+            .filter(|&n| n <= image_pixels)
+        else {
+            continue;
+        };
+        let mut acc = Vec::new();
+        if acc.try_reserve_exact(cells).is_err() {
+            continue;
+        }
+        acc.resize(cells, [0u64; 5]);
         {
             let src: &[u8] = source.as_deref().unwrap_or(bgra);
             for y in y0..y1 {
-                let row = row_of(y) * cols as usize;
-                let base = (y * wi) as usize * 4;
+                let row = (row_of(y) - first_row) * clipped_cols;
+                let base = y as usize * width * 4;
                 for x in x0..x1 {
                     let i = base + x as usize * 4;
-                    let a = &mut acc[row + col_of(x)];
+                    let a = &mut acc[row + (col_of(x) - first_col)];
                     for (sum, &v) in a.iter_mut().zip(&src[i..i + 4]) {
                         *sum += u64::from(v);
                     }
@@ -1558,10 +1599,10 @@ pub fn apply_mosaic(bgra: &mut [u8], w: u32, h: u32, rects: &[MosaicRect]) {
             }
         }
         for y in y0..y1 {
-            let row = row_of(y) * cols as usize;
-            let base = (y * wi) as usize * 4;
+            let row = (row_of(y) - first_row) * clipped_cols;
+            let base = y as usize * width * 4;
             for x in x0..x1 {
-                let a = &acc[row + col_of(x)];
+                let a = &acc[row + (col_of(x) - first_col)];
                 let n = a[4].max(1);
                 let i = base + x as usize * 4;
                 for (px, &sum) in bgra[i..i + 3].iter_mut().zip(&a[..3]) {
@@ -1751,6 +1792,47 @@ mod tests {
         let mut short = vec![0u8; 8];
         apply_mosaic(&mut short, w, h, &[MosaicRect { x: 0, y: 0, w: 2, h: 2, block: 1 }]);
         assert_eq!(short, vec![0u8; 8]);
+    }
+
+    #[test]
+    fn 거대_모자이크도_이미지에_걸치는_칸만_평균을_낸다() {
+        let (w, h) = (6, 4);
+        let mut img: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).flat_map(move |x| [x as u8 * 10, 0, y as u8 * 20, 0]))
+            .collect();
+        // 큰 사각형의 원래 격자가 두 축 모두 홀수만큼 잘려 첫 칸에는 한 줄만 들어온다.
+        let rect = MosaicRect {
+            x: -1_000_001,
+            y: -1_000_001,
+            w: i32::MAX,
+            h: i32::MAX,
+            block: 2,
+        };
+        apply_mosaic(&mut img, w, h, &[rect]);
+        let blues = [0, 15, 15, 35, 35, 50];
+        let reds = [0, 30, 30, 60];
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(
+                    at(&img, w, x, y),
+                    [blues[x as usize], 0, reds[y as usize], 255]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 모자이크_이미지_크기가_넘치면_버퍼를_유지한다() {
+        let mut img = [10, 20, 30, 0];
+        let rect = MosaicRect {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            block: 1,
+        };
+        apply_mosaic(&mut img, u32::MAX, u32::MAX, &[rect]);
+        assert_eq!(img, [10, 20, 30, 0]);
     }
 
     #[test]
@@ -2317,5 +2399,37 @@ mod alpha_tests {
         let non_int = downscale_premul(300, 150, &src, 200, 100);
         assert_eq!(non_int.len(), 200 * 100 * 4);
         assert_eq!(&non_int[0..4], &[40, 80, 120, 255]);
+    }
+
+    #[test]
+    fn 자유형_마스크_커서_합성_썸네일은_비정상_크기와_짧은_버퍼에서_패닉하지_않는다() {
+        mask_polygon(&mut [], PhysRect::new(0, 0, 0, 10), &[]);
+        mask_polygon(&mut [], PhysRect::new(0, 0, 10, 0), &[]);
+
+        let mut short_dst = [0u8; 4];
+        let sprite = CursorSprite {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+            bgra: vec![255; 4],
+        };
+        composite_cursor(&mut short_dst, 10, 10, (0, 0), &sprite);
+
+        let wide = vec![0u8; 70_000 * 4];
+        let (tw, th, out) = thumbnail(70_000, 1, &wide, 70_000, 1);
+        assert_eq!((tw, th), (70_000, 1));
+        assert_eq!(out.len(), 70_000 * 4);
+    }
+
+    #[test]
+    fn 자유형_마스크는_점이_세개_미만이면_모든_픽셀을_투명하게_비운다() {
+        let mut empty_pts = vec![255u8; 4 * 4 * 4];
+        mask_polygon(&mut empty_pts, PhysRect::new(0, 0, 4, 4), &[]);
+        assert!(empty_pts.iter().all(|&b| b == 0));
+
+        let mut two_pts = vec![255u8; 4 * 4 * 4];
+        mask_polygon(&mut two_pts, PhysRect::new(0, 0, 4, 4), &[PhysPoint { x: 0, y: 0 }, PhysPoint { x: 3, y: 3 }]);
+        assert!(two_pts.iter().all(|&b| b == 0));
     }
 }

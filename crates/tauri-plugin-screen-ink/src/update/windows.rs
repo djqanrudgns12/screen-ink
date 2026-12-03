@@ -90,13 +90,13 @@ pub(super) fn read_inflight<R: Runtime>(app: &AppHandle<R>) -> Option<InflightJo
 pub(super) fn current_nsis_exe() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if updater::current_backend(Some(&exe)) != ink_domain::package::UpdateBackend::NsisInstaller {
-        return Err("현재 실행 파일이 NSIS 설치본이 아니에요".into());
+        return Err("not an NSIS installation".into());
     }
     exe.canonicalize()
         .map_err(|e| e.to_string())?
         .into_os_string()
         .into_string()
-        .map_err(|_| "설치 경로를 문자열로 저장할 수 없어요".into())
+        .map_err(|_| "non-UTF8 install path".into())
 }
 
 fn write_inflight<R: Runtime>(app: &AppHandle<R>, journal: Option<&InflightJournal>) -> Result<(), String> {
@@ -180,12 +180,13 @@ pub(super) fn download_and_verify_sync<R: Runtime>(
     cancel: Arc<AtomicBool>,
     on_progress: &dyn Fn(UpdateProgress, bool),
 ) -> Result<(TransferOutcome, Option<PathBuf>), String> {
+    let lang = crate::lang_of(app);
     let Ok(cache) = app.path().app_cache_dir() else {
         return Ok((
             TransferOutcome::Error {
                 step: Step::Download,
                 retry: super::scheduler::RetryAction::Redownload,
-                message: "캐시 폴더를 찾지 못했어요".into(),
+                message: crate::tr_for(lang, "update.error.cacheDir"),
             },
             None,
         ));
@@ -231,8 +232,9 @@ pub(super) fn download_and_verify_sync<R: Runtime>(
 
     let verify_phase = Arc::new(AtomicBool::new(false));
     let vp2 = verify_phase.clone();
-    let res = updater::download_and_verify_asset(
+    let res = updater::download_and_verify_asset_for(
         &spec,
+        lang,
         || !cancel.load(Ordering::Acquire),
         |p| {
             on_progress(
@@ -280,21 +282,21 @@ pub(super) fn download_and_verify_sync<R: Runtime>(
                         TransferOutcome::Error {
                             step: Step::Apply,
                             retry: RetryAction::Reapply,
-                            message: "받은 포터블 파일 위치를 열지 못했어요. 다시 시도해 주세요.".into(),
+                            message: crate::tr_for(lang, "update.error.portableReveal"),
                         },
                         Some(path),
                     ));
                 }
                 let revealed = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false);
                 if revealed {
-                    island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.portableSaved")));
+                    island(app, IslandEvent::new(IslandKind::Info, crate::tr_for(lang, "update.portableSaved")));
                     Ok((TransferOutcome::PortableCompleted, None))
                 } else {
                     Ok((
                         TransferOutcome::Error {
                             step: Step::Apply,
                             retry: RetryAction::Reapply,
-                            message: "받은 포터블 파일 위치를 열지 못했어요. 다시 시도해 주세요.".into(),
+                            message: crate::tr_for(lang, "update.error.portableReveal"),
                         },
                         Some(path),
                     ))
@@ -334,11 +336,12 @@ pub(super) enum PreApplyCheck {
     Hold(String),
 }
 
-/// Ready 적용 직전 최신 서명 피드를 조건부 재조회해 철회·상위 교체를 차단한다(P0 #2).
+/// Ready 적용 직전 최신 서명 피드를 조건부 재조회해 철회·상위 교체를 차단한다.
 pub(super) fn verify_ready_before_apply(
     current_version: &str,
     last_seen_seq: u64,
     offered: &OfferedUpdate,
+    lang: Lang,
     enabled: &dyn Fn() -> bool,
 ) -> PreApplyCheck {
     match updater::check_metadata_v2(current_version, last_seen_seq, true, enabled) {
@@ -357,17 +360,18 @@ pub(super) fn verify_ready_before_apply(
             status,
             retry_after,
             date,
-            message: "서버 혼잡으로 설치 전 확인을 잠시 미뤘어요.".into(),
+            message: crate::tr_for(lang, "update.error.rateLimitedHold"),
         },
-        Err(_) => PreApplyCheck::Hold("최신 서명 피드를 확인하지 못해 설치를 잠시 보류했어요.".into()),
+        Err(_) => PreApplyCheck::Hold(crate::tr_for(lang, "update.error.verifyFeedHold")),
     }
 }
 
 /// 적용 직전 재검사 → 백업 → `update.inflight` 기록 → SHA-256 재확인 → NSIS 무인 설치 실행 + 성공 시 핀 해제/종료 · 실패 시 롤백.
 pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<OfferedUpdate>, path: Option<PathBuf>) -> ApplyOutcome {
+    let lang = crate::lang_of(app);
     let Some(path) = path else {
         return ApplyOutcome::Failed {
-            message: "검증된 설치 파일이 없어요. 다시 받아 주세요.".into(),
+            message: crate::tr_for(lang, "update.error.missingStaged"),
             retry: RetryAction::Redownload,
         };
     };
@@ -375,22 +379,23 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
     if time::unix_now() > offered.expires_at {
         let _ = std::fs::remove_file(&path);
         return ApplyOutcome::Failed {
-            message: "업데이트 피드 유효 기간이 지나 다시 받아야 해요.".into(),
+            message: crate::tr_for(lang, "update.error.feedExpired"),
             retry: RetryAction::Redownload,
         };
     }
 
     match &offered.source {
         OfferSource::PortableZip { sha256, .. } => {
-            if let Err(outcome) = verify_staged_hash(&path, sha256, apply_nsis::sha256_file(&path)) {
+            let hash = apply_nsis::sha256_file_io(&path).map_err(|e| crate::trf_for(lang, "update.error.readInstaller", &[("err", &e)]));
+            if let Err(outcome) = verify_staged_hash(lang, &path, sha256, hash) {
                 return outcome;
             }
             if crate::reveal_path(&path) {
-                island(app, IslandEvent::new(IslandKind::Info, tr(app, "update.portableSaved")));
+                island(app, IslandEvent::new(IslandKind::Info, crate::tr_for(lang, "update.portableSaved")));
                 ApplyOutcome::PortableCompleted
             } else {
                 ApplyOutcome::Failed {
-                    message: "받은 포터블 파일 위치를 열지 못했어요. 다시 시도해 주세요.".into(),
+                    message: crate::tr_for(lang, "update.error.portableReveal"),
                     retry: RetryAction::Reapply,
                 }
             }
@@ -400,30 +405,27 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
             ApplyOutcome::PortableCompleted
         }
         OfferSource::ExeInstaller { sha256, .. } => {
-            // 판서 세션·녹화 저장 중이면 절대 종료/적용하지 않고 Ready 상태를 유지한다(B-18).
-            let (busy, settings_path, lang) = {
+            // 판서 세션·녹화 저장 중이면 절대 종료/적용하지 않고 Ready 상태를 유지한다.
+            let (busy, settings_path) = {
                 let state_ref = app.state::<Ink>();
                 let ink = state_ref.lock();
-                (
-                    ink.has_active_session_or_recording(),
-                    PathBuf::from(ink.store_path()),
-                    ink.lang(),
-                )
+                (ink.has_active_session_or_recording(), PathBuf::from(ink.store_path()))
             };
             if busy {
-                island(app, IslandEvent::new(IslandKind::Info, "판서나 녹화가 진행 중이어서 적용을 보류했어요."));
+                island(app, IslandEvent::new(IslandKind::Info, crate::tr_for(lang, "update.busyKeepReady")));
                 return ApplyOutcome::BusyKeepReady;
             }
 
             let Ok(nsis_exe) = current_nsis_exe() else {
                 return ApplyOutcome::Failed {
-                    message: "NSIS 설치본에서만 자동 재시작 업데이트를 쓸 수 있어요.".into(),
+                    message: crate::tr_for(lang, "update.error.nsisOnly"),
                     retry: RetryAction::OpenRelease,
                 };
             };
 
             // 최종 SHA-256 검증을 단축키 해제 전에 먼저 수행한다.
-            if let Err(outcome) = verify_staged_hash(&path, sha256, apply_nsis::sha256_file(&path)) {
+            let hash = apply_nsis::sha256_file_io(&path).map_err(|e| crate::trf_for(lang, "update.error.readInstaller", &[("err", &e)]));
+            if let Err(outcome) = verify_staged_hash(lang, &path, sha256, hash) {
                 return outcome;
             }
 
@@ -456,35 +458,36 @@ pub(super) fn apply_ready_on_main<R: Runtime>(app: &AppHandle<R>, offered: Arc<O
 
             match apply_nsis::launch_nsis_update(&path, sha256) {
                 Ok(()) => {
-                    // 실행 성공 뒤에만 핀을 해제해 실패 시 핀이 사라지지 않게 보장한다(P1 #7).
+                    // 실행 성공 뒤에만 핀을 해제해 실패 시 핀이 사라지지 않게 보장한다.
                     app.state::<Ink>().lock().unpin_all(false);
                     app.exit(0);
                     ApplyOutcome::LaunchedExit
                 }
                 Err(e) => {
-                    // B-18 롤백: 단축키 복원, Restart 등록 해제, 직전 저널 상태로 복원
+                    // 롤백: 단축키 복원, Restart 등록 해제, 직전 저널 상태로 복원
                     let _ = package::unregister_application_restart();
                     let _ = write_inflight(app, prev.as_ref());
                     app.state::<Ink>().lock().restore_hotkeys();
-                    island(app, IslandEvent::new(IslandKind::Problem, tr(app, "update.installFailed")));
-                    launch_failure(&path, e)
+                    island(app, IslandEvent::new(IslandKind::Problem, crate::tr_for(lang, "update.installFailed")));
+                    launch_failure(lang, &path, e)
                 }
             }
         }
     }
 }
 
-fn launch_failure(path: &std::path::Path, error: apply_nsis::LaunchNsisError) -> ApplyOutcome {
+fn launch_failure(lang: Lang, path: &std::path::Path, error: apply_nsis::LaunchNsisError) -> ApplyOutcome {
     use apply_nsis::LaunchNsisError;
-    let retry = match error {
-        LaunchNsisError::Missing => RetryAction::Redownload,
+    let (message, retry) = match error {
+        LaunchNsisError::Missing => (crate::tr_for(lang, "update.error.missingStaged"), RetryAction::Redownload),
         LaunchNsisError::IntegrityMismatch => {
             discard_changed_file(path);
-            RetryAction::Redownload
+            (crate::tr_for(lang, "update.error.integrityChanged"), RetryAction::Redownload)
         }
-        LaunchNsisError::Read(_) | LaunchNsisError::Launch(_) => RetryAction::Reapply,
+        LaunchNsisError::Read(e) => (crate::trf_for(lang, "update.error.readInstaller", &[("err", &e)]), RetryAction::Reapply),
+        LaunchNsisError::Launch(e) => (crate::trf_for(lang, "update.error.launchInstaller", &[("err", &e)]), RetryAction::Reapply),
     };
-    ApplyOutcome::Failed { message: error.to_string(), retry }
+    ApplyOutcome::Failed { message, retry }
 }
 
 #[cfg(test)]
@@ -500,14 +503,37 @@ mod tests {
         let path = std::env::temp_dir().join(format!("shookshok-launch-test-{}.tmp", std::process::id()));
         std::fs::write(&path, b"test fixture").unwrap();
         let busy = apply_nsis::LaunchNsisError::Launch(std::io::ErrorKind::PermissionDenied.into());
-        assert!(matches!(launch_failure(&path, busy), ApplyOutcome::Failed { retry: RetryAction::Reapply, .. }));
+        assert!(matches!(launch_failure(Lang::Ko, &path, busy), ApplyOutcome::Failed { retry: RetryAction::Reapply, .. }));
         assert!(path.is_file());
         // 첫 시도는 내용 불일치, 다음 시도는 파일 없음이다.
         for _ in 0..2 {
             let error = apply_nsis::launch_nsis_update(&path, &"0".repeat(64)).unwrap_err();
-            assert!(matches!(launch_failure(&path, error), ApplyOutcome::Failed { retry: RetryAction::Redownload, .. }));
+            assert!(matches!(launch_failure(Lang::Ko, &path, error), ApplyOutcome::Failed { retry: RetryAction::Redownload, .. }));
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn windows_업데이터_보류_및_오류_문구는_영어설정에서_한글을_포함하지_않는다() {
+        let path = std::env::temp_dir().join(format!("shookshok-en-upd-{}.tmp", std::process::id()));
+        std::fs::write(&path, b"fixture").unwrap();
+        let errors = [
+            apply_nsis::LaunchNsisError::Missing,
+            apply_nsis::LaunchNsisError::IntegrityMismatch,
+            apply_nsis::LaunchNsisError::Read(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            apply_nsis::LaunchNsisError::Launch(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        ];
+        for err in errors {
+            if let ApplyOutcome::Failed { message, .. } = launch_failure(Lang::En, &path, err) {
+                assert!(!message.is_empty());
+                assert!(!message.chars().any(|c| ('가'..='힣').contains(&c)), "hangul in en: {message}");
+            } else {
+                panic!("expected ApplyOutcome::Failed");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+        let en_busy = crate::tr_for(Lang::En, "update.busyKeepReady");
+        assert!(!en_busy.chars().any(|c| ('가'..='힣').contains(&c)), "hangul in en: {en_busy}");
     }
 
     fn dummy_offered(ver: &str, seq: u64) -> OfferedUpdate {

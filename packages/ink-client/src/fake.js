@@ -494,7 +494,7 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
       platform, theme: settings['general.theme'], hotkeysEnabled, pinnedCount: 2, pins: pins.size, hiddenPins, recording: { active: false, elapsedMs: 0, micSupported: isMac },
       recentCaptures: recent.filter((entry) => Date.now() - entry.at < recentTtl)
         .map(({ id, at, thumbUrl }) => ({ id, capturedAt: Math.floor(at / 1000), thumbUrl })),
-      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.6',
+      settings: { ...settings }, settingsRevision, shortcuts: r, version: '1.8.7',
       conflicts: { count: bad.length, app: owners.length === 1 && owners[0] !== '슉쇽' ? owners[0] : undefined, combos: bad.map((x) => x.combo) },
       readonly: false,
       location: {
@@ -653,25 +653,24 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
   /** @type {import('./index.js').UpdateState} */
   let updateState = {
     revision: 1,
-    offerId: `fake:1:1.8.6:${defaultUpdateChannel}`,
+    offerId: `fake:1:1.8.7:${defaultUpdateChannel}`,
     actionKind: defaultUpdateChannel === 'win-portable' ? 'downloadPortable' : 'install',
     status: 'available',
     channel: defaultUpdateChannel,
-    currentVersion: '1.8.6',
-    nextVersion: '1.8.6',
+    currentVersion: '1.8.7',
+    nextVersion: '1.8.7',
     releaseDate: '2026-12-03',
     sizeBytes: defaultTotalBytes,
     signatureState: 'trusted',
-    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.6',
+    releaseUrl: 'https://github.com/djqanrudgns12/screen-ink/releases/tag/v1.8.7',
     notes: {
       highlights: [
-        '확대 중 빠르게 움직일 때 커서 모양이 늦게 따라오던 문제를 고쳤어요',
-        '시작 마법사가 다시 뜨거나 빠지던 문제와 자동 실행 동기화를 고쳤어요',
+        '화면 확대 중 휠로 배율을 바꿀 때 화면이 튀던 문제를 고쳤어요',
+        '판서에서 휠로 확대·축소를 시작하고 멈출 때 튀던 화면을 고쳤어요',
       ],
       changes: [
-        '핀 끌기 고착과 다른 창 신호를 잘못 받던 문제를 바로잡았어요',
-        '업데이트 파일 확인·통계 끄기·타이머 닫기를 더 안전하게 했어요',
-        '설정 창 오류 안내를 보강하고 공동 개발자 표기를 넣었어요',
+        '보조 모니터에서도 확대 배율이 커서 위치에 정확히 고정돼요',
+        '확대 화면을 더 부드럽게 다시 그려요',
       ],
     },
     progress: {

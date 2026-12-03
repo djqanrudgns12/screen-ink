@@ -225,11 +225,16 @@ impl Freeze {
 
     /// 모두 숨기고 그림을 버린다.
     pub fn hide_all(&mut self) {
-        let mut f = frames().lock().unwrap_or_else(|e| e.into_inner());
-        for h in self.windows.values() {
-            // SAFETY: 우리 창 숨기기.
-            unsafe { ShowWindow(*h as HWND, SW_HIDE) };
-            f.remove(h);
+        let hwnds: Vec<_> = self.windows.values().copied().collect();
+        {
+            let mut f = frames().lock().unwrap_or_else(|e| e.into_inner());
+            for h in &hwnds {
+                f.remove(h);
+            }
+        }
+        for h in hwnds {
+            // SAFETY: 우리 창만 숨긴다. 동기 WM_PAINT가 다시 들어와도 프레임 잠금은 이미 풀려 있다.
+            unsafe { ShowWindow(h as HWND, SW_HIDE) };
         }
     }
 

@@ -2,27 +2,40 @@
 //! 사건은 숨은 최상위 창 하나(전용 스레드 + 메시지 루프)로 받는다 — 방송 메시지는 메시지 전용 창에 오지 않는다.
 
 use ink_app::SystemEvent;
+use std::collections::HashMap;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING};
-use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, SetWindowDisplayAffinity, TranslateMessage,
-    DEVICE_NOTIFY_WINDOW_HANDLE, MSG, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetWindowDisplayAffinity, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG, WNDCLASSW,
 };
 
+const WM_CLOSE: u32 = 0x0010;
+const WM_DESTROY: u32 = 0x0002;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_DPICHANGED: u32 = 0x02E0;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const WM_POWERBROADCAST: u32 = 0x0218;
+const WTS_CONSOLE_CONNECT: usize = 0x1;
+const WTS_CONSOLE_DISCONNECT: usize = 0x2;
+const WTS_REMOTE_CONNECT: usize = 0x3;
+const WTS_REMOTE_DISCONNECT: usize = 0x4;
+const WTS_SESSION_LOGOFF: usize = 0x6;
 const WTS_SESSION_LOCK: usize = 0x7;
 const WTS_SESSION_UNLOCK: usize = 0x8;
+const SPI_SETWORKAREA: usize = 0x002F;
+const SPI_SETLOGICALDPIOVERRIDE: usize = 0x009F;
 const PBT_APMSUSPEND: usize = 0x4;
 const PBT_APMRESUMESUSPEND: usize = 0x7;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
@@ -38,6 +51,7 @@ const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID {
 };
 
 static PREV_DISPLAY_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+static EVENT_HWND: AtomicIsize = AtomicIsize::new(0);
 
 type Callback = Box<dyn Fn(SystemEvent) + Send + Sync>;
 static CALLBACK: OnceLock<Callback> = OnceLock::new();
@@ -56,20 +70,52 @@ fn fire(ev: SystemEvent) {
     }
 }
 
+pub(crate) fn map_wts_event(w: usize, session_locked: bool) -> Option<SystemEvent> {
+    match w {
+        WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT | WTS_SESSION_LOGOFF => Some(SystemEvent::Lock),
+        WTS_SESSION_UNLOCK => Some(SystemEvent::Unlock),
+        WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => (!session_locked).then_some(SystemEvent::Unlock),
+        _ => None,
+    }
+}
+
+pub(crate) fn map_setting_change(w: usize, area: &str) -> Option<SystemEvent> {
+    if area == "ImmersiveColorSet" {
+        return Some(SystemEvent::ThemeChange);
+    }
+    if w == SPI_SETWORKAREA || w == SPI_SETLOGICALDPIOVERRIDE || (w == 0 && area.is_empty()) {
+        return Some(SystemEvent::DisplayChange);
+    }
+    None
+}
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     ffi_guard!("events_wndproc", unsafe { DefWindowProcW(h, msg, w, l) }, {
         match msg {
             WM_DISPLAYCHANGE | WM_DPICHANGED => fire(SystemEvent::DisplayChange),
             WM_SETTINGCHANGE => {
-                // lParam = 바뀐 영역 이름. 테마면 트레이 색만, 그 밖은 배치 확인(지문이 같으면 서비스가 아무것도 안 함)
+                // 테마 변경과 작업 영역·DPI 관련 변경만 반영해 무관한 설정 변경의 불필요한 재탐색을 막는다.
                 let area = if l != 0 { read_wide(l as *const u16) } else { String::new() };
-                fire(if area == "ImmersiveColorSet" { SystemEvent::ThemeChange } else { SystemEvent::DisplayChange });
+                if let Some(ev) = map_setting_change(w, &area) {
+                    fire(ev);
+                }
             }
-            WM_WTSSESSION_CHANGE => match w {
-                WTS_SESSION_LOCK => fire(SystemEvent::Lock),
-                WTS_SESSION_UNLOCK => fire(SystemEvent::Unlock),
-                _ => {}
-            },
+            WM_WTSSESSION_CHANGE => {
+                let locked = matches!(w, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) && secure_desktop_active();
+                if let Some(ev) = map_wts_event(w, locked) {
+                    fire(ev);
+                }
+            }
+            WM_CLOSE => {
+                EVENT_HWND.compare_exchange(h as isize, 0, Ordering::AcqRel, Ordering::Acquire).ok();
+                WTSUnRegisterSessionNotification(h);
+                DestroyWindow(h);
+                return 0;
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                return 0;
+            }
             WM_POWERBROADCAST => {
                 match w {
                     PBT_APMSUSPEND => fire(SystemEvent::Suspend),
@@ -125,6 +171,7 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
                     log::warn!("system event window failed");
                     return;
                 }
+                EVENT_HWND.store(hwnd as isize, Ordering::Release);
                 WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
                 let power_handle = RegisterPowerSettingNotification(hwnd.cast(), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
                 let mut msg: MSG = std::mem::zeroed();
@@ -135,9 +182,24 @@ pub fn listen(cb: impl Fn(SystemEvent) + Send + Sync + 'static) -> bool {
                 if power_handle != 0 {
                     UnregisterPowerSettingNotification(power_handle);
                 }
+                if EVENT_HWND.swap(0, Ordering::AcqRel) != 0 {
+                    WTSUnRegisterSessionNotification(hwnd);
+                    DestroyWindow(hwnd);
+                }
             }
         })
         .is_ok()
+}
+
+/// 시스템 사건 수신 창과 메시지 루프를 종료한다.
+pub fn shutdown() {
+    let raw = EVENT_HWND.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        // SAFETY: `listen`이 만든 숨김 메시지 창에 종료 메시지를 보낸다.
+        unsafe {
+            let _ = PostMessageW(raw as HWND, WM_CLOSE, 0, 0);
+        }
+    }
 }
 
 /// UAC·잠금 화면 같은 보안 데스크톱이 입력을 쥐고 있는지. 입력 데스크톱을 못 열거나 이름이 Default가 아니면 true.
@@ -705,6 +767,162 @@ pub fn show_popup_menu(entries: &[PopupMenuEntry<'_>]) -> Result<PopupMenuOutcom
     }
 }
 
+struct HandleGuard(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: 열린 프로세스·토큰 핸들을 한 번만 닫는다.
+            unsafe {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// 대상 프로세스 토큰의 무결성 수준 RID를 조회한다. 접근 거부(상위 권한·보호 프로세스)는 `u32::MAX`로 본다.
+pub fn query_process_integrity_rid(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: 제한된 조회 권한으로 프로세스와 토큰의 무결성 수준 SID만 읽는다.
+    unsafe {
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if proc.is_null() {
+            if GetLastError() == ERROR_ACCESS_DENIED {
+                return Some(u32::MAX);
+            }
+            return None;
+        }
+        let _proc_guard = HandleGuard(proc);
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(proc, TOKEN_QUERY, &mut token) == 0 {
+            if GetLastError() == ERROR_ACCESS_DENIED {
+                return Some(u32::MAX);
+            }
+            return None;
+        }
+        let _tok_guard = HandleGuard(token);
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, null_mut(), 0, &mut needed);
+        if needed < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 {
+            return None;
+        }
+        let word_count = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; word_count];
+        let buf_len = u32::try_from(buf.len().saturating_mul(std::mem::size_of::<usize>())).ok()?;
+        let mut returned = 0u32;
+        if GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), buf_len, &mut returned) == 0 {
+            return None;
+        }
+        if (returned as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+            return None;
+        }
+        // SAFETY: `buf`는 `usize` 정렬과 충분한 길이를 보장하며 `read_unaligned`로 안전하게 복사한다.
+        let label = std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
+        let sid = label.Label.Sid;
+        if sid.is_null() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let sub_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr - 1));
+        if sub_ptr.is_null() {
+            return None;
+        }
+        Some(*sub_ptr)
+    }
+}
+
+/// PID별 프로세스 무결성 수준 비교 결과를 짧은 TTL로 캐시해 UIPI 경계 위 훅 무응답 오탐을 판정한다.
+pub struct ProcessIntegrityCache {
+    self_pid: u32,
+    self_rid: Option<u32>,
+    ttl: Duration,
+    max_entries: usize,
+    entries: HashMap<u32, (Instant, bool)>,
+}
+
+impl Default for ProcessIntegrityCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcessIntegrityCache {
+    pub fn new() -> Self {
+        let self_pid = std::process::id();
+        Self::with_self(self_pid, query_process_integrity_rid(self_pid), Duration::from_secs(30), 256)
+    }
+
+    pub fn with_self(self_pid: u32, self_rid: Option<u32>, ttl: Duration, max_entries: usize) -> Self {
+        Self {
+            self_pid,
+            self_rid,
+            ttl,
+            max_entries: max_entries.max(1),
+            entries: HashMap::new(),
+        }
+    }
+
+    pub fn is_pid_higher_with(&mut self, pid: u32, now: Instant, probe: impl FnOnce(u32) -> Option<u32>) -> bool {
+        if pid == 0 || pid == self.self_pid {
+            return false;
+        }
+        let Some(self_rid) = self.self_rid else {
+            return false;
+        };
+        if let Some(&(ts, cached)) = self.entries.get(&pid) {
+            if now.saturating_duration_since(ts) < self.ttl {
+                return cached;
+            }
+        }
+        let higher = probe(pid).is_some_and(|target| target > self_rid);
+        if self.entries.len() >= self.max_entries {
+            self.entries.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.ttl);
+            if self.entries.len() >= self.max_entries {
+                self.entries.clear();
+            }
+        }
+        self.entries.insert(pid, (now, higher));
+        higher
+    }
+
+    pub fn is_pid_higher(&mut self, pid: u32) -> bool {
+        self.is_pid_higher_with(pid, Instant::now(), query_process_integrity_rid)
+    }
+
+    /// 현재 커서 위치 아래 창이 자신보다 높은 무결성 수준의 프로세스 소속인지 반환한다.
+    pub fn cursor_over_higher_integrity_window(&mut self, x: i32, y: i32) -> bool {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, WindowFromPoint};
+        // SAFETY: 커서 좌표 아래 창 핸들과 소유 프로세스 ID만 조회한다.
+        let pid = unsafe {
+            let hwnd = WindowFromPoint(POINT { x, y });
+            if hwnd.is_null() {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            pid
+        };
+        self.is_pid_higher(pid)
+    }
+}
+
+/// 훅 재설치 시 아직 짝을 이루지 못한 버튼 업 대기가 남아 있으면 일시 상태 초기화를 미룬다.
+pub fn should_defer_hook_transient_reset(pending_ups_mask: u8) -> bool {
+    pending_ups_mask != 0
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -749,5 +967,70 @@ mod tests {
         let probe = super::cursor_probe();
         assert!(matches!(probe.kind, "Hidden" | "Arrow" | "IBeam" | "Hand" | "AppStarting" | "Wait" | "Other" | "Err"));
         let _excluded = super::own_capture_excluded_hwnds();
+    }
+
+    #[test]
+    fn wts_세션_전환과_원격_해제는_잠금과_해제로_매핑된다() {
+        use ink_app::SystemEvent;
+        assert_eq!(super::map_wts_event(super::WTS_SESSION_LOCK, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_DISCONNECT, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_REMOTE_DISCONNECT, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_SESSION_LOGOFF, false), Some(SystemEvent::Lock));
+        assert_eq!(super::map_wts_event(super::WTS_SESSION_UNLOCK, true), Some(SystemEvent::Unlock));
+        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_CONNECT, false), Some(SystemEvent::Unlock));
+        assert_eq!(super::map_wts_event(super::WTS_REMOTE_CONNECT, false), Some(SystemEvent::Unlock));
+        assert_eq!(super::map_wts_event(super::WTS_CONSOLE_CONNECT, true), None);
+        assert_eq!(super::map_wts_event(super::WTS_REMOTE_CONNECT, true), None);
+        assert_eq!(super::map_wts_event(0x99, false), None);
+    }
+
+    #[test]
+    fn wm_settingchange는_테마와_작업영역_변경만_통과시킨다() {
+        use ink_app::SystemEvent;
+        assert_eq!(super::map_setting_change(0, "ImmersiveColorSet"), Some(SystemEvent::ThemeChange));
+        assert_eq!(super::map_setting_change(super::SPI_SETWORKAREA, ""), Some(SystemEvent::DisplayChange));
+        assert_eq!(super::map_setting_change(super::SPI_SETLOGICALDPIOVERRIDE, ""), Some(SystemEvent::DisplayChange));
+        assert_eq!(super::map_setting_change(0, ""), Some(SystemEvent::DisplayChange));
+        assert_eq!(super::map_setting_change(0, "Environment"), None);
+        assert_eq!(super::map_setting_change(0, "Policy"), None);
+    }
+
+    #[test]
+    fn 무결성_캐시_ttl과_조회_실패_폴백을_검증한다() {
+        use std::time::{Duration, Instant};
+        let mut cache = super::ProcessIntegrityCache::with_self(100, Some(0x2000), Duration::from_secs(30), 16);
+        let t0 = Instant::now();
+        let mut calls = 0usize;
+
+        assert!(cache.is_pid_higher_with(200, t0, |_| {
+            calls += 1;
+            Some(0x3000)
+        }));
+
+        // TTL 내 동일 PID 재조회는 캐시를 사용해 probe를 다시 부르지 않는다.
+        assert!(cache.is_pid_higher_with(200, t0 + Duration::from_secs(5), |_| {
+            calls += 1;
+            Some(0x1000)
+        }));
+        assert_eq!(calls, 1);
+
+        // TTL 만료 후에는 다시 조회한다.
+        assert!(!cache.is_pid_higher_with(200, t0 + Duration::from_secs(31), |_| {
+            calls += 1;
+            Some(0x2000)
+        }));
+        assert_eq!(calls, 2);
+
+        // 조회 실패나 낮은 무결성, 자기 자신 PID는 false로 판정한다.
+        assert!(!cache.is_pid_higher_with(300, t0, |_| None));
+        assert!(!cache.is_pid_higher_with(100, t0, |_| Some(0x4000)));
+    }
+
+    #[test]
+    fn 버튼_업_대기_마스크_보존_헬퍼를_검증한다() {
+        assert!(!super::should_defer_hook_transient_reset(0));
+        assert!(super::should_defer_hook_transient_reset(0b01));
+        assert!(super::should_defer_hook_transient_reset(0b10));
+        assert!(super::should_defer_hook_transient_reset(0b11));
     }
 }

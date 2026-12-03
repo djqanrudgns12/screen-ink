@@ -1096,3 +1096,135 @@ fn 회복한_파일이_없어도_읽기_전용_중_범위기록과_창_배치를
     assert_eq!(saved["sections"]["history"]["data"]["entries"].as_array().map(Vec::len), Some(1), "범위 기록 저장");
     assert_eq!(saved["sections"]["window"]["data"]["settings"]["width"], json!(800.0), "창 배치 저장");
 }
+
+#[test]
+fn 회복_때_잠긴_동안_되돌린_변경도_사용자_마지막_값으로_지킨다() {
+    let w = FakeWorld::new();
+    let win0 = SettingsWindowLayout { width: 700.0, height: 500.0, offset_x: 1.0, offset_y: 2.0, maximized: false, monitor: None };
+    let win1 = SettingsWindowLayout { width: 900.0, height: 650.0, offset_x: 3.0, offset_y: 4.0, maximized: false, monitor: None };
+    let win_disk = SettingsWindowLayout { width: 1000.0, height: 700.0, offset_x: 5.0, offset_y: 6.0, maximized: false, monitor: None };
+    // 백업: 굵기 4·자동 실행 끔·창 배치 win0
+    let mut bak = settings_file(
+        json!({ "onboarding.state": "completed", "onboarding.done": true, "draw.width": 4, "general.autostart": false }),
+        json!({}),
+    );
+    bak["sections"]["window"] = json!({ "revision": 1, "data": { "version": 1, "settings": win0 } });
+    let (mut svc, ctl) = locked_start(&w, Some(bak));
+    let region0 = svc.settings().shortcut("region").to_string();
+    assert_eq!(width(&svc), json!(4));
+    assert_eq!(svc.settings_window_layout(), Some(win0.clone()));
+
+    // 잠긴 동안 사용자가 바꿨다가 다시 시작 값으로 되돌림(X→Y→X)
+    assert!(svc.update_setting("draw.width", &json!(9)).ok);
+    assert!(svc.update_setting("draw.width", &json!(4)).ok);
+    assert!(svc.update_setting("general.autostart", &json!(true)).ok);
+    assert!(svc.update_setting("general.autostart", &json!(false)).ok);
+    assert!(svc.set_shortcut("region", "Ctrl+Alt+7").ok);
+    assert!(svc.set_shortcut("region", &region0).ok);
+    let _ = svc.save_settings_window_layout(win1);
+    let _ = svc.save_settings_window_layout(win0.clone());
+
+    // 디스크(원본): 굵기 7·자동 실행 켬·단축키·창 배치가 다른 값
+    let mut disk = settings_file(
+        json!({ "onboarding.state": "completed", "onboarding.done": true, "draw.width": 7, "general.autostart": true }),
+        json!({ "region": "Ctrl+Alt+5" }),
+    );
+    disk["sections"]["window"] = json!({ "revision": 1, "data": { "version": 1, "settings": win_disk } });
+    recover(&w, &ctl, disk);
+    svc.tick_at(0);
+    assert!(!svc.is_readonly());
+
+    assert_eq!(width(&svc), json!(4), "사용자 마지막 값");
+    assert!(!svc.settings().bool("general.autostart"), "사용자가 끈 자동 실행을 디스크 값으로 다시 켜지 않는다");
+    assert_eq!(svc.settings().shortcut("region"), region0, "단축키도 사용자 마지막 값");
+    assert_eq!(svc.settings_window_layout(), Some(win0), "창 배치도 사용자 마지막 값");
+    assert!(svc.take_runtime_resync(), "OS 효과는 이 값(자동 실행 끔)으로 맞춘다");
+    let saved = w.saved().unwrap();
+    assert_eq!(saved["sections"]["settings"]["data"], svc.settings().to_data(), "디스크 = 메모리");
+    assert_eq!(saved["sections"]["window"]["data"]["settings"]["width"], json!(700.0));
+}
+
+#[test]
+fn 회복으로_바뀐_언어는_떠_있는_섬에도_반영한다() {
+    let w = FakeWorld::new();
+    let bak = settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "general.lang": "ko" }), json!({}));
+    let (mut svc, ctl) = locked_start(&w, Some(bak));
+    svc.on_hotkey("region");
+    let before = w.notifier.0.lock().unwrap().islands.len();
+    let ko_text = w.notifier.0.lock().unwrap().islands.iter().rev().find(|e| e.mode.is_some()).map(|e| e.text.clone()).expect("캡처 섬");
+    recover(&w, &ctl, settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "general.lang": "en" }), json!({})));
+    svc.tick_at(0);
+    let islands = w.notifier.0.lock().unwrap().islands.clone();
+    assert!(
+        islands[before..].iter().any(|e| e.mode.is_some() && e.text != ko_text),
+        "떠 있던 캡처 섬을 디스크 언어로 다시 보낸다"
+    );
+}
+
+#[test]
+fn 회복_읽기의_손상_복구_안내를_버리지_않는다() {
+    use ink_domain::i18n::{tr, Lang};
+    let w = FakeWorld::new();
+    let (mut svc, ctl) = locked_start(&w, None);
+    let file = settings_file(json!({ "onboarding.state": "completed", "onboarding.done": true, "draw.width": 6 }), json!({}));
+    w.store.0.lock().unwrap().file = Some(file.clone());
+    {
+        let mut c = ctl.lock().unwrap();
+        c.recovering = false;
+        c.recovered = Some(Loaded {
+            file: Some(file),
+            notice: Some("store.notice.recoveredBackup".into()),
+            outcome: LoadOutcome::RecoveredBackup,
+            has_legacy_artifact: true,
+        });
+    }
+    svc.tick_at(0);
+    let text = tr(Lang::Ko, "store.notice.recoveredBackup");
+    assert!(svc.state().notices.contains(&text), "알림 목록에 싣는다: {:?}", svc.state().notices);
+    assert!(w.notifier.0.lock().unwrap().islands.iter().any(|e| e.text == text), "안내 섬으로도 알린다");
+}
+
+fn completed(values: Value) -> Value {
+    let mut v = values;
+    v["onboarding.state"] = json!("completed");
+    v["onboarding.done"] = json!(true);
+    settings_file(v, json!({}))
+}
+
+#[test]
+fn 회복_때_잠긴_동안_한_모두_처음으로는_디스크_값보다_앞선다() {
+    let w = FakeWorld::new();
+    let default = ink_domain::settings::Settings::defaults(Platform::Win).get("draw.width").cloned().unwrap();
+    // 백업 굵기는 이미 처음 값, 디스크는 다른 값
+    let (mut svc, ctl) = locked_start(&w, Some(completed(json!({ "draw.width": default.clone() }))));
+    let _ = svc.reset_all();
+    recover(&w, &ctl, completed(json!({ "draw.width": 9 })));
+    svc.tick_at(0);
+    assert_eq!(width(&svc), default, "사용자가 고른 '모두 처음으로'가 이긴다");
+    assert_eq!(w.saved().unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], default);
+}
+
+#[test]
+fn 회복_때_잠긴_동안_한_가져오기는_디스크_값보다_앞선다() {
+    let w = FakeWorld::new();
+    let (mut svc, ctl) = locked_start(&w, Some(completed(json!({ "draw.width": 4 }))));
+    let import = json!({ "schemaVersion": 3, "app": "shookshok", "settings": { "values": { "draw.width": 4 }, "shortcuts": {} } });
+    assert!(svc.apply_import(&import).ok);
+    recover(&w, &ctl, completed(json!({ "draw.width": 9 })));
+    svc.tick_at(0);
+    assert_eq!(width(&svc), json!(4), "가져온 값이 이긴다(백업 값과 같아도)");
+    assert_eq!(w.saved().unwrap()["sections"]["settings"]["data"]["values"]["draw.width"], json!(4));
+}
+
+#[test]
+fn 회복_때_잠긴_동안_한_f키_검증을_잃지_않는다() {
+    let w = FakeWorld::new();
+    let (mut svc, ctl) = locked_start(&w, Some(completed(json!({}))));
+    let _ = svc.mark_fkey_verified();
+    let verified = svc.settings().str("keyboard.fkeyVerified").to_string();
+    assert!(!verified.is_empty());
+    recover(&w, &ctl, completed(json!({ "draw.width": 9 })));
+    svc.tick_at(0);
+    assert_eq!(svc.settings().str("keyboard.fkeyVerified"), verified, "잠긴 동안 한 F키 확인이 남는다");
+    assert_eq!(svc.settings().get("draw.width"), Some(&json!(9)), "손대지 않은 키는 디스크 값");
+}

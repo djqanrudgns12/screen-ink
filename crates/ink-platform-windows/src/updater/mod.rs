@@ -46,8 +46,19 @@ impl WinCheckError {
                 status: Some(code),
                 message: format!("HTTP {code}"),
             },
-            fetch::FetchError::TooLarge | fetch::FetchError::DisallowedHost | fetch::FetchError::InvalidUrl(_) => Self::InvalidFeed(err.to_string()),
-            fetch::FetchError::Transport(message) => Self::Transport { status: None, message },
+            fetch::FetchError::TooLarge
+            | fetch::FetchError::DisallowedHost
+            | fetch::FetchError::InvalidUrl(_)
+            | fetch::FetchError::SizeMismatch => Self::InvalidFeed(err.to_string()),
+            fetch::FetchError::Timeout => Self::Transport {
+                status: None,
+                message: "timeout".into(),
+            },
+            fetch::FetchError::CaptivePortal => Self::Transport {
+                status: None,
+                message: "captive portal".into(),
+            },
+            fetch::FetchError::Transport(message) | fetch::FetchError::Storage(message) => Self::Transport { status: None, message },
             fetch::FetchError::Cancelled => Self::Cancelled,
         }
     }
@@ -387,21 +398,51 @@ pub struct AssetDownloadSpec<'a> {
 pub fn download_and_verify_asset(
     spec: &AssetDownloadSpec<'_>,
     enabled: impl Fn() -> bool,
+    on_progress: impl FnMut(DownloadProgress),
+    on_verifying: impl FnOnce(),
+) -> Result<PathBuf, String> {
+    download_and_verify_asset_for(spec, ink_domain::i18n::Lang::Ko, enabled, on_progress, on_verifying)
+}
+
+/// 지정 언어의 오류 안내와 함께 자산을 스트리밍 다운로드·검증한다.
+pub fn download_and_verify_asset_for(
+    spec: &AssetDownloadSpec<'_>,
+    lang: ink_domain::i18n::Lang,
+    enabled: impl Fn() -> bool,
     mut on_progress: impl FnMut(DownloadProgress),
     on_verifying: impl FnOnce(),
 ) -> Result<PathBuf, String> {
-    let (_, _, allow_local) = feed::resolve_feed_urls()?;
-    download_and_verify_asset_with(
+    let (_, _, allow_local) = feed::resolve_feed_urls().map_err(|e| {
+        log::warn!("event=resolve_feed_urls outcome=failed err={e}");
+        ink_domain::i18n::tr(lang, "update.fetch.invalidFeedUrl")
+    })?;
+    download_and_verify_asset_with_lang(
         spec,
         allow_local,
         &keys::TrustedKeySet::builtin(),
         verify::ALLOWED_CERT_SHA256_THUMBPRINTS,
+        lang,
         &enabled,
         &mut on_progress,
         on_verifying,
     )
 }
 
+fn replace_file_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+    let to_wide = |p: &Path| -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let src_w = to_wide(src);
+    let dst_w = to_wide(dst);
+    // SAFETY: 두 널 종료 UTF-16 경로로 대상 파일을 원자적으로 덮어쓴다.
+    unsafe { MoveFileExW(PCWSTR(src_w.as_ptr()), PCWSTR(dst_w.as_ptr()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn download_and_verify_asset_with(
     spec: &AssetDownloadSpec<'_>,
     allow_local: bool,
@@ -411,26 +452,59 @@ pub fn download_and_verify_asset_with(
     on_progress: &mut dyn FnMut(DownloadProgress),
     on_verifying: impl FnOnce(),
 ) -> Result<PathBuf, String> {
+    download_and_verify_asset_with_lang(
+        spec,
+        allow_local,
+        keys,
+        allowed_thumbprints,
+        ink_domain::i18n::Lang::Ko,
+        enabled,
+        on_progress,
+        on_verifying,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn download_and_verify_asset_with_lang(
+    spec: &AssetDownloadSpec<'_>,
+    allow_local: bool,
+    keys: &keys::TrustedKeySet,
+    allowed_thumbprints: &[&str],
+    lang: ink_domain::i18n::Lang,
+    enabled: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(DownloadProgress),
+    on_verifying: impl FnOnce(),
+) -> Result<PathBuf, String> {
+    use ink_domain::i18n::tr;
     if !enabled() {
-        return Err("업데이트 내려받기가 취소됐어요".into());
+        return Err(tr(lang, "update.fetch.cancelled"));
     }
-    fs::create_dir_all(spec.cache).map_err(|e| format!("캐시 폴더 생성 실패: {e}"))?;
+    fs::create_dir_all(spec.cache).map_err(|e| {
+        log::warn!("event=update_cache_dir outcome=failed kind=create_dir err={}", e.kind() as u32);
+        tr(lang, "update.fetch.storage")
+    })?;
     let ext = if spec.filename.ends_with(".zip") { ".zip" } else { ".exe" };
     let tmp = Builder::new()
         .prefix("update-")
         .suffix(ext)
         .tempfile_in(spec.cache)
-        .map_err(|e| format!("임시 파일 생성 실패: {e}"))?
+        .map_err(|e| {
+            log::warn!("event=update_temp_file outcome=failed kind=tempfile err={}", e.kind() as u32);
+            tr(lang, "update.fetch.storage")
+        })?
         .into_temp_path();
 
-    let (actual_size, actual_sha) = fetch::download_stream(spec.url, &tmp, spec.size, allow_local, enabled, on_progress).map_err(|e| e.to_string())?;
+    let (actual_size, actual_sha) = fetch::download_stream(spec.url, &tmp, spec.size, allow_local, enabled, on_progress).map_err(|e| {
+        log::warn!("event=download_stream outcome=failed kind={}", e.kind_label());
+        e.display_for(lang)
+    })?;
     if !enabled() {
-        return Err("업데이트 내려받기가 취소됐어요".into());
+        return Err(tr(lang, "update.fetch.cancelled"));
     }
     on_verifying();
     let expected_comment = feed::asset_trusted_comment(spec.target, spec.version, spec.filename);
     let is_portable_zip = spec.filename.ends_with(".zip");
-    verify::verify_downloaded_asset(
+    if let Err(e) = verify::verify_downloaded_asset(
         &tmp,
         actual_size,
         &actual_sha,
@@ -442,14 +516,23 @@ pub fn download_and_verify_asset_with(
         spec.require_authenticode,
         allowed_thumbprints,
         is_portable_zip,
-    )?;
+    ) {
+        if lang == ink_domain::i18n::Lang::En && e.chars().any(|c| ('가'..='힣').contains(&c)) {
+            log::warn!("verify_downloaded_asset failed (localized fallback): {e}");
+            return Err(tr(lang, "update.fetch.verifyFailed"));
+        }
+        return Err(e);
+    }
 
     if !enabled() {
-        return Err("업데이트 내려받기가 취소됐어요".into());
+        return Err(tr(lang, "update.fetch.cancelled"));
     }
     let final_path = spec.cache.join(spec.filename);
-    let _ = fs::remove_file(&final_path);
-    tmp.persist(&final_path).map_err(|e| format!("검증 완료 파일 저장 실패: {e}"))?;
+    replace_file_atomic(tmp.as_ref(), &final_path).map_err(|e| {
+        log::warn!("event=update_replace outcome=failed kind=replace err={}", e.kind() as u32);
+        tr(lang, "update.fetch.storage")
+    })?;
+    let _ = tmp.keep();
     Ok(final_path)
 }
 
@@ -475,6 +558,10 @@ mod tests {
         assert_eq!(feed::parse_utc_timestamp("1970-01-01T00:00:00Z"), Some(0));
         assert!(feed::parse_utc_timestamp("2027-06-15T00:00:00Z").unwrap() > feed::parse_utc_timestamp("2026-11-30T00:00:00Z").unwrap());
         assert_eq!(feed::parse_utc_timestamp("2026-13-01T00:00:00Z"), None);
+        assert_eq!(feed::parse_utc_timestamp("999999999999-01-01T00:00:00Z"), None);
+        assert_eq!(feed::parse_utc_timestamp("10000-01-01T00:00:00Z"), None);
+        assert_eq!(feed::parse_utc_timestamp("1969-12-31T23:59:59Z"), None);
+        assert!(feed::parse_utc_timestamp("9999-12-31T23:59:59Z").is_some());
 
         let (hi, ch) = feed::FeedNotes::Flat(vec!["!핵심".into(), "수정".into()]).split();
         assert_eq!(hi, vec!["핵심"]);
@@ -994,5 +1081,22 @@ mod tests {
         assert!(zip_out.status.success(), "tar.exe zip creation failed");
         let pe_err = verify::verify_portable_zip_authenticode(&real_zip, &[]).unwrap_err();
         assert!(pe_err.contains("Authenticode"), "expected WinVerifyTrust error on extracted PE, got {pe_err}");
+    }
+
+    #[test]
+    fn 원자_교체는_기존_파일을_덮어쓰고_실패시_기존_파일을_보존한다() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("installer.exe");
+        let src = dir.path().join("installer.tmp");
+        fs::write(&dst, b"old-binary").unwrap();
+        fs::write(&src, b"new-binary").unwrap();
+
+        replace_file_atomic(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new-binary");
+        assert!(!src.exists());
+
+        let missing_src = dir.path().join("missing.tmp");
+        assert!(replace_file_atomic(&missing_src, &dst).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"new-binary");
     }
 }

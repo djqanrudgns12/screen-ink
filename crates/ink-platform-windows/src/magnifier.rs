@@ -4,8 +4,17 @@
 //! - **돋보기 스레드 하나가 창을 쥔다**: 호스트 창(맨 위·클릭 통과·활성화 안 함) + 자식 `WC_MAGNIFIER`(확대 커서).
 //!   Mag* 호출은 창을 만든 그 스레드에서만. 첫 `WC_MAGNIFIER` 생성이 약 0.9 s(이후도 약 145 ms)라
 //!   **앱 시작 때 숨겨서 한 번 만들어 두고**(`prewarm`) 확대마다 그 모니터로 옮겨 보이기·숨기기만 한다.
-//! - **프레임 박자 = `MagSetWindowSource`**: 한 번이 화면 주사율만큼(60 Hz ≈ 16.6 ms) 막히므로 따로 자지 않고
-//!   프레임마다 부른다(안 막히는 환경이면 16 ms로 보정). 서비스는 `update`로 최신 원본·배율만 넘긴다(잠금 하나).
+//! - **배율과 위치는 행렬 하나로, 원본은 보일 때 한 번만**: 원본 사각형은 모니터 전체로 `show`에서 한 번 정하고
+//!   이후 배율·위치는 `MAGTRANSFORM`(배율 + 이동 성분) 한 번의 호출로만 바꾼다. 실측(2026-12-03, 격자·커서 고정 휠):
+//!   - 배율(`MagSetWindowTransform`)과 원본(`MagSetWindowSource`)을 따로 바꾸면 각 호출이 화면에 합성돼
+//!     "새 배율 + 이전 원본" 프레임이 끼어 휠 한 칸마다 화면이 최대 80 px 튄다.
+//!   - 돋보기는 원본을 정할 때의 배율 `k`로 원본 원점 오프셋(`k·원점`)을 기억해 두고, 배율을 바꾸는 호출의 그림에
+//!     그 값을 그대로 쓴다. 프레임마다 원본을 다시 정하면 원점이 (0,0)이 아닌 모니터(왼쪽·위 보조 모니터)에서
+//!     배율이 바뀐 한 프레임이 `(k−s)·원점`만큼 밀린다(최대 77 px). 그래서 원본은 다시 정하지 않고
+//!     이동 성분에서 그 차이를 미리 보정한다(`transform`). 결과: 두 모니터 모두 1 px 이내.
+//!   - 실수 원점을 그대로 쓰므로 정수 원본 반올림 떨림도 없다.
+//! - **프레임 = `InvalidateRect` + `DwmFlush`**: 다시 그리기 요청만으로 원본이 새로 비춰지고, 박자는 합성 주기에 맞춘다
+//!   (원격 데스크톱 등 `DwmFlush`가 곧바로 돌아오면 16 ms로 보정). 서비스는 `update`로 최신 뷰포트만 넘긴다(잠금 하나).
 //! - **휠 훅은 따로 도는 스레드**(`WH_MOUSE_LL`, 확대 중에만): 프레임 루프가 막히는 스레드에 훅을 두면 시스템 전체
 //!   마우스가 그만큼 늦어진다. 확대 모니터 안 세로 휠만 먹고, **Shift+휠은 아래 앱으로 넘긴다**(사용자 결정 2026-11-26).
 //!   저수준 *키보드* 훅은 쓰지 않는다(R-KEY-1).
@@ -16,6 +25,7 @@
 //!   `Magnifier::wait_hidden`은 기본(할 일 없음) 그대로 둔다(HUD 묶음 `zoom_hud::HudMagnifier`도 그대로 맞다).
 
 use ink_domain::geometry::{PhysPoint, PhysRect};
+use ink_domain::zoom::ViewportF;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -122,10 +132,14 @@ pub fn eats_wheel(inside_monitor: bool, shift_down: bool) -> bool {
     inside_monitor && !shift_down
 }
 
-/// 배율 → 3×3 확대 행렬(이동 없음 — 위치는 원본 사각형이 정한다).
-pub fn transform(scale: f64) -> [f32; 9] {
-    let s = scale as f32;
-    [s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 1.0]
+/// 뷰포트 → 3×3 확대 행렬(배율 + 이동). 원본 사각형이 모니터 전체일 때 모니터 기준 실수 원점 `(ox, oy)`가
+/// 창 왼쪽 위에 오도록 `-ox·s`만큼 옮긴다 — 배율과 위치가 한 번의 호출로 함께 바뀐다.
+/// `source_scale`은 원본을 정할 때의 배율: 돋보기가 기억한 `source_scale·원점` 오프셋과의 차이를 함께 보정한다.
+pub fn transform(v: ViewportF, monitor: PhysRect, source_scale: f64) -> [f32; 9] {
+    let s = v.scale;
+    let tx = -v.ox * s + (source_scale - s) * monitor.x as f64;
+    let ty = -v.oy * s + (source_scale - s) * monitor.y as f64;
+    [s as f32, 0.0, tx as f32, 0.0, s as f32, ty as f32, 0.0, 0.0, 1.0]
 }
 
 /// 원본에서 뺄 창: 호스트가 맨 앞, 0·중복 없음.
@@ -505,8 +519,7 @@ mod win_impl {
 
 #[derive(Clone, Copy)]
 struct Latest {
-    source: PhysRect,
-    scale: f64,
+    view: ViewportF,
     heartbeat: Instant,
 }
 
@@ -543,10 +556,9 @@ impl Shared {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set_latest(&self, source: PhysRect, scale: f64) {
+    fn set_latest(&self, view: ViewportF) {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Latest {
-            source,
-            scale,
+            view,
             heartbeat: Instant::now(),
         };
     }
@@ -785,8 +797,7 @@ impl WinMagnifier {
         }
         let shared = Arc::new(Shared {
             latest: Mutex::new(Latest {
-                source: PhysRect::new(0, 0, 1, 1),
-                scale: 1.0,
+                view: ViewportF { ox: 0.0, oy: 0.0, scale: 1.0 },
                 heartbeat: Instant::now(),
             }),
             cmds: Mutex::new(VecDeque::new()),
@@ -936,7 +947,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("empty monitor".into());
         }
         let (shared, hwnd) = self.ready_host()?;
-        shared.set_latest(frame.source, frame.viewport.scale);
+        shared.set_latest(frame.viewport);
         shared.lost.store(false, Ordering::SeqCst);
         self.session.store(frame.session, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
@@ -976,7 +987,12 @@ impl ink_app::Magnifier for WinMagnifier {
             self.stop();
             return Err("magnifier stopped".into());
         }
-        host.shared.set_latest(source, scale);
+        let m = self.last_monitor.unwrap_or(source);
+        host.shared.set_latest(ViewportF {
+            ox: (source.x - m.x) as f64,
+            oy: (source.y - m.y) as f64,
+            scale,
+        });
         Ok(())
     }
 
@@ -988,7 +1004,7 @@ impl ink_app::Magnifier for WinMagnifier {
         }
         self.session.store(frame.session, Ordering::SeqCst);
         let tick_cursor = ink_app::live_zoom::current_tick_cursor();
-        host.shared.set_latest(frame.source, frame.viewport.scale);
+        host.shared.set_latest(frame.viewport);
         if let Some(h) = self.hook.as_mut() {
             if let Some(pt) = tick_cursor {
                 h.check_health(pt);
@@ -1057,7 +1073,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("magnifier host lost".into());
         }
         self.session.store(frame.session, Ordering::SeqCst);
-        host.shared.set_latest(frame.source, frame.viewport.scale);
+        host.shared.set_latest(frame.viewport);
         if let Some(h) = &self.hook {
             h.arm_return_from_draw();
         }
@@ -1072,7 +1088,7 @@ impl ink_app::Magnifier for WinMagnifier {
             return Err("magnifier host missing".into());
         };
         self.session.store(frame.session, Ordering::SeqCst);
-        shared.set_latest(frame.source, frame.viewport.scale);
+        shared.set_latest(frame.viewport);
         shared.lost.store(false, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         if !Self::send(&shared, hwnd, Cmd::Show { monitor, exclude: self.exclude.clone(), reply: tx }) {
@@ -1444,8 +1460,13 @@ unsafe fn register_class(inst: HINSTANCE) {
 
 /// 보이는 동안의 상태.
 struct Showing {
-    scale: Option<f64>,
-    src_err_streak: u32,
+    /// 원본 사각형(모니터 전체, 보이는 동안 고정)
+    monitor: PhysRect,
+    /// 원본을 정할 때의 배율(`transform` 보정 기준)
+    source_scale: f64,
+    /// 마지막으로 적용한 행렬의 뷰포트
+    view: Option<ViewportF>,
+    err_streak: u32,
     frozen: bool,
     stats: FrameStats,
 }
@@ -1556,29 +1577,26 @@ fn run_host(shared: &Shared, init: mpsc::Sender<Result<isize, String>>) {
                 hide(host, &mut showing);
                 continue;
             }
-            if s.scale != Some(l.scale) {
-                let mut t = MAGTRANSFORM { v: transform(l.scale) };
-                if MagSetWindowTransform(mag, &mut t) != 0 {
-                    s.scale = Some(l.scale);
-                } else {
-                    log::warn!("MagSetWindowTransform failed ({})", GetLastError());
-                }
-            }
-            // 원본을 다시 비춘다 — 이 호출이 주사율만큼 막혀 프레임 박자가 된다(REPORT §3)
             let t = Instant::now();
-            if MagSetWindowSource(mag, rect(l.source)) == 0 {
-                s.src_err_streak += 1;
-                if s.src_err_streak == 1 {
-                    log::warn!("MagSetWindowSource failed ({})", GetLastError());
+            // 배율·위치는 이 호출 하나로 함께 바뀐다. 원본은 `show`에서 정한 그대로 둔다 — 다시 정하면 섞인 프레임이 낀다.
+            if s.view != Some(l.view) {
+                let mut m = MAGTRANSFORM { v: transform(l.view, s.monitor, s.source_scale) };
+                if MagSetWindowTransform(mag, &mut m) != 0 {
+                    s.view = Some(l.view);
+                    s.err_streak = 0;
+                } else {
+                    s.err_streak += 1;
+                    if s.err_streak == 1 {
+                        log::warn!("MagSetWindowTransform failed ({})", GetLastError());
+                    }
+                    if s.err_streak >= 30 {
+                        shared.lost.store(true, Ordering::SeqCst);
+                        hide(host, &mut showing);
+                        continue;
+                    }
                 }
-                if s.src_err_streak >= 30 {
-                    shared.lost.store(true, Ordering::SeqCst);
-                    hide(host, &mut showing);
-                    continue;
-                }
-            } else {
-                s.src_err_streak = 0;
             }
+            // 원본을 다시 비춘다(다음 메시지 펌프의 WM_PAINT)
             InvalidateRect(mag, std::ptr::null(), 0);
             s.stats.frame();
             let took = t.elapsed();
@@ -1693,11 +1711,12 @@ unsafe fn show(
             log::warn!("MagSetWindowFilterList failed ({})", GetLastError());
         }
         let l = shared.latest();
-        let mut t = MAGTRANSFORM { v: transform(l.scale) };
+        // 원본을 정하는 지금의 배율이 보정 기준 — 보정 0인 행렬을 먼저 두고 원본을 정한다
+        let mut t = MAGTRANSFORM { v: transform(l.view, m, l.view.scale) };
         if MagSetWindowTransform(mag, &mut t) == 0 {
             return Err(format!("MagSetWindowTransform failed ({})", GetLastError()));
         }
-        if MagSetWindowSource(mag, rect(l.source)) == 0 {
+        if MagSetWindowSource(mag, rect(m)) == 0 {
             return Err(format!("MagSetWindowSource failed ({})", GetLastError()));
         }
         ShowWindow(host, SW_SHOWNOACTIVATE);
@@ -1705,8 +1724,10 @@ unsafe fn show(
         InvalidateRect(mag, std::ptr::null(), 0);
         UpdateWindow(mag);
         let s = Showing {
-            scale: Some(l.scale),
-            src_err_streak: 0,
+            monitor: m,
+            source_scale: l.view.scale,
+            view: Some(l.view),
+            err_streak: 0,
             frozen: false,
             stats: FrameStats::new(),
         };
@@ -1787,7 +1808,16 @@ mod tests {
 
     #[test]
     fn 확대_행렬과_원본_사각형() {
-        assert_eq!(transform(2.5), [2.5, 0.0, 0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 1.0]);
+        let primary = PhysRect::new(0, 0, 1920, 1080);
+        let v = |ox, oy, scale| ViewportF { ox, oy, scale };
+        assert_eq!(transform(v(0.0, 0.0, 2.5), primary, 2.5), [2.5, 0.0, 0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 1.0]);
+        // 원점은 이동 성분으로: 모니터 (100.5, 40)이 창 왼쪽 위에 온다
+        assert_eq!(transform(v(100.5, 40.0, 2.0), primary, 2.0), [2.0, 0.0, -201.0, 0.0, 2.0, -80.0, 0.0, 0.0, 1.0]);
+        // 원점이 (0,0)인 모니터는 원본을 정한 배율과 상관없다
+        assert_eq!(transform(v(100.5, 40.0, 2.0), primary, 1.5), transform(v(100.5, 40.0, 2.0), primary, 2.0));
+        // 왼쪽·위 보조 모니터: 원본을 1.5배에서 정했으면 2배에서는 (1.5−2)·원점만큼 더 옮긴다
+        let left = PhysRect::new(-1920, -78, 1920, 1080);
+        assert_eq!(transform(v(100.0, 40.0, 2.0), left, 1.5), [2.0, 0.0, -200.0 + 960.0, 0.0, 2.0, -80.0 + 39.0, 0.0, 0.0, 1.0]);
         #[cfg(windows)]
         {
             let r = rect(PhysRect::new(-1920, -200, 640, 360));

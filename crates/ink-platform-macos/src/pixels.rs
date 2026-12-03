@@ -152,6 +152,14 @@ pub fn srgb_bgra_from_cgimage(img: &CGImage) -> Option<(u32, u32, Vec<u8>, bool)
 
 /// 불투명 BGRA → CGImage(sRGB). 클립보드 TIFF용.
 pub fn image_from_bgra(w: u32, h: u32, bgra: &[u8]) -> Option<CFRetained<CGImage>> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let row_bytes = (w as usize).checked_mul(4)?;
+    let need = row_bytes.checked_mul(h as usize)?;
+    if bgra.len() < need {
+        return None;
+    }
     let data = CFData::from_bytes(bgra);
     // SAFETY: 데이터 제공자는 CFData를 붙잡고, 그림은 제공자를 붙잡는다. 만든 객체는 여기서 놓는다.
     unsafe {
@@ -160,7 +168,11 @@ pub fn image_from_bgra(w: u32, h: u32, bgra: &[u8]) -> Option<CFRetained<CGImage
             return None;
         }
         let cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        let img = CGImageCreate(w as usize, h as usize, 8, 32, w as usize * 4, cs, BGRA_SKIP, provider, std::ptr::null(), false, 0);
+        if cs.is_null() {
+            CGDataProviderRelease(provider);
+            return None;
+        }
+        let img = CGImageCreate(w as usize, h as usize, 8, 32, row_bytes, cs, BGRA_SKIP, provider, std::ptr::null(), false, 0);
         CGColorSpaceRelease(cs);
         CGDataProviderRelease(provider);
         let img = std::ptr::NonNull::new(img.cast::<CGImage>())?;
@@ -207,5 +219,13 @@ mod tests {
             let o = &px[i * 4..i * 4 + 4];
             assert_eq!(o, &[(i % 251) as u8, (i % 13) as u8, 0x7F, 255], "화소 {i}");
         }
+    }
+
+    #[test]
+    fn 짧은_버퍼와_영_크기에서는_이미지를_만들지_않는다() {
+        assert!(image_from_bgra(10, 10, &[0u8; 16]).is_none());
+        assert!(image_from_bgra(0, 10, &[]).is_none());
+        assert!(image_from_bgra(10, 0, &[]).is_none());
+        assert!(image_from_bgra(u32::MAX, 1, &[]).is_none());
     }
 }

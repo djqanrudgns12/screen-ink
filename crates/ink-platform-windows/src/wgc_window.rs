@@ -20,7 +20,10 @@ use windows::core::{Interface, HSTRING};
 use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -266,6 +269,41 @@ fn visible_part(h: HWND, cw: u32, ch: u32) -> (u32, u32, u32, u32) {
     (0, 0, cw, ch)
 }
 
+struct D3dMapGuard<'a> {
+    context: &'a ID3D11DeviceContext,
+    resource: &'a ID3D11Texture2D,
+}
+
+impl Drop for D3dMapGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `Map`에 성공한 스테이징 텍스처 매핑을 조기 종료 시에도 해제한다.
+        unsafe {
+            self.context.Unmap(self.resource, 0);
+        }
+    }
+}
+
+fn validate_mapped_surface(p_data: *const u8, row_pitch: u32, width: u32, height: u32) -> Result<(usize, usize), String> {
+    if width == 0 || height == 0 {
+        return Err("empty mapped surface".into());
+    }
+    if p_data.is_null() {
+        return Err("mapped pData is null".into());
+    }
+    let row = (width as usize).checked_mul(4).ok_or("mapped row overflow")?;
+    let total = row.checked_mul(height as usize).ok_or("mapped buffer overflow")?;
+    let pitch = row_pitch as usize;
+    if pitch < row {
+        return Err(format!("mapped RowPitch({pitch}) < row({row})"));
+    }
+    (height as usize)
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(pitch))
+        .and_then(|off| off.checked_add(row))
+        .ok_or_else(|| "mapped pitch overflow".to_string())?;
+    Ok((row, total))
+}
+
 /// 프레임 → 스테이징 복사 → BGRA(위→아래, 줄 사이 틈 없이).
 fn read_frame(gpu: &Gpu, f: &Direct3D11CaptureFrame, h: HWND) -> Result<(u32, u32, Vec<u8>), String> {
     let e = |what: &str, e: windows::core::Error| format!("{what}: {:#010x}", e.code().0);
@@ -304,13 +342,16 @@ fn read_frame(gpu: &Gpu, f: &Direct3D11CaptureFrame, h: HWND) -> Result<(u32, u3
         gpu.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &tex, 0, Some(&bx));
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
         gpu.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).map_err(|x| e("Map", x))?;
-        let row = w as usize * 4;
-        let mut out = vec![0u8; row * hgt as usize];
+        let _unmap = D3dMapGuard {
+            context: &gpu.context,
+            resource: &staging,
+        };
+        let (row, total) = validate_mapped_surface(m.pData as *const u8, m.RowPitch, w, hgt)?;
+        let mut out = vec![0u8; total];
         for y in 0..hgt as usize {
             let src = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), row);
             out[y * row..(y + 1) * row].copy_from_slice(src);
         }
-        gpu.context.Unmap(&staging, 0);
         Ok((w, hgt, out))
     }
 }
@@ -356,5 +397,14 @@ mod tests {
         if let Ok(s) = shot {
             assert_ne!(blankness(&s.bgra), Blankness::Unpainted);
         }
+    }
+
+    #[test]
+    fn d3d_맵_검증은_널_포인터와_좁은_row_pitch를_거부한다() {
+        let byte = 1u8;
+        assert!(validate_mapped_surface(std::ptr::null(), 16, 4, 2).is_err());
+        assert!(validate_mapped_surface(&byte as *const u8, 12, 4, 2).is_err());
+        assert!(validate_mapped_surface(&byte as *const u8, 16, 0, 2).is_err());
+        assert_eq!(validate_mapped_surface(&byte as *const u8, 16, 4, 2).unwrap(), (16, 32));
     }
 }

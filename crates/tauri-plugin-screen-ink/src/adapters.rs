@@ -711,20 +711,12 @@ impl Clock for SystemClock {
 /// (마지막 번호, 번호 → (폭, 높이, BGRA))
 type Thumbs = (u64, HashMap<u64, (u32, u32, Arc<Vec<u8>>)>);
 
-struct RecentThumbEntry {
-    w: u32,
-    h: u32,
-    bgra: Arc<Vec<u8>>,
-    bmp: Option<Vec<u8>>,
-}
-
 #[derive(Default)]
 struct ThumbStoreInner {
     thumbs: Thumbs,
-    recent: HashMap<u64, RecentThumbEntry>,
 }
 
-/// 결과 섬 썸네일(`ink://thumb/<id>`) 및 최근 캡처 썸네일(`ink://recent/<id>`) 독립 저장소.
+/// 결과 섬 썸네일(`ink://thumb/<id>`) 독립 저장소(최근 캡처 썸네일은 `ink_app::RecentThumbStore`가 맡는다).
 /// `Ink::lock()` 밖에서 썸네일 축소·BMP 인코딩을 지연 수행해 전역 잠금 보유를 없앤다.
 #[derive(Default, Clone)]
 pub struct ThumbStore(Arc<Mutex<ThumbStoreInner>>);
@@ -746,35 +738,6 @@ impl ThumbStore {
             (*w, *h, Arc::clone(px))
         };
         Some(ink_domain::bmp::encode(w, h, &px))
-    }
-
-    pub fn put_recent(&self, id: u64, w: u32, h: u32, bgra: Arc<Vec<u8>>) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.recent.insert(id, RecentThumbEntry { w, h, bgra, bmp: None });
-    }
-
-    pub fn retain_recent(&self, ids: &[u64]) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        g.recent.retain(|id, _| ids.contains(id));
-    }
-
-    pub fn recent_bmp(&self, id: u64) -> Option<Vec<u8>> {
-        let (w, h, bgra) = {
-            let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = g.recent.get(&id)?;
-            if let Some(ref bmp) = entry.bmp {
-                return Some(bmp.clone());
-            }
-            (entry.w, entry.h, Arc::clone(&entry.bgra))
-        };
-        // 락을 푼 상태에서 썸네일 축소·BMP 인코딩을 실행한다.
-        let (tw, th, px) = ink_domain::image::thumbnail(w, h, &bgra, 96, 96);
-        let encoded = ink_domain::bmp::encode(tw, th, &px);
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = g.recent.get_mut(&id) {
-            entry.bmp = Some(encoded.clone());
-        }
-        Some(encoded)
     }
 }
 
@@ -1369,20 +1332,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    #[test]
-    fn recent_썸네일은_독립_저장소에서_지연_인코딩_캐시되고_만료_시_해제된다() {
-        let store = ThumbStore::default();
-        let bgra = Arc::new(vec![120u8; 200 * 100 * 4]);
-        store.put_recent(1, 200, 100, Arc::clone(&bgra));
-        store.put_recent(2, 200, 100, Arc::clone(&bgra));
-
-        let bmp1 = store.recent_bmp(1).expect("id 1 bmp");
-        assert!(bmp1.starts_with(b"BM"));
-        // 두 번째 요청은 캐시에서 동일 바이트를 돌려준다.
-        assert_eq!(store.recent_bmp(1).as_deref(), Some(bmp1.as_slice()));
-
-        store.retain_recent(&[2]);
-        assert!(store.recent_bmp(1).is_none());
-        assert!(store.recent_bmp(2).is_some());
-    }
 }

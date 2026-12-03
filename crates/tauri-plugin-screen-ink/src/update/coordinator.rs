@@ -1032,7 +1032,7 @@ fn build_current_snapshot<R: Runtime>(app: &AppHandle<R>, core: &SchedulerCore, 
                 },
                 Some(UpdateError {
                     step: step_str.into(),
-                    message: message.clone(),
+                    message: super::scheduler::localize_error_message(lang, message),
                 }),
             ))
         }
@@ -1108,11 +1108,13 @@ fn execute_effects<R: Runtime>(
                 let cancel = Arc::new(AtomicBool::new(false));
                 ctx.transfer_cancel = Some((job_id, cancel.clone()));
                 let app_h = app.clone();
+                let abort_message = tr(app, "update.error.downloadAborted");
                 if let Err(err) = std::thread::Builder::new()
                     .name(format!("ink-upd-dl-{}", job_id.0))
                     .spawn(move || {
                         struct TransferPanicGuard {
                             job_id: JobId,
+                            abort_message: String,
                         }
                         impl Drop for TransferPanicGuard {
                             fn drop(&mut self) {
@@ -1122,14 +1124,14 @@ fn execute_effects<R: Runtime>(
                                         outcome: TransferOutcome::Error {
                                             step: Step::Download,
                                             retry: super::scheduler::RetryAction::Redownload,
-                                            message: "업데이트 다운로드가 예기치 않게 중단되었어요.".into(),
+                                            message: std::mem::take(&mut self.abort_message),
                                         },
                                         artifact: None,
                                     });
                                 }
                             }
                         }
-                        let _guard = TransferPanicGuard { job_id };
+                        let _guard = TransferPanicGuard { job_id, abort_message };
                         run_transfer_worker(&app_h, job_id, payload, cancel);
                     })
                 {
@@ -1139,7 +1141,7 @@ fn execute_effects<R: Runtime>(
                         outcome: TransferOutcome::Error {
                             step: Step::Download,
                             retry: super::scheduler::RetryAction::Redownload,
-                            message: "다운로드 작업 스레드를 시작하지 못했어요.".into(),
+                            message: tr(app, "update.error.downloadSpawn"),
                         },
                         artifact: None,
                     });
@@ -1551,7 +1553,7 @@ fn run_apply_worker<R: Runtime>(
                         use ink_platform_macos::updater;
                         // P0 #3: 메인 스레드 교체 직전 판서·녹화 활성 상태를 반드시 검사한다.
                         if h.state::<Ink>().lock().has_active_session_or_recording() {
-                            island(&h, IslandEvent::new(IslandKind::Info, "판서나 녹화가 진행 중이어서 적용을 보류했어요."));
+                            island(&h, IslandEvent::new(IslandKind::Info, tr(&h, "update.busyKeepReady")));
                             ApplyOutcome::BusyKeepReady
                         } else if let Some(bundle) = updater::current_bundle() {
                             match updater::install(&staged, &bundle) {
@@ -1583,7 +1585,7 @@ fn run_apply_worker<R: Runtime>(
                         }
                     }
                     _ => ApplyOutcome::Failed {
-                        message: "적용할 업데이트 항목이 없어요".into(),
+                        message: tr(&h, "update.error.noOffer"),
                         retry: super::scheduler::RetryAction::Redownload,
                     },
                 };
@@ -1599,7 +1601,7 @@ fn run_apply_worker<R: Runtime>(
             push_msg(CoordMsg::ApplyFinished {
                 job_id,
                 outcome: ApplyOutcome::Failed {
-                    message: "업데이트 적용을 시작하지 못했어요".into(),
+                    message: tr(app, "update.error.applyStart"),
                     retry: super::scheduler::RetryAction::Reapply,
                 },
                 superseded_payload: None,
@@ -1612,12 +1614,17 @@ fn run_apply_worker<R: Runtime>(
     {
         if let Some(PlatformOffer::Windows(offered)) = offer.clone() {
             let app_bg = app.clone();
+            let preapply_lang = crate::lang_of(app);
             if std::thread::Builder::new()
                 .name(format!("ink-upd-preapply-{}", job_id.0))
                 .spawn(move || {
-                    let check = super::windows::verify_ready_before_apply(&current_version, last_release_seq, &offered, &|| {
-                        !STOPPING.load(Ordering::Acquire)
-                    });
+                    let check = super::windows::verify_ready_before_apply(
+                        &current_version,
+                        last_release_seq,
+                        &offered,
+                        preapply_lang,
+                        &|| !STOPPING.load(Ordering::Acquire),
+                    );
                     match check {
                         super::windows::PreApplyCheck::Valid { release_seq } => {
                             let mut saved_seq = None;
@@ -1628,7 +1635,7 @@ fn run_apply_worker<R: Runtime>(
                                     push_msg(CoordMsg::ApplyFinished {
                                         job_id,
                                         outcome: ApplyOutcome::Failed {
-                                            message: "업데이트 순번 기록을 저장하지 못해 설치를 보류했어요.".into(),
+                                            message: crate::tr_for(preapply_lang, "update.error.saveSeqInstall"),
                                             retry: super::scheduler::RetryAction::Reapply,
                                         },
                                         superseded_payload: None,
@@ -1668,7 +1675,7 @@ fn run_apply_worker<R: Runtime>(
                                     push_msg(CoordMsg::ApplyFinished {
                                         job_id,
                                         outcome: ApplyOutcome::Failed {
-                                            message: "업데이트 순번 기록을 저장하지 못해 교체를 보류했어요.".into(),
+                                            message: crate::tr_for(preapply_lang, "update.error.saveSeqReplace"),
                                             retry: super::scheduler::RetryAction::Reapply,
                                         },
                                         superseded_payload: None,
@@ -1732,7 +1739,7 @@ fn run_apply_worker<R: Runtime>(
                 push_msg(CoordMsg::ApplyFinished {
                     job_id,
                     outcome: ApplyOutcome::Failed {
-                        message: "사전 서명 재검증 스레드를 시작하지 못했어요.".into(),
+                        message: tr(app, "update.error.preapplySpawn"),
                         retry: super::scheduler::RetryAction::Reapply,
                     },
                     superseded_payload: None,

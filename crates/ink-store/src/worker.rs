@@ -186,6 +186,24 @@ impl StoreHandle {
         rx.recv_timeout(timeout).is_ok()
     }
 
+    /// `flush_and_join`을 따로 도는 스레드에서 하고 최대 `limit`만 기다린다. 시간 안에 끝났으면 `true`.
+    /// 느린 저장 장치(네트워크 드라이브·USB)에서 종료가 멈추지 않게 한다 — 넘으면 워커는 마저 쓰다 프로세스와 함께 끝난다.
+    pub fn flush_and_join_timeout(&self, limit: Duration) -> bool {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let handle = self.clone();
+        let spawned = thread::Builder::new().name("shookshok-store-join".into()).spawn(move || {
+            handle.flush_and_join();
+            let _ = tx.send(());
+        });
+        match spawned {
+            Ok(_) => rx.recv_timeout(limit).is_ok(),
+            Err(_) => {
+                self.flush_and_join();
+                true
+            }
+        }
+    }
+
     /// 밀린 쓰기까지 디스크에 반영될 때까지 최대 `FLUSH_WAIT` 기다린다. 다 반영됐으면 `true`.
     /// 서비스 잠금 밖에서 부른다(설정 폴더 열기·업데이트 전 백업·종료 직전).
     pub fn flush_bounded(&self) -> bool {
@@ -882,5 +900,23 @@ mod tests {
         let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
         handle.flush_and_join();
         assert!(worker.save_section("settings", &json!({})).is_err(), "버려지는 쓰기를 성공으로 알리지 않는다");
+    }
+
+    #[test]
+    fn 느린_저장소에서도_종료_합류는_상한_안에_돌아온다() {
+        let probe = Probe::default();
+        let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::from_millis(1_500), None));
+        worker.save_section_async("settings", json!({ "values": { "v": 1 } }), None);
+        let start = Instant::now();
+        let done = handle.flush_and_join_timeout(Duration::from_millis(100));
+        assert!(!done, "느린 쓰기를 다 기다리지 않는다");
+        assert!(start.elapsed() < Duration::from_millis(1_000), "상한 안에 돌아온다: {:?}", start.elapsed());
+        // 합류는 따로 도는 스레드가 맡는다 — 워커는 마저 쓰고 끝난다.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while probe.written("settings").is_empty() {
+            assert!(Instant::now() < deadline, "남은 쓰기를 마치지 않음");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(probe.written("settings"), vec![json!({ "values": { "v": 1 } })]);
     }
 }
