@@ -407,6 +407,7 @@ impl SettingsStore for MemoryStore {
 
 #[derive(Debug, Default)]
 pub struct Inbox {
+    pub rect_renderer: Option<std::sync::mpsc::Sender<ink_app::capture::RectRenderJob>>,
     pub islands: Vec<IslandEvent>,
     pub states: usize,
     /// `screen-ink://capture`로 보낸 고르기 상태
@@ -472,6 +473,13 @@ impl Notifier for RecordingNotifier {
 
     fn play_shutter_sound(&self) {
         self.0.lock().unwrap().shutter_sounds += 1;
+    }
+
+    fn spawn_rect_render(&self, job: ink_app::capture::RectRenderJob) -> Result<(), ink_app::capture::RectRenderJob> {
+        match &self.0.lock().unwrap().rect_renderer {
+            Some(sender) => sender.send(job).map_err(|e| e.0),
+            None => Err(job),
+        }
     }
 
     fn spawn_image_save(&self, ticket: ink_app::ImageSaveTicket) -> bool {

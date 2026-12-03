@@ -521,6 +521,10 @@ impl PinRecord {
     }
 }
 
+/// 정지 프레임을 잠금 밖에서 렌더한 뒤 메인 루프에서 결과를 반영한다.
+pub type RectRenderJob = Box<dyn FnOnce() -> RectRenderCommit + Send>;
+pub type RectRenderCommit = Box<dyn FnOnce(&mut InkService) + Send>;
+
 /// 작업 스레드는 바이트를 기록하고 메인 루프는 결과에 따른 상태 변경을 맡는다.
 pub type ClipboardCompletion = Box<dyn FnOnce(&mut InkService, Result<(), String>) + Send>;
 type ClipboardWriter = Box<dyn Fn(ClipboardJob) -> Result<(), ClipboardJob> + Send>;

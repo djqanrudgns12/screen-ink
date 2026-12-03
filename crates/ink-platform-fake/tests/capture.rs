@@ -1352,6 +1352,49 @@ fn 사각형_확정은_4k_원본을_두_번_이내로_훑고_픽셀을_보존한
     assert_eq!(alpha_filled, area, "출력 화소마다 한 번 알파 채우기");
 }
 
+#[test]
+fn 사각형_렌더_중_취소하거나_새_세션을_열면_결과를_버린다() {
+    for restart in [false, true] {
+        let world = FakeWorld::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        world.notifier.0.lock().unwrap().rect_renderer = Some(tx);
+        let mut app = service(&world);
+        app.on_hotkey("region");
+        confirm_region(&mut app);
+        let commit = rx.try_recv().expect("영역 렌더 예약")();
+        if restart {
+            app.start_capture(CaptureKind::Region);
+        } else {
+            app.capture_input(ink_app::CaptureInput::Command { name: "cancel".into() });
+        }
+        let mode = app.mode();
+        commit(&mut app);
+        assert_eq!(app.mode(), mode);
+        assert!(world.desk.0.lock().unwrap().images.is_empty());
+        assert!(app.state().recent_captures.is_empty());
+        assert!(world.notifier.0.lock().unwrap().capture_toasts.iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn 사각형_렌더_중_같은_영역을_다시_확정하면_마지막_요청만_반영한다() {
+    let world = FakeWorld::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    world.notifier.0.lock().unwrap().rect_renderer = Some(tx);
+    let mut app = service(&world);
+    app.on_hotkey("region");
+    confirm_region(&mut app);
+    let first = rx.try_recv().expect("첫 렌더 예약")();
+    confirm_region(&mut app);
+    let last = rx.try_recv().expect("같은 영역의 새 렌더 예약")();
+    first(&mut app);
+    assert!(app.state().recent_captures.is_empty());
+    assert!(world.desk.0.lock().unwrap().images.is_empty());
+    last(&mut app);
+    assert_eq!(world.desk.0.lock().unwrap().images, [(1920, 1080)]);
+    assert_eq!(app.state().recent_captures.len(), 1);
+}
+
 /// 실제 확정과 같은 잠금 구간을 재고 클립보드 작업은 잠금을 놓은 뒤 실행한다.
 #[test]
 #[ignore = "릴리스 빌드에서 4K 확정 잠금 시간을 측정한다"]
