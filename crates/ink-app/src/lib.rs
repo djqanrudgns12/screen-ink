@@ -19,6 +19,7 @@ pub mod record;
 pub mod service;
 pub mod state;
 pub mod topmost;
+pub mod update;
 pub mod vision;
 mod window_capture;
 

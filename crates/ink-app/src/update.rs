@@ -4,8 +4,6 @@
 //! - 모든 상태 전이는 `reduce(&mut SchedulerCore, Event, ClockSample) -> Vec<Effect>` 한 곳에서만 일어나며,
 //!   부수효과 실행기는 락을 모두 내려놓은 상태에서 `Effect`를 수행하고 결과 `Event`를 다시 돌려준다.
 
-#![cfg_attr(all(windows, not(feature = "exe-updater")), allow(dead_code))]
-
 pub const MIN_RELAUNCH_COOLDOWN_SECS: u64 = 60;
 pub const COLD_BOOT_UPTIME_THRESHOLD_SECS: u64 = 180;
 pub const RESUME_MIN_GUARD_SECS: u64 = 300;
