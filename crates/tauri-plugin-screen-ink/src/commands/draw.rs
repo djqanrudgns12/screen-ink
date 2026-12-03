@@ -121,7 +121,7 @@ pub async fn save_pdf<R: Runtime>(app: AppHandle<R>, request: tauri::ipc::Reques
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
     let path_for_write = path.clone();
-    let ok = tauri::async_runtime::spawn_blocking(move || std::fs::write(&path_for_write, &bytes).is_ok())
+    let ok = tauri::async_runtime::spawn_blocking(move || ink_store::write_bytes_atomic(&path_for_write, &bytes).is_ok())
         .await
         .unwrap_or(false);
     if ok {

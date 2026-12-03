@@ -16,4 +16,4 @@ png = "0.18"
 
 [dev-dependencies]
 ink-domain = { workspace = true, features = ["capture-metrics"] }
-ink-store = { path = "../ink-store" }
+ink-store.workspace = true

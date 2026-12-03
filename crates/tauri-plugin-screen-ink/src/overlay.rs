@@ -1184,6 +1184,14 @@ impl<R: Runtime> OverlayHost for TauriOverlayHost<R> {
         (w > 0 && h > 0).then(|| thumbnail_url("thumb", self.thumbs.put(w, h, bgra)))
     }
 
+    fn put_recent_thumbnail(&mut self, id: u64, w: u32, h: u32, bgra: std::sync::Arc<Vec<u8>>) {
+        self.thumbs.put_recent(id, w, h, bgra);
+    }
+
+    fn retain_recent_thumbnails(&mut self, ids: &[u64]) {
+        self.thumbs.retain_recent(ids);
+    }
+
     fn highlight(&mut self, session: u64, rect: Option<PhysRect>) {
         let _ = session;
         if self.single_surface {

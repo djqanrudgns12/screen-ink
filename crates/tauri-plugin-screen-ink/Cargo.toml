@@ -49,7 +49,6 @@ ink-platform-macos.workspace = true
 tauri-plugin = { version = "2", features = ["build"] }
 
 [dev-dependencies]
-tauri = { version = "2.10", features = ["test"] }
-
-[target.'cfg(windows)'.dev-dependencies]
+# OS 효과 맞추기 시험이 가짜 플랫폼 위의 서비스로 명령 순서를 재현한다(모든 OS).
 ink-platform-fake = { path = "../ink-platform-fake" }
+tauri = { version = "2.10", features = ["test"] }

@@ -814,7 +814,7 @@ fn 시작_마법사는_14개_생명주기_시나리오와_불변식을_지킨다
         let mut d = w_io.store.0.lock().unwrap();
         d.file = None;
         d.load_outcome = Some(LoadOutcome::IoError);
-        d.load_notice = Some("store.notice.ioLocked".into());
+        d.load_notice = Some(ink_app::STORE_NOTICE_READ_IO.into());
     }
     let s_io = service(&w_io);
     assert_eq!(s_io.startup_wizard_trigger(), StartupWizardTrigger::Silent);
@@ -1010,4 +1010,43 @@ fn 전역_단축키를_맞바꾼_묶음은_복원과_되돌리기에서_등록�
     assert_eq!(s.settings().shortcut("region"), "F2");
     assert_eq!(s.settings().shortcut("window"), "F1");
     assert!(w.is_registered("F1") && w.is_registered("F2"));
+}
+
+#[test]
+fn 상태_10번에_표는_한번만_만든다() {
+    let w = FakeWorld::new();
+    let mut s = InkService::new(w.ports(), Platform::Win, "test");
+    s.start();
+    let _ = s.state();
+    let before = s.shortcut_rows_built();
+    let first = s.state();
+    for _ in 0..9 {
+        assert_eq!(s.state().shortcuts, first.shortcuts);
+    }
+    assert_eq!(s.shortcut_rows_built() - before, 0, "입력이 같으면 다시 만들지 않는다");
+
+    // 입력이 바뀌면 한 번만 다시 만든다: 단축키 변경
+    let before = s.shortcut_rows_built();
+    assert!(s.set_shortcut("region", "Ctrl+Alt+7").ok);
+    for _ in 0..10 {
+        let st = s.state();
+        assert_eq!(st.shortcuts.iter().find(|r| r.id == "region").map(|r| r.combo.as_str()), Some("Ctrl+Alt+7"));
+    }
+    assert_eq!(s.shortcut_rows_built() - before, 1, "상태 10번에 표 계산 1회");
+
+    // 다른 앱이 키를 잡음(환경) → 다시 만든다
+    let before = s.shortcut_rows_built();
+    w.running(&["snipaste.exe"]);
+    s.refresh_environment();
+    let st = s.state();
+    let _ = s.state();
+    assert_eq!(s.shortcut_rows_built() - before, 1);
+    assert!(st.shortcuts.iter().any(|r| r.id == "region"));
+
+    // 언어가 바뀌면 이유 문구도 바뀐다 → 다시 만든다
+    let before = s.shortcut_rows_built();
+    assert!(s.update_setting("general.lang", &json!("en")).ok);
+    let _ = s.state();
+    let _ = s.state();
+    assert_eq!(s.shortcut_rows_built() - before, 1);
 }

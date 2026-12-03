@@ -594,7 +594,17 @@ impl Settings {
         Self::from_data_for(data, p, Lang::Ko)
     }
 
+    /// 시작 로드용 — 저장된 사용자 키는 지금 규칙과 겹쳐도 값을 보존한다(등록 때 충돌로 표시).
     pub fn from_data_for(data: &Value, p: Platform, lang: Lang) -> (Settings, Vec<String>) {
+        Self::from_data_inner(data, p, lang, false)
+    }
+
+    /// 가져오기용 — 전역 단축키가 다른 칸과 겹치거나 규칙상 막히는 키면 경고를 남기고 기본값(또는 비움)으로 둔다.
+    pub fn from_import_data_for(data: &Value, p: Platform, lang: Lang) -> (Settings, Vec<String>) {
+        Self::from_data_inner(data, p, lang, true)
+    }
+
+    fn from_data_inner(data: &Value, p: Platform, lang: Lang, strict_global: bool) -> (Settings, Vec<String>) {
         let mut s = Settings::defaults(p);
         let mut warnings = Vec::new();
         let Some(obj) = data.as_object() else {
@@ -602,8 +612,15 @@ impl Settings {
             return (s, warnings);
         };
         let mut flat = Map::new();
-        let values = obj.get("values").unwrap_or(data);
-        flatten("", values, &mut flat);
+        if let Some(values) = obj.get("values") {
+            if values.is_object() {
+                flatten("", values, &mut flat);
+            } else {
+                warnings.push(tr(lang, "error.settings.invalidFormat"));
+            }
+        } else {
+            flatten("", data, &mut flat);
+        }
         for (old, new) in RENAMED {
             if let Some(v) = flat.remove(old) {
                 flat.entry(new.to_string()).or_insert(v);
@@ -632,30 +649,52 @@ impl Settings {
                 warnings.push(trf(lang, "error.settings.fieldFallback", &[("path", path), ("err", &err)]));
             }
         }
-        let shortcuts = obj.get("shortcuts").and_then(Value::as_object);
+        let raw_shortcuts = obj.get("shortcuts");
+        if let Some(raw_sc) = raw_shortcuts {
+            if !raw_sc.is_object() {
+                warnings.push(tr(lang, "error.settings.invalidFormat"));
+            }
+        }
+        let shortcuts = raw_shortcuts.and_then(Value::as_object);
         if let Some(map) = shortcuts {
             let platform_slots: Vec<_> = catalog().slots_for(p).collect();
-            let valid_ids: std::collections::BTreeSet<&str> = platform_slots.iter().map(|slot| slot.id.as_str()).collect();
+            let env = catalog().default_environment();
             s.shortcuts.clear();
             let mut needs_default = Vec::new();
-            // 1차: 저장된 사용자 키·명시적 비움("")을 먼저 보존한다(무손실 마이그레이션).
-            for (id, v) in map {
-                if !valid_ids.contains(id.as_str()) {
+            // 1차: 플랫폼 슬롯 순으로 저장된 사용자 키·명시적 비움("")을 보존하고 비문자열은 걸러낸다.
+            //      가져오기(`strict_global`)일 때만 전역 키 충돌·규칙 위반도 걸러낸다.
+            for slot in &platform_slots {
+                let Some(v) = map.get(&slot.id) else {
                     continue;
-                }
-                let Some(c) = v.as_str() else { continue };
+                };
+                let Some(c) = v.as_str() else {
+                    warnings.push(trf(lang, "error.settings.shortcutFallback", &[("id", &slot.id)]));
+                    needs_default.push(slot.id.clone());
+                    continue;
+                };
                 match canonicalize(c, p) {
                     Some(norm) => {
-                        s.shortcuts.insert(id.clone(), norm);
+                        if strict_global
+                            && slot.is_global()
+                            && !norm.is_empty()
+                            && catalog()
+                                .analyze_for(slot, p, &norm, &s.shortcuts, &env, lang)
+                                .hard_block()
+                                .is_some()
+                        {
+                            warnings.push(trf(lang, "error.settings.shortcutFallback", &[("id", &slot.id)]));
+                            needs_default.push(slot.id.clone());
+                        } else {
+                            s.shortcuts.insert(slot.id.clone(), norm);
+                        }
                     }
                     None => {
-                        warnings.push(trf(lang, "error.settings.shortcutFallback", &[("id", id)]));
-                        needs_default.push(id.clone());
+                        warnings.push(trf(lang, "error.settings.shortcutFallback", &[("id", &slot.id)]));
+                        needs_default.push(slot.id.clone());
                     }
                 }
             }
             // 2차: 새로 추가된 칸(또는 1차에서 잘못된 값)만 기존 사용자 키와 안 겹칠 때 기본값으로 채운다.
-            let env = catalog().default_environment();
             for slot in &platform_slots {
                 if s.shortcuts.contains_key(&slot.id) && !needs_default.contains(&slot.id) {
                     continue;
@@ -733,6 +772,18 @@ impl Settings {
     }
 }
 
+/// 저장 파일의 `settings` 구역 모양이 깨졌는지(`data`·`values`·`shortcuts`가 객체가 아님).
+/// 시작 로드는 이런 구역을 기본값으로 대신하므로, 저장소가 다음 저장이 덮기 전에 원본 사본을 남길 때 쓴다.
+pub fn settings_section_malformed(file: &Value) -> bool {
+    let Some(section) = file.pointer("/sections/settings") else {
+        return false;
+    };
+    let Some(data) = section.get("data").and_then(Value::as_object) else {
+        return true;
+    };
+    data.get("values").is_some_and(|v| !v.is_object()) || data.get("shortcuts").is_some_and(|v| !v.is_object())
+}
+
 /// 객체를 점 경로로 편다. 배열·값은 그대로 잎.
 fn flatten(prefix: &str, v: &Value, out: &mut Map<String, Value>) {
     match v.as_object() {
@@ -752,9 +803,12 @@ fn flatten(prefix: &str, v: &Value, out: &mut Map<String, Value>) {
 /// 설정 `data`를 꺼내 v3로 맞춘다. v1·v2(초안)는 평평하게 펴서 이름 바꾸기만 하면 된다.
 pub fn migrate(file: &Value) -> Result<Value, LoadError> {
     let obj = file.as_object().ok_or(LoadError::NotSettings)?;
-    let version = obj.get("schemaVersion").and_then(Value::as_u64).ok_or(LoadError::NotSettings)? as u32;
-    if version > SCHEMA_VERSION {
-        return Err(LoadError::NewerSchema(version));
+    let raw_version = obj.get("schemaVersion").and_then(Value::as_u64).ok_or(LoadError::NotSettings)?;
+    if raw_version == 0 {
+        return Err(LoadError::NotSettings);
+    }
+    if raw_version > u64::from(SCHEMA_VERSION) {
+        return Err(LoadError::NewerSchema(u32::try_from(raw_version).unwrap_or(u32::MAX)));
     }
     let data = obj
         .get("sections")
@@ -762,6 +816,13 @@ pub fn migrate(file: &Value) -> Result<Value, LoadError> {
         .and_then(|s| s.get("data"))
         .or_else(|| obj.get("settings"))
         .ok_or(LoadError::NotSettings)?;
+    let data_obj = data.as_object().ok_or(LoadError::NotSettings)?;
+    if data_obj.get("values").is_some_and(|v| !v.is_object()) {
+        return Err(LoadError::NotSettings);
+    }
+    if data_obj.get("shortcuts").is_some_and(|v| !v.is_object()) {
+        return Err(LoadError::NotSettings);
+    }
     Ok(data.clone())
 }
 
@@ -1401,5 +1462,75 @@ mod tests {
         assert_eq!(warnings.len(), 2);
         assert_eq!(repaired.get("capture.fixedWidth"), Some(&json!(640)));
         assert_eq!(repaired.str("output.scaleMode"), "native");
+    }
+
+    #[test]
+    fn 버전0_오버플로_비객체_중복단축키_가져오기_검증() {
+        // 1) schemaVersion: 0 및 2^32 (as u32 절삭 시 0으로 우회되던 버그) 거부
+        assert_eq!(
+            migrate(&json!({ "schemaVersion": 0, "settings": { "values": {} } })),
+            Err(LoadError::NotSettings)
+        );
+        assert_eq!(
+            migrate(&json!({ "schemaVersion": 1u64 << 32, "settings": { "values": {} } })),
+            Err(LoadError::NewerSchema(u32::MAX))
+        );
+
+        // 2) 비객체 settings/values/shortcuts 거부
+        assert_eq!(
+            migrate(&json!({ "schemaVersion": 3, "settings": null })),
+            Err(LoadError::NotSettings)
+        );
+        assert_eq!(
+            migrate(&json!({ "schemaVersion": 3, "settings": { "values": null } })),
+            Err(LoadError::NotSettings)
+        );
+        assert_eq!(
+            migrate(&json!({ "schemaVersion": 3, "settings": { "values": [] } })),
+            Err(LoadError::NotSettings)
+        );
+        assert_eq!(
+            migrate(&json!({ "schemaVersion": 3, "settings": { "values": {}, "shortcuts": [] } })),
+            Err(LoadError::NotSettings)
+        );
+
+        // 3) from_data_for 직접 호출 시에도 비객체 values/shortcuts·중복 전역 키·단일문자 전역 키·비문자열 슬롯을 경계 방어
+        let (s_bad_types, w_bad_types) = Settings::from_data(&json!({ "values": [], "shortcuts": [] }), Platform::Win);
+        assert!(!w_bad_types.is_empty());
+        assert_eq!(s_bad_types.shortcut("region"), Settings::defaults(Platform::Win).shortcut("region"));
+
+        let (s_dup, w_dup) = Settings::from_import_data_for(
+            &json!({
+                "values": {},
+                "shortcuts": {
+                    "region": "F1",
+                    "window": "F1",
+                    "fixed": "A",
+                    "freehand": 123
+                }
+            }),
+            Platform::Win,
+            Lang::Ko,
+        );
+        // 중복 전역 키("F1")와 단일문자 전역 키("A"), 비문자열(123)은 경고를 남기고 안전하게 대체되어야 한다.
+        assert!(!w_dup.is_empty(), "{w_dup:?}");
+        assert_eq!(s_dup.shortcut("region"), "F1");
+        assert_ne!(s_dup.shortcut("window"), "F1");
+        assert_ne!(s_dup.shortcut("fixed"), "A");
+
+        // 4) 시작 로드(`from_data`)는 겹친 예전 사용자 키를 기본값으로 바꾸지 않고 보존한다
+        let (s_keep, _) = Settings::from_data(
+            &json!({ "values": {}, "shortcuts": { "region": "F1", "window": "F1", "freehand": 123 } }),
+            Platform::Win,
+        );
+        assert_eq!(s_keep.shortcut("region"), "F1");
+        assert_eq!(s_keep.shortcut("window"), "F1");
+
+        // 5) 깨진 설정 구역 모양 판정
+        assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": [] } } } })));
+        assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": null } } })));
+        assert!(settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": "x" } } } })));
+        assert!(!settings_section_malformed(&json!({ "sections": { "settings": { "data": { "values": {}, "shortcuts": {} } } } })));
+        assert!(!settings_section_malformed(&json!({ "sections": { "history": { "data": {} } } })));
     }
 }

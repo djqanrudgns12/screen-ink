@@ -10,6 +10,7 @@ pub use capture_extra::{
 pub mod case;
 pub mod draw;
 pub mod live_zoom;
+pub mod lock_guard;
 pub mod package;
 pub mod pending;
 pub mod ports;
@@ -26,9 +27,9 @@ mod window_capture;
 pub use pending::{PendingOp, Resolve};
 pub use ports::{BorderStyle, PinError, WindowPinner};
 pub use ports::{
-    AutostartControl, Clipboard, ClipboardPinRead, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, LoadOutcome, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart,
-    NoopUpdater, Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, ReadyUpdate, SavedFile, ScreenSource, SettingsStore, StoreError, StoreLocation,
-    SystemEvent, SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_ACCESSIBILITY_PERMISSION, NO_SCREEN_PERMISSION,
+    AutostartControl, Clipboard, ClipboardPinRead, Clock, ElementSource, FileSink, Frame, HotkeyError, HotkeyRegistry, LoadOutcome, Loaded, MonitorProbe, NoPins, NoVision, NoopAutostart, NoopUpdater,
+    Notifier, OverlayHost, PackageRuntime, PinHost, PinOpenKind, PinOpenSpec, PinReadTicket, Ports, PersistHook, ReadyUpdate, SaveRequest, SavedFile, ScreenSource, SettingsStore, StoreAck, StoreError, StoreLocation, SystemEvent, STORE_NOTICE_READ_IO,
+    SystemProbe, UnpackagedRuntime, Updater, VisionSource, WindowCatalog, NO_ACCESSIBILITY_PERMISSION, NO_SCREEN_PERMISSION,
 };
 pub use ports::{MicAccess, NoRecorder, RecStartOpts, RecStats, Recorder, WindowShot, REC_ENCODER_FAILED, REC_UNSUPPORTED, REC_WINDOW_CLOSED, WINDOW_PROTECTED};
 pub use quick::Delay;
@@ -40,10 +41,12 @@ pub use draw::{
 };
 pub use ink_domain::mode::DrawKind;
 pub use vision::VisionEngine;
+pub use package::{PendingUpdateRecord, UpdateRecord, UpdateRecordStep};
 pub use service::{
-    HotkeyOutcome, ImportPreview, InkService, OnboardingReason, StartupContext, StartupWizardDecision, StartupWizardTrigger, WindowLayoutSave, WizardAttemptResult, ACTION_FKEY_OPEN_LOGI,
-    ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET, ACTION_FKEY_VERIFY, ACTION_PERM_AX, ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN, DELAY_CANCEL_SLOT, MAX_WIZARD_ATTEMPTS,
-    PAUSE_SLOT,
+    ApplyImportStep, HotkeyOutcome, ImportPreview, InkService, OnboardingReason, PendingApplyImport, PendingResetAll, PendingResetShortcutGroup, PendingSetShortcut, PendingSettingUpdate,
+    PendingUndo, ResetAllStep, ResetShortcutGroupStep, SetShortcutStep, SettingUpdateStep, StartupContext, StartupWizardDecision, StartupWizardTrigger, UndoStep, WindowLayoutSave,
+    WizardAttemptResult, ACTION_FKEY_OPEN_LOGI, ACTION_FKEY_OPEN_SETTINGS, ACTION_FKEY_RESET, ACTION_FKEY_VERIFY, ACTION_PERM_AX, ACTION_PERM_MIC, ACTION_PERM_REFRESH, ACTION_PERM_SCREEN,
+    DELAY_CANCEL_SLOT, MAX_WIZARD_ATTEMPTS, PAUSE_SLOT,
 };
 pub use state::{
     CaptureToastEvent, CaptureToastKind, CaptureToastSource, CaptureView, ConflictSummary, DrawSession, DrawViewTransform, InkState, IslandButton, IslandEvent, IslandHint, IslandKind,
