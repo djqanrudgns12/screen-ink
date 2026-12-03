@@ -862,7 +862,6 @@ fn 잠긴_동안_사용자가_직접_바꾼_키는_보류하지_않는다() {
 }
 
 #[test]
-#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
 fn 단축키_실패_롤백은_다른_칸이_쓰는_키로_되돌리지_않는다() {
     let mut r = Rig::new();
     r.set_shortcut_now("region", "Ctrl+Alt+7");
@@ -1025,7 +1024,6 @@ fn 회복을_기다리는_동안은_유휴_틱이_돌지_않는다() {
 }
 
 #[test]
-#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
 fn 밀린_쓰기가_나중에_성공하면_롤백_기준도_따라온다() {
     let mut r = Rig::new();
     r.update_now("draw.width", json!(7));
@@ -1048,7 +1046,6 @@ fn 밀린_쓰기가_나중에_성공하면_롤백_기준도_따라온다() {
 }
 
 #[test]
-#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
 fn 실패한_모두_처음으로는_되돌리기_전에_flush해도_디스크에_쓰지_않는다() {
     let mut r = Rig::new();
     let default = ink_domain::settings::Settings::defaults(Platform::Win).get("draw.width").cloned().unwrap();
@@ -1071,7 +1068,6 @@ fn 실패한_모두_처음으로는_되돌리기_전에_flush해도_디스크에
 }
 
 #[test]
-#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
 fn 회복한_파일이_없어도_읽기_전용_중_범위기록과_창_배치를_저장한다() {
     let w = FakeWorld::new();
     let (mut svc, ctl) = locked_start(&w, None);

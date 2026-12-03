@@ -525,7 +525,7 @@ fn 첫_설정_저장이_실패하면_창_위치_범위기록도_안_써서_다�
 
 #[cfg(unix)]
 #[test]
-fn 잠김_시작의_메인_대기는_0_6초_이내다() {
+fn 잠김_시작의_메인_대기는_재시도_한_층이다() {
     let dir = temp_dir("locked-start-wait");
     let path = dir.join(ink_store::FILE_NAME);
     fs::write(&path, br#"{"schemaVersion":3,"sections":{"settings":{"revision":1,"data":{"values":{},"shortcuts":{}}}}}"#).unwrap();
@@ -545,7 +545,9 @@ fn 잠김_시작의_메인_대기는_0_6초_이내다() {
     let took = start.elapsed();
     assert!(svc.is_readonly());
     eprintln!("locked start main wait: {took:?}");
-    assert!(took <= Duration::from_millis(600), "잠김 시작 메인 대기 {took:?}");
+    // 재시도 한 층의 지연 합(0.55초)은 저장소 단위 시험이 결정적으로 본다. 여기서는 실제 파일·워커 경로에서
+    // 두 층이 겹치던 회귀(2초 이상)만 잡게 넉넉히 둔다.
+    assert!(took <= Duration::from_millis(1_500), "잠김 시작 메인 대기 {took:?}");
     handle.flush_and_join();
 
     let mut restore = fs::metadata(&path).unwrap().permissions();
@@ -555,7 +557,6 @@ fn 잠김_시작의_메인_대기는_0_6초_이내다() {
 }
 
 #[test]
-#[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
 fn 처음_설정_쓰기가_실패해도_종료_때_범위기록을_잃지_않는다() {
     let dir = temp_dir("first-write-fails-history");
     let saves = Arc::new(AtomicUsize::new(0));

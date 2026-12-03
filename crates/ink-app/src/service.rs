@@ -4,7 +4,7 @@
 //! 카탈로그로 추정한 다른 앱 겹침(Snipaste 등)은 실제로 등록해 보고 확인하고,
 //! 규칙·이 표·설정 파일에서 읽은 키(PowerToys 저수준 훅)는 등록이 성공해도 막는다.
 
-use crate::ports::{HotkeyError, LoadOutcome, Ports, StoreAck, StoreError, SystemEvent};
+use crate::ports::{HotkeyError, LoadOutcome, PersistHook, Ports, SaveRequest, StoreAck, StoreError, SystemEvent};
 use crate::state::*;
 use ink_domain::geometry::MonitorLayout;
 use ink_domain::i18n::{tr, trf, Lang};
@@ -650,6 +650,8 @@ pub struct InkService {
     rows_cache: Mutex<Option<(RowsInput, Vec<ShortcutRow>)>>,
     /// 저장소 회복 등으로 OS 효과(자동 실행·통계·자동 업데이트 등)를 지금 설정에 다시 맞춰야 함
     runtime_resync: bool,
+    /// 방금 롤백에서 '지금 키를 그대로 두었다' 안내를 띄움 — 이어지는 일반 저장 실패 안내로 덮지 않는다
+    kept_conflict_island: bool,
     pub(crate) startup_nudge_emitted: bool,
 }
 
@@ -1068,6 +1070,7 @@ impl InkService {
             rows_built: std::sync::atomic::AtomicU64::new(0),
             rows_cache: Mutex::new(None),
             runtime_resync: false,
+            kept_conflict_island: false,
             startup_nudge_emitted: false,
         };
         svc.refresh_environment();
@@ -1849,6 +1852,11 @@ impl InkService {
 
     /// 이미 저장했던 값은 다른 앱이 키를 먼저 잡았어도 복원한다. 등록 결과는 해당 줄에 남긴다.
     fn restore_shortcut(&mut self, id: &str, prev: &str) {
+        // 되돌릴 키를 그사이 다른 칸이 쓰면 두 칸이 같은 키를 갖게 된다 — 되돌리지 않고 지금 값을 둔다.
+        if !prev.is_empty() && self.settings.shortcuts.iter().any(|(other, c)| other != id && c == prev) {
+            log::warn!("shortcut restore skipped: previous key is used by another slot");
+            return;
+        }
         self.settings.shortcuts.insert(id.to_string(), prev.to_string());
         self.offered.remove(id);
         let _ = self.register_slot(id, prev);
@@ -2045,7 +2053,7 @@ impl InkService {
                 self.refresh_cancel_esc_and_island();
             }
             self.resave_settings();
-            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            self.save_error_island();
             self.emit_state();
             let reason = err.message(lang);
             return self.fail_result(
@@ -2289,7 +2297,7 @@ impl InkService {
                 self.refresh_cancel_esc_and_island();
             }
             self.resave_settings();
-            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            self.save_error_island();
             return self.emit_and_return_state();
         }
         let lang = self.lang();
@@ -3079,7 +3087,7 @@ impl InkService {
             let restored = self.restore_failed_keys(std::slice::from_ref(&pending.path), pending.rev, &|_| Some(prev.clone()));
             self.after_bulk_restore(&restored);
             self.resave_settings();
-            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            self.save_error_island();
             return UpdateResult {
                 ok: false,
                 error: Some(err.message(lang)),
@@ -3199,7 +3207,7 @@ impl InkService {
                     self.push_history(pending.entry_rev, pending.entry);
                 }
                 self.resave_settings();
-                self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+                self.save_error_island();
                 UpdateResult {
                     ok: false,
                     error: Some(err.message(lang)),
@@ -3374,7 +3382,7 @@ impl InkService {
             let restored = self.restore_failed_keys(&pending.changed, pending.rev, &|k| settings_key_value(prev, k));
             self.after_bulk_restore(&restored);
             self.resave_settings();
-            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            self.save_error_island();
             return UpdateResult {
                 ok: false,
                 error: Some(err.message(lang)),
@@ -3494,7 +3502,7 @@ impl InkService {
                 self.push_history(rev, entry);
             }
             self.resave_settings();
-            self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+            self.save_error_island();
             return self.emit_and_return_state();
         }
         self.clear_kept_ink();
@@ -3596,15 +3604,11 @@ impl InkService {
         let durable = Arc::clone(&self.durable);
         // 설정 구역 쓰기를 접수했다 — 창 배치·범위 기록이 설정 구역보다 먼저 디스크에 가지 않는다(저장소가 순서를 지킨다).
         self.settings_persisted = true;
-        let tracked: StoreAck = Box::new(move |res: Result<(), StoreError>| {
-            if res.is_ok() {
-                note_durable(&durable, rev, snapshot);
-            }
-            if let Some(cb) = ack {
-                cb(res);
-            }
-        });
-        self.ports.store.save_section_async("settings", data, Some(tracked));
+        // 디스크에 들어간 때(실패 뒤 다시 쓰기로 들어가도) 그 스냅숏을 롤백 기준으로 남긴다.
+        let on_persisted: PersistHook = Box::new(move || note_durable(&durable, rev, snapshot));
+        // 완료를 기다리는 요청은 실패하면 호출자가 되돌리고 다시 저장한다 — 저장소가 실패한 값을 따로 다시 쓰면 안 된다.
+        let caller_rolls_back = ack.is_some();
+        self.ports.store.save_section_with("settings", data, SaveRequest { ack, on_persisted: Some(on_persisted), caller_rolls_back });
     }
 
     /// 쓰기 실패를 처리한 뒤 조건 없이 지금 메모리 스냅숏을 다시 저장한다(비대기).
@@ -3654,6 +3658,7 @@ impl InkService {
             if !kept.is_empty() {
                 restored.retain(|k| !kept.iter().any(|id| k.strip_prefix("shortcuts.") == Some(id.as_str())));
                 self.island(IslandEvent::new(IslandKind::Problem, self.t("island.settings.shortcutKeptOnConflict")));
+                self.kept_conflict_island = true;
             }
         }
         if !restored.is_empty() {
@@ -3716,6 +3721,14 @@ impl InkService {
         }
     }
 
+    /// 저장 실패 뒤 안내. 롤백에서 '지금 키를 그대로 두었다'를 방금 띄웠으면 그 안내(더 구체적인 이유)를 남긴다.
+    fn save_error_island(&mut self) {
+        if std::mem::take(&mut self.kept_conflict_island) {
+            return;
+        }
+        self.island(IslandEvent::new(IslandKind::Problem, self.t("island.capture.saveError")));
+    }
+
     /// 되돌리기 기록을 개정 순서대로 넣는다(보통은 맨 뒤).
     pub(crate) fn push_history(&mut self, rev: u64, entry: Undo) {
         let pos = self.history.partition_point(|(r, _)| *r <= rev);
@@ -3757,26 +3770,27 @@ impl InkService {
         if self.ports.store.location().read_only {
             return;
         }
-        let lang = self.lang();
         self.readonly = false;
         self.notices.retain(|n| {
             !matches!(n, StartupNotice::ReadOnlyDir)
                 && !matches!(n, StartupNotice::KeyOrText(k) if k == crate::ports::STORE_NOTICE_READ_IO)
         });
         let base = self.recovery_base.take();
-        let mut save_history = false;
         let mut save_window = None;
-        if let Some(file) = loaded.file.as_ref() {
+        let file = loaded.file.as_ref();
+        if let Some(file) = file {
+            // 경고·검증 문구는 시작 로드와 같이 파일의 언어로 만든다.
+            let file_lang = peek_lang(file);
             match settings::migrate(file) {
                 Ok(data) => {
-                    let (mut next, warnings) = Settings::from_data_for(&data, self.platform, lang);
+                    let (mut next, warnings) = Settings::from_data_for(&data, self.platform, file_lang);
                     for w in warnings {
                         log::warn!("recovered settings field: {w}");
                     }
                     // 시작 마법사 상태는 디스크 값을 기준으로 정리한다 — 잠김 동안 메모리에 둔 대체 값(완료 처리)이
                     // 디스크의 '기다림'을 덮으면 새 사용자에게 마법사가 다시는 뜨지 않는다. 이번 실행은 계속 조용히 둔다.
-                    normalize_onboarding_from_disk(&data, &mut next, self.platform, lang);
-                    settings::migrate_share_compat_default_v2(&data, &mut next, self.platform, lang);
+                    normalize_onboarding_from_disk(&data, &mut next, self.platform, file_lang);
+                    settings::migrate_share_compat_default_v2(&data, &mut next, self.platform, file_lang);
                     // 다시 저장이 실패하면 시작 때 대체 값이 아니라 지금 디스크 값으로 되돌린다.
                     *lock_durable(&self.durable) = DurableSettings::initial(self.settings_revision, next.clone());
                     // 읽기 전용인 동안 사용자가 바꾼 설정·단축키는 지킨다(바꾸지 않은 키는 디스크 값).
@@ -3788,28 +3802,29 @@ impl InkService {
                 }
                 Err(e) => log::warn!("recovered settings unreadable, keeping memory values: {e:?}"),
             }
-            let disk_ranges = file
-                .pointer("/sections/history/data")
-                .and_then(|v| serde_json::from_value::<ink_domain::history::History>(v.clone()).ok())
-                .unwrap_or_default();
-            let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-            let ranges = match base.as_ref() {
-                Some(base) => merge_session_ranges(&disk_ranges, &self.cap.ranges, &base.ranges, max),
-                None => disk_ranges.clone(),
-            };
-            save_history = ranges != disk_ranges;
-            self.cap.ranges = ranges;
-            let disk_window = window_layout::parse_window_section(Some(file));
-            let window_changed = base.as_ref().is_some_and(|b| b.window != self.window_layout.settings);
-            *self.window_persist.lock().unwrap_or_else(|e| e.into_inner()) = WindowPersist {
-                persisted: disk_window.settings.clone(),
-                ..WindowPersist::default()
-            };
-            if window_changed && self.window_layout.settings != disk_window.settings {
-                save_window = self.window_layout.settings.clone();
-            } else {
-                self.window_layout = disk_window;
-            }
+        }
+        // 다시 읽은 파일이 없어도(잠긴 사이 지워짐) 이번 실행의 범위 기록·창 배치는 디스크로 옮긴다.
+        let disk_ranges = file
+            .and_then(|f| f.pointer("/sections/history/data"))
+            .and_then(|v| serde_json::from_value::<ink_domain::history::History>(v.clone()).ok())
+            .unwrap_or_default();
+        let max = self.settings.get("capture.historyMax").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+        let ranges = match base.as_ref() {
+            Some(base) => merge_session_ranges(&disk_ranges, &self.cap.ranges, &base.ranges, max),
+            None => disk_ranges.clone(),
+        };
+        let save_history = ranges != disk_ranges;
+        self.cap.ranges = ranges;
+        let disk_window = window_layout::parse_window_section(file);
+        let window_changed = base.as_ref().is_some_and(|b| b.window != self.window_layout.settings);
+        *self.window_persist.lock().unwrap_or_else(|e| e.into_inner()) = WindowPersist {
+            persisted: disk_window.settings.clone(),
+            ..WindowPersist::default()
+        };
+        if window_changed && self.window_layout.settings != disk_window.settings {
+            save_window = self.window_layout.settings.clone();
+        } else {
+            self.window_layout = disk_window;
         }
         self.history.clear();
         self.dropped_history.clear();

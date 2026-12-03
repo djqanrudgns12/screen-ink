@@ -208,14 +208,26 @@ impl JsonFileStore {
         })
     }
 
+    /// 아직 없는 손상 사본 이름. 같은 초에 다른 실행이 남긴 사본이 있어도 덮지 않게 프로세스 번호·순번을 붙여 비어 있는 것을 찾는다.
     fn unique_broken_path(&self) -> PathBuf {
         let ts = now_stamp();
         let base = self.dir.join(format!("{FILE_NAME}.broken-{ts}"));
         if !base.exists() {
             return base;
         }
-        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        self.dir.join(format!("{FILE_NAME}.broken-{ts}-{seq}"))
+        let pid = std::process::id();
+        loop {
+            let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let cand = self.dir.join(format!("{FILE_NAME}.broken-{ts}-{pid}-{seq}"));
+            if !cand.exists() {
+                return cand;
+            }
+        }
+    }
+
+    /// 깨진 설정 파일을 읽은 실행에서는 다음 백업 교대를 한 주기 미룬다(곧 이어질 기본값 저장이 정상 백업을 덮지 않게).
+    fn hold_backup(&mut self) {
+        self.last_backup = Some(Instant::now());
     }
 
     /// 백업에서 되살린다. 손상·소실된 원본 자리에 백업 내용을 다시 쓴다(읽기 전용이면 메모리만).
@@ -288,12 +300,15 @@ impl JsonFileStore {
             }
             Ok(Some(v)) => {
                 self.read_only |= newer_schema(&v);
-                if !self.read_only && ink_domain::settings::settings_section_malformed(&v) {
-                    // 설정 구역 모양이 깨져 서비스가 기본값으로 시작한다 — 다음 저장이 덮기 전에 원본 사본을 남긴다(M5).
+                let malformed = !self.read_only && ink_domain::settings::settings_section_malformed(&v);
+                if malformed {
+                    // 설정 구역 모양이 깨져 서비스가 기본값으로 시작한다 — 다음 저장이 덮기 전에 원본 사본을 남기고,
+                    // 깨진 파일로 정상 백업을 덮지 않게 이번 백업 교대는 건너뛴다.
                     self.keep_broken_copy(&main);
+                    self.hold_backup();
                 }
                 self.file = v.clone();
-                if !self.read_only {
+                if !self.read_only && !malformed {
                     self.rotate_backup();
                 }
                 Loaded { file: Some(v), notice: None, outcome: LoadOutcome::Loaded, has_legacy_artifact: true }
@@ -366,12 +381,14 @@ impl JsonFileStore {
                     return None;
                 }
                 if let Some(v) = &found {
-                    if ink_domain::settings::settings_section_malformed(v) {
-                        // 시작 로드와 같이, 회복 뒤 다시 저장이 깨진 설정 구역을 덮기 전에 원본 사본을 남긴다.
-                        self.keep_broken_copy(&self.path());
-                    }
                     self.file = v.clone();
-                    self.rotate_backup();
+                    if ink_domain::settings::settings_section_malformed(v) {
+                        // 시작 로드와 같이, 회복 뒤 다시 저장이 깨진 설정 구역을 덮기 전에 원본 사본을 남기고 백업은 그대로 둔다.
+                        self.keep_broken_copy(&self.path());
+                        self.hold_backup();
+                    } else {
+                        self.rotate_backup();
+                    }
                 }
                 log::info!("settings io error recovered; store writable again");
                 let outcome = if found.is_some() { LoadOutcome::Loaded } else { LoadOutcome::NotFound };
@@ -934,8 +951,10 @@ mod tests {
         });
         let took = start.elapsed();
         assert_eq!(loaded.outcome, LoadOutcome::IoError);
-        assert_eq!(main_reads, 1 + READ_IO_BACKOFF_MS.len(), "원본 읽기는 처음 한 번 + 물러서기 칸 수만큼");
-        assert!(took <= Duration::from_millis(600), "잠김 시작 대기 {took:?}");
+        assert_eq!(main_reads, 1 + READ_IO_BACKOFF_MS.len(), "재시도는 이 한 층뿐(원본 읽기 = 처음 한 번 + 물러서기 칸 수)");
+        assert!(READ_IO_BACKOFF_MS.iter().sum::<u64>() <= 600, "물러서기 합이 0.6초 이내");
+        // 실제 시간은 타이머 해상도·부하로 흔들리므로 넉넉히 — 두 층이 겹치던 회귀(2초 이상)만 잡는다.
+        assert!(took <= Duration::from_millis(1_500), "잠김 시작 대기 {took:?}");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -960,7 +979,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
     fn 깨진_설정_구역을_읽어도_정상_백업을_덮지_않는다() {
         let d = temp_dir("malformed-keeps-bak");
         let mut seed = JsonFileStore::new(&d, false);
@@ -984,7 +1002,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
     fn 손상_사본_이름은_이미_있는_파일을_피한다() {
         let d = temp_dir("broken-name-unique");
         let s = JsonFileStore::new(&d, false);

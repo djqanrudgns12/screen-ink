@@ -562,14 +562,37 @@ impl Loaded {
 /// 비동기 저장 워커 완료 알림 콜백(`StoreWorker` → 호출자).
 pub type StoreAck = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
 
+/// 스냅숏이 디스크에 반영됐을 때(첫 시도든 다시 쓰기든) 한 번 부르는 후크.
+pub type PersistHook = Box<dyn FnOnce() + Send>;
+
+/// 비동기 저장 요청의 선택.
+#[derive(Default)]
+pub struct SaveRequest {
+    /// 첫 시도 결과를 받는 콜백
+    pub ack: Option<StoreAck>,
+    /// 디스크에 반영됐을 때 부르는 후크(실패 뒤 다시 쓰기로 반영돼도 부른다)
+    pub on_persisted: Option<PersistHook>,
+    /// 실패하면 호출자가 되돌리고 지금 값으로 다시 저장한다 — 저장소는 이 실패한 스냅숏을 다시 쓰지 않는다.
+    pub caller_rolls_back: bool,
+}
+
 /// 설정 파일(05 공통 규칙: 원자적 쓰기·백업 교대·손상 복구).
 pub trait SettingsStore: Send {
     fn load(&mut self) -> Loaded;
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError>;
     /// 비동기 직렬 저장(기본 구현은 동기 `save_section` 실행 후 `ack` 호출).
     fn save_section_async(&mut self, name: &str, data: Value, ack: Option<StoreAck>) {
+        self.save_section_with(name, data, SaveRequest { ack, ..SaveRequest::default() });
+    }
+    /// 선택을 붙인 비동기 저장(기본 구현은 동기 저장 뒤 성공이면 반영 후크, 그다음 `ack`).
+    fn save_section_with(&mut self, name: &str, data: Value, req: SaveRequest) {
         let res = self.save_section(name, &data);
-        if let Some(cb) = ack {
+        if res.is_ok() {
+            if let Some(hook) = req.on_persisted {
+                hook();
+            }
+        }
+        if let Some(cb) = req.ack {
             cb(res);
         }
     }

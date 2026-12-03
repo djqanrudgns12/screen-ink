@@ -4,7 +4,7 @@
 //! `Ink::lock()` 안에서 디스크 쓰기/`sync_all`/`rename`이 절대 실행되지 않게 한다.
 
 use crate::JsonFileStore;
-use ink_app::{Loaded, SettingsStore, StoreAck, StoreError, StoreLocation};
+use ink_app::{Loaded, PersistHook, SaveRequest, SettingsStore, StoreAck, StoreError, StoreLocation};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -32,8 +32,18 @@ enum Task {
         section: String,
         data: Value,
         acks: Vec<StoreAck>,
+        /// 디스크에 반영되면 부를 후크(합쳐진 요청 것 모두)
+        persisted: Vec<PersistHook>,
+        /// 실패하면 다시 쓸지 — 합쳐진 요청 가운데 하나라도 '호출자가 되돌리지 않는' 쓰기면 다시 쓴다.
+        retry: bool,
     },
     Flush(mpsc::SyncSender<()>),
+}
+
+/// 쓰기에 실패해 아직 디스크에 없는 구역 스냅숏과, 반영되면 부를 후크.
+struct Dirty {
+    data: Value,
+    persisted: Vec<PersistHook>,
 }
 
 #[derive(Default)]
@@ -41,7 +51,7 @@ struct QueueInner {
     tasks: VecDeque<Task>,
     shutting_down: bool,
     /// 쓰기에 실패해 아직 디스크에 없는 섹션별 최신 스냅숏(`H4`·`H5`). 같은 섹션의 더 새 쓰기가 오면 지운다.
-    dirty: BTreeMap<String, Value>,
+    dirty: BTreeMap<String, Dirty>,
     retry_at: Option<Instant>,
     retry_step: usize,
     /// 시작 읽기가 I/O 오류였던 저장소를 다시 읽어 볼 시각(`M3`)
@@ -53,16 +63,25 @@ struct QueueInner {
 }
 
 impl QueueInner {
-    fn has_queued_save(&self, section: &str) -> bool {
-        self.tasks
-            .iter()
-            .any(|t| matches!(t, Task::Save { section: s, .. } if s == section))
-    }
-
-    /// 실패한 스냅숏을 기억한다. 이미 더 새 쓰기가 줄에 있으면 그것이 대신한다.
-    fn mark_dirty(&mut self, section: String, data: Value) {
-        if !self.has_queued_save(&section) {
-            self.dirty.insert(section, data);
+    /// 실패한 스냅숏을 기억한다. 실패하면 다시 쓰는 더 새 쓰기가 이미 줄에 있으면 그것이 대신한다(후크는 그 쓰기로 넘긴다).
+    /// 줄에 있는 쓰기가 '호출자가 되돌리는' 쓰기뿐이면 그 쓰기가 실패할 수 있으므로 이 스냅숏을 남겨 둔다.
+    fn mark_dirty(&mut self, section: String, data: Value, mut persisted: Vec<PersistHook>) {
+        for task in self.tasks.iter_mut() {
+            if let Task::Save { section: s, persisted: p, retry: true, .. } = task {
+                if *s == section {
+                    p.append(&mut persisted);
+                    return;
+                }
+            }
+        }
+        match self.dirty.get_mut(&section) {
+            Some(d) => {
+                d.data = data;
+                d.persisted.append(&mut persisted);
+            }
+            None => {
+                self.dirty.insert(section, Dirty { data, persisted });
+            }
         }
     }
 
@@ -166,6 +185,12 @@ impl StoreHandle {
         rx.recv_timeout(timeout).is_ok()
     }
 
+    /// 밀린 쓰기까지 디스크에 반영될 때까지 최대 `FLUSH_WAIT` 기다린다. 다 반영됐으면 `true`.
+    /// 서비스 잠금 밖에서 부른다(설정 폴더 열기·업데이트 전 백업·종료 직전).
+    pub fn flush_bounded(&self) -> bool {
+        self.flush_timeout(FLUSH_WAIT) && !self.has_unsaved()
+    }
+
     fn on_worker_thread(&self) -> bool {
         self.shared
             .worker_thread_id
@@ -209,7 +234,7 @@ impl StoreHandle {
 enum Work {
     Task(Task),
     /// 실패해 밀린 섹션 다시 쓰기(`true` = 종료 전 마지막 시도)
-    Retry(BTreeMap<String, Value>, bool),
+    Retry(BTreeMap<String, Dirty>, bool),
     Recover,
     Exit,
 }
@@ -261,12 +286,25 @@ fn sync_location(shared: &WorkerShared, inner: &dyn SettingsStore) {
     *shared.location.lock().unwrap_or_else(|e| e.into_inner()) = loc;
 }
 
-/// 밀린 섹션을 다시 쓴다. 실패하면(마지막 시도가 아니면) 다시 밀어 두고 다음 시도를 미룬다.
-fn retry_dirty(shared: &WorkerShared, inner: &mut dyn SettingsStore, dirty: BTreeMap<String, Value>, final_try: bool) {
-    for (section, data) in dirty {
-        match inner.save_section(&section, &data) {
+/// 밀린 구역을 다시 쓸 순서 — 설정 구역을 맨 먼저(설정 구역이 없는 파일에는 다른 구역을 쓸 수 없다).
+fn settings_first(mut dirty: BTreeMap<String, Dirty>) -> Vec<(String, Dirty)> {
+    let mut order = Vec::with_capacity(dirty.len());
+    if let Some(settings) = dirty.remove("settings") {
+        order.push(("settings".to_string(), settings));
+    }
+    order.extend(dirty);
+    order
+}
+
+/// 밀린 섹션을 다시 쓴다. 성공하면 반영 후크를 부르고, 실패하면(마지막 시도가 아니면) 다시 밀어 두고 다음 시도를 미룬다.
+fn retry_dirty(shared: &WorkerShared, inner: &mut dyn SettingsStore, dirty: BTreeMap<String, Dirty>, final_try: bool) {
+    for (section, d) in settings_first(dirty) {
+        match inner.save_section(&section, &d.data) {
             Ok(()) => {
                 shared.lock_queue().note_success();
+                for hook in d.persisted {
+                    hook();
+                }
             }
             Err(e) if final_try => {
                 log::warn!("store worker final retry({section}) failed, giving up: {e}");
@@ -274,7 +312,7 @@ fn retry_dirty(shared: &WorkerShared, inner: &mut dyn SettingsStore, dirty: BTre
             Err(e) => {
                 log::warn!("store worker retry({section}) failed: {e}");
                 let mut q = shared.lock_queue();
-                q.mark_dirty(section, data);
+                q.mark_dirty(section, d.data, d.persisted);
                 q.schedule_retry_after_failure();
             }
         }
@@ -326,18 +364,32 @@ impl StoreWorker {
                             }
                             let _ = tx.send(loaded);
                         }
-                        Work::Task(Task::Save { section, data, acks }) => {
+                        Work::Task(Task::Save { section, data, acks, persisted, retry }) => {
                             let res = inner.save_section(&section, &data);
+                            let mut done_hooks = Vec::new();
                             {
                                 let mut q = worker_shared.lock_queue();
                                 match &res {
-                                    Ok(()) => q.note_success(),
+                                    Ok(()) => {
+                                        // 이 쓰기가 같은 구역의 밀린 옛 스냅숏을 대신했다 — 그 후크도 반영된 것으로 본다.
+                                        if let Some(old) = q.dirty.remove(&section) {
+                                            done_hooks.extend(old.persisted);
+                                        }
+                                        q.note_success();
+                                        done_hooks.extend(persisted);
+                                    }
                                     Err(e) => {
                                         log::warn!("store worker save({section}) failed: {e}");
-                                        q.mark_dirty(section, data);
-                                        q.schedule_retry_after_failure();
+                                        if retry {
+                                            q.mark_dirty(section, data, persisted);
+                                            q.schedule_retry_after_failure();
+                                        }
+                                        // 되돌리는 쪽만 있는 쓰기는 다시 쓰지 않는다 — 호출자가 되돌린 뒤 지금 값으로 다시 저장한다.
                                     }
                                 }
+                            }
+                            for hook in done_hooks {
+                                hook();
                             }
                             for cb in acks {
                                 cb(res.clone());
@@ -395,36 +447,42 @@ impl StoreWorker {
         self.handle.clone()
     }
 
-    fn enqueue_save(&self, section: &str, data: Value, ack: Option<StoreAck>) {
-        if self.shared.read_only.load(Ordering::Acquire) {
+    fn enqueue_save(&self, section: &str, data: Value, req: SaveRequest) -> Result<(), StoreError> {
+        let SaveRequest { ack, on_persisted, caller_rolls_back } = req;
+        let reject = |ack: Option<StoreAck>, why: &str| -> Result<(), StoreError> {
+            let err = StoreError::Io(why.into());
             if let Some(cb) = ack {
-                cb(Err(StoreError::Io("read-only".into())));
+                cb(Err(err.clone()));
             }
-            return;
+            Err(err)
+        };
+        if self.shared.read_only.load(Ordering::Acquire) {
+            return reject(ack, "read-only");
         }
         let mut q = self.shared.lock_queue();
         if q.shutting_down {
             drop(q);
-            if let Some(cb) = ack {
-                cb(Err(StoreError::Io("store worker shut down".into())));
-            }
-            return;
+            return reject(ack, "store worker shut down");
         }
-        // 더 새 스냅숏이 오면 실패해 밀린 같은 섹션 스냅숏은 필요 없다.
-        q.dirty.remove(section);
-        // 아직 시작하지 않은 같은 섹션 쓰기는 최신 스냅숏 하나로 합치고 완료 콜백은 모두 모은다(`M4`).
-        // 섹션마다 대기 중인 쓰기는 많아야 하나라 내용이 지워지는 일 없이 순서도 유지된다(`H4`).
+        let retry = !caller_rolls_back;
+        let mut persisted: Vec<PersistHook> = on_persisted.into_iter().collect();
+        // 실패하면 다시 쓰는 더 새 스냅숏이 오면, 실패해 밀린 같은 섹션 스냅숏은 필요 없다(그 후크는 새 쓰기로 넘긴다).
+        if retry {
+            if let Some(mut old) = q.dirty.remove(section) {
+                old.persisted.append(&mut persisted);
+                persisted = old.persisted;
+            }
+        }
+        // 아직 시작하지 않은 같은 섹션 쓰기는 최신 스냅숏 하나로 합치고 완료 콜백·후크는 모두 모은다.
+        // 섹션마다 대기 중인 쓰기는 많아야 하나라 내용이 지워지는 일 없이 순서도 유지된다.
         for existing in q.tasks.iter_mut() {
-            if let Task::Save {
-                section: s,
-                data: d,
-                acks,
-            } = existing
-            {
+            if let Task::Save { section: s, data: d, acks, persisted: p, retry: r } = existing {
                 if s == section {
                     *d = data;
                     acks.extend(ack);
-                    return;
+                    p.append(&mut persisted);
+                    *r |= retry;
+                    return Ok(());
                 }
             }
         }
@@ -432,8 +490,11 @@ impl StoreWorker {
             section: section.to_string(),
             data,
             acks: ack.into_iter().collect(),
+            persisted,
+            retry,
         });
         self.shared.cv.notify_one();
+        Ok(())
     }
 }
 
@@ -487,15 +548,11 @@ impl SettingsStore for StoreWorker {
     /// 워커 줄에 넣고 바로 돌아온다(`Ok` = 접수). 디스크 쓰기가 실패하면 워커가 그 섹션을 밀린 것으로 남겨
     /// 물러서며 다시 쓰고, 다음 쓰기·flush·종료 때도 한 번 더 시도한다(`H5`).
     fn save_section(&mut self, name: &str, data: &Value) -> Result<(), StoreError> {
-        if self.shared.read_only.load(Ordering::Acquire) {
-            return Err(StoreError::Io("read-only".into()));
-        }
-        self.enqueue_save(name, data.clone(), None);
-        Ok(())
+        self.enqueue_save(name, data.clone(), SaveRequest::default())
     }
 
-    fn save_section_async(&mut self, name: &str, data: Value, ack: Option<StoreAck>) {
-        self.enqueue_save(name, data, ack);
+    fn save_section_with(&mut self, name: &str, data: Value, req: SaveRequest) {
+        let _ = self.enqueue_save(name, data, req);
     }
 
     fn is_async_worker(&self) -> bool {
@@ -803,7 +860,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
     fn 밀린_구역은_설정_구역부터_다시_쓴다() {
         let probe = Probe::default();
         let (mut worker, handle) = StoreWorker::new(Box::new(SettingsFirstStore {
@@ -820,7 +876,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "검수 결함 보정 전 — 다음 커밋에서 켠다"]
     fn 닫힌_워커에_쓰면_오류를_돌려준다() {
         let probe = Probe::default();
         let (mut worker, handle) = StoreWorker::new(ScriptedStore::boxed(&probe, Duration::ZERO, None));
