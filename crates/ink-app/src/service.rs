@@ -613,6 +613,8 @@ pub struct InkService {
     io_fallback_start: bool,
     /// 잠긴 채(읽기 전용으로) 시작했을 때의 설정·범위 기록·창 배치 — 회복 때 이번 실행에서 바뀐 것만 디스크 위에 얹는다.
     recovery_base: Option<RecoveryBase>,
+    /// 단축키 표를 실제로 만든 횟수(상태 방송 비용 확인용)
+    rows_built: std::sync::atomic::AtomicU64,
     /// 저장소 회복 등으로 OS 효과(자동 실행·통계·자동 업데이트 등)를 지금 설정에 다시 맞춰야 함
     runtime_resync: bool,
     pub(crate) startup_nudge_emitted: bool,
@@ -1030,6 +1032,7 @@ impl InkService {
             wizard_session_active: false,
             io_fallback_start: loaded.outcome == LoadOutcome::IoError,
             recovery_base,
+            rows_built: std::sync::atomic::AtomicU64::new(0),
             runtime_resync: false,
             startup_nudge_emitted: false,
         };
@@ -1521,7 +1524,14 @@ impl InkService {
         }
     }
 
+    /// 단축키 표를 실제로 만든 횟수(캐시 확인용).
+    #[doc(hidden)]
+    pub fn shortcut_rows_built(&self) -> u64 {
+        self.rows_built.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn rows(&self) -> Vec<ShortcutRow> {
+        self.rows_built.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let lang = self.lang();
         catalog()
             .slots_for(self.platform)
