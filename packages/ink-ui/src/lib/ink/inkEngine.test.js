@@ -1717,6 +1717,52 @@ test('획을 긋는 중 도구를 바꾸면 기존 도구로 그린 부분을 �
   }
 });
 
+test('도구 키를 누른 채 긋기 시작해도 키 자동 반복이 획을 끊지 않는다', () => {
+  const e = engine({ platform: 'windows', settings: { 'draw.smoothing': 'off' } });
+  e.setShortcuts([{ id: 'd-marker', combo: 'H' }]);
+  assert.equal(key(e, 'KeyH').handled, true);
+  assert.equal(e.tool, 'marker');
+  e.pointerDown({ x: 20, y: 40, t: 0, button: 0 });
+  e.pointerMove({ x: 60, y: 50, t: 8 });
+
+  assert.equal(key(e, 'KeyH', { repeat: true }).handled, true);
+  assert.equal(e.gesture?.kind, 'draw', '반복 입력은 진행 중인 획을 확정하지 않는다');
+  e.pointerMove({ x: 300, y: 90, t: 16 });
+  e.pointerUp({ x: 300, y: 90, t: 24, button: 0 });
+
+  assert.equal(e.items.length, 1);
+  assert.equal(e.items[0].tool, 'marker');
+  assert.equal(e.items[0].points.at(-1)?.x, 300);
+});
+
+test('수정 키가 붙은 도구 단축키로 바꿔도 확정되는 손획 모양은 마지막 포인터 때 그대로다', () => {
+  for (const [mods, combo] of [[{ shiftKey: true }, 'Shift+H'], [{ ctrlKey: true }, 'Ctrl+H'], [{ altKey: true }, 'Alt+H']]) {
+    const e = engine({ platform: 'windows', settings: { 'draw.smoothing': 'off' } });
+    e.setShortcuts([{ id: 'd-marker', combo }]);
+    e.pointerDown({ x: 20, y: 40, t: 0, button: 0 });
+    e.pointerMove({ x: 60, y: 90, t: 8 });
+    e.pointerMove({ x: 100, y: 40, t: 16 });
+    e.pointerMove({ x: 140, y: 90, t: 24 });
+
+    assert.equal(key(e, 'KeyH', mods).handled, true, combo);
+    assert.equal(e.tool, 'marker', combo);
+    assert.equal(e.items.length, 1, combo);
+    const item = e.items[0];
+    assert.equal(item.kind, 'stroke', `${combo}: 지그재그 손획이 직선·도형으로 바뀌지 않는다`);
+    assert.ok(!item.dashed, `${combo}: 점선으로 바뀌지 않는다`);
+    assert.ok(item.points.length >= 4, combo);
+  }
+});
+
+test('보이지 않는 swallow 제스처가 남아 있어도 실행 취소 호출은 직전 획을 되돌린다', () => {
+  const e = engine({ platform: 'windows' });
+  drag(e, [[10, 10], [80, 40]]);
+  assert.equal(e.items.length, 1);
+  e.gesture = { kind: 'swallow' };
+  assert.equal(e.undo(), true);
+  assert.deepEqual(e.items, []);
+});
+
 test('획을 긋는 중 칠판 쪽을 바꾸면 떠나는 쪽에 획을 확정한다', () => {
   const e = engine({ docOptions: { mode: 'board' } });
   e.pointerDown({ x: 20, y: 40, t: 0, button: 0 });

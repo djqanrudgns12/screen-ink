@@ -1399,7 +1399,9 @@ export class InkEngine {
   }
 
   undo() {
-    if (this.cancelGesture()) return true;
+    // 진행 중인 획·편집 제스처는 그것만 버린다. 놓친 놓기로 남은 보이지 않는 swallow는 치우고 직전 명령을 되돌린다.
+    if (this.gesture?.kind === 'swallow') this.cancelGesture();
+    else if (this.cancelGesture()) return true;
     if (this.editing) this.commitText();
     this.dropSuggestion();
     const cmd = this.undoStack.pop();
@@ -2517,7 +2519,15 @@ export class InkEngine {
   /** 도구나 쪽을 바꾸기 전에 현재 획을 마지막 샘플까지 확정한다. */
   finishStrokeBeforeSwitch() {
     if (this.gesture?.kind === 'draw' && this.doc.mode !== 'capture') {
-      this.outbox.push(...this.finishGesture());
+      // 전환 단축키에 붙은 수정 키(Shift·Ctrl·Alt)가 확정되는 모양(직선·도형·점선)을 바꾸지 않게,
+      // 마지막 포인터 표본 때의 수정 키로 확정한다.
+      const live = this.mods;
+      if (this.gesture.sampleMods) this.mods = { ...this.gesture.sampleMods };
+      try {
+        this.outbox.push(...this.finishGesture());
+      } finally {
+        this.mods = live;
+      }
     } else {
       this.cancelGesture();
     }
@@ -2547,6 +2557,7 @@ export class InkEngine {
     const sm = smoother.push({ ...pt, t: e.t });
     this.gesture = {
       kind: 'draw',
+      sampleMods: { ...this.mods },
       seq: ++this._gestureSeq,
       tool: this.tool,
       color: this.color,
@@ -2584,6 +2595,7 @@ export class InkEngine {
     const g = this.gesture;
     const last = g.raw[g.raw.length - 1];
     g.end = { x: d.x, y: d.y };
+    g.sampleMods = { ...this.mods };
     const segLen = Math.hypot(d.x - last.x, d.y - last.y);
     if (segLen > 1e-6) {
       g.rawLen += segLen;
@@ -3136,6 +3148,7 @@ export class InkEngine {
     }
     if (e.repeat && NO_REPEAT.has(id)) return { handled: true, effects };
     const switchesDrawTool =
+      !e.repeat &&
       this.gesture?.kind === 'draw' &&
       this.doc.mode !== 'capture' &&
       (Object.hasOwn(DRAW_TOOL_KEYS, id) || Object.hasOwn(DRAW_SHAPE_KEYS, id));
