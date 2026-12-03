@@ -302,7 +302,7 @@ test('크기 조절 단계는 응답 전 프레임을 하나로 합쳐 한 번�
   /** @type {Array<ReturnType<typeof deferred>>} */
   const steps = [];
   const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
-  client.pinResizeStart = async () => true;
+  client.pinResizeStart = async () => ({ ok: true, direct: false });
   client.pinResizeStep = () => {
     const d = deferred();
     steps.push(d);
@@ -483,7 +483,7 @@ test('크기_조절_중에는_단계_IPC를_호출하지_않고_앱_진행과_�
   const { client: imgClient } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
   imgClient.pinResizeStart = async () => {
     imgStartCalls += 1;
-    return true;
+    return { ok: true, direct: true };
   };
   imgClient.pinResizeStep = async () => {
     imgStepCalls += 1;
@@ -546,7 +546,7 @@ test('크기_조절_중에는_단계_IPC를_호출하지_않고_앱_진행과_�
   let txtStepCalls = 0;
   let txtEndCalls = 0;
   const txtHarness = createPinTestClient();
-  txtHarness.client.pinResizeStart = async () => true;
+  txtHarness.client.pinResizeStart = async () => ({ ok: true, direct: true });
   txtHarness.client.pinResizeStep = async () => {
     txtStepCalls += 1;
     return { w: 400, h: 180, scalePct: 154, snapped100: false, aspectFree: false };
@@ -594,7 +594,7 @@ test('크기_조절_중에는_단계_IPC를_호출하지_않고_앱_진행과_�
 test('크기_조절_중_buttons0이면_pinResizeEnd를_호출해_복구한다', async () => {
   let endCalls = 0;
   const { client } = createImagePinClient({ zoom: 100, baseW: 300, baseH: 200, w: 300, h: 200 });
-  client.pinResizeStart = async () => true;
+  client.pinResizeStart = async () => ({ ok: true, direct: true });
   client.pinResizeEnd = async () => {
     endCalls += 1;
     return { w: 320, h: 213, zoom: 100 };

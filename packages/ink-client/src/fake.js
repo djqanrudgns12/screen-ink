@@ -1631,11 +1631,11 @@ export function createFakeClient({ platform = 'windows', snipasteRunning = true,
         p.baseH = height;
       }
     },
-    async pinResizeStart(id, dir) {
+    async pinResizeStart(id, dir, _insets, _direct) {
       const p = pins.get(id);
-      if (!p) return false;
+      if (!p) return { ok: false, direct: false };
       p.resizeDir = dir;
-      return true;
+      return { ok: true, direct: false };
     },
     async pinResizeStep(id, shiftFree) {
       const p = pins.get(id);

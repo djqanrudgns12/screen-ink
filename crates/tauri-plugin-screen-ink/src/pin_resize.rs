@@ -7,7 +7,7 @@ use ink_domain::pin::{
     ResizeSessionInput, COLOR_USER_MAX_LOGICAL, COLOR_USER_MIN_LOGICAL, IMAGE_USER_MIN_LOGICAL,
     TEXT_USER_MIN_LOGICAL,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -32,6 +32,20 @@ pub struct PinResizeStepPayload {
     pub scale_pct: u32,
     pub snapped_100: bool,
     pub aspect_free: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinResizeStartResult {
+    pub ok: bool,
+    pub direct: bool,
+}
+
+impl PinResizeStartResult {
+    pub const REJECTED: Self = Self {
+        ok: false,
+        direct: false,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -84,22 +98,30 @@ pub(crate) struct StepUpdate {
     pub phys_changed: bool,
 }
 
+#[derive(Default)]
+struct ResizeSessionMap {
+    sessions: HashMap<u64, ResizeSession>,
+    completed_by_app: HashSet<u64>,
+}
+
 /// 핀별 크기 조절 진행 상태(`PinStore`가 들고 있어 핀이 닫히면 같이 끝난다).
 #[derive(Clone, Default)]
 pub struct PinResizeSessions {
-    inner: Arc<Mutex<HashMap<u64, ResizeSession>>>,
+    inner: Arc<Mutex<ResizeSessionMap>>,
     next_gen: Arc<AtomicU64>,
 }
 
 impl PinResizeSessions {
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, ResizeSession>> {
+    fn lock(&self) -> MutexGuard<'_, ResizeSessionMap> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 새 크기 조절 세션을 연다(같은 핀의 이전 세션은 대체).
+    /// 새 크기 조절 세션을 연다(같은 핀의 이전 세션과 이전 완료 기록은 대체).
     pub(crate) fn begin(&self, id: u64, init: ResizeSessionInit, now: Instant) -> u64 {
         let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        self.lock().insert(
+        let mut g = self.lock();
+        g.completed_by_app.remove(&id);
+        g.sessions.insert(
             id,
             ResizeSession {
                 gen,
@@ -126,11 +148,15 @@ impl PinResizeSessions {
 
     #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn get(&self, id: u64, gen: u64) -> Option<ResizeSession> {
-        self.lock().get(&id).cloned().filter(|s| s.gen == gen)
+        self.lock()
+            .sessions
+            .get(&id)
+            .cloned()
+            .filter(|s| s.gen == gen)
     }
 
     pub(crate) fn get_any(&self, id: u64) -> Option<ResizeSession> {
-        self.lock().get(&id).cloned()
+        self.lock().sessions.get(&id).cloned()
     }
 
     /// 계산된 크기·물리 좌표를 세션에 반영한다. `gen`이 있으면 해당 세대일 때만.
@@ -143,7 +169,7 @@ impl PinResizeSessions {
         payload: PinResizeStepPayload,
     ) -> StepUpdate {
         let mut g = self.lock();
-        let Some(s) = g.get_mut(&id) else {
+        let Some(s) = g.sessions.get_mut(&id) else {
             return StepUpdate {
                 applied: false,
                 phys_changed: false,
@@ -176,7 +202,7 @@ impl PinResizeSessions {
         now: Instant,
     ) -> Option<PinResizeStepPayload> {
         let mut g = self.lock();
-        let s = g.get_mut(&id).filter(|s| s.gen == gen)?;
+        let s = g.sessions.get_mut(&id).filter(|s| s.gen == gen)?;
         let latest = s.latest_payload.as_ref()?;
         if s.last_sent_payload.as_ref() == Some(latest) {
             return None;
@@ -198,27 +224,46 @@ impl PinResizeSessions {
         Some(out)
     }
 
-    /// 크기 조절을 끝내고 세션을 꺼낸다. `gen`이 있으면 해당 세대일 때만.
-    pub(crate) fn finish(&self, id: u64, gen: Option<u64>) -> Option<ResizeSession> {
+    fn finish_with_mark(
+        &self,
+        id: u64,
+        gen: Option<u64>,
+        mark_app_completed: bool,
+    ) -> Option<ResizeSession> {
         let mut g = self.lock();
-        let matches = match (g.get(&id), gen) {
+        let matches = match (g.sessions.get(&id), gen) {
             (Some(_), None) => true,
             (Some(s), Some(want)) => s.gen == want,
             (None, _) => false,
         };
-        if matches {
-            g.remove(&id)
-        } else {
-            None
+        if !matches {
+            return None;
         }
+        let removed = g.sessions.remove(&id);
+        if removed.is_some() && mark_app_completed {
+            g.completed_by_app.insert(id);
+        }
+        removed
+    }
+
+    /// 크기 조절을 끝내고 세션을 꺼낸다. `gen`이 있으면 해당 세대일 때만.
+    #[cfg(test)]
+    pub(crate) fn finish(&self, id: u64, gen: Option<u64>) -> Option<ResizeSession> {
+        self.finish_with_mark(id, gen, false)
+    }
+
+    pub(crate) fn take_app_completed(&self, id: u64) -> bool {
+        self.lock().completed_by_app.remove(&id)
     }
 
     pub(crate) fn cancel(&self, id: u64) -> bool {
-        self.finish(id, None).is_some()
+        let mut g = self.lock();
+        g.completed_by_app.remove(&id);
+        g.sessions.remove(&id).is_some()
     }
 
     pub(crate) fn is_resizing(&self, id: u64) -> bool {
-        self.lock().contains_key(&id)
+        self.lock().sessions.contains_key(&id)
     }
 }
 
@@ -290,12 +335,14 @@ pub(crate) struct ResizeCommitPlan {
     pub notify_dom: bool,
 }
 
-pub(crate) fn finish_session_plan(
-    sessions: &PinResizeSessions,
-    id: u64,
-    gen: Option<u64>,
-) -> Option<ResizeCommitPlan> {
-    let session = sessions.finish(id, gen)?;
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FinishOutcome {
+    Commit(ResizeCommitPlan),
+    AlreadyCommitted,
+    NoSession,
+}
+
+fn commit_plan_from_session(session: ResizeSession, notify_dom: bool) -> ResizeCommitPlan {
     let base_logical = (session.last_rect_l.w, session.last_rect_l.h);
     let phys = session.last_phys;
     let thumb_target = thumbnail_target_size(
@@ -304,7 +351,7 @@ pub(crate) fn finish_session_plan(
         phys,
         Some((session.insets, session.monitor.scale)),
     );
-    Some(ResizeCommitPlan {
+    ResizeCommitPlan {
         base_logical,
         phys,
         thumb_target,
@@ -313,8 +360,67 @@ pub(crate) fn finish_session_plan(
             h: base_logical.1,
             zoom: 100,
         },
-        notify_dom: gen.is_some(),
-    })
+        notify_dom,
+    }
+}
+
+pub(crate) fn finish_session_plan(
+    sessions: &PinResizeSessions,
+    id: u64,
+    gen: Option<u64>,
+) -> FinishOutcome {
+    if let Some(session) = sessions.finish_with_mark(id, gen, gen.is_some()) {
+        return FinishOutcome::Commit(commit_plan_from_session(session, gen.is_some()));
+    }
+    if gen.is_none() && sessions.take_app_completed(id) {
+        FinishOutcome::AlreadyCommitted
+    } else {
+        FinishOutcome::NoSession
+    }
+}
+
+/// 틱 스레드 강제 종료용: 세션을 꺼내 커밋 계획을 만들되, 메인 스레드 서식 막대 복구는
+/// 아직 돌지 않았으므로 후속 `end(None)`에서 재부착할 수 있게 완료 표시를 남기지 않는다.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) fn force_commit_plan(
+    sessions: &PinResizeSessions,
+    id: u64,
+    gen: u64,
+) -> Option<ResizeCommitPlan> {
+    let session = sessions.finish_with_mark(id, Some(gen), false)?;
+    Some(commit_plan_from_session(session, false))
+}
+
+pub(crate) fn should_try_direct(
+    requested_direct: bool,
+    platform_supports_direct: bool,
+    button_down: impl FnOnce() -> bool,
+) -> bool {
+    requested_direct && platform_supports_direct && button_down()
+}
+
+pub(crate) fn start_session_with(
+    sessions: &PinResizeSessions,
+    id: u64,
+    init: ResizeSessionInit,
+    now: Instant,
+    on_started: impl FnOnce(),
+    try_direct: impl FnOnce(u64) -> bool,
+) -> PinResizeStartResult {
+    let gen = sessions.begin(id, init, now);
+    on_started();
+    let direct = try_direct(gen);
+    PinResizeStartResult { ok: true, direct }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) fn finish_ticker_timeout(
+    dispatch_main_end: impl FnOnce() -> bool,
+    fallback_off_main: impl FnOnce(),
+) {
+    if !dispatch_main_end() {
+        fallback_off_main();
+    }
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -499,7 +605,8 @@ mod host {
     }
 }
 
-/// 메인 스레드: 8방향 크기 조절 세션을 열고 맥·Windows에서는 앱 주도 틱 스레드를 띄운다.
+/// 메인 스레드: 8방향 크기 조절 세션을 열고, 요청·플랫폼·입력 조건이 맞으면 앱 주도 틱 스레드를 띄운다.
+/// 조건이 맞지 않거나 틱 스레드 생성이 실패하면 세션을 유지한 채 `direct: false`로 단계 IPC 폴백을 허용한다.
 pub(crate) fn start<R: Runtime>(
     app: &AppHandle<R>,
     win: &WebviewWindow<R>,
@@ -507,18 +614,14 @@ pub(crate) fn start<R: Runtime>(
     id: u64,
     dir: ResizeDir,
     insets: PinChromeInsets,
-) -> bool {
+    requested_direct: bool,
+) -> PinResizeStartResult {
     if win.label() != crate::pins::label(id) {
-        return false;
+        return PinResizeStartResult::REJECTED;
     }
     let Some(entry) = store.get(id) else {
-        return false;
+        return PinResizeStartResult::REJECTED;
     };
-    #[cfg(any(target_os = "macos", windows))]
-    if !host::button_down() {
-        log::debug!("pin {id} resize skipped: primary button already released");
-        return false;
-    }
     let cur_phys = crate::pins::current_window_rect(win).unwrap_or(entry.rect);
     let layout = crate::current_monitors();
     let center = PhysPoint {
@@ -531,7 +634,7 @@ pub(crate) fn start<R: Runtime>(
         .or_else(|| layout.primary())
         .cloned()
     else {
-        return false;
+        return PinResizeStartResult::REJECTED;
     };
 
     let (start_rect_l, work_rect_l) = host::logical_bounds_for_monitor(&mon, cur_phys);
@@ -556,35 +659,83 @@ pub(crate) fn start<R: Runtime>(
         ),
     };
     let start_cursor_l = host::cursor_logical(mon.scale);
-    let gen = store.resizes.begin(
-        id,
-        ResizeSessionInit {
-            kind,
-            dir,
-            insets,
-            monitor: mon,
-            start_rect_l,
-            natural_logical: entry.natural_logical,
-            work_rect_l,
-            min_size,
-            max_size,
-            start_cursor_l,
-            start_phys: cur_phys,
-        },
-        Instant::now(),
-    );
-    crate::pin_toolbar::on_pin_move_or_resize_start(app, id);
+    let init = ResizeSessionInit {
+        kind,
+        dir,
+        insets,
+        monitor: mon,
+        start_rect_l,
+        natural_logical: entry.natural_logical,
+        work_rect_l,
+        min_size,
+        max_size,
+        start_cursor_l,
+        start_phys: cur_phys,
+    };
 
     #[cfg(any(target_os = "macos", windows))]
-    if !spawn_ticker(app, store.clone(), id, gen) {
-        store.resizes.finish(id, Some(gen));
-        crate::pin_toolbar::on_pin_resize_end(app, id);
-        return false;
-    }
+    let platform_supports_direct = true;
     #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = gen;
+    let platform_supports_direct = false;
 
-    true
+    #[cfg(any(target_os = "macos", windows))]
+    let try_direct_path = should_try_direct(
+        requested_direct,
+        platform_supports_direct,
+        host::button_down,
+    );
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let try_direct_path = should_try_direct(requested_direct, platform_supports_direct, || false);
+
+    start_session_with(
+        &store.resizes,
+        id,
+        init,
+        Instant::now(),
+        || crate::pin_toolbar::on_pin_move_or_resize_start(app, id),
+        |gen| {
+            if !try_direct_path {
+                return false;
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                spawn_ticker(app, store.clone(), id, gen)
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            {
+                let _ = gen;
+                false
+            }
+        },
+    )
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn force_finish_off_main_thread<R: Runtime>(
+    app: &AppHandle<R>,
+    store: &crate::pins::PinStore,
+    id: u64,
+    gen: u64,
+) {
+    let Some(plan) = force_commit_plan(&store.resizes, id, gen) else {
+        return;
+    };
+    let Some(entry) = store.get(id) else {
+        return;
+    };
+    store.apply_resized(id, plan.base_logical, plan.phys, 100);
+    app.state::<crate::Ink>()
+        .lock()
+        .pin_resize_commit(id, plan.base_logical);
+    if matches!(entry.kind, crate::pins::PinEntryKind::Image { .. }) {
+        crate::pins::schedule_display(
+            app.clone(),
+            store.clone(),
+            id,
+            plan.thumb_target,
+            crate::pins::DISPLAY_DEBOUNCE,
+        );
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -606,7 +757,18 @@ fn spawn_ticker<R: Runtime>(
                 break;
             };
             if session.started.elapsed() >= MAX_RESIZE + Duration::from_secs(2) {
-                thread_store.resizes.finish(id, Some(gen));
+                let end_app = thread_app.clone();
+                finish_ticker_timeout(
+                    || {
+                        thread_app
+                            .run_on_main_thread(move || {
+                                let s = end_app.state::<crate::pins::PinStore>();
+                                let _ = end(&end_app, s.inner(), id, Some(gen));
+                            })
+                            .is_ok()
+                    },
+                    || force_finish_off_main_thread(&thread_app, &thread_store, id, gen),
+                );
                 break;
             }
             if busy.swap(true, Ordering::AcqRel) {
@@ -621,7 +783,7 @@ fn spawn_ticker<R: Runtime>(
                 })
                 .is_err()
             {
-                thread_store.resizes.finish(id, Some(gen));
+                force_finish_off_main_thread(&thread_app, &thread_store, id, gen);
                 break;
             }
         });
@@ -641,7 +803,7 @@ fn tick<R: Runtime>(app: &AppHandle<R>, id: u64, gen: u64) {
         return;
     };
     let Some(win) = app.get_webview_window(&crate::pins::label(id)) else {
-        store.resizes.finish(id, Some(gen));
+        let _ = end(app, store.inner(), id, Some(gen));
         return;
     };
     let now = Instant::now();
@@ -713,39 +875,72 @@ pub(crate) fn end<R: Runtime>(
     id: u64,
     gen: Option<u64>,
 ) -> Option<PinResizeEndPayload> {
-    let Some(plan) = finish_session_plan(&store.resizes, id, gen) else {
-        if gen.is_none() {
+    let (plan, allow_empty_commit) = match finish_session_plan(&store.resizes, id, gen) {
+        FinishOutcome::Commit(plan) => (Some(plan), false),
+        FinishOutcome::AlreadyCommitted => {
             return store.get(id).map(|e| PinResizeEndPayload {
                 w: e.base_logical.0,
                 h: e.base_logical.1,
                 zoom: e.zoom,
             });
         }
-        return None;
+        FinishOutcome::NoSession => {
+            if gen.is_some() {
+                return None;
+            }
+            (None, true)
+        }
     };
     let entry = store.get(id)?;
-    store.apply_resized(id, plan.base_logical, plan.phys, 100);
+    let (base_logical, phys, thumb_target, payload, notify_dom) = match plan {
+        Some(plan) => (
+            plan.base_logical,
+            plan.phys,
+            plan.thumb_target,
+            plan.payload,
+            plan.notify_dom,
+        ),
+        None if allow_empty_commit => {
+            let base_logical = entry.base_logical;
+            let phys = entry.rect;
+            let thumb_target = thumbnail_target_size(base_logical.0, base_logical.1, phys, None);
+            (
+                base_logical,
+                phys,
+                thumb_target,
+                PinResizeEndPayload {
+                    w: base_logical.0,
+                    h: base_logical.1,
+                    zoom: 100,
+                },
+                false,
+            )
+        }
+        None => return None,
+    };
+
+    store.apply_resized(id, base_logical, phys, 100);
     app.state::<crate::Ink>()
         .lock()
-        .pin_resize_commit(id, plan.base_logical);
+        .pin_resize_commit(id, base_logical);
 
     if matches!(entry.kind, crate::pins::PinEntryKind::Image { .. }) {
         crate::pins::schedule_display(
             app.clone(),
             store.clone(),
             id,
-            plan.thumb_target,
+            thumb_target,
             crate::pins::DISPLAY_DEBOUNCE,
         );
     }
 
     crate::pin_toolbar::on_pin_resize_end(app, id);
-    if plan.notify_dom {
+    if notify_dom {
         if let Some(win) = app.get_webview_window(&crate::pins::label(id)) {
-            notify_pin_resize_ended(&win, id, &plan.payload);
+            notify_pin_resize_ended(&win, id, &payload);
         }
     }
-    Some(plan.payload)
+    Some(payload)
 }
 
 #[cfg(test)]
@@ -999,7 +1194,9 @@ mod tests {
             payload(312.0, 237.0, 50, false, false),
         );
 
-        let plan = finish_session_plan(&s, 5, Some(g1)).expect("계획 생성");
+        let FinishOutcome::Commit(plan) = finish_session_plan(&s, 5, Some(g1)) else {
+            panic!("계획 생성 기대");
+        };
         assert!(plan.notify_dom);
         assert_eq!(plan.base_logical, (312.0, 237.0));
         assert_eq!(plan.phys, p_small);
@@ -1016,8 +1213,13 @@ mod tests {
             ink_domain::pin::display_downsample_size((1500, 1000), plan.thumb_target).is_some()
         );
 
-        // 이미 끝난 뒤 화면의 pointerup(gen=None)이 늦게 도착해도 중복 커밋 계획은 나오지 않는다
-        assert!(finish_session_plan(&s, 5, None).is_none());
+        // 이미 끝난 뒤 화면의 pointerup(gen=None)이 늦게 도착하면 AlreadyCommitted로 중복 커밋을 건너뛴다
+        assert_eq!(
+            finish_session_plan(&s, 5, None),
+            FinishOutcome::AlreadyCommitted
+        );
+        // 한 번 소비된 뒤에는 일반 빈 세션(NoSession)으로 돌아간다
+        assert_eq!(finish_session_plan(&s, 5, None), FinishOutcome::NoSession);
 
         // 반대로 화면이 먼저 끝낸 경우(gen=None)에는 DOM 종료 알림을 중복 발행하지 않는다
         let g2 = s.begin(6, sample_init(), t0);
@@ -1035,13 +1237,184 @@ mod tests {
             p_big,
             payload(612.0, 437.0, 100, true, false),
         );
-        let plan2 = finish_session_plan(&s, 6, None).expect("화면 주도 종료 계획");
+        let FinishOutcome::Commit(plan2) = finish_session_plan(&s, 6, None) else {
+            panic!("화면 주도 종료 계획 기대");
+        };
         assert!(!plan2.notify_dom);
         assert_eq!(plan2.thumb_target, (1200, 800));
         assert!(
             ink_domain::pin::display_downsample_size((1500, 1000), plan2.thumb_target).is_none()
         );
-        assert!(finish_session_plan(&s, 6, Some(g2)).is_none());
+        assert_eq!(
+            finish_session_plan(&s, 6, Some(g2)),
+            FinishOutcome::NoSession
+        );
+
+        // 선행 앱 종료 없이 들어온 빈 세션 end(None)은 NoSession으로 커밋·툴바 복구를 타게 한다
+        assert_eq!(finish_session_plan(&s, 99, None), FinishOutcome::NoSession);
+
+        // 강제 종료 커밋 계획은 세션을 꺼내 커밋하되 completed_by_app을 남기지 않아 후속 end(None)이 툴바를 복구할 수 있다
+        let g3 = s.begin(8, sample_init(), t0);
+        s.apply_step(
+            8,
+            Some(g3),
+            r_small,
+            p_small,
+            payload(312.0, 237.0, 50, false, false),
+        );
+        let forced = force_commit_plan(&s, 8, g3).expect("강제 종료 계획");
+        assert!(!forced.notify_dom);
+        assert_eq!(forced.base_logical, (312.0, 237.0));
+        assert!(!s.is_resizing(8));
+        assert_eq!(finish_session_plan(&s, 8, None), FinishOutcome::NoSession);
+    }
+
+    #[test]
+    fn 시작_정책이_플래그_미지원_주단추_미눌림_스레드_실패를_단계_폴백으로_처리한다() {
+        let s = PinResizeSessions::default();
+        let t0 = Instant::now();
+
+        // 1) 화면 플래그 direct=false면 버튼 확인·스레드 생성 없이 세션을 열고 direct=false 반환
+        let mut button_checks = 0;
+        let mut spawn_calls = 0;
+        let try_flag_false = should_try_direct(false, true, || {
+            button_checks += 1;
+            true
+        });
+        let res_flag_false = start_session_with(
+            &s,
+            10,
+            sample_init(),
+            t0,
+            || {},
+            |_| {
+                if try_flag_false {
+                    spawn_calls += 1;
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        assert_eq!(
+            res_flag_false,
+            PinResizeStartResult {
+                ok: true,
+                direct: false
+            }
+        );
+        assert_eq!(button_checks, 0);
+        assert_eq!(spawn_calls, 0);
+        assert!(s.is_resizing(10));
+
+        // 2) 미지원 플랫폼(platform_supports_direct=false)도 단계 IPC 폴백
+        let try_unsupported = should_try_direct(true, false, || {
+            button_checks += 1;
+            true
+        });
+        let res_unsupported = start_session_with(
+            &s,
+            11,
+            sample_init(),
+            t0,
+            || {},
+            |_| {
+                if try_unsupported {
+                    spawn_calls += 1;
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        assert_eq!(
+            res_unsupported,
+            PinResizeStartResult {
+                ok: true,
+                direct: false
+            }
+        );
+        assert_eq!(button_checks, 0);
+        assert_eq!(spawn_calls, 0);
+        assert!(s.is_resizing(11));
+
+        // 3) 주 단추 미눌림(터치·펜 등)이면 크기 조절을 취소하지 않고 단계 IPC 폴백
+        let try_released = should_try_direct(true, true, || {
+            button_checks += 1;
+            false
+        });
+        let res_released = start_session_with(
+            &s,
+            12,
+            sample_init(),
+            t0,
+            || {},
+            |_| {
+                if try_released {
+                    spawn_calls += 1;
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        assert_eq!(
+            res_released,
+            PinResizeStartResult {
+                ok: true,
+                direct: false
+            }
+        );
+        assert_eq!(button_checks, 1);
+        assert_eq!(spawn_calls, 0);
+        assert!(s.is_resizing(12));
+
+        // 4) 틱 스레드 생성 실패 시에도 세션을 취소하지 않고 단계 IPC 폴백
+        let try_ok = should_try_direct(true, true, || true);
+        let res_spawn_fail = start_session_with(
+            &s,
+            13,
+            sample_init(),
+            t0,
+            || {},
+            |_| {
+                if try_ok {
+                    spawn_calls += 1;
+                    false
+                } else {
+                    false
+                }
+            },
+        );
+        assert_eq!(
+            res_spawn_fail,
+            PinResizeStartResult {
+                ok: true,
+                direct: false
+            }
+        );
+        assert_eq!(spawn_calls, 1);
+        assert!(s.is_resizing(13));
+
+        // 5) 모든 조건이 맞고 스레드 생성에 성공하면 direct=true
+        let res_direct = start_session_with(&s, 14, sample_init(), t0, || {}, |_| try_ok);
+        assert_eq!(
+            res_direct,
+            PinResizeStartResult {
+                ok: true,
+                direct: true
+            }
+        );
+    }
+
+    #[test]
+    fn 틱_타임아웃은_메인_전달_성공시_오프스레드_폴백을_건너뛰고_실패시에만_실행한다() {
+        let mut fallback_runs = 0;
+        finish_ticker_timeout(|| true, || fallback_runs += 1);
+        assert_eq!(fallback_runs, 0);
+
+        finish_ticker_timeout(|| false, || fallback_runs += 1);
+        assert_eq!(fallback_runs, 1);
     }
 
     #[test]

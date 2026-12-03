@@ -186,7 +186,7 @@ export function createTauriClient(opts = {}) {
     pinZoom: (id, dy, fx, fy) => callCmd('pin_zoom', { id, dy, fx, fy }),
     pinFit: (id, width, height) => callCmd('pin_fit', { id, width, height }),
     pinReflow: (id, layoutRev, width, height) => callCmd('pin_reflow', { id, layoutRev, width, height }),
-    pinResizeStart: (id, dir, insets) => callCmd('pin_resize_start', { id, dir, insets: insets ?? null }),
+    pinResizeStart: (id, dir, insets, direct = true) => callCmd('pin_resize_start', { id, dir, insets: insets ?? null, direct: Boolean(direct) }),
     pinResizeStep: (id, shiftFree) => callCmd('pin_resize_step', { id, shiftFree: Boolean(shiftFree) }),
     pinResizeEnd: (id) => callCmd('pin_resize_end', { id }),
     pinResetSize: (id) => callCmd('pin_reset_size', { id }),

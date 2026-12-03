@@ -9,7 +9,7 @@
 use ink_app::{PinOpenKind, PinOpenSpec};
 use ink_domain::geometry::{LogicalRect, MonitorLayout, PhysPoint, PhysRect};
 use ink_domain::pin::{next_zoom, rescue_pin_to_layout, zoom_rect_logical, ParsedColor};
-pub use crate::pin_resize::{PinResizeEndPayload, PinResizeStepPayload};
+pub use crate::pin_resize::{PinResizeEndPayload, PinResizeStartResult, PinResizeStepPayload};
 use ink_domain::resample::downsample_bgra_lanczos3;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

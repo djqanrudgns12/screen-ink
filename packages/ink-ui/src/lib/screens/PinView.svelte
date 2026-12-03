@@ -62,6 +62,8 @@
 
   // 8방향 리사이즈 상태
   let resizing = $state(false);
+  let resizeSessionReady = $state(false);
+  let resizeDirectActive = $state(false);
   let resizeDir = $state('');
   let resizeHudText = $state('');
   let resizeSnapped100 = $state(false);
@@ -662,21 +664,39 @@
     return () => document.removeEventListener('pointerup', onDocUp);
   });
 
+  /** @param {unknown} raw */
+  function normalizeResizeStart(raw) {
+    if (raw && typeof raw === 'object') {
+      const obj = /** @type {{ ok?: unknown, direct?: unknown }} */ (raw);
+      const ok = Boolean(obj.ok);
+      return { ok, direct: ok && Boolean(directResize) && Boolean(obj.direct) };
+    }
+    if (raw === true) {
+      return { ok: true, direct: Boolean(directResize) };
+    }
+    return { ok: false, direct: false };
+  }
+
   // 8방향 리사이즈 핸들러
   async function startPinResize(dir, shiftFree) {
     if (!info) return;
     const mySessionSeq = ++resizeSessionSeq;
     resizing = true;
+    resizeSessionReady = false;
+    resizeDirectActive = false;
     resizeDir = dir;
     resizeAspectFree = shiftFree;
     resizeSnapped100 = false;
     cornerStartFontPx = Number(cardStyle.fontSize) || 13;
     cornerStartW = Math.max(1, logicalW);
     cornerStartRuns = cloneRuns(runs);
-    const ok = await client.pinResizeStart?.(pinId, dir, chromeInsets)?.catch(() => false);
+    const raw = await client.pinResizeStart?.(pinId, dir, chromeInsets, Boolean(directResize))?.catch(() => null);
+    const { ok, direct } = normalizeResizeStart(raw);
     if (!ok) {
       if (mySessionSeq === resizeSessionSeq) {
         resizing = false;
+        resizeSessionReady = false;
+        resizeDirectActive = false;
         resizeStepQueued = null;
         resizeDir = '';
         resizeHudText = '';
@@ -689,13 +709,15 @@
       await client.pinResizeEnd?.(pinId)?.catch(() => {});
       return;
     }
-    if (!directResize) {
+    resizeDirectActive = direct;
+    resizeSessionReady = true;
+    if (!direct) {
       await stepPinResize(shiftFree);
     }
   }
 
   async function stepPinResize(shiftFree) {
-    if (directResize || !resizing || !info) return;
+    if (!resizeSessionReady || resizeDirectActive || !resizing || !info) return;
     if (resizeStepBusy) {
       resizeStepQueued = Boolean(shiftFree);
       return;
@@ -748,7 +770,7 @@
   }
 
   async function runPinResizeStep(shiftFree) {
-    if (directResize || !resizing || !info) return;
+    if (!resizeSessionReady || resizeDirectActive || !resizing || !info) return;
     const seq = ++resizeStepSeq;
     const res = await client.pinResizeStep?.(pinId, shiftFree)?.catch(() => null);
     if (!res || !resizing || seq !== resizeStepSeq) return;
@@ -764,6 +786,8 @@
     const wasTextCorner = info?.kind === 'text' && isCornerDir(resizeDir);
     const wasAspectFree = resizeAspectFree;
     resizing = false;
+    resizeSessionReady = false;
+    resizeDirectActive = false;
     resizeStepQueued = null;
     resizeDir = '';
     resizeHudText = '';
@@ -1396,7 +1420,7 @@
         active={hover}
         showEdgeCues={hover}
         resizing={resizing}
-        directResize={directResize}
+        directResize={!resizeSessionReady || resizeDirectActive}
         onHoverDir={(dir) => { hoverHandleDir = dir; }}
         onResizeStart={startPinResize}
         onResizeStep={stepPinResize}
